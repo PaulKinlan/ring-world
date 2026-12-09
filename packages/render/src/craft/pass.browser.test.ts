@@ -196,6 +196,18 @@ describe('CraftPass (WebGPU, #331)', () => {
     expect(pass.stats.machGlow).toBeGreaterThan(0.8);
     expect(diffPixels(unmounted.rgba, shipAtmo.rgba)).toBeGreaterThan(100);
     expect(centerDiffPixels(unmounted.rgba, shipAtmo.rgba, width, height)).toBe(0);
+    // Seam-free Mach plasma boundary: inner edge of left perimeter strip (x ~ 0.08) matches
+    // adjacent unshaded backdrop column (x ~ 0.12) at mid-height with zero rectangular step.
+    const midY = Math.floor(height * 0.5);
+    const seamX = Math.floor(width * 0.08);
+    const clearX = Math.floor(width * 0.12);
+    const iSeam = (midY * width + seamX) * 4;
+    const iClear = (midY * width + clearX) * 4;
+    const seamDelta =
+      Math.abs((shipAtmo.rgba[iSeam] ?? 0) - (shipAtmo.rgba[iClear] ?? 0)) +
+      Math.abs((shipAtmo.rgba[iSeam + 1] ?? 0) - (shipAtmo.rgba[iClear + 1] ?? 0)) +
+      Math.abs((shipAtmo.rgba[iSeam + 2] ?? 0) - (shipAtmo.rgba[iClear + 2] ?? 0));
+    expect(seamDelta).toBeLessThanOrEqual(4);
 
     // Vacuum climb (airDensity = 0, boost off): Mach glow drops to 0 cleanly.
     pass.setCraftState(
@@ -228,6 +240,40 @@ describe('CraftPass (WebGPU, #331)', () => {
     const shipVac = await captureFrame(r);
     expect(pass.stats.machGlow).toBe(0);
     expect(diffPixels(shipAtmo.rgba, shipVac.rgba)).toBeGreaterThan(20);
+
+    // Vacuum pulse boost (airDensity = 0, boost on): keeps machGlow === 0, draws pulse rim & radial streaks.
+    pass.setCraftState(
+      makeTelemetry({
+        tier: 'ship',
+        mounted: true,
+        speedMps: 2400,
+        airDensity: 0.0,
+        altAglM: 95_000,
+        boostActive: true,
+        energy: 0.7,
+      }),
+    );
+    for (let i = 1; i <= 35; i++) {
+      view.set(
+        {
+          ts0: 0,
+          s: 2300 + i * 20,
+          u: 0,
+          h: 95_000,
+          yaw: 0,
+          pitch: 0.2,
+          fovRad: 1.1,
+          timeS: 6.0 + i / 60,
+        },
+        true,
+      );
+      r.frame();
+    }
+    const shipVacPulse = await captureFrame(r);
+    expect(pass.stats.machGlow).toBe(0);
+    expect(pass.stats.drawnTrails).toBeGreaterThan(0);
+    expect(diffPixels(shipVac.rgba, shipVacPulse.rgba)).toBeGreaterThan(20);
+    expect(centerDiffPixels(unmounted.rgba, shipVacPulse.rgba, width, height)).toBe(0);
 
     // 4. Clean destroy + re-init parity.
     r.destroy();

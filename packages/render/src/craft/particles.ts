@@ -249,54 +249,62 @@ export function computeCraftVisualUniformsInto(
 
   // Pack instanced screen-space wake / plume streaks into `outInstances` (zero allocations).
   if (tier === 'flycycle' && skimIntensity > 0.01) {
-    const desired = Math.min(maxTrails, isHero ? 40 : 20);
+    const desired = Math.min(maxTrails, isHero ? 44 : 22);
     const count = reducedMotion ? Math.min(desired, 12) : desired;
     for (let i = 0; i < count; i++) {
       const side = (i & 1) === 0 ? -1 : 1;
       const seed = slotHash(i, 11);
       const lane = slotHash(i, 29);
-      const life = (state.phaseS * (0.95 + seed * 0.65) + seed) % 1;
+      const life = (state.phaseS * (1.05 + seed * 0.7) + seed) % 1;
       const fade = Math.sin(life * Math.PI) * skimIntensity;
       if (fade <= 0.005) continue;
-      // Stream outward from twin lower-rim cowl edges, strictly inside bottom <= 14% of viewport.
-      const xNdc = side * (0.18 + life * 0.78 + lane * 0.08);
-      const yNdc = -0.96 + (0.04 + life * 0.16 + lane * 0.04) * (1 - 0.25 * life);
-      const halfW = (0.025 + life * 0.045) / safeAspect;
-      const halfH = 0.012 + life * 0.024;
+      // Swept velocity-aligned spray/dust ribbons fanning outward from beneath the cowl flanks,
+      // strictly inside bottom <= 13% of viewport (yNdc <= -0.74).
+      const xNdc = side * (0.24 + life * 0.72 + lane * 0.06);
+      const yNdc = -0.97 + (0.03 + life * 0.14 + lane * 0.035) * (1 - 0.18 * life);
+      const halfLen = (0.042 + life * 0.068) / safeAspect;
+      const halfThick = (ow > 0.5 ? 0.007 : 0.011) + life * 0.012;
+      const sparkle = ow > 0.5 ? 0.96 + 0.32 * lane : 0.88 + 0.24 * lane;
       const o = trailCount * TRAIL_INSTANCE_FLOATS;
       outInstances[o] = xNdc;
       outInstances[o + 1] = yNdc;
-      outInstances[o + 2] = halfW;
-      outInstances[o + 3] = halfH;
-      outInstances[o + 4] = skimR * (0.9 + 0.25 * lane);
-      outInstances[o + 5] = skimG * (0.9 + 0.25 * lane);
-      outInstances[o + 6] = skimB * (0.9 + 0.25 * lane);
-      outInstances[o + 7] = clamp(fade * (ow > 0.5 ? 0.58 : 0.46), 0, 0.75);
+      outInstances[o + 2] = halfLen;
+      outInstances[o + 3] = halfThick;
+      outInstances[o + 4] = skimR * sparkle;
+      outInstances[o + 5] = skimG * sparkle;
+      outInstances[o + 6] = skimB * sparkle;
+      outInstances[o + 7] = clamp(fade * (ow > 0.5 ? 0.56 : 0.44), 0, 0.72);
       trailCount++;
     }
   } else if (tier === 'ship' && state.boostRamp > 0.01 && !reducedMotion) {
-    const count = Math.min(maxTrails, isHero ? 44 : 22);
+    const count = Math.min(maxTrails, isHero ? 48 : 24);
+    const pulseMix = 1 - effectiveAir;
     for (let i = 0; i < count; i++) {
       const side = (i & 1) === 0 ? -1 : 1;
       const seed = slotHash(i, 41);
       const lane = slotHash(i, 59);
-      const life = (state.phaseS * (1.2 + seed * 0.8) + seed) % 1;
+      const life = (state.phaseS * (1.35 + seed * 0.85) + seed) % 1;
       const fade = Math.sin(life * Math.PI) * state.boostRamp;
       if (fade <= 0.005) continue;
-      // Peripheral radial HDR exhaust streaks confined to outer edges (clear central sightline).
-      const xNdc = side * (0.68 + life * 0.34);
-      const yNdc = -0.75 + lane * 1.45;
-      const halfW = (0.055 + life * 0.07) / safeAspect;
-      const halfH = 0.0045 + seed * 0.004;
+      // Perspective-radial HDR exhaust / pulse-drive streaks confined strictly to outer left/right
+      // bands (|xNdc| >= 0.76, halfLen <= 0.085 => never enters central 60% sightline).
+      const xNdc = side * (0.76 + life * 0.22);
+      const yNdc = -0.68 + lane * 1.46;
+      const halfLen = (0.042 + life * 0.048) / safeAspect;
+      const halfThick = 0.003 + seed * 0.0028;
+      // Atmospheric boost streaks glow warm plasma cyan->amber; vacuum pulse streaks gleam icy sapphire-white.
+      const rCol = accentR * (1.38 - 0.18 * pulseMix) + 0.28 * pulseMix;
+      const gCol = accentG * 1.32 + 0.22 * pulseMix;
+      const bCol = accentB * (1.42 + 0.35 * pulseMix);
       const o = trailCount * TRAIL_INSTANCE_FLOATS;
       outInstances[o] = xNdc;
       outInstances[o + 1] = yNdc;
-      outInstances[o + 2] = halfW;
-      outInstances[o + 3] = halfH;
-      outInstances[o + 4] = accentR * 1.4;
-      outInstances[o + 5] = accentG * 1.35;
-      outInstances[o + 6] = accentB * 1.45;
-      outInstances[o + 7] = clamp(fade * 0.42, 0, 0.55);
+      outInstances[o + 2] = halfLen;
+      outInstances[o + 3] = halfThick;
+      outInstances[o + 4] = rCol;
+      outInstances[o + 5] = gCol;
+      outInstances[o + 6] = bCol;
+      outInstances[o + 7] = clamp(fade * (0.38 + 0.14 * pulseMix), 0, 0.56);
       trailCount++;
     }
   } else if (tier === 'suit' && state.boostRamp > 0.01 && !reducedMotion) {
@@ -305,23 +313,23 @@ export function computeCraftVisualUniformsInto(
       const side = (i & 1) === 0 ? -1 : 1;
       const seed = slotHash(i, 73);
       const lane = slotHash(i, 89);
-      const life = (state.phaseS * (0.85 + seed * 0.5) + seed) % 1;
+      const life = (state.phaseS * (0.9 + seed * 0.55) + seed) % 1;
       const fade = Math.sin(life * Math.PI) * state.boostRamp;
       if (fade <= 0.005) continue;
-      // Subtle peripheral bottom-edge warmth motes (<= 10% bottom rim).
-      const xNdc = side * (0.52 + lane * 0.44);
+      // Subtle peripheral bottom-corner rising thruster motes (strictly outside central sightline).
+      const xNdc = side * (0.68 + lane * 0.28);
       const yNdc = -0.97 + life * 0.14;
-      const halfW = (0.03 + life * 0.035) / safeAspect;
-      const halfH = 0.006 + seed * 0.006;
+      const halfW = (0.018 + life * 0.022) / safeAspect;
+      const halfH = 0.009 + seed * 0.008;
       const o = trailCount * TRAIL_INSTANCE_FLOATS;
       outInstances[o] = xNdc;
       outInstances[o + 1] = yNdc;
       outInstances[o + 2] = halfW;
       outInstances[o + 3] = halfH;
-      outInstances[o + 4] = accentR * 1.25;
+      outInstances[o + 4] = accentR * 1.3;
       outInstances[o + 5] = accentG * 1.15;
-      outInstances[o + 6] = accentB * 0.95;
-      outInstances[o + 7] = clamp(fade * 0.32, 0, 0.42);
+      outInstances[o + 6] = accentB * 0.9;
+      outInstances[o + 7] = clamp(fade * 0.34, 0, 0.44);
       trailCount++;
     }
   }
@@ -332,6 +340,11 @@ export function computeCraftVisualUniformsInto(
 
   // Pack 8 x vec4<f32> uniform block (128 bytes).
   const speedNorm = clamp(state.speedMps / 900, 0, 1.5);
+  const pulseDriveGlow = tier === 'ship' ? state.boostRamp * (1 - effectiveAir) : 0;
+  const trailRadialMode = tier === 'ship' ? 1 : tier === 'flycycle' ? 2 : 0;
+  const altNorm = clamp(state.altAglM / 30_000, 0, 1);
+  const speedFeel = clamp(state.speedMps / 120, 0, 1);
+
   outUniforms[0] = state.tierId;
   outUniforms[1] = state.mountedBlend;
   outUniforms[2] = state.boostRamp;
@@ -362,10 +375,10 @@ export function computeCraftVisualUniformsInto(
   outUniforms[22] = accentB;
   outUniforms[23] = state.boostRamp;
 
-  outUniforms[24] = 0;
-  outUniforms[25] = 0;
-  outUniforms[26] = 0;
-  outUniforms[27] = 0;
+  outUniforms[24] = pulseDriveGlow;
+  outUniforms[25] = trailRadialMode;
+  outUniforms[26] = altNorm;
+  outUniforms[27] = speedFeel;
 
   outUniforms[28] = 0;
   outUniforms[29] = 0;
