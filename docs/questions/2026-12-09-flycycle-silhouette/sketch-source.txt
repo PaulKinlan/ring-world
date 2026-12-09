@@ -1,0 +1,63 @@
+import { createRequire } from 'node:module'; const { chromium } = createRequire(import.meta.url)('playwright');
+import { writeFileSync } from 'node:fs';
+// 1 m = 140 px. Side view: z (nose right) by y (up). Top view below: z by x.
+const S = 140;
+const P = (pts, ox, oy) => pts.map(([z, y]) => `${(ox + z * S).toFixed(1)},${(oy - y * S).toFixed(1)}`).join(' ');
+const ground = (ox, oy) => `<line x1="${ox - 1.7 * S}" y1="${oy}" x2="${ox + 1.7 * S}" y2="${oy}" stroke="#7a8a94" stroke-dasharray="6 6"/>`;
+const rider = (ox, oy, z, seatY, lean) => {
+  // seated rider stick: hip at seat, shoulder up/forward by lean, head, arm to bars
+  const hip = [z, seatY + 0.05]; const sh = [z + lean, seatY + 0.6]; const head = [z + lean * 1.25, seatY + 0.78];
+  const [hx, hy] = [ox + hip[0] * S, oy - hip[1] * S]; const [sx, sy] = [ox + sh[0] * S, oy - sh[1] * S];
+  return `<g stroke="#c9b48a" stroke-width="7" stroke-linecap="round" fill="none" opacity="0.55"><line x1="${hx}" y1="${hy}" x2="${sx}" y2="${sy}"/><circle cx="${ox + head[0] * S}" cy="${oy - head[1] * S}" r="13" fill="#c9b48a"/></g>`;
+};
+const opts = [
+  {
+    name: 'A · Lancer (recommended)', note: 'Low and long. Swept nose fairing with a short screen, rider leans forward, pods slung beside the hips, twin skids. Reads as fast at 35 to 85 m/s.',
+    hull: [[-1.45, 0.42], [-1.2, 0.62], [-0.9, 0.62], [-0.2, 0.6], [0.2, 0.78], [0.6, 0.9], [0.95, 0.86], [1.35, 0.6], [1.5, 0.45], [1.3, 0.34], [0.4, 0.28], [-1.0, 0.3], [-1.45, 0.36]],
+    glass: [[0.55, 0.9], [0.75, 1.1], [0.95, 0.86]],
+    pod: { z0: -1.5, z1: 0.35, y: 0.48, r: 0.2, x: 0.62 }, seat: [-0.95, -0.15, 0.62], lean: 0.32,
+    skid: [[-1.3, 0.04], [0.9, 0.04], [1.15, 0.16]], plan: [[-1.45, 0.22], [-0.4, 0.34], [0.6, 0.3], [1.5, 0.08]],
+  },
+  {
+    name: 'B · Courier', note: 'Upright scooter. Tall fairing and wide screen, flat bench seat, pods tucked at the tail. Calmer and more utility, slower to read.',
+    hull: [[-1.45, 0.5], [-1.3, 0.66], [-0.2, 0.62], [0.2, 0.9], [0.55, 1.12], [0.85, 1.1], [1.25, 0.7], [1.45, 0.45], [1.2, 0.3], [-1.3, 0.3]],
+    glass: [[0.5, 1.12], [0.62, 1.42], [0.85, 1.1]],
+    pod: { z0: -1.5, z1: -0.35, y: 0.62, r: 0.24, x: 0.52 }, seat: [-1.05, -0.05, 0.66], lean: 0.05,
+    skid: [[-1.2, 0.04], [1.0, 0.04], [1.2, 0.2]], plan: [[-1.45, 0.3], [-0.5, 0.36], [0.7, 0.34], [1.45, 0.15]],
+  },
+  {
+    name: 'C · Outrigger', note: 'Skeletal spine with no full fairing, just a nose cowl. Pods sit far out on struts like a catamaran. Light and strange, but busier and less solid.',
+    hull: [[-1.45, 0.5], [-1.2, 0.58], [1.0, 0.58], [1.45, 0.66], [1.5, 0.5], [1.3, 0.42], [-1.2, 0.42]],
+    glass: [[1.05, 0.6], [1.15, 0.8], [1.4, 0.66]],
+    pod: { z0: -1.2, z1: 0.9, y: 0.4, r: 0.17, x: 0.95 }, seat: [-0.8, 0.0, 0.66], lean: 0.2,
+    skid: [[-1.0, 0.04], [0.7, 0.04], [0.9, 0.14]], plan: [[-1.45, 0.14], [0, 0.14], [1.2, 0.12], [1.5, 0.06]],
+  },
+];
+let svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="${opts.length * 420 + 60}" style="background:#151b20;font-family:sans-serif">`;
+svg += `<text x="30" y="40" fill="#e8edf0" font-size="26">Flycycle silhouettes, 3 m long, side view (nose right) and plan view. Rider shown for scale (eye about 1.35 m up).</text>`;
+opts.forEach((o, i) => {
+  const ox = 290, oy = 80 + i * 420 + 230;
+  svg += `<text x="30" y="${oy - 190}" fill="#ffd27a" font-size="24">${o.name}</text>`;
+  svg += `<foreignObject x="560" y="${oy - 205}" width="900" height="60"><div xmlns="http://www.w3.org/1999/xhtml" style="color:#b9c4ca;font:17px sans-serif">${o.note}</div></foreignObject>`;
+  svg += ground(ox, oy);
+  const p = o.pod;
+  svg += `<rect x="${ox + p.z0 * S}" y="${oy - (p.y + p.r) * S}" width="${(p.z1 - p.z0) * S}" height="${2 * p.r * S}" rx="${p.r * S}" fill="#3d4a54" stroke="#8fa3b0"/>`;
+  svg += `<polyline points="${P(o.skid, ox, oy)}" fill="none" stroke="#8fa3b0" stroke-width="6" stroke-linecap="round"/>`;
+  svg += `<polygon points="${P(o.hull, ox, oy)}" fill="#5c6f7c" stroke="#cfdbe2" stroke-width="2"/>`;
+  svg += `<polygon points="${P(o.glass, ox, oy)}" fill="#7fc4e8" opacity="0.7"/>`;
+  svg += `<rect x="${ox + o.seat[0] * S}" y="${oy - (o.seat[2] + 0.06) * S}" width="${(o.seat[1] - o.seat[0]) * S}" height="${0.08 * S}" rx="6" fill="#2a2420"/>`;
+  svg += `<circle cx="${ox + p.z0 * S + 6}" cy="${oy - p.y * S}" r="${p.r * S * 0.7}" fill="#ff9a4a" opacity="0.8"/>`;
+  svg += rider(ox, oy, (o.seat[0] + o.seat[1]) / 2, o.seat[2], o.lean);
+  // plan view
+  const px = 960, py = oy - 40;
+  const half = o.plan.map(([z, x]) => [z, x]);
+  const outline = [...half, ...half.slice().reverse().map(([z, x]) => [z, -x])];
+  svg += `<rect x="${px + p.z0 * S * 0.8}" y="${py - (p.x + p.r) * S * 0.8}" width="${(p.z1 - p.z0) * S * 0.8}" height="${2 * p.r * S * 0.8}" rx="${p.r * S * 0.8}" fill="#3d4a54" stroke="#8fa3b0"/>`;
+  svg += `<rect x="${px + p.z0 * S * 0.8}" y="${py + (p.x - p.r) * S * 0.8}" width="${(p.z1 - p.z0) * S * 0.8}" height="${2 * p.r * S * 0.8}" rx="${p.r * S * 0.8}" fill="#3d4a54" stroke="#8fa3b0"/>`;
+  svg += `<polygon points="${outline.map(([z, x]) => `${px + z * S * 0.8},${py - x * S * 0.8}`).join(' ')}" fill="#5c6f7c" stroke="#cfdbe2" stroke-width="2"/>`;
+  svg += `<text x="${px - 120}" y="${py + 150}" fill="#7a8a94" font-size="15">plan</text><text x="${ox - 240}" y="${oy + 30}" fill="#7a8a94" font-size="15">side</text>`;
+});
+svg += '</svg>';
+writeFileSync('sil.svg', svg);
+const b = await chromium.launch(); const pg = await b.newPage({ viewport: { width: 1500, height: opts.length * 420 + 60 } });
+await pg.setContent(`<body style="margin:0">${svg}</body>`); await pg.screenshot({ path: 'silhouettes.png' }); await b.close();

@@ -664,6 +664,28 @@ describe('collector obs ingest wiring and deploy map relocation', () => {
     }
   });
 
+  it('resolveStack handles non-finite maxFrames safely and preserves tail frames past the cap without extra parsing', async () => {
+    let fetches = 0;
+    const store: SourceMapStore = {
+      async get() {
+        fetches++;
+        return null;
+      },
+    };
+    const tailFrames = Array.from(
+      { length: 25 },
+      (_, i) => `    at f${i} (https://arcward.app/assets/a.js:${i + 1}:1)`,
+    );
+    const stack = ['Error: boom', ...tailFrames].join('\n');
+    const res = await resolveStack(stack, store, { maxFrames: 2 });
+    expect(fetches).toBe(2);
+    expect(res.frames).toHaveLength(2);
+    expect(res.resolved).toBe(stack);
+
+    const nanRes = await resolveStack(stack, store, { maxFrames: Number.NaN });
+    expect(nanRes.frames).toHaveLength(10);
+  });
+
   it('guards non-string/nullish inputs, NaN maxFrames cap bypass, and throwing stores', async () => {
     expect(decodeVlqValue(null as unknown as string, 0)).toBeNull();
     expect(decodeVlqValue('AAAA', -1)).toBeNull();

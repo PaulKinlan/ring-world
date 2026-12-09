@@ -5,7 +5,7 @@
 // fields, gully directions) as `carve/prepare.ts`, so `carveInSet` carves 1–2 km fine rivers
 // and lakes with identical valley, bank, meander and shoreline math.
 import { floorMod } from '@arcward/core';
-import { clamp, dhypot } from '@arcward/detmath';
+import { clamp, dhypot, dsqrt } from '@arcward/detmath';
 import { hash2, toUnit } from '@arcward/rng';
 import type { RingContext } from '../../context/ring-context.ts';
 import {
@@ -278,7 +278,10 @@ function prepareSubLatticeImpl(ctx: RingContext, sub: SubLattice, useWasm: boole
       return;
     }
     const halfMax = Math.max(wa, wb) * 0.5;
-    const len = dhypot(bx - ax, by - ay);
+    const dx = bx - ax;
+    const dy = by - ay;
+    const d2 = dx * dx + dy * dy;
+    const len = Number.isFinite(d2) ? dsqrt(d2) : dhypot(dx, dy);
     if (!(len > 0) || !Number.isFinite(len)) return;
     const amp = MEANDER_SHARE * len;
     const h = hash2(seed, salt, sub.provinceId);

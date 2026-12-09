@@ -41,7 +41,7 @@ const TWO_31 = 2147483648;
 
 /** Reduce a coordinate into [0, period) on a wrapping axis; leave it alone if period is 0. */
 export function wrap(x: number, period: number): number {
-  if (period === 0) return x;
+  if (period === 0) return x + 0;
   if (!Number.isInteger(period) || period < 1) {
     throw new RangeError(`wrap: invalid period ${period}`);
   }
@@ -147,7 +147,9 @@ function gradientKernel(seed32: number, x: number, y: number, px: number, py: nu
 
 /** Value noise in [-1, 1], quintic fade. Coordinates in lattice cells. */
 export function value2(seed32: number, x: number, y: number, p: Periodic2): number {
-  if (!p || typeof p !== 'object') throw new RangeError('value2: invalid Periodic2');
+  if (!p || typeof p !== 'object' || Array.isArray(p)) {
+    throw new RangeError('value2: invalid Periodic2');
+  }
   const px = p.periodX;
   const py = p.periodY;
   return valueKernel(seed32, wrap(x, px), wrap(y, py), px, py);
@@ -155,7 +157,9 @@ export function value2(seed32: number, x: number, y: number, p: Periodic2): numb
 
 /** Gradient noise in [-1, 1], quintic fade, 0 at every lattice point. Coordinates in lattice cells. */
 export function gradient2(seed32: number, x: number, y: number, p: Periodic2): number {
-  if (!p || typeof p !== 'object') throw new RangeError('gradient2: invalid Periodic2');
+  if (!p || typeof p !== 'object' || Array.isArray(p)) {
+    throw new RangeError('gradient2: invalid Periodic2');
+  }
   const px = p.periodX;
   const py = p.periodY;
   return gradientKernel(seed32, wrap(x, px), wrap(y, py), px, py);
@@ -176,7 +180,9 @@ export function gradient2d(
   if (!out || typeof out.length !== 'number' || out.length < 3) {
     throw new RangeError('gradient2d: out must have length >= 3');
   }
-  if (!p || typeof p !== 'object') throw new RangeError('gradient2d: invalid Periodic2');
+  if (!p || typeof p !== 'object' || Array.isArray(p)) {
+    throw new RangeError('gradient2d: invalid Periodic2');
+  }
   const px = p.periodX;
   const py = p.periodY;
   x = wrap(x, px);

@@ -432,13 +432,17 @@ describe('render-fauna (#1304, ?flags=fauna)', () => {
       expect(fallbackViewports).toEqual([[0, 0, 1280, 720, 0, 1]]);
       expect(fallbackScissors).toEqual([[0, 0, 1280, 720]]);
 
-      // 6) WGSL guards against pow(0) UB, zero-length normal/sunDir, and partial internalSize.
+      // 6) WGSL guards against pow(0) UB, zero-length normal/sunDir, partial internalSize, and fragment discard.
       expect(FAUNA_SHADER_WGSL).toContain('sunLen > 1e-6');
       expect(FAUNA_SHADER_WGSL).toContain('nLen > 1e-6');
       expect(FAUNA_SHADER_WGSL).toContain(
         'frame.internalSize.x > 0.5 && frame.internalSize.y > 0.5',
       );
       expect(FAUNA_SHADER_WGSL).toContain('let fresnel = omv * omv * omv;');
+      expect(FAUNA_SHADER_WGSL).toContain('if (distFade <= 0.01)');
+      expect(FAUNA_SHADER_WGSL).toContain('ambientSampleParams.x > 0.0');
+      expect(FAUNA_SHADER_WGSL).toContain('rawNdotL > -0.35');
+      expect(FAUNA_SHADER_WGSL).not.toContain('discard;');
       expect(FAUNA_SHADER_WGSL).not.toContain(
         'pow(clamp(1.0 - max(dot(N, V), 0.0), 0.0, 1.0), 3.0)',
       );
@@ -475,6 +479,116 @@ describe('render-fauna (#1304, ?flags=fauna)', () => {
       expect(syncPipelineCalls).toBe(1);
       expect(() => syncPass.destroy()).not.toThrow();
       expect(faunaBuffersDestroyed).toBe(4);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('caches fauna-params writes when inputs match and re-uploads after destroy()->re-init()', async () => {
+    const small = ringSpecFromName('amber-hollow', presets.small).spec;
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', {
+      VERTEX: 0x20,
+      INDEX: 0x10,
+      UNIFORM: 0x40,
+      STORAGE: 0x80,
+      COPY_DST: 0x08,
+    });
+    vi.stubGlobal('GPUTextureUsage', {
+      COPY_DST: 0x02,
+      TEXTURE_BINDING: 0x04,
+      RENDER_ATTACHMENT: 0x10,
+    });
+
+    const paramsWrites: number[] = [];
+    const makeDevice = () =>
+      ({
+        createShaderModule: () => ({}),
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createRenderPipelineAsync: async () => ({}),
+        createBuffer: (desc: GPUBufferDescriptor) => ({ label: desc.label ?? '', destroy() {} }),
+        createTexture: () => ({ createView: () => ({}), destroy() {} }),
+        createSampler: () => ({}),
+        createBindGroup: () => ({}),
+        queue: {
+          writeBuffer(buf: { label?: string }) {
+            if (buf.label === 'fauna-params') {
+              paramsWrites.push(1);
+            }
+          },
+          writeTexture() {},
+        },
+      }) as unknown as GPUDevice;
+
+    try {
+      const dev1 = makeDevice();
+      const pass = new FaunaPass();
+      await pass.init(dev1, small);
+      const cam = { ts0: 10, s: 0, u: 0, h: 10 };
+      pass.setFaunaBatch(
+        buildFaunaBatchFromItems('params-cache-test', [
+          { ts0: 10, s: 18, u: 2, h: 10, yawRad: 0, speedMps: 3, bodyPlan: 'grazer' },
+        ]),
+      );
+
+      const noopEnc = {
+        setViewport() {},
+        setScissorRect() {},
+        setPipeline() {},
+        setBindGroup() {},
+        setVertexBuffer() {},
+        setIndexBuffer() {},
+        drawIndexed() {},
+        end() {},
+      } as unknown as GPURenderPassEncoder;
+      const ctx = {
+        width: 1280,
+        height: 720,
+        timeS: 4.5,
+        view: { ...cam, yaw: 0, pitch: 0 },
+        origin: cam,
+        frameUniforms: {} as GPUBuffer,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        encoder: { beginRenderPass: () => noopEnc } as unknown as GPUCommandEncoder,
+        sharedColorPass: { encoder: noopEnc, hasDepth: true },
+      } as unknown as FrameContext;
+
+      pass.encode(ctx);
+      expect(paramsWrites.length).toBe(1);
+
+      // Identical frame parameters must skip redundant fauna-params queue.writeBuffer.
+      pass.encode(ctx);
+      expect(paramsWrites.length).toBe(1);
+
+      // Changing draw distance or reduced-motion invalidates cached params once.
+      pass.setDrawDistanceM(260);
+      pass.encode(ctx);
+      expect(paramsWrites.length).toBe(2);
+
+      pass.setReducedMotion(true);
+      pass.encode(ctx);
+      expect(paramsWrites.length).toBe(3);
+      pass.encode(ctx);
+      expect(paramsWrites.length).toBe(3);
+
+      // A paused clock at a time that is not exact in f32 (0.1 s) must still hit the cache.
+      const pausedCtx = { ...ctx, timeS: 0.1 } as unknown as FrameContext;
+      pass.encode(pausedCtx);
+      expect(paramsWrites.length).toBe(4);
+      pass.encode(pausedCtx);
+      pass.encode(pausedCtx);
+      expect(paramsWrites.length).toBe(4);
+
+      // destroy()->init() resets cache so identical params re-upload to fresh buffer.
+      pass.destroy();
+      const dev2 = makeDevice();
+      await pass.init(dev2, small);
+      pass.encode(ctx);
+      expect(paramsWrites.length).toBe(5);
+
+      pass.destroy();
     } finally {
       vi.unstubAllGlobals();
     }
