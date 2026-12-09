@@ -407,6 +407,12 @@ interface ArtifactMarkerSlot {
   lastOpacity: string;
   halfW: number;
   halfH: number;
+  projX: number;
+  projY: number;
+  projDeg: number;
+  projOff: boolean;
+  sizeDirty: boolean;
+  visibleThisFrame: boolean;
 }
 
 const DEFAULT_COUNTS: PhysicalArtifactsCounts = {
@@ -611,15 +617,25 @@ const panel: Panel = {
       const circM = ringCircumferenceM(radiusM, state.ring.circumferenceM);
       const pose = readPose();
       const count = Math.min(slots.length, artifacts.length);
+      // Pass 1 (write-only): project artifacts and update DOM text/visibility/attrs before
+      // measuring geometry so dirty markers incur at most one batched reflow and measure after
+      // label/distance updates (#1182).
+      let anySizeDirty = false;
       for (let i = 0; i < slots.length; i++) {
         const slot = slots[i];
         if (!slot) continue;
         if (i >= count || !pose) {
           if (!slot.button.hidden) slot.button.hidden = true;
+          slot.visibleThisFrame = false;
+          slot.sizeDirty = false;
           continue;
         }
         const item = artifacts[i];
-        if (!item) continue;
+        if (!item) {
+          slot.visibleThisFrame = false;
+          slot.sizeDirty = false;
+          continue;
+        }
         slot.artifactId = item.id;
         projectRingPosInto(
           pose,
@@ -631,15 +647,19 @@ const panel: Panel = {
           projScratch,
           DEFAULT_MARKER_MARGIN_PX,
         );
-        if (slot.button.hidden) {
+        const wasHidden = slot.button.hidden;
+        if (wasHidden) {
           slot.button.hidden = false;
           slot.halfW = 0;
           slot.halfH = 0;
         }
-        if (slot.halfW === 0 || slot.lastLabel !== item.label) {
-          slot.halfW = slot.button.offsetWidth * 0.5;
-          slot.halfH = slot.button.offsetHeight * 0.5;
-        }
+        slot.visibleThisFrame = true;
+        slot.projX = projScratch.x;
+        slot.projY = projScratch.y;
+        slot.projDeg = projScratch.arrowDeg;
+        slot.projOff = projScratch.offScreen;
+
+        let sizeDirty = Boolean(wasHidden) || slot.halfW === 0;
         if (slot.lastKind !== item.kind) {
           slot.lastKind = item.kind;
           slot.button.dataset.kind = item.kind;
@@ -652,6 +672,7 @@ const panel: Panel = {
         if (slot.lastLabel !== item.label) {
           slot.lastLabel = item.label;
           setText(slot.label, item.label);
+          sizeDirty = true;
         }
         const dText = Number.isFinite(projScratch.distanceM)
           ? formatLength(projScratch.distanceM)
@@ -659,7 +680,7 @@ const panel: Panel = {
         if (slot.lastDist !== dText) {
           slot.lastDist = dText;
           setText(slot.dist, dText);
-          slot.halfW = slot.button.offsetWidth * 0.5;
+          sizeDirty = true;
         }
         const opacity = String(artifactMarkerOpacityForPatina(item.patina, item.kind));
         if (slot.lastOpacity !== opacity) {
@@ -676,16 +697,36 @@ const panel: Panel = {
             slot.arrow.setAttribute('hidden', '');
             slot.icon.removeAttribute('hidden');
           }
+          sizeDirty = true;
         }
-        const tx = Math.round(projScratch.x - slot.halfW);
-        const ty = Math.round(projScratch.y - slot.halfH);
+        slot.sizeDirty = sizeDirty;
+        if (sizeDirty) anySizeDirty = true;
+      }
+
+      // Pass 2 (read-only): measure dirty marker dimensions in a single batched pass.
+      if (anySizeDirty) {
+        for (let i = 0; i < count; i++) {
+          const slot = slots[i];
+          if (!slot?.visibleThisFrame || !slot.sizeDirty) continue;
+          slot.halfW = slot.button.offsetWidth * 0.5;
+          slot.halfH = slot.button.offsetHeight * 0.5;
+          slot.sizeDirty = false;
+        }
+      }
+
+      // Pass 3 (write-only): apply screen transforms without reading layout.
+      for (let i = 0; i < count; i++) {
+        const slot = slots[i];
+        if (!slot?.visibleThisFrame) continue;
+        const tx = Math.round(slot.projX - slot.halfW);
+        const ty = Math.round(slot.projY - slot.halfH);
         if (tx !== slot.lastX || ty !== slot.lastY) {
           slot.lastX = tx;
           slot.lastY = ty;
           slot.button.style.transform = `translate3d(${tx}px, ${ty}px, 0)`;
         }
-        if (projScratch.offScreen) {
-          const deg = Math.round(projScratch.arrowDeg);
+        if (slot.projOff) {
+          const deg = Math.round(slot.projDeg);
           if (deg !== slot.lastDeg) {
             slot.lastDeg = deg;
             slot.arrow.style.transform = `rotate(${deg}deg)`;
@@ -770,6 +811,12 @@ const panel: Panel = {
           lastOpacity: '',
           halfW: 0,
           halfH: 0,
+          projX: 0,
+          projY: 0,
+          projDeg: 0,
+          projOff: false,
+          sizeDirty: false,
+          visibleThisFrame: false,
         });
       }
 
