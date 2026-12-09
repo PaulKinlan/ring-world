@@ -5,6 +5,10 @@
 
 const ECO_TWO_PI: f32 = 6.283185307179586;
 
+// Pipeline specialization overrides (slot default: all 3 species active, full motion).
+override ECO_KIND_MASK: u32 = 7u;
+override ECO_REDUCED_MOTION: bool = false;
+
 struct EcologyUniforms {
   // xyz: camera torus wrap fractions in [0, 1), w: timeS
   camWrap: vec4<f32>,
@@ -61,20 +65,48 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   let baseId = iid * 7u + seedSalt + 29u;
 
   // Partition instances deterministically:
-  //   0.00..0.44: seasonal canopy bloom pollen & nectar motes
-  //   0.44..0.78: ground/meadow seed-head drift & bioturbation plumes
-  //   0.78..1.00: shaded moisture spores & dusk glints
+  //   0.00..0.44: seasonal canopy bloom pollen & nectar motes (mask bit 0 = 1u)
+  //   0.44..0.78: ground/meadow seed-head drift & bioturbation plumes (mask bit 1 = 2u)
+  //   0.78..1.00: shaded moisture spores & dusk glints (mask bit 2 = 4u)
   let kindSel = ecoHash(baseId + 6u);
-  let isBloom = kindSel < 0.44;
-  let isSpore = kindSel >= 0.44 && kindSel < 0.78;
+  var isBloom = false;
+  var isSpore = false;
+  var gain = eco.gains.z;
 
-  var gain = 0.0;
-  if (isBloom) {
+  if (ECO_KIND_MASK == 1u) {
+    if (kindSel >= 0.44) {
+      return out;
+    }
+    isBloom = true;
     gain = eco.gains.y;
-  } else if (isSpore) {
+  } else if (ECO_KIND_MASK == 2u) {
+    if (kindSel < 0.44 || kindSel >= 0.78) {
+      return out;
+    }
+    isSpore = true;
     gain = eco.gains.x;
-  } else {
+  } else if (ECO_KIND_MASK == 4u) {
+    if (kindSel < 0.78) {
+      return out;
+    }
     gain = eco.gains.z;
+  } else {
+    isBloom = kindSel < 0.44;
+    isSpore = !isBloom && kindSel < 0.78;
+    if ((ECO_KIND_MASK & 1u) == 0u && isBloom) {
+      return out;
+    }
+    if ((ECO_KIND_MASK & 2u) == 0u && isSpore) {
+      return out;
+    }
+    if ((ECO_KIND_MASK & 4u) == 0u && !isBloom && !isSpore) {
+      return out;
+    }
+    if (isBloom) {
+      gain = eco.gains.y;
+    } else if (isSpore) {
+      gain = eco.gains.x;
+    }
   }
   if (gain <= 0.002) {
     return out;
@@ -96,28 +128,32 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   let t = eco.camWrap.w * driftScale;
   let boxXY = max(eco.box.x, 1e-4);
   let boxZ = max(eco.box.y, 1e-4);
+  let invBoxXY = 1.0 / boxXY;
+  let invBoxZ = 1.0 / boxZ;
   let wind = frame.wind.xy;
 
-  var driftS = (wind.x * (0.28 + 0.35 * h3) + (h4 - 0.5) * 0.25) * t / boxXY;
-  var driftU = (wind.y * (0.28 + 0.35 * h3) + (h5 - 0.5) * 0.25) * t / boxXY;
+  var driftS = 0.0;
+  var driftU = 0.0;
   var driftH = 0.0;
 
   if (isBloom) {
     // Rising thermal pollen eddies modulated cleanly by seasonal wind.
-    driftS += sin(t * (0.20 + 0.16 * h4) + h3 * ECO_TWO_PI) * 0.50 / boxXY;
-    driftU += cos(t * (0.18 + 0.14 * h5) + h4 * ECO_TWO_PI) * 0.50 / boxXY;
-    driftH = (0.04 * t + sin(t * (0.22 + 0.15 * h3) + h5 * ECO_TWO_PI) * 0.32) / boxZ;
+    driftS = (wind.x * (0.28 + 0.35 * h3) + (h4 - 0.5) * 0.25) * t * invBoxXY
+      + sin(t * (0.20 + 0.16 * h4) + h3 * ECO_TWO_PI) * 0.50 * invBoxXY;
+    driftU = (wind.y * (0.28 + 0.35 * h3) + (h5 - 0.5) * 0.25) * t * invBoxXY
+      + cos(t * (0.18 + 0.14 * h5) + h4 * ECO_TWO_PI) * 0.50 * invBoxXY;
+    driftH = (0.04 * t + sin(t * (0.22 + 0.15 * h3) + h5 * ECO_TWO_PI) * 0.32) * invBoxZ;
   } else if (isSpore) {
     // Grazing-disturbed seed tufts settling gently across meadow grass.
     let gustMul = 0.55 + 0.65 * max(frame.wind.z, 0.0);
-    driftS = (wind.x * gustMul + 0.35 * (h4 - 0.5)) * t / boxXY;
-    driftU = (wind.y * gustMul + 0.35 * (h5 - 0.5)) * t / boxXY;
-    driftH = (-0.08 * (0.5 + h3) * t + cos(t * 0.35 + h4 * ECO_TWO_PI) * 0.28) / boxZ;
+    driftS = (wind.x * gustMul + 0.35 * (h4 - 0.5)) * t * invBoxXY;
+    driftU = (wind.y * gustMul + 0.35 * (h5 - 0.5)) * t * invBoxXY;
+    driftH = (-0.08 * (0.5 + h3) * t + cos(t * 0.35 + h4 * ECO_TWO_PI) * 0.28) * invBoxZ;
   } else {
     // Moist twilight spores hovering slowly in sheltered pockets.
-    driftS = (wind.x * 0.14 * t + sin(t * 0.24 + h4 * ECO_TWO_PI) * 0.75) / boxXY;
-    driftU = (wind.y * 0.14 * t + cos(t * 0.21 + h5 * ECO_TWO_PI) * 0.75) / boxXY;
-    driftH = sin(t * 0.28 + h3 * ECO_TWO_PI) * 0.35 / boxZ;
+    driftS = (wind.x * 0.14 * t + sin(t * 0.24 + h4 * ECO_TWO_PI) * 0.75) * invBoxXY;
+    driftU = (wind.y * 0.14 * t + cos(t * 0.21 + h5 * ECO_TWO_PI) * 0.75) * invBoxXY;
+    driftH = sin(t * 0.28 + h3 * ECO_TWO_PI) * 0.35 * invBoxZ;
   }
 
   let wrapS = fract(h0 + driftS - eco.camWrap.x) - 0.5;
@@ -129,11 +165,16 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   if (fwdDist < 0.45) {
     return out;
   }
+  let maxDist = boxXY * 0.48;
+  let maxZ = boxZ * 0.49;
   let dist2 = dot(rel, rel);
-  let dist = sqrt(max(dist2, 1e-8));
+  if (dist2 <= 1.21 || dist2 >= maxDist * maxDist || abs(rel.z) >= maxZ) {
+    return out;
+  }
+  let dist = sqrt(dist2);
   let nearFade = smoothstep(1.1, 3.0, dist);
-  let farFade = 1.0 - smoothstep(boxXY * 0.32, boxXY * 0.48, dist);
-  let zFade = 1.0 - smoothstep(boxZ * 0.34, boxZ * 0.49, abs(rel.z));
+  let farFade = 1.0 - smoothstep(boxXY * 0.32, maxDist, dist);
+  let zFade = 1.0 - smoothstep(boxZ * 0.34, maxZ, abs(rel.z));
   let envFade = nearFade * farFade * zFade;
   if (envFade <= 0.002) {
     return out;
@@ -163,7 +204,7 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   }
 
   let corner = ecoQuadCorner(vid);
-  let reducedMotion = eco.camUp.w > 0.5;
+  let reducedMotion = ECO_REDUCED_MOTION || eco.camUp.w > 0.5;
   let stressMix = clamp(eco.gains.w, 0.0, 1.0);
   let springWarm = clamp(0.5 + 0.5 * eco.starTint.w, 0.0, 1.0);
   let dryShift = vec3<f32>(0.92, 0.78, 0.54);
@@ -201,9 +242,9 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
     shape = 0.0;
   }
 
-  let stretch = select(vec2<f32>(1.0, 1.0), vec2<f32>(1.48, 0.60), shape > 0.5);
-  var rotQ = corner * stretch;
-  if (shape > 0.5) {
+  var rotQ = corner;
+  if ((ECO_KIND_MASK & 2u) != 0u && shape > 0.5) {
+    rotQ = corner * vec2<f32>(1.48, 0.60);
     let angle = select(t * (0.25 + 0.35 * h4), 0.0, reducedMotion) + h5 * ECO_TWO_PI;
     let ca = cos(angle);
     let sa = sin(angle);
@@ -240,7 +281,12 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let w2 = w * w;
   let w4 = w2 * w2;
   let w8 = w4 * w4;
-  let isSeed = in.shape > 0.5;
+  var isSeed = false;
+  if (ECO_KIND_MASK == 2u) {
+    isSeed = true;
+  } else if ((ECO_KIND_MASK & 2u) != 0u) {
+    isSeed = in.shape > 0.5;
+  }
   let falloff = select(w4 * w, w4, isSeed);
   let core = (w8 * w4 * w2) * select(0.70, 0.36, isSeed);
   return vec4<f32>(in.color * (falloff + core), 0.0);

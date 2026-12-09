@@ -488,4 +488,140 @@ describe('render-ecology CPU math, WGSL source, discovery, and pass lifecycle', 
     expect(pass.lastSkipReason).toBe('uninitialized');
     expect(() => pass.destroy()).not.toThrow();
   });
+
+  it('specializes ECO_KIND_MASK & ECO_REDUCED_MOTION with async dedupe, retry, cancel, ro-depth, altitude skip, and sync fallback', async () => {
+    expect(ECOLOGY_SHADER_WGSL).toContain('override ECO_KIND_MASK: u32 = 7u;');
+    expect(ECOLOGY_SHADER_WGSL).toContain('override ECO_REDUCED_MOTION: bool = false;');
+
+    const pendingSpecs: Array<{
+      desc: GPURenderPipelineDescriptor;
+      resolve: (p: GPURenderPipeline) => void;
+      reject: (e: unknown) => void;
+    }> = [];
+    const baseDepthless = { tag: 'base-depthless' } as unknown as GPURenderPipeline;
+    const baseRoDepth = { tag: 'base-ro-depth' } as unknown as GPURenderPipeline;
+    const boundPipes: GPURenderPipeline[] = [];
+    let failNextSpec = false;
+
+    const rpEnc = {
+      setPipeline: vi.fn((p: GPURenderPipeline) => boundPipes.push(p)),
+      setBindGroup: vi.fn(),
+      draw: vi.fn(),
+      end: vi.fn(),
+    };
+    const sharedEnc = {
+      setViewport: vi.fn(),
+      setScissorRect: vi.fn(),
+      setPipeline: vi.fn((p: GPURenderPipeline) => boundPipes.push(p)),
+      setBindGroup: vi.fn(),
+      draw: vi.fn(),
+    };
+
+    const device = {
+      createShaderModule: vi.fn(() => ({}) as GPUShaderModule),
+      createBindGroupLayout: vi.fn(() => ({}) as GPUBindGroupLayout),
+      createPipelineLayout: vi.fn(() => ({}) as GPUPipelineLayout),
+      createRenderPipeline: vi.fn((desc: GPURenderPipelineDescriptor) => ({
+        tag: `sync:${desc.label ?? 'pipe'}`,
+      })),
+      createRenderPipelineAsync: vi.fn((desc: GPURenderPipelineDescriptor) => {
+        if (desc.label === 'ecology') return Promise.resolve(baseDepthless);
+        if (desc.label === 'ecology (ro-depth)') return Promise.resolve(baseRoDepth);
+        if (failNextSpec) {
+          failNextSpec = false;
+          return Promise.reject(new Error('transient ecology spec compile error'));
+        }
+        return new Promise<GPURenderPipeline>((resolve, reject) => {
+          pendingSpecs.push({ desc, resolve, reject });
+        });
+      }),
+      createBindGroup: vi.fn(() => ({}) as GPUBindGroup),
+      createBuffer: vi.fn(() => ({ destroy: vi.fn() })),
+      queue: { writeBuffer: vi.fn() },
+    } as unknown as GPUDevice;
+
+    const pass = createEcologyPass() as EcologyPass;
+    const ring = debugRing();
+    await pass.init(device, ring);
+
+    // 1. Altitude >= ECOLOGY_ALTITUDE_FADE_END_M short-circuits before uniform upload.
+    pass.setDebugOverride({ altitudeM: ECOLOGY_ALTITUDE_FADE_END_M });
+    pass.encode(makeCtx(rpEnc));
+    expect(pass.lastSkipReason).toBe('altitude');
+    expect(device.queue.writeBuffer).not.toHaveBeenCalled();
+
+    // 2. Transient rejection clears pending flag so subsequent frame retries while drawing with baseDepthless.
+    pass.setDebugOverride({
+      altitudeM: 4,
+      biomass: 0.9,
+      bloom: 0,
+      faunaActivity: 0.9,
+      moisture: 0,
+    });
+    failNextSpec = true;
+    pass.encode(makeCtx(rpEnc));
+    expect(pass.lastActive).toBe(true);
+    expect(boundPipes.at(-1)).toBe(baseDepthless);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Subsequent repeated encodes deduplicate into a single in-flight request (mask 6 = spore | mist) and check dedupe:
+    pass.encode(makeCtx(rpEnc));
+    pass.encode(makeCtx(rpEnc));
+    expect(pendingSpecs.length).toBe(1);
+    const req0 = pendingSpecs[0];
+    expect(req0?.desc.vertex.constants?.ECO_KIND_MASK).toBe(6);
+    expect(req0?.desc.vertex.constants?.ECO_REDUCED_MOTION).toBe(0);
+    expect(req0?.desc.fragment?.constants).toEqual({
+      ECO_KIND_MASK: req0?.desc.vertex.constants?.ECO_KIND_MASK,
+    });
+    expect(boundPipes.at(-1)).toBe(baseDepthless);
+
+    const specStandalone = { tag: 'spec-standalone' } as unknown as GPURenderPipeline;
+    req0?.resolve(specStandalone);
+    await Promise.resolve();
+    await Promise.resolve();
+    pass.encode(makeCtx(rpEnc));
+    expect(boundPipes.at(-1)).toBe(specStandalone);
+
+    // 3. Read-only sharedColorPass + reducedMotion uses `(ro-depth)` specialization cache & aborts cleanly on destroy().
+    pass.setReducedMotion(true);
+    pass.encode(
+      makeCtx(rpEnc, {
+        sharedColorPass: {
+          encoder: sharedEnc as unknown as GPURenderPassEncoder,
+          hasDepth: true,
+          hasReadOnlyDepth: true,
+        },
+      }),
+    );
+    expect(pendingSpecs.length).toBe(2);
+    expect(pendingSpecs[1]?.desc.vertex.constants?.ECO_REDUCED_MOTION).toBe(1);
+    expect(pendingSpecs[1]?.desc.depthStencil?.depthCompare).toBe('always');
+    expect(boundPipes.at(-1)).toBe(baseRoDepth);
+
+    pass.destroy();
+    const staleRo = { tag: 'stale-ro' } as unknown as GPURenderPipeline;
+    pendingSpecs[1]?.resolve(staleRo);
+    await Promise.resolve();
+
+    // 4. Sync-only fallback compiles and binds the specialized pipeline on frame 0.
+    const syncDevice = {
+      ...device,
+      createRenderPipelineAsync: undefined,
+    } as unknown as GPUDevice;
+    await pass.init(syncDevice, ring);
+    pass.setReducedMotion(true);
+    pass.setDebugOverride({
+      altitudeM: 4,
+      biomass: 0.9,
+      bloom: 0,
+      faunaActivity: 0.9,
+      moisture: 0,
+    });
+    boundPipes.length = 0;
+    pass.encode(makeCtx(rpEnc));
+    expect((boundPipes.at(-1) as unknown as { tag?: string })?.tag).toContain('sync:ecology-spec-');
+    pass.destroy();
+  });
 });

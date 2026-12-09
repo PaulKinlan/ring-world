@@ -276,34 +276,23 @@ export function packEcologyUniformsInto(
       ? Math.min(blend.pulseHz, ECOLOGY_WCAG_MAX_PULSE_HZ)
       : 0;
 
-  // vec4[2]: camRight + driftScale
-  writeNormalizedBasisVec(
-    rx,
-    ry,
-    rz,
-    0,
-    -1,
-    0,
-    out,
-    8,
-    Number.isFinite(blend?.driftScale) ? Math.max(0, blend.driftScale) : 1,
-  );
+  // vec4[2]: camRight + driftScale (rx, ry, rz is unit length from cos/sin(safeYaw))
+  out[8] = rx === 0 ? 0 : rx;
+  out[9] = ry === 0 ? 0 : ry;
+  out[10] = 0;
+  out[11] = Number.isFinite(blend?.driftScale) ? Math.max(0, blend.driftScale) : 1;
 
-  // vec4[3]: camUp + reducedMotion (0 or 1)
-  writeNormalizedBasisVec(ux, uy, uz, 0, 0, 1, out, 12, reducedMotion ? 1 : 0);
+  // vec4[3]: camUp + reducedMotion (0 or 1) (F x R of orthogonal unit vectors is unit length)
+  out[12] = ux === 0 ? 0 : ux;
+  out[13] = uy === 0 ? 0 : uy;
+  out[14] = uz === 0 ? 0 : uz;
+  out[15] = reducedMotion ? 1 : 0;
 
-  // vec4[4]: camFwd + seasonCos
-  writeNormalizedBasisVec(
-    fx,
-    fy,
-    fz,
-    1,
-    0,
-    0,
-    out,
-    16,
-    Number.isFinite(blend?.seasonCos) ? blend.seasonCos : 1,
-  );
+  // vec4[4]: camFwd + seasonCos (fx, fy, fz is unit length from cos/sin(safeYaw, safePitch))
+  out[16] = fx === 0 ? 0 : fx;
+  out[17] = fy === 0 ? 0 : fy;
+  out[18] = fz === 0 ? 0 : fz;
+  out[19] = Number.isFinite(blend?.seasonCos) ? blend.seasonCos : 1;
 
   // vec4[5]: gains (sporeGain, bloomGain, mistGain, stressMix)
   out[20] = clamp01(blend?.sporeGain);
