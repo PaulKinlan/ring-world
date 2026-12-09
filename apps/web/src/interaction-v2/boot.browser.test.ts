@@ -44,7 +44,7 @@ describe('interaction-v2 browser integration', () => {
     document.body.append(ui);
     cleanups.push(() => ui.remove());
 
-    const buf = new SharedArrayBuffer(INPUT_SNAPSHOT_BYTES);
+    const buf = new ArrayBuffer(INPUT_SNAPSHOT_BYTES);
     const input = startInput(canvas, buf, {
       bindings: defaultBindings,
       lockOnClick: false,
