@@ -109,6 +109,8 @@ fn csReduce(@builtin(local_invocation_index) li: u32) {
 
   let prevRaw = state[0].x;
   let prev = select(params.limits.w, prevRaw, prevRaw > 0.0);
+  let loExp = min(params.limits.y, params.limits.z);
+  let hiExp = max(params.limits.y, params.limits.z);
   var targetExp = prev;
   let minLog2 = params.logRange.x;
   let rangeLog2 = params.logRange.y - minLog2;
@@ -133,10 +135,10 @@ fn csReduce(@builtin(local_invocation_index) li: u32) {
     }
     if (weightSum > 0.0) {
       let avgLum = exp2(weightedLog2 / weightSum);
-      targetExp = clamp(params.logRange.w / max(avgLum, 1e-6), params.limits.y, params.limits.z);
+      targetExp = clamp(params.logRange.w / max(avgLum, 1e-6), loExp, hiExp);
     }
   } else if (params.sampling.w > 0.5) {
-    targetExp = clamp(params.limits.w, params.limits.y, params.limits.z);
+    targetExp = clamp(params.limits.w, loExp, hiExp);
   }
 
   let dt = params.limits.x;
@@ -152,7 +154,7 @@ fn csReduce(@builtin(local_invocation_index) li: u32) {
       let alpha = 1.0 - exp(-dt / tau);
       let curLog = log2(max(prev, 1e-6));
       let tgtLog = log2(max(targetExp, 1e-6));
-      adapted = clamp(exp2(mix(curLog, tgtLog, alpha)), params.limits.y, params.limits.z);
+      adapted = clamp(exp2(mix(curLog, tgtLog, alpha)), loExp, hiExp);
     }
   }
 
@@ -165,8 +167,17 @@ function clamp(x: number, lo: number, hi: number): number {
   return Math.min(hi, Math.max(lo, x));
 }
 
-function finiteOr(v: number, fallback: number): number {
-  return Number.isFinite(v) ? v : fallback;
+function finiteOr(v: number | undefined, fallback: number): number {
+  return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+}
+
+function safeDestroy(resource: { destroy(): void } | null | undefined): void {
+  if (!resource) return;
+  try {
+    resource.destroy();
+  } catch {
+    // Ignore lost-device destroy errors during teardown.
+  }
 }
 
 /** Rec.709 linear luminance. */
@@ -198,20 +209,23 @@ export function exposureRangeForRing(
   let minLog2 = -8.0;
   let maxLog2 = 8.0;
   let artificialFloorShift = 0.0;
-  if (ring.light.kind === 'squares') {
+  const light = ring?.light;
+  if (light?.kind === 'squares') {
     // Shadow-plate rings pair deep abrupt dusk/eclipse under the plate with a bright lit arch.
     minLog2 = -9.0;
     maxLog2 = 9.0;
-  } else if (ring.light.kind === 'artificial') {
-    const rawCond = ring.light.artificial.condition;
-    const cond = Number.isFinite(rawCond) ? clamp(rawCond, 0.125, 1.0) : 1.0;
+  } else if (light?.kind === 'artificial') {
+    const rawCond = light.artificial?.condition;
+    const cond =
+      typeof rawCond === 'number' && Number.isFinite(rawCond) ? clamp(rawCond, 0.125, 1.0) : 1.0;
     const condShift = Math.log2(cond);
     minLog2 = -10.0 + condShift;
     maxLog2 = 6.0 + 0.5 * condShift;
     artificialFloorShift = clamp(condShift * 0.25, MIN_ARTIFICIAL_EXPOSURE_SHIFT_LOG2, 0.0);
   }
-  const rawLum = ring.star.luminositySun;
-  const safeLum = Number.isFinite(rawLum) ? Math.max(rawLum, 0.005) : 1.0;
+  const rawLum = ring?.star?.luminositySun;
+  const safeLum =
+    typeof rawLum === 'number' && Number.isFinite(rawLum) ? Math.max(rawLum, 0.005) : 1.0;
   const lumShift = clamp(Math.log2(safeLum) * 0.25, -2.0, 2.0);
   const minLog2Lum = minLog2 + lumShift;
   const maxLog2Lum = maxLog2 + lumShift;
@@ -268,6 +282,8 @@ export function isInsideStarDisc(
   exclusionScale: number = DEFAULT_EXPOSURE_CONFIG.starExclusionScale,
 ): boolean {
   if (
+    !rayDir ||
+    !sunDir ||
     !Number.isFinite(sunVisible) ||
     sunVisible <= 0 ||
     !Number.isFinite(angularRadiusRad) ||
@@ -304,6 +320,7 @@ export function buildLuminanceHistogram(
   },
 ): Uint32Array {
   const bins = new Uint32Array(HISTOGRAM_BINS);
+  if (!samples || !range) return bins;
   const cutoff = opts?.starRadianceCutoff ?? 2 ** (range.maxLog2Lum + 4);
   const sunDir = opts?.sunDir;
   const sunVisible = opts?.sunVisible ?? 0;
@@ -311,7 +328,8 @@ export function buildLuminanceHistogram(
   const exclusionScale = opts?.exclusionScale ?? DEFAULT_EXPOSURE_CONFIG.starExclusionScale;
 
   for (let i = 0; i < samples.length; i++) {
-    const sample = samples[i] as HistogramSample;
+    const sample = samples[i];
+    if (!sample) continue;
     if (
       sunDir &&
       sample.rayDir &&
@@ -371,31 +389,37 @@ export function computeHistogramTarget(
   bins: ArrayLike<number>,
   config: ExposureEvalConfig,
 ): HistogramTargetResult {
+  const safeCfg = config ?? (DEFAULT_EXPOSURE_CONFIG as unknown as ExposureEvalConfig);
   const keyValue =
-    Number.isFinite(config.keyValue) && config.keyValue > 0
-      ? config.keyValue
+    Number.isFinite(safeCfg.keyValue) && safeCfg.keyValue > 0
+      ? safeCfg.keyValue
       : DEFAULT_EXPOSURE_CONFIG.keyValue;
   const { minLog, maxLog, minExp, maxExp } = resolveExposureBounds(
-    config.minLog2Lum,
-    config.maxLog2Lum,
-    config.minExposure,
-    config.maxExposure,
+    safeCfg.minLog2Lum,
+    safeCfg.maxLog2Lum,
+    safeCfg.minExposure,
+    safeCfg.maxExposure,
     keyValue,
   );
   const defaultExp = clampPositiveExposure(
-    config.defaultExposure,
+    safeCfg.defaultExposure,
     DEFAULT_EXPOSURE_CONFIG.defaultExposure,
   );
-  const lowPct = clamp(finiteOr(config.lowPercentile, DEFAULT_EXPOSURE_CONFIG.lowPercentile), 0, 1);
+  const lowPct = clamp(
+    finiteOr(safeCfg.lowPercentile, DEFAULT_EXPOSURE_CONFIG.lowPercentile),
+    0,
+    1,
+  );
   const highPct = clamp(
-    Math.max(finiteOr(config.highPercentile, DEFAULT_EXPOSURE_CONFIG.highPercentile), lowPct),
+    Math.max(finiteOr(safeCfg.highPercentile, DEFAULT_EXPOSURE_CONFIG.highPercentile), lowPct),
     0,
     1,
   );
 
   let maxBin = 0;
   let rawTotal = 0;
-  for (let i = 0; i < HISTOGRAM_BINS; i++) {
+  const binLen = bins ? Math.min(HISTOGRAM_BINS, bins.length ?? 0) : 0;
+  for (let i = 0; i < binLen; i++) {
     const raw = bins[i] ?? 0;
     if (Number.isFinite(raw) && raw > 0) {
       if (raw > maxBin) maxBin = raw;
@@ -609,10 +633,10 @@ export class ExposureStage {
         ],
       });
     } catch (err) {
-      paramsBuffer?.destroy();
-      histogramBuffer?.destroy();
-      histogramSnapshotBuffer?.destroy();
-      stateBuffer?.destroy();
+      safeDestroy(paramsBuffer);
+      safeDestroy(histogramBuffer);
+      safeDestroy(histogramSnapshotBuffer);
+      safeDestroy(stateBuffer);
       throw err;
     }
   }
@@ -639,10 +663,10 @@ export class ExposureStage {
       minExp: minExposure,
       maxExp: maxExposure,
     } = resolveExposureBounds(
-      opts.range.minLog2Lum,
-      opts.range.maxLog2Lum,
-      opts.range.minExposure,
-      opts.range.maxExposure,
+      opts.range?.minLog2Lum ?? -8,
+      opts.range?.maxLog2Lum ?? 8,
+      opts.range?.minExposure,
+      opts.range?.maxExposure,
       keyValue,
     );
     const invRange = 1 / Math.max(maxLog2Lum - minLog2Lum, 1e-6);
@@ -757,10 +781,10 @@ export class ExposureStage {
   destroy(): void {
     if (this.#destroyed) return;
     this.#destroyed = true;
-    this.#paramsBuffer.destroy();
-    this.histogramBuffer.destroy();
-    this.histogramSnapshotBuffer.destroy();
-    this.stateBuffer.destroy();
+    safeDestroy(this.#paramsBuffer);
+    safeDestroy(this.histogramBuffer);
+    safeDestroy(this.histogramSnapshotBuffer);
+    safeDestroy(this.stateBuffer);
     this.#histBindGroups = new WeakMap();
     this.#histBindGroup = null;
   }

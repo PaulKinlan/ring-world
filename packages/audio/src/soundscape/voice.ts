@@ -24,9 +24,29 @@ import {
   sanitizeSoundscapeParams,
 } from './params.ts';
 import { CaveReverb } from './reverb.ts';
+import {
+  getSoundscapeVoiceWasmRuntime,
+  SOUNDSCAPE_VOICE_WASM_MAX_CHUNK,
+  type SoundscapeVoiceWasmRuntime,
+} from './voice-wasm/index.ts';
 
 const DRIP_SLOTS = 4;
 const CHORUS_SLOTS = 4;
+
+function pushSvf(dst: Float64Array, slot: number, filter: TptSvf): void {
+  const o = slot * 5;
+  dst[o] = filter.ic1;
+  dst[o + 1] = filter.ic2;
+  dst[o + 2] = filter.a1;
+  dst[o + 3] = filter.a2;
+  dst[o + 4] = filter.a3;
+}
+
+function pullSvf(src: Float64Array, slot: number, filter: TptSvf): void {
+  const o = slot * 5;
+  filter.ic1 = src[o] ?? 0;
+  filter.ic2 = src[o + 1] ?? 0;
+}
 
 export class SoundscapeVoice {
   readonly sampleRate: number;
@@ -544,6 +564,68 @@ export class SoundscapeVoice {
     const decorrAmt = mono ? 0 : 0.14 * (1 - Math.abs(p.rimPan));
     const twoPiOverSr = TWO_PI / sr;
 
+    const rt = getSoundscapeVoiceWasmRuntime();
+    if (rt !== null) {
+      this.#renderWasm(
+        rt,
+        left,
+        right,
+        count,
+        hasRight,
+        mono,
+        k,
+        dayAlpha,
+        twoPiOverSr,
+        sr,
+        rimLobe,
+        hissLfo,
+        hissLfoB,
+        folLfoL,
+        folLfoR,
+        wfChurn,
+        decorrAmt,
+        dripRate,
+        chorusRate,
+        lpL,
+        lpR,
+        rimActive,
+        hissActive,
+        foliageActive,
+        wfActive,
+        craftActive,
+        chorusNeedsLoop,
+        dripNeedsLoop,
+        reverbActive,
+        rimGL,
+        rimGR,
+        rimTot,
+        hissG,
+        caveW,
+        dripT,
+        folG,
+        chG,
+        wfGL,
+        wfGR,
+        wfTot,
+        craftG,
+        dayG,
+        tRimGL,
+        tRimGR,
+        tRimTot,
+        tHissG,
+        tCaveW,
+        tDripT,
+        tFolG,
+        tChG,
+        tWfGL,
+        tWfGR,
+        tWfTot,
+        tCraftG,
+        tDayG,
+      );
+      return;
+    }
+
     for (let i = 0; i < count; i++) {
       rimGL += (tRimGL - rimGL) * k;
       rimGR += (tRimGR - rimGR) * k;
@@ -780,6 +862,68 @@ export class SoundscapeVoice {
       this.#craftSubBand.flush();
     }
 
+    this.#finishBlock(
+      count,
+      lpL,
+      lpR,
+      rimGL,
+      rimGR,
+      rimTot,
+      hissG,
+      caveW,
+      dripT,
+      folG,
+      chG,
+      wfGL,
+      wfGR,
+      wfTot,
+      craftG,
+      dayG,
+      tRimGL,
+      tRimGR,
+      tRimTot,
+      tHissG,
+      tCaveW,
+      tDripT,
+      tFolG,
+      tChG,
+      tWfGL,
+      tWfGR,
+      tWfTot,
+      tCraftG,
+    );
+  }
+
+  #finishBlock(
+    count: number,
+    lpL: number,
+    lpR: number,
+    rimGL: number,
+    rimGR: number,
+    rimTot: number,
+    hissG: number,
+    caveW: number,
+    dripT: number,
+    folG: number,
+    chG: number,
+    wfGL: number,
+    wfGR: number,
+    wfTot: number,
+    craftG: number,
+    dayG: number,
+    tRimGL: number,
+    tRimGR: number,
+    tRimTot: number,
+    tHissG: number,
+    tCaveW: number,
+    tDripT: number,
+    tFolG: number,
+    tChG: number,
+    tWfGL: number,
+    tWfGR: number,
+    tWfTot: number,
+    tCraftG: number,
+  ): void {
     this.#rimGainL = tRimGL === 0 && rimGL < 1e-7 ? 0 : flushDenormal(rimGL);
     this.#rimGainR = tRimGR === 0 && rimGR < 1e-7 ? 0 : flushDenormal(rimGR);
     this.#rimShearTotal = tRimTot === 0 && rimTot < 1e-7 ? 0 : flushDenormal(rimTot);
@@ -796,5 +940,375 @@ export class SoundscapeVoice {
     this.#dayLpL = flushDenormal(lpL);
     this.#dayLpR = flushDenormal(lpR);
     this.frames += count;
+  }
+
+  #renderWasm(
+    rt: SoundscapeVoiceWasmRuntime,
+    left: Float32Array,
+    right: Float32Array | null,
+    count: number,
+    hasRight: boolean,
+    mono: boolean,
+    k: number,
+    dayAlpha: number,
+    twoPiOverSr: number,
+    sr: number,
+    rimLobe: number,
+    hissLfo: number,
+    hissLfoB: number,
+    folLfoL: number,
+    folLfoR: number,
+    wfChurn: number,
+    decorrAmt: number,
+    dripRate: number,
+    chorusRate: number,
+    lpL: number,
+    lpR: number,
+    rimActive: boolean,
+    hissActive: boolean,
+    foliageActive: boolean,
+    wfActive: boolean,
+    craftActive: boolean,
+    chorusNeedsLoop: boolean,
+    dripNeedsLoop: boolean,
+    reverbActive: boolean,
+    rimGL: number,
+    rimGR: number,
+    rimTot: number,
+    hissG: number,
+    caveW: number,
+    dripT: number,
+    folG: number,
+    chG: number,
+    wfGL: number,
+    wfGR: number,
+    wfTot: number,
+    craftG: number,
+    dayG: number,
+    tRimGL: number,
+    tRimGR: number,
+    tRimTot: number,
+    tHissG: number,
+    tCaveW: number,
+    tDripT: number,
+    tFolG: number,
+    tChG: number,
+    tWfGL: number,
+    tWfGR: number,
+    tWfTot: number,
+    tCraftG: number,
+    tDayG: number,
+  ): void {
+    const rng = rt.rng;
+    if (rimActive) {
+      rng[0] = this.#shearNoise.rng;
+      if (decorrAmt > 0) rng[1] = this.#shearWidthNoise.rng;
+      pushSvf(rt.svf, 0, this.#shearBandA);
+      pushSvf(rt.svf, 1, this.#shearBandB);
+      pushSvf(rt.svf, 2, this.#shearWidthBand);
+    }
+    if (hissActive) {
+      rng[2] = this.#hissNoiseL.rng;
+      rng[3] = this.#hissNoiseR.rng;
+      pushSvf(rt.svf, 3, this.#hissL);
+      pushSvf(rt.svf, 4, this.#hissR);
+    }
+    if (foliageActive) {
+      rng[4] = this.#foliageNoiseL.rng;
+      rng[5] = this.#foliageNoiseR.rng;
+      pushSvf(rt.svf, 5, this.#foliageBandL);
+      pushSvf(rt.svf, 6, this.#foliageBandR);
+    }
+    if (wfActive) {
+      rng[6] = this.#wfNoiseL.rng;
+      rng[7] = this.#wfNoiseR.rng;
+      pushSvf(rt.svf, 7, this.#wfLowBand);
+      pushSvf(rt.svf, 8, this.#wfHighL);
+      pushSvf(rt.svf, 9, this.#wfHighR);
+    }
+    if (craftActive) {
+      rng[8] = this.#craftNoiseL.rng;
+      rng[9] = this.#craftNoiseR.rng;
+      pushSvf(rt.svf, 10, this.#craftBandL);
+      pushSvf(rt.svf, 11, this.#craftBandR);
+      pushSvf(rt.svf, 12, this.#craftSubBand);
+    }
+
+    const i32 = rt.i32;
+    i32[0] = this.#nextDripSamples;
+    i32[1] = this.#nextChorusSamples;
+    i32[2] = this.#activeDrips;
+    i32[3] = this.#activeChorus;
+    i32[4] = this.#totalDripsTriggered;
+    i32[5] = this.#totalChorusTriggered;
+    i32[6] = rimActive ? 1 : 0;
+    i32[7] = hissActive ? 1 : 0;
+    i32[8] = foliageActive ? 1 : 0;
+    i32[9] = wfActive ? 1 : 0;
+    i32[10] = craftActive ? 1 : 0;
+    i32[11] = chorusNeedsLoop ? 1 : 0;
+    i32[12] = dripNeedsLoop ? 1 : 0;
+    i32[13] = reverbActive ? 1 : 0;
+    i32[14] = mono ? 1 : 0;
+    i32[15] = hasRight ? 1 : 0;
+
+    if (dripNeedsLoop) {
+      rng[10] = this.#dripRng.rng;
+      const dI32 = rt.dripI32;
+      const dF64 = rt.dripF64;
+      const dF32 = rt.dripF32;
+      for (let d = 0; d < DRIP_SLOTS; d++) {
+        const active = this.#dripActive[d] ?? 0;
+        dI32[d * 16] = active;
+        if (active !== 0) {
+          dF64[d * 8 + 1] = this.#dripPhase[d] ?? 0;
+          dF64[d * 8 + 2] = this.#dripFreqHz[d] ?? 800;
+          dF64[d * 8 + 3] = this.#dripEndHz[d] ?? 1200;
+          dF64[d * 8 + 4] = this.#dripEnv[d] ?? 0;
+          dF64[d * 8 + 5] = this.#dripDecay[d] ?? 0.99;
+          dF32[d * 16 + 12] = this.#dripGainL[d] ?? Math.SQRT1_2;
+          dF32[d * 16 + 13] = this.#dripGainR[d] ?? Math.SQRT1_2;
+        }
+      }
+    }
+
+    if (chorusNeedsLoop) {
+      rng[11] = this.#chorusRng.rng;
+      const cI32 = rt.chorusI32;
+      const cF32 = rt.chorusF32;
+      const cF64 = rt.chorusF64;
+      for (let c = 0; c < CHORUS_SLOTS; c++) {
+        const active = this.#chActive[c] ?? 0;
+        cI32[c * 20] = active;
+        if (active !== 0) {
+          cI32[c * 20 + 1] = this.#chAge[c] ?? 0;
+          cI32[c * 20 + 2] = this.#chAttackSamples[c] ?? 64;
+          cF32[c * 20 + 3] = this.#chModRatio[c] ?? 1.5;
+          cF64[c * 10 + 2] = this.#chPhase[c] ?? 0;
+          cF64[c * 10 + 3] = this.#chModPhase[c] ?? 0;
+          cF64[c * 10 + 4] = this.#chFreqHz[c] ?? 2600;
+          cF64[c * 10 + 5] = this.#chEndHz[c] ?? 3000;
+          cF64[c * 10 + 6] = this.#chEnv[c] ?? 0;
+          cF64[c * 10 + 7] = this.#chDecay[c] ?? 0.995;
+          cF32[c * 20 + 16] = this.#chGainL[c] ?? Math.SQRT1_2;
+          cF32[c * 20 + 17] = this.#chGainR[c] ?? Math.SQRT1_2;
+        }
+      }
+    }
+
+    const f64 = rt.f64;
+    f64[0] = k;
+    f64[1] = dayAlpha;
+    f64[2] = twoPiOverSr;
+    f64[3] = sr;
+    f64[4] = rimLobe;
+    f64[5] = hissLfo;
+    f64[6] = hissLfoB;
+    f64[7] = folLfoL;
+    f64[8] = folLfoR;
+    f64[9] = wfChurn;
+    f64[10] = decorrAmt;
+    f64[11] = dripRate;
+    f64[12] = chorusRate;
+    f64[13] = rimGL;
+    f64[14] = rimGR;
+    f64[15] = rimTot;
+    f64[16] = hissG;
+    f64[17] = caveW;
+    f64[18] = dripT;
+    f64[19] = folG;
+    f64[20] = chG;
+    f64[21] = wfGL;
+    f64[22] = wfGR;
+    f64[23] = wfTot;
+    f64[24] = craftG;
+    f64[25] = dayG;
+    f64[26] = tRimGL;
+    f64[27] = tRimGR;
+    f64[28] = tRimTot;
+    f64[29] = tHissG;
+    f64[30] = tCaveW;
+    f64[31] = tDripT;
+    f64[32] = tFolG;
+    f64[33] = tChG;
+    f64[34] = tWfGL;
+    f64[35] = tWfGR;
+    f64[36] = tWfTot;
+    f64[37] = tCraftG;
+    f64[38] = tDayG;
+    f64[39] = lpL;
+    f64[40] = lpR;
+
+    const inOutL = rt.inOutL;
+    const inOutR = rt.inOutR;
+    const rtDryL = rt.dryL;
+    const rtDryR = rt.dryR;
+    const rtCaveW = rt.caveWOut;
+    const depth = this.#caveDepth;
+    const slap = this.#cliffSlapback;
+    const hall = this.#hallMetallic;
+    const reverb = this.#reverb;
+
+    let offset = 0;
+    while (offset < count) {
+      const rem = count - offset;
+      const chunk = Math.min(rem, SOUNDSCAPE_VOICE_WASM_MAX_CHUNK);
+      if (
+        chunk === 128 &&
+        offset === 0 &&
+        left.length === 128 &&
+        (!right || right.length === 128)
+      ) {
+        rt.inOutL128.set(left);
+        if (right) rt.inOutR128.set(right);
+      } else {
+        for (let i = 0; i < chunk; i++) {
+          inOutL[i] = left[offset + i] ?? 0;
+          if (right) inOutR[i] = right[offset + i] ?? 0;
+        }
+      }
+
+      rt.exports.renderBlock(chunk);
+
+      if (reverbActive) {
+        for (let i = 0; i < chunk; i++) {
+          reverb.processSample(
+            rtDryL[i] ?? 0,
+            rtDryR[i] ?? 0,
+            rtCaveW[i] ?? 0,
+            depth,
+            mono,
+            slap,
+            hall,
+          );
+          left[offset + i] = reverb.outL;
+          if (right) right[offset + i] = reverb.outR;
+        }
+      } else if (chunk === 128 && offset === 0) {
+        left.set(rt.inOutL128);
+        if (right) right.set(rt.inOutR128);
+      } else {
+        for (let i = 0; i < chunk; i++) {
+          left[offset + i] = inOutL[i] ?? 0;
+          if (right) right[offset + i] = inOutR[i] ?? 0;
+        }
+      }
+      offset += chunk;
+    }
+
+    if (rimActive) {
+      this.#shearNoise.rng = rng[0] ?? 1;
+      if (decorrAmt > 0) this.#shearWidthNoise.rng = rng[1] ?? 1;
+      pullSvf(rt.svf, 0, this.#shearBandA);
+      pullSvf(rt.svf, 1, this.#shearBandB);
+      pullSvf(rt.svf, 2, this.#shearWidthBand);
+    }
+    if (hissActive) {
+      this.#hissNoiseL.rng = rng[2] ?? 1;
+      this.#hissNoiseR.rng = rng[3] ?? 1;
+      pullSvf(rt.svf, 3, this.#hissL);
+      pullSvf(rt.svf, 4, this.#hissR);
+    }
+    if (foliageActive) {
+      this.#foliageNoiseL.rng = rng[4] ?? 1;
+      this.#foliageNoiseR.rng = rng[5] ?? 1;
+      pullSvf(rt.svf, 5, this.#foliageBandL);
+      pullSvf(rt.svf, 6, this.#foliageBandR);
+    }
+    if (wfActive) {
+      this.#wfNoiseL.rng = rng[6] ?? 1;
+      this.#wfNoiseR.rng = rng[7] ?? 1;
+      pullSvf(rt.svf, 7, this.#wfLowBand);
+      pullSvf(rt.svf, 8, this.#wfHighL);
+      pullSvf(rt.svf, 9, this.#wfHighR);
+    }
+    if (craftActive) {
+      this.#craftNoiseL.rng = rng[8] ?? 1;
+      this.#craftNoiseR.rng = rng[9] ?? 1;
+      pullSvf(rt.svf, 10, this.#craftBandL);
+      pullSvf(rt.svf, 11, this.#craftBandR);
+      pullSvf(rt.svf, 12, this.#craftSubBand);
+    }
+
+    if (dripNeedsLoop) {
+      this.#dripRng.rng = rng[10] ?? 1;
+      this.#nextDripSamples = i32[0] ?? -1;
+      this.#activeDrips = i32[2] ?? 0;
+      this.#totalDripsTriggered = i32[4] ?? 0;
+      const dI32 = rt.dripI32;
+      const dF64 = rt.dripF64;
+      const dF32 = rt.dripF32;
+      for (let d = 0; d < DRIP_SLOTS; d++) {
+        const active = dI32[d * 16] ?? 0;
+        this.#dripActive[d] = active;
+        if (active !== 0) {
+          this.#dripPhase[d] = dF64[d * 8 + 1] ?? 0;
+          this.#dripFreqHz[d] = dF64[d * 8 + 2] ?? 800;
+          this.#dripEndHz[d] = dF64[d * 8 + 3] ?? 1200;
+          this.#dripEnv[d] = dF64[d * 8 + 4] ?? 0;
+          this.#dripDecay[d] = dF64[d * 8 + 5] ?? 0.99;
+          this.#dripGainL[d] = dF32[d * 16 + 12] ?? Math.SQRT1_2;
+          this.#dripGainR[d] = dF32[d * 16 + 13] ?? Math.SQRT1_2;
+        }
+      }
+    }
+
+    if (chorusNeedsLoop) {
+      this.#chorusRng.rng = rng[11] ?? 1;
+      this.#nextChorusSamples = i32[1] ?? -1;
+      this.#activeChorus = i32[3] ?? 0;
+      this.#totalChorusTriggered = i32[5] ?? 0;
+      const cI32 = rt.chorusI32;
+      const cF32 = rt.chorusF32;
+      const cF64 = rt.chorusF64;
+      for (let c = 0; c < CHORUS_SLOTS; c++) {
+        const active = cI32[c * 20] ?? 0;
+        this.#chActive[c] = active;
+        if (active !== 0) {
+          this.#chAge[c] = cI32[c * 20 + 1] ?? 0;
+          this.#chAttackSamples[c] = cI32[c * 20 + 2] ?? 64;
+          this.#chModRatio[c] = cF32[c * 20 + 3] ?? 1.5;
+          this.#chPhase[c] = cF64[c * 10 + 2] ?? 0;
+          this.#chModPhase[c] = cF64[c * 10 + 3] ?? 0;
+          this.#chFreqHz[c] = cF64[c * 10 + 4] ?? 2600;
+          this.#chEndHz[c] = cF64[c * 10 + 5] ?? 3000;
+          this.#chEnv[c] = cF64[c * 10 + 6] ?? 0;
+          this.#chDecay[c] = cF64[c * 10 + 7] ?? 0.995;
+          this.#chGainL[c] = cF32[c * 20 + 16] ?? Math.SQRT1_2;
+          this.#chGainR[c] = cF32[c * 20 + 17] ?? Math.SQRT1_2;
+        }
+      }
+    }
+
+    this.#finishBlock(
+      count,
+      f64[39] ?? 0,
+      f64[40] ?? 0,
+      f64[13] ?? 0,
+      f64[14] ?? 0,
+      f64[15] ?? 0,
+      f64[16] ?? 0,
+      f64[17] ?? 0,
+      f64[18] ?? 0,
+      f64[19] ?? 0,
+      f64[20] ?? 0,
+      f64[21] ?? 0,
+      f64[22] ?? 0,
+      f64[23] ?? 0,
+      f64[24] ?? 0,
+      f64[25] ?? 0,
+      tRimGL,
+      tRimGR,
+      tRimTot,
+      tHissG,
+      tCaveW,
+      tDripT,
+      tFolG,
+      tChG,
+      tWfGL,
+      tWfGR,
+      tWfTot,
+      tCraftG,
+    );
   }
 }
