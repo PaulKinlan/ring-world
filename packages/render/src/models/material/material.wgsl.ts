@@ -1,0 +1,189 @@
+// `modelSurface()`: the colour-free model material. Reads no colour texture and no baked
+// colour: base colour comes from the culture palette by material id, then edge wear, ambient
+// occlusion, weathering by ring condition, province dust and snow, moss or drift on upward
+// faces, varied per instance by the tint seed. It returns surface properties only; the pass
+// lights them with the shared light model (34), so there is no private light here.
+
+/**
+ * Helper functions with no bindings: hashing, value noise and the pure mirrors of
+ * `weatherStages` and `accumulation`. Safe to compose more than once (composeWgsl dedupes).
+ */
+export const MODEL_MATERIAL_HELPERS_WGSL = /* wgsl */ `
+fn mmPcg3(v0: vec3<u32>) -> vec3<u32> {
+  var v = v0 * 1664525u + 1013904223u;
+  v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+  v = v ^ (v >> vec3<u32>(16u));
+  v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+  return v;
+}
+
+fn mmHash3(p: vec3<i32>) -> f32 {
+  return f32(mmPcg3(bitcast<vec3<u32>>(p)).x) * (1.0 / 4294967296.0);
+}
+
+// Value noise in [0, 1].
+fn mmNoise(p: vec3<f32>) -> f32 {
+  let i = vec3<i32>(floor(p));
+  let f = fract(p);
+  let u = f * f * (3.0 - 2.0 * f);
+  let n000 = mmHash3(i);
+  let n100 = mmHash3(i + vec3<i32>(1, 0, 0));
+  let n010 = mmHash3(i + vec3<i32>(0, 1, 0));
+  let n110 = mmHash3(i + vec3<i32>(1, 1, 0));
+  let n001 = mmHash3(i + vec3<i32>(0, 0, 1));
+  let n101 = mmHash3(i + vec3<i32>(1, 0, 1));
+  let n011 = mmHash3(i + vec3<i32>(0, 1, 1));
+  let n111 = mmHash3(i + vec3<i32>(1, 1, 1));
+  let x00 = mix(n000, n100, u.x);
+  let x10 = mix(n010, n110, u.x);
+  let x01 = mix(n001, n101, u.x);
+  let x11 = mix(n011, n111, u.x);
+  return mix(mix(x00, x10, u.y), mix(x01, x11, u.y), u.z);
+}
+
+fn mmFbm(p: vec3<f32>) -> f32 {
+  return mmNoise(p) * 0.5333 + mmNoise(p * 2.03 + 17.1) * 0.2667 + mmNoise(p * 4.01 + 41.7) * 0.2;
+}
+
+// Mirrors weatherStages() in weathering.ts: (stain, rust, heavy).
+fn modelWeatherStages(amount: f32) -> vec3<f32> {
+  let a = clamp(amount, 0.0, 1.0);
+  return vec3<f32>(smoothstep(0.0, 0.35, a), smoothstep(0.25, 0.7, a), smoothstep(0.7, 1.0, a));
+}
+
+// Mirrors accumulation() in province.ts. ramp = (start, full, peak, kind).
+fn modelAccumulation(ramp: vec4<f32>, upFacing: f32) -> f32 {
+  if (ramp.z <= 0.0) { return 0.0; }
+  return smoothstep(ramp.x, ramp.y, upFacing) * ramp.z;
+}
+
+fn mmLuma(c: vec3<f32>) -> f32 {
+  return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+
+struct ModelSurfaceInput {
+  // Model-space position in metres (+y up): stains and blotches stay put on the model.
+  objPos: vec3<f32>,
+  // Unit normal and the ring's local up (+h) in the same space, for cover on upward faces.
+  normal: vec3<f32>,
+  up: vec3<f32>,
+  // The vertex masks as unorm8x4 reads them: (materialId / 255, ambient occlusion, edge wear, spare).
+  masks: vec4<f32>,
+  // 0..1 per instance (MODEL_INSTANCE_FIELD.tintSeed).
+  tintSeed: f32,
+}
+
+struct ModelSurface {
+  albedo: vec3<f32>, // linear RGB
+  roughness: f32,
+  metallic: f32,
+  occlusion: f32, // scales the ambient (sky and bounce) term only
+}
+`;
+
+/** The uniform block and `modelSurface()`, bound at `@group(group) @binding(binding)`. */
+export function modelMaterialWgsl(group: number, binding = 0): string {
+  return /* wgsl */ `
+${MODEL_MATERIAL_HELPERS_WGSL}
+
+struct ModelMaterial {
+  palette: array<vec4<f32>, 8>, // rgb linear, roughness
+  metallic: array<vec4<f32>, 2>, // one per material id
+  weather: vec4<f32>, // amount, pristine edge wear, -, -
+  dust: vec4<f32>, // rgb, amount
+  cover: vec4<f32>, // rgb, roughness
+  coverRamp: vec4<f32>, // start, full, peak, kind (0 none, 1 snow, 2 moss, 3 drift)
+}
+
+@group(${group}) @binding(${binding}) var<uniform> modelMaterial: ModelMaterial;
+
+fn modelSurface(i: ModelSurfaceInput) -> ModelSurface {
+  let id = min(u32(round(i.masks.x * 255.0)), 7u);
+  let ao = clamp(i.masks.y, 0.0, 1.0);
+  let edge = clamp(i.masks.z, 0.0, 1.0);
+  let seed = fract(i.tintSeed);
+  let isGlass = id == 7u;
+
+  var albedo = modelMaterial.palette[id].rgb;
+  var rough = modelMaterial.palette[id].w;
+  var metal = modelMaterial.metallic[id / 4u][id % 4u];
+  let undercoat = modelMaterial.palette[3].rgb;
+
+  // Per-instance variation: a little value and hue drift, and its own noise offset.
+  let jit = vec3<f32>(
+    mmHash3(vec3<i32>(i32(seed * 65536.0), 1, 7)),
+    mmHash3(vec3<i32>(i32(seed * 65536.0), 2, 7)),
+    mmHash3(vec3<i32>(i32(seed * 65536.0), 3, 7))) * 2.0 - 1.0;
+  albedo = albedo * (1.0 + 0.08 * jit.x) * (vec3<f32>(1.0) + 0.04 * jit.yzx);
+  let p = i.objPos + vec3<f32>(seed * 37.0, seed * 11.0, seed * 23.0);
+
+  // Ring condition, jittered a little per instance so a street of ruins is not uniform.
+  let amount = clamp(modelMaterial.weather.x + (seed - 0.5) * 0.16 * step(0.001, modelMaterial.weather.x), 0.0, 1.0);
+  let st = modelWeatherStages(amount);
+  let upFacing = dot(normalize(i.normal), normalize(i.up));
+
+  // 1. Edge wear: the finish rubs off edges and shows bare undercoat metal.
+  let edgeN = mmNoise(p * 6.0);
+  let edgeStrength = modelMaterial.weather.y + (1.0 - modelMaterial.weather.y) * amount;
+  let wear = select(smoothstep(0.35, 0.85, edge * (0.6 + 0.8 * edgeN)) * edgeStrength, 0.0, isGlass);
+  albedo = mix(albedo, undercoat * 1.15, wear);
+  metal = mix(metal, 1.0, wear * 0.9);
+  rough = mix(rough, 0.32, wear);
+
+  // 2. Stains: run-off streaks stretched down the model, grime gathering in crevices.
+  let streakN = mmFbm(vec3<f32>(p.x * 3.1, p.y * 0.35, p.z * 3.1));
+  let streak = smoothstep(0.48, 0.78, streakN) * st.x;
+  let crevice = (1.0 - ao) * st.x;
+  let grime = modelMaterial.dust.rgb * 0.35;
+  albedo = mix(albedo, albedo * grime * 2.2, clamp(streak * 0.7 + crevice * 0.5, 0.0, 1.0));
+  rough = min(rough + 0.18 * streak + 0.1 * crevice, 1.0);
+
+  // 3. Rust and patina: iron rusts, copper alloys turn green, paint fades chalky.
+  let rustN = mmFbm(p * 2.3 + 5.0) + 0.3 * (1.0 - ao) + 0.15 * edge;
+  let rustMask = smoothstep(0.82 - 0.42 * st.y, 0.95 - 0.3 * st.y, rustN) * st.y;
+  let warmMetal = undercoat.r > undercoat.b * 1.35;
+  let rustCol = select(vec3<f32>(0.26, 0.085, 0.03), vec3<f32>(0.1, 0.32, 0.24), warmMetal);
+  let metalW = clamp(metal, 0.0, 1.0);
+  let chalk = vec3<f32>(mmLuma(albedo)) * 0.95 + 0.02;
+  let paintFade = mix(albedo, mix(chalk, albedo, 0.4), rustMask * 0.6);
+  albedo = select(mix(paintFade, rustCol, rustMask * metalW), albedo, isGlass);
+  metal = mix(metal, 0.0, rustMask * metalW);
+  rough = mix(rough, 0.88, rustMask);
+
+  // 4. Heavy: large blotches where the finish has failed and dirt is caked on.
+  let heavyN = mmFbm(p * 0.7 + 3.3);
+  let heavyMask = smoothstep(0.38, 0.62, heavyN) * st.z;
+  let caked = mix(rustCol * 0.7, modelMaterial.dust.rgb * 0.3, 0.55);
+  albedo = mix(albedo, caked, heavyMask * 0.8);
+  metal = mix(metal, 0.0, heavyMask);
+  rough = mix(rough, 0.95, heavyMask);
+
+  // 5. Province dust: everywhere a little, mostly in crevices and on upward faces.
+  let dustN = mmNoise(p * 4.0 + 9.0);
+  let dustW = modelMaterial.dust.w * (0.2 + 0.8 * amount)
+    * clamp(0.45 * (1.0 - ao) + 0.55 * max(upFacing, 0.0), 0.0, 1.0) * (0.55 + 0.45 * dustN);
+  albedo = mix(albedo, modelMaterial.dust.rgb, dustW);
+  rough = mix(rough, 0.92, dustW);
+  metal = mix(metal, 0.0, dustW);
+
+  // 6. Cover on upward faces: snow, moss (grows with age, likes shade) or drifted sand.
+  let kind = u32(round(modelMaterial.coverRamp.w));
+  let coverN = mmFbm(p * 1.7 + 21.0);
+  var c = modelAccumulation(modelMaterial.coverRamp, upFacing + (coverN - 0.5) * 0.35);
+  if (kind == 2u) {
+    c *= (0.15 + 0.85 * amount) * (0.55 + 0.45 * (1.0 - ao));
+  }
+  c = clamp(c * smoothstep(0.2, 0.55, coverN + 0.25), 0.0, 1.0);
+  albedo = mix(albedo, modelMaterial.cover.rgb * (0.85 + 0.3 * coverN), c);
+  rough = mix(rough, modelMaterial.cover.w, c);
+  metal = mix(metal, 0.0, c);
+
+  var s: ModelSurface;
+  s.albedo = clamp(albedo, vec3<f32>(0.0), vec3<f32>(1.0));
+  s.roughness = clamp(rough, 0.04, 1.0);
+  s.metallic = clamp(metal, 0.0, 1.0);
+  s.occlusion = ao * (1.0 - 0.3 * heavyMask);
+  return s;
+}
+`;
+}
