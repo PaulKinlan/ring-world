@@ -8,6 +8,7 @@ import {
   type CrashReplayTick,
   type CrashReplayTrace,
 } from './types.ts';
+import { tryEncodeCrashReplayWasm } from './wasm.ts';
 
 const MAGIC_0 = 0x41; // 'A'
 const MAGIC_1 = 0x52; // 'R'
@@ -796,13 +797,8 @@ function decodeTickStream(r: ByteReader, initialButtons: number): CrashReplayTic
   return ticks;
 }
 
-/**
- * Encodes a `CrashReplayTrace` to a compact base64url binary string strictly bounded by
- * `CRASH_REPLAY_MAX_ENCODED_BYTES` (`3,584` chars). When high-entropy ticks exceed the byte cap,
- * trims the oldest prefix cleanly via binary search so the most recent ticks leading into the
- * crash always fit without throwing or overflowing collector `MAX_DATA = 4096`.
- */
-export function encodeCrashReplay(trace: CrashReplayTrace): string {
+/** Pure TypeScript reference implementation of `encodeCrashReplay` (also `workerd` fallback). */
+export function encodeCrashReplayTs(trace: CrashReplayTrace): string {
   const initialButtons = trace.anchor.initialButtons ?? 0;
   const probeAnchor = new ByteWriter(384);
   writeAnchor(probeAnchor, trace.anchor, 0);
@@ -836,6 +832,36 @@ export function encodeCrashReplay(trace: CrashReplayTrace): string {
   writeAnchor(out, trace.anchor, startIdx);
   out.bytes(tickBytes);
   return encodeBase64Url(out.finish());
+}
+
+/**
+ * Encodes a `CrashReplayTrace` to a compact base64url binary string strictly bounded by
+ * `CRASH_REPLAY_MAX_ENCODED_BYTES` (`3,584` chars). When high-entropy ticks exceed the byte cap,
+ * trims the oldest prefix cleanly via binary search so the most recent ticks leading into the
+ * crash always fit without throwing or overflowing collector `MAX_DATA = 4096`.
+ * Uses the synchronous zero-import WASM kernel when available and falls back cleanly to pure TS.
+ */
+export function encodeCrashReplay(trace: CrashReplayTrace): string {
+  const initialButtons = trace.anchor.initialButtons ?? 0;
+  const probeAnchor = new ByteWriter(384);
+  writeAnchor(probeAnchor, trace.anchor, 0);
+  const anchorBytesLen = probeAnchor.length;
+  if (anchorBytesLen + 1 > MAX_RAW_BYTES) {
+    throw new RangeError(
+      `crash replay anchor (${anchorBytesLen} B) exceeds raw budget (${MAX_RAW_BYTES} B)`,
+    );
+  }
+  const tickBudget = MAX_RAW_BYTES - anchorBytesLen;
+  const wasmEncoded = tryEncodeCrashReplayWasm(
+    probeAnchor.finish(),
+    trace.anchor.tick,
+    trace.anchor.worldTick,
+    initialButtons,
+    trace.ticks,
+    tickBudget,
+  );
+  if (wasmEncoded !== null) return wasmEncoded;
+  return encodeCrashReplayTs(trace);
 }
 
 /** Decodes a base64url binary crash replay produced by `encodeCrashReplay`. */
