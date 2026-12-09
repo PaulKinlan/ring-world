@@ -307,8 +307,10 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   // Soft Mie glow & blinding star disc.
   let cosMu = dot(d, sunDir);
   let mu = max(cosMu, 0.0);
-  col += starCol * pow(mu, 18.0) * sp.radiance.x * (0.6 + sp.flags.x * 1.6);
-  col += starCol * pow(mu, 220.0) * sp.radiance.x * 4.5;
+  let haloWide = select(0.0, pow(max(mu, 1e-6), 18.0), mu > 1e-6);
+  let haloCore = select(0.0, pow(max(mu, 1e-6), 220.0), mu > 1e-6);
+  col += starCol * haloWide * sp.radiance.x * (0.6 + sp.flags.x * 1.6);
+  col += starCol * haloCore * sp.radiance.x * 4.5;
   let ang = acos(clamp(cosMu, -1.0, 1.0));
   if (sp.flags.z > 0.5 && ang < frame.sunColor.w) {
     let limb = sqrt(max(1.0 - (ang / frame.sunColor.w) * (ang / frame.sunColor.w), 0.0));
@@ -329,10 +331,11 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     var ground = canopy * starCol * sp.radiance.z * (0.55 + 0.95 * max(sunDir.z, 0.15));
     let shoreWave = (valueNoise(vec2<f32>(gx * 0.22, 1.3)) - 0.5) * 0.16;
     let basin = abs(d.y + 0.03 + shoreWave) / mix(0.06, 0.26, clamp((-elev - 0.015) / 0.22, 0.0, 1.0));
-    let lakeFade = (1.0 - smoothstep(0.72, 1.0, basin)) * smoothstep(-0.012, -0.04, elev) * (1.0 - smoothstep(-0.19, -0.26, elev));
+    let lakeFade = (1.0 - smoothstep(0.72, 1.0, basin)) * (1.0 - smoothstep(-0.04, -0.012, elev)) * smoothstep(-0.26, -0.19, elev);
     if (lakeFade > 0.001) {
       let reflDir = normalize(vec3<f32>(d.x, d.y + (n2 - 0.5) * 0.015, max(-d.z, 0.02)));
-      let glitter = pow(max(dot(reflDir, sunDir), 0.0), 180.0) * sp.radiance.y * 0.08;
+      let reflMu = max(dot(reflDir, sunDir), 0.0);
+      let glitter = select(0.0, pow(max(reflMu, 1e-6), 180.0), reflMu > 1e-6) * sp.radiance.y * 0.08;
       let waterCol = mix(vec3<f32>(0.02, 0.09, 0.11) * sp.radiance.z, horizonCol * 0.78 + starCol * glitter, 0.62);
       ground = mix(ground, waterCol, lakeFade);
     }

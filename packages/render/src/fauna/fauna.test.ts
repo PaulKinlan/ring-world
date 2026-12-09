@@ -401,14 +401,80 @@ describe('render-fauna (#1304, ?flags=fauna)', () => {
       expect(() => pass.encode(beginThrowCtx)).toThrow('injected beginRenderPass failure');
       assertViewsCleared(capturedDesc);
 
-      // 5) WGSL guards against zero-length normal/sunDir and missing internalSize.
+      // 5) Partial/non-finite targets.internalWidth/Height fall back independently to ctx.width/height.
+      const fallbackViewports: number[][] = [];
+      const fallbackScissors: number[][] = [];
+      const partialTargetsCtx = {
+        ...baseCtx,
+        width: 1280,
+        height: 720,
+        targets: { internalWidth: Number.NaN, internalHeight: 0 },
+        sharedColorPass: {
+          hasDepth: true,
+          encoder: {
+            setViewport(...args: number[]) {
+              fallbackViewports.push(args);
+            },
+            setScissorRect(...args: number[]) {
+              fallbackScissors.push(args);
+            },
+            setPipeline() {},
+            setBindGroup() {},
+            setVertexBuffer() {},
+            setIndexBuffer() {},
+            drawIndexed() {},
+          },
+        },
+      } as unknown as FrameContext & HifiFrameContext;
+
+      pass.encode(partialTargetsCtx);
+      expect(pass.stats.lastCoalesced).toBe(true);
+      expect(fallbackViewports).toEqual([[0, 0, 1280, 720, 0, 1]]);
+      expect(fallbackScissors).toEqual([[0, 0, 1280, 720]]);
+
+      // 6) WGSL guards against pow(0) UB, zero-length normal/sunDir, and partial internalSize.
       expect(FAUNA_SHADER_WGSL).toContain('sunLen > 1e-6');
       expect(FAUNA_SHADER_WGSL).toContain('nLen > 1e-6');
       expect(FAUNA_SHADER_WGSL).toContain(
-        'select(frame.viewport.zw, frame.internalSize.zw, frame.internalSize.x > 0.5)',
+        'frame.internalSize.x > 0.5 && frame.internalSize.y > 0.5',
+      );
+      expect(FAUNA_SHADER_WGSL).toContain('let fresnel = omv * omv * omv;');
+      expect(FAUNA_SHADER_WGSL).not.toContain(
+        'pow(clamp(1.0 - max(dot(N, V), 0.0), 0.0, 1.0), 3.0)',
       );
 
       pass.destroy();
+
+      // 7) Sync createRenderPipeline fallback + lost-device destroy() resilience.
+      let syncPipelineCalls = 0;
+      let faunaBuffersDestroyed = 0;
+      const syncDevice = {
+        ...mockDevice,
+        createRenderPipelineAsync: undefined,
+        createRenderPipeline() {
+          syncPipelineCalls++;
+          return {} as GPURenderPipeline;
+        },
+        createBuffer(desc: GPUBufferDescriptor) {
+          const isFauna = typeof desc.label === 'string' && desc.label.startsWith('fauna-');
+          return {
+            destroy() {
+              if (isFauna) {
+                faunaBuffersDestroyed++;
+                if (desc.label === 'fauna-vertices') {
+                  throw new Error('injected lost-device buffer destroy failure');
+                }
+              }
+            },
+          } as unknown as GPUBuffer;
+        },
+      } as unknown as GPUDevice;
+
+      const syncPass = new FaunaPass();
+      await syncPass.init(syncDevice, small);
+      expect(syncPipelineCalls).toBe(1);
+      expect(() => syncPass.destroy()).not.toThrow();
+      expect(faunaBuffersDestroyed).toBe(4);
     } finally {
       vi.unstubAllGlobals();
     }

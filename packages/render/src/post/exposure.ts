@@ -695,7 +695,6 @@ export class ExposureStage {
     p[17] = starRadianceCutoff;
     p[18] = 1 / width;
     p[19] = 1 / height;
-    this.#needsReset = false;
 
     this.#device.queue.writeBuffer(
       this.#paramsBuffer,
@@ -723,6 +722,7 @@ export class ExposureStage {
       this.#histBindGroups.set(opts.sceneView, cached);
     }
     this.#histBindGroup = cached.group;
+    this.#needsReset = false;
 
     const sampleW = Math.ceil(width / stride);
     const sampleH = Math.ceil(height / stride);
