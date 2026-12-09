@@ -9,6 +9,7 @@ bootstrapSeededWorker(async () => {
     { attachCraftLookaheadRenderBridge },
     { linkWorldgen },
     { attachOverviewPlantsRenderBridge },
+    { attachTransitRideRenderBridge },
     { attachWorldMarkingsRenderBridge },
   ] = await Promise.all([
     import('@arcward/core'),
@@ -16,6 +17,7 @@ bootstrapSeededWorker(async () => {
     import('../craft/lookahead.ts'),
     import('../integration/worldgen-link.ts'),
     import('../overview-plants/tinter.ts'),
+    import('../transit/render-bridge.ts'),
     import('../world-markings/render-bridge.ts'),
   ]);
   let worker: RenderWorker | null = null;
@@ -25,5 +27,6 @@ bootstrapSeededWorker(async () => {
   });
   attachCraftLookaheadRenderBridge(scope, worldgenHooks);
   attachOverviewPlantsRenderBridge(scope, worldgenHooks);
-  worker = startRenderWorker(scope, attachWorldMarkingsRenderBridge(scope, worldgenHooks));
+  const withTransit = attachTransitRideRenderBridge(scope, worldgenHooks);
+  worker = startRenderWorker(scope, attachWorldMarkingsRenderBridge(scope, withTransit));
 });
