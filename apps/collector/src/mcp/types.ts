@@ -73,6 +73,9 @@ export const MCP_TOOL_NAMES = [
   'place_cairn',
   'place_echo_stone',
   'render_topo_card',
+  'list_nearby_landmarks',
+  'plan_route',
+  'get_shared_world_activity',
 ] as const;
 
 export type McpToolName = (typeof MCP_TOOL_NAMES)[number];

@@ -1,6 +1,7 @@
 // Auto-discovered OBB glyph inscription decal pass (`?flags=lore-decoder`, order 255, #1347).
 // Zero allocations inside `encode()`, TAA dynamic-resolution safe, and zero-draw skip when empty.
 import {
+  absS,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
   type RenderPass,
@@ -8,6 +9,7 @@ import {
   type RingPos,
   type RingSpec,
 } from '@arcward/core';
+import { createLightSample, lightAtInto } from '@arcward/light';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { SKY_LIGHT_WGSL } from '../sky/light-compat.ts';
@@ -43,8 +45,42 @@ export const INSCRIPTIONS_SHADER_WGSL = composeWgsl(
 );
 
 const CUBE_VERTEX_COUNT = 36;
-const PARAMS_BYTES = 16;
+const PARAMS_BYTES = 32;
 const STORAGE_BYTES = MAX_VISIBLE_INSCRIPTIONS * INSCRIPTION_INSTANCE_BYTES;
+const SPEC_COUNT = 16;
+const PULSE_OMEGA = 1.256637;
+const PULSE_CELL_STEP = 0.7;
+
+const COLOR_TARGET_STATE: GPUColorTargetState = {
+  format: SCENE_COLOR_FORMAT,
+  blend: {
+    color: {
+      srcFactor: 'src-alpha',
+      dstFactor: 'one-minus-src-alpha',
+      operation: 'add',
+    },
+    alpha: {
+      srcFactor: 'one',
+      dstFactor: 'one-minus-src-alpha',
+      operation: 'add',
+    },
+  },
+};
+
+const PRIMITIVE_STATE: GPUPrimitiveState = {
+  topology: 'triangle-list',
+  frontFace: 'ccw',
+  // `batch.ts` builds `bitangent = cross(normal, tangent)` (det +1, the opposite handedness
+  // to world-markings), which flips the cube winding: `cullMode: 'back'` drops the OBB's
+  // near faces and keeps its far faces, which pass reversed-Z `less-equal` behind the surface.
+  cullMode: 'back',
+};
+
+const DEPTH_STENCIL_STATE: GPUDepthStencilState = {
+  format: SCENE_DEPTH_FORMAT,
+  depthWriteEnabled: false,
+  depthCompare: 'less-equal',
+};
 
 export class InscriptionPass implements RenderPass {
   readonly name = 'inscriptions';
@@ -61,7 +97,13 @@ export class InscriptionPass implements RenderPass {
   #destroyed = false;
   #device: GPUDevice | null = null;
   #ring: RingSpec | null = null;
+  #module: GPUShaderModule | null = null;
+  #pipelineLayout: GPUPipelineLayout | null = null;
   #pipeline: GPURenderPipeline | null = null;
+  readonly #specPipes: Array<GPURenderPipeline | null> = new Array<GPURenderPipeline | null>(
+    SPEC_COUNT,
+  ).fill(null);
+  readonly #specPending = new Uint8Array(SPEC_COUNT);
   #layout: GPUBindGroupLayout | null = null;
   #decalBuffer: GPUBuffer | null = null;
   #paramsBuffer: GPUBuffer | null = null;
@@ -76,6 +118,8 @@ export class InscriptionPass implements RenderPass {
   #boundDepthView: GPUTextureView | null = null;
   #boundNrView: GPUTextureView | null = null;
   #lastHasNr = -1;
+  #lastVisible = -1;
+  #lastTrigWt = Number.NaN;
 
   #items: readonly InscriptionRenderItem[] = [];
   #customHistory: RingHistoryRenderSpec | null = null;
@@ -85,8 +129,9 @@ export class InscriptionPass implements RenderPass {
 
   readonly #atlasBytes = new Uint8Array(GLYPH_ATLAS_WIDTH * GLYPH_ATLAS_HEIGHT);
   readonly #scratch = createInscriptionPackScratch(MAX_VISIBLE_INSCRIPTIONS);
-  readonly #paramsData = new Float32Array(4);
+  readonly #paramsData = new Float32Array(8);
   readonly #camPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+  readonly #lightSample = createLightSample();
 
   readonly #colorAttachment: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
@@ -168,47 +213,23 @@ export class InscriptionPass implements RenderPass {
         ],
       });
 
+      const pipelineLayout = device.createPipelineLayout({
+        label: 'inscriptions',
+        bindGroupLayouts: [layout],
+      });
+
       const pipelineDesc: GPURenderPipelineDescriptor = {
         label: 'inscriptions',
-        layout: device.createPipelineLayout({
-          label: 'inscriptions',
-          bindGroupLayouts: [layout],
-        }),
+        layout: pipelineLayout,
         vertex: { module: mod, entryPoint: 'vs' },
         fragment: {
           module: mod,
           entryPoint: 'fs',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: {
-                  srcFactor: 'src-alpha',
-                  dstFactor: 'one-minus-src-alpha',
-                  operation: 'add',
-                },
-                alpha: {
-                  srcFactor: 'one',
-                  dstFactor: 'one-minus-src-alpha',
-                  operation: 'add',
-                },
-              },
-            },
-          ],
+          constants: { INSC_USE_SPEC: 0 },
+          targets: [COLOR_TARGET_STATE],
         },
-        primitive: {
-          topology: 'triangle-list',
-          frontFace: 'ccw',
-          // `batch.ts` builds `bitangent = cross(normal, tangent)` (det +1, the opposite handedness
-          // to world-markings), which flips the cube winding: `cullMode: 'back'` drops the OBB's
-          // near faces and keeps its far faces, which pass reversed-Z `less-equal` behind the surface.
-          cullMode: 'back',
-        },
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'less-equal',
-        },
+        primitive: PRIMITIVE_STATE,
+        depthStencil: DEPTH_STENCIL_STATE,
       };
 
       const pipeline =
@@ -280,6 +301,8 @@ export class InscriptionPass implements RenderPass {
 
       this.#device = device;
       this.#layout = layout;
+      this.#module = mod;
+      this.#pipelineLayout = pipelineLayout;
       this.#pipeline = pipeline;
       this.#decalBuffer = decalBuffer;
       this.#paramsBuffer = paramsBuffer;
@@ -293,6 +316,8 @@ export class InscriptionPass implements RenderPass {
       this.#boundDepthView = null;
       this.#boundNrView = null;
       this.#lastHasNr = -1;
+      this.#lastVisible = -1;
+      this.#lastTrigWt = Number.NaN;
     } catch (err) {
       try {
         decalBuffer?.destroy();
@@ -331,6 +356,69 @@ export class InscriptionPass implements RenderPass {
     this.stats.lastAtlasBakes++;
   }
 
+  #pipelineFor(
+    hasNr: boolean,
+    hasDecoded: boolean,
+    reducedMotion: boolean,
+    sunLit: boolean,
+  ): GPURenderPipeline {
+    const fallback = this.#pipeline as GPURenderPipeline;
+    const key = (hasNr ? 8 : 0) | (hasDecoded ? 4 : 0) | (reducedMotion ? 2 : 0) | (sunLit ? 1 : 0);
+    const cached = this.#specPipes[key];
+    if (cached) return cached;
+
+    const device = this.#device;
+    const module = this.#module;
+    const layout = this.#pipelineLayout;
+    if (
+      this.#specPending[key] === 0 &&
+      device &&
+      module &&
+      layout &&
+      typeof device.createRenderPipelineAsync === 'function'
+    ) {
+      this.#specPending[key] = 1;
+      const token = this.#initToken;
+      try {
+        device
+          .createRenderPipelineAsync({
+            label: `inscriptions.spec(${key})`,
+            layout,
+            vertex: { module, entryPoint: 'vs' },
+            fragment: {
+              module,
+              entryPoint: 'fs',
+              constants: {
+                INSC_USE_SPEC: 1,
+                INSC_HAS_NR: hasNr ? 1 : 0,
+                INSC_HAS_DECODED: hasDecoded ? 1 : 0,
+                INSC_REDUCED_MOTION: reducedMotion ? 1 : 0,
+                INSC_SUN_LIT: sunLit ? 1 : 0,
+              },
+              targets: [COLOR_TARGET_STATE],
+            },
+            primitive: PRIMITIVE_STATE,
+            depthStencil: DEPTH_STENCIL_STATE,
+          })
+          .then(
+            (specPipe) => {
+              if (this.#destroyed || this.#initToken !== token) return;
+              this.#specPipes[key] = specPipe;
+              this.#specPending[key] = 0;
+            },
+            () => {
+              if (this.#initToken === token) {
+                this.#specPending[key] = 0;
+              }
+            },
+          );
+      } catch {
+        this.#specPending[key] = 0;
+      }
+    }
+    return fallback;
+  }
+
   encode(ctx: FrameContext): void {
     this.stats.lastVisibleCount = 0;
     this.stats.lastDrawCalls = 0;
@@ -360,10 +448,14 @@ export class InscriptionPass implements RenderPass {
       return;
     }
 
-    this.#camPos.ts0 = ctx.view.ts0;
-    this.#camPos.s = ctx.view.s;
-    this.#camPos.u = ctx.view.u;
-    this.#camPos.h = ctx.view.h;
+    const safeTs0 = Number.isFinite(ctx.view.ts0) ? ctx.view.ts0 : 0;
+    const safeS = Number.isFinite(ctx.view.s) ? ctx.view.s : 0;
+    const safeU = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
+    const safeH = Number.isFinite(ctx.view.h) ? ctx.view.h : 0;
+    this.#camPos.ts0 = safeTs0;
+    this.#camPos.s = safeS;
+    this.#camPos.u = safeU;
+    this.#camPos.h = safeH;
 
     const motionScale = this.#reducedMotion ? 0 : 1;
     const visible = packVisibleInscriptionsInto(
@@ -383,6 +475,17 @@ export class InscriptionPass implements RenderPass {
       hifiCtx.prepassRan !== false ? (hifiCtx.targets?.views.normalRoughness ?? null) : null;
     const activeNrView = nrView ?? this.#fallbackNrView;
     const hasNr = nrView !== null ? 1 : 0;
+    const hasDecoded = this.#decodedConcepts.size > 0;
+
+    const rawAbsS = absS(ctx.view);
+    const camAbsS = Number.isFinite(rawAbsS) ? rawAbsS : 0;
+    const halfW =
+      Number.isFinite(this.#ring.widthM) && this.#ring.widthM > 0 ? 0.5 * this.#ring.widthM : 0;
+    const camUClamped = Math.min(halfW, Math.max(-halfW, safeU));
+    const safeTimeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
+    const sunLit =
+      lightAtInto(this.#ring, camAbsS, camUClamped, safeTimeS, this.#lightSample).sunVisible > 1e-4;
+    const pipeline = this.#pipelineFor(hasNr === 1, hasDecoded, this.#reducedMotion, sunLit);
 
     if (
       !this.#bindGroup ||
@@ -417,18 +520,37 @@ export class InscriptionPass implements RenderPass {
       visible * INSCRIPTION_INSTANCE_BYTES,
     );
 
-    if (
+    const pulseActive = hasDecoded && !this.#reducedMotion;
+    const pulseWt = pulseActive ? safeTimeS * PULSE_OMEGA : 0;
+    const trigKey = pulseActive ? pulseWt : Number.NEGATIVE_INFINITY;
+    const infoDirty =
       this.#lastHasNr !== hasNr ||
-      this.#paramsData[1] !== visible ||
+      this.#lastVisible !== visible ||
       this.#paramsData[2] !== INSCRIPTION_FADE_START_M ||
-      this.#paramsData[3] !== INSCRIPTION_DRAW_DISTANCE_M
-    ) {
+      this.#paramsData[3] !== INSCRIPTION_DRAW_DISTANCE_M;
+    const trigDirty = trigKey !== this.#lastTrigWt;
+    if (infoDirty || trigDirty) {
       this.#paramsData[0] = hasNr;
       this.#paramsData[1] = visible;
       this.#paramsData[2] = INSCRIPTION_FADE_START_M;
       this.#paramsData[3] = INSCRIPTION_DRAW_DISTANCE_M;
+      if (trigDirty) {
+        if (pulseActive) {
+          this.#paramsData[4] = Math.sin(pulseWt);
+          this.#paramsData[5] = Math.sin(pulseWt + PULSE_CELL_STEP);
+          this.#paramsData[6] = Math.sin(pulseWt + PULSE_CELL_STEP * 2);
+          this.#paramsData[7] = Math.sin(pulseWt + PULSE_CELL_STEP * 3);
+        } else {
+          this.#paramsData[4] = 0;
+          this.#paramsData[5] = 0;
+          this.#paramsData[6] = 0;
+          this.#paramsData[7] = 0;
+        }
+        this.#lastTrigWt = trigKey;
+      }
       this.#device.queue.writeBuffer(this.#paramsBuffer, 0, this.#paramsData);
       this.#lastHasNr = hasNr;
+      this.#lastVisible = visible;
     }
 
     let pass: GPURenderPassEncoder | null = null;
@@ -436,7 +558,7 @@ export class InscriptionPass implements RenderPass {
       this.#colorAttachment.view = ctx.colorView;
       this.#depthAttachment.view = ctx.depthView;
       pass = ctx.encoder.beginRenderPass(this.#passDesc);
-      pass.setPipeline(this.#pipeline);
+      pass.setPipeline(pipeline);
       pass.setBindGroup(0, this.#bindGroup);
       pass.draw(CUBE_VERTEX_COUNT, visible, 0, 0);
     } finally {
@@ -481,9 +603,15 @@ export class InscriptionPass implements RenderPass {
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     this.#depthAttachment.view = undefined as unknown as GPUTextureView;
     this.#pipeline = null;
+    this.#module = null;
+    this.#pipelineLayout = null;
+    this.#specPipes.fill(null);
+    this.#specPending.fill(0);
     this.#layout = null;
     this.#device = null;
     this.#lastHasNr = -1;
+    this.#lastVisible = -1;
+    this.#lastTrigWt = Number.NaN;
   }
 }
 

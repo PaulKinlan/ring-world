@@ -28,6 +28,7 @@ import {
   type RingSpec,
   TILE_BASE_M,
   type TreeMesh,
+  VIEW_MODE,
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { ringKey as computeRingKey } from '@arcward/ringspec';
@@ -47,8 +48,11 @@ import {
   BAND_BIT_FULL,
   BAND_BIT_IMPOSTOR,
   BAND_BIT_SIMPLE,
+  type MutableTreeBandDistances,
   selectTileBands,
+  type TreeBandDistances,
   treeBandDistances,
+  treeBandDistancesInto,
 } from './bands.ts';
 import cullWgsl from './cull.wgsl?raw';
 import impostorDrawWgsl from './impostor-draw.wgsl?raw';
@@ -122,7 +126,7 @@ const VARIANT_TABLE_BYTES = MAX_TREE_VARIANTS * VARIANT_INFO_FLOATS * 4; // 3072
 const DRAW_BUCKET_BYTES = 32; // ids: vec4<u32>, dims: vec4<f32>
 const VISIBLE_TREE_BYTES = 32; // 2 x vec4<f32>
 const MAX_VISIBLE_MESH = 32_768;
-const MAX_VISIBLE_IMPOSTOR = 98_304;
+const MAX_VISIBLE_IMPOSTOR = 131_072;
 const TREE_PARAMS_BYTES = 32;
 const WIND_PERIOD_S = 1024;
 const PERIODIC_ANCHOR_M = 4096;
@@ -675,6 +679,20 @@ export class TreePass implements RenderPass {
   readonly #treeParamsData = new Float32Array(8);
   readonly #windOrigin: Vec2Tuple = [0, 0];
   readonly #camPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+  readonly #bandsScratch: MutableTreeBandDistances = {
+    fullFadeStartM: 0,
+    fullEndM: 0,
+    simpleFadeStartM: 0,
+    simpleEndM: 0,
+    impostorDenseFadeStartM: 0,
+    impostorDenseEndM: 0,
+    impostorMidFadeStartM: 0,
+    impostorMidEndM: 0,
+    impostorUltraFadeStartM: 0,
+    impostorUltraEndM: 0,
+    impostorFadeStartM: 0,
+    impostorEndM: 0,
+  };
   readonly #dynOffset: [number] = [0];
   readonly #color: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
@@ -727,6 +745,11 @@ export class TreePass implements RenderPass {
   #lastVisible = 0;
   #lastChunks = 0;
   #lastEncodeCpuMs = 0;
+  #lastLocalGroundH = Number.NaN;
+  #hasNearbyGround = false;
+  #smoothedAglM = 0;
+  #hasSmoothedAgl = false;
+  #lastMaxDistM = 0;
 
   #meshes: TreeMeshCache | null = null;
   #impostors: ImpostorAtlas | null = null;
@@ -866,6 +889,7 @@ export class TreePass implements RenderPass {
     const cfg = this.#resolveResidencyConfig(this.#quality);
     this.#poolCapacity = cfg.capacity;
     this.#uploadBytesPerFrame = cfg.uploadBytesPerFrame;
+    this.#lastMaxDistM = treeBandDistances(this.#quality).impostorEndM;
     this.#residency = new PlantResidency(this.#poolClient, {
       capacity: cfg.capacity,
       maxOutstanding: cfg.maxOutstanding,
@@ -942,7 +966,7 @@ export class TreePass implements RenderPass {
       inFlightMeshes: this.#meshes?.inFlightCount ?? 0,
       bakedVariants: this.#impostors?.queue.readyCount ?? 0,
       pendingBakeViews: this.#impostors?.queue.pendingViews ?? 0,
-      maxDistM: treeBandDistances(this.#quality).impostorEndM,
+      maxDistM: this.#lastMaxDistM,
       lastEncodeCpuMs: this.#lastEncodeCpuMs,
       stream: this.#residency.stats,
     };
@@ -1395,6 +1419,11 @@ export class TreePass implements RenderPass {
     this.#preparedReady = false;
     this.#hasPrevWind = false;
     this.#treeParamsFrameSeq = -1;
+    this.#lastLocalGroundH = Number.NaN;
+    this.#hasNearbyGround = false;
+    this.#smoothedAglM = 0;
+    this.#hasSmoothedAgl = false;
+    this.#lastMaxDistM = treeBandDistances(this.#quality).impostorEndM;
   }
 
   get hasPrepassWork(): boolean {
@@ -1588,12 +1617,30 @@ export class TreePass implements RenderPass {
       this.#variantsDirty = true;
     }
 
-    const bands = treeBandDistances(ctx.quality);
     const cam = this.#camPos;
     cam.ts0 = ctx.view.ts0;
     cam.s = ctx.view.s;
     cam.u = ctx.view.u;
     cam.h = ctx.view.h;
+
+    const safeCamH = Number.isFinite(cam.h) ? cam.h : 0;
+    const rawAglM =
+      this.#hasNearbyGround && Number.isFinite(this.#lastLocalGroundH)
+        ? Math.max(0, safeCamH - this.#lastLocalGroundH)
+        : ctx.view.mode === VIEW_MODE.fly
+          ? Math.max(
+              0,
+              safeCamH - (Number.isFinite(this.#lastLocalGroundH) ? this.#lastLocalGroundH : 0),
+            )
+          : 0;
+    if (!this.#hasSmoothedAgl || Math.abs(rawAglM - this.#smoothedAglM) > 150) {
+      this.#smoothedAglM = rawAglM;
+      this.#hasSmoothedAgl = true;
+    } else {
+      this.#smoothedAglM += (rawAglM - this.#smoothedAglM) * 0.15;
+    }
+    const bands = treeBandDistancesInto(ctx.quality, this.#smoothedAglM, this.#bandsScratch);
+    this.#lastMaxDistM = bands.impostorEndM;
 
     const aspect = Math.max(1, ctx.width) / Math.max(1, ctx.height);
     const selectedCount = selectPlantTilesInto(
@@ -1620,6 +1667,22 @@ export class TreePass implements RenderPass {
       this.#uploadBytesPerFrame,
       this.#handleTileUpload,
     );
+
+    // Track local terrain elevation from the closest resident tiles (<= 1 km) so flying
+    // above elevated plateaus measures true AGL instead of elevation above sea datum.
+    let nearGroundSum = 0;
+    let nearGroundCount = 0;
+    for (let i = 0; i < residentDraws.length && nearGroundCount < 6; i++) {
+      const draw = residentDraws[i] as ResidentPlantDraw;
+      if (draw.selected.minDistM > 1024) break;
+      if (draw.slot.count <= 0) continue;
+      nearGroundSum += 0.5 * (draw.slot.minH + draw.slot.maxH);
+      nearGroundCount++;
+    }
+    this.#hasNearbyGround = nearGroundCount > 0;
+    if (nearGroundCount > 0) {
+      this.#lastLocalGroundH = nearGroundSum / nearGroundCount;
+    }
 
     meshes.retryPending(t0);
     const prevMeshBytes = meshes.byteLength;
@@ -1742,7 +1805,7 @@ export class TreePass implements RenderPass {
       aspect,
       variantCount,
       chunkCount,
-      ctx.quality,
+      bands,
     );
     device.queue.writeBuffer(this.#cullConfigBuffer, 0, this.#cullConfigBuf);
     device.queue.writeBuffer(
@@ -2003,6 +2066,11 @@ export class TreePass implements RenderPass {
     this.#lastSelected = 0;
     this.#lastVisible = 0;
     this.#lastChunks = 0;
+    this.#lastLocalGroundH = Number.NaN;
+    this.#hasNearbyGround = false;
+    this.#smoothedAglM = 0;
+    this.#hasSmoothedAgl = false;
+    this.#lastMaxDistM = treeBandDistances(this.#quality).impostorEndM;
   }
 
   #variantActive(slot: number, maskLo: number, maskHi: number): boolean {
@@ -2183,7 +2251,7 @@ export class TreePass implements RenderPass {
     aspect: number,
     variantCount: number,
     chunkCount: number,
-    quality: Quality,
+    b: TreeBandDistances,
   ): void {
     const cy = Math.cos(yaw);
     const sy = Math.sin(yaw);
@@ -2208,7 +2276,6 @@ export class TreePass implements RenderPass {
     writeNormalizedPlane(f32, 12, fx + f * ux, fy + f * uy, fz + f * uz, 0);
     writeNormalizedPlane(f32, 16, fx - f * ux, fy - f * uy, fz - f * uz, 0);
 
-    const b = treeBandDistances(quality);
     f32[20] = b.fullFadeStartM;
     f32[21] = b.fullEndM;
     f32[22] = b.simpleFadeStartM;
@@ -2219,8 +2286,8 @@ export class TreePass implements RenderPass {
     f32[27] = b.impostorMidEndM;
     f32[28] = b.impostorFadeStartM;
     f32[29] = b.impostorEndM;
-    f32[30] = 0;
-    f32[31] = 0;
+    f32[30] = b.impostorUltraFadeStartM;
+    f32[31] = b.impostorUltraEndM;
 
     u32[32] = variantCount >>> 0;
     u32[33] = chunkCount >>> 0;

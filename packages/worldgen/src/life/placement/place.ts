@@ -14,10 +14,12 @@ import {
 import { hash2, hash3, toUnit } from '@arcward/rng';
 import type { RingContext } from '../../context/ring-context.ts';
 import { createCarveSet, gatherRegion } from '../../water/carve/valley.ts';
+import { getLifePass2Kernel, MAX_LIFE_PASS2_CANDIDATES } from '../wasm/runtime.ts';
 import {
   type CompiledPlantSpecies,
   createTileCarveFast,
   createTileProvinceBounds,
+  ensureLifePass2RingParams,
   evalCellPreTerrain,
   evalCellTerrainProb,
   getPlantContext,
@@ -358,7 +360,7 @@ export function placePlants(ctx: RingContext, key: TileKey): PlantTile {
   }
 
   ensureScratch(CELL_COUNT * Math.max(1, pctx.treeIndices.length));
-  cellHead.fill(-1);
+  const pass2 = getLifePass2Kernel();
 
   // Pass 1: collect pre-terrain surviving candidates across active species.
   let preCount = 0;
@@ -574,6 +576,66 @@ export function placePlants(ctx: RingContext, key: TileKey): PlantTile {
 
   // Sort by ascending rank BEFORE terrain evaluation so same-cell suppression never lets a
   // higher-rank candidate evict an already-accepted lower-rank tree or run heightAt past cap/block.
+  if (pass2 && preCount <= MAX_LIFE_PASS2_CANDIDATES) {
+    ensureLifePass2RingParams(ctx, pass2);
+    pass2.candRankU32.set(candRank.subarray(0, preCount));
+    pass2.candSpI32.set(candSpecies.subarray(0, preCount));
+    pass2.candCellU16.set(candCell.subarray(0, preCount));
+    pass2.candDsF32.set(candDs.subarray(0, preCount));
+    pass2.candDuF32.set(candDu.subarray(0, preCount));
+    pass2.sortCandidates(preCount);
+    pass2.resetCellHeads();
+
+    const ord = pass2.orderI32;
+    let acceptedCount = 0;
+    for (let k = 0; k < preCount; k++) {
+      if (acceptedCount >= PLANT_TILE_CAP) break;
+      const idx = ord[k] as number;
+      const cellIdx = candCell[idx] as number;
+      const ds = candDs[idx] as number;
+      const du = candDu[idx] as number;
+      if (pass2.isBlockedInCell(cellIdx, ds, du) !== 0) continue;
+
+      const sp = pctx.species[candSpecies[idx] as number] as CompiledPlantSpecies;
+      const h = evalCellTerrainProb(
+        ctx,
+        sp,
+        preNTs0[idx] as number,
+        preNS[idx] as number,
+        preU[idx] as number,
+        preUAbs[idx] as number,
+        preUAccept[idx] as number,
+        preWeight[idx] as number,
+        preCover[idx] as number,
+        tileCarveSet,
+        bounds,
+        kernel,
+        tileCarveFast,
+        pass2,
+      );
+      if (!(h > ctx.waterLevelM)) continue;
+      const cellHi = preCellHi[idx] as number;
+      const attrSeedEff =
+        cellHi === 0 ? sp.attrSeed : (sp.attrSeed ^ Math.imul(cellHi, HI_S_ATTR_MUL)) | 0;
+      acceptedCount = pass2.emitInstance(
+        idx,
+        cellIdx,
+        h,
+        attrSeedEff,
+        preCellLo[idx] as number,
+        baseCellU + (cellIdx >> 6),
+      );
+    }
+
+    return {
+      key: canonicalKey,
+      ringKey: ctx.ringKey,
+      count: acceptedCount,
+      instances: pass2.outInstancesF32.slice(0, acceptedCount * PLANT_INSTANCE_FLOATS),
+    };
+  }
+
+  cellHead.fill(-1);
   if (preCount > 1) sortOrder(orderIdx, preCount);
 
   let acceptedCount = 0;
@@ -597,6 +659,7 @@ export function placePlants(ctx: RingContext, key: TileKey): PlantTile {
       bounds,
       kernel,
       tileCarveFast,
+      pass2,
     );
     if (!(h > ctx.waterLevelM)) continue;
     emitInstance(idx, sp, h, baseCellU, acceptedCount++);

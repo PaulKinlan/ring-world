@@ -1,9 +1,11 @@
 import { emptyViewState, type FrameContext } from '@arcward/core';
+import { timeForDayFraction } from '@arcward/light';
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { skyPresetById } from '../sky/presets.ts';
 import { buildFallbackGlyphScript, GLYPH_SDF_SURFACE, rasterizeGlyphAtlasInto } from './atlas.ts';
 import {
   createInscriptionPackScratch,
@@ -249,7 +251,7 @@ describe('render-inscriptions (#1347, ?flags=lore-decoder)', () => {
         }) as unknown as GPUDevice;
 
       const device = makeDevice();
-      const ring = debugRing();
+      const ring = skyPresetById('orbital').spec;
       const pass = createInscriptionPass() as InscriptionPass;
       pass.setInscriptions([
         {
@@ -477,6 +479,168 @@ describe('render-inscriptions (#1347, ?flags=lore-decoder)', () => {
       expect(dsAtt?.view).toBeUndefined();
       expect(INSCRIPTIONS_SHADER_WGSL).toContain('CUBE_CORNERS');
       expect(INSCRIPTIONS_SHADER_WGSL).toContain('slot * 43u');
+      pass.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('specializes InscriptionPass asynchronously by (hasNr, hasDecoded, reducedMotion, sunLit), populates pulseTrig, and cancels stale compiles on destroy', async () => {
+    expect(INSCRIPTIONS_SHADER_WGSL).toContain('override INSC_USE_SPEC: bool = false;');
+    expect(INSCRIPTIONS_SHADER_WGSL).toContain('override INSC_HAS_NR: bool = true;');
+    expect(INSCRIPTIONS_SHADER_WGSL).toContain('override INSC_HAS_DECODED: bool = true;');
+    expect(INSCRIPTIONS_SHADER_WGSL).toContain('override INSC_REDUCED_MOTION: bool = false;');
+    expect(INSCRIPTIONS_SHADER_WGSL).toContain('override INSC_SUN_LIT: bool = true;');
+    expect(INSCRIPTIONS_SHADER_WGSL).toContain('pulseTrig: vec4<f32>,');
+
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2 });
+    vi.stubGlobal('GPUBufferUsage', { STORAGE: 128, UNIFORM: 64, COPY_DST: 8 });
+    vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 4, COPY_DST: 2 });
+
+    try {
+      const pipelineCalls: Array<{
+        label?: string;
+        constants?: Record<string, number>;
+        resolve: (p: GPURenderPipeline) => void;
+        reject: (e: Error) => void;
+      }> = [];
+      const setPipelines: GPURenderPipeline[] = [];
+      const paramsWrites: number[][] = [];
+      let paramsBufferRef: GPUBuffer | null = null;
+      const basePipe = { id: 'base' } as unknown as GPURenderPipeline;
+      const specNoNr = { id: 'spec-nonr-night' } as unknown as GPURenderPipeline;
+      const specDay = { id: 'spec-nr-day' } as unknown as GPURenderPipeline;
+
+      const device = {
+        createShaderModule: () => ({}),
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createRenderPipelineAsync: (desc: GPURenderPipelineDescriptor) =>
+          new Promise<GPURenderPipeline>((resolve, reject) => {
+            pipelineCalls.push({
+              label: desc.label,
+              constants: desc.fragment?.constants,
+              resolve,
+              reject,
+            });
+          }),
+        createBuffer: (desc: GPUBufferDescriptor) => {
+          const buf = { destroy: () => {} } as unknown as GPUBuffer;
+          if (desc.label === 'inscriptions-params') paramsBufferRef = buf;
+          return buf;
+        },
+        createTexture: () => ({ createView: () => ({}), destroy: () => {} }),
+        createSampler: () => ({}),
+        createBindGroup: () => ({}),
+        queue: {
+          writeBuffer: (buf: GPUBuffer, _off: number, data: ArrayBufferView | ArrayBuffer) => {
+            if (buf === paramsBufferRef && data instanceof Float32Array) {
+              paramsWrites.push([...data]);
+            }
+          },
+          writeTexture: () => {},
+        },
+      } as unknown as GPUDevice;
+
+      const ring = skyPresetById('orbital').spec;
+      const pass = createInscriptionPass() as InscriptionPass;
+      pass.setRing(ring);
+      pass.setInscriptions([
+        { siteId: 'p', pos: { ts0: 0, s: 5, u: 0, h: 0 }, concepts: ['station'] },
+      ]);
+
+      const initPromise = pass.init(device, ring);
+      expect(pipelineCalls).toHaveLength(1);
+      expect(pipelineCalls[0]?.constants).toEqual({ INSC_USE_SPEC: 0 });
+      pipelineCalls[0]?.resolve(basePipe);
+      await initPromise;
+
+      const makeCtx = (prepassRan: boolean, timeS: number): HifiFrameContext =>
+        ({
+          device,
+          encoder: {
+            beginRenderPass: () => ({
+              setPipeline: (p: GPURenderPipeline) => setPipelines.push(p),
+              setBindGroup: () => {},
+              draw: () => {},
+              end: () => {},
+            }),
+          } as unknown as GPUCommandEncoder,
+          colorView: { id: 'c' } as unknown as GPUTextureView,
+          depthView: { id: 'd' } as unknown as GPUTextureView,
+          frameUniforms: {} as GPUBuffer,
+          view: { ...emptyViewState(), s: 0, u: 0, h: 0 },
+          origin: { absS: 0, u: 0, h: 0 },
+          ring,
+          width: 1280,
+          height: 720,
+          timeS,
+          quality: 'high',
+          prepassRan,
+          targets: prepassRan
+            ? ({
+                views: { normalRoughness: { id: 'nr' } },
+              } as unknown as HifiFrameContext['targets'])
+            : undefined,
+        }) as unknown as HifiFrameContext;
+
+      const nightTimeS = timeForDayFraction(ring, 0, 0);
+      const dayTimeS = timeForDayFraction(ring, 0, 0.5);
+      // Frame 1 at night without normalRoughness/decoded: falls back to base, kicks off 1 async spec compile.
+      pass.encode(makeCtx(false, nightTimeS));
+      pass.encode(makeCtx(false, nightTimeS));
+      expect(pipelineCalls).toHaveLength(2);
+      expect(pipelineCalls[1]?.constants).toEqual({
+        INSC_USE_SPEC: 1,
+        INSC_HAS_NR: 0,
+        INSC_HAS_DECODED: 0,
+        INSC_REDUCED_MOTION: 0,
+        INSC_SUN_LIT: 0,
+      });
+      expect(setPipelines).toEqual([basePipe, basePipe]);
+
+      pipelineCalls[1]?.resolve(specNoNr);
+      await Promise.resolve();
+      pass.encode(makeCtx(false, nightTimeS));
+      expect(setPipelines[2]).toBe(specNoNr);
+
+      // Rejection on a secondary combo recovers cleanly and retries later.
+      pass.setDecodedConcepts(['station']);
+      pass.encode(makeCtx(true, dayTimeS));
+      expect(pipelineCalls).toHaveLength(3);
+      expect(pipelineCalls[2]?.constants).toEqual({
+        INSC_USE_SPEC: 1,
+        INSC_HAS_NR: 1,
+        INSC_HAS_DECODED: 1,
+        INSC_REDUCED_MOTION: 0,
+        INSC_SUN_LIT: 1,
+      });
+      const lastParams = paramsWrites[paramsWrites.length - 1] ?? [];
+      expect(lastParams).toHaveLength(8);
+      expect(lastParams[0]).toBe(1);
+      expect(lastParams[4]).toBeCloseTo(Math.sin(dayTimeS * 1.256637), 5);
+      expect(lastParams[7]).toBeCloseTo(Math.sin(dayTimeS * 1.256637 + 2.1), 5);
+
+      pipelineCalls[2]?.reject(new Error('transient compile fail'));
+      await Promise.resolve();
+      await Promise.resolve();
+      pass.encode(makeCtx(true, dayTimeS));
+      expect(pipelineCalls).toHaveLength(4);
+
+      // Destroy cancels stale resolve so a subsequent init doesn't leak old pipeline.
+      pass.destroy();
+      pipelineCalls[3]?.resolve(specDay);
+      await Promise.resolve();
+
+      const reinit = pass.init(device, ring);
+      expect(pipelineCalls).toHaveLength(5);
+      pipelineCalls[4]?.resolve(basePipe);
+      await reinit;
+      pass.encode(makeCtx(true, dayTimeS));
+      expect(setPipelines[setPipelines.length - 1]).toBe(basePipe);
+      expect(pipelineCalls).toHaveLength(6);
+      pipelineCalls[5]?.resolve(specDay);
+      await Promise.resolve();
       pass.destroy();
     } finally {
       vi.unstubAllGlobals();

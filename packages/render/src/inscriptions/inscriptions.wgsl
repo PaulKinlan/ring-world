@@ -2,6 +2,12 @@
 // Composed after FRAME_UNIFORMS_WGSL, DEPTH_RECONSTRUCT_WGSL, OCTAHEDRAL_WGSL, and SKY_LIGHT_WGSL.
 // Uses TAA-dynres safe `textureDimensions(depthTex, 0)` and a 6x4 SDF chisel atlas (`768x512`).
 
+override INSC_USE_SPEC: bool = false;
+override INSC_HAS_NR: bool = true;
+override INSC_HAS_DECODED: bool = true;
+override INSC_REDUCED_MOTION: bool = false;
+override INSC_SUN_LIT: bool = true;
+
 struct InscriptionDecal {
   // xyz: camera-relative center (m), w: halfWidthM (across 1..4 glyph cells)
   centerHalfWidth: vec4<f32>,
@@ -20,6 +26,8 @@ struct InscriptionDecal {
 struct InscriptionPassParams {
   // x: 1.0 if normalRoughTex is bound, y: active count, z: fadeStartM, w: drawDistanceM
   info: vec4<f32>,
+  // Precomputed sin(frame.time.x * 1.256637 + cellIdx * 0.7) for glyph cells 0..3.
+  pulseTrig: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
@@ -150,37 +158,9 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
 
   let sdf = textureSampleLevel(glyphAtlas, glyphSampler, atlasUv, 0.0).r;
   // Early-out outside carved groove & chisel bevel (~78% of OBB fragments rejected here).
-  if (sdf <= 0.30) {
+  if (sdf <= 0.32) {
     discard;
   }
-
-  // Approximate chisel bevel gradient cleanly from 2 SDF offsets inside the cell.
-  let epsUv = vec2<f32>(0.0018, 0.0027);
-  let sdfR = textureSampleLevel(glyphAtlas, glyphSampler, atlasUv + vec2<f32>(epsUv.x, 0.0), 0.0).r;
-  let sdfB = textureSampleLevel(glyphAtlas, glyphSampler, atlasUv + vec2<f32>(0.0, epsUv.y), 0.0).r;
-
-  var surfN = d.normalPackedGlyphs.xyz;
-  if (passParams.info.x > 0.5) {
-    let nrDims = vec2<i32>(textureDimensions(normalRoughTex, 0));
-    if (nrDims.x > 0 && nrDims.y > 0) {
-      let nrPix = clamp(pix, vec2<i32>(0, 0), nrDims - vec2<i32>(1, 1));
-      let nr = textureLoad(normalRoughTex, nrPix, 0);
-      if (nr.w > 0.001 || nr.z > 0.001) {
-        surfN = octDecode(nr.xy);
-      }
-    }
-  }
-
-  let bevelStrength = (1.0 - d.glyphMeta.z * 0.55) * 4.5;
-  let gradT = (sdf - sdfR) * bevelStrength;
-  let gradB = (sdfB - sdf) * bevelStrength;
-  let chiselRaw = surfN + d.tangentDepth.xyz * gradT + d.bitangentHalfHeight.xyz * gradB;
-  let chiselLen2 = dot(chiselRaw, chiselRaw);
-  let chiselN = select(
-    d.normalPackedGlyphs.xyz,
-    chiselRaw * inverseSqrt(max(chiselLen2, 1e-8)),
-    chiselLen2 > 1e-8,
-  );
 
   let grooveMask = smoothstep(0.46, 0.56, sdf);
   let bevelRing = smoothstep(0.32, 0.50, sdf) * (1.0 - grooveMask * 0.65);
@@ -196,29 +176,63 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
     discard;
   }
 
-  let sunLen2 = dot(frame.sunDir.xyz, frame.sunDir.xyz);
-  let L = select(
-    vec3<f32>(0.0, 0.0, 1.0),
-    frame.sunDir.xyz * inverseSqrt(max(sunLen2, 1e-8)),
-    sunLen2 > 1e-8,
-  );
-  let sunVis = clamp(frame.sunDir.w * in.ringLight.x, 0.0, 1.0);
-  let ndl = max(dot(chiselN, L), 0.0);
-  let irr = frame.sunColor.rgb * (ndl * 1.65 * sunVis) + frame.sunColor.rgb * (0.24 * in.ringLight.y);
+  var sunVis: f32 = 0.0;
+  var irr = frame.sunColor.rgb * (0.24 * in.ringLight.y);
+  if (!INSC_USE_SPEC || INSC_SUN_LIT) {
+    // Approximate chisel bevel gradient cleanly from 2 SDF offsets inside the cell.
+    let epsUv = vec2<f32>(0.0018, 0.0027);
+    let sdfR = textureSampleLevel(glyphAtlas, glyphSampler, atlasUv + vec2<f32>(epsUv.x, 0.0), 0.0).r;
+    let sdfB = textureSampleLevel(glyphAtlas, glyphSampler, atlasUv + vec2<f32>(0.0, epsUv.y), 0.0).r;
+
+    var surfN = d.normalPackedGlyphs.xyz;
+    if ((!INSC_USE_SPEC || INSC_HAS_NR) && passParams.info.x > 0.5) {
+      let nrDims = vec2<i32>(textureDimensions(normalRoughTex, 0));
+      if (nrDims.x > 0 && nrDims.y > 0) {
+        let nrPix = clamp(pix, vec2<i32>(0, 0), nrDims - vec2<i32>(1, 1));
+        let nr = textureLoad(normalRoughTex, nrPix, 0);
+        if (nr.w > 0.001 || nr.z > 0.001) {
+          surfN = octDecode(nr.xy);
+        }
+      }
+    }
+
+    let bevelStrength = (1.0 - d.glyphMeta.z * 0.55) * 4.5;
+    let gradT = (sdf - sdfR) * bevelStrength;
+    let gradB = (sdfB - sdf) * bevelStrength;
+    let chiselRaw = surfN + d.tangentDepth.xyz * gradT + d.bitangentHalfHeight.xyz * gradB;
+    let chiselLen2 = dot(chiselRaw, chiselRaw);
+    let chiselN = select(
+      d.normalPackedGlyphs.xyz,
+      chiselRaw * inverseSqrt(max(chiselLen2, 1e-8)),
+      chiselLen2 > 1e-8,
+    );
+
+    let sunLen2 = dot(frame.sunDir.xyz, frame.sunDir.xyz);
+    let L = select(
+      vec3<f32>(0.0, 0.0, 1.0),
+      frame.sunDir.xyz * inverseSqrt(max(sunLen2, 1e-8)),
+      sunLen2 > 1e-8,
+    );
+    sunVis = clamp(frame.sunDir.w * in.ringLight.x, 0.0, 1.0);
+    let ndl = max(dot(chiselN, L), 0.0);
+    irr = frame.sunColor.rgb * (ndl * 1.65 * sunVis) + irr;
+  }
 
   // Darkened carved stone recess + subtle warm builder-alloy inlay when concept bit is decoded.
-  let maskInt = u32(max(d.glyphMeta.y + 0.5, 0.0));
-  let isDecoded = ((maskInt >> cellIdx) & 1u) != 0u;
   let carvedStone = vec3<f32>(0.055, 0.06, 0.068) * mix(1.0, 0.42, grooveMask);
   var hdr = carvedStone * irr + vec3<f32>(0.012, 0.014, 0.016) * bevelRing;
-  if (isDecoded) {
-    // Gentle non-flashing <= 0.20 Hz breathing glow (0 under reducedMotion).
-    var pulse: f32 = 1.0;
-    if (d.glyphMeta.w != 0.0) {
-      pulse = 1.0 + 0.18 * d.glyphMeta.w * sin(frame.time.x * 1.256637 + f32(cellIdx) * 0.7);
+  if (!INSC_USE_SPEC || INSC_HAS_DECODED) {
+    let maskInt = u32(max(d.glyphMeta.y + 0.5, 0.0));
+    let isDecoded = ((maskInt >> cellIdx) & 1u) != 0u;
+    if (isDecoded) {
+      // Gentle non-flashing <= 0.20 Hz breathing glow (0 under reducedMotion).
+      var pulse: f32 = 1.0;
+      if ((!INSC_USE_SPEC || !INSC_REDUCED_MOTION) && d.glyphMeta.w != 0.0) {
+        pulse = 1.0 + 0.18 * d.glyphMeta.w * passParams.pulseTrig[cellIdx];
+      }
+      let inlay = d.inlayTone.rgb * (0.48 * grooveMask * pulse);
+      hdr += inlay * (0.55 + 0.45 * sunVis);
     }
-    let inlay = d.inlayTone.rgb * (0.48 * grooveMask * pulse);
-    hdr += inlay * (0.55 + 0.45 * sunVis);
   }
 
   return vec4<f32>(max(hdr, vec3<f32>(0.0)), alpha);

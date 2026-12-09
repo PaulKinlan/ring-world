@@ -22,7 +22,7 @@ import {
   writeSkyCameraUniforms,
 } from '../sky/geometry.ts';
 import { packSkyLightBlock, SKY_LIGHT_WGSL } from '../sky/light-compat.ts';
-import { SKY_ENDCAP_WGSL } from '../sky/oneill.ts';
+import { SKY_ENDCAP_WGSL, windowBandPairCount } from '../sky/oneill.ts';
 import {
   buildAlbedoMipLevels,
   generateStandInOverview,
@@ -586,7 +586,8 @@ export class HifiSkyPass implements RenderPass {
     packSkyLightBlock(ring, timeS, this.#lightBlock);
     for (let i = 0; i < 16; i++) d[48 + i] = this.#lightBlock[i] ?? 0;
 
-    const starMode = selectHifiSkyStarMode(starCover);
+    const rawStarMode = selectHifiSkyStarMode(starCover);
+    const starMode: 0 | 1 | 2 = windowBandPairCount(ring) > 0 ? 2 : rawStarMode;
     const pipeline = this.#getPipeline(device, lKind, starMode, insideAir);
     if (!pipeline) return;
 

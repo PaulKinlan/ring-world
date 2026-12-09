@@ -1,0 +1,864 @@
+// Phase-3 shared-world digging & building client:
+// - Optimistic local delta overlay with instant rollback on 403 (protected 35 m zone / owner)
+//   and 409 (clientOpId conflict) rejections
+// - Strict `/r/` zero-network silence (only syncs on `/w/<ring>` shared worlds)
+// - Idempotent `clientOpId` queue with exponential retry backoff on transient 429/5xx
+// - 32 m volume chunk sync with snapshot + incremental delta cursors and `hideAgents` filter
+// - Local Undo and 1-action author rollback
+import type { RingPos } from '@arcward/core';
+import { obs } from '@arcward/obs';
+import {
+  type CanonicalSharedEditOp,
+  chunkAndRegionForPos,
+  chunkKey,
+  SHARED_EDITS_ENDPOINT_PREFIX,
+  type SharedEditChunkCoord,
+  type SharedEditDeltaEventDetail,
+  type SharedEditOpInput,
+  type SharedEditOverlayEntry,
+  type SharedEditsStatus,
+  validateClientSharedEditOp,
+} from './types.ts';
+
+const DEFAULT_POLL_MS = 10_000;
+const DEFAULT_MAX_PENDING = 128;
+const DEFAULT_MAX_ATTEMPTS = 6;
+const DEFAULT_BASE_BACKOFF_MS = 1_000;
+const MAX_BACKOFF_MS = 30_000;
+
+export interface SharedEditsClientOptions {
+  readonly origin?: string;
+  readonly ringKey?: string;
+  readonly circumferenceM?: number;
+  readonly authorId?: string;
+  /** True on `/w/<ring>` shared worlds; false enforces strict `/r/` zero-network silence. */
+  readonly sharedMode?: boolean;
+  /** Explicit test opt-in to enable network sync when `sharedMode === false`. */
+  readonly allowOnUntouched?: boolean;
+  readonly hideAgents?: boolean;
+  readonly pollIntervalMs?: number;
+  readonly maxPendingOps?: number;
+  readonly maxAttempts?: number;
+  readonly baseBackoffMs?: number;
+  readonly fetchFn?: typeof fetch;
+  readonly now?: () => number;
+  readonly readPos?: () => Readonly<RingPos> | null | undefined;
+  readonly doc?: Pick<
+    Document,
+    'visibilityState' | 'addEventListener' | 'removeEventListener'
+  > | null;
+  readonly win?: Pick<Window, 'addEventListener' | 'removeEventListener'> | null;
+  readonly nav?: Pick<Navigator, 'onLine'> | null;
+  readonly onStatusChange?: (status: SharedEditsStatus) => void;
+  readonly onDelta?: (detail: SharedEditDeltaEventDetail) => void;
+}
+
+export type SubmitEditClientResult =
+  | {
+      readonly ok: true;
+      readonly entry: SharedEditOverlayEntry;
+      readonly queuedForNetwork: boolean;
+    }
+  | { readonly ok: false; readonly error: string };
+
+interface PendingQueueItem {
+  readonly ringKey: string;
+  readonly entry: SharedEditOverlayEntry;
+  attempts: number;
+  nextAttemptMs: number;
+}
+
+interface RemoteChunkResponse {
+  readonly snapshot?: {
+    readonly upToSeq?: number;
+    readonly payload?: {
+      readonly activeBuilds?: readonly {
+        readonly entityId?: string;
+        readonly authorId?: string;
+        readonly authorKind?: string;
+        readonly part?: Record<string, unknown>;
+      }[];
+    };
+  } | null;
+  readonly ops?: readonly Record<string, unknown>[];
+  readonly nextSeq?: number;
+}
+
+function safeCall(fn: (() => void) | null | undefined): void {
+  if (typeof fn !== 'function') return;
+  try {
+    fn();
+  } catch {
+    // Isolate teardown throws.
+  }
+}
+
+function safeObsCount(name: string, n: number): void {
+  try {
+    obs.count(name, n);
+  } catch {
+    // Isolate telemetry errors.
+  }
+}
+
+function normalizeOrigin(raw: string | undefined): string {
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim().replace(/\/+$/, '');
+    return trimmed === 'null' ? '' : trimmed;
+  }
+  try {
+    const o = globalThis.location?.origin;
+    return typeof o === 'string' && o !== 'null' ? o.replace(/\/+$/, '') : '';
+  } catch {
+    return '';
+  }
+}
+
+function isPermanentRejectStatus(status: number): boolean {
+  return (
+    status === 400 ||
+    status === 401 ||
+    status === 403 ||
+    status === 404 ||
+    status === 409 ||
+    status === 413 ||
+    status === 422
+  );
+}
+
+function formatRejectNotice(status: number, code: string, fallback: string): string {
+  if (status === 403 && code === 'protected_zone') {
+    return 'Rolled back: protected 35 m spawn or landmark zone.';
+  }
+  if (status === 403 && code === 'forbidden_owner') {
+    return 'Rolled back: you can only remove your own structures.';
+  }
+  if (status === 409) {
+    return 'Rolled back: conflicting edit ID on server.';
+  }
+  return `Rolled back (${status}): ${fallback}`;
+}
+
+export class SharedEditsClient {
+  readonly #origin: string;
+  readonly #allowOnUntouched: boolean;
+  readonly #pollIntervalMs: number;
+  readonly #maxPendingOps: number;
+  readonly #maxAttempts: number;
+  readonly #baseBackoffMs: number;
+  readonly #fetchFn: typeof fetch | null;
+  readonly #now: () => number;
+  readonly #readPos?: () => Readonly<RingPos> | null | undefined;
+  readonly #doc: Pick<
+    Document,
+    'visibilityState' | 'addEventListener' | 'removeEventListener'
+  > | null;
+  readonly #win: Pick<Window, 'addEventListener' | 'removeEventListener'> | null;
+  readonly #nav: Pick<Navigator, 'onLine'> | null;
+  readonly #onStatusChange?: (status: SharedEditsStatus) => void;
+  readonly #onDelta?: (detail: SharedEditDeltaEventDetail) => void;
+
+  #ringKey: string;
+  #circumferenceM: number;
+  #authorId: string;
+  #sharedMode: boolean;
+  #hideAgents: boolean;
+  #activeChunk: SharedEditChunkCoord | null = null;
+  #activeRs = 0;
+  #activeRu = 0;
+  #started = false;
+  #stopped = false;
+  #flushing = false;
+  #pulling = false;
+  #pollTimer: ReturnType<typeof setInterval> | null = null;
+  #opCounter = 1;
+  #rolledBackCount = 0;
+  #lastNotice: string | null = null;
+
+  readonly #optimistic = new Map<string, SharedEditOverlayEntry>();
+  readonly #confirmed = new Map<string, SharedEditOverlayEntry>();
+  readonly #pendingQueue: PendingQueueItem[] = [];
+  readonly #chunkCursors = new Map<string, number>();
+  readonly #seenSeqs = new Set<number>();
+
+  readonly #onVisibilityChange = (): void => {
+    if (this.#stopped) return;
+    if (this.#doc?.visibilityState === 'visible') {
+      void this.syncNow();
+    }
+  };
+
+  readonly #onOnline = (): void => {
+    if (this.#stopped) return;
+    const t = this.#now();
+    for (const item of this.#pendingQueue) item.nextAttemptMs = t;
+    this.#emitStatus();
+    void this.syncNow();
+  };
+
+  readonly #onOffline = (): void => {
+    if (this.#stopped) return;
+    this.#emitStatus();
+  };
+
+  constructor(opts: SharedEditsClientOptions = {}) {
+    this.#origin = normalizeOrigin(opts.origin);
+    this.#ringKey = typeof opts.ringKey === 'string' ? opts.ringKey.trim().toLowerCase() : '';
+    this.#circumferenceM =
+      typeof opts.circumferenceM === 'number' &&
+      Number.isFinite(opts.circumferenceM) &&
+      opts.circumferenceM > 0
+        ? opts.circumferenceM
+        : 262_144;
+    this.#authorId =
+      typeof opts.authorId === 'string' && opts.authorId.trim().length > 0
+        ? opts.authorId.trim()
+        : 'explorer-local';
+    this.#sharedMode = Boolean(opts.sharedMode);
+    this.#allowOnUntouched = Boolean(opts.allowOnUntouched);
+    this.#hideAgents = Boolean(opts.hideAgents);
+    this.#pollIntervalMs =
+      typeof opts.pollIntervalMs === 'number' && Number.isFinite(opts.pollIntervalMs)
+        ? Math.max(0, Math.floor(opts.pollIntervalMs))
+        : DEFAULT_POLL_MS;
+    this.#maxPendingOps =
+      typeof opts.maxPendingOps === 'number' && opts.maxPendingOps > 0
+        ? Math.min(512, Math.floor(opts.maxPendingOps))
+        : DEFAULT_MAX_PENDING;
+    this.#maxAttempts =
+      typeof opts.maxAttempts === 'number' && opts.maxAttempts > 0
+        ? Math.min(20, Math.floor(opts.maxAttempts))
+        : DEFAULT_MAX_ATTEMPTS;
+    this.#baseBackoffMs =
+      typeof opts.baseBackoffMs === 'number' && opts.baseBackoffMs >= 10
+        ? Math.min(MAX_BACKOFF_MS, Math.floor(opts.baseBackoffMs))
+        : DEFAULT_BASE_BACKOFF_MS;
+    this.#fetchFn =
+      typeof opts.fetchFn === 'function'
+        ? opts.fetchFn
+        : typeof globalThis.fetch === 'function'
+          ? globalThis.fetch.bind(globalThis)
+          : null;
+    this.#now = typeof opts.now === 'function' ? opts.now : () => Date.now();
+    this.#readPos = opts.readPos;
+    this.#doc = opts.doc !== undefined ? opts.doc : (globalThis.document ?? null);
+    this.#win = opts.win !== undefined ? opts.win : (globalThis.window ?? null);
+    this.#nav = opts.nav !== undefined ? opts.nav : (globalThis.navigator ?? null);
+    this.#onStatusChange = opts.onStatusChange;
+    this.#onDelta = opts.onDelta;
+  }
+
+  /** True iff network sync is allowed (strictly false on `/r/` untouched rings). */
+  isNetworkEnabled(): boolean {
+    if (this.#stopped) return false;
+    if (!this.#ringKey) return false;
+    if (!this.#sharedMode && !this.#allowOnUntouched) return false;
+    return this.#fetchFn !== null;
+  }
+
+  isOnline(): boolean {
+    if (!this.#nav || typeof this.#nav.onLine !== 'boolean') return true;
+    return this.#nav.onLine;
+  }
+
+  /** Returns all currently visible active ops (confirmed + pending optimistic, honoring `hideAgents`). */
+  activeOps(): SharedEditOverlayEntry[] {
+    const out: SharedEditOverlayEntry[] = [];
+    for (const op of this.#confirmed.values()) {
+      if (this.#hideAgents && op.authorKind === 'agent') continue;
+      out.push(op);
+    }
+    for (const op of this.#optimistic.values()) {
+      if (this.#hideAgents && op.authorKind === 'agent') continue;
+      out.push(op);
+    }
+    return out;
+  }
+
+  status(): SharedEditsStatus {
+    return {
+      active: !this.#stopped,
+      sharedMode: this.#sharedMode,
+      ringKey: this.#ringKey,
+      authorId: this.#authorId,
+      activeChunk: this.#activeChunk,
+      hideAgents: this.#hideAgents,
+      pendingCount: this.#optimistic.size,
+      syncedCount: this.#confirmed.size,
+      rolledBackCount: this.#rolledBackCount,
+      online: this.isOnline(),
+      lastNotice: this.#lastNotice,
+    };
+  }
+
+  setRing(ringKey: string, circumferenceM: number, sharedMode?: boolean): void {
+    if (this.#stopped) return;
+    const nextKey = typeof ringKey === 'string' ? ringKey.trim().toLowerCase() : '';
+    const nextCirc =
+      typeof circumferenceM === 'number' && Number.isFinite(circumferenceM) && circumferenceM > 0
+        ? circumferenceM
+        : this.#circumferenceM;
+    const nextShared = sharedMode !== undefined ? Boolean(sharedMode) : this.#sharedMode;
+    const changed = nextKey !== this.#ringKey || nextShared !== this.#sharedMode;
+    this.#ringKey = nextKey;
+    this.#circumferenceM = nextCirc;
+    this.#sharedMode = nextShared;
+    if (changed) {
+      this.#optimistic.clear();
+      this.#confirmed.clear();
+      this.#pendingQueue.length = 0;
+      this.#chunkCursors.clear();
+      this.#seenSeqs.clear();
+      this.#lastNotice = null;
+      this.#emitDelta({ reason: 'reset' });
+      this.#emitStatus();
+    }
+  }
+
+  setPosition(pos: Readonly<RingPos> | null | undefined): SharedEditChunkCoord | null {
+    if (this.#stopped || !pos || this.#circumferenceM <= 0) return null;
+    const { chunk, rs, ru } = chunkAndRegionForPos(pos, this.#circumferenceM);
+    const prev = this.#activeChunk;
+    this.#activeChunk = chunk;
+    this.#activeRs = rs;
+    this.#activeRu = ru;
+    if (
+      !prev ||
+      prev.chunkX !== chunk.chunkX ||
+      prev.chunkY !== chunk.chunkY ||
+      prev.chunkZ !== chunk.chunkZ
+    ) {
+      this.#emitStatus();
+    }
+    return chunk;
+  }
+
+  setHideAgents(hide: boolean): void {
+    if (this.#stopped) return;
+    const next = Boolean(hide);
+    if (next === this.#hideAgents) return;
+    const reShowing = this.#hideAgents && !next;
+    this.#hideAgents = next;
+    if (reShowing) {
+      // Rewind chunk cursors so previously filtered agent ops can pull cleanly without duplicating seen seqs.
+      this.#chunkCursors.clear();
+    }
+    this.#lastNotice = next ? 'Hiding AI explorer edits.' : 'Showing AI explorer edits.';
+    this.#emitDelta({ reason: 'filter' });
+    this.#emitStatus();
+  }
+
+  /**
+   * Validates a dig/build op client-side, applies it optimistically to the local delta overlay,
+   * and queues it for `POST /_/w/:ringKey/edits` strictly when on a `/w/<ring>` shared world.
+   */
+  submitEdit(input: SharedEditOpInput): SubmitEditClientResult {
+    if (this.#stopped) return { ok: false, error: 'shared-edits client is stopped' };
+    const generatedId = `ed-${this.#now().toString(36)}-${this.#opCounter++}`;
+    const validated = validateClientSharedEditOp(input, this.#circumferenceM, {
+      authorId: this.#authorId,
+      clientOpId: generatedId,
+      simTimeS: 0,
+      fallbackChunk: this.#activeChunk,
+      fallbackRs: this.#activeRs,
+      fallbackRu: this.#activeRu,
+    });
+    if (!validated.ok) {
+      this.#lastNotice = `Rejected locally: ${validated.error}`;
+      this.#emitStatus();
+      return { ok: false, error: validated.error };
+    }
+
+    const op: CanonicalSharedEditOp = validated.value;
+    const existing = this.#optimistic.get(op.clientOpId) ?? this.#confirmed.get(op.clientOpId);
+    if (existing) {
+      return { ok: true, entry: existing, queuedForNetwork: false };
+    }
+
+    const networkActive = this.isNetworkEnabled();
+    const entry: SharedEditOverlayEntry = {
+      ...op,
+      state: networkActive ? 'pending' : 'confirmed',
+      seq: null,
+      createdAt: this.#now(),
+    };
+
+    if (networkActive) {
+      this.#optimistic.set(entry.clientOpId, entry);
+      if (this.#pendingQueue.length >= this.#maxPendingOps) {
+        const dropped = this.#pendingQueue.shift();
+        if (dropped) this.#optimistic.delete(dropped.entry.clientOpId);
+      }
+      this.#pendingQueue.push({
+        ringKey: this.#ringKey,
+        entry,
+        attempts: 0,
+        nextAttemptMs: this.#now(),
+      });
+    } else {
+      // Untouched `/r/` ring: keep pure local overlay with strictly zero network requests.
+      this.#confirmed.set(entry.clientOpId, entry);
+    }
+
+    this.#lastNotice = null;
+    this.#emitDelta({ reason: 'optimistic', op: entry });
+    this.#emitStatus();
+    return { ok: true, entry, queuedForNetwork: networkActive };
+  }
+
+  /**
+   * Flushes queued optimistic edits to `POST /_/w/:ringKey/edits`.
+   * Rolls back optimistic deltas immediately on `403` (`protected_zone` / `forbidden_owner`),
+   * `409` (`conflict`), or `400`/`422`; retries transient `429`/`5xx` with capped backoff.
+   */
+  async flushQueue(): Promise<{
+    sent: number;
+    rolledBack: number;
+    retried: number;
+    remaining: number;
+  }> {
+    if (!this.isNetworkEnabled() || !this.isOnline() || this.#flushing) {
+      return { sent: 0, rolledBack: 0, retried: 0, remaining: this.#pendingQueue.length };
+    }
+    const fetchFn = this.#fetchFn;
+    if (!fetchFn) {
+      return { sent: 0, rolledBack: 0, retried: 0, remaining: this.#pendingQueue.length };
+    }
+
+    this.#flushing = true;
+    let sent = 0;
+    let rolledBack = 0;
+    let retried = 0;
+
+    try {
+      const nowMs = this.#now();
+      let i = 0;
+      while (i < this.#pendingQueue.length && !this.#stopped) {
+        const item = this.#pendingQueue[i];
+        if (!item) break;
+        if (item.nextAttemptMs > nowMs) {
+          i++;
+          continue;
+        }
+        const url = `${this.#origin}${SHARED_EDITS_ENDPOINT_PREFIX}${encodeURIComponent(item.ringKey)}/edits`;
+        const body = {
+          kind: item.entry.kind,
+          action: item.entry.action,
+          entityId: item.entry.entityId,
+          clientOpId: item.entry.clientOpId,
+          authorId: item.entry.authorId,
+          authorKind: item.entry.authorKind,
+          simTimeS: item.entry.simTimeS,
+          chunkX: item.entry.chunk.chunkX,
+          chunkY: item.entry.chunk.chunkY,
+          chunkZ: item.entry.chunk.chunkZ,
+          rs: item.entry.rs,
+          ru: item.entry.ru,
+          payload: item.entry.payload,
+        };
+
+        try {
+          const res = await fetchFn(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+          });
+          if (this.#stopped || this.#ringKey !== item.ringKey) break;
+          const idx = this.#pendingQueue.indexOf(item);
+          if (idx === -1) continue;
+
+          if (res.ok) {
+            let seq: number | null = null;
+            try {
+              const json = (await res.json()) as { seq?: unknown };
+              if (typeof json?.seq === 'number' && Number.isSafeInteger(json.seq)) {
+                seq = json.seq;
+              }
+            } catch {
+              // Tolerate minimal 200 responses.
+            }
+            if (this.#stopped || this.#ringKey !== item.ringKey) break;
+            const liveIdx = this.#pendingQueue.indexOf(item);
+            if (liveIdx === -1) continue;
+            if (seq !== null) this.#seenSeqs.add(seq);
+            this.#pendingQueue.splice(liveIdx, 1);
+            this.#optimistic.delete(item.entry.clientOpId);
+            const confirmed: SharedEditOverlayEntry = {
+              ...item.entry,
+              state: 'confirmed',
+              seq,
+            };
+            this.#confirmed.set(confirmed.clientOpId, confirmed);
+            this.#lastNotice = null;
+            sent += 1;
+            safeObsCount('shared_edits.confirmed', 1);
+            this.#emitDelta({ reason: 'confirmed', op: confirmed });
+            continue;
+          }
+
+          let code = '';
+          let errMsg = `HTTP ${res.status}`;
+          try {
+            const errJson = (await res.json()) as { code?: unknown; error?: unknown };
+            if (typeof errJson?.code === 'string') code = errJson.code;
+            if (typeof errJson?.error === 'string') errMsg = errJson.error;
+          } catch {
+            // Keep HTTP status fallback.
+          }
+          if (this.#stopped || this.#ringKey !== item.ringKey) break;
+          const errIdx = this.#pendingQueue.indexOf(item);
+          if (errIdx === -1) continue;
+
+          if (isPermanentRejectStatus(res.status)) {
+            this.#pendingQueue.splice(errIdx, 1);
+            this.#optimistic.delete(item.entry.clientOpId);
+            this.#rolledBackCount += 1;
+            rolledBack += 1;
+            const notice = formatRejectNotice(res.status, code, errMsg);
+            this.#lastNotice = notice;
+            safeObsCount('shared_edits.rolled_back', 1);
+            this.#emitDelta({
+              reason: 'rollback',
+              op: item.entry,
+              code: code || `http_${res.status}`,
+              status: res.status,
+              message: notice,
+            });
+            continue;
+          }
+
+          item.attempts += 1;
+          retried += 1;
+          if (item.attempts >= this.#maxAttempts) {
+            this.#pendingQueue.splice(errIdx, 1);
+            this.#optimistic.delete(item.entry.clientOpId);
+            this.#rolledBackCount += 1;
+            rolledBack += 1;
+            const notice = `Rolled back after retries: ${errMsg}`;
+            this.#lastNotice = notice;
+            this.#emitDelta({
+              reason: 'rollback',
+              op: item.entry,
+              code: 'retry_exhausted',
+              status: res.status,
+              message: notice,
+            });
+          } else {
+            const delay = Math.min(MAX_BACKOFF_MS, this.#baseBackoffMs * 2 ** (item.attempts - 1));
+            item.nextAttemptMs = this.#now() + delay;
+            this.#lastNotice = `Retrying edit (${errMsg})...`;
+            i = errIdx + 1;
+          }
+        } catch (err) {
+          if (this.#stopped || this.#ringKey !== item.ringKey) break;
+          const catchIdx = this.#pendingQueue.indexOf(item);
+          if (catchIdx === -1) continue;
+          item.attempts += 1;
+          retried += 1;
+          const msg = err instanceof Error ? err.message : 'network error';
+          if (item.attempts >= this.#maxAttempts) {
+            this.#pendingQueue.splice(catchIdx, 1);
+            this.#optimistic.delete(item.entry.clientOpId);
+            this.#rolledBackCount += 1;
+            rolledBack += 1;
+            this.#lastNotice = `Rolled back: ${msg}`;
+            this.#emitDelta({
+              reason: 'rollback',
+              op: item.entry,
+              code: 'network_failed',
+              status: 0,
+              message: this.#lastNotice,
+            });
+          } else {
+            const delay = Math.min(MAX_BACKOFF_MS, this.#baseBackoffMs * 2 ** (item.attempts - 1));
+            item.nextAttemptMs = this.#now() + delay;
+            this.#lastNotice = `Offline — edit queued (${msg}).`;
+            i = catchIdx + 1;
+          }
+        }
+      }
+    } finally {
+      this.#flushing = false;
+      this.#emitStatus();
+    }
+
+    return { sent, rolledBack, retried, remaining: this.#pendingQueue.length };
+  }
+
+  /** Pulls authoritative snapshot + delta ops for a 32 m chunk (`GET /_/w/:ringKey/edits/:x/:y/:z`). */
+  async pullChunk(chunk: SharedEditChunkCoord): Promise<{ applied: number; nextSeq: number }> {
+    const key = chunkKey(chunk);
+    const cursor = this.#chunkCursors.get(key) ?? 0;
+    if (!this.isNetworkEnabled() || !this.isOnline()) {
+      return { applied: 0, nextSeq: cursor };
+    }
+    const fetchFn = this.#fetchFn;
+    if (!fetchFn) return { applied: 0, nextSeq: cursor };
+
+    const pullRingKey = this.#ringKey;
+    const qs = new URLSearchParams({ since: String(cursor) });
+    if (this.#hideAgents) qs.set('hideAgents', '1');
+    const url =
+      `${this.#origin}${SHARED_EDITS_ENDPOINT_PREFIX}${encodeURIComponent(pullRingKey)}` +
+      `/edits/${chunk.chunkX}/${chunk.chunkY}/${chunk.chunkZ}?${qs.toString()}`;
+
+    let res: Response;
+    try {
+      res = await fetchFn(url, { method: 'GET' });
+    } catch (err) {
+      this.#lastNotice = err instanceof Error ? err.message : 'network error';
+      this.#emitStatus();
+      return { applied: 0, nextSeq: cursor };
+    }
+    if (!res.ok) {
+      this.#lastNotice = `Chunk sync HTTP ${res.status}`;
+      this.#emitStatus();
+      return { applied: 0, nextSeq: cursor };
+    }
+
+    let data: RemoteChunkResponse;
+    try {
+      data = (await res.json()) as RemoteChunkResponse;
+    } catch {
+      this.#lastNotice = 'Invalid chunk JSON';
+      this.#emitStatus();
+      return { applied: 0, nextSeq: cursor };
+    }
+    if (this.#stopped || this.#ringKey !== pullRingKey) {
+      return { applied: 0, nextSeq: cursor };
+    }
+
+    let applied = 0;
+    let nextCursor = cursor;
+    const ops = Array.isArray(data.ops) ? data.ops : [];
+    for (const raw of ops) {
+      const seq = typeof raw.seq === 'number' && Number.isSafeInteger(raw.seq) ? raw.seq : null;
+      if (seq !== null && seq > nextCursor) nextCursor = seq;
+      if (seq !== null && this.#seenSeqs.has(seq)) continue;
+      const clientOpId = typeof raw.clientOpId === 'string' ? raw.clientOpId : '';
+      if (!clientOpId) continue;
+      const validated = validateClientSharedEditOp(
+        raw as unknown as SharedEditOpInput,
+        this.#circumferenceM,
+        {
+          authorId: typeof raw.authorId === 'string' ? raw.authorId : 'remote',
+          clientOpId,
+          simTimeS: typeof raw.simTimeS === 'number' ? raw.simTimeS : 0,
+          fallbackChunk: chunk,
+          fallbackRs: typeof raw.rs === 'number' ? raw.rs : this.#activeRs,
+          fallbackRu: typeof raw.ru === 'number' ? raw.ru : this.#activeRu,
+        },
+      );
+      if (!validated.ok) continue;
+      const entry: SharedEditOverlayEntry = {
+        ...validated.value,
+        state: 'confirmed',
+        seq,
+        createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : this.#now(),
+      };
+      if (seq !== null) this.#seenSeqs.add(seq);
+      this.#optimistic.delete(entry.clientOpId);
+      this.#confirmed.set(entry.clientOpId, entry);
+      if (!this.#hideAgents || entry.authorKind !== 'agent') {
+        applied += 1;
+        this.#emitDelta({ reason: 'remote', op: entry });
+      }
+    }
+
+    if (typeof data.nextSeq === 'number' && Number.isSafeInteger(data.nextSeq)) {
+      nextCursor = Math.max(nextCursor, data.nextSeq);
+    }
+    this.#chunkCursors.set(key, nextCursor);
+    this.#emitStatus();
+    return { applied, nextSeq: nextCursor };
+  }
+
+  /**
+   * Undoes the local author's most recent pending or confirmed edit immediately.
+   * Cancels pending queue entries before network send, or removes confirmed local overlay entries.
+   */
+  undoLastLocalOp(): SharedEditOverlayEntry | null {
+    if (this.#stopped) return null;
+    // Prefer undoing the newest pending optimistic edit first.
+    for (let i = this.#pendingQueue.length - 1; i >= 0; i--) {
+      const item = this.#pendingQueue[i];
+      if (item && item.entry.authorId === this.#authorId) {
+        this.#pendingQueue.splice(i, 1);
+        this.#optimistic.delete(item.entry.clientOpId);
+        this.#rolledBackCount += 1;
+        this.#lastNotice = `Undid pending ${item.entry.kind} edit (${item.entry.entityId}).`;
+        this.#emitDelta({
+          reason: 'rollback',
+          op: item.entry,
+          code: 'local_undo',
+          message: this.#lastNotice,
+        });
+        this.#emitStatus();
+        return item.entry;
+      }
+    }
+
+    // Otherwise undo the most recent confirmed local edit by this author.
+    let newest: SharedEditOverlayEntry | null = null;
+    for (const op of this.#confirmed.values()) {
+      if (op.authorId !== this.#authorId) continue;
+      if (!newest || op.createdAt >= newest.createdAt) newest = op;
+    }
+    if (!newest) return null;
+
+    this.#confirmed.delete(newest.clientOpId);
+    this.#rolledBackCount += 1;
+    this.#lastNotice = `Undid local ${newest.kind} edit (${newest.entityId}).`;
+    this.#emitDelta({
+      reason: 'rollback',
+      op: newest,
+      code: 'local_undo',
+      message: this.#lastNotice,
+    });
+    this.#emitStatus();
+    return newest;
+  }
+
+  /**
+   * 1-action rollback of all cached/pending edits by `authorId` (defaults to current local author),
+   * and notifies `POST /_/w/:ringKey/edits/rollback` when on a `/w/<ring>` shared world.
+   */
+  async rollbackAuthorEdits(
+    authorId = this.#authorId,
+  ): Promise<{ readonly removedLocal: number; readonly serverSynced: boolean }> {
+    if (this.#stopped) return { removedLocal: 0, serverSynced: false };
+    const target = authorId.trim();
+    if (!target) return { removedLocal: 0, serverSynced: false };
+
+    let removedLocal = 0;
+    for (let i = this.#pendingQueue.length - 1; i >= 0; i--) {
+      const item = this.#pendingQueue[i];
+      if (item && item.entry.authorId === target) {
+        this.#pendingQueue.splice(i, 1);
+        this.#optimistic.delete(item.entry.clientOpId);
+        removedLocal += 1;
+      }
+    }
+    for (const [k, op] of Array.from(this.#confirmed.entries())) {
+      if (op.authorId === target) {
+        this.#confirmed.delete(k);
+        removedLocal += 1;
+      }
+    }
+
+    const rollbackRingKey = this.#ringKey;
+    let serverSynced = false;
+    if (this.isNetworkEnabled() && this.isOnline() && this.#fetchFn) {
+      const url = `${this.#origin}${SHARED_EDITS_ENDPOINT_PREFIX}${encodeURIComponent(rollbackRingKey)}/edits/rollback`;
+      try {
+        const res = await this.#fetchFn(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ authorId: target }),
+        });
+        serverSynced = res.ok;
+      } catch {
+        serverSynced = false;
+      }
+    }
+    if (this.#stopped || this.#ringKey !== rollbackRingKey) {
+      return { removedLocal, serverSynced };
+    }
+
+    this.#chunkCursors.clear();
+    if (removedLocal > 0) this.#rolledBackCount += removedLocal;
+    this.#lastNotice =
+      removedLocal > 0
+        ? `Rolled back ${removedLocal} edit${removedLocal === 1 ? '' : 's'} by ${target}.`
+        : `No local edits to roll back for ${target}.`;
+    this.#emitDelta({ reason: 'rollback', code: 'author_rollback', message: this.#lastNotice });
+    this.#emitStatus();
+    return { removedLocal, serverSynced };
+  }
+
+  async syncNow(): Promise<{ sent: number; applied: number; rolledBack: number }> {
+    if (this.#stopped) return { sent: 0, applied: 0, rolledBack: 0 };
+    if (this.#readPos) {
+      try {
+        const pos = this.#readPos();
+        if (pos) this.setPosition(pos);
+      } catch {
+        // Isolate readPos failures.
+      }
+    }
+    if (!this.isNetworkEnabled() || !this.isOnline()) {
+      return { sent: 0, applied: 0, rolledBack: 0 };
+    }
+    const flushed = await this.flushQueue();
+    if (this.#pulling || this.#stopped || !this.#activeChunk) {
+      return { sent: flushed.sent, applied: 0, rolledBack: flushed.rolledBack };
+    }
+    this.#pulling = true;
+    let applied = 0;
+    try {
+      const pulled = await this.pullChunk(this.#activeChunk);
+      applied = pulled.applied;
+    } finally {
+      this.#pulling = false;
+    }
+    return { sent: flushed.sent, applied, rolledBack: flushed.rolledBack };
+  }
+
+  start(): void {
+    if (this.#stopped || this.#started) return;
+    this.#started = true;
+    safeCall(() => this.#doc?.addEventListener('visibilitychange', this.#onVisibilityChange));
+    safeCall(() => this.#win?.addEventListener('online', this.#onOnline));
+    safeCall(() => this.#win?.addEventListener('offline', this.#onOffline));
+    if (this.#pollIntervalMs > 0) {
+      this.#pollTimer = setInterval(() => {
+        if (this.#stopped || this.#doc?.visibilityState === 'hidden') return;
+        void this.syncNow();
+      }, this.#pollIntervalMs);
+    }
+    this.#emitStatus();
+    if (this.isNetworkEnabled()) {
+      void this.syncNow();
+    }
+  }
+
+  stop(): void {
+    if (this.#stopped) return;
+    this.#stopped = true;
+    this.#started = false;
+    if (this.#pollTimer !== null) {
+      clearInterval(this.#pollTimer);
+      this.#pollTimer = null;
+    }
+    safeCall(() => this.#doc?.removeEventListener('visibilitychange', this.#onVisibilityChange));
+    safeCall(() => this.#win?.removeEventListener('online', this.#onOnline));
+    safeCall(() => this.#win?.removeEventListener('offline', this.#onOffline));
+    this.#emitStatus();
+  }
+
+  #emitDelta(partial: Omit<SharedEditDeltaEventDetail, 'ringKey' | 'activeCount'>): void {
+    if (!this.#onDelta) return;
+    try {
+      this.#onDelta({
+        ...partial,
+        ringKey: this.#ringKey,
+        activeCount: this.activeOps().length,
+      });
+    } catch {
+      // Isolate consumer callback errors.
+    }
+  }
+
+  #emitStatus(): void {
+    if (!this.#onStatusChange) return;
+    try {
+      this.#onStatusChange(this.status());
+    } catch {
+      // Isolate status callback errors.
+    }
+  }
+}
+
+export function createSharedEditsClient(opts: SharedEditsClientOptions = {}): SharedEditsClient {
+  return new SharedEditsClient(opts);
+}

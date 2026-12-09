@@ -20,7 +20,7 @@ const EXPLORE_MODES_CSS = `
 .${WRAP_CLASS} {
   position: fixed;
   top: 12px;
-  right: 12px;
+  right: 168px;
   z-index: 41;
   display: flex;
   flex-direction: column;
@@ -391,7 +391,8 @@ export function attachLivingExploreDrawer(
     ev.preventDefault();
     setOpen(!open);
   };
-  win?.addEventListener('keydown', onKeyDown as EventListener);
+  // Register in capture phase so Escape closes Explore Modes before boot-time `capture.ts` calls preventDefault().
+  win?.addEventListener('keydown', onKeyDown as EventListener, true);
 
   safeCall(() =>
     obs.event('living-explore.attach', {
@@ -412,7 +413,7 @@ export function attachLivingExploreDrawer(
       if (stopped) return;
       stopped = true;
       open = false;
-      safeCall(() => win?.removeEventListener('keydown', onKeyDown as EventListener));
+      safeCall(() => win?.removeEventListener('keydown', onKeyDown as EventListener, true));
       safeCall(() => dom?.remove());
       dom = null;
       if (doc) {
