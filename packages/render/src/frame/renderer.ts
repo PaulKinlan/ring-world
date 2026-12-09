@@ -72,6 +72,16 @@ export const MAX_RECOVERIES = 3;
 
 const DEFAULT_FRAME_MS = 1000 / 60;
 const MAX_FRAME_DELTA_MS = 250;
+
+function sanitizeDimension(value: number | undefined, fallback: number): number {
+  return value !== undefined && Number.isFinite(value) && value > 0
+    ? Math.max(1, Math.round(value))
+    : fallback;
+}
+
+function sanitizeMaxDim(rawMax: number | undefined): number {
+  return rawMax !== undefined && Number.isFinite(rawMax) && rawMax >= 1 ? Math.floor(rawMax) : 8192;
+}
 /**
  * Minimum order of the post-opaque sky band (`SKY_PASS_ORDER` / `HIFI_SKY_PASS_ORDER` = 260)
  * coalesced ahead of `PASS_ORDER.sceneCopy` (270) so `SkyPass`/`HifiSkyPass` and
@@ -223,8 +233,9 @@ export class Renderer {
     this.#opts = opts;
     this.#quality = opts.quality;
     // With a canvas, its own size until the first resize; without, `size`.
-    this.#width = opts.canvas ? 0 : (opts.size?.width ?? 640);
-    this.#height = opts.canvas ? 0 : (opts.size?.height ?? 360);
+    const maxInit = sanitizeMaxDim(undefined);
+    this.#width = opts.canvas ? 0 : Math.min(maxInit, sanitizeDimension(opts.size?.width, 640));
+    this.#height = opts.canvas ? 0 : Math.min(maxInit, sanitizeDimension(opts.size?.height, 360));
     this.#entries = enabledPasses(opts.passes ?? discoverPasses(), opts.flags);
     this.#hifiActive = opts.flags.has('render-hifi');
     if (opts.artDials) this.setArtDials(opts.artDials);
@@ -381,12 +392,19 @@ export class Renderer {
 
   /** Sets the drawing buffer size from CSS pixels and device pixel ratio. */
   resize(width: number, height: number, dpr: number): void {
-    const safeDpr = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
-    const safeW = Number.isFinite(width) && width > 0 ? Math.round(width * safeDpr) : 1;
-    const safeH = Number.isFinite(height) && height > 0 ? Math.round(height * safeDpr) : 1;
-    const max = this.#gpu?.device.limits.maxTextureDimension2D ?? 8192;
-    this.#width = Math.max(1, Math.min(max, safeW));
-    this.#height = Math.max(1, Math.min(max, safeH));
+    if (
+      !Number.isFinite(width) ||
+      !Number.isFinite(height) ||
+      !Number.isFinite(dpr) ||
+      width <= 0 ||
+      height <= 0 ||
+      dpr <= 0
+    ) {
+      return;
+    }
+    const max = sanitizeMaxDim(this.#gpu?.device.limits.maxTextureDimension2D);
+    this.#width = Math.max(1, Math.min(max, Math.round(width * dpr)));
+    this.#height = Math.max(1, Math.min(max, Math.round(height * dpr)));
     this.#out?.resize(this.#width, this.#height);
   }
 
@@ -844,7 +862,7 @@ export class Renderer {
         } catch (e) {
           throw new NoWebGpuError(e instanceof Error ? e.message : String(e));
         }
-        if (this.#width > 0) out.resize(this.#width, this.#height);
+        if (this.#width > 0 && this.#height > 0) out.resize(this.#width, this.#height);
       } else {
         out = new TextureOutput(device, this.#width, this.#height);
       }
@@ -875,8 +893,16 @@ export class Renderer {
       return gpu;
     } catch (err) {
       if (!this.#destroyed || this.#gpu === gpu) {
-        this.#teardown();
-        device.destroy();
+        try {
+          this.#teardown();
+        } catch {
+          // Best-effort teardown before rethrowing original setup failure.
+        }
+        try {
+          device.destroy();
+        } catch {
+          // Ignore secondary device.destroy() errors on already-failed setup.
+        }
       }
       if (this.#gpu === gpu) this.#gpu = null;
       throw err;

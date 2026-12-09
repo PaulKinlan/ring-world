@@ -32,6 +32,8 @@ interface FakeSetupOptions {
   failBufferLabel?: string;
   failRenderPipeline?: boolean;
   failQuerySet?: boolean;
+  failDeviceDestroy?: boolean;
+  maxTextureDimension2D?: number;
 }
 
 function makeFakeGpuEnv(opts: FakeSetupOptions = {}) {
@@ -48,7 +50,7 @@ function makeFakeGpuEnv(opts: FakeSetupOptions = {}) {
   const device = {
     features: new Set<string>(['timestamp-query']),
     limits: {
-      maxTextureDimension2D: 8192,
+      maxTextureDimension2D: opts.maxTextureDimension2D ?? 8192,
       maxTextureArrayLayers: 256,
       maxBindGroups: 4,
       maxUniformBufferBindingSize: 65536,
@@ -110,6 +112,7 @@ function makeFakeGpuEnv(opts: FakeSetupOptions = {}) {
     destroy() {
       deviceDestroyed++;
       resolveLost?.({ reason: 'destroyed', message: '' } as GPUDeviceLostInfo);
+      if (opts.failDeviceDestroy) throw new Error('simulated secondary destroy error');
     },
   } as unknown as GPUDevice;
 
@@ -171,8 +174,33 @@ afterEach(() => {
 });
 
 describe('Renderer.resize() and #setup() cleanup (#926)', () => {
-  it('sanitizes non-finite and non-positive resize inputs before updating output dimensions', async () => {
-    const env = makeFakeGpuEnv();
+  it('sanitizes constructor opts.size and ignores non-finite/non-positive resize inputs without mutating valid bounds', async () => {
+    const texEnv = makeFakeGpuEnv();
+    const rTex = new Renderer({
+      size: { width: Number.NaN, height: -5 },
+      flags: new Set(),
+      quality: 'low',
+      passes: [],
+      gpu: texEnv.gpu,
+    });
+    activeRenderers.push(rTex);
+    await rTex.start();
+    expect(rTex.sceneTargets).toBeDefined();
+
+    const rClamped = new Renderer({
+      size: { width: 20_000, height: 10_000 },
+      flags: new Set(),
+      quality: 'low',
+      passes: [],
+      gpu: texEnv.gpu,
+    });
+    activeRenderers.push(rClamped);
+    await rClamped.start();
+    // TextureOutput receives clamped 8192x8192 rather than oversized or NaN bounds.
+    rClamped.resize(1e308, 100, 2);
+    rClamped.resize(Number.NaN, 100, 2);
+
+    const env = makeFakeGpuEnv({ maxTextureDimension2D: Number.NaN });
     const r = new Renderer({
       canvas: env.canvas,
       flags: new Set(),
@@ -187,18 +215,27 @@ describe('Renderer.resize() and #setup() cleanup (#926)', () => {
     expect(env.canvas.width).toBe(641);
     expect(env.canvas.height).toBe(361);
 
-    // Non-finite width/height/dpr must clamp cleanly instead of propagating NaN.
+    // Non-finite or non-positive width/height/dpr must be ignored without mutating existing size.
     r.resize(Number.NaN, Number.POSITIVE_INFINITY, 1);
-    expect(env.canvas.width).toBe(1);
-    expect(env.canvas.height).toBe(1);
+    expect(env.canvas.width).toBe(641);
+    expect(env.canvas.height).toBe(361);
 
     r.resize(400, 200, Number.NaN);
-    expect(env.canvas.width).toBe(400);
-    expect(env.canvas.height).toBe(200);
+    expect(env.canvas.width).toBe(641);
+    expect(env.canvas.height).toBe(361);
 
-    r.resize(0, -10, -2);
-    expect(env.canvas.width).toBe(1);
-    expect(env.canvas.height).toBe(1);
+    r.resize(0, -10, 1);
+    expect(env.canvas.width).toBe(641);
+    expect(env.canvas.height).toBe(361);
+
+    r.resize(400, 200, -2);
+    expect(env.canvas.width).toBe(641);
+    expect(env.canvas.height).toBe(361);
+
+    // Fallback maxTextureDimension2D = 8192 caps extreme positive extents even if limit is NaN.
+    r.resize(20_000, 12_000, 1);
+    expect(env.canvas.width).toBe(8192);
+    expect(env.canvas.height).toBe(8192);
   });
 
   it('destroys gpu.device if CanvasOutput configuration fails in #setup()', async () => {
@@ -217,8 +254,8 @@ describe('Renderer.resize() and #setup() cleanup (#926)', () => {
     expect(r.device).toBeNull();
   });
 
-  it('unconfigures canvas and destroys gpu.device if frame uniforms allocation fails', async () => {
-    const env = makeFakeGpuEnv({ failBufferLabel: 'frame uniforms' });
+  it('unconfigures canvas, destroys gpu.device, and preserves original setup error if secondary cleanup throws', async () => {
+    const env = makeFakeGpuEnv({ failBufferLabel: 'frame uniforms', failDeviceDestroy: true });
     const r = new Renderer({
       canvas: env.canvas,
       flags: new Set(),
