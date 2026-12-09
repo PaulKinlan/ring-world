@@ -70,6 +70,31 @@ export {
 } from './chimes/start.ts';
 export { ChimeVoice } from './chimes/voice.ts';
 export {
+  type CraftAudioController,
+  type CreateCraftAudioControllerOptions,
+  createCraftAudioController,
+} from './craft/player.ts';
+export {
+  CRAFT_AUDIO_FLAG,
+  CRAFT_FLYCYCLE_BOOST_MPS,
+  CRAFT_GROUND_WASH_MAX_ALT_M,
+  CRAFT_PEAK_CEILING,
+  CRAFT_SHIP_BOOST_MPS,
+  CRAFT_SLIPSTREAM_MIN_SPEED_MPS,
+  CRAFT_SUIT_DASH_MPS,
+  type CraftAudioFrame,
+  type CraftAudioParams,
+  computeCraftSlipstreamFactor,
+  craftAudioParamsFromTelemetry,
+  DEFAULT_CRAFT_AUDIO_PARAMS,
+  emptyCraftAudioFrame,
+  emptyCraftAudioParams,
+  isCraftAudioActive,
+  mergeCraftAudioParams,
+  sanitizeCraftAudioParams,
+} from './craft/types.ts';
+export { CraftAudioVoice } from './craft/voice.ts';
+export {
   type CreateEchoStonePlayerOptions,
   createEchoStonePlayer,
   type EchoStonePlayer,
