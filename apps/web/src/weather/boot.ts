@@ -23,6 +23,7 @@ import {
   weatherInto,
 } from '@arcward/worldgen';
 import type { App, AppRingUpdate } from '../app.ts';
+import { AUDIO_CAPTIONS_CUE_EVENT, subscribeAudioA11yPreferences } from '../audio/a11y-bridge.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
 
@@ -176,6 +177,18 @@ export function attachWeatherHud(
   let audioHandle: WeatherAudioHandle | null = null;
   let audioStarted = false;
 
+  const a11ySub = subscribeAudioA11yPreferences(
+    (prefs) => {
+      if (stopped || !audioHandle) return;
+      audioHandle.setParams({
+        rainGain: prefs.ambienceGain,
+        thunderGain: prefs.effectsGain,
+        mono: prefs.monoAudio,
+      });
+    },
+    { doc: doc ?? null },
+  );
+
   let rootEl: HTMLElement | null = null;
   let mountObserver: MutationObserver | null = null;
   let precipValEl: HTMLElement | null = null;
@@ -208,11 +221,26 @@ export function attachWeatherHud(
       const distKm = (ev.distanceM / 1000).toFixed(1);
       captionEl.textContent = `${ev.label} (${ev.direction}, ${distKm} km)`;
     }
+    if (doc && typeof CustomEvent !== 'undefined') {
+      doc.dispatchEvent(
+        new CustomEvent(AUDIO_CAPTIONS_CUE_EVENT, {
+          detail: {
+            kind: 'weather-thunder',
+            label: ev.label,
+            direction: ev.direction,
+            pan: ev.pan,
+            intensity: ev.intensity,
+            tsMs: performance.now(),
+          },
+        }),
+      );
+    }
   }
 
   function ensureAudio(): void {
     if (stopped || !enableAudio || audioStarted || !activeSpec) return;
     audioStarted = true;
+    const a11y = a11ySub.get();
     const startOpts: StartWeatherOptions = {
       seed: activeSpec.seed,
       initialParams: {
@@ -220,6 +248,9 @@ export function attachWeatherHud(
         airDensity: activeSpec.atmosphere.density,
         airThicknessM: airThicknessForSpec(activeSpec),
         heightM: 0,
+        rainGain: a11y.ambienceGain,
+        thunderGain: a11y.effectsGain,
+        mono: a11y.monoAudio,
       },
       onThunderArrive: handleThunderCaption,
     };
@@ -507,6 +538,7 @@ export function attachWeatherHud(
       if (stopped) return;
       stopped = true;
       if (timer !== null) clearInterval(timer);
+      a11ySub.stop();
       win?.removeEventListener('pointerdown', onUserGesture);
       win?.removeEventListener('keydown', onKeyDown);
       unsubRing?.();

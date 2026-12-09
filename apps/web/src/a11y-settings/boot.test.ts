@@ -361,4 +361,48 @@ describe('a11y-settings/boot (#1364, #1890)', () => {
     expect(perEventMs).toBeLessThan(5.0);
     ctrl.stop();
   });
+
+  it('guards nullish opts and isolates throwing onApplyPreferences, dispatchEvent, and teardown steps', () => {
+    const env = createFakeDomEnv();
+    const { app } = makeStubApp();
+    // Nullish opts must not throw.
+    const ctrlNull = attachA11ySettings(
+      app,
+      null as unknown as Parameters<typeof attachA11ySettings>[1],
+    );
+    expect(ctrlNull.getPreferences()).toBeDefined();
+    ctrlNull.stop();
+
+    const throwingApp = {
+      spec: { name: 'amber-reach' },
+      onRingChange: () => () => {
+        throw new Error('unsub boom');
+      },
+    } as unknown as App;
+    let shouldThrowDispatch = false;
+    const hostileDoc = {
+      ...env.doc,
+      dispatchEvent(ev: Event) {
+        if (shouldThrowDispatch) throw new Error('dispatch boom');
+        return env.doc.dispatchEvent(ev);
+      },
+    } as unknown as Document;
+
+    const ctrl = attachA11ySettings(throwingApp, {
+      doc: hostileDoc,
+      win: env.win as unknown as Window,
+      storage: null,
+      onApplyPreferences: () => {
+        throw new Error('apply boom');
+      },
+    });
+    expect(env.dispatched.filter((d) => d.type === A11Y_SETTINGS_EVENT)).toHaveLength(1);
+
+    shouldThrowDispatch = true;
+    expect(() => ctrl.stop()).not.toThrow();
+    expect(env.docListeners.get(A11Y_SETTINGS_READY_EVENT)?.size ?? 0).toBe(0);
+    expect(env.docListeners.get(A11Y_SETTINGS_CHANGE_EVENT)?.size ?? 0).toBe(0);
+    expect(env.winListeners.get('storage')?.size ?? 0).toBe(0);
+    expect(env.props.has('--aw-caption-scale')).toBe(false);
+  });
 });

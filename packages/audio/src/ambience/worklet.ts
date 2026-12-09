@@ -49,9 +49,9 @@ class AmbienceProcessor extends AudioWorkletProcessor {
   #paramReads = 0;
   #failedParamReads = 0;
 
-  constructor(options: AudioWorkletNodeOptions) {
+  constructor(options?: AudioWorkletNodeOptions) {
     super(options);
-    const opts = (options.processorOptions ?? {}) as Partial<AmbienceWorkletOptions>;
+    const opts = (options?.processorOptions ?? {}) as Partial<AmbienceWorkletOptions>;
     const rawFixed = opts.fixedStrength ?? FIXED_STRENGTH;
     this.#fixedStrength = Number.isFinite(rawFixed)
       ? Math.min(1, Math.max(0, rawFixed))
@@ -69,10 +69,13 @@ class AmbienceProcessor extends AudioWorkletProcessor {
       0,
       this.#fixedStrength,
     );
-    this.port.onmessage = (ev: MessageEvent<AmbienceIn>) => this.#onMessage(ev.data);
+    this.port.onmessage = (ev: MessageEvent<AmbienceIn>) => {
+      if (ev?.data) this.#onMessage(ev.data);
+    };
   }
 
   #onMessage(m: AmbienceIn): void {
+    if (!m || typeof m !== 'object') return;
     switch (m.type) {
       case 'params':
         mergeAmbienceParams(this.#params, m.params);
@@ -97,7 +100,11 @@ class AmbienceProcessor extends AudioWorkletProcessor {
           sharedView: this.#viewReader !== null,
           sharedParams: this.#paramViews !== null,
         };
-        this.port.postMessage(out);
+        try {
+          this.port.postMessage(out);
+        } catch {
+          // Ignore closed port during teardown.
+        }
         break;
       }
       case 'stop':
@@ -119,7 +126,7 @@ class AmbienceProcessor extends AudioWorkletProcessor {
         const m = this.#motion;
         if (readMotion(this.#viewReader.views, m)) {
           // Sequence 0 means no snapshot has been committed yet; signed int32 wraps into negative even values.
-          if (m.seq !== 0) {
+          if (m.seq !== 0 && Number.isFinite(m.heightM) && Number.isFinite(m.speedMps)) {
             this.#heightM = m.heightM;
             this.#speedMps = m.speedMps;
             this.#hasLiveMotion = true;

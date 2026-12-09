@@ -104,6 +104,7 @@ interface BaseKernelRuntime {
   readonly ctxI32: Int32Array;
   readonly outGrid: Float64Array;
   lastRingKey: string;
+  lastCtxRef: RingContext | null;
 }
 
 export interface VolumeKernelExports {
@@ -215,9 +216,59 @@ export function setForceVolumeTsFallback(enabled: boolean): void {
   forceTsFallback = enabled;
 }
 
+function bindBaseViews(
+  exports: BaseKernelExports,
+  lastRingKey = '',
+  lastCtxRef: RingContext | null = null,
+): BaseKernelRuntime {
+  const { buffer } = exports.mem;
+  return {
+    exports,
+    octH0Builder: new Int32Array(buffer, 4096, 4),
+    octH0Fbm: new Int32Array(buffer, 4112, 16),
+    octH0Ridged: new Int32Array(buffer, 4176, 16),
+    octH0Found: new Int32Array(buffer, 4240, 16),
+    provCdf: new Float64Array(buffer, 4304, MAX_PROVINCE_STYLES),
+    styleAmp: new Float64Array(buffer, 4816, MAX_PROVINCE_STYLES),
+    styleRidge: new Float64Array(buffer, 5328, MAX_PROVINCE_STYLES),
+    styleTerrace: new Float64Array(buffer, 5840, MAX_PROVINCE_STYLES),
+    ctxF64: new Float64Array(buffer, 6352, 13),
+    ctxI32: new Int32Array(buffer, 6456, 5),
+    outGrid: new Float64Array(buffer, 12288, MAX_GRID_CELLS),
+    lastRingKey,
+    lastCtxRef,
+  };
+}
+
+function bindVolumeViews(exports: VolumeKernelExports): VolumeKernelRuntime {
+  const { buffer } = exports.mem;
+  return {
+    exports,
+    scanQ: new Int8Array(buffer, 0, MAX_SCAN_HEIGHT_SPAN * 4),
+    colGround: new Float64Array(buffer, 4096, 2048),
+    colFound: new Float64Array(buffer, 20480, 2048),
+    colSurfMat: new Uint8Array(buffer, 36864, 2048),
+    lsToSRun: new Uint8Array(buffer, 38912, 64),
+    luToURun: new Uint8Array(buffer, 38976, 64),
+    localS: new Uint8Array(buffer, 39040, 64),
+    localU: new Uint8Array(buffer, 39104, 64),
+    slabSdfSlot: new Int32Array(buffer, 39168, MAX_SLAB_SLOTS),
+    slabMatSlot: new Int32Array(buffer, 39680, MAX_SLAB_SLOTS),
+    outSdf: new Int8Array(buffer, 40960, 49152),
+    outMat: new Uint8Array(buffer, 90112, 49152),
+    slabSdf: new Int8Array(buffer, 139264, MAX_ACTIVE_SLAB_CHUNKS * SLAB_CHUNK_CELLS),
+    slabMat: new Uint8Array(buffer, 303104, MAX_ACTIVE_SLAB_CHUNKS * SLAB_CHUNK_CELLS),
+  };
+}
+
 function getBaseRuntime(): BaseKernelRuntime | null {
   if (forceTsFallback || wasmUnavailable) return null;
-  if (baseRt !== null) return baseRt;
+  if (baseRt !== null) {
+    if (baseRt.ctxF64.buffer !== baseRt.exports.mem.buffer) {
+      baseRt = bindBaseViews(baseRt.exports, baseRt.lastRingKey, baseRt.lastCtxRef);
+    }
+    return baseRt;
+  }
   const mod = getBaseKernelWasmModule();
   if (mod === null) return null;
   try {
@@ -238,21 +289,7 @@ function getBaseRuntime(): BaseKernelRuntime | null {
       gy[i] = dsin(a) * gradLen;
     }
 
-    baseRt = {
-      exports,
-      octH0Builder: new Int32Array(buffer, 4096, 4),
-      octH0Fbm: new Int32Array(buffer, 4112, 16),
-      octH0Ridged: new Int32Array(buffer, 4176, 16),
-      octH0Found: new Int32Array(buffer, 4240, 16),
-      provCdf: new Float64Array(buffer, 4304, MAX_PROVINCE_STYLES),
-      styleAmp: new Float64Array(buffer, 4816, MAX_PROVINCE_STYLES),
-      styleRidge: new Float64Array(buffer, 5328, MAX_PROVINCE_STYLES),
-      styleTerrace: new Float64Array(buffer, 5840, MAX_PROVINCE_STYLES),
-      ctxF64: new Float64Array(buffer, 6352, 13),
-      ctxI32: new Int32Array(buffer, 6456, 5),
-      outGrid: new Float64Array(buffer, 12288, MAX_GRID_CELLS),
-      lastRingKey: '',
-    };
+    baseRt = bindBaseViews(exports);
     return baseRt;
   } catch {
     wasmUnavailable = true;
@@ -263,30 +300,18 @@ function getBaseRuntime(): BaseKernelRuntime | null {
 /** Returns the lazy synchronous volume-kernel runtime views, or null when Wasm is unavailable. */
 export function getVolumeKernelRuntime(): VolumeKernelRuntime | null {
   if (forceTsFallback || wasmUnavailable) return null;
-  if (volRt !== null) return volRt;
+  if (volRt !== null) {
+    if (volRt.scanQ.buffer !== volRt.exports.mem.buffer) {
+      volRt = bindVolumeViews(volRt.exports);
+    }
+    return volRt;
+  }
   const mod = getVolumeKernelWasmModule();
   if (mod === null) return null;
   try {
     const instance = new WebAssembly.Instance(mod);
     const exports = instance.exports as unknown as VolumeKernelExports;
-    const { buffer } = exports.mem;
-    volRt = {
-      exports,
-      scanQ: new Int8Array(buffer, 0, MAX_SCAN_HEIGHT_SPAN * 4),
-      colGround: new Float64Array(buffer, 4096, 2048),
-      colFound: new Float64Array(buffer, 20480, 2048),
-      colSurfMat: new Uint8Array(buffer, 36864, 2048),
-      lsToSRun: new Uint8Array(buffer, 38912, 64),
-      luToURun: new Uint8Array(buffer, 38976, 64),
-      localS: new Uint8Array(buffer, 39040, 64),
-      localU: new Uint8Array(buffer, 39104, 64),
-      slabSdfSlot: new Int32Array(buffer, 39168, MAX_SLAB_SLOTS),
-      slabMatSlot: new Int32Array(buffer, 39680, MAX_SLAB_SLOTS),
-      outSdf: new Int8Array(buffer, 40960, 49152),
-      outMat: new Uint8Array(buffer, 90112, 49152),
-      slabSdf: new Int8Array(buffer, 139264, MAX_ACTIVE_SLAB_CHUNKS * SLAB_CHUNK_CELLS),
-      slabMat: new Uint8Array(buffer, 303104, MAX_ACTIVE_SLAB_CHUNKS * SLAB_CHUNK_CELLS),
-    };
+    volRt = bindVolumeViews(exports);
     return volRt;
   } catch {
     wasmUnavailable = true;
@@ -295,9 +320,12 @@ export function getVolumeKernelRuntime(): VolumeKernelRuntime | null {
 }
 
 function syncBaseContext(rt: BaseKernelRuntime, ctx: RingContext): boolean {
-  if (rt.lastRingKey === ctx.ringKey) return true;
+  if (!ctx?.provinceStyles || !ctx.provinceCdf || !ctx.builderOctaves) return false;
+  if (rt.lastCtxRef === ctx && rt.lastRingKey === ctx.ringKey) return true;
   const styleCount = ctx.provinceStyles.length;
-  if (styleCount > MAX_PROVINCE_STYLES) return false;
+  if (styleCount <= 0 || styleCount > MAX_PROVINCE_STYLES || ctx.provinceCdf.length < styleCount) {
+    return false;
+  }
   if (
     ctx.builderOctaves.octaves !== BUILDER_OCTAVE_COUNT ||
     ctx.builderOctaves.firstPeriodY !== 0
@@ -346,8 +374,13 @@ function syncBaseContext(rt: BaseKernelRuntime, ctx: RingContext): boolean {
   rt.ctxI32[3] = styleCount;
   rt.ctxI32[4] = TERRAIN_OCTAVES;
 
-  rt.exports.resetCaches();
+  try {
+    rt.exports.resetCaches();
+  } catch {
+    return false;
+  }
   rt.lastRingKey = ctx.ringKey;
+  rt.lastCtxRef = ctx;
   return true;
 }
 
@@ -373,12 +406,17 @@ export function evalBaseHeightWasm(
     !Number.isFinite(ts0) ||
     !Number.isFinite(s) ||
     !Number.isFinite(u) ||
+    !Number.isInteger(octaveEnd) ||
     octaveEnd < 0 ||
     octaveEnd > TERRAIN_OCTAVES
   ) {
     return null;
   }
-  return rt.exports.evalBaseAt(ts0, s, u, octaveEnd);
+  try {
+    return rt.exports.evalBaseAt(ts0, s, u, octaveEnd);
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -395,11 +433,28 @@ export function fillBaseGridRectWasm(
   stride: number,
   out: Float64Array,
 ): boolean {
+  if (
+    !out ||
+    !Number.isInteger(ns) ||
+    !Number.isInteger(nu) ||
+    ns <= 0 ||
+    nu <= 0 ||
+    !Number.isFinite(ts0) ||
+    !Number.isFinite(s0) ||
+    !Number.isFinite(u0) ||
+    !Number.isFinite(stride)
+  ) {
+    return false;
+  }
   const total = ns * nu;
   if (total <= 0 || total > MAX_GRID_CELLS || out.length < total) return false;
   const rt = getBaseRuntime();
   if (rt === null || !syncBaseContext(rt, ctx)) return false;
-  rt.exports.fillBaseGridRect(ts0, s0, u0, ns, nu, stride);
+  try {
+    rt.exports.fillBaseGridRect(ts0, s0, u0, ns, nu, stride);
+  } catch {
+    return false;
+  }
   out.set(rt.outGrid.subarray(0, total));
   return true;
 }
@@ -487,5 +542,9 @@ export function evalBaseFoundationWasm(
   ) {
     return groundH;
   }
-  return rt.exports.evalBaseFoundationAt(ts0, s, u, groundH);
+  try {
+    return rt.exports.evalBaseFoundationAt(ts0, s, u, groundH);
+  } catch {
+    return null;
+  }
 }

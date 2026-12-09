@@ -1,6 +1,7 @@
 // Zero-allocation procedural modal wind-chime synthesizer (`docs/tasks/physical-artifacts.md`).
 // Composes 5 fundamental + 5 overtone 2-pole resonators excited by deterministic wind-gust strikes,
-// exact silence when muted or calm (`< 0.03`), stereo equal-power panning, and soft peak ceiling `<= 0.5`.
+// exact silence when muted or calm (`< 0.03`), stereo equal-power panning, soft peak ceiling `<= 0.5`,
+// and synchronous <= 4,096 B WAT/WASM block synthesis with transparent TS fallback.
 import {
   clamp01,
   clampFinite,
@@ -21,10 +22,30 @@ import {
   fillScaleFrequenciesHz,
   sanitizeChimeParams,
 } from './params.ts';
+import {
+  CHIME_WASM_CHUNK_FRAMES,
+  CHIME_WASM_LEFT_F32_OFFSET,
+  CHIME_WASM_NEXT_STRIKE_I32_OFFSET,
+  CHIME_WASM_RIGHT_F32_OFFSET,
+  CHIME_WASM_STATE_F64_OFFSET,
+  type ChimeWasmInstance,
+  createChimeWasmInstance,
+} from './wasm/index.ts';
 
 const GAIN_SMOOTH_S = 0.02;
 const PEAK_CEILING = 0.5;
 const LN_1000 = 6.907755278982137;
+
+function softLimit(raw: number): number {
+  if (raw === 0) return 0;
+  if (!Number.isFinite(raw)) {
+    return raw > 0 ? PEAK_CEILING : raw < 0 ? -PEAK_CEILING : 0;
+  }
+  const abs = raw < 0 ? -raw : raw;
+  const limited = (PEAK_CEILING * raw) / (PEAK_CEILING + abs);
+  const flushed = flushDenormal(limited);
+  return flushed === 0 ? 0 : flushed;
+}
 
 export class ChimeVoice {
   readonly sampleRate: number;
@@ -34,21 +55,25 @@ export class ChimeVoice {
   readonly #targets: ChimeTargets = emptyChimeTargets();
   readonly #rng: XorShift32;
 
+  readonly #wasm: ChimeWasmInstance | null;
+  readonly #q128L: Float32Array | null;
+  readonly #q128R: Float32Array | null;
+
   readonly #freqs = new Float64Array(CHIME_TUBE_COUNT);
-  readonly #a1 = new Float64Array(CHIME_TUBE_COUNT);
-  readonly #a2 = new Float64Array(CHIME_TUBE_COUNT);
-  readonly #sinW = new Float64Array(CHIME_TUBE_COUNT);
-  readonly #y1 = new Float64Array(CHIME_TUBE_COUNT);
-  readonly #y2 = new Float64Array(CHIME_TUBE_COUNT);
+  readonly #a1: Float64Array;
+  readonly #a2: Float64Array;
+  readonly #sinW: Float64Array;
+  readonly #y1: Float64Array;
+  readonly #y2: Float64Array;
 
-  readonly #oa1 = new Float64Array(CHIME_TUBE_COUNT);
-  readonly #oa2 = new Float64Array(CHIME_TUBE_COUNT);
-  readonly #oSinW = new Float64Array(CHIME_TUBE_COUNT);
-  readonly #oy1 = new Float64Array(CHIME_TUBE_COUNT);
-  readonly #oy2 = new Float64Array(CHIME_TUBE_COUNT);
+  readonly #oa1: Float64Array;
+  readonly #oa2: Float64Array;
+  readonly #oSinW: Float64Array;
+  readonly #oy1: Float64Array;
+  readonly #oy2: Float64Array;
 
-  readonly #tubePanL = new Float32Array(CHIME_TUBE_COUNT);
-  readonly #tubePanR = new Float32Array(CHIME_TUBE_COUNT);
+  readonly #tubePanL: Float32Array;
+  readonly #tubePanR: Float32Array;
   readonly #panScratch = new Float32Array(2);
 
   readonly #gainAlpha: number;
@@ -69,6 +94,42 @@ export class ChimeVoice {
     this.#rng = new XorShift32(this.#targets.seed ^ 0x517c_c1b7);
     this.#gainAlpha = 1 - Math.exp(-1 / (GAIN_SMOOTH_S * sr));
     this.#currentGain = this.#targets.gain;
+
+    const wasm = createChimeWasmInstance();
+    this.#wasm = wasm;
+    if (wasm) {
+      wasm.init(sr, this.#rng.rng, this.#gainAlpha, this.#currentGain);
+      this.#a1 = wasm.a1;
+      this.#a2 = wasm.a2;
+      this.#sinW = wasm.sinW;
+      this.#y1 = wasm.y1;
+      this.#y2 = wasm.y2;
+      this.#oa1 = wasm.oa1;
+      this.#oa2 = wasm.oa2;
+      this.#oSinW = wasm.oSinW;
+      this.#oy1 = wasm.oy1;
+      this.#oy2 = wasm.oy2;
+      this.#tubePanL = wasm.panL;
+      this.#tubePanR = wasm.panR;
+      this.#q128L = new Float32Array(wasm.mem.buffer, CHIME_WASM_LEFT_F32_OFFSET * 4, 128);
+      this.#q128R = new Float32Array(wasm.mem.buffer, CHIME_WASM_RIGHT_F32_OFFSET * 4, 128);
+    } else {
+      this.#a1 = new Float64Array(CHIME_TUBE_COUNT);
+      this.#a2 = new Float64Array(CHIME_TUBE_COUNT);
+      this.#sinW = new Float64Array(CHIME_TUBE_COUNT);
+      this.#y1 = new Float64Array(CHIME_TUBE_COUNT);
+      this.#y2 = new Float64Array(CHIME_TUBE_COUNT);
+      this.#oa1 = new Float64Array(CHIME_TUBE_COUNT);
+      this.#oa2 = new Float64Array(CHIME_TUBE_COUNT);
+      this.#oSinW = new Float64Array(CHIME_TUBE_COUNT);
+      this.#oy1 = new Float64Array(CHIME_TUBE_COUNT);
+      this.#oy2 = new Float64Array(CHIME_TUBE_COUNT);
+      this.#tubePanL = new Float32Array(CHIME_TUBE_COUNT);
+      this.#tubePanR = new Float32Array(CHIME_TUBE_COUNT);
+      this.#q128L = null;
+      this.#q128R = null;
+    }
+
     this.#configureModes(this.#targets);
     this.#configurePanning(this.#targets.pan, this.#targets.mono);
   }
@@ -164,7 +225,14 @@ export class ChimeVoice {
     n: number,
     params: Readonly<Partial<ChimeParams>>,
   ): void {
-    if (!Number.isFinite(n) || n <= 0) return;
+    if (
+      !(left instanceof Float32Array) ||
+      (right !== null && !(right instanceof Float32Array)) ||
+      !Number.isFinite(n) ||
+      n <= 0
+    ) {
+      return;
+    }
     const count = Math.min(Math.floor(n), left.length, right ? right.length : left.length);
     if (count <= 0) return;
 
@@ -204,11 +272,75 @@ export class ChimeVoice {
           oy2Arr[k] = 0;
         }
       }
+      this.#wasm?.syncMeta(this.#currentGain, this.#nextStrikeSamples);
       for (let i = 0; i < count; i++) {
         left[i] = 0;
         if (right) right[i] = 0;
       }
       this.#chimeLevel = 0;
+      this.frames += count;
+      return;
+    }
+
+    const wasm = this.#wasm;
+    if (wasm) {
+      wasm.syncMeta(this.#currentGain, this.#nextStrikeSamples);
+      const memF32 = wasm.memF32;
+      const hasRightFlag = hasRight ? 1 : 0;
+      const monoFlag = mono ? 1 : 0;
+      let maxWasmOut = 0;
+      if (
+        count === 128 &&
+        left.length === 128 &&
+        (right === null || right.length === 128) &&
+        this.#q128L !== null &&
+        this.#q128R !== null
+      ) {
+        maxWasmOut = wasm.renderBlock(
+          128,
+          hasRightFlag,
+          monoFlag,
+          t.gain,
+          t.strikeDrive,
+          t.attackMix,
+          t.overtoneMix,
+          1,
+        );
+        left.set(this.#q128L);
+        if (right !== null) right.set(this.#q128R);
+      } else {
+        let off = 0;
+        while (off < count) {
+          const chunk = Math.min(CHIME_WASM_CHUNK_FRAMES, count - off);
+          const isLast = off + chunk >= count ? 1 : 0;
+          const chunkMax = wasm.renderBlock(
+            chunk,
+            hasRightFlag,
+            monoFlag,
+            t.gain,
+            t.strikeDrive,
+            t.attackMix,
+            t.overtoneMix,
+            isLast,
+          );
+          if (chunkMax > maxWasmOut) maxWasmOut = chunkMax;
+          if (right !== null) {
+            for (let k = 0; k < chunk; k++) {
+              left[off + k] = memF32[CHIME_WASM_LEFT_F32_OFFSET + k] ?? 0;
+              right[off + k] = memF32[CHIME_WASM_RIGHT_F32_OFFSET + k] ?? 0;
+            }
+          } else {
+            for (let k = 0; k < chunk; k++) {
+              left[off + k] = memF32[CHIME_WASM_LEFT_F32_OFFSET + k] ?? 0;
+            }
+          }
+          off += chunk;
+        }
+      }
+      const rawGain = wasm.memF64[CHIME_WASM_STATE_F64_OFFSET] ?? 0;
+      this.#currentGain = rawGain <= 1e-7 && t.gain === 0 ? 0 : flushDenormal(rawGain);
+      this.#nextStrikeSamples = wasm.memI32[CHIME_WASM_NEXT_STRIKE_I32_OFFSET] ?? -1;
+      this.#chimeLevel = maxWasmOut;
       this.frames += count;
       return;
     }
@@ -255,11 +387,7 @@ export class ChimeVoice {
         sumR += tube * (panRArr[k] ?? 0);
       }
 
-      const rawL = sumL * g;
-      const outL =
-        rawL === 0 ? 0 : (PEAK_CEILING * rawL) / (PEAK_CEILING + (rawL < 0 ? -rawL : rawL));
-      const flushedL = flushDenormal(outL);
-      const cleanL = flushedL === 0 ? 0 : flushedL;
+      const cleanL = softLimit(sumL * g);
       left[i] = cleanL;
       const absL = cleanL < 0 ? -cleanL : cleanL;
       if (absL > maxOut) maxOut = absL;
@@ -268,11 +396,7 @@ export class ChimeVoice {
         if (mono) {
           right[i] = cleanL;
         } else {
-          const rawR = sumR * g;
-          const outR =
-            rawR === 0 ? 0 : (PEAK_CEILING * rawR) / (PEAK_CEILING + (rawR < 0 ? -rawR : rawR));
-          const flushedR = flushDenormal(outR);
-          const cleanR = flushedR === 0 ? 0 : flushedR;
+          const cleanR = softLimit(sumR * g);
           right[i] = cleanR;
           const absR = cleanR < 0 ? -cleanR : cleanR;
           if (absR > maxOut) maxOut = absR;
@@ -287,7 +411,7 @@ export class ChimeVoice {
       oy2Arr[k] = flushDenormal(oy2Arr[k] ?? 0);
     }
 
-    this.#currentGain = g <= 1e-7 && targetGain === 0 ? 0 : g;
+    this.#currentGain = g <= 1e-7 && targetGain === 0 ? 0 : flushDenormal(g);
     this.#chimeLevel = maxOut;
     this.frames += count;
   }

@@ -124,36 +124,43 @@ export function syncSystemSpaceRingAndPorts(
     uploadedRing = ring;
     uploadedPorts = ports;
 
-    f[0] = ring.radiusM;
-    f[1] = ring.circumferenceM > 0 ? ring.circumferenceM : 1;
-    f[2] = ring.widthM;
-    f[3] = ring.spinMps;
+    f[0] = Number.isFinite(ring.radiusM) && ring.radiusM > 0 ? ring.radiusM : 1;
+    f[1] =
+      Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0 ? ring.circumferenceM : 1;
+    f[2] = Number.isFinite(ring.widthM) && ring.widthM > 0 ? ring.widthM : 1;
+    f[3] = Number.isFinite(ring.spinMps) ? ring.spinMps : 0;
     f[4] = Number.isFinite(ring.rotationS) && ring.rotationS > 0 ? ring.rotationS : 1;
-    f[5] =
-      Number.isFinite(ring.star.luminositySun) && ring.star.luminositySun > 0
-        ? ring.star.luminositySun
-        : 1;
-    if (ring.light.kind === 'squares') {
+    const starLum = ring.star?.luminositySun;
+    f[5] = Number.isFinite(starLum) && (starLum as number) > 0 ? (starLum as number) : 1;
+    const light = ring.light;
+    if (light?.kind === 'squares' && light.plates) {
       f[6] = 0;
       f[7] = 0;
       f[8] = 0;
-      const p = ring.light.plates;
+      const p = light.plates;
       f[10] = Number.isFinite(p.periodS) && p.periodS > 0 ? p.periodS : 1;
-      f[11] = p.phase;
-    } else if (ring.light.kind === 'orbital') {
+      f[11] = Number.isFinite(p.phase) ? p.phase : 0;
+    } else if (light?.kind === 'orbital' && light.orbit) {
       f[6] = 1;
-      f[7] = ring.light.orbit.phase;
-      f[8] = ring.light.orbit.tiltRad;
+      f[7] = Number.isFinite(light.orbit.phase) ? light.orbit.phase : 0;
+      f[8] = Number.isFinite(light.orbit.tiltRad) ? light.orbit.tiltRad : 0;
       f[10] = 1;
       f[11] = 0;
-    } else {
+    } else if (light?.kind === 'artificial' && light.artificial) {
       f[6] = 2;
-      f[7] = ring.light.artificial.phase;
+      f[7] = Number.isFinite(light.artificial.phase) ? light.artificial.phase : 0;
       f[8] = 0.25;
       f[10] = 1;
       f[11] = 0;
+    } else {
+      f[6] = 0;
+      f[7] = 0;
+      f[8] = 0;
+      f[10] = 1;
+      f[11] = 0;
     }
-    f[9] = Number.isFinite(ring.star.angularRadiusRad) ? ring.star.angularRadiusRad : 0.00465;
+    const angRad = ring.star?.angularRadiusRad;
+    f[9] = Number.isFinite(angRad) ? (angRad as number) : 0.00465;
 
     const count = Math.min(16, ports.length);
     f[14] = count;
@@ -161,17 +168,17 @@ export function syncSystemSpaceRingAndPorts(
       const port = ports[i];
       if (!port) continue;
       const base = 96 + (i << 3);
-      f[base] = port.pos.ts0;
-      f[base + 1] = port.pos.s;
+      f[base] = Number.isFinite(port.pos.ts0) ? port.pos.ts0 : 0;
+      f[base + 1] = Number.isFinite(port.pos.s) ? port.pos.s : 0;
       f[base + 2] = Number.isFinite(port.pos.u) ? port.pos.u : 0;
-      f[base + 3] = port.pos.h;
-      f[base + 4] = port.dockPos.ts0;
-      f[base + 5] = port.dockPos.s;
+      f[base + 3] = Number.isFinite(port.pos.h) ? port.pos.h : 0;
+      f[base + 4] = Number.isFinite(port.dockPos.ts0) ? port.dockPos.ts0 : 0;
+      f[base + 5] = Number.isFinite(port.dockPos.s) ? port.dockPos.s : 0;
       f[base + 6] = Number.isFinite(port.dockPos.u) ? port.dockPos.u : 0;
-      f[base + 7] = port.dockPos.h;
+      f[base + 7] = Number.isFinite(port.dockPos.h) ? port.dockPos.h : 0;
     }
   }
-  f[12] = clockTimeS;
+  f[12] = Number.isFinite(clockTimeS) ? clockTimeS : 0;
 }
 
 /** Ensures static `RingSpec` scalars & computed `RingStarFrame` at `f64[64..82]` match `(ring, clockTimeS)`. */

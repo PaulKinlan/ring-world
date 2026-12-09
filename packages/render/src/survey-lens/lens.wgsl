@@ -28,47 +28,41 @@ fn vs(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4<f32> {
   return vec4<f32>(x, y, 0.0, 1.0);
 }
 
-fn loadLensDepth(coord: vec2<i32>, dims: vec2<i32>) -> f32 {
-  if (coord.x < 0 || coord.x >= dims.x || coord.y < 0 || coord.y >= dims.y) {
-    return 0.0;
-  }
-  return textureLoad(depthTex, coord, 0);
-}
-
-// Fast 2-tap finite-difference world normal + relative edge discontinuity (3 total depth fetches).
+// Fast 2-tap finite-difference world normal + max depth jump (3 depth fetches, 0 extra mat4/divisions).
 fn reconstructLensNormalFast(
   px: vec2<i32>,
-  dims: vec2<i32>,
+  maxPx: vec2<i32>,
   invDims: vec2<f32>,
   depthC: f32,
+  invDepthC: f32,
   pC: vec3<f32>,
+  rawRay: vec3<f32>,
 ) -> vec4<f32> {
-  let stepX = select(1, -1, px.x + 1 >= dims.x);
-  let stepY = select(1, -1, px.y + 1 >= dims.y);
-  let dX = loadLensDepth(vec2<i32>(px.x + stepX, px.y), dims);
-  let dY = loadLensDepth(vec2<i32>(px.x, px.y + stepY), dims);
+  let stepX = select(1, -1, px.x >= maxPx.x);
+  let stepY = select(1, -1, px.y >= maxPx.y);
+  let pxX = clamp(px.x + stepX, 0, maxPx.x);
+  let pxY = clamp(px.y + stepY, 0, maxPx.y);
+  let dX = textureLoad(depthTex, vec2<i32>(pxX, px.y), 0);
+  let dY = textureLoad(depthTex, vec2<i32>(px.x, pxY), 0);
   if (dX <= 0.0 || dY <= 0.0) {
     return vec4<f32>(0.0, 0.0, 1.0, 0.0);
   }
 
-  let offX = vec2<f32>(f32(px.x + stepX) + 0.5, f32(px.y) + 0.5);
-  let offY = vec2<f32>(f32(px.x) + 0.5, f32(px.y + stepY) + 0.5);
-  let pX = unprojectReversedZ(pixelToNdc(offX, invDims), dX, frame.invViewProj);
-  let pY = unprojectReversedZ(pixelToNdc(offY, invDims), dY, frame.invViewProj);
-
-  let vX = select(pC - pX, pX - pC, stepX > 0);
-  let vY = select(pY - pC, pC - pY, stepY > 0);
-  let tX = vX * inverseSqrt(max(dot(vX, vX), 1e-8));
-  let tY = vY * inverseSqrt(max(dot(vY, vY), 1e-8));
-
-  let nRaw = cross(tX, tY);
-  var n = nRaw * inverseSqrt(max(dot(nRaw, nRaw), 1e-8));
+  let stepXVec = frame.invViewProj[0].xyz * (f32(pxX - px.x) * (2.0 * invDims.x));
+  let stepYVec = frame.invViewProj[1].xyz * (-f32(pxY - px.y) * (2.0 * invDims.y));
+  // Depth-normalized tangent scaling avoids horizon depth^4 underflow while matching cross(vX, vY).
+  let rawX = rawRay * (1.0 - dX * invDepthC) + stepXVec;
+  let rawY = rawRay * (1.0 - dY * invDepthC) + stepYVec;
+  let vX = select(-rawX, rawX, stepX > 0);
+  let vY = select(rawY, -rawY, stepY > 0);
+  let nRaw = cross(vX, vY);
+  var n = nRaw * inverseSqrt(max(dot(nRaw, nRaw), 1e-24));
   if (dot(n, -pC) < 0.0) {
     n = -n;
   }
 
-  let relJump = max(abs(dX - depthC), abs(dY - depthC)) / max(depthC, 1e-6);
-  return vec4<f32>(n, relJump);
+  let maxDelta = max(abs(dX - depthC), abs(dY - depthC));
+  return vec4<f32>(n, maxDelta);
 }
 
 @fragment
@@ -80,7 +74,8 @@ fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
 
   let dims = max(vec2<i32>(textureDimensions(depthTex, 0)), vec2<i32>(1, 1));
   let invDims = 1.0 / vec2<f32>(dims);
-  let px = clamp(vec2<i32>(fragPos.xy), vec2<i32>(0), dims - vec2<i32>(1));
+  let maxPx = dims - vec2<i32>(1);
+  let px = clamp(vec2<i32>(fragPos.xy), vec2<i32>(0), maxPx);
   let fragCenter = vec2<f32>(px) + 0.5;
   let uv = fragCenter * invDims;
   let screenR = length((uv - 0.5) * vec2<f32>(f32(dims.x) * invDims.y, 1.0));
@@ -90,26 +85,30 @@ fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
   var overlayCol = lens.accentTint.xyz * (reticleRing * 0.28 + vig * 0.14);
   var overlayAlpha = reticleRing * 0.24 + vig * 0.22;
 
-  let depthC = loadLensDepth(px, dims);
+  let depthC = textureLoad(depthTex, px, 0);
   if (depthC > 0.0) {
-    let pC = unprojectReversedZ(pixelToNdc(fragCenter, invDims), depthC, frame.invViewProj);
+    let ndcC = pixelToNdc(fragCenter, invDims);
+    let rawRay = frame.invViewProj[0].xyz * ndcC.x + frame.invViewProj[1].xyz * ndcC.y + frame.invViewProj[3].xyz;
+    let c2w = frame.invViewProj[2].w;
+    let invCw = select(0.0, 1.0 / c2w, abs(c2w) > 1e-12);
+    let invDepthC = 1.0 / max(depthC, 1e-30);
+    let pC = rawRay * (invDepthC * invCw);
     let distM = length(pC);
     let rangeM = max(lens.config.y, 10.0);
     let rangeFade = 1.0 - smoothstep(rangeM * 0.68, rangeM, distM);
 
     if (rangeFade > 0.005) {
-      let nJump = reconstructLensNormalFast(px, dims, invDims, depthC, pC);
-      let n = nJump.xyz;
-      let absNz = abs(n.z);
+      let nJump = reconstructLensNormalFast(px, maxPx, invDims, depthC, invDepthC, pC, rawRay);
+      let absNz = abs(nJump.z);
       let slope = 1.0 - clamp(absNz, 0.0, 1.0);
       let pulseAmp = lens.pulseMeta.x;
       let scanPhase = lens.config.w;
 
       // 1. Geological elevation contours (+Z is up toward ring axis in Arcward local space).
-      let stepM = max(lens.config.z, 2.0);
+      let invStepM = 1.0 / max(lens.config.z, 2.0);
       let worldElevM = lens.weights.w + pC.z;
-      let minorBand = abs(fract(worldElevM / stepM - 0.5) - 0.5);
-      let majorBand = abs(fract(worldElevM / (stepM * 5.0) - 0.5) - 0.5);
+      let minorBand = abs(fract(worldElevM * invStepM - 0.5) - 0.5);
+      let majorBand = abs(fract(worldElevM * (invStepM * 0.2) - 0.5) - 0.5);
       let lineWidth = clamp(0.045 + distM * 0.00018, 0.03, 0.16);
       let minorLine = (1.0 - smoothstep(0.0, lineWidth, minorBand)) * 0.38;
       let majorLine = (1.0 - smoothstep(0.0, lineWidth * 1.15, majorBand)) * 0.85;
@@ -126,8 +125,11 @@ fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
       let hydroSig = (flatBasin * (0.22 + 0.58 * veinWave) * flowPulse) * lens.weights.y;
       let hydroCol = vec3<f32>(0.12, 0.74, 1.0);
 
-      // 3. Ruin / structural resonance edges & beacon spheres.
-      let edgeSig = (smoothstep(0.018, 0.095, nJump.w) * lens.accentTint.w + smoothstep(0.42, 0.78, slope) * 0.22) * lens.weights.z;
+      // 3. Ruin / structural resonance edges & beacon spheres (squared-radius pre-cull).
+      let safeDepthC = max(depthC, 1e-6);
+      let edgeSig =
+        smoothstep(0.018 * safeDepthC, 0.095 * safeDepthC, nJump.w) * lens.accentTint.w +
+        smoothstep(0.42, 0.78, slope) * 0.22;
       var markerSig = 0.0;
       let markerCount = min(i32(lens.pulseMeta.z + 0.5), 4);
       if (markerCount > 0) {
@@ -137,8 +139,11 @@ fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
           }
           let mk = lens.markers[m];
           let mkR = max(mk.w, 1.0);
-          let dMk = length(pC - mk.xyz);
-          if (dMk <= mkR * 1.2) {
+          let dVec = pC - mk.xyz;
+          let dSq = dot(dVec, dVec);
+          let maxR = mkR * 1.2;
+          if (dSq <= maxR * maxR) {
+            let dMk = sqrt(dSq);
             let ringPhase = fract(dMk / max(mkR * 0.35, 1.0) - scanPhase * pulseAmp);
             let mkRing = (1.0 - smoothstep(0.0, 0.14, abs(ringPhase - 0.5))) * (1.0 - smoothstep(0.0, mkR, dMk));
             let mkCore = (1.0 - smoothstep(0.0, mkR * 0.45, dMk)) * 0.55;
@@ -146,12 +151,12 @@ fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
           }
         }
       }
-      let ruinSig = edgeSig + markerSig * lens.weights.z;
+      let ruinSig = (edgeSig + markerSig) * lens.weights.z;
       let ruinCol = mix(vec3<f32>(1.0, 0.76, 0.28), lens.accentTint.xyz, 0.35);
 
       // Gentle radial scan sweep shell when animated (frozen cleanly under reduced motion).
-      let sweepFreq = max(rangeM * 0.3, 12.0);
-      let sweepFrac = fract(distM / sweepFreq - scanPhase * pulseAmp);
+      let invSweepFreq = 1.0 / max(rangeM * 0.3, 12.0);
+      let sweepFrac = fract(distM * invSweepFreq - scanPhase * pulseAmp);
       let sweepBand = (1.0 - smoothstep(0.0, 0.1, abs(sweepFrac - 0.5))) * 0.32 * pulseAmp;
 
       let fieldCol =

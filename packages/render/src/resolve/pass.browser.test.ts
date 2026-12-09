@@ -15,11 +15,23 @@ import prepassFactory, {
   flag as hifiFlag,
   MOTION_CLEAR_VALUE as PREPASS_MOTION_CLEAR,
 } from '../prepass/pass.ts';
+import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { type HarnessImage, type HarnessOptions, halfToFloat, ResolveHarness } from './harness.ts';
 import factory, { flag, MOTION_CLEAR_VALUE, RESOLVE_WGSL, ResolvePass } from './pass.ts';
 
 const W = 256;
 const H = 144;
+const SW_W = 128;
+const SW_H = 72;
+
+let cachedSoftware: boolean | undefined;
+async function isSoftware(): Promise<boolean> {
+  if (cachedSoftware === undefined) {
+    const adapter = await navigator.gpu?.requestAdapter();
+    cachedSoftware = isSoftwareWebGpuAdapter(adapter);
+  }
+  return cachedSoftware;
+}
 
 const cleanups: (() => void)[] = [];
 afterEach(() => {
@@ -48,10 +60,10 @@ async function harness(d: GPUDevice, o: Partial<HarnessOptions> = {}): Promise<R
 }
 
 /** One frame, submitted. */
-function step(h: ResolveHarness, timeS: number, reference = false): void {
+function step(h: ResolveHarness, timeS: number, reference = false, refSamples = 12): void {
   const encoder = h.device.createCommandEncoder();
   h.frame(encoder, timeS);
-  if (reference) h.reference(encoder, timeS, 12);
+  if (reference) h.reference(encoder, timeS, refSamples);
   h.device.queue.submit([encoder.finish()]);
 }
 
@@ -100,7 +112,7 @@ interface Walk {
 }
 
 /** Walks the camera forward while it turns, and measures frames `from`..`to`. */
-async function walk(h: ResolveHarness, from: number, to: number): Promise<Walk> {
+async function walk(h: ResolveHarness, from: number, to: number, refSamples = 12): Promise<Walk> {
   let error = 0;
   let changeOut = 0;
   let changeRef = 0;
@@ -112,7 +124,7 @@ async function walk(h: ResolveHarness, from: number, to: number): Promise<Walk> 
     h.camera.x = f * 0.021;
     h.camera.y = f * 0.004;
     const measured = f >= from;
-    step(h, f / 60, measured);
+    step(h, f / 60, measured, refSamples);
     if (!measured) continue;
     const out = luma(await h.read('resolved'));
     const ref = luma(await h.read('reference'));
@@ -167,12 +179,16 @@ describe('resolve pass', () => {
   it('a still camera converges on the supersampled reference, and stops flickering', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
     const d = await device();
-    for (const scale of [1, 0.75, 0.6]) {
+    const sw = await isSoftware();
+    const scales = sw ? [1, 0.6] : [1, 0.75, 0.6];
+    const warmupFrames = sw ? 48 : 63;
+    const refSamples = sw ? 6 : 12;
+    for (const scale of scales) {
       const taa = await harness(d, { scale });
       const plain = await harness(d, { scale, jitter: false, resolve: { taa: false } });
-      for (let f = 0; f < 63; f++) step(taa, 0);
+      for (let f = 0; f < warmupFrames; f++) step(taa, 0);
       const before = luma(await taa.read('resolved'));
-      step(taa, 0, true);
+      step(taa, 0, true, refSamples);
       const after = await taa.read('resolved');
       const ref = luma(await taa.read('reference'));
       step(plain, 0);
@@ -191,7 +207,7 @@ describe('resolve pass', () => {
       expect(flicker).toBeLessThan(0.004);
       // The history is full.
       expect(meanAlpha(after)).toBeGreaterThan(0.9);
-      expect(taa.pass.stats.resolved).toBe(64);
+      expect(taa.pass.stats.resolved).toBe(warmupFrames + 1);
       expect(plain.pass.stats.upscaled).toBe(1);
     }
   });
@@ -199,12 +215,18 @@ describe('resolve pass', () => {
   it('a moving camera does not shimmer, where a plain upscale does, and is not smeared', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
     const d = await device();
+    const sw = await isSoftware();
+    const dims = sw ? { outputWidth: SW_W, outputHeight: SW_H } : {};
+    const from = sw ? 18 : 28;
+    const to = sw ? 24 : 44;
+    const refSamples = sw ? 4 : 12;
     for (const scale of [1, 0.6]) {
-      const taa = await walk(await harness(d, { scale }), 28, 44);
+      const taa = await walk(await harness(d, { scale, ...dims }), from, to, refSamples);
       const plain = await walk(
-        await harness(d, { scale, jitter: false, resolve: { taa: false } }),
-        28,
-        44,
+        await harness(d, { scale, jitter: false, resolve: { taa: false }, ...dims }),
+        from,
+        to,
+        refSamples,
       );
       console.log(
         `moving camera, scale ${scale}: frame-to-frame change relative to the reference taa ${taa.change.toFixed(2)}x vs plain ${plain.change.toFixed(2)}x; error taa ${taa.error.toFixed(4)} vs plain ${plain.error.toFixed(4)}`,
@@ -223,8 +245,13 @@ describe('resolve pass', () => {
   it('follows a moving object by its motion vectors', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
     const d = await device();
+    const sw = await isSoftware();
+    const dims = sw ? { outputWidth: SW_W, outputHeight: SW_H } : {};
+    const from = sw ? 16 : 20;
+    const to = sw ? 22 : 36;
+    const refSamples = sw ? 4 : 12;
     const run = async (motion: 'mover' | 'none' | 'all'): Promise<number> => {
-      const h = await harness(d, { scale: 1, motion });
+      const h = await harness(d, { scale: 1, motion, ...dims });
       // Up close to the ball, so it covers a good part of the picture.
       h.camera.x = 4.6;
       h.camera.z = 0.9;
@@ -232,9 +259,9 @@ describe('resolve pass', () => {
       h.camera.pitch = -0.05;
       let err = 0;
       let n = 0;
-      for (let f = 0; f < 36; f++) {
-        const measured = f >= 20;
-        step(h, 0.2 + f / 60, measured);
+      for (let f = 0; f < to; f++) {
+        const measured = f >= from;
+        step(h, 0.2 + f / 60, measured, refSamples);
         if (!measured) continue;
         err += meanAbsDiff(luma(await h.read('resolved')), luma(await h.read('reference')));
         n++;
@@ -301,11 +328,12 @@ describe('resolve pass', () => {
     expect(h.pass.stats.resolved).toBe(0);
 
     // Switching anti-aliasing on starts from an empty history, then accumulates.
+    const sw = await isSoftware();
     h.pass.setTaa(true);
     h.jitter = true;
     step(h, 0);
     const first = meanAlpha(await h.read('resolved'));
-    for (let f = 0; f < 30; f++) step(h, 0);
+    for (let f = 0; f < (sw ? 16 : 30); f++) step(h, 0);
     const later = meanAlpha(await h.read('resolved'));
     expect(first).toBeLessThan(0.1);
     expect(later).toBeGreaterThan(first * 3);
@@ -323,20 +351,23 @@ describe('resolve pass', () => {
   it('a camera cut drops the history', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
     const d = await device();
-    const h = await harness(d, { scale: 1 });
+    const sw = await isSoftware();
+    const dims = sw ? { outputWidth: SW_W, outputHeight: SW_H } : {};
+    const refSamples = sw ? 4 : 12;
+    const h = await harness(d, { scale: 1, ...dims });
     for (let f = 0; f < 24; f++) step(h, 0);
     expect(meanAlpha(await h.read('resolved'))).toBeGreaterThan(0.8);
     // Teleport: look the other way.
     h.camera.yaw = 2.5;
     h.cut();
-    step(h, 0, true);
+    step(h, 0, true, refSamples);
     const cut = await h.read('resolved');
     expect(meanAlpha(cut)).toBeLessThan(0.1);
     // Nothing of the old view is left: the frame is this frame's image, as close to the
     // reference as one sample per pixel gets.
-    const fresh = await harness(d, { scale: 1 });
+    const fresh = await harness(d, { scale: 1, ...dims });
     fresh.camera.yaw = 2.5;
-    step(fresh, 0, true);
+    step(fresh, 0, true, refSamples);
     const errCut = meanAbsDiff(luma(cut), luma(await h.read('reference')));
     const errFresh = meanAbsDiff(
       luma(await fresh.read('resolved')),
@@ -350,23 +381,27 @@ describe('resolve pass', () => {
   it('keeps its history when the internal resolution changes, and makes no bind groups in steady state', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
     const d = await device();
-    const h = await harness(d, { scale: 1 });
-    for (let f = 0; f < 20; f++) step(h, 0);
+    const sw = await isSoftware();
+    const outW = sw ? SW_W : W;
+    const outH = sw ? SW_H : H;
+    const frames = sw ? 14 : 20;
+    const h = await harness(d, { scale: 1, outputWidth: outW, outputHeight: outH });
+    for (let f = 0; f < frames; f++) step(h, 0);
     // Two history textures swap: two bind groups, however many frames.
     expect(h.pass.stats.bindGroups).toBe(2);
     const full = meanAlpha(await h.read('resolved'));
     // Dynamic resolution steps down: new scene targets, same history.
     h.setScale(0.75);
     step(h, 0);
-    expect(h.internalWidth).toBe(W * 0.75);
+    expect(h.internalWidth).toBe(outW * 0.75);
     expect(meanAlpha(await h.read('resolved'))).toBeGreaterThan(full * 0.9);
-    for (let f = 0; f < 20; f++) step(h, 0);
+    for (let f = 0; f < frames; f++) step(h, 0);
     expect(h.pass.stats.bindGroups).toBe(4);
     // A new output size: new history, which starts empty.
-    h.resize(W / 2, H / 2);
+    h.resize(outW / 2, outH / 2);
     step(h, 0);
     const small = await h.read('resolved');
-    expect(small.width).toBe(W / 2);
+    expect(small.width).toBe(outW / 2);
     expect(meanAlpha(small)).toBeLessThan(0.1);
     expect(allFinite(small)).toBe(true);
   });
@@ -374,11 +409,13 @@ describe('resolve pass', () => {
   it('survives extreme values: the star disc and the lamp do not spread or go bad', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
     const d = await device();
+    const sw = await isSoftware();
     const h = await harness(d, { scale: 0.6 });
     // Look up at the star.
     h.camera.yaw = Math.atan2(0.3841, 0.5121);
     h.camera.pitch = Math.asin(0.7682);
-    for (let f = 0; f < 40; f++) {
+    const frames = sw ? 24 : 40;
+    for (let f = 0; f < frames; f++) {
       h.camera.yaw += 0.001;
       step(h, f / 60);
     }

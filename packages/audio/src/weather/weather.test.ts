@@ -397,4 +397,72 @@ describe('WeatherVoice rainfall & speed-of-sound delayed thunder (#1189)', () =>
       vi.unstubAllGlobals();
     }
   });
+
+  it('rejects queued stats on closed port during pre-boot flush and isolates throwing onThunderArrive (#2094)', async () => {
+    let resolveAddModule!: () => void;
+    const nodeRef: {
+      current: {
+        port: { onmessage: ((ev: MessageEvent) => void) | null };
+        connect: ReturnType<typeof vi.fn>;
+      } | null;
+    } = { current: null };
+    class ClosedFlushNode {
+      port = {
+        onmessage: null as ((ev: MessageEvent) => void) | null,
+        postMessage: vi.fn(() => {
+          throw new Error('port closed during flush');
+        }),
+        close: vi.fn(),
+      };
+      onprocessorerror = null;
+      connect = vi.fn();
+      disconnect = vi.fn();
+      constructor() {
+        nodeRef.current = this;
+      }
+    }
+    vi.stubGlobal('AudioWorkletNode', ClosedFlushNode);
+    try {
+      const ctx = {
+        sampleRate: RATE,
+        currentTime: 0,
+        destination: {},
+        createGain: () => ({
+          gain: {
+            value: 0.6,
+            setTargetAtTime: () => {
+              throw new Error('immutable');
+            },
+          },
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+        }),
+        audioWorklet: {
+          addModule: () =>
+            new Promise<void>((r) => {
+              resolveAddModule = r;
+            }),
+        },
+      } as unknown as BaseAudioContext;
+
+      const handle = startWeatherAudio(ctx, {
+        onThunderArrive() {
+          throw new Error('caption crash');
+        },
+      });
+      const queuedStats = handle.stats();
+      resolveAddModule();
+      await handle.ready;
+      await expect(queuedStats).rejects.toThrow('weather audio port closed');
+      expect(nodeRef.current?.connect).toHaveBeenCalledTimes(1);
+      expect(() =>
+        nodeRef.current?.port.onmessage?.({
+          data: { type: 'thunderArrive', distanceM: 1200, pan: 0.3, intensity: 0.8 },
+        } as MessageEvent),
+      ).not.toThrow();
+      handle.stop();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

@@ -1,7 +1,7 @@
 import { randomRingName } from '@arcward/address';
 import { describe, expect, it } from 'vitest';
-import { injectOgMeta } from './html.ts';
-import { buildOgMeta, isVerifiedPreviewRingName } from './moderate.ts';
+import { escapeHtml, injectOgMeta } from './html.ts';
+import { buildOgMeta, isVerifiedPreviewRingName, normalizePreviewRingClass } from './moderate.ts';
 
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
@@ -138,5 +138,24 @@ describe('OG ring name moderation & metadata (#175)', () => {
     expect(headRes.headers.get('etag')).toBeNull();
     expect(headRes.headers.get('content-length')).toBeNull();
     expect(await headRes.text()).toBe('');
+  });
+
+  it('guards non-string inputs, opaque URL origins, and nullish injectOgMeta args', async () => {
+    expect(escapeHtml(null as unknown as string)).toBe('');
+    expect(normalizePreviewRingClass(123 as unknown as string)).toBe('tuned');
+    expect(isVerifiedPreviewRingName(null as unknown as string)).toBe(false);
+
+    const opaque = buildOgMeta(new URL('data:text/plain,hello'));
+    expect(opaque.canonicalUrl).toBe('https://arcward.app/');
+    expect(opaque.imageUrl.startsWith('https://arcward.app/_/og/card.png?')).toBe(true);
+
+    const nullUrlMeta = buildOgMeta(null as unknown as URL);
+    expect(nullUrlMeta.canonicalUrl).toBe('https://arcward.app/');
+
+    const res = new Response('<html><head><title>x</title></head></html>', {
+      status: 200,
+      headers: { 'content-type': 'text/html' },
+    });
+    expect(await injectOgMeta(res, null as never)).toBe(res);
   });
 });

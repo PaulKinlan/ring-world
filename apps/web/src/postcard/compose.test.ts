@@ -39,8 +39,24 @@ describe('postcard formatting helpers', () => {
     expect(formatRingClassLabel('orbital')).toBe('Orbital Ring');
     expect(formatRingClassLabel('bishop')).toBe('Bishop Ring');
     expect(formatRingClassLabel('custom')).toBe('Custom Ring');
+    expect(formatRingClassLabel('toString')).toBe('ToString Ring');
+    expect(formatRingClassLabel('constructor')).toBe('Constructor Ring');
     expect(formatRingClassLabel('')).toBe('');
     expect(formatRingClassLabel(undefined)).toBe('');
+  });
+
+  it('falls back cleanly when origin is opaque ("null") or empty and guards non-string filename inputs', () => {
+    const caption = formatPostcardCaption({
+      address: { ring: 'opaque-ring', overrides: {}, flags: [] },
+      ringClass: 'toString',
+      origin: 'null',
+    });
+    expect(caption.fullUrl).toBe('/r/opaque-ring');
+    expect(caption.displayUrl).toBe('/r/opaque-ring');
+    expect(caption.subtitle).toBe('ToString Ring');
+    expect(postcardFilename(null as unknown as string, undefined as unknown as string)).toBe(
+      'arcward-ring.png',
+    );
   });
 
   it('composes structured caption text and protocol-free canonical link', () => {

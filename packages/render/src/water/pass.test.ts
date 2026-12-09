@@ -1219,4 +1219,122 @@ describe('WaterPass coalesced underwater overlay, dynres viewport, clamped depth
       vi.unstubAllGlobals();
     }
   });
+
+  it('guards WGSL clamp(low>high), smoothstep, depthDims & u32 casts, supports sync pipeline fallback, and isolates throwing end()/destroy() (#1861)', async () => {
+    // 1. WGSL guards in water.wgsl.
+    expect(WATER_SHADER_WGSL).toContain('let specLo = min(baseRough, 0.24);');
+    expect(WATER_SHADER_WGSL).toContain('let farStart = max(water.tuning.x, 0.0);');
+    expect(WATER_SHADER_WGSL).toContain('let farEnd = max(water.tuning.y, farStart + 1.0);');
+    expect(WATER_SHADER_WGSL).toContain('if (depthDims.x <= 0 || depthDims.y <= 0)');
+    expect(WATER_SHADER_WGSL).toContain('u32(max(round(metaSample.g * 255.0), 0.0))');
+    expect(WATER_SHADER_WGSL).toContain('u32(max(round(in.worldCoordInfo.w), 0.0))');
+
+    // 2. Sync createRenderPipeline fallback + throwing end() view cleanup + throwing destroy() isolation.
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', {
+      VERTEX: 32,
+      INDEX: 16,
+      UNIFORM: 64,
+      STORAGE: 128,
+      COPY_DST: 8,
+    });
+    vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 4, COPY_DST: 8 });
+    try {
+      let destroyAttempts = 0;
+      const syncDevice = {
+        limits: { maxTextureArrayLayers: 16 },
+        createSampler: vi.fn(() => ({}) as GPUSampler),
+        createBindGroupLayout: vi.fn(() => ({}) as GPUBindGroupLayout),
+        createPipelineLayout: vi.fn(() => ({}) as GPUPipelineLayout),
+        createShaderModule: vi.fn(() => ({}) as GPUShaderModule),
+        createRenderPipeline: vi.fn(() => ({}) as GPURenderPipeline),
+        createBindGroup: vi.fn(() => ({}) as GPUBindGroup),
+        createTexture: vi.fn(() => ({
+          createView: () => ({}) as GPUTextureView,
+          destroy: vi.fn(() => {
+            destroyAttempts++;
+            throw new Error('texture destroy boom');
+          }),
+        })),
+        createBuffer: vi.fn(() => ({
+          destroy: vi.fn(() => {
+            destroyAttempts++;
+            throw new Error('buffer destroy boom');
+          }),
+        })),
+        queue: { writeBuffer: vi.fn(), writeTexture: vi.fn() },
+      } as unknown as GPUDevice;
+
+      const pass = createWaterPass({ cacheCapacity: 4 });
+      await pass.init(syncDevice, ring);
+      expect((syncDevice.createRenderPipeline as ReturnType<typeof vi.fn>).mock.calls.length).toBe(
+        3,
+      );
+
+      pass.upsertTile(
+        generateSyntheticWaterTile(ring, 'r:w', { level: 0, ts: 0, tu: 0 }, 'stormy-sea'),
+      );
+      pass.setUnderwaterDepth(2.0);
+
+      // Throwing water pass.end() clears #colorAttachment.view.
+      const endDescs: GPURenderPassDescriptor[] = [];
+      const makeEndThrowEncoder = (throwOnCall: number) => {
+        let calls = 0;
+        return {
+          beginRenderPass: vi.fn((desc: GPURenderPassDescriptor) => {
+            endDescs.push(desc);
+            calls++;
+            const shouldThrow = calls === throwOnCall;
+            return {
+              setPipeline: vi.fn(),
+              setBindGroup: vi.fn(),
+              setVertexBuffer: vi.fn(),
+              setIndexBuffer: vi.fn(),
+              drawIndexed: vi.fn(),
+              draw: vi.fn(),
+              end: vi.fn(() => {
+                if (shouldThrow) throw new Error(`end boom ${calls}`);
+              }),
+            };
+          }),
+        } as unknown as GPUCommandEncoder;
+      };
+
+      const ctxBase = {
+        frameUniforms: {} as GPUBuffer,
+        colorView: { id: 'c' } as unknown as GPUTextureView,
+        depthView: { id: 'd' } as unknown as GPUTextureView,
+        width: 1280,
+        height: 720,
+        quality: 'high',
+        timeS: 1,
+        ring,
+        origin: { absS: 0, u: 0, h: -2 },
+        view: { ts0: 0, s: 0, u: 0, h: -2, yaw: 0, pitch: 0, fovRad: 1.0 },
+      };
+
+      expect(() =>
+        pass.encode({
+          ...ctxBase,
+          encoder: makeEndThrowEncoder(1),
+        } as unknown as WaterFrameContext),
+      ).toThrow('end boom 1');
+      expect(Array.from(endDescs.at(-1)?.colorAttachments ?? [])[0]?.view).toBeUndefined();
+
+      expect(() =>
+        pass.encode({
+          ...ctxBase,
+          encoder: makeEndThrowEncoder(2),
+        } as unknown as WaterFrameContext),
+      ).toThrow('end boom 2');
+      expect(Array.from(endDescs.at(-1)?.colorAttachments ?? [])[0]?.view).toBeUndefined();
+
+      // Throwing destroy() isolates all buffers and textures without throwing.
+      expect(() => pass.destroy()).not.toThrow();
+      expect(destroyAttempts).toBeGreaterThanOrEqual(10);
+      expect(pass.stats.residentTiles).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

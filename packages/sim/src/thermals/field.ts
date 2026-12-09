@@ -46,6 +46,33 @@ const lightNext = createLightSample();
 const rotScratch = { aS: 0, aU: 0, aH: 0 };
 const cascadeSeenCells = new Set<number>();
 const wasmColsScratch = { spireLift: 0, cascadeOnlyLift: 0, waterfallLift: 0 };
+const wrappedThermalPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+
+function hasValidLightConfig(light: RingSpec['light'] | undefined): boolean {
+  if (!light) return false;
+  if (light.kind === 'squares') return light.plates != null;
+  if (light.kind === 'orbital') return light.orbit != null;
+  if (light.kind === 'artificial') return light.artificial != null;
+  return false;
+}
+
+function writeWrappedPos(pos: Readonly<RingPos>, circumferenceM: number, out: RingPos): RingPos {
+  const tilesPerRing = circumferenceM / TILE_BASE_M;
+  let ts0 = Number.isFinite(tilesPerRing) && tilesPerRing > 0 ? floorMod(pos.ts0, tilesPerRing) : 0;
+  let s = Number.isFinite(pos.s) ? pos.s : 0;
+  if (s < 0 || s >= TILE_BASE_M) {
+    const carry = Math.floor(s / TILE_BASE_M);
+    s = floorMod(s, TILE_BASE_M);
+    if (Number.isFinite(carry) && Number.isFinite(tilesPerRing) && tilesPerRing > 0) {
+      ts0 = floorMod(ts0 + carry, tilesPerRing);
+    }
+  }
+  out.ts0 = Number.isFinite(ts0) ? ts0 : 0;
+  out.s = Number.isFinite(s) ? s : 0;
+  out.u = Number.isFinite(pos.u) ? pos.u : 0;
+  out.h = Number.isFinite(pos.h) ? pos.h : 0;
+  return out;
+}
 
 const SOURCE_ACTIVE_THRESHOLD_MPS = 0.15;
 const TERMINATOR_PENUMBRA_EPS = 1e-4;
@@ -80,7 +107,7 @@ function isValidRingGeom(spec: RingSpec | null | undefined): boolean {
   );
 }
 
-function safePosAbsSM(pos: Readonly<RingPos>, circumferenceM: number): number {
+function wrapTileAbsS(pos: Readonly<RingPos>, circumferenceM: number): number {
   const tilesPerRing = circumferenceM / TILE_BASE_M;
   const wrappedTs0 =
     Number.isFinite(tilesPerRing) && tilesPerRing > 0 ? floorMod(pos.ts0, tilesPerRing) : 0;
@@ -88,6 +115,9 @@ function safePosAbsSM(pos: Readonly<RingPos>, circumferenceM: number): number {
   return Number.isFinite(rawAbsS) ? floorMod(rawAbsS, circumferenceM) : 0;
 }
 
+function finiteOr(v: number, fallback: number): number {
+  return Number.isFinite(v) ? v : fallback;
+}
 function fnv1a32(seed: number, value: number): number {
   let h = (seed ^ (value & 0xff)) >>> 0;
   h = Math.imul(h, 0x01000193) >>> 0;
@@ -120,8 +150,8 @@ function seedToU32(seed: RingSpec['seed']): number {
 }
 
 function lightPeriodS(spec: RingSpec): number {
-  if (spec.light?.kind === 'squares') {
-    const p = spec.light.plates?.periodS;
+  if (spec.light?.kind === 'squares' && spec.light.plates) {
+    const p = spec.light.plates.periodS;
     if (Number.isFinite(p) && p > 0) return p;
   }
   try {
@@ -201,6 +231,7 @@ export function evaluateTerminatorThermal(
     !(rho > 0) ||
     !(topM > 0) ||
     safeH >= topM ||
+    !hasValidLightConfig(spec.light) ||
     !Number.isFinite(absS) ||
     !Number.isFinite(u) ||
     !Number.isFinite(timeS)
@@ -211,8 +242,8 @@ export function evaluateTerminatorThermal(
   const mask = Number.isFinite(repairedMask) ? repairedMask >>> 0 : 0;
   let schemeScale = 1.0;
   let isDegradedArtificial = false;
-  if (spec.light.kind === 'artificial') {
-    const rawCond = spec.light.artificial?.condition;
+  if (spec.light.kind === 'artificial' && spec.light.artificial) {
+    const rawCond = spec.light.artificial.condition;
     const cond = typeof rawCond === 'number' && Number.isFinite(rawCond) ? clamp01(rawCond) : 0;
     schemeScale = mask !== 0 ? Math.max(cond, 1.0) : cond;
     if (schemeScale <= 0) return target;
@@ -235,7 +266,7 @@ export function evaluateTerminatorThermal(
   const wrappedAbsS = floorMod(absS, spec.circumferenceM);
 
   // Degraded artificial rings flicker at noon/midnight on brownout segments; gate cleanly to dawn/dusk windows.
-  if (spec.light.kind === 'artificial') {
+  if (spec.light.kind === 'artificial' && spec.light.artificial) {
     let frac = Number.NaN;
     try {
       frac = dayFractionAt(spec, wrappedAbsS, tWrapped);
@@ -302,12 +333,27 @@ export function evaluateTerminatorThermal(
 
   if (rate > 0) {
     target.terminatorPhase = 'dawn';
-    target.terminatorLiftMps = cfg.terminatorMaxDawnLiftMps * strength;
-    target.surgeS = Math.min(cfg.terminatorMaxSurgeMps, cfg.terminatorMaxSurgeMps * strength);
+    const dawnMax = finiteOr(
+      cfg.terminatorMaxDawnLiftMps,
+      DEFAULT_THERMAL_TUNING.terminatorMaxDawnLiftMps,
+    );
+    const maxSurge = finiteOr(
+      cfg.terminatorMaxSurgeMps,
+      DEFAULT_THERMAL_TUNING.terminatorMaxSurgeMps,
+    );
+    const lift = dawnMax * strength;
+    const surge = Math.min(maxSurge, maxSurge * strength);
+    target.terminatorLiftMps = Number.isFinite(lift) ? lift : 0;
+    target.surgeS = Number.isFinite(surge) ? surge : 0;
     target.surgeU = 0;
   } else {
     target.terminatorPhase = 'dusk';
-    target.terminatorLiftMps = cfg.terminatorMaxDuskSinkMps * strength;
+    const duskMax = finiteOr(
+      cfg.terminatorMaxDuskSinkMps,
+      DEFAULT_THERMAL_TUNING.terminatorMaxDuskSinkMps,
+    );
+    const sink = duskMax * strength;
+    target.terminatorLiftMps = Number.isFinite(sink) ? sink : 0;
     target.surgeS = 0;
     target.surgeU = 0;
   }
@@ -421,7 +467,8 @@ export function collectThermalColumns(
     const rawCells = C / cfg.rimCascadeSpacingM;
     const cellCount = Number.isFinite(rawCells) ? Math.max(1, Math.round(rawCells)) : 1;
     const cellM = C / cellCount;
-    const posAbsS = safePosAbsSM(pos, C);
+    const posAbsS = wrapTileAbsS(pos, C);
+    const safePos = writeWrappedPos(pos, C, wrappedThermalPos);
     const centerCell =
       Number.isFinite(cellM) && cellM > 0 ? Math.floor(posAbsS / cellM) % cellCount : 0;
     const maxRadius = cfg.rimCascadeRadiusM * 1.2;
@@ -450,7 +497,7 @@ export function collectThermalColumns(
         C,
         halfW,
         rimBandM,
-        pos,
+        safePos,
         queryRadiusM,
         topM,
         oceanScale,
@@ -460,7 +507,7 @@ export function collectThermalColumns(
     ) {
       for (const side of [-1, 1] as const) {
         const beltInnerU = halfW - rimBandM;
-        const distToBelt = side > 0 ? beltInnerU - pos.u : pos.u + beltInnerU;
+        const distToBelt = side > 0 ? beltInnerU - safePos.u : safePos.u + beltInnerU;
         if (distToBelt > searchReachM) continue;
 
         cascadeSeenCells.clear();
@@ -491,8 +538,8 @@ export function collectThermalColumns(
             h: 0,
           };
           const radiusM = cfg.rimCascadeRadiusM * (0.8 + 0.4 * r2);
-          const ds = deltaPosS(pos, colPos, C);
-          const du = colPos.u - pos.u;
+          const ds = deltaPosS(safePos, colPos, C);
+          const du = colPos.u - safePos.u;
           const limit = queryRadiusM + radiusM * 2;
           if (!Number.isFinite(ds) || !Number.isFinite(du) || Math.hypot(ds, du) > limit) continue;
 
@@ -564,7 +611,7 @@ export function evaluateThermalField(
   }
 
   // 1. Terminator thermal contribution (wrap tile index modulo ring tiles ahead of float64 product).
-  const absSM = safePosAbsSM(pos, C);
+  const absSM = wrapTileAbsS(pos, C);
   evaluateTerminatorThermal(spec, absSM, pos.u, pos.h, aglM, timeS, repairedMask, target, cfg);
 
   // 2. Columnar thermal contributions (exact float64 deltaPosS across s = 0).
@@ -574,7 +621,9 @@ export function evaluateThermalField(
   let waterfallLift = 0;
   const cols = Array.isArray(columns) ? columns : [];
 
-  if (evalThermalColumnsWasm(cols, pos, C, rhoFactor, cfg.spireEmAssistFloor, wasmColsScratch)) {
+  const safePos = writeWrappedPos(pos, C, wrappedThermalPos);
+  const spireAssist = finiteOr(cfg.spireEmAssistFloor, DEFAULT_THERMAL_TUNING.spireEmAssistFloor);
+  if (evalThermalColumnsWasm(cols, safePos, C, rhoFactor, spireAssist, wasmColsScratch)) {
     spireLift = wasmColsScratch.spireLift;
     cascadeOnlyLift = wasmColsScratch.cascadeOnlyLift;
     waterfallLift = wasmColsScratch.waterfallLift;
@@ -596,11 +645,11 @@ export function evaluateThermalField(
         continue;
       }
 
-      const zAbove = pos.h - col.pos.h;
+      const zAbove = safePos.h - col.pos.h;
       if (zAbove < -40 || zAbove >= col.heightM) continue;
 
-      const ds = deltaPosS(col.pos, pos, C);
-      const du = pos.u - col.pos.u;
+      const ds = deltaPosS(col.pos, safePos, C);
+      const du = safePos.u - col.pos.u;
       if (!Number.isFinite(ds) || !Number.isFinite(du)) continue;
       const distSq = ds * ds + du * du;
       const maxR2 = 4 * col.radiusM * col.radiusM;
@@ -623,9 +672,7 @@ export function evaluateThermalField(
       if (!(vert > 0)) continue;
 
       const densityScale =
-        col.kind === 'spire'
-          ? Math.max(cfg.spireEmAssistFloor * col.conditionScale, rhoFactor)
-          : rhoFactor;
+        col.kind === 'spire' ? Math.max(spireAssist * col.conditionScale, rhoFactor) : rhoFactor;
       const contrib = col.peakLiftMps * col.conditionScale * radial * vert * densityScale;
       if (!Number.isFinite(contrib)) continue;
 
@@ -639,11 +686,18 @@ export function evaluateThermalField(
     }
   }
 
-  target.spireLiftMps = spireLift;
-  target.cascadeLiftMps = cascadeOnlyLift + waterfallLift;
+  target.spireLiftMps = Number.isFinite(spireLift) ? spireLift : 0;
+  target.cascadeLiftMps = Number.isFinite(cascadeOnlyLift + waterfallLift)
+    ? cascadeOnlyLift + waterfallLift
+    : 0;
 
+  const minTotalLift = finiteOr(cfg.minTotalLiftMps, DEFAULT_THERMAL_TUNING.minTotalLiftMps);
+  const maxTotalLift = Math.max(
+    minTotalLift,
+    finiteOr(cfg.maxTotalLiftMps, DEFAULT_THERMAL_TUNING.maxTotalLiftMps),
+  );
   const rawTotal = target.terminatorLiftMps + spireLift + cascadeOnlyLift + waterfallLift;
-  target.liftMps = clamp(rawTotal, cfg.minTotalLiftMps, cfg.maxTotalLiftMps);
+  target.liftMps = Number.isFinite(rawTotal) ? clamp(rawTotal, minTotalLift, maxTotalLift) : 0;
 
   // Choose dominant source by largest magnitude above calm-air threshold.
   let dominant: ThermalSourceKind = 'none';

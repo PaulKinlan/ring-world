@@ -1,3 +1,4 @@
+import { obs } from '@arcward/obs';
 import { measureBudget } from '@arcward/perfkit';
 import {
   applyCavesToDensity,
@@ -9,6 +10,8 @@ import {
   ringContext,
 } from '@arcward/worldgen';
 import { describe, expect, it, vi } from 'vitest';
+import type { App, AppOptions, AppRingUpdate, WorkerFactory } from '../app.ts';
+import { attachUndergroundCavesRenderBridge } from '../underground-caves/render-bridge.ts';
 import { buildRing } from '../world.ts';
 import flag, {
   computeCaveAcousticCoupling,
@@ -333,5 +336,237 @@ describe('underground-caves acoustic coupling and flag (#1111)', () => {
       `[underground-caves #1410] natural probe raw=${perPollRawMs.toFixed(4)} ms normalised=${perPollNormMs.toFixed(4)} ms (factor=${m.runnerFactor.toFixed(2)}, budget=0.500 ms)`,
     );
     expect(perPollNormMs).toBeLessThan(5.0);
+  });
+});
+
+describe('underground-caves render-bridge wiring & lifecycle', () => {
+  it('transfers dedicated MessagePort only to the render worker and cleans up on early abort', () => {
+    const messagesByKind: Array<{ readonly kind: string; readonly msg: unknown }> = [];
+    const baseWorkers: WorkerFactory = (kind) =>
+      ({
+        postMessage(msg: unknown) {
+          messagesByKind.push({ kind, msg });
+        },
+        terminate() {},
+      }) as unknown as Worker;
+
+    const bootOpts = { workers: baseWorkers } as AppOptions;
+    const stopConfigure = flag.configure?.(bootOpts);
+    expect(typeof stopConfigure).toBe('function');
+
+    bootOpts.workers?.('sim', 0);
+    bootOpts.workers?.('worldgen', 0);
+    bootOpts.workers?.('render', 0);
+
+    expect(messagesByKind).toHaveLength(1);
+    expect(messagesByKind[0]?.kind).toBe('render');
+    expect(messagesByKind[0]?.msg).toMatchObject({ __arcwardUndergroundCavesPort: true });
+
+    // Running configure cleanup after early boot abort must not throw and drains the pending port.
+    stopConfigure?.();
+    stopConfigure?.();
+  });
+
+  it('drains and closes any pending configure port safely when window is unavailable', () => {
+    const stopConfigure = flag.configure?.({
+      workers: () => ({ postMessage() {} }) as unknown as Worker,
+    } as unknown as AppOptions);
+    const cleanup = flag.apply?.({ spec: sampleSpec('no-window') } as unknown as App);
+    expect(cleanup).toBeUndefined();
+    stopConfigure?.();
+  });
+
+  it('streams live setCaveContext across shared/copy views, ring swaps, obs events, and teardown', async () => {
+    const renderMsgListeners: Array<(ev: MessageEvent) => void> = [];
+    const scope = {
+      addEventListener(type: string, fn: (ev: MessageEvent) => void) {
+        if (type === 'message') renderMsgListeners.push(fn);
+      },
+    } as unknown as Parameters<typeof attachUndergroundCavesRenderBridge>[0];
+    const hooks = attachUndergroundCavesRenderBridge(scope);
+
+    const specA = sampleSpec('underground-stream-a');
+    const specB = sampleSpec('underground-stream-b');
+    const ugCalls: Array<{ readonly surfaceHeightM: number | null; readonly enclosure: number }> =
+      [];
+    const lightingCalls: Array<unknown> = [];
+    const ugPass = {
+      name: 'underground-caves',
+      order: 322,
+      async init() {},
+      setRing() {},
+      encode() {},
+      destroy() {},
+      setCaveContext(surfaceHeightM: number | null, enclosure = 0) {
+        ugCalls.push({ surfaceHeightM, enclosure });
+      },
+    };
+    const lightingPass = {
+      name: 'caves-lighting',
+      order: 315,
+      async init() {},
+      setRing() {},
+      encode() {},
+      destroy() {},
+      setCaveContext(s: number | null, e = 0) {
+        lightingCalls.push({ s, e });
+      },
+      setShafts() {},
+    };
+    hooks.onPasses?.([lightingPass, ugPass], specA);
+    expect(ugCalls).toEqual([{ surfaceHeightM: null, enclosure: 0 }]);
+
+    const bootOpts: AppOptions = {
+      workers: () =>
+        ({
+          postMessage(msg: unknown) {
+            for (const fn of renderMsgListeners) fn({ data: msg } as MessageEvent);
+          },
+          terminate() {},
+        }) as unknown as Worker,
+    } as unknown as AppOptions;
+    const stopConfigure = flag.configure?.(bootOpts);
+    bootOpts.workers?.('render', 0);
+
+    let liveView: ReturnType<App['readLiveView']> = {
+      tick: 1,
+      pos: { ts0: 0, s: 0, u: 0, h: -60 },
+      look: [0, 0],
+    };
+    let currentView: ReturnType<NonNullable<App['readCurrentView']>> = null;
+    let activeSpec = specA;
+    let ringListener: ((next: AppRingUpdate) => void) | undefined;
+    const fakeApp = {
+      get spec() {
+        return activeSpec;
+      },
+      readLiveView: () => liveView,
+      readCurrentView: () => currentView,
+      onRingChange(cb: (next: AppRingUpdate) => void) {
+        ringListener = cb;
+        return () => {
+          ringListener = undefined;
+        };
+      },
+    } as unknown as App;
+
+    const events: Array<{ readonly type: string; readonly data: unknown }> = [];
+    const obsSpy = vi.spyOn(obs, 'event').mockImplementation((type, data) => {
+      events.push({ type, data });
+    });
+
+    vi.stubGlobal('window', {
+      location: { search: '?flags=underground-caves' },
+      addEventListener() {},
+      removeEventListener() {},
+    });
+
+    const waitFor = async (pred: () => boolean, label: string, timeoutMs = 2000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (!pred()) {
+        if (Date.now() > deadline) throw new Error(`Timed out waiting for: ${label}`);
+        await new Promise((r) => setTimeout(r, 10));
+      }
+    };
+
+    let stopApply: (() => void) | undefined;
+    try {
+      stopApply = flag.apply?.(fakeApp);
+      expect(typeof stopApply).toBe('function');
+
+      // Wait for async dynamic module imports (@arcward/worldgen + render-bridge) and initial sync.
+      await waitFor(() => ugCalls.length >= 2, 'initial deep underground sync');
+
+      expect(lightingCalls).toEqual([]);
+      const deepCall = ugCalls[ugCalls.length - 1];
+      expect(deepCall).toBeDefined();
+      expect(deepCall?.surfaceHeightM).toBeTypeOf('number');
+      expect(deepCall?.enclosure).toBeGreaterThan(0.5);
+      expect(events).toContainEqual({
+        type: 'underground_caves.render_bridge',
+        data: { attached: true },
+      });
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: 'underground_caves.context',
+          data: expect.objectContaining({ underground: true }),
+        }),
+      );
+
+      // Copy-fallback mode (`readLiveView() === null`) still streams from `readCurrentView()` + ring swap resets.
+      const beforeSwapLen = ugCalls.length;
+      liveView = null;
+      currentView = {
+        pos: { ts0: 0, s: 0, u: 0, h: 10_000 },
+        look: [0, 0],
+        timeS: 0,
+        mode: 'walk',
+      };
+      activeSpec = specB;
+      hooks.onRing?.(specB);
+      ringListener?.({
+        fromClass: 'tuned',
+        toClass: 'tuned',
+        spec: specB,
+        address: { ring: specB.name, overrides: {}, flags: [] },
+        spawn: { ts0: 0, s: 0, u: 0, h: 10_000 },
+        look: [0, 0],
+        timeS: 0,
+        mode: 'walk',
+        keepView: false,
+      });
+      await waitFor(
+        () =>
+          ugCalls.length > beforeSwapLen && ugCalls[ugCalls.length - 1]?.surfaceHeightM !== null,
+        'ring-swap copy fallback sync',
+      );
+
+      const highAltCall = ugCalls[ugCalls.length - 1];
+      expect(highAltCall?.surfaceHeightM).toBeTypeOf('number');
+      expect(highAltCall?.enclosure).toBe(0);
+      expect(lightingCalls).toEqual([]);
+
+      // Teardown resets the render pass back to (null, 0) cleanly.
+      const beforeStopLen = ugCalls.length;
+      stopApply?.();
+      stopApply = undefined;
+      await waitFor(
+        () =>
+          ugCalls.length > beforeStopLen && ugCalls[ugCalls.length - 1]?.surfaceHeightM === null,
+        'teardown reset to (null, 0)',
+      );
+      expect(ugCalls[ugCalls.length - 1]).toEqual({ surfaceHeightM: null, enclosure: 0 });
+    } finally {
+      stopApply?.();
+      stopConfigure?.();
+      obsSpy.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('closes pending render port cleanly when disposed before async modules resolve', async () => {
+    const bootOpts = {
+      workers: () => ({ postMessage() {} }) as unknown as Worker,
+    } as unknown as AppOptions;
+    const stopConfigure = flag.configure?.(bootOpts);
+    bootOpts.workers?.('render', 0);
+
+    vi.stubGlobal('window', {
+      location: { search: '' },
+      addEventListener() {},
+      removeEventListener() {},
+    });
+    try {
+      const stopImmediate = flag.apply?.({
+        spec: sampleSpec('immediate-stop'),
+        readLiveView: () => null,
+      } as unknown as App);
+      stopImmediate?.();
+      stopImmediate?.();
+      await new Promise((r) => setTimeout(r, 40));
+    } finally {
+      stopConfigure?.();
+      vi.unstubAllGlobals();
+    }
   });
 });

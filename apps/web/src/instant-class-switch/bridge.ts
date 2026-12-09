@@ -9,6 +9,9 @@ const handlers = new WeakMap<App, PresetSwitchHandler>();
 
 /** Registers `handler` while `?flags=instant-class-switch` is active; returns a disposer. */
 export function registerInstantClassSwitch(app: App, handler: PresetSwitchHandler): () => void {
+  if (!app || typeof app !== 'object' || typeof handler !== 'function') {
+    return () => {};
+  }
   handlers.set(app, handler);
   return () => {
     if (handlers.get(app) === handler) handlers.delete(app);
@@ -17,6 +20,7 @@ export function registerInstantClassSwitch(app: App, handler: PresetSwitchHandle
 
 /** Returns `{ switchPreset }` only when `?flags=instant-class-switch` has registered a handler for `app`. */
 export function instantClassSwitchUiApi(app: App): { switchPreset?: PresetSwitchHandler } {
+  if (!app || typeof app !== 'object') return {};
   const handler = handlers.get(app);
   if (!handler) return {};
   return {

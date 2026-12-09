@@ -47,21 +47,26 @@ export interface Lake {
 
 /** Evaporation from open water, metres a year: more where it rains less. */
 export function evaporationM(rainMm: number): number {
+  if (!Number.isFinite(rainMm)) return 2.2;
   const e = 2.2 - 0.0006 * rainMm;
   return e < 0.6 ? 0.6 : Math.min(e, 2.2);
 }
 
 /** Pure-TS reference path for `terminalLakes` (parity testing and `workerd` fallback). */
 export function terminalLakesTs(b: Build): void {
-  if (b.basins.length === 0) return;
+  if (!b?.basins || b.basins.length === 0 || !Number.isSafeInteger(b.n) || b.n <= 0) return;
   const cellArea = b.cellM * b.cellM;
-  const evap = evaporationM(b.node.rainMm);
+  if (!Number.isFinite(cellArea) || cellArea <= 0) return;
+  const evap = evaporationM(b.node?.rainMm ?? 0);
   const pos = new Int32Array(b.n).fill(-1);
   for (const basin of b.basins) {
     const size = basin.end - basin.start;
-    const qIn = b.q[basin.seed] as number;
-    let target = Math.round((qIn * SECONDS_PER_YEAR) / evap / cellArea);
-    target = Math.min(Math.max(target, 1), size);
+    if (size <= 0 || basin.start < 0 || basin.end > b.order.length) continue;
+    if (basin.seed < 0 || basin.seed >= b.n) continue;
+    const rawQIn = b.q[basin.seed] as number;
+    const qIn = Number.isFinite(rawQIn) && rawQIn > 0 ? rawQIn : 0;
+    const rawTarget = Math.round((qIn * SECONDS_PER_YEAR) / evap / cellArea);
+    const target = Number.isFinite(rawTarget) ? Math.min(Math.max(rawTarget, 1), size) : size;
 
     // The lake of size k is the first k cells the flood popped; its level is their highest.
     const prefMax = new Float64Array(size);
@@ -120,9 +125,10 @@ export function terminalLakesTs(b: Build): void {
  * the highest of them. Kept below every inflow crossing and every cell that drains into it.
  */
 export function terminalLakes(b: Build): void {
-  if (b.basins.length === 0) return;
+  if (!b?.basins || b.basins.length === 0 || !Number.isSafeInteger(b.n) || b.n <= 0) return;
   const cellArea = b.cellM * b.cellM;
-  const evap = evaporationM(b.node.rainMm);
+  if (!Number.isFinite(cellArea) || cellArea <= 0) return;
+  const evap = evaporationM(b.node?.rainMm ?? 0);
   if (
     terminalLakesWasm(
       b.n,
@@ -156,6 +162,9 @@ export function finishLakes(b: Build): { lakes: Lake[]; lakeIndex: Uint16Array }
 }
 
 function finishLakesImpl(b: Build, useWasm: boolean): { lakes: Lake[]; lakeIndex: Uint16Array } {
+  if (!b || !Number.isSafeInteger(b.n) || b.n <= 0 || !Number.isInteger(b.nx) || b.nx <= 0) {
+    return { lakes: [], lakeIndex: new Uint16Array(0) };
+  }
   const lakeIndex = new Uint16Array(b.n).fill(0xffff);
   const groups: number[][] = [];
   for (let idx = 0; idx < b.n; idx++) {
@@ -233,7 +242,7 @@ function finishLakesImpl(b: Build, useWasm: boolean): { lakes: Lake[]; lakeIndex
       levelM,
       areaM2: wet.length * b.cellM * b.cellM,
       maxDepthM: maxDepth,
-      outletCell: closed ? -1 : (b.lakeOutlet[raw] as number),
+      outletCell: closed ? -1 : (b.lakeOutlet[raw] ?? -1),
       cellCount: wet.length,
       flags,
       polygon: outlineScratch

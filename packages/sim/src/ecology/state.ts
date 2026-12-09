@@ -183,7 +183,10 @@ function resolveColsPerTick(opts: EcologySimOptions, totalCols: number): number 
 function resolveNormS(ring: RingSpec, pos: RingPos): number {
   const C = ring.circumferenceM;
   if (!Number.isFinite(C) || C <= 0) return 0;
-  const rawS = pos.ts0 * TILE_BASE_M + pos.s;
+  if (!Number.isFinite(pos.ts0) || !Number.isFinite(pos.s)) return 0;
+  const tiles = C / TILE_BASE_M;
+  const wrappedTs0 = Number.isFinite(tiles) && tiles > 0 ? floorMod(pos.ts0, tiles) : 0;
+  const rawS = wrappedTs0 * TILE_BASE_M + floorMod(pos.s, C);
   if (!Number.isFinite(rawS)) return 0;
   const sAbs = floorMod(rawS, C);
   return Number.isFinite(sAbs) ? sAbs / C : 0;
@@ -442,7 +445,7 @@ export function sampleLocalEcologyBatch(
   const rt = activeRuntime(world);
   const grid = rt?.grid;
   const ring = rt?.ring;
-  if (!grid || !ring) return null;
+  if (!grid || !ring || !Array.isArray(positions)) return null;
   const n = positions.length;
   const { speciesCount } = grid.layout;
   const out = batchOut ?? createBatchSampleSummaryOutput(n, speciesCount);

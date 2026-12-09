@@ -45,30 +45,43 @@ export function createInventoryPack(
 }
 
 function roundKg(kg: number): number {
-  return Math.round(kg * 1000) / 1000;
+  if (!Number.isFinite(kg)) return 0;
+  const scaled = kg * 1000;
+  return Number.isFinite(scaled) ? Math.round(scaled) / 1000 : kg;
 }
 
 function clampSafeCount(count: number): number {
   return Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.trunc(count)));
 }
 
+function isValidPack(pack: Readonly<InventoryPack> | null | undefined): pack is InventoryPack {
+  return Boolean(pack && typeof pack === 'object' && Array.isArray(pack.slots));
+}
+
 export function recomputePackWeight(pack: InventoryPack): number {
+  if (!isValidPack(pack)) return 0;
   let sum = 0;
   for (let i = 0; i < pack.slots.length; i++) {
     const s = pack.slots[i];
     if (!s) continue;
-    s.totalWeightKg = roundKg(s.unitWeightKg * s.count);
-    sum += s.totalWeightKg;
+    const unitKg = Number.isFinite(s.unitWeightKg) && s.unitWeightKg >= 0 ? s.unitWeightKg : 0;
+    const cnt = Number.isFinite(s.count) && s.count > 0 ? s.count : 0;
+    const w = roundKg(unitKg * cnt);
+    s.totalWeightKg = w;
+    if (Number.isFinite(sum + w)) sum += w;
   }
   pack.weightKg = roundKg(sum);
   return pack.weightKg;
 }
 
 export function countPackItem(pack: Readonly<InventoryPack>, itemId: string): number {
+  if (!isValidPack(pack) || typeof itemId !== 'string') return 0;
   let total = 0;
   for (let i = 0; i < pack.slots.length; i++) {
     const s = pack.slots[i];
-    if (s && s.itemId === itemId) total += s.count;
+    if (s && s.itemId === itemId && Number.isFinite(s.count) && s.count > 0) {
+      total += s.count;
+    }
   }
   return total;
 }
@@ -83,7 +96,7 @@ export function grantPackItem(
   count: number,
   active = true,
 ): InventoryGrantResult {
-  if (!active) {
+  if (!active || !isValidPack(pack)) {
     const req = Number.isFinite(count) && count > 0 ? clampSafeCount(count) : 0;
     return { granted: 0, remainder: req, reason: 'inactive' };
   }
@@ -91,7 +104,7 @@ export function grantPackItem(
     return { granted: 0, remainder: 0, reason: 'invalid-count' };
   }
   const requested = clampSafeCount(count);
-  const def = getInventoryItemDef(itemId);
+  const def = typeof itemId === 'string' ? getInventoryItemDef(itemId) : undefined;
   if (!def) {
     return { granted: 0, remainder: requested, reason: 'unknown-item' };
   }
@@ -165,7 +178,14 @@ export function grantPackItem(
 
 /** Removes up to `count` units of `itemId` across matching stacks cleanly. */
 export function removePackItem(pack: InventoryPack, itemId: string, count: number): number {
-  if (!Number.isFinite(count) || Math.trunc(count) <= 0) return 0;
+  if (
+    !isValidPack(pack) ||
+    typeof itemId !== 'string' ||
+    !Number.isFinite(count) ||
+    Math.trunc(count) <= 0
+  ) {
+    return 0;
+  }
   let remaining = Math.trunc(count);
   let removed = 0;
   for (let i = pack.slots.length - 1; i >= 0 && remaining > 0; i--) {
@@ -189,7 +209,14 @@ export function dropPackSlot(
   slotIndex: number,
   count?: number,
 ): InventoryDropBundleEntry | null {
-  if (!Number.isInteger(slotIndex) || slotIndex < 0 || slotIndex >= pack.slots.length) return null;
+  if (
+    !isValidPack(pack) ||
+    !Number.isInteger(slotIndex) ||
+    slotIndex < 0 ||
+    slotIndex >= pack.slots.length
+  ) {
+    return null;
+  }
   const slot = pack.slots[slotIndex];
   if (!slot) return null;
   let take: number;
@@ -215,8 +242,8 @@ export function craftPackRecipe(
   sheltered: boolean,
   active = true,
 ): InventoryCraftResult {
-  if (!active) return { crafted: false, reason: 'inactive' };
-  const recipe = getInventoryRecipeDef(recipeId);
+  if (!active || !isValidPack(pack)) return { crafted: false, reason: 'inactive' };
+  const recipe = typeof recipeId === 'string' ? getInventoryRecipeDef(recipeId) : undefined;
   if (!recipe) return { crafted: false, reason: 'unknown-recipe' };
   if (recipe.station === 'shelter' && !sheltered) {
     return { crafted: false, reason: 'requires-shelter' };
@@ -287,7 +314,7 @@ export function consumePackItem(
   slotOrItemId: number | string,
   active = true,
 ): InventoryConsumeOutcome {
-  if (!active) {
+  if (!active || !isValidPack(pack)) {
     return { consumed: false, nutritionGain: 0, hydrationGain: 0, warmthGain: 0 };
   }
   let slot: InventorySlot | undefined;
@@ -333,6 +360,7 @@ export function syncRecipeStatusList(
   sheltered: boolean,
   out: InventoryRecipeStatus[],
 ): void {
+  if (!isValidPack(pack) || !Array.isArray(out)) return;
   if (out.length === 0) {
     for (let i = 0; i < INVENTORY_RECIPES.length; i++) {
       const r = INVENTORY_RECIPES[i];
@@ -364,6 +392,17 @@ export function syncRecipeStatusList(
 }
 
 export function exportInventorySnapshot(pack: Readonly<InventoryPack>): InventorySnapshot {
+  if (!isValidPack(pack)) {
+    return {
+      v: INVENTORY_SNAPSHOT_VERSION,
+      maxSlots: DEFAULT_MAX_INVENTORY_SLOTS,
+      maxWeightKg: DEFAULT_MAX_INVENTORY_WEIGHT_KG,
+      harvestedCount: 0,
+      craftedCount: 0,
+      salvagedCount: 0,
+      slots: [],
+    };
+  }
   const slots: InventoryDropBundleEntry[] = [];
   for (let i = 0; i < pack.slots.length; i++) {
     const s = pack.slots[i];
@@ -381,7 +420,7 @@ export function exportInventorySnapshot(pack: Readonly<InventoryPack>): Inventor
 }
 
 export function importInventorySnapshot(pack: InventoryPack, raw: unknown): boolean {
-  if (!raw || typeof raw !== 'object') return false;
+  if (!isValidPack(pack) || !raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
   const s = raw as Partial<InventorySnapshot>;
   if (s.v !== INVENTORY_SNAPSHOT_VERSION || !Array.isArray(s.slots)) return false;
   pack.slots.length = 0;

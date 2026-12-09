@@ -15,7 +15,7 @@
 import { MODEL_MASK, MODEL_MASK_BYTES, type SourceMesh } from '@arcward/core';
 
 function weld(positions: Float32Array): { ids: Uint32Array; count: number } {
-  const n = positions.length / 3;
+  const n = Math.floor(positions.length / 3);
   const ids = new Uint32Array(n);
   const seen = new Map<string, number>();
   for (let i = 0; i < n; i++) {
@@ -32,13 +32,14 @@ function weld(positions: Float32Array): { ids: Uint32Array; count: number } {
 }
 
 function toByte(v: number): number {
+  if (!Number.isFinite(v)) return 0;
   return Math.round(Math.max(0, Math.min(1, v)) * 255);
 }
 
 /** Per-vertex masks, `MODEL_MASK_BYTES` a vertex, laid out as `MODEL_MASK` says. */
 export function bakeMasks(mesh: SourceMesh): Uint8Array {
   const { positions: p, normals, indices, materialIds } = mesh;
-  const vertexCount = p.length / 3;
+  const vertexCount = Math.floor(p.length / 3);
   const { ids: weldId, count: weldCount } = weld(p);
   // A representative source vertex for each welded position.
   const weldPos = new Float32Array(weldCount * 3);
@@ -54,11 +55,11 @@ export function bakeMasks(mesh: SourceMesh): Uint8Array {
   const edges = new Map<number, number[]>(); // key lo * weldCount + hi -> triangle starts
   const triCount = Math.floor(indices.length / 3);
   for (let t = 0; t < triCount; t++) {
-    const w = [
-      weldId[indices[t * 3] ?? 0] ?? 0,
-      weldId[indices[t * 3 + 1] ?? 0] ?? 0,
-      weldId[indices[t * 3 + 2] ?? 0] ?? 0,
-    ] as const;
+    const i0 = indices[t * 3] ?? 0;
+    const i1 = indices[t * 3 + 1] ?? 0;
+    const i2 = indices[t * 3 + 2] ?? 0;
+    if (i0 >= vertexCount || i1 >= vertexCount || i2 >= vertexCount) continue;
+    const w = [weldId[i0] ?? 0, weldId[i1] ?? 0, weldId[i2] ?? 0] as const;
     for (let k = 0; k < 3; k++) {
       const a = w[k] as number;
       const b = w[(k + 1) % 3] as number;
@@ -75,9 +76,13 @@ export function bakeMasks(mesh: SourceMesh): Uint8Array {
   // Geometric face normals (unit, or zero for a degenerate triangle).
   const faceN = new Float64Array(triCount * 3);
   for (let t = 0; t < triCount; t++) {
-    const a = (indices[t * 3] ?? 0) * 3;
-    const b = (indices[t * 3 + 1] ?? 0) * 3;
-    const c = (indices[t * 3 + 2] ?? 0) * 3;
+    const i0 = indices[t * 3] ?? 0;
+    const i1 = indices[t * 3 + 1] ?? 0;
+    const i2 = indices[t * 3 + 2] ?? 0;
+    if (i0 >= vertexCount || i1 >= vertexCount || i2 >= vertexCount) continue;
+    const a = i0 * 3;
+    const b = i1 * 3;
+    const c = i2 * 3;
     const e1x = (p[b] ?? 0) - (p[a] ?? 0);
     const e1y = (p[b + 1] ?? 0) - (p[a + 1] ?? 0);
     const e1z = (p[b + 2] ?? 0) - (p[a + 2] ?? 0);
@@ -135,16 +140,21 @@ export function bakeMasks(mesh: SourceMesh): Uint8Array {
     const nx = normals[i * 3] ?? 0;
     const ny = normals[i * 3 + 1] ?? 0;
     const nz = normals[i * 3 + 2] ?? 0;
+    const validNormal = Number.isFinite(nx) && Number.isFinite(ny) && Number.isFinite(nz);
     let occluded = 0;
     let count = 0;
-    for (const q of neighbours[w] ?? []) {
-      const dx = (weldPos[q * 3] ?? 0) - px;
-      const dy = (weldPos[q * 3 + 1] ?? 0) - py;
-      const dz = (weldPos[q * 3 + 2] ?? 0) - pz;
-      const len = Math.hypot(dx, dy, dz);
-      if (len === 0) continue;
-      occluded += Math.max(0, (nx * dx + ny * dy + nz * dz) / len);
-      count++;
+    if (validNormal) {
+      for (const q of neighbours[w] ?? []) {
+        const dx = (weldPos[q * 3] ?? 0) - px;
+        const dy = (weldPos[q * 3 + 1] ?? 0) - py;
+        const dz = (weldPos[q * 3 + 2] ?? 0) - pz;
+        const len = Math.hypot(dx, dy, dz);
+        if (len === 0 || !Number.isFinite(len)) continue;
+        const dot = (nx * dx + ny * dy + nz * dz) / len;
+        if (!Number.isFinite(dot)) continue;
+        occluded += Math.max(0, dot);
+        count++;
+      }
     }
     const base = i * MODEL_MASK_BYTES;
     masks[base + MODEL_MASK.materialId] = materialIds[i] ?? 0;

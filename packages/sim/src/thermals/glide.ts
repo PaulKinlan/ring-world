@@ -189,11 +189,17 @@ export function stepThermalGlide(
 
   // Target airspeed in [gliderMinSpeedMps, gliderMaxSpeedMps] driven by forward/dive/flare trim.
   const trim = clamp(fwd + (controls?.dive ? 1 : 0) - (controls?.flare ? 1 : 0), -1, 1);
-  const cruise = cfg.gliderCruiseSpeedMps;
+  const cruise = safeFinite(cfg.gliderCruiseSpeedMps, DEFAULT_THERMAL_TUNING.gliderCruiseSpeedMps);
+  const maxSpd = Math.max(
+    cruise,
+    safeFinite(cfg.gliderMaxSpeedMps, DEFAULT_THERMAL_TUNING.gliderMaxSpeedMps),
+  );
+  const minSpd = Math.max(
+    0,
+    Math.min(cruise, safeFinite(cfg.gliderMinSpeedMps, DEFAULT_THERMAL_TUNING.gliderMinSpeedMps)),
+  );
   const targetAirspeed =
-    trim >= 0
-      ? cruise + trim * (cfg.gliderMaxSpeedMps - cruise)
-      : cruise + trim * (cruise - cfg.gliderMinSpeedMps);
+    trim >= 0 ? cruise + trim * (maxSpd - cruise) : cruise + trim * (cruise - minSpd);
 
   // Current rotating-frame Coriolis & apparent gravity at current velocity.
   rotatingFrameAccel(ring.radiusM, omega, state.pos.h, state.velS, state.velH, rotScratch);
@@ -216,13 +222,22 @@ export function stepThermalGlide(
 
     // Polar sink rate (~10:1 L/D at cruise speed) scaled by apparent gravity ratio (unloads anti-spinward).
     const relAirspeed = Math.hypot(state.velS - windS, state.velU - windU);
-    const polarSpeed = clamp(relAirspeed, cfg.gliderMinSpeedMps, cfg.gliderMaxSpeedMps);
+    const polarSpeed = clamp(relAirspeed, minSpd, maxSpd);
     const speedRatio = polarSpeed / Math.max(1, cruise);
     const polarDrag = 0.5 * (speedRatio + 1 / Math.max(0.4, speedRatio));
     const weightRatio = Math.max(0.1, currentEffectiveG / gNom);
-    const stillSinkMps = (cruise / Math.max(1, cfg.gliderNominalLD)) * polarDrag * weightRatio;
+    const nominalLD = Math.max(
+      1,
+      safeFinite(cfg.gliderNominalLD, DEFAULT_THERMAL_TUNING.gliderNominalLD),
+    );
+    const stillSinkMps = (cruise / nominalLD) * polarDrag * weightRatio;
 
-    const liftMps = clamp(safeFinite(liftSample), cfg.minTotalLiftMps, cfg.maxTotalLiftMps);
+    const minLift = safeFinite(cfg.minTotalLiftMps, DEFAULT_THERMAL_TUNING.minTotalLiftMps);
+    const maxLift = Math.max(
+      minLift,
+      safeFinite(cfg.maxTotalLiftMps, DEFAULT_THERMAL_TUNING.maxTotalLiftMps),
+    );
+    const liftMps = clamp(safeFinite(liftSample), minLift, maxLift);
     const targetVelH = liftMps - stillSinkMps;
     const vertBlend = 1 - Math.exp(-VERT_AERO_RATE_PER_S * rhoFactor * dtS);
     state.velH += (targetVelH - state.velH) * vertBlend;
@@ -239,8 +254,19 @@ export function stepThermalGlide(
   state.velH = clampVel(state.velH);
 
   // Comfort-clamped visual roll (0.25x ceiling under reducedMotion).
-  const maxRoll =
-    cfg.gliderMaxComfortRollRad * (controls?.reducedMotion ? cfg.gliderReducedMotionRollScale : 1);
+  const baseMaxRoll = Math.max(
+    0,
+    safeFinite(cfg.gliderMaxComfortRollRad, DEFAULT_THERMAL_TUNING.gliderMaxComfortRollRad),
+  );
+  const reducedRollScale = clamp(
+    safeFinite(
+      cfg.gliderReducedMotionRollScale,
+      DEFAULT_THERMAL_TUNING.gliderReducedMotionRollScale,
+    ),
+    0,
+    1,
+  );
+  const maxRoll = baseMaxRoll * (controls?.reducedMotion ? reducedRollScale : 1);
   const targetRoll = strafe * maxRoll;
   const rollBlend = 1 - Math.exp(-ROLL_SMOOTH_RATE_PER_S * dtS);
   state.rollRad = clamp(

@@ -129,15 +129,17 @@ export function createScaleGuideOverlay(
   spec: RingSpec,
   onToggle?: (visible: boolean) => void,
 ): ScaleGuideOverlayHandle {
-  let styleEl = doc.getElementById(STYLE_ID);
-  let ownedStyle = false;
+  let styleEl = doc.getElementById?.(STYLE_ID) ?? null;
   if (!styleEl) {
     styleEl = doc.createElement('style');
     styleEl.id = STYLE_ID;
     styleEl.textContent = SCALE_GUIDE_CSS;
-    doc.head.append(styleEl);
-    ownedStyle = true;
+    styleEl.dataset.refCount = '0';
+    doc.head?.append?.(styleEl);
   }
+  const prevRefs = Number.parseInt(styleEl.dataset.refCount ?? '0', 10);
+  styleEl.dataset.refCount = String((Number.isFinite(prevRefs) && prevRefs > 0 ? prevRefs : 0) + 1);
+  let destroyed = false;
 
   const summary = ringScaleSummary(spec);
   const ticks = buildScaleGuideTicks(spec);
@@ -254,7 +256,16 @@ export function createScaleGuideOverlay(
   summaryBar.append(summarySpan, toggleButton);
 
   const syncVisibility = () => {
-    const cleanMode = doc.querySelector('.aw-ui.aw-clean') !== null;
+    let cleanMode = doc.documentElement?.classList?.contains('aw-clean') === true;
+    if (!cleanMode && typeof doc.querySelector === 'function') {
+      try {
+        cleanMode =
+          doc.querySelector('.aw-ui.aw-clean') !== null ||
+          doc.querySelector('.aw-ui[hidden]') !== null;
+      } catch {
+        cleanMode = false;
+      }
+    }
     const showOverlay = visible && !cleanMode;
     svg.style.display = showOverlay ? '' : 'none';
     summaryBar.hidden = cleanMode;
@@ -263,13 +274,18 @@ export function createScaleGuideOverlay(
   };
 
   const setVisible = (on: boolean) => {
-    if (visible === on) {
+    const next = Boolean(on);
+    if (visible === next) {
       syncVisibility();
       return;
     }
-    visible = on;
+    visible = next;
     syncVisibility();
-    onToggle?.(visible);
+    try {
+      onToggle?.(visible);
+    } catch {
+      // Isolate toggle observer throws so overlay state remains consistent.
+    }
   };
 
   const onBtnClick = () => {
@@ -277,22 +293,39 @@ export function createScaleGuideOverlay(
   };
   toggleButton.addEventListener('click', onBtnClick);
 
-  doc.body.append(svg, summaryBar);
+  doc.body?.append?.(svg, summaryBar);
   syncVisibility();
 
   // Reusable projection scratch structs (zero per-frame heap allocations).
   const pCenter: ProjectedPoint = { x: 0, y: 0, visible: false };
   const pLeft: ProjectedPoint = { x: 0, y: 0, visible: false };
   const pRight: ProjectedPoint = { x: 0, y: 0, visible: false };
-  const halfW = 0.5 * spec.widthM;
+  const halfW = Number.isFinite(spec.widthM) && spec.widthM > 0 ? 0.5 * spec.widthM : 0;
 
   const update = (pose: ScaleGuidePose, widthPx: number, heightPx: number) => {
+    if (destroyed) return;
     syncVisibility();
-    if (svg.style.display === 'none' || !(widthPx > 0) || !(heightPx > 0)) return;
-    const fov = pose.fovYRad ?? DEFAULT_FOV_Y_RAD;
+    if (
+      svg.style.display === 'none' ||
+      !pose ||
+      typeof pose !== 'object' ||
+      Array.isArray(pose) ||
+      !Number.isFinite(widthPx) ||
+      !Number.isFinite(heightPx) ||
+      !(widthPx > 0) ||
+      !(heightPx > 0)
+    ) {
+      return;
+    }
+    const yawRad = Number.isFinite(pose.yawRad) ? pose.yawRad : 0;
+    const pitchRad = Number.isFinite(pose.pitchRad) ? pose.pitchRad : 0;
+    const uM = Number.isFinite(pose.uM) ? pose.uM : 0;
+    const rawFov = pose.fovYRad ?? DEFAULT_FOV_Y_RAD;
+    const fov =
+      Number.isFinite(rawFov) && rawFov > 0 && rawFov < Math.PI ? rawFov : DEFAULT_FOV_Y_RAD;
     const key =
-      `${Math.round(pose.yawRad * 2000)}:${Math.round(pose.pitchRad * 2000)}:` +
-      `${Math.round(pose.uM)}:${Math.round(fov * 1000)}:${widthPx}x${heightPx}`;
+      `${Math.round(yawRad * 2000)}:${Math.round(pitchRad * 2000)}:` +
+      `${Math.round(uM)}:${Math.round(fov * 1000)}:${widthPx}x${heightPx}`;
     if (key === lastKey) return;
     lastKey = key;
 
@@ -311,9 +344,9 @@ export function createScaleGuideOverlay(
       (moonText.textContent ?? '').length,
       (earthText.textContent ?? '').length,
     );
-    const cardW = Math.min(
-      widthPx - 24,
-      Math.max(240, Math.ceil(longestTextLen * 6.4) + maxR * 2 + 38),
+    const cardW = Math.max(
+      0,
+      Math.min(widthPx - 24, Math.max(240, Math.ceil(longestTextLen * 6.4) + maxR * 2 + 38)),
     );
     const row1Y = 14 + maxR;
     const row2Y = row1Y + maxR * 2 + 10;
@@ -345,27 +378,17 @@ export function createScaleGuideOverlay(
       const node = tickNodes[i];
       if (!node) continue;
       const { tick } = node;
-      const [cx3, cy3, cz3] = archPointVector(spec.radiusM, tick.phiRad, tick.side, -pose.uM);
-      projectLocalDir(cx3, cy3, cz3, pose.yawRad, pose.pitchRad, fov, widthPx, heightPx, pCenter);
+      const [cx3, cy3, cz3] = archPointVector(spec.radiusM, tick.phiRad, tick.side, -uM);
+      projectLocalDir(cx3, cy3, cz3, yawRad, pitchRad, fov, widthPx, heightPx, pCenter);
       if (!pCenter.visible) {
         node.group.setAttribute('visibility', 'hidden');
         continue;
       }
 
-      const [lx3, ly3, lz3] = archPointVector(
-        spec.radiusM,
-        tick.phiRad,
-        tick.side,
-        -halfW - pose.uM,
-      );
-      const [rx3, ry3, rz3] = archPointVector(
-        spec.radiusM,
-        tick.phiRad,
-        tick.side,
-        halfW - pose.uM,
-      );
-      projectLocalDir(lx3, ly3, lz3, pose.yawRad, pose.pitchRad, fov, widthPx, heightPx, pLeft);
-      projectLocalDir(rx3, ry3, rz3, pose.yawRad, pose.pitchRad, fov, widthPx, heightPx, pRight);
+      const [lx3, ly3, lz3] = archPointVector(spec.radiusM, tick.phiRad, tick.side, -halfW - uM);
+      const [rx3, ry3, rz3] = archPointVector(spec.radiusM, tick.phiRad, tick.side, halfW - uM);
+      projectLocalDir(lx3, ly3, lz3, yawRad, pitchRad, fov, widthPx, heightPx, pLeft);
+      projectLocalDir(rx3, ry3, rz3, yawRad, pitchRad, fov, widthPx, heightPx, pRight);
 
       let x1 = pLeft.visible ? pLeft.x : pCenter.x - 10;
       let y1 = pLeft.visible ? pLeft.y : pCenter.y;
@@ -445,10 +468,36 @@ export function createScaleGuideOverlay(
     },
     update,
     destroy() {
-      toggleButton.removeEventListener('click', onBtnClick);
-      svg.remove();
-      summaryBar.remove();
-      if (ownedStyle) styleEl?.remove();
+      if (destroyed) return;
+      destroyed = true;
+      try {
+        toggleButton.removeEventListener('click', onBtnClick);
+      } catch {
+        // Ignore teardown listener removal failures.
+      }
+      try {
+        svg.remove();
+      } catch {
+        // Ignore teardown DOM removal failures.
+      }
+      try {
+        summaryBar.remove();
+      } catch {
+        // Ignore teardown DOM removal failures.
+      }
+      if (styleEl) {
+        try {
+          const cur = Number.parseInt(styleEl.dataset.refCount ?? '1', 10);
+          const next = Math.max(0, (Number.isFinite(cur) ? cur : 1) - 1);
+          if (next === 0) {
+            styleEl.remove();
+          } else {
+            styleEl.dataset.refCount = String(next);
+          }
+        } catch {
+          // Ignore teardown style ref-count cleanup failures.
+        }
+      }
     },
   };
 }

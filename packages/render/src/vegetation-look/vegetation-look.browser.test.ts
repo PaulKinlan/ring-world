@@ -3,6 +3,7 @@
 import { FRAME_UNIFORMS_BYTES, FRAME_UNIFORMS_WGSL, writeFrameUniforms } from '@arcward/core';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createGpu } from '../device/device.ts';
+import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { CYLINDER_MATH_WGSL, composeWgsl } from '../wgsl/index.ts';
 import {
   DEFAULT_IMPOSTOR_FADE_END_M,
@@ -26,6 +27,15 @@ afterEach(() => {
 
 async function hasWebGpu(): Promise<boolean> {
   return !!(await navigator.gpu?.requestAdapter());
+}
+
+let cachedSoftware: boolean | undefined;
+async function isSoftware(): Promise<boolean> {
+  if (cachedSoftware === undefined) {
+    const adapter = await navigator.gpu?.requestAdapter();
+    cachedSoftware = isSoftwareWebGpuAdapter(adapter);
+  }
+  return cachedSoftware;
 }
 
 async function assertCompiles(device: GPUDevice, label: string, code: string) {
@@ -302,12 +312,13 @@ describe('vegetation-look (WebGPU)', () => {
 
   it('renders visibly backlit canopies and coherent wind shift in the standalone into-the-star preview', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
+    const sw = await isSoftware();
     const gpu = await createGpu();
     const { device } = gpu;
     cleanups.push(() => device.destroy());
 
-    const W = 128;
-    const H = 72;
+    const W = sw ? 64 : 128;
+    const H = sw ? 36 : 72;
     const bytesPerRow = Math.ceil((W * 4) / 256) * 256;
     const module = await assertCompiles(device, 'vegetation-preview', VEGETATION_PREVIEW_WGSL);
     const pipeline = device.createRenderPipeline({

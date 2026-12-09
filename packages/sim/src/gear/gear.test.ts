@@ -11,7 +11,7 @@ import { getInventoryPack } from '../inventory/system.ts';
 import { getSurvivalState, respawnAtShelter, setSurvivalEnvironment } from '../survival/system.ts';
 import { isTransitSegmentRepaired } from '../transit/state.ts';
 import { TRANSIT_FLAG } from '../transit/types.ts';
-import { computeGearSurveyRangeM } from './catalog.ts';
+import { computeGearSurveyRangeM, getSuitGearSpec, getSurveyLensSpec } from './catalog.ts';
 import {
   activateShelterBeacon,
   deployShelterBeacon,
@@ -397,11 +397,97 @@ describe('sim/gear (#1422)', () => {
     expect(survival.air).toBe(80);
     expect(survival.warmth).toBeGreaterThan(70);
 
-    // 6. Disabling via world.flags updates both state.active and hudDetail.active/visible on tick.
+    // 6. Disabling via world.flags updates both state.active and hudDetail.active/visible on tick; re-enabling syncs them back cleanly.
     (world.flags as Set<string>).delete(GEAR_FLAG);
     gearSystem.tick(world, 1 / 60);
     expect(stateRef.active).toBe(false);
     expect(hudRef.active).toBe(false);
     expect(hudRef.visible).toBe(false);
+    (world.flags as Set<string>).add(GEAR_FLAG);
+    gearSystem.tick(world, 1 / 60);
+    expect(stateRef.active).toBe(true);
+    expect(hudRef.active).toBe(true);
+    expect(hudRef.visible).toBe(true);
+  });
+
+  it('freezes shared catalog entries, isolates hudDetail.beacons from caller mutations, resets on ring detach/reattach, and hardens snapshot bounds', () => {
+    const lens = getSurveyLensSpec('long-range');
+    const suit = getSuitGearSpec('pressurized-rim-suit');
+    expect(Object.isFrozen(lens)).toBe(true);
+    expect(Object.isFrozen(lens?.costs)).toBe(true);
+    expect(Object.isFrozen(lens?.costs[0])).toBe(true);
+    expect(Object.isFrozen(suit)).toBe(true);
+    expect(computeGearSurveyRangeM(null as never, 'standard')).toBe(0);
+
+    const { world, spec } = makeSmallWorld([GEAR_FLAG, TRANSIT_FLAG]);
+    const pack = getInventoryPack(world);
+    grantPackItem(pack, 'shelter-beacon', 2);
+
+    // Out-of-bounds u or degenerate widthM/radiusM must reject BEFORE consuming 'shelter-beacon'.
+    expect(
+      deployShelterBeacon(world, {
+        pos: { ts0: 0, s: 1, u: spec.widthM * 0.5 + 10, h: 2 },
+        consumeBeaconItem: true,
+      }),
+    ).toEqual({ ok: false, reason: 'invalid-target' });
+    expect(
+      pack.slots.reduce((sum, s) => sum + (s.itemId === 'shelter-beacon' ? s.count : 0), 0),
+    ).toBe(2);
+
+    // Deploy beacon, then mutate getGearHudDetail(world).beacons directly -> live state/export stay isolated.
+    expect(
+      deployShelterBeacon(world, { pos: { ts0: 1, s: 10, u: 0, h: 2 }, consumeBeaconItem: true }),
+    ).toEqual({ ok: true, reason: 'ok' });
+    const hud = getGearHudDetail(world);
+    expect(hud.beacons).toHaveLength(1);
+    hud.beacons.length = 0;
+    expect(exportGearSnapshot(world).beacons).toHaveLength(1);
+    expect(getGearState(world).deployedBeaconCount).toBe(1);
+
+    // Array or degenerate-ring import rejects without clearing live state.
+    expect(importGearSnapshot(world, [] as unknown as ReturnType<typeof exportGearSnapshot>)).toBe(
+      false,
+    );
+    expect(getGearState(world).deployedBeaconCount).toBe(1);
+
+    // importGearSnapshot trims activeBeaconId, clamps extreme radiusM & negative deployedAtTimeS, drops |u| > widthM/2 and multi-pipe transit keys.
+    const snap = exportGearSnapshot(world);
+    expect(
+      importGearSnapshot(world, {
+        ...snap,
+        activeBeaconId: '  beacon-trimmed  ',
+        beacons: [
+          {
+            id: ' beacon-trimmed ',
+            label: '  Trimmed Camp  ',
+            ringKey: snap.ringKey,
+            pos: { ts0: 1, s: 12, u: 0, h: 2 },
+            radiusM: 1e300,
+            deployedAtTimeS: -50,
+          },
+          {
+            id: 'oob-beacon',
+            label: 'OOB',
+            ringKey: snap.ringKey,
+            pos: { ts0: 1, s: 12, u: spec.widthM * 0.5 + 5, h: 2 },
+            radiusM: 28,
+            deployedAtTimeS: 10,
+          },
+        ],
+        repairedTransitSegments: ['a|b|c', 's1|s2', `${'x'.repeat(70)}|s3`],
+      }),
+    ).toBe(true);
+    const synced = getGearHudDetail(world);
+    expect(synced.activeBeaconId).toBe('beacon-trimmed');
+    expect(synced.beacons).toHaveLength(1);
+    expect(synced.beacons[0]?.radiusM).toBe(256);
+    expect(synced.beacons[0]?.deployedAtTimeS).toBe(0);
+    expect(synced.repairedTransitCount).toBe(1);
+
+    // Switching ring to another RingSpec sharing the same ringClass:seed resets beacons & repairs cleanly.
+    const twinSpec = { ...spec };
+    setRing(world, twinSpec, { ts0: 0, s: 0, u: 0, h: 2 }, [0, 0]);
+    expect(getGearState(world).deployedBeaconCount).toBe(0);
+    expect(getGearHudDetail(world).beacons).toHaveLength(0);
   });
 });

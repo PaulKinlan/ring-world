@@ -243,4 +243,51 @@ describe('ecology/render-bridge (#1807)', () => {
 
     sender.close();
   });
+
+  it('rejects array inputs, normalizes -0, deduplicates re-bound ports, and survives malformed hooks', async () => {
+    expect(sanitizeEcologyFieldState([])).toBeNull();
+    expect(isEcologyPortMessage([])).toBe(false);
+    const zeroNorm = sanitizeEcologyFieldState({ totalProducer: -0, seasonPhaseDeg: -0 });
+    expect(zeroNorm).not.toBeNull();
+    expect(Object.is(zeroNorm?.totalProducer, 0)).toBe(true);
+    expect(Object.is(zeroNorm?.seasonPhaseDeg, 0)).toBe(true);
+
+    const { scope, emitMessage } = makeMockScope();
+    const spec = ringSpecFromName('amber-reach', { ringClass: 'ringlet' }).spec;
+    const key = ringKey(spec);
+    let setCalls = 0;
+    const pass: RenderPass & EcologyPassTaker = {
+      name: 'ecology',
+      order: 325,
+      async init() {},
+      setRing() {},
+      encode() {},
+      destroy() {},
+      setActive() {},
+      setEcologyState(st) {
+        if (st !== null) setCalls++;
+      },
+      setReducedMotion() {},
+    };
+    const hooks = attachEcologyRenderBridge(scope);
+    hooks.onPasses?.([pass], spec);
+
+    const ch = new MessageChannel();
+    const sender = createEcologyRenderSender(ch.port1);
+    emitMessage({ [ECOLOGY_PORT_FLAG]: true, port: ch.port2 });
+    emitMessage({ [ECOLOGY_PORT_FLAG]: true, port: ch.port2 });
+    setCalls = 0;
+
+    sender.send(key, { totalProducer: 0.42 });
+    await new Promise((r) => setTimeout(r, 25));
+    expect(setCalls).toBe(1);
+
+    expect(() => hooks.onRing?.(null as unknown as typeof spec)).not.toThrow();
+    expect(() =>
+      hooks.onPasses?.(null as unknown as readonly RenderPass[], null as unknown as typeof spec),
+    ).not.toThrow();
+
+    sender.close();
+    ch.port2.close();
+  });
 });

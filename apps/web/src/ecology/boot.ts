@@ -88,16 +88,32 @@ export interface AttachEcologyHudOptions {
  * modifiers, key repeats, and Clean View (`.aw-clean`).
  */
 export function shouldIgnoreEcologyHotkey(e: KeyboardEvent, doc: Document): boolean {
-  if (e.defaultPrevented || e.repeat) return true;
+  if (!e || !doc) return true;
+  if (e.isComposing || e.defaultPrevented || e.repeat) return true;
   if (!e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return true;
   if (e.code !== 'KeyE') return true;
-  if (isEditableKeyTarget(e.target) || isEditableKeyTarget(doc.activeElement)) return true;
-  if (hasOpenModalDialog(doc)) return true;
+  const composedFirst = typeof e.composedPath === 'function' ? e.composedPath()[0] : null;
   if (
-    doc.documentElement?.classList?.contains('aw-clean') ||
-    doc.querySelector?.('.aw-ui.aw-clean') !== null
+    isEditableKeyTarget(e.target) ||
+    isEditableKeyTarget(composedFirst) ||
+    isEditableKeyTarget(doc.activeElement)
   ) {
     return true;
+  }
+  if (hasOpenModalDialog(doc)) return true;
+  if (doc.documentElement?.classList?.contains('aw-clean')) return true;
+  if (typeof doc.querySelector === 'function') {
+    try {
+      if (
+        doc.querySelector('.aw-ui.aw-clean') !== null ||
+        doc.querySelector('.aw-ui[hidden]') !== null ||
+        doc.querySelector('[aria-modal="true"]:not([hidden])') !== null
+      ) {
+        return true;
+      }
+    } catch {
+      // Ignore querySelector failures on minimal stub documents.
+    }
   }
   return false;
 }
@@ -106,20 +122,37 @@ function posToNorm(
   spec: RingSpec,
   pos: RingPos | null | undefined,
 ): { sNorm: number; uNorm: number } {
-  if (!pos) return { sNorm: 0, uNorm: 0 };
-  const rawS = pos.ts0 * TILE_BASE_M + pos.s;
-  const sAbs =
-    Number.isFinite(rawS) && spec.circumferenceM > 0 ? floorMod(rawS, spec.circumferenceM) : 0;
-  const sNorm = spec.circumferenceM > 0 ? sAbs / spec.circumferenceM : 0;
-  const halfW = spec.widthM * 0.5;
-  const uNorm = halfW > 0 && Number.isFinite(pos.u) ? Math.max(-1, Math.min(1, pos.u / halfW)) : 0;
-  return { sNorm, uNorm };
+  if (!spec || !pos) return { sNorm: 0, uNorm: 0 };
+  const circ =
+    Number.isFinite(spec.circumferenceM) && spec.circumferenceM > 0 ? spec.circumferenceM : 0;
+  let sAbs = 0;
+  if (circ > 0 && Number.isFinite(pos.ts0) && Number.isFinite(pos.s)) {
+    const rawS = pos.ts0 * TILE_BASE_M + pos.s;
+    if (Number.isFinite(rawS)) {
+      sAbs = floorMod(rawS, circ);
+    } else {
+      const tilesAround = circ / TILE_BASE_M;
+      if (Number.isFinite(tilesAround) && tilesAround > 0) {
+        const wrappedTs0 = floorMod(pos.ts0, tilesAround);
+        const wrappedS = floorMod(pos.s, circ);
+        sAbs = floorMod(wrappedTs0 * TILE_BASE_M + wrappedS, circ);
+      }
+    }
+  }
+  const rawSNorm = circ > 0 && Number.isFinite(sAbs) ? Math.max(0, Math.min(1, sAbs / circ)) : 0;
+  const halfW = Number.isFinite(spec.widthM) && spec.widthM > 0 ? spec.widthM * 0.5 : 0;
+  const rawUNorm =
+    halfW > 0 && Number.isFinite(pos.u) ? Math.max(-1, Math.min(1, pos.u / halfW)) : 0;
+  return {
+    sNorm: rawSNorm === 0 ? 0 : rawSNorm,
+    uNorm: rawUNorm === 0 ? 0 : rawUNorm,
+  };
 }
 
 function ensureStyle(doc: Document): HTMLStyleElement | null {
-  if (!doc.head) return null;
+  if (!doc || typeof doc.getElementById !== 'function' || !doc.head) return null;
   const existing = doc.getElementById('aw-ecology-hud-style');
-  if (existing instanceof HTMLStyleElement) return existing;
+  if (existing) return existing as HTMLStyleElement;
   const style = doc.createElement('style');
   style.id = 'aw-ecology-hud-style';
   style.textContent = [
@@ -164,17 +197,38 @@ export function attachEcologyHud(
 ): EcologyHudController {
   const doc = opts.doc ?? (typeof document !== 'undefined' ? document : undefined);
   const win = opts.win ?? (typeof window !== 'undefined' ? window : undefined);
-  const intervalMs = opts.intervalMs ?? ECOLOGY_POLL_MS;
-  const maxCells = opts.maxCells ?? ECOLOGY_HUD_MAX_CELLS;
-  const warmupSteps = opts.warmupSteps ?? 4;
-  const colsPerPoll = Math.max(1, Math.floor(opts.colsPerPoll ?? ECOLOGY_HUD_COLS_PER_POLL));
+  const rawInterval = opts.intervalMs;
+  const intervalMs =
+    rawInterval === undefined
+      ? ECOLOGY_POLL_MS
+      : Number.isFinite(rawInterval)
+        ? rawInterval <= 0
+          ? 0
+          : Math.min(60_000, Math.max(16, Math.floor(rawInterval)))
+        : ECOLOGY_POLL_MS;
+  const maxCells =
+    opts.maxCells !== undefined && Number.isFinite(opts.maxCells) && opts.maxCells >= 1
+      ? Math.floor(opts.maxCells)
+      : ECOLOGY_HUD_MAX_CELLS;
+  const warmupSteps =
+    opts.warmupSteps !== undefined && Number.isFinite(opts.warmupSteps) && opts.warmupSteps >= 0
+      ? Math.floor(opts.warmupSteps)
+      : 4;
+  const colsPerPoll =
+    opts.colsPerPoll !== undefined && Number.isFinite(opts.colsPerPoll) && opts.colsPerPoll >= 1
+      ? Math.floor(opts.colsPerPoll)
+      : ECOLOGY_HUD_COLS_PER_POLL;
   const renderSender: EcologyRenderSender | null = opts.renderPort
     ? createEcologyRenderSender(opts.renderPort)
     : null;
-  const motionQuery =
-    opts.reducedMotion === undefined && typeof win?.matchMedia === 'function'
-      ? win.matchMedia('(prefers-reduced-motion: reduce)')
-      : null;
+  let motionQuery: MediaQueryList | null = null;
+  if (opts.reducedMotion === undefined && typeof win?.matchMedia === 'function') {
+    try {
+      motionQuery = win.matchMedia('(prefers-reduced-motion: reduce)');
+    } catch {
+      motionQuery = null;
+    }
+  }
   let reducedMotion =
     opts.reducedMotion !== undefined ? Boolean(opts.reducedMotion) : Boolean(motionQuery?.matches);
 
@@ -208,13 +262,17 @@ export function attachEcologyHud(
     hasClock = false;
     pendingDamage = null;
     if (!spec) return;
-    const ctx = ringContext(spec);
-    const tree = generateTreeOfLife(spec);
-    grid = createEcologyGrid(ctx, tree, { maxCells, warmupSteps });
-    if (densityScratch.length < grid.layout.speciesCount) {
-      densityScratch = new Float32Array(grid.layout.speciesCount);
+    try {
+      const ctx = ringContext(spec);
+      const tree = generateTreeOfLife(spec);
+      grid = createEcologyGrid(ctx, tree, { maxCells, warmupSteps });
+      if (densityScratch.length < grid.layout.speciesCount) {
+        densityScratch = new Float32Array(grid.layout.speciesCount);
+      }
+      evalSeasonForcing(grid.season, grid.stepIndex, grid.stepGameS, seasonScratch);
+    } catch {
+      grid = null;
     }
-    evalSeasonForcing(grid.season, grid.stepIndex, grid.stepGameS, seasonScratch);
   }
 
   function flushPendingDamage(): void {
@@ -228,21 +286,29 @@ export function attachEcologyHud(
     rootEl.hidden = !visible;
     if (metaEl) metaEl.textContent = `step ${snap.stepIndex} · Shift+E`;
     if (seasonValEl) {
-      const sign = snap.tempDeltaC >= 0 ? '+' : '';
+      const tempVal = Number.isFinite(snap.tempDeltaC) ? snap.tempDeltaC : 0;
+      const safeTemp = Math.abs(tempVal) < 0.05 ? 0 : tempVal;
+      const safePhase = Number.isFinite(snap.seasonPhaseDeg) ? snap.seasonPhaseDeg : 0;
+      const safeGrowth = Number.isFinite(snap.growthScale) ? snap.growthScale : 0;
+      const sign = safeTemp >= 0 ? '+' : '';
       seasonValEl.textContent =
-        `${snap.seasonKind} ${snap.seasonPhaseDeg.toFixed(0)}° ` +
-        `(${sign}${snap.tempDeltaC.toFixed(1)}°C, ${snap.growthScale.toFixed(2)}×)`;
+        `${snap.seasonKind} ${safePhase.toFixed(0)}° ` +
+        `(${sign}${safeTemp.toFixed(1)}°C, ${safeGrowth.toFixed(2)}×)`;
     }
     if (domValEl) {
+      const domDens = Number.isFinite(snap.dominantDensity) ? snap.dominantDensity : 0;
       domValEl.textContent = snap.dominantSpeciesId
-        ? `${snap.dominantSpeciesId} (${snap.dominantRole}, ${(snap.dominantDensity * 100).toFixed(0)}%)`
+        ? `${snap.dominantSpeciesId} (${snap.dominantRole}, ${(domDens * 100).toFixed(0)}%)`
         : 'barren / open sea';
     }
     if (bioValEl) {
-      bioValEl.textContent = `P ${snap.totalProducer.toFixed(2)} · C ${snap.totalConsumer.toFixed(2)}`;
+      const prod = Number.isFinite(snap.totalProducer) ? snap.totalProducer : 0;
+      const cons = Number.isFinite(snap.totalConsumer) ? snap.totalConsumer : 0;
+      bioValEl.textContent = `P ${prod.toFixed(2)} · C ${cons.toFixed(2)}`;
     }
     if (dmgValEl) {
-      dmgValEl.textContent = `${(snap.damage * 100).toFixed(0)}% (cell ${snap.cellCol},${snap.cellRow})`;
+      const dmg = Number.isFinite(snap.damage) ? snap.damage : 0;
+      dmgValEl.textContent = `${(dmg * 100).toFixed(0)}% (cell ${snap.cellCol},${snap.cellRow})`;
     }
   }
 
@@ -253,8 +319,15 @@ export function attachEcologyHud(
     }
     if (!grid || !activeSpec) return null;
 
-    const curView = app.readCurrentView?.() ?? null;
-    const liveView = curView ? null : app.readLiveView();
+    let curView = null;
+    let liveView = null;
+    try {
+      curView = app.readCurrentView?.() ?? null;
+      liveView = curView ? null : (app.readLiveView?.() ?? null);
+    } catch {
+      curView = null;
+      liveView = null;
+    }
     const pos = curView?.pos ?? liveView?.pos ?? null;
     const nowS = curView && Number.isFinite(curView.timeS) ? curView.timeS : lastClockS;
 
@@ -296,8 +369,8 @@ export function attachEcologyHud(
     sampleEcologyInto(grid, sNorm, uNorm, densityScratch);
 
     const { cols, rows, speciesCount } = grid.layout;
-    const cellCol = Math.min(cols - 1, Math.floor(sNorm * cols));
-    const cellRow = Math.min(rows - 1, Math.floor((uNorm + 1) * 0.5 * rows));
+    const cellCol = Math.max(0, Math.min(cols - 1, Math.floor(sNorm * cols)));
+    const cellRow = Math.max(0, Math.min(rows - 1, Math.floor((uNorm + 1) * 0.5 * rows)));
     lastCellCol = cellCol;
     lastCellRow = cellRow;
     const cell = cellCol * rows + cellRow;
@@ -356,17 +429,22 @@ export function attachEcologyHud(
       );
     }
     if (win && typeof CustomEvent !== 'undefined') {
-      win.dispatchEvent(new CustomEvent<EcologyHudSnapshot>(ECOLOGY_HUD_EVENT, { detail: snap }));
+      try {
+        win.dispatchEvent(new CustomEvent<EcologyHudSnapshot>(ECOLOGY_HUD_EVENT, { detail: snap }));
+      } catch {
+        // Isolate DOM listener throws from controller state transitions.
+      }
     }
     return snap;
   }
 
   function applyLocalDamage(damageQ16: number): boolean {
     if (stopped || !grid || !Number.isFinite(damageQ16)) return false;
+    const clamped = Math.max(0, Math.min(ECOLOGY_Q_MAX, Math.round(damageQ16)));
     if (!grid.inStep) {
-      setCellDamage(grid, lastCellCol, lastCellRow, damageQ16);
+      setCellDamage(grid, lastCellCol, lastCellRow, clamped);
     } else {
-      pendingDamage = { col: lastCellCol, row: lastCellRow, damageQ16 };
+      pendingDamage = { col: lastCellCol, row: lastCellRow, damageQ16: clamped };
     }
     sampleNow();
     return true;
@@ -425,14 +503,14 @@ export function attachEcologyHud(
     disturbBtn.className = 'aw-eco-btn';
     disturbBtn.textContent = 'Disturb Cell';
     disturbBtn.addEventListener('click', () => {
-      applyLocalDamage(ECOLOGY_Q_MAX);
+      if (!stopped) applyLocalDamage(ECOLOGY_Q_MAX);
     });
     const healBtn = doc.createElement('button');
     healBtn.type = 'button';
     healBtn.className = 'aw-eco-btn';
     healBtn.textContent = 'Restore Cell';
     healBtn.addEventListener('click', () => {
-      applyLocalDamage(0);
+      if (!stopped) applyLocalDamage(0);
     });
     actions.append(disturbBtn, healBtn);
     pill.append(actions);
@@ -484,14 +562,15 @@ export function attachEcologyHud(
   initGridFor(app.spec);
 
   const onKeyDown = (e: KeyboardEvent): void => {
-    if (!doc || shouldIgnoreEcologyHotkey(e, doc)) return;
+    if (stopped || !doc || shouldIgnoreEcologyHotkey(e, doc)) return;
     e.preventDefault();
     toggleVisible();
   };
   win?.addEventListener('keydown', onKeyDown);
 
   const onMotionChange = (ev: MediaQueryListEvent): void => {
-    reducedMotion = Boolean(ev.matches);
+    if (stopped) return;
+    reducedMotion = Boolean(ev?.matches);
     sampleNow();
   };
   if (motionQuery && typeof motionQuery.addEventListener === 'function') {
@@ -499,10 +578,14 @@ export function attachEcologyHud(
   }
 
   const unsubRing = app.onRingChange?.((next: AppRingUpdate) => {
-    if (stopped) return;
+    if (stopped || !next) return;
     const prevKey = grid?.ringKey;
     if (prevKey !== undefined) {
-      renderSender?.clear(prevKey, false);
+      try {
+        renderSender?.clear(prevKey, false);
+      } catch {
+        // Ignore render bridge errors during ring transition.
+      }
     }
     initGridFor(next.spec);
     sampleNow();
@@ -528,21 +611,60 @@ export function attachEcologyHud(
     stop() {
       if (stopped) return;
       stopped = true;
-      if (timer !== null) clearInterval(timer);
-      win?.removeEventListener('keydown', onKeyDown);
-      if (motionQuery && typeof motionQuery.removeEventListener === 'function') {
-        motionQuery.removeEventListener('change', onMotionChange);
+      if (timer !== null) {
+        try {
+          clearInterval(timer);
+        } catch {
+          // Ignore teardown errors.
+        }
       }
-      unsubRing?.();
-      shellObserver?.disconnect();
+      try {
+        win?.removeEventListener('keydown', onKeyDown);
+      } catch {
+        // Ignore teardown errors.
+      }
+      if (motionQuery && typeof motionQuery.removeEventListener === 'function') {
+        try {
+          motionQuery.removeEventListener('change', onMotionChange);
+        } catch {
+          // Ignore teardown errors.
+        }
+      }
+      try {
+        unsubRing?.();
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        shellObserver?.disconnect();
+      } catch {
+        // Ignore teardown errors.
+      }
       shellObserver = null;
-      rootEl?.remove();
+      try {
+        rootEl?.remove();
+      } catch {
+        // Ignore teardown errors.
+      }
       rootEl = null;
+      metaEl = null;
+      seasonValEl = null;
+      domValEl = null;
+      bioValEl = null;
+      dmgValEl = null;
       grid = null;
       pendingDamage = null;
       if (renderSender) {
-        renderSender.clear(undefined, true);
-        renderSender.close();
+        try {
+          renderSender.clear(undefined, true);
+        } catch {
+          // Ignore teardown errors.
+        }
+        try {
+          renderSender.close();
+        } catch {
+          // Ignore teardown errors.
+        }
       }
     },
   };

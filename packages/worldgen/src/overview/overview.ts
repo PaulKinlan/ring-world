@@ -18,6 +18,9 @@ export function overviewSize(
   spec: RingSpec,
   maxWidth = 16384,
 ): readonly [width: number, height: number] {
+  if (!spec || typeof spec !== 'object') {
+    throw new RangeError('overviewSize: spec must be an object');
+  }
   if (!Number.isFinite(spec.radiusM) || spec.radiusM <= 0) {
     throw new RangeError(`overviewSize: radiusM (${spec.radiusM}) must be finite and > 0`);
   }
@@ -114,11 +117,17 @@ function generateOverviewImpl(
   rows: readonly [number, number] | undefined,
   useWasm: boolean,
 ): OverviewData {
+  if (!ctx || typeof ctx !== 'object' || typeof ctx.ringKey !== 'string') {
+    throw new RangeError('generateOverview: ctx must be a valid RingContext');
+  }
   if (!Number.isSafeInteger(width) || width < 1) {
     throw new RangeError(`generateOverview: width (${width}) must be a positive safe integer`);
   }
   if (!Number.isSafeInteger(height) || height < 1) {
     throw new RangeError(`generateOverview: height (${height}) must be a positive safe integer`);
+  }
+  if (rows !== undefined && (!Array.isArray(rows) || rows.length < 2)) {
+    throw new RangeError('generateOverview: rows must be a [start, end) tuple');
   }
   const r0 = rows ? rows[0] : 0;
   const r1 = rows ? rows[1] : height;

@@ -27,6 +27,7 @@ export const PAD = {
 } as const;
 
 export function padCode(button: number): string {
+  if (typeof button !== 'number' || !Number.isInteger(button) || button < 0) return '';
   return PAD_CODES[button] ?? `Pad${button}`;
 }
 
