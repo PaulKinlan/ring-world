@@ -786,6 +786,23 @@ export class DiggingPass implements FrameHookPass {
     if (!pipeline) return;
     const bg = this.#ensureBindGroup(ctx.frameUniforms);
     if (!bg) return;
+
+    const shared = ctx.sharedColorPass;
+    if (useEqual && shared?.hasDepth) {
+      const fbW = Number.isFinite(ctx.width) ? Math.floor(ctx.width) : 0;
+      const fbH = Number.isFinite(ctx.height) ? Math.floor(ctx.height) : 0;
+      if (fbW > 0 && fbH > 0) {
+        if (typeof shared.encoder.setViewport === 'function') {
+          shared.encoder.setViewport(0, 0, fbW, fbH, 0, 1);
+        }
+        if (typeof shared.encoder.setScissorRect === 'function') {
+          shared.encoder.setScissorRect(0, 0, fbW, fbH);
+        }
+      }
+      this.#recordDraws(shared.encoder, pipeline, bg);
+      return;
+    }
+
     this.#colorAttachment.view = ctx.colorView;
     if (useEqual) {
       this.#depthEqualAttachment.view = ctx.depthView;
@@ -797,6 +814,9 @@ export class DiggingPass implements FrameHookPass {
       this.#recordDraws(pass, pipeline, bg);
     } finally {
       pass.end();
+      this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      this.#depthEqualAttachment.view = undefined as unknown as GPUTextureView;
+      this.#depthWriteAttachment.view = undefined as unknown as GPUTextureView;
     }
   }
 
