@@ -93,9 +93,9 @@ function createHarness(
 }
 
 async function waitFor(cond: () => boolean, ms = 15_000): Promise<void> {
-  const end = performance.now() + ms;
+  const end = Date.now() + ms;
   while (!cond()) {
-    if (performance.now() > end) throw new Error('timed out waiting for condition');
+    if (Date.now() > end) throw new Error('timed out waiting for condition');
     await new Promise((res) => setTimeout(res, 15));
   }
 }
