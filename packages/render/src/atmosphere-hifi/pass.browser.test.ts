@@ -25,6 +25,7 @@ import { skyPresetById } from '../sky/presets.ts';
 import { TerrainPass } from '../terrain/pass.ts';
 import { createSelectScratch, selectTilesInto } from '../terrain/select.ts';
 import { generateSyntheticTile } from '../terrain/synthetic.ts';
+import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { AtmosphereHifiApplyPass } from './apply-pass.ts';
 import { computeHifiSkyStarCover, HifiSkyPass, selectHifiSkyStarMode } from './hifi-sky-pass.ts';
 import { createAtmosphereHifiPass, flag as hifiFlag } from './pass.ts';
@@ -33,8 +34,19 @@ const W = 128;
 const H = 72;
 const GOLDEN_PATH = 'src/atmosphere-hifi/__golden__/atmo-hifi-seam-128x72.json';
 
+let cachedAdapter: GPUAdapter | null | undefined;
+async function getWebGpuAdapter(): Promise<GPUAdapter | null> {
+  if (cachedAdapter !== undefined) return cachedAdapter;
+  cachedAdapter = (await navigator.gpu?.requestAdapter()) ?? null;
+  return cachedAdapter;
+}
+
 async function hasWebGpu(): Promise<boolean> {
-  return !!(await navigator.gpu?.requestAdapter());
+  return (await getWebGpuAdapter()) !== null;
+}
+
+async function isSoftwareWebGpu(): Promise<boolean> {
+  return isSoftwareWebGpuAdapter(await getWebGpuAdapter());
 }
 
 async function waitFor(cond: () => boolean, ms = 60_000): Promise<void> {
@@ -541,7 +553,8 @@ describe('AtmosphereHifi (WebGPU)', () => {
     }
 
     // Warm up JIT and drain queued software-WebGPU work from preloading tiles before timing.
-    for (let i = 0; i < 3; i++) renderer.frame();
+    const warmupFrames = (await isSoftwareWebGpu()) ? 1 : 3;
+    for (let i = 0; i < warmupFrames; i++) renderer.frame();
     await renderer.device?.queue.onSubmittedWorkDone();
 
     const m = await measureBudget(() => {

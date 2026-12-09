@@ -599,8 +599,9 @@ describe('render-reflections (WebGPU)', () => {
     const { device } = gpu;
 
     const isSoftware = isSoftwareWebGpuAdapter(gpu.adapter);
-    const w = isSoftware ? 160 : 640;
-    const h = isSoftware ? 90 : 360;
+    // Keep w = 640 so reflW satisfies QUARTER_TRACE_MIN_WIDTH (640) on software adapters while scaling height 5.6x.
+    const w = 640;
+    const h = isSoftware ? 64 : 360;
     const view = emptyViewState();
     view.yaw = 0;
     view.pitch = -0.05;
