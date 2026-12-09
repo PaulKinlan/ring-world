@@ -1,5 +1,5 @@
 import { type Feature, fromAbsS, type WorkerScope } from '@arcward/core';
-import { ringSpecFromName } from '@arcward/ringspec';
+import { ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import thermalPlumesFlag from '../flags/thermal-plumes.ts';
@@ -129,7 +129,46 @@ describe('thermal-plumes sampler, render-bridge, and HUD (#5106)', () => {
         { interval: 5 },
       );
 
-      sender.clear('amber-hollow');
+      sender.send(
+        ringKey(spec),
+        [
+          {
+            pos: { ts0: 0, s: 12, u: 4, h: 40 },
+            radiusM: 42,
+            heightM: 280,
+            peakLiftMps: 3.8,
+            kind: 'spire',
+            phaseOffset: 0.25,
+          },
+        ],
+        { active: true },
+      );
+      await vi.waitFor(
+        () => {
+          expect(setPlumes).toHaveBeenLastCalledWith(
+            expect.arrayContaining([expect.objectContaining({ kind: 'spire', peakLiftMps: 3.8 })]),
+          );
+          expect(setActive).toHaveBeenLastCalledWith(true);
+        },
+        { interval: 5 },
+      );
+
+      // Mismatched departing ringKey must not overwrite active ring batch.
+      sender.send(
+        'departing-ring',
+        [
+          {
+            pos: { ts0: 0, s: 1, u: 0, h: 10 },
+            radiusM: 20,
+            heightM: 120,
+            peakLiftMps: 1.5,
+            kind: 'cascade',
+          },
+        ],
+        { active: true },
+      );
+
+      sender.clear(ringKey(spec));
       await vi.waitFor(
         () => {
           expect(setActive).toHaveBeenLastCalledWith(false);
@@ -176,6 +215,37 @@ describe('thermal-plumes sampler, render-bridge, and HUD (#5106)', () => {
       querySelector: (sel: string) => (sel === '[aria-modal="true"]:not([hidden])' ? {} : null),
     } as unknown as Document;
     expect(shouldIgnoreThermalPlumesKeyEvent(baseEv, modalDoc)).toBe(true);
+
+    const dialogOpenDoc = {
+      documentElement: { classList: { contains: () => false } },
+      querySelector: (sel: string) => (sel === 'dialog[open]' ? {} : null),
+    } as unknown as Document;
+    expect(shouldIgnoreThermalPlumesKeyEvent(baseEv, dialogOpenDoc)).toBe(true);
+
+    const activeEditableDoc = {
+      activeElement: { tagName: 'TEXTAREA', isContentEditable: false },
+      documentElement: { classList: { contains: () => false } },
+      querySelector: () => null,
+    } as unknown as Document;
+    expect(shouldIgnoreThermalPlumesKeyEvent(baseEv, activeEditableDoc)).toBe(true);
+
+    const throwingQsDoc = {
+      activeElement: null,
+      documentElement: { classList: { contains: () => false } },
+      querySelector: () => {
+        throw new Error('stub querySelector error');
+      },
+    } as unknown as Document;
+    expect(shouldIgnoreThermalPlumesKeyEvent(baseEv, throwingQsDoc)).toBe(false);
+    expect(
+      shouldIgnoreThermalPlumesKeyEvent(
+        {
+          ...baseEv,
+          target: { tagName: 'INPUT', isContentEditable: false },
+        } as unknown as KeyboardEvent,
+        throwingQsDoc,
+      ),
+    ).toBe(true);
 
     const stubDoc = {
       documentElement: { classList: { contains: () => false } },
@@ -338,6 +408,24 @@ describe('thermal-plumes sampler, render-bridge, and HUD (#5106)', () => {
     }
     expect(spaceStopped).toBe(true);
 
+    let escStopped = false;
+    for (const fn of hostKeyListeners) {
+      fn({
+        code: 'Escape',
+        shiftKey: false,
+        ctrlKey: false,
+        metaKey: false,
+        altKey: false,
+        repeat: false,
+        defaultPrevented: false,
+        stopPropagation: () => {
+          escStopped = true;
+        },
+        preventDefault: () => {},
+      } as unknown as KeyboardEvent);
+    }
+    expect(escStopped).toBe(false);
+
     // .aw-ui.aw-clean suppresses Shift+S cleanly.
     cleanAwUi = true;
     let preventedClean = false;
@@ -356,6 +444,13 @@ describe('thermal-plumes sampler, render-bridge, and HUD (#5106)', () => {
     expect(winKeydown).toBeNull();
     expect(clearCalls.length).toBe(1);
     expect(closeCount).toBe(1);
+
+    // Post-stop idempotency and no-op safety.
+    ctrl.stop();
+    ctrl.setVisible(true);
+    ctrl.toggleVisible();
+    expect(ctrl.visible).toBe(false);
+    expect(clearCalls.length).toBe(1);
 
     expect(thermalPlumesFlag.name).toBe('thermal-plumes');
     const postedRender: unknown[] = [];

@@ -114,12 +114,12 @@ export function shouldIgnoreThermalPlumesKeyEvent(e: KeyboardEvent, doc: Documen
   if (e.code !== THERMAL_PLUMES_HOTKEY_CODE) return true;
   if (!e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return true;
   if (isCleanViewActive(doc)) return true;
-  if (hasOpenModalDialog(doc)) return true;
   if (typeof doc.querySelector === 'function') {
     try {
+      if (hasOpenModalDialog(doc)) return true;
       if (doc.querySelector('[aria-modal="true"]:not([hidden])') != null) return true;
     } catch {
-      return false;
+      // Ignore partial stub querySelector errors and fall through to editable target checks.
     }
   }
   const path = typeof e.composedPath === 'function' ? e.composedPath() : undefined;
@@ -225,6 +225,7 @@ export function attachThermalPlumes(
   };
 
   const setVisible = (next: boolean): void => {
+    if (stopped) return;
     const clean = Boolean(next);
     if (visible === clean) return;
     visible = clean;
@@ -237,8 +238,22 @@ export function attachThermalPlumes(
   };
 
   const onHostKeyDown = (e: KeyboardEvent): void => {
-    e.stopPropagation();
-    if (!stopped && !shouldIgnoreThermalPlumesKeyEvent(e, doc)) {
+    if (stopped) return;
+    const isPassThrough =
+      e.code === 'Escape' ||
+      (e.code === 'KeyH' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) ||
+      (e.code === THERMAL_PLUMES_HOTKEY_CODE &&
+        e.shiftKey &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey);
+    if (
+      !isPassThrough &&
+      (typeof host.contains !== 'function' || host.contains(e.target as Node | null))
+    ) {
+      e.stopPropagation();
+    }
+    if (!shouldIgnoreThermalPlumesKeyEvent(e, doc)) {
       e.preventDefault();
       toggleVisible();
     }
@@ -262,6 +277,7 @@ export function attachThermalPlumes(
     }
   }
   const onReducedMotionChange = (ev: MediaQueryListEvent): void => {
+    if (stopped) return;
     reducedMotion = Boolean(ev.matches);
     sender?.setReducedMotion(reducedMotion);
   };

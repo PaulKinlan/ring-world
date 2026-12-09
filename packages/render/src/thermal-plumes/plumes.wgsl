@@ -129,7 +129,11 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
     return out;
   }
   let tangent = segVec / segLen;
-  let toCam = normalize(-pMid);
+  let midLen2 = dot(pMid, pMid);
+  if (midLen2 <= 1e-8) {
+    return out;
+  }
+  let toCam = -pMid * inverseSqrt(midLen2);
   var side = cross(tangent, toCam);
   let sideLen = length(side);
   if (sideLen > 1e-4) {

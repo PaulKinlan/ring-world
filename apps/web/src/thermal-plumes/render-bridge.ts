@@ -218,14 +218,13 @@ export function attachThermalPlumesRenderBridge(
       if (typeof data.reducedMotion === 'boolean') {
         latestReducedMotion = data.reducedMotion;
       }
+      if (activeRingKey !== null && data.ringKey !== activeRingKey) return;
       latestBatch = {
         ringKey: data.ringKey,
         plumes: cleanPlumes,
         active: cleanActive,
       };
-      if (activeRingKey === null || data.ringKey === activeRingKey) {
-        pushToTakers(cleanPlumes, cleanActive, latestReducedMotion);
-      }
+      pushToTakers(cleanPlumes, cleanActive, latestReducedMotion);
     }
   };
 
