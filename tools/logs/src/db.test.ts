@@ -87,5 +87,6 @@ describe('openDatabase', () => {
     db.close();
 
     expect(() => openDatabase(corrupt)).toThrow(NoDatabase);
+    expect(() => openDatabase('bad\0path.sqlite')).toThrow(NoDatabase);
   });
 });

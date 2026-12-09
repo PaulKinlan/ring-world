@@ -141,4 +141,31 @@ describe('appendLines', () => {
       rmSync(join(dir, '..'), { recursive: true, force: true });
     }
   });
+
+  it('rejects invalid table names and out-of-range timestamps, and ignores NaN error last_seen', () => {
+    const fix = fixture();
+    f = fix;
+    expect(() => new Follower(fix.db, ['users' as unknown as 'errors'], T)).toThrow(RangeError);
+    expect(() => logFile('/tmp', Number.NaN)).toThrow(RangeError);
+    expect(() => logFile('/tmp', 1e18)).toThrow(RangeError);
+    expect(() => appendLines('/tmp', [], Number.POSITIVE_INFINITY)).toThrow(RangeError);
+
+    // Non-numeric last_seen row does not poison Follower errorCursor to NaN.
+    fix.insert('errors', {
+      id: 'e-nan',
+      fingerprint: 'fp-nan',
+      first_seen: T + 1,
+      last_seen: 'not-a-number' as unknown as number,
+      message: 'weird',
+    });
+    fix.insert('errors', {
+      id: 'e-ok',
+      fingerprint: 'fp-ok',
+      first_seen: T + 10,
+      last_seen: T + 10,
+      message: 'valid',
+    });
+    const fo = new Follower(fix.db, ['errors'], T);
+    expect(fo.poll().map((l) => l.id)).toEqual(['e-ok']);
+  });
 });

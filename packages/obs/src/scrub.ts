@@ -74,10 +74,24 @@ function scrubEmails(s: string): string {
   return matched ? out + s.slice(cursor) : s;
 }
 
+const MAX_STACK_LINES = 30;
+const MAX_STACK_LINE_CHARS = 512;
+const URL_USERINFO = /^([a-z][a-z0-9+.-]*:\/\/)[^/?#@\s]+@/i;
+/** `scheme://user:pass@` anywhere in a line: stack frames read `at fn (https://…)` or `fn@https://…`. */
+const URL_USERINFO_ANY = /([a-z][a-z0-9+.-]*:\/\/)[^/?#@\s()]+@/gi;
+const PROTO_REL_ORIGIN = /^\/\/[^/?#]+/;
+
 /** Cleans an error message or other free text before it is recorded. */
 export function scrubText(s: string): string {
+  if (typeof s !== 'string') return '';
   let out = scrubEmails(s.replace(QUERY, '?<q>'));
-  if (out.length > MAX_MSG) out = `${out.slice(0, MAX_MSG)}…`;
+  if (out.length > MAX_MSG) {
+    const end =
+      out.charCodeAt(MAX_MSG - 1) >= 0xd800 && out.charCodeAt(MAX_MSG - 1) <= 0xdbff
+        ? MAX_MSG - 1
+        : MAX_MSG;
+    out = `${out.slice(0, end)}…`;
+  }
   return out;
 }
 
@@ -86,11 +100,12 @@ export function scrubText(s: string): string {
  * the script or world path while dropping query secrets.
  */
 export function scrubUrl(url: string): string {
+  if (typeof url !== 'string') return '';
   try {
     const u = new URL(url);
     return scrubText(u.pathname);
   } catch {
-    return scrubText(url);
+    return scrubText(url.replace(URL_USERINFO, '$1'));
   }
 }
 
@@ -102,10 +117,15 @@ export function scrubUrl(url: string): string {
  * stay valid; network batches already enforce `OBS_MAX_BATCH_BYTES`.
  */
 export function scrubContextAddress(address: string): string {
+  if (typeof address !== 'string') return '';
   let input = address.trim();
   if (input.length === 0) return '';
   const origin = ORIGIN.exec(input);
   if (origin) input = input.slice(origin[0].length);
+  else {
+    const protoRel = PROTO_REL_ORIGIN.exec(input);
+    if (protoRel) input = input.slice(protoRel[0].length);
+  }
   const hash = input.indexOf('#');
   if (hash >= 0) input = input.slice(0, hash);
   const q = input.indexOf('?');
@@ -119,7 +139,7 @@ export function scrubContextAddress(address: string): string {
         const eq = part.indexOf('=');
         const key = eq >= 0 ? part.slice(0, eq) : part;
         if (!WORLD_QUERY_KEYS.has(key)) continue;
-        const cleanVal = eq >= 0 ? scrubEmails(part.slice(eq + 1)) : '';
+        const cleanVal = eq >= 0 ? scrubEmails(part.slice(eq + 1).replace(QUERY, '?<q>')) : '';
         kept.push(eq >= 0 ? `${key}=${cleanVal}` : key);
       }
     }
@@ -128,7 +148,7 @@ export function scrubContextAddress(address: string): string {
   if (/^seed:[0-9a-f]+(\/|$)/i.test(path)) {
     return path;
   }
-  return scrubText(input);
+  return scrubText(input.replace(URL_USERINFO, '$1'));
 }
 
 /** Drops the whole query and keeps only a trailing line and column. */
@@ -138,9 +158,17 @@ function dropQuery(q: string): string {
 
 /** Stack traces keep file, line and world paths; emails and query strings go. */
 export function scrubStack(stack: string): string {
+  if (typeof stack !== 'string') return '';
   return stack
     .split('\n')
-    .slice(0, 30)
-    .map((line) => scrubEmails(line.replace(STACK_QUERY, dropQuery)))
+    .slice(0, MAX_STACK_LINES)
+    .map((line) => {
+      const cleaned = scrubEmails(
+        line.replace(URL_USERINFO_ANY, '$1').replace(STACK_QUERY, dropQuery),
+      );
+      return cleaned.length > MAX_STACK_LINE_CHARS
+        ? `${cleaned.slice(0, MAX_STACK_LINE_CHARS)}…`
+        : cleaned;
+    })
     .join('\n');
 }

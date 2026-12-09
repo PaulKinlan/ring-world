@@ -70,22 +70,25 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let ang = atan2(p.y, p.x);
     let sectorCount = select(48.0, 64.0, isRim);
     let angNorm = (ang / TR_TWO_PI + 0.5) * sectorCount;
-    let sectorId = floor(angNorm);
     let sectorLocal = abs(fract(angNorm) - 0.5) * 2.0;
 
-    let seed0 = trHash1(sectorId);
-    let seed1 = trHash1(sectorId + 73.0);
-    let streamPos = fract(r * (2.6 + 1.8 * seed1) - timeS * (3.2 + 2.4 * seed0) * speedNorm + seed0);
-    let lineMask = (1.0 - smoothstep(0.08, 0.34, sectorLocal)) *
-      smoothstep(0.35, 0.95, streamPos) *
-      (1.0 - smoothstep(0.95, 1.0, streamPos));
+    // 1.0 - smoothstep(0.08, 0.34, sectorLocal) is 0 for sectorLocal >= 0.34 (~66% of sector area).
+    if (sectorLocal < 0.34) {
+      let sectorId = floor(angNorm);
+      let seed0 = trHash1(sectorId);
+      let seed1 = trHash1(sectorId + 73.0);
+      let streamPos = fract(r * (2.6 + 1.8 * seed1) - timeS * (3.2 + 2.4 * seed0) * speedNorm + seed0);
+      let lineMask = (1.0 - smoothstep(0.08, 0.34, sectorLocal)) *
+        smoothstep(0.35, 0.95, streamPos) *
+        (1.0 - smoothstep(0.95, 1.0, streamPos));
 
-    let streakEnergy = lineMask * periphMask * speedNorm * (0.28 + 0.36 * seed1) * streakScale;
-    totalRgb += tr.tubeTint.rgb * streakEnergy;
+      let streakEnergy = lineMask * periphMask * speedNorm * (0.28 + 0.36 * seed1) * streakScale;
+      totalRgb += tr.tubeTint.rgb * streakEnergy;
+    }
   }
 
   // 2. Evacuated tube rim shimmer or weightless anti-spinward arch edge glow.
-  if (periphMask > 0.01) {
+  if (periphMask > 0.01 && r > 0.55) {
     let rimEdge = smoothstep(0.55, 1.25, r);
     totalRgb += tr.tubeTint.rgb * (rimEdge * tr.tubeTint.w * speedNorm * 0.35);
     if (isRim && tr.rimTint.w > 0.002) {
@@ -99,10 +102,12 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   if (flickerAlpha > 0.002) {
     let sceneDepth = textureLoad(depthTex, px, 0);
     // Modulate distant terrain + sky arch (far depth < 0.015), avoiding foreground strobe.
-    let farMask = 1.0 - smoothstep(0.0, 0.015, sceneDepth);
-    let wave = 0.5 + 0.5 * cos(tr.params1.y);
-    let bandTint = mix(vec3<f32>(0.18, 0.28, 0.52), vec3<f32>(0.92, 0.86, 0.72), tr.params2.x);
-    totalRgb += bandTint * (flickerAlpha * wave * farMask * (0.45 + 0.55 * periphMask));
+    if (sceneDepth < 0.015) {
+      let farMask = 1.0 - smoothstep(0.0, 0.015, sceneDepth);
+      let wave = 0.5 + 0.5 * cos(tr.params1.y);
+      let bandTint = mix(vec3<f32>(0.18, 0.28, 0.52), vec3<f32>(0.92, 0.86, 0.72), tr.params2.x);
+      totalRgb += bandTint * (flickerAlpha * wave * farMask * (0.45 + 0.55 * periphMask));
+    }
   }
 
   if (dot(totalRgb, totalRgb) <= 1e-8) {

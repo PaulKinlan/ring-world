@@ -45,6 +45,18 @@ const DEFAULT_POLL_INTERVAL_MS = 60;
 /** Stale threshold for the short-lived per-slot reclaim mutex. */
 const RECLAIM_LOCK_STALE_MS = 5_000;
 
+/** Maximum safe 32-bit signed delay for `setTimeout`. */
+const MAX_TIMEOUT_MS = 2_147_483_647;
+
+function safeNow(now: () => number): number {
+  try {
+    const t = now();
+    return Number.isFinite(t) ? t : Date.now();
+  } catch {
+    return Date.now();
+  }
+}
+
 export interface SlotLease {
   readonly slot: number;
   readonly lockPath: string;
@@ -92,7 +104,9 @@ export function defaultSlotDir(
   env: Record<string, string | undefined> = process.env,
   platform: string = process.platform,
 ): string {
-  const override = env.ARCWARD_BROWSER_SLOT_DIR?.trim();
+  const e = env && typeof env === 'object' ? env : {};
+  const override =
+    typeof e.ARCWARD_BROWSER_SLOT_DIR === 'string' ? e.ARCWARD_BROWSER_SLOT_DIR.trim() : '';
   if (override) return override;
   if (platform === 'win32') {
     return join(tmpdir(), 'arcward-testkit-browser-slots');
@@ -103,7 +117,8 @@ export function defaultSlotDir(
 
 /** True when running under a CI environment (`CI` set and not `'0'` or `'false'`). */
 export function isCiEnv(env: Record<string, string | undefined> = process.env): boolean {
-  const raw = env.CI?.trim().toLowerCase();
+  const e = env && typeof env === 'object' ? env : {};
+  const raw = typeof e.CI === 'string' ? e.CI.trim().toLowerCase() : '';
   return Boolean(raw && raw !== '0' && raw !== 'false');
 }
 
@@ -112,8 +127,9 @@ export function isCiEnv(env: Record<string, string | undefined> = process.env): 
  * `CI_BROWSER_SLOTS` on CI (`CI=true`) or `DEFAULT_BROWSER_SLOTS` locally.
  */
 export function defaultBrowserSlots(env: Record<string, string | undefined> = process.env): number {
-  const fallback = isCiEnv(env) ? CI_BROWSER_SLOTS : DEFAULT_BROWSER_SLOTS;
-  const raw = env.ARCWARD_BROWSER_SLOTS?.trim();
+  const e = env && typeof env === 'object' ? env : {};
+  const fallback = isCiEnv(e) ? CI_BROWSER_SLOTS : DEFAULT_BROWSER_SLOTS;
+  const raw = typeof e.ARCWARD_BROWSER_SLOTS === 'string' ? e.ARCWARD_BROWSER_SLOTS.trim() : '';
   if (!raw) return fallback;
   const parsed = Number.parseInt(raw, 10);
   if (!Number.isFinite(parsed) || parsed < 1) return fallback;
@@ -138,10 +154,15 @@ export function isPidAlive(pid: number): boolean {
 function parseLockPayload(raw: string): LockPayload | null {
   if (!raw) return null;
   try {
-    const parsed = JSON.parse(raw) as Partial<LockPayload>;
+    const parsed = JSON.parse(raw) as Partial<LockPayload> | null;
     if (
+      parsed &&
+      typeof parsed === 'object' &&
       typeof parsed.pid === 'number' &&
+      Number.isInteger(parsed.pid) &&
+      parsed.pid > 0 &&
       typeof parsed.acquiredAt === 'number' &&
+      Number.isFinite(parsed.acquiredAt) &&
       typeof parsed.token === 'string' &&
       parsed.token.length > 0
     ) {
@@ -353,15 +374,35 @@ function sleep(ms: number): Promise<void> {
  * becomes free (or a dead holder's lock is reclaimed).
  */
 export async function acquireBrowserSlot(options: AcquireSlotOptions = {}): Promise<SlotLease> {
-  const slots = Math.max(1, Math.floor(options.slots ?? defaultBrowserSlots()));
-  const prefix = options.prefix ?? 'slot';
-  const dir = options.dir ?? defaultSlotDir();
-  const maxLeaseMs = options.maxLeaseMs ?? DEFAULT_SLOT_MAX_LEASE_MS;
-  const waitTimeoutMs = options.waitTimeoutMs ?? DEFAULT_SLOT_WAIT_TIMEOUT_MS;
-  const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
-  const pidAlive = options.isPidAlive ?? isPidAlive;
-  const now = options.now ?? Date.now;
-  const shouldAbort = options.shouldAbort;
+  const opts = options && typeof options === 'object' ? options : {};
+  const slots =
+    typeof opts.slots === 'number' && Number.isFinite(opts.slots)
+      ? Math.max(1, Math.floor(opts.slots))
+      : defaultBrowserSlots();
+  const prefix =
+    typeof opts.prefix === 'string' && opts.prefix.trim().length > 0 ? opts.prefix.trim() : 'slot';
+  const dir =
+    typeof opts.dir === 'string' && opts.dir.trim().length > 0 ? opts.dir : defaultSlotDir();
+  const maxLeaseMs =
+    typeof opts.maxLeaseMs === 'number' && Number.isFinite(opts.maxLeaseMs) && opts.maxLeaseMs >= 0
+      ? opts.maxLeaseMs
+      : DEFAULT_SLOT_MAX_LEASE_MS;
+  const waitTimeoutMs =
+    typeof opts.waitTimeoutMs === 'number' &&
+    Number.isFinite(opts.waitTimeoutMs) &&
+    opts.waitTimeoutMs >= 0
+      ? opts.waitTimeoutMs
+      : DEFAULT_SLOT_WAIT_TIMEOUT_MS;
+  const pollIntervalMs =
+    typeof opts.pollIntervalMs === 'number' &&
+    Number.isFinite(opts.pollIntervalMs) &&
+    opts.pollIntervalMs >= 0
+      ? Math.min(opts.pollIntervalMs, MAX_TIMEOUT_MS)
+      : DEFAULT_POLL_INTERVAL_MS;
+  const pidAlive = typeof opts.isPidAlive === 'function' ? opts.isPidAlive : isPidAlive;
+  const rawNow = typeof opts.now === 'function' ? opts.now : Date.now;
+  const now = () => safeNow(rawNow);
+  const shouldAbort = typeof opts.shouldAbort === 'function' ? opts.shouldAbort : undefined;
 
   mkdirSync(dir, { recursive: true });
 
@@ -384,6 +425,6 @@ export async function acquireBrowserSlot(options: AcquireSlotOptions = {}): Prom
       );
     }
     const jitter = Math.floor(Math.random() * Math.max(10, Math.floor(pollIntervalMs / 2)));
-    await sleep(pollIntervalMs + jitter);
+    await sleep(Math.min(MAX_TIMEOUT_MS, pollIntervalMs + jitter));
   }
 }
