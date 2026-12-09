@@ -81,6 +81,10 @@ const WF_HALF_PI: f32 = 1.57079633;
 const WF_INV_TWO_PI: f32 = 0.15915494309;
 const WF_V_MIN: f32 = -0.14;
 
+override WF_HAS_DEPTH: bool = true;
+override WF_HAS_ATMOS: bool = true;
+override WF_SUN_LIT: bool = true;
+
 fn hash21W(p: vec2<f32>) -> f32 {
   var p3 = fract(vec3<f32>(p.x, p.y, p.x) * 0.1031);
   p3 = p3 + vec3<f32>(dot(p3, vec3<f32>(p3.y + 33.33, p3.z + 33.33, p3.x + 33.33)));
@@ -131,7 +135,8 @@ fn ignNoise(pixelPos: vec2<f32>, framePhase: f32) -> f32 {
 fn hgPhaseW(cosTheta: f32, g: f32) -> f32 {
   let g2 = g * g;
   let denom = max(1.0 + g2 - 2.0 * g * cosTheta, 0.001);
-  return (1.0 - g2) / (4.0 * WF_PI * denom * sqrt(denom));
+  let invS = inverseSqrt(denom);
+  return (1.0 - g2) * (0.25 / WF_PI) * (invS * invS * invS);
 }
 
 fn safeNormalizeW(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
@@ -155,6 +160,9 @@ fn evalLightAtRing(sNorm: f32, uNorm: f32) -> LightPointW {
 }
 
 fn waterfallAtmosAt(camRelPos: vec3<f32>) -> SkyAtmosResult {
+  if (!WF_HAS_ATMOS) {
+    return SkyAtmosResult(1.0, vec3<f32>(0.0));
+  }
   let verticalTau = wf.cam1.z;
   let airThicknessM = wf.cam1.w;
   if (verticalTau <= 0.0 || airThicknessM <= 0.0) {
@@ -250,7 +258,7 @@ fn waterfallAtmosAt(camRelPos: vec3<f32>) -> SkyAtmosResult {
 }
 
 fn sampleDepthRaw(pixelPos: vec2<f32>) -> f32 {
-  if (wf.tintAndDepth.w <= 0.5) {
+  if (!WF_HAS_DEPTH) {
     return -1.0;
   }
   let dims = vec2<i32>(textureDimensions(depthTex));
@@ -424,10 +432,6 @@ fn fsRibbon(in: RibbonVOut, @builtin(front_facing) isFront: bool) -> @location(0
   let isDry = kindId > 3.5;
   let isRim = kindId > 2.5 && kindId < 3.5;
 
-  let dist2 = dot(in.camRelPos, in.camRelPos);
-  let invDist = inverseSqrt(max(dist2, 1e-10));
-  let distM = dist2 * invDist;
-  let V = -in.camRelPos * invDist;
   var N = safeNormalizeW(in.worldN, vec3<f32>(0.0, 0.0, 1.0));
   N = select(-N, N, isFront);
 
@@ -437,13 +441,21 @@ fn fsRibbon(in: RibbonVOut, @builtin(front_facing) isFront: bool) -> @location(0
   let skyAmbient = in.skyAmbAndFlowOff.xyz;
 
   if (isDry) {
+    let a = smoothstep(0.0, 0.25, edgeTaper) * opacityScale * 0.85;
+    if (a <= 0.003) {
+      discard;
+    }
     let stain = fbm2W(vec2<f32>(uNorm * 8.0, vNorm * 22.0));
     let rockCol = mix(vec3<f32>(0.13, 0.14, 0.15), vec3<f32>(0.24, 0.22, 0.2), stain);
     let ndl = max(dot(N, L), 0.0);
     let lit = rockCol * (starCol * (ndl * sunVis * 0.9) + skyAmbient * 1.4);
-    let a = smoothstep(0.0, 0.25, edgeTaper) * opacityScale * 0.85;
     return vec4<f32>((lit * in.atmos.w + in.atmos.xyz) * a, a);
   }
+
+  let dist2 = dot(in.camRelPos, in.camRelPos);
+  let invDist = inverseSqrt(max(dist2, 1e-10));
+  let distM = dist2 * invDist;
+  let V = -in.camRelPos * invDist;
 
   let timeS = wf.slab1.w;
   let flowV = arcM * arcScale - in.skyAmbAndFlowOff.w;
@@ -478,7 +490,7 @@ fn fsRibbon(in: RibbonVOut, @builtin(front_facing) isFront: bool) -> @location(0
   let fresnel = 0.04 + 0.96 * oneMinusV * oneMinusV * oneMinusV * (1.0 - foamMask * 0.72);
 
   var spec = vec3<f32>(0.0);
-  if (ndotl > 1e-4 && sunVis > 1e-4) {
+  if (WF_SUN_LIT && ndotl > 1e-4 && sunVis > 1e-4) {
     let H = safeNormalizeW(L + V, vec3<f32>(0.0));
     let ndoth = max(dot(pertN, H), 0.0);
     let rough = mix(max(0.06, wf.waterLook.w), 0.48, foamMask);
@@ -490,7 +502,7 @@ fn fsRibbon(in: RibbonVOut, @builtin(front_facing) isFront: bool) -> @location(0
 
   let bodyRgb = wf.waterLook.xyz * 1.45 * (starCol * (sunVis * (0.48 + 0.78 * ndotl)) + skyAmbient * 2.2);
   var backLit: f32 = 0.0;
-  if (sunVis > 1e-4) {
+  if (WF_SUN_LIT && sunVis > 1e-4) {
     let backDot = max(0.0, dot(V, -L));
     if (backDot > 1e-6) {
       backLit = pow(max(backDot, 1e-6), 2.5) * 0.65 * sunVis;
@@ -604,14 +616,9 @@ fn fsVolume(in: VolumeVOut) -> @location(0) vec4<f32> {
     dot(rd, in.axisZAndSteps.xyz),
   );
 
-  let safeRdX = select(rdLocal.x, 1e-9, abs(rdLocal.x) < 1e-9);
-  let safeRdY = select(rdLocal.y, 1e-9, abs(rdLocal.y) < 1e-9);
-  let safeRdZ = select(rdLocal.z, 1e-9, abs(rdLocal.z) < 1e-9);
-  let invRd = vec3<f32>(
-    select(1.0 / safeRdX, 1e12, abs(rdLocal.x) < 1e-9),
-    select(1.0 / safeRdY, 1e12, abs(rdLocal.y) < 1e-9),
-    select(1.0 / safeRdZ, 1e12, abs(rdLocal.z) < 1e-9),
-  );
+  let smallRd = abs(rdLocal) < vec3<f32>(1e-9);
+  let safeRd = select(rdLocal, vec3<f32>(1e-9), smallRd);
+  let invRd = select(vec3<f32>(1.0) / safeRd, vec3<f32>(1e12), smallRd);
   let tA = (-vec3<f32>(1.0) - roLocal) * invRd;
   let tB = (vec3<f32>(1.0) - roLocal) * invRd;
   let tMin3 = min(tA, tB);
@@ -622,7 +629,9 @@ fn fsVolume(in: VolumeVOut) -> @location(0) vec4<f32> {
     discard;
   }
 
-  let sceneDistM = readSceneDistM(in.pos.xy, rd);
+  let rawD = sampleDepthRaw(in.pos.xy);
+  let hasSceneDepth = rawD > 0.0;
+  let sceneDistM = select(1e20, readSceneDistFromRaw(rawD, rd), hasSceneDepth);
   let tFar = min(tExit, sceneDistM);
   if (tFar <= tNear + 0.05) {
     discard;
@@ -634,7 +643,7 @@ fn fsVolume(in: VolumeVOut) -> @location(0) vec4<f32> {
 
   let sunVis = in.sunDirAndVis.w;
   var phase: f32 = 0.0;
-  if (sunVis > 1e-4) {
+  if (WF_SUN_LIT && sunVis > 1e-4) {
     let sunCos = dot(rd, in.sunDirAndVis.xyz);
     phase = 0.58 * hgPhaseW(sunCos, 0.56) + 0.42 * hgPhaseW(sunCos, -0.18);
   }
@@ -647,21 +656,63 @@ fn fsVolume(in: VolumeVOut) -> @location(0) vec4<f32> {
   let timeScroll = in.mistSkyAndTime.w;
   let windShift16 = in.windShift16;
 
-  var stepTAcc = tNear + jitter * dt;
+  // Tightly bound active step indices to the inscribed mist cylinder (`r^2 < 0.8836, |z| < 0.96`)
+  // while keeping exact `dt` and `jitter` sample phases.
+  let aXY = dot(rdLocal.xy, rdLocal.xy);
+  let bXY = dot(roLocal.xy, rdLocal.xy);
+  let cXY = dot(roLocal.xy, roLocal.xy) - 0.8836;
+  var tActStart = tNear;
+  var tActEnd = tFar;
+  if (aXY > 1e-12) {
+    let discXY = bXY * bXY - aXY * cXY;
+    if (discXY <= 0.0) {
+      discard;
+    }
+    let sDisc = sqrt(discXY);
+    let invAXY = 1.0 / aXY;
+    tActStart = max(tActStart, (-bXY - sDisc) * invAXY);
+    tActEnd = min(tActEnd, (-bXY + sDisc) * invAXY);
+  } else if (cXY >= 0.0) {
+    discard;
+  }
+  let tz0 = (-0.96 - roLocal.z) * invRd.z;
+  let tz1 = (0.96 - roLocal.z) * invRd.z;
+  tActStart = max(tActStart, min(tz0, tz1));
+  tActEnd = min(tActEnd, max(tz0, tz1));
+  if (tActEnd <= tActStart) {
+    discard;
+  }
+
+  let tBase = tNear + jitter * dt;
+  let invDt = 1.0 / max(dt, 1e-9);
+  let iStart = max(0, i32(ceil((tActStart - tBase) * invDt - 1e-5)));
+  let iEnd = min(stepCount - 1, i32(floor((tActEnd - tBase) * invDt + 1e-5)));
+  if (iEnd < iStart) {
+    discard;
+  }
+
+  var stepTAcc = tBase + f32(iStart) * dt;
   var stepPos = roLocal + rdLocal * stepTAcc;
   let stepQ = rdLocal * dt;
+  var billowPos = vec2<f32>(stepPos.x * 2.2 + stepPos.y * 1.3, stepPos.z * 2.4 + timeScroll) * 1.6 - windShift16;
+  let stepBillow = vec2<f32>(stepQ.x * 2.2 + stepQ.y * 1.3, stepQ.z * 2.4) * 1.6;
+  var depthRamp = (sceneDistM - stepTAcc) * invSoftDepth;
+  let stepDepthRamp = -dt * invSoftDepth;
+  let noDepthClamp = !hasSceneDepth || ((sceneDistM - tActEnd) * invSoftDepth >= 1.0);
 
   var transmittance: f32 = 1.0;
-  var accumLight = vec3<f32>(0.0);
+  var accumWeight: f32 = 0.0;
 
-  for (var i: i32 = 0; i < stepCount; i = i + 1) {
+  for (var i: i32 = iStart; i <= iEnd; i = i + 1) {
     if (transmittance < 0.02) {
       break;
     }
     let q = stepPos;
-    let curT = stepTAcc;
+    let bCoord = billowPos;
+    let curDepthRamp = depthRamp;
     stepPos = stepPos + stepQ;
-    stepTAcc = stepTAcc + dt;
+    billowPos = billowPos + stepBillow;
+    depthRamp = depthRamp + stepDepthRamp;
 
     let r2xy = dot(q.xy, q.xy);
     if (r2xy >= 0.8836 || q.z <= -0.96 || q.z >= 0.96) {
@@ -672,28 +723,31 @@ fn fsVolume(in: VolumeVOut) -> @location(0) vec4<f32> {
     if (radialFalloff <= 0.004) {
       continue;
     }
-    let verticalShape = select(
-      exp(-max(0.0, q.z + 0.45) * 1.4) * smoothstep(-0.96, -0.42, q.z) * (1.0 - smoothstep(0.35, 0.96, q.z)),
-      1.0 - smoothstep(0.25, 0.96, abs(q.z)),
-      isRim,
-    );
+    var verticalShape: f32;
+    if (isRim) {
+      verticalShape = 1.0 - smoothstep(0.25, 0.96, abs(q.z));
+    } else {
+      verticalShape = exp(-max(0.0, q.z + 0.45) * 1.4) *
+        smoothstep(-0.96, -0.42, q.z) *
+        (1.0 - smoothstep(0.35, 0.96, q.z));
+    }
     let shape = radialFalloff * verticalShape;
-    if (shape <= 0.004) {
+    let shapeScaled = shape * densityScale;
+    if (shape <= 0.004 || shapeScaled <= 0.002) {
       continue;
     }
 
-    let billowCoord = vec2<f32>(q.x * 2.2 + q.y * 1.3, q.z * 2.4 + timeScroll) * 1.6 - windShift16;
-    let billow = fbm2W(billowCoord);
-    let density = shape * clamp(billow * 1.38 - 0.16, 0.0, 1.0) * densityScale;
+    let billow = fbm2W(bCoord);
+    let density = shapeScaled * clamp(billow * 1.38 - 0.16, 0.0, 1.0);
     if (density <= 0.002) {
       continue;
     }
 
     let stepTau = density * stepTauScale;
     let stepT = exp(-stepTau);
-    let depthWeight = clamp((sceneDistM - curT) * invSoftDepth, 0.0, 1.0);
+    let depthWeight = select(clamp(curDepthRamp, 0.0, 1.0), 1.0, noDepthClamp);
     let scatterWt = transmittance * (1.0 - stepT) * depthWeight;
-    accumLight = accumLight + mistBaseCol * (scatterWt * (1.02 + 0.20 * q.z));
+    accumWeight = accumWeight + scatterWt * (1.02 + 0.20 * q.z);
     transmittance = transmittance * stepT;
   }
 
@@ -701,6 +755,7 @@ fn fsVolume(in: VolumeVOut) -> @location(0) vec4<f32> {
   if (alpha <= 0.003) {
     discard;
   }
+  let accumLight = mistBaseCol * accumWeight;
   return vec4<f32>(accumLight * in.atmos.w + in.atmos.xyz * alpha, alpha);
 }
 
@@ -715,16 +770,15 @@ struct BillboardVIn {
 struct BillboardVOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) camRelPos: vec3<f32>,
-  @location(1) localPos: vec2<f32>,
+  // xy: local quad [-1,1], zw: pre-rotated & drifted noise UV
+  @location(1) localAndDrift: vec4<f32>,
   // xyz: atmos.inScatter, w: atmos.transmittance
   @location(2) atmos: vec4<f32>,
-  // x: cos(seed), y: sin(seed), z: uvScale, w: maxAlphaScale
-  @location(3) @interpolate(flat) rotScaleMax: vec4<f32>,
-  // x: lifecycleDrift, y: timeDrift, z: invSoftDepth, w: sunVis
-  @location(4) @interpolate(flat) driftDepthSunVis: vec4<f32>,
-  @location(5) @interpolate(flat) sunDir: vec3<f32>,
-  @location(6) @interpolate(flat) sunColorBase: vec3<f32>,
-  @location(7) @interpolate(flat) ambientColor: vec3<f32>,
+  // x: maxAlphaScale, y: invSoftDepth, z: sunVis
+  @location(3) @interpolate(flat) metaMaxDepthSun: vec3<f32>,
+  @location(4) @interpolate(flat) sunDir: vec3<f32>,
+  @location(5) @interpolate(flat) sunPhaseScale: vec3<f32>,
+  @location(6) @interpolate(flat) baseLitColor: vec3<f32>,
 };
 
 @vertex
@@ -740,13 +794,12 @@ fn vsBillboard(in: BillboardVIn, @builtin(instance_index) instIdx: u32) -> Billb
   if (opacity <= 0.002 || maxAlphaScale <= 0.003 || radius <= 0.0) {
     out.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
     out.camRelPos = vec3<f32>(0.0);
-    out.localPos = vec2<f32>(0.0);
+    out.localAndDrift = vec4<f32>(0.0);
     out.atmos = vec4<f32>(0.0);
-    out.rotScaleMax = vec4<f32>(0.0);
-    out.driftDepthSunVis = vec4<f32>(0.0);
+    out.metaMaxDepthSun = vec3<f32>(0.0);
     out.sunDir = vec3<f32>(0.0, 0.0, 1.0);
-    out.sunColorBase = vec3<f32>(0.0);
-    out.ambientColor = vec3<f32>(0.0);
+    out.sunPhaseScale = vec3<f32>(0.0);
+    out.baseLitColor = vec3<f32>(0.0);
     return out;
   }
 
@@ -765,27 +818,26 @@ fn vsBillboard(in: BillboardVIn, @builtin(instance_index) instIdx: u32) -> Billb
     max(wf.sunInfo.x, 0.16);
   let rimGain = select(1.0, 1.85, isRim);
   let foamCol = wf.foamLook.xyz;
+  let uvScale = select(2.5, 2.1, isRim);
+  let rotUv = vec2<f32>(p.x * ca - p.y * sa, p.x * sa + p.y * ca);
+  let driftCoord = rotUv * uvScale + vec2<f32>(inst.style0.z * 1.3, -wf.slab1.w * 0.14);
+  let sunColorBase = wf.starAndGain.xyz * (sunVis * wf.starAndGain.w * rimGain) * foamCol;
+  let ambientColor = skyAmbient * (2.0 * rimGain) * foamCol;
 
   out.pos = frame.viewProj * vec4<f32>(camRelPos, 1.0);
   out.camRelPos = camRelPos;
-  out.localPos = p;
+  out.localAndDrift = vec4<f32>(p, driftCoord);
   out.atmos = vec4<f32>(atm.inScatter, atm.transmittance);
-  out.rotScaleMax = vec4<f32>(ca, sa, select(2.5, 2.1, isRim), maxAlphaScale);
-  out.driftDepthSunVis = vec4<f32>(
-    inst.style0.z * 1.3,
-    -wf.slab1.w * 0.14,
-    1.0 / max(0.5, inst.style1.z),
-    sunVis,
-  );
+  out.metaMaxDepthSun = vec3<f32>(maxAlphaScale, 1.0 / max(0.5, inst.style1.z), sunVis);
   out.sunDir = sunDir;
-  out.sunColorBase = wf.starAndGain.xyz * (sunVis * wf.starAndGain.w * rimGain) * foamCol;
-  out.ambientColor = skyAmbient * (2.0 * rimGain) * foamCol;
+  out.sunPhaseScale = sunColorBase * 2.4;
+  out.baseLitColor = sunColorBase * 0.74 + ambientColor;
   return out;
 }
 
 @fragment
 fn fsBillboard(in: BillboardVOut) -> @location(0) vec4<f32> {
-  let p = in.localPos;
+  let p = in.localAndDrift.xy;
   let r2 = dot(p, p);
   if (r2 >= 1.0) {
     discard;
@@ -793,7 +845,7 @@ fn fsBillboard(in: BillboardVOut) -> @location(0) vec4<f32> {
 
   let radialMask = 1.0 - r2;
   let softRadial = radialMask * radialMask;
-  let maxAlphaScale = in.rotScaleMax.w;
+  let maxAlphaScale = in.metaMaxDepthSun.x;
   if (softRadial * maxAlphaScale <= 0.003) {
     discard;
   }
@@ -803,25 +855,25 @@ fn fsBillboard(in: BillboardVOut) -> @location(0) vec4<f32> {
     discard;
   }
 
-  let ca = in.rotScaleMax.x;
-  let sa = in.rotScaleMax.y;
-  let rotUv = vec2<f32>(p.x * ca - p.y * sa, p.x * sa + p.y * ca);
-  let driftCoord = rotUv * in.rotScaleMax.z + in.driftDepthSunVis.xy;
-  let cloudTex = fbm2W(driftCoord);
+  let cloudTex = fbm2W(in.localAndDrift.zw);
   let density = softRadial * smoothstep(0.12, 0.86, cloudTex);
   let preAlpha = density * maxAlphaScale;
   if (preAlpha <= 0.003) {
     discard;
   }
 
-  let dist2 = dot(in.camRelPos, in.camRelPos);
-  let invDist = inverseSqrt(max(dist2, 1e-10));
-  let rd = in.camRelPos * invDist;
+  let sunVis = in.metaMaxDepthSun.z;
+  var rd = vec3<f32>(0.0);
   var softFade: f32 = 1.0;
-  if (rawD > 0.0) {
-    let distM = dist2 * invDist;
-    let sceneDistM = readSceneDistFromRaw(rawD, rd);
-    softFade = clamp((sceneDistM - distM) * in.driftDepthSunVis.z, 0.0, 1.0);
+  if (rawD > 0.0 || (WF_SUN_LIT && sunVis > 1e-4)) {
+    let dist2 = dot(in.camRelPos, in.camRelPos);
+    let invDist = inverseSqrt(max(dist2, 1e-10));
+    rd = in.camRelPos * invDist;
+    if (rawD > 0.0) {
+      let distM = dist2 * invDist;
+      let sceneDistM = readSceneDistFromRaw(rawD, rd);
+      softFade = clamp((sceneDistM - distM) * in.metaMaxDepthSun.y, 0.0, 1.0);
+    }
   }
   let alpha = clamp(preAlpha * softFade, 0.0, 0.88);
   if (alpha <= 0.003) {
@@ -829,12 +881,12 @@ fn fsBillboard(in: BillboardVOut) -> @location(0) vec4<f32> {
   }
 
   var phase: f32 = 0.0;
-  if (in.driftDepthSunVis.w > 1e-4) {
+  if (WF_SUN_LIT && sunVis > 1e-4) {
     let sunCos = dot(rd, in.sunDir);
     phase = 0.6 * hgPhaseW(sunCos, 0.52) + 0.4 * hgPhaseW(sunCos, -0.2);
   }
   let topHighlight = 0.88 + 0.26 * p.y;
-  let lit = (in.sunColorBase * (0.74 + phase * 2.4) + in.ambientColor) * topHighlight;
+  let lit = (in.baseLitColor + in.sunPhaseScale * phase) * topHighlight;
 
   return vec4<f32>((lit * in.atmos.w + in.atmos.xyz) * alpha, alpha);
 }

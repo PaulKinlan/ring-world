@@ -1,5 +1,6 @@
 // Lifecycle, re-init/mid-init cancellation, partial-throw cleanup, and non-finite guards (#746).
 import type { FrameContext } from '@arcward/core';
+import { timeForDayFraction } from '@arcward/light';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
@@ -12,7 +13,12 @@ import {
   MIST_VOLUME_INSTANCE_FLOATS,
   mistLifecycleAlpha,
 } from './mist.ts';
-import { buildBillboardOctagonMesh, createWaterfallsPass } from './pass.ts';
+import {
+  buildBillboardOctagonMesh,
+  buildWaterfallsShaderWgsl,
+  createWaterfallsPass,
+  WATERFALLS_SHADER_WGSL,
+} from './pass.ts';
 import { buildRibbonMesh, ribbonLipOverlapM, ribbonPlungeSinkM } from './ribbon.ts';
 import waterfallsBodyWgsl from './waterfalls.wgsl?raw';
 
@@ -531,5 +537,151 @@ describe('WaterfallsPass lifecycle & guards (#746)', () => {
       const my = 0.5 * ((oct.vertices[i * 4 + 1] ?? 0) + (oct.vertices[j * 4 + 1] ?? 0));
       expect(Math.hypot(mx, my)).toBeCloseTo(1, 5);
     }
+  });
+
+  it('builds conditional shader-f16 variant only when device supports shader-f16 and preserves f32 fallback (#736)', async () => {
+    expect(buildWaterfallsShaderWgsl(false)).toBe(WATERFALLS_SHADER_WGSL);
+    expect(WATERFALLS_SHADER_WGSL).not.toContain('enable f16;');
+
+    const f16Src = buildWaterfallsShaderWgsl(true);
+    expect(f16Src.startsWith('enable f16;\n')).toBe(true);
+    expect(f16Src).toContain('vec3<f16>(pertN)');
+    expect(f16Src).toContain('f16(foamMask)');
+
+    const fakeNoF16 = makeFakeDevice();
+    const passNoF16 = createWaterfallsPass();
+    await passNoF16.init(fakeNoF16.device, ring);
+    const modNoF16 = (fakeNoF16.device.createShaderModule as ReturnType<typeof vi.fn>).mock
+      .calls[0]?.[0] as { code: string };
+    expect(modNoF16.code).toBe(WATERFALLS_SHADER_WGSL);
+    passNoF16.destroy();
+
+    const fakeF16 = makeFakeDevice();
+    (fakeF16.device as unknown as { features: Set<string> }).features = new Set(['shader-f16']);
+    const passF16 = createWaterfallsPass();
+    await passF16.init(fakeF16.device, ring);
+    const modF16 = (fakeF16.device.createShaderModule as ReturnType<typeof vi.fn>).mock
+      .calls[0]?.[0] as { code: string };
+    expect(modF16.code.startsWith('enable f16;\n')).toBe(true);
+    expect(fakeF16.buffers.length).toBe(10);
+    expect(
+      (fakeF16.device.createRenderPipelineAsync as ReturnType<typeof vi.fn>).mock.calls.length,
+    ).toBe(3);
+    passF16.destroy();
+  });
+
+  it('specializes WF_HAS_ATMOS/WF_SUN_LIT lazily after init and ignores stale resolutions across destroy (#736)', async () => {
+    const preset = buildWaterfallPreset('cataract-300m', ring);
+    const feat = preset.features[0];
+    if (!feat) throw new Error('missing preset feature');
+
+    const deferreds: Array<{ resolve: (p: GPURenderPipeline) => void }> = [];
+    const pipelineCalls: Array<Record<string, unknown>> = [];
+    const fake = makeFakeDevice();
+    const createPipeMock = vi.fn((desc: Record<string, unknown>) => {
+      pipelineCalls.push(desc);
+      if (pipelineCalls.length <= 3 || pipelineCalls.length >= 7) {
+        return Promise.resolve({ id: pipelineCalls.length } as unknown as GPURenderPipeline);
+      }
+      return new Promise<GPURenderPipeline>((resolve) => {
+        deferreds.push({ resolve });
+      });
+    });
+    (fake.device as unknown as { createRenderPipelineAsync: unknown }).createRenderPipelineAsync =
+      createPipeMock;
+
+    const pass = createWaterfallsPass({ initialFeatures: [feat] });
+    await pass.init(fake.device, ring);
+    expect(createPipeMock).toHaveBeenCalledTimes(3);
+
+    const usedPipelines: unknown[] = [];
+    const sharedEncoder = {
+      setViewport: vi.fn(),
+      setScissorRect: vi.fn(),
+      setBindGroup: vi.fn(),
+      setPipeline: vi.fn((p: unknown) => {
+        usedPipelines.push(p);
+      }),
+      setVertexBuffer: vi.fn(),
+      setIndexBuffer: vi.fn(),
+      drawIndexed: vi.fn(),
+    };
+
+    const vacuumNightRing = {
+      ...ring,
+      atmosphere: { ...ring.atmosphere, density: 0 },
+    };
+    const nightTimeS = timeForDayFraction(vacuumNightRing, feat.ts0 * 64 + feat.s, 0.02);
+
+    const ctx = {
+      device: fake.device,
+      encoder: { beginRenderPass: vi.fn() } as unknown as GPUCommandEncoder,
+      frame: 1,
+      dt: 1 / 60,
+      width: 1280,
+      height: 720,
+      quality: 'high' as const,
+      ring: vacuumNightRing,
+      frameUniforms: {} as GPUBuffer,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      timeS: nightTimeS,
+      view: {
+        ts0: feat.ts0,
+        s: feat.s - 250,
+        u: feat.u,
+        h: feat.lipH + 20,
+        yaw: 0,
+        pitch: -0.05,
+        fovRad: 1.0,
+        timeS: nightTimeS,
+      },
+      origin: { absS: feat.ts0 * 64 + feat.s - 250, u: feat.u, h: 0 },
+      sharedColorPass: {
+        encoder: sharedEncoder as unknown as GPURenderPassEncoder,
+        hasDepth: false,
+      },
+    } as unknown as FrameContext & HifiFrameContext;
+
+    // First frame triggers async specialization for (hasAtmos=false, sunLit=false) while drawing with base triplet.
+    pass.encode(ctx);
+    expect(createPipeMock).toHaveBeenCalledTimes(6);
+    expect(usedPipelines).toEqual([{ id: 1 }, { id: 2 }]);
+
+    const specVertex = (
+      pipelineCalls[3]?.vertex as { constants?: Record<string, number> } | undefined
+    )?.constants;
+    const specFrag = (
+      pipelineCalls[3]?.fragment as { constants?: Record<string, number> } | undefined
+    )?.constants;
+    expect(specVertex).toEqual({ WF_HAS_ATMOS: 0 });
+    expect(specFrag).toEqual({ WF_HAS_DEPTH: 1, WF_SUN_LIT: 0 });
+
+    // Resolving deferreds switches subsequent frames cleanly onto the specialized triplet.
+    deferreds[0]?.resolve({ id: 101 } as unknown as GPURenderPipeline);
+    deferreds[1]?.resolve({ id: 102 } as unknown as GPURenderPipeline);
+    deferreds[2]?.resolve({ id: 103 } as unknown as GPURenderPipeline);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    usedPipelines.length = 0;
+    pass.encode(ctx);
+    expect(usedPipelines).toEqual([{ id: 101 }, { id: 102 }]);
+    expect(createPipeMock).toHaveBeenCalledTimes(6);
+
+    // Destroy + re-init must invalidate prior pending specialization cleanly.
+    pass.destroy();
+    await pass.init(fake.device, ring);
+    pass.destroy();
+  });
+
+  it('pins Phase 2 override specializations, cylinder active-step bounds, and billboard VS hoisting (#736)', () => {
+    expect(waterfallsBodyWgsl).toContain('override WF_HAS_DEPTH: bool = true;');
+    expect(waterfallsBodyWgsl).toContain('override WF_HAS_ATMOS: bool = true;');
+    expect(waterfallsBodyWgsl).toContain('override WF_SUN_LIT: bool = true;');
+    expect(waterfallsBodyWgsl).toContain('var accumWeight: f32 = 0.0;');
+    expect(waterfallsBodyWgsl).toContain('let accumLight = mistBaseCol * accumWeight;');
+    expect(waterfallsBodyWgsl).toContain('localAndDrift: vec4<f32>');
+    expect(waterfallsBodyWgsl).toContain('let cXY = dot(roLocal.xy, roLocal.xy) - 0.8836;');
   });
 });
