@@ -98,7 +98,11 @@ export class TextureOutput implements Output {
       format: this.format,
       usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
     });
-    t?.destroy();
+    try {
+      t?.destroy();
+    } catch {
+      // gone with the device
+    }
     this.#texture = next;
     return next;
   }
@@ -109,7 +113,11 @@ export class TextureOutput implements Output {
   }
 
   destroy(): void {
-    this.#texture?.destroy();
+    try {
+      this.#texture?.destroy();
+    } catch {
+      // gone with the device
+    }
     this.#texture = null;
   }
 }
