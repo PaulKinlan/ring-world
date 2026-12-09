@@ -51,21 +51,23 @@ export function emptyBuildingAudioParams(): BuildingAudioParams {
 }
 
 export function sanitizeBuildingAudioParams(
-  src: Readonly<Partial<BuildingAudioParams>>,
+  src: Readonly<Partial<BuildingAudioParams>> | null | undefined,
   out: BuildingAudioParams = emptyBuildingAudioParams(),
 ): BuildingAudioParams {
-  out.windStrength = clamp01(src.windStrength ?? 0);
-  out.shelterEnclosure = clamp01(src.shelterEnclosure ?? 0);
-  out.beaconWarmth = clamp01(src.beaconWarmth ?? 0);
-  out.airDensity = clampFinite(src.airDensity, 0, 1.5, 1);
-  out.mono = Boolean(src.mono);
+  const s = src && typeof src === 'object' ? src : {};
+  out.windStrength = clamp01(s.windStrength ?? 0);
+  out.shelterEnclosure = clamp01(s.shelterEnclosure ?? 0);
+  out.beaconWarmth = clamp01(s.beaconWarmth ?? 0);
+  out.airDensity = clampFinite(s.airDensity, 0, 1.5, 1);
+  out.mono = Boolean(s.mono);
   return out;
 }
 
 export function mergeBuildingAudioParams(
   target: BuildingAudioParams,
-  patch: Readonly<Partial<BuildingAudioParams>>,
+  patch: Readonly<Partial<BuildingAudioParams>> | null | undefined,
 ): void {
+  if (!patch || typeof patch !== 'object') return;
   if (patch.windStrength !== undefined) target.windStrength = clamp01(patch.windStrength);
   if (patch.shelterEnclosure !== undefined) {
     target.shelterEnclosure = clamp01(patch.shelterEnclosure);
@@ -83,6 +85,11 @@ const PART_LABELS: Record<BuildingPartAudioKind, string> = {
   'shelter-beacon': 'Shelter beacon',
 };
 
+/** Runtime type guard for valid building part audio kinds (prototype-safe). */
+export function isBuildingPartAudioKind(kind: unknown): kind is BuildingPartAudioKind {
+  return typeof kind === 'string' && Object.hasOwn(PART_LABELS, kind);
+}
+
 export function formatBuildingCue(
   kind: BuildingPartAudioKind,
   action: BuildingAudioTriggerAction,
@@ -93,11 +100,12 @@ export function formatBuildingCue(
   const dir = clampedPan < -0.2 ? 'left' : clampedPan > 0.2 ? 'right' : 'ahead';
   const verb = action === 'place' ? 'placed' : 'removed';
   const suffix = enclosed ? ' — shelter enclosed' : '';
+  const label = isBuildingPartAudioKind(kind) ? PART_LABELS[kind] : 'Building part';
   return {
     kind,
     action,
     pan: clampedPan,
     enclosed,
-    caption: `${PART_LABELS[kind]} ${verb} (${dir})${suffix}`,
+    caption: `${label} ${verb} (${dir})${suffix}`,
   };
 }

@@ -259,4 +259,119 @@ describe('BuildingVoice modular placement & shelter wind muffling (#1453)', () =
       (globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode = original;
     }
   });
+
+  it('guards prototype part keys, right===null mono downmix, inactive setParams sync, pre-boot coalescing, and port/onCue throws (#2057)', async () => {
+    // 1. Prototype keys must never leak native function strings into WCAG captions.
+    const badCue = formatBuildingCue('toString' as never, 'place', 0, false);
+    expect(badCue.caption).not.toContain('function');
+    expect(badCue.caption).toContain('Building part');
+
+    // 2. Hard-right panned trigger remains audible on mono (right === null) output, and null params don't throw.
+    const monoOutVoice = new BuildingVoice(RATE, 55, emptyBuildingAudioParams());
+    monoOutVoice.trigger('alloy-strut', 'place', 1, 1);
+    const monoBuf = new Float32Array(BLOCK * 20);
+    const block = new Float32Array(BLOCK);
+    for (let b = 0; b < 20; b++) {
+      monoOutVoice.render(block, null, BLOCK, emptyBuildingAudioParams());
+      monoBuf.set(block, b * BLOCK);
+    }
+    expect(rms(monoBuf)).toBeGreaterThan(0.05);
+    expect(() =>
+      monoOutVoice.render(
+        block,
+        null,
+        BLOCK,
+        null as unknown as ReturnType<typeof emptyBuildingAudioParams>,
+      ),
+    ).not.toThrow();
+
+    // 3. Inactive setParams syncs on reactivation, invalid kind stays dormant, pre-boot params coalesce,
+    //    throwing onCue is isolated, and closed port rejects stats() cleanly.
+    const original = globalThis.AudioWorkletNode;
+    let nodesCreated = 0;
+    const posted: unknown[] = [];
+    let throwOnPost = false;
+    let resolveAddModule!: () => void;
+    class FakeNode {
+      port = {
+        onmessage: null,
+        postMessage: vi.fn((msg: unknown) => {
+          if (throwOnPost) throw new Error('port closed');
+          posted.push(msg);
+        }),
+        close: vi.fn(),
+      };
+      onprocessorerror = null;
+      connect = vi.fn();
+      disconnect = vi.fn();
+      constructor() {
+        nodesCreated++;
+      }
+    }
+    (globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode = FakeNode;
+    try {
+      const ctx = {
+        sampleRate: RATE,
+        currentTime: 0,
+        destination: {},
+        createGain: () => ({
+          gain: { value: 0.55, setTargetAtTime: vi.fn() },
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+        }),
+        audioWorklet: {
+          addModule: vi.fn(
+            () =>
+              new Promise<void>((res) => {
+                resolveAddModule = res;
+              }),
+          ),
+        },
+      } as unknown as BaseAudioContext;
+
+      const idle = startBuildingAudio(ctx, {
+        active: false,
+        onCue: () => {
+          throw new Error('ui caption crash');
+        },
+      });
+      // Invalid / prototype kind must NOT wake the dormant worklet.
+      idle.triggerPlacement('toString' as never, 0, false, 1);
+      expect(nodesCreated).toBe(0);
+      expect(idle.active).toBe(false);
+
+      // Wake lazily and enqueue rapid pre-boot params; they must coalesce to a single message.
+      idle.setActive(true);
+      idle.setParams({ windStrength: 0.2 });
+      idle.setParams({ windStrength: 0.7, shelterEnclosure: 0.9 });
+      resolveAddModule();
+      await idle.ready;
+      expect(nodesCreated).toBe(1);
+      const preBootParams = posted.filter((m) => (m as { type?: string }).type === 'params');
+      expect(preBootParams.length).toBe(1);
+
+      // Update params while inactive -> must sync to the booted node on setActive(true).
+      posted.length = 0;
+      idle.setActive(false);
+      idle.setParams({ shelterEnclosure: 0.25, beaconWarmth: 0.8 });
+      expect(posted.length).toBe(0);
+      idle.setActive(true);
+      const synced = posted.find((m) => (m as { type?: string }).type === 'params') as
+        | { type: string; params: { shelterEnclosure: number; beaconWarmth: number } }
+        | undefined;
+      expect(synced?.params.shelterEnclosure).toBeCloseTo(0.25, 5);
+      expect(synced?.params.beaconWarmth).toBeCloseTo(0.8, 5);
+
+      // Throwing onCue must not escape triggerPlacement.
+      expect(() => idle.triggerPlacement('timber-beam', 0, true, 0.9)).not.toThrow();
+
+      // Closed port must reject stats() immediately instead of hanging forever.
+      throwOnPost = true;
+      await expect(idle.stats()).rejects.toThrow(/port|not running/i);
+
+      idle.stop();
+    } finally {
+      (globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode = original;
+    }
+  });
 });

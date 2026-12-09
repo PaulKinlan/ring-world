@@ -146,7 +146,10 @@ export class BuildingVoice {
     pan = 0,
     gain = 0.85,
   ): void {
-    const code = KIND_CODE[kind] ?? 0;
+    const code =
+      typeof kind === 'string' && Object.hasOwn(KIND_CODE, kind)
+        ? KIND_CODE[kind as BuildingPartAudioKind]
+        : 0;
     const profile = PROFILES[code] ?? PROFILES[0];
     if (!profile) return;
 
@@ -186,6 +189,11 @@ export class BuildingVoice {
     if (!Number.isFinite(frames) || frames <= 0) return;
     const n = Math.min(Math.floor(frames), left.length, right ? right.length : left.length);
     if (n <= 0) return;
+    if (!params || typeof params !== 'object') {
+      left.fill(0, 0, n);
+      if (right) right.fill(0, 0, n);
+      return;
+    }
 
     const air = clampFinite(params.airDensity, 0, 1.5, 1);
     if (air <= 0.005) {
@@ -201,7 +209,7 @@ export class BuildingVoice {
     const targetEnc = clamp01(params.shelterEnclosure);
     const targetWind = clamp01(params.windStrength);
     const targetBeacon = clamp01(params.beaconWarmth);
-    const mono = Boolean(params.mono);
+    const downmixMono = Boolean(params.mono) || right === null;
 
     const smoothStep = 1 - Math.exp(-n * dt * 12);
     this.#smoothedEnclosure += (targetEnc - this.#smoothedEnclosure) * smoothStep;
@@ -270,7 +278,7 @@ export class BuildingVoice {
         const grit = this.#noiseBp.stepBand(this.#rng.next()) * profile.noiseMix * gritEnv;
         const sample = (body * 0.55 + grit) * curAmp * air;
 
-        if (mono) {
+        if (downmixMono) {
           lSum += sample;
           rSum += sample;
         } else {
@@ -280,7 +288,7 @@ export class BuildingVoice {
       }
 
       const outL = flushDenormal(Math.max(-0.98, Math.min(0.98, lSum)));
-      const outR = flushDenormal(Math.max(-0.98, Math.min(0.98, mono ? outL : rSum)));
+      const outR = flushDenormal(Math.max(-0.98, Math.min(0.98, downmixMono ? outL : rSum)));
       left[f] = outL;
       if (right) right[f] = outR;
     }
