@@ -18,6 +18,7 @@ import {
   tileKeyString,
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
+import { bakeTerrainLayerWasm } from './cache-wasm.ts';
 import {
   DEFAULT_TERRAIN_MATERIALS,
   linearToSrgbByte,
@@ -639,6 +640,23 @@ export function bakeTerrainLayer(
   const heights = data.heights;
   const texelCount = TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES;
   const sentinelM = waterLevelM - 1e-3;
+  const invTwoStep = 0.5 / (tileEdgeM(data.key.level) / TILE_QUADS);
+
+  const wasmOut = bakeTerrainLayerWasm(
+    data,
+    waterId,
+    invTwoStep,
+    linearPalette,
+    paletteU32,
+    heightScratch,
+    slopeScratch,
+    materialScratch,
+    materialScratchU32,
+    waterLevelM,
+    coastalFallbackId,
+    preserveSeabed,
+  );
+  if (wasmOut !== null) return wasmOut;
 
   let hasWater = false;
   let hasLand = false;
@@ -656,7 +674,6 @@ export function bakeTerrainLayer(
   }
 
   let uploadHeights: Float32Array;
-  const invTwoStep = 0.5 / (tileEdgeM(data.key.level) / TILE_QUADS);
 
   if (preserveSeabed) {
     if (!hasWater && data.minH >= waterLevelM) {
