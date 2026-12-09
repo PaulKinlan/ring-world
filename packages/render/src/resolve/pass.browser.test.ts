@@ -444,9 +444,9 @@ describe('resolve pass', () => {
       cleanups.push(() => r.destroy());
       await r.start();
       r.setRing(debugRing());
-      const deadline = performance.now() + 20_000;
+      const deadline = Date.now() + 20_000;
       while (!r.stats.passes.includes('resolve')) {
-        if (performance.now() > deadline) throw new Error('timed out waiting for ResolvePass');
+        if (Date.now() > deadline) throw new Error('timed out waiting for ResolvePass');
         await new Promise((res) => setTimeout(res, 10));
       }
 

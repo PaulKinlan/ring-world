@@ -1,4 +1,5 @@
 import type { ViewState } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { discoverPanels, mountUi } from '../../mount.ts';
 import type { UiApi, UiState } from '../../types.ts';
@@ -336,7 +337,7 @@ describe('ui/panels/cairns (Chromium)', () => {
     }
   });
 
-  it('meets < 0.2 ms panel update cost budget (10x CI guard per AGENTS.md rule 9)', () => {
+  it('meets < 0.2 ms panel update cost budget (10x CI guard per AGENTS.md rule 9)', async () => {
     mountTestUi();
     const items = Array.from({ length: MAX_VISIBLE_CAIRN_MARKERS }, (_, i) =>
       makeCairnItem(`bench-${i}`, { pos: { ts0: 1, s: 10 + i * 20, u: i * 10, h: 2 } }),
@@ -349,18 +350,25 @@ describe('ui/panels/cairns (Chromium)', () => {
     });
 
     const N = 200;
-    const t0 = performance.now();
-    for (let i = 0; i < N; i++) {
-      dispatchCairns({
-        active: true,
-        cairns: items,
-        counts: { trail: 12, maxTrail: 64, beacon: 0, maxBeacon: 16 },
-      });
-    }
-    const avgMs = (performance.now() - t0) / N;
-    console.log(`[sim-signal-cairns-ui] panelUpdate=${avgMs.toFixed(4)} ms (budget 0.200 ms)`);
+    const m = await measureBudget(
+      () => {
+        for (let i = 0; i < N; i++) {
+          dispatchCairns({
+            active: true,
+            cairns: items,
+            counts: { trail: 12, maxTrail: 64, beacon: 0, maxBeacon: 16 },
+          });
+        }
+      },
+      { rounds: 5, warmups: 1, pauseMs: 25 },
+    );
+    const rawMs = m.ms / N;
+    const normMs = m.normalisedMs / N;
+    console.log(
+      `[sim-signal-cairns-ui] panelUpdate: raw=${rawMs.toFixed(4)} ms, norm=${normMs.toFixed(4)} ms (runner ${m.runnerFactor.toFixed(2)}x, budget 0.200 ms)`,
+    );
     // Real budget: < 0.2 ms; CI guard at 10x = 2.0 ms per AGENTS.md rule 9.
-    expect(avgMs).toBeLessThan(2.0);
+    expect(normMs).toBeLessThan(2.0);
   });
 
   it('dispatches SIGNAL_CAIRNS_READY_EVENT on mount and applies an immediate replay event (#959)', () => {

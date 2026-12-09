@@ -1,0 +1,720 @@
+import {
+  createEchoStonePlayer,
+  cueDirectionFromPan,
+  ECHO_AUDIBLE_RANGE_M,
+  ECHO_PLAYBACK_DURATION_S,
+  ECHO_PROXIMITY_HUM_RANGE_M,
+  type EchoStonePlayer,
+  ringSeedToAudioSeed,
+} from '@arcward/audio';
+import { deltaPosS, type RingPos, type RingSpec, type ViewState } from '@arcward/core';
+import { obs } from '@arcward/obs';
+import { ringKey } from '@arcward/ringspec';
+import {
+  computeEchoPatina,
+  ECHO_STONE_AUTHOR_LOCAL,
+  type EchoStoneRecord,
+  type EchoStoneRejectReason,
+  formatCairnPhrase,
+  MAX_ECHO_STONES_PER_RING,
+  RingEchoStoneLog,
+  TICK_HZ,
+  validateEchoStonePlacement,
+} from '@arcward/sim';
+import {
+  AUDIO_SOUNDSCAPE_CUE_EVENT,
+  type AudioCaptionCue,
+  ECHO_STONES_ACTION_EVENT,
+  ECHO_STONES_DATASET_KEY,
+  ECHO_STONES_EVENT,
+  ECHO_STONES_READY_EVENT,
+  type EchoStonesActionDetail,
+  type EchoStonesPanelDetail,
+  type EchoStonesPlaybackState,
+  type EchoStonesStatusMessage,
+  MAX_VISIBLE_ECHO_MARKERS,
+  type UiEchoPlaybackPolicy,
+  type UiEchoStoneItem,
+} from '@arcward/ui';
+import type { App } from '../app.ts';
+import {
+  createEchoStoneStore,
+  type EchoStoneStore,
+  type EchoStoneStoreOptions,
+  loadEchoPlaybackPolicy,
+  type StorageLike,
+  saveEchoPlaybackPolicy,
+} from './store.ts';
+
+export interface EchoStonesController {
+  readonly ready: Promise<void>;
+  readonly store: EchoStoneStore;
+  readonly player: EchoStonePlayer;
+  /** Opens the Echo-Stone composer modal (same path as pressing `KeyN`). */
+  openComposer(): void;
+  /** Current playback policy (`'manual'` default vs opt-in `'auto'`). */
+  getPolicy(): UiEchoPlaybackPolicy;
+  /** Sets the playback policy (`'manual'` or `'auto'`) and persists it non-throwingly. */
+  setPolicy(policy: UiEchoPlaybackPolicy): void;
+  /** Explicitly starts playing an Echo-Stone by ID. */
+  playStone(id: string): boolean;
+  /** Stops any active Echo-Stone playback immediately. */
+  stopPlayback(): void;
+  /** Flushes any queued private persistence writes immediately. */
+  flush(): Promise<void>;
+  /** Stops listeners, hides the UI panel, stops audio, flushes, and disposes resources. */
+  stop(): void;
+}
+
+export interface AttachEchoStonesOptions extends EchoStoneStoreOptions {
+  readonly doc?: Document;
+  readonly win?: Window;
+  readonly store?: EchoStoneStore;
+  readonly player?: EchoStonePlayer;
+  readonly policyStorage?: StorageLike | null;
+  readonly initialSpawnAnchor?: RingPos | null;
+  readonly mono?: boolean;
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  if (!el) return false;
+  if (el.isContentEditable) return true;
+  const tag = el.tagName;
+  if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (tag === 'INPUT') {
+    const type = (el as HTMLInputElement).type;
+    return type !== 'range' && type !== 'button' && type !== 'checkbox' && type !== 'radio';
+  }
+  return false;
+}
+
+/**
+ * Returns true when `KeyN` must be ignored because a modal dialog is open, an editable input
+ * has focus, modifier/repeat keys are held, or clean-view mode (`.aw-clean`) is active.
+ */
+export function shouldIgnoreEchoStoneHotkey(e: KeyboardEvent, doc: Document): boolean {
+  if (e.defaultPrevented || e.repeat) return true;
+  if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return true;
+  if (isEditableTarget(e.target) || isEditableTarget(doc.activeElement)) return true;
+  if (doc.querySelector('dialog[open]') !== null) return true;
+  if (
+    doc.documentElement.classList.contains('aw-clean') ||
+    doc.querySelector('.aw-ui.aw-clean') !== null
+  ) {
+    return true;
+  }
+  return false;
+}
+
+const REJECT_MESSAGES: Readonly<Record<EchoStoneRejectReason, string>> = {
+  disabled: 'Echo-Stones are not enabled on this ring.',
+  'no-ring': 'Ring is still loading; try again in a moment.',
+  'invalid-timbre': 'Choose one of the 4 resonator timbres.',
+  'invalid-cadence': 'Choose one of the 6 harmonic cadences.',
+  'invalid-phrase': 'Choose valid Tier 1 phrase options before placing.',
+  'invalid-pos': 'Current position is unavailable; wait for terrain to settle.',
+  'out-of-bounds': 'Cannot place an Echo-Stone past the ring rim walls.',
+  'out-of-reach': 'Move closer to place an Echo-Stone at this spot (within 12 m).',
+  'protected-zone': 'Cannot place within 35 m of a landmark or spawn overlook.',
+  'in-water': 'Ground is submerged too deeply (max 0.4 m water depth).',
+  cooldown: 'Placement cooling down — wait 10 seconds before placing another.',
+  capacity: 'Maximum Echo-Stones (24) reached on this ring; remove one first.',
+};
+
+function computeSpatialPan(
+  spec: RingSpec,
+  listenerPos: RingPos,
+  listenerYaw: number,
+  targetPos: RingPos,
+  mono: boolean,
+): number {
+  if (mono) return 0;
+  const ds = deltaPosS(listenerPos, targetPos, spec.circumferenceM);
+  const du = targetPos.u - listenerPos.u;
+  const horiz = Math.hypot(ds, du);
+  if (!(horiz > 1e-4) || !Number.isFinite(listenerYaw)) return 0;
+  // Camera frame: yaw = 0 faces +s, +u is right, increasing yaw turns right toward +u.
+  const rightProj = -ds * Math.sin(listenerYaw) + du * Math.cos(listenerYaw);
+  const pan = rightProj / horiz;
+  return Number.isFinite(pan) ? Math.max(-1, Math.min(1, pan)) : 0;
+}
+
+function stoneAudioSeed(spec: RingSpec, stone: EchoStoneRecord): number {
+  const base = ringSeedToAudioSeed(spec.seed);
+  return (base ^ Math.imul(stone.seq, 0x9e37_79b1)) >>> 0 || 1;
+}
+
+/**
+ * Main-thread coordinator for `?flags=echo-stones` (task `audio-echo-stones`, #193):
+ * bridges `RingEchoStoneLog`, private per-`RingKey` OPFS/IDB `EchoStoneStore`, spatial
+ * `EchoStonePlayer` (strict press-to-play default `'manual'`, opt-in `'auto'`), synchronized
+ * `AUDIO_SOUNDSCAPE_CUE_EVENT` directional captions, guarded `KeyN` composer hotkey, and
+ * `ECHO_STONES_READY_EVENT` handshake with `@arcward/ui`.
+ */
+export function attachEchoStones(
+  app: Pick<
+    App,
+    | 'spec'
+    | 'sim'
+    | 'address'
+    | 'readLiveView'
+    | 'readCurrentView'
+    | 'onRingChange'
+    | 'exitPointerLock'
+  >,
+  opts: AttachEchoStonesOptions = {},
+): EchoStonesController {
+  const doc = opts.doc ?? globalThis.document;
+  const win = opts.win ?? globalThis.window;
+  const ownsStore = opts.store === undefined;
+  const store = opts.store ?? createEchoStoneStore(opts);
+  const ownsPlayer = opts.player === undefined;
+  const player = opts.player ?? createEchoStonePlayer();
+  const mono = Boolean(opts.mono);
+
+  let stopped = false;
+  let loadGen = 0;
+  let openComposerNonce = 0;
+  let statusNonce = 0;
+  let activeSpec: RingSpec | undefined = app.spec;
+  let activeRingKey = activeSpec ? ringKey(activeSpec) : '';
+  let log: RingEchoStoneLog | null = activeSpec ? new RingEchoStoneLog(activeRingKey) : null;
+  let spawnAnchor: RingPos | null = opts.initialSpawnAnchor ?? null;
+  let lastViewPos: RingPos | null = null;
+  let lastViewYaw = 0;
+  let lastSimTimeS = 0;
+  let lastSimTick = 0;
+  let lastPlaceTick = -100_000;
+  let lastStatus: EchoStonesStatusMessage | null = null;
+  let policy: UiEchoPlaybackPolicy = loadEchoPlaybackPolicy(opts.policyStorage);
+
+  let playingStoneId: string | null = null;
+  let playingStartedMs = 0;
+  let lastAutoPlayedId: string | null = null;
+  let playbackTimer: ReturnType<typeof setInterval> | undefined;
+
+  if (doc) {
+    doc.documentElement.dataset[ECHO_STONES_DATASET_KEY] = '1';
+  }
+
+  const currentPose = (): { pos: RingPos; yaw: number } | null => {
+    const live = app.readLiveView();
+    if (live) return { pos: live.pos, yaw: live.look[0] };
+    const snap = app.readCurrentView?.();
+    if (snap) return { pos: snap.pos, yaw: snap.look[0] };
+    if (lastViewPos) return { pos: lastViewPos, yaw: lastViewYaw };
+    return null;
+  };
+
+  const readViewInto = (out: ViewState): boolean => {
+    const live = app.readLiveView();
+    if (live) {
+      out.ts0 = live.pos.ts0;
+      out.s = live.pos.s;
+      out.u = live.pos.u;
+      out.h = live.pos.h;
+      out.yaw = live.look[0];
+      out.pitch = live.look[1];
+      out.fovRad = 1.2;
+      out.tick = live.tick;
+      out.timeS = lastSimTimeS;
+      return true;
+    }
+    const snap = app.readCurrentView?.();
+    if (snap) {
+      out.ts0 = snap.pos.ts0;
+      out.s = snap.pos.s;
+      out.u = snap.pos.u;
+      out.h = snap.pos.h;
+      out.yaw = snap.look[0];
+      out.pitch = snap.look[1];
+      out.fovRad = 1.2;
+      out.tick = 0;
+      out.timeS = snap.timeS;
+      return true;
+    }
+    return false;
+  };
+
+  const emitCaptionCue = (label: string, pan: number, intensity: number): void => {
+    if (!doc) return;
+    const cue: AudioCaptionCue = {
+      kind: 'echo-stone',
+      label: `Echo-Stone: ${label}`,
+      direction: cueDirectionFromPan(mono ? 0 : pan),
+      pan: mono ? 0 : pan,
+      intensity: Math.min(1, Math.max(0.1, intensity)),
+      tsMs: Date.now(),
+    };
+    doc.dispatchEvent(
+      new CustomEvent<AudioCaptionCue>(AUDIO_SOUNDSCAPE_CUE_EVENT, { detail: cue }),
+    );
+  };
+
+  const clearPlaybackTimer = (): void => {
+    if (playbackTimer !== undefined) {
+      clearInterval(playbackTimer);
+      playbackTimer = undefined;
+    }
+  };
+
+  const buildPlaybackState = (): EchoStonesPlaybackState | null => {
+    if (!playingStoneId || !activeSpec || !log) return null;
+    const stone = log.get(playingStoneId);
+    if (!stone) return null;
+    const pose = currentPose();
+    const pan = pose ? computeSpatialPan(activeSpec, pose.pos, pose.yaw, stone.pos, mono) : 0;
+    const elapsedS = (performance.now() - playingStartedMs) / 1000;
+    const progress = Math.min(1, Math.max(0, elapsedS / ECHO_PLAYBACK_DURATION_S));
+    return {
+      stoneId: stone.id,
+      active: true,
+      progress,
+      timbre: stone.timbre,
+      cadence: stone.cadence,
+      label: formatCairnPhrase(stone.phrase),
+      direction: cueDirectionFromPan(mono ? 0 : pan),
+      patina: computeEchoPatina(stone, lastSimTimeS),
+    };
+  };
+
+  const publish = (extra?: { readonly openComposerNonce?: number }): void => {
+    if (stopped || !doc) return;
+    const spec = activeSpec;
+    const currentLog = log;
+    if (!spec || !currentLog) {
+      doc.dispatchEvent(
+        new CustomEvent<EchoStonesPanelDetail>(ECHO_STONES_EVENT, {
+          detail: { active: false },
+        }),
+      );
+      return;
+    }
+
+    const pose = currentPose() ?? { pos: { ts0: 0, s: 0, u: 0, h: 0 }, yaw: 0 };
+    const nearby = currentLog.queryNearby(
+      spec,
+      pose.pos,
+      ECHO_AUDIBLE_RANGE_M,
+      MAX_VISIBLE_ECHO_MARKERS,
+      lastSimTimeS,
+    );
+
+    const items: UiEchoStoneItem[] = nearby.map((hit) => {
+      const pan = computeSpatialPan(spec, pose.pos, pose.yaw, hit.stone.pos, mono);
+      return {
+        id: hit.stone.id,
+        pos: hit.stone.pos,
+        timbre: hit.stone.timbre,
+        cadence: hit.stone.cadence,
+        phrase: hit.stone.phrase,
+        label: formatCairnPhrase(hit.stone.phrase),
+        patina: hit.patina,
+        distanceM: hit.distanceM,
+        direction: cueDirectionFromPan(mono ? 0 : pan),
+        author: hit.stone.author,
+      };
+    });
+
+    const nearestHit =
+      items[0] && items[0].distanceM <= ECHO_PROXIMITY_HUM_RANGE_M ? items[0] : null;
+    const airDensity = spec.atmosphere?.density ?? 1;
+
+    // Update spatial player with either active playing stone or nearest proximity hum stone.
+    const activeStone = playingStoneId ? currentLog.get(playingStoneId) : undefined;
+    if (activeStone) {
+      const ds = deltaPosS(pose.pos, activeStone.pos, spec.circumferenceM);
+      const distM = Math.hypot(ds, activeStone.pos.u - pose.pos.u, activeStone.pos.h - pose.pos.h);
+      const pan = computeSpatialPan(spec, pose.pos, pose.yaw, activeStone.pos, mono);
+      const elapsedS = (performance.now() - playingStartedMs) / 1000;
+      if (distM > ECHO_AUDIBLE_RANGE_M || elapsedS >= ECHO_PLAYBACK_DURATION_S) {
+        player.stop();
+        playingStoneId = null;
+        clearPlaybackTimer();
+      } else {
+        player.updateSpatial({
+          active: true,
+          timbre: activeStone.timbre,
+          cadence: activeStone.cadence,
+          seed: stoneAudioSeed(spec, activeStone),
+          patina: computeEchoPatina(activeStone, lastSimTimeS),
+          distanceM: distM,
+          pan,
+          airDensity,
+          mono,
+          gain: 1,
+        });
+      }
+    } else if (nearestHit) {
+      const nearestRecord = currentLog.get(nearestHit.id);
+      const pan = computeSpatialPan(spec, pose.pos, pose.yaw, nearestHit.pos, mono);
+      player.updateSpatial({
+        active: true,
+        timbre: nearestHit.timbre,
+        cadence: nearestHit.cadence,
+        ...(nearestRecord ? { seed: stoneAudioSeed(spec, nearestRecord) } : {}),
+        patina: nearestHit.patina,
+        distanceM: nearestHit.distanceM,
+        pan,
+        airDensity,
+        mono,
+      });
+    } else {
+      player.updateSpatial({
+        active: false,
+        distanceM: ECHO_AUDIBLE_RANGE_M + 1,
+        pan: 0,
+        airDensity,
+        mono,
+      });
+    }
+
+    const detail: EchoStonesPanelDetail = {
+      active: true,
+      stones: items,
+      nearest: nearestHit,
+      totalCount: currentLog.count,
+      maxCount: MAX_ECHO_STONES_PER_RING,
+      playbackPolicy: policy,
+      playback: buildPlaybackState(),
+      statusMessage: lastStatus,
+      readView: readViewInto,
+      ...(extra?.openComposerNonce !== undefined
+        ? { openComposerNonce: extra.openComposerNonce }
+        : {}),
+    };
+    doc.dispatchEvent(new CustomEvent<EchoStonesPanelDetail>(ECHO_STONES_EVENT, { detail }));
+  };
+
+  const stopPlayback = (): void => {
+    clearPlaybackTimer();
+    playingStoneId = null;
+    player.stop();
+    publish();
+  };
+
+  const playStone = (id: string): boolean => {
+    if (stopped || !activeSpec || !log) return false;
+    const stone = log.get(id);
+    if (!stone) return false;
+    const pose = currentPose() ?? { pos: { ts0: 0, s: 0, u: 0, h: 0 }, yaw: 0 };
+    const ds = deltaPosS(pose.pos, stone.pos, activeSpec.circumferenceM);
+    const distM = Math.hypot(ds, stone.pos.u - pose.pos.u, stone.pos.h - pose.pos.h);
+    if (distM > ECHO_AUDIBLE_RANGE_M) return false;
+
+    const pan = computeSpatialPan(activeSpec, pose.pos, pose.yaw, stone.pos, mono);
+    const patina = computeEchoPatina(stone, lastSimTimeS);
+    const airDensity = activeSpec.atmosphere?.density ?? 1;
+
+    playingStoneId = stone.id;
+    playingStartedMs = performance.now();
+    player.play({
+      timbre: stone.timbre,
+      cadence: stone.cadence,
+      seed: stoneAudioSeed(activeSpec, stone),
+      patina,
+      distanceM: distM,
+      pan,
+      airDensity,
+      mono,
+      gain: 1,
+    });
+
+    const label = formatCairnPhrase(stone.phrase);
+    const intensity = Math.max(0.2, 1 - distM / ECHO_AUDIBLE_RANGE_M);
+    emitCaptionCue(label, pan, intensity);
+    obs.count('echo_stones.play', 1);
+    obs.event('echo_stones.play', { timbre: stone.timbre, cadence: stone.cadence });
+
+    clearPlaybackTimer();
+    playbackTimer = setInterval(() => {
+      if (stopped || !playingStoneId) {
+        clearPlaybackTimer();
+        return;
+      }
+      if ((performance.now() - playingStartedMs) / 1000 >= ECHO_PLAYBACK_DURATION_S) {
+        playingStoneId = null;
+        player.stop();
+        clearPlaybackTimer();
+      }
+      publish();
+    }, 150);
+
+    publish();
+    return true;
+  };
+
+  const maybeAutoPlayNearby = (pos: RingPos): void => {
+    if (!activeSpec || !log || log.count === 0) {
+      lastAutoPlayedId = null;
+      return;
+    }
+    const hits = log.queryNearby(activeSpec, pos, ECHO_PROXIMITY_HUM_RANGE_M, 1, lastSimTimeS);
+    const closest = hits[0];
+    if (!closest) {
+      lastAutoPlayedId = null;
+      return;
+    }
+    if (policy !== 'auto') return;
+    if (playingStoneId === null && closest.stone.id !== lastAutoPlayedId) {
+      lastAutoPlayedId = closest.stone.id;
+      playStone(closest.stone.id);
+    }
+  };
+
+  const loadRing = async (spec: RingSpec): Promise<void> => {
+    const gen = ++loadGen;
+    clearPlaybackTimer();
+    playingStoneId = null;
+    lastAutoPlayedId = null;
+    player.stop();
+
+    activeSpec = spec;
+    activeRingKey = ringKey(spec);
+    log = new RingEchoStoneLog(activeRingKey);
+    lastPlaceTick = -100_000;
+    lastStatus = null;
+    publish();
+
+    const snap = await store.load(activeRingKey, spec.circumferenceM);
+    if (stopped || gen !== loadGen || !log) return;
+    if (snap) {
+      log.importSnapshot(snap, spec.circumferenceM);
+    }
+    publish();
+  };
+
+  const offView = app.sim?.on('view', (m) => {
+    if (stopped) return;
+    if (
+      !Number.isFinite(m.pos.ts0) ||
+      !Number.isFinite(m.pos.s) ||
+      !Number.isFinite(m.pos.u) ||
+      !Number.isFinite(m.pos.h)
+    ) {
+      return;
+    }
+    lastViewPos = m.pos;
+    lastViewYaw = Number.isFinite(m.look[0]) ? m.look[0] : 0;
+    if (spawnAnchor === null) {
+      spawnAnchor = { ...m.pos };
+    }
+    if (Number.isFinite(m.timeS)) {
+      lastSimTimeS = m.timeS;
+      lastSimTick = Math.max(lastSimTick, Math.floor(m.timeS * TICK_HZ));
+    }
+    maybeAutoPlayNearby(m.pos);
+    publish();
+  });
+
+  const offRingChange = app.onRingChange?.((next) => {
+    if (stopped) return;
+    void store.flush();
+    spawnAnchor = { ...next.spawn };
+    lastViewPos = next.spawn;
+    lastViewYaw = 0;
+    lastSimTimeS = Number.isFinite(next.timeS) ? next.timeS : 0;
+    lastSimTick = Math.floor(lastSimTimeS * TICK_HZ);
+    void loadRing(next.spec);
+  });
+
+  const setPolicy = (next: UiEchoPlaybackPolicy): void => {
+    if (stopped) return;
+    const normalized: UiEchoPlaybackPolicy = next === 'auto' ? 'auto' : 'manual';
+    policy = normalized;
+    saveEchoPlaybackPolicy(normalized, opts.policyStorage);
+    obs.event('echo_stones.policy', { policy: normalized });
+    if (normalized === 'manual') {
+      lastAutoPlayedId = null;
+    }
+    publish();
+  };
+
+  const onAction = (evt: Event): void => {
+    if (stopped || !activeSpec || !log) return;
+    const detail = (evt as CustomEvent<EchoStonesActionDetail | undefined>).detail;
+    if (!detail) return;
+
+    switch (detail.type) {
+      case 'play':
+        playStone(detail.id);
+        return;
+      case 'stop':
+        stopPlayback();
+        return;
+      case 'preview':
+        player.preview(detail.timbre, detail.cadence, ringSeedToAudioSeed(activeSpec.seed));
+        return;
+      case 'setPolicy':
+        setPolicy(detail.policy);
+        return;
+      case 'place': {
+        const pose = currentPose();
+        const live = app.readLiveView();
+        const tick =
+          live && Number.isFinite(live.tick) ? Math.max(live.tick, lastSimTick) : lastSimTick;
+        if (!pose) {
+          lastStatus = {
+            kind: 'error',
+            text: REJECT_MESSAGES['invalid-pos'],
+            nonce: ++statusNonce,
+          };
+          publish();
+          return;
+        }
+        const reason = validateEchoStonePlacement(
+          log,
+          {
+            pos: pose.pos,
+            timbre: detail.timbre,
+            cadence: detail.cadence,
+            phrase: detail.phrase,
+          },
+          {
+            spec: activeSpec,
+            playerPos: pose.pos,
+            tick,
+            lastPlaceTick,
+            spawnAnchor,
+          },
+        );
+        if (reason !== null) {
+          obs.count('echo_stones.rejected', 1);
+          obs.event('echo_stones.rejected', { reason });
+          lastStatus = {
+            kind: 'error',
+            text: REJECT_MESSAGES[reason],
+            nonce: ++statusNonce,
+          };
+          publish();
+          return;
+        }
+        const { stone } = log.applyPlace(
+          pose.pos,
+          detail.timbre,
+          detail.cadence,
+          detail.phrase,
+          lastSimTimeS,
+          activeSpec.circumferenceM,
+          ECHO_STONE_AUTHOR_LOCAL,
+        );
+        lastPlaceTick = tick;
+        // Mark placed stone as already auto-played so standing next to your own freshly
+        // placed stone doesn't immediately ambush you even if auto-play is enabled.
+        lastAutoPlayedId = stone.id;
+        store.save(log.exportSnapshot());
+        lastStatus = {
+          kind: 'info',
+          text: 'Echo-Stone placed',
+          nonce: ++statusNonce,
+        };
+        publish();
+        return;
+      }
+      case 'remove': {
+        const removed = log.applyRemove(detail.id, lastSimTimeS, ECHO_STONE_AUTHOR_LOCAL);
+        if (!removed) return;
+        if (playingStoneId === detail.id) {
+          stopPlayback();
+        }
+        if (lastAutoPlayedId === detail.id) {
+          lastAutoPlayedId = null;
+        }
+        store.save(log.exportSnapshot());
+        lastStatus = {
+          kind: 'info',
+          text: 'Echo-Stone removed',
+          nonce: ++statusNonce,
+        };
+        publish();
+        return;
+      }
+    }
+  };
+
+  const openComposer = (): void => {
+    if (stopped) return;
+    app.exitPointerLock();
+    openComposerNonce++;
+    publish({ openComposerNonce });
+  };
+
+  const onKeyDown = (e: KeyboardEvent): void => {
+    if (stopped || e.code !== 'KeyN') return;
+    if (shouldIgnoreEchoStoneHotkey(e, doc)) return;
+    e.preventDefault();
+    openComposer();
+  };
+
+  const onReady = (): void => {
+    if (stopped) return;
+    publish();
+  };
+
+  doc?.addEventListener(ECHO_STONES_ACTION_EVENT, onAction);
+  doc?.addEventListener(ECHO_STONES_READY_EVENT, onReady);
+  win?.addEventListener('keydown', onKeyDown);
+
+  const initialView = app.readCurrentView?.();
+  if (initialView) {
+    lastViewPos = initialView.pos;
+    lastViewYaw = initialView.look[0];
+    if (spawnAnchor === null) spawnAnchor = { ...initialView.pos };
+    if (Number.isFinite(initialView.timeS)) {
+      lastSimTimeS = initialView.timeS;
+      lastSimTick = Math.floor(initialView.timeS * TICK_HZ);
+    }
+  } else {
+    const live = app.readLiveView();
+    if (live) {
+      lastViewPos = live.pos;
+      lastViewYaw = live.look[0];
+      if (spawnAnchor === null) spawnAnchor = { ...live.pos };
+      lastSimTick = live.tick;
+    }
+  }
+
+  const ready = activeSpec ? loadRing(activeSpec) : Promise.resolve();
+
+  return {
+    ready,
+    store,
+    player,
+    openComposer,
+    getPolicy: () => policy,
+    setPolicy,
+    playStone,
+    stopPlayback,
+    flush: () => store.flush(),
+    stop() {
+      if (stopped) return;
+      stopped = true;
+      loadGen++;
+      clearPlaybackTimer();
+      playingStoneId = null;
+      offView?.();
+      offRingChange?.();
+      doc?.removeEventListener(ECHO_STONES_ACTION_EVENT, onAction);
+      doc?.removeEventListener(ECHO_STONES_READY_EVENT, onReady);
+      win?.removeEventListener('keydown', onKeyDown);
+      if (doc) {
+        delete doc.documentElement.dataset[ECHO_STONES_DATASET_KEY];
+        doc.dispatchEvent(
+          new CustomEvent<EchoStonesPanelDetail>(ECHO_STONES_EVENT, {
+            detail: { active: false },
+          }),
+        );
+      }
+      player.stop();
+      if (ownsPlayer) {
+        player.dispose();
+      }
+      if (ownsStore) {
+        void store.flush().finally(() => store.dispose());
+      } else {
+        void store.flush();
+      }
+    },
+  };
+}

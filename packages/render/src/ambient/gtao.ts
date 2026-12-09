@@ -27,9 +27,9 @@ export interface GtaoConfig {
 }
 
 export const DEFAULT_GTAO_CONFIG: Readonly<GtaoConfig> = Object.freeze({
-  radiusM: 2.6,
-  falloffStartRatio: 0.25,
-  maxScreenRadiusPx: 32,
+  radiusM: 3.6,
+  falloffStartRatio: 0.2,
+  maxScreenRadiusPx: 40,
   slices: 1,
   stepsPerSide: 4,
   horizonBiasRad: 0.025,
@@ -37,7 +37,7 @@ export const DEFAULT_GTAO_CONFIG: Readonly<GtaoConfig> = Object.freeze({
   fadeEndM: 220,
   temporalAlpha: 0.14,
   varianceGamma: 1.25,
-  power: 1.0,
+  power: 1.35,
 });
 
 const HALF_PI = Math.PI * 0.5;

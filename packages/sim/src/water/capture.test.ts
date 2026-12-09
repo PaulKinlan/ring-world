@@ -7,6 +7,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { crc32, deflateSync } from 'node:zlib';
 import { floorMod, type RingPos, TILE_BASE_M } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { heightAt } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
@@ -55,7 +56,7 @@ const at = (absS: number, C: number): [number, number] => {
 };
 
 describe.skipIf(!DIR)('water capture (real ring)', () => {
-  it('walks into a river, swims and is carried for 20 s', () => {
+  it('walks into a river, swims and is carried for 20 s', async () => {
     const { spec } = ringSpecFromName('amber-reach', presets.small);
     const ctx = sharedRingContext(spec);
     const water = defaultWaterForRing(spec);
@@ -125,9 +126,9 @@ describe.skipIf(!DIR)('water capture (real ring)', () => {
     const tickMs: number[] = [];
     for (let i = 0; i < 20 * TICK_HZ; i++) {
       // Walk down the bank and wade toward the middle until swimming, then let go and drift.
-      const t0 = performance.now();
+      const t0 = process.hrtime.bigint();
       stepWorld(w, systems, input(getWaterState(w).mode !== 'swim' ? { moveY: 1 } : {}), consumed);
-      tickMs.push(performance.now() - t0);
+      tickMs.push(Number(process.hrtime.bigint() - t0) / 1e6);
       const p = w.view.pos;
       const st = getWaterState(w);
       let dsAbs = (p.ts0 - origin.ts0) * TILE_BASE_M + (p.s - origin.s);
@@ -212,33 +213,32 @@ describe.skipIf(!DIR)('water capture (real ring)', () => {
       ),
     );
     expect(modes.has('swim')).toBe(true);
-    // Tick time with and without the flag, walking on the same dry ground (best of 3 runs).
-    const dryTick = (flags: string[]) => {
-      let bestMs = Number.POSITIVE_INFINITY;
-      for (let run = 0; run < 3; run++) {
-        const [t, sx] = at(startAbsS + nS * 40, C);
-        const ww = createWorld(flags);
-        setRing(
-          ww,
-          spec,
-          {
-            ts0: t,
-            s: sx,
-            u: startU + nU * 40,
-            h: heightAt(ctx, t, sx, startU + nU * 40) + EYE_HEIGHT_M,
-          },
-          [Math.atan2(nU, nS), 0],
-        );
-        const cc = { x: 0, y: 0 };
-        for (let i = 0; i < 30; i++) stepWorld(ww, systems, input({ moveY: 1 }), cc);
-        const t0 = performance.now();
-        for (let i = 0; i < 600; i++) stepWorld(ww, systems, input({ moveY: 1 }), cc);
-        bestMs = Math.min(bestMs, (performance.now() - t0) / 600);
-      }
-      return bestMs;
+    // Tick time with and without the flag, walking on the same dry ground.
+    const dryTick = async (flags: string[]) => {
+      const [t, sx] = at(startAbsS + nS * 40, C);
+      const ww = createWorld(flags);
+      setRing(
+        ww,
+        spec,
+        {
+          ts0: t,
+          s: sx,
+          u: startU + nU * 40,
+          h: heightAt(ctx, t, sx, startU + nU * 40) + EYE_HEIGHT_M,
+        },
+        [Math.atan2(nU, nS), 0],
+      );
+      const cc = { x: 0, y: 0 };
+      const m = await measureBudget(
+        () => {
+          for (let i = 0; i < 600; i++) stepWorld(ww, systems, input({ moveY: 1 }), cc);
+        },
+        { rounds: 3 },
+      );
+      return m.normalisedMs / 600;
     };
-    const off = dryTick([]);
-    const on = dryTick([SIM_WATER_FLAG]);
+    const off = await dryTick([]);
+    const on = await dryTick([SIM_WATER_FLAG]);
     console.log(`dry walk tick: flag off ${off.toFixed(4)} ms, flag on ${on.toFixed(4)} ms`);
     const sorted = [...tickMs].sort((a, b) => a - b);
     console.log(

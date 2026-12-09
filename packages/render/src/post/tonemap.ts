@@ -395,9 +395,9 @@ export function evaluateTonemapCpu(opts: {
   b *= vig;
 
   if (opts.gammaEncode !== false) {
-    r = Math.max(r, 0) ** (1 / 2.2);
-    g = Math.max(g, 0) ** (1 / 2.2);
-    b = Math.max(b, 0) ** (1 / 2.2);
+    r = linearToSrgbChannel(r);
+    g = linearToSrgbChannel(g);
+    b = linearToSrgbChannel(b);
   }
 
   const grainAmp =

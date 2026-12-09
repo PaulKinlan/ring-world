@@ -49,6 +49,12 @@ describe('GTAO slice integration (Jimenez 2016)', () => {
     // Background terrain 12 m behind a foreground trunk lies far past radiusM -> zero occlusion weight.
     expect(gtaoDistanceFalloff(r, r, DEFAULT_GTAO_CONFIG.falloffStartRatio)).toBe(0);
     expect(gtaoDistanceFalloff(12, r, DEFAULT_GTAO_CONFIG.falloffStartRatio)).toBe(0);
+    // Crevice depth tuning (#1082): outdoor radius reaches rock/gully pockets (< 4 m trunk guard)
+    // and power > 1 deepens crevices while leaving flat open planes strictly at 1.0.
+    expect(DEFAULT_GTAO_CONFIG.radiusM).toBeGreaterThanOrEqual(3.2);
+    expect(DEFAULT_GTAO_CONFIG.radiusM).toBeLessThan(4.0);
+    expect(DEFAULT_GTAO_CONFIG.power).toBeGreaterThan(1.0);
+    expect(1.0 ** DEFAULT_GTAO_CONFIG.power).toBe(1.0);
   });
 });
 
