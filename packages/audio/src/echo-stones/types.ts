@@ -194,20 +194,22 @@ export function sanitizeEchoStoneParams(
   input: Readonly<Partial<EchoStonePlaybackParams>>,
   out: EchoStonePlaybackParams,
 ): EchoStonePlaybackParams {
-  out.active = Boolean(input.active ?? DEFAULT_ECHO_STONE_PARAMS.active);
-  out.timbre = isEchoTimbre(input.timbre) ? input.timbre : DEFAULT_ECHO_STONE_PARAMS.timbre;
-  out.cadence = isEchoCadence(input.cadence) ? input.cadence : DEFAULT_ECHO_STONE_PARAMS.cadence;
-  out.seed = sanitizeEchoSeed(input.seed);
-  out.patina = clampFinite(input.patina, 0, 1, DEFAULT_ECHO_STONE_PARAMS.patina);
+  const src: Readonly<Partial<EchoStonePlaybackParams>> =
+    input && typeof input === 'object' ? input : DEFAULT_ECHO_STONE_PARAMS;
+  out.active = Boolean(src.active ?? DEFAULT_ECHO_STONE_PARAMS.active);
+  out.timbre = isEchoTimbre(src.timbre) ? src.timbre : DEFAULT_ECHO_STONE_PARAMS.timbre;
+  out.cadence = isEchoCadence(src.cadence) ? src.cadence : DEFAULT_ECHO_STONE_PARAMS.cadence;
+  out.seed = sanitizeEchoSeed(src.seed);
+  out.patina = clampFinite(src.patina, 0, 1, DEFAULT_ECHO_STONE_PARAMS.patina);
   out.distanceM =
-    input.distanceM === undefined
+    src.distanceM === undefined
       ? DEFAULT_ECHO_STONE_PARAMS.distanceM
-      : clampFinite(input.distanceM, 0, 1_000_000, ECHO_AUDIBLE_RANGE_M);
-  out.pan = clampFinite(input.pan, -1, 1, DEFAULT_ECHO_STONE_PARAMS.pan);
-  out.airDensity = clampFinite(input.airDensity, 0, 4, DEFAULT_ECHO_STONE_PARAMS.airDensity);
-  out.mono = Boolean(input.mono ?? DEFAULT_ECHO_STONE_PARAMS.mono);
+      : clampFinite(src.distanceM, 0, 1_000_000, ECHO_AUDIBLE_RANGE_M);
+  out.pan = clampFinite(src.pan, -1, 1, DEFAULT_ECHO_STONE_PARAMS.pan);
+  out.airDensity = clampFinite(src.airDensity, 0, 4, DEFAULT_ECHO_STONE_PARAMS.airDensity);
+  out.mono = Boolean(src.mono ?? DEFAULT_ECHO_STONE_PARAMS.mono);
   out.gain =
-    input.gain === undefined ? DEFAULT_ECHO_STONE_PARAMS.gain : clampFinite(input.gain, 0, 1, 0);
+    src.gain === undefined ? DEFAULT_ECHO_STONE_PARAMS.gain : clampFinite(src.gain, 0, 1, 0);
   return out;
 }
 
@@ -216,6 +218,7 @@ export function mergeEchoStoneParams(
   target: EchoStonePlaybackParams,
   patch: Readonly<Partial<EchoStonePlaybackParams>>,
 ): EchoStonePlaybackParams {
+  if (!patch || typeof patch !== 'object') return sanitizeEchoStoneParams(target, target);
   if (patch.active !== undefined) target.active = patch.active;
   if (patch.timbre !== undefined) target.timbre = patch.timbre;
   if (patch.cadence !== undefined) target.cadence = patch.cadence;

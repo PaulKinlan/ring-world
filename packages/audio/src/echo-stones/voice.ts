@@ -206,7 +206,7 @@ const HUM_SMOOTH_S = 0.025;
 const CADENCE_DRIVE = 0.46;
 
 function softLimit(raw: number): number {
-  if (raw === 0) return 0;
+  if (!Number.isFinite(raw) || raw === 0) return 0;
   const abs = raw < 0 ? -raw : raw;
   const limited = (PEAK_CEILING * raw) / (PEAK_CEILING + abs);
   const flushed = flushDenormal(limited);
@@ -467,7 +467,7 @@ export class EchoStoneVoice {
     params: Readonly<Partial<EchoStonePlaybackParams>>,
     outFrame?: EchoStoneRenderFrame,
   ): Readonly<EchoStoneRenderFrame> {
-    if (!Number.isFinite(n) || n <= 0) {
+    if (!left || !Number.isFinite(n) || n <= 0) {
       return this.#writeFrame(this.#frame.direction, outFrame);
     }
     const count = Math.min(Math.floor(n), left.length, right ? right.length : left.length);
