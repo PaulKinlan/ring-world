@@ -45,6 +45,10 @@ import {
   splitOverviewRows,
   unpackNetwork,
 } from '@arcward/worldgen';
+import {
+  createOverviewPlantsTinter,
+  type OverviewPlantsTinter,
+} from '../overview-plants/tinter.ts';
 
 /** Jobs each worldgen worker may hold at once (as in the terrain workbench). */
 export const MAX_IN_FLIGHT_PER_WORKER = 2;
@@ -319,6 +323,10 @@ export interface WorldgenLink extends RenderWorkerHooks {
   readonly overviewCacheSize: number;
   /** Province networks added to the current ring's inland water, and how many there are. */
   readonly inlandWater: { added: number; total: number };
+  /** Whether `?flags=overview-plants` biosphere tinting is active on overview uploads. */
+  readonly overviewPlantsEnabled: boolean;
+  /** Toggle `?flags=overview-plants` biosphere tinting on or off and refresh uploaded bands. */
+  setOverviewPlantsEnabled(enabled: boolean): void;
 }
 
 export interface WorldgenLinkOptions {
@@ -326,6 +334,10 @@ export interface WorldgenLinkOptions {
   makePool?: (ports: MessagePort[]) => GenPool;
   /** Returns the current camera `s` coordinate (metres) to seed nearest-first arch fill order. */
   getFocusS?: () => number;
+  /** Start with `?flags=overview-plants` enabled (default false: zero overhead). */
+  overviewPlants?: boolean;
+  /** For tests: inject a custom `OverviewPlantsTinter` factory. */
+  createOverviewPlantsTinter?: () => OverviewPlantsTinter;
 }
 
 export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
@@ -334,6 +346,10 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
     ((ports) =>
       new JobPool<GenJob, GenResult>(ports, { maxInFlightPerWorker: MAX_IN_FLIGHT_PER_WORKER }));
   const getFocusS = opts.getFocusS;
+  const makeOverviewPlantsTinter = opts.createOverviewPlantsTinter ?? createOverviewPlantsTinter;
+  let overviewPlantsEnabled = Boolean(opts.overviewPlants);
+  let overviewPlantsTinter: OverviewPlantsTinter | null = null;
+  const tintedOverviewBands = new WeakMap<OverviewData, OverviewData>();
   let pool: GenPool | null = null;
   let workers = 0;
   let spec: RingSpec | null = null;
@@ -747,6 +763,28 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
     }
   };
 
+  const uploadOverviewBand = (
+    baseBand: OverviewData,
+    dirtyRows?: readonly [number, number],
+  ): void => {
+    if (!overviewPlantsEnabled || !spec) {
+      safeUploadOverview(baseBand);
+      return;
+    }
+    try {
+      overviewPlantsTinter ??= makeOverviewPlantsTinter();
+      const existing = tintedOverviewBands.get(baseBand);
+      const { band: tinted } = overviewPlantsTinter.tintBand(spec, baseBand, existing, dirtyRows);
+      if (tinted !== baseBand) {
+        tintedOverviewBands.set(baseBand, tinted);
+      }
+      safeUploadOverview(tinted);
+    } catch (e) {
+      obs.error(e, { kind: 'worldgen.overview-plants' });
+      safeUploadOverview(baseBand);
+    }
+  };
+
   const applyDirtyInland = (upload: boolean): void => {
     if (!inland || inlandDirtyR1 <= inlandDirtyR0) return;
     dirtyWindow[0] = inlandDirtyR0;
@@ -754,8 +792,13 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
     inlandDirtyR0 = Number.POSITIVE_INFINITY;
     inlandDirtyR1 = -1;
     for (const b of bands) {
-      if (applyInlandWater(inland, b, dirtyWindow) && upload) {
-        safeUploadOverview(b);
+      if (applyInlandWater(inland, b, dirtyWindow)) {
+        if (upload) {
+          uploadOverviewBand(b, dirtyWindow);
+        } else {
+          // Pristine base band changed while suspended: drop stale tinted mirror so resume re-tints cleanly.
+          tintedOverviewBands.delete(b);
+        }
       }
     }
   };
@@ -923,7 +966,7 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
     if (cached && cached.width === width && cached.height === height) {
       touchCache(k, cached);
       bands = cached.bands.slice();
-      for (const b of bands) safeUploadOverview(b);
+      for (const b of bands) uploadOverviewBand(b);
       startInland(s, k, width, height, cached);
       emitBootOverviewReady(0, width, height, bands.length, true);
       obs.event('worldgen.overview', {
@@ -999,7 +1042,7 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
         removeId(pending, id);
         bands.push(res.data);
         if (inland) applyInlandWater(inland, res.data);
-        safeUploadOverview(res.data);
+        uploadOverviewBand(res.data);
         finishBand();
       }, onFailure);
     };
@@ -1038,6 +1081,24 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
         added: inlandComplete ? inlandTotal : (inland?.added.size ?? 0),
         total: inlandTotal,
       };
+    },
+    get overviewPlantsEnabled() {
+      return overviewPlantsEnabled;
+    },
+    setOverviewPlantsEnabled(enabled: boolean) {
+      const next = Boolean(enabled);
+      if (next === overviewPlantsEnabled) return;
+      overviewPlantsEnabled = next;
+      if (!next) {
+        overviewPlantsTinter?.clear();
+        if (overviewTakers.length > 0) {
+          for (const b of bands) safeUploadOverview(b);
+        }
+        return;
+      }
+      if (overviewTakers.length > 0 && spec) {
+        for (const b of bands) uploadOverviewBand(b);
+      }
     },
     onInit(init: RenderInit) {
       if (init.worldgen.length === 0) return;
@@ -1113,7 +1174,7 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
       // A new set of passes (first ring, or after a device recovery) starts with the
       // stand-in map: give every overview consumer every band that has already arrived.
       if (overviewTakers.length === 0) return;
-      for (const b of bands) safeUploadOverview(b);
+      for (const b of bands) uploadOverviewBand(b);
       if (spec && key) requestOverview(spec, key);
     },
   };

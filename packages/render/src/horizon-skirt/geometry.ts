@@ -10,9 +10,9 @@ export const SKIRT_FLAG = 'overview-skirt';
 /** Draw right after TerrainPass (200) and before SkyPass / AtmospherePass so Early-Z skips covered tiles. */
 export const SKIRT_PASS_ORDER = 210;
 /** Circumferential segments around the camera-centred exponential polar grid. */
-export const SKIRT_ANGULAR_SEGS = 96;
-/** Exponential radial rings from `innerM` out to `outerM` (96 * 24 * 2 = 4,608 triangles). */
-export const SKIRT_RADIAL_RINGS = 24;
+export const SKIRT_ANGULAR_SEGS = 160;
+/** Exponential radial rings from `innerM` out to `outerM` (160 * 32 * 2 = 10,240 triangles). */
+export const SKIRT_RADIAL_RINGS = 32;
 /** Total procedural vertex invocations issued by the single bufferless draw call. */
 export const SKIRT_VERTEX_COUNT = SKIRT_ANGULAR_SEGS * SKIRT_RADIAL_RINGS * 6;
 /** Uniform buffer layout size in float32 lanes (5 × vec4<f32> = 80 bytes). */
@@ -26,6 +26,8 @@ export const SKIRT_OUTER_MAX_M = 280_000;
 /** Vertical downward bias (metres) + distance slope keeping the skirt strictly beneath settled CDLOD tiles. */
 export const SKIRT_BIAS_BASE_M = 18;
 export const SKIRT_BIAS_SLOPE = 0.008;
+/** Distance cap (metres) beyond which downward bias stops growing so far mountains do not sink below the horizon. */
+export const SKIRT_BIAS_MAX_RADIUS_M = 24_000;
 
 export interface SkirtRange {
   readonly innerM: number;

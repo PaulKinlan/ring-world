@@ -31,6 +31,10 @@ export interface StartSoundscapeOptions {
   seed?: bigint | number;
   /** Initial soundscape & accessibility parameter values. */
   initialParams?: Readonly<Partial<SoundscapeParams>>;
+  /** Optional initial listener altitude above datum (metres) when `view === null`. */
+  initialHeightM?: number;
+  /** Optional initial listener speed (m/s) when `view === null`. */
+  initialSpeedMps?: number;
   /** Force the `postMessage` parameter channel even when cross-origin isolated (for tests). */
   forceCopyParams?: boolean;
 }
@@ -47,6 +51,8 @@ export interface SoundscapeAudioHandle {
   setVolume(v: number): void;
   /** Updates one or more soundscape / accessibility parameters (lock-free when isolated). */
   setParams(patch: Readonly<Partial<SoundscapeParams>>): void;
+  /** Updates listener altitude (`heightM`) and speed (`speedMps`) when `view === null`. */
+  setMotion(heightM: number, speedMps: number): void;
   /** Forces wind exposure in `[0, 1]`; `null` returns control to the shared view snapshot. */
   setWindOverride(strength: number | null): void;
   stats(): Promise<SoundscapeAudioStats>;
@@ -144,6 +150,12 @@ export function startSoundscapeAudio(
       initialParams: { ...currentParams },
       seed,
       fixedStrength: clampFinite(opts.fixedStrength, 0, 1, FIXED_STRENGTH),
+      ...(opts.initialHeightM !== undefined && Number.isFinite(opts.initialHeightM)
+        ? { initialHeightM: opts.initialHeightM }
+        : {}),
+      ...(opts.initialSpeedMps !== undefined && Number.isFinite(opts.initialSpeedMps)
+        ? { initialSpeedMps: Math.max(0, opts.initialSpeedMps) }
+        : {}),
     };
     const workletNode = new AudioWorkletNode(ctx, SOUNDSCAPE_PROCESSOR, {
       numberOfInputs: 0,
@@ -212,6 +224,11 @@ export function startSoundscapeAudio(
       } else {
         send({ type: 'params', params: { ...currentParams } });
       }
+    },
+    setMotion(heightM: number, speedMps: number) {
+      if (stopped || failed) return;
+      if (!Number.isFinite(heightM) || !Number.isFinite(speedMps)) return;
+      send({ type: 'motion', heightM, speedMps: Math.max(0, speedMps) });
     },
     setWindOverride(strength: number | null) {
       if (stopped || failed) return;

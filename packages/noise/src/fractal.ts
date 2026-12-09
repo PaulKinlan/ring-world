@@ -90,7 +90,7 @@ function octaveStarts(seed32: number): number {
   return base;
 }
 
-function validateOctaves(o: Octaves, start: number, end: number): void {
+export function validateOctaves(o: Octaves, start: number, end: number): void {
   const n = o.octaves;
   if (
     !Number.isInteger(n) ||

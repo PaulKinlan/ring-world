@@ -3,11 +3,13 @@ import {
   FRAME_UNIFORMS_BYTES,
   type FrameContext,
   type OverviewData,
+  RENDER_TARGETS,
 } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { presets, ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createGpu, type Gpu } from '../device/device.ts';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
@@ -250,6 +252,158 @@ describe('OverviewSkirtPass (WebGPU)', () => {
     expect(err).toBeNull();
     colorTex.destroy();
     depthTex.destroy();
+    frameBuf.destroy();
+  }, 60_000);
+
+  it('supports M1.5 prepass + coalesced equal-depth shading and reflects grazing sky on distant water (#1090)', async () => {
+    if (!gpu) throw new Error('WebGPU unavailable');
+    const { device } = gpu;
+    const spec = ringSpecFromName('amber-hollow', presets.great).spec;
+    const key = ringKey(spec);
+    const W = 64;
+    const H = 64;
+
+    const colorTex = device.createTexture({
+      size: { width: W, height: H },
+      format: SCENE_COLOR_FORMAT,
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+    });
+    const depthTex = device.createTexture({
+      size: { width: W, height: H },
+      format: SCENE_DEPTH_FORMAT,
+      usage: GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+    const normalTex = device.createTexture({
+      size: { width: W, height: H },
+      format: RENDER_TARGETS.normalRoughness.format,
+      usage: GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+    const motionTex = device.createTexture({
+      size: { width: W, height: H },
+      format: RENDER_TARGETS.motion.format,
+      usage: GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+    const frameBuf = device.createBuffer({
+      size: FRAME_UNIFORMS_BYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    const writer = new FrameUniformWriter();
+    // Low grazing view over the ocean horizon so Fresnel sky reflection is prominent.
+    const view = {
+      ...emptyViewState(),
+      ts0: 10,
+      s: 12,
+      u: 0,
+      h: 220,
+      yaw: 0,
+      pitch: -0.04,
+      fovRad: 1.0,
+    };
+    writer.write({
+      ring: spec,
+      view,
+      toCamera: new Float64Array([0, 0, 0]),
+      width: W,
+      height: H,
+      frameIndex: 0,
+      exposure: 1,
+    });
+    device.queue.writeBuffer(frameBuf, 0, writer.data);
+
+    const pass = new OverviewSkirtPass();
+    const renderHifi = async (
+      rgba: [number, number, number, number],
+      seq: number,
+    ): Promise<[number, number, number, number]> => {
+      pass.uploadOverview(makeSolidOverview(key, 64, 16, [0, 16], rgba, 0));
+      const encoder = device.createCommandEncoder();
+      const colorView = colorTex.createView();
+      const depthView = depthTex.createView();
+      const hifiCtx: HifiFrameContext = {
+        device,
+        encoder,
+        colorView,
+        depthView,
+        frameUniforms: frameBuf,
+        view,
+        origin: { absS: 10 * 64 + 12, u: 0, h: 220 },
+        ring: spec,
+        timeS: 0,
+        quality: 'high',
+        width: W,
+        height: H,
+        frameSeq: seq,
+        prepassRan: false,
+      };
+      pass.preparePrepass(hifiCtx);
+      expect(pass.hasPrepassWork).toBe(true);
+      const prepassEnc = encoder.beginRenderPass({
+        colorAttachments: [
+          {
+            view: normalTex.createView(),
+            loadOp: 'clear',
+            storeOp: 'store',
+            clearValue: { r: 0.5, g: 0.5, b: 1, a: 0 },
+          },
+          {
+            view: motionTex.createView(),
+            loadOp: 'clear',
+            storeOp: 'store',
+            clearValue: { r: 2, g: 2, b: 0, a: 0 },
+          },
+        ],
+        depthStencilAttachment: {
+          view: depthView,
+          depthLoadOp: 'clear',
+          depthStoreOp: 'store',
+          depthClearValue: 0,
+        },
+      });
+      pass.prepass(hifiCtx, prepassEnc);
+      prepassEnc.end();
+
+      // Open a read-only-depth colour pass (like TerrainPass in M1.5) and coalesce skirt into it.
+      const sharedEnc = encoder.beginRenderPass({
+        colorAttachments: [
+          {
+            view: colorView,
+            loadOp: 'clear',
+            storeOp: 'store',
+            clearValue: { r: 0, g: 0, b: 0, a: 1 },
+          },
+        ],
+        depthStencilAttachment: {
+          view: depthView,
+          depthReadOnly: true,
+        },
+      });
+      hifiCtx.prepassRan = true;
+      hifiCtx.sharedColorPass = { encoder: sharedEnc, hasDepth: true };
+      pass.encode(hifiCtx);
+      sharedEnc.end();
+      device.queue.submit([encoder.finish()]);
+      return readRgba16fPixel(device, colorTex, 32, 42);
+    };
+
+    device.pushErrorScope('validation');
+    await pass.init(device, spec);
+    // Same dark ocean albedo: matte land (alpha = 0) vs reflective distant sea (alpha = 255).
+    const mattePx = await renderHifi([8, 22, 46, 0], 1);
+    const waterPx = await renderHifi([8, 22, 46, 255], 2);
+    expect(mattePx[2]).toBeGreaterThan(0.01);
+    // Grazing Fresnel sky reflection should lift distant water radiance clearly above matte albedo.
+    expect(waterPx[2]).toBeGreaterThan(mattePx[2] * 1.4);
+    expect(waterPx[0] + waterPx[1] + waterPx[2]).toBeGreaterThan(
+      (mattePx[0] + mattePx[1] + mattePx[2]) * 1.4,
+    );
+
+    pass.destroy();
+    const err = await device.popErrorScope();
+    expect(err).toBeNull();
+    colorTex.destroy();
+    depthTex.destroy();
+    normalTex.destroy();
+    motionTex.destroy();
     frameBuf.destroy();
   }, 60_000);
 });
