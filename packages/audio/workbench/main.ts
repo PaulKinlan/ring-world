@@ -4,6 +4,7 @@ import { createSnapshotBuffer, SnapshotWriter } from '@arcward/transport';
 import {
   type AmbienceAudioHandle,
   type AmbienceParams,
+  type AmbientMusicController,
   type AudioHandle,
   type BuildingAudioCueEvent,
   type BuildingAudioHandle,
@@ -15,6 +16,7 @@ import {
   type ChimeScale,
   type CraftAudioController,
   type CraftAudioParams,
+  createAmbientMusicController,
   createCraftAudioController,
   createEchoStonePlayer,
   createFaunaAudioController,
@@ -32,6 +34,7 @@ import {
   type FaunaCueEvent,
   type FootstepAudioHandle,
   type FootstepMaterial,
+  type MusicBloomKind,
   resolveChimeMaterialId,
   resolveChimeScaleId,
   ringPaletteFromSeed,
@@ -1359,3 +1362,51 @@ $<HTMLButtonElement>('ech-stop').onclick = () => {
   echoStones?.stop();
   renderStatsSnapshot('echo-stones:stop');
 };
+
+const musStar = $<HTMLSelectElement>('mus-star');
+const musGain = $<HTMLInputElement>('mus-gain');
+const musGainOut = $<HTMLOutputElement>('mus-gain-out');
+const musEclipse = $<HTMLInputElement>('mus-eclipse');
+const musEclipseOut = $<HTMLOutputElement>('mus-eclipse-out');
+const musWind = $<HTMLInputElement>('mus-wind');
+const musWindOut = $<HTMLOutputElement>('mus-wind-out');
+let ringMusic: AmbientMusicController | null = null;
+
+function syncRingMusic(): void {
+  musGainOut.textContent = Number(musGain.value).toFixed(2);
+  musEclipseOut.textContent = Number(musEclipse.value).toFixed(2);
+  musWindOut.textContent = Number(musWind.value).toFixed(2);
+  if (!ringMusic) return;
+  ringMusic.setRing({ seed: Number(stingSeed.value) || 42, starClass: musStar.value });
+  ringMusic.setParams({
+    gain: Number(musGain.value),
+    daylight: Number(daylight.value),
+    eclipse: Number(musEclipse.value),
+    windIntensity: Number(musWind.value),
+    mono: mono.checked,
+  });
+}
+
+function triggerMusicBloom(kind: MusicBloomKind): void {
+  ensureStandaloneControllers();
+  if (!ringMusic) {
+    ringMusic = createAmbientMusicController(ctx, {
+      ring: { seed: Number(stingSeed.value) || 42, starClass: musStar.value },
+      bloomCooldownMs: 0,
+    });
+  }
+  ringMusic.unlock();
+  syncRingMusic();
+  ringMusic.triggerBloom(kind);
+  renderStatsSnapshot(`music:${kind}:${ringMusic.profile.modeName}`);
+}
+
+musStar.onchange = syncRingMusic;
+musGain.oninput = syncRingMusic;
+musEclipse.oninput = syncRingMusic;
+musWind.oninput = syncRingMusic;
+$<HTMLButtonElement>('mus-dawn').onclick = () => triggerMusicBloom('dawn');
+$<HTMLButtonElement>('mus-overlook').onclick = () => triggerMusicBloom('overlook');
+$<HTMLButtonElement>('mus-arch').onclick = () => triggerMusicBloom('arch-rise');
+$<HTMLButtonElement>('mus-eclipse-btn').onclick = () => triggerMusicBloom('eclipse');
+$<HTMLButtonElement>('mus-horizon').onclick = () => triggerMusicBloom('horizon');
