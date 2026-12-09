@@ -8,14 +8,23 @@ import {
   type AudioDirector,
   createAmbientMusicController,
   getSharedAudioDirector,
+  type HabitatAcousticProfile,
+  type HabitatAcousticsHandle,
+  type HabitatAcousticsParams,
+  habitatProfileFromRing,
   type MusicBloomKind,
   type MusicCaptionEvent,
+  type StartHabitatAcousticsOptions,
+  startHabitatAcoustics,
 } from '@arcward/audio';
 import { absS, type LightSample, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { RingContext } from '@arcward/worldgen';
 import type { App } from '../app.ts';
 import {
+  AUDIO_A11Y_CHANGE_EVENT,
+  AUDIO_A11Y_SETTINGS_EVENT,
+  AUDIO_A11Y_STORAGE_KEY,
   AUDIO_CAPTIONS_CUE_EVENT,
   type AudioA11yPreferences,
   subscribeAudioA11yPreferences,
@@ -27,6 +36,7 @@ import {
 } from '../audio/moments.ts';
 import {
   AUDIO_DIRECTOR_GLOBAL_KEY,
+  AUDIO_DIRECTOR_HABITAT_BASE_GAIN,
   AUDIO_DIRECTOR_MUSIC_BASE_GAIN,
   AUDIO_DIRECTOR_POLL_MS,
   AUDIO_DIRECTOR_STATUS_EVENT,
@@ -35,9 +45,12 @@ import {
   acousticCueToCaptionDetail,
   clamp01,
   createEclipseTracker,
+  deriveHabitatBiomeMix,
   detectEclipseTransition,
+  ringSpecToHabitatRing,
   ringSpecToMusicSeed,
   shouldToggleAudioDirectorMute,
+  weatherDetailToStormIntensity,
   windSpeedToIntensity,
 } from './types.ts';
 
@@ -87,6 +100,14 @@ export interface AttachAudioDirectorOptions {
   readonly lightMod?: LightModuleLike | null;
   /** Optional injected `@arcward/worldgen` module (defaults to lazy dynamic import). */
   readonly worldgenMod?: WorldgenHeightLike | null;
+  /** Optional injected `startHabitatAcoustics` factory (defaults to `@arcward/audio` `startHabitatAcoustics`). */
+  readonly startHabitat?:
+    | ((
+        ctx: BaseAudioContext,
+        destination: AudioNode | null,
+        options: StartHabitatAcousticsOptions,
+      ) => HabitatAcousticsHandle)
+    | null;
   /** If true, also calls `director.dispose()` on `stop()` (default `false` for shared singleton). */
   readonly disposeDirectorOnStop?: boolean;
   /** Trigger `unlock()` immediately if a user gesture already happened while lazy-loading. */
@@ -156,9 +177,35 @@ export function attachAudioDirector(
   let lastBloom: MusicBloomKind | null = null;
   let windIntensity = 0.2;
   let stormDuck = 0;
+  let stormIntensity = 0;
   let enclosure = 0;
   let daylight = 0.85;
   let eclipse = 0;
+  let lastAglM = 2;
+  let lastGroundH = 12;
+  let lastHeightM = 14;
+  let reducedMotion = (() => {
+    try {
+      const store = opts.storage !== undefined ? opts.storage : win?.localStorage;
+      const raw = store?.getItem?.(AUDIO_A11Y_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Record<string, unknown>;
+        if (typeof parsed?.reducedMotion === 'boolean') return parsed.reducedMotion;
+      }
+    } catch {
+      // Ignore storage read/parse failures.
+    }
+    try {
+      return Boolean(win?.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
+    } catch {
+      return false;
+    }
+  })();
+  let habitatHandle: HabitatAcousticsHandle | null = null;
+  let habitatActive = false;
+  let habitatProfile: HabitatAcousticProfile = habitatProfileFromRing(
+    ringSpecToHabitatRing(app.spec),
+  );
 
   let lastTimeS = (() => {
     const cur = app.readCurrentView?.();
@@ -224,6 +271,112 @@ export function attachAudioDirector(
         nowMs,
       });
 
+  const syncHabitatParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
+    if (disposed || !habitatHandle) return;
+    const mix = director.getMixState();
+    const effectiveGain = mix.muted
+      ? 0
+      : AUDIO_DIRECTOR_HABITAT_BASE_GAIN * prefs.ambienceGain * mix.duckFactors.ambience;
+    const biomeMix = deriveHabitatBiomeMix(lastGroundH, lastAglM, app.spec?.oceanFraction);
+    const airDensity =
+      typeof app.spec?.atmosphere?.density === 'number' &&
+      Number.isFinite(app.spec.atmosphere.density)
+        ? app.spec.atmosphere.density
+        : 1;
+    const patch: Partial<HabitatAcousticsParams> = {
+      gain: effectiveGain,
+      biome: biomeMix.biome,
+      forestCanopy: biomeMix.forestCanopy,
+      meadowOpenness: biomeMix.meadowOpenness,
+      coastProximity: biomeMix.coastProximity,
+      aglM: lastAglM,
+      heightM: lastHeightM,
+      daylight,
+      stormIntensity,
+      airDensity,
+      reducedMotion,
+      mono: mix.mono,
+    };
+    try {
+      habitatHandle.setParams(patch);
+    } catch {
+      // Isolate worklet param port errors.
+    }
+  };
+
+  const ensureHabitatStarted = (): void => {
+    if (disposed || habitatHandle || opts.startHabitat === null) return;
+    const ctx = director.context;
+    if (!ctx) return;
+    const hasCustomFactory = typeof opts.startHabitat === 'function';
+    if (
+      !hasCustomFactory &&
+      (!ctx.audioWorklet ||
+        typeof ctx.audioWorklet.addModule !== 'function' ||
+        typeof (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode !== 'function')
+    ) {
+      return;
+    }
+    const factory = opts.startHabitat ?? startHabitatAcoustics;
+    const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
+    const prefs = a11ySub.get();
+    const mix = director.getMixState();
+    const biomeMix = deriveHabitatBiomeMix(lastGroundH, lastAglM, app.spec?.oceanFraction);
+    const airDensity =
+      typeof app.spec?.atmosphere?.density === 'number' &&
+      Number.isFinite(app.spec.atmosphere.density)
+        ? app.spec.atmosphere.density
+        : 1;
+    try {
+      const created = factory(ctx, dest, {
+        ring: ringSpecToHabitatRing(app.spec),
+        initialParams: {
+          gain: mix.muted
+            ? 0
+            : AUDIO_DIRECTOR_HABITAT_BASE_GAIN * prefs.ambienceGain * mix.duckFactors.ambience,
+          biome: biomeMix.biome,
+          forestCanopy: biomeMix.forestCanopy,
+          meadowOpenness: biomeMix.meadowOpenness,
+          coastProximity: biomeMix.coastProximity,
+          aglM: lastAglM,
+          heightM: lastHeightM,
+          daylight,
+          stormIntensity,
+          airDensity,
+          reducedMotion,
+          mono: mix.mono,
+        },
+      });
+      habitatHandle = created;
+      habitatProfile = created.profile;
+      habitatActive = true;
+      void Promise.resolve(created.ready)
+        .then(() => {
+          if (disposed) {
+            safeCall(() => created.stop());
+            return;
+          }
+          if (habitatHandle === created) {
+            habitatActive = true;
+            syncHabitatParams();
+            emitStatus();
+          }
+        })
+        .catch(() => {
+          // Graceful fallback when AudioWorklet fails to load (incognito/headless/CSP).
+          if (habitatHandle === created) {
+            habitatHandle = null;
+            habitatActive = false;
+            emitStatus();
+          }
+          safeCall(() => created.stop());
+        });
+    } catch {
+      habitatHandle = null;
+      habitatActive = false;
+    }
+  };
+
   const syncMusicMix = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
     if (disposed) return;
     const mix = director.getMixState();
@@ -239,6 +392,7 @@ export function attachAudioDirector(
       eclipse,
       duck: stormDuck,
     });
+    syncHabitatParams(prefs);
   };
 
   const getStatus = (): AudioDirectorStatus => {
@@ -255,6 +409,14 @@ export function attachAudioDirector(
       enclosure,
       daylight,
       eclipse,
+      habitat: {
+        active: habitatActive && !disposed,
+        isEnclosedCylinder: habitatProfile.isEnclosedCylinder,
+        rt60S: habitatProfile.rt60S,
+        aglM: lastAglM,
+        stormIntensity,
+        reducedMotion,
+      },
     };
   };
 
@@ -290,6 +452,7 @@ export function attachAudioDirector(
     removeGestureListeners();
     void director.resume();
     music.unlock();
+    ensureHabitatStarted();
     syncMusicMix();
     emitStatus();
   };
@@ -360,10 +523,49 @@ export function attachAudioDirector(
         changed = true;
       }
     }
+    const nextStorm = weatherDetailToStormIntensity(detail);
+    if (nextStorm !== null && Math.abs(nextStorm - stormIntensity) >= 0.005) {
+      stormIntensity = nextStorm;
+      changed = true;
+    }
     if (changed) {
       music.setParams({ windIntensity, duck: stormDuck });
+      syncHabitatParams();
     }
   };
+
+  const onA11yReducedMotion = (ev: Event): void => {
+    if (disposed) return;
+    const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
+    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    if (typeof detail.reducedMotion === 'boolean' && detail.reducedMotion !== reducedMotion) {
+      reducedMotion = detail.reducedMotion;
+      syncHabitatParams();
+      emitStatus();
+    }
+  };
+
+  const reducedMotionMql = (() => {
+    try {
+      return win?.matchMedia?.('(prefers-reduced-motion: reduce)') ?? null;
+    } catch {
+      return null;
+    }
+  })();
+  const onReducedMotionMedia = (ev: MediaQueryListEvent): void => {
+    if (disposed) return;
+    const next = Boolean(ev?.matches);
+    if (next !== reducedMotion) {
+      reducedMotion = next;
+      syncHabitatParams();
+      emitStatus();
+    }
+  };
+  try {
+    reducedMotionMql?.addEventListener?.('change', onReducedMotionMedia);
+  } catch {
+    // Ignore unsupported MediaQueryList event listener APIs.
+  }
 
   const onCaveAcoustics = (ev: Event): void => {
     if (disposed) return;
@@ -380,6 +582,8 @@ export function attachAudioDirector(
 
   doc?.addEventListener?.(WEATHER_EVENT_NAME, onWeather);
   doc?.addEventListener?.(CAVE_ACOUSTICS_EVENT_NAME, onCaveAcoustics);
+  doc?.addEventListener?.(AUDIO_A11Y_SETTINGS_EVENT, onA11yReducedMotion);
+  doc?.addEventListener?.(AUDIO_A11Y_CHANGE_EVENT, onA11yReducedMotion);
 
   const offView = app.sim?.on('view', (m) => {
     if (disposed) return;
@@ -389,6 +593,14 @@ export function attachAudioDirector(
     }
     if (Array.isArray(m.look) && Number.isFinite(m.look[0])) {
       listenerYawRad = m.look[0];
+    }
+    if (m.pos && Number.isFinite(m.pos.h)) {
+      lastHeightM = m.pos.h;
+      const nextAgl = Math.max(0, m.pos.h - lastGroundH);
+      if (Math.abs(nextAgl - lastAglM) >= 2) {
+        lastAglM = nextAgl;
+        syncHabitatParams();
+      }
     }
   });
 
@@ -422,6 +634,17 @@ export function attachAudioDirector(
     cachedWorldCtx = null;
     if (next.spec) {
       const nextProfile = music.setRing(ringSpecToMusicSeed(next.spec));
+      const habitatRing = ringSpecToHabitatRing(next.spec);
+      if (habitatHandle) {
+        try {
+          habitatProfile = habitatHandle.setRing(habitatRing);
+        } catch {
+          habitatProfile = habitatProfileFromRing(habitatRing);
+        }
+        syncHabitatParams();
+      } else {
+        habitatProfile = habitatProfileFromRing(habitatRing);
+      }
       try {
         obs.event('audio.director.ring', {
           mode: nextProfile.modeName,
@@ -483,6 +706,12 @@ export function attachAudioDirector(
       }
     }
 
+    const aglM = Math.max(0, live.pos.h - groundH);
+    lastGroundH = groundH;
+    lastHeightM = live.pos.h;
+    lastAglM = aglM;
+    syncHabitatParams();
+
     const now = nowMs();
     if (detectEclipseTransition(eclipseTracker, sunVis, skyLit, now)) {
       triggerBloom('eclipse');
@@ -492,7 +721,7 @@ export function attachAudioDirector(
     const pitchRad = Number.isFinite(live.look[1]) ? live.look[1] : 0;
     const moment = evaluateEarnedMoment(momentTracker, {
       daylight,
-      aglM: Math.max(0, live.pos.h - groundH),
+      aglM,
       groundH,
       pitchRad,
       nowMs: now,
@@ -536,6 +765,9 @@ export function attachAudioDirector(
   const controller: AudioDirectorController = {
     director,
     music,
+    get habitat(): HabitatAcousticsHandle | null {
+      return disposed ? null : habitatHandle;
+    },
     get muted(): boolean {
       return director.getMixState().muted;
     },
@@ -566,6 +798,15 @@ export function attachAudioDirector(
       safeCall(() => win?.removeEventListener?.('keydown', onKeyDown));
       safeCall(() => doc?.removeEventListener?.(WEATHER_EVENT_NAME, onWeather));
       safeCall(() => doc?.removeEventListener?.(CAVE_ACOUSTICS_EVENT_NAME, onCaveAcoustics));
+      safeCall(() => doc?.removeEventListener?.(AUDIO_A11Y_SETTINGS_EVENT, onA11yReducedMotion));
+      safeCall(() => doc?.removeEventListener?.(AUDIO_A11Y_CHANGE_EVENT, onA11yReducedMotion));
+      safeCall(() => reducedMotionMql?.removeEventListener?.('change', onReducedMotionMedia));
+      if (habitatHandle) {
+        const toStop = habitatHandle;
+        habitatHandle = null;
+        habitatActive = false;
+        safeCall(() => toStop.stop());
+      }
       cachedSpec = undefined;
       cachedWorldCtx = null;
       music.stop();
