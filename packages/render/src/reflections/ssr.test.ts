@@ -8,6 +8,7 @@ import {
   projectCamRel,
   reflectDirection,
   roughnessFade,
+  SSR_RESOLVE_WGSL,
   SSR_WGSL,
   screenEdgeFade,
   ssrConfigForQuality,
@@ -142,5 +143,38 @@ describe('smooth fallback fades, Hi-Z dimensions and quality tiers', () => {
     );
     expect(SSR_WGSL).toContain('let waterBinSteps = select(6, 3, temporalActive);');
     expect(SSR_WGSL).toContain('let wetSteps = select(10, 6, roughness > 0.14);');
+  });
+});
+
+describe('quarter-trace temporal resolve kernel (#736)', () => {
+  const quarter = SSR_RESOLVE_WGSL.slice(SSR_RESOLVE_WGSL.indexOf('fn csResolveQuarter('));
+
+  it('reads the 5-tap cross straight from curTex with no workgroup staging or barrier', () => {
+    expect(quarter.length).toBeGreaterThan(0);
+    expect(SSR_RESOLVE_WGSL).not.toContain('var<workgroup>');
+    expect(quarter).not.toContain('workgroupBarrier');
+    // Neighbours clamp exactly like the old 10x10 staging tile (clamp to [0, curMax]).
+    expect(quarter).toContain('let cqClamped = min(cq, curMax);');
+    expect(quarter).toContain('vec2<i32>(max(cqClamped.x - 1, 0), cqClamped.y)');
+    expect(quarter).toContain('vec2<i32>(min(cqClamped.x + 1, curMax.x), cqClamped.y)');
+    expect(quarter).toContain('vec2<i32>(cqClamped.x, max(cqClamped.y - 1, 0))');
+    expect(quarter).toContain('vec2<i32>(cqClamped.x, min(cqClamped.y + 1, curMax.y))');
+  });
+
+  it('returns before any texture read for 2x2 blocks wholly outside the reflection target', () => {
+    const earlyOut = quarter.indexOf('if (bx >= rp.width || by >= rp.height) {');
+    expect(earlyOut).toBeGreaterThan(0);
+    expect(earlyOut).toBeLessThan(quarter.indexOf('textureLoad('));
+  });
+
+  it('keeps per-texel uv and prevUv arithmetic identical to the generic 2x2 loop', () => {
+    // Unrolled interior path recomputes each texel's uv from its own integer coordinate
+    // (never uv00 + invRefl), so results match the fallback loop bit-for-bit.
+    expect(quarter).toContain(
+      'let uv11 = (vec2<f32>(f32(bx + 1u), f32(by + 1u)) + vec2<f32>(0.5)) * invRefl;',
+    );
+    expect(quarter).toContain('let puv11 = uv11 - motion;');
+    expect(quarter).toContain('let uv = (vec2<f32>(f32(px), f32(py)) + vec2<f32>(0.5)) * invRefl;');
+    expect(quarter).not.toContain('uv00 + invRefl');
   });
 });
