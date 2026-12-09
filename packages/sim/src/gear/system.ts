@@ -155,13 +155,19 @@ function getOrCreateRuntime(world: World): GearRuntime {
   return rt;
 }
 
+const MAX_SAFE_RING_COORD = 1e15;
+
 function isFiniteRingPos(pos: Readonly<RingPos> | null | undefined): pos is Readonly<RingPos> {
   return (
     pos != null &&
     Number.isFinite(pos.ts0) &&
+    Math.abs(pos.ts0) <= MAX_SAFE_RING_COORD &&
     Number.isFinite(pos.s) &&
+    Math.abs(pos.s) <= MAX_SAFE_RING_COORD &&
     Number.isFinite(pos.u) &&
-    Number.isFinite(pos.h)
+    Math.abs(pos.u) <= MAX_SAFE_RING_COORD &&
+    Number.isFinite(pos.h) &&
+    Math.abs(pos.h) <= MAX_SAFE_RING_COORD
   );
 }
 
@@ -173,9 +179,9 @@ function clearAppliedPressurized(world: World, rt: GearRuntime): void {
   }
 }
 
-function syncRingReset(world: World, rt: GearRuntime): void {
+function syncRingReset(world: World, rt: GearRuntime): boolean {
   const key = activeRingKey(world.ring);
-  if (key === rt.ringKey) return;
+  if (key === rt.ringKey) return false;
   rt.ringKey = key;
   rt.beacons.length = 0;
   rt.activeBeaconId = null;
@@ -187,6 +193,21 @@ function syncRingReset(world: World, rt: GearRuntime): void {
   if (survivalEnabled(world)) {
     setSurvivalShelterPos(world, null);
   }
+  return true;
+}
+
+function allocateBeaconId(rt: GearRuntime): string {
+  let seq =
+    Number.isSafeInteger(rt.nextBeaconSeq) &&
+    rt.nextBeaconSeq >= 1 &&
+    rt.nextBeaconSeq < Number.MAX_SAFE_INTEGER
+      ? rt.nextBeaconSeq
+      : 1;
+  while (rt.beacons.some((b) => b.id === `beacon-${seq}`)) {
+    seq = seq + 1 < Number.MAX_SAFE_INTEGER ? seq + 1 : 1;
+  }
+  rt.nextBeaconSeq = seq + 1 < Number.MAX_SAFE_INTEGER ? seq + 1 : 1;
+  return `beacon-${seq}`;
 }
 
 function syncDerivedState(world: World, rt: GearRuntime, syncUiLists: boolean): void {
@@ -385,7 +406,12 @@ export function deployShelterBeacon(
     return { ok: false, reason: 'limit-reached' };
   }
   const rawPos = opts.pos ?? world.view.pos;
-  if (!isFiniteRingPos(rawPos)) {
+  const circM = world.ring.circumferenceM;
+  if (!isFiniteRingPos(rawPos) || !Number.isFinite(circM) || circM <= 0) {
+    return { ok: false, reason: 'invalid-target' };
+  }
+  const pos = normalisePos({ ts0: rawPos.ts0, s: rawPos.s, u: rawPos.u, h: rawPos.h }, circM);
+  if (!isFiniteRingPos(pos)) {
     return { ok: false, reason: 'invalid-target' };
   }
   const consumeItem = opts.consumeBeaconItem ?? true;
@@ -397,11 +423,7 @@ export function deployShelterBeacon(
     removePackItem(pack, 'shelter-beacon', 1);
   }
 
-  const pos = normalisePos(
-    { ts0: rawPos.ts0, s: rawPos.s, u: rawPos.u, h: rawPos.h },
-    world.ring.circumferenceM,
-  );
-  const id = `beacon-${rt.nextBeaconSeq++}`;
+  const id = allocateBeaconId(rt);
   const label = opts.label?.trim() || `Shelter Beacon ${rt.beacons.length + 1}`;
   const rec: ShelterBeaconRecord = {
     id,
@@ -409,7 +431,7 @@ export function deployShelterBeacon(
     ringKey: rt.ringKey,
     pos,
     radiusM: DEFAULT_BEACON_SHELTER_RADIUS_M,
-    deployedAtTimeS: world.clock.timeS,
+    deployedAtTimeS: Number.isFinite(world.clock.timeS) ? world.clock.timeS : 0,
   };
   rt.beacons.push(rec);
   rt.activeBeaconId = id;
@@ -444,16 +466,18 @@ export function repairTransitRelayWithGear(
   consumeKit = true,
 ): GearOperationResult {
   if (!gearEnabled(world) || !world.ring) return { ok: false, reason: 'inactive' };
-  if (!fromStationId || !toStationId || fromStationId === toStationId) {
+  if (typeof fromStationId !== 'string' || typeof toStationId !== 'string') {
+    return { ok: false, reason: 'invalid-target' };
+  }
+  const fromId = fromStationId.trim();
+  const toId = toStationId.trim();
+  if (!fromId || !toId || fromId === toId) {
     return { ok: false, reason: 'invalid-target' };
   }
   const rt = getOrCreateRuntime(world);
   syncRingReset(world, rt);
-  const key = transitSegmentKey(fromStationId, toStationId);
-  if (
-    rt.repairedTransitSegments.has(key) ||
-    isTransitSegmentRepaired(world, fromStationId, toStationId)
-  ) {
+  const key = transitSegmentKey(fromId, toId);
+  if (rt.repairedTransitSegments.has(key) || isTransitSegmentRepaired(world, fromId, toId)) {
     return { ok: false, reason: 'already-repaired' };
   }
   if (consumeKit) {
@@ -464,7 +488,7 @@ export function repairTransitRelayWithGear(
     removePackItem(pack, 'transit-relay-kit', 1);
   }
   rt.repairedTransitSegments.add(key);
-  repairTransitSegment(world, fromStationId, toStationId);
+  repairTransitSegment(world, fromId, toId);
   syncDerivedState(world, rt, true);
   obs.event('gear.transit.repaired', { total: rt.repairedTransitSegments.size });
   return { ok: true, reason: 'ok' };
@@ -551,6 +575,7 @@ export function importGearSnapshot(world: World, snapshot: GearSnapshot): boolea
 
   rt.beacons.length = 0;
   rt.repairedTransitSegments.clear();
+  let maxImportedSeq = 0;
   if (snapshot.ringKey === rt.ringKey) {
     const seenIds = new Set<string>();
     const circM = world.ring?.circumferenceM;
@@ -560,11 +585,23 @@ export function importGearSnapshot(world: World, snapshot: GearSnapshot): boolea
         if (!b || typeof b !== 'object' || typeof b.id !== 'string') continue;
         const id = b.id.trim();
         if (!id || seenIds.has(id) || !isFiniteRingPos(b.pos)) continue;
-        seenIds.add(id);
         const pos =
           circM !== undefined && Number.isFinite(circM) && circM > 0
             ? normalisePos({ ts0: b.pos.ts0, s: b.pos.s, u: b.pos.u, h: b.pos.h }, circM)
             : { ts0: b.pos.ts0, s: b.pos.s, u: b.pos.u, h: b.pos.h };
+        if (!isFiniteRingPos(pos)) continue;
+        seenIds.add(id);
+        if (id.startsWith('beacon-')) {
+          const seqNum = Number(id.slice(7));
+          if (
+            Number.isSafeInteger(seqNum) &&
+            seqNum >= 1 &&
+            seqNum < Number.MAX_SAFE_INTEGER - 1 &&
+            seqNum > maxImportedSeq
+          ) {
+            maxImportedSeq = seqNum;
+          }
+        }
         const radiusM =
           Number.isFinite(b.radiusM) && b.radiusM > 0 ? b.radiusM : DEFAULT_BEACON_SHELTER_RADIUS_M;
         const label =
@@ -599,9 +636,9 @@ export function importGearSnapshot(world: World, snapshot: GearSnapshot): boolea
         if (typeof seg !== 'string') continue;
         const sep = seg.indexOf('|');
         if (sep <= 0 || sep >= seg.length - 1) continue;
-        const fromId = seg.slice(0, sep);
-        const toId = seg.slice(sep + 1);
-        if (fromId === toId) continue;
+        const fromId = seg.slice(0, sep).trim();
+        const toId = seg.slice(sep + 1).trim();
+        if (!fromId || !toId || fromId === toId) continue;
         const canonical = transitSegmentKey(fromId, toId);
         rt.repairedTransitSegments.add(canonical);
         repairTransitSegment(world, fromId, toId);
@@ -619,9 +656,14 @@ export function importGearSnapshot(world: World, snapshot: GearSnapshot): boolea
   }
   rt.hasPrevAir = false;
   rt.hasPrevWarmth = false;
-  rt.nextBeaconSeq = Number.isFinite(snapshot.nextBeaconSeq)
-    ? Math.max(1, Math.trunc(snapshot.nextBeaconSeq))
-    : 1;
+  const rawSeq =
+    typeof snapshot.nextBeaconSeq === 'number' &&
+    Number.isSafeInteger(snapshot.nextBeaconSeq) &&
+    snapshot.nextBeaconSeq >= 1 &&
+    snapshot.nextBeaconSeq < Number.MAX_SAFE_INTEGER
+      ? snapshot.nextBeaconSeq
+      : 1;
+  rt.nextBeaconSeq = Math.max(rawSeq, maxImportedSeq + 1);
   syncDerivedState(world, rt, true);
   return true;
 }
@@ -636,16 +678,24 @@ export const system: System = {
       rt && rt.enabledOverride !== undefined ? rt.enabledOverride : world.flags.has(GEAR_FLAG);
     if (!enabled) {
       if (rt) {
+        const ringChanged = syncRingReset(world, rt);
         rt.state.active = false;
+        rt.hudDetail.active = false;
+        rt.hudDetail.visible = false;
         rt.hasPrevAir = false;
         rt.hasPrevWarmth = false;
         clearAppliedPressurized(world, rt);
+        if (ringChanged) {
+          syncDerivedState(world, rt, true);
+        }
       }
       return;
     }
 
     const activeRt = rt ?? getOrCreateRuntime(world);
-    syncRingReset(world, activeRt);
+    if (syncRingReset(world, activeRt)) {
+      syncDerivedState(world, activeRt, true);
+    }
 
     const suit = getSuitGearSpec(activeRt.equippedSuit);
     const state = activeRt.state;
@@ -666,26 +716,48 @@ export const system: System = {
       if (state.pressurized) {
         survival.pressurized = true;
         activeRt.appliedPressurized = true;
-        if (activeRt.hasPrevAir && survival.air < activeRt.prevAir) {
+        if (
+          activeRt.hasPrevAir &&
+          Number.isFinite(survival.air) &&
+          survival.air < activeRt.prevAir
+        ) {
           survival.air = activeRt.prevAir;
         }
-        survival.hazards.hypoxia = survival.air < 25;
+        if (Number.isFinite(survival.air)) {
+          survival.hazards.hypoxia = survival.air < 25;
+        }
       } else {
         clearAppliedPressurized(world, activeRt);
       }
-      if (state.warmthProtection > 0 && activeRt.hasPrevWarmth) {
+      if (
+        state.warmthProtection > 0 &&
+        activeRt.hasPrevWarmth &&
+        Number.isFinite(survival.warmth)
+      ) {
         const drop = activeRt.prevWarmth - survival.warmth;
         if (drop > 0) {
           survival.warmth = Math.min(100, survival.warmth + drop * state.warmthProtection);
           survival.hazards.chilled = survival.warmth < 25;
         }
       }
-      // Re-sample post-suit vitals for next-tick delta regulation cleanly.
-      activeRt.hasPrevAir = true;
-      activeRt.prevAir = survival.air;
-      activeRt.hasPrevWarmth = true;
-      activeRt.prevWarmth = survival.warmth;
+      // Re-sample finite post-suit vitals for next-tick delta regulation cleanly.
+      if (Number.isFinite(survival.air)) {
+        activeRt.hasPrevAir = true;
+        activeRt.prevAir = survival.air;
+      } else {
+        activeRt.hasPrevAir = false;
+      }
+      if (Number.isFinite(survival.warmth)) {
+        activeRt.hasPrevWarmth = true;
+        activeRt.prevWarmth = survival.warmth;
+      } else {
+        activeRt.hasPrevWarmth = false;
+      }
       void dtS;
+    } else {
+      activeRt.hasPrevAir = false;
+      activeRt.hasPrevWarmth = false;
+      activeRt.appliedPressurized = false;
     }
   },
 };
