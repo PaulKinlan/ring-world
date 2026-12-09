@@ -30,6 +30,7 @@ import {
 } from '../context/ring-context.ts';
 import { overviewTexelCoords } from '../overview/overview.ts';
 import { assertTileLevel, octavesForLevel } from '../terrain/layers.ts';
+import { evalAlpineFjordTileWasm } from './alpine-fjord-wasm/runtime.ts';
 import type { WorldGenerator } from './types.ts';
 
 const TWO_PI = 2 * Math.PI;
@@ -255,15 +256,37 @@ function fjordGenerateTile(ctx: RingContext, key: TileKey): TileData {
   const octaves = octavesForLevel(level);
   const safeOct = Math.max(0, Math.min(TERRAIN_OCTAVES, Math.floor(octaves)));
   const wrappedTs = ctx.tilesAround0 % step === 0 ? floorMod(ts, ctx.tilesAround0 / step) : ts;
-  const baseSM = wrappedTs * step * TILE_BASE_M;
-  const baseUM = tu * step * TILE_BASE_M;
-
-  const c = ctx.spec.circumferenceM;
-  const invC = 1 / c;
   const amp = fjordAmplitudeM(ctx);
   const inlets = fjordInletCount(ctx);
   const inletHalfWidth = 0.24 + 0.12 * clamp(ctx.spec.oceanFraction, 0, 1);
   const invInletHalfWidth = 1 / inletHalfWidth;
+
+  const wasmTile = evalAlpineFjordTileWasm(
+    ctx,
+    step,
+    wrappedTs,
+    tu,
+    safeOct,
+    amp,
+    inlets,
+    invInletHalfWidth,
+    fjordEdgeLiftM,
+  );
+  if (wasmTile !== null) {
+    return {
+      key,
+      ringKey: ctx.ringKey,
+      heights: wasmTile.heights,
+      material: wasmTile.material,
+      minH: wasmTile.minH,
+      maxH: wasmTile.maxH,
+    };
+  }
+
+  const baseSM = wrappedTs * step * TILE_BASE_M;
+  const baseUM = tu * step * TILE_BASE_M;
+  const c = ctx.spec.circumferenceM;
+  const invC = 1 / c;
 
   const localOct =
     safeOct === TERRAIN_OCTAVES
