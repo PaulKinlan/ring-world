@@ -186,8 +186,10 @@ function getOrCreateRuntime(world: World): TransitRuntime {
 }
 
 /** True when `?flags=transit` is active for this world. */
-export function transitEnabled(world: { flags: ReadonlySet<string> }): boolean {
-  return world.flags.has(TRANSIT_FLAG);
+export function transitEnabled(world: { flags: ReadonlySet<string> } | null | undefined): boolean {
+  return Boolean(
+    world?.flags && typeof world.flags.has === 'function' && world.flags.has(TRANSIT_FLAG),
+  );
 }
 
 function restoreViewModeIfSaved(rt: TransitRuntime, world: World): void {
@@ -245,12 +247,32 @@ export function setTransitNetworkSource(world: World, source: TransitNetworkSour
 function lookupStation(rt: TransitRuntime, ring: RingSpec, id: string): TransitStation | null {
   const cached = rt.stationCache.get(id);
   if (cached) return cached;
-  const loaded = rt.source.stationById(ring, id);
+  let loaded: TransitStation | null = null;
+  try {
+    loaded = rt.source.stationById(ring, id) ?? null;
+  } catch {
+    loaded = null;
+  }
   if (loaded) rt.stationCache.set(id, loaded);
   return loaded;
 }
 
+function safeFindRoute(
+  rt: TransitRuntime,
+  ring: RingSpec,
+  fromId: string,
+  toId: string,
+  allowBroken: boolean,
+): TransitRoute | null {
+  try {
+    return rt.source.findTransitRoute(ring, fromId, toId, { allowBroken }) ?? null;
+  } catch {
+    return null;
+  }
+}
+
 function horizontalAnd3dDistM(a: RingPos, b: RingPos, circM: number): number {
+  if (!isFiniteRingPos(a) || !isFiniteRingPos(b)) return Number.POSITIVE_INFINITY;
   const ds = deltaPosS(a, b, circM);
   const du = b.u - a.u;
   const dh = b.h - a.h;
@@ -313,16 +335,22 @@ export function discoverNearbyStations(world: World): number {
   const rt = getOrCreateRuntime(world);
   syncRingState(rt, world);
 
-  const viewPos = world.view.pos;
+  const viewPos = world.view?.pos;
   if (!isFiniteRingPos(viewPos)) return 0;
-  const nearby = rt.source.stationsNear(ring, viewPos, DISCOVERY_QUERY_RADIUS_M);
+  let nearby: readonly TransitStation[] = [];
+  try {
+    const found = rt.source.stationsNear(ring, viewPos, DISCOVERY_QUERY_RADIUS_M);
+    nearby = Array.isArray(found) ? found : [];
+  } catch {
+    nearby = [];
+  }
   let newlyUnlocked = 0;
   let bestStation: TransitStation | null = null;
   let bestDist = Number.POSITIVE_INFINITY;
 
   for (let i = 0; i < nearby.length; i++) {
     const st = nearby[i];
-    if (!st) continue;
+    if (!st || typeof st !== 'object' || !isValidStationId(st.id)) continue;
     rt.stationCache.set(st.id, st);
     const dSurf = horizontalAnd3dDistM(viewPos, st.surfacePos, C);
     const dVault = horizontalAnd3dDistM(viewPos, st.vaultPos, C);
@@ -443,22 +471,23 @@ export function startTransitRide(
     return { ok: false, reason: 'unknown-station', route: null };
   }
 
-  const requireDiscovered = opts.requireDiscovered ?? true;
+  const safeOpts: StartTransitRideOptions = opts && typeof opts === 'object' ? opts : {};
+  const requireDiscovered = safeOpts.requireDiscovered ?? true;
   if (requireDiscovered && (!rt.discovered.has(fromId) || !rt.discovered.has(toId))) {
     return { ok: false, reason: 'not-discovered', route: null };
   }
 
   // First try bypassing broken segments if requested; if all hops were repaired locally, allow route.
-  const allowBroken = opts.allowBroken ?? true;
-  let route = rt.source.findTransitRoute(ring, fromId, toId, { allowBroken });
+  const allowBroken = safeOpts.allowBroken ?? true;
+  let route = safeFindRoute(rt, ring, fromId, toId, allowBroken);
   if (!route && !allowBroken && rt.repaired.size > 0) {
-    const candidate = rt.source.findTransitRoute(ring, fromId, toId, { allowBroken: true });
+    const candidate = safeFindRoute(rt, ring, fromId, toId, true);
     if (candidate && !hasUnrepairedBrokenHop(rt, candidate)) {
       route = candidate;
     }
   }
   if (!route) {
-    const anyRoute = rt.source.findTransitRoute(ring, fromId, toId, { allowBroken: true });
+    const anyRoute = safeFindRoute(rt, ring, fromId, toId, true);
     if (anyRoute && !allowBroken && hasUnrepairedBrokenHop(rt, anyRoute)) {
       return { ok: false, reason: 'broken-route', route: null };
     }
@@ -467,7 +496,12 @@ export function startTransitRide(
   if (!allowBroken && hasUnrepairedBrokenHop(rt, route)) {
     return { ok: false, reason: 'broken-route', route: null };
   }
-  if (route.hops.length === 0 || route.compressedRideS <= 0) {
+  if (
+    !Array.isArray(route.hops) ||
+    !Array.isArray(route.stationIds) ||
+    route.hops.length === 0 ||
+    !(route.compressedRideS > 0)
+  ) {
     return { ok: false, reason: 'no-route', route: null };
   }
 
@@ -510,12 +544,12 @@ export function startTransitRide(
   }
 
   rt.route = route;
-  rt.lockCamera = opts.lockCamera ?? true;
+  rt.lockCamera = safeOpts.lockCamera ?? true;
   rt.eyeHeightM =
-    opts.eyeHeightM !== undefined && Number.isFinite(opts.eyeHeightM)
-      ? opts.eyeHeightM
+    safeOpts.eyeHeightM !== undefined && Number.isFinite(safeOpts.eyeHeightM)
+      ? safeOpts.eyeHeightM
       : TRANSIT_DEFAULT_EYE_HEIGHT_M;
-  rt.reducedMotion = opts.reducedMotion ?? false;
+  rt.reducedMotion = safeOpts.reducedMotion ?? false;
 
   const firstHop = route.hops[0];
   const firstTarget = stations[1] ?? toSt;
@@ -850,7 +884,16 @@ export function importTransitSnapshot(
   world: World,
   snapshot: TransitSnapshot | null | undefined,
 ): boolean {
-  if (!transitEnabled(world) || !world.ring || !snapshot || snapshot.version !== 1) return false;
+  if (
+    !transitEnabled(world) ||
+    !world.ring ||
+    !snapshot ||
+    typeof snapshot !== 'object' ||
+    Array.isArray(snapshot) ||
+    snapshot.version !== 1
+  ) {
+    return false;
+  }
   if (snapshot.ringSeed !== String(world.ring.seed) || snapshot.gen !== world.ring.gen) {
     return false;
   }

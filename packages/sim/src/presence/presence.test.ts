@@ -819,4 +819,88 @@ describe('sim/presence/demo-feed', () => {
 
     feed.dispose();
   });
+
+  it('guards nullish specs/pos/arrays/options, subnormal circumferenceM tiles, and throwing demo-feed subscribers', () => {
+    const spec = ringSpecFromName('amber-reach', { ringClass: 'great' }).spec;
+    const rk = ringKey(spec);
+    const viewer: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+
+    // Nullish spec or subnormal circumferenceM (tiles = C / TILE_BASE_M -> 0) returns safe fallback.
+    expect(ringPosFromNorm(null as unknown as typeof spec, 0.25, 0.5)).toEqual({
+      ts0: 0,
+      s: 0,
+      u: 0,
+      h: 0,
+    });
+    expect(ringPosFromNorm({ circumferenceM: 1e-322, widthM: 1000 }, 0.25, 0.5)).toEqual({
+      ts0: 0,
+      s: 0,
+      u: 0,
+      h: 0,
+    });
+
+    // Nullish spec / pos in angularOffsetAndChordM and batchAngularOffsetsAndChords.
+    expect(
+      Number.isNaN(
+        angularOffsetAndChordM(null as unknown as typeof spec, viewer, viewer).chordDistanceM,
+      ),
+    ).toBe(true);
+    expect(
+      Number.isNaN(angularOffsetAndChordM(spec, null as unknown as RingPos, viewer).chordDistanceM),
+    ).toBe(true);
+    expect(
+      batchAngularOffsetsAndChords(
+        spec,
+        viewer,
+        null as unknown as Float64Array,
+        new Float64Array(2),
+        1,
+        new Float64Array(2),
+        new Float64Array(2),
+      ),
+    ).toBe(false);
+
+    // Nullish spec / heartbeats / options in clusterPresenceBeacons return [] cleanly.
+    expect(
+      clusterPresenceBeacons(null as unknown as typeof spec, viewer, [], { simTimeS: 0 }),
+    ).toEqual([]);
+    expect(
+      clusterPresenceBeacons(spec, viewer, null as unknown as PresenceHeartbeat[], { simTimeS: 0 }),
+    ).toEqual([]);
+    expect(
+      clusterPresenceBeacons(
+        spec,
+        viewer,
+        [],
+        null as unknown as Parameters<typeof clusterPresenceBeacons>[3],
+      ),
+    ).toEqual([]);
+
+    // createDemoPresenceFeed tolerates null spec/opts/non-string ringKey and isolates throwing listeners.
+    const safeFeed = createDemoPresenceFeed(
+      null as unknown as typeof spec,
+      null as unknown as typeof rk,
+      null as unknown as Parameters<typeof createDemoPresenceFeed>[2],
+    );
+    expect(safeFeed.getVisibility()).toBe('stealth');
+    safeFeed.dispose();
+
+    const feed = createDemoPresenceFeed(spec, rk, {
+      initialSimTimeS: 50,
+      initialVisibility: 'stealth',
+    });
+    let healthyCalls = 0;
+    const unsubBad = feed.subscribe(() => {
+      throw new Error('subscriber crash');
+    });
+    const unsubGood = feed.subscribe(() => {
+      healthyCalls++;
+    });
+    expect(healthyCalls).toBe(1);
+    expect(() => feed.setVisibility('public')).not.toThrow();
+    expect(healthyCalls).toBe(2);
+    unsubBad();
+    unsubGood();
+    feed.dispose();
+  });
 });

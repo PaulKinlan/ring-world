@@ -30,12 +30,13 @@ function computeViewerSNorm(viewerPos: RingPos, tiles: number): number {
   return Number.isFinite(sNorm) ? sNorm : 0;
 }
 
-function isFinitePos(pos: RingPos): boolean {
+function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
   return (
-    Number.isFinite(pos.ts0) &&
-    Number.isFinite(pos.s) &&
-    Number.isFinite(pos.u) &&
-    Number.isFinite(pos.h)
+    Boolean(pos && typeof pos === 'object') &&
+    Number.isFinite(pos?.ts0) &&
+    Number.isFinite(pos?.s) &&
+    Number.isFinite(pos?.u) &&
+    Number.isFinite(pos?.h)
   );
 }
 
@@ -77,16 +78,16 @@ export function ringPosFromNorm(
   uNorm: number,
   hM = 0,
 ): RingPos {
-  const C = spec.circumferenceM;
-  const W = spec.widthM;
-  if (!Number.isFinite(C) || C <= 0 || !Number.isFinite(W) || W <= 0) {
+  const C = spec?.circumferenceM ?? Number.NaN;
+  const W = spec?.widthM ?? Number.NaN;
+  const tiles = C / TILE_BASE_M;
+  if (!Number.isFinite(C) || C <= 0 || !Number.isFinite(W) || W <= 0 || !(tiles > 0)) {
     return { ts0: 0, s: 0, u: 0, h: 0 };
   }
   const safeSNorm = Number.isFinite(sNorm) ? floorMod(sNorm, 1) : 0;
   const safeUNorm = Number.isFinite(uNorm) ? Math.min(1, Math.max(-1, uNorm)) : 0;
   const safeH = Number.isFinite(hM) ? hM : 0;
 
-  const tiles = C / TILE_BASE_M;
   const totalTiles = floorMod(safeSNorm * tiles, tiles);
   let ts0 = Math.floor(totalTiles);
   let s = (totalTiles - ts0) * TILE_BASE_M;
@@ -113,7 +114,7 @@ export function angularOffsetAndChordM(
   viewerPos: RingPos,
   targetPos: RingPos,
 ): { readonly phiRad: number; readonly chordDistanceM: number } {
-  const C = spec.circumferenceM;
+  const C = spec?.circumferenceM ?? Number.NaN;
   if (!Number.isFinite(C) || C <= 0 || !isFinitePos(viewerPos) || !isFinitePos(targetPos)) {
     return { phiRad: 0, chordDistanceM: Number.NaN };
   }
@@ -785,14 +786,20 @@ export function batchAngularOffsetsAndChords(
   outPhiRad: Float64Array,
   outChordM: Float64Array,
 ): boolean {
-  const C = spec.circumferenceM;
-  const W = spec.widthM;
+  const C = spec?.circumferenceM ?? Number.NaN;
+  const W = spec?.widthM ?? Number.NaN;
+  const tiles = C / TILE_BASE_M;
   if (
     !Number.isFinite(C) ||
     C <= 0 ||
     !Number.isFinite(W) ||
     W <= 0 ||
+    !(tiles > 0) ||
     !isFinitePos(viewerPos) ||
+    !(sNorms instanceof Float64Array) ||
+    !(uNorms instanceof Float64Array) ||
+    !(outPhiRad instanceof Float64Array) ||
+    !(outChordM instanceof Float64Array) ||
     !Number.isSafeInteger(n) ||
     n <= 0 ||
     n > sNorms.length ||
@@ -803,7 +810,6 @@ export function batchAngularOffsetsAndChords(
     return false;
   }
   const R = Number.isFinite(spec.radiusM) && spec.radiusM > 0 ? spec.radiusM : C / TWO_PI;
-  const tiles = C / TILE_BASE_M;
   const viewerSNorm = computeViewerSNorm(viewerPos, tiles);
   return batchOffsetsAndChordsWasm(
     n,
@@ -828,15 +834,18 @@ export function clusterPresenceBeacons(
   heartbeats: readonly PresenceHeartbeat[],
   options: ClusterPresenceOptions,
 ): PresenceCluster[] {
-  const C = spec.circumferenceM;
-  const W = spec.widthM;
-  const simTimeS = options.simTimeS;
+  const C = spec?.circumferenceM ?? Number.NaN;
+  const W = spec?.widthM ?? Number.NaN;
+  const tiles = C / TILE_BASE_M;
+  const simTimeS = options && typeof options === 'object' ? options.simTimeS : Number.NaN;
   if (
     !Number.isFinite(C) ||
     C <= 0 ||
     !Number.isFinite(W) ||
     W <= 0 ||
+    !(tiles > 0) ||
     !isFinitePos(viewerPos) ||
+    !Array.isArray(heartbeats) ||
     !Number.isFinite(simTimeS)
   ) {
     return [];
@@ -870,7 +879,6 @@ export function clusterPresenceBeacons(
   const R = Number.isFinite(spec.radiusM) && spec.radiusM > 0 ? spec.radiusM : C / TWO_PI;
   const twoR = 2 * R;
   const halfW = W * 0.5;
-  const tiles = C / TILE_BASE_M;
   const viewerSNorm = computeViewerSNorm(viewerPos, tiles);
 
   ensureScratch(hbLen);

@@ -62,15 +62,16 @@ function buildDemoHeartbeats(
   ringKey: RingKey,
   simTimeS: number,
 ): PresenceHeartbeat[] {
-  const C = spec.circumferenceM;
-  const W = spec.widthM;
+  const C = spec?.circumferenceM ?? Number.NaN;
+  const W = spec?.widthM ?? Number.NaN;
   if (!Number.isFinite(C) || C <= 0 || !Number.isFinite(W) || W <= 0) {
     return [];
   }
+  const safeKey = typeof ringKey === 'string' ? ringKey : String(ringKey ?? '');
   const hasBigSeed = typeof spec.seed === 'bigint';
   const seedLo = hasBigSeed ? Number(spec.seed & 0xffffffffn) >>> 0 : 0x811c9dc5;
   const seedHi = hasBigSeed ? Number((spec.seed >> 32n) & 0xffffffffn) >>> 0 : 0;
-  const combinedSeed = fnv1a32(ringKey, (seedLo ^ Math.imul(seedHi, 0x9e3779b9)) >>> 0);
+  const combinedSeed = fnv1a32(safeKey, (seedLo ^ Math.imul(seedHi, 0x9e3779b9)) >>> 0);
   const rand = makeSplitMix32(combinedSeed);
 
   const halfW = W * 0.5;
@@ -142,12 +143,13 @@ export function createDemoPresenceFeed(
   ringKey: RingKey,
   opts: DemoPresenceFeedOptions = {},
 ): PresenceFeed {
+  const safeOpts: DemoPresenceFeedOptions = opts && typeof opts === 'object' ? opts : {};
   const baseSimTimeS =
-    opts.initialSimTimeS !== undefined && Number.isFinite(opts.initialSimTimeS)
-      ? opts.initialSimTimeS
+    safeOpts.initialSimTimeS !== undefined && Number.isFinite(safeOpts.initialSimTimeS)
+      ? safeOpts.initialSimTimeS
       : 0;
-  let visibility: PresenceVisibility = isValidPresenceVisibility(opts.initialVisibility)
-    ? opts.initialVisibility
+  let visibility: PresenceVisibility = isValidPresenceVisibility(safeOpts.initialVisibility)
+    ? safeOpts.initialVisibility
     : DEFAULT_PRESENCE_VISIBILITY;
 
   const baseHeartbeats = buildDemoHeartbeats(spec, ringKey, baseSimTimeS);
@@ -167,15 +169,24 @@ export function createDemoPresenceFeed(
     const snap = snapshot();
     for (const cb of [...listeners]) {
       if (disposed) break;
-      if (listeners.has(cb)) cb(snap);
+      if (!listeners.has(cb)) continue;
+      try {
+        cb(snap);
+      } catch {
+        // Isolate subscriber faults so remaining observers stay synchronized.
+      }
     }
   };
 
   return {
     subscribe(onUpdate) {
-      if (disposed) return () => {};
+      if (disposed || typeof onUpdate !== 'function') return () => {};
       listeners.add(onUpdate);
-      onUpdate(snapshot());
+      try {
+        onUpdate(snapshot());
+      } catch {
+        // Isolate initial subscriber throw so the returned unsubscribe handle remains valid.
+      }
       return () => {
         listeners.delete(onUpdate);
       };

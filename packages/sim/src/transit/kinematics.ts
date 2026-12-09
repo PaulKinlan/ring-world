@@ -1,6 +1,6 @@
 // Pure float64 compressed-ride kinematics, anti-spinward rim-wall weightless lift timing,
 // and `@arcward/light` shadow-square flicker band sampling (docs/design/01, 13, 30).
-import { absS, deltaPosS, floorMod, type RingPos, type RingSpec } from '@arcward/core';
+import { absS, deltaPosS, floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { createLightSample, dayFractionAt, dayLengthS, lightAtInto } from '@arcward/light';
 import { clampPitch, wrapAngle } from '../core/look.ts';
 import { wrapPos } from '../core/pos.ts';
@@ -49,8 +49,19 @@ function lerp(a: number, b: number, t: number): number {
 }
 
 /** Safe ring gravity in `g` units, defaulting cleanly to `1` on invalid specs. */
-function safeGravityG(ring: Pick<RingSpec, 'gravityG'>): number {
-  return Number.isFinite(ring.gravityG) && ring.gravityG > 0 ? ring.gravityG : 1;
+function safeGravityG(ring: Pick<RingSpec, 'gravityG'> | null | undefined): number {
+  return ring && Number.isFinite(ring.gravityG) && ring.gravityG > 0 ? ring.gravityG : 1;
+}
+
+function safeAbsSOnRing(pos: RingPos, circumferenceM: number): number {
+  const direct = absS(pos);
+  if (Number.isFinite(direct)) return floorMod(direct, circumferenceM);
+  const tiles = circumferenceM / TILE_BASE_M;
+  if (!Number.isFinite(tiles) || tiles <= 0) return 0;
+  const modTs0 = floorMod(pos.ts0, tiles);
+  const modS = floorMod(pos.s, circumferenceM);
+  const wrapped = floorMod(modTs0 * TILE_BASE_M + modS, circumferenceM);
+  return Number.isFinite(wrapped) ? wrapped : 0;
 }
 
 /**
@@ -60,12 +71,16 @@ function safeGravityG(ring: Pick<RingSpec, 'gravityG'>): number {
 export function transitSpinOmegaRadS(
   ring: Pick<RingSpec, 'radiusM' | 'gravityG' | 'spinMps'>,
 ): number {
-  if (!Number.isFinite(ring.radiusM) || ring.radiusM <= 0) return 0;
+  if (!ring || typeof ring !== 'object' || !Number.isFinite(ring.radiusM) || ring.radiusM <= 0) {
+    return 0;
+  }
   if (Number.isFinite(ring.spinMps) && ring.spinMps > 0) {
-    return ring.spinMps / ring.radiusM;
+    const omega = ring.spinMps / ring.radiusM;
+    return Number.isFinite(omega) ? omega : 0;
   }
   const surfaceG = safeGravityG(ring) * STANDARD_GRAVITY_MPS2;
-  return Math.sqrt(surfaceG / ring.radiusM);
+  const omega = Math.sqrt(surfaceG / ring.radiusM);
+  return Number.isFinite(omega) ? omega : 0;
 }
 
 /**
@@ -78,13 +93,25 @@ export function effectiveGravityG(
   velSpinwardMps: number,
   heightM = 0,
 ): number {
-  if (!Number.isFinite(ring.radiusM) || ring.radiusM <= 0) return 0;
+  if (!ring || typeof ring !== 'object' || !Number.isFinite(ring.radiusM) || ring.radiusM <= 0) {
+    return 0;
+  }
   const omega = transitSpinOmegaRadS(ring);
   const safeH = Number.isFinite(heightM) ? heightM : 0;
-  const rEff = Math.max(MIN_AXIS_CLEARANCE_M, ring.radiusM - safeH);
+  const rawREff = ring.radiusM - safeH;
+  const rEff = Number.isFinite(rawREff)
+    ? Math.max(MIN_AXIS_CLEARANCE_M, rawREff)
+    : MIN_AXIS_CLEARANCE_M;
   const safeVs = Number.isFinite(velSpinwardMps) ? velSpinwardMps : 0;
   const vTotal = omega * rEff + safeVs;
-  return (vTotal * vTotal) / (rEff * STANDARD_GRAVITY_MPS2);
+  if (!Number.isFinite(vTotal)) return 0;
+  const denom = rEff * STANDARD_GRAVITY_MPS2;
+  if (!Number.isFinite(denom) || denom <= 0) return 0;
+  const v2 = vTotal * vTotal;
+  if (Number.isFinite(v2)) return v2 / denom;
+  const ratio = vTotal / denom;
+  const scaled = ratio * vTotal;
+  return Number.isFinite(scaled) ? scaled : 0;
 }
 
 /** Classifies a transit leg as spinward, anti-spinward, or cross-ring from shortest arc. */
@@ -93,8 +120,8 @@ export function computeTransitDirection(
   fromPos: RingPos,
   toPos: RingPos,
 ): TransitRideDirection {
-  const C = ring.circumferenceM;
-  if (!Number.isFinite(C) || C <= 0) return 'cross-ring';
+  const C = ring?.circumferenceM ?? Number.NaN;
+  if (!Number.isFinite(C) || C <= 0 || !fromPos || !toPos) return 'cross-ring';
   const ds = deltaPosS(fromPos, toPos, C);
   const du = toPos.u - fromPos.u;
   if (!Number.isFinite(ds) || !Number.isFinite(du)) return 'cross-ring';
@@ -114,11 +141,17 @@ export function computePhysicalCarriageSpeedMps(
   heightM: number,
   frac: number,
 ): number {
-  if (!Number.isFinite(ring.radiusM) || ring.radiusM <= 0) return 0;
+  if (!ring || typeof ring !== 'object' || !Number.isFinite(ring.radiusM) || ring.radiusM <= 0) {
+    return 0;
+  }
   const omega = transitSpinOmegaRadS(ring);
   const safeH = Number.isFinite(heightM) ? heightM : 0;
-  const rEff = Math.max(MIN_AXIS_CLEARANCE_M, ring.radiusM - safeH);
+  const rawREff = ring.radiusM - safeH;
+  const rEff = Number.isFinite(rawREff)
+    ? Math.max(MIN_AXIS_CLEARANCE_M, rawREff)
+    : MIN_AXIS_CLEARANCE_M;
   const spinSpeed = omega * rEff;
+  if (!Number.isFinite(spinSpeed)) return 0;
   const f = clampUnit(frac);
 
   if (isRimExpress) {
@@ -166,16 +199,20 @@ export function sampleCompressedRidePose(
   outDeriv?: { dsDerivScale: number; duDerivScale: number },
 ): { dsDerivScale: number; duDerivScale: number } {
   const C =
-    Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0 ? ring.circumferenceM : 1;
-  const halfW = Number.isFinite(ring.widthM) && ring.widthM > 0 ? ring.widthM * 0.5 : 1e9;
+    ring && Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0
+      ? ring.circumferenceM
+      : 1;
+  const halfW = ring && Number.isFinite(ring.widthM) && ring.widthM > 0 ? ring.widthM * 0.5 : 1e9;
   const f = clampUnit(hopFrac);
   const ease = smootherstep(f);
   const dEase = smootherstepDeriv(f);
 
-  const safeFromTs0 = Number.isFinite(fromPos.ts0) ? fromPos.ts0 : 0;
-  const safeFromLocalS = Number.isFinite(fromPos.s) ? fromPos.s : 0;
-  const safeFromU = Number.isFinite(fromPos.u) ? Math.max(-halfW, Math.min(halfW, fromPos.u)) : 0;
-  const safeToU = Number.isFinite(toPos.u) ? Math.max(-halfW, Math.min(halfW, toPos.u)) : safeFromU;
+  const safeFromTs0 = fromPos && Number.isFinite(fromPos.ts0) ? fromPos.ts0 : 0;
+  const safeFromLocalS = fromPos && Number.isFinite(fromPos.s) ? fromPos.s : 0;
+  const safeFromU =
+    fromPos && Number.isFinite(fromPos.u) ? Math.max(-halfW, Math.min(halfW, fromPos.u)) : 0;
+  const safeToU =
+    toPos && Number.isFinite(toPos.u) ? Math.max(-halfW, Math.min(halfW, toPos.u)) : safeFromU;
 
   scratchFromPos.ts0 = safeFromTs0;
   scratchFromPos.s = safeFromLocalS;
@@ -183,9 +220,11 @@ export function sampleCompressedRidePose(
   scratchFromPos.h = 0;
 
   const safeFromS =
-    Number.isFinite(fromPos.ts0) && Number.isFinite(fromPos.s) ? absS(scratchFromPos) : 0;
+    fromPos && Number.isFinite(fromPos.ts0) && Number.isFinite(fromPos.s)
+      ? safeAbsSOnRing(scratchFromPos, C)
+      : 0;
   const ds =
-    Number.isFinite(toPos.ts0) && Number.isFinite(toPos.s)
+    toPos && Number.isFinite(toPos.ts0) && Number.isFinite(toPos.s)
       ? deltaPosS(scratchFromPos, toPos, C)
       : 0;
   const safeDs = Number.isFinite(ds) ? ds : 0;
@@ -215,21 +254,25 @@ export function sampleCompressedRidePose(
     dhDeriv = (cruiseToH - cruiseFromH) / (ASCENT_START_FRAC - DESCENT_FRAC);
   }
 
-  outPos.ts0 = 0;
-  outPos.s = curAbsS;
-  outPos.u = Math.max(-halfW, Math.min(halfW, safeFromU + du * ease));
-  outPos.h = Number.isFinite(curH) ? curH : 0;
-  wrapPos(outPos, C);
+  if (outPos && typeof outPos === 'object') {
+    outPos.ts0 = 0;
+    outPos.s = Number.isFinite(curAbsS) ? curAbsS : 0;
+    outPos.u = Math.max(-halfW, Math.min(halfW, safeFromU + du * ease));
+    outPos.h = Number.isFinite(curH) ? curH : 0;
+    wrapPos(outPos, C);
+  }
 
   const vS = safeDs * dEase;
   const vU = du * dEase;
   const horiz = Math.hypot(vS, vU);
-  if (horiz > 1e-4) {
-    outLook.yaw = wrapAngle(Math.atan2(vU, vS));
-    outLook.pitch = clampPitch(Math.atan2(dhDeriv, horiz) * 0.65);
-  } else {
-    outLook.yaw = safeDs === 0 && du === 0 ? 0 : wrapAngle(Math.atan2(du, safeDs));
-    outLook.pitch = clampPitch(0);
+  if (outLook && typeof outLook === 'object') {
+    if (horiz > 1e-4) {
+      outLook.yaw = wrapAngle(Math.atan2(vU, vS));
+      outLook.pitch = clampPitch(Math.atan2(dhDeriv, horiz) * 0.65);
+    } else {
+      outLook.yaw = safeDs === 0 && du === 0 ? 0 : wrapAngle(Math.atan2(du, safeDs));
+      outLook.pitch = clampPitch(0);
+    }
   }
 
   if (outDeriv) {
@@ -260,31 +303,71 @@ export function sampleShadowFlickerInto(
   reducedMotion: boolean,
   out: TransitFlickerSample,
 ): TransitFlickerSample {
+  const target: TransitFlickerSample =
+    out && typeof out === 'object'
+      ? out
+      : {
+          sunVisible: 1,
+          dayNightTransitionsPerS: 0,
+          flickerHz: 0,
+          bandPhase: 0,
+          safePulseGain: 1,
+          epilepsySafeClamped: false,
+        };
+  if (!ring || typeof ring !== 'object' || !ring.light || typeof ring.light !== 'object') {
+    target.sunVisible = 1;
+    target.dayNightTransitionsPerS = 0;
+    target.flickerHz = 0;
+    target.bandPhase = 0;
+    target.safePulseGain = 1;
+    target.epilepsySafeClamped = false;
+    return target;
+  }
   const C =
     Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0 ? ring.circumferenceM : 1;
   const safeS = Number.isFinite(absS_m) ? floorMod(absS_m, C) : 0;
   const safeU = Number.isFinite(u) ? u : 0;
   const safeT = Number.isFinite(timeS) ? timeS : 0;
 
-  lightAtInto(ring, safeS, safeU, safeT, lightCenter);
-  const sunVisible = clampUnit(lightCenter.sunVisible);
-
-  // Spatial derivative probe scaled to ring shadow geometry (`squares` count or continuous sweep).
+  let sunVisible = 1;
+  let bandPhase = 0;
   let probeSpanM = Math.max(1000, Math.min(250_000, C / 512));
-  const bandPhase = clampUnit(dayFractionAt(ring, safeS, safeT)) % 1;
-  if (ring.light.kind === 'squares') {
-    const count = Math.max(1, ring.light.plates.count);
-    const cellM = C / count;
-    probeSpanM = Math.max(500, cellM * 0.08);
+  const platesCount =
+    ring.light.kind === 'squares' &&
+    ring.light.plates &&
+    Number.isFinite(ring.light.plates.count) &&
+    ring.light.plates.count > 0
+      ? ring.light.plates.count
+      : 0;
+  if (platesCount > 0) {
+    const cellM = C / platesCount;
+    if (Number.isFinite(cellM) && cellM > 0) {
+      probeSpanM = Math.max(500, cellM * 0.08);
+    }
   } else {
     // Keep dayLengthS warm so probe periodicity aligns cleanly across orbital/artificial schemes.
-    lightPeriodS(ring);
+    try {
+      lightPeriodS(ring);
+    } catch {
+      // Ignore malformed lighting definitions.
+    }
   }
 
-  lightAtInto(ring, floorMod(safeS - probeSpanM, C), safeU, safeT, lightMinus);
-  lightAtInto(ring, floorMod(safeS + probeSpanM, C), safeU, safeT, lightPlus);
-  const dSunDs =
-    Math.abs(clampUnit(lightPlus.sunVisible) - clampUnit(lightMinus.sunVisible)) / (2 * probeSpanM);
+  let dSunDs = 0;
+  try {
+    lightAtInto(ring, safeS, safeU, safeT, lightCenter);
+    sunVisible = clampUnit(lightCenter.sunVisible);
+    bandPhase = clampUnit(dayFractionAt(ring, safeS, safeT)) % 1;
+    lightAtInto(ring, floorMod(safeS - probeSpanM, C), safeU, safeT, lightMinus);
+    lightAtInto(ring, floorMod(safeS + probeSpanM, C), safeU, safeT, lightPlus);
+    dSunDs =
+      Math.abs(clampUnit(lightPlus.sunVisible) - clampUnit(lightMinus.sunVisible)) /
+      (2 * probeSpanM);
+  } catch {
+    sunVisible = 1;
+    bandPhase = 0;
+    dSunDs = 0;
+  }
 
   const safeVs = Number.isFinite(speedS_Mps) ? Math.abs(speedS_Mps) : 0;
   const safeVu = Number.isFinite(speedU_Mps) ? Math.abs(speedU_Mps) : 0;
@@ -292,25 +375,27 @@ export function sampleShadowFlickerInto(
 
   // Include shadow-square spatial cadence estimate when traveling across ringed square belts.
   let nominalSquareHz = 0;
-  if (ring.light.kind === 'squares' && ring.light.plates.count > 0) {
-    const platePitchM = C / ring.light.plates.count;
+  if (platesCount > 0) {
+    const platePitchM = C / platesCount;
     // Full dark-light-dark cycle every `platePitchM`; two transitions per cycle.
-    nominalSquareHz = safeVs / platePitchM;
+    if (Number.isFinite(platePitchM) && platePitchM > 0) {
+      nominalSquareHz = safeVs / platePitchM;
+    }
   }
 
   const gradTransitionsPerS = dSunDs * totalVisualSpeed * 2;
   const dayNightTransitionsPerS = Math.max(gradTransitionsPerS, nominalSquareHz * 2);
   const flickerHz = dayNightTransitionsPerS * 0.5;
   const maxSafeHz = reducedMotion ? TRANSIT_WCAG_MAX_FLICKER_HZ * 0.5 : TRANSIT_WCAG_MAX_FLICKER_HZ;
-  const clamped = flickerHz > maxSafeHz && flickerHz > 0;
+  const clamped = Number.isFinite(flickerHz) && flickerHz > maxSafeHz && flickerHz > 0;
 
-  out.sunVisible = sunVisible;
-  out.dayNightTransitionsPerS = Number.isFinite(dayNightTransitionsPerS)
+  target.sunVisible = sunVisible;
+  target.dayNightTransitionsPerS = Number.isFinite(dayNightTransitionsPerS)
     ? dayNightTransitionsPerS
     : 0;
-  out.flickerHz = Number.isFinite(flickerHz) ? flickerHz : 0;
-  out.bandPhase = Number.isFinite(bandPhase) ? bandPhase : 0;
-  out.safePulseGain = clamped ? maxSafeHz / flickerHz : 1;
-  out.epilepsySafeClamped = clamped;
-  return out;
+  target.flickerHz = Number.isFinite(flickerHz) ? flickerHz : 0;
+  target.bandPhase = Number.isFinite(bandPhase) ? bandPhase : 0;
+  target.safePulseGain = clamped ? maxSafeHz / flickerHz : 1;
+  target.epilepsySafeClamped = clamped;
+  return target;
 }

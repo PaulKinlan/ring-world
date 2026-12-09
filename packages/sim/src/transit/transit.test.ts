@@ -858,4 +858,99 @@ describe('sim-transit (?flags=transit)', () => {
     expect(w.view.mode).toBe('walk');
     expect(getTransitState(w)?.ride.phase).toBe('idle');
   });
+
+  it('guards nullish kinematics inputs, extreme ts0 wrap, degenerate plates.count, throwing transit sources, and array snapshots', () => {
+    const spec = ringSpecFromName('amber-reach', { ringClass: 'great' }).spec;
+
+    // 1. Nullish inputs in kinematics helpers return safe finite values without throwing.
+    expect(transitSpinOmegaRadS(null as unknown as RingSpec)).toBe(0);
+    expect(effectiveGravityG(null as unknown as RingSpec, 0, 0)).toBe(0);
+    expect(effectiveGravityG(spec, 1e200, 0)).toBe(0);
+    expect(
+      computeTransitDirection(
+        null as unknown as RingSpec,
+        null as unknown as RingPos,
+        null as unknown as RingPos,
+      ),
+    ).toBe('cross-ring');
+
+    // 2. Extreme fromPos.ts0 (1e307 -> absS overflows to Infinity) wraps cleanly via component-wise modulo.
+    const outPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+    const outLook = { yaw: 0, pitch: 0 };
+    sampleCompressedRidePose(
+      spec,
+      { ts0: 1e307, s: 12, u: 0, h: 10 },
+      { ts0: 0, s: 100, u: 0, h: 10 },
+      0.5,
+      10,
+      10,
+      -20,
+      -20,
+      false,
+      outPos,
+      outLook,
+    );
+    expect(Number.isFinite(outPos.ts0)).toBe(true);
+    expect(Number.isFinite(outPos.s)).toBe(true);
+    expect(Number.isFinite(outPos.u)).toBe(true);
+    expect(Number.isFinite(outPos.h)).toBe(true);
+    expect(Number.isFinite(outLook.yaw)).toBe(true);
+    expect(Number.isFinite(outLook.pitch)).toBe(true);
+
+    // 3. Degenerate plates.count or missing ring.light in sampleShadowFlickerInto yields finite fallback.
+    const flickerOut: TransitFlickerSample = {
+      sunVisible: 0,
+      dayNightTransitionsPerS: 0,
+      flickerHz: 0,
+      bandPhase: 0,
+      safePulseGain: 1,
+      epilepsySafeClamped: false,
+    };
+    sampleShadowFlickerInto(
+      { ...spec, light: null as unknown as RingSpec['light'] },
+      0,
+      0,
+      0,
+      100,
+      0,
+      false,
+      flickerOut,
+    );
+    expect(flickerOut.sunVisible).toBe(1);
+    expect(flickerOut.flickerHz).toBe(0);
+
+    const badPlatesSpec = cloneSpec(spec);
+    if (badPlatesSpec.light.kind === 'squares') {
+      (badPlatesSpec.light.plates as { count: number }).count = Number.NaN;
+    }
+    sampleShadowFlickerInto(badPlatesSpec, 100, 0, 10, 500, 0, false, flickerOut);
+    expect(Number.isFinite(flickerOut.flickerHz)).toBe(true);
+    expect(Number.isFinite(flickerOut.safePulseGain)).toBe(true);
+
+    // 4. Nullish world in transitEnabled, throwing source methods, explicit null opts, and array snapshot.
+    expect(transitEnabled(null as unknown as Parameters<typeof transitEnabled>[0])).toBe(false);
+    const w = createWorld([TRANSIT_FLAG]);
+    setRing(w, spec, { ts0: 0, s: 0, u: 0, h: 10 }, [0, 0]);
+    const throwingSrc: TransitNetworkSource = {
+      stationById: () => {
+        throw new Error('station lookup fault');
+      },
+      stationsNear: () => {
+        throw new Error('spatial index fault');
+      },
+      findTransitRoute: () => {
+        throw new Error('router fault');
+      },
+    };
+    setTransitNetworkSource(w, throwingSrc);
+    expect(discoverTransitStation(w, 'st-1')).toBe(false);
+    expect(discoverNearbyStations(w)).toBe(0);
+    expect(
+      startTransitRide(w, 'st-1', 'st-2', null as unknown as Parameters<typeof startTransitRide>[3])
+        .ok,
+    ).toBe(false);
+    expect(
+      importTransitSnapshot(w, [] as unknown as Parameters<typeof importTransitSnapshot>[1]),
+    ).toBe(false);
+  });
 });
