@@ -241,11 +241,32 @@ export function attachArchSunbeams(
   };
 
   const onHostKeyDown = (e: KeyboardEvent): void => {
+    if (stopped) return;
     if (e.code === 'Escape') return;
-    e.stopPropagation();
-    if (!stopped && !shouldIgnoreArchSunbeamsKeyEvent(e, doc)) {
+    if (e.code === 'KeyH' && !e.altKey && !e.shiftKey && !e.ctrlKey && !e.metaKey) return;
+    if (
+      e.target != null &&
+      typeof host.contains === 'function' &&
+      !host.contains(e.target as Node)
+    ) {
+      return;
+    }
+    if (!shouldIgnoreArchSunbeamsKeyEvent(e, doc)) {
+      e.stopPropagation();
       e.preventDefault();
       toggleVisible();
+      return;
+    }
+    if (
+      e.code === 'Space' ||
+      e.code === 'Enter' ||
+      e.code === 'KeyW' ||
+      e.code === 'KeyA' ||
+      e.code === 'KeyS' ||
+      e.code === 'KeyD' ||
+      e.code.startsWith('Arrow')
+    ) {
+      e.stopPropagation();
     }
   };
   host.addEventListener('keydown', onHostKeyDown);

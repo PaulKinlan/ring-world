@@ -365,13 +365,14 @@ describe('arch-sunbeams rays, render-bridge, and HUD (#5106)', () => {
     expect(ctrl.visible).toBe(false);
     expect(activeSends.at(-1)).toBe(false);
 
-    // Focused HUD host isolates Space keydown from bubbling to game jump input.
+    // Focused HUD host isolates Space keydown from bubbling while preserving Escape and KeyH.
     const hostEl = createdEls[0];
     const hostKeyListeners = [...(hostEl?.listeners.get('keydown') ?? [])] as Array<
       (e: KeyboardEvent) => void
     >;
     let spaceStopped = false;
     let escapeStopped = false;
+    let keyHStopped = false;
     for (const fn of hostKeyListeners) {
       fn({
         code: 'Space',
@@ -399,9 +400,23 @@ describe('arch-sunbeams rays, render-bridge, and HUD (#5106)', () => {
         },
         preventDefault: () => {},
       } as unknown as KeyboardEvent);
+      fn({
+        code: 'KeyH',
+        altKey: false,
+        shiftKey: false,
+        ctrlKey: false,
+        metaKey: false,
+        repeat: false,
+        defaultPrevented: false,
+        stopPropagation: () => {
+          keyHStopped = true;
+        },
+        preventDefault: () => {},
+      } as unknown as KeyboardEvent);
     }
     expect(spaceStopped).toBe(true);
     expect(escapeStopped).toBe(false);
+    expect(keyHStopped).toBe(false);
 
     // .aw-ui.aw-clean suppresses Alt+Shift+B cleanly.
     cleanAwUi = true;
