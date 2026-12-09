@@ -150,14 +150,20 @@ function lerpRgb(a: RgbColor, b: RgbColor, t: number): RgbColor {
 
 function starTintForClass(starClass: string): RgbColor {
   switch (starClass) {
+    case 'white':
     case 'F':
       return { r: 235, g: 244, b: 255 };
+    case 'yellow':
     case 'G':
       return { r: 255, g: 247, b: 224 };
+    case 'orange':
     case 'K':
       return { r: 255, g: 214, b: 162 };
+    case 'red':
     case 'M':
       return { r: 255, g: 164, b: 122 };
+    case 'binary':
+      return { r: 245, g: 238, b: 255 };
     default:
       return { r: 255, g: 242, b: 215 };
   }
@@ -171,7 +177,7 @@ function computeSkyPalette(
   const atmoDensity = Number.isFinite(spec.atmosphere?.density)
     ? clamp01(spec.atmosphere.density)
     : 1;
-  const starTint = starTintForClass(spec.star?.starClass ?? 'G');
+  const starTint = starTintForClass(spec.star?.starClass ?? 'yellow');
 
   if (atmoDensity <= 0.02) {
     return {

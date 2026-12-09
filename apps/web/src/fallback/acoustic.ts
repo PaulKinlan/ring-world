@@ -125,6 +125,7 @@ export function createPreviewAcousticPlayer(
         if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
           await ctx.resume();
         }
+        if (disposed || !ctx || ctx.state === 'closed') return false;
         master = ctx.createGain();
         master.gain.value = 0.0001;
         master.connect(ctx.destination);
