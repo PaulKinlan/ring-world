@@ -833,4 +833,87 @@ describe('offline-cache — boot HUD, Alt+Shift+Q guards, Escape close & Resume 
     expect(harness.sent).toHaveLength(0);
     ctrl.stop();
   });
+
+  it('preserves un-resumed prior spot when readLiveView starts null and first idle spawn view tick arrives', () => {
+    vi.useFakeTimers();
+    const dom = createFakeDom();
+    const sessionStore = createMemoryStorage();
+    const localStore = createMemoryStorage();
+
+    writeResumeSpot(
+      {
+        v: 1,
+        savedAtMs: 5_000,
+        ringName: 'dawn-arc',
+        ringClass: 'great',
+        preset: null,
+        ends: 'rim',
+        path: '/r/dawn-arc?flags=offline-cache',
+        pos: { ts0: 0, s: 750, u: -40, h: 22 },
+        look: [0.8, -0.1],
+        mode: 'walk',
+      },
+      sessionStore,
+      localStore,
+    );
+
+    const viewHandlers = new Set<(m: Record<string, unknown>) => void>();
+    const coldApp = {
+      address: { ring: 'dawn-arc' },
+      spec: { name: 'dawn-arc', ringClass: 'great', ends: 'rim', generator: 'ring-v1' },
+      sim: {
+        send: vi.fn(),
+        on(type: string, fn: (m: Record<string, unknown>) => void) {
+          if (type === 'view') {
+            viewHandlers.add(fn);
+            return () => viewHandlers.delete(fn);
+          }
+          return () => {};
+        },
+      },
+      readLiveView: () => null,
+      readCurrentView: () => null,
+      onRingChange: () => () => {},
+    } as unknown as App;
+
+    const ctrl = attachOfflineCache(coldApp, {
+      win: dom.win as unknown as Window & Record<string, unknown>,
+      doc: dom.doc as unknown as Document,
+      caches: null,
+      fetchFn: null,
+      sessionStorage: sessionStore,
+      localStorage: localStore,
+      autoPrewarm: false,
+      nowMs: () => 10_000,
+    });
+
+    // First idle view tick arrives at spawn (0, 0, 10): must seed baseline without clobbering saved spot!
+    for (const fn of viewHandlers) {
+      fn({
+        type: 'view',
+        pos: { ts0: 0, s: 0, u: 0, h: 10 },
+        look: [0, 0],
+        mode: 'walk',
+        timeS: 1,
+      });
+    }
+    vi.advanceTimersByTime(RESUME_DEBOUNCE_MS + 500);
+    expect(readResumeSpot(sessionStore, localStore)?.pos.s).toBe(750);
+    expect(ctrl.getResumeSpot()?.pos.s).toBe(750);
+
+    // Once the explorer actually moves >= 2 m from spawn, debounced persistence resumes normally.
+    for (const fn of viewHandlers) {
+      fn({
+        type: 'view',
+        pos: { ts0: 0, s: 12, u: 0, h: 10 },
+        look: [0.2, 0],
+        mode: 'walk',
+        timeS: 2,
+      });
+    }
+    vi.advanceTimersByTime(RESUME_DEBOUNCE_MS + 100);
+    expect(readResumeSpot(sessionStore, localStore)?.pos.s).toBe(12);
+
+    ctrl.stop();
+  });
 });

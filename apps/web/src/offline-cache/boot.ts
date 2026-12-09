@@ -205,7 +205,7 @@ function acquireStyle(doc: Document): void {
   style.id = STYLE_ID;
   style.textContent = [
     '.aw-oc-host{position:fixed;left:12px;bottom:112px;z-index:26;display:flex;flex-direction:column;align-items:flex-start;gap:8px;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:12px;line-height:1.4;color:#eef4ff;pointer-events:none;}',
-    'html.aw-clean .aw-oc-host,body:has(.aw-ui.aw-clean) .aw-oc-host{display:none!important;}',
+    'html.aw-clean .aw-oc-host,body:has(.aw-ui.aw-clean) .aw-oc-host{display:none;}',
     '.aw-oc-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap;pointer-events:auto;}',
     '.aw-oc-pill,.aw-oc-btn{appearance:none;border:1px solid rgba(158,197,254,0.42);background:rgba(11,16,26,0.92);color:#eef4ff;border-radius:999px;min-height:36px;padding:6px 12px;font-size:12px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:6px;box-shadow:0 4px 16px rgba(0,0,0,0.4);}',
     '.aw-oc-pill:hover,.aw-oc-btn:hover{background:rgba(20,30,48,0.96);border-color:#93c5fd;}',
@@ -750,12 +750,29 @@ export function attachOfflineCache(
 
   const offView = app.sim?.on('view', (m) => {
     if (stopped) return;
+    if (m.mode === 'fly' || m.mode === 'walk') currentMode = m.mode;
+    if (latestPos === null) {
+      latestPos = m.pos;
+      latestLook = m.look;
+      if (showBootToast && resumableSpot) {
+        const stillDifferent = isMeaningfullyDifferentSpot(resumableSpot, {
+          ringName: currentRingName,
+          preset: currentPreset,
+          pos: m.pos,
+        });
+        if (!stillDifferent) {
+          showBootToast = false;
+          canPersistLiveSpot = true;
+        }
+        renderUi();
+      }
+      return;
+    }
     const movedFromInitial =
-      latestPos === null ||
+      m.pos.ts0 !== latestPos.ts0 ||
       Math.hypot(m.pos.s - latestPos.s, m.pos.u - latestPos.u, m.pos.h - latestPos.h) >= 2;
     latestPos = m.pos;
     latestLook = m.look;
-    if (m.mode === 'fly' || m.mode === 'walk') currentMode = m.mode;
     if (movedFromInitial) {
       canPersistLiveSpot = true;
       tracker.scheduleSave();
