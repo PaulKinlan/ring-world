@@ -121,7 +121,8 @@ export async function runRemote(
       'ARCWARD_ACCESS_CLIENT_ID and ARCWARD_ACCESS_CLIENT_SECRET must not contain control characters.',
     );
   }
-  const secrets = [id, secret];
+  // Longest first, so a token that contains the other is replaced whole, not around it.
+  const secrets = [id, secret].sort((x, y) => y.length - x.length);
   const url = remoteUrl(a);
   const safeUrl = sanitizeUrlForError(url);
   const resolvedTimeoutMs =
@@ -171,8 +172,9 @@ export async function runRemote(
   try {
     parsed = JSON.parse(text);
   } catch {
+    // Redact before truncating: a secret straddling the cut would otherwise leave its prefix.
     throw new RemoteError(
-      `${safeUrl}: HTTP ${res.status}, not JSON: ${redactSecrets(text.slice(0, 200), secrets)}`,
+      `${safeUrl}: HTTP ${res.status}, not JSON: ${redactSecrets(text, secrets).slice(0, 200)}`,
     );
   }
   const body =
@@ -181,13 +183,11 @@ export async function runRemote(
       : null;
   if (!res.ok) {
     const rawErr = body?.error;
-    const rawDetail =
+    const detail =
       rawErr === undefined
-        ? text.slice(0, 200)
-        : typeof rawErr === 'string'
-          ? rawErr
-          : JSON.stringify(rawErr);
-    throw new RemoteError(`${safeUrl}: HTTP ${res.status}: ${redactSecrets(rawDetail, secrets)}`);
+        ? redactSecrets(text, secrets).slice(0, 200)
+        : redactSecrets(typeof rawErr === 'string' ? rawErr : JSON.stringify(rawErr), secrets);
+    throw new RemoteError(`${safeUrl}: HTTP ${res.status}: ${detail}`);
   }
   if (!body) {
     throw new RemoteError(`${safeUrl}: expected a JSON object response`);

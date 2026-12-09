@@ -196,13 +196,67 @@ describe('runRemote', () => {
       ),
     ).rejects.toThrow(ArgError);
 
-    // Timeout values > 2^31-1 ms do not wrap setTimeout to 1 ms and fire prematurely.
-    const okFast = await runRemote(
-      args('errors', '--remote'),
-      tokenEnv,
-      fake(200, { rows: [] }).fn,
-      1e12,
+    // Timeout values > 2^31-1 ms do not wrap setTimeout to 1 ms and fire prematurely: Node turns
+    // an over-range delay into 1 ms, which would abort this 30 ms response if the cap were missing.
+    const slowOk = (_url: string, init: RequestInit) =>
+      new Promise<Response>((resolve, reject) => {
+        const t = setTimeout(
+          () => resolve(new Response(JSON.stringify({ rows: [] }), { status: 200 })),
+          30,
+        );
+        init.signal?.addEventListener(
+          'abort',
+          () => {
+            clearTimeout(t);
+            reject(init.signal?.reason ?? new DOMException('aborted', 'AbortError'));
+          },
+          { once: true },
+        );
+      });
+    const okSlow = await runRemote(args('errors', '--remote'), tokenEnv, slowOk, 1e12);
+    expect(okSlow).toBe('No errors.');
+  });
+
+  it('redacts secrets before truncating error text, and replaces the longer token first', async () => {
+    const secret = 'straddling-secret-token-0123456789';
+    const env = {
+      ARCWARD_ACCESS_CLIENT_ID: 'client-id.access',
+      ARCWARD_ACCESS_CLIENT_SECRET: secret,
+    };
+    const messageOf = async (status: number, body: unknown, e = env) => {
+      try {
+        await runRemote(args('errors', '--remote'), e, fake(status, body).fn);
+      } catch (err) {
+        expect(err).toBeInstanceOf(RemoteError);
+        return (err as Error).message;
+      }
+      throw new Error('expected runRemote to reject');
+    };
+
+    // The secret starts at character 190 and crosses the 200-character cut.
+    const pad = 'x'.repeat(190);
+    const notJson = await messageOf(500, `${pad}${secret} tail`);
+    expect(notJson).toContain('not JSON');
+    expect(notJson).not.toContain(secret.slice(0, 10));
+    expect(notJson).toContain('[REDACT');
+
+    // A JSON error body with no `error` field is shown as text, cut to 200 characters.
+    const noErrField = await messageOf(500, { detail: `${pad.slice(0, 178)}${secret}` });
+    expect(noErrField).not.toContain(secret.slice(0, 10));
+
+    // When one token contains the other, the longer is redacted whole, leaving no tail.
+    const nested = {
+      ARCWARD_ACCESS_CLIENT_ID: 'nested',
+      ARCWARD_ACCESS_CLIENT_SECRET: 'nested-and-much-longer-secret',
+    };
+    const nestedMsg = await messageOf(
+      500,
+      {
+        error: `bad ${nested.ARCWARD_ACCESS_CLIENT_SECRET} for ${nested.ARCWARD_ACCESS_CLIENT_ID}`,
+      },
+      nested,
     );
-    expect(okFast).toBe('No errors.');
+    expect(nestedMsg).not.toContain('-and-much-longer-secret');
+    expect(nestedMsg).not.toContain('nested');
   });
 });
