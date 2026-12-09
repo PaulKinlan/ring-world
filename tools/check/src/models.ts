@@ -82,8 +82,9 @@ export function parseSourceMd(
   text: string,
   relPath: string,
 ): { meta?: SourceMeta; errors: string[] } {
+  const safeText = typeof text === 'string' ? text : '';
   const fields = new Map<string, string>();
-  for (const line of text.split(/\r?\n/)) {
+  for (const line of safeText.split(/\r?\n/)) {
     const m = /^\s*(?:[-*]\s*)?([A-Za-z][A-Za-z0-9 _-]*)\s*:\s*(.*)$/.exec(line);
     if (m?.[1]) {
       fields.set(m[1].trim().toLowerCase(), (m[2] ?? '').trim());
@@ -129,8 +130,20 @@ function inspectRuntimeGlb(
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   if (dv.getUint32(0, true) !== GLB_MAGIC) return { errors: [`${relPath}: invalid GLB magic`] };
   if (dv.getUint32(4, true) !== 2) return { errors: [`${relPath}: unsupported glTF version`] };
+  const totalLen = dv.getUint32(8, true);
+  if (totalLen !== bytes.byteLength) {
+    return {
+      errors: [
+        `${relPath}: GLB header length ${totalLen} does not match ${bytes.byteLength} bytes`,
+      ],
+    };
+  }
   const jsonLen = dv.getUint32(12, true);
-  if (dv.getUint32(16, true) !== CHUNK_JSON || 20 + jsonLen > bytes.byteLength) {
+  if (
+    dv.getUint32(16, true) !== CHUNK_JSON ||
+    jsonLen % 4 !== 0 ||
+    20 + jsonLen > bytes.byteLength
+  ) {
     return { errors: [`${relPath}: invalid GLB JSON chunk`] };
   }
   let gltf: unknown;
@@ -290,7 +303,7 @@ export function checkModels(root: string): string[] {
     }
 
     const hash8 = sha256Prefix8(bytes);
-    if (!glbName.includes(`.${hash8}.glb`)) {
+    if (!glbName.endsWith(`.${hash8}.glb`)) {
       errors.push(
         `${relGlb}: filename hash does not match SHA-256 prefix '${hash8}' (re-run \`pnpm models import\`)`,
       );
@@ -309,7 +322,22 @@ export function checkModels(root: string): string[] {
     } else {
       for (let i = 0; i < MODEL_LOD_COUNT; i++) {
         const lod = glbInfo.summary.lods[i];
-        const tris = Math.floor((lod?.indexCount ?? 0) / 3);
+        const firstIdx = lod?.firstIndex ?? Number.NaN;
+        const idxCount = lod?.indexCount ?? Number.NaN;
+        if (
+          !Number.isInteger(firstIdx) ||
+          firstIdx < 0 ||
+          firstIdx % 3 !== 0 ||
+          !Number.isInteger(idxCount) ||
+          idxCount <= 0 ||
+          idxCount % 3 !== 0
+        ) {
+          errors.push(
+            `${relGlb}: LOD ${i} has invalid index range (${String(firstIdx)} + ${String(idxCount)})`,
+          );
+          continue;
+        }
+        const tris = idxCount / 3;
         const maxTris = limits.maxTrianglesPerLod[i] as number;
         if (tris > maxTris) {
           errors.push(
@@ -341,6 +369,10 @@ export function checkModels(root: string): string[] {
       continue;
     }
     const id = rawEntry.id;
+    if (seenManifestIds.has(id)) {
+      errors.push(`assets/models/manifest.json: duplicate entry for model '${id}'`);
+      continue;
+    }
     seenManifestIds.add(id);
     const actual = byId.get(id);
     if (!actual) {

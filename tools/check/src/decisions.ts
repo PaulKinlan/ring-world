@@ -57,6 +57,7 @@ function parseDecisionHeader(text: string): DecisionHeader {
  * that an agent's proposal is "awaiting Paul" or "for Paul to accept".
  */
 export function attributesPaulAsDecider(decidedBy: string): boolean {
+  if (typeof decidedBy !== 'string') return false;
   const trimmed = decidedBy.trim();
   if (!trimmed) return false;
   // Inspect the primary decider clause before any trailing "; proposed by ..." / "awaiting Paul" note.

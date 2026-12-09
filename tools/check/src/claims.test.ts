@@ -228,4 +228,20 @@ describe('pnpm tasks --claims analyzer (#1119)', () => {
     ]);
     expect(() => resolveTaskOwns(tasks, 'no-such-task')).toThrow(/Unknown task id/);
   });
+
+  it('normalizes Windows paths and guards nullish inputs and invalid claim timestamps', () => {
+    expect(
+      pathMatchesPattern('packages\\render\\src\\post\\pass.ts', 'packages/render/src/post/**'),
+    ).toBe(true);
+    expect(pathMatchesPattern(null as unknown as string, 'packages/render/**')).toBe(false);
+    expect(extractLinkedIssues(null as unknown as string)).toEqual([]);
+    expect(findFileOverlaps(null as unknown as OpenPrInfo[])).toEqual([]);
+    expect(checkPathsAgainstPrs(null as unknown as string[], [])).toEqual([]);
+
+    const latest = parseLatestClaim([
+      { body: '[agent-bad] Claimed with bad date', createdAt: 'not-a-date' },
+      { body: '[agent-good] Claimed with valid date', createdAt: '2026-12-09T04:50:00Z' },
+    ]);
+    expect(latest?.claimant).toBe('agent-good');
+  });
 });
