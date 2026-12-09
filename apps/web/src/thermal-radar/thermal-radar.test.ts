@@ -106,7 +106,8 @@ function makeStubNode(tagName: string): StubNode {
       node.listeners.get(type)?.delete(fn);
     },
     dispatchEvent(ev) {
-      const set = node.listeners.get('click');
+      const type = (ev as { type?: string })?.type ?? 'click';
+      const set = node.listeners.get(type);
       if (set) {
         for (const fn of set) fn(ev);
       }
@@ -409,6 +410,32 @@ describe('thermal-radar deterministic sampler, Canvas 2D scope, and #5106 HUD', 
       timeS: 42_500,
     });
     expect(ctrl.getSnapshot()?.ringKey).toBe(ringKey(cinderSpec));
+
+    // HUD keydown boundary stops Space/arrows from bubbling to game jump while passing Escape & Shift+T.
+    let spaceStopped = false;
+    hud?.dispatchEvent({
+      type: 'keydown',
+      code: 'Space',
+      shiftKey: false,
+      stopPropagation: () => {
+        spaceStopped = true;
+      },
+    } as unknown as KeyboardEvent);
+    expect(spaceStopped).toBe(true);
+
+    let toggleStopped = false;
+    hud?.dispatchEvent({
+      type: 'keydown',
+      code: THERMAL_RADAR_TOGGLE_KEY,
+      shiftKey: true,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      stopPropagation: () => {
+        toggleStopped = true;
+      },
+    } as unknown as KeyboardEvent);
+    expect(toggleStopped).toBe(false);
 
     // Shift+T toggles HUD visibility cleanly.
     let prevented = false;

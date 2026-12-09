@@ -345,9 +345,18 @@ export function createThermalRadarUi(
     }
   };
 
+  const onHudKeyDown = (e: KeyboardEvent) => {
+    if (!e) return;
+    const isEscape = e.code === 'Escape' || e.key === 'Escape';
+    const isToggle = e.code === 'KeyT' && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey;
+    if (isEscape || isToggle) return;
+    e.stopPropagation();
+  };
+
   toggleButton.addEventListener('click', onToggleClick);
   rangeButton.addEventListener('click', onRangeClick);
   orientButton.addEventListener('click', onOrientClick);
+  hud.addEventListener('keydown', onHudKeyDown);
 
   doc.body.append(hud);
   syncVisibility();
@@ -420,6 +429,7 @@ export function createThermalRadarUi(
     destroy() {
       if (destroyed) return;
       destroyed = true;
+      hud.removeEventListener('keydown', onHudKeyDown);
       toggleButton.removeEventListener('click', onToggleClick);
       rangeButton.removeEventListener('click', onRangeClick);
       orientButton.removeEventListener('click', onOrientClick);
