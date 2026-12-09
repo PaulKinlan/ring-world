@@ -341,9 +341,11 @@ export class FaunaPass implements RenderPass {
     if (visible <= 0) return;
 
     const timeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
-    const animTime = timeS % 1024;
+    // `#paramsData` is a Float32Array: compare against the f32-rounded values, or a time or
+    // distance that is not exactly representable in f32 would miss the cache every frame.
+    const animTime = Math.fround(timeS % 1024);
     const motionScale = this.#reducedMotion ? 0 : 1;
-    const drawDist = this.#drawDistanceM;
+    const drawDist = Math.fround(this.#drawDistanceM);
     if (
       this.#paramsData[0] !== animTime ||
       this.#paramsData[1] !== motionScale ||

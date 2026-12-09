@@ -38,8 +38,18 @@ Owned files: `packages/render/src/fauna/{fauna.wgsl,pass.ts,fauna.test.ts}` and
   `dot(N,L) + dot(N,V) > 0 || |L+V|^2 <= 1e-8`, which is the exact sign condition for
   `dot(N, normalize(L+V)) > 0`. The half vector, its `inverseSqrt` and the `pow` are only
   computed inside `sh > 0`.
-- The `sin()` hash for weathering speckle only runs when `matMeta.y > 1e-4`. When it is
-  skipped, `weatherDarken` is exactly `1.0`, as before.
+- The `sin()` hash for weathering speckle only runs when `matMeta.y > 1e-4`; otherwise
+  `weatherDarken` is `1.0`. This is exact only for `y = 0`. For `0 < y <= 1e-4`, main gave
+  `1 - y * 0.24 * s`, which differs from 1.0 by at most `2.4e-5`, below fp16 resolution
+  near 1.
+- Not exact by construction either:
+  - Direct light and specular are skipped when `sunVis` is in `(0, 1e-5]`. Main added a
+    tiny nonzero term there.
+  - The direct and specular products are re-associated
+    (`ndotl * 1.9 * sunLit` against main's `ndotl * 1.9 * sunVis * sh`).
+  - The fragment shader trusts the interpolated normal without re-normalizing it.
+  All of this is why the Building result below is reported as fp16 parity on Metal 3,
+  not as bit-exact.
 
 ### Fauna only
 
@@ -57,6 +67,11 @@ Owned files: `packages/render/src/fauna/{fauna.wgsl,pass.ts,fauna.test.ts}` and
   `#paramsData.fill(NaN)` in `init()`, and `queue.writeBuffer` only when
   `animTime`/`motionScale`/`drawDist` differ. With reduced motion on, or with time paused,
   no redundant writes are made.
+- Both passes compare against `Math.fround(...)` values. `#paramsData` is a
+  `Float32Array`, so comparing it with raw f64 values missed the cache on every frame for
+  any value that is not exact in f32. For example, `BuildingPass` `fadeStart` at the default
+  240 m is 211.2 m, so main re-uploaded `building-params` every frame. The audit of `#2203`
+  caught this.
 
 ## Measurements (Apple M4 Pro, Metal 3, `--headless` Chromium)
 
@@ -112,8 +127,10 @@ These come from separate single runs with `n=16`, so they are noisier than the A
 - `pnpm --filter @arcward/render exec vitest --project chromium-isolated run src/fauna/pass.browser.test.ts src/building/pass.browser.test.ts`: `2/2` files, `5/5` tests PASS on Metal 3.
 - `pnpm --filter @arcward/render exec vitest --project node run`: `139/139` files, `911/911` tests PASS.
 - New Node tests:
-  - `fauna.test.ts`: `fauna-params` writes are cached; reduced motion and draw distance
-    each invalidate the cache once; `destroy()` then `init()` re-uploads.
+  - `fauna.test.ts`: `fauna-params` writes are cached. Reduced motion and draw distance
+    each invalidate the cache once. A paused clock at `0.1 s` (not exact in f32) still hits
+    the cache. `destroy()` then `init()` re-uploads.
+  - `building.test.ts`: unchanged params with the 211.2 m `fadeStart` hit the cache.
   - Shader text checks in both packages: no `discard;`, the VS `if (distFade <= 0.01)`
     cull, the `ambientSampleParams.x > 0.0` gate, and the fauna `rawNdotL > -0.35` and
     building `matMeta.y > 1e-4` gates. Every existing guard substring is still present.

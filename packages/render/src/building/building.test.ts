@@ -483,6 +483,17 @@ describe('BuildingPass depthReadOnly safety, TAA dynres viewport, re-init, and W
     expect(data2?.[0]).toBe(240);
     expect(data2?.[1]).toBeCloseTo(240 * 0.88, 3);
 
+    // 3. fadeStart = 240 * 0.88 = 211.2 is not exact in f32: unchanged params must still hit
+    // the cache instead of re-uploading every frame.
+    const countParams = () =>
+      (dev2.device.queue.writeBuffer as ReturnType<typeof vi.fn>).mock.calls.filter(
+        (c) => (c[0] as { label?: string })?.label === 'building-params',
+      ).length;
+    const before = countParams();
+    pass.encode(makeCtx(enc2));
+    pass.encode(makeCtx(enc2));
+    expect(countParams()).toBe(before);
+
     pass.destroy();
   });
 });

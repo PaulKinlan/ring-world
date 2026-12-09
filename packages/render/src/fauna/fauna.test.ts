@@ -573,12 +573,20 @@ describe('render-fauna (#1304, ?flags=fauna)', () => {
       pass.encode(ctx);
       expect(paramsWrites.length).toBe(3);
 
+      // A paused clock at a time that is not exact in f32 (0.1 s) must still hit the cache.
+      const pausedCtx = { ...ctx, timeS: 0.1 } as unknown as FrameContext;
+      pass.encode(pausedCtx);
+      expect(paramsWrites.length).toBe(4);
+      pass.encode(pausedCtx);
+      pass.encode(pausedCtx);
+      expect(paramsWrites.length).toBe(4);
+
       // destroy()->init() resets cache so identical params re-upload to fresh buffer.
       pass.destroy();
       const dev2 = makeDevice();
       await pass.init(dev2, small);
       pass.encode(ctx);
-      expect(paramsWrites.length).toBe(4);
+      expect(paramsWrites.length).toBe(5);
 
       pass.destroy();
     } finally {
