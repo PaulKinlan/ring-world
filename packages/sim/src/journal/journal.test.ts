@@ -1,0 +1,332 @@
+import type { RingKey, RingPos, RingSpec } from '@arcward/core';
+import { TILE_BASE_M } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
+import { describe, expect, it } from 'vitest';
+import { createWorld } from '../core/world.ts';
+import {
+  glyphDecodeProgress,
+  isValidJournalBuilderGlyph,
+  isValidJournalEntryKind,
+  isValidJournalFieldTag,
+  sanitizeJournalSectorCode,
+  sanitizeJournalTags,
+} from './catalog.ts';
+import { FieldJournalLog } from './log.ts';
+import {
+  exportWorldJournalSnapshot,
+  fieldJournalEnabled,
+  getWorldFieldJournal,
+  getWorldJournalSummary,
+  importWorldJournalSnapshot,
+  listWorldJournalEntries,
+  recordWorldJournalEntry,
+  recordWorldProvinceVisit,
+  removeWorldJournalEntry,
+  setWorldJournalTags,
+  stepFieldJournal,
+  toggleWorldJournalPin,
+} from './state.ts';
+import {
+  FIELD_JOURNAL_FLAG,
+  FIELD_JOURNAL_SNAPSHOT_VERSION,
+  JOURNAL_BUILDER_GLYPHS,
+  JOURNAL_ENTRY_KINDS,
+  JOURNAL_FIELD_TAGS,
+  JOURNAL_GLYPH_DECODE_THRESHOLD,
+  MAX_JOURNAL_ENTRIES_PER_RING,
+  MAX_JOURNAL_TAGS_PER_ENTRY,
+} from './types.ts';
+
+const TEST_RING_KEY = 'ring-test-journal-01' as RingKey;
+const CIRC_M = 262_144; // 4096 tiles * 64 m
+
+function makeRing(seed = 1): RingSpec {
+  return {
+    name: `journal-ring-${seed}`,
+    seed,
+    ringClass: 'bishop',
+    radiusM: CIRC_M / (2 * Math.PI),
+    circumferenceM: CIRC_M,
+    widthM: 20_000,
+    rimWallHeightM: 40_000,
+    gravityG: 1,
+    spinMps: 3_131,
+    starClass: 'G',
+    dayNight: { kind: 'squares', count: 20, periodS: 86_400 },
+    atmosphere: { density: 1, scaleHeightM: 8_500 },
+    condition: 'weathered',
+  } as unknown as RingSpec;
+}
+
+function makeWorld(ring: RingSpec, flags: readonly string[] = []) {
+  const world = createWorld(flags);
+  world.ring = ring;
+  return world;
+}
+
+function pos(ts0: number, s: number, u = 0, h = 10): RingPos {
+  return { ts0, s, u, h };
+}
+
+describe('packages/sim/src/journal (#1109)', () => {
+  it('enforces closed catalogs and rejects prototype pollution and arbitrary free text', () => {
+    for (const k of JOURNAL_ENTRY_KINDS) expect(isValidJournalEntryKind(k)).toBe(true);
+    for (const t of JOURNAL_FIELD_TAGS) expect(isValidJournalFieldTag(t)).toBe(true);
+    for (const g of JOURNAL_BUILDER_GLYPHS) expect(isValidJournalBuilderGlyph(g)).toBe(true);
+
+    for (const bad of ['__proto__', 'constructor', 'toString', 'free-text note', '', null, 42]) {
+      expect(isValidJournalEntryKind(bad)).toBe(false);
+      expect(isValidJournalFieldTag(bad)).toBe(false);
+      expect(isValidJournalBuilderGlyph(bad)).toBe(false);
+    }
+
+    expect(sanitizeJournalSectorCode('tavu-mirel')).toBe('tavu-mirel');
+    expect(sanitizeJournalSectorCode('TAVU-MIREL')).toBe('tavu-mirel');
+    expect(sanitizeJournalSectorCode('tavu/evil')).toBe('');
+    expect(sanitizeJournalSectorCode('tavu--mirel')).toBe('');
+    expect(sanitizeJournalSectorCode('a'.repeat(41))).toBe('');
+
+    const tags = sanitizeJournalTags([
+      'vista',
+      'vista',
+      '__proto__',
+      'water-source',
+      'shelter',
+      'cavern',
+      'hazard',
+    ]);
+    expect(tags).toEqual(['vista', 'water-source', 'shelter', 'cavern']);
+    expect(tags.length).toBe(MAX_JOURNAL_TAGS_PER_ENTRY);
+
+    expect(glyphDecodeProgress(0)).toBe(0);
+    expect(glyphDecodeProgress(Number.NaN)).toBe(0);
+    expect(glyphDecodeProgress(1)).toBeCloseTo(1 / JOURNAL_GLYPH_DECODE_THRESHOLD, 6);
+    expect(glyphDecodeProgress(JOURNAL_GLYPH_DECODE_THRESHOLD + 5)).toBe(1);
+  });
+
+  it('records entries, deduplicates province visits, tracks builder glyph decoding, and queries across s=0 seam', () => {
+    const log = new FieldJournalLog(TEST_RING_KEY, CIRC_M);
+
+    const p1 = log.recordProvinceVisit(7, pos(0, 12, 100, 25), 10, {
+      sectorCode: 'tavu-mirel',
+      tags: ['vista'],
+    });
+    expect(p1?.ok).toBe(true);
+    expect(log.recordProvinceVisit(7, pos(0, 15, 100, 25), 12)).toBeNull();
+
+    // Place a marking just before the s = 0 seam (tile 4095, s = 54 -> 10 m before s = 0)
+    // and a landmark far away at tile 500.
+    const nearSeam = log.recordEntry({
+      kind: 'marking',
+      pos: pos(CIRC_M / TILE_BASE_M - 1, 54, 0, 10),
+      glyph: 'station',
+      tags: ['glyph-sighting', 'builder-ruin'],
+      simTimeS: 20,
+    });
+    expect(nearSeam.ok).toBe(true);
+
+    const farLandmark = log.recordEntry({
+      kind: 'landmark',
+      pos: pos(500, 0, 0, 10),
+      glyph: 'station',
+      tags: ['builder-ruin'],
+      simTimeS: 25,
+    });
+    expect(farLandmark.ok).toBe(true);
+
+    const thirdStation = log.recordEntry({
+      kind: 'survey',
+      pos: pos(0, 18, 0, 10),
+      glyph: 'station',
+      distanceM: 420,
+      simTimeS: 30,
+    });
+    expect(thirdStation.ok).toBe(true);
+
+    const summary = log.summary();
+    expect(summary.totalEntries).toBe(4);
+    expect(summary.visitedProvinceCount).toBe(1);
+    expect(summary.visitedProvinces).toEqual([7]);
+    expect(summary.glyphSightings.station).toBe(3);
+    expect(summary.decodedGlyphCount).toBe(1);
+
+    // Query nearest from (ts0 = 0, s = 2, u = 0, h = 10): seam-wrapped entry is only 12 m away!
+    const nearest = log.queryEntries(
+      { sort: 'nearest', maxDistM: 50 },
+      { circumferenceM: CIRC_M },
+      pos(0, 2, 0, 10),
+    );
+    expect(nearest.length).toBe(2);
+    expect(nearest[0]?.entry.kind).toBe('marking');
+    expect(nearest[0]?.distanceM).toBeCloseTo(12, 6);
+    expect(nearest[1]?.entry.kind).toBe('survey');
+    expect(nearest[1]?.distanceM).toBeCloseTo(16, 6);
+
+    // Pin toggle, tag update, and removal.
+    if (thirdStation.ok) {
+      const pinned = log.togglePinned(thirdStation.entry.id);
+      expect(pinned?.pinned).toBe(true);
+      const retagged = log.setEntryTags(thirdStation.entry.id, ['rim-view', 'high-ridge']);
+      expect(retagged?.tags).toEqual(['rim-view', 'high-ridge']);
+      expect(log.queryEntries({ pinnedOnly: true }).length).toBe(1);
+      expect(log.removeEntry(thirdStation.entry.id)).toBe(true);
+      expect(log.removeEntry(thirdStation.entry.id)).toBe(false);
+    }
+  });
+
+  it('preserves pinned entries on capacity eviction and rejects snapshots atomically on corruption', () => {
+    const log = new FieldJournalLog(TEST_RING_KEY, CIRC_M);
+
+    const pinnedFirst = log.recordEntry({
+      kind: 'postcard',
+      pos: pos(1, 5, 0, 12),
+      pinned: true,
+      simTimeS: 1,
+    });
+    expect(pinnedFirst.ok).toBe(true);
+
+    const unpinnedSecond = log.recordEntry({
+      kind: 'survey',
+      pos: pos(2, 5, 0, 12),
+      pinned: false,
+      simTimeS: 2,
+    });
+    expect(unpinnedSecond.ok).toBe(true);
+
+    for (let i = 2; i < MAX_JOURNAL_ENTRIES_PER_RING; i++) {
+      const r = log.recordEntry({ kind: 'survey', pos: pos(i, 1, 0, 10), simTimeS: i + 1 });
+      expect(r.ok).toBe(true);
+    }
+    expect(log.size).toBe(MAX_JOURNAL_ENTRIES_PER_RING);
+
+    // Next insert must evict the oldest UNPINNED entry (`unpinnedSecond`), keeping `pinnedFirst`.
+    const overflow = log.recordEntry({
+      kind: 'cairn',
+      pos: pos(10, 0, 0, 10),
+      simTimeS: 999,
+    });
+    expect(overflow.ok).toBe(true);
+    if (overflow.ok && unpinnedSecond.ok && pinnedFirst.ok) {
+      expect(overflow.evictedId).toBe(unpinnedSecond.entry.id);
+      expect(log.get(pinnedFirst.entry.id)).toBeDefined();
+      expect(log.get(unpinnedSecond.entry.id)).toBeUndefined();
+    }
+
+    // Valid snapshot round-trip.
+    const snap = log.exportSnapshot();
+    const copy = new FieldJournalLog(TEST_RING_KEY, CIRC_M);
+    expect(copy.importSnapshot(structuredClone(snap))).toBe(true);
+    expect(copy.size).toBe(log.size);
+    expect(copy.nextSeq).toBe(log.nextSeq);
+
+    // Corrupt snapshots fail atomically without mutating live log.
+    const beforeCount = copy.size;
+    expect(copy.importSnapshot(null)).toBe(false);
+    expect(copy.importSnapshot({ ...snap, version: 99 })).toBe(false);
+    expect(copy.importSnapshot({ ...snap, ringKey: 'wrong-ring' })).toBe(false);
+    expect(copy.importSnapshot({ ...snap, distanceTraveledM: Number.NaN })).toBe(false);
+    expect(
+      copy.importSnapshot({
+        ...snap,
+        entries: [{ ...snap.entries[0], kind: 'free-text' }],
+      }),
+    ).toBe(false);
+    expect(
+      copy.importSnapshot({
+        ...snap,
+        entries: [{ ...snap.entries[0], pos: { ts0: 0, s: Number.POSITIVE_INFINITY, u: 0, h: 0 } }],
+      }),
+    ).toBe(false);
+    expect(copy.size).toBe(beforeCount);
+    expect(snap.version).toBe(FIELD_JOURNAL_SNAPSHOT_VERSION);
+  });
+
+  it('stays strictly inert when ?flags=field-journal is off and isolates per-ring state + odometer teleports', () => {
+    const ringA = makeRing(1);
+    const ringB = makeRing(2);
+
+    const worldOff = makeWorld(ringA);
+    expect(fieldJournalEnabled(worldOff)).toBe(false);
+    expect(getWorldFieldJournal(worldOff)).toBeNull();
+    expect(recordWorldJournalEntry(worldOff, { kind: 'survey', pos: pos(0, 0) })).toEqual({
+      ok: false,
+      reason: 'disabled',
+    });
+    stepFieldJournal(worldOff);
+    expect(getWorldJournalSummary(worldOff)).toBeNull();
+
+    const worldOn = makeWorld(ringA, [FIELD_JOURNAL_FLAG]);
+    expect(fieldJournalEnabled(worldOn)).toBe(true);
+
+    // Walk 12 m along +s -> counted; teleport 2000 m -> ignored by odometer!
+    worldOn.view.pos = pos(0, 0, 0, 10);
+    stepFieldJournal(worldOn);
+    worldOn.view.pos = pos(0, 12, 0, 10);
+    stepFieldJournal(worldOn);
+    worldOn.view.pos = pos(40, 0, 0, 10);
+    stepFieldJournal(worldOn);
+
+    const sumA = getWorldJournalSummary(worldOn);
+    expect(sumA?.distanceTraveledM).toBeCloseTo(12, 6);
+
+    const visit = recordWorldProvinceVisit(worldOn, 3, pos(0, 12, 0, 10), { tags: ['vista'] });
+    expect(visit?.ok).toBe(true);
+    const rec = recordWorldJournalEntry(worldOn, {
+      kind: 'postcard',
+      pos: pos(0, 12, 0, 10),
+      glyph: 'water',
+    });
+    expect(rec.ok).toBe(true);
+    if (rec.ok) {
+      expect(toggleWorldJournalPin(worldOn, rec.entry.id)?.pinned).toBe(true);
+      expect(setWorldJournalTags(worldOn, rec.entry.id, ['rim-view'])?.tags).toEqual(['rim-view']);
+      expect(listWorldJournalEntries(worldOn, { kind: 'postcard' }).length).toBe(1);
+    }
+
+    const snapA = exportWorldJournalSnapshot(worldOn);
+    expect(snapA).not.toBeNull();
+
+    // Hot-swap ring resets active journal cleanly and rejects ringA snapshot on ringB.
+    worldOn.ring = ringB;
+    expect(getWorldJournalSummary(worldOn)?.totalEntries).toBe(0);
+    expect(importWorldJournalSnapshot(worldOn, snapA)).toBe(false);
+
+    // Swap back to ringA and re-import cleanly.
+    worldOn.ring = ringA;
+    expect(importWorldJournalSnapshot(worldOn, snapA)).toBe(true);
+    expect(getWorldJournalSummary(worldOn)?.totalEntries).toBe(2);
+    if (rec.ok) {
+      expect(removeWorldJournalEntry(worldOn, rec.entry.id)).toBe(true);
+    }
+  });
+
+  it('meets < 0.005 ms idle and < 0.05 ms active (512 entries) CPU budgets via measureBudget', async () => {
+    const ring = makeRing(9);
+    const worldOff = makeWorld(ring);
+    const worldOn = makeWorld(ring, [FIELD_JOURNAL_FLAG]);
+    for (let i = 0; i < MAX_JOURNAL_ENTRIES_PER_RING; i++) {
+      recordWorldJournalEntry(worldOn, { kind: 'survey', pos: pos(i, 4, 0, 10), simTimeS: i });
+    }
+
+    const N = 2_000;
+    const idle = await measureBudget(() => {
+      for (let i = 0; i < N; i++) stepFieldJournal(worldOff);
+    });
+    const active = await measureBudget(() => {
+      for (let i = 0; i < N; i++) {
+        worldOn.view.pos.s = (i % 60) + 0.5;
+        stepFieldJournal(worldOn);
+      }
+    });
+
+    const idlePerTickMs = idle.normalisedMs / N;
+    const activePerTickMs = active.normalisedMs / N;
+    console.log(
+      `[field-journal] idle=${(idlePerTickMs * 1000).toFixed(3)} us/tick, active(512)=${(activePerTickMs * 1000).toFixed(3)} us/tick (factor=${idle.runnerFactor.toFixed(2)})`,
+    );
+
+    // Real budgets: idle < 0.005 ms, active < 0.05 ms (10x CI guard per AGENTS.md rule 9).
+    expect(idlePerTickMs).toBeLessThan(0.05);
+    expect(activePerTickMs).toBeLessThan(0.5);
+  });
+});
