@@ -296,4 +296,29 @@ describe('input guards (#734)', () => {
     expect(() => gradient2d(SEED, 1, 2, P, new Float64Array(2))).toThrow(RangeError);
     expect(() => warp2(SEED, 1, 2, O, 1, new Float64Array(2))).toThrow(RangeError);
   });
+
+  it('guards null Octaves/Periodic2/out, overflowing gain, non-safe-integer periods, and non-finite warp2 strength (#2077)', async () => {
+    const { wrap } = await import('./lattice.ts');
+
+    // Null Octaves, Periodic2, and out throw RangeError instead of TypeError.
+    expect(() => fbm2(SEED, 1, 2, null as unknown as Octaves)).toThrow(RangeError);
+    expect(() => ridged2(SEED, 1, 2, null as unknown as Octaves)).toThrow(RangeError);
+    expect(() => warp2(SEED, 1, 2, null as unknown as Octaves, 1, out)).toThrow(RangeError);
+    expect(() => warp2(SEED, 1, 2, O, 1, null as unknown as Float64Array)).toThrow(RangeError);
+    expect(() => warp2(SEED, 1, 2, O, Number.NaN, out)).toThrow(RangeError);
+    expect(() => warp2(SEED, 1, 2, O, Number.POSITIVE_INFINITY, out)).toThrow(RangeError);
+    expect(() => value2(SEED, 1, 2, null as unknown as Periodic2)).toThrow(RangeError);
+    expect(() => gradient2(SEED, 1, 2, null as unknown as Periodic2)).toThrow(RangeError);
+    expect(() => gradient2d(SEED, 1, 2, null as unknown as Periodic2, out)).toThrow(RangeError);
+    expect(() => gradient2d(SEED, 1, 2, P, null as unknown as Float64Array)).toThrow(RangeError);
+
+    // Overflowing gain (amp/norm -> Infinity) throws RangeError instead of returning NaN.
+    expect(() => fbm2(SEED, 1, 2, { ...O, gain: 1e100 })).toThrow(RangeError);
+    expect(() => ridged2(SEED, 1, 2, { ...O, gain: 1e100 })).toThrow(RangeError);
+
+    // Unsafe-integer periods (> MAX_SAFE_INTEGER) throw RangeError.
+    expect(() => wrap(1.5, 1e308)).toThrow(RangeError);
+    expect(() => fbm2(SEED, 1, 2, { ...O, firstPeriodX: 1e308 })).toThrow(RangeError);
+    expect(() => ridged2(SEED, 1, 2, { ...O, firstPeriodY: 1e308 })).toThrow(RangeError);
+  });
 });
