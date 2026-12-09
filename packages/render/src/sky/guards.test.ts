@@ -21,13 +21,14 @@ import {
   writeSkyCameraUniforms,
 } from './geometry.ts';
 import { skyLightFill } from './light-compat.ts';
+import { buildOneillCylinderRingSpec } from './oneill.ts';
 import {
   buildAlbedoMipLevels,
   generateStandInOverview,
   overviewMipCount,
   prepareOverviewBand,
 } from './overview.ts';
-import { createSkyPass } from './pass.ts';
+import { buildSkyShaderWgsl, createSkyPass, SKY_SHADER_WGSL } from './pass.ts';
 import { skyPresetById } from './presets.ts';
 import skyWgsl from './sky.wgsl?raw';
 
@@ -680,6 +681,107 @@ describe('render/sky Phase 2 specialization & early-out guards (#736)', () => {
       SKY_HAS_PLATES: 0,
     });
     expect(usedPipelines.length).toBe(4);
+    pass.destroy();
+  });
+
+  it('toggles shader-f16 conditionally in buildSkyShaderWgsl and specializes SKY_IS_CAPPED per ring', async () => {
+    expect(buildSkyShaderWgsl(false)).toBe(SKY_SHADER_WGSL);
+    expect(SKY_SHADER_WGSL).toContain('alias hf = f32;');
+    expect(SKY_SHADER_WGSL).toContain('override SKY_IS_CAPPED: bool = false;');
+    expect(SKY_SHADER_WGSL).toContain('let isCapped = SKY_IS_CAPPED && wallOverR < -0.5;');
+    expect(SKY_SHADER_WGSL).not.toContain('enable f16;');
+
+    const f16Wgsl = buildSkyShaderWgsl(true);
+    expect(f16Wgsl.startsWith('enable f16;\n')).toBe(true);
+    expect(f16Wgsl).toContain('alias hf = f16;');
+    expect(f16Wgsl).not.toContain('alias hf = f32;');
+    // Keep starLayer cell jitter lattice and galactic band normal dot exact in f32.
+    expect(f16Wgsl).toContain('let delta = f - vec3<f32>(jx, jy, jz);');
+    expect(f16Wgsl).toContain('let galLat = abs(dot(dIn, SKY_GAL_NORMAL));');
+
+    const great = skyPresetById('great').spec;
+    const capped = buildOneillCylinderRingSpec(great, 'island-three');
+    const shaderCodes: string[] = [];
+    const pipeConstants: Array<Record<string, number> | undefined> = [];
+
+    const makeDev = (withF16: boolean) =>
+      ({
+        features: new Set(withF16 ? ['shader-f16'] : []),
+        limits: { maxTextureDimension2D: 4096 },
+        createBindGroupLayout: () => ({}) as GPUBindGroupLayout,
+        createShaderModule: (desc: { code: string }) => {
+          shaderCodes.push(desc.code);
+          return {} as GPUShaderModule;
+        },
+        createPipelineLayout: () => ({}) as GPUPipelineLayout,
+        createBuffer: () => ({ destroy() {} }) as unknown as GPUBuffer,
+        createSampler: () => ({}) as GPUSampler,
+        createTexture: () =>
+          ({
+            createView: () => ({}) as GPUTextureView,
+            destroy() {},
+          }) as unknown as GPUTexture,
+        createBindGroup: () => ({}) as GPUBindGroup,
+        createRenderPipeline: (desc: GPURenderPipelineDescriptor) => {
+          pipeConstants.push(desc.fragment?.constants as Record<string, number> | undefined);
+          return { label: desc.label } as unknown as GPURenderPipeline;
+        },
+        createRenderPipelineAsync: async (desc: GPURenderPipelineDescriptor) => {
+          pipeConstants.push(desc.fragment?.constants as Record<string, number> | undefined);
+          return { label: desc.label } as unknown as GPURenderPipeline;
+        },
+        queue: { writeTexture() {}, writeBuffer() {} },
+      }) as unknown as GPUDevice;
+
+    const pass = createSkyPass();
+    await pass.init(makeDev(false), great);
+    expect(shaderCodes[0]).not.toContain('enable f16;');
+    expect(pipeConstants[0]?.SKY_IS_CAPPED).toBeUndefined();
+
+    await pass.init(makeDev(true), great);
+    expect(shaderCodes[1]?.startsWith('enable f16;\n')).toBe(true);
+
+    // Switching to closed O'Neill cylinder ring triggers SKY_IS_CAPPED: 1 specialization.
+    const encoder = {
+      beginRenderPass: () => ({
+        setPipeline() {},
+        setBindGroup() {},
+        draw() {},
+        end() {},
+      }),
+    } as unknown as GPUCommandEncoder;
+    pass.setRing(capped);
+    pass.encode({
+      ring: capped,
+      encoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view: { ...emptyViewState(), h: 100 },
+      timeS: 54_000,
+    } as unknown as FrameContext);
+    expect(pipeConstants.at(-1)?.SKY_IS_CAPPED).toBe(1);
+
+    // Option B banded O'Neill cylinder (bands = 6, ends = 'caps') also specializes SKY_IS_CAPPED: 1.
+    const cappedBanded = buildOneillCylinderRingSpec(great, 'island-three-banded');
+    const prevCount = pipeConstants.length;
+    pass.setRing(cappedBanded);
+    pass.encode({
+      ring: cappedBanded,
+      encoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view: { ...emptyViewState(), h: 100 },
+      timeS: 54_000,
+    } as unknown as FrameContext);
+    expect(pipeConstants.at(-1)?.SKY_IS_CAPPED).toBe(1);
+    expect(pipeConstants.length).toBeGreaterThanOrEqual(prevCount);
+    expect(f16Wgsl).toContain(
+      'let bandPairs = select(0.0, floor(max(-wallOverR - 1.0 + 0.5, 0.0)), isCapped);',
+    );
+    expect(f16Wgsl).toContain('vec3<f32>(surfaceCol)');
+    expect(f16Wgsl).toContain('surfaceCol = vec3<hf>(winEval.col);');
     pass.destroy();
   });
 });
