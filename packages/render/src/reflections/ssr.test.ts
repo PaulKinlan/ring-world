@@ -8,6 +8,7 @@ import {
   projectCamRel,
   reflectDirection,
   roughnessFade,
+  SSR_CLASSIFY_WGSL,
   SSR_RESOLVE_WGSL,
   SSR_WGSL,
   screenEdgeFade,
@@ -176,5 +177,14 @@ describe('quarter-trace temporal resolve kernel (#736)', () => {
     expect(quarter).toContain('let puv11 = uv11 - motion;');
     expect(quarter).toContain('let uv = (vec2<f32>(f32(px), f32(py)) + vec2<f32>(0.5)) * invRefl;');
     expect(quarter).not.toContain('uv00 + invRefl');
+    expect(quarter).toContain('textureGather(3, waterSurface, nearestSampler, gUv)');
+    expect(quarter).toContain('if (!(w00 || w10 || w01 || w11))');
+    expect(quarter).toContain('all(puv00 >= vec2<f32>(0.0)) && all(puv11 <= vec2<f32>(1.0))');
+  });
+
+  it('declares SSR specialization overrides and wet-only classify gate (#736)', () => {
+    expect(SSR_WGSL).toContain('override SSR_SAME_RES: bool = false;');
+    expect(SSR_CLASSIFY_WGSL).toContain('let wetOnly = sp.tile.w > 1.5;');
+    expect(SSR_CLASSIFY_WGSL).toContain('if (!wetOnly)');
   });
 });

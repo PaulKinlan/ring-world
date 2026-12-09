@@ -2,6 +2,51 @@
   "version": 1,
   "models": [
     {
+      "id": "craft/flycycle",
+      "kind": "craft",
+      "file": "craft/flycycle/flycycle.1e1e3804.glb",
+      "bytes": 317116,
+      "vertexCount": 8483,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 41676,
+          "maxDistanceM": 60
+        },
+        {
+          "firstIndex": 41676,
+          "indexCount": 12000,
+          "maxDistanceM": 220
+        },
+        {
+          "firstIndex": 53676,
+          "indexCount": 2400,
+          "maxDistanceM": 700
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -0.7968000173568726,
+          0,
+          -1.5
+        ],
+        "max": [
+          0.7968000173568726,
+          1.1007585525512695,
+          1.5
+        ],
+        "radius": 1.753028392791748
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "glass"
+      ]
+    },
+    {
       "id": "craft/personal-ship",
       "kind": "craft",
       "file": "craft/personal-ship/personal-ship.2e637171.glb",
