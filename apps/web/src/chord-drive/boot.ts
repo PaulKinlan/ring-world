@@ -159,10 +159,12 @@ function sampleTargetGround(
   }
   if (!ctx) return 0;
   const C = spec.circumferenceM;
+  if (!Number.isFinite(C) || C <= 0) return 0;
   const tiles = C / TILE_BASE_M;
-  const sNorm = floorMod((pos.ts0 + pos.s / TILE_BASE_M) / tiles, 1);
-  const halfW = spec.widthM * 0.5;
-  const uNorm = halfW > 0 ? Math.max(-1, Math.min(1, pos.u / halfW)) : 0;
+  const rawS = pos.ts0 + pos.s / TILE_BASE_M;
+  const sNorm = Number.isFinite(rawS) ? floorMod(rawS / tiles, 1) : 0;
+  const halfW = Number.isFinite(spec.widthM) ? spec.widthM * 0.5 : 0;
+  const uNorm = halfW > 0 && Number.isFinite(pos.u) ? Math.max(-1, Math.min(1, pos.u / halfW)) : 0;
   const coarse = sampleCoarse(ctx, sNorm, uNorm);
   return Number.isFinite(coarse.heightM) ? Math.max(0, coarse.heightM) : 0;
 }
@@ -253,14 +255,18 @@ export function buildChordPreviewPoints(
 ): readonly ChordArcPreviewPoint[] {
   const samples = plan.samples;
   if (!plan.valid || samples.length < 2) return [];
-  const yMin = Math.min(0, plan.launchPos.h, plan.targetPos.h);
-  const yMax = Math.max(yMin + 1, plan.apexAltM, plan.launchPos.h, plan.targetPos.h);
+  const launchH = Number.isFinite(plan.launchPos.h) ? plan.launchPos.h : 0;
+  const targetH = Number.isFinite(plan.targetPos.h) ? plan.targetPos.h : 0;
+  const apexAltM = Number.isFinite(plan.apexAltM) ? plan.apexAltM : 0;
+  const yMin = Math.min(0, launchH, targetH);
+  const yMax = Math.max(yMin + 1, apexAltM, launchH, targetH);
   const invSpan = 1 / (yMax - yMin);
   const pts: ChordArcPreviewPoint[] = new Array(samples.length);
   for (let i = 0; i < samples.length; i++) {
     const s = samples[i];
-    const x = s ? Math.max(0, Math.min(1, s.tNorm)) : 0;
-    const y = s ? Math.max(0, Math.min(1, (s.pos.h - yMin) * invSpan)) : 0;
+    const x = s && Number.isFinite(s.tNorm) ? Math.max(0, Math.min(1, s.tNorm)) : 0;
+    const h = s && Number.isFinite(s.pos.h) ? s.pos.h : yMin;
+    const y = Math.max(0, Math.min(1, (h - yMin) * invSpan));
     pts[i] = { x, y };
   }
   return pts;
@@ -314,7 +320,10 @@ export function attachChordDrive(
 
   const doc = opts.doc ?? globalThis.document;
   const win = opts.win ?? globalThis.window;
-  const pollMs = Math.max(16, opts.pollMs ?? CHORD_DRIVE_POLL_MS);
+  const pollMs =
+    typeof opts.pollMs === 'number' && Number.isFinite(opts.pollMs) && opts.pollMs >= 0
+      ? Math.max(16, opts.pollMs)
+      : CHORD_DRIVE_POLL_MS;
   const nowMs = opts.nowMs ?? (() => performance.now());
 
   let stopped = false;
@@ -327,6 +336,7 @@ export function attachChordDrive(
   let latestCraftEffectiveG: number | undefined;
   let latestReducedMotion = false;
   let currentSimMode: 'walk' | 'fly' = 'walk';
+  let preFlightMode: 'walk' | 'fly' | null = null;
 
   const scratchPlan: ChordHopPlan = createChordHopPlan();
   const scratchSamples: ChordArcSample[] = createChordArcSamples(CHORD_ARC_SAMPLES);
@@ -497,7 +507,11 @@ export function attachChordDrive(
       armedPreview = [];
     }
 
-    const showAbortNotice = nowMs() - lastAbortNoticeMs < 2_500;
+    const tNotice = nowMs();
+    const showAbortNotice =
+      Number.isFinite(tNotice) &&
+      Number.isFinite(lastAbortNoticeMs) &&
+      tNotice - lastAbortNoticeMs < 2_500;
     const phase: ChordDrivePhase = showAbortNotice
       ? 'abort'
       : aboveAirSlab
@@ -610,15 +624,21 @@ export function attachChordDrive(
     };
 
     app.sim?.send({ v: PROTOCOL_VERSION, type: 'teleport', pos: restorePos, look });
-    if (craftBridgeSeen && latestCraftTier === 'ship') {
-      currentSimMode = 'walk';
-      app.sim?.send({ v: PROTOCOL_VERSION, type: 'setMode', mode: 'walk' });
+    const restoreShip = craftBridgeSeen && latestCraftTier === 'ship';
+    const restoreMode = restoreShip ? 'walk' : preFlightMode;
+    preFlightMode = null;
+    if (restoreMode !== null) {
+      currentSimMode = restoreMode;
+      app.sim?.send({ v: PROTOCOL_VERSION, type: 'setMode', mode: restoreMode });
+    }
+    if (restoreShip) {
       app.sim?.send({ v: PROTOCOL_VERSION, type: 'setCraftTier', tier: 'ship' });
     }
     syncRenderCraftFx(false);
 
     if (kind === 'abort') {
-      lastAbortNoticeMs = nowMs();
+      const tAbort = nowMs();
+      lastAbortNoticeMs = Number.isFinite(tAbort) ? tAbort : 0;
     } else {
       lastAbortNoticeMs = -Infinity;
     }
@@ -675,23 +695,35 @@ export function attachChordDrive(
     syncRenderCraftFx(true);
 
     const tNow = nowMs();
-    if (chordState.phase !== prevPhase || tNow - lastFlightTelemetrySentMs >= 50) {
-      lastFlightTelemetrySentMs = tNow;
+    if (
+      chordState.phase !== prevPhase ||
+      !Number.isFinite(tNow) ||
+      tNow - lastFlightTelemetrySentMs >= 50
+    ) {
+      if (Number.isFinite(tNow)) lastFlightTelemetrySentMs = tNow;
       return sampleNow();
     }
     return lastDetail;
+  };
+
+  const computeStepDt = (): number => {
+    const t = nowMs();
+    if (!Number.isFinite(t)) return CHORD_DRIVE_STEP_S;
+    const dtS =
+      Number.isFinite(lastFrameMs) && lastFrameMs > 0 && t > lastFrameMs
+        ? Math.max(0.001, (t - lastFrameMs) * 0.001)
+        : CHORD_DRIVE_STEP_S;
+    lastFrameMs = t;
+    return dtS;
   };
 
   const scheduleNextFrame = (): void => {
     if (stopped || !isInActiveFlight()) return;
     if (win && typeof win.requestAnimationFrame === 'function') {
       rafId = win.requestAnimationFrame(() => {
+        rafId = 0;
         if (stopped || !isInActiveFlight()) return;
-        const t = nowMs();
-        const dtS =
-          lastFrameMs > 0 ? Math.max(0.001, (t - lastFrameMs) * 0.001) : CHORD_DRIVE_STEP_S;
-        lastFrameMs = t;
-        stepFrame(dtS);
+        stepFrame(computeStepDt());
         if (isInActiveFlight()) scheduleNextFrame();
       });
     }
@@ -737,11 +769,13 @@ export function attachChordDrive(
     lastAbortNoticeMs = -Infinity;
 
     // Pause sim craft/walk controller cleanly while chord-drive advances exact rotating-frame poses.
+    preFlightMode = curMode === 'fly' ? 'fly' : 'walk';
     currentSimMode = 'fly';
     app.sim?.send({ v: PROTOCOL_VERSION, type: 'setMode', mode: 'fly' });
     syncRenderCraftFx(true);
     sampleNow();
-    lastFrameMs = nowMs();
+    const tStart = nowMs();
+    lastFrameMs = Number.isFinite(tStart) ? tStart : 0;
     scheduleNextFrame();
     return true;
   };
@@ -842,7 +876,8 @@ export function attachChordDrive(
       abortChordDrive(chordState, chordState);
       stopFlightLoop();
     }
-    currentSimMode = next.mode;
+    preFlightMode = null;
+    currentSimMode = next.mode === 'fly' ? 'fly' : 'walk';
     latestCraftTier = 'none';
     latestCraftVelS = 0;
     latestCraftVelU = 0;
@@ -858,7 +893,18 @@ export function attachChordDrive(
     totalFlightElapsedS = 0;
     totalPlannedDurationS = 0;
     lastAbortNoticeMs = -Infinity;
-    chordState = createChordDriveState(next.spawn, next.spec.circumferenceM, 0);
+    if (!activeSpec) {
+      dispatchHud({
+        active: false,
+        visible: false,
+        phase: 'locked',
+        aboveAirSlab: false,
+        altitudeM: 0,
+        airSlabTopM: 30_000,
+      });
+      return;
+    }
+    chordState = createChordDriveState(next.spawn, activeSpec.circumferenceM, 0);
     sampleNow();
   });
 
@@ -871,11 +917,7 @@ export function attachChordDrive(
     if (isInActiveFlight()) {
       // Fallback step tick if RAF is throttled or running inside a headless JS timer environment.
       if (!rafId) {
-        const t = nowMs();
-        const dtS =
-          lastFrameMs > 0 ? Math.max(0.001, (t - lastFrameMs) * 0.001) : CHORD_DRIVE_STEP_S;
-        lastFrameMs = t;
-        stepFrame(dtS);
+        stepFrame(computeStepDt());
       }
       return;
     }
@@ -906,11 +948,18 @@ export function attachChordDrive(
       doc?.removeEventListener(CHORD_DRIVE_ACTION_EVENT, onAction);
       if (wasInFlight) {
         abortChordDrive(chordState, chordState);
-        if (craftBridgeSeen && latestCraftTier === 'ship') {
-          currentSimMode = 'walk';
-          app.sim?.send({ v: PROTOCOL_VERSION, type: 'setMode', mode: 'walk' });
+        const restoreShip = craftBridgeSeen && latestCraftTier === 'ship';
+        const restoreMode = restoreShip ? 'walk' : preFlightMode;
+        preFlightMode = null;
+        if (restoreMode !== null) {
+          currentSimMode = restoreMode;
+          app.sim?.send({ v: PROTOCOL_VERSION, type: 'setMode', mode: restoreMode });
+        }
+        if (restoreShip) {
           app.sim?.send({ v: PROTOCOL_VERSION, type: 'setCraftTier', tier: 'ship' });
         }
+      } else {
+        preFlightMode = null;
       }
       syncRenderCraftFx(false);
       armedTarget = null;

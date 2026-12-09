@@ -496,4 +496,92 @@ describe('chord-drive controller (Node)', () => {
     offSub();
     unregisterCraft();
   });
+
+  it('restores pre-flight walk mode standalone without craft bridge, sanitizes NaN pollMs/nowMs, and guards non-finite preview points (#1822)', () => {
+    const spec = makeSpec('small');
+    const airTop = craftAirThicknessM(spec);
+    const doc = new MockEventTarget();
+    const simMsgs: MainToSim[] = [];
+    let currentMode: 'walk' | 'fly' = 'walk';
+    let currentPos: RingPos = fromAbsS(0, spec.circumferenceM, 0, airTop + 1_500);
+
+    const app: Pick<
+      App,
+      'spec' | 'sim' | 'render' | 'readLiveView' | 'readCurrentView' | 'onRingChange'
+    > = {
+      spec,
+      sim: {
+        send(m: MainToSim) {
+          simMsgs.push(m);
+          if (m.type === 'teleport') currentPos = { ...m.pos };
+          else if (m.type === 'setMode') currentMode = m.mode;
+        },
+        on() {
+          return () => {};
+        },
+      } as unknown as App['sim'],
+      render: {
+        send() {},
+        on() {
+          return () => {};
+        },
+      } as unknown as App['render'],
+      readLiveView: (): LiveViewPose => ({ tick: 1, pos: currentPos, look: [0, 0.15] }),
+      readCurrentView: (): AppViewSnapshot => ({
+        pos: currentPos,
+        look: [0, 0.15],
+        timeS: 0,
+        mode: currentMode,
+      }),
+      onRingChange: () => () => {},
+    };
+
+    // 1. Standalone (no craft bridge) with pollMs: NaN and nowMs returning NaN.
+    const ctrl = attachChordDrive(app, {
+      doc: doc as unknown as Document,
+      win: new MockEventTarget() as unknown as Window,
+      pollMs: Number.NaN,
+      nowMs: () => Number.NaN,
+      getGroundHeightM: () => 0,
+      getSectorName: () => 'sector-standalone',
+    });
+
+    expect(ctrl.lockTarget()?.valid).toBe(true);
+    expect(ctrl.engage()).toBe(true);
+    expect(currentMode).toBe('fly');
+    expect(ctrl.stepFrame(0.05)).not.toBeNull();
+    expect(ctrl.abort()).toBe(true);
+    expect(currentMode).toBe('walk');
+
+    // Re-engage from walk, then stop() mid-flight -> still restores 'walk' without setCraftTier.
+    expect(ctrl.lockTarget()?.valid).toBe(true);
+    expect(ctrl.engage()).toBe(true);
+    expect(currentMode).toBe('fly');
+    simMsgs.length = 0;
+    ctrl.stop();
+    expect(simMsgs).toContainEqual(expect.objectContaining({ type: 'setMode', mode: 'walk' }));
+    expect(simMsgs.some((m) => m.type === 'setCraftTier')).toBe(false);
+
+    // 2. buildChordPreviewPoints guards non-finite launch/target/apex/sample heights.
+    const pts = buildChordPreviewPoints({
+      valid: true,
+      launchPos: { ts0: 0, s: 0, u: 0, h: Number.NaN },
+      targetPos: { ts0: 0, s: 1000, u: 0, h: Number.POSITIVE_INFINITY },
+      apexAltM: Number.NaN,
+      deltaS_m: 1000,
+      deltaU_m: 0,
+      flightTimeS: 10,
+      minEffectiveG: 0.5,
+      peakMachApprox: 2,
+      samples: [
+        { tNorm: Number.NaN, pos: { ts0: 0, s: 0, u: 0, h: Number.NaN } },
+        { tNorm: 1, pos: { ts0: 0, s: 1000, u: 0, h: Number.POSITIVE_INFINITY } },
+      ],
+    } as unknown as Parameters<typeof buildChordPreviewPoints>[0]);
+    expect(pts).toHaveLength(2);
+    for (const p of pts) {
+      expect(Number.isFinite(p.x)).toBe(true);
+      expect(Number.isFinite(p.y)).toBe(true);
+    }
+  });
 });
