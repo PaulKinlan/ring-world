@@ -2,6 +2,7 @@ import type { RingPos } from '@arcward/core';
 import { PROTOCOL_VERSION } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
+import { PHYSICAL_ARTIFACTS_EVENT, RING_THERMALS_EVENT, SCRIPT_DECODER_EVENT } from '@arcward/ui';
 import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import {
@@ -297,23 +298,40 @@ describe('expedition-loop unified progression (Lens 1 #3)', () => {
     // Locked tier cannot activate before unlock/sandbox.
     expect(ctrl.activateHighlight('flycycle')).toBe(false);
 
-    // Live sim & DOM events feed unified Expedition Loop seamlessly.
+    // Live sim & real @arcward/ui DOM events feed unified Expedition Loop seamlessly.
     emitSim('survey', { kind: 'arch' });
     env.doc.dispatchEvent(
-      new CustomEvent('arcward:lore-inscriptions', {
-        detail: { decodedCount: 1, activeTitle: 'Arch Verse I' },
+      new CustomEvent(SCRIPT_DECODER_EVENT, {
+        detail: {
+          active: true,
+          glyphs: [{ concept: 'origin', strokes: [], decoded: true, sightings: 2 }],
+          events: [{ id: 'ev-1', yearsAgoB: 1.2, headline: 'Arch Verse I', concept: 'origin' }],
+        },
+      }),
+    );
+    env.doc.dispatchEvent(
+      new CustomEvent(PHYSICAL_ARTIFACTS_EVENT, {
+        detail: {
+          active: true,
+          counts: { bottle: 1, maxBottle: 6, chime: 0, maxChime: 4 },
+          artifacts: [
+            { id: 'a1', kind: 'bottle', label: 'Glass Bottle', patina: 0.2, author: 'local' },
+          ],
+        },
       }),
     );
     emitSim('discovery', { entry: { name: 'Amber Crest' } });
     env.doc.dispatchEvent(
-      new CustomEvent('arcward:ring-thermals', {
-        detail: { gliderActive: true },
+      new CustomEvent(RING_THERMALS_EVENT, {
+        detail: { active: true, liftMps: 4.5, source: 'terminator', gliding: true },
       }),
     );
     expect(ctrl.getState().surveyCount).toBe(1);
     expect(ctrl.getState().loreSightings).toBe(1);
+    expect(ctrl.getState().artifactCount).toBe(1);
     expect(ctrl.getState().discoveryCount).toBe(1);
     expect(ctrl.getState().gliderFlights).toBe(1);
+    expect(ctrl.activateHighlight('ship')).toBe(false);
 
     // Unlocked Flycycle sends setMode:'walk' + setCraftTier:'flycycle'.
     expect(ctrl.activateHighlight('flycycle')).toBe(true);
@@ -346,7 +364,9 @@ describe('expedition-loop unified progression (Lens 1 #3)', () => {
     expect(panel?.removed).toBe(true);
     expect(simListeners.get('view')?.size ?? 0).toBe(0);
     expect(simListeners.get('survey')?.size ?? 0).toBe(0);
-    expect(env.docListeners.get('arcward:lore-inscriptions')?.size ?? 0).toBe(0);
+    expect(env.docListeners.get(SCRIPT_DECODER_EVENT)?.size ?? 0).toBe(0);
+    expect(env.docListeners.get(PHYSICAL_ARTIFACTS_EVENT)?.size ?? 0).toBe(0);
+    expect(env.docListeners.get(RING_THERMALS_EVENT)?.size ?? 0).toBe(0);
     expect(env.winListeners.get('keydown')?.size ?? 0).toBe(0);
   });
 
@@ -376,6 +396,10 @@ describe('expedition-loop unified progression (Lens 1 #3)', () => {
       }) as KeyboardEvent;
 
     expect(shouldIgnoreExpeditionHotkey(mkKey(), mkDoc(false))).toBe(false);
+    // Stub document lacking querySelector must NOT evaluate as Clean View.
+    expect(
+      shouldIgnoreExpeditionHotkey(mkKey(), { activeElement: null } as unknown as Document),
+    ).toBe(false);
     expect(shouldIgnoreExpeditionHotkey(mkKey({ altKey: false }), mkDoc(false))).toBe(true);
     expect(shouldIgnoreExpeditionHotkey(mkKey({ repeat: true }), mkDoc(false))).toBe(true);
     expect(shouldIgnoreExpeditionHotkey(mkKey(), mkDoc(true))).toBe(true);

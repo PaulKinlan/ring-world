@@ -6,6 +6,14 @@
 import { PROTOCOL_VERSION, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
+import {
+  PHYSICAL_ARTIFACTS_EVENT,
+  type PhysicalArtifactsPanelDetail,
+  RING_THERMALS_EVENT,
+  type RingThermalsHudDetail,
+  SCRIPT_DECODER_EVENT,
+  type ScriptDecoderPanelDetail,
+} from '@arcward/ui';
 import type { App, AppRingUpdate } from '../app.ts';
 import { craftUiApi, subscribeCraftTelemetry } from '../craft/bridge.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
@@ -37,9 +45,6 @@ export const EXPEDITION_LOOP_EVENT = 'arcward:expedition';
 export const EXPEDITION_ACTION_EVENT = 'arcward:expedition-action';
 
 const STORAGE_PREFIX = 'arcward.expedition.v1:';
-const LORE_EVENT_NAME = 'arcward:lore-inscriptions';
-const ARTIFACTS_EVENT_NAME = 'arcward:physical-artifacts';
-const THERMALS_EVENT_NAME = 'arcward:ring-thermals';
 
 export interface ExpeditionDetail {
   readonly state: ExpeditionState;
@@ -75,7 +80,7 @@ export function shouldIgnoreExpeditionHotkey(e: KeyboardEvent, doc: Document): b
   if (hasOpenModalDialog(doc)) return true;
   if (
     doc.documentElement?.classList?.contains('aw-clean') ||
-    doc.querySelector?.('.aw-ui.aw-clean') !== null
+    doc.querySelector?.('.aw-ui.aw-clean')
   ) {
     return true;
   }
@@ -524,35 +529,53 @@ export function attachExpeditionLoop(
 
   const onLoreEvent = (ev: Event): void => {
     if (stopped || !ev) return;
-    const detail = (ev as CustomEvent<{ decodedCount?: number; activeTitle?: string }>).detail;
-    if (!detail || typeof detail !== 'object') return;
-    if (typeof detail.decodedCount === 'number') {
-      commit(recordExpeditionLore(state, detail.decodedCount, detail.activeTitle));
+    const detail = (ev as CustomEvent<Partial<ScriptDecoderPanelDetail> | undefined>).detail;
+    if (!detail || typeof detail !== 'object' || detail.active === false) return;
+    if (!Array.isArray(detail.glyphs)) return;
+    let sighted = 0;
+    for (let i = 0; i < detail.glyphs.length; i++) {
+      const g = detail.glyphs[i];
+      if (g?.decoded === true || (typeof g?.sightings === 'number' && g.sightings > 0)) {
+        sighted += 1;
+      }
+    }
+    const title = detail.events?.[0]?.headline ?? detail.inscriptions?.[0]?.text ?? null;
+    if (sighted > 0) {
+      commit(recordExpeditionLore(state, sighted, title));
     }
   };
 
   const onArtifactsEvent = (ev: Event): void => {
     if (stopped || !ev) return;
-    const detail = (
-      ev as CustomEvent<{ recoveredCount?: number; activeArtifact?: { name?: string } }>
-    ).detail;
-    if (!detail || typeof detail !== 'object') return;
-    if (typeof detail.recoveredCount === 'number') {
-      commit(recordExpeditionArtifacts(state, detail.recoveredCount, detail.activeArtifact?.name));
+    const detail = (ev as CustomEvent<Partial<PhysicalArtifactsPanelDetail> | undefined>).detail;
+    if (!detail || typeof detail !== 'object' || detail.active === false) return;
+    const bottleCount =
+      typeof detail.counts?.bottle === 'number' && Number.isFinite(detail.counts.bottle)
+        ? Math.max(0, Math.floor(detail.counts.bottle))
+        : 0;
+    const chimeCount =
+      typeof detail.counts?.chime === 'number' && Number.isFinite(detail.counts.chime)
+        ? Math.max(0, Math.floor(detail.counts.chime))
+        : 0;
+    const itemsCount = Array.isArray(detail.artifacts) ? detail.artifacts.length : 0;
+    const total = Math.max(bottleCount + chimeCount, itemsCount);
+    const title = detail.arrivalPreview?.label ?? detail.artifacts?.[0]?.label ?? null;
+    if (total > 0) {
+      commit(recordExpeditionArtifacts(state, total, title));
     }
   };
 
   const onThermalsEvent = (ev: Event): void => {
     if (stopped || !ev) return;
-    const detail = (ev as CustomEvent<{ gliderActive?: boolean }>).detail;
-    if (detail?.gliderActive === true && state.activeTier !== 'glider') {
+    const detail = (ev as CustomEvent<Partial<RingThermalsHudDetail> | undefined>).detail;
+    if (detail?.active !== false && detail?.gliding === true && state.activeTier !== 'glider') {
       commit(recordExpeditionGliderFlight(state));
     }
   };
 
-  doc?.addEventListener(LORE_EVENT_NAME, onLoreEvent);
-  doc?.addEventListener(ARTIFACTS_EVENT_NAME, onArtifactsEvent);
-  doc?.addEventListener(THERMALS_EVENT_NAME, onThermalsEvent);
+  doc?.addEventListener(SCRIPT_DECODER_EVENT, onLoreEvent);
+  doc?.addEventListener(PHYSICAL_ARTIFACTS_EVENT, onArtifactsEvent);
+  doc?.addEventListener(RING_THERMALS_EVENT, onThermalsEvent);
 
   const onKeyDown = (e: KeyboardEvent): void => {
     if (stopped || !doc || shouldIgnoreExpeditionHotkey(e, doc)) return;
@@ -603,9 +626,9 @@ export function attachExpeditionLoop(
           // Isolate listener teardown errors.
         }
       }
-      doc?.removeEventListener(LORE_EVENT_NAME, onLoreEvent);
-      doc?.removeEventListener(ARTIFACTS_EVENT_NAME, onArtifactsEvent);
-      doc?.removeEventListener(THERMALS_EVENT_NAME, onThermalsEvent);
+      doc?.removeEventListener(SCRIPT_DECODER_EVENT, onLoreEvent);
+      doc?.removeEventListener(PHYSICAL_ARTIFACTS_EVENT, onArtifactsEvent);
+      doc?.removeEventListener(RING_THERMALS_EVENT, onThermalsEvent);
       win?.removeEventListener('keydown', onKeyDown);
       mountObserver?.disconnect();
       mountObserver = null;
