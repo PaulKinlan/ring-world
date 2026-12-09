@@ -545,4 +545,96 @@ describe('render-post (WebGPU)', () => {
     const penHiRB = (penRgba[hIdx] ?? 1) / Math.max(penRgba[hIdx + 2] ?? 1, 1);
     expect(penHiRB).toBeGreaterThan(dayHiRB * 1.06);
   });
+
+  it('produces clean tone-mapped output when toggling autoExposure false <-> true behind an upstream compute producer (#5060)', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const gpu = await createGpu();
+    cleanups.push(() => gpu.device.destroy());
+    const { device } = gpu;
+    const w = 128;
+    const h = 128;
+
+    const sceneTex = device.createTexture({
+      size: { width: w, height: h },
+      format: 'rgba16float',
+      usage:
+        GPUTextureUsage.TEXTURE_BINDING |
+        GPUTextureUsage.STORAGE_BINDING |
+        GPUTextureUsage.COPY_SRC,
+    });
+    const outTex = device.createTexture({
+      size: { width: w, height: h },
+      format: 'rgba8unorm',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+    });
+    const frameBuf = makeFrameUniformBuffer(device, w, h);
+
+    const prodModule = device.createShaderModule({
+      code: /* wgsl */ `
+        @group(0) @binding(0) var dst: texture_storage_2d<rgba16float, write>;
+        @compute @workgroup_size(8, 8, 1)
+        fn cs(@builtin(global_invocation_id) gid: vec3<u32>) {
+          let d = textureDimensions(dst);
+          if (gid.x >= d.x || gid.y >= d.y) { return; }
+          textureStore(dst, vec2<i32>(gid.xy), vec4<f32>(0.42, 0.36, 0.28, 1.0));
+        }
+      `,
+    });
+    const prodPipe = device.createComputePipeline({
+      layout: 'auto',
+      compute: { module: prodModule, entryPoint: 'cs' },
+    });
+    const prodBg = device.createBindGroup({
+      layout: prodPipe.getBindGroupLayout(0),
+      entries: [{ binding: 0, resource: sceneTex.createView() }],
+    });
+
+    const pass = createPostPass();
+    await pass.init(device, skyPresetById('tuned').spec);
+    cleanups.push(() => {
+      sceneTex.destroy();
+      outTex.destroy();
+      frameBuf.destroy();
+      pass.destroy();
+    });
+
+    const runFrame = (autoExposure: boolean, bloom: number, frameIndex: number) => {
+      pass.setDials({ autoExposure, manualExposure: 1.0, grain: 0, bloom });
+      const enc = device.createCommandEncoder();
+      const cp = enc.beginComputePass();
+      cp.setPipeline(prodPipe);
+      cp.setBindGroup(0, prodBg);
+      cp.dispatchWorkgroups(Math.ceil(w / 8), Math.ceil(h / 8));
+      cp.end();
+      pass.encodePost({
+        encoder: enc,
+        frameUniforms: frameBuf,
+        sourceView: sceneTex.createView(),
+        sourceWidth: w,
+        sourceHeight: h,
+        outputView: outTex.createView(),
+        outputTexture: outTex,
+        outputFormat: 'rgba8unorm',
+        quality: 'high',
+        frameIndex,
+        dtS: 0.016,
+      });
+      device.queue.submit([enc.finish()]);
+    };
+
+    runFrame(false, 0, 0);
+    const manualNoBloom = await readRgba8(device, outTex);
+    runFrame(false, 1, 1);
+    const manualWithBloom = await readRgba8(device, outTex);
+    runFrame(true, 1, 2);
+    const autoWithBloom = await readRgba8(device, outTex);
+
+    const center = ((h / 2) * w + w / 2) * 4;
+    expect(manualNoBloom[center] ?? 0).toBeGreaterThan(100);
+    expect(manualWithBloom[center] ?? 0).toBeGreaterThan(100);
+    expect(
+      Math.abs((manualNoBloom[center] ?? 0) - (manualWithBloom[center] ?? 0)),
+    ).toBeLessThanOrEqual(2);
+    expect(autoWithBloom[center] ?? 0).toBeGreaterThan(80);
+  });
 });
