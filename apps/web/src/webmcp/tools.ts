@@ -3,6 +3,7 @@
 import {
   type PathKeyframe,
   PROTOCOL_VERSION,
+  type RingEnds,
   type RingPos,
   type ShaderDebugProbe,
 } from '@arcward/core';
@@ -30,6 +31,7 @@ import {
 import { buildWebMcpWorldCatalog, describeWebMcpHabitat } from './habitat.ts';
 import { planWebMcpRoute, type WebMcpPlanRouteTarget } from './route-planner.ts';
 import { planAutopilotTrajectory, type ShadowWorldCache } from './shadow-world.ts';
+import { buildWebMcpEnvironmentTelemetry, previewWebMcpWorldGenerator } from './telemetry.ts';
 import {
   WEBMCP_CAPTURE_DEFAULT_DIM,
   WEBMCP_CAPTURE_MAX_DIM,
@@ -46,6 +48,7 @@ import {
   type WebMcpScoutResponse,
   type WebMcpToolDefinition,
   type WebMcpToolResult,
+  type WebMcpWeatherTelemetry,
 } from './types.ts';
 
 const DEG_TO_RAD = Math.PI / 180;
@@ -133,6 +136,7 @@ export interface WebMcpToolsRuntime {
   readonly isPaused: () => boolean;
   readonly isStopped: () => boolean;
   readonly onActivity: (toolName: string | null) => void;
+  readonly getLatestWeather?: () => WebMcpWeatherTelemetry | null;
   readonly capture?: WorkerFrameCaptureHandle | null;
   readonly encodeCapture?: (
     rgba: ArrayBuffer,
@@ -694,7 +698,7 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
       name: 'arcward_plan_route',
       title: 'Plan Deterministic Waypoint Route',
       description:
-        "Computes a pure-CPU wrap-safe waypoint route over @arcward/worldgen with elevation profile, slope/boundary warnings, O'Neill window-strip checks, and recommended locomotion mode.",
+        "Computes a pure-CPU wrap-safe waypoint route over @arcward/worldgen with elevation profile (min/max height), slope/boundary warnings, optional O'Neill Option B window-strip ground avoidance, and recommended locomotion mode.",
       annotations: { readOnlyHint: true, idempotentHint: true },
       inputSchema: {
         type: 'object',
@@ -709,9 +713,12 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
             },
             required: ['ts0', 's', 'u', 'h'],
           },
+          targetS: { type: 'number' },
+          targetU: { type: 'number' },
           bearingDeg: { type: 'number' },
           distM: { type: 'number', minimum: 1, maximum: 10_000 },
           steps: { type: 'integer', minimum: 4, maximum: 24 },
+          avoidWindowStrips: { type: 'boolean' },
         },
         additionalProperties: false,
       },
@@ -727,17 +734,98 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
           if (parsedPos) {
             target = { kind: 'pos', pos: parsedPos };
           } else {
-            const bearingDeg = readFiniteNumber(safeArgs, 'bearingDeg');
-            const distM = readFiniteNumber(safeArgs, 'distM');
-            if (bearingDeg !== undefined && distM !== undefined && distM > 0) {
-              target = { kind: 'bearing', bearingDeg, distM };
+            const targetS = readFiniteNumber(safeArgs, 'targetS');
+            const targetU = readFiniteNumber(safeArgs, 'targetU');
+            if (targetS !== undefined && targetU !== undefined) {
+              const origin = synced.world.view.pos;
+              target = {
+                kind: 'pos',
+                pos: { ts0: origin.ts0, s: targetS, u: targetU, h: origin.h },
+              };
+            } else {
+              const bearingDeg = readFiniteNumber(safeArgs, 'bearingDeg');
+              const distM = readFiniteNumber(safeArgs, 'distM');
+              if (bearingDeg !== undefined && distM !== undefined && distM > 0) {
+                target = { kind: 'bearing', bearingDeg, distM };
+              }
             }
           }
           if (!target) {
-            return errResult('Provide either { pos: { ts0, s, u, h } } or { bearingDeg, distM }.');
+            return errResult(
+              'Provide { pos: { ts0, s, u, h } }, { targetS, targetU }, or { bearingDeg, distM }.',
+            );
           }
           const steps = readFiniteNumber(safeArgs, 'steps') ?? 12;
-          return okResult(planWebMcpRoute(synced, target, steps));
+          const avoidWindowStrips = safeArgs.avoidWindowStrips === true;
+          return okResult(planWebMcpRoute(synced, target, steps, { avoidWindowStrips }));
+        }),
+    },
+    {
+      name: 'arcward_get_environment_telemetry',
+      title: 'Get Live Environment & Habitat Telemetry',
+      description:
+        "Returns structured live context: habitat geometry (ends, bands, generator, radiusM, circumferenceM), exact O'Neill g(h) gravity, land-vs-window strip classification, tAt() daylight & solar phase, latest arcward:weather snapshot, and active feature flags.",
+      annotations: { readOnlyHint: true, idempotentHint: true },
+      inputSchema: {
+        type: 'object',
+        properties: {},
+        additionalProperties: false,
+      },
+      execute: () =>
+        runTool('arcward_get_environment_telemetry', () => {
+          const limited = guardObserveRate('arcward_get_environment_telemetry');
+          if (limited) return limited;
+          const weather = rt.getLatestWeather?.() ?? null;
+          const telemetry = buildWebMcpEnvironmentTelemetry(rt.app, weather);
+          if (!telemetry) return errResult('Ringworld is not initialized yet.');
+          return okResult(telemetry);
+        }),
+    },
+    {
+      name: 'arcward_preview_world_generator',
+      title: 'Preview Pluggable World Generator',
+      description:
+        'Evaluates a registered @arcward/worldgen generator (discovered dynamically via listWorldGenerators) over a compact deterministic terrain grid, returning min/max/mean elevation, ocean fraction, rim/caps compatibility, and a validated shareable launch URL.',
+      annotations: { readOnlyHint: true, idempotentHint: true },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          generator: { type: 'string' },
+          seed: { type: 'string' },
+          ends: { type: 'string', enum: ['rim', 'caps'] },
+          bands: { type: 'integer', minimum: 1, maximum: 12 },
+          samples: { type: 'integer', minimum: 16, maximum: 64 },
+        },
+        required: ['generator'],
+        additionalProperties: false,
+      },
+      execute: (args) =>
+        runTool('arcward_preview_world_generator', () => {
+          const limited = guardObserveRate('arcward_preview_world_generator');
+          if (limited) return limited;
+          const safeArgs = args && typeof args === 'object' ? args : {};
+          const generator = typeof safeArgs.generator === 'string' ? safeArgs.generator.trim() : '';
+          if (!generator) return errResult('Provide a non-empty generator id.');
+          const rawEnds = safeArgs.ends;
+          let ends: RingEnds | undefined;
+          if (rawEnds !== undefined) {
+            if (rawEnds !== 'rim' && rawEnds !== 'caps') {
+              return errResult(`Unsupported ends "${String(rawEnds)}". Expected "rim" or "caps".`);
+            }
+            ends = rawEnds;
+          }
+          const seed = typeof safeArgs.seed === 'string' ? safeArgs.seed : undefined;
+          const bands = readFiniteNumber(safeArgs, 'bands');
+          const samples = readFiniteNumber(safeArgs, 'samples');
+          const preview = previewWebMcpWorldGenerator({
+            generator,
+            ...(seed !== undefined ? { seed } : {}),
+            ...(ends !== undefined ? { ends } : {}),
+            ...(bands !== undefined ? { bands } : {}),
+            ...(samples !== undefined ? { samples } : {}),
+          });
+          if (!preview.ok) return errResult(preview.error);
+          return okResult(preview.result);
         }),
     },
   ];

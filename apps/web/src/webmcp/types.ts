@@ -207,14 +207,78 @@ export interface WebMcpRouteWarning {
 export interface WebMcpPlanRouteResponse {
   readonly totalDistanceM: number;
   readonly directBearingDeg: number;
+  readonly minHeightM: number;
+  readonly maxHeightM: number;
   readonly totalElevationGainM: number;
   readonly totalElevationLossM: number;
   readonly maxSlopeDeg: number;
   readonly recommendedMode: 'walk' | 'flycycle' | 'fly';
   readonly clampedToBounds: boolean;
+  readonly reroutedAroundWindowStrip: boolean;
   readonly habitat: WebMcpHabitatInfo;
   readonly waypoints: readonly WebMcpRouteWaypoint[];
   readonly warnings: readonly WebMcpRouteWarning[];
+}
+
+export type WebMcpSolarPhase = 'night' | 'dawn' | 'day' | 'dusk';
+
+export interface WebMcpSolarTelemetry {
+  readonly timeS: number;
+  readonly dayFraction: number;
+  readonly daylight: number;
+  readonly phase: WebMcpSolarPhase;
+}
+
+export interface WebMcpWeatherTelemetry {
+  readonly severity: string;
+  readonly ringKey: string;
+  readonly precipKind: string;
+  readonly precipRate: number;
+  readonly windSpeedMps: number;
+  readonly cloudCover: number;
+  readonly visibilityM: number;
+  readonly stormCellDistM: number | null;
+  readonly forecastSummary: string;
+}
+
+export interface WebMcpEnvironmentTelemetryResponse {
+  readonly ring: string;
+  readonly pos: RingPos;
+  readonly radiusM: number;
+  readonly circumferenceM: number;
+  readonly habitat: WebMcpHabitatInfo;
+  readonly solar: WebMcpSolarTelemetry;
+  readonly weather: WebMcpWeatherTelemetry | null;
+  readonly activeFlags: readonly string[];
+}
+
+export interface WebMcpPreviewWorldGeneratorResponse {
+  readonly generator: {
+    readonly id: string;
+    readonly title: string;
+    readonly summary: string;
+    readonly compatibleEnds: readonly RingEnds[];
+    readonly supportsRim: boolean;
+    readonly supportsCaps: boolean;
+    readonly defaultBands: number;
+  };
+  readonly config: {
+    readonly seed: string;
+    readonly ends: RingEnds;
+    readonly bands: number;
+    readonly radiusM: number;
+    readonly circumferenceM: number;
+    readonly widthM: number;
+    readonly gravityG: number;
+  };
+  readonly terrain: {
+    readonly sampleCount: number;
+    readonly minElevationM: number;
+    readonly maxElevationM: number;
+    readonly meanElevationM: number;
+    readonly oceanFraction: number;
+  };
+  readonly launchUrl: string;
 }
 
 export interface WebMcpProbeResponse {
@@ -231,6 +295,8 @@ export interface WebMcpToolOutcomeMap {
   arcward_probe_reticle: WebMcpProbeResponse;
   arcward_list_world_generators: WebMcpWorldGeneratorsResponse;
   arcward_plan_route: WebMcpPlanRouteResponse;
+  arcward_get_environment_telemetry: WebMcpEnvironmentTelemetryResponse;
+  arcward_preview_world_generator: WebMcpPreviewWorldGeneratorResponse;
 }
 
 export type WebMcpToolName = keyof WebMcpToolOutcomeMap;
