@@ -1,0 +1,542 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <link rel="icon" href="data:," />
+    <title>Arcward · Ring Lore &amp; Glyph Script Workbench</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0c1016;
+        --panel: #141a23;
+        --border: #283244;
+        --text: #e2e8f0;
+        --muted: #94a3b8;
+        --accent: #eab308;
+        --sky: #38bdf8;
+        --good: #34d399;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font: 13px/1.45 system-ui, -apple-system, sans-serif;
+      }
+      main {
+        display: grid;
+        grid-template-columns: 320px 1fr;
+        gap: 16px;
+        min-height: 100vh;
+        padding: 16px;
+      }
+      form {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        align-self: start;
+      }
+      fieldset {
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 10px 12px;
+        margin: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      legend {
+        padding: 0 6px;
+        color: var(--accent);
+        font-weight: 600;
+        font-size: 11px;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+      }
+      label {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        color: var(--muted);
+        font-size: 12px;
+      }
+      label.row {
+        flex-direction: row;
+        align-items: center;
+        justify-content: space-between;
+      }
+      input[type='text'],
+      select {
+        background: #090c11;
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 4px;
+        padding: 5px 8px;
+        font: inherit;
+      }
+      input[type='range'] {
+        width: 100%;
+      }
+      output {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        color: var(--sky);
+      }
+      .btn-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+      button {
+        background: #1b2432;
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 4px;
+        padding: 5px 9px;
+        font: inherit;
+        cursor: pointer;
+      }
+      button:hover {
+        border-color: var(--accent);
+      }
+      button.primary {
+        background: #3b2d10;
+        border-color: var(--accent);
+        color: #fef08a;
+      }
+      .stage {
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+      }
+      .card {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 14px;
+      }
+      .card h2 {
+        margin: 0 0 10px;
+        font-size: 14px;
+        font-weight: 600;
+      }
+      .metrics {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+        gap: 8px;
+      }
+      .metric {
+        background: #0b0e14;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 8px 10px;
+      }
+      .metric .k {
+        font-size: 11px;
+        color: var(--muted);
+      }
+      .metric .v {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 14px;
+        font-weight: 600;
+        margin-top: 2px;
+      }
+      .glyph-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+        gap: 8px;
+      }
+      .glyph-card {
+        background: #0b0e14;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 8px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 4px;
+        cursor: pointer;
+        text-align: center;
+      }
+      .glyph-card.known {
+        border-color: var(--good);
+        background: #0d1a16;
+      }
+      .glyph-card svg {
+        width: 56px;
+        height: 56px;
+      }
+      .glyph-name {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 12px;
+        font-weight: 600;
+      }
+      .glyph-meta {
+        font-size: 10px;
+        color: var(--muted);
+      }
+      .inscription-strip {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+        align-items: center;
+        padding: 10px;
+        background: #0b0e14;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+      }
+      .inscription-strip svg {
+        width: 54px;
+        height: 54px;
+        background: #121721;
+        border: 1px solid #2b3547;
+        border-radius: 4px;
+      }
+      .decoded-line {
+        margin-top: 8px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 13px;
+        color: var(--accent);
+      }
+      .sub-line {
+        margin-top: 4px;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 12px;
+      }
+      th,
+      td {
+        padding: 6px 8px;
+        border-bottom: 1px solid var(--border);
+        text-align: left;
+      }
+      th {
+        color: var(--muted);
+        font-weight: 600;
+      }
+      td.num {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        text-align: right;
+      }
+      @media (max-width: 920px) {
+        main {
+          grid-template-columns: 1fr;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <form id="controls">
+        <fieldset>
+          <legend>Ring Seed &amp; Condition</legend>
+          <label>
+            Ring name
+            <input id="ringName" type="text" value="amber-hollow" />
+          </label>
+          <div class="btn-row">
+            <button type="button" data-preset="amber-hollow">amber-hollow</button>
+            <button type="button" data-preset="silent-span">silent-span</button>
+            <button type="button" data-preset="pale-span">pale-span</button>
+            <button type="button" data-preset="iron-shore">iron-shore</button>
+          </div>
+          <label>
+            Ring class
+            <select id="ringClass">
+              <option value="small">small</option>
+              <option value="great">great</option>
+              <option value="bishop">bishop</option>
+              <option value="orbital">orbital</option>
+              <option value="tuned">tuned</option>
+            </select>
+          </label>
+          <label>
+            Condition override
+            <select id="condSelect">
+              <option value="auto">From ring spec</option>
+              <option value="pristine">pristine</option>
+              <option value="weathered">weathered</option>
+              <option value="failing">failing</option>
+              <option value="wrecked">wrecked</option>
+            </select>
+          </label>
+        </fieldset>
+
+        <fieldset>
+          <legend>Site Inscription Probe</legend>
+          <label class="row">
+            <span>Spin fraction (sNorm)</span>
+            <output id="sNormOut">0.12</output>
+          </label>
+          <input id="sNorm" type="range" min="0" max="0.99" step="0.01" value="0.12" />
+          <label class="row">
+            <span>Across fraction (uNorm)</span>
+            <output id="uNormOut">0.10</output>
+          </label>
+          <input id="uNorm" type="range" min="-0.9" max="0.9" step="0.05" value="0.10" />
+          <label class="row">
+            <span>Elevation (m)</span>
+            <output id="elevOut">120</output>
+          </label>
+          <input id="elev" type="range" min="-60" max="2400" step="20" value="120" />
+        </fieldset>
+
+        <fieldset>
+          <legend>Vocabulary Decoder</legend>
+          <div class="btn-row">
+            <button type="button" id="learnNoneBtn">Unknown (0)</button>
+            <button type="button" id="learnHalfBtn">Half (12)</button>
+            <button type="button" id="learnAllBtn" class="primary">All (24)</button>
+          </div>
+          <div class="sub-line">Click any glyph card on the right to toggle knowledge of its concept.</div>
+        </fieldset>
+      </form>
+
+      <section class="stage">
+        <div class="card">
+          <h2>Builder Culture &amp; Ring History</h2>
+          <div class="metrics" id="metrics"></div>
+        </div>
+
+        <div class="card">
+          <h2>Site Inscription &amp; Progressive Decode</h2>
+          <div class="inscription-strip" id="inscrStrip"></div>
+          <div class="decoded-line" id="decodedText"></div>
+          <div class="sub-line" id="inscrMeta"></div>
+        </div>
+
+        <div class="card">
+          <h2>24-Concept Procedural Glyph Script (Click to Toggle Known)</h2>
+          <div class="glyph-grid" id="glyphGrid"></div>
+        </div>
+
+        <div class="card">
+          <h2>Historical Timeline</h2>
+          <table>
+            <thead>
+              <tr>
+                <th>Years Ago (B)</th>
+                <th>Kind</th>
+                <th>System</th>
+                <th>Concept</th>
+                <th>Headline</th>
+              </tr>
+            </thead>
+            <tbody id="historyBody"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+
+    <script type="module">
+      import { ringSpecFromName } from '@arcward/ringspec';
+      import {
+        decodeInscription,
+        generateRingHistory,
+        generateSiteInscription,
+        LORE_CONCEPT_IDS,
+        ringContext,
+      } from '../src/index.ts';
+
+      const SVG_NS = 'http://www.w3.org/2000/svg';
+      const el = (id) => document.getElementById(id);
+
+      const ringNameInput = el('ringName');
+      const ringClassSelect = el('ringClass');
+      const condSelect = el('condSelect');
+      const sNormInput = el('sNorm');
+      const sNormOut = el('sNormOut');
+      const uNormInput = el('uNorm');
+      const uNormOut = el('uNormOut');
+      const elevInput = el('elev');
+      const elevOut = el('elevOut');
+      const metricsEl = el('metrics');
+      const inscrStrip = el('inscrStrip');
+      const decodedText = el('decodedText');
+      const inscrMeta = el('inscrMeta');
+      const glyphGrid = el('glyphGrid');
+      const historyBody = el('historyBody');
+
+      const knownConcepts = new Set(LORE_CONCEPT_IDS.slice(0, 12));
+
+      function makeSvg(glyph, strokeColor) {
+        const svg = document.createElementNS(SVG_NS, 'svg');
+        svg.setAttribute('viewBox', '0 0 100 100');
+        svg.setAttribute('fill', 'none');
+        svg.setAttribute('stroke', strokeColor);
+        svg.setAttribute('stroke-width', '5');
+        svg.setAttribute('stroke-linecap', 'round');
+        svg.setAttribute('stroke-linejoin', 'round');
+
+        for (const s of glyph.strokes) {
+          if (s.kind === 'line') {
+            const line = document.createElementNS(SVG_NS, 'line');
+            line.setAttribute('x1', (s.x1 * 80 + 10).toFixed(1));
+            line.setAttribute('y1', (s.y1 * 80 + 10).toFixed(1));
+            line.setAttribute('x2', (s.x2 * 80 + 10).toFixed(1));
+            line.setAttribute('y2', (s.y2 * 80 + 10).toFixed(1));
+            svg.appendChild(line);
+          } else if (s.kind === 'arc') {
+            const cx = s.cx * 80 + 10;
+            const cy = s.cy * 80 + 10;
+            const r = Math.max(4, s.r * 80);
+            const sx = cx + r * Math.cos(s.startRad);
+            const sy = cy + r * Math.sin(s.startRad);
+            const ex = cx + r * Math.cos(s.endRad);
+            const ey = cy + r * Math.sin(s.endRad);
+            const sweep = s.endRad - s.startRad;
+            const large = Math.abs(sweep) > Math.PI ? 1 : 0;
+            const path = document.createElementNS(SVG_NS, 'path');
+            path.setAttribute(
+              'd',
+              `M ${sx.toFixed(1)} ${sy.toFixed(1)} A ${r.toFixed(1)} ${r.toFixed(1)} 0 ${large} ${sweep >= 0 ? 1 : 0} ${ex.toFixed(1)} ${ey.toFixed(1)}`,
+            );
+            svg.appendChild(path);
+          } else if (s.kind === 'dot') {
+            const dot = document.createElementNS(SVG_NS, 'circle');
+            dot.setAttribute('cx', (s.cx * 80 + 10).toFixed(1));
+            dot.setAttribute('cy', (s.cy * 80 + 10).toFixed(1));
+            dot.setAttribute('r', Math.max(3, s.r * 80).toFixed(1));
+            dot.setAttribute('fill', strokeColor);
+            dot.setAttribute('stroke', 'none');
+            svg.appendChild(dot);
+          }
+        }
+        return svg;
+      }
+
+      function addMetric(parent, label, value) {
+        const box = document.createElement('div');
+        box.className = 'metric';
+        const k = document.createElement('div');
+        k.className = 'k';
+        k.textContent = label;
+        const v = document.createElement('div');
+        v.className = 'v';
+        v.textContent = value;
+        box.append(k, v);
+        parent.appendChild(box);
+      }
+
+      function render() {
+        const name = ringNameInput.value.trim() || 'amber-hollow';
+        const baseSpec = ringSpecFromName(name, { ringClass: ringClassSelect.value }).spec;
+        const cond = condSelect.value;
+        const spec = cond === 'auto' ? baseSpec : { ...baseSpec, condition: cond };
+
+        const ctx = ringContext(spec);
+        const history = generateRingHistory(spec);
+        const sNorm = Number(sNormInput.value);
+        const uNorm = Number(uNormInput.value);
+        const h = Number(elevInput.value);
+        sNormOut.textContent = sNorm.toFixed(2);
+        uNormOut.textContent = uNorm.toFixed(2);
+        elevOut.textContent = `${h}`;
+
+        const pos = {
+          ts0: Math.floor((sNorm * spec.circumferenceM) / 64),
+          s: 0,
+          u: uNorm * spec.widthM * 0.5,
+          h,
+        };
+        const inscription = generateSiteInscription(ctx, history, 'wb-site-probe', pos);
+        const decoded = decodeInscription(inscription, knownConcepts);
+
+        metricsEl.replaceChildren();
+        addMetric(metricsEl, 'Builder Style', history.styleFamily);
+        addMetric(metricsEl, 'Condition', spec.condition);
+        addMetric(metricsEl, 'Ring Age', `${history.ageBillionsY.toFixed(2)} By`);
+        addMetric(metricsEl, 'Culture Seed', `0x${history.cultureSeed.toString(16)}`);
+        addMetric(metricsEl, 'Events', `${history.events.length}`);
+        addMetric(metricsEl, 'Known Concepts', `${knownConcepts.size} / ${LORE_CONCEPT_IDS.length}`);
+
+        inscrStrip.replaceChildren();
+        for (let i = 0; i < inscription.glyphs.length; i++) {
+          const g = inscription.glyphs[i];
+          const isKnown = knownConcepts.has(g.concept);
+          inscrStrip.appendChild(makeSvg(g, isKnown ? '#34d399' : '#eab308'));
+        }
+        decodedText.textContent = `Decoded (${decoded.decodedCount}/${decoded.totalCount}, ${(decoded.ratio * 100).toFixed(0)}%): ${decoded.text}`;
+        inscrMeta.textContent = `Site ${inscription.siteId} · Target: ${inscription.targetKind} · Bearing: ${inscription.bearing} · Distance: ${inscription.distanceKm} km`;
+
+        const cards = [];
+        for (const concept of LORE_CONCEPT_IDS) {
+          const g = history.glyphs[concept];
+          const card = document.createElement('button');
+          card.type = 'button';
+          card.className = `glyph-card${knownConcepts.has(concept) ? ' known' : ''}`;
+          card.appendChild(makeSvg(g, knownConcepts.has(concept) ? '#34d399' : '#e2e8f0'));
+          const nm = document.createElement('div');
+          nm.className = 'glyph-name';
+          nm.textContent = concept;
+          const meta = document.createElement('div');
+          meta.className = 'glyph-meta';
+          meta.textContent = `${g.symmetry} · ${g.strokes.length} strokes`;
+          card.append(nm, meta);
+          card.addEventListener('click', () => {
+            if (knownConcepts.has(concept)) knownConcepts.delete(concept);
+            else knownConcepts.add(concept);
+            render();
+          });
+          cards.push(card);
+        }
+        glyphGrid.replaceChildren(...cards);
+
+        const rows = [];
+        for (const ev of history.events) {
+          const tr = document.createElement('tr');
+          const c1 = document.createElement('td');
+          c1.className = 'num';
+          c1.textContent = ev.yearsAgoB.toFixed(2);
+          const c2 = document.createElement('td');
+          c2.textContent = ev.kind;
+          const c3 = document.createElement('td');
+          c3.textContent = ev.affectedSystem;
+          const c4 = document.createElement('td');
+          c4.textContent = ev.concept;
+          const c5 = document.createElement('td');
+          c5.textContent = ev.headline;
+          tr.append(c1, c2, c3, c4, c5);
+          rows.push(tr);
+        }
+        historyBody.replaceChildren(...rows);
+      }
+
+      for (const btn of document.querySelectorAll('[data-preset]')) {
+        btn.addEventListener('click', () => {
+          ringNameInput.value = btn.getAttribute('data-preset') || 'amber-hollow';
+          render();
+        });
+      }
+      el('learnNoneBtn').addEventListener('click', () => {
+        knownConcepts.clear();
+        render();
+      });
+      el('learnHalfBtn').addEventListener('click', () => {
+        knownConcepts.clear();
+        for (let i = 0; i < 12; i++) knownConcepts.add(LORE_CONCEPT_IDS[i]);
+        render();
+      });
+      el('learnAllBtn').addEventListener('click', () => {
+        for (const c of LORE_CONCEPT_IDS) knownConcepts.add(c);
+        render();
+      });
+
+      for (const ctrl of [ringNameInput, ringClassSelect, condSelect, sNormInput, uNormInput, elevInput]) {
+        ctrl.addEventListener('input', render);
+        ctrl.addEventListener('change', render);
+      }
+
+      render();
+    </script>
+  </body>
+</html>

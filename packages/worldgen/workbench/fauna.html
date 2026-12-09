@@ -1,0 +1,506 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <link rel="icon" href="data:," />
+    <title>Arcward · Procedural Fauna &amp; Herd Tile Workbench</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0c1015;
+        --panel: #141b24;
+        --border: #273244;
+        --text: #e2e8f0;
+        --muted: #94a3b8;
+        --accent: #34d399;
+        --sky: #38bdf8;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font: 13px/1.45 system-ui, -apple-system, sans-serif;
+      }
+      main {
+        display: grid;
+        grid-template-columns: 320px 1fr;
+        gap: 16px;
+        min-height: 100vh;
+        padding: 16px;
+      }
+      form {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        align-self: start;
+      }
+      fieldset {
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 10px 12px;
+        margin: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      legend {
+        padding: 0 6px;
+        color: var(--accent);
+        font-weight: 600;
+        font-size: 11px;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+      }
+      label {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        color: var(--muted);
+        font-size: 12px;
+      }
+      label.row {
+        flex-direction: row;
+        align-items: center;
+        justify-content: space-between;
+      }
+      input[type='text'],
+      select {
+        background: #090c11;
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 4px;
+        padding: 5px 8px;
+        font: inherit;
+      }
+      input[type='range'] {
+        width: 100%;
+      }
+      output {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        color: var(--sky);
+      }
+      .btn-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+      button {
+        background: #1b2432;
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 4px;
+        padding: 5px 9px;
+        font: inherit;
+        cursor: pointer;
+      }
+      button:hover {
+        border-color: var(--accent);
+      }
+      .stage {
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+      }
+      .card {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 14px;
+      }
+      .card h2 {
+        margin: 0 0 10px;
+        font-size: 14px;
+        font-weight: 600;
+      }
+      .metrics {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+        gap: 8px;
+      }
+      .metric {
+        background: #0b0e14;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 8px 10px;
+      }
+      .metric .k {
+        font-size: 11px;
+        color: var(--muted);
+      }
+      .metric .v {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 14px;
+        font-weight: 600;
+        margin-top: 2px;
+      }
+      canvas.map {
+        width: 100%;
+        max-width: 720px;
+        height: 280px;
+        background: #080b10;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        display: block;
+      }
+      .legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px;
+        margin-top: 8px;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .swatch {
+        display: inline-block;
+        width: 12px;
+        height: 12px;
+        border-radius: 2px;
+        vertical-align: middle;
+        margin-right: 5px;
+        border: 1px solid rgba(255, 255, 255, 0.25);
+      }
+      .table-wrap {
+        overflow-x: auto;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 12px;
+      }
+      th,
+      td {
+        padding: 6px 8px;
+        border-bottom: 1px solid var(--border);
+        text-align: left;
+        white-space: nowrap;
+      }
+      th {
+        color: var(--muted);
+        font-weight: 600;
+      }
+      td.num {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        text-align: right;
+      }
+      @media (max-width: 920px) {
+        main {
+          grid-template-columns: 1fr;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <form id="controls">
+        <fieldset>
+          <legend>Ring &amp; Gravity</legend>
+          <label>
+            Ring name
+            <input id="ringName" type="text" value="verdant-halo" />
+          </label>
+          <div class="btn-row">
+            <button type="button" data-preset="verdant-halo">verdant-halo</button>
+            <button type="button" data-preset="amber-arc">amber-arc</button>
+            <button type="button" data-preset="cinder-rim">cinder-rim</button>
+            <button type="button" data-preset="pale-span">pale-span</button>
+          </div>
+          <label>
+            Ring class
+            <select id="ringClass">
+              <option value="small">small</option>
+              <option value="great">great</option>
+              <option value="bishop">bishop</option>
+              <option value="orbital">orbital</option>
+              <option value="tuned">tuned</option>
+            </select>
+          </label>
+          <label class="row">
+            <span>Gravity override (g)</span>
+            <output id="gravOut">auto</output>
+          </label>
+          <input id="gravRange" type="range" min="0" max="1.8" step="0.1" value="0" />
+          <label class="row">
+            <span>Strangeness override</span>
+            <output id="strangeOut">auto</output>
+          </label>
+          <input id="strangeRange" type="range" min="-0.05" max="1.0" step="0.05" value="-0.05" />
+        </fieldset>
+
+        <fieldset>
+          <legend>Herd Tile Window (8 × 8 Cells)</legend>
+          <label class="row">
+            <span>Center sNorm</span>
+            <output id="sNormOut">0.25</output>
+          </label>
+          <input id="sNorm" type="range" min="0" max="0.98" step="0.02" value="0.25" />
+          <label class="row">
+            <span>Center uNorm</span>
+            <output id="uNormOut">0.00</output>
+          </label>
+          <input id="uNorm" type="range" min="-0.85" max="0.85" step="0.05" value="0" />
+          <label class="row">
+            <span>Season phase</span>
+            <output id="seasonOut">0.25</output>
+          </label>
+          <input id="seasonRange" type="range" min="0" max="0.98" step="0.02" value="0.25" />
+        </fieldset>
+      </form>
+
+      <section class="stage">
+        <div class="card">
+          <h2>Fauna Lineage Catalog Summary</h2>
+          <div class="metrics" id="metrics"></div>
+        </div>
+
+        <div class="card">
+          <h2>Deterministic 4 km × 4 km Herd Placement Patch (placeFaunaCell)</h2>
+          <canvas id="mapCanvas" class="map" width="720" height="280"></canvas>
+          <div class="legend" id="mapLegend"></div>
+        </div>
+
+        <div class="card">
+          <h2>Procedural Fauna &amp; Construct Species</h2>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>Body Plan</th>
+                  <th>Surface</th>
+                  <th>Limbs</th>
+                  <th>Length (m)</th>
+                  <th>Height (m)</th>
+                  <th>Cruise (m/s)</th>
+                  <th>Herd</th>
+                  <th>Activity</th>
+                  <th>Palette</th>
+                  <th>Host Plant Link</th>
+                </tr>
+              </thead>
+              <tbody id="speciesBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <script type="module">
+      import { ringSpecFromName } from '@arcward/ringspec';
+      import {
+        FAUNA_CELL_SIZE_M,
+        generateFaunaCatalog,
+        placeFaunaCell,
+        ringContext,
+      } from '../src/index.ts';
+
+      const PLAN_COLOR = {
+        grazer: '#34d399',
+        glider: '#38bdf8',
+        shoaler: '#60a5fa',
+        burrower: '#fbbf24',
+        construct: '#c084fc',
+      };
+
+      const el = (id) => document.getElementById(id);
+      const ringNameInput = el('ringName');
+      const ringClassSelect = el('ringClass');
+      const gravRange = el('gravRange');
+      const gravOut = el('gravOut');
+      const strangeRange = el('strangeRange');
+      const strangeOut = el('strangeOut');
+      const sNormInput = el('sNorm');
+      const sNormOut = el('sNormOut');
+      const uNormInput = el('uNorm');
+      const uNormOut = el('uNormOut');
+      const seasonRange = el('seasonRange');
+      const seasonOut = el('seasonOut');
+      const metricsEl = el('metrics');
+      const mapCanvas = el('mapCanvas');
+      const mapCtx = mapCanvas.getContext('2d');
+      const mapLegend = el('mapLegend');
+      const speciesBody = el('speciesBody');
+
+      function toSrgbByte(linear) {
+        const clamped = Math.max(0, Math.min(1, linear));
+        return Math.round(clamped ** (1 / 2.2) * 255);
+      }
+
+      function rgbCss(rgb) {
+        return `rgb(${toSrgbByte(rgb[0])}, ${toSrgbByte(rgb[1])}, ${toSrgbByte(rgb[2])})`;
+      }
+
+      function addMetric(parent, label, value) {
+        const box = document.createElement('div');
+        box.className = 'metric';
+        const k = document.createElement('div');
+        k.className = 'k';
+        k.textContent = label;
+        const v = document.createElement('div');
+        v.className = 'v';
+        v.textContent = value;
+        box.append(k, v);
+        parent.appendChild(box);
+      }
+
+      function render() {
+        const name = ringNameInput.value.trim() || 'verdant-halo';
+        const grav = Number(gravRange.value);
+        const strange = Number(strangeRange.value);
+        gravOut.textContent = grav > 0 ? grav.toFixed(1) : 'auto';
+        strangeOut.textContent = strange >= 0 ? strange.toFixed(2) : 'auto';
+
+        const overrides = { ringClass: ringClassSelect.value };
+        if (grav > 0) overrides.gravityG = grav;
+
+        const spec = ringSpecFromName(name, overrides).spec;
+        const ctx = ringContext(spec);
+        const catalog = generateFaunaCatalog(
+          spec,
+          strange >= 0 ? { strangenessOverride: strange } : undefined,
+        );
+
+        const sNorm = Number(sNormInput.value);
+        const uNorm = Number(uNormInput.value);
+        const seasonPhase = Number(seasonRange.value);
+        sNormOut.textContent = sNorm.toFixed(2);
+        uNormOut.textContent = uNorm.toFixed(2);
+        seasonOut.textContent = seasonPhase.toFixed(2);
+
+        const baseCellS = Math.floor((sNorm * spec.circumferenceM) / FAUNA_CELL_SIZE_M);
+        const baseCellU = Math.round((uNorm * spec.widthM * 0.5) / FAUNA_CELL_SIZE_M);
+
+        let totalHerds = 0;
+        let totalIndiv = 0;
+        mapCtx.clearRect(0, 0, mapCanvas.width, mapCanvas.height);
+
+        // Draw 8x8 cell grid (4096 m x 4096 m) mapped into 720x280 canvas.
+        const cells = 8;
+        const cw = mapCanvas.width / cells;
+        const ch = mapCanvas.height / cells;
+        mapCtx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
+        mapCtx.lineWidth = 1;
+        for (let i = 0; i <= cells; i++) {
+          mapCtx.beginPath();
+          mapCtx.moveTo(i * cw, 0);
+          mapCtx.lineTo(i * cw, mapCanvas.height);
+          mapCtx.stroke();
+          mapCtx.beginPath();
+          mapCtx.moveTo(0, i * ch);
+          mapCtx.lineTo(mapCanvas.width, i * ch);
+          mapCtx.stroke();
+        }
+
+        for (let dy = 0; dy < cells; dy++) {
+          const cu = baseCellU + dy - 4;
+          const uOriginM = cu * FAUNA_CELL_SIZE_M;
+          for (let dx = 0; dx < cells; dx++) {
+            const cs = baseCellS + dx - 4;
+            const tile = placeFaunaCell(ctx, catalog, cs, cu, seasonPhase);
+            totalHerds += tile.herdCount;
+            for (let i = 0; i < tile.herdCount; i++) {
+              const sid = tile.speciesId[i];
+              const count = tile.count[i];
+              totalIndiv += count;
+              const sp = catalog.species[sid];
+              const px = (dx + tile.s[i] / FAUNA_CELL_SIZE_M) * cw;
+              const py = (dy + (tile.u[i] - uOriginM) / FAUNA_CELL_SIZE_M + 0.5) * ch;
+              const radius = Math.min(9, 2.5 + Math.sqrt(count));
+              mapCtx.fillStyle = sp ? PLAN_COLOR[sp.bodyPlan] : '#ffffff';
+              mapCtx.beginPath();
+              mapCtx.arc(px, Math.max(4, Math.min(mapCanvas.height - 4, py)), radius, 0, Math.PI * 2);
+              mapCtx.fill();
+            }
+          }
+        }
+
+        metricsEl.replaceChildren();
+        addMetric(metricsEl, 'Total Species', `${catalog.species.length}`);
+        addMetric(metricsEl, 'Gravity (g)', `${catalog.gravityG.toFixed(2)} g`);
+        addMetric(metricsEl, 'Size Scale', `${catalog.gravityScale.toFixed(3)}×`);
+        addMetric(metricsEl, 'Strangeness', catalog.strangeness.toFixed(2));
+        addMetric(metricsEl, 'Clades (L/S/A/C)', `${catalog.landIds.length}/${catalog.seaIds.length}/${catalog.airIds.length}/${catalog.constructIds.length}`);
+        addMetric(metricsEl, 'Patch Herds / Indiv', `${totalHerds} / ${totalIndiv}`);
+
+        mapLegend.replaceChildren();
+        for (const [plan, color] of Object.entries(PLAN_COLOR)) {
+          const span = document.createElement('span');
+          const sw = document.createElement('i');
+          sw.className = 'swatch';
+          sw.style.background = color;
+          span.append(sw, document.createTextNode(plan));
+          mapLegend.appendChild(span);
+        }
+
+        const rows = [];
+        for (const sp of catalog.species) {
+          const tr = document.createElement('tr');
+          const idTd = document.createElement('td');
+          idTd.className = 'num';
+          idTd.textContent = `${sp.id}`;
+          const planTd = document.createElement('td');
+          planTd.textContent = sp.bodyPlan;
+          const surfTd = document.createElement('td');
+          surfTd.textContent = sp.surface;
+          const limbTd = document.createElement('td');
+          limbTd.className = 'num';
+          limbTd.textContent = `${sp.limbCount}`;
+          const lenTd = document.createElement('td');
+          lenTd.className = 'num';
+          lenTd.textContent = sp.bodyLengthM.toFixed(2);
+          const htTd = document.createElement('td');
+          htTd.className = 'num';
+          htTd.textContent = sp.shoulderHeightM.toFixed(2);
+          const spdTd = document.createElement('td');
+          spdTd.className = 'num';
+          spdTd.textContent = sp.cruiseSpeedMps.toFixed(1);
+          const herdTd = document.createElement('td');
+          herdTd.textContent = `${sp.herdSize[0]}–${sp.herdSize[1]}`;
+          const actTd = document.createElement('td');
+          actTd.textContent = sp.activityCycle;
+          const palTd = document.createElement('td');
+          const swA = document.createElement('i');
+          swA.className = 'swatch';
+          swA.style.background = rgbCss(sp.baseRgb);
+          const swB = document.createElement('i');
+          swB.className = 'swatch';
+          swB.style.background = rgbCss(sp.accentRgb);
+          palTd.append(swA, swB);
+          const hostTd = document.createElement('td');
+          hostTd.textContent = sp.ecologySpeciesId ?? 'autonomous';
+
+          tr.append(idTd, planTd, surfTd, limbTd, lenTd, htTd, spdTd, herdTd, actTd, palTd, hostTd);
+          rows.push(tr);
+        }
+        speciesBody.replaceChildren(...rows);
+      }
+
+      for (const btn of document.querySelectorAll('[data-preset]')) {
+        btn.addEventListener('click', () => {
+          ringNameInput.value = btn.getAttribute('data-preset') || 'verdant-halo';
+          render();
+        });
+      }
+      for (const ctrl of [
+        ringNameInput,
+        ringClassSelect,
+        gravRange,
+        strangeRange,
+        sNormInput,
+        uNormInput,
+        seasonRange,
+      ]) {
+        ctrl.addEventListener('input', render);
+        ctrl.addEventListener('change', render);
+      }
+
+      render();
+    </script>
+  </body>
+</html>
