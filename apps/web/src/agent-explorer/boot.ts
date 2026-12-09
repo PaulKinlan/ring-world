@@ -4,7 +4,7 @@
 // (`arcward:explorer-avatars`), renders a live pure-CPU 17×17 Perception Lens `<canvas>`,
 // displays the last 3 deterministic reasoning ticks, and offers solo-only Jump-to-Agent &
 // Ride-Along Camera (strictly disabled on `/w/` shared worlds per AG3).
-import { normalisePos, type RingPos, type RingSpec } from '@arcward/core';
+import { deltaPosS, normalisePos, type RingPos, type RingSpec } from '@arcward/core';
 import { ringKey as computeRingKey } from '@arcward/ringspec';
 import type { App, AppRingUpdate } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
@@ -27,6 +27,25 @@ export const AGENT_EXPLORER_TICK_MS = 100;
 
 const STYLE_ID = 'aw-agent-explorer-styles';
 const GOALS: readonly AgentExplorerGoal[] = ['landmark', 'follow', 'high_peak', 'orbit_horizon'];
+const MANUAL_MOVE_CODES = new Set([
+  'KeyW',
+  'KeyA',
+  'KeyS',
+  'KeyD',
+  'ArrowUp',
+  'ArrowDown',
+  'ArrowLeft',
+  'ArrowRight',
+  'Space',
+]);
+
+function prefersReducedMotion(win: Window | undefined): boolean {
+  try {
+    return Boolean(win?.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
+  } catch {
+    return false;
+  }
+}
 
 const styleRefCounts = new WeakMap<Document, number>();
 
@@ -294,6 +313,12 @@ body:has(.aw-ui.aw-clean) .aw-ae-root {
   color: #d0e2f8;
   font-variant-numeric: tabular-nums;
 }
+.aw-ae-intent {
+  color: #a7e4ff;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
 .aw-ae-badge {
   display: inline-block;
   align-self: flex-start;
@@ -380,6 +405,8 @@ export function attachAgentExplorer(
   let activeRingKey = activeSpec ? safeRingKey(activeSpec) : 'ring-unknown';
   let open = Boolean(opts.initialOpen);
   let rideAlongId: string | null = null;
+  let lastRideCamPos: RingPos | null = null;
+  let pointerDragStart: { x: number; y: number } | null = null;
   let stopped = false;
 
   const engine: AgentExplorerEngine | null =
@@ -420,7 +447,7 @@ export function attachAgentExplorer(
     );
   }
 
-  function sendTeleportTo(snap: AgentExplorerSnapshot): boolean {
+  function sendTeleportTo(snap: AgentExplorerSnapshot, smooth = false): boolean {
     if (sharedWorld || !app.sim) return false;
     const behindM = snap.form === 'ship' ? 28 : snap.form === 'flycycle' ? 14 : 6;
     const elevOffsetM = snap.form === 'explorer' ? 2.2 : 5.0;
@@ -430,7 +457,28 @@ export function attachAgentExplorer(
       u: snap.pos.u - Math.sin(snap.yawRad) * behindM,
       h: snap.pos.h + elevOffsetM,
     };
-    const camPos: RingPos = activeSpec ? normalisePos(rawPos, activeSpec.circumferenceM) : rawPos;
+    const targetCamPos: RingPos = activeSpec
+      ? normalisePos(rawPos, activeSpec.circumferenceM)
+      : rawPos;
+    let camPos = targetCamPos;
+    if (smooth && lastRideCamPos && activeSpec && !prefersReducedMotion(win)) {
+      const ds = deltaPosS(lastRideCamPos, targetCamPos, activeSpec.circumferenceM);
+      const du = targetCamPos.u - lastRideCamPos.u;
+      const dh = targetCamPos.h - lastRideCamPos.h;
+      if (Math.hypot(ds, du, dh) <= 400) {
+        const alpha = 0.45;
+        camPos = normalisePos(
+          {
+            ts0: lastRideCamPos.ts0,
+            s: lastRideCamPos.s + ds * alpha,
+            u: lastRideCamPos.u + du * alpha,
+            h: lastRideCamPos.h + dh * alpha,
+          },
+          activeSpec.circumferenceM,
+        );
+      }
+    }
+    lastRideCamPos = camPos;
     const lookPitch = snap.form === 'explorer' ? -0.14 : -0.18;
     app.sim.send({ v: 1, type: 'teleport', pos: camPos, look: [snap.yawRad, lookPitch] });
     return true;
@@ -446,6 +494,7 @@ export function attachAgentExplorer(
   let lensCanvas: HTMLCanvasElement | null = null;
   let statName: HTMLDivElement | null = null;
   let statBearing: HTMLDivElement | null = null;
+  let statIntent: HTMLDivElement | null = null;
   let statBadge: HTMLSpanElement | null = null;
   let logList: HTMLUListElement | null = null;
   let pauseBtn: HTMLButtonElement | null = null;
@@ -512,8 +561,10 @@ export function attachAgentExplorer(
       const riding = Boolean(sel && rideAlongId === sel.id);
       rideBtn.disabled = !sel || sharedWorld || !app.sim;
       rideBtn.setAttribute('aria-pressed', riding ? 'true' : 'false');
-      rideBtn.textContent = riding ? 'Stop Ride-Along' : 'Ride-Along';
-      rideBtn.title = sharedWorld ? 'Solo /r/ worlds only (AG3)' : 'Follow companion camera live';
+      rideBtn.textContent = riding ? 'Stop Follow' : 'Follow Agent';
+      rideBtn.title = sharedWorld
+        ? 'Solo /r/ worlds only (AG3)'
+        : 'Spectate companion live (press movement keys or Esc to release)';
     }
     if (sharedNote) {
       sharedNote.hidden = !sharedWorld;
@@ -523,10 +574,21 @@ export function attachAgentExplorer(
       if (!sel) {
         statName.textContent = 'Perception Lens (17×17)';
         statBearing.textContent = 'Deploy an AI companion to inspect its live spatial grid.';
+        if (statIntent) statIntent.textContent = 'Intent: Standby';
         statBadge.textContent = 'Idle';
       } else {
+        const stripLabel = sel.isCylinder
+          ? sel.stripStatus === 'window'
+            ? 'Cavity Window'
+            : sel.stripStatus === 'land'
+              ? 'Land Strip'
+              : "O'Neill Rim"
+          : 'Open Ring';
         statName.textContent = `${sel.name} · ${sel.targetLabel}`;
         statBearing.textContent = `Brg ${Math.round(sel.bearingDeg)}° · ${Math.round(sel.distanceToGoalM)} m · h ${Math.round(sel.pos.h)} m`;
+        if (statIntent) {
+          statIntent.textContent = `${sel.intent} · ${sel.effectiveGravityG.toFixed(2)} g (${stripLabel})`;
+        }
         statBadge.textContent = sel.paused
           ? 'Paused'
           : sel.recoveryPhase !== 'none'
@@ -629,9 +691,13 @@ export function attachAgentExplorer(
     statName.className = 'aw-ae-stat';
     statBearing = doc.createElement('div');
     statBearing.className = 'aw-ae-stat';
+    statIntent = doc.createElement('div');
+    statIntent.className = 'aw-ae-intent';
+    statIntent.setAttribute('role', 'status');
+    statIntent.setAttribute('aria-live', 'polite');
     statBadge = doc.createElement('span');
     statBadge.className = 'aw-ae-badge';
-    meta.append(statName, statBearing, statBadge);
+    meta.append(statName, statBearing, statIntent, statBadge);
     lensWrap.append(lensCanvas, meta);
 
     logList = doc.createElement('ul');
@@ -655,7 +721,7 @@ export function attachAgentExplorer(
       const sel = engine?.selectedSnapshot();
       if (sel) controller.jumpToAgent(sel.id);
     });
-    rideBtn = createButton(doc, 'Ride-Along', 'aw-ae-btn');
+    rideBtn = createButton(doc, 'Follow Agent', 'aw-ae-btn');
     rideBtn.addEventListener('click', () => {
       const sel = engine?.selectedSnapshot();
       if (!sel) return;
@@ -685,10 +751,28 @@ export function attachAgentExplorer(
     doc.body.appendChild(root);
   }
 
-  // Capture-phase keyboard handler so Escape closes cleanly before input capture calls preventDefault().
+  // Capture-phase keyboard handler so Escape closes cleanly before input capture calls preventDefault(),
+  // and manual movement keys yield spectator ride-along cleanly back to the human explorer.
   const onKeyDown = (e: KeyboardEvent): void => {
     if (stopped) return;
     if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return;
+    if (rideAlongId !== null && !isAnyEditableTarget(e, doc)) {
+      if (e.key === 'Escape' || e.code === 'Escape') {
+        if (!isCleanViewActive(doc) && !hasOpenModalOrAriaDialog(doc)) {
+          controller.setRideAlong(null);
+          if (open) {
+            e.preventDefault();
+            e.stopPropagation();
+            controller.setOpen(false);
+            pillBtn?.focus?.();
+          }
+          return;
+        }
+      } else if (!e.altKey && !e.ctrlKey && !e.metaKey && MANUAL_MOVE_CODES.has(e.code ?? '')) {
+        controller.setRideAlong(null);
+        return;
+      }
+    }
     if ((e.key === 'Escape' || e.code === 'Escape') && open) {
       if (isAnyEditableTarget(e, doc) || isCleanViewActive(doc) || hasOpenModalOrAriaDialog(doc)) {
         return;
@@ -707,6 +791,38 @@ export function attachAgentExplorer(
   };
   win?.addEventListener('keydown', onKeyDown, true);
 
+  const isInsideHud = (target: EventTarget | null): boolean => {
+    if (!root || !target) return false;
+    try {
+      return typeof root.contains === 'function' && root.contains(target as Node);
+    } catch {
+      return false;
+    }
+  };
+
+  const onPointerDown = (e: Event): void => {
+    if (stopped || rideAlongId === null) return;
+    if (isInsideHud(e.target)) return;
+    const pe = e as PointerEvent;
+    pointerDragStart = { x: pe.clientX ?? 0, y: pe.clientY ?? 0 };
+  };
+  const onPointerMove = (e: Event): void => {
+    if (stopped || rideAlongId === null || !pointerDragStart) return;
+    const pe = e as PointerEvent;
+    const dx = (pe.clientX ?? 0) - pointerDragStart.x;
+    const dy = (pe.clientY ?? 0) - pointerDragStart.y;
+    if (dx * dx + dy * dy >= 16) {
+      pointerDragStart = null;
+      controller.setRideAlong(null);
+    }
+  };
+  const onPointerUp = (): void => {
+    pointerDragStart = null;
+  };
+  win?.addEventListener('pointerdown', onPointerDown);
+  win?.addEventListener('pointermove', onPointerMove);
+  win?.addEventListener('pointerup', onPointerUp);
+
   const unsubRing = app.onRingChange?.((next: AppRingUpdate) => {
     if (stopped) return;
     activeSpec = next.spec;
@@ -715,6 +831,8 @@ export function attachAgentExplorer(
       typeof win?.location?.pathname === 'string' ? win.location.pathname : initialPathname,
     );
     rideAlongId = null;
+    lastRideCamPos = null;
+    pointerDragStart = null;
     dispatchAvatars(true);
     engine?.setRing(next.spec, next.spawn);
     renderHud();
@@ -767,7 +885,10 @@ export function attachAgentExplorer(
       if (stopped || !engine) return false;
       const ok = engine.dismiss(id);
       if (!ok) return false;
-      if (rideAlongId === id) rideAlongId = null;
+      if (rideAlongId === id) {
+        rideAlongId = null;
+        lastRideCamPos = null;
+      }
       dispatchAvatars(engine.count === 0);
       renderHud();
       dispatchStatus();
@@ -803,13 +924,15 @@ export function attachAgentExplorer(
       if (stopped || !engine || sharedWorld) return false;
       const snap = engine.snapshots().find((s) => s.id === id);
       if (!snap) return false;
-      return sendTeleportTo(snap);
+      return sendTeleportTo(snap, false);
     },
 
     setRideAlong(id: string | null): boolean {
       if (stopped) return false;
       if (id === null) {
         rideAlongId = null;
+        lastRideCamPos = null;
+        pointerDragStart = null;
         renderHud();
         dispatchStatus();
         return true;
@@ -818,7 +941,8 @@ export function attachAgentExplorer(
       const snap = engine.snapshots().find((s) => s.id === id);
       if (!snap) return false;
       rideAlongId = id;
-      sendTeleportTo(snap);
+      lastRideCamPos = null;
+      sendTeleportTo(snap, false);
       renderHud();
       dispatchStatus();
       return true;
@@ -830,8 +954,11 @@ export function attachAgentExplorer(
       dispatchAvatars(false);
       if (rideAlongId && !sharedWorld) {
         const riding = engine.snapshots().find((s) => s.id === rideAlongId);
-        if (riding) sendTeleportTo(riding);
-        else rideAlongId = null;
+        if (riding) sendTeleportTo(riding, true);
+        else {
+          rideAlongId = null;
+          lastRideCamPos = null;
+        }
       }
       if (open) renderHud();
     },
@@ -844,10 +971,15 @@ export function attachAgentExplorer(
       if (stopped) return;
       stopped = true;
       rideAlongId = null;
+      lastRideCamPos = null;
+      pointerDragStart = null;
       if (timerId !== null && win) {
         win.clearInterval(timerId);
       }
       win?.removeEventListener('keydown', onKeyDown, true);
+      win?.removeEventListener('pointerdown', onPointerDown);
+      win?.removeEventListener('pointermove', onPointerMove);
+      win?.removeEventListener('pointerup', onPointerUp);
       unsubRing?.();
       engine?.dismissAll();
       dispatchAvatars(true);
