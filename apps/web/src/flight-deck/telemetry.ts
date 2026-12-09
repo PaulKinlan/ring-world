@@ -6,9 +6,22 @@ import {
   type RingSpec,
 } from '@arcward/core';
 import { clamp, dexp, dhypot, dsqrt, floorMod } from '@arcward/detmath';
+import {
+  axialMicrogravityState,
+  coriolisAcceleration,
+  effectiveGravityAt,
+  isClosedCylinderPhysics,
+  type MicrogravityZone,
+} from '@arcward/sim';
 
 export type FlightDeckProfile = 'walk' | 'flycycle' | 'ship';
-export type FlightEnvelopeStatus = 'nominal' | 'boost' | 'stall' | 'overspeed' | 'vacuum';
+export type FlightEnvelopeStatus =
+  | 'nominal'
+  | 'boost'
+  | 'stall'
+  | 'overspeed'
+  | 'vacuum'
+  | 'microgravity';
 
 export interface ProfileEnvelope {
   readonly label: string;
@@ -55,6 +68,12 @@ export interface FlightDeckTelemetry {
   readonly coriolisSpinwardMps2: number;
   readonly coriolisTotalMps2: number;
   readonly effectiveG: number;
+  /** True when flying inside a closed O'Neill cylinder (`ends === 'caps'`). */
+  readonly isCylinder: boolean;
+  /** Radial distance to the central spin axis `max(0, R - h)` in metres (`null` on open rings). */
+  readonly cylinderAxisRadiusM: number | null;
+  /** Discrete interior microgravity regime (`null` on open rings). */
+  readonly microgravityZone: MicrogravityZone | null;
   readonly boostCharge01: number;
   readonly boostChargePct: number;
   readonly boostActive: boolean;
@@ -250,12 +269,40 @@ export function computeFlightDeckTelemetry(input: FlightDeckInput): FlightDeckTe
   }
   bankDeg = normZero(bankDeg);
 
-  // Exact rotating-frame difference: ((v_spin + v_s)^2 - v_spin^2) / R = (2*v_spin*v_s + v_s^2) / R
-  const deltaCentrifugalMps2 = (2 * spinMps * velS + velS * velS) / radiusM;
-  const deltaCentrifugalG = normZero(deltaCentrifugalMps2 / EARTH_G0_MPS2);
-  const coriolisSpinwardMps2 = normZero(2 * omega * velS);
-  const coriolisTotalMps2 = normZero(2 * omega * dhypot(velS, velH));
-  const computedEffG = Math.max(0, baseG + deltaCentrifugalG);
+  const cylinderActive = isClosedCylinderPhysics(input.spec);
+  const micro = cylinderActive ? axialMicrogravityState(input.spec, altMslM) : null;
+  const isCylinder = Boolean(micro?.active);
+  const cylinderAxisRadiusM = isCylinder
+    ? normZero(Math.max(0, radiusM - Math.max(0, altMslM)))
+    : null;
+  const microgravityZone: MicrogravityZone | null = isCylinder && micro ? micro.zone : null;
+
+  let deltaCentrifugalG: number;
+  let coriolisSpinwardMps2: number;
+  let coriolisTotalMps2: number;
+  let computedEffG: number;
+  if (isCylinder) {
+    // Closed O'Neill cylinder interior physics (#2219, #2505, #2566):
+    // gravity tapers linearly with radial distance from the spin axis g(h) = g_rim * (R - h) / R,
+    // modulated by spinward velocity shift, with exact right-handed cylinder Coriolis.
+    const effG = Math.max(0, effectiveGravityAt(input.spec, altMslM, velS) / EARTH_G0_MPS2);
+    const cor = coriolisAcceleration(
+      input.spec,
+      { vs: velS, vu: velU, vh: velH },
+      { comfortScale: 1 },
+    );
+    computedEffG = normZero(effG);
+    deltaCentrifugalG = normZero(computedEffG - baseG);
+    coriolisSpinwardMps2 = normZero(-cor.ah);
+    coriolisTotalMps2 = normZero(dhypot(cor.as, cor.ah));
+  } else {
+    // Exact open-ring rotating-frame difference: ((v_spin + v_s)^2 - v_spin^2) / R = (2*v_spin*v_s + v_s^2) / R
+    const deltaCentrifugalMps2 = (2 * spinMps * velS + velS * velS) / radiusM;
+    deltaCentrifugalG = normZero(deltaCentrifugalMps2 / EARTH_G0_MPS2);
+    coriolisSpinwardMps2 = normZero(2 * omega * velS);
+    coriolisTotalMps2 = normZero(2 * omega * dhypot(velS, velH));
+    computedEffG = Math.max(0, baseG + deltaCentrifugalG);
+  }
   const effectiveG = normZero(
     input.craft ? Math.max(0, finiteOr(input.craft.effectiveG, computedEffG)) : computedEffG,
   );
@@ -266,6 +313,8 @@ export function computeFlightDeckTelemetry(input: FlightDeckInput): FlightDeckTe
   const boostChargePct = normZero(Math.round(boostCharge01 * 100));
   const boostActive = Boolean(input.craft ? input.craft.boostActive : input.boosting);
 
+  const inMicrogravity = isCylinder && effectiveG < 0.15;
+
   let status: FlightEnvelopeStatus = 'nominal';
   let statusLabel = 'NOMINAL';
   if (airDensity < 0.005) {
@@ -274,6 +323,9 @@ export function computeFlightDeckTelemetry(input: FlightDeckInput): FlightDeckTe
   } else if (speedMps > envelope.overspeedMps || effectiveG > 4.5) {
     status = 'overspeed';
     statusLabel = 'OVERSPEED';
+  } else if (inMicrogravity) {
+    status = 'microgravity';
+    statusLabel = 'MICROGRAVITY / AXIS';
   } else if (
     envelope.stallMps > 0 &&
     altAglM > 8 &&
@@ -312,6 +364,9 @@ export function computeFlightDeckTelemetry(input: FlightDeckInput): FlightDeckTe
     coriolisSpinwardMps2,
     coriolisTotalMps2,
     effectiveG,
+    isCylinder,
+    cylinderAxisRadiusM,
+    microgravityZone,
     boostCharge01,
     boostChargePct,
     boostActive,
