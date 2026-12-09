@@ -121,6 +121,8 @@ const IDX = {
   back: ACTIONS.indexOf('moveBack'),
   left: ACTIONS.indexOf('moveLeft'),
   right: ACTIONS.indexOf('moveRight'),
+  flyToggle: ACTIONS.indexOf('flyToggle'),
+  survey: ACTIONS.indexOf('survey'),
   release: ACTIONS.indexOf('releasePointer'),
   speedUp: ACTIONS.indexOf('speedUp'),
   speedDown: ACTIONS.indexOf('speedDown'),
@@ -439,6 +441,9 @@ export function startInput(
         handled = true;
         continue;
       }
+      // Modifier chords (e.g. Shift+F Flag Hub, Shift+E Ecology, Ctrl+F browser Find) must pass
+      // through unconsumed rather than firing one-shot fly/survey toggles or calling preventDefault (#2001).
+      if ((a === IDX.flyToggle || a === IDX.survey) && suppressToggle) continue;
       const prev = counts[a] ?? 0;
       counts[a] = prev + 1;
       if (prev === 0) {
@@ -681,6 +686,8 @@ export function startInput(
           if (!suppressToggle && (locked || canTabRelock)) shouldPrevent = true;
         } else if (a === IDX.holdRelease) {
           if (locked || releasedByAlt) shouldPrevent = true;
+        } else if (a === IDX.flyToggle || a === IDX.survey) {
+          if (!suppressToggle) shouldPrevent = true;
         } else {
           shouldPrevent = true;
         }
