@@ -3,7 +3,9 @@ import { describe, expect, it } from 'vitest';
 import {
   adminPage,
   buildActivityVisitUrl,
+  buildLogsActivityCommand,
   buildVisitWorldUrl,
+  filterActivityRecords,
   filterWorldRecords,
 } from './admin-page.ts';
 
@@ -30,12 +32,19 @@ describe('adminPage Shared Worlds & AI Agents dashboard section', () => {
     expect(html).toContain('?flags=living-explore,live-presence,shared-edits');
     expect(html).toContain('noopener noreferrer');
 
-    // Exposes Activity Observatory tab (/admin#activity), actor filter bar, and Visit World deep links
+    // Exposes Activity Observatory tab (/admin#activity), actor filter bar, v2 breakdowns,
+    // Agent/MCP summary, live search, 1-click Copy CLI command, and Visit World deep links
     expect(html).toContain("['activity', 'Activity']");
     expect(html).toContain("api('/activity'");
     expect(html).toContain("'AI Agents'");
     expect(html).toContain("'Humans'");
     expect(html).toContain('Filter Live Multiplayer & AI-Agent Activity');
+    expect(html).toContain('Agent & MCP Explorer Activity Summary');
+    expect(html).toContain('Habitat Breakdown');
+    expect(html).toContain('World Generator Breakdown');
+    expect(html).toContain('Copy pnpm logs activity');
+    expect(html).toContain('data-activity-copy-cmd');
+    expect(html).toContain('activitySearch');
     expect(html).toContain('Recent Shared Activity Feed');
     expect(html).toContain("'/?r=' + encodeURIComponent(k) + '&flags=shared-edits'");
 
@@ -92,5 +101,71 @@ describe('adminPage Shared Worlds & AI Agents dashboard section', () => {
     expect(filterWorldRecords(rings, agents, 'AMBER').rings.map((r) => r.ringKey)).toEqual([
       'amber-hollow',
     ]);
+  });
+
+  it('builds safe copyable pnpm logs activity CLI commands and strips invalid ring keys', () => {
+    expect(buildLogsActivityCommand()).toBe('pnpm logs activity --remote');
+    expect(
+      buildLogsActivityCommand({
+        db: 'preview',
+        ring: 'island-three-banded',
+        author: 'agent',
+        limit: 25,
+      }),
+    ).toBe(
+      'pnpm logs activity --remote --preview --ring island-three-banded --author agent --limit 25',
+    );
+    // Rejects shell metacharacters in ring key cleanly
+    expect(
+      buildLogsActivityCommand({
+        ring: 'amber; rm -rf /',
+        author: 'human',
+        limit: 50,
+      }),
+    ).toBe('pnpm logs activity --remote --author human');
+  });
+
+  it('filters /admin#activity worlds and entries case-insensitively by slug, generator, habitat, or author', () => {
+    const worlds = [
+      {
+        ringKey: 'island-three-banded',
+        generator: 'oneill-banded-v1',
+        habitatType: 'oneill-option-b',
+        habitatLabel: "O'Neill Option B",
+      },
+      {
+        ringKey: 'caldera-ridge',
+        generator: 'volcanic-caldera-v1',
+        habitatType: 'open',
+        habitatLabel: 'Open Ringworld',
+      },
+    ];
+    const entries = [
+      {
+        ringKey: 'island-three-banded',
+        authorId: 'agent:mcp-explorer:scout-1',
+        authorType: 'agent',
+        summary: 'build place (beacon-mount)',
+        source: 'shared_edit',
+      },
+      {
+        ringKey: 'caldera-ridge',
+        authorId: 'explorer:paul',
+        authorType: 'human',
+        summary: 'cairn place (overlook)',
+        source: 'world_op',
+      },
+    ];
+
+    expect(filterActivityRecords(worlds, entries, '').worlds).toHaveLength(2);
+    expect(filterActivityRecords(worlds, entries, 'option b').worlds.map((w) => w.ringKey)).toEqual(
+      ['island-three-banded'],
+    );
+    expect(filterActivityRecords(worlds, entries, 'volcanic').worlds.map((w) => w.ringKey)).toEqual(
+      ['caldera-ridge'],
+    );
+    expect(
+      filterActivityRecords(worlds, entries, 'mcp-explorer').entries.map((e) => e.authorId),
+    ).toEqual(['agent:mcp-explorer:scout-1']);
   });
 });

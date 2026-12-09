@@ -8,7 +8,10 @@ import { handleAdmin } from './admin.ts';
 import {
   type AdminActivityResponse,
   buildActivityVisitUrl,
+  classifyActivityHabitat,
+  extractAgentProvider,
   handleAdminActivity,
+  resolveActivityWorldMetadata,
 } from './admin-activity.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -419,5 +422,167 @@ describe('Admin Live AI-Agent & Multiplayer Activity Observatory (/admin/api/act
     );
     expect(buildActivityVisitUrl('javascript:alert(1)')).toBeNull();
     expect(buildActivityVisitUrl('../etc/passwd')).toBeNull();
+  });
+
+  it('computes World Generator & Habitat breakdowns and Agent/MCP Explorer summary accurately', async () => {
+    const { db, raw } = makeSqliteD1();
+    const now = 1_765_000_000_000;
+    seedActivity(raw, now);
+
+    // Add an Option A O'Neill cylinder world & a payload-hinted volcanic world + MCP Explorer agent
+    raw
+      .prepare(
+        `INSERT INTO world_ops
+           (ring_key, rs, ru, kind, action, entity_id, client_op_id, author_id, author_kind, sim_time_s, created_at, hidden, payload_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        'island-three',
+        0,
+        0,
+        'cairn',
+        'place',
+        'cairn-cyl',
+        'op-cyl-1',
+        'agent:mcp-explorer:scout-7',
+        'agent',
+        60,
+        now - 500,
+        0,
+        JSON.stringify({ motif: 'ridge' }),
+      );
+    raw
+      .prepare(
+        `INSERT INTO shared_edit_ops
+           (ring_key, chunk_x, chunk_y, chunk_z, rs, ru, kind, action, entity_id, client_op_id, author_id, author_kind, sim_time_s, created_at, hidden, payload_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        'caldera-ridge',
+        0,
+        0,
+        0,
+        0,
+        0,
+        'build',
+        'place',
+        'edit-volc',
+        'ed-volc-1',
+        'agent:mcp-explorer:scout-7',
+        'agent',
+        65,
+        now - 250,
+        0,
+        JSON.stringify({ partId: 'sensor-post', generator: 'volcanic-caldera-v1', ends: 'rim' }),
+      );
+
+    const res = await handleAdminActivity(
+      new Request('https://arcward.app/admin/api/activity'),
+      makeEnv(db),
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as AdminActivityResponse;
+
+    // World rows enriched with generator + habitat classification
+    const byRing = new Map(body.activeWorlds.map((w) => [w.ringKey, w]));
+    expect(byRing.get('island-three-banded')).toMatchObject({
+      generator: 'oneill-banded-v1',
+      habitatType: 'oneill-option-b',
+      habitatLabel: "O'Neill Option B",
+    });
+    expect(byRing.get('island-three')).toMatchObject({
+      generator: 'oneill-habitat-v1',
+      habitatType: 'oneill-option-a',
+      habitatLabel: "O'Neill Option A",
+    });
+    expect(byRing.get('amber-hollow')).toMatchObject({
+      habitatType: 'open',
+      habitatLabel: 'Open Ringworld',
+    });
+    expect(byRing.get('caldera-ridge')).toMatchObject({
+      generator: 'volcanic-caldera-v1',
+      habitatType: 'open',
+      habitatLabel: 'Open Ringworld',
+    });
+
+    // Habitat breakdown groups open vs O'Neill Option A vs O'Neill Option B
+    const habByType = new Map(body.habitatBreakdown.map((h) => [h.habitatType, h]));
+    expect(habByType.get('open')).toMatchObject({
+      habitatLabel: 'Open Ringworld',
+      worldsCount: 2,
+      totalOps: 3,
+      humanOps: 2,
+      agentOps: 1,
+    });
+    expect(habByType.get('oneill-option-b')).toMatchObject({
+      habitatLabel: "O'Neill Option B",
+      worldsCount: 1,
+      totalOps: 2,
+      agentOps: 2,
+    });
+    expect(habByType.get('oneill-option-a')).toMatchObject({
+      habitatLabel: "O'Neill Option A",
+      worldsCount: 1,
+      totalOps: 1,
+      agentOps: 1,
+    });
+
+    // Generator breakdown includes explicit payload-hinted + preset generators
+    const genById = new Map(body.generatorBreakdown.map((g) => [g.generator, g]));
+    expect(genById.get('oneill-banded-v1')).toMatchObject({ worldsCount: 1, totalOps: 2 });
+    expect(genById.get('oneill-habitat-v1')).toMatchObject({ worldsCount: 1, totalOps: 1 });
+    expect(genById.get('volcanic-caldera-v1')).toMatchObject({ worldsCount: 1, totalOps: 1 });
+
+    // Agent & MCP Explorer summary aggregates providers & top agents accurately
+    expect(body.agentSummary.totalAgentOps).toBe(4);
+    expect(body.agentSummary.distinctAgents).toBe(3);
+    expect(body.agentSummary.agentActiveWorlds).toBe(3);
+    expect(body.agentSummary.agentSharePct).toBeCloseTo(66.7, 1);
+    expect(body.agentSummary.providers.map((p) => p.provider)).toContain('mcp-explorer');
+    expect(body.agentSummary.providers.find((p) => p.provider === 'mcp-explorer')).toMatchObject({
+      distinctAgents: 1,
+      totalOps: 2,
+      sharedEdits: 1,
+      worldOps: 1,
+    });
+    expect(body.agentSummary.topAgents[0]).toMatchObject({
+      authorId: 'agent:mcp-explorer:scout-7',
+      provider: 'mcp-explorer',
+      totalOps: 2,
+      worldsCount: 2,
+    });
+  });
+
+  it('resolves generator/habitat metadata and agent providers safely with defaults', () => {
+    expect(resolveActivityWorldMetadata('island-three-banded')).toMatchObject({
+      generator: 'oneill-banded-v1',
+      habitatType: 'oneill-option-b',
+      habitatLabel: "O'Neill Option B",
+    });
+    expect(resolveActivityWorldMetadata('rama')).toMatchObject({
+      generator: 'oneill-habitat-v1',
+      habitatType: 'oneill-option-a',
+      habitatLabel: "O'Neill Option A",
+    });
+    expect(resolveActivityWorldMetadata('salt-flats-expedition')).toMatchObject({
+      generator: 'salt-flats-v1',
+      habitatType: 'open',
+      habitatLabel: 'Open Ringworld',
+    });
+    expect(resolveActivityWorldMetadata('unrecognized-world-xyz')).toMatchObject({
+      habitatType: 'open',
+      habitatLabel: 'Open Ringworld',
+    });
+    expect(classifyActivityHabitat('caps', 6, 'volcanic-caldera-v1')).toEqual({
+      habitatType: 'oneill-option-b',
+      habitatLabel: "O'Neill Option B",
+    });
+    expect(classifyActivityHabitat('caps', 1, 'volcanic-caldera-v1')).toEqual({
+      habitatType: 'oneill-option-a',
+      habitatLabel: "O'Neill Option A",
+    });
+    expect(extractAgentProvider('agent:claude:scout-1')).toBe('claude');
+    expect(extractAgentProvider('agent:mcp-explorer:cli')).toBe('mcp-explorer');
+    expect(extractAgentProvider('')).toBe('unknown');
   });
 });
