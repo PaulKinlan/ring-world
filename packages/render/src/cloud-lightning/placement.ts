@@ -13,6 +13,38 @@
 import { absS, floorMod, PASS_ORDER, type RingPos, type RingSpec } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
+import {
+  CL_F32_ANVIL_BIAS,
+  CL_F32_CENTER_ALT,
+  CL_F32_FREQ_HZ,
+  CL_F32_HALF_H,
+  CL_F32_HALF_W,
+  CL_F32_INTENSITY,
+  CL_F32_LOBE_SKEW,
+  CL_F32_PHASE_RAD,
+  CL_F32_WARM_MIX,
+  CL_F64_CAM_S,
+  CL_F64_CAM_U,
+  CL_F64_CEILING_ALT_M,
+  CL_F64_CELL_M,
+  CL_F64_CIRC_M,
+  CL_F64_HALF_WIDTH_LIMIT,
+  CL_F64_MAX_DIST2,
+  CL_F64_MIN_DIST2,
+  CL_F64_RADIUS_M,
+  CL_F64_SPAWN_THRESH,
+  CL_I32_CAM_CELL_S,
+  CL_I32_CAM_CELL_U,
+  CL_I32_CAPPED,
+  CL_I32_CELLS_AROUND,
+  CL_I32_CELLS_SCANNED,
+  CL_I32_MAX_CELLS,
+  CL_I32_PAIRS,
+  CL_I32_SEED_LO,
+  type CloudLightningWasmViews,
+  createCloudLightningWasmViews,
+  isCloudLightningTsFallbackForced,
+} from './wasm/runtime.ts';
 
 /** Feature flag gating distant thunderhead intra-cloud sheet glow (`?flags=cloud-lightning`). */
 export const CLOUD_LIGHTNING_FLAG = 'cloud-lightning';
@@ -90,7 +122,7 @@ export interface CloudLightningDebugOverride {
   readonly glowGain?: number | null;
 }
 
-interface CachedThunderheadCell {
+export interface CachedThunderheadCell {
   worldS: number;
   worldU: number;
   centerAltM: number;
@@ -110,6 +142,7 @@ export interface CloudLightningScratch {
   readonly light: ReturnType<typeof createLightSample>;
   readonly cells: CachedThunderheadCell[];
   readonly cellDist2: Float64Array;
+  readonly wasmViews: CloudLightningWasmViews;
   cellCount: number;
   cachedRing: Readonly<RingSpec> | null;
   cachedRingSeed: bigint;
@@ -198,30 +231,58 @@ function wrapDeltaS(targetS: number, originS: number, circM: number): number {
   return d;
 }
 
+function syncCellsPool(
+  cells: CachedThunderheadCell[],
+  v: CloudLightningWasmViews,
+  count: number,
+): void {
+  const worldS = v.cellWorldS;
+  const worldU = v.cellWorldU;
+  const props = v.cellProps;
+  for (let i = 0; i < count; i++) {
+    const cell = cells[i];
+    if (!cell) break;
+    const pOff = i * CLOUD_LIGHTNING_INSTANCE_FLOATS;
+    cell.worldS = worldS[i] ?? 0;
+    cell.worldU = worldU[i] ?? 0;
+    cell.centerAltM = props[pOff + CL_F32_CENTER_ALT] ?? 0;
+    cell.halfHeightM = props[pOff + CL_F32_HALF_H] ?? 0;
+    cell.halfWidthM = props[pOff + CL_F32_HALF_W] ?? 0;
+    cell.warmMix = props[pOff + CL_F32_WARM_MIX] ?? 0;
+    cell.freqHz = props[pOff + CL_F32_FREQ_HZ] ?? 0;
+    cell.phaseRad = props[pOff + CL_F32_PHASE_RAD] ?? 0;
+    cell.intensity = props[pOff + CL_F32_INTENSITY] ?? 0;
+    cell.anvilBias = props[pOff + CL_F32_ANVIL_BIAS] ?? 0;
+    cell.lobeSkew = props[pOff + CL_F32_LOBE_SKEW] ?? 0;
+  }
+}
+
 /** Allocates reusable zero-allocation scratch buffers for `CloudLightningPass`. */
 export function createCloudLightningScratch(): CloudLightningScratch {
+  const wasmViews = createCloudLightningWasmViews();
   const cells: CachedThunderheadCell[] = [];
   for (let i = 0; i < CLOUD_LIGHTNING_MAX_CELLS; i++) {
     cells.push({
       worldS: 0,
       worldU: 0,
-      centerAltM: 2200,
-      halfHeightM: 900,
-      halfWidthM: 1800,
-      warmMix: 0.35,
-      freqHz: 0.18,
+      centerAltM: 0,
+      halfHeightM: 0,
+      halfWidthM: 0,
+      warmMix: 0,
+      freqHz: 0,
       phaseRad: 0,
-      intensity: 0.7,
-      anvilBias: 0.5,
+      intensity: 0,
+      anvilBias: 0,
       lobeSkew: 0,
     });
   }
   return {
-    uniforms: new Float32Array(CLOUD_LIGHTNING_UNIFORM_FLOATS),
-    instances: new Float32Array(CLOUD_LIGHTNING_STORAGE_FLOATS),
+    uniforms: wasmViews.uniforms,
+    instances: wasmViews.instances,
     light: createLightSample(),
     cells,
-    cellDist2: new Float64Array(CLOUD_LIGHTNING_MAX_CELLS),
+    cellDist2: wasmViews.cellDist2,
+    wasmViews,
     cellCount: 0,
     cachedRing: null,
     cachedRingSeed: 0n,
@@ -366,6 +427,168 @@ export function cloudLightningStaticSkipReason(
   return 'ok';
 }
 
+function rebuildStormGridTs(ring: RingSpec, v: CloudLightningWasmViews): number {
+  const iv = v.cfgI32;
+  const fv = v.cfgF64;
+  const cellsAround = iv[CL_I32_CELLS_AROUND] ?? 1;
+  const camCellS = iv[CL_I32_CAM_CELL_S] ?? 0;
+  const camCellU = iv[CL_I32_CAM_CELL_U] ?? 0;
+  const seedLo = (iv[CL_I32_SEED_LO] ?? 0) >>> 0;
+  const maxCells = iv[CL_I32_MAX_CELLS] ?? 0;
+  const capped = (iv[CL_I32_CAPPED] ?? 0) !== 0;
+
+  const cellM = fv[CL_F64_CELL_M] ?? 2800;
+  const circM = fv[CL_F64_CIRC_M] ?? 1;
+  const halfWidthLimit = fv[CL_F64_HALF_WIDTH_LIMIT] ?? 0;
+  const spawnThreshold = fv[CL_F64_SPAWN_THRESH] ?? 0.5;
+  const camS = fv[CL_F64_CAM_S] ?? 0;
+  const camU = fv[CL_F64_CAM_U] ?? 0;
+  const minDist2 = fv[CL_F64_MIN_DIST2] ?? 0;
+  const maxDist2 = fv[CL_F64_MAX_DIST2] ?? 0;
+  const radiusM = fv[CL_F64_RADIUS_M] ?? 3200;
+  const ceilingAltM = fv[CL_F64_CEILING_ALT_M] ?? 4200;
+
+  let cellsScanned = 0;
+  let count = 0;
+
+  for (let shell = 1; shell <= CLOUD_LIGHTNING_GRID_RADIUS; shell++) {
+    for (let duIdx = -shell; duIdx <= shell; duIdx++) {
+      for (let dsIdx = -shell; dsIdx <= shell; dsIdx++) {
+        if (Math.abs(dsIdx) !== shell && Math.abs(duIdx) !== shell) continue;
+        cellsScanned++;
+
+        const gS = floorMod(camCellS + dsIdx, cellsAround);
+        const gU = camCellU + duIdx;
+
+        const h0 = hashU32(gS, gU, seedLo ^ 0x4c494748);
+        if (hashUnit(h0) < spawnThreshold) continue;
+
+        const h1 = hashU32(gS ^ 0x13579bdf, gU + 17, seedLo ^ 0x2468ace0);
+        const h2 = hashU32(gS + 31, gU ^ 0x55aa55aa, seedLo ^ 0x9e3779b1);
+
+        const jitterS = (hashUnit(mixHashU32(h1, 101)) - 0.5) * 0.72 * cellM;
+        const jitterU = (hashUnit(mixHashU32(h1, 211)) - 0.5) * 0.72 * cellM;
+
+        const worldS = floorMod((gS + 0.5) * cellM + jitterS, circM);
+        const worldU = (gU + 0.5) * cellM + jitterU;
+
+        if (Math.abs(worldU) > halfWidthLimit) continue;
+
+        const ds = wrapDeltaS(worldS, camS, circM);
+        const du = worldU - camU;
+        const dist2 = ds * ds + du * du;
+        if (dist2 < minDist2 || dist2 > maxDist2) continue;
+
+        const widthScale = 0.75 + hashUnit(mixHashU32(h2, 307)) * 0.65;
+        const halfWidthM = capped
+          ? clamp(cellM * 0.42 * widthScale, 280, radiusM * 0.34)
+          : clamp(1350 * widthScale, 950, 2350);
+
+        if (isCloudLightningInOneillWindow(ring, worldS, halfWidthM)) {
+          continue;
+        }
+
+        let centerAltM: number;
+        let halfHeightM: number;
+        if (capped) {
+          const topAlt = Math.min(
+            ceilingAltM,
+            radiusM * (0.42 + hashUnit(mixHashU32(h2, 409)) * 0.11),
+          );
+          const baseAlt = Math.max(320, topAlt * (0.46 + hashUnit(mixHashU32(h2, 503)) * 0.14));
+          halfHeightM = Math.max(140, (topAlt - baseAlt) * 0.5);
+          centerAltM = Math.min(ceilingAltM - halfHeightM, baseAlt + halfHeightM);
+        } else {
+          const baseAlt = 1550 + hashUnit(mixHashU32(h2, 607)) * 620;
+          const anvilHeight = 1250 + hashUnit(mixHashU32(h2, 709)) * 780;
+          halfHeightM = anvilHeight * 0.5;
+          centerAltM = Math.min(ceilingAltM - halfHeightM, baseAlt + halfHeightM);
+        }
+
+        const freqHz =
+          CLOUD_LIGHTNING_MIN_FREQ_HZ +
+          hashUnit(mixHashU32(h0, 809)) * (0.28 - CLOUD_LIGHTNING_MIN_FREQ_HZ);
+        const phaseRad = hashUnit(mixHashU32(h0, 907)) * TWO_PI;
+        const warmMix = clamp01(0.18 + hashUnit(mixHashU32(h1, 1009)) * 0.68);
+        const intensity = 0.55 + hashUnit(mixHashU32(h2, 1103)) * 0.45;
+        const anvilBias = 0.35 + hashUnit(mixHashU32(h1, 1201)) * 0.55;
+        const lobeSkew = (hashUnit(mixHashU32(h0, 1307)) - 0.5) * 2.0;
+
+        let slot = count;
+        if (count < maxCells) {
+          count++;
+        } else {
+          let worstIdx = -1;
+          let worstD2 = dist2;
+          for (let i = 0; i < maxCells; i++) {
+            const d2i = v.cellDist2[i] ?? 0;
+            if (d2i > worstD2) {
+              worstD2 = d2i;
+              worstIdx = i;
+            }
+          }
+          if (worstIdx < 0) continue;
+          slot = worstIdx;
+        }
+
+        v.cellWorldS[slot] = worldS;
+        v.cellWorldU[slot] = worldU;
+        v.cellDist2[slot] = dist2;
+        const pOff = slot * CLOUD_LIGHTNING_INSTANCE_FLOATS;
+        v.cellProps[pOff + CL_F32_CENTER_ALT] = centerAltM;
+        v.cellProps[pOff + CL_F32_HALF_H] = halfHeightM;
+        v.cellProps[pOff + CL_F32_HALF_W] = halfWidthM;
+        v.cellProps[pOff + CL_F32_WARM_MIX] = warmMix;
+        v.cellProps[pOff + CL_F32_FREQ_HZ] = Math.min(freqHz, CLOUD_LIGHTNING_MAX_FREQ_HZ);
+        v.cellProps[pOff + CL_F32_PHASE_RAD] = phaseRad;
+        v.cellProps[pOff + CL_F32_INTENSITY] = intensity;
+        v.cellProps[pOff + CL_F32_ANVIL_BIAS] = anvilBias;
+        v.cellProps[pOff + CL_F32_LOBE_SKEW] = lobeSkew;
+      }
+    }
+  }
+
+  iv[CL_I32_CELLS_SCANNED] = cellsScanned;
+  return count;
+}
+
+function packCloudCellsTs(
+  v: CloudLightningWasmViews,
+  cellCount: number,
+  camS: number,
+  camU: number,
+  circM: number,
+  minDistM: number,
+  maxDistM: number,
+): number {
+  const inst = v.instances;
+  for (let i = 0; i < cellCount; i++) {
+    const worldS = v.cellWorldS[i] ?? 0;
+    const worldU = v.cellWorldU[i] ?? 0;
+    const ds = wrapDeltaS(worldS, camS, circM);
+    const du = worldU - camU;
+    const distM = Math.hypot(ds, du);
+    const nearFade = smoothstep(minDistM * 0.72, minDistM * 1.45, distM);
+    const farFade = 1.0 - smoothstep(maxDistM * 0.72, maxDistM * 1.02, distM);
+    const distFade = clamp01(nearFade * Math.max(farFade, 0.14));
+
+    const off = i * CLOUD_LIGHTNING_INSTANCE_FLOATS;
+    inst[off] = ds;
+    inst[off + 1] = du;
+    inst[off + 2] = v.cellProps[off + CL_F32_CENTER_ALT] ?? 0;
+    inst[off + 3] = v.cellProps[off + CL_F32_HALF_H] ?? 0;
+    inst[off + 4] = v.cellProps[off + CL_F32_HALF_W] ?? 0;
+    inst[off + 5] = v.cellProps[off + CL_F32_WARM_MIX] ?? 0;
+    inst[off + 6] = v.cellProps[off + CL_F32_FREQ_HZ] ?? 0;
+    inst[off + 7] = v.cellProps[off + CL_F32_PHASE_RAD] ?? 0;
+    inst[off + 8] = v.cellProps[off + CL_F32_INTENSITY] ?? 0;
+    inst[off + 9] = v.cellProps[off + CL_F32_ANVIL_BIAS] ?? 0;
+    inst[off + 10] = v.cellProps[off + CL_F32_LOBE_SKEW] ?? 0;
+    inst[off + 11] = distFade;
+  }
+  return cellCount;
+}
+
 /**
  * Packs uniform + instanced thunderhead anvil data into `scratch` with zero heap allocations.
  * Reuses the mesoscale cell list whenever the camera stays inside the cached grid cell (`0` scans).
@@ -470,121 +693,43 @@ export function packCloudLightningInto(
     scratch.cachedMaxCells === maxCells &&
     scratch.cachedStormBucket === stormBucket;
 
+  const v = scratch.wasmViews;
+  const useWasm = !isCloudLightningTsFallbackForced();
   let cellsScanned = 0;
 
   if (!cacheHit) {
     const seedLo = ringSeedLow32(ring);
     const cellsAround = Math.max(1, Math.round(circM / cellM));
     const halfWidthLimit = Math.max(cellM, ring.widthM * 0.5 - (capped ? cellM * 0.35 : 600));
-    // Higher storm activity populates more distant cells cleanly.
     const spawnThreshold = clamp(0.68 - stormActivity * 0.44, 0.18, 0.72);
+    const pairs = windowBandPairCount(ring);
 
-    let count = 0;
+    const iv = v.cfgI32;
+    const fv = v.cfgF64;
+    iv[CL_I32_CELLS_AROUND] = cellsAround;
+    iv[CL_I32_CAM_CELL_S] = camCellS;
+    iv[CL_I32_CAM_CELL_U] = camCellU;
+    iv[CL_I32_SEED_LO] = seedLo | 0;
+    iv[CL_I32_MAX_CELLS] = maxCells;
+    iv[CL_I32_CAPPED] = capped ? 1 : 0;
+    iv[CL_I32_PAIRS] = pairs;
+    iv[CL_I32_CELLS_SCANNED] = 0;
 
-    // Concentric outward shells so nearest thunderhead anvils around the horizon fill first.
-    for (let shell = 1; shell <= CLOUD_LIGHTNING_GRID_RADIUS; shell++) {
-      for (let duIdx = -shell; duIdx <= shell; duIdx++) {
-        for (let dsIdx = -shell; dsIdx <= shell; dsIdx++) {
-          if (Math.abs(dsIdx) !== shell && Math.abs(duIdx) !== shell) continue;
-          cellsScanned++;
+    fv[CL_F64_CELL_M] = cellM;
+    fv[CL_F64_CIRC_M] = circM;
+    fv[CL_F64_HALF_WIDTH_LIMIT] = halfWidthLimit;
+    fv[CL_F64_SPAWN_THRESH] = spawnThreshold;
+    fv[CL_F64_CAM_S] = camS;
+    fv[CL_F64_CAM_U] = camU;
+    fv[CL_F64_MIN_DIST2] = minDist2;
+    fv[CL_F64_MAX_DIST2] = maxDist2;
+    fv[CL_F64_RADIUS_M] = radiusM;
+    fv[CL_F64_CEILING_ALT_M] = ceilingAltM;
 
-          const gS = floorMod(camCellS + dsIdx, cellsAround);
-          const gU = camCellU + duIdx;
-
-          const h0 = hashU32(gS, gU, seedLo ^ 0x4c494748);
-          const prob = hashUnit(h0);
-          if (prob < spawnThreshold) continue;
-
-          const h1 = hashU32(gS ^ 0x13579bdf, gU + 17, seedLo ^ 0x2468ace0);
-          const h2 = hashU32(gS + 31, gU ^ 0x55aa55aa, seedLo ^ 0x9e3779b1);
-
-          const jitterS = (hashUnit(mixHashU32(h1, 101)) - 0.5) * 0.72 * cellM;
-          const jitterU = (hashUnit(mixHashU32(h1, 211)) - 0.5) * 0.72 * cellM;
-
-          const worldS = floorMod((gS + 0.5) * cellM + jitterS, circM);
-          const worldU = (gU + 0.5) * cellM + jitterU;
-
-          if (Math.abs(worldU) > halfWidthLimit) continue;
-
-          const ds = wrapDeltaS(worldS, camS, circM);
-          const du = worldU - camU;
-          const dist2 = ds * ds + du * du;
-          if (dist2 < minDist2 || dist2 > maxDist2) continue;
-
-          // Anvil width scales neatly with habitat size.
-          const widthScale = 0.75 + hashUnit(mixHashU32(h2, 307)) * 0.65;
-          const halfWidthM = capped
-            ? clamp(cellM * 0.42 * widthScale, 280, radiusM * 0.34)
-            : clamp(1350 * widthScale, 950, 2350);
-
-          // Strict O'Neill Option B glass window-strip exclusion (both center and anvil edges).
-          if (isCloudLightningInOneillWindow(ring, worldS, halfWidthM)) {
-            continue;
-          }
-
-          // Vertical cloud-anvil altitude band, strictly capped <= 0.55 * R on closed cylinders.
-          let centerAltM: number;
-          let halfHeightM: number;
-          if (capped) {
-            const topAlt = Math.min(
-              ceilingAltM,
-              radiusM * (0.42 + hashUnit(mixHashU32(h2, 409)) * 0.11),
-            );
-            const baseAlt = Math.max(320, topAlt * (0.46 + hashUnit(mixHashU32(h2, 503)) * 0.14));
-            halfHeightM = Math.max(140, (topAlt - baseAlt) * 0.5);
-            centerAltM = Math.min(ceilingAltM - halfHeightM, baseAlt + halfHeightM);
-          } else {
-            const baseAlt = 1550 + hashUnit(mixHashU32(h2, 607)) * 620;
-            const anvilHeight = 1250 + hashUnit(mixHashU32(h2, 709)) * 780;
-            halfHeightM = anvilHeight * 0.5;
-            centerAltM = Math.min(ceilingAltM - halfHeightM, baseAlt + halfHeightM);
-          }
-
-          // WCAG 2.3.1 safe slow swell frequency strictly in [0.10, 0.28] Hz (<= 0.35 Hz).
-          const freqHz =
-            CLOUD_LIGHTNING_MIN_FREQ_HZ +
-            hashUnit(mixHashU32(h0, 809)) * (0.28 - CLOUD_LIGHTNING_MIN_FREQ_HZ);
-          const phaseRad = hashUnit(mixHashU32(h0, 907)) * TWO_PI;
-          const warmMix = clamp01(0.18 + hashUnit(mixHashU32(h1, 1009)) * 0.68);
-          const intensity = 0.55 + hashUnit(mixHashU32(h2, 1103)) * 0.45;
-          const anvilBias = 0.35 + hashUnit(mixHashU32(h1, 1201)) * 0.55;
-          const lobeSkew = (hashUnit(mixHashU32(h0, 1307)) - 0.5) * 2.0;
-
-          let slot = count;
-          if (count < maxCells) {
-            count++;
-          } else {
-            // Keep closest thunderhead cells when capped.
-            let worstIdx = -1;
-            let worstD2 = dist2;
-            for (let i = 0; i < maxCells; i++) {
-              const d2i = scratch.cellDist2[i] ?? 0;
-              if (d2i > worstD2) {
-                worstD2 = d2i;
-                worstIdx = i;
-              }
-            }
-            if (worstIdx < 0) continue;
-            slot = worstIdx;
-          }
-
-          const dst = scratch.cells[slot];
-          if (!dst) continue;
-          dst.worldS = worldS;
-          dst.worldU = worldU;
-          dst.centerAltM = centerAltM;
-          dst.halfHeightM = halfHeightM;
-          dst.halfWidthM = halfWidthM;
-          dst.warmMix = warmMix;
-          dst.freqHz = Math.min(freqHz, CLOUD_LIGHTNING_MAX_FREQ_HZ);
-          dst.phaseRad = phaseRad;
-          dst.intensity = intensity;
-          dst.anvilBias = anvilBias;
-          dst.lobeSkew = lobeSkew;
-          scratch.cellDist2[slot] = dist2;
-        }
-      }
-    }
+    const rebuildWasm = useWasm ? v.rebuildStormGrid : null;
+    const count = rebuildWasm !== null ? rebuildWasm() : rebuildStormGridTs(ring, v);
+    cellsScanned = iv[CL_I32_CELLS_SCANNED] ?? 0;
+    syncCellsPool(scratch.cells, v, count);
 
     scratch.cellCount = count;
     scratch.cachedRing = ring;
@@ -649,33 +794,11 @@ export function packCloudLightningInto(
   u[15] = 0.0;
 
   // Pack instances relative to live camera position (zero heap allocations).
-  const inst = scratch.instances;
-  for (let i = 0; i < cellCount; i++) {
-    const c = scratch.cells[i];
-    if (!c) continue;
-    const ds = wrapDeltaS(c.worldS, camS, circM);
-    const du = c.worldU - camU;
-    const distM = Math.hypot(ds, du);
-    const nearFade = smoothstep(minDistM * 0.72, minDistM * 1.45, distM);
-    const farFade = 1.0 - smoothstep(maxDistM * 0.72, maxDistM * 1.02, distM);
-    const distFade = clamp01(nearFade * Math.max(farFade, 0.14));
-
-    const off = i * CLOUD_LIGHTNING_INSTANCE_FLOATS;
-    // anchorAndAlt: (ds, du, centerAltM, halfHeightM)
-    inst[off] = ds;
-    inst[off + 1] = du;
-    inst[off + 2] = c.centerAltM;
-    inst[off + 3] = c.halfHeightM;
-    // shapeAndColor: (halfWidthM, warmMix, freqHz, phaseRad)
-    inst[off + 4] = c.halfWidthM;
-    inst[off + 5] = c.warmMix;
-    inst[off + 6] = c.freqHz;
-    inst[off + 7] = c.phaseRad;
-    // bloomAndMeta: (intensity, anvilBias, lobeSkew, distFade)
-    inst[off + 8] = c.intensity;
-    inst[off + 9] = c.anvilBias;
-    inst[off + 10] = c.lobeSkew;
-    inst[off + 11] = distFade;
+  const packWasm = useWasm ? v.packCloudCells : null;
+  if (packWasm !== null) {
+    packWasm(cellCount, camS, camU, circM, minDistM, maxDistM);
+  } else {
+    packCloudCellsTs(v, cellCount, camS, camU, circM, minDistM, maxDistM);
   }
 
   out.skip = false;
