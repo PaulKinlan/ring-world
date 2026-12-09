@@ -181,6 +181,51 @@
       ]
     },
     {
+      "id": "craft/solar-dirigible",
+      "kind": "craft",
+      "file": "craft/solar-dirigible/solar-dirigible.dd216c55.glb",
+      "bytes": 182656,
+      "vertexCount": 4983,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 16440,
+          "maxDistanceM": 60
+        },
+        {
+          "firstIndex": 16440,
+          "indexCount": 12000,
+          "maxDistanceM": 220
+        },
+        {
+          "firstIndex": 28440,
+          "indexCount": 2400,
+          "maxDistanceM": 700
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -3.4000000953674316,
+          0.0022024584468454123,
+          -8
+        ],
+        "max": [
+          3.4000000953674316,
+          6.399834632873535,
+          8
+        ],
+        "radius": 9.999738693237305
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "glass"
+      ]
+    },
+    {
       "id": "ruin/arch-1",
       "kind": "ruin",
       "file": "ruin/arch-1/arch-1.ba1f3346.glb",
@@ -271,6 +316,52 @@
         "trim",
         "stone",
         "marking",
+        "glass"
+      ]
+    },
+    {
+      "id": "ruin/arch-sundial",
+      "kind": "ruin",
+      "file": "ruin/arch-sundial/arch-sundial.8ed403b0.glb",
+      "bytes": 146084,
+      "vertexCount": 4276,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 10248,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 10248,
+          "indexCount": 9000,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 19248,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -7,
+          0,
+          -3.450000047683716
+        ],
+        "max": [
+          7,
+          12.026371955871582,
+          4.449999809265137
+        ],
+        "radius": 12.155440330505371
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
         "glass"
       ]
     },
@@ -682,6 +773,52 @@
           3.140000104904175
         ],
         "radius": 15.000056266784668
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "station/rim-observatory",
+      "kind": "station",
+      "file": "station/rim-observatory/rim-observatory.e5c91a1d.glb",
+      "bytes": 219020,
+      "vertexCount": 6059,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 18108,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 18108,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 33108,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -5.3540940284729,
+          0,
+          -5.3540940284729
+        ],
+        "max": [
+          5.3540940284729,
+          9.199999809265137,
+          5.760000228881836
+        ],
+        "radius": 10.32421588897705
       },
       "materials": [
         "primary",
