@@ -259,9 +259,7 @@ export function createScaleGuideOverlay(
     let cleanMode = doc.documentElement?.classList?.contains('aw-clean') === true;
     if (!cleanMode && typeof doc.querySelector === 'function') {
       try {
-        cleanMode =
-          doc.querySelector('.aw-ui.aw-clean') !== null ||
-          doc.querySelector('.aw-ui[hidden]') !== null;
+        cleanMode = doc.querySelector('.aw-ui.aw-clean') !== null;
       } catch {
         cleanMode = false;
       }

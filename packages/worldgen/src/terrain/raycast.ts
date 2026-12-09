@@ -114,6 +114,15 @@ export function raycastGround(
   dir: readonly [number, number, number],
   maxDistM: number,
 ): RaycastHit {
+  const missWater = ctx?.materialIds?.water ?? 0;
+  if (!ctx || typeof ctx !== 'object' || !ctx.spec || typeof ctx.spec !== 'object') {
+    return {
+      hit: false,
+      pos: { ts0: 0, s: 0, u: 0, h: 0 },
+      distM: 0,
+      material: missWater,
+    };
+  }
   const c = ctx.spec.circumferenceM;
   const tilesAround0 = ctx.tilesAround0;
   if (
@@ -125,13 +134,17 @@ export function raycastGround(
     !Number.isFinite(c) ||
     !(c > 0) ||
     !Number.isFinite(tilesAround0) ||
-    !(tilesAround0 > 0)
+    !(tilesAround0 > 0) ||
+    !Number.isFinite(ctx.invTilesAround0) ||
+    !(ctx.invTilesAround0 > 0) ||
+    !Number.isFinite(ctx.invHalfWidthM) ||
+    !(ctx.invHalfWidthM > 0)
   ) {
     return {
       hit: false,
       pos: { ts0: 0, s: 0, u: 0, h: 0 },
       distM: 0,
-      material: ctx.materialIds.water,
+      material: missWater,
     };
   }
   const start = safeNormaliseStart(from, c, tilesAround0);
@@ -139,10 +152,10 @@ export function raycastGround(
     hit: false,
     pos: start,
     distM: 0,
-    material: ctx.materialIds.water,
+    material: missWater,
   });
 
-  if (maxDistM <= 0 || !Number.isFinite(maxDistM) || !dir) return miss();
+  if (maxDistM <= 0 || !Number.isFinite(maxDistM) || !dir || dir.length < 3) return miss();
   const maxAbs = Math.max(Math.abs(dir[0]), Math.abs(dir[1]), Math.abs(dir[2]));
   if (maxAbs === 0 || !Number.isFinite(maxAbs)) return miss();
 

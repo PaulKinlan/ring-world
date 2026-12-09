@@ -5,6 +5,7 @@
 // and curved-cylinder surface normals without needing a GPU device.
 import { cylinderCamRelPos, cylinderRotateNormal } from '../wgsl/cylinder.ts';
 import type { WaterfallFeature } from './features.ts';
+import { tryBuildRibbonMeshWasm } from './wasm/index.ts';
 
 /** Subdivisions across the stream width (uNorm in [-0.5, 0.5]). */
 export const RIBBON_U_SEGMENTS = 10;
@@ -43,10 +44,10 @@ export interface RibbonSurfaceSample {
 }
 
 /**
- * Builds the canonical indexed ribbon grid `[uNorm in [-0.5, 0.5]] x [vNorm in [RIBBON_V_MIN, 1]]`.
- * Rendered double-sided (`cullMode: 'none'`), while triangles keep consistent winding.
+ * Pure TypeScript builder for the canonical indexed ribbon grid `[uNorm in [-0.5, 0.5]] x [vNorm in [RIBBON_V_MIN, 1]]`.
+ * Exported directly so parity tests and runtimes without synchronous WASM compilation stay exact.
  */
-export function buildRibbonMesh(
+export function buildRibbonMeshTs(
   uSegments = RIBBON_U_SEGMENTS,
   lipSegments = RIBBON_LIP_SEGMENTS,
   dropSegments = RIBBON_DROP_SEGMENTS,
@@ -106,6 +107,35 @@ export function buildRibbonMesh(
   }
 
   return { vertices, indices, vertexCount, indexCount };
+}
+
+/**
+ * Builds the canonical indexed ribbon grid `[uNorm in [-0.5, 0.5]] x [vNorm in [RIBBON_V_MIN, 1]]`.
+ * Rendered double-sided (`cullMode: 'none'`), while triangles keep consistent winding.
+ * Uses the synchronous zero-import WASM kernel when available and falls back cleanly to pure TS.
+ */
+export function buildRibbonMesh(
+  uSegments = RIBBON_U_SEGMENTS,
+  lipSegments = RIBBON_LIP_SEGMENTS,
+  dropSegments = RIBBON_DROP_SEGMENTS,
+): RibbonMesh {
+  if (
+    !Number.isSafeInteger(uSegments) ||
+    uSegments < 1 ||
+    !Number.isSafeInteger(lipSegments) ||
+    lipSegments < 1 ||
+    !Number.isSafeInteger(dropSegments) ||
+    dropSegments < 1
+  ) {
+    throw new RangeError('buildRibbonMesh: segment counts must be positive safe integers');
+  }
+  const vertexCount = (uSegments + 1) * (lipSegments + dropSegments + 1);
+  if (vertexCount > 65535) {
+    throw new RangeError(`buildRibbonMesh: vertex count ${vertexCount} exceeds uint16 limit`);
+  }
+  const wasmMesh = tryBuildRibbonMeshWasm(uSegments, lipSegments, dropSegments);
+  if (wasmMesh) return wasmMesh;
+  return buildRibbonMeshTs(uSegments, lipSegments, dropSegments);
 }
 
 /** Horizontal overhang length extending upstream behind the brink so no river-to-fall gap opens. */

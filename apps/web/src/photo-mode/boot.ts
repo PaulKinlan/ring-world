@@ -1,0 +1,379 @@
+// Runtime controller for `?flags=photo-mode` (Cinematic Photo & Ring-Day Timelapse Mode).
+import { PROTOCOL_VERSION, type RingSpec } from '@arcward/core';
+import { obs } from '@arcward/obs';
+import type { App } from '../app.ts';
+import {
+  createWorkerFrameCapture,
+  type WorkerFrameCaptureHandle,
+} from '../postcard/worker-capture.ts';
+import { tAt, timeForT } from '../world.ts';
+import { exportPhotoPostcard } from './postcard.ts';
+import {
+  clampTimelapseSpeed,
+  createInitialPhotoModeState,
+  type PhotoModeGuide,
+  type PhotoModeState,
+  shouldIgnorePhotoModeEscape,
+  shouldIgnorePhotoModeHotkey,
+  wrapDayFraction,
+} from './state.ts';
+import { createPhotoModeUi, type PhotoModeUi } from './ui.ts';
+
+export const PHOTO_MODE_EVENT = 'arcward:photo-mode';
+
+export interface PhotoModeController {
+  readonly state: PhotoModeState;
+  setActive(active: boolean): void;
+  toggle(): boolean;
+  setDayFraction(t: number): void;
+  setSpeed(speed: number): void;
+  setGuide(guide: PhotoModeGuide): void;
+  setHideHud(hideHud: boolean): void;
+  exportPostcard(): Promise<boolean>;
+  stop(): void;
+}
+
+export interface AttachPhotoModeOptions {
+  readonly doc?: Document;
+  readonly win?: Window;
+  readonly copyText?: (text: string) => Promise<void>;
+  readonly mountUi?: boolean;
+}
+
+function safeObsEvent(name: string, data: Record<string, string | number | boolean>): void {
+  try {
+    obs.event(name, data);
+  } catch {
+    // Isolate telemetry errors from photo mode state & cleanup.
+  }
+}
+
+function readViewPose(
+  app: App,
+  spec: RingSpec,
+): {
+  pos: { ts0: number; s: number; u: number; h: number };
+  look: readonly [number, number];
+  timeS: number;
+} {
+  try {
+    const view = app.readCurrentView?.();
+    if (view?.pos) {
+      return {
+        pos: view.pos,
+        look: view.look ?? [0, 0],
+        timeS: Number.isFinite(view.timeS) ? view.timeS : 0,
+      };
+    }
+    const live = app.readLiveView?.();
+    if (live?.pos) {
+      return {
+        pos: live.pos,
+        look: live.look ?? [0, 0],
+        timeS: timeForT(spec, live.pos, app.address?.t ?? 0.38),
+      };
+    }
+  } catch {
+    // Fall back to canonical initial pose if view helpers fail during teardown.
+  }
+  const pos = { ts0: 0, s: 0, u: 0, h: 2 };
+  return { pos, look: [0, 0], timeS: timeForT(spec, pos, app.address?.t ?? 0.38) };
+}
+
+/** Attaches Photo Mode hotkey, solar scrubber, timelapse controls, and postcard exporter cleanly to `app`. */
+export function attachPhotoMode(app: App, opts: AttachPhotoModeOptions = {}): PhotoModeController {
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const doc = safeOpts.doc ?? (typeof document !== 'undefined' ? document : undefined);
+  const win = safeOpts.win ?? (typeof window !== 'undefined' ? window : undefined);
+  const mountUi = safeOpts.mountUi ?? true;
+
+  let currentSpec = app?.spec;
+  const initialT = currentSpec
+    ? (() => {
+        const v = readViewPose(app, currentSpec);
+        return wrapDayFraction(tAt(currentSpec, v.pos, v.timeS));
+      })()
+    : wrapDayFraction(app?.address?.t ?? 0.38);
+
+  let state: PhotoModeState = createInitialPhotoModeState(initialT);
+  let stopped = false;
+  let addedCleanClass = false;
+  const addedUiCleanEls = new Set<Element>();
+  let timeScaleChanged = false;
+  let exporting = false;
+
+  const capture: WorkerFrameCaptureHandle | null =
+    app?.render && typeof app.render.on === 'function' && typeof app.render.send === 'function'
+      ? createWorkerFrameCapture(app.render)
+      : null;
+
+  const collectUiRoots = (): Element[] => {
+    if (!doc) return [];
+    try {
+      if (typeof doc.querySelectorAll === 'function') {
+        return Array.from(doc.querySelectorAll('.aw-ui'));
+      }
+      if (typeof doc.querySelector === 'function') {
+        const single = doc.querySelector('.aw-ui');
+        return single ? [single] : [];
+      }
+    } catch {
+      // Ignore selector errors in constrained test documents.
+    }
+    return [];
+  };
+
+  const restoreCleanHudClass = (): void => {
+    const rootEl = doc?.documentElement;
+    if (addedCleanClass && rootEl?.classList) {
+      rootEl.classList.remove('aw-clean');
+      addedCleanClass = false;
+    }
+    for (const uiEl of addedUiCleanEls) {
+      uiEl.classList?.remove('aw-clean');
+    }
+    addedUiCleanEls.clear();
+  };
+
+  const syncCleanHudClass = (): void => {
+    const shouldHide = state.active && state.hideHud;
+    if (shouldHide) {
+      const rootEl = doc?.documentElement;
+      if (rootEl?.classList && !rootEl.classList.contains('aw-clean')) {
+        rootEl.classList.add('aw-clean');
+        addedCleanClass = true;
+      }
+      for (const uiEl of collectUiRoots()) {
+        if (uiEl.classList && !uiEl.classList.contains('aw-clean')) {
+          uiEl.classList.add('aw-clean');
+          addedUiCleanEls.add(uiEl);
+        }
+      }
+    } else {
+      restoreCleanHudClass();
+    }
+  };
+
+  const emitStateEvent = (): void => {
+    if (!doc || typeof doc.dispatchEvent !== 'function') return;
+    try {
+      if (typeof CustomEvent === 'function') {
+        doc.dispatchEvent(new CustomEvent(PHOTO_MODE_EVENT, { detail: state }));
+      } else {
+        doc.dispatchEvent({ type: PHOTO_MODE_EVENT, detail: state } as unknown as Event);
+      }
+    } catch {
+      // Isolate DOM listener throws.
+    }
+  };
+
+  let ui: PhotoModeUi | null = null;
+  const updateState = (patch: Partial<PhotoModeState>): void => {
+    if (stopped) return;
+    state = { ...state, ...patch };
+    syncCleanHudClass();
+    ui?.sync(state);
+    emitStateEvent();
+  };
+
+  const sendTimeScale = (x: number): void => {
+    if (!app?.sim || typeof app.sim.send !== 'function') return;
+    try {
+      app.sim.send({ v: PROTOCOL_VERSION, type: 'setTimeScale', x });
+      timeScaleChanged = x !== 1;
+    } catch {
+      // Isolate channel errors if sim is already stopped.
+    }
+  };
+
+  const applyDayFraction = (t: number): void => {
+    if (stopped) return;
+    const wrapped = wrapDayFraction(t);
+    updateState({ dayFraction: wrapped });
+    if (!currentSpec || !app?.sim || typeof app.sim.send !== 'function') return;
+    const v = readViewPose(app, currentSpec);
+    const timeS = timeForT(currentSpec, v.pos, wrapped);
+    if (!Number.isFinite(timeS)) return;
+    try {
+      app.sim.send({ v: PROTOCOL_VERSION, type: 'setTime', timeS });
+    } catch {
+      // Isolate channel errors if sim is stopped.
+    }
+  };
+
+  const applySpeed = (speed: number): void => {
+    if (stopped) return;
+    const clamped = clampTimelapseSpeed(speed);
+    updateState({ timeSpeed: clamped });
+    sendTimeScale(clamped);
+    safeObsEvent('photo-mode.timelapse', { speed: clamped });
+  };
+
+  const setActive = (nextActive: boolean): void => {
+    if (stopped) return;
+    const next = Boolean(nextActive);
+    if (state.active === next) return;
+    if (next && currentSpec) {
+      const v = readViewPose(app, currentSpec);
+      const tNow = wrapDayFraction(tAt(currentSpec, v.pos, v.timeS));
+      updateState({ active: true, dayFraction: tNow });
+    } else {
+      updateState({ active: next });
+    }
+    if (!next && timeScaleChanged) {
+      sendTimeScale(1);
+      updateState({ timeSpeed: 1 });
+    }
+    safeObsEvent('photo-mode.toggle', { active: next });
+  };
+
+  const exportPostcardNow = async (): Promise<boolean> => {
+    if (stopped || exporting) return false;
+    if (!currentSpec || !capture) {
+      ui?.setStatus('Capture unavailable without an active WebGPU renderer.');
+      return false;
+    }
+    exporting = true;
+    ui?.setStatus('Capturing Ring-Address postcard…');
+    try {
+      const v = readViewPose(app, currentSpec);
+      const res = await exportPhotoPostcard({
+        capture,
+        doc,
+        copyText:
+          safeOpts.copyText ??
+          (typeof navigator !== 'undefined' && navigator.clipboard?.writeText
+            ? (text) => navigator.clipboard.writeText(text)
+            : undefined),
+        meta: {
+          spec: currentSpec,
+          baseAddress: app.address,
+          pos: v.pos,
+          look: v.look,
+          timeS: v.timeS,
+          dayFractionOverride: state.dayFraction,
+          origin: typeof win?.location?.origin === 'string' ? win.location.origin : '',
+        },
+      });
+      if (!stopped) {
+        ui?.setStatus(
+          res.copiedUrl ? `Saved ${res.filename} and copied share link.` : `Saved ${res.filename}.`,
+        );
+        safeObsEvent('photo-mode.export', { bytes: res.bytes, copiedUrl: res.copiedUrl });
+      }
+      return true;
+    } catch (err) {
+      if (!stopped) {
+        ui?.setStatus(err instanceof Error ? `Export failed: ${err.message}` : 'Export failed.');
+      }
+      return false;
+    } finally {
+      exporting = false;
+    }
+  };
+
+  if (mountUi && doc && typeof doc.createElement === 'function') {
+    ui = createPhotoModeUi(doc, {
+      onSetDayFraction: applyDayFraction,
+      onSetSpeed: applySpeed,
+      onSetGuide: (guide) => updateState({ guide }),
+      onSetHideHud: (hideHud) => updateState({ hideHud }),
+      onExport: () => void exportPostcardNow(),
+      onClose: () => setActive(false),
+    });
+    ui.sync(state);
+  }
+
+  const onKeyDown = (ev: Event): void => {
+    if (stopped || !doc) return;
+    const ke = ev as KeyboardEvent;
+    if (!shouldIgnorePhotoModeHotkey(ke, doc, state.active)) {
+      ke.preventDefault?.();
+      setActive(!state.active);
+      return;
+    }
+    if (state.active && !shouldIgnorePhotoModeEscape(ke, doc)) {
+      ke.preventDefault?.();
+      setActive(false);
+    }
+  };
+  win?.addEventListener?.('keydown', onKeyDown);
+
+  let offView: (() => void) | undefined;
+  try {
+    offView = app?.sim?.on?.('view', (m) => {
+      if (stopped || !m || typeof m !== 'object' || !currentSpec || !Number.isFinite(m.timeS)) {
+        return;
+      }
+      const nextT = wrapDayFraction(tAt(currentSpec, m.pos, m.timeS));
+      if (Math.abs(nextT - state.dayFraction) >= 0.0005) {
+        updateState({ dayFraction: nextT });
+      }
+    });
+  } catch {
+    offView = undefined;
+  }
+
+  let offRing: (() => void) | undefined;
+  try {
+    offRing = app?.onRingChange?.((next) => {
+      if (stopped || !next || !next.spec) return;
+      currentSpec = next.spec;
+      const tNow = wrapDayFraction(tAt(next.spec, next.spawn, next.timeS));
+      updateState({ dayFraction: tNow });
+    });
+  } catch {
+    offRing = undefined;
+  }
+
+  return {
+    get state() {
+      return state;
+    },
+    setActive,
+    toggle() {
+      setActive(!state.active);
+      return state.active;
+    },
+    setDayFraction: applyDayFraction,
+    setSpeed: applySpeed,
+    setGuide(guide: PhotoModeGuide) {
+      updateState({ guide });
+    },
+    setHideHud(hideHud: boolean) {
+      updateState({ hideHud });
+    },
+    exportPostcard: exportPostcardNow,
+    stop() {
+      if (stopped) return;
+      stopped = true;
+      if (timeScaleChanged) {
+        sendTimeScale(1);
+        timeScaleChanged = false;
+      }
+      restoreCleanHudClass();
+      try {
+        win?.removeEventListener?.('keydown', onKeyDown);
+      } catch {
+        // Ignore teardown listener removal errors.
+      }
+      try {
+        offView?.();
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        offRing?.();
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        capture?.dispose();
+      } catch {
+        // Ignore capture disposal errors.
+      }
+      ui?.dispose();
+      ui = null;
+    },
+  };
+}

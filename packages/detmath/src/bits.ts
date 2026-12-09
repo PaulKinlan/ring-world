@@ -60,6 +60,7 @@ const TWO53 = 9007199254740992; // 2^53
  */
 export function scalbn(y: number, n: number): number {
   if (n >= -1022 && n <= 1023) return y * (POW2[n + 1074] as number); // one rounding
+  if (Number.isNaN(n)) return Number.NaN;
   if (n > 1023) {
     y *= TWO1023;
     n -= 1023;

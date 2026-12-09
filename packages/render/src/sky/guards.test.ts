@@ -29,6 +29,7 @@ import {
 } from './overview.ts';
 import { createSkyPass } from './pass.ts';
 import { skyPresetById } from './presets.ts';
+import skyWgsl from './sky.wgsl?raw';
 
 if (typeof globalThis.GPUBufferUsage === 'undefined') {
   (globalThis as unknown as Record<string, unknown>).GPUBufferUsage = {
@@ -460,5 +461,105 @@ describe('render/sky non-finite, overflow, and lifecycle guards (#1011)', () => 
       pass.destroy();
       expect(created.every((t) => t.destroyed)).toBe(true);
     });
+  });
+});
+
+describe('render/sky shadow-plate u-band pre-reject (#4929)', () => {
+  // f64 mirror of sky.wgsl's plate u-band test: returns true when the near or far plate hit can
+  // pass `abs(ppY) < zp + uAA` (the only way nearPlateCov / farPlateCov become non-zero).
+  function plateBandCandidate(
+    dir: readonly [number, number, number],
+    rc: number,
+    u0OverR: number,
+    pOverR: number,
+    zp: number,
+    pixAng: number,
+  ): boolean {
+    const a = dir[0] * dir[0] + dir[2] * dir[2];
+    const b = rc * dir[2];
+    if (!(a > 1e-12) || !(b > 0 || rc <= pOverR)) return false;
+    const dp = b * b - a * (rc * rc - pOverR * pOverR);
+    if (!(dp > 0)) return false;
+    const sd = Math.sqrt(dp);
+    for (const t of [(b - sd) / a, (b + sd) / a]) {
+      if (!(t > 0)) continue;
+      const ppY = u0OverR + t * dir[1];
+      const uAA = Math.max(pixAng * t * 1.1, 1e-5);
+      if (Math.abs(ppY) < zp + uAA) return true;
+    }
+    return false;
+  }
+
+  function plateBandReject(
+    dirY: number,
+    rc: number,
+    u0OverR: number,
+    pOverR: number,
+    zp: number,
+    pixAng: number,
+  ): boolean {
+    return (
+      (Math.abs(dirY) - 1.1 * pixAng) * Math.max(rc - pOverR, 0) > zp + 1e-5 + Math.abs(u0OverR)
+    );
+  }
+
+  it('is wired into sky.wgsl ahead of sqrt(dp)', () => {
+    const rejectAt = skyWgsl.indexOf('let plateBandReject =');
+    const gateAt = skyWgsl.indexOf('if (dp > 0.0 && !plateBandReject) {');
+    const sqrtAt = skyWgsl.indexOf('let sd = sqrt(dp);', gateAt);
+    expect(rejectAt).toBeGreaterThan(0);
+    expect(gateAt).toBeGreaterThan(rejectAt);
+    expect(sqrtAt).toBeGreaterThan(gateAt);
+  });
+
+  it('never rejects a ray whose near or far plate hit could be covered (randomised, all presets)', () => {
+    let seed = 0x2929;
+    const rnd = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    let rejected = 0;
+    let candidates = 0;
+    for (const id of ['great', 'orbital', 'tuned', 'small', 'bishop'] as const) {
+      const ring = skyPresetById(id).spec;
+      const halfWOverR = (0.5 * ring.widthM) / ring.radiusM;
+      for (let i = 0; i < 20_000; i++) {
+        const eh = rnd() < 0.5 ? rnd() * 1e-4 : rnd() * 0.9;
+        const rc = 1 - eh;
+        const u0OverR = (rnd() * 2 - 1) * halfWOverR;
+        const pOverR = 0.05 + rnd() * 0.9;
+        const starAlpha = 1e-3 + rnd() * 0.02;
+        const zp = halfWOverR * pOverR + 1.6 * starAlpha * Math.max(0, 1 - pOverR);
+        const pixAng = 1e-5 + rnd() * 2e-3;
+        // Bias half the rays toward the plate plane (small |dir.y|) where the bound is tight.
+        const y = rnd() < 0.5 ? (rnd() * 2 - 1) * 0.02 : rnd() * 2 - 1;
+        const phi = rnd() * Math.PI * 2;
+        const r = Math.sqrt(Math.max(1 - y * y, 0));
+        const dir: [number, number, number] = [r * Math.cos(phi), y, r * Math.sin(phi)];
+        const reject = plateBandReject(dir[1], rc, u0OverR, pOverR, zp, pixAng);
+        const cand = plateBandCandidate(dir, rc, u0OverR, pOverR, zp, pixAng);
+        if (reject) rejected++;
+        if (cand) candidates++;
+        if (reject) expect(cand).toBe(false);
+      }
+    }
+    // The pre-reject must actually skip work, and the sampling must hit real plate-band candidates.
+    expect(rejected).toBeGreaterThan(10_000);
+    expect(candidates).toBeGreaterThan(100);
+  });
+});
+
+describe('render/sky rim-wall azimuth deferral (#4929)', () => {
+  it('evaluates the wall atan2 only in wall shading, from tWall, never inside the hit loops', () => {
+    expect(skyWgsl).not.toContain('var wallPhi');
+    expect(skyWgsl).not.toContain('wallPhi = skySafeAtan2(wqx, -wqz);');
+    const shadeAt = skyWgsl.indexOf('if (hitWall) {\n');
+    const phiAt = skyWgsl.indexOf('let wallPhi = skySafeAtan2(tWall * dir.x, -wallQz);');
+    const qzAt = skyWgsl.indexOf('let wallQz = tWall * dir.z - rc;');
+    expect(shadeAt).toBeGreaterThan(0);
+    expect(qzAt).toBeGreaterThan(shadeAt);
+    expect(phiAt).toBeGreaterThan(qzAt);
+    // The hit loops still record the hit distance the shading recomputes the azimuth from.
+    expect(skyWgsl.match(/tWall = t[pw];/g)?.length).toBe(2);
   });
 });

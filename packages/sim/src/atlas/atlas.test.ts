@@ -23,15 +23,24 @@ import { createFlatGround, EYE_HEIGHT_M } from '../player/capsule.ts';
 import { getPlayerState, placePlayer, setPlayerGround } from '../player/system.ts';
 import { viewDirection } from '../survey/arch.ts';
 import { type SimWorkerHandle, startSimWorker } from '../worker.ts';
-import { ATLAS_SYNC_INTERVAL_TICKS, MAX_WAYPOINTS, RingAtlas, SIM_ATLAS_FLAG } from './atlas.ts';
+import {
+  ATLAS_SYNC_INTERVAL_TICKS,
+  MAX_WAYPOINTS,
+  RingAtlas,
+  SIM_ATLAS_FLAG,
+  withinArrivalHeight,
+} from './atlas.ts';
 import { snapFeatureOnRay } from './snap.ts';
 import {
+  atlasEnabled,
   attachSurveyFeature,
   type FeatureSource,
+  featureRefFor,
   getWorldAtlas,
   handleClearWaypoint,
   handleLoadAtlas,
   handleSetWaypoint,
+  ringKeyForSpec,
   setAtlasClock,
   setWorldFeatureSource,
   stepAtlas,
@@ -855,5 +864,69 @@ describe('sim-atlas worker message wiring', () => {
     setRing(world, badRing, { ts0: 0, s: 0, u: 0, h: 10 + EYE_HEIGHT_M }, [0, 0]);
     expect(() => stepAtlas(world)).not.toThrow();
     expect(getWorldAtlas(world)?.sectorsVisited).toBe(0);
+  });
+
+  it('guards NaN feature sizeM, NaN/backward snapshot ticks, null-proto labels, extreme ts0, and throwing feature sources', () => {
+    const ring = makeRing(53n);
+    const key = ringKey(ring);
+
+    // 1. withinArrivalHeight falls back to minimum 8m tolerance when sizeM is NaN, and guards nullish inputs.
+    expect(withinArrivalHeight(10, { pos: { ts0: 0, s: 0, u: 0, h: 10 }, sizeM: Number.NaN })).toBe(
+      true,
+    );
+    expect(withinArrivalHeight(Number.NaN, { pos: { ts0: 0, s: 0, u: 0, h: 10 }, sizeM: 20 })).toBe(
+      false,
+    );
+    expect(withinArrivalHeight(10, null as unknown as Feature)).toBe(false);
+
+    // 2. RingAtlas sanitizes null-prototype labels and guards NaN / backward ticks in takePendingSnapshot().
+    const atlas = new RingAtlas(key);
+    const nullProto = Object.create(null) as unknown as string;
+    const wp = atlas.setWaypoint({ ts0: 0, s: 0, u: 0, h: 0 }, nullProto);
+    expect(wp?.label).toBe('');
+    expect(atlas.takePendingSnapshot(Number.NaN)).toBeNull();
+    expect(atlas.takePendingSnapshot(100)).not.toBeNull();
+    atlas.visitSector(1, 0);
+    // Backward tick jump rebases cleanly so dirty snapshot is still emitted.
+    expect(atlas.takePendingSnapshot(10)).not.toBeNull();
+
+    // 3. snapFeatureOnRay clamps snapRad > PI and guards nullish inputs/entries.
+    const f = makeFeature({ id: 5, pos: { ts0: 1, s: 0, u: 0, h: 0 }, sizeM: 20, score: 10 });
+    expect(
+      snapFeatureOnRay(
+        ring,
+        { ts0: 0, s: 0, u: 0, h: 0 },
+        [-1, 0, 0],
+        [null as unknown as Feature, f],
+        undefined,
+        Math.PI * 2,
+      )?.id,
+    ).toBe(5);
+    expect(
+      snapFeatureOnRay(
+        null as unknown as typeof ring,
+        { ts0: 0, s: 0, u: 0, h: 0 },
+        [1, 0, 0],
+        [f],
+      ),
+    ).toBeNull();
+
+    // 4. stepAtlas & featureRefFor survive extreme ts0 = 1e308 and throwing featureSource / clock.
+    const world = createWorld([SIM_ATLAS_FLAG]);
+    setWorldFeatureSource(world, {
+      featuresNear() {
+        throw new Error('source boom');
+      },
+    });
+    setAtlasClock(world, () => {
+      throw new Error('clock boom');
+    });
+    setRing(world, ring, { ts0: 1e308, s: 0, u: 0, h: 10 + EYE_HEIGHT_M }, [0, 0]);
+    expect(() => stepAtlas(world)).not.toThrow();
+    const ref = featureRefFor(ring, { id: 9, pos: { ts0: 1e308, s: 0, u: 0, h: 0 } });
+    expect(Number.isSafeInteger(ref.i)).toBe(true);
+    expect(Number.isSafeInteger(ref.j)).toBe(true);
+    expect(atlasEnabled(null as unknown as typeof world)).toBe(false);
+    expect(ringKeyForSpec(null as unknown as typeof ring)).toBe('fixture:unknown:0:0');
   });
 });
