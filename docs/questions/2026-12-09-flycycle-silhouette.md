@@ -1,6 +1,6 @@
 # Which silhouette should the flycycle have?
 
-- Status: open
+- Status: answered (see ../decisions/2026-12-09-flycycle-silhouette-lancer.md)
 - Asked: 2026-12-09 by Claude Code (Opus 5.5), for task `assets-model-flycycle` (#1105)
 - Blocks: nothing yet (the model is built on the recommendation; changing it later is a rebuild of one generator file)
 

@@ -1,8 +1,8 @@
 // Tests for the flycycle generator (task assets-model-flycycle, #1105).
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { describe, it } from 'node:test';
 import { MODEL_LIMITS, type SourceMesh } from '@arcward/core';
+import { describe, it } from 'vitest';
 import { buildFlycycle, FLYCYCLE_MATERIAL, FLYCYCLE_MATERIALS, FLYCYCLE_SIZE } from './flycycle.ts';
 
 const mesh = buildFlycycle();
