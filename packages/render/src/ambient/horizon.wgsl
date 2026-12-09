@@ -55,25 +55,35 @@ fn csHorizon(@builtin(global_invocation_id) gid: vec3<u32>) {
   let useLut = params.steps <= HORIZON_LUT_STEPS;
 
   var occ: f32 = 0.0;
-  for (var k: u32 = 0u; k < HORIZON_DIRECTIONS; k = k + 1u) {
-    let dir = HORIZON_DIRS[k];
-    let lutBase = k * HORIZON_LUT_STEPS;
-    var maxSlope: f32 = 0.0;
-    var r: f32 = 1.0;
-    var invDist: f32 = invTexel;
-    for (var s: u32 = 0u; s < params.steps; s = s + 1u) {
-      let stepOffset = select(
-        vec2<i32>(round(dir * r)),
-        HORIZON_OFFSETS[min(lutBase + s, 55u)],
-        useLut,
-      );
-      let dh = loadHeight(center + stepOffset, maxCoord) - h0;
-      maxSlope = max(maxSlope, dh * invDist);
-      r = r * 2.0;
-      invDist = invDist * 0.5;
+  if (useLut) {
+    for (var k: u32 = 0u; k < HORIZON_DIRECTIONS; k = k + 1u) {
+      let lutBase = k * HORIZON_LUT_STEPS;
+      var maxSlope: f32 = 0.0;
+      var invDist: f32 = invTexel;
+      for (var s: u32 = 0u; s < params.steps; s = s + 1u) {
+        let dh = loadHeight(center + HORIZON_OFFSETS[lutBase + s], maxCoord) - h0;
+        maxSlope = max(maxSlope, dh * invDist);
+        invDist = invDist * 0.5;
+      }
+      let clampedSlope = clamp(maxSlope, 0.0, 1e4);
+      occ = occ + clampedSlope * inverseSqrt(1.0 + clampedSlope * clampedSlope);
     }
-    let clampedSlope = clamp(maxSlope, 0.0, 1e4);
-    occ = occ + clampedSlope * inverseSqrt(1.0 + clampedSlope * clampedSlope);
+  } else {
+    for (var k: u32 = 0u; k < HORIZON_DIRECTIONS; k = k + 1u) {
+      let dir = HORIZON_DIRS[k];
+      var maxSlope: f32 = 0.0;
+      var r: f32 = 1.0;
+      var invDist: f32 = invTexel;
+      for (var s: u32 = 0u; s < params.steps; s = s + 1u) {
+        let stepOffset = vec2<i32>(round(dir * r));
+        let dh = loadHeight(center + stepOffset, maxCoord) - h0;
+        maxSlope = max(maxSlope, dh * invDist);
+        r = r * 2.0;
+        invDist = invDist * 0.5;
+      }
+      let clampedSlope = clamp(maxSlope, 0.0, 1e4);
+      occ = occ + clampedSlope * inverseSqrt(1.0 + clampedSlope * clampedSlope);
+    }
   }
   let ao = clamp(1.0 - (occ * (1.0 / f32(HORIZON_DIRECTIONS))) * params.gain, 0.0, 1.0);
   textureStore(aoOut, vec2<i32>(gid.xy), vec4<f32>(ao, 0.0, 0.0, 1.0));

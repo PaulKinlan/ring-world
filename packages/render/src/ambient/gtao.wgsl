@@ -10,6 +10,8 @@ const HALF_PI: f32 = 1.5707963267948966;
 const MAX_PACKED_DEPTH_M: f32 = 65000.0;
 const INV_LN2: f32 = 1.4426950408889634;
 
+alias bilat_v2 = vec2<f32>;
+
 struct GtaoUniforms {
   // xyz: camera right axis (world local frame), w: 1 / (f / aspect)
   camRightAndInvFa: vec4<f32>,
@@ -105,10 +107,13 @@ fn sampleGtaoHorizon(
     return cosH;
   }
   let invDist = inverseSqrt(dist2);
+  let hCos = dot(diff, V) * invDist;
+  if (hCos <= cosH) {
+    return cosH;
+  }
   let distM = dist2 * invDist;
   let invW = clamp(1.0 - max(0.0, distM - startM) * invFalloffSpan, 0.0, 1.0);
   let w = invW * invW;
-  let hCos = dot(diff, V) * invDist;
   return max(cosH, mix(cosFloor, hCos, w));
 }
 
@@ -192,13 +197,16 @@ fn csGtao(@builtin(global_invocation_id) gid: vec3<u32>) {
     select(2u, 3u, linZ < 20.0),
     baseSteps >= 4u && linZ >= 10.0,
   );
-  let invSlices = 1.0 / f32(slices);
   let invSteps = 1.0 / f32(steps);
+  let stepScale = screenRadFull * invSteps * invSteps;
   let nLimit = HALF_PI - 1e-4;
-  let dPhi = PI * invSlices;
-  let dRot = vec2<f32>(cos(dPhi), sin(dPhi));
+  let dPhi = select(PI / f32(slices), PI, slices == 1u);
   let phi0 = noisePhi * dPhi;
   var omega = vec2<f32>(cos(phi0), sin(phi0));
+  var dRot = vec2<f32>(-1.0, 0.0);
+  if (slices > 1u) {
+    dRot = vec2<f32>(cos(dPhi), sin(dPhi));
+  }
 
   var visSum: f32 = 0.0;
   var weightSum: f32 = 0.0;
@@ -229,24 +237,21 @@ fn csGtao(@builtin(global_invocation_id) gid: vec3<u32>) {
     let invProjN = inverseSqrt(projNLen2);
     let cosGamma = clamp(dot(projN, V) * invProjN, -1.0, 1.0);
     let sinSign = select(-1.0, 1.0, dot(projN, orthoDir) >= 0.0);
-    let n = clamp(sinSign * fastAcos(cosGamma), -nLimit, nLimit);
 
     // Since n is clamped to [-HALF_PI + 1e-4, HALF_PI - 1e-4], cos(n) >= sin(1e-4) ~= 1e-4 even
     // for back-facing double-sided foliage where cosGamma < 0; clamp cosN to match clamped n.
     // cos(n - HALF_PI) == sin(n) and cos(n + HALF_PI) == -sin(n), saving 4 trig calls per slice.
     let cosN = max(cosGamma, 1e-4);
     let sinN = sinSign * sqrt(max(0.0, 1.0 - cosN * cosN));
-    let minH1 = n - HALF_PI;
-    let maxH2 = n + HALF_PI;
     let cosMinH1 = sinN;
     let cosMaxH2 = -sinN;
     var cosH1 = cosMinH1;
     var cosH2 = cosMaxH2;
 
     for (var j: u32 = 0u; j < steps; j = j + 1u) {
-      let sNorm = (f32(j) + noiseStep) * invSteps;
+      let sOff = f32(j) + noiseStep;
       // Quadratic distribution concentrates precision on tight contact crevices near trunk bases.
-      let offsetPx = max(1.0, sNorm * sNorm * screenRadFull);
+      let offsetPx = max(1.0, sOff * sOff * stepScale);
       let deltaPx = dirStepFull * offsetPx;
       let cPos = clamp(vec2<i32>(round(centerFullF + deltaPx)), vec2<i32>(0), maxFull);
       let cNeg = clamp(vec2<i32>(round(centerFullF - deltaPx)), vec2<i32>(0), maxFull);
@@ -260,9 +265,13 @@ fn csGtao(@builtin(global_invocation_id) gid: vec3<u32>) {
       );
     }
 
-    // Fast path: when neither horizon rose above the tangent floor, slice visibility is identically 1.0.
+    // Fast path: when neither horizon rose above the tangent floor, slice visibility is identically 1.0
+    // (defers fastAcos(cosGamma) and tangent arc integration to occluded pixels only).
     var sliceVis: f32 = 1.0;
     if (cosH1 > cosMinH1 || cosH2 > cosMaxH2) {
+      let n = clamp(sinSign * fastAcos(cosGamma), -nLimit, nLimit);
+      let minH1 = n - HALF_PI;
+      let maxH2 = n + HALF_PI;
       let rawH1 = select(minH1, -fastAcos(clamp(cosH1, -1.0, 1.0)) - biasRad, cosH1 > cosMinH1);
       let rawH2 = select(maxH2, fastAcos(clamp(cosH2, -1.0, 1.0)) + biasRad, cosH2 > cosMaxH2);
       // Apply subtle horizon angle bias only away from the tangent plane to eliminate flat-plane striping.
@@ -294,8 +303,29 @@ fn csGtao(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 
 // 10x10 unpacked shared tile (8x8 workgroup + 1-texel apron) cuts auxIn loads from 576 to 100
-// and unpack2x16float ops from 576 to 100 per workgroup.
-var<workgroup> tileAoZ: array<vec2<f32>, 100>;
+// and unpack2x16float ops from 576 to 100 per workgroup (halved to 400 B when shader-f16 is active).
+var<workgroup> tileAoZ: array<bilat_v2, 100>;
+
+fn accumBilateralTap(
+  s: vec2<f32>,
+  centerZ: f32,
+  centerAo: f32,
+  depthK: f32,
+  maxDiffZ: f32,
+  wBase: f32,
+  aoAccum: ptr<function, f32>,
+  wAccum: ptr<function, f32>,
+  m1: ptr<function, f32>,
+  m2: ptr<function, f32>,
+) {
+  let diffZ = abs(s.y - centerZ);
+  let w = wBase * exp2((diffZ * diffZ) * depthK);
+  *aoAccum = *aoAccum + s.x * w;
+  *wAccum = *wAccum + w;
+  let clampedSample = select(centerAo, s.x, diffZ < maxDiffZ);
+  *m1 = *m1 + clampedSample;
+  *m2 = *m2 + clampedSample * clampedSample;
+}
 
 @compute @workgroup_size(8, 8)
 fn csTemporalBilateral(
@@ -313,7 +343,7 @@ fn csTemporalBilateral(
     let ty = i32(slot / 10u);
     let tx = i32(slot % 10u);
     let sc = clamp(tileOrigin + vec2<i32>(tx, ty), vec2<i32>(0), maxHalf);
-    tileAoZ[slot] = unpack2x16float(textureLoad(auxIn, sc, 0).r);
+    tileAoZ[slot] = bilat_v2(unpack2x16float(textureLoad(auxIn, sc, 0).r));
   }
   workgroupBarrier();
 
@@ -323,7 +353,8 @@ fn csTemporalBilateral(
   let coord = vec2<i32>(gid.xy);
   let lx = i32(lid.x) + 1;
   let ly = i32(lid.y) + 1;
-  let center = tileAoZ[ly * 10 + lx];
+  let rowC = ly * 10 + lx;
+  let center = vec2<f32>(tileAoZ[rowC]);
   let centerAo = center.x;
   let centerZ = center.y;
 
@@ -333,31 +364,22 @@ fn csTemporalBilateral(
   }
 
   // Depth-aware 3x3 Gaussian-bilateral spatial denoise + variance bounds for temporal clamping.
-  let invDepthSigma = 1.0 / max(0.12, centerZ * 0.05);
+  let depthSigma = max(0.12, centerZ * 0.05);
+  let depthK = -INV_LN2 / (depthSigma * depthSigma);
+  let maxDiffZ = 2.2 * depthSigma;
   var aoAccum: f32 = centerAo;
   var wAccum: f32 = 1.0;
   var m1: f32 = centerAo;
   var m2: f32 = centerAo * centerAo;
 
-  for (var dy: i32 = -1; dy <= 1; dy = dy + 1) {
-    let wy = select(0.5, 1.0, dy == 0);
-    let rowBase = (ly + dy) * 10 + lx;
-    for (var dx: i32 = -1; dx <= 1; dx = dx + 1) {
-      if (dx == 0 && dy == 0) {
-        continue;
-      }
-      let wx = select(0.5, 1.0, dx == 0);
-      let s = tileAoZ[rowBase + dx];
-      let dz = abs(s.y - centerZ) * invDepthSigma;
-      let wDepth = exp2(-dz * dz * INV_LN2);
-      let w = wx * wy * wDepth;
-      aoAccum = aoAccum + s.x * w;
-      wAccum = wAccum + w;
-      let clampedSample = select(centerAo, s.x, dz < 2.2);
-      m1 = m1 + clampedSample;
-      m2 = m2 + clampedSample * clampedSample;
-    }
-  }
+  accumBilateralTap(vec2<f32>(tileAoZ[rowC - 11]), centerZ, centerAo, depthK, maxDiffZ, 0.25, &aoAccum, &wAccum, &m1, &m2);
+  accumBilateralTap(vec2<f32>(tileAoZ[rowC - 10]), centerZ, centerAo, depthK, maxDiffZ, 0.5, &aoAccum, &wAccum, &m1, &m2);
+  accumBilateralTap(vec2<f32>(tileAoZ[rowC - 9]), centerZ, centerAo, depthK, maxDiffZ, 0.25, &aoAccum, &wAccum, &m1, &m2);
+  accumBilateralTap(vec2<f32>(tileAoZ[rowC - 1]), centerZ, centerAo, depthK, maxDiffZ, 0.5, &aoAccum, &wAccum, &m1, &m2);
+  accumBilateralTap(vec2<f32>(tileAoZ[rowC + 1]), centerZ, centerAo, depthK, maxDiffZ, 0.5, &aoAccum, &wAccum, &m1, &m2);
+  accumBilateralTap(vec2<f32>(tileAoZ[rowC + 9]), centerZ, centerAo, depthK, maxDiffZ, 0.25, &aoAccum, &wAccum, &m1, &m2);
+  accumBilateralTap(vec2<f32>(tileAoZ[rowC + 10]), centerZ, centerAo, depthK, maxDiffZ, 0.5, &aoAccum, &wAccum, &m1, &m2);
+  accumBilateralTap(vec2<f32>(tileAoZ[rowC + 11]), centerZ, centerAo, depthK, maxDiffZ, 0.25, &aoAccum, &wAccum, &m1, &m2);
 
   let spatialAo = aoAccum / max(1e-4, wAccum);
   var finalAo = spatialAo;

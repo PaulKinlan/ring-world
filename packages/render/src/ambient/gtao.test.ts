@@ -13,7 +13,13 @@ import {
 } from './gtao.ts';
 import gtaoWgsl from './gtao.wgsl?raw';
 import { bakeHorizonOcclusionCpu, sampleHorizonOcclusionAt } from './horizon.ts';
-import { AMBIENT_PACK_R8_WGSL, AmbientPass, AmbientResources, ambientSampleWgsl } from './pass.ts';
+import {
+  AMBIENT_PACK_R8_WGSL,
+  AmbientPass,
+  AmbientResources,
+  ambientSampleWgsl,
+  buildGtaoShaderWgsl,
+} from './pass.ts';
 
 const HALF_PI = Math.PI * 0.5;
 
@@ -666,7 +672,20 @@ describe('ambient lifecycle and non-finite guards (#705)', () => {
     expect(gtaoWgsl).toContain('fn fastAcos(');
     expect(gtaoWgsl).toContain('dotDiffN * dotDiffN <= sinBias2 * dist2');
     expect(gtaoWgsl).toContain('m1 < 8.999');
+    expect(gtaoWgsl).toContain('if (hCos <= cosH)');
+    expect(gtaoWgsl).toContain('fn accumBilateralTap(');
     expect(AMBIENT_PACK_R8_WGSL).toContain('pack4x8unorm');
+    expect(AMBIENT_PACK_R8_WGSL).toContain('@workgroup_size(16, 4)');
+    expect(AMBIENT_PACK_R8_WGSL).toContain('x0 + 3u < p.halfW && dims.x >= i32(p.halfW)');
+
+    // Conditional shader-f16 keeps csGtao in f32 while halving bilateral shared tile memory.
+    const f32Wgsl = buildGtaoShaderWgsl(false);
+    const f16Wgsl = buildGtaoShaderWgsl(true);
+    expect(f32Wgsl).not.toContain('enable f16;');
+    expect(f32Wgsl).toContain('alias bilat_v2 = vec2<f32>;');
+    expect(f16Wgsl.startsWith('enable f16;\n')).toBe(true);
+    expect(f16Wgsl).toContain('alias bilat_v2 = vec2<f16>;');
+    expect(f16Wgsl).not.toContain('alias bilat_v2 = vec2<f32>;');
 
     // Immediate destroy drains both active and pending retired resources cleanly.
     pass.encode(makeCtx(128, 72));

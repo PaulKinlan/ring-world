@@ -40,13 +40,15 @@ export const AMBIENT_HERO_GPU_BUDGET_MS = GPU_PASS_BUDGETS_MS.hero.ambient;
 /** Feature flag gate until `#152 render-hifi-integration` switches M1.5 AO on unconditionally. */
 export const flag = 'render-ambient';
 
-/** Composed half-res GTAO + temporal bilateral compute WGSL module source. */
-export const GTAO_SHADER_WGSL = composeWgsl(
-  FRAME_UNIFORMS_WGSL,
-  DEPTH_RECONSTRUCT_WGSL,
-  OCTAHEDRAL_WGSL,
-  gtaoWgsl,
-);
+/** Builds the composed half-res GTAO + temporal bilateral WGSL with optional `shader-f16` bilateral math. */
+export function buildGtaoShaderWgsl(enableF16: boolean): string {
+  const body = composeWgsl(FRAME_UNIFORMS_WGSL, DEPTH_RECONSTRUCT_WGSL, OCTAHEDRAL_WGSL, gtaoWgsl);
+  if (!enableF16) return body;
+  return `enable f16;\n${body.replace('alias bilat_v2 = vec2<f32>;', 'alias bilat_v2 = vec2<f16>;')}`;
+}
+
+/** Composed half-res GTAO + temporal bilateral compute WGSL module source (`f32` baseline). */
+export const GTAO_SHADER_WGSL = buildGtaoShaderWgsl(false);
 
 /** Reusable lit-pass occlusion hook WGSL (`ambientAt`, `combineAmbientOcclusion`, `applyAmbientOcclusion`). */
 export const AMBIENT_AT_WGSL = ambientAtWgsl;
@@ -99,20 +101,35 @@ fn loadAoScalar(x: u32, y: i32, dims: vec2<i32>) -> f32 {
   return unpack2x16float(textureLoad(packedAoTex, coord, 0).r).x;
 }
 
-@compute @workgroup_size(8, 8)
+@compute @workgroup_size(16, 4)
 fn csPackR8(@builtin(global_invocation_id) gid: vec3<u32>) {
   let x0 = gid.x * 4u;
   if (x0 >= p.halfW || gid.y >= p.halfH) {
     return;
   }
   let dims = vec2<i32>(textureDimensions(packedAoTex));
+  if (dims.x <= 0 || dims.y <= 0) {
+    r8Out[gid.y * p.u32PerRow + gid.x] = 0u;
+    return;
+  }
   let y = i32(gid.y);
-  let aoVec = vec4<f32>(
-    loadAoScalar(x0, y, dims),
-    loadAoScalar(x0 + 1u, y, dims),
-    loadAoScalar(x0 + 2u, y, dims),
-    loadAoScalar(x0 + 3u, y, dims),
-  );
+  var aoVec: vec4<f32>;
+  if (x0 + 3u < p.halfW && dims.x >= i32(p.halfW) && y < dims.y) {
+    let xi = i32(x0);
+    aoVec = vec4<f32>(
+      unpack2x16float(textureLoad(packedAoTex, vec2<i32>(xi, y), 0).r).x,
+      unpack2x16float(textureLoad(packedAoTex, vec2<i32>(xi + 1, y), 0).r).x,
+      unpack2x16float(textureLoad(packedAoTex, vec2<i32>(xi + 2, y), 0).r).x,
+      unpack2x16float(textureLoad(packedAoTex, vec2<i32>(xi + 3, y), 0).r).x,
+    );
+  } else {
+    aoVec = vec4<f32>(
+      loadAoScalar(x0, y, dims),
+      loadAoScalar(x0 + 1u, y, dims),
+      loadAoScalar(x0 + 2u, y, dims),
+      loadAoScalar(x0 + 3u, y, dims),
+    );
+  }
   r8Out[gid.y * p.u32PerRow + gid.x] = pack4x8unorm(aoVec);
 }
 `;
@@ -338,9 +355,10 @@ export class AmbientPass implements RenderPass {
       label: 'ambient gtao',
       bindGroupLayouts: [computeBgl],
     });
+    const hasF16 = typeof device.features?.has === 'function' && device.features.has('shader-f16');
     const computeModule = device.createShaderModule({
       label: 'ambient gtao',
-      code: GTAO_SHADER_WGSL,
+      code: buildGtaoShaderWgsl(hasF16),
     });
     const packBgl = device.createBindGroupLayout({
       label: 'ambient pack r8',
@@ -621,7 +639,7 @@ export class AmbientPass implements RenderPass {
       if (useComputePack && this.#packPipeline) {
         cpass.setPipeline(this.#packPipeline);
         cpass.setBindGroup(0, packBgs[curr]);
-        cpass.dispatchWorkgroups((((halfW + 3) >> 2) + 7) >> 3, groupsY);
+        cpass.dispatchWorkgroups((((halfW + 3) >> 2) + 15) >> 4, (halfH + 3) >> 2);
       }
     } finally {
       cpass.end();
