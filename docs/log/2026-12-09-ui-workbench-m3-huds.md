@@ -29,3 +29,4 @@
 - `node tools/check/src/cli.ts`: PASS (`layers, imports, determinism, task files, wgsl, lockfile, decisions, models, perf-now, exports`)
 - `pnpm turbo run typecheck lint --affected`: **`4/4` tasks PASS** (`@arcward/ui`, `@arcward/web`, `989ms`)
 - `pnpm --filter @arcward/web typecheck && pnpm --filter @arcward/web build`: PASS (`built in 706ms`)
+- `cd packages/ui && node workbench/verify-m3-m6.mjs` (headless Chromium): **`PASS: 12/12 tabs verified in Chromium`** (`flag-hub, universe-chart, transit, script-decoder, survival, inventory, gear, building, a11y-settings, fauna-guide, weather-hud, caves-hud`; interactive Fauna Guide `quiet-observe`, Weather HUD `scan-front` -> `Rain Squall`, Caves HUD `ping-shaft` -> `-76 m`, Gear `repair-light-relay`, Building `select-part`, Bright Sky toggle; `0` console/page errors).
