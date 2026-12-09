@@ -341,7 +341,14 @@ describe('ReefJellyfishPass (?flags=reef-jellyfish, order 397)', () => {
     expect(dry.visibleCount).toBe(0);
     expect(dry.skipReason).toBe('no-shallows');
 
-    // AGL > 140 m fast-skips with 'high-altitude'.
+    // AGL > 140 m fast-skips with 'high-altitude' and caches camera ground height on a fresh
+    // scratch so subsequent steady high-altitude frames execute 0 height probes.
+    const highScratch = createReefJellyfishScratch();
+    let highProbes = 0;
+    const countingHighSampler: ReefJellyfishHeightSampler = (r, s, u) => {
+      highProbes++;
+      return SHALLOW_LAGOON_SAMPLER(r, s, u);
+    };
     const highAlt = packReefJellyfishInto(
       atollRing,
       1200,
@@ -349,11 +356,26 @@ describe('ReefJellyfishPass (?flags=reef-jellyfish, order 397)', () => {
       REEF_JELLYFISH_MAX_AGL_M + 15,
       'high',
       true,
-      createReefJellyfishScratch(),
-      SHALLOW_LAGOON_SAMPLER,
+      highScratch,
+      countingHighSampler,
     );
     expect(highAlt.visibleCount).toBe(0);
     expect(highAlt.skipReason).toBe('high-altitude');
+    expect(highProbes).toBe(1);
+
+    const highAltWarm = packReefJellyfishInto(
+      atollRing,
+      1200,
+      0,
+      REEF_JELLYFISH_MAX_AGL_M + 15,
+      'high',
+      true,
+      highScratch,
+      countingHighSampler,
+    );
+    expect(highAltWarm.visibleCount).toBe(0);
+    expect(highAltWarm.skipReason).toBe('high-altitude');
+    expect(highProbes).toBe(1);
 
     // O'Neill Option B cylinder (both even 6 and odd 3 bands) strictly excludes recessed -8 m glass
     // window strips at cell center, anchor AND ±driftSpanM!

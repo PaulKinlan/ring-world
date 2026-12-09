@@ -13,8 +13,8 @@ Added a self-contained, opt-in WebGPU render pass (`?flags=reef-jellyfish`, `ord
 
 1. `packages/render/src/reef-jellyfish/placement.ts`
    - Concentric outward wrap-safe `32 m` shallow-lagoon grid (`-14.0 m <= h <= -1.2 m` with `>= 3` water neighbors `<= -0.8 m`, `~215 m` radius, quality caps `low: 48` / `high: 96`).
-   - Deterministic `u32` hashed cell seeds anchored to `(cellS, cellU)`, zero per-frame heap allocations via reusable `ReefJellyfishScratch` + warm-frame `0`-probe cell & camera AGL caches (`0` bathymetry probes on steady frames).
-   - Subsurface anchor height strictly `0.3–3.2 m` below sea level (`h < 0`), calm WCAG 2.3.1 pulsation frequency (`0.18..0.32 Hz`, zero strobing), and `32 B` (`8 × f32`) packed instance layout.
+   - Deterministic 64-bit `mix64` hashed cell seeds anchored to `(cellS, cellU)`, zero per-frame heap allocations via reusable `ReefJellyfishScratch` + warm-frame `0`-probe cell & dedicated `cacheCamGroundKey` camera AGL caches (`0` bathymetry probes on steady frames, including steady high-altitude `AGL > 140 m` skips).
+   - Subsurface anchor height strictly `0.3–3.2 m` below sea level (`h < 0`), calm WCAG 2.3.1 pulsation frequency (`0.18..0.32 Hz`, zero strobing), and `48 B` (`12 × f32`, `3 × vec4<f32>`) packed instance layout.
    - Strict O'Neill Option B glass window-strip exclusion (`windowBandPairCount` + `isOneillWindowStrip`, normalizing even `6` and odd `3` bands with `1.5%` edge margin checked at cell center, anchor, and `±driftSpanM` strictly BEFORE bathymetry probing so recessed `-8 m` glass strips never spawn jellyfish).
    - Strict `0`-draw / `0`-`writeBuffer` CPU skip reasons: `inactive`, `arid-biome`, `wrecked`, `high-altitude` (`AGL > 140 m`), `no-shallows`, `zero-viewport`.
 2. `packages/render/src/reef-jellyfish/reef-jellyfish.wgsl`

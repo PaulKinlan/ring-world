@@ -209,6 +209,7 @@ export interface ReefJellyfishScratch {
   cacheCellS: number;
   cacheCellU: number;
   /** Last cached camera surface height (m) for warm-frame 0-probe AGL checks. */
+  cacheCamGroundKey: string;
   cacheCamGroundS: number;
   cacheCamGroundU: number;
   cacheCamGroundH: number;
@@ -242,6 +243,7 @@ export function createReefJellyfishScratch(): ReefJellyfishScratch {
     cacheKey: '',
     cacheCellS: Number.NaN,
     cacheCellU: Number.NaN,
+    cacheCamGroundKey: '',
     cacheCamGroundS: Number.NaN,
     cacheCamGroundU: Number.NaN,
     cacheCamGroundH: 0,
@@ -284,7 +286,7 @@ export function resolveReefJellyfishAglM(
 ): number {
   const key = ringCacheKey(ring);
   const circumferenceM = ring.circumferenceM;
-  let needsGroundProbe = !scratch.cacheCamGroundValid || scratch.cacheKey !== key;
+  let needsGroundProbe = !scratch.cacheCamGroundValid || scratch.cacheCamGroundKey !== key;
   if (!needsGroundProbe && Number.isFinite(circumferenceM) && circumferenceM > 0) {
     const ds = wrapDeltaS(scratch.cacheCamGroundS, camAbsS, circumferenceM);
     const du = camU - scratch.cacheCamGroundU;
@@ -294,6 +296,7 @@ export function resolveReefJellyfishAglM(
   }
   if (needsGroundProbe) {
     const rawH = heightSampler(ring, camAbsS, camU);
+    scratch.cacheCamGroundKey = key;
     scratch.cacheCamGroundH = Number.isFinite(rawH) ? Math.max(0, rawH) : 0;
     scratch.cacheCamGroundS = camAbsS;
     scratch.cacheCamGroundU = camU;

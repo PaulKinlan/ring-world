@@ -99,8 +99,8 @@ fn vsMain(
   let toCam = -jellyCamRel / distCam;
   let upWorld = vec3<f32>(0.0, 0.0, 1.0);
   let rawRight = cross(upWorld, toCam);
-  let rightLen = max(1e-4, length(rawRight));
-  let camRight = rawRight / rightLen;
+  let safeRight = select(vec3<f32>(1.0, 0.0, 0.0), rawRight, dot(rawRight, rawRight) >= 1e-6);
+  let camRight = normalize(safeRight);
   let camUp = normalize(cross(toCam, camRight));
 
   let tilt = 0.16 * sin(driftTheta * 1.2 + pRad);
