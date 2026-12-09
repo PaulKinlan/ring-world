@@ -49,4 +49,25 @@ describe('TickLoop', () => {
     expect(Number.isFinite(loop.alpha)).toBe(true);
     expect(Number.isFinite(loop.msUntilNext())).toBe(true);
   });
+
+  it('guards extreme tickHz underflow and ±1e308 timestamp jumps without poisoning #accMs (#1016)', () => {
+    const tinyHz = new TickLoop(1e-308);
+    expect(Number.isFinite(tinyHz.tickMs)).toBe(true);
+    expect(tinyHz.tickMs).toBeCloseTo(1000 / 60, 9);
+
+    const loop = new TickLoop(60);
+    loop.advance(-1e308);
+    const jump = loop.advance(1e308);
+    expect(jump.ticks).toBe(MAX_CATCH_UP);
+    expect(Number.isFinite(jump.droppedMs)).toBe(true);
+    expect(Number.isFinite(loop.alpha)).toBe(true);
+    expect(Number.isFinite(loop.msUntilNext())).toBe(true);
+    expect(loop.drops).toBe(1);
+
+    // Must recover cleanly on normal subsequent timestamps.
+    loop.advance(0);
+    const next = loop.advance(1000 / 60);
+    expect(next.ticks).toBe(1);
+    expect(Number.isFinite(loop.alpha)).toBe(true);
+  });
 });

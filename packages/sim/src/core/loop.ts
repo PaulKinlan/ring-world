@@ -21,8 +21,8 @@ export class TickLoop {
   drops = 0;
 
   constructor(tickHz = 60) {
-    const safeHz = Number.isFinite(tickHz) && tickHz > 0 ? tickHz : 60;
-    this.tickMs = 1000 / safeHz;
+    const rawTickMs = Number.isFinite(tickHz) && tickHz > 0 ? 1000 / tickHz : 1000 / 60;
+    this.tickMs = Number.isFinite(rawTickMs) && rawTickMs > 0 ? rawTickMs : 1000 / 60;
   }
 
   /** Feeds the current time (performance.now()); returns how many ticks to run. */
@@ -33,19 +33,38 @@ export class TickLoop {
       return out;
     }
     if (this.#lastMs === null) this.#lastMs = nowMs;
-    const elapsed = Math.max(0, nowMs - this.#lastMs);
+    const rawElapsed = nowMs - this.#lastMs;
     this.#lastMs = nowMs;
-    this.#accMs += elapsed;
+    const elapsed = Math.max(rawElapsed, 0);
+    const nextAcc = this.#accMs + elapsed;
+    if (!Number.isFinite(elapsed) || !Number.isFinite(nextAcc)) {
+      this.#accMs = 0;
+      this.drops++;
+      out.ticks = MAX_CATCH_UP;
+      out.droppedMs = 0;
+      return out;
+    }
+    this.#accMs = nextAcc;
     // The epsilon stops float error in 1000/60 from turning 60 ticks into 59.
-    let ticks = Math.floor(this.#accMs / this.tickMs + 1e-9);
+    const rawTicks = this.#accMs / this.tickMs + 1e-9;
+    if (!Number.isFinite(rawTicks)) {
+      this.#accMs = 0;
+      this.drops++;
+      out.ticks = MAX_CATCH_UP;
+      out.droppedMs = 0;
+      return out;
+    }
+    let ticks = Math.floor(rawTicks);
     let dropped = 0;
     if (ticks > MAX_CATCH_UP) {
-      dropped = (ticks - MAX_CATCH_UP) * this.tickMs;
+      const rawDropped = (ticks - MAX_CATCH_UP) * this.tickMs;
+      dropped = Number.isFinite(rawDropped) ? rawDropped : 0;
       ticks = MAX_CATCH_UP;
     }
-    this.#accMs = Math.max(0, this.#accMs - ticks * this.tickMs - dropped);
+    const rem = this.#accMs - ticks * this.tickMs - dropped;
+    this.#accMs = Number.isFinite(rem) ? Math.max(0, Math.min(this.tickMs, rem)) : 0;
     if (dropped > 0) {
-      this.droppedMs += dropped;
+      if (Number.isFinite(this.droppedMs + dropped)) this.droppedMs += dropped;
       this.drops++;
     }
     out.ticks = ticks;

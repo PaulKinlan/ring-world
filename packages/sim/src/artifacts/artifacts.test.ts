@@ -620,4 +620,141 @@ describe('physical-artifacts — spatial queries, snapshots, replay & CPU budget
     expect(idleMs).toBeLessThan(0.05);
     expect(activeMs).toBeLessThan(1.0);
   });
+
+  it('guards undefined WaterSample, extreme normalisePos overflow, snapshot MAX_SAFE_INTEGER/prefix ops, and replay determinism (#1014)', () => {
+    const spec = testRing(C);
+
+    // 1. Undefined WaterSample from waterAt beaches cleanly without TypeError; non-finite lastSimS/traveledM recover.
+    const undefWater = {
+      waterAt() {
+        return undefined as unknown as WaterSample;
+      },
+    } satisfies Water;
+    const rec: BottleRecord = {
+      id: 'b:undef',
+      kind: 'bottle',
+      originPos: { ts0: 0, s: 10, u: 0, h: 4 },
+      pos: { ts0: 0, s: 10, u: 0, h: 4 },
+      phrase: DEFAULT_CAIRN_PHRASE,
+      state: 'drifting',
+      traveledM: Number.NaN,
+      author: ARTIFACT_AUTHOR_LOCAL,
+      createdSimS: 0,
+      lastSimS: Number.NaN,
+      seq: 1,
+    };
+    expect(stepRiverBottle(rec, spec, undefWater, 1)).toBe(true);
+    expect(rec.state).toBe('beached');
+    expect(Number.isFinite(rec.lastSimS)).toBe(true);
+
+    // 2. Extreme finite coordinates that overflow normalisePos do not corrupt bottle.pos to NaN.
+    const overflowBottle: BottleRecord = {
+      ...rec,
+      id: 'b:overflow',
+      state: 'drifting',
+      pos: { ts0: 0, s: 1e308, u: 0, h: 4 },
+      traveledM: 0,
+      lastSimS: 0,
+    };
+    expect(stepRiverBottle(overflowBottle, spec, makeFlowingRiverWater(), 1)).toBe(false);
+    expect(overflowBottle.pos.s).toBe(1e308);
+
+    // 3. validateBottlePlacement reports 'invalid-pos' for extreme coordinate overflow.
+    const { world } = makeWorld(C, true, makeFlowingRiverWater());
+    expect(
+      placeWorldBottle(world, {
+        pos: { ts0: 0, s: 1e308, u: 0, h: 12 },
+        phrase: DEFAULT_CAIRN_PHRASE,
+      }).reason,
+    ).toBe('invalid-pos');
+
+    // 4. importSnapshot rejects MAX_SAFE_INTEGER seq overflow, extreme pos overflow, and corrupt prefix ops > 256.
+    const log = new RingArtifactLog('ring-audit');
+    log.applyPlaceChime({ ts0: 0, s: 10, u: 0, h: 0 }, 'pentatonic', 'brass', 0, C);
+    const validSnap = log.exportSnapshot();
+
+    expect(log.importSnapshot({ ...validSnap, nextSeq: Number.MAX_SAFE_INTEGER }, C)).toBe(false);
+    expect(
+      log.importSnapshot(
+        {
+          ...validSnap,
+          chimes: validSnap.chimes.map((c) => ({ ...c, seq: Number.MAX_SAFE_INTEGER })),
+        },
+        C,
+      ),
+    ).toBe(false);
+    expect(
+      log.importSnapshot(
+        {
+          ...validSnap,
+          chimes: validSnap.chimes.map((c) => ({ ...c, pos: { ts0: 0, s: 1e308, u: 0, h: 0 } })),
+        },
+        C,
+      ),
+    ).toBe(false);
+
+    const corruptPrefixOps = [
+      { kind: 'bad-op', seq: 1, author: 'local', simTimeS: 0, id: 'x:1' },
+      ...Array.from({ length: 260 }, (_, idx) => ({
+        kind: 'remove' as const,
+        seq: idx + 2,
+        author: 'local',
+        simTimeS: idx,
+        id: `ghost:${idx}`,
+      })),
+    ];
+    expect(log.importSnapshot({ ...validSnap, ops: corruptPrefixOps }, C)).toBe(false);
+    // Live state untouched after all rejected imports.
+    expect(log.list()).toHaveLength(1);
+
+    // 5. replayArtifactOps is order-independent for equal-seq ties, enforces capacity, and advances nextSeq on no-op remove.
+    const tiedOps = [
+      {
+        kind: 'place-chime' as const,
+        seq: 5,
+        author: 'local',
+        simTimeS: 10,
+        id: 'ch:b',
+        pos: { ts0: 0, s: 12, u: 0, h: 0 },
+        scale: 'dorian' as const,
+        material: 'glass' as const,
+      },
+      {
+        kind: 'place-chime' as const,
+        seq: 5,
+        author: 'local',
+        simTimeS: 10,
+        id: 'ch:a',
+        pos: { ts0: 0, s: 10, u: 0, h: 0 },
+        scale: 'lydian' as const,
+        material: 'stone' as const,
+      },
+      {
+        kind: 'remove' as const,
+        seq: 99,
+        author: 'local',
+        simTimeS: 20,
+        id: 'ch:missing',
+      },
+    ];
+    const rFwd = replayArtifactOps('ring-tie', tiedOps, C);
+    const rRev = replayArtifactOps('ring-tie', [...tiedOps].reverse(), C);
+    expect(rFwd.exportSnapshot()).toEqual(rRev.exportSnapshot());
+    expect(rFwd.nextSeq).toBe(100);
+
+    const overCapOps = Array.from({ length: MAX_CHIMES_PER_RING + 5 }, (_, idx) => ({
+      kind: 'place-chime' as const,
+      seq: idx + 1,
+      author: 'local',
+      simTimeS: idx,
+      id: `ch:${idx + 1}`,
+      pos: { ts0: 0, s: 10, u: 0, h: 0 },
+      scale: 'pentatonic' as const,
+      material: 'brass' as const,
+    }));
+    const rCap = replayArtifactOps('ring-cap', overCapOps, C);
+    expect(rCap.chimeCount).toBe(MAX_CHIMES_PER_RING);
+    const target = new RingArtifactLog('ring-cap');
+    expect(target.importSnapshot(rCap.exportSnapshot(), C)).toBe(true);
+  });
 });

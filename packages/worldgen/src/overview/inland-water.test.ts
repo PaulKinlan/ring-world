@@ -307,4 +307,57 @@ describe('inland water on the overview', () => {
     expect(() => addNetworkToOverview(ctx, wEdge, edgeNet)).not.toThrow();
     expect(wEdge.coverM2.every((v) => Number.isFinite(v) && v >= 0)).toBe(true);
   });
+
+  it('rejects oversized cellM, invalid ring dimensions, and undersized network arrays before mutating w.added (#1013)', () => {
+    const w = createOverviewInlandWater(ctx, W, H);
+
+    // Non-positive or non-finite ring dimensions in createOverviewInlandWaterForSpec / addPackedNetworkToOverview.
+    expect(() =>
+      createOverviewInlandWaterForSpec({ ...ctx.spec, circumferenceM: 0 }, W, H),
+    ).toThrow(RangeError);
+    expect(() =>
+      createOverviewInlandWaterForSpec({ ...ctx.spec, circumferenceM: Number.NaN }, W, H),
+    ).toThrow(RangeError);
+    expect(() => createOverviewInlandWaterForSpec({ ...ctx.spec, widthM: -10 }, W, H)).toThrow(
+      RangeError,
+    );
+    expect(() => overviewStartColumn({ ...ctx.spec, circumferenceM: Number.NaN }, 0)).toThrow(
+      RangeError,
+    );
+
+    // Oversized cellM (> circumferenceM or overflowing cellA) must throw RangeError without hanging or mutating w.added.
+    const hugeUnpacked = { ...net(1, 0, 0, -50, 701), cellM: ctx.spec.circumferenceM * 2 };
+    expect(() => addNetworkToOverview(ctx, w, hugeUnpacked)).toThrow(RangeError);
+    expect(w.added.has(701)).toBe(false);
+    const overflowCellA = { ...net(1, 0, 0, -50, 704), cellM: 1e200 };
+    expect(() => addNetworkToOverview(ctx, w, overflowCellA)).toThrow(RangeError);
+    expect(w.added.has(704)).toBe(false);
+
+    // Undersized typed arrays / invalid nx, ny must throw RangeError without mutating w.added.
+    const shortFlags = { ...net(1, 0, 0, -50, 702), flags: new Uint8Array(0) };
+    expect(() => addNetworkToOverview(ctx, w, shortFlags)).toThrow(RangeError);
+    expect(w.added.has(702)).toBe(false);
+    const badDims = { ...net(1, 0, 0, -50, 703), nx: -1 };
+    expect(() => addNetworkToOverview(ctx, w, badDims)).toThrow(RangeError);
+    expect(w.added.has(703)).toBe(false);
+
+    // Packed buffer with oversized Float32 cellM (including 1e30 which previously hung accumulateCellOverlap)
+    // or bad spec.widthM must throw RangeError before mutating w.added.
+    const bishop = ringSpecFromName('amber-hollow', presets.bishop).spec;
+    const bCtx = ringContext(bishop);
+    const wPacked = createOverviewInlandWaterForSpec(bishop, 64, 8);
+    const sampleBuf = packNetwork(
+      generateWaterNetwork(bCtx, overviewProvinceOrder(bCtx, 0)[0] as number),
+    );
+    const oversizedPacked = sampleBuf.slice(0);
+    new DataView(oversizedPacked).setFloat32(24, bishop.circumferenceM * 2, true);
+    expect(() => addPackedNetworkToOverview(bishop, wPacked, oversizedPacked)).toThrow(RangeError);
+    expect(wPacked.added.size).toBe(0);
+    const extremePacked = sampleBuf.slice(0);
+    new DataView(extremePacked).setFloat32(24, 1e30, true);
+    expect(() => addPackedNetworkToOverview(bishop, wPacked, extremePacked)).toThrow(RangeError);
+    expect(wPacked.added.size).toBe(0);
+    expect(() => addPackedNetworkToOverview({ widthM: 0 }, wPacked, sampleBuf)).toThrow(RangeError);
+    expect(wPacked.added.size).toBe(0);
+  });
 });
