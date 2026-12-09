@@ -4,9 +4,16 @@
 // slipstream, shadow-edge stillness per docs/design/25-audio.md) paired with WCAG 2.2 AA
 // directional captions (`docs/design/30-accessibility.md`). Starts AudioContext strictly on first
 // user gesture (`docs/design/31-onboarding.md`) while keeping captions active regardless of mute.
-import type { SoundscapeAudioHandle, SoundscapeCueTracker, SoundscapeParams } from '@arcward/audio';
+import type {
+  FootstepAudioHandle,
+  FootstepCadenceState,
+  SoundscapeAudioHandle,
+  SoundscapeCueTracker,
+  SoundscapeParams,
+} from '@arcward/audio';
 import {
   absS,
+  type CraftTelemetry,
   deltaPosS,
   type LightSample,
   type RingPos,
@@ -22,6 +29,8 @@ import {
   type WorldAcousticProbe,
   type WorldgenAcousticModule,
 } from '../audio/world-probe.ts';
+import { readLatestCraftTelemetry } from '../craft/bridge.ts';
+import { resolveCraftSoundscape } from '../craft/soundscape-bridge.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 import { computeSlabThicknessM } from './audio-ambience.ts';
 
@@ -30,6 +39,10 @@ const SHORE_RANGE_M = 18;
 const SUBMERGE_DEPTH_M = 2;
 /** Distances larger than this in one 100 ms poll are treated as teleports/ring jumps, not speed. */
 const TELEPORT_POLL_M = 50_000;
+/** Maximum height above terrain (eye height + step clearance) still considered grounded. */
+const GROUNDED_MAX_AGL_M = 2.6;
+/** Maximum horizontal speed still treated as on-foot movement (craft/flight above this stays silent). */
+const GROUNDED_MAX_SPEED_MPS = 22;
 
 function clamp01(x: number): number {
   if (!(x > 0)) return 0;
@@ -56,6 +69,7 @@ export interface SoundscapePoseInput {
   readonly light: Pick<LightSample, 'sunVisible' | 'skyLight'>;
   readonly groundH?: number;
   readonly probe?: WorldAcousticProbe;
+  readonly craft?: CraftTelemetry;
 }
 
 /**
@@ -66,7 +80,7 @@ export function computeSoundscapeSnapshotParams(
   input: SoundscapePoseInput,
   math: SoundscapeAudioMath,
 ): Partial<SoundscapeParams> {
-  const { spec, pos, yawRad, speedMps, airThicknessM, light, groundH, probe } = input;
+  const { spec, pos, yawRad, speedMps, airThicknessM, light, groundH, probe, craft } = input;
   const density = Number.isFinite(spec.atmosphere.density)
     ? Math.max(0, spec.atmosphere.density)
     : 0;
@@ -108,9 +122,21 @@ export function computeSoundscapeSnapshotParams(
   const rimProximity = math.computeRimWallProximity(pos.u, spec.widthM);
   const rimPan = math.computeRimWallPan(pos.u, yawRad);
   const highAltitude = math.computeHighAltitudeFactor(h, airThicknessM, density);
-  const craftAirspeed = math.computeCraftAirspeedFactor
-    ? math.computeCraftAirspeedFactor(speedMps)
-    : 0;
+  const craftResolved = resolveCraftSoundscape({
+    craft,
+    poseSpeedMps: speedMps,
+    surfaceAirDensity: density,
+    airThicknessM,
+    heightM: h,
+    computeCraftAirspeedFactor: math.computeCraftAirspeedFactor,
+  });
+  const craftAirspeed = craftResolved.craftAirspeed;
+  if (craftResolved.waterSkimProximity > waterProximity) {
+    waterProximity = craftResolved.waterSkimProximity;
+  }
+  if (craftResolved.waterSkimFlow > waterFlow) {
+    waterFlow = craftResolved.waterSkimFlow;
+  }
 
   const sunVis = Number.isFinite(light.sunVisible) ? clamp01(light.sunVisible) : 1;
   const skyLit = Number.isFinite(light.skyLight) ? clamp01(light.skyLight) : 1;
@@ -168,6 +194,7 @@ const flag: FeatureFlag = {
     let audioStarted = false;
     let ctx: AudioContext | null = null;
     let handle: SoundscapeAudioHandle | null = null;
+    let footstepHandle: FootstepAudioHandle | null = null;
     let timer: ReturnType<typeof setInterval> | undefined;
 
     let lastTimeS = (() => {
@@ -187,6 +214,7 @@ const flag: FeatureFlag = {
     let lightScratch: LightSample | undefined;
     let cueTracker: SoundscapeCueTracker | undefined;
     let cueScratch: SoundscapeParams | undefined;
+    let footstepCadence: FootstepCadenceState | undefined;
     let cachedSpec: RingSpec | undefined;
     let cachedQueries: AcousticWorldQueries | null = null;
 
@@ -199,6 +227,9 @@ const flag: FeatureFlag = {
       const active = handle;
       handle = null;
       active?.stop();
+      const activeSteps = footstepHandle;
+      footstepHandle = null;
+      activeSteps?.stop();
       const closing = ctx;
       ctx = null;
       if (closing) void closing.close().catch(() => {});
@@ -223,7 +254,10 @@ const flag: FeatureFlag = {
       repairedMask = 0;
       cachedSpec = undefined;
       cachedQueries = null;
-      if (audioMod) cueTracker = audioMod.createSoundscapeCueTracker();
+      if (audioMod) {
+        cueTracker = audioMod.createSoundscapeCueTracker();
+        footstepCadence = audioMod.createFootstepCadence();
+      }
     });
 
     const syncFromPose = () => {
@@ -245,8 +279,11 @@ const flag: FeatureFlag = {
 
       const now = performance.now();
       let speedMps = 0;
+      let horizontalSpeedMps = 0;
+      let dtS = 0;
+      let teleported = false;
       if (hasPrev && now > prevTimeMs) {
-        const dtS = (now - prevTimeMs) / 1000;
+        dtS = (now - prevTimeMs) / 1000;
         const dS =
           Number.isFinite(spec.circumferenceM) && spec.circumferenceM > 0
             ? deltaPosS(prevPos, live.pos, spec.circumferenceM)
@@ -254,7 +291,12 @@ const flag: FeatureFlag = {
         const dU = live.pos.u - prevPos.u;
         const dH = live.pos.h - prevPos.h;
         const dist = Math.hypot(dS, dU, dH);
-        if (Number.isFinite(dist) && dist < TELEPORT_POLL_M && dtS > 0.005) speedMps = dist / dtS;
+        if (!Number.isFinite(dist) || dist >= TELEPORT_POLL_M) {
+          teleported = true;
+        } else if (dtS > 0.005) {
+          speedMps = dist / dtS;
+          horizontalSpeedMps = Math.hypot(dS, dU) / dtS;
+        }
       }
       prevPos.ts0 = live.pos.ts0;
       prevPos.s = live.pos.s;
@@ -295,15 +337,30 @@ const flag: FeatureFlag = {
         }
       }
 
+      const density = Number.isFinite(spec.atmosphere.density)
+        ? Math.max(0, spec.atmosphere.density)
+        : 0;
+      const craft = readLatestCraftTelemetry(app);
+      const craftResolved = resolveCraftSoundscape({
+        craft,
+        poseSpeedMps: speedMps,
+        poseHorizontalSpeedMps: horizontalSpeedMps,
+        surfaceAirDensity: density,
+        airThicknessM,
+        heightM: live.pos.h,
+        computeCraftAirspeedFactor: audioMod.computeCraftAirspeedFactor,
+      });
+
       const patch = computeSoundscapeSnapshotParams(
         {
           spec,
           pos: live.pos,
           yawRad,
-          speedMps,
+          speedMps: craftResolved.speedMps,
           airThicknessM,
           light: lightScratch,
           probe,
+          craft,
         },
         audioMod,
       );
@@ -318,10 +375,44 @@ const flag: FeatureFlag = {
       }
 
       if (handle) {
-        // Stream true altitude & speed directly into SoundscapeProcessor so upper-slab
-        // high-altitude hiss, rim-wall shear, and wind-vs-speed whistle keep exact physics (#1131).
-        handle.setMotion(live.pos.h, speedMps);
+        // Stream true altitude & authoritative speed directly into SoundscapeProcessor so
+        // upper-slab high-altitude hiss, rim-wall shear, and craft slipstream stay exact (#1131, #331).
+        handle.setMotion(live.pos.h, craftResolved.speedMps);
         handle.setParams(patch);
+      }
+
+      if (footstepHandle && footstepCadence) {
+        if (teleported || craftResolved.resetFootstepCadence) {
+          footstepCadence = audioMod.createFootstepCadence();
+        }
+        if (!craftResolved.resetFootstepCadence) {
+          footstepHandle.setParams({
+            airDensity: density,
+            airThicknessM,
+            heightM: live.pos.h,
+          });
+          const aglM = probe ? live.pos.h - probe.groundH : Number.POSITIVE_INFINITY;
+          const probeGrounded =
+            probe !== undefined &&
+            aglM <= GROUNDED_MAX_AGL_M &&
+            aglM >= -1.0 &&
+            probe.submerged < 0.7 &&
+            craftResolved.horizontalSpeedMps < GROUNDED_MAX_SPEED_MPS;
+          const grounded =
+            craftResolved.groundedOverride !== undefined
+              ? craftResolved.groundedOverride && (probe ? probe.submerged < 0.7 : true)
+              : probeGrounded;
+          const step = audioMod.advanceFootstepCadence(footstepCadence, {
+            dtS,
+            horizontalSpeedMps: craftResolved.horizontalSpeedMps,
+            heightM: live.pos.h,
+            grounded,
+            material: probe?.surfaceMaterial ?? 'grass',
+          });
+          if (step) {
+            footstepHandle.trigger(step.material, step.kind, step.intensity, step.pan);
+          }
+        }
       }
     };
 
@@ -337,6 +428,7 @@ const flag: FeatureFlag = {
       lightScratch = l.createLightSample();
       cueTracker = a.createSoundscapeCueTracker();
       cueScratch = a.emptySoundscapeParams();
+      footstepCadence = a.createFootstepCadence();
       syncFromPose();
       if (timer === undefined) {
         timer = setInterval(syncFromPose, POLL_MS);
@@ -390,6 +482,23 @@ const flag: FeatureFlag = {
             },
           });
           handle = active;
+          const activeSteps = audioMod.startFootstepAudio(audioCtx, {
+            seed: spec.seed ?? 0x9e37_79b9,
+            initialParams: {
+              airDensity: density,
+              airThicknessM,
+              heightM: initialH,
+            },
+          });
+          footstepHandle = activeSteps;
+          // Footsteps are additive: if their worklet fails to load, stop footsteps cleanly while
+          // keeping the main soundscape running.
+          void activeSteps.ready.catch(() => {
+            if (footstepHandle === activeSteps) {
+              footstepHandle = null;
+              activeSteps.stop();
+            }
+          });
           try {
             await active.ready;
           } catch {

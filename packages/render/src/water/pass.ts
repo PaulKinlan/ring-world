@@ -84,6 +84,10 @@ const COARSE_WATER_DIST_M = 96;
 const COARSE_WATER_SHORELINE_MIN_LEVEL = 5;
 const COARSE_WATER_SHORELINE_DIST_M = 3500;
 const COARSE_WATER_GRID_STEP = 4;
+/** Beyond 260 m Gerstner displacement in water.wgsl is 0; prepass uses stride-2 (32x32, 4x fewer
+ *  triangles) for distant mixed shoreline tiles while water.lit retains exact 64x64 (#794). */
+const PREPASS_MID_WATER_DIST_M = 260;
+const PREPASS_MID_WATER_GRID_STEP = 2;
 const INSTANCE_FLOATS = 8; // 2 * vec4<f32> = 32 bytes
 const INSTANCE_BYTES = INSTANCE_FLOATS * 4;
 const WATER_PARAMS_FLOATS = 28; // 7 * vec4<f32> = 112 bytes
@@ -234,8 +238,10 @@ export class WaterPass implements RenderPass {
   #cache: GpuWaterTileCache | null = null;
   #vertexBuffer: GPUBuffer | null = null;
   #indexBuffer: GPUBuffer | null = null;
+  #prepassMidIndexBuffer: GPUBuffer | null = null;
   #coarseIndexBuffer: GPUBuffer | null = null;
   #indexCount = 0;
+  #prepassMidIndexCount = 0;
   #coarseIndexCount = 0;
   #instanceBuffer: GPUBuffer | null = null;
   #paramsBuffer: GPUBuffer | null = null;
@@ -272,6 +278,7 @@ export class WaterPass implements RenderPass {
   #boundUwDepth: GPUTextureView | null = null;
 
   readonly #instanceData = new Float32Array(MAX_WATER_DRAW_TILES * INSTANCE_FLOATS);
+  readonly #midInstanceData = new Float32Array(MAX_WATER_DRAW_TILES * INSTANCE_FLOATS);
   readonly #coarseInstanceData = new Float32Array(MAX_WATER_DRAW_TILES * INSTANCE_FLOATS);
   readonly #paramsData = new Float32Array(WATER_PARAMS_FLOATS);
   readonly #uwData = new Float32Array(12);
@@ -296,8 +303,10 @@ export class WaterPass implements RenderPass {
 
   #preparedFrameSeq = -1;
   #preparedDrawCount = 0;
-  #preparedFineCount = 0;
+  #preparedNearFineCount = 0;
+  #preparedMidFineCount = 0;
   #preparedCoarseCount = 0;
+  #prepassEnabled = false;
   #lastDrawn = 0;
   #lastUnderwaterDepthM = 0;
   #initGen = 0;
@@ -410,8 +419,10 @@ export class WaterPass implements RenderPass {
     this.#cache?.clear();
     this.#preparedFrameSeq = -1;
     this.#preparedDrawCount = 0;
-    this.#preparedFineCount = 0;
+    this.#preparedNearFineCount = 0;
+    this.#preparedMidFineCount = 0;
     this.#preparedCoarseCount = 0;
+    this.#prepassEnabled = false;
     this.#lastDrawn = 0;
   }
 
@@ -530,7 +541,11 @@ export class WaterPass implements RenderPass {
             { format: RENDER_TARGETS.waterSurface.format },
           ],
         },
-        primitive,
+        primitive: {
+          topology: 'triangle-list',
+          cullMode: 'back',
+          frontFace: 'cw',
+        },
         depthStencil: {
           format: SCENE_DEPTH_FORMAT,
           depthWriteEnabled: false,
@@ -601,6 +616,16 @@ export class WaterPass implements RenderPass {
         usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
       });
       device.queue.writeBuffer(this.#indexBuffer, 0, mesh.indices);
+
+      const midIndices = buildTerrainCoarseIndices(TILE_QUADS, PREPASS_MID_WATER_GRID_STEP);
+      this.#prepassMidIndexCount = midIndices.length;
+      const midBytes = Math.ceil(midIndices.byteLength / 4) * 4;
+      this.#prepassMidIndexBuffer = device.createBuffer({
+        label: 'water.gridIndicesPrepassMid',
+        size: midBytes,
+        usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+      });
+      device.queue.writeBuffer(this.#prepassMidIndexBuffer, 0, midIndices);
 
       const coarseIndices = buildTerrainCoarseIndices(TILE_QUADS, COARSE_WATER_GRID_STEP);
       this.#coarseIndexCount = coarseIndices.length;
@@ -675,6 +700,7 @@ export class WaterPass implements RenderPass {
     pass: GPURenderPassEncoder,
     pipeline: GPURenderPipeline,
     depthBindGroup: GPUBindGroup | null,
+    isPrepass = false,
   ): void {
     if (!this.#bindGroup || !this.#vertexBuffer || !this.#indexBuffer) return;
     pass.setPipeline(pipeline);
@@ -683,9 +709,20 @@ export class WaterPass implements RenderPass {
       pass.setBindGroup(1, depthBindGroup);
     }
     pass.setVertexBuffer(0, this.#vertexBuffer);
-    const fineCount = this.#preparedFineCount;
+    const nearFineCount = this.#preparedNearFineCount;
+    const midFineCount = this.#preparedMidFineCount;
+    const fineCount = nearFineCount + midFineCount;
     const coarseCount = this.#preparedCoarseCount;
-    if (fineCount > 0) {
+    if (isPrepass && this.#prepassMidIndexBuffer) {
+      if (nearFineCount > 0) {
+        pass.setIndexBuffer(this.#indexBuffer, 'uint16');
+        pass.drawIndexed(this.#indexCount, nearFineCount, 0, 0, 0);
+      }
+      if (midFineCount > 0) {
+        pass.setIndexBuffer(this.#prepassMidIndexBuffer, 'uint16');
+        pass.drawIndexed(this.#prepassMidIndexCount, midFineCount, 0, 0, nearFineCount);
+      }
+    } else if (fineCount > 0) {
       pass.setIndexBuffer(this.#indexBuffer, 'uint16');
       pass.drawIndexed(this.#indexCount, fineCount, 0, 0, 0);
     }
@@ -696,7 +733,7 @@ export class WaterPass implements RenderPass {
   }
 
   get hasPrepassWork(): boolean {
-    return this.#preparedDrawCount > 0;
+    return this.#prepassEnabled;
   }
 
   preparePrepass(baseCtx: FrameContext): void {
@@ -705,13 +742,21 @@ export class WaterPass implements RenderPass {
     if (!device || !this.#prepassPipeline || !this.#vertexBuffer || !this.#indexBuffer) {
       this.#preparedFrameSeq = -1;
       this.#preparedDrawCount = 0;
-      this.#preparedFineCount = 0;
+      this.#preparedNearFineCount = 0;
+      this.#preparedMidFineCount = 0;
       this.#preparedCoarseCount = 0;
+      this.#prepassEnabled = false;
       return;
     }
     const drawCount = this.#prepareFrame(device, ctx);
     this.#preparedFrameSeq = ctx.frameSeq !== undefined ? ctx.frameSeq : -2;
     this.#preparedDrawCount = drawCount;
+    // waterDepth/waterSurface are only consumed by hero-tier SSR (ReflectionsPass); skip opening
+    // the full-res prepass.waterSurface pass on laptop tier or when reflections are disabled (#794).
+    const needsWaterSurfacePrepass =
+      QUALITY_LEVEL_OF[ctx.quality] === 'hero' &&
+      (ctx.passes === undefined || findReflectionsPass(ctx.passes) !== null);
+    this.#prepassEnabled = drawCount > 0 && needsWaterSurfacePrepass;
   }
 
   prepass(baseCtx: FrameContext, pass: GPURenderPassEncoder): void {
@@ -729,7 +774,7 @@ export class WaterPass implements RenderPass {
       this.#preparedDrawCount = drawCount;
     }
     if (drawCount === 0 || !this.#bindGroup) return;
-    this.#drawBatches(pass, prepassPipeline, null);
+    this.#drawBatches(pass, prepassPipeline, null, true);
   }
 
   encode(baseCtx: FrameContext): void {
@@ -749,19 +794,24 @@ export class WaterPass implements RenderPass {
     if (reused && drawCount > 0 && this.#cache) {
       this.#refreshBindings(device, ctx, this.#cache, true);
     }
+    const shared =
+      ctx.sharedColorPass && !ctx.sharedColorPass.hasDepth ? ctx.sharedColorPass.encoder : null;
     this.#lastDrawn = drawCount;
     if (drawCount > 0 && this.#bindGroup) {
       this.#ensureDepthBindGroup(device, ctx.depthView);
       if (this.#depthBindGroup) {
-        const shared =
-          ctx.sharedColorPass && !ctx.sharedColorPass.hasDepth ? ctx.sharedColorPass.encoder : null;
         if (shared) {
+          this.#applyCoalescedViewport(shared, ctx);
           this.#drawBatches(shared, pipeline, this.#depthBindGroup);
         } else {
           this.#colorAttachment.view = ctx.colorView;
           const pass = ctx.encoder.beginRenderPass(this.#passDesc);
-          this.#drawBatches(pass, pipeline, this.#depthBindGroup);
-          pass.end();
+          try {
+            this.#drawBatches(pass, pipeline, this.#depthBindGroup);
+          } finally {
+            pass.end();
+            this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+          }
         }
       }
     }
@@ -814,13 +864,35 @@ export class WaterPass implements RenderPass {
           : 0;
         uw[11] = 1.0;
         device.queue.writeBuffer(this.#underwaterBuffer, 0, uw);
-        this.#uwColorAttachment.view = ctx.colorView;
-        const uwPass = ctx.encoder.beginRenderPass(this.#uwPassDesc);
-        uwPass.setPipeline(this.#underwaterPipeline);
-        uwPass.setBindGroup(0, this.#uwBindGroup);
-        uwPass.draw(3);
-        uwPass.end();
+        if (shared) {
+          this.#applyCoalescedViewport(shared, ctx);
+          shared.setPipeline(this.#underwaterPipeline);
+          shared.setBindGroup(0, this.#uwBindGroup);
+          shared.draw(3);
+        } else {
+          this.#uwColorAttachment.view = ctx.colorView;
+          const uwPass = ctx.encoder.beginRenderPass(this.#uwPassDesc);
+          try {
+            uwPass.setPipeline(this.#underwaterPipeline);
+            uwPass.setBindGroup(0, this.#uwBindGroup);
+            uwPass.draw(3);
+          } finally {
+            uwPass.end();
+            this.#uwColorAttachment.view = undefined as unknown as GPUTextureView;
+          }
+        }
       }
+    }
+  }
+
+  #applyCoalescedViewport(pass: GPURenderPassEncoder, ctx: WaterFrameContext): void {
+    const rawW = ctx.targets?.internalWidth ?? ctx.width;
+    const rawH = ctx.targets?.internalHeight ?? ctx.height;
+    const w = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
+    const h = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
+    if (w > 0 && h > 0) {
+      if (typeof pass.setViewport === 'function') pass.setViewport(0, 0, w, h, 0, 1);
+      if (typeof pass.setScissorRect === 'function') pass.setScissorRect(0, 0, w, h);
     }
   }
 
@@ -863,6 +935,7 @@ export class WaterPass implements RenderPass {
     const paramsBuf = this.#paramsBuffer;
     if (!cache || !instanceBuf || !paramsBuf) return 0;
 
+    cache.flushRetired();
     if (this.#quality !== ctx.quality) {
       this.#quality = ctx.quality;
       if (this.#capacityOverride === undefined) {
@@ -875,7 +948,8 @@ export class WaterPass implements RenderPass {
     }
     const resident = cache.resident;
     if (resident.length === 0) {
-      this.#preparedFineCount = 0;
+      this.#preparedNearFineCount = 0;
+      this.#preparedMidFineCount = 0;
       this.#preparedCoarseCount = 0;
       return 0;
     }
@@ -887,7 +961,8 @@ export class WaterPass implements RenderPass {
       !Number.isFinite(ctx.origin.absS) ||
       !Number.isFinite(ctx.origin.u)
     ) {
-      this.#preparedFineCount = 0;
+      this.#preparedNearFineCount = 0;
+      this.#preparedMidFineCount = 0;
       this.#preparedCoarseCount = 0;
       return 0;
     }
@@ -963,13 +1038,20 @@ export class WaterPass implements RenderPass {
     const farMaxSq = farMax * farMax;
     const coarseDistSq = COARSE_WATER_DIST_M * COARSE_WATER_DIST_M;
     const coarseShoreDistSq = COARSE_WATER_SHORELINE_DIST_M * COARSE_WATER_SHORELINE_DIST_M;
+    const prepassMidDistSq = PREPASS_MID_WATER_DIST_M * PREPASS_MID_WATER_DIST_M;
     const hasCoarseMesh = this.#coarseIndexBuffer !== null && this.#coarseIndexCount > 0;
     const out = this.#instanceData;
+    const midOut = this.#midInstanceData;
     const coarseOut = this.#coarseInstanceData;
-    let fineCount = 0;
+    let nearFineCount = 0;
+    let midFineCount = 0;
     let coarseCount = 0;
 
-    for (let i = 0; i < resident.length && fineCount + coarseCount < MAX_WATER_DRAW_TILES; i++) {
+    for (
+      let i = 0;
+      i < resident.length && nearFineCount + midFineCount + coarseCount < MAX_WATER_DRAW_TILES;
+      i++
+    ) {
       const slot = resident[i] as ResidentWaterTile;
       // Skip coarse parents superseded by all four finer (wet or confirmed dry) child quadrants
       // to eliminate multi-LOD alpha-blended water overdraw on both prepass and lit passes.
@@ -1047,8 +1129,11 @@ export class WaterPass implements RenderPass {
           (k.level >= COARSE_WATER_MIN_LEVEL || nearDistSq >= coarseDistSq)) ||
           ((k.level >= COARSE_WATER_SHORELINE_MIN_LEVEL || nearDistSq >= coarseShoreDistSq) &&
             (slot.flatSurface || slot.wetCount >= WATER_SAMPLE_COUNT * 0.25)));
-      const dst = useCoarse ? coarseOut : out;
-      const o = (useCoarse ? coarseCount++ : fineCount++) * INSTANCE_FLOATS;
+      const usePrepassMid = !useCoarse && nearDistSq >= prepassMidDistSq;
+      const dst = useCoarse ? coarseOut : usePrepassMid ? midOut : out;
+      const o =
+        (useCoarse ? coarseCount++ : usePrepassMid ? midFineCount++ : nearFineCount++) *
+        INSTANCE_FLOATS;
       dst[o] = dsCenter - halfEdge;
       dst[o + 1] = k.tu * edgeM - origU;
       dst[o + 2] = edgeM;
@@ -1059,13 +1144,16 @@ export class WaterPass implements RenderPass {
       dst[o + 7] = edgeM / (useCoarse ? TILE_QUADS / COARSE_WATER_GRID_STEP : TILE_QUADS);
     }
 
+    const fineCount = nearFineCount + midFineCount;
     const drawCount = fineCount + coarseCount;
-    this.#preparedFineCount = fineCount;
+    this.#preparedNearFineCount = nearFineCount;
+    this.#preparedMidFineCount = midFineCount;
     this.#preparedCoarseCount = coarseCount;
     if (drawCount === 0) return 0;
 
     if (!this.#refreshBindings(device, ctx, cache, false)) {
-      this.#preparedFineCount = 0;
+      this.#preparedNearFineCount = 0;
+      this.#preparedMidFineCount = 0;
       this.#preparedCoarseCount = 0;
       return 0;
     }
@@ -1095,6 +1183,9 @@ export class WaterPass implements RenderPass {
     p[27] = this.#rapidsFoamBrightness;
     device.queue.writeBuffer(paramsBuf, 0, p);
 
+    if (midFineCount > 0) {
+      out.set(midOut.subarray(0, midFineCount * INSTANCE_FLOATS), nearFineCount * INSTANCE_FLOATS);
+    }
     if (coarseCount > 0) {
       out.set(coarseOut.subarray(0, coarseCount * INSTANCE_FLOATS), fineCount * INSTANCE_FLOATS);
     }
@@ -1206,12 +1297,17 @@ export class WaterPass implements RenderPass {
     this.#vertexBuffer = null;
     this.#indexBuffer?.destroy();
     this.#indexBuffer = null;
+    this.#prepassMidIndexBuffer?.destroy();
+    this.#prepassMidIndexBuffer = null;
     this.#coarseIndexBuffer?.destroy();
     this.#coarseIndexBuffer = null;
     this.#indexCount = 0;
+    this.#prepassMidIndexCount = 0;
     this.#coarseIndexCount = 0;
-    this.#preparedFineCount = 0;
+    this.#preparedNearFineCount = 0;
+    this.#preparedMidFineCount = 0;
     this.#preparedCoarseCount = 0;
+    this.#prepassEnabled = false;
     this.#instanceBuffer?.destroy();
     this.#instanceBuffer = null;
     this.#paramsBuffer?.destroy();
@@ -1249,6 +1345,8 @@ export class WaterPass implements RenderPass {
     this.#boundLitDepth = null;
     this.#uwBindGroup = null;
     this.#boundUwDepth = null;
+    this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    this.#uwColorAttachment.view = undefined as unknown as GPUTextureView;
     this.#preparedFrameSeq = -1;
     this.#preparedDrawCount = 0;
     this.#lastDrawn = 0;

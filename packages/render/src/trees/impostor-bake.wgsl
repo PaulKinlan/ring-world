@@ -10,7 +10,8 @@ struct BakeUniforms {
   upAndHalfExtent: vec4<f32>,
   // xyz: unit vector from tree center toward bake camera, w: species index (integer stored as f32)
   viewDirAndSpecies: vec4<f32>,
-  pad: vec4<f32>,
+  // x: heightM, y: radiusM, zw: reserved (matches DrawBucket.dims.xy for Band 0/1 parity)
+  dims: vec4<f32>,
 };
 
 struct SpeciesColor {
@@ -37,12 +38,58 @@ struct VOut {
   @location(0) localNormal: vec3<f32>,
   // x: isLeaf (0 bark, 1 leaf), y: normalized depth in (0, 1]
   @location(1) leafDepth: vec2<f32>,
+  // Model Y-up position for organic canopy/bark shading matching trees.wgsl
+  @location(2) modelPos: vec3<f32>,
 };
 
 struct FOut {
   @location(0) albedo: vec4<f32>,
   @location(1) normalDepth: vec4<f32>,
 };
+
+// Matches shadeTreeVertexAlbedo in lighting.ts so Band 2 impostors cross-fade seamlessly with Band 0/1 meshes.
+fn shadeBakeAlbedo(
+  modelPos: vec3<f32>,
+  modelNormalY: f32,
+  heightM: f32,
+  radiusM: f32,
+  isLeaf: f32,
+  instTint: f32,
+  bark: vec3<f32>,
+  leafA: vec3<f32>,
+  leafB: vec3<f32>,
+) -> vec3<f32> {
+  let safeH = max(heightM, 0.1);
+  let safeR = max(radiusM, 0.1);
+  let hNorm = clamp(modelPos.y / safeH, 0.0, 1.0);
+  let rSq = modelPos.x * modelPos.x + modelPos.z * modelPos.z;
+  let rNorm = clamp(sqrt(rSq) / safeR, 0.0, 1.0);
+  let upN = clamp(modelNormalY, -1.0, 1.0);
+
+  let lobeWave = sin(modelPos.x * 1.35 + modelPos.y * 0.95 - modelPos.z * 1.15) *
+    cos(modelPos.z * 1.25 - modelPos.x * 0.85 + modelPos.y * 0.65);
+  let leafMix = clamp(instTint + lobeWave * 0.16, 0.0, 1.0);
+  let leafCol = mix(leafA, leafB, leafMix);
+
+  let crownExposure = clamp(
+    0.36 * hNorm + 0.34 * rNorm + 0.30 * (0.5 + 0.5 * upN),
+    0.0,
+    1.0,
+  );
+  let leafShade = mix(0.64, 1.12, crownExposure);
+
+  let rootCollar = mix(0.72, 1.0, smoothstep(0.0, 0.14, hNorm));
+  let underCanopy = 1.0 - 0.18 * smoothstep(0.45, 0.85, hNorm) * (1.0 - 0.5 * rNorm);
+  let angle = select(0.0, atan2(modelPos.z, modelPos.x), rSq > 1e-8);
+  let furrow = sin(angle * 7.0 + modelPos.y * 0.45) * 0.65 +
+    cos(angle * 13.0 - modelPos.y * 0.9) * 0.35;
+  let barkFurrow = 0.98 + 0.10 * furrow;
+  let barkShade = rootCollar * underCanopy * barkFurrow;
+
+  let baseCol = mix(bark, leafCol, isLeaf);
+  let shadeFactor = mix(barkShade, leafShade, isLeaf);
+  return clamp(baseCol * shadeFactor, vec3<f32>(0.0), vec3<f32>(1.0));
+}
 
 @vertex
 fn vs(in: VIn) -> VOut {
@@ -61,6 +108,7 @@ fn vs(in: VIn) -> VOut {
   out.clipPos = vec4<f32>(ndcX, ndcY, depth01, 1.0);
   out.localNormal = localN;
   out.leafDepth = vec2<f32>(in.attrs.x, depth01);
+  out.modelPos = in.position;
   return out;
 }
 
@@ -68,11 +116,20 @@ fn vs(in: VIn) -> VOut {
 fn fs(in: VOut) -> FOut {
   let spIdx = min(u32(max(0.0, bake.viewDirAndSpecies.w + 0.5)), 63u);
   let colors = palette.entries[spIdx];
-  let midLeaf = 0.5 * (colors.leafA.rgb + colors.leafB.rgb);
-  let albedo = mix(colors.bark.rgb, midLeaf, clamp(in.leafDepth.x, 0.0, 1.0));
 
   let nLen = length(in.localNormal);
   let n = select(vec3<f32>(0.0, 0.0, 1.0), in.localNormal / nLen, nLen > 1e-5);
+  let albedo = shadeBakeAlbedo(
+    in.modelPos,
+    n.z,
+    bake.dims.x,
+    bake.dims.y,
+    clamp(in.leafDepth.x, 0.0, 1.0),
+    0.5,
+    colors.bark.rgb,
+    colors.leafA.rgb,
+    colors.leafB.rgb,
+  );
   let encodedDepth = clamp(in.leafDepth.y, 1.0 / 255.0, 1.0);
 
   var out: FOut;

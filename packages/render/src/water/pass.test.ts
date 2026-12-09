@@ -448,19 +448,22 @@ describe('WaterPass lifecycle & non-finite guards (#728)', () => {
       } as unknown as WaterFrameContext;
       pass.encode(ctx);
 
-      // Default quality upgrade resized cache 96 -> 256 and destroyed old 96-layer arrays (#1049).
+      // Default quality upgrade resized cache 96 -> 256 (#1049) and defers old 96-layer array
+      // destruction across 2 frames so prior GPU work finishes safely (#1374).
       expect(pass.stats.capacity).toBe(256);
-      expect(
-        textures
-          .filter((t) => t.layers === 96 && t.label.startsWith('water.'))
-          .every((t) => t.destroyed),
-      ).toBe(true);
+      const oldArrays = textures.filter((t) => t.layers === 96 && t.label.startsWith('water.'));
+      expect(oldArrays.length).toBeGreaterThan(0);
+      expect(oldArrays.every((t) => !t.destroyed)).toBe(true);
+      pass.encode(ctx);
+      expect(oldArrays.every((t) => !t.destroyed)).toBe(true);
+      pass.encode(ctx);
+      expect(oldArrays.every((t) => t.destroyed)).toBe(true);
       // Default far-fade matches TerrainPass WATER_SUPPRESS_FLAT_BEFORE_M = 4800..5520 m.
       const lastParams = writtenParams.at(-1);
       expect(lastParams?.[16]).toBe(4800);
       expect(lastParams?.[17]).toBe(5520);
       // Level-2 mixed shoreline stays fine (batch 0); level-2 fully-wet ocean uses coarse (batch 1).
-      expect(drawCalls).toHaveLength(2);
+      expect(drawCalls).toHaveLength(6);
       expect(drawCalls[0]).toMatchObject({ instanceCount: 1, firstInstance: 0 });
       expect(drawCalls[1]).toMatchObject({ instanceCount: 1, firstInstance: 1 });
       expect(drawCalls[1]?.indexCount).toBeLessThan(drawCalls[0]?.indexCount ?? 0);
@@ -978,5 +981,168 @@ describe('WaterPass shader refraction, SSR seam & NaN guards (#1194)', () => {
     // 4. Zero-extra-fetch shallow seabed caustics and energy-conserving backlit wave-crest SSS.
     expect(WATER_SHADER_WGSL).toContain('let cRidge =');
     expect(WATER_SHADER_WGSL).toContain('mix(underCol + sss, reflCol, fresnel) + spec');
+  });
+});
+
+describe('WaterPass coalesced underwater overlay, dynres viewport, clamped depth, and pass guards (#1374)', () => {
+  it('coalesces underwater fog into sharedColorPass with internal target viewport/scissor and guards standalone passes', async () => {
+    expect(WATER_SHADER_WGSL).toContain('let depthPx = clamp(');
+    expect(WATER_SHADER_WGSL).toContain('let sceneZ = textureLoad(sceneDepthTex, depthPx, 0);');
+
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', {
+      VERTEX: 32,
+      INDEX: 16,
+      UNIFORM: 64,
+      STORAGE: 128,
+      COPY_DST: 8,
+    });
+    vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 4, COPY_DST: 8 });
+    try {
+      const device = {
+        limits: { maxTextureArrayLayers: 16 },
+        createSampler: vi.fn(() => ({}) as GPUSampler),
+        createBindGroupLayout: vi.fn(() => ({}) as GPUBindGroupLayout),
+        createPipelineLayout: vi.fn(() => ({}) as GPUPipelineLayout),
+        createShaderModule: vi.fn(() => ({}) as GPUShaderModule),
+        createRenderPipelineAsync: vi.fn(async () => ({}) as GPURenderPipeline),
+        createBindGroup: vi.fn(() => ({}) as GPUBindGroup),
+        createTexture: vi.fn(() => ({
+          createView: () => ({}) as GPUTextureView,
+          destroy: vi.fn(),
+        })),
+        createBuffer: vi.fn(() => ({ destroy: vi.fn() }) as unknown as GPUBuffer),
+        queue: { writeBuffer: vi.fn(), writeTexture: vi.fn() },
+      } as unknown as GPUDevice;
+
+      const pass = createWaterPass({ cacheCapacity: 4 });
+      await pass.init(device, ring);
+      pass.upsertTile(
+        generateSyntheticWaterTile(ring, 'r:w', { level: 0, ts: 0, tu: 0 }, 'stormy-sea'),
+      );
+      pass.setUnderwaterDepth(2.5);
+
+      const viewports: Array<readonly number[]> = [];
+      const scissors: Array<readonly number[]> = [];
+      const sharedEnc = {
+        setViewport: vi.fn(
+          (x: number, y: number, w: number, h: number, minD: number, maxD: number) =>
+            viewports.push([x, y, w, h, minD, maxD]),
+        ),
+        setScissorRect: vi.fn((x: number, y: number, w: number, h: number) =>
+          scissors.push([x, y, w, h]),
+        ),
+        setPipeline: vi.fn(),
+        setBindGroup: vi.fn(),
+        setVertexBuffer: vi.fn(),
+        setIndexBuffer: vi.fn(),
+        drawIndexed: vi.fn(),
+        draw: vi.fn(),
+      } as unknown as GPURenderPassEncoder;
+
+      const beginRenderPass = vi.fn();
+      const encoder = { beginRenderPass } as unknown as GPUCommandEncoder;
+      const baseCtx = {
+        encoder,
+        frameUniforms: {} as GPUBuffer,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        width: 1920,
+        height: 1080,
+        targets: {
+          internalWidth: 960,
+          internalHeight: 540,
+          outputWidth: 1920,
+          outputHeight: 1080,
+          views: {},
+        },
+        sharedColorPass: { encoder: sharedEnc, hasDepth: false },
+        quality: 'high',
+        timeS: 1,
+        ring,
+        origin: { absS: 0, u: 0, h: -2.5 },
+        view: { ts0: 0, s: 0, u: 0, h: -2.5, yaw: 0, pitch: 0, fovRad: 1.0 },
+      } as unknown as WaterFrameContext;
+
+      pass.encode(baseCtx);
+      // Both water surface and underwater overlay coalesce into sharedColorPass (0 new render passes).
+      expect(beginRenderPass).not.toHaveBeenCalled();
+      expect(sharedEnc.drawIndexed).toHaveBeenCalled();
+      expect(sharedEnc.draw).toHaveBeenCalledWith(3);
+      expect(viewports.length).toBeGreaterThanOrEqual(2);
+      for (const vp of viewports) expect(vp).toEqual([0, 0, 960, 540, 0, 1]);
+      for (const sc of scissors) expect(sc).toEqual([0, 0, 960, 540]);
+
+      // Standalone water & underwater passes end cleanly and clear attachment views on draw throw.
+      const capturedDescs: GPURenderPassDescriptor[] = [];
+      let waterEnds = 0;
+      const throwingWaterEnc = {
+        beginRenderPass: vi.fn((desc: GPURenderPassDescriptor) => {
+          capturedDescs.push(desc);
+          return {
+            setPipeline: vi.fn(),
+            setBindGroup: vi.fn(),
+            setVertexBuffer: vi.fn(),
+            setIndexBuffer: vi.fn(),
+            drawIndexed: vi.fn(() => {
+              throw new Error('water draw boom');
+            }),
+            draw: vi.fn(),
+            end: vi.fn(() => {
+              waterEnds++;
+            }),
+          };
+        }),
+      } as unknown as GPUCommandEncoder;
+      expect(() =>
+        pass.encode({
+          ...baseCtx,
+          encoder: throwingWaterEnc,
+          sharedColorPass: undefined,
+        } as unknown as WaterFrameContext),
+      ).toThrow('water draw boom');
+      expect(waterEnds).toBe(1);
+      const waterAtt = capturedDescs[0]?.colorAttachments
+        ? Array.from(capturedDescs[0].colorAttachments)[0]
+        : undefined;
+      expect(waterAtt?.view).toBeUndefined();
+
+      let uwEnds = 0;
+      const throwingUwEnc = {
+        beginRenderPass: vi.fn((desc: GPURenderPassDescriptor) => {
+          capturedDescs.push(desc);
+          return {
+            setPipeline: vi.fn(),
+            setBindGroup: vi.fn(),
+            setVertexBuffer: vi.fn(),
+            setIndexBuffer: vi.fn(),
+            drawIndexed: vi.fn(),
+            draw: vi.fn(() => {
+              throw new Error('underwater draw boom');
+            }),
+            end: vi.fn(() => {
+              uwEnds++;
+            }),
+          };
+        }),
+      } as unknown as GPUCommandEncoder;
+      expect(() =>
+        pass.encode({
+          ...baseCtx,
+          encoder: throwingUwEnc,
+          sharedColorPass: undefined,
+        } as unknown as WaterFrameContext),
+      ).toThrow('underwater draw boom');
+      // 1 water pass + 1 underwater pass both ended; both attachment view refs cleared.
+      expect(uwEnds).toBe(2);
+      const uwAtt = capturedDescs.at(-1)?.colorAttachments
+        ? Array.from(capturedDescs.at(-1)?.colorAttachments ?? [])[0]
+        : undefined;
+      expect(uwAtt?.view).toBeUndefined();
+
+      pass.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

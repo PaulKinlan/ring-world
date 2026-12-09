@@ -141,6 +141,9 @@ export function filterRunnableReferenceScenes(
     updateBaselines: boolean;
     shots?: readonly string[] | undefined;
     baselinesDir: string;
+    mode?: VisualMode | undefined;
+    probeIsSoftware?: boolean | undefined;
+    baselineIsSoftware?: boolean | undefined;
     log?: ((line: string) => void) | undefined;
   },
 ): BenchScene[] {
@@ -151,8 +154,18 @@ export function filterRunnableReferenceScenes(
   if (opts.updateBaselines) {
     return [...scenes];
   }
+  const skipCrossDriverHifi =
+    (opts.mode ?? 'software') === 'software' &&
+    opts.probeIsSoftware === true &&
+    opts.baselineIsSoftware === false;
   const runnable: BenchScene[] = [];
   for (const scene of scenes) {
+    if (skipCrossDriverHifi && !CORE_REFERENCE_VIEW_SET.has(scene.id)) {
+      opts.log?.(
+        `skipping ${scene.id} (cross-driver M1.5 software comparison skipped: baselines captured on hardware GPU)`,
+      );
+      continue;
+    }
     if (
       CORE_REFERENCE_VIEW_SET.has(scene.id) ||
       existsSync(join(opts.baselinesDir, `${scene.id}.png`))
@@ -361,7 +374,7 @@ export async function runVisualSuite(options: VisualRunOptions = {}): Promise<Vi
   if (discovered.length === 0) {
     throw new Error('No ref-*.ts reference scenes discovered under tools/bench/scenes');
   }
-  const scenes = filterRunnableReferenceScenes(discovered, {
+  let scenes = filterRunnableReferenceScenes(discovered, {
     updateBaselines: Boolean(options.updateBaselines),
     shots: options.shots,
     baselinesDir,
@@ -396,6 +409,17 @@ export async function runVisualSuite(options: VisualRunOptions = {}): Promise<Vi
           updateBaselines: Boolean(options.updateBaselines),
           baselineIsSoftware,
         });
+        if (skippedReason === undefined) {
+          scenes = filterRunnableReferenceScenes(discovered, {
+            updateBaselines: Boolean(options.updateBaselines),
+            shots: options.shots,
+            baselinesDir,
+            mode,
+            probeIsSoftware: probe.isSoftware,
+            baselineIsSoftware,
+            log,
+          });
+        }
       }
       if (skippedReason === undefined) {
         for (const scene of scenes) {
