@@ -6,6 +6,7 @@ import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '
 import { deltaAlong } from '../frame/view.ts';
 import { isOneillWindowStrip } from '../sky/oneill.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
+import { packHabitatLightsIntoWasm } from './wasm/runtime.ts';
 
 export const HABITAT_LIGHTS_FLAG = 'habitat-lights';
 /** Runs after water (280) and shore-glow (290), strictly before atmosphere (300). */
@@ -172,6 +173,19 @@ export function packHabitatLightsInto(
     !Number.isFinite(cam.h)
   ) {
     return 0;
+  }
+
+  const wasmCount = packHabitatLightsIntoWasm(
+    ring,
+    cam,
+    camYaw,
+    fovRad,
+    drawDistanceM,
+    scratch,
+    groundSampler,
+  );
+  if (wasmCount >= 0) {
+    return wasmCount;
   }
 
   const maxDist = Number.isFinite(drawDistanceM)
