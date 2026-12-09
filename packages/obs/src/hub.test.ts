@@ -49,11 +49,14 @@ describe('hub context', () => {
       ],
     };
     port2.postMessage(msg);
-    await new Promise((r) => setTimeout(r, 20));
-    expect(seen).toEqual([
-      ['made-under-a', 'seed:a'],
-      ['made-under-b', 'seed:b'],
-    ]);
+    await vi.waitFor(
+      () =>
+        expect(seen).toEqual([
+          ['made-under-a', 'seed:a'],
+          ['made-under-b', 'seed:b'],
+        ]),
+      { interval: 1 },
+    );
     port2.close();
   });
 
@@ -129,15 +132,16 @@ describe('hub context', () => {
       records: [{ k: 'error', th: 'sim', t: nowEpoch(), msg: 'boom', d: { kind: 'sim.tick' } }],
     };
     devCh.port2.postMessage(errMsg);
-    await new Promise((r) => setTimeout(r, 20));
-    expect(seenDev).toEqual([{ kind: 'sim.tick', replay: 'QUJDREVGR0hJSktMTU5PUA' }]);
+    await vi.waitFor(
+      () => expect(seenDev).toEqual([{ kind: 'sim.tick', replay: 'QUJDREVGR0hJSktMTU5PUA' }]),
+      { interval: 1 },
+    );
 
     // Rejects non-base64url / oversized strings.
     seenDev.length = 0;
     hub.setCrashReplayProvider(() => 'not valid base64url with spaces!@');
     devCh.port2.postMessage(errMsg);
-    await new Promise((r) => setTimeout(r, 20));
-    expect(seenDev).toEqual([{ kind: 'sim.tick' }]);
+    await vi.waitFor(() => expect(seenDev).toEqual([{ kind: 'sim.tick' }]), { interval: 1 });
     devCh.port2.close();
     hub.stop();
     hub = undefined;
@@ -189,8 +193,9 @@ describe('hub context', () => {
       ],
     };
     prodCh.port2.postMessage(prodMsg);
-    await new Promise((r) => setTimeout(r, 20));
-    expect(seenProd).toEqual([{ kind: 'sim.tick' }, { session: 's' }]);
+    await vi.waitFor(() => expect(seenProd).toEqual([{ kind: 'sim.tick' }, { session: 's' }]), {
+      interval: 1,
+    });
     prodCh.port2.close();
   });
 

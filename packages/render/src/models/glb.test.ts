@@ -473,11 +473,14 @@ describe('readModelGlb (#1100)', () => {
       masks,
       indices,
     });
-    const m = await measureBudget(() => {
-      const out = readModelGlb(bytes);
-      expect(out.indices.length).toBe(triCount * 3);
-      expect(out.positions.buffer).toBe(bytes);
-    });
+    const m = await measureBudget(
+      () => {
+        const out = readModelGlb(bytes);
+        expect(out.indices.length).toBe(triCount * 3);
+        expect(out.positions.buffer).toBe(bytes);
+      },
+      { rounds: 5, warmups: 1, pauseMs: 5 },
+    );
     console.info(
       `[render-model-reader] 40k-tri decode: raw=${m.ms.toFixed(3)} ms, norm=${m.normalisedMs.toFixed(3)} ms (runner=${m.runnerFactor.toFixed(2)}x, budget=${BUDGETS.modelLoadMs} ms)`,
     );

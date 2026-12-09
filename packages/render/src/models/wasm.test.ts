@@ -457,7 +457,7 @@ describe('ModelPass WAT/WASM cull & pack kernel (#1876)', () => {
       () => {
         pass.preparePrepass(gpu.makeCtx(seq++, { yaw: 0.3, pitch: -0.1, fovRad: 1.1 }));
       },
-      { rounds: 5, warmups: 2, pauseMs: 10 },
+      { rounds: 5, warmups: 1, pauseMs: 5 },
     );
     console.info(
       `[render-models-wasm] 2,000 instances preparePrepass norm=${normalisedMs.toFixed(4)}ms (runnerFactor=${runnerFactor.toFixed(2)}, 10xLimit=${(budgetMs * 10).toFixed(2)}ms)`,

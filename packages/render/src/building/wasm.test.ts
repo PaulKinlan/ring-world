@@ -227,7 +227,7 @@ describe('render/building WAT/WASM batch packer & mesh builder', () => {
       () => {
         packBuildingBatchInto(batch, cam, ring.circumferenceM, scratch);
       },
-      { warmups: 4, rounds: 16 },
+      { warmups: 2, rounds: 6, pauseMs: 5 },
     );
     // Real budget <= 0.25 ms for 2,048 parts; Rule-9 10x CI limit = 2.50 ms.
     console.info(

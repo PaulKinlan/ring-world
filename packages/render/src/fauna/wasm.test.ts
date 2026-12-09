@@ -173,9 +173,12 @@ describe('packages/render/fauna WASM kernel', () => {
     const batch = generateProceduralFaunaBatch(tuned, 'fauna-wasm-budget', cam, 2048, 360);
     const scratch = createFaunaPackScratch(2048);
 
-    const m = await measureBudget(() => {
-      packFaunaBatchInto(batch, cam, 0.3, tuned, scratch, 420, 2048);
-    });
+    const m = await measureBudget(
+      () => {
+        packFaunaBatchInto(batch, cam, 0.3, tuned, scratch, 420, 2048);
+      },
+      { rounds: 5, warmups: 1, pauseMs: 5 },
+    );
 
     console.log(
       `[render-fauna-wasm] pack 2048 fauna: raw=${m.ms.toFixed(4)} ms norm=${m.normalisedMs.toFixed(4)} ms (factor=${m.runnerFactor.toFixed(2)}, packed=${scratch.totalPacked}, budget=0.35 ms, 10x=3.5 ms)`,

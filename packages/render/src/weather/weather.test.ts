@@ -181,7 +181,7 @@ describe('weather render model & WCAG flash limiter', () => {
           packWeatherUniforms(buf, state, 20, k * 0.1, 0.4, spec.star.colorRGB);
         }
       },
-      { rounds: 3, warmups: 1 },
+      { rounds: 3, warmups: 1, pauseMs: 5 },
     );
     const nsPerFrame = (m.normalisedMs * 1e6) / n;
     // Real budget <= 2,000 ns (0.002 ms) per frame; CI 10x cap 20,000 ns.

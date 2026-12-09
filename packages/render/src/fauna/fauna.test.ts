@@ -181,9 +181,12 @@ describe('render-fauna (#1304, ?flags=fauna)', () => {
     const batch = generateProceduralFaunaBatch(tuned, 'tuned-bench', cam, 1024, 280);
     const scratch = createFaunaPackScratch();
 
-    const m = await measureBudget(() => {
-      packFaunaBatchInto(batch, cam, 0, tuned, scratch);
-    });
+    const m = await measureBudget(
+      () => {
+        packFaunaBatchInto(batch, cam, 0, tuned, scratch);
+      },
+      { rounds: 5, warmups: 1, pauseMs: 5 },
+    );
 
     console.log(
       `[render-fauna #1304] pack 1024 fauna: ${m.ms.toFixed(4)} ms normalised=${m.normalisedMs.toFixed(4)} ms (factor=${m.runnerFactor.toFixed(2)}, real budget=0.250 ms)`,

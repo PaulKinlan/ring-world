@@ -30,9 +30,12 @@ describe('recorder with nobody listening', () => {
       return x;
     };
     const N = 2_000_000;
-    const m = await measureBudget(() => {
-      for (let i = 0; i < N; i++) obs.span('frame.sim', fn);
-    });
+    const m = await measureBudget(
+      () => {
+        for (let i = 0; i < N; i++) obs.span('frame.sim', fn);
+      },
+      { rounds: 5, warmups: 1, pauseMs: 5 },
+    );
     const rawNs = (m.ms * 1e6) / N;
     const normalisedNs = (m.normalisedMs * 1e6) / N;
     console.info(

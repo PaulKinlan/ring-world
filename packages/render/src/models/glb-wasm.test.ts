@@ -284,10 +284,13 @@ describe('render-models GLB WAT/WASM kernel (#1963)', () => {
     const nodeBuf = readFileSync(plinthPath);
     const bytes = nodeBuf.buffer.slice(nodeBuf.byteOffset, nodeBuf.byteOffset + nodeBuf.byteLength);
 
-    const m = await measureBudget(() => {
-      const { model } = readModelGlbWithLayout(bytes);
-      expect(model.positions.length / 3).toBe(9882);
-    });
+    const m = await measureBudget(
+      () => {
+        const { model } = readModelGlbWithLayout(bytes);
+        expect(model.positions.length / 3).toBe(9882);
+      },
+      { rounds: 5, warmups: 1, pauseMs: 5 },
+    );
     console.info(
       `[render-models-glb-wasm] plinth-1 decode: raw=${m.ms.toFixed(3)} ms, norm=${m.normalisedMs.toFixed(3)} ms (runner=${m.runnerFactor.toFixed(2)}x, 10xLimit=${(BUDGETS.modelLoadMs * 10).toFixed(1)} ms)`,
     );

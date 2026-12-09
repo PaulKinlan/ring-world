@@ -165,9 +165,12 @@ describe('render-building (#1366, ?flags=building)', () => {
     let drawn = packBuildingBatchInto(batch, cam, ring.circumferenceM, scratch);
     expect(drawn).toBeGreaterThan(200);
 
-    const m = await measureBudget(() => {
-      drawn = packBuildingBatchInto(batch, cam, ring.circumferenceM, scratch);
-    });
+    const m = await measureBudget(
+      () => {
+        drawn = packBuildingBatchInto(batch, cam, ring.circumferenceM, scratch);
+      },
+      { rounds: 5, warmups: 1, pauseMs: 5 },
+    );
     expect(scratch.instanceData.length).toBe(MAX_VISIBLE_BUILDINGS * BUILDING_INSTANCE_FLOATS);
     console.info(
       `[render-building #1366] pack 1024 parts (drawn=${drawn}): ${m.ms.toFixed(4)} ms normalised=${m.normalisedMs.toFixed(4)} ms (factor=${m.runnerFactor.toFixed(2)}, real budget=0.250 ms)`,

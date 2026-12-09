@@ -428,7 +428,7 @@ describe('ModelPass coalescing, TAA dynres viewport, deferred retirement & lifec
     expect(pass.stats.drawsLit).toBe(0);
 
     // Let the async fetch + GLB decode + upload settle.
-    await new Promise((r) => setTimeout(r, 20));
+    await new Promise((r) => setTimeout(r, 2));
 
     // Frame 2 draws directly from the resident ModelStore buffers with zero extra fetches.
     pass.encode(gpu.makeCtx({ frameSeq: 2, prepassRan: true, sharedHasDepth: true }));
