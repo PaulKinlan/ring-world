@@ -38,7 +38,7 @@ class WindProcessor extends AudioWorkletProcessor {
 
   constructor(options: AudioWorkletNodeOptions) {
     super(options);
-    const opts = (options.processorOptions ?? {}) as Partial<WindOptions>;
+    const opts = (options?.processorOptions ?? {}) as Partial<WindOptions>;
     const rawFixed = opts.fixedStrength ?? FIXED_STRENGTH;
     this.#fixed = Number.isFinite(rawFixed) ? Math.min(1, Math.max(0, rawFixed)) : FIXED_STRENGTH;
     this.#target = this.#fixed;
@@ -46,10 +46,11 @@ class WindProcessor extends AudioWorkletProcessor {
       ? new SnapshotReader(opts.view, { name: 'view', bytes: VIEW_SNAPSHOT_BYTES })
       : null;
     this.#voice = new WindVoice(sampleRate, this.#target);
-    this.port.onmessage = (ev: MessageEvent<WindIn>) => this.#onMessage(ev.data);
+    this.port.onmessage = (ev: MessageEvent<WindIn>) => this.#onMessage(ev?.data);
   }
 
-  #onMessage(m: WindIn): void {
+  #onMessage(m: WindIn | null | undefined): void {
+    if (!m || typeof m !== 'object') return;
     switch (m.type) {
       case 'override':
         this.#override =
@@ -69,7 +70,11 @@ class WindProcessor extends AudioWorkletProcessor {
           strength: this.#voice.strength,
           shared: this.#reader !== null,
         };
-        this.port.postMessage(out);
+        try {
+          this.port.postMessage(out);
+        } catch {
+          // Ignore closed-port errors if main thread tore down mid-reply.
+        }
         break;
       }
       case 'stop':
@@ -91,7 +96,11 @@ class WindProcessor extends AudioWorkletProcessor {
       const m = this.#motion;
       if (readMotion(this.#reader.views, m)) {
         // Sequence 0: the sim has not written yet, so keep the fixed strength.
-        this.#target = m.seq === 0 ? this.#fixed : windStrength(m.heightM, m.speedMps);
+        if (m.seq === 0) {
+          this.#target = this.#fixed;
+        } else if (Number.isFinite(m.heightM) && Number.isFinite(m.speedMps)) {
+          this.#target = windStrength(m.heightM, Math.max(0, m.speedMps));
+        }
       } else {
         this.#failedReads++;
       }

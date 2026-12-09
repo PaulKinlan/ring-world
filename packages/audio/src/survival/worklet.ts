@@ -31,13 +31,14 @@ class SurvivalProcessor extends AudioWorkletProcessor {
 
   constructor(options: AudioWorkletNodeOptions) {
     super(options);
-    const opts = (options.processorOptions ?? {}) as Partial<SurvivalWorkletOptions>;
+    const opts = (options?.processorOptions ?? {}) as Partial<SurvivalWorkletOptions>;
     if (opts.initialParams) sanitizeSurvivalAudioParams(opts.initialParams, this.#params);
     this.#voice = new SurvivalVoice(sampleRate, opts.seed ?? 0x517c_c1b7, this.#params);
-    this.port.onmessage = (ev: MessageEvent<SurvivalAudioIn>) => this.#onMessage(ev.data);
+    this.port.onmessage = (ev: MessageEvent<SurvivalAudioIn>) => this.#onMessage(ev?.data);
   }
 
-  #onMessage(m: SurvivalAudioIn): void {
+  #onMessage(m: SurvivalAudioIn | null | undefined): void {
+    if (!m || typeof m !== 'object') return;
     switch (m.type) {
       case 'params':
         mergeSurvivalAudioParams(this.#params, m.params);
@@ -53,7 +54,11 @@ class SurvivalProcessor extends AudioWorkletProcessor {
           activeTriggers: this.#voice.activeTriggers,
           totalTriggers: this.#voice.totalTriggers,
         };
-        this.port.postMessage(out);
+        try {
+          this.port.postMessage(out);
+        } catch {
+          // Ignore closed-port errors if main thread tore down mid-reply.
+        }
         break;
       }
       case 'stop':
@@ -68,8 +73,19 @@ class SurvivalProcessor extends AudioWorkletProcessor {
     if (!out || out.length === 0) return true;
     const left = out[0];
     if (!left) return true;
-    const right = out[1] ?? left;
-    this.#voice.render(left, right, left.length, this.#params);
+    const right = out[1];
+    if (right) {
+      this.#voice.render(left, right, left.length, this.#params);
+    } else {
+      const prevMono = this.#params.mono;
+      this.#params.mono = true;
+      try {
+        this.#voice.render(left, left, left.length, this.#params);
+      } finally {
+        this.#params.mono = prevMono;
+      }
+    }
+    for (let c = 2; c < out.length; c++) (out[c] as Float32Array).set(left);
     this.#blocks++;
     return true;
   }

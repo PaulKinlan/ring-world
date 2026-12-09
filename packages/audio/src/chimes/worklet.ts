@@ -33,14 +33,23 @@ class ChimeProcessor extends AudioWorkletProcessor {
 
   constructor(options: AudioWorkletNodeOptions) {
     super(options);
-    const opts = (options.processorOptions ?? {}) as Partial<ChimeWorkletOptions>;
+    const opts = (options?.processorOptions ?? {}) as Partial<ChimeWorkletOptions>;
     if (opts.initialParams) sanitizeChimeParams(opts.initialParams, this.#params);
-    this.#paramViews = opts.paramsBuffer ? chimeViews(opts.paramsBuffer) : null;
+    let views: ChimeViews | null = null;
+    if (opts.paramsBuffer) {
+      try {
+        views = chimeViews(opts.paramsBuffer);
+      } catch {
+        views = null;
+      }
+    }
+    this.#paramViews = views;
     this.#voice = new ChimeVoice(sampleRate, this.#params);
-    this.port.onmessage = (ev: MessageEvent<ChimeIn>) => this.#onMessage(ev.data);
+    this.port.onmessage = (ev: MessageEvent<ChimeIn>) => this.#onMessage(ev?.data);
   }
 
-  #onMessage(m: ChimeIn): void {
+  #onMessage(m: ChimeIn | null | undefined): void {
+    if (!m || typeof m !== 'object') return;
     switch (m.type) {
       case 'params':
         mergeChimeParams(this.#params, m.params);
@@ -55,7 +64,11 @@ class ChimeProcessor extends AudioWorkletProcessor {
           chimeLevel: this.#voice.chimeLevel,
           sharedParams: this.#paramViews !== null,
         };
-        this.port.postMessage(out);
+        try {
+          this.port.postMessage(out);
+        } catch {
+          // Ignore closed-port errors if main thread tore down mid-reply.
+        }
         break;
       }
       case 'stop':

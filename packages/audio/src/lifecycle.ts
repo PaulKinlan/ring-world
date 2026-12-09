@@ -6,9 +6,11 @@ export function nextUnderrunDelta(
   base: number,
   prevTotal: number,
 ): { total: number; delta: number } {
-  if (!Number.isFinite(rawEvents)) return { total: prevTotal, delta: 0 };
-  const total = Math.max(0, rawEvents - base);
-  const delta = total - prevTotal;
+  const safePrev = Number.isFinite(prevTotal) && prevTotal > 0 ? prevTotal : 0;
+  if (!Number.isFinite(rawEvents)) return { total: safePrev, delta: 0 };
+  const safeBase = Number.isFinite(base) && base > 0 ? base : 0;
+  const total = Math.max(0, rawEvents - safeBase);
+  const delta = total - safePrev;
   return { total, delta: Math.max(delta, 0) };
 }
 
@@ -18,24 +20,40 @@ export function nextUnderrunDelta(
  */
 export function safeTeardownWorklet(
   current: AudioWorkletNode | null,
-  output: GainNode,
+  output: GainNode | null | undefined,
   disconnectOutput: boolean,
   sendStop: boolean,
 ): void {
   if (current) {
-    if (sendStop) {
+    let port: MessagePort | null = null;
+    try {
+      port = current.port ?? null;
+    } catch {
+      // Accessing .port can throw on a torn-down/hostile node proxy.
+    }
+    if (port) {
+      if (sendStop) {
+        try {
+          port.postMessage({ type: 'stop' });
+        } catch {
+          // Port may already be closed or detached during error teardown.
+        }
+      }
       try {
-        current.port.postMessage({ type: 'stop' });
+        port.onmessage = null;
       } catch {
-        // Port may already be closed or detached during error teardown.
+        // Ignore non-writable port handlers during teardown.
+      }
+      try {
+        port.close();
+      } catch {
+        // Ignore closed/unclosable MessagePort errors on teardown.
       }
     }
-    current.port.onmessage = null;
-    current.onprocessorerror = null;
     try {
-      current.port.close();
+      current.onprocessorerror = null;
     } catch {
-      // Ignore closed/unclosable MessagePort errors on teardown.
+      // Ignore non-writable handler on torn-down nodes.
     }
     try {
       current.disconnect();
@@ -43,7 +61,7 @@ export function safeTeardownWorklet(
       // Ignore InvalidStateError if the worklet node was already disconnected.
     }
   }
-  if (disconnectOutput) {
+  if (disconnectOutput && output) {
     try {
       output.disconnect();
     } catch {

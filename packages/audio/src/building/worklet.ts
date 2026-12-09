@@ -31,13 +31,14 @@ class BuildingProcessor extends AudioWorkletProcessor {
 
   constructor(options: AudioWorkletNodeOptions) {
     super(options);
-    const opts = (options.processorOptions ?? {}) as Partial<BuildingWorkletOptions>;
+    const opts = (options?.processorOptions ?? {}) as Partial<BuildingWorkletOptions>;
     if (opts.initialParams) sanitizeBuildingAudioParams(opts.initialParams, this.#params);
     this.#voice = new BuildingVoice(sampleRate, opts.seed ?? 0x517c_c1b7, this.#params);
-    this.port.onmessage = (ev: MessageEvent<BuildingAudioIn>) => this.#onMessage(ev.data);
+    this.port.onmessage = (ev: MessageEvent<BuildingAudioIn>) => this.#onMessage(ev?.data);
   }
 
-  #onMessage(m: BuildingAudioIn): void {
+  #onMessage(m: BuildingAudioIn | null | undefined): void {
+    if (!m || typeof m !== 'object') return;
     switch (m.type) {
       case 'params':
         mergeBuildingAudioParams(this.#params, m.params);
@@ -53,7 +54,11 @@ class BuildingProcessor extends AudioWorkletProcessor {
           activeTriggers: this.#voice.activeTriggers,
           totalTriggers: this.#voice.totalTriggers,
         };
-        this.port.postMessage(out);
+        try {
+          this.port.postMessage(out);
+        } catch {
+          // Ignore closed-port errors if main thread tore down mid-reply.
+        }
         break;
       }
       case 'stop':

@@ -31,13 +31,13 @@ class CraftAudioProcessor extends AudioWorkletProcessor {
 
   constructor(options: AudioWorkletNodeOptions) {
     super(options);
-    const opts = (options.processorOptions ?? {}) as Partial<CraftWorkletOptions>;
+    const opts = (options?.processorOptions ?? {}) as Partial<CraftWorkletOptions>;
     if (opts.initialParams) sanitizeCraftAudioParams(opts.initialParams, this.#params);
     this.#voice = new CraftAudioVoice(sampleRate, this.#params);
-    this.port.onmessage = (ev: MessageEvent<CraftWorkletIn>) => this.#onMessage(ev.data);
+    this.port.onmessage = (ev: MessageEvent<CraftWorkletIn>) => this.#onMessage(ev?.data);
   }
 
-  #onMessage(m: CraftWorkletIn): void {
+  #onMessage(m: CraftWorkletIn | null | undefined): void {
     if (!m || typeof m !== 'object') return;
     switch (m.type) {
       case 'params':
