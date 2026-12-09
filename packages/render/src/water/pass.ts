@@ -43,7 +43,7 @@ import {
   buildTerrainGridMesh,
   GRID_VERTEX_STRIDE_BYTES,
 } from '../terrain/mesh.ts';
-import { composeWgsl, DEPTH_RECONSTRUCT_WGSL, OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
+import { composeWgsl, OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
 import { DEFAULT_FLOW_CYCLE_S, DEFAULT_FLOW_STRENGTH_M, packWaterLook } from './math.ts';
 import { createFallbackSkyArchProbe } from './synthetic.ts';
 import {
@@ -97,6 +97,7 @@ const INSTANCE_BYTES = INSTANCE_FLOATS * 4;
 const WATER_PARAMS_FLOATS = 28; // 7 * vec4<f32> = 112 bytes
 const WATER_PARAMS_BYTES = WATER_PARAMS_FLOATS * 4;
 const UNDERWATER_PARAMS_BYTES = 48; // 3 * vec4<f32>
+const WATER_LIT_VARIANTS = 16; // 4 boolean override bits (hero, emissive, sceneCopy, refl)
 
 export const WATER_SHADER_WGSL = composeWgsl(
   FRAME_UNIFORMS_WGSL,
@@ -105,9 +106,7 @@ export const WATER_SHADER_WGSL = composeWgsl(
   waterBodyWgsl,
 );
 
-const UNDERWATER_FOG_WGSL = composeWgsl(
-  DEPTH_RECONSTRUCT_WGSL,
-  /* wgsl */ `
+const UNDERWATER_FOG_WGSL = /* wgsl */ `
 struct UnderwaterParams {
   // xyz: absorptionPerM, w: submersionDepthM
   absorptionAndDepth: vec4<f32>,
@@ -144,8 +143,7 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
   let alpha = clamp(0.18 + fog * 0.80, 0.0, 0.96);
   return vec4<f32>(col, alpha);
 }
-`,
-);
+`;
 
 export interface WaterFrameContext extends HifiFrameContext {
   /** Optional explicit octahedral sky-and-arch probe (overrides `ReflectionsPass.probeView`). */
@@ -304,6 +302,12 @@ export class WaterPass implements RenderPass {
   #layout: GPUBindGroupLayout | null = null;
   #depthLayout: GPUBindGroupLayout | null = null;
   #pipeline: GPURenderPipeline | null = null;
+  readonly #litPipelines: (GPURenderPipeline | null)[] = new Array<GPURenderPipeline | null>(
+    WATER_LIT_VARIANTS,
+  ).fill(null);
+  #litDescTemplate: GPURenderPipelineDescriptor | null = null;
+  #litVertexBase: GPUVertexState | null = null;
+  #litFragmentBase: GPUFragmentState | null = null;
   #prepassPipeline: GPURenderPipeline | null = null;
   #underwaterLayout: GPUBindGroupLayout | null = null;
   #underwaterPipeline: GPURenderPipeline | null = null;
@@ -556,33 +560,55 @@ export class WaterPass implements RenderPass {
       frontFace: 'cw',
     };
 
-    const litDesc: GPURenderPipelineDescriptor = {
+    const initIsHero = QUALITY_LEVEL_OF[this.#quality] === 'hero';
+    const initHasEmissive = this.#hasEmissiveLook();
+    const initKey =
+      (initIsHero ? 8 : 0) |
+      (initHasEmissive ? 4 : 0) |
+      (initIsHero ? 2 : 0) |
+      (initIsHero ? 1 : 0);
+
+    const litFragmentBase: GPUFragmentState = {
+      module: waterMod,
+      entryPoint: 'fs',
+      targets: [
+        {
+          format: SCENE_COLOR_FORMAT,
+          blend: {
+            color: {
+              srcFactor: 'src-alpha',
+              dstFactor: 'one-minus-src-alpha',
+              operation: 'add',
+            },
+            alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+          },
+        },
+      ],
+    };
+    const litDescTemplate: GPURenderPipelineDescriptor = {
       label: 'water.lit',
       layout: litPipelineLayout,
       vertex: vertexState,
-      fragment: {
-        module: waterMod,
-        entryPoint: 'fs',
-        targets: [
-          {
-            format: SCENE_COLOR_FORMAT,
-            blend: {
-              color: {
-                srcFactor: 'src-alpha',
-                dstFactor: 'one-minus-src-alpha',
-                operation: 'add',
-              },
-              alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
-            },
-          },
-        ],
-      },
+      fragment: litFragmentBase,
       primitive,
+    };
+    const litDesc: GPURenderPipelineDescriptor = {
+      ...litDescTemplate,
+      vertex: { ...vertexState, constants: { W_IS_HERO: initIsHero ? 1 : 0 } },
+      fragment: {
+        ...litFragmentBase,
+        constants: {
+          W_IS_HERO: initIsHero ? 1 : 0,
+          W_HAS_EMISSIVE: initHasEmissive ? 1 : 0,
+          W_HAS_SCENE_COPY: initIsHero ? 1 : 0,
+          W_HAS_REFL: initIsHero ? 1 : 0,
+        },
+      },
     };
     const prepassDesc: GPURenderPipelineDescriptor = {
       label: 'water.prepass',
       layout: prepassPipelineLayout,
-      vertex: { ...vertexState, entryPoint: 'vsPrepass' },
+      vertex: { ...vertexState, entryPoint: 'vsPrepass', constants: { W_IS_HERO: 1 } },
       fragment: {
         module: waterMod,
         entryPoint: 'fsPrepass',
@@ -742,6 +768,11 @@ export class WaterPass implements RenderPass {
       this.#rippleTex = ripples.texture;
       this.#rippleView = ripples.view;
       this.#rippleSampler = ripples.sampler;
+      this.#litPipelines.fill(null);
+      this.#litPipelines[initKey] = pipeline;
+      this.#litDescTemplate = litDescTemplate;
+      this.#litVertexBase = vertexState;
+      this.#litFragmentBase = litFragmentBase;
       this.#pipeline = pipeline;
       this.#prepassPipeline = prepassPipeline;
       this.#underwaterPipeline = underwaterPipeline;
@@ -878,15 +909,27 @@ export class WaterPass implements RenderPass {
     if (drawCount > 0 && this.#bindGroup) {
       this.#ensureDepthBindGroup(device, ctx.depthView);
       if (this.#depthBindGroup) {
+        const p = this.#paramsData;
+        const em0 = p[12] ?? 0;
+        const em1 = p[13] ?? 0;
+        const em2 = p[14] ?? 0;
+        const litPipeline =
+          this.#resolveLitPipeline(
+            device,
+            (p[18] ?? 0) > 0.5,
+            em0 * em0 + em1 * em1 + em2 * em2 > 1e-8,
+            (p[19] ?? 0) > 0.5,
+            (p[23] ?? 0) > 0.5,
+          ) ?? pipeline;
         if (shared) {
           this.#applyCoalescedViewport(shared, ctx);
-          this.#drawBatches(shared, pipeline, this.#depthBindGroup);
+          this.#drawBatches(shared, litPipeline, this.#depthBindGroup);
         } else {
           let pass: GPURenderPassEncoder | null = null;
           try {
             this.#colorAttachment.view = ctx.colorView;
             pass = ctx.encoder.beginRenderPass(this.#passDesc);
-            this.#drawBatches(pass, pipeline, this.#depthBindGroup);
+            this.#drawBatches(pass, litPipeline, this.#depthBindGroup);
           } finally {
             try {
               pass?.end();
@@ -968,6 +1011,51 @@ export class WaterPass implements RenderPass {
           }
         }
       }
+    }
+  }
+
+  #hasEmissiveLook(): boolean {
+    const e = this.#look.emissiveRGB;
+    const r = Number.isFinite(e[0]) ? Math.max(0, e[0]) : 0;
+    const g = Number.isFinite(e[1]) ? Math.max(0, e[1]) : 0;
+    const b = Number.isFinite(e[2]) ? Math.max(0, e[2]) : 0;
+    return r * r + g * g + b * b > 1e-8;
+  }
+
+  #resolveLitPipeline(
+    device: GPUDevice,
+    isHero: boolean,
+    hasEmissive: boolean,
+    hasSceneCopy: boolean,
+    hasRefl: boolean,
+  ): GPURenderPipeline | null {
+    const key =
+      (isHero ? 8 : 0) | (hasEmissive ? 4 : 0) | (hasSceneCopy ? 2 : 0) | (hasRefl ? 1 : 0);
+    const cached = this.#litPipelines[key];
+    if (cached) return cached;
+    if (typeof device.createRenderPipeline !== 'function') return this.#pipeline;
+    const tpl = this.#litDescTemplate;
+    const vBase = this.#litVertexBase;
+    const fBase = this.#litFragmentBase;
+    if (!tpl || !vBase || !fBase) return this.#pipeline;
+    try {
+      const compiled = device.createRenderPipeline({
+        ...tpl,
+        vertex: { ...vBase, constants: { W_IS_HERO: isHero ? 1 : 0 } },
+        fragment: {
+          ...fBase,
+          constants: {
+            W_IS_HERO: isHero ? 1 : 0,
+            W_HAS_EMISSIVE: hasEmissive ? 1 : 0,
+            W_HAS_SCENE_COPY: hasSceneCopy ? 1 : 0,
+            W_HAS_REFL: hasRefl ? 1 : 0,
+          },
+        },
+      });
+      this.#litPipelines[key] = compiled;
+      return compiled;
+    } catch {
+      return this.#pipeline;
     }
   }
 
@@ -1682,6 +1770,10 @@ export class WaterPass implements RenderPass {
     this.#lastDrawn = 0;
     this.#lastUnderwaterDepthM = 0;
     this.#pipeline = null;
+    this.#litPipelines.fill(null);
+    this.#litDescTemplate = null;
+    this.#litVertexBase = null;
+    this.#litFragmentBase = null;
     this.#prepassPipeline = null;
     this.#underwaterPipeline = null;
     this.#ring = null;
