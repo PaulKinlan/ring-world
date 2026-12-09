@@ -99,6 +99,15 @@ struct VIn {
   @location(0) gridPos: vec4<f32>,
 };
 
+struct PrepassVOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) camRelAndAct: vec4<f32>,
+  @location(1) worldCoordInfo: vec4<f32>,
+  @location(2) flowDepthCov: vec4<f32>,
+  @location(3) worldNormal: vec3<f32>,
+  @location(4) oneillBandPhase: f32,
+};
+
 struct VOut {
   @builtin(position) pos: vec4<f32>,
   // xyz: camRelPos, w: precomputed ripple detail activity (0..1)
@@ -360,8 +369,16 @@ fn vs(
 }
 
 @vertex
-fn vsPrepass(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
-  return computeWaterVert(in, instIdx, false);
+fn vsPrepass(in: VIn, @builtin(instance_index) instIdx: u32) -> PrepassVOut {
+  let full = computeWaterVert(in, instIdx, false);
+  var out: PrepassVOut;
+  out.pos = full.pos;
+  out.camRelAndAct = full.camRelAndAct;
+  out.worldCoordInfo = full.worldCoordInfo;
+  out.flowDepthCov = full.flowDepthCov;
+  out.worldNormal = full.worldNormal;
+  out.oneillBandPhase = full.oneillBandPhase;
+  return out;
 }
 
 // Two-octave mipmapped distant ocean-swell gradient & foam noise (#1049), plus a 3rd
@@ -497,7 +514,11 @@ fn evaluateSurfaceDetail(in: VOut, distM: f32, kindIdFs: u32, flyFactor: f32) ->
 // normals for ReflectionsPass / SSR and does not consume `foamNoise`. Smoothly crossfades
 // near capillary ripples (< 110 m) into distant macro ocean swells (> 55 m) so SSR never
 // exhibits a hard distance-ring seam (#1194).
-fn evaluatePrepassWaterNormal(in: VOut, distSq: f32) -> vec3<f32> {
+override W_HAS_ONEILL_PREPASS: bool = true;
+override W_HAS_FAR_PREPASS: bool = true;
+override W_PREPASS_DISCARD: bool = true;
+
+fn evaluatePrepassWaterNormal(in: PrepassVOut, distSq: f32) -> vec3<f32> {
   let flow = in.flowDepthCov.xy;
   let speed = in.worldCoordInfo.z;
   let worldCoord = in.worldCoordInfo.xy;
@@ -557,21 +578,25 @@ struct WaterPrepassOut {
 // 0 where dry); colour 1 is `rgba8unorm` (`.rg` = octahedral normal, `.b` = base roughness,
 // `.a` = encoded water kind/flags, 0 where dry).
 @fragment
-fn fsPrepass(in: VOut) -> WaterPrepassOut {
-  if (in.flowDepthCov.w <= 0.02 || in.flowDepthCov.z <= 0.0) {
-    discard;
-  }
-  if (water.oneillWindow.x > 0.5 && fract(in.oneillBandPhase) >= 0.5) {
-    discard;
+fn fsPrepass(in: PrepassVOut) -> WaterPrepassOut {
+  if (W_PREPASS_DISCARD) {
+    if (in.flowDepthCov.w <= 0.02 || in.flowDepthCov.z <= 0.0) {
+      discard;
+    }
+    if (W_HAS_ONEILL_PREPASS && water.oneillWindow.x > 0.5 && fract(in.oneillBandPhase) >= 0.5) {
+      discard;
+    }
   }
   let camRelPos = in.camRelAndAct.xyz;
-  let farDistSq = dot(camRelPos.xy, camRelPos.xy);
-  let farStart = max(water.tuning.x, 0.0);
-  let farEnd = max(water.tuning.y, farStart + 1.0);
-  if (water.tuning.x <= 0.0 || farDistSq > farStart * farStart) {
-    let farAlpha = 1.0 - smoothstep(farStart, farEnd, sqrt(farDistSq));
-    if (farAlpha <= 0.01) {
-      discard;
+  if (W_PREPASS_DISCARD && W_HAS_FAR_PREPASS) {
+    let farDistSq = dot(camRelPos.xy, camRelPos.xy);
+    let farStart = max(water.tuning.x, 0.0);
+    let farEnd = max(water.tuning.y, farStart + 1.0);
+    if (water.tuning.x <= 0.0 || farDistSq > farStart * farStart) {
+      let farAlpha = 1.0 - smoothstep(farStart, farEnd, sqrt(farDistSq));
+      if (farAlpha <= 0.01) {
+        discard;
+      }
     }
   }
   let worldN = evaluatePrepassWaterNormal(in, dot(camRelPos, camRelPos));

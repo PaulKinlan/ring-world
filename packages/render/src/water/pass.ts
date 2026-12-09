@@ -104,7 +104,7 @@ const WATER_PARAMS_FLOATS = 32; // 8 * vec4<f32> = 128 bytes
 const WATER_PARAMS_BYTES = WATER_PARAMS_FLOATS * 4;
 const UNDERWATER_PARAMS_BYTES = 48; // 3 * vec4<f32>
 const WATER_LIT_VARIANTS = 64; // 6 boolean override bits (hero, emissive, sceneCopy, refl, canFly, hasMicro)
-const WATER_PREPASS_VARIANTS = 4; // 2 boolean override bits (canFly, hasMicro)
+const WATER_PREPASS_VARIANTS = 32; // 5 boolean override bits (canFly, hasMicro, hasOneill, hasFarFade, noDiscard)
 /** Camera clearance <= 38 m guarantees `camAboveWater <= 40 m` (`flyFactor === 0.0` bit-exact). */
 const WATER_GROUND_FLY_THRESHOLD_M = 38;
 /** Minimum 3D distance above which `distM >= 110 m` on every drawn pixel (`W_HAS_MICRO = false`). */
@@ -344,9 +344,12 @@ export class WaterPass implements RenderPass {
   #boundUwDepth: GPUTextureView | null = null;
 
   readonly #instanceData = new Float32Array(MAX_WATER_DRAW_TILES * INSTANCE_FLOATS);
+  readonly #nearDiscData = new Float32Array(MAX_WATER_DRAW_TILES * INSTANCE_FLOATS);
   readonly #midInstanceData = new Float32Array(MAX_WATER_DRAW_TILES * INSTANCE_FLOATS);
+  readonly #midDiscData = new Float32Array(MAX_WATER_DRAW_TILES * INSTANCE_FLOATS);
   readonly #midLitOnlyData = new Float32Array(MAX_WATER_DRAW_TILES * INSTANCE_FLOATS);
   readonly #coarsePrepassData = new Float32Array(MAX_WATER_DRAW_TILES * INSTANCE_FLOATS);
+  readonly #coarsePreDiscData = new Float32Array(MAX_WATER_DRAW_TILES * INSTANCE_FLOATS);
   readonly #coarseInstanceData = new Float32Array(MAX_WATER_DRAW_TILES * INSTANCE_FLOATS);
   readonly #paramsData = new Float32Array(WATER_PARAMS_FLOATS);
   readonly #uwData = new Float32Array(12);
@@ -372,12 +375,17 @@ export class WaterPass implements RenderPass {
   #preparedFrameSeq = -1;
   #preparedDrawCount = 0;
   #preparedNearFineCount = 0;
+  #preparedNearNoDiscCount = 0;
   #preparedMidFineCount = 0;
+  #preparedMidNoDiscCount = 0;
   #preparedMidLitOnlyCount = 0;
   #preparedCoarsePrepassCount = 0;
+  #preparedCoarsePreNoDiscCount = 0;
   #preparedCoarseCount = 0;
   #preparedCanFly = true;
   #preparedHasMicro = true;
+  #preparedHasOneill = true;
+  #preparedHasFarFade = true;
   #prepassEnabled = false;
   #lastDrawn = 0;
   #lastUnderwaterDepthM = 0;
@@ -492,13 +500,20 @@ export class WaterPass implements RenderPass {
     this.#cache?.clear();
     this.#preparedFrameSeq = -1;
     this.#preparedDrawCount = 0;
-    this.#preparedNearFineCount = 0;
-    this.#preparedMidFineCount = 0;
-    this.#preparedMidLitOnlyCount = 0;
-    this.#preparedCoarsePrepassCount = 0;
-    this.#preparedCoarseCount = 0;
+    this.#resetPrepassCounts();
     this.#prepassEnabled = false;
     this.#lastDrawn = 0;
+  }
+
+  #resetPrepassCounts(): void {
+    this.#preparedNearFineCount = 0;
+    this.#preparedNearNoDiscCount = 0;
+    this.#preparedMidFineCount = 0;
+    this.#preparedMidNoDiscCount = 0;
+    this.#preparedMidLitOnlyCount = 0;
+    this.#preparedCoarsePrepassCount = 0;
+    this.#preparedCoarsePreNoDiscCount = 0;
+    this.#preparedCoarseCount = 0;
   }
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
@@ -679,6 +694,9 @@ export class WaterPass implements RenderPass {
         constants: {
           W_CAN_FLY: 1,
           W_HAS_MICRO: 1,
+          W_HAS_ONEILL_PREPASS: 1,
+          W_HAS_FAR_PREPASS: 1,
+          W_PREPASS_DISCARD: 1,
         },
       },
     };
@@ -831,7 +849,7 @@ export class WaterPass implements RenderPass {
       this.#pipeline = pipeline;
       this.#prepassPipelines.fill(null);
       this.#prepassPending.fill(0);
-      this.#prepassPipelines[3] = prepassPipeline;
+      this.#prepassPipelines[30] = prepassPipeline;
       this.#prepassDescTemplate = prepassDescTemplate;
       this.#prepassFragmentBase = prepassFragmentBase;
       this.#prepassPipeline = prepassPipeline;
@@ -853,7 +871,6 @@ export class WaterPass implements RenderPass {
     pass: GPURenderPassEncoder,
     pipeline: GPURenderPipeline,
     depthBindGroup: GPUBindGroup | null,
-    isPrepass = false,
   ): void {
     if (!this.#bindGroup || !this.#vertexBuffer || !this.#indexBuffer) return;
     pass.setPipeline(pipeline);
@@ -862,31 +879,9 @@ export class WaterPass implements RenderPass {
       pass.setBindGroup(1, depthBindGroup);
     }
     pass.setVertexBuffer(0, this.#vertexBuffer);
-    const nearFineCount = this.#preparedNearFineCount;
-    const midFineCount = this.#preparedMidFineCount;
-    const fineCount = nearFineCount + midFineCount + this.#preparedMidLitOnlyCount;
-    const coarsePrepassCount = this.#preparedCoarsePrepassCount;
+    const fineCount =
+      this.#preparedNearFineCount + this.#preparedMidFineCount + this.#preparedMidLitOnlyCount;
     const coarseCount = this.#preparedCoarseCount;
-    if (isPrepass) {
-      if (this.#prepassMidIndexBuffer) {
-        if (nearFineCount > 0) {
-          pass.setIndexBuffer(this.#indexBuffer, 'uint16');
-          pass.drawIndexed(this.#indexCount, nearFineCount, 0, 0, 0);
-        }
-        if (midFineCount > 0) {
-          pass.setIndexBuffer(this.#prepassMidIndexBuffer, 'uint16');
-          pass.drawIndexed(this.#prepassMidIndexCount, midFineCount, 0, 0, nearFineCount);
-        }
-      } else if (nearFineCount + midFineCount > 0) {
-        pass.setIndexBuffer(this.#indexBuffer, 'uint16');
-        pass.drawIndexed(this.#indexCount, nearFineCount + midFineCount, 0, 0, 0);
-      }
-      if (coarsePrepassCount > 0 && this.#coarseIndexBuffer) {
-        pass.setIndexBuffer(this.#coarseIndexBuffer, 'uint16');
-        pass.drawIndexed(this.#coarseIndexCount, coarsePrepassCount, 0, 0, fineCount);
-      }
-      return;
-    }
     if (fineCount > 0) {
       pass.setIndexBuffer(this.#indexBuffer, 'uint16');
       pass.drawIndexed(this.#indexCount, fineCount, 0, 0, 0);
@@ -894,6 +889,99 @@ export class WaterPass implements RenderPass {
     if (coarseCount > 0 && this.#coarseIndexBuffer) {
       pass.setIndexBuffer(this.#coarseIndexBuffer, 'uint16');
       pass.drawIndexed(this.#coarseIndexCount, coarseCount, 0, 0, fineCount);
+    }
+  }
+
+  #drawPrepassGroup(
+    pass: GPURenderPassEncoder,
+    nearCount: number,
+    nearFirst: number,
+    midCount: number,
+    midFirst: number,
+    coarseCount: number,
+    coarseFirst: number,
+  ): void {
+    if (!this.#indexBuffer) return;
+    if (this.#prepassMidIndexBuffer) {
+      if (nearCount > 0) {
+        pass.setIndexBuffer(this.#indexBuffer, 'uint16');
+        pass.drawIndexed(this.#indexCount, nearCount, 0, 0, nearFirst);
+      }
+      if (midCount > 0) {
+        pass.setIndexBuffer(this.#prepassMidIndexBuffer, 'uint16');
+        pass.drawIndexed(this.#prepassMidIndexCount, midCount, 0, 0, midFirst);
+      }
+    } else {
+      if (nearCount > 0) {
+        pass.setIndexBuffer(this.#indexBuffer, 'uint16');
+        pass.drawIndexed(this.#indexCount, nearCount, 0, 0, nearFirst);
+      }
+      if (midCount > 0) {
+        pass.setIndexBuffer(this.#indexBuffer, 'uint16');
+        pass.drawIndexed(this.#indexCount, midCount, 0, 0, midFirst);
+      }
+    }
+    if (coarseCount > 0 && this.#coarseIndexBuffer) {
+      pass.setIndexBuffer(this.#coarseIndexBuffer, 'uint16');
+      pass.drawIndexed(this.#coarseIndexCount, coarseCount, 0, 0, coarseFirst);
+    }
+  }
+
+  #drawPrepassBatches(
+    pass: GPURenderPassEncoder,
+    noDiscPipeline: GPURenderPipeline | null,
+    discPipeline: GPURenderPipeline | null,
+  ): void {
+    if (!this.#bindGroup || !this.#vertexBuffer || !this.#indexBuffer) return;
+    const nearFineCount = this.#preparedNearFineCount;
+    const midFineCount = this.#preparedMidFineCount;
+    const fineCount = nearFineCount + midFineCount + this.#preparedMidLitOnlyCount;
+    const coarsePrepassCount = this.#preparedCoarsePrepassCount;
+
+    const nearNoDisc = this.#preparedNearNoDiscCount;
+    const midNoDisc = this.#preparedMidNoDiscCount;
+    const coarseNoDisc = this.#preparedCoarsePreNoDiscCount;
+    const nearDisc = nearFineCount - nearNoDisc;
+    const midDisc = midFineCount - midNoDisc;
+    const coarseDisc = coarsePrepassCount - coarseNoDisc;
+
+    const hasNoDisc = noDiscPipeline !== null && nearNoDisc + midNoDisc + coarseNoDisc > 0;
+    const hasDisc = discPipeline !== null && nearDisc + midDisc + coarseDisc > 0;
+    if (!hasNoDisc && !hasDisc) return;
+
+    let lastPipe: GPURenderPipeline | null = null;
+    if (hasNoDisc && noDiscPipeline) {
+      pass.setPipeline(noDiscPipeline);
+      pass.setBindGroup(0, this.#bindGroup);
+      pass.setVertexBuffer(0, this.#vertexBuffer);
+      lastPipe = noDiscPipeline;
+      this.#drawPrepassGroup(
+        pass,
+        nearNoDisc,
+        0,
+        midNoDisc,
+        nearFineCount,
+        coarseNoDisc,
+        fineCount,
+      );
+    }
+    if (hasDisc && discPipeline) {
+      if (discPipeline !== lastPipe) {
+        pass.setPipeline(discPipeline);
+        if (lastPipe === null) {
+          pass.setBindGroup(0, this.#bindGroup);
+          pass.setVertexBuffer(0, this.#vertexBuffer);
+        }
+      }
+      this.#drawPrepassGroup(
+        pass,
+        nearDisc,
+        nearNoDisc,
+        midDisc,
+        nearFineCount + midNoDisc,
+        coarseDisc,
+        fineCount + coarseNoDisc,
+      );
     }
   }
 
@@ -907,11 +995,7 @@ export class WaterPass implements RenderPass {
     if (!device || !this.#prepassPipeline || !this.#vertexBuffer || !this.#indexBuffer) {
       this.#preparedFrameSeq = -1;
       this.#preparedDrawCount = 0;
-      this.#preparedNearFineCount = 0;
-      this.#preparedMidFineCount = 0;
-      this.#preparedMidLitOnlyCount = 0;
-      this.#preparedCoarsePrepassCount = 0;
-      this.#preparedCoarseCount = 0;
+      this.#resetPrepassCounts();
       this.#prepassEnabled = false;
       return;
     }
@@ -943,10 +1027,36 @@ export class WaterPass implements RenderPass {
       this.#preparedDrawCount = drawCount;
     }
     if (drawCount === 0 || !this.#bindGroup) return;
-    const activePrepass =
-      this.#resolvePrepassPipeline(device, this.#preparedCanFly, this.#preparedHasMicro) ??
-      prepassPipeline;
-    this.#drawBatches(pass, activePrepass, null, true);
+    const noDiscCount =
+      this.#preparedNearNoDiscCount +
+      this.#preparedMidNoDiscCount +
+      this.#preparedCoarsePreNoDiscCount;
+    const totalPrepass =
+      this.#preparedNearFineCount + this.#preparedMidFineCount + this.#preparedCoarsePrepassCount;
+    const discCount = totalPrepass - noDiscCount;
+    const noDiscPipe =
+      noDiscCount > 0
+        ? (this.#resolvePrepassPipeline(
+            device,
+            this.#preparedCanFly,
+            this.#preparedHasMicro,
+            this.#preparedHasOneill,
+            this.#preparedHasFarFade,
+            true,
+          ) ?? prepassPipeline)
+        : null;
+    const discPipe =
+      discCount > 0
+        ? (this.#resolvePrepassPipeline(
+            device,
+            this.#preparedCanFly,
+            this.#preparedHasMicro,
+            this.#preparedHasOneill,
+            this.#preparedHasFarFade,
+            false,
+          ) ?? prepassPipeline)
+        : null;
+    this.#drawPrepassBatches(pass, noDiscPipe, discPipe);
   }
 
   encode(baseCtx: FrameContext): void {
@@ -1190,14 +1300,22 @@ export class WaterPass implements RenderPass {
     device: GPUDevice,
     canFly: boolean,
     hasMicro: boolean,
+    hasOneill: boolean,
+    hasFarFade: boolean,
+    noDiscard: boolean,
   ): GPURenderPipeline | null {
-    const key = (canFly ? 2 : 0) | (hasMicro ? 1 : 0);
+    const key =
+      (canFly ? 16 : 0) |
+      (hasMicro ? 8 : 0) |
+      (hasOneill ? 4 : 0) |
+      (hasFarFade ? 2 : 0) |
+      (noDiscard ? 1 : 0);
     return this.#resolvePipelineVariant(
       device,
       this.#prepassPipelines,
       this.#prepassPending,
       key,
-      3,
+      30,
       this.#prepassPipeline,
       () => {
         const tpl = this.#prepassDescTemplate;
@@ -1210,6 +1328,9 @@ export class WaterPass implements RenderPass {
             constants: {
               W_CAN_FLY: canFly ? 1 : 0,
               W_HAS_MICRO: hasMicro ? 1 : 0,
+              W_HAS_ONEILL_PREPASS: hasOneill ? 1 : 0,
+              W_HAS_FAR_PREPASS: hasFarFade ? 1 : 0,
+              W_PREPASS_DISCARD: noDiscard ? 0 : 1,
             },
           },
         };
@@ -1282,11 +1403,7 @@ export class WaterPass implements RenderPass {
     }
     const resident = cache.resident;
     if (resident.length === 0) {
-      this.#preparedNearFineCount = 0;
-      this.#preparedMidFineCount = 0;
-      this.#preparedMidLitOnlyCount = 0;
-      this.#preparedCoarsePrepassCount = 0;
-      this.#preparedCoarseCount = 0;
+      this.#resetPrepassCounts();
       return 0;
     }
 
@@ -1297,11 +1414,7 @@ export class WaterPass implements RenderPass {
       !Number.isFinite(ctx.origin.absS) ||
       !Number.isFinite(ctx.origin.u)
     ) {
-      this.#preparedNearFineCount = 0;
-      this.#preparedMidFineCount = 0;
-      this.#preparedMidLitOnlyCount = 0;
-      this.#preparedCoarsePrepassCount = 0;
-      this.#preparedCoarseCount = 0;
+      this.#resetPrepassCounts();
       return 0;
     }
 
@@ -1385,24 +1498,40 @@ export class WaterPass implements RenderPass {
     const oneillBandPairs = windowBandPairCount(ctx.ring);
     const hasCoarseMesh = this.#coarseIndexBuffer !== null && this.#coarseIndexCount > 0;
     const out = this.#instanceData;
+    const nearDiscOut = this.#nearDiscData;
     const midOut = this.#midInstanceData;
+    const midDiscOut = this.#midDiscData;
     const midLitOut = this.#midLitOnlyData;
     const coarsePreOut = this.#coarsePrepassData;
+    const coarsePreDiscOut = this.#coarsePreDiscData;
     const coarseOut = this.#coarseInstanceData;
-    let nearFineCount = 0;
-    let midFineCount = 0;
+    const farStartSq = this.#farFadeStartM > 0 ? this.#farFadeStartM * this.#farFadeStartM : 0;
+    let needFarFadePrepass = this.#farFadeStartM <= 0;
+    let nearNoDiscCount = 0;
+    let nearDiscCount = 0;
+    let midNoDiscCount = 0;
+    let midDiscCount = 0;
     let midLitOnlyCount = 0;
-    let coarsePrepassCount = 0;
+    let coarsePreNoDiscCount = 0;
+    let coarsePreDiscCount = 0;
     let coarseLitOnlyCount = 0;
     let minDrawnDist3DSq = Number.POSITIVE_INFINITY;
     let minDrawnSurfaceM = Number.POSITIVE_INFINITY;
     this.#preparedCanFly = true;
     this.#preparedHasMicro = true;
+    this.#preparedHasOneill = oneillBandPairs > 0;
 
     for (
       let i = 0;
       i < resident.length &&
-      nearFineCount + midFineCount + midLitOnlyCount + coarsePrepassCount + coarseLitOnlyCount <
+      nearNoDiscCount +
+        nearDiscCount +
+        midNoDiscCount +
+        midDiscCount +
+        midLitOnlyCount +
+        coarsePreNoDiscCount +
+        coarsePreDiscCount +
+        coarseLitOnlyCount <
         MAX_WATER_DRAW_TILES;
       i++
     ) {
@@ -1487,7 +1616,7 @@ export class WaterPass implements RenderPass {
       }
       if (
         terrainSource &&
-        nearDistSq > 160 * 160 &&
+        nearDistSq > 16 * 16 &&
         this.#isOccludedByTerrain(
           terrainSource,
           C,
@@ -1538,12 +1667,28 @@ export class WaterPass implements RenderPass {
         minDrawnSurfaceM = slot.minSurfaceM;
       }
       const inPrepassRange = nearDist3DSq <= prepassMaxDistSq;
+      let noDiscardTile = false;
+      if (inPrepassRange) {
+        const farCornerS = Math.max(Math.abs(camDs0), Math.abs(camDs1));
+        const farCornerU = Math.max(Math.abs(camDu0), Math.abs(camDu1));
+        const withinFarStart =
+          farStartSq > 0 && farCornerS * farCornerS + farCornerU * farCornerU <= farStartSq;
+        if (!withinFarStart) {
+          needFarFadePrepass = true;
+        }
+        noDiscardTile = oneillBandPairs === 0 && withinFarStart && slot.allPositiveDepth;
+      }
       let dst: Float32Array;
       let idx: number;
       if (useCoarse) {
         if (inPrepassRange) {
-          dst = coarsePreOut;
-          idx = coarsePrepassCount++;
+          if (noDiscardTile) {
+            dst = coarsePreOut;
+            idx = coarsePreNoDiscCount++;
+          } else {
+            dst = coarsePreDiscOut;
+            idx = coarsePreDiscCount++;
+          }
         } else {
           dst = coarseOut;
           idx = coarseLitOnlyCount++;
@@ -1552,11 +1697,19 @@ export class WaterPass implements RenderPass {
         dst = midLitOut;
         idx = midLitOnlyCount++;
       } else if (usePrepassMid) {
-        dst = midOut;
-        idx = midFineCount++;
-      } else {
+        if (noDiscardTile) {
+          dst = midOut;
+          idx = midNoDiscCount++;
+        } else {
+          dst = midDiscOut;
+          idx = midDiscCount++;
+        }
+      } else if (noDiscardTile) {
         dst = out;
-        idx = nearFineCount++;
+        idx = nearNoDiscCount++;
+      } else {
+        dst = nearDiscOut;
+        idx = nearDiscCount++;
       }
       const o = idx * INSTANCE_FLOATS;
       dst[o] = dsCenter - halfEdge;
@@ -1569,14 +1722,21 @@ export class WaterPass implements RenderPass {
       dst[o + 7] = edgeM / (useCoarse ? TILE_QUADS / COARSE_WATER_GRID_STEP : TILE_QUADS);
     }
 
+    const nearFineCount = nearNoDiscCount + nearDiscCount;
+    const midFineCount = midNoDiscCount + midDiscCount;
     const fineCount = nearFineCount + midFineCount + midLitOnlyCount;
+    const coarsePrepassCount = coarsePreNoDiscCount + coarsePreDiscCount;
     const coarseCount = coarsePrepassCount + coarseLitOnlyCount;
     const drawCount = fineCount + coarseCount;
     this.#preparedNearFineCount = nearFineCount;
+    this.#preparedNearNoDiscCount = nearNoDiscCount;
     this.#preparedMidFineCount = midFineCount;
+    this.#preparedMidNoDiscCount = midNoDiscCount;
     this.#preparedMidLitOnlyCount = midLitOnlyCount;
     this.#preparedCoarsePrepassCount = coarsePrepassCount;
+    this.#preparedCoarsePreNoDiscCount = coarsePreNoDiscCount;
     this.#preparedCoarseCount = coarseCount;
+    this.#preparedHasFarFade = needFarFadePrepass;
     if (drawCount === 0) return 0;
     this.#preparedCanFly = !(
       hasView &&
@@ -1591,11 +1751,7 @@ export class WaterPass implements RenderPass {
     );
 
     if (!this.#refreshBindings(device, ctx, cache, false)) {
-      this.#preparedNearFineCount = 0;
-      this.#preparedMidFineCount = 0;
-      this.#preparedMidLitOnlyCount = 0;
-      this.#preparedCoarsePrepassCount = 0;
-      this.#preparedCoarseCount = 0;
+      this.#resetPrepassCounts();
       return 0;
     }
     const reflPass = findReflectionsPass(ctx.passes);
@@ -1628,8 +1784,23 @@ export class WaterPass implements RenderPass {
     p[31] = 0;
     device.queue.writeBuffer(paramsBuf, 0, p);
 
-    if (midFineCount > 0) {
-      out.set(midOut.subarray(0, midFineCount * INSTANCE_FLOATS), nearFineCount * INSTANCE_FLOATS);
+    if (nearDiscCount > 0) {
+      out.set(
+        nearDiscOut.subarray(0, nearDiscCount * INSTANCE_FLOATS),
+        nearNoDiscCount * INSTANCE_FLOATS,
+      );
+    }
+    if (midNoDiscCount > 0) {
+      out.set(
+        midOut.subarray(0, midNoDiscCount * INSTANCE_FLOATS),
+        nearFineCount * INSTANCE_FLOATS,
+      );
+    }
+    if (midDiscCount > 0) {
+      out.set(
+        midDiscOut.subarray(0, midDiscCount * INSTANCE_FLOATS),
+        (nearFineCount + midNoDiscCount) * INSTANCE_FLOATS,
+      );
     }
     if (midLitOnlyCount > 0) {
       out.set(
@@ -1637,10 +1808,16 @@ export class WaterPass implements RenderPass {
         (nearFineCount + midFineCount) * INSTANCE_FLOATS,
       );
     }
-    if (coarsePrepassCount > 0) {
+    if (coarsePreNoDiscCount > 0) {
       out.set(
-        coarsePreOut.subarray(0, coarsePrepassCount * INSTANCE_FLOATS),
+        coarsePreOut.subarray(0, coarsePreNoDiscCount * INSTANCE_FLOATS),
         fineCount * INSTANCE_FLOATS,
+      );
+    }
+    if (coarsePreDiscCount > 0) {
+      out.set(
+        coarsePreDiscOut.subarray(0, coarsePreDiscCount * INSTANCE_FLOATS),
+        (fineCount + coarsePreNoDiscCount) * INSTANCE_FLOATS,
       );
     }
     if (coarseLitOnlyCount > 0) {
@@ -1917,11 +2094,7 @@ export class WaterPass implements RenderPass {
     this.#indexCount = 0;
     this.#prepassMidIndexCount = 0;
     this.#coarseIndexCount = 0;
-    this.#preparedNearFineCount = 0;
-    this.#preparedMidFineCount = 0;
-    this.#preparedMidLitOnlyCount = 0;
-    this.#preparedCoarsePrepassCount = 0;
-    this.#preparedCoarseCount = 0;
+    this.#resetPrepassCounts();
     this.#prepassEnabled = false;
     safeDestroy(this.#instanceBuffer);
     this.#instanceBuffer = null;
