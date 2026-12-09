@@ -5,6 +5,7 @@ import { obs } from '@arcward/obs';
 import { clampPitch, wrapAngle } from '../core/look.ts';
 import type { World } from '../core/types.ts';
 import { copyPos, teleport } from '../core/world.ts';
+import { isFiniteRingPos } from '../player/capsule.ts';
 import {
   computePhysicalCarriageSpeedMps,
   computeTransitDirection,
@@ -196,6 +197,18 @@ function restoreViewModeIfSaved(rt: TransitRuntime, world: World): void {
   }
 }
 
+function isValidStationId(id: unknown): id is string {
+  return typeof id === 'string' && id.trim().length > 0;
+}
+
+function safeRingGravityG(ring: Pick<RingSpec, 'gravityG'> | null | undefined): number {
+  return ring && Number.isFinite(ring.gravityG) && ring.gravityG > 0 ? ring.gravityG : 1;
+}
+
+function safeNonNeg(v: number): number {
+  return Number.isFinite(v) && v >= 0 ? v : 0;
+}
+
 function parseCanonicalSegmentKey(key: unknown): string | null {
   if (typeof key !== 'string') return null;
   const sep = key.indexOf('|');
@@ -204,7 +217,7 @@ function parseCanonicalSegmentKey(key: unknown): string | null {
   }
   const a = key.slice(0, sep);
   const b = key.slice(sep + 1);
-  if (a === b) return null;
+  if (a.trim().length === 0 || b.trim().length === 0 || a === b) return null;
   return transitSegmentKey(a, b);
 }
 
@@ -218,7 +231,7 @@ function syncRingState(rt: TransitRuntime, world: World): void {
   rt.hasScanAnchor = false;
   rt.nearestStation = null;
   rt.nearestDistanceM = Number.POSITIVE_INFINITY;
-  resetRideTelemetry(rt, world.ring?.gravityG ?? 1);
+  resetRideTelemetry(rt, safeRingGravityG(world.ring));
 }
 
 /** Injects a custom transit network source (e.g., unit-test harness or mock lattice). */
@@ -256,7 +269,7 @@ export function discoverTransitStation(
   stationId: string,
   method: TransitDiscoveryMethod = 'manual',
 ): boolean {
-  if (!transitEnabled(world) || !world.ring || !stationId) return false;
+  if (!transitEnabled(world) || !world.ring || !isValidStationId(stationId)) return false;
   const rt = getOrCreateRuntime(world);
   syncRingState(rt, world);
   if (rt.discovered.has(stationId)) return false;
@@ -301,6 +314,7 @@ export function discoverNearbyStations(world: World): number {
   syncRingState(rt, world);
 
   const viewPos = world.view.pos;
+  if (!isFiniteRingPos(viewPos)) return 0;
   const nearby = rt.source.stationsNear(ring, viewPos, DISCOVERY_QUERY_RADIUS_M);
   let newlyUnlocked = 0;
   let bestStation: TransitStation | null = null;
@@ -351,8 +365,8 @@ export function repairTransitSegment(world: World, fromId: string, toId: string)
   if (
     !transitEnabled(world) ||
     !world.ring ||
-    !fromId ||
-    !toId ||
+    !isValidStationId(fromId) ||
+    !isValidStationId(toId) ||
     fromId === toId ||
     fromId.includes('|') ||
     toId.includes('|')
@@ -370,7 +384,14 @@ export function repairTransitSegment(world: World, fromId: string, toId: string)
 
 /** True if `(fromId, toId)` has been repaired on this world's active ring. */
 export function isTransitSegmentRepaired(world: World, fromId: string, toId: string): boolean {
-  if (!transitEnabled(world) || !world.ring) return false;
+  if (
+    !transitEnabled(world) ||
+    !world.ring ||
+    !isValidStationId(fromId) ||
+    !isValidStationId(toId)
+  ) {
+    return false;
+  }
   const rt = runtimes.get(world);
   if (!rt || rt.lastRing !== world.ring) return false;
   return rt.repaired.has(transitSegmentKey(fromId, toId));
@@ -412,7 +433,7 @@ export function startTransitRide(
   if (rt.ride.phase === 'riding') {
     return { ok: false, reason: 'already-riding', route: rt.route };
   }
-  if (!fromId || !toId || fromId === toId) {
+  if (!isValidStationId(fromId) || !isValidStationId(toId) || fromId === toId) {
     return { ok: false, reason: 'same-station', route: null };
   }
 
@@ -454,12 +475,27 @@ export function startTransitRide(
   const stations: TransitStation[] = [];
   for (let i = 0; i < route.stationIds.length; i++) {
     const sid = route.stationIds[i];
-    if (!sid) return { ok: false, reason: 'unknown-station', route: null };
+    if (!isValidStationId(sid)) return { ok: false, reason: 'unknown-station', route: null };
     const st = lookupStation(rt, ring, sid);
     if (!st) return { ok: false, reason: 'unknown-station', route: null };
+    if (!isFiniteRingPos(st.surfacePos) || !isFiniteRingPos(st.vaultPos)) {
+      return { ok: false, reason: 'no-route', route: null };
+    }
     stations.push(st);
   }
   if (stations.length !== route.hops.length + 1) {
+    return { ok: false, reason: 'no-route', route: null };
+  }
+
+  let cum = 0;
+  const hopEnds: number[] = [];
+  for (let i = 0; i < route.hops.length; i++) {
+    const h = route.hops[i];
+    const dur = h && Number.isFinite(h.durationS) && h.durationS > 0 ? h.durationS : 1;
+    cum += dur;
+    hopEnds.push(cum);
+  }
+  if (!Number.isFinite(cum) || cum <= 0) {
     return { ok: false, reason: 'no-route', route: null };
   }
 
@@ -469,12 +505,8 @@ export function startTransitRide(
     const st = stations[i];
     if (st) rt.hopStations.push(st);
   }
-  let cum = 0;
-  for (let i = 0; i < route.hops.length; i++) {
-    const h = route.hops[i];
-    const dur = h && Number.isFinite(h.durationS) && h.durationS > 0 ? h.durationS : 1;
-    cum += dur;
-    rt.hopCumEndS.push(cum);
+  for (let i = 0; i < hopEnds.length; i++) {
+    rt.hopCumEndS.push(hopEnds[i] ?? cum);
   }
 
   rt.route = route;
@@ -490,6 +522,7 @@ export function startTransitRide(
   const rimStart = firstHop ? hopIsRimExpress(fromSt, firstTarget, firstHop.lineId) : false;
   const dir = computeTransitDirection(ring, fromSt.surfacePos, firstTarget.surfacePos);
 
+  const gNom = safeRingGravityG(ring);
   const r = rt.ride;
   r.phase = 'riding';
   r.fromId = fromId;
@@ -502,12 +535,12 @@ export function startTransitRide(
   r.elapsedS = 0;
   r.totalDurationS = cum;
   r.progress = 0;
-  r.distanceM = route.distanceM;
+  r.distanceM = safeNonNeg(route.distanceM);
   r.traveledM = 0;
   r.visualSpeedMps = 0;
   r.physicalSpeedMps = 0;
-  r.effectiveG = ring.gravityG;
-  r.minEffectiveG = ring.gravityG;
+  r.effectiveG = gNom;
+  r.minEffectiveG = gNom;
   r.weightless = false;
   r.altitudeM = fromSt.surfacePos.h + rt.eyeHeightM;
   r.discontinuity = false;
@@ -545,15 +578,17 @@ export function abortTransitRide(world: World): boolean {
   if (!rt) return false;
   if (rt.ride.phase !== 'riding') return false;
   restoreViewModeIfSaved(rt, world);
-  resetRideTelemetry(rt, world.ring?.gravityG ?? 1);
+  resetRideTelemetry(rt, safeRingGravityG(world.ring));
   obs.event('transit.ride.aborted', { reason: 'manual' });
   return true;
 }
 
 function posMovedExternally(a: RingPos, b: RingPos, circM: number): boolean {
+  if (!isFiniteRingPos(a) || !isFiniteRingPos(b)) return true;
   const ds = deltaPosS(a, b, circM);
   const du = a.u - b.u;
   const dh = a.h - b.h;
+  if (!Number.isFinite(ds) || !Number.isFinite(du) || !Number.isFinite(dh)) return true;
   return (
     Math.abs(ds) > POS_TELEPORT_TOLERANCE_M ||
     Math.abs(du) > POS_TELEPORT_TOLERANCE_M ||
@@ -573,7 +608,7 @@ export function stepTransit(world: World, dtS: number): void {
         syncRingState(existing, world);
       } else if (existing.ride.phase === 'riding' || existing.hasSavedViewMode) {
         restoreViewModeIfSaved(existing, world);
-        resetRideTelemetry(existing, world.ring?.gravityG ?? 1);
+        resetRideTelemetry(existing, safeRingGravityG(world.ring));
         obs.event('transit.ride.aborted', { reason: 'disabled' });
       }
     }
@@ -581,29 +616,38 @@ export function stepTransit(world: World, dtS: number): void {
   }
   const ring = world.ring;
   const C = ring.circumferenceM;
-  if (!Number.isFinite(C) || C <= 0) return;
+  if (!Number.isFinite(C) || C <= 0) {
+    const existing = runtimes.get(world);
+    if (existing && existing.lastRing !== ring) {
+      syncRingState(existing, world);
+    }
+    return;
+  }
 
   const rt = getOrCreateRuntime(world);
   syncRingState(rt, world);
 
   if (rt.ride.phase === 'idle') {
-    const movedEnough =
-      !rt.hasScanAnchor ||
-      Math.hypot(
-        deltaPosS(world.view.pos, rt.scanAnchorPos, C),
-        world.view.pos.u - rt.scanAnchorPos.u,
-        world.view.pos.h - rt.scanAnchorPos.h,
-      ) >= DISCOVERY_RESCAN_DISTANCE_M;
-    if (movedEnough) {
+    if (!isFiniteRingPos(world.view.pos)) return;
+    const distFromAnchor = rt.hasScanAnchor
+      ? Math.hypot(
+          deltaPosS(world.view.pos, rt.scanAnchorPos, C),
+          world.view.pos.u - rt.scanAnchorPos.u,
+          world.view.pos.h - rt.scanAnchorPos.h,
+        )
+      : Number.POSITIVE_INFINITY;
+    if (!rt.hasScanAnchor || !(distFromAnchor < DISCOVERY_RESCAN_DISTANCE_M)) {
       discoverNearbyStations(world);
     }
     return;
   }
 
+  const gNom = safeRingGravityG(ring);
+
   // Active compressed ride. Abort cleanly if caller explicitly started a path or teleported.
   if (world.path !== null) {
     restoreViewModeIfSaved(rt, world);
-    resetRideTelemetry(rt, ring.gravityG);
+    resetRideTelemetry(rt, gNom);
     obs.event('transit.ride.aborted', { reason: 'path' });
     return;
   }
@@ -613,7 +657,7 @@ export function stepTransit(world: World, dtS: number): void {
     posMovedExternally(world.view.prev, rt.lastEyePos, C)
   ) {
     restoreViewModeIfSaved(rt, world);
-    resetRideTelemetry(rt, ring.gravityG);
+    resetRideTelemetry(rt, gNom);
     obs.event('transit.ride.aborted', { reason: 'teleport' });
     return;
   }
@@ -621,7 +665,7 @@ export function stepTransit(world: World, dtS: number): void {
   const route = rt.route;
   if (!route) {
     restoreViewModeIfSaved(rt, world);
-    resetRideTelemetry(rt, ring.gravityG);
+    resetRideTelemetry(rt, gNom);
     return;
   }
 
@@ -642,7 +686,7 @@ export function stepTransit(world: World, dtS: number): void {
       break;
     }
     hopStartS = endS;
-    distBefore += route.hops[i]?.distanceM ?? 0;
+    distBefore += safeNonNeg(route.hops[i]?.distanceM ?? 0);
   }
 
   const hop = route.hops[hopIdx];
@@ -650,7 +694,7 @@ export function stepTransit(world: World, dtS: number): void {
   const toSt = rt.hopStations[hopIdx + 1];
   if (!hop || !fromSt || !toSt) {
     restoreViewModeIfSaved(rt, world);
-    resetRideTelemetry(rt, ring.gravityG);
+    resetRideTelemetry(rt, gNom);
     return;
   }
 
@@ -691,17 +735,18 @@ export function stepTransit(world: World, dtS: number): void {
   const visualSpeed = Math.hypot(speedS, speedU);
   const physSpeedS = computePhysicalCarriageSpeedMps(ring, dir, rimHop, scratchPose.h, hopFrac);
   const effG = effectiveGravityG(ring, physSpeedS, scratchPose.h);
+  const safeEffG = Number.isFinite(effG) ? effG : gNom;
 
   r.lineId = hop.lineId;
   r.hopIndex = hopIdx;
   r.direction = dir;
   r.isRimExpress = rimHop;
-  r.traveledM = distBefore + hop.distanceM * hopFrac;
-  r.visualSpeedMps = visualSpeed;
-  r.physicalSpeedMps = physSpeedS;
-  r.effectiveG = effG;
-  r.minEffectiveG = Math.min(r.minEffectiveG, effG);
-  r.weightless = isWeightlessRegime(effG);
+  r.traveledM = distBefore + safeNonNeg(hop.distanceM) * hopFrac;
+  r.visualSpeedMps = Number.isFinite(visualSpeed) ? visualSpeed : 0;
+  r.physicalSpeedMps = Number.isFinite(physSpeedS) ? physSpeedS : 0;
+  r.effectiveG = safeEffG;
+  r.minEffectiveG = Math.min(r.minEffectiveG, safeEffG);
+  r.weightless = isWeightlessRegime(safeEffG);
   r.altitudeM = scratchPose.h;
 
   sampleShadowFlickerInto(
@@ -733,7 +778,7 @@ export function stepTransit(world: World, dtS: number): void {
     rt.hasScanAnchor = true;
 
     const completedMinG = r.minEffectiveG;
-    resetRideTelemetry(rt, ring.gravityG);
+    resetRideTelemetry(rt, gNom);
     obs.event('transit.ride.completed', {
       hops: route.hops.length,
       minG: Math.round(completedMinG * 100) / 100,
@@ -816,7 +861,7 @@ export function importTransitSnapshot(
   if (Array.isArray(snapshot.discoveredIds)) {
     for (let i = 0; i < snapshot.discoveredIds.length; i++) {
       const id = snapshot.discoveredIds[i];
-      if (typeof id === 'string' && id.length > 0) rt.discovered.add(id);
+      if (isValidStationId(id)) rt.discovered.add(id);
     }
   }
   rt.repaired.clear();
