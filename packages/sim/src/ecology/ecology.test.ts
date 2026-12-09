@@ -197,15 +197,21 @@ describe('sim/ecology frame-sliced driver (#1222)', () => {
     expect(getEcologyDriverStatus(worldA)?.inStep).toBe(false);
     expect(getEcologyDriverStatus(worldA)?.stepIndex).toBe(1);
 
-    // Restore into a fresh world on the same ring and verify exact state parity.
+    // Restore into a fresh world on the same ring after its clock has already jumped ahead
+    // (e.g. saved session loaded at t = 3600 s) and verify no spurious catch-up steps queue.
     const { world: worldB } = makeEnabledWorld('amber-arc');
     setEcologySimOptions(worldB, opts);
+    stepEcologySim(worldB);
+    worldB.clock.timeS = 3600;
     expect(importEcologySnapshot(worldB, bytes)).toBe(true);
     expect(getEcologyDriverStatus(worldB)?.stepIndex).toBe(1);
     expect(exportEcologySnapshot(worldB)).toEqual(bytes);
+    stepEcologySim(worldB);
+    expect(getEcologyDriverStatus(worldB)?.inStep).toBe(false);
+    expect(getEcologyDriverStatus(worldB)?.stepIndex).toBe(1);
 
     // Fail-closed restore on corrupt payload leaves active slice state intact.
-    worldB.clock.timeS = 120;
+    worldB.clock.timeS = 3660;
     stepEcologySim(worldB);
     const beforeCorrupt = getEcologyDriverStatus(worldB);
     expect(beforeCorrupt?.inStep).toBe(true);
@@ -239,15 +245,25 @@ describe('sim/ecology frame-sliced driver (#1222)', () => {
     expect(fallback).toBe(scratch);
     expect(Number.isFinite(fallback?.totalBiomass)).toBe(true);
 
-    // Hot-swap to a second full ring -> fresh grid & ringKey.
+    // Hot-swap to a second full ring -> immediate stale-ring guard returns null across all
+    // read/export helpers before the next stepEcologySim builds the new ring's grid.
     setRing(world, ringSpecFromName('lapis-reef').spec, ORIGIN_POS, [0, 0]);
+    expect(getEcologyGrid(world)).toBeNull();
+    expect(getEcologyTreeOfLife(world)).toBeNull();
+    expect(getLocalEcologySample(world)).toBeNull();
+    expect(sampleLocalEcologyAt(world, ORIGIN_POS)).toBeNull();
+    expect(getEcologyDriverStatus(world)).toBeNull();
+    expect(exportEcologySnapshot(world)).toBeNull();
+
     stepEcologySim(world);
     const secondKey = getEcologyDriverStatus(world)?.ringKey;
     expect(secondKey).toBeTruthy();
     expect(secondKey).not.toBe(firstKey);
 
-    // Minimal non-full RingSpec stub clears active grid cleanly.
+    // Minimal non-full RingSpec stub clears active grid cleanly (both before & after tick).
     setRing(world, testRing(), ORIGIN_POS, [0, 0]);
+    expect(getEcologyGrid(world)).toBeNull();
+    expect(exportEcologySnapshot(world)).toBeNull();
     stepEcologySim(world);
     expect(getEcologyGrid(world)).toBeNull();
   });

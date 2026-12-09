@@ -355,22 +355,27 @@ export function stepEcologySim(world: World): void {
   rt.hasLocalSample = true;
 }
 
-/** Returns the live `EcologyGrid` attached to `world`, or `null` when dormant / no ring. */
-export function getEcologyGrid(world: World): EcologyGrid | null {
-  if (!world.flags.has(ECOLOGY_SIM_FLAG) || !world.ring) return null;
-  return runtimes.get(world)?.grid ?? null;
-}
-
-/** Returns the live `TreeOfLife` attached to `world`, or `null` when dormant / no ring. */
-export function getEcologyTreeOfLife(world: World): TreeOfLife | null {
-  if (!world.flags.has(ECOLOGY_SIM_FLAG) || !world.ring) return null;
-  return runtimes.get(world)?.tree ?? null;
-}
-
-/** Returns the latest local ecology sample around `world.player.pos`, or `null` when dormant. */
-export function getLocalEcologySample(world: World): Readonly<EcologyLocalSample> | null {
+/** Returns the active runtime when `?flags=ecology` is enabled and `rt.ring === world.ring`. */
+function activeRuntime(world: World): EcologyRuntime | null {
   if (!world.flags.has(ECOLOGY_SIM_FLAG) || !world.ring) return null;
   const rt = runtimes.get(world);
+  if (!rt?.grid || rt.ring !== world.ring) return null;
+  return rt;
+}
+
+/** Returns the live `EcologyGrid` attached to `world`, or `null` when dormant / ring changed. */
+export function getEcologyGrid(world: World): EcologyGrid | null {
+  return activeRuntime(world)?.grid ?? null;
+}
+
+/** Returns the live `TreeOfLife` attached to `world`, or `null` when dormant / ring changed. */
+export function getEcologyTreeOfLife(world: World): TreeOfLife | null {
+  return activeRuntime(world)?.tree ?? null;
+}
+
+/** Returns the latest local ecology sample around `world.view.pos`, or `null` when dormant. */
+export function getLocalEcologySample(world: World): Readonly<EcologyLocalSample> | null {
+  const rt = activeRuntime(world);
   return rt?.hasLocalSample ? rt.localSample : null;
 }
 
@@ -380,8 +385,7 @@ export function sampleLocalEcologyAt(
   pos: RingPos,
   out?: EcologyLocalSample,
 ): EcologyLocalSample | null {
-  if (!world.flags.has(ECOLOGY_SIM_FLAG) || !world.ring) return null;
-  const rt = runtimes.get(world);
+  const rt = activeRuntime(world);
   if (!rt?.grid || !rt.ring) return null;
   const target = out ?? createEcologyLocalSample(rt.grid.layout.speciesCount);
   return populateLocalSample(rt.grid, rt.ring, pos, rt.season, target);
@@ -389,8 +393,7 @@ export function sampleLocalEcologyAt(
 
 /** Returns compact diagnostic status for the frame-sliced driver, or `null` when dormant. */
 export function getEcologyDriverStatus(world: World): EcologyDriverStatus | null {
-  if (!world.flags.has(ECOLOGY_SIM_FLAG) || !world.ring) return null;
-  const rt = runtimes.get(world);
+  const rt = activeRuntime(world);
   if (!rt?.grid) return null;
   const { cols, rows, speciesCount } = rt.grid.layout;
   return {
@@ -413,8 +416,7 @@ export function getEcologyDriverStatus(world: World): EcologyDriverStatus | null
  * atomically first so the snapshot captures a clean step boundary with zero lost work.
  */
 export function exportEcologySnapshot(world: World): Uint8Array | null {
-  if (!world.flags.has(ECOLOGY_SIM_FLAG)) return null;
-  const rt = runtimes.get(world);
+  const rt = activeRuntime(world);
   const grid = rt?.grid;
   if (!rt || !grid) return null;
   if (grid.inStep) {
@@ -452,6 +454,8 @@ export function importEcologySnapshot(world: World, bytes: Uint8Array): boolean 
   }
   rt.cursorCol = 0;
   rt.pendingSteps = 0;
+  rt.lastClockS = Number.isFinite(world.clock.timeS) ? world.clock.timeS : 0;
+  rt.hasClock = true;
   rt.queuedDeltas.length = 0;
   rt.queuedDamages.length = 0;
   evalSeasonForcing(grid.season, grid.stepIndex, grid.stepGameS, rt.season);
