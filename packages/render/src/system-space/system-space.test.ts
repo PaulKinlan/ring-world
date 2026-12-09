@@ -229,7 +229,7 @@ describe('render-system-space (#1394, ?flags=system-space)', () => {
       expect(Array.from(capturedDesc?.colorAttachments ?? [])[0]?.view).toBeUndefined();
 
       // 5. WGSL guards pow(0, 0.55) limb UB, normalize(), zenith aCyl false-hit, safeAtan2/duty/rSh,
-      //    vertex-hoisted constants, single front-to-back compositing loop, and pre-divide rayPointGlow.
+      //    vertex-hoisted constants, unrolled front-to-back compositing, overrides, and branchless rayPointGlow.
       expect(SYSTEM_SPACE_SHADER_WGSL).toContain('fn safeNormalize2(');
       expect(SYSTEM_SPACE_SHADER_WGSL).toContain('fn safeNormalize3(');
       expect(SYSTEM_SPACE_SHADER_WGSL).toContain('fn safeAtan2(');
@@ -239,8 +239,14 @@ describe('render-system-space (#1394, ?flags=system-space)', () => {
       expect(SYSTEM_SPACE_SHADER_WGSL).toContain('pow(max(mu, 1e-6), 0.55)');
       expect(SYSTEM_SPACE_SHADER_WGSL).toContain('if (aCylRaw > 1e-8)');
       expect(SYSTEM_SPACE_SHADER_WGSL).toContain('@interpolate(flat) roConsts: vec4<f32>');
-      expect(SYSTEM_SPACE_SHADER_WGSL).toContain('let tHits = array<f32, 4>(tM0, tS0, tS1, tM1);');
-      expect(SYSTEM_SPACE_SHADER_WGSL).toContain('if (perpScaled >= projSq)');
+      expect(SYSTEM_SPACE_SHADER_WGSL).toContain('override SS_HAS_SHADOWS: bool = true;');
+      expect(SYSTEM_SPACE_SHADER_WGSL).toContain('override SS_OPAQUE_ALPHA: bool = false;');
+      expect(SYSTEM_SPACE_SHADER_WGSL).toContain(
+        'let limb = select(0.0, pow(max(mu, 1e-6), 0.55), mu > 1e-6);',
+      );
+      expect(SYSTEM_SPACE_SHADER_WGSL).toContain(
+        'let x = max(0.0, 1.0 - (dot(diff, diff) * sharp) / projSq);',
+      );
 
       // 6. 0/NaN targets fall back to ctx.width/ctx.height, and throwing pass.end() clears #colorAttachment.view.
       pass.encode({
@@ -329,5 +335,170 @@ describe('render-system-space (#1394, ?flags=system-space)', () => {
     }
     expect(out[22]).toBe(0);
     expect(out[25]).toBe(0);
+  });
+
+  it('specializes WGSL override pipelines asynchronously with frustum gate/arc culling, deduplication, and destroy() cancellation', async () => {
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2 });
+    vi.stubGlobal('GPUBufferUsage', { UNIFORM: 64, COPY_DST: 8 });
+    try {
+      const descriptors: GPURenderPipelineDescriptor[] = [];
+      const pendingResolvers: Array<{
+        resolve: (p: GPURenderPipeline) => void;
+        reject: (err: unknown) => void;
+      }> = [];
+      let asyncMode = true;
+      let syncCalls = 0;
+
+      const device = {
+        createShaderModule: () => ({}),
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createRenderPipelineAsync: (desc: GPURenderPipelineDescriptor) => {
+          descriptors.push(desc);
+          if (!asyncMode)
+            return Promise.resolve({ tag: desc.label } as unknown as GPURenderPipeline);
+          return new Promise<GPURenderPipeline>((resolve, reject) => {
+            pendingResolvers.push({ resolve, reject });
+          });
+        },
+        createRenderPipeline: (desc: GPURenderPipelineDescriptor) => {
+          syncCalls++;
+          descriptors.push(desc);
+          return { tag: `sync-${desc.label}` } as unknown as GPURenderPipeline;
+        },
+        createBuffer: () => ({ destroy() {} }),
+        createBindGroup: () => ({}),
+        queue: { writeBuffer() {} },
+      } as unknown as GPUDevice;
+
+      const ring = {
+        ...debugRing(),
+        condition: 'pristine' as const,
+      };
+      const pass = new SystemSpacePass();
+      // Start async init and immediately resolve the 2 baseline generic pipelines.
+      const initP = pass.init(device, ring);
+      expect(pendingResolvers).toHaveLength(2);
+      pendingResolvers[0]?.resolve({ tag: 'base-color' } as unknown as GPURenderPipeline);
+      pendingResolvers[1]?.resolve({ tag: 'base-depth' } as unknown as GPURenderPipeline);
+      pendingResolvers.length = 0;
+      await initP;
+
+      const usedPipelines: Array<{ tag?: string }> = [];
+      const sharedEncoder = {
+        setPipeline(p: { tag?: string }) {
+          usedPipelines.push(p);
+        },
+        setBindGroup() {},
+        setViewport() {},
+        setScissorRect() {},
+        draw() {},
+      } as unknown as GPURenderPassEncoder;
+
+      const ctx = {
+        device,
+        encoder: {} as GPUCommandEncoder,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        ring,
+        quality: 'high',
+        width: 1920,
+        height: 1080,
+        timeS: 1,
+        view: emptyViewState(),
+        origin: { absS: 0, u: 0, h: 0 },
+        sharedColorPass: { encoder: sharedEncoder, hasDepth: false },
+      } as unknown as HifiFrameContext;
+
+      // Camera looking radially outward away from ring/gates (+X from [1.5, 0, 0]): gates & arc are behind camera!
+      pass.setSystemState({
+        active: true,
+        blendAlpha: 1,
+        camStarPosM: [ring.radiusM * 1.5, 0, 0],
+        camForward: [1, 0, 0],
+        camRight: [0, 1, 0],
+        camUp: [0, 0, 1],
+        gateAnglesRad: [0.2, 2.2, 4.2],
+        launchArcProgress: 0.7,
+      });
+
+      // Frame 1: falls back to generic base pipeline while queueing 1 async specialized compile.
+      pass.encode(ctx);
+      pass.encode(ctx); // Frame 2 while still pending: deduplicated, does NOT queue duplicate compile!
+      expect(usedPipelines).toEqual([{ tag: 'base-color' }, { tag: 'base-color' }]);
+      expect(pendingResolvers).toHaveLength(1);
+      const specDescBehind = descriptors[2];
+      expect(specDescBehind?.fragment?.constants).toEqual({
+        SS_HAS_SHADOWS: ring.light?.kind === 'squares' ? 1 : 0,
+        SS_HAS_BREACHES: 0,
+        SS_HAS_GATES: 0,
+        SS_HAS_ARC: 0,
+        SS_OPAQUE_ALPHA: 1,
+      });
+      // Opaque alpha omits blend state cleanly.
+      expect(Array.from(specDescBehind?.fragment?.targets ?? [])[0]?.blend).toBeUndefined();
+
+      // Rejecting transient compile resets pending bit so next encode retries cleanly without throwing.
+      pendingResolvers[0]?.reject(new Error('transient shader glitch'));
+      pendingResolvers.length = 0;
+      await Promise.resolve();
+      await Promise.resolve();
+
+      pass.encode(ctx);
+      expect(pendingResolvers).toHaveLength(1);
+      pendingResolvers[0]?.resolve({ tag: 'spec-opaque-culled' } as unknown as GPURenderPipeline);
+      pendingResolvers.length = 0;
+      await Promise.resolve();
+      await Promise.resolve();
+
+      pass.encode(ctx);
+      expect(usedPipelines.at(-1)).toEqual({ tag: 'spec-opaque-culled' });
+
+      // Turning camera inward toward ring & gates enables SS_HAS_GATES=1 and SS_HAS_ARC=1, with depth stencil.
+      pass.setSystemState({
+        active: true,
+        blendAlpha: 0.5,
+        camStarPosM: [ring.radiusM * 1.5, -ring.radiusM * 0.3, ring.radiusM * 0.5],
+        camForward: [-0.88, 0.18, -0.34],
+        camRight: [-0.2, -0.98, 0],
+        camUp: [-0.33, 0.06, 0.94],
+        gateAnglesRad: [0.3, 1.7, 3.1],
+        launchArcProgress: 0.85,
+      });
+      pass.encode({
+        ...ctx,
+        sharedColorPass: { encoder: sharedEncoder, hasDepth: true },
+      } as HifiFrameContext);
+      expect(pendingResolvers).toHaveLength(1);
+      const specDescFront = descriptors.at(-1);
+      expect(specDescFront?.depthStencil?.depthCompare).toBe('always');
+      expect(specDescFront?.fragment?.constants).toMatchObject({
+        SS_HAS_GATES: 1,
+        SS_HAS_ARC: 1,
+        SS_OPAQUE_ALPHA: 0,
+      });
+      expect(Array.from(specDescFront?.fragment?.targets ?? [])[0]?.blend).toBeDefined();
+
+      // Late async resolution after destroy() must be ignored cleanly.
+      const late = pendingResolvers.shift();
+      pass.destroy();
+      late?.resolve({ tag: 'stale-after-destroy' } as unknown as GPURenderPipeline);
+      await Promise.resolve();
+
+      // Missing createRenderPipelineAsync uses createRenderPipeline fallback cleanly.
+      asyncMode = false;
+      const syncDevice = {
+        ...device,
+        createRenderPipelineAsync: undefined,
+      } as unknown as GPUDevice;
+      await pass.init(syncDevice, ring);
+      pass.encode(ctx);
+      expect(syncCalls).toBe(3); // 2 base pipelines in init() + 1 sync specialized pipeline
+      expect(usedPipelines.at(-1)?.tag).toMatch(/^sync-system-space-spec-/);
+      pass.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

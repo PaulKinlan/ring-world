@@ -549,4 +549,178 @@ describe('WeatherPass lifecycle & encode safety (Node mock GPU)', () => {
       else g.GPUBufferUsage = prevBuf;
     }
   });
+
+  it('specializes render pipelines asynchronously by precip kind/wet/flash while preserving fallback and destroy safety', async () => {
+    expect(WEATHER_SHADER_WGSL).toContain('override W_USE_SPEC: bool = false;');
+    expect(WEATHER_SHADER_WGSL).toContain('override W_KIND: u32 = 0u;');
+    expect(WEATHER_SHADER_WGSL).toContain('override W_HAS_WET: bool = false;');
+    expect(WEATHER_SHADER_WGSL).toContain('override W_HAS_FLASH: bool = false;');
+
+    const rainSrc = WEATHER_SHADER_WGSL.slice(
+      WEATHER_SHADER_WGSL.indexOf('fn rainLayer('),
+      WEATHER_SHADER_WGSL.indexOf('fn snowLayer('),
+    );
+    expect(rainSrc.indexOf('if (r0 > 0.42)')).toBeLessThan(rainSrc.indexOf('0x9e3779b9u'));
+    expect(rainSrc.indexOf('if (dx >= 0.065)')).toBeLessThan(rainSrc.indexOf('sin('));
+
+    const snowSrc = WEATHER_SHADER_WGSL.slice(
+      WEATHER_SHADER_WGSL.indexOf('fn snowLayer('),
+      WEATHER_SHADER_WGSL.indexOf('fn dustLayer('),
+    );
+    expect(snowSrc.indexOf('if (r0 > 0.34)')).toBeLessThan(snowSrc.indexOf('0x85ebca6bu'));
+    expect(snowSrc.indexOf('if (dist2 >= 0.0256)')).toBeLessThan(snowSrc.indexOf('sqrt(dist2)'));
+
+    const fsSrc = WEATHER_SHADER_WGSL.slice(WEATHER_SHADER_WGSL.indexOf('fn fs('));
+    expect(fsSrc.indexOf('(1.0 - uv.y) >= 0.92')).toBeLessThan(
+      fsSrc.indexOf('textureLoad(depthTex'),
+    );
+
+    const g = globalThis as Record<string, unknown>;
+    const prevStage = g.GPUShaderStage;
+    const prevBuf = g.GPUBufferUsage;
+    g.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
+    g.GPUBufferUsage = { UNIFORM: 64, COPY_DST: 8 };
+
+    try {
+      const pendingSpecs: Array<{
+        desc: GPURenderPipelineDescriptor;
+        resolve: (p: GPURenderPipeline) => void;
+        reject: (e: Error) => void;
+      }> = [];
+      const dispatched: unknown[] = [];
+
+      const asyncDevice = {
+        createShaderModule: () => ({}) as GPUShaderModule,
+        createBindGroupLayout: () => ({}) as GPUBindGroupLayout,
+        createPipelineLayout: () => ({}) as GPUPipelineLayout,
+        createBuffer: () => ({ destroy: () => {} }) as unknown as GPUBuffer,
+        createBindGroup: () => ({}) as GPUBindGroup,
+        queue: { writeBuffer: () => {} },
+        createRenderPipelineAsync: (desc: GPURenderPipelineDescriptor) => {
+          if (!desc.fragment?.constants) {
+            return Promise.resolve({
+              base: desc.label,
+            } as unknown as GPURenderPipeline);
+          }
+          return new Promise<GPURenderPipeline>((resolve, reject) => {
+            pendingSpecs.push({ desc, resolve, reject });
+          });
+        },
+      } as unknown as GPUDevice;
+
+      const pass = createWeatherPass() as WeatherPass;
+      const ring = debugRing();
+      await pass.init(asyncDevice, ring);
+      expect(pendingSpecs).toHaveLength(0);
+
+      const encodeStandalone = () => {
+        pass.encode({
+          device: asyncDevice,
+          encoder: {
+            beginRenderPass: () => ({
+              setPipeline: (p: unknown) => dispatched.push(p),
+              setBindGroup: () => {},
+              draw: () => {},
+              end: () => {},
+            }),
+          } as unknown as GPUCommandEncoder,
+          colorView: {} as GPUTextureView,
+          depthView: {} as GPUTextureView,
+          frameUniforms: {} as GPUBuffer,
+          view: new FakeView() as unknown as FrameContext['view'],
+          origin: { absS: 0, u: 0, h: 10 },
+          ring,
+          timeS: 1,
+          quality: 'high',
+          width: 1280,
+          height: 720,
+        });
+      };
+
+      // Rain-only compiles specialized pipeline asynchronously; second encode deduplicates.
+      pass.setDebugOverride({
+        precipKind: 'rain',
+        precipRate: 0.8,
+        wetSurface: 0,
+        lightningFlash: 0,
+      });
+      encodeStandalone();
+      encodeStandalone();
+      expect(pendingSpecs).toHaveLength(1);
+      expect(pendingSpecs[0]?.desc.fragment?.constants).toEqual({
+        W_USE_SPEC: 1,
+        W_KIND: 1,
+        W_HAS_WET: 0,
+        W_HAS_FLASH: 0,
+      });
+      expect(pendingSpecs[0]?.desc.depthStencil).toBeUndefined();
+
+      const rainPipe = { kind: 'rain-spec' } as unknown as GPURenderPipeline;
+      pendingSpecs[0]?.resolve(rainPipe);
+      await Promise.resolve();
+      encodeStandalone();
+      expect(dispatched.at(-1)).toBe(rainPipe);
+
+      // Coalesced ro-depth flash-only (precipRate=0) folds W_KIND to 0 and attaches READ_ONLY_DEPTH_STENCIL.
+      pass.setDebugOverride({
+        precipKind: 'snow',
+        precipRate: 0,
+        wetSurface: 0,
+        lightningFlash: 0.12,
+      });
+      pass.encode({
+        device: asyncDevice,
+        encoder: {} as unknown as GPUCommandEncoder,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        view: new FakeView() as unknown as FrameContext['view'],
+        origin: { absS: 0, u: 0, h: 10 },
+        ring,
+        timeS: 2,
+        quality: 'high',
+        width: 1280,
+        height: 720,
+        sharedColorPass: {
+          hasDepth: true,
+          hasReadOnlyDepth: true,
+          encoder: {
+            setPipeline: (p: unknown) => dispatched.push(p),
+            setBindGroup: () => {},
+            draw: () => {},
+          } as unknown as GPURenderPassEncoder,
+        },
+      } as unknown as FrameContext);
+      expect(pendingSpecs).toHaveLength(2);
+      expect(pendingSpecs[1]?.desc.fragment?.constants).toEqual({
+        W_USE_SPEC: 1,
+        W_KIND: 0,
+        W_HAS_WET: 0,
+        W_HAS_FLASH: 1,
+      });
+      expect(pendingSpecs[1]?.desc.depthStencil?.depthWriteEnabled).toBe(false);
+
+      // Rejection keeps fallback without throwing unhandledRejection.
+      pendingSpecs[1]?.reject(new Error('transient compile failure'));
+      await Promise.resolve();
+
+      // Destroy cancels any stale in-flight specialization.
+      pass.setDebugOverride({
+        precipKind: 'dust',
+        precipRate: 0.6,
+        wetSurface: 0,
+        lightningFlash: 0,
+      });
+      encodeStandalone();
+      expect(pendingSpecs).toHaveLength(3);
+      pass.destroy();
+      pendingSpecs[2]?.resolve({ kind: 'stale-dust' } as unknown as GPURenderPipeline);
+      await Promise.resolve();
+    } finally {
+      if (prevStage === undefined) delete g.GPUShaderStage;
+      else g.GPUShaderStage = prevStage;
+      if (prevBuf === undefined) delete g.GPUBufferUsage;
+      else g.GPUBufferUsage = prevBuf;
+    }
+  });
 });

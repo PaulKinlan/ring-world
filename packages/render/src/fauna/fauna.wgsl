@@ -1,7 +1,7 @@
 // Instanced procedural organic fauna vertex-animation, lit PBR, and dusk/night province-tinted
 // bioluminescence pass (`#1304`, Concept Sweep Lens 2 #5, `?flags=fauna`).
-// Prepended by `pass.ts` with FRAME_UNIFORMS_WGSL, CYLINDER_MATH_WGSL, shadowAtWgsl(1),
-// and ambientSampleWgsl(2).
+// Prepended by `pass.ts` with f16/f32 type aliases (`ff16`, `fvec2..fvec4`), FRAME_UNIFORMS_WGSL,
+// CYLINDER_MATH_WGSL, shadowAtWgsl(1), and ambientSampleWgsl(2).
 
 struct FaunaParams {
   // x: animTimeS, y: motionScale (0 when reducedMotion), z: drawDistanceM, w: reserved
@@ -32,12 +32,13 @@ struct VIn {
 
 struct VOut {
   @builtin(position) clipPos: vec4<f32>,
-  @location(0) worldNormal: vec3<f32>,
+  // xyz: worldNormal, w: roughness
+  @location(0) normRough: fvec4,
   @location(1) camRelPos: vec3<f32>,
-  @location(2) albedo: vec3<f32>,
-  // x: construct emissive glow [0..1], y: roughness, z: organic bioMask [0..1], w: bioPulse [0..1]
-  @location(3) matMeta: vec4<f32>,
-  @location(4) accentRgb: vec3<f32>,
+  // rgb: linear albedo, w: construct emissive glow [0..1]
+  @location(2) albedoGlow: fvec4,
+  // rgb: pre-pulsed province-tinted dusk/night bioluminescence radiance (scaled by twilight in FS)
+  @location(3) bioEmit: fvec3,
 };
 
 fn animateLocalPos(
@@ -135,9 +136,16 @@ fn vsFauna(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let absH = inst.posScale.z;
 
   // Smooth horizon scale taper in outer 12% of draw distance; cull collapsed instances in VS so FS has no discard.
-  let approxDist = length(vec3<f32>(ds0, du0, absH - frame.cameraRing.z));
+  let dz0 = absH - frame.cameraRing.z;
+  let approxDistSq = ds0 * ds0 + du0 * du0 + dz0 * dz0;
   let drawDist = max(50.0, faunaParams.config.z);
-  let distFade = 1.0 - smoothstep(drawDist * 0.88, drawDist, approxDist);
+  let fadeStart = drawDist * 0.88;
+  var distFade = 1.0;
+  if (approxDistSq >= drawDist * drawDist) {
+    distFade = 0.0;
+  } else if (approxDistSq > fadeStart * fadeStart) {
+    distFade = 1.0 - smoothstep(fadeStart, drawDist, sqrt(approxDistSq));
+  }
 
   var out: VOut;
   if (distFade <= 0.01) {
@@ -180,8 +188,8 @@ fn vsFauna(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let worldH = absH + pz;
 
   // Combine camera-relative cylinder transform and normal tangent rotation into one trig evaluation.
-  let R = max(1000.0, frame.ring.x);
-  let theta = worldDs / R;
+  let invR = 1.0 / max(1000.0, frame.ring.x);
+  let theta = worldDs * invR;
   let halfTheta = 0.5 * theta;
   let s1 = sincSafe(theta);
   let s2 = sincSafe(halfTheta);
@@ -205,20 +213,13 @@ fn vsFauna(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
     nRot.x * sinTheta + nRot.z * cosTheta,
   );
   let nLenSq = dot(rotNorm, rotNorm);
-  let nLen = sqrt(nLenSq);
   let worldNormal = select(
     vec3<f32>(0.0, 0.0, 1.0),
     rotNorm * inverseSqrt(max(nLenSq, 1e-12)),
-    nLen > 1e-6,
+    nLenSq > 1e-12,
   );
 
   let tone = clamp(in.posTone.w, 0.0, 1.0);
-  out.clipPos = frame.viewProj * vec4<f32>(camRelPos, 1.0);
-  out.worldNormal = worldNormal;
-  out.camRelPos = camRelPos;
-  out.albedo = mix(inst.baseAspect.rgb, inst.accentPlan.rgb, tone);
-  out.accentRgb = inst.accentPlan.rgb;
-
   let constructGlow = select(0.0, clamp((tone - 0.82) * 5.5, 0.0, 1.0), planId == 4);
   let rough = select(0.58, 0.32, planId == 2 || planId == 4);
   // High-accent dorsal crests, wingtip filaments, shoaler flanks, and carapace ridges glow softly at dusk/night.
@@ -229,26 +230,37 @@ fn vsFauna(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
     0.74 + 0.26 * sin(faunaParams.config.x * 1.5707963 * motionScale + phaseOffset * 1.7),
     motionScale > 0.01,
   );
-  out.matMeta = vec4<f32>(constructGlow, rough, bioMask, bioPulse);
+  let bioTint = mix(inst.accentPlan.rgb * 1.85 + vec3<f32>(0.06, 0.20, 0.26), vec3<f32>(0.24, 0.92, 0.98), 0.28);
+
+  out.clipPos = frame.viewProj * vec4<f32>(camRelPos, 1.0);
+  out.normRough = fvec4(fvec3(worldNormal), ff16(rough));
+  out.camRelPos = camRelPos;
+  out.albedoGlow = fvec4(
+    fvec3(mix(inst.baseAspect.rgb, inst.accentPlan.rgb, tone)),
+    ff16(constructGlow),
+  );
+  out.bioEmit = fvec3(bioTint * (bioMask * bioPulse * 1.25));
   return out;
 }
 
 @fragment
 fn fsFauna(in: VOut) -> @location(0) vec4<f32> {
   // All creature geometry facets carry outward unit normals normalized in vsFauna.
-  let N = in.worldNormal;
+  let N = in.normRough.xyz;
+  let albedo = in.albedoGlow.rgb;
+  let glow = in.albedoGlow.w;
+  let rough = in.normRough.w;
   let distSq = dot(in.camRelPos, in.camRelPos);
   let invDist = inverseSqrt(max(distSq, 1e-8));
   let distM = distSq * invDist;
-  let V = -in.camRelPos * invDist;
+  let V = fvec3(-in.camRelPos * invDist);
 
   let sunLenSq = dot(frame.sunDir.xyz, frame.sunDir.xyz);
-  let sunLen = sqrt(sunLenSq);
-  let L = select(
+  let L = fvec3(select(
     vec3<f32>(0.0, 0.0, 1.0),
     frame.sunDir.xyz * inverseSqrt(max(sunLenSq, 1e-12)),
-    sunLen > 1e-6,
-  );
+    sunLenSq > 1e-12,
+  ));
   let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
   let sunCol = frame.sunColor.rgb;
 
@@ -260,35 +272,33 @@ fn fsFauna(in: VOut) -> @location(0) vec4<f32> {
     ao = ambientAt(screenUv, 1.0, distM);
   }
 
-  let rawNdotL = dot(N, L);
+  let rawNdotL = f32(dot(N, L));
   var direct = vec3<f32>(0.0);
   if (sunVis > 1e-5 && rawNdotL > -0.35) {
-    let sh = shadowAt(in.camRelPos, N);
+    let sh = shadowAt(in.camRelPos, vec3<f32>(N));
     if (sh > 0.0) {
       let ndotl = max(rawNdotL, 0.0);
       // Subtle wrap + fresnel scatter so curved carapace/fur silhouettes remain legible in shade.
       let wrap = max(0.0, (rawNdotL + 0.35) * (1.0 / 1.35));
-      direct = in.albedo * sunCol * ((ndotl * 1.85 + wrap * 0.25) * sunVis * sh);
+      direct = vec3<f32>(albedo) * sunCol * ((ndotl * 1.85 + wrap * 0.25) * sunVis * sh);
     }
   }
 
-  let upFactor = 0.5 + 0.5 * N.z;
-  let skyCol = max(sunCol * (0.28 * sunVis), vec3<f32>(0.035, 0.048, 0.072));
-  let groundBounce = vec3<f32>(0.06, 0.055, 0.045) * (0.3 + 0.7 * sunVis);
+  let sunVisH = ff16(sunVis);
+  let upFactor = ff16(0.5) + ff16(0.5) * N.z;
+  let skyCol = max(fvec3(sunCol) * (ff16(0.28) * sunVisH), fvec3(ff16(0.035), ff16(0.048), ff16(0.072)));
+  let groundBounce = fvec3(ff16(0.06), ff16(0.055), ff16(0.045)) * (ff16(0.3) + ff16(0.7) * sunVisH);
   let hemi = mix(groundBounce, skyCol, upFactor);
 
   // Subtle view-dependent rim sheen scaled by roughness (sleeker for shoaler/construct).
-  let omv = clamp(1.0 - max(dot(N, V), 0.0), 0.0, 1.0);
+  let omv = clamp(ff16(1.0) - max(dot(N, V), ff16(0.0)), ff16(0.0), ff16(1.0));
   let fresnel = omv * omv * omv;
-  let rimAmt = (1.0 - in.matMeta.y) * 0.22 * fresnel;
-  let constructEmissive = select(vec3<f32>(0.0), in.albedo * (in.matMeta.x * 1.45), in.matMeta.x > 0.01);
-
+  let rimAmt = (ff16(1.0) - rough) * ff16(0.22) * fresnel;
+  let emissive = select(fvec3(ff16(0.0)), albedo * (glow * ff16(1.45)), glow > ff16(0.01));
   // Dusk/night province-tinted bioluminescent markings: 0 in midday sun, blooms softly in twilight/eclipse/night.
-  let twilight = clamp(1.0 - sunVis * smoothstep(-0.02, 0.24, L.z), 0.0, 1.0);
-  let bioAmt = in.matMeta.z * in.matMeta.w * twilight;
-  let bioTint = mix(in.accentRgb * 1.85 + vec3<f32>(0.06, 0.20, 0.26), vec3<f32>(0.24, 0.92, 0.98), 0.28);
-  let bioEmissive = select(vec3<f32>(0.0), bioTint * (bioAmt * 1.25), bioAmt > 0.005);
+  let twilight = clamp(ff16(1.0) - sunVisH * smoothstep(ff16(-0.02), ff16(0.24), L.z), ff16(0.0), ff16(1.0));
+  let bioEmissive = in.bioEmit * twilight;
 
-  let color = in.albedo * hemi * ao + direct + skyCol * rimAmt + constructEmissive + bioEmissive;
+  let color = vec3<f32>(albedo * hemi * ff16(ao) + skyCol * rimAmt + emissive + bioEmissive) + direct;
   return vec4<f32>(max(color, vec3<f32>(0.0)), 1.0);
 }

@@ -8,6 +8,7 @@ import {
 } from '@arcward/content';
 import {
   CIRC_QUANTUM_M,
+  CYLINDER_CIRC_QUANTUM_M,
   floorMod,
   type MaterialId,
   type RingKey,
@@ -401,7 +402,9 @@ export function ringContext(spec: RingSpec): RingContext {
     throw new RangeError('ringContext: spec.gen must be a non-empty string');
   }
   const c = spec.circumferenceM;
-  const quanta = c / CIRC_QUANTUM_M;
+  const isCylinder = spec.ends === 'caps';
+  const quantumM = isCylinder ? CYLINDER_CIRC_QUANTUM_M : CIRC_QUANTUM_M;
+  const quanta = c / quantumM;
   const tilesAround0 = c / TILE_BASE_M;
   if (
     !Number.isFinite(c) ||
@@ -410,7 +413,7 @@ export function ringContext(spec: RingSpec): RingContext {
     !Number.isSafeInteger(tilesAround0)
   ) {
     throw new RangeError(
-      `ringContext: circumference ${c} m must be a positive safe-integer multiple of CIRC_QUANTUM_M (${CIRC_QUANTUM_M})`,
+      `ringContext: circumference ${c} m must be a positive safe-integer multiple of ${isCylinder ? 'CYLINDER_CIRC_QUANTUM_M' : 'CIRC_QUANTUM_M'} (${quantumM})`,
     );
   }
   if (!Number.isFinite(spec.widthM) || spec.widthM <= 0) {
@@ -435,7 +438,9 @@ export function ringContext(spec: RingSpec): RingContext {
   const builderBandPhase = toUnit(hash2(builderParamSeed, 2, 0)) * TWO_PI;
   const builderBandAmp = 0.16 + toUnit(hash2(builderParamSeed, 3, 0)) * 0.2;
 
-  const builderCellM = Math.max(32768, spec.widthM * 0.5);
+  const builderCellM = isCylinder
+    ? Math.max(4096, Math.min(32768, spec.widthM * 0.25))
+    : Math.max(32768, spec.widthM * 0.5);
   const builderPeriodS = Math.max(4, Math.min(4096, Math.round(c / builderCellM)));
   const builderOctaves: Octaves = {
     octaves: BUILDER_OCTAVE_COUNT,

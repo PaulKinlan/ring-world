@@ -242,8 +242,11 @@ describe('FaunaPass (WebGPU, #1304, ?flags=fauna)', () => {
     if (!adapter) return t.skip();
 
     const hasTimestamps = adapter.features.has('timestamp-query');
+    const requiredFeatures: GPUFeatureName[] = [];
+    if (hasTimestamps) requiredFeatures.push('timestamp-query');
+    if (adapter.features.has('shader-f16')) requiredFeatures.push('shader-f16');
     const device = await adapter.requestDevice(
-      hasTimestamps ? { requiredFeatures: ['timestamp-query'] } : {},
+      requiredFeatures.length > 0 ? { requiredFeatures } : {},
     );
     const ring = debugRing();
     const pass = createFaunaPass() as FaunaPass;

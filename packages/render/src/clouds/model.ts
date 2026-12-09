@@ -9,8 +9,16 @@
 
 /** Extinction per metre of path at density 1. */
 export const CLOUD_SIGMA_PER_M = 0.045;
-/** The march stops here; density fades out over the last 40% of it. */
+/** The march stops here at eye level; density fades out over the last ~50% of it. */
 export const CLOUD_MAX_DISTANCE_M = 70_000;
+/** Altitude above which cloud horizon reach starts expanding for flying views (metres). */
+export const CLOUD_FLY_ALT_START_M = 20;
+/** Altitude at which cloud horizon reach achieves its full flying span (metres). */
+export const CLOUD_FLY_ALT_FULL_M = 1_500;
+/** Extended flying cloud march distance on Small/Great rings (metres, > 2x eye-level). */
+export const CLOUD_FLY_MAX_DISTANCE_M = 150_000;
+/** Quantization step for expanded 2D weather window so smooth climbs avoid per-frame re-bakes. */
+export const CLOUD_WEATHER_EXTENT_STEP_M = 32_000;
 /** Powder term: `1 - exp(-density * sigma * CLOUD_POWDER_M)`. */
 export const CLOUD_POWDER_M = 220;
 /** First step towards the star, and how much each next step grows. */
@@ -454,6 +462,66 @@ export function cloudMarchStepConfig(
     Math.max(1, Math.trunc(CLOUD_EMPTY_FAST_MAX_JUMP_M / Math.max(dtM, 1))),
   );
   return { effectiveSteps, dtM, maxCloudEmptyStride, maxFastSkipStride };
+}
+
+export interface CloudHorizonRange {
+  readonly maxDistM: number;
+  readonly fadeStartM: number;
+  readonly fadeEndM: number;
+  readonly horizonDissolve: number;
+  readonly weatherExtentM: number;
+  readonly flyFactor: number;
+}
+
+/**
+ * Computes altitude-adaptive cloud horizon reach and aerial fade parameters.
+ * Strictly invariant (`maxDistM = 70 km`, `horizonDissolve = 0`, `weatherExtentM = base`) at
+ * eye level (`camHM <= 20 m`), and smoothly expands up to `150 km` (capped at `0.12 * R` on
+ * tiny ringlets to keep parabolic shell height accurate) when flying so the cloud deck stretches
+ * naturally across the Ringworld horizon instead of terminating in a foreground strip.
+ */
+export function cloudHorizonRange(
+  camHM: number,
+  ringRadiusM: number,
+  baseWeatherExtentM = 160_000,
+): CloudHorizonRange {
+  const safeBaseExtent =
+    Number.isFinite(baseWeatherExtentM) && baseWeatherExtentM > 0 ? baseWeatherExtentM : 160_000;
+  const safeCamH = Number.isFinite(camHM) ? camHM : 0;
+  if (safeCamH <= CLOUD_FLY_ALT_START_M) {
+    return {
+      maxDistM: CLOUD_MAX_DISTANCE_M,
+      fadeStartM: CLOUD_MAX_DISTANCE_M * 0.48,
+      fadeEndM: CLOUD_MAX_DISTANCE_M * 0.96,
+      horizonDissolve: 0,
+      weatherExtentM: safeBaseExtent,
+      flyFactor: 0,
+    };
+  }
+  const flyFactor = smoothstep(CLOUD_FLY_ALT_START_M, CLOUD_FLY_ALT_FULL_M, safeCamH);
+  const ringCapM =
+    Number.isFinite(ringRadiusM) && ringRadiusM > 0
+      ? Math.max(CLOUD_MAX_DISTANCE_M, Math.min(CLOUD_FLY_MAX_DISTANCE_M, ringRadiusM * 0.12))
+      : CLOUD_MAX_DISTANCE_M;
+  const maxDistM = CLOUD_MAX_DISTANCE_M + (ringCapM - CLOUD_MAX_DISTANCE_M) * flyFactor;
+  const fadeStartM = maxDistM * (0.48 + 0.08 * flyFactor);
+  const fadeEndM = maxDistM * (0.96 + 0.02 * flyFactor);
+  const horizonDissolve = 0.42 * flyFactor;
+  const neededExtentM = maxDistM * 2.1;
+  const weatherExtentM =
+    neededExtentM <= safeBaseExtent
+      ? safeBaseExtent
+      : safeBaseExtent +
+        Math.ceil((neededExtentM - safeBaseExtent) / CLOUD_WEATHER_EXTENT_STEP_M) *
+          CLOUD_WEATHER_EXTENT_STEP_M;
+  return {
+    maxDistM,
+    fadeStartM,
+    fadeEndM,
+    horizonDissolve,
+    weatherExtentM,
+    flyFactor,
+  };
 }
 
 /**

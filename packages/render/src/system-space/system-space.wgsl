@@ -1,29 +1,37 @@
-// High-efficiency star-centered whole-ring ray-casting pass (`?flags=system-space`, #1394).
-// Uses precomputed gate & trajectory control points, early Z-bounds rejection before trig/noise,
-// and cube-face starfield projection (zero atan2/asin or trig arc loops in fragment shader).
+// Star-centered whole-ring reveal pass (?flags=system-space, order 335, #1394).
+// Coordinate unit: 1 ring radius R (camPosR, ring = unit cylinder r=1, z in [-halfW, +halfW]).
+// Camera-invariant polynomials (roConsts), ring parameters (ringMisc, shadeMeta), and star color
+// live in @interpolate(flat) varyings evaluated once per fullscreen triangle.
 
 struct SystemSpaceUniforms {
-  camPosAlpha: vec4<f32>,
-  camRightFov: vec4<f32>,
-  camUpAspect: vec4<f32>,
-  camFwdTime: vec4<f32>,
-  starColorRadius: vec4<f32>,
-  ringGeom: vec4<f32>,
-  shadowRing: vec4<f32>,
-  miscMeta: vec4<f32>,
-  gatePos: array<vec4<f32>, 4>,
-  arcPts: array<vec4<f32>, 4>,
+  camPosAlpha: vec4<f32>,      // xyz = camPosR, w = blendAlpha
+  camRightFov: vec4<f32>,      // xyz = camRight, w = tanHalfFov
+  camUpAspect: vec4<f32>,      // xyz = camUp, w = aspect
+  camFwdTime: vec4<f32>,       // xyz = camForward, w = timeS
+  starColorRadius: vec4<f32>,  // rgb = starColorRGB, w = starR
+  ringGeom: vec4<f32>,         // x = halfWidthR, y = rimHeightR, z = breachAmt, w = oceanFrac
+  shadowRing: vec4<f32>,       // x = shadowOrbitR, y = shadowCount, z = shadowDuty, w = shadowPhase
+  miscMeta: vec4<f32>,         // x = ringSeedNorm, y = launchArcProgress, z = luminositySun, w = motionScale
+  gatePos: array<vec4<f32>, 4>,// xyz = worldPosR, w = enabled
+  arcPts: array<vec4<f32>, 4>, // xyz = worldPosR, w = brightness
 };
+
+override SS_HAS_SHADOWS: bool = true;
+override SS_HAS_BREACHES: bool = true;
+override SS_HAS_GATES: bool = true;
+override SS_HAS_ARC: bool = true;
+override SS_OPAQUE_ALPHA: bool = false;
 
 @group(0) @binding(0) var<uniform> sys: SystemSpaceUniforms;
 
 struct VsOut {
   @builtin(position) clipPos: vec4<f32>,
   @location(0) rayVec: vec3<f32>,
-  @location(1) @interpolate(flat) roConsts: vec4<f32>,
-  @location(2) @interpolate(flat) ringMisc: vec4<f32>,
-  @location(3) @interpolate(flat) starColHash: vec4<f32>,
-  @location(4) @interpolate(flat) shadeMeta: vec4<f32>,
+  @location(1) @interpolate(flat) roConsts: vec4<f32>,    // cStar, cMainCyl, cShadowCyl, roDotRo
+  @location(2) @interpolate(flat) ringMisc: vec4<f32>,    // effectiveHalfW, invHalfW, breachThresh, invCoronaSpan
+  @location(3) @interpolate(flat) starColHash: vec4<f32>, // starCol.xyz, hashSeed
+  @location(4) @interpolate(flat) shadeMeta: vec4<f32>,   // shadeMul, oceanFrac, shadowCount/TAU, rSh
+  @location(5) @interpolate(flat) surfStarCol: vec3<f32>, // starColorRGB * shadeMul
 };
 
 const TAU: f32 = 6.28318530718;
@@ -65,12 +73,14 @@ fn vs(@builtin(vertex_index) idx: u32) -> VsOut {
     sys.starColorRadius.rgb * sys.miscMeta.z,
     sys.miscMeta.x * 19.3,
   );
+  let shadeMul = clamp(sys.miscMeta.z, 0.35, 3.0);
   out.shadeMeta = vec4<f32>(
-    clamp(sys.miscMeta.z, 0.35, 3.0),
+    shadeMul,
     clamp(sys.ringGeom.w, 0.08, 0.92),
     sys.shadowRing.y / TAU,
     rSh,
   );
+  out.surfStarCol = sys.starColorRadius.rgb * shadeMul;
   return out;
 }
 
@@ -106,7 +116,6 @@ fn valueNoise2(p: vec2<f32>, hashSeed: f32) -> f32 {
   );
 }
 
-// Fast trig-free cube-projection starfield + galactic dust ribbon.
 fn starfieldColor(rd: vec3<f32>, hashSeed: f32) -> vec3<f32> {
   let ax = abs(rd.x);
   let ay = abs(rd.y);
@@ -126,13 +135,13 @@ fn starfieldColor(rd: vec3<f32>, hashSeed: f32) -> vec3<f32> {
 
   let g = uv * (28.0 / denom) + faceOffset * 28.0;
   let cell = floor(g);
-  let sub = fract(g) - 0.5;
   let rnd = hash21(cell, hashSeed);
 
   let ecliptic = max(0.0, 1.0 - abs(rd.z * 0.85 + rd.y * 0.45) * 4.5);
   var col = vec3<f32>(0.002, 0.003, 0.006) + vec3<f32>(0.011, 0.015, 0.026) * (ecliptic * ecliptic);
 
   if (rnd > 0.968) {
+    let sub = fract(g) - 0.5;
     let dSq = dot(sub, sub);
     let core = max(0.0, 1.0 - dSq * 22.0);
     let tint = mix(vec3<f32>(0.75, 0.85, 1.0), vec3<f32>(1.0, 0.88, 0.68), fract(rnd * 37.0));
@@ -142,7 +151,7 @@ fn starfieldColor(rd: vec3<f32>, hashSeed: f32) -> vec3<f32> {
 }
 
 fn isBreached(theta: f32, zNorm: f32, breachThresh: f32, hashSeed: f32) -> bool {
-  if (breachThresh <= 0.0062 || abs(zNorm) >= 0.88) {
+  if (!SS_HAS_BREACHES || breachThresh <= 0.0062 || abs(zNorm) >= 0.88) {
     return false;
   }
   let sector = floor(theta * (14.0 / TAU));
@@ -151,7 +160,7 @@ fn isBreached(theta: f32, zNorm: f32, breachThresh: f32, hashSeed: f32) -> bool 
 }
 
 fn shadowOcclusion(theta: f32, countOverTau: f32, duty: f32, phase: f32) -> f32 {
-  if (countOverTau <= 0.0) {
+  if (!SS_HAS_SHADOWS || countOverTau <= 0.0) {
     return 1.0;
   }
   let f = fract((theta - phase) * countOverTau);
@@ -170,6 +179,7 @@ fn shadeRingHit(
   breachThresh: f32,
   hashSeed: f32,
   shadeMeta: vec4<f32>,
+  starCol: vec3<f32>,
   shadowPhase: f32,
   shadowDuty: f32,
 ) -> vec4<f32> {
@@ -187,8 +197,6 @@ fn shadeRingHit(
   }
 
   let isInner = dot(rd.xy, p.xy) > 0.0;
-  let starCol = sys.starColorRadius.rgb * shadeMeta.x;
-
   if (!isInner) {
     let hull = vec3<f32>(0.032, 0.036, 0.046);
     let rimEdge = smoothstep(0.84, 0.99, abs(zNorm));
@@ -233,7 +241,6 @@ fn shadeShadowPlateHit(
   return vec4<f32>(vec3<f32>(0.014, 0.016, 0.022), hMask * plateMask);
 }
 
-// Fast trig-free ray-to-point perpendicular angular glow (tests perpSq < 1/sharp before dividing).
 fn rayPointGlow(ro: vec3<f32>, rd: vec3<f32>, pt: vec3<f32>, sharp: f32) -> f32 {
   let toPt = pt - ro;
   let proj = dot(toPt, rd);
@@ -242,18 +249,14 @@ fn rayPointGlow(ro: vec3<f32>, rd: vec3<f32>, pt: vec3<f32>, sharp: f32) -> f32 
   }
   let diff = toPt - rd * proj;
   let projSq = proj * proj;
-  let perpScaled = dot(diff, diff) * sharp;
-  if (perpScaled >= projSq) {
-    return 0.0;
-  }
-  let x = 1.0 - perpScaled / projSq;
+  let x = max(0.0, 1.0 - (dot(diff, diff) * sharp) / projSq);
   return x * x;
 }
 
 @fragment
 fn fs(in: VsOut) -> @location(0) vec4<f32> {
-  let blendAlpha = sys.camPosAlpha.w;
-  if (blendAlpha <= 0.002) {
+  let blendAlpha = select(sys.camPosAlpha.w, 1.0, SS_OPAQUE_ALPHA);
+  if (!SS_OPAQUE_ALPHA && blendAlpha <= 0.002) {
     discard;
   }
 
@@ -266,11 +269,11 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
   let invCoronaSpan = in.ringMisc.w;
   let starCol = in.starColHash.xyz;
   let hashSeed = in.starColHash.w;
-  let shadowCountOverTau = select(0.0, in.shadeMeta.z, sys.shadowRing.y >= 0.5);
+  let shadowCountOverTau = select(0.0, in.shadeMeta.z, SS_HAS_SHADOWS && sys.shadowRing.y >= 0.5);
   let shadowDuty = clamp(sys.shadowRing.z, 0.04, 0.96);
   let shadowPhase = sys.shadowRing.w;
 
-  // 1. Star intersection + fast analytic corona.
+  // 1. Star intersection + fast analytic corona using exact sqrt(dStar)/starR limb identity.
   let starR = sys.starColorRadius.w;
   let bStar = dot(ro, rd);
   let cStar = in.roConsts.x;
@@ -281,18 +284,18 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
   var bgStarCol = vec3<f32>(0.0);
 
   if (dStar >= 0.0 && bStar < 0.0) {
-    let t = -bStar - sqrt(dStar);
+    let sqrtD = sqrt(dStar);
+    let t = -bStar - sqrtD;
     if (t > 0.0) {
       tStar = t;
-      let hitN = safeNormalize3(ro + rd * t, -rd);
-      let mu = clamp(dot(hitN, -rd), 0.0, 1.0);
+      let mu = clamp(sqrtD / max(starR, 1e-6), 0.0, 1.0);
       let limb = select(0.0, pow(max(mu, 1e-6), 0.55), mu > 1e-6);
       bgStarCol = starCol * (2.6 + 1.8 * limb);
       bgOpaque = true;
     }
   }
 
-  // 2. Cylinder intersections (up to 4 positive t hits in guaranteed front-to-back order: tM0 <= tS0 <= tS1 <= tM1).
+  // 2. Unrolled cylinder intersections in exact front-to-back order (tM0 <= tS0 <= tS1 <= tM1).
   let aCylRaw = dot(rd.xy, rd.xy);
   var tM0 = -1.0;
   var tM1 = -1.0;
@@ -312,7 +315,7 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
       if (raw1 > 0.0 && raw1 < tStar && abs(ro.z + rd.z * raw1) < effectiveHalfW + max(0.0005, raw1 * 0.0022)) { tM1 = raw1; }
     }
 
-    if (shadowCountOverTau > 0.0) {
+    if (SS_HAS_SHADOWS && shadowCountOverTau > 0.0) {
       let discSh = bCylSq - aCylRaw * in.roConsts.z;
       if (discSh >= 0.0) {
         let sD = sqrt(discSh);
@@ -325,46 +328,39 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
     }
   }
 
-  // Front-to-back compositing along exact cylinder ordering (tM0 -> tS0 -> tS1 -> tM1)
-  // early-outs when opaque ring/plate blocks background & starfield.
+  // Front-to-back compositing along tM0 -> tS0 -> tS1 -> tM1, skipping hidden plates/stars cleanly.
   var color = vec3<f32>(0.0);
   var trans = 1.0;
-  let tHits = array<f32, 4>(tM0, tS0, tS1, tM1);
-  for (var k = 0u; k < 4u; k++) {
-    let tHit = tHits[k];
-    if (tHit > 0.0) {
-      var hit = vec4<f32>(0.0);
-      if (k == 0u || k == 3u) {
-        hit = shadeRingHit(
-          ro,
-          rd,
-          tHit,
-          effectiveHalfW,
-          invHalfW,
-          breachThresh,
-          hashSeed,
-          in.shadeMeta,
-          shadowPhase,
-          shadowDuty,
-        );
-      } else {
-        hit = shadeShadowPlateHit(
-          ro,
-          rd,
-          tHit,
-          effectiveHalfW,
-          shadowCountOverTau,
-          shadowDuty,
-          shadowPhase,
-        );
-      }
-      if (hit.a > 0.0) {
-        color += hit.rgb * (hit.a * trans);
-        trans *= (1.0 - hit.a);
-        if (trans <= 1e-4) {
-          break;
-        }
-      }
+  if (tM0 > 0.0) {
+    let hit = shadeRingHit(
+      ro, rd, tM0, effectiveHalfW, invHalfW, breachThresh, hashSeed, in.shadeMeta, in.surfStarCol, shadowPhase, shadowDuty,
+    );
+    if (hit.a > 0.0) {
+      color += hit.rgb * hit.a;
+      trans = 1.0 - hit.a;
+    }
+  }
+  if (SS_HAS_SHADOWS && trans > 1e-4 && tS0 > 0.0) {
+    let hit = shadeShadowPlateHit(ro, rd, tS0, effectiveHalfW, shadowCountOverTau, shadowDuty, shadowPhase);
+    if (hit.a > 0.0) {
+      color += hit.rgb * (hit.a * trans);
+      trans *= (1.0 - hit.a);
+    }
+  }
+  if (SS_HAS_SHADOWS && trans > 1e-4 && tS1 > 0.0) {
+    let hit = shadeShadowPlateHit(ro, rd, tS1, effectiveHalfW, shadowCountOverTau, shadowDuty, shadowPhase);
+    if (hit.a > 0.0) {
+      color += hit.rgb * (hit.a * trans);
+      trans *= (1.0 - hit.a);
+    }
+  }
+  if (trans > 1e-4 && tM1 > 0.0) {
+    let hit = shadeRingHit(
+      ro, rd, tM1, effectiveHalfW, invHalfW, breachThresh, hashSeed, in.shadeMeta, in.surfStarCol, shadowPhase, shadowDuty,
+    );
+    if (hit.a > 0.0) {
+      color += hit.rgb * (hit.a * trans);
+      trans *= (1.0 - hit.a);
     }
   }
 
@@ -382,15 +378,25 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
     }
   }
 
-  // 3. Precomputed trig-free Builders' Gate beacons & spinward trajectory arc points.
-  for (var g = 0u; g < 4u; g++) {
-    let gp = sys.gatePos[g];
-    if (gp.w > 0.5) {
-      color += vec3<f32>(1.0, 0.78, 0.34) * (rayPointGlow(ro, rd, gp.xyz, 1600.0) * 1.15);
+  // 3. Unrolled Builders' Gate beacons & spinward trajectory arc points (dead-code-stripped via override).
+  if (SS_HAS_GATES) {
+    var gateSum = 0.0;
+    if (sys.gatePos[0].w > 0.5) { gateSum += rayPointGlow(ro, rd, sys.gatePos[0].xyz, 1600.0); }
+    if (sys.gatePos[1].w > 0.5) { gateSum += rayPointGlow(ro, rd, sys.gatePos[1].xyz, 1600.0); }
+    if (sys.gatePos[2].w > 0.5) { gateSum += rayPointGlow(ro, rd, sys.gatePos[2].xyz, 1600.0); }
+    if (sys.gatePos[3].w > 0.5) { gateSum += rayPointGlow(ro, rd, sys.gatePos[3].xyz, 1600.0); }
+    if (gateSum > 0.0) {
+      color += vec3<f32>(1.15, 0.897, 0.391) * gateSum;
     }
-    let ap = sys.arcPts[g];
-    if (ap.w > 0.01) {
-      color += vec3<f32>(0.36, 0.78, 1.0) * (rayPointGlow(ro, rd, ap.xyz, 2200.0) * ap.w * 0.85);
+  }
+  if (SS_HAS_ARC) {
+    var arcSum = 0.0;
+    if (sys.arcPts[0].w > 0.01) { arcSum += rayPointGlow(ro, rd, sys.arcPts[0].xyz, 2200.0) * sys.arcPts[0].w; }
+    if (sys.arcPts[1].w > 0.01) { arcSum += rayPointGlow(ro, rd, sys.arcPts[1].xyz, 2200.0) * sys.arcPts[1].w; }
+    if (sys.arcPts[2].w > 0.01) { arcSum += rayPointGlow(ro, rd, sys.arcPts[2].xyz, 2200.0) * sys.arcPts[2].w; }
+    if (sys.arcPts[3].w > 0.01) { arcSum += rayPointGlow(ro, rd, sys.arcPts[3].xyz, 2200.0) * sys.arcPts[3].w; }
+    if (arcSum > 0.0) {
+      color += vec3<f32>(0.306, 0.663, 0.85) * arcSum;
     }
   }
 

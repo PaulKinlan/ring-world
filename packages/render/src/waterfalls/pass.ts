@@ -80,6 +80,37 @@ export const WATERFALLS_SHADER_WGSL = composeWgsl(
   waterfallsBodyWgsl,
 );
 
+const RIBBON_FRESNEL_F32_SNIPPET =
+  '  let ndotl = max(dot(pertN, L), 0.0);\n' +
+  '  let ndotv = max(dot(pertN, V), 0.05);\n' +
+  '  let oneMinusV = 1.0 - ndotv;\n' +
+  '  let fresnel = 0.04 + 0.96 * oneMinusV * oneMinusV * oneMinusV * (1.0 - foamMask * 0.72);';
+
+const RIBBON_FRESNEL_F16_SNIPPET =
+  '  let ndotl16 = max(dot(vec3<f16>(pertN), vec3<f16>(L)), 0.0h);\n' +
+  '  let ndotl = f32(ndotl16);\n' +
+  '  let ndotv = max(dot(vec3<f16>(pertN), vec3<f16>(V)), 0.05h);\n' +
+  '  let oneMinusV = 1.0h - ndotv;\n' +
+  '  let fresnel = f32(0.04h + 0.96h * oneMinusV * oneMinusV * oneMinusV * (1.0h - f16(foamMask) * 0.72h));';
+
+/**
+ * Builds the waterfalls WGSL module source, enabling `shader-f16` on supported hardware while
+ * preserving an identical `f32` fallback when `shader-f16` is unavailable (e.g. SwiftShader).
+ */
+export function buildWaterfallsShaderWgsl(useF16: boolean): string {
+  if (!useF16) return WATERFALLS_SHADER_WGSL;
+  return `enable f16;\n${WATERFALLS_SHADER_WGSL.replace(
+    RIBBON_FRESNEL_F32_SNIPPET,
+    RIBBON_FRESNEL_F16_SNIPPET,
+  )}`;
+}
+
+interface WaterfallsPipelineTriplet {
+  readonly ribbon: GPURenderPipeline;
+  readonly volume: GPURenderPipeline;
+  readonly billboard: GPURenderPipeline;
+}
+
 export interface WaterfallsPassStats {
   readonly registeredFeatures: number;
   readonly drawnRibbons: number;
@@ -97,6 +128,16 @@ export interface WaterfallsPassOptions {
 const PREMULTIPLIED_HDR_BLEND: GPUBlendState = {
   color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
   alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+};
+
+const WATERFALL_VERTEX_LAYOUT: GPUVertexBufferLayout = {
+  arrayStride: RIBBON_VERTEX_STRIDE_BYTES,
+  attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x4' }],
+};
+
+const WATERFALL_TARGET_STATE: GPUColorTargetState = {
+  format: SCENE_COLOR_FORMAT,
+  blend: PREMULTIPLIED_HDR_BLEND,
 };
 
 function finiteOr(v: number | undefined, fallback: number): number {
@@ -153,9 +194,15 @@ export class WaterfallsPass implements RenderPass {
   #explicitTimeS: number | null = null;
 
   #layout: GPUBindGroupLayout | null = null;
+  #pipeLayout: GPUPipelineLayout | null = null;
+  #shaderModule: GPUShaderModule | null = null;
   #ribbonPipeline: GPURenderPipeline | null = null;
   #volumePipeline: GPURenderPipeline | null = null;
   #billboardPipeline: GPURenderPipeline | null = null;
+  #baseTriplet: WaterfallsPipelineTriplet | null = null;
+  readonly #specPipes: (WaterfallsPipelineTriplet | null)[] = [null, null, null, null];
+  readonly #specPending: boolean[] = [false, false, false, false];
+  #lastHasAtmos = true;
 
   #ribbonVbo: GPUBuffer | null = null;
   #ribbonIbo: GPUBuffer | null = null;
@@ -185,6 +232,7 @@ export class WaterfallsPass implements RenderPass {
   readonly #visPool: VisibleWaterfall[] = [];
   readonly #visible: VisibleWaterfall[] = [];
   readonly #scratchLight = createLightSample();
+  readonly #scratchFeatLight = createLightSample();
   readonly #camState = {
     camTs0: 0,
     camS: 0,
@@ -326,42 +374,34 @@ export class WaterfallsPass implements RenderPass {
         ],
       });
 
+      const useF16 =
+        typeof device.features?.has === 'function' && device.features.has('shader-f16');
       const pipeLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
       const module = device.createShaderModule({
         label: 'waterfalls',
-        code: WATERFALLS_SHADER_WGSL,
+        code: buildWaterfallsShaderWgsl(useF16),
       });
-
-      const vertexLayout: GPUVertexBufferLayout = {
-        arrayStride: RIBBON_VERTEX_STRIDE_BYTES,
-        attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x4' }],
-      };
-
-      const targetState: GPUColorTargetState = {
-        format: SCENE_COLOR_FORMAT,
-        blend: PREMULTIPLIED_HDR_BLEND,
-      };
 
       const [ribbonPipeline, volumePipeline, billboardPipeline] = await Promise.all([
         device.createRenderPipelineAsync({
           label: 'waterfalls.ribbon',
           layout: pipeLayout,
-          vertex: { module, entryPoint: 'vsRibbon', buffers: [vertexLayout] },
-          fragment: { module, entryPoint: 'fsRibbon', targets: [targetState] },
+          vertex: { module, entryPoint: 'vsRibbon', buffers: [WATERFALL_VERTEX_LAYOUT] },
+          fragment: { module, entryPoint: 'fsRibbon', targets: [WATERFALL_TARGET_STATE] },
           primitive: { topology: 'triangle-list', frontFace: 'cw', cullMode: 'none' },
         }),
         device.createRenderPipelineAsync({
           label: 'waterfalls.volume',
           layout: pipeLayout,
-          vertex: { module, entryPoint: 'vsVolume', buffers: [vertexLayout] },
-          fragment: { module, entryPoint: 'fsVolume', targets: [targetState] },
+          vertex: { module, entryPoint: 'vsVolume', buffers: [WATERFALL_VERTEX_LAYOUT] },
+          fragment: { module, entryPoint: 'fsVolume', targets: [WATERFALL_TARGET_STATE] },
           primitive: { topology: 'triangle-list', frontFace: 'cw', cullMode: 'front' },
         }),
         device.createRenderPipelineAsync({
           label: 'waterfalls.billboard',
           layout: pipeLayout,
-          vertex: { module, entryPoint: 'vsBillboard', buffers: [vertexLayout] },
-          fragment: { module, entryPoint: 'fsBillboard', targets: [targetState] },
+          vertex: { module, entryPoint: 'vsBillboard', buffers: [WATERFALL_VERTEX_LAYOUT] },
+          fragment: { module, entryPoint: 'fsBillboard', targets: [WATERFALL_TARGET_STATE] },
           primitive: { topology: 'triangle-list', frontFace: 'cw', cullMode: 'none' },
         }),
       ]);
@@ -434,9 +474,18 @@ export class WaterfallsPass implements RenderPass {
       });
 
       this.#layout = layout;
+      this.#pipeLayout = pipeLayout;
+      this.#shaderModule = module;
       this.#ribbonPipeline = ribbonPipeline;
       this.#volumePipeline = volumePipeline;
       this.#billboardPipeline = billboardPipeline;
+      const baseTriplet: WaterfallsPipelineTriplet = {
+        ribbon: ribbonPipeline,
+        volume: volumePipeline,
+        billboard: billboardPipeline,
+      };
+      this.#baseTriplet = baseTriplet;
+      this.#specPipes[3] = baseTriplet;
     } catch (err) {
       if (this.#initToken === token) this.destroy();
       throw err;
@@ -640,6 +689,19 @@ export class WaterfallsPass implements RenderPass {
 
     this.#writeUniformParams(device, paramsBuf, ctx, camAbsS, timeS);
 
+    const sunLit = this.#anyDrawnFeatureSunLit(ctx, ribbonCount, timeS);
+    const specKey = (this.#lastHasAtmos ? 2 : 0) | (sunLit ? 1 : 0);
+    let activeTriplet = this.#specPipes[specKey];
+    if (!activeTriplet) {
+      if (!this.#specPending[specKey]) {
+        this.#warmSpecTriplet(specKey, this.#lastHasAtmos, sunLit);
+      }
+      activeTriplet = this.#baseTriplet;
+    }
+    const activeRibbonPipe = activeTriplet ? activeTriplet.ribbon : ribbonPipe;
+    const activeVolumePipe = activeTriplet ? activeTriplet.volume : volumePipe;
+    const activeBillboardPipe = activeTriplet ? activeTriplet.billboard : billboardPipe;
+
     // Coalesce into the open depthless post-opaque TBDR pass (Water -> Atmo -> Waterfalls -> Clouds, #1147).
     const shared = (ctx as HifiFrameContext).sharedColorPass;
     if (shared && !shared.hasDepth) {
@@ -659,9 +721,9 @@ export class WaterfallsPass implements RenderPass {
       }
       this.#drawIntoPass(
         shared.encoder,
-        ribbonPipe,
-        volumePipe,
-        billboardPipe,
+        activeRibbonPipe,
+        activeVolumePipe,
+        activeBillboardPipe,
         ribbonCount,
         volumeCount,
         billboardCount,
@@ -673,9 +735,9 @@ export class WaterfallsPass implements RenderPass {
         pass = ctx.encoder.beginRenderPass(this.#passDesc);
         this.#drawIntoPass(
           pass,
-          ribbonPipe,
-          volumePipe,
-          billboardPipe,
+          activeRibbonPipe,
+          activeVolumePipe,
+          activeBillboardPipe,
           ribbonCount,
           volumeCount,
           billboardCount,
@@ -690,6 +752,91 @@ export class WaterfallsPass implements RenderPass {
     this.#drawnVolumes = volumeCount;
     this.#drawnBillboards = billboardCount;
     this.#lastEncodeCpuMs = performance.now() - t0;
+  }
+
+  #anyDrawnFeatureSunLit(ctx: FrameContext, ribbonCount: number, timeS: number): boolean {
+    if (finiteOr(this.#scratchLight.sunVisible, 0) > 1e-4) return true;
+    const ring = ctx.ring;
+    const C = ring.circumferenceM;
+    const lightTimeS = Number.isFinite(ctx.timeS) ? ctx.timeS : timeS;
+    for (let i = 0; i < ribbonCount; i++) {
+      const f = (this.#visible[i] as VisibleWaterfall).feature;
+      const absLipS = floorMod(f.ts0 * TILE_BASE_M + f.s, C);
+      lightAtInto(ring, absLipS, f.u, lightTimeS, this.#scratchFeatLight);
+      if (finiteOr(this.#scratchFeatLight.sunVisible, 0) > 1e-4) return true;
+    }
+    return false;
+  }
+
+  #warmSpecTriplet(specKey: number, hasAtmos: boolean, sunLit: boolean): void {
+    const device = this.#device;
+    const pipeLayout = this.#pipeLayout;
+    const module = this.#shaderModule;
+    if (!device || !pipeLayout || !module) return;
+    this.#specPending[specKey] = true;
+    const token = this.#initToken;
+    const vertConsts = { WF_HAS_ATMOS: hasAtmos ? 1 : 0 };
+    const fragConsts = { WF_HAS_DEPTH: 1, WF_SUN_LIT: sunLit ? 1 : 0 };
+    Promise.all([
+      device.createRenderPipelineAsync({
+        label: 'waterfalls.ribbon',
+        layout: pipeLayout,
+        vertex: {
+          module,
+          entryPoint: 'vsRibbon',
+          buffers: [WATERFALL_VERTEX_LAYOUT],
+          constants: vertConsts,
+        },
+        fragment: {
+          module,
+          entryPoint: 'fsRibbon',
+          targets: [WATERFALL_TARGET_STATE],
+          constants: fragConsts,
+        },
+        primitive: { topology: 'triangle-list', frontFace: 'cw', cullMode: 'none' },
+      }),
+      device.createRenderPipelineAsync({
+        label: 'waterfalls.volume',
+        layout: pipeLayout,
+        vertex: {
+          module,
+          entryPoint: 'vsVolume',
+          buffers: [WATERFALL_VERTEX_LAYOUT],
+          constants: vertConsts,
+        },
+        fragment: {
+          module,
+          entryPoint: 'fsVolume',
+          targets: [WATERFALL_TARGET_STATE],
+          constants: fragConsts,
+        },
+        primitive: { topology: 'triangle-list', frontFace: 'cw', cullMode: 'front' },
+      }),
+      device.createRenderPipelineAsync({
+        label: 'waterfalls.billboard',
+        layout: pipeLayout,
+        vertex: {
+          module,
+          entryPoint: 'vsBillboard',
+          buffers: [WATERFALL_VERTEX_LAYOUT],
+          constants: vertConsts,
+        },
+        fragment: {
+          module,
+          entryPoint: 'fsBillboard',
+          targets: [WATERFALL_TARGET_STATE],
+          constants: fragConsts,
+        },
+        primitive: { topology: 'triangle-list', frontFace: 'cw', cullMode: 'none' },
+      }),
+    ])
+      .then(([ribbon, volume, billboard]) => {
+        if (this.#initToken !== token) return;
+        this.#specPipes[specKey] = { ribbon, volume, billboard };
+      })
+      .catch(() => {
+        if (this.#initToken === token) this.#specPending[specKey] = false;
+      });
   }
 
   #drawIntoPass(
@@ -765,6 +912,7 @@ export class WaterfallsPass implements RenderPass {
         : 0;
     const rawVerticalTau = skyVerticalTau(ring);
     const verticalTau = finiteOr(rawVerticalTau, 0);
+    this.#lastHasAtmos = verticalTau > 0 && airThicknessM > 0;
 
     const lightTimeS = Number.isFinite(ctx.timeS) ? ctx.timeS : timeS;
     lightAtInto(ring, camAbsS, ctx.view.u, lightTimeS, this.#scratchLight);
@@ -903,9 +1051,17 @@ export class WaterfallsPass implements RenderPass {
     this.#billboardInstBuffer = null;
     this.#volumeInstBuffer = null;
     this.#layout = null;
+    this.#pipeLayout = null;
+    this.#shaderModule = null;
     this.#ribbonPipeline = null;
     this.#volumePipeline = null;
     this.#billboardPipeline = null;
+    this.#baseTriplet = null;
+    for (let i = 0; i < 4; i++) {
+      this.#specPipes[i] = null;
+      this.#specPending[i] = false;
+    }
+    this.#lastHasAtmos = true;
     this.#bindGroup = null;
     this.#boundUniforms = null;
     this.#boundDepthView = null;

@@ -2,11 +2,14 @@
 // not part of the public API.
 
 import { ringClasses, starClasses } from '@arcward/content';
-import { CIRC_QUANTUM_M, type RingSpec } from '@arcward/core';
+import { CIRC_QUANTUM_M, CYLINDER_CIRC_QUANTUM_M, type RingSpec } from '@arcward/core';
 import { datan2, dcos, dsin } from '@arcward/detmath';
 import {
   AU_M,
+  CYLINDER_RADIUS_RANGE_M,
+  CYLINDER_WIDTH_RANGE_M,
   G0,
+  MAX_CYLINDER_BANDS,
   RIM_WALL_SCALE_HEIGHTS,
   SCALE_HEIGHT_1G_M,
   SUN_RADIUS_M,
@@ -57,18 +60,42 @@ export function specProblems(s: RingSpec): string[] {
   if (!rc) return [...p, `no ring class ${s.ringClass}`];
   if (!sc) return [...p, `no star class ${s.star.starClass}`];
 
-  const n = s.circumferenceM / CIRC_QUANTUM_M;
+  if (s.ends !== undefined && s.ends !== 'rim' && s.ends !== 'caps') {
+    p.push(`invalid ends ${String(s.ends)}`);
+  }
+  if (s.bands !== undefined) {
+    if (
+      !Number.isInteger(s.bands) ||
+      s.bands < 1 ||
+      (s.bands > 1 && (s.bands % 2 !== 0 || s.bands > MAX_CYLINDER_BANDS))
+    ) {
+      p.push(`invalid bands ${s.bands}`);
+    }
+  }
+  if (s.generator !== undefined && (typeof s.generator !== 'string' || s.generator.trim() === '')) {
+    p.push('invalid generator');
+  }
+
+  const isCylinder = s.ends === 'caps';
+  const quantumM = isCylinder ? CYLINDER_CIRC_QUANTUM_M : CIRC_QUANTUM_M;
+  const n = s.circumferenceM / quantumM;
   if (!Number.isInteger(n) || n < 1) p.push(`circumference ${s.circumferenceM} not quantised`);
   if (rel(s.radiusM, s.circumferenceM / TWO_PI) > 1e-15) p.push('radius != C / 2π');
-  if (!within(s.radiusM, rc.radiusM)) p.push(`radius ${s.radiusM} outside class`);
-  if (!within(s.widthM, rc.widthM)) p.push(`width ${s.widthM} outside class`);
+  const radiusRange = isCylinder ? CYLINDER_RADIUS_RANGE_M : rc.radiusM;
+  const widthRange = isCylinder ? CYLINDER_WIDTH_RANGE_M : rc.widthM;
+  if (!within(s.radiusM, radiusRange)) p.push(`radius ${s.radiusM} outside class`);
+  if (!within(s.widthM, widthRange)) p.push(`width ${s.widthM} outside class`);
   if (!within(s.gravityG, rc.gravityG)) p.push(`gravity ${s.gravityG} outside class`);
   const v = Math.sqrt(s.gravityG * G0 * s.radiusM);
   if (rel(s.spinMps, v) > 1e-9) p.push('spin != sqrt(g r)');
   if (rel(s.rotationS, (TWO_PI * s.radiusM) / v) > 1e-9) p.push('rotation != 2πr / v');
-  if (!within(s.rimWallHeightM, rc.rimWallHeightM)) p.push('rim wall outside class');
-  if (s.rimWallHeightM < (RIM_WALL_SCALE_HEIGHTS * SCALE_HEIGHT_1G_M) / s.gravityG) {
-    p.push('rim wall too low to hold the air');
+  if (isCylinder) {
+    if (rel(s.rimWallHeightM, s.radiusM) > 1e-9) p.push('cylinder end-cap height != radius');
+  } else {
+    if (!within(s.rimWallHeightM, rc.rimWallHeightM)) p.push('rim wall outside class');
+    if (s.rimWallHeightM < (RIM_WALL_SCALE_HEIGHTS * SCALE_HEIGHT_1G_M) / s.gravityG) {
+      p.push('rim wall too low to hold the air');
+    }
   }
 
   if (!within(s.star.luminositySun, sc.luminositySun)) p.push('luminosity outside star class');

@@ -13,13 +13,15 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 const STYLE_CSS = `
 .aw-trials-root {
   position: fixed;
-  left: 1rem;
-  top: 1rem;
-  z-index: 9;
+  left: 50%;
+  top: 60px;
+  transform: translateX(-50%);
+  z-index: 12;
   font: 13px/1.35 system-ui, -apple-system, sans-serif;
   color: #f4f6f8;
   pointer-events: none;
   display: grid;
+  justify-items: center;
   gap: 0.45rem;
 }
 html.aw-clean .aw-trials-root,
@@ -238,6 +240,7 @@ export function createFlightTrialsUi(doc: Document, cb: FlightTrialsUiCallbacks)
 
   const root = makeEl(doc, 'div', {
     class: 'aw-trials-root',
+    'data-panel': 'flight-trials',
     'data-flight-trials': 'root',
   });
   const onRootKeyDown = (ev: KeyboardEvent): void => {

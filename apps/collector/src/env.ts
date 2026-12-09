@@ -20,4 +20,6 @@ export interface Env {
   AE_API_TOKEN?: string;
   /** Workers Analytics Engine dataset queried in production (`arcward_obs`). */
   AE_DATASET?: string;
+  /** Optional comma-separated Bearer tokens guarding `POST /mcp` Remote Headless MCP tool calls. */
+  MCP_API_TOKENS?: string;
 }

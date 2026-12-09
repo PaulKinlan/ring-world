@@ -23,6 +23,9 @@ struct SkirtUniforms {
 
 override ANGULAR_SEGS: u32 = 160u;
 override RADIAL_RINGS: u32 = 32u;
+override SKIRT_USE_SPEC: bool = false;
+override SKIRT_HAS_AIR: bool = true;
+override SKIRT_HAS_WATER: bool = true;
 
 const SKIRT_TWO_PI: f32 = 6.283185307179586;
 const SKIRT_PI: f32 = 3.141592653589793;
@@ -44,7 +47,7 @@ struct PrepassVOut {
   @location(0) uv: vec2<f32>,
   @location(1) distNorm: f32,
   @location(2) cylCosSin: vec2<f32>,
-  @location(3) prevClip: vec4<f32>,
+  @location(3) prevUvW: vec3<f32>,
 };
 
 struct SkirtPrepassOut {
@@ -79,11 +82,11 @@ fn skirtVertexSlopes(uv: vec2<f32>) -> vec2<f32> {
   let hD = textureSampleLevel(overviewHeights, overviewSampler, uv - vec2<f32>(0.0, invH), 0.0).r;
   let hU = textureSampleLevel(overviewHeights, overviewSampler, uv + vec2<f32>(0.0, invH), 0.0).r;
   // Physical 2-texel span (metres) along circumference (s) and ring width (u).
-  let spanS = max(2.0 * invW / max(skirt.ring.x, 1e-12), 64.0);
-  let spanU = max(4.0 * invH / max(skirt.ring.y, 1e-12), 64.0);
+  let invSpanS = 1.35 / max(2.0 * invW / max(skirt.ring.x, 1e-12), 64.0);
+  let invSpanU = 1.35 / max(4.0 * invH / max(skirt.ring.y, 1e-12), 64.0);
   return vec2<f32>(
-    clamp(((hL - hR) / spanS) * 1.35, -0.65, 0.65),
-    clamp(((hD - hU) / spanU) * 1.35, -0.65, 0.65),
+    clamp((hL - hR) * invSpanS, -0.65, 0.65),
+    clamp((hD - hU) * invSpanU, -0.65, 0.65),
   );
 }
 
@@ -108,9 +111,9 @@ fn computeSkirtVert(vid: u32) -> VOut {
   let ai = vid % stride;
   let ri = vid / stride;
 
-  let t = f32(ri) / f32(RADIAL_RINGS);
+  let t = f32(ri) * (1.0 / f32(RADIAL_RINGS));
   let r = skirt.radial.x * exp(t * skirt.radial.y);
-  let angle = (f32(ai) / f32(ANGULAR_SEGS)) * SKIRT_TWO_PI;
+  let angle = f32(ai) * (SKIRT_TWO_PI / f32(ANGULAR_SEGS));
   let ds = cos(angle) * r;
   let uLo = min(skirt.cam.z, skirt.cam.w);
   let uHi = max(skirt.cam.z, skirt.cam.w);
@@ -121,13 +124,16 @@ fn computeSkirtVert(vid: u32) -> VOut {
   let uv = vec2<f32>(sNorm, uNorm * 0.5 + 0.5);
 
   let rawH = textureSampleLevel(overviewHeights, overviewSampler, uv, 0.0).r;
-  let waterMask = textureSampleLevel(overviewAlbedo, overviewSampler, uv, 0.0).a;
-  let surfH = select(rawH, max(rawH, skirt.ring.w), waterMask > 0.5);
+  var surfH = rawH;
+  if (!SKIRT_USE_SPEC || SKIRT_HAS_WATER) {
+    let waterMask = textureSampleLevel(overviewAlbedo, overviewSampler, uv, 0.0).a;
+    surfH = select(rawH, max(rawH, skirt.ring.w), waterMask > 0.5);
+  }
   let biasM = skirt.radial.z + min(r, SKIRT_BIAS_MAX_R_M) * skirt.radial.w;
   let finalH = surfH - biasM;
 
-  let ringR = max(1000.0, frame.ring.x);
-  let theta = ds / ringR;
+  let invRingR = 1.0 / max(1000.0, frame.ring.x);
+  let theta = ds * invRingR;
   let halfTheta = 0.5 * theta;
   let s1 = skirtSincSafe(theta);
   let s2 = skirtSincSafe(halfTheta);
@@ -167,16 +173,20 @@ fn vsPrepass(@builtin(vertex_index) vid: u32) -> PrepassVOut {
   out.uv = base.uv;
   out.distNorm = base.distNorm;
   out.cylCosSin = base.cylCosSin;
-  out.prevClip = frame.prevViewProj * vec4<f32>(base.camRelPos, 1.0);
+  let pc = frame.prevViewProj * vec4<f32>(base.camRelPos, 1.0);
+  out.prevUvW = vec3<f32>(0.5 * (pc.w + pc.x), 0.5 * (pc.w - pc.y), pc.w);
   return out;
 }
 
 @fragment
 fn fsPrepass(in: PrepassVOut) -> SkirtPrepassOut {
-  let maxMip = max(skirt.tex.z, 0.0);
-  let lod = clamp(in.distNorm * maxMip * 0.75, 0.0, maxMip);
-  let waterMask = textureSampleLevel(overviewAlbedo, overviewSampler, in.uv, lod).a;
-  let waterWeight = skirtWaterWeight(waterMask);
+  var waterWeight: f32 = 0.0;
+  if (!SKIRT_USE_SPEC || SKIRT_HAS_WATER) {
+    let maxMip = max(skirt.tex.z, 0.0);
+    let lod = clamp(in.distNorm * maxMip * 0.75, 0.0, maxMip);
+    let waterMask = textureSampleLevel(overviewAlbedo, overviewSampler, in.uv, lod).a;
+    waterWeight = skirtWaterWeight(waterMask);
+  }
   // Horizon skirt sits >= 256 m (well beyond GTAO 220 m and contact-shadow 45 m fades),
   // so cylinder-up normal avoids 4 overviewHeights fetches per fragment (#794); `cylCosSin`
   // is unit `(cosTheta, sinTheta)` directly.
@@ -187,10 +197,8 @@ fn fsPrepass(in: PrepassVOut) -> SkirtPrepassOut {
   let curUv =
     in.pos.xy * frame.internalSize.zw - vec2<f32>(frame.jitter.x * 0.5, -frame.jitter.y * 0.5);
   var motionUv = vec2<f32>(2.0, 2.0);
-  if (in.prevClip.w > 1e-6) {
-    let prevNdc = in.prevClip.xy / in.prevClip.w;
-    let prevUv = vec2<f32>(prevNdc.x * 0.5 + 0.5, 0.5 - prevNdc.y * 0.5);
-    motionUv = curUv - prevUv;
+  if (in.prevUvW.z > 1e-6) {
+    motionUv = curUv - in.prevUvW.xy * (1.0 / in.prevUvW.z);
   }
 
   var out: SkirtPrepassOut;
@@ -205,69 +213,81 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let lod = clamp(in.distNorm * maxMip * 0.75, 0.0, maxMip);
   let ov = textureSampleLevel(overviewAlbedo, overviewSampler, in.uv, lod);
   let albedo = ov.rgb;
-  let waterWeight = skirtWaterWeight(ov.a);
+  let waterWeight = select(0.0, skirtWaterWeight(ov.a), !SKIRT_USE_SPEC || SKIRT_HAS_WATER);
 
-  let n = skirtWorldNormalFromSlopes(in.slopeSU, waterWeight, in.cylCosSin);
   let sunDir = frame.sunDir.xyz;
   let sunVis = max(frame.sunDir.w, 0.0);
-  let ndl = max(dot(n, sunDir), 0.0);
-  let skyLight = clamp(sunDir.z * 2.5 + 0.18, 0.0, 1.0) * sunVis;
-  let sunTerm = frame.sunColor.rgb * (sunVis * (0.16 + 0.84 * ndl) * 1.1);
-  let skyBounce = skirt.tint.xyz * (skyLight * 0.14 * skirt.tex.w);
+  let hasAir = select(skirt.tex.w, select(0.0, 1.0, SKIRT_HAS_AIR), SKIRT_USE_SPEC);
   let nightFill = vec3<f32>(0.008, 0.011, 0.018);
+  var skyLight: f32 = 0.0;
+  var totalLight = nightFill;
+  if (sunVis > 0.0) {
+    let n = skirtWorldNormalFromSlopes(in.slopeSU, waterWeight, in.cylCosSin);
+    let ndl = max(dot(n, sunDir), 0.0);
+    skyLight = clamp(sunDir.z * 2.5 + 0.18, 0.0, 1.0) * sunVis;
+    let sunTerm = frame.sunColor.rgb * (sunVis * (0.16 + 0.84 * ndl) * 1.1);
+    let skyBounce = skirt.tint.xyz * (skyLight * 0.14 * hasAir);
+    totalLight = sunTerm + skyBounce + nightFill;
+  }
 
   // Output un-hazed linear scene radiance matching TerrainPass so AtmospherePass applies haze once.
-  let landColor = albedo * (sunTerm + skyBounce + nightFill);
+  let landColor = albedo * totalLight;
   var colour = landColor;
 
   // Seamless reflective ocean horizon beyond WaterPass (14-16 km) out to 280 km:
   // grazing Schlick Fresnel sky reflection + horizon lift + distance-broadened GGX sun glint.
-  if (waterWeight > 0.001) {
+  if ((!SKIRT_USE_SPEC || SKIRT_HAS_WATER) && waterWeight > 0.001) {
     let dist2 = dot(in.camRelPos, in.camRelPos);
     let V = -in.camRelPos * inverseSqrt(max(dist2, 1.0));
     let nw = vec3<f32>(-in.cylCosSin.y, 0.0, in.cylCosSin.x);
-    let ndotv = clamp(dot(nw, V), 0.001, 1.0);
+    let rawNdotV = dot(nw, V);
+    let ndotv = clamp(rawNdotV, 0.001, 1.0);
     let omv = 1.0 - ndotv;
     let omv2 = omv * omv;
     let fresnel = 0.02 + 0.98 * (omv2 * omv2 * omv);
 
-    let R = 2.0 * dot(nw, V) * nw - V;
-    let rUp = clamp(dot(R, nw), 0.0, 1.0);
-    let omr = max(1.0 - rUp, 0.0);
-    let horizonLift = select(0.0, pow(max(omr, 1e-6), 2.2), omr > 1e-6);
-    // Calibrated to match WaterPass sky probe & TerrainPass distant ocean reflection (#1319)
-    // without over-bright pale-cyan horizon boost or glowing night water.
-    let skyZen = skirt.tint.xyz * 0.52;
-    let skyHor = mix(vec3<f32>(0.54, 0.64, 0.80), skirt.tint.xyz * 1.05, 0.50);
-    let skyBase = mix(skyZen, skyHor, horizonLift);
-    let sunDot = max(dot(R, sunDir), 0.0);
-    let sunDot2 = sunDot * sunDot;
-    let sunFwd = (sunDot2 * sunDot2 * sunDot2) * sunVis;
-    let sunTint = mix(vec3<f32>(1.0), frame.sunColor.rgb, 0.45);
-    let skyReflDay =
-      (skyBase * sunTint * (0.14 + 0.86 * skyLight) + frame.sunColor.rgb * (sunFwd * 0.28)) *
-      skirt.tex.w;
     let skyReflNight = mix(
       vec3<f32>(0.004, 0.006, 0.011),
       vec3<f32>(0.008, 0.012, 0.022),
-      skirt.tex.w,
+      hasAir,
     );
-    let skyRefl = mix(skyReflNight, skyReflDay, smoothstep(0.0, 0.15, sunVis));
-
-    let ndotlW = max(dot(nw, sunDir), 0.0);
+    var skyRefl = skyReflNight;
     var waterGlint = vec3<f32>(0.0);
-    if (ndotlW > 1e-4 && sunVis > 1e-4) {
-      let hv = sunDir + V;
-      let hv2 = dot(hv, hv);
-      if (hv2 > 1e-8) {
-        let H = hv * inverseSqrt(hv2);
-        let ndoth = max(dot(nw, H), 0.0);
-        let roughW = mix(0.14, 0.28, in.distNorm);
-        let a = roughW * roughW;
-        let a2 = a * a;
-        let denom = ndoth * ndoth * (a2 - 1.0) + 1.0;
-        let ggxD = a2 / (SKIRT_PI * denom * denom);
-        waterGlint = frame.sunColor.rgb * (min(ggxD * fresnel * ndotlW * 0.40, 4.0) * sunVis);
+    if (sunVis > 0.0) {
+      if (!SKIRT_USE_SPEC || SKIRT_HAS_AIR) {
+        let R = (2.0 * rawNdotV) * nw - V;
+        let rUp = clamp(dot(R, nw), 0.0, 1.0);
+        let omr = max(1.0 - rUp, 0.0);
+        let horizonLift = select(0.0, pow(max(omr, 1e-6), 2.2), omr > 1e-6);
+        // Calibrated to match WaterPass sky probe & TerrainPass distant ocean reflection (#1319)
+        // without over-bright pale-cyan horizon boost or glowing night water.
+        let skyZen = skirt.tint.xyz * 0.52;
+        let skyHor = mix(vec3<f32>(0.54, 0.64, 0.80), skirt.tint.xyz * 1.05, 0.50);
+        let skyBase = mix(skyZen, skyHor, horizonLift);
+        let sunDot = max(dot(R, sunDir), 0.0);
+        let sunDot2 = sunDot * sunDot;
+        let sunFwd = (sunDot2 * sunDot2 * sunDot2) * sunVis;
+        let sunTint = mix(vec3<f32>(1.0), frame.sunColor.rgb, 0.45);
+        let skyReflDay =
+          (skyBase * sunTint * (0.14 + 0.86 * skyLight) + frame.sunColor.rgb * (sunFwd * 0.28)) *
+          hasAir;
+        skyRefl = mix(skyReflNight, skyReflDay, smoothstep(0.0, 0.15, sunVis));
+      }
+
+      let ndotlW = max(dot(nw, sunDir), 0.0);
+      if (ndotlW > 1e-4 && sunVis > 1e-4) {
+        let hv = sunDir + V;
+        let hv2 = dot(hv, hv);
+        if (hv2 > 1e-8) {
+          let H = hv * inverseSqrt(hv2);
+          let ndoth = max(dot(nw, H), 0.0);
+          let roughW = mix(0.14, 0.28, in.distNorm);
+          let a = roughW * roughW;
+          let a2 = a * a;
+          let denom = ndoth * ndoth * (a2 - 1.0) + 1.0;
+          let ggxD = a2 / (SKIRT_PI * denom * denom);
+          waterGlint = frame.sunColor.rgb * (min(ggxD * fresnel * ndotlW * 0.40, 4.0) * sunVis);
+        }
       }
     }
 
