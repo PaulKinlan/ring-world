@@ -212,4 +212,33 @@ describe('verifyAccessJwt', () => {
       globalThis.fetch = origFetch;
     }
   });
+
+  it('rejects oversized tokens, crit headers, non-numeric nbf, invalid clocks, and mismatched alg JWKs', async () => {
+    await expect(verify('a'.repeat(9000))).rejects.toThrow('malformed token');
+    expect(fetches).toBe(0);
+
+    const badClock = verifyAccessJwt(
+      await sign(good()),
+      { teamDomain: TEAM, aud: AUD },
+      { now: Number.NaN, fetchKeys: async () => jwks },
+    );
+    await expect(badClock).rejects.toThrow('invalid clock');
+
+    const critHeader = enc({ alg: 'RS256', kid: 'k1', crit: ['exp'] });
+    const [, p, s] = (await sign(good())).split('.');
+    await expect(verify(`${critHeader}.${p}.${s}`)).rejects.toThrow('unsupported token');
+
+    await expect(verify(await sign({ ...good(), nbf: '9999999999' }))).rejects.toThrow(
+      'not yet valid',
+    );
+
+    const mismatchKey: Jwk = { ...(jwks[0] as Jwk), kid: 'k1', alg: 'PS256' };
+    await expect(
+      verifyAccessJwt(
+        await sign(good()),
+        { teamDomain: TEAM, aud: AUD },
+        { now: NOW, fetchKeys: async () => [mismatchKey] },
+      ),
+    ).rejects.toThrow('unknown signing key');
+  });
 });

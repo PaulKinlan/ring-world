@@ -9,9 +9,22 @@ export class RateLimiter {
   readonly refillPerSecond: number;
   readonly maxKeys: number;
   constructor(capacity: number, refillPerSecond: number, maxKeys = 10_000) {
+    if (!Number.isFinite(capacity) || capacity <= 0) {
+      throw new RangeError(
+        `RateLimiter capacity must be a positive finite number, got ${capacity}`,
+      );
+    }
+    if (!Number.isFinite(refillPerSecond) || refillPerSecond < 0) {
+      throw new RangeError(
+        `RateLimiter refillPerSecond must be a non-negative finite number, got ${refillPerSecond}`,
+      );
+    }
+    if (!Number.isFinite(maxKeys) || maxKeys < 1) {
+      throw new RangeError(`RateLimiter maxKeys must be >= 1, got ${maxKeys}`);
+    }
     this.capacity = capacity;
     this.refillPerSecond = refillPerSecond;
-    this.maxKeys = maxKeys;
+    this.maxKeys = Math.floor(maxKeys);
   }
 
   take(key: string, now: number): boolean {
@@ -32,7 +45,8 @@ export class RateLimiter {
   }
 
   #evict(now: number): void {
-    const full = this.capacity / this.refillPerSecond;
+    const full =
+      this.refillPerSecond > 0 ? this.capacity / this.refillPerSecond : Number.POSITIVE_INFINITY;
     for (const [k, b] of this.#buckets) {
       if ((now - b.at) / 1000 >= full) this.#buckets.delete(k);
     }

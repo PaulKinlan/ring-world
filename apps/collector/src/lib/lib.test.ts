@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { batch } from '../test/samples.ts';
+import { readLimited, TooLarge } from './body.ts';
 import { fingerprint, topFrames } from './fingerprint.ts';
 import {
   scrubAddress,
@@ -264,5 +265,93 @@ describe('RateLimiter', () => {
     expect(rl.take('s', Number.NaN)).toBe(true); // 0 left
     expect(rl.take('s', 5000)).toBe(false); // must NOT have gained free refill from 0 -> 5000
     expect(rl.take('s', 6000)).toBe(true); // 1 s past high-water mark refills 1 token
+  });
+
+  it('rejects non-positive or non-finite limiter parameters and handles zero refill cleanly', () => {
+    expect(() => new RateLimiter(0, 1)).toThrow(RangeError);
+    expect(() => new RateLimiter(Number.NaN, 1)).toThrow(RangeError);
+    expect(() => new RateLimiter(1, -1)).toThrow(RangeError);
+    expect(() => new RateLimiter(1, 1, 0)).toThrow(RangeError);
+
+    const fixed = new RateLimiter(1, 0, 2);
+    expect(fixed.take('a', 0)).toBe(true);
+    expect(fixed.take('b', 0)).toBe(true);
+    // Triggers eviction with refillPerSecond === 0; must clear cleanly without NaN poison.
+    expect(fixed.take('c', 1000)).toBe(true);
+    expect(fixed.take('c', 2000)).toBe(false);
+  });
+});
+
+describe('hardening guards across body, privacy, and validation', () => {
+  it('readLimited cancels oversize streams, releases the reader lock, and rejects invalid limits', async () => {
+    await expect(readLimited(new Request('https://x/'), -1)).rejects.toBeInstanceOf(TooLarge);
+    await expect(readLimited(new Request('https://x/'), Number.NaN)).rejects.toBeInstanceOf(
+      TooLarge,
+    );
+
+    let cancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(new Uint8Array(64).fill(65));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const req = new Request('https://x/', {
+      method: 'POST',
+      body: stream,
+      duplex: 'half',
+    } as RequestInit);
+    await expect(readLimited(req, 32)).rejects.toBeInstanceOf(TooLarge);
+    expect(cancelled).toBe(true);
+    expect(req.body?.locked).toBe(false);
+  });
+
+  it('rejects non-HTTP(S) schemes in scrubPageUrl, strips control chars in scrubAddress, and bounds scrubJsonValue', async () => {
+    expect(await scrubPageUrl('javascript:alert(1)')).toBeNull();
+    expect(await scrubPageUrl('data:text/html,secret@evil.example')).toBeNull();
+    expect(await scrubPageUrl('blob:https://user:pass@arcward.app/123')).toBeNull();
+    expect(
+      await scrubPageUrl('https://user:secret@arcward.app/r/amber-hollow?t=0.5&token=leak'),
+    ).toBe('https://arcward.app/r/amber-hollow?t=0.5');
+
+    expect(await scrubAddress('/r/amber-hollow\r\n?token=secret')).toBe('/r/amber-hollow');
+
+    const wideArray = Array.from({ length: 300 }, (_, i) => i);
+    const wideObj: Record<string, number> = {};
+    for (let i = 0; i < 300; i++) wideObj[`k${i}`] = i;
+    wideObj['x'.repeat(200)] = 1;
+    const scrubbed = (await scrubJsonValue({ arr: wideArray, obj: wideObj })) as {
+      arr: unknown[];
+      obj: Record<string, unknown>;
+    };
+    expect(scrubbed.arr).toHaveLength(256);
+    expect(Object.keys(scrubbed.obj)).toHaveLength(256);
+  });
+
+  it('rejects NUL bytes, control-char report types, and oversized error record strings', () => {
+    const nulBatch = batch([]);
+    nulBatch.ctx.session = 'sess\0evil';
+    expect(checkBatch(nulBatch).ok).toBe(false);
+
+    expect(checkBatch(batch([{ k: 'error', th: 'main', t: 1, msg: 'm'.repeat(16_385) }])).ok).toBe(
+      false,
+    );
+    expect(
+      checkBatch(batch([{ k: 'error', th: 'main', t: 1, msg: 'ok', stack: 's'.repeat(32_769) }]))
+        .ok,
+    ).toBe(false);
+    expect(
+      checkBatch(batch([{ k: 'error', th: 'main', t: 1, msg: 'ok', src: 'u'.repeat(4097) }])).ok,
+    ).toBe(false);
+
+    expect(checkReports([{ type: '   ', url: 'https://arcward.app/', body: null }]).ok).toBe(false);
+    expect(
+      checkReports([{ type: 'crash\nforged', url: 'https://arcward.app/', body: null }]).ok,
+    ).toBe(false);
+    expect(checkReports([{ type: 'crash', url: 'https://arcward.app/\0x', body: null }]).ok).toBe(
+      false,
+    );
   });
 });

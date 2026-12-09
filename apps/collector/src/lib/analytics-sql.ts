@@ -5,6 +5,8 @@ import type { Env } from '../env.ts';
 
 export const DEFAULT_AE_DATASET = 'arcward_obs';
 export const DEFAULT_AE_TIMEOUT_MS = 8_000;
+export const MAX_AE_TIMEOUT_MS = 60_000;
+export const MAX_SQL_STRING_LEN = 1024;
 export const AE_MAX_LIMIT = 1000;
 /** ClickHouse `DateTime` (`UInt32`) upper bound in epoch seconds (`2106-02-07T06:28:15Z`). */
 export const MAX_AE_DATETIME_S = 0xffff_ffff;
@@ -116,6 +118,9 @@ export function assertFiniteNonNegative(label: string, value: number): number {
 export function escapeSqlString(value: string): string {
   if (value.includes('\0')) {
     throw new AnalyticsSqlError('SQL string filter cannot contain NUL byte');
+  }
+  if (value.length > MAX_SQL_STRING_LEN) {
+    throw new AnalyticsSqlError(`SQL string filter exceeds ${MAX_SQL_STRING_LEN} characters`);
   }
   const escaped = value
     .replace(/\\/g, '\\\\')
@@ -248,7 +253,7 @@ export async function executeAnalyticsSql(
   }
   const timeoutMs =
     config.timeoutMs !== undefined && Number.isFinite(config.timeoutMs) && config.timeoutMs > 0
-      ? config.timeoutMs
+      ? Math.min(MAX_AE_TIMEOUT_MS, Math.max(1, Math.floor(config.timeoutMs)))
       : DEFAULT_AE_TIMEOUT_MS;
   const controller = new AbortController();
   const timer = setTimeout(
