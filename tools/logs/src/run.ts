@@ -1,5 +1,6 @@
 // Running a command against an open database: everything `pnpm logs` does except I/O.
 import type { DatabaseSync } from 'node:sqlite';
+import { formatActivityReport, queryLocalActivity } from './activity.ts';
 import { ArgError, type LogsArgs, USAGE } from './args.ts';
 import type { FollowLine } from './follow.ts';
 import {
@@ -51,6 +52,14 @@ export function runOnce(db: DatabaseSync, a: LogsArgs): string {
     case 'worlds': {
       const summary = queryLocalWorlds(db);
       return a.json ? JSON.stringify(summary) : formatWorldSummary(summary);
+    }
+    case 'activity': {
+      const report = queryLocalActivity(db, {
+        ring: a.ring,
+        author: a.author,
+        limit: a.limit,
+      });
+      return a.json ? JSON.stringify(report) : formatActivityReport(report);
     }
     default:
       throw new ArgError(USAGE);

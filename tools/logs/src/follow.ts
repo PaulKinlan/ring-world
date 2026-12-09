@@ -21,6 +21,7 @@ export function tablesFor(command: Command | undefined): Table[] {
     case 'phone-report':
       return ['events'];
     case 'worlds':
+    case 'activity':
       return [];
     default:
       return [command];

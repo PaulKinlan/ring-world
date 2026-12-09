@@ -1,4 +1,5 @@
 // `pnpm logs` arguments.
+import { type ActivityAuthorFilter, MAX_ACTIVITY_LIMIT } from './activity.ts';
 
 export const COMMANDS = [
   'errors',
@@ -8,6 +9,7 @@ export const COMMANDS = [
   'frames',
   'phone-report',
   'worlds',
+  'activity',
 ] as const;
 export type Command = (typeof COMMANDS)[number];
 
@@ -33,6 +35,10 @@ export interface LogsArgs {
   run?: string;
   /** `reports` only: a report type such as `crash`. */
   type?: string;
+  /** `activity` only: optional ring key filter. */
+  ring?: string;
+  /** `activity` only: author filter (`all` | `agent` | `human`). */
+  author?: ActivityAuthorFilter;
   /** `slow` only: a frame slower than this is over budget (ms). */
   budget: number;
   /** `--follow` only: how often to read the database (ms). */
@@ -68,6 +74,7 @@ commands
                    the newest (or the named) report from /bench/phone/, as a table
                    to paste into a pull request
   worlds           shared-world multiplayer & AI-agent health summary (/admin/api/world/summary)
+  activity         live Human vs AI Agent shared-world activity feed (/admin/api/activity)
 
 options
   --since t        only rows since t: 30s, 10m, 2h, 1d, or an ISO time
@@ -77,6 +84,8 @@ options
   --session id     only this session (one browser visit)
   --name n         events: this name, or a prefix ending in * (frame.*)
   --type t         reports: this type (crash, deprecation, ...)
+  --ring key       activity: only this shared-world ring key (e.g. island-three-banded)
+  --author who     activity: filter by actor type: all | agent | human (default all)
   --budget ms      slow: frame budget (default ${DEFAULT_BUDGET_MS})
   --raw-stack      errors: print the raw stack instead of resolved_stack
   --db file        read this D1 .sqlite file (default: $ARCWARD_LOGS_DB, else the
@@ -93,6 +102,7 @@ options
   -h, --help       this text`;
 
 const UNITS: Record<string, number> = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 };
+const VALID_RING_KEY_RE = /^[a-z0-9][a-z0-9._:-]{0,63}$/i;
 /** Node.js `setTimeout` caps signed 32-bit delays at 2^31 - 1 ms (~24.8 days); larger values wrap to 1 ms. */
 export const MAX_INTERVAL_MS = 2_147_483_647;
 
@@ -245,6 +255,22 @@ export function parseArgs(
       case '--type':
         args.type = value(a);
         break;
+      case '--ring': {
+        const ringVal = value(a).trim();
+        if (!VALID_RING_KEY_RE.test(ringVal)) {
+          throw new ArgError(`--ring: invalid ring key "${ringVal}"`);
+        }
+        args.ring = ringVal;
+        break;
+      }
+      case '--author': {
+        const authorVal = value(a).trim().toLowerCase();
+        if (authorVal !== 'all' && authorVal !== 'agent' && authorVal !== 'human') {
+          throw new ArgError(`--author: expected all, agent, or human, got "${authorVal}"`);
+        }
+        args.author = authorVal;
+        break;
+      }
       case '--raw-stack':
         args.rawStack = true;
         break;
@@ -277,6 +303,14 @@ export function parseArgs(
   if (args.remote && args.follow) throw new ArgError('--follow works only on the local database');
   if (args.follow && args.command === 'worlds') {
     throw new ArgError('worlds does not support --follow');
+  }
+  if (args.follow && args.command === 'activity') {
+    throw new ArgError('activity does not support --follow');
+  }
+  if (args.command === 'activity' && args.limit > MAX_ACTIVITY_LIMIT) {
+    throw new ArgError(
+      `--limit: activity supports at most ${MAX_ACTIVITY_LIMIT}, got ${args.limit}`,
+    );
   }
   if (args.remote && args.db) {
     if (argv.includes('--db')) throw new ArgError('--db and --remote do not go together');
