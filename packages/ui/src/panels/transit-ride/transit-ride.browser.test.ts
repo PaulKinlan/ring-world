@@ -156,6 +156,7 @@ describe('ui/panels/transit-ride Chromium (#1322)', () => {
     openBtn?.click();
     const dialog = host.querySelector<HTMLDialogElement>('dialog.aw-transit-dialog');
     expect(dialog?.open).toBe(true);
+    expect(dialog?.getAttribute('aria-modal')).toBe('true');
     expect(host.querySelectorAll('input[type="text"], textarea')).toHaveLength(0);
 
     const unlockedTab = host.querySelector<HTMLButtonElement>(

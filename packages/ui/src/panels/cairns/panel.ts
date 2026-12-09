@@ -13,15 +13,18 @@ import { formatLength } from '../../format.ts';
 import type { Panel } from '../../types.ts';
 import { type ProjectedMarker, projectRingPosInto } from '../waypoints/project.ts';
 import {
+  DEFAULT_SIGNAL_CAIRNS_COUNTS,
   DEFAULT_UI_CAIRN_PHRASE,
   directionLabel,
   distanceLabel,
+  formatPatinaPercent,
   formatPatinaState,
   formatUiCairnPhrase,
   glyphLabel,
   isValidUiCairnPhrase,
   MAX_VISIBLE_CAIRN_MARKERS,
   markerOpacityForPatina,
+  normalizeSignalCairnsPanelDetail,
   SIGNAL_CAIRNS_ACTION_EVENT,
   SIGNAL_CAIRNS_EVENT,
   SIGNAL_CAIRNS_READY_EVENT,
@@ -330,10 +333,25 @@ html.aw-clean .aw-cairn-markers-layer { display: none !important; }
   min-height: 36px;
   padding: 0.36em 0.8em;
 }
+.aw-ui button.aw-cairn-open-btn:focus-visible,
+.aw-ui button.aw-cairn-kind-btn:focus-visible,
+.aw-ui button.aw-cairn-submit:focus-visible,
+.aw-ui button.aw-cairn-cancel:focus-visible,
+.aw-cairn-inspector button:focus-visible,
+.aw-cairn-field select:focus-visible,
+.aw-cairn-open-btn:focus-visible,
+.aw-cairn-kind-btn:focus-visible,
+.aw-cairn-submit:focus-visible,
+.aw-cairn-cancel:focus-visible {
+  outline: 2px solid var(--aw-accent, #93e5ff);
+  outline-offset: 2px;
+}
 @media (prefers-reduced-motion: reduce) {
   .aw-ui button.aw-cairn-marker,
   .aw-cairn-marker,
-  .aw-cairn-dialog {
+  .aw-cairn-arrow,
+  .aw-cairn-dialog,
+  .aw-cairn-dialog::backdrop {
     transition: none;
     animation: none;
   }
@@ -368,6 +386,24 @@ html.aw-clean .aw-cairn-markers-layer { display: none !important; }
   .aw-cairn-badge,
   .aw-cairn-inspector-kind {
     color: Highlight;
+  }
+  .aw-cairn-status[data-kind="error"],
+  .aw-cairn-status[data-kind="info"] {
+    color: CanvasText;
+  }
+  .aw-ui button.aw-cairn-marker:focus-visible,
+  .aw-ui button.aw-cairn-open-btn:focus-visible,
+  .aw-ui button.aw-cairn-kind-btn:focus-visible,
+  .aw-ui button.aw-cairn-submit:focus-visible,
+  .aw-ui button.aw-cairn-cancel:focus-visible,
+  .aw-cairn-inspector button:focus-visible,
+  .aw-cairn-field select:focus-visible,
+  .aw-cairn-marker:focus-visible,
+  .aw-cairn-kind-btn:focus-visible,
+  .aw-cairn-submit:focus-visible,
+  .aw-cairn-cancel:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
 }
 `;
@@ -421,12 +457,7 @@ interface CairnMarkerSlot {
   visibleThisFrame: boolean;
 }
 
-const DEFAULT_COUNTS: SignalCairnsCounts = {
-  trail: 0,
-  maxTrail: 64,
-  beacon: 0,
-  maxBeacon: 16,
-};
+const DEFAULT_COUNTS: SignalCairnsCounts = DEFAULT_SIGNAL_CAIRNS_COUNTS;
 
 const panel: Panel = {
   id: 'cairns',
@@ -540,7 +571,7 @@ const panel: Panel = {
       inspectorEl.hidden = false;
       setText(inspectorKindEl, item.kind === 'beacon' ? 'Signal Beacon' : 'Trail Cairn');
       setText(inspectorPhraseEl, item.label);
-      const patinaPct = Math.round(Math.min(1, Math.max(0, item.patina)) * 100);
+      const patinaPct = formatPatinaPercent(item.patina);
       const distText = Number.isFinite(item.distanceM) ? formatLength(item.distanceM) : '—';
       setText(
         inspectorMetaEl,
@@ -552,14 +583,25 @@ const panel: Panel = {
       if (destroyed || !dialogEl) return;
       if (dialogEl.open) return;
       const activeEl = doc.activeElement;
-      returnFocusTo = activeEl instanceof HTMLElement ? activeEl : openBtn;
+      returnFocusTo =
+        activeEl && typeof (activeEl as HTMLElement).focus === 'function'
+          ? (activeEl as HTMLElement)
+          : openBtn;
       api.exitPointerLock?.();
       api.releaseGameInput?.();
       updateKindButtons();
       updatePreview();
-      if (typeof dialogEl.showModal === 'function') {
-        dialogEl.showModal();
+      if (dialogEl.isConnected && typeof dialogEl.showModal === 'function') {
+        try {
+          dialogEl.showModal();
+          // Only a real top-layer modal is announced as modal (#5137).
+          dialogEl.setAttribute('aria-modal', 'true');
+        } catch {
+          dialogEl.removeAttribute('aria-modal');
+          dialogEl.setAttribute('open', '');
+        }
       } else {
+        dialogEl.removeAttribute('aria-modal');
         dialogEl.setAttribute('open', '');
       }
       trailKindBtn?.focus();
@@ -568,14 +610,20 @@ const panel: Panel = {
     const closeComposer = (): void => {
       if (!dialogEl) return;
       if (dialogEl.open && typeof dialogEl.close === 'function') {
-        dialogEl.close();
+        try {
+          dialogEl.close();
+        } catch {
+          dialogEl.removeAttribute('open');
+        }
       } else {
         dialogEl.removeAttribute('open');
       }
-      if (returnFocusTo?.isConnected) {
-        returnFocusTo.focus();
-      }
+      dialogEl.removeAttribute('aria-modal');
+      const target = returnFocusTo;
       returnFocusTo = null;
+      if (!destroyed && target?.isConnected && typeof target.focus === 'function') {
+        target.focus();
+      }
     };
 
     const stopLoop = (): void => {
@@ -643,7 +691,7 @@ const panel: Panel = {
         slot.visibleThisFrame = true;
         slot.projX = projScratch.x;
         slot.projY = projScratch.y;
-        slot.projDeg = projScratch.arrowDeg;
+        slot.projDeg = Number.isFinite(projScratch.arrowDeg) ? projScratch.arrowDeg : 0;
         slot.projOff = projScratch.offScreen;
         slot.cairnId = item.id;
         setAttr(slot.button, 'data-cairn-id', item.id);
@@ -806,7 +854,7 @@ const panel: Panel = {
           visibleThisFrame: false,
         };
         button.addEventListener('click', () => {
-          if (!slot.cairnId) return;
+          if (destroyed || !slot.cairnId) return;
           selectedCairnId = slot.cairnId;
           renderInspector();
         });
@@ -830,7 +878,9 @@ const panel: Panel = {
         'Place Cairn',
         badgeEl,
       );
-      openBtn.addEventListener('click', () => openComposer());
+      openBtn.addEventListener('click', () => {
+        if (!destroyed) openComposer();
+      });
       arrivalEl = h('div', { class: 'aw-cairn-arrival', hidden: true, role: 'status' });
       frag.append(h('div', { class: 'aw-cairn-bar' }, openBtn), arrivalEl);
 
@@ -842,6 +892,7 @@ const panel: Panel = {
         'Close',
       );
       closeInspectorBtn.addEventListener('click', () => {
+        if (destroyed) return;
         selectedCairnId = null;
         renderInspector();
       });
@@ -850,6 +901,7 @@ const panel: Panel = {
 
       const trackBtn = h('button', { type: 'button', 'data-action': 'track' }, 'Track as Waypoint');
       trackBtn.addEventListener('click', () => {
+        if (destroyed) return;
         const item = findSelected();
         if (!item) return;
         dispatchAction({ type: 'track', id: item.id, pos: item.pos, label: item.label });
@@ -858,6 +910,7 @@ const panel: Panel = {
 
       const copyBtn = h('button', { type: 'button', 'data-action': 'copy' }, 'Copy Permalink');
       copyBtn.addEventListener('click', () => {
+        if (destroyed) return;
         const item = findSelected();
         if (!item) return;
         const writer =
@@ -878,6 +931,7 @@ const panel: Panel = {
 
       const removeBtn = h('button', { type: 'button', 'data-action': 'remove' }, 'Remove');
       removeBtn.addEventListener('click', () => {
+        if (destroyed) return;
         const item = findSelected();
         if (!item) return;
         dispatchAction({ type: 'remove', id: item.id });
@@ -909,6 +963,7 @@ const panel: Panel = {
         trailKindSub,
       );
       trailKindBtn.addEventListener('click', () => {
+        if (destroyed) return;
         selectedKind = 'trail';
         updateKindButtons();
         updatePreview();
@@ -922,6 +977,7 @@ const panel: Panel = {
         beaconKindSub,
       );
       beaconKindBtn.addEventListener('click', () => {
+        if (destroyed) return;
         selectedKind = 'beacon';
         updateKindButtons();
         updatePreview();
@@ -944,6 +1000,8 @@ const panel: Panel = {
         );
         select.value = initial;
         select.addEventListener('change', () => {
+          if (destroyed) return;
+          if (!(values as readonly string[]).includes(select.value)) return;
           onChange(select.value as T);
           updatePreview();
         });
@@ -1011,13 +1069,17 @@ const panel: Panel = {
       });
 
       const cancelBtn = h('button', { type: 'button', class: 'aw-cairn-cancel' }, 'Cancel');
-      cancelBtn.addEventListener('click', () => closeComposer());
+      cancelBtn.addEventListener('click', () => {
+        if (!destroyed) closeComposer();
+      });
       const closeXBtn = h(
         'button',
         { type: 'button', class: 'aw-cairn-cancel', 'aria-label': 'Close composer' },
         '✕',
       );
-      closeXBtn.addEventListener('click', () => closeComposer());
+      closeXBtn.addEventListener('click', () => {
+        if (!destroyed) closeComposer();
+      });
       const submitBtn = h('button', { type: 'submit', class: 'aw-cairn-submit' }, 'Place');
 
       const form = h(
@@ -1045,6 +1107,7 @@ const panel: Panel = {
 
       form.addEventListener('submit', (e) => {
         e.preventDefault();
+        if (destroyed) return;
         const candidate: UiCairnPhrase = {
           direction: (dirSelect?.value ?? phrase.direction) as UiCairnDirection,
           subject: (subjSelect?.value ?? phrase.subject) as UiCairnSubject,
@@ -1072,7 +1135,7 @@ const panel: Panel = {
       );
       dialogEl.addEventListener('cancel', (e) => {
         e.preventDefault();
-        closeComposer();
+        if (!destroyed) closeComposer();
       });
 
       frag.append(dialogEl);
@@ -1081,8 +1144,9 @@ const panel: Panel = {
       updatePreview();
     };
 
-    const applyEventDetail = (detail: SignalCairnsPanelDetail | undefined): void => {
+    const applyEventDetail = (rawDetail: SignalCairnsPanelDetail | undefined): void => {
       if (destroyed) return;
+      const detail = normalizeSignalCairnsPanelDetail(rawDetail);
       if (!detail?.active) {
         active = false;
         cairns = [];
@@ -1160,6 +1224,7 @@ const panel: Panel = {
     };
 
     const onCairnsEvent = (evt: Event): void => {
+      if (destroyed || !evt || typeof evt !== 'object') return;
       const detail = (evt as CustomEvent<SignalCairnsPanelDetail | undefined>).detail;
       applyEventDetail(detail);
     };
@@ -1174,6 +1239,7 @@ const panel: Panel = {
         projectMarkers();
       },
       destroy() {
+        if (destroyed) return;
         destroyed = true;
         active = false;
         eventReadView = null;
@@ -1182,6 +1248,28 @@ const panel: Panel = {
         closeComposer();
         markersLayer?.remove();
         markersLayer = null;
+        cairns = [];
+        selectedCairnId = null;
+        returnFocusTo = null;
+        slots.length = 0;
+        openBtn = null;
+        badgeEl = null;
+        arrivalEl = null;
+        inspectorEl = null;
+        inspectorKindEl = null;
+        inspectorPhraseEl = null;
+        inspectorMetaEl = null;
+        dialogEl = null;
+        trailKindBtn = null;
+        trailKindSub = null;
+        beaconKindBtn = null;
+        beaconKindSub = null;
+        dirSelect = null;
+        subjSelect = null;
+        distSelect = null;
+        glyphSelect = null;
+        previewEl = null;
+        statusEl = null;
       },
     };
   },
