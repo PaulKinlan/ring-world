@@ -13,10 +13,14 @@ import {
   A11Y_SETTINGS_EVENT_NAME,
   AUDIO_DIRECTOR_STATUS_EVENT_NAME,
   type AudioDirectorBridgeLike,
+  applySoundMixerPreset,
   classifyAcousticEnvironment,
   DEFAULT_SOUND_MIXER_STATE,
+  detectSoundMixerPreset,
+  extractDirectorTelemetry,
   loadSoundMixerState,
   normalizeSoundMixerState,
+  SOUND_MIXER_PRESETS,
   SOUND_MIXER_STORAGE_KEY,
   type StorageLike,
   shouldCloseSoundMixerOnEscape,
@@ -445,11 +449,13 @@ describe('sound-mixer (?flags=sound-mixer)', () => {
     const ctrl = attachSoundMixer({ spec } as unknown as App, { doc, win, storage });
     ctrl.setExpanded(true);
 
-    // Style clears top-center .aw-lock-hint (`top: 64px; left: 50%`) and docks right rail (`top: 112px; right: 14px`).
+    // Style clears .aw-lock-hint (`top: 64px`), PERFORMANCE (`right: 14px`), and bottom-center toasts/captions (`left: 50%`).
     const styleEl = created.find((n) => n.tag === 'style');
-    expect(styleEl?.textContent).toContain('top: 112px;');
-    expect(styleEl?.textContent).toContain('right: 14px;');
+    expect(styleEl?.textContent).toContain('bottom: 14px;');
+    expect(styleEl?.textContent).toContain('right: 372px;');
+    expect(styleEl?.textContent).toContain('flex-direction: column-reverse;');
     expect(styleEl?.textContent).not.toContain('top: 60px;');
+    expect(styleEl?.textContent).not.toContain('top: 112px;');
     expect(styleEl?.textContent).not.toContain('left: 50%;');
 
     const rootEl = created.find((n) => n.className === 'aw-sm-root');
@@ -513,6 +519,106 @@ describe('sound-mixer (?flags=sound-mixer)', () => {
       },
     } as unknown as Event);
     expect(stoppedW).toBe(true);
+
+    ctrl.stop();
+  });
+
+  it('supports all 5 curated 1-click acoustic presets, custom detection, persistence, and live audio-director engine telemetry', () => {
+    expect(SOUND_MIXER_PRESETS.map((p) => p.id)).toEqual([
+      'balanced',
+      'flight',
+      'storm',
+      'oneill',
+      'study',
+    ]);
+    expect(detectSoundMixerPreset(DEFAULT_SOUND_MIXER_STATE)).toBe('balanced');
+    expect(applySoundMixerPreset({ ...DEFAULT_SOUND_MIXER_STATE, mono: true }, 'storm').mono).toBe(
+      true,
+    );
+
+    const storage = makeMemoryStorage();
+    const listeners = new Map<string, Set<(ev: Event) => void>>();
+    const doc = {
+      addEventListener(type: string, fn: (ev: Event) => void) {
+        let set = listeners.get(type);
+        if (!set) {
+          set = new Set();
+          listeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener(type: string, fn: (ev: Event) => void) {
+        listeners.get(type)?.delete(fn);
+      },
+      dispatchEvent(ev: { type: string; detail?: unknown }) {
+        for (const fn of listeners.get(ev.type) ?? []) fn(ev as unknown as Event);
+        return true;
+      },
+    } as unknown as Document;
+
+    const categories = new Map<string, number>();
+    let masterVol = -1;
+    const bridge: AudioDirectorBridgeLike = {
+      getStatus: () => ({
+        muted: false,
+        habitat: { active: true, isEnclosedCylinder: true, rt60S: 2.4 },
+        traversal: { active: true, mode: 'glider' },
+        storm: { active: false, precipitation: 'rain', intensity: 0 },
+      }),
+      director: {
+        setMasterVolume(v) {
+          masterVol = v;
+        },
+        setCategoryGain(c, g) {
+          categories.set(c, g);
+        },
+        setMono() {},
+      },
+    };
+
+    const spec = ringSpecFromName('island-three', cylinderPresets.islandThree).spec;
+    const ctrl = attachSoundMixer({ spec } as unknown as App, {
+      doc,
+      win: null,
+      storage,
+      resolveDirector: () => bridge,
+      mountHud: false,
+    });
+
+    // Initial telemetry read from bridge.getStatus()
+    const initChips = ctrl.getTelemetry();
+    expect(initChips.find((c) => c.id === 'habitat')?.active).toBe(true);
+    expect(initChips.find((c) => c.id === 'habitat')?.detail).toBe('FDN 2.4s');
+    expect(initChips.find((c) => c.id === 'traversal')?.detail).toBe('glider');
+    expect(initChips.find((c) => c.id === 'storm')?.active).toBe(false);
+
+    // Apply Storm Immersion preset -> updates Weather & Ambience buses and persists to storage
+    const stormState = ctrl.applyPreset('storm');
+    expect(stormState.preset).toBe('storm');
+    expect(stormState.weather).toBe(1);
+    expect(masterVol).toBe(0.92);
+    expect(categories.get('weather')).toBe(1);
+    expect(loadSoundMixerState(storage).preset).toBe('storm');
+
+    // Manual slider edit transitions preset cleanly to 'custom'
+    ctrl.setChannel('weather', 0.63);
+    expect(ctrl.getState().preset).toBe('custom');
+
+    // Live audio-director status event updates Storm Front & Master Mute chips
+    doc.dispatchEvent({
+      type: AUDIO_DIRECTOR_STATUS_EVENT_NAME,
+      detail: {
+        muted: true,
+        habitat: { active: true, isEnclosedCylinder: false, rt60S: 0 },
+        traversal: { active: true, mode: 'sprint' },
+        storm: { active: true, precipitation: 'snow', intensity: 0.78 },
+      },
+    } as unknown as Event);
+    const liveChips = ctrl.getTelemetry();
+    expect(liveChips.find((c) => c.id === 'storm')?.active).toBe(true);
+    expect(liveChips.find((c) => c.id === 'storm')?.detail).toBe('snow 78%');
+    expect(liveChips.find((c) => c.id === 'mute')?.active).toBe(true);
+    expect(extractDirectorTelemetry(null, false).every((c) => !c.active)).toBe(true);
 
     ctrl.stop();
   });

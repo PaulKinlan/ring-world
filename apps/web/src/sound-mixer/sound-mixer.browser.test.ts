@@ -5,7 +5,11 @@ import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import type { App } from '../app.ts';
 import { attachSoundMixer } from './boot.ts';
-import { A11Y_SETTINGS_CHANGE_EVENT_NAME, SOUND_MIXER_STORAGE_KEY } from './model.ts';
+import {
+  A11Y_SETTINGS_CHANGE_EVENT_NAME,
+  AUDIO_DIRECTOR_STATUS_EVENT_NAME,
+  SOUND_MIXER_STORAGE_KEY,
+} from './model.ts';
 
 function parseRgba(css: string): [number, number, number, number] {
   const m = css.match(/rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:[,/\s]+([\d.]+))?\s*\)/i);
@@ -97,6 +101,44 @@ describe('sound-mixer (Chromium)', () => {
       expect(ctrl.getState().mono).toBe(true);
       expect(a11yPatches.some((p) => p.monoAudio === true)).toBe(true);
 
+      // 5 acoustic preset buttons with WCAG AA contrast + aria-live announcement
+      const presetButtons = panel?.querySelectorAll('.aw-sm-preset-btn') ?? [];
+      expect(presetButtons.length).toBe(5);
+      const stormBtn = panel?.querySelector(
+        '.aw-sm-preset-btn[data-preset="storm"]',
+      ) as HTMLButtonElement | null;
+      expect(stormBtn).not.toBeNull();
+      stormBtn?.click();
+      expect(stormBtn?.getAttribute('aria-pressed')).toBe('true');
+      expect(ctrl.getState().preset).toBe('storm');
+      const liveRegion = panel?.querySelector('.aw-sm-live[aria-live="polite"]');
+      expect(liveRegion?.textContent).toContain('Storm Immersion');
+      const stormStyle = getComputedStyle(stormBtn as HTMLElement);
+      expect(contrastRatio(stormStyle.color, panelStyle.backgroundColor)).toBeGreaterThanOrEqual(
+        4.5,
+      );
+
+      // Live engine telemetry chips update on audio-director status event
+      document.dispatchEvent(
+        new CustomEvent(AUDIO_DIRECTOR_STATUS_EVENT_NAME, {
+          detail: {
+            muted: false,
+            habitat: { active: true, isEnclosedCylinder: true, rt60S: 2.2 },
+            traversal: { active: true, mode: 'fly' },
+            storm: { active: true, precipitation: 'rain', intensity: 0.8 },
+          },
+        }),
+      );
+      const stormChip = panel?.querySelector(
+        '.aw-sm-chip[data-chip="storm"]',
+      ) as HTMLElement | null;
+      expect(stormChip?.dataset.active).toBe('true');
+      expect(stormChip?.textContent).toContain('rain 80%');
+      const chipStyle = getComputedStyle(stormChip as HTMLElement);
+      expect(contrastRatio(chipStyle.color, panelStyle.backgroundColor)).toBeGreaterThanOrEqual(
+        4.5,
+      );
+
       // Clean View hides the HUD and suppresses capture-phase Escape
       document.documentElement.classList.add('aw-clean');
       expect(getComputedStyle(root as HTMLElement).display).toBe('none');
@@ -106,10 +148,11 @@ describe('sound-mixer (Chromium)', () => {
       expect(ctrl.expanded).toBe(true);
       document.documentElement.classList.remove('aw-clean');
 
-      // Right-rail placement clears top-center .aw-lock-hint (`top: 64px; left: 50%`)
+      // Docked at bottom: 14px; right: 372px — clears .aw-lock-hint, PERFORMANCE, PRIVACY, and bottom-center toasts/captions
       const rootStyle = getComputedStyle(root as HTMLElement);
-      expect(rootStyle.top).toBe('112px');
-      expect(rootStyle.right).toBe('14px');
+      expect(rootStyle.bottom).toBe('14px');
+      expect(rootStyle.right).toBe('372px');
+      expect(rootStyle.flexDirection).toBe('column-reverse');
 
       // Capture-phase Escape yields to [aria-modal="true"], then closes cleanly when clear
       const modal = document.createElement('div');

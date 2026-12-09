@@ -12,13 +12,20 @@ import {
   AUDIO_DIRECTOR_STATUS_EVENT_NAME,
   type AudioDirectorBridgeLike,
   applyMixerToDirector,
+  applySoundMixerPreset,
   classifyAcousticEnvironment,
   DEFAULT_SOUND_MIXER_STATE,
+  extractDirectorTelemetry,
+  getSoundMixerPreset,
   loadSoundMixerState,
   normalizeSoundMixerState,
   SOUND_MIXER_CHANNELS,
   SOUND_MIXER_EVENT,
+  SOUND_MIXER_PRESETS,
   type SoundMixerChannelId,
+  type SoundMixerEngineChip,
+  type SoundMixerEngineChipId,
+  type SoundMixerPresetId,
   type SoundMixerState,
   type StorageLike,
   saveSoundMixerState,
@@ -32,11 +39,11 @@ const styleRefCounts = new WeakMap<Document, number>();
 const SOUND_MIXER_CSS = `
 .aw-sm-root {
   position: fixed;
-  top: 112px;
-  right: 14px;
+  bottom: 14px;
+  right: 372px;
   z-index: 37;
   display: flex;
-  flex-direction: column;
+  flex-direction: column-reverse;
   align-items: flex-end;
   gap: 6px;
   pointer-events: none;
@@ -65,7 +72,7 @@ const SOUND_MIXER_CSS = `
 }
 .aw-sm-panel {
   pointer-events: auto;
-  width: 288px;
+  width: 308px;
   max-width: calc(100vw - 28px);
   border: 1px solid rgba(176, 222, 255, 0.34);
   border-radius: 12px;
@@ -140,6 +147,71 @@ const SOUND_MIXER_CSS = `
   font-size: 11px;
   color: #c8def5;
 }
+.aw-sm-section-label {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #b7d7f4;
+}
+.aw-sm-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.aw-sm-preset-btn {
+  appearance: none;
+  border: 1px solid rgba(190, 224, 255, 0.34);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #f0f6ff;
+  font: inherit;
+  font-size: 11px;
+  padding: 3px 9px;
+  cursor: pointer;
+}
+.aw-sm-preset-btn:hover,
+.aw-sm-preset-btn:focus-visible {
+  background: rgba(255, 255, 255, 0.18);
+  outline: 2px solid #93d5ff;
+  outline-offset: 1px;
+}
+.aw-sm-preset-btn[aria-pressed="true"] {
+  background: rgba(37, 99, 235, 0.45);
+  border-color: #93d5ff;
+  color: #ffffff;
+}
+.aw-sm-telemetry {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.aw-sm-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid rgba(176, 222, 255, 0.24);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.06);
+  color: #d6e4f2;
+  font-size: 10px;
+  padding: 2px 6px;
+}
+.aw-sm-chip[data-active="true"] {
+  border-color: rgba(134, 239, 172, 0.55);
+  background: rgba(22, 163, 74, 0.24);
+  color: #dcfce7;
+}
+.aw-sm-chip[data-chip="mute"][data-active="true"] {
+  border-color: rgba(252, 211, 77, 0.62);
+  background: rgba(217, 119, 6, 0.28);
+  color: #fef3c7;
+}
+.aw-sm-live {
+  min-height: 14px;
+  font-size: 11px;
+  color: #bae6fd;
+}
 .aw-sm-sliders {
   display: flex;
   flex-direction: column;
@@ -193,7 +265,9 @@ export interface SoundMixerController {
   readonly expanded: boolean;
   getState(): SoundMixerState;
   getEnvironment(): AcousticEnvironmentBadge;
+  getTelemetry(): readonly SoundMixerEngineChip[];
   setChannel(id: SoundMixerChannelId, value: number): SoundMixerState;
+  applyPreset(id: SoundMixerPresetId): SoundMixerState;
   setMono(mono: boolean): SoundMixerState;
   setMuted(muted: boolean): SoundMixerState;
   resetDefaults(): SoundMixerState;
@@ -290,6 +364,15 @@ export function attachSoundMixer(
   let emittingA11y = false;
   let state: SoundMixerState = loadSoundMixerState(storage);
   let env: AcousticEnvironmentBadge = classifyAcousticEnvironment(app.spec);
+  let lastDirectorStatus: Record<string, unknown> | null = (() => {
+    try {
+      const s = resolveDirector()?.getStatus?.();
+      return s && typeof s === 'object' ? s : null;
+    } catch {
+      return null;
+    }
+  })();
+  let liveAnnouncement = '';
   let releaseStyle: (() => void) | null = null;
 
   let rootEl: HTMLDivElement | null = null;
@@ -298,10 +381,26 @@ export function attachSoundMixer(
   let badgeEl: HTMLDivElement | null = null;
   let badgeTitleEl: HTMLSpanElement | null = null;
   let badgeDetailEl: HTMLSpanElement | null = null;
+  let liveStatusEl: HTMLDivElement | null = null;
   let muteBtn: HTMLButtonElement | null = null;
   let monoBtn: HTMLButtonElement | null = null;
+  const presetBtns = new Map<SoundMixerPresetId, HTMLButtonElement>();
+  const chipEls = new Map<SoundMixerEngineChipId, HTMLSpanElement>();
   const sliderInputs = new Map<SoundMixerChannelId, HTMLInputElement>();
   const sliderVals = new Map<SoundMixerChannelId, HTMLSpanElement>();
+
+  const readTelemetry = (): readonly SoundMixerEngineChip[] => {
+    let status = lastDirectorStatus;
+    if (!status) {
+      try {
+        const s = resolveDirector()?.getStatus?.();
+        if (s && typeof s === 'object') status = s;
+      } catch {
+        // Ignore bridge getter errors.
+      }
+    }
+    return extractDirectorTelemetry(status, state.muted);
+  };
 
   const render = (): void => {
     if (stopped || !pillBtn) return;
@@ -315,6 +414,16 @@ export function attachSoundMixer(
       badgeEl.dataset.kind = env.kind;
       badgeTitleEl.textContent = env.label;
       badgeDetailEl.textContent = env.detail;
+    }
+    for (const chip of readTelemetry()) {
+      const el = chipEls.get(chip.id);
+      if (!el) continue;
+      el.dataset.active = String(chip.active);
+      el.textContent = chip.id === 'mute' ? chip.label : `${chip.label}: ${chip.detail}`;
+    }
+    for (const preset of SOUND_MIXER_PRESETS) {
+      const btn = presetBtns.get(preset.id);
+      if (btn) btn.setAttribute('aria-pressed', String(state.preset === preset.id));
     }
     for (const ch of SOUND_MIXER_CHANNELS) {
       const val = state[ch.id];
@@ -331,6 +440,9 @@ export function attachSoundMixer(
     if (monoBtn) {
       monoBtn.setAttribute('aria-checked', String(state.mono));
       monoBtn.textContent = state.mono ? 'Mono: On' : 'Mono: Off';
+    }
+    if (liveStatusEl) {
+      liveStatusEl.textContent = liveAnnouncement;
     }
   };
 
@@ -361,6 +473,14 @@ export function attachSoundMixer(
     render();
     dispatchDocEvent(doc, SOUND_MIXER_EVENT, { expanded, state, environment: env });
     return state;
+  };
+
+  const applyPreset = (id: SoundMixerPresetId): SoundMixerState => {
+    if (stopped) return state;
+    const def = getSoundMixerPreset(id);
+    if (!def) return state;
+    liveAnnouncement = `Applied ${def.label} preset`;
+    return commitState(applySoundMixerPreset(state, id));
   };
 
   const setExpanded = (next: boolean): void => {
@@ -429,6 +549,46 @@ export function attachSoundMixer(
     badgeEl.appendChild(badgeTitleEl);
     badgeEl.appendChild(badgeDetailEl);
 
+    const telemetryRow = doc.createElement('div');
+    telemetryRow.className = 'aw-sm-telemetry';
+    telemetryRow.setAttribute('aria-label', 'Active audio engines');
+    for (const chip of readTelemetry()) {
+      const el = doc.createElement('span');
+      el.className = 'aw-sm-chip';
+      el.dataset.chip = chip.id;
+      el.dataset.active = String(chip.active);
+      chipEls.set(chip.id, el);
+      telemetryRow.appendChild(el);
+    }
+
+    const presetsLabel = doc.createElement('span');
+    presetsLabel.className = 'aw-sm-section-label';
+    presetsLabel.textContent = 'Acoustic Presets';
+    const presetsGroup = doc.createElement('div');
+    presetsGroup.className = 'aw-sm-presets';
+    presetsGroup.setAttribute('role', 'group');
+    presetsGroup.setAttribute('aria-label', 'Acoustic presets');
+    for (const preset of SOUND_MIXER_PRESETS) {
+      const btn = doc.createElement('button');
+      btn.type = 'button';
+      btn.className = 'aw-sm-preset-btn';
+      btn.dataset.preset = preset.id;
+      btn.title = preset.description;
+      btn.textContent = preset.shortLabel;
+      btn.setAttribute('aria-label', `${preset.label}: ${preset.description}`);
+      btn.setAttribute('aria-pressed', String(state.preset === preset.id));
+      btn.addEventListener('click', () => {
+        applyPreset(preset.id);
+      });
+      presetBtns.set(preset.id, btn);
+      presetsGroup.appendChild(btn);
+    }
+
+    liveStatusEl = doc.createElement('div');
+    liveStatusEl.className = 'aw-sm-live';
+    liveStatusEl.setAttribute('role', 'status');
+    liveStatusEl.setAttribute('aria-live', 'polite');
+
     const sliders = doc.createElement('div');
     sliders.className = 'aw-sm-sliders';
     for (const ch of SOUND_MIXER_CHANNELS) {
@@ -481,6 +641,7 @@ export function attachSoundMixer(
     resetBtn.className = 'aw-sm-btn';
     resetBtn.textContent = 'Reset';
     resetBtn.addEventListener('click', () => {
+      liveAnnouncement = 'Reset to Balanced Explorer preset';
       commitState({ ...DEFAULT_SOUND_MIXER_STATE }, true);
     });
     actions.appendChild(muteBtn);
@@ -489,8 +650,12 @@ export function attachSoundMixer(
 
     panelEl.appendChild(head);
     panelEl.appendChild(badgeEl);
+    panelEl.appendChild(telemetryRow);
+    panelEl.appendChild(presetsLabel);
+    panelEl.appendChild(presetsGroup);
     panelEl.appendChild(sliders);
     panelEl.appendChild(actions);
+    panelEl.appendChild(liveStatusEl);
 
     rootEl.appendChild(pillBtn);
     rootEl.appendChild(panelEl);
@@ -534,9 +699,15 @@ export function attachSoundMixer(
   doc?.addEventListener?.(A11Y_SETTINGS_EVENT_NAME, onA11ySettings);
   doc?.addEventListener?.(A11Y_SETTINGS_CHANGE_EVENT_NAME, onA11ySettings);
 
-  const onDirectorStatus = (): void => {
-    if (stopped || syncingDirector) return;
+  const onDirectorStatus = (ev: Event): void => {
+    if (stopped) return;
+    const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
+    if (detail && typeof detail === 'object' && !Array.isArray(detail)) {
+      lastDirectorStatus = detail;
+    }
+    if (syncingDirector) return;
     applyToDirector(true);
+    render();
   };
   doc?.addEventListener?.(AUDIO_DIRECTOR_STATUS_EVENT_NAME, onDirectorStatus);
 
@@ -558,9 +729,11 @@ export function attachSoundMixer(
     },
     getState: () => state,
     getEnvironment: () => env,
+    getTelemetry: () => readTelemetry(),
     setChannel(id: SoundMixerChannelId, value: number) {
       return commitState({ ...state, [id]: value });
     },
+    applyPreset,
     setMono(mono: boolean) {
       return commitState({ ...state, mono: Boolean(mono) }, true);
     },
@@ -588,6 +761,9 @@ export function attachSoundMixer(
       rootEl = null;
       pillBtn = null;
       panelEl = null;
+      liveStatusEl = null;
+      presetBtns.clear();
+      chipEls.clear();
       sliderInputs.clear();
       sliderVals.clear();
       safeCall(releaseStyle);
