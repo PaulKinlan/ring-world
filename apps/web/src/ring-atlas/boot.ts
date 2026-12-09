@@ -65,6 +65,10 @@ const ATLAS_CSS = `
   background: rgba(20, 30, 44, 0.96);
   border-color: rgba(186, 230, 253, 0.7);
 }
+body:has(.aw-oneill-pill:not([hidden])) .aw-atlas-trigger,
+body:has(.aw-first-light:not([hidden])) .aw-atlas-trigger {
+  top: 108px;
+}
 .aw-clean .aw-atlas-trigger,
 body:has(.aw-ui.aw-clean) .aw-atlas-trigger {
   display: none;
