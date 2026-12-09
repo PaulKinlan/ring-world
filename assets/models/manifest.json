@@ -596,6 +596,52 @@
       ]
     },
     {
+      "id": "ruin/karst-cliff-pavilion",
+      "kind": "ruin",
+      "file": "ruin/karst-cliff-pavilion/karst-cliff-pavilion.4c0e44c8.glb",
+      "bytes": 175512,
+      "vertexCount": 5441,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 10968,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 10968,
+          "indexCount": 9000,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 19968,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -3.651463747024536,
+          0,
+          -3.876218318939209
+        ],
+        "max": [
+          3.651463747024536,
+          9.800000190734863,
+          4.482263565063477
+        ],
+        "radius": 9.80386734008789
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
       "id": "ruin/lore-obelisk",
       "kind": "ruin",
       "file": "ruin/lore-obelisk/lore-obelisk.23453070.glb",
@@ -1153,6 +1199,98 @@
       ]
     },
     {
+      "id": "station/coral-observatory",
+      "kind": "station",
+      "file": "station/coral-observatory/coral-observatory.6f31c1f3.glb",
+      "bytes": 384728,
+      "vertexCount": 12308,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 25968,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 25968,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 40968,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -4.480000019073486,
+          0,
+          -4.600986003875732
+        ],
+        "max": [
+          4.597950458526611,
+          10.199999809265137,
+          5.340000152587891
+        ],
+        "radius": 10.200040817260742
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "station/delta-stilted-mill",
+      "kind": "station",
+      "file": "station/delta-stilted-mill/delta-stilted-mill.2dca71fb.glb",
+      "bytes": 265808,
+      "vertexCount": 8112,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 16860,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 16860,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 31860,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -3.9623725414276123,
+          0,
+          -3.9623725414276123
+        ],
+        "max": [
+          3.9623725414276123,
+          12.600000381469727,
+          5.334118843078613
+        ],
+        "radius": 12.600037574768066
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
       "id": "station/desert-pavilion",
       "kind": "station",
       "file": "station/desert-pavilion/desert-pavilion.f1c5012d.glb",
@@ -1371,6 +1509,52 @@
           3.140000104904175
         ],
         "radius": 15.000056266784668
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "station/mirror-heliostat",
+      "kind": "station",
+      "file": "station/mirror-heliostat/mirror-heliostat.6123d243.glb",
+      "bytes": 278312,
+      "vertexCount": 8575,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 17556,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 17556,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 32556,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -3.9983232021331787,
+          0,
+          -3.2331433296203613
+        ],
+        "max": [
+          3.9983232021331787,
+          9.600000381469727,
+          3.619999885559082
+        ],
+        "radius": 9.718799591064453
       },
       "materials": [
         "primary",
