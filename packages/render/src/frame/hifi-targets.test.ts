@@ -553,4 +553,25 @@ describe('M1.5 pass order and frame hooks', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('resets HifiTargets.depthCopyRequested on destroy so subsequent ensure() omits depthCopy (#1392)', () => {
+    const { device, records } = makeFakeDevice();
+    const targets = new HifiTargets();
+
+    targets.frame.requestDepthCopy();
+    expect(targets.depthCopyRequested).toBe(true);
+    targets.ensure(device, 'laptop', 640, 360, 640, 360);
+    expect(targets.frame.depthCopyTexture).toBeDefined();
+    expect(records.some((r) => r.label === 'hifi.depthCopy' && !r.destroyed)).toBe(true);
+
+    targets.destroy();
+    expect(targets.depthCopyRequested).toBe(false);
+    expect(records.every((r) => r.destroyed)).toBe(true);
+
+    const beforeReensure = records.length;
+    targets.ensure(device, 'laptop', 640, 360, 640, 360);
+    expect(targets.frame.depthCopyTexture).toBeUndefined();
+    expect(records.slice(beforeReensure).some((r) => r.label === 'hifi.depthCopy')).toBe(false);
+    targets.destroy();
+  });
 });

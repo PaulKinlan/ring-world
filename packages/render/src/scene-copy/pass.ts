@@ -49,13 +49,21 @@ export class SceneCopyPass implements RenderPass {
     const dstColor = targets.textures.sceneCopy;
     if (!srcColor || !dstColor || srcColor === dstColor) return;
 
-    this.#extent.width = Math.min(srcColor.width, dstColor.width);
-    this.#extent.height = Math.min(srcColor.height, dstColor.height);
-    if (this.#extent.width <= 0 || this.#extent.height <= 0) return;
+    const cw = Math.min(srcColor.width, dstColor.width);
+    const ch = Math.min(srcColor.height, dstColor.height);
+    if (!Number.isFinite(cw) || !Number.isFinite(ch) || cw < 1 || ch < 1) return;
+    this.#extent.width = Math.floor(cw);
+    this.#extent.height = Math.floor(ch);
 
+    const none = undefined as unknown as GPUTexture;
     this.#colorSrc.texture = srcColor;
     this.#colorDst.texture = dstColor;
-    ctx.encoder.copyTextureToTexture(this.#colorSrc, this.#colorDst, this.#extent);
+    try {
+      ctx.encoder.copyTextureToTexture(this.#colorSrc, this.#colorDst, this.#extent);
+    } finally {
+      this.#colorSrc.texture = none;
+      this.#colorDst.texture = none;
+    }
 
     const srcDepth = targets.sceneDepthTexture;
     const dstDepth = targets.depthCopyTexture;
@@ -63,16 +71,23 @@ export class SceneCopyPass implements RenderPass {
       srcDepth &&
       dstDepth &&
       srcDepth !== dstDepth &&
-      srcDepth.width > 0 &&
-      srcDepth.height > 0 &&
+      Number.isFinite(srcDepth.width) &&
+      Number.isFinite(srcDepth.height) &&
+      srcDepth.width >= 1 &&
+      srcDepth.height >= 1 &&
       srcDepth.width === dstDepth.width &&
       srcDepth.height === dstDepth.height
     ) {
-      this.#extent.width = srcDepth.width;
-      this.#extent.height = srcDepth.height;
+      this.#extent.width = Math.floor(srcDepth.width);
+      this.#extent.height = Math.floor(srcDepth.height);
       this.#depthSrc.texture = srcDepth;
       this.#depthDst.texture = dstDepth;
-      ctx.encoder.copyTextureToTexture(this.#depthSrc, this.#depthDst, this.#extent);
+      try {
+        ctx.encoder.copyTextureToTexture(this.#depthSrc, this.#depthDst, this.#extent);
+      } finally {
+        this.#depthSrc.texture = none;
+        this.#depthDst.texture = none;
+      }
     }
   }
 
