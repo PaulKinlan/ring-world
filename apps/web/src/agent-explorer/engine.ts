@@ -3,18 +3,23 @@
 // `observeSurroundings`, `sampleLocalGrid`, `scoutCandidates`) over `@arcward/worldgen`
 // terrain with cached `RingContext`/`Ground`, wrap-safe ring motion, and `ExplorerAvatarsPass` output.
 import {
+  DEFAULT_RING_BANDS,
+  DEFAULT_RING_ENDS,
   deltaPosS,
+  floorMod,
   type Ground,
   INPUT_BUTTONS,
   normalisePos,
   type RingPos,
   type RingSpec,
+  TILE_BASE_M,
 } from '@arcward/core';
 import {
   type AgentAutopilotState,
   type AgentAutopilotStatus,
   type AgentLocalGrid,
   type AgentSurroundings,
+  axialMicrogravityState,
   createAutopilotState,
   createWorld,
   observeSurroundings,
@@ -33,6 +38,7 @@ import {
   type AgentExplorerPreset,
   type AgentExplorerPresetId,
   type AgentExplorerSnapshot,
+  type AgentHabitatStripStatus,
   type AgentReasoningEntry,
   type ExplorerAvatarBridgeItem,
   type ExplorerAvatarsBridgeDetail,
@@ -42,9 +48,93 @@ import {
 
 const EYE_HEIGHT_M = 1.65;
 const RIM_MARGIN_M = 120;
+const LAND_STRIP_INSET_M = 28;
 const RAD_TO_DEG = 180 / Math.PI;
 const PERCEPTION_INTERVAL_S = 0.5;
 const FOLLOW_RETARGET_DIST_M = 12;
+
+function safeAbsS(pos: Readonly<RingPos>, circumferenceM: number): number {
+  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  const tilesPerRing = circumferenceM / TILE_BASE_M;
+  const wrappedTs0 =
+    Number.isFinite(tilesPerRing) && tilesPerRing > 0 ? floorMod(pos.ts0, tilesPerRing) : 0;
+  const raw = wrappedTs0 * TILE_BASE_M + (Number.isFinite(pos.s) ? pos.s : 0);
+  return Number.isFinite(raw) ? floorMod(raw, circumferenceM) : 0;
+}
+
+/** Classifies whether `pos` sits on an Option B O'Neill cylinder land or transparent window strip. */
+export function classifyAgentStripStatus(
+  spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands'>,
+  pos: Readonly<RingPos>,
+): {
+  readonly stripStatus: AgentHabitatStripStatus;
+  readonly stripIndex: number;
+  readonly stripCount: number;
+} {
+  const ends = spec.ends ?? DEFAULT_RING_ENDS;
+  const rawBands =
+    typeof spec.bands === 'number' && Number.isFinite(spec.bands)
+      ? Math.floor(spec.bands)
+      : DEFAULT_RING_BANDS;
+  if (ends !== 'caps' || rawBands <= 1) {
+    return { stripStatus: 'continuous', stripIndex: 0, stripCount: 1 };
+  }
+  const stripCount = rawBands % 2 === 0 ? rawBands : rawBands * 2;
+  const absS = safeAbsS(pos, spec.circumferenceM);
+  const f = spec.circumferenceM > 0 ? absS / spec.circumferenceM : 0;
+  const stripIndex = Math.floor(f * stripCount) % stripCount;
+  return {
+    stripStatus: stripIndex % 2 === 0 ? 'land' : 'window',
+    stripIndex,
+    stripCount,
+  };
+}
+
+/** True when `pos` lies inside a transparent glass window strip on an Option B O'Neill cylinder. */
+export function isOptionBWindowStrip(
+  spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands'>,
+  pos: Readonly<RingPos>,
+): boolean {
+  return classifyAgentStripStatus(spec, pos).stripStatus === 'window';
+}
+
+/**
+ * Snaps a position that lies inside an Option B O'Neill window strip cleanly back onto the
+ * nearest safe land strip (`insetM` inside the land border). Leaves open rings & Option A untouched.
+ */
+export function clampToOptionBLandStrip(
+  pos: Readonly<RingPos>,
+  spec: RingSpec,
+  insetM = LAND_STRIP_INSET_M,
+): RingPos {
+  const info = classifyAgentStripStatus(spec, pos);
+  if (info.stripStatus !== 'window' || info.stripCount < 2 || spec.circumferenceM <= 0) {
+    return { ...pos };
+  }
+  const C = spec.circumferenceM;
+  const stripLenM = C / info.stripCount;
+  const safeInsetM = Math.min(insetM, stripLenM * 0.25);
+  const absS = safeAbsS(pos, C);
+  const startM = info.stripIndex * stripLenM;
+  const endM = (info.stripIndex + 1) * stripLenM;
+  const distPrev = absS - startM;
+  const distNext = endM - absS;
+  const snappedAbsS = floorMod(distPrev <= distNext ? startM - safeInsetM : endM + safeInsetM, C);
+  const ts0 = Math.floor(snappedAbsS / TILE_BASE_M);
+  const s = snappedAbsS - ts0 * TILE_BASE_M;
+  return {
+    ts0,
+    s,
+    u: clampU(pos.u, spec),
+    h: Number.isFinite(pos.h) ? pos.h : 0,
+  };
+}
+
+/** Computes exact local gravity `g(h)` for the companion (`g0 * (1 - h/R)` inside closed O'Neill cylinders). */
+export function computeCompanionGravityG(spec: RingSpec, altitudeM: number): number {
+  const micro = axialMicrogravityState(spec, Number.isFinite(altitudeM) ? altitudeM : 0);
+  return Math.round(micro.effectiveGravityG * 100) / 100;
+}
 
 interface RingTerrainCache {
   readonly ctx: RingContext;
@@ -121,6 +211,7 @@ interface CompanionRecord {
   orbitAngleRad: number;
   wanderIndex: number;
   senseCooldownS: number;
+  skirtedWindowS: number;
   lastRecoveryPhase: string;
   reasoning: AgentReasoningEntry[];
   grid: AgentLocalGrid | null;
@@ -185,6 +276,14 @@ export function createAgentExplorerEngine(opts: AgentExplorerEngineOptions): Age
     };
   }
 
+  function safeGroundTarget(rec: CompanionRecord, pos: RingPos): RingPos {
+    const wrapped = wrapRingPos(pos, spec);
+    if (rec.preset.navMode === 'walk' && isOptionBWindowStrip(spec, wrapped)) {
+      return clampToOptionBLandStrip(wrapped, spec);
+    }
+    return wrapped;
+  }
+
   function resolveGoalTarget(
     rec: CompanionRecord,
     goal: AgentExplorerGoal,
@@ -192,20 +291,18 @@ export function createAgentExplorerEngine(opts: AgentExplorerEngineOptions): Age
   ): { readonly targetPos: RingPos; readonly label: string } {
     const cur = footPos(rec);
     const C = spec.circumferenceM;
+    const isGround = rec.preset.navMode === 'walk';
 
     if (goal === 'follow') {
       const idx = Math.max(0, companions.indexOf(rec));
       const flankDist = rec.preset.cruiseAglM > 0 ? 28 + idx * 14 : 12 + idx * 5;
       const angle = idx * ((Math.PI * 2) / 3) + 0.4;
-      const targetPos = wrapRingPos(
-        {
-          ts0: playerPos.ts0,
-          s: playerPos.s + Math.cos(angle) * flankDist,
-          u: playerPos.u + Math.sin(angle) * flankDist,
-          h: playerPos.h,
-        },
-        spec,
-      );
+      const targetPos = safeGroundTarget(rec, {
+        ts0: playerPos.ts0,
+        s: playerPos.s + Math.cos(angle) * flankDist,
+        u: playerPos.u + Math.sin(angle) * flankDist,
+        h: playerPos.h,
+      });
       return { targetPos, label: 'Explorer flank' };
     }
 
@@ -213,15 +310,12 @@ export function createAgentExplorerEngine(opts: AgentExplorerEngineOptions): Age
       rec.orbitAngleRad = wrapAngle(rec.orbitAngleRad + Math.PI / 3);
       const orbitR =
         rec.preset.navMode === 'ship' ? 380 : rec.preset.navMode === 'flycycle' ? 210 : 85;
-      const targetPos = wrapRingPos(
-        {
-          ts0: playerPos.ts0,
-          s: playerPos.s + Math.cos(rec.orbitAngleRad) * orbitR,
-          u: playerPos.u + Math.sin(rec.orbitAngleRad) * orbitR,
-          h: playerPos.h,
-        },
-        spec,
-      );
+      const targetPos = safeGroundTarget(rec, {
+        ts0: playerPos.ts0,
+        s: playerPos.s + Math.cos(rec.orbitAngleRad) * orbitR,
+        u: playerPos.u + Math.sin(rec.orbitAngleRad) * orbitR,
+        h: playerPos.h,
+      });
       const deg = Math.round((((rec.orbitAngleRad * RAD_TO_DEG) % 360) + 360) % 360);
       return { targetPos, label: `Horizon orbit ${deg}°` };
     }
@@ -229,19 +323,19 @@ export function createAgentExplorerEngine(opts: AgentExplorerEngineOptions): Age
     if (goal === 'high_peak') {
       const peaks = scoutCandidates(rec.world, 'overlook', {
         ground: terrain.ground,
-        radiusM: rec.preset.navMode === 'walk' ? 2_500 : 8_000,
+        radiusM: isGround ? 2_500 : 8_000,
         maxItems: 4,
-      });
+      }).filter((cand) => !isGround || !isOptionBWindowStrip(spec, cand.pos));
       const pick = peaks[rec.wanderIndex % Math.max(1, peaks.length)];
       if (pick && dist2D(cur, pick.pos, C) > 20) {
         return {
-          targetPos: wrapRingPos(pick.pos, spec),
+          targetPos: safeGroundTarget(rec, pick.pos),
           label: pick.summary || 'High overlook',
         };
       }
       // Deterministic radial hill-climb probe when no named overlook landmark sits nearby.
-      const probeDist = rec.preset.navMode === 'walk' ? 140 : 420;
-      let bestPos = cur;
+      const probeDist = isGround ? 140 : 420;
+      let bestPos = safeGroundTarget(rec, cur);
       let bestH = Number.NEGATIVE_INFINITY;
       for (let i = 0; i < 12; i++) {
         const a = (i / 12) * Math.PI * 2 + rec.wanderIndex * 0.37;
@@ -254,6 +348,7 @@ export function createAgentExplorerEngine(opts: AgentExplorerEngineOptions): Age
           },
           spec,
         );
+        if (isGround && isOptionBWindowStrip(spec, cand)) continue;
         const h = safeGroundH(terrain.ground, cand);
         if (h > bestH) {
           bestH = h;
@@ -261,8 +356,8 @@ export function createAgentExplorerEngine(opts: AgentExplorerEngineOptions): Age
         }
       }
       return {
-        targetPos: bestPos,
-        label: `Ridge crest (${Math.round(bestH)} m)`,
+        targetPos: safeGroundTarget(rec, bestPos),
+        label: `Ridge crest (${Math.round(Number.isFinite(bestH) ? bestH : cur.h)} m)`,
       };
     }
 
@@ -271,31 +366,30 @@ export function createAgentExplorerEngine(opts: AgentExplorerEngineOptions): Age
     for (const sg of scoutGoals) {
       const cands = scoutCandidates(rec.world, sg, {
         ground: terrain.ground,
-        radiusM: rec.preset.navMode === 'walk' ? 2_500 : 8_000,
+        radiusM: isGround ? 2_500 : 8_000,
         maxItems: 4,
-      });
+      }).filter((cand) => !isGround || !isOptionBWindowStrip(spec, cand.pos));
       const pick = cands[rec.wanderIndex % Math.max(1, cands.length)];
       if (pick && dist2D(cur, pick.pos, C) > 20) {
         return {
-          targetPos: wrapRingPos(pick.pos, spec),
+          targetPos: safeGroundTarget(rec, pick.pos),
           label: pick.summary || `Landmark (${pick.subkind})`,
         };
       }
     }
 
     try {
-      const nearby = featuresNear(terrain.ctx, cur, 4_000);
+      const nearby = featuresNear(terrain.ctx, cur, 4_000).filter(
+        (f) => !isGround || !isOptionBWindowStrip(spec, f.pos),
+      );
       const feat = nearby[rec.wanderIndex % Math.max(1, nearby.length)];
       if (feat) {
-        const fPos = wrapRingPos(
-          {
-            ts0: cur.ts0,
-            s: cur.s + deltaPosS(cur, feat.pos, C),
-            u: feat.pos.u,
-            h: feat.pos.h,
-          },
-          spec,
-        );
+        const fPos = safeGroundTarget(rec, {
+          ts0: cur.ts0,
+          s: cur.s + deltaPosS(cur, feat.pos, C),
+          u: feat.pos.u,
+          h: feat.pos.h,
+        });
         if (dist2D(cur, fPos, C) > 20) {
           return {
             targetPos: fPos,
@@ -308,16 +402,13 @@ export function createAgentExplorerEngine(opts: AgentExplorerEngineOptions): Age
     }
 
     const bearingRad = ((rec.wanderIndex * 73 + 25) % 360) * (Math.PI / 180);
-    const hopDist = rec.preset.navMode === 'walk' ? 140 : 340;
-    const fallbackPos = wrapRingPos(
-      {
-        ts0: cur.ts0,
-        s: cur.s + Math.cos(bearingRad) * hopDist,
-        u: cur.u + Math.sin(bearingRad) * hopDist,
-        h: cur.h,
-      },
-      spec,
-    );
+    const hopDist = isGround ? 140 : 340;
+    const fallbackPos = safeGroundTarget(rec, {
+      ts0: cur.ts0,
+      s: cur.s + Math.cos(bearingRad) * hopDist,
+      u: cur.u + Math.sin(bearingRad) * hopDist,
+      h: cur.h,
+    });
     return {
       targetPos: fallbackPos,
       label: `Sector survey ${Math.round((bearingRad * RAD_TO_DEG) % 360)}°`,
@@ -365,8 +456,30 @@ export function createAgentExplorerEngine(opts: AgentExplorerEngineOptions): Age
     }
   }
 
+  function deriveIntent(
+    rec: CompanionRecord,
+    pos: Readonly<RingPos>,
+    stripStatus: AgentHabitatStripStatus,
+  ): string {
+    if (rec.paused) return 'Holding Position';
+    if (rec.skirtedWindowS > 0) return 'Skirting Window Strip';
+    if (stripStatus === 'window' && rec.preset.cruiseAglM > 0) return 'Gliding Across Cavity';
+    if (rec.autopilot.recoveryPhase !== 'none') return 'Negotiating Steep Terrain';
+    if (rec.goal === 'follow') return 'Following Explorer';
+    if (rec.goal === 'orbit_horizon') {
+      return spec.ends === 'caps' ? 'Gliding Across Cavity' : 'Orbiting Horizon';
+    }
+    if (rec.goal === 'high_peak' || pos.h > 250) return 'Climbing Alpine Ridge';
+    if (pos.h <= 25) return 'Surveying Coastline';
+    return 'Surveying Terrain';
+  }
+
   function toSnapshot(rec: CompanionRecord): AgentExplorerSnapshot {
     const pos = footPos(rec);
+    const { stripStatus } = classifyAgentStripStatus(spec, pos);
+    const effectiveGravityG = computeCompanionGravityG(spec, pos.h);
+    const isCylinder = spec.ends === 'caps';
+    const intent = deriveIntent(rec, pos, stripStatus);
     return {
       id: rec.id,
       presetId: rec.preset.id,
@@ -385,6 +498,10 @@ export function createAgentExplorerEngine(opts: AgentExplorerEngineOptions): Age
       status: rec.status,
       recoveryPhase: rec.autopilot.recoveryPhase,
       targetLabel: rec.targetLabel,
+      intent,
+      effectiveGravityG,
+      stripStatus,
+      isCylinder,
       reasoning: rec.reasoning.map((r) => ({ ...r })),
       grid: rec.grid,
       surroundings: rec.surroundings,
@@ -419,7 +536,7 @@ export function createAgentExplorerEngine(opts: AgentExplorerEngineOptions): Age
       const slot = companions.length;
       const spawnAngle = slot * 1.9 + 0.35;
       const spawnDist = preset.cruiseAglM > 0 ? 32 + slot * 12 : 16 + slot * 7;
-      const basePos = wrapRingPos(
+      const rawBasePos = wrapRingPos(
         {
           ts0: anchor.ts0,
           s: anchor.s + Math.cos(spawnAngle) * spawnDist,
@@ -428,10 +545,15 @@ export function createAgentExplorerEngine(opts: AgentExplorerEngineOptions): Age
         },
         spec,
       );
+      const basePos =
+        preset.navMode === 'walk' && isOptionBWindowStrip(spec, rawBasePos)
+          ? clampToOptionBLandStrip(rawBasePos, spec)
+          : rawBasePos;
       const groundH = safeGroundH(terrain.ground, basePos);
+      const maxAirH = spec.ends === 'caps' ? spec.radiusM * 0.85 : Number.POSITIVE_INFINITY;
       const spawnH =
         preset.cruiseAglM > 0
-          ? Math.max(0, groundH) + preset.cruiseAglM + EYE_HEIGHT_M
+          ? Math.min(maxAirH, Math.max(0, groundH) + preset.cruiseAglM + EYE_HEIGHT_M)
           : groundH + EYE_HEIGHT_M;
 
       const world = createWorld(preset.navMode === 'walk' ? [] : ['fly']);
@@ -461,6 +583,7 @@ export function createAgentExplorerEngine(opts: AgentExplorerEngineOptions): Age
         orbitAngleRad: spawnAngle,
         wanderIndex: slot,
         senseCooldownS: 0,
+        skirtedWindowS: 0,
         lastRecoveryPhase: 'none',
         reasoning: [],
         grid: null,
@@ -541,6 +664,7 @@ export function createAgentExplorerEngine(opts: AgentExplorerEngineOptions): Age
       for (const rec of companions) {
         if (rec.paused) continue;
         rec.simTimeS += dt;
+        rec.skirtedWindowS = Math.max(0, rec.skirtedWindowS - dt);
         rec.world.tick += 1;
         rec.world.clock.timeS = rec.simTimeS;
 
@@ -583,7 +707,7 @@ export function createAgentExplorerEngine(opts: AgentExplorerEngineOptions): Age
           const velU = mag > 1e-4 ? (dirU / mag) * speed * Math.min(1, mag) : 0;
 
           const prev = rec.world.view.pos;
-          const moved = wrapRingPos(
+          let moved = wrapRingPos(
             {
               ts0: prev.ts0,
               s: prev.s + velS * dt,
@@ -592,10 +716,18 @@ export function createAgentExplorerEngine(opts: AgentExplorerEngineOptions): Age
             },
             spec,
           );
+          if (rec.preset.navMode === 'walk' && isOptionBWindowStrip(spec, moved)) {
+            moved = clampToOptionBLandStrip(moved, spec);
+            rec.skirtedWindowS = 2.0;
+            rec.wanderIndex++;
+            pushReasoning(rec, "Skirting O'Neill window strip — steering back onto land");
+            assignAutopilot(rec, lastPlayerPos);
+          }
           const groundH = safeGroundH(terrain.ground, moved);
+          const maxAirH = spec.ends === 'caps' ? spec.radiusM * 0.85 : Number.POSITIVE_INFINITY;
           const desiredH =
             rec.preset.cruiseAglM > 0
-              ? Math.max(0, groundH) + rec.preset.cruiseAglM + EYE_HEIGHT_M
+              ? Math.min(maxAirH, Math.max(0, groundH) + rec.preset.cruiseAglM + EYE_HEIGHT_M)
               : groundH + EYE_HEIGHT_M;
           const hLerp = Math.min(1, dt * (rec.preset.cruiseAglM > 0 ? 2.5 : 8));
           const nextH = prev.h + (desiredH - prev.h) * hLerp;
