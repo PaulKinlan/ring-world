@@ -6,15 +6,19 @@ import type { Panel, PanelInstance } from '../../types.ts';
 import {
   A11Y_CAPTION_SCALE_MAX,
   A11Y_CAPTION_SCALE_MIN,
+  A11Y_ONE_HANDED_PRESETS,
   A11Y_SCALE_PRESETS,
   A11Y_SETTINGS_CHANGE_EVENT,
   A11Y_SETTINGS_EVENT,
   A11Y_SETTINGS_READY_EVENT,
+  A11Y_SURVEY_AIM_ASSIST_OPTIONS,
   A11Y_UI_SCALE_MAX,
   A11Y_UI_SCALE_MIN,
   A11Y_UI_SCALE_STEP,
+  type A11yOneHandedPreset,
   type A11yPreferences,
   type A11ySettingsPanelDetail,
+  type A11ySurveyAimAssist,
   applyA11yPreferencesToHost,
   clampA11yScale,
   clampCaptionScale,
@@ -24,9 +28,15 @@ import {
   normalizeA11yPreferences,
   normalizeA11ySettingsDetail,
   saveA11yPreferences,
+  surveyAimAssistDeg,
 } from './types.ts';
 
-type BooleanPrefKey = 'highContrast' | 'reducedMotion' | 'softenFlashes' | 'monoAudio';
+type BooleanPrefKey =
+  | 'highContrast'
+  | 'reducedMotion'
+  | 'softenFlashes'
+  | 'monoAudio'
+  | 'holdToToggleInput';
 
 const STYLE_ID = 'aw-a11y-settings-style';
 
@@ -147,6 +157,19 @@ button.aw-a11y-toggle[aria-pressed="true"] {
   gap: 0.45rem;
   padding: 0.65rem 0;
   border-top: 1px solid #2b3850;
+}
+.aw-a11y-section-title {
+  margin: 0;
+  font-size: 0.8em;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #cbd7ea;
+}
+.aw-a11y-hint {
+  margin: 0;
+  font-size: 0.78em;
+  color: #cbd7ea;
 }
 .aw-a11y-row {
   display: flex;
@@ -276,9 +299,13 @@ export function mountA11ySettingsPanel(
   let effectsVal: HTMLElement | null = null;
   let uiGainInput: HTMLInputElement | null = null;
   let uiGainVal: HTMLElement | null = null;
+  let surveyAssistVal: HTMLElement | null = null;
+  let oneHandedHintEl: HTMLElement | null = null;
   let liveEl: HTMLElement | null = null;
   const presetBtns = new Map<number, HTMLButtonElement>();
   const toggleBtns = new Map<BooleanPrefKey, HTMLButtonElement>();
+  const surveyAssistBtns = new Map<A11ySurveyAimAssist, HTMLButtonElement>();
+  const oneHandedBtns = new Map<A11yOneHandedPreset, HTMLButtonElement>();
 
   function syncDomAndHost(announceText?: string): void {
     applyA11yPreferencesToHost(resolveUiRoot(host), prefs);
@@ -302,6 +329,22 @@ export function mountA11ySettingsPanel(
     }
     for (const [key, btn] of toggleBtns) {
       setAttr(btn, 'aria-pressed', prefs[key] ? 'true' : 'false');
+    }
+    const activeAssist: A11ySurveyAimAssist = prefs.surveyAimAssist ?? 'off';
+    if (surveyAssistVal) {
+      const deg = surveyAimAssistDeg(activeAssist);
+      setText(surveyAssistVal, deg > 0 ? `${deg}° snap` : 'Off');
+    }
+    for (const [id, btn] of surveyAssistBtns) {
+      setAttr(btn, 'aria-pressed', id === activeAssist ? 'true' : 'false');
+    }
+    const activeOneHanded: A11yOneHandedPreset = prefs.oneHandedPreset ?? 'standard';
+    for (const [id, btn] of oneHandedBtns) {
+      setAttr(btn, 'aria-pressed', id === activeOneHanded ? 'true' : 'false');
+    }
+    if (oneHandedHintEl) {
+      const preset = A11Y_ONE_HANDED_PRESETS.find((p) => p.id === activeOneHanded);
+      setText(oneHandedHintEl, preset?.hint ?? '');
     }
     if (announceText && liveEl) {
       setText(liveEl, announceText);
@@ -500,6 +543,90 @@ export function mountA11ySettingsPanel(
     uiGainInput = uiCtrl.input;
     uiGainVal = uiCtrl.valEl;
 
+    const motorToggleBtn = h(
+      'button',
+      {
+        type: 'button',
+        class: 'aw-a11y-toggle',
+        'data-pref': 'holdToToggleInput',
+        'aria-pressed': 'false',
+      },
+      'Toggle Sprint & Survey (instead of Hold)',
+    ) as HTMLButtonElement;
+    motorToggleBtn.addEventListener('click', () => {
+      const nextVal = !prefs.holdToToggleInput;
+      updatePreferences(
+        { holdToToggleInput: nextVal },
+        `Toggle sprint and survey ${nextVal ? 'enabled' : 'disabled'}`,
+      );
+    });
+    toggleBtns.set('holdToToggleInput', motorToggleBtn);
+
+    surveyAssistVal = h('span', { class: 'aw-a11y-val' }, 'Off');
+    const surveyAssistGroup = h('div', {
+      class: 'aw-a11y-presets',
+      role: 'group',
+      'aria-label': 'Survey Aim-Assist Snap Radius',
+    });
+    for (const opt of A11Y_SURVEY_AIM_ASSIST_OPTIONS) {
+      const btn = h(
+        'button',
+        {
+          type: 'button',
+          class: 'aw-a11y-preset',
+          'data-survey-assist': opt.id,
+          'aria-pressed': 'false',
+        },
+        opt.label,
+      ) as HTMLButtonElement;
+      btn.addEventListener('click', () => {
+        updatePreferences({ surveyAimAssist: opt.id }, `Survey aim-assist set to ${opt.label}`);
+      });
+      surveyAssistBtns.set(opt.id, btn);
+      surveyAssistGroup.appendChild(btn);
+    }
+
+    const oneHandedGroup = h('div', {
+      class: 'aw-a11y-presets',
+      role: 'group',
+      'aria-label': 'One-Handed Keyboard Preset',
+    });
+    for (const preset of A11Y_ONE_HANDED_PRESETS) {
+      const btn = h(
+        'button',
+        {
+          type: 'button',
+          class: 'aw-a11y-preset',
+          'data-one-handed': preset.id,
+          'aria-pressed': 'false',
+        },
+        preset.label,
+      ) as HTMLButtonElement;
+      btn.addEventListener('click', () => {
+        updatePreferences({ oneHandedPreset: preset.id }, `Keyboard preset set to ${preset.label}`);
+      });
+      oneHandedBtns.set(preset.id, btn);
+      oneHandedGroup.appendChild(btn);
+    }
+    oneHandedHintEl = h('p', { class: 'aw-a11y-hint' }, A11Y_ONE_HANDED_PRESETS[0]?.hint ?? '');
+
+    const motorSection = h(
+      'div',
+      { class: 'aw-a11y-section' },
+      h('h3', { class: 'aw-a11y-section-title' }, 'Motor & Input'),
+      motorToggleBtn,
+      h(
+        'div',
+        { class: 'aw-a11y-row' },
+        h('span', { class: 'aw-a11y-label' }, 'Survey Aim-Assist Snap Radius'),
+        surveyAssistVal,
+      ),
+      surveyAssistGroup,
+      h('span', { class: 'aw-a11y-label' }, 'One-Handed Keyboard Preset'),
+      oneHandedGroup,
+      oneHandedHintEl,
+    );
+
     liveEl = h('div', { class: 'aw-sr-only', 'aria-live': 'polite' }, '');
 
     dialog = doc.createElement('dialog');
@@ -517,11 +644,12 @@ export function mountA11ySettingsPanel(
       h(
         'p',
         { class: 'aw-a11y-sub' },
-        'UI scaling, high-contrast scrim boost, motion & flash safety, and audio clarity.',
+        'UI scaling, high-contrast scrim boost, motion & flash safety, audio clarity, and motor controls.',
       ),
     );
     dialog.appendChild(h('div', { class: 'aw-a11y-section' }, uiScaleControl.row, presetsEl));
     dialog.appendChild(h('div', { class: 'aw-a11y-section' }, togglesWrap));
+    dialog.appendChild(motorSection);
     dialog.appendChild(
       h(
         'div',
@@ -595,9 +723,13 @@ export function mountA11ySettingsPanel(
       effectsVal = null;
       uiGainInput = null;
       uiGainVal = null;
+      surveyAssistVal = null;
+      oneHandedHintEl = null;
       liveEl = null;
       presetBtns.clear();
       toggleBtns.clear();
+      surveyAssistBtns.clear();
+      oneHandedBtns.clear();
       returnFocusEl = null;
     },
   };
