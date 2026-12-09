@@ -117,16 +117,41 @@ export interface AttachWeatherHudOptions {
  * modifiers, key repeats, and Clean View (`.aw-clean`).
  */
 export function shouldIgnoreWeatherHotkey(e: KeyboardEvent, doc: Document): boolean {
-  if (e.defaultPrevented || e.repeat) return true;
+  if (!e || !doc) return true;
+  if (e.isComposing || e.keyCode === 229 || e.defaultPrevented || e.repeat) return true;
   if (!e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return true;
   if (e.code !== 'KeyW') return true;
-  if (isEditableKeyTarget(e.target) || isEditableKeyTarget(doc.activeElement)) return true;
-  if (hasOpenModalDialog(doc)) return true;
+  let path: EventTarget[] | undefined;
+  if (typeof e.composedPath === 'function') {
+    try {
+      path = e.composedPath();
+    } catch {
+      path = undefined;
+    }
+  }
+  const target = Array.isArray(path) && path.length > 0 ? path[0] : e.target;
   if (
-    doc.documentElement?.classList?.contains('aw-clean') ||
-    doc.querySelector?.('.aw-ui.aw-clean') !== null
+    isEditableKeyTarget(target) ||
+    (target !== e.target && isEditableKeyTarget(e.target)) ||
+    isEditableKeyTarget(doc.activeElement)
   ) {
     return true;
+  }
+  try {
+    if (hasOpenModalDialog(doc)) return true;
+    if (doc.querySelector?.('[aria-modal="true"]:not([hidden])') != null) return true;
+  } catch {
+    // Isolate querySelector failures on restricted/stubbed documents.
+  }
+  try {
+    if (
+      doc.documentElement?.classList?.contains('aw-clean') ||
+      doc.querySelector?.('.aw-ui.aw-clean') != null
+    ) {
+      return true;
+    }
+  } catch {
+    // Isolate querySelector failures on restricted/stubbed documents.
   }
   return false;
 }
@@ -167,9 +192,15 @@ function strikeDirection(pan: number): ThunderArrivalEvent['direction'] {
   return 'center';
 }
 
+const styleRefCounts = new WeakMap<object, number>();
+
+function normZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
 function clampFinite(value: number, lo: number, hi: number, fallback: number): number {
-  if (!Number.isFinite(value)) return fallback;
-  return Math.max(lo, Math.min(hi, value));
+  if (!Number.isFinite(value)) return normZero(fallback);
+  return normZero(Math.max(lo, Math.min(hi, value)));
 }
 
 function ensureStyle(doc: Document): HTMLStyleElement | null {
@@ -180,7 +211,7 @@ function ensureStyle(doc: Document): HTMLStyleElement | null {
   style.id = 'aw-weather-hud-style';
   style.textContent = [
     '.aw-weather-pill {',
-    '  position: fixed; right: 16px; top: 88px; z-index: 24;',
+    '  position: fixed; right: 16px; top: 88px; left: auto; bottom: auto; z-index: 24;',
     '  min-width: 236px; max-width: 296px; padding: 10px 12px;',
     '  border-radius: 10px; border: 1px solid rgba(148,163,184,0.28);',
     '  background: rgba(11,15,22,0.84); color: #e2e8f0;',
@@ -189,7 +220,7 @@ function ensureStyle(doc: Document): HTMLStyleElement | null {
     '}',
     '.aw-weather-pill.aw-weather-hosted { position: static; flex: 0 0 auto; z-index: auto; }',
     '.aw-weather-pill.aw-weather-strike-pulse { border-color: rgba(186,230,253,0.92); }',
-    '.aw-weather-pill[hidden], .aw-clean .aw-weather-pill, body:has(.aw-ui.aw-clean) .aw-weather-pill { display: none !important; }',
+    '.aw-weather-pill[hidden], html.aw-clean .aw-weather-pill, .aw-clean .aw-weather-pill, body:has(.aw-ui.aw-clean) .aw-weather-pill, .aw-clean .aw-weather-pill.aw-weather-hosted { display: none; }',
     '.aw-weather-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; }',
     '.aw-weather-head-left { display: flex; align-items: center; gap: 6px; min-width: 0; }',
     '.aw-weather-title { font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: #38bdf8; }',
@@ -215,8 +246,8 @@ function ensureStyle(doc: Document): HTMLStyleElement | null {
     '  transition: opacity 380ms cubic-bezier(0.16, 1, 0.3, 1);',
     '}',
     '.aw-weather-flash.aw-weather-flash-on { opacity: var(--aw-flash-peak, 0.85); transition: opacity 24ms linear; }',
-    '.aw-clean .aw-weather-flash, body:has(.aw-ui.aw-clean) .aw-weather-flash { display: none !important; }',
-    '@media (prefers-reduced-motion: reduce) { .aw-weather-flash { display: none !important; } .aw-weather-pill { transition: none; } }',
+    'html.aw-clean .aw-weather-flash, .aw-clean .aw-weather-flash, body:has(.aw-ui.aw-clean) .aw-weather-flash { display: none; }',
+    '@media (prefers-reduced-motion: reduce) { .aw-weather-flash, .aw-weather-flash.aw-weather-flash-on { display: none; opacity: 0; transition: none; } .aw-weather-pill { transition: none; } }',
   ].join('\n');
   doc.head.append(style);
   return style;
@@ -295,6 +326,7 @@ export function attachWeatherHud(
 
   let rootEl: HTMLElement | null = null;
   let flashEl: HTMLElement | null = null;
+  let styleEl: HTMLStyleElement | null = null;
   let mountObserver: MutationObserver | null = null;
   let badgeEl: HTMLElement | null = null;
   let pressureValEl: HTMLElement | null = null;
@@ -331,12 +363,14 @@ export function attachWeatherHud(
   }
 
   function triggerVisualSkyFlash(pan: number, intensity: number): boolean {
+    if (isReducedMotion()) {
+      return true;
+    }
     const now = Date.now();
     if (now - lastVisualFlashMs < LIGHTNING_FLASH_MIN_GAP_MS) {
       return true;
     }
     lastVisualFlashMs = now;
-    const suppressed = isReducedMotion();
 
     if (rootEl) {
       rootEl.classList.add('aw-weather-strike-pulse');
@@ -347,8 +381,8 @@ export function attachWeatherHud(
       }, 420);
     }
 
-    if (suppressed || !flashEl) {
-      return suppressed;
+    if (!flashEl) {
+      return false;
     }
 
     const flashX = Math.round(50 + clampFinite(pan, -1, 1, 0.25) * 30);
@@ -586,25 +620,26 @@ export function attachWeatherHud(
 
   function triggerThunder(distanceM = 1_400, pan = 0.25, intensity = 0.85): boolean {
     if (stopped || !activeSpec) return false;
-    const safeDist = Number.isFinite(distanceM) && distanceM >= 0 ? distanceM : 1_400;
+    const safeDist = Number.isFinite(distanceM) && distanceM >= 0 ? normZero(distanceM) : 1_400;
     const safePan = clampFinite(pan, -1, 1, 0.25);
     const safeIntensity = clampFinite(intensity, 0.2, 1, 0.85);
     const delayS = safeDist / SPEED_OF_SOUND_MPS;
     const dir = strikeDirection(safePan);
 
-    if ((activeSpec.atmosphere?.density ?? 0) <= 0.005) {
+    const rawDensity = activeSpec.atmosphere?.density ?? 0;
+    if (!Number.isFinite(rawDensity) || rawDensity <= 0.005) {
       if (captionEl) {
         captionEl.textContent = 'Vacuum ring · no atmospheric lightning';
       }
       return false;
     }
 
-    // Trigger both the GPU WeatherPass sky pulse (works even in clear/fair sky!) and the
-    // WCAG-safe main-thread upper-sky flash overlay so clicks always give immediate visual feedback.
-    if (ctx) {
+    // Trigger both the GPU WeatherPass sky pulse and the WCAG-safe main-thread upper-sky flash
+    // overlay unless suppressed by `prefers-reduced-motion` or the 1.2 s WCAG flash cooldown.
+    const visualSuppressed = triggerVisualSkyFlash(safePan, safeIntensity);
+    if (ctx && !visualSuppressed) {
       renderSender?.triggerFlash?.(ctx.ringKey, safeIntensity);
     }
-    const visualSuppressed = triggerVisualSkyFlash(safePan, safeIntensity);
 
     if (captionEl) {
       const distKm = (safeDist / 1000).toFixed(1);
@@ -660,9 +695,13 @@ export function attachWeatherHud(
 
   // Mount compact DOM-safe Weather Telemetry pill when a browser document is available.
   if (doc?.body) {
-    ensureStyle(doc);
+    styleEl = ensureStyle(doc);
+    if (styleEl) {
+      styleRefCounts.set(styleEl, (styleRefCounts.get(styleEl) ?? 0) + 1);
+    }
     const pill = doc.createElement('aside');
     pill.className = 'aw-weather-pill';
+    if (pill.dataset) pill.dataset.panel = 'weather';
     pill.setAttribute('aria-label', 'Weather telemetry');
     pill.hidden = !visible;
 
@@ -863,6 +902,16 @@ export function attachWeatherHud(
       flashEl = null;
       rootEl?.remove();
       rootEl = null;
+      if (styleEl) {
+        const remaining = (styleRefCounts.get(styleEl) ?? 1) - 1;
+        if (remaining <= 0) {
+          styleRefCounts.delete(styleEl);
+          styleEl.remove();
+        } else {
+          styleRefCounts.set(styleEl, remaining);
+        }
+        styleEl = null;
+      }
       ctx = null;
     },
   };

@@ -77,10 +77,11 @@ const takesWeatherSample = (pass: RenderPass): pass is RenderPass & WeatherPassT
   typeof (pass as Partial<WeatherPassTaker>).setWeatherSample === 'function';
 
 function clampFinite(value: unknown, min: number, max: number, fallback: number): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
-  if (value <= min) return min;
-  if (value >= max) return max;
-  return value;
+  if (typeof value !== 'number' || !Number.isFinite(value))
+    return Object.is(fallback, -0) ? 0 : fallback;
+  if (value <= min) return Object.is(min, -0) ? 0 : min;
+  if (value >= max) return Object.is(max, -0) ? 0 : max;
+  return Object.is(value, -0) ? 0 : value;
 }
 
 function sanitizeDistanceM(value: unknown): number {
