@@ -72,7 +72,12 @@ function generateTileImpl(ctx: RingContext, key: TileKey, useWasm: boolean): Til
     !Number.isFinite(tilesAround0) ||
     tilesAround0 < step ||
     !Number.isFinite(ctx.invTilesAround0) ||
-    !Number.isFinite(ctx.invHalfWidthM)
+    !(ctx.invTilesAround0 > 0) ||
+    !Number.isFinite(ctx.invHalfWidthM) ||
+    !(ctx.invHalfWidthM > 0) ||
+    !Array.isArray(ctx.provinceStyles) ||
+    ctx.provinceStyles.length === 0 ||
+    !ctx.materialsById
   ) {
     throw new RangeError('generateTile: degenerate RingContext dimensions');
   }

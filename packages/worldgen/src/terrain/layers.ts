@@ -58,7 +58,9 @@ function assertValidContext(ctx: RingContext): void {
     !Number.isFinite(ctx.tilesAround0) ||
     ctx.tilesAround0 <= 0 ||
     !Number.isFinite(ctx.invTilesAround0) ||
-    !Number.isFinite(ctx.invHalfWidthM)
+    ctx.invTilesAround0 <= 0 ||
+    !Number.isFinite(ctx.invHalfWidthM) ||
+    ctx.invHalfWidthM <= 0
   ) {
     throw new RangeError('terrain: invalid or degenerate RingContext');
   }
@@ -170,7 +172,9 @@ export function classifyMaterialAtSnowLine(
   waterSurfaceM = Number.NaN,
 ): MaterialId {
   const ids = ctx.materialIds;
+  if (!Number.isFinite(heightM)) return ids.water;
   if (heightM <= ctx.waterLevelM || heightM < waterSurfaceM) return ids.water;
+  if (!Number.isFinite(slope)) return ids.rock;
   if (ctx.foundationBandM > 0 && heightM <= ctx.foundationBandM && (slope < 0.05 || slope > 1.4)) {
     return ids.foundation;
   }
@@ -253,6 +257,7 @@ export function evalBaseHeightNormalisedTs(
   u: number,
   octaveEnd: number,
 ): number {
+  assertValidContext(ctx);
   const ts0Safe = Number.isFinite(ts0) ? ts0 : 0;
   const sSafe = Number.isFinite(s) ? s : 0;
   const uSafe = Number.isFinite(u) ? u : 0;

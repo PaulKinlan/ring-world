@@ -11,7 +11,7 @@ type TileResult = Extract<GenResult, { kind: 'tile' }>;
 export const jobHandler: WorldgenJobHandler<TileJob, TileResult> = {
   kind: 'genTile',
   handle(ctx: RingContext, job: TileJob): JobOutput<TileResult> {
-    const data = generateTile(ctx, job.key);
+    const data = generateTile(ctx, (job as TileJob | null | undefined)?.key as TileJob['key']);
     return {
       result: { kind: 'tile', data },
       transfer: [

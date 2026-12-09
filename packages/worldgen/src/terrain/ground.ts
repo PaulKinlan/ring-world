@@ -445,6 +445,10 @@ export function groundFromHeight(
   sampleWrappedHeight: HeightSampler,
   sampleNormalisedHeight: HeightSampler = sampleWrappedHeight,
 ): Ground {
+  const resolvedWrapped: HeightSampler =
+    typeof sampleWrappedHeight === 'function' ? sampleWrappedHeight : () => 0;
+  const resolvedNormalised: HeightSampler =
+    typeof sampleNormalisedHeight === 'function' ? sampleNormalisedHeight : resolvedWrapped;
   const validDims =
     Number.isFinite(circumferenceM) &&
     circumferenceM > 0 &&
@@ -455,7 +459,7 @@ export function groundFromHeight(
 
   return {
     heightAt(ts0: number, s: number, u: number): number {
-      return sampleWrappedHeight(ts0, s, u);
+      return resolvedWrapped(ts0, s, u);
     },
 
     sweepCapsule(from: RingPos, to: RingPos, radiusM: number, _heightM: number): CapsuleHit {
@@ -511,8 +515,8 @@ export function groundFromHeight(
         }
       }
       sampleSurface(
-        sampleNormalisedHeight,
-        sampleWrappedHeight,
+        resolvedNormalised,
+        resolvedWrapped,
         f.ts0,
         f.s,
         f.u,
@@ -526,10 +530,10 @@ export function groundFromHeight(
 
       if (dist === 0) {
         if (sample.clearance < -CONTACT_EPS_M) {
-          return {
-            pos: resolvePenetration(f, sample, circumferenceM, uLimit),
-            hitNormal: [sample.ns, sample.nu, sample.nh],
-          };
+          const resolved = resolvePenetration(f, sample, circumferenceM, uLimit);
+          return isFinitePos(resolved)
+            ? { pos: resolved, hitNormal: [sample.ns, sample.nu, sample.nh] }
+            : { pos: f };
         }
         return { pos: f };
       }
@@ -540,6 +544,9 @@ export function groundFromHeight(
       // lip-skimming sweeps never stall at t = 0 with a negative initial clearance.
       if (sample.clearance < -EMBED_EPS_M) {
         const lifted = resolvePenetration(f, sample, circumferenceM, uLimit);
+        if (!isFinitePos(lifted)) {
+          return { pos: f };
+        }
         if (dot0 <= 0) {
           return {
             pos: lifted,
@@ -560,7 +567,11 @@ export function groundFromHeight(
       } else if (sample.clearance < -CONTACT_EPS_M) {
         // Grazing negative clearance (-EMBED_EPS_M <= clearance < -CONTACT_EPS_M) moving
         // tangentially/outward: nudge start out to zero clearance so bisection stays well-bracketed.
-        start = resolvePenetration(f, sample, circumferenceM, uLimit);
+        const nudged = resolvePenetration(f, sample, circumferenceM, uLimit);
+        if (!isFinitePos(nudged)) {
+          return { pos: f };
+        }
+        start = nudged;
         target = normalisePos(
           { ts0: start.ts0, s: start.s + ds, u: start.u + du, h: start.h + dh },
           circumferenceM,
@@ -594,8 +605,8 @@ export function groundFromHeight(
         const ti = (tMax * i) / steps;
         const p = posAtFraction(start, ds, du, dh, ti, tilesAround0);
         sampleSurface(
-          sampleNormalisedHeight,
-          sampleWrappedHeight,
+          resolvedNormalised,
+          resolvedWrapped,
           p.ts0,
           p.s,
           p.u,
@@ -617,8 +628,8 @@ export function groundFromHeight(
             const mid = (lo + hi) * 0.5;
             const pm = posAtFraction(start, ds, du, dh, mid, tilesAround0);
             sampleSurface(
-              sampleNormalisedHeight,
-              sampleWrappedHeight,
+              resolvedNormalised,
+              resolvedWrapped,
               pm.ts0,
               pm.s,
               pm.u,
@@ -666,6 +677,9 @@ export function groundFromHeight(
  *   `[0, ±1, 0]` at the rim walls `u = ±widthM / 2`).
  */
 export function groundFor(ctx: RingContext): Ground {
+  if (!ctx || typeof ctx !== 'object' || !ctx.spec || typeof ctx.spec !== 'object') {
+    return groundFromHeight(0, 0, () => 0);
+  }
   return groundFromHeight(
     ctx.spec.circumferenceM,
     ctx.halfWidthM,
