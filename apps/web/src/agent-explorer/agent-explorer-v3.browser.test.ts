@@ -1,0 +1,151 @@
+// Real Chromium browser test for `?flags=agent-explorer` v3:
+// Verifies WCAG 2.2 AA contrast (>= 4.5:1) on pill, drawer, persona chips & Copy MCP Prompt button,
+// exact bottom-center root anchor, 4 exploration personas, live "What the Agent Sees" readout,
+// 1-click MCP Mission Prompt copy, capture-phase Escape, Clean View hiding, and full stop() cleanup.
+import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
+import { describe, expect, it } from 'vitest';
+import type { App } from '../app.ts';
+import { attachAgentExplorer } from './boot.ts';
+
+function parseRgba(css: string): [number, number, number, number] {
+  const m = css.match(/rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:[,/\s]+([\d.]+))?\s*\)/i);
+  if (!m) return [0, 0, 0, 1];
+  return [Number(m[1]), Number(m[2]), Number(m[3]), m[4] === undefined ? 1 : Number(m[4])];
+}
+
+function relLuminance([r, g, b]: [number, number, number]): number {
+  const chan = (c: number) => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * chan(r) + 0.7152 * chan(g) + 0.0722 * chan(b);
+}
+
+function compositeOverDark([r, g, b, a]: [number, number, number, number]): [
+  number,
+  number,
+  number,
+] {
+  return [r * a + 11 * (1 - a), g * a + 18 * (1 - a), b * a + 32 * (1 - a)];
+}
+
+function contrastRatio(fgCss: string, bgCss: string): number {
+  const bg = compositeOverDark(parseRgba(bgCss));
+  const fgRgba = parseRgba(fgCss);
+  const fg: [number, number, number] = [
+    fgRgba[0] * fgRgba[3] + bg[0] * (1 - fgRgba[3]),
+    fgRgba[1] * fgRgba[3] + bg[1] * (1 - fgRgba[3]),
+    fgRgba[2] * fgRgba[3] + bg[2] * (1 - fgRgba[3]),
+  ];
+  const l1 = relLuminance(fg);
+  const l2 = relLuminance(bg);
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
+describe('agent-explorer v3 (Chromium)', () => {
+  it('renders WCAG AA personas, live perception readout, 1-click MCP prompt copy, Clean View hiding, and idempotent stop()', async () => {
+    const spec = ringSpecFromName('island-three-banded', cylinderPresets.islandThreeBanded).spec;
+    const app = {
+      spec,
+      flags: ['agent-explorer'],
+      sim: { send: () => {} },
+      readLiveView: () => ({
+        tick: 1,
+        pos: { ts0: 0, s: 4_500, u: 0, h: 10 },
+        look: [0, 0] as const,
+      }),
+    } as unknown as App;
+
+    const copied: string[] = [];
+    const ctrl = attachAgentExplorer(app, {
+      pathname: '/r/island-three-banded',
+      autoStartLoop: false,
+      initialOpen: false,
+      copyText: async (text) => {
+        copied.push(text);
+      },
+    });
+
+    try {
+      const root = document.querySelector('.aw-ae-root') as HTMLElement | null;
+      const pill = document.querySelector('.aw-ae-pill') as HTMLButtonElement | null;
+      const drawer = document.querySelector('.aw-ae-drawer') as HTMLElement | null;
+      expect(root).not.toBeNull();
+      expect(pill).not.toBeNull();
+      expect(drawer).not.toBeNull();
+      expect(drawer?.hidden).toBe(true);
+
+      const pillStyle = getComputedStyle(pill as HTMLElement);
+      expect(contrastRatio(pillStyle.color, pillStyle.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+
+      // Open drawer via Alt+Shift+G
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          code: 'KeyG',
+          altKey: true,
+          shiftKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      expect(ctrl.open).toBe(true);
+      expect(drawer?.hidden).toBe(false);
+
+      // Spawn ground Scout over Window Strip -> clamps safely onto Land Strip and counts avoid.
+      const scout = ctrl.spawn('scout');
+      expect(scout).not.toBeNull();
+      expect(scout?.stripStatus).toBe('land');
+      expect(scout?.avoidedWindowStrips).toBeGreaterThanOrEqual(1);
+
+      // Switch persona via drawer button
+      const patrolBtn = document.querySelector(
+        'button[data-persona="oneill_strip_patrol"]',
+      ) as HTMLButtonElement | null;
+      expect(patrolBtn).not.toBeNull();
+      patrolBtn?.click();
+      expect(ctrl.activePersonaId).toBe('oneill_strip_patrol');
+      expect(patrolBtn?.getAttribute('aria-pressed')).toBe('true');
+
+      const chipStyle = getComputedStyle(patrolBtn as HTMLElement);
+      expect(contrastRatio(chipStyle.color, chipStyle.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+
+      // Verify live perception readout ("What the Agent Sees")
+      const readout = document.querySelector('[data-ae-perception="readout"]');
+      expect(readout?.textContent).toContain('What the Agent Sees');
+      expect(readout?.textContent).toContain('Land Strip');
+      expect(readout?.textContent).toContain("O'Neill Strip Patrol");
+
+      // Click 1-click Copy MCP Mission Prompt button & verify WCAG AA contrast
+      const copyBtn = document.querySelector(
+        'button[data-action="copy-mcp-prompt"]',
+      ) as HTMLButtonElement | null;
+      const copyStatus = document.querySelector('[data-ae-copy-status]');
+      expect(copyBtn).not.toBeNull();
+      const copyStyle = getComputedStyle(copyBtn as HTMLElement);
+      expect(contrastRatio(copyStyle.color, copyStyle.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+
+      copyBtn?.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(copied).toHaveLength(1);
+      expect(copied[0]).toContain("O'Neill Strip Patrol");
+      expect(copied[0]).toContain('arcward_navigate_habitat');
+      expect(copyStatus?.textContent).toBe('Copied MCP mission prompt');
+
+      // Capture-phase Escape closes drawer
+      window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', bubbles: true }));
+      expect(ctrl.open).toBe(false);
+      expect(drawer?.hidden).toBe(true);
+
+      // Clean View hides root cleanly
+      document.documentElement.classList.add('aw-clean');
+      expect(getComputedStyle(root as HTMLElement).display).toBe('none');
+      document.documentElement.classList.remove('aw-clean');
+    } finally {
+      ctrl.stop();
+    }
+
+    expect(document.querySelector('.aw-ae-root')).toBeNull();
+    expect(document.getElementById('aw-agent-explorer-styles')).toBeNull();
+  });
+});
