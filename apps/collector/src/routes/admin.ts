@@ -11,6 +11,7 @@ import {
 import { json, methodNotAllowed } from '../lib/body.ts';
 import { API_PREFIX, handleAdminApi } from './admin-api.ts';
 import { adminPage } from './admin-page.ts';
+import { handleAdminWorldRollback } from './world.ts';
 
 export const ADMIN_PREFIX = '/admin';
 
@@ -48,7 +49,13 @@ export async function handleAdmin(request: Request, env: Env): Promise<Response>
   if (!who) return json({ error: 'not found' }, 404);
   const { pathname } = new URL(request.url);
   let res: Response;
-  if (pathname === API_PREFIX || pathname.startsWith(`${API_PREFIX}/`)) {
+  if (pathname === `${API_PREFIX}/world/rollback`) {
+    try {
+      res = await handleAdminWorldRollback(request, env);
+    } catch (e) {
+      res = json({ error: String(e) }, 500);
+    }
+  } else if (pathname === API_PREFIX || pathname.startsWith(`${API_PREFIX}/`)) {
     try {
       res = await handleAdminApi(request, env);
     } catch (e) {

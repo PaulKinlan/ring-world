@@ -10,10 +10,13 @@ import { handleDevRecent } from './routes/dev-recent.ts';
 import { handleHealth } from './routes/health.ts';
 import { handleObs } from './routes/obs.ts';
 import { handleReports } from './routes/reports.ts';
+import { handleWorld, WORLD_ENDPOINT_PREFIX } from './routes/world.ts';
 import { isBlockedSourceMapPath } from './sourcemaps/index.ts';
 
 export const HEALTH_ENDPOINT = '/_/health';
 export const DEV_RECENT_ENDPOINT = '/_/dev/recent';
+export { WORLD_ENDPOINT_PREFIX };
+
 const SURFACES_PREFIX = '/assets/surfaces/';
 const MODELS_PREFIX = '/assets/models/';
 const HASHED_GLB_RE = /\.[0-9a-f]{8}\.glb$/;
@@ -135,6 +138,9 @@ export async function route(request: Request, env: Env): Promise<Response> {
     return json({ error: 'not found' }, 404);
   }
   if (pathname.startsWith('/_/')) {
+    if (pathname.startsWith(WORLD_ENDPOINT_PREFIX)) {
+      return handleWorld(request, env);
+    }
     switch (pathname) {
       case OBS_ENDPOINT:
         return handleObs(request, env);
