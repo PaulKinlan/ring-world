@@ -70,6 +70,13 @@ const MAX_RADIANCE: f32 = 60000.0;
 const TONE_KNEE: f32 = 8.0;
 const INV_TONE_KNEE: f32 = 1.0 / TONE_KNEE;
 
+// Pipeline specialization overrides: when R_USE_SPEC is false (render path and baseline
+// compute fallback), runtime uniforms drive reset and scale; specialized compute variants
+// set R_USE_SPEC = true so Metal/Tint constant-folds these branches at pipeline compile time.
+override R_USE_SPEC: bool = false;
+override R_NEED_RESET: bool = false;
+override R_SCALE_ONE: bool = false;
+
 struct VsOut {
   @builtin(position) pos: vec4<f32>,
   // `frame.prevViewProj * frame.invViewProj`, computed once per vertex (3x per frame).
@@ -158,7 +165,15 @@ fn reprojectFromDepth(uv: vec2<f32>, depth: f32, reproj: mat4x4<f32>) -> vec3<f3
 
 fn reprojectFromMatrices(uv: vec2<f32>, depth: f32) -> vec3<f32> {
   let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0) + frame.jitter.xy;
-  return reprojectFromClip(uv, frame.prevViewProj * (frame.invViewProj * vec4<f32>(ndc, depth, 1.0)));
+  let w = frame.invViewProj * vec4<f32>(ndc, depth, 1.0);
+  let p = frame.prevViewProj;
+  let cx = p[0].x * w.x + p[1].x * w.y + p[2].x * w.z + p[3].x * w.w;
+  let cy = p[0].y * w.x + p[1].y * w.y + p[2].y * w.z + p[3].y * w.w;
+  let cw = p[0].w * w.x + p[1].w * w.y + p[2].w * w.z + p[3].w * w.w;
+  if (!(cw > 0.0)) {
+    return vec3<f32>(uv, 0.0);
+  }
+  return vec3<f32>((cx / cw) * 0.5 + 0.5, 0.5 - (cy / cw) * 0.5, 1.0);
 }
 
 // Cubic convolution (Keys 1981) from 5 bilinear taps. `c` is the depth of the negative
@@ -258,7 +273,8 @@ fn resolvePrepare(
   let wStore = max(params.tune.y - 1.0, 1.0);
   var hist = centre;
   var weight = 0.0;
-  if (onScreen && params.mode.x < 0.5) {
+  let resetHistory = select(params.mode.x >= 0.5, R_NEED_RESET, R_USE_SPEC);
+  if (onScreen && !resetHistory) {
     let mean = m1 / 9.0;
     let sigma = sqrt(max(m2 / 9.0 - mean * mean, vec3<f32>(0.0)));
     var h = vec4<f32>(0.0);
@@ -285,7 +301,11 @@ fn resolvePrepare(
   // 5. Blend. The new sample is the nearest input texel; it counts by how close its
   // centre is to this output pixel's centre, in output pixels.
   let texelCentre = vec2<f32>(texel) + 0.5;
-  let dist = (texelCentre - inPos) * (outSize * invInSize);
+  let dist = select(
+    (texelCentre - inPos) * (outSize * invInSize),
+    texelCentre - inPos,
+    R_USE_SPEC && R_SCALE_ONE,
+  );
   let sampleW = sampleWeight(dist, params.mode.z);
   let alphaSample = sampleW / max(weight + sampleW, 1e-6);
   // A moving pixel takes at least 1/n of every new frame (n = its history length), so
