@@ -19,6 +19,10 @@ Task: `docs/tasks/assets-model-ruin-kit.md`, issue #1108. PR #1127.
 - Previews drawn by a small CPU rasteriser in the same folder (shadow map, sky light, ACES),
   so no GPU and no engine are involved: `previews/*.png`.
 
+- Planning accepted the slot and axes conventions on #114 (05:27 UTC). Axes: +y up, CCW
+  front faces, front +z; the tower doorway moved to +z, and a test checks winding against
+  normals and positive volume.
+
 ## Measurements
 
 200 seeds per kind, this container (Node 22.23), `buildRuinPiece` with rubble:

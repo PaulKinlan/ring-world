@@ -91,6 +91,43 @@ describe('ruin kit', { timeout: 120_000 }, () => {
         }
       });
 
+      it('faces outward: counter-clockwise front faces, positive volume', () => {
+        for (const seed of SEEDS.slice(0, 8)) {
+          const m = buildRuinPiece(kind, seed);
+          const p = m.positions;
+          let vol = 0;
+          for (let t = 0; t < m.indices.length; t += 3) {
+            const [a, b, c] = [0, 1, 2].map((j) => (m.indices[t + j] as number) * 3) as [
+              number,
+              number,
+              number,
+            ];
+            const ax = p[a] as number,
+              ay = p[a + 1] as number,
+              az = p[a + 2] as number;
+            const bx = p[b] as number,
+              by = p[b + 1] as number,
+              bz = p[b + 2] as number;
+            const cx = p[c] as number,
+              cy = p[c + 1] as number,
+              cz = p[c + 2] as number;
+            vol +=
+              (ax * (by * cz - bz * cy) - ay * (bx * cz - bz * cx) + az * (bx * cy - by * cx)) / 6;
+            // Stored normals agree with the winding.
+            const nx = (by - ay) * (cz - az) - (bz - az) * (cy - ay);
+            const ny = (bz - az) * (cx - ax) - (bx - ax) * (cz - az);
+            const nz = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+            const i = (m.indices[t] as number) * 3;
+            const d =
+              nx * (m.normals[i] as number) +
+              ny * (m.normals[i + 1] as number) +
+              nz * (m.normals[i + 2] as number);
+            assert.ok(d >= -1e-9, `${kind} ${seed}: triangle ${t / 3} faces against its normal`);
+          }
+          assert.ok(vol > 1, `${kind} ${seed}: volume ${vol}`);
+        }
+      });
+
       it('fits the ruin limits and the SourceMesh layout', () => {
         for (const seed of SEEDS) {
           const m = buildRuinPiece(kind, seed);

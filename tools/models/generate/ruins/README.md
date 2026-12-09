@@ -15,6 +15,10 @@ Task `assets-model-ruin-kit` (#1108). Four modular ruin pieces built by script f
   wall 1 x 1 (ends flush at x = ±2 m, so walls butt end to end), arch 2 x 1 (x = ±4 m, the wall's
   thickness, so it replaces two walls in a line), tower 1 x 1 or 2 x 2, plinth 1 x 1 or 2 x 2.
   A footing is sunk `RUIN_SINK_M` (0.5 m) below ground so pieces sit on uneven terrain.
+- **Axes** follow decision `2026-12-09-model-placement-and-lod` (PR #1125): right-handed,
+  +y up, counter-clockwise front faces, the front is +z (a tower's doorway faces +z, and the
+  glyph script reads left to right seen from +z). Walls and arches run along x, so at yaw 0
+  they run along the ring's +u.
 - **Rubble.** Fallen blocks lie round a piece, outside its footprint. Pass `{ rubble: false }`
   to keep a piece inside its cells.
 - **Materials** (`RUIN_MATERIAL`) use the shared model material slots (proposed decision

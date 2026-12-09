@@ -1,5 +1,5 @@
 // The tower: a hollow polygon of masonry or cast segments standing on one 4 m module cell,
-// centred on the origin, with a doorway on its -z side, slit openings, inlay rings, a cornice
+// centred on the origin, with a doorway on its front (+z) side, slit openings, inlay rings, a cornice
 // where the top survives, and a broken crown that shows the hollow inside.
 import { MeshBuilder, RUIN_MATERIAL, type RuinMaterialId, type Vec3 } from './mesh.ts';
 import { makeRng, mixSeed } from './rng.ts';
@@ -115,12 +115,13 @@ export function buildTower(st: RuinStyle): MeshBuilder {
     return b;
   };
 
-  // Doorway on the side facing -z (the side whose middle has the most negative z).
+  // Doorway on the front, the side facing +z: a model's forward (decision
+  // 2026-12-09-model-placement-and-lod), so worldgen's yaw turns the door.
   let doorSide = 0;
-  let best = Infinity;
+  let best = -Infinity;
   for (let k = 0; k < N; k++) {
     const z = (vert(k, 1, 0)[1] + vert(k + 1, 1, 0)[1]) / 2;
-    if (z < best) {
+    if (z > best) {
       best = z;
       doorSide = k;
     }
