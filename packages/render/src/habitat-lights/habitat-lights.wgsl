@@ -75,7 +75,11 @@ fn vsHabitatLight(
   );
 
   let centerClip = frame.viewProj * vec4<f32>(camRelPos, 1.0);
-  if (centerClip.w <= 0.25) {
+  if (
+    centerClip.w <= 0.25 ||
+    abs(centerClip.x) > centerClip.w * 1.16 ||
+    abs(centerClip.y) > centerClip.w * 1.16
+  ) {
     out.clipPos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
     return out;
   }
@@ -120,17 +124,17 @@ fn vsHabitatLight(
 
 @fragment
 fn fsHabitatLight(in: VOut) -> @location(0) vec4<f32> {
-  let uv = vec2<f32>(in.uv);
-  let r2 = dot(uv, uv);
-  if (r2 >= 1.0) {
-    discard;
+  let r2 = dot(in.uv, in.uv);
+  // Additive blend (one / one, alpha zero / one) with depthWriteEnabled: false: returning 0.0
+  // outside the unit disc is an exact no-op while keeping hardware TBDR Early-Z active.
+  if (r2 >= hlf16(1.0)) {
+    return vec4<f32>(0.0);
   }
 
   // Dual-lobe incandescent core + soft warm atmospheric halo (algebraic falloff + exp, zero pow).
-  let core = exp(-r2 * 13.5);
-  let edge = 1.0 - r2;
-  let halo = edge * edge * edge * 0.36;
-  let glow = core + halo;
-  let col = vec3<f32>(in.radiance) * glow;
-  return vec4<f32>(max(col, vec3<f32>(0.0)), 1.0);
+  let core = exp(r2 * hlf16(-13.5));
+  let edge = hlf16(1.0) - r2;
+  let halo = edge * edge * edge * hlf16(0.36);
+  let col = max(vec3<f32>(in.radiance) * f32(core + halo), vec3<f32>(0.0));
+  return vec4<f32>(col, 0.0);
 }

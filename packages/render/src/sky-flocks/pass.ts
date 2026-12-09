@@ -14,7 +14,7 @@ import {
   TILE_BASE_M,
 } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
-import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
 import { CYLINDER_MATH_WGSL, composeWgsl } from '../wgsl/index.ts';
@@ -92,6 +92,7 @@ export class SkyFlocksPass implements RenderPass {
   #device: GPUDevice | null = null;
   #ring: RingSpec | null = null;
   #pipeline: GPURenderPipeline | null = null;
+  #opaquePipeline: GPURenderPipeline | null = null;
   #layout: GPUBindGroupLayout | null = null;
   #vertexBuffer: GPUBuffer | null = null;
   #indexBuffer: GPUBuffer | null = null;
@@ -188,7 +189,7 @@ export class SkyFlocksPass implements RenderPass {
         entries: [
           {
             binding: 0,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: GPUShaderStage.VERTEX,
             buffer: { type: 'uniform' },
           },
           {
@@ -209,8 +210,8 @@ export class SkyFlocksPass implements RenderPass {
         bindGroupLayouts: [layout],
       });
 
-      const pipelineDesc: GPURenderPipelineDescriptor = {
-        label: 'sky-flocks',
+      const makePipelineDesc = (enableDither: boolean): GPURenderPipelineDescriptor => ({
+        label: enableDither ? 'sky-flocks' : 'sky-flocks-opaque',
         layout: pipelineLayout,
         vertex: {
           module,
@@ -228,6 +229,7 @@ export class SkyFlocksPass implements RenderPass {
         fragment: {
           module,
           entryPoint: 'fsSkyBird',
+          constants: { SF_ENABLE_DITHER: enableDither ? 1 : 0 },
           targets: [{ format: SCENE_COLOR_FORMAT }],
         },
         depthStencil: {
@@ -240,12 +242,17 @@ export class SkyFlocksPass implements RenderPass {
           cullMode: 'back',
           frontFace: 'cw',
         },
-      };
+      });
 
-      const pipeline =
+      const ditherDesc = makePipelineDesc(true);
+      const opaqueDesc = makePipelineDesc(false);
+      const [pipeline, opaquePipeline] =
         typeof device.createRenderPipelineAsync === 'function'
-          ? await device.createRenderPipelineAsync(pipelineDesc)
-          : device.createRenderPipeline(pipelineDesc);
+          ? await Promise.all([
+              device.createRenderPipelineAsync(ditherDesc),
+              device.createRenderPipelineAsync(opaqueDesc),
+            ])
+          : [device.createRenderPipeline(ditherDesc), device.createRenderPipeline(opaqueDesc)];
 
       if (this.#destroyed || token !== this.#initToken) {
         return;
@@ -287,6 +294,7 @@ export class SkyFlocksPass implements RenderPass {
 
       this.#device = device;
       this.#pipeline = pipeline;
+      this.#opaquePipeline = opaquePipeline;
       this.#layout = layout;
       this.#vertexBuffer = vertexBuffer;
       this.#indexBuffer = indexBuffer;
@@ -327,13 +335,15 @@ export class SkyFlocksPass implements RenderPass {
       this.#destroyed ||
       !this.#device ||
       !this.#pipeline ||
+      !this.#opaquePipeline ||
       !this.#layout ||
       !this.#vertexBuffer ||
       !this.#indexBuffer ||
       this.#indexCount <= 0 ||
       !this.#instanceBuffer ||
       !this.#paramsBuffer ||
-      !this.#ring
+      !this.#ring ||
+      !ctx.frameUniforms
     ) {
       this.stats.lastSkippedReason = 'empty';
       return;
@@ -433,6 +443,18 @@ export class SkyFlocksPass implements RenderPass {
       this.stats.lastBindGroupRebuilds++;
     }
 
+    // Select zero-discard opaque pipeline (engaging hardware TBDR Early-Z) whenever no visible
+    // bird enters the outer 1.6..2.0 km IGN screen-door dither band (`distFade < 0.995`).
+    const instData = this.#scratch.instances;
+    let needsDither = false;
+    for (let i = 0; i < visible; i++) {
+      if ((instData[i * SKY_BIRD_INSTANCE_FLOATS + 6] ?? 1) < 0.995) {
+        needsDither = true;
+        break;
+      }
+    }
+    const activePipeline = needsDither ? this.#pipeline : this.#opaquePipeline;
+
     const hifiCtx = ctx as HifiFrameContext;
     const shared = hifiCtx.sharedColorPass;
     const coalesced = Boolean(shared?.hasDepth && hifiCtx.prepassRan !== true);
@@ -440,32 +462,20 @@ export class SkyFlocksPass implements RenderPass {
     try {
       if (coalesced && shared) {
         pass = shared.encoder;
-        const targets = hifiCtx.targets;
-        const rawW =
-          targets && Number.isFinite(targets.internalWidth) && targets.internalWidth >= 1
-            ? targets.internalWidth
-            : ctx.width;
-        const rawH =
-          targets && Number.isFinite(targets.internalHeight) && targets.internalHeight >= 1
-            ? targets.internalHeight
-            : ctx.height;
-        const fbW = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
-        const fbH = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
-        if (fbW > 0 && fbH > 0) {
-          if (typeof pass.setViewport === 'function') {
-            pass.setViewport(0, 0, fbW, fbH, 0, 1);
-          }
-          if (typeof pass.setScissorRect === 'function') {
-            pass.setScissorRect(0, 0, fbW, fbH);
-          }
-        }
       } else {
         this.#colorAttachment.view = ctx.colorView;
         this.#depthAttachment.view = ctx.depthView;
         pass = ctx.encoder.beginRenderPass(this.#passDesc);
       }
 
-      pass.setPipeline(this.#pipeline);
+      applySharedColorViewport(
+        pass,
+        hifiCtx.targets?.internalWidth,
+        hifiCtx.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
+      pass.setPipeline(activePipeline);
       pass.setBindGroup(0, this.#bindGroup);
       pass.setVertexBuffer(0, this.#vertexBuffer);
       pass.setIndexBuffer(this.#indexBuffer, 'uint32');
@@ -492,6 +502,7 @@ export class SkyFlocksPass implements RenderPass {
     this.#destroyed = true;
     this.#device = null;
     this.#pipeline = null;
+    this.#opaquePipeline = null;
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
