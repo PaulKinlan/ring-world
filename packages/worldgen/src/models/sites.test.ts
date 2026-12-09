@@ -297,5 +297,47 @@ describe('modelSitesFor', () => {
     );
     expect(() => modelSitesFor(ctx, { level: -1, ts: 0, tu: 0 })).toThrow(RangeError);
     expect(() => modelSitesFor(ctx, { level: 2, ts: 0.5, tu: 0 })).toThrow(RangeError);
+    expect(() => modelSitesFor(ctx, null as unknown as TileKey)).toThrow(RangeError);
+  });
+
+  it('guards prototype condition keys, non-finite belt/chance inputs, unwrapped cs, and degenerate RingContext (#1858)', () => {
+    const ctx = ctxFor('small', 'wrecked');
+
+    // 1. Non-finite or extreme sAbs / cs / cu never emit NaN.
+    expect(settlementBeltAt(ctx, Number.NaN)).toBe(0);
+    expect(settlementBeltAt(ctx, Number.POSITIVE_INFINITY)).toBe(0);
+    const extBelt = settlementBeltAt(ctx, 1e308);
+    expect(Number.isFinite(extBelt)).toBe(true);
+    expect(extBelt).toBeGreaterThanOrEqual(0);
+    expect(extBelt).toBeLessThanOrEqual(1);
+
+    expect(clusterChanceAt(ctx, Number.NaN, 0)).toBe(0);
+    expect(clusterChanceAt(ctx, 0, Number.NaN)).toBe(0);
+    expect(clusterChanceAt(ctx, 0, Number.POSITIVE_INFINITY)).toBe(0);
+    const cells = tilesAround(CELL_LEVEL, ctx.spec.circumferenceM);
+    expect(clusterChanceAt(ctx, -1, 0)).toBe(clusterChanceAt(ctx, cells - 1, 0));
+    expect(Number.isFinite(clusterChanceAt(ctx, 1e308, 0))).toBe(true);
+
+    // 2. Prototype condition key ('toString') falls back to 'weathered' instead of poisoning clusterChanceAt with NaN.
+    const protoCtx = {
+      ...ctx,
+      spec: { ...ctx.spec, condition: 'toString' as unknown as Condition },
+    };
+    const pProto = clusterChanceAt(protoCtx, 0, 0);
+    expect(Number.isFinite(pProto)).toBe(true);
+    expect(pProto).toBeGreaterThanOrEqual(0);
+
+    // 3. Degenerate RingContext dimensions return empty sites safely without NaN.
+    const badCtx = {
+      ...ctx,
+      halfWidthM: 0,
+      invHalfWidthM: Number.POSITIVE_INFINITY,
+      spec: { ...ctx.spec, circumferenceM: 0 },
+    };
+    expect(settlementBeltAt(badCtx, 100)).toBe(0);
+    expect(clusterChanceAt(badCtx, 0, 0)).toBe(0);
+    const res = modelSitesFor(badCtx, { level: CELL_LEVEL, ts: 5, tu: 0 });
+    expect(res.sites).toEqual([]);
+    expect(Number.isFinite(res.key.ts)).toBe(true);
   });
 });
