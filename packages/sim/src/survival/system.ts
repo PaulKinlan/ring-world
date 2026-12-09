@@ -1,0 +1,333 @@
+// Auto-discovered M5 opt-in Survival system (`order: 230`, strictly dormant unless
+// `?flags=survival` or `setSurvivalEnabled(world, true)`).
+import { deltaPosS, floorMod, INPUT_BUTTONS, type RingPos, TILE_BASE_M } from '@arcward/core';
+import { createLightSample, lightAtInto } from '@arcward/light';
+import { obs } from '@arcward/obs';
+import type { System, World } from '../core/types.ts';
+import { teleport } from '../core/world.ts';
+import { airDensityAt } from '../craft/physics.ts';
+import { getCraftState } from '../craft/state.ts';
+import { EYE_HEIGHT_M } from '../player/capsule.ts';
+import { getPlayerState } from '../player/system.ts';
+import { getGliderState } from '../thermals/state.ts';
+import { activeWater, getWaterState } from '../water/state.ts';
+import { createSurvivalState, stepSurvivalState } from './model.ts';
+import { DEFAULT_SURVIVAL_TUNING } from './tuning.ts';
+import {
+  SIM_SURVIVAL_FLAG,
+  type SurvivalEnvironmentInput,
+  type SurvivalState,
+  type SurvivalStepInputs,
+} from './types.ts';
+
+interface SurvivalRuntime {
+  readonly state: SurvivalState;
+  enabledOverride: boolean | undefined;
+  envOverride: SurvivalEnvironmentInput | null;
+  shelterPos: RingPos | null;
+  shelterRadiusM: number;
+  wasGrounded: boolean;
+  prevVelH: number;
+  prevFootH: number;
+  hasPrevPose: boolean;
+}
+
+const runtimes = new WeakMap<World, SurvivalRuntime>();
+const scratchLight = createLightSample();
+const scratchInputs: SurvivalStepInputs = {
+  altitudeM: 0,
+  exerting: false,
+  inWater: false,
+  inFreshwater: false,
+  sheltered: false,
+  pressurized: false,
+  airDensity: 1,
+  sunVisible: 1,
+  biomeHeatC: 0,
+  precipCooling: 0,
+  windMps: 0,
+  stalledPlate: false,
+  breachProximity: 0,
+  landingSpeedMps: 0,
+  fallDampingFactor: 1,
+  crouchDrink: false,
+};
+
+function getOrCreateRuntime(world: World): SurvivalRuntime {
+  let rt = runtimes.get(world);
+  if (!rt) {
+    rt = {
+      state: createSurvivalState(world.flags.has(SIM_SURVIVAL_FLAG)),
+      enabledOverride: undefined,
+      envOverride: null,
+      shelterPos: null,
+      shelterRadiusM: DEFAULT_SURVIVAL_TUNING.defaultShelterRadiusM,
+      wasGrounded: true,
+      prevVelH: 0,
+      prevFootH: 0,
+      hasPrevPose: false,
+    };
+    runtimes.set(world, rt);
+  }
+  return rt;
+}
+
+/** True when opt-in survival is active for `world`. */
+export function survivalEnabled(world: World): boolean {
+  const rt = runtimes.get(world);
+  if (rt && rt.enabledOverride !== undefined) return rt.enabledOverride;
+  return world.flags.has(SIM_SURVIVAL_FLAG);
+}
+
+/** Programmatically enables or disables survival (passing `undefined` defers back to `world.flags`). */
+export function setSurvivalEnabled(world: World, enabled: boolean | undefined): void {
+  const rt = getOrCreateRuntime(world);
+  rt.enabledOverride = enabled;
+  rt.state.active = survivalEnabled(world);
+}
+
+/** Returns the zero-allocation per-world survival snapshot. */
+export function getSurvivalState(world: World): SurvivalState {
+  const rt = getOrCreateRuntime(world);
+  rt.state.active = survivalEnabled(world);
+  return rt.state;
+}
+
+/** Attaches environmental overrides (biome heat, rain chill, stalled plate, hull breach) or clears them. */
+export function setSurvivalEnvironment(
+  world: World,
+  env: Partial<SurvivalEnvironmentInput> | null,
+): void {
+  const rt = getOrCreateRuntime(world);
+  rt.envOverride = env ? { ...env } : null;
+}
+
+/** Sets or clears the active shelter position & safe warmth/respawn radius in metres. */
+export function setSurvivalShelterPos(
+  world: World,
+  pos: Readonly<RingPos> | null,
+  radiusM = DEFAULT_SURVIVAL_TUNING.defaultShelterRadiusM,
+): void {
+  const rt = getOrCreateRuntime(world);
+  if (!pos) {
+    rt.shelterPos = null;
+    rt.state.shelterPos = null;
+    return;
+  }
+  if (!rt.shelterPos) {
+    rt.shelterPos = { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h };
+  } else {
+    rt.shelterPos.ts0 = pos.ts0;
+    rt.shelterPos.s = pos.s;
+    rt.shelterPos.u = pos.u;
+    rt.shelterPos.h = pos.h;
+  }
+  rt.state.shelterPos = rt.shelterPos;
+  if (Number.isFinite(radiusM) && radiusM > 0) {
+    rt.shelterRadiusM = radiusM;
+  }
+}
+
+function isNearShelter(world: World, rt: SurvivalRuntime): boolean {
+  if (!rt.shelterPos || !world.ring) return false;
+  const ds = deltaPosS(world.view.pos, rt.shelterPos, world.ring.circumferenceM);
+  const du = world.view.pos.u - rt.shelterPos.u;
+  const dh = world.view.pos.h - EYE_HEIGHT_M - rt.shelterPos.h;
+  const distSq = ds * ds + du * du + dh * dh;
+  return distSq <= rt.shelterRadiusM * rt.shelterRadiusM;
+}
+
+function isFreshwaterKind(kind: string): boolean {
+  return kind === 'river' || kind === 'stream' || kind === 'lake';
+}
+
+/** Replenishes hydration when standing near/in freshwater (or explicitly from a flask). */
+export function drinkFreshwater(world: World, amount = 35, allowCanteen = false): boolean {
+  const rt = getOrCreateRuntime(world);
+  if (!survivalEnabled(world) || rt.state.needsRespawn) return false;
+  const waterState = getWaterState(world);
+  let canDrink = allowCanteen || isFreshwaterKind(waterState.kind);
+  if (!canDrink && world.ring) {
+    const src = activeWater(world);
+    const sample = src?.waterAt(world.view.pos.ts0, world.view.pos.s, world.view.pos.u);
+    if (sample && sample.depthM > 0) {
+      canDrink = isFreshwaterKind(sample.kind);
+    }
+  }
+  if (!canDrink) return false;
+  const gain = Number.isFinite(amount) && amount > 0 ? amount : 0;
+  rt.state.hydration = Math.max(0, Math.min(100, rt.state.hydration + gain));
+  obs.event('survival.drink', { hydration: Math.round(rt.state.hydration) });
+  return true;
+}
+
+/** Consumes native forage/food items to replenish nutrition and optional moisture. */
+export function consumeNativeFood(world: World, nutritionGain = 40, hydrationGain = 0): boolean {
+  const rt = getOrCreateRuntime(world);
+  if (!survivalEnabled(world) || rt.state.needsRespawn) return false;
+  const nGain = Number.isFinite(nutritionGain) && nutritionGain > 0 ? nutritionGain : 0;
+  const hGain = Number.isFinite(hydrationGain) && hydrationGain > 0 ? hydrationGain : 0;
+  rt.state.nutrition = Math.max(0, Math.min(100, rt.state.nutrition + nGain));
+  rt.state.hydration = Math.max(0, Math.min(100, rt.state.hydration + hGain));
+  obs.event('survival.eat', { nutrition: Math.round(rt.state.nutrition) });
+  return true;
+}
+
+/** Warms up when inside the registered shelter sanctuary. */
+export function restAtShelter(world: World): boolean {
+  const rt = getOrCreateRuntime(world);
+  if (!survivalEnabled(world) || rt.state.needsRespawn || !isNearShelter(world, rt)) return false;
+  rt.state.sheltered = true;
+  rt.state.hazards.sheltered = true;
+  rt.state.warmth = Math.min(100, rt.state.warmth + 25);
+  rt.state.health = Math.min(100, rt.state.health + 10);
+  obs.event('survival.rest', { warmth: Math.round(rt.state.warmth) });
+  return true;
+}
+
+/**
+ * Non-destructive Option S3a shelter recovery: teleports player cleanly back to their registered
+ * shelter (or current safe datum), clears `needsRespawn`, and restores calm starter vitals.
+ */
+export function respawnAtShelter(world: World): boolean {
+  const rt = getOrCreateRuntime(world);
+  if (!survivalEnabled(world)) return false;
+  const target: RingPos = rt.shelterPos
+    ? {
+        ts0: rt.shelterPos.ts0,
+        s: rt.shelterPos.s,
+        u: rt.shelterPos.u,
+        h: rt.shelterPos.h + EYE_HEIGHT_M,
+      }
+    : {
+        ts0: world.view.pos.ts0,
+        s: world.view.pos.s,
+        u: world.view.pos.u,
+        h: Math.max(EYE_HEIGHT_M, world.view.pos.h),
+      };
+  teleport(world, target, [world.view.yaw, world.view.pitch]);
+  rt.state.health = DEFAULT_SURVIVAL_TUNING.respawnHealth;
+  rt.state.hydration = DEFAULT_SURVIVAL_TUNING.respawnHydration;
+  rt.state.nutrition = DEFAULT_SURVIVAL_TUNING.respawnNutrition;
+  rt.state.warmth = DEFAULT_SURVIVAL_TUNING.respawnWarmth;
+  rt.state.air = 100;
+  rt.state.wetness = 0;
+  rt.state.needsRespawn = false;
+  rt.state.lastFallDamage = 0;
+  rt.state.lastFallSpeedMps = 0;
+  rt.state.hazards.incapacitated = false;
+  rt.state.hazards.fallImpact = false;
+  rt.state.respawnCount++;
+  rt.wasGrounded = true;
+  rt.prevVelH = 0;
+  rt.hasPrevPose = false;
+  obs.event('survival.respawn', { respawnCount: rt.state.respawnCount });
+  return true;
+}
+
+/** Auto-discovered survival sim system (`order: 230`). */
+export const system: System = {
+  name: 'survival',
+  order: 230,
+  tick(world: World, dtS: number): void {
+    const rt = runtimes.get(world);
+    const enabled =
+      rt && rt.enabledOverride !== undefined
+        ? rt.enabledOverride
+        : world.flags.has(SIM_SURVIVAL_FLAG);
+    if (!enabled) {
+      if (rt) rt.state.active = false;
+      return;
+    }
+
+    const activeRt = rt ?? getOrCreateRuntime(world);
+    activeRt.state.active = true;
+    const ring = world.ring;
+    if (!ring) return;
+
+    const footH = Math.max(0, world.view.pos.h - EYE_HEIGHT_M);
+    const player = getPlayerState(world);
+    const craft = getCraftState(world);
+    const glider = getGliderState(world);
+    const water = getWaterState(world);
+
+    const groundedNow = player ? player.grounded : true;
+    const velH = player ? player.velH : 0;
+    let landingSpeedMps = 0;
+    if (!activeRt.wasGrounded && groundedNow) {
+      const dropVel = activeRt.prevVelH < 0 ? -activeRt.prevVelH : 0;
+      const posVel =
+        activeRt.hasPrevPose && dtS > 0 ? Math.max(0, (activeRt.prevFootH - footH) / dtS) : 0;
+      landingSpeedMps = Math.max(dropVel, posVel);
+    }
+    activeRt.wasGrounded = groundedNow;
+    activeRt.prevVelH = velH;
+    activeRt.prevFootH = footH;
+    activeRt.hasPrevPose = true;
+
+    let fallDamping = 1;
+    if (craft?.mounted) {
+      fallDamping = craft.tier === 'suit' ? 0.55 : 0.25;
+    } else if (glider?.active) {
+      fallDamping = 0.25;
+    }
+
+    const inSurfaceWater =
+      water.kind === 'river' ||
+      water.kind === 'stream' ||
+      water.kind === 'lake' ||
+      water.kind === 'sea';
+    const inFreshwater =
+      isFreshwaterKind(water.kind) &&
+      (water.feetDepthM > 0.02 || (Number.isFinite(water.surfaceM) && water.surfaceM >= footH));
+
+    const env = activeRt.envOverride;
+    let sunVisible = 1;
+    if (env?.sunVisible !== undefined) {
+      sunVisible = env.sunVisible;
+    } else {
+      const tiles = ring.circumferenceM / TILE_BASE_M;
+      const sNorm =
+        tiles > 0 ? floorMod((world.view.pos.ts0 + world.view.pos.s / TILE_BASE_M) / tiles, 1) : 0;
+      lightAtInto(ring, sNorm, world.view.pos.u, world.clock.timeS, scratchLight);
+      sunVisible = scratchLight.sunVisible;
+    }
+
+    const pressurized = craft?.mounted === true && craft.tier === 'ship';
+    const sheltered = isNearShelter(world, activeRt);
+
+    const si = scratchInputs;
+    si.altitudeM = footH;
+    si.exerting = (world.input.cur.buttons & INPUT_BUTTONS.run) !== 0 || water.mode === 'swim';
+    si.inWater = inSurfaceWater && water.feetDepthM > 0.05;
+    si.inFreshwater = inFreshwater;
+    si.sheltered = sheltered;
+    si.pressurized = pressurized;
+    si.airDensity = airDensityAt(ring, footH);
+    si.sunVisible = sunVisible;
+    si.biomeHeatC = env?.biomeHeatC ?? 0;
+    si.precipCooling = env?.precipCooling ?? 0;
+    si.windMps = env?.windMps ?? 0;
+    si.stalledPlate = env?.stalledPlate ?? false;
+    si.breachProximity = env?.breachProximity ?? 0;
+    si.landingSpeedMps = landingSpeedMps;
+    si.fallDampingFactor = fallDamping;
+    si.crouchDrink = (world.input.cur.buttons & INPUT_BUTTONS.crouch) !== 0;
+
+    const prevHealth = activeRt.state.health;
+    const prevRespawn = activeRt.state.needsRespawn;
+    stepSurvivalState(activeRt.state, si, dtS, DEFAULT_SURVIVAL_TUNING);
+
+    if (activeRt.state.lastFallDamage > 0 && activeRt.state.health < prevHealth) {
+      obs.event('survival.fall_impact', {
+        speedMps: Math.round(activeRt.state.lastFallSpeedMps * 10) / 10,
+        damage: Math.round(activeRt.state.lastFallDamage * 10) / 10,
+      });
+    }
+    if (!prevRespawn && activeRt.state.needsRespawn) {
+      obs.event('survival.incapacitated', {
+        health: 0,
+      });
+    }
+  },
+};
