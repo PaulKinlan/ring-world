@@ -453,6 +453,9 @@ export function stationsNear(
     : Math.min(layout.cellsS, Math.ceil((sSearchM * 2) / layout.cellSpanS) + 2);
   const startCol = fullSweep ? 0 : Math.floor((centreS - sSearchM) / layout.cellSpanS);
 
+  const halfCirc = circ * 0.5;
+  const probeBoundM = 161;
+  const rBoundSq = (radiusM + 1e-5) * (radiusM + 1e-5);
   const hits: { station: TransitStation; distM: number }[] = [];
   for (let r = 0; r < layout.rowCount; r++) {
     const baseU = layout.rowBaseU[r] ?? 0;
@@ -462,6 +465,17 @@ export function stationsNear(
     for (let k = 0; k < colsSpan; k++) {
       const rawCol = startCol + k;
       const col = rawCol >= 0 && rawCol < layout.cellsS ? rawCol : floorMod(rawCol, layout.cellsS);
+      const anchor = stationAnchorSU(ctx, layout, col, r);
+      let aDs = anchor.absS - centreS;
+      if (aDs > halfCirc) aDs -= circ;
+      else if (aDs < -halfCirc) aDs += circ;
+      const absDs = aDs < 0 ? -aDs : aDs;
+      const aDu = anchor.u - centreU;
+      const absDu = aDu < 0 ? -aDu : aDu;
+      const minDs = absDs > probeBoundM ? absDs - probeBoundM : 0;
+      const minDu = absDu > probeBoundM ? absDu - probeBoundM : 0;
+      if (minDs * minDs + minDu * minDu > rBoundSq) continue;
+
       const st = materializeStation(ctx, layout, col, r);
       const ds = deltaPosS(centre, st.surfacePos, circ);
       const du = st.surfacePos.u - centreU;

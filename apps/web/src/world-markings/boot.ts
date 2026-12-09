@@ -29,9 +29,10 @@ import {
   type WorldMarkingsPanelDetail,
   type WorldMarkingsStatusMessage,
 } from '@arcward/ui';
-import { featuresNear, type RingContext, ringContext, type VolumeStore } from '@arcward/worldgen';
+import { featuresNear, type RingContext, type VolumeStore } from '@arcward/worldgen';
 import type { App } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
+import { sharedMainRingContext } from '../shared-ring-context.ts';
 import {
   createWorldMarkingsSender,
   type WorldMarkingRenderItem,
@@ -196,7 +197,7 @@ export function attachWorldMarkings(
     if (cachedCtxSpec === spec) return cachedCtx;
     cachedCtxSpec = spec;
     try {
-      cachedCtx = ringContext(spec);
+      cachedCtx = sharedMainRingContext(spec);
     } catch {
       cachedCtx = null;
     }

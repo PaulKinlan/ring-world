@@ -373,6 +373,22 @@ describe('@arcward/worldgen transit topology', () => {
     );
     expect(nearNormMs).toBeLessThan(10 * 0.5);
 
+    // Cold local sim proximity query (512 m) on a Great Ring skips distant lattice cells (#1578).
+    const greatTemplate = ringContext(
+      ringSpecFromName('amber-hollow', { ringClass: 'great' }).spec,
+    );
+    const coldGreatM = await measureBudget(
+      () => {
+        const uncachedCtx = { ...greatTemplate };
+        stationsNear(uncachedCtx, probePos, 512);
+      },
+      { rounds: 3, warmups: 1 },
+    );
+    console.log(
+      `transit stationsNear(512m) cold great: ${coldGreatM.ms.toFixed(4)} ms (${coldGreatM.normalisedMs.toFixed(4)} ms norm, factor ${coldGreatM.runnerFactor.toFixed(2)}, real budget 0.5 ms)`,
+    );
+    expect(coldGreatM.normalisedMs).toBeLessThan(10 * 0.5);
+
     // Real budget: < 1.0 ms per worst-case half-ring findTransitRoute query (CI cap 10x = 10.0 ms).
     for (const [label, ctx, layout] of [
       ['tuned', tuned, tLayout],

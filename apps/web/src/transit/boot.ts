@@ -2,14 +2,20 @@
 // Bridges `@arcward/worldgen` ring transit topology (#1262), `@arcward/sim` trajectory/unlock
 // rules (#1303), dormant `@arcward/ui` Transit Network HUD (`arcward:transit-ride*`, #1322),
 // and optional GPU ride telemetry callback (#1334). Zero cost when `?flags=transit` is inactive.
-import { absS, deltaPosS, PROTOCOL_VERSION, type RingPos, type RingSpec } from '@arcward/core';
+import {
+  absS,
+  deltaPosS,
+  PROTOCOL_VERSION,
+  type RingPos,
+  type RingSpec,
+  TILE_BASE_M,
+} from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
 import {
   findTransitRoute,
   getTransitLayout,
   type RingContext,
-  ringContext,
   stationById,
   stationsNear,
   type TransitRoute,
@@ -17,6 +23,8 @@ import {
 } from '@arcward/worldgen';
 import type { App, AppRingUpdate } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
+import { sharedMainRingContext } from '../shared-ring-context.ts';
+import { yieldAnimationFrame } from '../skeleton/frame-yield.ts';
 import {
   clampShadowFlickerHz,
   computePhysicalCarriageSpeedMps,
@@ -62,8 +70,36 @@ export const TRANSIT_POLL_MS = 100;
 export const TRANSIT_RIDE_STEP_MS = 50;
 
 const MIN_QUERY_RADIUS_M = 80_000;
+const LOCAL_TRUNK_SCAN_RADIUS_M = 512;
 const RESCAN_MOVE_THRESHOLD_M = 48;
 const MAX_UI_STATIONS = 24;
+
+function buildTrunkCandidateIds(c: RingContext, pos: RingPos, radiusM: number): string[] {
+  const layout = getTransitLayout(c);
+  const circ = c.spec.circumferenceM;
+  const rawS = pos.ts0 * TILE_BASE_M + pos.s;
+  const centreS = ((rawS % circ) + circ) % circ;
+  const maxProbePadM = Math.min(256, layout.cellSpanS * 0.25);
+  const sSearchM = radiusM + layout.cellSpanS * 0.25 + maxProbePadM;
+  const fullSweep = sSearchM * 2 >= circ;
+  const colsSpan = fullSweep
+    ? layout.cellsS
+    : Math.min(layout.cellsS, Math.ceil((sSearchM * 2) / layout.cellSpanS) + 2);
+  const startCol = fullSweep ? 0 : Math.floor((centreS - sSearchM) / layout.cellSpanS);
+  const ids: string[] = [];
+  for (let r = 0; r < layout.rowCount; r++) {
+    const baseU = layout.rowBaseU[r] ?? 0;
+    const jU = (layout.rowJitterU[r] ?? 0) + maxProbePadM;
+    if (pos.u < baseU - jU - radiusM || pos.u > baseU + jU + radiusM) continue;
+    const cu = layout.cellU[r] ?? 0;
+    for (let k = 0; k < colsSpan; k++) {
+      const rawCol = startCol + k;
+      const col = ((rawCol % layout.cellsS) + layout.cellsS) % layout.cellsS;
+      ids.push(`st:${col}:${cu}`);
+    }
+  }
+  return ids;
+}
 
 export type TransitRenderBridgePayload = TransitRideRenderTelemetry;
 
@@ -89,6 +125,8 @@ export interface AttachTransitBootOptions {
   readonly onRenderTelemetry?: (payload: TransitRenderBridgePayload | null) => void;
   /** Optional wall-clock override (ms) used for delta-time steps when timer ticks fire. */
   readonly nowMs?: () => number;
+  /** Defers distant trunk station materialization incrementally across frames so flag boot stays < 50 ms. */
+  readonly progressiveTrunkScan?: boolean;
 }
 
 interface ActiveRideState {
@@ -203,9 +241,25 @@ export function attachTransitBoot(
 
   const getCtx = (spec: RingSpec): RingContext => {
     if (!ctx || ctx.spec !== spec) {
-      ctx = ringContext(spec);
+      ctx = sharedMainRingContext(spec);
     }
     return ctx;
+  };
+
+  let progressiveTrunkPending = Boolean(opts.progressiveTrunkScan);
+  let progressiveGen = 0;
+  let progressiveQueue: string[] = [];
+
+  const flushProgressiveTrunkScan = (spec: RingSpec): void => {
+    if (!progressiveTrunkPending) return;
+    progressiveGen++;
+    const c = getCtx(spec);
+    for (const id of progressiveQueue) {
+      stationById(c, id);
+    }
+    progressiveQueue = [];
+    progressiveTrunkPending = false;
+    lastScanPos = null;
   };
 
   const readPlayerPos = (): RingPos => {
@@ -251,10 +305,13 @@ export function attachTransitBoot(
     }
 
     const layout = getTransitLayout(c);
-    const radiusM = Math.min(
+    const fullRadiusM = Math.min(
       circ * 0.5,
       Math.max(MIN_QUERY_RADIUS_M, Math.hypot(layout.cellSpanS * 1.5, c.halfWidthM + 1000)),
     );
+    const radiusM = progressiveTrunkPending
+      ? Math.min(fullRadiusM, LOCAL_TRUNK_SCAN_RADIUS_M)
+      : fullRadiusM;
     cachedNearby = stationsNear(c, pos, radiusM).slice(0, MAX_UI_STATIONS);
     lastScanPos = { ...pos };
     stationListDirty = true;
@@ -564,8 +621,9 @@ export function attachTransitBoot(
     switch (detail.action) {
       case 'open-selector': {
         openDialog = true;
+        flushProgressiveTrunkScan(activeSpec);
         app.exitPointerLock?.();
-        refreshAndPublish(false);
+        refreshAndPublish(true);
         break;
       }
       case 'close-selector': {
@@ -609,6 +667,7 @@ export function attachTransitBoot(
       }
       case 'board-route': {
         if (ride) break;
+        flushProgressiveTrunkScan(activeSpec);
         const fromSt =
           stationById(c, detail.fromId) ?? cachedNearby.find((s) => s.id === detail.fromId);
         const toSt = stationById(c, detail.toId) ?? cachedNearby.find((s) => s.id === detail.toId);
@@ -699,8 +758,40 @@ export function attachTransitBoot(
     if (shouldIgnoreTransitHotkey(ke, doc)) return;
     ke.preventDefault();
     openDialog = !openDialog;
-    if (openDialog) app.exitPointerLock?.();
-    refreshAndPublish(false);
+    if (openDialog) {
+      if (activeSpec) flushProgressiveTrunkScan(activeSpec);
+      app.exitPointerLock?.();
+    }
+    refreshAndPublish(openDialog);
+  };
+
+  const startProgressiveTrunkScan = (spec: RingSpec, pos: RingPos): void => {
+    if (!opts.progressiveTrunkScan) {
+      progressiveTrunkPending = false;
+      progressiveQueue = [];
+      return;
+    }
+    progressiveTrunkPending = true;
+    const gen = ++progressiveGen;
+    const c = getCtx(spec);
+    const layout = getTransitLayout(c);
+    const fullRadiusM = Math.min(
+      spec.circumferenceM * 0.5,
+      Math.max(MIN_QUERY_RADIUS_M, Math.hypot(layout.cellSpanS * 1.5, c.halfWidthM + 1000)),
+    );
+    const queue = buildTrunkCandidateIds(c, pos, fullRadiusM);
+    progressiveQueue = queue;
+    void (async () => {
+      while (progressiveQueue.length > 0) {
+        await yieldAnimationFrame();
+        if (stopped || gen !== progressiveGen || activeSpec !== spec) return;
+        const nextId = progressiveQueue.shift();
+        if (nextId) stationById(c, nextId);
+      }
+      if (stopped || gen !== progressiveGen || activeSpec !== spec) return;
+      progressiveTrunkPending = false;
+      refreshAndPublish(true);
+    })();
   };
 
   doc.addEventListener(TRANSIT_RIDE_READY_EVENT, onReady);
@@ -709,6 +800,7 @@ export function attachTransitBoot(
 
   const removeRingChange = app.onRingChange?.((next: AppRingUpdate) => {
     if (stopped) return;
+    progressiveGen++;
     activeSpec = next.spec;
     ctx = null;
     ride = null;
@@ -722,10 +814,12 @@ export function attachTransitBoot(
     openDialog = false;
     statusMessage = undefined;
     emitRenderTelemetry(null);
+    startProgressiveTrunkScan(next.spec, readPlayerPos());
     refreshAndPublish(true);
   });
 
   // Initial proximity scan & HUD hydration.
+  startProgressiveTrunkScan(activeSpec, readPlayerPos());
   refreshAndPublish(true);
 
   const intervalMs = opts.intervalMs ?? TRANSIT_RIDE_STEP_MS;
@@ -758,6 +852,9 @@ export function attachTransitBoot(
     stop(): void {
       if (stopped) return;
       stopped = true;
+      progressiveGen++;
+      progressiveQueue = [];
+      progressiveTrunkPending = false;
       if (timerId !== undefined && win) {
         win.clearInterval(timerId);
       }

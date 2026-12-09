@@ -21,9 +21,11 @@ import {
   RING_THERMALS_READY_EVENT,
   type RingThermalsHudDetail,
 } from '@arcward/ui';
-import { heightAt, type RingContext, ringContext } from '@arcward/worldgen';
+import { featuresNear, heightAt, type RingContext } from '@arcward/worldgen';
 import type { App, AppRingUpdate } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
+import { sharedMainRingContext } from '../shared-ring-context.ts';
+import { yieldAnimationFrame } from '../skeleton/frame-yield.ts';
 
 /** Default variometer sampling period (10 Hz). */
 export const THERMALS_SAMPLE_MS = 100;
@@ -56,6 +58,8 @@ export interface AttachRingThermalsOptions {
   readonly featuresOverride?: readonly Feature[] | null;
   /** Test seam overriding wall-clock timestamp in milliseconds for `dh/dt` & speed derivation. */
   readonly nowMs?: () => number;
+  /** Defers cold `featuresNear` column scans incrementally across animation frames to avoid >50 ms startup LoAFs. */
+  readonly progressiveInit?: boolean;
 }
 
 function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
@@ -136,16 +140,54 @@ export function attachRingThermals(
   let repairedMask = 0;
   let lastSource: ThermalSourceKind = 'none';
   let lastDetail: RingThermalsHudDetail | null = null;
+  let progressiveColsPending = Boolean(opts.progressiveInit && opts.featuresOverride === undefined);
+  let progressiveGen = 0;
 
   const tryEnsureCtx = (spec: RingSpec): RingContext | null => {
     if (cachedCtx || ctxFailed) return cachedCtx;
     try {
-      cachedCtx = ringContext(spec);
+      cachedCtx = sharedMainRingContext(spec);
     } catch {
       ctxFailed = true;
       cachedCtx = null;
     }
     return cachedCtx;
+  };
+
+  const startProgressiveWarm = (): void => {
+    if (!opts.progressiveInit || opts.featuresOverride !== undefined || !activeSpec) {
+      progressiveColsPending = false;
+      return;
+    }
+    progressiveColsPending = true;
+    const gen = ++progressiveGen;
+    const targetSpec = activeSpec;
+    void (async () => {
+      for (const warmRadiusM of [450, 950]) {
+        await yieldAnimationFrame();
+        if (stopped || gen !== progressiveGen || activeSpec !== targetSpec) return;
+        const ctx = tryEnsureCtx(targetSpec);
+        if (!ctx) break;
+        const live = app.readLiveView();
+        const cur = app.readCurrentView?.() ?? null;
+        const pos = live?.pos ?? cur?.pos ?? null;
+        if (isFinitePos(pos)) {
+          const mode = cur?.mode ?? 'walk';
+          const footPos: RingPos = {
+            ts0: pos.ts0,
+            s: pos.s,
+            u: pos.u,
+            h: mode === 'walk' ? pos.h - EYE_HEIGHT_M : pos.h,
+          };
+          featuresNear(ctx, footPos, Math.min(warmRadiusM, tuning.spireQueryRadiusM));
+        }
+      }
+      await yieldAnimationFrame();
+      if (stopped || gen !== progressiveGen || activeSpec !== targetSpec) return;
+      progressiveColsPending = false;
+      hasLastColPos = false;
+      sampleNow();
+    })();
   };
 
   const resetForRing = (nextSpec: RingSpec, nextTimeS?: number): void => {
@@ -202,9 +244,10 @@ export function attachRingThermals(
 
     // Refresh cached thermal columns on first sample or after moving > spireRefreshDistM.
     const needsCols =
-      !hasLastColPos ||
-      Math.hypot(deltaPosS(lastColPos, pos, spec.circumferenceM), pos.u - lastColPos.u) >
-        tuning.spireRefreshDistM;
+      !progressiveColsPending &&
+      (!hasLastColPos ||
+        Math.hypot(deltaPosS(lastColPos, pos, spec.circumferenceM), pos.u - lastColPos.u) >
+          tuning.spireRefreshDistM);
     if (needsCols) {
       const ctxForCols = opts.featuresOverride !== undefined ? null : tryEnsureCtx(spec);
       collectThermalColumns(
@@ -366,6 +409,7 @@ export function attachRingThermals(
   const offRingChange = app.onRingChange?.((next: AppRingUpdate) => {
     if (stopped) return;
     resetForRing(next.spec, next.timeS);
+    startProgressiveWarm();
     sampleNow();
   });
 
@@ -373,6 +417,7 @@ export function attachRingThermals(
   win?.addEventListener('keydown', onKeyDown);
 
   // Sample once immediately and then at 10 Hz.
+  startProgressiveWarm();
   sampleNow();
   const timer = setInterval(() => {
     sampleNow();
@@ -388,6 +433,8 @@ export function attachRingThermals(
     stop() {
       if (stopped) return;
       stopped = true;
+      progressiveGen++;
+      progressiveColsPending = false;
       clearInterval(timer);
       offView?.();
       offRepairs?.();

@@ -21,7 +21,7 @@ const flag: FeatureFlag = {
     void import('../thermals/boot.ts').then(
       ({ attachRingThermals }) => {
         if (stopped) return;
-        controller = attachRingThermals(app);
+        controller = attachRingThermals(app, { progressiveInit: true });
       },
       () => {
         // Optional feature flag: dynamic load failure never blocks the game.

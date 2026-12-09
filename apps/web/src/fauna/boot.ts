@@ -25,8 +25,9 @@ import {
   triggerFaunaScatter,
   type World,
 } from '@arcward/sim';
-import { type FaunaCatalog, type RingContext, ringContext } from '@arcward/worldgen';
+import type { FaunaCatalog, RingContext } from '@arcward/worldgen';
 import type { App, AppRingUpdate } from '../app.ts';
+import { sharedMainRingContext } from '../shared-ring-context.ts';
 import {
   createFaunaBatchPacker,
   createFaunaRenderSender,
@@ -188,7 +189,7 @@ export function attachFaunaExperience(
     const spawnPos: RingPos = isFinitePos(view?.pos) ? view.pos : { ts0: 0, s: 0, u: 0, h: 10 };
     const spawnLook: readonly [number, number] = view?.look ?? initLook;
 
-    ctx = ringContext(spec);
+    ctx = sharedMainRingContext(spec);
     setRing(simWorld, spec, spawnPos, spawnLook);
     currentRingKey = ringKey(spec);
     lastCatalog = null;

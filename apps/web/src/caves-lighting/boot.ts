@@ -14,10 +14,10 @@ import {
   createCaveSample,
   heightAt,
   type RingContext,
-  ringContext,
 } from '@arcward/worldgen';
 import type { App, AppRingUpdate } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
+import { sharedMainRingContext } from '../shared-ring-context.ts';
 import {
   type CavePointLightRenderItem,
   type CaveShaftRenderItem,
@@ -191,7 +191,7 @@ export function attachCavesLightingBoot(
   };
 
   const getCtx = (spec: RingSpec): RingContext => {
-    if (!ctx || ctx.spec !== spec) ctx = ringContext(spec);
+    if (!ctx || ctx.spec !== spec) ctx = sharedMainRingContext(spec);
     return ctx;
   };
 

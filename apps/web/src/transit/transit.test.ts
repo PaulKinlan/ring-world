@@ -497,4 +497,33 @@ describe('transit/boot end-to-end controller (#1355)', () => {
     sender.close();
     channel.port2.close();
   });
+
+  it('defers full trunk scan with progressiveTrunkScan and flushes immediately when opening dialog (#1578)', async () => {
+    const spec = ringSpecFromName('amber-arc').spec;
+    const doc = createFakeDoc();
+    const win = createFakeWin(false);
+    const harness = createMockApp(spec, { ts0: 0, s: 0, u: 0, h: 12 });
+    const boot = attachTransitBoot(harness.app, {
+      doc,
+      win,
+      intervalMs: 0,
+      progressiveTrunkScan: true,
+    });
+
+    // Initial synchronous hydrate succeeds cleanly with active HUD state.
+    const initial = boot.getSnapshot();
+    expect(initial.active).toBe(true);
+    expect(initial.openDialog).toBe(false);
+
+    // Opening the selector immediately flushes any remaining candidate stations for display.
+    doc.dispatchEvent(
+      new CustomEvent(TRANSIT_RIDE_ACTION_EVENT, { detail: { action: 'open-selector' } }),
+    );
+    const opened = boot.getSnapshot();
+    expect(opened.openDialog).toBe(true);
+    expect((opened.stations ?? []).length).toBeGreaterThan(1);
+
+    boot.stop();
+    await new Promise((r) => setTimeout(r, 20));
+  });
 });

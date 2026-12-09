@@ -20,11 +20,11 @@ import {
   createWeatherSample,
   type PrecipKind,
   type RingContext,
-  ringContext,
   weatherInto,
 } from '@arcward/worldgen';
 import type { App, AppRingUpdate } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
+import { sharedMainRingContext } from '../shared-ring-context.ts';
 
 /** CustomEvent name dispatched whenever the local synoptic weather readout updates. */
 export const WEATHER_HUD_EVENT = 'arcward:weather';
@@ -250,7 +250,7 @@ export function attachWeatherHud(
 
   function initRingFor(spec: RingSpec | undefined): void {
     activeSpec = spec;
-    ctx = spec ? ringContext(spec) : null;
+    ctx = spec ? sharedMainRingContext(spec) : null;
     lastStrikeTimeS = Number.NEGATIVE_INFINITY;
     lastCaption = null;
     if (captionEl) captionEl.textContent = '';

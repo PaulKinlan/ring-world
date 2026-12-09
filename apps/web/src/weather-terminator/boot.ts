@@ -17,8 +17,9 @@ import {
   type AudioCaptionCue,
   type AudioCaptionDirection,
 } from '@arcward/ui';
-import { climateInto, createClimateSample, type RingContext, ringContext } from '@arcward/worldgen';
+import { climateInto, createClimateSample, type RingContext } from '@arcward/worldgen';
 import type { App } from '../app.ts';
+import { sharedMainRingContext } from '../shared-ring-context.ts';
 
 const DEFAULT_POLL_MS = 250;
 const CAPTION_COOLDOWN_MS = 12_000;
@@ -187,7 +188,7 @@ export function attachTerminatorWeather(
         if (cachedSpec !== spec) {
           cachedSpec = spec;
           try {
-            cachedCtx = ringContext(spec);
+            cachedCtx = sharedMainRingContext(spec);
           } catch {
             cachedCtx = null;
           }
