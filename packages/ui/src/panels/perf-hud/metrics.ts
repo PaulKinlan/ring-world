@@ -101,21 +101,25 @@ export class MetricStore {
 
   /** Adds metrics that belong in the HUD; returns true if any bar or counter entry changed. */
   add(records: readonly ObsRecord[]): boolean {
+    if (!Array.isArray(records)) return false;
     let added = false;
     for (const r of records) {
+      if (!r || typeof r !== 'object') continue;
       if (r.k === 'event') {
-        if (r.n === 'gpu' && r.d) {
-          this.adapter = { ...r.d };
+        const d = r.d && typeof r.d === 'object' && !Array.isArray(r.d) ? r.d : null;
+        if (r.n === 'gpu' && d) {
+          this.adapter = { ...d };
         } else if (
           (r.n === 'quality.start' || r.n === 'quality.scale' || r.n === 'quality.refresh') &&
-          r.d
+          d
         ) {
-          const q = r.d.quality ?? r.d.tier;
+          const q = d.quality ?? d.tier;
           if (typeof q === 'string' && q.length > 0) this.quality = q;
         }
         continue;
       }
       if (r.k !== 'hist' && r.k !== 'count') continue;
+      if (typeof r.n !== 'string' || typeof r.th !== 'string') continue;
       if (!Number.isFinite(r.t)) continue;
       const cls = classifyMetric(r.k, r.n, r.th);
       if (cls === null) continue;
@@ -285,7 +289,7 @@ export function buildPerfSnapshot(
   jsHeapBytes?: number,
 ): PerfSnapshot {
   store.prune(now);
-  const histograms: Record<string, PerfHistogramSnapshot> = {};
+  const histograms: Record<string, PerfHistogramSnapshot> = Object.create(null);
   const histEntries = [...store.hists.values()].sort(
     (a, b) => a.n.localeCompare(b.n) || a.th.localeCompare(b.th),
   );
@@ -293,7 +297,7 @@ export function buildPerfSnapshot(
     const c = e.cls;
     if (c.group === 'counter') continue;
     const budgetMs = FRAME_BUDGET_MS[c.budget];
-    const key = e.n in histograms ? `${e.n} (${e.th})` : e.n;
+    const key = Object.hasOwn(histograms, e.n) ? `${e.n} (${e.th})` : e.n;
     histograms[key] = {
       th: e.th,
       n: e.n,
@@ -306,12 +310,12 @@ export function buildPerfSnapshot(
       status: metricBudgetStatus(e.n, e.p95, budgetMs),
     };
   }
-  const counters: Record<string, PerfCounterSnapshot> = {};
+  const counters: Record<string, PerfCounterSnapshot> = Object.create(null);
   const countEntries = [...store.counts.values()].sort(
     (a, b) => a.n.localeCompare(b.n) || a.th.localeCompare(b.th),
   );
   for (const c of countEntries) {
-    const key = c.th === 'main' && !(c.n in counters) ? c.n : `${c.n} (${c.th})`;
+    const key = c.th === 'main' && !Object.hasOwn(counters, c.n) ? c.n : `${c.n} (${c.th})`;
     counters[key] = { th: c.th, n: c.n, value: c.v, bytes: c.bytes };
   }
   if (typeof jsHeapBytes === 'number' && Number.isFinite(jsHeapBytes)) {

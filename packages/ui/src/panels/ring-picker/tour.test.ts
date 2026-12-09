@@ -54,6 +54,14 @@ describe('ring-picker guided tour helpers', () => {
   it('parses ?tour=1 search param and formats tour navigation URLs', () => {
     expect(isTourInSearch('?class=great&tour=1')).toBe(true);
     expect(isTourInSearch('?class=great')).toBe(false);
+    expect(isTourInSearch(null as unknown as string)).toBe(false);
+    expect(orderedTourPresets(null as unknown as readonly UiPreset[])).toEqual([]);
+    expect(
+      orderedTourPresets([null as unknown as UiPreset, { id: 'great', name: 'Great' }]).map(
+        (p) => p.id,
+      ),
+    ).toEqual(['great']);
+    expect(adjacentTourPreset(null as unknown as readonly UiPreset[], 'great', 1)).toBeNull();
     expect(
       formatTourPath({
         ring: 'amber-hollow',

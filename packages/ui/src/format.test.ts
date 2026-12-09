@@ -62,6 +62,9 @@ describe('small formats', () => {
     expect(formatScale(100_000)).toBe('×100,000');
     expect(formatMs(0.123)).toBe('0.12 ms');
     expect(formatMs(16.66)).toBe('16.7 ms');
+    expect(formatMs(-0)).toBe('0.00 ms');
+    expect(formatMs(-16.66)).toBe('-16.7 ms');
+    expect(formatMs(-2.345)).toBe('-2.35 ms');
     expect(formatBytes(5_300_000)).toBe('5.3 MB');
     expect(formatBytes(2.5e9)).toBe('2.50 GB');
   });

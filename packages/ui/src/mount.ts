@@ -100,7 +100,8 @@ export interface MountOptions {
 }
 
 /** Mounts the overlay into `root` (normally a full-window element over the canvas). */
-export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {}): UiHandle {
+export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | null): UiHandle {
+  const safeOptions = options ?? {};
   const doc = root.ownerDocument;
   const updateHist = obs.hist(UI_UPDATE_METRIC);
   const initialDatasetLuminance = parseDatasetLuminance(
@@ -174,12 +175,14 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
   let last = Number.NEGATIVE_INFINITY;
   const schedule = () => {
     if (destroyed || timer !== undefined) return;
-    const wait = Math.max(0, last + UI_UPDATE_MS - performance.now());
+    const now = performance.now();
+    if (Number.isFinite(last) && now < last) last = now;
+    const wait = Math.min(UI_UPDATE_MS, Math.max(0, last + UI_UPDATE_MS - now));
     timer = setTimeout(flush, wait);
   };
 
   const update = (change: Partial<UiState>) => {
-    if (destroyed) return;
+    if (destroyed || !change || typeof change !== 'object') return;
     for (const k of Object.keys(change) as (keyof UiState)[]) {
       if (state[k] === change[k]) continue;
       (state as unknown as Record<string, unknown>)[k] = change[k];
@@ -204,7 +207,7 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
   });
 
   const mounted: Mounted[] = [];
-  const panels = (options.panels ?? discoverPanels()).filter((p) => api.dev || !p.devOnly);
+  const panels = (safeOptions.panels ?? discoverPanels()).filter((p) => api.dev || !p.devOnly);
   for (const panel of panels) {
     const el = doc.createElement('section');
     el.className = `aw-panel aw-p-${panel.id}`;
@@ -223,7 +226,13 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
       },
       set: update,
     };
-    m.inst = panel.mount(ctx);
+    try {
+      m.inst = panel.mount(ctx) ?? {};
+    } catch (err) {
+      el.remove();
+      obs.error(err, { where: 'ui.panel.mount', panel: panel.id });
+      continue;
+    }
     mounted.push(m);
   }
 
@@ -238,7 +247,15 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
   };
   const syncLock = () => {
     if (destroyed) return;
-    const nextLocked = api.isPointerLocked ? api.isPointerLocked() : doc.pointerLockElement != null;
+    let nextLocked = false;
+    try {
+      nextLocked = api.isPointerLocked
+        ? Boolean(api.isPointerLocked())
+        : doc.pointerLockElement != null;
+    } catch (err) {
+      obs.error(err, { where: 'ui.syncLock' });
+      nextLocked = doc.pointerLockElement != null;
+    }
     const entered = nextLocked && !pointerLocked;
     pointerLocked = nextLocked;
     host.classList.toggle('aw-locked', pointerLocked);
@@ -281,10 +298,14 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
       if (!(m.dirty || any) || m.el.hidden) continue;
       const all = m.dirty;
       m.dirty = false;
-      m.inst.render?.(all ? ALL : changed);
+      try {
+        m.inst.render?.(all ? ALL : changed);
+      } catch (err) {
+        obs.error(err, { where: 'ui.panel.render', panel: m.panel.id });
+      }
     }
     changed.clear();
-    updateHist.add(performance.now() - t0);
+    updateHist.add(Math.max(0, performance.now() - t0));
   }
 
   const applyHud = (show: boolean, doSchedule: boolean) => {
@@ -293,7 +314,11 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
     for (const m of mounted) {
       if (!m.panel.toggled) continue;
       m.el.hidden = !show;
-      m.inst.setVisible?.(show && !cleanView);
+      try {
+        m.inst.setVisible?.(show && !cleanView);
+      } catch (err) {
+        obs.error(err, { where: 'ui.panel.setVisible', panel: m.panel.id });
+      }
       if (show) m.dirty = true;
     }
     if (doSchedule && show && !cleanView) schedule();
@@ -310,7 +335,13 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
     lockHintEl.hidden = cleanView || suppressLockHint;
     if (cleanView) hideLockHint();
     for (const m of mounted) {
-      if (m.panel.toggled) m.inst.setVisible?.(!cleanView && hudShown);
+      if (m.panel.toggled) {
+        try {
+          m.inst.setVisible?.(!cleanView && hudShown);
+        } catch (err) {
+          obs.error(err, { where: 'ui.panel.setVisible', panel: m.panel.id });
+        }
+      }
       if (!cleanView && !m.el.hidden) m.dirty = true;
     }
     if (!cleanView) {
@@ -329,10 +360,14 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
     const entry = mounted.find((m) => m.panel.id === panelId && !m.el.hidden);
     if (!entry) return false;
     if (cleanView) toggleCleanView(false);
-    if (api.exitPointerLock) {
-      api.exitPointerLock();
-    } else if (doc.pointerLockElement != null && typeof doc.exitPointerLock === 'function') {
-      doc.exitPointerLock();
+    try {
+      if (api.exitPointerLock) {
+        api.exitPointerLock();
+      } else if (doc.pointerLockElement != null && typeof doc.exitPointerLock === 'function') {
+        doc.exitPointerLock();
+      }
+    } catch {
+      // Ignore SecurityError / InvalidStateError if pointer lock cannot be released.
     }
     const collapse = entry.el.querySelector<HTMLButtonElement>(
       'button.aw-collapse[aria-expanded="false"]',
@@ -350,6 +385,9 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
   // must press the button, not jump, and a click must not take the pointer lock. Key-ups
   // still pass, so a key held before focus moved is released. Backquote, H and panel hotkeys
   // are handled here, since they no longer reach the document; Escape blurs back to the world.
+  const hasOpenDialog = (selector = 'dialog[open]'): boolean =>
+    typeof doc.querySelector === 'function' && doc.querySelector(selector) != null;
+
   const stop = (e: Event) => e.stopPropagation();
   const onOverlayKey = (e: KeyboardEvent) => {
     if (e.code === 'Escape' && !e.defaultPrevented) {
@@ -358,7 +396,7 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
         active instanceof HTMLElement &&
         host.contains(active) &&
         !active.closest('dialog[open]') &&
-        doc.querySelector('dialog[open]') === null
+        !hasOpenDialog()
       ) {
         active.blur();
         e.preventDefault();
@@ -380,30 +418,26 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
   }
 
   const isShaderDebugActive = (): boolean =>
-    (state.address.flags?.includes('shader-debug') ?? false) ||
+    (state.address?.flags?.includes('shader-debug') ?? false) ||
     searchHasFlag(doc.defaultView?.location?.search ?? '', 'shader-debug');
 
   const onKey = (e: KeyboardEvent) => {
     if (destroyed || e.defaultPrevented || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
     if (isTypingTarget(e.target) || isTypingTarget(doc.activeElement)) return;
     if (e.code === 'Backquote') {
-      if (e.shiftKey || doc.querySelector('dialog[open]')) return;
+      if (e.shiftKey || hasOpenDialog()) return;
       toggleHud();
     } else if (e.code === 'KeyH') {
-      if (e.shiftKey || doc.querySelector('dialog[open]')) return;
+      if (e.shiftKey || hasOpenDialog()) return;
       toggleCleanView();
     } else if (!e.shiftKey) {
       const panelId = PANEL_HOTKEYS[e.code];
-      if (panelId && !doc.querySelector('dialog[open]:not(.aw-sheet)') && focusPanel(panelId)) {
+      if (panelId && !hasOpenDialog('dialog[open]:not(.aw-sheet)') && focusPanel(panelId)) {
         e.preventDefault();
         return;
       }
       if (e.code === 'KeyG' && api.setCraftTier) {
-        if (
-          cleanView ||
-          host.classList.contains('aw-clean') ||
-          doc.querySelector('dialog[open]') !== null
-        ) {
+        if (cleanView || host.classList.contains('aw-clean') || hasOpenDialog()) {
           return;
         }
         const cur = state.craft ?? defaultCraftTelemetry('none', false);
@@ -419,7 +453,7 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
         if (
           cleanView ||
           host.classList.contains('aw-clean') ||
-          doc.querySelector('dialog[open]') !== null ||
+          hasOpenDialog() ||
           isShaderDebugActive()
         ) {
           return;
@@ -454,7 +488,13 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
       name: 'ui',
       write(records: readonly ObsRecord[]) {
         if (destroyed) return;
-        for (const m of mounted) m.inst.records?.(records);
+        for (const m of mounted) {
+          try {
+            m.inst.records?.(records);
+          } catch (err) {
+            obs.error(err, { where: 'ui.panel.records', panel: m.panel.id });
+          }
+        }
       },
     },
     toggleHud,
@@ -476,7 +516,13 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
       for (const type of ['pointerdown', 'mousedown', 'wheel', 'contextmenu'] as const) {
         host.removeEventListener(type, stop);
       }
-      for (const m of mounted) m.inst.destroy?.();
+      for (const m of mounted) {
+        try {
+          m.inst.destroy?.();
+        } catch (err) {
+          obs.error(err, { where: 'ui.panel.destroy', panel: m.panel.id });
+        }
+      }
       host.remove();
     },
   };

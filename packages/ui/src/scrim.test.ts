@@ -30,6 +30,8 @@ describe('scrim luminance mapping (#166)', () => {
 
   it('parses optional dataset luminance strings safely', () => {
     expect(parseDatasetLuminance(undefined)).toBeUndefined();
+    expect(parseDatasetLuminance(null as unknown as string)).toBeUndefined();
+    expect(parseDatasetLuminance(0.5 as unknown as string)).toBeUndefined();
     expect(parseDatasetLuminance('')).toBeUndefined();
     expect(parseDatasetLuminance('NaN')).toBeUndefined();
     expect(parseDatasetLuminance('0.65')).toBe(0.65);

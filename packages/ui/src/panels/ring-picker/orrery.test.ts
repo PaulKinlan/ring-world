@@ -54,5 +54,30 @@ describe('ring-picker Pocket Orrery geometry (#177)', () => {
     expect(Number.isFinite(g.daylight)).toBe(true);
     expect(g.archApparentWidthDeg).toBe(0);
     expect(g.summary).not.toContain('NaN');
+
+    // Nullish ring, extreme radius overflow, and throwing custom formatter degrade cleanly.
+    const nullRing = computeOrreryGeometry(
+      null as unknown as { radiusM: number; widthM: number },
+      0.5,
+      [0, 45],
+    );
+    expect(Number.isFinite(nullRing.rayEndX)).toBe(true);
+    expect(nullRing.summary).not.toContain('NaN');
+
+    const overflowRing = computeOrreryGeometry(
+      { radiusM: 1.5e308, widthM: 1e307 },
+      0.5,
+      [0, 45],
+      formatLength,
+    );
+    expect(overflowRing.hitsArch).toBe(false);
+    expect(overflowRing.chordDistanceM).toBeNull();
+    expect(overflowRing.summary).not.toContain('Infinity');
+
+    const throwingFmt = computeOrreryGeometry({ radiusM: 1e6, widthM: 5e5 }, 0.5, [0, 45], () => {
+      throw new Error('fmt boom');
+    });
+    expect(throwingFmt.hitsArch).toBe(true);
+    expect(throwingFmt.summary).toContain('Arch +90°');
   });
 });

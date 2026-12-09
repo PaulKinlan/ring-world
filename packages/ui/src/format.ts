@@ -129,7 +129,8 @@ export function formatDayClock(fraction: number): string {
 /** Milliseconds with one or two decimals. */
 export function formatMs(ms: number): string {
   if (!Number.isFinite(ms)) return '—';
-  return `${ms < 10 ? ms.toFixed(2) : ms.toFixed(1)} ms`;
+  const safe = Object.is(ms, -0) ? 0 : ms;
+  return `${Math.abs(safe) < 10 ? safe.toFixed(2) : safe.toFixed(1)} ms`;
 }
 
 /** Bytes as MB or GB. */

@@ -66,8 +66,9 @@ export function computeOrreryGeometry(
   const dy = cp * Math.sin(yawRad);
   const dz = Math.sin(pitchRad);
 
-  const R = Number.isFinite(ring.radiusM) && ring.radiusM > 0 ? ring.radiusM : 1;
-  const widthM = Number.isFinite(ring.widthM) && ring.widthM > 0 ? ring.widthM : 0;
+  const safeRing = ring && typeof ring === 'object' ? ring : { radiusM: 1, widthM: 0 };
+  const R = Number.isFinite(safeRing.radiusM) && safeRing.radiusM > 0 ? safeRing.radiusM : 1;
+  const widthM = Number.isFinite(safeRing.widthM) && safeRing.widthM > 0 ? safeRing.widthM : 0;
   const halfWOverR = (widthM * 0.5) / R;
   const a2 = dx * dx + dz * dz;
 
@@ -83,9 +84,10 @@ export function computeOrreryGeometry(
     const hitX = tArch * dx;
     const hitZ = -1 + tArch * dz;
     const lateralOverR = Math.abs(tArch * dy);
-    if (lateralOverR <= halfWOverR) {
+    const candidateDist = tArch * R;
+    if (lateralOverR <= halfWOverR && Number.isFinite(candidateDist)) {
       hitsArch = true;
-      chordDistanceM = tArch * R;
+      chordDistanceM = candidateDist;
       const phi = Math.atan2(hitX, -hitZ);
       archPhiDeg = phi * RAD_TO_DEG;
       rayEndX = cx + hitX * ORRERY_RING_R;
@@ -104,7 +106,9 @@ export function computeOrreryGeometry(
 
   const refDistM = chordDistanceM ?? 2 * R;
   const archApparentWidthDeg =
-    widthM > 0 && refDistM > 0 ? 2 * Math.atan((widthM * 0.5) / refDistM) * RAD_TO_DEG : 0;
+    widthM > 0 && Number.isFinite(refDistM) && refDistM > 0
+      ? 2 * Math.atan((widthM * 0.5) / refDistM) * RAD_TO_DEG
+      : 0;
 
   const rawF = Number.isFinite(dayFraction) ? dayFraction : 0;
   const f = ((rawF % 1) + 1) % 1;
@@ -119,7 +123,14 @@ export function computeOrreryGeometry(
   if (hitsArch && chordDistanceM !== null && archPhiDeg !== null) {
     const phiRounded = Math.round(archPhiDeg);
     const phiText = phiRounded === 0 ? '0°' : `${phiRounded > 0 ? '+' : ''}${phiRounded}°`;
-    const distText = formatDist ? formatDist(chordDistanceM) : `${Math.round(chordDistanceM)} m`;
+    let distText = `${Math.round(chordDistanceM)} m`;
+    if (typeof formatDist === 'function') {
+      try {
+        distText = formatDist(chordDistanceM);
+      } catch {
+        // Fall back to default metre rounding if custom formatter throws.
+      }
+    }
     summary = `Arch ${phiText} · ${distText} · ${widthLabel} wide`;
   } else {
     summary = `Band ${widthLabel} wide at antipode`;
