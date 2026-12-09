@@ -498,6 +498,94 @@ describe('frame hooks', () => {
       expect(renderCalls).toHaveLength(4);
       expect(renderCalls.every((c) => c.pipeline === 'resolve fsResolve')).toBe(true);
 
+      // OOM during #computeGroupFor on writeTex swap must not leave slot.writeTex stale (#1000).
+      const histC = {
+        usage: 0x08 | 0x04,
+        createView: vi.fn(() => ({ label: 'histC' })),
+      } as unknown as GPUTexture;
+      const origCreateBindGroup = device.createBindGroup;
+      let failNextBg = true;
+      (device as unknown as { createBindGroup: typeof device.createBindGroup }).createBindGroup =
+        vi.fn((desc: GPUBindGroupDescriptor) => {
+          if (failNextBg) {
+            failNextBg = false;
+            throw new Error('simulated compute bindGroup OOM');
+          }
+          return origCreateBindGroup(desc);
+        });
+      const bgCountBefore = pass.stats.bindGroups;
+      expect(() => run(1440, 810, 1920, 1080, viewB, viewA, histC, 'hero')).toThrow(
+        /simulated compute bindGroup OOM/,
+      );
+      expect(pass.stats.bindGroups).toBe(bgCountBefore);
+      // Retry must build the new bind group for histC rather than returning the stale histA group.
+      run(1440, 810, 1920, 1080, viewB, viewA, histC, 'hero');
+      expect(pass.stats.bindGroups).toBe(bgCountBefore + 1);
+
+      // Compute & render passes still call end() via try/finally when draw/dispatch throws (#1000).
+      const endSpy = vi.fn();
+      const throwingEncoder = {
+        beginComputePass: () => ({
+          setPipeline: vi.fn(),
+          setBindGroup: vi.fn(),
+          dispatchWorkgroups: () => {
+            throw new Error('dispatch boom');
+          },
+          end: endSpy,
+        }),
+        beginRenderPass: () => ({
+          setPipeline: vi.fn(),
+          setBindGroup: vi.fn(),
+          draw: () => {
+            throw new Error('draw boom');
+          },
+          end: endSpy,
+        }),
+      } as unknown as GPUCommandEncoder;
+      expect(() =>
+        pass.encode({
+          device,
+          encoder: throwingEncoder,
+          colorView,
+          depthView,
+          frameUniforms: uniforms,
+          quality: 'hero',
+          width: 1440,
+          height: 810,
+          targets: {
+            historyWrite: viewA,
+            historyWriteTexture: histC,
+            views: { history: viewB },
+            internalWidth: 1440,
+            internalHeight: 810,
+            outputWidth: 1920,
+            outputHeight: 1080,
+          },
+        } as unknown as FrameContext),
+      ).toThrow(/dispatch boom/);
+      expect(() =>
+        pass.encode({
+          device,
+          encoder: throwingEncoder,
+          colorView,
+          depthView,
+          frameUniforms: uniforms,
+          quality: 'hero',
+          width: 1440,
+          height: 810,
+          targets: {
+            historyWrite: viewA,
+            historyWriteTexture: noStorageTex,
+            views: { history: viewB },
+            internalWidth: 1440,
+            internalHeight: 810,
+            outputWidth: 1920,
+            outputHeight: 1080,
+          },
+        } as unknown as FrameContext),
+      ).toThrow(/draw boom/);
+      expect(endSpy).toHaveBeenCalledTimes(2);
+
       pass.destroy();
     } finally {
       vi.unstubAllGlobals();
