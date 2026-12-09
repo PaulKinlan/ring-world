@@ -302,7 +302,7 @@ export function startInput(
   const down = (i: number): boolean => (counts[i] ?? 0) > 0;
   const hasOpenDialog = (): boolean =>
     typeof doc?.querySelector === 'function' &&
-    doc.querySelector('dialog[open], [aria-modal="true"]') !== null;
+    doc.querySelector('dialog[open], [aria-modal="true"]:not([hidden])') !== null;
 
   function isLookingNow(): boolean {
     return locked || dragging || rightId !== -1;
@@ -720,6 +720,7 @@ export function startInput(
     if (e.isComposing || e.defaultPrevented || isEditable(eventTarget(e))) return;
     if (hasOpenDialog()) {
       releaseKeyboardKeys(e.timeStamp);
+      clearDrag();
       return;
     }
     const suppressToggle = e.ctrlKey || e.altKey || e.shiftKey;
@@ -779,10 +780,6 @@ export function startInput(
   };
   const onDragMove = (e: PointerEvent): void => {
     if (stopped || e.pointerId !== dragPointerId || locked) return;
-    if (hasOpenDialog()) {
-      clearDrag(e.pointerId);
-      return;
-    }
     if (!Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) return;
     if (!dragging) {
       const totalX = e.clientX - dragStartX;
@@ -870,14 +867,6 @@ export function startInput(
     if (stopped) return;
     const id = e.pointerId;
     if (id !== leftId && id !== rightId) return;
-    if (hasOpenDialog()) {
-      if (leftId !== -1) {
-        endLeft();
-        publish(e.timeStamp);
-      }
-      if (rightId !== -1) endRight();
-      return;
-    }
     if (!Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) return;
     if (id === leftId) {
       updateStick(e.clientX, e.clientY);
