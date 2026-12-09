@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { applyTelemetryQuery, seedAddress, telemetryCookie, telemetryEnabled } from './consent.ts';
+import {
+  applyTelemetryQuery,
+  seedAddress,
+  setTelemetry,
+  telemetryCookie,
+  telemetryEnabled,
+} from './consent.ts';
 import { scrubContextAddress, scrubStack, scrubText, scrubUrl } from './scrub.ts';
 
 describe('scrubbing (docs/design/32 + obs-record-semantics point 5)', () => {
@@ -142,6 +148,51 @@ describe('applyTelemetryQuery', () => {
       (g.location as { search: string }).search = '?telemetry=off&a=1';
       expect(applyTelemetryQuery('?telemetry=off&a=1')).toBe('?a=1');
       expect(replaced).toBe(true);
+    } finally {
+      Object.assign(g, saved);
+    }
+  });
+
+  it('guards SecurityError on document.cookie and history.replaceState in restricted contexts (#916)', () => {
+    const g = globalThis as Record<string, unknown>;
+    const saved = { document: g.document, location: g.location, history: g.history };
+    g.location = { search: '?telemetry=off', pathname: '/r/x', hash: '', protocol: 'https:' };
+    g.document = {
+      get cookie(): string {
+        throw new Error('SecurityError: cookie read blocked');
+      },
+      set cookie(_v: string) {
+        throw new Error('SecurityError: cookie write blocked');
+      },
+    };
+    g.history = {
+      state: null,
+      replaceState() {
+        throw new Error('SecurityError: replaceState blocked');
+      },
+    };
+    try {
+      expect(() => telemetryEnabled()).not.toThrow();
+      expect(telemetryEnabled()).toBe(false);
+      (g.location as { search: string }).search = '';
+      expect(() => telemetryEnabled()).not.toThrow();
+      expect(telemetryEnabled()).toBe(true);
+      expect(setTelemetry(false)).toBe(false);
+      expect(applyTelemetryQuery('?telemetry=off')).toBe('?telemetry=off');
+
+      // Cookie works, but history.replaceState throws in opaque-origin frames: still strips query cleanly.
+      let jar = '';
+      g.document = {
+        get cookie() {
+          return jar;
+        },
+        set cookie(v: string) {
+          jar = v.split(';')[0] ?? '';
+        },
+      };
+      (g.location as { search: string }).search = '?telemetry=off';
+      expect(applyTelemetryQuery('?telemetry=off')).toBe('');
+      expect(jar).toBe('arcward_telemetry=off');
     } finally {
       Object.assign(g, saved);
     }

@@ -200,6 +200,7 @@ export function startHub(opts: HubOptions): Hub {
   }
 
   function addPort(port: MessagePort): void {
+    if (stopped) return;
     port.onmessage = (ev: MessageEvent) => {
       const m = ev.data;
       if (isMessage(m) && m.type === 'obs') receive(m.records);
@@ -207,7 +208,7 @@ export function startHub(opts: HubOptions): Hub {
     ports.push(port);
   }
 
-  function flush(final = false): void {
+  function flushNow(final = false): void {
     flushAll();
     for (const s of sinks) {
       try {
@@ -217,6 +218,13 @@ export function startHub(opts: HubOptions): Hub {
       }
     }
   }
+
+  function flush(final = false): void {
+    if (stopped) return;
+    flushNow(final);
+  }
+
+  let stopped = false;
 
   attachLocal(receive);
   for (const p of opts.ports) addPort(p);
@@ -239,10 +247,9 @@ export function startHub(opts: HubOptions): Hub {
     Number.isFinite(opts.flushMs) && opts.flushMs > 0
       ? Math.min(opts.flushMs, 2_147_483_647)
       : 10_000;
-  const timer = setInterval(() => flush(false), safeFlushMs);
+  const timer = setInterval(() => flushNow(false), safeFlushMs);
   stops.push(() => clearInterval(timer));
   obs.event('obs.start', { telemetry, dev });
-  let stopped = false;
 
   return {
     telemetry,
@@ -250,12 +257,14 @@ export function startHub(opts: HubOptions): Hub {
       return ctx;
     },
     setContext(partial) {
+      if (stopped) return;
       flushAll();
       ctx = safeContext({ ...ctx, ...partial });
       history.push({ from: nowEpoch(), ctx });
       if (history.length > CONTEXT_HISTORY) history.shift();
     },
     addSink(sink) {
+      if (stopped) return;
       sinks.push(sink);
     },
     removeSink(sink) {
@@ -264,6 +273,7 @@ export function startHub(opts: HubOptions): Hub {
     },
     addPort,
     setCrashReplayProvider(provider) {
+      if (stopped) return;
       crashReplayProvider = allowCrashReplay ? provider : null;
     },
     flush,
@@ -271,8 +281,14 @@ export function startHub(opts: HubOptions): Hub {
       if (stopped) return;
       stopped = true;
       crashReplayProvider = null;
-      for (const s of stops) s();
-      flush(true);
+      for (const s of stops) {
+        try {
+          s();
+        } catch (e) {
+          console.error('[obs] stop hook failed', e);
+        }
+      }
+      flushNow(true);
       for (const s of sinks) {
         try {
           s.close?.();

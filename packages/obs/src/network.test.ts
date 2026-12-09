@@ -1,5 +1,5 @@
 import type { ObsContext, ObsRecord } from '@arcward/core';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { parseBatch } from './batch.ts';
 import { NETWORK_BUFFER_MAX, networkSink } from './sinks/network.ts';
 
@@ -351,5 +351,33 @@ describe('network sink', () => {
     expect(beaconSink.stats.failed).toBe(1);
     expect(beaconSink.stats.sent).toBe(1);
     expect(beaconSent).toHaveLength(1);
+  });
+
+  it('ignores writes and flushes after close() without re-arming errorTimer (#916)', async () => {
+    vi.useFakeTimers();
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    let fetchCalls = 0;
+    try {
+      const sink = networkSink({
+        endpoint: '/_/obs',
+        fetch: async () => {
+          fetchCalls++;
+          return new Response(null, { status: 204 });
+        },
+        beacon: () => true,
+      });
+      sink.close?.();
+      setTimeoutSpy.mockClear();
+
+      sink.write([{ k: 'error', th: 'sim', t: 1, msg: 'late-err' }], ctxA);
+      sink.flush?.(false);
+      await vi.advanceTimersByTimeAsync(2000);
+
+      expect(setTimeoutSpy).not.toHaveBeenCalled();
+      expect(fetchCalls).toBe(0);
+    } finally {
+      setTimeoutSpy.mockRestore();
+      vi.useRealTimers();
+    }
   });
 });
