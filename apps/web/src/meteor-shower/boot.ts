@@ -36,6 +36,8 @@ function ensureStyles(doc: Document): void {
   position: fixed;
   top: 348px;
   left: 50%;
+  right: auto;
+  bottom: auto;
   transform: translateX(-50%);
   z-index: 9;
   display: inline-flex;
@@ -49,6 +51,9 @@ function ensureStyles(doc: Document): void {
   font: 500 12px/1.35 system-ui, -apple-system, sans-serif;
   pointer-events: auto;
   transition: opacity 160ms ease;
+}
+.aw-ms-hud[hidden] {
+  display: none;
 }
 .aw-ms-btn {
   appearance: none;
@@ -65,6 +70,7 @@ function ensureStyles(doc: Document): void {
   outline-offset: 2px;
 }
 html.aw-clean .aw-ms-hud,
+.aw-clean .aw-ms-hud,
 body:has(.aw-ui.aw-clean) .aw-ms-hud {
   display: none;
 }
@@ -111,10 +117,23 @@ export function shouldIgnoreMeteorShowerKeyEvent(e: KeyboardEvent, doc: Document
   if (isCleanViewActive(doc)) return true;
   try {
     if (hasOpenModalDialog(doc)) return true;
+    if (
+      typeof doc.querySelector === 'function' &&
+      doc.querySelector('[aria-modal="true"]:not([hidden])') != null
+    ) {
+      return true;
+    }
   } catch {
     // Fall through to editable target checks if querySelector fails.
   }
-  const path = typeof e.composedPath === 'function' ? e.composedPath() : undefined;
+  let path: EventTarget[] | undefined;
+  if (typeof e.composedPath === 'function') {
+    try {
+      path = e.composedPath();
+    } catch {
+      path = undefined;
+    }
+  }
   const target = Array.isArray(path) && path.length > 0 ? path[0] : e.target;
   if (isEditableKeyTarget(target) || (target !== e.target && isEditableKeyTarget(e.target))) {
     return true;
@@ -159,7 +178,8 @@ export function attachMeteorShower(
   ensureStyles(doc);
 
   const host = doc.createElement('div');
-  host.className = 'aw-ms-hud aw-ui';
+  host.className = 'aw-ms-hud';
+  host.dataset.panel = 'meteor-shower';
 
   const statusText = doc.createElement('span');
   statusText.setAttribute('role', 'status');

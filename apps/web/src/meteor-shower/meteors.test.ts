@@ -26,6 +26,7 @@ class FakeEl {
   type = '';
   children: FakeEl[] = [];
   attrs = new Map<string, string>();
+  dataset: Record<string, string> = {};
   listeners = new Map<string, Set<(e: unknown) => void>>();
   removed = false;
   classList = {
@@ -82,6 +83,7 @@ class FakeDoc {
   activeElement: unknown = null;
   cleanSelector = false;
   modalSelector = false;
+  ariaModalSelector = false;
 
   createElement(tag: string): FakeEl {
     return new FakeEl(tag);
@@ -92,6 +94,9 @@ class FakeDoc {
   querySelector(selector: string): FakeEl | null {
     if (selector === '.aw-ui.aw-clean' && this.cleanSelector) return new FakeEl('div');
     if (selector === 'dialog[open]' && this.modalSelector) return new FakeEl('dialog');
+    if (selector === '[aria-modal="true"]:not([hidden])' && this.ariaModalSelector) {
+      return new FakeEl('div');
+    }
     if (selector === '.aw-ms-hud') {
       return (
         this.body.children.find((e) => e.className.includes('aw-ms-hud') && !e.removed) ?? null
@@ -281,7 +286,11 @@ describe('Meteor Shower (?flags=meteor-shower)', () => {
       renderSender: sender,
     });
     expect(ctrl.visible).toBe(true);
-    expect(doc.getElementById('aw-meteor-shower-styles')).not.toBeNull();
+    const styleEl = doc.getElementById('aw-meteor-shower-styles');
+    expect(styleEl).not.toBeNull();
+    expect(styleEl?.textContent).toContain('.aw-ms-hud[hidden]');
+    expect(styleEl?.textContent).toContain('html.aw-clean .aw-ms-hud');
+    expect(styleEl?.textContent).not.toContain('html.aw-clean .aw-ui');
 
     expect(
       shouldIgnoreMeteorShowerKeyEvent(
@@ -317,6 +326,8 @@ describe('Meteor Shower (?flags=meteor-shower)', () => {
     if (!host || !btn) {
       throw new Error('expected meteor-shower HUD host and button');
     }
+    expect(host.className.split(/\s+/)).not.toContain('aw-ui');
+    expect(host.dataset.panel).toBe('meteor-shower');
 
     let spaceStopped = false;
     host.dispatch('keydown', {
@@ -372,6 +383,35 @@ describe('Meteor Shower (?flags=meteor-shower)', () => {
       ),
     ).toBe(true);
     doc.modalSelector = false;
+    doc.ariaModalSelector = true;
+    expect(
+      shouldIgnoreMeteorShowerKeyEvent(
+        {
+          code: 'KeyM',
+          altKey: true,
+          shiftKey: true,
+          ctrlKey: false,
+          metaKey: false,
+        } as KeyboardEvent,
+        doc as unknown as Document,
+      ),
+    ).toBe(true);
+    doc.ariaModalSelector = false;
+    expect(
+      shouldIgnoreMeteorShowerKeyEvent(
+        {
+          code: 'KeyM',
+          altKey: true,
+          shiftKey: true,
+          ctrlKey: false,
+          metaKey: false,
+          composedPath() {
+            throw new Error('synthetic throwing composedPath');
+          },
+        } as unknown as KeyboardEvent,
+        doc as unknown as Document,
+      ),
+    ).toBe(false);
 
     ctrl.stop();
     expect(host.removed).toBe(true);
