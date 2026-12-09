@@ -72,6 +72,13 @@ describe(`snapshots (crossOriginIsolated: ${globalThis.crossOriginIsolated})`, (
       !!sab,
     );
     expect(r.received).toBe(before);
+    // Mismatched protocol versions are always rejected, even in shared mode (#2110).
+    expect(r.receive({ v: 99 as 1, type: 'snapshot', name: 'view', buffer: copy })).toBe(false);
+    expect(r.received).toBe(before);
+    // Plain ArrayBuffer cannot be passed as a shared source (#2110).
+    expect(
+      () => new SnapshotReader(copy as unknown as SharedArrayBuffer, { name: 'view', bytes: 64 }),
+    ).toThrow(RangeError);
   });
 
   it('never shows a torn write under a writer running flat out in a worker', async () => {
