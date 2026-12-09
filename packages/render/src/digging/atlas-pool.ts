@@ -192,7 +192,11 @@ export class DigAtlasPool<TBuffer extends { destroy(): void } = GPUBuffer> {
         usage: GPU_USAGE_INDEX | GPU_USAGE_COPY_DST,
       }) as TBuffer;
     } catch (err) {
-      vertexBuffer.destroy();
+      try {
+        vertexBuffer.destroy();
+      } catch {
+        // Ignore secondary cleanup failure while rethrowing indexBuffer error.
+      }
       throw err;
     }
     this.vertexBuffer = vertexBuffer;
@@ -237,7 +241,12 @@ export class DigAtlasPool<TBuffer extends { destroy(): void } = GPUBuffer> {
       const had = this.remove(key);
       return { ok: true, slot: null, reused: had };
     }
-    if (mesh.positions.length < mesh.vertexCount * 3 || mesh.indices.length < mesh.indexCount) {
+    if (
+      mesh.positions.length < mesh.vertexCount * 3 ||
+      mesh.normals.length < mesh.vertexCount * 4 ||
+      mesh.materials.length < mesh.vertexCount ||
+      mesh.indices.length < mesh.indexCount
+    ) {
       throw new RangeError(
         `mesh typed arrays shorter than declared counts (vertices=${mesh.vertexCount}, indices=${mesh.indexCount})`,
       );
@@ -395,7 +404,15 @@ export class DigAtlasPool<TBuffer extends { destroy(): void } = GPUBuffer> {
     if (this.#destroyed) return;
     this.#destroyed = true;
     this.clear();
-    this.vertexBuffer.destroy();
-    this.indexBuffer.destroy();
+    try {
+      this.vertexBuffer.destroy();
+    } catch {
+      // Ignore device-lost destroy errors so indexBuffer still releases.
+    }
+    try {
+      this.indexBuffer.destroy();
+    } catch {
+      // Ignore device-lost destroy errors during teardown.
+    }
   }
 }

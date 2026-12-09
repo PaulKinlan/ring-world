@@ -177,6 +177,15 @@ function distanceSqToCamera(origin: RingPos, ctx: FrameContext): number {
   return Number.isFinite(distSq) ? distSq : Number.POSITIVE_INFINITY;
 }
 
+function safeDestroy(resource: { destroy(): void } | null): void {
+  if (!resource) return;
+  try {
+    resource.destroy();
+  } catch {
+    // Ignore secondary GPU teardown errors (e.g., lost device).
+  }
+}
+
 export class DiggingPass implements FrameHookPass {
   readonly name = 'digging';
   readonly order = DIGGING_PASS_ORDER;
@@ -334,11 +343,11 @@ export class DiggingPass implements FrameHookPass {
     this.#drawCount = 0;
     this.#preparedEncoder = null;
     this.#preparedFrameSeq = undefined;
-    this.#pool?.destroy();
+    const pool = this.#pool;
+    const paletteBuffer = this.#paletteBuffer;
+    const instanceBuffer = this.#instanceBuffer;
     this.#pool = null;
-    this.#paletteBuffer?.destroy();
     this.#paletteBuffer = null;
-    this.#instanceBuffer?.destroy();
     this.#instanceBuffer = null;
     this.#bgl = null;
     this.#bindGroup = null;
@@ -352,6 +361,9 @@ export class DiggingPass implements FrameHookPass {
     this.#depthWriteAttachment.view = undefined as unknown as GPUTextureView;
     this.#depthEqualAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
+    safeDestroy(pool);
+    safeDestroy(paletteBuffer);
+    safeDestroy(instanceBuffer);
   }
 
   async init(device: GPUDevice, _ring: RingSpec): Promise<void> {
@@ -516,9 +528,9 @@ export class DiggingPass implements FrameHookPass {
       this.#preparedEncoder = null;
       this.#preparedFrameSeq = undefined;
     } catch (err) {
-      pool?.destroy();
-      paletteBuffer?.destroy();
-      instanceBuffer?.destroy();
+      safeDestroy(pool);
+      safeDestroy(paletteBuffer);
+      safeDestroy(instanceBuffer);
       if (this.#initToken === token) {
         this.#releaseGpuResources();
       }
@@ -533,8 +545,7 @@ export class DiggingPass implements FrameHookPass {
   #ensureBindGroup(frameUniforms: GPUBuffer): GPUBindGroup | null {
     if (!this.#device || !this.#bgl || !this.#paletteBuffer || !this.#instanceBuffer) return null;
     if (this.#bindGroup && this.#cachedFrameUniforms === frameUniforms) return this.#bindGroup;
-    this.#cachedFrameUniforms = frameUniforms;
-    this.#bindGroup = this.#device.createBindGroup({
+    const bindGroup = this.#device.createBindGroup({
       label: 'digging-bg',
       layout: this.#bgl,
       entries: [
@@ -543,7 +554,9 @@ export class DiggingPass implements FrameHookPass {
         { binding: 2, resource: { buffer: this.#instanceBuffer } },
       ],
     });
-    return this.#bindGroup;
+    this.#bindGroup = bindGroup;
+    this.#cachedFrameUniforms = frameUniforms;
+    return bindGroup;
   }
 
   #drainUploads(ctx: FrameContext): void {
@@ -864,10 +877,13 @@ export class DiggingPass implements FrameHookPass {
       pass = ctx.encoder.beginRenderPass(useEqual ? this.#litEqualDesc : this.#litWriteDesc);
       this.#recordDraws(pass, pipeline, bg);
     } finally {
-      pass?.end();
-      this.#colorAttachment.view = undefined as unknown as GPUTextureView;
-      this.#depthEqualAttachment.view = undefined as unknown as GPUTextureView;
-      this.#depthWriteAttachment.view = undefined as unknown as GPUTextureView;
+      try {
+        pass?.end();
+      } finally {
+        this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+        this.#depthEqualAttachment.view = undefined as unknown as GPUTextureView;
+        this.#depthWriteAttachment.view = undefined as unknown as GPUTextureView;
+      }
     }
   }
 

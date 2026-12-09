@@ -244,4 +244,69 @@ describe('DigAtlasPool', () => {
     });
     pool.destroy();
   });
+
+  it('rejects truncated normals/materials and isolates throwing buffer destroy() calls (#1893)', () => {
+    const { device } = fakeDevice();
+    const pool = new DigAtlasPool(device, {
+      maxVertexBytes: 8 * DIG_VERTEX_STRIDE_BYTES,
+      maxIndexBytes: 24 * 4,
+    });
+    expect(() =>
+      pool.upsert('short-normals', { ...fakeMesh(4, 6), normals: new Int8Array(8) }),
+    ).toThrow(RangeError);
+    expect(() =>
+      pool.upsert('short-materials', { ...fakeMesh(4, 6), materials: new Uint8Array(2) }),
+    ).toThrow(RangeError);
+    pool.destroy();
+
+    // Throwing vertexBuffer.destroy() on failed constructor must preserve the original indexBuffer OOM error.
+    let ctorCalls = 0;
+    const ctorThrowDevice: DigAtlasDevice = {
+      createBuffer() {
+        ctorCalls += 1;
+        if (ctorCalls === 2) throw new Error('index buffer OOM');
+        return {
+          destroy() {
+            throw new Error('secondary destroy failure');
+          },
+        };
+      },
+      queue: { writeBuffer() {} },
+    };
+    expect(
+      () =>
+        new DigAtlasPool(ctorThrowDevice, {
+          maxVertexBytes: 4 * DIG_VERTEX_STRIDE_BYTES,
+          maxIndexBytes: 16,
+        }),
+    ).toThrow('index buffer OOM');
+
+    // Throwing vertexBuffer.destroy() in pool.destroy() must still destroy indexBuffer.
+    let indexDestroyed = false;
+    let createIdx = 0;
+    const teardownDevice: DigAtlasDevice = {
+      createBuffer() {
+        createIdx += 1;
+        if (createIdx === 1) {
+          return {
+            destroy() {
+              throw new Error('vertex destroy failed');
+            },
+          };
+        }
+        return {
+          destroy() {
+            indexDestroyed = true;
+          },
+        };
+      },
+      queue: { writeBuffer() {} },
+    };
+    const pool2 = new DigAtlasPool(teardownDevice, {
+      maxVertexBytes: 4 * DIG_VERTEX_STRIDE_BYTES,
+      maxIndexBytes: 16,
+    });
+    expect(() => pool2.destroy()).not.toThrow();
+    expect(indexDestroyed).toBe(true);
+  });
 });

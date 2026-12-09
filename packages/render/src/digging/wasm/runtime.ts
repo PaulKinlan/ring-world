@@ -55,10 +55,11 @@ export interface WasmMeshCounts {
 
 const DATA_BASE = 256;
 const WASM_PAGE_BYTES = 65_536;
+const MAX_WASM_MEMORY_BYTES = 256 * 1024 * 1024;
 const BOUNDS_F64_OFFSET = 128 >>> 3; // byte offset 128
 
 function align8(n: number): number {
-  return (n + 7) & ~7;
+  return Math.ceil(n / 8) * 8;
 }
 
 function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
@@ -103,6 +104,9 @@ function getExports(): SurfaceNetsWasmExports | null {
 }
 
 function ensureMemory(memory: WebAssembly.Memory, neededBytes: number): CachedViews | null {
+  if (!Number.isFinite(neededBytes) || neededBytes <= 0 || neededBytes > MAX_WASM_MEMORY_BYTES) {
+    return null;
+  }
   const curBytes = memory.buffer.byteLength;
   if (neededBytes > curBytes) {
     const pages = Math.ceil((neededBytes - curBytes) / WASM_PAGE_BYTES);
@@ -150,11 +154,44 @@ export function runSurfaceNetsWasm(
   const exp = getExports();
   if (exp === null) return null;
 
+  if (
+    !Number.isInteger(size) ||
+    size < 3 ||
+    !Number.isInteger(pad) ||
+    pad < 1 ||
+    !Number.isInteger(span) ||
+    span < 1 ||
+    !Number.isInteger(step) ||
+    step < 1 ||
+    span % step !== 0 ||
+    pad < step ||
+    pad * 2 + span > size ||
+    !Number.isInteger(sign) ||
+    (sign !== 1 && sign !== -1) ||
+    !Number.isInteger(foundationId) ||
+    !Number.isFinite(voxelSizeM) ||
+    voxelSizeM <= 0
+  ) {
+    return null;
+  }
+
+  const { sdf, material } = chunk;
+  const isInt8 = sdf instanceof Int8Array ? 1 : sdf instanceof Float32Array ? 0 : -1;
+  if (isInt8 < 0 || !(material instanceof Uint8Array)) return null;
+
   const totalSamples = size * size * size;
+  if (
+    !Number.isSafeInteger(totalSamples) ||
+    sdf.length < totalSamples ||
+    material.length < totalSamples
+  ) {
+    return null;
+  }
+
   const spanCells = span / step;
   const cellDim = spanCells + 1;
   const cellCount = cellDim * cellDim * cellDim;
-  const isInt8 = chunk.sdf instanceof Int8Array ? 1 : 0;
+  if (!Number.isSafeInteger(cellCount)) return null;
 
   const sdfPtr = DATA_BASE;
   const sdfBytes = isInt8 ? totalSamples : totalSamples * 4;
@@ -166,11 +203,15 @@ export function runSurfaceNetsWasm(
   const idxPtr = align8(outMatPtr + cellCount);
 
   const maxPossibleIndices = 18 * spanCells * spanCells * spanCells;
+  if (!Number.isSafeInteger(maxPossibleIndices)) return null;
   let idxCap = Math.max(4096, Math.min(maxPossibleIndices, cellCount * 6));
-  let mem = ensureMemory(exp.memory, idxPtr + idxCap * 4);
+  const initialBytes = idxPtr + idxCap * 4;
+  if (!Number.isSafeInteger(initialBytes) || initialBytes > MAX_WASM_MEMORY_BYTES) {
+    return null;
+  }
+  let mem = ensureMemory(exp.memory, initialBytes);
   if (mem === null) return null;
 
-  const { sdf, material } = chunk;
   if (isInt8) {
     const s8 = sdf as Int8Array;
     mem.i8.set(s8.length === totalSamples ? s8 : s8.subarray(0, totalSamples), sdfPtr);
@@ -183,46 +224,36 @@ export function runSurfaceNetsWasm(
     matPtr,
   );
 
-  const vertexCount = exp.pass1(
-    sdfPtr,
-    matPtr,
-    cellPtr,
-    posPtr,
-    normPtr,
-    outMatPtr,
-    size,
-    pad,
-    span,
-    step,
-    isInt8,
-    sign,
-    foundationId,
-    voxelSizeM,
-  );
+  let vertexCount: number;
+  try {
+    vertexCount = exp.pass1(
+      sdfPtr,
+      matPtr,
+      cellPtr,
+      posPtr,
+      normPtr,
+      outMatPtr,
+      size,
+      pad,
+      span,
+      step,
+      isInt8,
+      sign,
+      foundationId,
+      voxelSizeM,
+    );
+  } catch {
+    return null;
+  }
   if (vertexCount <= 0) {
     countsResult.vertexCount = 0;
     countsResult.indexCount = 0;
     return countsResult;
   }
+  if (vertexCount > cellCount) return null;
 
-  let indexCount = exp.pass2(
-    sdfPtr,
-    cellPtr,
-    posPtr,
-    idxPtr,
-    idxCap,
-    size,
-    pad,
-    span,
-    step,
-    isInt8,
-    sign,
-  );
-  if (indexCount < 0) {
-    // Extreme dense checkerboard exceeded initial index budget; grow once to worst-case bound.
-    idxCap = maxPossibleIndices;
-    mem = ensureMemory(exp.memory, idxPtr + idxCap * 4);
-    if (mem === null) return null;
+  let indexCount: number;
+  try {
     indexCount = exp.pass2(
       sdfPtr,
       cellPtr,
@@ -236,6 +267,35 @@ export function runSurfaceNetsWasm(
       isInt8,
       sign,
     );
+  } catch {
+    return null;
+  }
+  if (indexCount < 0) {
+    // Extreme dense checkerboard exceeded initial index budget; grow once to worst-case bound.
+    idxCap = maxPossibleIndices;
+    const grownBytes = idxPtr + idxCap * 4;
+    if (!Number.isSafeInteger(grownBytes) || grownBytes > MAX_WASM_MEMORY_BYTES) {
+      return null;
+    }
+    mem = ensureMemory(exp.memory, grownBytes);
+    if (mem === null) return null;
+    try {
+      indexCount = exp.pass2(
+        sdfPtr,
+        cellPtr,
+        posPtr,
+        idxPtr,
+        idxCap,
+        size,
+        pad,
+        span,
+        step,
+        isInt8,
+        sign,
+      );
+    } catch {
+      return null;
+    }
     if (indexCount < 0) return null;
   }
   if (indexCount === 0) {
@@ -243,6 +303,7 @@ export function runSurfaceNetsWasm(
     countsResult.indexCount = 0;
     return countsResult;
   }
+  if (indexCount > idxCap) return null;
 
   scratch.ensureVertices(vertexCount);
   scratch.ensureIndices(indexCount);
