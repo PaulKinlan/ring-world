@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { checkDeterminism } from './determinism.ts';
 import { checkImports } from './imports.ts';
 import { checkLayers } from './layers.ts';
+import { checkTestPerfNow } from './perf-now.ts';
 import { readTasks } from './tasks.ts';
 import { checkWgsl } from './wgsl.ts';
 import { readWorkspace } from './workspace.ts';
@@ -15,6 +16,7 @@ export function runAll(root: string): string[] {
     ...checkDeterminism(root),
     ...readTasks(root).errors,
     ...checkWgsl(root),
+    ...checkTestPerfNow(root),
   ];
 }
 
@@ -26,5 +28,5 @@ if (import.meta.main) {
     for (const e of errors) console.error(`  ${e}`);
     process.exit(1);
   }
-  console.log('repo checks passed: layers, imports, determinism, task files, wgsl');
+  console.log('repo checks passed: layers, imports, determinism, task files, wgsl, perf-now');
 }
