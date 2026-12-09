@@ -116,6 +116,11 @@ export function createSystemSpaceCueTracker(): SystemSpaceCueTracker {
   };
 }
 
+/** Returns true if `kind` is a valid discrete `SystemSpaceAudioEventKind`. */
+export function isSystemSpaceEventKind(kind: unknown): kind is SystemSpaceAudioEventKind {
+  return typeof kind === 'string' && Object.hasOwn(EVENT_LABELS, kind);
+}
+
 /** Formats a discrete one-shot accessibility caption event for Builders' Gate / launch / docking. */
 export function formatSystemSpaceEventCue(
   kind: SystemSpaceAudioEventKind,
@@ -123,11 +128,12 @@ export function formatSystemSpaceEventCue(
   intensity = 0.85,
   tsMs = 0,
 ): SystemSpaceCueEvent {
+  const safeKind: SystemSpaceAudioEventKind = isSystemSpaceEventKind(kind) ? kind : 'dock-seal';
   const safePan = clampFinite(pan, -1, 1, 0);
   const safeIntensity = clamp01(clampFinite(intensity, 0, 1, 0.85));
   return {
-    kind,
-    label: EVENT_LABELS[kind],
+    kind: safeKind,
+    label: EVENT_LABELS[safeKind],
     direction: cueDirectionFromPan(safePan),
     pan: safePan,
     intensity: safeIntensity,
@@ -163,7 +169,8 @@ export function evaluateSystemSpaceCues(
 
     if (strength >= rule.enterThreshold) {
       tracker.active[rule.kind] = true;
-      if (ts - tracker.lastEmittedMs[rule.kind] >= SYSTEM_SPACE_CUE_COOLDOWN_MS) {
+      const last = tracker.lastEmittedMs[rule.kind];
+      if (ts < last || ts - last >= SYSTEM_SPACE_CUE_COOLDOWN_MS) {
         tracker.lastEmittedMs[rule.kind] = ts;
         const pan = clampFinite(rule.pan(params), -1, 1, 0);
         out.push({

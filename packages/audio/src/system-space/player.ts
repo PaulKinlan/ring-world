@@ -10,6 +10,7 @@ import {
   createSystemSpaceCueTracker,
   evaluateSystemSpaceCues,
   formatSystemSpaceEventCue,
+  isSystemSpaceEventKind,
   type SystemSpaceCueEvent,
 } from './cues.ts';
 import {
@@ -425,7 +426,13 @@ export function createSystemSpaceAudioController(
     evaluateSystemSpaceCues(cueTracker, current, ts, cueBuffer);
     for (let i = 0; i < cueBuffer.length; i++) {
       const ev = cueBuffer[i];
-      if (ev) opts.onCue(ev);
+      if (ev) {
+        try {
+          opts.onCue(ev);
+        } catch {
+          // Isolate UI caption listener errors so audio updates continue cleanly.
+        }
+      }
     }
   };
 
@@ -486,11 +493,15 @@ export function createSystemSpaceAudioController(
     },
 
     triggerEvent(kind: SystemSpaceAudioEventKind, pan = 0, intensity = 0.85, nowMs?: number): void {
-      if (disposed || !current.active) return;
+      if (disposed || !current.active || !isSystemSpaceEventKind(kind)) return;
       const safePan = clampFinite(pan, -1, 1, 0);
       const safeIntensity = clampFinite(intensity, 0.05, 1, 0.85);
       if (opts.onCue) {
-        opts.onCue(formatSystemSpaceEventCue(kind, safePan, safeIntensity, nowMs ?? Date.now()));
+        try {
+          opts.onCue(formatSystemSpaceEventCue(kind, safePan, safeIntensity, nowMs ?? Date.now()));
+        } catch {
+          // Isolate UI caption listener errors so audio playback stays intact.
+        }
       }
       maybeStart(true, true);
       sendToWorklet({
@@ -505,10 +516,15 @@ export function createSystemSpaceAudioController(
       if (disposed) return;
       masterVolume = clampFinite(v, 0, 2, 0);
       if (output && audioCtx && audioCtx.state !== 'closed') {
+        const t = Number.isFinite(audioCtx.currentTime) ? audioCtx.currentTime : 0;
         try {
-          output.gain.setTargetAtTime(masterVolume, audioCtx.currentTime, 0.04);
+          output.gain.setTargetAtTime(masterVolume, t, 0.04);
         } catch {
-          // Ignore immutable or closed AudioParam errors.
+          try {
+            output.gain.value = masterVolume;
+          } catch {
+            // Ignore immutable or closed AudioParam errors.
+          }
         }
       }
     },
