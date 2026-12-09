@@ -24,16 +24,18 @@ export interface BrowserInfo {
 
 /** Reads what the message needs from a user agent string. */
 export function browserInfo(userAgent: string): BrowserInfo {
-  const android = /Android/i.test(userAgent);
-  const ios = /iPhone|iPad|iPod/i.test(userAgent);
-  const m = /(?:Chrome|CriOS)\/(\d+)/.exec(userAgent);
+  const ua = typeof userAgent === 'string' ? userAgent : '';
+  const android = /Android/i.test(ua);
+  const ios = /iPhone|iPad|iPod/i.test(ua);
+  const m = /(?:Chrome|CriOS)\/(\d+)/.exec(ua);
   const info: { android: boolean; ios: boolean; chrome?: number } = { android, ios };
-  if (m && !/Edg|OPR|SamsungBrowser/.test(userAgent)) info.chrome = Number(m[1]);
+  if (m && !/Edg|OPR|SamsungBrowser/.test(ua)) info.chrome = Number(m[1]);
   return info;
 }
 
 /** Maps the render worker's `fatal` reason to one of ours; undefined for other failures. */
 export function classifyFatal(reason: string): UnsupportedReason | undefined {
+  if (typeof reason !== 'string') return undefined;
   if (/device lost|could not be recreated/i.test(reason)) return 'device-lost';
   if (/no WebGPU adapter/i.test(reason)) return 'no-adapter';
   if (/WebGPU is not available/i.test(reason)) return 'no-webgpu';
@@ -118,10 +120,11 @@ export function showUnsupported(
 
   const row = doc.createElement('div');
   row.style.cssText = 'display:flex;gap:0.5rem;max-width:40rem';
+  const href = typeof opts.href === 'string' ? opts.href : '';
   const link = doc.createElement('input');
   link.type = 'text';
   link.readOnly = true;
-  link.value = opts.href;
+  link.value = href;
   link.setAttribute('aria-label', 'The link you opened');
   link.style.cssText =
     'flex:1;min-width:0;padding:0.6rem;border-radius:6px;border:1px solid #3a4352;background:#10151d;color:inherit;font:inherit;font-size:0.9rem';
@@ -134,17 +137,27 @@ export function showUnsupported(
   copy.addEventListener('click', () => {
     link.select();
     const clip = (globalThis.navigator as Navigator | undefined)?.clipboard;
-    if (clip) {
-      clip.writeText(opts.href).then(
-        () => {
-          copy.textContent = 'Copied';
-        },
-        () => {},
-      );
+    if (clip && typeof clip.writeText === 'function') {
+      try {
+        void Promise.resolve(clip.writeText(href)).then(
+          () => {
+            copy.textContent = 'Copied';
+          },
+          () => {},
+        );
+      } catch {
+        // Ignore synchronous clipboard permission errors.
+      }
     }
   });
   row.append(link, copy);
   root.append(h, p1, p2, row);
-  doc.body.append(root);
-  return () => root.remove();
+  (doc.body ?? doc.documentElement)?.append(root);
+  return () => {
+    try {
+      root.remove();
+    } catch {
+      // Ignore removal errors on detached/disposed documents.
+    }
+  };
 }

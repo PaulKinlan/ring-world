@@ -95,4 +95,13 @@ describe('readMotion', () => {
     expect(Number.isFinite(m.heightM)).toBe(true);
     expect(m.heightM).toBe(0);
   });
+
+  it('guards nullish views/out and non-finite or non-positive maxTries', () => {
+    const views = snapshotViews(new ArrayBuffer(VIEW_SNAPSHOT_BYTES));
+    const m = emptyMotion();
+    expect(readMotion(null as unknown as typeof views, m)).toBe(false);
+    expect(readMotion(views, null as unknown as typeof m)).toBe(false);
+    expect(readMotion(views, m, 0)).toBe(false);
+    expect(readMotion(views, m, Number.NaN)).toBe(false);
+  });
 });

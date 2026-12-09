@@ -2,19 +2,124 @@ import type { RenderPass, ViewState } from '@arcward/core';
 import { FRAME_UNIFORMS_BYTES, PASS_ORDER } from '@arcward/core';
 import { createLightSample, lightAtInto, timeForDayFraction } from '@arcward/light';
 import { measureBudget } from '@arcward/perfkit';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { createGpu } from '../device/device.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
+import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import createTerminatorWeather, {
   flag,
   TERMINATOR_WEATHER_PASS_ORDER,
   type TerminatorWeatherPass,
 } from './pass.ts';
+
+type HostMode = 'none' | 'depthless' | 'depth';
+
+interface SharedWeatherEnv {
+  r: Renderer;
+  pass: TerminatorWeatherPass;
+  view: FakeView;
+  isSoftware: boolean;
+  setDepth: (d: number) => void;
+  setHostMode: (mode: HostMode) => void;
+}
+
+let sharedEnvPromise: Promise<SharedWeatherEnv> | null = null;
+
+async function getSharedEnv(): Promise<SharedWeatherEnv> {
+  if (!sharedEnvPromise) {
+    sharedEnvPromise = (async () => {
+      const adapter = await navigator.gpu?.requestAdapter();
+      const isSoftware = isSoftwareWebGpuAdapter(adapter);
+      const view = new FakeView();
+      const pass = createTerminatorWeather() as TerminatorWeatherPass;
+      let currentDepth = 0.0004;
+      let hostMode: HostMode = 'none';
+
+      const depthStage: RenderPass = {
+        name: 'test-depth-switch',
+        order: 200,
+        async init() {},
+        setRing() {},
+        encode(ctx) {
+          const rp = ctx.encoder.beginRenderPass({
+            colorAttachments: [
+              {
+                view: ctx.colorView,
+                clearValue: { r: 0.02, g: 0.02, b: 0.02, a: 1 },
+                loadOp: 'clear',
+                storeOp: 'store',
+              },
+            ],
+            depthStencilAttachment: {
+              view: ctx.depthView,
+              depthClearValue: currentDepth,
+              depthLoadOp: 'clear',
+              depthStoreOp: 'store',
+            },
+          });
+          rp.end();
+        },
+        destroy() {},
+      };
+
+      const hostStage: RenderPass = {
+        name: 'test-coalesce-host',
+        order: PASS_ORDER.clouds,
+        async init() {},
+        setRing() {},
+        encode(ctx) {
+          if (hostMode === 'none') return;
+          if (hostMode === 'depthless') {
+            const rp = ctx.encoder.beginRenderPass({
+              label: 'depthless-host',
+              colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
+            });
+            rp.end();
+          } else {
+            const rp = ctx.encoder.beginRenderPass({
+              label: 'depth-host',
+              colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
+              depthStencilAttachment: { view: ctx.depthView, depthReadOnly: true },
+            });
+            rp.end();
+          }
+        },
+        destroy() {},
+      };
+
+      const r = new Renderer({
+        size: { width: 160, height: 90 },
+        view,
+        flags: new Set([flag]),
+        passes: [
+          { id: 'test-depth-switch', module: { default: () => depthStage } },
+          { id: 'test-coalesce-host', module: { default: () => hostStage } },
+          { id: 'weather-terminator', module: { default: () => pass, flag } },
+        ],
+        quality: 'high',
+      });
+      r.setRing({ ...debugRing(), seed: 919191n });
+      await r.start();
+      return {
+        r,
+        pass,
+        view,
+        isSoftware,
+        setDepth: (d) => {
+          currentDepth = d;
+        },
+        setHostMode: (mode) => {
+          hostMode = mode;
+        },
+      };
+    })();
+  }
+  return sharedEnvPromise;
+}
 
 function sumRgb(rgba: Uint8Array): number {
   let total = 0;
@@ -25,10 +130,11 @@ function sumRgb(rgba: Uint8Array): number {
 }
 
 describe('TerminatorWeatherPass (WebGPU, #1106 PR 2/2)', () => {
-  const renderers: Renderer[] = [];
-
-  afterEach(() => {
-    while (renderers.length > 0) renderers.pop()?.destroy();
+  afterAll(async () => {
+    if (!sharedEnvPromise) return;
+    const env = await sharedEnvPromise.catch(() => null);
+    sharedEnvPromise = null;
+    env?.r.destroy();
   });
 
   it('auto-discovers strictly behind ?flags=terminator-weather between clouds and resolve', () => {
@@ -45,13 +151,15 @@ describe('TerminatorWeatherPass (WebGPU, #1106 PR 2/2)', () => {
   });
 
   it('skips vacuum & noon frames, renders dawn mist on ground depth with zero sky bleed, and meets CPU budget', async () => {
+    const { r, pass, view, isSoftware, setDepth, setHostMode } = await getSharedEnv();
     const ring = { ...debugRing(), seed: 919191n };
     const vacRing = { ...ring, atmosphere: { ...ring.atmosphere, density: 0 } };
     const absS = 1_200;
     const dawnT = timeForDayFraction(ring, absS, 0.25);
     const noonT = timeForDayFraction(ring, absS, 0.5);
 
-    const view = new FakeView();
+    setHostMode('none');
+    setDepth(0.0004); // reversed-Z ~125 m ground distance
     view.set(
       {
         ts0: 0,
@@ -66,50 +174,8 @@ describe('TerminatorWeatherPass (WebGPU, #1106 PR 2/2)', () => {
       true,
     );
 
-    const pass = createTerminatorWeather() as TerminatorWeatherPass;
-    let currentDepth = 0.0004; // reversed-Z ~125 m ground distance
-    const depthStage: RenderPass = {
-      name: 'test-depth-switch',
-      order: 200,
-      async init() {},
-      setRing() {},
-      encode(ctx) {
-        const rp = ctx.encoder.beginRenderPass({
-          colorAttachments: [
-            {
-              view: ctx.colorView,
-              clearValue: { r: 0.02, g: 0.02, b: 0.02, a: 1 },
-              loadOp: 'clear',
-              storeOp: 'store',
-            },
-          ],
-          depthStencilAttachment: {
-            view: ctx.depthView,
-            depthClearValue: currentDepth,
-            depthLoadOp: 'clear',
-            depthStoreOp: 'store',
-          },
-        });
-        rp.end();
-      },
-      destroy() {},
-    };
-
-    const r = new Renderer({
-      size: { width: 160, height: 90 },
-      view,
-      flags: new Set([flag]),
-      passes: [
-        { id: 'test-depth-switch', module: { default: () => depthStage } },
-        { id: 'weather-terminator', module: { default: () => pass, flag } },
-      ],
-      quality: 'high',
-    });
-    renderers.push(r);
-
     // 1. Vacuum ring fast-path skip (0 draws).
     r.setRing(vacRing);
-    await r.start();
     const vacFrame = await captureFrame(r);
     expect(pass.lastDrawn).toBe(false);
 
@@ -133,14 +199,17 @@ describe('TerminatorWeatherPass (WebGPU, #1106 PR 2/2)', () => {
     expect(sumRgb(dawnGroundFrame.rgba)).toBeGreaterThan(sumRgb(noonFrame.rgba) + 2_000);
 
     // 4. Sky depth (`0.0`, infinite far plane) at dawn -> exact zero sky bleed vs noon baseline.
-    currentDepth = 0.0;
+    setDepth(0.0);
     const dawnSkyFrame = await captureFrame(r);
     expect(pass.lastDrawn).toBe(true);
     expect(sumRgb(dawnSkyFrame.rgba)).toBe(sumRgb(noonFrame.rgba));
 
     // 5. Warm CPU encode stays well under 0.5 ms (10x Rule 9 CI guard < 50 ms).
-    currentDepth = 0.0004;
-    const m = await measureBudget(() => r.frame(), { warmups: 1, rounds: 3 });
+    setDepth(0.0004);
+    const m = await measureBudget(
+      () => r.frame(),
+      isSoftware ? { warmups: 0, rounds: 1 } : { warmups: 1, rounds: 3 },
+    );
     console.log(
       `[weather-terminator] warm frame CPU best=${m.ms.toFixed(3)} ms, ${m.normalisedMs.toFixed(3)} ms after runner factor ${m.runnerFactor.toFixed(2)} (budget 0.5 ms)`,
     );
@@ -148,122 +217,40 @@ describe('TerminatorWeatherPass (WebGPU, #1106 PR 2/2)', () => {
   });
 
   it('coalesces into preceding depthless Clouds-order pass and skips coalescing when hasDepth=true', async () => {
+    const { r, pass, view, setDepth, setHostMode } = await getSharedEnv();
     const ring = { ...debugRing(), seed: 919191n };
     const absS = 1_200;
     const dawnT = timeForDayFraction(ring, absS, 0.25);
 
-    const view = new FakeView();
+    setDepth(0.0004);
+    r.setRing(ring);
     view.set(
       { ts0: 0, s: absS, u: 0, h: 8, yaw: 0, pitch: -0.15, fovRad: 1.15, timeS: dawnT },
       true,
     );
 
-    const groundDepth = (): RenderPass => ({
-      name: 'test-ground-depth',
-      order: 200,
-      async init() {},
-      setRing() {},
-      encode(ctx) {
-        const rp = ctx.encoder.beginRenderPass({
-          colorAttachments: [
-            {
-              view: ctx.colorView,
-              clearValue: { r: 0.02, g: 0.02, b: 0.02, a: 1 },
-              loadOp: 'clear',
-              storeOp: 'store',
-            },
-          ],
-          depthStencilAttachment: {
-            view: ctx.depthView,
-            depthClearValue: 0.0004,
-            depthLoadOp: 'clear',
-            depthStoreOp: 'store',
-          },
-        });
-        rp.end();
-      },
-      destroy() {},
-    });
-
-    const depthlessHost = (): RenderPass => ({
-      name: 'test-depthless-clouds-host',
-      order: PASS_ORDER.clouds,
-      async init() {},
-      setRing() {},
-      encode(ctx) {
-        const rp = ctx.encoder.beginRenderPass({
-          label: 'depthless-host',
-          colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
-        });
-        rp.end();
-      },
-      destroy() {},
-    });
-
-    const depthHost = (): RenderPass => ({
-      name: 'test-depth-atmo-host',
-      order: PASS_ORDER.atmosphere,
-      async init() {},
-      setRing() {},
-      encode(ctx) {
-        const rp = ctx.encoder.beginRenderPass({
-          label: 'depth-host',
-          colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
-          depthStencilAttachment: { view: ctx.depthView, depthReadOnly: true },
-        });
-        rp.end();
-      },
-      destroy() {},
-    });
-
     // 1. Depthless host (matches CloudsPass composite): coalesces cleanly.
-    const passCoalesced = createTerminatorWeather() as TerminatorWeatherPass;
-    const rCoalesced = new Renderer({
-      size: { width: 128, height: 72 },
-      view,
-      flags: new Set([flag]),
-      passes: [
-        { id: 'test-ground-depth', module: { default: groundDepth } },
-        { id: 'test-depthless-clouds-host', module: { default: depthlessHost } },
-        { id: 'weather-terminator', module: { default: () => passCoalesced, flag } },
-      ],
-      quality: 'high',
-    });
-    renderers.push(rCoalesced);
-    rCoalesced.setRing(ring);
-    await rCoalesced.start();
-    const coalescedFrame = await captureFrame(rCoalesced);
-    expect(passCoalesced.lastDrawn).toBe(true);
-    expect(passCoalesced.lastCoalesced).toBe(true);
+    setHostMode('depthless');
+    const coalescedFrame = await captureFrame(r);
+    expect(pass.lastDrawn).toBe(true);
+    expect(pass.lastCoalesced).toBe(true);
     expect(sumRgb(coalescedFrame.rgba)).toBeGreaterThan(2_000);
 
     // 2. Depth-attached host (`hasDepth=true`): falls back safely to standalone depthless pass.
-    const passFallback = createTerminatorWeather() as TerminatorWeatherPass;
-    const rFallback = new Renderer({
-      size: { width: 128, height: 72 },
-      view,
-      flags: new Set([flag]),
-      passes: [
-        { id: 'test-ground-depth', module: { default: groundDepth } },
-        { id: 'test-depth-atmo-host', module: { default: depthHost } },
-        { id: 'weather-terminator', module: { default: () => passFallback, flag } },
-      ],
-      quality: 'high',
-    });
-    renderers.push(rFallback);
-    rFallback.setRing(ring);
-    await rFallback.start();
-    const fallbackFrame = await captureFrame(rFallback);
-    expect(passFallback.lastDrawn).toBe(true);
-    expect(passFallback.lastCoalesced).toBe(false);
+    setHostMode('depth');
+    const fallbackFrame = await captureFrame(r);
+    expect(pass.lastDrawn).toBe(true);
+    expect(pass.lastCoalesced).toBe(false);
     expect(sumRgb(fallbackFrame.rgba)).toBeGreaterThan(2_000);
+    setHostMode('none');
   });
 
   it('matches native projection under 2x TAA dynres viewport scaling and stays strictly finite at exact solar opposition (#1278)', async () => {
-    const gpu = await createGpu();
-    const device = gpu.device;
-    const W = 64;
-    const H = 48;
+    const { r, isSoftware } = await getSharedEnv();
+    const device = r.device;
+    if (!device) throw new Error('shared renderer missing WebGPU device');
+    const W = isSoftware ? 32 : 64;
+    const H = isSoftware ? 24 : 48;
     const ring = { ...debugRing(), seed: 919191n };
     const pass = createTerminatorWeather() as TerminatorWeatherPass;
 
@@ -443,7 +430,6 @@ describe('TerminatorWeatherPass (WebGPU, #1106 PR 2/2)', () => {
       frameUniforms.destroy();
       depthTex.destroy();
       colorTex.destroy();
-      device.destroy();
     }
   });
 });

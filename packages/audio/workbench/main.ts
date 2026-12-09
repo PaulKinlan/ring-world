@@ -1,5 +1,5 @@
 // Audio workbench: preview M1 wind skeleton, procedural ambience bed, and macro soundscape.
-import { emptyViewState, VIEW_SNAPSHOT_BYTES, writeView } from '@arcward/core';
+import { type CraftTier, emptyViewState, VIEW_SNAPSHOT_BYTES, writeView } from '@arcward/core';
 import { createSnapshotBuffer, SnapshotWriter } from '@arcward/transport';
 import {
   type AmbienceAudioHandle,
@@ -9,11 +9,22 @@ import {
   type BuildingAudioHandle,
   type BuildingAudioParams,
   type BuildingPartAudioKind,
+  type ChimeAudioHandle,
+  type ChimeMaterial,
+  type ChimeParams,
+  type ChimeScale,
+  type CraftAudioController,
+  type CraftAudioParams,
+  createCraftAudioController,
+  createEchoStonePlayer,
   createFaunaAudioController,
   createSoundscapeCueTracker,
   createStingPlayer,
   createSystemSpaceAudioController,
   DEFAULT_AIR_THICKNESS_M,
+  type EchoCadence,
+  type EchoStonePlayer,
+  type EchoTimbre,
   evaluateSoundscapeCues,
   type FaunaAudioController,
   type FaunaAudioParams,
@@ -21,6 +32,8 @@ import {
   type FaunaCueEvent,
   type FootstepAudioHandle,
   type FootstepMaterial,
+  resolveChimeMaterialId,
+  resolveChimeScaleId,
   ringPaletteFromSeed,
   type SoundscapeAudioHandle,
   type SoundscapeCueEvent,
@@ -40,6 +53,7 @@ import {
   startAmbienceAudio,
   startAudio,
   startBuildingAudio,
+  startChimeAudio,
   startFootstepAudio,
   startSoundscapeAudio,
   startSurvivalAudio,
@@ -126,6 +140,26 @@ const srvShelter = $<HTMLInputElement>('srv-shelter');
 const srvWarmth = $<HTMLInputElement>('srv-warmth');
 const srvExertion = $<HTMLInputElement>('srv-exertion');
 const srvOxygen = $<HTMLInputElement>('srv-oxygen');
+const crfTier = $<HTMLSelectElement>('crf-tier');
+const crfBoost = $<HTMLInputElement>('crf-boost');
+const crfWater = $<HTMLInputElement>('crf-water');
+const crfSpeed = $<HTMLInputElement>('crf-speed');
+const crfAlt = $<HTMLInputElement>('crf-alt');
+const crfEnergy = $<HTMLInputElement>('crf-energy');
+const crfRoll = $<HTMLInputElement>('crf-roll');
+const crfGain = $<HTMLInputElement>('crf-gain');
+const chmActive = $<HTMLInputElement>('chm-active');
+const chmScale = $<HTMLSelectElement>('chm-scale');
+const chmMaterial = $<HTMLSelectElement>('chm-material');
+const chmWind = $<HTMLInputElement>('chm-wind');
+const chmGust = $<HTMLInputElement>('chm-gust');
+const chmPan = $<HTMLInputElement>('chm-pan');
+const chmGain = $<HTMLInputElement>('chm-gain');
+const echTimbre = $<HTMLSelectElement>('ech-timbre');
+const echCadence = $<HTMLSelectElement>('ech-cadence');
+const echPatina = $<HTMLInputElement>('ech-patina');
+const echDist = $<HTMLInputElement>('ech-dist');
+const echPan = $<HTMLInputElement>('ech-pan');
 const statsEl = $<HTMLPreElement>('stats');
 
 const { shared, buffer } = createSnapshotBuffer(VIEW_SNAPSHOT_BYTES);
@@ -153,6 +187,9 @@ let building: BuildingAudioHandle | null = null;
 let transit: TransitAudioHandle | null = null;
 let survival: SurvivalAudioHandle | null = null;
 let systemSpace: SystemSpaceAudioController | null = null;
+let craft: CraftAudioController | null = null;
+let chimes: ChimeAudioHandle | null = null;
+let echoStones: EchoStonePlayer | null = null;
 let pollTimer: ReturnType<typeof setInterval> | undefined;
 let transitionSeq = 0;
 let pendingClose: Promise<void> = Promise.resolve();
@@ -288,6 +325,47 @@ function readSystemSpaceSliders(): SystemSpaceAudioParams {
   };
 }
 
+function readCraftSliders(): CraftAudioParams {
+  const tier = crfTier.value as CraftTier;
+  return {
+    tier,
+    mounted: tier === 'flycycle' || tier === 'ship',
+    speedMps: Number(crfSpeed.value),
+    altAglM: Number(crfAlt.value),
+    energy: Number(crfEnergy.value),
+    boostActive: crfBoost.checked,
+    overWater: crfWater.checked,
+    airDensity: Number(dens.value),
+    rollRad: Number(crfRoll.value),
+    mono: mono.checked,
+    gain: Number(crfGain.value),
+  };
+}
+
+function readChimeSliders(): ChimeParams {
+  const seed = Number(stingSeed.value) || 42;
+  return {
+    scaleId: resolveChimeScaleId(chmScale.value as ChimeScale),
+    materialId: resolveChimeMaterialId(chmMaterial.value as ChimeMaterial),
+    gain: chmActive.checked ? Number(chmGain.value) : 0,
+    pan: Number(chmPan.value),
+    windStrength: Number(chmWind.value),
+    gustStrength: Number(chmGust.value),
+    seed: seed === 0 ? 42 : seed,
+    mono: mono.checked,
+  };
+}
+
+function readEchoSpatialSliders() {
+  return {
+    distanceM: Number(echDist.value),
+    pan: Number(echPan.value),
+    airDensity: Number(dens.value),
+    patina: Number(echPatina.value),
+    mono: mono.checked,
+  };
+}
+
 function write(): void {
   const height = Number(h.value);
   const speed = Number(v.value);
@@ -358,6 +436,21 @@ function write(): void {
   $<HTMLOutputElement>('sys-launch-out').value = sysParams.launchDrive.toFixed(2);
   $<HTMLOutputElement>('sys-speed-out').value = sysParams.launchSpeedFactor.toFixed(2);
   $<HTMLOutputElement>('sys-plasma-out').value = sysParams.returnPlasma.toFixed(2);
+  const crfParams = readCraftSliders();
+  $<HTMLOutputElement>('crf-speed-out').value = String(crfParams.speedMps);
+  $<HTMLOutputElement>('crf-alt-out').value = crfParams.altAglM.toFixed(1);
+  $<HTMLOutputElement>('crf-energy-out').value = crfParams.energy.toFixed(2);
+  $<HTMLOutputElement>('crf-roll-out').value = crfParams.rollRad.toFixed(2);
+  $<HTMLOutputElement>('crf-gain-out').value = crfParams.gain.toFixed(2);
+  const chmParams = readChimeSliders();
+  $<HTMLOutputElement>('chm-wind-out').value = chmParams.windStrength.toFixed(2);
+  $<HTMLOutputElement>('chm-gust-out').value = chmParams.gustStrength.toFixed(2);
+  $<HTMLOutputElement>('chm-pan-out').value = chmParams.pan.toFixed(2);
+  $<HTMLOutputElement>('chm-gain-out').value = Number(chmGain.value).toFixed(2);
+  const echoSpatial = readEchoSpatialSliders();
+  $<HTMLOutputElement>('ech-patina-out').value = echoSpatial.patina.toFixed(2);
+  $<HTMLOutputElement>('ech-dist-out').value = String(echoSpatial.distanceM);
+  $<HTMLOutputElement>('ech-pan-out').value = echoSpatial.pan.toFixed(2);
 
   state.tick++;
   state.h = height;
@@ -404,6 +497,9 @@ function write(): void {
     systemSpace.setSeed(seedVal);
     systemSpace.update(sysParams, nowMs);
   }
+  craft?.update(crfParams);
+  chimes?.setParams(chmParams);
+  echoStones?.updateSpatial(echoSpatial);
   const emitted = evaluateSoundscapeCues(cueTracker, params, nowMs);
   if (emitted.length > 0) lastCue = emitted[emitted.length - 1] ?? lastCue;
 }
@@ -435,6 +531,12 @@ function teardownActive(): Promise<void> {
   survival = null;
   const prevSystemSpace = systemSpace;
   systemSpace = null;
+  const prevCraft = craft;
+  craft = null;
+  const prevChimes = chimes;
+  chimes = null;
+  const prevEchoStones = echoStones;
+  echoStones = null;
   const closing = ctx;
   ctx = null;
   prevAudio?.stop();
@@ -448,6 +550,9 @@ function teardownActive(): Promise<void> {
   prevTransit?.stop();
   prevSurvival?.stop();
   prevSystemSpace?.dispose();
+  prevCraft?.dispose();
+  prevChimes?.stop();
+  prevEchoStones?.dispose();
   if (closing) {
     pendingClose = pendingClose.then(() => closing.close().catch(() => {}));
   }
@@ -598,6 +703,26 @@ async function launchMode(mode: 'wind' | 'ambience' | 'soundscape'): Promise<voi
   activeSystemSpace.unlock();
   systemSpace = activeSystemSpace;
 
+  const activeCraft = createCraftAudioController(localCtx, { volume });
+  activeCraft.unlock();
+  activeCraft.update(readCraftSliders());
+  craft = activeCraft;
+
+  const activeChimes = startChimeAudio(localCtx, {
+    volume,
+    initialParams: readChimeSliders(),
+  });
+  chimes = activeChimes;
+  void activeChimes.ready.catch(() => {
+    if (chimes === activeChimes) {
+      chimes = null;
+      activeChimes.stop();
+    }
+  });
+
+  const activeEchoStones = createEchoStonePlayer(localCtx, { volume });
+  echoStones = activeEchoStones;
+
   try {
     await active.ready;
   } catch (err: unknown) {
@@ -614,6 +739,9 @@ async function launchMode(mode: 'wind' | 'ambience' | 'soundscape'): Promise<voi
       activeTransit.stop();
       activeSurvival.stop();
       activeSystemSpace.dispose();
+      activeCraft.dispose();
+      activeChimes.stop();
+      activeEchoStones.dispose();
       pendingClose = pendingClose.then(() => localCtx.close().catch(() => {}));
     }
     return;
@@ -629,36 +757,42 @@ async function launchMode(mode: 'wind' | 'ambience' | 'soundscape'): Promise<voi
     activeTransit.stop();
     activeSurvival.stop();
     activeSystemSpace.dispose();
+    activeCraft.dispose();
+    activeChimes.stop();
+    activeEchoStones.dispose();
     pendingClose = pendingClose.then(() => localCtx.close().catch(() => {}));
     return;
   }
 
   write();
   pollTimer = setInterval(async () => {
-    if (seq !== transitionSeq) return;
-    try {
-      const s = await active.stats();
-      if (seq === transitionSeq) {
-        statsEl.textContent = JSON.stringify(
-          {
-            mode,
-            ...s,
-            isolated: shared,
-            lastCue,
-            lastThunder,
-            lastStingCaption,
-            lastFaunaCue,
-            lastBuildingCue,
-            lastTransitCue,
-            lastSurvivalCue,
-            lastSystemSpaceCue,
-          },
-          null,
-          2,
-        );
+    if (seq === transitionSeq) {
+      try {
+        const s = await active.stats();
+        if (seq === transitionSeq) {
+          statsEl.textContent = JSON.stringify(
+            {
+              mode,
+              ...s,
+              isolated: shared,
+              lastCue,
+              lastThunder,
+              lastStingCaption,
+              lastFaunaCue,
+              lastBuildingCue,
+              lastTransitCue,
+              lastSurvivalCue,
+              lastSystemSpaceCue,
+              craftFrame: craft?.getFrame() ?? null,
+              echoFrame: echoStones?.getFrame() ?? null,
+            },
+            null,
+            2,
+          );
+        }
+      } catch {
+        // Stopped while stats request was in flight.
       }
-    } catch {
-      // Stopped while stats request was in flight.
     }
   }, 500);
 }
@@ -720,6 +854,18 @@ for (const el of [
   sysLaunch,
   sysSpeed,
   sysPlasma,
+  crfSpeed,
+  crfAlt,
+  crfEnergy,
+  crfRoll,
+  crfGain,
+  chmWind,
+  chmGust,
+  chmPan,
+  chmGain,
+  echPatina,
+  echDist,
+  echPan,
 ]) {
   el.oninput = write;
 }
@@ -734,6 +880,14 @@ for (const toggle of [
   sysActive,
   sysPressurized,
   sysPhase,
+  crfTier,
+  crfBoost,
+  crfWater,
+  chmActive,
+  chmScale,
+  chmMaterial,
+  echTimbre,
+  echCadence,
 ]) {
   toggle.onchange = write;
 }
@@ -750,6 +904,9 @@ vol.oninput = () => {
   transit?.setVolume(level);
   survival?.setVolume(level);
   systemSpace?.setVolume(level);
+  craft?.setVolume(level);
+  chimes?.setVolume(level);
+  echoStones?.setVolume(level);
 };
 write();
 
@@ -808,6 +965,8 @@ function renderStatsSnapshot(tag: string): void {
       lastTransitCue,
       lastSurvivalCue,
       lastSystemSpaceCue,
+      craftFrame: craft?.getFrame() ?? null,
+      echoFrame: echoStones?.getFrame() ?? null,
     },
     null,
     2,
@@ -902,6 +1061,31 @@ function ensureStandaloneControllers(): void {
   }
   systemSpace.unlock();
   systemSpace.update(readSystemSpaceSliders(), performance.now());
+
+  if (!craft) {
+    craft = createCraftAudioController(ctx, { volume: Number(vol.value) });
+  }
+  craft.unlock();
+  craft.update(readCraftSliders());
+
+  if (!chimes && ctx) {
+    const activeChimes = startChimeAudio(ctx, {
+      volume: Number(vol.value),
+      initialParams: readChimeSliders(),
+    });
+    chimes = activeChimes;
+    void activeChimes.ready.catch(() => {
+      if (chimes === activeChimes) {
+        chimes = null;
+        activeChimes.stop();
+      }
+    });
+  }
+
+  if (!echoStones) {
+    echoStones = createEchoStonePlayer(ctx, { volume: Number(vol.value) });
+  }
+  echoStones.updateSpatial(readEchoSpatialSliders());
 }
 
 function triggerFaunaCall(kind: FaunaCallKind, pan: number): void {
@@ -1102,4 +1286,76 @@ $<HTMLButtonElement>('sys-vacuum').onclick = () => {
   ensureStandaloneControllers();
   write();
   renderStatsSnapshot('system-space:vacuum-eva');
+};
+
+$<HTMLButtonElement>('crf-flycycle-skim').onclick = () => {
+  crfTier.value = 'flycycle';
+  crfBoost.checked = false;
+  crfWater.checked = true;
+  crfSpeed.value = '55';
+  crfAlt.value = '2';
+  crfEnergy.value = '0.9';
+  crfRoll.value = '0.2';
+  ensureStandaloneControllers();
+  write();
+  renderStatsSnapshot('craft:flycycle-skim');
+};
+$<HTMLButtonElement>('crf-ship-boost').onclick = () => {
+  crfTier.value = 'ship';
+  crfBoost.checked = true;
+  crfWater.checked = false;
+  crfSpeed.value = '680';
+  crfAlt.value = '180';
+  crfEnergy.value = '0.75';
+  crfRoll.value = '-0.15';
+  ensureStandaloneControllers();
+  write();
+  renderStatsSnapshot('craft:ship-boost');
+};
+
+$<HTMLButtonElement>('chm-gust-burst').onclick = () => {
+  chmActive.checked = true;
+  chmScale.value = 'lydian';
+  chmMaterial.value = 'glass';
+  chmWind.value = '0.8';
+  chmGust.value = '0.95';
+  chmPan.value = '-0.3';
+  chmGain.value = '0.9';
+  ensureStandaloneControllers();
+  write();
+  renderStatsSnapshot('chimes:glass-gust');
+};
+
+$<HTMLButtonElement>('ech-play').onclick = () => {
+  ensureStandaloneControllers();
+  echoStones?.play({
+    timbre: echTimbre.value as EchoTimbre,
+    cadence: echCadence.value as EchoCadence,
+    seed: Number(stingSeed.value) || 42,
+    patina: Number(echPatina.value),
+    distanceM: Number(echDist.value),
+    pan: Number(echPan.value),
+    airDensity: Number(dens.value),
+    mono: mono.checked,
+  });
+  renderStatsSnapshot(`echo-stones:play:${echTimbre.value}:${echCadence.value}`);
+};
+$<HTMLButtonElement>('ech-preview').onclick = () => {
+  ensureStandaloneControllers();
+  echoStones?.preview(
+    echTimbre.value as EchoTimbre,
+    echCadence.value as EchoCadence,
+    Number(stingSeed.value) || 42,
+    Number(echPatina.value),
+  );
+  renderStatsSnapshot(`echo-stones:preview:${echTimbre.value}:${echCadence.value}`);
+};
+$<HTMLButtonElement>('ech-duck').onclick = () => {
+  ensureStandaloneControllers();
+  write();
+  renderStatsSnapshot('echo-stones:spatial-hum');
+};
+$<HTMLButtonElement>('ech-stop').onclick = () => {
+  echoStones?.stop();
+  renderStatsSnapshot('echo-stones:stop');
 };

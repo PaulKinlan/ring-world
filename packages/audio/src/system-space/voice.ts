@@ -39,6 +39,8 @@ function eventCode(kind: SystemSpaceAudioEventKind): number {
       return EVENT_CODE_GATE_JUMP;
     case 'dock-seal':
       return EVENT_CODE_DOCK_SEAL;
+    default:
+      return EVENT_CODE_NONE;
   }
 }
 
@@ -119,6 +121,7 @@ export class SystemSpaceVoice {
 
   triggerEvent(kind: SystemSpaceAudioEventKind, pan = 0, intensity = 0.85): void {
     const code = eventCode(kind);
+    if (code === EVENT_CODE_NONE) return;
     const safeIntensity = clamp01(clampFinite(intensity, 0, 1, 0.85));
     if (safeIntensity <= 0) return;
     const safePan = clampFinite(pan, -1, 1, 0);
@@ -399,10 +402,16 @@ export class SystemSpaceVoice {
       }
 
       const gain = this.#masterSmooth;
-      const finalL = clampFinite(Math.tanh(outL * gain), -0.95, 0.95, 0);
-      const finalR = p.mono ? finalL : clampFinite(Math.tanh(outR * gain), -0.95, 0.95, 0);
-      left[i] = finalL;
-      if (right) right[i] = finalR;
+      if (p.mono || right === null) {
+        const monoSample = flushDenormal(
+          clampFinite(Math.tanh(0.5 * (outL + outR) * gain), -0.95, 0.95, 0),
+        );
+        left[i] = monoSample;
+        if (right) right[i] = monoSample;
+      } else {
+        left[i] = flushDenormal(clampFinite(Math.tanh(outL * gain), -0.95, 0.95, 0));
+        right[i] = flushDenormal(clampFinite(Math.tanh(outR * gain), -0.95, 0.95, 0));
+      }
     }
 
     // Flush filters each rendered block so denormals never accumulate during decays.

@@ -33,7 +33,10 @@
     (select
       (local.get $v)
       (f64.const 0.0)
-      (f64.gt (f64.abs (local.get $v)) (f64.const 1e-20))
+      (i32.and
+        (f64.eq (f64.sub (local.get $v) (local.get $v)) (f64.const 0.0))
+        (f64.gt (f64.abs (local.get $v)) (f64.const 1e-20))
+      )
     )
   )
 
@@ -416,10 +419,12 @@
             (then
               (local.set $monoOut
                 (f32.demote_f64
-                  (call $tanh
-                    (f64.mul
-                      (f64.add (local.get $filtL) (local.get $filtR))
-                      (f64.const 0.7071067811865476)
+                  (call $flush
+                    (call $tanh
+                      (f64.mul
+                        (f64.add (local.get $filtL) (local.get $filtR))
+                        (f64.const 0.7071067811865476)
+                      )
                     )
                   )
                 )
@@ -428,13 +433,13 @@
               (f32.store (i32.add (i32.const 16896) (local.get $off)) (local.get $monoOut))
             )
             (else
-              (f32.store (i32.add (i32.const 512) (local.get $off)) (f32.demote_f64 (call $tanh (local.get $filtL))))
-              (f32.store (i32.add (i32.const 16896) (local.get $off)) (f32.demote_f64 (call $tanh (local.get $filtR))))
+              (f32.store (i32.add (i32.const 512) (local.get $off)) (f32.demote_f64 (call $flush (call $tanh (local.get $filtL)))))
+              (f32.store (i32.add (i32.const 16896) (local.get $off)) (f32.demote_f64 (call $flush (call $tanh (local.get $filtR)))))
             )
           )
         )
         (else
-          (f32.store (i32.add (i32.const 512) (local.get $off)) (f32.demote_f64 (call $tanh (local.get $filtL))))
+          (f32.store (i32.add (i32.const 512) (local.get $off)) (f32.demote_f64 (call $flush (call $tanh (local.get $filtL)))))
         )
       )
 

@@ -301,6 +301,103 @@
       <button id="sys-dock-seal" type="button">Dock seal</button>
       <button id="sys-vacuum" type="button">Preset: Exterior vacuum</button>
     </fieldset>
+    <fieldset>
+      <legend>M2 Personal Craft (?flags=craft, #1099)</legend>
+      <label>Craft tier:
+        <select id="crf-tier">
+          <option value="none">none</option>
+          <option value="suit">suit</option>
+          <option value="flycycle">flycycle</option>
+          <option value="ship">ship</option>
+        </select>
+      </label>
+      <label><input id="crf-boost" type="checkbox" /> Boost thrust active</label>
+      <label><input id="crf-water" type="checkbox" /> Skimming over water</label>
+      <label>Airspeed: <output id="crf-speed-out">0</output> m/s
+        <input id="crf-speed" type="range" min="0" max="900" step="5" value="0" />
+      </label>
+      <label>Altitude AGL: <output id="crf-alt-out">8.0</output> m
+        <input id="crf-alt" type="range" min="0" max="250" step="1" value="8" />
+      </label>
+      <label>Boost capacitor: <output id="crf-energy-out">1.00</output>
+        <input id="crf-energy" type="range" min="0" max="1" step="0.05" value="1" />
+      </label>
+      <label>Bank roll: <output id="crf-roll-out">0.00</output> rad
+        <input id="crf-roll" type="range" min="-0.5" max="0.5" step="0.05" value="0" />
+      </label>
+      <label>Craft gain: <output id="crf-gain-out">0.85</output>
+        <input id="crf-gain" type="range" min="0" max="1" step="0.05" value="0.85" />
+      </label>
+      <button id="crf-flycycle-skim" type="button">Preset: Flycycle water skim</button>
+      <button id="crf-ship-boost" type="button">Preset: Ship chord boost</button>
+    </fieldset>
+    <fieldset>
+      <legend>M2 Modal Wind Chimes (?flags=physical-artifacts, #194)</legend>
+      <label><input id="chm-active" type="checkbox" /> Active wind-chime worklet</label>
+      <label>Scale:
+        <select id="chm-scale">
+          <option value="pentatonic">pentatonic</option>
+          <option value="dorian">dorian</option>
+          <option value="lydian" selected>lydian</option>
+          <option value="harmonic">harmonic</option>
+        </select>
+      </label>
+      <label>Material:
+        <select id="chm-material">
+          <option value="brass">brass</option>
+          <option value="glass" selected>glass</option>
+          <option value="stone">stone</option>
+          <option value="reed">reed</option>
+        </select>
+      </label>
+      <label>Wind exposure: <output id="chm-wind-out">0.45</output>
+        <input id="chm-wind" type="range" min="0" max="1" step="0.05" value="0.45" />
+      </label>
+      <label>Thermal gust: <output id="chm-gust-out">0.20</output>
+        <input id="chm-gust" type="range" min="0" max="1" step="0.05" value="0.2" />
+      </label>
+      <label>Chime pan: <output id="chm-pan-out">0.00</output>
+        <input id="chm-pan" type="range" min="-1" max="1" step="0.05" value="0" />
+      </label>
+      <label>Chime gain: <output id="chm-gain-out">0.80</output>
+        <input id="chm-gain" type="range" min="0" max="1" step="0.05" value="0.8" />
+      </label>
+      <button id="chm-gust-burst" type="button">Preset: Canyon glass gust</button>
+    </fieldset>
+    <fieldset>
+      <legend>M4 Resonance Echo-Stones (?flags=echo-stones, #193)</legend>
+      <label>Timbre:
+        <select id="ech-timbre">
+          <option value="crystal" selected>crystal</option>
+          <option value="brass">brass</option>
+          <option value="basalt">basalt</option>
+          <option value="reed">reed</option>
+        </select>
+      </label>
+      <label>Cadence:
+        <select id="ech-cadence">
+          <option value="beacon" selected>beacon</option>
+          <option value="welcome">welcome</option>
+          <option value="warning">warning</option>
+          <option value="wonder">wonder</option>
+          <option value="farewell">farewell</option>
+          <option value="mystery">mystery</option>
+        </select>
+      </label>
+      <label>Patina (age warmth): <output id="ech-patina-out">0.25</output>
+        <input id="ech-patina" type="range" min="0" max="1" step="0.05" value="0.25" />
+      </label>
+      <label>Distance: <output id="ech-dist-out">12</output> m
+        <input id="ech-dist" type="range" min="0" max="64" step="1" value="12" />
+      </label>
+      <label>Echo pan: <output id="ech-pan-out">0.00</output>
+        <input id="ech-pan" type="range" min="-1" max="1" step="0.05" value="0" />
+      </label>
+      <button id="ech-play" type="button">Play spatial cadence</button>
+      <button id="ech-preview" type="button">Preview centered</button>
+      <button id="ech-duck" type="button">Update proximity hum</button>
+      <button id="ech-stop" type="button">Fade stop</button>
+    </fieldset>
     <pre id="stats">Not started.</pre>
     <script type="module" src="./main.ts"></script>
   </body>

@@ -251,6 +251,10 @@ function buildProvinceTable(maxMatId: number): {
   return { entries, cdf, maxAmp, maxTerraceDisp };
 }
 
+const MAX_SAFE_BUILDER_UNORM = 1e150;
+const MAX_PROVINCE_YP = 1e9;
+const MAX_PROVINCE_PERIOD_S = 0x7fffffff;
+
 /** Row-invariant terms (`yB`, `bands`) of `evalBuilderRaw` for a constant `uNorm` row. */
 export function evalBuilderRowTerms(
   builderSkew: number,
@@ -259,9 +263,24 @@ export function evalBuilderRowTerms(
   uNorm: number,
   out: { yB: number; bands: number },
 ): void {
-  const uAbs = Math.sqrt(uNorm * uNorm + 0.0025);
-  out.yB = (uAbs + builderSkew * uNorm) * BUILDER_U_SCALE;
-  out.bands = dcos(uAbs * TWO_PI + builderBandPhase) * builderBandAmp;
+  if (
+    !Number.isFinite(uNorm) ||
+    !Number.isFinite(builderSkew) ||
+    !Number.isFinite(builderBandPhase) ||
+    !Number.isFinite(builderBandAmp)
+  ) {
+    out.yB = 0;
+    out.bands = 0;
+    return;
+  }
+  const absU = Math.abs(uNorm);
+  const uAbs = absU <= MAX_SAFE_BUILDER_UNORM ? Math.sqrt(uNorm * uNorm + 0.0025) : absU;
+  const yB = (uAbs + builderSkew * uNorm) * BUILDER_U_SCALE;
+  out.yB = Number.isFinite(yB) ? yB : 0;
+  const phase =
+    absU <= MAX_SAFE_BUILDER_UNORM ? uAbs * TWO_PI + builderBandPhase : builderBandPhase;
+  const bands = Number.isFinite(phase) ? dcos(phase) * builderBandAmp : 0;
+  out.bands = Number.isFinite(bands) ? bands : 0;
 }
 
 /** Raw builder layout field before sea-level calibration, in approximately [-1.4, 1.4]. */
@@ -275,13 +294,32 @@ export function evalBuilderRaw(
   sNorm: number,
   uNorm: number,
 ): number {
-  const xB = sNorm * builderPeriodS;
+  if (
+    !Number.isFinite(sNorm) ||
+    !Number.isFinite(uNorm) ||
+    !Number.isFinite(builderPeriodS) ||
+    !Number.isFinite(builderSkew) ||
+    !Number.isFinite(builderBandPhase) ||
+    !Number.isFinite(builderBandAmp)
+  ) {
+    return 0;
+  }
+  const safeS = Math.abs(sNorm) > 1e15 ? floorMod(sNorm, 1) : sNorm;
+  const xB = safeS * builderPeriodS;
+  if (!Number.isFinite(xB)) return 0;
   // Smooth symmetry about the centre line u = 0 with a seeded linear skew.
-  const uAbs = Math.sqrt(uNorm * uNorm + 0.0025);
-  const yB = (uAbs + builderSkew * uNorm) * BUILDER_U_SCALE;
+  const absU = Math.abs(uNorm);
+  const uAbs = absU <= MAX_SAFE_BUILDER_UNORM ? Math.sqrt(uNorm * uNorm + 0.0025) : absU;
+  let yB = (uAbs + builderSkew * uNorm) * BUILDER_U_SCALE;
+  if (!Number.isFinite(yB) || Math.abs(yB) > MAX_SAFE_BUILDER_UNORM) {
+    yB = yB < 0 ? -1e15 : 1e15;
+  }
   const n = fbm2(builderSeed, xB, yB, builderOctaves);
-  const bands = dcos(uAbs * TWO_PI + builderBandPhase) * builderBandAmp;
-  return n + bands;
+  const phase =
+    absU <= MAX_SAFE_BUILDER_UNORM ? uAbs * TWO_PI + builderBandPhase : builderBandPhase;
+  const bands = Number.isFinite(phase) ? dcos(phase) * builderBandAmp : 0;
+  const res = n + bands;
+  return Number.isFinite(res) ? res : 0;
 }
 
 /**
@@ -337,30 +375,57 @@ function calibrateSeaOffset(
 
 /** Province jittered-grid column count around the full circumference for a ring geometry. */
 export function provincePeriodSOf(spec: Pick<RingSpec, 'circumferenceM' | 'widthM'>): number {
-  return Math.max(
-    8,
-    Math.min(8192, Math.round((spec.circumferenceM / spec.widthM) * PROVINCE_U_CELLS)),
-  );
+  if (
+    !spec ||
+    !Number.isFinite(spec.circumferenceM) ||
+    spec.circumferenceM <= 0 ||
+    !Number.isFinite(spec.widthM) ||
+    spec.widthM <= 0
+  ) {
+    return 8;
+  }
+  const raw = (spec.circumferenceM / spec.widthM) * PROVINCE_U_CELLS;
+  if (!Number.isFinite(raw)) return 8192;
+  return Math.max(8, Math.min(8192, Math.round(raw)));
 }
 
 /** Build the reusable per-ring generation context from a RingSpec. */
 export function ringContext(spec: RingSpec): RingContext {
+  if (!spec || typeof spec !== 'object') {
+    throw new RangeError('ringContext: spec must be an object');
+  }
+  if (typeof spec.seed !== 'bigint') {
+    throw new RangeError('ringContext: spec.seed must be a bigint');
+  }
+  if (typeof spec.gen !== 'string' || spec.gen.length === 0) {
+    throw new RangeError('ringContext: spec.gen must be a non-empty string');
+  }
   const c = spec.circumferenceM;
-  if (c <= 0 || !Number.isInteger(c / CIRC_QUANTUM_M)) {
+  const quanta = c / CIRC_QUANTUM_M;
+  const tilesAround0 = c / TILE_BASE_M;
+  if (
+    !Number.isFinite(c) ||
+    c <= 0 ||
+    !Number.isSafeInteger(quanta) ||
+    !Number.isSafeInteger(tilesAround0)
+  ) {
     throw new RangeError(
-      `ringContext: circumference ${c} m must be a positive multiple of CIRC_QUANTUM_M (${CIRC_QUANTUM_M})`,
+      `ringContext: circumference ${c} m must be a positive safe-integer multiple of CIRC_QUANTUM_M (${CIRC_QUANTUM_M})`,
     );
   }
   if (!Number.isFinite(spec.widthM) || spec.widthM <= 0) {
     throw new RangeError(`ringContext: widthM (${spec.widthM}) must be finite and positive`);
+  }
+  const halfWidthM = spec.widthM * 0.5;
+  const invHalfWidthM = 1 / halfWidthM;
+  if (!(halfWidthM > 0) || !Number.isFinite(invHalfWidthM)) {
+    throw new RangeError(`ringContext: widthM (${spec.widthM}) is too small to invert safely`);
   }
   if (!Number.isFinite(spec.oceanFraction)) {
     throw new RangeError(`ringContext: oceanFraction (${spec.oceanFraction}) must be finite`);
   }
 
   const key = ringKey(spec);
-  const tilesAround0 = c / TILE_BASE_M;
-  const halfWidthM = spec.widthM * 0.5;
 
   const worldSeed = deriveSeed(spec.seed, 'worldgen', spec.gen);
   const builderSeed64 = deriveSeed(worldSeed, 'builder');
@@ -437,7 +502,7 @@ export function ringContext(spec: RingSpec): RingContext {
     tilesAround0,
     invTilesAround0: 1 / tilesAround0,
     halfWidthM,
-    invHalfWidthM: 1 / halfWidthM,
+    invHalfWidthM,
     builderPeriodS,
     builderSeed,
     builderSkew,
@@ -483,6 +548,17 @@ const cellHash = new Uint32Array(9);
 const cellWrapS = new Int32Array(9);
 const cellIdxU = new Int32Array(9);
 
+function resetProvinceBlend(out: ProvinceBlend): void {
+  out.dominantIndex = 0;
+  out.cellS = 0;
+  out.cellU = 0;
+  out.heightAmplitudeM = 0;
+  out.ridgeWeight = 0;
+  out.count = 0;
+  out.weights.fill(0);
+  out.styleIndices.fill(0);
+}
+
 /**
  * Evaluate the ring-wide jittered-grid province partition at `(sNorm, uNorm)` into `out`
  * without allocating. `sNorm` wraps in `[0, 1)`; `uNorm` is in `[-1, 1]` (0 on centre line).
@@ -493,16 +569,42 @@ export function sampleProvinceInto(
   uNorm: number,
   out: ProvinceBlend,
 ): void {
-  const periodS = ctx.provincePeriodS;
-  const sWrap = sNorm >= 0 && sNorm < 1 ? sNorm : floorMod(sNorm, 1);
+  if (!out) return;
+  const rawPeriodS = ctx?.provincePeriodS;
+  const styles = ctx?.provinceStyles;
+  const cdf = ctx?.provinceCdf;
+  if (
+    !ctx ||
+    !Number.isFinite(rawPeriodS) ||
+    rawPeriodS < 1 ||
+    !styles ||
+    styles.length === 0 ||
+    !cdf ||
+    cdf.length === 0
+  ) {
+    resetProvinceBlend(out);
+    return;
+  }
+
+  const periodS = Math.min(MAX_PROVINCE_PERIOD_S, Math.floor(rawPeriodS));
+  const safeSNorm = Number.isFinite(sNorm) ? sNorm : 0;
+  const safeUNorm = Number.isFinite(uNorm) ? uNorm : 0;
+  const sWrap = safeSNorm >= 0 && safeSNorm < 1 ? safeSNorm : floorMod(safeSNorm, 1);
   let xP = sWrap * periodS;
-  if (xP >= periodS) xP = 0;
-  const yP = uNorm * (PROVINCE_U_CELLS * 0.5);
+  if (!(xP >= 0 && xP < periodS)) xP = 0;
+  const rawYP = safeUNorm * (PROVINCE_U_CELLS * 0.5);
+  const yP =
+    rawYP >= -MAX_PROVINCE_YP && rawYP <= MAX_PROVINCE_YP
+      ? rawYP
+      : rawYP > MAX_PROVINCE_YP
+        ? MAX_PROVINCE_YP
+        : rawYP < -MAX_PROVINCE_YP
+          ? -MAX_PROVINCE_YP
+          : 0;
   const ix = Math.floor(xP);
   const iy = Math.floor(yP);
 
   const pSeed = ctx.provinceSeed;
-  const cdf = ctx.provinceCdf;
 
   let d2Min = Number.POSITIVE_INFINITY;
   let bestK = 0;
@@ -539,10 +641,10 @@ export function sampleProvinceInto(
   const dMax = dMin + PROVINCE_BLEND_WIDTH;
   const d2Max = dMax * dMax;
 
-  const styles = ctx.provinceStyles;
   const weights = out.weights;
   const styleIndices = out.styleIndices;
   const invBlend = 1 / PROVINCE_BLEND_WIDTH;
+  const maxStyleIdx = styles.length - 1;
   let sumW = 0;
   let count = 0;
   let dominantIndex = 0;
@@ -555,13 +657,21 @@ export function sampleProvinceInto(
     if (diff < PROVINCE_BLEND_WIDTH) {
       const t = 1 - diff * invBlend;
       const w = t * t * (3 - 2 * t);
-      const stIdx = pickStyleIndex(cdf, ((cellHash[i] as number) >>> 20) * STYLE_SCALE);
+      const stIdx = Math.min(
+        maxStyleIdx,
+        pickStyleIndex(cdf, ((cellHash[i] as number) >>> 20) * STYLE_SCALE),
+      );
       if (i === bestK) dominantIndex = stIdx;
       weights[count] = w;
       styleIndices[count] = stIdx;
       sumW += w;
       count++;
     }
+  }
+
+  if (!(sumW > 0) || !Number.isFinite(sumW) || count === 0) {
+    resetProvinceBlend(out);
+    return;
   }
 
   const invSumW = 1 / sumW;
@@ -590,16 +700,34 @@ export function provinceBlendAt(
   s: number,
   u: number,
 ): ProvinceBlend {
-  let nTs0 = ts0;
-  let nS = s;
+  const out = createProvinceBlend();
+  if (
+    !ctx ||
+    !Number.isFinite(ctx.tilesAround0) ||
+    !(ctx.tilesAround0 > 0) ||
+    !Number.isFinite(ctx.invTilesAround0) ||
+    !(ctx.invTilesAround0 > 0) ||
+    !Number.isFinite(ctx.invHalfWidthM) ||
+    !(ctx.invHalfWidthM > 0)
+  ) {
+    return out;
+  }
+  let nTs0 = Number.isFinite(ts0) ? ts0 : 0;
+  let nS = Number.isFinite(s) ? s : 0;
   if (nS < 0 || nS >= TILE_BASE_M) {
     let carry = Math.floor(nS / TILE_BASE_M);
     nS -= carry * TILE_BASE_M;
     if (nS >= TILE_BASE_M) {
       nS = 0;
       carry += 1;
-    } else if (nS < 0) {
+    } else if (nS < 0 || !Number.isFinite(nS)) {
       nS = 0;
+    }
+    if (nTs0 < 0 || nTs0 >= ctx.tilesAround0) {
+      nTs0 = floorMod(nTs0, ctx.tilesAround0);
+    }
+    if (carry < 0 || carry >= ctx.tilesAround0) {
+      carry = floorMod(carry, ctx.tilesAround0);
     }
     nTs0 += carry;
   }
@@ -607,9 +735,8 @@ export function provinceBlendAt(
     nTs0 = floorMod(nTs0, ctx.tilesAround0);
   }
   let sNorm = (nTs0 + nS * (1 / TILE_BASE_M)) * ctx.invTilesAround0;
-  if (sNorm >= 1) sNorm = 0;
-  const uNorm = u * ctx.invHalfWidthM;
-  const out = createProvinceBlend();
+  if (!(sNorm >= 0 && sNorm < 1)) sNorm = 0;
+  const uNorm = Number.isFinite(u) ? u * ctx.invHalfWidthM : 0;
   sampleProvinceInto(ctx, sNorm, uNorm, out);
   return out;
 }

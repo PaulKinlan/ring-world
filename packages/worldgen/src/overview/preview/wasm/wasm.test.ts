@@ -15,7 +15,12 @@ import {
 } from '../../inland-water.ts';
 import { overviewSize } from '../../overview.ts';
 import { OVERVIEW_INLAND_WATER_KERNEL_WASM_B64 } from './bytes.ts';
-import { isInlandWaterWasmActive, setInlandWaterWasmFallbackForTest } from './index.ts';
+import {
+  accumulatePackedNetworkWasm,
+  applyInlandWaterBandWasm,
+  isInlandWaterWasmActive,
+  setInlandWaterWasmFallbackForTest,
+} from './index.ts';
 
 afterEach(() => {
   setInlandWaterWasmFallbackForTest(false);
@@ -198,5 +203,47 @@ describe('worldgen overview/preview inland-water WAT/WASM parity & memory safety
     // Real budgets: <= 5 ms addPacked(64), <= 5 ms applyInlandWater(16384x32); 10x CI ceilings per Rule 9.
     expect(accWasm.normalisedMs).toBeLessThan(5 * 10);
     expect(stampWasm.normalisedMs).toBeLessThan(5 * 10);
+  });
+
+  it('guards byte caps, buffer lengths, packed layout bounds, and row ranges without throwing or trapping (#1924)', () => {
+    const bishop = ringSpecFromName('amber-reach-guard', presets.bishop).spec;
+    const w = createOverviewInlandWaterForSpec(bishop, 16, 8);
+    const tinyBuf = new ArrayBuffer(16);
+
+    // Oversized dimensions exceeding 256 MiB cap or short backing buffers return undefined cleanly.
+    const hugeW = { ...w, width: 100_000, height: 100_000 };
+    expect(
+      accumulatePackedNetworkWasm(hugeW, bishop.widthM, tinyBuf, 4, 4, 0, 0, 0, 0, 10),
+    ).toBeUndefined();
+    expect(
+      accumulatePackedNetworkWasm(w, bishop.widthM, tinyBuf, 8, 8, 0, 0, 0, 0, 10),
+    ).toBeUndefined();
+    expect(accumulatePackedNetworkWasm(w, 0, tinyBuf, 1, 1, 0, 0, 0, 0, 10)).toBeUndefined();
+    expect(
+      accumulatePackedNetworkWasm(w, bishop.widthM, tinyBuf, 1, 1, 10, 0, 0, 0, 10),
+    ).toBeUndefined();
+    expect(
+      accumulatePackedNetworkWasm(w, bishop.widthM, tinyBuf, 1, 1, 0, 0, Number.NaN, 0, 10),
+    ).toBeUndefined();
+
+    // applyInlandWaterBandWasm: invalid row slices, short band arrays, and non-finite need return undefined.
+    const band: OverviewData = {
+      ringKey: w.ringKey,
+      width: 16,
+      height: 8,
+      rows: [0, 8],
+      albedo: new Uint8Array(16 * 8 * 4),
+      heights: new Float32Array(16 * 8),
+    };
+    expect(applyInlandWaterBandWasm(w, band, 0, -1, 4, 1)).toBeUndefined();
+    expect(applyInlandWaterBandWasm(w, band, 0, 6, 4, 1)).toBeUndefined();
+    expect(applyInlandWaterBandWasm(w, band, 0, 0, 12, 1)).toBeUndefined();
+    expect(applyInlandWaterBandWasm(w, band, 0, 0, 4, Number.NaN)).toBeUndefined();
+    expect(
+      applyInlandWaterBandWasm(w, { ...band, albedo: new Uint8Array(8) }, 0, 0, 4, 1),
+    ).toBeUndefined();
+    expect(
+      applyInlandWaterBandWasm({ ...w, stamped: new Uint8Array(4) }, band, 0, 0, 4, 1),
+    ).toBeUndefined();
   });
 });

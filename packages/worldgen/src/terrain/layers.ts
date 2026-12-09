@@ -7,7 +7,7 @@ import {
   TILE_BASE_M,
   TILE_LEVELS,
 } from '@arcward/core';
-import { clamp, dsin, smoothstep } from '@arcward/detmath';
+import { clamp, dhypot, dsin, smoothstep } from '@arcward/detmath';
 import { fbm2, ridged2 } from '@arcward/noise';
 import {
   BUILDER_HEIGHT_SCALE_M,
@@ -47,8 +47,51 @@ const TOTAL_OCTAVE_NORM = (() => {
   return norm;
 })();
 
-// Module-level transient scratch for allocation-free per-sample province blending.
+// Module-level transient scratch for allocation-free per-sample province blending & normalisation.
 const scratchBlend = createProvinceBlend();
+const normCoord = { ts0: 0, s: 0 };
+
+function assertValidContext(ctx: RingContext): void {
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    !Number.isFinite(ctx.tilesAround0) ||
+    ctx.tilesAround0 <= 0 ||
+    !Number.isFinite(ctx.invTilesAround0) ||
+    !Number.isFinite(ctx.invHalfWidthM)
+  ) {
+    throw new RangeError('terrain: invalid or degenerate RingContext');
+  }
+}
+
+function normaliseTsS(ctx: RingContext, ts0: number, s: number): void {
+  assertValidContext(ctx);
+  const tilesAround0 = ctx.tilesAround0;
+  let nTs0 = Number.isFinite(ts0) ? ts0 : 0;
+  let nS = Number.isFinite(s) ? s : 0;
+  if (nS < 0 || nS >= TILE_BASE_M) {
+    let carry = Math.floor(nS / TILE_BASE_M);
+    nS -= carry * TILE_BASE_M;
+    if (nS >= TILE_BASE_M) {
+      nS = 0;
+      carry += 1;
+    } else if (nS < 0) {
+      nS = 0;
+    }
+    if (carry < 0 || carry >= tilesAround0) {
+      carry = floorMod(carry, tilesAround0);
+    }
+    if (nTs0 < 0 || nTs0 >= tilesAround0) {
+      nTs0 = floorMod(nTs0, tilesAround0);
+    }
+    nTs0 += carry;
+  }
+  if (nTs0 < 0 || nTs0 >= tilesAround0) {
+    nTs0 = floorMod(nTs0, tilesAround0);
+  }
+  normCoord.ts0 = nTs0;
+  normCoord.s = nS;
+}
 
 /**
  * Tile levels whose octave count is at least this get the small gullies (levels 0 to 2, at
@@ -70,6 +113,7 @@ export function octavesForLevel(level: number): number {
  * (default 0, full detail) from the omitted local terrain octaves, in metres.
  */
 export function omittedOctaveBound(ctx: RingContext, coarseLevel: number, fineLevel = 0): number {
+  assertValidContext(ctx);
   const start = octavesForLevel(coarseLevel);
   const end = octavesForLevel(fineLevel);
   if (end <= start) return 0;
@@ -80,16 +124,25 @@ export function omittedOctaveBound(ctx: RingContext, coarseLevel: number, fineLe
     omitted += amp;
     amp *= LOCAL_GAIN;
   }
-  const terraceMargin = start === 0 ? ctx.maxTerraceDisplacementM : 0;
+  const maxTerrace =
+    Number.isFinite(ctx.maxTerraceDisplacementM) && ctx.maxTerraceDisplacementM > 0
+      ? ctx.maxTerraceDisplacementM
+      : 0;
+  const maxAmp =
+    Number.isFinite(ctx.maxProvinceAmplitudeM) && ctx.maxProvinceAmplitudeM > 0
+      ? ctx.maxProvinceAmplitudeM
+      : 0;
+  const terraceMargin = start === 0 ? maxTerrace : 0;
   // Carving to the water changes the ground with slope at most 1 in the base height, so it
   // keeps this bound, except the gullies, which only fine levels draw.
   const gullyMargin = start < GULLY_MIN_OCTAVES && end >= GULLY_MIN_OCTAVES ? GULLY_DEPTH_M : 0;
-  return ctx.maxProvinceAmplitudeM * (omitted / TOTAL_OCTAVE_NORM) + terraceMargin + gullyMargin;
+  return maxAmp * (omitted / TOTAL_OCTAVE_NORM) + terraceMargin + gullyMargin;
 }
 
 /** Row-invariant quadratic rim blend weight for `|uNorm|`. */
 export function evalRimScale(uAbs: number): number {
-  if (uAbs <= RIM_START) return 0;
+  if (!(uAbs > RIM_START)) return 0;
+  if (!Number.isFinite(uAbs)) return 1;
   const rimT = smoothstep(RIM_START, 1.0, uAbs);
   return rimT * rimT;
 }
@@ -98,12 +151,13 @@ export function evalRimScale(uAbs: number): number {
 export function evalRimHeight(uAbs: number, builderRaw: number): number {
   const scale = evalRimScale(uAbs);
   if (scale === 0) return 0;
-  const clamped = clamp(builderRaw, -1, 1);
+  const clamped = Number.isFinite(builderRaw) ? clamp(builderRaw, -1, 1) : 0;
   return scale * (RIM_BASE_HEIGHT_M + RIM_MOD_HEIGHT_M * clamped);
 }
 
 /** Snowline elevation in metres for a given normalised across-ring distance `|uNorm|` in [0, 1]. */
 export function snowLineForUAbs(uAbs: number): number {
+  if (!Number.isFinite(uAbs)) return uAbs === Number.POSITIVE_INFINITY ? 650 : 1100;
   return 1100 - 450 * smoothstep(0.75, 1.0, uAbs);
 }
 
@@ -199,10 +253,13 @@ export function evalBaseHeightNormalisedTs(
   u: number,
   octaveEnd: number,
 ): number {
-  const tilePosS = ts0 + s * INV_TILE_BASE;
+  const ts0Safe = Number.isFinite(ts0) ? ts0 : 0;
+  const sSafe = Number.isFinite(s) ? s : 0;
+  const uSafe = Number.isFinite(u) ? u : 0;
+  const tilePosS = ts0Safe + sSafe * INV_TILE_BASE;
   let sNorm = tilePosS * ctx.invTilesAround0;
   if (sNorm >= 1) sNorm = 0;
-  const uNorm = u * ctx.invHalfWidthM;
+  const uNorm = uSafe * ctx.invHalfWidthM;
   const uAbs = uNorm < 0 ? -uNorm : uNorm;
 
   // Layer 1: builder layout (ocean and land bands).
@@ -232,7 +289,7 @@ export function evalBaseHeightNormalisedTs(
   // Layer 4: local terrain (fbm + ridged, octaves cut by tile level).
   let xL = tilePosS * INV_LOCAL_TILES;
   if (xL >= ctx.localPeriodS) xL = 0;
-  const yL = u * INV_LOCAL_CELL0;
+  const yL = uSafe * INV_LOCAL_CELL0;
 
   // Check whether any active province in the blend applies terracing.
   const styles = ctx.provinceStyles;
@@ -241,7 +298,8 @@ export function evalBaseHeightNormalisedTs(
   const styleIndices = scratchBlend.styleIndices;
   let hasTerrace = false;
   for (let i = 0; i < count; i++) {
-    if ((styles[styleIndices[i] as number] as ProvinceStyleEntry).terraceStepM > 0) {
+    const style = styles[styleIndices[i] as number] as ProvinceStyleEntry | undefined;
+    if (style && style.terraceStepM > 0) {
       hasTerrace = true;
       break;
     }
@@ -263,7 +321,8 @@ export function evalBaseHeightNormalisedTs(
 
   let terraceDelta = 0;
   for (let i = 0; i < count; i++) {
-    const step = (styles[styleIndices[i] as number] as ProvinceStyleEntry).terraceStepM;
+    const style = styles[styleIndices[i] as number] as ProvinceStyleEntry | undefined;
+    const step = style ? style.terraceStepM : 0;
     if (step > 0) {
       const w = weights[i] as number;
       terraceDelta += w * (-TERRACE_STRENGTH * (step * INV_TWO_PI) * dsin((TWO_PI * baseH) / step));
@@ -284,23 +343,9 @@ export function evalBaseHeightNormalisedTs(
  * away from carved water features.
  */
 export function baseHeightAt(ctx: RingContext, ts0: number, s: number, u: number): number {
-  let nTs0 = ts0;
-  let nS = s;
-  if (nS < 0 || nS >= TILE_BASE_M) {
-    let carry = Math.floor(nS / TILE_BASE_M);
-    nS -= carry * TILE_BASE_M;
-    if (nS >= TILE_BASE_M) {
-      nS = 0;
-      carry += 1;
-    } else if (nS < 0) {
-      nS = 0;
-    }
-    nTs0 += carry;
-  }
-  if (nTs0 < 0 || nTs0 >= ctx.tilesAround0) {
-    nTs0 = floorMod(nTs0, ctx.tilesAround0);
-  }
-  return evalBaseHeightNormalised(ctx, nTs0, nS, u, TERRAIN_OCTAVES);
+  normaliseTsS(ctx, ts0, s);
+  const uSafe = Number.isFinite(u) ? u : 0;
+  return evalBaseHeightNormalised(ctx, normCoord.ts0, normCoord.s, uSafe, TERRAIN_OCTAVES);
 }
 
 /**
@@ -308,23 +353,9 @@ export function baseHeightAt(ctx: RingContext, ts0: number, s: number, u: number
  * `Math.fround(heightAt(ctx, ts0, s, u))` equals the level-0 tile sample bit for bit.
  */
 export function heightAt(ctx: RingContext, ts0: number, s: number, u: number): number {
-  let nTs0 = ts0;
-  let nS = s;
-  if (nS < 0 || nS >= TILE_BASE_M) {
-    let carry = Math.floor(nS / TILE_BASE_M);
-    nS -= carry * TILE_BASE_M;
-    if (nS >= TILE_BASE_M) {
-      nS = 0;
-      carry += 1;
-    } else if (nS < 0) {
-      nS = 0;
-    }
-    nTs0 += carry;
-  }
-  if (nTs0 < 0 || nTs0 >= ctx.tilesAround0) {
-    nTs0 = floorMod(nTs0, ctx.tilesAround0);
-  }
-  return evalHeightNormalised(ctx, nTs0, nS, u, TERRAIN_OCTAVES);
+  normaliseTsS(ctx, ts0, s);
+  const uSafe = Number.isFinite(u) ? u : 0;
+  return evalHeightNormalised(ctx, normCoord.ts0, normCoord.s, uSafe, TERRAIN_OCTAVES);
 }
 
 const scratchInfo: WaterInfo = { kind: 0, surfaceM: Number.NaN, flowS: 0, flowU: 0 };
@@ -340,24 +371,10 @@ export function groundAndWaterAt(
   u: number,
   info: WaterInfo,
 ): number {
-  let nTs0 = ts0;
-  let nS = s;
-  if (nS < 0 || nS >= TILE_BASE_M) {
-    let carry = Math.floor(nS / TILE_BASE_M);
-    nS -= carry * TILE_BASE_M;
-    if (nS >= TILE_BASE_M) {
-      nS = 0;
-      carry += 1;
-    } else if (nS < 0) {
-      nS = 0;
-    }
-    nTs0 += carry;
-  }
-  if (nTs0 < 0 || nTs0 >= ctx.tilesAround0) {
-    nTs0 = floorMod(nTs0, ctx.tilesAround0);
-  }
-  const base = evalBaseHeightNormalised(ctx, nTs0, nS, u, TERRAIN_OCTAVES);
-  return carvePoint(ctx, nTs0, nS, u, base, true, info);
+  normaliseTsS(ctx, ts0, s);
+  const uSafe = Number.isFinite(u) ? u : 0;
+  const base = evalBaseHeightNormalised(ctx, normCoord.ts0, normCoord.s, uSafe, TERRAIN_OCTAVES);
+  return carvePoint(ctx, normCoord.ts0, normCoord.s, uSafe, base, true, info ?? null);
 }
 
 /**
@@ -365,13 +382,18 @@ export function groundAndWaterAt(
  * slope matching level-0 tiles.
  */
 export function materialAt(ctx: RingContext, ts0: number, s: number, u: number): MaterialId {
-  const h = groundAndWaterAt(ctx, ts0, s, u, scratchInfo);
+  normaliseTsS(ctx, ts0, s);
+  const nTs0 = normCoord.ts0;
+  const nS = normCoord.s;
+  const uSafe = Number.isFinite(u) ? u : 0;
+  const h = groundAndWaterAt(ctx, nTs0, nS, uSafe, scratchInfo);
   const surface = scratchInfo.surfaceM;
-  const uAbs = Math.abs(u * ctx.invHalfWidthM);
+  const uAbs = Math.abs(uSafe * ctx.invHalfWidthM);
   if (h <= ctx.waterLevelM || h < surface) return ctx.materialIds.water;
-  const dhds = (heightAt(ctx, ts0, s + 1, u) - heightAt(ctx, ts0, s - 1, u)) * 0.5;
-  const dhdu = (heightAt(ctx, ts0, s, u + 1) - heightAt(ctx, ts0, s, u - 1)) * 0.5;
-  const slope = Math.sqrt(dhds * dhds + dhdu * dhdu);
+  const dhds = (heightAt(ctx, nTs0, nS + 1, uSafe) - heightAt(ctx, nTs0, nS - 1, uSafe)) * 0.5;
+  const dhdu = (heightAt(ctx, nTs0, nS, uSafe + 1) - heightAt(ctx, nTs0, nS, uSafe - 1)) * 0.5;
+  const sq = dhds * dhds + dhdu * dhdu;
+  const slope = Number.isFinite(sq) ? Math.sqrt(sq) : dhypot(dhds, dhdu);
   return classifyMaterial(ctx, h, slope, uAbs, surface);
 }
 
@@ -383,8 +405,11 @@ export function materialAt(ctx: RingContext, ts0: number, s: number, u: number):
  *   `-1` at `-W/2` rim, `+1` at `+W/2` rim).
  */
 export function sampleCoarse(ctx: RingContext, sNorm: number, uNorm: number): CoarseSample {
-  const sWrap = sNorm >= 0 && sNorm < 1 ? sNorm : floorMod(sNorm, 1);
-  const uAbs = uNorm < 0 ? -uNorm : uNorm;
+  assertValidContext(ctx);
+  const sIn = Number.isFinite(sNorm) ? sNorm : 0;
+  const uIn = Number.isFinite(uNorm) ? uNorm : 0;
+  const sWrap = sIn >= 0 && sIn < 1 ? sIn : floorMod(sIn, 1);
+  const uAbs = uIn < 0 ? -uIn : uIn;
 
   const builderRaw = evalBuilderRaw(
     ctx.builderSeed,
@@ -394,13 +419,13 @@ export function sampleCoarse(ctx: RingContext, sNorm: number, uNorm: number): Co
     ctx.builderBandAmp,
     ctx.builderOctaves,
     sWrap,
-    uNorm,
+    uIn,
   );
   const macroH = (builderRaw - ctx.builderSeaOffset) * BUILDER_HEIGHT_SCALE_M;
   const rimH = evalRimHeight(uAbs, builderRaw);
   const heightM = macroH + rimH;
 
-  sampleProvinceInto(ctx, sWrap, uNorm, scratchBlend);
+  sampleProvinceInto(ctx, sWrap, uIn, scratchBlend);
 
   const rimSlope = uAbs > RIM_START ? smoothstep(RIM_START, 1.0, uAbs) * 0.45 : 0;
   const matId = classifyMaterial(ctx, heightM, rimSlope, uAbs);
@@ -416,10 +441,14 @@ export function sampleCoarse(ctx: RingContext, sNorm: number, uNorm: number): Co
   const styleIndices = scratchBlend.styleIndices;
   for (let i = 0; i < count; i++) {
     const w = weights[i] as number;
-    const entry = styles[styleIndices[i] as number] as ProvinceStyleEntry;
-    dr += w * (entry.offsetR[matId] as number);
-    dg += w * (entry.offsetG[matId] as number);
-    db += w * (entry.offsetB[matId] as number);
+    const entry = styles[styleIndices[i] as number] as ProvinceStyleEntry | undefined;
+    if (!entry) continue;
+    const oR = entry.offsetR[matId];
+    const oG = entry.offsetG[matId];
+    const oB = entry.offsetB[matId];
+    if (oR !== undefined) dr += w * oR;
+    if (oG !== undefined) dg += w * oG;
+    if (oB !== undefined) db += w * oB;
   }
 
   return {

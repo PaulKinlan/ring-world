@@ -36,8 +36,13 @@ function allFinite(v: unknown, path: string, out: string[]): void {
 
 /** Every rule a spec must keep. Empty when valid. */
 export function specProblems(s: RingSpec): string[] {
+  if (!s || typeof s !== 'object') return ['spec must be an object'];
   const p: string[] = [];
   allFinite(s, 'spec', p);
+  if (!s.star || typeof s.star !== 'object') p.push('missing star');
+  if (!s.light || typeof s.light !== 'object') p.push('missing light');
+  if (!s.atmosphere || typeof s.atmosphere !== 'object') p.push('missing atmosphere');
+  if (!s.star || !s.light || !s.atmosphere) return p;
   const rc = ringClasses.find((c) => c.id === s.ringClass);
   const sc = starClasses.find((c) => c.id === s.star.starClass);
   if (!rc) return [...p, `no ring class ${s.ringClass}`];
