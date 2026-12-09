@@ -290,6 +290,8 @@ describe('Meteor Shower (?flags=meteor-shower)', () => {
     expect(styleEl).not.toBeNull();
     expect(styleEl?.textContent).toContain('.aw-ms-hud[hidden]');
     expect(styleEl?.textContent).toContain('html.aw-clean .aw-ms-hud');
+    expect(styleEl?.textContent).toContain('bottom: 52px;');
+    expect(styleEl?.textContent).not.toContain('top: 348px;');
     expect(styleEl?.textContent).not.toContain('html.aw-clean .aw-ui');
 
     expect(

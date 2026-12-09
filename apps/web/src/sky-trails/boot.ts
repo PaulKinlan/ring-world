@@ -34,10 +34,10 @@ function ensureStyles(doc: Document): void {
   style.textContent = `
 .aw-st-hud {
   position: fixed;
-  top: 312px;
+  top: auto;
   left: 50%;
   right: auto;
-  bottom: auto;
+  bottom: 14px;
   transform: translateX(-50%);
   z-index: 9;
   display: inline-flex;
