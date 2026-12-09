@@ -53,10 +53,39 @@ describe('keyboard-guards (#2087, #2047)', () => {
       ).toBe(true);
     }
 
-    // KeyboardEvent composedPath()[0] & document.activeElement & throwing stubs
+    // Elements with native string `target` attribute (<a>, <form>) must NOT be misclassified as KeyboardEvent
+    expect(
+      isEditableKeyTarget({
+        nodeType: 1,
+        tagName: 'A',
+        target: '_blank',
+        isContentEditable: true,
+        contentEditable: 'true',
+      } as unknown as EventTarget),
+    ).toBe(true);
+    expect(
+      isEditableKeyTarget({
+        nodeType: 1,
+        tagName: 'FORM',
+        target: '_self',
+        contentEditable: 'true',
+      } as unknown as EventTarget),
+    ).toBe(true);
+    expect(
+      isEditableKeyTarget({
+        nodeType: 1,
+        tagName: 'A',
+        target: '_blank',
+      } as unknown as EventTarget),
+    ).toBe(false);
+
+    // KeyboardEvent composedPath() deep walk & document.activeElement (explicit + globalThis.document fallback) & throwing stubs
     const hostEvent = {
       target: { tagName: 'MY-PANEL' } as unknown as EventTarget,
-      composedPath: () => [{ tagName: 'INPUT', type: 'search' } as unknown as EventTarget],
+      composedPath: () => [
+        { tagName: 'SPAN' } as unknown as EventTarget,
+        { tagName: 'INPUT', type: 'search' } as unknown as EventTarget,
+      ],
     };
     expect(isEditableKeyTarget(hostEvent)).toBe(true);
 
@@ -69,6 +98,18 @@ describe('keyboard-guards (#2087, #2047)', () => {
     expect(isEditableKeyTarget({ tagName: 'BODY' } as unknown as EventTarget, activeDoc)).toBe(
       true,
     );
+
+    const prevGlobalDoc = (globalThis as { document?: unknown }).document;
+    try {
+      (globalThis as { document?: unknown }).document = activeDoc;
+      expect(isEditableKeyTarget({ tagName: 'BODY' } as unknown as EventTarget)).toBe(true);
+    } finally {
+      if (prevGlobalDoc === undefined) {
+        delete (globalThis as { document?: unknown }).document;
+      } else {
+        (globalThis as { document?: unknown }).document = prevGlobalDoc;
+      }
+    }
 
     const throwingStub = {
       composedPath: () => {

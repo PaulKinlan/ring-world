@@ -102,22 +102,32 @@ function isEditableElement(target: unknown): boolean {
 /**
  * True when `targetOrEvent` (either an `EventTarget` or a `KeyboardEvent` plus optional `doc`)
  * involves a text-entry control, `contentEditable` region, ARIA text/combo role, shadow-DOM
- * `composedPath()[0]`, or `doc.activeElement`.
+ * `composedPath()`, or `doc.activeElement` (falling back to `globalThis.document`).
  */
 export function isEditableKeyTarget(
   targetOrEvent: EventTarget | KeyboardEventLike | null | undefined,
   doc?: KeyboardGuardDocumentLike | null,
 ): boolean {
   if (targetOrEvent && typeof targetOrEvent === 'object') {
-    const ev = targetOrEvent as KeyboardEventLike;
+    const ev = targetOrEvent as KeyboardEventLike & {
+      readonly nodeType?: unknown;
+      readonly tagName?: unknown;
+    };
     const looksLikeEvent =
-      'target' in ev || typeof ev.composedPath === 'function' || 'key' in ev || 'code' in ev;
+      !('nodeType' in ev) &&
+      !('tagName' in ev) &&
+      typeof ev.target !== 'string' &&
+      ('target' in ev || typeof ev.composedPath === 'function' || 'key' in ev || 'code' in ev);
     if (looksLikeEvent) {
       if (isEditableElement(ev.target)) return true;
       if (typeof ev.composedPath === 'function') {
         try {
           const path = ev.composedPath();
-          if (Array.isArray(path) && isEditableElement(path[0])) return true;
+          if (Array.isArray(path)) {
+            for (let i = 0; i < path.length; i++) {
+              if (isEditableElement(path[i])) return true;
+            }
+          }
         } catch {
           // Ignore synthetic events whose composedPath throws.
         }
@@ -127,9 +137,11 @@ export function isEditableKeyTarget(
     }
   }
 
-  if (doc && typeof doc === 'object') {
+  const root =
+    doc ?? (typeof globalThis.document !== 'undefined' ? globalThis.document : undefined);
+  if (root && typeof root === 'object') {
     try {
-      if (isEditableElement(doc.activeElement)) return true;
+      if (isEditableElement(root.activeElement)) return true;
     } catch {
       // Ignore restricted or throwing document.activeElement stubs.
     }
