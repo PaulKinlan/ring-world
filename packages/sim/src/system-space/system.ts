@@ -7,7 +7,10 @@ import { setMode, teleport } from '../core/world.ts';
 import { ringPosToStarPosVelInto, smootherstep01, starPosToRingPosInto } from './orbit.ts';
 import { findRimPort, nearestRimPortInto, rimPortsForRing } from './ports.ts';
 import {
+  clearOrbitalControls,
   getOrCreateSystemSpaceRuntime,
+  peekSystemSpaceRuntime,
+  resetSystemSpaceToSurface,
   type SystemSpaceRuntime,
   syncRingMetadata,
 } from './state.ts';
@@ -23,7 +26,7 @@ function updateLaunchSequence(rt: SystemSpaceRuntime, world: World, dtS: number)
   const port =
     (rt.activePortId ? findRimPort(ring, rt.activePortId) : null) ?? rimPortsForRing(ring)[0];
   if (!port) {
-    rt.phase = 'on-ring';
+    resetSystemSpaceToSurface(rt, world, false);
     return;
   }
 
@@ -162,7 +165,7 @@ function updateReturnSequence(rt: SystemSpaceRuntime, world: World, dtS: number)
   const port =
     (rt.activePortId ? findRimPort(ring, rt.activePortId) : null) ?? rimPortsForRing(ring)[0];
   if (!port) {
-    rt.phase = 'on-ring';
+    resetSystemSpaceToSurface(rt, world, false);
     return;
   }
 
@@ -198,6 +201,8 @@ function updateReturnSequence(rt: SystemSpaceRuntime, world: World, dtS: number)
     rt.phase = 'on-ring';
     rt.phaseElapsedS = 0;
     rt.phaseDurationS = 0;
+    rt.hasSavedViewMode = false;
+    clearOrbitalControls(rt);
     snap.phase = 'on-ring';
     snap.phaseElapsedS = 0;
     snap.phaseDurationS = 0;
@@ -322,10 +327,22 @@ export const system: System = {
   name: 'system-space',
   order: 240,
   tick(world, dtS) {
-    if (!world.flags.has(SYSTEM_SPACE_FLAG) || !world.ring) return;
+    if (!world.flags.has(SYSTEM_SPACE_FLAG) || !world.ring) {
+      const existing = peekSystemSpaceRuntime(world);
+      if (
+        existing &&
+        (existing.lastRing !== world.ring ||
+          existing.phase !== 'on-ring' ||
+          existing.snapshot.active)
+      ) {
+        existing.lastRing = world.ring;
+        resetSystemSpaceToSurface(existing, world, true);
+      }
+      return;
+    }
 
     const rt = getOrCreateSystemSpaceRuntime(world);
-    syncRingMetadata(rt, world.ring, world.clock.timeS);
+    syncRingMetadata(rt, world.ring, world.clock.timeS, world);
     const safeDt = Number.isFinite(dtS) && dtS > 0 ? dtS : 0;
 
     if (rt.phase === 'launching') {

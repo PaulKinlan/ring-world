@@ -6,7 +6,14 @@ import { system as clockSystem } from '../clock/system.ts';
 import { stepWorld } from '../core/sim.ts';
 import { discoverSystems } from '../core/systems.ts';
 import { createWorld, setRing, teleport } from '../core/world.ts';
-import { createRingStarFrame, ringPosToStarPosVelInto, updateRingStarFrame } from './orbit.ts';
+import {
+  createRingStarFrame,
+  ringPosToStarPosVelInto,
+  smootherstep01,
+  starPosToRingPosInto,
+  updateRingStarFrame,
+  updateShadowPlatesInto,
+} from './orbit.ts';
 import { nearestRimPortInto, rimPortsForRing } from './ports.ts';
 import {
   abortSystemSpaceToSurface,
@@ -269,5 +276,114 @@ describe('sim-system-space (Wave M6-A)', () => {
     );
     expect(getSystemSpaceState(world)).toBe(snapRef);
     expect(activeMs).toBeLessThan(1.5);
+  });
+
+  it('enforces gate proximity on-ring, resets orbital state & view mode across ring switches and flag disable, and guards non-finite orbit math (#1573)', () => {
+    const { spec: specA } = ringSpecFromName('amber-hollow', { ringClass: 'orbital' });
+    const { spec: specB } = ringSpecFromName('salt-reef', { ringClass: 'small' });
+    const portsA = rimPortsForRing(specA);
+    const gatePort = portsA.find((p) => p.hasBuildersGate);
+    const nonGatePort = portsA.find((p) => !p.hasBuildersGate);
+    expect(gatePort).toBeDefined();
+    expect(nonGatePort).toBeDefined();
+    if (!gatePort || !nonGatePort) return;
+
+    // 1. On-ring inter-ring jump requires being within engage range of a gate-equipped port.
+    const world = createWorld([SYSTEM_SPACE_FLAG]);
+    setRing(world, specA, { ts0: gatePort.pos.ts0, s: gatePort.pos.s, u: 0, h: 10 }, [0, 0]);
+    stepTicks(world, 1);
+    expect(requestInterRingJump(world, 'pale-span')).toEqual({
+      ok: false,
+      reason: 'no-gate-in-range',
+    });
+
+    // Standing right on a non-gate port must also be rejected!
+    teleport(world, nonGatePort.pos, [0, 0]);
+    stepTicks(world, 1);
+    expect(requestInterRingJump(world, 'pale-span')).toEqual({
+      ok: false,
+      reason: 'no-gate-in-range',
+    });
+
+    // Standing on a gate-equipped port succeeds.
+    teleport(world, gatePort.pos, [0, 0]);
+    stepTicks(world, 1);
+    expect(requestInterRingJump(world, 'pale-span')).toEqual({
+      ok: true,
+      targetRingName: 'pale-span',
+      gatePortId: gatePort.id,
+    });
+
+    // 2. Switching rings mid-orbit hides stale snapshot, restores walk mode, clears controls & allows new launch.
+    expect(beginRimLaunch(world).ok).toBe(true);
+    setOrbitalControls(world, { forward: 1, boost: true });
+    stepTicks(world, Math.ceil(SYSTEM_SPACE_LAUNCH_DURATION_S * 60) + 2);
+    expect(getSystemSpaceState(world)?.phase).toBe('orbital');
+    expect(world.view.mode).toBe('fly');
+
+    setRing(world, specB, { ts0: 0, s: 10, u: 0, h: 10 }, [0, 0]);
+    expect(getSystemSpaceState(world)).toBeNull();
+    // Cannot return-dock on specB using specA's orbital phase!
+    expect(beginReturnEntry(world)).toEqual({ ok: false, reason: 'not-in-space' });
+    expect(world.view.mode).toBe('walk');
+    stepTicks(world, 1);
+    const snapB = getSystemSpaceState(world);
+    expect(snapB?.phase).toBe('on-ring');
+    expect(snapB?.inOrbitalSpace).toBe(false);
+    expect(snapB?.jumpRequestCount).toBe(0);
+    // Launch on specB must succeed immediately instead of returning 'already-launched'.
+    expect(beginRimLaunch(world, { fastEngage: true }).ok).toBe(true);
+    expect(world.view.mode).toBe('fly');
+
+    // 3. Disabling ?flags=system-space mid-launch tears down orbital state & restores walk mode.
+    (world.flags as Set<string>).delete(SYSTEM_SPACE_FLAG);
+    stepTicks(world, 1);
+    expect(world.view.mode).toBe('walk');
+    expect(getSystemSpaceState(world)).toBeNull();
+    (world.flags as Set<string>).add(SYSTEM_SPACE_FLAG);
+    stepTicks(world, 1);
+    expect(getSystemSpaceState(world)?.phase).toBe('on-ring');
+    expect(getSystemSpaceState(world)?.inOrbitalSpace).toBe(false);
+
+    // 4. abortSystemSpaceToSurface restores saved walk mode too.
+    expect(beginRimLaunch(world, { fastEngage: true }).ok).toBe(true);
+    expect(world.view.mode).toBe('fly');
+    abortSystemSpaceToSurface(world);
+    expect(world.view.mode).toBe('walk');
+
+    // 5. Non-finite orbit math inputs yield finite results without NaNs.
+    expect(smootherstep01(Number.NaN)).toBe(0);
+    const frame = createRingStarFrame();
+    updateRingStarFrame(specA, Number.NaN, frame);
+    expect(Number.isFinite(frame.ringPhaseRad)).toBe(true);
+    expect(Number.isFinite(frame.center.x)).toBe(true);
+
+    const outPos = { x: 0, y: 0, z: 0 };
+    const outVel = { x: 0, y: 0, z: 0 };
+    ringPosToStarPosVelInto(
+      specA,
+      frame,
+      { ts0: Number.POSITIVE_INFINITY, s: Number.NaN, u: Number.NaN, h: Number.NEGATIVE_INFINITY },
+      outPos,
+      outVel,
+    );
+    expect(Number.isFinite(outPos.x)).toBe(true);
+    expect(Number.isFinite(outVel.z)).toBe(true);
+
+    const ringOut = { ts0: 0, s: 0, u: 0, h: 0 };
+    starPosToRingPosInto(
+      specA,
+      frame,
+      { x: Number.NaN, y: Number.POSITIVE_INFINITY, z: Number.NaN },
+      ringOut,
+    );
+    expect(Number.isFinite(ringOut.ts0)).toBe(true);
+    expect(Number.isFinite(ringOut.s)).toBe(true);
+    expect(Number.isFinite(ringOut.h)).toBe(true);
+
+    const { spec: greatSpec } = ringSpecFromName('pale-span', { ringClass: 'great' });
+    const plates = { count: 0, plateRadiusM: 0, angularLength: 0, phaseRad: 0 };
+    expect(updateShadowPlatesInto(greatSpec, Number.NaN, plates)).toBe(true);
+    expect(Number.isFinite(plates.phaseRad)).toBe(true);
   });
 });
