@@ -6,8 +6,8 @@
 
 ## What I did
 
-1. **Smooth anti-aliased sub-quad coastlines (`packages/render/src/terrain/{terrain.wgsl,pass.ts}`):**
-   - Keep `preserveSeabed = true` in `TerrainPass.init()`'s `GpuTileCache` so `heightTex` always preserves true signed negative seabed heights (while `setSuppressFlatWaterBeforeM` still resets the cache on `0 <-> >0` transitions for test/state parity).
+1. **Smooth anti-aliased sub-quad coastlines (`packages/render/src/terrain/{terrain.wgsl,cache.ts,pass.ts}`):**
+   - Preserve true signed submerged seabed depths (`rawH <= waterLevelM ? min(rawH, sentinelM) : sentinelM`) on mixed coastal tiles in `bakeTerrainLayer` even in M1 flat-water mode (while keeping all-water tiles, elevated M1 water-tagged rivers/plunge pools like `cataract-300m`, and `setPreserveSeabed` toggle semantics unchanged).
    - Extended `resolveWaterSample` / `resolveWaterCorner` / `sampleHeight` / `sampleCoarseHeight` and `VOut.waterState` (`vec2 -> vec3`) to carry unclamped signed height `rawSignedH = rawH - waterLevel` alongside clamped geometry height (clamping parent `rawH >= waterLevel` when a dry child morphs into a water parent).
    - In `fs` and `fsPrepass`, blend smoothly across `1.8–3.5 km` (`farContourBlend = smoothstep(1800.0, 3500.0, distM)`) from close-up vertical clearance (`closeShoreWater`) to an `fwidth`-anti-aliased sub-quad `rawSignedH = 0` contour (`contourWater`), eliminating 90° Minecraft-square stair-stepped coastlines and rectangular islands across mid/high-altitude bays and beyond `WaterPass`.
 2. **4× finer high-tier terrain mesh & zoom/LOD stability (`packages/render/src/terrain/{pass.ts,stream.ts,select.ts}`):**
@@ -18,14 +18,14 @@
    - Factored `computeTerrainVert` and added `@vertex fn vsPrepass` hoisting `prevClip = frame.prevViewProj * vec4(base.camRelPos, 1.0)` once per vertex (eliminating per-fragment 4×4 matrix multiplies in `fsPrepass`).
    - Skipped dead pre-`surfaceMat` normal rotation/normalization when `surfaceMat.flags.x > 0.0`, gated `ambientAt` on `distM < 240.0`, gated `shadowAt` on `ndotl > 0.0 && sunVis > 1e-5`, gated `suppressFrac` seabed fallback on `waterClearanceM < 12.0`, and gated `pow(ndoth, shininess)` on `ndoth > 1e-4`.
    - In `terrain-material.wgsl`, replaced constant-edge `surfaceSmooth` calls with native WGSL `smoothstep`, skipped zero-weight triplanar axes (`triWeights <= 0.004`) and redundant `nZ` mix at `triFactor >= 0.996`, and guarded strata computation on `surfaceMat.strata.x > 0.0 && surfaceMat.strata.y > 0.0`.
-4. **Regression tests:** Added unit tests in `select.test.ts`, `stream.test.ts`, and `pass-lifecycle.test.ts`.
+4. **Regression tests:** Added unit tests in `cache.test.ts`, `select.test.ts`, `stream.test.ts`, and `pass-lifecycle.test.ts`.
 
 ## Checks & Real Apple Metal 3 Measurements
 
 - `node tools/check/src/cli.ts`: PASS (`layers, imports, determinism, task files, wgsl`)
 - `@arcward/render` `typecheck` & `lint`: PASS (`349` files, `0` issues)
-- `@arcward/render` Node Vitest (`src/terrain/`): **10/10 files, 71/71 tests PASS**
-- `@arcward/render` Chromium WebGPU (`pass`, `surfaces-wiring`, `water-glint`, `materials`, `ambient/wiring`, `shadows/lit-wiring`, `frame/hifi`): **7/7 files, 33/33 tests PASS** (`terrain golden: 8/9216 px`, `terrainPass CPU = 0.245 ms`)
+- `@arcward/render` Node Vitest (`src/terrain/`): **10/10 files, 72/72 tests PASS**
+- `@arcward/render` Chromium WebGPU (`waterfalls/pass`, `terrain/pass`, `surfaces-wiring`, `water-glint`, `materials`, `ambient/wiring`, `shadows/lit-wiring`, `frame/hifi`): **8/8 files, 38/38 tests PASS** (`waterfalls golden: 0.14%`, `terrain golden: 8/9216 px`, `terrainPass CPU = 0.243 ms`)
 - `pnpm bench --visual --hardware` (`1920×1080`, Apple Metal 3): **4/4 PASS**
   - `ref-first-light`: **0.09%** (`1829/2073600 px`, `mean Δ=0.18`)
   - `ref-from-the-ridge`: **0.78%** (`16261/2073600 px`, `mean Δ=0.55` — jagged square island coastlines replaced with smooth curved beaches & coves)

@@ -637,14 +637,12 @@ export class TerrainPass implements RenderPass {
   setSuppressFlatWaterBeforeM(distanceM: number): void {
     const next = sanitizeSuppressFlatWaterM(distanceM);
     if (next === this.#suppressFlatWaterBeforeM) return;
-    const prevPreserve = this.#suppressFlatWaterBeforeM > 0;
-    const nextPreserve = next > 0;
     this.#suppressFlatWaterBeforeM = next;
     this.#paramsData[9] = next;
     if (this.#device && this.#paramsBuffer) {
       this.#device.queue.writeBuffer(this.#paramsBuffer, 9 * 4, this.#paramsData, 9, 1);
     }
-    if (prevPreserve !== nextPreserve && this.#cache) {
+    if (this.#cache?.setPreserveSeabed(next > 0)) {
       this.#streamer.reset();
       this.#cache.clear();
     }
@@ -680,7 +678,7 @@ export class TerrainPass implements RenderPass {
         device,
         cfg,
         this.#opts.materials ?? DEFAULT_TERRAIN_MATERIALS,
-        true,
+        this.#suppressFlatWaterBeforeM > 0,
       );
       this.#cache = cache;
       this.#tileSource = this.#createTileSource(cache);
