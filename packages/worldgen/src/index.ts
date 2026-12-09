@@ -73,6 +73,20 @@ export {
   totalSpeciesMass,
 } from './ecology/index.ts';
 export {
+  type ActivityCycle,
+  FAUNA_CELL_CAP,
+  FAUNA_CELL_SIZE_M,
+  FAUNA_FLAG,
+  type FaunaBodyPlan,
+  type FaunaCatalog,
+  type FaunaCatalogOptions,
+  type FaunaSpecies,
+  type FaunaSurface,
+  generateFaunaCatalog,
+  type HerdTile,
+  placeFaunaCell,
+} from './fauna/index.ts';
+export {
   featuresNear,
   type SectorBounds,
   sectorBoundsFor,
