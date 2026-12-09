@@ -26,3 +26,11 @@ export {
 } from './queries.ts';
 export { RemoteError, remoteUrl, runRemote } from './remote.ts';
 export { followLine, runOnce } from './run.ts';
+export {
+  formatWorldSummary,
+  parseWorldSummary,
+  queryLocalWorlds,
+  type WorldAgentStat,
+  type WorldRingEntry,
+  type WorldSummary,
+} from './worlds.ts';

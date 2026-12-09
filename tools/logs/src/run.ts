@@ -17,6 +17,7 @@ import {
   pickPhoneReport,
 } from './phone-report.ts';
 import { queryErrors, queryEvents, queryFrames, queryReports, querySlow } from './queries.ts';
+import { formatWorldSummary, queryLocalWorlds } from './worlds.ts';
 
 /** Runs one command and returns what to print. */
 export function runOnce(db: DatabaseSync, a: LogsArgs): string {
@@ -46,6 +47,10 @@ export function runOnce(db: DatabaseSync, a: LogsArgs): string {
       const rows = queryEvents(db, { ...f, limit: PHONE_SEARCH_LIMIT, name: PHONE_EVENT });
       const row = pickPhoneReport(rows, a.run);
       return a.json ? JSON.stringify(row ?? null) : formatPhoneReport(row, a.run);
+    }
+    case 'worlds': {
+      const summary = queryLocalWorlds(db);
+      return a.json ? JSON.stringify(summary) : formatWorldSummary(summary);
     }
     default:
       throw new ArgError(USAGE);
