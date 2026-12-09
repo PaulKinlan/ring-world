@@ -11,6 +11,12 @@ import {
   normalizeFlagHubDetail,
 } from '@arcward/ui';
 
+export interface FlagHubCatalogInput {
+  readonly name: string;
+  readonly task: string;
+  readonly turnsOn: string;
+}
+
 export type FlagHubControlItem = NonNullable<FlagHubDetail['controls']>[number];
 
 const SHOWCASE_TONIGHT_FLAGS: readonly string[] = [
@@ -98,18 +104,41 @@ const EXTRA_WEB_CONTROLS: readonly FlagHubControlItem[] = [
   },
 ];
 
-function buildWebEntries(): readonly FlagHubEntry[] {
+function formatFlagLabel(flagName: string): string {
+  return flagName
+    .split('-')
+    .filter((part) => part.length > 0)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(' ');
+}
+
+export function buildWebEntries(
+  discoveredFlags: readonly FlagHubCatalogInput[] = [],
+): readonly FlagHubEntry[] {
   const out: FlagHubEntry[] = FLAG_HUB_CATALOG.map((entry) => {
     const nextDesc = ENTRY_DESCRIPTION_OVERRIDES[entry.id];
     return nextDesc ? { ...entry, description: nextDesc } : entry;
   });
-  if (!out.some((e) => e.id === FLAG_HUB_FLAG)) {
+  const seen = new Set(out.map((e) => e.id));
+  if (!seen.has(FLAG_HUB_FLAG)) {
     out.push({
       id: FLAG_HUB_FLAG,
       label: 'Flag Hub Explorer',
       milestone: 'other',
       description: 'Interactive Milestone Flag Explorer & curated preset switcher (Shift+F).',
     });
+    seen.add(FLAG_HUB_FLAG);
+  }
+  for (const flag of discoveredFlags) {
+    if (seen.has(flag.name)) continue;
+    const rawDesc = (flag.turnsOn || flag.task || flag.name).trim();
+    out.push({
+      id: flag.name,
+      label: formatFlagLabel(flag.name) || flag.name,
+      milestone: 'other',
+      description: rawDesc.length > 0 ? rawDesc : flag.name,
+    });
+    seen.add(flag.name);
   }
   return out;
 }
