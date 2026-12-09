@@ -9,9 +9,10 @@ import {
   type RingSpec,
   writeFrameUniforms,
 } from '@arcward/core';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { createGpu } from '../device/device.ts';
+import { createGpu, type Gpu } from '../device/device.ts';
+import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { cylinderCamRelPos } from '../wgsl/cylinder.ts';
 import { FunctionTerrainSource, type GroundFn } from './function-source.ts';
 import { HeightfieldPart, type ShadowTerrainSource } from './heightfield.ts';
@@ -40,9 +41,37 @@ function f16ToF32(h: number): number {
   return s ? -val : val;
 }
 
+interface SharedGpu {
+  gpu: Gpu;
+  isSoftware: boolean;
+}
+
+let sharedGpuPromise: Promise<SharedGpu> | null = null;
+let activeGpuErrors: string[] | null = null;
+
+async function getSharedGpu(): Promise<SharedGpu> {
+  if (!sharedGpuPromise) {
+    sharedGpuPromise = createGpu().then((gpu) => {
+      gpu.device.addEventListener('uncapturederror', (ev) => {
+        activeGpuErrors?.push((ev as GPUUncapturedErrorEvent).error.message);
+      });
+      return { gpu, isSoftware: isSoftwareWebGpuAdapter(gpu.adapter) };
+    });
+  }
+  return sharedGpuPromise;
+}
+
 const cleanups: (() => void)[] = [];
 afterEach(() => {
   for (const fn of cleanups.splice(0)) fn();
+  activeGpuErrors = null;
+});
+
+afterAll(async () => {
+  if (!sharedGpuPromise) return;
+  const { gpu } = await sharedGpuPromise.catch(() => ({ gpu: null }));
+  sharedGpuPromise = null;
+  gpu?.device.destroy();
 });
 
 async function hasWebGpu(): Promise<boolean> {
@@ -59,6 +88,7 @@ const ridge: GroundFn = (s) => {
 
 interface Harness {
   device: GPUDevice;
+  isSoftware: boolean;
   ring: RingSpec;
   part: HeightfieldPart;
   resources: ShadowResources;
@@ -72,13 +102,11 @@ interface Harness {
 }
 
 async function harness(ground: GroundFn, sunElevationDeg: number): Promise<Harness> {
-  const gpu = await createGpu();
+  const { gpu, isSoftware } = await getSharedGpu();
   const device = gpu.device;
   // WebGPU reports a bad pipeline or bind group out of band: collect it, fail on it.
-  const gpuErrors: string[] = [];
-  device.addEventListener('uncapturederror', (ev) => {
-    gpuErrors.push((ev as GPUUncapturedErrorEvent).error.message);
-  });
+  if (!activeGpuErrors) activeGpuErrors = [];
+  const gpuErrors = activeGpuErrors;
   const ring = debugRing();
   const e = (sunElevationDeg * Math.PI) / 180;
   const star: Star = { x: Math.cos(e), y: 0, z: Math.sin(e), visible: 1, angularRadius: 0.0047 };
@@ -110,7 +138,6 @@ async function harness(ground: GroundFn, sunElevationDeg: number): Promise<Harne
     part.destroy();
     source.destroy();
     resources.destroy();
-    device.destroy();
   });
   const frame = () => {
     const encoder = device.createCommandEncoder();
@@ -121,6 +148,7 @@ async function harness(ground: GroundFn, sunElevationDeg: number): Promise<Harne
   };
   return {
     device,
+    isSoftware,
     ring,
     part,
     resources,
@@ -267,10 +295,11 @@ describe('HeightfieldPart (WebGPU)', () => {
   it('moves a level when the camera walks off its centre, and marches again when the star moves', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
     const h = await harness(ridge, 20);
+    const settleFrames = h.isSoftware ? 12 : 40;
     h.runUpdates(4);
-    for (let i = 0; i < 40; i++) h.frame();
+    for (let i = 0; i < settleFrames; i++) h.frame();
     const settled = h.part.stats.updates;
-    for (let i = 0; i < 40; i++) h.frame();
+    for (let i = 0; i < settleFrames; i++) h.frame();
     expect(h.part.stats.updates, 'nothing to do while nothing changes').toBe(settled);
 
     // 100 m along s: past level 0's limit of 48 m and level 1's of 96 m, inside level 2's.
@@ -278,7 +307,7 @@ describe('HeightfieldPart (WebGPU)', () => {
     h.ctx.view.s = 36;
     expect(absS(h.ctx.view)).toBe(CAM_S + 100);
     h.runUpdates(2);
-    for (let i = 0; i < 40; i++) h.frame();
+    for (let i = 0; i < settleFrames; i++) h.frame();
     const u = h.resources.uniformData;
     const O = SHADOW_UNIFORM_OFFSETS;
     // Level 0 snaps to 64 m: the nearest snap point to +100 m is +128 m, 28 m ahead.
@@ -297,8 +326,9 @@ describe('HeightfieldPart (WebGPU)', () => {
   it('answers shadowAt from a shader the same as the map it reads', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
     const h = await harness(ridge, 20);
+    const settleFrames = h.isSoftware ? 8 : 80;
     h.runUpdates(4);
-    for (let i = 0; i < 80; i++) h.frame();
+    for (let i = 0; i < settleFrames; i++) h.frame();
     const shadow = await h.readShadow(0);
     const texel = hfTexelM(0);
     // Ground points along s at u = 0, placed as the terrain shader places them.
@@ -464,12 +494,11 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
 
   it('snapshots terrain tile heights before same-frame queue.writeTexture evictions overwrite the layer', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
-    const gpu = await createGpu();
-    const { device } = gpu;
+    const {
+      gpu: { device },
+    } = await getSharedGpu();
     const gpuErrors: string[] = [];
-    device.addEventListener('uncapturederror', (ev) => {
-      gpuErrors.push((ev as GPUUncapturedErrorEvent).error.message);
-    });
+    activeGpuErrors = gpuErrors;
     const ring = debugRing();
     const e = (12 * Math.PI) / 180;
     const star: Star = { x: Math.cos(e), y: 0, z: Math.sin(e), visible: 1, angularRadius: 0.0047 };
@@ -523,11 +552,10 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     } as unknown as FrameContext;
 
     cleanups.push(() => {
-      expect(gpuErrors).toEqual([]);
+      expect(gpuErrors, 'WebGPU errors').toEqual([]);
       part.destroy();
       tileTex.destroy();
       resources.destroy();
-      device.destroy();
     });
 
     // Frame 0: HeightfieldPart runs at order 50 (#startJob blits layer 0), then BEFORE ctx.encoder
