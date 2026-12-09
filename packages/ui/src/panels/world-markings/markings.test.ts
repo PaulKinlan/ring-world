@@ -1,0 +1,83 @@
+import { describe, expect, it } from 'vitest';
+import {
+  clampUiMarkingRadiusM,
+  formatUiMarkingSummary,
+  isValidUiMarkingPigmentId,
+  isValidUiMarkingStampId,
+  normalizeUiMarkingRollDeg,
+  UI_MARKING_DEFAULT_RADIUS_M,
+  UI_MARKING_MAX_RADIUS_M,
+  UI_MARKING_MIN_RADIUS_M,
+  UI_MARKING_PIGMENT_IDS,
+  UI_MARKING_PIGMENTS,
+  UI_MARKING_ROLL_PRESETS,
+  UI_MARKING_STAMP_IDS,
+  UI_MARKING_STAMPS,
+  WORLD_MARKINGS_ACTION_EVENT,
+  WORLD_MARKINGS_EVENT,
+} from './types.ts';
+
+describe('ui/panels/world-markings helpers', () => {
+  it('exports stable DOM event names and closed 16-stamp / 6-pigment catalogs', () => {
+    expect(WORLD_MARKINGS_EVENT).toBe('arcward:world-markings');
+    expect(WORLD_MARKINGS_ACTION_EVENT).toBe('arcward:world-markings-action');
+
+    expect(UI_MARKING_STAMPS).toHaveLength(16);
+    expect(UI_MARKING_STAMP_IDS).toHaveLength(16);
+    expect(UI_MARKING_STAMPS.map((s) => s.atlasIndex)).toEqual([
+      0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+    ]);
+    expect(UI_MARKING_STAMPS.filter((s) => s.group === 'explorer')).toHaveLength(8);
+    expect(UI_MARKING_STAMPS.filter((s) => s.group === 'glyph')).toHaveLength(8);
+
+    expect(UI_MARKING_PIGMENTS).toHaveLength(6);
+    expect(UI_MARKING_PIGMENT_IDS).toHaveLength(6);
+    expect(UI_MARKING_PIGMENTS.filter((p) => p.emissive).map((p) => p.id)).toEqual(['spore-ink']);
+    expect(UI_MARKING_ROLL_PRESETS).toEqual([-45, 0, 45]);
+  });
+
+  it('validates closed stamp and pigment enums and rejects free text or prototype keys', () => {
+    for (const id of UI_MARKING_STAMP_IDS) {
+      expect(isValidUiMarkingStampId(id)).toBe(true);
+    }
+    for (const id of UI_MARKING_PIGMENT_IDS) {
+      expect(isValidUiMarkingPigmentId(id)).toBe(true);
+    }
+
+    for (const bad of [
+      null,
+      undefined,
+      42,
+      '',
+      'toString',
+      '__proto__',
+      'constructor',
+      'freehand',
+      '<script>alert(1)</script>',
+    ]) {
+      expect(isValidUiMarkingStampId(bad)).toBe(false);
+      expect(isValidUiMarkingPigmentId(bad)).toBe(false);
+    }
+  });
+
+  it('clamps radii, normalizes rotation presets, and formats non-color-only summaries', () => {
+    expect(clampUiMarkingRadiusM(0.01)).toBe(UI_MARKING_MIN_RADIUS_M);
+    expect(clampUiMarkingRadiusM(9.9)).toBe(UI_MARKING_MAX_RADIUS_M);
+    expect(clampUiMarkingRadiusM(Number.NaN)).toBe(UI_MARKING_DEFAULT_RADIUS_M);
+    expect(clampUiMarkingRadiusM(Number.POSITIVE_INFINITY)).toBe(UI_MARKING_DEFAULT_RADIUS_M);
+    expect(clampUiMarkingRadiusM(0.73)).toBe(0.75);
+
+    expect(normalizeUiMarkingRollDeg(-45)).toBe(-45);
+    expect(normalizeUiMarkingRollDeg(0)).toBe(0);
+    expect(normalizeUiMarkingRollDeg(45)).toBe(45);
+    expect(normalizeUiMarkingRollDeg(90)).toBe(0);
+    expect(normalizeUiMarkingRollDeg(Number.NaN)).toBe(0);
+
+    expect(formatUiMarkingSummary('glyph-star', 'spore-ink', 0.8, 45)).toBe(
+      'Star · Spore Ink (Cave glow) · 0.80 m · +45°',
+    );
+    expect(formatUiMarkingSummary('handprint', 'ochre', 0.55, -45)).toBe(
+      'Handprint · Ochre (Matte earth) · 0.55 m · -45°',
+    );
+  });
+});
