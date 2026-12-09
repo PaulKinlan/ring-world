@@ -4,6 +4,7 @@ import type { Rgb, Seed } from '@arcward/core';
 import { clamp, lerp } from '@arcward/detmath';
 import { deriveSeed, Pcg32 } from '@arcward/rng';
 import { type Biosphere, jitterRgb, type KingdomId, rotateLinearHue } from './biosphere.ts';
+import { tryDeriveLineagesWasm } from './wasm/runtime.ts';
 
 export type Habitat = 'sea' | 'land' | 'air' | 'wall';
 export type SurfaceKind = 'bark' | 'scale' | 'fur' | 'chitin' | 'glassy';
@@ -198,6 +199,26 @@ export function deriveLineage(biosphere: Biosphere, index: number): Lineage {
       `deriveLineage: index must be an integer in [0, ${biosphere.lineageCount - 1}], got ${index}`,
     );
   }
+  const wasm = tryDeriveLineagesWasm(biosphere, index + 1);
+  if (wasm) return wasm[index] as Lineage;
+  return deriveLineageScalar(biosphere, index);
+}
+
+/** Derives all `biosphere.lineageCount` lineages in batch, flagging whether WASM memory is warm. */
+export function deriveAllLineages(biosphere: Biosphere): {
+  lineages: Lineage[];
+  inWasmMem: boolean;
+} {
+  const wasm = tryDeriveLineagesWasm(biosphere, biosphere.lineageCount);
+  if (wasm) return { lineages: wasm, inWasmMem: true };
+  const lineages: Lineage[] = new Array(biosphere.lineageCount);
+  for (let i = 0; i < biosphere.lineageCount; i++) {
+    lineages[i] = deriveLineageScalar(biosphere, i);
+  }
+  return { lineages, inWasmMem: false };
+}
+
+function deriveLineageScalar(biosphere: Biosphere, index: number): Lineage {
   const seed = deriveSeed(biosphere.seed, 'lineage', index);
   const rng = new Pcg32(seed);
   const nameSeed = rng.nextU32();
@@ -249,11 +270,11 @@ export function deriveLineage(biosphere: Biosphere, index: number): Lineage {
 
   // Pick an ancestor strictly before `index` respecting `biosphere.treeDepth`.
   const candidateIdx = Math.floor(rng.nextFloat() * index);
-  const chosen = deriveLineage(biosphere, candidateIdx);
+  const chosen = deriveLineageScalar(biosphere, candidateIdx);
   const parent =
     chosen.depth + 1 < biosphere.treeDepth
       ? chosen
-      : deriveLineage(biosphere, candidateIdx % roots);
+      : deriveLineageScalar(biosphere, candidateIdx % roots);
 
   const habitatShift = rng.nextFloat() < 0.18 + biosphere.strangeness * 0.2;
   const habitat = habitatShift

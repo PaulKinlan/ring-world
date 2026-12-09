@@ -8,8 +8,14 @@ import type { RingSpec, Seed } from '@arcward/core';
 import { clamp, dpow, lerp } from '@arcward/detmath';
 import { deriveSeed, Pcg32 } from '@arcward/rng';
 import { type Biosphere, generateBiosphere, type TreeOfLifeOptions } from './biosphere.ts';
-import { deriveLineage, type Lineage } from './lineages.ts';
-import { deriveSpecies, type EcologicalRole, type Species, sanitizeSlug } from './species.ts';
+import { deriveAllLineages, type Lineage } from './lineages.ts';
+import { deriveTreeSpeciesBatch, type EcologicalRole, type Species } from './species.ts';
+import {
+  computeAssemblageAbundances,
+  getTreeOfLifeRuntime,
+  slugCached,
+  tryScoreAssemblageWasm,
+} from './wasm/runtime.ts';
 
 const MAX_ASSEMBLAGE_MEMBERS = 12;
 
@@ -46,39 +52,18 @@ export interface ProvinceAssemblage {
 export function generateTreeOfLife(spec: RingSpec, opts: TreeOfLifeOptions = {}): TreeOfLife {
   const biosphere = generateBiosphere(spec, opts);
   const styles = opts.provinceStyles ?? defaultProvinceStyles;
-  const lineages: Lineage[] = [];
-  for (let i = 0; i < biosphere.lineageCount; i++) {
-    lineages.push(deriveLineage(biosphere, i));
-  }
+  const { lineages, inWasmMem } = deriveAllLineages(biosphere);
 
   const landFlora = lineages.filter(
     (l) => l.kingdom === 'flora' && (l.habitat === 'land' || l.habitat === 'wall'),
   );
-  const primaryFlora = landFlora[0] as Lineage;
-
-  const species: Species[] = [];
-  const flora: PlantSpecies[] = [];
-
-  for (let i = 0; i < lineages.length; i++) {
-    const lineage = lineages[i] as Lineage;
-    for (let v = 0; v < 2; v++) {
-      const sp = deriveSpecies(biosphere, lineage, v);
-      species.push(sp);
-      if (sp.plant) flora.push(sp.plant);
-    }
-  }
-
-  // Emit one province-adapted tree + groundcover specialist per province style from the ring's
-  // terrestrial flora clades, ensuring full coverage for custom `provinceStyles` lists as well.
-  for (let s = 0; s < styles.length; s++) {
-    const style = styles[s] as ProvinceStyleData;
-    const clade = landFlora[s % landFlora.length] ?? primaryFlora;
-    const treeSp = deriveSpecies(biosphere, clade, 0, style);
-    const groundSp = deriveSpecies(biosphere, clade, 1, style);
-    species.push(treeSp, groundSp);
-    if (treeSp.plant) flora.push(treeSp.plant);
-    if (groundSp.plant) flora.push(groundSp.plant);
-  }
+  const { species, flora } = deriveTreeSpeciesBatch(
+    biosphere,
+    lineages,
+    landFlora,
+    styles,
+    inWasmMem,
+  );
 
   return { biosphere, lineages, species, flora };
 }
@@ -95,12 +80,13 @@ export function provinceAssemblage(
 ): ProvinceAssemblage {
   const seedLo = Number(BigInt.asUintN(32, provinceSeed));
   const seedHi = Number(BigInt.asUintN(32, provinceSeed >> 32n));
-  const seed = deriveSeed(tree.biosphere.seed, 'assemblage', style.id, seedHi, seedLo);
   const ridgeW = Number.isFinite(style.ridgeWeight) ? style.ridgeWeight : 0;
   const ampM = Number.isFinite(style.heightAmplitudeM) ? style.heightAmplitudeM : 0;
   const targetRugged = clamp(ridgeW * 0.7 + clamp(ampM / 800, 0, 1) * 0.3, 0, 1);
-  const styleSlug = sanitizeSlug(style.id);
-  const scored: { species: Species; fit: number }[] = [];
+  const rt = getTreeOfLifeRuntime();
+  const styleSlug = slugCached(rt, style.id);
+
+  const eligible: Species[] = [];
   for (let i = 0; i < tree.species.length; i++) {
     const sp = tree.species[i] as Species;
     if (
@@ -110,12 +96,36 @@ export function provinceAssemblage(
     ) {
       continue;
     }
-    const rng = new Pcg32(deriveSeed(seed, sp.id));
-    const ruggedFit = 1 - Math.abs(sp.climateAffinity.ruggedness - targetRugged);
-    const styleMatch = sp.styleId === style.id ? 0.45 : sp.styleId === null ? 0.2 : 0.25;
-    const roleBonus = sp.role === 'producer' ? 0.18 : 0.08;
-    const fit = Math.max(0.01, ruggedFit * 0.55 + styleMatch + roleBonus + rng.range(0, 0.14));
-    scored.push({ species: sp, fit });
+    eligible.push(sp);
+  }
+
+  let seed: Seed;
+  const scored: { species: Species; fit: number }[] = new Array(eligible.length);
+  const wasmScored = tryScoreAssemblageWasm(
+    tree.biosphere.seed,
+    style.id,
+    seedHi,
+    seedLo,
+    eligible,
+    targetRugged,
+  );
+  if (wasmScored) {
+    seed = wasmScored.seed;
+    const fits = wasmScored.fits;
+    for (let i = 0; i < eligible.length; i++) {
+      scored[i] = { species: eligible[i] as Species, fit: fits[i] as number };
+    }
+  } else {
+    seed = deriveSeed(tree.biosphere.seed, 'assemblage', style.id, seedHi, seedLo);
+    for (let i = 0; i < eligible.length; i++) {
+      const sp = eligible[i] as Species;
+      const rng = new Pcg32(deriveSeed(seed, sp.id));
+      const ruggedFit = 1 - Math.abs(sp.climateAffinity.ruggedness - targetRugged);
+      const styleMatch = sp.styleId === style.id ? 0.45 : sp.styleId === null ? 0.2 : 0.25;
+      const roleBonus = sp.role === 'producer' ? 0.18 : 0.08;
+      const fit = Math.max(0.01, ruggedFit * 0.55 + styleMatch + roleBonus + rng.range(0, 0.14));
+      scored[i] = { species: sp, fit };
+    }
   }
 
   const byFitDesc = (a: { species: Species; fit: number }, b: { species: Species; fit: number }) =>
@@ -148,23 +158,41 @@ export function provinceAssemblage(
   const skew = tree.biosphere.dominanceSkew;
   const fitExp = lerp(0.9, 6.0, skew);
   const rankExp = -lerp(0.22, 2.35, skew);
-  const rawWeights: number[] = [];
-  let total = 0;
-  for (let r = 0; r < chosen.length; r++) {
-    const item = chosen[r] as { species: Species; fit: number };
-    const w = dpow(item.fit, fitExp) * dpow(r + 1, rankExp);
-    rawWeights.push(w);
-    total += w;
-  }
+  const abundances =
+    chosen.length <= 12
+      ? computeAssemblageAbundances(
+          chosen.map((c) => c.fit),
+          fitExp,
+          rankExp,
+        )
+      : [];
+  let members: AssemblageMember[];
+  if (abundances.length === chosen.length) {
+    members = chosen.map((item, r) => ({
+      speciesId: item.species.id,
+      lineageIndex: item.species.lineageIndex,
+      role: item.species.role,
+      abundance: abundances[r] as number,
+    }));
+  } else {
+    const rawWeights: number[] = [];
+    let total = 0;
+    for (let r = 0; r < chosen.length; r++) {
+      const item = chosen[r] as { species: Species; fit: number };
+      const w = dpow(item.fit, fitExp) * dpow(r + 1, rankExp);
+      rawWeights.push(w);
+      total += w;
+    }
 
-  const fallback = 1 / chosen.length;
-  const hasValidTotal = Number.isFinite(total) && total > 0;
-  const members: AssemblageMember[] = chosen.map((item, r) => ({
-    speciesId: item.species.id,
-    lineageIndex: item.species.lineageIndex,
-    role: item.species.role,
-    abundance: hasValidTotal ? (rawWeights[r] as number) / total : fallback,
-  }));
+    const fallback = 1 / chosen.length;
+    const hasValidTotal = Number.isFinite(total) && total > 0;
+    members = chosen.map((item, r) => ({
+      speciesId: item.species.id,
+      lineageIndex: item.species.lineageIndex,
+      role: item.species.role,
+      abundance: hasValidTotal ? (rawWeights[r] as number) / total : fallback,
+    }));
+  }
 
   return { ringKey: tree.biosphere.ringKey, styleId: style.id, seed, members };
 }
