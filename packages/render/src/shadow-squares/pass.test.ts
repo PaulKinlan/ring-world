@@ -164,6 +164,68 @@ describe('ShadowSquaresPass (unit & math)', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
   });
+
+  it('applies 5-arg viewport/scissor on standalone fallback and clears attachment views even if end() throws', async () => {
+    const viewports: Array<[number, number, number, number, number, number]> = [];
+    const scissors: Array<[number, number, number, number]> = [];
+    const capturedDescs: GPURenderPassDescriptor[] = [];
+    const mockBuf = { destroy: () => {} } as unknown as GPUBuffer;
+    const mockDevice = {
+      features: new Set<string>(),
+      createShaderModule: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createBindGroup: () => ({}),
+      createBuffer: () => mockBuf,
+      createRenderPipelineAsync: async () => ({}),
+      queue: { writeBuffer: () => {} },
+    } as unknown as GPUDevice;
+
+    const great = ringSpecFromName('open-ring-standalone', presets.great).spec;
+    const pass = createShadowSquaresPass();
+    await pass.init(mockDevice, great);
+
+    let throwEnd = true;
+    const fakeEncoder = {
+      beginRenderPass: (desc: GPURenderPassDescriptor) => {
+        capturedDescs.push(desc);
+        return {
+          setViewport: (x: number, y: number, w: number, h: number, minD: number, maxD: number) =>
+            viewports.push([x, y, w, h, minD, maxD]),
+          setScissorRect: (x: number, y: number, w: number, h: number) =>
+            scissors.push([x, y, w, h]),
+          setPipeline: () => {},
+          setBindGroup: () => {},
+          draw: () => {},
+          end: () => {
+            if (throwEnd) throw new Error('end fail');
+          },
+        };
+      },
+    } as unknown as GPUCommandEncoder;
+
+    const baseCtx = makeMockGpuHarness().makeCtx(great, 100);
+    delete (baseCtx as { sharedColorPass?: unknown }).sharedColorPass;
+    Object.assign(baseCtx, {
+      encoder: fakeEncoder,
+      targets: { internalWidth: 960, internalHeight: 540 },
+    });
+
+    expect(() => pass.encode(baseCtx)).toThrow('end fail');
+    const ca = [...(capturedDescs[0]?.colorAttachments ?? [])][0] as GPURenderPassColorAttachment;
+    const da = capturedDescs[0]?.depthStencilAttachment as GPURenderPassDepthStencilAttachment;
+    expect(ca.view).toBeUndefined();
+    expect(da.view).toBeUndefined();
+    expect(viewports[0]).toEqual([0, 0, 960, 540, 0, 1]);
+    expect(scissors[0]).toEqual([0, 0, 960, 540]);
+
+    throwEnd = false;
+    delete (baseCtx as { targets?: unknown }).targets;
+    pass.encode(baseCtx);
+    expect(viewports[1]).toEqual([0, 0, 1280, 720, 0, 1]);
+    expect(scissors[1]).toEqual([0, 0, 1280, 720]);
+    pass.destroy();
+  });
   it('auto-discovers strictly behind ?flags=shadow-squares at order 264 with f16/f32 WGSL variants', () => {
     expect(flag).toBe(SHADOW_SQUARES_FLAG);
     expect(SHADOW_SQUARES_PASS_ORDER).toBe(SKY_PASS_ORDER + 4);
