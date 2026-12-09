@@ -191,18 +191,33 @@ export function shouldIgnoreCavesHotkey(
   doc: Document | null | undefined,
 ): boolean {
   if (!e || !doc) return true;
-  if (e.defaultPrevented || e.repeat) return true;
+  if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return true;
   if (!e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return true;
   if (e.code !== CAVE_HEADLAMP_TOGGLE_CODE) return true;
-  if (isEditableKeyTarget(e.target) || isEditableKeyTarget(doc.activeElement)) return true;
-  if (hasOpenModalDialog(doc)) return true;
-  if (
-    doc.documentElement?.classList?.contains?.('aw-clean') ||
-    (typeof doc.querySelector === 'function' &&
-      (doc.querySelector('.aw-ui.aw-clean') != null ||
-        doc.querySelector('[aria-modal="true"]:not([hidden])') != null))
-  ) {
+  let pathTarget: EventTarget | undefined;
+  if (typeof e.composedPath === 'function') {
+    try {
+      pathTarget = e.composedPath()[0] ?? undefined;
+    } catch {
+      pathTarget = undefined;
+    }
+  }
+  if (isEditableKeyTarget(pathTarget ?? e.target) || isEditableKeyTarget(doc.activeElement)) {
     return true;
+  }
+  if (hasOpenModalDialog(doc)) return true;
+  if (doc.documentElement?.classList?.contains?.('aw-clean')) return true;
+  if (typeof doc.querySelector === 'function') {
+    try {
+      if (
+        doc.querySelector('.aw-ui.aw-clean') != null ||
+        doc.querySelector('[aria-modal="true"]:not([hidden])') != null
+      ) {
+        return true;
+      }
+    } catch {
+      return false;
+    }
   }
   return false;
 }

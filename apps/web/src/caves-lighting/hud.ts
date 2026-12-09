@@ -69,10 +69,15 @@ function finiteOr(v: unknown, fallback: number): number {
 /** Returns true while Clean View (`html.aw-clean` or `.aw-ui.aw-clean`) hides gameplay HUDs. */
 export function isCavesCleanViewActive(doc: Document | undefined): boolean {
   if (!doc) return false;
-  return Boolean(
-    doc.documentElement?.classList?.contains('aw-clean') ||
-      doc.querySelector?.('.aw-ui.aw-clean') !== null,
-  );
+  if (doc.documentElement?.classList?.contains('aw-clean')) return true;
+  if (typeof doc.querySelector === 'function') {
+    try {
+      return doc.querySelector('.aw-ui.aw-clean') !== null;
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 /** Reads `prefers-reduced-motion: reduce` safely in browser, jsdom, or Node worker environments. */

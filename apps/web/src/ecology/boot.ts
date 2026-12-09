@@ -89,10 +89,17 @@ export interface AttachEcologyHudOptions {
  */
 export function shouldIgnoreEcologyHotkey(e: KeyboardEvent, doc: Document): boolean {
   if (!e || !doc) return true;
-  if (e.isComposing || e.defaultPrevented || e.repeat) return true;
+  if (e.isComposing || e.keyCode === 229 || e.defaultPrevented || e.repeat) return true;
   if (!e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return true;
   if (e.code !== 'KeyE') return true;
-  const composedFirst = typeof e.composedPath === 'function' ? e.composedPath()[0] : null;
+  let composedFirst: EventTarget | null = null;
+  if (typeof e.composedPath === 'function') {
+    try {
+      composedFirst = e.composedPath()[0] ?? null;
+    } catch {
+      composedFirst = null;
+    }
+  }
   if (
     isEditableKeyTarget(e.target) ||
     isEditableKeyTarget(composedFirst) ||

@@ -709,6 +709,7 @@ export function shouldIgnoreToggleEvent(
         readonly shiftKey?: boolean;
         readonly repeat: boolean;
         readonly isComposing?: boolean;
+        readonly keyCode?: number;
         readonly target: EventTarget | null;
         readonly composedPath?: () => unknown[];
       }
@@ -724,14 +725,19 @@ export function shouldIgnoreToggleEvent(
     ev.altKey ||
     ev.shiftKey ||
     ev.repeat ||
-    ev.isComposing
+    ev.isComposing ||
+    ev.keyCode === 229
   ) {
     return true;
   }
-  const pathTarget =
-    typeof ev.composedPath === 'function'
-      ? (ev.composedPath()[0] as EventTarget | undefined)
-      : null;
+  let pathTarget: EventTarget | null = null;
+  if (typeof ev.composedPath === 'function') {
+    try {
+      pathTarget = (ev.composedPath()[0] as EventTarget | undefined) ?? null;
+    } catch {
+      pathTarget = null;
+    }
+  }
   if (
     isEditableLike(pathTarget) ||
     isEditableLike(ev.target) ||

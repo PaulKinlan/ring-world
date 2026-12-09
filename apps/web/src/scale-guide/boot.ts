@@ -4,33 +4,10 @@
 import type { RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
+import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { createScaleGuideOverlay, type ScaleGuideOverlayHandle } from './overlay.ts';
 
 const DEG_TO_RAD = Math.PI / 180;
-
-function isEditableTarget(target: EventTarget | null): boolean {
-  if (!target || typeof target !== 'object') return false;
-  const el = target as { tagName?: string; isContentEditable?: boolean; type?: string };
-  if (el.isContentEditable) return true;
-  const tag = el.tagName?.toUpperCase();
-  if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
-  if (tag === 'INPUT') {
-    const type = el.type?.toLowerCase();
-    return (
-      type !== 'button' &&
-      type !== 'checkbox' &&
-      type !== 'radio' &&
-      type !== 'range' &&
-      type !== 'submit' &&
-      type !== 'reset' &&
-      type !== 'file' &&
-      type !== 'image' &&
-      type !== 'color' &&
-      type !== 'hidden'
-    );
-  }
-  return false;
-}
 
 function safeCall(fn: (() => void) | null | undefined): void {
   if (!fn) return;
@@ -45,27 +22,33 @@ export function shouldIgnoreScaleGuideHotkey(
   e: KeyboardEvent,
   doc: Document | null | undefined,
 ): boolean {
-  if (!e || e.defaultPrevented || e.repeat || e.isComposing) return true;
+  if (!e || e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return true;
   if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return true;
-  const pathTarget =
-    typeof e.composedPath === 'function' ? (e.composedPath()[0] as EventTarget | undefined) : null;
+  let pathTarget: EventTarget | null = null;
+  if (typeof e.composedPath === 'function') {
+    try {
+      pathTarget = (e.composedPath()[0] as EventTarget | undefined) ?? null;
+    } catch {
+      pathTarget = null;
+    }
+  }
   if (
-    isEditableTarget(pathTarget ?? null) ||
-    isEditableTarget(e.target) ||
-    isEditableTarget(doc?.activeElement ?? null)
+    isEditableKeyTarget(pathTarget) ||
+    isEditableKeyTarget(e.target) ||
+    isEditableKeyTarget(doc?.activeElement ?? null)
   ) {
     return true;
   }
+  if (hasOpenModalDialog(doc)) return true;
+  if (doc?.documentElement?.classList?.contains('aw-clean')) return true;
   if (typeof doc?.querySelector === 'function') {
     try {
-      if (doc.querySelector('dialog[open]') !== null) return true;
       if (doc.querySelector('[aria-modal="true"]:not([hidden])') !== null) return true;
       if (doc.querySelector('.aw-ui.aw-clean') !== null) return true;
     } catch {
       // Ignore querySelector errors on stub documents.
     }
   }
-  if (doc?.documentElement?.classList?.contains('aw-clean')) return true;
   return false;
 }
 

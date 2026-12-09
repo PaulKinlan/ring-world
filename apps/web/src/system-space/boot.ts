@@ -200,13 +200,27 @@ export function shouldIgnoreSystemSpaceHotkey(
   e: Pick<
     KeyboardEvent,
     'defaultPrevented' | 'repeat' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey' | 'target'
-  >,
+  > & {
+    readonly isComposing?: boolean;
+    readonly keyCode?: number;
+    readonly composedPath?: () => unknown[];
+  },
   doc: Pick<Document, 'activeElement' | 'documentElement' | 'querySelector'>,
 ): boolean {
   if (!e || typeof e !== 'object') return true;
-  if (e.defaultPrevented || e.repeat) return true;
+  if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return true;
   if (!e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return true;
-  if (isEditableKeyTarget(e.target) || isEditableKeyTarget(doc?.activeElement)) return true;
+  let pathTarget: EventTarget | undefined;
+  if (typeof e.composedPath === 'function') {
+    try {
+      pathTarget = (e.composedPath()[0] as EventTarget | undefined) ?? undefined;
+    } catch {
+      pathTarget = undefined;
+    }
+  }
+  if (isEditableKeyTarget(pathTarget ?? e.target) || isEditableKeyTarget(doc?.activeElement)) {
+    return true;
+  }
   if (hasOpenModalDialog(doc as Document)) return true;
   if (doc?.documentElement?.classList?.contains?.('aw-clean')) return true;
   if (typeof doc?.querySelector === 'function') {
