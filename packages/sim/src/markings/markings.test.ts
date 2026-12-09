@@ -1,0 +1,552 @@
+import { emptyInputState, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { presets, ringSpecFromName } from '@arcward/ringspec';
+import { createVolumeStore, heightAt, ringContext } from '@arcward/worldgen';
+import { describe, expect, it } from 'vitest';
+import type { FeatureSource } from '../atlas/state.ts';
+import { stepWorld } from '../core/sim.ts';
+import { discoverSystems } from '../core/systems.ts';
+import { createWorld, setRing } from '../core/world.ts';
+import {
+  isValidPigmentId,
+  isValidStampId,
+  MARKING_PIGMENT_SPECS,
+  MARKING_PIGMENTS,
+  MARKING_STAMP_META,
+  MARKING_STAMPS,
+} from './catalog.ts';
+import { computeWeathering, markingCellKey, RingMarkingLog, replayMarkingOps } from './log.ts';
+import {
+  eraseWorldMarking,
+  exportWorldMarkingSnapshot,
+  importWorldMarkingSnapshot,
+  listWorldMarkings,
+  markingsEnabled,
+  queryNearbyWorldMarkings,
+  setWorldMarkingSpawnAnchor,
+  setWorldMarkingsFeatureSource,
+  stampWorldMarking,
+  stepMarkings,
+} from './state.ts';
+import { sampleMarkingSurface } from './surface.ts';
+import {
+  MARKING_AUTHOR_LOCAL,
+  MARKING_DEFAULT_RADIUS_M,
+  MARKING_EXPOSED_WEATHERING_S,
+  MARKING_MAX_RADIUS_M,
+  MARKING_MIN_RADIUS_M,
+  MARKING_PLACE_COOLDOWN_TICKS,
+  MARKING_SHELTER_WEATHERING_SCALE,
+  MAX_MARKING_REACH_M,
+  MAX_MARKINGS_PER_CELL,
+  MAX_MARKINGS_PER_RING,
+  WORLD_MARKINGS_FLAG,
+} from './types.ts';
+
+function makeRing(name = 'ochre-canyon'): RingSpec {
+  return ringSpecFromName(name, presets.small).spec;
+}
+
+function makeWorld(flagOn = true, ring = makeRing()) {
+  const world = createWorld(flagOn ? [WORLD_MARKINGS_FLAG] : []);
+  setRing(world, ring, { ts0: 0, s: 0, u: 0, h: 10 }, [0, 0]);
+  setWorldMarkingsFeatureSource(world, { featuresNear: () => [] });
+  return world;
+}
+
+describe('world-markings closed Stamp & Stencil catalog (#172)', () => {
+  it('defines 16 stable 0..15 stamps and 6 mineral pigments, rejecting free text and prototype keys', () => {
+    expect(MARKING_STAMPS.length).toBe(16);
+    expect(MARKING_PIGMENTS.length).toBe(6);
+
+    const seenIndices = new Set<number>();
+    for (let i = 0; i < MARKING_STAMPS.length; i++) {
+      const id = MARKING_STAMPS[i];
+      if (!id) throw new Error('missing stamp id');
+      expect(isValidStampId(id)).toBe(true);
+      const meta = MARKING_STAMP_META[id];
+      expect(meta.atlasIndex).toBe(i);
+      seenIndices.add(meta.atlasIndex);
+      expect(meta.label.length).toBeGreaterThan(0);
+    }
+    expect(seenIndices.size).toBe(16);
+
+    for (const pid of MARKING_PIGMENTS) {
+      expect(isValidPigmentId(pid)).toBe(true);
+      const spec = MARKING_PIGMENT_SPECS[pid];
+      expect(spec.roughness).toBeGreaterThan(0);
+      expect(spec.roughness).toBeLessThanOrEqual(1);
+    }
+    // Only spore-ink carries cave emissive luminance.
+    expect(MARKING_PIGMENT_SPECS['spore-ink'].emissiveRgb[1]).toBeGreaterThan(0.5);
+    expect(MARKING_PIGMENT_SPECS.ochre.emissiveRgb).toEqual([0, 0, 0]);
+
+    for (const bad of [
+      '',
+      'hello world',
+      '__proto__',
+      'constructor',
+      'toString',
+      'hasOwnProperty',
+      123,
+      null,
+      undefined,
+    ]) {
+      expect(isValidStampId(bad)).toBe(false);
+      expect(isValidPigmentId(bad)).toBe(false);
+    }
+  });
+});
+
+describe('world-markings deterministic surface anchor sampler (#172)', () => {
+  it('samples orthonormal frames on dry terrain, detects cave shelter in edited volumes, and rejects water / out-of-reach', () => {
+    const spec = makeRing('cave-paint-test');
+    const ctx = ringContext(spec);
+
+    // Find a dry spot above sea level.
+    let dryPos: RingPos | null = null;
+    let waterPos: RingPos | null = null;
+    for (let ts0 = 0; ts0 < 400 && (!dryPos || !waterPos); ts0 += 3) {
+      const h = heightAt(ctx, ts0, 16, 0);
+      if (!dryPos && h > 40) dryPos = { ts0, s: 16, u: 0, h };
+      if (!waterPos && h <= ctx.waterLevelM - 2) waterPos = { ts0, s: 16, u: 0, h };
+    }
+    expect(dryPos).not.toBeNull();
+    if (!dryPos) throw new Error('expected dry position');
+    const ground = dryPos;
+
+    // 1. Open sky ground sample looking straight down within reach.
+    const openSample = sampleMarkingSurface(
+      ctx,
+      null,
+      {
+        pos: { ts0: ground.ts0, s: ground.s, u: ground.u, h: ground.h + 3 },
+        yaw: 0.4,
+        pitch: -Math.PI * 0.48,
+      },
+      MAX_MARKING_REACH_M,
+      Math.PI * 0.25,
+    );
+    expect(openSample.hit).toBe(true);
+    expect(openSample.rejectedWater).toBe(false);
+    expect(openSample.distM).toBeLessThanOrEqual(MAX_MARKING_REACH_M);
+    expect(openSample.sheltered).toBe(false);
+
+    // Unit orthonormal (normal, tangent) check.
+    const nLen = Math.hypot(openSample.normal[0], openSample.normal[1], openSample.normal[2]);
+    const tLen = Math.hypot(openSample.tangent[0], openSample.tangent[1], openSample.tangent[2]);
+    const ntDot =
+      openSample.normal[0] * openSample.tangent[0] +
+      openSample.normal[1] * openSample.tangent[1] +
+      openSample.normal[2] * openSample.tangent[2];
+    expect(Math.abs(nLen - 1)).toBeLessThan(1e-6);
+    expect(Math.abs(tLen - 1)).toBeLessThan(1e-6);
+    expect(Math.abs(ntDot)).toBeLessThan(1e-6);
+    expect(openSample.normal[2]).toBeGreaterThan(0.2);
+
+    // 2. Out-of-reach miss when 20 m above ground (> MAX_MARKING_REACH_M = 8 m).
+    const farMiss = sampleMarkingSurface(ctx, null, {
+      pos: { ts0: ground.ts0, s: ground.s, u: ground.u, h: ground.h + 20 },
+      yaw: 0,
+      pitch: -Math.PI * 0.49,
+    });
+    expect(farMiss.hit).toBe(false);
+
+    // 3. Built solid rock overhang/roof detects `sheltered: true` on both sheltered floor and ceiling.
+    const store = createVolumeStore(ctx);
+    const roofCenter: RingPos = { ts0: ground.ts0, s: ground.s, u: ground.u, h: ground.h + 5.5 };
+    store.applyBrush({
+      kind: 'fill',
+      centre: roofCenter,
+      radiusM: 3,
+      strength: 1,
+      material: ctx.materialIds.rock,
+    });
+    const shelteredFloorSample = sampleMarkingSurface(ctx, store, {
+      pos: { ts0: ground.ts0, s: ground.s, u: ground.u, h: ground.h + 2 },
+      yaw: 0,
+      pitch: -Math.PI * 0.48,
+    });
+    expect(shelteredFloorSample.hit).toBe(true);
+    expect(shelteredFloorSample.sheltered).toBe(true);
+    expect(shelteredFloorSample.normal[2]).toBeGreaterThan(0.2);
+
+    const ceilingSample = sampleMarkingSurface(ctx, store, {
+      pos: { ts0: ground.ts0, s: ground.s, u: ground.u, h: ground.h + 1.5 },
+      yaw: 0,
+      pitch: Math.PI * 0.48,
+    });
+    expect(ceilingSample.hit).toBe(true);
+    expect(ceilingSample.sheltered).toBe(true);
+    expect(ceilingSample.normal[2]).toBeLessThan(-0.35);
+
+    // 4. Water surface rejected cleanly.
+    if (waterPos) {
+      const waterSample = sampleMarkingSurface(ctx, null, {
+        pos: { ts0: waterPos.ts0, s: waterPos.s, u: waterPos.u, h: ctx.waterLevelM + 2 },
+        yaw: 0,
+        pitch: -Math.PI * 0.49,
+      });
+      expect(waterSample.hit).toBe(false);
+    }
+
+    // 5. Non-finite pose rejected cleanly.
+    expect(
+      sampleMarkingSurface(ctx, null, {
+        pos: { ts0: Number.NaN, s: 0, u: 0, h: 10 },
+        yaw: 0,
+        pitch: -1,
+      }).hit,
+    ).toBe(false);
+  });
+});
+
+describe('world-markings RingMarkingLog, validation, weathering, and atomic snapshots (#172)', () => {
+  it('enforces flag inertness, reach, bounds, cooldown, protected zones across s=0, cell/ring caps, and replay', () => {
+    const ring = makeRing('marking-rules');
+    const C = ring.circumferenceM;
+    const tiles0 = C / TILE_BASE_M;
+
+    // 1. Flag off -> strictly inert.
+    const disabledWorld = makeWorld(false, ring);
+    expect(markingsEnabled(disabledWorld)).toBe(false);
+    expect(
+      stampWorldMarking(disabledWorld, {
+        pos: { ts0: 0, s: 10, u: 0, h: 5 },
+        normal: [0, 0, 1],
+        tangent: [1, 0, 0],
+        stampId: 'handprint',
+        pigment: 'ochre',
+        sheltered: false,
+      }),
+    ).toEqual({ ok: false, reason: 'disabled', marking: null, op: null });
+    expect(listWorldMarkings(disabledWorld)).toEqual([]);
+
+    // 2. Flag on -> valid placement succeeds with author='local' and exact simTimeS.
+    const world = makeWorld(true, ring);
+    world.view.pos = { ts0: 10, s: 5, u: 100, h: 12 };
+    world.clock.timeS = 1000;
+    world.tick = 100;
+
+    const ok1 = stampWorldMarking(world, {
+      pos: { ts0: 10, s: 7, u: 100, h: 12 },
+      normal: [0, 0, 1],
+      tangent: [1, 0, 0],
+      radiusM: MARKING_DEFAULT_RADIUS_M,
+      stampId: 'handprint',
+      pigment: 'ochre',
+      sheltered: false,
+    });
+    expect(ok1.ok).toBe(true);
+    expect(ok1.marking?.author).toBe(MARKING_AUTHOR_LOCAL);
+    expect(ok1.marking?.createdSimS).toBe(1000);
+    expect(ok1.op?.kind).toBe('stamp');
+
+    // 3. Cooldown rejection before MARKING_PLACE_COOLDOWN_TICKS elapses.
+    world.tick += MARKING_PLACE_COOLDOWN_TICKS - 1;
+    expect(
+      stampWorldMarking(world, {
+        pos: { ts0: 10, s: 8, u: 100, h: 12 },
+        normal: [0, 0, 1],
+        tangent: [1, 0, 0],
+        stampId: 'arrow',
+        pigment: 'chalk',
+        sheltered: false,
+      }).reason,
+    ).toBe('cooldown');
+
+    // 4. Invalid radius, frame, reach, and ring width band rejections.
+    world.tick += 2;
+    expect(
+      stampWorldMarking(world, {
+        pos: { ts0: 10, s: 8, u: 100, h: 12 },
+        normal: [0, 0, 1],
+        tangent: [1, 0, 0],
+        radiusM: MARKING_MIN_RADIUS_M - 0.05,
+        stampId: 'arrow',
+        pigment: 'chalk',
+        sheltered: false,
+      }).reason,
+    ).toBe('invalid-radius');
+    expect(
+      stampWorldMarking(world, {
+        pos: { ts0: 10, s: 8, u: 100, h: 12 },
+        normal: [0, 0, 1],
+        tangent: [0, 0, 1], // collinear with normal!
+        stampId: 'arrow',
+        pigment: 'chalk',
+        sheltered: false,
+      }).reason,
+    ).toBe('invalid-frame');
+    expect(
+      stampWorldMarking(world, {
+        pos: { ts0: 10, s: 25, u: 100, h: 12 },
+        normal: [0, 0, 1],
+        tangent: [1, 0, 0],
+        stampId: 'arrow',
+        pigment: 'chalk',
+        sheltered: false,
+      }).reason,
+    ).toBe('out-of-reach');
+    world.view.pos = { ts0: 10, s: 5, u: ring.widthM * 0.5 + 2, h: 12 };
+    expect(
+      stampWorldMarking(world, {
+        pos: { ts0: 10, s: 6, u: ring.widthM * 0.5 + 1, h: 12 },
+        normal: [0, 0, 1],
+        tangent: [1, 0, 0],
+        stampId: 'arrow',
+        pigment: 'chalk',
+        sheltered: false,
+      }).reason,
+    ).toBe('out-of-bounds');
+
+    // 5. Protected-zone exclusion across the s = 0 seam (both spawnAnchor & notable feature).
+    setWorldMarkingSpawnAnchor(world, { ts0: tiles0 - 1, s: 60, u: 0, h: 10 });
+    world.view.pos = { ts0: 0, s: 5, u: 0, h: 10 };
+    expect(
+      stampWorldMarking(world, {
+        pos: { ts0: 0, s: 6, u: 0, h: 10 }, // 10 m across s = 0 from spawnAnchor (< 25 m)
+        normal: [0, 0, 1],
+        tangent: [1, 0, 0],
+        stampId: 'glyph-shelter',
+        pigment: 'spore-ink',
+        sheltered: true,
+      }).reason,
+    ).toBe('protected-zone');
+
+    setWorldMarkingSpawnAnchor(world, null);
+    const featureNearSeam: FeatureSource = {
+      featuresNear: () => [
+        {
+          id: 'seam-landmark',
+          kind: 'spire',
+          name: 'Seam Spire',
+          pos: { ts0: tiles0 - 1, s: 58, u: 0, h: 10 },
+          radiusM: 12,
+          elevationM: 10,
+          seed: 1,
+        } as never,
+      ],
+    };
+    setWorldMarkingsFeatureSource(world, featureNearSeam);
+    expect(
+      stampWorldMarking(world, {
+        pos: { ts0: 0, s: 5, u: 0, h: 10 }, // 11 m across s = 0 from feature (< 25 m)
+        normal: [0, 0, 1],
+        tangent: [1, 0, 0],
+        stampId: 'glyph-star',
+        pigment: 'chalk',
+        sheltered: false,
+      }).reason,
+    ).toBe('protected-zone');
+
+    // Beyond MARKING_PROTECTED_RADIUS_M succeeds cleanly across s = 0 and shows up in seam query.
+    setWorldMarkingsFeatureSource(world, { featuresNear: () => [] });
+    world.view.pos = { ts0: tiles0 - 1, s: 62, u: 0, h: 10 };
+    const seamStamp = stampWorldMarking(world, {
+      pos: { ts0: 0, s: 1, u: 0, h: 10 }, // 3 m across s = 0 seam
+      normal: [0, 0, 1],
+      tangent: [1, 0, 0],
+      radiusM: MARKING_MAX_RADIUS_M,
+      stampId: 'glyph-passage',
+      pigment: 'spore-ink',
+      sheltered: true,
+    });
+    expect(seamStamp.ok).toBe(true);
+    const nearby = queryNearbyWorldMarkings(world, 20, 10);
+    expect(nearby.length).toBe(1);
+    expect(nearby[0]?.record.id).toBe(seamStamp.marking?.id);
+    expect(nearby[0]?.distM).toBeCloseTo(3, 6);
+
+    // 6. Sheltered vs exposed weathering (pure simTimeS, zero Date.now()).
+    const exposed = ok1.marking;
+    const sheltered = seamStamp.marking;
+    if (!exposed || !sheltered) throw new Error('expected stamped markings');
+    const halfWindow = 1000 + MARKING_EXPOSED_WEATHERING_S * 0.5;
+    expect(computeWeathering(exposed, 1000)).toBe(0);
+    expect(computeWeathering(exposed, halfWindow)).toBeCloseTo(0.5, 6);
+    expect(computeWeathering(sheltered, halfWindow)).toBeCloseTo(
+      0.5 * MARKING_SHELTER_WEATHERING_SCALE,
+      6,
+    );
+    expect(computeWeathering(exposed, 1000 + MARKING_EXPOSED_WEATHERING_S * 3)).toBe(1);
+
+    // 7. Erase + deterministic replay equivalence.
+    const snapBeforeErase = exportWorldMarkingSnapshot(world);
+    if (!snapBeforeErase) throw new Error('expected snapshot');
+    const eraseOp = eraseWorldMarking(world, exposed.id);
+    expect(eraseOp?.kind).toBe('erase');
+    expect(listWorldMarkings(world).length).toBe(1);
+    const snapAfterErase = exportWorldMarkingSnapshot(world);
+    if (!snapAfterErase) throw new Error('expected snapshot after erase');
+    const replayed = replayMarkingOps(snapAfterErase.ringKey, snapAfterErase.ops, C);
+    expect(replayed.list()).toEqual(listWorldMarkings(world));
+
+    // 8. Atomic importSnapshot rejects corrupt / wrong-ring / unknown-enum without mutating live state.
+    expect(importWorldMarkingSnapshot(world, null)).toBe(false);
+    expect(
+      importWorldMarkingSnapshot(world, {
+        ...snapBeforeErase,
+        version: 99,
+      }),
+    ).toBe(false);
+    expect(
+      importWorldMarkingSnapshot(world, {
+        ...snapBeforeErase,
+        ringKey: 'wrong-ring-key',
+      }),
+    ).toBe(false);
+    const firstMark = snapBeforeErase.markings[0];
+    if (!firstMark) throw new Error('expected marking in snapshot');
+    expect(
+      importWorldMarkingSnapshot(world, {
+        ...snapBeforeErase,
+        markings: [
+          {
+            ...firstMark,
+            stampId: 'free-text-hack',
+          },
+        ],
+      }),
+    ).toBe(false);
+    // Live state untouched after all rejected imports.
+    expect(listWorldMarkings(world).length).toBe(1);
+
+    // Valid snapshot restores cleanly.
+    expect(importWorldMarkingSnapshot(world, snapBeforeErase)).toBe(true);
+    expect(listWorldMarkings(world).length).toBe(2);
+  });
+
+  it('enforces per-2km-cell cap (32) and per-ring cap (256)', () => {
+    const ring = makeRing('marking-caps');
+    const world = makeWorld(true, ring);
+
+    // Fill one 2 km cell to MAX_MARKINGS_PER_CELL = 32.
+    for (let i = 0; i < MAX_MARKINGS_PER_CELL; i++) {
+      world.tick = (i + 1) * MARKING_PLACE_COOLDOWN_TICKS;
+      const pos: RingPos = { ts0: 2, s: (i * 1.5) % 60, u: 10 + i * 0.5, h: 10 };
+      world.view.pos = pos;
+      const res = stampWorldMarking(world, {
+        pos,
+        normal: [0, 0, 1],
+        tangent: [1, 0, 0],
+        stampId: 'handprint',
+        pigment: 'ochre',
+        sheltered: false,
+      });
+      expect(res.ok).toBe(true);
+    }
+    world.tick += MARKING_PLACE_COOLDOWN_TICKS;
+    const extraInSameCell: RingPos = { ts0: 2, s: 5, u: 10, h: 10 };
+    world.view.pos = extraInSameCell;
+    expect(
+      stampWorldMarking(world, {
+        pos: extraInSameCell,
+        normal: [0, 0, 1],
+        tangent: [1, 0, 0],
+        stampId: 'arrow',
+        pigment: 'chalk',
+        sheltered: false,
+      }).reason,
+    ).toBe('cell-cap');
+
+    // Fill across distinct 2 km cells up to MAX_MARKINGS_PER_RING = 256.
+    let placed = MAX_MARKINGS_PER_CELL;
+    for (let cell = 1; placed < MAX_MARKINGS_PER_RING; cell++) {
+      const ts0Base = cell * 40; // 40 * 64 m = 2560 m (> 2000 m cell width)
+      for (let j = 0; j < MAX_MARKINGS_PER_CELL && placed < MAX_MARKINGS_PER_RING; j++) {
+        world.tick += MARKING_PLACE_COOLDOWN_TICKS;
+        const pos: RingPos = { ts0: ts0Base, s: 10, u: 10 + j, h: 10 };
+        world.view.pos = pos;
+        const res = stampWorldMarking(world, {
+          pos,
+          normal: [0, 0, 1],
+          tangent: [1, 0, 0],
+          stampId: 'arch-motif',
+          pigment: 'iron-red',
+          sheltered: false,
+        });
+        expect(res.ok).toBe(true);
+        placed++;
+      }
+    }
+    expect(listWorldMarkings(world).length).toBe(MAX_MARKINGS_PER_RING);
+
+    // Next placement in a brand-new empty cell hits ring-cap.
+    world.tick += MARKING_PLACE_COOLDOWN_TICKS;
+    const freshCellPos: RingPos = { ts0: 600, s: 10, u: 10, h: 10 };
+    world.view.pos = freshCellPos;
+    expect(markingCellKey(freshCellPos, ring.circumferenceM)).not.toBe(
+      markingCellKey(extraInSameCell, ring.circumferenceM),
+    );
+    expect(
+      stampWorldMarking(world, {
+        pos: freshCellPos,
+        normal: [0, 0, 1],
+        tangent: [1, 0, 0],
+        stampId: 'glyph-water',
+        pigment: 'copper-oxide',
+        sheltered: false,
+      }).reason,
+    ).toBe('ring-cap');
+
+    // Auto-discovery + CPU budget micro-bench (test guard 10x per AGENTS.md rule 9:
+    // real budgets: idle < 0.005 ms, active 256 markings < 0.05 ms).
+    const systems = discoverSystems();
+    const entry = systems.find((s) => s.name === 'markings');
+    expect(entry?.order).toBe(218);
+
+    const idleWorld = makeWorld(false, ring);
+    const input = emptyInputState();
+    const N = 2000;
+    const tIdle0 = performance.now();
+    for (let i = 0; i < N; i++) stepMarkings(idleWorld);
+    const idleMs = (performance.now() - tIdle0) / N;
+
+    const tActive0 = performance.now();
+    for (let i = 0; i < N; i++) stepMarkings(world);
+    const activeMs = (performance.now() - tActive0) / N;
+
+    // Also run full stepWorld once to prove auto-discovered system integrates cleanly.
+    stepWorld(world, systems, input, { x: 0, y: 0 });
+
+    console.info(
+      `[world-markings] idle=${(idleMs * 1000).toFixed(3)} us/tick (budget 5 us), active(256)=${(activeMs * 1000).toFixed(3)} us/tick (budget 50 us)`,
+    );
+    expect(idleMs).toBeLessThan(0.05); // 10x of 0.005 ms budget
+    expect(activeMs).toBeLessThan(0.5); // 10x of 0.05 ms budget
+  });
+
+  it('keeps RingMarkingLog.queryNearby deterministic on equal distances across s = 0', () => {
+    const ring = makeRing('tie-break');
+    const C = ring.circumferenceM;
+    const log = new RingMarkingLog('ring-tie');
+    log.applyStamp(
+      { ts0: 0, s: 10, u: 0, h: 0 },
+      [0, 0, 1],
+      [1, 0, 0],
+      0.5,
+      'handprint',
+      'ochre',
+      false,
+      0,
+      C,
+      'local',
+      'm-b',
+    );
+    log.applyStamp(
+      { ts0: C / TILE_BASE_M - 1, s: 54, u: 0, h: 0 }, // exact 10 m on other side of s = 0
+      [0, 0, 1],
+      [1, 0, 0],
+      0.5,
+      'arrow',
+      'chalk',
+      false,
+      0,
+      C,
+      'local',
+      'm-a',
+    );
+    const res = log.queryNearby(ring, { ts0: 0, s: 0, u: 0, h: 0 }, 20, 10, 0);
+    expect(res.map((r) => r.record.id)).toEqual(['m-a', 'm-b']);
+  });
+});
