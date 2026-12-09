@@ -14,6 +14,7 @@ export * from './layouts/view-snapshot.ts';
 export * from './light.ts';
 export * from './messages.ts';
 export * from './metric-names.ts';
+export * from './models.ts';
 export * from './obs.ts';
 export * from './plants.ts';
 export * from './quality.ts';
