@@ -456,4 +456,26 @@ describe('GroundCoverPass non-finite timeS, view, and viewport guards (#977)', (
       expect(shadeFoliageSrc).toContain(term);
     }
   });
+
+  it('uses branchless sincSafe, invR curvature, and pre-folded prepass motion/normal fast-paths (#736)', () => {
+    // Groundcover clumps live within 95 m on R >= 1000 m (|theta| < 0.1); 4th-order Taylor matches sin(x)/x.
+    for (let i = 1; i <= 100; i++) {
+      const x = (i / 100) * 0.1;
+      const x2 = x * x;
+      const poly = 1.0 - x2 * (1.0 / 6.0 - x2 * (1.0 / 120.0));
+      expect(Math.abs(poly - Math.sin(x) / x)).toBeLessThan(1e-7);
+    }
+
+    expect(groundcoverWgsl).not.toContain('return sin(x) / x;');
+    expect(groundcoverWgsl).toContain('0.92 + 0.08 * fade');
+    expect(groundcoverWgsl).toContain('let invR = 1.0 / max(1000.0, frame.ring.x);');
+
+    const prepassWgsl = buildGroundCoverPrepassShaderWgsl();
+    expect(prepassWgsl).toContain('prevUvW: vec3<f32>');
+    expect(prepassWgsl).toContain('let invR = 1.0 / max(1000.0, frame.ring.x);');
+    expect(prepassWgsl).toContain(
+      'let octP = N.xy * (0.5 / max(abs(N.x) + abs(N.y) + N.z, 1e-12)) + 0.5;',
+    );
+    expect(prepassWgsl).not.toContain('octEncode(N)');
+  });
 });
