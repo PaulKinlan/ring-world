@@ -27,7 +27,11 @@ describe('OG deterministic 1200x630 PNG card renderer (#175)', () => {
     const params = parseCardParams(new URL(meta.imageUrl).searchParams);
 
     const png = await renderOgCardPng(params);
-    const m = await measureBudget(() => renderOgCardPng(params));
+    const m = await measureBudget(() => renderOgCardPng(params), {
+      rounds: 3,
+      warmups: 1,
+      pauseMs: 5,
+    });
     console.info(
       `og card png render: best ${m.ms.toFixed(2)} ms, ${m.normalisedMs.toFixed(2)} ms after runner factor ${m.runnerFactor.toFixed(2)} (${png.byteLength} B)`,
     );

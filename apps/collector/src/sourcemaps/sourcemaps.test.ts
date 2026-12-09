@@ -362,11 +362,14 @@ describe('private source map store and public path guard', () => {
     expect(parseStackFrame(adversarialV8)).toBeNull();
     expect(parseStackFrame(adversarialSm)).toBeNull();
     expect(parseStackFrame(oversized)).toBeNull();
-    const m = await measureBudget(() => {
-      parseStackFrame(adversarialV8);
-      parseStackFrame(adversarialSm);
-      parseStackFrame(oversized);
-    });
+    const m = await measureBudget(
+      () => {
+        parseStackFrame(adversarialV8);
+        parseStackFrame(adversarialSm);
+        parseStackFrame(oversized);
+      },
+      { rounds: 5, warmups: 1, pauseMs: 5 },
+    );
     console.info(
       `sourcemap parseStackFrame ReDoS guard: best ${m.ms.toFixed(3)} ms, ${m.normalisedMs.toFixed(3)} ms after runner factor ${m.runnerFactor.toFixed(2)}`,
     );

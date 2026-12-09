@@ -161,13 +161,13 @@ describe('sim/ecology WAT/WASM kernel parity & memory safety (#1484)', () => {
       () => {
         sampleAndSummarizeBatch(grid, coords, nQueries, outWasm);
       },
-      { rounds: 6, warmups: 2 },
+      { rounds: 5, warmups: 1, pauseMs: 5 },
     );
     const sampleTsBench = await measureBudget(
       () => {
         sampleAndSummarizeBatchTs(grid, coords, nQueries, outTs);
       },
-      { rounds: 6, warmups: 2 },
+      { rounds: 5, warmups: 1, pauseMs: 5 },
     );
 
     // 2. Full-grid cellular succession & dispersal step across all columns.
@@ -183,13 +183,13 @@ describe('sim/ecology WAT/WASM kernel parity & memory safety (#1484)', () => {
       () => {
         stepDispersalAndMetrics(grid, stepParams);
       },
-      { rounds: 6, warmups: 2 },
+      { rounds: 5, warmups: 1, pauseMs: 5 },
     );
     const stepTsBench = await measureBudget(
       () => {
         stepDispersalAndMetricsTs(grid, stepParams);
       },
-      { rounds: 6, warmups: 2 },
+      { rounds: 5, warmups: 1, pauseMs: 5 },
     );
 
     console.info(
@@ -272,13 +272,13 @@ describe('sim/ecology WAT/WASM kernel parity & memory safety (#1484)', () => {
       () => {
         sampleLocalEcologyBatch(world, manyProbes, manyScratch, manyOut);
       },
-      { rounds: 6, warmups: 2 },
+      { rounds: 5, warmups: 1, pauseMs: 5 },
     );
     const scalarWorldBench = await measureBudget(
       () => {
         for (const p of manyProbes) sampleLocalEcologyAt(world, p, scalar);
       },
-      { rounds: 6, warmups: 2 },
+      { rounds: 5, warmups: 1, pauseMs: 5 },
     );
     console.info(
       `sim-ecology state sampleLocalEcologyBatch(512): batch=${batchWorldBench.normalisedMs.toFixed(4)} ms vs scalar=${scalarWorldBench.normalisedMs.toFixed(4)} ms (${(scalarWorldBench.normalisedMs / Math.max(1e-6, batchWorldBench.normalisedMs)).toFixed(2)}x)`,

@@ -63,14 +63,20 @@ function sampleCells(ctx: RingContext, count: number, uCells = 6): TileKey[] {
   return out;
 }
 
+const populatedCache = new Map<RingContext, TileKey[]>();
 /** Level-5 tiles that hold at least one site. */
 function populatedCells(ctx: RingContext, want: number): TileKey[] {
-  const out: TileKey[] = [];
-  for (const key of sampleCells(ctx, 400)) {
-    if (modelSitesFor(ctx, key).sites.length > 0) out.push(key);
-    if (out.length >= want) break;
+  let cached = populatedCache.get(ctx);
+  if (!cached || cached.length < want) {
+    const target = Math.max(want, 30);
+    cached = [];
+    for (const key of sampleCells(ctx, 400)) {
+      if (modelSitesFor(ctx, key).sites.length > 0) cached.push(key);
+      if (cached.length >= target) break;
+    }
+    populatedCache.set(ctx, cached);
   }
-  return out;
+  return cached.slice(0, want);
 }
 
 function absS(site: ModelSite): number {

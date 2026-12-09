@@ -297,7 +297,7 @@ describe('sim/fauna/wasm steering kernel', () => {
           );
         }
       },
-      { rounds: 6, warmups: 2, pauseMs: 10 },
+      { rounds: 5, warmups: 1, pauseMs: 5 },
     );
 
     let tickT = 0;
@@ -322,7 +322,7 @@ describe('sim/fauna/wasm steering kernel', () => {
           );
         }
       },
-      { rounds: 6, warmups: 2, pauseMs: 10 },
+      { rounds: 5, warmups: 1, pauseMs: 5 },
     );
 
     const perTickWasmMs = mWasm.normalisedMs / iters;

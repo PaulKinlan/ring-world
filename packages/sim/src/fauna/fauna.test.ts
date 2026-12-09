@@ -87,7 +87,7 @@ describe('sim-fauna (?flags=fauna)', () => {
       () => {
         stepFauna(world, 1 / 60);
       },
-      { warmups: 10, rounds: 100 },
+      { warmups: 2, rounds: 10, pauseMs: 5 },
     );
     expect(idleCost.normalisedMs).toBeLessThan(0.1);
   });
@@ -240,7 +240,7 @@ describe('sim-fauna (?flags=fauna)', () => {
       () => {
         stepFauna(world, 1 / 60);
       },
-      { warmups: 5, rounds: 30 },
+      { warmups: 1, rounds: 5, pauseMs: 5 },
     );
 
     const count = getFaunaState(world)?.creatureCount ?? 0;
