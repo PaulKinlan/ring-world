@@ -1,6 +1,7 @@
 // Floating translucent Postcard pill and popover mounted strictly under `?flags=postcard` (#251).
 // Visually aligns beside `@arcward/ui`'s top-right `Share` pill without editing shared UI files.
 import { obs } from '@arcward/obs';
+import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { type CapturedFrame, captureCanvasFrame, type FrameCaptureProvider } from './capture.ts';
 import {
   composePostcardBlob,
@@ -207,15 +208,6 @@ function cameraIcon(): SVGSVGElement {
   lens.setAttribute('r', '2.4');
   svg.append(body, lens);
   return svg;
-}
-
-function isEditableTarget(target: EventTarget | null): boolean {
-  const el =
-    target instanceof HTMLElement ? target : target instanceof Node ? target.parentElement : null;
-  if (!el) return false;
-  const tag = el.tagName;
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
-  return el.isContentEditable;
 }
 
 function defaultDownload(blob: Blob, filename: string): void {
@@ -560,8 +552,15 @@ export function mountPostcardOverlay(options: PostcardOverlayOptions): PostcardO
     setOpen(false);
   };
   const onKeyDown = (e: KeyboardEvent) => {
-    if (e.defaultPrevented) return;
-    if (doc.querySelector('dialog[open]')) return;
+    if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+    if (hasOpenModalDialog(doc)) return;
+    if (typeof doc.querySelector === 'function') {
+      try {
+        if (doc.querySelector('[aria-modal="true"]:not([hidden])') !== null) return;
+      } catch {
+        // Ignore querySelector failures on non-standard documents.
+      }
+    }
     if (e.code === 'Escape' && open) {
       e.preventDefault();
       setOpen(false, true);
@@ -569,7 +568,29 @@ export function mountPostcardOverlay(options: PostcardOverlayOptions): PostcardO
     }
     if (e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
     if (e.code !== 'KeyP') return;
-    if (isEditableTarget(e.target) || isEditableTarget(doc.activeElement)) return;
+    if (doc.documentElement?.classList?.contains('aw-clean')) return;
+    if (typeof doc.querySelector === 'function') {
+      try {
+        if (doc.querySelector('.aw-ui.aw-clean') !== null) return;
+      } catch {
+        // Ignore querySelector failures on non-standard documents.
+      }
+    }
+    let composedTarget: EventTarget | null = null;
+    if (typeof e.composedPath === 'function') {
+      try {
+        composedTarget = e.composedPath()[0] ?? null;
+      } catch {
+        composedTarget = null;
+      }
+    }
+    if (
+      isEditableKeyTarget(composedTarget) ||
+      isEditableKeyTarget(e.target) ||
+      isEditableKeyTarget(doc.activeElement)
+    ) {
+      return;
+    }
     e.preventDefault();
     void capture();
   };

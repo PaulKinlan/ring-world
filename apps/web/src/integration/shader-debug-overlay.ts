@@ -128,13 +128,18 @@ function isEditableOrModalBlocked(
   e: Pick<
     KeyboardEvent,
     'key' | 'defaultPrevented' | 'repeat' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey' | 'target'
-  > & { readonly isComposing?: boolean; readonly composedPath?: () => EventTarget[] },
+  > & {
+    readonly isComposing?: boolean;
+    readonly keyCode?: number;
+    readonly composedPath?: () => EventTarget[];
+  },
   doc?: ShaderDebugDocLike,
 ): boolean {
   if (
     e.defaultPrevented ||
     e.repeat ||
     e.isComposing ||
+    e.keyCode === 229 ||
     e.metaKey ||
     e.ctrlKey ||
     e.altKey ||
@@ -143,19 +148,32 @@ function isEditableOrModalBlocked(
     return true;
   }
   const d = doc ?? (typeof document !== 'undefined' ? document : undefined);
-  if (hasOpenModalDialog(d as Pick<Document, 'querySelector'> | undefined)) return true;
-  if (
-    typeof d?.querySelector === 'function' &&
-    d.querySelector('[aria-modal="true"]:not([hidden])') !== null
-  ) {
-    return true;
+  let composed: EventTarget | undefined;
+  if (typeof e.composedPath === 'function') {
+    try {
+      composed = e.composedPath()[0];
+    } catch {
+      composed = undefined;
+    }
   }
-  const composed = typeof e.composedPath === 'function' ? e.composedPath()[0] : undefined;
-  return (
+  if (
     isEditableKeyTarget(e.target) ||
     isEditableKeyTarget(composed) ||
     isEditableKeyTarget(d?.activeElement ?? null)
-  );
+  ) {
+    return true;
+  }
+  if (hasOpenModalDialog(d as Pick<Document, 'querySelector'> | undefined)) return true;
+  if (typeof d?.querySelector === 'function') {
+    try {
+      if (d.querySelector('[aria-modal="true"]:not([hidden])') !== null) {
+        return true;
+      }
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 /** True when a keyboard shortcut should not mutate `?flags=shader-debug`. */
@@ -163,7 +181,11 @@ export function shouldIgnoreShaderDebugKey(
   e: Pick<
     KeyboardEvent,
     'key' | 'defaultPrevented' | 'repeat' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey' | 'target'
-  > & { readonly isComposing?: boolean; readonly composedPath?: () => EventTarget[] },
+  > & {
+    readonly isComposing?: boolean;
+    readonly keyCode?: number;
+    readonly composedPath?: () => EventTarget[];
+  },
   doc?: ShaderDebugDocLike,
 ): boolean {
   return isEditableOrModalBlocked(e, doc);
@@ -465,11 +487,14 @@ export function mountShaderDebugOverlay(opts: ShaderDebugOverlayOptions): () => 
 
   const isOverlayBlocked = (): boolean => {
     if (hasOpenModalDialog()) return true;
-    return (
-      typeof document !== 'undefined' &&
-      typeof document.querySelector === 'function' &&
-      document.querySelector('[aria-modal="true"]:not([hidden])') !== null
-    );
+    if (typeof document !== 'undefined' && typeof document.querySelector === 'function') {
+      try {
+        return document.querySelector('[aria-modal="true"]:not([hidden])') !== null;
+      } catch {
+        return false;
+      }
+    }
+    return false;
   };
 
   probeLayer.addEventListener('pointerdown', (e) => {

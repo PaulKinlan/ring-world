@@ -127,17 +127,26 @@ function getDocSnapshot(doc?: DocShellSnapshot): DocShellSnapshot | undefined {
 function hasOpenModalDialog(doc?: DocShellSnapshot): boolean {
   const d = getDocSnapshot(doc);
   if (!d || typeof d.querySelector !== 'function') return false;
-  return (
-    d.querySelector('dialog[open]') !== null ||
-    d.querySelector('[aria-modal="true"]:not([hidden])') !== null
-  );
+  try {
+    return (
+      d.querySelector('dialog[open]') !== null ||
+      d.querySelector('[aria-modal="true"]:not([hidden])') !== null
+    );
+  } catch {
+    return false;
+  }
 }
 
 function isCleanViewActive(doc?: DocShellSnapshot): boolean {
   const d = getDocSnapshot(doc);
   if (!d) return false;
   if (d.documentElement?.classList?.contains('aw-clean')) return true;
-  return typeof d.querySelector === 'function' && d.querySelector('.aw-ui.aw-clean') !== null;
+  if (typeof d.querySelector !== 'function') return false;
+  try {
+    return d.querySelector('.aw-ui.aw-clean') !== null;
+  } catch {
+    return false;
+  }
 }
 
 function prefersReducedMotion(): boolean {
@@ -170,15 +179,34 @@ export function resolveQuickJumpKeyAction(
     | 'altKey'
     | 'shiftKey'
     | 'target'
-  > & { readonly isComposing?: boolean; readonly composedPath?: () => EventTarget[] },
+  > & {
+    readonly isComposing?: boolean;
+    readonly keyCode?: number;
+    readonly composedPath?: () => EventTarget[];
+  },
   active: boolean,
   doc?: DocShellSnapshot,
 ): QuickJumpKeyAction {
-  if (ev.defaultPrevented || ev.repeat || ev.isComposing || ev.ctrlKey || ev.metaKey || ev.altKey) {
+  if (
+    ev.defaultPrevented ||
+    ev.repeat ||
+    ev.isComposing ||
+    ev.keyCode === 229 ||
+    ev.ctrlKey ||
+    ev.metaKey ||
+    ev.altKey
+  ) {
     return 'ignore';
   }
   const d = getDocSnapshot(doc);
-  const composedTarget = typeof ev.composedPath === 'function' ? ev.composedPath()[0] : undefined;
+  let composedTarget: EventTarget | undefined;
+  if (typeof ev.composedPath === 'function') {
+    try {
+      composedTarget = ev.composedPath()[0];
+    } catch {
+      composedTarget = undefined;
+    }
+  }
   if (
     isEditableTarget(ev.target) ||
     isEditableTarget(composedTarget) ||

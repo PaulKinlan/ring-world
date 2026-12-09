@@ -98,10 +98,16 @@ function safeRun(fn: (() => void) | undefined): void {
  */
 export function shouldIgnoreSurveyCalloutsHotkey(e: KeyboardEvent, doc: Document): boolean {
   if (!e || !doc) return true;
-  if (e.defaultPrevented || e.repeat || e.isComposing) return true;
+  if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return true;
   if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return true;
-  const pathTarget =
-    typeof e.composedPath === 'function' ? (e.composedPath()[0] as EventTarget | undefined) : null;
+  let pathTarget: EventTarget | null = null;
+  if (typeof e.composedPath === 'function') {
+    try {
+      pathTarget = (e.composedPath()[0] as EventTarget | undefined) ?? null;
+    } catch {
+      pathTarget = null;
+    }
+  }
   if (
     isEditableTarget(pathTarget ?? null) ||
     isEditableTarget(e.target) ||

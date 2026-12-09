@@ -116,7 +116,11 @@ export function shouldIgnoreOverlookHotkey(
   ev: Pick<
     KeyboardEvent,
     'key' | 'defaultPrevented' | 'repeat' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey' | 'target'
-  > & { readonly isComposing?: boolean; readonly composedPath?: () => EventTarget[] },
+  > & {
+    readonly isComposing?: boolean;
+    readonly keyCode?: number;
+    readonly composedPath?: () => EventTarget[];
+  },
   doc:
     | (Pick<Document, 'querySelector'> & {
         readonly activeElement?: Element | null;
@@ -128,6 +132,7 @@ export function shouldIgnoreOverlookHotkey(
     ev.defaultPrevented ||
     ev.repeat ||
     ev.isComposing ||
+    ev.keyCode === 229 ||
     ev.ctrlKey ||
     ev.metaKey ||
     ev.altKey ||
@@ -136,7 +141,14 @@ export function shouldIgnoreOverlookHotkey(
     return true;
   }
   if (ev.key !== 'g' && ev.key !== 'G') return true;
-  const composedTarget = typeof ev.composedPath === 'function' ? ev.composedPath()[0] : undefined;
+  let composedTarget: EventTarget | undefined;
+  if (typeof ev.composedPath === 'function') {
+    try {
+      composedTarget = ev.composedPath()[0];
+    } catch {
+      composedTarget = undefined;
+    }
+  }
   if (
     isEditableTarget(ev.target) ||
     isEditableTarget(composedTarget) ||
@@ -144,16 +156,20 @@ export function shouldIgnoreOverlookHotkey(
   ) {
     return true;
   }
-  if (doc && typeof doc.querySelector === 'function') {
-    if (
-      doc.querySelector('dialog[open]') ||
-      doc.querySelector('[aria-modal="true"]:not([hidden])')
-    ) {
-      return true;
-    }
-    if (doc.querySelector('.aw-ui.aw-clean')) return true;
-  }
   if (doc?.documentElement?.classList?.contains('aw-clean')) return true;
+  if (doc && typeof doc.querySelector === 'function') {
+    try {
+      if (
+        doc.querySelector('dialog[open]') ||
+        doc.querySelector('[aria-modal="true"]:not([hidden])')
+      ) {
+        return true;
+      }
+      if (doc.querySelector('.aw-ui.aw-clean')) return true;
+    } catch {
+      return false;
+    }
+  }
   return false;
 }
 
