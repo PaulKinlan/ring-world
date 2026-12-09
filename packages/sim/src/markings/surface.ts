@@ -14,6 +14,7 @@ import type { View } from '../core/types.ts';
 import { digRaycastView } from '../digging/raycast.ts';
 import { viewDirection } from '../survey/arch.ts';
 import { MAX_MARKING_REACH_M, type MarkingSurfaceSample, type Vec3 } from './types.ts';
+import { getMarkingsWasmRuntime, MARKINGS_WASM_MAX_TRIG_ARG } from './wasm/runtime.ts';
 
 const MAX_SAFE_RING_COORD = 1e15;
 const GRAD_EPS_M = 0.15;
@@ -169,6 +170,72 @@ export function sampleMarkingSurface(
     !Number.isFinite(rayHit.pos.h)
   ) {
     return miss(false);
+  }
+
+  const rt = getMarkingsWasmRuntime();
+  if (
+    rt &&
+    Math.abs(view.yaw) < MARKINGS_WASM_MAX_TRIG_ARG &&
+    Math.abs(view.pitch) < MARKINGS_WASM_MAX_TRIG_ARG &&
+    (!Number.isFinite(rollRad) || Math.abs(rollRad) < MARKINGS_WASM_MAX_TRIG_ARG)
+  ) {
+    const { exports, stF64 } = rt;
+    if (
+      exports.prepareSurfaceHit(
+        rayHit.pos.ts0,
+        rayHit.pos.s,
+        rayHit.pos.u,
+        rayHit.pos.h,
+        ctx.spec.circumferenceM,
+      ) === 0
+    ) {
+      return miss(false);
+    }
+    const hitPos: RingPos = {
+      ts0: stF64[0] as number,
+      s: stF64[1] as number,
+      u: stF64[2] as number,
+      h: stF64[3] as number,
+    };
+    const gx =
+      evalDensity(ctx, store, hitPos, GRAD_EPS_M, 0, 0) -
+      evalDensity(ctx, store, hitPos, -GRAD_EPS_M, 0, 0);
+    const gy =
+      evalDensity(ctx, store, hitPos, 0, GRAD_EPS_M, 0) -
+      evalDensity(ctx, store, hitPos, 0, -GRAD_EPS_M, 0);
+    const gz =
+      evalDensity(ctx, store, hitPos, 0, 0, GRAD_EPS_M) -
+      evalDensity(ctx, store, hitPos, 0, 0, -GRAD_EPS_M);
+    const ceilingSheltered =
+      exports.solveSurfaceFrame(gx, gy, gz, view.yaw, view.pitch, rollRad) !== 0;
+    const normal: Vec3 = [stF64[4] as number, stF64[5] as number, stF64[6] as number];
+    const tangent: Vec3 = [stF64[7] as number, stF64[8] as number, stF64[9] as number];
+    let sheltered = ceilingSheltered;
+    if (!sheltered) {
+      const probeBase: RingPos = {
+        ts0: hitPos.ts0,
+        s: stF64[10] as number,
+        u: stF64[11] as number,
+        h: stF64[12] as number,
+      };
+      for (let i = 0; i < SHELTER_PROBES_M.length; i++) {
+        const dh = SHELTER_PROBES_M[i] as number;
+        if (evalDensity(ctx, store, probeBase, 0, 0, dh) >= 0) {
+          sheltered = true;
+          break;
+        }
+      }
+    }
+    return {
+      hit: true,
+      pos: hitPos,
+      normal,
+      tangent,
+      distM: rayHit.distM,
+      material: rayHit.material,
+      sheltered,
+      rejectedWater: false,
+    };
   }
 
   const hitPos = normalisePos(rayHit.pos, ctx.spec.circumferenceM);
