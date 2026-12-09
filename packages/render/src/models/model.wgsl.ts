@@ -178,7 +178,8 @@ struct ModelShading {
 };
 
 fn modelShadingOf(in: ModelVOut, frontFacing: bool) -> ModelShading {
-  var n = normalize(in.normal);
+  let nLen2 = dot(in.normal, in.normal);
+  var n = select(in.up, in.normal * inverseSqrt(nLen2), nLen2 > 1e-8);
   if (!frontFacing) {
     n = -n;
   }
@@ -248,7 +249,8 @@ fn modelLit(in: ModelVOut, frontFacing: bool) -> vec4<f32> {
   let invDist = inverseSqrt(max(dist2, 1e-8));
   let distM = dist2 * invDist;
 
-  let L = normalize(frame.sunDir.xyz);
+  let sunLen2 = dot(frame.sunDir.xyz, frame.sunDir.xyz);
+  let L = select(vec3<f32>(0.0, 0.0, 1.0), frame.sunDir.xyz * inverseSqrt(sunLen2), sunLen2 > 1e-8);
   let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
   let sunCol = frame.sunColor.rgb;
   let ndotl = max(dot(N, L), 0.0);
@@ -256,13 +258,17 @@ fn modelLit(in: ModelVOut, frontFacing: bool) -> vec4<f32> {
   var spec = vec3<f32>(0.0);
   if (ndotl > 1e-4 && sunVis > 1e-4) {
     let V = -in.camRelPos * invDist;
-    let H = normalize(L + V);
-    let ndoth = max(dot(N, H), 0.0);
-    let shininess = mix(96.0, 4.0, surf.roughness * surf.roughness);
-    // Metals reflect in their own colour and have no diffuse.
-    let specWeight = mix(mix(0.32, 0.02, surf.roughness), 1.0, surf.metallic * (1.0 - surf.roughness));
-    let specTint = mix(vec3<f32>(1.0), surf.albedo, surf.metallic);
-    spec = sunCol * specTint * (pow(ndoth, shininess) * specWeight * sunVis);
+    let hv = L + V;
+    let hvLen2 = dot(hv, hv);
+    if (hvLen2 > 1e-8) {
+      let H = hv * inverseSqrt(hvLen2);
+      let ndoth = max(dot(N, H), 0.0);
+      let shininess = mix(96.0, 4.0, surf.roughness * surf.roughness);
+      // Metals reflect in their own colour and have no diffuse.
+      let specWeight = mix(mix(0.32, 0.02, surf.roughness), 1.0, surf.metallic * (1.0 - surf.roughness));
+      let specTint = mix(vec3<f32>(1.0), surf.albedo, surf.metallic);
+      spec = sunCol * specTint * (pow(ndoth, shininess) * specWeight * sunVis);
+    }
   }
 
   var shadow = 1.0;
