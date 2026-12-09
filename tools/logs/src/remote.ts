@@ -18,6 +18,7 @@ import type {
   SlowHist,
   SlowReport,
 } from './queries.ts';
+import { formatWorldSummary, parseWorldSummary } from './worlds.ts';
 
 export class RemoteError extends Error {}
 
@@ -85,6 +86,12 @@ export function remoteUrl(a: LogsArgs): string {
     if (a.session) p.set('session', a.session);
     p.set('name', PHONE_EVENT);
     return `${base}/admin/api/events?${p}`;
+  }
+  if (a.command === 'worlds') {
+    const p = new URLSearchParams();
+    if (a.preview) p.set('db', 'preview');
+    const qs = p.toString();
+    return `${base}/admin/api/world/summary${qs ? `?${qs}` : ''}`;
   }
   const p = new URLSearchParams({ limit: String(a.limit) });
   if (a.preview) p.set('db', 'preview');
@@ -224,6 +231,13 @@ export async function runRemote(
     case 'phone-report': {
       const row = pickPhoneReport(requireArray<EventRow>(body, 'rows', safeUrl), a.run);
       return a.json ? JSON.stringify(row ?? null) : formatPhoneReport(row, a.run);
+    }
+    case 'worlds': {
+      const summary = parseWorldSummary(body);
+      if (!summary) {
+        throw new RemoteError(`${safeUrl}: unexpected world summary payload`);
+      }
+      return a.json ? JSON.stringify(summary) : formatWorldSummary(summary);
     }
     default:
       throw new ArgError('--remote needs a command');

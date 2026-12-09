@@ -544,3 +544,32 @@ export function computeGridFrameInto(
   out.coneCos = coneCos;
   return out;
 }
+
+/**
+ * True when an entire circumferential span `[s0, s1]` lies strictly inside a single O'Neill
+ * Option B transparent window strip (`p = fract(sNorm * bandPairs) >= 0.5`).
+ */
+export function isGroundCoverSpanStrictlyInOneillWindow(
+  s0: number,
+  s1: number,
+  circumferenceM: number,
+  bandPairs: number,
+): boolean {
+  if (
+    !Number.isFinite(bandPairs) ||
+    bandPairs <= 0 ||
+    !Number.isFinite(circumferenceM) ||
+    !(circumferenceM > 0) ||
+    !Number.isFinite(s0) ||
+    !Number.isFinite(s1)
+  ) {
+    return false;
+  }
+  const span = s1 - s0;
+  if (!(span >= 0)) return false;
+  const stripWidthM = circumferenceM / (2 * bandPairs);
+  if (span >= stripWidthM) return false;
+  const p0 = floorMod((floorMod(s0, circumferenceM) / circumferenceM) * bandPairs, 1);
+  const pSpan = (span / circumferenceM) * bandPairs;
+  return p0 >= 0.5 && p0 + pSpan <= 1.0;
+}

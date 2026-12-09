@@ -107,6 +107,54 @@ function safeSend(ws: DoWebSocketLike, payload: string | Uint8Array): void {
   }
 }
 
+const VIRTUAL_AGENTS_STORAGE_KEY = 'presence:virtualAgents:v1';
+
+interface PersistedVirtualAgentsSnapshot {
+  readonly v: 1;
+  readonly nextEntityId: number;
+  readonly agents: readonly VirtualAgentSession[];
+}
+
+type OptionalAlarmDeleteStorage = NonNullable<DoStateLike['storage']> & {
+  deleteAlarm?: () => Promise<void>;
+};
+
+type OptionalBlockConcurrencyState = DoStateLike & {
+  blockConcurrencyWhile?: <T>(callback: () => Promise<T>) => Promise<T>;
+};
+
+function isValidEntityId(v: unknown): v is number {
+  return typeof v === 'number' && Number.isSafeInteger(v) && v >= 1 && v <= 0xffff;
+}
+
+function isValidPersistedVirtualAgent(raw: unknown): raw is VirtualAgentSession {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return false;
+  const r = raw as Record<string, unknown>;
+  if (!isValidEntityId(r.entityId)) return false;
+  const validAuthor = validatePresenceAuthor(r.authorId, 'agent');
+  if (!validAuthor || validAuthor.authorId !== r.authorId) return false;
+  if (r.form !== 'explorer' && r.form !== 'flycycle' && r.form !== 'ship') return false;
+  if (typeof r.lastPoseAtMs !== 'number' || !Number.isFinite(r.lastPoseAtMs)) return false;
+  if (typeof r.expiresAtMs !== 'number' || !Number.isFinite(r.expiresAtMs)) return false;
+  if (
+    typeof r.simTick !== 'number' ||
+    !Number.isSafeInteger(r.simTick) ||
+    r.simTick < 0 ||
+    r.simTick > 0xffffffff
+  ) {
+    return false;
+  }
+  if (typeof r.pose !== 'object' || r.pose === null || Array.isArray(r.pose)) return false;
+  const p = r.pose as PosePacket;
+  if (p.actorKind !== 'agent' || p.entityId !== r.entityId) return false;
+  try {
+    encodePosePacket(p);
+  } catch {
+    return false;
+  }
+  return true;
+}
+
 /**
  * Durable Object owning one seam-free Level-5 (`2,048 m × 2,048 m`) shared-world shard
  * (`id = v1:<ringKey>:<wrappedRs>:<ru>`).
@@ -119,11 +167,21 @@ export class RegionShardDO {
   #nextEntityId = 1;
   readonly #actors = new Map<number, ActorRuntimeState>();
   readonly #virtualAgents = new Map<string, VirtualAgentSession>();
+  #hydrated = false;
+  #hydratingPromise: Promise<void> | null = null;
+  #dirtyWhileUnhydrated = false;
+  readonly #removedWhileUnhydrated = new Set<string>();
+  #persistChain: Promise<void> = Promise.resolve();
+  #alarmArmed = false;
 
   constructor(state: DoStateLike, opts: RegionShardDoOptions = {}) {
     this.#state = state;
     this.#now = opts.now ?? (() => Date.now());
     if (opts.createSocketPair) this.#createSocketPair = opts.createSocketPair;
+    const blockConcurrency = (this.#state as OptionalBlockConcurrencyState).blockConcurrencyWhile;
+    if (typeof blockConcurrency === 'function') {
+      void blockConcurrency.call(this.#state, () => this.#ensureHydrated());
+    }
   }
 
   /** Allocates the next unused `u16` entityId across attached WebSockets and active virtual agents. */
@@ -163,24 +221,108 @@ export class RegionShardDO {
     return st;
   }
 
+  #ensureHydrated(): Promise<void> {
+    if (this.#hydrated) return Promise.resolve();
+    if (!this.#hydratingPromise) {
+      this.#hydratingPromise = this.#loadFromStorage().catch((err) => {
+        this.#hydratingPromise = null;
+        throw err;
+      });
+    }
+    return this.#hydratingPromise;
+  }
+
+  async #loadFromStorage(): Promise<void> {
+    const storage = this.#state.storage;
+    if (!storage) {
+      this.#hydrated = true;
+      return;
+    }
+    const raw = await storage.get<unknown>(VIRTUAL_AGENTS_STORAGE_KEY);
+    if (typeof raw === 'object' && raw !== null && !Array.isArray(raw)) {
+      const snap = raw as Partial<PersistedVirtualAgentsSnapshot>;
+      if (snap.v === 1) {
+        if (!this.#dirtyWhileUnhydrated && isValidEntityId(snap.nextEntityId)) {
+          this.#nextEntityId = snap.nextEntityId;
+        }
+        if (Array.isArray(snap.agents)) {
+          for (const entry of snap.agents) {
+            if (!isValidPersistedVirtualAgent(entry)) continue;
+            if (this.#removedWhileUnhydrated.has(entry.authorId)) continue;
+            const local = this.#virtualAgents.get(entry.authorId);
+            if (!local || entry.lastPoseAtMs > local.lastPoseAtMs) {
+              this.#virtualAgents.set(entry.authorId, entry);
+            }
+          }
+        }
+      }
+    }
+    this.#removedWhileUnhydrated.clear();
+    this.#hydrated = true;
+    if (this.#virtualAgents.size > 0) {
+      this.#scheduleAgentExpiryAlarm();
+    }
+    if (this.#dirtyWhileUnhydrated) {
+      this.#dirtyWhileUnhydrated = false;
+      this.#enqueuePersist();
+      await this.#flushPersist();
+    }
+  }
+
+  #schedulePersistVirtualAgents(): void {
+    this.#scheduleAgentExpiryAlarm();
+    if (!this.#state.storage) return;
+    if (!this.#hydrated) {
+      this.#dirtyWhileUnhydrated = true;
+      void this.#ensureHydrated();
+      return;
+    }
+    this.#enqueuePersist();
+  }
+
+  #enqueuePersist(): void {
+    const run = async (): Promise<void> => {
+      const storage = this.#state.storage;
+      if (!storage) return;
+      const snapshot: PersistedVirtualAgentsSnapshot = {
+        v: 1,
+        nextEntityId: this.#nextEntityId,
+        agents: Array.from(this.#virtualAgents.values()),
+      };
+      await storage.put(VIRTUAL_AGENTS_STORAGE_KEY, snapshot);
+    };
+    this.#persistChain = this.#persistChain.then(run, run);
+  }
+
+  async #flushPersist(): Promise<void> {
+    await this.#persistChain;
+  }
+
   /**
    * Handles HTTP upgrade (`Upgrade: websocket`), `GET /status`, `POST /internal/agent-pose`,
    * and `POST /internal/agent-leave`.
    * For Node unit tests without `WebSocketPair`, inject `opts.createSocketPair` or use `attachSocket()`.
    */
   async fetch(request: Request): Promise<Response> {
+    await this.#ensureHydrated();
     const url = new URL(request.url);
     if (url.pathname === '/status') {
       if (request.method !== 'GET') return methodNotAllowed('GET');
-      return noStoreJson(this.getStatus());
+      const status = this.getStatus();
+      await this.#flushPersist();
+      return noStoreJson(status);
     }
     if (url.pathname === INTERNAL_AGENT_POSE_PATH) {
       if (request.method !== 'POST') return methodNotAllowed('POST');
-      return this.#handleInternalAgentPose(request);
+      const res = await this.#handleInternalAgentPose(request);
+      await this.#flushPersist();
+      return res;
     }
     if (url.pathname === INTERNAL_AGENT_LEAVE_PATH) {
       if (request.method !== 'POST') return methodNotAllowed('POST');
-      return this.#handleInternalAgentLeave(request);
+      const res = await this.#handleInternalAgentLeave(request);
+      await this.#flushPersist();
+      return res;
     }
 
     const upgrade = (request.headers.get('upgrade') ?? '').toLowerCase();
@@ -229,6 +371,7 @@ export class RegionShardDO {
       server.close(1013, 'shard capacity reached');
       return noStoreJson({ error: 'shard capacity reached' }, 503);
     }
+    await this.#flushPersist();
 
     const ResInit = { status: 101, webSocket: client } as ResponseInit & { webSocket: unknown };
     return new Response(null, ResInit);
@@ -256,6 +399,7 @@ export class RegionShardDO {
     this.#state.acceptWebSocket(ws, [opts.actorKind]);
     ws.serializeAttachment(attachment);
     this.#actorState(entityId);
+    this.#schedulePersistVirtualAgents();
     safeSend(
       ws,
       JSON.stringify({
@@ -361,6 +505,18 @@ export class RegionShardDO {
       dtS,
     );
 
+    let encoded: Uint8Array;
+    try {
+      encoded = encodePosePacket(clampedPose);
+    } catch {
+      return {
+        ok: false,
+        status: 400,
+        code: 'invalid_input',
+        error: 'pose coordinates or kinematics outside binary packet bounds',
+      };
+    }
+
     const expiresAtMs = nowMs + HEADLESS_AGENT_TTL_MS;
     if (existing) {
       existing.form = input.form;
@@ -380,8 +536,7 @@ export class RegionShardDO {
       });
     }
 
-    this.#scheduleAgentExpiryAlarm();
-    const encoded = encodePosePacket(clampedPose);
+    this.#schedulePersistVirtualAgents();
     const broadcastedTo = this.#broadcastPose({ entityId, actorKind: 'agent' }, encoded, nowMs);
 
     return {
@@ -404,9 +559,12 @@ export class RegionShardDO {
     if (!valid) return false;
     const existing = this.#virtualAgents.get(valid.authorId);
     if (!existing) return false;
+    if (!this.#hydrated) {
+      this.#removedWhileUnhydrated.add(valid.authorId);
+    }
     this.#virtualAgents.delete(valid.authorId);
     this.#broadcastVirtualAgentLeft(existing.entityId);
-    this.#scheduleAgentExpiryAlarm();
+    this.#schedulePersistVirtualAgents();
     return true;
   }
 
@@ -418,6 +576,9 @@ export class RegionShardDO {
     const expiredEntityIds: number[] = [];
     for (const [authorId, session] of this.#virtualAgents.entries()) {
       if (nowMs >= session.expiresAtMs) {
+        if (!this.#hydrated) {
+          this.#removedWhileUnhydrated.add(authorId);
+        }
         this.#virtualAgents.delete(authorId);
         expiredEntityIds.push(session.entityId);
       }
@@ -426,14 +587,16 @@ export class RegionShardDO {
       this.#broadcastVirtualAgentLeft(entityId);
     }
     if (expiredEntityIds.length > 0) {
-      this.#scheduleAgentExpiryAlarm();
+      this.#schedulePersistVirtualAgents();
     }
     return expiredEntityIds;
   }
 
   /** Cloudflare Durable Object alarm handler for automatic 15-second headless agent TTL expiry. */
   async alarm(): Promise<void> {
+    await this.#ensureHydrated();
     this.sweepExpiredAgents(this.#now());
+    await this.#flushPersist();
   }
 
   async #handleInternalAgentPose(request: Request): Promise<Response> {
@@ -499,8 +662,8 @@ export class RegionShardDO {
   }
 
   #scheduleAgentExpiryAlarm(): void {
-    const setAlarm = this.#state.storage?.setAlarm;
-    if (typeof setAlarm !== 'function') return;
+    const storage = this.#state.storage as OptionalAlarmDeleteStorage | undefined;
+    if (!storage) return;
     let earliest: number | null = null;
     for (const session of this.#virtualAgents.values()) {
       if (earliest === null || session.expiresAtMs < earliest) {
@@ -508,7 +671,15 @@ export class RegionShardDO {
       }
     }
     if (earliest !== null) {
-      void setAlarm.call(this.#state.storage, earliest);
+      if (typeof storage.setAlarm === 'function') {
+        this.#alarmArmed = true;
+        void storage.setAlarm(earliest);
+      }
+    } else if (this.#alarmArmed) {
+      this.#alarmArmed = false;
+      if (typeof storage.deleteAlarm === 'function') {
+        void storage.deleteAlarm();
+      }
     }
   }
 

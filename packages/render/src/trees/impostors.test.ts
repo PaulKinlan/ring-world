@@ -1,5 +1,6 @@
 // CPU unit tests for the 8 azimuth x 2 elevation (128 px tile) impostor atlas layout and bake scheduler.
 import { describe, expect, it } from 'vitest';
+import cullWgsl from './cull.wgsl?raw';
 import impostorBakeWgsl from './impostor-bake.wgsl?raw';
 import impostorDrawWgsl from './impostor-draw.wgsl?raw';
 import {
@@ -219,11 +220,15 @@ describe('impostor atlas layout math', () => {
     expect(impostorBakeWgsl).toContain('bake.dims.x,');
     expect(impostorBakeWgsl).toContain('bake.dims.y,');
     expect(impostorBakeWgsl).not.toContain('shadeTreeVertexAlbedo(');
-    // impostor-draw.wgsl guards straight-down atan2(0,0) and eager-select hLen division (#1704).
-    expect(impostorDrawWgsl).toContain(
+    // Per-instance impostor azimuth selection in cull.wgsl guards straight-down atan2(0,0),
+    // impostor-draw.wgsl guards eager-select hLen division (#1704) and consumes precomputed visibleAux (#736).
+    expect(cullWgsl).toContain(
       'select(0.0, atan2(localViewDir.y, select(1.0, localViewDir.x, hasAz)), hasAz)',
     );
     expect(impostorDrawWgsl).toContain('let safeHLen = max(hLen, 1e-4);');
+    expect(impostorDrawWgsl).toContain('visibleAux[IMP_AUX_OFFSET');
+    expect(TREE_LIGHTING_WGSL).toContain('if (isLeaf >= 1.0)');
+    expect(TREE_LIGHTING_WGSL).toContain('if (isLeaf <= 0.0)');
 
     // Verify the exact WGSL formula produces organic contrast and stays finite at origin (0,0,0).
     const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));

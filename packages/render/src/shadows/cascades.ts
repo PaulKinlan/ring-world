@@ -27,6 +27,7 @@
 // Everything is written into arrays the caller owns: nothing here allocates per call.
 import type { QualityLevel } from '@arcward/core';
 import { MAX_CASCADES, SHADOW_UNIFORM_OFFSETS } from './layout.ts';
+import { tryComputeCascadesWasm } from './wasm/runtime.ts';
 
 /** How far from the camera cascade shadows reach, metres. Beyond it only the height field shades. */
 export const SHADOW_DISTANCE_M: Readonly<Record<QualityLevel, number>> = {
@@ -58,6 +59,19 @@ export const CASTER_REACH_M = 1000;
  * so that a small change of field of view or aspect does not change the texel size.
  */
 export const RADIUS_STEPS_PER_OCTAVE = 8;
+
+// Exact IEEE-754 f64 values of 2^(r / 8) for r = 0..7, matching `cascades-kernel.wat` so
+// `cascadeRadius` is bit-identical across arm64 and x86-64 (no 1-ULP libm `pow` drift).
+const RADIUS_OCTAVE_MANTISSA = [
+  1.0,
+  1.0905077326652577,
+  1.189207115002721,
+  1.2968395546510096,
+  Math.SQRT2,
+  1.5422108254079407,
+  1.681792830507429,
+  1.8340080864093424,
+] as const;
 
 /**
  * The distances at which `count` cascades end: the usual blend of geometric and equal
@@ -116,6 +130,9 @@ export function cascadeRadius(radiusM: number, mapSize: number): number {
   // The small bias keeps a radius that is already on a step from being pushed to the next
   // one by rounding in log2.
   const step = Math.ceil(Math.log2(padded) * RADIUS_STEPS_PER_OCTAVE - 1e-9);
+  if (Number.isSafeInteger(step) && step >= -8176 && step <= 8183) {
+    return (RADIUS_OCTAVE_MANTISSA[step & 7] as number) * 2 ** (step >> 3);
+  }
   return 2 ** (step / RADIUS_STEPS_PER_OCTAVE);
 }
 
@@ -233,6 +250,25 @@ function mod(x: number, m: number): number {
  * carries the map size.
  */
 export function computeCascades(
+  input: CascadeInput,
+  uniforms: Float32Array,
+  frame?: CascadeFrame,
+): number {
+  const O = SHADOW_UNIFORM_OFFSETS;
+  const wasmCount = tryComputeCascadesWasm(
+    input,
+    uniforms,
+    O.cascadeViewProj,
+    O.cascadeFar,
+    O.cascadeInfo,
+    frame,
+  );
+  if (wasmCount >= 0) return wasmCount;
+  return computeCascadesTs(input, uniforms, frame);
+}
+
+/** Pure TypeScript reference implementation of `computeCascades` (fallback when Wasm is inactive). */
+export function computeCascadesTs(
   input: CascadeInput,
   uniforms: Float32Array,
   frame?: CascadeFrame,

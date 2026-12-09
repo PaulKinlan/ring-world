@@ -1,0 +1,347 @@
+import { PASS_ORDER, type RingSpec } from '@arcward/core';
+import { describe, expect, it } from 'vitest';
+import { debugRing } from '../debug/ring.ts';
+import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { SKY_PASS_ORDER } from '../sky/pass.ts';
+import {
+  computeNoctilucentEclipseBell,
+  computeNoctilucentTwilightBell,
+  createNoctilucentPackScratch,
+  NOCTILUCENT_DAYLIGHT_SKIP_SUN_Z,
+  NOCTILUCENT_MAX_HDR_CAP,
+  NOCTILUCENT_MIN_AIR_DENSITY,
+  NOCTILUCENT_NIGHT_SKIP_SUN_Z,
+  NOCTILUCENT_UNIFORM_FLOATS,
+  type NoctilucentSkipReason,
+  packNoctilucentUniformsInto,
+} from './model.ts';
+import createNoctilucentPass, {
+  flag,
+  NOCTILUCENT_PASS_ORDER,
+  NOCTILUCENT_SHADER_WGSL,
+  type NoctilucentPass,
+} from './pass.ts';
+
+function makeMockGpuHarness() {
+  let writeBufferCalls = 0;
+  let drawCalls = 0;
+  let beginPassCalls = 0;
+  const fakeDevice = {
+    createShaderModule: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createRenderPipelineAsync: async () => ({}),
+    createBuffer: () => ({ destroy: () => {} }),
+    createBindGroup: () => ({}),
+    queue: {
+      writeBuffer: () => {
+        writeBufferCalls++;
+      },
+    },
+  } as unknown as GPUDevice;
+
+  const makeCtx = (
+    opts: { timeS?: number; yaw?: number; pitch?: number; sharedHasDepth?: boolean } = {},
+  ) =>
+    ({
+      view: {
+        ts0: 0,
+        s: 0,
+        u: 0,
+        h: 180,
+        yaw: opts.yaw ?? 0,
+        pitch: opts.pitch ?? 0.2,
+        fovRad: 1.2,
+      },
+      timeS: opts.timeS ?? 0,
+      width: 1920,
+      height: 1080,
+      frameUniforms: {} as GPUBuffer,
+      depthView: {} as GPUTextureView,
+      colorView: {} as GPUTextureView,
+      encoder: {
+        beginRenderPass: () => {
+          beginPassCalls++;
+          return {
+            setPipeline: () => {},
+            setBindGroup: () => {},
+            draw: () => {
+              drawCalls++;
+            },
+            end: () => {},
+          };
+        },
+      },
+      sharedColorPass: opts.sharedHasDepth
+        ? {
+            hasDepth: true,
+            hasReadOnlyDepth: true,
+            encoder: {
+              setViewport: () => {},
+              setScissorRect: () => {},
+              setPipeline: () => {},
+              setBindGroup: () => {},
+              draw: () => {
+                drawCalls++;
+              },
+            },
+          }
+        : undefined,
+    }) as unknown as Parameters<NoctilucentPass['encode']>[0];
+
+  return {
+    fakeDevice,
+    makeCtx,
+    getCounts: () => ({ writeBufferCalls, drawCalls, beginPassCalls }),
+    resetCounts: () => {
+      writeBufferCalls = 0;
+      drawCalls = 0;
+      beginPassCalls = 0;
+    },
+  };
+}
+
+describe('NoctilucentPass (Node unit)', () => {
+  it('auto-discovers behind ?flags=noctilucent at order 266 after sky and before water/atmosphere', () => {
+    const all = discoverPasses();
+    const entry = all.find((p) => p.id === 'noctilucent');
+    expect(entry).toBeDefined();
+    expect(entry?.module.flag).toBe(flag);
+    expect(NOCTILUCENT_PASS_ORDER).toBe(SKY_PASS_ORDER + 6);
+    expect(NOCTILUCENT_PASS_ORDER).toBeGreaterThan(SKY_PASS_ORDER);
+    expect(NOCTILUCENT_PASS_ORDER).toBeLessThan(PASS_ORDER.water);
+    expect(NOCTILUCENT_PASS_ORDER).toBeLessThan(PASS_ORDER.atmosphere);
+    expect(enabledPasses(all, new Set()).some((p) => p.id === 'noctilucent')).toBe(false);
+    expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'noctilucent')).toBe(true);
+  });
+
+  it('computes twilight/eclipse bells, left-handed camRight, Option B cylinder support, fast-skips, and 0-byte reducedMotion freeze', () => {
+    // Twilight elevation bell: peaks in blue hour (-0.07), strictly 0 in daylight and deep midnight.
+    expect(computeNoctilucentTwilightBell(-0.07)).toBeGreaterThan(0.8);
+    expect(computeNoctilucentTwilightBell(0.02)).toBeGreaterThan(0.1);
+    expect(computeNoctilucentTwilightBell(NOCTILUCENT_DAYLIGHT_SKIP_SUN_Z + 0.01)).toBe(0);
+    expect(computeNoctilucentTwilightBell(NOCTILUCENT_NIGHT_SKIP_SUN_Z - 0.01)).toBe(0);
+
+    // Shadow-square eclipse penumbra bell.
+    expect(computeNoctilucentEclipseBell(0.22)).toBeGreaterThan(0.8);
+    expect(computeNoctilucentEclipseBell(0.85)).toBe(0);
+    expect(computeNoctilucentEclipseBell(0.01)).toBe(0);
+
+    const ring = debugRing();
+    const vacuumRing: RingSpec = {
+      ...ring,
+      atmosphere: { ...ring.atmosphere, density: NOCTILUCENT_MIN_AIR_DENSITY },
+    };
+    const oneillEnclosed: RingSpec = {
+      ...ring,
+      ends: 'caps',
+      light: {
+        kind: 'artificial',
+        artificial: { kind: 'axis-line', dayLengthS: 86_400, phase: 0, condition: 1 },
+      },
+    };
+    const oneillBanded: RingSpec = {
+      ...ring,
+      ends: 'caps',
+      bands: 6,
+    };
+
+    const uniforms = new Float32Array(NOCTILUCENT_UNIFORM_FLOATS);
+    const scratch = createNoctilucentPackScratch();
+    const res = {
+      skip: false,
+      reason: 'ok' as NoctilucentSkipReason,
+      intensity: 0,
+      sunZ: 0,
+    };
+    const baseView = { ts0: 0, s: 0, u: 0, h: 150, yaw: 0, pitch: 0.22, fovRad: 1.2 };
+    const twilightSun = [Math.cos(-0.07), 0, Math.sin(-0.07)] as const;
+
+    // 1. Airless skip.
+    packNoctilucentUniformsInto(
+      uniforms,
+      vacuumRing,
+      baseView,
+      1920,
+      1080,
+      10,
+      false,
+      scratch,
+      { sunDir: twilightSun },
+      res,
+    );
+    expect(res.skip).toBe(true);
+    expect(res.reason).toBe('vacuum');
+
+    // 2. Bright daylight skip (sunDir.z > 0.09).
+    packNoctilucentUniformsInto(
+      uniforms,
+      ring,
+      baseView,
+      1920,
+      1080,
+      10,
+      false,
+      scratch,
+      { sunDir: [0.85, 0, 0.52] },
+      res,
+    );
+    expect(res.skip).toBe(true);
+    expect(res.reason).toBe('daylight');
+
+    // 3. Deep midnight skip (sunDir.z < -0.24).
+    packNoctilucentUniformsInto(
+      uniforms,
+      ring,
+      baseView,
+      1920,
+      1080,
+      10,
+      false,
+      scratch,
+      { sunDir: [0.85, 0, -0.52] },
+      res,
+    );
+    expect(res.skip).toBe(true);
+    expect(res.reason).toBe('deep-night');
+
+    // 4. Enclosed Option A cylinder skips, while Option B banded cylinder (bands = 6) packs cleanly!
+    packNoctilucentUniformsInto(
+      uniforms,
+      oneillEnclosed,
+      baseView,
+      1920,
+      1080,
+      10,
+      false,
+      scratch,
+      { sunDir: twilightSun },
+      res,
+    );
+    expect(res.skip).toBe(true);
+    expect(res.reason).toBe('cylinder-enclosed');
+
+    packNoctilucentUniformsInto(
+      uniforms,
+      oneillBanded,
+      baseView,
+      1920,
+      1080,
+      10,
+      false,
+      scratch,
+      { sunDir: twilightSun },
+      res,
+    );
+    expect(res.skip).toBe(false);
+    expect(res.reason).toBe('ok');
+
+    // 5. Active blue-hour pack: verify left-handed camRight = (0, 1, 0) at yaw = 0, HDR cap <= 0.32,
+    //    and exact 0-byte reducedMotion freeze across advancing timeS.
+    packNoctilucentUniformsInto(
+      uniforms,
+      ring,
+      baseView,
+      1920,
+      1080,
+      15.5,
+      true,
+      scratch,
+      { sunDir: twilightSun },
+      res,
+    );
+    expect(res.skip).toBe(false);
+    expect(res.reason).toBe('ok');
+    expect(uniforms[4]).toBeCloseTo(0, 6);
+    expect(uniforms[5]).toBeCloseTo(1, 6);
+    expect(uniforms[6]).toBeCloseTo(0, 6);
+    expect(uniforms[11]).toBe(0);
+    expect(uniforms[17]).toBeLessThanOrEqual(NOCTILUCENT_MAX_HDR_CAP);
+    const snap = new Uint8Array(uniforms.buffer.slice(0));
+
+    packNoctilucentUniformsInto(
+      uniforms,
+      ring,
+      baseView,
+      1920,
+      1080,
+      890.2,
+      true,
+      scratch,
+      { sunDir: twilightSun },
+      res,
+    );
+    expect(new Uint8Array(uniforms.buffer)).toEqual(snap);
+  });
+
+  it('fast-skips with 0 GPU work in daylight/midnight/inactive, coalesces into sharedColorPass, and audits WGSL', async () => {
+    expect(NOCTILUCENT_SHADER_WGSL).toContain('fn vs(');
+    expect(NOCTILUCENT_SHADER_WGSL).toContain('fn fs(');
+    expect(NOCTILUCENT_SHADER_WGSL).toContain('nlcWave');
+    expect(NOCTILUCENT_SHADER_WGSL).not.toContain('pow(');
+    expect(NOCTILUCENT_SHADER_WGSL).not.toMatch(/\b(dpdx|dpdy|fwidth)\b/);
+
+    const pass = createNoctilucentPass() as NoctilucentPass;
+    pass.encode({} as never);
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+
+    const ring = debugRing();
+    const harness = makeMockGpuHarness();
+    await pass.init(harness.fakeDevice, ring);
+
+    // Bright daylight -> 0-draw fast-skip.
+    pass.setDebugOverride({ sunDir: [0.5, 0, 0.866] });
+    pass.encode(harness.makeCtx());
+    expect(pass.lastSkipReason).toBe('daylight');
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(harness.getCounts()).toEqual({ writeBufferCalls: 0, drawCalls: 0, beginPassCalls: 0 });
+
+    // Deep midnight -> 0-draw fast-skip.
+    pass.setDebugOverride({ sunDir: [0.5, 0, -0.866] });
+    pass.encode(harness.makeCtx());
+    expect(pass.lastSkipReason).toBe('deep-night');
+    expect(harness.getCounts()).toEqual({ writeBufferCalls: 0, drawCalls: 0, beginPassCalls: 0 });
+
+    // Blue-hour twilight with sharedColorPass.hasDepth -> coalesces with 0 extra render passes.
+    pass.setDebugOverride({ sunDir: [Math.cos(-0.07), 0, Math.sin(-0.07)] });
+    pass.encode(harness.makeCtx({ sharedHasDepth: true }));
+    expect(pass.lastSkipReason).toBe('ok');
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(harness.getCounts().drawCalls).toBe(1);
+    expect(harness.getCounts().beginPassCalls).toBe(0);
+
+    // Inactive -> 0-draw skip.
+    harness.resetCounts();
+    pass.setActive(false);
+    pass.encode(harness.makeCtx({ sharedHasDepth: true }));
+    expect(pass.lastSkipReason).toBe('inactive');
+    expect(harness.getCounts()).toEqual({ writeBufferCalls: 0, drawCalls: 0, beginPassCalls: 0 });
+
+    // Lifecycle & mid-init destroy cancellation.
+    pass.destroy();
+    pass.destroy();
+
+    let triggerResolve: () => void = () => {};
+    const slowDevice = {
+      createShaderModule: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipelineAsync: () =>
+        new Promise<Record<string, unknown>>((resolve) => {
+          triggerResolve = () => resolve({});
+        }),
+      createBuffer: () => ({ destroy: () => {} }),
+      createBindGroup: () => ({}),
+    } as unknown as GPUDevice;
+
+    const initPromise = pass.init(slowDevice, ring);
+    pass.destroy();
+    triggerResolve();
+    await initPromise;
+    pass.encode(harness.makeCtx());
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+  });
+});

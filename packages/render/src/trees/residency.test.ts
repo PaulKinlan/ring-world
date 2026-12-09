@@ -23,6 +23,8 @@ import { debugRing } from '../debug/ring.ts';
 import type { TileJobClient } from '../terrain/stream.ts';
 import {
   createPlantSelectScratch,
+  isPlantSpanStrictlyInOneillLand,
+  isPlantSpanStrictlyInOneillWindow,
   PACKED_TREE_INSTANCE_BYTES,
   PACKED_TREE_INSTANCE_U32S,
   PlantResidency,
@@ -437,5 +439,119 @@ describe('PlantResidency streaming order and upload budget', () => {
     expect(draws).toHaveLength(1);
     expect(draws[0]?.selected.keyStr).toBe('2/16/0');
     expect(residency.pool.evictions).toBe(1);
+  });
+
+  it('excludes O’Neill Option B window strips in selectPlantTilesInto and packPlantTile while keeping land & Option A intact', () => {
+    const bandedRing: RingSpec = {
+      ...debugRing(),
+      radiusM: 3_200,
+      widthM: 32_000,
+      circumferenceM: 20_480, // 80 level-2 (256 m) tiles; 3 pairs -> 3,413.33 m per 60 deg strip
+      ends: 'caps',
+      bands: 6,
+      generator: 'oneill-banded-v1',
+    };
+    const optionARing: RingSpec = {
+      ...bandedRing,
+      bands: 1,
+      generator: 'oneill-habitat-v1',
+    };
+    const C = bandedRing.circumferenceM;
+
+    // Pure span predicates: Strip 0 Land [0, 3413.33), Strip 1 Window [3413.33, 6826.67).
+    expect(isPlantSpanStrictlyInOneillWindow(4_096, 4_352, C, 0)).toBe(false);
+    expect(isPlantSpanStrictlyInOneillLand(4_096, 4_352, C, 0)).toBe(true);
+    expect(isPlantSpanStrictlyInOneillWindow(1_024, 1_280, C, 3)).toBe(false);
+    expect(isPlantSpanStrictlyInOneillLand(1_024, 1_280, C, 3)).toBe(true);
+    expect(isPlantSpanStrictlyInOneillWindow(4_096, 4_352, C, 3)).toBe(true);
+    expect(isPlantSpanStrictlyInOneillLand(4_096, 4_352, C, 3)).toBe(false);
+    // Tile ts = 13 covers [3328, 3584) straddling p = 0.5 at 3413.33 m -> neither pure window nor pure land.
+    expect(isPlantSpanStrictlyInOneillWindow(13 * 256, 14 * 256, C, 3)).toBe(false);
+    expect(isPlantSpanStrictlyInOneillLand(13 * 256, 14 * 256, C, 3)).toBe(false);
+
+    // Tile selection around the p = 0.5 boundary (s = 3,413.33 m, ts0 = 53, s = 21.33 m):
+    const scratch = createPlantSelectScratch();
+    const bandedCount = selectPlantTilesInto(
+      {
+        ring: bandedRing,
+        cam: { ts0: 53, s: 21.3333, u: 0, h: 12 },
+        maxDistM: 1_500,
+        yaw: 0,
+        pitch: 0,
+        fovRad: 1.2,
+        aspect: 16 / 9,
+        frustumCull: false,
+      },
+      scratch,
+    );
+    expect(bandedCount).toBeGreaterThan(0);
+    let sawBoundaryTile = false;
+    for (let i = 0; i < bandedCount; i++) {
+      const sel = scratch.tiles[i];
+      if (!sel) continue;
+      const s0 = sel.key.ts * 256;
+      expect(isPlantSpanStrictlyInOneillWindow(s0, s0 + 256, C, 3)).toBe(false);
+      if (sel.key.ts === 13 && sel.key.tu === 0) sawBoundaryTile = true;
+    }
+    expect(sawBoundaryTile).toBe(true);
+
+    // Option A selects strictly more tiles (including the window-zone tiles ts = 14..18).
+    const optACount = selectPlantTilesInto(
+      {
+        ring: optionARing,
+        cam: { ts0: 53, s: 21.3333, u: 0, h: 12 },
+        maxDistM: 1_500,
+        yaw: 0,
+        pitch: 0,
+        fovRad: 1.2,
+        aspect: 16 / 9,
+        frustumCull: false,
+      },
+      scratch,
+    );
+    expect(optACount).toBeGreaterThan(bandedCount);
+
+    // packPlantTile on boundary-straddling tile ts = 13 [3328, 3584) with 2 land trees + 2 window trees:
+    const instances = new Float32Array(4 * PLANT_INSTANCE_FLOATS);
+    const setTree = (idx: number, ds: number) => {
+      const o = idx * PLANT_INSTANCE_FLOATS;
+      instances[o + PLANT_FIELD.ds] = ds;
+      instances[o + PLANT_FIELD.du] = 64;
+      instances[o + PLANT_FIELD.h] = 10;
+      instances[o + PLANT_FIELD.yaw] = 0.5;
+      instances[o + PLANT_FIELD.scale] = 1.2;
+      instances[o + PLANT_FIELD.species] = 0;
+      instances[o + PLANT_FIELD.variant] = 0;
+      instances[o + PLANT_FIELD.tint] = 0.5;
+    };
+    setTree(0, 20); // worldS = 3348 < 3413.33 -> Land (keep)
+    setTree(1, 70); // worldS = 3398 < 3413.33 -> Land (keep)
+    setTree(2, 120); // worldS = 3448 >= 3413.33 -> Window (drop)
+    setTree(3, 220); // worldS = 3548 >= 3413.33 -> Window (drop)
+    const straddleTile: PlantTile = {
+      ringKey: 'w:banded',
+      key: { level: PLANT_TILE_LEVEL, ts: 13, tu: 0 },
+      count: 4,
+      instances,
+    };
+    const out = new Uint32Array(16 * PACKED_TREE_INSTANCE_U32S);
+    const slotOf = () => 0;
+    const unfiltered = packPlantTile(straddleTile, out, slotOf, null);
+    expect(unfiltered.count).toBe(4);
+    const filtered = packPlantTile(straddleTile, out, slotOf, { circumferenceM: C, bandPairs: 3 });
+    expect(filtered.count).toBe(2);
+    expect(unpackPlantInstance(out, 0).ds).toBeCloseTo(20, 1);
+    expect(unpackPlantInstance(out, 1).ds).toBeCloseTo(70, 1);
+
+    // Pure window tile ts = 16 [4096, 4352) packs to 0 instances in O(1).
+    const windowTile: PlantTile = {
+      ringKey: 'w:banded',
+      key: { level: PLANT_TILE_LEVEL, ts: 16, tu: 0 },
+      count: 4,
+      instances,
+    };
+    expect(packPlantTile(windowTile, out, slotOf, { circumferenceM: C, bandPairs: 3 }).count).toBe(
+      0,
+    );
   });
 });

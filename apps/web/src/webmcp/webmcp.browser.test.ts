@@ -5,10 +5,13 @@ import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import type { App } from '../app.ts';
 import { attachWebMcp } from './boot.ts';
+import { WEBMCP_WEATHER_EVENT } from './telemetry.ts';
 import type {
   ModelContextLike,
+  WebMcpEnvironmentTelemetryResponse,
   WebMcpObserveSurroundingsResponse,
   WebMcpPlanRouteResponse,
+  WebMcpPreviewWorldGeneratorResponse,
   WebMcpToolDefinition,
   WebMcpWorldGeneratorsResponse,
 } from './types.ts';
@@ -82,8 +85,8 @@ describe('webmcp v2 (Chromium)', () => {
     const ctrl = attachWebMcp(app, { modelContext, now: () => clockMs });
 
     try {
-      expect(ctrl.tools.length).toBe(9);
-      expect(registered.length).toBe(9);
+      expect(ctrl.tools.length).toBe(11);
+      expect(registered.length).toBe(11);
 
       const pill = document.querySelector('.aw-webmcp-pill') as HTMLElement | null;
       expect(pill).not.toBeNull();
@@ -112,11 +115,39 @@ describe('webmcp v2 (Chromium)', () => {
       const route = routeRes.structuredContent as WebMcpPlanRouteResponse;
       expect(route.warnings.some((w) => w.code === 'window_strip')).toBe(true);
       expect(route.recommendedMode).toBe('fly');
+      expect(route.minHeightM).toBeLessThanOrEqual(route.maxHeightM);
+
+      window.dispatchEvent(
+        new CustomEvent(WEBMCP_WEATHER_EVENT, {
+          detail: {
+            ringKey: 'island-three-banded',
+            precipKind: 'rain',
+            precipRate: 0.45,
+            windSpeedMps: 16,
+            stormCellDistM: 12_000,
+          },
+        }),
+      );
+      clockMs += 600;
+      const telRes = await ctrl.invoke('arcward_get_environment_telemetry');
+      expect(telRes.isError).toBeUndefined();
+      const tel = telRes.structuredContent as WebMcpEnvironmentTelemetryResponse;
+      expect(tel.habitat.isCylinder).toBe(true);
+      expect(tel.weather?.severity).toBe('watch');
+
+      clockMs += 600;
+      const prevRes = await ctrl.invoke('arcward_preview_world_generator', {
+        generator: 'oneill-banded-v1',
+        ends: 'caps',
+      });
+      expect(prevRes.isError).toBeUndefined();
+      const prev = prevRes.structuredContent as WebMcpPreviewWorldGeneratorResponse;
+      expect(prev.launchUrl).toContain('oneill-cylinder');
     } finally {
       ctrl.stop();
     }
 
-    expect(unregistered.length).toBe(9);
+    expect(unregistered.length).toBe(11);
     expect(document.querySelector('.aw-webmcp-pill')).toBeNull();
   });
 });

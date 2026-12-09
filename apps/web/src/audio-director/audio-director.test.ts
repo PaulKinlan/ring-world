@@ -1,9 +1,16 @@
 import {
   AUDIO_DIRECTOR_FLAG as CORE_AUDIO_DIRECTOR_FLAG,
   createAudioDirector,
+  emptyTraversalAudioParams,
+  emptyWeatherAudioParams,
   type HabitatAcousticsHandle,
   type HabitatAcousticsParams,
   habitatProfileFromRing,
+  type StormFrontAudioHandle,
+  type TraversalAudioHandle,
+  type TraversalAudioParams,
+  type TraversalCadenceInput,
+  type WeatherAudioParams,
 } from '@arcward/audio';
 import type { LightSample, RingPos, RingSpec, StarClass } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
@@ -16,12 +23,18 @@ import {
   AUDIO_DIRECTOR_HABITAT_BASE_GAIN,
   AUDIO_DIRECTOR_MUSIC_BASE_GAIN,
   AUDIO_DIRECTOR_STATUS_EVENT,
+  AUDIO_DIRECTOR_STORM_BASE_GAIN,
+  AUDIO_DIRECTOR_THUNDER_COOLDOWN_MS,
+  AUDIO_DIRECTOR_TRAVERSAL_BASE_GAIN,
   type AudioCaptionDetail,
   type AudioDirectorStatus,
   acousticCueToCaptionDetail,
+  classifyTraversalMode,
   createEclipseTracker,
   deriveHabitatBiomeMix,
   detectEclipseTransition,
+  extractStormWeatherSample,
+  resolveTraversalSurfaceForPose,
   ringSpecToHabitatRing,
   ringSpecToMusicSeed,
   shouldToggleAudioDirectorMute,
@@ -628,6 +641,517 @@ describe('apps/web/src/audio-director', () => {
     await new Promise((r) => setTimeout(r, 10));
     expect(fallbackCtrl.habitat).toBeNull();
     expect(fallbackCtrl.getStatus().habitat.active).toBe(false);
+    fallbackCtrl.stop();
+    director.dispose();
+  });
+
+  it('wires live traversal-audio into AudioDirector with 120 Hz-safe velocity, O’Neill metal mullions, glider/fly, vacuum, a11y & clean stop()', async () => {
+    const winTarget = new FakeEventTarget();
+    const docTarget = new FakeEventTarget();
+    const openSpec = makeSpec({
+      ends: 'rim',
+      radiusM: 3e9,
+      circumferenceM: 18_849_555_921,
+      oceanFraction: 0.4,
+      atmosphere: { density: 1, tintRGB: [0.6, 0.8, 1], haze: 0.2 },
+    });
+    const oneillBanded = makeSpec({
+      name: 'island-three-banded',
+      ends: 'caps',
+      bands: 6,
+      radiusM: 3_200,
+      widthM: 32_000,
+      circumferenceM: 20_480,
+      oceanFraction: 0.3,
+      atmosphere: { density: 0, tintRGB: [0.6, 0.8, 1], haze: 0 },
+    });
+    const harness = createFakeApp(openSpec);
+    const fakeCtx = {
+      state: 'running',
+      currentTime: 0,
+      destination: { label: 'dest' },
+      createGain: () => ({
+        gain: { value: 1 },
+        connect() {},
+        disconnect() {},
+      }),
+      resume: async () => {},
+    } as unknown as BaseAudioContext;
+    const director = createAudioDirector({ context: fakeCtx });
+
+    const paramUpdates: Array<Readonly<Partial<TraversalAudioParams>>> = [];
+    const cadenceCalls: TraversalCadenceInput[] = [];
+    let connectedDest: AudioNode | null = null;
+    let resetCalls = 0;
+    let stopCalls = 0;
+    let now = 1_000;
+
+    const ctrl = attachAudioDirector(harness.app, {
+      director,
+      win: winTarget as unknown as Window & Record<string, unknown>,
+      doc: docTarget as unknown as Document,
+      storage: null,
+      nowMs: () => now,
+      pollMs: 0,
+      lightMod: null,
+      worldgenMod: null,
+      startHabitat: null,
+      startTraversal: (_ctx, dest, opts) => {
+        connectedDest = dest;
+        if (opts.initialParams) paramUpdates.push({ ...opts.initialParams });
+        const handle: TraversalAudioHandle = {
+          ready: Promise.resolve(),
+          params: emptyTraversalAudioParams(),
+          setParams(patch) {
+            paramUpdates.push({ ...patch });
+          },
+          trigger() {},
+          advanceCadence(input) {
+            cadenceCalls.push(input);
+            return null;
+          },
+          reset() {
+            resetCalls++;
+          },
+          stats: async () => ({ blocks: 1, activeVoices: 0, aeroEnvelope: 0, peakAbs: 0 }),
+          stop() {
+            stopCalls++;
+          },
+        };
+        return handle;
+      },
+    });
+
+    ctrl.unlock();
+    await Promise.resolve();
+    expect(connectedDest).toBe(director.categoryInput('footsteps'));
+    expect(ctrl.getStatus().traversal.active).toBe(true);
+
+    // 1. Prime baseline at h = 12.5 m (agl ~ 0.5 m grounded), then sprint at ~9.5 m/s across 120 Hz (8 ms) frames!
+    harness.emitSim('view', {
+      type: 'view',
+      pos: { ts0: 0, s: 10, u: 0, h: 12.5 },
+      look: [0, 0],
+      mode: 'walk',
+      timeS: 1,
+    });
+    for (let i = 1; i <= 4; i++) {
+      now += 8;
+      harness.emitSim('view', {
+        type: 'view',
+        pos: { ts0: 0, s: 10 + i * 0.076, u: 0, h: 12.5 },
+        look: [0, 0],
+        mode: 'walk',
+        timeS: 1 + i * 0.008,
+      });
+    }
+    expect(ctrl.getStatus().traversal.mode).toBe('sprint');
+    expect(ctrl.getStatus().traversal.speedMps).toBeCloseTo(9.5, 0);
+    expect(cadenceCalls.length).toBeGreaterThanOrEqual(2);
+
+    // 2. Airborne glide descent -> 'glider' mode with negative verticalSpeedMps.
+    now += 40;
+    harness.emitSim('view', {
+      type: 'view',
+      pos: { ts0: 0, s: 11.1, u: 0, h: 42 },
+      look: [0.1, -0.1],
+      mode: 'walk',
+      timeS: 2,
+    });
+    now += 50;
+    harness.emitSim('view', {
+      type: 'view',
+      pos: { ts0: 0, s: 12.1, u: 0, h: 41.2 },
+      look: [0.2, -0.15],
+      mode: 'walk',
+      timeS: 2.05,
+    });
+    expect(ctrl.getStatus().traversal.mode).toBe('glider');
+    expect(ctrl.getStatus().traversal.grounded).toBe(false);
+    expect(ctrl.getStatus().traversal.verticalSpeedMps).toBeLessThan(-10);
+
+    // 3. Surface classification across O'Neill Option B metal mullions & Ringworld biomes.
+    expect(
+      resolveTraversalSurfaceForPose(oneillBanded, { ts0: 80, s: 0, u: 0, h: 5 }, 5, 0), // 5120 / 20480 = 0.25 -> window strip 1!
+    ).toBe('metal');
+    expect(resolveTraversalSurfaceForPose(openSpec, { ts0: 0, s: 0, u: 0, h: 1 }, 0.8, 0.2)).toBe(
+      'shallow_water',
+    );
+    expect(resolveTraversalSurfaceForPose(openSpec, { ts0: 0, s: 0, u: 0, h: 4 }, 4, 0)).toBe(
+      'sand',
+    );
+    expect(resolveTraversalSurfaceForPose(openSpec, { ts0: 0, s: 0, u: 0, h: 500 }, 500, 0)).toBe(
+      'snow',
+    );
+    expect(resolveTraversalSurfaceForPose(openSpec, { ts0: 0, s: 0, u: 0, h: 240 }, 240, 0)).toBe(
+      'rock',
+    );
+    expect(classifyTraversalMode('walk', true, 15.0, 0)).toBe('dash');
+    expect(classifyTraversalMode('fly', false, 60, 0)).toBe('fly');
+
+    // 4. Ring swap into vacuum O'Neill cylinder resets cadence & sends airDensity = 0.
+    harness.swapRing(oneillBanded);
+    expect(resetCalls).toBe(1);
+    expect(paramUpdates[paramUpdates.length - 1]?.airDensity).toBe(0);
+
+    // 5. a11y-settings sync (`monoAudio`, `effectsGain`, `reducedMotion`) + mute.
+    docTarget.emit(AUDIO_A11Y_CHANGE_EVENT, {
+      monoAudio: true,
+      effectsGain: 0.5,
+      reducedMotion: true,
+    });
+    const afterA11y = paramUpdates[paramUpdates.length - 1];
+    expect(afterA11y?.mono).toBe(true);
+    expect(afterA11y?.reducedMotion).toBe(true);
+    expect(afterA11y?.gain).toBeCloseTo(AUDIO_DIRECTOR_TRAVERSAL_BASE_GAIN * 0.5, 2);
+
+    ctrl.setMuted(true);
+    expect(paramUpdates[paramUpdates.length - 1]?.gain).toBe(0);
+
+    // 6. Clean idempotent stop() tears down traversal handle.
+    ctrl.stop();
+    ctrl.stop();
+    expect(stopCalls).toBe(1);
+    expect(ctrl.traversal).toBeNull();
+    expect(ctrl.getStatus().traversal.active).toBe(false);
+
+    // 7. Graceful fallback when AudioWorklet `ready` rejects.
+    const fallbackCtrl = attachAudioDirector(harness.app, {
+      director,
+      win: winTarget as unknown as Window & Record<string, unknown>,
+      doc: docTarget as unknown as Document,
+      storage: null,
+      pollMs: 0,
+      lightMod: null,
+      worldgenMod: null,
+      startHabitat: null,
+      startTraversal: () => ({
+        ready: Promise.reject(new Error('AudioWorklet blocked')),
+        params: emptyTraversalAudioParams(),
+        setParams() {},
+        trigger() {},
+        advanceCadence: () => null,
+        reset() {},
+        stats: async () => ({ blocks: 0, activeVoices: 0, aeroEnvelope: 0, peakAbs: 0 }),
+        stop() {},
+      }),
+    });
+    fallbackCtrl.unlock();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(fallbackCtrl.traversal).toBeNull();
+    expect(fallbackCtrl.getStatus().traversal.active).toBe(false);
+    fallbackCtrl.stop();
+
+    // 8. Uphill walking on a 10° slope with EYE_HEIGHT_M = 1.65 m stays grounded cleanly without 500 ms polling.
+    const uphillCadence: TraversalCadenceInput[] = [];
+    let uphillNow = 5_000;
+    const uphillCtrl = attachAudioDirector(harness.app, {
+      director,
+      win: winTarget as unknown as Window & Record<string, unknown>,
+      doc: docTarget as unknown as Document,
+      storage: null,
+      nowMs: () => uphillNow,
+      pollMs: 0,
+      lightMod: null,
+      worldgenMod: {
+        ringContext: () => ({}) as unknown as import('@arcward/worldgen').RingContext,
+        heightAt: (_ctx, _ts0, s) => 10 + 0.2 * s,
+      },
+      startHabitat: null,
+      startTraversal: () => ({
+        ready: Promise.resolve(),
+        params: emptyTraversalAudioParams(),
+        setParams() {},
+        trigger() {},
+        advanceCadence(input) {
+          uphillCadence.push(input);
+          return null;
+        },
+        reset() {},
+        stats: async () => ({ blocks: 0, activeVoices: 0, aeroEnvelope: 0, peakAbs: 0 }),
+        stop() {},
+      }),
+    });
+    uphillCtrl.unlock();
+    for (let step = 0; step <= 6; step++) {
+      const sPos = step * 1.5; // Climbs +1.8 m total across 6 steps (> old 1.8 m stale margin!)
+      const groundAtS = 10 + 0.2 * sPos;
+      if (step > 0) uphillNow += 150;
+      harness.emitSim('view', {
+        type: 'view',
+        pos: { ts0: 0, s: sPos, u: 0, h: groundAtS + 1.65 },
+        look: [0, 0],
+        mode: 'walk',
+        timeS: 10 + step * 0.15,
+      });
+    }
+    expect(uphillCadence.length).toBe(6);
+    expect(uphillCadence.every((c) => c.grounded)).toBe(true);
+    uphillCtrl.stop();
+    director.dispose();
+  });
+
+  it('wires live storm-audio into weather bus on unlock, reacts to window/doc weather + coupled storms + flashes, enforces vacuum silence, a11y/mute & graceful fallback', async () => {
+    const winTarget = new FakeEventTarget();
+    const docTarget = new FakeEventTarget();
+    const airlessSpec = makeSpec({
+      name: 'airless-storm-ring',
+      atmosphere: { density: 0, tintRGB: [0.6, 0.8, 1], haze: 0 },
+    });
+    const earthSpec = makeSpec({
+      name: 'stormy-ring',
+      oceanFraction: 0.5,
+      atmosphere: { density: 1, tintRGB: [0.6, 0.8, 1], haze: 0.2 },
+    });
+    const harness = createFakeApp(earthSpec);
+    let closedCount = 0;
+    const closeCount = () => closedCount;
+    const fakeCtx = {
+      state: 'running',
+      currentTime: 0,
+      destination: { label: 'dest' },
+      createGain: () => ({
+        gain: { value: 1 },
+        connect() {},
+        disconnect() {},
+      }),
+      resume: async () => {},
+      close: () => {
+        closedCount++;
+      },
+    } as unknown as BaseAudioContext;
+    let now = 20_000;
+    const director = createAudioDirector({
+      context: fakeCtx,
+      nowMs: () => now,
+    });
+    let startedDest: AudioNode | null = null;
+    const paramUpdates: Array<Partial<WeatherAudioParams>> = [];
+    const thunderTriggers: Array<{ distanceM: number; azimuthRad: number; intensity: number }> = [];
+    let resetCalls = 0;
+    let stopCalls = 0;
+
+    const ctrl = attachAudioDirector(harness.app, {
+      director,
+      win: winTarget as unknown as Window & Record<string, unknown>,
+      doc: docTarget as unknown as Document,
+      storage: null,
+      nowMs: () => now,
+      pollMs: 0,
+      lightMod: null,
+      worldgenMod: null,
+      startHabitat: null,
+      startTraversal: null,
+      startStorm: (_ctx, destination, options): StormFrontAudioHandle => {
+        startedDest = destination;
+        if (options.initialParams) paramUpdates.push({ ...options.initialParams });
+        const cur = emptyWeatherAudioParams();
+        return {
+          ready: Promise.resolve(),
+          params: cur,
+          setParams(patch) {
+            paramUpdates.push({ ...patch });
+          },
+          triggerThunder(distanceM, azimuthRad = 0, intensity = 1) {
+            thunderTriggers.push({ distanceM, azimuthRad, intensity });
+            return distanceM / 343;
+          },
+          reset() {
+            resetCalls++;
+          },
+          stats: async () => ({
+            blocks: 0,
+            activeThunder: 0,
+            pendingThunder: 0,
+            precipEnvelope: 0,
+            peakAbs: 0,
+          }),
+          stop() {
+            stopCalls++;
+          },
+        };
+      },
+    });
+
+    // Not started before gesture unlock.
+    expect(ctrl.storm).toBeNull();
+    expect(ctrl.getStatus().storm.active).toBe(false);
+
+    // 1. Unlock connects storm-audio straight into director.categoryInput('weather').
+    ctrl.unlock();
+    expect(ctrl.storm).not.toBeNull();
+    expect(ctrl.getStatus().storm.active).toBe(true);
+    expect(startedDest).toBe(director.categoryInput('weather'));
+
+    // 2. Live WeatherHudSnapshot on window drives precipitation ('snow'), wind, stormCellDistM & airDensity.
+    winTarget.emit('arcward:weather', {
+      precipKind: 'snow',
+      precipRate: 0.72,
+      windSpeedMps: 19,
+      stormCellDistM: 12_000,
+      airDensity: 0.92,
+      severity: 'watch',
+    });
+    const afterSnow = paramUpdates[paramUpdates.length - 1];
+    expect(afterSnow?.precipitation).toBe('snow');
+    expect(afterSnow?.intensity).toBeCloseTo(0.72, 2);
+    expect(afterSnow?.windSpeedMps).toBeCloseTo(19, 1);
+    expect(afterSnow?.airDensity).toBeCloseTo(0.92, 2);
+    expect(ctrl.getStatus().storm.precipitation).toBe('snow');
+
+    // Explicit precipKind: 'none' enforces calm silence (intensity = 0).
+    expect(
+      extractStormWeatherSample({ precipKind: 'none', precipRate: 0, windSpeedMps: 4 }, 1)
+        .intensity,
+    ).toBe(0);
+
+    // 3. Live WeatherCoupledDetail on doc extracts dust storm wind vector & triggers distance-delayed thunder on cooldown.
+    docTarget.emit('arcward:weather-coupled', {
+      stormIntensity: 0.9,
+      stormAzRad: Math.PI * 0.5,
+      sample: {
+        precipKind: 'dust',
+        precipRate: 0.84,
+        windS_mps: 24,
+        windU_mps: 10,
+        stormCellDistM: 3_430,
+        airDensity: 1,
+        stormAzRad: Math.PI * 0.5,
+      },
+    });
+    const afterCoupled = paramUpdates[paramUpdates.length - 1];
+    expect(afterCoupled?.precipitation).toBe('dust');
+    expect(afterCoupled?.intensity).toBeCloseTo(0.84, 2);
+    expect(afterCoupled?.windSpeedMps).toBeCloseTo(26, 1);
+    expect(thunderTriggers.length).toBe(1);
+    expect(thunderTriggers[0]?.distanceM).toBe(3_430);
+    expect(thunderTriggers[0]?.azimuthRad).toBeCloseTo(Math.PI * 0.5, 2);
+
+    // Cooldown suppresses immediate duplicate auto-thunder.
+    now += 2_000;
+    docTarget.emit('arcward:weather-coupled', {
+      stormIntensity: 0.9,
+      sample: {
+        precipKind: 'dust',
+        precipRate: 0.86,
+        windS_mps: 24,
+        windU_mps: 10,
+        stormCellDistM: 3_200,
+        airDensity: 1,
+      },
+    });
+    expect(thunderTriggers.length).toBe(1);
+
+    // After cooldown expires, next coupled storm pulse fires rolling thunder again.
+    now += AUDIO_DIRECTOR_THUNDER_COOLDOWN_MS;
+    docTarget.emit('arcward:weather-coupled', {
+      stormIntensity: 0.9,
+      sample: {
+        precipKind: 'dust',
+        precipRate: 0.86,
+        windS_mps: 24,
+        windU_mps: 10,
+        stormCellDistM: 3_200,
+        airDensity: 1,
+      },
+    });
+    expect(thunderTriggers.length).toBe(2);
+
+    // 4. Lightning flash event on window triggers immediate thunder with exact pan->azimuth mapping (and dedupes bubbling).
+    const flashEv = {
+      type: 'arcward:weather-flash',
+      detail: { distanceM: 1_029, pan: 0.5, intensity: 0.9 },
+    } as unknown as Event;
+    winTarget.dispatchEvent(flashEv);
+    docTarget.dispatchEvent(flashEv);
+    expect(thunderTriggers.length).toBe(3);
+    expect(thunderTriggers[2]?.distanceM).toBe(1_029);
+    expect(Math.sin(thunderTriggers[2]?.azimuthRad ?? 0)).toBeCloseTo(0.5, 3);
+
+    // 5. Cave shelter muffles storm audio cleanly.
+    docTarget.emit('arcward:underground-cave-acoustics', { enclosure: 0.8 });
+    expect(paramUpdates[paramUpdates.length - 1]?.shelter).toBeCloseTo(0.8, 2);
+
+    // 6. a11y-settings sync (monoAudio, effectsGain, reducedMotion) + mute.
+    docTarget.emit(AUDIO_A11Y_CHANGE_EVENT, {
+      monoAudio: true,
+      effectsGain: 0.5,
+      reducedMotion: true,
+    });
+    const afterA11y = paramUpdates[paramUpdates.length - 1];
+    expect(afterA11y?.mono).toBe(true);
+    expect(afterA11y?.reducedMotion).toBe(true);
+    expect(afterA11y?.gain).toBeCloseTo(AUDIO_DIRECTOR_STORM_BASE_GAIN * 0.5, 2);
+
+    ctrl.setMuted(true);
+    expect(paramUpdates[paramUpdates.length - 1]?.gain).toBe(0);
+    // Flash while muted does not trigger thunder.
+    winTarget.emit('arcward:weather-flash', { distanceM: 500, pan: 0, intensity: 1 });
+    expect(thunderTriggers.length).toBe(3);
+    ctrl.setMuted(false);
+
+    // 7. Ring swap into airless ring resets storm handle & enforces strict vacuum silence (airDensity = 0, intensity = 0).
+    harness.swapRing(airlessSpec);
+    expect(resetCalls).toBe(1);
+    expect(paramUpdates[paramUpdates.length - 1]?.airDensity).toBe(0);
+    expect(paramUpdates[paramUpdates.length - 1]?.intensity).toBe(0);
+    winTarget.emit('arcward:weather', {
+      precipKind: 'rain',
+      precipRate: 1,
+      windSpeedMps: 30,
+      stormCellDistM: 1_000,
+      airDensity: 1,
+    });
+    expect(ctrl.getStatus().storm.airDensity).toBe(0);
+    expect(ctrl.getStatus().storm.intensity).toBe(0);
+    winTarget.emit('arcward:weather-flash', { distanceM: 500, pan: 0, intensity: 1 });
+    expect(thunderTriggers.length).toBe(3);
+
+    // 8. Clean idempotent stop() tears down handle, detaches BOTH window and doc weather listeners, and never closes ctx.
+    ctrl.stop();
+    ctrl.stop();
+    expect(stopCalls).toBe(1);
+    expect(closeCount()).toBe(0);
+    expect(ctrl.storm).toBeNull();
+    expect(ctrl.getStatus().storm.active).toBe(false);
+    expect(winTarget.listeners.get('arcward:weather')?.size ?? 0).toBe(0);
+    expect(winTarget.listeners.get('arcward:weather-coupled')?.size ?? 0).toBe(0);
+    expect(winTarget.listeners.get('arcward:weather-flash')?.size ?? 0).toBe(0);
+    expect(docTarget.listeners.get('arcward:weather')?.size ?? 0).toBe(0);
+    expect(docTarget.listeners.get('arcward:weather-coupled')?.size ?? 0).toBe(0);
+    expect(docTarget.listeners.get('arcward:weather-flash')?.size ?? 0).toBe(0);
+
+    // 9. Graceful fallback when AudioWorklet `ready` rejects.
+    const fallbackCtrl = attachAudioDirector(harness.app, {
+      director,
+      win: winTarget as unknown as Window & Record<string, unknown>,
+      doc: docTarget as unknown as Document,
+      storage: null,
+      pollMs: 0,
+      lightMod: null,
+      worldgenMod: null,
+      startHabitat: null,
+      startTraversal: null,
+      startStorm: () => ({
+        ready: Promise.reject(new Error('AudioWorklet blocked')),
+        params: emptyWeatherAudioParams(),
+        setParams() {},
+        triggerThunder: () => -1,
+        reset() {},
+        stats: async () => ({
+          blocks: 0,
+          activeThunder: 0,
+          pendingThunder: 0,
+          precipEnvelope: 0,
+          peakAbs: 0,
+        }),
+        stop() {},
+      }),
+    });
+    fallbackCtrl.unlock();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(fallbackCtrl.storm).toBeNull();
+    expect(fallbackCtrl.getStatus().storm.active).toBe(false);
     fallbackCtrl.stop();
     director.dispose();
   });

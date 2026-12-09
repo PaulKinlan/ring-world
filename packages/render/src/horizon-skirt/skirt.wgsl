@@ -13,6 +13,8 @@ struct SkirtUniforms {
   tex: vec4<f32>,
   // xyz: atmosphere tintRGB, w: invOuterM
   tint: vec4<f32>,
+  // x: Option B O'Neill window bandPairs (0 on open rings & Option A; e.g. 3 for bands=6), yzw: unused
+  band: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
@@ -40,6 +42,7 @@ struct VOut {
   @location(2) camRelPos: vec3<f32>,
   @location(3) cylCosSin: vec2<f32>,
   @location(4) slopeSU: vec2<f32>,
+  @location(5) sBandCoord: f32,
 };
 
 struct PrepassVOut {
@@ -48,6 +51,7 @@ struct PrepassVOut {
   @location(1) distNorm: f32,
   @location(2) cylCosSin: vec2<f32>,
   @location(3) prevUvW: vec3<f32>,
+  @location(4) sBandCoord: f32,
 };
 
 struct SkirtPrepassOut {
@@ -119,7 +123,8 @@ fn computeSkirtVert(vid: u32) -> VOut {
   let uHi = max(skirt.cam.z, skirt.cam.w);
   let du = clamp(sin(angle) * r, uLo, uHi);
 
-  let sNorm = fract(skirt.cam.x + ds * skirt.ring.x);
+  let sUnwrapped = skirt.cam.x + ds * skirt.ring.x;
+  let sNorm = fract(sUnwrapped);
   let uNorm = clamp(skirt.ring.z + du * skirt.ring.y, -1.0, 1.0);
   let uv = vec2<f32>(sNorm, uNorm * 0.5 + 0.5);
 
@@ -161,6 +166,7 @@ fn computeSkirtVert(vid: u32) -> VOut {
   out.camRelPos = camRelPos;
   out.cylCosSin = vec2<f32>(cosTheta, sinTheta);
   out.slopeSU = vec2<f32>(0.0, 0.0);
+  out.sBandCoord = sUnwrapped * skirt.band.x;
   return out;
 }
 
@@ -181,11 +187,18 @@ fn vsPrepass(@builtin(vertex_index) vid: u32) -> PrepassVOut {
   out.cylCosSin = base.cylCosSin;
   let pc = frame.prevViewProj * vec4<f32>(base.camRelPos, 1.0);
   out.prevUvW = vec3<f32>(0.5 * (pc.w + pc.x), 0.5 * (pc.w - pc.y), pc.w);
+  out.sBandCoord = base.sBandCoord;
   return out;
 }
 
 @fragment
 fn fsPrepass(in: PrepassVOut) -> SkirtPrepassOut {
+  if (skirt.band.x > 0.0) {
+    let wPhase = fract(in.sBandCoord);
+    if (wPhase > 0.5125 && wPhase < 0.9875) {
+      discard;
+    }
+  }
   var waterWeight: f32 = 0.0;
   if (!SKIRT_USE_SPEC || SKIRT_HAS_WATER) {
     let maxMip = max(skirt.tex.z, 0.0);
@@ -215,6 +228,12 @@ fn fsPrepass(in: PrepassVOut) -> SkirtPrepassOut {
 
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
+  if (skirt.band.x > 0.0) {
+    let wPhase = fract(in.sBandCoord);
+    if (wPhase > 0.5125 && wPhase < 0.9875) {
+      discard;
+    }
+  }
   let maxMip = max(skirt.tex.z, 0.0);
   let lod = clamp(in.distNorm * maxMip * 0.75, 0.0, maxMip);
   let ov = textureSampleLevel(overviewAlbedo, overviewSampler, in.uv, lod);

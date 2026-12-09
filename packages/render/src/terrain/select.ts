@@ -35,6 +35,24 @@ export const MAX_TILE_LEVEL = TILE_LEVELS - 1;
 /** Minimum CDLOD split multiplier C (> 2 * sqrt(2)) preserving 2:1 balance and morph alignment. */
 export const MIN_LOD_MULTIPLIER = 3.5;
 
+/**
+ * Highest CDLOD quadtree level (`0..MAX_TILE_LEVEL`) whose tile edge cleanly divides
+ * `circumferenceM` (at least one full tile around the ring).
+ * - Open rings (`C >= 262,144 m`, multiples of `CIRC_QUANTUM_M`): `12` (`262,144 m`).
+ * - Rama cylinder (`C = 49,152 m = 3 × 16,384 m`): `8` (`16,384 m`, 3 roots around).
+ * - Island Three cylinder (`C = 20,480 m = 5 × 4,096 m`): `6` (`4,096 m`, 5 roots around).
+ */
+export function maxTerrainLevelForCircumference(circumferenceM: number): number {
+  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  for (let level = MAX_TILE_LEVEL; level >= 0; level--) {
+    const edge = tileEdgeM(level);
+    if (circumferenceM >= edge && circumferenceM % edge === 0) {
+      return level;
+    }
+  }
+  return 0;
+}
+
 const LOD_CAP_SEARCH_STEPS = 6;
 const DIST_CAP_SEARCH_STEPS = 16;
 
@@ -398,8 +416,9 @@ export function selectTilesInto(params: SelectParams, scratch: SelectScratch): n
     buildFrustumPlanes(yaw, pitch, fovRad, aspect, planes);
   }
 
+  const rootLevel = maxTerrainLevelForCircumference(C);
   const wasm = getTerrainSelectWasmKernel();
-  if (wasm && TILE_BASE_M === 64 && MAX_TILE_LEVEL === 12) {
+  if (wasm && TILE_BASE_M === 64 && rootLevel === MAX_TILE_LEVEL && MAX_TILE_LEVEL === 12) {
     const status = selectTilesIntoWasm(
       wasm,
       C,
@@ -433,6 +452,7 @@ export function selectTilesInto(params: SelectParams, scratch: SelectScratch): n
     C,
     R,
     halfW,
+    rootLevel,
     fovRad,
     aspect,
     viewportHeight,
@@ -574,6 +594,7 @@ function selectTilesIntoTs(
     readonly C: number;
     readonly R: number;
     readonly halfW: number;
+    readonly rootLevel: number;
     readonly fovRad: number;
     readonly aspect: number;
     readonly viewportHeight: number;
@@ -589,8 +610,20 @@ function selectTilesIntoTs(
   },
 ): number {
   const { cam, yaw, pitch } = params;
-  const { C, R, halfW, frustumCull, baseDrawDist, cap, baseLodC, focalPx, dz, minPhysH, maxPhysH } =
-    resolved;
+  const {
+    C,
+    R,
+    halfW,
+    rootLevel,
+    frustumCull,
+    baseDrawDist,
+    cap,
+    baseLodC,
+    focalPx,
+    dz,
+    minPhysH,
+    maxPhysH,
+  } = resolved;
   const explicitBounds = params.heightBoundsM;
   const tileHeightBounds = params.tileHeightBounds;
   let lodC = baseLodC;
@@ -748,11 +781,11 @@ function selectTilesIntoTs(
     pushTile(level, ts, tu, minDist, morphStart, morphEnd, edgeM, viewDot);
   };
 
-  // Seed quadtree roots at MAX_TILE_LEVEL around the camera, handling small-ring wrap without duplicates.
-  const rootEdge = tileEdgeM(MAX_TILE_LEVEL);
-  const nAround = tilesAround(MAX_TILE_LEVEL, C);
+  // Seed quadtree roots at `rootLevel` around the camera, handling small-ring wrap without duplicates.
+  const rootEdge = tileEdgeM(rootLevel);
+  const nAround = tilesAround(rootLevel, C);
   const camRootTs = floorMod(
-    Math.floor((cam.ts0 + Math.floor(cam.s / TILE_BASE_M)) / (1 << MAX_TILE_LEVEL)),
+    Math.floor((cam.ts0 + Math.floor(cam.s / TILE_BASE_M)) / (1 << rootLevel)),
     nAround,
   );
   const camRootTu = Math.floor(cam.u / rootEdge);
@@ -782,14 +815,14 @@ function selectTilesIntoTs(
       for (let i = 0; i < nAround && !overflowed; i++) {
         const ts = floorMod(camRootTs + i, nAround);
         for (let tu = tuStart; tu <= tuEnd && !overflowed; tu++) {
-          visit(MAX_TILE_LEVEL, ts, tu);
+          visit(rootLevel, ts, tu);
         }
       }
     } else {
       for (let dts = -span; dts <= span && !overflowed; dts++) {
         const ts = floorMod(camRootTs + dts, nAround);
         for (let tu = tuStart; tu <= tuEnd && !overflowed; tu++) {
-          visit(MAX_TILE_LEVEL, ts, tu);
+          visit(rootLevel, ts, tu);
         }
       }
     }

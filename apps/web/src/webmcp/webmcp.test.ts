@@ -16,17 +16,21 @@ import type { App, AppRingUpdate } from '../app.ts';
 import webMcpFlag, { WEBMCP_FLAG } from '../flags/webmcp.ts';
 import { allFlags } from '../skeleton/flags.ts';
 import { SKELETON_DEFAULT_FLAGS } from '../skeleton/wire.ts';
+import { timeForT } from '../world.ts';
 import { attachWebMcp, shouldIgnoreWebMcpHotkey } from './boot.ts';
+import { WEBMCP_WEATHER_EVENT } from './telemetry.ts';
 import {
   type ModelContextLike,
   WEBMCP_CAPTURE_MIN_INTERVAL_MS,
   WEBMCP_EVENT,
   WEBMCP_OBSERVE_MIN_INTERVAL_MS,
   type WebMcpCapturePayload,
+  type WebMcpEnvironmentTelemetryResponse,
   type WebMcpLocomotionResponse,
   type WebMcpMoveResponse,
   type WebMcpObserveSurroundingsResponse,
   type WebMcpPlanRouteResponse,
+  type WebMcpPreviewWorldGeneratorResponse,
   type WebMcpProbeResponse,
   type WebMcpScoutResponse,
   type WebMcpStatusDetail,
@@ -36,11 +40,12 @@ import {
 
 function makeFakeApp(
   ringName = 'amber-hollow',
-  opts: { specOverride?: RingSpec; initialPos?: RingPos } = {},
+  opts: { specOverride?: RingSpec; initialPos?: RingPos; initialTimeS?: number } = {},
 ) {
   let spec = opts.specOverride ?? ringSpecFromName(ringName, { ringClass: 'tuned' }).spec;
   let activeName = ringName;
   let currentPos: RingPos = opts.initialPos ?? { ts0: 0, s: 12, u: 4, h: 16 };
+  let currentTimeS = opts.initialTimeS ?? 43_200;
   let ringListener: ((next: AppRingUpdate) => void) | null = null;
   const simSent: MainToSim[] = [];
   const renderSent: MainToRender[] = [];
@@ -111,7 +116,7 @@ function makeFakeApp(
     readCurrentView: () => ({
       pos: currentPos,
       look: [0.2, 0] as const,
-      timeS: 43_200,
+      timeS: currentTimeS,
       mode: 'walk' as const,
     }),
     onRingChange: (fn: (next: AppRingUpdate) => void) => {
@@ -128,6 +133,9 @@ function makeFakeApp(
     renderSent,
     setPos(next: RingPos) {
       currentPos = next;
+    },
+    setTimeS(next: number) {
+      currentTimeS = next;
     },
     swapRing(nextName: string, nextSpec?: RingSpec) {
       activeName = nextName;
@@ -239,6 +247,12 @@ function makeStubDom() {
       };
       for (const fn of winListeners.get('keydown') ?? []) fn(ev);
     },
+    dispatchWindowEvent(type: string, detail?: unknown) {
+      for (const fn of winListeners.get(type) ?? []) fn({ type, detail });
+    },
+    listenerCount(type: string) {
+      return winListeners.get(type)?.size ?? 0;
+    },
   };
 
   return {
@@ -294,8 +308,8 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
     });
 
     expect(ctrl.registeredWithBrowser).toBe(true);
-    expect(ctrl.tools.length).toBe(9);
-    expect(registered.size).toBe(9);
+    expect(ctrl.tools.length).toBe(11);
+    expect(registered.size).toBe(11);
     const webmcpStyle = dom.createdNodes.find((n) => n.tag === 'style');
     expect(webmcpStyle?.textContent).toContain('top: 60px;');
     expect(webmcpStyle?.textContent).toContain('left: 50%;');
@@ -431,11 +445,12 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
     expect(styleNode?.textContent).not.toContain('.aw-ui[hidden]');
     expect(styleNode?.textContent).toContain('body:has(.aw-ui.aw-clean)');
 
-    // stop() aborts signals, calls unregisterTool for all 9 tools, removes pill, and rejects calls.
+    // stop() aborts signals, calls unregisterTool for all 11 tools, removes pill, and rejects calls.
     ctrl.stop();
     expect(signals.every((s) => s.aborted)).toBe(true);
-    expect(unregistered.length).toBe(9);
+    expect(unregistered.length).toBe(11);
     expect(dom.isRemoved).toBe(true);
+    expect(dom.win.listenerCount(WEBMCP_WEATHER_EVENT)).toBe(0);
     const afterStop = await ctrl.invoke('arcward_observe_surroundings');
     expect(afterStop.isError).toBe(true);
   });
@@ -614,5 +629,124 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
     expect(shouldIgnoreWebMcpHotkey(mkKey(), cleanDoc as unknown as Document)).toBe(true);
 
     ctrl.stop();
+  });
+
+  it('exposes WebMCP v3 get_environment_telemetry (g(h), tAt() daylight, window weather), route avoidWindowStrips, and preview_world_generator', async () => {
+    const bandedSpec = ringSpecFromName(
+      'island-three-banded',
+      cylinderPresets.islandThreeBanded,
+    ).spec;
+    const startPos: RingPos = { ts0: 0, s: 3_000, u: 0, h: bandedSpec.radiusM * 0.7 };
+    const { app, setPos, setTimeS } = makeFakeApp('island-three-banded', {
+      specOverride: bandedSpec,
+      initialPos: startPos,
+      initialTimeS: timeForT(bandedSpec, startPos, 0.5),
+    });
+    const dom = makeStubDom();
+    let clockMs = 30_000;
+
+    const ctrl = attachWebMcp(app, {
+      doc: dom.doc as unknown as Document,
+      win: dom.win as unknown as Window,
+      modelContext: null,
+      now: () => clockMs,
+    });
+
+    // 1. Live environment telemetry at local noon (no weather yet).
+    const noonRes = await ctrl.invoke('arcward_get_environment_telemetry');
+    expect(noonRes.isError).toBeUndefined();
+    const noon = noonRes.structuredContent as WebMcpEnvironmentTelemetryResponse;
+    expect(noon.ring).toBe('island-three-banded');
+    expect(noon.radiusM).toBeCloseTo(bandedSpec.radiusM, 0);
+    expect(noon.circumferenceM).toBeCloseTo(bandedSpec.circumferenceM, 0);
+    expect(noon.habitat.isCylinder).toBe(true);
+    expect(noon.habitat.stripStatus).toBe('land');
+    expect(noon.habitat.effectiveGravityG).toBeCloseTo(0.3, 2);
+    expect(noon.solar.phase).toBe('day');
+    expect(noon.solar.daylight).toBeGreaterThan(0.95);
+    expect(noon.weather).toBeNull();
+    expect(noon.activeFlags).toContain(WEBMCP_FLAG);
+
+    // Dispatch a real WeatherHudSnapshot (no explicit `.severity`) on window & shift to local midnight.
+    dom.win.dispatchWindowEvent(WEBMCP_WEATHER_EVENT, {
+      ringKey: 'island-three-banded',
+      precipKind: 'rain',
+      precipRate: 0.65,
+      windSpeedMps: 19.2,
+      cloudCover: 0.85,
+      visibilityM: 2_400,
+      stormCellDistM: 3_500,
+    });
+    setTimeS(timeForT(bandedSpec, startPos, 0));
+    clockMs += WEBMCP_OBSERVE_MIN_INTERVAL_MS;
+    const nightRes = await ctrl.invoke('arcward_get_environment_telemetry');
+    expect(nightRes.isError).toBeUndefined();
+    const night = nightRes.structuredContent as WebMcpEnvironmentTelemetryResponse;
+    expect(night.solar.phase).toBe('night');
+    expect(night.solar.daylight).toBeLessThan(0.05);
+    expect(night.weather?.severity).toBe('warning');
+    expect(night.weather?.stormCellDistM).toBe(3_500);
+    expect(night.weather?.windSpeedMps).toBe(19.2);
+
+    // 2. Upgraded plan_route: targetS/targetU + minHeightM/maxHeightM + avoidWindowStrips ground detour.
+    setPos({ ts0: 0, s: 3_000, u: 0, h: 10 });
+    clockMs += WEBMCP_OBSERVE_MIN_INTERVAL_MS;
+    const detourRes = await ctrl.invoke('arcward_plan_route', {
+      targetS: 5_000,
+      targetU: 150,
+      steps: 8,
+      avoidWindowStrips: true,
+    });
+    expect(detourRes.isError).toBeUndefined();
+    const detour = detourRes.structuredContent as WebMcpPlanRouteResponse;
+    expect(detour.reroutedAroundWindowStrip).toBe(true);
+    expect(detour.waypoints.every((w) => w.stripStatus === 'land')).toBe(true);
+    expect(detour.minHeightM).toBeLessThanOrEqual(detour.maxHeightM);
+    expect(detour.warnings.some((w) => w.code === 'window_strip')).toBe(true);
+
+    // 3. preview_world_generator across ring & O'Neill Option B + validation errors.
+    clockMs += WEBMCP_OBSERVE_MIN_INTERVAL_MS;
+    const ringPreviewRes = await ctrl.invoke('arcward_preview_world_generator', {
+      generator: 'ring-v1',
+      seed: 'Test Preview!',
+      samples: 24,
+    });
+    expect(ringPreviewRes.isError).toBeUndefined();
+    const ringPreview = ringPreviewRes.structuredContent as WebMcpPreviewWorldGeneratorResponse;
+    expect(ringPreview.generator.id).toBe('ring-v1');
+    expect(ringPreview.config.seed).toBe('test-preview');
+    expect(ringPreview.config.ends).toBe('rim');
+    expect(ringPreview.terrain.sampleCount).toBeGreaterThanOrEqual(24);
+    expect(ringPreview.terrain.minElevationM).toBeLessThanOrEqual(
+      ringPreview.terrain.maxElevationM,
+    );
+    expect(ringPreview.terrain.oceanFraction).toBeGreaterThanOrEqual(0);
+    expect(ringPreview.terrain.oceanFraction).toBeLessThanOrEqual(1);
+    expect(ringPreview.launchUrl).toContain('/r/test-preview?');
+    expect(ringPreview.launchUrl).toContain('gen=ring-v1');
+    expect(ringPreview.launchUrl).toContain('living-explore');
+
+    clockMs += WEBMCP_OBSERVE_MIN_INTERVAL_MS;
+    const cylPreviewRes = await ctrl.invoke('arcward_preview_world_generator', {
+      generator: 'oneill-banded-v1',
+      ends: 'caps',
+      bands: 6,
+    });
+    expect(cylPreviewRes.isError).toBeUndefined();
+    const cylPreview = cylPreviewRes.structuredContent as WebMcpPreviewWorldGeneratorResponse;
+    expect(cylPreview.config.ends).toBe('caps');
+    expect(cylPreview.config.bands).toBe(6);
+    expect(cylPreview.launchUrl).toContain('oneill-cylinder');
+    expect(cylPreview.launchUrl).toContain('ends=caps');
+    expect(cylPreview.launchUrl).toContain('bands=6');
+
+    clockMs += WEBMCP_OBSERVE_MIN_INTERVAL_MS;
+    const unknownGenRes = await ctrl.invoke('arcward_preview_world_generator', {
+      generator: 'nonexistent-gen-v9',
+    });
+    expect(unknownGenRes.isError).toBe(true);
+
+    ctrl.stop();
+    expect(dom.win.listenerCount(WEBMCP_WEATHER_EVENT)).toBe(0);
   });
 });

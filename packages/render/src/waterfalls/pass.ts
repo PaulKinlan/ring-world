@@ -80,6 +80,9 @@ export const WATERFALLS_SHADER_WGSL = composeWgsl(
   waterfallsBodyWgsl,
 );
 
+const WF_F16_ALIAS_F32 = 'alias wf16 = f32;\nalias wf16v2 = vec2<f32>;';
+const WF_F16_ALIAS_F16 = 'alias wf16 = f16;\nalias wf16v2 = vec2<f16>;';
+
 const RIBBON_FRESNEL_F32_SNIPPET =
   '  let ndotl = max(dot(pertN, L), 0.0);\n' +
   '  let ndotv = max(dot(pertN, V), 0.05);\n' +
@@ -99,7 +102,7 @@ const RIBBON_FRESNEL_F16_SNIPPET =
  */
 export function buildWaterfallsShaderWgsl(useF16: boolean): string {
   if (!useF16) return WATERFALLS_SHADER_WGSL;
-  return `enable f16;\n${WATERFALLS_SHADER_WGSL.replace(
+  return `enable f16;\n${WATERFALLS_SHADER_WGSL.replace(WF_F16_ALIAS_F32, WF_F16_ALIAS_F16).replace(
     RIBBON_FRESNEL_F32_SNIPPET,
     RIBBON_FRESNEL_F16_SNIPPET,
   )}`;

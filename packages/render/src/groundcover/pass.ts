@@ -6,6 +6,7 @@ import type { GroundcoverSpecies } from '@arcward/content';
 import {
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
+  floorMod,
   PASS_ORDER,
   type PrepassKind,
   type Quality,
@@ -16,14 +17,16 @@ import {
   type RingPos,
   type RingSpec,
   SIM_TICK_MS,
+  TILE_BASE_M,
   type TileData,
 } from '@arcward/core';
 import { ringKey as computeRingKey } from '@arcward/ringspec';
 import { AMBIENT_BIND_GROUP, AmbientResources, ambientSampleWgsl } from '../ambient/resources.ts';
 import type { FrameHookPass, HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { deltaAlong } from '../frame/view.ts';
+import { deltaAlong, ringFraction } from '../frame/view.ts';
 import { ShadowResources } from '../shadows/resources.ts';
 import { shadowAtWgsl } from '../shadows/shadow-at.ts';
+import { windowBandPairCount } from '../sky/oneill.ts';
 import { DEFAULT_TERRAIN_MATERIALS, type TerrainMaterialColor } from '../terrain/materials.ts';
 import type { TileJobClient } from '../terrain/stream.ts';
 import foliageWgsl from '../vegetation-look/foliage.wgsl?raw';
@@ -36,6 +39,7 @@ import {
   computeGridFrameInto,
   computeWindPhasesInto,
   createGridFrame,
+  isGroundCoverSpanStrictlyInOneillWindow,
   MAX_GROUNDCOVER_SPEED_MPS,
 } from './cell.ts';
 import groundcoverWgsl from './groundcover.wgsl?raw';
@@ -85,8 +89,9 @@ const PARAMS_OFF_SPECIES = PARAMS_OFF_MAT_META + 4; // 156
 const PARAMS_OFF_WIND = PARAMS_OFF_SPECIES + SPECIES_BLOCK_FLOATS; // 316
 const PARAMS_OFF_PREV_WIND = PARAMS_OFF_WIND + 4; // 320 (xyz: prev origin wind phases, w: prev windStrength)
 const PARAMS_OFF_WIND_ORIGIN = PARAMS_OFF_PREV_WIND + 4; // 324 (xy: wrapped world wind origin mod 1024 m)
-const PARAMS_FLOATS = PARAMS_OFF_WIND_ORIGIN + 4; // 328
-const PARAMS_BYTES = PARAMS_FLOATS * 4; // 1312
+const PARAMS_OFF_ONEILL_WINDOW = PARAMS_OFF_WIND_ORIGIN + 4; // 328 (O'Neill Option B window-strip params)
+const PARAMS_FLOATS = PARAMS_OFF_ONEILL_WINDOW + 4; // 332
+const PARAMS_BYTES = PARAMS_FLOATS * 4; // 1328
 
 const WATER_LEVEL_M = 0;
 
@@ -1473,6 +1478,25 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
       return false;
     }
 
+    const oneillBandPairs = windowBandPairCount(ctx.ring);
+    const circM = ctx.ring.circumferenceM;
+    if (oneillBandPairs > 0 && Number.isFinite(circM) && circM > 0) {
+      const camAbsS = cam.ts0 * TILE_BASE_M + cam.s;
+      if (
+        isGroundCoverSpanStrictlyInOneillWindow(
+          camAbsS - grid.maxRangeM,
+          camAbsS + grid.maxRangeM,
+          circM,
+          oneillBandPairs,
+        )
+      ) {
+        this.#lastDrawnCells = 0;
+        this.#lastResidentTiles = 0;
+        this.#preparedCells = 0;
+        return false;
+      }
+    }
+
     if (!this.#externalSource && this.#fallbackSource) {
       this.#fallbackSource.updateForWindow(
         ctx.ring,
@@ -1554,6 +1578,13 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
     f32[PARAMS_OFF_WIND_ORIGIN + 1] = windOrigin[1];
     f32[PARAMS_OFF_WIND_ORIGIN + 2] = motionScale;
     f32[PARAMS_OFF_WIND_ORIGIN + 3] = microTimeS;
+    const validOneillWindow = oneillBandPairs > 0 && Number.isFinite(circM) && circM > 0;
+    f32[PARAMS_OFF_ONEILL_WINDOW] = validOneillWindow ? oneillBandPairs : 0;
+    f32[PARAMS_OFF_ONEILL_WINDOW + 1] = validOneillWindow ? oneillBandPairs / circM : 0;
+    f32[PARAMS_OFF_ONEILL_WINDOW + 2] = validOneillWindow
+      ? floorMod(ringFraction(cam.ts0, cam.s, circM) * oneillBandPairs, 1)
+      : 0;
+    f32[PARAMS_OFF_ONEILL_WINDOW + 3] = 0;
     this.#prevWindTimeS = timeS;
     this.#prevWindStrength = effectiveWindStr;
     this.#hasPrevWind = true;

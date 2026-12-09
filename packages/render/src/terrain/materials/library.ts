@@ -77,6 +77,7 @@ export interface SurfaceLibrary {
   readonly state: SurfaceLibraryState;
   readonly readyCount: number;
   readonly totalCount: number;
+  readonly province: ProvinceSurfaceSet;
   setEnabled(enabled: boolean): void;
   setQuality(quality: Quality): void;
   setProvince(styleOrId?: string | ProvinceStyleData | ProvinceSurfaceSet): void;
@@ -619,6 +620,9 @@ export function createSurfaceLibrary(
     },
     get totalCount() {
       return SURFACE_COUNT;
+    },
+    get province() {
+      return province;
     },
     setEnabled(next: boolean): void {
       if (enabled === next) return;

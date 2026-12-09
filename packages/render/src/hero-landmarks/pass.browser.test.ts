@@ -483,11 +483,17 @@ describe('HeroLandmarksPass (WebGPU, ?flags=hero-landmarks)', () => {
           const p50 = samplesMs[Math.floor(samplesMs.length * 0.5)] ?? 0;
           const p95 =
             samplesMs[Math.min(samplesMs.length - 1, Math.floor(samplesMs.length * 0.95))] ?? 0;
+          const info = adapter.info;
+          const isSoftware =
+            (adapter as GPUAdapter & { isFallbackAdapter?: boolean }).isFallbackAdapter === true ||
+            /swiftshader|llvmpipe|software|lavapipe|mesa/i.test(
+              `${info?.vendor ?? ''} ${info?.architecture ?? ''} ${info?.device ?? ''} ${info?.description ?? ''}`,
+            );
           console.log(
-            `[hero-landmarks] gpu.hero-landmarks 1080p high (f16=${hasF16}, drawn=${pass.stats.lastVisibleCount}, calls=${pass.stats.lastDrawCalls}): p50=${p50.toFixed(4)} ms p95=${p95.toFixed(4)} ms (n=${samplesMs.length})`,
+            `[hero-landmarks] gpu.hero-landmarks 1080p high (f16=${hasF16}, sw=${isSoftware}, drawn=${pass.stats.lastVisibleCount}, calls=${pass.stats.lastDrawCalls}): p50=${p50.toFixed(4)} ms p95=${p95.toFixed(4)} ms (n=${samplesMs.length})`,
           );
-          // Real Metal 3 budget is < 0.25 ms; 10x CI tolerance = 2.5 ms.
-          expect(p50).toBeLessThan(2.5);
+          // Real Metal 3 budget is < 0.25 ms (10x hardware cap = 2.5 ms; SwiftShader software cap = 25 ms).
+          expect(p50).toBeLessThan(isSoftware ? 25.0 : 2.5);
         }
       } finally {
         colorTex.destroy();

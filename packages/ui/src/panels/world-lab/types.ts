@@ -3,6 +3,7 @@
 
 export const WORLD_LAB_FLAG = 'world-lab';
 export const ONEILL_CYLINDER_FLAG = 'oneill-cylinder';
+export const WORLD_LAB_LIVING_EXPLORE_FLAG = 'living-explore';
 export const WORLD_LAB_EVENT = 'arcward:world-lab';
 export const WORLD_LAB_APPLY_EVENT = 'arcward:world-lab-apply';
 export const WORLD_LAB_READY_EVENT = 'arcward:world-lab-ready';
@@ -43,10 +44,13 @@ export interface WorldLabCylinderPhysics {
   readonly zeroGAltitudeM: number;
 }
 
+export type WorldLabGeneratorCategory = 'Classic' | "O'Neill Habitat" | 'Biomes';
+
 export interface WorldLabGeneratorOption {
   readonly id: string;
   readonly label: string;
   readonly description: string;
+  readonly category?: WorldLabGeneratorCategory;
   readonly recommendedEnds?: WorldLabEnds;
   readonly recommendedBands?: WorldLabBands;
 }
@@ -56,6 +60,8 @@ export interface WorldLabSelection {
   readonly ends: WorldLabEnds;
   readonly bands: WorldLabBands;
   readonly generator: string;
+  /** When `true`, appends `living-explore` automatically to the launched & shared URL. */
+  readonly livingExplore?: boolean;
 }
 
 export interface WorldLabDetail {
@@ -147,6 +153,7 @@ export const WORLD_LAB_DEFAULT_GENERATORS: readonly WorldLabGeneratorOption[] = 
     id: 'ring-v1',
     label: 'Standard Ring (ring-v1)',
     description: 'Default deterministic Ringworld continents, rivers, biomes, and mountain chains.',
+    category: 'Classic',
     recommendedEnds: 'rim',
     recommendedBands: 1,
   },
@@ -154,6 +161,7 @@ export const WORLD_LAB_DEFAULT_GENERATORS: readonly WorldLabGeneratorOption[] = 
     id: 'oneill-habitat-v1',
     label: 'O’Neill Habitat · Option A (oneill-habitat-v1)',
     description: 'Continuous interior valley, axial rivers, terraced ridges, and cap foothills.',
+    category: "O'Neill Habitat",
     recommendedEnds: 'caps',
     recommendedBands: 1,
   },
@@ -161,6 +169,7 @@ export const WORLD_LAB_DEFAULT_GENERATORS: readonly WorldLabGeneratorOption[] = 
     id: 'oneill-banded-v1',
     label: 'O’Neill Banded · Option B (oneill-banded-v1)',
     description: 'Three alternating habitable land strips framed by three sunlit window valleys.',
+    category: "O'Neill Habitat",
     recommendedEnds: 'caps',
     recommendedBands: 6,
   },
@@ -169,6 +178,7 @@ export const WORLD_LAB_DEFAULT_GENERATORS: readonly WorldLabGeneratorOption[] = 
     label: 'Volcanic Archipelago (archipelago-v1)',
     description:
       'Deep-cobalt global sea (~78% ocean) with crescent coral atolls, turquoise lagoons, and caldera spires.',
+    category: 'Biomes',
     recommendedEnds: 'rim',
     recommendedBands: 1,
   },
@@ -177,6 +187,23 @@ export const WORLD_LAB_DEFAULT_GENERATORS: readonly WorldLabGeneratorOption[] = 
     label: 'Grand Canyon Rift (canyon-rift-v1)',
     description:
       'Arid red-rock mesa plateaus carved by sinuous braided chasm rivers, stepped terraces, and escarpments.',
+    category: 'Biomes',
+    recommendedEnds: 'rim',
+    recommendedBands: 1,
+  },
+  {
+    id: 'alpine-fjord-v1',
+    label: 'Alpine Fjord (alpine-fjord-v1)',
+    description: 'Glaciated U-shaped coastal fjords & snow-capped hanging lakes.',
+    category: 'Biomes',
+    recommendedEnds: 'rim',
+    recommendedBands: 1,
+  },
+  {
+    id: 'terraced-garden-v1',
+    label: 'Terraced Garden (terraced-garden-v1)',
+    description: 'Pastoral stepped agricultural terraces & irrigation canals.',
+    category: 'Biomes',
     recommendedEnds: 'rim',
     recommendedBands: 1,
   },
@@ -274,14 +301,25 @@ export function buildWorldLabUrl(currentHref: string, selection: WorldLabSelecti
       .flatMap((raw) => raw.split(','))
       .map((t) => t.trim())
       .filter(Boolean);
-    const nextFlags = flags.filter(
+    let nextFlags = flags.filter(
       (f) =>
         f !== ONEILL_CYLINDER_FLAG &&
         f !== `no-${ONEILL_CYLINDER_FLAG}` &&
         f !== `-${ONEILL_CYLINDER_FLAG}`,
     );
+    if (selection.livingExplore === true) {
+      nextFlags = nextFlags.filter(
+        (f) =>
+          f !== WORLD_LAB_LIVING_EXPLORE_FLAG &&
+          f !== `no-${WORLD_LAB_LIVING_EXPLORE_FLAG}` &&
+          f !== `-${WORLD_LAB_LIVING_EXPLORE_FLAG}`,
+      );
+    } else if (selection.livingExplore === false) {
+      nextFlags = nextFlags.filter((f) => f !== WORLD_LAB_LIVING_EXPLORE_FLAG);
+    }
     if (!nextFlags.includes(WORLD_LAB_FLAG)) nextFlags.push(WORLD_LAB_FLAG);
     if (ends === 'caps') nextFlags.push(ONEILL_CYLINDER_FLAG);
+    if (selection.livingExplore === true) nextFlags.push(WORLD_LAB_LIVING_EXPLORE_FLAG);
     url.searchParams.delete('flags');
     url.searchParams.set('flags', nextFlags.join(','));
 
@@ -426,6 +464,7 @@ export function normalizeWorldLabDetail(raw: unknown): WorldLabDetail {
       ? 6
       : 1;
   const generator = sanitizeGeneratorId(rawSel?.generator, parsed.generator);
+  const livingExplore = typeof rawSel?.livingExplore === 'boolean' ? rawSel.livingExplore : true;
 
   let generators: WorldLabGeneratorOption[] | undefined;
   if (Array.isArray(obj.generators)) {
@@ -438,11 +477,18 @@ export function normalizeWorldLabDetail(raw: unknown): WorldLabDetail {
       const label = typeof item.label === 'string' ? item.label.trim().slice(0, 80) : '';
       if (!id || !label || seen.has(id)) continue;
       seen.add(id);
+      const category: WorldLabGeneratorCategory | undefined =
+        item.category === 'Classic' ||
+        item.category === "O'Neill Habitat" ||
+        item.category === 'Biomes'
+          ? item.category
+          : undefined;
       out.push({
         id,
         label,
         description:
           typeof item.description === 'string' ? item.description.trim().slice(0, 160) : '',
+        ...(category ? { category } : {}),
         ...(item.recommendedEnds === 'caps' || item.recommendedEnds === 'rim'
           ? { recommendedEnds: item.recommendedEnds }
           : {}),
@@ -460,7 +506,7 @@ export function normalizeWorldLabDetail(raw: unknown): WorldLabDetail {
     active,
     ...(open !== undefined ? { open } : {}),
     currentHref,
-    selection: { preset, ends, bands, generator },
+    selection: { preset, ends, bands, generator, livingExplore },
     ...(generators ? { generators } : {}),
     ...(specPhysics ? { specPhysics } : {}),
   };

@@ -25,9 +25,8 @@ export const CONTROLS_GUIDE_DIALOG_CLASS = 'aw-cg-dialog';
 export const CONTROLS_GUIDE_CSS = `
 button.aw-cg-trigger {
   position: fixed;
-  bottom: 14px;
-  left: 50%;
-  transform: translateX(-50%);
+  top: max(14px, env(safe-area-inset-top, 0px));
+  left: calc(50% + 132px);
   z-index: 16;
   display: inline-flex;
   align-items: center;
@@ -44,6 +43,12 @@ button.aw-cg-trigger {
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
   cursor: pointer;
   pointer-events: auto;
+}
+@media (max-width: 720px) {
+  button.aw-cg-trigger {
+    left: 50%;
+    transform: translateX(-50%);
+  }
 }
 button.aw-cg-trigger:hover {
   background: #1b2840;

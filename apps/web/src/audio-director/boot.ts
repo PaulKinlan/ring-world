@@ -14,10 +14,21 @@ import {
   habitatProfileFromRing,
   type MusicBloomKind,
   type MusicCaptionEvent,
+  type PrecipitationKind,
   type StartHabitatAcousticsOptions,
+  type StartStormFrontAudioOptions,
+  type StartTraversalAudioOptions,
+  type StormFrontAudioHandle,
   startHabitatAcoustics,
+  startStormFrontAudio,
+  startTraversalAudio,
+  type TraversalAudioHandle,
+  type TraversalAudioParams,
+  type TraversalMode,
+  type TraversalSurface,
+  type WeatherAudioParams,
 } from '@arcward/audio';
-import { absS, type LightSample, type RingSpec } from '@arcward/core';
+import { absS, deltaPosS, type LightSample, type RingPos, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { RingContext } from '@arcward/worldgen';
 import type { App } from '../app.ts';
@@ -40,13 +51,19 @@ import {
   AUDIO_DIRECTOR_MUSIC_BASE_GAIN,
   AUDIO_DIRECTOR_POLL_MS,
   AUDIO_DIRECTOR_STATUS_EVENT,
+  AUDIO_DIRECTOR_STORM_BASE_GAIN,
+  AUDIO_DIRECTOR_THUNDER_COOLDOWN_MS,
+  AUDIO_DIRECTOR_TRAVERSAL_BASE_GAIN,
   type AudioDirectorController,
   type AudioDirectorStatus,
   acousticCueToCaptionDetail,
   clamp01,
+  classifyTraversalMode,
   createEclipseTracker,
   deriveHabitatBiomeMix,
   detectEclipseTransition,
+  extractStormWeatherSample,
+  resolveTraversalSurfaceForPose,
   ringSpecToHabitatRing,
   ringSpecToMusicSeed,
   shouldToggleAudioDirectorMute,
@@ -56,6 +73,12 @@ import {
 
 /** Matches `WEATHER_HUD_EVENT` in `apps/web/src/weather/boot.ts` (avoiding cross-feature import). */
 const WEATHER_EVENT_NAME = 'arcward:weather';
+
+/** Matches `WEATHER_COUPLED_EVENT` in `apps/web/src/weather-coupled/boot.ts`. */
+const WEATHER_COUPLED_EVENT_NAME = 'arcward:weather-coupled';
+
+/** Matches `WEATHER_FLASH_EVENT` in `apps/web/src/weather/boot.ts`. */
+const WEATHER_FLASH_EVENT_NAME = 'arcward:weather-flash';
 
 /** Matches `UNDERGROUND_CAVE_ACOUSTICS_EVENT` in `apps/web/src/flags/underground-caves.ts`. */
 const CAVE_ACOUSTICS_EVENT_NAME = 'arcward:underground-cave-acoustics';
@@ -107,6 +130,22 @@ export interface AttachAudioDirectorOptions {
         destination: AudioNode | null,
         options: StartHabitatAcousticsOptions,
       ) => HabitatAcousticsHandle)
+    | null;
+  /** Optional injected `startTraversalAudio` factory (defaults to `@arcward/audio` `startTraversalAudio`). */
+  readonly startTraversal?:
+    | ((
+        ctx: BaseAudioContext,
+        destination: AudioNode | null,
+        options: StartTraversalAudioOptions,
+      ) => TraversalAudioHandle)
+    | null;
+  /** Optional injected `startStormFrontAudio` factory (defaults to `@arcward/audio` `startStormFrontAudio`). */
+  readonly startStorm?:
+    | ((
+        ctx: BaseAudioContext,
+        destination: AudioNode | null,
+        options: StartStormFrontAudioOptions,
+      ) => StormFrontAudioHandle)
     | null;
   /** If true, also calls `director.dispose()` on `stop()` (default `false` for shared singleton). */
   readonly disposeDirectorOnStop?: boolean;
@@ -206,6 +245,31 @@ export function attachAudioDirector(
   let habitatProfile: HabitatAcousticProfile = habitatProfileFromRing(
     ringSpecToHabitatRing(app.spec),
   );
+  let traversalHandle: TraversalAudioHandle | null = null;
+  let traversalActive = false;
+  let traversalMode: TraversalMode = 'walk';
+  let traversalSurface: TraversalSurface = 'grass';
+  let traversalGrounded = true;
+  let traversalSpeedMps = 0;
+  let traversalVerticalMps = 0;
+  let traversalBankRad = 0;
+  let stormHandle: StormFrontAudioHandle | null = null;
+  let stormActive = false;
+  let stormPrecipitation: PrecipitationKind = 'rain';
+  let stormPrecipIntensity = 0;
+  let stormWindMps = 0;
+  let stormCellDistM = 50_000;
+  let stormAirDensity =
+    typeof app.spec?.atmosphere?.density === 'number' &&
+    Number.isFinite(app.spec.atmosphere.density)
+      ? Math.max(0, Math.min(4, app.spec.atmosphere.density))
+      : 1;
+  let lastAutoThunderMs = Number.NEGATIVE_INFINITY;
+  let lastHandledWeatherEv: Event | null = null;
+  let lastHandledFlashEv: Event | null = null;
+  let prevViewPos: RingPos | null = null;
+  let prevViewYawRad: number | null = null;
+  let prevViewTimeMs: number | null = null;
 
   let lastTimeS = (() => {
     const cur = app.readCurrentView?.();
@@ -377,6 +441,201 @@ export function attachAudioDirector(
     }
   };
 
+  const syncTraversalParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
+    if (disposed || !traversalHandle) return;
+    const mix = director.getMixState();
+    const effectiveGain = mix.muted
+      ? 0
+      : AUDIO_DIRECTOR_TRAVERSAL_BASE_GAIN * prefs.effectsGain * mix.duckFactors.footsteps;
+    const airDensity =
+      typeof app.spec?.atmosphere?.density === 'number' &&
+      Number.isFinite(app.spec.atmosphere.density)
+        ? app.spec.atmosphere.density
+        : 1;
+    const totalSpeedMps =
+      traversalMode === 'fly' || traversalMode === 'glider' || !traversalGrounded
+        ? Math.hypot(traversalSpeedMps, traversalVerticalMps)
+        : traversalSpeedMps;
+    const patch: Partial<TraversalAudioParams> = {
+      airDensity,
+      mode: traversalMode,
+      surface: traversalSurface,
+      grounded: traversalGrounded,
+      speedMps: totalSpeedMps,
+      verticalSpeedMps: traversalVerticalMps,
+      bankRad: traversalBankRad,
+      gain: effectiveGain,
+      reducedMotion,
+      mono: mix.mono,
+    };
+    try {
+      traversalHandle.setParams(patch);
+    } catch {
+      // Isolate worklet param port errors.
+    }
+  };
+
+  const ensureTraversalStarted = (): void => {
+    if (disposed || traversalHandle || opts.startTraversal === null) return;
+    const ctx = director.context;
+    if (!ctx) return;
+    const hasCustomFactory = typeof opts.startTraversal === 'function';
+    if (
+      !hasCustomFactory &&
+      (!ctx.audioWorklet ||
+        typeof ctx.audioWorklet.addModule !== 'function' ||
+        typeof (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode !== 'function')
+    ) {
+      return;
+    }
+    const factory = opts.startTraversal ?? startTraversalAudio;
+    const dest = director.categoryInput('footsteps') ?? director.masterOutput ?? null;
+    const prefs = a11ySub.get();
+    const mix = director.getMixState();
+    const airDensity =
+      typeof app.spec?.atmosphere?.density === 'number' &&
+      Number.isFinite(app.spec.atmosphere.density)
+        ? app.spec.atmosphere.density
+        : 1;
+    try {
+      const created = factory(ctx, dest, {
+        initialParams: {
+          airDensity,
+          mode: traversalMode,
+          surface: traversalSurface,
+          grounded: traversalGrounded,
+          speedMps: traversalSpeedMps,
+          verticalSpeedMps: traversalVerticalMps,
+          bankRad: traversalBankRad,
+          gain: mix.muted
+            ? 0
+            : AUDIO_DIRECTOR_TRAVERSAL_BASE_GAIN * prefs.effectsGain * mix.duckFactors.footsteps,
+          reducedMotion,
+          mono: mix.mono,
+        },
+      });
+      traversalHandle = created;
+      traversalActive = true;
+      void Promise.resolve(created.ready)
+        .then(() => {
+          if (disposed) {
+            safeCall(() => created.stop());
+            return;
+          }
+          if (traversalHandle === created) {
+            traversalActive = true;
+            syncTraversalParams();
+            emitStatus();
+          }
+        })
+        .catch(() => {
+          // Graceful fallback when AudioWorklet fails to load.
+          if (traversalHandle === created) {
+            traversalHandle = null;
+            traversalActive = false;
+            emitStatus();
+          }
+          safeCall(() => created.stop());
+        });
+    } catch {
+      traversalHandle = null;
+      traversalActive = false;
+    }
+  };
+
+  const getSpecAirDensity = (): number => {
+    const raw = app.spec?.atmosphere?.density;
+    return typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, Math.min(4, raw)) : 1;
+  };
+
+  const syncStormParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
+    if (disposed || !stormHandle) return;
+    const mix = director.getMixState();
+    const specDensity = getSpecAirDensity();
+    const effectiveAirDensity = specDensity <= 0.01 ? 0 : stormAirDensity;
+    const effectiveGain = mix.muted
+      ? 0
+      : AUDIO_DIRECTOR_STORM_BASE_GAIN * prefs.effectsGain * mix.duckFactors.weather;
+    const patch: Partial<WeatherAudioParams> = {
+      precipitation: stormPrecipitation,
+      intensity: effectiveAirDensity <= 0.01 ? 0 : stormPrecipIntensity,
+      windSpeedMps: stormWindMps,
+      airDensity: effectiveAirDensity,
+      shelter: enclosure,
+      gain: effectiveGain,
+      reducedMotion,
+      mono: mix.mono,
+    };
+    try {
+      stormHandle.setParams(patch);
+    } catch {
+      // Isolate worklet param port errors.
+    }
+  };
+
+  const ensureStormStarted = (): void => {
+    if (disposed || stormHandle || opts.startStorm === null) return;
+    const ctx = director.context;
+    if (!ctx) return;
+    const hasCustomFactory = typeof opts.startStorm === 'function';
+    if (
+      !hasCustomFactory &&
+      (!ctx.audioWorklet ||
+        typeof ctx.audioWorklet.addModule !== 'function' ||
+        typeof (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode !== 'function')
+    ) {
+      return;
+    }
+    const factory = opts.startStorm ?? startStormFrontAudio;
+    const dest = director.categoryInput('weather') ?? director.masterOutput ?? null;
+    const prefs = a11ySub.get();
+    const mix = director.getMixState();
+    const specDensity = getSpecAirDensity();
+    const effectiveAirDensity = specDensity <= 0.01 ? 0 : stormAirDensity;
+    try {
+      const created = factory(ctx, dest, {
+        initialParams: {
+          precipitation: stormPrecipitation,
+          intensity: effectiveAirDensity <= 0.01 ? 0 : stormPrecipIntensity,
+          windSpeedMps: stormWindMps,
+          airDensity: effectiveAirDensity,
+          shelter: enclosure,
+          gain: mix.muted
+            ? 0
+            : AUDIO_DIRECTOR_STORM_BASE_GAIN * prefs.effectsGain * mix.duckFactors.weather,
+          reducedMotion,
+          mono: mix.mono,
+        },
+      });
+      stormHandle = created;
+      stormActive = true;
+      void Promise.resolve(created.ready)
+        .then(() => {
+          if (disposed) {
+            safeCall(() => created.stop());
+            return;
+          }
+          if (stormHandle === created) {
+            stormActive = true;
+            syncStormParams();
+            emitStatus();
+          }
+        })
+        .catch(() => {
+          // Graceful fallback when AudioWorklet fails to load.
+          if (stormHandle === created) {
+            stormHandle = null;
+            stormActive = false;
+            emitStatus();
+          }
+          safeCall(() => created.stop());
+        });
+    } catch {
+      stormHandle = null;
+      stormActive = false;
+    }
+  };
+
   const syncMusicMix = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
     if (disposed) return;
     const mix = director.getMixState();
@@ -393,6 +652,8 @@ export function attachAudioDirector(
       duck: stormDuck,
     });
     syncHabitatParams(prefs);
+    syncTraversalParams(prefs);
+    syncStormParams(prefs);
   };
 
   const getStatus = (): AudioDirectorStatus => {
@@ -416,6 +677,22 @@ export function attachAudioDirector(
         aglM: lastAglM,
         stormIntensity,
         reducedMotion,
+      },
+      traversal: {
+        active: traversalActive && !disposed,
+        mode: traversalMode,
+        surface: traversalSurface,
+        grounded: traversalGrounded,
+        speedMps: traversalSpeedMps,
+        verticalSpeedMps: traversalVerticalMps,
+      },
+      storm: {
+        active: stormActive && !disposed,
+        precipitation: stormPrecipitation,
+        intensity: stormAirDensity <= 0.01 ? 0 : stormPrecipIntensity,
+        windSpeedMps: stormWindMps,
+        stormCellDistM,
+        airDensity: getSpecAirDensity() <= 0.01 ? 0 : stormAirDensity,
       },
     };
   };
@@ -453,6 +730,8 @@ export function attachAudioDirector(
     void director.resume();
     music.unlock();
     ensureHabitatStarted();
+    ensureTraversalStarted();
+    ensureStormStarted();
     syncMusicMix();
     emitStatus();
   };
@@ -500,12 +779,14 @@ export function attachAudioDirector(
   win?.addEventListener?.('keydown', onKeyDown);
 
   const onWeather = (ev: Event): void => {
-    if (disposed) return;
+    if (disposed || ev === lastHandledWeatherEv) return;
+    lastHandledWeatherEv = ev;
     const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
     if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    const snap = extractStormWeatherSample(detail, getSpecAirDensity());
     let changed = false;
-    if (typeof detail.windSpeedMps === 'number' && Number.isFinite(detail.windSpeedMps)) {
-      const nextWind = windSpeedToIntensity(detail.windSpeedMps);
+    const nextWind = windSpeedToIntensity(snap.windSpeedMps);
+    if (snap.windSpeedMps > 0 || typeof detail.windSpeedMps === 'number') {
       if (Math.abs(nextWind - windIntensity) >= 0.005) {
         windIntensity = nextWind;
         changed = true;
@@ -522,15 +803,94 @@ export function attachAudioDirector(
         stormDuck = nextDuck;
         changed = true;
       }
+    } else if (snap.stormCellDistM < 8_000 && snap.intensity >= 0.35) {
+      const nextDuck = snap.stormCellDistM < 4_000 ? 0.35 : 0.2;
+      if (nextDuck !== stormDuck) {
+        stormDuck = nextDuck;
+        changed = true;
+      }
+    } else if (snap.intensity <= 0.01 && stormDuck !== 0) {
+      stormDuck = 0;
+      changed = true;
     }
-    const nextStorm = weatherDetailToStormIntensity(detail);
-    if (nextStorm !== null && Math.abs(nextStorm - stormIntensity) >= 0.005) {
+    const nextStorm = weatherDetailToStormIntensity(detail) ?? snap.intensity;
+    if (Math.abs(nextStorm - stormIntensity) >= 0.005) {
       stormIntensity = nextStorm;
       changed = true;
+    }
+    const stormChanged =
+      snap.precipitation !== stormPrecipitation ||
+      Math.abs(snap.intensity - stormPrecipIntensity) >= 0.005 ||
+      Math.abs(snap.windSpeedMps - stormWindMps) >= 0.1 ||
+      Math.abs(snap.stormCellDistM - stormCellDistM) >= 50 ||
+      Math.abs(snap.airDensity - stormAirDensity) >= 0.005;
+    if (stormChanged) {
+      stormPrecipitation = snap.precipitation;
+      stormPrecipIntensity = snap.intensity;
+      stormWindMps = snap.windSpeedMps;
+      stormCellDistM = snap.stormCellDistM;
+      stormAirDensity = snap.airDensity;
+      syncStormParams();
+    }
+    // Coupled storm cells (< 8 km) trigger periodic distance-delayed rolling thunder when active.
+    if (
+      stormHandle &&
+      !director.getMixState().muted &&
+      snap.airDensity > 0.01 &&
+      snap.stormCellDistM < 8_000 &&
+      snap.intensity >= 0.35
+    ) {
+      const now = nowMs();
+      const cooldownMs = reducedMotion
+        ? AUDIO_DIRECTOR_THUNDER_COOLDOWN_MS * 2
+        : AUDIO_DIRECTOR_THUNDER_COOLDOWN_MS;
+      if (now < lastAutoThunderMs || now - lastAutoThunderMs >= cooldownMs) {
+        lastAutoThunderMs = now;
+        const relAz = snap.stormAzRad !== null ? snap.stormAzRad - listenerYawRad : 0;
+        const thunderStrength = clamp01(
+          (0.45 + 0.55 * snap.intensity) * (reducedMotion ? 0.55 : 1),
+        );
+        try {
+          stormHandle.triggerThunder(snap.stormCellDistM, relAz, thunderStrength);
+        } catch {
+          // Isolate thunder port errors.
+        }
+      }
     }
     if (changed) {
       music.setParams({ windIntensity, duck: stormDuck });
       syncHabitatParams();
+    }
+  };
+
+  const onWeatherFlash = (ev: Event): void => {
+    if (disposed || ev === lastHandledFlashEv || !stormHandle) return;
+    lastHandledFlashEv = ev;
+    if (director.getMixState().muted || getSpecAirDensity() <= 0.01 || stormAirDensity <= 0.01) {
+      return;
+    }
+    const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
+    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    const distanceM =
+      typeof detail.distanceM === 'number' && Number.isFinite(detail.distanceM)
+        ? Math.max(0, detail.distanceM)
+        : stormCellDistM;
+    const azimuthRad =
+      typeof detail.azimuthRad === 'number' && Number.isFinite(detail.azimuthRad)
+        ? detail.azimuthRad
+        : typeof detail.pan === 'number' && Number.isFinite(detail.pan)
+          ? Math.asin(Math.max(-1, Math.min(1, detail.pan)))
+          : 0;
+    const rawIntensity =
+      typeof detail.intensity === 'number' && Number.isFinite(detail.intensity)
+        ? clamp01(detail.intensity)
+        : 0.85;
+    const intensity = clamp01(rawIntensity * (reducedMotion ? 0.55 : 1));
+    lastAutoThunderMs = nowMs();
+    try {
+      stormHandle.triggerThunder(distanceM, azimuthRad, intensity);
+    } catch {
+      // Isolate thunder port errors.
     }
   };
 
@@ -541,6 +901,8 @@ export function attachAudioDirector(
     if (typeof detail.reducedMotion === 'boolean' && detail.reducedMotion !== reducedMotion) {
       reducedMotion = detail.reducedMotion;
       syncHabitatParams();
+      syncTraversalParams();
+      syncStormParams();
       emitStatus();
     }
   };
@@ -558,6 +920,8 @@ export function attachAudioDirector(
     if (next !== reducedMotion) {
       reducedMotion = next;
       syncHabitatParams();
+      syncTraversalParams();
+      syncStormParams();
       emitStatus();
     }
   };
@@ -576,11 +940,30 @@ export function attachAudioDirector(
       if (Math.abs(nextEnc - enclosure) >= 0.005) {
         enclosure = nextEnc;
         music.setParams({ enclosure });
+        syncStormParams();
       }
     }
   };
 
-  doc?.addEventListener?.(WEATHER_EVENT_NAME, onWeather);
+  const attachWeatherListeners = (
+    target: Pick<EventTarget, 'addEventListener'> | null | undefined,
+  ): void => {
+    target?.addEventListener?.(WEATHER_EVENT_NAME, onWeather);
+    target?.addEventListener?.(WEATHER_COUPLED_EVENT_NAME, onWeather);
+    target?.addEventListener?.(WEATHER_FLASH_EVENT_NAME, onWeatherFlash);
+  };
+  const detachWeatherListeners = (
+    target: Pick<EventTarget, 'removeEventListener'> | null | undefined,
+  ): void => {
+    safeCall(() => target?.removeEventListener?.(WEATHER_EVENT_NAME, onWeather));
+    safeCall(() => target?.removeEventListener?.(WEATHER_COUPLED_EVENT_NAME, onWeather));
+    safeCall(() => target?.removeEventListener?.(WEATHER_FLASH_EVENT_NAME, onWeatherFlash));
+  };
+
+  attachWeatherListeners(win);
+  if ((doc as unknown) !== (win as unknown)) {
+    attachWeatherListeners(doc);
+  }
   doc?.addEventListener?.(CAVE_ACOUSTICS_EVENT_NAME, onCaveAcoustics);
   doc?.addEventListener?.(AUDIO_A11Y_SETTINGS_EVENT, onA11yReducedMotion);
   doc?.addEventListener?.(AUDIO_A11Y_CHANGE_EVENT, onA11yReducedMotion);
@@ -596,10 +979,116 @@ export function attachAudioDirector(
     }
     if (m.pos && Number.isFinite(m.pos.h)) {
       lastHeightM = m.pos.h;
-      const nextAgl = Math.max(0, m.pos.h - lastGroundH);
+      const now = nowMs();
+      const simMode: 'walk' | 'fly' = m.mode === 'fly' ? 'fly' : 'walk';
+
+      const refreshGroundH = (): void => {
+        if (simMode === 'fly' || !worldgenMod || !app.spec) return;
+        if (cachedSpec !== app.spec) {
+          cachedSpec = app.spec;
+          try {
+            cachedWorldCtx = worldgenMod.ringContext(app.spec);
+          } catch {
+            cachedWorldCtx = null;
+          }
+        }
+        if (cachedWorldCtx) {
+          try {
+            const h = worldgenMod.heightAt(cachedWorldCtx, m.pos.ts0, m.pos.s, m.pos.u);
+            if (Number.isFinite(h)) lastGroundH = h;
+          } catch {
+            // Keep previous groundH on height query error.
+          }
+        }
+      };
+
+      const computeAgl = () => Math.max(0, m.pos.h - lastGroundH);
+      let nextAgl = computeAgl();
       if (Math.abs(nextAgl - lastAglM) >= 2) {
         lastAglM = nextAgl;
         syncHabitatParams();
+      }
+
+      // 120 Hz-safe (>= 15 ms window) traversal velocity, surface & stride/impact cadence sync.
+      // EYE_HEIGHT_M is 1.65 m; 2.15 m allows +0.50 m of slope/step jitter while staying below jump apex.
+      if (prevViewPos !== null && prevViewTimeMs !== null) {
+        const dtS = (now - prevViewTimeMs) / 1000;
+        if (dtS >= 0.015 && dtS <= 2.0) {
+          refreshGroundH();
+          nextAgl = computeAgl();
+          const grounded = simMode !== 'fly' && nextAgl <= 2.15;
+          const surface = resolveTraversalSurfaceForPose(app.spec, m.pos, lastGroundH, nextAgl);
+          const circ = app.spec?.circumferenceM ?? 0;
+          const ds =
+            circ > 0
+              ? deltaPosS(prevViewPos, m.pos, circ)
+              : (m.pos.ts0 - prevViewPos.ts0) * 64 + (m.pos.s - prevViewPos.s);
+          const du = m.pos.u - prevViewPos.u;
+          const dh = m.pos.h - prevViewPos.h;
+          const horizDist = Math.hypot(ds, du);
+          // Treat instant jumps > 500 m as teleports (never spike speed or landing thuds).
+          if (horizDist <= 500 && Math.abs(dh) <= 500) {
+            traversalSpeedMps = horizDist / dtS;
+            traversalVerticalMps = dh / dtS;
+            const curYaw =
+              Array.isArray(m.look) && Number.isFinite(m.look[0]) ? m.look[0] : listenerYawRad;
+            if (prevViewYawRad !== null) {
+              const dYaw = Math.atan2(
+                Math.sin(curYaw - prevViewYawRad),
+                Math.cos(curYaw - prevViewYawRad),
+              );
+              traversalBankRad = Math.max(-1.1, Math.min(1.1, (dYaw / dtS) * 0.35));
+            }
+            traversalGrounded = grounded;
+            traversalSurface = surface;
+            traversalMode = classifyTraversalMode(
+              simMode,
+              grounded,
+              traversalSpeedMps,
+              traversalVerticalMps,
+            );
+            syncTraversalParams();
+            if (traversalHandle) {
+              try {
+                traversalHandle.advanceCadence({
+                  dtS,
+                  horizontalSpeedMps: traversalSpeedMps,
+                  verticalSpeedMps: traversalVerticalMps,
+                  grounded,
+                  surface,
+                });
+              } catch {
+                // Isolate cadence/worklet port errors.
+              }
+            }
+          } else {
+            traversalSpeedMps = 0;
+            traversalVerticalMps = 0;
+            traversalBankRad = 0;
+          }
+          prevViewPos = m.pos;
+          prevViewYawRad = listenerYawRad;
+          prevViewTimeMs = now;
+        } else if (dtS > 2.0) {
+          traversalSpeedMps = 0;
+          traversalVerticalMps = 0;
+          traversalBankRad = 0;
+          prevViewPos = m.pos;
+          prevViewYawRad = listenerYawRad;
+          prevViewTimeMs = now;
+        }
+      } else {
+        refreshGroundH();
+        nextAgl = computeAgl();
+        const grounded = simMode !== 'fly' && nextAgl <= 2.15;
+        const surface = resolveTraversalSurfaceForPose(app.spec, m.pos, lastGroundH, nextAgl);
+        traversalGrounded = grounded;
+        traversalSurface = surface;
+        traversalMode = classifyTraversalMode(simMode, grounded, 0, 0);
+        prevViewPos = m.pos;
+        prevViewYawRad = listenerYawRad;
+        prevViewTimeMs = now;
+        syncTraversalParams();
       }
     }
   });
@@ -632,6 +1121,35 @@ export function attachAudioDirector(
     repairedMask = 0;
     cachedSpec = undefined;
     cachedWorldCtx = null;
+    prevViewPos = null;
+    prevViewYawRad = null;
+    prevViewTimeMs = null;
+    traversalSpeedMps = 0;
+    traversalVerticalMps = 0;
+    traversalBankRad = 0;
+    if (traversalHandle) {
+      try {
+        traversalHandle.reset();
+      } catch {
+        // Isolate reset port errors.
+      }
+      syncTraversalParams();
+    }
+    stormIntensity = 0;
+    stormPrecipIntensity = 0;
+    stormWindMps = 0;
+    stormCellDistM = 50_000;
+    stormDuck = 0;
+    lastAutoThunderMs = Number.NEGATIVE_INFINITY;
+    stormAirDensity = getSpecAirDensity();
+    if (stormHandle) {
+      try {
+        stormHandle.reset();
+      } catch {
+        // Isolate reset port errors.
+      }
+      syncStormParams();
+    }
     if (next.spec) {
       const nextProfile = music.setRing(ringSpecToMusicSeed(next.spec));
       const habitatRing = ringSpecToHabitatRing(next.spec);
@@ -768,6 +1286,12 @@ export function attachAudioDirector(
     get habitat(): HabitatAcousticsHandle | null {
       return disposed ? null : habitatHandle;
     },
+    get traversal(): TraversalAudioHandle | null {
+      return disposed ? null : traversalHandle;
+    },
+    get storm(): StormFrontAudioHandle | null {
+      return disposed ? null : stormHandle;
+    },
     get muted(): boolean {
       return director.getMixState().muted;
     },
@@ -796,7 +1320,10 @@ export function attachAudioDirector(
       safeCall(() => a11ySub.stop());
       removeGestureListeners();
       safeCall(() => win?.removeEventListener?.('keydown', onKeyDown));
-      safeCall(() => doc?.removeEventListener?.(WEATHER_EVENT_NAME, onWeather));
+      detachWeatherListeners(win);
+      if ((doc as unknown) !== (win as unknown)) {
+        detachWeatherListeners(doc);
+      }
       safeCall(() => doc?.removeEventListener?.(CAVE_ACOUSTICS_EVENT_NAME, onCaveAcoustics));
       safeCall(() => doc?.removeEventListener?.(AUDIO_A11Y_SETTINGS_EVENT, onA11yReducedMotion));
       safeCall(() => doc?.removeEventListener?.(AUDIO_A11Y_CHANGE_EVENT, onA11yReducedMotion));
@@ -805,6 +1332,18 @@ export function attachAudioDirector(
         const toStop = habitatHandle;
         habitatHandle = null;
         habitatActive = false;
+        safeCall(() => toStop.stop());
+      }
+      if (traversalHandle) {
+        const toStop = traversalHandle;
+        traversalHandle = null;
+        traversalActive = false;
+        safeCall(() => toStop.stop());
+      }
+      if (stormHandle) {
+        const toStop = stormHandle;
+        stormHandle = null;
+        stormActive = false;
         safeCall(() => toStop.stop());
       }
       cachedSpec = undefined;

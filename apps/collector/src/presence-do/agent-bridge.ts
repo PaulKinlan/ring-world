@@ -150,6 +150,18 @@ export function ringPosToShardRegion(
   };
 }
 
+const INT32_MIN = -0x80000000;
+const INT32_MAX = 0x7fffffff;
+const FLOAT32_MAX = 3.4e38;
+
+function isSignedInt32(v: unknown): v is number {
+  return typeof v === 'number' && Number.isSafeInteger(v) && v >= INT32_MIN && v <= INT32_MAX;
+}
+
+function isFiniteF32(v: unknown): v is number {
+  return typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= FLOAT32_MAX;
+}
+
 /**
  * Validates and canonicalizes an incoming headless MCP agent pose payload.
  * Enforces mandatory `agent:<provider>:<slug>` identity anti-spoofing and finite kinematics.
@@ -208,15 +220,15 @@ export function validateHeadlessAgentPoseInput(raw: unknown): Check<ValidatedHea
   const h = rawPos.h;
   if (
     typeof ts0 !== 'number' ||
-    !Number.isSafeInteger(ts0) ||
-    typeof s !== 'number' ||
-    !Number.isFinite(s) ||
-    typeof u !== 'number' ||
-    !Number.isFinite(u) ||
-    typeof h !== 'number' ||
-    !Number.isFinite(h)
+    !isSignedInt32(ts0) ||
+    !isFiniteF32(s) ||
+    !isFiniteF32(u) ||
+    !isFiniteF32(h)
   ) {
-    return { ok: false, error: 'pos must contain finite ts0, s, u, h' };
+    return {
+      ok: false,
+      error: 'pos must contain signed int32 ts0 and finite float32-range s, u, h',
+    };
   }
   if (h < -20_000 || h > 500_000) {
     return { ok: false, error: 'pos.h out of valid range [-20000, 500000]' };
@@ -250,14 +262,30 @@ export function validateHeadlessAgentPoseInput(raw: unknown): Check<ValidatedHea
     if (
       typeof raw.circumferenceM !== 'number' ||
       !Number.isFinite(raw.circumferenceM) ||
-      raw.circumferenceM <= 0
+      raw.circumferenceM < 1 ||
+      raw.circumferenceM > FLOAT32_MAX ||
+      Math.round(raw.circumferenceM / PRESENCE_REGION_EDGE_M) > INT32_MAX
     ) {
-      return { ok: false, error: 'circumferenceM must be a positive finite number' };
+      return {
+        ok: false,
+        error: 'circumferenceM must be a finite number in [1, 2048 * INT32_MAX]',
+      };
     }
     circumferenceM = raw.circumferenceM;
   }
 
   const region = ringPosToShardRegion({ ts0, s, u, h }, circumferenceM);
+  if (
+    !isSignedInt32(region.rs) ||
+    !isSignedInt32(region.ru) ||
+    !isFiniteF32(region.sRegionM) ||
+    !isFiniteF32(region.uRegionM)
+  ) {
+    return {
+      ok: false,
+      error: 'pos resolves outside valid signed 32-bit region index or float32 coordinate bounds',
+    };
+  }
   return {
     ok: true,
     value: {
