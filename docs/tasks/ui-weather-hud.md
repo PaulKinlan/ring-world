@@ -6,7 +6,7 @@ wave: 11
 package: packages/ui
 owns:
   - packages/ui/src/panels/weather-hud/**
-  - packages/ui/src/index.ts   # additive re-export only once unblocked (#1605)
+  - packages/ui/src/index.ts
 depends_on:
   - ui-overlay
   - render-weather

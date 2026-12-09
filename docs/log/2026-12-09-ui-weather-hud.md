@@ -19,13 +19,16 @@ Implemented Wave M3-C **`ui-weather-hud`** (`?flags=weather-precip`) cleanly ins
 3. `packages/ui/src/panels/weather-hud/{weather-hud.test.ts,weather-hud.browser.test.ts}`:
    - Pure Node validation & vacuum tests plus real Chromium discovery, dormant checks, handshake replay, contrast, media-query checks, Clean View, teardown, and Rule-9 `measureBudget` (`< 0.15 ms` real / `1.5 ms` CI ceiling).
 
+4. `packages/ui/src/index.ts`:
+   - Added alphabetical barrel re-exports for `./panels/weather-hud/types.ts` once `PR #1605` merged on `origin/main`.
+
 ## Verification & measurements
 
-- `pnpm biome check --write packages/ui/src/panels/weather-hud/`: clean
-- `pnpm --filter @arcward/ui exec vitest run --project node`: `35/35` test files (`137/137` tests) PASS
+- `pnpm biome check --write packages/ui/src/index.ts packages/ui/src/panels/weather-hud/`: clean
+- `pnpm --filter @arcward/ui exec vitest run --project node`: `35/35` test files (`138/138` tests) PASS (after merging `origin/main@9856fa4f`)
 - `pnpm --filter @arcward/ui exec vitest run --project chromium-isolated src/panels/weather-hud/weather-hud.browser.test.ts src/a11y.browser.test.ts src/layout-overlap.browser.test.ts src/mount.browser.test.ts`: `4/4` files (`35/35` tests) PASS in `6.44 s`
   - `ui panel weather-hud`: `0.0001 ms/frame`
   - `[ui-weather-hud] update`: `0.0039 ms/update` (real budget `0.15 ms`)
-- `node tools/check/src/cli.ts`: PASS
-- `pnpm turbo run typecheck lint --affected`: `6/6` tasks PASS (`172/172` `@arcward/ui` files)
-- `pnpm --filter @arcward/web build`: PASS (`629 ms`, `708` modules)
+- `node tools/check/src/cli.ts`: `repo checks passed: layers, imports, determinism, task files, wgsl, lockfile, decisions, models, perf-now, exports`
+- `pnpm turbo run typecheck lint --affected`: PASS across `3` packages (`//`, `@arcward/ui`, `@arcward/web`)
+- `pnpm --filter @arcward/web build`: PASS (`820 ms`)
