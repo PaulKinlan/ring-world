@@ -294,4 +294,59 @@ describe('sim/inventory (#1349)', () => {
     expect(tightPack.slots[0]?.itemId).toBe('reed-fibre');
     expect(tightPack.slots[0]?.count).toBe(3);
   });
+
+  it('guards nullish packs, non-finite slot weights/counts, huge weight rounding overflow, and array snapshots', async () => {
+    const {
+      consumePackItem,
+      countPackItem,
+      dropPackSlot,
+      exportInventorySnapshot,
+      importInventorySnapshot,
+      recomputePackWeight,
+      removePackItem,
+      syncRecipeStatusList,
+    } = await import('./pack.ts');
+    const nullPack = null as unknown as ReturnType<typeof createInventoryPack>;
+
+    expect(recomputePackWeight(nullPack)).toBe(0);
+    expect(countPackItem(nullPack, 'soil')).toBe(0);
+    expect(grantPackItem(nullPack, 'soil', 1).reason).toBe('inactive');
+    expect(removePackItem(nullPack, 'soil', 1)).toBe(0);
+    expect(dropPackSlot(nullPack, 0)).toBeNull();
+    expect(craftPackRecipe(nullPack, 'hand-camp-torch', false).reason).toBe('inactive');
+    expect(consumePackItem(nullPack, 0).consumed).toBe(false);
+    expect(() => syncRecipeStatusList(nullPack, false, [])).not.toThrow();
+    expect(exportInventorySnapshot(nullPack).slots).toEqual([]);
+    expect(importInventorySnapshot(nullPack, { v: 1, slots: [] })).toBe(false);
+
+    // Array with attached snapshot properties must be rejected by importInventorySnapshot.
+    const pack = createInventoryPack(8, 1e308);
+    const arraySnap = Object.assign([], { v: 1, slots: [{ itemId: 'soil', count: 1 }] });
+    expect(importInventorySnapshot(pack, arraySnap)).toBe(false);
+
+    // Non-finite slot count/unitWeightKg and extreme weight values stay strictly finite.
+    pack.slots.push(
+      {
+        itemId: 'soil',
+        label: 'Soil',
+        kind: 'terrain',
+        count: Number.NaN,
+        maxStack: 10,
+        unitWeightKg: Number.NaN,
+        totalWeightKg: Number.NaN,
+      },
+      {
+        itemId: 'stone',
+        label: 'Stone',
+        kind: 'terrain',
+        count: 1e307,
+        maxStack: 10,
+        unitWeightKg: 1,
+        totalWeightKg: 0,
+      },
+    );
+    const totalW = recomputePackWeight(pack);
+    expect(Number.isFinite(totalW)).toBe(true);
+    expect(countPackItem(pack, 'soil')).toBe(0);
+  });
 });
