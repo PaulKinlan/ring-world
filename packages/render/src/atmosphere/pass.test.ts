@@ -2,7 +2,7 @@
 import { emptyViewState, type FrameContext, type RingSpec } from '@arcward/core';
 import { presets, ringSpecFromSeed } from '@arcward/ringspec';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AtmospherePass } from './pass.ts';
+import { ATMOS_SHADER_WGSL, AtmospherePass, PRECOMPILED_ATMOS_KEYS } from './pass.ts';
 
 describe('AtmospherePass non-finite guards and render-pass cleanup (#995)', () => {
   afterEach(() => {
@@ -143,17 +143,198 @@ describe('AtmospherePass non-finite guards and render-pass cleanup (#995)', () =
     }
 
     // Throwing during draw() on lut, blend, or main atmosphere pass must always call pass.end().
+    const rebuildsBeforeFail = pass.stats.lutRebuilds;
     pass.invalidateLuts();
     throwOnDrawLabel = 'atmosphere lut';
     expect(() => pass.encode(makeCtx(baseRing))).toThrow(/simulated draw error on atmosphere lut/);
     expect(passEnds).toBe(passStarts);
+    // LUT must NOT be marked clean when its draw threw; next frame must retry and rebuild it!
+    expect(pass.stats.lutRebuilds).toBe(rebuildsBeforeFail);
 
     throwOnDrawLabel = 'atmosphere';
     expect(() => pass.encode(makeCtx(baseRing))).toThrow(/simulated draw error on atmosphere/);
     expect(passEnds).toBe(passStarts);
+    expect(pass.stats.lutRebuilds).toBe(rebuildsBeforeFail + 1);
     const atmoColor = Array.from(lastAtmoDesc?.colorAttachments ?? [])[0];
     expect(atmoColor?.view).toBeUndefined();
     expect(lastAtmoDesc?.depthStencilAttachment?.view).toBeUndefined();
+
+    pass.destroy();
+  });
+
+  it('compiles all 8 pipelines concurrently before allocating VRAM and leaks zero resources on cancel or throw (#1595)', async () => {
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', { UNIFORM: 64, COPY_DST: 8 });
+    vi.stubGlobal('GPUTextureUsage', { RENDER_ATTACHMENT: 16, TEXTURE_BINDING: 4 });
+
+    const ring = ringSpecFromSeed(2n, 'atmos-1595-init', presets.orbital).spec;
+
+    // 1. Concurrent compile + cancel before resolve: zero textures/buffers allocated.
+    const resolvers: Array<() => void> = [];
+    let createdTex = 0;
+    let createdBuf = 0;
+    const cancelDevice = {
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createShaderModule: () => ({}),
+      createRenderPipelineAsync: () =>
+        new Promise<Record<string, never>>((resolve) => {
+          resolvers.push(() => resolve({}));
+        }),
+      createBindGroup: () => ({}),
+      createSampler: () => ({}),
+      createCommandEncoder: () => ({ beginRenderPass: () => ({}), finish: () => ({}) }),
+      createBuffer: () => {
+        createdBuf++;
+        return { destroy() {} };
+      },
+      createTexture: () => {
+        createdTex++;
+        return { destroy() {}, createView: () => ({}) };
+      },
+      queue: { writeBuffer() {}, submit() {} },
+    } as unknown as GPUDevice;
+
+    const pass = new AtmospherePass();
+    const initPromise = pass.init(cancelDevice, ring);
+    // All 8 pipelines (lut + blend + 6 screen specializations) launch concurrently in one Promise.all.
+    expect(resolvers.length).toBe(2 + PRECOMPILED_ATMOS_KEYS.length);
+    expect(createdTex).toBe(0);
+    expect(createdBuf).toBe(0);
+
+    pass.destroy();
+    for (const r of resolvers) r();
+    await initPromise;
+    expect(createdTex).toBe(0);
+    expect(createdBuf).toBe(0);
+
+    // 2. Throw mid-allocation destroys every already-created local texture and buffer.
+    let allocTex = 0;
+    let destroyedTex = 0;
+    let allocBuf = 0;
+    let destroyedBuf = 0;
+    const failDevice = {
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createShaderModule: () => ({}),
+      createRenderPipelineAsync: async () => ({}),
+      createBindGroup: () => ({}),
+      createSampler: () => ({}),
+      createCommandEncoder: () => ({ beginRenderPass: () => ({}), finish: () => ({}) }),
+      createBuffer: () => {
+        allocBuf++;
+        if (allocBuf === 3) throw new Error('simulated OOM on 3rd uniform buffer');
+        return {
+          destroy() {
+            destroyedBuf++;
+          },
+        };
+      },
+      createTexture: () => {
+        allocTex++;
+        return {
+          destroy() {
+            destroyedTex++;
+          },
+          createView: () => ({}),
+        };
+      },
+      queue: { writeBuffer() {}, submit() {} },
+    } as unknown as GPUDevice;
+
+    await expect(pass.init(failDevice, ring)).rejects.toThrow(/simulated OOM/);
+    expect(allocTex).toBe(4);
+    expect(destroyedTex).toBe(4);
+    expect(destroyedBuf).toBe(2);
+  });
+
+  it('skips LUT rebuilds on vacuum/degenerate rings and clears views when beginRenderPass throws (#1595)', async () => {
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', { UNIFORM: 64, COPY_DST: 8 });
+    vi.stubGlobal('GPUTextureUsage', { RENDER_ATTACHMENT: 16, TEXTURE_BINDING: 4 });
+
+    let throwOnBeginLabel: string | null = null;
+    let lastAtmoDesc: GPURenderPassDescriptor | undefined;
+    let renderPassesStarted = 0;
+
+    const makeEncoder = () =>
+      ({
+        beginRenderPass: (desc: GPURenderPassDescriptor) => {
+          renderPassesStarted++;
+          if (desc.label === 'atmosphere') lastAtmoDesc = desc;
+          if (throwOnBeginLabel && desc.label === throwOnBeginLabel) {
+            throw new Error(`simulated beginRenderPass error on ${desc.label}`);
+          }
+          return {
+            setPipeline() {},
+            setBindGroup() {},
+            draw() {},
+            end() {},
+          };
+        },
+        finish: () => ({}),
+      }) as unknown as GPUCommandEncoder;
+
+    const device = {
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createShaderModule: () => ({}),
+      createRenderPipelineAsync: async () => ({}),
+      createBindGroup: () => ({}),
+      createSampler: () => ({}),
+      createCommandEncoder: makeEncoder,
+      createBuffer: () => ({ destroy() {} }),
+      createTexture: () => ({ destroy() {}, createView: () => ({}) }),
+      queue: { writeBuffer() {}, submit() {} },
+    } as unknown as GPUDevice;
+
+    const baseRing = ringSpecFromSeed(3n, 'atmos-1595-vac', presets.orbital).spec;
+    const vacuumRing: RingSpec = {
+      ...baseRing,
+      atmosphere: { ...baseRing.atmosphere, density: 0, haze: 0 },
+    };
+
+    const pass = new AtmospherePass();
+    await pass.init(device, vacuumRing);
+    expect(pass.stats.lutRebuilds).toBe(0);
+    expect(renderPassesStarted).toBe(0);
+
+    const fakeView = {} as GPUTextureView;
+    const makeCtx = (ring: RingSpec): FrameContext => ({
+      device,
+      encoder: makeEncoder(),
+      colorView: fakeView,
+      depthView: fakeView,
+      frameUniforms: {} as GPUBuffer,
+      width: 64,
+      height: 64,
+      quality: 'high',
+      ring,
+      view: { ...emptyViewState(), h: 100 },
+      origin: { absS: 0, u: 0, h: 100 },
+      timeS: 0,
+    });
+
+    // Vacuum and degenerate rings must skip LUT render passes in encode().
+    pass.encode(makeCtx(vacuumRing));
+    pass.encode(makeCtx({ ...baseRing, radiusM: 0, widthM: 0 }));
+    expect(pass.stats.lutRebuilds).toBe(0);
+    expect(renderPassesStarted).toBe(0);
+
+    // Valid ring builds LUT once, then throwing inside beginRenderPass must still clear views.
+    throwOnBeginLabel = 'atmosphere';
+    expect(() => pass.encode(makeCtx(baseRing))).toThrow(/simulated beginRenderPass error/);
+    expect(pass.stats.lutRebuilds).toBe(1);
+    const colorAtt = Array.from(lastAtmoDesc?.colorAttachments ?? [])[0];
+    expect(colorAtt?.view).toBeUndefined();
+    expect(lastAtmoDesc?.depthStencilAttachment?.view).toBeUndefined();
+
+    // WGSL source includes singular clip.w, clamped depthTex, airThicknessM, absDy, and atan2 guards.
+    expect(ATMOS_SHADER_WGSL).toContain('abs(clip1.w) > 1e-12');
+    expect(ATMOS_SHADER_WGSL).toContain('textureDimensions(depthTex, 0)');
+    expect(ATMOS_SHADER_WGSL).toContain('1.0 / max(airThicknessM, 1e-6)');
+    expect(ATMOS_SHADER_WGSL).toContain('wallDist / max(absDy, 1e-12)');
+    expect(ATMOS_SHADER_WGSL).toContain('atan2(phiY, select(1.0, phiX, phiValid))');
 
     pass.destroy();
   });

@@ -81,11 +81,13 @@ export function formatPostcardClock(dayFraction: number | undefined): string {
 
 /** Human-readable ring class label matching Arcward's ring presets. */
 export function formatRingClassLabel(ringClass: RingClass | string | undefined): string {
-  if (!ringClass) return '';
+  if (typeof ringClass !== 'string') return '';
   const trimmed = ringClass.trim();
   if (!trimmed) return '';
-  const known = RING_CLASS_LABELS[trimmed as RingClass];
-  if (known) return known;
+  if (Object.hasOwn(RING_CLASS_LABELS, trimmed)) {
+    const known = RING_CLASS_LABELS[trimmed as RingClass];
+    if (known) return known;
+  }
   const titled = trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
   return titled.endsWith('Ring') ? titled : `${titled} Ring`;
 }
@@ -96,7 +98,13 @@ export function formatPostcardUrl(
   origin: string,
 ): { fullUrl: string; displayUrl: string } {
   const path = formatAddress(address);
-  const fullUrl = new URL(path, origin).href;
+  let fullUrl: string;
+  try {
+    fullUrl = typeof origin === 'string' && origin.length > 0 ? new URL(path, origin).href : path;
+  } catch {
+    // Opaque origins (`'null'` in sandboxed iframes or `file://`) cannot serve as a URL base.
+    fullUrl = path;
+  }
   const stripped = fullUrl.replace(/^https?:\/\//i, '').replace(/\/$/, '');
   const displayUrl =
     stripped.length > MAX_DISPLAY_URL_CHARS
@@ -120,13 +128,15 @@ export function formatPostcardCaption(input: PostcardCaptionInput): PostcardCapt
 
 /** Produces a filesystem-safe download filename such as `arcward-amber-hollow-12-14.png`. */
 export function postcardFilename(ringName: string, clock: string): string {
-  const slug = ringName
+  const rawName = typeof ringName === 'string' ? ringName : '';
+  const rawClock = typeof clock === 'string' ? clock : '';
+  const slug = rawName
     .toLowerCase()
     .replace(/[^a-z0-9-]+/g, '-')
     .replace(/-{2,}/g, '-')
     .replace(/^-|-$/g, '');
   const safeRing = slug || 'ring';
-  const safeClock = clock.replace(/[^0-9]/g, '');
+  const safeClock = rawClock.replace(/[^0-9]/g, '');
   if (safeClock.length === 4) {
     return `arcward-${safeRing}-${safeClock.slice(0, 2)}-${safeClock.slice(2, 4)}.png`;
   }

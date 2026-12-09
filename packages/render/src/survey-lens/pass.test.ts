@@ -201,13 +201,22 @@ describe('render-survey-lens (#1616, ?flags=gear)', () => {
       expect(gpu.counts().endedPasses).toBe(1);
       expect(gpu.counts().drawCalls).toBe(1);
 
-      // 3. Shared depth-attached pass falls back to standalone depthless pass cleanly.
+      // 3. Shared writable depth pass falls back to standalone depthless pass cleanly.
       const sharedDepthCtx: HifiFrameContext = {
         ...baseCtx,
         sharedColorPass: { encoder: gpu.mockPass, hasDepth: true },
       };
       pass.encode(sharedDepthCtx);
       expect(pass.stats.lastCoalesced).toBe(false);
+      expect(gpu.counts().beginRenderPasses).toBe(2);
+
+      // 3b. Shared read-only depth pass coalesces cleanly with 0 extra beginRenderPass calls (#2080).
+      const sharedRoDepthCtx: HifiFrameContext = {
+        ...baseCtx,
+        sharedColorPass: { encoder: gpu.mockPass, hasDepth: true, hasReadOnlyDepth: true },
+      };
+      pass.encode(sharedRoDepthCtx);
+      expect(pass.stats.lastCoalesced).toBe(true);
       expect(gpu.counts().beginRenderPasses).toBe(2);
 
       // 4. Shared depthless pass coalesces cleanly using internal targets viewport.
@@ -222,7 +231,7 @@ describe('render-survey-lens (#1616, ?flags=gear)', () => {
       pass.encode(sharedColorCtx);
       expect(pass.stats.lastCoalesced).toBe(true);
       expect(gpu.counts().beginRenderPasses).toBe(2);
-      expect(gpu.counts().drawCalls).toBe(3);
+      expect(gpu.counts().drawCalls).toBe(4);
       expect(gpu.mockPass.setViewport).toHaveBeenCalledWith(0, 0, 960, 540, 0, 1);
 
       pass.destroy();

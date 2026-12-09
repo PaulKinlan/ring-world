@@ -99,12 +99,7 @@ fn evalSisterQuad(dir: vec3<f32>, q: DelighterQuad, pixAng: f32) -> vec3<f32> {
   let center = q.a.xyz;
   let angRad = max(q.a.w, 1e-5);
   let cosDiff = dot(dir, center);
-  let bound = min(angRad * 2.2 + pixAng * 4.0, 1.5);
-  if (cosDiff < cos(bound)) {
-    return vec3<f32>(0.0);
-  }
-  let openSky = 1.0 - archCoverage(dir, pixAng);
-  if (openSky <= 0.001) {
+  if (cosDiff < q.d.y) {
     return vec3<f32>(0.0);
   }
 
@@ -120,10 +115,19 @@ fn evalSisterQuad(dir: vec3<f32>, q: DelighterQuad, pixAng: f32) -> vec3<f32> {
   let lineWidth = max(pixAng * 1.35, angRad * 0.055);
   let hairline = exp(-(ringDist * ringDist) / (lineWidth * lineWidth));
 
+  let starR2 = lx * lx + ly * ly;
+  let starCore = exp(-starR2 / max(pixAng * pixAng * 2.2, 1e-8)) * 0.55;
+  if (hairline + starCore <= 0.0005) {
+    return vec3<f32>(0.0);
+  }
+
+  let openSky = 1.0 - archCoverage(dir, pixAng);
+  if (openSky <= 0.001) {
+    return vec3<f32>(0.0);
+  }
+
   let theta = atan2(ey, select(lx, 1e-7, abs(lx) < 1e-7 && abs(ey) < 1e-7));
   let lit = 0.28 + 0.72 * smoothstep(-0.35, 0.55, cos(theta - q.c.w));
-  let starR = length(vec2<f32>(lx, ly));
-  let starCore = exp(-(starR * starR) / max(pixAng * pixAng * 2.2, 1e-8)) * 0.55;
 
   return q.c.xyz * ((hairline * lit + starCore) * openSky);
 }
@@ -143,6 +147,12 @@ fn evalMeteorQuad(dir: vec3<f32>, q: DelighterQuad, pixAng: f32) -> vec3<f32> {
   let along = dot(dir, tanDir);
   let forward = dot(dir, startDir);
   if (forward < 0.35) {
+    return vec3<f32>(0.0);
+  }
+  // Reject pixels well off the meteor's great-circle plane before trig (`atan2`/`cos`/`sin`).
+  let offPlane2 = max(1.0 - forward * forward - along * along, 0.0);
+  let offBound = max(pixAng * 6.0, 0.015);
+  if (offPlane2 > offBound * offBound) {
     return vec3<f32>(0.0);
   }
   let angAlong = atan2(along, forward);
@@ -180,13 +190,16 @@ fn evalStormQuad(dir: vec3<f32>, q: DelighterQuad, pixAng: f32) -> vec3<f32> {
   if (cosA < q.b.w) {
     return vec3<f32>(0.0);
   }
+  let oneMinusCos = max(1.0 - cosA, 0.0);
+  let ang2 = 2.0 * oneMinusCos * (1.0 + oneMinusCos * (0.1666667 + oneMinusCos * 0.0444444));
+  let glow = exp(-ang2 * q.c.x);
+  if (glow <= 0.001) {
+    return vec3<f32>(0.0);
+  }
   let archCov = archCoverage(dir, pixAng);
   if (archCov <= 0.05) {
     return vec3<f32>(0.0);
   }
-  let ang = acos(cosA);
-  let rad = max(q.a.w, 0.005);
-  let glow = exp(-(ang * ang) / (rad * rad));
   return col * (glow * archCov);
 }
 
@@ -210,8 +223,21 @@ fn evalCoronaQuad(dir: vec3<f32>, q: DelighterQuad, pixAng: f32) -> vec3<f32> {
   let rel = dir - starDir * cosA;
   let px = dot(rel, diamondDir);
   let py = dot(rel, ortho);
-  let phi = atan2(py, select(px, 1e-7, abs(px) < 1e-7 && abs(py) < 1e-7));
-  let streamers = 0.72 + 0.28 * (0.6 * cos(phi * 2.0) + 0.4 * cos(phi * 5.0 + 0.8));
+  let rP2 = px * px + py * py;
+  var streamers = 0.72;
+  if (outerHalo > 0.001) {
+    let invRP = inverseSqrt(max(rP2, 1e-14));
+    let cp = select(1.0, px * invRP, rP2 > 1e-14);
+    let sp = select(0.0, py * invRP, rP2 > 1e-14);
+    let cp2 = cp * cp;
+    let sp2 = sp * sp;
+    let cos2 = cp2 - sp2;
+    let cos5 = cp * (16.0 * cp2 * cp2 - 20.0 * cp2 + 5.0);
+    let sin5 = sp * (16.0 * sp2 * sp2 - 20.0 * sp2 + 5.0);
+    // cos(5*phi + 0.8) = cos(5*phi)*cos(0.8) - sin(5*phi)*sin(0.8).
+    let cos5Shifted = cos5 * 0.6967067 - sin5 * 0.7173561;
+    streamers = 0.72 + 0.28 * (0.6 * cos2 + 0.4 * cos5Shifted);
+  }
 
   let jewelRaw = starDir + diamondDir * (alpha * 1.04);
   let jewelLen2 = dot(jewelRaw, jewelRaw);

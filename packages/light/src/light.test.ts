@@ -678,5 +678,66 @@ describe('preset metrics and performance', () => {
     expect(out.sunDirLocal[1]).toBeCloseTo(-1, 9);
     lightUniforms({ ...extremeSq, radiusM: 1e-200 }, 0, buf);
     expect(Array.from(buf).every(Number.isFinite)).toBe(true);
+
+    // Subnormal plates.count and huge plates.count / orbital tiltRad stay finite in float32 uniforms (#2108).
+    lightUniforms(
+      {
+        ...sqBase,
+        light: {
+          kind: 'squares',
+          plates: { ...sqBase.light.plates, count: 1e-308, angularLength: 1e100 },
+        },
+      },
+      0,
+      buf,
+    );
+    expect(Array.from(buf).every(Number.isFinite)).toBe(true);
+    lightUniforms(
+      {
+        ...sqBase,
+        light: {
+          kind: 'squares',
+          plates: { ...sqBase.light.plates, count: 1e100 },
+        },
+      },
+      0,
+      buf,
+    );
+    expect(Array.from(buf).every(Number.isFinite)).toBe(true);
+    lightUniforms(
+      {
+        ...orbBase,
+        light: {
+          kind: 'orbital',
+          orbit: { ...orbBase.light.orbit, tiltRad: 1e100 },
+        },
+      },
+      0,
+      buf,
+    );
+    expect(Array.from(buf).every(Number.isFinite)).toBe(true);
+
+    // Nullish spec, unknown light.kind, and nullish out/mirror buffers fail safely (#2108).
+    const nullSpec = null as unknown as RingSpec;
+    const unknownSpec = {
+      ...sqBase,
+      star: undefined as unknown as RingSpec['star'],
+      light: { kind: 'unknown' } as unknown as RingSpec['light'],
+    };
+    for (const badSpec of [nullSpec, unknownSpec]) {
+      expect(dayLengthS(badSpec)).toBe(0);
+      expect(dayFractionAt(badSpec, 0, 0)).toBe(0);
+      expect(timeForDayFraction(badSpec, 0, 0.5)).toBe(0);
+      expect(duskDurationS(badSpec)).toBe(0);
+      const s = lightAt(badSpec, 0, 0, 0);
+      expect(s).toEqual({ sunDirLocal: [0, 0, 1], sunVisible: 1, skyLight: 1 });
+      lightUniforms(badSpec, 0, buf);
+      expect(Array.from(buf).every(Number.isFinite)).toBe(true);
+    }
+    expect(() => lightAtInto(sqBase, 0, 0, 0, null as unknown as LightSample)).toThrow(RangeError);
+    expect(() => lightUniforms(sqBase, 0, null as unknown as Float32Array)).toThrow(RangeError);
+    expect(() => sampleLightMirror(null as unknown as Float32Array, 0, 0)).toThrow(RangeError);
+    const mirrorOut = sampleLightMirror(buf, 0, 0, null as unknown as LightSample);
+    expect(mirrorOut.sunDirLocal.every(Number.isFinite)).toBe(true);
   });
 });

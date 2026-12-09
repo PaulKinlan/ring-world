@@ -6,7 +6,12 @@ import { describe, expect, it } from 'vitest';
 import { parseModelsCliArgs, runModelsCli } from './cli.ts';
 import { decodeModelGlb, encodeModelGlb } from './glb/glb.ts';
 import { bakeMasks } from './glb/masks.ts';
-import { checkModelsDir, DEFAULT_MODEL_PIPELINE_OPS, importModel } from './manifest.ts';
+import {
+  checkModelsDir,
+  DEFAULT_MODEL_PIPELINE_OPS,
+  importModel,
+  sha256Prefix8,
+} from './manifest.ts';
 
 function withTempDir<T>(fn: (dir: string) => Promise<T> | T): Promise<T> {
   const dir = mkdtempSync(join(tmpdir(), 'arcward-models-cli-'));
@@ -263,6 +268,60 @@ describe('tools-model-import-cli (#1112)', () => {
       const chk = await runModelsCli(['check', '--dir', modelsDir], REPO_ROOT);
       expect(chk.stderr).toEqual([]);
       expect(chk.code).toBe(0);
+    });
+  });
+
+  it('rejects missing CLI option values and requires trailing SHA-256 hash suffix on .glb filenames', async () => {
+    for (const flag of [
+      '--id',
+      '--kind',
+      '--licence',
+      '--export',
+      '--materials',
+      '--dir',
+      '--out',
+    ]) {
+      expect(() => parseModelsCliArgs(['import', 'gen.ts', flag])).toThrow(
+        `${flag} requires a value`,
+      );
+    }
+
+    await withTempDir((root) => {
+      const modelsDir = join(root, 'assets', 'models');
+      const modelDir = join(modelsDir, 'prop', 'spoof');
+      mkdirSync(modelDir, { recursive: true });
+      const mesh = {
+        positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 0, 1]),
+        normals: new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0]),
+        uvs: new Float32Array([0, 0, 1, 0, 0, 1]),
+        materialIds: new Uint8Array([0, 0, 0]),
+        indices: new Uint32Array([0, 1, 2]),
+      };
+      const bytes = encodeModelGlb(mesh, bakeMasks(mesh), {
+        lods: [
+          { firstIndex: 0, indexCount: 3 },
+          { firstIndex: 0, indexCount: 3 },
+          { firstIndex: 0, indexCount: 3 },
+        ],
+      });
+      // Embed the actual SHA-256 prefix in the middle (not trailing `.hash.glb`) — must fail hash check!
+      const fakeSuffixName = `spoof.${sha256Prefix8(bytes)}.glb.extra.glb`;
+      writeFileSync(join(modelDir, fakeSuffixName), bytes);
+      writeFileSync(
+        join(modelDir, 'SOURCE.md'),
+        [
+          '# prop/spoof',
+          '- Id: prop/spoof',
+          '- Kind: prop',
+          '- Source: gen.ts',
+          '- Licence: MIT',
+          '- Materials: stone',
+          `- File: ${fakeSuffixName}`,
+          '- Command: pnpm models import gen.ts',
+        ].join('\n'),
+      );
+      const checked = checkModelsDir(modelsDir);
+      expect(checked.errors.some((e) => e.includes('filename hash does not match'))).toBe(true);
     });
   });
 });

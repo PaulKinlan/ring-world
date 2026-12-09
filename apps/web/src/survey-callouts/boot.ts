@@ -52,18 +52,54 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return false;
 }
 
+function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
+  return (
+    pos !== null &&
+    pos !== undefined &&
+    typeof pos === 'object' &&
+    Number.isFinite(pos.ts0) &&
+    Number.isFinite(pos.s) &&
+    Number.isFinite(pos.u) &&
+    Number.isFinite(pos.h)
+  );
+}
+
+function isFiniteLook(
+  look: readonly [number, number] | null | undefined,
+): look is readonly [number, number] {
+  return (
+    Array.isArray(look) && look.length >= 2 && Number.isFinite(look[0]) && Number.isFinite(look[1])
+  );
+}
+
+function safeRun(fn: (() => void) | undefined): void {
+  if (!fn) return;
+  try {
+    fn();
+  } catch {
+    // Isolate teardown throws so remaining listeners and dataset flags are always cleaned up.
+  }
+}
+
 /**
  * Returns true when `KeyI` must be ignored because a modal dialog is open, an editable input
  * has focus, modifier/repeat keys are held, or clean-view mode (`.aw-clean`) is active.
  */
 export function shouldIgnoreSurveyCalloutsHotkey(e: KeyboardEvent, doc: Document): boolean {
+  if (!e || !doc) return true;
   if (e.defaultPrevented || e.repeat) return true;
   if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return true;
   if (isEditableTarget(e.target) || isEditableTarget(doc.activeElement)) return true;
-  if (doc.querySelector('dialog[open]') !== null) return true;
   if (
-    doc.documentElement.classList.contains('aw-clean') ||
-    doc.querySelector('.aw-ui.aw-clean') !== null
+    doc.querySelector?.('dialog[open]') !== null &&
+    doc.querySelector?.('dialog[open]') !== undefined
+  ) {
+    return true;
+  }
+  if (
+    doc.documentElement?.classList?.contains('aw-clean') ||
+    (doc.querySelector?.('.aw-ui.aw-clean') !== null &&
+      doc.querySelector?.('.aw-ui.aw-clean') !== undefined)
   ) {
     return true;
   }
@@ -71,9 +107,12 @@ export function shouldIgnoreSurveyCalloutsHotkey(e: KeyboardEvent, doc: Document
 }
 
 function sameSpot(spec: RingSpec, a: RingPos, b: RingPos): boolean {
+  if (!Number.isFinite(spec.circumferenceM) || spec.circumferenceM <= 0) return false;
+  if (!isFinitePos(a) || !isFinitePos(b)) return false;
   const ds = deltaPosS(a, b, spec.circumferenceM);
   const du = b.u - a.u;
-  return ds * ds + du * du <= DEDUPE_RADIUS_M * DEDUPE_RADIUS_M;
+  if (!Number.isFinite(ds) || !Number.isFinite(du)) return false;
+  return Math.hypot(ds, du) <= DEDUPE_RADIUS_M;
 }
 
 /**
@@ -95,24 +134,14 @@ export function attachSurveyCallouts(
   let pins: SurveyCalloutPin[] = [];
 
   const readView = (out: ViewState): boolean => {
-    if (stopped) return false;
+    if (stopped || !out) return false;
     const live = app.readLiveView?.();
     const cur = live ? null : app.readCurrentView?.();
     const src = live ?? cur;
-    if (!src) return false;
+    if (!src || !isFinitePos(src.pos) || !isFiniteLook(src.look)) return false;
     const { ts0, s, u, h } = src.pos;
     const yaw = src.look[0];
     const pitch = src.look[1];
-    if (
-      !Number.isFinite(ts0) ||
-      !Number.isFinite(s) ||
-      !Number.isFinite(u) ||
-      !Number.isFinite(h) ||
-      !Number.isFinite(yaw) ||
-      !Number.isFinite(pitch)
-    ) {
-      return false;
-    }
     out.ts0 = ts0;
     out.s = s;
     out.u = u;
@@ -149,22 +178,32 @@ export function attachSurveyCallouts(
 
   const offAtlas = app.sim?.on('atlas', (m) => {
     if (stopped) return;
-    atlasEntries = m.snapshot?.entries ?? [];
+    const entries = m?.snapshot?.entries;
+    atlasEntries = Array.isArray(entries) ? entries : [];
   });
 
   const offSurvey = app.sim?.on('survey', (msg) => {
-    if (stopped || !spec) return;
+    if (stopped || !spec || !msg) return;
+    if (
+      !Number.isFinite(spec.radiusM) ||
+      spec.radiusM <= 0 ||
+      !Number.isFinite(spec.circumferenceM) ||
+      spec.circumferenceM <= 0
+    ) {
+      return;
+    }
     const survey: SurveyResult = msg;
     const live = app.readLiveView?.();
     const cur = live ? null : app.readCurrentView?.();
     const poseSrc = live ?? cur;
-    const pose = poseSrc
-      ? {
-          pos: poseSrc.pos,
-          yaw: poseSrc.look[0],
-          pitch: poseSrc.look[1],
-        }
-      : null;
+    const pose =
+      poseSrc && isFinitePos(poseSrc.pos) && isFiniteLook(poseSrc.look)
+        ? {
+            pos: poseSrc.pos,
+            yaw: poseSrc.look[0],
+            pitch: poseSrc.look[1],
+          }
+        : null;
 
     const hitPos = resolveSurveyCalloutPos(
       survey,
@@ -173,7 +212,7 @@ export function attachSurveyCallouts(
       spec.radiusM,
       spec.circumferenceM,
     );
-    if (!hitPos) return;
+    if (!isFinitePos(hitPos)) return;
 
     const id = `sc-${nextPinSeq++}`;
     const nextPrimary = buildSurveyCalloutPin(survey, hitPos, true, id);
@@ -195,8 +234,8 @@ export function attachSurveyCallouts(
   });
 
   const offRing = app.onRingChange?.((next) => {
-    if (stopped) return;
-    spec = next.spec;
+    if (stopped || !next) return;
+    if (next.spec) spec = next.spec;
     atlasEntries = [];
     pins = [];
     dispatch(true);
@@ -232,17 +271,19 @@ export function attachSurveyCallouts(
     stop() {
       if (stopped) return;
       stopped = true;
-      offSurvey?.();
-      offAtlas?.();
-      offRing?.();
-      doc?.removeEventListener(SURVEY_CALLOUTS_READY_EVENT, onReady);
-      win?.removeEventListener('keydown', onKeyDown);
+      safeRun(offSurvey);
+      safeRun(offAtlas);
+      safeRun(offRing);
+      safeRun(() => doc?.removeEventListener(SURVEY_CALLOUTS_READY_EVENT, onReady));
+      safeRun(() => win?.removeEventListener('keydown', onKeyDown));
       pins = [];
       atlasEntries = [];
-      if (doc?.documentElement?.dataset) {
-        delete doc.documentElement.dataset[SURVEY_CALLOUTS_DATASET_KEY];
-      }
-      dispatch(false);
+      safeRun(() => {
+        if (doc?.documentElement?.dataset) {
+          delete doc.documentElement.dataset[SURVEY_CALLOUTS_DATASET_KEY];
+        }
+      });
+      safeRun(() => dispatch(false));
     },
   };
 }

@@ -11,6 +11,10 @@ export interface CraftController {
   stop(): void;
 }
 
+function isValidCraftTier(tier: unknown): tier is CraftTier {
+  return tier === 'none' || tier === 'suit' || tier === 'flycycle' || tier === 'ship';
+}
+
 /** Creates and connects the `?flags=craft` runtime controller for `app`. */
 export function createCraftController(app: App): CraftController {
   let stopped = false;
@@ -19,15 +23,19 @@ export function createCraftController(app: App): CraftController {
   const stops: Array<() => void> = [];
 
   const offView = app.sim?.on('view', (m) => {
-    if (!stopped) lastSimMode = m.mode;
+    if (!stopped && (m.mode === 'walk' || m.mode === 'fly')) lastSimMode = m.mode;
   });
   if (offView) stops.push(offView);
 
   const offRing = app.onRingChange?.((next) => {
     if (stopped) return;
-    lastSimMode = next.mode;
-    lastActiveCraft = false;
-    clearCraftTelemetry(app);
+    lastSimMode = next?.mode === 'fly' ? 'fly' : 'walk';
+    if (lastActiveCraft) {
+      lastActiveCraft = false;
+      resetCraftRenderState(app);
+    } else {
+      clearCraftTelemetry(app);
+    }
   });
   if (offRing) stops.push(offRing);
 
@@ -70,7 +78,7 @@ export function createCraftController(app: App): CraftController {
 
   return {
     setCraftTier(tier) {
-      if (stopped) return;
+      if (stopped || !isValidCraftTier(tier)) return;
       if (tier !== 'none' && (lastSimMode === 'fly' || app.readCurrentView?.()?.mode === 'fly')) {
         lastSimMode = 'walk';
         app.sim?.send({ v: PROTOCOL_VERSION, type: 'setMode', mode: 'walk' });
@@ -79,12 +87,22 @@ export function createCraftController(app: App): CraftController {
     },
     setCraftReducedMotion(reducedMotion) {
       if (stopped) return;
-      app.sim?.send({ v: PROTOCOL_VERSION, type: 'setCraftOptions', reducedMotion });
+      app.sim?.send({
+        v: PROTOCOL_VERSION,
+        type: 'setCraftOptions',
+        reducedMotion: Boolean(reducedMotion),
+      });
     },
     stop() {
       if (stopped) return;
       stopped = true;
-      for (const fn of stops.splice(0)) fn();
+      for (const fn of stops.splice(0)) {
+        try {
+          fn();
+        } catch {
+          // Isolate teardown disposers so render-state reset always runs.
+        }
+      }
       if (lastActiveCraft) {
         lastActiveCraft = false;
         resetCraftRenderState(app);

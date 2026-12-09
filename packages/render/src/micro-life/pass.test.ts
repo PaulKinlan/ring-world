@@ -184,7 +184,7 @@ describe('MicroLifePass lifecycle & guards (#709, #736)', () => {
       'draw:4x384',
     ]);
 
-    // Depth-attached host pass (hasDepth=true): falls back to its own depthless render pass cleanly.
+    // Depth-attached host pass (hasDepth=true, writable): falls back to its own depthless render pass cleanly.
     sharedCalls.length = 0;
     baseCtx.sharedColorPass = { encoder: sharedPass, hasDepth: true };
     pass.encode(baseCtx);
@@ -192,6 +192,20 @@ describe('MicroLifePass lifecycle & guards (#709, #736)', () => {
     expect(pass.lastCoalesced).toBe(false);
     expect(pass.lastInstanceCount).toBe(384);
     expect(sharedCalls).toEqual([]);
+
+    // Read-only depth host pass (e.g. AtmospherePass): coalesces cleanly with 0 extra beginRenderPass calls (#2080).
+    baseCtx.sharedColorPass = { encoder: sharedPass, hasDepth: true, hasReadOnlyDepth: true };
+    pass.encode(baseCtx);
+    expect(beginRenderPassCount).toBe(1);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastInstanceCount).toBe(384);
+    expect(sharedCalls).toEqual([
+      'viewport:0,0,2560,1440',
+      'scissor:0,0,2560,1440',
+      'pipe',
+      'bind',
+      'draw:4x384',
+    ]);
 
     pass.destroy();
   });

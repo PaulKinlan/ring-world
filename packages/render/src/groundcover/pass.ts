@@ -101,8 +101,12 @@ const GC_WIND_ANCHOR = [
   '  let wpH = groundH + slopeLift + localH;',
 ].join('\n');
 const GC_WIND_HOOKED = [
-  '  let windWorldSU = (params.windOrigin.xy + frame.originToCamera.xy) + vec2<f32>(bladeCamS, bladeCamU);',
-  '  let sharedWind = windBladeDisplacement(windWorldSU, bladeHeight, lv, 1.0, angleU, frame.wind);',
+  '  let windDist2 = rootCamS * rootCamS + rootCamU * rootCamU;',
+  '  var sharedWind = vec3<f32>(0.0);',
+  '  if (lv > 0.0 && bladeHeight > 0.0 && windDist2 <= 2304.0) {',
+  '    let windWorldSU = (params.windOrigin.xy + frame.originToCamera.xy) + vec2<f32>(bladeCamS, bladeCamU);',
+  '    sharedWind = windBladeDisplacement(windWorldSU, bladeHeight, lv, 1.0, angleU, frame.wind);',
+  '  }',
   '  let dsCam = bladeCamS + localS + sharedWind.x;',
   '  let duCam = bladeCamU + localU + sharedWind.y;',
   '  let wpH = groundH + slopeLift + localH + sharedWind.z;',
@@ -111,10 +115,16 @@ const GC_LIT_ANCHOR = '  let color = (alb * hemi + diffuse + translucent + spec)
 const GC_LIT_HOOKED = [
   '  let invScreen = select(frame.viewport.zw, frame.internalSize.zw, frame.internalSize.x > 0.5 && frame.internalSize.y > 0.5);',
   '  let screenUv = in.pos.xy * invScreen;',
-  '  let occ = ambientAt(screenUv, 1.0, length(in.camRelPos));',
-  '  let sh = shadowAt(in.camRelPos, N);',
+  '  let occ = ambientAt(screenUv, 1.0, distM);',
+  '  var sh = 0.0;',
+  '  if (sunVis > 1e-4) {',
+  '    sh = shadowAt(in.camRelPos, N);',
+  '  }',
   '  let baseLit = (alb * hemi * occ + (diffuse + translucent + spec) * sh) * ao;',
-  '  let color = shadeFoliage(baseLit, alb, N, V, L, sunCol * sunVis, 0.35, sh);',
+  '  var color = max(baseLit, vec3<f32>(0.0));',
+  '  if (sunVis > 1e-4) {',
+  '    color = shadeFoliage(baseLit, alb, N, V, L, sunCol * sunVis, 0.35, sh);',
+  '  }',
 ].join('\n');
 
 const GC_PREPASS_WGSL = /* wgsl */ `
@@ -179,6 +189,8 @@ fn vsPrepass(in: VIn, @builtin(instance_index) instIdx: u32) -> PrepassVOut {
   var sharedWind = vec3<f32>(0.0);
   var pWindDisp: f32 = 0.0;
   var pSharedWind = vec3<f32>(0.0);
+  let windDist2 = rootCamS * rootCamS + rootCamU * rootCamU;
+  let evalPrevWind = abs(params.worldParams.w) > 1e-6 && windDist2 <= 784.0;
   if (lv > 0.0) {
     let windStr = params.worldParams.y;
     let windArg = params.wind.xyz + bladeS * WIND_KS + bladeU * WIND_KU;
@@ -187,19 +199,23 @@ fn vsPrepass(in: VIn, @builtin(instance_index) instIdx: u32) -> PrepassVOut {
     let flutter = cos(windArg.z) * 0.2;
     windDisp = (0.24 + 0.22 * br0 + (wave * 0.22 + flutter * 0.08) * windStr) * lv2 * bladeHeight;
 
-    let pWindStr = params.prevWind.w;
-    let pWindArg = params.prevWind.xyz + bladeS * WIND_KS + bladeU * WIND_KU;
-    let pGust = sin(pWindArg.x);
-    let pWave = sin(pWindArg.y + pGust * 1.35);
-    let pFlutter = cos(pWindArg.z) * 0.2;
-    pWindDisp = (0.24 + 0.22 * br0 + (pWave * 0.22 + pFlutter * 0.08) * pWindStr) * lv2 * bladeHeight;
+    if (evalPrevWind) {
+      let pWindStr = params.prevWind.w;
+      let pWindArg = params.prevWind.xyz + bladeS * WIND_KS + bladeU * WIND_KU;
+      let pGust = sin(pWindArg.x);
+      let pWave = sin(pWindArg.y + pGust * 1.35);
+      let pFlutter = cos(pWindArg.z) * 0.2;
+      pWindDisp = (0.24 + 0.22 * br0 + (pWave * 0.22 + pFlutter * 0.08) * pWindStr) * lv2 * bladeHeight;
+    }
 
-    if (bladeHeight > 0.0) {
+    if (bladeHeight > 0.0 && windDist2 <= 2304.0) {
       let windWorldSU = (params.windOrigin.xy + frame.originToCamera.xy) + vec2<f32>(bladeCamS, bladeCamU);
       let gcWindSample = windAt(windWorldSU, frame.wind);
       sharedWind = windBladeDisplacementFromSample(windWorldSU, bladeHeight, lv, 1.0, angleU, frame.wind, gcWindSample);
-      let pFrameWind = vec4<f32>(frame.wind.xy, frame.wind.z, frame.wind.w - params.worldParams.w);
-      pSharedWind = windBladeDisplacementFromSample(windWorldSU, bladeHeight, lv, 1.0, angleU, pFrameWind, gcWindSample);
+      if (evalPrevWind) {
+        let pFrameWind = vec4<f32>(frame.wind.xy, frame.wind.z, frame.wind.w - params.worldParams.w);
+        pSharedWind = windBladeDisplacementFromSample(windWorldSU, bladeHeight, lv, 1.0, angleU, pFrameWind, gcWindSample);
+      }
     }
   }
 
@@ -225,22 +241,27 @@ fn vsPrepass(in: VIn, @builtin(instance_index) instIdx: u32) -> PrepassVOut {
     (wpH - camH) + dsCam * (s2 * sinHalf) - 2.0 * wpH * (sinHalf * sinHalf),
   );
 
-  let dDsR = ((facing.x * pWindDisp + pSharedWind.x) - (facing.x * windDisp + sharedWind.x)) * (1.0 - wpH / R);
-  let dDu = (facing.y * pWindDisp + pSharedWind.y) - (facing.y * windDisp + sharedWind.y);
-  let dH = pSharedWind.z - sharedWind.z;
-  let prevCamRelPos = camRelPos + vec3<f32>(
-    dDsR * cosTheta - dH * sinTheta,
-    dDu,
-    dDsR * sinTheta + dH * cosTheta,
-  );
+  var prevCamRelPos = camRelPos;
+  if (evalPrevWind && lv > 0.0) {
+    let dDsR = ((facing.x * pWindDisp + pSharedWind.x) - (facing.x * windDisp + sharedWind.x)) * (1.0 - wpH / R);
+    let dDu = (facing.y * pWindDisp + pSharedWind.y) - (facing.y * windDisp + sharedWind.y);
+    let dH = pSharedWind.z - sharedWind.z;
+    prevCamRelPos = camRelPos + vec3<f32>(
+      dDsR * cosTheta - dH * sinTheta,
+      dDu,
+      dDsR * sinTheta + dH * cosTheta,
+    );
+  }
 
   let bladeLocalN = vec3<f32>(
     -facing.x * 0.35 + across.x * side * 0.25,
     -facing.y * 0.35 + across.y * side * 0.25,
     0.88,
   ) * inverseSqrt(0.8969 + 0.0625 * side * side);
-  let terrainLocalN = normalize(vec3<f32>(-slope.x, -slope.y, 1.0));
-  let blendedLocalN = normalize(mix(bladeLocalN, terrainLocalN, 0.55));
+  let tLen2 = 1.0 + dot(slope, slope);
+  let terrainLocalN = vec3<f32>(-slope.x, -slope.y, 1.0) * inverseSqrt(tLen2);
+  let rawBlendedN = mix(bladeLocalN, terrainLocalN, 0.55);
+  let blendedLocalN = rawBlendedN * inverseSqrt(max(dot(rawBlendedN, rawBlendedN), 1e-8));
   let worldN = vec3<f32>(
     blendedLocalN.x * cosTheta - blendedLocalN.z * sinTheta,
     blendedLocalN.y,
@@ -262,15 +283,16 @@ struct PrepassOut {
 
 @fragment
 fn fsPrepass(in: PrepassVOut) -> PrepassOut {
-  var N = normalize(in.nrm);
-  let nDotV = dot(N, -in.camRelPos);
+  var N = in.nrm * inverseSqrt(max(dot(in.nrm, in.nrm), 1e-8));
+  let v = -in.camRelPos;
+  let nDotV = dot(N, v);
   if (nDotV < 0.0) {
-    let V = normalize(-in.camRelPos);
-    N = N - 1.4 * dot(N, V) * V;
+    let invVLen2 = 1.0 / max(dot(v, v), 1e-8);
+    N = N - (1.4 * nDotV * invVLen2) * v;
   }
   if (N.z < 0.28 || nDotV < 0.0) {
     N.z = max(N.z, 0.28);
-    N = normalize(N);
+    N = N * inverseSqrt(max(dot(N, N), 1e-8));
   }
 
   let curUv =
@@ -290,7 +312,7 @@ fn fsPrepass(in: PrepassVOut) -> PrepassOut {
 }
 `;
 
-/** Composes groundcover.wgsl with invariant clip position, the 4 neutral M1.5 hooks, and fsPrepass. */
+/** Composes groundcover.wgsl with invariant clip position and the 4 M1.5 hooks (`vs` + `fs`). */
 export function buildGroundCoverShaderWgsl(): string {
   for (const [label, anchor] of [
     ['params wind', GC_PARAMS_WIND_ANCHOR],
@@ -315,19 +337,53 @@ export function buildGroundCoverShaderWgsl(): string {
     foliageWgsl,
     windWgsl,
     hooked,
+  );
+}
+
+/** Slim prepass-only WGSL for grass (`vsPrepass` + `fsPrepass`), omitting shadowAt/ambientAt/foliageWgsl. */
+export function buildGroundCoverPrepassShaderWgsl(): string {
+  const vsIdx = groundcoverWgsl.indexOf('@vertex');
+  if (vsIdx < 0) {
+    throw new Error('groundcover.wgsl @vertex anchor not found');
+  }
+  const prepassPrelude = groundcoverWgsl
+    .slice(0, vsIdx)
+    .replace(GC_PARAMS_WIND_ANCHOR, GC_PARAMS_WIND_HOOKED);
+  return composeWgsl(
+    FRAME_UNIFORMS_WGSL,
+    OCTAHEDRAL_WGSL,
+    windWgsl,
+    prepassPrelude,
     GC_PREPASS_WGSL,
   );
 }
 
-/** Composes rock.wgsl with FrameUniforms, octahedral normals, ambientAt, and shadowAt hooks. */
+/** Composes rock.wgsl with FrameUniforms, octahedral normals, ambientAt, and shadowAt hooks (`vsRock` + `fsRock`). */
 export function buildGroundCoverRockShaderWgsl(): string {
+  const prepassIdx = rockWgsl.indexOf('fn vsRockPrepass');
+  const litRock =
+    prepassIdx >= 0
+      ? rockWgsl.slice(0, rockWgsl.lastIndexOf('@vertex', prepassIdx)).trimEnd()
+      : rockWgsl;
   return composeWgsl(
     FRAME_UNIFORMS_WGSL,
     OCTAHEDRAL_WGSL,
     ambientSampleWgsl(AMBIENT_BIND_GROUP),
     shadowAtWgsl(1),
-    rockWgsl,
+    litRock,
   );
+}
+
+/** Slim prepass-only WGSL for procedural rocks (`vsRockPrepass` + `fsRockPrepass`). */
+export function buildGroundCoverRockPrepassShaderWgsl(): string {
+  const litStart = rockWgsl.indexOf('// @rock-lit-begin');
+  const litEnd = rockWgsl.indexOf('// @rock-lit-end');
+  if (litStart < 0 || litEnd < litStart) {
+    throw new Error('rock.wgsl @rock-lit markers not found');
+  }
+  const rockPrepassOnly =
+    rockWgsl.slice(0, litStart) + rockWgsl.slice(litEnd + '// @rock-lit-end'.length);
+  return composeWgsl(FRAME_UNIFORMS_WGSL, OCTAHEDRAL_WGSL, rockPrepassOnly);
 }
 
 export interface GroundCoverPassOptions {
@@ -783,9 +839,17 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
         label: 'groundcover render',
         code: buildGroundCoverShaderWgsl(),
       });
+      const prepassModule = device.createShaderModule({
+        label: 'groundcover prepass',
+        code: buildGroundCoverPrepassShaderWgsl(),
+      });
       const rockRenderModule = device.createShaderModule({
         label: 'groundcover rock render',
         code: buildGroundCoverRockShaderWgsl(),
+      });
+      const rockPrepassModule = device.createShaderModule({
+        label: 'groundcover rock prepass',
+        code: buildGroundCoverRockPrepassShaderWgsl(),
       });
       this.#shadows?.release();
       const shadows = ShadowResources.acquire(device);
@@ -797,8 +861,14 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
       const renderLayout = device.createPipelineLayout({
         bindGroupLayouts: [this.#renderLayout, shadows.layout, ambient.layout],
       });
+      const prepassLayout = device.createPipelineLayout({
+        bindGroupLayouts: [this.#renderLayout],
+      });
       const rockRenderLayout = device.createPipelineLayout({
         bindGroupLayouts: [this.#rockRenderLayout, shadows.layout, ambient.layout],
+      });
+      const rockPrepassLayout = device.createPipelineLayout({
+        bindGroupLayouts: [this.#rockRenderLayout],
       });
       const vertexState: GPUVertexState = {
         module: renderModule,
@@ -879,10 +949,10 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
         }),
         device.createRenderPipelineAsync({
           label: 'groundcover.prepass',
-          layout: renderLayout,
-          vertex: { ...vertexState, entryPoint: 'vsPrepass' },
+          layout: prepassLayout,
+          vertex: { ...vertexState, module: prepassModule, entryPoint: 'vsPrepass' },
           fragment: {
-            module: renderModule,
+            module: prepassModule,
             entryPoint: 'fsPrepass',
             targets: [
               { format: RENDER_TARGETS.normalRoughness.format },
@@ -930,10 +1000,10 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
         }),
         device.createRenderPipelineAsync({
           label: 'groundcover rock.prepass',
-          layout: rockRenderLayout,
-          vertex: { ...rockVertexState, entryPoint: 'vsRockPrepass' },
+          layout: rockPrepassLayout,
+          vertex: { ...rockVertexState, module: rockPrepassModule, entryPoint: 'vsRockPrepass' },
           fragment: {
-            module: rockRenderModule,
+            module: rockPrepassModule,
             entryPoint: 'fsRockPrepass',
             targets: [
               { format: RENDER_TARGETS.normalRoughness.format },
@@ -1012,16 +1082,8 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
     ) {
       return;
     }
-    const shadows = this.#shadows;
-    const ambient = this.#ambient;
-    if (!shadows || !ambient) return;
-    shadows.flush();
     pass.setPipeline(prepassPipeline);
     pass.setBindGroup(0, this.#renderBindGroup);
-    pass.setBindGroup(1, shadows.bindGroup);
-    // Prepass runs before AmbientPass and does not read ambientAt; bind the permanent fallback
-    // so AmbientPass resizing/destroying history textures later in the same encoder stays valid.
-    pass.setBindGroup(AMBIENT_BIND_GROUP, ambient.fallbackBindGroup);
     pass.setVertexBuffer(0, vertexBuffer);
     pass.setIndexBuffer(indexBuffer, 'uint16');
     pass.drawIndexedIndirect(indirectBuffer, 0);
@@ -1035,8 +1097,6 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
     ) {
       pass.setPipeline(this.#rockPrepassPipeline);
       pass.setBindGroup(0, this.#rockRenderBindGroup);
-      pass.setBindGroup(1, shadows.bindGroup);
-      pass.setBindGroup(AMBIENT_BIND_GROUP, ambient.fallbackBindGroup);
       pass.setVertexBuffer(0, this.#rockVertexBuffer);
       pass.setIndexBuffer(this.#rockIndexBuffer, 'uint16');
       pass.drawIndexedIndirect(this.#rockIndirectBuffer, 0);

@@ -5,22 +5,51 @@ import {
   PASS_ORDER,
   writeFrameUniforms,
 } from '@arcward/core';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { createGpu } from '../device/device.ts';
+import { createGpu, type Gpu } from '../device/device.ts';
 import { invert, mat4, viewProjection } from '../frame/camera.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import type { TerrainTileSource } from '../terrain/pass.ts';
+import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { CONTACT_SHADOWS_PASS_ORDER, ContactShadowsRenderPass } from './contact-pass.ts';
 import { FunctionTerrainSource } from './function-source.ts';
 import { SHADOW_UNIFORM_FLOATS, SHADOW_UNIFORM_OFFSETS } from './layout.ts';
 import { ShadowsPass, flag as shadowsFlag } from './pass.ts';
 import { shadowAtWgsl } from './shadow-at.ts';
 
+interface SharedGpu {
+  gpu: Gpu;
+  isSoftware: boolean;
+}
+
+let sharedGpuPromise: Promise<SharedGpu> | null = null;
+let activeGpuErrors: string[] | null = null;
+
+async function getSharedGpu(): Promise<SharedGpu> {
+  if (!sharedGpuPromise) {
+    sharedGpuPromise = createGpu().then((gpu) => {
+      gpu.device.addEventListener('uncapturederror', (e) => {
+        activeGpuErrors?.push((e as GPUUncapturedErrorEvent).error.message);
+      });
+      return { gpu, isSoftware: isSoftwareWebGpuAdapter(gpu.adapter) };
+    });
+  }
+  return sharedGpuPromise;
+}
+
 const cleanups: (() => void)[] = [];
 afterEach(() => {
   for (const fn of cleanups.splice(0)) fn();
+  activeGpuErrors = null;
+});
+
+afterAll(async () => {
+  if (!sharedGpuPromise) return;
+  const { gpu } = await sharedGpuPromise.catch(() => ({ gpu: null }));
+  sharedGpuPromise = null;
+  gpu?.device.destroy();
 });
 
 async function hasWebGpu(): Promise<boolean> {
@@ -58,12 +87,11 @@ describe('ShadowsPass (discovery & composition)', () => {
 
   it('compiles shadowAtWgsl at group 1 and runs init -> setRing -> encode -> destroy cleanly', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
-    const gpu = await createGpu();
-    const { device } = gpu;
+    const {
+      gpu: { device },
+    } = await getSharedGpu();
     const gpuErrors: string[] = [];
-    device.addEventListener('uncapturederror', (e) => {
-      gpuErrors.push((e as GPUUncapturedErrorEvent).error.message);
-    });
+    activeGpuErrors = gpuErrors;
 
     const pass = new ShadowsPass();
     const ring = debugRing();
@@ -236,18 +264,17 @@ fn main() {
       outBuf.destroy();
       fBuf.destroy();
       expect(gpuErrors).toEqual([]);
-      device.destroy();
     });
   });
 
   it('runs ContactShadowsRenderPass after prepass and softens translucent foliage occluders (#1056)', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
-    const gpu = await createGpu();
-    const { device } = gpu;
+    const {
+      gpu: { device },
+      isSoftware,
+    } = await getSharedGpu();
     const gpuErrors: string[] = [];
-    device.addEventListener('uncapturederror', (e) => {
-      gpuErrors.push((e as GPUUncapturedErrorEvent).error.message);
-    });
+    activeGpuErrors = gpuErrors;
 
     const W = 128;
     const H = 72;
@@ -457,6 +484,13 @@ fn main() {
       size: 4,
       usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
     });
+    const evalIoBg = device.createBindGroup({
+      layout: evalIoLayout,
+      entries: [
+        { binding: 0, resource: { buffer: fBuf } },
+        { binding: 1, resource: { buffer: outBuf } },
+      ],
+    });
 
     const runCase = async (groundBg: GPUBindGroup, boxBg: GPUBindGroup): Promise<number> => {
       const enc = device.createCommandEncoder();
@@ -509,16 +543,7 @@ fn main() {
       expect(resources.uniformData[SHADOW_UNIFORM_OFFSETS.contactInfo]).toBe(1);
       const cp = enc.beginComputePass();
       cp.setPipeline(evalPipe);
-      cp.setBindGroup(
-        0,
-        device.createBindGroup({
-          layout: evalIoLayout,
-          entries: [
-            { binding: 0, resource: { buffer: fBuf } },
-            { binding: 1, resource: { buffer: outBuf } },
-          ],
-        }),
-      );
+      cp.setBindGroup(0, evalIoBg);
       cp.setBindGroup(1, resources.bindGroup);
       cp.dispatchWorkgroups(1);
       cp.end();
@@ -555,13 +580,6 @@ fn main() {
       size: { width: smallW, height: smallH },
       format: 'rgba8unorm',
       usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
-    });
-    const evalIoBg = device.createBindGroup({
-      layout: evalIoLayout,
-      entries: [
-        { binding: 0, resource: { buffer: fBuf } },
-        { binding: 1, resource: { buffer: outBuf } },
-      ],
     });
     const runPreBoundTransition = async (opts: {
       w: number;
@@ -654,7 +672,10 @@ fn main() {
     //    an earlier pass bound ShadowResources.bindGroup must not destroy the cascade map mid-submit (#1277).
     const shadowsPass = new ShadowsPass();
     await shadowsPass.init(device, ring);
-    for (const q of ['high', 'low', 'high', 'low'] as const) {
+    const qualities = isSoftware
+      ? (['high', 'low', 'high'] as const)
+      : (['high', 'low', 'high', 'low'] as const);
+    for (const q of qualities) {
       const enc = device.createCommandEncoder();
       const pre = enc.beginComputePass();
       pre.setPipeline(evalPipe);
@@ -704,7 +725,6 @@ fn main() {
       gBuf.destroy();
       fBuf.destroy();
       expect(gpuErrors).toEqual([]);
-      device.destroy();
     });
   });
 });

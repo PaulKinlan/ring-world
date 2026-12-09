@@ -21,7 +21,9 @@ export interface OriginalPosition {
  * relative hops (`../../`) and query strings, and keeps a short repo-relative path.
  */
 export function normaliseSourcePath(raw: string, sourceRoot = ''): string {
-  const joined = sourceRoot ? `${sourceRoot.replace(/\/+$/, '')}/${raw.replace(/^\/+/, '')}` : raw;
+  if (typeof raw !== 'string') return '';
+  const root = typeof sourceRoot === 'string' ? sourceRoot : '';
+  const joined = root ? `${root.replace(/\/+$/, '')}/${raw.replace(/^\/+/, '')}` : raw;
   const cleaned = joined.replace(/[?#].*$/, '').replace(/\\/g, '/');
   const parts: string[] = [];
   for (const seg of cleaned.split('/')) {
@@ -37,6 +39,7 @@ export function normaliseSourcePath(raw: string, sourceRoot = ''): string {
 
 /** Parses a Source Map v3 JSON string. Returns `null` if invalid or unsupported. */
 export function parseSourceMap(json: string): ParsedSourceMap | null {
+  if (typeof json !== 'string') return null;
   let raw: unknown;
   try {
     raw = JSON.parse(json);
@@ -72,11 +75,19 @@ export function lookupPosition(
   line1: number,
   column1: number,
 ): OriginalPosition | null {
-  if (!Number.isInteger(line1) || !Number.isInteger(column1) || line1 < 1 || column1 < 1) {
+  if (
+    !map ||
+    !Array.isArray(map.lines) ||
+    !Array.isArray(map.sources) ||
+    !Number.isInteger(line1) ||
+    !Number.isInteger(column1) ||
+    line1 < 1 ||
+    column1 < 1
+  ) {
     return null;
   }
   const segments = map.lines[line1 - 1];
-  if (!segments || segments.length === 0) return null;
+  if (!Array.isArray(segments) || segments.length === 0) return null;
 
   const targetCol = column1 - 1;
   let lo = 0;
@@ -98,7 +109,7 @@ export function lookupPosition(
   if (match.source < 0 || match.origLine < 0 || match.origCol < 0) return null;
   const source = map.sources[match.source];
   if (!source) return null;
-  const name = match.name >= 0 ? map.names[match.name] : undefined;
+  const name = match.name >= 0 && Array.isArray(map.names) ? map.names[match.name] : undefined;
   return {
     source,
     line: match.origLine + 1,

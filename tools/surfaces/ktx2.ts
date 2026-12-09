@@ -31,6 +31,9 @@ const KHR_DF_CHANNEL_BC5_GREEN = 1;
 
 const HEADER_BYTES = 80;
 const LEVEL_INDEX_ENTRY_BYTES = 24;
+const MAX_KTX2_DIM = 0xffff_ffff;
+/** Safety cap on a single inflated mip level (256 MiB, well above 8K BC5) to stop ZLIB zip bombs. */
+const MAX_KTX2_UNCOMPRESSED_LEVEL_BYTES = 256 * 1024 * 1024;
 
 export interface Ktx2WriteOptions {
   width: number;
@@ -123,7 +126,19 @@ function buildBc5UnormDfd(): Uint8Array {
 function buildKvd(entries: Record<string, string>): Uint8Array {
   const enc = new TextEncoder();
   const pairs = Object.entries(entries)
-    .map(([k, v]) => ({ keyBytes: enc.encode(k), valBytes: enc.encode(v) }))
+    .map(([k, v]) => {
+      if (typeof k !== 'string' || k.length === 0 || k.includes('\0')) {
+        throw new RangeError(
+          'writeKtx2: metadata keys must be non-empty strings without NUL bytes',
+        );
+      }
+      if (typeof v !== 'string' || v.includes('\0')) {
+        throw new RangeError(
+          `writeKtx2: metadata value for "${k}" must be a string without NUL bytes`,
+        );
+      }
+      return { keyBytes: enc.encode(k), valBytes: enc.encode(v) };
+    })
     .sort((a, b) => {
       const len = Math.min(a.keyBytes.length, b.keyBytes.length);
       for (let i = 0; i < len; i++) {
@@ -159,20 +174,37 @@ function buildKvd(entries: Record<string, string>): Uint8Array {
 
 /** Write a complete KTX 2.0 container for a 2D `VK_FORMAT_BC5_UNORM_BLOCK` mipmap chain. */
 export function writeKtx2(opts: Ktx2WriteOptions): Uint8Array {
+  if (!opts || typeof opts !== 'object') {
+    throw new TypeError('writeKtx2: options must be an object');
+  }
   if (opts.vkFormat !== VK_FORMAT_BC5_UNORM_BLOCK) {
     throw new RangeError(`writeKtx2: unsupported vkFormat ${opts.vkFormat}`);
   }
-  if (!Number.isSafeInteger(opts.width) || opts.width < 1) {
+  if (!Number.isSafeInteger(opts.width) || opts.width < 1 || opts.width > MAX_KTX2_DIM) {
     throw new RangeError(`writeKtx2: invalid width ${opts.width}`);
   }
-  if (!Number.isSafeInteger(opts.height) || opts.height < 1) {
+  if (!Number.isSafeInteger(opts.height) || opts.height < 1 || opts.height > MAX_KTX2_DIM) {
     throw new RangeError(`writeKtx2: invalid height ${opts.height}`);
   }
-  if (opts.levels.length < 1) {
+  if (!Array.isArray(opts.levels) || opts.levels.length < 1) {
     throw new RangeError('writeKtx2: at least one mip level is required');
+  }
+  for (let i = 0; i < opts.levels.length; i++) {
+    if (!(opts.levels[i] instanceof Uint8Array)) {
+      throw new TypeError(`writeKtx2: level ${i} must be a Uint8Array`);
+    }
+  }
+  if (
+    opts.metadata !== undefined &&
+    (typeof opts.metadata !== 'object' || opts.metadata === null || Array.isArray(opts.metadata))
+  ) {
+    throw new TypeError('writeKtx2: metadata must be a plain record');
   }
 
   const scheme = opts.supercompression ?? KTX_SS_ZLIB;
+  if (scheme !== KTX_SS_NONE && scheme !== KTX_SS_ZLIB) {
+    throw new RangeError(`writeKtx2: unsupported supercompression scheme ${String(scheme)}`);
+  }
   const dfd = buildBc5UnormDfd();
   const kvd = buildKvd({
     KTXorientation: 'rd',
@@ -257,6 +289,9 @@ export function writeKtx2(opts: Ktx2WriteOptions): Uint8Array {
 
 /** Parse and validate a KTX 2.0 container, inflating `KTX_SS_ZLIB` mip payloads. */
 export function parseKtx2(bytes: Uint8Array): ParsedKtx2 {
+  if (!(bytes instanceof Uint8Array)) {
+    throw new TypeError('parseKtx2: expected Uint8Array');
+  }
   if (bytes.byteLength < HEADER_BYTES) {
     throw new Error(`parseKtx2: file too small (${bytes.byteLength} bytes)`);
   }
@@ -280,10 +315,15 @@ export function parseKtx2(bytes: Uint8Array): ParsedKtx2 {
   if (pixelWidth < 1 || pixelHeight < 1) {
     throw new Error(`parseKtx2: invalid dimensions ${pixelWidth}x${pixelHeight}`);
   }
-  if (HEADER_BYTES + levelCount * LEVEL_INDEX_ENTRY_BYTES > bytes.byteLength) {
+  const levelIndexEnd = HEADER_BYTES + levelCount * LEVEL_INDEX_ENTRY_BYTES;
+  if (levelIndexEnd > bytes.byteLength) {
     throw new Error(`parseKtx2: level index (${levelCount} levels) exceeds file length`);
   }
-  if (dfdByteOffset + dfdByteLength > bytes.byteLength || dfdByteLength < 28) {
+  if (
+    dfdByteOffset < levelIndexEnd ||
+    dfdByteLength < 28 ||
+    dfdByteOffset + dfdByteLength > bytes.byteLength
+  ) {
     throw new Error('parseKtx2: DFD out of bounds');
   }
   if (kvdByteLength > 0 && kvdByteOffset + kvdByteLength > bytes.byteLength) {
@@ -298,6 +338,9 @@ export function parseKtx2(bytes: Uint8Array): ParsedKtx2 {
   if (kvdByteLength > 0) {
     if (kvdByteOffset < HEADER_BYTES) {
       throw new Error('parseKtx2: KVD overlaps header');
+    }
+    if (kvdByteOffset < levelIndexEnd) {
+      throw new Error('parseKtx2: KVD overlaps level index');
     }
     const dec = new TextDecoder();
     let pos = kvdByteOffset;
@@ -315,7 +358,13 @@ export function parseKtx2(bytes: Uint8Array): ParsedKtx2 {
         let valEnd = slice.length;
         if (valEnd > nulIdx + 1 && slice[valEnd - 1] === 0) valEnd--;
         const val = dec.decode(slice.subarray(nulIdx + 1, valEnd));
-        metadata[key] = val;
+        // Define as an own data property so keys like "__proto__" cannot mutate prototypes.
+        Object.defineProperty(metadata, key, {
+          value: val,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
       }
       pos = alignUp(pos + kvLen, 4);
     }
@@ -334,17 +383,24 @@ export function parseKtx2(bytes: Uint8Array): ParsedKtx2 {
       !Number.isSafeInteger(byteOffset) ||
       !Number.isSafeInteger(byteLength) ||
       !Number.isSafeInteger(uncompressedByteLength) ||
-      byteOffset < HEADER_BYTES ||
+      byteOffset < levelIndexEnd ||
       byteOffset + byteLength > bytes.byteLength
     ) {
       throw new Error(`parseKtx2: level ${lvl} out of bounds`);
+    }
+    if (uncompressedByteLength > MAX_KTX2_UNCOMPRESSED_LEVEL_BYTES) {
+      throw new Error(
+        `parseKtx2: level ${lvl} uncompressed size ${uncompressedByteLength} exceeds limit`,
+      );
     }
     const payload = bytes.subarray(byteOffset, byteOffset + byteLength);
     let data: Uint8Array;
     if (supercompressionScheme === KTX_SS_NONE) {
       data = payload;
     } else if (supercompressionScheme === KTX_SS_ZLIB) {
-      data = new Uint8Array(inflateSync(payload));
+      data = new Uint8Array(
+        inflateSync(payload, { maxOutputLength: Math.max(1, uncompressedByteLength) }),
+      );
     } else {
       throw new Error(`parseKtx2: unsupported supercompressionScheme ${supercompressionScheme}`);
     }

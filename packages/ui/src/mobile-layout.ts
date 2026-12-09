@@ -19,33 +19,58 @@ export interface Box {
   readonly bottom: number;
 }
 
+function safePositiveDim(v: number): number {
+  return Number.isFinite(v) && v > 0 ? v : 0;
+}
+
+function isFiniteBox(b: Box | null | undefined): b is Box {
+  return (
+    b != null &&
+    Number.isFinite(b.left) &&
+    Number.isFinite(b.top) &&
+    Number.isFinite(b.right) &&
+    Number.isFinite(b.bottom)
+  );
+}
+
 /**
  * The two thumb zones of a `width` x `height` viewport: the lower 60% of its left and
  * right thirds. Nothing but the touch controls may sit in them on a phone.
  */
 export function thumbZones(width: number, height: number): readonly [Box, Box] {
-  const top = height * THUMB_ZONE_TOP_FRACTION;
-  const third = width / 3;
+  const w = safePositiveDim(width);
+  const h = safePositiveDim(height);
+  const top = h * THUMB_ZONE_TOP_FRACTION;
+  const third = w / 3;
   return [
-    { left: 0, top, right: third, bottom: height },
-    { left: width - third, top, right: width, bottom: height },
+    { left: 0, top, right: third, bottom: h },
+    { left: w - third, top, right: w, bottom: h },
   ];
 }
 
 /** True when the two boxes share some area (touching edges do not count). */
 export function overlaps(a: Box, b: Box): boolean {
+  if (!isFiniteBox(a) || !isFiniteBox(b)) return false;
   return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
 }
 
 /** True when `box` has an area and enters either thumb zone of the viewport. */
 export function inThumbZone(box: Box, width: number, height: number): boolean {
+  if (!isFiniteBox(box)) return false;
   if (box.right - box.left <= 0 || box.bottom - box.top <= 0) return false;
-  return thumbZones(width, height).some((z) => overlaps(box, z));
+  const w = safePositiveDim(width);
+  const h = safePositiveDim(height);
+  if (w <= 0 || h <= 0) return false;
+  return thumbZones(w, h).some((z) => overlaps(box, z));
 }
 
 /** True when the viewport is taller than it is wide. */
 export function isPortrait(win: Window): boolean {
-  return win.innerHeight > win.innerWidth;
+  if (!win) return false;
+  const w = win.innerWidth;
+  const h = win.innerHeight;
+  if (!Number.isFinite(w) || !Number.isFinite(h)) return false;
+  return h > w;
 }
 
 /**
@@ -53,9 +78,18 @@ export function isPortrait(win: Window): boolean {
  * short side of the viewport is under 500 CSS px. Tablets and laptops keep the M1 layout.
  */
 export function phoneLayoutApplies(win: Window): boolean {
-  const coarse = win.matchMedia?.('(pointer: coarse)').matches === true;
+  if (!win) return false;
+  let coarse = false;
+  try {
+    coarse = win.matchMedia?.('(pointer: coarse)')?.matches === true;
+  } catch {
+    coarse = false;
+  }
   if (!coarse) return false;
-  return Math.min(win.innerWidth, win.innerHeight) < PHONE_SHORT_SIDE_MAX_PX;
+  const w = win.innerWidth;
+  const h = win.innerHeight;
+  if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) return false;
+  return Math.min(w, h) < PHONE_SHORT_SIDE_MAX_PX;
 }
 
 /** Panels that move into the menu sheet on a phone, in the order the sheet shows them. */

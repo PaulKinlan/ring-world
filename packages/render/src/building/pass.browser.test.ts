@@ -13,6 +13,7 @@ import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
+import { tierForAdapter } from '../testing/software-adapter.ts';
 import { buildBuildingBatchFromItems, generateProceduralSettlementBatch } from './batch.ts';
 import createBuildingPass, { type BuildingPass, flag } from './pass.ts';
 import { BUILDING_FLAG } from './types.ts';
@@ -188,6 +189,8 @@ describe('BuildingPass (WebGPU, #1366, ?flags=building)', () => {
     const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
     if (!adapter) return t.skip();
 
+    const adapterTier = tierForAdapter(adapter);
+    const warmupSkip = adapterTier.software ? 1 : 8;
     const hasTs = adapter.features.has('timestamp-query');
     const device = await adapter.requestDevice(
       hasTs ? { requiredFeatures: ['timestamp-query'] } : {},
@@ -217,8 +220,20 @@ describe('BuildingPass (WebGPU, #1366, ?flags=building)', () => {
       pass.setRing(ring);
 
       for (const tier of [
-        { label: 'laptop', width: 1920, height: 1080, count: 512 },
-        { label: 'hero', width: 2560, height: 1440, count: 1024 },
+        {
+          label: 'laptop',
+          width: adapterTier.laptop.width,
+          height: adapterTier.laptop.height,
+          frames: adapterTier.laptop.frames,
+          count: 512,
+        },
+        {
+          label: 'hero',
+          width: adapterTier.hero.width,
+          height: adapterTier.hero.height,
+          frames: adapterTier.hero.frames,
+          count: 1024,
+        },
       ] as const) {
         const colorTex = device.createTexture({
           size: [tier.width, tier.height],
@@ -245,7 +260,7 @@ describe('BuildingPass (WebGPU, #1366, ?flags=building)', () => {
           );
           const samplesMs: number[] = [];
 
-          for (let f = 0; f < 24; f++) {
+          for (let f = 0; f < tier.frames; f++) {
             const viewState = emptyViewState();
             viewState.s = 100;
             viewState.h = 3.0;
@@ -330,7 +345,7 @@ describe('BuildingPass (WebGPU, #1366, ?flags=building)', () => {
             };
             pass.encode(ctx);
 
-            if (querySet && resolveBuf && readBuf && injectedTs && f >= 8) {
+            if (querySet && resolveBuf && readBuf && injectedTs && f >= warmupSkip) {
               encoder.resolveQuerySet(querySet, 0, 2, resolveBuf, 0);
               encoder.copyBufferToBuffer(resolveBuf, 0, readBuf, 0, 16);
               device.queue.submit([encoder.finish()]);

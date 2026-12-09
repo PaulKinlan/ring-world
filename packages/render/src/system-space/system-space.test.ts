@@ -97,7 +97,7 @@ describe('render-system-space (#1394, ?flags=system-space)', () => {
   });
 
   it('recovers cleanly after destroy/re-init, avoids buffer leak on cancelled init, falls back to ctx size in sharedColorPass, clears views on throw, and guards WGSL (#1563)', async () => {
-    vi.stubGlobal('GPUShaderStage', { FRAGMENT: 2 });
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2 });
     vi.stubGlobal('GPUBufferUsage', { UNIFORM: 64, COPY_DST: 8 });
     try {
       const createdBuffers: Array<{ destroyed: boolean; destroy(): void }> = [];
@@ -228,7 +228,8 @@ describe('render-system-space (#1394, ?flags=system-space)', () => {
       );
       expect(Array.from(capturedDesc?.colorAttachments ?? [])[0]?.view).toBeUndefined();
 
-      // 5. WGSL guards pow(0, 0.55) limb UB, normalize(), zenith aCyl false-hit, and safeAtan2/duty/rSh.
+      // 5. WGSL guards pow(0, 0.55) limb UB, normalize(), zenith aCyl false-hit, safeAtan2/duty/rSh,
+      //    vertex-hoisted constants, single front-to-back compositing loop, and pre-divide rayPointGlow.
       expect(SYSTEM_SPACE_SHADER_WGSL).toContain('fn safeNormalize2(');
       expect(SYSTEM_SPACE_SHADER_WGSL).toContain('fn safeNormalize3(');
       expect(SYSTEM_SPACE_SHADER_WGSL).toContain('fn safeAtan2(');
@@ -237,6 +238,9 @@ describe('render-system-space (#1394, ?flags=system-space)', () => {
       expect(SYSTEM_SPACE_SHADER_WGSL).toContain('max(sys.shadowRing.x, 1e-4)');
       expect(SYSTEM_SPACE_SHADER_WGSL).toContain('pow(max(mu, 1e-6), 0.55)');
       expect(SYSTEM_SPACE_SHADER_WGSL).toContain('if (aCylRaw > 1e-8)');
+      expect(SYSTEM_SPACE_SHADER_WGSL).toContain('@interpolate(flat) roConsts: vec4<f32>');
+      expect(SYSTEM_SPACE_SHADER_WGSL).toContain('let tHits = array<f32, 4>(tM0, tS0, tS1, tM1);');
+      expect(SYSTEM_SPACE_SHADER_WGSL).toContain('if (perpScaled >= projSq)');
 
       // 6. 0/NaN targets fall back to ctx.width/ctx.height, and throwing pass.end() clears #colorAttachment.view.
       pass.encode({

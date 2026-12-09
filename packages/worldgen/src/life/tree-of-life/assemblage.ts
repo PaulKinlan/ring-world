@@ -50,8 +50,11 @@ export interface ProvinceAssemblage {
  * supplied (or built-in) `ProvinceStyleData`.
  */
 export function generateTreeOfLife(spec: RingSpec, opts: TreeOfLifeOptions = {}): TreeOfLife {
-  const biosphere = generateBiosphere(spec, opts);
-  const styles = opts.provinceStyles ?? defaultProvinceStyles;
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const biosphere = generateBiosphere(spec, safeOpts);
+  const styles = Array.isArray(safeOpts.provinceStyles)
+    ? safeOpts.provinceStyles
+    : defaultProvinceStyles;
   const { lineages, inWasmMem } = deriveAllLineages(biosphere);
 
   const landFlora = lineages.filter(
@@ -78,6 +81,23 @@ export function provinceAssemblage(
   style: ProvinceStyleData,
   provinceSeed: Seed,
 ): ProvinceAssemblage {
+  if (
+    !tree ||
+    typeof tree !== 'object' ||
+    !tree.biosphere ||
+    typeof tree.biosphere.seed !== 'bigint' ||
+    !Array.isArray(tree.species)
+  ) {
+    throw new RangeError('provinceAssemblage: tree must be a valid TreeOfLife');
+  }
+  if (!style || typeof style !== 'object' || typeof style.id !== 'string') {
+    throw new RangeError('provinceAssemblage: style must be a ProvinceStyleData with a string id');
+  }
+  if (typeof provinceSeed !== 'bigint') {
+    throw new RangeError(
+      `provinceAssemblage: provinceSeed must be a bigint, got ${typeof provinceSeed}`,
+    );
+  }
   const seedLo = Number(BigInt.asUintN(32, provinceSeed));
   const seedHi = Number(BigInt.asUintN(32, provinceSeed >> 32n));
   const ridgeW = Number.isFinite(style.ridgeWeight) ? style.ridgeWeight : 0;
@@ -88,9 +108,11 @@ export function provinceAssemblage(
 
   const eligible: Species[] = [];
   for (let i = 0; i < tree.species.length; i++) {
-    const sp = tree.species[i] as Species;
+    const sp = tree.species[i];
+    if (!sp) continue;
     if (
       sp.plant &&
+      Array.isArray(sp.plant.provinceStyles) &&
       !sp.plant.provinceStyles.includes(style.id) &&
       !sp.plant.provinceStyles.includes(styleSlug)
     ) {
@@ -113,17 +135,23 @@ export function provinceAssemblage(
     seed = wasmScored.seed;
     const fits = wasmScored.fits;
     for (let i = 0; i < eligible.length; i++) {
-      scored[i] = { species: eligible[i] as Species, fit: fits[i] as number };
+      const rawFit = fits[i] as number;
+      const fit = Number.isFinite(rawFit) && rawFit > 0 ? rawFit : 0.01;
+      scored[i] = { species: eligible[i] as Species, fit };
     }
   } else {
     seed = deriveSeed(tree.biosphere.seed, 'assemblage', style.id, seedHi, seedLo);
     for (let i = 0; i < eligible.length; i++) {
       const sp = eligible[i] as Species;
       const rng = new Pcg32(deriveSeed(seed, sp.id));
-      const ruggedFit = 1 - Math.abs(sp.climateAffinity.ruggedness - targetRugged);
+      const spRugged = Number.isFinite(sp.climateAffinity?.ruggedness)
+        ? sp.climateAffinity.ruggedness
+        : 0.5;
+      const ruggedFit = 1 - Math.abs(spRugged - targetRugged);
       const styleMatch = sp.styleId === style.id ? 0.45 : sp.styleId === null ? 0.2 : 0.25;
       const roleBonus = sp.role === 'producer' ? 0.18 : 0.08;
-      const fit = Math.max(0.01, ruggedFit * 0.55 + styleMatch + roleBonus + rng.range(0, 0.14));
+      const rawFit = ruggedFit * 0.55 + styleMatch + roleBonus + rng.range(0, 0.14);
+      const fit = Number.isFinite(rawFit) ? Math.max(0.01, rawFit) : 0.01;
       scored[i] = { species: sp, fit };
     }
   }
@@ -155,7 +183,11 @@ export function provinceAssemblage(
   }
   chosen.sort(byFitDesc);
 
-  const skew = tree.biosphere.dominanceSkew;
+  const skew = clamp(
+    Number.isFinite(tree.biosphere.dominanceSkew) ? tree.biosphere.dominanceSkew : 0.34,
+    0,
+    1,
+  );
   const fitExp = lerp(0.9, 6.0, skew);
   const rankExp = -lerp(0.22, 2.35, skew);
   const abundances =
@@ -166,8 +198,10 @@ export function provinceAssemblage(
           rankExp,
         )
       : [];
+  const hasValidWasmAbundances =
+    abundances.length === chosen.length && abundances.every((a) => Number.isFinite(a) && a > 0);
   let members: AssemblageMember[];
-  if (abundances.length === chosen.length) {
+  if (hasValidWasmAbundances) {
     members = chosen.map((item, r) => ({
       speciesId: item.species.id,
       lineageIndex: item.species.lineageIndex,
@@ -180,8 +214,9 @@ export function provinceAssemblage(
     for (let r = 0; r < chosen.length; r++) {
       const item = chosen[r] as { species: Species; fit: number };
       const w = dpow(item.fit, fitExp) * dpow(r + 1, rankExp);
-      rawWeights.push(w);
-      total += w;
+      const safeW = Number.isFinite(w) && w > 0 ? w : 0;
+      rawWeights.push(safeW);
+      total += safeW;
     }
 
     const fallback = 1 / chosen.length;

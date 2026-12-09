@@ -105,6 +105,7 @@ const DEFAULT_PROVINCE_STYLE_IDS: readonly string[] =
 
 /** Normalizes a province style id to match `@arcward/content`'s plant-species slug schema. */
 export function sanitizeSlug(raw: string): string {
+  if (typeof raw !== 'string') return 'base';
   const lowered = raw
     .toLowerCase()
     .replace(/[^a-z0-9-]+/g, '-')
@@ -117,8 +118,9 @@ function pickRole(lineage: Lineage, variantIndex: number, rng: Pcg32): Ecologica
   if (lineage.kingdom === 'flora') {
     return variantIndex >= 2 && rng.nextFloat() < 0.25 ? 'decomposer' : 'producer';
   }
+  const baseIdx = Number.isInteger(lineage.index) && lineage.index >= 0 ? lineage.index : 0;
   if (lineage.kingdom === 'drifters') {
-    return DRIFTER_ROLES[(lineage.index + variantIndex) % DRIFTER_ROLES.length] as EcologicalRole;
+    return DRIFTER_ROLES[(baseIdx + variantIndex) % DRIFTER_ROLES.length] as EcologicalRole;
   }
   const pool =
     lineage.habitat === 'sea'
@@ -127,7 +129,7 @@ function pickRole(lineage: Lineage, variantIndex: number, rng: Pcg32): Ecologica
         ? AIR_FAUNA_ROLES
         : LAND_FAUNA_ROLES;
   return pool[
-    (lineage.index + variantIndex + Math.floor(rng.nextFloat() * 2)) % pool.length
+    (baseIdx + variantIndex + Math.floor(rng.nextFloat() * 2)) % pool.length
   ] as EcologicalRole;
 }
 
@@ -136,8 +138,8 @@ function finiteOr(v: number, fallback: number): number {
 }
 
 function styleTint(style: ProvinceStyleData | undefined): Rgb {
-  const offset =
-    style?.paletteOffsets.grass ?? style?.paletteOffsets.sand ?? style?.paletteOffsets.rock;
+  const offsets = style?.paletteOffsets;
+  const offset = offsets?.grass ?? offsets?.sand ?? offsets?.rock;
   if (!offset) return [0, 0, 0];
   return [
     clamp(finiteOr(offset[0], 0), -0.25, 0.25),
@@ -217,24 +219,38 @@ function buildPlantSpecies(
     return groundcover;
   }
 
-  const lo = clamp(lineage.sizeRangeM[0] * hardyFactor * rng.range(0.88, 1.08), 1.0, 56);
-  const hi = clamp(lineage.sizeRangeM[1] * hardyFactor * rng.range(0.92, 1.12), lo + 0.6, 96);
+  const baseLo = finiteOr(lineage.sizeRangeM?.[0] ?? 4, 4);
+  const baseHi = finiteOr(lineage.sizeRangeM?.[1] ?? baseLo * 1.6, baseLo * 1.6);
+  const lo = clamp(baseLo * hardyFactor * rng.range(0.88, 1.08), 1.0, 56);
+  const hi = clamp(baseHi * hardyFactor * rng.range(0.92, 1.12), lo + 0.6, 96);
   const angleSpread = lerp(1.0, 0.78, ruggedness);
-  const angleLo = clamp(plan.branchAngleDeg[0] * angleSpread + rng.range(-3, 3), 12, 68);
-  const angleHi = clamp(plan.branchAngleDeg[1] * angleSpread + rng.range(-3, 3), angleLo + 4, 84);
-  const bMin = clamp(Math.round(plan.branchesPerNode[0]), 1, 3);
-  const bMax = clamp(Math.round(plan.branchesPerNode[1]), bMin, 4);
+  const angleLo = clamp(
+    finiteOr(plan.branchAngleDeg?.[0] ?? 30, 30) * angleSpread + rng.range(-3, 3),
+    12,
+    68,
+  );
+  const angleHi = clamp(
+    finiteOr(plan.branchAngleDeg?.[1] ?? 48, 48) * angleSpread + rng.range(-3, 3),
+    angleLo + 4,
+    84,
+  );
+  const bMin = clamp(Math.round(finiteOr(plan.branchesPerNode?.[0] ?? 2, 2)), 1, 3);
+  const bMax = clamp(Math.round(finiteOr(plan.branchesPerNode?.[1] ?? bMin, bMin)), bMin, 4);
   const shape: PlantShape = {
-    trunkTaper: clamp(plan.trunkTaper + rng.range(-0.04, 0.04), 0.15, 0.95),
+    trunkTaper: clamp(finiteOr(plan.trunkTaper, 0.6) + rng.range(-0.04, 0.04), 0.15, 0.95),
     branchAngleDeg: [angleLo, angleHi],
     branchesPerNode: [bMin, bMax],
-    lengthRatio: clamp(plan.lengthRatio * lerp(1.0, 0.9, ruggedness), 0.3, 0.92),
-    levels: clamp(Math.round(plan.levels), 2, 4),
-    gravitropism: clamp(plan.gravitropism + ruggedness * 0.1 + rng.range(-0.08, 0.08), -0.95, 0.95),
+    lengthRatio: clamp(finiteOr(plan.lengthRatio, 0.68) * lerp(1.0, 0.9, ruggedness), 0.3, 0.92),
+    levels: clamp(Math.round(finiteOr(plan.levels, 3)), 2, 4),
+    gravitropism: clamp(
+      finiteOr(plan.gravitropism, 0.1) + ruggedness * 0.1 + rng.range(-0.08, 0.08),
+      -0.95,
+      0.95,
+    ),
     crown: plan.crown,
     leaf: plan.leaf,
-    leafSizeM: clamp(plan.leafSizeM * lerp(0.75, 1.18, moisture), 0.2, 3.2),
-    leafDensity: clamp(plan.leafDensity * lerp(0.65, 1.0, moisture), 0.2, 1.0),
+    leafSizeM: clamp(finiteOr(plan.leafSizeM, 1.0) * lerp(0.75, 1.18, moisture), 0.2, 3.2),
+    leafDensity: clamp(finiteOr(plan.leafDensity, 0.7) * lerp(0.65, 1.0, moisture), 0.2, 1.0),
   };
   const tree: TreeSpecies = {
     id,
@@ -264,6 +280,12 @@ export function deriveSpecies(
   variantIndex: number,
   style?: ProvinceStyleData,
 ): Species {
+  if (!biosphere || typeof biosphere !== 'object') {
+    throw new RangeError('deriveSpecies: biosphere must be an object');
+  }
+  if (!lineage || typeof lineage !== 'object' || typeof lineage.seed !== 'bigint') {
+    throw new RangeError('deriveSpecies: lineage must be an object with a bigint seed');
+  }
   if (!Number.isInteger(variantIndex) || variantIndex < 0) {
     throw new RangeError(
       `deriveSpecies: variantIndex must be a non-negative integer, got ${variantIndex}`,
@@ -288,7 +310,6 @@ export function deriveTreeSpeciesBatch(
   styles: readonly ProvinceStyleData[],
   lineagesInWasmMem: boolean,
 ): { species: Species[]; flora: PlantSpecies[] } {
-  const primaryFlora = landFlora[0] as Lineage;
   const requests: BatchSpeciesRequest[] = [];
   for (let i = 0; i < lineages.length; i++) {
     const lineage = lineages[i] as Lineage;
@@ -297,15 +318,18 @@ export function deriveTreeSpeciesBatch(
       { lineageSlot: i, lineage, variantIndex: 1, styleSlot: 0, style: undefined },
     );
   }
-  const landIndices = landFlora.map((l) => l.index);
-  for (let s = 0; s < styles.length; s++) {
-    const style = styles[s] as ProvinceStyleData;
-    const clade = landFlora[s % landFlora.length] ?? primaryFlora;
-    const cladeSlot = landIndices[s % landIndices.length] ?? primaryFlora.index;
-    requests.push(
-      { lineageSlot: cladeSlot, lineage: clade, variantIndex: 0, styleSlot: s + 1, style },
-      { lineageSlot: cladeSlot, lineage: clade, variantIndex: 1, styleSlot: s + 1, style },
-    );
+  const primaryFlora = landFlora[0];
+  if (primaryFlora && landFlora.length > 0) {
+    const landIndices = landFlora.map((l) => l.index);
+    for (let s = 0; s < styles.length; s++) {
+      const style = styles[s] as ProvinceStyleData;
+      const clade = landFlora[s % landFlora.length] ?? primaryFlora;
+      const cladeSlot = landIndices[s % landIndices.length] ?? primaryFlora.index;
+      requests.push(
+        { lineageSlot: cladeSlot, lineage: clade, variantIndex: 0, styleSlot: s + 1, style },
+        { lineageSlot: cladeSlot, lineage: clade, variantIndex: 1, styleSlot: s + 1, style },
+      );
+    }
   }
 
   const batch = tryDeriveSpeciesBatchWasm(
@@ -397,8 +421,10 @@ function deriveSpeciesScalar(
   if (plant) {
     sizeRangeM = plant.heightM;
   } else {
-    const sLo = clamp(lineage.sizeRangeM[0] * rng.range(0.85, 1.12), 0.1, 56);
-    const sHi = clamp(lineage.sizeRangeM[1] * rng.range(0.88, 1.15), sLo + 0.1, 96);
+    const baseLo = finiteOr(lineage.sizeRangeM?.[0] ?? 1.0, 1.0);
+    const baseHi = finiteOr(lineage.sizeRangeM?.[1] ?? baseLo * 1.5, baseLo * 1.5);
+    const sLo = clamp(baseLo * rng.range(0.85, 1.12), 0.1, 56);
+    const sHi = clamp(baseHi * rng.range(0.88, 1.15), sLo + 0.1, 96);
     sizeRangeM = [sLo, sHi];
   }
 

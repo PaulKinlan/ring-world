@@ -180,4 +180,45 @@ describe('mountArchSightlines (Chromium)', () => {
     expect(ringListeners.size).toBe(0);
     expect(document.querySelector(`canvas[data-flag="${ARCH_SIGHTLINES_FLAG}"]`)).toBeNull();
   });
+
+  it('survives narrow viewports (< 24px), non-finite views, hidden .aw-ui, and malformed onRingChange (#2031)', () => {
+    const { spec } = ringSpecFromName('narrow-great', presets.great);
+    const host = document.createElement('canvas');
+    // Narrow host (< 24px wide) with tall height (>= 400px) exercises bottom-center capsule drawRoundedRect!
+    host.style.cssText = 'position:fixed;left:0;top:0;width:16px;height:480px;';
+    document.body.append(host);
+
+    const pos = fromAbsS(0.12 * spec.circumferenceM, spec.circumferenceM, 0, 2);
+    const noonTime = timeForDayFraction(spec, 0.12 * spec.circumferenceM, 0.48);
+    let currentView = { pos, yaw: 0, pitch: 45 * DEG, timeS: noonTime };
+    const handle = mountArchSightlines({
+      spec,
+      hostCanvas: host,
+      readView: () => currentView,
+      search: '?flags=arch-sightlines',
+    });
+    try {
+      // Must NOT throw IndexSizeError from negative drawRoundedRect radius!
+      expect(() => handle.renderNow()).not.toThrow();
+
+      // Non-finite view must clear cleanly without throwing.
+      currentView = { pos, yaw: Number.NaN, pitch: 45 * DEG, timeS: noonTime };
+      expect(() => handle.renderNow()).not.toThrow();
+
+      // .aw-ui[hidden] suppresses KeyO toggle cleanly.
+      const uiRoot = document.createElement('div');
+      uiRoot.className = 'aw-ui';
+      uiRoot.hidden = true;
+      document.body.append(uiRoot);
+      try {
+        window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyO', bubbles: true }));
+        expect(handle.isEnabled()).toBe(true);
+      } finally {
+        uiRoot.remove();
+      }
+    } finally {
+      handle.dispose();
+      host.remove();
+    }
+  });
 });

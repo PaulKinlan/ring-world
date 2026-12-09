@@ -37,7 +37,13 @@ import { HIFI_SKYLIGHT_WGSL } from '../atmosphere-hifi/skylight.ts';
 import type { HifiAtmosphereResources } from '../atmosphere-hifi/tiers.ts';
 import { HIFI_ATMOS_UNIFORM_BYTES } from '../atmosphere-hifi/uniforms.ts';
 import { mat4, viewProjection } from '../frame/camera.ts';
-import type { FrameHookPass, HifiFrameContext } from '../frame/hifi-hooks.ts';
+import {
+  type FrameHookPass,
+  type HifiFrameContext,
+  READ_ONLY_DEPTH_STENCIL,
+  resolveSharedColorPipeline,
+  type SharedColorPass,
+} from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import type { UniformInputs } from '../frame/uniforms.ts';
 import { ShadowResources } from '../shadows/resources.ts';
@@ -1117,6 +1123,7 @@ export class CloudsPass implements FrameHookPass {
   #marchPipes: Record<QualityLevel, GPUComputePipeline> | null = null;
   #reprojPipe: GPUComputePipeline | null = null;
   #compPipe: GPURenderPipeline | null = null;
+  #compPipeReadOnly: GPURenderPipeline | null = null;
   #fallbackAtmoParams: GPUBuffer | null = null;
   #fallbackSkyLight: GPUBuffer | null = null;
   #fallbackTex2d: GPUTexture | null = null;
@@ -1356,9 +1363,39 @@ export class CloudsPass implements FrameHookPass {
       bindGroupLayouts: [marchLayout, atmoLayout],
     });
 
+    const compPipeDesc: GPURenderPipelineDescriptor = {
+      label: 'clouds composite',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [compLayout] }),
+      vertex: {
+        module: compMod,
+        entryPoint: 'vs',
+        buffers: [
+          {
+            arrayStride: 4,
+            stepMode: 'instance',
+            attributes: [{ shaderLocation: 0, offset: 0, format: 'uint32' }],
+          },
+        ],
+      },
+      fragment: {
+        module: compMod,
+        entryPoint: 'fs',
+        targets: [
+          {
+            format: SCENE_COLOR_FORMAT,
+            blend: {
+              color: { srcFactor: 'one', dstFactor: 'src-alpha', operation: 'add' },
+              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+            },
+          },
+        ],
+      },
+      primitive: { topology: 'triangle-strip' },
+    };
+
     const laptopTier = QUALITY_TIERS.laptop;
     const heroTier = QUALITY_TIERS.hero;
-    const [laptopPipe, heroPipe, reprojPipe, compPipe] = await Promise.all([
+    const [laptopPipe, heroPipe, reprojPipe, compPipe, compPipeReadOnly] = await Promise.all([
       device.createComputePipelineAsync({
         label: 'clouds march laptop',
         layout: marchPipeLayout,
@@ -1392,34 +1429,11 @@ export class CloudsPass implements FrameHookPass {
         layout: device.createPipelineLayout({ bindGroupLayouts: [reprojLayout] }),
         compute: { module: reprojMod, entryPoint: 'main' },
       }),
+      device.createRenderPipelineAsync(compPipeDesc),
       device.createRenderPipelineAsync({
-        label: 'clouds composite',
-        layout: device.createPipelineLayout({ bindGroupLayouts: [compLayout] }),
-        vertex: {
-          module: compMod,
-          entryPoint: 'vs',
-          buffers: [
-            {
-              arrayStride: 4,
-              stepMode: 'instance',
-              attributes: [{ shaderLocation: 0, offset: 0, format: 'uint32' }],
-            },
-          ],
-        },
-        fragment: {
-          module: compMod,
-          entryPoint: 'fs',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: { srcFactor: 'one', dstFactor: 'src-alpha', operation: 'add' },
-                alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
-              },
-            },
-          ],
-        },
-        primitive: { topology: 'triangle-strip' },
+        ...compPipeDesc,
+        label: 'clouds composite (ro-depth)',
+        depthStencil: READ_ONLY_DEPTH_STENCIL,
       }),
     ]);
     if (gen !== this.#initGen) return;
@@ -1528,6 +1542,7 @@ export class CloudsPass implements FrameHookPass {
     this.#marchPipes = { laptop: laptopPipe, hero: heroPipe };
     this.#reprojPipe = reprojPipe;
     this.#compPipe = compPipe;
+    this.#compPipeReadOnly = compPipeReadOnly;
     this.#lastShadowCleared = false;
     this.#preparedShadowSeq = -1;
     this.#preparedShadowCpuMs = 0;
@@ -2439,20 +2454,23 @@ export class CloudsPass implements FrameHookPass {
     // 6. Full-resolution bilateral depth-aware upsample and composite into ctx.colorView.
     if (scissorH > 0) {
       const shared = (ctx as HifiFrameContext).sharedColorPass;
-      const useShared = shared !== undefined && !shared.hasDepth;
+      const sharedPipe = resolveSharedColorPipeline(shared, compPipe, this.#compPipeReadOnly);
+      const useShared = sharedPipe !== null;
       if (!useShared) {
         this.#colorAttachment.view = ctx.colorView;
       }
       let compPass: GPURenderPassEncoder | null = null;
       try {
-        compPass = useShared ? shared.encoder : ctx.encoder.beginRenderPass(this.#compPassDesc);
+        compPass = useShared
+          ? (shared as SharedColorPass).encoder
+          : ctx.encoder.beginRenderPass(this.#compPassDesc);
         if (useShared && typeof compPass.setViewport === 'function') {
           compPass.setViewport(0, 0, this.#fullW, this.#fullH, 0, 1);
         }
         if (typeof compPass.setScissorRect === 'function') {
           compPass.setScissorRect(0, 0, this.#fullW, scissorH);
         }
-        compPass.setPipeline(compPipe);
+        compPass.setPipeline(sharedPipe ?? compPipe);
         compPass.setBindGroup(0, (this.#compBgs as [GPUBindGroup, GPUBindGroup])[writeIdx]);
         if (useSparse === 1) {
           compPass.setVertexBuffer(0, this.#tileCoordsBuf as GPUBuffer);
@@ -2517,6 +2535,7 @@ export class CloudsPass implements FrameHookPass {
     this.#marchPipes = null;
     this.#reprojPipe = null;
     this.#compPipe = null;
+    this.#compPipeReadOnly = null;
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
     this.#ring = null;

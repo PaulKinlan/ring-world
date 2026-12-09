@@ -6,8 +6,9 @@ import type { SoundscapeAudioHandle } from '@arcward/audio';
 import type { RingPos, RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { CaveKind, CaveSample, CaveTheme, RingContext } from '@arcward/worldgen';
-import type { App } from '../app.ts';
+import { type App, defaultWorkers } from '../app.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
+import type { UndergroundCavesSender } from '../underground-caves/render-bridge.ts';
 import { computeSlabThicknessM } from './audio-ambience.ts';
 
 export const UNDERGROUND_CAVES_FLAG = 'underground-caves';
@@ -349,13 +350,74 @@ export function computeCaveAcousticCoupling(input: CaveAcousticInput): CaveAcous
   };
 }
 
+interface PendingRenderPort {
+  readonly port1: MessagePort;
+  readonly port2: MessagePort;
+  port2Transferred: boolean;
+  claimed: boolean;
+}
+
+const pendingPorts: PendingRenderPort[] = [];
+
+function closePortQuietly(port: MessagePort): void {
+  try {
+    port.close();
+  } catch {
+    // Ignore already-closed or transferred ports.
+  }
+}
+
 const flag: FeatureFlag = {
   name: UNDERGROUND_CAVES_FLAG,
   task: 'underground-caves',
   turnsOn:
     'subterranean bioluminescent mineral/fungal cavern glow pass and dynamic CaveReverb acoustic coupling',
+  configure(boot) {
+    if (typeof MessageChannel !== 'function') return undefined;
+    const baseWorkers = boot.workers ?? defaultWorkers;
+    const channel = new MessageChannel();
+    const entry: PendingRenderPort = {
+      port1: channel.port1,
+      port2: channel.port2,
+      port2Transferred: false,
+      claimed: false,
+    };
+    pendingPorts.push(entry);
+
+    boot.workers = (kind, index) => {
+      const worker = baseWorkers(kind, index);
+      if (kind === 'render' && !entry.port2Transferred) {
+        entry.port2Transferred = true;
+        try {
+          worker.postMessage({ __arcwardUndergroundCavesPort: true, port: entry.port2 }, [
+            entry.port2,
+          ]);
+        } catch {
+          closePortQuietly(entry.port2);
+        }
+      }
+      return worker;
+    };
+
+    return () => {
+      const idx = pendingPorts.indexOf(entry);
+      if (idx >= 0) pendingPorts.splice(idx, 1);
+      if (!entry.claimed) closePortQuietly(entry.port1);
+      if (!entry.port2Transferred) closePortQuietly(entry.port2);
+    };
+  },
   apply(app: App) {
-    if (typeof window === 'undefined') return undefined;
+    const pending = pendingPorts.shift();
+    let renderPort: MessagePort | null = null;
+    if (pending) {
+      pending.claimed = true;
+      renderPort = pending.port1;
+    }
+
+    if (typeof window === 'undefined') {
+      if (renderPort) closePortQuietly(renderPort);
+      return undefined;
+    }
 
     let disposed = false;
     let audioStarted = false;
@@ -364,10 +426,13 @@ const flag: FeatureFlag = {
     let timer: ReturnType<typeof setInterval> | undefined;
     let audioMod: typeof import('@arcward/audio') | undefined;
     let worldgenMod: typeof import('@arcward/worldgen') | undefined;
+    let renderSender: UndergroundCavesSender | null = null;
+    let activeSpec: RingSpec | undefined = app.spec;
     let cachedSpec: RingSpec | undefined;
     let cachedCtx: RingContext | null = null;
     let centerCaveScratch: CaveSample | null = null;
     let probeCaveScratch: CaveSample | null = null;
+    let lastUnderground: boolean | null = null;
 
     // If `?flags=audio-soundscape` is already enabled, avoid spinning up a second AudioContext.
     const soundscapeAlreadyActive =
@@ -390,23 +455,20 @@ const flag: FeatureFlag = {
       if (closing) void closing.close().catch(() => {});
     };
 
-    const offRing = app.onRingChange?.(() => {
-      if (disposed) return;
-      cachedSpec = undefined;
-      cachedCtx = null;
-    });
-
     const syncFromPose = () => {
       if (disposed) return;
       const spec = app.spec;
       if (!spec) return;
-      const live = app.readLiveView();
+      activeSpec = spec;
+      const live = typeof app.readLiveView === 'function' ? app.readLiveView() : null;
+      const current = live ? null : app.readCurrentView?.();
+      const pos = live?.pos ?? current?.pos;
       if (
-        !live ||
-        !Number.isFinite(live.pos.ts0) ||
-        !Number.isFinite(live.pos.s) ||
-        !Number.isFinite(live.pos.u) ||
-        !Number.isFinite(live.pos.h)
+        !pos ||
+        !Number.isFinite(pos.ts0) ||
+        !Number.isFinite(pos.s) ||
+        !Number.isFinite(pos.u) ||
+        !Number.isFinite(pos.h)
       ) {
         return;
       }
@@ -427,7 +489,7 @@ const flag: FeatureFlag = {
           const sampled = probeNaturalCaveAt(
             worldgenMod,
             cachedCtx,
-            live.pos,
+            pos,
             centerCaveScratch,
             probeCaveScratch,
           );
@@ -437,7 +499,25 @@ const flag: FeatureFlag = {
         }
       }
 
-      const acoustics = computeCaveAcousticCoupling({ spec, pos: live.pos, groundH, probe, cave });
+      const acoustics = computeCaveAcousticCoupling({ spec, pos, groundH, probe, cave });
+      const surfaceHeightM = groundH !== undefined && Number.isFinite(groundH) ? groundH : null;
+
+      if (renderSender) {
+        renderSender.send(spec, {
+          surfaceHeightM,
+          enclosure: acoustics.enclosure,
+        });
+      }
+
+      const underground = acoustics.enclosure > 0 || acoustics.depthBelowM > 1.2;
+      if (lastUnderground !== underground) {
+        lastUnderground = underground;
+        obs.event('underground_caves.context', {
+          underground,
+          caveKind: acoustics.caveKind,
+          enclosure: Math.round(acoustics.enclosure * 100) / 100,
+        });
+      }
 
       if (typeof document !== 'undefined') {
         document.dispatchEvent(
@@ -450,7 +530,7 @@ const flag: FeatureFlag = {
         const density = Number.isFinite(spec.atmosphere.density)
           ? Math.max(0, spec.atmosphere.density)
           : 0;
-        handle.setMotion(live.pos.h, 0);
+        handle.setMotion(pos.h, 0);
         handle.setParams({
           airDensity: density,
           airThicknessM,
@@ -465,13 +545,44 @@ const flag: FeatureFlag = {
       }
     };
 
-    const lazyModules = Promise.all([
-      import('@arcward/audio'),
-      import('@arcward/worldgen').catch(() => undefined),
-    ]).then(([a, w]) => {
+    const offRing = app.onRingChange?.((next) => {
       if (disposed) return;
-      audioMod = a;
+      const prevSpec = activeSpec;
+      activeSpec = next?.spec ?? app.spec;
+      cachedSpec = undefined;
+      cachedCtx = null;
+      lastUnderground = null;
+      if (renderSender) {
+        renderSender.clear(prevSpec);
+      }
+      if (activeSpec) {
+        syncFromPose();
+      }
+    });
+
+    const lazyRender = Promise.all([
+      import('@arcward/worldgen').catch(() => undefined),
+      import('../underground-caves/render-bridge.ts').catch((err: unknown) => {
+        if (!disposed) obs.error(err, { where: 'flag.underground-caves.render-bridge' });
+        return undefined;
+      }),
+    ]).then(([w, rb]) => {
+      if (disposed) {
+        if (renderPort) {
+          closePortQuietly(renderPort);
+          renderPort = null;
+        }
+        return;
+      }
       worldgenMod = w;
+      if (renderPort && rb) {
+        renderSender = rb.createUndergroundCavesSender(renderPort);
+        renderPort = null;
+      } else if (renderPort) {
+        closePortQuietly(renderPort);
+        renderPort = null;
+      }
+      obs.event('underground_caves.render_bridge', { attached: renderSender !== null });
       if (w) {
         centerCaveScratch = w.createCaveSample();
         probeCaveScratch = w.createCaveSample();
@@ -481,9 +592,24 @@ const flag: FeatureFlag = {
         timer = setInterval(syncFromPose, POLL_MS);
       }
     });
-    lazyModules.catch((err: unknown) => {
+    lazyRender.catch((err: unknown) => {
       if (!disposed) obs.error(err, { where: 'flag.underground-caves.init' });
     });
+
+    let audioPromise: Promise<typeof import('@arcward/audio') | undefined> | undefined;
+    const ensureAudioMod = () => {
+      if (audioPromise) return audioPromise;
+      audioPromise = import('@arcward/audio')
+        .then((a) => {
+          if (!disposed) audioMod = a;
+          return a;
+        })
+        .catch((err: unknown) => {
+          if (!disposed) obs.error(err, { where: 'flag.underground-caves.audio' });
+          return undefined;
+        });
+      return audioPromise;
+    };
 
     const onGesture = () => {
       if (
@@ -506,7 +632,7 @@ const flag: FeatureFlag = {
       ctx = audioCtx;
       const resumePromise = audioCtx.resume().catch(() => {});
 
-      void Promise.all([lazyModules, resumePromise])
+      void Promise.all([lazyRender, ensureAudioMod(), resumePromise])
         .then(async () => {
           if (disposed || !audioMod || !app.spec) {
             releaseAudio();
@@ -562,6 +688,14 @@ const flag: FeatureFlag = {
         timer = undefined;
       }
       offRing?.();
+      if (renderSender) {
+        renderSender.clear();
+        renderSender.close();
+        renderSender = null;
+      } else if (renderPort) {
+        closePortQuietly(renderPort);
+        renderPort = null;
+      }
       releaseAudio();
     };
   },
