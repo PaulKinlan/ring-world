@@ -1,4 +1,4 @@
-import type { FrameContext } from '@arcward/core';
+import type { FrameContext, RingSpec } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
@@ -379,10 +379,79 @@ describe('UndergroundCavesPass lifecycle (Node)', () => {
       ).toThrow(/simulated rp.end throw/);
       expect(Array.from(endThrowDesc?.colorAttachments ?? [])[0]?.view).toBeUndefined();
 
-      // 4. destroy() isolates throwing buffer.destroy() and remains idempotent.
+      // 4. destroy() isolates throwing buffer.destroy(), resets lastInstanceCount/lastCoalesced, and remains idempotent.
       expect(() => pass.destroy()).not.toThrow();
       expect(destroyThrows).toBe(1);
+      expect(pass.lastInstanceCount).toBe(0);
+      expect(pass.lastCoalesced).toBe(false);
       expect(() => pass.destroy()).not.toThrow();
+
+      // 5. Early dist2/absRelZ WGSL culls + defensive null/NaN viewport/ctx/override guards (#736).
+      expect(UNDERGROUND_CAVES_SHADER_WGSL).toContain('if (absRelZ >= maxRelZ)');
+      expect(UNDERGROUND_CAVES_SHADER_WGSL).toContain(
+        'if (dist2 <= 0.25 || dist2 >= maxDist * maxDist)',
+      );
+      written.length = 0;
+      const guardPass = new UndergroundCavesPass();
+      await guardPass.init(okDevice, ring);
+      expect(() => guardPass.setRing(null as unknown as RingSpec)).not.toThrow();
+      expect(() => guardPass.encode(null as unknown as FrameContext)).not.toThrow();
+      expect(() => guardPass.encode({} as unknown as FrameContext)).not.toThrow();
+
+      // Zero/NaN output dimensions skip buffer uploads and draws on both standalone and shared paths.
+      guardPass.setDebugOverride({ depthBelowM: 30, enclosure: 0.9 });
+      guardPass.encode({
+        device: okDevice,
+        frameUniforms: {} as GPUBuffer,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        ring,
+        origin: { absS: 0, u: 0, h: -30 },
+        quality: 'high',
+        width: Number.NaN,
+        height: 720,
+        timeS: 10,
+        view: { ts0: 0, s: 0, u: 0, h: -30, yaw: 0, pitch: 0 },
+        encoder: {} as GPUCommandEncoder,
+      } as unknown as FrameContext);
+      guardPass.encode({
+        device: okDevice,
+        frameUniforms: {} as GPUBuffer,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        ring,
+        origin: { absS: 0, u: 0, h: -30 },
+        quality: 'high',
+        width: 1280,
+        height: 0,
+        timeS: 10,
+        view: { ts0: 0, s: 0, u: 0, h: -30, yaw: 0, pitch: 0 },
+        encoder: {} as GPUCommandEncoder,
+        sharedColorPass: { encoder: sharedPass, hasDepth: false },
+      } as unknown as HifiFrameContext);
+      expect(written.length).toBe(0);
+      expect(guardPass.lastInstanceCount).toBe(0);
+
+      // Non-finite override falls back to terrain depth rather than poisoning depthBelowM with 0.
+      guardPass.setCaveContext(30, 0.9);
+      guardPass.setDebugOverride({ depthBelowM: Number.NaN, enclosure: Number.NaN });
+      guardPass.encode({
+        device: okDevice,
+        frameUniforms: {} as GPUBuffer,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        ring,
+        origin: { absS: 0, u: 0, h: 0 },
+        quality: 'high',
+        width: 1280,
+        height: 720,
+        timeS: 10,
+        view: { ts0: 0, s: 0, u: 0, h: 0, yaw: 0, pitch: 0 },
+        encoder: {} as GPUCommandEncoder,
+        sharedColorPass: { encoder: sharedPass, hasDepth: false },
+      } as unknown as HifiFrameContext);
+      expect(guardPass.lastInstanceCount).toBeGreaterThan(0);
+      guardPass.destroy();
     } finally {
       g.GPUShaderStage = prevStage;
       g.GPUBufferUsage = prevUsage;

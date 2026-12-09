@@ -120,6 +120,7 @@ function safeRgbChannel(v: unknown, fallback: number): number {
  * without floating-point jitter at `10^9 m` ring coordinates.
  */
 export function computeCaveWrapInto(absS: number, u: number, h: number, out: CaveWrap): CaveWrap {
+  if (!out || typeof out !== 'object') return out;
   out.sFrac = wrapUnit(absS, CAVE_GLOW_BOX_XY_M);
   out.uFrac = wrapUnit(u, CAVE_GLOW_BOX_XY_M);
   out.hFrac = wrapUnit(h, CAVE_GLOW_BOX_Z_M);
@@ -137,6 +138,7 @@ export function computeCaveGlowStateInto(
   enclosure01: number,
   out: CaveGlowState,
 ): CaveGlowState {
+  if (!out || typeof out !== 'object') return out;
   const safeDepth = Number.isFinite(depthBelowM) ? Math.max(0, depthBelowM) : 0;
   const safeEnc = clamp01(enclosure01);
 
@@ -213,6 +215,7 @@ export function packCaveGlowUniforms(
   seedU32: number,
   state: CaveGlowState,
 ): void {
+  if (!out || out.length < CAVE_GLOW_UNIFORM_FLOATS) return;
   const safeYaw = Number.isFinite(yaw) ? yaw : 0;
   const safePitch = Number.isFinite(pitch) ? pitch : 0;
   const safeTimeS = Number.isFinite(timeS) ? timeS : 0;

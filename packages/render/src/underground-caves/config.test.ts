@@ -147,5 +147,26 @@ describe('underground-caves deterministic config (#1111)', () => {
     expect(out[25]).toBeCloseTo(0.9, 5);
     expect(out[29]).toBe(0);
     expect(out[33]).toBe(0);
+
+    // Nullish output targets & short Float32Array buffers return cleanly without throwing.
+    expect(() =>
+      computeCaveWrapInto(
+        10,
+        20,
+        -5,
+        null as unknown as { sFrac: number; uFrac: number; hFrac: number },
+      ),
+    ).not.toThrow();
+    expect(() =>
+      computeCaveGlowStateInto(
+        sampleRing(),
+        25,
+        0.8,
+        null as unknown as ReturnType<typeof createCaveGlowState>,
+      ),
+    ).not.toThrow();
+    const shortOut = new Float32Array(4);
+    expect(() => packCaveGlowUniforms(shortOut, wrap, 0, 0, 0, 1, state)).not.toThrow();
+    expect(Array.from(shortOut)).toEqual([0, 0, 0, 0]);
   });
 });

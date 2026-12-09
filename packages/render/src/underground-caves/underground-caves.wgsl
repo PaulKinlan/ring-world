@@ -111,10 +111,20 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   if (fwdDist < 0.5) {
     return out;
   }
-  let dist = length(rel);
+  let absRelZ = abs(rel.z);
+  let maxRelZ = boxZ * 0.49;
+  if (absRelZ >= maxRelZ) {
+    return out;
+  }
+  let dist2 = dot(rel, rel);
+  let maxDist = boxXY * 0.48;
+  if (dist2 <= 0.25 || dist2 >= maxDist * maxDist) {
+    return out;
+  }
+  let dist = sqrt(dist2);
   let nearFade = smoothstep(0.5, 1.8, dist);
-  let farFade = 1.0 - smoothstep(boxXY * 0.30, boxXY * 0.48, dist);
-  let zFade = 1.0 - smoothstep(boxZ * 0.34, boxZ * 0.49, abs(rel.z));
+  let farFade = 1.0 - smoothstep(boxXY * 0.30, maxDist, dist);
+  let zFade = 1.0 - smoothstep(boxZ * 0.34, maxRelZ, absRelZ);
   let envFade = nearFade * farFade * zFade;
   if (envFade <= 0.002) {
     return out;
