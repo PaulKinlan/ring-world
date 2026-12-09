@@ -141,9 +141,26 @@ export interface SubLattice extends LatticeGrid {
   readonly terminal: boolean;
 }
 
+function hasValidFineCtx(ctx: RingContext): boolean {
+  return (
+    ctx != null &&
+    typeof ctx === 'object' &&
+    ctx.spec != null &&
+    typeof ctx.spec === 'object' &&
+    Number.isFinite(ctx.spec.circumferenceM) &&
+    ctx.spec.circumferenceM > 0 &&
+    Number.isFinite(ctx.halfWidthM) &&
+    ctx.halfWidthM > 0 &&
+    Number.isFinite(ctx.tilesAround0) &&
+    ctx.tilesAround0 > 0
+  );
+}
+
 /** True when a ring's province lattice is coarser than Design 35's 1–4 km scale. */
 export function needsFineLattice(ctx: RingContext): boolean {
-  return latticeCellM(ctx) > MAX_FINE_CELL_M;
+  if (!hasValidFineCtx(ctx)) return false;
+  const c = latticeCellM(ctx);
+  return Number.isFinite(c) && c > MAX_FINE_CELL_M;
 }
 
 /**
@@ -157,7 +174,7 @@ export function needsFineLattice(ctx: RingContext): boolean {
  * - `>= 262,144 m` (incl. great `8,388,608 m`): `16` per step -> `32,768 m` -> `8` -> `4,096 m` in 3 steps on great.
  */
 export function subDivForCellM(parentCellM: number): number {
-  if (parentCellM <= MAX_FINE_CELL_M) return 1;
+  if (!Number.isFinite(parentCellM) || parentCellM <= MAX_FINE_CELL_M) return 1;
   if (parentCellM <= MAX_FINE_CELL_M * 8) return 8;
   if (parentCellM === MAX_FINE_CELL_M * 32) return 8;
   return MAX_SUB_DIV;
@@ -165,19 +182,35 @@ export function subDivForCellM(parentCellM: number): number {
 
 /** Leaf cell size (metres) produced after recursive refinement on `ctx` (always 1–4 km). */
 export function fineLeafCellM(ctx: RingContext): number {
+  if (!hasValidFineCtx(ctx)) {
+    throw new RangeError('fineLeafCellM: invalid RingContext');
+  }
   let c = latticeCellM(ctx);
+  if (!Number.isFinite(c) || c <= 0) {
+    throw new RangeError(`fineLeafCellM: invalid cellM ${c}`);
+  }
   while (c > MAX_FINE_CELL_M) {
-    c /= subDivForCellM(c);
+    const d = subDivForCellM(c);
+    if (d <= 1) break;
+    c /= d;
   }
   return c;
 }
 
 /** Number of recursive nesting levels needed on `ctx` (0 on small/bishop, 1 on orbital/tuned, 3 on great). */
 export function fineNestingDepth(ctx: RingContext): number {
+  if (!hasValidFineCtx(ctx)) {
+    throw new RangeError('fineNestingDepth: invalid RingContext');
+  }
   let c = latticeCellM(ctx);
+  if (!Number.isFinite(c) || c <= 0) {
+    throw new RangeError(`fineNestingDepth: invalid cellM ${c}`);
+  }
   let depth = 0;
   while (c > MAX_FINE_CELL_M) {
-    c /= subDivForCellM(c);
+    const d = subDivForCellM(c);
+    if (d <= 1) break;
+    c /= d;
     depth++;
   }
   return depth;
@@ -189,9 +222,27 @@ export function networkAsGrid(
   ctx?: RingContext,
   qPerennial?: Float64Array,
 ): LatticeGrid {
+  if (
+    !net ||
+    typeof net !== 'object' ||
+    !Number.isInteger(net.nx) ||
+    net.nx <= 0 ||
+    !Number.isInteger(net.ny) ||
+    net.ny <= 0 ||
+    !Number.isFinite(net.cellM) ||
+    net.cellM <= 0 ||
+    !Array.isArray(net.crossings)
+  ) {
+    throw new RangeError('networkAsGrid: invalid WaterNetwork');
+  }
+  const n = net.nx * net.ny;
+  if (qPerennial && qPerennial.length < n) {
+    throw new RangeError(`networkAsGrid: qPerennial length ${qPerennial.length} < ${n}`);
+  }
+  const useCtx = ctx !== undefined && hasValidFineCtx(ctx);
   const crossings: SubCrossing[] = net.crossings.map((x) => {
     const qM3s = Math.fround(x.dischargeM3s);
-    const perennialM3s = ctx
+    const perennialM3s = useCtx
       ? Math.fround(clamp(outflowPerennialDischarge(ctx, x.from), 0, qM3s))
       : x.ephemeral
         ? 0
@@ -211,9 +262,8 @@ export function networkAsGrid(
   });
   let perennialM3s: Float32Array;
   if (qPerennial) {
-    perennialM3s = Float32Array.from(qPerennial);
+    perennialM3s = Float32Array.from(qPerennial.subarray(0, n));
   } else {
-    const n = net.nx * net.ny;
     perennialM3s = new Float32Array(n);
     for (let i = 0; i < n; i++) {
       const f = net.flags[i] as number;
@@ -259,6 +309,20 @@ export function internalCrossing(
   toIdx: number,
   dir: 0 | 1,
 ): SubCrossing {
+  if (!hasValidFineCtx(ctx) || !parent || typeof parent !== 'object') {
+    throw new RangeError('internalCrossing: invalid ctx or parent');
+  }
+  const n = parent.nx * parent.ny;
+  if (
+    !Number.isInteger(fromIdx) ||
+    fromIdx < 0 ||
+    fromIdx >= n ||
+    !Number.isInteger(toIdx) ||
+    toIdx < 0 ||
+    toIdx >= n
+  ) {
+    throw new RangeError(`internalCrossing: cell index out of range (${fromIdx} -> ${toIdx})`);
+  }
   const fi = fromIdx % parent.nx;
   const fj = Math.floor(fromIdx / parent.nx);
   const ti = toIdx % parent.nx;
@@ -309,6 +373,13 @@ export function cellCrossings(
   parent: LatticeGrid,
   cellIdx: number,
 ): { inflows: SubCrossing[]; outflow: SubCrossing | null } {
+  if (!hasValidFineCtx(ctx) || !parent || typeof parent !== 'object') {
+    throw new RangeError('cellCrossings: invalid ctx or parent');
+  }
+  const n = parent.nx * parent.ny;
+  if (!Number.isInteger(cellIdx) || cellIdx < 0 || cellIdx >= n) {
+    throw new RangeError(`cellCrossings: cellIdx ${cellIdx} out of range [0, ${n})`);
+  }
   const inflows: SubCrossing[] = [];
   let outflow: SubCrossing | null = null;
 
@@ -592,6 +663,21 @@ function buildSubLatticeImpl(
   cellIdx: number,
   useWasm: boolean,
 ): SubLattice {
+  if (
+    !hasValidFineCtx(ctx) ||
+    !parent ||
+    typeof parent !== 'object' ||
+    !Number.isInteger(parent.nx) ||
+    parent.nx <= 0 ||
+    !Number.isInteger(parent.ny) ||
+    parent.ny <= 0
+  ) {
+    throw new RangeError('buildSubLattice: invalid ctx or parent');
+  }
+  const parentN = parent.nx * parent.ny;
+  if (!Number.isInteger(cellIdx) || cellIdx < 0 || cellIdx >= parentN) {
+    throw new RangeError(`buildSubLattice: cellIdx ${cellIdx} out of range [0, ${parentN})`);
+  }
   const subDiv = subDivForCellM(parent.cellM);
   if (subDiv <= 1) {
     throw new RangeError(
@@ -1270,6 +1356,12 @@ const subCache = new WeakMap<RingContext, Map<string, SubLattice>>();
 
 /** Cached depth-0 province `LatticeGrid` for `(ctx, provinceId)`. */
 export function cachedRootGrid(ctx: RingContext, provinceId: number): LatticeGrid {
+  if (!hasValidFineCtx(ctx)) {
+    throw new RangeError('cachedRootGrid: invalid RingContext');
+  }
+  if (!Number.isInteger(provinceId) || provinceId < 0) {
+    throw new RangeError(`cachedRootGrid: invalid provinceId ${provinceId}`);
+  }
   let m = rootCache.get(ctx);
   if (!m) {
     m = new Map();
@@ -1327,6 +1419,9 @@ export function cachedSubLattice(
   parent: LatticeGrid,
   cellIdx: number,
 ): SubLattice {
+  if (!hasValidFineCtx(ctx) || !parent || typeof parent !== 'object') {
+    throw new RangeError('cachedSubLattice: invalid ctx or parent');
+  }
   let m = subCache.get(ctx);
   if (!m) {
     m = new Map();
@@ -1350,12 +1445,27 @@ export function cachedSubLattice(
 
 /** Inset exact `+halfWidthM` onto the interior half-open lattice strip `[u0, u0 + cellM)`. */
 export function interiorRimU(u: number, halfWidthM: number): number {
+  if (!Number.isFinite(u) || !Number.isFinite(halfWidthM) || halfWidthM <= 0) return u;
   return u >= halfWidthM ? halfWidthM - Math.min(1e-3, halfWidthM * 1e-6) : u;
 }
 
 /** Cell index inside `grid` containing absolute `(sAbs, u)`, or `-1` if outside `grid`. */
 export function cellIndexAt(ctx: RingContext, grid: LatticeGrid, sAbs: number, u: number): number {
-  if (!Number.isFinite(sAbs) || !Number.isFinite(u)) return -1;
+  if (
+    !hasValidFineCtx(ctx) ||
+    !grid ||
+    typeof grid !== 'object' ||
+    !Number.isFinite(sAbs) ||
+    !Number.isFinite(u) ||
+    !Number.isFinite(grid.cellM) ||
+    grid.cellM <= 0 ||
+    !Number.isInteger(grid.nx) ||
+    grid.nx <= 0 ||
+    !Number.isInteger(grid.ny) ||
+    grid.ny <= 0
+  ) {
+    return -1;
+  }
   const c = ctx.spec.circumferenceM;
   const spanS = grid.nx * grid.cellM;
   let rs = sAbs - grid.originS;
@@ -1374,11 +1484,13 @@ export function resolveCoarseCell(
   sw: number,
   u: number,
 ): { grid: LatticeGrid; cell: number } | null {
-  if (!Number.isFinite(sw) || !Number.isFinite(u)) return null;
+  if (!hasValidFineCtx(ctx) || !Number.isFinite(sw) || !Number.isFinite(u)) return null;
   const C = ctx.spec.circumferenceM;
   const cellM0 = latticeCellM(ctx);
+  if (!Number.isFinite(cellM0) || cellM0 <= 0) return null;
+  const swWrapped = floorMod(sw, C);
   const uIn = interiorRimU(u, ctx.halfWidthM);
-  const cellCenterS = floorMod((Math.floor(sw / cellM0) + 0.5) * cellM0, C);
+  const cellCenterS = floorMod((Math.floor(swWrapped / cellM0) + 0.5) * cellM0, C);
   const cellCenterU = clamp(
     (Math.floor(uIn / cellM0) + 0.5) * cellM0,
     -ctx.halfWidthM,
@@ -1387,16 +1499,16 @@ export function resolveCoarseCell(
   const cTs0 = Math.floor(cellCenterS / TILE_BASE_M);
   const provA = provinceIdAt(ctx, cTs0, cellCenterS - cTs0 * TILE_BASE_M, cellCenterU);
   const gridA = cachedRootGrid(ctx, provA);
-  const idxA = cellIndexAt(ctx, gridA, sw, uIn);
+  const idxA = cellIndexAt(ctx, gridA, swWrapped, uIn);
   if (idxA >= 0 && ((gridA.flags[idxA] as number) & CELL_IN) !== 0) {
     return { grid: gridA, cell: idxA };
   }
   // Fallback for wrap seam / rim edges where coarse cell centre shifts across a province border.
-  const ts0 = Math.floor(sw / TILE_BASE_M);
-  const provB = provinceIdAt(ctx, ts0, sw - ts0 * TILE_BASE_M, uIn);
+  const ts0 = Math.floor(swWrapped / TILE_BASE_M);
+  const provB = provinceIdAt(ctx, ts0, swWrapped - ts0 * TILE_BASE_M, uIn);
   if (provB !== provA) {
     const gridB = cachedRootGrid(ctx, provB);
-    const idxB = cellIndexAt(ctx, gridB, sw, uIn);
+    const idxB = cellIndexAt(ctx, gridB, swWrapped, uIn);
     if (idxB >= 0 && ((gridB.flags[idxB] as number) & CELL_IN) !== 0) {
       return { grid: gridB, cell: idxB };
     }
@@ -1419,7 +1531,12 @@ export function fineSubLatticeAt(
   if (!Number.isFinite(ts0) || !Number.isFinite(s) || !Number.isFinite(u)) return null;
   if (u < -ctx.halfWidthM || u > ctx.halfWidthM) return null;
 
-  const sAbs = floorMod(ts0 * TILE_BASE_M + s, ctx.spec.circumferenceM);
+  const C = ctx.spec.circumferenceM;
+  const rawS = ts0 * TILE_BASE_M + s;
+  const sAbs =
+    Number.isFinite(rawS) && Math.abs(ts0) < 1e12
+      ? floorMod(rawS, C)
+      : floorMod(floorMod(ts0, ctx.tilesAround0) * TILE_BASE_M + floorMod(s, C), C);
   const uIn = interiorRimU(u, ctx.halfWidthM);
   const resolved = resolveCoarseCell(ctx, sAbs, uIn);
   if (!resolved) return null;
@@ -1428,13 +1545,16 @@ export function fineSubLatticeAt(
   while (cur.cellM > MAX_FINE_CELL_M) {
     const idx = cellIndexAt(ctx, cur, sAbs, uIn);
     if (idx < 0 || ((cur.flags[idx] as number) & CELL_IN) === 0) return cur as SubLattice;
-    cur = cachedSubLattice(ctx, cur, idx);
+    const next = cachedSubLattice(ctx, cur, idx);
+    if (!(next.cellM < cur.cellM)) return cur as SubLattice;
+    cur = next;
   }
   return cur as SubLattice;
 }
 
 /** Forget all cached root grids and nested sub-lattices for `ctx` (tests). */
 export function clearFineLatticeCache(ctx: RingContext): void {
+  if (!ctx || typeof ctx !== 'object') return;
   rootCache.delete(ctx);
   subCache.delete(ctx);
 }

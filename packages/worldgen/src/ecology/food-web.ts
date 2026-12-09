@@ -132,7 +132,11 @@ function habitatsCompatible(a: Habitat, b: Habitat): boolean {
  * pollinators, predators, scavengers, decomposers, and aquatic filter-feeders.
  */
 export function buildFoodWeb(tree: TreeOfLife, opts: { maxSpecies?: number } = {}): EcologyFoodWeb {
-  const rawMax = opts.maxSpecies ?? ECOLOGY_MAX_SPECIES;
+  if (!tree || typeof tree !== 'object' || !Array.isArray(tree.species)) {
+    throw new RangeError('buildFoodWeb: invalid tree');
+  }
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const rawMax = safeOpts.maxSpecies ?? ECOLOGY_MAX_SPECIES;
   if (!Number.isInteger(rawMax) || rawMax < 0) {
     throw new RangeError(`buildFoodWeb: invalid maxSpecies ${rawMax}`);
   }
@@ -142,7 +146,8 @@ export function buildFoodWeb(tree: TreeOfLife, opts: { maxSpecies?: number } = {
   const buckets = new Map<EcologicalRole, { sp: Species; idx: number }[]>();
   for (const role of ROLE_ORDER) buckets.set(role, []);
   for (let i = 0; i < tree.species.length; i++) {
-    const sp = tree.species[i] as Species;
+    const sp = tree.species[i];
+    if (!sp || typeof sp !== 'object' || !Object.hasOwn(ECOLOGY_ROLE_ID, sp.role)) continue;
     buckets.get(sp.role)?.push({ sp, idx: i });
   }
 
@@ -173,26 +178,25 @@ export function buildFoodWeb(tree: TreeOfLife, opts: { maxSpecies?: number } = {
 
   for (let slot = 0; slot < chosen.length; slot++) {
     const { sp, idx } = chosen[slot] as { sp: Species; idx: number };
-    const base = roleDefaults(sp.role, sp.habitat);
-    const rawTemp = Number.isFinite(sp.climateAffinity.temperature)
-      ? sp.climateAffinity.temperature
-      : 0.5;
-    const rawMoist = Number.isFinite(sp.climateAffinity.moisture)
-      ? sp.climateAffinity.moisture
-      : 0.5;
-    const rawRug = Number.isFinite(sp.climateAffinity.ruggedness)
-      ? sp.climateAffinity.ruggedness
-      : 0.3;
+    const habitat: Habitat = Object.hasOwn(HABITAT_ID, sp.habitat) ? sp.habitat : 'land';
+    const base = roleDefaults(sp.role, habitat);
+    const aff =
+      sp.climateAffinity && typeof sp.climateAffinity === 'object' ? sp.climateAffinity : null;
+    const rawTemp = aff && Number.isFinite(aff.temperature) ? aff.temperature : 0.5;
+    const rawMoist = aff && Number.isFinite(aff.moisture) ? aff.moisture : 0.5;
+    const rawRug = aff && Number.isFinite(aff.ruggedness) ? aff.ruggedness : 0.3;
     const rugged = clamp(rawRug, 0, 1);
     const optimalTempC = Math.round((-5 + clamp(rawTemp, 0, 1) * 38) * 10) / 10;
     const tempToleranceC = Math.round((12 + rugged * 10) * 10) / 10;
     const optimalWetnessQ16 = toQ16(clamp(rawMoist, 0.05, 0.98));
+    const id = typeof sp.id === 'string' ? sp.id : `species-${idx}`;
+    const lineageIndex = Number.isInteger(sp.lineageIndex) ? sp.lineageIndex : 0;
 
     species.push({
       speciesIndex: idx,
-      id: sp.id,
-      lineageIndex: sp.lineageIndex,
-      habitat: sp.habitat,
+      id,
+      lineageIndex,
+      habitat,
       role: sp.role,
       growthRateQ16: toQ16(base.growth),
       mortalityRateQ16: toQ16(base.mortality),
@@ -202,7 +206,7 @@ export function buildFoodWeb(tree: TreeOfLife, opts: { maxSpecies?: number } = {
       tempToleranceC,
       optimalWetnessQ16,
     });
-    slotById.set(sp.id, slot);
+    slotById.set(id, slot);
   }
 
   // Build trophic links:

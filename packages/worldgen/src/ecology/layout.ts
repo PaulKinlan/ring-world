@@ -64,12 +64,13 @@ export function computeEcologyLayout(
   if (!Number.isInteger(speciesCount) || speciesCount < 0) {
     throw new RangeError(`computeEcologyLayout: invalid speciesCount ${speciesCount}`);
   }
-  const maxCells = opts.maxCells ?? ECOLOGY_DEFAULT_MAX_CELLS;
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const maxCells = safeOpts.maxCells ?? ECOLOGY_DEFAULT_MAX_CELLS;
   if (!Number.isSafeInteger(maxCells) || maxCells < ECOLOGY_MIN_COLS * ECOLOGY_MIN_ROWS) {
     throw new RangeError(`computeEcologyLayout: invalid maxCells ${maxCells}`);
   }
 
-  const targetCellSizeM = opts.targetCellSizeM;
+  const targetCellSizeM = safeOpts.targetCellSizeM;
   if (targetCellSizeM !== undefined) {
     if (!Number.isFinite(targetCellSizeM) || targetCellSizeM <= 0) {
       throw new RangeError(`computeEcologyLayout: invalid targetCellSizeM ${targetCellSizeM}`);
