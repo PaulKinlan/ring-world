@@ -1,0 +1,151 @@
+// Instanced modular building structures shader (`?flags=building`, #1366).
+// Composed after FRAME_UNIFORMS_WGSL, CYLINDER_MATH_WGSL, shadowAtWgsl(1), and ambientSampleWgsl(2).
+
+struct BuildingParams {
+  // x: drawDistanceM, y: fadeStartM, z: motionScale, w: reserved
+  config: vec4<f32>,
+};
+
+struct BuildingInstance {
+  // xyz: camera-relative tangent ds, du, absolute h (m); w: yawRad
+  posYaw: vec4<f32>,
+  // xyz: scaleX, scaleY, scaleZ (m multiplier); w: pitchRad
+  scalePitch: vec4<f32>,
+  // rgb: province-tinted linear PBR [0.02, 0.65], w: sheltered/enclosed (0/1)
+  tintSheltered: vec4<f32>,
+  // x: kindId, y: weathering/patina [0..1], z: seedNorm [-1..1], w: reserved
+  stateMeta: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> frame: FrameUniforms;
+@group(0) @binding(1) var<uniform> bParams: BuildingParams;
+@group(0) @binding(2) var<storage, read> instances: array<BuildingInstance>;
+
+struct VIn {
+  // xyz: local architectural coordinate (m), w: accent mask [0..1]
+  @location(0) posAccent: vec4<f32>,
+  // xyz: outward unit normal, w: material roughness [0..1]
+  @location(1) normRough: vec4<f32>,
+};
+
+struct VOut {
+  @builtin(position) clipPos: vec4<f32>,
+  @location(0) worldNormal: vec3<f32>,
+  @location(1) camRelPos: vec3<f32>,
+  @location(2) albedo: vec3<f32>,
+  // x: roughness, y: weathering [0..1], z: warm beacon glow, w: distance fade [0..1]
+  @location(3) matMeta: vec4<f32>,
+};
+
+@vertex
+fn vsBuilding(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
+  let inst = instances[instIdx];
+  let ds0 = inst.posYaw.x;
+  let du0 = inst.posYaw.y;
+  let absH = inst.posYaw.z;
+  let yaw = inst.posYaw.w;
+
+  let approxDist = length(vec3<f32>(ds0, du0, absH - frame.cameraRing.z));
+  let drawDist = max(60.0, bParams.config.x);
+  let fadeStart = max(40.0, bParams.config.y);
+  let distFade = 1.0 - smoothstep(fadeStart, drawDist, approxDist);
+
+  let sPos = in.posAccent.xyz * inst.scalePitch.xyz * distFade;
+  let pitch = inst.scalePitch.w;
+
+  let cp = cos(pitch);
+  let sp = sin(pitch);
+  let px = sPos.x * cp - sPos.z * sp;
+  let pz = sPos.x * sp + sPos.z * cp;
+
+  let cy = cos(yaw);
+  let sy = sin(yaw);
+  let ls = px * cy - sPos.y * sy;
+  let lu = px * sy + sPos.y * cy;
+
+  let worldDs = ds0 + ls;
+  let worldDu = du0 + lu;
+  let worldH = absH + pz;
+  let camRelPos = cylinderCamRelPos(worldDs, worldDu, worldH, frame.cameraRing.z, frame.ring.x);
+
+  // Transform non-uniformly scaled normal accurately by inverse transpose scale.
+  let invScale = vec3<f32>(1.0) / max(inst.scalePitch.xyz, vec3<f32>(0.05));
+  let nScaled = normalize(in.normRough.xyz * invScale);
+  let npX = nScaled.x * cp - nScaled.z * sp;
+  let npZ = nScaled.x * sp + nScaled.z * cp;
+  let nRot = vec3<f32>(npX * cy - nScaled.y * sy, npX * sy + nScaled.y * cy, npZ);
+  let worldNormal = normalize(cylinderRotateNormal(nRot, worldDs, frame.ring.x));
+
+  let kindId = i32(inst.stateMeta.x + 0.5);
+  let isBeaconCore = (kindId == 4) && (in.posAccent.w > 0.90);
+  let beaconGlow = select(0.0, select(0.48, 1.0, inst.tintSheltered.w > 0.5), isBeaconCore);
+  let accentTint = clamp(inst.tintSheltered.rgb * 0.55 + vec3<f32>(0.08, 0.075, 0.07), vec3<f32>(0.02), vec3<f32>(0.65));
+
+  var out: VOut;
+  out.clipPos = frame.viewProj * vec4<f32>(camRelPos, 1.0);
+  out.worldNormal = worldNormal;
+  out.camRelPos = camRelPos;
+  out.albedo = mix(inst.tintSheltered.rgb, accentTint, clamp(in.posAccent.w, 0.0, 1.0));
+  out.matMeta = vec4<f32>(
+    clamp(in.normRough.w, 0.15, 0.95),
+    inst.stateMeta.y,
+    beaconGlow,
+    distFade,
+  );
+  return out;
+}
+
+@fragment
+fn fsBuilding(in: VOut) -> @location(0) vec4<f32> {
+  if (in.matMeta.w <= 0.01) {
+    discard;
+  }
+
+  let N = normalize(in.worldNormal);
+  let distSq = dot(in.camRelPos, in.camRelPos);
+  let invDist = inverseSqrt(max(distSq, 1e-8));
+  let distM = distSq * invDist;
+  let V = -in.camRelPos * invDist;
+
+  let L = normalize(frame.sunDir.xyz);
+  let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
+  let sunCol = frame.sunColor.rgb;
+
+  var ao = 1.0;
+  if (distM < 260.0) {
+    let invSize = select(frame.viewport.zw, frame.internalSize.zw, frame.internalSize.x > 0.0);
+    let screenUv = in.clipPos.xy * invSize;
+    ao = ambientAt(screenUv, 1.0, distM);
+  }
+
+  var sh = 1.0;
+  if (sunVis > 1e-5) {
+    sh = shadowAt(in.camRelPos, N);
+  }
+
+  // Subtle architectural weathering speckle modulated along structural faces.
+  let wp = floor(in.camRelPos.xy * 6.5);
+  let speckle = fract(sin(dot(wp, vec2<f32>(12.9898, 78.233))) * 43758.5453);
+  let weatherDarken = 1.0 - in.matMeta.y * 0.24 * smoothstep(0.55, 0.95, speckle);
+  let albedo = in.albedo * weatherDarken;
+
+  let ndotl = max(dot(N, L), 0.0);
+  let direct = albedo * sunCol * (ndotl * 1.9 * sunVis * sh);
+
+  let upFactor = 0.5 + 0.5 * N.z;
+  let skyCol = max(sunCol * (0.28 * sunVis), vec3<f32>(0.035, 0.048, 0.072));
+  let groundBounce = vec3<f32>(0.065, 0.058, 0.046) * (0.3 + 0.7 * sunVis);
+  let hemi = mix(groundBounce, skyCol, upFactor);
+
+  // Architectural alloy/slate specular glint (stronger on low-roughness alloy struts/collars).
+  let H = normalize(L + V);
+  let ndoth = max(dot(N, H), 0.0);
+  let specPow = mix(6.0, 48.0, 1.0 - in.matMeta.x);
+  let specAmt = pow(ndoth, specPow) * (1.0 - in.matMeta.x) * 0.28 * sunVis * sh;
+
+  // Steady non-flashing warm hearth/beacon light when enclosed or active.
+  let hearth = vec3<f32>(1.15, 0.72, 0.28) * in.matMeta.z;
+
+  let color = albedo * hemi * ao + direct + sunCol * specAmt + hearth;
+  return vec4<f32>(max(color, vec3<f32>(0.0)), 1.0);
+}
