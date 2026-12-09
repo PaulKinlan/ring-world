@@ -46,13 +46,21 @@ export interface LeafBounds {
 
 function clampLeafPos(p: Vec3, b: LeafBounds): Vec3 {
   let { x, y, z } = p;
-  if (y < b.minY) y = b.minY;
-  else if (y > b.maxY) y = b.maxY;
-  const rSq = x * x + z * z;
-  if (rSq > b.maxR * b.maxR) {
-    const k = b.maxR / dsqrt(rSq);
-    x *= k;
-    z *= k;
+  const maxY = Number.isFinite(b.maxY) ? b.maxY : Number.POSITIVE_INFINITY;
+  const minY = Math.min(Number.isFinite(b.minY) ? b.minY : maxY, maxY);
+  if (y < minY) y = minY;
+  else if (y > maxY) y = maxY;
+  const maxR = Number.isFinite(b.maxR) ? Math.max(0, b.maxR) : Number.POSITIVE_INFINITY;
+  if (maxR === 0) {
+    x = 0;
+    z = 0;
+  } else if (Number.isFinite(maxR)) {
+    const rSq = x * x + z * z;
+    if (rSq > maxR * maxR) {
+      const k = maxR / dsqrt(rSq);
+      x *= k;
+      z *= k;
+    }
   }
   return x === p.x && y === p.y && z === p.z ? p : { x, y, z };
 }

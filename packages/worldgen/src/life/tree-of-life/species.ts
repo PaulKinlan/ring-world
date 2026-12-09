@@ -124,14 +124,18 @@ function pickRole(lineage: Lineage, variantIndex: number, rng: Pcg32): Ecologica
   ] as EcologicalRole;
 }
 
+function finiteOr(v: number, fallback: number): number {
+  return Number.isFinite(v) ? v : fallback;
+}
+
 function styleTint(style: ProvinceStyleData | undefined): Rgb {
   const offset =
     style?.paletteOffsets.grass ?? style?.paletteOffsets.sand ?? style?.paletteOffsets.rock;
   if (!offset) return [0, 0, 0];
   return [
-    clamp(offset[0], -0.25, 0.25),
-    clamp(offset[1], -0.25, 0.25),
-    clamp(offset[2], -0.25, 0.25),
+    clamp(finiteOr(offset[0], 0), -0.25, 0.25),
+    clamp(finiteOr(offset[1], 0), -0.25, 0.25),
+    clamp(finiteOr(offset[2], 0), -0.25, 0.25),
   ];
 }
 
@@ -173,17 +177,19 @@ function buildPlantSpecies(
       : ['default'];
   const waterAffinity = clamp(moisture * 2 - 1, -1, 1);
   const materials = rootingMaterials(ruggedness, waterAffinity);
-  const amp = clamp(style?.heightAmplitudeM ?? 320, 40, 1200);
+  const amp = clamp(finiteOr(style?.heightAmplitudeM ?? 320, 320), 40, 1200);
   const altMin = ruggedness > 0.65 ? Math.round(amp * 0.05) : 1;
   const altMax = Math.round(altMin + amp * lerp(0.95, 1.65, ruggedness));
   const barkColour = jitterRgb(plan.barkColour, rng, 0.025, 0.03, 0.8);
   const leafA = mixRgb(baseColour, accentColour, rng.range(0, 0.18));
   const leafB = mixRgb(accentColour, baseColour, rng.range(0, 0.18));
   const hardyFactor = lerp(1.0, 0.62, ruggedness);
+  const heightScale = finiteOr(biosphere.heightScale, 1);
+  const diversity = clamp(finiteOr(biosphere.diversityFactor, 0.7), 0, 1);
 
   if (!isTree) {
     const lo = clamp(
-      rng.range(0.14, 0.42) * lerp(0.8, 1.25, clamp(biosphere.heightScale, 0.5, 2.0)),
+      rng.range(0.14, 0.42) * lerp(0.8, 1.25, clamp(heightScale, 0.5, 2.0)),
       0.08,
       1.4,
     );
@@ -198,7 +204,7 @@ function buildPlantSpecies(
       waterAffinity,
       densityPerHa: Math.max(
         250,
-        Math.round(lerp(6_000, 26_000, biosphere.diversityFactor * (0.4 + 0.6 * moisture))),
+        Math.round(lerp(6_000, 26_000, diversity * (0.4 + 0.6 * moisture))),
       ),
       clumping: clamp(rng.range(0.2, 0.78) + (1 - moisture) * 0.12, 0, 1),
       heightM: [lo, hi],
@@ -235,11 +241,8 @@ function buildPlantSpecies(
     slopeMaxDeg: clamp(Math.round(lerp(22, 42, ruggedness)), 8, 75),
     altitudeM: [altMin, altMax],
     waterAffinity,
-    densityPerHa: Math.max(
-      6,
-      Math.round(lerp(18, 96, biosphere.diversityFactor * (0.35 + 0.65 * moisture))),
-    ),
-    clumping: clamp(rng.range(0.18, 0.72) + (1 - biosphere.diversityFactor) * 0.18, 0, 1),
+    densityPerHa: Math.max(6, Math.round(lerp(18, 96, diversity * (0.35 + 0.65 * moisture)))),
+    clumping: clamp(rng.range(0.18, 0.72) + (1 - diversity) * 0.18, 0, 1),
     heightM: [lo, hi],
     barkColour,
     leafColours: [leafA, leafB],
@@ -269,15 +272,22 @@ export function deriveSpecies(
   const nameSeed = rng.nextU32();
   const role = pickRole(lineage, variantIndex, rng);
   const ruggedness = style
-    ? clamp(style.ridgeWeight * 0.7 + clamp(style.heightAmplitudeM / 800, 0, 1) * 0.3, 0, 1)
+    ? clamp(
+        finiteOr(style.ridgeWeight, 0) * 0.7 +
+          clamp(finiteOr(style.heightAmplitudeM, 0) / 800, 0, 1) * 0.3,
+        0,
+        1,
+      )
     : clamp(lineage.habitat === 'wall' ? rng.range(0.65, 0.95) : rng.range(0.1, 0.65), 0, 1);
+  const aquaticFraction = clamp(finiteOr(biosphere.aquaticFraction, 0.35), 0, 1);
+  const strangeness = clamp(finiteOr(biosphere.strangeness, 0.2), 0, 1);
   const moisture = clamp(
-    lerp(0.22, 0.88, biosphere.aquaticFraction) + rng.range(-0.22, 0.22) - ruggedness * 0.14,
+    lerp(0.22, 0.88, aquaticFraction) + rng.range(-0.22, 0.22) - ruggedness * 0.14,
     0.05,
     0.98,
   );
   const temperature = clamp(rng.range(0.18, 0.88) - ruggedness * 0.18, 0.05, 0.98);
-  const mutation = lerp(0.015, 0.055, biosphere.strangeness);
+  const mutation = lerp(0.015, 0.055, strangeness);
   const tint = styleTint(style);
   const baseColour = applyTint(jitterRgb(lineage.baseColour, rng, mutation), tint, 0.18);
   const accentColour = applyTint(jitterRgb(lineage.accentColour, rng, mutation), tint, 0.18);

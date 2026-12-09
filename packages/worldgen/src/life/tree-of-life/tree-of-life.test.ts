@@ -412,4 +412,73 @@ describe('worldgen-tree-of-life', () => {
     // Real budget is 2 ms median; fail only at 10x per AGENTS.md rule 9.
     expect(p50).toBeLessThan(budgetMs * 10);
   });
+
+  it('guards non-finite style/star/light/oceanFraction inputs in generateBiosphere, deriveSpecies, and generateTreeOfLife (#911)', () => {
+    const builtInStyle = provinceStyles[0];
+    if (!builtInStyle) throw new Error('expected at least one built-in provinceStyle');
+    const spec = makeSpec(42n, presets.small, { condition: 'weathered' });
+    const bio = generateBiosphere(spec);
+    const lineage = deriveLineage(bio, 0);
+    const badStyle = {
+      ...builtInStyle,
+      ridgeWeight: Number.NaN,
+      heightAmplitudeM: Number.POSITIVE_INFINITY,
+      paletteOffsets: {
+        ...builtInStyle.paletteOffsets,
+        grass: [Number.NaN, 0.1, Number.NEGATIVE_INFINITY] as const,
+      },
+    };
+
+    const derived = deriveSpecies(bio, lineage, 0, badStyle);
+    const tree = generateTreeOfLife(spec, { provinceStyles: [badStyle] });
+    for (const sp of [derived, ...tree.species]) {
+      expect(Number.isFinite(sp.climateAffinity.temperature)).toBe(true);
+      expect(Number.isFinite(sp.climateAffinity.moisture)).toBe(true);
+      expect(Number.isFinite(sp.climateAffinity.ruggedness)).toBe(true);
+      expect(Number.isFinite(sp.sizeRangeM[0]) && sp.sizeRangeM[0] > 0).toBe(true);
+      expect(Number.isFinite(sp.sizeRangeM[1]) && sp.sizeRangeM[1] >= sp.sizeRangeM[0]).toBe(true);
+      for (const ch of [...sp.baseColour, ...sp.accentColour]) {
+        expect(Number.isFinite(ch)).toBe(true);
+      }
+      if (sp.plant) {
+        expect(Number.isFinite(sp.plant.slopeMaxDeg) && sp.plant.slopeMaxDeg > 0).toBe(true);
+        expect(Number.isFinite(sp.plant.altitudeM[0])).toBe(true);
+        expect(Number.isFinite(sp.plant.altitudeM[1])).toBe(true);
+        expect(Number.isFinite(sp.plant.waterAffinity)).toBe(true);
+        expect(Number.isFinite(sp.plant.densityPerHa) && sp.plant.densityPerHa > 0).toBe(true);
+      }
+    }
+
+    expect(() => generateBiosphere({ ...spec, oceanFraction: Number.NaN })).toThrow(RangeError);
+    const artLight = ringSpecFromSeed(42n, 'life-art', {
+      ...presets.small,
+      light: 'artificial',
+    }).spec.light;
+    if (artLight.kind !== 'artificial') throw new Error('expected artificial light');
+    const nonFiniteSpec: RingSpec = {
+      ...spec,
+      star: {
+        ...spec.star,
+        luminositySun: Number.NaN,
+        colorRGB: [Number.NaN, 0.5, Number.POSITIVE_INFINITY],
+      },
+      light: {
+        ...artLight,
+        artificial: {
+          ...artLight.artificial,
+          dayLengthS: Number.NaN,
+          condition: Number.NaN,
+        },
+      },
+    };
+    const safeBio = generateBiosphere(nonFiniteSpec);
+    expect(Number.isFinite(safeBio.solarTracking)).toBe(true);
+    for (const ch of [
+      ...safeBio.primaryLeafRgb,
+      ...safeBio.secondaryLeafRgb,
+      ...safeBio.barkBaseRgb,
+    ]) {
+      expect(Number.isFinite(ch) && ch >= 0 && ch <= 1).toBe(true);
+    }
+  });
 });

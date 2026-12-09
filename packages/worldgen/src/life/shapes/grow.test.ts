@@ -1,12 +1,12 @@
 import { type PlantSpecies, plantSpecies } from '@arcward/content';
 import { type GenJob, type GenResult, TREE_VARIANTS, type TreeMesh } from '@arcward/core';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
-import { seedFromName } from '@arcward/rng';
+import { Pcg32, seedFromName } from '@arcward/rng';
 import { describe, expect, it } from 'vitest';
 import { ringContext } from '../../context/ring-context.ts';
 import { discoverJobHandlers, type WorldgenJobHandler } from '../../worker.ts';
-import { mergeLeafSitesForLod1 } from './foliage.ts';
-import { v3 } from './geom.ts';
+import { emitFoliageSites, mergeLeafSitesForLod1 } from './foliage.ts';
+import { MeshBuilder, v3 } from './geom.ts';
 import { fingerprintTreeMesh } from './golden-cases.ts';
 import { growTree } from './grow.ts';
 
@@ -322,6 +322,80 @@ describe('growTree (worldgen-tree-shapes)', () => {
     expect(mergeLeafSitesForLod1(sites, 0, 'card').length).toBeGreaterThan(0);
     expect(mergeLeafSitesForLod1(sites, -3, 'card').length).toBeGreaterThan(0);
     expect(mergeLeafSitesForLod1(sites, Number.NaN, 'card').length).toBeGreaterThan(0);
+  });
+
+  it('bounds excessive levels/shape traits, validates heightM, and clamps foliage with inverted bounds or negative maxR (#911)', () => {
+    const roundTree = treeEntries.find(
+      (e) => e.species.kind === 'tree' && e.species.shape.crown === 'round',
+    );
+    if (roundTree?.species.kind !== 'tree') {
+      throw new Error('missing round tree fixture');
+    }
+    const baseTree = roundTree.species;
+
+    for (const badHeight of [
+      [0, 5],
+      [-2, 4],
+      [Number.NaN, 5],
+      [10, 5],
+      [5, Number.POSITIVE_INFINITY],
+    ] as const) {
+      expect(() =>
+        growTree({ ...baseTree, heightM: badHeight }, roundTree.index, ringSeed, 0),
+      ).toThrow(RangeError);
+    }
+
+    const custom = {
+      ...baseTree,
+      shape: {
+        ...baseTree.shape,
+        levels: 14,
+        branchesPerNode: [Number.NaN, 30] as [number, number],
+        trunkTaper: Number.NaN,
+        lengthRatio: Number.POSITIVE_INFINITY,
+        branchAngleDeg: [Number.NaN, 200] as [number, number],
+        gravitropism: Number.NaN,
+        leafSizeM: Number.NaN,
+        leafDensity: 0,
+      },
+    };
+    const mesh = growTree(custom, roundTree.index, ringSeed, 0);
+    expect(mesh.lods[0].count / 3).toBeGreaterThan(20);
+    expect(mesh.lods[0].count / 3).toBeLessThanOrEqual(MAX_LOD0_TRIS);
+    expect(mesh.lods[1].count / 3).toBeGreaterThan(8);
+    expect(mesh.lods[1].count / 3).toBeLessThanOrEqual(MAX_LOD1_TRIS);
+    expect(Number.isFinite(mesh.heightM) && mesh.heightM > 0).toBe(true);
+    for (let i = 0; i < mesh.positions.length; i++) {
+      expect(Number.isFinite(mesh.positions[i])).toBe(true);
+    }
+
+    const builder = new MeshBuilder(64, 128);
+    emitFoliageSites(
+      builder,
+      'card',
+      [
+        {
+          pos: v3(3, 6, -4),
+          dir: v3(0, 1, 0),
+          upHint: v3(0, 1, 0),
+          radius: 2,
+          sway: 0.4,
+          groupId: 1,
+          archDrop: 0.2,
+          flattenY: 1,
+          widthScale: 1,
+        },
+      ],
+      new Pcg32(ringSeed),
+      { minY: 10, maxY: 4, maxR: -2 },
+      true,
+    );
+    const out = builder.finalize(4);
+    for (let i = 0; i < builder.vCount; i++) {
+      expect(out.positions[i * 3]).toBe(0);
+      expect(out.positions[i * 3 + 1]).toBeLessThanOrEqual(4 + 1e-5);
+      expect(out.positions[i * 3 + 2]).toBe(0);
+    }
   });
 
   it('winds every foliage hull and every bark triangle outward at both LODs', () => {

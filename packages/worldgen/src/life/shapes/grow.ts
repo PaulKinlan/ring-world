@@ -738,6 +738,39 @@ function thinRingsForLod1(rings: readonly TubeRing[]): TubeRing[] {
   return [rings[0] as TubeRing, rings[midIdx] as TubeRing, rings[rings.length - 1] as TubeRing];
 }
 
+function sanitizePlantShape(shape: TreeSpecies['shape']): TreeSpecies['shape'] {
+  const bMin = Number.isFinite(shape.branchesPerNode[0])
+    ? clamp(Math.round(shape.branchesPerNode[0]), 1, 6)
+    : 2;
+  const bMax = Number.isFinite(shape.branchesPerNode[1])
+    ? clamp(Math.round(shape.branchesPerNode[1]), bMin, 6)
+    : Math.max(bMin, 3);
+  const aMin = Number.isFinite(shape.branchAngleDeg[0])
+    ? clamp(shape.branchAngleDeg[0], 5, 85)
+    : 25;
+  const aMax = Number.isFinite(shape.branchAngleDeg[1])
+    ? clamp(shape.branchAngleDeg[1], aMin, 88)
+    : Math.max(aMin, 50);
+  return {
+    trunkTaper: Number.isFinite(shape.trunkTaper) ? clamp(shape.trunkTaper, 0.05, 1) : 0.6,
+    branchAngleDeg: [aMin, aMax],
+    branchesPerNode: [bMin, bMax],
+    lengthRatio: Number.isFinite(shape.lengthRatio) ? clamp(shape.lengthRatio, 0.15, 0.95) : 0.68,
+    levels: Number.isFinite(shape.levels) ? clamp(Math.round(shape.levels), 2, 4) : 2,
+    gravitropism: Number.isFinite(shape.gravitropism) ? clamp(shape.gravitropism, -1, 1) : 0,
+    crown: shape.crown,
+    leaf: shape.leaf,
+    leafSizeM:
+      Number.isFinite(shape.leafSizeM) && shape.leafSizeM > 0
+        ? clamp(shape.leafSizeM, 0.1, 6)
+        : 1.0,
+    leafDensity:
+      Number.isFinite(shape.leafDensity) && shape.leafDensity > 0
+        ? clamp(shape.leafDensity, 0.1, 1)
+        : 0.75,
+  };
+}
+
 /**
  * Generate a deterministic multi-LOD tree mesh from species traits, species index, ring seed, and variant.
  */
@@ -757,13 +790,23 @@ export function growTree(
     throw new RangeError(`growTree speciesIndex must be >= 0, got ${speciesIndex}`);
   }
 
+  const [minH, maxH] = species.heightM;
+  if (!Number.isFinite(minH) || !Number.isFinite(maxH) || minH <= 0 || maxH <= 0 || maxH < minH) {
+    throw new RangeError(
+      `growTree heightM must be finite positive [min, max], got [${minH}, ${maxH}]`,
+    );
+  }
+
+  const safeSpecies: TreeSpecies = {
+    ...species,
+    shape: sanitizePlantShape(species.shape),
+  };
   const seed = deriveSeed(ringSeed, 'tree', speciesIndex, variant);
   const rng = new Pcg32(seed);
-  const [minH, maxH] = species.heightM;
   const targetHeightM = maxH > minH ? lerp(minH, maxH, 0.08 + 0.84 * rng.nextFloat()) : minH;
 
   const ctx: BuildContext = {
-    species,
+    species: safeSpecies,
     rng,
     targetHeightM,
     branches: [],
@@ -771,7 +814,7 @@ export function growTree(
     nextBranchId: 1,
   };
 
-  const { crown, leaf } = species.shape;
+  const { crown, leaf } = safeSpecies.shape;
   const isExcurrent =
     crown === 'cone' || crown === 'column' || (crown === 'weeping' && leaf === 'needle');
   if (isExcurrent) {
@@ -807,7 +850,7 @@ export function growTree(
 
   // --- LOD 1: drop last branch level & merge leaves into ~1/4 as many larger clusters ---
   const lod1FirstVertex = builder.vCount;
-  const maxKeptLevel = Math.max(0, species.shape.levels - 2);
+  const maxKeptLevel = Math.max(0, safeSpecies.shape.levels - 2);
   for (let i = 0; i < ctx.branches.length; i++) {
     const b = ctx.branches[i] as SkeletonBranch;
     if (b.level <= maxKeptLevel) {

@@ -526,4 +526,70 @@ describe('Seasons, migration drift, impulses, sampling, and codec', () => {
     commitEcologyStep(grid);
     expect(() => encodeEcologyState(grid)).not.toThrow();
   });
+
+  it('saturates fillColDynSuit thermal shift without uint32 wrap and guards non-finite Species affinity (#911)', () => {
+    const spec = makeSpec('small', 'amber-hollow');
+    const ctx = ringContext(spec);
+    const tree = generateTreeOfLife(spec);
+
+    // 1. Finite temperature deltas that overflow mag * invTol past 2^32 must saturate shift to ECOLOGY_Q_MAX,
+    // matching any massive unsuitable delta identically (no uint32 wrap back to ~0 shift).
+    const gridRef = createEcologyGrid(ctx, tree, { maxCells: 64, maxSpecies: 8, warmupSteps: 0 });
+    const gridWrap = createEcologyGrid(ctx, tree, { maxCells: 64, maxSpecies: 8, warmupSteps: 0 });
+    const slot = 0;
+    const optT = gridRef.optTempTenths[slot] as number;
+    // 2^32 triggers exact Math.imul wrap to 0 if unguarded in fillColDynSuit.
+    const wrapDelta = 0x1_0000_0000;
+
+    for (const g of [gridRef, gridWrap]) {
+      g.current.fill(0);
+      g.suitabilityQ16.fill(40_000);
+      g.baseTempC.fill(optT);
+      applyCellDelta(g, 2, 0, slot, 40_000);
+    }
+
+    const baseForcing = {
+      stepIndex: 0,
+      phaseQ16: 0,
+      tempDeltaC: 500_000,
+      wetnessScaleQ16: 65_536,
+      growthScaleQ16: 65_536,
+    };
+    const stepOpts = {
+      growthScaleQ16: 0,
+      intakeScaleQ16: 0,
+      mortalityScaleQ16: 65_536,
+      migrationScaleQ16: 0,
+      damageRecoveryQ16: 0,
+    };
+    stepEcologyGrid(gridRef, { ...stepOpts, seasonForcingOverride: baseForcing });
+    stepEcologyGrid(gridWrap, {
+      ...stepOpts,
+      seasonForcingOverride: { ...baseForcing, tempDeltaC: wrapDelta },
+    });
+    expect(gridWrap.current).toEqual(gridRef.current);
+
+    // 2. Non-finite climateAffinity in a caller-supplied Species must yield finite FoodWeb parameters.
+    const dirtyTree = {
+      ...tree,
+      species: tree.species.map((sp, i) =>
+        i === 0
+          ? {
+              ...sp,
+              climateAffinity: {
+                temperature: Number.NaN,
+                moisture: Number.POSITIVE_INFINITY,
+                ruggedness: Number.NaN,
+              },
+            }
+          : sp,
+      ),
+    };
+    const fw = buildFoodWeb(dirtyTree);
+    for (const sp of fw.species) {
+      expect(Number.isFinite(sp.optimalTempC)).toBe(true);
+      expect(Number.isFinite(sp.tempToleranceC) && sp.tempToleranceC > 0).toBe(true);
+      expect(Number.isFinite(sp.optimalWetnessQ16)).toBe(true);
+    }
+  });
 });

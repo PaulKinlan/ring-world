@@ -134,6 +134,15 @@ interface StepK {
 }
 
 function stepK(cellM: number, rainoutM: number, rechargeM: number): StepK {
+  if (!Number.isFinite(cellM) || cellM <= 0) {
+    throw new RangeError(`climate: cellM (${cellM}) must be finite and > 0`);
+  }
+  if (!Number.isFinite(rainoutM) || rainoutM <= 0) {
+    throw new RangeError(`climate: rainoutM (${rainoutM}) must be finite and > 0`);
+  }
+  if (!Number.isFinite(rechargeM) || rechargeM <= 0) {
+    throw new RangeError(`climate: rechargeM (${rechargeM}) must be finite and > 0`);
+  }
   const landKeep = dexp(-cellM / rainoutM);
   const seaKeep = dexp(-cellM / rechargeM);
   // Mean over a cell of an exponential approach = (1 - keep) / (length / e-fold length).
@@ -311,6 +320,7 @@ export function marchAcross(
   out: Float64Array,
 ): void {
   const nu = heights.length;
+  if (nu === 0) return;
   const c = (nu - 1) >> 1;
   const k = stepK(cellM, rainoutM, rechargeM);
   marchColumnDir(heights, 0, 1, nu, -1, qCentre, waterM, k, out, 1, false);
@@ -446,6 +456,12 @@ export function climateInto(
   out: ClimateSample,
   groundM?: number,
 ): ClimateSample {
+  if (!Number.isFinite(sNorm) || !Number.isFinite(uNorm)) {
+    throw new RangeError(`climateInto: sNorm=${sNorm} uNorm=${uNorm} must be finite`);
+  }
+  if (groundM !== undefined && !Number.isFinite(groundM)) {
+    throw new RangeError(`climateInto: groundM (${groundM}) must be finite`);
+  }
   const g = ringClimate(ctx);
   const s = sNorm >= 0 && sNorm < 1 ? sNorm : floorMod(sNorm, 1);
   const u = clamp(uNorm, -1, 1);

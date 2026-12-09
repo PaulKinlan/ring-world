@@ -27,6 +27,10 @@ const MIN_GRAVITY_SCALE = 0.25;
 const MAX_GRAVITY_SCALE = 4.0;
 const NEG_ONE_THIRD = -1 / 3;
 
+function finiteOr(v: number, fallback: number): number {
+  return Number.isFinite(v) ? v : fallback;
+}
+
 export interface TreeOfLifeOptions {
   /** Optional `[0, 1]` override until `RingSpec.strangeness` lands in its own contract PR. */
   strangenessOverride?: number;
@@ -120,21 +124,36 @@ function conditionProfile(condition: Condition): {
 
 function lightProfile(light: LightScheme): { duskResponse: DuskResponse; dayLengthS: number } {
   switch (light.kind) {
-    case 'squares':
+    case 'squares': {
+      const period =
+        Number.isFinite(light.plates.periodS) && light.plates.periodS > 0
+          ? light.plates.periodS
+          : 86_400;
+      const count =
+        Number.isFinite(light.plates.count) && light.plates.count >= 1 ? light.plates.count : 1;
       return {
         duskResponse: 'sharp',
-        dayLengthS: light.plates.periodS / Math.max(1, light.plates.count),
+        dayLengthS: period / count,
       };
+    }
     case 'orbital':
       return {
         duskResponse: 'gradual',
-        dayLengthS: light.orbit.dayLengthS,
+        dayLengthS:
+          Number.isFinite(light.orbit.dayLengthS) && light.orbit.dayLengthS > 0
+            ? light.orbit.dayLengthS
+            : 86_400,
       };
-    case 'artificial':
+    case 'artificial': {
+      const cond = finiteOr(light.artificial.condition, 0.5);
       return {
-        duskResponse: light.artificial.condition < 0.7 ? 'erratic' : 'gradual',
-        dayLengthS: light.artificial.dayLengthS,
+        duskResponse: cond < 0.7 ? 'erratic' : 'gradual',
+        dayLengthS:
+          Number.isFinite(light.artificial.dayLengthS) && light.artificial.dayLengthS > 0
+            ? light.artificial.dayLengthS
+            : 86_400,
       };
+    }
   }
 }
 
@@ -143,12 +162,14 @@ function starPigmentBaseline(
   strangeness: number,
   rng: Pcg32,
 ): { primaryLeafRgb: Rgb; secondaryLeafRgb: Rgb; barkBaseRgb: Rgb } {
-  const [sr, sg, sb] = star.colorRGB;
+  const sr = finiteOr(star.colorRGB[0], 1);
+  const sg = finiteOr(star.colorRGB[1], 0.88);
+  const sb = finiteOr(star.colorRGB[2], 0.83);
   const peak = Math.max(sr, sg, sb, 1e-4);
   const redness = clamp((sr - sb) / peak, -0.4, 1.0);
   const coolShift = smoothstep(0.25, 0.82, redness);
   const blueShift = smoothstep(0.08, -0.25, redness);
-  const lumFactor = smoothstep(0.01, 0.95, Math.max(0, star.luminositySun));
+  const lumFactor = smoothstep(0.01, 0.95, Math.max(0, finiteOr(star.luminositySun, 1)));
 
   // Familiar yellow-star chlorophyll baseline, shifting continuously toward bright teal under
   // hotter blue-white light and dark high-absorption plum/violet under dim red light.
@@ -205,6 +226,11 @@ export function generateBiosphere(spec: RingSpec, opts: TreeOfLifeOptions = {}):
       : new Pcg32(deriveSeed(spec.seed, 'biosphere:strangeness')).nextFloat();
   if (!Number.isFinite(rawStrangeness)) {
     throw new RangeError(`generateBiosphere: strangeness must be finite, got ${rawStrangeness}`);
+  }
+  if (!Number.isFinite(spec.oceanFraction)) {
+    throw new RangeError(
+      `generateBiosphere: oceanFraction must be finite, got ${spec.oceanFraction}`,
+    );
   }
   const strangeness = clamp(rawStrangeness, 0, 1);
   const cond = conditionProfile(spec.condition);
