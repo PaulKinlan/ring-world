@@ -1,0 +1,180 @@
+// WebGPU browser verification for CavesLightingPass (?flags=caves-lighting, #1312).
+import { PASS_ORDER, type RenderPass } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
+import { afterEach, describe, expect, it } from 'vitest';
+import { debugRing } from '../debug/ring.ts';
+import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { Renderer } from '../frame/renderer.ts';
+import { captureFrame, FakeView } from '../frame/testing.ts';
+import createCavesLightingPass, {
+  CAVES_LIGHTING_PASS_ORDER,
+  type CavesLightingPass,
+  flag,
+} from './pass.ts';
+
+function sumRgb(rgba: Uint8Array): number {
+  let total = 0;
+  for (let i = 0; i < rgba.length; i += 4) {
+    total += (rgba[i] ?? 0) + (rgba[i + 1] ?? 0) + (rgba[i + 2] ?? 0);
+  }
+  return total;
+}
+
+function flatDepthPass(depthValue: number): RenderPass {
+  return {
+    name: 'test-cave-depth-wall',
+    order: 200,
+    async init() {},
+    setRing() {},
+    encode(ctx) {
+      const rp = ctx.encoder.beginRenderPass({
+        colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
+        depthStencilAttachment: {
+          view: ctx.depthView,
+          depthClearValue: depthValue,
+          depthLoadOp: 'clear',
+          depthStoreOp: 'store',
+        },
+      });
+      rp.end();
+    },
+    destroy() {},
+  };
+}
+
+describe('CavesLightingPass (WebGPU, #1312)', () => {
+  const renderers: Renderer[] = [];
+
+  afterEach(() => {
+    while (renderers.length > 0) renderers.pop()?.destroy();
+  });
+
+  it('is auto-discovered strictly behind ?flags=caves-lighting between clouds and craft', () => {
+    const all = discoverPasses();
+    const entry = all.find((p) => p.id === 'caves-lighting');
+    expect(entry).toBeDefined();
+    expect(entry?.module.flag).toBe(flag);
+    expect(CAVES_LIGHTING_PASS_ORDER).toBeGreaterThan(PASS_ORDER.clouds);
+    expect(CAVES_LIGHTING_PASS_ORDER).toBeLessThan(PASS_ORDER.clouds + 20);
+    expect(enabledPasses(all, new Set()).some((p) => p.id === 'caves-lighting')).toBe(false);
+    expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'caves-lighting')).toBe(true);
+  });
+
+  it('skips surface frames cleanly, illuminates cave rock geometry with zero sky bleed, and meets frame budget', async () => {
+    const ring = debugRing();
+    const view = new FakeView();
+    view.set(
+      {
+        ts0: 0,
+        s: 64,
+        u: 0,
+        h: -20,
+        yaw: 0,
+        pitch: 0,
+        fovRad: 1.1,
+        timeS: 200,
+      },
+      true,
+    );
+
+    // 1. Sky-only frame (depth = 0.0) with no visible shafts adds zero light (0 sky bleed),
+    // and above-ground camera skips GPU draw cleanly.
+    const skyPass = createCavesLightingPass() as CavesLightingPass;
+    const rSky = new Renderer({
+      size: { width: 128, height: 72 },
+      view,
+      flags: new Set([flag]),
+      passes: [{ id: 'caves-lighting', module: { default: () => skyPass, flag } }],
+      quality: 'high',
+    });
+    renderers.push(rSky);
+    rSky.setRing(ring);
+    await rSky.start();
+
+    skyPass.setCaveContext(-30, 0); // above ground (cam h = -20 > surface -30)
+    const surfaceFrame = await captureFrame(rSky);
+    expect(skyPass.lastActive).toBe(false);
+    expect(sumRgb(surfaceFrame.rgba)).toBe(0);
+
+    skyPass.setCaveContext(30, 0.85);
+    skyPass.setSuitHeadlamp({ enabled: true, radiusM: 32, intensity: 1.8 });
+    const skyOnlyLit = await captureFrame(rSky);
+    expect(skyPass.lastActive).toBe(true);
+    expect(sumRgb(skyOnlyLit.rgba)).toBe(0);
+
+    // 2. Rock wall depth buffer (reversed-Z depth 0.25) receives crisp suit-lamp + skylight shaft
+    // + starwell cosmic glow without WebGPU validation errors.
+    const wallPass = createCavesLightingPass() as CavesLightingPass;
+    const rWall = new Renderer({
+      size: { width: 160, height: 90 },
+      view,
+      flags: new Set([flag]),
+      passes: [
+        { id: 'test-cave-depth-wall', module: { default: () => flatDepthPass(0.25) } },
+        { id: 'caves-lighting', module: { default: () => wallPass, flag } },
+      ],
+      quality: 'high',
+    });
+    renderers.push(rWall);
+    rWall.setRing(ring);
+    await rWall.start();
+
+    wallPass.setCaveContext(35, 0.9);
+    wallPass.setSuitHeadlamp({ enabled: true, radiusM: 35, intensity: 2.0 });
+    wallPass.setShafts([
+      { kind: 'sinkhole', absS: 70, u: 0, surfaceH: 35, floorH: -40, radiusM: 18 },
+      { kind: 'starwell', absS: 78, u: 6, surfaceH: 35, floorH: -30, radiusM: 14 },
+    ]);
+    wallPass.setPointLights([
+      { absS: 72, u: -2, h: -20, radiusM: 22, colorRgb: [1.0, 0.65, 0.25], intensity: 2.2 },
+    ]);
+
+    const litWall = await captureFrame(rWall);
+    expect(wallPass.lastActive).toBe(true);
+    expect(wallPass.lastActiveShafts).toBe(2);
+    expect(wallPass.lastActivePointLights).toBe(2);
+    expect(sumRgb(litWall.rgba)).toBeGreaterThan(200);
+
+    // 3. Coalesced depthless sharedColorPass + warm frame budget (10x Rule-9 guard < 5.0 ms).
+    const coalPass = createCavesLightingPass() as CavesLightingPass;
+    const depthlessHost = (): RenderPass => ({
+      name: 'test-depthless-host',
+      order: PASS_ORDER.clouds,
+      async init() {},
+      setRing() {},
+      encode(ctx) {
+        const rp = ctx.encoder.beginRenderPass({
+          label: 'depthless-host',
+          colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
+        });
+        rp.end();
+      },
+      destroy() {},
+    });
+    const rCoal = new Renderer({
+      size: { width: 160, height: 90 },
+      view,
+      flags: new Set([flag]),
+      passes: [
+        { id: 'test-cave-depth-wall', module: { default: () => flatDepthPass(0.25) } },
+        { id: 'test-depthless-host', module: { default: depthlessHost } },
+        { id: 'caves-lighting', module: { default: () => coalPass, flag } },
+      ],
+      quality: 'high',
+    });
+    renderers.push(rCoal);
+    rCoal.setRing(ring);
+    await rCoal.start();
+    coalPass.setCaveContext(35, 0.9);
+    coalPass.setSuitHeadlamp({ enabled: true, radiusM: 35, intensity: 1.8 });
+    const coalFrame = await captureFrame(rCoal);
+    expect(coalPass.lastCoalesced).toBe(true);
+    expect(sumRgb(coalFrame.rgba)).toBeGreaterThan(150);
+
+    const m = await measureBudget(() => rWall.frame(), { rounds: 5, warmups: 1 });
+    console.log(
+      `[caves-lighting] warm frame encode best=${m.ms.toFixed(3)} ms, ${m.normalisedMs.toFixed(3)} ms after factor ${m.runnerFactor.toFixed(2)} (GPU budget <= 0.35 ms hero / 0.20 ms laptop)`,
+    );
+    expect(m.normalisedMs).toBeLessThan(10 * 0.5);
+  });
+});
