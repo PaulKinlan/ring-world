@@ -20,5 +20,8 @@
   "dependencies": {
     "@arcward/address": "workspace:*",
     "@arcward/core": "workspace:*"
+  },
+  "devDependencies": {
+    "@arcward/perfkit": "workspace:*"
   }
 }

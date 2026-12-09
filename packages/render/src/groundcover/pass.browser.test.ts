@@ -13,9 +13,12 @@ import { ringKey as computeRingKey } from '@arcward/ringspec';
 import { afterEach, describe, expect, it } from 'vitest';
 import { commands } from 'vitest/browser';
 import { debugRing } from '../debug/ring.ts';
+import { HIFI_FLAG } from '../frame/hifi-hooks.ts';
 import { discoverPasses, enabledPasses, type PassEntry } from '../frame/passes.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
+import { PrepassPass } from '../prepass/pass.ts';
+import { SceneCopyPass } from '../scene-copy/pass.ts';
 import { skyLightFill } from '../sky/light-compat.ts';
 import { TerrainPass } from '../terrain/pass.ts';
 import { generateSyntheticTile, syntheticHeightAt } from '../terrain/synthetic.ts';
@@ -507,6 +510,68 @@ describe('GroundCoverPass (WebGPU)', () => {
     const tallDelta = diffPixels(tallStill, tallWind);
     expect(tallDelta).toBeGreaterThan(150);
     expect(shortDelta).toBeLessThan(tallDelta * 0.5);
+  }, 90_000);
+
+  it('matches lit-only wind-swayed grass capture with PrepassPass depthCompare equal (#794)', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const ring = { ...debugRing(), ringClass: 'orbital' as const, widthM: 100_000 };
+    const rk = computeRingKey(ring);
+    const tiles = makeFlatGrassGrid(rk);
+    const dayS = timeForDayFraction(ring, 0, 0.35);
+
+    const captureRun = async (withHifi: boolean): Promise<Uint8Array> => {
+      const view = new FakeView();
+      const terrain = new TerrainPass({ initialQuality: 'low', detail: false });
+      const groundCover = new GroundCoverPass({ initialQuality: 'low', windStrength: 0 });
+      const passes: PassEntry[] = [
+        { id: 'terrain', module: { default: () => terrain } },
+        { id: 'groundcover', module: { default: () => groundCover } },
+      ];
+      if (withHifi) {
+        passes.push({ id: 'prepass', module: { default: () => new PrepassPass() } });
+        passes.push({ id: 'scene-copy', module: { default: () => new SceneCopyPass() } });
+      }
+      const r = new Renderer({
+        size: { width: W, height: H },
+        flags: new Set(withHifi ? [HIFI_FLAG, groundCoverFlag] : [groundCoverFlag]),
+        quality: 'low',
+        passes,
+        view,
+        input: null,
+      });
+      const windRef: { current: readonly [number, number, number, number] } = {
+        current: [0, 0, 0, 0],
+      };
+      attachUniformWind(r, windRef);
+      r.uniforms.lightFill = skyLightFill;
+      made.push(r);
+      try {
+        await r.start();
+        r.setRing(ring);
+        await waitFor(() => r.stats.passes.includes('groundcover'));
+        preloadNeighborhood(terrain, groundCover, tiles);
+        view.set(
+          { ts0: 1, s: 32, u: 32, h: 26.2, yaw: 0.1, pitch: -0.35, fovRad: 1.2, timeS: dayS },
+          true,
+        );
+        windRef.current = [0, 0, 0, 0];
+        r.frame();
+        windRef.current = [14, 6, 1.0, 2.3];
+        r.frame();
+        return (await captureFrame(r)).rgba;
+      } finally {
+        r.destroy();
+      }
+    };
+
+    const m1 = await captureRun(false);
+    const hifi = await captureRun(true);
+    let nonBlack = 0;
+    for (let i = 0; i < m1.length; i += 4) {
+      if ((m1[i] ?? 0) + (m1[i + 1] ?? 0) + (m1[i + 2] ?? 0) > 0) nonBlack++;
+    }
+    expect(nonBlack).toBeGreaterThan(1000);
+    expect(diffPixels(m1, hifi)).toBeLessThanOrEqual(4);
   }, 90_000);
 });
 

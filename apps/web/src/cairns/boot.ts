@@ -1,4 +1,4 @@
-import { deltaPosS, type RingPos, type RingSpec } from '@arcward/core';
+import { deltaPosS, type RingPos, type RingSpec, type ViewState } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
 import {
@@ -6,6 +6,7 @@ import {
   CAIRN_AUTO_RECHARGE_MIN_AGE_S,
   CAIRN_RECHARGE_RADIUS_M,
   type CairnRejectReason,
+  DEFAULT_FOV_RAD,
   formatCairnPhrase,
   MAX_BEACONS_PER_RING,
   MAX_TRAIL_CAIRNS_PER_RING,
@@ -143,6 +144,7 @@ export function attachSignalCairns(
   let log: RingCairnLog | null = activeSpec ? new RingCairnLog(activeRingKey) : null;
   let spawnAnchor: RingPos | null = opts.initialSpawnAnchor ?? null;
   let lastViewPos: RingPos | null = null;
+  let lastViewLook: [number, number] = [0, 0];
   let lastSimTimeS = 0;
   let lastSimTick = 0;
   let lastTrailTick = -100_000;
@@ -157,6 +159,76 @@ export function attachSignalCairns(
     return lastViewPos;
   };
 
+  /**
+   * Lock-free view-pose reader supplied to `@arcward/ui`'s cairns panel so projected markers
+   * work standalone under `?flags=signal-cairns` without requiring `?flags=ui-atlas-and-waypoints`.
+   */
+  const readView = (out: ViewState): boolean => {
+    if (stopped) return false;
+    const live = app.readLiveView();
+    if (
+      live !== null &&
+      Number.isFinite(live.pos.ts0) &&
+      Number.isFinite(live.pos.s) &&
+      Number.isFinite(live.pos.u) &&
+      Number.isFinite(live.pos.h) &&
+      Number.isFinite(live.look[0]) &&
+      Number.isFinite(live.look[1])
+    ) {
+      out.tick = Number.isFinite(live.tick) ? live.tick : lastSimTick;
+      out.ts0 = live.pos.ts0;
+      out.s = live.pos.s;
+      out.u = live.pos.u;
+      out.h = live.pos.h;
+      out.yaw = live.look[0];
+      out.pitch = live.look[1];
+      out.fovRad = DEFAULT_FOV_RAD;
+      out.timeS = lastSimTimeS;
+      return true;
+    }
+    const cur = app.readCurrentView?.();
+    if (
+      cur !== null &&
+      cur !== undefined &&
+      Number.isFinite(cur.pos.ts0) &&
+      Number.isFinite(cur.pos.s) &&
+      Number.isFinite(cur.pos.u) &&
+      Number.isFinite(cur.pos.h) &&
+      Number.isFinite(cur.look[0]) &&
+      Number.isFinite(cur.look[1])
+    ) {
+      out.tick = lastSimTick;
+      out.ts0 = cur.pos.ts0;
+      out.s = cur.pos.s;
+      out.u = cur.pos.u;
+      out.h = cur.pos.h;
+      out.yaw = cur.look[0];
+      out.pitch = cur.look[1];
+      out.fovRad = DEFAULT_FOV_RAD;
+      out.timeS = Number.isFinite(cur.timeS) ? cur.timeS : lastSimTimeS;
+      return true;
+    }
+    if (
+      lastViewPos !== null &&
+      Number.isFinite(lastViewPos.ts0) &&
+      Number.isFinite(lastViewPos.s) &&
+      Number.isFinite(lastViewPos.u) &&
+      Number.isFinite(lastViewPos.h)
+    ) {
+      out.tick = lastSimTick;
+      out.ts0 = lastViewPos.ts0;
+      out.s = lastViewPos.s;
+      out.u = lastViewPos.u;
+      out.h = lastViewPos.h;
+      out.yaw = lastViewLook[0];
+      out.pitch = lastViewLook[1];
+      out.fovRad = DEFAULT_FOV_RAD;
+      out.timeS = lastSimTimeS;
+      return true;
+    }
+    return false;
+  };
+
   const publish = (extra?: { readonly openComposerNonce?: number }): void => {
     if (stopped || !doc) return;
     const spec = activeSpec;
@@ -164,7 +236,7 @@ export function attachSignalCairns(
     if (!spec || !currentLog) {
       doc.dispatchEvent(
         new CustomEvent<SignalCairnsPanelDetail>(SIGNAL_CAIRNS_EVENT, {
-          detail: { active: false },
+          detail: { active: false, readView: null },
         }),
       );
       return;
@@ -205,6 +277,7 @@ export function attachSignalCairns(
       arrivalPreview: arrivalPreview
         ? { kind: arrivalPreview.kind, label: arrivalPreview.label }
         : null,
+      readView,
       ...(extra?.openComposerNonce !== undefined
         ? { openComposerNonce: extra.openComposerNonce }
         : {}),
@@ -259,6 +332,9 @@ export function attachSignalCairns(
       return;
     }
     lastViewPos = m.pos;
+    if (Number.isFinite(m.look[0]) && Number.isFinite(m.look[1])) {
+      lastViewLook = [m.look[0], m.look[1]];
+    }
     if (spawnAnchor === null) {
       spawnAnchor = { ...m.pos };
     }
@@ -275,6 +351,9 @@ export function attachSignalCairns(
     arrivalPreview = null;
     spawnAnchor = { ...next.spawn };
     lastViewPos = next.spawn;
+    if (Number.isFinite(next.look[0]) && Number.isFinite(next.look[1])) {
+      lastViewLook = [next.look[0], next.look[1]];
+    }
     lastSimTimeS = Number.isFinite(next.timeS) ? next.timeS : 0;
     lastSimTick = Math.floor(lastSimTimeS * TICK_HZ);
     void loadRing(next.spec);
@@ -399,6 +478,9 @@ export function attachSignalCairns(
   const initialView = app.readCurrentView?.();
   if (initialView) {
     lastViewPos = initialView.pos;
+    if (Number.isFinite(initialView.look[0]) && Number.isFinite(initialView.look[1])) {
+      lastViewLook = [initialView.look[0], initialView.look[1]];
+    }
     if (spawnAnchor === null) spawnAnchor = { ...initialView.pos };
     if (Number.isFinite(initialView.timeS)) {
       lastSimTimeS = initialView.timeS;
@@ -408,6 +490,9 @@ export function attachSignalCairns(
     const live = app.readLiveView();
     if (live) {
       lastViewPos = live.pos;
+      if (Number.isFinite(live.look[0]) && Number.isFinite(live.look[1])) {
+        lastViewLook = [live.look[0], live.look[1]];
+      }
       if (spawnAnchor === null) spawnAnchor = { ...live.pos };
       lastSimTick = live.tick;
     }
@@ -431,7 +516,7 @@ export function attachSignalCairns(
       win?.removeEventListener('keydown', onKeyDown);
       doc?.dispatchEvent(
         new CustomEvent<SignalCairnsPanelDetail>(SIGNAL_CAIRNS_EVENT, {
-          detail: { active: false },
+          detail: { active: false, readView: null },
         }),
       );
       if (ownsStore) {

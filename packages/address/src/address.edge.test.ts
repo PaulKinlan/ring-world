@@ -127,4 +127,36 @@ describe('review edge cases', () => {
     expect(upperAndInvalid).toBe('/r/x/tavu-mirel?gen=2-dev');
     expect(formatAddress(ok(upperAndInvalid))).toBe(upperAndInvalid);
   });
+
+  it('omits malformed sector path segments (and their x,y) in formatAddress while preserving single-token display sectors (#1018)', () => {
+    for (const badSector of [
+      'tavu--mirel',
+      'tavu-mirel/evil',
+      'bad?t=0.5',
+      'bad#frag',
+      'has space',
+      '-leading',
+    ]) {
+      const link = formatAddress({
+        ring: 'x',
+        sector: badSector,
+        x: 10,
+        y: 20,
+        overrides: {},
+        flags: ['hud'],
+      });
+      expect(link).toBe('/r/x?flags=hud');
+      expect(formatAddress(ok(link))).toBe(link);
+    }
+    expect(
+      formatAddress({
+        ring: 'brightwater',
+        sector: 'kalo',
+        x: 1.5,
+        y: -2,
+        overrides: {},
+        flags: [],
+      }),
+    ).toBe('/r/brightwater/kalo/1.5,-2');
+  });
 });

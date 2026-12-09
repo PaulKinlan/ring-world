@@ -44,16 +44,28 @@ export function createWheelLimiter(
   return {
     apply(deltaY: number, deltaMode: number, timeMs: number): number {
       if (!Number.isFinite(deltaY) || deltaY === 0) return 0;
-      const scale = WHEEL_SCALE[deltaMode as 0 | 1 | 2] ?? 1;
+      const scale =
+        deltaMode === 0
+          ? WHEEL_SCALE[0]
+          : deltaMode === 1
+            ? WHEEL_SCALE[1]
+            : deltaMode === 2
+              ? WHEEL_SCALE[2]
+              : 1;
       // Positive = rolled away from the player (up), which means faster.
       const raw = Math.min(burstPx, Math.max(-burstPx, -deltaY * scale));
       if (raw === 0) return 0;
 
       if (Number.isFinite(timeMs)) {
         if (lastMs >= 0 && timeMs > lastMs) {
-          const decay = (timeMs - lastMs) * ratePxPerMs;
-          if (net > 0) net = Math.max(0, net - decay);
-          else if (net < 0) net = Math.min(0, net + decay);
+          if (ratePxPerMs > 0) {
+            const elapsed = timeMs - lastMs;
+            const decay = Number.isFinite(elapsed)
+              ? elapsed * ratePxPerMs
+              : Number.POSITIVE_INFINITY;
+            if (net > 0) net = Math.max(0, net - decay);
+            else if (net < 0) net = Math.min(0, net + decay);
+          }
         }
         if (lastMs < 0 || timeMs > lastMs) lastMs = timeMs;
       }

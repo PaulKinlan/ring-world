@@ -416,4 +416,34 @@ describe('history filter and accumulation', () => {
     expect(out[2]).toBeLessThanOrEqual(MAX_RADIANCE);
     expect(out.every((v) => Number.isFinite(v) && v >= 0 && v <= 65504)).toBe(true);
   });
+
+  it('guards non-finite and overflow inputs across reprojectFromDepth, toneFwd, toWork/fromWork, historyLobe, sampleWeight, and accumulate (#1000)', () => {
+    const id = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+    const uv: [number, number] = [0.25, 0.75];
+    // Overflowing cw = Infinity or NaN cx must return false and leave out untouched.
+    const infM = new Float32Array(id);
+    infM[15] = Number.POSITIVE_INFINITY;
+    expect(reprojectFromDepth(0.5, 0.5, 0.5, id, infM, 0, 0, uv)).toBe(false);
+    expect(uv).toEqual([0.25, 0.75]);
+    expect(reprojectFromDepth(Number.NaN, 0.5, 0.5, id, id, 0, 0, uv)).toBe(false);
+    expect(uv).toEqual([0.25, 0.75]);
+
+    const negTone = toneFwd(-8, -8, -8, [0, 0, 0] as [number, number, number]);
+    expect(negTone.every((v) => Number.isFinite(v))).toBe(true);
+
+    const work = toWork(10, 20, 30, Number.NaN, [0, 0, 0] as [number, number, number]);
+    expect(work.every((v) => Number.isFinite(v))).toBe(true);
+    const back = fromWork(Number.NaN, Number.POSITIVE_INFINITY, -1, Number.POSITIVE_INFINITY, [
+      0, 0, 0,
+    ] as [number, number, number]);
+    expect(back.every((v) => Number.isFinite(v) && v >= 0)).toBe(true);
+
+    expect(historyLobe(Number.NaN)).toBe(0.5);
+    expect(sampleWeight(Number.NaN, 1.5)).toBe(0);
+    expect(sampleWeight(1, -2)).toBe(1);
+    const accOut: [number] = [0];
+    const alpha = accumulate(Number.NaN, Number.POSITIVE_INFINITY, Number.NaN, accOut);
+    expect(Number.isFinite(alpha)).toBe(true);
+    expect(Number.isFinite(accOut[0])).toBe(true);
+  });
 });

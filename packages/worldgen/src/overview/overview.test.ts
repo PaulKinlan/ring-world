@@ -180,5 +180,11 @@ describe('worldgen overview', () => {
     expect(() => splitOverviewRows(32, Number.NaN)).toThrow(RangeError);
     expect(() => overviewSize(spec, 0)).toThrow(RangeError);
     expect(() => overviewSize(spec, Number.NaN)).toThrow(RangeError);
+    expect(() => overviewSize({ ...spec, radiusM: 0 })).toThrow(RangeError);
+    expect(() => overviewSize({ ...spec, radiusM: Number.NaN })).toThrow(RangeError);
+    expect(() => overviewSize({ ...spec, widthM: -1 })).toThrow(RangeError);
+    expect(() => overviewTexelCoords(0, 0, 0, 32)).toThrow(RangeError);
+    expect(() => overviewTexelCoords(0, 0, 64, Number.NaN)).toThrow(RangeError);
+    expect(() => overviewTexelCoords(Number.NaN, 0, 64, 32)).toThrow(RangeError);
   });
 });

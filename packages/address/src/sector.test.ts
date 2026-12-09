@@ -6,7 +6,13 @@ import {
   SECTOR_J_LIMIT,
   SECTOR_J_MIN,
 } from './sector.ts';
-import { numberToWord, SYLLABLE_COUNT, splitSyllables, syllable } from './syllables.ts';
+import {
+  numberToWord,
+  SYLLABLE_COUNT,
+  splitSyllables,
+  syllable,
+  wordToNumber,
+} from './syllables.ts';
 import { seeded } from './test-rand.ts';
 
 describe('syllable table', () => {
@@ -41,6 +47,13 @@ describe('syllable table', () => {
     ]) {
       expect(() => numberToWord(bad)).toThrow(RangeError);
     }
+  });
+
+  it('returns null from wordToNumber when decoded value exceeds Number.MAX_SAFE_INTEGER (#1018)', () => {
+    const maxWord = numberToWord(Number.MAX_SAFE_INTEGER);
+    expect(wordToNumber(maxWord, 7)).toBe(Number.MAX_SAFE_INTEGER);
+    expect(wordToNumber('zuszuszuszuszuszuszus', 7)).toBeNull();
+    expect(wordToNumber('zuszuszuszuszuszuszuszus', 8)).toBeNull();
   });
 });
 

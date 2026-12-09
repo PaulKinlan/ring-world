@@ -60,23 +60,31 @@ export function packHifiAtmosUniforms(
   if (ring.light.kind === 'squares') {
     const sy = -u0OverR;
     const sz = rc;
-    const inv = 1 / Math.max(Math.hypot(sy, sz), 1e-5);
-    sunDy = sy * inv;
-    sunDz = sz * inv;
+    const hyp = Math.hypot(sy, sz);
+    if (Number.isFinite(hyp) && hyp > 1e-5) {
+      const inv = 1 / hyp;
+      sunDy = sy * inv;
+      sunDz = sz * inv;
+    }
   } else if (ring.light.kind === 'orbital') {
     const sd = lightScratch.sunDirLocal;
-    const inv = 1 / Math.max(Math.hypot(sd[0], sd[1], sd[2]), 1e-5);
-    sunDx = sd[0] * inv;
-    sunDy = sd[1] * inv;
-    sunDz = sd[2] * inv;
+    const hyp = Math.hypot(sd[0], sd[1], sd[2]);
+    if (Number.isFinite(hyp) && hyp > 1e-5) {
+      const inv = 1 / hyp;
+      sunDx = sd[0] * inv;
+      sunDy = sd[1] * inv;
+      sunDz = sd[2] * inv;
+    }
   }
 
-  const sunVisible = clamp(lightScratch.sunVisible, 0, 1);
+  const sunVisible = Number.isFinite(lightScratch.sunVisible)
+    ? clamp(lightScratch.sunVisible, 0, 1)
+    : 0;
   // On orbital rings, atmospheric scattering carries twilight smoothly across the horizon even
   // after direct surface illumination sets at sunDz = 0; on square rings, shadow plates modulate sky.
   const skyVis = effectiveSkyVis(ring, sunVisible);
   const sunHorizonVis = smoothstep(-0.12, 0.06, sunDz) * skyVis;
-  const farVerticalTau = params.isVacuum ? 0 : skyVerticalTau(ring) * Math.max(0, dials.hazeScale);
+  const farVerticalTau = params.isVacuum ? 0 : skyVerticalTau(ring) * params.hazeScale;
 
   out[0] = params.airThicknessM;
   out[1] = params.rayScaleHeightM;

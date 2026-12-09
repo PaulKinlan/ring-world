@@ -126,8 +126,12 @@ export class DynamicResolution {
       throw new RangeError('dynres: missedFrameMs must be finite and positive');
     }
     this.#missedMs = missedMs;
+    const rawSteps = (this.max - this.min) / this.step;
+    if (!Number.isFinite(rawSteps) || rawSteps > Number.MAX_SAFE_INTEGER) {
+      throw new RangeError('dynres: step is too small for [min, max]');
+    }
     // The small epsilon keeps 0.75 - 0.6 = 0.15000000000000002 at three steps, not four.
-    this.#top = Math.ceil((this.max - this.min) / this.step - 1e-9);
+    this.#top = Math.ceil(rawSteps - 1e-9);
     this.#index = this.#indexOf(o.initial ?? this.max);
     // The first decision waits a full interval, like every later one.
     this.#sinceStep = 0;
@@ -187,6 +191,7 @@ export class DynamicResolution {
     const high = this.#percentile(UP_PERCENTILE);
     this.#lastStat = high;
     if (this.#gpuSeen) {
+      if (!Number.isFinite(this.budgetMs) || !(this.budgetMs > 0)) return this.scale;
       if (typical > this.budgetMs * this.#downAt) {
         this.#stepTo(this.#index - 1);
       } else if (this.#index < this.#top) {

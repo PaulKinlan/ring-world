@@ -72,4 +72,23 @@ describe('followPath', () => {
     stepWorld(w, [], input(), c, TICK_S);
     expect(w.view.pitch).toBe(LOOK_PITCH_LIMIT_RAD);
   });
+
+  it('guards opposing ±1e308 timestamps, coordinates, and extreme angles without NaN (#1016)', () => {
+    const w = createWorld(['fly']);
+    setRing(w, ring, { ts0: 0, s: 0, u: 0, h: 0 }, [0, 0]);
+    startPath(w, [
+      { atS: 1e308, pos: { ts0: 1, s: 1e308, u: 1e308, h: 1e308 }, look: [1e308, 0.4] },
+      { atS: -1e308, pos: { ts0: 0, s: 1e308, u: -1e308, h: -1e308 }, look: [-1e308, -0.4] },
+    ]);
+    const c = { x: 0, y: 0 };
+    stepWorld(w, [], input(), c, TICK_S);
+    expect(Number.isFinite(w.view.pos.ts0)).toBe(true);
+    expect(Number.isFinite(w.view.pos.s)).toBe(true);
+    expect(w.view.pos.s).toBeGreaterThanOrEqual(0);
+    expect(w.view.pos.s).toBeLessThan(64);
+    expect(Number.isFinite(w.view.pos.u)).toBe(true);
+    expect(Number.isFinite(w.view.pos.h)).toBe(true);
+    expect(Number.isFinite(w.view.yaw)).toBe(true);
+    expect(Number.isFinite(w.view.pitch)).toBe(true);
+  });
 });
