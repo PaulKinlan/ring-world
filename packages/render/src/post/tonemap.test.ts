@@ -1,5 +1,5 @@
 import type { Rgb } from '@arcward/core';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { luminanceRec709 } from './exposure.ts';
 import {
   acesFitted,
@@ -10,6 +10,8 @@ import {
   demoPostReference,
   evaluateTonemapCpu,
   GRADE_PRESETS,
+  POST_TONEMAP_WGSL,
+  PostToneMapStage,
   packTonemapParams,
   REFERENCE_STAR_RGB,
   TONEMAP_PARAMS_FLOATS,
@@ -397,6 +399,57 @@ describe('star-class white balance and art dials', () => {
       expect(Number.isFinite(ch)).toBe(true);
       expect(ch).toBeGreaterThanOrEqual(0);
       expect(ch).toBeLessThanOrEqual(1);
+    }
+  });
+
+  it('guards WGSL pow(0) UB, clamps 1:1 sceneTex loads, and clears #attachment.view when beginRenderPass throws (#1531)', () => {
+    expect(POST_TONEMAP_WGSL).toContain('pow(max(x, vec3<f32>(0.0031308))');
+    expect(POST_TONEMAP_WGSL).toContain('pow(max(c, vec3<f32>(1e-7))');
+    expect(POST_TONEMAP_WGSL).toContain('textureDimensions(sceneTex, 0)');
+
+    const hadBuf = 'GPUBufferUsage' in globalThis;
+    const hadStage = 'GPUShaderStage' in globalThis;
+    if (!hadBuf) vi.stubGlobal('GPUBufferUsage', { UNIFORM: 64, COPY_DST: 8 });
+    if (!hadStage) vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2 });
+    try {
+      const device = {
+        createSampler: () => ({}),
+        createBuffer: () => ({ destroy() {} }),
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createShaderModule: () => ({}),
+        createRenderPipeline: () => ({}),
+        createBindGroup: () => ({}),
+        queue: { writeBuffer() {} },
+      } as unknown as GPUDevice;
+      const stage = new PostToneMapStage(device);
+      let capturedDesc: GPURenderPassDescriptor | null = null;
+      const encoder = {
+        beginRenderPass(desc: GPURenderPassDescriptor) {
+          capturedDesc = desc;
+          throw new Error('simulated beginRenderPass failure');
+        },
+      } as unknown as GPUCommandEncoder;
+
+      expect(() =>
+        stage.encode(encoder, {
+          frameUniforms: {} as GPUBuffer,
+          sceneView: {} as GPUTextureView,
+          bloomView: {} as GPUTextureView,
+          exposureStateBuffer: {} as GPUBuffer,
+          outputView: { id: 'swapchain' } as unknown as GPUTextureView,
+          outputFormat: 'bgra8unorm',
+          params: new Float32Array(TONEMAP_PARAMS_FLOATS),
+        }),
+      ).toThrow('simulated beginRenderPass failure');
+      expect(capturedDesc).not.toBeNull();
+      const att = Array.from(
+        (capturedDesc as unknown as GPURenderPassDescriptor).colorAttachments,
+      )[0] as GPURenderPassColorAttachment;
+      expect(att.view).toBeUndefined();
+      stage.destroy();
+    } finally {
+      if (!hadBuf || !hadStage) vi.unstubAllGlobals();
     }
   });
 });
