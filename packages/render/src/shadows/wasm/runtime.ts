@@ -230,19 +230,24 @@ export function tryComputeCascadesWasm(
   if (!rt) return -1;
 
   const f64 = rt.f64;
+  const yaw = input.yaw;
+  const pitch = input.pitch;
+  const fov = Number.isFinite(input.fovRad) ? Math.min(3, Math.max(0.01, input.fovRad)) : 1.2;
   f64[0] = input.sunX;
   f64[1] = input.sunY;
   f64[2] = input.sunZ;
   f64[3] = input.camS;
   f64[4] = input.camU;
   f64[5] = input.camH;
-  f64[6] = input.yaw;
-  f64[7] = input.pitch;
-  f64[8] = input.fovRad;
-  f64[9] = input.aspect;
-  f64[10] = input.cascades;
-  f64[11] = input.mapSize;
-  f64[12] = input.distanceM;
+  f64[6] = Number.isFinite(yaw) ? Math.cos(yaw) : Number.NaN;
+  f64[7] = Number.isFinite(yaw) ? Math.sin(yaw) : Number.NaN;
+  f64[8] = Number.isFinite(pitch) ? Math.cos(pitch) : Number.NaN;
+  f64[9] = Number.isFinite(pitch) ? Math.sin(pitch) : Number.NaN;
+  f64[10] = Math.tan(fov / 2);
+  f64[11] = input.aspect;
+  f64[12] = input.cascades;
+  f64[13] = input.mapSize;
+  f64[14] = input.distanceM;
 
   const count = rt.exports.computeCascades();
   uniforms.set(rt.infoView, cascadeInfoOffset);

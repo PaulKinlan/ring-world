@@ -9,7 +9,7 @@
   (data (i32.const 1920) "\00\00\00\00\00\00\f0\3f\7b\51\7d\3c\b8\72\f1\3f\15\b7\31\0a\fe\06\f3\3f\27\2a\36\d5\da\bf\f4\3f\cd\3b\7f\66\9e\a0\f6\3f\db\a0\2a\42\e5\ac\f8\3f\ad\d3\5a\99\9f\e8\fa\3f\87\a4\fb\dc\18\58\fd\3f")
 
   ;; Memory map (131,072 bytes total):
-  ;;   0 .. 103       : f64[0..12]  computeCascades inputs
+  ;;   0 .. 119       : f64[0..14]  computeCascades inputs (sun, cam, cos/sin yaw/pitch, tan(fov/2), aspect, count, mapSize, distM)
   ;;   128 .. 383     : f32[32..95] cascadeViewProj (4 * 16 f32)
   ;;   384 .. 399     : f32[96..99] cascadeFar (4 f32)
   ;;   400 .. 415     : f32[100..103] cascadeInfo (4 f32)
@@ -31,16 +31,71 @@
     (f64.eq (f64.sub (local.get $x) (local.get $x)) (f64.const 0.0))
   )
 
+  ;; Exact IEEE-754 modulo in [0, m) for finite x and normal m > 0: bit-identical to JS
+  ;; `const r = x % m; return r < 0 ? r + m : r;` with zero cancellation even at |x|=1e12, m=1e-3.
   (func $fmod (param $x f64) (param $m f64) (result f64)
-    (local $r f64)
-    (local.set $r
-      (f64.sub
-        (local.get $x)
-        (f64.mul (f64.trunc (f64.div (local.get $x) (local.get $m))) (local.get $m))))
+    (local $ax f64) (local $xb i64) (local $mb i64)
+    (local $ex i32) (local $em i32) (local $emOrig i32) (local $mx i64) (local $mm i64)
+    (local $n i32) (local $shift i32) (local $r f64)
+    (local.set $ax (f64.abs (local.get $x)))
+    (if (f64.lt (local.get $ax) (local.get $m))
+      (then
+        (return
+          (select
+            (f64.add (local.get $x) (local.get $m))
+            (local.get $x)
+            (f64.lt (local.get $x) (f64.const 0.0))))
+      )
+    )
+    (local.set $xb (i64.reinterpret_f64 (local.get $ax)))
+    (local.set $mb (i64.reinterpret_f64 (local.get $m)))
+    (local.set $ex (i32.wrap_i64 (i64.shr_u (local.get $xb) (i64.const 52))))
+    (local.set $em (i32.wrap_i64 (i64.shr_u (local.get $mb) (i64.const 52))))
+    (if (i32.or (i32.eqz (local.get $em)) (i32.ge_u (local.get $ex) (i32.const 2047)))
+      (then (return (f64.const 0.0)))
+    )
+    (local.set $emOrig (local.get $em))
+    (local.set $mx (i64.or (i64.and (local.get $xb) (i64.const 0x000fffffffffffff)) (i64.const 0x0010000000000000)))
+    (local.set $mm (i64.or (i64.and (local.get $mb) (i64.const 0x000fffffffffffff)) (i64.const 0x0010000000000000)))
+    (local.set $n (i32.sub (local.get $ex) (local.get $em)))
+    (loop $div
+      (if (i64.ge_u (local.get $mx) (local.get $mm))
+        (then (local.set $mx (i64.sub (local.get $mx) (local.get $mm))))
+      )
+      (if (i32.gt_s (local.get $n) (i32.const 0))
+        (then
+          (local.set $mx (i64.shl (local.get $mx) (i64.const 1)))
+          (local.set $n (i32.sub (local.get $n) (i32.const 1)))
+          (br $div)
+        )
+      )
+    )
+    (if (i64.eqz (local.get $mx))
+      (then (return (f64.const 0.0)))
+    )
+    (local.set $shift (i32.sub (i32.wrap_i64 (i64.clz (local.get $mx))) (i32.const 11)))
+    (local.set $em (i32.sub (local.get $em) (local.get $shift)))
+    (if (i32.le_s (local.get $em) (i32.const 0))
+      (then
+        (local.set $r
+          (f64.reinterpret_i64
+            (i64.and
+              (i64.shl (local.get $mx) (i64.extend_i32_u (i32.sub (local.get $emOrig) (i32.const 1))))
+              (i64.const 0x000fffffffffffff))))
+      )
+      (else
+        (local.set $mx (i64.shl (local.get $mx) (i64.extend_i32_u (local.get $shift))))
+        (local.set $r
+          (f64.reinterpret_i64
+            (i64.or
+              (i64.shl (i64.extend_i32_u (local.get $em)) (i64.const 52))
+              (i64.and (local.get $mx) (i64.const 0x000fffffffffffff)))))
+      )
+    )
     (select
-      (f64.add (local.get $r) (local.get $m))
+      (f64.sub (local.get $m) (local.get $r))
       (local.get $r)
-      (f64.lt (local.get $r) (f64.const 0.0)))
+      (f64.lt (local.get $x) (f64.const 0.0)))
   )
 
   (func $hypot3 (param $x f64) (param $y f64) (param $z f64) (result f64)
@@ -146,59 +201,11 @@
         (i64.shl (i64.extend_i32_s (i32.add (i32.trunc_f64_s (local.get $k)) (i32.const 1023))) (i64.const 52))))
   )
 
-  ;; Computes (sin(x), cos(x)) using Cody-Waite 3-term pi/2 reduction + degree-15/16 polynomials.
-  (func $sincos (param $x f64) (result f64 f64)
-    (local $k f64)
-    (local $t f64)
-    (local $t2 f64)
-    (local $s f64)
-    (local $c f64)
-    (local $q i32)
-    (if (f64.gt (f64.abs (local.get $x)) (f64.const 1e6))
-      (then
-        (local.set $x
-          (f64.sub
-            (local.get $x)
-            (f64.mul (f64.nearest (f64.mul (local.get $x) (f64.const 0.15915494309189535))) (f64.const 6.283185307179586))))
-      )
-    )
-    (local.set $k (f64.nearest (f64.mul (local.get $x) (f64.const 0.6366197723675814))))
-    (local.set $t
-      (f64.sub
-        (f64.sub
-          (f64.sub (local.get $x) (f64.mul (local.get $k) (f64.const 1.5707963109016418)))
-          (f64.mul (local.get $k) (f64.const 1.5893254712295857e-8)))
-        (f64.mul (local.get $k) (f64.const 6.123233995736766e-17))))
-    (local.set $t2 (f64.mul (local.get $t) (local.get $t)))
-    (local.set $s (f64.add (f64.const 1.6059043836821613e-10) (f64.mul (local.get $t2) (f64.const -7.647163731819816e-13))))
-    (local.set $s (f64.add (f64.const -2.505210838544172e-8) (f64.mul (local.get $t2) (local.get $s))))
-    (local.set $s (f64.add (f64.const 2.7557319223985893e-6) (f64.mul (local.get $t2) (local.get $s))))
-    (local.set $s (f64.add (f64.const -0.0001984126984126984) (f64.mul (local.get $t2) (local.get $s))))
-    (local.set $s (f64.add (f64.const 0.008333333333333333) (f64.mul (local.get $t2) (local.get $s))))
-    (local.set $s (f64.add (f64.const -0.16666666666666666) (f64.mul (local.get $t2) (local.get $s))))
-    (local.set $s (f64.mul (local.get $t) (f64.add (f64.const 1.0) (f64.mul (local.get $t2) (local.get $s)))))
-    (local.set $c (f64.add (f64.const -1.1470745597729725e-11) (f64.mul (local.get $t2) (f64.const 4.779477332387385e-14))))
-    (local.set $c (f64.add (f64.const 2.08767569878681e-9) (f64.mul (local.get $t2) (local.get $c))))
-    (local.set $c (f64.add (f64.const -2.755731922398589e-7) (f64.mul (local.get $t2) (local.get $c))))
-    (local.set $c (f64.add (f64.const 2.48015873015873e-5) (f64.mul (local.get $t2) (local.get $c))))
-    (local.set $c (f64.add (f64.const -0.001388888888888889) (f64.mul (local.get $t2) (local.get $c))))
-    (local.set $c (f64.add (f64.const 0.041666666666666664) (f64.mul (local.get $t2) (local.get $c))))
-    (local.set $c (f64.add (f64.const -0.5) (f64.mul (local.get $t2) (local.get $c))))
-    (local.set $c (f64.add (f64.const 1.0) (f64.mul (local.get $t2) (local.get $c))))
-
-    (local.set $q (i32.and (i32.trunc_f64_s (local.get $k)) (i32.const 3)))
-    (if (i32.eq (local.get $q) (i32.const 0)) (then (return (local.get $s) (local.get $c))))
-    (if (i32.eq (local.get $q) (i32.const 1)) (then (return (local.get $c) (f64.neg (local.get $s)))))
-    (if (i32.eq (local.get $q) (i32.const 2)) (then (return (f64.neg (local.get $s)) (f64.neg (local.get $c)))))
-    (return (f64.neg (local.get $c)) (local.get $s))
-  )
-
-  ;; computeCascades(): reads inputs from f64[0..12], writes outputs to regions 128..679, returns count.
+  ;; computeCascades(): reads inputs from f64[0..14], writes outputs to regions 128..679, returns count.
   (func (export "computeCascades") (result i32)
     (local $sunX f64) (local $sunY f64) (local $sunZ f64)
     (local $camS f64) (local $camU f64) (local $camH f64)
-    (local $yaw f64) (local $pitch f64)
-    (local $fov f64) (local $aspect f64)
+    (local $aspect f64)
     (local $rawCount f64) (local $rawMap f64) (local $distM f64)
     (local $mapSize i32) (local $count i32) (local $len f64)
     (local $sx f64) (local $sy f64) (local $sz f64)
@@ -228,13 +235,15 @@
     (local.set $camS (f64.load offset=24 (i32.const 0)))
     (local.set $camU (f64.load offset=32 (i32.const 0)))
     (local.set $camH (f64.load offset=40 (i32.const 0)))
-    (local.set $yaw (f64.load offset=48 (i32.const 0)))
-    (local.set $pitch (f64.load offset=56 (i32.const 0)))
-    (local.set $fov (f64.load offset=64 (i32.const 0)))
-    (local.set $aspect (f64.load offset=72 (i32.const 0)))
-    (local.set $rawCount (f64.load offset=80 (i32.const 0)))
-    (local.set $rawMap (f64.load offset=88 (i32.const 0)))
-    (local.set $distM (f64.load offset=96 (i32.const 0)))
+    (local.set $cyaw (f64.load offset=48 (i32.const 0)))
+    (local.set $syaw (f64.load offset=56 (i32.const 0)))
+    (local.set $cp (f64.load offset=64 (i32.const 0)))
+    (local.set $sp (f64.load offset=72 (i32.const 0)))
+    (local.set $th (f64.load offset=80 (i32.const 0)))
+    (local.set $aspect (f64.load offset=88 (i32.const 0)))
+    (local.set $rawCount (f64.load offset=96 (i32.const 0)))
+    (local.set $rawMap (f64.load offset=104 (i32.const 0)))
+    (local.set $distM (f64.load offset=112 (i32.const 0)))
 
     (local.set $mapF
       (select
@@ -259,7 +268,7 @@
             (f64.sub (local.get $camU) (local.get $camU))
             (f64.add
               (f64.sub (local.get $camH) (local.get $camH))
-              (f64.add (f64.sub (local.get $yaw) (local.get $yaw)) (f64.sub (local.get $pitch) (local.get $pitch))))))
+              (f64.add (f64.sub (local.get $cyaw) (local.get $cyaw)) (f64.sub (local.get $cp) (local.get $cp))))))
         (local.get $zero)))
 
     (if
@@ -303,12 +312,6 @@
     (local.set $uy (local.get $b))
     (local.set $uz (f64.neg (local.get $sx)))
 
-    (call $sincos (local.get $pitch))
-    (local.set $cp)
-    (local.set $sp)
-    (call $sincos (local.get $yaw))
-    (local.set $cyaw)
-    (local.set $syaw)
     (local.set $fx (f64.mul (local.get $cp) (local.get $cyaw)))
     (local.set $fy (f64.mul (local.get $cp) (local.get $syaw)))
     (local.set $fz (local.get $sp))
@@ -322,20 +325,11 @@
         (f64.mul (local.get $ux) (local.get $camS))
         (f64.add (f64.mul (local.get $uy) (local.get $camU)) (f64.mul (local.get $uz) (local.get $camH)))))
 
-    (local.set $fov
-      (select
-        (f64.min (f64.const 3.0) (f64.max (f64.const 0.01) (local.get $fov)))
-        (f64.const 1.2)
-        (call $isFinite (local.get $fov))))
     (local.set $a
       (select
         (local.get $aspect)
         (local.get $one)
         (i32.and (f64.gt (local.get $aspect) (local.get $zero)) (call $isFinite (local.get $aspect)))))
-    (call $sincos (f64.mul (local.get $fov) (local.get $halfF)))
-    (local.set $b)
-    (local.set $th)
-    (local.set $th (f64.div (local.get $th) (local.get $b)))
     (local.set $k2
       (f64.div
         (local.get $one)

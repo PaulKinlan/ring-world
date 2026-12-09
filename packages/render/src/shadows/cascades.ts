@@ -60,6 +60,19 @@ export const CASTER_REACH_M = 1000;
  */
 export const RADIUS_STEPS_PER_OCTAVE = 8;
 
+// Exact IEEE-754 f64 values of 2^(r / 8) for r = 0..7, matching `cascades-kernel.wat` so
+// `cascadeRadius` is bit-identical across arm64 and x86-64 (no 1-ULP libm `pow` drift).
+const RADIUS_OCTAVE_MANTISSA = [
+  1.0,
+  1.0905077326652577,
+  1.189207115002721,
+  1.2968395546510096,
+  Math.SQRT2,
+  1.5422108254079407,
+  1.681792830507429,
+  1.8340080864093424,
+] as const;
+
 /**
  * The distances at which `count` cascades end: the usual blend of geometric and equal
  * splits between `nearM` and `farM`. Writes out[offset .. offset + count), ascending,
@@ -117,6 +130,9 @@ export function cascadeRadius(radiusM: number, mapSize: number): number {
   // The small bias keeps a radius that is already on a step from being pushed to the next
   // one by rounding in log2.
   const step = Math.ceil(Math.log2(padded) * RADIUS_STEPS_PER_OCTAVE - 1e-9);
+  if (Number.isSafeInteger(step) && step >= -8176 && step <= 8183) {
+    return (RADIUS_OCTAVE_MANTISSA[step & 7] as number) * 2 ** (step >> 3);
+  }
   return 2 ** (step / RADIUS_STEPS_PER_OCTAVE);
 }
 

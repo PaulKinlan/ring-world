@@ -201,6 +201,33 @@ describe('render/shadows WAT/WASM SIMD cascades & culling kernel (#736)', () => 
         }
       }
     }
+
+    // Regression: exact cross-platform (arm64 & x86-64) texel-snap parity at camS = 1e12 m,
+    // distanceM = 1 m, mapSize = 512 where glibc 2**(-0.5) 1-ULP pow drift & naive fmod
+    // previously flipped uniform[13] by 1 full texel (~0.00369 NDC).
+    const ciRepro = makeInput({
+      cascades: 1,
+      mapSize: 512,
+      distanceM: 1,
+      fovRad: Number.NaN,
+      aspect: -1,
+      sunX: 0,
+      sunY: 0,
+      sunZ: 1,
+      camS: 1e12,
+      camU: 32000,
+      camH: 1500,
+      yaw: 3.9,
+      pitch: 0.7,
+    });
+    uWasm.fill(-7);
+    uTs.fill(-7);
+    expect(computeCascades(ciRepro, uWasm, fWasm)).toBe(1);
+    expect(computeCascadesTs(ciRepro, uTs, fTs)).toBe(1);
+    expect(uWasm).toEqual(uTs);
+    for (let j = 0; j < 4; j++) {
+      expect(Math.abs((fWasm.sphere[j] ?? 0) - (fTs.sphere[j] ?? 0))).toBeLessThanOrEqual(1e-12);
+    }
   });
 
   it('cullShadowCasterSpheres and cullShadowCasterAabbs match TS bit-for-bit across batches >2048 and edge cases', () => {
