@@ -11,6 +11,7 @@ import {
   emptyAmbienceTargets,
   ringSeedToAudioSeed,
 } from './params.ts';
+import { AMBIENCE_WASM_MAX_CHUNK, getAmbienceWasmRuntime } from './wasm/index.ts';
 
 /** Time constant (seconds) smoothing continuous gain and cutoff changes across blocks. */
 export const AMBIENCE_SMOOTH_S = 0.18;
@@ -265,12 +266,18 @@ export class AmbienceVoice {
     wat.set(this.#waterHz * waterFreqMod, 0.72, sr);
     mst.set(this.#masterHz, Math.SQRT1_2, sr);
 
+    const mono = t.mono;
+    const hasRight = right !== null;
+
+    if (this.#renderWasm(left, right, count, k, gustAmp, waterEnv, hasRight, mono)) {
+      this.frames += count;
+      return;
+    }
+
     const wnL = this.#windNoiseL;
     const wnR = this.#windNoiseR;
     const qnL = this.#waterNoiseL;
     const qnR = this.#waterNoiseR;
-    const mono = t.mono;
-    const hasRight = right !== null;
 
     const wbA1 = wb.a1;
     const wbA2 = wb.a2;
@@ -419,5 +426,128 @@ export class AmbienceVoice {
     this.#waterGainL = waGL;
     this.#waterGainR = waGR;
     this.frames += count;
+  }
+
+  #renderWasm(
+    left: Float32Array,
+    right: Float32Array | null,
+    count: number,
+    k: number,
+    gustAmp: number,
+    waterEnv: number,
+    hasRight: boolean,
+    mono: boolean,
+  ): boolean {
+    const rt = getAmbienceWasmRuntime();
+    if (!rt) return false;
+
+    const t = this.#targets;
+    const wb = this.#windBody;
+    const ww = this.#windWhistle;
+    const wat = this.#waterBed;
+    const mst = this.#masterLp;
+    const wnL = this.#windNoiseL;
+    const wnR = this.#windNoiseR;
+    const qnL = this.#waterNoiseL;
+    const qnR = this.#waterNoiseR;
+
+    const rng = rt.rng;
+    const f64 = rt.f64;
+
+    rng[0] = wnL.rng;
+    rng[1] = wnR.rng;
+    rng[2] = qnL.rng;
+    rng[3] = qnR.rng;
+
+    f64[0] = this.#windBodyGain;
+    f64[1] = this.#windWhistleGain;
+    f64[2] = this.#waterGainL;
+    f64[3] = this.#waterGainR;
+    f64[4] = t.windBodyGain;
+    f64[5] = t.windWhistleGain;
+    f64[6] = t.waterGainL;
+    f64[7] = t.waterGainR;
+    f64[8] = k;
+    f64[9] = gustAmp;
+    f64[10] = waterEnv;
+
+    f64[12] = wb.a1;
+    f64[13] = wb.a2;
+    f64[14] = wb.a3;
+    f64[15] = ww.a1;
+    f64[16] = ww.a2;
+    f64[17] = ww.a3;
+    f64[18] = wat.a1;
+    f64[19] = wat.a2;
+    f64[20] = wat.a3;
+    f64[21] = mst.a1;
+    f64[22] = mst.a2;
+    f64[23] = mst.a3;
+
+    f64[24] = wb.ic1L;
+    f64[25] = wb.ic2L;
+    f64[26] = wb.ic1R;
+    f64[27] = wb.ic2R;
+    f64[28] = ww.ic1L;
+    f64[29] = ww.ic2L;
+    f64[30] = ww.ic1R;
+    f64[31] = ww.ic2R;
+    f64[32] = wat.ic1L;
+    f64[33] = wat.ic2L;
+    f64[34] = wat.ic1R;
+    f64[35] = wat.ic2R;
+    f64[36] = mst.ic1L;
+    f64[37] = mst.ic2L;
+    f64[38] = mst.ic1R;
+    f64[39] = mst.ic2R;
+
+    const hr = hasRight ? 1 : 0;
+    const mn = mono ? 1 : 0;
+
+    if (count === 128 && rt.exports.renderBlock(128, hr, mn) === 128) {
+      left.set(rt.outL128);
+      if (right) right.set(rt.outR128);
+    } else {
+      const outL = rt.outL;
+      const outR = rt.outR;
+      let done = 0;
+      while (done < count) {
+        const chunk = Math.min(AMBIENCE_WASM_MAX_CHUNK, count - done);
+        if (rt.exports.renderBlock(chunk, hr, mn) !== chunk) return false;
+        for (let i = 0; i < chunk; i++) {
+          left[done + i] = outL[i] as number;
+          if (right) right[done + i] = outR[i] as number;
+        }
+        done += chunk;
+      }
+    }
+
+    wnL.rng = rng[0] ?? wnL.rng;
+    wnR.rng = rng[1] ?? wnR.rng;
+    qnL.rng = rng[2] ?? qnL.rng;
+    qnR.rng = rng[3] ?? qnR.rng;
+
+    this.#windBodyGain = f64[0] ?? 0;
+    this.#windWhistleGain = f64[1] ?? 0;
+    this.#waterGainL = f64[2] ?? 0;
+    this.#waterGainR = f64[3] ?? 0;
+
+    wb.ic1L = f64[24] ?? 0;
+    wb.ic2L = f64[25] ?? 0;
+    wb.ic1R = f64[26] ?? 0;
+    wb.ic2R = f64[27] ?? 0;
+    ww.ic1L = f64[28] ?? 0;
+    ww.ic2L = f64[29] ?? 0;
+    ww.ic1R = f64[30] ?? 0;
+    ww.ic2R = f64[31] ?? 0;
+    wat.ic1L = f64[32] ?? 0;
+    wat.ic2L = f64[33] ?? 0;
+    wat.ic1R = f64[34] ?? 0;
+    wat.ic2R = f64[35] ?? 0;
+    mst.ic1L = f64[36] ?? 0;
+    mst.ic2L = f64[37] ?? 0;
+    mst.ic1R = f64[38] ?? 0;
+    mst.ic2R = f64[39] ?? 0;
+    return true;
   }
 }

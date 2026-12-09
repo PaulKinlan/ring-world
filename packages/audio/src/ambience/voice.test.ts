@@ -3,6 +3,12 @@ import { describe, expect, it, vi } from 'vitest';
 import { type AmbienceParams, emptyAmbienceParams, ringSeedToAudioSeed } from './params.ts';
 import { startAmbienceAudio } from './start.ts';
 import { AmbienceVoice } from './voice.ts';
+import { AMBIENCE_KERNEL_WASM_B64 } from './wasm/bytes.ts';
+import {
+  isAmbienceWasmActive,
+  resetAmbienceWasmCacheForTest,
+  setForceAmbienceTsFallback,
+} from './wasm/index.ts';
 
 const RATE = 48_000;
 const BLOCK = 128;
@@ -329,6 +335,165 @@ describe('AmbienceVoice', () => {
       await expect(pendingStats).rejects.toThrow('audio stopped');
     } finally {
       vi.unstubAllGlobals();
+    }
+  });
+
+  it('uses <= 4,096 B zero-import synchronous WAT/WASM with <= 1e-6 parity against TS fallback across sweeps and realms', () => {
+    const rawBytes = Uint8Array.from(atob(AMBIENCE_KERNEL_WASM_B64), (c) => c.charCodeAt(0));
+    expect(rawBytes.byteLength).toBeLessThanOrEqual(4096);
+    const mod = new WebAssembly.Module(rawBytes);
+    expect(WebAssembly.Module.imports(mod)).toEqual([]);
+    expect(isAmbienceWasmActive()).toBe(true);
+
+    const configs: Array<{
+      name: string;
+      sampleRate: number;
+      seed: bigint | number;
+      blocks: number;
+      blockSize: number;
+      hasRight: boolean;
+      params: AmbienceParams[];
+    }> = [
+      {
+        name: 'wind-water-surf-sweep',
+        sampleRate: RATE,
+        seed: 0x4152435741524401n,
+        blocks: 60,
+        blockSize: BLOCK,
+        hasRight: true,
+        params: [
+          { ...emptyAmbienceParams(), shelter: 0, waterProximity: 0.4, waterFlow: 0.1 },
+          {
+            ...emptyAmbienceParams(),
+            shelter: 0.35,
+            waterProximity: 0.85,
+            waterFlow: 0.9,
+            waterPan: -0.7,
+          },
+          {
+            ...emptyAmbienceParams(),
+            shelter: 0.9,
+            submerged: 0.8,
+            waterProximity: 1,
+            waterGain: 1.8,
+            windGain: 1.6,
+          },
+          {
+            ...emptyAmbienceParams(),
+            shelter: 0,
+            waterProximity: 1,
+            waterFlow: 1,
+            windGain: 2,
+            waterGain: 2,
+          },
+        ],
+      },
+      {
+        name: 'mono-collapse',
+        sampleRate: RATE,
+        seed: 0x9e3779b9,
+        blocks: 30,
+        blockSize: BLOCK,
+        hasRight: true,
+        params: [
+          { ...emptyAmbienceParams(), waterProximity: 1, waterFlow: 1, waterPan: 1, mono: true },
+        ],
+      },
+      {
+        name: 'right-null-mono',
+        sampleRate: RATE,
+        seed: 77,
+        blocks: 30,
+        blockSize: BLOCK,
+        hasRight: false,
+        params: [{ ...emptyAmbienceParams(), waterProximity: 1, waterFlow: 0.8, waterPan: 1 }],
+      },
+      {
+        name: 'low-rate-and-denormal-decay',
+        sampleRate: 480,
+        seed: 42,
+        blocks: 40,
+        blockSize: BLOCK,
+        hasRight: true,
+        params: [
+          { ...emptyAmbienceParams(), shelter: 0.2, waterProximity: 0.9, windGain: 1 },
+          { ...emptyAmbienceParams(), airDensity: 0, waterProximity: 0, windGain: 0, waterGain: 0 },
+        ],
+      },
+      {
+        name: 'multi-chunk-above-4096',
+        sampleRate: RATE,
+        seed: 0x1234,
+        blocks: 2,
+        blockSize: 5120,
+        hasRight: true,
+        params: [{ ...emptyAmbienceParams(), waterProximity: 0.7, waterFlow: 0.6 }],
+      },
+    ];
+
+    try {
+      let globalWorst = 0;
+      for (const cfg of configs) {
+        setForceAmbienceTsFallback(false);
+        const wasmVoice = new AmbienceVoice(
+          cfg.sampleRate,
+          cfg.seed,
+          cfg.params[0] ?? emptyAmbienceParams(),
+        );
+        setForceAmbienceTsFallback(true);
+        const tsVoice = new AmbienceVoice(
+          cfg.sampleRate,
+          cfg.seed,
+          cfg.params[0] ?? emptyAmbienceParams(),
+        );
+
+        const wl = new Float32Array(cfg.blockSize);
+        const wr = cfg.hasRight ? new Float32Array(cfg.blockSize) : null;
+        const tl = new Float32Array(cfg.blockSize);
+        const tr = cfg.hasRight ? new Float32Array(cfg.blockSize) : null;
+
+        for (let b = 0; b < cfg.blocks; b++) {
+          const cur = cfg.params[b % cfg.params.length] ?? emptyAmbienceParams();
+          const h = (b % 5) * 400;
+          const spd = 12 + (b % 7) * 18;
+          setForceAmbienceTsFallback(false);
+          wasmVoice.render(wl, wr, cfg.blockSize, h, spd, cur);
+          setForceAmbienceTsFallback(true);
+          tsVoice.render(tl, tr, cfg.blockSize, h, spd, cur);
+
+          for (let i = 0; i < cfg.blockSize; i++) {
+            const dl = Math.abs((wl[i] ?? 0) - (tl[i] ?? 0));
+            if (dl > globalWorst) globalWorst = dl;
+            expect(dl, `${cfg.name} L[${b}:${i}]`).toBeLessThanOrEqual(1e-6);
+            if (wr && tr) {
+              const dr = Math.abs((wr[i] ?? 0) - (tr[i] ?? 0));
+              if (dr > globalWorst) globalWorst = dr;
+              expect(dr, `${cfg.name} R[${b}:${i}]`).toBeLessThanOrEqual(1e-6);
+            }
+          }
+        }
+        expect(Math.abs(wasmVoice.windLevel - tsVoice.windLevel)).toBeLessThanOrEqual(1e-6);
+        expect(Math.abs(wasmVoice.waterLevel - tsVoice.waterLevel)).toBeLessThanOrEqual(1e-6);
+      }
+      expect(globalWorst).toBeLessThanOrEqual(1e-6);
+
+      // Verify pure-JS base64 decoding path when `atob` is absent (AudioWorkletGlobalScope).
+      setForceAmbienceTsFallback(false);
+      vi.stubGlobal('atob', undefined);
+      resetAmbienceWasmCacheForTest();
+      expect(isAmbienceWasmActive()).toBe(true);
+
+      // Verify graceful TS fallback when WebAssembly is absent or restricted.
+      vi.stubGlobal('WebAssembly', undefined);
+      resetAmbienceWasmCacheForTest();
+      expect(isAmbienceWasmActive()).toBe(false);
+      const fallbackVoice = new AmbienceVoice(RATE, 0x9e3779b9, emptyAmbienceParams());
+      const out = renderBlocks(fallbackVoice, 8, 200, 20, emptyAmbienceParams());
+      expect(rms(out.left)).toBeGreaterThan(0.001);
+    } finally {
+      vi.unstubAllGlobals();
+      setForceAmbienceTsFallback(false);
+      resetAmbienceWasmCacheForTest();
     }
   });
 });
