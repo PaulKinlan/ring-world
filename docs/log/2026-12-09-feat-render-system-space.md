@@ -19,8 +19,8 @@ Profiling Apple Metal 3 standalone GPU timestamps caught an initial `0.5782 ms` 
 - `pnpm exec biome check packages/render/src/system-space/` — PASS (`5` files, `0` errors)
 - `node tools/check/src/cli.ts` — PASS
 - `pnpm --filter @arcward/render exec vitest run --project node src/system-space/system-space.test.ts` — **PASS (`3/3`)** (`uniform build = 0.0007 ms/call`, `factor = 1.00`, budget `< 0.050 ms`)
-- `pnpm --filter @arcward/render exec vitest run --project chromium-isolated src/system-space/pass.browser.test.ts` (Apple WebGPU / Metal 3) — **PASS (`2/2` in `2.68 s`, `0` WebGPU validation errors)**
-  - Laptop (`1920x1080`): `p50 = 0.1797 ms` (down from `0.5782 ms`; budget `<= 0.20 ms`), `p95 = 1.5328 ms`, `cpu/frame = 0.4448 ms`
-  - Hero (`2560x1440`, `1 AU` Great Ring): `p50 = 0.3512 ms` (down from `1.0124 ms`; budget `<= 0.45 ms`), `p95 = 2.5058 ms`, `cpu/frame = 0.5904 ms`
+- `pnpm --filter @arcward/render exec vitest run --project chromium-isolated src/system-space/pass.browser.test.ts` (Apple WebGPU / Metal 3) — **PASS (`2/2` in `1.77 s`, `0` WebGPU validation errors)**
+  - Initial optimization run (`3a92d4c2`): laptop (`1920x1080`) `p50 = 0.1797 ms` (down from `0.5782 ms`; budget `<= 0.20 ms`), hero (`2560x1440`, `1 AU` Great Ring) `p50 = 0.3512 ms` (down from `1.0124 ms`; budget `<= 0.45 ms`).
+  - Final TAA-dynres viewport fix re-verify: laptop `p50 = 0.2425 ms` / `cpu = 0.5377 ms`, hero `p50 = 0.3026 ms` / `cpu = 0.5108 ms` (`0` validation errors).
 - `pnpm turbo run typecheck lint --affected` — PASS (`4/4` tasks, `395` render / `248` web)
 - `pnpm --filter @arcward/web build` — PASS (`562` modules, `779 ms`)

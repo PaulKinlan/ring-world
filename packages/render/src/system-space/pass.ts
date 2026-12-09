@@ -220,8 +220,19 @@ export class SystemSpacePass implements RenderPass {
       pass.setPipeline(pipeline);
       pass.setBindGroup(0, this.#bindGroup);
       if (shared && hifi.targets) {
-        pass.setViewport(0, 0, ctx.width, ctx.height, 0, 1);
-        pass.setScissorRect(0, 0, ctx.width, ctx.height);
+        const vpW = hifi.targets.internalWidth;
+        const vpH = hifi.targets.internalHeight;
+        if (
+          Number.isFinite(vpW) &&
+          Number.isFinite(vpH) &&
+          vpW >= 1 &&
+          vpH >= 1 &&
+          typeof pass.setViewport === 'function' &&
+          typeof pass.setScissorRect === 'function'
+        ) {
+          pass.setViewport(0, 0, vpW, vpH, 0, 1);
+          pass.setScissorRect(0, 0, vpW, vpH);
+        }
       }
       pass.draw(3);
     } finally {
@@ -238,6 +249,7 @@ export class SystemSpacePass implements RenderPass {
   destroy(): void {
     this.#initToken++;
     this.#destroyed = true;
+    this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     try {
       this.#uniformBuffer?.destroy();
     } catch {}

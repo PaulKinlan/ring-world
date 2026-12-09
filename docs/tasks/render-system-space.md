@@ -28,7 +28,7 @@ Render the star-centered whole-ring reveal when leaving the ring (`?flags=system
 
 ## Produces
 
-- `packages/render/src/system-space/types.ts`: constants, `SystemSpaceSnapshot`, `SystemSpaceBasis`, uniform layout (`160 B`).
+- `packages/render/src/system-space/types.ts`: constants, `SystemSpaceSnapshot`, uniform layout (`256 B`).
 - `packages/render/src/system-space/scene.ts`: pure deterministic `Float64` ring-to-star-centered camera basis & whole-ring / shadow-square / breach parameter builder (`buildSystemSpaceUniformsInto`).
 - `packages/render/src/system-space/system-space.wgsl` + `pass.ts`: auto-discovered `SystemSpacePass` behind `flag = 'system-space'`.
 - `packages/render/src/system-space/system-space.test.ts` + `pass.browser.test.ts`: Node `Float64` Great Ring precision tests, `measureBudget`, and headless Chromium WebGPU + Apple Metal 3 GPU timestamp checks.
