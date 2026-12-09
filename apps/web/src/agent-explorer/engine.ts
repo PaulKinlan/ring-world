@@ -31,6 +31,7 @@ import {
 } from '@arcward/sim';
 import { featuresNear, groundFor, type RingContext, ringContext } from '@arcward/worldgen';
 import {
+  buildScenicCircuitStops,
   DEFAULT_AGENT_PERSONA_ID,
   describeSurfaceBiome,
   formatPersonaReasoning,
@@ -48,6 +49,7 @@ import {
   type AgentExplorerSnapshot,
   type AgentHabitatStripStatus,
   type AgentReasoningEntry,
+  type AgentScenicCircuitStop,
   type ExplorerAvatarBridgeItem,
   type ExplorerAvatarsBridgeDetail,
   MAX_AGENT_COMPANIONS,
@@ -218,6 +220,8 @@ interface CompanionRecord {
   skirtedWindowS: number;
   avoidedWindowStrips: number;
   lastRecoveryPhase: string;
+  circuitStops: readonly AgentScenicCircuitStop[];
+  circuitIndex: number;
   reasoning: AgentReasoningEntry[];
   grid: AgentLocalGrid | null;
   surroundings: AgentSurroundings | null;
@@ -243,6 +247,7 @@ export interface AgentExplorerEngine {
   dismissAll(): void;
   select(id: string | null): void;
   setGoal(id: string, goal: AgentExplorerGoal, playerPos?: RingPos): boolean;
+  startScenicCircuit(id?: string | null, playerPos?: RingPos): AgentExplorerSnapshot | null;
   setPersona(id: string, personaId: AgentExplorerPersonaId, playerPos?: RingPos): boolean;
   setPaused(id: string, paused: boolean): boolean;
   step(dtS: number, playerPos?: RingPos): void;
@@ -453,6 +458,20 @@ export function createAgentExplorerEngine(opts: AgentExplorerEngineOptions): Age
       }
     }
 
+    if (goal === 'scenic_circuit') {
+      if (rec.circuitStops.length === 0) {
+        rec.circuitStops = buildScenicCircuitStops(spec, cur, spec.generator);
+        rec.circuitIndex = 0;
+      }
+      const stop = rec.circuitStops[rec.circuitIndex % rec.circuitStops.length];
+      if (stop) {
+        return {
+          targetPos: safeGroundTarget(rec, stop.pos),
+          label: stop.label,
+        };
+      }
+    }
+
     // Default: 'landmark' — query real scoutCandidates, then featuresNear, then scenic bearing.
     const scoutGoals = ['ruin', 'waterfall', 'overlook', 'transit'] as const;
     for (const sg of scoutGoals) {
@@ -559,6 +578,11 @@ export function createAgentExplorerEngine(opts: AgentExplorerEngineOptions): Age
     if (stripStatus === 'window' && rec.preset.cruiseAglM > 0) return 'Gliding Across Cavity';
     if (rec.autopilot.recoveryPhase !== 'none') return 'Negotiating Steep Terrain';
     if (rec.goal === 'follow') return 'Following Explorer';
+    if (rec.goal === 'scenic_circuit') {
+      const total = Math.max(1, rec.circuitStops.length);
+      const idx = (rec.circuitIndex % total) + 1;
+      return `Scenic Circuit · Stop ${idx}/${total}`;
+    }
     if (rec.goal === 'orbit_horizon') {
       return spec.ends === 'caps' ? 'Gliding Across Cavity' : 'Orbiting Horizon';
     }
@@ -613,6 +637,19 @@ export function createAgentExplorerEngine(opts: AgentExplorerEngineOptions): Age
       stripCount: strip.stripCount,
       avoidedWindowStrips: rec.avoidedWindowStrips,
       isCylinder,
+      circuit:
+        rec.goal === 'scenic_circuit' && rec.circuitStops.length > 0
+          ? {
+              stopIndex: rec.circuitIndex % rec.circuitStops.length,
+              totalStops: rec.circuitStops.length,
+              stopLabel:
+                rec.circuitStops[rec.circuitIndex % rec.circuitStops.length]?.label ??
+                rec.targetLabel,
+              bearingDeg: rec.bearingDeg,
+              distanceM: rec.distanceToGoalM,
+              stops: rec.circuitStops.map((s) => ({ ...s, pos: { ...s.pos } })),
+            }
+          : null,
       reasoning: rec.reasoning.map((r) => ({ ...r })),
       grid: rec.grid,
       surroundings: rec.surroundings,
@@ -705,6 +742,8 @@ export function createAgentExplorerEngine(opts: AgentExplorerEngineOptions): Age
         skirtedWindowS: 0,
         avoidedWindowStrips: avoidedAtSpawn ? 1 : 0,
         lastRecoveryPhase: 'none',
+        circuitStops: [],
+        circuitIndex: 0,
         reasoning: [],
         grid: null,
         surroundings: null,
@@ -754,10 +793,42 @@ export function createAgentExplorerEngine(opts: AgentExplorerEngineOptions): Age
       const anchor = playerPos ? wrapRingPos(playerPos, spec) : lastPlayerPos;
       lastPlayerPos = anchor;
       rec.goal = goal;
+      if (goal === 'scenic_circuit') {
+        rec.circuitStops = buildScenicCircuitStops(spec, footPos(rec), spec.generator);
+        rec.circuitIndex = 0;
+      }
       rec.wanderIndex++;
       assignAutopilot(rec, anchor, `Goal switched → ${AGENT_GOAL_LABELS[goal]}`);
       refreshPerception(rec);
       return true;
+    },
+
+    startScenicCircuit(id?: string | null, playerPos?: RingPos): AgentExplorerSnapshot | null {
+      const anchor = playerPos ? wrapRingPos(playerPos, spec) : lastPlayerPos;
+      lastPlayerPos = anchor;
+      let rec =
+        (id ? companions.find((c) => c.id === id) : undefined) ??
+        (selectedId ? companions.find((c) => c.id === selectedId) : undefined) ??
+        companions[0];
+      if (!rec) {
+        const spawned = this.spawn('surveyor', anchor, DEFAULT_AGENT_PERSONA_ID);
+        if (!spawned) return null;
+        rec = companions.find((c) => c.id === spawned.id);
+      }
+      if (!rec) return null;
+      selectedId = rec.id;
+      rec.paused = false;
+      rec.goal = 'scenic_circuit';
+      rec.circuitStops = buildScenicCircuitStops(spec, anchor, spec.generator);
+      rec.circuitIndex = 0;
+      rec.wanderIndex++;
+      assignAutopilot(
+        rec,
+        anchor,
+        `Scenic Circuit started (${rec.circuitStops.length} stops) → ${rec.circuitStops[0]?.label ?? 'Stop 1/4'}`,
+      );
+      refreshPerception(rec);
+      return toSnapshot(rec);
     },
 
     setPersona(id: string, personaId: AgentExplorerPersonaId, playerPos?: RingPos): boolean {
@@ -891,6 +962,9 @@ export function createAgentExplorerEngine(opts: AgentExplorerEngineOptions): Age
           rec.velH = 0;
           rec.pitchRad = 0;
           rec.wanderIndex++;
+          if (rec.goal === 'scenic_circuit' && rec.circuitStops.length > 0) {
+            rec.circuitIndex = (rec.circuitIndex + 1) % rec.circuitStops.length;
+          }
           const prevLabel = rec.targetLabel;
           const note =
             res.status === 'arrived'

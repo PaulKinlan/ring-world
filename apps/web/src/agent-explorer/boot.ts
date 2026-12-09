@@ -12,6 +12,7 @@ import { type AgentExplorerEngine, createAgentExplorerEngine } from './engine.ts
 import { type PerceptionCanvas2DLike, renderPerceptionGridCanvas } from './lens.ts';
 import {
   AGENT_EXPLORER_PERSONAS,
+  buildAgentExplorerLogText,
   buildMcpMissionPrompt,
   DEFAULT_AGENT_PERSONA_ID,
   formatStripTelemetry,
@@ -35,7 +36,13 @@ export const AGENT_EXPLORER_STATUS_EVENT = 'arcward:agent-explorer-status';
 export const AGENT_EXPLORER_TICK_MS = 100;
 
 const STYLE_ID = 'aw-agent-explorer-styles';
-const GOALS: readonly AgentExplorerGoal[] = ['landmark', 'follow', 'high_peak', 'orbit_horizon'];
+const GOALS: readonly AgentExplorerGoal[] = [
+  'landmark',
+  'follow',
+  'high_peak',
+  'orbit_horizon',
+  'scenic_circuit',
+];
 const MANUAL_MOVE_CODES = new Set([
   'KeyW',
   'KeyA',
@@ -69,12 +76,15 @@ export interface AgentExplorerController {
   dismiss(id: string): boolean;
   select(id: string | null): void;
   setGoal(id: string, goal: AgentExplorerGoal): boolean;
+  startScenicCircuit(): AgentExplorerSnapshot | null;
   setPersona(id: string | null, personaId: AgentExplorerPersonaId): boolean;
   setPaused(id: string, paused: boolean): boolean;
   jumpToAgent(id: string): boolean;
   setRideAlong(id: string | null): boolean;
   getMcpMissionPrompt(): string;
   copyMcpMissionPrompt(): Promise<boolean>;
+  getAgentLogText(): string;
+  copyAgentLog(): Promise<boolean>;
   step(dtS?: number): void;
   snapshots(): AgentExplorerSnapshot[];
   stop(): void;
@@ -182,13 +192,7 @@ function readPlayerPos(app: App): RingPos {
   return { ts0: 0, s: 0, u: 0, h: 1.65 };
 }
 
-function ensureStyles(doc: Document): void {
-  const count = styleRefCounts.get(doc) ?? 0;
-  styleRefCounts.set(doc, count + 1);
-  if (doc.getElementById(STYLE_ID)) return;
-  const style = doc.createElement('style');
-  style.id = STYLE_ID;
-  style.textContent = `
+export const AGENT_EXPLORER_CSS = `
 .aw-ae-root {
   position: fixed;
   left: 50%;
@@ -202,6 +206,27 @@ function ensureStyles(doc: Document): void {
   font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   color: #f0f6fc;
   pointer-events: none;
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]):not(:empty))) .aw-ae-root {
+  bottom: 64px;
+}
+:where(body:has(.aw-toast.aw-show)) .aw-ae-root {
+  bottom: 108px;
+}
+:where(body:has(.aw-toast.aw-show):has(.aw-p-audio-captions:not([hidden]):not(:empty))) .aw-ae-root {
+  bottom: 112px;
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-ae-root {
+  bottom: 116px;
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) .aw-ae-root {
+  bottom: 152px;
+}
+:where(body:has(.aw-toast.aw-show):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-ae-root {
+  bottom: 160px;
+}
+:where(body:has(.aw-toast.aw-show):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) .aw-ae-root {
+  bottom: 196px;
 }
 html.aw-clean .aw-ae-root,
 body:has(.aw-ui.aw-clean) .aw-ae-root {
@@ -426,20 +451,38 @@ body:has(.aw-ui.aw-clean) .aw-ae-root {
   min-height: 30px;
   padding: 4px 10px;
   border-radius: 7px;
-  border: 1px solid #38bdf8;
-  background: #0369a1;
+  border: 1px solid #7dd3fc;
+  background: #075985;
   color: #f8fafc;
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
 }
 .aw-ae-copy-btn:hover {
-  background: #0284c7;
-  border-color: #7dd3fc;
+  background: #0369a1;
+  border-color: #bae6fd;
 }
 .aw-ae-copy-btn:focus-visible {
   outline: 2px solid #7ee7ff;
   outline-offset: 2px;
+}
+.aw-ae-circuit-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid rgba(126, 200, 255, 0.32);
+  background: rgba(11, 24, 42, 0.88);
+}
+.aw-ae-circuit-bar[hidden] {
+  display: none;
+}
+.aw-ae-circuit-status {
+  font-size: 11px;
+  font-weight: 600;
+  color: #bae6fd;
+  font-variant-numeric: tabular-nums;
 }
 .aw-ae-copy-status {
   font-size: 11px;
@@ -460,6 +503,7 @@ body:has(.aw-ui.aw-clean) .aw-ae-root {
   .aw-ae-btn,
   .aw-ae-chip,
   .aw-ae-perception,
+  .aw-ae-circuit-bar,
   .aw-ae-copy-btn {
     border: 1px solid CanvasText;
     background: Canvas;
@@ -467,6 +511,14 @@ body:has(.aw-ui.aw-clean) .aw-ae-root {
   }
 }
 `;
+
+function ensureStyles(doc: Document): void {
+  const count = styleRefCounts.get(doc) ?? 0;
+  styleRefCounts.set(doc, count + 1);
+  if (doc.getElementById(STYLE_ID)) return;
+  const style = doc.createElement('style');
+  style.id = STYLE_ID;
+  style.textContent = AGENT_EXPLORER_CSS;
   (doc.head ?? doc.documentElement ?? doc.body)?.appendChild(style);
 }
 
@@ -603,7 +655,11 @@ export function attachAgentExplorer(
   let metricStrip: HTMLSpanElement | null = null;
   let metricWaypoint: HTMLSpanElement | null = null;
   let metricIntent: HTMLSpanElement | null = null;
+  let circuitBtn: HTMLButtonElement | null = null;
+  let circuitBar: HTMLDivElement | null = null;
+  let circuitStatusEl: HTMLSpanElement | null = null;
   let copyMcpBtn: HTMLButtonElement | null = null;
+  let copyLogBtn: HTMLButtonElement | null = null;
   let copyStatusEl: HTMLSpanElement | null = null;
   let logList: HTMLUListElement | null = null;
   let pauseBtn: HTMLButtonElement | null = null;
@@ -659,6 +715,20 @@ export function attachAgentExplorer(
     for (const [goal, btn] of goalBtns) {
       btn.disabled = !sel;
       btn.setAttribute('aria-pressed', sel?.goal === goal ? 'true' : 'false');
+    }
+
+    if (circuitBtn) {
+      circuitBtn.disabled = !engine;
+      circuitBtn.setAttribute('aria-pressed', sel?.goal === 'scenic_circuit' ? 'true' : 'false');
+    }
+    if (circuitBar && circuitStatusEl) {
+      const c = sel?.circuit ?? null;
+      circuitBar.hidden = !c;
+      if (c) {
+        circuitStatusEl.textContent = `Stop ${c.stopIndex + 1}/${c.totalStops} · ${c.stopLabel} · Brg ${Math.round(c.bearingDeg)}° · ${Math.round(c.distanceM)} m`;
+      } else {
+        circuitStatusEl.textContent = '';
+      }
     }
 
     if (pauseBtn) {
@@ -802,6 +872,26 @@ export function attachAgentExplorer(
       spawnBtns.set(preset.id, btn);
       spawnRow.appendChild(btn);
     }
+    circuitBtn = createButton(doc, 'Scenic Circuit (4 Stops)', 'aw-ae-chip');
+    circuitBtn.dataset.action = 'scenic-circuit';
+    circuitBtn.title =
+      "Launch a deterministic 4-stop wrap-safe scenic tour (stays on solid Land Strips on O'Neill Option B)";
+    circuitBtn.setAttribute('aria-pressed', 'false');
+    circuitBtn.addEventListener('click', () => {
+      controller.startScenicCircuit();
+    });
+    spawnRow.appendChild(circuitBtn);
+
+    circuitBar = doc.createElement('div');
+    circuitBar.className = 'aw-ae-circuit-bar';
+    circuitBar.dataset.aeCircuit = 'bar';
+    circuitBar.hidden = true;
+    circuitStatusEl = doc.createElement('span');
+    circuitStatusEl.className = 'aw-ae-circuit-status';
+    circuitStatusEl.dataset.aeCircuitStatus = '';
+    circuitStatusEl.setAttribute('role', 'status');
+    circuitStatusEl.setAttribute('aria-live', 'polite');
+    circuitBar.appendChild(circuitStatusEl);
 
     rosterRow = doc.createElement('div');
     rosterRow.className = 'aw-ae-row';
@@ -950,12 +1040,19 @@ export function attachAgentExplorer(
     copyMcpBtn.addEventListener('click', () => {
       void controller.copyMcpMissionPrompt();
     });
+    copyLogBtn = createButton(doc, 'Copy Agent Log', 'aw-ae-copy-btn');
+    copyLogBtn.dataset.action = 'copy-agent-log';
+    copyLogBtn.title =
+      'Copy current companion telemetry, Scenic Circuit leg & recent reasoning log';
+    copyLogBtn.addEventListener('click', () => {
+      void controller.copyAgentLog();
+    });
     copyStatusEl = doc.createElement('span');
     copyStatusEl.className = 'aw-ae-copy-status';
     copyStatusEl.dataset.aeCopyStatus = '';
     copyStatusEl.setAttribute('role', 'status');
     copyStatusEl.setAttribute('aria-live', 'polite');
-    mcpRow.append(copyMcpBtn, copyStatusEl);
+    mcpRow.append(copyMcpBtn, copyLogBtn, copyStatusEl);
 
     sharedNote = doc.createElement('p');
     sharedNote.className = 'aw-ae-note';
@@ -965,6 +1062,7 @@ export function attachAgentExplorer(
     drawer.append(
       header,
       spawnRow,
+      circuitBar,
       rosterRow,
       personaBlock,
       goalRow,
@@ -1212,6 +1310,16 @@ export function attachAgentExplorer(
       return true;
     },
 
+    startScenicCircuit(): AgentExplorerSnapshot | null {
+      if (stopped || !engine) return null;
+      const snap = engine.startScenicCircuit(engine.selectedId, readPlayerPos(app));
+      if (!snap) return null;
+      dispatchAvatars(false);
+      renderHud();
+      dispatchStatus();
+      return snap;
+    },
+
     setPersona(id: string | null, personaId: AgentExplorerPersonaId): boolean {
       if (stopped) return false;
       const persona = getAgentPersona(personaId);
@@ -1288,6 +1396,25 @@ export function attachAgentExplorer(
       return copied;
     },
 
+    getAgentLogText(): string {
+      const sel = engine?.selectedSnapshot() ?? null;
+      return buildAgentExplorerLogText({
+        ringKey: activeRingKey,
+        spec: activeSpec,
+        personaId: sel?.personaId ?? activePersonaId,
+        snapshot: sel,
+      });
+    },
+
+    async copyAgentLog(): Promise<boolean> {
+      if (stopped) return false;
+      const logText = controller.getAgentLogText();
+      const copied = await writeClipboardText(logText);
+      if (stopped) return false;
+      setCopyStatus(copied ? 'Copied agent log' : 'Copy unavailable in this browser');
+      return copied;
+    },
+
     step(dtS = tickMs / 1000): void {
       if (stopped || !engine || engine.count === 0) return;
       engine.step(dtS, readPlayerPos(app));
@@ -1329,6 +1456,12 @@ export function attachAgentExplorer(
       dispatchAvatars(true);
       root?.remove();
       root = null;
+      circuitBtn = null;
+      circuitBar = null;
+      circuitStatusEl = null;
+      copyMcpBtn = null;
+      copyLogBtn = null;
+      copyStatusEl = null;
       if (doc) releaseStyles(doc);
     },
   };
