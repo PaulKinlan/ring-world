@@ -502,7 +502,6 @@ const panel: Panel = {
     };
 
     markBtn.addEventListener('click', () => {
-      markBtn.blur();
       triggerMark();
     });
 
@@ -530,6 +529,7 @@ const panel: Panel = {
 
     return {
       render(changed) {
+        if (destroyed) return;
         if (
           changed.size > 0 &&
           !changed.has('survey') &&
@@ -726,7 +726,7 @@ const panel: Panel = {
               MAX_SURVEY_PINS,
             );
             compareIndex = 1;
-          } else {
+          } else if (pins[0]) {
             pins[0].label = currentLabel;
             pins[0].pos = resolvedPos;
           }
