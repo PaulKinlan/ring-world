@@ -6,7 +6,7 @@ import type { App } from '../app.ts';
 import ringMinimapFlag, { RING_MINIMAP_FLAG } from '../flags/ring-minimap.ts';
 import { allFlags } from '../skeleton/flags.ts';
 import { SKELETON_DEFAULT_FLAGS } from '../skeleton/wire.ts';
-import { attachRingMinimap } from './boot.ts';
+import { attachRingMinimap, RING_MINIMAP_CSS } from './boot.ts';
 import {
   buildArcPathD,
   buildHeadingConePathD,
@@ -771,5 +771,27 @@ describe('ring-minimap (?flags=ring-minimap, #3377)', () => {
         }
       }
     }
+  });
+
+  it('enforces #5106 CSS hygiene and complete @media (forced-colors: active) system color rules', () => {
+    expect(RING_MINIMAP_CSS).not.toContain('!important');
+    expect(RING_MINIMAP_CSS).not.toMatch(/\.aw-ui\s*\[hidden\]/);
+    expect(RING_MINIMAP_CSS).toContain('html.aw-clean .aw-rm-root');
+    expect(RING_MINIMAP_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-rm-root');
+
+    const fcIdx = RING_MINIMAP_CSS.indexOf('@media (forced-colors: active)');
+    expect(fcIdx).toBeGreaterThan(-1);
+    const fcBlock = RING_MINIMAP_CSS.slice(fcIdx);
+    expect(fcBlock).toContain('Canvas');
+    expect(fcBlock).toContain('CanvasText');
+    expect(fcBlock).toContain('ButtonFace');
+    expect(fcBlock).toContain('ButtonText');
+    expect(fcBlock).toContain('Highlight');
+    expect(fcBlock).toContain('.aw-rm-trigger:focus-visible');
+    expect(fcBlock).toContain('.aw-rm-swatch-land');
+    expect(fcBlock).toContain('.aw-rm-swatch-window');
+    expect(fcBlock).toContain('.aw-rm-bar-marker');
+    expect(fcBlock).not.toMatch(/#[0-9a-f]{3,8}\b/i);
+    expect(fcBlock).not.toMatch(/\brgba?\s*\(/i);
   });
 });

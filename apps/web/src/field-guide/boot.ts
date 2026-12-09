@@ -4,7 +4,12 @@
 // capture-phase `Escape`, cross-tab `localStorage` sync, and full idempotent `stop()`.
 import { floorMod, type RingPos } from '@arcward/core';
 import type { App } from '../app.ts';
-import { hasOpenModalDialog } from '../keyboard-guards.ts';
+import {
+  isCleanViewActive,
+  isEditableKeyTarget,
+  type KeyboardGuardDocumentLike,
+  shouldHandlePanelEscape,
+} from '../keyboard-guards.ts';
 import { tAt } from '../world.ts';
 import {
   evaluateFieldGuideContext,
@@ -26,6 +31,9 @@ import {
 } from './entries.ts';
 
 const STYLE_ID = 'aw-field-guide-style';
+const DIALOG_ID = 'aw-field-guide-dialog';
+const TITLE_ID = 'aw-field-guide-title';
+const SUB_ID = 'aw-field-guide-sub';
 const DEFAULT_SAMPLE_MS = 500;
 const styleRefCounts = new WeakMap<Document, number>();
 
@@ -35,6 +43,7 @@ export const FIELD_GUIDE_CSS = `
   top: 12px;
   left: 388px;
   z-index: 36;
+  max-width: calc(100vw - 24px);
   pointer-events: none;
   font: 500 12px/1.35 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   color: #f0f6ff;
@@ -42,6 +51,9 @@ export const FIELD_GUIDE_CSS = `
 .aw-fg-pill {
   pointer-events: auto;
   appearance: none;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   border: 1px solid rgba(176, 222, 255, 0.36);
   border-radius: 999px;
   background: rgba(10, 16, 26, 0.88);
@@ -296,17 +308,55 @@ export const FIELD_GUIDE_CSS = `
   }
 }
 @media (forced-colors: active) {
-  .aw-fg-pill,
-  .aw-fg-dialog,
-  .aw-fg-btn,
-  .aw-fg-tab,
-  .aw-fg-badge,
-  .aw-fg-card,
-  .aw-fg-kv {
+  .aw-fg-dialog {
     forced-color-adjust: auto;
+    background: Canvas;
+    color: CanvasText;
+    border: 2px solid CanvasText;
+  }
+  .aw-fg-pill,
+  .aw-fg-btn,
+  .aw-fg-tab {
+    forced-color-adjust: auto;
+    background: ButtonFace;
+    color: ButtonText;
+    border: 1px solid ButtonText;
+  }
+  .aw-fg-pill:focus-visible,
+  .aw-fg-btn:focus-visible,
+  .aw-fg-tab:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+  .aw-fg-badge,
+  .aw-fg-badge--land,
+  .aw-fg-badge--window,
+  .aw-fg-card,
+  .aw-fg-card[data-live="true"],
+  .aw-fg-ms,
+  .aw-fg-ms[data-done="true"],
+  .aw-fg-kv,
+  .aw-fg-chip {
+    forced-color-adjust: auto;
+    background: Canvas;
+    color: CanvasText;
     border: 1px solid CanvasText;
   }
+  .aw-fg-title,
+  .aw-fg-sub,
+  .aw-fg-sec-title,
+  .aw-fg-card-name,
+  .aw-fg-formula,
+  .aw-fg-note,
+  .aw-fg-body,
+  .aw-fg-ms-title,
+  .aw-fg-ms-hint,
+  .aw-fg-kv-k,
+  .aw-fg-kv-v {
+    color: CanvasText;
+  }
   .aw-fg-tab[aria-selected="true"] {
+    forced-color-adjust: auto;
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
@@ -431,7 +481,69 @@ function defaultStorage(win: Window | null): StorageLike | null {
 }
 
 function clearNode(el: HTMLElement): void {
+  if (!el || typeof el.removeChild !== 'function') return;
   while (el.firstChild) el.removeChild(el.firstChild);
+}
+
+function queryOtherModal(
+  doc: Document,
+  ownDialog: HTMLDialogElement | null,
+  selector: string,
+): unknown {
+  try {
+    if (typeof doc.querySelectorAll === 'function') {
+      const nodes = doc.querySelectorAll(selector);
+      for (let i = 0; i < nodes.length; i++) {
+        const node = nodes[i];
+        if (node && node !== ownDialog) return node;
+      }
+      return null;
+    }
+  } catch {
+    // Tolerate throwing querySelectorAll stubs.
+  }
+  try {
+    if (typeof doc.querySelector === 'function') {
+      const found = doc.querySelector(selector);
+      return found && found !== ownDialog ? found : null;
+    }
+  } catch {
+    // Tolerate throwing querySelector stubs.
+  }
+  return null;
+}
+
+function makeModalGuardDoc(
+  doc: Document | null,
+  getOwnDialog: () => HTMLDialogElement | null,
+): KeyboardGuardDocumentLike | null {
+  if (!doc) return null;
+  return {
+    get activeElement(): Element | null {
+      try {
+        return doc.activeElement ?? null;
+      } catch {
+        return null;
+      }
+    },
+    get documentElement() {
+      try {
+        return doc.documentElement ?? null;
+      } catch {
+        return null;
+      }
+    },
+    querySelector(selector: string): unknown {
+      if (selector === 'dialog[open]' || selector === '[aria-modal="true"]:not([hidden])') {
+        return queryOtherModal(doc, getOwnDialog(), selector);
+      }
+      try {
+        return typeof doc.querySelector === 'function' ? doc.querySelector(selector) : null;
+      } catch {
+        return null;
+      }
+    },
+  };
 }
 
 /**
@@ -760,6 +872,15 @@ export function attachFieldGuide(
     return latest;
   };
 
+  const restorePillFocus = (): void => {
+    if (isCleanViewActive(doc)) return;
+    try {
+      pillBtn?.focus?.();
+    } catch {
+      // Ignore focus failures on stub/detached nodes.
+    }
+  };
+
   const setOpen = (next: boolean): void => {
     if (stopped) return;
     const target = Boolean(next);
@@ -767,26 +888,28 @@ export function attachFieldGuide(
     open = target;
     if (dialogEl) {
       if (open) {
+        safeCall(() => dialogEl?.setAttribute?.('aria-modal', 'true'));
         try {
           if (typeof dialogEl.showModal === 'function') {
             if (!dialogEl.open) dialogEl.showModal();
           } else {
-            dialogEl.setAttribute('open', '');
+            dialogEl.setAttribute?.('open', '');
           }
         } catch {
-          dialogEl.setAttribute('open', '');
+          safeCall(() => dialogEl?.setAttribute?.('open', ''));
         }
       } else {
         try {
           if (typeof dialogEl.close === 'function' && dialogEl.open) {
             dialogEl.close();
           } else {
-            dialogEl.removeAttribute('open');
+            dialogEl.removeAttribute?.('open');
           }
         } catch {
-          dialogEl.removeAttribute('open');
+          safeCall(() => dialogEl?.removeAttribute?.('open'));
         }
-        pillBtn?.focus?.();
+        safeCall(() => dialogEl?.removeAttribute?.('aria-modal'));
+        restorePillFocus();
       }
     }
     render();
@@ -807,42 +930,80 @@ export function attachFieldGuide(
   };
 
   const onDialogClick = (ev: Event): void => {
-    if (ev.target === dialogEl) {
-      setOpen(false);
+    if (!ev || ev.target !== dialogEl || !dialogEl) return;
+    const mouseEv = ev as MouseEvent;
+    if (
+      typeof dialogEl.getBoundingClientRect === 'function' &&
+      typeof mouseEv.clientX === 'number' &&
+      typeof mouseEv.clientY === 'number' &&
+      mouseEv.detail !== 0
+    ) {
+      try {
+        const rect = dialogEl.getBoundingClientRect();
+        if (rect && rect.width > 0 && rect.height > 0) {
+          const inside =
+            mouseEv.clientX >= rect.left &&
+            mouseEv.clientX <= rect.right &&
+            mouseEv.clientY >= rect.top &&
+            mouseEv.clientY <= rect.bottom;
+          if (inside) return;
+        }
+      } catch {
+        // Tolerate stubs.
+      }
     }
+    setOpen(false);
   };
 
   const onDialogCancel = (ev: Event): void => {
-    ev.preventDefault();
+    ev?.preventDefault?.();
     setOpen(false);
+  };
+
+  const onDialogClose = (): void => {
+    if (stopped) return;
+    if (dialogEl?.open) return;
+    safeCall(() => dialogEl?.removeAttribute?.('aria-modal'));
+    if (!open) return;
+    open = false;
+    restorePillFocus();
+    render();
+    dispatchDocEvent(doc, FIELD_GUIDE_EVENT, { open, context: latest, discovered });
   };
 
   if (shouldMount && doc && typeof doc.createElement === 'function') {
     releaseStyle = acquireStyle(doc);
     hostEl = doc.createElement('div');
     hostEl.className = 'aw-fg-host';
+    hostEl.setAttribute?.('data-panel', 'field-guide');
 
     pillBtn = doc.createElement('button');
     pillBtn.type = 'button';
     pillBtn.className = 'aw-fg-pill';
     pillBtn.setAttribute('aria-expanded', 'false');
     pillBtn.setAttribute('aria-haspopup', 'dialog');
+    pillBtn.setAttribute('aria-controls', DIALOG_ID);
     pillBtn.addEventListener('click', () => toggleOpen());
     hostEl.appendChild(pillBtn);
 
     dialogEl = doc.createElement('dialog');
+    dialogEl.id = DIALOG_ID;
     dialogEl.className = 'aw-fg-dialog';
-    dialogEl.setAttribute('aria-label', 'Naturalist and Astrophysics Field Guide');
+    dialogEl.setAttribute('aria-labelledby', TITLE_ID);
+    dialogEl.setAttribute('aria-describedby', SUB_ID);
     dialogEl.addEventListener('click', onDialogClick);
     dialogEl.addEventListener('cancel', onDialogCancel);
+    dialogEl.addEventListener('close', onDialogClose);
 
     const head = doc.createElement('div');
     head.className = 'aw-fg-head';
     const titleWrap = doc.createElement('div');
     const title = doc.createElement('h2');
+    title.id = TITLE_ID;
     title.className = 'aw-fg-title';
     title.textContent = 'Naturalist & Astrophysics Field Guide';
     subEl = doc.createElement('p');
+    subEl.id = SUB_ID;
     subEl.className = 'aw-fg-sub';
     titleWrap.appendChild(title);
     titleWrap.appendChild(subEl);
@@ -850,6 +1011,7 @@ export function attachFieldGuide(
     const closeBtn = doc.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'aw-fg-btn';
+    closeBtn.setAttribute('aria-label', 'Close Field Guide');
     closeBtn.textContent = 'Close';
     closeBtn.addEventListener('click', () => setOpen(false));
     head.appendChild(titleWrap);
@@ -897,6 +1059,19 @@ export function attachFieldGuide(
       btn.addEventListener('click', () => setTab(def.id));
       btn.addEventListener('keydown', (ev) => {
         const ke = ev as KeyboardEvent;
+        if (
+          ke.defaultPrevented ||
+          ke.repeat ||
+          ke.isComposing ||
+          ke.keyCode === 229 ||
+          ke.altKey ||
+          ke.ctrlKey ||
+          ke.metaKey ||
+          ke.shiftKey ||
+          isEditableKeyTarget(ke, doc)
+        ) {
+          return;
+        }
         if (ke.code !== 'ArrowRight' && ke.code !== 'ArrowLeft') return;
         ke.preventDefault();
         const delta = ke.code === 'ArrowRight' ? 1 : -1;
@@ -1009,23 +1184,18 @@ export function attachFieldGuide(
     parent?.appendChild(dialogEl);
   }
 
+  const guardDoc = makeModalGuardDoc(doc, () => dialogEl);
   const onWindowKeyDown = (ev: Event): void => {
     if (stopped) return;
     const keyEv = ev as KeyboardEvent;
-    if (keyEv.code === 'Escape' && open) {
-      // Yield if another modal dialog sits above ours.
-      const otherModal =
-        typeof doc?.querySelectorAll === 'function'
-          ? Array.from(doc.querySelectorAll('dialog[open]')).some((d) => d !== dialogEl)
-          : false;
-      if (!otherModal) {
+    if (open && (keyEv.code === 'Escape' || keyEv.key === 'Escape')) {
+      if (shouldHandlePanelEscape(keyEv, guardDoc)) {
         keyEv.preventDefault?.();
         setOpen(false);
       }
       return;
     }
     if (!shouldToggleFieldGuide(keyEv, doc)) return;
-    if (hasOpenModalDialog(doc ?? undefined)) return;
     keyEv.preventDefault?.();
     toggleOpen();
   };
@@ -1094,6 +1264,8 @@ export function attachFieldGuide(
       safeCall(() => doc?.removeEventListener?.(FIELD_GUIDE_WEATHER_EVENT, onWeather));
       safeCall(() => dialogEl?.removeEventListener?.('click', onDialogClick));
       safeCall(() => dialogEl?.removeEventListener?.('cancel', onDialogCancel));
+      safeCall(() => dialogEl?.removeEventListener?.('close', onDialogClose));
+      safeCall(() => dialogEl?.removeAttribute?.('aria-modal'));
       safeCall(() => {
         if (dialogEl?.open && typeof dialogEl.close === 'function') dialogEl.close();
       });

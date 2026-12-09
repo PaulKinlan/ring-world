@@ -314,5 +314,29 @@ describe('field-guide (?flags=field-guide)', () => {
     expect(FIELD_GUIDE_CSS).not.toMatch(/\.aw-ui\s*\[hidden\]/);
     expect(FIELD_GUIDE_CSS).toContain('body:has(.aw-ui.aw-clean)');
     expect(FIELD_GUIDE_CSS).toContain('@media (forced-colors: active)');
+
+    const fcIdx = FIELD_GUIDE_CSS.indexOf('@media (forced-colors: active)');
+    const fcBlock = FIELD_GUIDE_CSS.slice(fcIdx);
+    expect(fcBlock).toContain('Canvas');
+    expect(fcBlock).toContain('CanvasText');
+    expect(fcBlock).toContain('ButtonFace');
+    expect(fcBlock).toContain('ButtonText');
+    expect(fcBlock).toContain('Highlight');
+    expect(fcBlock).toContain('HighlightText');
+    expect(fcBlock).toContain('.aw-fg-pill:focus-visible');
+    expect(fcBlock).toContain('.aw-fg-tab[aria-selected="true"]');
+    expect(fcBlock).not.toMatch(/#[0-9a-f]{3,8}\b/i);
+    expect(fcBlock).not.toMatch(/\brgba?\s*\(/i);
+
+    // Key 229 IME & modifier guards on Alt+Shift+3 hotkey
+    expect(
+      shouldToggleFieldGuide({ code: 'Digit3', altKey: true, shiftKey: true, keyCode: 229 }),
+    ).toBe(false);
+    expect(
+      shouldToggleFieldGuide({ code: 'Digit3', altKey: true, shiftKey: true, repeat: true }),
+    ).toBe(false);
+    expect(
+      shouldToggleFieldGuide({ code: 'Digit3', altKey: true, shiftKey: true, ctrlKey: true }),
+    ).toBe(false);
   });
 });

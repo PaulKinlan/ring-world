@@ -44,7 +44,7 @@ function contrastRatio(fgCss: string, bgCss: string): number {
 }
 
 describe('field-guide (Chromium)', () => {
-  it('renders WCAG AA pill & modal dialog, toggles via Alt+Shift+3, closes via capture-phase Escape, and cleans up on stop()', () => {
+  it('renders WCAG AA pill & modal dialog, toggles via Alt+Shift+3, closes via capture-phase Escape, syncs dialog.close(), and cleans up on stop()', async () => {
     localStorage.removeItem(FIELD_GUIDE_STORAGE_KEY);
     const spec = ringSpecFromName('island-three-banded', cylinderPresets.islandThreeBanded).spec;
     const app = {
@@ -115,7 +115,17 @@ describe('field-guide (Chromium)', () => {
         expect(contrastRatio(st.color, st.backgroundColor)).toBeGreaterThanOrEqual(4.5);
       }
 
-      // Keyboard ArrowRight from Biomes switches to Habitat tab cleanly
+      // Keyboard ArrowRight with altKey must NOT switch tabs; unmodified ArrowRight switches to Habitat tab cleanly.
+      biomesTab?.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          code: 'ArrowRight',
+          altKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      expect(ctrl.getTab()).toBe('biomes');
+
       biomesTab?.dispatchEvent(
         new KeyboardEvent('keydown', { code: 'ArrowRight', bubbles: true, cancelable: true }),
       );
@@ -125,10 +135,35 @@ describe('field-guide (Chromium)', () => {
       expect(habitatPanel?.textContent).toContain('Island Three');
       expect(habitatPanel?.textContent).toContain('Land Strip 1/3');
 
-      // Capture-phase Escape closes dialog
-      window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', bubbles: true }));
+      // Capture-phase Escape ignores IME keyCode 229 & modifiers, then closes dialog & clears aria-modal
+      expect(dialog?.getAttribute('aria-modal')).toBe('true');
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          code: 'Escape',
+          key: 'Escape',
+          keyCode: 229,
+          bubbles: true,
+        }),
+      );
+      expect(ctrl.open).toBe(true);
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', { code: 'Escape', key: 'Escape', bubbles: true }),
+      );
       expect(ctrl.open).toBe(false);
       expect(dialog?.open).toBe(false);
+      expect(dialog?.getAttribute('aria-modal')).toBeNull();
+
+      // Native dialog.close() syncs controller state & aria-expanded
+      ctrl.setOpen(true);
+      expect(ctrl.open).toBe(true);
+      const closedP = new Promise<void>((resolve) => {
+        dialog?.addEventListener('close', () => resolve(), { once: true });
+      });
+      dialog?.close();
+      await closedP;
+      expect(ctrl.open).toBe(false);
+      expect(pill?.getAttribute('aria-expanded')).toBe('false');
+      expect(dialog?.getAttribute('aria-modal')).toBeNull();
 
       // Clean View hides the trigger pill
       document.documentElement.classList.add('aw-clean');

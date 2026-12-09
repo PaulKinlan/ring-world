@@ -22,7 +22,7 @@ const REFRESH_MS = 250;
 
 const styleRefCounts = new WeakMap<Document, number>();
 
-const RING_MINIMAP_CSS = `
+export const RING_MINIMAP_CSS = `
 .aw-rm-root {
   position: fixed;
   top: 112px;
@@ -233,6 +233,50 @@ body:has(.aw-ui.aw-clean) .aw-rm-root,
   .aw-rm-bar-marker,
   .aw-rm-svg [data-marker="heading-cone"] {
     transition: none;
+  }
+}
+@media (forced-colors: active) {
+  .aw-rm-trigger {
+    forced-color-adjust: auto;
+    background: ButtonFace;
+    color: ButtonText;
+    border: 1px solid ButtonText;
+    box-shadow: none;
+  }
+  .aw-rm-trigger:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+  .aw-rm-card {
+    forced-color-adjust: auto;
+    background: Canvas;
+    color: CanvasText;
+    border: 1px solid CanvasText;
+    box-shadow: none;
+  }
+  .aw-rm-title,
+  .aw-rm-readout,
+  .aw-rm-bar-labels,
+  .aw-rm-sub,
+  .aw-rm-next-window,
+  .aw-rm-alt,
+  .aw-rm-caption {
+    color: CanvasText;
+  }
+  .aw-rm-mode-badge,
+  .aw-rm-gen,
+  .aw-rm-bar-track,
+  .aw-rm-swatch-land {
+    forced-color-adjust: auto;
+    background: Canvas;
+    color: CanvasText;
+    border: 1px solid CanvasText;
+  }
+  .aw-rm-swatch-window,
+  .aw-rm-bar-marker {
+    forced-color-adjust: auto;
+    background: Highlight;
+    border: 1px solid CanvasText;
   }
 }
 `;
