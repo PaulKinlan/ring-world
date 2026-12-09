@@ -14,20 +14,28 @@ import {
 import { RIM_MARGIN_M } from '../craft/tuning.ts';
 import { getBuildingPartSpec, isValidBuildingPartKind } from './catalog.ts';
 import {
+  BUILDING_AUTHOR_LOCAL,
+  BUILDING_DEFAULT_MAX_OPS,
   BUILDING_GRID_M,
+  BUILDING_MAX_AUTHOR_LEN,
   BUILDING_MAX_PARTS,
   BUILDING_MAX_SLOPE_RAD,
   BUILDING_SHELTER_RADIUS_M,
   BUILDING_SNAPSHOT_VERSION,
   BUILDING_STEP_H_M,
+  type BuildingAuthorKind,
+  type BuildingOp,
   type BuildingPartInstanceBuffer,
   type BuildingPartRecord,
   type BuildingPlaceOutcome,
   type BuildingPlaceRequest,
+  type BuildingRemoveOptions,
+  type BuildingRollbackResult,
   type BuildingSerializedPart,
   type BuildingShelterEvaluation,
   type BuildingSnapshot,
   MAX_BUILDING_PLACE_REACH_M,
+  type ReplayBuildingOpsOptions,
 } from './types.ts';
 import { evaluateEnclosedShelterWasm } from './wasm/index.ts';
 
@@ -39,6 +47,144 @@ function wrapRad(rad: number): number {
 
 const MAX_SAFE_RING_COORD = 1e15;
 const MAX_IMPORT_PART_SCAN = 2048;
+const MAX_IMPORT_OP_SCAN = 4096;
+const FORBIDDEN_AUTHORS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function normalizeAuthorString(author: unknown): string | null {
+  if (typeof author !== 'string') return null;
+  let cleaned = '';
+  for (let i = 0; i < author.length; i++) {
+    const code = author.charCodeAt(i);
+    if (code >= 0x20 && code !== 0x7f) cleaned += author[i];
+  }
+  const trimmed = cleaned.trim().slice(0, BUILDING_MAX_AUTHOR_LEN);
+  if (trimmed.length === 0 || FORBIDDEN_AUTHORS.has(trimmed)) return null;
+  return trimmed;
+}
+
+export function sanitizeBuildingAuthor(author: unknown): string {
+  return normalizeAuthorString(author) ?? BUILDING_AUTHOR_LOCAL;
+}
+
+export function sanitizeBuildingAuthorKind(kind: unknown): BuildingAuthorKind {
+  return kind === 'agent' ? 'agent' : 'human';
+}
+
+function clonePartRecord(p: BuildingPartRecord): BuildingPartRecord {
+  return {
+    id: p.id,
+    kind: p.kind,
+    kindId: p.kindId,
+    pos: { ts0: p.pos.ts0, s: p.pos.s, u: p.pos.u, h: p.pos.h },
+    yawRad: p.yawRad,
+    scaleX: p.scaleX,
+    scaleY: p.scaleY,
+    scaleZ: p.scaleZ,
+    enclosed: p.enclosed,
+    patina: p.patina,
+    seed: p.seed,
+    createdTick: p.createdTick,
+    ...(p.author !== undefined ? { author: p.author } : {}),
+    ...(p.authorKind !== undefined ? { authorKind: p.authorKind } : {}),
+    ...(p.seq !== undefined ? { seq: p.seq } : {}),
+  };
+}
+
+function serializePartRecord(p: BuildingPartRecord): BuildingSerializedPart {
+  return {
+    id: p.id,
+    kind: p.kind,
+    pos: { ts0: p.pos.ts0, s: p.pos.s, u: p.pos.u, h: p.pos.h },
+    yawRad: p.yawRad,
+    scaleX: p.scaleX,
+    scaleY: p.scaleY,
+    scaleZ: p.scaleZ,
+    patina: p.patina,
+    seed: p.seed,
+    createdTick: p.createdTick,
+    ...(p.author !== undefined ? { author: p.author } : {}),
+    ...(p.authorKind !== undefined ? { authorKind: p.authorKind } : {}),
+    ...(p.seq !== undefined ? { seq: p.seq } : {}),
+  };
+}
+
+function cloneBuildingOp(op: BuildingOp): BuildingOp {
+  if (op.kind === 'place') {
+    const p = op.part;
+    return {
+      kind: 'place',
+      seq: op.seq,
+      tick: op.tick,
+      author: op.author,
+      authorKind: op.authorKind,
+      part: {
+        id: p.id,
+        kind: p.kind,
+        pos: { ts0: p.pos.ts0, s: p.pos.s, u: p.pos.u, h: p.pos.h },
+        yawRad: p.yawRad,
+        scaleX: p.scaleX,
+        scaleY: p.scaleY,
+        scaleZ: p.scaleZ,
+        patina: p.patina,
+        seed: p.seed,
+        createdTick: p.createdTick,
+        ...(p.author !== undefined ? { author: p.author } : {}),
+        ...(p.authorKind !== undefined ? { authorKind: p.authorKind } : {}),
+        ...(p.seq !== undefined ? { seq: p.seq } : {}),
+      },
+    };
+  }
+  return {
+    kind: 'remove',
+    seq: op.seq,
+    tick: op.tick,
+    author: op.author,
+    authorKind: op.authorKind,
+    partId: op.partId,
+  };
+}
+
+function recordFromSerialized(part: BuildingSerializedPart): BuildingPartRecord {
+  const spec = getBuildingPartSpec(part.kind);
+  return {
+    id: part.id,
+    kind: part.kind,
+    kindId: spec.kindId,
+    pos: { ts0: part.pos.ts0, s: part.pos.s, u: part.pos.u, h: part.pos.h },
+    yawRad: part.yawRad,
+    scaleX: part.scaleX,
+    scaleY: part.scaleY,
+    scaleZ: part.scaleZ,
+    enclosed: false,
+    patina: part.patina,
+    seed: part.seed,
+    createdTick: part.createdTick,
+    ...(part.author !== undefined ? { author: part.author } : {}),
+    ...(part.authorKind !== undefined ? { authorKind: part.authorKind } : {}),
+    ...(part.seq !== undefined ? { seq: part.seq } : {}),
+  };
+}
+
+function applyOpToParts(target: BuildingPartRecord[], op: BuildingOp, maxParts: number): void {
+  if (op.kind === 'place') {
+    for (let i = 0; i < target.length; i++) {
+      if (target[i]?.id === op.part.id) {
+        target[i] = recordFromSerialized(op.part);
+        return;
+      }
+    }
+    if (target.length < maxParts) {
+      target.push(recordFromSerialized(op.part));
+    }
+    return;
+  }
+  for (let i = 0; i < target.length; i++) {
+    if (target[i]?.id === op.partId) {
+      target.splice(i, 1);
+      return;
+    }
+  }
+}
 
 /** Snaps `pos` onto `BUILDING_GRID_M × BUILDING_STEP_H_M` cleanly across the `ts0 = 0` seam. */
 export function snapBuildingGridPos(
@@ -302,9 +448,63 @@ export function evaluateEnclosedShelterInto(
 
 export class RingBuildingLog {
   readonly parts: BuildingPartRecord[] = [];
+  readonly #ops: BuildingOp[] = [];
+  readonly #baselineParts: BuildingPartRecord[] = [];
   nextId = 1;
+  nextSeq = 1;
   maxParts = BUILDING_MAX_PARTS;
+  maxOps = BUILDING_DEFAULT_MAX_OPS;
   dirty = true;
+
+  get ops(): readonly BuildingOp[] {
+    return this.#ops.map(cloneBuildingOp);
+  }
+
+  opsByAuthor(author: string): readonly BuildingOp[] {
+    const target = normalizeAuthorString(author);
+    if (!target) return [];
+    const out: BuildingOp[] = [];
+    for (let i = 0; i < this.#ops.length; i++) {
+      const op = this.#ops[i];
+      if (op && op.author === target) out.push(cloneBuildingOp(op));
+    }
+    return out;
+  }
+
+  partsByAuthor(author: string): readonly BuildingPartRecord[] {
+    const target = normalizeAuthorString(author);
+    if (!target) return [];
+    const out: BuildingPartRecord[] = [];
+    for (let i = 0; i < this.parts.length; i++) {
+      const part = this.parts[i];
+      if (part && (part.author ?? BUILDING_AUTHOR_LOCAL) === target) {
+        out.push(part);
+      }
+    }
+    return out;
+  }
+
+  #resolvedMaxParts(): number {
+    return Number.isFinite(this.maxParts) && this.maxParts > 0
+      ? Math.trunc(this.maxParts)
+      : BUILDING_MAX_PARTS;
+  }
+
+  #resolvedMaxOps(): number {
+    return Number.isFinite(this.maxOps) && this.maxOps >= 1
+      ? Math.trunc(this.maxOps)
+      : BUILDING_DEFAULT_MAX_OPS;
+  }
+
+  #pushOp(op: BuildingOp): void {
+    this.#ops.push(op);
+    const cap = this.#resolvedMaxOps();
+    const maxParts = this.#resolvedMaxParts();
+    while (this.#ops.length > cap) {
+      const evicted = this.#ops.shift();
+      if (evicted) applyOpToParts(this.#baselineParts, evicted, maxParts);
+    }
+  }
 
   place(
     req: BuildingPlaceRequest,
@@ -424,11 +624,21 @@ export class RingBuildingLog {
     ) {
       throw new RangeError('sim/building: part id space exhausted');
     }
+    if (
+      !Number.isSafeInteger(this.nextSeq) ||
+      this.nextSeq < 1 ||
+      this.nextSeq >= Number.MAX_SAFE_INTEGER
+    ) {
+      throw new RangeError('sim/building: op sequence space exhausted');
+    }
     const seed =
       req.seed !== undefined && Number.isFinite(req.seed)
         ? req.seed >>> 0
         : (this.nextId * 2654435761) >>> 0;
     const safeCreatedTick = Number.isFinite(currentTick) ? Math.max(0, Math.trunc(currentTick)) : 0;
+    const author = sanitizeBuildingAuthor(req.author);
+    const authorKind = sanitizeBuildingAuthorKind(req.authorKind);
+    const seq = this.nextSeq++;
 
     const record: BuildingPartRecord = {
       id: this.nextId++,
@@ -443,28 +653,141 @@ export class RingBuildingLog {
       patina: 0,
       seed,
       createdTick: safeCreatedTick,
+      author,
+      authorKind,
+      seq,
     };
     this.parts.push(record);
+    this.#pushOp({
+      kind: 'place',
+      seq,
+      tick: safeCreatedTick,
+      author,
+      authorKind,
+      part: serializePartRecord(record),
+    });
     this.dirty = true;
     return { placed: true, reason: 'ok', part: record };
   }
 
   clear(): void {
     this.parts.length = 0;
+    this.#ops.length = 0;
+    this.#baselineParts.length = 0;
     this.nextId = 1;
+    this.nextSeq = 1;
     this.dirty = true;
   }
 
-  remove(partId: number): boolean {
+  remove(partId: number, opts?: BuildingRemoveOptions): boolean {
     if (!Number.isSafeInteger(partId) || partId < 1) return false;
     for (let i = 0; i < this.parts.length; i++) {
       if (this.parts[i]?.id === partId) {
+        if (
+          !Number.isSafeInteger(this.nextSeq) ||
+          this.nextSeq < 1 ||
+          this.nextSeq >= Number.MAX_SAFE_INTEGER
+        ) {
+          throw new RangeError('sim/building: op sequence space exhausted');
+        }
         this.parts.splice(i, 1);
+        const author = sanitizeBuildingAuthor(opts?.author);
+        const authorKind = sanitizeBuildingAuthorKind(opts?.authorKind);
+        const tick =
+          opts?.tick !== undefined && Number.isFinite(opts.tick)
+            ? Math.max(0, Math.trunc(opts.tick))
+            : 0;
+        this.#pushOp({
+          kind: 'remove',
+          seq: this.nextSeq++,
+          tick,
+          author,
+          authorKind,
+          partId,
+        });
         this.dirty = true;
         return true;
       }
     }
     return false;
+  }
+
+  /**
+   * Removes every building op and part attributed to `author` (both active op-log entries and
+   * compacted/legacy baseline parts), then deterministically replays surviving ops so any parts
+   * from other authors that `author` had removed are restored (design 22 moderator rollback).
+   */
+  rollbackByAuthor(author: string): BuildingRollbackResult {
+    const target = normalizeAuthorString(author);
+    if (!target) {
+      return { author: '', removedOps: 0, removedParts: 0, restoredParts: 0 };
+    }
+
+    const prevIds = new Set<number>();
+    for (let i = 0; i < this.parts.length; i++) {
+      const p = this.parts[i];
+      if (p) prevIds.add(p.id);
+    }
+
+    let baselineRemoved = 0;
+    for (let i = this.#baselineParts.length - 1; i >= 0; i--) {
+      const p = this.#baselineParts[i];
+      if (p && (p.author ?? BUILDING_AUTHOR_LOCAL) === target) {
+        this.#baselineParts.splice(i, 1);
+        baselineRemoved++;
+      }
+    }
+
+    let removedOps = 0;
+    const survivingOps: BuildingOp[] = [];
+    for (let i = 0; i < this.#ops.length; i++) {
+      const op = this.#ops[i];
+      if (!op) continue;
+      if (op.author === target) {
+        removedOps++;
+      } else {
+        survivingOps.push(op);
+      }
+    }
+    this.#ops.length = 0;
+    for (let i = 0; i < survivingOps.length; i++) {
+      this.#ops.push(survivingOps[i] as BuildingOp);
+    }
+
+    if (removedOps === 0 && baselineRemoved === 0) {
+      return { author: target, removedOps: 0, removedParts: 0, restoredParts: 0 };
+    }
+
+    const maxParts = this.#resolvedMaxParts();
+    const rebuilt: BuildingPartRecord[] = [];
+    for (let i = 0; i < this.#baselineParts.length && rebuilt.length < maxParts; i++) {
+      rebuilt.push(clonePartRecord(this.#baselineParts[i] as BuildingPartRecord));
+    }
+    for (let i = 0; i < this.#ops.length; i++) {
+      applyOpToParts(rebuilt, this.#ops[i] as BuildingOp, maxParts);
+    }
+
+    const nextIds = new Set<number>();
+    for (let i = 0; i < rebuilt.length; i++) {
+      const p = rebuilt[i];
+      if (p) nextIds.add(p.id);
+    }
+
+    let removedParts = 0;
+    for (const id of prevIds) {
+      if (!nextIds.has(id)) removedParts++;
+    }
+    let restoredParts = 0;
+    for (const id of nextIds) {
+      if (!prevIds.has(id)) restoredParts++;
+    }
+
+    this.parts.length = 0;
+    for (let i = 0; i < rebuilt.length; i++) {
+      this.parts.push(rebuilt[i] as BuildingPartRecord);
+    }
+    this.dirty = true;
+    return { author: target, removedOps, removedParts, restoredParts };
   }
 
   syncToBuffer(
@@ -501,21 +824,15 @@ export class RingBuildingLog {
   exportSnapshot(): BuildingSnapshot {
     const out: BuildingSerializedPart[] = new Array(this.parts.length);
     for (let i = 0; i < this.parts.length; i++) {
-      const p = this.parts[i] as BuildingPartRecord;
-      out[i] = {
-        id: p.id,
-        kind: p.kind,
-        pos: { ts0: p.pos.ts0, s: p.pos.s, u: p.pos.u, h: p.pos.h },
-        yawRad: p.yawRad,
-        scaleX: p.scaleX,
-        scaleY: p.scaleY,
-        scaleZ: p.scaleZ,
-        patina: p.patina,
-        seed: p.seed,
-        createdTick: p.createdTick,
-      };
+      out[i] = serializePartRecord(this.parts[i] as BuildingPartRecord);
     }
-    return { v: BUILDING_SNAPSHOT_VERSION, nextId: this.nextId, parts: out };
+    return {
+      v: BUILDING_SNAPSHOT_VERSION,
+      nextId: this.nextId,
+      parts: out,
+      nextSeq: this.nextSeq,
+      ops: this.#ops.map(cloneBuildingOp),
+    };
   }
 
   importSnapshot(raw: unknown, circumferenceM: number, maxAbsUM?: number): boolean {
@@ -525,13 +842,11 @@ export class RingBuildingLog {
     const snap = raw as Partial<BuildingSnapshot>;
     if (snap.v !== BUILDING_SNAPSHOT_VERSION || !Array.isArray(snap.parts)) return false;
 
-    const maxAllowed =
-      Number.isFinite(this.maxParts) && this.maxParts > 0
-        ? Math.trunc(this.maxParts)
-        : BUILDING_MAX_PARTS;
+    const maxAllowed = this.#resolvedMaxParts();
     const scanLimit = Math.min(snap.parts.length, Math.max(maxAllowed * 4, MAX_IMPORT_PART_SCAN));
     const imported: BuildingPartRecord[] = [];
     let maxId = 0;
+    let maxSeq = 0;
     const seenIds = new Set<number>();
     for (let i = 0; i < scanLimit && imported.length < maxAllowed; i++) {
       const rawPart = snap.parts[i] as Partial<BuildingSerializedPart> | undefined;
@@ -562,6 +877,15 @@ export class RingBuildingLog {
       seenIds.add(id);
       if (id > maxId) maxId = id;
       const spec = getBuildingPartSpec(rawPart.kind);
+      const partAuthor =
+        rawPart.author !== undefined ? sanitizeBuildingAuthor(rawPart.author) : undefined;
+      const partAuthorKind =
+        rawPart.authorKind !== undefined
+          ? sanitizeBuildingAuthorKind(rawPart.authorKind)
+          : undefined;
+      const partSeq =
+        typeof rawPart.seq === 'number' && isValidPartId(rawPart.seq) ? rawPart.seq : undefined;
+      if (partSeq !== undefined && partSeq > maxSeq) maxSeq = partSeq;
       imported.push({
         id,
         kind: rawPart.kind,
@@ -602,12 +926,167 @@ export class RingBuildingLog {
           typeof rawPart.createdTick === 'number' && Number.isFinite(rawPart.createdTick)
             ? Math.max(0, Math.trunc(rawPart.createdTick))
             : 0,
+        ...(partAuthor !== undefined ? { author: partAuthor } : {}),
+        ...(partAuthorKind !== undefined ? { authorKind: partAuthorKind } : {}),
+        ...(partSeq !== undefined ? { seq: partSeq } : {}),
       });
     }
+
+    // Validate optional op-log tail against imported parts so tampered ops can never resurrect
+    // out-of-bounds or phantom parts that are absent from `snap.parts`.
+    const validatedOps: BuildingOp[] = [];
+    const placedInOps = new Set<number>();
+    let opsValid = Array.isArray(snap.ops) && snap.ops.length > 0;
+    if (opsValid && Array.isArray(snap.ops)) {
+      const opCap = this.#resolvedMaxOps();
+      const opScan = Math.min(snap.ops.length, MAX_IMPORT_OP_SCAN);
+      const seenSeq = new Set<number>();
+      let prevSeq = 0;
+      for (let i = 0; i < opScan; i++) {
+        const rawOp = snap.ops[i] as Partial<BuildingOp> | undefined;
+        if (!rawOp || typeof rawOp !== 'object') {
+          opsValid = false;
+          break;
+        }
+        const seq = rawOp.seq;
+        if (typeof seq !== 'number' || !isValidPartId(seq) || seenSeq.has(seq) || seq <= prevSeq) {
+          opsValid = false;
+          break;
+        }
+        seenSeq.add(seq);
+        prevSeq = seq;
+        if (seq > maxSeq) maxSeq = seq;
+        const tick =
+          typeof rawOp.tick === 'number' && Number.isFinite(rawOp.tick)
+            ? Math.max(0, Math.trunc(rawOp.tick))
+            : 0;
+        const author = sanitizeBuildingAuthor(rawOp.author);
+        const authorKind = sanitizeBuildingAuthorKind(rawOp.authorKind);
+
+        if (rawOp.kind === 'place') {
+          const rp = rawOp.part as Partial<BuildingSerializedPart> | undefined;
+          if (
+            !rp ||
+            typeof rp !== 'object' ||
+            !isValidPartId(rp.id) ||
+            !isValidBuildingPartKind(rp.kind) ||
+            !isPosFinite(rp.pos)
+          ) {
+            opsValid = false;
+            break;
+          }
+          const pos = normalisePos(
+            { ts0: rp.pos.ts0, s: rp.pos.s, u: rp.pos.u, h: rp.pos.h },
+            circumferenceM,
+          );
+          if (!isPosFinite(pos) || (maxAbsUM !== undefined && Math.abs(pos.u) > maxAbsUM)) {
+            opsValid = false;
+            break;
+          }
+          placedInOps.add(rp.id);
+          if (rp.id > maxId) maxId = rp.id;
+          validatedOps.push({
+            kind: 'place',
+            seq,
+            tick,
+            author,
+            authorKind,
+            part: {
+              id: rp.id,
+              kind: rp.kind,
+              pos,
+              yawRad:
+                typeof rp.yawRad === 'number' && Number.isFinite(rp.yawRad)
+                  ? wrapRad(rp.yawRad)
+                  : 0,
+              scaleX:
+                typeof rp.scaleX === 'number' && Number.isFinite(rp.scaleX) && rp.scaleX > 0
+                  ? Math.min(4, Math.max(0.25, rp.scaleX))
+                  : 1,
+              scaleY:
+                typeof rp.scaleY === 'number' && Number.isFinite(rp.scaleY) && rp.scaleY > 0
+                  ? Math.min(4, Math.max(0.25, rp.scaleY))
+                  : 1,
+              scaleZ:
+                typeof rp.scaleZ === 'number' && Number.isFinite(rp.scaleZ) && rp.scaleZ > 0
+                  ? Math.min(4, Math.max(0.25, rp.scaleZ))
+                  : 1,
+              patina:
+                typeof rp.patina === 'number' && Number.isFinite(rp.patina)
+                  ? Math.max(0, Math.min(1, rp.patina))
+                  : 0,
+              seed: typeof rp.seed === 'number' && Number.isFinite(rp.seed) ? rp.seed >>> 0 : rp.id,
+              createdTick:
+                typeof rp.createdTick === 'number' && Number.isFinite(rp.createdTick)
+                  ? Math.max(0, Math.trunc(rp.createdTick))
+                  : tick,
+              author,
+              authorKind,
+              seq,
+            },
+          });
+        } else if (rawOp.kind === 'remove') {
+          if (!isValidPartId(rawOp.partId)) {
+            opsValid = false;
+            break;
+          }
+          validatedOps.push({
+            kind: 'remove',
+            seq,
+            tick,
+            author,
+            authorKind,
+            partId: rawOp.partId,
+          });
+        } else {
+          opsValid = false;
+          break;
+        }
+      }
+      if (snap.ops.length > opCap) {
+        opsValid = false;
+      }
+    }
+
+    let acceptedBaseline: BuildingPartRecord[] = [];
+    let acceptedOps: BuildingOp[] = [];
+    if (opsValid) {
+      const candidateBaseline: BuildingPartRecord[] = [];
+      for (let i = 0; i < imported.length; i++) {
+        const p = imported[i] as BuildingPartRecord;
+        if (!placedInOps.has(p.id)) candidateBaseline.push(clonePartRecord(p));
+      }
+      const checkParts: BuildingPartRecord[] = candidateBaseline.map(clonePartRecord);
+      for (let i = 0; i < validatedOps.length; i++) {
+        applyOpToParts(checkParts, validatedOps[i] as BuildingOp, maxAllowed);
+      }
+      const matchesImported =
+        checkParts.length === imported.length && checkParts.every((cp) => seenIds.has(cp.id));
+      if (matchesImported) {
+        acceptedBaseline = candidateBaseline;
+        acceptedOps = validatedOps;
+      } else {
+        acceptedBaseline = imported.map(clonePartRecord);
+        acceptedOps = [];
+      }
+    } else {
+      acceptedBaseline = imported.map(clonePartRecord);
+      acceptedOps = [];
+    }
+
     const fallbackNext = isValidPartId(maxId + 1) ? maxId + 1 : Number.MAX_SAFE_INTEGER;
+    const fallbackNextSeq = isValidPartId(maxSeq + 1) ? maxSeq + 1 : Number.MAX_SAFE_INTEGER;
     this.parts.length = 0;
     for (let i = 0; i < imported.length; i++) {
       this.parts.push(imported[i] as BuildingPartRecord);
+    }
+    this.#baselineParts.length = 0;
+    for (let i = 0; i < acceptedBaseline.length; i++) {
+      this.#baselineParts.push(acceptedBaseline[i] as BuildingPartRecord);
+    }
+    this.#ops.length = 0;
+    for (let i = 0; i < acceptedOps.length; i++) {
+      this.#ops.push(acceptedOps[i] as BuildingOp);
     }
     this.nextId =
       typeof snap.nextId === 'number' &&
@@ -616,9 +1095,114 @@ export class RingBuildingLog {
       snap.nextId < Number.MAX_SAFE_INTEGER
         ? snap.nextId
         : fallbackNext;
+    this.nextSeq =
+      typeof snap.nextSeq === 'number' &&
+      Number.isSafeInteger(snap.nextSeq) &&
+      snap.nextSeq > maxSeq &&
+      snap.nextSeq < Number.MAX_SAFE_INTEGER
+        ? snap.nextSeq
+        : fallbackNextSeq;
     this.dirty = true;
     return true;
   }
+}
+
+/**
+ * Replays a deterministic sequence of `BuildingOp`s into a fresh array of `BuildingPartRecord`s
+ * without mutating live world state (supports `excludeAuthor` for offline moderation replay).
+ */
+export function replayBuildingOps(
+  ops: readonly BuildingOp[],
+  circumferenceM: number,
+  opts: ReplayBuildingOpsOptions = {},
+): BuildingPartRecord[] {
+  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return [];
+  const maxParts =
+    opts.maxParts !== undefined && Number.isFinite(opts.maxParts) && opts.maxParts > 0
+      ? Math.trunc(opts.maxParts)
+      : BUILDING_MAX_PARTS;
+  const maxAbsUM =
+    opts.maxAbsUM !== undefined && Number.isFinite(opts.maxAbsUM) && opts.maxAbsUM > 0
+      ? opts.maxAbsUM
+      : undefined;
+  const exclude =
+    opts.excludeAuthor !== undefined ? normalizeAuthorString(opts.excludeAuthor) : null;
+
+  const out: BuildingPartRecord[] = [];
+  if (Array.isArray(opts.baseline)) {
+    for (let i = 0; i < opts.baseline.length && out.length < maxParts; i++) {
+      const bp = opts.baseline[i];
+      if (
+        !bp ||
+        typeof bp !== 'object' ||
+        !isValidPartId(bp.id) ||
+        !isValidBuildingPartKind(bp.kind)
+      ) {
+        continue;
+      }
+      const author = sanitizeBuildingAuthor(bp.author);
+      if (exclude !== null && author === exclude) continue;
+      if (!isPosFinite(bp.pos)) continue;
+      const pos = normalisePos(
+        { ts0: bp.pos.ts0, s: bp.pos.s, u: bp.pos.u, h: bp.pos.h },
+        circumferenceM,
+      );
+      if (!isPosFinite(pos) || (maxAbsUM !== undefined && Math.abs(pos.u) > maxAbsUM)) continue;
+      out.push(
+        recordFromSerialized({
+          ...bp,
+          pos,
+          author,
+          authorKind: sanitizeBuildingAuthorKind(bp.authorKind),
+        }),
+      );
+    }
+  }
+
+  if (!Array.isArray(ops)) return out;
+  for (let i = 0; i < ops.length; i++) {
+    const op = ops[i];
+    if (!op || typeof op !== 'object') continue;
+    const author = sanitizeBuildingAuthor(op.author);
+    if (exclude !== null && author === exclude) continue;
+    if (op.kind === 'place') {
+      const rp = op.part;
+      if (
+        !rp ||
+        typeof rp !== 'object' ||
+        !isValidPartId(rp.id) ||
+        !isValidBuildingPartKind(rp.kind) ||
+        !isPosFinite(rp.pos)
+      ) {
+        continue;
+      }
+      const pos = normalisePos(
+        { ts0: rp.pos.ts0, s: rp.pos.s, u: rp.pos.u, h: rp.pos.h },
+        circumferenceM,
+      );
+      if (!isPosFinite(pos) || (maxAbsUM !== undefined && Math.abs(pos.u) > maxAbsUM)) continue;
+      applyOpToParts(
+        out,
+        {
+          kind: 'place',
+          seq: op.seq,
+          tick: op.tick,
+          author,
+          authorKind: sanitizeBuildingAuthorKind(op.authorKind),
+          part: {
+            ...rp,
+            pos,
+            author,
+            authorKind: sanitizeBuildingAuthorKind(op.authorKind),
+          },
+        },
+        maxParts,
+      );
+    } else if (op.kind === 'remove' && isValidPartId(op.partId)) {
+      applyOpToParts(out, op, maxParts);
+    }
+  }
+  return out;
 }
 
 export function tilesForCircumference(circumferenceM: number): number {

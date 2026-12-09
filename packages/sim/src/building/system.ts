@@ -13,6 +13,8 @@ import {
   type BuildingPartInstanceBuffer,
   type BuildingPlaceOutcome,
   type BuildingPlaceRequest,
+  type BuildingRemoveOptions,
+  type BuildingRollbackResult,
   type BuildingSnapshot,
   type BuildingStateSnapshot,
 } from './types.ts';
@@ -142,17 +144,52 @@ export function placeWorldBuildingPart(
 }
 
 /** Removes an existing placed part by ID and refreshes shelter evaluation. */
-export function removeWorldBuildingPart(world: World, partId: number): boolean {
+export function removeWorldBuildingPart(
+  world: World,
+  partId: number,
+  opts?: BuildingRemoveOptions,
+): boolean {
   const rt = getOrCreateRuntime(world);
   syncRing(world, rt);
   if (!buildingEnabled(world)) return false;
-  const ok = rt.log.remove(partId);
+  const ok = rt.log.remove(partId, {
+    author: opts?.author,
+    authorKind: opts?.authorKind,
+    tick: opts?.tick ?? world.tick,
+  });
   if (ok && world.ring) {
     rt.log.syncToBuffer(rt.parts, world.tick, world.ring.circumferenceM, rt.state.enclosedShelter);
     rt.state.count = rt.parts.count;
     obs.event('building.remove', { partId, count: rt.state.count });
   }
   return ok;
+}
+
+/**
+ * Rolls back every building op and part attributed to `author` on `world`, restoring any
+ * parts from other authors that `author` removed and refreshing SoA + shelter state (design 22).
+ */
+export function rollbackWorldBuildingByAuthor(
+  world: World,
+  author: string,
+): BuildingRollbackResult {
+  const rt = getOrCreateRuntime(world);
+  syncRing(world, rt);
+  if (!buildingEnabled(world)) {
+    return { author: '', removedOps: 0, removedParts: 0, restoredParts: 0 };
+  }
+  const res = rt.log.rollbackByAuthor(author);
+  if ((res.removedOps > 0 || res.removedParts > 0 || res.restoredParts > 0) && world.ring) {
+    rt.log.syncToBuffer(rt.parts, world.tick, world.ring.circumferenceM, rt.state.enclosedShelter);
+    rt.state.count = rt.parts.count;
+    obs.event('building.rollbackAuthor', {
+      removedOps: res.removedOps,
+      removedParts: res.removedParts,
+      restoredParts: res.restoredParts,
+      count: rt.state.count,
+    });
+  }
+  return res;
 }
 
 export function exportWorldBuildingSnapshot(world: World): BuildingSnapshot {

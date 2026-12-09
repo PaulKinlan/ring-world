@@ -11,7 +11,9 @@ import { defaultGroundForRing, isFullRingSpec, setPlayerGround } from '../player
 import { sharedRingContext } from '../water/state.ts';
 import {
   commitStagedDigSnapshot,
+  type DigAuthorKind,
   type DigEditEntry,
+  type DigRollbackResult,
   type DigSnapshot,
   type DigUndoResult,
   exportDigSnapshot,
@@ -44,6 +46,10 @@ export interface ApplyDigOptions {
   readonly ignoreCadence?: boolean;
   /** Include 6 face-adjacent ghost-apron neighbour chunks in dirty notifications (default true). */
   readonly includeGhostNeighbours?: boolean;
+  /** Author identifier recorded on the resulting edit entry (defaults to `'local'`). */
+  readonly author?: string;
+  /** Whether the edit author is a `'human'` player or an `'agent'` explorer (defaults to `'human'`). */
+  readonly authorKind?: DigAuthorKind;
 }
 
 export interface ApplyDigOutcome {
@@ -224,7 +230,10 @@ function applyDigOpInternal(
 
   const t0 = performance.now();
   const safeTick = Number.isFinite(world.tick) ? world.tick : 0;
-  const { entry, result } = rt.log.applyEdit(ctx, store, safeOp, safeTick);
+  const { entry, result } = rt.log.applyEdit(ctx, store, safeOp, safeTick, {
+    author: opts.author,
+    authorKind: opts.authorKind,
+  });
   applyHist.add(performance.now() - t0);
 
   if (!entry) {
@@ -346,6 +355,42 @@ export function undoWorldDig(
   }
   syncPlayerGround(world);
   return { ...undone, dirtyChunks };
+}
+
+/**
+ * Rolls back every logged dig edit authored by `author` on `world`, preserving and replaying
+ * all other authors' later edits cleanly and syncing player ground + dirty chunks (design 22).
+ */
+export function rollbackWorldDigByAuthor(
+  world: World,
+  author: string,
+): (DigRollbackResult & { dirtyChunks: readonly VolumeChunkKey[] }) | null {
+  if (!diggingEnabled(world) || !world.ring || !isFullRingSpec(world.ring)) return null;
+  const rt = peekDiggingState(world);
+  if (!rt) return null;
+  if (rt.ring !== world.ring) {
+    resetDiggingVolume(rt, world.ring);
+    if (rt.attachedGround !== null) {
+      setPlayerGround(world, null);
+      rt.attachedGround = null;
+    }
+    return null;
+  }
+  if (!rt.store) return null;
+
+  const ctx = sharedRingContext(world.ring);
+  const res = rt.log.rollbackByAuthor(ctx, rt.store, author);
+  if (res.removedCount === 0) {
+    return { ...res, dirtyChunks: [] };
+  }
+
+  obs.count('dig.rollbackAuthor', res.removedCount);
+  const dirtyChunks = recordDirtyChunks(rt, ctx, res.touched, true);
+  if (dirtyChunks.length > 0) {
+    obs.count('dig.dirtyChunks', dirtyChunks.length);
+  }
+  syncPlayerGround(world);
+  return { ...res, dirtyChunks };
 }
 
 /** Exports `world`'s edited chunks as a deterministic snapshot (empty snapshot if untouched). */
