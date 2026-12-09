@@ -17,6 +17,7 @@ export const DEFAULT_WS_MAX_QUEUED = 64;
 /** Structural WebSocket subset compatible with both DOM `WebSocket` and Cloudflare `workerd`. */
 export interface WebSocketLike {
   readonly readyState: number;
+  binaryType?: string;
   send(data: string | ArrayBuffer | ArrayBufferView): void;
   close?(code?: number, reason?: string): void;
   /** Cloudflare `workerd` server-side `WebSocketPair` method. */
@@ -105,6 +106,15 @@ export class WebSocketPort implements PortLike {
     if (opts.acceptSocket && typeof ws.accept === 'function') {
       ws.accept();
     }
+    // DOM `WebSocket` defaults to `'blob'`; switch to `'arraybuffer'` so binary pose frames
+    // arrive synchronously without async Blob decoding.
+    if ('binaryType' in ws && ws.binaryType !== 'arraybuffer') {
+      try {
+        ws.binaryType = 'arraybuffer';
+      } catch {
+        // Ignore read-only binaryType implementations.
+      }
+    }
 
     ws.addEventListener?.('open', this.#handleOpen);
     ws.addEventListener?.('message', this.#handleMessage);
@@ -168,7 +178,9 @@ export class WebSocketPort implements PortLike {
           `WebSocketPort: outbound connect queue full (${this.#maxQueued} frames)`,
         );
       }
-      this.#queue.push(wirePayload);
+      // Copy queued binary payloads so callers reusing a zero-alloc scratch `Uint8Array`
+      // cannot alias frames waiting for the socket to open.
+      this.#queue.push(wirePayload instanceof Uint8Array ? wirePayload.slice() : wirePayload);
       return;
     }
 

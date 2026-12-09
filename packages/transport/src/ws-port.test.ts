@@ -15,6 +15,7 @@ import {
 
 class MockWebSocket implements WebSocketLike {
   readyState: number;
+  binaryType = 'blob';
   accepted = false;
   closedCode: number | undefined;
   closedReason: string | undefined;
@@ -150,7 +151,10 @@ describe('WebSocketPort adapter', () => {
       vzMps: 0,
     });
 
+    expect(client.binaryType).toBe('arraybuffer');
     clientPort.postMessage(poseBytes);
+    // Mutating the caller's scratch buffer after queueing must not corrupt the queued binary frame.
+    poseBytes.fill(0);
     expect(clientPort.queued).toBe(1);
     expect(binaryReceived.length).toBe(0);
 
