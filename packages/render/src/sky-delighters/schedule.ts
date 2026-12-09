@@ -49,6 +49,10 @@ export interface MeteorSlot {
 
 export interface CoronaParams {
   strength: number;
+  /** Burnt-orange diamond-ring diffraction flare envelope in `[0, 1]`, peaking at plate-edge contact. */
+  diamondFlare: number;
+  /** Shadow-square contact side along local `s`: `+1` at dusk ingress, `-1` at dawn egress. */
+  edgeSign: number;
   starX: number;
   starY: number;
   starZ: number;
@@ -148,6 +152,8 @@ export function createArchStormPool(): ArchStormSlot[] {
 export function createCoronaParams(): CoronaParams {
   return {
     strength: 0,
+    diamondFlare: 0,
+    edgeSign: 1,
     starX: 0,
     starY: 0,
     starZ: 1,
@@ -320,35 +326,57 @@ export function evaluateMeteorsInto(
 }
 
 /**
- * Computes smoothed shadow-plate diamond-ring solar corona parameters during partial occultation.
- * Strictly zero outside `shadow-squares` rings or when the star is fully lit or fully blocked,
- * and varies smoothly with `sunVisible` (far below the WCAG 3 Hz flash threshold).
+ * Resolves the shadow-square occultation edge sign from local day fraction in `[0, 1)`:
+ * - `dayFrac >= 0.5` (dusk / ingress): plate enters from `-s` toward `+s`, leaving the final
+ *   exposed crescent & diamond-ring diffraction flare on the `+s` (spinward, `+1`) limb.
+ * - `dayFrac < 0.5` (dawn / egress): plate exits toward `+s`, exposing the emerging crescent &
+ *   diamond-ring diffraction flare on the `-s` (antispinward, `-1`) limb.
+ */
+export function eclipseEdgeSignFromDayFraction(dayFrac: number): 1 | -1 {
+  if (!Number.isFinite(dayFrac)) return 1;
+  return dayFrac < 0.5 ? -1 : 1;
+}
+
+/**
+ * Computes smoothed shadow-plate diamond-ring solar corona & penumbra parameters during partial
+ * occultation. Strictly zero outside `shadow-squares` rings or when the star is fully lit or
+ * deeply occluded, and varies smoothly with `sunVisible` (far below the WCAG 3 Hz flash threshold).
  */
 export function evaluateCoronaInto(
   ring: RingSpec,
   localLight: LightQuerySample,
   out: CoronaParams,
+  eclipseEdgeSign = 1,
 ): number {
+  const edgeSign = Number.isFinite(eclipseEdgeSign) && eclipseEdgeSign < 0 ? -1 : 1;
+  out.edgeSign = edgeSign;
   if (ring.light.kind !== 'squares' || !Number.isFinite(localLight.sunVisible)) {
     out.strength = 0;
+    out.diamondFlare = 0;
     out.r = 0;
     out.g = 0;
     out.b = 0;
     return 0;
   }
   const vis = clamp(localLight.sunVisible, 0, 1);
-  // Smooth bell curve peaking around sunVisible ~ 0.18 (diamond-ring moment right at plate edge),
-  // vanishing smoothly to 0 in both deep eclipse (<= 0.005) and full sun (>= 0.96).
+  // Smooth coronal penumbra bell peaking around sunVisible ~ 0.14..0.24, vanishing smoothly to 0
+  // in both deep eclipse (<= 0.005) and full sun (>= 0.96).
   const rise = smoothstep(0.005, 0.14, vis);
   const fall = 1 - smoothstep(0.24, 0.96, vis);
   const strength = rise * fall;
   if (strength <= 0.001) {
     out.strength = 0;
+    out.diamondFlare = 0;
     out.r = 0;
     out.g = 0;
     out.b = 0;
     return 0;
   }
+  // Burnt-orange diamond-ring diffraction flare peaks cleanly right at plate-edge grazing contact
+  // (sunVisible ~ 0.075..0.16) and decays smoothly as the star disc uncovers (0 above 0.52).
+  const flareRise = smoothstep(0.006, 0.075, vis);
+  const flareFall = 1 - smoothstep(0.16, 0.52, vis);
+  const diamondFlare = clamp(flareRise * flareFall, 0, 1);
 
   const sx = localLight.sunDirLocal[0];
   const sy = localLight.sunDirLocal[1];
@@ -359,9 +387,10 @@ export function evaluateCoronaInto(
   const uy = Number.isFinite(sLen) && sLen > 1e-5 ? sy / sLen : 0;
   const uz = Number.isFinite(sLen) && sLen > 1e-5 ? sz / sLen : 1;
 
-  // Tangent along +s (spinward) perpendicular to star direction marks the occulting plate edge.
-  const dotS = ux;
-  let dx = 1 - dotS * ux;
+  // Tangent along `edgeSign * +s` perpendicular to star direction marks the grazing plate edge:
+  // `+s` at dusk ingress (last sunlit limb), `-s` at dawn egress (first emerging limb).
+  const dotS = edgeSign * ux;
+  let dx = edgeSign - dotS * ux;
   let dy = -dotS * uy;
   let dz = -dotS * uz;
   const dLen = Math.hypot(dx, dy, dz);
@@ -371,7 +400,7 @@ export function evaluateCoronaInto(
     dz /= dLen;
   } else {
     dx = 0;
-    dy = 1;
+    dy = edgeSign;
     dz = 0;
   }
 
@@ -383,6 +412,7 @@ export function evaluateCoronaInto(
   const tintB = Number.isFinite(tint[2]) && tint[2] >= 0 ? tint[2] : 1;
   // Pearlescent gold-white corona tinted lightly by the parent star.
   out.strength = strength;
+  out.diamondFlare = diamondFlare;
   out.starX = ux;
   out.starY = uy;
   out.starZ = uz;

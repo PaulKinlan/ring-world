@@ -226,7 +226,8 @@ fn evalStormQuad(dir: vec3<f32>, q: DelighterQuad, pixAng: f32) -> vec3<f32> {
   return col * (glow * archCov);
 }
 
-// Renders smoothed shadow-plate diamond-ring solar corona during partial occultation.
+// Renders smoothed shadow-plate eclipse penumbra rim & burnt-orange diamond-ring diffraction flare
+// during partial occultation. `q.c.w` carries the live `diamondFlare` phase in [0, 1].
 fn evalCoronaQuad(dir: vec3<f32>, q: DelighterQuad, pixAng: f32) -> vec3<f32> {
   let starDir = q.a.xyz;
   let alpha = max(q.a.w, 0.003);
@@ -236,6 +237,7 @@ fn evalCoronaQuad(dir: vec3<f32>, q: DelighterQuad, pixAng: f32) -> vec3<f32> {
   }
   let ang = acos(cosA);
   let rNorm = ang / alpha;
+  let flare = clamp(q.c.w, 0.0, 1.0);
 
   let limbT = (rNorm - 1.08) / max(0.32, pixAng / alpha);
   let limbT2 = limbT * limbT;
@@ -251,11 +253,11 @@ fn evalCoronaQuad(dir: vec3<f32>, q: DelighterQuad, pixAng: f32) -> vec3<f32> {
   let px = dot(rel, diamondDir);
   let py = dot(rel, ortho);
   let rP2 = px * px + py * py;
+  let invRP = inverseSqrt(max(rP2, 1e-14));
+  let cp = select(1.0, px * invRP, rP2 > 1e-14);
+  let sp = select(0.0, py * invRP, rP2 > 1e-14);
   var streamers = 0.72;
   if (outerHalo > 0.001) {
-    let invRP = inverseSqrt(max(rP2, 1e-14));
-    let cp = select(1.0, px * invRP, rP2 > 1e-14);
-    let sp = select(0.0, py * invRP, rP2 > 1e-14);
     let cp2 = cp * cp;
     let sp2 = sp * sp;
     let cos2 = cp2 - sp2;
@@ -266,6 +268,17 @@ fn evalCoronaQuad(dir: vec3<f32>, q: DelighterQuad, pixAng: f32) -> vec3<f32> {
     streamers = 0.72 + 0.28 * (0.6 * cos2 + 0.4 * cos5Shifted);
   }
 
+  // Sweeping coronal penumbra rim hugging the shadow-square grazing side (`+diamondDir`) with a
+  // warm copper-orange chromospheric glow that wraps cleanly around the occluded star.
+  let penumbraArc = smoothstep(-0.25, 0.75, cp);
+  let penumbraT = (rNorm - 1.18) / max(0.62, pixAng / alpha);
+  let penumbraT2 = penumbraT * penumbraT;
+  var penumbraRim = 0.0;
+  if (penumbraT2 < 16.0) {
+    penumbraRim = exp(-penumbraT2) * (0.14 + 0.86 * penumbraArc) * (0.50 + 0.50 * flare);
+  }
+
+  // Diamond-ring jewel bead & burnt-orange knife-edge diffraction flare at the ingress/egress edge.
   let jewelRaw = starDir + diamondDir * (alpha * 1.04);
   let jewelLen2 = dot(jewelRaw, jewelRaw);
   let jewelDir = select(
@@ -279,11 +292,66 @@ fn evalCoronaQuad(dir: vec3<f32>, q: DelighterQuad, pixAng: f32) -> vec3<f32> {
   var jewel = 0.0;
   if (cosJewel > 1.0 - 0.5 * jMax * jMax) {
     let jewelAng = acos(cosJewel);
-    jewel = exp(-(jewelAng * jewelAng) / (jewelW * jewelW)) * 1.35;
+    jewel = exp(-(jewelAng * jewelAng) / (jewelW * jewelW)) * (0.72 + 0.92 * flare);
   }
 
-  let coronaIntensity = (limbBand * 0.68 + outerHalo * 0.36 * streamers + jewel);
-  return q.b.xyz * coronaIntensity;
+  var burntBloom = 0.0;
+  var diffraction = 0.0;
+  if (flare > 0.005) {
+    let flareCone = min(alpha * 11.5 + 0.02, 0.62);
+    if (cosJewel > 1.0 - 0.5 * flareCone * flareCone) {
+      let jRel = dir - jewelDir * cosJewel;
+      let jx = dot(jRel, diamondDir);
+      let jy = dot(jRel, ortho);
+      let jR2 = jx * jx + jy * jy;
+      // The opaque shadow square silhouettes the -diamondDir side of the flare while the
+      // open sky (+diamondDir) carries the full burnt-orange Fresnel diffraction jet.
+      let openSide = 0.25 + 0.75 * smoothstep(-alpha * 0.6, alpha * 0.4, jx);
+
+      let bloomW = max(alpha * 2.1, pixAng * 4.5);
+      let bloomW2 = bloomW * bloomW;
+      if (jR2 < bloomW2 * 16.0) {
+        burntBloom = exp(-jR2 / bloomW2) * 1.05 * openSide * flare;
+      }
+
+      // Straight-edge Fresnel diffraction spike perpendicular to the shadow-square edge (`+jx`).
+      let spikeW = max(alpha * 0.28, pixAng * 1.45);
+      let spikeL = select(max(alpha * 1.5, pixAng * 4.0), max(alpha * 5.8, pixAng * 14.0), jx >= 0.0);
+      let spikeW2 = spikeW * spikeW;
+      let spikeL2 = spikeL * spikeL;
+      if (jy * jy < spikeW2 * 16.0 && jx * jx < spikeL2 * 16.0) {
+        diffraction += exp(-(jy * jy) / spikeW2 - (jx * jx) / spikeL2) * 1.25 * flare;
+      }
+
+      // Secondary +/-60 deg optical diffraction rays framing the exposed diamond bead.
+      let rayW = max(alpha * 0.22, pixAng * 1.35);
+      let rayL = max(alpha * 3.8, pixAng * 9.5);
+      let rayW2 = rayW * rayW;
+      let rayL2 = rayL * rayL;
+      let u1 = 0.5 * jx + 0.8660254 * jy;
+      let v1 = -0.8660254 * jx + 0.5 * jy;
+      if (v1 * v1 < rayW2 * 16.0 && u1 * u1 < rayL2 * 16.0) {
+        diffraction += exp(-(v1 * v1) / rayW2 - (u1 * u1) / rayL2) * 0.58 * openSide * flare;
+      }
+      let u2 = 0.5 * jx - 0.8660254 * jy;
+      let v2 = 0.8660254 * jx + 0.5 * jy;
+      if (v2 * v2 < rayW2 * 16.0 && u2 * u2 < rayL2 * 16.0) {
+        diffraction += exp(-(v2 * v2) / rayW2 - (u2 * u2) / rayL2) * 0.58 * openSide * flare;
+      }
+    }
+  }
+
+  let baseTint = q.b.xyz;
+  let warmCoronaTint = mix(baseTint, baseTint * vec3<f32>(1.22, 0.68, 0.28), flare * 0.55);
+  let penumbraTint = baseTint * vec3<f32>(1.32, 0.48, 0.12);
+  let burntOrangeTint = baseTint * vec3<f32>(1.52, 0.42, 0.08);
+  let beadCoreTint = baseTint * vec3<f32>(1.32, 0.88, 0.52);
+
+  let coronaBase = warmCoronaTint * (limbBand * 0.68 + outerHalo * 0.36 * streamers);
+  let coronaPenumbra = penumbraTint * penumbraRim;
+  let diamondCore = beadCoreTint * jewel;
+  let diamondDiffraction = burntOrangeTint * (burntBloom + diffraction);
+  return coronaBase + coronaPenumbra + diamondCore + diamondDiffraction;
 }
 
 @fragment

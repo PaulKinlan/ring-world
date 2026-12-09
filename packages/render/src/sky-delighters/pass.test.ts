@@ -693,4 +693,61 @@ describe('SkyDelightersPass unit lifecycle, culling, scissor, and sharedColorPas
     meteorPass.destroy();
     guardPass.destroy();
   });
+
+  it('packs live eclipse diamondFlare and flips ingress/egress limb from dayFractionAt', async () => {
+    expect(SKY_DELIGHTERS_SHADER_WGSL).toContain('penumbraRim');
+    expect(SKY_DELIGHTERS_SHADER_WGSL).toContain('burntBloom');
+    expect(SKY_DELIGHTERS_SHADER_WGSL).toContain('diffraction');
+
+    const gpu = makeMockGpu();
+    const ring = squaresRing(); // dayLengthS = 86_400 / 20 = 4320 s
+    const pass = new SkyDelightersPass();
+    await pass.init(gpu.device, ring);
+
+    // Dusk ingress (t = 3240 s -> dayFrac = 0.75 >= 0.5 -> +s limb) at peak diamond-ring contact.
+    pass.setDebugOverride({ nightGain: 0, sunVisible: 0.12 });
+    const duskCtx = gpu.makeCtx().ctx;
+    duskCtx.timeS = 3240;
+    duskCtx.view.timeS = 3240;
+    pass.encode(duskCtx);
+    const duskBuf = gpu.writes.at(-1);
+    expect(duskBuf).toBeDefined();
+
+    // Dawn egress (t = 1080 s -> dayFrac = 0.25 < 0.5 -> -s limb) at peak diamond-ring contact.
+    const dawnCtx = gpu.makeCtx().ctx;
+    dawnCtx.timeS = 1080;
+    dawnCtx.view.timeS = 1080;
+    pass.encode(dawnCtx);
+    const dawnBuf = gpu.writes.at(-1);
+    expect(dawnBuf).toBeDefined();
+
+    if (duskBuf && dawnBuf) {
+      // Corona quad sits at q = 0 (offset 8): c.xyz = diamondDir (12..14), c.w = diamondFlare (15).
+      expect(Math.round(duskBuf[8 + 16] ?? -1)).toBe(3);
+      expect(Math.round(dawnBuf[8 + 16] ?? -1)).toBe(3);
+      expect(duskBuf[8 + 15]).toBeCloseTo(1, 4);
+      expect(dawnBuf[8 + 15]).toBeCloseTo(1, 4);
+      const dotLimbs =
+        (duskBuf[8 + 12] ?? 0) * (dawnBuf[8 + 12] ?? 0) +
+        (duskBuf[8 + 13] ?? 0) * (dawnBuf[8 + 13] ?? 0) +
+        (duskBuf[8 + 14] ?? 0) * (dawnBuf[8 + 14] ?? 0);
+      expect(dotLimbs).toBeCloseTo(-1, 4);
+    }
+
+    // Wider partial eclipse keeps penumbra corona active while packing diamondFlare = 0.
+    pass.setDebugOverride({ nightGain: 0, sunVisible: 0.65 });
+    pass.encode(duskCtx);
+    const wideBuf = gpu.writes.at(-1);
+    expect(wideBuf).toBeDefined();
+    expect(wideBuf?.[8 + 15]).toBe(0);
+
+    // Non-eclipse daylight emits zero draws and zero GPU uploads.
+    const writesBeforeDay = gpu.writes.length;
+    pass.setDebugOverride({ nightGain: 0, sunVisible: 1 });
+    pass.encode(duskCtx);
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(gpu.writes.length).toBe(writesBeforeDay);
+
+    pass.destroy();
+  });
 });

@@ -7,6 +7,7 @@ import {
   createArchStormPool,
   createCoronaParams,
   createMeteorPool,
+  eclipseEdgeSignFromDayFraction,
   evaluateArchStormsInto,
   evaluateCoronaInto,
   evaluateMeteorsInto,
@@ -139,6 +140,64 @@ describe('sky delighters deterministic scheduling (#192)', () => {
       light: { kind: 'orbital' as const, orbit: { dayLengthS: 86_400, phase: 0, tiltRad: 0.2 } },
     };
     expect(evaluateCoronaInto(orbital, makeLightSample(0.2, 0.12), corona)).toBe(0);
+    expect(corona.diamondFlare).toBe(0);
+  });
+
+  it('couples burnt-orange diamond-ring diffraction flare and ingress/egress limb to live eclipse phase (WCAG smooth)', () => {
+    const ring = squaresRing();
+    expect(eclipseEdgeSignFromDayFraction(0.75)).toBe(1);
+    expect(eclipseEdgeSignFromDayFraction(0.5)).toBe(1);
+    expect(eclipseEdgeSignFromDayFraction(0.25)).toBe(-1);
+    expect(eclipseEdgeSignFromDayFraction(0)).toBe(-1);
+    expect(eclipseEdgeSignFromDayFraction(Number.NaN)).toBe(1);
+
+    const ingress = createCoronaParams();
+    const egress = createCoronaParams();
+    expect(evaluateCoronaInto(ring, makeLightSample(0.12, 0.1), ingress, 1)).toBeGreaterThan(0.8);
+    expect(evaluateCoronaInto(ring, makeLightSample(0.12, 0.1), egress, -1)).toBeGreaterThan(0.8);
+    expect(ingress.edgeSign).toBe(1);
+    expect(egress.edgeSign).toBe(-1);
+    expect(ingress.diamondFlare).toBeCloseTo(1, 5);
+    expect(egress.diamondFlare).toBeCloseTo(1, 5);
+    // Ingress (+s) and egress (-s) place the diamond-ring bead on exact opposite limbs of the star.
+    const dot =
+      ingress.diamondX * egress.diamondX +
+      ingress.diamondY * egress.diamondY +
+      ingress.diamondZ * egress.diamondZ;
+    expect(dot).toBeCloseTo(-1, 4);
+
+    // Mid-partial eclipse (0.65) keeps a gentle penumbra corona while diamondFlare drops to 0.
+    const midPartial = createCoronaParams();
+    expect(evaluateCoronaInto(ring, makeLightSample(0.65, 0.55), midPartial, 1)).toBeGreaterThan(
+      0.2,
+    );
+    expect(midPartial.diamondFlare).toBe(0);
+
+    // Deep eclipse and full daylight strictly zero both strength and diamondFlare.
+    const zeroed = createCoronaParams();
+    expect(evaluateCoronaInto(ring, makeLightSample(0.004, 0.0), zeroed, 1)).toBe(0);
+    expect(zeroed.diamondFlare).toBe(0);
+    expect(evaluateCoronaInto(ring, makeLightSample(0.97, 1.0), zeroed, 1)).toBe(0);
+    expect(zeroed.diamondFlare).toBe(0);
+
+    // Smooth WCAG-calm sweep across sunVisible in [0, 1] (zero discontinuous jumps).
+    const sweep = createCoronaParams();
+    let prevStrength = 0;
+    let prevFlare = 0;
+    let maxStrengthStep = 0;
+    let maxFlareStep = 0;
+    for (let i = 0; i <= 200; i++) {
+      const vis = i / 200;
+      const s = evaluateCoronaInto(ring, makeLightSample(vis, vis), sweep, 1);
+      if (i > 0) {
+        maxStrengthStep = Math.max(maxStrengthStep, Math.abs(s - prevStrength));
+        maxFlareStep = Math.max(maxFlareStep, Math.abs(sweep.diamondFlare - prevFlare));
+      }
+      prevStrength = s;
+      prevFlare = sweep.diamondFlare;
+    }
+    expect(maxStrengthStep).toBeLessThan(0.1);
+    expect(maxFlareStep).toBeLessThan(0.12);
   });
 
   it('produces slow distant arch storm pinpricks only on atmospheric rings at night', () => {
