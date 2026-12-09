@@ -1,21 +1,25 @@
 // Pure types, constants, and deterministic helpers for `?flags=audio-director`
 // (`apps/web/src/audio-director/`, Concept Sweep Lens 3 #1c).
-import type {
-  AcousticCue,
-  AmbientMusicController,
-  AudioDirector,
-  AudioMixState,
-  HabitatAcousticsHandle,
-  HabitatBiomeKind,
-  HabitatRingInput,
-  MusicBloomKind,
-  PrecipitationKind,
-  RingMusicProfile,
-  RingMusicSeedInput,
-  StormFrontAudioHandle,
-  TraversalAudioHandle,
-  TraversalMode,
-  TraversalSurface,
+import {
+  type AcousticCue,
+  type AmbientMusicController,
+  type AudioDirector,
+  type AudioMixState,
+  type BiomeAmbienceHandle,
+  type BiomeAmbienceSample,
+  type BiomeAmbienceTargets,
+  computeBiomeAmbienceTargets,
+  type HabitatAcousticsHandle,
+  type HabitatBiomeKind,
+  type HabitatRingInput,
+  type MusicBloomKind,
+  type PrecipitationKind,
+  type RingMusicProfile,
+  type RingMusicSeedInput,
+  type StormFrontAudioHandle,
+  type TraversalAudioHandle,
+  type TraversalMode,
+  type TraversalSurface,
 } from '@arcward/audio';
 import { absS, type Condition, type RingPos, type RingSpec } from '@arcward/core';
 
@@ -45,6 +49,9 @@ export const AUDIO_DIRECTOR_TRAVERSAL_BASE_GAIN = 0.72;
 
 /** Default base gain for `storm-audio` (precipitation beds & distance-delayed rolling thunder). */
 export const AUDIO_DIRECTOR_STORM_BASE_GAIN = 0.78;
+
+/** Default base gain for `biome-ambience` (5-layer coastal/forest/alpine/chorus/axial bed). */
+export const AUDIO_DIRECTOR_BIOME_BASE_GAIN = 0.7;
 
 /** Minimum cooldown (ms) between automatic coupled-storm thunder claps. */
 export const AUDIO_DIRECTOR_THUNDER_COOLDOWN_MS = 12_000;
@@ -98,6 +105,19 @@ export interface AudioDirectorStormStatus {
   readonly airDensity: number;
 }
 
+/** Live status snapshot for the `biome-ambience` AudioWorklet bridge. */
+export interface AudioDirectorBiomeStatus {
+  readonly active: boolean;
+  readonly coastalSurf: number;
+  readonly canopyRustle: number;
+  readonly alpineWind: number;
+  readonly avianChorus: number;
+  readonly cricketChorus: number;
+  readonly axialHum: number;
+  readonly inOptionBWindow: boolean;
+  readonly submerged: boolean;
+}
+
 /** Read-only status snapshot exposed on `AudioDirectorController.getStatus()` and status events. */
 export interface AudioDirectorStatus {
   readonly active: boolean;
@@ -114,6 +134,7 @@ export interface AudioDirectorStatus {
   readonly habitat: AudioDirectorHabitatStatus;
   readonly traversal: AudioDirectorTraversalStatus;
   readonly storm: AudioDirectorStormStatus;
+  readonly biome: AudioDirectorBiomeStatus;
 }
 
 /** Public handle returned by `attachAudioDirector()` and registered on `window.__arcwardAudioDirector`. */
@@ -123,6 +144,7 @@ export interface AudioDirectorController {
   readonly habitat: HabitatAcousticsHandle | null;
   readonly traversal: TraversalAudioHandle | null;
   readonly storm: StormFrontAudioHandle | null;
+  readonly biome: BiomeAmbienceHandle | null;
   readonly muted: boolean;
   readonly unlocked: boolean;
   getStatus(): AudioDirectorStatus;
@@ -313,6 +335,120 @@ export function extractStormWeatherSample(
     stormCellDistM,
     stormAzRad,
     airDensity,
+  };
+}
+
+/** Returns true when `pos` lies over an O'Neill Option B transparent window strip (`ends === 'caps' && bands >= 2`). */
+export function isPoseInOptionBWindow(
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'circumferenceM'> | null | undefined,
+  pos: RingPos | null | undefined,
+): boolean {
+  if (
+    !pos ||
+    spec?.ends !== 'caps' ||
+    typeof spec.bands !== 'number' ||
+    !Number.isFinite(spec.bands) ||
+    spec.bands < 2 ||
+    typeof spec.circumferenceM !== 'number' ||
+    !Number.isFinite(spec.circumferenceM) ||
+    spec.circumferenceM <= 0
+  ) {
+    return false;
+  }
+  const circ = spec.circumferenceM;
+  const rawS = absS(pos);
+  const wrappedS = ((rawS % circ) + circ) % circ;
+  const n = Math.floor(spec.bands);
+  const stripCount = n % 2 === 0 ? n : n * 2;
+  const stripIndex = Math.floor((wrappedS / circ) * stripCount) % stripCount;
+  return stripIndex % 2 === 1;
+}
+
+export interface BuildBiomeAmbienceInput {
+  readonly spec: RingSpec | null | undefined;
+  readonly pos: RingPos | null | undefined;
+  readonly altitudeM: number;
+  readonly groundH: number;
+  readonly windSpeedMps: number;
+  readonly daylight: number;
+  readonly gain: number;
+  readonly reducedMotion: boolean;
+  readonly monoAudio: boolean;
+}
+
+/** Maps live RingSpec, pose, terrain elevation, daylight, and a11y mix into a `BiomeAmbienceSample`. */
+export function buildBiomeAmbienceSample(input: BuildBiomeAmbienceInput): BiomeAmbienceSample {
+  const spec = input.spec;
+  const altitudeM = Number.isFinite(input.altitudeM) ? input.altitudeM : 12;
+  const groundH = Number.isFinite(input.groundH) ? input.groundH : 10;
+  const aglM = Math.max(0, altitudeM - groundH);
+  const oceanFraction =
+    typeof spec?.oceanFraction === 'number' && Number.isFinite(spec.oceanFraction)
+      ? clamp01(spec.oceanFraction)
+      : 0.4;
+  const rawDensity = spec?.atmosphere?.density;
+  const airDensity =
+    typeof rawDensity === 'number' && Number.isFinite(rawDensity)
+      ? Math.max(0, Math.min(4, rawDensity))
+      : 1;
+  const biomeMix = deriveHabitatBiomeMix(groundH, aglM, oceanFraction);
+  const inOptionBWindow = isPoseInOptionBWindow(spec, input.pos);
+  const submerged = oceanFraction > 0.02 && altitudeM < -0.25;
+  const rawSeed: unknown = spec?.seed;
+  let seed = 0x243f_6a88;
+  if (typeof rawSeed === 'bigint') {
+    seed = Number(BigInt.asUintN(32, rawSeed)) >>> 0 || seed;
+  } else if (typeof rawSeed === 'number' && Number.isFinite(rawSeed)) {
+    seed = rawSeed >>> 0 || seed;
+  } else if (typeof rawSeed === 'string' && rawSeed.length > 0) {
+    let h = 2166136261;
+    for (let i = 0; i < rawSeed.length; i++) {
+      h ^= rawSeed.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    seed = h >>> 0 || seed;
+  }
+
+  return {
+    altitudeM,
+    groundH,
+    windSpeedMps: Number.isFinite(input.windSpeedMps) ? Math.max(0, input.windSpeedMps) : 0,
+    forestDensity: submerged ? 0 : biomeMix.forestCanopy,
+    oceanFraction,
+    airDensity,
+    daylight: clamp01(input.daylight),
+    ends: spec?.ends === 'caps' ? 'caps' : 'rim',
+    radiusM:
+      typeof spec?.radiusM === 'number' && Number.isFinite(spec.radiusM) && spec.radiusM > 0
+        ? spec.radiusM
+        : 3e9,
+    inOptionBWindow,
+    wrecked: spec?.condition === 'wrecked',
+    submerged,
+    gain: Number.isFinite(input.gain) ? Math.max(0, Math.min(2, input.gain)) : 0,
+    reducedMotion: Boolean(input.reducedMotion),
+    monoAudio: Boolean(input.monoAudio),
+    seed,
+  };
+}
+
+/** Resolves live `AudioDirectorBiomeStatus` from a `BiomeAmbienceSample` and active flag. */
+export function resolveAudioDirectorBiomeStatus(
+  active: boolean,
+  sample: Readonly<BiomeAmbienceSample>,
+  precomputed?: Readonly<BiomeAmbienceTargets> | null,
+): AudioDirectorBiomeStatus {
+  const t = precomputed ?? computeBiomeAmbienceTargets(sample);
+  return {
+    active,
+    coastalSurf: t.coastalSurf,
+    canopyRustle: t.canopyRustle,
+    alpineWind: t.alpineWind,
+    avianChorus: t.avianChorus,
+    cricketChorus: t.cricketChorus,
+    axialHum: t.axialHum,
+    inOptionBWindow: sample.inOptionBWindow,
+    submerged: sample.submerged,
   };
 }
 
