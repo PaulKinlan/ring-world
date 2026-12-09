@@ -316,6 +316,43 @@ fn hskyArchOwnAir(
   return col * sky.hifi.x;
 }
 
+fn hskyShadeEndCap(
+  dir: vec3<f32>,
+  rc: f32,
+  tCap: f32,
+  capRq: f32,
+  capSideSign: f32,
+  capOuter: bool,
+  pixAng: f32,
+  isVacuum: bool,
+  tau2: f32,
+) -> vec3<f32> {
+  let wqx = tCap * dir.x;
+  let wqz = tCap * dir.z - rc;
+  let capPhi = hifiFastAtan2(wqx, -wqz);
+  let capSNorm = fract(sky.cam.x + capPhi * HSKY_INV_TWO_PI);
+  let capLight = hskySampleSurfaceLight(capSNorm, capSideSign);
+  var shaded = shadeOneillEndCap(
+    capRq,
+    capPhi,
+    capSideSign,
+    capOuter,
+    tCap,
+    pixAng,
+    capLight.sunVisible,
+    capLight.skyLight,
+    capLight.sunDirLocal,
+    sky.localSun.xyz,
+    sky.starInfo.xyz,
+    sky.atmos.xyz,
+  );
+  if (!capOuter && !isVacuum && tau2 > 0.0) {
+    let farAtmos = skyFarAtmosphere(tau2, sky.atmos.xyz, sky.starInfo.xyz, capLight.sunVisible);
+    shaded = shaded * farAtmos.transmittance + farAtmos.inScatter;
+  }
+  return shaded;
+}
+
 fn hskyShadeWall(
   dir: vec3<f32>,
   rc: f32,
@@ -623,12 +660,15 @@ fn hskyFsGeneral(dir: vec3<f32>, pixAng: f32, ringScale: vec2<f32>) -> vec4<f32>
   }
   let hitRing = bandCov > 0.0;
 
-  // --- 2. Analytic rim walls ---
+  // --- 2. Analytic rim walls (ends === 'rim') or closed end-cap discs (ends === 'caps', #2219) ---
+  let isCapped = wallOverR < -0.5;
   var tWall: f32 = 1e20;
   var hitWall = false;
   var wallCov: f32 = 0.0;
   var wallHOverR: f32 = 0.0;
   var wallSideSign: f32 = 1.0;
+  var capOuter = false;
+  var capRq: f32 = 1.0;
   var tWallPlane: f32 = 1e20;
 
   if (abs(dir.y) > 1e-9) {
@@ -636,7 +676,29 @@ fn hskyFsGeneral(dir: vec3<f32>, pixAng: f32, ringScale: vec2<f32>) -> vec4<f32>
     let tp = ((outSign - u0Norm) * halfWOverR) / dir.y;
     if (tp > 0.0) {
       tWallPlane = tp;
-      if (wallOverR > 0.0 && abs(u0Norm) <= 1.0 && tp < tRing) {
+      if (isCapped) {
+        if (abs(u0Norm) <= 1.0 && tp < tRing) {
+          let capAA = max(tp * pixAng * 0.75, 1e-4);
+          let wallNum = cCyl + tp * (2.0 * b - a * tp);
+          if (wallNum >= -2.0 * capAA) {
+            let wqx = tp * dir.x;
+            let wqz = tp * dir.z - rc;
+            let rq = sqrt(max(wqx * wqx + wqz * wqz, 0.0));
+            if (rq <= 1.0 + capAA) {
+              let cov = 1.0 - smoothstep(1.0 - capAA, 1.0 + capAA, rq);
+              if (cov > 0.0) {
+                tWall = tp;
+                hitWall = true;
+                wallCov = cov;
+                wallHOverR = clamp(1.0 - rq, 0.0, 1.0);
+                wallSideSign = outSign;
+                capOuter = false;
+                capRq = clamp(rq, 0.0, 1.0);
+              }
+            }
+          }
+        }
+      } else if (wallOverR > 0.0 && abs(u0Norm) <= 1.0 && tp < tRing) {
         // Exact algebraic pre-reject before sqrt: since wallH = wallNum / (1 + rq) and
         // wallH >= 0 implies rq <= 1 (so 1 <= 1 + rq <= 2), any ray with wallNum < 0 or
         // wallNum > 2 * (wallOverR + wallAA) cannot intersect the rim wall.
@@ -660,10 +722,37 @@ fn hskyFsGeneral(dir: vec3<f32>, pixAng: f32, ringScale: vec2<f32>) -> vec4<f32>
         }
       }
     }
+    if (isCapped && !HSKY_INSIDE_AIR && abs(u0Norm) > 1.0) {
+      for (var si: i32 = 0; si < 2; si = si + 1) {
+        let sideSign = select(1.0, -1.0, si == 0);
+        let tw = ((sideSign - u0Norm) * halfWOverR) / dir.y;
+        if (tw > 0.0 && tw < tWall && tw < tRing) {
+          let capAA = max(tw * pixAng * 0.75, 1e-4);
+          let wallNum = cCyl + tw * (2.0 * b - a * tw);
+          if (wallNum >= -2.0 * capAA) {
+            let wqx = tw * dir.x;
+            let wqz = tw * dir.z - rc;
+            let rq = sqrt(max(wqx * wqx + wqz * wqz, 0.0));
+            if (rq <= 1.0 + capAA) {
+              let cov = 1.0 - smoothstep(1.0 - capAA, 1.0 + capAA, rq);
+              if (cov > 0.0) {
+                tWall = tw;
+                hitWall = true;
+                wallCov = cov;
+                wallHOverR = clamp(1.0 - rq, 0.0, 1.0);
+                wallSideSign = sideSign;
+                capOuter = true;
+                capRq = clamp(rq, 0.0, 1.0);
+              }
+            }
+          }
+        }
+      }
+    }
   }
 
   let tEnd = select(select(1e20, tRing, hitRing), tWall, hitWall && wallCov > 0.5);
-  let hitInnerOrWall = (hitWall && wallCov > 0.5) || (hitRing && !hitOuter);
+  let hitInnerOrWall = (hitWall && wallCov > 0.5 && !capOuter) || (hitRing && !hitOuter);
 
   let safeRingR = max(ringScale.x, 1.0);
   let invSafeRingR = ringScale.y;
@@ -737,7 +826,11 @@ fn hskyFsGeneral(dir: vec3<f32>, pixAng: f32, ringScale: vec2<f32>) -> vec4<f32>
   if (surfaceCov > 0.0) {
     var shaded: vec3<f32>;
     if (hitWall) {
-      shaded = hskyShadeWall(dir, rc, tWall, wallHOverR, wallSideSign, isVacuum, tau2);
+      if (isCapped) {
+        shaded = hskyShadeEndCap(dir, rc, tWall, capRq, wallSideSign, capOuter, pixAng, isVacuum, tau2);
+      } else {
+        shaded = hskyShadeWall(dir, rc, tWall, wallHOverR, wallSideSign, isVacuum, tau2);
+      }
     } else if (!HSKY_INSIDE_AIR && hitOuter) {
       let qx = tRing * dir.x;
       let qz = tRing * dir.z - rc;
