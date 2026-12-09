@@ -6,6 +6,7 @@ import { buildRing } from '../world.ts';
 import {
   type AcousticWorldQueries,
   createWorldgenAcousticQueries,
+  mapWorldgenMaterialToFootstep,
   probeWorldAcoustics,
   projectDirectionPan,
 } from './world-probe.ts';
@@ -136,6 +137,9 @@ describe('world-probe spatial acoustics (#1131, #1132)', () => {
     expect(first.waterProximity).toBeLessThanOrEqual(1);
     expect(first.foliageRustle).toBeGreaterThanOrEqual(0);
     expect(first.foliageRustle).toBeLessThanOrEqual(1);
+    expect(['grass', 'sand', 'rock', 'snow', 'water', 'foundation', 'metal']).toContain(
+      first.surfaceMaterial,
+    );
 
     const CALLS = 20;
     const m = await measureBudget(
@@ -152,5 +156,55 @@ describe('world-probe spatial acoustics (#1131, #1132)', () => {
     );
     // Real budget: < 0.5 ms per 10 Hz poll; CI guard 10x = 5 ms per AGENTS.md rule 9.
     expect(perPollNormMs).toBeLessThan(5);
+  });
+
+  it('maps worldgen materials to FootstepMaterial, overrides shallow wading to water, and skips materialAt while airborne (#1172)', () => {
+    const spec = makeSpec();
+    const ids = {
+      water: 0 as never,
+      sand: 1 as never,
+      grass: 2 as never,
+      rock: 3 as never,
+      snow: 4 as never,
+      foundation: 5 as never,
+    };
+    expect(mapWorldgenMaterialToFootstep(ids.water, ids)).toBe('water');
+    expect(mapWorldgenMaterialToFootstep(ids.sand, ids)).toBe('sand');
+    expect(mapWorldgenMaterialToFootstep(ids.grass, ids)).toBe('grass');
+    expect(mapWorldgenMaterialToFootstep(ids.rock, ids)).toBe('rock');
+    expect(mapWorldgenMaterialToFootstep(ids.snow, ids)).toBe('snow');
+    expect(mapWorldgenMaterialToFootstep(ids.foundation, ids)).toBe('foundation');
+
+    // Near ground on rock -> calls materialAt and returns 'rock'.
+    let matCalls = 0;
+    const rockQueries: AcousticWorldQueries = {
+      heightAt: () => 50,
+      waterAt: () => DRY,
+      climateAt: () => ({ rainMm: 300, tempC: 10, wetness: 0.2 }),
+      plantCover: () => 0,
+      materialAt: () => {
+        matCalls++;
+        return 'rock';
+      },
+    };
+    const onRock = probeWorldAcoustics(spec, { ts0: 0, s: 10, u: 0, h: 51.7 }, 0, rockQueries);
+    expect(onRock.surfaceMaterial).toBe('rock');
+    expect(matCalls).toBe(1);
+
+    // Airborne (AGL = 30 m) -> skips materialAt cleanly for zero extra flight cost.
+    const airborne = probeWorldAcoustics(spec, { ts0: 0, s: 10, u: 0, h: 80 }, 0, rockQueries);
+    expect(airborne.surfaceMaterial).toBe('grass');
+    expect(matCalls).toBe(1);
+
+    // Wading in physically consistent ankle/calf-deep stream (groundH=50, surfaceM=50.35,
+    // depthM=0.35, eye height h=51.7) -> overrides to 'water', while high flyover (h=80) does not.
+    const wadeQueries: AcousticWorldQueries = {
+      ...rockQueries,
+      waterAt: () => ({ kind: 'stream', surfaceM: 50.35, depthM: 0.35, flowS: 0.8, flowU: 0 }),
+    };
+    const wading = probeWorldAcoustics(spec, { ts0: 0, s: 10, u: 0, h: 51.7 }, 0, wadeQueries);
+    expect(wading.surfaceMaterial).toBe('water');
+    const flyOverStream = probeWorldAcoustics(spec, { ts0: 0, s: 10, u: 0, h: 80 }, 0, wadeQueries);
+    expect(flyOverStream.surfaceMaterial).toBe('grass');
   });
 });

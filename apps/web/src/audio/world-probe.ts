@@ -2,17 +2,19 @@
 // (`#1131`, `#1132`). Samples `@arcward/worldgen` (`createWater`, `heightAt`, `climateInto`,
 // `plantCover`, `featuresNear`) on a compact 9-point local stencil to drive stereo-panned
 // surf/rivers/waterfalls, living-world foliage & chorus, canyon cliff echo, and wind shelter.
+import type { FootstepMaterial } from '@arcward/audio';
 import {
   absS,
   deltaPosS,
   type Feature,
+  type MaterialId,
   type RingPos,
   type RingSpec,
   TILE_BASE_M,
   type Water,
   type WaterSample,
 } from '@arcward/core';
-import type { ClimateSample, RingContext } from '@arcward/worldgen';
+import type { ClimateSample, MaterialIds, RingContext } from '@arcward/worldgen';
 
 /** Compact 8-point compass stencil: 4 near points (20 m) + 4 mid points (72 m). */
 const STENCIL_OFFSETS: readonly (readonly [number, number, number])[] = [
@@ -53,6 +55,19 @@ export function projectDirectionPan(ds: number, du: number, yawRad: number): num
   return clampPan((-Math.sin(yawRad) * ds + Math.cos(yawRad) * du) / r);
 }
 
+/** Maps a `@arcward/worldgen` numeric `MaterialId` to a procedural `FootstepMaterial` (`#1172`). */
+export function mapWorldgenMaterialToFootstep(
+  matId: MaterialId,
+  ids: Readonly<MaterialIds>,
+): FootstepMaterial {
+  if (matId === ids.water) return 'water';
+  if (matId === ids.sand) return 'sand';
+  if (matId === ids.rock) return 'rock';
+  if (matId === ids.snow) return 'snow';
+  if (matId === ids.foundation) return 'foundation';
+  return 'grass';
+}
+
 /** Injectable worldgen query seam (real `@arcward/worldgen` in production, fakes in unit tests). */
 export interface AcousticWorldQueries {
   readonly heightAt: (ts0: number, s: number, u: number) => number;
@@ -60,6 +75,7 @@ export interface AcousticWorldQueries {
   readonly climateAt: (sNorm: number, uNorm: number, groundM: number) => ClimateSample;
   readonly plantCover: (ts0: number, s: number, u: number) => number;
   readonly featuresNear?: (pos: RingPos, radiusM: number) => readonly Feature[];
+  readonly materialAt?: (ts0: number, s: number, u: number) => FootstepMaterial;
 }
 
 /** Spatial acoustic field sample returned by `probeWorldAcoustics`. */
@@ -76,12 +92,14 @@ export interface WorldAcousticProbe {
   readonly foliageRustle: number;
   readonly biomeChorus: number;
   readonly wetness: number;
+  readonly surfaceMaterial: FootstepMaterial;
 }
 
 export interface WorldgenAcousticModule {
   readonly ringContext: (spec: RingSpec) => RingContext;
   readonly createWater: (ctx: RingContext) => Water;
   readonly heightAt: (ctx: RingContext, ts0: number, s: number, u: number) => number;
+  readonly materialAt?: (ctx: RingContext, ts0: number, s: number, u: number) => MaterialId;
   readonly createClimateSample: () => ClimateSample;
   readonly climateInto: (
     ctx: RingContext,
@@ -109,6 +127,20 @@ export function createWorldgenAcousticQueries(
       worldgen.climateInto(ctx, sNorm, uNorm, climateScratch, groundM),
     plantCover: (ts0, s, u) => worldgen.plantCover(ctx, ts0, s, u),
     featuresNear: (pos, radiusM) => worldgen.featuresNear(ctx, pos, radiusM),
+    ...(worldgen.materialAt
+      ? {
+          materialAt: (ts0: number, s: number, u: number) =>
+            mapWorldgenMaterialToFootstep(
+              (worldgen.materialAt as NonNullable<WorldgenAcousticModule['materialAt']>)(
+                ctx,
+                ts0,
+                s,
+                u,
+              ),
+              ctx.materialIds,
+            ),
+        }
+      : {}),
   };
 }
 
@@ -352,6 +384,22 @@ export function probeWorldAcoustics(
     biomeChorus = clamp01(cover * wetness * warmth * 1.45) * canopyFade;
   }
 
+  // Surface footstep material: shallow wading water overrides ground when feet are near a wet
+  // bed (pos.h is eye height ~1.65-1.75 m above groundH), otherwise query materialAt strictly
+  // while near ground (AGL <= 4 m) to keep high-altitude flight probes zero-overhead (#1172).
+  let surfaceMaterial: FootstepMaterial = 'grass';
+  const hasStandingWater =
+    centerWet && (centerWater.surfaceM > groundH + 0.02 || centerWater.depthM > 0.02);
+  if (hasStandingWater && agl <= 2.6 && h <= centerWater.surfaceM + 2.6) {
+    surfaceMaterial = 'water';
+  } else if (agl <= 4 && queries.materialAt) {
+    try {
+      surfaceMaterial = queries.materialAt(ts0, s, u);
+    } catch {
+      surfaceMaterial = 'grass';
+    }
+  }
+
   return {
     groundH,
     submerged,
@@ -365,5 +413,6 @@ export function probeWorldAcoustics(
     foliageRustle,
     biomeChorus,
     wetness,
+    surfaceMaterial,
   };
 }
