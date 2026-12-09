@@ -122,4 +122,28 @@ describe('file names', () => {
     expect(n1).not.toBe(n2);
     expect(n1).toMatch(/^2026-12-08T010000-preview\.test-r-x-all-[0-9a-f]{6}\.json\.gz$/);
   });
+
+  it('guards blank env base, huge --seconds, invalid Date, prototype preset & path traversal tokens', () => {
+    const parsed = parseArgs(['amber-hollow'], { ARCWARD_BASE: '   ', ARCWARD_CHROMIUM: '' });
+    expect(parsed.url).toBe('http://localhost:5173/r/amber-hollow');
+    expect(parsed.chrome).toBeUndefined();
+    expect(() => parseArgs(['amber-hollow', '--seconds', '1e308'], {})).toThrow();
+    expect(() => parseArgs(['amber-hollow', '--base', '   '], {})).toThrow();
+    expect(() => parseArgs(null as never, null as never)).toThrow();
+
+    const params = tracingParams({
+      ...parsed,
+      preset: 'toString' as unknown as typeof parsed.preset,
+    }) as { traceConfig: { includedCategories: string[] } };
+    expect(params.traceConfig.includedCategories.length).toBeGreaterThan(40);
+
+    const safeName = traceFileName(
+      { ...parsed, slug: '../../etc/passwd', preset: 'constructor' as never },
+      '../pftrace',
+      new Date('invalid'),
+    );
+    expect(safeName).not.toContain('..');
+    expect(safeName).not.toContain('/');
+    expect(safeName).toMatch(/^\d{4}-\d{2}-\d{2}T\d{6}-/);
+  });
 });

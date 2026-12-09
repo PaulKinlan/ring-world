@@ -322,4 +322,27 @@ describe('watchTracingComplete (#522)', () => {
     expect(browser.listenerCount('disconnected')).toBe(0);
     expect(cdp.listenerCount('Tracing.tracingComplete')).toBe(0);
   });
+
+  it('isolates throwing listener removal in dispose() so both listeners detach cleanly', () => {
+    const browser = fakeBrowser(true);
+    let browserOffCalled = false;
+    const origOff = browser.off.bind(browser);
+    browser.off = ((ev: string, fn: (...a: unknown[]) => void) => {
+      browserOffCalled = true;
+      return origOff(ev, fn);
+    }) as typeof browser.off;
+    const cdp = {
+      once() {},
+      off() {
+        throw new Error('cdp already gone');
+      },
+    };
+    const w = watchTracingComplete(
+      browser as unknown as Pick<Browser, 'once' | 'off' | 'isConnected'>,
+      cdp as unknown as Pick<CDPSession, 'once' | 'off'>,
+    );
+    expect(() => w.dispose()).not.toThrow();
+    expect(browserOffCalled).toBe(true);
+    expect(browser.listenerCount('disconnected')).toBe(0);
+  });
 });

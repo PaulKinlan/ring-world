@@ -43,24 +43,29 @@ export const USAGE = `usage: pnpm trace <address | url | --scene name> [options]
 
 export class ArgError extends Error {}
 
+export const MAX_TRACE_SECONDS = 86_400;
+
 /** The URL to open for a target, given the dev server base. */
 export function targetUrl(target: string, base: string): string {
-  if (/^(https?|file):/.test(target)) return target;
-  const b = base.replace(/\/+$/, '');
-  if (target.startsWith('/')) return b + target;
-  if (/^[rw]\//.test(target)) return `${b}/${target}`;
-  return `${b}/r/${target}`;
+  const safeTarget = typeof target === 'string' ? target : '';
+  const safeBase = typeof base === 'string' && base.trim().length > 0 ? base : DEFAULT_BASE;
+  if (/^(https?|file):/.test(safeTarget)) return safeTarget;
+  const b = safeBase.replace(/\/+$/, '');
+  if (safeTarget.startsWith('/')) return b + safeTarget;
+  if (/^[rw]\//.test(safeTarget)) return `${b}/${safeTarget}`;
+  return `${b}/r/${safeTarget}`;
 }
 
 /** A file-name-safe slug for a URL. */
 export function slugFor(url: string): string {
+  const rawUrl = typeof url === 'string' ? url : '';
   let path: string;
   try {
-    const u = new URL(url);
+    const u = new URL(rawUrl);
     path =
       u.pathname + (u.searchParams.get('bench') ? `-bench-${u.searchParams.get('bench')}` : '');
   } catch {
-    path = url;
+    path = rawUrl;
   }
   const s = path
     .replace(/^\/+/, '')
@@ -74,13 +79,21 @@ export function parseArgs(
   argv: readonly string[],
   env: Record<string, string | undefined>,
 ): TraceArgs {
+  const safeArgv = Array.isArray(argv) ? argv : [];
+  const safeEnv = env && typeof env === 'object' ? env : {};
   let target: string | undefined;
   let scene: string | undefined;
-  let base = env.ARCWARD_BASE ?? DEFAULT_BASE;
+  let base =
+    typeof safeEnv.ARCWARD_BASE === 'string' && safeEnv.ARCWARD_BASE.trim().length > 0
+      ? safeEnv.ARCWARD_BASE.trim()
+      : DEFAULT_BASE;
   let preset: PresetName = 'all';
   let seconds = 10;
   let headless = false;
-  let chrome = env.ARCWARD_CHROMIUM;
+  let chrome =
+    typeof safeEnv.ARCWARD_CHROMIUM === 'string' && safeEnv.ARCWARD_CHROMIUM.trim().length > 0
+      ? safeEnv.ARCWARD_CHROMIUM.trim()
+      : undefined;
   let out = DEFAULT_OUT;
   let format: 'json' | 'proto' = 'json';
   let categories: string | undefined;
@@ -88,23 +101,26 @@ export function parseArgs(
   const chromeArgs: string[] = [];
 
   const value = (i: number, flag: string, dashes = false): string => {
-    const v = argv[i + 1];
+    const v = safeArgv[i + 1];
     if (v === undefined || (!dashes && v.startsWith('--')))
       throw new ArgError(`${flag} needs a value`);
     return v;
   };
 
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i] ?? '';
+  for (let i = 0; i < safeArgv.length; i++) {
+    const a = safeArgv[i] ?? '';
     switch (a) {
       case '--':
         break;
       case '--scene':
         scene = value(i++, a);
         break;
-      case '--base':
-        base = value(i++, a);
+      case '--base': {
+        const b = value(i++, a).trim();
+        if (!b) throw new ArgError('--base needs a non-empty URL');
+        base = b;
         break;
+      }
       case '--preset': {
         const p = value(i++, a);
         if (!isPreset(p)) throw new ArgError(`unknown preset ${p}`);
@@ -113,8 +129,8 @@ export function parseArgs(
       }
       case '--seconds': {
         seconds = Number(value(i++, a));
-        if (!Number.isFinite(seconds) || seconds <= 0)
-          throw new ArgError('--seconds must be a finite positive number');
+        if (!Number.isFinite(seconds) || seconds <= 0 || seconds > MAX_TRACE_SECONDS)
+          throw new ArgError(`--seconds must be a finite number in (0, ${MAX_TRACE_SECONDS}]`);
         break;
       }
       case '--headless':
@@ -125,7 +141,7 @@ export function parseArgs(
         break;
       case '--out':
         // Relative to where pnpm was run, not to this package.
-        out = resolve(env.INIT_CWD ?? process.cwd(), value(i++, a));
+        out = resolve(safeEnv.INIT_CWD ?? process.cwd(), value(i++, a));
         break;
       case '--format': {
         const f = value(i++, a);

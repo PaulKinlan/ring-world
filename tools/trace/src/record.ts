@@ -11,7 +11,7 @@ import { pipeline } from 'node:stream/promises';
 import { createGzip } from 'node:zlib';
 import { type Browser, type CDPSession, chromium, type LaunchOptions } from 'playwright';
 import type { TraceArgs } from './args.ts';
-import { PRESETS, withCategories } from './presets.ts';
+import { isPreset, PRESETS, withCategories } from './presets.ts';
 
 /** WebGPU in headless Chrome without a GPU: SwiftShader over Vulkan. */
 export const HEADLESS_GPU_ARGS = [
@@ -55,11 +55,11 @@ export function launchOptions(args: TraceArgs): LaunchOptions {
 
 /** The Tracing.start parameters for a run. */
 export function tracingParams(args: TraceArgs): Record<string, unknown> {
-  const preset = PRESETS[args.preset];
+  const preset = isPreset(args?.preset) ? PRESETS[args.preset] : PRESETS.all;
   const traceConfig: Record<string, unknown> = {
     recordMode: 'recordUntilFull',
     traceBufferSizeInKb: preset.bufferKb,
-    includedCategories: withCategories(preset.categories, args.categories),
+    includedCategories: withCategories(preset.categories, args?.categories),
     excludedCategories: ['*'],
   };
   if (preset.memoryDumps) {
@@ -70,23 +70,36 @@ export function tracingParams(args: TraceArgs): Record<string, unknown> {
   return {
     traceConfig,
     transferMode: 'ReturnAsStream',
-    streamFormat: args.format,
+    streamFormat: args?.format === 'proto' ? 'proto' : 'json',
     streamCompression: 'none',
   };
 }
 
 function stamp(d: Date): string {
-  return d.toISOString().replace(/[:]/g, '').replace(/\..+/, '');
+  const valid = d instanceof Date && Number.isFinite(d.getTime()) ? d : new Date();
+  return valid.toISOString().replace(/[:]/g, '').replace(/\..+/, '');
+}
+
+function safeToken(raw: string, fallback: string): string {
+  if (typeof raw !== 'string') return fallback;
+  const clean = raw
+    .replace(/[^a-zA-Z0-9.-]+/g, '-')
+    .replace(/\.{2,}/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return clean || fallback;
 }
 
 /** Time, host, path and preset, plus a random suffix so parallel runs never share a file. */
 export function traceFileName(args: TraceArgs, ext: string, now = new Date()): string {
   let host = 'local';
   try {
-    host = new URL(args.url).hostname.replace(/[^a-zA-Z0-9.-]+/g, '-') || 'file';
+    host = new URL(args?.url ?? '').hostname.replace(/[^a-zA-Z0-9.-]+/g, '-') || 'file';
   } catch {}
+  const slug = safeToken(args?.slug ?? '', 'root');
+  const presetName = isPreset(args?.preset) ? args.preset : 'all';
+  const safeExt = safeToken(ext, 'json.gz');
   const rand = randomBytes(3).toString('hex');
-  return `${stamp(now)}-${host}-${args.slug}-${args.preset}-${rand}.${ext}`;
+  return `${stamp(now)}-${host}-${slug}-${presetName}-${rand}.${safeExt}`;
 }
 
 export function readStream(cdp: Pick<CDPSession, 'send'>, handle: string): Readable {
@@ -114,6 +127,12 @@ export function readStream(cdp: Pick<CDPSession, 'send'>, handle: string): Reada
           while (!ended && !closing && !this.destroyed) {
             const r = await cdp.send('IO.read', { handle, size: 1 << 20 });
             if (ended || closing || this.destroyed) return;
+            if (!r || typeof r !== 'object') {
+              ended = true;
+              await close();
+              if (!this.destroyed) this.push(null);
+              return;
+            }
             const buf = r.data
               ? r.base64Encoded
                 ? Buffer.from(r.data, 'base64')
@@ -157,12 +176,22 @@ export function watchTracingComplete(
   let onDisconnect: (() => void) | undefined;
   const dispose = (): void => {
     if (onComplete) {
-      cdp.off('Tracing.tracingComplete', onComplete);
+      const fn = onComplete;
       onComplete = undefined;
+      try {
+        cdp.off('Tracing.tracingComplete', fn);
+      } catch {
+        // Ignore teardown error so browser listener removal still executes.
+      }
     }
     if (onDisconnect) {
-      browser.off('disconnected', onDisconnect);
+      const fn = onDisconnect;
       onDisconnect = undefined;
+      try {
+        browser.off('disconnected', fn);
+      } catch {
+        // Ignore teardown error.
+      }
     }
   };
   const promise = new Promise<{ stream?: string }>((resolve, reject) => {
@@ -243,16 +272,27 @@ export async function recordTrace(args: TraceArgs, hooks: RecordHooks = {}): Pro
     if (navError) result.navError = navError;
     return result;
   } finally {
-    complete?.dispose();
-    await browser?.close();
+    try {
+      complete?.dispose();
+    } catch {
+      // Never prevent browser.close() from releasing Chrome.
+    }
+    try {
+      await browser?.close();
+    } catch {
+      // Ignore close error during teardown.
+    }
   }
 }
 
 export function howToOpen(r: TraceResult, format: 'json' | 'proto'): string {
-  const mb = (r.bytes / 1e6).toFixed(1);
+  const safeBytes = Number.isFinite(r?.bytes) && r.bytes >= 0 ? r.bytes : 0;
+  const safeS = Number.isFinite(r?.recordedS) && r.recordedS >= 0 ? r.recordedS : 0;
+  const safeCats = Number.isFinite(r?.categories) && r.categories >= 0 ? r.categories : 0;
+  const mb = (safeBytes / 1e6).toFixed(1);
   const lines = [
-    ...(r.navError ? [`page did not finish loading: ${r.navError}`] : []),
-    `wrote ${r.file} (${mb} MB, ${r.recordedS.toFixed(1)} s, ${r.categories} categories)`,
+    ...(r?.navError ? [`page did not finish loading: ${r.navError}`] : []),
+    `wrote ${r?.file ?? ''} (${mb} MB, ${safeS.toFixed(1)} s, ${safeCats} categories)`,
     'Perfetto: open https://ui.perfetto.dev and drag the file in (it stays in your browser).',
   ];
   if (format === 'json') {
