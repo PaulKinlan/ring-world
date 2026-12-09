@@ -2,6 +2,52 @@
   "version": 1,
   "models": [
     {
+      "id": "craft/catamaran-sailer",
+      "kind": "craft",
+      "file": "craft/catamaran-sailer/catamaran-sailer.773825fa.glb",
+      "bytes": 148548,
+      "vertexCount": 3692,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 14874,
+          "maxDistanceM": 60
+        },
+        {
+          "firstIndex": 14874,
+          "indexCount": 12000,
+          "maxDistanceM": 220
+        },
+        {
+          "firstIndex": 26874,
+          "indexCount": 2400,
+          "maxDistanceM": 700
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -2.799999952316284,
+          0,
+          -5.199999809265137
+        ],
+        "max": [
+          2.799999952316284,
+          8.399999618530273,
+          5.199999809265137
+        ],
+        "radius": 8.498790740966797
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
       "id": "craft/flycycle",
       "kind": "craft",
       "file": "craft/flycycle/flycycle.1e1e3804.glb",
@@ -224,6 +270,52 @@
         "glass",
         "thruster",
         "underside"
+      ]
+    },
+    {
+      "id": "craft/sky-gondola",
+      "kind": "craft",
+      "file": "craft/sky-gondola/sky-gondola.72677911.glb",
+      "bytes": 162272,
+      "vertexCount": 4323,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 14160,
+          "maxDistanceM": 60
+        },
+        {
+          "firstIndex": 14160,
+          "indexCount": 12000,
+          "maxDistanceM": 220
+        },
+        {
+          "firstIndex": 26160,
+          "indexCount": 2400,
+          "maxDistanceM": 700
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -1.7999999523162842,
+          0,
+          -2.619999885559082
+        ],
+        "max": [
+          1.7999999523162842,
+          5.199999809265137,
+          2.7899999618530273
+        ],
+        "radius": 5.355968952178955
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
       ]
     },
     {
@@ -639,6 +731,52 @@
         "trim",
         "stone",
         "marking",
+        "glass"
+      ]
+    },
+    {
+      "id": "ruin/sunken-amphitheater",
+      "kind": "ruin",
+      "file": "ruin/sunken-amphitheater/sunken-amphitheater.2d409c50.glb",
+      "bytes": 131904,
+      "vertexCount": 3678,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 10344,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 10344,
+          "indexCount": 9000,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 19344,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -6,
+          0,
+          -6
+        ],
+        "max": [
+          6,
+          5.400000095367432,
+          3.5999999046325684
+        ],
+        "radius": 7.983390808105469
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
         "glass"
       ]
     },
@@ -1324,6 +1462,52 @@
           7.199999809265137
         ],
         "radius": 8.624074935913086
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "station/weather-mast",
+      "kind": "station",
+      "file": "station/weather-mast/weather-mast.99c8f256.glb",
+      "bytes": 209504,
+      "vertexCount": 5689,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 17784,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 17784,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 32784,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -2.1747303009033203,
+          0,
+          -2.0399999618530273
+        ],
+        "max": [
+          2.1747303009033203,
+          13.967408180236816,
+          2.440000057220459
+        ],
+        "radius": 13.971892356872559
       },
       "materials": [
         "primary",
