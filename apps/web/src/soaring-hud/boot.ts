@@ -6,6 +6,7 @@ import type { App } from '../app.ts';
 import {
   createSoaringTracker,
   formatSoaringSpeed,
+  formatSoaringTelemetrySnapshot,
   formatSoaringVario,
   formatXcDistanceKm,
   isSoaringCleanViewActive,
@@ -25,7 +26,7 @@ const DEFAULT_SAMPLE_MS = 250;
 
 const styleRefCounts = new WeakMap<Document, number>();
 
-const SOARING_HUD_CSS = `
+export const SOARING_HUD_CSS = `
 .aw-sh-root {
   position: fixed;
   left: 50%;
@@ -39,6 +40,27 @@ const SOARING_HUD_CSS = `
   pointer-events: none;
   font: 500 12px/1.35 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   color: #f0f6ff;
+}
+body:where(:has(.aw-p-audio-captions:not([hidden]):not(:empty))) .aw-sh-root {
+  bottom: 64px;
+}
+body:where(:has(.aw-toast.aw-show)) .aw-sh-root {
+  bottom: 68px;
+}
+body:where(:has(.aw-toast.aw-show):has(.aw-p-audio-captions:not([hidden]):not(:empty))) .aw-sh-root {
+  bottom: 112px;
+}
+body:where(:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-sh-root {
+  bottom: 116px;
+}
+body:where(:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) .aw-sh-root {
+  bottom: 152px;
+}
+body:where(:has(.aw-toast.aw-show):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-sh-root {
+  bottom: 162px;
+}
+body:where(:has(.aw-toast.aw-show):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) .aw-sh-root {
+  bottom: 198px;
 }
 .aw-sh-pill {
   pointer-events: auto;
@@ -62,8 +84,10 @@ const SOARING_HUD_CSS = `
 }
 .aw-sh-panel {
   pointer-events: auto;
-  width: 248px;
+  width: 262px;
   max-width: calc(100vw - 28px);
+  max-height: calc(100vh - 220px);
+  overflow-y: auto;
   border: 1px solid rgba(176, 222, 255, 0.34);
   border-radius: 12px;
   background: rgba(10, 16, 26, 0.92);
@@ -93,7 +117,8 @@ const SOARING_HUD_CSS = `
   color: #f4f9ff;
 }
 .aw-sh-close,
-.aw-sh-reset {
+.aw-sh-reset,
+.aw-sh-copy {
   appearance: none;
   border: 1px solid rgba(190, 224, 255, 0.36);
   border-radius: 6px;
@@ -104,6 +129,18 @@ const SOARING_HUD_CSS = `
   padding: 2px 7px;
   cursor: pointer;
 }
+.aw-sh-copy {
+  background: #075985;
+  border-color: rgba(125, 211, 252, 0.65);
+  color: #f8fafc;
+  font-weight: 600;
+}
+.aw-sh-copy:hover,
+.aw-sh-copy:focus-visible {
+  background: #0369a1;
+  outline: 2px solid #93d5ff;
+  outline-offset: 1px;
+}
 .aw-sh-close:hover,
 .aw-sh-close:focus-visible,
 .aw-sh-reset:hover,
@@ -113,6 +150,51 @@ const SOARING_HUD_CSS = `
   background: rgba(255, 255, 255, 0.18);
   outline: 2px solid #93d5ff;
   outline-offset: 1px;
+}
+.aw-sh-advisor {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  font-size: 11px;
+  background: #102a43;
+  color: #e0f2fe;
+  border: 1px solid rgba(125, 211, 252, 0.42);
+  font-variant-numeric: tabular-nums;
+}
+.aw-sh-advisor[data-advisor-mode="thermal-lift"] {
+  background: #064e3b;
+  color: #d1fae5;
+  border-color: rgba(52, 211, 153, 0.55);
+}
+.aw-sh-advisor[data-advisor-mode="descend"] {
+  background: #78350f;
+  color: #fef3c7;
+  border-color: rgba(251, 191, 36, 0.55);
+}
+.aw-sh-advisor-mode {
+  font-weight: 700;
+  white-space: nowrap;
+}
+.aw-sh-advisor-tip {
+  font-size: 10px;
+  text-align: right;
+  opacity: 0.95;
+}
+.aw-sh-foot-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.aw-sh-copy-status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 .aw-sh-toolbar {
   display: flex;
@@ -315,6 +397,8 @@ const SOARING_HUD_CSS = `
   .aw-sh-panel,
   .aw-sh-close,
   .aw-sh-reset,
+  .aw-sh-copy,
+  .aw-sh-advisor,
   .aw-sh-cell,
   .aw-sh-envelope,
   .aw-sh-regime-badge,
@@ -345,6 +429,7 @@ export interface AttachSoaringHudOptions {
   readonly readGroundH?: (pos: Readonly<RingPos>) => number | undefined;
   readonly mountHud?: boolean;
   readonly initialUnit?: SoaringSpeedUnit;
+  readonly copyText?: (text: string) => Promise<void> | void;
 }
 
 export interface SoaringHudController {
@@ -353,6 +438,8 @@ export interface SoaringHudController {
   setExpanded(next: boolean): void;
   toggleExpanded(): boolean;
   setSpeedUnit(next: SoaringSpeedUnit): void;
+  getTelemetrySnapshotText(): string;
+  copyTelemetrySnapshot(): Promise<boolean>;
   sampleNow(): SoaringSnapshot;
   resetBest(): SoaringSnapshot;
   getSnapshot(): SoaringSnapshot;
@@ -443,6 +530,7 @@ export function attachSoaringHud(
   let expanded = false;
   let speedUnit: SoaringSpeedUnit = opts.initialUnit === 'kmh' ? 'kmh' : 'mps';
   let timer: ReturnType<typeof setInterval> | undefined;
+  let copyResetTimer: ReturnType<typeof setTimeout> | null = null;
   let releaseStyle: (() => void) | null = null;
 
   let rootEl: HTMLDivElement | null = null;
@@ -452,6 +540,9 @@ export function attachSoaringHud(
   let regimeBadgeEl: HTMLSpanElement | null = null;
   let unitMpsBtn: HTMLButtonElement | null = null;
   let unitKmhBtn: HTMLButtonElement | null = null;
+  let advisorEl: HTMLDivElement | null = null;
+  let advisorModeEl: HTMLSpanElement | null = null;
+  let advisorTipEl: HTMLSpanElement | null = null;
   let varioCapEl: HTMLSpanElement | null = null;
   let varioValEl: HTMLSpanElement | null = null;
   let barTrackEl: HTMLDivElement | null = null;
@@ -467,6 +558,8 @@ export function attachSoaringHud(
   let bestValEl: HTMLSpanElement | null = null;
   let legValEl: HTMLSpanElement | null = null;
   let footMetaEl: HTMLSpanElement | null = null;
+  let copyBtnEl: HTMLButtonElement | null = null;
+  let copyStatusEl: HTMLSpanElement | null = null;
   let lastRegimeAnnouncement = '';
 
   let latest: SoaringSnapshot = stepSoaringTracker(
@@ -500,6 +593,15 @@ export function attachSoaringHud(
     }
     if (unitKmhBtn) {
       unitKmhBtn.setAttribute('aria-pressed', speedUnit === 'kmh' ? 'true' : 'false');
+    }
+    if (advisorEl) {
+      advisorEl.dataset.advisorMode = snap.liftAdvisor.mode;
+    }
+    if (advisorModeEl) {
+      advisorModeEl.textContent = snap.liftAdvisor.label;
+    }
+    if (advisorTipEl) {
+      advisorTipEl.textContent = snap.liftAdvisor.advice;
     }
     if (varioCapEl) {
       const rangeVal =
@@ -609,6 +711,66 @@ export function attachSoaringHud(
     return sampleNow();
   };
 
+  const getTelemetrySnapshotText = (): string => formatSoaringTelemetrySnapshot(latest, speedUnit);
+
+  const writeClipboardText = async (text: string): Promise<boolean> => {
+    if (typeof opts.copyText === 'function') {
+      try {
+        await opts.copyText(text);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    const nav = win?.navigator ?? (typeof navigator !== 'undefined' ? navigator : undefined);
+    if (nav?.clipboard && typeof nav.clipboard.writeText === 'function') {
+      try {
+        await nav.clipboard.writeText(text);
+        return true;
+      } catch {
+        // Fall through to execCommand fallback below.
+      }
+    }
+    if (doc?.body && typeof doc.execCommand === 'function') {
+      const ta = doc.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      doc.body.appendChild(ta);
+      try {
+        ta.select();
+        return Boolean(doc.execCommand('copy'));
+      } catch {
+        return false;
+      } finally {
+        ta.remove();
+      }
+    }
+    return false;
+  };
+
+  const copyTelemetrySnapshot = async (): Promise<boolean> => {
+    if (stopped) return false;
+    const text = getTelemetrySnapshotText();
+    const ok = await writeClipboardText(text);
+    if (stopped) return false;
+    if (copyStatusEl) {
+      copyStatusEl.textContent = ok
+        ? 'Copied flight telemetry snapshot to clipboard.'
+        : 'Could not copy flight telemetry snapshot.';
+    }
+    if (copyBtnEl) {
+      copyBtnEl.textContent = ok ? 'Copied' : 'Failed';
+      if (copyResetTimer !== null) clearTimeout(copyResetTimer);
+      copyResetTimer = setTimeout(() => {
+        copyResetTimer = null;
+        if (!stopped && copyBtnEl) copyBtnEl.textContent = 'Copy';
+      }, 1800);
+    }
+    return ok;
+  };
+
   const onRootKeyDown = (ev: Event): void => {
     const keyEv = ev as KeyboardEvent;
     if (keyEv.code !== 'Escape' && !shouldToggleSoaringHud(keyEv, doc)) {
@@ -681,6 +843,20 @@ export function attachSoaringHud(
     unitGroup.appendChild(unitKmhBtn);
     toolbar.appendChild(regimeBadgeEl);
     toolbar.appendChild(unitGroup);
+
+    advisorEl = doc.createElement('div');
+    advisorEl.className = 'aw-sh-advisor';
+    advisorEl.dataset.shLiftAdvisor = 'true';
+    advisorEl.dataset.advisorMode = 'ridge-glide';
+    advisorModeEl = doc.createElement('span');
+    advisorModeEl.className = 'aw-sh-advisor-mode';
+    advisorModeEl.dataset.shAdvisorLabel = 'true';
+    advisorModeEl.textContent = 'Ridge Glide';
+    advisorTipEl = doc.createElement('span');
+    advisorTipEl.className = 'aw-sh-advisor-tip';
+    advisorTipEl.dataset.shAdvisorTip = 'true';
+    advisorEl.appendChild(advisorModeEl);
+    advisorEl.appendChild(advisorTipEl);
 
     const varioBox = doc.createElement('div');
     varioBox.className = 'aw-sh-vario-box';
@@ -775,6 +951,17 @@ export function attachSoaringHud(
     const foot = doc.createElement('div');
     foot.className = 'aw-sh-foot';
     footMetaEl = doc.createElement('span');
+    const footActions = doc.createElement('div');
+    footActions.className = 'aw-sh-foot-actions';
+    copyBtnEl = doc.createElement('button');
+    copyBtnEl.type = 'button';
+    copyBtnEl.className = 'aw-sh-copy';
+    copyBtnEl.dataset.shAction = 'copy-snapshot';
+    copyBtnEl.setAttribute('aria-label', 'Copy flight telemetry snapshot');
+    copyBtnEl.textContent = 'Copy';
+    copyBtnEl.addEventListener('click', () => {
+      void copyTelemetrySnapshot();
+    });
     const resetBtn = doc.createElement('button');
     resetBtn.type = 'button';
     resetBtn.className = 'aw-sh-reset';
@@ -782,15 +969,25 @@ export function attachSoaringHud(
     resetBtn.addEventListener('click', () => {
       resetBest();
     });
+    footActions.appendChild(copyBtnEl);
+    footActions.appendChild(resetBtn);
     foot.appendChild(footMetaEl);
-    foot.appendChild(resetBtn);
+    foot.appendChild(footActions);
+
+    copyStatusEl = doc.createElement('span');
+    copyStatusEl.className = 'aw-sh-copy-status';
+    copyStatusEl.dataset.shCopyStatus = 'true';
+    copyStatusEl.setAttribute('role', 'status');
+    copyStatusEl.setAttribute('aria-live', 'polite');
 
     panelEl.appendChild(head);
     panelEl.appendChild(toolbar);
+    panelEl.appendChild(advisorEl);
     panelEl.appendChild(varioBox);
     panelEl.appendChild(envelopeEl);
     panelEl.appendChild(grid);
     panelEl.appendChild(foot);
+    panelEl.appendChild(copyStatusEl);
 
     rootEl.appendChild(pillBtn);
     rootEl.appendChild(panelEl);
@@ -843,6 +1040,8 @@ export function attachSoaringHud(
     setExpanded,
     toggleExpanded,
     setSpeedUnit,
+    getTelemetrySnapshotText,
+    copyTelemetrySnapshot,
     sampleNow,
     resetBest,
     getSnapshot: () => latest,
@@ -850,6 +1049,10 @@ export function attachSoaringHud(
       if (stopped) return;
       stopped = true;
       expanded = false;
+      if (copyResetTimer !== null) {
+        clearTimeout(copyResetTimer);
+        copyResetTimer = null;
+      }
       if (timer !== undefined) {
         clearInterval(timer);
         timer = undefined;
@@ -862,6 +1065,8 @@ export function attachSoaringHud(
       rootEl = null;
       pillBtn = null;
       panelEl = null;
+      copyBtnEl = null;
+      copyStatusEl = null;
       safeCall(releaseStyle);
       releaseStyle = null;
     },
