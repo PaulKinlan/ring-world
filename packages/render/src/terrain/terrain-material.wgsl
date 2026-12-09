@@ -654,11 +654,11 @@ fn evaluateTerrainSurfaceGrad(
     let geoOut = 1.0 - smoothstep(3200.0, 8500.0, d);
     let geoVis = geoIn * geoOut;
     if (geoVis > 0.005) {
-      let gMid = surfaceNoiseGrad(detailPosM.xy * 0.03125, 255); // ~32 m rock buttresses / clumps
+      let gMid = surfaceNoiseGrad(detailPosM.xy * 0.03125, 127); // ~32 m rock buttresses (4096 m exact wrap)
       let gFar = surfaceNoiseGrad(
         vec2<f32>(detailPosM.x * 0.0078125 + detailPosM.z * 0.015625, detailPosM.y * 0.0078125 - detailPosM.z * 0.011),
-        127,
-      ); // ~128 m massif weathering & elevation-coupled fracture bands
+        31,
+      ); // ~128 m massif weathering & elevation-coupled fracture bands (4096 m exact wrap)
       let rockness = clamp(baseW.z + baseW.y * 0.55 + smoothstep(0.06, 0.24, slope) * 0.45, 0.0, 1.0);
       let tonalDelta = (gMid.x - 0.5) * 0.32 + (gFar.x - 0.5) * 0.40;
       let tonalAmp = mix(0.45, 1.0, rockness) * geoVis;
