@@ -1,17 +1,23 @@
-// Low-cost overview-driven curved horizon skirt pass (issue #266 PR 2 of 2).
+// Low-cost overview-driven curved horizon skirt pass (issue #266 PR 2 of 2, M1.5 prepass &
+// TBDR pass coalescing in #1090).
 // Enabled behind `?flags=overview-skirt` (`discoverPasses()` auto-discovers `src/*/pass.ts`).
-// Draws strictly behind resident CDLOD terrain (`depthCompare: 'greater'`, reversed Z) so settled
-// tiles reject it via Early-Z while missing streaming tiles and beyond-CDLOD ridge silhouettes stay
-// filled with displaced OverviewData albedo and heights (reusing `../sky/overview.ts` upload helpers).
+// In M1.5 (`render-hifi`), participates in `PrepassPass` (depth + octahedral cylinder normals +
+// motion) and coalesces its `depthCompare: 'equal'` colour draw into `ctx.sharedColorPass` so
+// `TerrainPass` -> `OverviewSkirtPass` -> `HifiSkyPass` share one TBDR tile pass. In M1 fallback,
+// draws strictly behind resident CDLOD terrain (`depthCompare: 'greater'`, reversed Z).
 import {
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
   type OverviewData,
+  type PrepassKind,
+  RENDER_TARGETS,
   type RenderPass,
   type RingSpec,
 } from '@arcward/core';
+import type { FrameHookPass, HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { buildAlbedoMipLevels, overviewMipCount, prepareOverviewBand } from '../sky/overview.ts';
+import { OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
 import {
   packSkirtUniforms,
   SKIRT_ANGULAR_SEGS,
@@ -33,16 +39,19 @@ export interface OverviewSkirtOptions {
   readonly biasSlope?: number;
 }
 
-const SKIRT_WGSL = `${FRAME_UNIFORMS_WGSL}\n${skirtBodyWgsl}`;
+const SKIRT_WGSL = `${FRAME_UNIFORMS_WGSL}\n${OCTAHEDRAL_WGSL}\n${skirtBodyWgsl}`;
 
-export class OverviewSkirtPass implements RenderPass {
+export class OverviewSkirtPass implements FrameHookPass {
   readonly name = 'horizon-skirt';
   readonly order = SKIRT_PASS_ORDER;
+  readonly prepassKind: PrepassKind = 'opaque';
 
   readonly #options: OverviewSkirtOptions | undefined;
   readonly #uniformData = new Float32Array(SKIRT_UNIFORM_FLOATS);
   #device: GPUDevice | null = null;
   #pipeline: GPURenderPipeline | null = null;
+  #pipelineEqual: GPURenderPipeline | null = null;
+  #prepassPipeline: GPURenderPipeline | null = null;
   #layout: GPUBindGroupLayout | null = null;
   #uniformBuffer: GPUBuffer | null = null;
   #sampler: GPUSampler | null = null;
@@ -60,6 +69,8 @@ export class OverviewSkirtPass implements RenderPass {
   #hasCompleteOverview = false;
   #bindGroup: GPUBindGroup | null = null;
   #boundFrameUniforms: GPUBuffer | null = null;
+  #preparedFrameSeq = -1;
+  #preparedReady = false;
   #destroyed = false;
 
   readonly #colorAttachment: GPURenderPassColorAttachment = {
@@ -72,7 +83,12 @@ export class OverviewSkirtPass implements RenderPass {
     depthLoadOp: 'load',
     depthStoreOp: 'store',
   };
+  readonly #depthReadOnly: GPURenderPassDepthStencilAttachment = {
+    view: null as unknown as GPUTextureView,
+    depthReadOnly: true,
+  };
   readonly #passDesc: GPURenderPassDescriptor;
+  readonly #passDescEqual: GPURenderPassDescriptor;
 
   constructor(options?: OverviewSkirtOptions) {
     this.#options = options;
@@ -81,11 +97,26 @@ export class OverviewSkirtPass implements RenderPass {
       colorAttachments: [this.#colorAttachment],
       depthStencilAttachment: this.#depthAttachment,
     };
+    this.#passDescEqual = {
+      label: 'horizon-skirt.equal',
+      colorAttachments: [this.#colorAttachment],
+      depthStencilAttachment: this.#depthReadOnly,
+    };
   }
 
   /** True once every row band of the current ring's overview has been uploaded. */
   get ready(): boolean {
     return this.#hasCompleteOverview;
+  }
+
+  /** Tells `PrepassPass` whether the skirt has geometry to draw into the shared opaque prepass. */
+  get hasPrepassWork(): boolean {
+    return (
+      !this.#destroyed &&
+      this.#hasCompleteOverview &&
+      this.#preparedReady &&
+      this.#prepassPipeline !== null
+    );
   }
 
   async init(device: GPUDevice, _ring: RingSpec): Promise<void> {
@@ -123,21 +154,63 @@ export class OverviewSkirtPass implements RenderPass {
           },
         ],
       });
+      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [this.#layout] });
       const module = device.createShaderModule({ label: 'horizon-skirt wgsl', code: SKIRT_WGSL });
+      const vertexState: GPUVertexState = {
+        module,
+        entryPoint: 'vs',
+        constants: { ANGULAR_SEGS: SKIRT_ANGULAR_SEGS, RADIAL_RINGS: SKIRT_RADIAL_RINGS },
+      };
+      const primitiveState: GPUPrimitiveState = {
+        topology: 'triangle-list',
+        frontFace: 'ccw',
+        cullMode: 'none',
+      };
       this.#pipeline = device.createRenderPipeline({
         label: 'horizon-skirt pipeline',
-        layout: device.createPipelineLayout({ bindGroupLayouts: [this.#layout] }),
-        vertex: {
-          module,
-          entryPoint: 'vs',
-          constants: { ANGULAR_SEGS: SKIRT_ANGULAR_SEGS, RADIAL_RINGS: SKIRT_RADIAL_RINGS },
-        },
+        layout: pipelineLayout,
+        vertex: vertexState,
         fragment: {
           module,
           entryPoint: 'fs',
           targets: [{ format: SCENE_COLOR_FORMAT }],
         },
-        primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'none' },
+        primitive: primitiveState,
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: true,
+          depthCompare: 'greater',
+        },
+      });
+      this.#pipelineEqual = device.createRenderPipeline({
+        label: 'horizon-skirt pipeline.equal',
+        layout: pipelineLayout,
+        vertex: vertexState,
+        fragment: {
+          module,
+          entryPoint: 'fs',
+          targets: [{ format: SCENE_COLOR_FORMAT }],
+        },
+        primitive: primitiveState,
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: false,
+          depthCompare: 'equal',
+        },
+      });
+      this.#prepassPipeline = device.createRenderPipeline({
+        label: 'horizon-skirt pipeline.prepass',
+        layout: pipelineLayout,
+        vertex: vertexState,
+        fragment: {
+          module,
+          entryPoint: 'fsPrepass',
+          targets: [
+            { format: RENDER_TARGETS.normalRoughness.format },
+            { format: RENDER_TARGETS.motion.format },
+          ],
+        },
+        primitive: primitiveState,
         depthStencil: {
           format: SCENE_DEPTH_FORMAT,
           depthWriteEnabled: true,
@@ -168,6 +241,8 @@ export class OverviewSkirtPass implements RenderPass {
     // previous ring's silhouette or half-filled uninitialised bands never flash during switches.
     this.#ringKey = null;
     this.#hasCompleteOverview = false;
+    this.#preparedFrameSeq = -1;
+    this.#preparedReady = false;
     this.#uploadedRows = 0;
     this.#rowReady?.fill(0);
   }
@@ -178,6 +253,8 @@ export class OverviewSkirtPass implements RenderPass {
     if (!device || this.#destroyed) return;
     if (this.#ringKey !== null && this.#ringKey !== data.ringKey) {
       this.#hasCompleteOverview = false;
+      this.#preparedFrameSeq = -1;
+      this.#preparedReady = false;
       this.#uploadedRows = 0;
       this.#rowReady?.fill(0);
     }
@@ -226,6 +303,8 @@ export class OverviewSkirtPass implements RenderPass {
       this.#rowReady = new Uint8Array(band.height);
       this.#uploadedRows = 0;
       this.#hasCompleteOverview = false;
+      this.#preparedFrameSeq = -1;
+      this.#preparedReady = false;
       this.#overviewWidth = band.width;
       this.#overviewHeight = band.height;
       this.#overviewMaxMip = mipCount - 1;
@@ -279,9 +358,12 @@ export class OverviewSkirtPass implements RenderPass {
     }
   }
 
-  encode(ctx: FrameContext): void {
+  /**
+   * Validates inputs, packs & uploads skirt uniforms, and refreshes the bind group once per frame.
+   * Returns true when ready to draw in either `prepass()` or `encode()`.
+   */
+  #prepareFrame(ctx: FrameContext): boolean {
     const device = this.#device;
-    const pipeline = this.#pipeline;
     const layout = this.#layout;
     const uniformBuffer = this.#uniformBuffer;
     const sampler = this.#sampler;
@@ -292,7 +374,7 @@ export class OverviewSkirtPass implements RenderPass {
       this.#destroyed ||
       !this.#hasCompleteOverview ||
       !device ||
-      !pipeline ||
+      !this.#pipeline ||
       !layout ||
       !uniformBuffer ||
       !sampler ||
@@ -308,11 +390,11 @@ export class OverviewSkirtPass implements RenderPass {
       !Number.isFinite(ctx.view.u) ||
       !Number.isFinite(ctx.view.h)
     ) {
-      return;
+      return false;
     }
 
     packSkirtUniforms(
-      ctx.ring,
+      ring,
       ctx.view,
       this.#overviewWidth,
       this.#overviewHeight,
@@ -336,19 +418,104 @@ export class OverviewSkirtPass implements RenderPass {
       });
       this.#boundFrameUniforms = ctx.frameUniforms;
     }
+    return true;
+  }
 
-    this.#colorAttachment.view = ctx.colorView;
-    this.#depthAttachment.view = ctx.depthView;
-    const pass = ctx.encoder.beginRenderPass(this.#passDesc);
-    pass.setPipeline(pipeline);
+  preparePrepass(ctx: FrameContext): void {
+    const seq = (ctx as HifiFrameContext).frameSeq;
+    const ok = this.#prepassPipeline !== null && this.#prepareFrame(ctx);
+    this.#preparedReady = ok;
+    this.#preparedFrameSeq = ok ? (seq !== undefined ? seq : -2) : -1;
+  }
+
+  prepass(ctx: FrameContext, pass: GPURenderPassEncoder): void {
+    const prepassPipeline = this.#prepassPipeline;
+    if (!prepassPipeline) return;
+    const seq = (ctx as HifiFrameContext).frameSeq;
+    const reused =
+      this.#preparedReady &&
+      ((seq !== undefined && this.#preparedFrameSeq === seq) ||
+        (seq === undefined && this.#preparedFrameSeq === -2));
+    if (!reused) {
+      if (!this.#prepareFrame(ctx)) {
+        this.#preparedReady = false;
+        this.#preparedFrameSeq = -1;
+        return;
+      }
+      this.#preparedReady = true;
+      this.#preparedFrameSeq = seq !== undefined ? seq : -2;
+    }
+    if (!this.#bindGroup) return;
+    pass.setPipeline(prepassPipeline);
     pass.setBindGroup(0, this.#bindGroup);
     pass.draw(SKIRT_VERTEX_COUNT);
-    pass.end();
+  }
+
+  encode(ctx: FrameContext): void {
+    const pipeline = this.#pipeline;
+    if (!pipeline) return;
+    const hifiCtx = ctx as HifiFrameContext;
+    const seq = hifiCtx.frameSeq;
+    const reusedPrepass =
+      this.#preparedReady &&
+      ((seq !== undefined && this.#preparedFrameSeq === seq) ||
+        (seq === undefined && this.#preparedFrameSeq === -2));
+    this.#preparedFrameSeq = -1;
+    this.#preparedReady = false;
+
+    if (!reusedPrepass && !this.#prepareFrame(ctx)) {
+      return;
+    }
+    if (!this.#bindGroup) return;
+
+    const useEqual = !!hifiCtx.prepassRan && this.#pipelineEqual !== null;
+    const activePipeline = useEqual ? (this.#pipelineEqual as GPURenderPipeline) : pipeline;
+
+    // Coalesce into TerrainPass's open read-only-depth TBDR pass when prepass populated depth (#1090).
+    const shared = hifiCtx.sharedColorPass;
+    if (useEqual && shared?.hasDepth) {
+      const fbW = Number.isFinite(ctx.width) ? Math.floor(ctx.width) : 0;
+      const fbH = Number.isFinite(ctx.height) ? Math.floor(ctx.height) : 0;
+      if (fbW > 0 && fbH > 0) {
+        if (typeof shared.encoder.setViewport === 'function') {
+          shared.encoder.setViewport(0, 0, fbW, fbH, 0, 1);
+        }
+        if (typeof shared.encoder.setScissorRect === 'function') {
+          shared.encoder.setScissorRect(0, 0, fbW, fbH);
+        }
+      }
+      shared.encoder.setPipeline(activePipeline);
+      shared.encoder.setBindGroup(0, this.#bindGroup);
+      shared.encoder.draw(SKIRT_VERTEX_COUNT);
+      return;
+    }
+
+    this.#colorAttachment.view = ctx.colorView;
+    const desc = useEqual ? this.#passDescEqual : this.#passDesc;
+    if (useEqual) {
+      this.#depthReadOnly.view = ctx.depthView;
+    } else {
+      this.#depthAttachment.view = ctx.depthView;
+    }
+    const pass = ctx.encoder.beginRenderPass(desc);
+    try {
+      pass.setPipeline(activePipeline);
+      pass.setBindGroup(0, this.#bindGroup);
+      pass.draw(SKIRT_VERTEX_COUNT);
+    } finally {
+      pass.end();
+      const none = undefined as unknown as GPUTextureView;
+      this.#colorAttachment.view = none;
+      this.#depthAttachment.view = none;
+      this.#depthReadOnly.view = none;
+    }
   }
 
   destroy(): void {
     this.#destroyed = true;
     this.#hasCompleteOverview = false;
+    this.#preparedFrameSeq = -1;
+    this.#preparedReady = false;
     this.#uploadedRows = 0;
     this.#ringKey = null;
     this.#overviewWidth = 0;
@@ -362,13 +529,17 @@ export class OverviewSkirtPass implements RenderPass {
     this.#heightsTex = null;
     this.#albedoView = null;
     this.#heightsView = null;
-    this.#colorAttachment.view = undefined as unknown as GPUTextureView;
-    this.#depthAttachment.view = undefined as unknown as GPUTextureView;
+    const none = undefined as unknown as GPUTextureView;
+    this.#colorAttachment.view = none;
+    this.#depthAttachment.view = none;
+    this.#depthReadOnly.view = none;
     this.#albedoShadow = null;
     this.#rowReady = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
     this.#pipeline = null;
+    this.#pipelineEqual = null;
+    this.#prepassPipeline = null;
     this.#layout = null;
     this.#sampler = null;
     this.#device = null;
