@@ -351,11 +351,11 @@ describe('frame hooks', () => {
     expect(p.frameHooks.internalScale('laptop', 16.7)).toBe(laptop.internalScaleMin);
   });
 
-  it('dispatches barrier-free 8x4 compute when STORAGE_BINDING is present and falls back cleanly otherwise', async () => {
+  it('dispatches barrier-free 16x4 compute when STORAGE_BINDING is present and falls back cleanly otherwise', async () => {
     const computeCode = RESOLVE_COMPUTE_WGSL.replace(/\/\/.*$/gm, '');
     expect(computeCode).toContain('fn csResolve');
     expect(computeCode).toContain('fn csUpscale');
-    expect(computeCode).toContain('@workgroup_size(8, 4, 1)');
+    expect(computeCode).toContain('@workgroup_size(16, 4, 1)');
     expect(computeCode).not.toContain('var<workgroup>');
     expect(computeCode).not.toContain('workgroupBarrier');
     expect(computeCode).toContain('@binding(7) var historyOut');
@@ -458,7 +458,7 @@ describe('frame hooks', () => {
       run(1440, 810, 1920, 1080, viewB, viewA, histA, 'hero');
       run(1440, 810, 1920, 1080, viewA, viewB, histB, 'hero');
       expect(computeCalls).toHaveLength(4);
-      expect(computeCalls[0]).toEqual({ x: 240, y: 270, pipeline: 'resolve csResolve' });
+      expect(computeCalls[0]).toEqual({ x: 120, y: 270, pipeline: 'resolve csResolve' });
       // Pre-allocated descriptor reused across frames (0 per-frame allocations).
       expect(computeDescs[0]).toBe(computeDescs[1]);
       expect(computeDescs[1]).toBe(computeDescs[3]);
@@ -468,7 +468,7 @@ describe('frame hooks', () => {
       // taa: false dispatches csUpscale compute path cleanly, then restores TAA.
       pass.setTaa(false);
       run(1440, 810, 1920, 1080, viewB, viewA, histA, 'hero');
-      expect(computeCalls.at(-1)).toEqual({ x: 240, y: 270, pipeline: 'resolve csUpscale' });
+      expect(computeCalls.at(-1)).toEqual({ x: 120, y: 270, pipeline: 'resolve csUpscale' });
       pass.setTaa(true);
 
       // Missing STORAGE_BINDING, supersampling, <= 0 ctx dimensions, or internalWidth > outW
