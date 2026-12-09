@@ -540,22 +540,37 @@ function readAnchor(r: ByteReader): CrashReplayAnchor {
   };
 }
 
+function clampU8Codec(v: number): number {
+  if (!Number.isFinite(v) || v <= 0) return 0;
+  return v >= 255 ? 255 : Math.trunc(v);
+}
+
+function clampI32Codec(v: number): number {
+  if (!Number.isFinite(v)) return 0;
+  if (v >= 2147483647) return 2147483647;
+  if (v <= -2147483648) return -2147483648;
+  return Math.trunc(v) | 0;
+}
+
 function isSteadyRepeat(
   t: CrashReplayTick,
   prevButtons: number,
   prevMoveX: number,
   prevMoveY: number,
 ): boolean {
+  const buttons = Number.isFinite(t.buttons) ? (t.buttons >>> 0) & 0xffff : 0;
+  const moveX = Math.max(-128, Math.min(127, Number.isFinite(t.moveX) ? Math.trunc(t.moveX) : 0));
+  const moveY = Math.max(-128, Math.min(127, Number.isFinite(t.moveY) ? Math.trunc(t.moveY) : 0));
   return (
-    t.buttons === prevButtons &&
-    t.moveX === prevMoveX &&
-    t.moveY === prevMoveY &&
-    t.dLookX === 0 &&
-    t.dLookY === 0 &&
-    t.dWheel === 0 &&
-    t.dJumpPresses === 0 &&
-    t.dFlyTogglePresses === 0 &&
-    t.dSurveyPresses === 0 &&
+    buttons === prevButtons &&
+    moveX === prevMoveX &&
+    moveY === prevMoveY &&
+    clampI32Codec(t.dLookX) === 0 &&
+    clampI32Codec(t.dLookY) === 0 &&
+    clampI32Codec(t.dWheel) === 0 &&
+    clampU8Codec(t.dJumpPresses) === 0 &&
+    clampU8Codec(t.dFlyTogglePresses) === 0 &&
+    clampU8Codec(t.dSurveyPresses) === 0 &&
     t.dtS === undefined &&
     t.mode === undefined &&
     t.flySpeed === undefined
@@ -593,15 +608,15 @@ function encodeTickStream(
     }
 
     let mask = 0;
-    const buttons = t.buttons & 0xffff;
+    const buttons = Number.isFinite(t.buttons) ? (t.buttons >>> 0) & 0xffff : 0;
     const moveX = Math.max(-128, Math.min(127, Number.isFinite(t.moveX) ? Math.trunc(t.moveX) : 0));
     const moveY = Math.max(-128, Math.min(127, Number.isFinite(t.moveY) ? Math.trunc(t.moveY) : 0));
-    const dLookX = t.dLookX | 0;
-    const dLookY = t.dLookY | 0;
-    const dWheel = t.dWheel | 0;
-    const dJump = t.dJumpPresses & 0xff;
-    const dFly = t.dFlyTogglePresses & 0xff;
-    const dSurvey = t.dSurveyPresses & 0xff;
+    const dLookX = clampI32Codec(t.dLookX);
+    const dLookY = clampI32Codec(t.dLookY);
+    const dWheel = clampI32Codec(t.dWheel);
+    const dJump = clampU8Codec(t.dJumpPresses);
+    const dFly = clampU8Codec(t.dFlyTogglePresses);
+    const dSurvey = clampU8Codec(t.dSurveyPresses);
     const f32Dt = t.dtS !== undefined ? Math.fround(t.dtS) : 0;
     const hasDt = t.dtS !== undefined && Number.isFinite(f32Dt) && f32Dt > 0;
     const hasFlySpeed = t.flySpeed !== undefined && Number.isFinite(Math.fround(t.flySpeed));
