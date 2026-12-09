@@ -357,6 +357,10 @@ describe('expedition-loop unified progression (Lens 1 #3)', () => {
     expect(ctrl.getState().surveyCount).toBe(1);
     expect(ctrl.getState().sandboxUnlocked).toBe(true);
 
+    // Bottom-center layout clears both PERFORMANCE (top-right) and PRIVACY (bottom-right).
+    const expStyle = env.doc.getElementById('aw-expedition-style');
+    expect(expStyle?.textContent).toContain('left: 50%; bottom: 12px; transform: translateX(-50%)');
+
     // Stop tears down DOM and every listener cleanly.
     const panel = env.body.children.find((c) => c.className === 'aw-expedition-panel');
     ctrl.stop();
