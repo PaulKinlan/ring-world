@@ -504,4 +504,111 @@ describe('ReflectionsPass contract', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('uses instanced drawIndirect over wetTiles when available and cleans up all tile/indirect buffers', () => {
+    vi.stubGlobal('GPUShaderStage', { COMPUTE: 4, FRAGMENT: 2, VERTEX: 1 });
+    vi.stubGlobal('GPUBufferUsage', {
+      MAP_READ: 1,
+      COPY_SRC: 4,
+      COPY_DST: 8,
+      VERTEX: 0x20,
+      UNIFORM: 64,
+      STORAGE: 128,
+      INDIRECT: 0x100,
+    });
+    vi.stubGlobal('GPUTextureUsage', {
+      STORAGE_BINDING: 8,
+      TEXTURE_BINDING: 4,
+      COPY_SRC: 1,
+      COPY_DST: 2,
+    });
+    try {
+      const buffers: Array<{ label: string; destroyed: boolean }> = [];
+      const textures: Array<{ label: string; destroyed: boolean }> = [];
+      const device = {
+        createSampler: () => ({}),
+        createShaderModule: () => ({}),
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createComputePipeline: () => ({}),
+        createRenderPipeline: () => ({}),
+        createBindGroup: () => ({}),
+        createTexture: (desc: { label?: string }) => {
+          const rec = { label: desc.label ?? '', destroyed: false };
+          textures.push(rec);
+          return {
+            createView: () => ({}),
+            destroy: () => {
+              rec.destroyed = true;
+            },
+          };
+        },
+        createBuffer: (desc: { label?: string }) => {
+          const rec = { label: desc.label ?? '', destroyed: false };
+          buffers.push(rec);
+          return {
+            label: rec.label,
+            destroy: () => {
+              rec.destroyed = true;
+            },
+          };
+        },
+        queue: { writeTexture: () => {}, writeBuffer: () => {} },
+      } as unknown as GPUDevice;
+
+      const ssr = new SsrEngine(device);
+      const fakeView = {} as GPUTextureView;
+      ssr.prepare({
+        frameUniforms: {} as GPUBuffer,
+        sceneCopyView: fakeView,
+        depthView: fakeView,
+        waterSurfaceView: fakeView,
+        waterDepthView: null,
+        normalRoughnessView: fakeView,
+        motionView: null,
+        probeView: fakeView,
+        probeSampler: {} as GPUSampler,
+        sceneWidth: 64,
+        sceneHeight: 64,
+        quality: 'high',
+        waterHeightCamRelM: 0,
+        ringRadiusM: 1e6,
+        waterRoughness: 0.02,
+        maxTraceDistM: 1000,
+        probeOnly: false,
+        temporalAlpha: 0.8,
+        resetHistory: false,
+        frameIndex: 0,
+        enableWetOpaque: true,
+      });
+
+      const drawIndirectCalls: Array<{ label: string; offset: number }> = [];
+      const setVertexCalls: Array<{ slot: number; label: string }> = [];
+      const enc = {
+        clearBuffer() {},
+        copyBufferToBuffer() {},
+        beginRenderPass: () => ({
+          setPipeline() {},
+          setBindGroup() {},
+          setVertexBuffer(slot: number, buf: { label?: string }) {
+            setVertexCalls.push({ slot, label: buf.label ?? '' });
+          },
+          drawIndirect(buf: { label?: string }, offset: number) {
+            drawIndirectCalls.push({ label: buf.label ?? '', offset });
+          },
+          end() {},
+        }),
+      } as unknown as GPUCommandEncoder;
+
+      ssr.encodeWetComposite(enc, fakeView, 'rgba16float');
+      expect(setVertexCalls).toEqual([{ slot: 0, label: 'reflections.wetTiles' }]);
+      expect(drawIndirectCalls).toEqual([{ label: 'reflections.indirect', offset: 96 }]);
+
+      ssr.destroy();
+      expect(textures.every((t) => t.destroyed)).toBe(true);
+      expect(buffers.every((b) => b.destroyed)).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
