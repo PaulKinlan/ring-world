@@ -175,6 +175,13 @@ describe('slow', () => {
     expect(isFrameSpanName('frame.render')).toBe(true);
     expect(isFrameSpanName('frame.render.sky')).toBe(false);
     expect(isFrameSpanName('render.frame')).toBe(false);
+    expect(isFrameSpanName(null as never)).toBe(false);
+  });
+
+  it('guards negative/non-finite limit, since, and budget in queries', () => {
+    expect(queryErrors(f.db, { limit: -1, since: Number.NaN })).toHaveLength(2);
+    expect(querySlow(f.db, { limit: -5, budget: Number.NaN }).frames.length).toBeGreaterThan(0);
+    expect(queryFrames(f.db, { limit: Number.NaN, budget: -1 })).toHaveLength(2);
   });
 });
 

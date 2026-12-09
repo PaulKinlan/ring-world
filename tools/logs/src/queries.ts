@@ -80,19 +80,34 @@ export interface HistRow {
   address: string | null;
 }
 
+const DEFAULT_QUERY_LIMIT = 50;
+const DEFAULT_QUERY_BUDGET_MS = 16.6;
+
+function safeLimit(limit: unknown): number {
+  return typeof limit === 'number' && Number.isSafeInteger(limit) && limit >= 0
+    ? limit
+    : DEFAULT_QUERY_LIMIT;
+}
+
+function safeBudget(budget: unknown): number {
+  return typeof budget === 'number' && Number.isFinite(budget) && budget >= 0
+    ? budget
+    : DEFAULT_QUERY_BUDGET_MS;
+}
+
 /** Builds `WHERE` clauses from the optional filters. */
 function where(
-  f: Partial<Filter>,
+  f: Partial<Filter> | null | undefined,
   timeCol: string,
   extra: ([string] | [string, SQLInputValue])[] = [],
 ): { sql: string; params: SQLInputValue[] } {
   const clauses: string[] = [];
   const params: SQLInputValue[] = [];
-  if (f.since !== undefined) {
+  if (f?.since !== undefined && Number.isFinite(f.since)) {
     clauses.push(`${timeCol} >= ?`);
     params.push(f.since);
   }
-  if (f.session !== undefined) {
+  if (f?.session !== undefined) {
     clauses.push('session = ?');
     params.push(f.session);
   }
@@ -114,17 +129,19 @@ function parseJson(text: unknown): unknown {
 
 /** Errors seen in the window, newest first. One row per fingerprint, with its count. */
 export function queryErrors(db: DatabaseSync, f: Filter): ErrorRow[] {
+  const limit = safeLimit(f?.limit);
   const w = where(f, 'last_seen');
   return db
     .prepare(`SELECT * FROM errors${w.sql} ORDER BY last_seen DESC LIMIT ?`)
-    .all(...w.params, f.limit) as unknown as ErrorRow[];
+    .all(...w.params, limit) as unknown as ErrorRow[];
 }
 
 export function queryReports(db: DatabaseSync, f: Filter & { type?: string }): ReportRow[] {
-  const w = where(f, 'received_at', f.type ? [['type = ?', f.type]] : []);
+  const limit = safeLimit(f?.limit);
+  const w = where(f, 'received_at', f?.type ? [['type = ?', f.type]] : []);
   const rows = db
     .prepare(`SELECT * FROM reports${w.sql} ORDER BY received_at DESC LIMIT ?`)
-    .all(...w.params, f.limit) as Record<string, unknown>[];
+    .all(...w.params, limit) as Record<string, unknown>[];
   return rows.map(({ body_json, ...r }) => ({ ...r, body: parseJson(body_json) }) as ReportRow);
 }
 
@@ -138,10 +155,11 @@ function nameClause(name: string): [string, SQLInputValue] {
 }
 
 export function queryEvents(db: DatabaseSync, f: Filter & { name?: string }): EventRow[] {
-  const w = where(f, 'received_at', f.name ? [nameClause(f.name)] : []);
+  const limit = safeLimit(f?.limit);
+  const w = where(f, 'received_at', f?.name ? [nameClause(f.name)] : []);
   const rows = db
     .prepare(`SELECT * FROM events${w.sql} ORDER BY t DESC LIMIT ?`)
-    .all(...w.params, f.limit) as Record<string, unknown>[];
+    .all(...w.params, limit) as Record<string, unknown>[];
   return rows.map(eventRow);
 }
 
@@ -153,7 +171,7 @@ function eventRow({ data_json, ...r }: Record<string, unknown>): EventRow {
 
 /** A span is a whole frame when it is named `frame` or `frame.<name>` (one dot). */
 export function isFrameSpanName(name: string): boolean {
-  return name === 'frame' || /^frame\.[^.]+$/.test(name);
+  return typeof name === 'string' && (name === 'frame' || /^frame\.[^.]+$/.test(name));
 }
 
 /** `isFrameSpanName` in SQL, so it applies before LIMIT. */
@@ -213,14 +231,16 @@ export const LOAF_SLACK_MS = 100;
 
 /** Frames and long animation frames over `budget` ms, with the spans inside each. */
 export function querySlow(db: DatabaseSync, f: Filter & { budget: number }): SlowReport {
+  const limit = safeLimit(f?.limit);
+  const budget = safeBudget(f?.budget);
   const frames: SlowFrame[] = [];
 
   // Both candidate lists are filtered fully in SQL and ordered newest first, so LIMIT
   // never hides a qualifying frame behind rows that would be dropped afterwards.
-  const spanW = where(f, 'received_at', [['dur > ?', f.budget], [FRAME_NAME_SQL]]);
+  const spanW = where(f, 'received_at', [['dur > ?', budget], [FRAME_NAME_SQL]]);
   const spanRows = db
     .prepare(`SELECT * FROM spans${spanW.sql} ORDER BY t0 DESC LIMIT ?`)
-    .all(...spanW.params, f.limit) as unknown as SpanRow[];
+    .all(...spanW.params, limit) as unknown as SpanRow[];
   for (const s of spanRows) {
     frames.push({
       id: s.id,
@@ -241,12 +261,12 @@ export function querySlow(db: DatabaseSync, f: Filter & { budget: number }): Slo
     [
       "json_valid(data_json) AND typeof(json_extract(data_json, '$.ms')) IN ('integer', 'real')" +
         " AND json_extract(data_json, '$.ms') > ? AND json_extract(data_json, '$.ms') < 9e999",
-      f.budget,
+      budget,
     ],
   ]);
   const loafs = db
     .prepare(`SELECT * FROM events${loafW.sql} ORDER BY t DESC LIMIT ?`)
-    .all(...loafW.params, f.limit) as Record<string, unknown>[];
+    .all(...loafW.params, limit) as Record<string, unknown>[];
   for (const e of loafs.map(eventRow)) {
     const d =
       typeof e.data === 'object' && e.data !== null
@@ -271,7 +291,7 @@ export function querySlow(db: DatabaseSync, f: Filter & { budget: number }): Slo
   }
 
   frames.sort((a, b) => b.t0 - a.t0);
-  frames.length = Math.min(frames.length, f.limit);
+  frames.length = Math.min(frames.length, limit);
 
   // A span overlaps [t0, t0 + ms] when it starts before the end and ends after the start.
   // Bounding its start below by the session's longest span keeps this on the
@@ -300,13 +320,13 @@ export function querySlow(db: DatabaseSync, f: Filter & { budget: number }): Slo
   }
 
   const histW = where(f, 'received_at', [
-    ['p95 > ?', f.budget],
+    ['p95 > ?', budget],
     ["(name = 'frame' OR name LIKE 'frame.%')"],
   ]);
   const hists = (
     db
       .prepare(`SELECT * FROM hists${histW.sql} ORDER BY t DESC LIMIT ?`)
-      .all(...histW.params, f.limit) as unknown as HistRow[]
+      .all(...histW.params, limit) as unknown as HistRow[]
   ).map(({ session, thread, name, t, count, p50, p95, p99, max }) => ({
     session,
     thread,
@@ -319,7 +339,7 @@ export function querySlow(db: DatabaseSync, f: Filter & { budget: number }): Slo
     max,
   }));
 
-  return { budget: f.budget, frames, hists };
+  return { budget, frames, hists };
 }
 
 // --- frames ---------------------------------------------------------------------------
@@ -343,6 +363,8 @@ export interface HistSummary {
 
 /** Frame and timing histograms summarised per thread and name, slowest p95 first. */
 export function queryFrames(db: DatabaseSync, f: Filter & { budget: number }): HistSummary[] {
+  const limit = safeLimit(f?.limit);
+  const budget = safeBudget(f?.budget);
   const w = where(f, 'received_at');
   const rows = db
     .prepare(
@@ -351,6 +373,6 @@ export function queryFrames(db: DatabaseSync, f: Filter & { budget: number }): H
         ` max(max) AS max, sum(p95 > ?) AS overBudget FROM hists${w.sql}` +
         ' GROUP BY thread, name ORDER BY p95 DESC LIMIT ?',
     )
-    .all(f.budget, ...w.params, f.limit) as unknown as HistSummary[];
+    .all(budget, ...w.params, limit) as unknown as HistSummary[];
   return rows;
 }

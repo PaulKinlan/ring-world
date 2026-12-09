@@ -92,6 +92,11 @@ describe('formatPhoneReport', () => {
     expect(formatPhoneReport(row('a', T, 'garbage'))).toMatch(
       /\| fps\s+\| \? at the median, \? overall/,
     );
+    expect(pickPhoneReport(null as never)).toBeUndefined();
+    expect(pickPhoneReport([null as never, row('a', T, REPORT)])?.id).toBe('a');
+    expect(formatPhoneReport({ ...row('a', T, REPORT), session: null as never })).toMatch(
+      /\| session\s+\| \? \|/,
+    );
   });
 });
 

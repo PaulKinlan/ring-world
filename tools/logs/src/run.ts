@@ -20,6 +20,7 @@ import { queryErrors, queryEvents, queryFrames, queryReports, querySlow } from '
 
 /** Runs one command and returns what to print. */
 export function runOnce(db: DatabaseSync, a: LogsArgs): string {
+  if (!a || typeof a !== 'object') throw new ArgError(USAGE);
   const f = { since: a.since, session: a.session, limit: a.limit };
   switch (a.command) {
     case 'errors': {
@@ -54,13 +55,14 @@ export function runOnce(db: DatabaseSync, a: LogsArgs): string {
 
 /** One line for a followed row, or nothing for spans, histograms and counts. */
 export function followLine(l: FollowLine): string | undefined {
+  if (!l || typeof l !== 'object') return undefined;
   switch (l.table) {
     case 'errors':
-      return `${time(l.last_seen as number)}  error x${l.count}  [${l.thread}]  ${l.message}`;
+      return `${time(l.last_seen as number)}  error x${l.count ?? 0}  [${l.thread ?? '?'}]  ${l.message ?? ''}`;
     case 'reports':
-      return `${time(l.received_at as number)}  report ${l.type}  ${l.url ?? ''}`;
+      return `${time(l.received_at as number)}  report ${l.type ?? '?'}  ${l.url ?? ''}`;
     case 'events':
-      return `${time(l.t as number)}  event [${l.thread}] ${l.name}  ${l.data_json ?? ''}`;
+      return `${time(l.t as number)}  event [${l.thread ?? '?'}] ${l.name ?? '?'}  ${l.data_json ?? ''}`;
     default:
       return undefined;
   }

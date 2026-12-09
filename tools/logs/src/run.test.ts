@@ -1,6 +1,13 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { parseArgs } from './args.ts';
-import { formatFrames, time } from './format.ts';
+import { ArgError, parseArgs } from './args.ts';
+import {
+  formatErrors,
+  formatEvents,
+  formatFrames,
+  formatReports,
+  formatSlow,
+  time,
+} from './format.ts';
 import { followLine, runOnce } from './run.ts';
 import { type Fixture, fixture, T } from './test/fixture.ts';
 
@@ -89,5 +96,44 @@ describe('runOnce', () => {
         16.6,
       ),
     ).toContain('12.3');
+
+    // Circular / BigInt payloads and nullish rows/reports never throw in formatters or run helpers.
+    const cyclic: Record<string, unknown> = { a: 1 };
+    cyclic.self = cyclic;
+    expect(
+      formatEvents([
+        null as never,
+        {
+          id: '1',
+          received_at: T,
+          session: 's',
+          thread: null as never,
+          name: 'ev',
+          t: T,
+          data: cyclic,
+          build: null,
+          address: null,
+        },
+        {
+          id: '2',
+          received_at: T,
+          session: 's',
+          thread: 'sim',
+          name: 'big',
+          t: T,
+          data: 42n,
+          build: null,
+          address: null,
+        },
+      ]),
+    ).toContain('42');
+    expect(formatErrors(null as never)).toBe('No errors.');
+    expect(formatReports(null as never)).toBe('No browser reports.');
+    expect(formatSlow(null as never)).toContain('No frames over 16.6 ms.');
+    expect(
+      formatFrames([{ thread: null as never, name: null as never } as never], Number.NaN),
+    ).toContain('over 16.6');
+    expect(followLine(null as never)).toBeUndefined();
+    expect(() => runOnce(f.db, null as never)).toThrow(ArgError);
   });
 });

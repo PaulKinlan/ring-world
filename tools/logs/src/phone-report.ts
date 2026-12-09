@@ -19,7 +19,8 @@ const ms = (v: unknown): string => (num(v) === undefined ? '?' : `${num(v)} ms`)
 
 /** The report to show: the named run, else the newest. Rows are newest first. */
 export function pickPhoneReport(rows: readonly EventRow[], run?: string): EventRow | undefined {
-  const reports = rows.filter((r) => r.name === PHONE_EVENT);
+  if (!Array.isArray(rows)) return undefined;
+  const reports = rows.filter((r): r is EventRow => r != null && r.name === PHONE_EVENT);
   if (!run) return reports[0];
   return reports.find((r) => str(obj(r.data).run) === run);
 }
@@ -70,7 +71,7 @@ export function formatPhoneReport(row: EventRow | undefined, run?: string): stri
     ],
     ['first frame', num(d.firstFrameMs) === undefined ? 'not seen' : ms(d.firstFrameMs)],
     ['errors', errors.length > 0 ? errors.join(' | ') : 'none'],
-    ['session', row.session],
+    ['session', str(row.session) || '?'],
   ];
   const w = Math.max(...rows.map(([k]) => k.length));
   return [

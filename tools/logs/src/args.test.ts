@@ -82,4 +82,18 @@ describe('parseArgs', () => {
       'https://arcward.app',
     );
   });
+
+  it('guards non-string parseSince, nullish argv/env, non-string tokens, and blank env vars', () => {
+    expect(() => parseSince(null as never, NOW)).toThrow(ArgError);
+    expect(() => parseArgs(null as never, null as never)).toThrow(ArgError);
+    const parsed = parseArgs(
+      [null as never, 'errors', 42 as never, '--json'],
+      { ARCWARD_ADMIN_URL: '   ', ARCWARD_LOGS_DB: '  ' },
+      NOW,
+    );
+    expect(parsed.command).toBe('errors');
+    expect(parsed.json).toBe(true);
+    expect(parsed.db).toBeUndefined();
+    expect(parsed.url).toBe('https://arcward.app');
+  });
 });

@@ -8,12 +8,17 @@ import { REPO_ROOT } from './db.ts';
 
 export const TABLES = ['errors', 'reports', 'events', 'spans', 'hists', 'counts'] as const;
 export type Table = (typeof TABLES)[number];
+const TABLE_SET = new Set<string>(TABLES);
 
 /** Which tables a command follows. */
 export function tablesFor(command: Command | undefined): Table[] {
   switch (command) {
     case undefined:
       return [...TABLES];
+    case 'errors':
+    case 'reports':
+    case 'events':
+      return [command];
     case 'slow':
       return ['spans', 'events', 'hists'];
     case 'frames':
@@ -21,7 +26,7 @@ export function tablesFor(command: Command | undefined): Table[] {
     case 'phone-report':
       return ['events'];
     default:
-      return [command];
+      throw new RangeError(`tablesFor: unknown command "${String(command)}"`);
   }
 }
 
@@ -34,7 +39,14 @@ export const DEFAULT_LOG_DIR = join(REPO_ROOT, '.logs');
 
 /** `.logs/2026-12-08.jsonl`, by the UTC date of `ms`. */
 export function logFile(dir: string, ms: number): string {
-  return join(dir, `${new Date(ms).toISOString().slice(0, 10)}.jsonl`);
+  if (typeof dir !== 'string' || !dir) {
+    throw new RangeError(`logFile: dir must be a non-empty string, got ${String(dir)}`);
+  }
+  const d = new Date(ms);
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || Number.isNaN(d.getTime())) {
+    throw new RangeError(`logFile: ms must be a valid epoch ms, got ${String(ms)}`);
+  }
+  return join(dir, `${d.toISOString().slice(0, 10)}.jsonl`);
 }
 
 /** Rows read per table per poll; the rest are read on the next poll. */
@@ -63,15 +75,26 @@ export class Follower {
   private readonly db: DatabaseSync;
 
   constructor(db: DatabaseSync, tables: readonly Table[], from: number, session?: string) {
+    if (!db || typeof db.prepare !== 'function') {
+      throw new RangeError('Follower: db must be an open DatabaseSync instance');
+    }
+    if (!Array.isArray(tables)) {
+      throw new RangeError('Follower: tables must be an array of known telemetry table names');
+    }
+    for (const t of tables) {
+      if (typeof t !== 'string' || !TABLE_SET.has(t)) {
+        throw new RangeError(`Follower: unknown table "${String(t)}"`);
+      }
+    }
     if (!Number.isFinite(from)) {
       throw new RangeError(`Follower: from must be a finite epoch ms, got ${String(from)}`);
     }
     this.db = db;
-    this.tables = tables;
+    this.tables = [...tables];
     this.session = session;
     this.from = from;
     this.errorCursor = from;
-    for (const t of tables) {
+    for (const t of this.tables) {
       if (t === 'errors') continue;
       // Start just before the first row received since `from`, or after the last row.
       const first = db
@@ -134,7 +157,7 @@ export class Follower {
 /** Appends lines to the day's file, creating `.logs/` if needed. */
 export function appendLines(dir: string, lines: FollowLine[], now = Date.now()): string {
   const file = logFile(dir, now);
-  if (lines.length === 0) return file;
+  if (!Array.isArray(lines) || lines.length === 0) return file;
   mkdirSync(dir, { recursive: true });
   appendFileSync(file, `${lines.map((l) => JSON.stringify(l)).join('\n')}\n`);
   return file;

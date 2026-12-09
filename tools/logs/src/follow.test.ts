@@ -119,6 +119,21 @@ describe('Follower', () => {
     expect(() => new Follower(fix.db, ['errors'], Number.NaN)).toThrow(RangeError);
     expect(() => new Follower(fix.db, ['errors'], Number.POSITIVE_INFINITY)).toThrow(RangeError);
   });
+
+  it('whitelists table names in tablesFor and Follower and guards invalid logFile/appendLines inputs', () => {
+    const fix = fixture();
+    f = fix;
+    expect(() => tablesFor('errors; DROP TABLE errors' as never)).toThrow(RangeError);
+    expect(() => new Follower(null as never, ['errors'], 0)).toThrow(RangeError);
+    expect(() => new Follower(fix.db, null as never, 0)).toThrow(RangeError);
+    expect(() => new Follower(fix.db, ['errors; DROP TABLE errors' as never], 0)).toThrow(
+      RangeError,
+    );
+    expect(() => logFile('', T)).toThrow(RangeError);
+    expect(() => logFile('/tmp', Number.NaN)).toThrow(RangeError);
+    expect(() => logFile('/tmp', 1e20)).toThrow(RangeError);
+    expect(appendLines('/tmp', null as never, T)).toContain('2026-12-08.jsonl');
+  });
 });
 
 describe('appendLines', () => {

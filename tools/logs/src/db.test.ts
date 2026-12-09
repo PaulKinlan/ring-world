@@ -88,4 +88,10 @@ describe('openDatabase', () => {
 
     expect(() => openDatabase(corrupt)).toThrow(NoDatabase);
   });
+
+  it('guards nullish db in isTelemetryDb and non-string root in stateDirs', async () => {
+    const { isTelemetryDb, stateDirs } = await import('./db.ts');
+    expect(isTelemetryDb(null as never)).toBe(false);
+    expect(stateDirs(null as never)).toHaveLength(3);
+  });
 });

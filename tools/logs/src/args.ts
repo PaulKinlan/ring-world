@@ -89,10 +89,15 @@ export const MAX_INTERVAL_MS = 2_147_483_647;
 
 /** `10m` -> ten minutes before `now`; an ISO time -> that time. Epoch ms. */
 export function parseSince(text: string, now: number): number {
+  if (typeof text !== 'string') {
+    throw new ArgError(`--since: expected 30s, 10m, 2h, 1d or an ISO time, got "${String(text)}"`);
+  }
   const trimmed = text.trim();
   const m = /^(\d+(?:\.\d+)?)(s|m|h|d)$/.exec(trimmed);
   if (m) {
-    const out = now - Number(m[1]) * (UNITS[m[2] as string] ?? 0);
+    const unitKey = m[2] as string;
+    const unitMs = Object.hasOwn(UNITS, unitKey) ? (UNITS[unitKey] ?? 0) : 0;
+    const out = now - Number(m[1]) * unitMs;
     if (Number.isFinite(out)) return out;
     throw new ArgError(`--since: duration out of range, got "${text}"`);
   }
@@ -104,6 +109,9 @@ export function parseSince(text: string, now: number): number {
 }
 
 function validateRemoteUrl(flag: string, raw: string): string {
+  if (typeof raw !== 'string') {
+    throw new ArgError(`${flag}: expected an http(s) URL, got "${String(raw)}"`);
+  }
   const trimmed = raw.trim().replace(/\/+$/, '');
   let parsed: URL;
   try {
@@ -140,6 +148,15 @@ export function parseArgs(
   env: Record<string, string | undefined> = {},
   now = Date.now(),
 ): LogsArgs {
+  const safeEnv = env && typeof env === 'object' ? env : {};
+  const envUrl =
+    typeof safeEnv.ARCWARD_ADMIN_URL === 'string' && safeEnv.ARCWARD_ADMIN_URL.trim()
+      ? safeEnv.ARCWARD_ADMIN_URL.trim()
+      : DEFAULT_REMOTE_URL;
+  const envDb =
+    typeof safeEnv.ARCWARD_LOGS_DB === 'string' && safeEnv.ARCWARD_LOGS_DB.trim()
+      ? safeEnv.ARCWARD_LOGS_DB.trim()
+      : undefined;
   const args: LogsArgs = {
     follow: false,
     json: false,
@@ -150,10 +167,13 @@ export function parseArgs(
     rawStack: false,
     remote: false,
     preview: false,
-    url: (env.ARCWARD_ADMIN_URL || DEFAULT_REMOTE_URL).replace(/\/+$/, ''),
+    url: envUrl.replace(/\/+$/, ''),
   };
-  if (env.ARCWARD_LOGS_DB) args.db = env.ARCWARD_LOGS_DB;
-  const rest = [...argv];
+  if (envDb) args.db = envDb;
+  const list = Array.isArray(argv)
+    ? argv.filter((tok): tok is string => typeof tok === 'string')
+    : [];
+  const rest = [...list];
   // pnpm passes a literal `--` through when people type `pnpm logs -- errors`.
   const value = (flag: string): string => {
     const v = rest.shift();
@@ -233,7 +253,7 @@ export function parseArgs(
   if (!args.help && !args.command && !args.follow) throw new ArgError(USAGE);
   if (args.remote && args.follow) throw new ArgError('--follow works only on the local database');
   if (args.remote && args.db) {
-    if (argv.includes('--db')) throw new ArgError('--db and --remote do not go together');
+    if (list.includes('--db')) throw new ArgError('--db and --remote do not go together');
     args.db = undefined;
   }
   if (args.preview && !args.remote) throw new ArgError('--preview needs --remote');

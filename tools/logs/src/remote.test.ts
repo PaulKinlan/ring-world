@@ -149,4 +149,31 @@ describe('runRemote', () => {
       runRemote(args('slow', '--remote'), ENV, fake(200, { budget: 16.6 }).fn),
     ).rejects.toThrow(RemoteError);
   });
+
+  it('guards nullish args/env, non-finite query params, and >32-bit timeoutMs wrap-to-1ms', async () => {
+    expect(() => remoteUrl(null as never)).toThrow(ArgError);
+    await expect(
+      runRemote(args('errors', '--remote'), null as never, fake(200, {}).fn),
+    ).rejects.toThrow(ArgError);
+    const nanArgs = {
+      ...args('slow', '--remote'),
+      since: Number.NaN,
+      limit: -5,
+      budget: Number.NaN,
+    };
+    const url = remoteUrl(nanArgs);
+    expect(url).toContain('limit=50');
+    expect(url).toContain('budget=16.6');
+    expect(url).not.toContain('since=');
+
+    // Timeout > 2^31 - 1 ms must clamp to MAX_INTERVAL_MS instead of wrapping to 1 ms in Node setTimeout.
+    const slowOk = async (_u: string, init: RequestInit) => {
+      await new Promise((r) => setTimeout(r, 15));
+      expect(init.signal?.aborted).toBe(false);
+      return new Response(JSON.stringify({ rows: [] }), { status: 200 });
+    };
+    expect(await runRemote(args('errors', '--remote'), ENV, slowOk, 3_000_000_000)).toBe(
+      'No errors.',
+    );
+  });
 });

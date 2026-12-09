@@ -1,7 +1,13 @@
 // `pnpm logs --remote`: the same commands, read from the admin API of the deployed
 // Worker (apps/collector/src/routes/admin-api.ts) instead of a local database. The API
 // returns rows in the shapes of queries.ts, so the same formatters print them.
-import { ArgError, type LogsArgs } from './args.ts';
+import {
+  ArgError,
+  DEFAULT_BUDGET_MS,
+  DEFAULT_LIMIT,
+  type LogsArgs,
+  MAX_INTERVAL_MS,
+} from './args.ts';
 import { formatErrors, formatEvents, formatFrames, formatReports, formatSlow } from './format.ts';
 import {
   formatPhoneReport,
@@ -26,7 +32,7 @@ export const REMOTE_TIMEOUT_MS = 15_000;
 type Fetch = (url: string, init: RequestInit) => Promise<Response>;
 
 function requireArray<T>(obj: Record<string, unknown>, key: string, url: string): T[] {
-  const value = obj[key];
+  const value = Object.hasOwn(obj, key) ? obj[key] : undefined;
   if (!Array.isArray(value)) {
     throw new RemoteError(`${url}: expected "${key}" array in response`);
   }
@@ -35,23 +41,27 @@ function requireArray<T>(obj: Record<string, unknown>, key: string, url: string)
 
 /** The API request for one command. */
 export function remoteUrl(a: LogsArgs): string {
-  if (!a.command) throw new ArgError('--remote needs a command');
+  if (!a?.command) throw new ArgError('--remote needs a command');
   if (a.command === 'phone-report') {
     // The report is an obs event: read the recent ones and pick it out.
     const p = new URLSearchParams({ limit: String(PHONE_SEARCH_LIMIT) });
     if (a.preview) p.set('db', 'preview');
-    if (a.since !== undefined) p.set('since', String(Math.floor(a.since)));
+    if (a.since !== undefined && Number.isFinite(a.since))
+      p.set('since', String(Math.floor(a.since)));
     if (a.session) p.set('session', a.session);
     p.set('name', PHONE_EVENT);
     return `${a.url}/admin/api/events?${p}`;
   }
-  const p = new URLSearchParams({ limit: String(a.limit) });
+  const safeLimit = Number.isSafeInteger(a.limit) && a.limit >= 1 ? a.limit : DEFAULT_LIMIT;
+  const safeBudget = Number.isFinite(a.budget) && a.budget > 0 ? a.budget : DEFAULT_BUDGET_MS;
+  const p = new URLSearchParams({ limit: String(safeLimit) });
   if (a.preview) p.set('db', 'preview');
-  if (a.since !== undefined) p.set('since', String(Math.floor(a.since)));
+  if (a.since !== undefined && Number.isFinite(a.since))
+    p.set('since', String(Math.floor(a.since)));
   if (a.session) p.set('session', a.session);
   if (a.command === 'events' && a.name) p.set('name', a.name);
   if (a.command === 'reports' && a.type) p.set('type', a.type);
-  if (a.command === 'slow' || a.command === 'frames') p.set('budget', String(a.budget));
+  if (a.command === 'slow' || a.command === 'frames') p.set('budget', String(safeBudget));
   return `${a.url}/admin/api/${a.command}?${p}`;
 }
 
@@ -62,8 +72,9 @@ export async function runRemote(
   fetchFn: Fetch = fetch,
   timeoutMs = REMOTE_TIMEOUT_MS,
 ): Promise<string> {
-  const id = env.ARCWARD_ACCESS_CLIENT_ID;
-  const secret = env.ARCWARD_ACCESS_CLIENT_SECRET;
+  const safeEnv = env && typeof env === 'object' ? env : {};
+  const id = safeEnv.ARCWARD_ACCESS_CLIENT_ID;
+  const secret = safeEnv.ARCWARD_ACCESS_CLIENT_SECRET;
   if (!id || !secret) {
     throw new ArgError(
       '--remote needs a Cloudflare Access service token in ARCWARD_ACCESS_CLIENT_ID and\n' +
@@ -72,7 +83,9 @@ export async function runRemote(
   }
   const url = remoteUrl(a);
   const resolvedTimeoutMs =
-    Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : REMOTE_TIMEOUT_MS;
+    Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? Math.min(timeoutMs, MAX_INTERVAL_MS)
+      : REMOTE_TIMEOUT_MS;
   const controller = new AbortController();
   const timer = setTimeout(
     () =>
