@@ -84,6 +84,12 @@ async function reportRow(r: BrowserReport, now: number, headerUa: string | null)
  */
 async function scrubBody(body: BrowserReport['body']): Promise<string> {
   if (!body) return '{}';
-  const text = JSON.stringify(await scrubJsonValue(body));
+  let text: string | undefined;
+  try {
+    text = JSON.stringify(await scrubJsonValue(body));
+  } catch {
+    return JSON.stringify({ truncated: true });
+  }
+  if (text === undefined) return '{}';
   return text.length > MAX_BODY_JSON ? JSON.stringify({ truncated: true }) : text;
 }
