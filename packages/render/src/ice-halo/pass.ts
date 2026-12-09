@@ -7,6 +7,7 @@
 import type { FrameContext, RenderPass, RenderPassFactory, RingSpec } from '@arcward/core';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import { composeWgsl } from '../wgsl/index.ts';
 import iceHaloWgsl from './ice-halo.wgsl?raw';
 import {
   createIceHaloPackScratch,
@@ -14,6 +15,7 @@ import {
   ICE_HALO_PASS_ORDER,
   ICE_HALO_UNIFORM_BYTES,
   ICE_HALO_UNIFORM_FLOATS,
+  ICE_HALO_VERTEX_COUNT,
   type IceHaloDebugOverride,
   type IceHaloSkipReason,
   packIceHaloUniformsInto,
@@ -25,6 +27,21 @@ const GPU_STAGE_FRAGMENT = 0x2;
 const GPU_USAGE_COPY_DST = 0x08;
 const GPU_USAGE_UNIFORM = 0x40;
 
+const IH_F32_ALIASES = [
+  'alias ihf16 = f32;',
+  'alias ihv2 = vec2<f32>;',
+  'alias ihv3 = vec3<f32>;',
+  'alias ihv4 = vec4<f32>;',
+].join('\n');
+
+const IH_F16_ALIASES = [
+  'enable f16;',
+  'alias ihf16 = f16;',
+  'alias ihv2 = vec2<f16>;',
+  'alias ihv3 = vec3<f16>;',
+  'alias ihv4 = vec4<f16>;',
+].join('\n');
+
 function safeDestroy(resource: { destroy(): void } | null | undefined): void {
   try {
     resource?.destroy();
@@ -33,9 +50,17 @@ function safeDestroy(resource: { destroy(): void } | null | undefined): void {
   }
 }
 
+/**
+ * Composes `IceHaloPass` WGSL with conditional `shader-f16` color/modulation math when supported
+ * by the adapter (`f32` fallback for SwiftShader / non-f16 devices).
+ */
+export function buildIceHaloShaderWgsl(useF16 = false): string {
+  return composeWgsl(useF16 ? IH_F16_ALIASES : IH_F32_ALIASES, iceHaloWgsl);
+}
+
 export const flag = ICE_HALO_FLAG;
-export { ICE_HALO_PASS_ORDER };
-export const ICE_HALO_SHADER_WGSL = iceHaloWgsl;
+export { ICE_HALO_PASS_ORDER, ICE_HALO_VERTEX_COUNT };
+export const ICE_HALO_SHADER_WGSL = buildIceHaloShaderWgsl(false);
 
 export interface IceHaloPassOptions {
   readonly reducedMotion?: boolean;
@@ -51,6 +76,7 @@ export class IceHaloPass implements RenderPass {
   #uniformBuffer: GPUBuffer | null = null;
   #bindGroup: GPUBindGroup | null = null;
   #ring: RingSpec | null = null;
+  #usesF16 = false;
 
   #active = true;
   #reducedMotion: boolean;
@@ -101,6 +127,11 @@ export class IceHaloPass implements RenderPass {
     return this.#reducedMotion;
   }
 
+  /** Whether the initialized render pipeline uses `shader-f16` fragment color math. */
+  get usesF16(): boolean {
+    return this.#usesF16;
+  }
+
   setActive(active: boolean): void {
     this.#active = Boolean(active);
   }
@@ -118,9 +149,10 @@ export class IceHaloPass implements RenderPass {
     const token = ++this.#initToken;
     this.#ring = ring;
 
+    const hasF16 = typeof device.features?.has === 'function' && device.features.has('shader-f16');
     const module = device.createShaderModule({
       label: 'ice-halo',
-      code: ICE_HALO_SHADER_WGSL,
+      code: hasF16 ? buildIceHaloShaderWgsl(true) : ICE_HALO_SHADER_WGSL,
     });
     const layout = device.createBindGroupLayout({
       label: 'ice-halo',
@@ -149,7 +181,7 @@ export class IceHaloPass implements RenderPass {
           },
         ],
       },
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      primitive: { topology: 'triangle-strip', cullMode: 'none' },
       depthStencil: {
         format: SCENE_DEPTH_FORMAT,
         depthWriteEnabled: false,
@@ -178,6 +210,7 @@ export class IceHaloPass implements RenderPass {
       this.#pipeline = pipeline;
       this.#uniformBuffer = uniformBuffer;
       this.#bindGroup = bindGroup;
+      this.#usesF16 = hasF16;
     } catch (err) {
       safeDestroy(uniformBuffer);
       this.destroy();
@@ -258,7 +291,7 @@ export class IceHaloPass implements RenderPass {
       applySharedColorViewport(shared.encoder, w, h);
       shared.encoder.setPipeline(pipeline);
       shared.encoder.setBindGroup(0, bindGroup);
-      shared.encoder.draw(3);
+      shared.encoder.draw(ICE_HALO_VERTEX_COUNT);
       this.lastDrawCalls = 1;
       this.lastCoalesced = true;
       this.lastHaloStrength = packed.haloStrength;
@@ -272,9 +305,10 @@ export class IceHaloPass implements RenderPass {
       this.#color.view = ctx.colorView;
       this.#depth.view = ctx.depthView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
+      applySharedColorViewport(rp, w, h);
       rp.setPipeline(pipeline);
       rp.setBindGroup(0, bindGroup);
-      rp.draw(3);
+      rp.draw(ICE_HALO_VERTEX_COUNT);
     } finally {
       try {
         rp?.end();
@@ -296,6 +330,7 @@ export class IceHaloPass implements RenderPass {
     this.#uniformBuffer = null;
     this.#pipeline = null;
     this.#bindGroup = null;
+    this.#usesF16 = false;
     this.#color.view = undefined as unknown as GPUTextureView;
     this.#depth.view = undefined as unknown as GPUTextureView;
     this.#device = null;

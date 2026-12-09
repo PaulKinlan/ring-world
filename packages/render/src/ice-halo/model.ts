@@ -8,6 +8,10 @@ export const ICE_HALO_FLAG = 'ice-halo';
 export const ICE_HALO_PASS_ORDER = SKY_PASS_ORDER + 7; // 267: after sky (260), arch-optics (262), sky-delighters (265); before scene-copy (270)
 export const ICE_HALO_UNIFORM_FLOATS = 24; // 96 bytes (6 x vec4f)
 export const ICE_HALO_UNIFORM_BYTES = ICE_HALO_UNIFORM_FLOATS * 4;
+/** Hollow 3D tangent-plane annulus segment count (matches `IH_ANNULUS_SEGS` in `ice-halo.wgsl`). */
+export const ICE_HALO_ANNULUS_SEGMENTS = 24;
+/** Triangle-strip vertex count for the closed 24-segment hollow annulus (`2 * (24 + 1) = 50`). */
+export const ICE_HALO_VERTEX_COUNT = (ICE_HALO_ANNULUS_SEGMENTS + 1) * 2;
 
 export const ICE_HALO_MIN_AIR_DENSITY = 0.02;
 export const ICE_HALO_MIN_SUN_VIS = 0.05;
@@ -301,11 +305,11 @@ export function packIceHaloUniformsInto(
   out[6] = rz;
   out[7] = aspect;
 
-  // vec4[2]: camUp + frozen timeS under reducedMotion
+  // vec4[2]: camUp + positive-wrapped timeS (strictly 0 under reducedMotion)
   out[8] = ux;
   out[9] = uy;
   out[10] = uz;
-  out[11] = reducedMotion ? 0 : safeTime % 3600;
+  out[11] = reducedMotion ? 0 : ((safeTime % 3600) + 3600) % 3600;
 
   // vec4[3]: sunDir + sunVis
   out[12] = sx;

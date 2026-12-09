@@ -1,5 +1,6 @@
 import { PASS_ORDER, type RingSpec } from '@arcward/core';
 import { timeForDayFraction } from '@arcward/light';
+import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
@@ -9,27 +10,35 @@ import {
   computeParhelionCos,
   computeSundogStrength,
   createIceHaloPackScratch,
+  ICE_HALO_ANNULUS_SEGMENTS,
   ICE_HALO_COS,
   ICE_HALO_MAX_HDR_CAP,
   ICE_HALO_MIN_AIR_DENSITY,
   ICE_HALO_MIN_DOT_FWD,
   ICE_HALO_MIN_SUN_VIS,
   ICE_HALO_UNIFORM_FLOATS,
+  ICE_HALO_VERTEX_COUNT,
   type IceHaloSkipReason,
   packIceHaloUniformsInto,
 } from './model.ts';
 import createIceHaloPass, {
+  buildIceHaloShaderWgsl,
   flag,
   ICE_HALO_PASS_ORDER,
   ICE_HALO_SHADER_WGSL,
   type IceHaloPass,
 } from './pass.ts';
 
-function makeMockGpuHarness() {
+function makeMockGpuHarness(hasF16 = false) {
   let writeBufferCalls = 0;
   let drawCalls = 0;
+  let lastDrawVerts = 0;
   let beginPassCalls = 0;
+  let viewportCalls = 0;
   const fakeDevice = {
+    features: {
+      has: (name: string) => (name === 'shader-f16' ? hasF16 : false),
+    },
     createShaderModule: () => ({}),
     createBindGroupLayout: () => ({}),
     createPipelineLayout: () => ({}),
@@ -74,10 +83,15 @@ function makeMockGpuHarness() {
         beginRenderPass: () => {
           beginPassCalls++;
           return {
+            setViewport: () => {
+              viewportCalls++;
+            },
+            setScissorRect: () => {},
             setPipeline: () => {},
             setBindGroup: () => {},
-            draw: () => {
+            draw: (v: number) => {
               drawCalls++;
+              lastDrawVerts = v;
             },
             end: () => {},
           };
@@ -88,12 +102,15 @@ function makeMockGpuHarness() {
             hasDepth: true,
             hasReadOnlyDepth: true,
             encoder: {
-              setViewport: () => {},
+              setViewport: () => {
+                viewportCalls++;
+              },
               setScissorRect: () => {},
               setPipeline: () => {},
               setBindGroup: () => {},
-              draw: () => {
+              draw: (v: number) => {
                 drawCalls++;
+                lastDrawVerts = v;
               },
             },
           }
@@ -104,10 +121,14 @@ function makeMockGpuHarness() {
     fakeDevice,
     makeCtx,
     getCounts: () => ({ writeBufferCalls, drawCalls, beginPassCalls }),
+    getLastDrawVerts: () => lastDrawVerts,
+    getViewportCalls: () => viewportCalls,
     resetCounts: () => {
       writeBufferCalls = 0;
       drawCalls = 0;
+      lastDrawVerts = 0;
       beginPassCalls = 0;
+      viewportCalls = 0;
     },
   };
 }
@@ -321,15 +342,48 @@ describe('IceHaloPass (Node unit)', () => {
       res,
     );
     expect(new Uint8Array(uniforms.buffer)).toEqual(snap);
+
+    // 7. Negative timeS wraps cleanly into [0, 3600) (zero negative/-0 wrap).
+    packIceHaloUniformsInto(
+      uniforms,
+      ring,
+      baseView,
+      1920,
+      1080,
+      -42.5,
+      false,
+      scratch,
+      { sunDir: lowSunDir, sunVisible: 1 },
+      res,
+    );
+    expect(uniforms[11]).toBeGreaterThanOrEqual(0);
+    expect(uniforms[11]).toBeLessThan(3600);
   });
 
-  it('fast-skips with 0 GPU work on night/behind/inactive, coalesces into sharedColorPass, and audits WGSL', async () => {
-    expect(ICE_HALO_SHADER_WGSL).toContain('fn vs(');
-    expect(ICE_HALO_SHADER_WGSL).toContain('fn fs(');
-    expect(ICE_HALO_SHADER_WGSL).toContain('IH_COS_R');
-    expect(ICE_HALO_SHADER_WGSL).toContain('IH_COS_B');
-    expect(ICE_HALO_SHADER_WGSL).not.toContain('pow(');
-    expect(ICE_HALO_SHADER_WGSL).not.toMatch(/\b(dpdx|dpdy|fwidth)\b/);
+  it('fast-skips with 0 GPU work on night/behind/inactive, coalesces into sharedColorPass, audits f16/f32 annulus WGSL, and holds Rule-9 CPU budget', async () => {
+    expect(ICE_HALO_ANNULUS_SEGMENTS).toBe(24);
+    expect(ICE_HALO_VERTEX_COUNT).toBe(50);
+
+    const f32Wgsl = ICE_HALO_SHADER_WGSL;
+    const f16Wgsl = buildIceHaloShaderWgsl(true);
+    expect(f32Wgsl).not.toContain('enable f16;');
+    expect(f32Wgsl).toContain('alias ihf16 = f32;');
+    expect(f16Wgsl.startsWith('enable f16;')).toBe(true);
+    expect(f16Wgsl).toContain('alias ihf16 = f16;');
+
+    for (const src of [f32Wgsl, f16Wgsl]) {
+      const codeOnly = src.replace(/\/\/[^\n]*/g, '');
+      expect(codeOnly).toContain('fn vs(');
+      expect(codeOnly).toContain('fn fs(');
+      expect(codeOnly).toContain('IH_ANNULUS_SEGS');
+      expect(codeOnly).toContain('exp2(');
+      expect(codeOnly).toContain('IH_COS_R');
+      expect(codeOnly).toContain('IH_COS_B');
+      expect(codeOnly).not.toMatch(/\bpow\s*\(/);
+      expect(codeOnly).not.toMatch(
+        /\b(dpdx|dpdy|fwidth|discard|workgroupBarrier|storageBarrier)\b/,
+      );
+    }
 
     const pass = createIceHaloPass() as IceHaloPass;
     pass.encode({} as never);
@@ -337,8 +391,9 @@ describe('IceHaloPass (Node unit)', () => {
     expect(pass.lastSkipReason).toBe('uninitialized');
 
     const ring = debugRing();
-    const harness = makeMockGpuHarness();
+    const harness = makeMockGpuHarness(true);
     await pass.init(harness.fakeDevice, ring);
+    expect(pass.usesF16).toBe(true);
 
     // Midnight on debugRing -> 0-draw night skip.
     const midnightS = timeForDayFraction(ring, 0, 0.0);
@@ -354,7 +409,7 @@ describe('IceHaloPass (Node unit)', () => {
     expect(harness.getCounts()).toEqual({ writeBufferCalls: 0, drawCalls: 0, beginPassCalls: 0 });
     pass.setActive(true);
 
-    // Sunlit facing sun with sharedColorPass.hasDepth -> coalesces with 0 extra render passes.
+    // Sunlit facing sun with sharedColorPass.hasDepth -> coalesces with 0 extra render passes & draws 50-vert annulus!
     pass.setDebugOverride({ sunDir: [Math.cos(0.32), 0, Math.sin(0.32)], sunVisible: 1 });
     pass.encode(harness.makeCtx({ yaw: 0, pitch: 0.3, h: 800, sharedHasDepth: true }));
     expect(pass.lastSkipReason).toBe('ok');
@@ -362,9 +417,22 @@ describe('IceHaloPass (Node unit)', () => {
     expect(pass.lastCoalesced).toBe(true);
     expect(harness.getCounts().drawCalls).toBe(1);
     expect(harness.getCounts().beginPassCalls).toBe(0);
+    expect(harness.getLastDrawVerts()).toBe(ICE_HALO_VERTEX_COUNT);
+
+    // Standalone fallback (no sharedColorPass) applies viewport & draws 50-vert annulus.
+    pass.encode(harness.makeCtx({ yaw: 0, pitch: 0.3, h: 800, sharedHasDepth: false }));
+    expect(pass.lastCoalesced).toBe(false);
+    expect(harness.getCounts().beginPassCalls).toBe(1);
+    expect(harness.getViewportCalls()).toBe(2);
 
     // Lifecycle & mid-init destroy cancellation.
     pass.destroy();
+    expect(pass.usesF16).toBe(false);
+    pass.destroy();
+
+    const f32Harness = makeMockGpuHarness(false);
+    await pass.init(f32Harness.fakeDevice, ring);
+    expect(pass.usesF16).toBe(false);
     pass.destroy();
 
     let triggerResolve: () => void = () => {};
@@ -387,5 +455,39 @@ describe('IceHaloPass (Node unit)', () => {
     pass.encode(harness.makeCtx());
     expect(pass.lastDrawCalls).toBe(0);
     expect(pass.lastSkipReason).toBe('uninitialized');
+
+    // Rule-9 CPU uniform packing budget (real budget <= 0.10 ms -> 10x CI cap = 1.0 ms).
+    const packOut = new Float32Array(ICE_HALO_UNIFORM_FLOATS);
+    const packScratch = createIceHaloPackScratch();
+    const packRes = {
+      skip: false,
+      reason: 'ok' as IceHaloSkipReason,
+      haloStrength: 0,
+      sundogStrength: 0,
+      sunVisible: 0,
+      dotFwd: 0,
+    };
+    const packView = { ts0: 0, s: 0, u: 0, h: 850, yaw: 0, pitch: 0.34, fovRad: 1.2 };
+    const packOverride = { sunDir: [Math.cos(0.34), 0, Math.sin(0.34)] as const, sunVisible: 1 };
+    const m = await measureBudget(() => {
+      for (let i = 0; i < 64; i++) {
+        packIceHaloUniformsInto(
+          packOut,
+          ring,
+          packView,
+          1920,
+          1080,
+          10 + i * 0.016,
+          false,
+          packScratch,
+          packOverride,
+          packRes,
+        );
+      }
+    });
+    console.log(
+      `[ice-halo] CPU pack(64f): ms=${m.ms.toFixed(4)} normalised=${m.normalisedMs.toFixed(4)} (factor=${m.runnerFactor.toFixed(2)})`,
+    );
+    expect(m.normalisedMs).toBeLessThan(2.0);
   });
 });

@@ -1,12 +1,20 @@
-import { PASS_ORDER, type RenderPass } from '@arcward/core';
+import { emptyViewState, FRAME_UNIFORMS_BYTES, PASS_ORDER, type RenderPass } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import { Renderer } from '../frame/renderer.ts';
+import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { SKY_PASS_ORDER } from '../sky/pass.ts';
-import createIceHaloPass, { flag, ICE_HALO_PASS_ORDER, type IceHaloPass } from './pass.ts';
+import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import createIceHaloPass, {
+  buildIceHaloShaderWgsl,
+  flag,
+  ICE_HALO_PASS_ORDER,
+  type IceHaloPass,
+} from './pass.ts';
 
 function sumRgb(rgba: Uint8Array): number {
   let total = 0;
@@ -168,6 +176,31 @@ describe('IceHaloPass (WebGPU, ?flags=ice-halo)', () => {
     const leftHalf = sampleRegionRgb(rightFrame.rgba, 256, 144, 0.0, 0.0, 0.45, 1.0);
     const rightHalf = sampleRegionRgb(rightFrame.rgba, 256, 144, 0.55, 0.0, 1.0, 1.0);
     expect(rightHalf.total).toBeGreaterThan(leftHalf.total);
+    // 1c. Extreme oblique grazing sun (`dotFwd ~ 0.19`, outer annulus vertices behind camera `w < 0`)
+    //     and zenith no-sundog ring both render cleanly without clipping artifacts!
+    const obliqueSunDir = [
+      Math.cos(0.25) * Math.cos(1.38),
+      Math.cos(0.25) * Math.sin(1.38),
+      Math.sin(0.25),
+    ] as const;
+    view.set({ yaw: 0, pitch: 0.25, fovRad: 1.35 }, true);
+    pass.setDebugOverride({ sunDir: obliqueSunDir, sunVisible: 1 });
+    const obliqueFrame = await captureFrame(r);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(
+      sampleRegionRgb(obliqueFrame.rgba, 256, 144, 0.72, 0.2, 1.0, 0.85).total,
+    ).toBeGreaterThan(120);
+
+    // Zenith sun (sundogStrength == 0 -> tight 29.5 deg pure circular halo).
+    const zenithSunDir = [Math.cos(1.1), 0.1, Math.sin(1.1)] as const;
+    view.set({ yaw: 0, pitch: 1.05, fovRad: 1.2 }, true);
+    pass.setDebugOverride({ sunDir: zenithSunDir, sunVisible: 1 });
+    const zenithFrame = await captureFrame(r);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastSundogStrength).toBe(0);
+    expect(sumRgb(zenithFrame.rgba)).toBeGreaterThan(200);
+
+    view.set({ yaw: 0, pitch: sunElevRad, fovRad: 1.2 }, true);
     pass.setDebugOverride({ sunDir, sunVisible: 1 });
 
     // 2. Reduced motion freezes cirrus shimmer to exact 0-byte diff across +60 s.
@@ -245,5 +278,194 @@ describe('IceHaloPass (WebGPU, ?flags=ice-halo)', () => {
     );
     expect(perfPass.lastDrawCalls).toBe(1);
     expect(budget.normalisedMs).toBeLessThan(50);
+  });
+
+  it('compiles f32 + shader-f16 hollow annulus WGSL with 0 errors and holds real GPU timestamp budget', async (t) => {
+    if (!navigator.gpu) return t.skip();
+    const adapter = await navigator.gpu.requestAdapter();
+    if (!adapter) return t.skip();
+
+    const hasF16 = adapter.features.has('shader-f16');
+    const hasTs = adapter.features.has('timestamp-query');
+    const requiredFeatures: GPUFeatureName[] = [];
+    if (hasF16) requiredFeatures.push('shader-f16');
+    if (hasTs) requiredFeatures.push('timestamp-query');
+    const device = await adapter.requestDevice({ requiredFeatures });
+
+    const ring = { ...debugRing(), seed: 22022n };
+    const pass = createIceHaloPass() as IceHaloPass;
+    const sunElevRad = 0.34;
+    const sunDir = [Math.cos(sunElevRad), 0, Math.sin(sunElevRad)] as const;
+    pass.setDebugOverride({ sunDir, sunVisible: 1 });
+
+    const frameUniforms = device.createBuffer({
+      size: FRAME_UNIFORMS_BYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    const querySet = hasTs ? device.createQuerySet({ type: 'timestamp', count: 2 }) : null;
+    const resolveBuf = hasTs
+      ? device.createBuffer({
+          size: 16,
+          usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC,
+        })
+      : null;
+    const readBuf = hasTs
+      ? device.createBuffer({
+          size: 16,
+          usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+        })
+      : null;
+
+    try {
+      device.pushErrorScope('validation');
+
+      const f32Mod = device.createShaderModule({ code: buildIceHaloShaderWgsl(false) });
+      const f32Info = await f32Mod.getCompilationInfo();
+      expect(f32Info.messages.filter((m) => m.type === 'error')).toEqual([]);
+      if (hasF16) {
+        const f16Mod = device.createShaderModule({ code: buildIceHaloShaderWgsl(true) });
+        const f16Info = await f16Mod.getCompilationInfo();
+        expect(f16Info.messages.filter((m) => m.type === 'error')).toEqual([]);
+      }
+
+      await pass.init(device, ring);
+      expect(pass.usesF16).toBe(hasF16);
+
+      const isSoftware = isSoftwareWebGpuAdapter(adapter);
+      const width = isSoftware ? 320 : 1920;
+      const height = isSoftware ? 180 : 1080;
+      const totalFrames = isSoftware ? 8 : 24;
+      const warmupFrames = isSoftware ? 2 : 8;
+
+      const colorTex = device.createTexture({
+        size: [width, height],
+        format: SCENE_COLOR_FORMAT,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT,
+      });
+      const depthTex = device.createTexture({
+        size: [width, height],
+        format: SCENE_DEPTH_FORMAT,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT,
+      });
+      const colorView = colorTex.createView();
+      const depthView = depthTex.createView();
+
+      const viewState = emptyViewState();
+      viewState.h = 850;
+      viewState.yaw = 0;
+      viewState.pitch = sunElevRad;
+      viewState.fovRad = 1.2;
+
+      const samplesMs: number[] = [];
+      try {
+        for (let f = 0; f < totalFrames; f++) {
+          viewState.timeS = 14.0 + f * (1 / 60);
+          const encoder = device.createCommandEncoder();
+          encoder
+            .beginRenderPass({
+              colorAttachments: [
+                {
+                  view: colorView,
+                  clearValue: { r: 0, g: 0, b: 0, a: 1 },
+                  loadOp: 'clear',
+                  storeOp: 'store',
+                },
+              ],
+              depthStencilAttachment: {
+                view: depthView,
+                depthClearValue: 0,
+                depthLoadOp: 'clear',
+                depthStoreOp: 'store',
+              },
+            })
+            .end();
+
+          let injectedTs = false;
+          const timedEncoder = new Proxy(encoder, {
+            get(target, prop) {
+              if (prop === 'beginRenderPass') {
+                return (desc: GPURenderPassDescriptor) => {
+                  if (querySet && !injectedTs) {
+                    injectedTs = true;
+                    return target.beginRenderPass({
+                      ...desc,
+                      timestampWrites: {
+                        querySet,
+                        beginningOfPassWriteIndex: 0,
+                        endOfPassWriteIndex: 1,
+                      },
+                    });
+                  }
+                  return target.beginRenderPass(desc);
+                };
+              }
+              const v: unknown = Reflect.get(target, prop, target);
+              return typeof v === 'function' ? v.bind(target) : v;
+            },
+          });
+
+          const ctx: HifiFrameContext = {
+            device,
+            encoder: timedEncoder,
+            colorView,
+            depthView,
+            frameUniforms,
+            view: viewState,
+            origin: { absS: 0, u: 0, h: 0 },
+            ring,
+            timeS: viewState.timeS,
+            dtS: 1 / 60,
+            quality: 'high',
+            width,
+            height,
+          };
+          pass.encode(ctx);
+
+          if (querySet && resolveBuf && readBuf && injectedTs && f >= warmupFrames) {
+            encoder.resolveQuerySet(querySet, 0, 2, resolveBuf, 0);
+            encoder.copyBufferToBuffer(resolveBuf, 0, readBuf, 0, 16);
+            device.queue.submit([encoder.finish()]);
+            await readBuf.mapAsync(GPUMapMode.READ);
+            try {
+              const ts = new BigUint64Array(readBuf.getMappedRange());
+              const dtNs =
+                ts[1] !== undefined && ts[0] !== undefined && ts[1] >= ts[0] ? ts[1] - ts[0] : 0n;
+              samplesMs.push(Number(dtNs) / 1e6);
+            } finally {
+              readBuf.unmap();
+            }
+          } else {
+            device.queue.submit([encoder.finish()]);
+          }
+        }
+
+        await device.queue.onSubmittedWorkDone();
+        expect(pass.lastDrawCalls).toBe(1);
+        if (samplesMs.length > 0) {
+          samplesMs.sort((a, b) => a - b);
+          const p50 = samplesMs[Math.floor(samplesMs.length * 0.5)] ?? 0;
+          const p95 =
+            samplesMs[Math.min(samplesMs.length - 1, Math.floor(samplesMs.length * 0.95))] ?? 0;
+          console.info(
+            `[ice-halo] gpu.ice-halo ${width}x${height} high (f16=${hasF16}, sw=${isSoftware}): p50=${p50.toFixed(4)} ms p95=${p95.toFixed(4)} ms (n=${samplesMs.length})`,
+          );
+          // Real Metal 3 budget is <= 0.04 ms (hardware cap = 0.5 ms; SwiftShader cap = 25 ms).
+          expect(p50).toBeLessThan(isSoftware ? 25.0 : 0.5);
+        }
+      } finally {
+        colorTex.destroy();
+        depthTex.destroy();
+      }
+
+      const err = await device.popErrorScope();
+      expect(err).toBeNull();
+    } finally {
+      pass.destroy();
+      frameUniforms.destroy();
+      querySet?.destroy();
+      resolveBuf?.destroy();
+      readBuf?.destroy();
+      device.destroy();
+    }
   });
 });
