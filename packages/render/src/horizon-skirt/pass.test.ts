@@ -523,4 +523,130 @@ describe('OverviewSkirtPass OOM & resize lifecycle (#847)', () => {
       gpu.restore();
     }
   });
+
+  it('lazily specializes pipelines for air/water masks, cancels stale async compiles on destroy(), and falls back on rejection', async () => {
+    const spec = ringSpecFromName('amber-hollow', presets.small).spec;
+    const vacuumSpec = {
+      ...spec,
+      atmosphere: { ...spec.atmosphere, density: 0 },
+    };
+    const key1 = ringKey(spec);
+    const gpu = makeMockGpu();
+    try {
+      const asyncCalls: Array<{
+        label?: string;
+        constants?: Record<string, number>;
+        resolve: (p: { label: string }) => void;
+        reject: (e: Error) => void;
+      }> = [];
+      (gpu.device as unknown as Record<string, unknown>).createRenderPipelineAsync = (desc: {
+        label?: string;
+        fragment?: { constants?: Record<string, number> };
+      }) =>
+        new Promise((resolve, reject) => {
+          asyncCalls.push({
+            label: desc.label,
+            constants: desc.fragment?.constants,
+            resolve,
+            reject,
+          });
+        });
+
+      const pass = new OverviewSkirtPass();
+      await pass.init(gpu.device, spec);
+      // Land-only overview (alpha === 0 everywhere -> SKIRT_HAS_WATER = 0)
+      pass.uploadOverview(makeFullOverview(key1, 32, 8));
+
+      const usedPipelines: string[] = [];
+      const makeCtx = (rSpec: typeof spec, seq: number, prepassRan = false): HifiFrameContext =>
+        ({
+          device: gpu.device,
+          encoder: {
+            beginRenderPass() {
+              return {
+                setPipeline(p: { label: string }) {
+                  usedPipelines.push(p.label);
+                },
+                setBindGroup() {},
+                setIndexBuffer() {},
+                drawIndexed() {},
+                draw() {},
+                end() {},
+              };
+            },
+          } as unknown as GPUCommandEncoder,
+          colorView: {} as GPUTextureView,
+          depthView: {} as GPUTextureView,
+          frameUniforms: {} as GPUBuffer,
+          view: { ...emptyViewState(), h: 200 },
+          origin: { absS: 0, u: 0, h: 200 },
+          ring: rSpec,
+          timeS: 0,
+          quality: 'high',
+          width: 640,
+          height: 360,
+          frameSeq: seq,
+          prepassRan,
+        }) as unknown as HifiFrameContext;
+
+      const prepassEnc = {
+        setPipeline(p: { label: string }) {
+          usedPipelines.push(p.label);
+        },
+        setBindGroup() {},
+        setIndexBuffer() {},
+        drawIndexed() {},
+        draw() {},
+      } as unknown as GPURenderPassEncoder;
+
+      // First frame uses baseline while async specialized compiles launch.
+      pass.prepass(makeCtx(spec, 1), prepassEnc);
+      pass.encode(makeCtx(spec, 2, true));
+      expect(usedPipelines).toEqual([
+        'horizon-skirt pipeline.prepass',
+        'horizon-skirt pipeline.equal',
+      ]);
+      expect(asyncCalls.length).toBe(3);
+      expect(asyncCalls[0]?.constants).toMatchObject({ SKIRT_USE_SPEC: 1, SKIRT_HAS_WATER: 0 });
+      expect(asyncCalls[1]?.constants).toMatchObject({
+        SKIRT_USE_SPEC: 1,
+        SKIRT_HAS_AIR: 1,
+        SKIRT_HAS_WATER: 0,
+      });
+
+      for (const c of asyncCalls) c.resolve({ label: c.label ?? 'spec' });
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // Next frame swaps seamlessly to cached specialized pipelines.
+      usedPipelines.length = 0;
+      pass.prepass(makeCtx(spec, 3), prepassEnc);
+      pass.encode(makeCtx(spec, 4, true));
+      expect(usedPipelines).toEqual([
+        'horizon-skirt pipeline.prepass.spec(0)',
+        'horizon-skirt pipeline.equal.spec(2)',
+      ]);
+
+      // Rejection on vacuum variant keeps baseline without unhandled rejection.
+      const beforeReject = asyncCalls.length;
+      pass.encode(makeCtx(vacuumSpec, 5, false));
+      expect(asyncCalls.length).toBe(beforeReject + 2);
+      for (const c of asyncCalls.slice(beforeReject)) c.reject(new Error('mock compile error'));
+      await Promise.resolve();
+      await Promise.resolve();
+      usedPipelines.length = 0;
+      pass.encode(makeCtx(vacuumSpec, 6, false));
+      expect(usedPipelines).toEqual(['horizon-skirt pipeline']);
+
+      // Stale in-flight async completion after destroy() is discarded.
+      const beforeStale = asyncCalls.length;
+      pass.encode(makeCtx(vacuumSpec, 7, false));
+      pass.destroy();
+      for (const c of asyncCalls.slice(beforeStale)) c.resolve({ label: 'stale-spec' });
+      await Promise.resolve();
+      await Promise.resolve();
+    } finally {
+      gpu.restore();
+    }
+  });
 });

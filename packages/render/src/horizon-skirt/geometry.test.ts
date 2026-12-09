@@ -54,6 +54,15 @@ describe('horizon-skirt geometry', () => {
     // Quad 0: (ri=0, ai=0)-(1,0)-(1,1) and (0,0)-(1,1)-(0,1).
     const stride = SKIRT_ANGULAR_SEGS + 1;
     expect(Array.from(indices.subarray(0, 6))).toEqual([0, stride, stride + 1, 0, stride + 1, 1]);
+    // 16-column strip tiling advances radially (ri=1, ai=0) at quad 16 before wrapping to ai=16.
+    expect(Array.from(indices.subarray(16 * 6, 16 * 6 + 6))).toEqual([
+      stride,
+      2 * stride,
+      2 * stride + 1,
+      stride,
+      2 * stride + 1,
+      stride + 1,
+    ]);
   });
 
   it('reduces camSNorm in float64 across the ts0 = 0 seam and clamps rim offsets on presets.great', () => {

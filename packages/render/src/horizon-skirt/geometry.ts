@@ -131,26 +131,32 @@ export function packSkirtUniforms(
   out[19] = 1 / range.outerM;
 }
 
+const SKIRT_INDEX_TILE_COLS = 16;
+
 /**
  * Builds the static `uint16` triangle index buffer sharing polar-grid corner vertices across
- * adjacent quads (`30,720` indices referencing `5,313` unique vertices instead of `30,720` VS runs).
+ * adjacent quads (`30,720` indices referencing `5,313` unique vertices instead of `30,720` VS runs),
+ * ordered in 16-segment radial strips so adjacent ring vertices stay hot in the post-T&L cache.
  */
 export function buildSkirtIndices(): Uint16Array {
   const indices = new Uint16Array(SKIRT_INDEX_COUNT);
   const stride = SKIRT_ANGULAR_SEGS + 1;
   let ptr = 0;
-  for (let ri = 0; ri < SKIRT_RADIAL_RINGS; ri++) {
-    for (let ai = 0; ai < SKIRT_ANGULAR_SEGS; ai++) {
-      const v00 = ri * stride + ai;
-      const v10 = (ri + 1) * stride + ai;
-      const v11 = (ri + 1) * stride + (ai + 1);
-      const v01 = ri * stride + (ai + 1);
-      indices[ptr++] = v00;
-      indices[ptr++] = v10;
-      indices[ptr++] = v11;
-      indices[ptr++] = v00;
-      indices[ptr++] = v11;
-      indices[ptr++] = v01;
+  for (let aBase = 0; aBase < SKIRT_ANGULAR_SEGS; aBase += SKIRT_INDEX_TILE_COLS) {
+    const aEnd = Math.min(SKIRT_ANGULAR_SEGS, aBase + SKIRT_INDEX_TILE_COLS);
+    for (let ri = 0; ri < SKIRT_RADIAL_RINGS; ri++) {
+      for (let ai = aBase; ai < aEnd; ai++) {
+        const v00 = ri * stride + ai;
+        const v10 = (ri + 1) * stride + ai;
+        const v11 = (ri + 1) * stride + (ai + 1);
+        const v01 = ri * stride + (ai + 1);
+        indices[ptr++] = v00;
+        indices[ptr++] = v10;
+        indices[ptr++] = v11;
+        indices[ptr++] = v00;
+        indices[ptr++] = v11;
+        indices[ptr++] = v01;
+      }
     }
   }
   return indices;
