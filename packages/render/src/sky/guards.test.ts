@@ -563,3 +563,123 @@ describe('render/sky rim-wall azimuth deferral (#4929)', () => {
     expect(skyWgsl.match(/tWall = t[pw];/g)?.length).toBe(2);
   });
 });
+
+describe('render/sky Phase 2 specialization & early-out guards (#736)', () => {
+  it('declares specialization overrides and squared-distance/tau1/corona early exits in sky.wgsl', () => {
+    expect(skyWgsl).toContain('override SKY_CAM_INSIDE: bool = true;');
+    expect(skyWgsl).toContain('override SKY_HAS_WALL: bool = true;');
+    expect(skyWgsl).toContain('override SKY_HAS_ATMOS: bool = true;');
+    expect(skyWgsl).toContain('override SKY_HAS_PLATES: bool = true;');
+
+    const dist2At = skyWgsl.indexOf('let dist2 = dot(delta, delta);');
+    const dist2GateAt = skyWgsl.indexOf('if (dist2 >= radius * radius) {');
+    const distSqrtAt = skyWgsl.indexOf('let dist = sqrt(dist2);', dist2GateAt);
+    expect(dist2At).toBeGreaterThan(0);
+    expect(dist2GateAt).toBeGreaterThan(dist2At);
+    expect(distSqrtAt).toBeGreaterThan(dist2GateAt);
+
+    expect(skyWgsl).toContain('if (hitInnerOrWall || tGap < gapSpan) {');
+    expect(skyWgsl).toContain('if (corona > 0.0) {');
+  });
+
+  it('specializes SKY_CAM_INSIDE, SKY_HAS_WALL, SKY_HAS_ATMOS, and SKY_HAS_PLATES across ring & camera states', async () => {
+    const great = skyPresetById('great').spec;
+    const vacuumWallLess: RingSpec = {
+      ...great,
+      rimWallHeightM: 0,
+      atmosphere: { ...great.atmosphere, density: 0, haze: 0 },
+      light: {
+        kind: 'squares',
+        plates: {
+          count: 0,
+          plateRadiusM: 0,
+          angularLength: 0,
+          periodS: 108_000,
+          phase: 0,
+        },
+      },
+    };
+    const pipeCalls: Array<Record<string, number> | undefined> = [];
+    const usedPipelines: GPURenderPipeline[] = [];
+    const device = {
+      limits: { maxTextureDimension2D: 4096 },
+      createBindGroupLayout: () => ({}) as GPUBindGroupLayout,
+      createShaderModule: () => ({}) as GPUShaderModule,
+      createPipelineLayout: () => ({}) as GPUPipelineLayout,
+      createBuffer: () => ({ destroy() {} }) as unknown as GPUBuffer,
+      createSampler: () => ({}) as GPUSampler,
+      createTexture: () =>
+        ({
+          createView: () => ({}) as GPUTextureView,
+          destroy() {},
+        }) as unknown as GPUTexture,
+      createBindGroup: () => ({}) as GPUBindGroup,
+      createRenderPipeline: (desc: GPURenderPipelineDescriptor) => {
+        pipeCalls.push(desc.fragment?.constants as Record<string, number> | undefined);
+        return { label: desc.label } as unknown as GPURenderPipeline;
+      },
+      createRenderPipelineAsync: async (desc: GPURenderPipelineDescriptor) => {
+        pipeCalls.push(desc.fragment?.constants as Record<string, number> | undefined);
+        return { label: desc.label } as unknown as GPURenderPipeline;
+      },
+      queue: { writeTexture() {}, writeBuffer() {} },
+    } as unknown as GPUDevice;
+    const encoder = {
+      beginRenderPass: () => ({
+        setPipeline: (p: GPURenderPipeline) => usedPipelines.push(p),
+        setBindGroup() {},
+        draw() {},
+        end() {},
+      }),
+    } as unknown as GPUCommandEncoder;
+
+    const pass = createSkyPass();
+    await pass.init(device, great);
+    expect(pipeCalls[0]).toEqual({
+      SKY_LIGHT_KIND: 0,
+      SKY_CAM_INSIDE: 1,
+      SKY_HAS_WALL: 1,
+      SKY_HAS_ATMOS: 1,
+      SKY_HAS_PLATES: 1,
+    });
+
+    const makeCtx = (ring: RingSpec, h: number): FrameContext =>
+      ({
+        ring,
+        encoder,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        view: { ...emptyViewState(), h },
+        timeS: 54_000,
+      }) as unknown as FrameContext;
+
+    pass.encode(makeCtx(great, 100));
+    const afterInitCount = pipeCalls.length;
+    pass.encode(makeCtx(great, 100));
+    expect(pipeCalls.length).toBe(afterInitCount);
+
+    // Camera outside ring cylinder lazily compiles SKY_CAM_INSIDE: 0 specialization.
+    pass.encode(makeCtx(great, great.radiusM * 0.5));
+    expect(pipeCalls.at(-1)).toEqual({
+      SKY_LIGHT_KIND: 0,
+      SKY_CAM_INSIDE: 0,
+      SKY_HAS_WALL: 1,
+      SKY_HAS_ATMOS: 1,
+      SKY_HAS_PLATES: 1,
+    });
+
+    // Vacuum / wall-less / plate-less ring specializes all optional flags to 0.
+    pass.setRing(vacuumWallLess);
+    pass.encode(makeCtx(vacuumWallLess, 100));
+    expect(pipeCalls.at(-1)).toEqual({
+      SKY_LIGHT_KIND: 0,
+      SKY_CAM_INSIDE: 1,
+      SKY_HAS_WALL: 0,
+      SKY_HAS_ATMOS: 0,
+      SKY_HAS_PLATES: 0,
+    });
+    expect(usedPipelines.length).toBe(4);
+    pass.destroy();
+  });
+});

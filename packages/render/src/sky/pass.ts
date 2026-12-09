@@ -150,6 +150,10 @@ export class SkyPass implements RenderPass {
   #shaderModule: GPUShaderModule | null = null;
   #pipelineLayout: GPUPipelineLayout | null = null;
   #pipelines: (GPURenderPipeline | null)[] = [null, null, null];
+  readonly #specPipes = new Map<number, GPURenderPipeline>();
+  #initHasWall = true;
+  #initHasAtmos = true;
+  #initHasPlates = true;
   #compileGen = 0;
   #initStartMs = 0;
   #pipelineReadyMs = 0;
@@ -209,17 +213,29 @@ export class SkyPass implements RenderPass {
     this.#retireTexNow.length = 0;
   }
 
-  #pipelineDesc(kind: SkyLightKindIndex): GPURenderPipelineDescriptor {
+  #pipelineDesc(
+    kind: SkyLightKindIndex,
+    camInside: boolean,
+    hasWall: boolean,
+    hasAtmos: boolean,
+    hasPlates: boolean,
+  ): GPURenderPipelineDescriptor {
     const module = this.#shaderModule as GPUShaderModule;
     const layout = this.#pipelineLayout as GPUPipelineLayout;
     return {
-      label: `sky (lightKind=${kind})`,
+      label: `sky (lightKind=${kind},in=${camInside ? 1 : 0},w=${hasWall ? 1 : 0},a=${hasAtmos ? 1 : 0},p=${hasPlates ? 1 : 0})`,
       layout,
       vertex: { module, entryPoint: 'vs' },
       fragment: {
         module,
         entryPoint: 'fs',
-        constants: { SKY_LIGHT_KIND: kind },
+        constants: {
+          SKY_LIGHT_KIND: kind,
+          SKY_CAM_INSIDE: camInside ? 1 : 0,
+          SKY_HAS_WALL: hasWall ? 1 : 0,
+          SKY_HAS_ATMOS: hasAtmos ? 1 : 0,
+          SKY_HAS_PLATES: hasPlates ? 1 : 0,
+        },
         targets: [{ format: SCENE_COLOR_FORMAT }],
       },
       depthStencil: {
@@ -231,9 +247,55 @@ export class SkyPass implements RenderPass {
     };
   }
 
+  #getSpecializedPipeline(
+    device: GPUDevice,
+    kind: SkyLightKindIndex,
+    camInside: boolean,
+    hasWall: boolean,
+    hasAtmos: boolean,
+    hasPlates: boolean,
+  ): GPURenderPipeline {
+    const effPlates = kind === 0 ? hasPlates : false;
+    if (
+      camInside &&
+      hasWall === this.#initHasWall &&
+      hasAtmos === this.#initHasAtmos &&
+      (kind !== 0 || effPlates === this.#initHasPlates)
+    ) {
+      let pipeline = this.#pipelines[kind];
+      if (!pipeline) {
+        pipeline = device.createRenderPipeline(
+          this.#pipelineDesc(kind, true, hasWall, hasAtmos, effPlates),
+        );
+        this.#pipelines[kind] = pipeline;
+      }
+      return pipeline;
+    }
+    const key =
+      (kind & 3) |
+      ((camInside ? 1 : 0) << 2) |
+      ((hasWall ? 1 : 0) << 3) |
+      ((hasAtmos ? 1 : 0) << 4) |
+      ((effPlates ? 1 : 0) << 5);
+    let pipeline = this.#specPipes.get(key);
+    if (!pipeline) {
+      pipeline = device.createRenderPipeline(
+        this.#pipelineDesc(kind, camInside, hasWall, hasAtmos, effPlates),
+      );
+      this.#specPipes.set(key, pipeline);
+    }
+    return pipeline;
+  }
+
   async #prewarmSecondary(device: GPUDevice, kind: SkyLightKindIndex, gen: number): Promise<void> {
     try {
-      const desc = this.#pipelineDesc(kind);
+      const desc = this.#pipelineDesc(
+        kind,
+        true,
+        this.#initHasWall,
+        this.#initHasAtmos,
+        kind === 0 ? this.#initHasPlates : false,
+      );
       const pipeline =
         typeof device.createRenderPipelineAsync === 'function'
           ? await device.createRenderPipelineAsync(desc)
@@ -255,6 +317,10 @@ export class SkyPass implements RenderPass {
     this.#firstFrameEmitted = false;
     this.#hasRealOverview = false;
     this.#pipelines = [null, null, null];
+    this.#specPipes.clear();
+    this.#initHasWall = true;
+    this.#initHasAtmos = true;
+    this.#initHasPlates = true;
     this.#device = device;
     try {
       this.#layout = device.createBindGroupLayout({
@@ -295,7 +361,19 @@ export class SkyPass implements RenderPass {
       // Compile ONLY the active ring's lighting scheme on the boot critical path, then pre-warm
       // the remaining two schemes asynchronously in the background (#182).
       const primaryKind = skyLightKindForRing(ring);
-      const primaryDesc = this.#pipelineDesc(primaryKind);
+      this.#initHasWall = finiteNonNeg(ring.rimWallHeightM, 0) > 0;
+      this.#initHasAtmos = skyVerticalTau(ring) > 0;
+      this.#initHasPlates =
+        ring.light.kind !== 'squares' ||
+        (finiteNonNeg(ring.light.plates.count, 0) > 0 &&
+          finiteNonNeg(ring.light.plates.plateRadiusM, 0) > 0);
+      const primaryDesc = this.#pipelineDesc(
+        primaryKind,
+        true,
+        this.#initHasWall,
+        this.#initHasAtmos,
+        primaryKind === 0 ? this.#initHasPlates : false,
+      );
       const primaryPipeline =
         typeof device.createRenderPipelineAsync === 'function'
           ? await device.createRenderPipelineAsync(primaryDesc)
@@ -687,13 +765,23 @@ export class SkyPass implements RenderPass {
     device.queue.writeBuffer(paramsBuffer, 0, d.buffer, d.byteOffset, SKY_UNIFORM_BYTES);
 
     const kindIdx: SkyLightKindIndex = lightKind < 0.5 ? 0 : lightKind < 1.5 ? 1 : 2;
-    let pipeline = this.#pipelines[kindIdx];
-    if (!pipeline) {
-      // Synchronous fallback if a caller switches lighting schemes and renders before the
-      // background async pre-warm finishes (#182).
-      pipeline = device.createRenderPipeline(this.#pipelineDesc(kindIdx));
-      this.#pipelines[kindIdx] = pipeline;
-    }
+    const eh = finiteOr(d[1], 0);
+    const cCyl = finiteOr(d[3], 0);
+    const u0Norm = finiteOr(d[6], 0);
+    const wallOverR = finiteNonNeg(d[8], 0);
+    const hasWall = wallOverR > 0;
+    const hasAtmos = finiteNonNeg(d[63], 0) > 0;
+    const hasPlates = kindIdx === 0 && finiteNonNeg(d[48], 0) > 0 && finiteNonNeg(d[49], 0) > 0;
+    const camInside =
+      cCyl > 0 && Math.abs(u0Norm) <= 1 && (!hasAtmos || (eh >= 0 && eh < airOverR));
+    const pipeline = this.#getSpecializedPipeline(
+      device,
+      kindIdx,
+      camInside,
+      hasWall,
+      hasAtmos,
+      hasPlates,
+    );
     // Coalesce into the open depth-attached TBDR pass (e.g. TerrainPass / opaque stack, #1219).
     const shared = (ctx as HifiFrameContext).sharedColorPass;
     if (shared?.hasDepth) {
@@ -769,6 +857,10 @@ export class SkyPass implements RenderPass {
     this.#shaderModule = null;
     this.#pipelineLayout = null;
     this.#pipelines = [null, null, null];
+    this.#specPipes.clear();
+    this.#initHasWall = true;
+    this.#initHasAtmos = true;
+    this.#initHasPlates = true;
     this.#firstFrameEmitted = false;
     this.#hasRealOverview = false;
     this.#overviewWidth = 0;
