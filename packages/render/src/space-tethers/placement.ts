@@ -13,6 +13,7 @@ import {
 import { deltaAlong } from '../frame/view.ts';
 import { isCappedCylinder, isOneillWindowStrip } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
+import { packSpaceTethersWasm } from './wasm/runtime.ts';
 
 /** Feature flag gating this pass (`?flags=space-tethers`). */
 export const SPACE_TETHERS_FLAG = 'space-tethers';
@@ -334,6 +335,27 @@ export function packSpaceTethersInto(
           ? 0.76
           : 0.0;
   if (conditionGain <= 0) return 0;
+
+  const wasmCount = packSpaceTethersWasm(
+    scratch,
+    ring,
+    viewPos.ts0,
+    viewPos.s,
+    viewPos.u,
+    C,
+    R,
+    cellCountS,
+    cellSizeS,
+    centerCellS,
+    centerCellU,
+    safeDrawDist,
+    maxDist2,
+    fadeStartM,
+    conditionGain,
+    cap,
+    groundSampler,
+  );
+  if (wasmCount !== null) return wasmCount;
 
   // Rebuild zero-alloc cell-anchor cache only when ring, sampler, draw distance, or 2.4 km cell changes.
   if (
