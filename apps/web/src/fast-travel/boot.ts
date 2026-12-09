@@ -1,0 +1,886 @@
+// Lazy-loaded `?flags=fast-travel` Scenic Waypoint Warp & Express Transit controller (#331, #2219).
+// Zero-overlap left-center pill (`left: 14px; top: 50%`), native centered `<dialog>`,
+// deterministic nearby scenic scanner (lazy `@arcward/worldgen`), smooth 1.2s swoop-warp
+// (`prefers-reduced-motion` instant snap), per-ring `localStorage` bookmarks, collision-free
+// `Alt+Shift+2`, capture-phase `Escape`, WCAG 2.2 AA, zero `innerHTML`, and idempotent `stop()`.
+import { PROTOCOL_VERSION, type RingSpec } from '@arcward/core';
+import type { App } from '../app.ts';
+import { isEditableKeyTarget } from '../keyboard-guards.ts';
+import {
+  addFastTravelBookmark,
+  buildBookmarkShareUrl,
+  computeSwoopPose,
+  FAST_TRAVEL_SWOOP_DURATION_MS,
+  type FastTravelBookmark,
+  type FastTravelMode,
+  type FastTravelPose,
+  formatDistanceM,
+  type HeightSampler,
+  loadFastTravelBookmarks,
+  removeFastTravelBookmark,
+  type ScenicDestination,
+  saveFastTravelBookmarks,
+  scanScenicDestinations,
+  shouldToggleFastTravelKey,
+} from './model.ts';
+
+const STYLE_ID = 'aw-fast-travel-styles';
+const styleRefCounts = new WeakMap<Document, number>();
+
+export interface FastTravelController {
+  readonly open: boolean;
+  readonly swooping: boolean;
+  readonly destinations: readonly ScenicDestination[];
+  readonly bookmarks: readonly FastTravelBookmark[];
+  setOpen(next: boolean): void;
+  refreshDestinations(): Promise<readonly ScenicDestination[]>;
+  warpTo(target: FastTravelPose, label?: string): void;
+  cancelWarp(): void;
+  saveCurrentBookmark(name?: string): FastTravelBookmark | null;
+  deleteBookmark(id: string): void;
+  stop(): void;
+}
+
+export interface AttachFastTravelOptions {
+  readonly doc?: Document;
+  readonly win?: Window;
+  readonly storage?: Pick<Storage, 'getItem' | 'setItem'> | null;
+  readonly nowMs?: () => number;
+  readonly reducedMotion?: boolean;
+  readonly swoopDurationMs?: number;
+  readonly sampleHeightM?: HeightSampler;
+  readonly copyText?: (text: string) => Promise<void> | void;
+}
+
+const FAST_TRAVEL_CSS = `
+.aw-ft-host {
+  position: fixed;
+  left: 14px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 26;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color: #f0f6fc;
+}
+html.aw-clean .aw-ft-host,
+body:has(.aw-ui.aw-clean) .aw-ft-host {
+  display: none;
+}
+.aw-ft-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 36px;
+  padding: 6px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(125, 211, 252, 0.45);
+  background: rgba(11, 18, 32, 0.92);
+  color: #f0f6fc;
+  font: 600 13px/1.2 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  cursor: pointer;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+.aw-ft-pill:hover,
+.aw-ft-btn:hover {
+  background: rgba(24, 42, 74, 0.96);
+  border-color: rgba(125, 211, 252, 0.82);
+}
+.aw-ft-pill:focus-visible,
+.aw-ft-btn:focus-visible,
+.aw-ft-input:focus-visible {
+  outline: 2px solid #7ee7ff;
+  outline-offset: 2px;
+}
+.aw-ft-kbd {
+  font: 600 11px/1 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: #bae6fd;
+  background: rgba(56, 189, 248, 0.16);
+  border: 1px solid rgba(125, 211, 252, 0.35);
+  border-radius: 5px;
+  padding: 2px 5px;
+}
+.aw-ft-dialog {
+  width: min(560px, calc(100vw - 28px));
+  max-height: min(680px, calc(100vh - 48px));
+  margin: auto;
+  padding: 16px;
+  border-radius: 14px;
+  border: 1px solid rgba(125, 211, 252, 0.48);
+  background: rgba(10, 16, 28, 0.96);
+  color: #f0f6fc;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+  overflow-y: auto;
+}
+.aw-ft-dialog::backdrop {
+  background: rgba(4, 8, 16, 0.64);
+  backdrop-filter: blur(4px);
+}
+.aw-ft-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.aw-ft-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: #f8fafc;
+}
+.aw-ft-sub {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: #cbd5e1;
+}
+.aw-ft-section-title {
+  margin: 12px 0 8px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #93c5fd;
+}
+.aw-ft-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 8px;
+}
+.aw-ft-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(148, 197, 255, 0.24);
+  background: rgba(16, 26, 44, 0.88);
+}
+.aw-ft-card-label {
+  font-size: 13px;
+  font-weight: 700;
+  color: #f8fafc;
+}
+.aw-ft-card-meta {
+  font-size: 12px;
+  color: #cbd5e1;
+}
+.aw-ft-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.aw-ft-btn {
+  appearance: none;
+  border: 1px solid rgba(125, 211, 252, 0.36);
+  background: rgba(20, 34, 58, 0.92);
+  color: #f0f6fc;
+  border-radius: 8px;
+  min-height: 30px;
+  padding: 4px 10px;
+  font: 600 12px/1.2 system-ui, -apple-system, sans-serif;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+.aw-ft-btn-primary {
+  background: rgba(14, 116, 144, 0.72);
+  border-color: rgba(125, 211, 252, 0.72);
+  color: #ffffff;
+}
+.aw-ft-btn-danger {
+  border-color: rgba(248, 113, 113, 0.55);
+  color: #fecaca;
+}
+.aw-ft-form {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.aw-ft-input {
+  flex: 1;
+  min-width: 0;
+  min-height: 32px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 197, 255, 0.36);
+  background: rgba(8, 14, 24, 0.92);
+  color: #f8fafc;
+  font: 13px/1.2 system-ui, -apple-system, sans-serif;
+}
+.aw-ft-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.aw-ft-bm {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(148, 197, 255, 0.22);
+  background: rgba(15, 24, 40, 0.85);
+}
+.aw-ft-status {
+  margin: 12px 0 0;
+  min-height: 18px;
+  font-size: 12px;
+  color: #bae6fd;
+}
+.aw-ft-progress {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(56, 189, 248, 0.55);
+  background: rgba(12, 74, 110, 0.42);
+  color: #e0f2fe;
+  font-size: 12px;
+}
+.aw-ft-progress[hidden] {
+  display: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .aw-ft-pill,
+  .aw-ft-btn {
+    transition: none;
+  }
+}
+@media (forced-colors: active) {
+  .aw-ft-pill,
+  .aw-ft-dialog,
+  .aw-ft-card,
+  .aw-ft-bm,
+  .aw-ft-btn,
+  .aw-ft-input {
+    background: Canvas;
+    color: CanvasText;
+    border-color: CanvasText;
+  }
+  .aw-ft-btn-primary {
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+  }
+}
+`;
+
+function ensureStyles(doc: Document): void {
+  const count = styleRefCounts.get(doc) ?? 0;
+  styleRefCounts.set(doc, count + 1);
+  if (doc.getElementById(STYLE_ID)) return;
+  const style = doc.createElement('style');
+  style.id = STYLE_ID;
+  style.textContent = FAST_TRAVEL_CSS;
+  doc.head?.appendChild(style);
+}
+
+function releaseStyles(doc: Document): void {
+  const count = styleRefCounts.get(doc) ?? 0;
+  if (count <= 1) {
+    styleRefCounts.delete(doc);
+    doc.getElementById(STYLE_ID)?.remove();
+  } else {
+    styleRefCounts.set(doc, count - 1);
+  }
+}
+
+function ringBookmarkKey(spec: RingSpec | undefined): string {
+  if (!spec) return 'default';
+  return `${spec.name || 'ring'}:${String(spec.seed ?? 0n)}:${spec.ends ?? 'rim'}:${spec.generator ?? 'ring-v1'}`;
+}
+
+function hasOtherOpenDialog(doc: Document, self: HTMLDialogElement | null): boolean {
+  try {
+    const dialogs = doc.querySelectorAll('dialog[open]');
+    for (let i = 0; i < dialogs.length; i++) {
+      if (dialogs[i] !== self) return true;
+    }
+  } catch {
+    // Ignore non-standard fake DOM querySelectorAll implementations.
+  }
+  return false;
+}
+
+/** Attaches the `?flags=fast-travel` Scenic Waypoint Warp & Express Transit controller. */
+export function attachFastTravel(
+  app: App,
+  opts: AttachFastTravelOptions = {},
+): FastTravelController {
+  const doc = opts.doc ?? globalThis.document;
+  const win = opts.win ?? globalThis.window;
+  const storage =
+    opts.storage !== undefined
+      ? opts.storage
+      : (() => {
+          try {
+            return win?.localStorage ?? null;
+          } catch {
+            return null;
+          }
+        })();
+  const nowMs = opts.nowMs ?? (() => performance.now());
+  const swoopDurationMs = Math.max(0, opts.swoopDurationMs ?? FAST_TRAVEL_SWOOP_DURATION_MS);
+
+  let stopped = false;
+  let open = false;
+  let swooping = false;
+  let swoopRafId: number | null = null;
+  let destinations: readonly ScenicDestination[] = [];
+  let bookmarks: readonly FastTravelBookmark[] = loadFastTravelBookmarks(
+    storage,
+    ringBookmarkKey(app?.spec),
+  );
+  let lastViewPose: FastTravelPose = {
+    pos: { ts0: 0, s: 0, u: 0, h: 12 },
+    look: [0, 0],
+    mode: 'walk',
+  };
+
+  let cachedSamplerKey = '';
+  let cachedSampler: HeightSampler | null = opts.sampleHeightM ?? null;
+
+  const isReducedMotion = (): boolean => {
+    if (opts.reducedMotion !== undefined) return opts.reducedMotion;
+    try {
+      return Boolean(win?.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+    } catch {
+      return false;
+    }
+  };
+
+  const readOriginPose = (): FastTravelPose => {
+    try {
+      const cur = app.readCurrentView?.();
+      if (cur?.pos) {
+        lastViewPose = {
+          pos: { ...cur.pos },
+          look: [cur.look[0], cur.look[1]],
+          mode: cur.mode === 'fly' ? 'fly' : 'walk',
+        };
+      }
+    } catch {
+      // Fall back to last observed pose.
+    }
+    return lastViewPose;
+  };
+
+  const resolveHeightSampler = async (spec: RingSpec): Promise<HeightSampler> => {
+    if (opts.sampleHeightM) return opts.sampleHeightM;
+    const key = `${ringBookmarkKey(spec)}:${spec.circumferenceM}:${spec.widthM}:${spec.bands ?? 1}`;
+    if (cachedSampler && cachedSamplerKey === key) return cachedSampler;
+    try {
+      const wg = await import('@arcward/worldgen');
+      const ctx = wg.ringContext(spec);
+      const sampler: HeightSampler = (ts0, s, u) => wg.heightAt(ctx, ts0, s, u);
+      cachedSamplerKey = key;
+      cachedSampler = sampler;
+      return sampler;
+    } catch {
+      return () => 0;
+    }
+  };
+
+  let hostEl: HTMLDivElement | null = null;
+  let pillBtn: HTMLButtonElement | null = null;
+  let dialogEl: HTMLDialogElement | null = null;
+  let scenicGrid: HTMLDivElement | null = null;
+  let bookmarkList: HTMLDivElement | null = null;
+  let nameInput: HTMLInputElement | null = null;
+  let statusEl: HTMLParagraphElement | null = null;
+  let progressEl: HTMLDivElement | null = null;
+  let progressTextEl: HTMLSpanElement | null = null;
+
+  const setStatus = (msg: string): void => {
+    if (statusEl) statusEl.textContent = msg;
+  };
+
+  const cancelWarp = (): void => {
+    if (swoopRafId !== null && win && typeof win.cancelAnimationFrame === 'function') {
+      win.cancelAnimationFrame(swoopRafId);
+    }
+    swoopRafId = null;
+    if (swooping) {
+      swooping = false;
+      if (progressEl) progressEl.hidden = true;
+      setStatus('Warp cancelled.');
+    }
+  };
+
+  const applySimPose = (pose: FastTravelPose, setFinalMode: boolean): void => {
+    if (stopped) return;
+    if (setFinalMode) {
+      app.sim?.send({ v: PROTOCOL_VERSION, type: 'setMode', mode: pose.mode });
+    }
+    app.sim?.send({
+      v: PROTOCOL_VERSION,
+      type: 'teleport',
+      pos: pose.pos,
+      look: [pose.look[0], pose.look[1]],
+    });
+    lastViewPose = pose;
+  };
+
+  const warpTo = (target: FastTravelPose, label = 'destination'): void => {
+    if (stopped || !app?.spec) return;
+    cancelWarp();
+    const spec = app.spec;
+    const from = readOriginPose();
+    const instant = isReducedMotion() || swoopDurationMs <= 0 || !win?.requestAnimationFrame;
+
+    if (instant) {
+      applySimPose(target, true);
+      setStatus(`Arrived at ${label} (${target.mode}).`);
+      setOpen(false);
+      return;
+    }
+
+    swooping = true;
+    const startMs = nowMs();
+    app.sim?.send({ v: PROTOCOL_VERSION, type: 'setMode', mode: 'fly' });
+    if (progressEl && progressTextEl) {
+      progressTextEl.textContent = `Warping to ${label}...`;
+      progressEl.hidden = false;
+    }
+    setStatus(`Swooping to ${label}...`);
+    setOpen(false);
+
+    const sampler = cachedSampler ?? (() => 0);
+    const step = () => {
+      if (stopped || !swooping) return;
+      const elapsed = Math.max(0, nowMs() - startMs);
+      const t01 = Math.min(1, elapsed / swoopDurationMs);
+      const approxPos = computeSwoopPose(from, target, t01, spec, 0, false).pos;
+      const groundH = sampler(approxPos.ts0, approxPos.s, approxPos.u);
+      const pose = computeSwoopPose(from, target, t01, spec, groundH, false);
+      if (t01 >= 1) {
+        swooping = false;
+        swoopRafId = null;
+        if (progressEl) progressEl.hidden = true;
+        applySimPose(target, true);
+        setStatus(`Arrived at ${label} (${target.mode}).`);
+        return;
+      }
+      applySimPose(pose, false);
+      swoopRafId = win.requestAnimationFrame(step);
+    };
+    swoopRafId = win.requestAnimationFrame(step);
+  };
+
+  const renderDestinations = (): void => {
+    if (!scenicGrid || !doc) return;
+    while (scenicGrid.firstChild) scenicGrid.removeChild(scenicGrid.firstChild);
+    if (destinations.length === 0) {
+      const empty = doc.createElement('p');
+      empty.className = 'aw-ft-sub';
+      empty.textContent = 'Scanning nearby terrain...';
+      scenicGrid.appendChild(empty);
+      return;
+    }
+    for (const dest of destinations) {
+      const card = doc.createElement('div');
+      card.className = 'aw-ft-card';
+      card.dataset.kind = dest.kind;
+
+      const info = doc.createElement('div');
+      const lbl = doc.createElement('div');
+      lbl.className = 'aw-ft-card-label';
+      lbl.textContent = dest.label;
+      const meta = doc.createElement('div');
+      meta.className = 'aw-ft-card-meta';
+      meta.textContent = dest.subtitle;
+      info.append(lbl, meta);
+
+      const actions = doc.createElement('div');
+      actions.className = 'aw-ft-row';
+      const goBtn = doc.createElement('button');
+      goBtn.type = 'button';
+      goBtn.className = 'aw-ft-btn aw-ft-btn-primary';
+      goBtn.textContent = dest.mode === 'fly' ? 'Warp (Fly)' : 'Warp';
+      goBtn.addEventListener('click', () => {
+        warpTo({ pos: dest.pos, look: dest.look, mode: dest.mode }, dest.label);
+      });
+      actions.appendChild(goBtn);
+
+      card.append(info, actions);
+      scenicGrid.appendChild(card);
+    }
+  };
+
+  const renderBookmarks = (): void => {
+    if (!bookmarkList || !doc) return;
+    while (bookmarkList.firstChild) bookmarkList.removeChild(bookmarkList.firstChild);
+    if (bookmarks.length === 0) {
+      const empty = doc.createElement('p');
+      empty.className = 'aw-ft-sub';
+      empty.textContent = 'No saved spots on this world yet.';
+      bookmarkList.appendChild(empty);
+      return;
+    }
+    const spec = app?.spec;
+    const C = spec?.circumferenceM ?? 262_144;
+    const pathname = win?.location?.pathname ?? '/r/amber-hollow';
+    const ringName = spec?.name ?? app?.address?.ring ?? 'amber-hollow';
+
+    for (const bm of bookmarks) {
+      const row = doc.createElement('div');
+      row.className = 'aw-ft-bm';
+
+      const info = doc.createElement('div');
+      const title = doc.createElement('div');
+      title.className = 'aw-ft-card-label';
+      title.textContent = bm.name;
+      const meta = doc.createElement('div');
+      meta.className = 'aw-ft-card-meta';
+      meta.textContent = `${Math.round(bm.pos.h)} m alt · ${bm.mode}`;
+      info.append(title, meta);
+
+      const btns = doc.createElement('div');
+      btns.className = 'aw-ft-row';
+
+      const jumpBtn = doc.createElement('button');
+      jumpBtn.type = 'button';
+      jumpBtn.className = 'aw-ft-btn aw-ft-btn-primary';
+      jumpBtn.textContent = 'Warp';
+      jumpBtn.addEventListener('click', () => {
+        warpTo({ pos: bm.pos, look: bm.look, mode: bm.mode }, bm.name);
+      });
+
+      const copyBtn = doc.createElement('button');
+      copyBtn.type = 'button';
+      copyBtn.className = 'aw-ft-btn';
+      copyBtn.textContent = 'Copy Link';
+      copyBtn.addEventListener('click', () => {
+        const url = buildBookmarkShareUrl(pathname, ringName, bm, C);
+        const copyFn =
+          opts.copyText ??
+          (async (txt: string) => {
+            await globalThis.navigator?.clipboard?.writeText(txt);
+          });
+        void Promise.resolve(copyFn(url)).then(
+          () => setStatus(`Copied link for "${bm.name}": ${url}`),
+          () => setStatus(`Share path for "${bm.name}": ${url}`),
+        );
+      });
+
+      const delBtn = doc.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'aw-ft-btn aw-ft-btn-danger';
+      delBtn.textContent = 'Delete';
+      delBtn.setAttribute('aria-label', `Delete bookmark ${bm.name}`);
+      delBtn.addEventListener('click', () => {
+        deleteBookmark(bm.id);
+      });
+
+      btns.append(jumpBtn, copyBtn, delBtn);
+      row.append(info, btns);
+      bookmarkList.appendChild(row);
+    }
+  };
+
+  const refreshDestinations = async (): Promise<readonly ScenicDestination[]> => {
+    if (stopped || !app?.spec) return [];
+    const spec = app.spec;
+    const origin = readOriginPose().pos;
+    const sampler = await resolveHeightSampler(spec);
+    if (stopped) return [];
+    destinations = scanScenicDestinations(spec, origin, sampler);
+    renderDestinations();
+    setStatus(
+      `Found ${destinations.length} scenic waypoints (${formatDistanceM(destinations[0]?.distanceM ?? 0)} nearest).`,
+    );
+    return destinations;
+  };
+
+  const saveCurrentBookmark = (rawName?: string): FastTravelBookmark | null => {
+    if (stopped || !app?.spec) return null;
+    const key = ringBookmarkKey(app.spec);
+    const pose = readOriginPose();
+    const next = addFastTravelBookmark(
+      bookmarks,
+      key,
+      rawName ?? nameInput?.value ?? '',
+      pose,
+      app.spec.circumferenceM,
+      nowMs(),
+    );
+    bookmarks = next;
+    saveFastTravelBookmarks(storage, key, bookmarks);
+    if (nameInput) nameInput.value = '';
+    renderBookmarks();
+    const created = bookmarks[0] ?? null;
+    if (created) setStatus(`Saved bookmark "${created.name}".`);
+    return created;
+  };
+
+  const deleteBookmark = (id: string): void => {
+    if (stopped || !app?.spec) return;
+    const key = ringBookmarkKey(app.spec);
+    bookmarks = removeFastTravelBookmark(bookmarks, id);
+    saveFastTravelBookmarks(storage, key, bookmarks);
+    renderBookmarks();
+    setStatus('Bookmark deleted.');
+  };
+
+  const setOpen = (next: boolean): void => {
+    if (stopped) return;
+    if (open === next) return;
+    open = next;
+    pillBtn?.setAttribute('aria-expanded', next ? 'true' : 'false');
+    if (dialogEl) {
+      if (next) {
+        if (typeof dialogEl.showModal === 'function') {
+          try {
+            if (!dialogEl.open) dialogEl.showModal();
+          } catch {
+            dialogEl.setAttribute('open', '');
+          }
+        } else {
+          dialogEl.setAttribute('open', '');
+        }
+        void refreshDestinations();
+      } else {
+        if (typeof dialogEl.close === 'function' && dialogEl.open) {
+          dialogEl.close();
+        } else {
+          dialogEl.removeAttribute('open');
+        }
+        pillBtn?.focus?.();
+      }
+    } else if (next) {
+      void refreshDestinations();
+    }
+  };
+
+  // Build accessible DOM when running in a document environment.
+  const onDialogClick = (e: MouseEvent) => {
+    if (e.target === dialogEl) setOpen(false);
+  };
+  const onDialogCancel = (e: Event) => {
+    e.preventDefault();
+    setOpen(false);
+  };
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (stopped) return;
+    if (e.code === 'Escape' && open) {
+      if (doc && hasOtherOpenDialog(doc, dialogEl)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setOpen(false);
+      return;
+    }
+    if (isEditableKeyTarget(e.target)) return;
+    if (shouldToggleFastTravelKey(e)) {
+      e.preventDefault();
+      e.stopPropagation();
+      setOpen(!open);
+    }
+  };
+
+  if (doc?.body && typeof doc.createElement === 'function') {
+    ensureStyles(doc);
+    const host = doc.createElement('div');
+    host.className = 'aw-ft-host';
+    host.dataset.flag = 'fast-travel';
+
+    const pill = doc.createElement('button');
+    pill.type = 'button';
+    pill.className = 'aw-ft-pill';
+    pill.setAttribute('aria-haspopup', 'dialog');
+    pill.setAttribute('aria-expanded', 'false');
+    pill.setAttribute('aria-label', 'Scenic Waypoint Warp (Alt+Shift+2)');
+    const pillLbl = doc.createElement('span');
+    pillLbl.textContent = 'Warp';
+    const kbd = doc.createElement('span');
+    kbd.className = 'aw-ft-kbd';
+    kbd.textContent = 'Alt+Shift+2';
+    pill.append(pillLbl, kbd);
+    pill.addEventListener('click', () => setOpen(!open));
+
+    const progress = doc.createElement('div');
+    progress.className = 'aw-ft-progress';
+    progress.hidden = true;
+    const pText = doc.createElement('span');
+    pText.textContent = 'Warping...';
+    const cancelBtn = doc.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'aw-ft-btn aw-ft-btn-danger';
+    cancelBtn.textContent = 'Cancel';
+    cancelBtn.addEventListener('click', () => cancelWarp());
+    progress.append(pText, cancelBtn);
+
+    host.append(pill, progress);
+
+    const dialog = doc.createElement('dialog');
+    dialog.className = 'aw-ft-dialog';
+    dialog.setAttribute('aria-label', 'Scenic Waypoint Warp & Express Transit');
+
+    const head = doc.createElement('div');
+    head.className = 'aw-ft-head';
+    const headLeft = doc.createElement('div');
+    const title = doc.createElement('h2');
+    title.className = 'aw-ft-title';
+    title.textContent = 'Scenic Waypoint Warp';
+    const sub = doc.createElement('p');
+    sub.className = 'aw-ft-sub';
+    sub.textContent = 'Nearby terrain landmarks, express hops & personal bookmarks (Alt+Shift+2)';
+    headLeft.append(title, sub);
+
+    const headRight = doc.createElement('div');
+    headRight.className = 'aw-ft-row';
+    const rescanBtn = doc.createElement('button');
+    rescanBtn.type = 'button';
+    rescanBtn.className = 'aw-ft-btn';
+    rescanBtn.textContent = 'Rescan';
+    rescanBtn.addEventListener('click', () => {
+      void refreshDestinations();
+    });
+    const closeBtn = doc.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'aw-ft-btn';
+    closeBtn.textContent = 'Close';
+    closeBtn.addEventListener('click', () => setOpen(false));
+    headRight.append(rescanBtn, closeBtn);
+    head.append(headLeft, headRight);
+
+    const scenicHeading = doc.createElement('h3');
+    scenicHeading.className = 'aw-ft-section-title';
+    scenicHeading.textContent = 'Nearby Scenic Destinations';
+    const grid = doc.createElement('div');
+    grid.className = 'aw-ft-grid';
+
+    const bmHeading = doc.createElement('h3');
+    bmHeading.className = 'aw-ft-section-title';
+    bmHeading.textContent = 'Saved Bookmarks';
+    const form = doc.createElement('form');
+    form.className = 'aw-ft-form';
+    const input = doc.createElement('input');
+    input.type = 'text';
+    input.className = 'aw-ft-input';
+    input.maxLength = 48;
+    input.placeholder = 'Name current spot (e.g. Fjord Overlook)';
+    input.setAttribute('aria-label', 'Bookmark name');
+    const saveBtn = doc.createElement('button');
+    saveBtn.type = 'submit';
+    saveBtn.className = 'aw-ft-btn aw-ft-btn-primary';
+    saveBtn.textContent = 'Save Spot';
+    form.append(input, saveBtn);
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      saveCurrentBookmark(input.value);
+    });
+
+    const list = doc.createElement('div');
+    list.className = 'aw-ft-list';
+
+    const status = doc.createElement('p');
+    status.className = 'aw-ft-status';
+    status.setAttribute('role', 'status');
+    status.setAttribute('aria-live', 'polite');
+
+    dialog.append(head, scenicHeading, grid, bmHeading, form, list, status);
+    dialog.addEventListener('click', onDialogClick);
+    dialog.addEventListener('cancel', onDialogCancel);
+
+    doc.body.append(host, dialog);
+    hostEl = host;
+    pillBtn = pill;
+    dialogEl = dialog;
+    scenicGrid = grid;
+    bookmarkList = list;
+    nameInput = input;
+    statusEl = status;
+    progressEl = progress;
+    progressTextEl = pText;
+    renderDestinations();
+    renderBookmarks();
+  }
+
+  win?.addEventListener?.('keydown', onKeyDown, true);
+
+  const offView = app.sim?.on?.('view', (m) => {
+    if (stopped || !m || typeof m !== 'object') return;
+    if (m.pos && Array.isArray(m.look)) {
+      lastViewPose = {
+        pos: { ...m.pos },
+        look: [m.look[0] as number, m.look[1] as number],
+        mode: (m.mode === 'fly' ? 'fly' : 'walk') as FastTravelMode,
+      };
+    }
+  });
+
+  const offRing = app.onRingChange?.(() => {
+    if (stopped) return;
+    cancelWarp();
+    cachedSamplerKey = '';
+    if (!opts.sampleHeightM) cachedSampler = null;
+    bookmarks = loadFastTravelBookmarks(storage, ringBookmarkKey(app?.spec));
+    destinations = [];
+    renderDestinations();
+    renderBookmarks();
+    if (open) void refreshDestinations();
+  });
+
+  return {
+    get open() {
+      return open;
+    },
+    get swooping() {
+      return swooping;
+    },
+    get destinations() {
+      return destinations;
+    },
+    get bookmarks() {
+      return bookmarks;
+    },
+    setOpen,
+    refreshDestinations,
+    warpTo,
+    cancelWarp,
+    saveCurrentBookmark,
+    deleteBookmark,
+    stop() {
+      if (stopped) return;
+      stopped = true;
+      cancelWarp();
+      win?.removeEventListener?.('keydown', onKeyDown, true);
+      try {
+        offView?.();
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        offRing?.();
+      } catch {
+        // Ignore teardown errors.
+      }
+      if (dialogEl) {
+        dialogEl.removeEventListener('click', onDialogClick);
+        dialogEl.removeEventListener('cancel', onDialogCancel);
+        if (typeof dialogEl.close === 'function' && dialogEl.open) {
+          dialogEl.close();
+        }
+        dialogEl.remove();
+        dialogEl = null;
+      }
+      hostEl?.remove();
+      hostEl = null;
+      pillBtn = null;
+      scenicGrid = null;
+      bookmarkList = null;
+      nameInput = null;
+      statusEl = null;
+      progressEl = null;
+      progressTextEl = null;
+      if (doc) releaseStyles(doc);
+    },
+  };
+}

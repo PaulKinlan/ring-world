@@ -21,6 +21,7 @@ import { createScenicTourDirector, interpolateTourPose } from './director.ts';
 import {
   buildScenicTourRoute,
   classifyScenicWorldKind,
+  getScenicGeneratorProfile,
   SCENIC_TOUR_HOTKEY_CODE,
 } from './routes.ts';
 
@@ -149,6 +150,65 @@ describe('scenic-tour routes & wrap-safe Catmull-Rom director (?flags=scenic-tou
     for (let i = 0; i < 25; i++) calm.step(0.5);
     expect(calm.snapshot().stopIndex).toBe(1);
     expect(calm.snapshot().phase).toBe('dwell');
+  });
+
+  it("enforces strict O'Neill cylinder interior bounds (h <= 0.86*R, |u| <= 0.42*W) across stops and spline transit, and adapts profiles per pluggable world generator", () => {
+    // O'Neill Option B with both even (6) and odd (3) band counts classifies as banded & stays strictly inside cylinder envelope.
+    const baseCyl = ringSpecFromSeed(101n, 'small', cylinderPresets.islandThreeBanded).spec;
+    for (const bands of [3, 6]) {
+      const cylSpec: RingSpec = { ...baseCyl, bands };
+      expect(classifyScenicWorldKind(cylSpec)).toBe('oneill-banded');
+      const cylRoute = buildScenicTourRoute(cylSpec, ORIGIN, { ground: FLAT_GROUND });
+      expect(cylRoute.stops).toHaveLength(5);
+      expect(cylRoute.stops[2]?.pos.h).toBeCloseTo(cylSpec.radiusM * 0.82, 0);
+      for (const stop of cylRoute.stops) {
+        expect(stop.pos.h).toBeLessThanOrEqual(cylSpec.radiusM * 0.86 + 1e-6);
+        expect(Math.abs(stop.pos.u)).toBeLessThanOrEqual(cylSpec.widthM * 0.42 + 1e-6);
+      }
+
+      // Spline director transit clamps Catmull-Rom overshoot strictly inside h <= 0.86*R and |u| <= 0.42*W.
+      const dir = createScenicTourDirector(cylRoute, cylSpec, { reducedMotion: false });
+      dir.play();
+      for (let i = 0; i < 160; i++) {
+        const pose = dir.step(0.4);
+        expect(pose.pos.h).toBeLessThanOrEqual(cylSpec.radiusM * 0.86 + 1e-6);
+        expect(Math.abs(pose.pos.u)).toBeLessThanOrEqual(cylSpec.widthM * 0.42 + 1e-6);
+      }
+    }
+
+    // Pluggable world generator profiles tailor titles, captions & stop altitudes cleanly.
+    const open = makeOpenRing(3030);
+    const archRoute = buildScenicTourRoute({ ...open, generator: 'archipelago-v1' }, ORIGIN, {
+      ground: FLAT_GROUND,
+    });
+    expect(archRoute.generatorId).toBe('archipelago-v1');
+    expect(archRoute.title).toContain('Archipelago');
+    expect(archRoute.stops[0]?.label).toContain('Lagoon');
+
+    const canyonRoute = buildScenicTourRoute({ ...open, generator: 'canyon-rift-v1' }, ORIGIN, {
+      ground: FLAT_GROUND,
+    });
+    expect(canyonRoute.title).toContain('Canyon Rift');
+    expect(canyonRoute.stops[1]?.label).toContain('Mesa');
+
+    const fjordRoute = buildScenicTourRoute({ ...open, generator: 'alpine-fjord-v1' }, ORIGIN, {
+      ground: FLAT_GROUND,
+    });
+    expect(fjordRoute.title).toContain('Alpine Fjord');
+    expect(fjordRoute.stops[0]?.label).toContain('Fjord');
+
+    const gardenRoute = buildScenicTourRoute({ ...open, generator: 'terraced-garden-v1' }, ORIGIN, {
+      ground: FLAT_GROUND,
+    });
+    expect(gardenRoute.title).toContain('Terraced Garden');
+    expect(gardenRoute.stops[0]?.label).toContain('Canal');
+
+    // Future unregistered/newly registered generators fall back cleanly with readable titles.
+    const futureProfile = getScenicGeneratorProfile('volcanic-caldera-v1');
+    expect(futureProfile.title).toContain('Volcanic Caldera');
+    const unknownProfile = getScenicGeneratorProfile('mystic-dunes-v1');
+    expect(unknownProfile.title).toBe('Mystic Dunes Scenic Flyover');
+    expect(unknownProfile.stops).toHaveLength(5);
   });
 });
 

@@ -187,3 +187,68 @@ export function packGalacticBandUniforms(out: Float32Array, p: GalacticBandUnifo
   out[26] = Math.max(1e-5, pixAngApprox);
   out[27] = airFade;
 }
+
+/**
+ * Pure-TS mirror of `gbOpenSpaceMask` in `galactic-band.wgsl` for unit testing Option B
+ * O'Neill cylinder end-cap occlusion and open Ringworld arch masking.
+ */
+export function evaluateGalacticOpenSpaceMask(
+  dir: readonly [number, number, number],
+  arch: {
+    readonly rc: number;
+    readonly u0Norm: number;
+    readonly halfWOverR: number;
+    readonly rOverHalfW: number;
+    readonly cCyl: number;
+    readonly isCapped: boolean;
+    readonly bandPairs: number;
+    readonly camSNorm: number;
+  },
+): number {
+  const [dx, dy, dz] = dir;
+  const a = dx * dx + dz * dz;
+  const b = arch.rc * dz;
+  const disc = b * b + a * arch.cCyl;
+  if (a <= 1e-12) {
+    if (arch.isCapped && Math.abs(arch.u0Norm) <= 1.0 && arch.cCyl >= 0.0) {
+      return 0.0;
+    }
+    return 1.0;
+  }
+  if (disc < 0.0) {
+    return 1.0;
+  }
+
+  const sq = Math.sqrt(disc);
+  let tRing = -1.0;
+  if (arch.cCyl >= 0.0) {
+    tRing = b >= 0.0 ? (b + sq) / a : arch.cCyl / Math.max(sq - b, 1e-30);
+  } else if (b > 0.0) {
+    tRing = -arch.cCyl / Math.max(b + sq, 1e-30);
+  }
+  if (tRing <= 0.0) {
+    return 1.0;
+  }
+
+  if (arch.isCapped && Math.abs(dy) > 1e-9 && Math.abs(arch.u0Norm) <= 1.0) {
+    const outSign = dy > 0.0 ? 1.0 : -1.0;
+    const tCap = ((outSign - arch.u0Norm) * arch.halfWOverR) / dy;
+    if (tCap >= 0.0 && tCap < tRing) {
+      return 0.0;
+    }
+  }
+
+  const uHit = arch.u0Norm + tRing * dy * arch.rOverHalfW;
+  if (Math.abs(uHit) > 1.0) {
+    return 1.0;
+  }
+  if (arch.isCapped && arch.bandPairs >= 0.5) {
+    const qx = tRing * dx;
+    const qz = tRing * dz - arch.rc;
+    const phi = Math.atan2(qx, -qz);
+    const sNorm = floorMod(arch.camSNorm + phi / TWO_PI, 1);
+    const phase = floorMod(sNorm * arch.bandPairs, 1);
+    return smoothstepGB(0.49, 0.52, phase) * (1.0 - smoothstepGB(0.97, 0.995, phase));
+  }
+  return smoothstepGB(0.96, 1.03, Math.abs(uHit));
+}

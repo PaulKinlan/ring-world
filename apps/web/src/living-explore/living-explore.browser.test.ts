@@ -27,7 +27,7 @@ function relativeLuminance(r: number, g: number, b: number): number {
     const s = v / 255;
     return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
   });
-  return 0.2126 * (ch[0] ?? 0) + 0.7152 * (ch[1] ?? 0) + 0.722 * (ch[2] ?? 0);
+  return 0.2126 * (ch[0] ?? 0) + 0.7152 * (ch[1] ?? 0) + 0.0722 * (ch[2] ?? 0);
 }
 
 function contrastRatio(
@@ -136,7 +136,12 @@ describe('living-explore v4 browser UI', () => {
       'debug',
     ]);
 
-    // Verify default v4 zero-HUD spectacles are ON while opt-in HUD tools & Debug remain OFF.
+    // Verify real wired bundle flags & all 14 auto-discovered zero-HUD spectacles are ON while opt-in HUD tools remain OFF.
+    const weatherSwitch = document.querySelector<HTMLButtonElement>(
+      'button[data-flag="weather-coupled"]',
+    );
+    expect(weatherSwitch?.getAttribute('aria-checked')).toBe('true');
+
     for (const spectacleFlag of [
       'sun-shafts',
       'sky-flocks',
@@ -196,13 +201,27 @@ describe('living-explore v4 browser UI', () => {
       }
     }
 
-    // #3293 polish: capture-phase Escape yields to an open <dialog open> above the drawer.
+    // #3293 / #2707 polish: capture-phase Escape yields to open <dialog open>, [aria-modal="true"], and Clean View.
     const dlg = document.createElement('dialog');
     dlg.setAttribute('open', '');
     document.body.appendChild(dlg);
     window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', cancelable: true }));
     expect(activeCtrl.open).toBe(true);
     dlg.remove();
+
+    const ariaModal = document.createElement('div');
+    ariaModal.setAttribute('role', 'alertdialog');
+    ariaModal.setAttribute('aria-modal', 'true');
+    document.body.appendChild(ariaModal);
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', cancelable: true }));
+    expect(activeCtrl.open).toBe(true);
+    ariaModal.remove();
+
+    document.documentElement.classList.add('aw-clean');
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', cancelable: true }));
+    expect(activeCtrl.open).toBe(true);
+    expect(document.activeElement).not.toBe(trigger);
+    document.documentElement.classList.remove('aw-clean');
 
     // Once no modal dialog is open, capture-phase Escape closes drawer even with bubble blocker.
     const bubbleBlocker = (ev: KeyboardEvent) => ev.preventDefault();

@@ -67,8 +67,11 @@ export function flagByName(
 
 /**
  * Lightweight, always-safe zero-HUD world-life & atmospheric spectacles included directly in
- * default `?flags=living-explore` (zero extra HUD widgets, zero layout overlap, coalesced
- * Metal 3 render passes with strict 0-draw fast-skips outside their active time/biome/altitude).
+ * default `?flags=living-explore`. Every flag maps to a live auto-discovered
+ * `packages/render/src/<name>/pass.ts` pass activated directly via
+ * `opts.workerFlags -> app.ts -> render.send({ type: 'init', flags }) -> enabledPasses()`
+ * (zero extra HUD widgets, zero layout overlap, coalesced Metal 3 render passes with strict
+ * 0-draw fast-skips outside their active time/biome/altitude).
  */
 export const LIVING_EXPLORE_DEFAULT_SPECTACLES: readonly string[] = [
   'arch-optics',
@@ -129,7 +132,8 @@ const LIVING_EXPLORE_BUNDLE_SET: ReadonlySet<string> = new Set(LIVING_EXPLORE_FL
 
 /**
  * Confirmed merged flags that take effect directly in `@arcward/sim` / `@arcward/render` workers
- * without requiring a dedicated `apps/web/src/flags/<name>.ts` wrapper.
+ * via auto-discovered `packages/render/src/<name>/pass.ts` without requiring a dedicated
+ * `apps/web/src/flags/<name>.ts` wrapper.
  */
 export const LIVING_EXPLORE_WORKER_FLAGS: ReadonlySet<string> = new Set([
   'traversal-feel',

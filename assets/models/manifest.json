@@ -693,6 +693,98 @@
       ]
     },
     {
+      "id": "station/alpine-turbine",
+      "kind": "station",
+      "file": "station/alpine-turbine/alpine-turbine.bee6db87.glb",
+      "bytes": 198272,
+      "vertexCount": 5316,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 16650,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 16650,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 31650,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -2.4587831497192383,
+          0,
+          -2.4587831497192383
+        ],
+        "max": [
+          2.4587831497192383,
+          13.5,
+          2.619999885559082
+        ],
+        "radius": 13.500046730041504
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "station/arch-footbridge",
+      "kind": "station",
+      "file": "station/arch-footbridge/arch-footbridge.526c783d.glb",
+      "bytes": 215480,
+      "vertexCount": 6100,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 15858,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 15858,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 30858,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -8,
+          0,
+          -2.380000114440918
+        ],
+        "max": [
+          8,
+          6.200000286102295,
+          2.5999999046325684
+        ],
+        "radius": 8.532681465148926
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
       "id": "station/axial-dock",
       "kind": "station",
       "file": "station/axial-dock/axial-dock.f36cb0aa.glb",
@@ -727,6 +819,98 @@
           8.039999961853027
         ],
         "radius": 13.00007438659668
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "station/explorer-bivouac",
+      "kind": "station",
+      "file": "station/explorer-bivouac/explorer-bivouac.56001029.glb",
+      "bytes": 197884,
+      "vertexCount": 5318,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 16428,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 16428,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 31428,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -2.740000009536743,
+          0,
+          -2.4835047721862793
+        ],
+        "max": [
+          2.740000009536743,
+          3.799999952316284,
+          2.9100000858306885
+        ],
+        "radius": 4.431527614593506
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "station/harbor-pier",
+      "kind": "station",
+      "file": "station/harbor-pier/harbor-pier.1365ac27.glb",
+      "bytes": 219952,
+      "vertexCount": 6121,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 17832,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 17832,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 32832,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -2.5999999046325684,
+          0,
+          -7
+        ],
+        "max": [
+          2.5999999046325684,
+          4.6098151206970215,
+          6.980000019073486
+        ],
+        "radius": 7.6862616539001465
       },
       "materials": [
         "primary",

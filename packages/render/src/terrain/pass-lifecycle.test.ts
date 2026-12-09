@@ -606,4 +606,188 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
 
     pass.destroy();
   });
+
+  it('builds pure f32 or shader-f16 WGSL with pipeline overrides and unified dominant triplanar (#2521)', () => {
+    const wgsl32 = buildTerrainShaderWgsl(false);
+    expect(wgsl32.startsWith('enable f16;')).toBe(false);
+    expect(wgsl32).toContain('alias sm_f = f32;');
+    expect(wgsl32).toContain('alias tf = f32;');
+    expect(wgsl32).toContain('override TER_HAS_AO: bool = true;');
+    expect(wgsl32).toContain('override TER_HAS_DETAIL: bool = true;');
+    expect(wgsl32).toContain('override TER_HAS_SUPPRESS: bool = true;');
+    expect(wgsl32).toContain('override TER_HAS_STRATA: bool = true;');
+    expect(wgsl32).toContain('override TER_HAS_CANOPY: bool = true;');
+    expect(wgsl32).toContain('override TER_HAS_SNOW: bool = true;');
+    expect(wgsl32).toContain('override TER_SURFACES_ACTIVE: bool = true;');
+    expect(wgsl32).toContain('var domSlot: u32 = 4u;');
+    expect(wgsl32).toContain('fn surfaceNoiseGradH(');
+    expect(wgsl32).toContain('fn surfaceNoiseValH(');
+
+    const wgsl16 = buildTerrainShaderWgsl(true);
+    expect(wgsl16.startsWith('enable f16;\n')).toBe(true);
+    expect(wgsl16).toContain('alias sm_f = f16;');
+    expect(wgsl16).toContain('alias sm_v3 = vec3<f16>;');
+    expect(wgsl16).toContain('alias tf = f16;');
+    expect(wgsl16).toContain('alias tv3 = vec3<f16>;');
+    expect(wgsl16).not.toContain('alias sm_f = f32;');
+    expect(wgsl16).not.toContain('alias tf = f32;');
+  });
+
+  it('gates shader-f16 on adapter feature and lazily specializes pipelines with zero duplicate compiles or stale post-destroy writes (#2521)', async () => {
+    const ring = debugRing();
+    let capturedCode = '';
+    const specCalls: Array<{
+      label?: string;
+      constants?: Record<string, number>;
+      entryPoint?: string;
+    }> = [];
+    const deferredResolvers: Array<(p: GPURenderPipeline) => void> = [];
+    let deferNext = false;
+
+    const makeFeaturedDevice = (hasF16: boolean): GPUDevice =>
+      ({
+        features: new Set<string>(hasF16 ? ['shader-f16'] : []),
+        createShaderModule: (desc: { code: string }) => {
+          capturedCode = desc.code;
+          return {};
+        },
+        createPipelineLayout: () => ({}),
+        createBindGroupLayout: () => ({}),
+        createBindGroup: () => ({}),
+        createSampler: () => ({}),
+        createBuffer: () => ({ destroy() {} }),
+        createTexture: () => ({ createView: () => ({}), destroy() {} }),
+        queue: { writeBuffer() {}, writeTexture() {} },
+        limits: { maxTextureArrayLayers: 256 },
+        createRenderPipelineAsync: (desc: {
+          label?: string;
+          fragment?: { entryPoint?: string; constants?: Record<string, number> };
+        }) => {
+          if (desc.fragment?.constants) {
+            specCalls.push({
+              label: desc.label,
+              entryPoint: desc.fragment.entryPoint,
+              constants: desc.fragment.constants,
+            });
+          }
+          const pipe = {
+            label: desc.label ?? 'unknown',
+            spec: desc.fragment?.constants,
+          } as unknown as GPURenderPipeline;
+          if (deferNext) {
+            return new Promise<GPURenderPipeline>((resolve) => {
+              deferredResolvers.push(() => resolve(pipe));
+            });
+          }
+          return Promise.resolve(pipe);
+        },
+      }) as unknown as GPUDevice;
+
+    const passNoF16 = new TerrainPass({ ringKey: 'debug', detail: false, surfaces: false });
+    await passNoF16.init(makeFeaturedDevice(false), ring);
+    expect(passNoF16.shaderF16Enabled).toBe(false);
+    expect(capturedCode.startsWith('enable f16;')).toBe(false);
+    passNoF16.destroy();
+
+    const pass = new TerrainPass({
+      ringKey: 'debug',
+      initialQuality: 'high',
+      detail: false,
+      surfaces: true,
+      suppressFlatWaterBeforeM: 0,
+      frustumCull: false,
+      surfaceAutoStream: false,
+    });
+    await pass.init(makeFeaturedDevice(true), ring);
+    expect(pass.shaderF16Enabled).toBe(true);
+    expect(capturedCode.startsWith('enable f16;\n')).toBe(true);
+
+    for (const ts of [0, 1]) {
+      expect(pass.preloadTile(generateSyntheticTile(ring, 'debug', { level: 0, ts, tu: 0 }))).toBe(
+        true,
+      );
+    }
+
+    const usedSpecs: Array<Record<string, number> | undefined> = [];
+    const enc = {
+      setPipeline(p: GPURenderPipeline) {
+        usedSpecs.push((p as unknown as { spec?: Record<string, number> }).spec);
+      },
+      setBindGroup() {},
+      setVertexBuffer() {},
+      setIndexBuffer() {},
+      drawIndexed() {},
+      end() {},
+    } as unknown as GPURenderPassEncoder;
+    const frameCtx = (seq: number): FrameContext =>
+      ({
+        encoder: {
+          beginRenderPass() {
+            return enc;
+          },
+          copyTextureToTexture() {},
+        },
+        colorView: {},
+        depthView: {},
+        frameUniforms: {},
+        view: {
+          ...emptyViewState(),
+          ts0: 0,
+          s: 16,
+          u: 16,
+          h: 12,
+          yaw: 0,
+          pitch: -0.2,
+          fovRad: 1.2,
+        },
+        origin: { absS: 16, u: 16, h: 12 },
+        ring,
+        timeS: 1,
+        quality: 'high',
+        width: 1920,
+        height: 1080,
+        frameSeq: seq,
+        prepassRan: true,
+      }) as unknown as FrameContext;
+
+    // Frame 1 triggers lazy specialized compilation for both near & far pipelines (gtaoStrength = 0 -> TER_HAS_AO: 0, TER_HAS_SUPPRESS: 0).
+    pass.encode(frameCtx(1));
+    expect(specCalls.length).toBe(2);
+    expect(specCalls[0]?.constants).toEqual({
+      TER_HAS_AO: 0,
+      TER_HAS_DETAIL: 0,
+      TER_HAS_SUPPRESS: 0,
+      TER_HAS_STRATA: 1,
+      TER_HAS_CANOPY: 1,
+      TER_SURFACES_ACTIVE: 1,
+    });
+    expect(specCalls[1]?.constants).toEqual({
+      TER_HAS_AO: 0,
+      TER_HAS_DETAIL: 0,
+      TER_HAS_SUPPRESS: 0,
+      TER_HAS_STRATA: 1,
+      TER_HAS_CANOPY: 1,
+      TER_SURFACES_ACTIVE: 1,
+    });
+    await Promise.resolve();
+
+    // Frame 2 picks up the cached specialized pipelines with 0 additional createRenderPipelineAsync calls.
+    usedSpecs.length = 0;
+    pass.encode(frameCtx(2));
+    expect(specCalls.length).toBe(2);
+    expect(usedSpecs[0]).toEqual(specCalls[0]?.constants);
+
+    // Prepass with surfaces toggled off compiles TER_SURFACES_ACTIVE: 0 and fences stale resolutions across destroy().
+    pass.setSurfacesEnabled(false);
+    deferNext = true;
+    pass.prepass(frameCtx(3), enc);
+    expect(specCalls.length).toBe(3);
+    expect(specCalls[2]?.constants).toEqual({ TER_SURFACES_ACTIVE: 0 });
+    pass.destroy();
+    for (const r of deferredResolvers.splice(0)) {
+      r({} as GPURenderPipeline);
+    }
+    await Promise.resolve();
+    expect(pass.shaderF16Enabled).toBe(false);
+  });
 });

@@ -13,6 +13,7 @@ import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import { isOneillWindowStrip } from '../sky/oneill.ts';
+import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 import { buildSeaVesselMesh } from './mesh.ts';
 import createSeaTrafficPass, {
   buildSeaTrafficShaderWgsl,
@@ -265,6 +266,53 @@ describe('SeaTrafficPass (Node)', () => {
       }
     }
     expect(totalChecked).toBeGreaterThan(10);
+  });
+
+  it('spawns vessels with default syntheticHeightRaw groundSampler in real ocean basins and rejects NaN cardinal samples (#2707)', () => {
+    const ring = debugRing();
+    const scratch = createSeaTrafficPackScratch();
+
+    // Locate an actual syntheticHeightRaw bathymetric ocean basin (< -20 m) on the ring.
+    let oceanCam: RingPos | null = null;
+    for (let u = -120_000; u <= 120_000 && !oceanCam; u += 12_000) {
+      for (let ts0 = 0; ts0 < 4096 && !oceanCam; ts0 += 64) {
+        if (syntheticHeightRaw(ring, ts0, 0, u) < -20) {
+          oceanCam = { ts0, s: 0, u, h: 45 };
+        }
+      }
+    }
+    expect(oceanCam).not.toBeNull();
+
+    // Omitting groundSampler uses default syntheticHeightRaw (must spawn > 0 vessels, never clamped to >= 0).
+    const defaultCount = packSeaTrafficInto(
+      ring,
+      oceanCam as RingPos,
+      0,
+      Math.PI * 0.9,
+      SEA_TRAFFIC_DEFAULT_DRAW_DIST_M,
+      12.0,
+      scratch,
+    );
+    expect(defaultCount).toBeGreaterThan(0);
+
+    // Rejects cells when any cardinal sample returns NaN (`!(h < -0.5)`).
+    let calls = 0;
+    const nanCardinalSampler = () => {
+      calls++;
+      // Center check returns deep water (-15 m); every subsequent cardinal sample returns NaN.
+      return calls % 2 === 1 ? -15.0 : Number.NaN;
+    };
+    const nanCount = packSeaTrafficInto(
+      ring,
+      oceanCam as RingPos,
+      0,
+      Math.PI * 0.9,
+      SEA_TRAFFIC_DEFAULT_DRAW_DIST_M,
+      12.0,
+      scratch,
+      nanCardinalSampler,
+    );
+    expect(nanCount).toBe(0);
   });
 
   it('enforces WGSL invariants: f16/f32 parity, zero scale shrinking, zero pow(), and reducedMotion freeze', () => {
