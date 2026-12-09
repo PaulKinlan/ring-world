@@ -2,6 +2,7 @@
 // water or on steep ground, agreement across tile borders and levels, density on all presets.
 import {
   type Condition,
+  type ModelSite,
   type RingSpec,
   TILE_BASE_M,
   type TileKey,
@@ -13,7 +14,6 @@ import { describe, expect, it } from 'vitest';
 import { type RingContext, ringContext } from '../context/ring-context.ts';
 import { heightAt } from '../terrain/layers.ts';
 import { createWater } from '../water/water-at.ts';
-import type { ModelSite } from './contract.ts';
 import {
   clusterChanceAt,
   MODEL_SITE_CELL_M,

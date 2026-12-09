@@ -22,6 +22,9 @@
 import {
   type Condition,
   floorMod,
+  type ModelKind,
+  type ModelSite,
+  type ModelSites,
   TILE_BASE_M,
   type TileKey,
   tileEdgeM,
@@ -32,7 +35,6 @@ import { deriveSeed, hash2, hash3, seed32, toUnit } from '@arcward/rng';
 import { provinceBlendAt, type RingContext } from '../context/ring-context.ts';
 import { groundAndWaterAt } from '../terrain/layers.ts';
 import type { WaterInfo } from '../water/carve/valley.ts';
-import type { ModelKind, ModelSite, ModelSites } from './contract.ts';
 
 /** Edge of a placement cell, metres. One cluster at most per cell. A level-5 tile. */
 export const MODEL_SITE_CELL_M = 2048;

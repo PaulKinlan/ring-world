@@ -10,9 +10,8 @@ Tool: Claude Code (Opus 5.5), project thread "Place model sites in the world". P
 - Yaw follows the proposed decision `2026-12-09-model-placement-and-lod` (PR 1125), as
   planning asked on #114: 0 = nose along +s, positive toward +u, in [0, 2π). Material slots
   (PR 1128) are not touched by placement.
-- `models/contract.ts` is a temporary mirror of `ModelSite`, `ModelSites`, `ModelKind` and
-  `BUDGETS.modelSitesMs` from the contract PR #1089 (#1095). When it merges: delete the
-  mirror and import from `@arcward/core`. The PR stays draft until then.
+- Started against a temporary local mirror of the #1089 contract; #1089 merged while I
+  worked, so the mirror is gone and everything imports from `@arcward/core`.
 - Tests (`sites.test.ts`, node, about 14 s): determinism across fresh contexts, wrap along the
   ring, children at levels 4, 3, 2 and 0 hold exactly a level-5 tile's sites and a level-7
   tile holds exactly its 16 cells, every site in bounds with valid fields, no site in water
@@ -44,5 +43,4 @@ great pristine 0.018, weathered 0.06, failing 0.25, wrecked 0.36; small wrecked 
 
 ## Left
 
-- Swap the mirror for `@arcward/core` once #1089 merges.
 - A worker job kind, loading and drawing, and flattening ground are other tasks.

@@ -1,17 +1,16 @@
 // Chromium budget test for `modelSitesFor` (task worldgen-model-sites): BUDGETS.modelSitesMs
 // is 1 ms a tile; AGENTS.md rule 9 fails only at 10x. `measureBudget` divides out a busy
 // shared CI runner round by round.
-import { floorMod, tilesAround } from '@arcward/core';
+import { BUDGETS, floorMod, tilesAround } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { ringContext } from '../context/ring-context.ts';
-import { MODEL_SITES_BUDGET_MS } from './contract.ts';
 import { MODEL_SITE_TILE_LEVEL, modelSitesFor } from './sites.ts';
 
 describe('model site placement performance budget (Chromium)', () => {
   it('places a 256 m tile well within 10x of BUDGETS.modelSitesMs', async () => {
-    const budgetMs = MODEL_SITES_BUDGET_MS;
+    const budgetMs = BUDGETS.modelSitesMs;
     for (const presetName of ['great', 'orbital', 'small', 'bishop'] as const) {
       const { spec } = ringSpecFromName(`model-sites-perf-${presetName}`, presets[presetName]);
       // Wrecked is the densest condition, so the worst case.
