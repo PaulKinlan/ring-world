@@ -27,6 +27,7 @@ describe('controls-hint', () => {
     dismiss.focus();
     dismiss.click();
     expect(el.textContent).toContain('W A S D');
+    expect(el.textContent).toContain('Shift sprints');
     expect(el.textContent).toContain('Scroll / [ ] speed · Shift 10x');
     expect(document.activeElement).toBe(dismiss);
 
@@ -56,6 +57,7 @@ describe('controls-hint', () => {
     const { panel } = mountFake({ arrival: 'shared', storage });
     const el = panel('controls-hint');
     expect(el.textContent).toContain('W A S D');
+    expect(el.textContent).toContain('Shift sprints');
     expect(el.textContent).toContain('Scroll / [ ] speed · Shift 10x');
     expect(el.textContent).toContain('survey');
     expect(el.querySelector('button[data-action="dismiss-all"]')).toBeNull();

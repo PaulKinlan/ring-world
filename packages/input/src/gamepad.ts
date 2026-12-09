@@ -40,6 +40,10 @@ export interface GamepadOptions {
   lookSpeed?: number;
   /** Look response exponent: 1 linear, 2 gives fine aim near the centre. Default 2. */
   lookCurve?: number;
+  /** Toggle latched sprint on L3 (`PAD.leftStick`) click instead of requiring continuous hold. Default true. */
+  sprintToggle?: boolean;
+  /** Analog activation threshold (`0..1`) for L2/R2 triggers (`PAD.lt`/`PAD.rt`). Default 0.35. */
+  triggerThreshold?: number;
   /** Source of pads; tests and tools replace it. Default navigator.getGamepads. */
   getGamepads?: () => ArrayLike<Gamepad | null>;
 }

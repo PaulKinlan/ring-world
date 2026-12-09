@@ -430,6 +430,11 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
     } else if (e.code === 'KeyH') {
       if (e.shiftKey || hasOpenDialog()) return;
       toggleCleanView();
+    } else if (e.shiftKey && e.code === 'KeyT') {
+      // Shift+T always opens the Time panel, even when `?flags=quick-jump` captures bare `T`.
+      if (!hasOpenDialog('dialog[open]:not(.aw-sheet)') && focusPanel('time')) {
+        e.preventDefault();
+      }
     } else if (!e.shiftKey) {
       const panelId = PANEL_HOTKEYS[e.code];
       if (panelId && !hasOpenDialog('dialog[open]:not(.aw-sheet)') && focusPanel(panelId)) {
