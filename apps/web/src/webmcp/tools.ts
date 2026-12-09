@@ -1,0 +1,683 @@
+// W3C WebMCP tool implementations for `?flags=webmcp` (Lens 4 Phase 1B).
+// Enforces rate limits, closed schemas, human pause/take-over sovereignty, and real sim physics.
+import {
+  type PathKeyframe,
+  PROTOCOL_VERSION,
+  type RingPos,
+  type ShaderDebugProbe,
+} from '@arcward/core';
+import { obs } from '@arcward/obs';
+import {
+  type AgentNavMode,
+  type AgentNavTarget,
+  type AgentScoutGoal,
+  type CraftTier,
+  DEFAULT_LOCAL_GRID_SIZE,
+  DEFAULT_RADAR_MAX_ITEMS,
+  DEFAULT_RADAR_RADIUS_M,
+  MAX_LOCAL_GRID_SIZE,
+  MAX_RADAR_ITEMS,
+  MIN_LOCAL_GRID_SIZE,
+  observeSurroundings,
+  sampleLocalGrid,
+  scoutCandidates,
+} from '@arcward/sim';
+import type { App } from '../app.ts';
+import {
+  createWorkerFrameCapture,
+  type WorkerFrameCaptureHandle,
+} from '../postcard/worker-capture.ts';
+import { planAutopilotTrajectory, type ShadowWorldCache } from './shadow-world.ts';
+import {
+  WEBMCP_CAPTURE_DEFAULT_DIM,
+  WEBMCP_CAPTURE_MAX_DIM,
+  WEBMCP_CAPTURE_MIN_DIM,
+  WEBMCP_CAPTURE_MIN_INTERVAL_MS,
+  WEBMCP_MOVE_MAX_DURATION_S,
+  WEBMCP_OBSERVE_MIN_INTERVAL_MS,
+  WEBMCP_PROBE_TIMEOUT_MS,
+  type WebMcpCapturePayload,
+  type WebMcpLocomotionResponse,
+  type WebMcpMoveResponse,
+  type WebMcpProbeResponse,
+  type WebMcpScoutResponse,
+  type WebMcpToolDefinition,
+  type WebMcpToolResult,
+} from './types.ts';
+
+const DEG_TO_RAD = Math.PI / 180;
+const VALID_SCOUT_GOALS = new Set<AgentScoutGoal>([
+  'overlook',
+  'waterfall',
+  'ruin',
+  'transit',
+  'rim_cascade',
+  'nearest_explorer',
+]);
+const VALID_NAV_MODES = new Set<AgentNavMode>(['walk', 'glide', 'flycycle', 'ship']);
+const VALID_CRAFT_TIERS = new Set<CraftTier>(['none', 'suit', 'flycycle', 'ship']);
+
+function okResult(structuredContent: unknown): WebMcpToolResult {
+  return {
+    content: [{ type: 'text', text: JSON.stringify(structuredContent) }],
+    structuredContent,
+  };
+}
+
+function errResult(message: string): WebMcpToolResult {
+  return {
+    content: [{ type: 'text', text: message }],
+    structuredContent: { error: message },
+    isError: true,
+  };
+}
+
+function safeObsEvent(name: string, data: Record<string, string | number | boolean>): void {
+  try {
+    obs.event(name, data);
+  } catch {
+    // Isolate telemetry errors from agent tool responses.
+  }
+}
+
+function readFiniteNumber(obj: Record<string, unknown>, key: string): number | undefined {
+  const v = obj[key];
+  return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
+}
+
+function parseRingPos(raw: unknown): RingPos | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  const ts0 = readFiniteNumber(r, 'ts0');
+  const s = readFiniteNumber(r, 's');
+  const u = readFiniteNumber(r, 'u');
+  const h = readFiniteNumber(r, 'h');
+  if (ts0 === undefined || s === undefined || u === undefined || h === undefined) return null;
+  return { ts0: Math.trunc(ts0), s, u, h };
+}
+
+async function encodeRgbaToDataUrl(
+  rgba: ArrayBuffer,
+  width: number,
+  height: number,
+): Promise<{ mimeType: string; dataUrl?: string }> {
+  if (typeof OffscreenCanvas === 'function' && typeof ImageData === 'function') {
+    try {
+      const canvas = new OffscreenCanvas(width, height);
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.putImageData(new ImageData(new Uint8ClampedArray(rgba), width, height), 0, 0);
+        const blob = await canvas.convertToBlob({ type: 'image/webp', quality: 0.82 });
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        let binary = '';
+        for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i] as number);
+        return {
+          mimeType: blob.type || 'image/webp',
+          dataUrl: `data:${blob.type || 'image/webp'};base64,${btoa(binary)}`,
+        };
+      }
+    } catch {
+      // Fall through to raw metadata fallback when canvas encoding is unavailable (e.g. Node).
+    }
+  }
+  return { mimeType: 'application/octet-stream' };
+}
+
+export interface WebMcpToolsRuntime {
+  readonly app: App;
+  readonly shadow: ShadowWorldCache;
+  readonly now: () => number;
+  readonly isPaused: () => boolean;
+  readonly isStopped: () => boolean;
+  readonly onActivity: (toolName: string | null) => void;
+  readonly capture?: WorkerFrameCaptureHandle | null;
+  readonly encodeCapture?: (
+    rgba: ArrayBuffer,
+    width: number,
+    height: number,
+  ) => Promise<{ mimeType: string; dataUrl?: string }>;
+}
+
+export interface WebMcpToolBundle {
+  readonly tools: readonly WebMcpToolDefinition[];
+  abortActiveMove(): void;
+  dispose(): void;
+}
+
+/**
+ * Builds the 7 rate-limited, human-sovereignty-gated WebMCP tools wired directly to `app`,
+ * `@arcward/sim`'s `agent-api`, `captureFrame`, `probeShaderDebug`, and `followPath`.
+ */
+export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
+  let lastObserveMs = Number.NEGATIVE_INFINITY;
+  let lastCaptureMs = Number.NEGATIVE_INFINITY;
+  let activeMoveAbort: (() => void) | null = null;
+  let activeProbeCancel: (() => void) | null = null;
+  const ownsCapture = rt.capture === undefined && Boolean(rt.app?.render);
+  const captureHandle: WorkerFrameCaptureHandle | null =
+    rt.capture !== undefined
+      ? rt.capture
+      : rt.app?.render
+        ? createWorkerFrameCapture(rt.app.render)
+        : null;
+  const encodeCapture = rt.encodeCapture ?? encodeRgbaToDataUrl;
+
+  function guardActive(toolName: string): WebMcpToolResult | null {
+    if (rt.isStopped()) return errResult('WebMCP session is stopped.');
+    if (rt.isPaused()) {
+      safeObsEvent('webmcp.blocked', { tool: toolName, reason: 'paused' });
+      return errResult('Agent actions are paused by the human player.');
+    }
+    return null;
+  }
+
+  function guardObserveRate(toolName: string): WebMcpToolResult | null {
+    const nowMs = rt.now();
+    const waitMs = WEBMCP_OBSERVE_MIN_INTERVAL_MS - (nowMs - lastObserveMs);
+    if (waitMs > 0) {
+      safeObsEvent('webmcp.ratelimit', { tool: toolName, waitMs: Math.ceil(waitMs) });
+      return errResult(`Rate limit exceeded for ${toolName}; retry in ${Math.ceil(waitMs)} ms.`);
+    }
+    lastObserveMs = nowMs;
+    return null;
+  }
+
+  function abortActiveMove(): void {
+    const abort = activeMoveAbort;
+    activeMoveAbort = null;
+    if (abort) {
+      try {
+        abort();
+      } catch {
+        // Ignore abort listener failures.
+      }
+    }
+    try {
+      // Clear any active sim path smoothly without teleporting the player.
+      const live = rt.app?.readLiveView?.();
+      const cur = rt.app?.readCurrentView?.();
+      const pos = live?.pos ?? cur?.pos;
+      const look = live?.look ?? cur?.look ?? [0, 0];
+      if (rt.app?.sim && pos) {
+        rt.app.sim.send({
+          v: PROTOCOL_VERSION,
+          type: 'followPath',
+          keyframes: [{ atS: 0, pos, look: [look[0], look[1]] }],
+        });
+      }
+    } catch {
+      // Ignore channel send errors during teardown or paused stop.
+    }
+  }
+
+  function requestProbe(normX: number, normY: number): Promise<ShaderDebugProbe> {
+    const render = rt.app?.render;
+    if (!render) {
+      return Promise.reject(new Error('Render worker channel is not available.'));
+    }
+    if (activeProbeCancel) {
+      activeProbeCancel();
+      activeProbeCancel = null;
+    }
+    return new Promise<ShaderDebugProbe>((resolve, reject) => {
+      let settled = false;
+      const cleanup = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (activeProbeCancel === cancel) activeProbeCancel = null;
+        try {
+          off();
+        } catch {
+          // Ignore unsubscribe errors.
+        }
+      };
+      const cancel = () => {
+        cleanup();
+        reject(new Error('Reticle probe cancelled.'));
+      };
+      const timer = setTimeout(() => {
+        cleanup();
+        reject(new Error('Timed out waiting for render depth/normal probe.'));
+      }, WEBMCP_PROBE_TIMEOUT_MS);
+      const off = render.on('shaderDebugProbe', (msg) => {
+        cleanup();
+        resolve({
+          normX: msg.normX,
+          normY: msg.normY,
+          depth: msg.depth,
+          distanceM: msg.distanceM,
+          worldPos: msg.worldPos,
+          normal: msg.normal,
+        });
+      });
+      activeProbeCancel = cancel;
+      try {
+        render.send({ v: PROTOCOL_VERSION, type: 'probeShaderDebug', normX, normY });
+      } catch (err) {
+        cleanup();
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
+  }
+
+  async function runTool(
+    toolName: string,
+    fn: () => Promise<WebMcpToolResult> | WebMcpToolResult,
+  ): Promise<WebMcpToolResult> {
+    const blocked = guardActive(toolName);
+    if (blocked) return blocked;
+    rt.onActivity(toolName);
+    safeObsEvent('webmcp.call', { tool: toolName });
+    try {
+      return await fn();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return errResult(msg);
+    } finally {
+      rt.onActivity(null);
+    }
+  }
+
+  const tools: WebMcpToolDefinition[] = [
+    {
+      name: 'arcward_observe_surroundings',
+      title: 'Observe Surroundings',
+      description:
+        'Returns structured explorer pose, ring environment (sun/time/weather/thermals), sorted nearby radar contacts (landmarks, cairns, echo-stones, explorers), and forward obstacle/stuck hints.',
+      annotations: { readOnlyHint: true, idempotentHint: true },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          radiusM: { type: 'number', minimum: 50, maximum: 50_000 },
+          maxItems: { type: 'integer', minimum: 1, maximum: MAX_RADAR_ITEMS },
+        },
+        additionalProperties: false,
+      },
+      execute: (args) =>
+        runTool('arcward_observe_surroundings', () => {
+          const limited = guardObserveRate('arcward_observe_surroundings');
+          if (limited) return limited;
+          const synced = rt.shadow.sync(rt.app);
+          if (!synced) return errResult('Ringworld is not initialized yet.');
+          const safeArgs = args && typeof args === 'object' ? args : {};
+          const radiusM = readFiniteNumber(safeArgs, 'radiusM') ?? DEFAULT_RADAR_RADIUS_M;
+          const maxItems = readFiniteNumber(safeArgs, 'maxItems') ?? DEFAULT_RADAR_MAX_ITEMS;
+          const res = observeSurroundings(synced.world, {
+            ground: synced.ground,
+            water: synced.water,
+            ctx: synced.ctx,
+            radiusM,
+            maxItems,
+          });
+          return okResult(res);
+        }),
+    },
+    {
+      name: 'arcward_sample_local_grid',
+      title: 'Sample Local Terrain Grid',
+      description:
+        'Returns an ego-oriented quantized terrain/water/walkability grid (default 17x17) around the explorer for geometric path planning at ~1% the token cost of screenshots.',
+      annotations: { readOnlyHint: true, idempotentHint: true },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          size: { type: 'integer', minimum: MIN_LOCAL_GRID_SIZE, maximum: MAX_LOCAL_GRID_SIZE },
+          stepM: { type: 'number', minimum: 2, maximum: 500 },
+        },
+        additionalProperties: false,
+      },
+      execute: (args) =>
+        runTool('arcward_sample_local_grid', () => {
+          const limited = guardObserveRate('arcward_sample_local_grid');
+          if (limited) return limited;
+          const synced = rt.shadow.sync(rt.app);
+          if (!synced) return errResult('Ringworld is not initialized yet.');
+          const safeArgs = args && typeof args === 'object' ? args : {};
+          const size = readFiniteNumber(safeArgs, 'size') ?? DEFAULT_LOCAL_GRID_SIZE;
+          const stepM = readFiniteNumber(safeArgs, 'stepM') ?? 4;
+          const grid = sampleLocalGrid(synced.world, {
+            size,
+            stepM,
+            ground: synced.ground,
+            water: synced.water,
+            ctx: synced.ctx,
+          });
+          return okResult(grid);
+        }),
+    },
+    {
+      name: 'arcward_scout_for',
+      title: 'Scout Nearby Destinations',
+      description:
+        'Finds and ranks nearby landmarks or destinations matching a goal (overlook, waterfall, ruin, transit, rim_cascade, nearest_explorer).',
+      annotations: { readOnlyHint: true, idempotentHint: true },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          goal: {
+            type: 'string',
+            enum: ['overlook', 'waterfall', 'ruin', 'transit', 'rim_cascade', 'nearest_explorer'],
+          },
+          radiusM: { type: 'number', minimum: 100, maximum: 50_000 },
+          maxItems: { type: 'integer', minimum: 1, maximum: MAX_RADAR_ITEMS },
+        },
+        required: ['goal'],
+        additionalProperties: false,
+      },
+      execute: (args) =>
+        runTool('arcward_scout_for', () => {
+          const limited = guardObserveRate('arcward_scout_for');
+          if (limited) return limited;
+          const synced = rt.shadow.sync(rt.app);
+          if (!synced) return errResult('Ringworld is not initialized yet.');
+          const safeArgs = args && typeof args === 'object' ? args : {};
+          const goal = safeArgs.goal as AgentScoutGoal;
+          if (!VALID_SCOUT_GOALS.has(goal)) {
+            return errResult(`Unsupported scout goal "${String(safeArgs.goal)}".`);
+          }
+          const radiusM = readFiniteNumber(safeArgs, 'radiusM') ?? DEFAULT_RADAR_RADIUS_M;
+          const maxItems = readFiniteNumber(safeArgs, 'maxItems') ?? 8;
+          const candidates = scoutCandidates(synced.world, goal, {
+            ground: synced.ground,
+            water: synced.water,
+            ctx: synced.ctx,
+            radiusM,
+            maxItems,
+          });
+          const payload: WebMcpScoutResponse = {
+            goal,
+            count: candidates.length,
+            candidates,
+          };
+          return okResult(payload);
+        }),
+    },
+    {
+      name: 'arcward_move_to',
+      title: 'Move via Physics Autopilot',
+      description:
+        'Navigates toward a RingPos or (bearingDeg, distM) target using real sim physics with automatic stuck recovery (never teleports; <= 30 s per call; immediately abortable by human Pause / Take Over).',
+      annotations: { readOnlyHint: false },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          pos: {
+            type: 'object',
+            properties: {
+              ts0: { type: 'integer' },
+              s: { type: 'number' },
+              u: { type: 'number' },
+              h: { type: 'number' },
+            },
+            required: ['ts0', 's', 'u', 'h'],
+          },
+          bearingDeg: { type: 'number' },
+          distM: { type: 'number', minimum: 1, maximum: 50_000 },
+          mode: { type: 'string', enum: ['walk', 'glide', 'flycycle', 'ship'] },
+          maxDurationS: { type: 'number', minimum: 0.5, maximum: WEBMCP_MOVE_MAX_DURATION_S },
+          run: { type: 'boolean' },
+        },
+        additionalProperties: false,
+      },
+      execute: (args) =>
+        runTool('arcward_move_to', () => {
+          if (activeMoveAbort !== null) {
+            return errResult('Another move_to navigation is already in progress.');
+          }
+          const safeArgs = args && typeof args === 'object' ? args : {};
+          const rawMode = safeArgs.mode;
+          const mode: AgentNavMode =
+            typeof rawMode === 'string' && VALID_NAV_MODES.has(rawMode as AgentNavMode)
+              ? (rawMode as AgentNavMode)
+              : 'walk';
+          const synced = rt.shadow.sync(
+            rt.app,
+            mode === 'flycycle' || mode === 'ship' ? ['craft'] : [],
+          );
+          if (!synced) return errResult('Ringworld is not initialized yet.');
+
+          let target: AgentNavTarget | null = null;
+          const parsedPos = parseRingPos(safeArgs.pos);
+          if (parsedPos) {
+            target = { kind: 'pos', pos: parsedPos };
+          } else {
+            const bearingDeg = readFiniteNumber(safeArgs, 'bearingDeg');
+            const distM = readFiniteNumber(safeArgs, 'distM');
+            if (bearingDeg !== undefined && distM !== undefined && distM > 0) {
+              target = { kind: 'bearing', bearingDeg, distM };
+            }
+          }
+          if (!target) {
+            return errResult('Provide either { pos: { ts0, s, u, h } } or { bearingDeg, distM }.');
+          }
+
+          const maxDurationS =
+            readFiniteNumber(safeArgs, 'maxDurationS') ?? WEBMCP_MOVE_MAX_DURATION_S;
+          const run = safeArgs.run !== false;
+
+          let aborted = false;
+          activeMoveAbort = () => {
+            aborted = true;
+          };
+
+          try {
+            const planned = planAutopilotTrajectory(synced, {
+              target,
+              mode,
+              maxDurationS,
+              run,
+            });
+            if (aborted || rt.isPaused() || rt.isStopped()) {
+              const abortedPayload: WebMcpMoveResponse = {
+                status: 'aborted',
+                mode,
+                keyframesSent: 0,
+                elapsedSimS: 0,
+                distanceRemainingM: planned.run.distanceRemainingM,
+                recoveryAttempts: planned.run.recoveryAttempts,
+                finalPos: planned.run.finalPos,
+                surroundings: planned.run.surroundings,
+              };
+              return okResult(abortedPayload);
+            }
+
+            let keyframesSent = 0;
+            if (rt.app.sim && planned.keyframes.length > 0) {
+              if (mode === 'flycycle' || mode === 'ship') {
+                rt.app.sim.send({ v: PROTOCOL_VERSION, type: 'setCraftTier', tier: mode });
+              } else {
+                rt.app.sim.send({ v: PROTOCOL_VERSION, type: 'setMode', mode: 'walk' });
+              }
+              rt.app.sim.send({
+                v: PROTOCOL_VERSION,
+                type: 'followPath',
+                keyframes: planned.keyframes as PathKeyframe[],
+              });
+              keyframesSent = planned.keyframes.length;
+            }
+
+            const payload: WebMcpMoveResponse = {
+              status: planned.run.status,
+              mode,
+              keyframesSent,
+              elapsedSimS: planned.run.elapsedSimS,
+              distanceRemainingM: planned.run.distanceRemainingM,
+              recoveryAttempts: planned.run.recoveryAttempts,
+              finalPos: planned.run.finalPos,
+              surroundings: planned.run.surroundings,
+            };
+            return okResult(payload);
+          } finally {
+            activeMoveAbort = null;
+          }
+        }),
+    },
+    {
+      name: 'arcward_set_locomotion',
+      title: 'Set Locomotion or Look Direction',
+      description:
+        'Switches walk/fly mode, selects craft tier (none, suit, flycycle, ship), and/or smoothly turns look direction (yawDeg, pitchDeg) without teleporting.',
+      annotations: { readOnlyHint: false },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          mode: { type: 'string', enum: ['walk', 'fly'] },
+          craftTier: { type: 'string', enum: ['none', 'suit', 'flycycle', 'ship'] },
+          yawDeg: { type: 'number' },
+          pitchDeg: { type: 'number', minimum: -85, maximum: 85 },
+        },
+        additionalProperties: false,
+      },
+      execute: (args) =>
+        runTool('arcward_set_locomotion', () => {
+          const sim = rt.app?.sim;
+          if (!sim) return errResult('Sim worker channel is not available.');
+          const safeArgs = args && typeof args === 'object' ? args : {};
+
+          const mode: 'walk' | 'fly' = safeArgs.mode === 'fly' ? 'fly' : 'walk';
+          if (safeArgs.mode === 'walk' || safeArgs.mode === 'fly') {
+            sim.send({ v: PROTOCOL_VERSION, type: 'setMode', mode });
+          }
+
+          let craftTier: CraftTier | undefined;
+          if (
+            typeof safeArgs.craftTier === 'string' &&
+            VALID_CRAFT_TIERS.has(safeArgs.craftTier as CraftTier)
+          ) {
+            craftTier = safeArgs.craftTier as CraftTier;
+            sim.send({ v: PROTOCOL_VERSION, type: 'setCraftTier', tier: craftTier });
+          }
+
+          const yawDeg = readFiniteNumber(safeArgs, 'yawDeg');
+          const pitchDeg = readFiniteNumber(safeArgs, 'pitchDeg');
+          let lookApplied: readonly [number, number] | undefined;
+          if (yawDeg !== undefined || pitchDeg !== undefined) {
+            const live = rt.app.readLiveView?.();
+            const cur = rt.app.readCurrentView?.();
+            const pos = live?.pos ?? cur?.pos;
+            const curLook = live?.look ?? cur?.look ?? [0, 0];
+            if (pos) {
+              const targetYaw = yawDeg !== undefined ? yawDeg * DEG_TO_RAD : curLook[0];
+              const clampedPitchDeg =
+                pitchDeg !== undefined ? Math.max(-85, Math.min(85, pitchDeg)) : undefined;
+              const targetPitch =
+                clampedPitchDeg !== undefined ? clampedPitchDeg * DEG_TO_RAD : curLook[1];
+              sim.send({
+                v: PROTOCOL_VERSION,
+                type: 'followPath',
+                keyframes: [
+                  { atS: 0, pos, look: [curLook[0], curLook[1]] },
+                  { atS: 0.25, pos, look: [targetYaw, targetPitch] },
+                ],
+              });
+              lookApplied = [
+                Math.round((targetYaw / DEG_TO_RAD) * 10) / 10,
+                Math.round((targetPitch / DEG_TO_RAD) * 10) / 10,
+              ];
+            }
+          }
+
+          const payload: WebMcpLocomotionResponse = {
+            mode,
+            ...(craftTier !== undefined ? { craftTier } : {}),
+            ...(lookApplied !== undefined ? { lookApplied } : {}),
+          };
+          return okResult(payload);
+        }),
+    },
+    {
+      name: 'arcward_capture_view',
+      title: 'Capture Current Viewport Snapshot',
+      description:
+        'Captures a one-shot clean GPU frame from the active render worker (maxDim 128-1024 px, rate-limited to <= 1 request per 3 seconds). Prefer observe_surroundings / sample_local_grid for navigation loops.',
+      annotations: { readOnlyHint: true },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          maxDim: {
+            type: 'integer',
+            minimum: WEBMCP_CAPTURE_MIN_DIM,
+            maximum: WEBMCP_CAPTURE_MAX_DIM,
+          },
+        },
+        additionalProperties: false,
+      },
+      execute: (args) =>
+        runTool('arcward_capture_view', async () => {
+          if (!captureHandle) return errResult('Render worker frame capture is unavailable.');
+          const nowMs = rt.now();
+          const waitMs = WEBMCP_CAPTURE_MIN_INTERVAL_MS - (nowMs - lastCaptureMs);
+          if (waitMs > 0) {
+            safeObsEvent('webmcp.ratelimit', {
+              tool: 'arcward_capture_view',
+              waitMs: Math.ceil(waitMs),
+            });
+            return errResult(
+              `capture_view is rate-limited (<= 1 req / 3 s); retry in ${Math.ceil(waitMs)} ms.`,
+            );
+          }
+          lastCaptureMs = nowMs;
+
+          const safeArgs = args && typeof args === 'object' ? args : {};
+          const rawDim = readFiniteNumber(safeArgs, 'maxDim') ?? WEBMCP_CAPTURE_DEFAULT_DIM;
+          const maxDim = Math.max(
+            WEBMCP_CAPTURE_MIN_DIM,
+            Math.min(WEBMCP_CAPTURE_MAX_DIM, Math.round(rawDim)),
+          );
+
+          const raw = await captureHandle.requestRaw({ scale: 1, maxDim });
+          const encoded = await encodeCapture(raw.rgba, raw.width, raw.height);
+          const payload: WebMcpCapturePayload = {
+            width: raw.width,
+            height: raw.height,
+            mimeType: encoded.mimeType,
+            ...(encoded.dataUrl !== undefined ? { dataUrl: encoded.dataUrl } : {}),
+            byteLength: raw.rgba.byteLength,
+          };
+          return okResult(payload);
+        }),
+    },
+    {
+      name: 'arcward_probe_reticle',
+      title: 'Probe Depth & Surface Normal at Viewport Coordinates',
+      description:
+        'Runs a 1x1 GPU depth/normal raycast at normalized [0, 1] screen coordinates (defaults to center reticle 0.5, 0.5).',
+      annotations: { readOnlyHint: true, idempotentHint: true },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          normX: { type: 'number', minimum: 0, maximum: 1 },
+          normY: { type: 'number', minimum: 0, maximum: 1 },
+        },
+        additionalProperties: false,
+      },
+      execute: (args) =>
+        runTool('arcward_probe_reticle', async () => {
+          const limited = guardObserveRate('arcward_probe_reticle');
+          if (limited) return limited;
+          const safeArgs = args && typeof args === 'object' ? args : {};
+          const normX = Math.max(0, Math.min(1, readFiniteNumber(safeArgs, 'normX') ?? 0.5));
+          const normY = Math.max(0, Math.min(1, readFiniteNumber(safeArgs, 'normY') ?? 0.5));
+          const probe = await requestProbe(normX, normY);
+          const payload: WebMcpProbeResponse = { probe };
+          return okResult(payload);
+        }),
+    },
+  ];
+
+  return {
+    tools,
+    abortActiveMove,
+    dispose() {
+      abortActiveMove();
+      if (activeProbeCancel) {
+        activeProbeCancel();
+        activeProbeCancel = null;
+      }
+      if (ownsCapture && captureHandle) {
+        captureHandle.dispose();
+      }
+    },
+  };
+}
