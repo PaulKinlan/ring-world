@@ -273,4 +273,123 @@ describe('apps/web/src/echo-stones/store', () => {
       store.dispose();
     }
   });
+
+  it('serializes concurrent flush() calls, serves in-flight snapshots to load(), aborts failed OPFS writes, and guards invalid inputs (#2018)', async () => {
+    let releaseFirstWrite!: () => void;
+    const firstWriteGate = new Promise<void>((resolve) => {
+      releaseFirstWrite = resolve;
+    });
+    let activeWrites = 0;
+    let maxConcurrentWrites = 0;
+    let closeCount = 0;
+    let abortCount = 0;
+    let failNextWrite = false;
+    const committed = new Map<string, string>();
+
+    const root: OpfsDirectoryHandleLike = {
+      async getDirectoryHandle() {
+        return root;
+      },
+      async getFileHandle(fileName: string) {
+        return {
+          async getFile() {
+            return {
+              async text() {
+                return committed.get(fileName) ?? '';
+              },
+            };
+          },
+          async createWritable() {
+            let buf = '';
+            return {
+              async write(data: string) {
+                activeWrites++;
+                maxConcurrentWrites = Math.max(maxConcurrentWrites, activeWrites);
+                try {
+                  if (failNextWrite) {
+                    failNextWrite = false;
+                    throw new Error('disk full');
+                  }
+                  if (closeCount === 0) await firstWriteGate;
+                  buf += data;
+                } finally {
+                  activeWrites--;
+                }
+              },
+              async close() {
+                closeCount++;
+                committed.set(fileName, buf);
+              },
+              async abort() {
+                abortCount++;
+              },
+            };
+          },
+        };
+      },
+    };
+
+    const store = createEchoStoneStore({
+      debounceMs: 5_000,
+      getOpfsRoot: async () => root,
+      indexedDB: null,
+      eventTarget: null,
+    });
+    try {
+      const snap1 = makeSampleSnapshot(RING_A);
+      store.save(snap1);
+      const flush1 = store.flush();
+
+      // While flush1 is in flight, load() returns the committing snapshot and a second flush() awaits flush1.
+      let flush2Done = false;
+      const flush2 = store.flush().then(() => {
+        flush2Done = true;
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(flush2Done).toBe(false);
+      const midFlushLoad = await store.load(RING_A, CIRC_M);
+      expect(midFlushLoad?.stones.length).toBe(1);
+
+      releaseFirstWrite();
+      await Promise.all([flush1, flush2]);
+      expect(flush2Done).toBe(true);
+      expect(maxConcurrentWrites).toBe(1);
+      expect(closeCount).toBe(1);
+
+      // Failed OPFS write aborts writable instead of calling close().
+      failNextWrite = true;
+      store.save(snap1);
+      await store.flush();
+      expect(abortCount).toBe(1);
+      expect(closeCount).toBe(1);
+
+      // Guard invalid load/save arguments cleanly.
+      expect(await store.load(RING_A, 0)).toBeNull();
+      expect(await store.load(RING_A, Number.NaN)).toBeNull();
+      expect(await store.load(null as unknown as string, CIRC_M)).toBeNull();
+      expect(() => store.save(null as unknown as typeof snap1)).not.toThrow();
+    } finally {
+      store.dispose();
+    }
+
+    // Throwing onRejected callback is isolated.
+    const badOpfs = makeMockOpfs();
+    const badMap = new Map<string, string>();
+    badMap.set(echoStoneFileNameForRingKey(RING_A), '{bad');
+    badOpfs.dirs.set(`root/${ECHO_STONES_OPFS_DIR}`, badMap);
+    const storeBadCb = createEchoStoneStore({
+      getOpfsRoot: async () => badOpfs.root,
+      indexedDB: null,
+      eventTarget: null,
+      onRejected: () => {
+        throw new Error('observer boom');
+      },
+    });
+    try {
+      expect(await storeBadCb.load(RING_A, CIRC_M)).toBeNull();
+    } finally {
+      storeBadCb.dispose();
+    }
+  });
 });

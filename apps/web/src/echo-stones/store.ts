@@ -36,6 +36,7 @@ export interface EchoStoneStore {
 export interface OpfsWritableLike {
   write(data: string): Promise<void>;
   close(): Promise<void>;
+  abort?(): Promise<void>;
 }
 
 export interface OpfsFileHandleLike {
@@ -147,13 +148,27 @@ function validateSnapshotForRing(
   return probe.exportSnapshot();
 }
 
+function safeCloseDb(db: IDBDatabase | null): void {
+  if (!db) return;
+  try {
+    db.close();
+  } catch {
+    // Ignore close errors on already-closed or closing IDB handles.
+  }
+}
+
 function reportRejected(
   ringKey: RingKey,
   info: EchoStoneStoreRejectInfo,
   cb: ((ringKey: RingKey, info: EchoStoneStoreRejectInfo) => void) | undefined,
 ): void {
   obs.event('echo_stones.store.rejected', { reason: info.reason });
-  cb?.(ringKey, info);
+  if (!cb) return;
+  try {
+    cb(ringKey, info);
+  } catch {
+    // Isolate observer callback errors from storage recovery.
+  }
 }
 
 /**
@@ -178,8 +193,13 @@ export function createEchoStoneStore(opts: EchoStoneStoreOptions = {}): EchoSton
 
   const memoryFallback = new Map<RingKey, EchoStoneSnapshot>();
   const pending = new Map<RingKey, EchoStoneSnapshot>();
+  const inFlightSnapshots = new Map<RingKey, EchoStoneSnapshot>();
+  let inFlightFlush: Promise<void> | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let disposed = false;
+
+  const latestBuffered = (rk: RingKey): EchoStoneSnapshot | undefined =>
+    pending.get(rk) ?? inFlightSnapshots.get(rk);
 
   let activeBackend: EchoStoneStorageBackend =
     getOpfsRoot !== null ? 'opfs' : idb !== null ? 'idb' : 'memory';
@@ -243,12 +263,12 @@ export function createEchoStoneStore(opts: EchoStoneStoreOptions = {}): EchoSton
       req.onsuccess = () => {
         const db = req.result;
         if (disposed) {
-          db.close();
+          safeCloseDb(db);
           resolve(null);
           return;
         }
         db.onversionchange = () => {
-          db.close();
+          safeCloseDb(db);
           if (openDb === db) openDb = null;
           openDbPromise = null;
         };
@@ -284,10 +304,19 @@ export function createEchoStoneStore(opts: EchoStoneStoreOptions = {}): EchoSton
           create: true,
         });
         const writable = await fh.createWritable();
+        let writeOk = false;
         try {
           await writable.write(JSON.stringify(snap));
-        } finally {
           await writable.close();
+          writeOk = true;
+        } finally {
+          if (!writeOk) {
+            try {
+              await writable.abort?.();
+            } catch {
+              // Ignore abort errors after a failed OPFS write.
+            }
+          }
         }
       }
       return true;
@@ -329,29 +358,56 @@ export function createEchoStoneStore(opts: EchoStoneStoreOptions = {}): EchoSton
     return batch;
   };
 
+  const flushOnce = async (): Promise<void> => {
+    while (pending.size > 0) {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      const batch = drainPending();
+      for (const snap of batch) {
+        memoryFallback.set(snap.ringKey, snap);
+        inFlightSnapshots.set(snap.ringKey, snap);
+      }
+
+      try {
+        let persisted = false;
+        if (!opfsFailed) {
+          persisted = await writeOpfsBatch(batch);
+        }
+        if (!persisted && !idbFailed) {
+          const db = openDb ?? (await ensureIdb());
+          if (db !== null) {
+            persisted = await writeIdbBatch(db, batch);
+          }
+        }
+        if (!persisted) {
+          activeBackend = 'memory';
+        }
+      } finally {
+        for (const snap of batch) {
+          if (inFlightSnapshots.get(snap.ringKey) === snap) {
+            inFlightSnapshots.delete(snap.ringKey);
+          }
+        }
+      }
+    }
+  };
+
   const flush = async (): Promise<void> => {
     if (timer !== undefined) {
       clearTimeout(timer);
       timer = undefined;
     }
+    while (inFlightFlush !== null) {
+      await inFlightFlush;
+    }
     if (pending.size === 0) return;
-    const batch = drainPending();
-    for (const snap of batch) {
-      memoryFallback.set(snap.ringKey, snap);
-    }
-
-    if (!opfsFailed) {
-      const ok = await writeOpfsBatch(batch);
-      if (ok) return;
-    }
-    if (!idbFailed) {
-      const db = openDb ?? (await ensureIdb());
-      if (db !== null) {
-        const ok = await writeIdbBatch(db, batch);
-        if (ok) return;
-      }
-    }
-    activeBackend = 'memory';
+    const run = flushOnce().finally(() => {
+      if (inFlightFlush === run) inFlightFlush = null;
+    });
+    inFlightFlush = run;
+    await run;
   };
 
   const onPageHide = (): void => {
@@ -361,14 +417,22 @@ export function createEchoStoneStore(opts: EchoStoneStoreOptions = {}): EchoSton
 
   return {
     async load(ringKey: RingKey, circumferenceM: number): Promise<EchoStoneSnapshot | null> {
-      if (disposed || ringKey.length === 0) return null;
-      const queued = pending.get(ringKey);
+      if (
+        disposed ||
+        typeof ringKey !== 'string' ||
+        ringKey.length === 0 ||
+        !Number.isFinite(circumferenceM) ||
+        circumferenceM <= 0
+      ) {
+        return null;
+      }
+      const queued = latestBuffered(ringKey);
       if (queued !== undefined) return queued;
 
       if (!opfsFailed) {
         const dir = await ensureOpfsDir();
         if (disposed) return null;
-        const queuedAfterOpfsDir = pending.get(ringKey);
+        const queuedAfterOpfsDir = latestBuffered(ringKey);
         if (queuedAfterOpfsDir !== undefined) return queuedAfterOpfsDir;
         if (dir !== null) {
           let text: string | null = null;
@@ -381,14 +445,14 @@ export function createEchoStoneStore(opts: EchoStoneStoreOptions = {}): EchoSton
           } catch (err) {
             const name = err instanceof Error ? err.name : '';
             if (name === 'NotFoundError') {
-              return pending.get(ringKey) ?? memoryFallback.get(ringKey) ?? null;
+              return latestBuffered(ringKey) ?? memoryFallback.get(ringKey) ?? null;
             }
             opfsFailed = true;
             opfsDir = null;
             activeBackend = !idbFailed ? 'idb' : 'memory';
           }
           if (disposed) return null;
-          const queuedAfterOpfsRead = pending.get(ringKey);
+          const queuedAfterOpfsRead = latestBuffered(ringKey);
           if (queuedAfterOpfsRead !== undefined) return queuedAfterOpfsRead;
           if (text !== null) {
             let parsed: unknown;
@@ -412,7 +476,7 @@ export function createEchoStoneStore(opts: EchoStoneStoreOptions = {}): EchoSton
       if (!idbFailed) {
         const db = await ensureIdb();
         if (disposed) return null;
-        const queuedAfterIdbOpen = pending.get(ringKey);
+        const queuedAfterIdbOpen = latestBuffered(ringKey);
         if (queuedAfterIdbOpen !== undefined) return queuedAfterIdbOpen;
         if (db !== null) {
           const raw = await new Promise<unknown>((resolve) => {
@@ -427,7 +491,7 @@ export function createEchoStoneStore(opts: EchoStoneStoreOptions = {}): EchoSton
             }
           });
           if (disposed) return null;
-          const queuedAfterIdbGet = pending.get(ringKey);
+          const queuedAfterIdbGet = latestBuffered(ringKey);
           if (queuedAfterIdbGet !== undefined) return queuedAfterIdbGet;
           if (raw !== undefined) {
             const candidate =
@@ -445,11 +509,16 @@ export function createEchoStoneStore(opts: EchoStoneStoreOptions = {}): EchoSton
         }
       }
 
-      return memoryFallback.get(ringKey) ?? null;
+      return latestBuffered(ringKey) ?? memoryFallback.get(ringKey) ?? null;
     },
 
     save(snapshot: EchoStoneSnapshot): void {
-      if (disposed || typeof snapshot.ringKey !== 'string' || snapshot.ringKey.length === 0) {
+      if (
+        disposed ||
+        !snapshot ||
+        typeof snapshot.ringKey !== 'string' ||
+        snapshot.ringKey.length === 0
+      ) {
         return;
       }
       pending.set(snapshot.ringKey, snapshot);
@@ -476,14 +545,19 @@ export function createEchoStoneStore(opts: EchoStoneStoreOptions = {}): EchoSton
     dispose(): void {
       if (disposed) return;
       disposed = true;
-      eventTarget?.removeEventListener('pagehide', onPageHide);
+      try {
+        eventTarget?.removeEventListener('pagehide', onPageHide);
+      } catch {
+        // Ignore target teardown errors.
+      }
       if (timer !== undefined) {
         clearTimeout(timer);
         timer = undefined;
       }
       pending.clear();
+      inFlightSnapshots.clear();
       if (openDb !== null) {
-        openDb.close();
+        safeCloseDb(openDb);
         openDb = null;
       }
       openDbPromise = null;
