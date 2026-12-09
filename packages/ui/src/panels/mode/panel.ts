@@ -83,12 +83,15 @@ const panel: Panel = {
   area: 'bottom-left',
   order: 10,
   mount({ api, state, el, set, toast }) {
+    let destroyed = false;
     let prevMode = state.mode;
     const buttons = MODES.map((m) => {
       const b = h('button', { type: 'button', 'aria-pressed': 'false' }, LABELS[m]);
-      b.addEventListener('click', () => {
-        // Release focus so Space ascends instead of re-activating the clicked button (#327).
-        b.blur();
+      b.addEventListener('click', (e) => {
+        if (destroyed) return;
+        // Release focus on pointer click so Space ascends instead of re-activating the button
+        // (#327), while preserving focus for keyboard activation (e.detail === 0, #979).
+        if (e.detail > 0) b.blur();
         if (state.mode === m) return;
         api.setMode(m);
         prevMode = m;
@@ -151,8 +154,9 @@ const panel: Panel = {
             },
             delta > 0 ? '10×' : '/10',
           );
-          btn.addEventListener('click', () => {
-            btn.blur();
+          btn.addEventListener('click', (e) => {
+            if (destroyed) return;
+            if (e.detail > 0) btn.blur();
             const known =
               selectedSpeedLog10 ??
               (state.flySpeedLog10 !== undefined && Number.isFinite(state.flySpeedLog10)
@@ -185,8 +189,9 @@ const panel: Panel = {
                 },
                 preset.label,
               );
-              btn.addEventListener('click', () => {
-                btn.blur();
+              btn.addEventListener('click', (e) => {
+                if (destroyed) return;
+                if (e.detail > 0) btn.blur();
                 selectedSpeedLog10 = preset.log10;
                 syncSpeedButtons();
                 syncReadout();
@@ -224,8 +229,9 @@ const panel: Panel = {
             attrs.title = hop.ariaLabel;
           }
           const btn = h('button', attrs, hop.label);
-          btn.addEventListener('click', () => {
-            btn.blur();
+          btn.addEventListener('click', (e) => {
+            if (destroyed) return;
+            if (e.detail > 0) btn.blur();
             debugHop(hop.id);
             toast(hop.toast);
           });
@@ -252,7 +258,6 @@ const panel: Panel = {
     // Clear the highlighted preset when the player nudges speed manually via wheel or keys.
     const win = el.ownerDocument.defaultView;
     const hasSpeedControls = Boolean(setFlySpeed || adjustDecade);
-    let destroyed = false;
     const isTyping = (target: EventTarget | null): boolean => {
       const t = target as HTMLElement | null;
       if (!t?.tagName) return false;
@@ -270,7 +275,8 @@ const panel: Panel = {
       syncReadout();
     };
     const onKeyDown = (e: KeyboardEvent): void => {
-      if (destroyed || isTyping(e.target)) return;
+      if (destroyed || e.ctrlKey || e.metaKey || e.altKey || isTyping(e.target)) return;
+      if (el.ownerDocument.querySelector('dialog[open]') !== null) return;
       if (SPEED_KEY_CODES.has(e.code)) clearSelectedSpeed();
     };
     if (hasSpeedControls && win) {

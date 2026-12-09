@@ -114,6 +114,7 @@ const panel: Panel = {
     }
     const doc = el.ownerDocument;
     const win = doc.defaultView ?? window;
+    let destroyed = false;
 
     /** A button held while pressed, sending `action` down and up. */
     const holdButton = (
@@ -159,6 +160,7 @@ const panel: Panel = {
         setVirtual(action, false);
       };
       b.addEventListener('pointerdown', (e) => {
+        if (destroyed) return;
         e.preventDefault(); // no focus ring, no compatibility mouse events, no double-tap zoom
         if (pointer !== -1) return;
         // Cancel any pending keyboard tap release so it cannot end this finger hold early.
@@ -177,7 +179,7 @@ const panel: Panel = {
       b.addEventListener('lostpointercapture', up);
       // Keyboard and screen-reader activation (a click with no pointer press behind it).
       b.addEventListener('click', (e) => {
-        if (pointer !== -1 || e.detail > 0) return;
+        if (destroyed || pointer !== -1 || e.detail > 0) return;
         if (tapTimer !== undefined) win.clearTimeout(tapTimer);
         if (!tapActive) {
           tapActive = true;
@@ -209,6 +211,7 @@ const panel: Panel = {
     ) as HTMLButtonElement;
     fly.addEventListener('pointerdown', (e) => e.preventDefault());
     fly.addEventListener('click', () => {
+      if (destroyed) return;
       const next = state.mode === 'fly' ? 'walk' : 'fly';
       api.setMode(next);
       set({ mode: next });
@@ -247,7 +250,7 @@ const panel: Panel = {
       el.hidden = !(touched || coarse?.matches === true);
     };
     const onAnyPointer = (e: PointerEvent) => {
-      if (e.pointerType !== 'touch' || touched) return;
+      if (destroyed || e.pointerType !== 'touch' || touched) return;
       touched = true;
       syncVisible();
     };
@@ -257,6 +260,7 @@ const panel: Panel = {
 
     let lastDiameter = 0;
     const drawStick = (s: UiTouchStick) => {
+      if (destroyed) return;
       if (
         !s.active ||
         !Number.isFinite(s.radiusPx) ||
@@ -297,9 +301,11 @@ const panel: Panel = {
 
     return {
       render(changed) {
+        if (destroyed) return;
         if (changed.size === 0 || changed.has('mode')) syncMode();
       },
       destroy() {
+        destroyed = true;
         releaseAll();
         win.removeEventListener('blur', releaseAll);
         host?.removeEventListener(RELEASE_GAME_INPUT_EVENT, releaseAll);

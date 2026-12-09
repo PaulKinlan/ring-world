@@ -19,7 +19,8 @@ function spectaclesKey(items: readonly UiSpectacle[] | undefined): string {
     const item = items[i];
     if (!item) continue;
     if (i > 0) out += '|';
-    out += `${item.kind}:${item.label}:${wrapDayFraction(item.dayFraction).toFixed(6)}:${item.leadS ?? 0}`;
+    const safeLead = item.leadS !== undefined && Number.isFinite(item.leadS) ? item.leadS : 0;
+    out += `${item.kind}:${item.label}:${wrapDayFraction(item.dayFraction).toFixed(6)}:${safeLead}`;
   }
   return out;
 }
@@ -87,6 +88,7 @@ const panel: Panel = {
     // While a slider is held, game updates must not move it under the pointer. Pointer
     // capture plus window fallbacks ensure releasing outside the input never locks updates.
     const win = el.ownerDocument.defaultView;
+    let destroyed = false;
     let dragging: HTMLInputElement | null = null;
     let dragPointerId: number | null = null;
     let lastSpeedVal = '';
@@ -126,6 +128,7 @@ const panel: Panel = {
           btn.style.minWidth = '24px';
           btn.style.minHeight = '24px';
           btn.addEventListener('click', () => {
+            if (destroyed) return;
             const target = spectacleTargets[slot];
             if (target === undefined) return;
             lastDayVal = '';
@@ -169,7 +172,7 @@ const panel: Panel = {
       win?.removeEventListener('pointercancel', onGlobalEnd);
     };
     const endDrag = (s: HTMLInputElement, pointerId?: number) => {
-      if (dragging !== s) return;
+      if (destroyed || dragging !== s) return;
       if (pointerId !== undefined && dragPointerId !== null && pointerId !== dragPointerId) return;
       if (dragPointerId !== null && typeof s.hasPointerCapture === 'function') {
         try {
@@ -187,6 +190,7 @@ const panel: Panel = {
     };
     for (const s of [speed, day]) {
       s.addEventListener('pointerdown', (e) => {
+        if (destroyed) return;
         if (dragging && dragging !== s) endDrag(dragging);
         dragging = s;
         dragPointerId = e.pointerId;
@@ -213,18 +217,21 @@ const panel: Panel = {
       set({ timeScale: safe });
     };
     pause.addEventListener('click', () => {
+      if (destroyed) return;
       // The game may have changed the speed since the last slider move: resume to that.
       const current = sanitizeTimeScale(state.timeScale);
       if (current > 0) resume = current;
       setScale(current === 0 ? resume : 0);
     });
     speed.addEventListener('input', () => {
+      if (destroyed) return;
       const raw = Number(speed.value);
       if (!Number.isFinite(raw)) return;
       lastSpeedVal = '';
       setScale(sliderToScale(raw));
     });
     day.addEventListener('input', () => {
+      if (destroyed) return;
       const f = Number(day.value);
       if (!Number.isFinite(f)) return;
       lastDayVal = '';
@@ -235,6 +242,7 @@ const panel: Panel = {
 
     return {
       render(changed) {
+        if (destroyed) return;
         const all = changed.size === 0;
         if (
           !all &&
@@ -290,7 +298,7 @@ const panel: Panel = {
           }
         }
         if (summaryDirty) {
-          const clock = lastClockText || formatDayClock(state.dayFraction);
+          const clock = lastClockText || formatDayClock(wrapDayFraction(state.dayFraction));
           const scale = safeScale === 0 ? 'paused' : lastScaleText || formatScale(safeScale);
           const summaryText = `${clock} · ${scale}`;
           if (lastSummaryText !== summaryText) {
@@ -300,6 +308,9 @@ const panel: Panel = {
         }
       },
       destroy() {
+        destroyed = true;
+        dragging = null;
+        dragPointerId = null;
         detachGlobal();
       },
     };
