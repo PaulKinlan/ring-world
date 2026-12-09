@@ -3,7 +3,7 @@
 // `@arcward/sim` microclimate solver against live view pose, time, artificial repairs, and
 // `@arcward/worldgen` climate, emitting low-frequency `obs` transitions and WCAG 2.2 AA
 // directional captions (`AUDIO_SOUNDSCAPE_CUE_EVENT`) when entering dawn mist or dusk gusts.
-import { absS, floorMod, type RingSpec } from '@arcward/core';
+import { absS, floorMod, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import {
   createTerminatorMicroclimateSample,
@@ -22,6 +22,8 @@ import type { App } from '../app.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
 
 const DEFAULT_POLL_MS = 250;
+const MIN_POLL_MS = 20;
+const MAX_POLL_MS = 60_000;
 const CAPTION_COOLDOWN_MS = 12_000;
 const CLIMATE_REFRESH_M = 250;
 
@@ -34,6 +36,32 @@ function clamp01(v: number): number {
   return clamp(v, 0, 1);
 }
 
+function safeCall(fn: (() => void) | undefined): void {
+  if (!fn) return;
+  try {
+    fn();
+  } catch {
+    // Isolate teardown and dispatch errors so cleanup/polling continues cleanly.
+  }
+}
+
+function safeNowMs(clock: () => number): number | null {
+  try {
+    const t = clock();
+    return Number.isFinite(t) ? t : null;
+  } catch {
+    return null;
+  }
+}
+
+function safeAbsSM(ts0: number, s: number, circumferenceM: number): number {
+  const raw = absS({ ts0, s, u: 0, h: 0 });
+  if (Number.isFinite(raw)) return floorMod(raw, circumferenceM);
+  const tilesAround = circumferenceM / TILE_BASE_M;
+  const wrappedTs0 = floorMod(ts0, tilesAround);
+  return floorMod(wrappedTs0 * TILE_BASE_M + floorMod(s, circumferenceM), circumferenceM);
+}
+
 /**
  * Converts an active `TerminatorMicroclimateSample` and camera yaw into a WCAG 2.2 AA
  * directional `AudioCaptionCue`, or `null` when outside the terminator penumbra.
@@ -43,42 +71,45 @@ export function computeTerminatorCaptionCue(
   yawRad: number,
   nowMs: number,
 ): AudioCaptionCue | null {
-  if (sample.phase === 'none') return null;
+  if (!sample || sample.phase === 'none') return null;
 
   const safeYaw = Number.isFinite(yawRad) ? yawRad : 0;
-  const gustMag = Math.hypot(sample.gustS, sample.gustU);
+  const safeTsMs = Number.isFinite(nowMs) ? nowMs : 0;
+  const gustS = Number.isFinite(sample.gustS) ? sample.gustS : 0;
+  const gustU = Number.isFinite(sample.gustU) ? sample.gustU : 0;
+  const gustMag = Math.hypot(gustS, gustU);
   let pan = 0;
   if (gustMag > 0.25) {
     // Camera right vector is `(-sin yaw, cos yaw)` in `(s, u)`; wind blows toward `(gustS, gustU)`
     // so the incoming gust arrives from `(-gustS, -gustU)`.
-    pan = clamp(
-      (sample.gustS * Math.sin(safeYaw) - sample.gustU * Math.cos(safeYaw)) / gustMag,
-      -1,
-      1,
-    );
+    pan = clamp((gustS * Math.sin(safeYaw) - gustU * Math.cos(safeYaw)) / gustMag, -1, 1);
   }
   const direction: AudioCaptionDirection = pan < -0.25 ? 'left' : pan > 0.25 ? 'right' : 'center';
+  const mist = clamp01(sample.mistDensity);
+  const dew = clamp01(sample.dewGlint);
+  const audioGust = clamp01(sample.audioGustLevel);
 
   if (sample.phase === 'dawn') {
-    const label = sample.mistDensity >= 0.3 ? 'Dawn mist rising' : 'Morning light warming';
+    const label = mist >= 0.3 ? 'Dawn mist rising' : 'Morning light warming';
     return {
       kind: 'terminator-dawn',
       label,
       direction,
       pan,
-      intensity: clamp01(Math.max(sample.mistDensity, sample.dewGlint)),
-      tsMs: nowMs,
+      intensity: Math.max(mist, dew),
+      tsMs: safeTsMs,
     };
   }
 
-  const label = sample.gustMps >= 6 ? 'Dusk cooling gusts' : 'Shadow edge cooling';
+  const gustMps = Number.isFinite(sample.gustMps) ? sample.gustMps : 0;
+  const label = gustMps >= 6 ? 'Dusk cooling gusts' : 'Shadow edge cooling';
   return {
     kind: 'terminator-dusk',
     label,
     direction,
     pan,
-    intensity: clamp01(Math.max(sample.audioGustLevel, sample.mistDensity)),
-    tsMs: nowMs,
+    intensity: Math.max(audioGust, mist),
+    tsMs: safeTsMs,
   };
 }
 
@@ -115,7 +146,8 @@ export function attachTerminatorWeather(
   let hasSimTime = false;
   let repairedMask = 0;
   let lastPhase: TerminatorWeatherPhase = 'none';
-  let lastCaptionMs = -CAPTION_COOLDOWN_MS;
+  let lastCaptionMs = 0;
+  let hasCaptionMs = false;
   let hasSample = false;
 
   const sample = createTerminatorMicroclimateSample();
@@ -142,11 +174,12 @@ export function attachTerminatorWeather(
   });
 
   const offRing = app.onRingChange?.((next) => {
-    if (stopped) return;
+    if (stopped || !next) return;
     lastTimeS = Number.isFinite(next.timeS) ? next.timeS : 0;
     hasSimTime = true;
     repairedMask = 0;
     lastPhase = 'none';
+    hasCaptionMs = false;
     hasClimate = false;
     cachedSpec = null;
     cachedCtx = null;
@@ -158,7 +191,7 @@ export function attachTerminatorWeather(
     if (!spec) return null;
     const live = app.readLiveView?.();
     if (
-      !live ||
+      !live?.pos ||
       !Number.isFinite(live.pos.ts0) ||
       !Number.isFinite(live.pos.s) ||
       !Number.isFinite(live.pos.u) ||
@@ -171,19 +204,21 @@ export function attachTerminatorWeather(
     const W = spec.widthM;
     if (!Number.isFinite(C) || C <= 0 || !Number.isFinite(W) || W <= 0) return null;
 
-    const absSM = floorMod(absS(live.pos), C);
+    const absSM = safeAbsSM(live.pos.ts0, live.pos.s, C);
     const sNorm = absSM / C;
     const uNorm = clamp(live.pos.u / (W * 0.5), -1, 1);
 
     const ds = absSM - climateS;
     const du = live.pos.u - climateU;
-    if (
-      cachedSpec !== spec ||
-      !hasClimate ||
-      ds * ds + du * du > CLIMATE_REFRESH_M * CLIMATE_REFRESH_M
-    ) {
+    if (cachedSpec !== spec || !hasClimate || Math.hypot(ds, du) > CLIMATE_REFRESH_M) {
+      let okClimate = false;
       if (climateProvider) {
-        climateProvider(spec, sNorm, uNorm, climate);
+        try {
+          climateProvider(spec, sNorm, uNorm, climate);
+          okClimate = true;
+        } catch {
+          okClimate = false;
+        }
       } else {
         if (cachedSpec !== spec) {
           cachedSpec = spec;
@@ -194,12 +229,18 @@ export function attachTerminatorWeather(
           }
         }
         if (cachedCtx) {
-          climateInto(cachedCtx, sNorm, uNorm, climate);
-        } else {
-          climate.rainMm = 900;
-          climate.tempC = 14;
-          climate.wetness = 0.45;
+          try {
+            climateInto(cachedCtx, sNorm, uNorm, climate);
+            okClimate = true;
+          } catch {
+            okClimate = false;
+          }
         }
+      }
+      if (!okClimate) {
+        climate.rainMm = 900;
+        climate.tempC = 14;
+        climate.wetness = 0.45;
       }
       cachedSpec = spec;
       climateS = absSM;
@@ -234,13 +275,19 @@ export function attachTerminatorWeather(
     }
 
     if (sample.phase !== 'none' && doc) {
-      const now = nowFn();
-      if (phaseChanged || now - lastCaptionMs >= CAPTION_COOLDOWN_MS) {
-        const yawRad = Number.isFinite(live.look[0]) ? live.look[0] : 0;
-        const cue = computeTerminatorCaptionCue(sample, yawRad, now);
+      const now = safeNowMs(nowFn);
+      const elapsed = now !== null && hasCaptionMs ? now - lastCaptionMs : CAPTION_COOLDOWN_MS;
+      if (phaseChanged || !hasCaptionMs || elapsed < 0 || elapsed >= CAPTION_COOLDOWN_MS) {
+        const yawRad = Array.isArray(live.look) && Number.isFinite(live.look[0]) ? live.look[0] : 0;
+        const cue = computeTerminatorCaptionCue(sample, yawRad, now ?? 0);
         if (cue) {
-          lastCaptionMs = now;
-          doc.dispatchEvent(new CustomEvent(AUDIO_SOUNDSCAPE_CUE_EVENT, { detail: cue }));
+          if (now !== null) {
+            lastCaptionMs = now;
+            hasCaptionMs = true;
+          }
+          safeCall(() =>
+            doc.dispatchEvent(new CustomEvent(AUDIO_SOUNDSCAPE_CUE_EVENT, { detail: cue })),
+          );
         }
       }
     }
@@ -248,7 +295,13 @@ export function attachTerminatorWeather(
     return sample;
   };
 
-  const pollMs = opts.pollMs ?? DEFAULT_POLL_MS;
+  const rawPoll = opts.pollMs;
+  const pollMs =
+    rawPoll === 0
+      ? 0
+      : rawPoll !== undefined && Number.isFinite(rawPoll) && rawPoll > 0
+        ? Math.max(MIN_POLL_MS, Math.min(MAX_POLL_MS, rawPoll))
+        : DEFAULT_POLL_MS;
   let timer: ReturnType<typeof setInterval> | undefined;
   if (pollMs > 0) {
     evaluateNow();
@@ -264,15 +317,17 @@ export function attachTerminatorWeather(
       if (stopped) return;
       stopped = true;
       if (timer !== undefined) {
-        clearInterval(timer);
+        const activeTimer = timer;
         timer = undefined;
+        safeCall(() => clearInterval(activeTimer));
       }
-      offView?.();
-      offRepairs?.();
-      offRing?.();
+      safeCall(offView);
+      safeCall(offRepairs);
+      safeCall(offRing);
       cachedSpec = null;
       cachedCtx = null;
       hasClimate = false;
+      hasCaptionMs = false;
       hasSample = false;
     },
   };
