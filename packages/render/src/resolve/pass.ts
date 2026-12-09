@@ -314,20 +314,26 @@ export class ResolvePass implements RenderPass {
       label: 'resolve',
       bindGroupLayouts: [layout],
     });
-    const make = (entryPoint: string): Promise<GPURenderPipeline> =>
-      device.createRenderPipelineAsync({
+    const make = (entryPoint: string): Promise<GPURenderPipeline> => {
+      const desc: GPURenderPipelineDescriptor = {
         label: `resolve ${entryPoint}`,
         layout: pipelineLayout,
         vertex: { module, entryPoint: 'vs' },
         fragment: { module, entryPoint, targets: [{ format: RENDER_TARGETS.history.format }] },
         primitive: { topology: 'triangle-list' },
-      });
+      };
+      return typeof device.createRenderPipelineAsync === 'function'
+        ? device.createRenderPipelineAsync(desc)
+        : Promise.resolve(device.createRenderPipeline(desc));
+    };
     const [resolve, upscale] = await Promise.all([make('fsResolve'), make('fsUpscale')]);
     if (gen !== this.#initGen) return;
     let csLayout: GPUBindGroupLayout | null = null;
     let csResolve: GPUComputePipeline | null = null;
     let csUpscale: GPUComputePipeline | null = null;
-    if (typeof device.createComputePipelineAsync === 'function') {
+    const hasComputeAsync = typeof device.createComputePipelineAsync === 'function';
+    const hasComputeSync = typeof device.createComputePipeline === 'function';
+    if (hasComputeAsync || hasComputeSync) {
       csLayout = device.createBindGroupLayout({
         label: 'resolve compute',
         entries: [
@@ -353,12 +359,16 @@ export class ResolvePass implements RenderPass {
         label: 'resolve compute',
         bindGroupLayouts: [csLayout],
       });
-      const makeCs = (entryPoint: string): Promise<GPUComputePipeline> =>
-        device.createComputePipelineAsync({
+      const makeCs = (entryPoint: string): Promise<GPUComputePipeline> => {
+        const desc: GPUComputePipelineDescriptor = {
           label: `resolve ${entryPoint}`,
           layout: csPipelineLayout,
           compute: { module: csModule, entryPoint },
-        });
+        };
+        return hasComputeAsync
+          ? device.createComputePipelineAsync(desc)
+          : Promise.resolve(device.createComputePipeline(desc));
+      };
       [csResolve, csUpscale] = await Promise.all([makeCs('csResolve'), makeCs('csUpscale')]);
     }
     if (gen !== this.#initGen) return;
@@ -421,15 +431,14 @@ export class ResolvePass implements RenderPass {
     const history = t.views.history;
     const taa = this.taaFor(ctx.quality) && history !== undefined;
     // Coming back from a plain upscale: what is in the history has no jitter history.
-    if (taa && !this.#wasTaa) this.#reset = true;
-    this.#wasTaa = taa;
+    const needReset = taa && (this.#reset || !this.#wasTaa);
 
     const p = this.#params;
     p[0] = this.#sharpness;
     p[1] = this.#historyFrames;
     p[2] = this.#clampStill;
     p[3] = this.#clampMoving;
-    p[4] = taa && this.#reset ? 1 : 0;
+    p[4] = needReset ? 1 : 0;
     p[5] = t.views.motion ? 0 : 1;
     p[6] = this.#falloff;
     // A moving pixel never keeps a longer history than a still one.
@@ -454,7 +463,6 @@ export class ResolvePass implements RenderPass {
       device.queue.writeBuffer(paramsBuffer, 0, p.buffer, p.byteOffset, p.byteLength);
       for (let i = 0; i < PARAM_FLOATS; i++) w[i] = p[i] as number;
     }
-    if (taa) this.#reset = false;
 
     const writeTex = (t as { historyWriteTexture?: GPUTexture }).historyWriteTexture;
     const csResolve = this.#csResolve;
@@ -505,15 +513,28 @@ export class ResolvePass implements RenderPass {
         this.#color.view = undefined as unknown as GPUTextureView;
       }
     }
-    if (taa) this.stats.resolved++;
-    else this.stats.upscaled++;
+    this.#wasTaa = taa;
+    if (taa) {
+      this.#reset = false;
+      this.stats.resolved++;
+    } else {
+      this.stats.upscaled++;
+    }
     this.#frame++;
   }
 
   destroy(): void {
     this.#initGen++;
-    this.#paramsBuffer?.destroy();
-    this.#blank?.destroy();
+    try {
+      this.#paramsBuffer?.destroy();
+    } catch {
+      // Ignore lost-device destroy throws so remaining teardown still runs.
+    }
+    try {
+      this.#blank?.destroy();
+    } catch {
+      // Ignore lost-device destroy throws so remaining teardown still runs.
+    }
     this.#paramsBuffer = null;
     this.#blank = null;
     this.#blankView = null;
