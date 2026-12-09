@@ -488,17 +488,29 @@ fn hskyEvalStar(
   let kind = hskyLightKind();
 
   if (kind == 0u) {
+    let localSunVisible = sky.localSun.w;
+    let eclipseAmt = sky.starAux.y;
     let cosStar = clamp(dot(dir, sky.starAxis.xyz), -1.0, 1.0);
     let effAlpha = max(sky.starAux.x, 1e-5);
-    let eclipseAmt = sky.starAux.y;
-    let localSunVisible = sky.localSun.w;
+    // Conservative cosine bound (1 - 0.5 * theta^2 <= cos(theta) for theta in [0, pi]):
+    // any ray with cosStar <= farCos is guaranteed to satisfy ang >= min(48 * effAlpha, pi),
+    // fixing effAlpha <= 0.004 miss on default `great` (0.0047 rad) and avoiding eager acos().
+    let farTheta = min(effAlpha * 48.0, HSKY_PI);
+    let farCos = 1.0 - 0.5 * farTheta * farTheta;
+    if (localSunVisible <= 0.0 && eclipseAmt <= 0.0 && cosStar <= farCos) {
+      return HskyStarEval(col, vec3<f32>(0.0));
+    }
     var gCore: f32 = 0.0;
     var corona: f32 = 0.0;
     var ang: f32;
-    if (cosStar <= 0.98 && effAlpha <= 0.004) {
+    if (cosStar <= min(0.985, farCos)) {
       ang = hskyFastAcos(cosStar);
     } else {
-      ang = select(hskyFastAcos(cosStar), acos(cosStar), cosStar > 0.99);
+      if (cosStar > 0.99) {
+        ang = acos(cosStar);
+      } else {
+        ang = hskyFastAcos(cosStar);
+      }
       if (ang < effAlpha * 18.0) {
         gCore = exp(-(ang * ang) / (effAlpha * effAlpha * 24.0)) * 1.45;
       }
@@ -529,7 +541,12 @@ fn hskyEvalStar(
       let angFar = hskyFastAcos(cosStar);
       gAmt = (0.011 / (angFar + 0.011)) * glareBase * select(1.0, 0.25, hitWall || hitRing);
     } else {
-      let ang = select(hskyFastAcos(cosStar), acos(cosStar), cosStar > 0.99);
+      var ang: f32;
+      if (cosStar > 0.99) {
+        ang = acos(cosStar);
+      } else {
+        ang = hskyFastAcos(cosStar);
+      }
       let vis = select(1.0, 0.0, hitWall || (hitRing && bandCov > 0.5));
       if (ang < starAlpha + pixAng * 0.9 && vis > 0.0) {
         let discCov = (1.0 - smoothstep(starAlpha - pixAng * 0.9, starAlpha + pixAng * 0.9, ang)) * vis;
