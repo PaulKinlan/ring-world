@@ -5,9 +5,11 @@ import {
   buildControlGroups,
   CONTROLS_A11Y_CHANGE_EVENT,
   CONTROLS_A11Y_STORAGE_KEY,
+  CONTROLS_DEVICE_FILTERS,
   DEFAULT_CONTROLS_A11Y,
   detectInitialInputMode,
   filterControlGroups,
+  formatControlsMarkdownCheatSheet,
   mergeControlsA11yDetail,
   readControlsA11ySnapshot,
   shouldToggleControlsGuideKey,
@@ -598,6 +600,91 @@ describe('controls-guide ? (Shift+/) hotkey guard & #5106 CSS compliance', () =>
     expect(handle.isOpen()).toBe(false);
     expect(handle.getFilterQuery()).toBe('');
 
+    handle.stop();
+  });
+
+  it('documents complete Wave 600 hotkeys, filters by input device, and exports Markdown cheat sheet (v3)', async () => {
+    expect(CONTROLS_DEVICE_FILTERS.map((f) => f.id)).toEqual([
+      'all',
+      'keyboard',
+      'mouse',
+      'gamepad',
+    ]);
+
+    const groups = buildControlGroups('keyboard', DEFAULT_CONTROLS_A11Y);
+    const allKeys = groups.flatMap((g) => g.rows.map((r) => r.keys)).join(' | ');
+    const allActions = groups.flatMap((g) => g.rows.map((r) => r.action)).join(' | ');
+    for (const hk of [
+      'Alt+Shift+=',
+      'Alt+Shift+0',
+      'Alt+Shift+1',
+      'Alt+Shift+2',
+      'Alt+Shift+3',
+      'Alt+Shift+4',
+      'Alt+Shift+5',
+      'Alt+Shift+6',
+      'Alt+Shift+7',
+      'Alt+Shift+8',
+      'Alt+Shift+9',
+      'Alt+Shift+L',
+      'Alt+Shift+X',
+      'Alt+Shift+G',
+      'Alt+Shift+N',
+    ]) {
+      expect(allKeys).toContain(hk);
+    }
+    expect(allActions).toContain('Flight Autopilot');
+    expect(allActions).toContain("O'Neill Zero-G Axis Flight");
+    expect(allActions).toContain('Shared World Edits');
+
+    // Device filter partitions rows cleanly and composes with search query.
+    const kbOnly = filterControlGroups(groups, '', 'keyboard');
+    const mouseOnly = filterControlGroups(groups, '', 'mouse');
+    const padOnly = filterControlGroups(groups, '', 'gamepad');
+    expect(kbOnly.matchedRows).toBeGreaterThan(15);
+    expect(mouseOnly.matchedRows).toBeGreaterThan(5);
+    expect(padOnly.matchedRows).toBeGreaterThan(5);
+    expect(mouseOnly.groups.flatMap((g) => g.rows).every((r) => r.devices?.includes('mouse'))).toBe(
+      true,
+    );
+    expect(padOnly.groups.flatMap((g) => g.rows).every((r) => r.devices?.includes('gamepad'))).toBe(
+      true,
+    );
+
+    const padOneill = filterControlGroups(groups, 'Zero-G', 'gamepad');
+    expect(padOneill.matchedRows).toBe(1);
+    expect(padOneill.groups[0]?.rows[0]?.action).toContain("O'Neill Zero-G Axis Flight");
+
+    // Markdown cheat sheet export includes mode, filter, headings & table rows.
+    const md = formatControlsMarkdownCheatSheet(padOneill.groups, {
+      mode: 'keyboard',
+      a11y: DEFAULT_CONTROLS_A11Y,
+      deviceFilter: 'gamepad',
+      query: 'Zero-G',
+    });
+    expect(md).toContain('# Arcward Controls Cheat Sheet');
+    expect(md).toContain('**Device Filter:** Gamepad');
+    expect(md).toContain('| Action | Keys | Notes |');
+    expect(md).toContain("O'Neill Zero-G Axis Flight");
+
+    // Headless controller exposes deviceFilter + copyCheatSheet test seam.
+    const copied: string[] = [];
+    const handle = attachControlsGuide({} as unknown as App, {
+      doc: undefined,
+      win: undefined,
+      storage: null,
+      initialMode: 'keyboard',
+      copyText: async (text) => {
+        copied.push(text);
+      },
+    });
+    expect(handle.getDeviceFilter()).toBe('all');
+    handle.setDeviceFilter('mouse');
+    expect(handle.getDeviceFilter()).toBe('mouse');
+    expect(await handle.copyCheatSheet()).toBe(true);
+    expect(copied).toHaveLength(1);
+    expect(copied[0]).toContain('**Device Filter:** Mouse & Trackpad');
+    expect(copied[0]).toContain('Alt+Shift+0');
     handle.stop();
   });
 });

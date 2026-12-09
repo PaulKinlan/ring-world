@@ -15,12 +15,15 @@ import {
   buildControlGroups,
   CONTROLS_A11Y_CHANGE_EVENT,
   CONTROLS_A11Y_STORAGE_KEY,
+  CONTROLS_DEVICE_FILTERS,
   CONTROLS_INPUT_MODES,
   type ControlsA11ySnapshot,
+  type ControlsDeviceFilter,
   type ControlsGuideKeyEvent,
   type ControlsInputMode,
   detectInitialInputMode,
   filterControlGroups,
+  formatControlsMarkdownCheatSheet,
   formatOneHandedPresetLabel,
   hasOtherModalOpen,
   mergeControlsA11yDetail,
@@ -214,6 +217,68 @@ dialog.aw-cg-dialog button.aw-cg-search-clear[hidden],
 .aw-cg-empty[hidden] {
   display: none;
 }
+.aw-cg-device-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem;
+  flex: 1 0 100%;
+  padding-top: 0.38rem;
+  border-top: 1px solid #24334b;
+}
+.aw-cg-device-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.32rem;
+}
+dialog.aw-cg-dialog button.aw-cg-device-filter {
+  padding: 0.28em 0.65em;
+  border-radius: 999px;
+  border: 1px solid #596c8c;
+  background: #141c2c;
+  background-color: #141c2c;
+  color: #f4f7fc;
+  font: 600 11.5px/1.2 inherit;
+  cursor: pointer;
+}
+dialog.aw-cg-dialog button.aw-cg-device-filter:hover {
+  background: #1f2c44;
+  background-color: #1f2c44;
+  border-color: #93e5ff;
+}
+dialog.aw-cg-dialog button.aw-cg-device-filter[aria-pressed="true"] {
+  background: #075985;
+  background-color: #075985;
+  color: #f8fafc;
+  border-color: #7dd3fc;
+}
+.aw-cg-copy-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+dialog.aw-cg-dialog button.aw-cg-copy-btn {
+  padding: 0.3em 0.72em;
+  border-radius: 7px;
+  border: 1px solid #7dd3fc;
+  background: #075985;
+  background-color: #075985;
+  color: #f8fafc;
+  font: 600 11.5px/1.2 inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+dialog.aw-cg-dialog button.aw-cg-copy-btn:hover {
+  background: #0369a1;
+  background-color: #0369a1;
+  border-color: #bae6fd;
+}
+.aw-cg-copy-status {
+  font-size: 11px;
+  color: #bae6fd;
+  min-height: 14px;
+}
 .aw-cg-empty {
   grid-column: 1 / -1;
   display: flex;
@@ -294,7 +359,9 @@ dialog.aw-cg-dialog button.aw-cg-search-clear[hidden],
   .aw-cg-mode-btn,
   .aw-cg-close,
   dialog.aw-cg-dialog input.aw-cg-search-input,
-  dialog.aw-cg-dialog button.aw-cg-search-clear {
+  dialog.aw-cg-dialog button.aw-cg-search-clear,
+  dialog.aw-cg-dialog button.aw-cg-device-filter,
+  dialog.aw-cg-dialog button.aw-cg-copy-btn {
     transition: none;
     animation: none;
   }
@@ -303,7 +370,9 @@ dialog.aw-cg-dialog button.aw-cg-search-clear[hidden],
   button.aw-cg-trigger,
   .aw-cg-mode-btn,
   .aw-cg-close,
-  dialog.aw-cg-dialog button.aw-cg-search-clear {
+  dialog.aw-cg-dialog button.aw-cg-search-clear,
+  dialog.aw-cg-dialog button.aw-cg-device-filter,
+  dialog.aw-cg-dialog button.aw-cg-copy-btn {
     forced-color-adjust: auto;
     background: ButtonFace;
     background-color: ButtonFace;
@@ -324,6 +393,7 @@ dialog.aw-cg-dialog button.aw-cg-search-clear[hidden],
   .aw-cg-title,
   .aw-cg-a11y-status,
   .aw-cg-search-count,
+  .aw-cg-copy-status,
   .aw-cg-group-title,
   .aw-cg-action,
   .aw-cg-note {
@@ -334,6 +404,7 @@ dialog.aw-cg-dialog button.aw-cg-search-clear[hidden],
     color: GrayText;
   }
   .aw-cg-meta,
+  .aw-cg-device-bar,
   .aw-cg-row {
     border-color: ButtonText;
   }
@@ -343,7 +414,8 @@ dialog.aw-cg-dialog button.aw-cg-search-clear[hidden],
     outline: 2px solid Highlight;
     outline-offset: 2px;
   }
-  .aw-cg-mode-btn[aria-pressed="true"] {
+  .aw-cg-mode-btn[aria-pressed="true"],
+  dialog.aw-cg-dialog button.aw-cg-device-filter[aria-pressed="true"] {
     background: Highlight;
     background-color: Highlight;
     color: HighlightText;
@@ -357,6 +429,7 @@ export interface AttachControlsGuideOptions {
   readonly win?: Window & typeof globalThis;
   readonly storage?: Pick<Storage, 'getItem'> | null;
   readonly initialMode?: ControlsInputMode;
+  readonly copyText?: (text: string) => Promise<void> | void;
 }
 
 export interface ControlsGuideHandle {
@@ -366,8 +439,12 @@ export interface ControlsGuideHandle {
   toggle(): boolean;
   getInputMode(): ControlsInputMode;
   setInputMode(mode: ControlsInputMode): void;
+  getDeviceFilter(): ControlsDeviceFilter;
+  setDeviceFilter(filter: ControlsDeviceFilter): void;
   getFilterQuery(): string;
   setFilterQuery(query: string): void;
+  getCheatSheetMarkdown(): string;
+  copyCheatSheet(): Promise<boolean>;
   getA11ySnapshot(): ControlsA11ySnapshot;
   stop(): void;
 }
@@ -392,9 +469,11 @@ export function attachControlsGuide(
   let manualModeLock = false;
   let hasLiveA11yEvent = false;
   let inputMode: ControlsInputMode = opts.initialMode ?? detectInitialInputMode(win);
+  let deviceFilter: ControlsDeviceFilter = 'all';
   let a11y: ControlsA11ySnapshot = readControlsA11ySnapshot(storage);
   let filterQuery = '';
   let returnFocusEl: HTMLElement | null = null;
+  let copyResetTimer: ReturnType<Window['setTimeout']> | null = null;
 
   let styleEl: HTMLStyleElement | null = null;
   let ownsStyleEl = false;
@@ -404,32 +483,42 @@ export function attachControlsGuide(
   let searchInputEl: HTMLInputElement | null = null;
   let searchCountEl: HTMLSpanElement | null = null;
   let searchClearBtn: HTMLButtonElement | null = null;
+  let copyStatusEl: HTMLSpanElement | null = null;
   let gridEl: HTMLDivElement | null = null;
   const modeBtns = new Map<ControlsInputMode, HTMLButtonElement>();
+  const deviceFilterBtns = new Map<ControlsDeviceFilter, HTMLButtonElement>();
+
+  function getFilteredResult() {
+    const allGroups = buildControlGroups(inputMode, a11y);
+    return filterControlGroups(allGroups, filterQuery, deviceFilter);
+  }
 
   function renderDialogContent(): void {
     if (!dialog || !gridEl || !a11yStatusEl || !doc) return;
     for (const [id, btn] of modeBtns) {
       btn.setAttribute('aria-pressed', id === inputMode ? 'true' : 'false');
     }
+    for (const [id, btn] of deviceFilterBtns) {
+      btn.setAttribute('aria-pressed', id === deviceFilter ? 'true' : 'false');
+    }
     const presetLabel = formatOneHandedPresetLabel(a11y.oneHandedPreset);
     const holdLabel = a11y.holdToToggleInput ? 'Toggle' : 'Hold';
     a11yStatusEl.textContent = `Preset: ${presetLabel} · Sprint/Survey: ${holdLabel}`;
 
-    const allGroups = buildControlGroups(inputMode, a11y);
-    const { groups, matchedRows, totalRows } = filterControlGroups(allGroups, filterQuery);
+    const { groups, matchedRows, totalRows } = getFilteredResult();
     const hasQuery = filterQuery.trim().length > 0;
+    const hasActiveFilter = hasQuery || deviceFilter !== 'all';
 
     if (searchInputEl && searchInputEl.value !== filterQuery) {
       searchInputEl.value = filterQuery;
     }
     if (searchCountEl) {
-      searchCountEl.textContent = hasQuery
+      searchCountEl.textContent = hasActiveFilter
         ? `Showing ${matchedRows} of ${totalRows} controls`
         : `${totalRows} controls`;
     }
     if (searchClearBtn) {
-      searchClearBtn.hidden = !hasQuery;
+      searchClearBtn.hidden = !hasActiveFilter;
     }
 
     gridEl.replaceChildren();
@@ -438,14 +527,18 @@ export function attachControlsGuide(
       empty.className = 'aw-cg-empty';
       empty.setAttribute('data-empty-filter', 'true');
       const msg = doc.createElement('span');
-      msg.textContent = `No controls match "${filterQuery.trim()}".`;
+      msg.textContent = hasQuery
+        ? `No controls match "${filterQuery.trim()}".`
+        : 'No controls match the selected device filter.';
       const resetBtn = doc.createElement('button');
       resetBtn.type = 'button';
       resetBtn.className = 'aw-cg-search-clear';
       resetBtn.textContent = 'Clear filter';
       resetBtn.addEventListener('click', () => {
         if (stopped) return;
-        setFilterQuery('');
+        deviceFilter = 'all';
+        filterQuery = '';
+        renderDialogContent();
         searchInputEl?.focus?.();
       });
       empty.appendChild(msg);
@@ -597,12 +690,58 @@ export function attachControlsGuide(
     searchClear.hidden = true;
     searchClear.addEventListener('click', () => {
       if (stopped) return;
-      setFilterQuery('');
+      deviceFilter = 'all';
+      filterQuery = '';
+      renderDialogContent();
       searchInput.focus();
     });
+
+    const deviceBar = doc.createElement('div');
+    deviceBar.className = 'aw-cg-device-bar';
+    const deviceFiltersWrap = doc.createElement('div');
+    deviceFiltersWrap.className = 'aw-cg-device-filters';
+    deviceFiltersWrap.setAttribute('role', 'group');
+    deviceFiltersWrap.setAttribute('aria-label', 'Filter controls by input device');
+    for (const f of CONTROLS_DEVICE_FILTERS) {
+      const btn = doc.createElement('button');
+      btn.type = 'button';
+      btn.className = 'aw-cg-device-filter';
+      btn.setAttribute('data-device-filter', f.id);
+      btn.setAttribute('aria-pressed', f.id === deviceFilter ? 'true' : 'false');
+      btn.textContent = f.label;
+      btn.addEventListener('click', () => {
+        if (stopped) return;
+        setDeviceFilter(f.id);
+      });
+      deviceFilterBtns.set(f.id, btn);
+      deviceFiltersWrap.appendChild(btn);
+    }
+
+    const copyWrap = doc.createElement('div');
+    copyWrap.className = 'aw-cg-copy-wrap';
+    const copyBtn = doc.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'aw-cg-copy-btn';
+    copyBtn.setAttribute('data-action', 'copy-cheat-sheet');
+    copyBtn.textContent = 'Copy Cheat Sheet';
+    copyBtn.addEventListener('click', () => {
+      if (!stopped) void copyCheatSheet();
+    });
+    const copyStatus = doc.createElement('span');
+    copyStatus.className = 'aw-cg-copy-status';
+    copyStatus.setAttribute('data-cg-copy-status', '');
+    copyStatus.setAttribute('role', 'status');
+    copyStatus.setAttribute('aria-live', 'polite');
+    copyWrap.appendChild(copyBtn);
+    copyWrap.appendChild(copyStatus);
+
+    deviceBar.appendChild(deviceFiltersWrap);
+    deviceBar.appendChild(copyWrap);
+
     searchBar.appendChild(searchInput);
     searchBar.appendChild(searchCount);
     searchBar.appendChild(searchClear);
+    searchBar.appendChild(deviceBar);
 
     const grid = doc.createElement('div');
     grid.className = 'aw-cg-grid';
@@ -654,6 +793,7 @@ export function attachControlsGuide(
     searchInputEl = searchInput;
     searchCountEl = searchCount;
     searchClearBtn = searchClear;
+    copyStatusEl = copyStatus;
     gridEl = grid;
     renderDialogContent();
   }
@@ -677,6 +817,7 @@ export function attachControlsGuide(
       filterQuery = '';
       if (searchInputEl) searchInputEl.value = '';
     }
+    deviceFilter = 'all';
     triggerBtn?.setAttribute('aria-expanded', 'false');
     restoreFocusIfVisible();
   }
@@ -745,12 +886,93 @@ export function attachControlsGuide(
     renderDialogContent();
   }
 
+  function setDeviceFilter(filter: ControlsDeviceFilter): void {
+    if (stopped || filter === deviceFilter) return;
+    deviceFilter = filter;
+    renderDialogContent();
+  }
+
   function setFilterQuery(query: string): void {
     if (stopped) return;
     const next = typeof query === 'string' ? query : '';
     if (next === filterQuery) return;
     filterQuery = next;
     renderDialogContent();
+  }
+
+  function getCheatSheetMarkdown(): string {
+    const { groups } = getFilteredResult();
+    return formatControlsMarkdownCheatSheet(groups, {
+      mode: inputMode,
+      a11y,
+      deviceFilter,
+      query: filterQuery,
+    });
+  }
+
+  async function writeClipboardText(text: string): Promise<boolean> {
+    if (opts.copyText) {
+      try {
+        await opts.copyText(text);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    try {
+      const clip = win?.navigator?.clipboard;
+      if (clip && typeof clip.writeText === 'function') {
+        await clip.writeText(text);
+        return true;
+      }
+    } catch {
+      // Fall through to execCommand('copy') fallback below.
+    }
+    if (doc?.body && typeof doc.execCommand === 'function') {
+      const ta = doc.createElement('textarea');
+      try {
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.setAttribute('aria-hidden', 'true');
+        if (ta.style) {
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          ta.style.pointerEvents = 'none';
+        }
+        doc.body.appendChild(ta);
+        ta.select?.();
+        return Boolean(doc.execCommand('copy'));
+      } catch {
+        return false;
+      } finally {
+        ta.remove();
+      }
+    }
+    return false;
+  }
+
+  function setCopyStatus(msg: string): void {
+    if (!copyStatusEl) return;
+    copyStatusEl.textContent = msg;
+    if (copyResetTimer !== null && typeof win?.clearTimeout === 'function') {
+      win.clearTimeout(copyResetTimer);
+      copyResetTimer = null;
+    }
+    if (msg && typeof win?.setTimeout === 'function') {
+      copyResetTimer = win.setTimeout(() => {
+        copyResetTimer = null;
+        if (!stopped && copyStatusEl) copyStatusEl.textContent = '';
+      }, 2500);
+    }
+  }
+
+  async function copyCheatSheet(): Promise<boolean> {
+    if (stopped) return false;
+    const md = getCheatSheetMarkdown();
+    const copied = await writeClipboardText(md);
+    if (stopped) return false;
+    setCopyStatus(copied ? 'Copied Markdown cheat sheet' : 'Copy unavailable');
+    return copied;
   }
 
   // Guarded document view excluding our own `<dialog>` while still letting shared
@@ -873,12 +1095,20 @@ export function attachControlsGuide(
     toggle,
     getInputMode: () => inputMode,
     setInputMode,
+    getDeviceFilter: () => deviceFilter,
+    setDeviceFilter,
     getFilterQuery: () => filterQuery,
     setFilterQuery,
+    getCheatSheetMarkdown,
+    copyCheatSheet,
     getA11ySnapshot: () => ({ ...a11y }),
     stop() {
       if (stopped) return;
       stopped = true;
+      if (copyResetTimer !== null && typeof win?.clearTimeout === 'function') {
+        win.clearTimeout(copyResetTimer);
+        copyResetTimer = null;
+      }
       close();
       win?.removeEventListener('keydown', onKeyDown, true);
       win?.removeEventListener('pointerdown', onPointerDown);
@@ -897,8 +1127,10 @@ export function attachControlsGuide(
       searchInputEl = null;
       searchCountEl = null;
       searchClearBtn = null;
+      copyStatusEl = null;
       gridEl = null;
       modeBtns.clear();
+      deviceFilterBtns.clear();
       returnFocusEl = null;
     },
   };
