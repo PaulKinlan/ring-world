@@ -1,6 +1,7 @@
 // Fail-safe private per-ring modular building structure store (`?flags=building`, #1382).
 import {
   BUILDING_MAX_PARTS,
+  BUILDING_PART_KIND_ID,
   BUILDING_PART_KINDS,
   type BuildingPartKind,
   type BuildingPartRecord,
@@ -40,16 +41,27 @@ function sanitizePart(raw: unknown): BuildingPartRecord | null {
   const h = finiteOr(p.h, Number.NaN);
   if (!Number.isFinite(ts0 + s + u + h)) return null;
 
+  const kind = r.kind as BuildingPartKind;
+  const rawId =
+    typeof r.id === 'number' && Number.isFinite(r.id) && r.id > 0
+      ? Math.trunc(r.id)
+      : typeof r.id === 'string' && r.id.startsWith('bld:')
+        ? Number.parseInt(r.id.slice(4), 10) || 1
+        : 1;
+
   return {
-    id: typeof r.id === 'string' && r.id.length > 0 ? r.id.slice(0, 64) : 'part',
-    kind: r.kind as BuildingPartKind,
+    id: Math.max(1, rawId),
+    kind,
+    kindId: BUILDING_PART_KIND_ID[kind],
     pos: { ts0, s, u, h },
     yawRad: finiteOr(r.yawRad, 0),
     scaleX: Math.max(0.25, Math.min(8, finiteOr(r.scaleX, 1))),
     scaleY: Math.max(0.25, Math.min(8, finiteOr(r.scaleY, 1))),
     scaleZ: Math.max(0.25, Math.min(8, finiteOr(r.scaleZ, 1))),
+    enclosed: r.enclosed === true,
     patina: Math.max(0, Math.min(1, finiteOr(r.patina, 0))),
     seed: finiteOr(r.seed, 1) >>> 0 || 1,
+    createdTick: Math.max(0, Math.trunc(finiteOr(r.createdTick, 0))),
   };
 }
 

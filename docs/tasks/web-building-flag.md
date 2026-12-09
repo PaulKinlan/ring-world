@@ -29,7 +29,8 @@ Wire the Wave M4-C lazy feature flag (`?flags=building`) inside `apps/web/src/fl
 - From `@arcward/core` (existing, zero changes): `deltaPosS`, `floorMod`, `fromAbsS`, `RingPos`, `RingSpec`, `TILE_BASE_M`.
 - From `@arcward/ringspec` (existing): `ringKey`.
 - From `@arcward/obs` (existing): `obs.event` (low-frequency build/shelter transition events only; never per-tick or raw coordinates).
-- Local mirrors of Wave M4-C `#1370` (`sim-building`) & `ui-building` contracts in `apps/web/src/building/types.ts` until those PRs land on `main`.
+- From `@arcward/sim` (`#1370` `sim-building`): `BUILDING_FLAG`, `BUILDING_GRID_M`, `BUILDING_MAX_PARTS`, `BUILDING_PART_KIND_ID`, `BUILDING_PART_KINDS`, `BUILDING_SHELTER_RADIUS_M`, `BUILDING_STEP_H_M`, `BuildingPartInstanceBuffer`, `BuildingPartKind`, `BuildingPartRecord`, `BuildingShelterEvaluation`, `BuildingStateSnapshot`, `createBuildingInstanceBuffer`, `snapBuildingGridPos`.
+- From `@arcward/ui` (`#1383` `ui-building`): `BUILDING_ACTION_EVENT`, `BUILDING_HUD_EVENT`, `BUILDING_READY_EVENT`, `BuildingActionDetail`, `BuildingHudDetail`, `normalizeBuildingYawDeg`.
 - From `@arcward/perfkit` (existing devDep): `measureBudget`.
 
 ## Produces

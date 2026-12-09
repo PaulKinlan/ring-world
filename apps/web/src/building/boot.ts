@@ -1,13 +1,6 @@
 // Lazy-loaded `?flags=building` modular shelter snap-grid, enclosed-shelter detector,
 // SoA render-buffer packer, and per-ring storage bridge (docs/tasks/web-building-flag.md, #1382).
-import {
-  deltaPosS,
-  floorMod,
-  fromAbsS,
-  type RingPos,
-  type RingSpec,
-  TILE_BASE_M,
-} from '@arcward/core';
+import { deltaPosS, type RingPos, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
 import type { App, AppRingUpdate } from '../app.ts';
@@ -15,20 +8,21 @@ import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { type BuildingStore, createBrowserBuildingStore } from './store.ts';
 import {
   BUILDING_ACTION_EVENT,
-  BUILDING_GRID_M,
   BUILDING_HUD_EVENT,
   BUILDING_MAX_PARTS,
   BUILDING_PART_KIND_ID,
   BUILDING_READY_EVENT,
   BUILDING_RENDER_EVENT,
-  BUILDING_STEP_H_M,
   type BuildingActionDetail,
   type BuildingHudDetail,
   type BuildingPartInstanceBuffer,
   type BuildingPartKind,
   type BuildingPartRecord,
   type BuildingStateSnapshot,
+  createBuildingInstanceBuffer,
   type EnclosedShelterStatus,
+  normalizeBuildingYawDeg,
+  snapBuildingGridPos,
 } from './types.ts';
 
 const SHELTER_GROUP_RADIUS_M = 14;
@@ -66,47 +60,28 @@ export function shouldIgnoreBuildingHotkey(e: KeyboardEvent, doc: Document): boo
   return false;
 }
 
-function normalizeYawDeg(deg: number): number {
-  if (!Number.isFinite(deg)) return 0;
-  return ((Math.round(deg) % 360) + 360) % 360;
-}
-
-/** Snaps `(s, u, h)` onto `2.0 m` horizontal / `1.5 m` vertical ring-wrapping grid seamlessly across `s = 0`. */
+/** Snaps `(s, u, h)` onto `@arcward/sim`'s `2.0 m / 1.5 m` seam-safe grid and clamps across ring width. */
 export function snapBuildingPos(
   pos: RingPos,
   spec: Pick<RingSpec, 'circumferenceM' | 'widthM'>,
   snapEnabled = true,
 ): RingPos {
-  const C =
-    Number.isFinite(spec.circumferenceM) && spec.circumferenceM > 0 ? spec.circumferenceM : 1;
   const halfW = Number.isFinite(spec.widthM) && spec.widthM > 0 ? spec.widthM * 0.5 : 1e6;
-  const rawAbs = pos.ts0 * TILE_BASE_M + pos.s;
-  const snappedAbs = snapEnabled ? Math.round(rawAbs / BUILDING_GRID_M) * BUILDING_GRID_M : rawAbs;
-  const wrapped = fromAbsS(floorMod(snappedAbs, C), C);
-  const rawU = Number.isFinite(pos.u) ? pos.u : 0;
-  const snappedU = snapEnabled ? Math.round(rawU / BUILDING_GRID_M) * BUILDING_GRID_M : rawU;
-  const clampedU = Math.max(-halfW, Math.min(halfW, snappedU));
-  const rawH = Number.isFinite(pos.h) ? pos.h : 0;
-  const snappedH = snapEnabled ? Math.round(rawH / BUILDING_STEP_H_M) * BUILDING_STEP_H_M : rawH;
-  return { ts0: wrapped.ts0, s: wrapped.s, u: clampedU, h: snappedH };
-}
-
-function createInstanceBuffer(): BuildingPartInstanceBuffer {
+  if (!snapEnabled) {
+    const rawU = Number.isFinite(pos.u) ? pos.u : 0;
+    return {
+      ts0: pos.ts0,
+      s: pos.s,
+      u: Math.max(-halfW, Math.min(halfW, rawU)),
+      h: Number.isFinite(pos.h) ? pos.h : 0,
+    };
+  }
+  const snapped = snapBuildingGridPos(pos, spec.circumferenceM);
   return {
-    capacity: BUILDING_MAX_PARTS,
-    count: 0,
-    ts0: new Float64Array(BUILDING_MAX_PARTS),
-    s: new Float32Array(BUILDING_MAX_PARTS),
-    u: new Float64Array(BUILDING_MAX_PARTS),
-    h: new Float32Array(BUILDING_MAX_PARTS),
-    yawRad: new Float32Array(BUILDING_MAX_PARTS),
-    partKindId: new Uint8Array(BUILDING_MAX_PARTS),
-    scaleX: new Float32Array(BUILDING_MAX_PARTS),
-    scaleY: new Float32Array(BUILDING_MAX_PARTS),
-    scaleZ: new Float32Array(BUILDING_MAX_PARTS),
-    enclosed: new Uint8Array(BUILDING_MAX_PARTS),
-    patina: new Float32Array(BUILDING_MAX_PARTS),
-    seed: new Uint32Array(BUILDING_MAX_PARTS),
+    ts0: snapped.ts0,
+    s: snapped.s,
+    u: Math.max(-halfW, Math.min(halfW, snapped.u)),
+    h: snapped.h,
   };
 }
 
@@ -216,7 +191,7 @@ export function attachBuildingBridge(
   };
   let wasSheltered = false;
   let statusMessage = '';
-  const buffer = createInstanceBuffer();
+  const buffer = createBuildingInstanceBuffer(BUILDING_MAX_PARTS);
   let lastHud: BuildingHudDetail | null = null;
 
   function packNow(): BuildingPartInstanceBuffer {
@@ -320,18 +295,22 @@ export function attachBuildingBridge(
   function placePartAt(kind: BuildingPartKind, rawPos: RingPos, partYawDeg = yawDeg): boolean {
     if (stopped || !currentSpec || parts.length >= BUILDING_MAX_PARTS) return false;
     const snapped = snapBuildingPos(rawPos, currentSpec, snapEnabled);
-    const normDeg = normalizeYawDeg(partYawDeg);
+    const normDeg = normalizeBuildingYawDeg(partYawDeg);
     const seq = parts.length + 1;
+    const kindId = BUILDING_PART_KIND_ID[kind];
     const rec: BuildingPartRecord = {
-      id: `bld:${seq}`,
+      id: seq,
       kind,
+      kindId,
       pos: snapped,
       yawRad: normDeg * DEG_TO_RAD,
       scaleX: 1,
       scaleY: 1,
       scaleZ: 1,
+      enclosed: false,
       patina: 0,
-      seed: hashPartSeed(seq, BUILDING_PART_KIND_ID[kind], snapped.ts0, snapped.u),
+      seed: hashPartSeed(seq, kindId, snapped.ts0, snapped.u),
+      createdTick: 0,
     };
     parts.push(rec);
     statusMessage = `Placed ${kind}`;
@@ -391,12 +370,12 @@ export function attachBuildingBridge(
       recomputeAndPublish(false);
     } else if (detail.action === 'place-part') {
       selectedPart = detail.partKind;
-      yawDeg = normalizeYawDeg(detail.yawDeg);
+      yawDeg = normalizeBuildingYawDeg(detail.yawDeg);
       snapEnabled = detail.snapEnabled;
       const view = app.readCurrentView?.() ?? app.readLiveView?.();
       if (view) placePartAt(selectedPart, view.pos, yawDeg);
     } else if (detail.action === 'rotate-step') {
-      yawDeg = normalizeYawDeg(yawDeg + detail.deltaDeg);
+      yawDeg = normalizeBuildingYawDeg(yawDeg + detail.deltaDeg);
       recomputeAndPublish(false);
     } else if (detail.action === 'toggle-snap') {
       snapEnabled = detail.snapEnabled;
@@ -462,7 +441,7 @@ export function attachBuildingBridge(
           ringKey: currentKey,
           count: 0,
           enclosedShelter: shelter,
-          parts: createInstanceBuffer(),
+          parts: createBuildingInstanceBuffer(BUILDING_MAX_PARTS),
         });
       }
     },
