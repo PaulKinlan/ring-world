@@ -1,5 +1,71 @@
 // @arcward/sim: The local server: fixed tick, game clock, fly camera, player controller, survey.
 // Public entry point. Other packages may import only from here.
+export {
+  type CairnValidationContext,
+  cairnCapacityForKind,
+  cairnCooldownTicksForKind,
+  cairnVisibleRangeM,
+  computeCairnPatina,
+  RingCairnLog,
+  replayCairnOps,
+  validateCairnPlacement,
+} from './cairns/log.ts';
+export {
+  CAIRN_DIRECTIONS,
+  CAIRN_DISTANCES,
+  CAIRN_GLYPHS,
+  CAIRN_SUBJECTS,
+  type CairnDirection,
+  type CairnDistance,
+  type CairnGlyph,
+  type CairnPhrase,
+  type CairnSubject,
+  DEFAULT_CAIRN_PHRASE,
+  decodeCairnPhraseCode,
+  encodeCairnPhraseCode,
+  formatCairnPhrase,
+  isValidCairnPhrase,
+} from './cairns/phrases.ts';
+export {
+  cairnsEnabled,
+  exportWorldCairnSnapshot,
+  getWorldCairnLog,
+  importWorldCairnSnapshot,
+  listWorldCairns,
+  placeWorldCairn,
+  queryVisibleWorldCairns,
+  rechargeWorldCairn,
+  removeWorldCairn,
+  setWorldCairnSpawnAnchor,
+  setWorldCairnsFeatureSource,
+  stepCairns,
+} from './cairns/state.ts';
+export {
+  BEACON_VISIBLE_RANGE_M,
+  CAIRN_AUTHOR_LOCAL,
+  CAIRN_AUTO_RECHARGE_MIN_AGE_S,
+  CAIRN_BEACON_COOLDOWN_TICKS,
+  CAIRN_MAX_OP_HISTORY,
+  CAIRN_MAX_WATER_DEPTH_M,
+  CAIRN_RECHARGE_RADIUS_M,
+  CAIRN_SNAPSHOT_VERSION,
+  CAIRN_TRAIL_COOLDOWN_TICKS,
+  CAIRN_WEATHERING_WINDOW_S,
+  type CairnKind,
+  type CairnOp,
+  type CairnRecord,
+  type CairnRejectReason,
+  type CairnSnapshot,
+  MAX_BEACONS_PER_RING,
+  MAX_CAIRN_PLACE_REACH_M,
+  MAX_TRAIL_CAIRNS_PER_RING,
+  type PlaceCairnOutcome,
+  type PlaceCairnRequest,
+  PROTECTED_ZONE_RADIUS_M,
+  SIGNAL_CAIRNS_FLAG,
+  TRAIL_VISIBLE_RANGE_M,
+  type VisibleCairn,
+} from './cairns/types.ts';
 export { advanceClock, MAX_TIME_SCALE, setTime, setTimeScale } from './clock/clock.ts';
 export { applyLook, clampPitch, wrapAngle } from './core/look.ts';
 export { type LoopStep, MAX_CATCH_UP, TickLoop } from './core/loop.ts';
