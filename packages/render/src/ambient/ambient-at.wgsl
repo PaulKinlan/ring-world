@@ -35,32 +35,34 @@ fn upsampleAmbientPacked(
   // Align with csGtao's centerFull = gid.xy * 2 sample position ((gid + 0.25) / dims).
   let fCoord = uv * vec2<f32>(dims) - vec2<f32>(0.25);
   let base = vec2<i32>(floor(fCoord));
+  let x0 = clamp(base.x, 0, maxCoord.x);
+  let y0 = clamp(base.y, 0, maxCoord.y);
+  let x1 = clamp(base.x + 1, 0, maxCoord.x);
+  let y1 = clamp(base.y + 1, 0, maxCoord.y);
+  let s00 = unpack2x16float(textureLoad(packedTex, vec2<i32>(x0, y0), 0).r);
+  let s10 = unpack2x16float(textureLoad(packedTex, vec2<i32>(x1, y0), 0).r);
+  let s01 = unpack2x16float(textureLoad(packedTex, vec2<i32>(x0, y1), 0).r);
+  let s11 = unpack2x16float(textureLoad(packedTex, vec2<i32>(x1, y1), 0).r);
+
+  let ao4 = vec4<f32>(s00.x, s10.x, s01.x, s11.x);
+  let aoMin = min(min(ao4.x, ao4.y), min(ao4.z, ao4.w));
+  let aoMax = max(max(ao4.x, ao4.y), max(ao4.z, ao4.w));
+  if (aoMax - aoMin <= 5e-4) {
+    return clamp(s00.x, 0.0, 1.0);
+  }
+
   let frac = clamp(fCoord - vec2<f32>(base), vec2<f32>(0.0), vec2<f32>(1.0));
   let invSigma = 1.0 / max(0.15, linearDepthM * 0.06);
-
-  var sumAo: f32 = 0.0;
-  var sumW: f32 = 0.0;
-  let s00 = unpack2x16float(textureLoad(packedTex, clamp(base, vec2<i32>(0), maxCoord), 0).r);
-  let s10 = unpack2x16float(textureLoad(packedTex, clamp(base + vec2<i32>(1, 0), vec2<i32>(0), maxCoord), 0).r);
-  let s01 = unpack2x16float(textureLoad(packedTex, clamp(base + vec2<i32>(0, 1), vec2<i32>(0), maxCoord), 0).r);
-  let s11 = unpack2x16float(textureLoad(packedTex, clamp(base + vec2<i32>(1, 1), vec2<i32>(0), maxCoord), 0).r);
-
-  let d00 = abs(s00.y - linearDepthM) * invSigma;
-  let d10 = abs(s10.y - linearDepthM) * invSigma;
-  let d01 = abs(s01.y - linearDepthM) * invSigma;
-  let d11 = abs(s11.y - linearDepthM) * invSigma;
-
+  let d = abs(vec4<f32>(s00.y, s10.y, s01.y, s11.y) - linearDepthM) * invSigma;
   let fx = frac.x;
   let ifx = 1.0 - fx;
   let fy = frac.y;
   let ify = 1.0 - fy;
-  let w00 = ifx * ify * exp2(-d00 * d00 * 1.44269504);
-  let w10 = fx * ify * exp2(-d10 * d10 * 1.44269504);
-  let w01 = ifx * fy * exp2(-d01 * d01 * 1.44269504);
-  let w11 = fx * fy * exp2(-d11 * d11 * 1.44269504);
+  let bilin = vec4<f32>(ifx * ify, fx * ify, ifx * fy, fx * fy);
+  let w = bilin * exp2(-d * d * 1.44269504);
 
-  sumAo = s00.x * w00 + s10.x * w10 + s01.x * w01 + s11.x * w11;
-  sumW = w00 + w10 + w01 + w11;
+  let sumAo = dot(ao4, w);
+  let sumW = dot(w, vec4<f32>(1.0));
   return select(s00.x, clamp(sumAo / sumW, 0.0, 1.0), sumW > 1e-4);
 }
 
@@ -76,16 +78,32 @@ fn upsampleAmbientR8(
 ) -> f32 {
   let halfDims = textureDimensions(ambientTex);
   let maxHalf = vec2<i32>(halfDims) - vec2<i32>(1);
-  let maxFull = vec2<i32>(textureDimensions(depthTex)) - vec2<i32>(1);
   let fCoord = uv * vec2<f32>(halfDims) - vec2<f32>(0.25);
   let base = vec2<i32>(floor(fCoord));
+
+  let x0 = clamp(base.x, 0, maxHalf.x);
+  let y0 = clamp(base.y, 0, maxHalf.y);
+  let x1 = clamp(base.x + 1, 0, maxHalf.x);
+  let y1 = clamp(base.y + 1, 0, maxHalf.y);
+  let c00 = vec2<i32>(x0, y0);
+  let c10 = vec2<i32>(x1, y0);
+  let c01 = vec2<i32>(x0, y1);
+  let c11 = vec2<i32>(x1, y1);
+
+  let a00 = textureLoad(ambientTex, c00, 0).r;
+  let a10 = textureLoad(ambientTex, c10, 0).r;
+  let a01 = textureLoad(ambientTex, c01, 0).r;
+  let a11 = textureLoad(ambientTex, c11, 0).r;
+  let ao4 = vec4<f32>(a00, a10, a01, a11);
+  let aoMin = min(min(ao4.x, ao4.y), min(ao4.z, ao4.w));
+  let aoMax = max(max(ao4.x, ao4.y), max(ao4.z, ao4.w));
+  if (aoMax - aoMin <= 5e-4) {
+    return clamp(a00, 0.0, 1.0);
+  }
+
+  let maxFull = vec2<i32>(textureDimensions(depthTex)) - vec2<i32>(1);
   let frac = clamp(fCoord - vec2<f32>(base), vec2<f32>(0.0), vec2<f32>(1.0));
   let invSigma = 1.0 / max(0.15, linearDepthM * 0.06);
-
-  let c00 = clamp(base, vec2<i32>(0), maxHalf);
-  let c10 = clamp(base + vec2<i32>(1, 0), vec2<i32>(0), maxHalf);
-  let c01 = clamp(base + vec2<i32>(0, 1), vec2<i32>(0), maxHalf);
-  let c11 = clamp(base + vec2<i32>(1, 1), vec2<i32>(0), maxHalf);
 
   let d00 = textureLoad(depthTex, min(c00 * 2, maxFull), 0);
   let d10 = textureLoad(depthTex, min(c10 * 2, maxFull), 0);
@@ -97,26 +115,16 @@ fn upsampleAmbientR8(
   let z01 = select(1e30, nearM / d01, d01 > 0.0);
   let z11 = select(1e30, nearM / d11, d11 > 0.0);
 
-  let e00 = abs(z00 - linearDepthM) * invSigma;
-  let e10 = abs(z10 - linearDepthM) * invSigma;
-  let e01 = abs(z01 - linearDepthM) * invSigma;
-  let e11 = abs(z11 - linearDepthM) * invSigma;
-
+  let e = abs(vec4<f32>(z00, z10, z01, z11) - linearDepthM) * invSigma;
   let fx = frac.x;
   let ifx = 1.0 - fx;
   let fy = frac.y;
   let ify = 1.0 - fy;
-  let w00 = ifx * ify * exp2(-e00 * e00 * 1.44269504);
-  let w10 = fx * ify * exp2(-e10 * e10 * 1.44269504);
-  let w01 = ifx * fy * exp2(-e01 * e01 * 1.44269504);
-  let w11 = fx * fy * exp2(-e11 * e11 * 1.44269504);
+  let bilin = vec4<f32>(ifx * ify, fx * ify, ifx * fy, fx * fy);
+  let w = bilin * exp2(-e * e * 1.44269504);
 
-  let a00 = textureLoad(ambientTex, c00, 0).r;
-  let a10 = textureLoad(ambientTex, c10, 0).r;
-  let a01 = textureLoad(ambientTex, c01, 0).r;
-  let a11 = textureLoad(ambientTex, c11, 0).r;
-  let sumAo = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11;
-  let sumW = w00 + w10 + w01 + w11;
+  let sumAo = dot(ao4, w);
+  let sumW = dot(w, vec4<f32>(1.0));
   return select(a00, clamp(sumAo / sumW, 0.0, 1.0), sumW > 1e-4);
 }
 
