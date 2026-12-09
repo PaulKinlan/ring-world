@@ -62,8 +62,8 @@ describe('render worker', () => {
         worker.postMessage({ v: PROTOCOL_VERSION, type: 'resize', width: 160, height: 90, dpr: 1 });
         worker.postMessage({ v: PROTOCOL_VERSION, type: 'setRing', spec: debugRing() });
         const until = async (cond: () => boolean, ms: number) => {
-          const end = performance.now() + ms;
-          while (!cond() && performance.now() < end) await new Promise((r) => setTimeout(r, 20));
+          const end = Date.now() + ms;
+          while (!cond() && Date.now() < end) await new Promise((r) => setTimeout(r, 20));
         };
         await until(
           () => fromWorker.some((m) => m.type === 'firstFrame' || m.type === 'fatal'),

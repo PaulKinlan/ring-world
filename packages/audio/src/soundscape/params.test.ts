@@ -2,6 +2,7 @@ import { Worker } from 'node:worker_threads';
 import { SEQ_INDEX } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import {
+  computeCraftAirspeedFactor,
   computeHighAltitudeFactor,
   computeRimWallPan,
   computeRimWallProximity,
@@ -34,6 +35,13 @@ describe('soundscape params and shared seqlock', () => {
         daylight: 99,
         rimGain: 5,
         caveGain: -1,
+        foliageRustle: 2,
+        biomeChorus: -0.5,
+        waterfallProximity: Number.NaN,
+        waterfallPan: 5,
+        cliffEcho: 1.8,
+        craftAirspeed: -2,
+        biomeGain: 4,
         airDensity: Number.NaN,
         mono: true,
       },
@@ -49,8 +57,22 @@ describe('soundscape params and shared seqlock', () => {
     expect(out.daylight).toBe(1);
     expect(out.rimGain).toBe(2);
     expect(out.caveGain).toBe(0);
+    expect(out.foliageRustle).toBe(1);
+    expect(out.biomeChorus).toBe(0);
+    expect(out.waterfallProximity).toBe(0);
+    expect(out.waterfallPan).toBe(1);
+    expect(out.cliffEcho).toBe(1);
+    expect(out.craftAirspeed).toBe(0);
+    expect(out.biomeGain).toBe(2);
     expect(out.airDensity).toBe(DEFAULT_SOUNDSCAPE_PARAMS.airDensity);
     expect(out.mono).toBe(true);
+
+    expect(computeCraftAirspeedFactor(0)).toBe(0);
+    expect(computeCraftAirspeedFactor(25)).toBe(0);
+    expect(computeCraftAirspeedFactor(Number.NaN)).toBe(0);
+    expect(computeCraftAirspeedFactor(180)).toBeGreaterThan(0.2);
+    expect(computeCraftAirspeedFactor(180)).toBeLessThan(0.8);
+    expect(computeCraftAirspeedFactor(500)).toBe(1);
 
     mergeSoundscapeParams(out, { daylight: 0.25, rimProximity: 0.7 });
     expect(out.daylight).toBe(0.25);
@@ -157,6 +179,13 @@ describe('soundscape params and shared seqlock', () => {
       p.daylight = 0.125;
       p.rimGain = 1.5;
       p.caveGain = 1.25;
+      p.foliageRustle = 0.625;
+      p.biomeChorus = 0.5;
+      p.waterfallProximity = 0.75;
+      p.waterfallPan = -0.25;
+      p.cliffEcho = 0.375;
+      p.craftAirspeed = 0.875;
+      p.biomeGain = 1.5;
       p.mono = true;
       writeSoundscapeParams(views, p);
       expect(views.i32[SEQ_INDEX]).toBe(-0x80000000);
@@ -221,6 +250,13 @@ describe('soundscape params and shared seqlock', () => {
         f32[FLOAT_BASE + 16] = 1 - v;
         f32[FLOAT_BASE + 17] = 1 + v;
         f32[FLOAT_BASE + 18] = 2 - v;
+        f32[FLOAT_BASE + 19] = v;
+        f32[FLOAT_BASE + 20] = v;
+        f32[FLOAT_BASE + 21] = v;
+        f32[FLOAT_BASE + 22] = v * 2 - 1;
+        f32[FLOAT_BASE + 23] = v;
+        f32[FLOAT_BASE + 24] = v;
+        f32[FLOAT_BASE + 25] = 1 + v;
         Atomics.add(i32, 0, prevEven === -2 ? 3 : 1);
       };
       let k = 0;
@@ -265,7 +301,13 @@ describe('soundscape params and shared seqlock', () => {
             out.dripActivity !== v ||
             out.daylight !== 1 - v ||
             out.rimGain !== 1 + v ||
-            out.caveGain !== 2 - v
+            out.caveGain !== 2 - v ||
+            out.foliageRustle !== v ||
+            out.biomeChorus !== v ||
+            out.waterfallProximity !== v ||
+            out.cliffEcho !== v ||
+            out.craftAirspeed !== v ||
+            out.biomeGain !== 1 + v
           ) {
             torn++;
           }

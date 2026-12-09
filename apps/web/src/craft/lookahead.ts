@@ -1,0 +1,198 @@
+// Web/worker-side predictive focus & bounded prefetch coordinator for high-speed craft flight
+// (issue #1101, Refs #331). Strictly inert when `?flags=craft` is off, unmounted, or below cruise speed.
+import {
+  type CraftTelemetry,
+  floorMod,
+  type GenJob,
+  type GenResult,
+  type RingKey,
+  type TileKey,
+  tileKeyString,
+} from '@arcward/core';
+
+/** Horizontal speed (m/s) below which predictive focus shift stays exact 0. */
+export const WEB_CRAFT_LOOKAHEAD_MIN_SPEED_MPS = 25;
+/** Priority offset for craft forward-corridor prefetch jobs (below visible tiles, above inland water). */
+export const CRAFT_PREFETCH_JOB_PRIORITY = 18_000;
+/** Max concurrent forward-corridor prefetch jobs kept in flight at once. */
+export const CRAFT_PREFETCH_MAX_IN_FLIGHT = 8;
+/** Max new prefetch submissions dispatched in a single frame tick. */
+export const CRAFT_PREFETCH_MAX_PER_TICK = 4;
+
+export interface CraftPrefetchPool {
+  submit(job: GenJob, priority: number): { id: number; result: Promise<GenResult> };
+  cancel(id: number): void;
+}
+
+export interface CraftPrefetchRequest {
+  readonly key: TileKey;
+  readonly forwardM: number;
+}
+
+export interface CraftPrefetchStats {
+  readonly submitted: number;
+  readonly completed: number;
+  readonly cancelled: number;
+  readonly inFlight: number;
+}
+
+/**
+ * Computes a velocity-predicted spinward focus coordinate `s` in `[0, circumferenceM)` for
+ * streaming nearby water/waterfall province networks ahead of high-speed craft flight.
+ * Returns exact `currentS` when disabled, unmounted, idle, or given non-finite inputs.
+ */
+export function computePredictiveFocusS(
+  currentS: number,
+  telemetry: CraftTelemetry | null | undefined,
+  circumferenceM: number,
+  enabled: boolean,
+): number {
+  if (
+    !enabled ||
+    !telemetry ||
+    telemetry.tier === 'none' ||
+    !Number.isFinite(currentS) ||
+    !Number.isFinite(circumferenceM) ||
+    !(circumferenceM > 0)
+  ) {
+    return currentS;
+  }
+  const velS = Number.isFinite(telemetry.velS) ? telemetry.velS : 0;
+  const velU = Number.isFinite(telemetry.velU) ? telemetry.velU : 0;
+  const speed = Math.sqrt(velS * velS + velU * velU);
+  if (!Number.isFinite(speed) || speed < WEB_CRAFT_LOOKAHEAD_MIN_SPEED_MPS) {
+    return currentS;
+  }
+
+  const horizonS = telemetry.tier === 'ship' ? 6.0 : telemetry.tier === 'flycycle' ? 3.5 : 1.5;
+  const maxLeadM = Math.min(24_000, circumferenceM * 0.25);
+  const rawLead = velS * horizonS * (telemetry.boostActive ? 1.25 : 1.0);
+  const clampedLead = Math.max(-maxLeadM, Math.min(maxLeadM, rawLead));
+  return floorMod(currentS + clampedLead, circumferenceM);
+}
+
+interface PendingPrefetch {
+  readonly id: number;
+  readonly ringKey: RingKey;
+  cancelled: boolean;
+}
+
+/**
+ * Bounded, deduplicated forward-corridor tile prefetch scheduler for `?flags=craft`.
+ * Cancels stale in-flight prefetch jobs immediately on ring change, deactivation, or
+ * heading reversal so workers never waste cycles behind the craft.
+ */
+export class CraftPrefetchController {
+  readonly #inFlight = new Map<string, PendingPrefetch>();
+  readonly #completed = new Set<string>();
+  readonly #wantedScratch = new Set<string>();
+  #ringKey: RingKey | null = null;
+  #submitted = 0;
+  #completedCount = 0;
+  #cancelled = 0;
+
+  get stats(): CraftPrefetchStats {
+    return {
+      submitted: this.#submitted,
+      completed: this.#completedCount,
+      cancelled: this.#cancelled,
+      inFlight: this.#inFlight.size,
+    };
+  }
+
+  /** Cancels all in-flight prefetch jobs and clears resident tracking (e.g. on ring change or disable). */
+  reset(pool: CraftPrefetchPool | null): void {
+    for (const req of this.#inFlight.values()) {
+      req.cancelled = true;
+      pool?.cancel(req.id);
+      this.#cancelled++;
+    }
+    this.#inFlight.clear();
+    this.#completed.clear();
+    this.#ringKey = null;
+  }
+
+  /** Marks a tile as already resident (e.g. uploaded by TerrainPass) so prefetch skips it. */
+  markResident(ringKey: RingKey, key: TileKey): void {
+    if (this.#ringKey !== ringKey) return;
+    this.#completed.add(tileKeyString(key));
+  }
+
+  /**
+   * Synchronizes the desired forward-corridor tile list against `pool`, enforcing per-tick
+   * submission and concurrency caps while cancelling stale out-of-corridor jobs.
+   */
+  sync(
+    pool: CraftPrefetchPool | null,
+    ringKey: RingKey,
+    requests: readonly CraftPrefetchRequest[],
+    enabled: boolean,
+    onComplete?: (result: GenResult) => void,
+  ): number {
+    if (!enabled || !pool || requests.length === 0) {
+      if (this.#inFlight.size > 0) this.reset(pool);
+      return 0;
+    }
+
+    if (this.#ringKey !== ringKey) {
+      this.reset(pool);
+      this.#ringKey = ringKey;
+    }
+
+    this.#wantedScratch.clear();
+    for (let i = 0; i < requests.length; i++) {
+      const r = requests[i];
+      if (r) this.#wantedScratch.add(tileKeyString(r.key));
+    }
+
+    // Cancel any in-flight prefetch that fell outside the current forward corridor.
+    for (const [k, req] of this.#inFlight) {
+      if (!this.#wantedScratch.has(k)) {
+        req.cancelled = true;
+        pool.cancel(req.id);
+        this.#inFlight.delete(k);
+        this.#cancelled++;
+      }
+    }
+
+    let dispatched = 0;
+    for (
+      let i = 0;
+      i < requests.length &&
+      dispatched < CRAFT_PREFETCH_MAX_PER_TICK &&
+      this.#inFlight.size < CRAFT_PREFETCH_MAX_IN_FLIGHT;
+      i++
+    ) {
+      const req = requests[i];
+      if (!req) continue;
+      const k = tileKeyString(req.key);
+      if (this.#completed.has(k) || this.#inFlight.has(k)) continue;
+
+      const fwd = Number.isFinite(req.forwardM) ? Math.max(0, req.forwardM) : 0;
+      const priority = CRAFT_PREFETCH_JOB_PRIORITY + fwd * 0.01;
+      const submitted = pool.submit({ kind: 'genTile', ringKey, key: req.key }, priority);
+      const entry: PendingPrefetch = { id: submitted.id, ringKey, cancelled: false };
+      this.#inFlight.set(k, entry);
+      this.#submitted++;
+      dispatched++;
+
+      void submitted.result.then(
+        (res) => {
+          if (entry.cancelled || this.#ringKey !== entry.ringKey) return;
+          this.#inFlight.delete(k);
+          if (this.#completed.size >= 512) this.#completed.clear();
+          this.#completed.add(k);
+          this.#completedCount++;
+          onComplete?.(res);
+        },
+        () => {
+          if (this.#inFlight.get(k) === entry) {
+            this.#inFlight.delete(k);
+          }
+        },
+      );
+    }
+
+    return dispatched;
+  }
+}
