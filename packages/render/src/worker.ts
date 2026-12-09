@@ -40,6 +40,55 @@ export interface RenderWorkerHooks {
 
 const MAX_EARLY_MESSAGES = 64;
 
+/**
+ * Connects `HeroLandmarksPass` to `TerrainPass.sampleResidentHeight` when both are mounted in
+ * the same renderer pass list, preserving `syntheticHeightAt` for isolated unit/workbench runs
+ * that lack a `TerrainPass` (#3153).
+ */
+export function wireTerrainGroundSamplers(passes: readonly RenderPass[]): void {
+  let terrain: {
+    sampleResidentHeight(ts0: number, sOffsetM: number, uM: number): number | null;
+  } | null = null;
+  let heroLandmarks: {
+    setGroundSampler(
+      sampler:
+        | ((ring: RingSpec, ts0: number, sOffsetM: number, uM: number) => number | null)
+        | null,
+    ): void;
+  } | null = null;
+
+  for (let i = 0; i < passes.length; i++) {
+    const pass = passes[i];
+    if (!pass) continue;
+    if (
+      pass.name === 'terrain' &&
+      typeof (pass as { sampleResidentHeight?: unknown }).sampleResidentHeight === 'function'
+    ) {
+      terrain = pass as unknown as {
+        sampleResidentHeight(ts0: number, sOffsetM: number, uM: number): number | null;
+      };
+    } else if (
+      pass.name === 'hero-landmarks' &&
+      typeof (pass as { setGroundSampler?: unknown }).setGroundSampler === 'function'
+    ) {
+      heroLandmarks = pass as unknown as {
+        setGroundSampler(
+          sampler:
+            | ((ring: RingSpec, ts0: number, sOffsetM: number, uM: number) => number | null)
+            | null,
+        ): void;
+      };
+    }
+  }
+
+  if (terrain && heroLandmarks) {
+    const source = terrain;
+    heroLandmarks.setGroundSampler((_ring, ts0, sOffsetM, uM) =>
+      source.sampleResidentHeight(ts0, sOffsetM, uM),
+    );
+  }
+}
+
 function isCoalescableEarly(m: MainToRender): boolean {
   return (
     m.type === 'resize' ||
@@ -310,6 +359,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
         name: 'input',
         bytes: INPUT_SNAPSHOT_BYTES,
       });
+      const userOnPasses = hooks.onPasses;
       r = new Renderer({
         canvas: m.canvas,
         flags,
@@ -317,7 +367,10 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
         view,
         input,
         onFatal: (reason) => post({ v: PROTOCOL_VERSION, type: 'fatal', reason }),
-        ...(hooks.onPasses ? { onPasses: hooks.onPasses } : {}),
+        onPasses: (passes, ring) => {
+          wireTerrainGroundSamplers(passes);
+          userOnPasses?.(passes, ring);
+        },
       });
       // The game's light: star, shadow squares, orbit or artificial light from @arcward/light,
       // as in the sky and atmosphere workbenches. Without it every pass saw a fixed overhead

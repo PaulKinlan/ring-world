@@ -1,6 +1,6 @@
 // Auto-discovered instanced 3D hero landmark & dusk waypoint beacon pass
 // (`?flags=hero-landmarks`, order 234). Coalesces into `ctx.sharedColorPass` when available
-// (zero extra render passes), supports both open Ringworlds and O'Neill Cylinders, keeps true
+// (zero extra render passes), supports both open rings and O'Neill Cylinders, keeps true
 // physical monument scale across the full 4.5 km range (IGN dither fade in outer 3.5..4.5 km,
 // zero scale shrinking), and allocates zero heap objects per frame in `encode()`.
 import {

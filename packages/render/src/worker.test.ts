@@ -1,7 +1,8 @@
-import { PROTOCOL_VERSION, type WorkerScope } from '@arcward/core';
+import { PROTOCOL_VERSION, type RenderPass, type RingSpec, type WorkerScope } from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
+import { debugRing } from './debug/ring.ts';
 import { Renderer } from './frame/renderer.ts';
-import { startRenderWorker } from './worker.ts';
+import { startRenderWorker, wireTerrainGroundSamplers } from './worker.ts';
 
 function makeFakeScope() {
   const listeners = new Map<string, Set<(ev: unknown) => void>>();
@@ -480,5 +481,42 @@ describe('startRenderWorker lifecycle and double-init guards (#724)', () => {
       obsCh.port1.close();
       obsCh.port2.close();
     }
+  });
+
+  it('wires HeroLandmarksPass.setGroundSampler to TerrainPass.sampleResidentHeight when both exist (#3153)', () => {
+    const ring = debugRing();
+    let injected: ((r: RingSpec, ts0: number, s: number, u: number) => number | null) | null = null;
+    const terrainMock = {
+      name: 'terrain',
+      sampleResidentHeight: vi.fn((ts0: number, s: number, u: number) =>
+        ts0 === 2 ? 142.5 + s + u : null,
+      ),
+    };
+    const heroMock = {
+      name: 'hero-landmarks',
+      setGroundSampler: vi.fn(
+        (fn: ((r: RingSpec, ts0: number, s: number, u: number) => number | null) | null) => {
+          injected = fn;
+        },
+      ),
+    };
+
+    // Standalone HeroLandmarksPass without TerrainPass leaves its default sampler untouched.
+    wireTerrainGroundSamplers([heroMock as unknown as RenderPass]);
+    expect(heroMock.setGroundSampler).not.toHaveBeenCalled();
+
+    // When both passes are mounted, HeroLandmarksPass delegates directly to TerrainPass.sampleResidentHeight.
+    wireTerrainGroundSamplers([
+      terrainMock as unknown as RenderPass,
+      heroMock as unknown as RenderPass,
+    ]);
+    expect(heroMock.setGroundSampler).toHaveBeenCalledTimes(1);
+    expect(injected).not.toBeNull();
+    if (!injected) throw new Error('expected wired ground sampler');
+    const fn = injected as (r: RingSpec, ts0: number, s: number, u: number) => number | null;
+    expect(fn(ring, 2, 10, 5)).toBe(157.5);
+    expect(fn(ring, 99, 10, 5)).toBeNull();
+    expect(terrainMock.sampleResidentHeight).toHaveBeenCalledWith(2, 10, 5);
+    expect(terrainMock.sampleResidentHeight).toHaveBeenCalledWith(99, 10, 5);
   });
 });

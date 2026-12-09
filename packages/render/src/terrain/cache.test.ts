@@ -893,9 +893,7 @@ describe('terrain water surface baking (bakeTerrainLayer)', () => {
       expect(() => cache.uploadLayer(1.5, t0)).toThrow(RangeError);
       cache.destroy();
     } finally {
-      (
-        globalThis as { GPUTextureUsage?: { TEXTURE_BINDING: number; COPY_DST: number } }
-      ).GPUTextureUsage = origTexUsage;
+      (globalThis as { GPUTextureUsage?: unknown }).GPUTextureUsage = origTexUsage;
     }
 
     // NaN heights clamp to finite zero slopes instead of encoding half-NaN.
@@ -1080,9 +1078,65 @@ describe('terrain water surface baking (bakeTerrainLayer)', () => {
       expect(destroyed).toContain('terrain heights#3');
       expect(destroyed).toHaveLength(12);
     } finally {
-      (
-        globalThis as { GPUTextureUsage?: { TEXTURE_BINDING: number; COPY_DST: number } }
-      ).GPUTextureUsage = origTexUsage;
+      (globalThis as { GPUTextureUsage?: unknown }).GPUTextureUsage = origTexUsage;
+    }
+  });
+
+  it('caches and bilinearly interpolates uploaded CPU terrain heights and resets on clear/reconfigure/destroy (#3153)', () => {
+    const origTexUsage = (globalThis as { GPUTextureUsage?: unknown }).GPUTextureUsage;
+    (
+      globalThis as { GPUTextureUsage: { TEXTURE_BINDING: number; COPY_DST: number } }
+    ).GPUTextureUsage = {
+      TEXTURE_BINDING: 4,
+      COPY_DST: 2,
+    };
+    try {
+      const mockDevice = {
+        limits: { maxTextureArrayLayers: 16 },
+        queue: { writeTexture: () => {} },
+        createTexture: () => ({ createView: () => ({}), destroy: () => {} }),
+      } as unknown as GPUDevice;
+      const cache = new GpuTileCache(mockDevice, { capacity: 4, uploadBytesPerFrame: 1024 });
+
+      // Before upload, every layer returns null cleanly.
+      expect(cache.sampleLayerHeight(0, 0.5, 0.5)).toBeNull();
+      expect(cache.sampleLayerHeight(-1, 0.5, 0.5)).toBeNull();
+      expect(cache.sampleLayerHeight(4, 0.5, 0.5)).toBeNull();
+
+      // Upload a sloped tile h(ix, iy) = 10 + ix * 2 + iy * 4 across interior [1..65].
+      const tile = fakeTile({ level: 0, ts: 0, tu: 0 }, 'ring-1', 0);
+      for (let iy = 0; iy < TILE_HEIGHT_SAMPLES; iy++) {
+        for (let ix = 0; ix < TILE_HEIGHT_SAMPLES; ix++) {
+          tile.heights[iy * TILE_HEIGHT_SAMPLES + ix] = 10 + (ix - 1) * 2 + (iy - 1) * 4;
+        }
+      }
+      tile.minH = 10;
+      tile.maxH = 400;
+      const slot = cache.pool.allocate(tile, 1);
+      expect(slot).not.toBeNull();
+      if (!slot) throw new Error('expected allocated slot');
+      cache.uploadLayer(slot.layer, tile);
+
+      // Exact bilinear interpolation matching terrain.wgsl (1..65 interior grid):
+      // normS = 0.25 -> gx = 17 -> ix = 16; normU = 0.5 -> gy = 33 -> iy = 32 -> 10 + 16*2 + 32*4 = 170
+      expect(cache.sampleLayerHeight(slot.layer, 0.25, 0.5)).toBeCloseTo(170, 4);
+      // Fractional midpoint sample (normS = 0.5 / 64 -> x = 0.5, normU = 0.5 / 64 -> y = 0.5 -> 13.0)
+      expect(cache.sampleLayerHeight(slot.layer, 0.5 / 64, 0.5 / 64)).toBeCloseTo(13, 4);
+      expect(cache.sampleLayerHeight(slot.layer, Number.NaN, 0.5)).toBeNull();
+
+      cache.clear();
+      expect(cache.sampleLayerHeight(slot.layer, 0.25, 0.5)).toBeNull();
+
+      cache.uploadLayer(0, tile);
+      expect(cache.sampleLayerHeight(0, 0.25, 0.5)).toBeCloseTo(170, 4);
+      cache.reconfigure({ capacity: 8, uploadBytesPerFrame: 1024 });
+      expect(cache.sampleLayerHeight(0, 0.25, 0.5)).toBeNull();
+
+      cache.uploadLayer(0, tile);
+      cache.destroy();
+      expect(cache.sampleLayerHeight(0, 0.25, 0.5)).toBeNull();
+    } finally {
+      (globalThis as { GPUTextureUsage?: unknown }).GPUTextureUsage = origTexUsage;
     }
   });
 });

@@ -31,6 +31,7 @@ import {
 } from './materials.ts';
 
 export const WATER_LEVEL_M = 0;
+const LAYER_HEIGHT_FLOATS = TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES;
 
 /** Conservative per-layer tile specialization flags baked once at tile upload time. */
 export const TILE_LAYER_FLAG_SLOPE_20 = 1 << 0;
@@ -1442,6 +1443,8 @@ export class GpuTileCache {
   readonly #snowPaletteMask = new Uint8Array(MAX_TERRAIN_MATERIALS);
   #layerMetaFlags: Uint8Array;
   #layerMaxH: Float32Array;
+  #layerHeights: Float32Array;
+  #layerHasHeights: Uint8Array;
   #waterMatId = 0;
   #coastalFallbackId = 1;
   #preserveSeabed: boolean;
@@ -1463,6 +1466,8 @@ export class GpuTileCache {
     this.#pool = new TileLayerPool(capacity);
     this.#layerMetaFlags = new Uint8Array(capacity);
     this.#layerMaxH = new Float32Array(capacity);
+    this.#layerHeights = new Float32Array(capacity * LAYER_HEIGHT_FLOATS);
+    this.#layerHasHeights = new Uint8Array(capacity);
     this.#budget = new UploadBudget(config.uploadBytesPerFrame);
     const created = this.#createTextures(capacity);
     this.#heightTex = created.heightTex;
@@ -1575,6 +1580,8 @@ export class GpuTileCache {
     this.#pool = new TileLayerPool(cap);
     this.#layerMetaFlags = new Uint8Array(cap);
     this.#layerMaxH = new Float32Array(cap);
+    this.#layerHeights = new Float32Array(cap * LAYER_HEIGHT_FLOATS);
+    this.#layerHasHeights = new Uint8Array(cap);
     this.#heightTex = created.heightTex;
     this.#slopeTex = created.slopeTex;
     this.#materialTex = created.materialTex;
@@ -1607,6 +1614,17 @@ export class GpuTileCache {
       WATER_LEVEL_M,
     );
     this.#layerMaxH[layer] = data.maxH;
+    if (data.heights.length >= LAYER_HEIGHT_FLOATS) {
+      this.#layerHeights.set(
+        data.heights.length === LAYER_HEIGHT_FLOATS
+          ? data.heights
+          : data.heights.subarray(0, LAYER_HEIGHT_FLOATS),
+        layer * LAYER_HEIGHT_FLOATS,
+      );
+      this.#layerHasHeights[layer] = 1;
+    } else {
+      this.#layerHasHeights[layer] = 0;
+    }
     const uploadHeights = bakeTerrainLayer(
       data,
       this.#waterMatId,
@@ -1653,11 +1671,56 @@ export class GpuTileCache {
     );
   }
 
+  /**
+   * Bilinearly samples cached CPU terrain elevation (metres) inside `layer` at normalized
+   * tile coordinates `normS, normU in [0, 1]`, matching `terrain.wgsl`'s 67x67 texel grid.
+   * Returns `null` when the layer has not been uploaded or coordinates are non-finite.
+   */
+  sampleLayerHeight(layer: number, normS: number, normU: number): number | null {
+    if (
+      !Number.isInteger(layer) ||
+      layer < 0 ||
+      layer >= this.#pool.capacity ||
+      this.#layerHasHeights[layer] !== 1 ||
+      !Number.isFinite(normS) ||
+      !Number.isFinite(normU)
+    ) {
+      return null;
+    }
+    const cx = Math.max(1, Math.min(TILE_QUADS + 1, normS * TILE_QUADS + 1));
+    const cy = Math.max(1, Math.min(TILE_QUADS + 1, normU * TILE_QUADS + 1));
+    const ix0 = Math.min(TILE_QUADS, Math.floor(cx));
+    const iy0 = Math.min(TILE_QUADS, Math.floor(cy));
+    const bx = cx - ix0;
+    const by = cy - iy0;
+    const base = layer * LAYER_HEIGHT_FLOATS;
+    const row0 = base + iy0 * TILE_HEIGHT_SAMPLES;
+    const row1 = row0 + TILE_HEIGHT_SAMPLES;
+    const heights = this.#layerHeights;
+    const h00 = heights[row0 + ix0] as number;
+    const h10 = heights[row0 + ix0 + 1] as number;
+    const h01 = heights[row1 + ix0] as number;
+    const h11 = heights[row1 + ix0 + 1] as number;
+    if (
+      !Number.isFinite(h00) ||
+      !Number.isFinite(h10) ||
+      !Number.isFinite(h01) ||
+      !Number.isFinite(h11)
+    ) {
+      return null;
+    }
+    const h0 = h00 + (h10 - h00) * bx;
+    const h1 = h01 + (h11 - h01) * bx;
+    return h0 + (h1 - h0) * by;
+  }
+
   clear(): void {
     this.#pool.clear();
+    this.#layerHasHeights.fill(0);
   }
 
   destroy(): void {
+    this.#layerHasHeights.fill(0);
     if (!this.#destroyed) {
       this.#destroyed = true;
       try {
