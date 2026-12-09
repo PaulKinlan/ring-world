@@ -82,7 +82,7 @@ describe('MachDiamondsPass (WebGPU browser, ?flags=mach-diamonds)', () => {
     expect(enabledPasses(discovered, new Set([flag])).some((e) => e.id === 'mach-diamonds')).toBe(
       true,
     );
-    expect(MACH_DIAMONDS_PASS_ORDER).toBe(PASS_ORDER.clouds + 85);
+    expect(MACH_DIAMONDS_PASS_ORDER).toBe(PASS_ORDER.clouds + 115);
 
     const pass = createMachDiamondsPass() as MachDiamondsPass;
     pass.setTerrainSampler(flatGroundSampler);

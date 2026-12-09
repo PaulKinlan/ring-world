@@ -98,11 +98,11 @@ function makeFakeDevice(opts: { hasF16?: boolean; delayMs?: number } = {}) {
 }
 
 describe('MachDiamondsPass', () => {
-  it('auto-discovers behind ?flags=mach-diamonds at unused order 395 (PASS_ORDER.clouds + 85)', () => {
+  it('auto-discovers behind ?flags=mach-diamonds at unused order 425 (PASS_ORDER.clouds + 115)', () => {
     expect(MACH_DIAMONDS_FLAG).toBe('mach-diamonds');
     expect(flag).toBe('mach-diamonds');
-    expect(MACH_DIAMONDS_PASS_ORDER).toBe(PASS_ORDER.clouds + 85);
-    expect(MACH_DIAMONDS_PASS_ORDER).toBe(395);
+    expect(MACH_DIAMONDS_PASS_ORDER).toBe(PASS_ORDER.clouds + 115);
+    expect(MACH_DIAMONDS_PASS_ORDER).toBe(425);
 
     const discovered = discoverPasses();
     expect(enabledPasses(discovered, new Set()).some((p) => p.id === 'mach-diamonds')).toBe(false);

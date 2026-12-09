@@ -2,7 +2,7 @@
 
 **Tool / Model:** `player-controller` (`antigravity`, `gemini-flash-next`)
 **Branch:** `antigravity/feat-render-mach-diamond-plumes`
-**Flag & Pass Order:** `?flags=mach-diamonds`, `PASS_ORDER.clouds + 85 = 395` (`0` edits to `packages/core`, `packages/render/src/index.ts`, or `pnpm-lock.yaml`)
+**Flag & Pass Order:** `?flags=mach-diamonds`, `PASS_ORDER.clouds + 115 = 425` (`0` edits to `packages/core`, `packages/render/src/index.ts`, or `pnpm-lock.yaml`)
 
 ## Implementation
 

@@ -1,5 +1,5 @@
-// No Man's Sky Supersonic Shock-Diamond Afterburner Plumes (`?flags=mach-diamonds`,
-// order 395 = PASS_ORDER.clouds + 85).
+// Arcward Supersonic Shock-Diamond Afterburner Plumes (`?flags=mach-diamonds`,
+// order 425 = PASS_ORDER.clouds + 115).
 // Composed with conditional `f16`/`f32` aliases + FRAME_UNIFORMS_WGSL + CYLINDER_MATH_WGSL.
 // Single instanced draw (`draw(12, visible)`: full Prandtl-Meyer shock train + hot nozzle
 // Mach collar), premultiplied alpha (`one`, `one-minus-src-alpha`), `depthWriteEnabled: false`,

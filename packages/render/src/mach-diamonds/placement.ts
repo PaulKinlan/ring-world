@@ -1,8 +1,8 @@
 // Deterministic wrap-safe supersonic shock-diamond plume placement & zero-allocation
-// GPU instance packer (`?flags=mach-diamonds`, order 395 = PASS_ORDER.clouds + 85).
+// GPU instance packer (`?flags=mach-diamonds`, order 425 = PASS_ORDER.clouds + 115).
 //
 // Features:
-// - Models No Man's Sky supersonic starships & patrol flycycles with standing Prandtl-Meyer
+// - Models Arcward supersonic starships & patrol flycycles with standing Prandtl-Meyer
 //   shock-diamond afterburner plumes along orbital flight lanes around the ring.
 // - Salted `mixHashU32` PRNG (`0` bit-shift truncation on hashes, `0` unseeded randomness).
 // - Wrap-safe continuous flight along `circumferenceM` with warm-frame `0`-probe ground cache
@@ -27,10 +27,10 @@ import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 export const MACH_DIAMONDS_FLAG = 'mach-diamonds';
 
 /**
- * Unused pass order: `PASS_ORDER.clouds + 85` (`395`), strictly after `cloud-lightning` (`384`)
- * and `shadow-tugs` (`385`), and well before `PASS_ORDER.resolve` (`800`).
+ * Unused pass order: `PASS_ORDER.clouds + 115` (`425`), strictly after `dock-strobes` (`424`),
+ * and well before `PASS_ORDER.resolve` (`800`).
  */
-export const MACH_DIAMONDS_PASS_ORDER = PASS_ORDER.clouds + 85; // 395
+export const MACH_DIAMONDS_PASS_ORDER = PASS_ORDER.clouds + 115; // 425
 
 /** Longitudinal spacing between supersonic flight slots per lane (metres). */
 export const MACH_DIAMONDS_SLOT_S_M = 175;

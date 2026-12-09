@@ -1,5 +1,5 @@
-// No Man's Sky Supersonic Shock-Diamond Afterburner Plumes render pass
-// (`?flags=mach-diamonds`, order 395 = PASS_ORDER.clouds + 85).
+// Arcward Supersonic Shock-Diamond Afterburner Plumes render pass
+// (`?flags=mach-diamonds`, order 425 = PASS_ORDER.clouds + 115).
 // Auto-discovered by `packages/render/src/frame/passes.ts`.
 // Coalesces cleanly into depth-attached or `hasReadOnlyDepth` `ctx.sharedColorPass` with
 // HiFi-TAA-safe 5-arg `applySharedColorViewport`, premultiplied alpha (`one`, `one-minus-src-alpha`),
