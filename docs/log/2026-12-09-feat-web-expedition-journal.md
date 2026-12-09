@@ -14,7 +14,7 @@
    - 1-click Markdown Travelogue formatter exporting expedition metrics, unlocked milestones, and a deep-link URL.
    - Verified collision-free **`Alt+Shift+1`** (`Digit1`) hotkey guard explicitly ignoring bare `Digit1` ring-class switch, `Shift+1`, IME (`isComposing` / `keyCode === 229`), `repeat`, editable/Shadow DOM targets, open modals, and `.aw-clean`.
 3. **Zero-Overlap Accessible Mid-Left Trigger & Native `<dialog>` (`apps/web/src/expedition-journal/boot.ts`):**
-   - Trigger pill docked cleanly at `left: 14px; top: 50%; transform: translateY(-50%)` (guaranteed `0 px` overlap with `RING`, `shared-directory`/`field-guide`, `COMPASS`, `Share`/`PERFORMANCE`, `ring-minimap`, `soaring-hud`, `Walk|Fly`/`TIME`, `PRIVACY`, and all bottom-center pills).
+   - Trigger pill docked cleanly at `left: 14px; top: 224px` (guaranteed `0 px` overlap below `RING`, above `fast-travel` at `top: 50%` & `Walk|Fly`/`TIME`, and clear of `shared-directory`/`field-guide`, `COMPASS`, `Share`/`PERFORMANCE`, `ring-minimap`, `soaring-hud`, `PRIVACY`, and all bottom-center pills).
    - Native `<dialog>` with WCAG 2.2 AA (`>= 4.5:1`) contrast, zero `innerHTML`, `UNLOCKED`/`LOCKED` milestone text badges, 1-click **Copy Travelogue** (`aria-live="polite"`), **Reset Logbook**, capture-phase `Escape` yielding to any higher `<dialog open>` and restoring focus, `.aw-clean` hide, `prefers-reduced-motion`, ref-counted `<style>`, `pagehide` flush, and full idempotent `stop()`.
 
 ## Verification
