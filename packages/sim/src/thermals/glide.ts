@@ -46,28 +46,41 @@ function sanitisePosInPlace(pos: RingPos): void {
   if (!Number.isFinite(pos.h)) pos.h = 0;
 }
 
-function safeGroundHeight(ground: Ground, pos: Readonly<RingPos>): number {
-  if (!isFiniteRingPos(pos)) return 0;
-  const h = ground.heightAt(pos.ts0, pos.s, pos.u);
-  return Number.isFinite(h) ? h : 0;
+function safeGroundHeight(ground: Ground | null | undefined, pos: Readonly<RingPos>): number {
+  if (!ground || typeof ground.heightAt !== 'function' || !isFiniteRingPos(pos)) return 0;
+  try {
+    const h = ground.heightAt(pos.ts0, pos.s, pos.u);
+    return Number.isFinite(h) ? h : 0;
+  } catch {
+    return 0;
+  }
 }
 
-function safeWaterSurface(water: Water | null, pos: Readonly<RingPos>): number {
-  if (!water || !isFiniteRingPos(pos)) return Number.NEGATIVE_INFINITY;
-  const sample = water.waterAt(pos.ts0, pos.s, pos.u);
-  if (
-    isSurfaceWater(sample.kind) &&
-    Number.isFinite(sample.depthM) &&
-    sample.depthM > 0 &&
-    Number.isFinite(sample.surfaceM)
-  ) {
-    return sample.surfaceM;
+function safeWaterSurface(water: Water | null | undefined, pos: Readonly<RingPos>): number {
+  if (!water || typeof water.waterAt !== 'function' || !isFiniteRingPos(pos)) {
+    return Number.NEGATIVE_INFINITY;
+  }
+  try {
+    const sample = water.waterAt(pos.ts0, pos.s, pos.u);
+    if (
+      sample != null &&
+      isSurfaceWater(sample.kind) &&
+      Number.isFinite(sample.depthM) &&
+      sample.depthM > 0 &&
+      Number.isFinite(sample.surfaceM)
+    ) {
+      return sample.surfaceM;
+    }
+  } catch {
+    return Number.NEGATIVE_INFINITY;
   }
   return Number.NEGATIVE_INFINITY;
 }
 
-function isValidRing(ring: RingSpec): boolean {
+function isValidRing(ring: RingSpec | null | undefined): boolean {
   return (
+    ring != null &&
+    typeof ring === 'object' &&
     Number.isFinite(ring.circumferenceM) &&
     ring.circumferenceM > 0 &&
     Number.isFinite(ring.radiusM) &&
@@ -77,13 +90,18 @@ function isValidRing(ring: RingSpec): boolean {
   );
 }
 
+function safeAgl(posH: number, surfaceH: number): number {
+  const diff = posH - surfaceH;
+  return Number.isFinite(diff) ? Math.max(0, diff) : 0;
+}
+
 /** Creates a fresh `GliderState` anchored at `pos` (sanitised and wrapped onto the ring). */
 export function createGliderState(pos: RingPos, circumferenceM: number): GliderState {
   const clean: RingPos = {
-    ts0: safeFinite(pos.ts0),
-    s: safeFinite(pos.s),
-    u: safeFinite(pos.u),
-    h: safeFinite(pos.h),
+    ts0: safeFinite(pos?.ts0),
+    s: safeFinite(pos?.s),
+    u: safeFinite(pos?.u),
+    h: safeFinite(pos?.h),
   };
   if (Number.isFinite(circumferenceM) && circumferenceM > 0) {
     wrapPos(clean, circumferenceM);
@@ -122,6 +140,12 @@ export function stepThermalGlide(
   dtS: number,
   tuning: Readonly<ThermalTuning> = DEFAULT_THERMAL_TUNING,
 ): void {
+  if (!state || typeof state !== 'object' || !state.pos || typeof state.pos !== 'object') {
+    return;
+  }
+  const cfg = tuning ?? DEFAULT_THERMAL_TUNING;
+  const liftSample = thermal?.liftMps;
+  const dominantSource = thermal?.dominantSource ?? 'none';
   state.discontinuity = false;
   sanitisePosInPlace(state.pos);
   state.velS = clampVel(state.velS);
@@ -144,9 +168,9 @@ export function stepThermalGlide(
     state.effectiveG = -tdAH / STANDARD_GRAVITY_MPS2;
     const gH = safeGroundHeight(ground, state.pos);
     const wH = safeWaterSurface(water, state.pos);
-    state.altAglM = Math.max(0, state.pos.h - Math.max(gH, wH));
-    state.liftMps = safeFinite(thermal.liftMps);
-    state.dominantSource = thermal.dominantSource;
+    state.altAglM = safeAgl(state.pos.h, Math.max(gH, wH));
+    state.liftMps = safeFinite(liftSample);
+    state.dominantSource = dominantSource;
     state.airspeedMps = 0;
     state.rollRad = 0;
     return;
@@ -155,21 +179,21 @@ export function stepThermalGlide(
   const rho = airDensityAt(ring, state.pos.h);
   const rhoFactor = clamp(rho, 0, 1);
 
-  const yaw = safeFinite(controls.yaw);
+  const yaw = safeFinite(controls?.yaw);
   const cy = Math.cos(yaw);
   const sy = Math.sin(yaw);
-  const fwd = clamp(safeFinite(controls.forward), -1, 1);
-  const strafe = clamp(safeFinite(controls.strafe), -1, 1);
-  const windS = safeFinite(thermal.surgeS);
-  const windU = safeFinite(thermal.surgeU);
+  const fwd = clamp(safeFinite(controls?.forward), -1, 1);
+  const strafe = clamp(safeFinite(controls?.strafe), -1, 1);
+  const windS = safeFinite(thermal?.surgeS);
+  const windU = safeFinite(thermal?.surgeU);
 
   // Target airspeed in [gliderMinSpeedMps, gliderMaxSpeedMps] driven by forward/dive/flare trim.
-  const trim = clamp(fwd + (controls.dive ? 1 : 0) - (controls.flare ? 1 : 0), -1, 1);
-  const cruise = tuning.gliderCruiseSpeedMps;
+  const trim = clamp(fwd + (controls?.dive ? 1 : 0) - (controls?.flare ? 1 : 0), -1, 1);
+  const cruise = cfg.gliderCruiseSpeedMps;
   const targetAirspeed =
     trim >= 0
-      ? cruise + trim * (tuning.gliderMaxSpeedMps - cruise)
-      : cruise + trim * (cruise - tuning.gliderMinSpeedMps);
+      ? cruise + trim * (cfg.gliderMaxSpeedMps - cruise)
+      : cruise + trim * (cruise - cfg.gliderMinSpeedMps);
 
   // Current rotating-frame Coriolis & apparent gravity at current velocity.
   rotatingFrameAccel(ring.radiusM, omega, state.pos.h, state.velS, state.velH, rotScratch);
@@ -192,17 +216,13 @@ export function stepThermalGlide(
 
     // Polar sink rate (~10:1 L/D at cruise speed) scaled by apparent gravity ratio (unloads anti-spinward).
     const relAirspeed = Math.hypot(state.velS - windS, state.velU - windU);
-    const polarSpeed = clamp(relAirspeed, tuning.gliderMinSpeedMps, tuning.gliderMaxSpeedMps);
+    const polarSpeed = clamp(relAirspeed, cfg.gliderMinSpeedMps, cfg.gliderMaxSpeedMps);
     const speedRatio = polarSpeed / Math.max(1, cruise);
     const polarDrag = 0.5 * (speedRatio + 1 / Math.max(0.4, speedRatio));
     const weightRatio = Math.max(0.1, currentEffectiveG / gNom);
-    const stillSinkMps = (cruise / Math.max(1, tuning.gliderNominalLD)) * polarDrag * weightRatio;
+    const stillSinkMps = (cruise / Math.max(1, cfg.gliderNominalLD)) * polarDrag * weightRatio;
 
-    const liftMps = clamp(
-      safeFinite(thermal.liftMps),
-      tuning.minTotalLiftMps,
-      tuning.maxTotalLiftMps,
-    );
+    const liftMps = clamp(safeFinite(liftSample), cfg.minTotalLiftMps, cfg.maxTotalLiftMps);
     const targetVelH = liftMps - stillSinkMps;
     const vertBlend = 1 - Math.exp(-VERT_AERO_RATE_PER_S * rhoFactor * dtS);
     state.velH += (targetVelH - state.velH) * vertBlend;
@@ -220,8 +240,7 @@ export function stepThermalGlide(
 
   // Comfort-clamped visual roll (0.25x ceiling under reducedMotion).
   const maxRoll =
-    tuning.gliderMaxComfortRollRad *
-    (controls.reducedMotion ? tuning.gliderReducedMotionRollScale : 1);
+    cfg.gliderMaxComfortRollRad * (controls?.reducedMotion ? cfg.gliderReducedMotionRollScale : 1);
   const targetRoll = strafe * maxRoll;
   const rollBlend = 1 - Math.exp(-ROLL_SMOOTH_RATE_PER_S * dtS);
   state.rollRad = clamp(
@@ -259,16 +278,23 @@ export function stepThermalGlide(
   }
   wrapPos(toScratch, C);
 
-  const hit = ground.sweepCapsule(fromScratch, toScratch, CAPSULE_RADIUS_M, CAPSULE_HEIGHT_M);
-  const validHitPos = isFiniteRingPos(hit.pos);
-  const nextPos = validHitPos ? hit.pos : toScratch;
+  let hit: ReturnType<Ground['sweepCapsule']> | null = null;
+  if (ground && typeof ground.sweepCapsule === 'function') {
+    try {
+      hit = ground.sweepCapsule(fromScratch, toScratch, CAPSULE_RADIUS_M, CAPSULE_HEIGHT_M);
+    } catch {
+      hit = null;
+    }
+  }
+  const validHitPos = hit != null && isFiniteRingPos(hit.pos);
+  const nextPos = validHitPos && hit ? hit.pos : toScratch;
   wrapPos(nextPos, C);
 
   const groundH = safeGroundHeight(ground, nextPos);
   const waterSurf = safeWaterSurface(water, nextPos);
   const surfaceH = Math.max(groundH, waterSurf);
 
-  const hitGroundSweep = hit.hitNormal !== undefined && validHitPos && state.velH <= 0;
+  const hitGroundSweep = hit?.hitNormal !== undefined && validHitPos && state.velH <= 0;
   const touchedSurface = nextPos.h <= surfaceH + TOUCHDOWN_TOLERANCE_M && state.velH <= 0;
 
   if (hitGroundSweep || touchedSurface) {
@@ -284,12 +310,12 @@ export function stepThermalGlide(
     state.rollRad = 0;
     state.active = false;
     state.discontinuity = true;
-    state.altAglM = Math.max(0, state.pos.h - surfaceH);
+    state.altAglM = safeAgl(state.pos.h, surfaceH);
     rotatingFrameAccel(ring.radiusM, omega, state.pos.h, 0, 0, rotScratch);
     const tdAH = Number.isFinite(rotScratch.aH) ? rotScratch.aH : -gNom * STANDARD_GRAVITY_MPS2;
     state.effectiveG = -tdAH / STANDARD_GRAVITY_MPS2;
-    state.liftMps = safeFinite(thermal.liftMps);
-    state.dominantSource = thermal.dominantSource;
+    state.liftMps = safeFinite(liftSample);
+    state.dominantSource = dominantSource;
     return;
   }
 
@@ -304,7 +330,7 @@ export function stepThermalGlide(
   state.effectiveG = -finalAH / STANDARD_GRAVITY_MPS2;
   const finalAirspeed = Math.hypot(state.velS - windS, state.velU - windU);
   state.airspeedMps = Number.isFinite(finalAirspeed) ? finalAirspeed : 0;
-  state.altAglM = Math.max(0, state.pos.h - surfaceH);
-  state.liftMps = safeFinite(thermal.liftMps);
-  state.dominantSource = thermal.dominantSource;
+  state.altAglM = safeAgl(state.pos.h, surfaceH);
+  state.liftMps = safeFinite(liftSample);
+  state.dominantSource = dominantSource;
 }
