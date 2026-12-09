@@ -42,9 +42,14 @@ import groundcoverWgsl from './groundcover.wgsl?raw';
 import {
   BLADE_VERTEX_STRIDE_BYTES,
   buildClumpMesh,
+  buildRockMesh,
   type ClumpMeshData,
   clumpSliceForQuality,
+  ROCK_VERTEX_STRIDE_BYTES,
+  type RockMeshData,
+  rockSliceForQuality,
 } from './mesh.ts';
+import rockWgsl from './rock.wgsl?raw';
 import scatterWgsl from './scatter.wgsl?raw';
 import {
   packMaterialClassifiers,
@@ -63,6 +68,9 @@ export const flag = 'render-ground-cover';
 /** Max surviving clump instances compacted per frame (`65,536 * 48 B = 3.0 MB`). */
 const MAX_CLUMP_INSTANCES = 65_536;
 const CLUMP_INSTANCE_BYTES = 48;
+/** Max surviving rock/boulder instances compacted per frame (`8,192 * 48 B = 384 KB`). */
+const MAX_ROCK_INSTANCES = 8_192;
+const ROCK_INSTANCE_BYTES = 48;
 const INDIRECT_ARGS_BYTES = 20;
 
 const PARAMS_OFF_GRID_INFO = 0;
@@ -71,14 +79,14 @@ const PARAMS_OFF_GRID_DIMS = 8;
 const PARAMS_OFF_WORLD = 12;
 const PARAMS_OFF_CAM_FWD = 16;
 const PARAMS_OFF_TILES = 20;
-const PARAMS_OFF_MATERIALS = 56;
-const PARAMS_OFF_MAT_META = 88;
-const PARAMS_OFF_SPECIES = 92;
-const PARAMS_OFF_WIND = PARAMS_OFF_SPECIES + SPECIES_BLOCK_FLOATS; // 252
-const PARAMS_OFF_PREV_WIND = PARAMS_OFF_WIND + 4; // 256 (xyz: prev origin wind phases, w: prev windStrength)
-const PARAMS_OFF_WIND_ORIGIN = PARAMS_OFF_PREV_WIND + 4; // 260 (xy: wrapped world wind origin mod 1024 m)
-const PARAMS_FLOATS = PARAMS_OFF_WIND_ORIGIN + 4; // 264
-const PARAMS_BYTES = PARAMS_FLOATS * 4; // 1056
+const PARAMS_OFF_MATERIALS = PARAMS_OFF_TILES + 25 * 4; // 120 (5x5 tile window)
+const PARAMS_OFF_MAT_META = PARAMS_OFF_MATERIALS + 32; // 152
+const PARAMS_OFF_SPECIES = PARAMS_OFF_MAT_META + 4; // 156
+const PARAMS_OFF_WIND = PARAMS_OFF_SPECIES + SPECIES_BLOCK_FLOATS; // 316
+const PARAMS_OFF_PREV_WIND = PARAMS_OFF_WIND + 4; // 320 (xyz: prev origin wind phases, w: prev windStrength)
+const PARAMS_OFF_WIND_ORIGIN = PARAMS_OFF_PREV_WIND + 4; // 324 (xy: wrapped world wind origin mod 1024 m)
+const PARAMS_FLOATS = PARAMS_OFF_WIND_ORIGIN + 4; // 328
+const PARAMS_BYTES = PARAMS_FLOATS * 4; // 1312
 
 const WATER_LEVEL_M = 0;
 
@@ -88,15 +96,15 @@ const GC_PARAMS_WIND_HOOKED =
 const GC_POS_ANCHOR = '  @builtin(position) pos: vec4<f32>,';
 const GC_POS_INVARIANT = '  @invariant @builtin(position) pos: vec4<f32>,';
 const GC_WIND_ANCHOR = [
-  '  let wpS = bladeS + localS;',
-  '  let wpU = bladeU + localU;',
+  '  let dsCam = bladeCamS + localS;',
+  '  let duCam = bladeCamU + localU;',
   '  let wpH = groundH + slopeLift + localH;',
 ].join('\n');
 const GC_WIND_HOOKED = [
-  '  let windWorldSU = params.windOrigin.xy + vec2<f32>(bladeS, bladeU);',
+  '  let windWorldSU = (params.windOrigin.xy + frame.originToCamera.xy) + vec2<f32>(bladeCamS, bladeCamU);',
   '  let sharedWind = windBladeDisplacement(windWorldSU, bladeHeight, lv, 1.0, angleU, frame.wind);',
-  '  let wpS = bladeS + localS + sharedWind.x;',
-  '  let wpU = bladeU + localU + sharedWind.y;',
+  '  let dsCam = bladeCamS + localS + sharedWind.x;',
+  '  let duCam = bladeCamU + localU + sharedWind.y;',
   '  let wpH = groundH + slopeLift + localH + sharedWind.z;',
 ].join('\n');
 const GC_LIT_ANCHOR = '  let color = (alb * hemi + diffuse + translucent + spec) * ao;';
@@ -122,8 +130,8 @@ struct PrepassVOut {
 @vertex
 fn vsPrepass(in: VIn, @builtin(instance_index) instIdx: u32) -> PrepassVOut {
   let inst = clumps[instIdx];
-  let rootDs = inst.rootAndHeight.x;
-  let rootDu = inst.rootAndHeight.y;
+  let rootCamS = inst.rootAndHeight.x;
+  let rootCamU = inst.rootAndHeight.y;
   let groundH = inst.rootAndHeight.z;
   let cellHeightM = inst.rootAndHeight.w;
 
@@ -153,8 +161,10 @@ fn vsPrepass(in: VIn, @builtin(instance_index) instIdx: u32) -> PrepassVOut {
     facing.x * COS_09 - facing.y * SIN_09,
     facing.y * COS_09 + facing.x * SIN_09,
   ) * spreadR;
-  let bladeS = rootDs + rootOffset.x;
-  let bladeU = rootDu + rootOffset.y;
+  let bladeCamS = rootCamS + rootOffset.x;
+  let bladeCamU = rootCamU + rootOffset.y;
+  let bladeS = bladeCamS + frame.originToCamera.x;
+  let bladeU = bladeCamU + frame.originToCamera.y;
 
   let bladeHeight = cellHeightM * mix(0.68, 1.16, br1);
   let w = baseWidthM * (1.0 - lv * 0.88);
@@ -184,7 +194,7 @@ fn vsPrepass(in: VIn, @builtin(instance_index) instIdx: u32) -> PrepassVOut {
     pWindDisp = (0.24 + 0.22 * br0 + (pWave * 0.22 + pFlutter * 0.08) * pWindStr) * lv2 * bladeHeight;
 
     if (bladeHeight > 0.0) {
-      let windWorldSU = params.windOrigin.xy + vec2<f32>(bladeS, bladeU);
+      let windWorldSU = (params.windOrigin.xy + frame.originToCamera.xy) + vec2<f32>(bladeCamS, bladeCamU);
       let gcWindSample = windAt(windWorldSU, frame.wind);
       sharedWind = windBladeDisplacementFromSample(windWorldSU, bladeHeight, lv, 1.0, angleU, frame.wind, gcWindSample);
       let pFrameWind = vec4<f32>(frame.wind.xy, frame.wind.z, frame.wind.w - params.worldParams.w);
@@ -194,12 +204,10 @@ fn vsPrepass(in: VIn, @builtin(instance_index) instIdx: u32) -> PrepassVOut {
 
   let localS = baseLocalS + facing.x * windDisp;
   let localU = baseLocalU + facing.y * windDisp;
-  let wpS = bladeS + localS + sharedWind.x;
-  let wpU = bladeU + localU + sharedWind.y;
+  let dsCam = bladeCamS + localS + sharedWind.x;
+  let duCam = bladeCamU + localU + sharedWind.y;
   let wpH = groundH + slopeLift + localH + sharedWind.z;
 
-  let dsCam = wpS - frame.originToCamera.x;
-  let duCam = wpU - frame.originToCamera.y;
   let camH = frame.cameraRing.z;
   let R = max(1000.0, frame.ring.x);
   let theta = dsCam / R;
@@ -310,6 +318,17 @@ export function buildGroundCoverShaderWgsl(): string {
   );
 }
 
+/** Composes rock.wgsl with FrameUniforms, octahedral normals, ambientAt, and shadowAt hooks. */
+export function buildGroundCoverRockShaderWgsl(): string {
+  return composeWgsl(
+    FRAME_UNIFORMS_WGSL,
+    OCTAHEDRAL_WGSL,
+    ambientSampleWgsl(AMBIENT_BIND_GROUP),
+    shadowAtWgsl(1),
+    rockWgsl,
+  );
+}
+
 export interface GroundCoverPassOptions {
   /** Shared terrain texture/lookup source (from TerrainPass via #309 once wired). */
   terrainSource?: GroundCoverTerrainSource | null;
@@ -351,12 +370,15 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
   readonly #overrideSpecies: readonly GroundcoverSpecies[] | undefined;
   #speciesList: readonly GroundcoverSpecies[];
   readonly #meshData: ClumpMeshData;
+  readonly #rockMeshData: RockMeshData;
   readonly #paramsBuf = new ArrayBuffer(PARAMS_BYTES);
   readonly #paramsF32 = new Float32Array(this.#paramsBuf);
   readonly #paramsI32 = new Int32Array(this.#paramsBuf);
   readonly #paramsU32 = new Uint32Array(this.#paramsBuf);
   readonly #resetLowArgs = new Uint32Array(5);
   readonly #resetHighArgs = new Uint32Array(5);
+  readonly #resetRockLowArgs = new Uint32Array(5);
+  readonly #resetRockHighArgs = new Uint32Array(5);
   readonly #grid = createGridFrame();
   readonly #windowHeightBounds = new Float32Array(2);
   readonly #camPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
@@ -398,6 +420,9 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
   #renderPipeline: GPURenderPipeline | null = null;
   #renderPipelineEqual: GPURenderPipeline | null = null;
   #prepassPipeline: GPURenderPipeline | null = null;
+  #rockRenderPipeline: GPURenderPipeline | null = null;
+  #rockRenderPipelineEqual: GPURenderPipeline | null = null;
+  #rockPrepassPipeline: GPURenderPipeline | null = null;
   #preparedFrameSeq = -1;
   #preparedHasDraw = false;
   #preparedCells = 0;
@@ -406,6 +431,8 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
   #hasPrevWind = false;
   #renderLayout: GPUBindGroupLayout | null = null;
   #renderBindGroup: GPUBindGroup | null = null;
+  #rockRenderLayout: GPUBindGroupLayout | null = null;
+  #rockRenderBindGroup: GPUBindGroup | null = null;
   #shadows: ShadowResources | null = null;
   #ambient: AmbientResources | null = null;
 
@@ -415,9 +442,13 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
 
   #vertexBuffer: GPUBuffer | null = null;
   #indexBuffer: GPUBuffer | null = null;
+  #rockVertexBuffer: GPUBuffer | null = null;
+  #rockIndexBuffer: GPUBuffer | null = null;
   #paramsBuffer: GPUBuffer | null = null;
   #clumpBuffer: GPUBuffer | null = null;
   #indirectBuffer: GPUBuffer | null = null;
+  #rockBuffer: GPUBuffer | null = null;
+  #rockIndirectBuffer: GPUBuffer | null = null;
   #sampler: GPUSampler | null = null;
 
   #externalSource: GroundCoverTerrainSource | null;
@@ -465,6 +496,7 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
     this.#overrideSpecies = opts.species;
     this.#speciesList = resolveGroundCoverSpecies(opts.provinceStyleId, opts.species);
     this.#meshData = buildClumpMesh();
+    this.#rockMeshData = buildRockMesh();
 
     const lowSlice = clumpSliceForQuality(this.#meshData, 'low');
     this.#resetLowArgs[0] = lowSlice.indexCount;
@@ -473,6 +505,14 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
     const highSlice = clumpSliceForQuality(this.#meshData, 'high');
     this.#resetHighArgs[0] = highSlice.indexCount;
     this.#resetHighArgs[2] = highSlice.indexOffset;
+
+    const rockLowSlice = rockSliceForQuality(this.#rockMeshData, 'low');
+    this.#resetRockLowArgs[0] = rockLowSlice.indexCount;
+    this.#resetRockLowArgs[2] = rockLowSlice.indexOffset;
+
+    const rockHighSlice = rockSliceForQuality(this.#rockMeshData, 'high');
+    this.#resetRockHighArgs[0] = rockHighSlice.indexCount;
+    this.#resetRockHighArgs[2] = rockHighSlice.indexOffset;
 
     this.#packStaticUniforms();
   }
@@ -524,11 +564,28 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
    * workbench, never the frame loop.
    */
   async readClumpCount(): Promise<number> {
+    return this.#readIndirectInstanceCount(
+      this.#indirectBuffer,
+      'groundcover clump count readback',
+    );
+  }
+
+  /**
+   * Reads back how many procedural rocks/boulders the compute pass kept in the last submitted frame.
+   * Allocates and waits on the GPU: for tests and the workbench, never the frame loop.
+   */
+  async readRockCount(): Promise<number> {
+    return this.#readIndirectInstanceCount(
+      this.#rockIndirectBuffer,
+      'groundcover rock count readback',
+    );
+  }
+
+  async #readIndirectInstanceCount(indirect: GPUBuffer | null, label: string): Promise<number> {
     const device = this.#device;
-    const indirect = this.#indirectBuffer;
     if (!device || !indirect) return 0;
     const staging = device.createBuffer({
-      label: 'groundcover clump count readback',
+      label,
       size: 4,
       usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
     });
@@ -598,6 +655,22 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
       });
       device.queue.writeBuffer(this.#indexBuffer, 0, paddedIdx);
 
+      this.#rockVertexBuffer = device.createBuffer({
+        label: 'groundcover rock vertices',
+        size: this.#rockMeshData.vertices.byteLength,
+        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+      });
+      device.queue.writeBuffer(this.#rockVertexBuffer, 0, this.#rockMeshData.vertices);
+
+      const paddedRockIdx = new Uint16Array(Math.ceil(this.#rockMeshData.indices.length / 2) * 2);
+      paddedRockIdx.set(this.#rockMeshData.indices);
+      this.#rockIndexBuffer = device.createBuffer({
+        label: 'groundcover rock indices',
+        size: paddedRockIdx.byteLength,
+        usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+      });
+      device.queue.writeBuffer(this.#rockIndexBuffer, 0, paddedRockIdx);
+
       this.#paramsBuffer = device.createBuffer({
         label: 'groundcover params',
         size: PARAMS_BYTES,
@@ -612,6 +685,22 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
 
       this.#indirectBuffer = device.createBuffer({
         label: 'groundcover indirect args',
+        size: INDIRECT_ARGS_BYTES,
+        usage:
+          GPUBufferUsage.INDIRECT |
+          GPUBufferUsage.STORAGE |
+          GPUBufferUsage.COPY_DST |
+          GPUBufferUsage.COPY_SRC,
+      });
+
+      this.#rockBuffer = device.createBuffer({
+        label: 'groundcover surviving rocks',
+        size: MAX_ROCK_INSTANCES * ROCK_INSTANCE_BYTES,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      });
+
+      this.#rockIndirectBuffer = device.createBuffer({
+        label: 'groundcover rock indirect args',
         size: INDIRECT_ARGS_BYTES,
         usage:
           GPUBufferUsage.INDIRECT |
@@ -643,6 +732,8 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
           { binding: 5, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
           { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
           { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+          { binding: 8, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+          { binding: 9, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
         ],
       });
 
@@ -667,6 +758,22 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
         ],
       });
 
+      this.#rockRenderLayout = device.createBindGroupLayout({
+        label: 'groundcover rock render',
+        entries: [
+          {
+            binding: 0,
+            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 1,
+            visibility: GPUShaderStage.VERTEX,
+            buffer: { type: 'read-only-storage' },
+          },
+        ],
+      });
+
       const computeModule = device.createShaderModule({
         label: 'groundcover cull',
         code: `${FRAME_UNIFORMS_WGSL}\n${scatterWgsl}`,
@@ -674,6 +781,10 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
       const renderModule = device.createShaderModule({
         label: 'groundcover render',
         code: buildGroundCoverShaderWgsl(),
+      });
+      const rockRenderModule = device.createShaderModule({
+        label: 'groundcover rock render',
+        code: buildGroundCoverRockShaderWgsl(),
       });
       this.#shadows?.release();
       const shadows = ShadowResources.acquire(device);
@@ -685,6 +796,9 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
       const renderLayout = device.createPipelineLayout({
         bindGroupLayouts: [this.#renderLayout, shadows.layout, ambient.layout],
       });
+      const rockRenderLayout = device.createPipelineLayout({
+        bindGroupLayouts: [this.#rockRenderLayout, shadows.layout, ambient.layout],
+      });
       const vertexState: GPUVertexState = {
         module: renderModule,
         entryPoint: 'vs',
@@ -695,77 +809,153 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
           },
         ],
       };
+      const rockVertexState: GPUVertexState = {
+        module: rockRenderModule,
+        entryPoint: 'vsRock',
+        buffers: [
+          {
+            arrayStride: ROCK_VERTEX_STRIDE_BYTES,
+            attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x4' }],
+          },
+        ],
+      };
       const primitiveState: GPUPrimitiveState = {
         topology: 'triangle-list',
         cullMode: 'none',
         frontFace: 'cw',
       };
+      const rockPrimitiveState: GPUPrimitiveState = {
+        topology: 'triangle-list',
+        cullMode: 'back',
+        frontFace: 'cw',
+      };
 
-      const [computePipeline, renderPipeline, renderPipelineEqual, prepassPipeline] =
-        await Promise.all([
-          device.createComputePipelineAsync({
-            label: 'groundcover cull',
-            layout: device.createPipelineLayout({ bindGroupLayouts: [this.#computeLayout] }),
-            compute: { module: computeModule, entryPoint: 'cs' },
-          }),
-          device.createRenderPipelineAsync({
-            label: 'groundcover render',
-            layout: renderLayout,
-            vertex: vertexState,
-            fragment: {
-              module: renderModule,
-              entryPoint: 'fs',
-              targets: [{ format: 'rgba16float' }],
-            },
-            primitive: primitiveState,
-            depthStencil: {
-              format: 'depth32float',
-              depthWriteEnabled: true,
-              depthCompare: 'greater',
-            },
-          }),
-          device.createRenderPipelineAsync({
-            label: 'groundcover.equal',
-            layout: renderLayout,
-            vertex: vertexState,
-            fragment: {
-              module: renderModule,
-              entryPoint: 'fs',
-              targets: [{ format: 'rgba16float' }],
-            },
-            primitive: primitiveState,
-            depthStencil: {
-              format: 'depth32float',
-              depthWriteEnabled: false,
-              depthCompare: 'equal',
-            },
-          }),
-          device.createRenderPipelineAsync({
-            label: 'groundcover.prepass',
-            layout: renderLayout,
-            vertex: { ...vertexState, entryPoint: 'vsPrepass' },
-            fragment: {
-              module: renderModule,
-              entryPoint: 'fsPrepass',
-              targets: [
-                { format: RENDER_TARGETS.normalRoughness.format },
-                { format: RENDER_TARGETS.motion.format },
-              ],
-            },
-            primitive: primitiveState,
-            depthStencil: {
-              format: 'depth32float',
-              depthWriteEnabled: true,
-              depthCompare: 'greater',
-            },
-          }),
-        ]);
+      const [
+        computePipeline,
+        renderPipeline,
+        renderPipelineEqual,
+        prepassPipeline,
+        rockRenderPipeline,
+        rockRenderPipelineEqual,
+        rockPrepassPipeline,
+      ] = await Promise.all([
+        device.createComputePipelineAsync({
+          label: 'groundcover cull',
+          layout: device.createPipelineLayout({ bindGroupLayouts: [this.#computeLayout] }),
+          compute: { module: computeModule, entryPoint: 'cs' },
+        }),
+        device.createRenderPipelineAsync({
+          label: 'groundcover render',
+          layout: renderLayout,
+          vertex: vertexState,
+          fragment: {
+            module: renderModule,
+            entryPoint: 'fs',
+            targets: [{ format: 'rgba16float' }],
+          },
+          primitive: primitiveState,
+          depthStencil: {
+            format: 'depth32float',
+            depthWriteEnabled: true,
+            depthCompare: 'greater',
+          },
+        }),
+        device.createRenderPipelineAsync({
+          label: 'groundcover.equal',
+          layout: renderLayout,
+          vertex: vertexState,
+          fragment: {
+            module: renderModule,
+            entryPoint: 'fs',
+            targets: [{ format: 'rgba16float' }],
+          },
+          primitive: primitiveState,
+          depthStencil: {
+            format: 'depth32float',
+            depthWriteEnabled: false,
+            depthCompare: 'equal',
+          },
+        }),
+        device.createRenderPipelineAsync({
+          label: 'groundcover.prepass',
+          layout: renderLayout,
+          vertex: { ...vertexState, entryPoint: 'vsPrepass' },
+          fragment: {
+            module: renderModule,
+            entryPoint: 'fsPrepass',
+            targets: [
+              { format: RENDER_TARGETS.normalRoughness.format },
+              { format: RENDER_TARGETS.motion.format },
+            ],
+          },
+          primitive: primitiveState,
+          depthStencil: {
+            format: 'depth32float',
+            depthWriteEnabled: true,
+            depthCompare: 'greater',
+          },
+        }),
+        device.createRenderPipelineAsync({
+          label: 'groundcover rock render',
+          layout: rockRenderLayout,
+          vertex: rockVertexState,
+          fragment: {
+            module: rockRenderModule,
+            entryPoint: 'fsRock',
+            targets: [{ format: 'rgba16float' }],
+          },
+          primitive: rockPrimitiveState,
+          depthStencil: {
+            format: 'depth32float',
+            depthWriteEnabled: true,
+            depthCompare: 'greater',
+          },
+        }),
+        device.createRenderPipelineAsync({
+          label: 'groundcover rock.equal',
+          layout: rockRenderLayout,
+          vertex: rockVertexState,
+          fragment: {
+            module: rockRenderModule,
+            entryPoint: 'fsRock',
+            targets: [{ format: 'rgba16float' }],
+          },
+          primitive: rockPrimitiveState,
+          depthStencil: {
+            format: 'depth32float',
+            depthWriteEnabled: false,
+            depthCompare: 'equal',
+          },
+        }),
+        device.createRenderPipelineAsync({
+          label: 'groundcover rock.prepass',
+          layout: rockRenderLayout,
+          vertex: { ...rockVertexState, entryPoint: 'vsRockPrepass' },
+          fragment: {
+            module: rockRenderModule,
+            entryPoint: 'fsRockPrepass',
+            targets: [
+              { format: RENDER_TARGETS.normalRoughness.format },
+              { format: RENDER_TARGETS.motion.format },
+            ],
+          },
+          primitive: rockPrimitiveState,
+          depthStencil: {
+            format: 'depth32float',
+            depthWriteEnabled: true,
+            depthCompare: 'greater',
+          },
+        }),
+      ]);
 
       if (gen !== this.#initGen) return;
       this.#computePipeline = computePipeline;
       this.#renderPipeline = renderPipeline;
       this.#renderPipelineEqual = renderPipelineEqual;
       this.#prepassPipeline = prepassPipeline;
+      this.#rockRenderPipeline = rockRenderPipeline;
+      this.#rockRenderPipelineEqual = rockRenderPipelineEqual;
+      this.#rockPrepassPipeline = rockPrepassPipeline;
     } catch (err) {
       if (gen === this.#initGen) this.#destroyGpuResources();
       throw err;
@@ -834,6 +1024,22 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
     pass.setVertexBuffer(0, vertexBuffer);
     pass.setIndexBuffer(indexBuffer, 'uint16');
     pass.drawIndexedIndirect(indirectBuffer, 0);
+
+    if (
+      this.#rockPrepassPipeline &&
+      this.#rockRenderBindGroup &&
+      this.#rockVertexBuffer &&
+      this.#rockIndexBuffer &&
+      this.#rockIndirectBuffer
+    ) {
+      pass.setPipeline(this.#rockPrepassPipeline);
+      pass.setBindGroup(0, this.#rockRenderBindGroup);
+      pass.setBindGroup(1, shadows.bindGroup);
+      pass.setBindGroup(AMBIENT_BIND_GROUP, ambient.fallbackBindGroup);
+      pass.setVertexBuffer(0, this.#rockVertexBuffer);
+      pass.setIndexBuffer(this.#rockIndexBuffer, 'uint16');
+      pass.drawIndexedIndirect(this.#rockIndirectBuffer, 0);
+    }
   }
 
   encode(ctx: FrameContext): void {
@@ -880,6 +1086,23 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
       rpass.setVertexBuffer(0, vertexBuffer);
       rpass.setIndexBuffer(indexBuffer, 'uint16');
       rpass.drawIndexedIndirect(indirectBuffer, 0);
+
+      const rockPipe = useEqual ? this.#rockRenderPipelineEqual : this.#rockRenderPipeline;
+      if (
+        rockPipe &&
+        this.#rockRenderBindGroup &&
+        this.#rockVertexBuffer &&
+        this.#rockIndexBuffer &&
+        this.#rockIndirectBuffer
+      ) {
+        rpass.setPipeline(rockPipe);
+        rpass.setBindGroup(0, this.#rockRenderBindGroup);
+        rpass.setBindGroup(1, shadows.bindGroup);
+        rpass.setBindGroup(AMBIENT_BIND_GROUP, ambient.bindGroup);
+        rpass.setVertexBuffer(0, this.#rockVertexBuffer);
+        rpass.setIndexBuffer(this.#rockIndexBuffer, 'uint16');
+        rpass.drawIndexedIndirect(this.#rockIndirectBuffer, 0);
+      }
     } finally {
       rpass.end();
     }
@@ -1035,12 +1258,19 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
     f32[PARAMS_OFF_CAM_FWD + 3] = grid.coneCos;
 
     device.queue.writeBuffer(paramsBuffer, 0, this.#paramsBuf, 0, PARAMS_BYTES);
-    // Queue write executes before command buffer submission, resetting instanceCount = 0 with zero blit pass.
+    // Queue writes execute before command buffer submission, resetting instanceCount = 0 with zero blit pass.
     device.queue.writeBuffer(
       indirectBuffer,
       0,
       ctx.quality === 'high' ? this.#resetHighArgs : this.#resetLowArgs,
     );
+    if (this.#rockIndirectBuffer) {
+      device.queue.writeBuffer(
+        this.#rockIndirectBuffer,
+        0,
+        ctx.quality === 'high' ? this.#resetRockHighArgs : this.#resetRockLowArgs,
+      );
+    }
 
     this.#ensureBindGroups(device, ctx.frameUniforms, source);
     if (!this.#computeBindGroup || !this.#renderBindGroup) {
@@ -1074,24 +1304,37 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
     this.#vertexBuffer = null;
     this.#indexBuffer?.destroy();
     this.#indexBuffer = null;
+    this.#rockVertexBuffer?.destroy();
+    this.#rockVertexBuffer = null;
+    this.#rockIndexBuffer?.destroy();
+    this.#rockIndexBuffer = null;
     this.#paramsBuffer?.destroy();
     this.#paramsBuffer = null;
     this.#clumpBuffer?.destroy();
     this.#clumpBuffer = null;
     this.#indirectBuffer?.destroy();
     this.#indirectBuffer = null;
+    this.#rockBuffer?.destroy();
+    this.#rockBuffer = null;
+    this.#rockIndirectBuffer?.destroy();
+    this.#rockIndirectBuffer = null;
     this.#computePipeline = null;
     this.#renderPipeline = null;
     this.#renderPipelineEqual = null;
     this.#prepassPipeline = null;
+    this.#rockRenderPipeline = null;
+    this.#rockRenderPipelineEqual = null;
+    this.#rockPrepassPipeline = null;
     this.#hasPrevWind = false;
     this.#preparedFrameSeq = -1;
     this.#preparedHasDraw = false;
     this.#preparedCells = 0;
     this.#computeLayout = null;
     this.#renderLayout = null;
+    this.#rockRenderLayout = null;
     this.#computeBindGroup = null;
     this.#renderBindGroup = null;
+    this.#rockRenderBindGroup = null;
     this.#shadows?.release();
     this.#shadows = null;
     this.#ambient?.release();
@@ -1126,10 +1369,21 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
     frameUniforms: GPUBuffer,
     source: GroundCoverTerrainSource,
   ): void {
-    if (!this.#computeLayout || !this.#renderLayout || !this.#paramsBuffer || !this.#clumpBuffer) {
+    if (
+      !this.#computeLayout ||
+      !this.#renderLayout ||
+      !this.#rockRenderLayout ||
+      !this.#paramsBuffer ||
+      !this.#clumpBuffer ||
+      !this.#rockBuffer
+    ) {
       return;
     }
-    if (!this.#renderBindGroup || this.#boundUniforms !== frameUniforms) {
+    if (
+      !this.#renderBindGroup ||
+      !this.#rockRenderBindGroup ||
+      this.#boundUniforms !== frameUniforms
+    ) {
       this.#renderBindGroup = device.createBindGroup({
         label: 'groundcover render',
         layout: this.#renderLayout,
@@ -1137,6 +1391,14 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
           { binding: 0, resource: { buffer: frameUniforms } },
           { binding: 1, resource: { buffer: this.#paramsBuffer } },
           { binding: 2, resource: { buffer: this.#clumpBuffer } },
+        ],
+      });
+      this.#rockRenderBindGroup = device.createBindGroup({
+        label: 'groundcover rock render',
+        layout: this.#rockRenderLayout,
+        entries: [
+          { binding: 0, resource: { buffer: frameUniforms } },
+          { binding: 1, resource: { buffer: this.#rockBuffer } },
         ],
       });
     }
@@ -1148,7 +1410,7 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
     ) {
       return;
     }
-    if (!this.#indirectBuffer || !this.#sampler) return;
+    if (!this.#indirectBuffer || !this.#rockIndirectBuffer || !this.#sampler) return;
     this.#computeBindGroup = device.createBindGroup({
       label: 'groundcover cull',
       layout: this.#computeLayout,
@@ -1161,6 +1423,8 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
         { binding: 5, resource: this.#sampler },
         { binding: 6, resource: { buffer: this.#clumpBuffer } },
         { binding: 7, resource: { buffer: this.#indirectBuffer } },
+        { binding: 8, resource: { buffer: this.#rockBuffer } },
+        { binding: 9, resource: { buffer: this.#rockIndirectBuffer } },
       ],
     });
     this.#boundUniforms = frameUniforms;
@@ -1180,6 +1444,12 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
     this.#paramsU32[PARAMS_OFF_GRID_DIMS + 2] = this.#speciesCount >>> 0;
     this.#paramsU32[PARAMS_OFF_GRID_DIMS + 3] = Math.min(8, matSpec.materialCount) >>> 0;
     this.#paramsU32[PARAMS_OFF_MAT_META] = matSpec.waterId >>> 0;
+    this.#paramsU32[PARAMS_OFF_MAT_META + 3] =
+      ((matSpec.rockId & 0xff) |
+        ((matSpec.sandId & 0xff) << 8) |
+        ((matSpec.snowId & 0xff) << 16) |
+        ((matSpec.grassId & 0xff) << 24)) >>>
+      0;
 
     let maxP = 0;
     let maxAmp = 0;

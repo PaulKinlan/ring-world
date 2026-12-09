@@ -17,6 +17,7 @@ import {
   hashCell2D,
   hashToUnit,
   MAX_GROUNDCOVER_SPEED_MPS,
+  TILE_WINDOW_SIDE,
   wrapWorldCellS,
 } from './cell.ts';
 
@@ -63,9 +64,9 @@ describe('groundcover cell hash, invariance, fade, and density', () => {
       const relCellU = targetCellU - grid.tableTileTu * 128;
 
       expect(relCellS).toBeGreaterThanOrEqual(0);
-      expect(relCellS).toBeLessThan(3 * 128);
+      expect(relCellS).toBeLessThan(TILE_WINDOW_SIDE * 128);
       expect(relCellU).toBeGreaterThanOrEqual(0);
-      expect(relCellU).toBeLessThan(3 * 128);
+      expect(relCellU).toBeLessThan(TILE_WINDOW_SIDE * 128);
 
       const cs = floorMod(grid.tableWrapCellS + relCellS, CELL_WRAP_COUNT);
       const cu = floorMod(grid.tableWrapCellU + relCellU, CELL_WRAP_U_COUNT);
@@ -136,7 +137,7 @@ describe('groundcover cell hash, invariance, fade, and density', () => {
       expect(computeFadeFactor(range + 5, range)).toBe(0);
     }
     expect(GROUNDCOVER_RANGE_M.low).toBe(30);
-    expect(GROUNDCOVER_RANGE_M.high).toBe(60);
+    expect(GROUNDCOVER_RANGE_M.high).toBe(90);
   });
 
   it('matches each @arcward/content groundcover species density over a large uniform patch', () => {

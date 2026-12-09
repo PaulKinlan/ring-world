@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_TERRAIN_MATERIALS } from '../terrain/materials.ts';
-import { BLADE_VERTEX_FLOATS, buildClumpMesh, clumpSliceForQuality } from './mesh.ts';
+import {
+  BLADE_VERTEX_FLOATS,
+  buildClumpMesh,
+  buildRockMesh,
+  clumpSliceForQuality,
+  ROCK_VERTEX_FLOATS,
+  rockSliceForQuality,
+} from './mesh.ts';
 import {
   MATERIAL_BLOCK_FLOATS,
   MAX_GROUNDCOVER_SPECIES,
@@ -26,6 +33,46 @@ describe('groundcover species packing & clump mesh', () => {
     }
     expect(clumpSliceForQuality(mesh, 'low')).toBe(mesh.low);
     expect(clumpSliceForQuality(mesh, 'high')).toBe(mesh.high);
+  });
+
+  it('builds watertight outward-CCW low (20-tri) and high (80-tri) procedural rock shells (#1059)', () => {
+    const rock = buildRockMesh();
+    expect(rock.vertices.length % ROCK_VERTEX_FLOATS).toBe(0);
+    const totalVerts = rock.vertices.length / ROCK_VERTEX_FLOATS;
+    expect(rock.low.indexCount).toBe(20 * 3);
+    expect(rock.high.indexCount).toBe(80 * 3);
+    expect(rock.indices.length).toBe(rock.low.indexCount + rock.high.indexCount);
+    expect(rockSliceForQuality(rock, 'low')).toBe(rock.low);
+    expect(rockSliceForQuality(rock, 'high')).toBe(rock.high);
+
+    for (let t = 0; t < rock.indices.length; t += 3) {
+      const ia = rock.indices[t] as number;
+      const ib = rock.indices[t + 1] as number;
+      const ic = rock.indices[t + 2] as number;
+      expect(ia).toBeLessThan(totalVerts);
+      expect(ib).toBeLessThan(totalVerts);
+      expect(ic).toBeLessThan(totalVerts);
+      const ax = rock.vertices[ia * 4] as number;
+      const ay = rock.vertices[ia * 4 + 1] as number;
+      const az = rock.vertices[ia * 4 + 2] as number;
+      const bx = rock.vertices[ib * 4] as number;
+      const by = rock.vertices[ib * 4 + 1] as number;
+      const bz = rock.vertices[ib * 4 + 2] as number;
+      const cx = rock.vertices[ic * 4] as number;
+      const cy = rock.vertices[ic * 4 + 1] as number;
+      const cz = rock.vertices[ic * 4 + 2] as number;
+      const ux = bx - ax;
+      const uy = by - ay;
+      const uz = bz - az;
+      const vx = cx - ax;
+      const vy = cy - ay;
+      const vz = cz - az;
+      const nx = uy * vz - uz * vy;
+      const ny = uz * vx - ux * vz;
+      const nz = ux * vy - uy * vx;
+      const dotOut = nx * (ax + bx + cx) + ny * (ay + by + cy) + nz * (az + bz + cz);
+      expect(dotOut).toBeGreaterThan(0);
+    }
   });
 
   it('resolves all shipped groundcover species and scopes cleanly by province style', () => {

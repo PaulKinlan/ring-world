@@ -91,3 +91,151 @@ export function buildClumpMesh(): ClumpMeshData {
 export function clumpSliceForQuality(mesh: ClumpMeshData, quality: Quality): ClumpDrawSlice {
   return quality === 'high' ? mesh.high : mesh.low;
 }
+
+export const ROCK_VERTEX_FLOATS = 4;
+export const ROCK_VERTEX_STRIDE_BYTES = ROCK_VERTEX_FLOATS * 4;
+
+export interface RockMeshData {
+  /** Interleaved float32x4 per vertex: [nx, ny, nz, bottomFlatten] on a unit Z-up sphere. */
+  readonly vertices: Float32Array;
+  readonly indices: Uint16Array;
+  readonly low: ClumpDrawSlice;
+  readonly high: ClumpDrawSlice;
+}
+
+function appendRockShell(
+  verts: number[],
+  inds: number[],
+  subdivide: boolean,
+): { indexOffset: number; indexCount: number; vertexCountPerInstance: number } {
+  const indexOffset = inds.length;
+  const vertBase = verts.length / ROCK_VERTEX_FLOATS;
+
+  // Regular icosahedron vertices (Z-up) normalized to unit radius.
+  const phi = (1 + Math.sqrt(5)) * 0.5;
+  const rawPts: [number, number, number][] = [
+    [-1, phi, 0],
+    [1, phi, 0],
+    [-1, -phi, 0],
+    [1, -phi, 0],
+    [0, -1, phi],
+    [0, 1, phi],
+    [0, -1, -phi],
+    [0, 1, -phi],
+    [phi, 0, -1],
+    [phi, 0, 1],
+    [-phi, 0, -1],
+    [-phi, 0, 1],
+  ];
+  const pts: [number, number, number][] = rawPts.map(([x, y, z]) => {
+    const inv = 1 / Math.hypot(x, y, z);
+    return [x * inv, y * inv, z * inv];
+  });
+
+  // 20 faces; oriented strictly outward CCW (dot(cross(b-a, c-a), a+b+c) > 0).
+  const rawFaces: [number, number, number][] = [
+    [0, 11, 5],
+    [0, 5, 1],
+    [0, 1, 7],
+    [0, 7, 10],
+    [0, 10, 11],
+    [1, 5, 9],
+    [5, 11, 4],
+    [11, 10, 2],
+    [10, 7, 6],
+    [7, 1, 8],
+    [3, 9, 4],
+    [3, 4, 2],
+    [3, 2, 6],
+    [3, 6, 8],
+    [3, 8, 9],
+    [4, 9, 5],
+    [2, 4, 11],
+    [6, 2, 10],
+    [8, 6, 7],
+    [9, 8, 1],
+  ];
+
+  let faces: [number, number, number][] = rawFaces;
+  if (subdivide) {
+    const midCache = new Map<number, number>();
+    const midpoint = (a: number, b: number): number => {
+      const lo = Math.min(a, b);
+      const hi = Math.max(a, b);
+      const key = (lo << 16) | hi;
+      const existing = midCache.get(key);
+      if (existing !== undefined) return existing;
+      const pa = pts[a] as [number, number, number];
+      const pb = pts[b] as [number, number, number];
+      const mx = pa[0] + pb[0];
+      const my = pa[1] + pb[1];
+      const mz = pa[2] + pb[2];
+      const inv = 1 / Math.hypot(mx, my, mz);
+      const idx = pts.length;
+      pts.push([mx * inv, my * inv, mz * inv]);
+      midCache.set(key, idx);
+      return idx;
+    };
+    const next: [number, number, number][] = [];
+    for (const [a, b, c] of faces) {
+      const ab = midpoint(a, b);
+      const bc = midpoint(b, c);
+      const ca = midpoint(c, a);
+      next.push([a, ab, ca], [b, bc, ab], [c, ca, bc], [ab, bc, ca]);
+    }
+    faces = next;
+  }
+
+  for (const [x, y, z] of pts) {
+    // Smooth bottom-flattening weight [0, 1] so rock bases sit firmly in sloped terrain.
+    const t = Math.max(0, Math.min(1, (-z - 0.15) / 0.7));
+    const bottomFlatten = t * t * (3 - 2 * t);
+    verts.push(x, y, z, bottomFlatten);
+  }
+
+  for (const [a, b, c] of faces) {
+    const pa = pts[a] as [number, number, number];
+    const pb = pts[b] as [number, number, number];
+    const pc = pts[c] as [number, number, number];
+    const ux = pb[0] - pa[0];
+    const uy = pb[1] - pa[1];
+    const uz = pb[2] - pa[2];
+    const vx = pc[0] - pa[0];
+    const vy = pc[1] - pa[1];
+    const vz = pc[2] - pa[2];
+    const cx = uy * vz - uz * vy;
+    const cy = uz * vx - ux * vz;
+    const cz = ux * vy - uy * vx;
+    const dotOut =
+      cx * (pa[0] + pb[0] + pc[0]) + cy * (pa[1] + pb[1] + pc[1]) + cz * (pa[2] + pb[2] + pc[2]);
+    if (dotOut >= 0) {
+      inds.push(vertBase + a, vertBase + b, vertBase + c);
+    } else {
+      inds.push(vertBase + a, vertBase + c, vertBase + b);
+    }
+  }
+
+  return {
+    indexOffset,
+    indexCount: inds.length - indexOffset,
+    vertexCountPerInstance: pts.length,
+  };
+}
+
+/** Builds the shared procedural rock/boulder icosphere buffers for low (20 tris) and high (80 tris) LODs. */
+export function buildRockMesh(): RockMeshData {
+  const verts: number[] = [];
+  const inds: number[] = [];
+  const low = appendRockShell(verts, inds, false);
+  const high = appendRockShell(verts, inds, true);
+  return {
+    vertices: new Float32Array(verts),
+    indices: new Uint16Array(inds),
+    low,
+    high,
+  };
+}
+
+export function rockSliceForQuality(mesh: RockMeshData, quality: Quality): ClumpDrawSlice {
+  return quality === 'high' ? mesh.high : mesh.low;
+}

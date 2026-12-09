@@ -126,11 +126,11 @@ describe('GroundCoverPass non-finite timeS, view, and viewport guards (#977)', (
     );
     pass.encode(makeCtx({ timeS: 13.0 }));
     expect(computeDispatches).toBe(3);
-    expect(renderDraws).toBe(3);
+    expect(renderDraws).toBe(6); // 3 frames x (grass clumps + procedural rocks)
     expect(writtenParams).toHaveLength(3);
     for (const buf of writtenParams) {
-      // Check worldParams (12..15), wind (252..255), prevWind (256..259), windOrigin (260..263).
-      for (const idx of [12, 13, 14, 15, 252, 253, 254, 255, 256, 257, 258, 259, 260, 261]) {
+      // Check worldParams (12..15), wind (316..319), prevWind (320..323), windOrigin (324..327).
+      for (const idx of [12, 13, 14, 15, 316, 317, 318, 319, 320, 321, 322, 323, 324, 325]) {
         expect(Number.isFinite(buf[idx]), `params[${idx}] must be finite`).toBe(true);
       }
     }

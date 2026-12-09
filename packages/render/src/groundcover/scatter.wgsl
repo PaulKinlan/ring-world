@@ -17,9 +17,9 @@ struct GroundCoverParams {
   gridDims: vec4<u32>,      // cols, rows, speciesCount, materialCount
   worldParams: vec4<f32>,   // waterLevelM, windStrength, maxBaseDensityProb, unused
   camFwd: vec4<f32>,        // fwdS, fwdU, maxClumpsAsF32, cos(view cone half-angle) or -1
-  tiles: array<vec4<f32>, 9>,
+  tiles: array<vec4<f32>, 25>,
   materials: array<vec4<f32>, 8>,
-  matMeta: vec4<u32>,       // waterId, f32 bits of max clump amplitude, f32 bits of min, unused
+  matMeta: vec4<u32>,       // waterId, f32 bits of max clump amplitude, f32 bits of min, packed rock/sand/snow/grass ids
   species: array<SpeciesGpu, 8>,
   wind: vec4<f32>,          // gust, wave, flutter phase (see groundcover.wgsl), unused
 };
@@ -30,6 +30,15 @@ struct ClumpInstance {
   // x: slope.x, y: slope.y, z: fade (0..1), w: bladeWidthM
   slopeFadeWidth: vec4<f32>,
   // x: packed foliageCol RGBA8, y: packed baseSoilCol RGBA8, z: cellHash32, w: angleU16 | bloomU8
+  packed: vec4<u32>,
+};
+
+struct RockInstance {
+  // xyz: rootDs, rootDu, groundH (origin-relative metres), w: radiusM
+  posRadius: vec4<f32>,
+  // xy: terrain slope (dH/dS, dH/dU), z: flattenZ, w: stretchXY
+  slopeScale: vec4<f32>,
+  // x: packed rockCol RGBA8, y: packed topDustCol RGBA8, z: cellSeed32, w: angleU16 | dustU8<<16 | fadeU8<<24
   packed: vec4<u32>,
 };
 
@@ -49,6 +58,8 @@ struct DrawIndexedIndirectArgs {
 @group(0) @binding(5) var linearSampler: sampler;
 @group(0) @binding(6) var<storage, read_write> outClumps: array<ClumpInstance>;
 @group(0) @binding(7) var<storage, read_write> indirect: DrawIndexedIndirectArgs;
+@group(0) @binding(8) var<storage, read_write> outRocks: array<RockInstance>;
+@group(0) @binding(9) var<storage, read_write> rockIndirect: DrawIndexedIndirectArgs;
 
 const CELL_SIZE_M: f32 = 0.5;
 const CELL_WRAP_COUNT: u32 = 524288u;
@@ -57,6 +68,8 @@ const MAT_UV_MIN: f32 = 0.5 / 65.0;
 const MAT_UV_MAX: f32 = 64.5 / 65.0;
 // Lateral slack outside the view cone (m); CONE_MARGIN_M in cell.ts.
 const CONE_MARGIN_M: f32 = 0.75;
+const ROCK_MAX_CELL_PROB: f32 = 0.032;
+const MAX_ROCK_INSTANCES: u32 = 8192u;
 
 fn hashU32(xIn: u32) -> u32 {
   var x = xIn;
@@ -197,7 +210,12 @@ fn cs(@builtin(global_invocation_id) gid: vec3<u32>) {
   let rootDs = params.gridInfo.x + cellRelS * CELL_SIZE_M;
   let rootDu = params.gridInfo.y + cellRelU * CELL_SIZE_M;
 
-  let toRoot = vec2<f32>(rootDs - frame.originToCamera.x, rootDu - frame.originToCamera.y);
+  // Subtract originToCamera from the tile-table origin first so camera-relative offsets are
+  // bit-identical before and after floating-origin rebases.
+  let toRoot = vec2<f32>(
+    (params.gridInfo.x - frame.originToCamera.x) + cellRelS * CELL_SIZE_M,
+    (params.gridInfo.y - frame.originToCamera.y) + cellRelU * CELL_SIZE_M,
+  );
   let dist2 = dot(toRoot, toRoot);
   let maxRangeM = params.gridInfo.z;
   let maxRange2 = maxRangeM * maxRangeM;
@@ -218,9 +236,9 @@ fn cs(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 
   let tileCoord = vec2<f32>(cellRelS, cellRelU) * (1.0 / 128.0);
-  let tx = clamp(i32(floor(tileCoord.x)), 0, 2);
-  let ty = clamp(i32(floor(tileCoord.y)), 0, 2);
-  let entry = params.tiles[ty * 3 + tx];
+  let tx = clamp(i32(floor(tileCoord.x)), 0, 4);
+  let ty = clamp(i32(floor(tileCoord.y)), 0, 4);
+  let entry = params.tiles[ty * 5 + tx];
   if (entry.w < 0.0) {
     return;
   }
@@ -228,21 +246,29 @@ fn cs(@builtin(global_invocation_id) gid: vec3<u32>) {
   let tileUv = tileCoord - vec2<f32>(f32(tx), f32(ty));
   let atlasUv = entry.xy + tileUv * entry.z;
 
-  // Reject cells no species can occupy, before reading terrain textures or evaluating clump noise.
+  // Reject cells neither grass nor rocks can occupy, before reading any terrain textures.
   let spawnDraw = hashToUnit(hashCell2D(cs, cu, 37u));
+  let rockDraw = hashToUnit(hashCell2D(cs, cu, 211u));
   let maxP = params.worldParams.z;
   let maxAmpBound = bitcast<f32>(params.matMeta.y);
-  if (spawnDraw >= min(1.0, maxP * (1.0 + maxAmpBound))) {
+  let canGrassPre = spawnDraw < min(1.0, maxP * (1.0 + maxAmpBound));
+  let canRockPre = rockDraw < ROCK_MAX_CELL_PROB;
+  if (!canGrassPre && !canRockPre) {
     return;
   }
 
   // Above the noise mean the largest clump amplitude gives the highest density; below it the
   // smallest does (clumpDensityUpperBound in cell.ts).
-  let clump = cellClumpNoise(cs, cu);
-  let clumpSigned = clump * 2.0 - 1.0;
-  let boundAmp = select(bitcast<f32>(params.matMeta.z), maxAmpBound, clumpSigned > 0.0);
-  let upperDens = clamp(maxP * (1.0 + boundAmp * clumpSigned), 0.0, 1.0);
-  if (spawnDraw >= upperDens) {
+  var clump = 0.5;
+  var canGrass = false;
+  if (canGrassPre) {
+    clump = cellClumpNoise(cs, cu);
+    let clumpSigned = clump * 2.0 - 1.0;
+    let boundAmp = select(bitcast<f32>(params.matMeta.z), maxAmpBound, clumpSigned > 0.0);
+    let upperDens = clamp(maxP * (1.0 + boundAmp * clumpSigned), 0.0, 1.0);
+    canGrass = spawnDraw < upperDens;
+  }
+  if (!canGrass && !canRockPre) {
     return;
   }
 
@@ -271,6 +297,89 @@ fn cs(@builtin(global_invocation_id) gid: vec3<u32>) {
   let slopeTan = length(slope);
   let matId = classifyMaterial(matSample);
   if (matId == params.matMeta.x) {
+    return;
+  }
+
+  // Emit procedural instanced rocks, fieldstones, coastal cobbles, and hillside boulders using
+  // the already-sampled height, slope, and material values (zero extra texture reads).
+  if (canRockPre) {
+    let packedIds = params.matMeta.w;
+    let rockId = packedIds & 0xffu;
+    let sandId = (packedIds >> 8u) & 0xffu;
+    let snowId = (packedIds >> 16u) & 0xffu;
+    let isRockMat = matId == rockId;
+    let isSandMat = matId == sandId;
+    let isSnowMat = matId == snowId;
+
+    let macroCluster = regionalPatchNoise(cs, cu, 613u);
+    let localCluster = cellClumpNoise(cs + 317, cu - 191);
+    let rockCluster = clamp(0.45 * macroCluster + 0.55 * localCluster, 0.0, 1.0);
+    var rockProb: f32 = 0.0;
+    if (isRockMat) {
+      rockProb = (0.010 + 0.022 * rockCluster) * (1.0 - smoothstep(1.3, 1.9, slopeTan));
+    } else if (isSnowMat) {
+      rockProb = (0.004 + 0.014 * rockCluster) * smoothstep(0.14, 0.40, slopeTan);
+    } else if (isSandMat) {
+      rockProb = (0.004 + 0.012 * rockCluster) * smoothstep(0.18, 0.8, groundH - waterLevel);
+    } else {
+      let hillSlopeBoost = 1.0 + 1.45 * smoothstep(0.10, 0.45, slopeTan);
+      rockProb = min(0.030, (0.006 + 0.016 * rockCluster * rockCluster) * hillSlopeBoost) *
+        (1.0 - smoothstep(0.85, 1.35, slopeTan));
+    }
+
+    if (rockDraw < rockProb) {
+      let sizeU = hashToUnit(hashCell2D(cs, cu, 227u));
+      let sizePow = sizeU * sizeU;
+      let outcropBoost = select(1.0, 0.95 + 0.55 * rockCluster, isRockMat || slopeTan > 0.25);
+      let sandShrink = select(1.0, 0.60, isSandMat);
+      let baseRad = mix(0.24, 1.32, sizePow) * outcropBoost * sandShrink;
+      // Thin tiny pebbles smoothly at range while keeping boulders readable to the horizon.
+      let sizeFade = smoothstep(0.08, 0.34, baseRad - (1.0 - fade) * 0.22);
+      let radiusM = baseRad * fade * sizeFade;
+      if (radiusM >= 0.06) {
+        let rIdx = atomicAdd(&rockIndirect.instanceCount, 1u);
+        if (rIdx < MAX_ROCK_INSTANCES) {
+          let toneU = hashToUnit(hashCell2D(cs, cu, 241u));
+          let flatU = hashToUnit(hashCell2D(cs, cu, 257u));
+          let stretchU = hashToUnit(hashCell2D(cs, cu, 269u));
+          let rockAngleU = hashToUnit(hashCell2D(cs, cu, 281u));
+
+          // Grounded mineral rock palette (cool slate -> warm granite -> ochre sandstone) tinted subtly by biome.
+          let slateCol = vec3<f32>(0.16, 0.165, 0.18);
+          let graniteCol = vec3<f32>(0.24, 0.22, 0.195);
+          let warmStoneCol = vec3<f32>(0.28, 0.23, 0.18);
+          let mineralCol = select(
+            mix(graniteCol, warmStoneCol, (toneU - 0.5) * 2.0),
+            mix(slateCol, graniteCol, toneU * 2.0),
+            toneU < 0.5,
+          );
+          let rockCol = mix(mineralCol, matSample.rgb * 0.65, 0.15);
+          let topDustCol = mix(matSample.rgb * 0.88, mineralCol * 1.12, select(0.25, 0.55, isRockMat || isSandMat));
+          let dustStrength = select(select(0.42, 0.72, isSnowMat), 0.16, isRockMat || isSandMat);
+
+          let flattenZ = select(mix(0.55, 0.94, flatU), mix(0.32, 0.56, flatU), isSandMat);
+          let stretchXY = mix(0.80, 1.32, stretchU);
+
+          let rAngleBits = u32(round(rockAngleU * 65535.0)) & 0xffffu;
+          let rDustBits = (u32(round(clamp(dustStrength, 0.0, 1.0) * 255.0)) & 0xffu) << 16u;
+          let rFadeBits = (u32(round(clamp(fade, 0.0, 1.0) * 255.0)) & 0xffu) << 24u;
+
+          var rInst: RockInstance;
+          rInst.posRadius = vec4<f32>(toRoot.x, toRoot.y, groundH, radiusM);
+          rInst.slopeScale = vec4<f32>(slope.x, slope.y, flattenZ, stretchXY);
+          rInst.packed = vec4<u32>(
+            pack4x8unorm(vec4<f32>(rockCol, 1.0)),
+            pack4x8unorm(vec4<f32>(topDustCol, 1.0)),
+            hashCell2D(cs, cu, 293u),
+            rAngleBits | rDustBits | rFadeBits,
+          );
+          outRocks[rIdx] = rInst;
+        }
+      }
+    }
+  }
+
+  if (!canGrass) {
     return;
   }
 
@@ -330,7 +439,12 @@ fn cs(@builtin(global_invocation_id) gid: vec3<u32>) {
   let heightU = hashToUnit(hashCell2D(cs, cu, 53u));
   let shoreThin = smoothstep(0.25, 1.2, groundH - waterLevel);
   let clumpScale = 0.72 + 0.40 * clump;
-  let cellHeightM = mix(sp.meta0.z, sp.meta0.w, heightU * heightU) * clumpScale * fade * shoreThin;
+  // Mix ~12% broader woody low-shrub tufts into dense meadow clumps (only for natural mid-height species).
+  let isShrubTuft = sp.meta0.w >= 0.25 && clump > 0.68 && hashToUnit(hashCell2D(cs, cu, 163u)) < 0.12;
+  let shrubHeightMul = select(1.0, 1.35, isShrubTuft);
+  let shrubWidthMul = select(1.0, 1.55, isShrubTuft);
+  let shrubToneMul = select(1.0, 0.82, isShrubTuft);
+  let cellHeightM = mix(sp.meta0.z, sp.meta0.w, heightU * heightU) * clumpScale * shrubHeightMul * fade * shoreThin;
   if (cellHeightM < 0.015) {
     return;
   }
@@ -340,12 +454,12 @@ fn cs(@builtin(global_invocation_id) gid: vec3<u32>) {
   let rawTint = clamp(mix(tintU, drift, 0.62), 0.0, 1.0);
   let cosPair = dot(normalize(sp.leafA.rgb + vec3<f32>(1e-4)), normalize(sp.leafB.rgb + vec3<f32>(1e-4)));
   let tint = select(smoothstep(0.74, 0.96, rawTint), rawTint, cosPair > 0.72);
-  let rawLeaf = mix(sp.leafA.rgb, sp.leafB.rgb, tint) * 0.44;
+  let rawLeaf = mix(sp.leafA.rgb, sp.leafB.rgb, tint) * (0.44 * shrubToneMul);
 
   let foliageCol = mix(matSample.rgb * 1.04, rawLeaf, 0.35 + 0.65 * fade);
   let rootCol = mix(matSample.rgb * 0.90, rawLeaf * 0.85, 0.35);
 
-  let widthM = (0.020 + 0.012 * hashToUnit(hashCell2D(cs, cu, 149u))) * sp.leafA.w * (0.45 + 0.55 * fade);
+  let widthM = (0.020 + 0.012 * hashToUnit(hashCell2D(cs, cu, 149u))) * sp.leafA.w * shrubWidthMul * (0.45 + 0.55 * fade);
 
   let maxClumps = u32(params.camFwd.z);
   let outIdx = atomicAdd(&indirect.instanceCount, 1u);
@@ -358,7 +472,7 @@ fn cs(@builtin(global_invocation_id) gid: vec3<u32>) {
   let bloomBits = (u32(round(clamp(tint * sp.leafB.w, 0.0, 1.0) * 255.0)) & 0xffu) << 16u;
 
   var inst: ClumpInstance;
-  inst.rootAndHeight = vec4<f32>(rootDs, rootDu, groundH, cellHeightM);
+  inst.rootAndHeight = vec4<f32>(toRoot.x, toRoot.y, groundH, cellHeightM);
   inst.slopeFadeWidth = vec4<f32>(slope.x, slope.y, fade, widthM);
   inst.packed = vec4<u32>(
     pack4x8unorm(vec4<f32>(foliageCol, 1.0)),

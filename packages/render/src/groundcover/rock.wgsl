@@ -1,0 +1,278 @@
+// Procedural instanced rocks, fieldstones, cobbles, and hillside boulders for GroundCoverPass
+// (#1059). Reads compacted RockInstance entries emitted by scatter.wgsl via drawIndexedIndirect.
+// Composed with FRAME_UNIFORMS_WGSL, OCTAHEDRAL_WGSL, ambientSampleWgsl, and shadowAtWgsl in pass.ts.
+
+struct RockInstance {
+  // xy: camera-relative (ds, du) metres, z: groundH (world metres), w: radiusM
+  posRadius: vec4<f32>,
+  // xy: terrain slope (dH/dS, dH/dU), z: flattenZ, w: stretchXY
+  slopeScale: vec4<f32>,
+  // x: packed rockCol RGBA8, y: packed topDustCol RGBA8, z: cellSeed32, w: angleU16 | dustU8<<16 | fadeU8<<24
+  packed: vec4<u32>,
+};
+
+@group(0) @binding(0) var<uniform> frame: FrameUniforms;
+@group(0) @binding(1) var<storage, read> rocks: array<RockInstance>;
+
+struct RockVIn {
+  // xyz: unit Z-up sphere direction, w: bottomFlatten [0, 1]
+  @location(0) rockVert: vec4<f32>,
+};
+
+struct RockVOut {
+  @invariant @builtin(position) pos: vec4<f32>,
+  @location(0) camRelPos: vec3<f32>,
+  @location(1) nrm: vec3<f32>,
+  @location(2) rockCol: vec3<f32>,
+  @location(3) dustCol: vec3<f32>,
+  // x: localZ [-1, 1], y: dustStrength [0, 1], z: grainSeed [0, 1], w: fade [0, 1]
+  @location(4) shading: vec4<f32>,
+};
+
+struct RockPrepassVOut {
+  @invariant @builtin(position) pos: vec4<f32>,
+  @location(0) camRelPos: vec3<f32>,
+  @location(1) nrm: vec3<f32>,
+  @location(2) prevClip: vec4<f32>,
+};
+
+struct RockPrepassOut {
+  @location(0) normalRoughness: vec4<f32>,
+  @location(1) motion: vec2<f32>,
+};
+
+const ROCK_TAU: f32 = 6.28318530718;
+
+fn rockHashU32(xIn: u32) -> u32 {
+  var x = xIn;
+  x ^= x >> 16u;
+  x *= 0x7feb352du;
+  x ^= x >> 15u;
+  x *= 0x846ca68bu;
+  x ^= x >> 16u;
+  return x;
+}
+
+fn rockHashToUnit(h: u32) -> f32 {
+  return f32(h & 0x00ffffffu) * (1.0 / 16777216.0);
+}
+
+fn rockSincSafe(x: f32) -> f32 {
+  let ax = abs(x);
+  if (ax < 1e-2) {
+    let x2 = x * x;
+    return 1.0 - x2 * (1.0 / 6.0 - x2 / 120.0);
+  }
+  return sin(x) / x;
+}
+
+struct RockVertexEval {
+  camRelPos: vec3<f32>,
+  worldN: vec3<f32>,
+  localZ: f32,
+  grainSeed: f32,
+};
+
+// Shared vertex sculpting & ring-curvature projection for both vsRock and vsRockPrepass so
+// clip positions are bit-for-bit @invariant under depthCompare: 'equal'.
+fn evalRockVertex(rockVert: vec4<f32>, inst: RockInstance) -> RockVertexEval {
+  let rootDs = inst.posRadius.x;
+  let rootDu = inst.posRadius.y;
+  let groundH = inst.posRadius.z;
+  let radiusM = inst.posRadius.w;
+
+  let slope = inst.slopeScale.xy;
+  let flattenZ = inst.slopeScale.z;
+  let stretchXY = inst.slopeScale.w;
+
+  let seed = inst.packed.z;
+  let angleU = f32(inst.packed.w & 0xffffu) * (1.0 / 65535.0);
+
+  let h1 = rockHashU32(seed ^ 0x9e3779b1u);
+  let h2 = rockHashU32(seed ^ 0x85ebca77u);
+  let h3 = rockHashU32(seed ^ 0xc2b2ae3du);
+  let h4 = rockHashU32(seed ^ 0x27d4eb2fu);
+
+  let p1 = rockHashToUnit(h1) * ROCK_TAU;
+  let p2 = rockHashToUnit(h2) * ROCK_TAU;
+  let p3 = rockHashToUnit(h3) * ROCK_TAU;
+
+  // Deterministic 3-plane harmonic sculpting gives each boulder unique chiseled facets.
+  let d1 = normalize(vec3<f32>(rockHashToUnit(h1 >> 4u) - 0.5, rockHashToUnit(h2 >> 4u) - 0.5, 0.45));
+  let d2 = normalize(vec3<f32>(rockHashToUnit(h3 >> 4u) - 0.5, 0.55, rockHashToUnit(h4 >> 4u) - 0.5));
+  let d3 = normalize(vec3<f32>(0.5, rockHashToUnit(h1 >> 8u) - 0.5, rockHashToUnit(h3 >> 8u) - 0.5));
+
+  let dir = rockVert.xyz;
+  let bottomFlatten = rockVert.w;
+  let a1 = dot(dir, d1) * 3.1 + p1;
+  let a2 = dot(dir, d2) * 4.4 + p2;
+  let u3 = dot(dir, d3) + 0.15 * sin(p3);
+  let ridge1 = sin(a1);
+  let ridge2 = cos(a2);
+  let cleave = abs(u3);
+  let radial = clamp(0.92 + 0.20 * ridge1 + 0.14 * ridge2 - 0.18 * cleave, 0.58, 1.28);
+
+  // Analytical tangent-plane gradient of the 3 sculpting planes for crisp chiseled stone facets
+  // with zero screen-space dpdx/dpdy quad artifacts under Prepass depthCompare: 'equal'.
+  let gRaw =
+    d1 * (0.20 * 3.1 * cos(a1)) -
+    d2 * (0.14 * 4.4 * sin(a2)) -
+    d3 * (0.18 * select(-1.0, 1.0, u3 >= 0.0));
+  let gTan = gRaw - dir * dot(gRaw, dir);
+  let sculptedDir = normalize(dir - gTan * 0.65);
+
+  var p = dir * radial;
+  // Flatten the underside slightly so fieldstones & boulders seat cleanly into hillsides.
+  p.z = mix(p.z, p.z * 0.48, bottomFlatten);
+
+  let scaleVec = vec3<f32>(radiusM * stretchXY, radiusM / max(stretchXY, 0.5), radiusM * flattenZ);
+  let sp = p * scaleVec;
+
+  let yaw = angleU * ROCK_TAU;
+  let cy = cos(yaw);
+  let sy = sin(yaw);
+  let rotXY = vec2<f32>(sp.x * cy - sp.y * sy, sp.x * sy + sp.y * cy);
+
+  // Embed base ~20% into the slope + tilt subtly with local terrain gradient to prevent floating edges.
+  let slopeLift = dot(slope, rotXY) * 0.65;
+  let embedH = -0.20 * radiusM * flattenZ;
+  let wpH = groundH + embedH + slopeLift + sp.z;
+
+  // posRadius.xy is already camera-relative (computed from origin-invariant tile offsets in scatter.wgsl).
+  let dsCam = rootDs + rotXY.x;
+  let duCam = rootDu + rotXY.y;
+  let camH = frame.cameraRing.z;
+  let R = max(1000.0, frame.ring.x);
+  let theta = dsCam / R;
+  let halfTheta = 0.5 * theta;
+  let s1 = rockSincSafe(theta);
+  let s2 = rockSincSafe(halfTheta);
+  let sinTheta = theta * s1;
+  let sinHalf = halfTheta * s2;
+  let cosTheta = 1.0 - 2.0 * sinHalf * sinHalf;
+
+  let camRelPos = vec3<f32>(
+    dsCam * s1 - wpH * sinTheta,
+    duCam,
+    (wpH - camH) + dsCam * (s2 * sinHalf) - 2.0 * wpH * (sinHalf * sinHalf),
+  );
+
+  // Analytical sculpted outward normal transformed by non-uniform rock scale, yaw, and ring curvature.
+  let invScale = vec3<f32>(1.0 / max(scaleVec.x, 1e-4), 1.0 / max(scaleVec.y, 1e-4), 1.0 / max(scaleVec.z, 1e-4));
+  let nBase = normalize(sculptedDir * invScale);
+  let nRot = vec3<f32>(nBase.x * cy - nBase.y * sy, nBase.x * sy + nBase.y * cy, nBase.z);
+  let worldN = normalize(vec3<f32>(
+    nRot.x * cosTheta - nRot.z * sinTheta,
+    nRot.y,
+    nRot.x * sinTheta + nRot.z * cosTheta,
+  ));
+
+  var res: RockVertexEval;
+  res.camRelPos = camRelPos;
+  res.worldN = worldN;
+  res.localZ = dir.z;
+  res.grainSeed = rockHashToUnit(h4);
+  return res;
+}
+
+@vertex
+fn vsRock(in: RockVIn, @builtin(instance_index) instIdx: u32) -> RockVOut {
+  let inst = rocks[instIdx];
+  let ev = evalRockVertex(in.rockVert, inst);
+
+  let rockCol = unpack4x8unorm(inst.packed.x).rgb;
+  let dustCol = unpack4x8unorm(inst.packed.y).rgb;
+  let dustStrength = f32((inst.packed.w >> 16u) & 0xffu) * (1.0 / 255.0);
+  let fade = f32((inst.packed.w >> 24u) & 0xffu) * (1.0 / 255.0);
+
+  var out: RockVOut;
+  out.pos = frame.viewProj * vec4<f32>(ev.camRelPos, 1.0);
+  out.camRelPos = ev.camRelPos;
+  out.nrm = ev.worldN;
+  out.rockCol = rockCol;
+  out.dustCol = dustCol;
+  out.shading = vec4<f32>(ev.localZ, dustStrength, ev.grainSeed, fade);
+  return out;
+}
+
+fn rockFacetNormal(camRelPos: vec3<f32>, smoothN: vec3<f32>) -> vec3<f32> {
+  let _unused = camRelPos;
+  return normalize(smoothN);
+}
+
+@fragment
+fn fsRock(in: RockVOut) -> @location(0) vec4<f32> {
+  let V = normalize(-in.camRelPos);
+  let N = rockFacetNormal(in.camRelPos, in.nrm);
+  let L = normalize(frame.sunDir.xyz);
+  let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
+  let sunCol = frame.sunColor.rgb;
+
+  let localZ = in.shading.x;
+  let dustStrength = in.shading.y;
+  let grainSeed = in.shading.z;
+
+  // Subtle upward-facing moss/soil/snow dusting + smooth geological mineral strata (TAA & rebase-stable).
+  let topMask = smoothstep(0.56, 0.86, N.z) * dustStrength;
+  let strata = 0.90 + 0.14 * sin(localZ * 8.5 + grainSeed * ROCK_TAU) * cos(dot(in.nrm.xy, vec2<f32>(3.1, 2.6)) + grainSeed * 4.3);
+  let alb = mix(in.rockCol * strata, in.dustCol, topMask);
+
+  // Grounded contact darkening near base of stone.
+  let baseAo = mix(0.46, 1.0, smoothstep(-0.45, 0.55, localZ));
+
+  let ndotl = max(dot(N, L), 0.0);
+  var spec = vec3<f32>(0.0);
+  if (sunVis > 1e-4 && ndotl > 0.0) {
+    let H = normalize(L + V);
+    let ndoth = max(dot(N, H), 0.0);
+    let h2 = ndoth * ndoth;
+    let h4 = h2 * h2;
+    let h8 = h4 * h4;
+    let h24 = h8 * h8 * h8;
+    spec = sunCol * (h24 * 0.14 * sunVis * (1.0 - 0.65 * topMask));
+  }
+
+  let skyFill = vec3<f32>(0.15, 0.21, 0.32) * (0.12 + 0.88 * sunVis);
+  let groundFill = vec3<f32>(0.05, 0.052, 0.044) * (0.15 + 0.85 * sunVis);
+  let hemi = mix(groundFill, skyFill, 0.5 + 0.5 * N.z);
+
+  let screenUv = in.pos.xy * frame.internalSize.zw;
+  let occ = ambientAt(screenUv, 1.0, length(in.camRelPos));
+  let sh = shadowAt(in.camRelPos, N);
+
+  let diffuse = alb * sunCol * (ndotl * sunVis * 2.05);
+  let color = (alb * hemi * occ + (diffuse + spec) * sh) * baseAo;
+  return vec4<f32>(color, 1.0);
+}
+
+@vertex
+fn vsRockPrepass(in: RockVIn, @builtin(instance_index) instIdx: u32) -> RockPrepassVOut {
+  let inst = rocks[instIdx];
+  let ev = evalRockVertex(in.rockVert, inst);
+
+  var out: RockPrepassVOut;
+  out.pos = frame.viewProj * vec4<f32>(ev.camRelPos, 1.0);
+  out.camRelPos = ev.camRelPos;
+  out.nrm = ev.worldN;
+  out.prevClip = frame.prevViewProj * vec4<f32>(ev.camRelPos, 1.0);
+  return out;
+}
+
+@fragment
+fn fsRockPrepass(in: RockPrepassVOut) -> RockPrepassOut {
+  let N = rockFacetNormal(in.camRelPos, in.nrm);
+  let curUv =
+    in.pos.xy * frame.internalSize.zw - vec2<f32>(frame.jitter.x * 0.5, -frame.jitter.y * 0.5);
+  var motionUv = vec2<f32>(2.0, 2.0);
+  if (in.prevClip.w > 1e-6) {
+    let prevNdc = in.prevClip.xy / in.prevClip.w;
+    let prevUv = vec2<f32>(prevNdc.x * 0.5 + 0.5, 0.5 - prevNdc.y * 0.5);
+    motionUv = curUv - prevUv;
+  }
+
+  // Flag byte 4 = opaque procedural groundcover rock/boulder.
+  var out: RockPrepassOut;
+  out.normalRoughness = vec4<f32>(octEncode(N), 0.78, 4.0 / 255.0);
+  out.motion = motionUv;
+  return out;
+}

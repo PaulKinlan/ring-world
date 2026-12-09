@@ -15,7 +15,7 @@ import { GpuTileCache, type TerrainQualityConfig, type TileSlot } from '../terra
 import { DEFAULT_TERRAIN_MATERIALS, type TerrainMaterialColor } from '../terrain/materials.ts';
 import type { SelectedTile } from '../terrain/select.ts';
 import { type TileJobClient, TileStreamer } from '../terrain/stream.ts';
-import { TILE_WINDOW_SIDE } from './cell.ts';
+import { TILE_WINDOW_COUNT, TILE_WINDOW_HALF, TILE_WINDOW_SIDE } from './cell.ts';
 
 export interface GroundCoverTerrainSource {
   readonly ringKey: RingKey;
@@ -27,14 +27,14 @@ export interface GroundCoverTerrainSource {
 }
 
 const FALLBACK_CACHE_CONFIG: TerrainQualityConfig = {
-  capacity: 24,
-  uploadBytesPerFrame: 512 * 1024,
+  capacity: 36,
+  uploadBytesPerFrame: 768 * 1024,
 };
 
 /**
- * Compact 3x3 near-camera tile provider used when TerrainPass's cache isn't injected yet.
- * Allocates at most 24 GPU layers (~1.2 MB) and requests only the level-0 + ancestor tiles
- * covering the 30 m / 60 m neighborhood around the player.
+ * Compact 5x5 near-camera tile provider used when TerrainPass's cache isn't injected yet.
+ * Allocates at most 36 GPU layers (~1.8 MB) and requests only the level-0 + ancestor tiles
+ * covering the 30 m / 90 m neighborhood around the player.
  */
 export class FallbackTerrainSource implements GroundCoverTerrainSource {
   readonly #cache: GpuTileCache;
@@ -57,10 +57,10 @@ export class FallbackTerrainSource implements GroundCoverTerrainSource {
       uploadBytesPerFrame: FALLBACK_CACHE_CONFIG.uploadBytesPerFrame,
     };
     this.#cache = new GpuTileCache(device, cfg, materials);
-    this.#streamer = new TileStreamer(pool, { maxOutstanding: 18 });
+    this.#streamer = new TileStreamer(pool, { maxOutstanding: 28 });
 
-    // Pre-allocate 10 reusable SelectedTile descriptors (9 near level-0 + 1 level-2 fallback).
-    for (let i = 0; i < 10; i++) {
+    // Pre-allocate reusable SelectedTile descriptors (5x5 near level-0 + 1 level-1 fallback).
+    for (let i = 0; i < TILE_WINDOW_COUNT + 1; i++) {
       this.#wanted.push({
         key: { level: 0, ts: 0, tu: 0 },
         morph: 0,
@@ -125,23 +125,30 @@ export class FallbackTerrainSource implements GroundCoverTerrainSource {
     const circumferenceM = ring.circumferenceM;
     const maxTilesU = Math.ceil((ring.widthM * 0.5) / 64);
     let idx = 0;
-    for (let dy = 0; dy < TILE_WINDOW_SIDE; dy++) {
+    const minOff = quality === 'high' ? 0 : Math.max(0, TILE_WINDOW_HALF - 1);
+    const maxOff =
+      quality === 'high'
+        ? TILE_WINDOW_SIDE - 1
+        : Math.min(TILE_WINDOW_SIDE - 1, TILE_WINDOW_HALF + 1);
+    for (let dy = minOff; dy <= maxOff; dy++) {
       const tu = tableTileTu + dy;
       if (tu < -maxTilesU || tu >= maxTilesU) continue;
-      for (let dx = 0; dx < TILE_WINDOW_SIDE; dx++) {
+      for (let dx = minOff; dx <= maxOff; dx++) {
         const ts = wrapTs(tableTileTs0 + dx, 0, circumferenceM);
         const entry = this.#wanted[idx++] as SelectedTile;
         entry.key.level = 0;
         entry.key.ts = ts;
         entry.key.tu = tu;
-        entry.distanceM = Math.hypot(dx - 1, dy - 1) * 64;
-        entry.screenPx = dx === 1 && dy === 1 ? 1024 : quality === 'high' ? 512 : 384;
+        const ringCheb = Math.max(Math.abs(dx - TILE_WINDOW_HALF), Math.abs(dy - TILE_WINDOW_HALF));
+        entry.distanceM = Math.hypot(dx - TILE_WINDOW_HALF, dy - TILE_WINDOW_HALF) * 64;
+        entry.screenPx =
+          ringCheb === 0 ? 1024 : ringCheb === 1 ? (quality === 'high' ? 512 : 384) : 256;
       }
     }
     // Always keep one enclosing level-1 parent prioritized for zero missing patches during motion.
     if (idx < this.#wanted.length) {
-      const centerTs0 = wrapTs(tableTileTs0 + 1, 0, circumferenceM);
-      const centerTu = tableTileTu + 1;
+      const centerTs0 = wrapTs(tableTileTs0 + TILE_WINDOW_HALF, 0, circumferenceM);
+      const centerTu = tableTileTu + TILE_WINDOW_HALF;
       const entry = this.#wanted[idx++] as SelectedTile;
       entry.key.level = 1;
       entry.key.ts = Math.floor(centerTs0 / 2);

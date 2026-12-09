@@ -23,14 +23,15 @@ export const CELLS_PER_HA = 10_000 / (CELL_SIZE_M * CELL_SIZE_M);
 export const CELL_WRAP_COUNT = CIRC_QUANTUM_M / CELL_SIZE_M;
 /** Cross-ring u integer hash wrap (`2^24` cells = `8,388,608 m`, exact multiple of 16 for clump noise). */
 export const CELL_WRAP_U_COUNT = 1 << 24;
-/** Side of the 3x3 level-0 tile lookup window around the camera (covers `>= 64 m` in every dir). */
-export const TILE_WINDOW_SIDE = 3;
+/** Side of the 5x5 level-0 tile lookup window around the camera (covers `>= 128 m` in every dir). */
+export const TILE_WINDOW_SIDE = 5;
+export const TILE_WINDOW_HALF = (TILE_WINDOW_SIDE - 1) / 2;
 export const TILE_WINDOW_COUNT = TILE_WINDOW_SIDE * TILE_WINDOW_SIDE;
 
 /** Ground cover draw radius by quality tier (metres). */
 export const GROUNDCOVER_RANGE_M: Record<Quality, number> = {
   low: 30,
-  high: 60,
+  high: 90,
 };
 
 /** Blades begin fading at `0.75 * maxRangeM` and reach 0 at `maxRangeM` (outer 25%). */
@@ -456,14 +457,14 @@ export function computeGridFrameInto(
     return out;
   }
 
-  // Locate the level-0 tile containing the camera, then center a 3x3 window around it.
+  // Locate the level-0 tile containing the camera, then center a TILE_WINDOW_SIDE window around it.
   const camTileCarry = Math.floor(cam.s / TILE_BASE_M);
   const camTileTs0 = wrapTs(cam.ts0 + camTileCarry, 0, circumferenceM);
   const camTileTu = Math.floor(cam.u / TILE_BASE_M);
   const localInTileS = cam.s - camTileCarry * TILE_BASE_M;
 
-  const tableTileTs0 = wrapTs(camTileTs0 - 1, 0, circumferenceM);
-  const tableTileTu = camTileTu - 1;
+  const tableTileTs0 = wrapTs(camTileTs0 - TILE_WINDOW_HALF, 0, circumferenceM);
+  const tableTileTu = camTileTu - TILE_WINDOW_HALF;
 
   const origX = floorMod(origin.absS, circumferenceM);
   const origTs0 = Math.floor(origX / TILE_BASE_M);
@@ -473,11 +474,11 @@ export function computeGridFrameInto(
   const tableOriginDu = tableTileTu * TILE_BASE_M - origin.u;
 
   // Camera position relative to the floating origin (`origin`), metres.
-  const camDs = tableOriginDs + TILE_BASE_M + localInTileS;
+  const camDs = tableOriginDs + TILE_WINDOW_HALF * TILE_BASE_M + localInTileS;
   const camDu = cam.u - origin.u;
 
-  // Camera position relative to the 3x3 tile window corner, in cell units.
-  const camRelCellS = CELLS_PER_TILE_EDGE + localInTileS / CELL_SIZE_M;
+  // Camera position relative to the tile window corner, in cell units.
+  const camRelCellS = TILE_WINDOW_HALF * CELLS_PER_TILE_EDGE + localInTileS / CELL_SIZE_M;
   const camRelCellU = (cam.u - tableTileTu * TILE_BASE_M) / CELL_SIZE_M;
 
   // Horizontal AABB in metres around the sector of ground the pitched frustum can see inside
@@ -514,8 +515,8 @@ export function computeGridFrameInto(
     maxOffsetU = Math.min(maxRangeM, maxOffsetU + CONE_MARGIN_M);
   }
 
-  // Clamp strictly inside the 3x3 level-0 tile table [0, 384) so lookup is always in bounds.
-  const maxTableCell = TILE_WINDOW_SIDE * CELLS_PER_TILE_EDGE; // 384
+  // Clamp strictly inside the TILE_WINDOW_SIDE^2 level-0 tile table so lookup is always in bounds.
+  const maxTableCell = TILE_WINDOW_SIDE * CELLS_PER_TILE_EDGE; // 640
   const minRelCellS = Math.max(0, Math.floor(camRelCellS + minOffsetS / CELL_SIZE_M) - 1);
   const maxRelCellS = Math.min(maxTableCell, Math.ceil(camRelCellS + maxOffsetS / CELL_SIZE_M) + 1);
   const minRelCellU = Math.max(0, Math.floor(camRelCellU + minOffsetU / CELL_SIZE_M) - 1);
