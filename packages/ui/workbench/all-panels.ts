@@ -23,6 +23,8 @@ import {
   FIELD_JOURNAL_ACTION_EVENT,
   FIELD_JOURNAL_EVENT,
   type FieldJournalPanelDetail,
+  FLIGHT_OVERDRIVE_EVENT,
+  type FlightOverdriveHudDetail,
   mountUi,
   PHYSICAL_ARTIFACTS_ACTION_EVENT,
   PHYSICAL_ARTIFACTS_EVENT,
@@ -101,6 +103,7 @@ export type ExtendedPanelId =
   | 'craft'
   | 'echo-stones'
   | 'field-journal'
+  | 'flight-overdrive'
   | 'presence'
   | 'survey-callouts'
   | 'thermals'
@@ -159,6 +162,12 @@ export const EXTENDED_PANELS: readonly ExtendedPanelMeta[] = [
     eventName: FIELD_JOURNAL_EVENT,
   },
   {
+    id: 'flight-overdrive',
+    label: 'Flight Overdrive',
+    kind: 'inline',
+    eventName: FLIGHT_OVERDRIVE_EVENT,
+  },
+  {
     id: 'presence',
     label: 'Presence',
     kind: 'inline',
@@ -215,6 +224,7 @@ export interface ExtendedPanelPayloads {
   readonly craft: UiCraftState;
   readonly echoStones: EchoStonesPanelDetail;
   readonly fieldJournal: FieldJournalPanelDetail;
+  readonly flightOverdrive: FlightOverdriveHudDetail;
   readonly presence: SkyArchBeaconsPanelDetail;
   readonly surveyCallouts: SurveyCalloutsDetail;
   readonly thermals: RingThermalsHudDetail;
@@ -452,6 +462,23 @@ export function createExtendedPanelPayloads(
         },
       },
       status: { kind: 'ok', text: '1 field note recorded' },
+    },
+    flightOverdrive: {
+      active: true,
+      tier: 'ship',
+      speedMps: 520,
+      machRatio: 1.56,
+      overdriveTier: 2,
+      heat: 0.42,
+      energy: 0.78,
+      boostEffective: true,
+      activeManeuver: 'thermal-slingshot',
+      gLoad: 2.1,
+      comboMultiplier: 4,
+      comboScore: 4_850,
+      bestScore: 9_200,
+      comboTimerFrac: 0.74,
+      lastComboEvent: 'boost-gate',
     },
     presence: {
       active: true,
@@ -724,6 +751,7 @@ export function mountAllPanelsWorkbench(doc: Document = document): void {
       'chord-arc': () => dispatch(CHORD_DRIVE_EVENT, { ...ext.chordArc }),
       'echo-stones': () => dispatch(ECHO_STONES_EVENT, { ...ext.echoStones }),
       'field-journal': () => dispatch(FIELD_JOURNAL_EVENT, { ...ext.fieldJournal }),
+      'flight-overdrive': () => dispatch(FLIGHT_OVERDRIVE_EVENT, { ...ext.flightOverdrive }),
       presence: () => dispatch(SKY_ARCH_BEACONS_EVENT, { ...ext.presence }),
       'survey-callouts': () => dispatch(SURVEY_CALLOUTS_EVENT, { ...ext.surveyCallouts }),
       thermals: () => dispatch(RING_THERMALS_EVENT, { ...ext.thermals }),

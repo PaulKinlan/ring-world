@@ -13,6 +13,7 @@ import {
 import { SHOWCASE_TABS } from '../workbench/m3-m6.ts';
 import {
   normalizeChordDriveDetail,
+  normalizeFlightOverdriveDetail,
   normalizeThermalDetail,
   UI_MARKING_PIGMENT_IDS,
   UI_MARKING_STAMP_IDS,
@@ -63,7 +64,7 @@ describe('@arcward/ui complete panel & workbench coverage', () => {
 
     expect(M1_PANEL_IDS.length).toBe(16);
     expect(M3_M6_PANEL_IDS.length).toBe(12);
-    expect(EXTENDED_PANELS.length).toBe(13);
+    expect(EXTENDED_PANELS.length).toBe(14);
 
     const uniqueCovered = new Set(WORKBENCH_COVERED_PANEL_IDS);
     expect(uniqueCovered.size).toBe(WORKBENCH_COVERED_PANEL_IDS.length);
@@ -127,6 +128,12 @@ describe('@arcward/ui complete panel & workbench coverage', () => {
     expect(payloads.echoStones.stones?.length).toBeGreaterThanOrEqual(1);
     expect(payloads.fieldJournal.entries?.length).toBeGreaterThanOrEqual(1);
     expect(payloads.fieldJournal.summary?.totalEntries).toBe(1);
+
+    const normalizedOverdrive = normalizeFlightOverdriveDetail(payloads.flightOverdrive);
+    expect(normalizedOverdrive).not.toBeNull();
+    expect(normalizedOverdrive?.active).toBe(true);
+    expect(normalizedOverdrive?.comboMultiplier).toBe(4);
+
     expect(payloads.presence.beacons?.length).toBeGreaterThanOrEqual(2);
     expect(payloads.surveyCallouts.pins?.length).toBeGreaterThanOrEqual(1);
 
