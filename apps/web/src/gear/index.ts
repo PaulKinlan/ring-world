@@ -5,6 +5,7 @@ import {
   type GearBridgeController,
   type GearBridgeOptions,
   shouldIgnoreGearHotkey,
+  shouldIgnoreVisorHotkey,
 } from './bridge.ts';
 import {
   createBrowserGearStorage,
@@ -26,6 +27,7 @@ export {
   gearStorageKey,
   normalizeGearSnapshot,
   shouldIgnoreGearHotkey,
+  shouldIgnoreVisorHotkey,
 };
 
 export function startGearBridge(app: App, opts?: GearBridgeOptions): GearBridgeController {

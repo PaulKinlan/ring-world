@@ -1,5 +1,5 @@
 import { measureBudget } from '@arcward/perfkit';
-import { ringSpecFromName } from '@arcward/ringspec';
+import { ringKey, ringSpecFromName } from '@arcward/ringspec';
 import {
   GEAR_ACTION_EVENT,
   GEAR_HUD_EVENT,
@@ -10,7 +10,8 @@ import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import gearFlag from '../flags/gear.ts';
 import { allFlags } from '../skeleton/flags.ts';
-import { createGearBridge, shouldIgnoreGearHotkey } from './bridge.ts';
+import { createGearBridge, shouldIgnoreGearHotkey, shouldIgnoreVisorHotkey } from './bridge.ts';
+import { type GearPortPayload, isGearPortMessage } from './render-bridge.ts';
 import {
   createBrowserGearStorage,
   type GearStorageBackend,
@@ -269,5 +270,112 @@ describe('web-gear-flag (#1472)', () => {
     // Real budget <= 0.05 ms; Rule-9 10x CI limit = 0.50 ms.
     expect(perCallMs).toBeLessThanOrEqual(0.5);
     ctrl.stop();
+  });
+
+  it('wires SurveyLens renderPort cleanly: dormant when closed, Shift+V/lens-select active, beacon markers, ring swap & stop cleanup', () => {
+    const { doc, win } = makeStubEnv();
+    const { app, swapRing } = makeFakeApp('amber-reach');
+    const posted: GearPortPayload[] = [];
+    let closed = false;
+    const renderPort = {
+      postMessage(msg: GearPortPayload) {
+        posted.push(msg);
+      },
+      close() {
+        closed = true;
+      },
+    } as unknown as MessagePort;
+
+    const ctrl = createGearBridge(app, {
+      doc,
+      win,
+      storage: makeMemoryStorage(),
+      renderPort,
+      reducedMotion: false,
+    });
+
+    // Dormant on boot when visor is closed (0 GPU draws).
+    expect(ctrl.visorOpen).toBe(false);
+    expect(posted.at(-1)?.type).toBe('clear');
+
+    // Unshifted KeyV is reserved for scale-guide; Shift+V toggles Survey Lens visor cleanly.
+    expect(
+      shouldIgnoreVisorHotkey(
+        {
+          shiftKey: false,
+          ctrlKey: false,
+          metaKey: false,
+          altKey: false,
+          code: 'KeyV',
+          repeat: false,
+          defaultPrevented: false,
+          target: null,
+        } as unknown as KeyboardEvent,
+        doc,
+      ),
+    ).toBe(true);
+    win.dispatchKey({ code: 'KeyV', shiftKey: false });
+    expect(ctrl.visorOpen).toBe(false);
+
+    win.dispatchKey({ code: 'KeyV', shiftKey: true });
+    expect(ctrl.visorOpen).toBe(true);
+    expect(posted.at(-1)).toMatchObject({
+      type: 'setLens',
+      ringKey: ringKey(app.spec as NonNullable<App['spec']>),
+      state: { active: true, mode: 'standard' },
+      reducedMotion: false,
+    });
+
+    // Closing visor with Shift+V immediately clears render state.
+    win.dispatchKey({ code: 'KeyV', shiftKey: true });
+    expect(ctrl.visorOpen).toBe(false);
+    expect(posted.at(-1)?.type).toBe('clear');
+
+    // Selecting an upgraded lens activates visor and includes deployed shelter beacon markers.
+    ctrl.handleAction({ action: 'deploy-beacon', label: 'Camp' });
+    expect(ctrl.handleAction({ action: 'unlock-lens', lensId: 'long-range' }).ok).toBe(true);
+    expect(ctrl.handleAction({ action: 'select-lens', lensId: 'long-range' }).ok).toBe(true);
+    expect(ctrl.visorOpen).toBe(true);
+    const lensMsg = posted.at(-1);
+    expect(lensMsg?.type).toBe('setLens');
+    if (lensMsg?.type === 'setLens') {
+      expect(lensMsg.state?.mode).toBe('long-range');
+      expect(lensMsg.state?.ruinMarkers).toHaveLength(1);
+    }
+
+    // Ring swap clears prior ring and carries visor state onto the new ring cleanly.
+    const oldKey = ringKey(app.spec as NonNullable<App['spec']>);
+    const preSwapLen = posted.length;
+    swapRing('ring-a');
+    const newKey = ringKey(app.spec as NonNullable<App['spec']>);
+    const postSwapMsgs = posted.slice(preSwapLen);
+    expect(postSwapMsgs.some((m) => m.type === 'clear' && m.ringKey === oldKey)).toBe(true);
+    expect(postSwapMsgs.some((m) => m.type === 'setLens' && m.ringKey === newKey)).toBe(true);
+
+    // Stop resets visor state, emits clear, and closes port cleanly.
+    ctrl.stop();
+    expect(ctrl.visorOpen).toBe(false);
+    expect(ctrl.open).toBe(false);
+    expect(closed).toBe(true);
+  });
+
+  it('transfers private GearPort to render worker in flags/gear configure() when MessageChannel is available', () => {
+    const sent: unknown[] = [];
+    const fakeRenderWorker = {
+      postMessage(msg: unknown) {
+        sent.push(msg);
+      },
+    } as unknown as Worker;
+    const boot = {
+      workers: () => fakeRenderWorker,
+    } as unknown as Parameters<NonNullable<typeof gearFlag.configure>>[0];
+
+    const cancel = gearFlag.configure?.(boot);
+    expect(typeof cancel).toBe('function');
+    const created = boot.workers?.('render', 0);
+    expect(created).toBe(fakeRenderWorker);
+    expect(sent).toHaveLength(1);
+    expect(isGearPortMessage(sent[0])).toBe(true);
+    cancel?.();
   });
 });
