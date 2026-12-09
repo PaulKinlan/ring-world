@@ -1,6 +1,6 @@
 import type { ViewState } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { discoverPanels, mountUi } from '../../mount.ts';
 import type { UiApi, UiState } from '../../types.ts';
 import {
@@ -472,9 +472,13 @@ describe('ui/panels/echo-stones (Chromium)', () => {
       expect(dialog.getAttribute('aria-modal')).toBe('true');
 
       dialog.close();
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await vi.waitFor(
+        () => {
+          expect(dialog.hasAttribute('aria-modal')).toBe(false);
+        },
+        { interval: 5 },
+      );
       expect(dialog.open).toBe(false);
-      expect(dialog.hasAttribute('aria-modal')).toBe(false);
 
       otherBtn.focus();
       expect(document.activeElement).toBe(otherBtn);

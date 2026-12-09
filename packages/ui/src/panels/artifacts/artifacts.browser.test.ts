@@ -1,6 +1,6 @@
 import { emptyViewState, type ViewState } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { discoverPanels, mountUi } from '../../mount.ts';
 import { fakeApi, fakeState } from '../../testing.ts';
 import type { UiApi } from '../../types.ts';
@@ -433,8 +433,12 @@ describe('ui/panels/artifacts (Chromium #194)', () => {
       expect(dialog?.open).toBe(true);
       expect(dialog?.getAttribute('aria-modal')).toBe('true');
       dialog?.close();
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      expect(dialog?.hasAttribute('aria-modal')).toBe(false);
+      await vi.waitFor(
+        () => {
+          expect(dialog?.hasAttribute('aria-modal')).toBe(false);
+        },
+        { interval: 5 },
+      );
       const extBtn = document.createElement('button');
       extBtn.textContent = 'External';
       root.append(extBtn);
