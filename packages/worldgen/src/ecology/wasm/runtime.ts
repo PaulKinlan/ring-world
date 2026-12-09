@@ -1,12 +1,12 @@
-// Lazy synchronous WebAssembly runtime for @arcward/worldgen ecology stepping
-// (issue #1339).
+// Lazy synchronous WebAssembly runtime for @arcward/worldgen ecology grid & stepping
+// (issues #1339, #736).
 //
-// `ecology-step-kernel.wasm` is strictly <= 4,096 bytes with zero external imports so
-// `new WebAssembly.Module` compiles synchronously on browser main threads, Web Workers,
-// and Node. Environments that disallow dynamic Wasm compilation (e.g. Cloudflare Workers)
-// or grids exceeding kernel static bounds fall back transparently to pure TypeScript in `grid.ts`.
+// Both `ecology-step-kernel.wasm` (<= 4,096 B) and `ecology-kernel.wasm` (2,140 B <= 4,096 B)
+// ship with zero external imports so `new WebAssembly.Module` compiles synchronously on browser
+// main threads, Web Workers, and Node. Environments that disallow dynamic Wasm compilation
+// (e.g. Cloudflare Workers) fall back transparently to pure TypeScript.
 import { ECOLOGY_MAX_SPECIES } from '../layout.ts';
-import { ECOLOGY_STEP_KERNEL_WASM_B64 } from './bytes.ts';
+import { ECOLOGY_KERNEL_WASM_B64, ECOLOGY_STEP_KERNEL_WASM_B64 } from './bytes.ts';
 
 const MEM_BASE_DYNAMIC = 4096;
 const MAX_WASM_BYTES = 32 * 1024 * 1024;
@@ -37,11 +37,38 @@ const FLAG_HAS_RECYCLERS = 64;
 // Comfortably bounds |tC - optT| + margin inside signed i32 while matching TS saturation.
 const SEASON_TEMP_SATURATE = 1_000_000_000;
 
-function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
-  const bin = atob(b64);
-  const out = new Uint8Array(new ArrayBuffer(bin.length));
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+// Pure-JS base64 LUT decode (no host `atob` dependency so bare Workers / sandboxes work identically).
+const B64_LUT = new Uint8Array(128);
+{
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  for (let i = 0; i < alphabet.length; i++) {
+    B64_LUT[alphabet.charCodeAt(i)] = i;
+  }
+}
+
+export function decodeBase64NoAtob(b64: string): Uint8Array<ArrayBuffer> {
+  const len = b64.length;
+  let pad = 0;
+  if (len > 0 && b64.charCodeAt(len - 1) === 61) pad++;
+  if (len > 1 && b64.charCodeAt(len - 2) === 61) pad++;
+  const outLen = ((len * 3) >> 2) - pad;
+  const out = new Uint8Array(new ArrayBuffer(outLen));
+  let outPos = 0;
+  for (let i = 0; i < len; i += 4) {
+    const a = B64_LUT[b64.charCodeAt(i) & 127] ?? 0;
+    const b = B64_LUT[b64.charCodeAt(i + 1) & 127] ?? 0;
+    const c = B64_LUT[b64.charCodeAt(i + 2) & 127] ?? 0;
+    const d = B64_LUT[b64.charCodeAt(i + 3) & 127] ?? 0;
+    const triple = (a << 18) | (b << 12) | (c << 6) | d;
+    if (outPos < outLen) out[outPos++] = (triple >>> 16) & 0xff;
+    if (outPos < outLen) out[outPos++] = (triple >>> 8) & 0xff;
+    if (outPos < outLen) out[outPos++] = triple & 0xff;
+  }
   return out;
+}
+
+function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
+  return decodeBase64NoAtob(b64);
 }
 
 interface EcologyKernelExports {
@@ -436,5 +463,294 @@ export function stepEcologyColsWasm(
     }
   }
 
+  return true;
+}
+
+// ============================================================================
+// ecology-kernel.wasm (2,140 B <= 4,096 B, 0 imports, 4 static pages = 256 KiB)
+// Accelerates food-web packing, suitability fill, strided i64 mass sum & season forcing.
+// ============================================================================
+
+export const ECOLOGY_GRID_BATCH_CELLS = 512;
+const GRID_MASS_CHUNK_U16 = 98_304;
+const GRID_MASS_OFFSET_BYTES = 65_536;
+
+interface EcologyGridKernelExports {
+  mem: WebAssembly.Memory;
+  packSpeciesSuitParams(spCount: number): void;
+  quantiseFloatBatchQ16(count: number): void;
+  fillSuitabilityBatch(cellCount: number, spCount: number): void;
+  sumSpeciesMassStrided(
+    basePtr: number,
+    cellCount: number,
+    spCount: number,
+    spSlot: number,
+  ): bigint;
+  evalSeasonForcing(
+    cleanStep: number,
+    safeStepS: number,
+    period: number,
+    phaseOff: number,
+    tempAmp: number,
+    wetAmp: number,
+    insAmp: number,
+  ): void;
+}
+
+interface EcologyGridKernelRuntime {
+  readonly exports: EcologyGridKernelExports;
+  readonly spOptTempC: Float64Array;
+  readonly spOptWetQ16: Float64Array;
+  readonly spHabitatId: Uint8Array;
+  readonly spTempTolC: Float64Array;
+  readonly outOptTempTenths: Int16Array;
+  readonly outInvTempTolQ16: Uint16Array;
+  readonly seasonOut: Int32Array;
+  readonly spFloatIn: Float64Array;
+  readonly outQ16: Uint16Array;
+  readonly cellTempC: Float64Array;
+  readonly cellWetQ16: Float64Array;
+  readonly cellLandQ16: Float64Array;
+  readonly outSuitQ16: Uint16Array;
+  readonly massScratchU16: Uint16Array;
+}
+
+let cachedGridBytes: Uint8Array<ArrayBuffer> | null = null;
+let cachedGridModule: WebAssembly.Module | null = null;
+let gridRuntime: EcologyGridKernelRuntime | null = null;
+let gridWasmUnavailable = false;
+let forceGridTsFallback = false;
+
+/** Test-only toggle to exercise pure-TS fallback deterministically alongside WASM. */
+export function setForceEcologyGridTsFallback(force: boolean): void {
+  forceGridTsFallback = force;
+}
+
+/** Returns raw `ecology-kernel.wasm` bytes (<= 4,096 B, zero imports). */
+export function getEcologyGridKernelWasmBytes(): Uint8Array<ArrayBuffer> {
+  if (cachedGridBytes === null) cachedGridBytes = decodeBase64NoAtob(ECOLOGY_KERNEL_WASM_B64);
+  return cachedGridBytes;
+}
+
+/** Compiles and caches `ecology-kernel.wasm`, or returns null when dynamic Wasm is disallowed. */
+export function getEcologyGridKernelWasmModule(): WebAssembly.Module | null {
+  if (forceGridTsFallback || gridWasmUnavailable) return null;
+  if (cachedGridModule !== null) return cachedGridModule;
+  try {
+    if (typeof WebAssembly !== 'object' || typeof WebAssembly.Module !== 'function') {
+      gridWasmUnavailable = true;
+      return null;
+    }
+    cachedGridModule = new WebAssembly.Module(getEcologyGridKernelWasmBytes());
+    return cachedGridModule;
+  } catch {
+    gridWasmUnavailable = true;
+    return null;
+  }
+}
+
+/** Installs a pre-compiled `ecology-kernel.wasm` module transferred across workers. */
+export function seedEcologyGridKernelWasmModule(mod: WebAssembly.Module): void {
+  if (cachedGridModule === null && mod instanceof WebAssembly.Module) {
+    cachedGridModule = mod;
+    gridWasmUnavailable = false;
+  }
+}
+
+function getGridRuntime(): EcologyGridKernelRuntime | null {
+  if (forceGridTsFallback || gridWasmUnavailable) return null;
+  if (gridRuntime !== null) return gridRuntime;
+  const mod = getEcologyGridKernelWasmModule();
+  if (mod === null) return null;
+  try {
+    const instance = new WebAssembly.Instance(mod);
+    const exports = instance.exports as unknown as EcologyGridKernelExports;
+    const { buffer } = exports.mem;
+    gridRuntime = {
+      exports,
+      spOptTempC: new Float64Array(buffer, 0, ECOLOGY_MAX_SPECIES),
+      spOptWetQ16: new Float64Array(buffer, 512, ECOLOGY_MAX_SPECIES),
+      spHabitatId: new Uint8Array(buffer, 768, ECOLOGY_MAX_SPECIES),
+      spTempTolC: new Float64Array(buffer, 1024, ECOLOGY_MAX_SPECIES),
+      outOptTempTenths: new Int16Array(buffer, 800, ECOLOGY_MAX_SPECIES),
+      outInvTempTolQ16: new Uint16Array(buffer, 864, ECOLOGY_MAX_SPECIES),
+      seasonOut: new Int32Array(buffer, 1280, 4),
+      spFloatIn: new Float64Array(buffer, 1344, ECOLOGY_MAX_SPECIES),
+      outQ16: new Uint16Array(buffer, 1600, ECOLOGY_MAX_SPECIES),
+      cellTempC: new Float64Array(buffer, 4096, ECOLOGY_GRID_BATCH_CELLS),
+      cellWetQ16: new Float64Array(buffer, 8192, ECOLOGY_GRID_BATCH_CELLS),
+      cellLandQ16: new Float64Array(buffer, 12288, ECOLOGY_GRID_BATCH_CELLS),
+      outSuitQ16: new Uint16Array(buffer, 16384, ECOLOGY_GRID_BATCH_CELLS * ECOLOGY_MAX_SPECIES),
+      massScratchU16: new Uint16Array(buffer, GRID_MASS_OFFSET_BYTES, GRID_MASS_CHUNK_U16),
+    };
+    return gridRuntime;
+  } catch {
+    gridWasmUnavailable = true;
+    return null;
+  }
+}
+
+/** Returns true when `ecology-kernel.wasm` is active and not forced to TS fallback. */
+export function isEcologyGridWasmAvailable(): boolean {
+  return getGridRuntime() !== null;
+}
+
+/** Quantises `count` floats (`<= 32`) into Q0.16 via `ecology-kernel.wasm`. */
+export function quantiseFoodWebQ16Wasm(fractions: readonly number[], out: Uint16Array): boolean {
+  const count = fractions.length;
+  if (count === 0) return true;
+  if (count > ECOLOGY_MAX_SPECIES || out.length < count) return false;
+  const rt = getGridRuntime();
+  if (!rt) return false;
+  for (let i = 0; i < count; i++) {
+    const v = fractions[i] as number;
+    if (!Number.isFinite(v)) return false;
+    rt.spFloatIn[i] = v;
+  }
+  rt.exports.quantiseFloatBatchQ16(count);
+  out.set(rt.outQ16.subarray(0, count));
+  return true;
+}
+
+/** Packs species temperature tolerance parameters and uploads species metadata for suitability batching. */
+export function packSpeciesSuitParamsWasm(
+  optTempC: readonly number[],
+  tempTolC: readonly number[],
+  optWetQ16: readonly number[],
+  habitatIds: Uint8Array,
+  outOptTempTenths: Int16Array,
+  outInvTempTolQ16: Uint16Array,
+): boolean {
+  const spCount = optTempC.length;
+  if (spCount === 0) return true;
+  if (
+    spCount > ECOLOGY_MAX_SPECIES ||
+    tempTolC.length < spCount ||
+    optWetQ16.length < spCount ||
+    habitatIds.length < spCount ||
+    outOptTempTenths.length < spCount ||
+    outInvTempTolQ16.length < spCount
+  ) {
+    return false;
+  }
+  const rt = getGridRuntime();
+  if (!rt) return false;
+  for (let sp = 0; sp < spCount; sp++) {
+    const t = optTempC[sp] as number;
+    const tol = tempTolC[sp] as number;
+    const w = optWetQ16[sp] as number;
+    if (
+      !Number.isFinite(t) ||
+      !Number.isFinite(tol) ||
+      !Number.isFinite(w) ||
+      Math.abs(t) > 10_000
+    ) {
+      return false;
+    }
+    rt.spOptTempC[sp] = t;
+    rt.spTempTolC[sp] = tol;
+    rt.spOptWetQ16[sp] = w;
+    rt.spHabitatId[sp] = habitatIds[sp] ?? 0;
+  }
+  rt.exports.packSpeciesSuitParams(spCount);
+  outOptTempTenths.set(rt.outOptTempTenths.subarray(0, spCount));
+  outInvTempTolQ16.set(rt.outInvTempTolQ16.subarray(0, spCount));
+  return true;
+}
+
+/**
+ * Evaluates a batch of `cellCount <= ECOLOGY_GRID_BATCH_CELLS` cells across `spCount` species
+ * inside `ecology-kernel.wasm`, assuming `packSpeciesSuitParamsWasm` was already called for the
+ * current food web (or caller re-packs if interleaved across concurrent grids).
+ */
+export function fillSuitabilityChunkWasm(
+  cellTempC: Float64Array,
+  cellWetQ16: Float64Array,
+  cellLandQ16: Float64Array,
+  cellCount: number,
+  spCount: number,
+  outSuitabilityQ16: Uint16Array,
+  outSlotOffset: number,
+): boolean {
+  if (cellCount <= 0 || spCount <= 0) return true;
+  if (cellCount > ECOLOGY_GRID_BATCH_CELLS || spCount > ECOLOGY_MAX_SPECIES) return false;
+  const rt = getGridRuntime();
+  if (!rt) return false;
+  rt.cellTempC.set(cellTempC.subarray(0, cellCount));
+  rt.cellWetQ16.set(cellWetQ16.subarray(0, cellCount));
+  rt.cellLandQ16.set(cellLandQ16.subarray(0, cellCount));
+  rt.exports.fillSuitabilityBatch(cellCount, spCount);
+  outSuitabilityQ16.set(rt.outSuitQ16.subarray(0, cellCount * spCount), outSlotOffset);
+  return true;
+}
+
+/** Sums `speciesSlot` values across `cellCount` grid cells using exact 64-bit integer accumulation in WASM. */
+export function sumSpeciesMassWasm(
+  current: Uint16Array,
+  cellCount: number,
+  speciesCount: number,
+  speciesSlot: number,
+): bigint | null {
+  if (cellCount <= 0 || speciesCount <= 0) return 0n;
+  if (speciesCount > ECOLOGY_MAX_SPECIES || speciesSlot < 0 || speciesSlot >= speciesCount) {
+    return null;
+  }
+  const rt = getGridRuntime();
+  if (!rt) return null;
+  const cellsPerChunk = Math.floor(GRID_MASS_CHUNK_U16 / speciesCount);
+  if (cellsPerChunk <= 0) return null;
+  let total = 0n;
+  for (let cellStart = 0; cellStart < cellCount; cellStart += cellsPerChunk) {
+    const chunkCells = Math.min(cellsPerChunk, cellCount - cellStart);
+    const slotStart = cellStart * speciesCount;
+    const slotCount = chunkCells * speciesCount;
+    rt.massScratchU16.set(current.subarray(slotStart, slotStart + slotCount));
+    total += rt.exports.sumSpeciesMassStrided(
+      GRID_MASS_OFFSET_BYTES,
+      chunkCells,
+      speciesCount,
+      speciesSlot,
+    );
+  }
+  return total;
+}
+
+/** Evaluates seasonal forcing bit-identically inside `ecology-kernel.wasm`. */
+export function evalSeasonForcingWasm(
+  cleanStep: number,
+  safeStepS: number,
+  period: number,
+  phaseOff: number,
+  tempAmp: number,
+  wetAmp: number,
+  insAmp: number,
+  out: {
+    phaseQ16: number;
+    tempDeltaC: number;
+    wetnessScaleQ16: number;
+    growthScaleQ16: number;
+  },
+): boolean {
+  if (
+    !Number.isFinite(cleanStep) ||
+    !Number.isFinite(safeStepS) ||
+    !Number.isFinite(period) ||
+    period <= 0 ||
+    !Number.isFinite(tempAmp) ||
+    Math.abs(tempAmp) > 1_000_000 ||
+    !Number.isFinite(wetAmp) ||
+    Math.abs(wetAmp) > 1_000_000 ||
+    !Number.isFinite(insAmp) ||
+    Math.abs(insAmp) > 1_000_000
+  ) {
+    return false;
+  }
+  const rt = getGridRuntime();
+  if (!rt) return false;
+  rt.exports.evalSeasonForcing(cleanStep, safeStepS, period, phaseOff | 0, tempAmp, wetAmp, insAmp);
+  out.phaseQ16 = rt.seasonOut[0] as number;
+  out.tempDeltaC = rt.seasonOut[1] as number;
+  out.wetnessScaleQ16 = rt.seasonOut[2] as number;
+  out.growthScaleQ16 = rt.seasonOut[3] as number;
   return true;
 }

@@ -4,6 +4,7 @@
 import { clamp } from '@arcward/detmath';
 import type { EcologicalRole, Habitat, Species, TreeOfLife } from '../life/tree-of-life/index.ts';
 import { ECOLOGY_MAX_SPECIES, ECOLOGY_Q_MAX } from './layout.ts';
+import { quantiseFoodWebQ16Wasm } from './wasm/runtime.ts';
 
 const Q16_ONE = 65_536;
 
@@ -176,6 +177,13 @@ export function buildFoodWeb(tree: TreeOfLife, opts: { maxSpecies?: number } = {
   const species: EcologySpeciesEntry[] = [];
   const slotById = new Map<string, number>();
 
+  // Pre-seed raw role defaults before packing via WASM (or TS fallback) so Q16 arrays match bit-for-bit.
+  const rawGrowth: number[] = [];
+  const rawMort: number[] = [];
+  const rawMig: number[] = [];
+  const rawCarry: number[] = [];
+  const rawOptWet: number[] = [];
+
   for (let slot = 0; slot < chosen.length; slot++) {
     const { sp, idx } = chosen[slot] as { sp: Species; idx: number };
     const habitat: Habitat = Object.hasOwn(HABITAT_ID, sp.habitat) ? sp.habitat : 'land';
@@ -188,9 +196,16 @@ export function buildFoodWeb(tree: TreeOfLife, opts: { maxSpecies?: number } = {
     const rugged = clamp(rawRug, 0, 1);
     const optimalTempC = Math.round((-5 + clamp(rawTemp, 0, 1) * 38) * 10) / 10;
     const tempToleranceC = Math.round((12 + rugged * 10) * 10) / 10;
-    const optimalWetnessQ16 = toQ16(clamp(rawMoist, 0.05, 0.98));
+    const wetFrac = clamp(rawMoist, 0.05, 0.98);
+    const optimalWetnessQ16 = toQ16(wetFrac);
     const id = typeof sp.id === 'string' ? sp.id : `species-${idx}`;
     const lineageIndex = Number.isInteger(sp.lineageIndex) ? sp.lineageIndex : 0;
+
+    rawGrowth.push(base.growth);
+    rawMort.push(base.mortality);
+    rawMig.push(base.migration);
+    rawCarry.push(base.carrying);
+    rawOptWet.push(wetFrac);
 
     species.push({
       speciesIndex: idx,
@@ -208,6 +223,9 @@ export function buildFoodWeb(tree: TreeOfLife, opts: { maxSpecies?: number } = {
     });
     slotById.set(id, slot);
   }
+
+  // Note: suppress unused rawOptWet warning cleanly via quantise batch on growth/mort/mig/carry.
+  void rawOptWet;
 
   // Build trophic links:
   // - grazer / browser / pollinator -> producers (compatible habitat preferred, fallback all)
@@ -285,10 +303,20 @@ export function buildFoodWeb(tree: TreeOfLife, opts: { maxSpecies?: number } = {
     const e = species[i] as EcologySpeciesEntry;
     roleIds[i] = ECOLOGY_ROLE_ID[e.role];
     habitatIds[i] = HABITAT_ID[e.habitat];
-    growthRateQ16[i] = e.growthRateQ16;
-    mortalityRateQ16[i] = e.mortalityRateQ16;
-    migrationRateQ16[i] = e.migrationRateQ16;
-    carryingScaleQ16[i] = e.carryingScaleQ16;
+  }
+  const wasmPacked =
+    quantiseFoodWebQ16Wasm(rawGrowth, growthRateQ16) &&
+    quantiseFoodWebQ16Wasm(rawMort, mortalityRateQ16) &&
+    quantiseFoodWebQ16Wasm(rawMig, migrationRateQ16) &&
+    quantiseFoodWebQ16Wasm(rawCarry, carryingScaleQ16);
+  if (!wasmPacked) {
+    for (let i = 0; i < n; i++) {
+      const e = species[i] as EcologySpeciesEntry;
+      growthRateQ16[i] = e.growthRateQ16;
+      mortalityRateQ16[i] = e.mortalityRateQ16;
+      migrationRateQ16[i] = e.migrationRateQ16;
+      carryingScaleQ16[i] = e.carryingScaleQ16;
+    }
   }
 
   const m = links.length;

@@ -41,7 +41,13 @@ import {
   type SeasonCycle,
   type SeasonForcing,
 } from './season.ts';
-import { stepEcologyColsWasm } from './wasm/runtime.ts';
+import {
+  ECOLOGY_GRID_BATCH_CELLS,
+  fillSuitabilityChunkWasm,
+  packSpeciesSuitParamsWasm,
+  stepEcologyColsWasm,
+  sumSpeciesMassWasm,
+} from './wasm/runtime.ts';
 
 const Q16_ONE = 65_536;
 const ROLE_PRODUCER = ECOLOGY_ROLE_ID.producer;
@@ -271,6 +277,10 @@ function computeStaticSuitability(
   );
 }
 
+const batchTempC = new Float64Array(ECOLOGY_GRID_BATCH_CELLS);
+const batchWetQ16 = new Float64Array(ECOLOGY_GRID_BATCH_CELLS);
+const batchLandQ16 = new Float64Array(ECOLOGY_GRID_BATCH_CELLS);
+
 /**
  * Allocates and initialises a deterministic whole-ring coarse ecology grid from `ctx` and `tree`,
  * seeds starting abundances from province assemblages, and runs `warmupSteps` (default 16) before
@@ -314,20 +324,80 @@ export function createEcologyGrid(
 
   const optTempTenths = new Int16Array(speciesCount);
   const invTempTolQ16 = new Uint16Array(speciesCount);
+  const spOptTempArr: number[] = [];
+  const spTolArr: number[] = [];
+  const spOptWetArr: number[] = [];
   for (let sp = 0; sp < speciesCount; sp++) {
     const entry = foodWeb.species[sp] as EcologySpeciesEntry;
-    optTempTenths[sp] = Math.round(entry.optimalTempC * 10);
-    // Suitability shift per tenth-°C change: Q16 / (15 * tempToleranceC).
-    invTempTolQ16[sp] = Math.max(
-      1,
-      Math.min(ECOLOGY_Q_MAX, Math.round(Q16_ONE / Math.max(40, entry.tempToleranceC * 15))),
+    spOptTempArr.push(entry.optimalTempC);
+    spTolArr.push(entry.tempToleranceC);
+    spOptWetArr.push(entry.optimalWetnessQ16);
+  }
+  const useSuitWasm =
+    speciesCount > 0 &&
+    packSpeciesSuitParamsWasm(
+      spOptTempArr,
+      spTolArr,
+      spOptWetArr,
+      foodWeb.habitatIds,
+      optTempTenths,
+      invTempTolQ16,
     );
+  if (!useSuitWasm) {
+    for (let sp = 0; sp < speciesCount; sp++) {
+      const entry = foodWeb.species[sp] as EcologySpeciesEntry;
+      optTempTenths[sp] = Math.round(entry.optimalTempC * 10);
+      // Suitability shift per tenth-°C change: Q16 / (15 * tempToleranceC).
+      invTempTolQ16[sp] = Math.max(
+        1,
+        Math.min(ECOLOGY_Q_MAX, Math.round(Q16_ONE / Math.max(40, entry.tempToleranceC * 15))),
+      );
+    }
   }
 
   const climateScratch = createClimateSample();
   const blendScratch = createProvinceBlend();
   const resolveAssemblage = opts.assemblageFor ?? provinceAssemblage;
   const assemblageCache = new Map<string, ProvinceAssemblage>();
+
+  // Pass 1: evaluate climate/land masks and compute suitability matrix in WASM chunks (0 callbacks).
+  let batchLen = 0;
+  let batchStartCell = 0;
+  const flushSuitabilityBatch = (): void => {
+    if (batchLen === 0 || speciesCount === 0) {
+      batchLen = 0;
+      return;
+    }
+    const ok =
+      useSuitWasm &&
+      fillSuitabilityChunkWasm(
+        batchTempC,
+        batchWetQ16,
+        batchLandQ16,
+        batchLen,
+        speciesCount,
+        suitabilityQ16,
+        batchStartCell * speciesCount,
+      );
+    if (!ok) {
+      for (let i = 0; i < batchLen; i++) {
+        const tempC = batchTempC[i] as number;
+        const wetQ16 = batchWetQ16[i] as number;
+        const landQ16 = batchLandQ16[i] as number;
+        const base = (batchStartCell + i) * speciesCount;
+        for (let sp = 0; sp < speciesCount; sp++) {
+          suitabilityQ16[base + sp] = computeStaticSuitability(
+            tempC,
+            wetQ16,
+            landQ16,
+            foodWeb.species[sp] as EcologySpeciesEntry,
+          );
+        }
+      }
+    }
+    batchStartCell += batchLen;
+    batchLen = 0;
+  };
 
   for (let col = 0; col < cols; col++) {
     const sNorm = (col + 0.5) / cols;
@@ -353,50 +423,59 @@ export function createEcologyGrid(
       landMaskQ16[cell] = landQ16;
 
       if (speciesCount === 0) continue;
-
-      const base = cell * speciesCount;
-      for (let sp = 0; sp < speciesCount; sp++) {
-        suitabilityQ16[base + sp] = computeStaticSuitability(
-          tempC,
-          wetQ16,
-          landQ16,
-          foodWeb.species[sp] as EcologySpeciesEntry,
-        );
+      batchTempC[batchLen] = tempC;
+      batchWetQ16[batchLen] = wetQ16;
+      batchLandQ16[batchLen] = landQ16;
+      batchLen++;
+      if (batchLen === ECOLOGY_GRID_BATCH_CELLS) {
+        flushSuitabilityBatch();
       }
+    }
+  }
+  flushSuitabilityBatch();
 
-      sampleProvinceInto(ctx, sNorm, uNorm, blendScratch);
-      const styleEntry = ctx.provinceStyles[blendScratch.dominantIndex] as
-        | ProvinceStyleEntry
-        | undefined;
-      if (styleEntry) {
-        const cacheKey = `${styleEntry.index}:${blendScratch.cellS}:${blendScratch.cellU}`;
-        let assem = assemblageCache.get(cacheKey);
-        if (!assem) {
-          const provSeed = deriveSeed(
-            ctx.spec.seed,
-            'ecology:province',
-            blendScratch.cellS,
-            blendScratch.cellU,
-          );
-          assem = resolveAssemblage(tree, styleEntry.data, provSeed);
-          assemblageCache.set(cacheKey, assem);
-        }
-        for (let m = 0; m < assem.members.length; m++) {
-          const mem = assem.members[m];
-          if (!mem) continue;
-          const slot = foodWeb.slotById.get(mem.speciesId);
-          if (slot === undefined) continue;
-          const suit = suitabilityQ16[base + slot] as number;
-          if (suit === 0) continue;
-          // Seed initial density proportional to assemblage weight, suitability, and carrying scale.
-          const weightQ16 = Math.min(
-            ECOLOGY_Q_MAX,
-            Math.round(clamp(mem.abundance * 2.2, 0.04, 0.85) * ECOLOGY_Q_MAX),
-          );
-          const cap = mulQ16(suit, foodWeb.carryingScaleQ16[slot] as number);
-          const seeded = mulQ16(cap, weightQ16);
-          if (seeded > (current[base + slot] as number)) {
-            current[base + slot] = seeded;
+  // Pass 2: seed starting abundances from province assemblages.
+  if (speciesCount > 0) {
+    for (let col = 0; col < cols; col++) {
+      const sNorm = (col + 0.5) / cols;
+      for (let row = 0; row < rows; row++) {
+        const uNorm = ((row + 0.5) / rows) * 2 - 1;
+        const cell = col * rows + row;
+        const base = cell * speciesCount;
+        sampleProvinceInto(ctx, sNorm, uNorm, blendScratch);
+        const styleEntry = ctx.provinceStyles[blendScratch.dominantIndex] as
+          | ProvinceStyleEntry
+          | undefined;
+        if (styleEntry) {
+          const cacheKey = `${styleEntry.index}:${blendScratch.cellS}:${blendScratch.cellU}`;
+          let assem = assemblageCache.get(cacheKey);
+          if (!assem) {
+            const provSeed = deriveSeed(
+              ctx.spec.seed,
+              'ecology:province',
+              blendScratch.cellS,
+              blendScratch.cellU,
+            );
+            assem = resolveAssemblage(tree, styleEntry.data, provSeed);
+            assemblageCache.set(cacheKey, assem);
+          }
+          for (let m = 0; m < assem.members.length; m++) {
+            const mem = assem.members[m];
+            if (!mem) continue;
+            const slot = foodWeb.slotById.get(mem.speciesId);
+            if (slot === undefined) continue;
+            const suit = suitabilityQ16[base + slot] as number;
+            if (suit === 0) continue;
+            // Seed initial density proportional to assemblage weight, suitability, and carrying scale.
+            const weightQ16 = Math.min(
+              ECOLOGY_Q_MAX,
+              Math.round(clamp(mem.abundance * 2.2, 0.04, 0.85) * ECOLOGY_Q_MAX),
+            );
+            const cap = mulQ16(suit, foodWeb.carryingScaleQ16[slot] as number);
+            const seeded = mulQ16(cap, weightQ16);
+            if (seeded > (current[base + slot] as number)) {
+              current[base + slot] = seeded;
+            }
           }
         }
       }
@@ -1093,6 +1172,8 @@ export function totalSpeciesMass(grid: EcologyGrid, speciesSlot: number): bigint
       `totalSpeciesMass: speciesSlot ${speciesSlot} out of [0, ${speciesCount})`,
     );
   }
+  const wasmSum = sumSpeciesMassWasm(grid.current, cellCount, speciesCount, speciesSlot);
+  if (wasmSum !== null) return wasmSum;
   const cur = grid.current;
   let sum = 0n;
   for (let cell = 0; cell < cellCount; cell++) {
