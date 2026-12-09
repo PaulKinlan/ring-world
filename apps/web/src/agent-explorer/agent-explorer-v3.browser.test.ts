@@ -124,6 +124,20 @@ describe('agent-explorer v3 (Chromium)', () => {
       const copyStyle = getComputedStyle(copyBtn as HTMLElement);
       expect(contrastRatio(copyStyle.color, copyStyle.backgroundColor)).toBeGreaterThanOrEqual(4.5);
 
+      // Verify .aw-ae-copy-btn:hover contrast (>= 4.5:1) & complete forced-colors rules in injected stylesheet
+      const styleText = document.getElementById('aw-agent-explorer-styles')?.textContent ?? '';
+      const hoverMatch = styleText.match(
+        /\.aw-ae-copy-btn:hover\s*\{[^}]*background:\s*#([0-9a-fA-F]{6})/,
+      );
+      expect(hoverMatch?.[1]).toBeTruthy();
+      const hoverHex = hoverMatch?.[1] ?? '000000';
+      const hoverRgb = `rgb(${Number.parseInt(hoverHex.slice(0, 2), 16)}, ${Number.parseInt(hoverHex.slice(2, 4), 16)}, ${Number.parseInt(hoverHex.slice(4, 6), 16)})`;
+      expect(contrastRatio(copyStyle.color, hoverRgb)).toBeGreaterThanOrEqual(4.5);
+      expect(styleText).toContain('ButtonFace');
+      expect(styleText).toContain('ButtonText');
+      expect(styleText).toContain('HighlightText');
+      expect(styleText).toContain('outline: 2px solid Highlight');
+
       copyBtn?.click();
       await Promise.resolve();
       await Promise.resolve();
