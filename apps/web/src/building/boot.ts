@@ -32,13 +32,13 @@ import {
 } from './types.ts';
 
 const SHELTER_GROUP_RADIUS_M = 14;
-const QUARTER_TURN_RAD = Math.PI * 0.5;
-const TWO_PI = Math.PI * 2;
+const REMOVE_MAX_RADIUS_M = 16;
+const DEG_TO_RAD = Math.PI / 180;
 
 export interface BuildingBridgeController {
   readonly panelOpen: boolean;
   getState(): BuildingStateSnapshot;
-  placePartAt(kind: BuildingPartKind, rawPos: RingPos, yawRad?: number): boolean;
+  placePartAt(kind: BuildingPartKind, rawPos: RingPos, yawDeg?: number): boolean;
   packNow(): BuildingPartInstanceBuffer;
   setPanelOpen(open: boolean): void;
   stop(): void;
@@ -64,6 +64,11 @@ export function shouldIgnoreBuildingHotkey(e: KeyboardEvent, doc: Document): boo
     return true;
   }
   return false;
+}
+
+function normalizeYawDeg(deg: number): number {
+  if (!Number.isFinite(deg)) return 0;
+  return ((Math.round(deg) % 360) + 360) % 360;
 }
 
 /** Snaps `(s, u, h)` onto `2.0 m` horizontal / `1.5 m` vertical ring-wrapping grid seamlessly across `s = 0`. */
@@ -196,9 +201,9 @@ export function attachBuildingBridge(
 
   let stopped = false;
   let panelOpen = false;
-  let selectedKind: BuildingPartKind = 'stone-wall';
+  let selectedPart: BuildingPartKind = 'stone-wall';
   let snapEnabled = true;
-  let yawRad = 0;
+  let yawDeg = 0;
   let currentSpec: RingSpec | undefined = app.spec;
   let currentKey = '';
   let parts: BuildingPartRecord[] = [];
@@ -210,6 +215,7 @@ export function attachBuildingBridge(
     roofCount: 0,
   };
   let wasSheltered = false;
+  let statusMessage = '';
   const buffer = createInstanceBuffer();
   let lastHud: BuildingHudDetail | null = null;
 
@@ -247,16 +253,28 @@ export function attachBuildingBridge(
   }
 
   function buildHudDetail(): BuildingHudDetail {
+    const hasCap = parts.length < BUILDING_MAX_PARTS;
     return {
       active: Boolean(currentSpec),
-      openPanel: panelOpen,
-      ringKey: currentKey,
-      selectedKind,
+      visible: panelOpen,
+      selectedPart,
+      yawDeg,
       snapEnabled,
-      yawRad,
       count: parts.length,
       maxParts: BUILDING_MAX_PARTS,
-      enclosedShelter: shelter,
+      validPlacement: Boolean(currentSpec) && hasCap,
+      placementReason: !currentSpec
+        ? 'No ring loaded'
+        : hasCap
+          ? 'Ready to place'
+          : 'Ring structure limit reached',
+      enclosedShelter: {
+        sheltered: shelter.sheltered,
+        wallCount: shelter.wallCount,
+        roofCount: shelter.roofCount,
+        radiusM: shelter.radiusM,
+      },
+      statusMessage,
     };
   }
 
@@ -284,6 +302,7 @@ export function attachBuildingBridge(
 
   function loadForRing(spec: RingSpec | undefined): void {
     currentSpec = spec;
+    statusMessage = '';
     if (!spec) {
       currentKey = '';
       parts = [];
@@ -298,15 +317,16 @@ export function attachBuildingBridge(
     recomputeAndPublish(true);
   }
 
-  function placePartAt(kind: BuildingPartKind, rawPos: RingPos, partYawRad = yawRad): boolean {
+  function placePartAt(kind: BuildingPartKind, rawPos: RingPos, partYawDeg = yawDeg): boolean {
     if (stopped || !currentSpec || parts.length >= BUILDING_MAX_PARTS) return false;
     const snapped = snapBuildingPos(rawPos, currentSpec, snapEnabled);
+    const normDeg = normalizeYawDeg(partYawDeg);
     const seq = parts.length + 1;
     const rec: BuildingPartRecord = {
       id: `bld:${seq}`,
       kind,
       pos: snapped,
-      yawRad: ((partYawRad % TWO_PI) + TWO_PI) % TWO_PI,
+      yawRad: normDeg * DEG_TO_RAD,
       scaleX: 1,
       scaleY: 1,
       scaleZ: 1,
@@ -314,8 +334,38 @@ export function attachBuildingBridge(
       seed: hashPartSeed(seq, BUILDING_PART_KIND_ID[kind], snapped.ts0, snapped.u),
     };
     parts.push(rec);
+    statusMessage = `Placed ${kind}`;
     store.save({ version: 1, ringKey: currentKey, parts });
     obs.event('building.part.placed', { kind, count: parts.length });
+    recomputeAndPublish(true);
+    return true;
+  }
+
+  function removeNearest(refPos: RingPos): boolean {
+    if (stopped || !currentSpec || parts.length === 0) return false;
+    const C = currentSpec.circumferenceM;
+    let bestIdx = -1;
+    let bestDist = REMOVE_MAX_RADIUS_M;
+    for (let i = 0; i < parts.length; i++) {
+      const p = parts[i];
+      if (!p) continue;
+      const ds = deltaPosS(refPos, p.pos, C);
+      const du = p.pos.u - refPos.u;
+      const dh = p.pos.h - refPos.h;
+      const d = Math.hypot(ds, du, dh);
+      if (d <= bestDist) {
+        bestDist = d;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx < 0) {
+      bestIdx = parts.length - 1;
+    }
+    const [removed] = parts.splice(bestIdx, 1);
+    if (!removed) return false;
+    statusMessage = `Removed ${removed.kind}`;
+    store.save({ version: 1, ringKey: currentKey, parts });
+    obs.event('building.part.removed', { kind: removed.kind, count: parts.length });
     recomputeAndPublish(true);
     return true;
   }
@@ -335,33 +385,25 @@ export function attachBuildingBridge(
     if (stopped) return;
     const detail = (ev as CustomEvent<BuildingActionDetail>).detail;
     if (!detail || typeof detail !== 'object') return;
-    if (detail.action === 'select-kind') {
-      selectedKind = detail.kind;
+    if (detail.action === 'select-part') {
+      selectedPart = detail.partKind;
+      statusMessage = '';
       recomputeAndPublish(false);
     } else if (detail.action === 'place-part') {
+      selectedPart = detail.partKind;
+      yawDeg = normalizeYawDeg(detail.yawDeg);
+      snapEnabled = detail.snapEnabled;
       const view = app.readCurrentView?.() ?? app.readLiveView?.();
-      if (view) placePartAt(selectedKind, view.pos, yawRad);
-    } else if (detail.action === 'rotate-part') {
-      const d = detail.deltaRad ?? QUARTER_TURN_RAD;
-      yawRad = (((yawRad + d) % TWO_PI) + TWO_PI) % TWO_PI;
+      if (view) placePartAt(selectedPart, view.pos, yawDeg);
+    } else if (detail.action === 'rotate-step') {
+      yawDeg = normalizeYawDeg(yawDeg + detail.deltaDeg);
       recomputeAndPublish(false);
     } else if (detail.action === 'toggle-snap') {
-      snapEnabled = !snapEnabled;
+      snapEnabled = detail.snapEnabled;
       recomputeAndPublish(false);
-    } else if (detail.action === 'remove-last') {
-      if (parts.length > 0) {
-        parts.pop();
-        store.save({ version: 1, ringKey: currentKey, parts });
-        obs.event('building.part.removed', { count: parts.length });
-        recomputeAndPublish(true);
-      }
-    } else if (detail.action === 'clear-ring') {
-      parts = [];
-      store.save({ version: 1, ringKey: currentKey, parts });
-      obs.event('building.ring.cleared', {});
-      recomputeAndPublish(true);
-    } else if (detail.action === 'close') {
-      setPanelOpen(false);
+    } else if (detail.action === 'remove-nearest') {
+      const view = app.readCurrentView?.() ?? app.readLiveView?.();
+      if (view) removeNearest(view.pos);
     }
   };
 
@@ -400,18 +442,19 @@ export function attachBuildingBridge(
       if (doc) {
         emitEvent(doc, BUILDING_HUD_EVENT, {
           active: false,
-          ringKey: currentKey,
-          selectedKind,
+          visible: false,
+          selectedPart,
+          yawDeg,
           snapEnabled,
-          yawRad,
           count: 0,
           maxParts: BUILDING_MAX_PARTS,
+          validPlacement: false,
+          placementReason: 'Inactive',
           enclosedShelter: {
             sheltered: false,
-            shelterCenter: null,
-            radiusM: 0,
             wallCount: 0,
             roofCount: 0,
+            radiusM: 0,
           },
         });
         emitEvent(doc, BUILDING_RENDER_EVENT, {

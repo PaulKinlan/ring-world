@@ -1,5 +1,5 @@
 // Public constants, SoA buffer types, and DOM event contracts for `?flags=building`
-// (docs/tasks/web-building-flag.md, #1382). Mirrors `#1370` (`sim-building`) until merged.
+// (docs/tasks/web-building-flag.md, #1382). Mirrors `#1370` (`sim-building`) & `#1383` (`ui-building`) until merged.
 import type { RingPos } from '@arcward/core';
 
 export const BUILDING_FLAG = 'building';
@@ -77,23 +77,36 @@ export interface BuildingStateSnapshot {
   readonly parts: BuildingPartInstanceBuffer;
 }
 
+/** Plain HUD event payload matching `@arcward/ui` `panels/building/types.ts` (`#1383`). */
 export interface BuildingHudDetail {
   readonly active: boolean;
-  readonly openPanel?: boolean;
-  readonly ringKey: string;
-  readonly selectedKind: BuildingPartKind;
+  readonly visible?: boolean;
+  readonly selectedPart: BuildingPartKind;
+  readonly yawDeg: number;
   readonly snapEnabled: boolean;
-  readonly yawRad: number;
   readonly count: number;
   readonly maxParts: number;
-  readonly enclosedShelter: EnclosedShelterStatus;
+  readonly validPlacement: boolean;
+  readonly placementReason: string;
+  readonly enclosedShelter: {
+    readonly sheltered: boolean;
+    readonly wallCount: number;
+    readonly roofCount: number;
+    readonly radiusM: number;
+  };
+  readonly unlockedKinds?: readonly BuildingPartKind[];
+  readonly statusMessage?: string;
 }
 
+/** User action detail matching `@arcward/ui` `panels/building/types.ts` (`#1383`). */
 export type BuildingActionDetail =
-  | { readonly action: 'select-kind'; readonly kind: BuildingPartKind }
-  | { readonly action: 'place-part' }
-  | { readonly action: 'rotate-part'; readonly deltaRad?: number }
-  | { readonly action: 'toggle-snap' }
-  | { readonly action: 'remove-last' }
-  | { readonly action: 'clear-ring' }
-  | { readonly action: 'close' };
+  | { readonly action: 'select-part'; readonly partKind: BuildingPartKind }
+  | { readonly action: 'rotate-step'; readonly deltaDeg: number }
+  | { readonly action: 'toggle-snap'; readonly snapEnabled: boolean }
+  | {
+      readonly action: 'place-part';
+      readonly partKind: BuildingPartKind;
+      readonly yawDeg: number;
+      readonly snapEnabled: boolean;
+    }
+  | { readonly action: 'remove-nearest' };

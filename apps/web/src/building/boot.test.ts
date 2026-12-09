@@ -179,14 +179,27 @@ describe('building/boot (#1382)', () => {
     // Build 3 stone walls + 1 roof slate + 1 shelter beacon nearby -> triggers enclosed shelter!
     for (let i = 0; i < 3; i++) {
       setPos({ ts0: 0, s: 10 + i * 2, u: 0, h: 10 });
-      env.dispatchAction({ action: 'select-kind', kind: 'stone-wall' });
-      env.dispatchAction({ action: 'place-part' });
+      env.dispatchAction({ action: 'select-part', partKind: 'stone-wall' });
+      env.dispatchAction({
+        action: 'place-part',
+        partKind: 'stone-wall',
+        yawDeg: 0,
+        snapEnabled: true,
+      });
     }
     setPos({ ts0: 0, s: 12, u: 0, h: 13 });
-    env.dispatchAction({ action: 'select-kind', kind: 'roof-slate' });
-    env.dispatchAction({ action: 'place-part' });
-    env.dispatchAction({ action: 'select-kind', kind: 'shelter-beacon' });
-    env.dispatchAction({ action: 'place-part' });
+    env.dispatchAction({
+      action: 'place-part',
+      partKind: 'roof-slate',
+      yawDeg: 0,
+      snapEnabled: true,
+    });
+    env.dispatchAction({
+      action: 'place-part',
+      partKind: 'shelter-beacon',
+      yawDeg: 90,
+      snapEnabled: true,
+    });
 
     const snap = ctrl.getState();
     expect(snap.count).toBe(5);
@@ -207,11 +220,13 @@ describe('building/boot (#1382)', () => {
     env.dispatchReady();
     expect(env.events.length).toBeGreaterThan(beforeReady);
 
-    // Shift+B opens & closes panel.
+    // Shift+B opens & closes panel; rotate-step / remove-nearest work cleanly.
     env.win.dispatchKey({ code: 'KeyB', shiftKey: true });
     expect(ctrl.panelOpen).toBe(true);
-    env.dispatchAction({ action: 'close' });
+    env.win.dispatchKey({ code: 'KeyB', shiftKey: true });
     expect(ctrl.panelOpen).toBe(false);
+    env.dispatchAction({ action: 'rotate-step', deltaDeg: 90 });
+    env.dispatchAction({ action: 'toggle-snap', snapEnabled: false });
 
     // Swap ring isolates structures per ring.
     swapRing('amber-reach');
@@ -219,7 +234,7 @@ describe('building/boot (#1382)', () => {
 
     ctrl.stop();
 
-    // Restores saved 5 parts on 'verdant-halo' cleanly from store.
+    // Restores saved 5 parts on 'verdant-halo' cleanly from store, and remove-nearest pops nearest!
     const env2 = makeStubEnv(false);
     const { app: app2 } = makeFakeApp('verdant-halo');
     const ctrl2 = attachBuildingBridge(app2, {
@@ -229,6 +244,8 @@ describe('building/boot (#1382)', () => {
     });
     expect(ctrl2.getState().count).toBe(5);
     expect(ctrl2.getState().enclosedShelter.sheltered).toBe(true);
+    env2.dispatchAction({ action: 'remove-nearest' });
+    expect(ctrl2.getState().count).toBe(4);
     ctrl2.stop();
   });
 
