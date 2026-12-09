@@ -12,6 +12,20 @@
 import { floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
+import {
+  createMeadowButterfliesWasmViews,
+  isMeadowButterfliesTsFallbackForced,
+  MB_F32_FLAP_SPEED,
+  MB_F32_HEADING,
+  MB_F32_HOVER_H,
+  MB_F32_MEANDER,
+  MB_F32_PHASE,
+  MB_F32_SPECIES,
+  MB_F32_WANDER_R,
+  MB_F32_WINGSPAN,
+  MEADOW_BUTTERFLIES_PROPS_STRIDE,
+  type MeadowButterfliesWasmViews,
+} from './wasm/runtime.ts';
 
 /** Feature flag gating daytime lowland meadow & cloud-forest fluttering butterfly swarms. */
 export const MEADOW_BUTTERFLIES_FLAG = 'meadow-butterflies';
@@ -254,11 +268,14 @@ export interface MeadowButterfliesScratch {
   /** Preallocated index arrays for zero-alloc distance selection. */
   readonly sortIdx: Int32Array;
   readonly sortDistSq: Float32Array;
+  /** Linear-memory WASM runtime & typed views backing cold rebuild and warm packing. */
+  readonly wasmViews: MeadowButterfliesWasmViews;
   /** Preallocated pack result struct mutated in-place (0 per-frame allocs). */
   readonly result: MutablePackMeadowButterfliesResult;
 }
 
 export function createMeadowButterfliesScratch(): MeadowButterfliesScratch {
+  const wasmViews = createMeadowButterfliesWasmViews();
   const records: MeadowButterflyRecord[] = new Array(MAX_CACHED_BUTTERFLIES);
   for (let i = 0; i < MAX_CACHED_BUTTERFLIES; i++) {
     records[i] = {
@@ -275,7 +292,7 @@ export function createMeadowButterfliesScratch(): MeadowButterfliesScratch {
     };
   }
   return {
-    packed: new Float32Array(MEADOW_BUTTERFLIES_MAX_INSTANCES * MEADOW_BUTTERFLIES_INSTANCE_FLOATS),
+    packed: wasmViews.packed,
     records,
     recordCount: 0,
     cacheCellSeed: null,
@@ -299,8 +316,9 @@ export function createMeadowButterfliesScratch(): MeadowButterfliesScratch {
     cacheCamGroundH: 0,
     cacheCamGroundValid: false,
     cacheValid: false,
-    sortIdx: new Int32Array(MAX_CACHED_BUTTERFLIES),
-    sortDistSq: new Float32Array(MAX_CACHED_BUTTERFLIES),
+    sortIdx: wasmViews.sortIdx,
+    sortDistSq: wasmViews.sortDistSq,
+    wasmViews,
     result: {
       visibleCount: 0,
       cacheHit: false,
@@ -383,6 +401,145 @@ export function resolveMeadowButterfliesAglM(
   return camHM - scratch.cacheCamGroundH;
 }
 
+function evalButterflyCellTs(
+  v: MeadowButterfliesWasmViews,
+  hCell: bigint,
+  centerS: number,
+  centerU: number,
+  actualCellS: number,
+  circ: number,
+  maxPerCell: number,
+  hC: number,
+  hSP: number,
+  hSM: number,
+  hUP: number,
+  hUM: number,
+): number {
+  if (
+    !Number.isFinite(hSP) ||
+    !Number.isFinite(hSM) ||
+    !Number.isFinite(hUP) ||
+    !Number.isFinite(hUM)
+  ) {
+    return 0;
+  }
+
+  const gradS = (hSP - hSM) * 0.125;
+  const gradU = (hUP - hUM) * 0.125;
+  const slope = Math.hypot(gradS, gradU);
+  if (slope > MEADOW_BUTTERFLIES_MAX_SLOPE) return 0;
+
+  const cellSpecies = Math.floor(u01(mix64(hCell ^ 0x31n)) * 3) % 3;
+  const countInCell = 2 + Math.floor(u01(mix64(hCell ^ 0x42n)) * (maxPerCell - 1));
+
+  for (let b = 0; b < countInCell; b++) {
+    const hB = mix64(hCell ^ (BigInt(b + 1) * 0x94d049bb133111ebn));
+    const offS = (u01(mix64(hB ^ 0x01n)) - 0.5) * actualCellS * 0.82;
+    const offU = (u01(mix64(hB ^ 0x02n)) - 0.5) * MEADOW_BUTTERFLIES_CELL_M * 0.82;
+    v.candAbsS[b] = floorMod(centerS + offS, circ);
+    v.candU[b] = centerU + offU;
+
+    const wanderR = 1.6 + u01(mix64(hB ^ 0x03n)) * 2.6;
+    const localGround = hC + gradS * offS + gradU * offU;
+    const liftAboveGrass = 1.2 + u01(mix64(hB ^ 0x04n)) * 7.4;
+    const speciesMix = u01(mix64(hB ^ 0x08n));
+    const species = speciesMix < 0.72 ? cellSpecies : Math.floor(speciesMix * 9) % 3;
+    const dir = u01(mix64(hB ^ 0x0an)) > 0.5 ? 1 : -1;
+
+    const pOff = b * MEADOW_BUTTERFLIES_PROPS_STRIDE;
+    v.candProps[pOff + MB_F32_HOVER_H] = localGround + liftAboveGrass;
+    v.candProps[pOff + MB_F32_WANDER_R] = wanderR;
+    v.candProps[pOff + MB_F32_WINGSPAN] = 0.22 + u01(mix64(hB ^ 0x05n)) * 0.16;
+    v.candProps[pOff + MB_F32_PHASE] = u01(mix64(hB ^ 0x06n));
+    v.candProps[pOff + MB_F32_FLAP_SPEED] = 5.4 + u01(mix64(hB ^ 0x07n)) * 2.8;
+    v.candProps[pOff + MB_F32_SPECIES] = species;
+    v.candProps[pOff + MB_F32_HEADING] = u01(mix64(hB ^ 0x09n)) * Math.PI * 2;
+    v.candProps[pOff + MB_F32_MEANDER] = (0.34 + u01(mix64(hB ^ 0x0bn)) * 0.28) * dir;
+  }
+
+  return countInCell;
+}
+
+function packButterfliesTs(
+  v: MeadowButterfliesWasmViews,
+  recordCount: number,
+  cap: number,
+  camAbsS: number,
+  camU: number,
+  circ: number,
+): number {
+  const maxR = MEADOW_BUTTERFLIES_MAX_RADIUS_M;
+  const maxRSq = maxR * maxR;
+  let candidateCount = 0;
+
+  for (let i = 0; i < recordCount; i++) {
+    const absS = v.anchorAbsS[i] ?? 0;
+    const u = v.anchorU[i] ?? 0;
+    const ds = wrapDeltaS(camAbsS, absS, circ);
+    const du = u - camU;
+    const dSq = ds * ds + du * du;
+    if (dSq > maxRSq) continue;
+    v.sortIdx[candidateCount] = i;
+    v.sortDistSq[candidateCount] = dSq;
+    candidateCount++;
+  }
+
+  if (candidateCount === 0) return 0;
+
+  const visibleCount = Math.min(candidateCount, cap);
+  if (candidateCount > cap) {
+    for (let i = 0; i < visibleCount; i++) {
+      let best = i;
+      let bestD = v.sortDistSq[i] ?? Number.POSITIVE_INFINITY;
+      for (let j = i + 1; j < candidateCount; j++) {
+        const d = v.sortDistSq[j] ?? Number.POSITIVE_INFINITY;
+        if (d < bestD) {
+          bestD = d;
+          best = j;
+        }
+      }
+      if (best !== i) {
+        const ti = v.sortIdx[i] ?? 0;
+        v.sortIdx[i] = v.sortIdx[best] ?? 0;
+        v.sortIdx[best] = ti;
+        const td = v.sortDistSq[i] ?? 0;
+        v.sortDistSq[i] = bestD;
+        v.sortDistSq[best] = td;
+      }
+    }
+  }
+
+  const packed = v.packed;
+  for (let i = 0; i < visibleCount; i++) {
+    const idx = v.sortIdx[i] ?? 0;
+    const absS = v.anchorAbsS[idx] ?? 0;
+    const u = v.anchorU[idx] ?? 0;
+    const ds = wrapDeltaS(camAbsS, absS, circ);
+    const du = u - camU;
+    const dist = Math.sqrt(v.sortDistSq[i] ?? ds * ds + du * du);
+    const nearFade = smoothstep(1.2, 4.5, dist);
+    const farFade = 1.0 - smoothstep(maxR * 0.65, maxR, dist);
+    const distFade = nearFade * farFade;
+
+    const aOff = idx * MEADOW_BUTTERFLIES_PROPS_STRIDE;
+    const base = i * MEADOW_BUTTERFLIES_INSTANCE_FLOATS;
+    packed[base] = ds;
+    packed[base + 1] = du;
+    packed[base + 2] = v.anchorProps[aOff + MB_F32_HOVER_H] ?? 0;
+    packed[base + 3] = v.anchorProps[aOff + MB_F32_WANDER_R] ?? 0;
+    packed[base + 4] = v.anchorProps[aOff + MB_F32_WINGSPAN] ?? 0;
+    packed[base + 5] = v.anchorProps[aOff + MB_F32_PHASE] ?? 0;
+    packed[base + 6] = v.anchorProps[aOff + MB_F32_FLAP_SPEED] ?? 0;
+    packed[base + 7] = v.anchorProps[aOff + MB_F32_MEANDER] ?? 0;
+    packed[base + 8] = v.anchorProps[aOff + MB_F32_SPECIES] ?? 0;
+    packed[base + 9] = v.anchorProps[aOff + MB_F32_HEADING] ?? 0;
+    packed[base + 10] = distFade;
+    packed[base + 11] = 0;
+  }
+
+  return visibleCount;
+}
+
 /**
  * Probes gentle sunlit lowland meadows (`h in [4 m, 240 m]`, `slope <= 0.35`) in the wrap-safe
  * `14 m` local cell window, caches fluttering butterfly records, and packs up to `cap` visible
@@ -426,6 +583,9 @@ export function packMeadowButterfliesInto(
     scratch.cacheCellS === camCellS &&
     scratch.cacheCellU === camCellU;
 
+  const v = scratch.wasmViews;
+  const useWasm = !isMeadowButterfliesTsFallbackForced();
+
   if (!cacheHit) {
     scratch.cacheCellSeed = ring.seed;
     scratch.cacheCellCircM = ring.circumferenceM;
@@ -443,11 +603,18 @@ export function packMeadowButterfliesInto(
     const uLimit = Math.max(0, halfWidthM - 24);
     const seedBig = (BigInt.asUintN(64, ring.seed) * 0x2545f4914f6cdd1dn) & MASK64;
     const probeStep = 4.0;
-    const invTwoStep = 1 / (2 * probeStep);
     const genId = ring.generator ?? 'ring-v1';
     const isLush = LUSH_MEADOW_GENERATORS.has(genId) || genId === '';
     const spawnThreshold = isLush ? 0.78 : 0.62;
     const maxPerCell = isLush ? 4 : 3;
+
+    const checkWasm = useWasm ? v.checkButterflyCell : null;
+    const evalWasm = useWasm ? v.evalButterflyCell : null;
+    if (checkWasm !== null && evalWasm !== null) {
+      v.seedBigU64[0] = seedBig;
+      v.spawnThresholdF64[0] = spawnThreshold;
+      v.maxPerCellI32[0] = maxPerCell;
+    }
 
     const r = MEADOW_BUTTERFLIES_CELL_RADIUS;
     for (
@@ -476,12 +643,17 @@ export function packMeadowButterfliesInto(
           const cellCenterS = (cs + 0.5) * actualCellS;
           if (isMeadowButterfliesInOneillWindow(ring, cellCenterS)) continue;
 
-          const hCell = mix64(
-            seedBig ^
-              (BigInt(cs) * 0x9e3779b185ebca87n) ^
-              (BigInt(cu + 0x400000) * 0xc2b2ae3d27d4eb4fn),
-          );
-          if (u01(hCell) > spawnThreshold) continue;
+          let hCell = 0n;
+          if (checkWasm !== null && evalWasm !== null) {
+            if (checkWasm(cs, cu) === 0) continue;
+          } else {
+            hCell = mix64(
+              seedBig ^
+                (BigInt(cs) * 0x9e3779b185ebca87n) ^
+                (BigInt(cu + 0x400000) * 0xc2b2ae3d27d4eb4fn),
+            );
+            if (u01(hCell) > spawnThreshold) continue;
+          }
 
           const hC = heightSampler(ring, cellCenterS, cellCenterU);
           if (
@@ -504,32 +676,42 @@ export function packMeadowButterfliesInto(
           );
           const hUP = heightSampler(ring, cellCenterS, cellCenterU + probeStep);
           const hUM = heightSampler(ring, cellCenterS, cellCenterU - probeStep);
-          if (
-            !Number.isFinite(hSP) ||
-            !Number.isFinite(hSM) ||
-            !Number.isFinite(hUP) ||
-            !Number.isFinite(hUM)
-          ) {
-            continue;
-          }
 
-          const gradS = (hSP - hSM) * invTwoStep;
-          const gradU = (hUP - hUM) * invTwoStep;
-          const slope = Math.hypot(gradS, gradU);
-          if (slope > MEADOW_BUTTERFLIES_MAX_SLOPE) continue;
-
-          const cellSpecies = Math.floor(u01(mix64(hCell ^ 0x31n)) * 3) % 3;
-          const countInCell = 2 + Math.floor(u01(mix64(hCell ^ 0x42n)) * (maxPerCell - 1));
+          const countInCell =
+            checkWasm !== null && evalWasm !== null
+              ? evalWasm(
+                  cellCenterS,
+                  cellCenterU,
+                  actualCellS,
+                  circumferenceM,
+                  hC,
+                  hSP,
+                  hSM,
+                  hUP,
+                  hUM,
+                )
+              : evalButterflyCellTs(
+                  v,
+                  hCell,
+                  cellCenterS,
+                  cellCenterU,
+                  actualCellS,
+                  circumferenceM,
+                  maxPerCell,
+                  hC,
+                  hSP,
+                  hSM,
+                  hUP,
+                  hUM,
+                );
 
           for (let b = 0; b < countInCell && scratch.recordCount < MAX_CACHED_BUTTERFLIES; b++) {
-            const hB = mix64(hCell ^ (BigInt(b + 1) * 0x94d049bb133111ebn));
-            const offS = (u01(mix64(hB ^ 0x01n)) - 0.5) * actualCellS * 0.82;
-            const offU = (u01(mix64(hB ^ 0x02n)) - 0.5) * MEADOW_BUTTERFLIES_CELL_M * 0.82;
-            const birdS = floorMod(cellCenterS + offS, circumferenceM);
-            const birdU = cellCenterU + offU;
+            const birdS = v.candAbsS[b] ?? 0;
+            const birdU = v.candU[b] ?? 0;
             if (Math.abs(birdU) > uLimit) continue;
 
-            const wanderR = 1.6 + u01(mix64(hB ^ 0x03n)) * 2.6; // 1.6..4.2 m lazy meander
+            const cOff = b * MEADOW_BUTTERFLIES_PROPS_STRIDE;
+            const wanderR = v.candProps[cOff + MB_F32_WANDER_R] ?? 0;
             // Keep anchor AND full wandering envelope clear of O'Neill Option B glass window strips.
             if (
               isMeadowButterfliesInOneillWindow(ring, birdS) ||
@@ -539,25 +721,40 @@ export function packMeadowButterfliesInto(
               continue;
             }
 
-            // Hover strictly 0.8..8.6 m above local sunlit meadow (+-0.4 m bobbing -> 0.8..9.0 m)
-            const localGround = hC + gradS * offS + gradU * offU;
-            const liftAboveGrass = 1.2 + u01(mix64(hB ^ 0x04n)) * 7.4;
+            const idx = scratch.recordCount++;
+            const rec = scratch.records[idx];
+            const hoverHM = v.candProps[cOff + MB_F32_HOVER_H] ?? 0;
+            const wingspanM = v.candProps[cOff + MB_F32_WINGSPAN] ?? 0;
+            const phase = v.candProps[cOff + MB_F32_PHASE] ?? 0;
+            const flapSpeed = v.candProps[cOff + MB_F32_FLAP_SPEED] ?? 0;
+            const species = v.candProps[cOff + MB_F32_SPECIES] ?? 0;
+            const headingRad = v.candProps[cOff + MB_F32_HEADING] ?? 0;
+            const meanderSpeed = v.candProps[cOff + MB_F32_MEANDER] ?? 0;
 
-            const rec = scratch.records[scratch.recordCount++];
-            if (!rec) break;
-            rec.absS = birdS;
-            rec.u = birdU;
-            rec.hoverHM = localGround + liftAboveGrass;
-            rec.wanderRadiusM = wanderR;
-            rec.wingspanM = 0.22 + u01(mix64(hB ^ 0x05n)) * 0.16; // 0.22..0.38 m readable walking-scale wingspan
-            rec.phase = u01(mix64(hB ^ 0x06n));
-            rec.flapSpeed = 5.4 + u01(mix64(hB ^ 0x07n)) * 2.8;
-            // Mostly cohesive species patches with occasional vivid visitor
-            const speciesMix = u01(mix64(hB ^ 0x08n));
-            rec.species = speciesMix < 0.72 ? cellSpecies : Math.floor(speciesMix * 9) % 3;
-            rec.headingRad = u01(mix64(hB ^ 0x09n)) * Math.PI * 2;
-            const dir = u01(mix64(hB ^ 0x0an)) > 0.5 ? 1 : -1;
-            rec.meanderSpeed = (0.34 + u01(mix64(hB ^ 0x0bn)) * 0.28) * dir;
+            const aOff = idx * MEADOW_BUTTERFLIES_PROPS_STRIDE;
+            v.anchorAbsS[idx] = birdS;
+            v.anchorU[idx] = birdU;
+            v.anchorProps[aOff + MB_F32_HOVER_H] = hoverHM;
+            v.anchorProps[aOff + MB_F32_WANDER_R] = wanderR;
+            v.anchorProps[aOff + MB_F32_WINGSPAN] = wingspanM;
+            v.anchorProps[aOff + MB_F32_PHASE] = phase;
+            v.anchorProps[aOff + MB_F32_FLAP_SPEED] = flapSpeed;
+            v.anchorProps[aOff + MB_F32_SPECIES] = species;
+            v.anchorProps[aOff + MB_F32_HEADING] = headingRad;
+            v.anchorProps[aOff + MB_F32_MEANDER] = meanderSpeed;
+
+            if (rec) {
+              rec.absS = birdS;
+              rec.u = birdU;
+              rec.hoverHM = hoverHM;
+              rec.wanderRadiusM = wanderR;
+              rec.wingspanM = wingspanM;
+              rec.phase = phase;
+              rec.flapSpeed = flapSpeed;
+              rec.species = species;
+              rec.headingRad = headingRad;
+              rec.meanderSpeed = meanderSpeed;
+            }
           }
         }
       }
@@ -568,79 +765,15 @@ export function packMeadowButterfliesInto(
     return writeMbPackResult(resultOut, 0, cacheHit, 'no-meadow');
   }
 
-  const maxR = MEADOW_BUTTERFLIES_MAX_RADIUS_M;
-  const maxRSq = maxR * maxR;
-  let candidateCount = 0;
-
-  for (let i = 0; i < scratch.recordCount; i++) {
-    const rec = scratch.records[i];
-    if (!rec) continue;
-    const ds = wrapDeltaS(camAbsS, rec.absS, circumferenceM);
-    const du = rec.u - camU;
-    const dSq = ds * ds + du * du;
-    if (dSq > maxRSq) continue;
-    scratch.sortIdx[candidateCount] = i;
-    scratch.sortDistSq[candidateCount] = dSq;
-    candidateCount++;
-  }
-
-  if (candidateCount === 0) {
-    return writeMbPackResult(resultOut, 0, cacheHit, 'no-meadow');
-  }
-
   const cap = MEADOW_BUTTERFLIES_CAPS[quality];
-  const visibleCount = Math.min(candidateCount, cap);
+  const packWasm = useWasm ? v.packButterflies : null;
+  const visibleCount =
+    packWasm !== null
+      ? packWasm(scratch.recordCount, cap, camAbsS, camU, circumferenceM)
+      : packButterfliesTs(v, scratch.recordCount, cap, camAbsS, camU, circumferenceM);
 
-  if (candidateCount > cap) {
-    for (let i = 0; i < visibleCount; i++) {
-      let best = i;
-      let bestD = scratch.sortDistSq[i] ?? Number.POSITIVE_INFINITY;
-      for (let j = i + 1; j < candidateCount; j++) {
-        const d = scratch.sortDistSq[j] ?? Number.POSITIVE_INFINITY;
-        if (d < bestD) {
-          bestD = d;
-          best = j;
-        }
-      }
-      if (best !== i) {
-        const ti = scratch.sortIdx[i] ?? 0;
-        scratch.sortIdx[i] = scratch.sortIdx[best] ?? 0;
-        scratch.sortIdx[best] = ti;
-        const td = scratch.sortDistSq[i] ?? 0;
-        scratch.sortDistSq[i] = bestD;
-        scratch.sortDistSq[best] = td;
-      }
-    }
-  }
-
-  const packed = scratch.packed;
-  for (let i = 0; i < visibleCount; i++) {
-    const idx = scratch.sortIdx[i] ?? 0;
-    const rec = scratch.records[idx];
-    if (!rec) continue;
-    const ds = wrapDeltaS(camAbsS, rec.absS, circumferenceM);
-    const du = rec.u - camU;
-    const dist = Math.sqrt(scratch.sortDistSq[i] ?? ds * ds + du * du);
-    const nearFade = smoothstep(1.2, 4.5, dist);
-    const farFade = 1.0 - smoothstep(maxR * 0.65, maxR, dist);
-    const distFade = nearFade * farFade;
-
-    const base = i * MEADOW_BUTTERFLIES_INSTANCE_FLOATS;
-    // vec4 posWander: ds, du, hoverHM, wanderRadiusM
-    packed[base] = ds;
-    packed[base + 1] = du;
-    packed[base + 2] = rec.hoverHM;
-    packed[base + 3] = rec.wanderRadiusM;
-    // vec4 wingMotion: wingspanM, phase, flapSpeed, meanderSpeed
-    packed[base + 4] = rec.wingspanM;
-    packed[base + 5] = rec.phase;
-    packed[base + 6] = rec.flapSpeed;
-    packed[base + 7] = rec.meanderSpeed;
-    // vec4 style: species (0/1/2), headingRad, distFade, unused
-    packed[base + 8] = rec.species;
-    packed[base + 9] = rec.headingRad;
-    packed[base + 10] = distFade;
-    packed[base + 11] = 0;
+  if (visibleCount === 0) {
+    return writeMbPackResult(resultOut, 0, cacheHit, 'no-meadow');
   }
 
   return writeMbPackResult(resultOut, visibleCount, cacheHit, 'none');
