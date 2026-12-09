@@ -52,6 +52,7 @@ import { ringAirThicknessM } from '../sky/geometry.ts';
 import {
   CLOUD_SHADOW_MIN_SUN_Z,
   type CloudLayer,
+  cloudHorizonRange,
   cloudShadowMatrix,
   STAND_IN_LAYER,
   shellConstantM,
@@ -70,8 +71,8 @@ import {
 /** Feature flag enabling volumetric clouds via `?flags=render-clouds`. */
 export const flag = 'render-clouds';
 
-const PASS_UNIFORM_FLOATS = 60; // mat4x4 (16) + 11 * vec4 (44)
-const PASS_UNIFORM_BYTES = PASS_UNIFORM_FLOATS * 4; // 240
+const PASS_UNIFORM_FLOATS = 64; // mat4x4 (16) + 12 * vec4 (48)
+const PASS_UNIFORM_BYTES = PASS_UNIFORM_FLOATS * 4; // 256
 const HIFI_SKYLIGHT_BYTES = 64; // 4 * vec4<f32>
 const TELEPORT_RESET_M = 5_000;
 const TIME_JUMP_RESET_S = 10;
@@ -99,8 +100,10 @@ struct CloudPassUniforms {
   temporal: vec4<f32>,
   // x: shadowOverlay (1/0), y: detailStrength (1/0), z: jitterEnabled (1/0), w: minDistBaseM
   controls: vec4<f32>,
-  // x: useHifiAtmos (1/0), y: compositeBottomClipY (-1 full screen .. +1 clipped), zw: reserved
+  // x: useHifiAtmos (1/0), y: compositeBottomClipY (-1 full screen .. +1 clipped), z: scissorH, w: sparseEnabled
   hifi: vec4<f32>,
+  // x: maxDistM (70 km eye-level .. 150 km flying), y: fadeStartM, z: fadeEndM, w: horizonDissolve
+  range: vec4<f32>,
 };
 `;
 
@@ -248,7 +251,10 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let h0 = cu.shell0.x;
   let R = cu.shell0.y;
   let invTwoR = cu.atmosTint.w;
-  let farKm = CLOUD_MAX_DISTANCE_M * 0.001;
+  let maxDistM = max(cu.range.x, 1000.0);
+  let fadeStartM = max(cu.range.y, 0.0);
+  let fadeEndM = max(cu.range.z, fadeStartM + 1.0);
+  let farKm = maxDistM * 0.001;
 
   // Test the shell intersection before loading full-res depthTex so below-horizon and shell-miss
   // rays skip all 4 depth32float loads cleanly (~35% fewer depth fetches).
@@ -262,7 +268,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     cu.shell1.x,
     cu.shell0.z,
     R,
-    CLOUD_MAX_DISTANCE_M,
+    maxDistM,
   );
   if (segFull.y <= segFull.x || cu.layer.z <= 0.0 || cu.layer.w <= 0.0) {
     textureStore(outColor, vec2<i32>(gid.xy), vec4<f32>(0.0, 0.0, 0.0, 1.0));
@@ -287,8 +293,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let minDepth = min(min(d00, d10), min(d01, d11));
 
   let tLimit = select(
-    CLOUD_MAX_DISTANCE_M,
-    min(nearLen / max(minDepth, 1e-30), CLOUD_MAX_DISTANCE_M),
+    maxDistM,
+    min(nearLen / max(minDepth, 1e-30), maxDistM),
     minDepth > 0.0,
   );
   let limKm = tLimit * 0.001;
@@ -479,7 +485,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
       emptyRun = 0;
       prevStride = 1;
       skipPhased = false;
-      let distFade = 1.0 - smoothstep(CLOUD_MAX_DISTANCE_M * 0.48, CLOUD_MAX_DISTANCE_M * 0.96, t);
+      let distFade = 1.0 - smoothstep(fadeStartM, fadeEndM, t);
       var d = coarseD;
       // Skip 32^3 detail erosion once voxels shrink below quarter-res pixel footprint or deep in opaque cloud.
       if (detailAllowed && t < 18000.0 && T > 0.08) {
@@ -603,6 +609,12 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
       let atm = skyNearAtmosphere(tauCloud, tintRGB, frame.sunColor.rgb, skyLight, warmth, mu);
       outL = atm.transmittance * L + (1.0 - T) * atm.inScatter;
     }
+    if (cu.range.w > 0.0) {
+      let farBlend = smoothstep(fadeStartM, fadeEndM, reprojDistM) * clamp(cu.range.w, 0.0, 0.95);
+      let keep = clamp(1.0 - farBlend, 0.0, 1.0);
+      outL = outL * keep;
+      T = mix(1.0, T, keep);
+    }
   }
 
   textureStore(outColor, vec2<i32>(gid.xy), vec4<f32>(outL, T));
@@ -651,7 +663,7 @@ fn reprojPixel(coord: vec2<i32>, qW: i32, qH: i32, activeQRows: i32) -> ReprojOu
     textureStore(outDepth, coord, vec4<f32>(rawD.x, rawD.w, 0.0, 0.0));
     return ReprojOut(c, false);
   }
-  let pureSky = rawD.w >= CLOUD_MAX_DISTANCE_M * 0.001 - 0.05;
+  let pureSky = rawD.w >= max(cu.range.x, 1000.0) * 0.001 - 0.05;
 
   let maxFrames = max(cu.temporal.x, 1.0);
   if (cu.temporal.y > 0.5 || maxFrames <= 1.0) {
@@ -968,6 +980,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     return vec4<f32>(0.0, 0.0, 0.0, 1.0);
   }
 
+  let maxDistM = max(cu.range.x, 1000.0);
   let depthMax = max(vec2<i32>(textureDimensions(depthTex)) - vec2<i32>(1), vec2<i32>(0));
   let depthPx = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), depthMax);
   let depth = textureLoad(depthTex, depthPx, 0);
@@ -980,12 +993,12 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     if (bd.z <= 0.001) {
       return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
-    if (bd.z >= 0.999 && bd.y >= CLOUD_MAX_DISTANCE_M * 0.001 - 0.1) {
+    if (bd.z >= 0.999 && bd.y >= maxDistM * 0.001 - 0.1) {
       return vec4<f32>(max(lin.rgb, vec3<f32>(0.0)), clamp(lin.a, 0.0, 1.0));
     }
   }
 
-  var tLimit = CLOUD_MAX_DISTANCE_M;
+  var tLimit = maxDistM;
   if (depth > 0.0) {
     if (abs(in.clip1.w) <= 1e-6) {
       return vec4<f32>(0.0, 0.0, 0.0, 1.0);
@@ -999,12 +1012,12 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
     let rawLimit = nearLen / max(depth, 1e-30);
-    // Distant Ring Arch / far horizon (>= 70 km) on interior sky tiles sits behind all clouds;
+    // Distant Ring Arch / far horizon (>= maxDistM) on interior sky tiles sits behind all clouds;
     // reuse hardware bilinear cloudColorTex directly, matching depth <= 0.0 sky pixels.
-    if (in.isMixed == 0u && rawLimit >= CLOUD_MAX_DISTANCE_M - 0.05) {
+    if (in.isMixed == 0u && rawLimit >= maxDistM - 0.05) {
       return vec4<f32>(max(lin.rgb, vec3<f32>(0.0)), clamp(lin.a, 0.0, 1.0));
     }
-    tLimit = min(rawLimit, CLOUD_MAX_DISTANCE_M);
+    tLimit = min(rawLimit, maxDistM);
     let invNear = 1.0 / max(nearLen, 1e-12);
     let dx = ray.x * invNear;
     let dz = ray.z * invNear;
@@ -2206,6 +2219,7 @@ export class CloudsPass implements FrameHookPass {
       : 1;
     const seed = weatherSeedFromRing(ring.seed);
 
+    const horizon = cloudHorizonRange(camHM, ring.radiusM, noise.weatherExtentM);
     const wi = this.#weatherInputScratch;
     wi.camAbsSM = camAbsSM;
     wi.camUM = camUM;
@@ -2213,6 +2227,7 @@ export class CloudsPass implements FrameHookPass {
     wi.windOffsetUM = windWeatherU;
     wi.coverage = layer.coverage;
     wi.seed = seed;
+    wi.weatherExtentM = horizon.weatherExtentM;
     noise.updateWeather(ctx.encoder, wi);
 
     const shapeOffsetU =
@@ -2348,9 +2363,14 @@ export class CloudsPass implements FrameHookPass {
     u[25] = verticalTau;
     u[26] = airThicknessM > 0 ? 1 / airThicknessM : 0;
     u[27] = airThicknessM;
+    const horizon = cloudHorizonRange(camHM, ring.radiusM, noise.weatherExtentM);
+    const activeWeatherExtentM =
+      Number.isFinite(noise.activeWeatherExtentM) && noise.activeWeatherExtentM > 0
+        ? noise.activeWeatherExtentM
+        : noise.weatherExtentM;
     u[28] = noise.centreRelS;
     u[29] = noise.centreRelU;
-    u[30] = 1 / noise.weatherExtentM;
+    u[30] = 1 / activeWeatherExtentM;
     u[31] = typeModStrength;
     u[32] = shapeOffsetU;
     u[33] = shapeOffsetV;
@@ -2403,6 +2423,10 @@ export class CloudsPass implements FrameHookPass {
     u[57] = bottomClipY;
     u[58] = scissorH;
     u[59] = useSparse;
+    u[60] = horizon.maxDistM;
+    u[61] = horizon.fadeStartM;
+    u[62] = horizon.fadeEndM;
+    u[63] = horizon.horizonDissolve;
     this.#frameSlot = (this.#frameSlot + 1) & 63;
 
     device.queue.writeBuffer(uBuf, 0, u.buffer, u.byteOffset, PASS_UNIFORM_BYTES);

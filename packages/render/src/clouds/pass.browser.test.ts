@@ -708,7 +708,7 @@ fn main() {
         shadow.size,
         noise.centreRelS,
         noise.centreRelU,
-        1 / noise.weatherExtentM,
+        1 / noise.activeWeatherExtentM,
         1500,
         shapeOffU,
         shapeOffV,
@@ -1205,6 +1205,104 @@ fn main() {
       pass.destroy();
       internalA.destroy();
       internalB.destroy();
+      device.destroy();
+    }
+  }, 120_000);
+
+  it('expands activeWeatherExtentM and renders horizon clouds cleanly at flying altitude (1,200 m) with zero validation errors', async (t) => {
+    if (!(await getWebGpuTier()).available) return t.skip();
+    const gpu = await createGpu();
+    const software = isSoftwareWebGpuAdapter(gpu);
+    const { device } = gpu;
+    const width = software ? 96 : 160;
+    const height = software ? 54 : 96;
+    const qualityTier = software ? ('low' as const) : ('high' as const);
+    const ring = skyPresetById('tuned').spec;
+    const targets = makeSceneHarness(device, width, height);
+    const pass = new CloudsPass({
+      noise: { shapeSize: 32, detailSize: 16, weatherSize: 64 },
+    });
+    try {
+      device.pushErrorScope('validation');
+      await pass.init(device, ring);
+      pass.layer.coverage = 0.72;
+      pass.layer.density = 1.05;
+
+      // 1. Flying view at 1,200 m AGL looking gently upward toward the distant cloud deck.
+      const flyPitch = (6 * Math.PI) / 180;
+      writeTestFrameUniforms(
+        device,
+        targets.frameBuf,
+        ring,
+        width,
+        height,
+        flyPitch,
+        [0.3, 0.1, 0.95],
+        1,
+      );
+      const encFly = device.createCommandEncoder();
+      targets.fill(encFly, [0.06, 0.12, 0.26, 1], [0, 0, 0, 0], [0, 0]);
+      pass.encode({
+        encoder: encFly,
+        colorView: targets.colorView,
+        depthView: targets.depthView,
+        frameUniforms: targets.frameBuf,
+        ring,
+        view: { ...emptyViewState(), h: 1_200, pitch: flyPitch, fovRad: Math.PI / 3 },
+        origin: { absS: 0, u: 0, h: 1_200 },
+        width,
+        height,
+        timeS: 43_200,
+        quality: qualityTier,
+        frameSeq: 1,
+      } as never);
+      device.queue.submit([encFly.finish()]);
+
+      const noise = pass.noise;
+      expect(noise).not.toBeNull();
+      expect(noise?.activeWeatherExtentM).toBeGreaterThan(noise?.weatherExtentM ?? 0);
+
+      const rgba = await readRgba16fTex(device, targets.color, width, height);
+      const [meanR, meanG, meanB] = sampleMeanRgb(rgba, width, 0, 0, width, Math.floor(height / 2));
+      expect(meanR + meanG + meanB).toBeGreaterThan(0.5);
+
+      // 2. Dropping back to eye level (1.7 m) restores exact base weatherExtentM cleanly.
+      const walkPitch = (12 * Math.PI) / 180;
+      writeTestFrameUniforms(
+        device,
+        targets.frameBuf,
+        ring,
+        width,
+        height,
+        walkPitch,
+        [0.3, 0.1, 0.95],
+        2,
+      );
+      const encWalk = device.createCommandEncoder();
+      targets.fill(encWalk, [0.06, 0.12, 0.26, 1], [0, 0, 0, 0], [0, 0]);
+      pass.encode({
+        encoder: encWalk,
+        colorView: targets.colorView,
+        depthView: targets.depthView,
+        frameUniforms: targets.frameBuf,
+        ring,
+        view: { ...emptyViewState(), h: 1.7, pitch: walkPitch, fovRad: Math.PI / 3 },
+        origin: { absS: 0, u: 0, h: 1.7 },
+        width,
+        height,
+        timeS: 43_200,
+        quality: qualityTier,
+        frameSeq: 2,
+      } as never);
+      device.queue.submit([encWalk.finish()]);
+      expect(noise?.activeWeatherExtentM).toBe(noise?.weatherExtentM);
+
+      await device.queue.onSubmittedWorkDone();
+      const validationErr = await device.popErrorScope();
+      expect(validationErr).toBeNull();
+    } finally {
+      pass.destroy();
+      targets.destroy();
       device.destroy();
     }
   }, 120_000);

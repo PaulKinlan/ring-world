@@ -6,10 +6,13 @@ import {
   aboveLevel,
   CLOUD_EMPTY_CLOUD_MAX_JUMP_M,
   CLOUD_EMPTY_FAST_MAX_JUMP_M,
+  CLOUD_FLY_MAX_DISTANCE_M,
+  CLOUD_MAX_DISTANCE_M,
   CLOUD_SHADOW_SAMPLES,
   type CloudLayer,
   clamp01,
   cloudDensity,
+  cloudHorizonRange,
   cloudMarchStepConfig,
   cloudShadowMatrix,
   coverageRemap,
@@ -962,5 +965,46 @@ describe('cloudMarchStepConfig & grazing empty-space stride caps (#1207)', () =>
     expect(CLOUD_MARCH_WGSL).toContain('maxCloudEmptyStride');
     expect(CLOUD_MARCH_WGSL).toContain('maxFastSkipStride');
     expect(CLOUD_MARCH_WGSL).toContain('var skipPhased = false;');
+    expect(CLOUD_MARCH_WGSL).toContain('cu.range.x');
+    expect(CLOUD_MARCH_WGSL).toContain('cu.range.w');
+  });
+
+  it('keeps cloudHorizonRange bit-exact at eye level (<= 20 m) and expands smoothly up to 150 km while flying', () => {
+    const smallR = 7_930_000;
+    const greatR = 1.53e11;
+
+    // Eye level & low walking altitudes stay 100% invariant (zero golden diff).
+    for (const h of [-5, 0, 1.7, 20]) {
+      const hr = cloudHorizonRange(h, smallR);
+      expect(hr.maxDistM).toBe(CLOUD_MAX_DISTANCE_M);
+      expect(hr.fadeStartM).toBeCloseTo(CLOUD_MAX_DISTANCE_M * 0.48, 6);
+      expect(hr.fadeEndM).toBeCloseTo(CLOUD_MAX_DISTANCE_M * 0.96, 6);
+      expect(hr.horizonDissolve).toBe(0);
+      expect(hr.weatherExtentM).toBe(160_000);
+      expect(hr.flyFactor).toBe(0);
+    }
+
+    // Flying altitudes monotonically expand march reach, fade window, dissolve, and quantized weather extent.
+    const h150 = cloudHorizonRange(150, smallR);
+    const h400 = cloudHorizonRange(400, smallR);
+    const h1500 = cloudHorizonRange(1_500, greatR);
+    expect(h150.maxDistM).toBeGreaterThan(CLOUD_MAX_DISTANCE_M);
+    expect(h400.maxDistM).toBeGreaterThan(h150.maxDistM);
+    expect(h1500.maxDistM).toBeCloseTo(CLOUD_FLY_MAX_DISTANCE_M, 6);
+    expect(h1500.fadeStartM).toBeGreaterThan(CLOUD_MAX_DISTANCE_M);
+    expect(h1500.fadeEndM).toBeGreaterThan(h1500.fadeStartM);
+    expect(h1500.horizonDissolve).toBeGreaterThan(0);
+    expect(h1500.weatherExtentM).toBeGreaterThanOrEqual(h1500.maxDistM * 2.05);
+
+    // Small ringlets cap at 0.12 * R (or 70 km floor) to keep parabolic shell height accurate.
+    const ringlet = cloudHorizonRange(1_500, 200_000);
+    expect(ringlet.maxDistM).toBe(CLOUD_MAX_DISTANCE_M);
+    const bishop = cloudHorizonRange(1_500, 1_000_000);
+    expect(bishop.maxDistM).toBeCloseTo(120_000, 6);
+
+    // Non-finite inputs fall back cleanly to eye-level defaults.
+    const bad = cloudHorizonRange(Number.NaN, Number.NaN, Number.NaN);
+    expect(bad.maxDistM).toBe(CLOUD_MAX_DISTANCE_M);
+    expect(bad.weatherExtentM).toBe(160_000);
   });
 });

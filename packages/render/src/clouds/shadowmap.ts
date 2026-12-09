@@ -576,7 +576,13 @@ export class CloudShadowMap {
       d[11] = 1 / size;
       d[12] = input.noise.centreRelS;
       d[13] = input.noise.centreRelU;
-      d[14] = 1 / input.noise.weatherExtentM;
+      const activeWeatherExtentM =
+        input.noise.activeWeatherExtentM !== undefined &&
+        Number.isFinite(input.noise.activeWeatherExtentM) &&
+        input.noise.activeWeatherExtentM > 0
+          ? input.noise.activeWeatherExtentM
+          : input.noise.weatherExtentM;
+      d[14] = 1 / activeWeatherExtentM;
       d[15] = baseM;
       d[16] = shapeOffsetU;
       d[17] = shapeOffsetV;

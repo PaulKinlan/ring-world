@@ -477,9 +477,7 @@ describe('CloudsPass TAA dynres, deferred target retirement, and view cleanup (#
       'let tileMask = select(0u, 1u, isCloudy) | select(0u, 2u, !res.pureSky);',
     );
     expect(CLOUD_COMPOSITE_WGSL).toContain('if (in.isMixed == 0u)');
-    expect(CLOUD_COMPOSITE_WGSL).toContain(
-      'if (in.isMixed == 0u && rawLimit >= CLOUD_MAX_DISTANCE_M - 0.05)',
-    );
+    expect(CLOUD_COMPOSITE_WGSL).toContain('if (in.isMixed == 0u && rawLimit >= maxDistM - 0.05)');
 
     pass.destroy();
   });
