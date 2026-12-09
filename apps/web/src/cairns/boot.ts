@@ -99,10 +99,25 @@ const REJECT_MESSAGES: Readonly<Record<CairnRejectReason, string>> = {
   capacity: 'Maximum cairns of this kind reached on this ring; remove one first.',
 };
 
+function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
+  return (
+    pos !== null &&
+    pos !== undefined &&
+    Number.isFinite(pos.ts0) &&
+    Number.isFinite(pos.s) &&
+    Number.isFinite(pos.u) &&
+    Number.isFinite(pos.h)
+  );
+}
+
 function horizontalDistSq(spec: RingSpec, a: RingPos, b: RingPos): number {
+  if (!Number.isFinite(spec.circumferenceM) || spec.circumferenceM <= 0) {
+    return Number.POSITIVE_INFINITY;
+  }
   const ds = deltaPosS(a, b, spec.circumferenceM);
   const du = b.u - a.u;
-  return ds * ds + du * du;
+  const d2 = ds * ds + du * du;
+  return Number.isFinite(d2) ? d2 : Number.POSITIVE_INFINITY;
 }
 
 /**
@@ -137,6 +152,7 @@ export function attachSignalCairns(
 
   let stopped = false;
   let loadGen = 0;
+  let ringDirty = false;
   let openComposerNonce = 0;
   let statusNonce = 0;
   let activeSpec: RingSpec | undefined = app.spec;
@@ -287,6 +303,7 @@ export function attachSignalCairns(
 
   const loadRing = async (spec: RingSpec): Promise<void> => {
     const gen = ++loadGen;
+    ringDirty = false;
     activeSpec = spec;
     activeRingKey = ringKey(spec);
     log = new RingCairnLog(activeRingKey);
@@ -298,7 +315,25 @@ export function attachSignalCairns(
     const snap = await store.load(activeRingKey, spec.circumferenceM);
     if (stopped || gen !== loadGen || !log) return;
     if (snap) {
-      log.importSnapshot(snap, spec.circumferenceM);
+      if (ringDirty) {
+        const merged = new RingCairnLog(activeRingKey);
+        if (merged.importSnapshot(snap, spec.circumferenceM)) {
+          for (const c of log.valuesUnsafe()) {
+            merged.applyPlace(
+              c.pos,
+              c.kind,
+              c.phrase,
+              c.createdSimS,
+              spec.circumferenceM,
+              c.author,
+            );
+          }
+          log = merged;
+          store.save(log.exportSnapshot());
+        }
+      } else {
+        log.importSnapshot(snap, spec.circumferenceM);
+      }
     }
     publish();
   };
@@ -349,13 +384,23 @@ export function attachSignalCairns(
     if (stopped) return;
     void store.flush();
     arrivalPreview = null;
-    spawnAnchor = { ...next.spawn };
-    lastViewPos = next.spawn;
-    if (Number.isFinite(next.look[0]) && Number.isFinite(next.look[1])) {
+    spawnAnchor = isFinitePos(next.spawn) ? { ...next.spawn } : null;
+    lastViewPos = isFinitePos(next.spawn) ? next.spawn : null;
+    if (Number.isFinite(next.look?.[0]) && Number.isFinite(next.look?.[1])) {
       lastViewLook = [next.look[0], next.look[1]];
     }
     lastSimTimeS = Number.isFinite(next.timeS) ? next.timeS : 0;
     lastSimTick = Math.floor(lastSimTimeS * TICK_HZ);
+    if (!next.spec) {
+      loadGen++;
+      ringDirty = false;
+      activeSpec = undefined;
+      activeRingKey = '';
+      log = null;
+      lastStatus = null;
+      publish();
+      return;
+    }
     void loadRing(next.spec);
   });
 
@@ -414,6 +459,7 @@ export function attachSignalCairns(
           activeSpec.circumferenceM,
           CAIRN_AUTHOR_LOCAL,
         );
+        ringDirty = true;
         if (cairn.kind === 'beacon') lastBeaconTick = tick;
         else lastTrailTick = tick;
         store.save(log.exportSnapshot());
@@ -428,6 +474,7 @@ export function attachSignalCairns(
       case 'remove': {
         const removed = log.applyRemove(detail.id, lastSimTimeS, CAIRN_AUTHOR_LOCAL);
         if (!removed) return;
+        ringDirty = true;
         store.save(log.exportSnapshot());
         lastStatus = {
           kind: 'info',
@@ -477,11 +524,13 @@ export function attachSignalCairns(
 
   const initialView = app.readCurrentView?.();
   if (initialView) {
-    lastViewPos = initialView.pos;
+    if (isFinitePos(initialView.pos)) {
+      lastViewPos = initialView.pos;
+      if (spawnAnchor === null) spawnAnchor = { ...initialView.pos };
+    }
     if (Number.isFinite(initialView.look[0]) && Number.isFinite(initialView.look[1])) {
       lastViewLook = [initialView.look[0], initialView.look[1]];
     }
-    if (spawnAnchor === null) spawnAnchor = { ...initialView.pos };
     if (Number.isFinite(initialView.timeS)) {
       lastSimTimeS = initialView.timeS;
       lastSimTick = Math.floor(initialView.timeS * TICK_HZ);
@@ -489,12 +538,16 @@ export function attachSignalCairns(
   } else {
     const live = app.readLiveView();
     if (live) {
-      lastViewPos = live.pos;
+      if (isFinitePos(live.pos)) {
+        lastViewPos = live.pos;
+        if (spawnAnchor === null) spawnAnchor = { ...live.pos };
+      }
       if (Number.isFinite(live.look[0]) && Number.isFinite(live.look[1])) {
         lastViewLook = [live.look[0], live.look[1]];
       }
-      if (spawnAnchor === null) spawnAnchor = { ...live.pos };
-      lastSimTick = live.tick;
+      if (Number.isFinite(live.tick)) {
+        lastSimTick = live.tick;
+      }
     }
   }
 
