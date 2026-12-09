@@ -23,6 +23,7 @@ import {
   octavesForLevel,
   snowLineForUAbs,
 } from './layers.ts';
+import { classifyTileMaterialsWasm, fillTileBaseHeightsWasm } from './wasm/runtime.ts';
 
 // Reusable 67-element column coordinate scratch (overwritten per tile; Float64Array keeps
 // exact integer ts0 even at great-ring scale where ts0 ~ 7e10 < 2^53).
@@ -37,6 +38,18 @@ const INV_TILE_BASE = 1 / TILE_BASE_M;
 
 /** Generate one terrain tile at `key` with exact shared edges and borders. */
 export function generateTile(ctx: RingContext, key: TileKey): TileData {
+  return generateTileImpl(ctx, key, true);
+}
+
+/**
+ * Pure-TypeScript reference path for `generateTile`, kept bit-identical to the WASM kernel
+ * for parity verification, speedup benchmarks, and environments without dynamic Wasm.
+ */
+export function generateTileTs(ctx: RingContext, key: TileKey): TileData {
+  return generateTileImpl(ctx, key, false);
+}
+
+function generateTileImpl(ctx: RingContext, key: TileKey, useWasm: boolean): TileData {
   const { level, ts, tu } = key;
   assertTileLevel(level);
   if (!Number.isSafeInteger(ts) || !Number.isSafeInteger(tu)) {
@@ -62,7 +75,7 @@ export function generateTile(ctx: RingContext, key: TileKey): TileData {
     colTs0[col] = ts0c;
     colS[col] = sc;
     colSAbs[col] = ts0c * TILE_BASE_M + sc;
-    if (coarseOnly) {
+    if (coarseOnly && !useWasm) {
       let sNorm = (ts0c + sc * INV_TILE_BASE) * invTilesAround0;
       if (sNorm >= 1) sNorm = 0;
       colXB[col] = sNorm * builderPeriodS;
@@ -80,6 +93,19 @@ export function generateTile(ctx: RingContext, key: TileKey): TileData {
   let minH = Number.POSITIVE_INFINITY;
   let maxH = Number.NEGATIVE_INFINITY;
   const baseTuVert = tu * TILE_QUADS;
+
+  const wasmBaseH = useWasm
+    ? fillTileBaseHeightsWasm(ctx, colTs0, colS, baseTuVert, step, octaveEnd)
+    : null;
+  if (wasmBaseH === null && coarseOnly && useWasm) {
+    // Fallback when WASM is disallowed (e.g. workerd): populate hoisted builder X terms.
+    for (let col = 0; col < TILE_HEIGHT_SAMPLES; col++) {
+      let sNorm =
+        ((colTs0[col] as number) + (colS[col] as number) * INV_TILE_BASE) * invTilesAround0;
+      if (sNorm >= 1) sNorm = 0;
+      colXB[col] = sNorm * builderPeriodS;
+    }
+  }
 
   // The provinces whose water reaches this tile (border samples included), then each sample
   // carved exactly as a single-place query would carve it.
@@ -102,7 +128,7 @@ export function generateTile(ctx: RingContext, key: TileKey): TileData {
     let rowYB = 0;
     let rowBands = 0;
     let rowRimScale = 0;
-    if (coarseOnly) {
+    if (wasmBaseH === null && coarseOnly) {
       const uNorm = u * invHalfW;
       evalBuilderRowTerms(
         ctx.builderSkew,
@@ -116,9 +142,18 @@ export function generateTile(ctx: RingContext, key: TileKey): TileData {
       rowRimScale = evalRimScale(uNorm < 0 ? -uNorm : uNorm);
     }
     for (let col = 0; col < TILE_HEIGHT_SAMPLES; col++) {
-      const base = coarseOnly
-        ? evalCoarseBaseAtHoisted(ctx, colXB[col] as number, rowYB, rowBands, rowRimScale)
-        : evalBaseHeightNormalised(ctx, colTs0[col] as number, colS[col] as number, u, octaveEnd);
+      const base =
+        wasmBaseH !== null
+          ? (wasmBaseH[rowOff + col] as number)
+          : coarseOnly
+            ? evalCoarseBaseAtHoisted(ctx, colXB[col] as number, rowYB, rowBands, rowRimScale)
+            : evalBaseHeightNormalised(
+                ctx,
+                colTs0[col] as number,
+                colS[col] as number,
+                u,
+                octaveEnd,
+              );
       const interior = interiorRow && col >= 1 && col <= TILE_MATERIAL_SAMPLES;
       const h = carveInSet(
         tileSet,
@@ -145,31 +180,36 @@ export function generateTile(ctx: RingContext, key: TileKey): TileData {
 
   // Materials at the 65x65 tile vertices, using central-difference slope from the 67x67
   // height grid so adjacent tiles compute bit-for-bit identical slopes and materials on edges.
-  const invTwoStep = 0.5 / step;
-  for (let vy = 0; vy < TILE_MATERIAL_SAMPLES; vy++) {
-    const row = vy + 1;
-    const u = (baseTuVert + vy) * step;
-    const uAbs = Math.abs(u * invHalfW);
-    const snowLineM = snowLineForUAbs(uAbs);
-    const hRow = row * TILE_HEIGHT_SAMPLES;
-    const hPrev = (row - 1) * TILE_HEIGHT_SAMPLES;
-    const hNext = (row + 1) * TILE_HEIGHT_SAMPLES;
-    const mRow = vy * TILE_MATERIAL_SAMPLES;
-    for (let vx = 0; vx < TILE_MATERIAL_SAMPLES; vx++) {
-      const col = vx + 1;
-      const hCenter = heights[hRow + col] as number;
-      const dhds =
-        ((heights[hRow + col + 1] as number) - (heights[hRow + col - 1] as number)) * invTwoStep;
-      const dhdu =
-        ((heights[hNext + col] as number) - (heights[hPrev + col] as number)) * invTwoStep;
-      const slope = Math.sqrt(dhds * dhds + dhdu * dhdu);
-      material[mRow + vx] = classifyMaterialAtSnowLine(
-        ctx,
-        hCenter,
-        slope,
-        snowLineM,
-        waterSurface[mRow + vx] as number,
-      );
+  if (
+    !useWasm ||
+    !classifyTileMaterialsWasm(ctx, heights, waterSurface, anyWater, baseTuVert, step, material)
+  ) {
+    const invTwoStep = 0.5 / step;
+    for (let vy = 0; vy < TILE_MATERIAL_SAMPLES; vy++) {
+      const row = vy + 1;
+      const u = (baseTuVert + vy) * step;
+      const uAbs = Math.abs(u * invHalfW);
+      const snowLineM = snowLineForUAbs(uAbs);
+      const hRow = row * TILE_HEIGHT_SAMPLES;
+      const hPrev = (row - 1) * TILE_HEIGHT_SAMPLES;
+      const hNext = (row + 1) * TILE_HEIGHT_SAMPLES;
+      const mRow = vy * TILE_MATERIAL_SAMPLES;
+      for (let vx = 0; vx < TILE_MATERIAL_SAMPLES; vx++) {
+        const col = vx + 1;
+        const hCenter = heights[hRow + col] as number;
+        const dhds =
+          ((heights[hRow + col + 1] as number) - (heights[hRow + col - 1] as number)) * invTwoStep;
+        const dhdu =
+          ((heights[hNext + col] as number) - (heights[hPrev + col] as number)) * invTwoStep;
+        const slope = Math.sqrt(dhds * dhds + dhdu * dhdu);
+        material[mRow + vx] = classifyMaterialAtSnowLine(
+          ctx,
+          hCenter,
+          slope,
+          snowLineM,
+          waterSurface[mRow + vx] as number,
+        );
+      }
     }
   }
 
