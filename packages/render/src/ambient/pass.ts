@@ -234,6 +234,12 @@ export class AmbientPass implements RenderPass {
   #fallbackAmbientView: GPUTextureView | null = null;
   #r8StageBuf: GPUBuffer | null = null;
   #r8StageBytesPerRow = 0;
+  // 2-slot deferred GPU retirement queue: keeps replaced textures/buffers alive across
+  // the current GPUCommandEncoder submit if an earlier pass bound AmbientResources (#1240).
+  #retireTexPrev: GPUTexture[] = [];
+  #retireTexNow: GPUTexture[] = [];
+  #retireBufPrev: GPUBuffer[] = [];
+  #retireBufNow: GPUBuffer[] = [];
 
   #gtaoBindGroups: [GPUBindGroup, GPUBindGroup] | null = null;
   #denoiseBindGroups: [GPUBindGroup, GPUBindGroup] | null = null;
@@ -460,6 +466,7 @@ export class AmbientPass implements RenderPass {
 
   encode(ctx: FrameContext): void {
     const t0 = performance.now();
+    this.#flushRetired();
     const tier = QUALITY_LEVEL_OF[ctx.quality];
     this.stats.tier = tier;
     const scale = RENDER_TARGETS.ambient.scale[tier];
@@ -475,9 +482,10 @@ export class AmbientPass implements RenderPass {
       if (this.stats.enabled) this.resetHistory();
       this.stats.enabled = false;
       this.#resources?.clear();
-      // Release half-res GTAO targets when downgraded to laptop tier so VRAM returns to 0.
+      // Defer-retire half-res GTAO targets on laptop downgrade so any pre-order pass in this
+      // frame's command encoder referencing AmbientResources stays valid through queue.submit (#1240).
       if (this.#rawTex || this.#historyTex || this.#fallbackAmbientTex || this.#r8StageBuf) {
-        this.#destroyTargets();
+        this.#releaseTargets(true);
         this.#invalidateBindGroups();
       }
       this.stats.lastEncodeCpuMs = performance.now() - t0;
@@ -554,18 +562,21 @@ export class AmbientPass implements RenderPass {
     const groupsX = (halfW + 7) >> 3;
     const groupsY = (halfH + 7) >> 3;
     const cpass = ctx.encoder.beginComputePass(this.#computePassDesc);
-    cpass.setPipeline(this.#gtaoPipeline);
-    cpass.setBindGroup(0, gtaoBgs[curr]);
-    cpass.dispatchWorkgroups(groupsX, groupsY);
-    cpass.setPipeline(this.#denoisePipeline);
-    cpass.setBindGroup(0, denoiseBgs[curr]);
-    cpass.dispatchWorkgroups(groupsX, groupsY);
-    if (useComputePack && this.#packPipeline) {
-      cpass.setPipeline(this.#packPipeline);
-      cpass.setBindGroup(0, packBgs[curr]);
-      cpass.dispatchWorkgroups((((halfW + 3) >> 2) + 7) >> 3, groupsY);
+    try {
+      cpass.setPipeline(this.#gtaoPipeline);
+      cpass.setBindGroup(0, gtaoBgs[curr]);
+      cpass.dispatchWorkgroups(groupsX, groupsY);
+      cpass.setPipeline(this.#denoisePipeline);
+      cpass.setBindGroup(0, denoiseBgs[curr]);
+      cpass.dispatchWorkgroups(groupsX, groupsY);
+      if (useComputePack && this.#packPipeline) {
+        cpass.setPipeline(this.#packPipeline);
+        cpass.setBindGroup(0, packBgs[curr]);
+        cpass.dispatchWorkgroups((((halfW + 3) >> 2) + 7) >> 3, groupsY);
+      }
+    } finally {
+      cpass.end();
     }
-    cpass.end();
 
     if (useComputePack && this.#r8StageBuf && ambientTexOut) {
       this.#copySrc.buffer = this.#r8StageBuf;
@@ -573,16 +584,25 @@ export class AmbientPass implements RenderPass {
       this.#copyDst.texture = ambientTexOut;
       this.#copySize.width = halfW;
       this.#copySize.height = halfH;
-      ctx.encoder.copyBufferToTexture(this.#copySrc, this.#copyDst, this.#copySize);
+      try {
+        ctx.encoder.copyBufferToTexture(this.#copySrc, this.#copyDst, this.#copySize);
+      } finally {
+        this.#copySrc.buffer = undefined as unknown as GPUBuffer;
+        this.#copyDst.texture = undefined as unknown as GPUTexture;
+      }
     } else {
       const ambientOut = externalAmbient ?? this.#fallbackAmbientView;
       if (!this.#skipR8Blit && ambientOut) {
         this.#blitAttachment.view = ambientOut;
         const rpass = ctx.encoder.beginRenderPass(this.#blitPassDesc);
-        rpass.setPipeline(this.#blitPipeline);
-        rpass.setBindGroup(0, blitBgs[curr]);
-        rpass.draw(3);
-        rpass.end();
+        try {
+          rpass.setPipeline(this.#blitPipeline);
+          rpass.setBindGroup(0, blitBgs[curr]);
+          rpass.draw(3);
+        } finally {
+          rpass.end();
+          this.#blitAttachment.view = undefined as unknown as GPUTextureView;
+        }
       }
     }
 
@@ -707,7 +727,9 @@ export class AmbientPass implements RenderPass {
 
     try {
       if (sizeChanged) {
-        this.#destroyTargets();
+        // Retire prior targets (deferred) and revert AmbientResources to fallback before
+        // reallocating, so partial OOM never leaves a stale or synchronously destroyed view (#1240).
+        this.#releaseTargets(true);
         const usage =
           GPUTextureUsage.STORAGE_BINDING |
           GPUTextureUsage.TEXTURE_BINDING |
@@ -768,7 +790,7 @@ export class AmbientPass implements RenderPass {
           throw err;
         }
       } else if (!needFallbackAmbient && this.#fallbackAmbientTex) {
-        this.#fallbackAmbientTex.destroy();
+        this.#retireTexNow.push(this.#fallbackAmbientTex);
         this.#fallbackAmbientTex = null;
         this.#fallbackAmbientView = null;
       }
@@ -791,7 +813,7 @@ export class AmbientPass implements RenderPass {
         }
         this.#packBindGroups = null;
       } else if (!needR8Stage && this.#r8StageBuf) {
-        this.#r8StageBuf.destroy();
+        this.#retireBufNow.push(this.#r8StageBuf);
         this.#r8StageBuf = null;
         this.#r8StageBytesPerRow = 0;
         this.#packBindGroups = null;
@@ -928,25 +950,70 @@ export class AmbientPass implements RenderPass {
     this.#boundMotionView = null;
   }
 
-  #destroyTargets(): void {
-    // Revert shared lit-pass bindGroup to fallback BEFORE destroying history textures so
+  #flushRetired(): void {
+    for (let i = 0; i < this.#retireTexPrev.length; i++) {
+      this.#retireTexPrev[i]?.destroy();
+    }
+    this.#retireTexPrev.length = 0;
+    if (this.#retireTexNow.length > 0) {
+      const tmp = this.#retireTexPrev;
+      this.#retireTexPrev = this.#retireTexNow;
+      this.#retireTexNow = tmp;
+    }
+    for (let i = 0; i < this.#retireBufPrev.length; i++) {
+      this.#retireBufPrev[i]?.destroy();
+    }
+    this.#retireBufPrev.length = 0;
+    if (this.#retireBufNow.length > 0) {
+      const tmp = this.#retireBufPrev;
+      this.#retireBufPrev = this.#retireBufNow;
+      this.#retireBufNow = tmp;
+    }
+  }
+
+  #flushAllRetired(): void {
+    for (let i = 0; i < this.#retireTexPrev.length; i++) this.#retireTexPrev[i]?.destroy();
+    for (let i = 0; i < this.#retireTexNow.length; i++) this.#retireTexNow[i]?.destroy();
+    this.#retireTexPrev.length = 0;
+    this.#retireTexNow.length = 0;
+    for (let i = 0; i < this.#retireBufPrev.length; i++) this.#retireBufPrev[i]?.destroy();
+    for (let i = 0; i < this.#retireBufNow.length; i++) this.#retireBufNow[i]?.destroy();
+    this.#retireBufPrev.length = 0;
+    this.#retireBufNow.length = 0;
+  }
+
+  #releaseTargets(defer: boolean): void {
+    // Revert shared lit-pass bindGroup to fallback BEFORE retiring/destroying history textures so
     // downstream lit passes never sample a destroyed view if reallocating targets throws.
     this.#resources?.clear();
-    this.#rawTex?.destroy();
-    this.#rawTex = null;
-    this.#rawView = null;
+    if (this.#rawTex) {
+      if (defer) this.#retireTexNow.push(this.#rawTex);
+      else this.#rawTex.destroy();
+      this.#rawTex = null;
+      this.#rawView = null;
+    }
     if (this.#historyTex) {
-      this.#historyTex[0].destroy();
-      this.#historyTex[1].destroy();
+      if (defer) {
+        this.#retireTexNow.push(this.#historyTex[0], this.#historyTex[1]);
+      } else {
+        this.#historyTex[0].destroy();
+        this.#historyTex[1].destroy();
+      }
       this.#historyTex = null;
       this.#historyViews = null;
     }
-    this.#fallbackAmbientTex?.destroy();
-    this.#fallbackAmbientTex = null;
-    this.#fallbackAmbientView = null;
-    this.#r8StageBuf?.destroy();
-    this.#r8StageBuf = null;
-    this.#r8StageBytesPerRow = 0;
+    if (this.#fallbackAmbientTex) {
+      if (defer) this.#retireTexNow.push(this.#fallbackAmbientTex);
+      else this.#fallbackAmbientTex.destroy();
+      this.#fallbackAmbientTex = null;
+      this.#fallbackAmbientView = null;
+    }
+    if (this.#r8StageBuf) {
+      if (defer) this.#retireBufNow.push(this.#r8StageBuf);
+      else this.#r8StageBuf.destroy();
+      this.#r8StageBuf = null;
+      this.#r8StageBytesPerRow = 0;
+    }
     this.#packBindGroups = null;
     this.#blitAttachment.view = undefined as unknown as GPUTextureView;
     this.#copySrc.buffer = undefined as unknown as GPUBuffer;
@@ -964,7 +1031,8 @@ export class AmbientPass implements RenderPass {
 
   destroy(): void {
     this.#initGen++;
-    this.#destroyTargets();
+    this.#releaseTargets(false);
+    this.#flushAllRetired();
     this.#invalidateBindGroups();
     this.#uniformBuffer?.destroy();
     this.#uniformBuffer = null;

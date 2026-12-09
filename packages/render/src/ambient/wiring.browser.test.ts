@@ -6,6 +6,8 @@
 // - Verifies PrepassPass + AmbientPass + TerrainPass + TreePass + GroundCoverPass run together
 //   at high quality and survive mid-session AmbientPass.destroy() with zero WebGPU validation errors.
 import {
+  emptyViewState,
+  FRAME_UNIFORMS_BYTES,
   PASS_ORDER,
   PLANT_FIELD,
   PLANT_INSTANCE_FLOATS,
@@ -416,4 +418,147 @@ describe('AmbientResources lit-pass wiring (#158 follow-up)', () => {
     expect(validationErr).toBeNull();
     expect(fatalErrors).toEqual([]);
   }, 120_000);
+
+  it('keeps pre-bound AmbientResources.bindGroup valid across same-encoder resize and high->low downgrade (#1240)', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const gpu = await createGpu();
+    const { device } = gpu;
+    cleanups.push(() => device.destroy());
+
+    const ring = debugRing();
+    const pass = new AmbientPass();
+    await pass.init(device, ring);
+    cleanups.push(() => pass.destroy());
+
+    const ambientRes = AmbientResources.acquire(device);
+    cleanups.push(() => ambientRes.release());
+
+    const probeMod = device.createShaderModule({
+      label: 'ambient pre-order bind probe',
+      code: /* wgsl */ `
+        @group(0) @binding(0) var<uniform> ambientSampleParams: vec4<f32>;
+        @group(0) @binding(1) var ambientPackedTex: texture_2d<u32>;
+        @vertex fn vs(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
+          let p = vec2<f32>(f32((vi << 1u) & 2u), f32(vi & 2u));
+          return vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
+        }
+        @fragment fn fs() -> @location(0) vec4<f32> {
+          let v = f32(textureLoad(ambientPackedTex, vec2<i32>(0, 0), 0).x & 255u) / 255.0;
+          return vec4<f32>(v, ambientSampleParams.x, 0.0, 1.0);
+        }
+      `,
+    });
+    const probePipe = await device.createRenderPipelineAsync({
+      layout: device.createPipelineLayout({ bindGroupLayouts: [ambientRes.layout] }),
+      vertex: { module: probeMod, entryPoint: 'vs' },
+      fragment: { module: probeMod, entryPoint: 'fs', targets: [{ format: 'rgba8unorm' }] },
+    });
+    const probeTex = device.createTexture({
+      size: { width: 1, height: 1 },
+      format: 'rgba8unorm',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+    cleanups.push(() => probeTex.destroy());
+    const probeView = probeTex.createView();
+
+    const frameUniforms = device.createBuffer({
+      size: FRAME_UNIFORMS_BYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    cleanups.push(() => frameUniforms.destroy());
+
+    const makeInputs = (width: number, height: number) => {
+      const depthTex = device.createTexture({
+        size: { width, height },
+        format: 'depth32float',
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+      });
+      const normalTex = device.createTexture({
+        size: { width, height },
+        format: 'rgba16float',
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+      });
+      const motionTex = device.createTexture({
+        size: { width, height },
+        format: 'rg16float',
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+      });
+      const colorTex = device.createTexture({
+        size: { width, height },
+        format: 'rgba16float',
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+      });
+      cleanups.push(() => {
+        depthTex.destroy();
+        normalTex.destroy();
+        motionTex.destroy();
+        colorTex.destroy();
+      });
+      return {
+        depthView: depthTex.createView(),
+        normalRoughnessView: normalTex.createView(),
+        motionView: motionTex.createView(),
+        colorView: colorTex.createView(),
+      };
+    };
+
+    const g128 = makeInputs(128, 72);
+    const g96 = makeInputs(96, 54);
+    const runFrame = (
+      inputs: ReturnType<typeof makeInputs>,
+      width: number,
+      height: number,
+      quality: Quality,
+      bindAmbientBefore: boolean,
+    ) => {
+      pass.setExternalInputs({
+        depthView: inputs.depthView,
+        normalRoughnessView: inputs.normalRoughnessView,
+        motionView: inputs.motionView,
+        internalWidth: width,
+        internalHeight: height,
+      });
+      const encoder = device.createCommandEncoder();
+      if (bindAmbientBefore) {
+        const probe = encoder.beginRenderPass({
+          colorAttachments: [{ view: probeView, loadOp: 'clear', storeOp: 'store' }],
+        });
+        probe.setPipeline(probePipe);
+        probe.setBindGroup(0, ambientRes.bindGroup);
+        probe.draw(3);
+        probe.end();
+      }
+      pass.encode({
+        device,
+        encoder,
+        colorView: inputs.colorView,
+        depthView: inputs.depthView,
+        frameUniforms,
+        width,
+        height,
+        quality,
+        ring,
+        view: { ...emptyViewState(), h: 10 },
+        origin: { absS: 0, u: 0, h: 10 },
+        timeS: 0,
+      });
+      device.queue.submit([encoder.finish()]);
+    };
+
+    device.pushErrorScope('validation');
+    // Frame 1: populate AmbientResources with 128x72 packed GTAO history texture.
+    runFrame(g128, 128, 72, 'high', false);
+    expect(ambientRes.gtaoStrength).toBe(1);
+    // Frame 2: pre-order pass binds prior AmbientResources.bindGroup, then AmbientPass resizes 128x72 -> 96x54 in same encoder.
+    runFrame(g96, 96, 54, 'high', true);
+    // Frame 3: pre-order pass binds 96x54 AmbientResources.bindGroup, then AmbientPass downgrades high -> low in same encoder.
+    runFrame(g96, 96, 54, 'low', true);
+    // Frame 4-5: settle deferred retirement queue.
+    runFrame(g96, 96, 54, 'low', true);
+    runFrame(g96, 96, 54, 'low', true);
+
+    await device.queue.onSubmittedWorkDone();
+    const err = await device.popErrorScope();
+    expect(err?.message ?? null).toBeNull();
+  }, 60_000);
 });
