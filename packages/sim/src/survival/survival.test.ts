@@ -1,10 +1,12 @@
-import { emptyInputState, INPUT_BUTTONS } from '@arcward/core';
+import { emptyInputState, INPUT_BUTTONS, TILE_BASE_M } from '@arcward/core';
+import { lightAt } from '@arcward/light';
 import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { stepWorld } from '../core/sim.ts';
-import { createWorld, setRing, teleport } from '../core/world.ts';
+import { createWorld, setMode, setRing, teleport } from '../core/world.ts';
 import { setCraftTier } from '../craft/state.ts';
+import { system as playerSystem, setPlayerGround } from '../player/system.ts';
 import { setWorldWater } from '../water/state.ts';
 import { system as waterSystem } from '../water/system.ts';
 import {
@@ -278,5 +280,102 @@ describe('sim/survival (#1329)', () => {
       `[sim-survival] tick normalised=${perTickMs.toFixed(5)} ms/call (raw=${(res.ms / ITERS).toFixed(5)} ms, factor=${res.runnerFactor.toFixed(2)}, budget=${BUDGET_SURVIVAL_TICK_MS} ms)`,
     );
     expect(perTickMs).toBeLessThan(BUDGET_SURVIVAL_TICK_MS * 10);
+  });
+
+  it('samples shadow-square light using absS metres, ignores fall damage across teleports/fly, and clears shelterPos on ring switch (#1514)', () => {
+    const specA = makeRing();
+    const small = presets.small;
+    if (!small) throw new Error('Missing small ring preset');
+    const specB = ringSpecFromName('survival-ring-b', { ...small, gravityG: 1 }).spec;
+
+    // 1) Find one sunlit and one eclipsed absS position on the same ring at t = 0.
+    let dayAbsS = -1;
+    let nightAbsS = -1;
+    for (let i = 0; i < 200; i++) {
+      const sM = (i / 200) * specA.circumferenceM;
+      const sample = lightAt(specA, sM, 0, 0);
+      if (dayAbsS < 0 && sample.sunVisible > 0.9) dayAbsS = sM;
+      if (nightAbsS < 0 && sample.sunVisible < 0.05) nightAbsS = sM;
+      if (dayAbsS >= 0 && nightAbsS >= 0) break;
+    }
+    expect(dayAbsS).toBeGreaterThanOrEqual(0);
+    expect(nightAbsS).toBeGreaterThanOrEqual(0);
+
+    const wDay = createWorld([SIM_SURVIVAL_FLAG]);
+    setRing(
+      wDay,
+      specA,
+      { ts0: Math.floor(dayAbsS / TILE_BASE_M), s: dayAbsS % TILE_BASE_M, u: 0, h: 10 },
+      [0, 0],
+    );
+    survivalSystem.tick(wDay, 1);
+
+    const wNight = createWorld([SIM_SURVIVAL_FLAG]);
+    setRing(
+      wNight,
+      specA,
+      { ts0: Math.floor(nightAbsS / TILE_BASE_M), s: nightAbsS % TILE_BASE_M, u: 0, h: 10 },
+      [0, 0],
+    );
+    survivalSystem.tick(wNight, 1);
+
+    // Night band must be noticeably colder than sunlit band by shadowNightDropC (~12 C).
+    expect(
+      getSurvivalState(wDay).ambientTempC - getSurvivalState(wNight).ambientTempC,
+    ).toBeGreaterThan(8);
+
+    // 2) Teleporting from 500 m airborne to ground must NOT cause lethal fall damage.
+    const wTele = createWorld([SIM_SURVIVAL_FLAG]);
+    setPlayerGround(wTele, {
+      heightAt: () => 0,
+      sweepCapsule: (_from, to) =>
+        to.h <= 0 ? { pos: { ...to, h: 0 }, hitNormal: [0, 0, 1] } : { pos: { ...to } },
+    });
+    setRing(wTele, specA, { ts0: 10, s: 0, u: 0, h: 500 }, [0, 0]);
+    const idleInput = emptyInputState();
+    // Free-fall for a few ticks so playerSystem genuinely marks player airborne with downward velH.
+    for (let i = 0; i < 6; i++) {
+      stepWorld(wTele, [playerSystem, survivalSystem], idleInput, { x: 0, y: 0 }, 1 / 60);
+    }
+    teleport(wTele, { ts0: 10, s: 0, u: 0, h: 1.75 }, [0, 0]);
+    stepWorld(wTele, [playerSystem, survivalSystem], idleInput, { x: 0, y: 0 }, 1 / 60);
+    expect(getSurvivalState(wTele).lastFallDamage).toBe(0);
+    expect(getSurvivalState(wTele).health).toBe(100);
+
+    // Fly mode descent must NOT cause fall damage either.
+    setMode(wTele, 'fly');
+    teleport(wTele, { ts0: 10, s: 0, u: 0, h: 300 }, [0, 0]);
+    stepWorld(wTele, [playerSystem, survivalSystem], idleInput, { x: 0, y: 0 }, 1 / 60);
+    wTele.view.pos.h = 1.75;
+    stepWorld(wTele, [playerSystem, survivalSystem], idleInput, { x: 0, y: 0 }, 1 / 60);
+    expect(getSurvivalState(wTele).lastFallDamage).toBe(0);
+    expect(getSurvivalState(wTele).health).toBe(100);
+    setMode(wTele, 'walk');
+
+    // 3) Switching rings via setRing() clears stale shelterPos from specA so specB never inherits it.
+    setSurvivalShelterPos(wTele, { ts0: 10, s: 0, u: 0, h: 10 }, 25);
+    expect(getSurvivalState(wTele).shelterPos).not.toBeNull();
+    setRing(wTele, specB, { ts0: 10, s: 0, u: 0, h: 10 }, [0, 0]);
+    expect(getSurvivalState(wTele).shelterPos).toBeNull();
+    expect(restAtShelter(wTele)).toBe(false);
+
+    // 4) Below-datum freshwater river (h < 0) still supports crouch-drinking.
+    const wBasin = createWorld([SIM_SURVIVAL_FLAG]);
+    setRing(wBasin, specA, { ts0: 0, s: 1, u: 0, h: -8 }, [0, 0]);
+    setWorldWater(wBasin, {
+      waterAt: () => ({
+        kind: 'river',
+        surfaceM: -9,
+        depthM: 1.5,
+        flowS: 0.2,
+        flowU: 0,
+      }),
+    });
+    const basinState = getSurvivalState(wBasin);
+    basinState.hydration = 40;
+    const drinkInput = emptyInputState();
+    drinkInput.buttons = INPUT_BUTTONS.crouch;
+    stepWorld(wBasin, [waterSystem, survivalSystem], drinkInput, { x: 0, y: 0 }, 1);
+    expect(basinState.hydration).toBeGreaterThan(40);
   });
 });
