@@ -144,6 +144,7 @@ export {
 } from './soundscape/cues.ts';
 export {
   AUDIO_SOUNDSCAPE_FLAG,
+  computeCraftAirspeedFactor,
   computeHighAltitudeFactor,
   computeRimWallPan,
   computeRimWallProximity,

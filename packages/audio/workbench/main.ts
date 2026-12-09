@@ -38,6 +38,13 @@ const dripact = $<HTMLInputElement>('dripact');
 const daylight = $<HTMLInputElement>('daylight');
 const rimgain = $<HTMLInputElement>('rimgain');
 const cavegain = $<HTMLInputElement>('cavegain');
+const foliage = $<HTMLInputElement>('foliage');
+const chorus = $<HTMLInputElement>('chorus');
+const wfprox = $<HTMLInputElement>('wfprox');
+const wfpan = $<HTMLInputElement>('wfpan');
+const cliffecho = $<HTMLInputElement>('cliffecho');
+const craftair = $<HTMLInputElement>('craftair');
+const biomegain = $<HTMLInputElement>('biomegain');
 const mono = $<HTMLInputElement>('mono');
 const statsEl = $<HTMLPreElement>('stats');
 
@@ -82,6 +89,13 @@ function readSoundscapeSliders(): SoundscapeParams {
     daylight: Number(daylight.value),
     rimGain: Number(rimgain.value),
     caveGain: Number(cavegain.value),
+    foliageRustle: Number(foliage.value),
+    biomeChorus: Number(chorus.value),
+    waterfallProximity: Number(wfprox.value),
+    waterfallPan: Number(wfpan.value),
+    cliffEcho: Number(cliffecho.value),
+    craftAirspeed: Number(craftair.value),
+    biomeGain: Number(biomegain.value),
   };
 }
 
@@ -109,6 +123,13 @@ function write(): void {
   $<HTMLOutputElement>('daylight-out').value = params.daylight.toFixed(2);
   $<HTMLOutputElement>('rimgain-out').value = params.rimGain.toFixed(2);
   $<HTMLOutputElement>('cavegain-out').value = params.caveGain.toFixed(2);
+  $<HTMLOutputElement>('foliage-out').value = params.foliageRustle.toFixed(2);
+  $<HTMLOutputElement>('chorus-out').value = params.biomeChorus.toFixed(2);
+  $<HTMLOutputElement>('wfprox-out').value = params.waterfallProximity.toFixed(2);
+  $<HTMLOutputElement>('wfpan-out').value = params.waterfallPan.toFixed(2);
+  $<HTMLOutputElement>('cliffecho-out').value = params.cliffEcho.toFixed(2);
+  $<HTMLOutputElement>('craftair-out').value = params.craftAirspeed.toFixed(2);
+  $<HTMLOutputElement>('biomegain-out').value = params.biomeGain.toFixed(2);
 
   state.tick++;
   state.h = height;
@@ -231,6 +252,13 @@ for (const el of [
   daylight,
   rimgain,
   cavegain,
+  foliage,
+  chorus,
+  wfprox,
+  wfpan,
+  cliffecho,
+  craftair,
+  biomegain,
 ]) {
   el.oninput = write;
 }

@@ -94,4 +94,51 @@ describe('soundscape semantic cues', () => {
       ),
     ).toHaveLength(0);
   });
+
+  it('emits directional waterfall, living-world chorus, canyon echo, and craft slipstream cues with cave priority (#1132)', () => {
+    const tracker = createSoundscapeCueTracker();
+    const events = evaluateSoundscapeCues(
+      tracker,
+      {
+        ...emptySoundscapeParams(),
+        waterfallProximity: 0.75,
+        waterfallPan: -0.8,
+        biomeChorus: 0.7,
+        cliffEcho: 0.75,
+        craftAirspeed: 0.6,
+        waterGain: 0,
+        biomeGain: 0,
+        windGain: 0,
+      },
+      2_000,
+    );
+    const byKind = new Map(events.map((e) => [e.kind, e]));
+    expect(byKind.get('waterfall-roar')).toMatchObject({
+      label: 'Waterfall cascading',
+      direction: 'left',
+    });
+    expect(byKind.get('biome-chorus')).toMatchObject({
+      label: 'Living canopy & chorus',
+      direction: 'center',
+    });
+    expect(byKind.get('cliff-echo')).toMatchObject({
+      label: 'Canyon echo',
+      direction: 'center',
+    });
+    expect(byKind.get('craft-slipstream')).toMatchObject({
+      label: 'High-speed slipstream',
+      direction: 'center',
+    });
+
+    // Inside a deep enclosed cave, cave-reverb takes priority over open-air cliff-echo.
+    const caveTracker = createSoundscapeCueTracker();
+    const caveEvents = evaluateSoundscapeCues(
+      caveTracker,
+      { ...emptySoundscapeParams(), enclosure: 0.9, cliffEcho: 0.9 },
+      2_000,
+    );
+    const caveKinds = new Set(caveEvents.map((e) => e.kind));
+    expect(caveKinds.has('cave-reverb')).toBe(true);
+    expect(caveKinds.has('cliff-echo')).toBe(false);
+  });
 });

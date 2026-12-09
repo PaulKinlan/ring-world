@@ -89,4 +89,62 @@ describe('SoundscapeProcessor snapshot sequence & motion guards (#998)', () => {
     const statsB = proc.port.postMessage.mock.calls.at(-1)?.[0] as SoundscapeOut | undefined;
     expect(statsB?.windLevel).toBeGreaterThan(0.08);
   });
+
+  it('updates altitude and speed via motion messages when view is null without squaring airDensity (#1131)', async () => {
+    type WorkletCtor = new (options: AudioWorkletNodeOptions) => WorkletInstance;
+    const registry = new Map<string, WorkletCtor>();
+    class BaseProcessor {
+      port = {
+        onmessage: null as ((ev: MessageEvent) => void) | null,
+        postMessage: vi.fn(),
+      };
+    }
+    (globalThis as Record<string, unknown>).AudioWorkletProcessor = BaseProcessor;
+    (globalThis as Record<string, unknown>).sampleRate = 48_000;
+    (globalThis as Record<string, unknown>).registerProcessor = (
+      name: string,
+      ctor: WorkletCtor,
+    ) => {
+      registry.set(name, ctor);
+    };
+
+    vi.resetModules();
+    await import('./worklet.ts');
+    const Ctor = registry.get(SOUNDSCAPE_PROCESSOR);
+    if (!Ctor) throw new Error('expected SoundscapeProcessor registration');
+
+    const proc = new Ctor({
+      processorOptions: {
+        view: null,
+        paramsBuffer: null,
+        fixedStrength: 0,
+        initialHeightM: 20,
+        initialSpeedMps: 0,
+      },
+    } as AudioWorkletNodeOptions);
+
+    const left = new Float32Array(128);
+    const right = new Float32Array(128);
+    // Stream high-speed flight motion over message port.
+    proc.port.onmessage?.({
+      data: { type: 'motion', heightM: 600, speedMps: 300 },
+    } as MessageEvent);
+    for (let i = 0; i < 160; i++) {
+      expect(proc.process([], [[left, right]])).toBe(true);
+    }
+    proc.port.onmessage?.({ data: { type: 'stats', id: 3 } } as MessageEvent);
+    const statsFast = proc.port.postMessage.mock.calls.at(-1)?.[0] as SoundscapeOut | undefined;
+    expect(statsFast?.craftLevel).toBeGreaterThan(0.05);
+
+    // Non-finite motion message is ignored safely.
+    proc.port.onmessage?.({
+      data: { type: 'motion', heightM: Number.NaN, speedMps: Number.POSITIVE_INFINITY },
+    } as MessageEvent);
+    for (let i = 0; i < 8; i++) {
+      expect(proc.process([], [[left, right]])).toBe(true);
+    }
+    proc.port.onmessage?.({ data: { type: 'stats', id: 4 } } as MessageEvent);
+    const statsAfterBad = proc.port.postMessage.mock.calls.at(-1)?.[0] as SoundscapeOut | undefined;
+    expect(statsAfterBad?.craftLevel).toBeGreaterThan(0.05);
+  });
 });

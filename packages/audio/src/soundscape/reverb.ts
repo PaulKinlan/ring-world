@@ -1,7 +1,7 @@
 // Zero-allocation 4-channel Hadamard Feedback Delay Network (FDN) cave reverb.
 // Pre-allocates one contiguous Float32Array delay pool (< 64 KB) with mutually coprime delays
 // <= 80 ms, one-pole high-frequency air/stone damping, and strict denormal flushing.
-import { clamp01, DENORMAL_FLOOR, flushDenormal, safeSampleRate } from './dsp.ts';
+import { clamp01, flushDenormal, safeSampleRate } from './dsp.ts';
 
 export const CAVE_REVERB_MAX_DELAY_S = 0.08;
 export const CAVE_REVERB_MAX_BYTES = 65_536;
@@ -10,6 +10,8 @@ const TARGET_DELAYS_S: readonly [number, number, number, number] = [0.0231, 0.03
 const MAX_BUFFER_FLOATS = 15_360; // 61,440 bytes (< 64 KB even at 192 kHz)
 const MIN_RT60_S = 0.35;
 const MAX_RT60_S = 2.4;
+const SLAPBACK_MIN_RT60_S = 0.22;
+const SLAPBACK_MAX_RT60_S = 0.52;
 
 function gcd(a: number, b: number): number {
   let x = a;
@@ -80,6 +82,9 @@ export class CaveReverb {
   #g3 = 0;
   #damp = 0.35;
   #wet = 0;
+  #lastCaveDepth = Number.NaN;
+  #lastSlapback = Number.NaN;
+  #tailActive = false;
   readonly #smoothRate: number;
 
   constructor(sampleRate: number) {
@@ -113,17 +118,31 @@ export class CaveReverb {
 
     this.#pool = new Float32Array(d0 + d1 + d2 + d3);
     this.memoryBytes = this.#pool.byteLength;
-    this.#updateDecayTargets(0.5);
+    this.#updateDecayTargets(0.5, 0);
   }
 
-  #updateDecayTargets(caveDepth: number): void {
+  /** True while wet mix or delay tail energy is active and must continue draining. */
+  get isActive(): boolean {
+    return this.#wet > 1e-6 || this.#tailActive;
+  }
+
+  #updateDecayTargets(caveDepth: number, slapback = 0): void {
     const d = clamp01(caveDepth);
-    const rt60 = MIN_RT60_S + (MAX_RT60_S - MIN_RT60_S) * d;
+    const s = clamp01(slapback);
+    if (d === this.#lastCaveDepth && s === this.#lastSlapback) return;
+    this.#lastCaveDepth = d;
+    this.#lastSlapback = s;
+    const caveRt60 = MIN_RT60_S + (MAX_RT60_S - MIN_RT60_S) * d;
+    const slapRt60 = SLAPBACK_MIN_RT60_S + (SLAPBACK_MAX_RT60_S - SLAPBACK_MIN_RT60_S) * d;
+    const rt60 = caveRt60 + (slapRt60 - caveRt60) * s;
     this.#g0 = Math.min(0.992, 10 ** ((-3 * this.#delaySec[0]) / rt60));
     this.#g1 = Math.min(0.992, 10 ** ((-3 * this.#delaySec[1]) / rt60));
     this.#g2 = Math.min(0.992, 10 ** ((-3 * this.#delaySec[2]) / rt60));
     this.#g3 = Math.min(0.992, 10 ** ((-3 * this.#delaySec[3]) / rt60));
-    this.#damp = 0.24 + 0.34 * d;
+    // Open-air canyon slapback preserves brighter rock reflections than deep damp caves.
+    const caveDamp = 0.24 + 0.34 * d;
+    const slapDamp = 0.58 + 0.16 * (1 - d);
+    this.#damp = caveDamp + (slapDamp - caveDamp) * s;
   }
 
   /** Clears all FDN buffers and filter states cleanly without reallocating. */
@@ -137,19 +156,50 @@ export class CaveReverb {
     this.#lp1 = 0;
     this.#lp2 = 0;
     this.#lp3 = 0;
+    this.#wet = 0;
+    this.#tailActive = false;
     this.outL = 0;
     this.outR = 0;
   }
 
+  /** Updates cached RT60/damping coefficients once per block when `caveDepth` or `slapback` changes. */
+  prepareBlock(caveDepth: number, slapback = 0): void {
+    this.#updateDecayTargets(caveDepth, slapback);
+  }
+
   /** Processes one stereo frame, storing the wet+dry result in `this.outL` and `this.outR`. */
-  processSample(inL: number, inR: number, wetMix: number, caveDepth: number, mono: boolean): void {
-    this.#updateDecayTargets(caveDepth);
+  processSample(
+    inL: number,
+    inR: number,
+    wetMix: number,
+    caveDepth: number,
+    mono: boolean,
+    slapback = 0,
+  ): void {
+    this.#updateDecayTargets(caveDepth, slapback);
     const targetWet = clamp01(wetMix);
+    if (targetWet <= 1e-6 && this.#wet <= 1e-6) {
+      if (this.#tailActive) this.reset();
+      const safeL = Number.isFinite(inL) ? inL : 0;
+      const safeR = Number.isFinite(inR) ? inR : 0;
+      if (mono) {
+        const out = flushDenormal(Math.tanh(0.5 * (safeL + safeR)));
+        this.outL = out;
+        this.outR = out;
+      } else {
+        this.outL = flushDenormal(Math.tanh(safeL));
+        this.outR = flushDenormal(Math.tanh(safeR));
+      }
+      return;
+    }
     this.#stepSample(inL, inR, targetWet, mono);
   }
 
   #stepSample(inL: number, inR: number, targetWet: number, mono: boolean): void {
     this.#wet += (targetWet - this.#wet) * this.#smoothRate;
+    if (targetWet <= 1e-6 && this.#wet <= 1e-6) {
+      this.#wet = 0;
+    }
     const pool = this.#pool;
     const o1 = this.#offsets[1];
     const o2 = this.#offsets[2];
@@ -193,6 +243,8 @@ export class CaveReverb {
     this.#idx3 = this.#idx3 + 1 >= this.#d3 ? 0 : this.#idx3 + 1;
 
     const wet = this.#wet;
+    this.#tailActive =
+      wet > 1e-6 || this.#lp0 !== 0 || this.#lp1 !== 0 || this.#lp2 !== 0 || this.#lp3 !== 0;
     const dryGain = 1 - 0.35 * wet;
     if (mono) {
       const wetMono = (r0 + r1 + r2 + r3) * (0.5 * Math.SQRT1_2);
@@ -215,32 +267,44 @@ export class CaveReverb {
     wetMix: number,
     caveDepth: number,
     mono: boolean,
+    slapback = 0,
   ): void {
     if (!Number.isFinite(n) || n <= 0) return;
     const count = Math.min(Math.floor(n), left.length, right ? right.length : left.length);
     if (count <= 0) return;
 
-    this.#updateDecayTargets(caveDepth);
+    this.#updateDecayTargets(caveDepth, slapback);
     const targetWet = clamp01(wetMix);
 
     // Fast bypass when completely dry and delay energy has settled below denormal floor.
-    if (
-      targetWet <= 1e-6 &&
-      this.#wet <= 1e-6 &&
-      Math.abs(this.#lp0) < DENORMAL_FLOOR &&
-      Math.abs(this.#lp1) < DENORMAL_FLOOR &&
-      Math.abs(this.#lp2) < DENORMAL_FLOOR &&
-      Math.abs(this.#lp3) < DENORMAL_FLOOR
-    ) {
+    if (targetWet <= 1e-6 && this.#wet <= 1e-6) {
+      if (this.#tailActive) this.reset();
       return;
     }
 
     for (let i = 0; i < count; i++) {
+      if (targetWet <= 1e-6 && this.#wet <= 1e-6) {
+        if (this.#tailActive) this.reset();
+        const safeL = Number.isFinite(left[i]) ? (left[i] ?? 0) : 0;
+        const safeR = right ? (Number.isFinite(right[i]) ? (right[i] ?? 0) : 0) : safeL;
+        if (mono) {
+          const out = flushDenormal(Math.tanh(0.5 * (safeL + safeR)));
+          left[i] = out;
+          if (right) right[i] = out;
+        } else {
+          left[i] = flushDenormal(Math.tanh(safeL));
+          if (right) right[i] = flushDenormal(Math.tanh(safeR));
+        }
+        continue;
+      }
       const inL = left[i] ?? 0;
       const inR = right ? (right[i] ?? 0) : inL;
       this.#stepSample(inL, inR, targetWet, mono);
       left[i] = this.outL;
       if (right) right[i] = this.outR;
+    }
+    if (targetWet <= 1e-6 && this.#wet <= 1e-6 && this.#tailActive) {
+      this.reset();
     }
   }
 }

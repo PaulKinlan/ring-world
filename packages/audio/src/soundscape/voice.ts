@@ -1,11 +1,12 @@
-// Zero-allocation macro-space procedural soundscape synthesizer: composes `AmbienceVoice` with
-// stereo rim-wall atmospheric shear (55-180 Hz), upper-slab thin-air hiss (1.8-4.8 kHz),
-// 4-channel Hadamard FDN cave reverb + 4-slot procedural water-drip grain pool, and
-// shadow-edge nocturnal stillness (`docs/design/25-audio.md` - zero shadow-wall wind roar).
+// Zero-allocation macro-space & living-world procedural soundscape synthesizer: composes
+// `AmbienceVoice` with stereo rim-wall atmospheric shear (55-180 Hz), upper-slab thin-air hiss
+// (1.8-4.8 kHz), 4-channel Hadamard FDN cave reverb / canyon slapback + 4-slot procedural
+// water-drip pool, living-world foliage rustle & micro-grain biome chorus, spatial waterfall
+// cascade roar, high-speed craft aerodynamic slipstream, and shadow-edge nocturnal stillness
+// (`docs/design/25-audio.md` - zero shadow-wall wind roar).
 import { AMBIENCE_SMOOTH_S, AmbienceVoice } from '../ambience/voice.ts';
 import {
   clamp01,
-  clampFinite,
   flushDenormal,
   safeSampleRate,
   TptSvf,
@@ -25,6 +26,7 @@ import {
 import { CaveReverb } from './reverb.ts';
 
 const DRIP_SLOTS = 4;
+const CHORUS_SLOTS = 4;
 
 export class SoundscapeVoice {
   readonly sampleRate: number;
@@ -42,12 +44,27 @@ export class SoundscapeVoice {
   readonly #hissNoiseL: XorShift32;
   readonly #hissNoiseR: XorShift32;
   readonly #dripRng: XorShift32;
+  readonly #foliageNoiseL: XorShift32;
+  readonly #foliageNoiseR: XorShift32;
+  readonly #chorusRng: XorShift32;
+  readonly #wfNoiseL: XorShift32;
+  readonly #wfNoiseR: XorShift32;
+  readonly #craftNoiseL: XorShift32;
+  readonly #craftNoiseR: XorShift32;
 
   readonly #shearBandA = new TptSvf();
   readonly #shearBandB = new TptSvf();
   readonly #shearWidthBand = new TptSvf();
   readonly #hissL = new TptSvf();
   readonly #hissR = new TptSvf();
+  readonly #foliageBandL = new TptSvf();
+  readonly #foliageBandR = new TptSvf();
+  readonly #wfLowBand = new TptSvf();
+  readonly #wfHighL = new TptSvf();
+  readonly #wfHighR = new TptSvf();
+  readonly #craftBandL = new TptSvf();
+  readonly #craftBandR = new TptSvf();
+  readonly #craftSubBand = new TptSvf();
 
   // Fixed pre-allocated 4-slot procedural water-drip pool (zero runtime heap allocations).
   readonly #dripActive = new Uint8Array(DRIP_SLOTS);
@@ -63,6 +80,24 @@ export class SoundscapeVoice {
   #activeDrips = 0;
   #totalDripsTriggered = 0;
 
+  // Fixed pre-allocated 4-slot procedural living-world biome chorus pool (zero allocations).
+  readonly #chActive = new Uint8Array(CHORUS_SLOTS);
+  readonly #chPhase = new Float64Array(CHORUS_SLOTS);
+  readonly #chModPhase = new Float64Array(CHORUS_SLOTS);
+  readonly #chFreqHz = new Float64Array(CHORUS_SLOTS);
+  readonly #chEndHz = new Float64Array(CHORUS_SLOTS);
+  readonly #chModRatio = new Float32Array(CHORUS_SLOTS);
+  readonly #chAge = new Int32Array(CHORUS_SLOTS);
+  readonly #chAttackSamples = new Int32Array(CHORUS_SLOTS);
+  readonly #chEnv = new Float64Array(CHORUS_SLOTS);
+  readonly #chDecay = new Float64Array(CHORUS_SLOTS);
+  readonly #chGainL = new Float32Array(CHORUS_SLOTS);
+  readonly #chGainR = new Float32Array(CHORUS_SLOTS);
+  readonly #chPanScratch = new Float32Array(2);
+  #nextChorusSamples = -1;
+  #activeChorus = 0;
+  #totalChorusTriggered = 0;
+
   readonly #sampleSmooth: number;
   #rimGainL: number;
   #rimGainR: number;
@@ -72,10 +107,26 @@ export class SoundscapeVoice {
   #hissHz: number;
   #caveWet: number;
   #caveDepth: number;
+  #cliffSlapback: number;
+  #dripTrim: number;
+  #foliageGain: number;
+  #foliageHz: number;
+  #chorusGain: number;
+  #wfGainL: number;
+  #wfGainR: number;
+  #wfTotal: number;
+  #craftGain: number;
+  #craftHz: number;
   #dayGain: number;
   #dayCutoffHz: number;
   #dayLpL = 0;
   #dayLpR = 0;
+
+  #rimWasActive = false;
+  #hissWasActive = false;
+  #foliageWasActive = false;
+  #wfWasActive = false;
+  #craftWasActive = false;
 
   constructor(
     sampleRate: number,
@@ -106,7 +157,19 @@ export class SoundscapeVoice {
     this.#hissNoiseL = new XorShift32(s ^ 0xc2b2_ae35);
     this.#hissNoiseR = new XorShift32(s ^ 0x27d4_eb2f);
     this.#dripRng = new XorShift32(s ^ 0x1656_67b1);
+    this.#foliageNoiseL = new XorShift32(s ^ 0x4cf5_ad43);
+    this.#foliageNoiseR = new XorShift32(s ^ 0x7f4a_7c15);
+    this.#chorusRng = new XorShift32(s ^ 0x517c_c1b7);
+    this.#wfNoiseL = new XorShift32(s ^ 0x94d0_49bb);
+    this.#wfNoiseR = new XorShift32(s ^ 0xbf58_476d);
+    this.#craftNoiseL = new XorShift32(s ^ 0x2545_f491);
+    this.#craftNoiseR = new XorShift32(s ^ 0x6c8e_9cf5);
     this.#sampleSmooth = 1 - Math.exp(-1 / (AMBIENCE_SMOOTH_S * sr));
+
+    this.#wfLowBand.set(135, 1.1, sr);
+    this.#wfHighL.set(1180, 0.85, sr);
+    this.#wfHighR.set(1360, 0.85, sr);
+    this.#craftSubBand.set(115, 1.6, sr);
 
     computeSoundscapeTargets(
       initialHeightM,
@@ -124,12 +187,26 @@ export class SoundscapeVoice {
     this.#hissHz = t.highAltitudeCutoffHz;
     this.#caveWet = t.caveWetGain;
     this.#caveDepth = t.caveDepth;
+    this.#cliffSlapback = t.cliffSlapback;
+    this.#dripTrim = t.dripTrim;
+    this.#foliageGain = t.foliageGain;
+    this.#foliageHz = t.foliageCutoffHz;
+    this.#chorusGain = t.chorusGain;
+    this.#wfGainL = t.waterfallGainL;
+    this.#wfGainR = t.waterfallGainR;
+    this.#wfTotal = t.waterfallGain;
+    this.#craftGain = t.craftSlipstreamGain;
+    this.#craftHz = t.craftSlipstreamCutoffHz;
     this.#dayGain = t.daylightGain;
     this.#dayCutoffHz = t.daylightCutoffHz;
   }
 
   get reverbMemoryBytes(): number {
     return this.#reverb.memoryBytes;
+  }
+
+  get reverbActive(): boolean {
+    return this.#reverb.isActive;
   }
 
   get windLevel(): number {
@@ -152,12 +229,32 @@ export class SoundscapeVoice {
     return this.#caveWet;
   }
 
+  get waterfallLevel(): number {
+    return this.#wfTotal;
+  }
+
+  get foliageLevel(): number {
+    return this.#foliageGain;
+  }
+
+  get craftLevel(): number {
+    return this.#craftGain;
+  }
+
   get activeDrips(): number {
     return this.#activeDrips;
   }
 
   get totalDripsTriggered(): number {
     return this.#totalDripsTriggered;
+  }
+
+  get activeChorusGrains(): number {
+    return this.#activeChorus;
+  }
+
+  get totalChorusTriggered(): number {
+    return this.#totalChorusTriggered;
   }
 
   #scheduleNextDrip(rateFactor: number): void {
@@ -203,6 +300,57 @@ export class SoundscapeVoice {
     this.#dripGainL[slot] = this.#dripPanScratch[0] ?? Math.SQRT1_2;
     this.#dripGainR[slot] = this.#dripPanScratch[1] ?? Math.SQRT1_2;
     this.#totalDripsTriggered++;
+  }
+
+  #scheduleNextChorus(rateFactor: number): void {
+    const rate = clamp01(rateFactor);
+    if (rate <= 0) {
+      this.#nextChorusSamples = -1;
+      return;
+    }
+    const minS = 0.09 + 0.45 * (1 - rate);
+    const maxS = 0.38 + 1.65 * (1 - rate);
+    const intervalS = minS + (maxS - minS) * this.#chorusRng.nextUnit();
+    this.#nextChorusSamples = Math.max(128, Math.round(intervalS * this.sampleRate));
+  }
+
+  #spawnChorusGrain(mono: boolean): void {
+    let slot = -1;
+    let quietest = 0;
+    let quietVal = 2;
+    for (let i = 0; i < CHORUS_SLOTS; i++) {
+      if (this.#chActive[i] === 0) {
+        slot = i;
+        break;
+      }
+      const e = this.#chEnv[i] ?? 0;
+      if (e < quietVal) {
+        quietVal = e;
+        quietest = i;
+      }
+    }
+    if (slot < 0) slot = quietest;
+
+    const baseHz = 2150 + 2450 * this.#chorusRng.nextUnit();
+    const sweepRatio = 0.86 + 0.32 * this.#chorusRng.nextUnit();
+    const durS = 0.042 + 0.055 * this.#chorusRng.nextUnit();
+    const attackS = 0.008 + 0.008 * this.#chorusRng.nextUnit();
+    const pan = (this.#chorusRng.nextUnit() * 2 - 1) * 0.88;
+    writeConstantPowerPan(pan, mono, this.#chPanScratch, 0);
+
+    this.#chActive[slot] = 1;
+    this.#chPhase[slot] = 0;
+    this.#chModPhase[slot] = 0;
+    this.#chFreqHz[slot] = baseHz;
+    this.#chEndHz[slot] = Math.min(this.sampleRate * 0.4, Math.max(1200, baseHz * sweepRatio));
+    this.#chModRatio[slot] = this.#chorusRng.nextUnit() < 0.5 ? 1.5 : 2.0;
+    this.#chAge[slot] = 0;
+    this.#chAttackSamples[slot] = Math.max(16, Math.round(attackS * this.sampleRate));
+    this.#chEnv[slot] = 0.16 + 0.16 * this.#chorusRng.nextUnit();
+    this.#chDecay[slot] = Math.exp(-4.2 / (durS * this.sampleRate));
+    this.#chGainL[slot] = this.#chPanScratch[0] ?? Math.SQRT1_2;
+    this.#chGainR[slot] = this.#chPanScratch[1] ?? Math.SQRT1_2;
+    this.#totalChorusTriggered++;
   }
 
   /**
@@ -257,35 +405,36 @@ export class SoundscapeVoice {
     this.#rimHz += (t.rimShearCutoffHz - this.#rimHz) * blockAlpha;
     this.#hissHz += (t.highAltitudeCutoffHz - this.#hissHz) * blockAlpha;
     this.#caveDepth += (t.caveDepth - this.#caveDepth) * blockAlpha;
+    this.#cliffSlapback += (t.cliffSlapback - this.#cliffSlapback) * blockAlpha;
+    this.#foliageHz += (t.foliageCutoffHz - this.#foliageHz) * blockAlpha;
+    this.#craftHz += (t.craftSlipstreamCutoffHz - this.#craftHz) * blockAlpha;
     this.#dayCutoffHz += (t.daylightCutoffHz - this.#dayCutoffHz) * blockAlpha;
 
     const timeS = this.frames / sr;
     const rimLobe = 0.78 + 0.22 * Math.sin(TWO_PI * 0.14 * timeS);
     const hissLfo = 0.72 + 0.28 * Math.sin(TWO_PI * 0.31 * timeS + 0.9);
     const hissLfoB = 0.76 + 0.24 * Math.sin(TWO_PI * 0.23 * timeS + 2.4);
-
-    // Dual-SVF resonant wall shear band strictly inside 55–180 Hz.
-    const fcA = Math.min(180, Math.max(55, this.#rimHz));
-    const fcB = Math.min(180, Math.max(60, fcA * 1.45 * (0.94 + 0.06 * rimLobe)));
-    this.#shearBandA.set(fcA, 2.2, sr);
-    this.#shearBandB.set(fcB, 1.8, sr);
-    this.#shearWidthBand.set(fcA * 1.25, 1.4, sr);
-    this.#hissL.set(this.#hissHz, 2.8, sr);
-    this.#hissR.set(this.#hissHz * 1.07, 2.8, sr);
-
-    const dayAlpha = clamp01(1 - Math.exp((-TWO_PI * this.#dayCutoffHz) / sr));
-    const dripRate = t.dripRateFactor;
-    if (dripRate > 0 && this.#nextDripSamples < 0) {
-      this.#scheduleNextDrip(dripRate);
-    } else if (dripRate <= 0) {
-      this.#nextDripSamples = -1;
-    }
+    const folLfoL =
+      0.72 + 0.18 * Math.sin(TWO_PI * 0.43 * timeS) + 0.1 * Math.sin(TWO_PI * 0.71 * timeS + 1.1);
+    const folLfoR =
+      0.72 +
+      0.18 * Math.sin(TWO_PI * 0.39 * timeS + 2.2) +
+      0.1 * Math.sin(TWO_PI * 0.67 * timeS + 0.5);
+    const wfChurn =
+      0.84 + 0.1 * Math.sin(TWO_PI * 0.19 * timeS) + 0.06 * Math.sin(TWO_PI * 0.33 * timeS + 1.7);
 
     let rimGL = this.#rimGainL;
     let rimGR = this.#rimGainR;
     let rimTot = this.#rimShearTotal;
     let hissG = this.#hissGain;
     let caveW = this.#caveWet;
+    let dripT = this.#dripTrim;
+    let folG = this.#foliageGain;
+    let chG = this.#chorusGain;
+    let wfGL = this.#wfGainL;
+    let wfGR = this.#wfGainR;
+    let wfTot = this.#wfTotal;
+    let craftG = this.#craftGain;
     let dayG = this.#dayGain;
     let lpL = this.#dayLpL;
     let lpR = this.#dayLpR;
@@ -295,10 +444,92 @@ export class SoundscapeVoice {
     const tRimTot = t.rimShearGain;
     const tHissG = t.highAltitudeGain;
     const tCaveW = t.caveWetGain;
+    const tDripT = t.dripTrim;
+    const tFolG = t.foliageGain;
+    const tChG = t.chorusGain;
+    const tWfGL = t.waterfallGainL;
+    const tWfGR = t.waterfallGainR;
+    const tWfTot = t.waterfallGain;
+    const tCraftG = t.craftSlipstreamGain;
     const tDayG = t.daylightGain;
 
     const rimActive = rimTot > 1e-6 || tRimTot > 1e-6;
     const hissActive = hissG > 1e-6 || tHissG > 1e-6;
+    const foliageActive = folG > 1e-6 || tFolG > 1e-6;
+    const wfActive = wfTot > 1e-6 || tWfTot > 1e-6;
+    const craftActive = craftG > 1e-6 || tCraftG > 1e-6;
+
+    if (rimActive) {
+      // Dual-SVF resonant wall shear band strictly inside 55–180 Hz.
+      const fcA = Math.min(180, Math.max(55, this.#rimHz));
+      const fcB = Math.min(180, Math.max(60, fcA * 1.45 * (0.94 + 0.06 * rimLobe)));
+      this.#shearBandA.set(fcA, 2.2, sr);
+      this.#shearBandB.set(fcB, 1.8, sr);
+      this.#shearWidthBand.set(fcA * 1.25, 1.4, sr);
+    } else if (this.#rimWasActive) {
+      this.#shearBandA.reset();
+      this.#shearBandB.reset();
+      this.#shearWidthBand.reset();
+    }
+    this.#rimWasActive = rimActive;
+
+    if (hissActive) {
+      this.#hissL.set(this.#hissHz, 2.8, sr);
+      this.#hissR.set(this.#hissHz * 1.07, 2.8, sr);
+    } else if (this.#hissWasActive) {
+      this.#hissL.reset();
+      this.#hissR.reset();
+    }
+    this.#hissWasActive = hissActive;
+
+    if (foliageActive) {
+      this.#foliageBandL.set(this.#foliageHz, 1.6, sr);
+      this.#foliageBandR.set(this.#foliageHz * 1.08, 1.6, sr);
+    } else if (this.#foliageWasActive) {
+      this.#foliageBandL.reset();
+      this.#foliageBandR.reset();
+    }
+    this.#foliageWasActive = foliageActive;
+
+    if (!wfActive && this.#wfWasActive) {
+      this.#wfLowBand.reset();
+      this.#wfHighL.reset();
+      this.#wfHighR.reset();
+    }
+    this.#wfWasActive = wfActive;
+
+    if (craftActive) {
+      this.#craftBandL.set(this.#craftHz, 1.9, sr);
+      this.#craftBandR.set(this.#craftHz * 1.06, 1.9, sr);
+    } else if (this.#craftWasActive) {
+      this.#craftBandL.reset();
+      this.#craftBandR.reset();
+      this.#craftSubBand.reset();
+    }
+    this.#craftWasActive = craftActive;
+
+    const dayAlpha = clamp01(1 - Math.exp((-TWO_PI * this.#dayCutoffHz) / sr));
+    const dripRate = t.dripRateFactor;
+    if (dripRate > 0 && this.#nextDripSamples < 0) {
+      this.#scheduleNextDrip(dripRate);
+    } else if (dripRate <= 0) {
+      this.#nextDripSamples = -1;
+    }
+
+    const chorusRate = t.chorusRateFactor;
+    if (chorusRate > 0 && this.#nextChorusSamples < 0) {
+      this.#scheduleNextChorus(chorusRate);
+    } else if (chorusRate <= 0) {
+      this.#nextChorusSamples = -1;
+    }
+
+    const chorusNeedsLoop = chorusRate > 0 || this.#activeChorus > 0 || chG > 1e-6 || tChG > 1e-6;
+    const dripNeedsLoop = dripRate > 0 || this.#activeDrips > 0;
+    const reverbActive = caveW > 1e-6 || tCaveW > 1e-6 || this.#reverb.isActive;
+    if (reverbActive) {
+      this.#reverb.prepareBlock(this.#caveDepth, this.#cliffSlapback);
+    }
+
     const decorrAmt = mono ? 0 : 0.14 * (1 - Math.abs(p.rimPan));
     const twoPiOverSr = TWO_PI / sr;
 
@@ -308,6 +539,13 @@ export class SoundscapeVoice {
       rimTot += (tRimTot - rimTot) * k;
       hissG += (tHissG - hissG) * k;
       caveW += (tCaveW - caveW) * k;
+      dripT += (tDripT - dripT) * k;
+      folG += (tFolG - folG) * k;
+      chG += (tChG - chG) * k;
+      wfGL += (tWfGL - wfGL) * k;
+      wfGR += (tWfGR - wfGR) * k;
+      wfTot += (tWfTot - wfTot) * k;
+      craftG += (tCraftG - craftG) * k;
       dayG += (tDayG - dayG) * k;
 
       // Passive shadow-edge hush LP + gain scaling on daytime ambience base.
@@ -345,70 +583,197 @@ export class SoundscapeVoice {
         }
       }
 
-      // 3. Cave procedural water-drip grain pool.
-      if (this.#nextDripSamples >= 0) {
-        this.#nextDripSamples--;
-        if (this.#nextDripSamples <= 0) {
-          this.#spawnDrip(mono);
-          this.#scheduleNextDrip(dripRate);
+      // 3. Living-world canopy/grass foliage rustle bed.
+      if (foliageActive) {
+        const fl = this.#foliageBandL.stepBand(this.#foliageNoiseL.next()) * folLfoL;
+        const fr = this.#foliageBandR.stepBand(this.#foliageNoiseR.next()) * folLfoR;
+        if (mono) {
+          const fm = (fl + fr) * Math.SQRT1_2 * folG * 1.65;
+          dryL += fm;
+          dryR += fm;
+        } else {
+          dryL += fl * folG * 1.65;
+          dryR += fr * folG * 1.65;
         }
       }
 
-      let dripSumL = 0;
-      let dripSumR = 0;
-      let alive = 0;
-      for (let d = 0; d < DRIP_SLOTS; d++) {
-        if (this.#dripActive[d] === 0) continue;
-        const env = this.#dripEnv[d] ?? 0;
-        if (env < 1e-5) {
-          this.#dripActive[d] = 0;
-          continue;
+      // 4. Spatial waterfall / rim-cascade roar.
+      if (wfActive) {
+        const wnL = this.#wfNoiseL.next();
+        const wnR = this.#wfNoiseR.next();
+        const rumble = this.#wfLowBand.stepBand((wnL + wnR) * 0.5) * 1.45;
+        const sprayL = this.#wfHighL.stepBand(wnL) * 0.95;
+        const sprayR = this.#wfHighR.stepBand(wnR) * 0.95;
+        if (mono) {
+          const wm = (rumble + (sprayL + sprayR) * Math.SQRT1_2 * 0.5) * wfChurn;
+          dryL += wm * wfGL;
+          dryR += wm * wfGR;
+        } else {
+          dryL += (rumble + sprayL) * wfChurn * wfGL;
+          dryR += (rumble + sprayR) * wfChurn * wfGR;
         }
-        alive++;
-        const freq = this.#dripFreqHz[d] ?? 800;
-        const endFreq = this.#dripEndHz[d] ?? 1200;
-        const nextFreq = freq + (endFreq - freq) * 0.0028;
-        let phase = (this.#dripPhase[d] ?? 0) + nextFreq * twoPiOverSr;
-        if (phase >= TWO_PI) phase -= TWO_PI;
-        const sig = Math.sin(phase) * env;
-        this.#dripPhase[d] = phase;
-        this.#dripFreqHz[d] = nextFreq;
-        this.#dripEnv[d] = env * (this.#dripDecay[d] ?? 0.99);
-        dripSumL += sig * (this.#dripGainL[d] ?? Math.SQRT1_2);
-        dripSumR += sig * (this.#dripGainR[d] ?? Math.SQRT1_2);
       }
-      this.#activeDrips = alive;
-      const dripTrim =
-        clampFinite(p.caveGain, 0, 2, 1) * (1 - p.submerged) * (t.airEnvelope > 0 ? 1 : 0);
-      dryL += dripSumL * dripTrim;
-      dryR += dripSumR * dripTrim;
 
-      // 4. Cave Hadamard FDN reverb.
-      if (caveW > 1e-6 || this.#reverb.outL !== 0 || this.#reverb.outR !== 0) {
-        this.#reverb.processSample(dryL, dryR, caveW, this.#caveDepth, mono);
+      // 5. High-speed glider / flycycle / personal-ship aerodynamic slipstream.
+      if (craftActive) {
+        const cnL = this.#craftNoiseL.next();
+        const cnR = this.#craftNoiseR.next();
+        const airL = this.#craftBandL.stepBand(cnL);
+        const airR = this.#craftBandR.stepBand(cnR);
+        const subAir = this.#craftSubBand.stepBand((cnL + cnR) * 0.5) * 0.55;
+        if (mono) {
+          const cm = ((airL + airR) * Math.SQRT1_2 + subAir) * craftG * 1.7;
+          dryL += cm;
+          dryR += cm;
+        } else {
+          dryL += (airL + subAir) * craftG * 1.7;
+          dryR += (airR + subAir) * craftG * 1.7;
+        }
+      }
+
+      // 6. Living-world procedural biome chorus grain pool.
+      if (chorusNeedsLoop) {
+        if (this.#nextChorusSamples >= 0) {
+          this.#nextChorusSamples--;
+          if (this.#nextChorusSamples <= 0) {
+            this.#spawnChorusGrain(mono);
+            this.#scheduleNextChorus(chorusRate);
+          }
+        }
+
+        let chSumL = 0;
+        let chSumR = 0;
+        let chAlive = 0;
+        for (let c = 0; c < CHORUS_SLOTS; c++) {
+          if (this.#chActive[c] === 0) continue;
+          const env = this.#chEnv[c] ?? 0;
+          if (env < 1e-5) {
+            this.#chActive[c] = 0;
+            continue;
+          }
+          chAlive++;
+          const age = this.#chAge[c] ?? 0;
+          const atkLen = this.#chAttackSamples[c] ?? 64;
+          const atk = age < atkLen ? 0.5 - 0.5 * Math.cos((Math.PI * age) / atkLen) : 1;
+          this.#chAge[c] = age + 1;
+
+          const freq = this.#chFreqHz[c] ?? 2600;
+          const endFreq = this.#chEndHz[c] ?? 3000;
+          const nextFreq = freq + (endFreq - freq) * 0.0016;
+          const modRatio = this.#chModRatio[c] ?? 1.5;
+
+          let phase = (this.#chPhase[c] ?? 0) + nextFreq * twoPiOverSr;
+          if (phase >= TWO_PI) phase -= TWO_PI;
+          let modPhase = (this.#chModPhase[c] ?? 0) + nextFreq * modRatio * twoPiOverSr;
+          if (modPhase >= TWO_PI) modPhase -= TWO_PI;
+
+          const sig = Math.sin(phase + 0.35 * Math.sin(modPhase)) * env * atk;
+          this.#chPhase[c] = phase;
+          this.#chModPhase[c] = modPhase;
+          this.#chFreqHz[c] = nextFreq;
+          this.#chEnv[c] = env * (this.#chDecay[c] ?? 0.995);
+          chSumL += sig * (this.#chGainL[c] ?? Math.SQRT1_2);
+          chSumR += sig * (this.#chGainR[c] ?? Math.SQRT1_2);
+        }
+        this.#activeChorus = chAlive;
+        if (chG > 1e-7) {
+          dryL += chSumL * chG;
+          dryR += chSumR * chG;
+        }
+      }
+
+      // 7. Cave procedural water-drip grain pool (with click-free smoothed dripTrim).
+      if (dripNeedsLoop) {
+        if (this.#nextDripSamples >= 0) {
+          this.#nextDripSamples--;
+          if (this.#nextDripSamples <= 0) {
+            this.#spawnDrip(mono);
+            this.#scheduleNextDrip(dripRate);
+          }
+        }
+
+        let dripSumL = 0;
+        let dripSumR = 0;
+        let alive = 0;
+        for (let d = 0; d < DRIP_SLOTS; d++) {
+          if (this.#dripActive[d] === 0) continue;
+          const env = this.#dripEnv[d] ?? 0;
+          if (env < 1e-5) {
+            this.#dripActive[d] = 0;
+            continue;
+          }
+          alive++;
+          const freq = this.#dripFreqHz[d] ?? 800;
+          const endFreq = this.#dripEndHz[d] ?? 1200;
+          const nextFreq = freq + (endFreq - freq) * 0.0028;
+          let phase = (this.#dripPhase[d] ?? 0) + nextFreq * twoPiOverSr;
+          if (phase >= TWO_PI) phase -= TWO_PI;
+          const sig = Math.sin(phase) * env;
+          this.#dripPhase[d] = phase;
+          this.#dripFreqHz[d] = nextFreq;
+          this.#dripEnv[d] = env * (this.#dripDecay[d] ?? 0.99);
+          dripSumL += sig * (this.#dripGainL[d] ?? Math.SQRT1_2);
+          dripSumR += sig * (this.#dripGainR[d] ?? Math.SQRT1_2);
+        }
+        this.#activeDrips = alive;
+        if (dripT > 1e-7) {
+          dryL += dripSumL * dripT;
+          dryR += dripSumR * dripT;
+        }
+      }
+
+      // 8. Cave Hadamard FDN reverb & canyon slapback.
+      if (reverbActive) {
+        this.#reverb.processSample(dryL, dryR, caveW, this.#caveDepth, mono, this.#cliffSlapback);
         left[i] = this.#reverb.outL;
         if (right) right[i] = this.#reverb.outR;
       } else if (mono) {
-        const m = Math.tanh((dryL + dryR) * 0.5);
+        const m = flushDenormal(Math.tanh((dryL + dryR) * 0.5));
         left[i] = m;
         if (right) right[i] = m;
       } else {
-        left[i] = Math.tanh(dryL);
-        if (right) right[i] = Math.tanh(dryR);
+        left[i] = flushDenormal(Math.tanh(dryL));
+        if (right) right[i] = flushDenormal(Math.tanh(dryR));
       }
     }
 
-    this.#shearBandA.flush();
-    this.#shearBandB.flush();
-    this.#shearWidthBand.flush();
-    this.#hissL.flush();
-    this.#hissR.flush();
-    this.#rimGainL = rimGL;
-    this.#rimGainR = rimGR;
-    this.#rimShearTotal = rimTot;
-    this.#hissGain = hissG;
-    this.#caveWet = caveW;
-    this.#dayGain = dayG;
+    if (rimActive) {
+      this.#shearBandA.flush();
+      this.#shearBandB.flush();
+      this.#shearWidthBand.flush();
+    }
+    if (hissActive) {
+      this.#hissL.flush();
+      this.#hissR.flush();
+    }
+    if (foliageActive) {
+      this.#foliageBandL.flush();
+      this.#foliageBandR.flush();
+    }
+    if (wfActive) {
+      this.#wfLowBand.flush();
+      this.#wfHighL.flush();
+      this.#wfHighR.flush();
+    }
+    if (craftActive) {
+      this.#craftBandL.flush();
+      this.#craftBandR.flush();
+      this.#craftSubBand.flush();
+    }
+
+    this.#rimGainL = tRimGL === 0 && rimGL < 1e-7 ? 0 : flushDenormal(rimGL);
+    this.#rimGainR = tRimGR === 0 && rimGR < 1e-7 ? 0 : flushDenormal(rimGR);
+    this.#rimShearTotal = tRimTot === 0 && rimTot < 1e-7 ? 0 : flushDenormal(rimTot);
+    this.#hissGain = tHissG === 0 && hissG < 1e-7 ? 0 : flushDenormal(hissG);
+    this.#caveWet = tCaveW === 0 && caveW < 1e-7 ? 0 : flushDenormal(caveW);
+    this.#dripTrim = tDripT === 0 && dripT < 1e-7 ? 0 : flushDenormal(dripT);
+    this.#foliageGain = tFolG === 0 && folG < 1e-7 ? 0 : flushDenormal(folG);
+    this.#chorusGain = tChG === 0 && chG < 1e-7 ? 0 : flushDenormal(chG);
+    this.#wfGainL = tWfGL === 0 && wfGL < 1e-7 ? 0 : flushDenormal(wfGL);
+    this.#wfGainR = tWfGR === 0 && wfGR < 1e-7 ? 0 : flushDenormal(wfGR);
+    this.#wfTotal = tWfTot === 0 && wfTot < 1e-7 ? 0 : flushDenormal(wfTot);
+    this.#craftGain = tCraftG === 0 && craftG < 1e-7 ? 0 : flushDenormal(craftG);
+    this.#dayGain = flushDenormal(dayG);
     this.#dayLpL = flushDenormal(lpL);
     this.#dayLpR = flushDenormal(lpR);
     this.frames += count;

@@ -67,8 +67,15 @@ describe('startSoundscapeAudio', () => {
       forceCopyParams: true,
       initialParams: { enclosure: 0.9, caveDepth: 0.85, dripActivity: 0.9 },
     });
+    const waterfallRight = await renderTailRms(null, {
+      forceCopyParams: true,
+      initialHeightM: 120,
+      initialSpeedMps: 0,
+      initialParams: { windGain: 0, waterGain: 1, waterfallProximity: 1, waterfallPan: 1 },
+    });
 
     expect(wallRight.right).toBeGreaterThan(wallRight.left * 3);
+    expect(waterfallRight.right).toBeGreaterThan(waterfallRight.left * 3);
     expect(vacuum.left).toBe(0);
     expect(vacuum.right).toBe(0);
     expect(cave.left).toBeGreaterThan(0.01);
@@ -82,11 +89,16 @@ describe('startSoundscapeAudio', () => {
         initialParams: { windGain: 0, waterGain: 0, rimProximity: 0, enclosure: 0 },
       });
       await handle.ready;
+      handle.setMotion(400, 260);
       handle.setParams({
+        windGain: 1,
+        waterGain: 1,
         rimProximity: 0.9,
         rimPan: -0.8,
         enclosure: 0.8,
         caveDepth: 0.7,
+        waterfallProximity: 0.85,
+        foliageRustle: 0.8,
         daylight: 0.1,
       });
       await sleep(350);
@@ -99,6 +111,8 @@ describe('startSoundscapeAudio', () => {
       expect(s.failedParamReads).toBe(0);
       expect(s.rimLevel).toBeGreaterThan(0.05);
       expect(s.caveLevel).toBeGreaterThan(0.2);
+      expect(s.waterfallLevel).toBeGreaterThan(0.05);
+      expect(s.craftLevel).toBeGreaterThan(0.01);
       await expect(handle.stats()).rejects.toThrow('not running');
     }
   });

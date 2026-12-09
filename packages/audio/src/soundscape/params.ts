@@ -43,6 +43,20 @@ export interface SoundscapeParams extends AmbienceParams {
   rimGain: number;
   /** Independent cave reverb & drip linear gain trim in `[0, 2]`. */
   caveGain: number;
+  /** Living-world foliage / canopy wind-rustle density in `[0, 1]`. */
+  foliageRustle: number;
+  /** Living-world procedural insect/bird chorus activity in `[0, 1]`. */
+  biomeChorus: number;
+  /** Spatial proximity to a waterfall / rim cascade in `[0, 1]`. */
+  waterfallProximity: number;
+  /** Listener-frame stereo direction toward nearest waterfall in `[-1, 1]`. */
+  waterfallPan: number;
+  /** Open-air canyon / cliff-face slapback reflection factor in `[0, 1]`. */
+  cliffEcho: number;
+  /** High-speed glider / flycycle / personal ship aerodynamic slipstream in `[0, 1]`. */
+  craftAirspeed: number;
+  /** Independent living-world foliage & chorus linear gain trim in `[0, 2]`. */
+  biomeGain: number;
 }
 
 export const DEFAULT_SOUNDSCAPE_PARAMS: Readonly<SoundscapeParams> = {
@@ -56,6 +70,13 @@ export const DEFAULT_SOUNDSCAPE_PARAMS: Readonly<SoundscapeParams> = {
   daylight: 1,
   rimGain: 1,
   caveGain: 1,
+  foliageRustle: 0,
+  biomeChorus: 0,
+  waterfallProximity: 0,
+  waterfallPan: 0,
+  cliffEcho: 0,
+  craftAirspeed: 0,
+  biomeGain: 1,
 };
 
 /** Allocates a fresh mutable `SoundscapeParams` initialized to `DEFAULT_SOUNDSCAPE_PARAMS`. */
@@ -98,6 +119,28 @@ export function sanitizeSoundscapeParams(
   out.daylight = clampFinite(input.daylight, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.daylight);
   out.rimGain = clampFinite(input.rimGain, 0, 2, DEFAULT_SOUNDSCAPE_PARAMS.rimGain);
   out.caveGain = clampFinite(input.caveGain, 0, 2, DEFAULT_SOUNDSCAPE_PARAMS.caveGain);
+  out.foliageRustle = clampFinite(
+    input.foliageRustle,
+    0,
+    1,
+    DEFAULT_SOUNDSCAPE_PARAMS.foliageRustle,
+  );
+  out.biomeChorus = clampFinite(input.biomeChorus, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.biomeChorus);
+  out.waterfallProximity = clampFinite(
+    input.waterfallProximity,
+    0,
+    1,
+    DEFAULT_SOUNDSCAPE_PARAMS.waterfallProximity,
+  );
+  out.waterfallPan = clampFinite(input.waterfallPan, -1, 1, DEFAULT_SOUNDSCAPE_PARAMS.waterfallPan);
+  out.cliffEcho = clampFinite(input.cliffEcho, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.cliffEcho);
+  out.craftAirspeed = clampFinite(
+    input.craftAirspeed,
+    0,
+    1,
+    DEFAULT_SOUNDSCAPE_PARAMS.craftAirspeed,
+  );
+  out.biomeGain = clampFinite(input.biomeGain, 0, 2, DEFAULT_SOUNDSCAPE_PARAMS.biomeGain);
   return out;
 }
 
@@ -125,6 +168,13 @@ export function mergeSoundscapeParams(
   if (patch.daylight !== undefined) target.daylight = patch.daylight;
   if (patch.rimGain !== undefined) target.rimGain = patch.rimGain;
   if (patch.caveGain !== undefined) target.caveGain = patch.caveGain;
+  if (patch.foliageRustle !== undefined) target.foliageRustle = patch.foliageRustle;
+  if (patch.biomeChorus !== undefined) target.biomeChorus = patch.biomeChorus;
+  if (patch.waterfallProximity !== undefined) target.waterfallProximity = patch.waterfallProximity;
+  if (patch.waterfallPan !== undefined) target.waterfallPan = patch.waterfallPan;
+  if (patch.cliffEcho !== undefined) target.cliffEcho = patch.cliffEcho;
+  if (patch.craftAirspeed !== undefined) target.craftAirspeed = patch.craftAirspeed;
+  if (patch.biomeGain !== undefined) target.biomeGain = patch.biomeGain;
   return sanitizeSoundscapeParams(target, target);
 }
 
@@ -181,6 +231,16 @@ export function computeHighAltitudeFactor(
   return clamp01(riseSmooth * lidSmooth);
 }
 
+/**
+ * Maps high-speed glider / flycycle / personal-ship speed (`m/s`) to aerodynamic slipstream
+ * intensity in `[0, 1]`: `0` at walking/slow speeds (`<= 28 m/s`), saturating smoothly by `420 m/s`.
+ */
+export function computeCraftAirspeedFactor(speedMps: number): number {
+  if (!Number.isFinite(speedMps) || speedMps <= 28) return 0;
+  const t = clamp01((speedMps - 28) / (420 - 28));
+  return t * t * (3 - 2 * t);
+}
+
 /** Smoothed target gains and filter cutoffs consumed by `SoundscapeVoice.render`. */
 export interface SoundscapeTargets {
   readonly ambience: AmbienceTargets;
@@ -194,7 +254,18 @@ export interface SoundscapeTargets {
   enclosure: number;
   caveWetGain: number;
   caveDepth: number;
+  cliffSlapback: number;
   dripRateFactor: number;
+  dripTrim: number;
+  foliageGain: number;
+  foliageCutoffHz: number;
+  chorusRateFactor: number;
+  chorusGain: number;
+  waterfallGain: number;
+  waterfallGainL: number;
+  waterfallGainR: number;
+  craftSlipstreamGain: number;
+  craftSlipstreamCutoffHz: number;
   daylightGain: number;
   daylightCutoffHz: number;
   mono: boolean;
@@ -213,7 +284,18 @@ export function emptySoundscapeTargets(): SoundscapeTargets {
     enclosure: 0,
     caveWetGain: 0,
     caveDepth: 0,
+    cliffSlapback: 0,
     dripRateFactor: 0,
+    dripTrim: 0,
+    foliageGain: 0,
+    foliageCutoffHz: 1850,
+    chorusRateFactor: 0,
+    chorusGain: 0,
+    waterfallGain: 0,
+    waterfallGainL: 0,
+    waterfallGainR: 0,
+    craftSlipstreamGain: 0,
+    craftSlipstreamCutoffHz: 520,
     daylightGain: 1,
     daylightCutoffHz: 18_000,
     mono: false,
@@ -233,6 +315,7 @@ export function computeSoundscapeTargets(
 ): SoundscapeTargets {
   const p = sanitizeSoundscapeParams(params, baseParamsScratch);
   const effectiveHeight = Number.isFinite(heightM) ? heightM : 0;
+  const effectiveSpeed = Number.isFinite(speedMps) ? Math.max(0, speedMps) : 0;
   const hasAir = p.airDensity > 0 && p.airThicknessM > 0 && effectiveHeight < p.airThicknessM;
   const altFrac = hasAir ? clamp01(effectiveHeight / p.airThicknessM) : 1;
   const lidTaper = clamp01((1 - altFrac) / 0.14);
@@ -245,7 +328,7 @@ export function computeSoundscapeTargets(
   p.shelter = Math.max(p.shelter, p.enclosure * 0.72);
   computeAmbienceTargets(
     effectiveHeight,
-    speedMps,
+    effectiveSpeed,
     p as Readonly<AmbienceParams>,
     out.ambience,
     windStrengthOverride,
@@ -274,18 +357,68 @@ export function computeSoundscapeTargets(
     : 0;
   out.highAltitudeCutoffHz = 2150 + 1850 * highEff;
 
-  // Cave acoustics & subterranean drip triggers.
+  // Cave acoustics, canyon/cliff slapback, and subterranean drip triggers.
   out.enclosure = p.enclosure;
   out.caveDepth = p.caveDepth;
   const canCaveResonate = hasAir && p.submerged < 0.5 ? 1 - p.submerged * 2 : 0;
-  out.caveWetGain =
+  const caveWet =
     p.enclosure > 0.02
       ? Math.min(1, 0.78 * p.enclosure * (0.55 + 0.45 * p.caveDepth) * p.caveGain * canCaveResonate)
       : 0;
+  const cliffWet =
+    p.cliffEcho > 0.02 ? Math.min(0.45, 0.38 * p.cliffEcho * p.caveGain * canCaveResonate) : 0;
+  out.caveWetGain = Math.max(caveWet, cliffWet);
+  out.cliffSlapback = p.cliffEcho > 0.02 ? clamp01(p.cliffEcho * (1 - p.enclosure * 0.85)) : 0;
   out.dripRateFactor =
     p.enclosure > 0.25 && p.dripActivity > 0.05 && canCaveResonate > 0 && p.caveGain > 0
       ? clamp01(((p.enclosure - 0.25) / 0.75) * p.dripActivity) * canCaveResonate
       : 0;
+  out.dripTrim = p.caveGain * (1 - p.submerged) * (out.airEnvelope > 0 ? 1 : 0);
+
+  // Living-world canopy/grass foliage rustle bed (1.45–3.55 kHz).
+  const windNorm = clamp01(out.ambience.windBodyGain / 0.22);
+  const openAir = out.airEnvelope * (1 - p.submerged) * (1 - p.enclosure * 0.72);
+  out.foliageGain =
+    p.foliageRustle > 0.01 && hasAir
+      ? 0.16 *
+        p.foliageRustle *
+        (0.35 + 0.65 * windNorm) *
+        openAir *
+        (0.65 + 0.35 * dl) *
+        p.biomeGain
+      : 0;
+  out.foliageCutoffHz = 1450 + 2100 * windNorm;
+
+  // Living-world procedural insect/bird micro-grain chorus (hushes gently across shadow edges).
+  const chorusEligible =
+    hasAir && out.airEnvelope > 0.08 && p.submerged < 0.2 && p.enclosure < 0.7 && p.biomeGain > 0;
+  out.chorusRateFactor =
+    chorusEligible && p.biomeChorus > 0.05
+      ? clamp01(p.biomeChorus * (0.25 + 0.75 * dl) * (1 - p.enclosure) * (1 - p.submerged * 5))
+      : 0;
+  out.chorusGain = chorusEligible
+    ? 0.13 * p.biomeGain * out.airEnvelope * (1 - p.submerged) * (0.35 + 0.65 * dl)
+    : 0;
+
+  // Spatial waterfall / rim-cascade roar (panned toward cascade; silent in dry vacuum).
+  const wfMedium = Math.max(out.airEnvelope, p.submerged * 0.5);
+  const wfBase =
+    p.waterfallProximity > 0.01
+      ? 0.26 * p.waterfallProximity * Math.sqrt(p.waterfallProximity) * p.waterGain * wfMedium
+      : 0;
+  out.waterfallGain = wfBase;
+  writeConstantPowerPan(p.waterfallPan, p.mono, panScratch, 0);
+  out.waterfallGainL = wfBase * (panScratch[0] ?? 0);
+  out.waterfallGainR = wfBase * (panScratch[1] ?? 0);
+
+  // High-speed glider / flycycle / personal-ship aerodynamic slipstream.
+  const autoCraft = windStrengthOverride >= 0 ? 0 : computeCraftAirspeedFactor(effectiveSpeed);
+  const craftEff = hasAir ? Math.max(p.craftAirspeed, autoCraft) : 0;
+  out.craftSlipstreamGain = hasAir
+    ? 0.2 * craftEff * craftEff * dryAirFactor * p.windGain * (0.78 + 0.22 * dl)
+    : 0;
+  out.craftSlipstreamCutoffHz = 420 + 1180 * craftEff;
+
   out.mono = p.mono;
   return out;
 }

@@ -13,7 +13,11 @@ export type SoundscapeCueKind =
   | 'cave-reverb'
   | 'cave-drips'
   | 'shadow-hush'
-  | 'water-rush';
+  | 'water-rush'
+  | 'waterfall-roar'
+  | 'biome-chorus'
+  | 'cliff-echo'
+  | 'craft-slipstream';
 
 export type SoundscapeCueDirection = 'left' | 'center' | 'right';
 
@@ -106,6 +110,48 @@ const CUE_RULES: readonly CueRule[] = [
     measure: (p) => clamp01(p.waterProximity),
     pan: (p) => clampFinite(p.waterPan, -1, 1, 0),
   },
+  {
+    kind: 'waterfall-roar',
+    label: 'Waterfall cascading',
+    enterThreshold: 0.28,
+    exitThreshold: 0.14,
+    airRequired: true,
+    maxSubmerged: 0.9,
+    measure: (p) => clamp01(p.waterfallProximity),
+    pan: (p) => clampFinite(p.waterfallPan, -1, 1, 0),
+  },
+  {
+    kind: 'biome-chorus',
+    label: 'Living canopy & chorus',
+    enterThreshold: 0.35,
+    exitThreshold: 0.18,
+    airRequired: true,
+    maxSubmerged: 0.25,
+    measure: (p) =>
+      Math.max(clamp01(p.biomeChorus), clamp01(p.foliageRustle) * 0.85) *
+      (1 - clamp01(p.enclosure) * 0.7),
+    pan: () => 0,
+  },
+  {
+    kind: 'cliff-echo',
+    label: 'Canyon echo',
+    enterThreshold: 0.38,
+    exitThreshold: 0.2,
+    airRequired: true,
+    maxSubmerged: 0.85,
+    measure: (p) => clamp01(p.cliffEcho) * (1 - clamp01(p.enclosure)),
+    pan: () => 0,
+  },
+  {
+    kind: 'craft-slipstream',
+    label: 'High-speed slipstream',
+    enterThreshold: 0.35,
+    exitThreshold: 0.18,
+    airRequired: true,
+    maxSubmerged: 0.25,
+    measure: (p) => clamp01(p.craftAirspeed),
+    pan: () => 0,
+  },
 ];
 
 /** Allocates hysteresis and cooldown state for `evaluateSoundscapeCues`. */
@@ -118,6 +164,10 @@ export function createSoundscapeCueTracker(): SoundscapeCueTracker {
       'cave-drips': false,
       'shadow-hush': false,
       'water-rush': false,
+      'waterfall-roar': false,
+      'biome-chorus': false,
+      'cliff-echo': false,
+      'craft-slipstream': false,
     },
     lastEmittedMs: {
       'rim-shear': Number.NEGATIVE_INFINITY,
@@ -126,6 +176,10 @@ export function createSoundscapeCueTracker(): SoundscapeCueTracker {
       'cave-drips': Number.NEGATIVE_INFINITY,
       'shadow-hush': Number.NEGATIVE_INFINITY,
       'water-rush': Number.NEGATIVE_INFINITY,
+      'waterfall-roar': Number.NEGATIVE_INFINITY,
+      'biome-chorus': Number.NEGATIVE_INFINITY,
+      'cliff-echo': Number.NEGATIVE_INFINITY,
+      'craft-slipstream': Number.NEGATIVE_INFINITY,
     },
   };
 }
