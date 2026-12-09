@@ -9,6 +9,11 @@ import {
   type WaterAcousticsStats,
   type WaterAcousticsTargets,
 } from './types.ts';
+import {
+  getWaterAcousticsWasmKernel,
+  WATER_ACOUSTICS_WASM_MAX_FRAMES,
+  type WaterAcousticsWasmKernel,
+} from './wasm/index.ts';
 
 const TWO_PI = Math.PI * 2;
 const MAX_BUBBLES = 3;
@@ -302,6 +307,30 @@ export class WaterAcousticsEngine {
     const whaleProb = t.whaleCall > 0.02 ? t.whaleCall * 0.18 * this.#invSampleRate : 0;
 
     const mono = t.monoAudio;
+    const wasmKernel = getWaterAcousticsWasmKernel();
+    if (wasmKernel !== null) {
+      this.#processBlockWasm(
+        wasmKernel,
+        outL,
+        outR,
+        frames,
+        t,
+        targetMaster,
+        rampAlpha,
+        hydroCoeff,
+        hydroLfoInc,
+        lapCoeff,
+        lapLfoIncL,
+        lapLfoIncR,
+        casF,
+        casBodyCoeff,
+        bubbleProb,
+        whaleProb,
+        mono,
+      );
+      return;
+    }
+
     let blockPeak = 0;
 
     for (let i = 0; i < frames; i++) {
@@ -437,6 +466,155 @@ export class WaterAcousticsEngine {
     this.#casBandR = flushDenormal(this.#casBandR);
     this.#casBodyL = flushDenormal(this.#casBodyL);
     this.#casBodyR = flushDenormal(this.#casBodyR);
+    if (blockPeak > this.#peakAbs) this.#peakAbs = blockPeak;
+  }
+
+  #processBlockWasm(
+    kernel: WaterAcousticsWasmKernel,
+    outL: Float32Array,
+    outR: Float32Array,
+    frames: number,
+    t: WaterAcousticsTargets,
+    targetMaster: number,
+    rampAlpha: number,
+    hydroCoeff: number,
+    hydroLfoInc: number,
+    lapCoeff: number,
+    lapLfoIncL: number,
+    lapLfoIncR: number,
+    casF: number,
+    casBodyCoeff: number,
+    bubbleProb: number,
+    whaleProb: number,
+    mono: boolean,
+  ): void {
+    const s = kernel.stateF64;
+    const iv = kernel.stateI32;
+
+    s[0] = t.hydrophoneRumble;
+    s[1] = t.bubbleRate;
+    s[2] = t.whaleCall;
+    s[3] = t.waveLap;
+    s[4] = t.cascadeHiss;
+    s[5] = targetMaster;
+    s[6] = rampAlpha;
+    s[7] = hydroCoeff;
+    s[8] = hydroLfoInc;
+    s[9] = lapCoeff;
+    s[10] = lapLfoIncL;
+    s[11] = lapLfoIncR;
+    s[12] = casF;
+    s[13] = casBodyCoeff;
+    s[14] = bubbleProb;
+    s[15] = whaleProb;
+    s[16] = this.#invSampleRate;
+    s[17] = this.#sampleRate;
+    s[18] = 0;
+
+    s[19] = this.#hydroEnv;
+    s[20] = this.#waveLapEnv;
+    s[21] = this.#cascadeEnv;
+    s[22] = this.#masterEnv;
+    s[23] = this.#hydroLpL1;
+    s[24] = this.#hydroLpL2;
+    s[25] = this.#hydroLpR1;
+    s[26] = this.#hydroLpR2;
+    s[27] = this.#hydroLfoPhase;
+    s[28] = this.#lapLpL;
+    s[29] = this.#lapLpR;
+    s[30] = this.#lapPhaseL;
+    s[31] = this.#lapPhaseR;
+    s[32] = this.#casLowL;
+    s[33] = this.#casBandL;
+    s[34] = this.#casLowR;
+    s[35] = this.#casBandR;
+    s[36] = this.#casBodyL;
+    s[37] = this.#casBodyR;
+
+    iv[0] = this.#rngState | 0;
+    iv[1] = mono ? 1 : 0;
+    iv[2] = t.reducedMotion ? 1 : 0;
+
+    for (let bIdx = 0; bIdx < MAX_BUBBLES; bIdx++) {
+      const b = this.#bubbles[bIdx] as BubbleSlot;
+      const fBase = 38 + bIdx * 5;
+      const iBase = 3 + bIdx * 3;
+      iv[iBase] = b.active ? 1 : 0;
+      iv[iBase + 1] = b.samplesLeft;
+      iv[iBase + 2] = b.totalSamples;
+      s[fBase] = b.phase;
+      s[fBase + 1] = b.incStart;
+      s[fBase + 2] = b.incEnd;
+      s[fBase + 3] = b.ampL;
+      s[fBase + 4] = b.ampR;
+    }
+
+    const w = this.#whale;
+    iv[12] = w.active ? 1 : 0;
+    iv[13] = w.samplesLeft;
+    iv[14] = w.totalSamples;
+    s[53] = w.phase;
+    s[54] = w.incStart;
+    s[55] = w.incEnd;
+    s[56] = w.ampL;
+    s[57] = w.ampR;
+
+    let blockPeak = 0;
+    let offset = 0;
+    while (offset < frames) {
+      const chunk = Math.min(WATER_ACOUSTICS_WASM_MAX_FRAMES, frames - offset);
+      const flushEnd = offset + chunk >= frames ? 1 : 0;
+      kernel.renderBlock(chunk, flushEnd);
+      kernel.copyOutputs(outL, outR, offset, chunk);
+      const chunkPeak = s[18] ?? 0;
+      if (chunkPeak > blockPeak) blockPeak = chunkPeak;
+      offset += chunk;
+    }
+
+    this.#hydroEnv = s[19] ?? 0;
+    this.#waveLapEnv = s[20] ?? 0;
+    this.#cascadeEnv = s[21] ?? 0;
+    this.#masterEnv = s[22] ?? 0;
+    this.#hydroLpL1 = s[23] ?? 0;
+    this.#hydroLpL2 = s[24] ?? 0;
+    this.#hydroLpR1 = s[25] ?? 0;
+    this.#hydroLpR2 = s[26] ?? 0;
+    this.#hydroLfoPhase = s[27] ?? 0;
+    this.#lapLpL = s[28] ?? 0;
+    this.#lapLpR = s[29] ?? 0;
+    this.#lapPhaseL = s[30] ?? 0;
+    this.#lapPhaseR = s[31] ?? 0;
+    this.#casLowL = s[32] ?? 0;
+    this.#casBandL = s[33] ?? 0;
+    this.#casLowR = s[34] ?? 0;
+    this.#casBandR = s[35] ?? 0;
+    this.#casBodyL = s[36] ?? 0;
+    this.#casBodyR = s[37] ?? 0;
+
+    this.#rngState = (iv[0] ?? 1) >>> 0 || 1;
+    for (let bIdx = 0; bIdx < MAX_BUBBLES; bIdx++) {
+      const b = this.#bubbles[bIdx] as BubbleSlot;
+      const fBase = 38 + bIdx * 5;
+      const iBase = 3 + bIdx * 3;
+      b.active = (iv[iBase] ?? 0) !== 0;
+      b.samplesLeft = iv[iBase + 1] ?? 0;
+      b.totalSamples = iv[iBase + 2] ?? 1;
+      b.phase = s[fBase] ?? 0;
+      b.incStart = s[fBase + 1] ?? 0;
+      b.incEnd = s[fBase + 2] ?? 0;
+      b.ampL = s[fBase + 3] ?? 0;
+      b.ampR = s[fBase + 4] ?? 0;
+    }
+
+    w.active = (iv[12] ?? 0) !== 0;
+    w.samplesLeft = iv[13] ?? 0;
+    w.totalSamples = iv[14] ?? 1;
+    w.phase = s[53] ?? 0;
+    w.incStart = s[54] ?? 0;
+    w.incEnd = s[55] ?? 0;
+    w.ampL = s[56] ?? 0;
+    w.ampR = s[57] ?? 0;
+
     if (blockPeak > this.#peakAbs) this.#peakAbs = blockPeak;
   }
 
