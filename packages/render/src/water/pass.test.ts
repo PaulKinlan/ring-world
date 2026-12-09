@@ -737,4 +737,114 @@ describe('WaterPass lifecycle & non-finite guards (#728)', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('deduplicates coarse water parents covered by four finer wet/dry children and restores parent when a child is removed', async () => {
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', {
+      VERTEX: 0x20,
+      INDEX: 0x10,
+      UNIFORM: 0x40,
+      STORAGE: 0x80,
+      COPY_DST: 0x08,
+    });
+    vi.stubGlobal('GPUTextureUsage', {
+      TEXTURE_BINDING: 0x04,
+      COPY_DST: 0x02,
+      RENDER_ATTACHMENT: 0x10,
+    });
+    try {
+      const device = {
+        limits: { maxTextureArrayLayers: 256 },
+        createBindGroupLayout: vi.fn(() => ({}) as GPUBindGroupLayout),
+        createPipelineLayout: vi.fn(() => ({}) as GPUPipelineLayout),
+        createShaderModule: vi.fn(() => ({}) as GPUShaderModule),
+        createRenderPipelineAsync: vi.fn(async () => ({}) as GPURenderPipeline),
+        createSampler: vi.fn(() => ({}) as GPUSampler),
+        createBindGroup: vi.fn(() => ({}) as GPUBindGroup),
+        createTexture: vi.fn(() => ({
+          createView: () => ({}) as GPUTextureView,
+          destroy: vi.fn(),
+        })),
+        createBuffer: vi.fn(() => ({ destroy: vi.fn() }) as unknown as GPUBuffer),
+        queue: { writeBuffer: vi.fn(), writeTexture: vi.fn() },
+      } as unknown as GPUDevice;
+
+      const pass = createWaterPass();
+      await pass.init(device, ring);
+
+      const encoder = {
+        beginRenderPass: vi.fn(() => ({
+          setPipeline: vi.fn(),
+          setBindGroup: vi.fn(),
+          setVertexBuffer: vi.fn(),
+          setIndexBuffer: vi.fn(),
+          drawIndexed: vi.fn(),
+          draw: vi.fn(),
+          end: vi.fn(),
+        })),
+      } as unknown as GPUCommandEncoder;
+
+      const ctx = {
+        encoder,
+        frameUniforms: {} as GPUBuffer,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        width: 1280,
+        height: 720,
+        quality: 'high',
+        timeS: 1,
+        ring,
+        origin: { absS: 0, u: 256, h: 120 },
+        view: { ts0: 0, s: 0, u: 256, h: 120, yaw: 0, pitch: -0.1, fovRad: 1.0 },
+      } as unknown as WaterFrameContext;
+
+      // Upload coarse L1 parent (1/1/0, spanning s=[512..1024], u=[0..512]) plus 3 wet L0 children.
+      pass.upsertTile(
+        generateSyntheticWaterTile(ring, 'r:w', { level: 1, ts: 1, tu: 0 }, 'stormy-sea'),
+      );
+      pass.upsertTile(
+        generateSyntheticWaterTile(ring, 'r:w', { level: 0, ts: 2, tu: 0 }, 'stormy-sea'),
+      );
+      pass.upsertTile(
+        generateSyntheticWaterTile(ring, 'r:w', { level: 0, ts: 3, tu: 0 }, 'stormy-sea'),
+      );
+      pass.upsertTile(
+        generateSyntheticWaterTile(ring, 'r:w', { level: 0, ts: 2, tu: 1 }, 'stormy-sea'),
+      );
+      pass.encode(ctx);
+      // 4th child missing -> parent stays drawn so no hole opens (1 parent + 3 children = 4).
+      expect(pass.stats.drawnTiles).toBe(4);
+
+      // 4th child (0/3/1) arrives as confirmed dry tile -> all 4 quadrants covered -> parent skipped!
+      const dryChild = generateSyntheticWaterTile(
+        ring,
+        'r:w',
+        { level: 0, ts: 3, tu: 1 },
+        'stormy-sea',
+      );
+      dryChild.waterKind?.fill(0);
+      expect(pass.upsertTile(dryChild)).toBe(false);
+      pass.encode(ctx);
+      expect(pass.stats.drawnTiles).toBe(3);
+
+      // Removing a wet child immediately uncovers the parent again (1 parent + 2 children = 3).
+      expect(pass.removeTile({ level: 0, ts: 2, tu: 0 })).toBe(true);
+      pass.encode(ctx);
+      expect(pass.stats.drawnTiles).toBe(3);
+
+      // Restoring all 4 children as wet suppresses the parent (0 parents + 4 wet children = 4).
+      pass.upsertTile(
+        generateSyntheticWaterTile(ring, 'r:w', { level: 0, ts: 2, tu: 0 }, 'stormy-sea'),
+      );
+      pass.upsertTile(
+        generateSyntheticWaterTile(ring, 'r:w', { level: 0, ts: 3, tu: 1 }, 'stormy-sea'),
+      );
+      pass.encode(ctx);
+      expect(pass.stats.drawnTiles).toBe(4);
+
+      pass.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

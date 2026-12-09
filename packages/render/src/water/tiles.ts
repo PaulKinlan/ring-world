@@ -264,9 +264,13 @@ export interface ResidentWaterTile {
   flatSurface: boolean;
   dominantKind: number;
   lastTouched: number;
+  /** True when all four direct `(level - 1)` child quadrants are resident wet or known dry. */
+  coveredByChildren: boolean;
   surfaceBedCpu: Float32Array;
   metaCpu: Uint8Array;
 }
+
+const MAX_DRY_WATER_KEYS = 1024;
 
 export function waterCacheCapacity(quality: Quality, maxArrayLayers: number): number {
   const desired = quality === 'high' ? 192 : 96;
@@ -285,6 +289,7 @@ export class GpuWaterTileCache {
   readonly #device: GPUDevice;
   readonly #slots: (ResidentWaterTile | null)[];
   readonly #byKey = new Map<string, ResidentWaterTile>();
+  readonly #dryKeys = new Set<string>();
   readonly #activeList: ResidentWaterTile[] = [];
   readonly #scratchKey = { level: 0, ts: 0, tu: 0 };
   #stamp = 0;
@@ -420,9 +425,57 @@ export class GpuWaterTileCache {
     slot.lastTouched = ++this.#stamp;
   }
 
+  #recomputeCoverage(): void {
+    const list = this.#activeList;
+    const byKey = this.#byKey;
+    const dryKeys = this.#dryKeys;
+    for (let i = 0; i < list.length; i++) {
+      const slot = list[i] as ResidentWaterTile;
+      const level = slot.key.level;
+      if (level <= 0) {
+        slot.coveredByChildren = false;
+        continue;
+      }
+      const cl = level - 1;
+      const cTs = slot.key.ts * 2;
+      const cTu = slot.key.tu * 2;
+      const k00 = `${cl}/${cTs}/${cTu}`;
+      const k10 = `${cl}/${cTs + 1}/${cTu}`;
+      const k01 = `${cl}/${cTs}/${cTu + 1}`;
+      const k11 = `${cl}/${cTs + 1}/${cTu + 1}`;
+      slot.coveredByChildren =
+        (byKey.has(k00) || dryKeys.has(k00)) &&
+        (byKey.has(k10) || dryKeys.has(k10)) &&
+        (byKey.has(k01) || dryKeys.has(k01)) &&
+        (byKey.has(k11) || dryKeys.has(k11));
+    }
+  }
+
+  /** Records a generated tile confirmed completely dry so coarse coastal parents can be skipped safely. */
+  markDry(key: TileKey): void {
+    if (this.#destroyed) return;
+    const ks = tileKeyString(key);
+    const slot = this.#byKey.get(ks);
+    if (slot) {
+      this.#byKey.delete(ks);
+      this.#slots[slot.layer] = null;
+      const ai = this.#activeList.indexOf(slot);
+      if (ai >= 0) this.#activeList.splice(ai, 1);
+    }
+    this.#dryKeys.delete(ks);
+    this.#dryKeys.add(ks);
+    while (this.#dryKeys.size > MAX_DRY_WATER_KEYS) {
+      const oldest = this.#dryKeys.values().next().value;
+      if (oldest === undefined) break;
+      this.#dryKeys.delete(oldest);
+    }
+    this.#recomputeCoverage();
+  }
+
   upsert(packed: PackedWaterTile): number {
     if (this.#destroyed) return -1;
     const stamp = ++this.#stamp;
+    this.#dryKeys.delete(packed.keyStr);
     let slot = this.#byKey.get(packed.keyStr);
     if (!slot) {
       let layer = this.#slots.indexOf(null);
@@ -459,6 +512,7 @@ export class GpuWaterTileCache {
         flatSurface: packed.flatSurface,
         dominantKind: packed.dominantKind,
         lastTouched: stamp,
+        coveredByChildren: false,
         surfaceBedCpu: packed.surfaceBed,
         metaCpu: packed.meta,
       };
@@ -492,17 +546,23 @@ export class GpuWaterTileCache {
       { offset: packed.meta.byteOffset, bytesPerRow: WATER_SAMPLES * 4 },
       { width: WATER_SAMPLES, height: WATER_SAMPLES, depthOrArrayLayers: 1 },
     );
+    this.#recomputeCoverage();
     return slot.layer;
   }
 
   remove(key: TileKey): boolean {
     const ks = tileKeyString(key);
+    const hadDry = this.#dryKeys.delete(ks);
     const slot = this.#byKey.get(ks);
-    if (!slot) return false;
+    if (!slot) {
+      if (hadDry) this.#recomputeCoverage();
+      return false;
+    }
     this.#byKey.delete(ks);
     this.#slots[slot.layer] = null;
     const ai = this.#activeList.indexOf(slot);
     if (ai >= 0) this.#activeList.splice(ai, 1);
+    this.#recomputeCoverage();
     return true;
   }
 
@@ -576,6 +636,7 @@ export class GpuWaterTileCache {
 
   clear(): void {
     this.#byKey.clear();
+    this.#dryKeys.clear();
     this.#slots.fill(null);
     this.#activeList.length = 0;
   }

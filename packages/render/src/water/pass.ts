@@ -393,7 +393,7 @@ export class WaterPass implements RenderPass {
     if (!this.#cache) return false;
     const packed = packWaterTileData(tile, opts);
     if (!packed) {
-      this.#cache.remove(tile.key);
+      this.#cache.markDry(tile.key);
       return false;
     }
     this.#cache.upsert(packed);
@@ -969,6 +969,9 @@ export class WaterPass implements RenderPass {
 
     for (let i = 0; i < resident.length && fineCount + coarseCount < MAX_WATER_DRAW_TILES; i++) {
       const slot = resident[i] as ResidentWaterTile;
+      // Skip coarse parents superseded by all four finer (wet or confirmed dry) child quadrants
+      // to eliminate multi-LOD alpha-blended water overdraw on both prepass and lit passes.
+      if (slot.coveredByChildren) continue;
       const k = slot.key;
       if (k.level > 0 && cache.hasAllChildren(k, C)) continue;
       const edgeM = tileEdgeM(k.level);
