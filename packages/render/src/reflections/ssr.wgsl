@@ -21,6 +21,10 @@ struct SsrParams {
   flags: vec4<f32>,
   // x: hizMip1Width, y: hizMip1Height, z: probeMaxMip (4.0), w: hizEnabled (0/1)
   hiz: vec4<f32>,
+  // x: tilesX, y: tilesY, z: quarterTrace (0/1), w: wetClassify (0/1)
+  tile: vec4<f32>,
+  // x: wetW, y: wetH, z: 1 / wetW, w: 1 / wetH
+  wetSize: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
@@ -36,6 +40,13 @@ struct SsrParams {
 @group(0) @binding(10) var probeSampler: sampler;
 @group(0) @binding(11) var rawOut: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(12) var<storage, read_write> wetFlag: atomic<u32>;
+
+@group(1) @binding(0) var<storage, read> waterTiles: array<u32>;
+@group(1) @binding(1) var<storage, read> clearWaterTiles: array<u32>;
+@group(1) @binding(2) var<storage, read> wetTiles: array<u32>;
+@group(1) @binding(3) var<storage, read> clearWetTiles: array<u32>;
+
+var<workgroup> wgWetFound: atomic<u32>;
 
 // Interleaved gradient noise (Jimenez 2014) for jittered marching when temporal resolve is active.
 fn ignNoise(px: vec2<f32>, frameIdx: f32) -> f32 {
@@ -166,19 +177,20 @@ fn traceSsr(
   let pxDelta = abs(ds.xy * sp.sceneSize.xy);
   let pxLen = max(pxDelta.x, pxDelta.y);
   let effSteps = clamp(i32(ceil(pxLen * 0.5)), 1, steps);
-  let sStep = ds / f32(effSteps);
+  let invSteps = 1.0 / f32(effSteps);
+  let sStep = ds * invSteps;
   let jit = select(0.5, ignNoise(pxCoord, sp.flags.w), useJitter);
 
   var sPrev = s0;
   var sCur = s0 + sStep * jit;
   let useHiZ = sp.hiz.w > 0.5;
-  let hizSize = sp.hiz.xy;
-  let hizMax = vec2<i32>(i32(hizSize.x) - 1, i32(hizSize.y) - 1);
   let sceneSize = sp.sceneSize.xy;
   let sceneMax = vec2<i32>(i32(sceneSize.x) - 1, i32(sceneSize.y) - 1);
 
   for (var i = 0; i < effSteps; i++) {
     if (useHiZ) {
+      let hizSize = sp.hiz.xy;
+      let hizMax = vec2<i32>(i32(hizSize.x) - 1, i32(hizSize.y) - 1);
       let hpx = min(vec2<i32>(sCur.xy * hizSize), hizMax);
       let coarseDepth = textureLoad(hizMip1, hpx, 0).x;
       if (coarseDepth <= 1e-6 || sCur.z > coarseDepth) {
@@ -192,9 +204,10 @@ fn traceSsr(
     let sceneDepth = textureLoad(depthTex, spx, 0);
     // Reversed-Z: ray is behind scene iff sCur.z <= sceneDepth.
     if (sceneDepth > 1e-6 && sCur.z <= sceneDepth) {
-      let rayZ = linearDepthFromReversedZ(sCur.z);
-      let sceneZ = linearDepthFromReversedZ(sceneDepth);
-      let prevRayZ = linearDepthFromReversedZ(sPrev.z);
+      let invZ = REVERSED_Z_NEAR_M / vec3<f32>(sCur.z, sceneDepth, max(sPrev.z, 1e-6));
+      let rayZ = invZ.x;
+      let sceneZ = invZ.y;
+      let prevRayZ = invZ.z;
       let spanZ = abs(rayZ - prevRayZ);
       let diff = rayZ - sceneZ;
       let thickness = max(0.65, spanZ * 1.85 + originDist * 0.015);
@@ -216,16 +229,11 @@ fn traceSsr(
             lo = mid;
           }
         }
-        let hitRayZ = linearDepthFromReversedZ(hitS.z);
-        let finalDiff = abs(hitRayZ - linearDepthFromReversedZ(hitDepth));
+        let hitInvZ = REVERSED_Z_NEAR_M / vec2<f32>(max(hitS.z, 1e-6), max(hitDepth, 1e-6));
+        let finalDiff = abs(hitInvZ.x - hitInvZ.y);
         if (finalDiff <= thickness * 1.5) {
           let edgeFade = calcEdgeFade(hitS.xy, sp.water.w);
-          let dsLen2 = dot(dsFull.xy, dsFull.xy);
-          let aHit = select(
-            0.0,
-            clamp(dot(hitS.xy - s0.xy, dsFull.xy) / dsLen2, 0.0, 1.0),
-            dsLen2 > 1e-10,
-          );
+          let aHit = clamp((f32(i) + jit) * invSteps * aMax, 0.0, 1.0);
           let uHit = (aHit * w0) / max((1.0 - aHit) * w1 + aHit * w0, 1e-5);
           let hitT = startT + tEnd * uHit;
           let distFade = 1.0 - smoothstep(maxDist * 0.72, maxDist, hitT);
@@ -240,24 +248,17 @@ fn traceSsr(
   return vec4<f32>(0.0);
 }
 
-@compute @workgroup_size(8, 8, 1)
-fn csWaterSsr(@builtin(global_invocation_id) gid: vec3<u32>) {
-  let outW = u32(sp.reflSize.x);
-  let outH = u32(sp.reflSize.y);
-  if (gid.x >= outW || gid.y >= outH) {
-    return;
-  }
-  let pxF = vec2<f32>(gid.xy) + vec2<f32>(0.5);
-  let uv = pxF * sp.reflSize.zw;
+fn evalWaterSsrPixel(reflPx: vec2<u32>, outPx: vec2<i32>) {
   let maxScenePx = vec2<i32>(i32(sp.sceneSize.x) - 1, i32(sp.sceneSize.y) - 1);
+  let uv = (vec2<f32>(reflPx) + vec2<f32>(0.5)) * sp.reflSize.zw;
   let scenePx = clamp(vec2<i32>(uv * sp.sceneSize.xy), vec2<i32>(0), maxScenePx);
-
   let ws = textureLoad(waterSurface, scenePx, 0);
   if (ws.a <= 0.001) {
-    textureStore(rawOut, vec2<i32>(gid.xy), vec4<f32>(0.0));
+    textureStore(rawOut, outPx, vec4<f32>(0.0));
     return;
   }
 
+  let pxF = vec2<f32>(reflPx) + vec2<f32>(0.5);
   let ndc = pixelToNdc(vec2<f32>(scenePx) + vec2<f32>(0.5), sp.sceneSize.zw);
 
   var originPos = vec3<f32>(0.0);
@@ -290,13 +291,13 @@ fn csWaterSsr(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   if (originDist < 0.0) {
     let probeCol = sampleProbe(reflDir, roughness);
-    textureStore(rawOut, vec2<i32>(gid.xy), vec4<f32>(probeCol, 0.0));
+    textureStore(rawOut, outPx, vec4<f32>(probeCol, 0.0));
     return;
   }
 
   let temporalActive = sp.flags.z > 0.01;
-  let waterMaxSteps = select(32, 12, temporalActive);
-  let waterBinSteps = select(6, 3, temporalActive);
+  let waterMaxSteps = select(32, select(6, 5, roughness > 0.15), temporalActive);
+  let waterBinSteps = select(6, 2, temporalActive);
   let hit = traceSsr(
     originPos,
     originDist,
@@ -319,78 +320,254 @@ fn csWaterSsr(@builtin(global_invocation_id) gid: vec3<u32>) {
   } else {
     outCol = sampleProbe(reflDir, roughness);
   }
-  textureStore(rawOut, vec2<i32>(gid.xy), vec4<f32>(outCol, hit.z));
+  textureStore(rawOut, outPx, vec4<f32>(outCol, hit.z));
 }
 
 @compute @workgroup_size(8, 8, 1)
-fn csWetOpaqueSsr(@builtin(global_invocation_id) gid: vec3<u32>) {
-  let outDims = textureDimensions(rawOut);
-  if (gid.x >= outDims.x || gid.y >= outDims.y) {
+fn csClearWaterTiles(
+  @builtin(workgroup_id) wid: vec3<u32>,
+  @builtin(local_invocation_id) lid: vec3<u32>,
+) {
+  if (sp.tile.z > 0.5) {
+    let packed = clearWaterTiles[wid.x];
+    let tx = packed & 0xffffu;
+    let ty = (packed >> 16u) & 0x7fffu;
+    let traceW = (u32(sp.reflSize.x) + 1u) >> 1u;
+    let traceH = (u32(sp.reflSize.y) + 1u) >> 1u;
+    let px = vec2<u32>(tx * 8u + lid.x, ty * 8u + lid.y);
+    if (px.x < traceW && px.y < traceH) {
+      textureStore(rawOut, vec2<i32>(px), vec4<f32>(0.0));
+    }
     return;
   }
-  let outPx = vec2<i32>(gid.xy);
-  let uv = (vec2<f32>(gid.xy) + vec2<f32>(0.5)) / vec2<f32>(outDims);
-  let maxScenePx = vec2<i32>(i32(sp.sceneSize.x) - 1, i32(sp.sceneSize.y) - 1);
-  let scenePx = min(vec2<i32>(uv * sp.sceneSize.xy), maxScenePx);
-  let nr = textureLoad(normalRoughness, scenePx, 0);
-  let wetness = nr.a;
-  let roughness = nr.b;
-  if (wetness <= 0.01 || roughness > sp.trace.z) {
-    textureStore(rawOut, outPx, vec4<f32>(0.0));
-    return;
-  }
-  let sceneDepth = textureLoad(depthTex, scenePx, 0);
-  if (sceneDepth <= 1e-6) {
-    textureStore(rawOut, outPx, vec4<f32>(0.0));
-    return;
-  }
-  let pxF = vec2<f32>(scenePx) + vec2<f32>(0.5);
-  let ndc = pixelToNdc(pxF, sp.sceneSize.zw);
-  let originPos = unprojectReversedZ(ndc, sceneDepth, frame.invViewProj);
-  let d2 = dot(originPos, originPos);
-  let invD = inverseSqrt(max(d2, 1e-10));
-  let originDist = d2 * invD;
-  let viewRay = originPos * invD;
-  let nrm = octDecode(nr.rg);
-  let ndv = max(dot(nrm, -viewRay), 0.0);
-  let om = 1.0 - ndv;
-  let om2 = om * om;
-  let fresnel = (0.04 + 0.96 * (om2 * om2 * om)) * (1.0 - roughness * 0.75);
-  let scale = fresnel * wetness;
-  if (scale <= 0.002) {
-    textureStore(rawOut, outPx, vec4<f32>(0.0));
-    return;
-  }
-  let reflDir = normalize(reflect(viewRay, nrm));
-  // Bias ray origin slightly off wet opaque surface to clear its own 4x4 Hi-Z cell and avoid self-hits.
-  // Wet opaque output is not temporally resolved, so keep step jitter disabled (deterministic 0.5).
-  let biasedOrigin = originPos + nrm * max(0.15, originDist * 0.015);
-  let wetSteps = max(6, i32(round(mix(10.0, 6.0, roughness / max(sp.trace.z, 1e-4)))));
-  let hit = traceSsr(
-    biasedOrigin,
-    originDist,
-    viewRay,
-    reflDir,
-    roughness,
-    pxF,
-    wetSteps,
-    2,
-    0.45,
-    false,
+  let packed = clearWaterTiles[wid.x >> 2u];
+  let tx = packed & 0xffffu;
+  let ty = (packed >> 16u) & 0x7fffu;
+  let sub = wid.x & 3u;
+  let px = vec2<u32>(
+    tx * 16u + (sub & 1u) * 8u + lid.x,
+    ty * 16u + (sub >> 1u) * 8u + lid.y,
   );
-  var reflCol: vec3<f32>;
-  if (hit.w > 0.5 && hit.z >= 0.999) {
-    reflCol = max(textureSampleLevel(sceneCopy, linSampler, hit.xy, 0.0).rgb, vec3<f32>(0.0));
-  } else if (hit.w > 0.5 && hit.z > 0.0) {
-    let probeCol = sampleProbe(reflDir, roughness);
-    let hitCol = max(textureSampleLevel(sceneCopy, linSampler, hit.xy, 0.0).rgb, vec3<f32>(0.0));
-    reflCol = mix(probeCol, hitCol, hit.z);
-  } else {
-    reflCol = sampleProbe(reflDir, roughness);
+  if (px.x < u32(sp.reflSize.x) && px.y < u32(sp.reflSize.y)) {
+    textureStore(rawOut, vec2<i32>(px), vec4<f32>(0.0));
   }
-  let col = reflCol * scale;
-  textureStore(rawOut, outPx, vec4<f32>(col, 1.0));
-  if (col.x + col.y + col.z > 1e-5 && atomicLoad(&wetFlag) == 0u) {
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn csWaterSsr(
+  @builtin(workgroup_id) wid: vec3<u32>,
+  @builtin(local_invocation_id) lid: vec3<u32>,
+) {
+  let outW = u32(sp.reflSize.x);
+  let outH = u32(sp.reflSize.y);
+  let packed = waterTiles[wid.x >> 2u];
+  let tx = packed & 0xffffu;
+  let ty = (packed >> 16u) & 0x7fffu;
+  let sub = wid.x & 3u;
+  let px = vec2<u32>(
+    tx * 16u + (sub & 1u) * 8u + lid.x,
+    ty * 16u + (sub >> 1u) * 8u + lid.y,
+  );
+  if (px.x >= outW || px.y >= outH) {
+    return;
+  }
+  evalWaterSsrPixel(px, vec2<i32>(px));
+}
+
+fn traceQuarterWaterTexel(rawPx: vec2<u32>, outW: u32, outH: u32, allWater: bool) {
+  let baseRefl = rawPx * 2u;
+  let maxRefl = vec2<u32>(outW - 1u, outH - 1u);
+  let j = u32(sp.flags.w) & 3u;
+  var picked = min(baseRefl + vec2<u32>(j & 1u, (j >> 1u) & 1u), maxRefl);
+  if (!allWater) {
+    let maxScenePx = vec2<i32>(i32(sp.sceneSize.x) - 1, i32(sp.sceneSize.y) - 1);
+    let uv = (vec2<f32>(picked) + vec2<f32>(0.5)) * sp.reflSize.zw;
+    let scenePx = clamp(vec2<i32>(uv * sp.sceneSize.xy), vec2<i32>(0), maxScenePx);
+    if (textureLoad(waterSurface, scenePx, 0).a <= 0.001) {
+      var found = false;
+      for (var k = 0u; k < 4u; k++) {
+        let cand = min(baseRefl + vec2<u32>(k & 1u, k >> 1u), maxRefl);
+        let cuv = (vec2<f32>(cand) + vec2<f32>(0.5)) * sp.reflSize.zw;
+        let cspx = clamp(vec2<i32>(cuv * sp.sceneSize.xy), vec2<i32>(0), maxScenePx);
+        if (textureLoad(waterSurface, cspx, 0).a > 0.001) {
+          picked = cand;
+          found = true;
+          break;
+        }
+      }
+      if (!found) {
+        textureStore(rawOut, vec2<i32>(rawPx), vec4<f32>(0.0));
+        return;
+      }
+    }
+  }
+  evalWaterSsrPixel(picked, vec2<i32>(rawPx));
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn csWaterSsrQuarter(
+  @builtin(workgroup_id) wid: vec3<u32>,
+  @builtin(local_invocation_id) lid: vec3<u32>,
+) {
+  let outW = u32(sp.reflSize.x);
+  let outH = u32(sp.reflSize.y);
+  let traceW = (outW + 1u) >> 1u;
+  let traceH = (outH + 1u) >> 1u;
+  let packed = waterTiles[wid.x];
+  let tx = packed & 0xffffu;
+  let ty = (packed >> 16u) & 0x7fffu;
+  let allWater = (packed & 0x80000000u) != 0u;
+  let rawPx = vec2<u32>(tx * 8u + lid.x, ty * 8u + lid.y);
+  if (rawPx.x >= traceW || rawPx.y >= traceH) {
+    return;
+  }
+  traceQuarterWaterTexel(rawPx, outW, outH, allWater);
+}
+
+@compute @workgroup_size(8, 4, 1)
+fn csWaterSsrChecker(
+  @builtin(workgroup_id) wid: vec3<u32>,
+  @builtin(local_invocation_id) lid: vec3<u32>,
+) {
+  let outW = u32(sp.reflSize.x);
+  let outH = u32(sp.reflSize.y);
+  let traceW = (outW + 1u) >> 1u;
+  let traceH = (outH + 1u) >> 1u;
+  let packed = waterTiles[wid.x];
+  let tx = packed & 0xffffu;
+  let ty = (packed >> 16u) & 0x7fffu;
+  let allWater = (packed & 0x80000000u) != 0u;
+  let parity = (u32(sp.flags.w) >> 2u) & 1u;
+  let odd = (lid.x ^ parity) & 1u;
+  let qx = tx * 8u + lid.x;
+  let qy = ty * 8u + lid.y * 2u + odd;
+  let skipQy = qy ^ 1u;
+  if (qx < traceW && skipQy < traceH) {
+    textureStore(rawOut, vec2<i32>(i32(qx), i32(skipQy)), vec4<f32>(0.0));
+  }
+  if (qx >= traceW || qy >= traceH) {
+    return;
+  }
+  traceQuarterWaterTexel(vec2<u32>(qx, qy), outW, outH, allWater);
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn csClearWetTiles(
+  @builtin(workgroup_id) wid: vec3<u32>,
+  @builtin(local_invocation_id) lid: vec3<u32>,
+) {
+  let outDims = textureDimensions(rawOut);
+  let scaleHalf = u32(sp.wetSize.x) > u32(sp.tile.x) * 8u;
+  let packed = clearWetTiles[select(wid.x, wid.x >> 2u, scaleHalf)];
+  let tx = packed & 0xffffu;
+  let ty = (packed >> 16u) & 0x7fffu;
+  let sub = wid.x & 3u;
+  let px = select(
+    vec2<u32>(tx * 8u + lid.x, ty * 8u + lid.y),
+    vec2<u32>(tx * 16u + (sub & 1u) * 8u + lid.x, ty * 16u + (sub >> 1u) * 8u + lid.y),
+    scaleHalf,
+  );
+  if (px.x < outDims.x && px.y < outDims.y) {
+    textureStore(rawOut, vec2<i32>(px), vec4<f32>(0.0));
+  }
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn csWetOpaqueSsr(
+  @builtin(workgroup_id) wid: vec3<u32>,
+  @builtin(local_invocation_index) lidx: u32,
+  @builtin(local_invocation_id) lid: vec3<u32>,
+) {
+  if (lidx == 0u) {
+    atomicStore(&wgWetFound, 0u);
+  }
+  workgroupBarrier();
+
+  let outDims = textureDimensions(rawOut);
+  let scaleHalf = u32(sp.wetSize.x) > u32(sp.tile.x) * 8u;
+  let packed = wetTiles[select(wid.x, wid.x >> 2u, scaleHalf)];
+  let tx = packed & 0xffffu;
+  let ty = (packed >> 16u) & 0x7fffu;
+  let sub = wid.x & 3u;
+  let outU = select(
+    vec2<u32>(tx * 8u + lid.x, ty * 8u + lid.y),
+    vec2<u32>(tx * 16u + (sub & 1u) * 8u + lid.x, ty * 16u + (sub >> 1u) * 8u + lid.y),
+    scaleHalf,
+  );
+  var threadWet = false;
+
+  if (outU.x < outDims.x && outU.y < outDims.y) {
+    let outPx = vec2<i32>(outU);
+    let uv = (vec2<f32>(outU) + vec2<f32>(0.5)) / vec2<f32>(outDims);
+    let maxScenePx = vec2<i32>(i32(sp.sceneSize.x) - 1, i32(sp.sceneSize.y) - 1);
+    let scenePx = min(vec2<i32>(uv * sp.sceneSize.xy), maxScenePx);
+    let nr = textureLoad(normalRoughness, scenePx, 0);
+    let wetness = nr.a;
+    let roughness = nr.b;
+    if (wetness <= 0.01 || roughness > sp.trace.z) {
+      textureStore(rawOut, outPx, vec4<f32>(0.0));
+    } else {
+      let sceneDepth = textureLoad(depthTex, scenePx, 0);
+      if (sceneDepth <= 1e-6) {
+        textureStore(rawOut, outPx, vec4<f32>(0.0));
+      } else {
+        let pxF = vec2<f32>(scenePx) + vec2<f32>(0.5);
+        let ndc = pixelToNdc(pxF, sp.sceneSize.zw);
+        let originPos = unprojectReversedZ(ndc, sceneDepth, frame.invViewProj);
+        let d2 = dot(originPos, originPos);
+        let invD = inverseSqrt(max(d2, 1e-10));
+        let originDist = d2 * invD;
+        let viewRay = originPos * invD;
+        let nrm = octDecode(nr.rg);
+        let ndv = max(dot(nrm, -viewRay), 0.0);
+        let om = 1.0 - ndv;
+        let om2 = om * om;
+        let fresnel = (0.04 + 0.96 * (om2 * om2 * om)) * (1.0 - roughness * 0.75);
+        let scale = fresnel * wetness;
+        if (scale <= 0.002) {
+          textureStore(rawOut, outPx, vec4<f32>(0.0));
+        } else {
+          let reflDir = normalize(reflect(viewRay, nrm));
+          // Bias ray origin slightly off wet opaque surface to clear its own 4x4 Hi-Z cell and avoid self-hits.
+          // Wet opaque output is not temporally resolved, so keep step jitter disabled (deterministic 0.5).
+          let biasedOrigin = originPos + nrm * max(0.15, originDist * 0.015);
+          let wetSteps = select(5, 4, roughness > 0.14);
+          let hit = traceSsr(
+            biasedOrigin,
+            originDist,
+            viewRay,
+            reflDir,
+            roughness,
+            pxF,
+            wetSteps,
+            1,
+            0.45,
+            false,
+          );
+          var reflCol: vec3<f32>;
+          if (hit.w > 0.5 && hit.z >= 0.999) {
+            reflCol = max(textureSampleLevel(sceneCopy, linSampler, hit.xy, 0.0).rgb, vec3<f32>(0.0));
+          } else if (hit.w > 0.5 && hit.z > 0.0) {
+            let probeCol = sampleProbe(reflDir, roughness);
+            let hitCol = max(textureSampleLevel(sceneCopy, linSampler, hit.xy, 0.0).rgb, vec3<f32>(0.0));
+            reflCol = mix(probeCol, hitCol, hit.z);
+          } else {
+            reflCol = sampleProbe(reflDir, roughness);
+          }
+          let col = reflCol * scale;
+          textureStore(rawOut, outPx, vec4<f32>(col, 1.0));
+          if (col.x + col.y + col.z > 1e-5) {
+            threadWet = true;
+          }
+        }
+      }
+    }
+  }
+  if (threadWet) {
+    atomicStore(&wgWetFound, 1u);
+  }
+  workgroupBarrier();
+  if (lidx == 0u && atomicLoad(&wgWetFound) != 0u) {
     atomicStore(&wetFlag, 1u);
   }
 }

@@ -24,9 +24,15 @@ export const DEFAULT_MAX_TRACE_DIST_M = 25_000;
 export const DEFAULT_TEMPORAL_ALPHA = 0.82;
 
 const WG_SIZE = 8;
-const SSR_PARAMS_FLOATS = 24; // 6 vec4<f32>
-const SSR_PARAMS_BYTES = SSR_PARAMS_FLOATS * 4; // 96
-const RESOLVE_PARAMS_BYTES = 16;
+const TILE_PX = 16;
+const QUARTER_TRACE_MIN_WIDTH = 640;
+const CHECKER_TRACE_MIN_WIDTH = 1920;
+const SSR_PARAMS_FLOATS = 32; // 8 vec4<f32>
+const SSR_PARAMS_BYTES = SSR_PARAMS_FLOATS * 4; // 128
+const RESOLVE_PARAMS_BYTES = 32; // 8 u32/f32
+const INDIRECT_SLOTS = 7;
+const INDIRECT_BYTES = INDIRECT_SLOTS * 16; // 112 bytes (6 compute slots + 1 drawIndirect slot at byte 96)
+const WET_DRAW_INDIRECT_OFFSET = 96;
 const WET_FLAG_ZERO = new Uint32Array([0]);
 
 export const HIZ_WGSL = hizWgsl;
@@ -37,13 +43,191 @@ export const SSR_WGSL = composeWgsl(
   ssrBodyWgsl,
 );
 
-/** 5-tap cross neighborhood-clamped temporal reflection resolver (runs inside the same compute pass). */
+/** Tile classifier building compact 16x16 active & transition-clear lists for indirect dispatch. */
+export const SSR_CLASSIFY_WGSL = /* wgsl */ `
+struct SsrClassifyParams {
+  reflSize: vec4<f32>,
+  sceneSize: vec4<f32>,
+  water: vec4<f32>,
+  trace: vec4<f32>,
+  flags: vec4<f32>,
+  hiz: vec4<f32>,
+  tile: vec4<f32>,
+  wetSize: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> sp: SsrClassifyParams;
+@group(0) @binding(1) var waterSurface: texture_2d<f32>;
+@group(0) @binding(2) var normalRoughness: texture_2d<f32>;
+@group(0) @binding(3) var<storage, read_write> indirect: array<atomic<u32>>;
+@group(0) @binding(4) var<storage, read_write> tileState: array<u32>;
+@group(0) @binding(5) var<storage, read_write> waterTiles: array<u32>;
+@group(0) @binding(6) var<storage, read_write> clearWaterTiles: array<u32>;
+@group(0) @binding(7) var<storage, read_write> wetTiles: array<u32>;
+@group(0) @binding(8) var<storage, read_write> clearWetTiles: array<u32>;
+@group(0) @binding(9) var nearestSampler: sampler;
+
+var<workgroup> wgFlags: atomic<u32>;
+
+@compute @workgroup_size(8, 8, 1)
+fn csClassifyTiles(
+  @builtin(workgroup_id) wid: vec3<u32>,
+  @builtin(local_invocation_id) lid: vec3<u32>,
+  @builtin(local_invocation_index) lidx: u32,
+) {
+  if (lidx == 0u) {
+    atomicStore(&wgFlags, 0u);
+  }
+  workgroupBarrier();
+
+  let tx = wid.x;
+  let ty = wid.y;
+  let tilesX = u32(sp.tile.x);
+  let tilesY = u32(sp.tile.y);
+  let outW = u32(sp.reflSize.x);
+  let outH = u32(sp.reflSize.y);
+  let sceneW = u32(sp.sceneSize.x);
+  let sceneH = u32(sp.sceneSize.y);
+  let maxScenePx = vec2<i32>(i32(sceneW) - 1, i32(sceneH) - 1);
+  let wetW = u32(sp.wetSize.x);
+  let wetH = u32(sp.wetSize.y);
+  let scaleWetHalf = wetW > tilesX * 8u;
+
+  var foundW = false;
+  var foundWet = false;
+  var hasDry = false;
+
+  if (tx < tilesX && ty < tilesY) {
+    let bx = tx * 16u + lid.x * 2u;
+    let by = ty * 16u + lid.y * 2u;
+    if (outW == sceneW && outH == sceneH && bx + 1u < outW && by + 1u < outH) {
+      let gUv = vec2<f32>(f32(bx + 1u), f32(by + 1u)) * sp.sceneSize.zw;
+      let wsA = textureGather(3, waterSurface, nearestSampler, gUv);
+      let hit4 = wsA > vec4<f32>(0.001);
+      foundW = any(hit4);
+      hasDry = !all(hit4);
+    } else {
+      if (bx + 1u >= outW || by + 1u >= outH || outW != sceneW || outH != sceneH) {
+        hasDry = true;
+      }
+      for (var dy = 0u; dy < 2u; dy++) {
+        let py = by + dy;
+        if (py >= outH) {
+          continue;
+        }
+        for (var dx = 0u; dx < 2u; dx++) {
+          let px = bx + dx;
+          if (px >= outW) {
+            continue;
+          }
+          let uv = (vec2<f32>(f32(px), f32(py)) + vec2<f32>(0.5)) * sp.reflSize.zw;
+          let scenePx = clamp(vec2<i32>(uv * sp.sceneSize.xy), vec2<i32>(0), maxScenePx);
+          if (textureLoad(waterSurface, scenePx, 0).a > 0.001) {
+            foundW = true;
+          } else {
+            hasDry = true;
+          }
+        }
+      }
+    }
+
+    if (sp.tile.w > 0.5) {
+      if (!scaleWetHalf) {
+        let wetPx = vec2<u32>(tx * 8u + lid.x, ty * 8u + lid.y);
+        if (wetPx.x < wetW && wetPx.y < wetH) {
+          let uv = (vec2<f32>(wetPx) + vec2<f32>(0.5)) * sp.wetSize.zw;
+          let scenePx = clamp(vec2<i32>(uv * sp.sceneSize.xy), vec2<i32>(0), maxScenePx);
+          let nr = textureLoad(normalRoughness, scenePx, 0);
+          if (nr.a > 0.01 && nr.b <= sp.trace.z) {
+            foundWet = true;
+          }
+        }
+      } else {
+        let wbx = tx * 16u + lid.x * 2u;
+        let wby = ty * 16u + lid.y * 2u;
+        for (var dy = 0u; dy < 2u; dy++) {
+          let wy = wby + dy;
+          if (wy >= wetH) {
+            continue;
+          }
+          for (var dx = 0u; dx < 2u; dx++) {
+            let wx = wbx + dx;
+            if (wx >= wetW) {
+              continue;
+            }
+            let uv = (vec2<f32>(f32(wx), f32(wy)) + vec2<f32>(0.5)) * sp.wetSize.zw;
+            let scenePx = clamp(vec2<i32>(uv * sp.sceneSize.xy), vec2<i32>(0), maxScenePx);
+            let nr = textureLoad(normalRoughness, scenePx, 0);
+            if (nr.a > 0.01 && nr.b <= sp.trace.z) {
+              foundWet = true;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  let localBits = u32(foundW) | (u32(foundWet) << 1u) | (u32(hasDry) << 2u);
+  if (localBits != 0u) {
+    atomicOr(&wgFlags, localBits);
+  }
+  workgroupBarrier();
+
+  if (lidx == 0u && tx < tilesX && ty < tilesY) {
+    let flags = atomicLoad(&wgFlags);
+    let tileIdx = ty * tilesX + tx;
+    let prev = tileState[tileIdx];
+    let prevW = prev & 3u;
+    let curW = (flags & 1u) != 0u;
+    let allW = curW && ((flags & 4u) == 0u);
+    let packed = (ty << 16u) | tx;
+    let packedWater = packed | select(0u, 0x80000000u, allW);
+    let quarter = sp.tile.z > 0.5;
+    let wStep = select(4u, 1u, quarter);
+    if (curW) {
+      let _tOld = atomicAdd(&indirect[4], wStep);
+      let rOld = atomicAdd(&indirect[8], wStep);
+      waterTiles[select(rOld >> 2u, rOld, quarter)] = packedWater;
+    } else if (prevW != 0u) {
+      let cOld = atomicAdd(&indirect[12], wStep);
+      clearWaterTiles[select(cOld >> 2u, cOld, quarter)] = packed;
+    }
+
+    let prevWet = (prev >> 2u) & 1u;
+    let curWet = (flags & 2u) != 0u;
+    let wetStep = select(1u, 4u, scaleWetHalf);
+    if (curWet) {
+      let wOld = atomicAdd(&indirect[16], wetStep);
+      wetTiles[select(wOld, wOld >> 2u, scaleWetHalf)] = packed;
+      let _dOld = atomicAdd(&indirect[25], 1u);
+    } else if (prevWet != 0u) {
+      let cwOld = atomicAdd(&indirect[20], wetStep);
+      clearWetTiles[select(cwOld, cwOld >> 2u, scaleWetHalf)] = packed;
+    }
+
+    if ((curW || curWet) && sp.hiz.w > 0.5) {
+      let hizWgX = (u32(sp.hiz.x) + 7u) >> 3u;
+      atomicStore(&indirect[0], hizWgX);
+    }
+
+    let nextW = ((prevW & 1u) << 1u) | select(0u, 1u, curW);
+    let nextWet = select(0u, 4u, curWet);
+    tileState[tileIdx] = nextW | nextWet;
+  }
+}
+`;
+
+/** 5-tap cross neighborhood-clamped temporal reflection resolver (runs over active 16x16 tiles). */
 export const SSR_RESOLVE_WGSL = /* wgsl */ `
 struct ResolveParams {
   width: u32,
   height: u32,
   alpha: f32,
-  pad: f32,
+  quarterTrace: f32,
+  sceneW: u32,
+  sceneH: u32,
+  invSceneW: f32,
+  invSceneH: f32,
 };
 
 @group(0) @binding(0) var<uniform> rp: ResolveParams;
@@ -52,31 +236,95 @@ struct ResolveParams {
 @group(0) @binding(3) var motionTex: texture_2d<f32>;
 @group(0) @binding(4) var linSampler: sampler;
 @group(0) @binding(5) var dstTex: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(6) var waterSurface: texture_2d<f32>;
+
+@group(1) @binding(0) var<storage, read> waterTiles: array<u32>;
+@group(1) @binding(1) var<storage, read> clearWaterTiles: array<u32>;
 
 @compute @workgroup_size(8, 8, 1)
-fn csResolve(@builtin(global_invocation_id) gid: vec3<u32>) {
-  if (gid.x >= rp.width || gid.y >= rp.height) {
+fn csClearResolveTiles(
+  @builtin(workgroup_id) wid: vec3<u32>,
+  @builtin(local_invocation_id) lid: vec3<u32>,
+) {
+  let quarter = rp.quarterTrace > 0.5;
+  let packed = clearWaterTiles[select(wid.x >> 2u, wid.x, quarter)];
+  let tx = packed & 0xffffu;
+  let ty = (packed >> 16u) & 0x7fffu;
+  if (quarter) {
+    let bx = tx * 16u + lid.x * 2u;
+    let by = ty * 16u + lid.y * 2u;
+    for (var dy = 0u; dy < 2u; dy++) {
+      let py = by + dy;
+      if (py >= rp.height) {
+        continue;
+      }
+      for (var dx = 0u; dx < 2u; dx++) {
+        let px = bx + dx;
+        if (px < rp.width) {
+          textureStore(dstTex, vec2<i32>(i32(px), i32(py)), vec4<f32>(0.0));
+        }
+      }
+    }
     return;
   }
-  let px = vec2<i32>(gid.xy);
+  let sub = wid.x & 3u;
+  let px = vec2<u32>(
+    tx * 16u + (sub & 1u) * 8u + lid.x,
+    ty * 16u + (sub >> 1u) * 8u + lid.y,
+  );
+  if (px.x < rp.width && px.y < rp.height) {
+    textureStore(dstTex, vec2<i32>(px), vec4<f32>(0.0));
+  }
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn csResolve(
+  @builtin(workgroup_id) wid: vec3<u32>,
+  @builtin(local_invocation_id) lid: vec3<u32>,
+) {
+  let packed = waterTiles[wid.x >> 2u];
+  let tx = packed & 0xffffu;
+  let ty = (packed >> 16u) & 0x7fffu;
+  let allWater = (packed & 0x80000000u) != 0u;
+  let sub = wid.x & 3u;
+  let pxU = vec2<u32>(
+    tx * 16u + (sub & 1u) * 8u + lid.x,
+    ty * 16u + (sub >> 1u) * 8u + lid.y,
+  );
+  if (pxU.x >= rp.width || pxU.y >= rp.height) {
+    return;
+  }
+  let px = vec2<i32>(pxU);
+  let uv = (vec2<f32>(pxU) + vec2<f32>(0.5)) / vec2<f32>(f32(rp.width), f32(rp.height));
+  if (!allWater) {
+    let maxScenePx = vec2<i32>(i32(rp.sceneW) - 1, i32(rp.sceneH) - 1);
+    let scenePx = clamp(vec2<i32>(uv * vec2<f32>(f32(rp.sceneW), f32(rp.sceneH))), vec2<i32>(0), maxScenePx);
+    if (textureLoad(waterSurface, scenePx, 0).a <= 0.001) {
+      textureStore(dstTex, px, vec4<f32>(0.0));
+      return;
+    }
+  }
+
+  let curMax = vec2<i32>(i32(rp.width) - 1, i32(rp.height) - 1);
   let cur = textureLoad(curTex, px, 0);
-  // Early-out non-water pixels (csWaterSsr writes exact 0.0; probe always has > 0 radiance).
   if (cur.r + cur.g + cur.b + cur.a <= 0.0 || rp.alpha <= 0.001) {
     textureStore(dstTex, px, cur);
     return;
   }
-  let uv = (vec2<f32>(gid.xy) + vec2<f32>(0.5)) / vec2<f32>(f32(rp.width), f32(rp.height));
   let motion = textureSampleLevel(motionTex, linSampler, uv, 0.0).xy;
   let prevUv = uv - motion;
   if (prevUv.x < 0.0 || prevUv.x > 1.0 || prevUv.y < 0.0 || prevUv.y > 1.0) {
     textureStore(dstTex, px, cur);
     return;
   }
-  let maxPx = vec2<i32>(i32(rp.width) - 1, i32(rp.height) - 1);
-  let nL = textureLoad(curTex, vec2<i32>(max(px.x - 1, 0), px.y), 0).rgb;
-  let nR = textureLoad(curTex, vec2<i32>(min(px.x + 1, maxPx.x), px.y), 0).rgb;
-  let nU = textureLoad(curTex, vec2<i32>(px.x, max(px.y - 1, 0)), 0).rgb;
-  let nD = textureLoad(curTex, vec2<i32>(px.x, min(px.y + 1, maxPx.y)), 0).rgb;
+  let rawL = textureLoad(curTex, vec2<i32>(max(px.x - 1, 0), px.y), 0);
+  let rawR = textureLoad(curTex, vec2<i32>(min(px.x + 1, curMax.x), px.y), 0);
+  let rawU = textureLoad(curTex, vec2<i32>(px.x, max(px.y - 1, 0)), 0);
+  let rawD = textureLoad(curTex, vec2<i32>(px.x, min(px.y + 1, curMax.y)), 0);
+  let nL = select(cur.rgb, rawL.rgb, rawL.r + rawL.g + rawL.b + rawL.a > 0.0);
+  let nR = select(cur.rgb, rawR.rgb, rawR.r + rawR.g + rawR.b + rawR.a > 0.0);
+  let nU = select(cur.rgb, rawU.rgb, rawU.r + rawU.g + rawU.b + rawU.a > 0.0);
+  let nD = select(cur.rgb, rawD.rgb, rawD.r + rawD.g + rawD.b + rawD.a > 0.0);
   let boxMin = min(cur.rgb, min(min(nL, nR), min(nU, nD)));
   let boxMax = max(cur.rgb, max(max(nL, nR), max(nU, nD)));
   let prev = textureSampleLevel(prevTex, linSampler, prevUv, 0.0);
@@ -86,11 +334,145 @@ fn csResolve(@builtin(global_invocation_id) gid: vec3<u32>) {
   let outConf = mix(cur.a, prev.a, blend);
   textureStore(dstTex, px, vec4<f32>(outRgb, outConf));
 }
+
+var<workgroup> wgCur: array<vec4<f32>, 100>;
+
+@compute @workgroup_size(8, 8, 1)
+fn csResolveQuarter(
+  @builtin(workgroup_id) wid: vec3<u32>,
+  @builtin(local_invocation_id) lid: vec3<u32>,
+) {
+  let packed = waterTiles[wid.x];
+  let tx = packed & 0xffffu;
+  let ty = (packed >> 16u) & 0x7fffu;
+  let allWater = (packed & 0x80000000u) != 0u;
+  let curMax = vec2<i32>(
+    i32((rp.width + 1u) >> 1u) - 1,
+    i32((rp.height + 1u) >> 1u) - 1,
+  );
+  let cBase = vec2<i32>(i32(tx * 8u), i32(ty * 8u));
+  let sOff = (lid.y + 1u) * 10u + (lid.x + 1u);
+  wgCur[sOff] = textureLoad(curTex, clamp(cBase + vec2<i32>(lid.xy), vec2<i32>(0), curMax), 0);
+  if (lid.x == 0u) {
+    wgCur[(lid.y + 1u) * 10u] = textureLoad(
+      curTex,
+      clamp(cBase + vec2<i32>(-1, i32(lid.y)), vec2<i32>(0), curMax),
+      0,
+    );
+  }
+  if (lid.x == 7u) {
+    wgCur[(lid.y + 1u) * 10u + 9u] = textureLoad(
+      curTex,
+      clamp(cBase + vec2<i32>(8, i32(lid.y)), vec2<i32>(0), curMax),
+      0,
+    );
+  }
+  if (lid.y == 0u) {
+    wgCur[lid.x + 1u] = textureLoad(
+      curTex,
+      clamp(cBase + vec2<i32>(i32(lid.x), -1), vec2<i32>(0), curMax),
+      0,
+    );
+  }
+  if (lid.y == 7u) {
+    wgCur[90u + lid.x + 1u] = textureLoad(
+      curTex,
+      clamp(cBase + vec2<i32>(i32(lid.x), 8), vec2<i32>(0), curMax),
+      0,
+    );
+  }
+  workgroupBarrier();
+
+  let bx = tx * 16u + lid.x * 2u;
+  let by = ty * 16u + lid.y * 2u;
+  if (bx >= rp.width || by >= rp.height) {
+    return;
+  }
+
+  var cur = wgCur[sOff];
+  var curHas = cur.r + cur.g + cur.b + cur.a > 0.0;
+  let rawL = wgCur[sOff - 1u];
+  let rawR = wgCur[sOff + 1u];
+  let rawU = wgCur[sOff - 10u];
+  let rawD = wgCur[sOff + 10u];
+  if (!curHas) {
+    var sum = vec4<f32>(0.0);
+    var cnt = 0.0;
+    if (rawL.r + rawL.g + rawL.b + rawL.a > 0.0) { sum += rawL; cnt += 1.0; }
+    if (rawR.r + rawR.g + rawR.b + rawR.a > 0.0) { sum += rawR; cnt += 1.0; }
+    if (rawU.r + rawU.g + rawU.b + rawU.a > 0.0) { sum += rawU; cnt += 1.0; }
+    if (rawD.r + rawD.g + rawD.b + rawD.a > 0.0) { sum += rawD; cnt += 1.0; }
+    if (cnt > 0.0) {
+      cur = sum / cnt;
+      curHas = true;
+    }
+  }
+  let doTemp = curHas && rp.alpha > 0.001;
+  var boxMin = cur.rgb;
+  var boxMax = cur.rgb;
+  var motion = vec2<f32>(0.0);
+  let reflSz = vec2<f32>(f32(rp.width), f32(rp.height));
+  let invRefl = vec2<f32>(1.0) / reflSz;
+  if (doTemp) {
+    let nL = select(cur.rgb, rawL.rgb, rawL.r + rawL.g + rawL.b + rawL.a > 0.0);
+    let nR = select(cur.rgb, rawR.rgb, rawR.r + rawR.g + rawR.b + rawR.a > 0.0);
+    let nU = select(cur.rgb, rawU.rgb, rawU.r + rawU.g + rawU.b + rawU.a > 0.0);
+    let nD = select(cur.rgb, rawD.rgb, rawD.r + rawD.g + rawD.b + rawD.a > 0.0);
+    boxMin = min(cur.rgb, min(min(nL, nR), min(nU, nD)));
+    boxMax = max(cur.rgb, max(max(nL, nR), max(nU, nD)));
+    let qUv = clamp((vec2<f32>(f32(bx), f32(by)) + vec2<f32>(1.0)) * invRefl, vec2<f32>(0.0), vec2<f32>(1.0));
+    motion = textureSampleLevel(motionTex, linSampler, qUv, 0.0).xy;
+  }
+  let blend = clamp(rp.alpha, 0.0, 0.95);
+  let sceneSz = vec2<f32>(f32(rp.sceneW), f32(rp.sceneH));
+  let maxScenePx = vec2<i32>(i32(rp.sceneW) - 1, i32(rp.sceneH) - 1);
+
+  for (var dy = 0u; dy < 2u; dy++) {
+    let py = by + dy;
+    if (py >= rp.height) {
+      continue;
+    }
+    for (var dx = 0u; dx < 2u; dx++) {
+      let px = bx + dx;
+      if (px >= rp.width) {
+        continue;
+      }
+      let pxi = vec2<i32>(i32(px), i32(py));
+      let uv = (vec2<f32>(f32(px), f32(py)) + vec2<f32>(0.5)) * invRefl;
+      if (!allWater) {
+        let scenePx = clamp(vec2<i32>(uv * sceneSz), vec2<i32>(0), maxScenePx);
+        if (textureLoad(waterSurface, scenePx, 0).a <= 0.001) {
+          textureStore(dstTex, pxi, vec4<f32>(0.0));
+          continue;
+        }
+      }
+      if (!doTemp) {
+        textureStore(dstTex, pxi, cur);
+        continue;
+      }
+      let prevUv = uv - motion;
+      if (prevUv.x < 0.0 || prevUv.x > 1.0 || prevUv.y < 0.0 || prevUv.y > 1.0) {
+        textureStore(dstTex, pxi, cur);
+        continue;
+      }
+      let prev = textureSampleLevel(prevTex, linSampler, prevUv, 0.0);
+      let clampedRgb = clamp(prev.rgb, boxMin, boxMax);
+      let outRgb = mix(cur.rgb, clampedRgb, blend);
+      let outConf = mix(cur.a, prev.a, blend);
+      textureStore(dstTex, pxi, vec4<f32>(outRgb, outConf));
+    }
+  }
+}
 `;
 
 export const OPAQUE_COMPOSITE_WGSL = /* wgsl */ `
+struct CompParams {
+  reflSize: vec4<f32>,
+};
+
 @group(0) @binding(0) var wetTex: texture_2d<f32>;
 @group(0) @binding(1) var wetSampler: sampler;
+@group(0) @binding(2) var<uniform> cp: CompParams;
 
 struct VOut {
   @builtin(position) pos: vec4<f32>,
@@ -106,9 +488,34 @@ fn vsFull(@builtin(vertex_index) vi: u32) -> VOut {
   return o;
 }
 
+@vertex
+fn vsWetTile(@builtin(vertex_index) vi: u32, @location(0) packed: u32) -> VOut {
+  let tx = packed & 0xffffu;
+  let ty = (packed >> 16u) & 0x7fffu;
+  let u0 = f32(tx * 16u) * cp.reflSize.z;
+  let v0 = f32(ty * 16u) * cp.reflSize.w;
+  let u1 = min(f32((tx + 1u) * 16u) * cp.reflSize.z, 1.0);
+  let v1 = min(f32((ty + 1u) * 16u) * cp.reflSize.w, 1.0);
+  var c = vec2<f32>(u0, v0);
+  if (vi == 1u || vi == 4u) {
+    c = vec2<f32>(u1, v0);
+  } else if (vi == 2u || vi == 3u) {
+    c = vec2<f32>(u0, v1);
+  } else if (vi == 5u) {
+    c = vec2<f32>(u1, v1);
+  }
+  var o: VOut;
+  o.pos = vec4<f32>(c.x * 2.0 - 1.0, 1.0 - c.y * 2.0, 0.0, 1.0);
+  o.uv = c;
+  return o;
+}
+
 @fragment
 fn fsAdd(in: VOut) -> @location(0) vec4<f32> {
   let c = textureSampleLevel(wetTex, wetSampler, in.uv, 0.0).rgb;
+  if (c.x + c.y + c.z <= 1e-5) {
+    discard;
+  }
   return vec4<f32>(c, 0.0);
 }
 `;
@@ -406,6 +813,7 @@ export interface SsrPrepareOptions {
 export class SsrEngine {
   readonly #device: GPUDevice;
   readonly #linSampler: GPUSampler;
+  readonly #nearestSampler: GPUSampler;
   readonly #dummyWaterDepth: GPUTexture;
   readonly #dummyWaterDepthView: GPUTextureView;
   readonly #dummyRgba: GPUTexture;
@@ -413,25 +821,36 @@ export class SsrEngine {
   readonly #dummyMotion: GPUTexture;
   readonly #dummyMotionView: GPUTextureView;
   readonly #hizInitLayout: GPUBindGroupLayout;
-  readonly #hizDownLayout: GPUBindGroupLayout;
   readonly #hizInitPipe: GPUComputePipeline;
-  readonly #hizDownPipe: GPUComputePipeline;
+  readonly #classifyLayout: GPUBindGroupLayout;
+  readonly #classifyPipe: GPUComputePipeline;
   readonly #ssrLayout: GPUBindGroupLayout;
+  readonly #tileReadLayout: GPUBindGroupLayout;
   readonly #waterPipe: GPUComputePipeline;
+  readonly #waterQuarterPipe: GPUComputePipeline;
+  readonly #waterCheckerPipe: GPUComputePipeline;
+  readonly #clearWaterPipe: GPUComputePipeline;
   readonly #opaquePipe: GPUComputePipeline;
+  readonly #clearWetPipe: GPUComputePipeline;
   readonly #resolveLayout: GPUBindGroupLayout;
   readonly #resolvePipe: GPUComputePipeline;
+  readonly #resolveQuarterPipe: GPUComputePipeline;
+  readonly #clearResolvePipe: GPUComputePipeline;
   readonly #compositeLayout: GPUBindGroupLayout;
   readonly #compositePipes = new Map<GPUTextureFormat, GPURenderPipeline>();
+  readonly #compositeFullPipes = new Map<GPUTextureFormat, GPURenderPipeline>();
   readonly #compositeMod: GPUShaderModule;
   readonly #compositePipeLayout: GPUPipelineLayout;
   readonly #ssrParamsBuf: GPUBuffer;
   readonly #ssrParamsData = new Float32Array(SSR_PARAMS_FLOATS);
   readonly #resolveParamsBuf: GPUBuffer;
-  readonly #resolveParamsU32 = new Uint32Array(4);
+  readonly #resolveParamsU32 = new Uint32Array(8);
   readonly #resolveParamsF32 = new Float32Array(this.#resolveParamsU32.buffer);
   readonly #wetFlagBuf: GPUBuffer;
   readonly #wetFlagStaging: GPUBuffer;
+  readonly #indirectBuf: GPUBuffer;
+  readonly #indirectInitBuf: GPUBuffer;
+  readonly #indirectResetU32 = new Uint32Array(INDIRECT_SLOTS * 4);
   readonly #compAttachment: GPURenderPassColorAttachment;
   readonly #compPassDesc: GPURenderPassDescriptor;
 
@@ -441,10 +860,13 @@ export class SsrEngine {
   #reflH = 0;
   #wetW = 0;
   #wetH = 0;
+  #tilesX = 0;
+  #tilesY = 0;
+  #hizW = 0;
+  #hizH = 0;
   #hizTex: GPUTexture | null = null;
-  #hizMipViews: GPUTextureView[] = [];
-  #hizUniforms: GPUBuffer[] = [];
-  #hizDownBgs: GPUBindGroup[] = [];
+  #hizView: GPUTextureView | null = null;
+  #hizUniform: GPUBuffer | null = null;
   #hizInitBg: GPUBindGroup | null = null;
   #hizBoundDepth: GPUTextureView | null = null;
 
@@ -459,10 +881,20 @@ export class SsrEngine {
   #wetView: GPUTextureView | null = null;
   #wetCompositeBg: GPUBindGroup | null = null;
 
+  #tileStateBuf: GPUBuffer | null = null;
+  #waterTilesBuf: GPUBuffer | null = null;
+  #clearWaterTilesBuf: GPUBuffer | null = null;
+  #wetTilesBuf: GPUBuffer | null = null;
+  #clearWetTilesBuf: GPUBuffer | null = null;
+  #tileReadBg: GPUBindGroup | null = null;
+  #classifyBg: GPUBindGroup | null = null;
+  #boundClassifyRefs: [unknown, unknown] = [null, null];
+
   #waterBg: GPUBindGroup | null = null;
   #opaqueBg: GPUBindGroup | null = null;
   #resolveBgs: [GPUBindGroup, GPUBindGroup] | null = null;
   #boundMotion: GPUTextureView | null = null;
+  #boundResolveWs: GPUTextureView | null = null;
   #boundNrView: GPUTextureView | null = null;
   #boundDims: [number, number, number, number] = [0, 0, 0, 0];
   #boundRefs: unknown[] = [];
@@ -476,8 +908,9 @@ export class SsrEngine {
 
   #runHiZ = false;
   #runResolve = false;
+  #runQuarterTrace = false;
+  #runCheckerTrace = false;
   #runWetOpaque = false;
-  #hizMipSizes: HiZMipSize[] = [];
   #destroyed = false;
 
   constructor(device: GPUDevice) {
@@ -489,11 +922,20 @@ export class SsrEngine {
     let resolveParamsBuf: GPUBuffer | null = null;
     let wetFlagBuf: GPUBuffer | null = null;
     let wetFlagStaging: GPUBuffer | null = null;
+    let indirectBuf: GPUBuffer | null = null;
+    let indirectInitBuf: GPUBuffer | null = null;
     try {
       this.#linSampler = device.createSampler({
         label: 'reflections.linear',
         magFilter: 'linear',
         minFilter: 'linear',
+        addressModeU: 'clamp-to-edge',
+        addressModeV: 'clamp-to-edge',
+      });
+      this.#nearestSampler = device.createSampler({
+        label: 'reflections.nearest',
+        magFilter: 'nearest',
+        minFilter: 'nearest',
         addressModeU: 'clamp-to-edge',
         addressModeV: 'clamp-to-edge',
       });
@@ -543,6 +985,7 @@ export class SsrEngine {
       const storageUsage = GPUBufferUsage.STORAGE ?? 0x80;
       const copySrcUsage = GPUBufferUsage.COPY_SRC ?? 0x04;
       const copyDstUsage = GPUBufferUsage.COPY_DST ?? 0x08;
+      const indirectUsage = GPUBufferUsage.INDIRECT ?? 0x100;
       const mapReadUsage = GPUBufferUsage.MAP_READ ?? 0x01;
       wetFlagBuf = device.createBuffer({
         label: 'reflections.wetFlag',
@@ -556,6 +999,18 @@ export class SsrEngine {
         usage: mapReadUsage | copyDstUsage,
       });
       this.#wetFlagStaging = wetFlagStaging;
+      indirectBuf = device.createBuffer({
+        label: 'reflections.indirect',
+        size: INDIRECT_BYTES,
+        usage: storageUsage | indirectUsage | copyDstUsage,
+      });
+      this.#indirectBuf = indirectBuf;
+      indirectInitBuf = device.createBuffer({
+        label: 'reflections.indirect.init',
+        size: INDIRECT_BYTES,
+        usage: copySrcUsage | copyDstUsage,
+      });
+      this.#indirectInitBuf = indirectInitBuf;
 
       const hizMod = device.createShaderModule({ label: 'reflections.hiz', code: HIZ_WGSL });
       this.#hizInitLayout = device.createBindGroupLayout({
@@ -570,31 +1025,39 @@ export class SsrEngine {
           },
         ],
       });
-      this.#hizDownLayout = device.createBindGroupLayout({
-        label: 'reflections.hiz.down',
-        entries: [
-          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-          {
-            binding: 2,
-            visibility: GPUShaderStage.COMPUTE,
-            storageTexture: { access: 'write-only', format: 'r32float' },
-          },
-          {
-            binding: 3,
-            visibility: GPUShaderStage.COMPUTE,
-            texture: { sampleType: 'unfilterable-float' },
-          },
-        ],
-      });
       this.#hizInitPipe = device.createComputePipeline({
         label: 'reflections.hiz.init',
         layout: device.createPipelineLayout({ bindGroupLayouts: [this.#hizInitLayout] }),
-        compute: { module: hizMod, entryPoint: 'csHiZInit' },
+        compute: { module: hizMod, entryPoint: 'csHiZQuarter' },
       });
-      this.#hizDownPipe = device.createComputePipeline({
-        label: 'reflections.hiz.down',
-        layout: device.createPipelineLayout({ bindGroupLayouts: [this.#hizDownLayout] }),
-        compute: { module: hizMod, entryPoint: 'csHiZDown' },
+
+      const classifyMod = device.createShaderModule({
+        label: 'reflections.classify',
+        code: SSR_CLASSIFY_WGSL,
+      });
+      this.#classifyLayout = device.createBindGroupLayout({
+        label: 'reflections.classify',
+        entries: [
+          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+          { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+          { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+          { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+          { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+          { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+          { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+          { binding: 8, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+          {
+            binding: 9,
+            visibility: GPUShaderStage.COMPUTE,
+            sampler: { type: 'non-filtering' },
+          },
+        ],
+      });
+      this.#classifyPipe = device.createComputePipeline({
+        label: 'reflections.classify',
+        layout: device.createPipelineLayout({ bindGroupLayouts: [this.#classifyLayout] }),
+        compute: { module: classifyMod, entryPoint: 'csClassifyTiles' },
       });
 
       const ssrMod = device.createShaderModule({ label: 'reflections.ssr', code: SSR_WGSL });
@@ -628,19 +1091,48 @@ export class SsrEngine {
           { binding: 12, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
         ],
       });
+      this.#tileReadLayout = device.createBindGroupLayout({
+        label: 'reflections.tileRead',
+        entries: [
+          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+          { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+          { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+          { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        ],
+      });
       const ssrPipeLayout = device.createPipelineLayout({
         label: 'reflections.ssr',
-        bindGroupLayouts: [this.#ssrLayout],
+        bindGroupLayouts: [this.#ssrLayout, this.#tileReadLayout],
       });
       this.#waterPipe = device.createComputePipeline({
         label: 'reflections.water',
         layout: ssrPipeLayout,
         compute: { module: ssrMod, entryPoint: 'csWaterSsr' },
       });
+      this.#waterQuarterPipe = device.createComputePipeline({
+        label: 'reflections.waterQuarter',
+        layout: ssrPipeLayout,
+        compute: { module: ssrMod, entryPoint: 'csWaterSsrQuarter' },
+      });
+      this.#waterCheckerPipe = device.createComputePipeline({
+        label: 'reflections.waterChecker',
+        layout: ssrPipeLayout,
+        compute: { module: ssrMod, entryPoint: 'csWaterSsrChecker' },
+      });
+      this.#clearWaterPipe = device.createComputePipeline({
+        label: 'reflections.clearWater',
+        layout: ssrPipeLayout,
+        compute: { module: ssrMod, entryPoint: 'csClearWaterTiles' },
+      });
       this.#opaquePipe = device.createComputePipeline({
         label: 'reflections.wetOpaque',
         layout: ssrPipeLayout,
         compute: { module: ssrMod, entryPoint: 'csWetOpaqueSsr' },
+      });
+      this.#clearWetPipe = device.createComputePipeline({
+        label: 'reflections.clearWet',
+        layout: ssrPipeLayout,
+        compute: { module: ssrMod, entryPoint: 'csClearWetTiles' },
       });
 
       const resolveMod = device.createShaderModule({
@@ -660,12 +1152,27 @@ export class SsrEngine {
             visibility: GPUShaderStage.COMPUTE,
             storageTexture: { access: 'write-only', format: REFLECTION_FORMAT },
           },
+          { binding: 6, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
         ],
+      });
+      const resolvePipeLayout = device.createPipelineLayout({
+        label: 'reflections.resolve',
+        bindGroupLayouts: [this.#resolveLayout, this.#tileReadLayout],
       });
       this.#resolvePipe = device.createComputePipeline({
         label: 'reflections.resolve',
-        layout: device.createPipelineLayout({ bindGroupLayouts: [this.#resolveLayout] }),
+        layout: resolvePipeLayout,
         compute: { module: resolveMod, entryPoint: 'csResolve' },
+      });
+      this.#resolveQuarterPipe = device.createComputePipeline({
+        label: 'reflections.resolveQuarter',
+        layout: resolvePipeLayout,
+        compute: { module: resolveMod, entryPoint: 'csResolveQuarter' },
+      });
+      this.#clearResolvePipe = device.createComputePipeline({
+        label: 'reflections.clearResolve',
+        layout: resolvePipeLayout,
+        compute: { module: resolveMod, entryPoint: 'csClearResolveTiles' },
       });
 
       this.#compositeMod = device.createShaderModule({
@@ -677,6 +1184,7 @@ export class SsrEngine {
         entries: [
           { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
           { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+          { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
         ],
       });
       this.#compositePipeLayout = device.createPipelineLayout({
@@ -693,13 +1201,15 @@ export class SsrEngine {
         colorAttachments: [this.#compAttachment],
       };
     } catch (err) {
-      dummyWaterDepth?.destroy();
-      dummyRgba?.destroy();
-      dummyMotion?.destroy();
-      ssrParamsBuf?.destroy();
-      resolveParamsBuf?.destroy();
-      wetFlagBuf?.destroy();
+      indirectInitBuf?.destroy();
+      indirectBuf?.destroy();
       wetFlagStaging?.destroy();
+      wetFlagBuf?.destroy();
+      resolveParamsBuf?.destroy();
+      ssrParamsBuf?.destroy();
+      dummyMotion?.destroy();
+      dummyRgba?.destroy();
+      dummyWaterDepth?.destroy();
       throw err;
     }
   }
@@ -762,108 +1272,143 @@ export class SsrEngine {
       return;
     }
 
-    const sizes = computeHiZMips(sceneW, sceneH, 2); // mip 0 (1/2 res) + mip 1 (1/4 res) for lean GPU skip
-    const m0 = sizes[0] as HiZMipSize;
-    const reflUsage =
-      GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC;
+    const hizW = Math.max(1, Math.ceil(sceneW / 4));
+    const hizH = Math.max(1, Math.ceil(sceneH / 4));
     const wetW = renderTargetExtent(sceneW, 0.5);
     const wetH = renderTargetExtent(sceneH, 0.5);
+    const tilesX = Math.max(1, Math.ceil(reflW / TILE_PX));
+    const tilesY = Math.max(1, Math.ceil(reflH / TILE_PX));
+    const numTiles = Math.max(1, tilesX * tilesY);
+    const tileBufBytes = numTiles * 4;
+    const storageUsage = GPUBufferUsage.STORAGE ?? 0x80;
+    const vertexUsage = GPUBufferUsage.VERTEX ?? 0x20;
+    const copyDstUsage = GPUBufferUsage.COPY_DST ?? 0x08;
+    const reflUsage =
+      GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC;
 
-    let hizTex: GPUTexture | null = null;
-    const hizMipViews: GPUTextureView[] = [];
-    const hizUniforms: GPUBuffer[] = [];
-    const hizDownBgs: GPUBindGroup[] = [];
-    let rawTex: GPUTexture | null = null;
-    let rawView: GPUTextureView;
-    let h0: GPUTexture | null = null;
-    let h1: GPUTexture | null = null;
-    let histViews: [GPUTextureView, GPUTextureView];
-    let wetTex: GPUTexture | null = null;
-    let wetView: GPUTextureView;
-    let wetCompositeBg: GPUBindGroup;
+    let nextHizTex: GPUTexture | null = null;
+    let nextHizUniform: GPUBuffer | null = null;
+    let nextRawTex: GPUTexture | null = null;
+    let nextH0: GPUTexture | null = null;
+    let nextH1: GPUTexture | null = null;
+    let nextWetTex: GPUTexture | null = null;
+    let nextTileStateBuf: GPUBuffer | null = null;
+    let nextWaterTilesBuf: GPUBuffer | null = null;
+    let nextClearWaterTilesBuf: GPUBuffer | null = null;
+    let nextWetTilesBuf: GPUBuffer | null = null;
+    let nextClearWetTilesBuf: GPUBuffer | null = null;
+
+    let nextHizView: GPUTextureView;
+    let nextRawView: GPUTextureView;
+    let nextH0View: GPUTextureView;
+    let nextH1View: GPUTextureView;
+    let nextWetView: GPUTextureView;
+    let nextWetCompositeBg: GPUBindGroup;
+    let nextTileReadBg: GPUBindGroup;
+
     try {
-      hizTex = this.#device.createTexture({
+      nextHizTex = this.#device.createTexture({
         label: 'reflections.hiz',
-        size: { width: m0.width, height: m0.height },
-        mipLevelCount: sizes.length,
+        size: { width: hizW, height: hizH },
+        mipLevelCount: 1,
         format: 'r32float',
         usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING,
       });
-      const dimScratch = new Uint32Array(4);
-      for (let i = 0; i < sizes.length; i++) {
-        const sz = sizes[i] as HiZMipSize;
-        hizMipViews.push(hizTex.createView({ baseMipLevel: i, mipLevelCount: 1 }));
-        const u = this.#device.createBuffer({
-          label: `reflections.hiz.u${i}`,
-          size: 16,
-          usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-        });
-        hizUniforms.push(u);
-        dimScratch[0] = i === 0 ? sceneW : (sizes[i - 1] as HiZMipSize).width;
-        dimScratch[1] = i === 0 ? sceneH : (sizes[i - 1] as HiZMipSize).height;
-        dimScratch[2] = sz.width;
-        dimScratch[3] = sz.height;
-        this.#device.queue.writeBuffer(u, 0, dimScratch);
-      }
-      for (let i = 1; i < sizes.length; i++) {
-        hizDownBgs.push(
-          this.#device.createBindGroup({
-            label: `reflections.hiz.down.bg${i}`,
-            layout: this.#hizDownLayout,
-            entries: [
-              { binding: 0, resource: { buffer: hizUniforms[i] as GPUBuffer } },
-              { binding: 2, resource: hizMipViews[i] as GPUTextureView },
-              { binding: 3, resource: hizMipViews[i - 1] as GPUTextureView },
-            ],
-          }),
-        );
-      }
+      nextHizView = nextHizTex.createView();
+      nextHizUniform = this.#device.createBuffer({
+        label: 'reflections.hiz.u0',
+        size: 16,
+        usage: GPUBufferUsage.UNIFORM | copyDstUsage,
+      });
+      const dimScratch = new Uint32Array([sceneW, sceneH, hizW, hizH]);
+      this.#device.queue.writeBuffer(nextHizUniform, 0, dimScratch);
 
-      rawTex = this.#device.createTexture({
+      nextRawTex = this.#device.createTexture({
         label: 'reflections.raw',
         size: { width: reflW, height: reflH },
         format: REFLECTION_FORMAT,
         usage: reflUsage,
       });
-      rawView = rawTex.createView();
-      h0 = this.#device.createTexture({
+      nextRawView = nextRawTex.createView();
+      nextH0 = this.#device.createTexture({
         label: 'reflections.history0',
         size: { width: reflW, height: reflH },
         format: REFLECTION_FORMAT,
         usage: reflUsage,
       });
-      h1 = this.#device.createTexture({
+      nextH1 = this.#device.createTexture({
         label: 'reflections.history1',
         size: { width: reflW, height: reflH },
         format: REFLECTION_FORMAT,
         usage: reflUsage,
       });
-      histViews = [h0.createView(), h1.createView()];
+      nextH0View = nextH0.createView();
+      nextH1View = nextH1.createView();
 
-      // Trace hero wet-opaque reflections at half resolution (4x fewer rays + 4x less VRAM/bandwidth)
-      // and bilinearly upsample in encodeWetComposite (wet rocks have roughness >= 0.08 + normal bump).
-      wetTex = this.#device.createTexture({
+      nextWetTex = this.#device.createTexture({
         label: 'reflections.wetOpaque',
         size: { width: wetW, height: wetH },
         format: REFLECTION_FORMAT,
         usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING,
       });
-      wetView = wetTex.createView();
-      wetCompositeBg = this.#device.createBindGroup({
+      nextWetView = nextWetTex.createView();
+      nextWetCompositeBg = this.#device.createBindGroup({
         label: 'reflections.wetComposite',
         layout: this.#compositeLayout,
         entries: [
-          { binding: 0, resource: wetView },
+          { binding: 0, resource: nextWetView },
           { binding: 1, resource: this.#linSampler },
+          { binding: 2, resource: { buffer: this.#ssrParamsBuf } },
+        ],
+      });
+
+      nextTileStateBuf = this.#device.createBuffer({
+        label: 'reflections.tileState',
+        size: tileBufBytes,
+        usage: storageUsage | copyDstUsage,
+      });
+      nextWaterTilesBuf = this.#device.createBuffer({
+        label: 'reflections.waterTiles',
+        size: tileBufBytes,
+        usage: storageUsage,
+      });
+      nextClearWaterTilesBuf = this.#device.createBuffer({
+        label: 'reflections.clearWaterTiles',
+        size: tileBufBytes,
+        usage: storageUsage,
+      });
+      nextWetTilesBuf = this.#device.createBuffer({
+        label: 'reflections.wetTiles',
+        size: tileBufBytes,
+        usage: storageUsage | vertexUsage,
+      });
+      nextClearWetTilesBuf = this.#device.createBuffer({
+        label: 'reflections.clearWetTiles',
+        size: tileBufBytes,
+        usage: storageUsage,
+      });
+      nextTileReadBg = this.#device.createBindGroup({
+        label: 'reflections.tileRead',
+        layout: this.#tileReadLayout,
+        entries: [
+          { binding: 0, resource: { buffer: nextWaterTilesBuf } },
+          { binding: 1, resource: { buffer: nextClearWaterTilesBuf } },
+          { binding: 2, resource: { buffer: nextWetTilesBuf } },
+          { binding: 3, resource: { buffer: nextClearWetTilesBuf } },
         ],
       });
     } catch (err) {
-      wetTex?.destroy();
-      h1?.destroy();
-      h0?.destroy();
-      rawTex?.destroy();
-      for (const u of hizUniforms) u.destroy();
-      hizTex?.destroy();
+      nextHizTex?.destroy();
+      nextHizUniform?.destroy();
+      nextRawTex?.destroy();
+      nextH0?.destroy();
+      nextH1?.destroy();
+      nextWetTex?.destroy();
+      nextTileStateBuf?.destroy();
+      nextWaterTilesBuf?.destroy();
+      nextClearWaterTilesBuf?.destroy();
+      nextWetTilesBuf?.destroy();
+      nextClearWetTilesBuf?.destroy();
       throw err;
     }
 
@@ -872,23 +1417,43 @@ export class SsrEngine {
     this.#sceneH = sceneH;
     this.#reflW = reflW;
     this.#reflH = reflH;
+    this.#wetW = wetW;
+    this.#wetH = wetH;
+    this.#tilesX = tilesX;
+    this.#tilesY = tilesY;
+    this.#hizW = hizW;
+    this.#hizH = hizH;
     this.#historyValid = false;
     this.#wetDryStreak = 0;
     this.#wetGen++;
-    this.#hizMipSizes = sizes;
-    this.#hizTex = hizTex;
-    this.#hizMipViews = hizMipViews;
-    this.#hizUniforms = hizUniforms;
-    this.#hizDownBgs = hizDownBgs;
-    this.#rawTex = rawTex;
-    this.#rawView = rawView;
-    this.#histTex = [h0, h1];
-    this.#histViews = histViews;
-    this.#wetW = wetW;
-    this.#wetH = wetH;
-    this.#wetTex = wetTex;
-    this.#wetView = wetView;
-    this.#wetCompositeBg = wetCompositeBg;
+
+    this.#hizTex = nextHizTex;
+    this.#hizView = nextHizView;
+    this.#hizUniform = nextHizUniform;
+    this.#rawTex = nextRawTex;
+    this.#rawView = nextRawView;
+    this.#histTex = [nextH0, nextH1];
+    this.#histViews = [nextH0View, nextH1View];
+    this.#wetTex = nextWetTex;
+    this.#wetView = nextWetView;
+    this.#wetCompositeBg = nextWetCompositeBg;
+    this.#tileStateBuf = nextTileStateBuf;
+    this.#waterTilesBuf = nextWaterTilesBuf;
+    this.#clearWaterTilesBuf = nextClearWaterTilesBuf;
+    this.#wetTilesBuf = nextWetTilesBuf;
+    this.#clearWetTilesBuf = nextClearWetTilesBuf;
+    this.#tileReadBg = nextTileReadBg;
+
+    const r = this.#indirectResetU32;
+    r.fill(0);
+    r[1] = Math.ceil(hizH / WG_SIZE);
+    r[2] = 1;
+    for (let s = 1; s < 6; s++) {
+      r[s * 4 + 1] = 1;
+      r[s * 4 + 2] = 1;
+    }
+    r[24] = 6; // drawIndirect vertexCount per active wet tile quad
+    this.#device.queue.writeBuffer(this.#indirectInitBuf, 0, r);
   }
 
   prepare(opts: SsrPrepareOptions): void {
@@ -910,10 +1475,16 @@ export class SsrEngine {
       this.#wetGen++;
     }
     this.#histIndex = 1 - this.#histIndex;
-    const hizMip1Size = (this.#hizMipSizes[1] ?? this.#hizMipSizes[0]) as HiZMipSize;
-    const hizReadView = (this.#hizMipViews[1] ?? this.#hizMipViews[0]) as GPUTextureView;
 
-    this.#runHiZ = !opts.probeOnly && Math.min(sceneW, sceneH) >= 32;
+    const safeTemporalAlpha = finiteOr(opts.temporalAlpha, 0);
+    const temporalWanted = opts.motionView !== null && safeTemporalAlpha > 0.001;
+    this.#runResolve = temporalWanted;
+    const alpha = this.#historyValid && temporalWanted ? clamp(safeTemporalAlpha, 0, 0.95) : 0;
+    const quarterTrace = temporalWanted && !opts.probeOnly && reflW >= QUARTER_TRACE_MIN_WIDTH;
+    this.#runQuarterTrace = quarterTrace;
+    this.#runCheckerTrace = quarterTrace && reflW >= CHECKER_TRACE_MIN_WIDTH;
+
+    this.#runHiZ = !opts.probeOnly && !temporalWanted && Math.min(sceneW, sceneH) >= 32;
     this.#runWetOpaque =
       tier.ssrOpaque && opts.enableWetOpaque && opts.normalRoughnessView !== null;
     if (this.#runWetOpaque && !this.#prevWetEnabled) {
@@ -926,10 +1497,6 @@ export class SsrEngine {
       this.#wetDryStreak = 0;
       this.#wetGen++;
     }
-    const safeTemporalAlpha = finiteOr(opts.temporalAlpha, 0);
-    const temporalWanted = opts.motionView !== null && safeTemporalAlpha > 0.001;
-    this.#runResolve = temporalWanted;
-    const alpha = this.#historyValid && temporalWanted ? clamp(safeTemporalAlpha, 0, 0.95) : 0;
 
     const p = this.#ssrParamsData;
     p[0] = reflW;
@@ -952,26 +1519,38 @@ export class SsrEngine {
     p[17] = opts.probeOnly ? 1 : 0;
     p[18] = alpha;
     p[19] = Number.isFinite(opts.frameIndex) ? Math.floor(opts.frameIndex) & 63 : 0;
-    p[20] = hizMip1Size.width;
-    p[21] = hizMip1Size.height;
+    p[20] = this.#hizW;
+    p[21] = this.#hizH;
     p[22] = PROBE_MIPS - 1;
     p[23] = this.#runHiZ ? 1 : 0;
+    p[24] = this.#tilesX;
+    p[25] = this.#tilesY;
+    p[26] = quarterTrace ? 1 : 0;
+    p[27] = this.#runWetOpaque ? 1 : 0;
+    p[28] = this.#wetW;
+    p[29] = this.#wetH;
+    p[30] = 1 / this.#wetW;
+    p[31] = 1 / this.#wetH;
     this.#device.queue.writeBuffer(this.#ssrParamsBuf, 0, p.buffer, p.byteOffset, SSR_PARAMS_BYTES);
 
     this.#resolveParamsU32[0] = reflW;
     this.#resolveParamsU32[1] = reflH;
     this.#resolveParamsF32[2] = alpha;
-    this.#resolveParamsF32[3] = 0;
+    this.#resolveParamsF32[3] = quarterTrace ? 1 : 0;
+    this.#resolveParamsU32[4] = sceneW;
+    this.#resolveParamsU32[5] = sceneH;
+    this.#resolveParamsF32[6] = 1 / sceneW;
+    this.#resolveParamsF32[7] = 1 / sceneH;
     this.#device.queue.writeBuffer(this.#resolveParamsBuf, 0, this.#resolveParamsU32);
 
-    if (this.#hizBoundDepth !== opts.depthView) {
+    if (this.#hizBoundDepth !== opts.depthView && this.#hizUniform && this.#hizView) {
       this.#hizInitBg = this.#device.createBindGroup({
         label: 'reflections.hiz.init.bg',
         layout: this.#hizInitLayout,
         entries: [
-          { binding: 0, resource: { buffer: this.#hizUniforms[0] as GPUBuffer } },
+          { binding: 0, resource: { buffer: this.#hizUniform } },
           { binding: 1, resource: opts.depthView },
-          { binding: 2, resource: this.#hizMipViews[0] as GPUTextureView },
+          { binding: 2, resource: this.#hizView },
         ],
       });
       this.#hizBoundDepth = opts.depthView;
@@ -979,6 +1558,33 @@ export class SsrEngine {
 
     const wdView = opts.waterDepthView ?? this.#dummyWaterDepthView;
     const nrView = opts.normalRoughnessView ?? this.#dummyRgbaView;
+    const hizReadView = this.#hizView as GPUTextureView;
+
+    if (
+      !this.#classifyBg ||
+      this.#boundClassifyRefs[0] !== opts.waterSurfaceView ||
+      this.#boundClassifyRefs[1] !== nrView
+    ) {
+      this.#classifyBg = this.#device.createBindGroup({
+        label: 'reflections.classify.bg',
+        layout: this.#classifyLayout,
+        entries: [
+          { binding: 0, resource: { buffer: this.#ssrParamsBuf } },
+          { binding: 1, resource: opts.waterSurfaceView },
+          { binding: 2, resource: nrView },
+          { binding: 3, resource: { buffer: this.#indirectBuf } },
+          { binding: 4, resource: { buffer: this.#tileStateBuf as GPUBuffer } },
+          { binding: 5, resource: { buffer: this.#waterTilesBuf as GPUBuffer } },
+          { binding: 6, resource: { buffer: this.#clearWaterTilesBuf as GPUBuffer } },
+          { binding: 7, resource: { buffer: this.#wetTilesBuf as GPUBuffer } },
+          { binding: 8, resource: { buffer: this.#clearWetTilesBuf as GPUBuffer } },
+          { binding: 9, resource: this.#nearestSampler },
+        ],
+      });
+      this.#boundClassifyRefs[0] = opts.waterSurfaceView;
+      this.#boundClassifyRefs[1] = nrView;
+    }
+
     const refs = this.#boundRefs;
     const bd = this.#boundDims;
     const sameBindings =
@@ -1034,7 +1640,11 @@ export class SsrEngine {
     }
 
     const motionView = opts.motionView ?? this.#dummyMotionView;
-    if (!this.#resolveBgs || this.#boundMotion !== motionView) {
+    if (
+      !this.#resolveBgs ||
+      this.#boundMotion !== motionView ||
+      this.#boundResolveWs !== opts.waterSurfaceView
+    ) {
       const [hv0, hv1] = this.#histViews as [GPUTextureView, GPUTextureView];
       const makeResolveBg = (prev: GPUTextureView, dst: GPUTextureView, idx: number) =>
         this.#device.createBindGroup({
@@ -1047,17 +1657,23 @@ export class SsrEngine {
             { binding: 3, resource: motionView },
             { binding: 4, resource: this.#linSampler },
             { binding: 5, resource: dst },
+            { binding: 6, resource: opts.waterSurfaceView },
           ],
         });
       this.#resolveBgs = [makeResolveBg(hv1, hv0, 0), makeResolveBg(hv0, hv1, 1)];
       this.#boundMotion = motionView;
+      this.#boundResolveWs = opts.waterSurfaceView;
     }
     this.#historyValid = temporalWanted;
   }
 
-  /** Resets `wetFlag` before the compute pass when hero wet opaque SSR will run. */
+  /** Resets indirect counters and `wetFlag` before Pass 1 classify runs. */
   clearWetFlag(encoder: GPUCommandEncoder): void {
-    if (this.#destroyed || !this.#runWetOpaque) return;
+    if (this.#destroyed) return;
+    if (typeof encoder.copyBufferToBuffer === 'function') {
+      encoder.copyBufferToBuffer(this.#indirectInitBuf, 0, this.#indirectBuf, 0, INDIRECT_BYTES);
+    }
+    if (!this.#runWetOpaque) return;
     if (typeof encoder.clearBuffer === 'function') {
       encoder.clearBuffer(this.#wetFlagBuf, 0, 4);
     } else {
@@ -1110,40 +1726,63 @@ export class SsrEngine {
     });
   }
 
-  /** Encodes Hi-Z build, water SSR, temporal resolve and optional hero wet opaque SSR in one pass. */
+  /** Classifies active 16x16 water & wet-opaque tiles into indirect dispatch lists (Pass 1). */
+  encodeClassifyIntoPass(pass: GPUComputePassEncoder): void {
+    if (this.#destroyed || !this.#classifyBg) return;
+    pass.setPipeline(this.#classifyPipe);
+    pass.setBindGroup(0, this.#classifyBg);
+    pass.dispatchWorkgroups(this.#tilesX, this.#tilesY, 1);
+  }
+
+  /** Encodes indirect Hi-Z, active-tile water SSR, resolve and hero wet-opaque SSR (Pass 2). */
   encodeIntoPass(pass: GPUComputePassEncoder): void {
-    if (this.#destroyed || !this.#waterBg) return;
+    if (this.#destroyed || !this.#waterBg || !this.#tileReadBg) return;
+    const ind = this.#indirectBuf;
     if (this.#runHiZ && this.#hizInitBg) {
-      const m0 = this.#hizMipSizes[0] as HiZMipSize;
       pass.setPipeline(this.#hizInitPipe);
       pass.setBindGroup(0, this.#hizInitBg);
-      pass.dispatchWorkgroups(Math.ceil(m0.width / WG_SIZE), Math.ceil(m0.height / WG_SIZE), 1);
-      if (this.#hizDownBgs.length > 0) {
-        pass.setPipeline(this.#hizDownPipe);
-        for (let i = 0; i < this.#hizDownBgs.length; i++) {
-          const sz = this.#hizMipSizes[i + 1] as HiZMipSize;
-          pass.setBindGroup(0, this.#hizDownBgs[i] as GPUBindGroup);
-          pass.dispatchWorkgroups(Math.ceil(sz.width / WG_SIZE), Math.ceil(sz.height / WG_SIZE), 1);
-        }
-      }
+      pass.dispatchWorkgroupsIndirect(ind, 0);
     }
 
-    const rWgX = Math.ceil(this.#reflW / WG_SIZE);
-    const rWgY = Math.ceil(this.#reflH / WG_SIZE);
-    pass.setPipeline(this.#waterPipe);
+    pass.setPipeline(this.#clearWaterPipe);
     pass.setBindGroup(0, this.#waterBg);
-    pass.dispatchWorkgroups(rWgX, rWgY, 1);
+    pass.setBindGroup(1, this.#tileReadBg);
+    pass.dispatchWorkgroupsIndirect(ind, 48);
+
+    pass.setPipeline(
+      this.#runCheckerTrace
+        ? this.#waterCheckerPipe
+        : this.#runQuarterTrace
+          ? this.#waterQuarterPipe
+          : this.#waterPipe,
+    );
+    pass.setBindGroup(0, this.#waterBg);
+    pass.setBindGroup(1, this.#tileReadBg);
+    pass.dispatchWorkgroupsIndirect(ind, 16);
 
     if (this.#runResolve) {
-      pass.setPipeline(this.#resolvePipe);
-      pass.setBindGroup(0, (this.#resolveBgs as [GPUBindGroup, GPUBindGroup])[this.#histIndex]);
-      pass.dispatchWorkgroups(rWgX, rWgY, 1);
+      const resolveBg = (this.#resolveBgs as [GPUBindGroup, GPUBindGroup])[this.#histIndex];
+      pass.setPipeline(this.#clearResolvePipe);
+      pass.setBindGroup(0, resolveBg);
+      pass.setBindGroup(1, this.#tileReadBg);
+      pass.dispatchWorkgroupsIndirect(ind, 48);
+
+      pass.setPipeline(this.#runQuarterTrace ? this.#resolveQuarterPipe : this.#resolvePipe);
+      pass.setBindGroup(0, resolveBg);
+      pass.setBindGroup(1, this.#tileReadBg);
+      pass.dispatchWorkgroupsIndirect(ind, 32);
     }
 
     if (this.#runWetOpaque) {
+      pass.setPipeline(this.#clearWetPipe);
+      pass.setBindGroup(0, this.#opaqueBg);
+      pass.setBindGroup(1, this.#tileReadBg);
+      pass.dispatchWorkgroupsIndirect(ind, 80);
+
       pass.setPipeline(this.#opaquePipe);
       pass.setBindGroup(0, this.#opaqueBg);
-      pass.dispatchWorkgroups(Math.ceil(this.#wetW / WG_SIZE), Math.ceil(this.#wetH / WG_SIZE), 1);
+      pass.setBindGroup(1, this.#tileReadBg);
+      pass.dispatchWorkgroupsIndirect(ind, 64);
     }
   }
 
@@ -1155,34 +1794,63 @@ export class SsrEngine {
   ): void {
     if (this.#destroyed || !this.#runWetOpaque || !this.#wetCompositeBg) return;
     if (this.#wetDryStreak >= 2) return;
-    let pipe = this.#compositePipes.get(format);
-    if (!pipe) {
-      pipe = this.#device.createRenderPipeline({
-        label: `reflections.wetComposite.${format}`,
-        layout: this.#compositePipeLayout,
-        vertex: { module: this.#compositeMod, entryPoint: 'vsFull' },
-        fragment: {
-          module: this.#compositeMod,
-          entryPoint: 'fsAdd',
-          targets: [
-            {
-              format,
-              blend: {
-                color: { operation: 'add', srcFactor: 'one', dstFactor: 'one' },
-                alpha: { operation: 'add', srcFactor: 'zero', dstFactor: 'one' },
-              },
-            },
-          ],
-        },
-        primitive: { topology: 'triangle-list' },
-      });
-      this.#compositePipes.set(format, pipe);
-    }
     this.#compAttachment.view = colorView;
     const pass = encoder.beginRenderPass(this.#compPassDesc);
-    pass.setPipeline(pipe);
-    pass.setBindGroup(0, this.#wetCompositeBg);
-    pass.draw(3);
+    const canIndirect =
+      typeof pass.drawIndirect === 'function' &&
+      typeof pass.setVertexBuffer === 'function' &&
+      this.#wetTilesBuf !== null;
+    const targets: [GPUColorTargetState] = [
+      {
+        format,
+        blend: {
+          color: { operation: 'add', srcFactor: 'one', dstFactor: 'one' },
+          alpha: { operation: 'add', srcFactor: 'zero', dstFactor: 'one' },
+        },
+      },
+    ];
+    if (canIndirect) {
+      let pipe = this.#compositePipes.get(format);
+      if (!pipe) {
+        pipe = this.#device.createRenderPipeline({
+          label: `reflections.wetComposite.${format}`,
+          layout: this.#compositePipeLayout,
+          vertex: {
+            module: this.#compositeMod,
+            entryPoint: 'vsWetTile',
+            buffers: [
+              {
+                arrayStride: 4,
+                stepMode: 'instance',
+                attributes: [{ shaderLocation: 0, offset: 0, format: 'uint32' }],
+              },
+            ],
+          },
+          fragment: { module: this.#compositeMod, entryPoint: 'fsAdd', targets },
+          primitive: { topology: 'triangle-list' },
+        });
+        this.#compositePipes.set(format, pipe);
+      }
+      pass.setPipeline(pipe);
+      pass.setBindGroup(0, this.#wetCompositeBg);
+      pass.setVertexBuffer(0, this.#wetTilesBuf as GPUBuffer);
+      pass.drawIndirect(this.#indirectBuf, WET_DRAW_INDIRECT_OFFSET);
+    } else {
+      let pipe = this.#compositeFullPipes.get(format);
+      if (!pipe) {
+        pipe = this.#device.createRenderPipeline({
+          label: `reflections.wetComposite.full.${format}`,
+          layout: this.#compositePipeLayout,
+          vertex: { module: this.#compositeMod, entryPoint: 'vsFull' },
+          fragment: { module: this.#compositeMod, entryPoint: 'fsAdd', targets },
+          primitive: { topology: 'triangle-list' },
+        });
+        this.#compositeFullPipes.set(format, pipe);
+      }
+      pass.setPipeline(pipe);
+      pass.setBindGroup(0, this.#wetCompositeBg);
+      pass.draw(3);
+    }
     pass.end();
   }
 
@@ -1192,21 +1860,27 @@ export class SsrEngine {
       if (retireOnly) this.#retiredTextures.push(t);
       else t.destroy();
     };
+    const disposeBuf = (b: GPUBuffer | null) => {
+      if (!b) return;
+      if (retireOnly) this.#retiredBuffers.push(b);
+      else b.destroy();
+    };
     disposeTex(this.#hizTex);
-    for (const u of this.#hizUniforms) {
-      if (retireOnly) this.#retiredBuffers.push(u);
-      else u.destroy();
-    }
+    disposeBuf(this.#hizUniform);
     disposeTex(this.#rawTex);
     if (this.#histTex) {
       disposeTex(this.#histTex[0]);
       disposeTex(this.#histTex[1]);
     }
     disposeTex(this.#wetTex);
+    disposeBuf(this.#tileStateBuf);
+    disposeBuf(this.#waterTilesBuf);
+    disposeBuf(this.#clearWaterTilesBuf);
+    disposeBuf(this.#wetTilesBuf);
+    disposeBuf(this.#clearWetTilesBuf);
     this.#hizTex = null;
-    this.#hizMipViews = [];
-    this.#hizUniforms = [];
-    this.#hizDownBgs = [];
+    this.#hizView = null;
+    this.#hizUniform = null;
     this.#hizInitBg = null;
     this.#hizBoundDepth = null;
     this.#rawTex = null;
@@ -1217,11 +1891,25 @@ export class SsrEngine {
     this.#wetView = null;
     this.#wetW = 0;
     this.#wetH = 0;
+    this.#tilesX = 0;
+    this.#tilesY = 0;
+    this.#hizW = 0;
+    this.#hizH = 0;
     this.#wetCompositeBg = null;
+    this.#tileStateBuf = null;
+    this.#waterTilesBuf = null;
+    this.#clearWaterTilesBuf = null;
+    this.#wetTilesBuf = null;
+    this.#clearWetTilesBuf = null;
+    this.#tileReadBg = null;
+    this.#classifyBg = null;
+    this.#boundClassifyRefs[0] = null;
+    this.#boundClassifyRefs[1] = null;
     this.#waterBg = null;
     this.#opaqueBg = null;
     this.#resolveBgs = null;
     this.#boundMotion = null;
+    this.#boundResolveWs = null;
     this.#boundDims[0] = 0;
   }
 
@@ -1237,6 +1925,9 @@ export class SsrEngine {
     this.#resolveParamsBuf.destroy();
     this.#wetFlagBuf.destroy();
     this.#wetFlagStaging.destroy();
+    this.#indirectBuf.destroy();
+    this.#indirectInitBuf.destroy();
     this.#compositePipes.clear();
+    this.#compositeFullPipes.clear();
   }
 }

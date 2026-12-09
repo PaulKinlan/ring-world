@@ -107,6 +107,7 @@ export class ReflectionsPass implements FrameHookPass {
   #explicitAtmo: HifiAtmosphereResources | null = null;
   #explicitAtmoRevision = 0;
   #frameCounter = 0;
+  readonly #classifyPassDesc: GPUComputePassDescriptor = { label: 'reflections.classify' };
   readonly #computePassDesc: GPUComputePassDescriptor = { label: 'reflections.compute' };
   readonly #tuning: ReflectionsTuning = {
     waterRoughness: 0.02,
@@ -403,8 +404,12 @@ export class ReflectionsPass implements FrameHookPass {
     ssr.prepare(so as SsrPrepareOptions);
     ssr.clearWetFlag(opts.encoder);
 
+    const classifyPass = opts.encoder.beginComputePass(this.#classifyPassDesc);
+    probe.encodeIntoPass(classifyPass);
+    ssr.encodeClassifyIntoPass(classifyPass);
+    classifyPass.end();
+
     const pass = opts.encoder.beginComputePass(this.#computePassDesc);
-    probe.encodeIntoPass(pass);
     ssr.encodeIntoPass(pass);
     pass.end();
 

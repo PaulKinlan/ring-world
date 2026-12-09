@@ -1,5 +1,5 @@
-// Reversed-Z conservative MAX hierarchical-depth (Hi-Z) pyramid builder.
-// Largest reversed-Z value in each 2x2 tile represents the nearest occluder (sky = 0.0, near = 1.0).
+// Reversed-Z conservative MAX quarter-res hierarchical-depth builder (1/4 x 1/4 directly from depthSrc).
+// Largest reversed-Z value in each 4x4 block represents the nearest occluder (sky = 0.0, near = 1.0).
 
 struct HiZDims {
   srcWidth: u32,
@@ -12,44 +12,21 @@ struct HiZDims {
 @group(0) @binding(1) var depthSrc: texture_depth_2d;
 @group(0) @binding(2) var dstHiZ: texture_storage_2d<r32float, write>;
 
-@group(0) @binding(3) var hizSrc: texture_2d<f32>;
-
 @compute @workgroup_size(8, 8, 1)
-fn csHiZInit(@builtin(global_invocation_id) gid: vec3<u32>) {
+fn csHiZQuarter(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (gid.x >= dims.dstWidth || gid.y >= dims.dstHeight) {
     return;
   }
   let maxCoord = vec2<i32>(i32(dims.srcWidth) - 1, i32(dims.srcHeight) - 1);
-  let base = vec2<i32>(gid.xy) * 2;
-  let d00 = textureLoad(depthSrc, min(base, maxCoord), 0);
-  let d10 = textureLoad(depthSrc, min(base + vec2<i32>(1, 0), maxCoord), 0);
-  let d01 = textureLoad(depthSrc, min(base + vec2<i32>(0, 1), maxCoord), 0);
-  let d11 = textureLoad(depthSrc, min(base + vec2<i32>(1, 1), maxCoord), 0);
-  var best = max(max(d00, d10), max(d01, d11));
-  if ((dims.srcWidth & 1u) != 0u && gid.x + 1u == dims.dstWidth) {
-    let e0 = textureLoad(depthSrc, min(base + vec2<i32>(2, 0), maxCoord), 0);
-    let e1 = textureLoad(depthSrc, min(base + vec2<i32>(2, 1), maxCoord), 0);
-    best = max(best, max(e0, e1));
+  let base = vec2<i32>(gid.xy) * 4;
+  var best: f32 = 0.0;
+  for (var dy: i32 = 0; dy < 4; dy++) {
+    let sy = min(base.y + dy, maxCoord.y);
+    let r0 = textureLoad(depthSrc, vec2<i32>(min(base.x, maxCoord.x), sy), 0);
+    let r1 = textureLoad(depthSrc, vec2<i32>(min(base.x + 1, maxCoord.x), sy), 0);
+    let r2 = textureLoad(depthSrc, vec2<i32>(min(base.x + 2, maxCoord.x), sy), 0);
+    let r3 = textureLoad(depthSrc, vec2<i32>(min(base.x + 3, maxCoord.x), sy), 0);
+    best = max(best, max(max(r0, r1), max(r2, r3)));
   }
-  if ((dims.srcHeight & 1u) != 0u && gid.y + 1u == dims.dstHeight) {
-    let e0 = textureLoad(depthSrc, min(base + vec2<i32>(0, 2), maxCoord), 0);
-    let e1 = textureLoad(depthSrc, min(base + vec2<i32>(1, 2), maxCoord), 0);
-    best = max(best, max(e0, e1));
-  }
-  textureStore(dstHiZ, vec2<i32>(gid.xy), vec4<f32>(best, 0.0, 0.0, 1.0));
-}
-
-@compute @workgroup_size(8, 8, 1)
-fn csHiZDown(@builtin(global_invocation_id) gid: vec3<u32>) {
-  if (gid.x >= dims.dstWidth || gid.y >= dims.dstHeight) {
-    return;
-  }
-  let maxCoord = vec2<i32>(i32(dims.srcWidth) - 1, i32(dims.srcHeight) - 1);
-  let base = vec2<i32>(gid.xy) * 2;
-  let d00 = textureLoad(hizSrc, min(base, maxCoord), 0).x;
-  let d10 = textureLoad(hizSrc, min(base + vec2<i32>(1, 0), maxCoord), 0).x;
-  let d01 = textureLoad(hizSrc, min(base + vec2<i32>(0, 1), maxCoord), 0).x;
-  let d11 = textureLoad(hizSrc, min(base + vec2<i32>(1, 1), maxCoord), 0).x;
-  let best = max(max(d00, d10), max(d01, d11));
   textureStore(dstHiZ, vec2<i32>(gid.xy), vec4<f32>(best, 0.0, 0.0, 1.0));
 }

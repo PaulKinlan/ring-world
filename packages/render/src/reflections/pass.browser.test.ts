@@ -19,6 +19,7 @@ import {
   HIZ_WGSL,
   OPAQUE_COMPOSITE_WGSL,
   projectCamRel,
+  SSR_CLASSIFY_WGSL,
   SSR_RESOLVE_WGSL,
   SSR_WGSL,
   traceFlatMirrorScreenPoint,
@@ -123,6 +124,7 @@ describe('render-reflections (WebGPU)', () => {
     const modules = [
       ['probe', PROBE_WGSL],
       ['hiz', HIZ_WGSL],
+      ['ssr-classify', SSR_CLASSIFY_WGSL],
       ['ssr', SSR_WGSL],
       ['ssr-resolve', SSR_RESOLVE_WGSL],
       ['wet-composite', OPAQUE_COMPOSITE_WGSL],
@@ -579,5 +581,164 @@ describe('render-reflections (WebGPU)', () => {
     const dryPx = (Math.floor(rh * 0.22) * rw + Math.floor(rw * 0.5)) * 4;
     expect(wetOutImg.data[wetPx + 2] ?? 0).toBeGreaterThan(0.02);
     expect((wetOutImg.data[dryPx] ?? 0) + (wetOutImg.data[dryPx + 2] ?? 0)).toBe(0);
+  });
+
+  it('executes quarterTrace + csResolveQuarter + clear transitions cleanly from wet to dry', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const gpu = await createGpu();
+    cleanups.push(() => gpu.device.destroy());
+    const { device } = gpu;
+
+    const w = 640;
+    const h = 360;
+    const view = emptyViewState();
+    view.yaw = 0;
+    view.pitch = -0.05;
+    view.fovRad = Math.PI / 3;
+    const vp = mat4();
+    const invVp = mat4();
+    viewProjection(view.yaw, view.pitch, view.fovRad, w / h, vp);
+    invert(vp, invVp);
+
+    const frameData = new Float32Array(FRAME_UNIFORM_FLOATS);
+    const sunDir = [0.6, 0.3, Math.sqrt(1 - 0.36 - 0.09)] as const;
+    writeFrameUniforms(
+      {
+        viewProj: vp,
+        invViewProj: invVp,
+        originToCamera: [0, 0, 0, 2],
+        ring: [1e8, 2e7, 3.5e5, 1],
+        cameraRing: [0, 0, 2, 0],
+        sunDir: [sunDir[0], sunDir[1], sunDir[2], 1],
+        sunColor: [1, 0.882, 0.828, 0.005],
+        light: new Float32Array(LIGHT_BLOCK_FLOATS),
+        viewport: [w, h, 1 / w, 1 / h],
+        time: [0, 0.25, 0, 1],
+      },
+      frameData,
+    );
+    const frameBuf = device.createBuffer({
+      size: FRAME_UNIFORMS_BYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    const depthTex = device.createTexture({
+      size: { width: w, height: h },
+      format: 'depth32float',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    const sceneCopyTex = device.createTexture({
+      size: { width: w, height: h },
+      format: 'rgba16float',
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    });
+    const wsTex = device.createTexture({
+      size: { width: w, height: h },
+      format: RENDER_TARGETS.waterSurface.format,
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    });
+    const motionTex = device.createTexture({
+      size: { width: w, height: h },
+      format: RENDER_TARGETS.motion.format,
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    });
+    const pass = createReflectionsPass();
+    await pass.init(device, skyPresetById('tuned').spec);
+    cleanups.push(() => {
+      pass.destroy();
+      frameBuf.destroy();
+      depthTex.destroy();
+      sceneCopyTex.destroy();
+      wsTex.destroy();
+      motionTex.destroy();
+    });
+
+    device.queue.writeBuffer(frameBuf, 0, frameData);
+    const wsWet = new Uint8Array(w * h * 4);
+    const [nx, ny] = octEncode(0, 0, 1);
+    for (let y = h / 2; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const o = (y * w + x) * 4;
+        wsWet[o] = Math.round(nx * 255);
+        wsWet[o + 1] = Math.round(ny * 255);
+        wsWet[o + 2] = 0;
+        wsWet[o + 3] = 255;
+      }
+    }
+    device.queue.writeTexture(
+      { texture: wsTex },
+      wsWet,
+      { bytesPerRow: w * 4 },
+      { width: w, height: h },
+    );
+
+    const runOne = (frameIndex: number, resetHistory: boolean) => {
+      const enc = device.createCommandEncoder();
+      if (frameIndex === 0) {
+        const dp = enc.beginRenderPass({
+          colorAttachments: [],
+          depthStencilAttachment: {
+            view: depthTex.createView(),
+            depthClearValue: 0,
+            depthLoadOp: 'clear',
+            depthStoreOp: 'store',
+          },
+        });
+        dp.end();
+      }
+      pass.setTuning({ temporalAlpha: 0.8, waterRoughness: 0.02, enableWetOpaque: false });
+      pass.encodeReflections({
+        encoder: enc,
+        frameUniforms: frameBuf,
+        sceneCopyView: sceneCopyTex.createView(),
+        depthView: depthTex.createView(),
+        waterSurfaceView: wsTex.createView(),
+        waterDepthView: null,
+        normalRoughnessView: null,
+        motionView: motionTex.createView(),
+        sceneWidth: w,
+        sceneHeight: h,
+        quality: 'high',
+        camUM: 0,
+        camHM: 2,
+        waterHeightCamRelM: -2,
+        sunDir,
+        skyLight: 1.0,
+        warmth: 0.25,
+        frameIndex,
+        resetHistory,
+      });
+      device.queue.submit([enc.finish()]);
+    };
+
+    runOne(0, true);
+    runOne(1, false);
+    const wetImg = await readRgba16Tex(device, pass.reflectionTexture as GPUTexture);
+    const sampleWet = (Math.floor(h * 0.75) * w + Math.floor(w * 0.5)) * 4;
+    const sampleDryTop = (Math.floor(h * 0.25) * w + Math.floor(w * 0.5)) * 4;
+    expect(
+      (wetImg.data[sampleWet] ?? 0) +
+        (wetImg.data[sampleWet + 1] ?? 0) +
+        (wetImg.data[sampleWet + 2] ?? 0),
+    ).toBeGreaterThan(0.01);
+    expect(
+      (wetImg.data[sampleDryTop] ?? 0) +
+        (wetImg.data[sampleDryTop + 1] ?? 0) +
+        (wetImg.data[sampleDryTop + 2] ?? 0),
+    ).toBe(0);
+
+    // Transition all pixels to dry; csClearWaterTiles + csClearResolveTiles must zero stale history tiles.
+    device.queue.writeTexture(
+      { texture: wsTex },
+      new Uint8Array(w * h * 4),
+      { bytesPerRow: w * 4 },
+      { width: w, height: h },
+    );
+    runOne(2, false);
+    const dryImg = await readRgba16Tex(device, pass.reflectionTexture as GPUTexture);
+    expect(
+      (dryImg.data[sampleWet] ?? 0) +
+        (dryImg.data[sampleWet + 1] ?? 0) +
+        (dryImg.data[sampleWet + 2] ?? 0),
+    ).toBe(0);
   });
 });
