@@ -54,7 +54,7 @@ fn rainLayer(
   }
   let xPos = 0.2 + 0.6 * r1;
   let dx = abs(f.x - xPos);
-  let streak = smoothstep(0.065, 0.0, dx);
+  let streak = 1.0 - smoothstep(0.0, 0.065, dx);
   let yFade = sin(clamp(f.y, 0.0, 1.0) * 3.14159265);
   return streak * yFade * (0.45 + 0.55 * r0);
 }
@@ -78,7 +78,7 @@ fn snowLayer(
   }
   let jitter = vec2<f32>(r0 - 0.17, r1 - 0.5) * 0.36;
   let dist = length(f - jitter);
-  return smoothstep(0.16, 0.02, dist) * (0.5 + 0.5 * r1);
+  return (1.0 - smoothstep(0.02, 0.16, dist)) * (0.5 + 0.5 * r1);
 }
 
 fn dustLayer(
@@ -103,7 +103,7 @@ fn dustLayer(
 
 @fragment
 fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
-  let kind = u32(wu.metrics.x + 0.5);
+  let kind = u32(max(wu.metrics.x + 0.5, 0.0));
   let precipRate = wu.metrics.y;
   let wetSurface = wu.metrics.z;
   let flash = wu.metrics.w;
@@ -112,6 +112,9 @@ fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
   }
 
   let dims = vec2<i32>(textureDimensions(depthTex));
+  if (dims.x <= 0 || dims.y <= 0) {
+    return vec4<f32>(0.0);
+  }
   let coord = clamp(vec2<i32>(fragPos.xy), vec2<i32>(0), max(dims - vec2<i32>(1), vec2<i32>(0)));
   let depth = textureLoad(depthTex, coord, 0);
   let invDims = 1.0 / max(vec2<f32>(dims), vec2<f32>(1.0));
@@ -138,7 +141,8 @@ fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
   if (hasSolid && wetSurface > 1e-4 && dist < 140.0 && dist > 0.1) {
     let distFade = 1.0 - smoothstep(25.0, 140.0, dist);
     let viewDir = rel / dist;
-    let grazing = pow(clamp(1.0 - abs(viewDir.z), 0.0, 1.0), 2.2);
+    let omz = clamp(1.0 - abs(viewDir.z), 0.0, 1.0);
+    let grazing = select(0.0, pow(max(omz, 1e-6), 2.2), omz > 1e-6);
     let ripple = 0.75 + 0.25 * sin(rel.x * 1.3 + rel.y * 1.1 + t * 5.5);
     let sheen = wetSurface * distFade * grazing * wu.storm.w * ripple;
     // Slight wet albedo darkening mixed cleanly with forward star/sky wet glint.
