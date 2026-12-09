@@ -1,9 +1,9 @@
 // Interactive Live Soundscape & Acoustic Mixer (`?flags=sound-mixer`).
-// Zero `innerHTML`, WCAG 2.2 AA (>= 4.5:1), `#5106`-clean CSS, top-center zero-overlap dock,
-// collision-free `Alt+Shift+4` (`Digit4`), capture-phase `Escape`, localStorage persistence,
-// live AudioDirector & a11y-settings sync, and full idempotent `stop()`.
+// Zero `innerHTML`, WCAG 2.2 AA (>= 4.5:1), `#5106`-clean CSS, right-rail zero-overlap dock
+// (`top: 112px; right: 14px`, clearing `.aw-lock-hint` center, Share/Saved, `live-presence`,
+// and `ring-minimap`), collision-free `Alt+Shift+4` (`Digit4`), capture-phase `Escape`,
+// localStorage persistence, live AudioDirector & a11y-settings sync, and full idempotent `stop()`.
 import type { App } from '../app.ts';
-import { hasOpenModalDialog } from '../keyboard-guards.ts';
 import {
   A11Y_SETTINGS_CHANGE_EVENT_NAME,
   A11Y_SETTINGS_EVENT_NAME,
@@ -22,6 +22,7 @@ import {
   type SoundMixerState,
   type StorageLike,
   saveSoundMixerState,
+  shouldCloseSoundMixerOnEscape,
   shouldToggleSoundMixer,
 } from './model.ts';
 
@@ -31,13 +32,12 @@ const styleRefCounts = new WeakMap<Document, number>();
 const SOUND_MIXER_CSS = `
 .aw-sm-root {
   position: fixed;
-  top: 60px;
-  left: 50%;
-  transform: translateX(-50%);
+  top: 112px;
+  right: 14px;
   z-index: 37;
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: flex-end;
   gap: 6px;
   pointer-events: none;
   font: 500 12px/1.35 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
@@ -378,7 +378,9 @@ export function attachSoundMixer(
 
   const onRootKeyDown = (ev: Event): void => {
     const keyEv = ev as KeyboardEvent;
-    if (keyEv.code !== 'Escape' && !shouldToggleSoundMixer(keyEv, doc)) {
+    const isPlainCleanViewKey =
+      keyEv.code === 'KeyH' && !keyEv.altKey && !keyEv.shiftKey && !keyEv.ctrlKey && !keyEv.metaKey;
+    if (keyEv.code !== 'Escape' && !isPlainCleanViewKey && !shouldToggleSoundMixer(keyEv, doc)) {
       ev.stopPropagation();
     }
   };
@@ -387,6 +389,7 @@ export function attachSoundMixer(
     releaseStyle = acquireStyle(doc);
     rootEl = doc.createElement('div');
     rootEl.className = 'aw-sm-root';
+    rootEl.dataset.panel = 'sound-mixer';
     rootEl.setAttribute('role', 'region');
     rootEl.setAttribute('aria-label', 'Soundscape and acoustic mixer');
 
@@ -498,7 +501,8 @@ export function attachSoundMixer(
   const onWindowKeyDown = (ev: Event): void => {
     if (stopped) return;
     const keyEv = ev as KeyboardEvent;
-    if (keyEv.code === 'Escape' && expanded && !hasOpenModalDialog(doc ?? undefined)) {
+    if (expanded && shouldCloseSoundMixerOnEscape(keyEv, doc)) {
+      keyEv.preventDefault?.();
       setExpanded(false);
       pillBtn?.focus?.();
       return;

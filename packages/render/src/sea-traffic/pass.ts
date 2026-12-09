@@ -13,7 +13,7 @@ import {
 } from '@arcward/core';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
-import { syntheticHeightAt } from '../terrain/synthetic.ts';
+import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 import { CYLINDER_MATH_WGSL, composeWgsl } from '../wgsl/index.ts';
 import { buildSeaVesselMesh } from './mesh.ts';
 import {
@@ -97,7 +97,7 @@ export class SeaTrafficPass implements RenderPass {
   #enabled = true;
   #reducedMotion = false;
   #drawDistanceM = SEA_TRAFFIC_DEFAULT_DRAW_DIST_M;
-  #groundSampler: SeaTrafficGroundSampler = syntheticHeightAt;
+  #groundSampler: SeaTrafficGroundSampler = syntheticHeightRaw;
 
   // Pre-allocated CPU scratch (zero per-frame heap allocations in encode()).
   readonly #scratch = createSeaTrafficPackScratch(SEA_TRAFFIC_MAX_VESSELS);
@@ -140,9 +140,9 @@ export class SeaTrafficPass implements RenderPass {
     }
   }
 
-  /** Supplies an optional seabed-elevation sampler (defaults to `syntheticHeightAt`). */
+  /** Supplies an optional seabed-elevation sampler (defaults to `syntheticHeightRaw`). */
   setGroundSampler(sampler: SeaTrafficGroundSampler | null): void {
-    this.#groundSampler = sampler ?? syntheticHeightAt;
+    this.#groundSampler = sampler ?? syntheticHeightRaw;
   }
 
   setRing(ring: RingSpec): void {

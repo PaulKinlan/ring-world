@@ -162,6 +162,7 @@ const EXPLORE_MODES_CSS = `
   background: #7be0c3;
   color: #071620;
 }
+html.aw-clean .${WRAP_CLASS},
 body:has(.aw-ui.aw-clean) .${WRAP_CLASS},
 .aw-clean .${WRAP_CLASS} {
   display: none;
@@ -222,22 +223,58 @@ function emitEvent(doc: Pick<Document, 'dispatchEvent'>, detail: LivingExploreSt
   }
 }
 
-/** Guards `Alt+Shift+L` (Explore Modes drawer toggle) against IME, repeat, inputs, modals & `.aw-clean`. */
-export function shouldIgnoreExploreModesHotkey(e: KeyboardEvent, doc: Document): boolean {
-  if (!e || !doc) return true;
-  if (e.defaultPrevented || e.repeat || e.isComposing) return true;
-  if (!e.altKey || !e.shiftKey || e.ctrlKey || e.metaKey) return true;
-  if (e.code !== 'KeyL') return true;
-  const rawTarget =
-    typeof e.composedPath === 'function' ? (e.composedPath()[0] ?? e.target) : e.target;
-  if (
-    isEditableKeyTarget(rawTarget as EventTarget | null | undefined) ||
-    isEditableKeyTarget(doc.activeElement)
-  ) {
-    return true;
+const EDITABLE_ARIA_ROLES = new Set(['textbox', 'searchbox', 'combobox']);
+
+function isEditableNodeWithAria(target: unknown): boolean {
+  if (!target || typeof target !== 'object') return false;
+  try {
+    if (isEditableKeyTarget(target as EventTarget)) return true;
+    const raw = target as {
+      nodeType?: unknown;
+      parentElement?: unknown;
+      getAttribute?: (name: string) => string | null;
+    };
+    const el =
+      raw.nodeType === 3 && raw.parentElement && typeof raw.parentElement === 'object'
+        ? (raw.parentElement as { getAttribute?: (name: string) => string | null })
+        : raw;
+    if (typeof el.getAttribute === 'function') {
+      const role = el.getAttribute('role');
+      if (typeof role === 'string' && EDITABLE_ARIA_ROLES.has(role.trim().toLowerCase())) {
+        return true;
+      }
+    }
+  } catch {
+    // Isolate throwing DOM getters/stubs.
   }
+  return false;
+}
+
+function isEventFromEditable(e: KeyboardEvent, doc: Document): boolean {
+  try {
+    if (isEditableNodeWithAria(e.target)) return true;
+    if (typeof e.composedPath === 'function') {
+      const path = e.composedPath();
+      if (Array.isArray(path) && isEditableNodeWithAria(path[0])) return true;
+    }
+  } catch {
+    // Ignore composedPath failures on minimal stubs.
+  }
+  try {
+    if (isEditableNodeWithAria(doc.activeElement)) return true;
+  } catch {
+    // Ignore activeElement getter failures on minimal stubs.
+  }
+  return false;
+}
+
+function isModalOrCleanViewActive(doc: Document): boolean {
   if (hasOpenModalDialog(doc)) return true;
-  if (doc.documentElement?.classList?.contains('aw-clean')) return true;
+  try {
+    if (doc.documentElement?.classList?.contains('aw-clean')) return true;
+  } catch {
+    // Ignore classList failures on minimal stubs.
+  }
   if (typeof doc.querySelector === 'function') {
     try {
       if (
@@ -251,6 +288,28 @@ export function shouldIgnoreExploreModesHotkey(e: KeyboardEvent, doc: Document):
     }
   }
   return false;
+}
+
+/** Guards `Alt+Shift+L` (Explore Modes drawer toggle) against IME, repeat, inputs, modals & `.aw-clean`. */
+export function shouldIgnoreExploreModesHotkey(e: KeyboardEvent, doc: Document): boolean {
+  if (!e || !doc) return true;
+  if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return true;
+  if (!e.altKey || !e.shiftKey || e.ctrlKey || e.metaKey) return true;
+  if (e.code !== 'KeyL') return true;
+  if (isEventFromEditable(e, doc)) return true;
+  if (isModalOrCleanViewActive(doc)) return true;
+  return false;
+}
+
+/** Guards capture-phase `Escape` against IME, repeat, modifiers, inputs, open modals & Clean View (#2707). */
+export function shouldCloseExploreModesOnEscape(e: KeyboardEvent, doc: Document): boolean {
+  if (!e || !doc) return false;
+  if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return false;
+  if (e.altKey || e.shiftKey || e.ctrlKey || e.metaKey) return false;
+  if (e.code !== 'Escape') return false;
+  if (isEventFromEditable(e, doc)) return false;
+  if (isModalOrCleanViewActive(doc)) return false;
+  return true;
 }
 
 function acquireStyle(doc: Document): () => void {
@@ -463,6 +522,7 @@ function mountDrawer(
       const ke = ev as KeyboardEvent;
       if (
         ke.code === 'Escape' ||
+        (!ke.altKey && !ke.shiftKey && !ke.ctrlKey && !ke.metaKey && ke.code === 'KeyH') ||
         (ke.altKey && ke.shiftKey && !ke.ctrlKey && !ke.metaKey && ke.code === 'KeyL')
       ) {
         return;
@@ -604,7 +664,7 @@ export function attachLivingExploreDrawer(
 
   const onKeyDown = (ev: KeyboardEvent): void => {
     if (stopped || !doc) return;
-    if (open && ev.code === 'Escape' && !ev.defaultPrevented && !hasOpenModalDialog(doc)) {
+    if (open && shouldCloseExploreModesOnEscape(ev, doc)) {
       ev.preventDefault();
       setOpen(false);
       safeCall(() => dom?.trigger.focus?.());

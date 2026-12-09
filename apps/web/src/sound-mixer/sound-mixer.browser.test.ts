@@ -97,13 +97,38 @@ describe('sound-mixer (Chromium)', () => {
       expect(ctrl.getState().mono).toBe(true);
       expect(a11yPatches.some((p) => p.monoAudio === true)).toBe(true);
 
-      // Clean View hides the HUD
+      // Clean View hides the HUD and suppresses capture-phase Escape
       document.documentElement.classList.add('aw-clean');
       expect(getComputedStyle(root as HTMLElement).display).toBe('none');
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', { code: 'Escape', bubbles: true, cancelable: true }),
+      );
+      expect(ctrl.expanded).toBe(true);
       document.documentElement.classList.remove('aw-clean');
 
-      // Capture-phase Escape closes the panel
-      window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', bubbles: true }));
+      // Right-rail placement clears top-center .aw-lock-hint (`top: 64px; left: 50%`)
+      const rootStyle = getComputedStyle(root as HTMLElement);
+      expect(rootStyle.top).toBe('112px');
+      expect(rootStyle.right).toBe('14px');
+
+      // Capture-phase Escape yields to [aria-modal="true"], then closes cleanly when clear
+      const modal = document.createElement('div');
+      modal.setAttribute('role', 'alertdialog');
+      modal.setAttribute('aria-modal', 'true');
+      document.body.appendChild(modal);
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', { code: 'Escape', bubbles: true, cancelable: true }),
+      );
+      expect(ctrl.expanded).toBe(true);
+      modal.remove();
+
+      const escEv = new KeyboardEvent('keydown', {
+        code: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      });
+      window.dispatchEvent(escEv);
+      expect(escEv.defaultPrevented).toBe(true);
       expect(ctrl.expanded).toBe(false);
       expect(panel?.hidden).toBe(true);
     } finally {

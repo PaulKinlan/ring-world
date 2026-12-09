@@ -19,6 +19,7 @@ import {
   normalizeSoundMixerState,
   SOUND_MIXER_STORAGE_KEY,
   type StorageLike,
+  shouldCloseSoundMixerOnEscape,
   shouldToggleSoundMixer,
 } from './model.ts';
 
@@ -238,7 +239,7 @@ describe('sound-mixer (?flags=sound-mixer)', () => {
     expect(listeners.get(AUDIO_DIRECTOR_STATUS_EVENT_NAME)?.size ?? 0).toBe(0);
   });
 
-  it('guards collision-free Alt+Shift+4 against bare Digit4, Shift+4, modifiers, IME, inputs, modals & Clean View', () => {
+  it('guards Alt+Shift+4 and capture-phase Escape against IME/229, ARIA editable targets, modals, Clean View & throwing DOM stubs (#2707)', () => {
     expect(shouldToggleSoundMixer({ code: 'Digit4' })).toBe(false);
     expect(shouldToggleSoundMixer({ code: 'Digit4', shiftKey: true })).toBe(false);
     expect(shouldToggleSoundMixer({ code: 'Digit4', altKey: true, shiftKey: true })).toBe(true);
@@ -247,6 +248,9 @@ describe('sound-mixer (?flags=sound-mixer)', () => {
     ).toBe(false);
     expect(
       shouldToggleSoundMixer({ code: 'Digit4', altKey: true, shiftKey: true, isComposing: true }),
+    ).toBe(false);
+    expect(
+      shouldToggleSoundMixer({ code: 'Digit4', altKey: true, shiftKey: true, keyCode: 229 }),
     ).toBe(false);
     expect(
       shouldToggleSoundMixer({ code: 'Digit4', altKey: true, shiftKey: true, repeat: true }),
@@ -259,11 +263,257 @@ describe('sound-mixer (?flags=sound-mixer)', () => {
         composedPath: () => [{ tagName: 'INPUT' }],
       }),
     ).toBe(false);
+    // Non-text `<input type="range">` mixer sliders still permit Alt+Shift+4 and Escape.
+    expect(
+      shouldToggleSoundMixer({
+        code: 'Digit4',
+        altKey: true,
+        shiftKey: true,
+        composedPath: () => [{ tagName: 'INPUT', type: 'range' }],
+      }),
+    ).toBe(true);
+    expect(
+      shouldCloseSoundMixerOnEscape({
+        code: 'Escape',
+        composedPath: () => [{ tagName: 'INPUT', type: 'range' }],
+      }),
+    ).toBe(true);
+    // ARIA editable roles, text-node parentElement, and contentEditable modes block both shortcuts.
+    for (const role of ['textbox', 'searchbox', 'combobox']) {
+      const ariaNode = {
+        tagName: 'DIV',
+        getAttribute: (k: string) => (k === 'role' ? role : null),
+      };
+      expect(
+        shouldToggleSoundMixer({ code: 'Digit4', altKey: true, shiftKey: true, target: ariaNode }),
+      ).toBe(false);
+      expect(shouldCloseSoundMixerOnEscape({ code: 'Escape', target: ariaNode })).toBe(false);
+    }
+    const textInsideEditable = {
+      nodeType: 3,
+      parentElement: { contentEditable: 'plaintext-only' },
+    };
+    expect(
+      shouldToggleSoundMixer({
+        code: 'Digit4',
+        altKey: true,
+        shiftKey: true,
+        target: textInsideEditable,
+      }),
+    ).toBe(false);
+    expect(shouldCloseSoundMixerOnEscape({ code: 'Escape', target: textInsideEditable })).toBe(
+      false,
+    );
+
+    // Clean View (`html.aw-clean` and `.aw-ui.aw-clean`) and modals (`dialog[open]` and `[aria-modal="true"]`) block both.
+    const cleanHudDoc = {
+      querySelector: (sel: string) => (sel === '.aw-ui.aw-clean' ? ({} as Element) : null),
+    };
+    const cleanRootDoc = {
+      documentElement: { classList: { contains: (c: string) => c === 'aw-clean' } },
+    };
+    const ariaModalDoc = {
+      querySelector: (sel: string) =>
+        sel === '[aria-modal="true"]:not([hidden])' ? ({} as Element) : null,
+    };
+    const dialogModalDoc = {
+      querySelector: (sel: string) => (sel === 'dialog[open]' ? ({} as Element) : null),
+    };
+    for (const guardedDoc of [cleanHudDoc, cleanRootDoc, ariaModalDoc, dialogModalDoc]) {
+      expect(
+        shouldToggleSoundMixer({ code: 'Digit4', altKey: true, shiftKey: true }, guardedDoc),
+      ).toBe(false);
+      expect(shouldCloseSoundMixerOnEscape({ code: 'Escape' }, guardedDoc)).toBe(false);
+    }
+
+    // Bare Escape checks: defaultPrevented, repeat, modifiers, IME/229.
+    expect(shouldCloseSoundMixerOnEscape({ code: 'Escape' })).toBe(true);
+    expect(shouldCloseSoundMixerOnEscape({ code: 'Escape', defaultPrevented: true })).toBe(false);
+    expect(shouldCloseSoundMixerOnEscape({ code: 'Escape', repeat: true })).toBe(false);
+    expect(shouldCloseSoundMixerOnEscape({ code: 'Escape', shiftKey: true })).toBe(false);
+    expect(shouldCloseSoundMixerOnEscape({ code: 'Escape', isComposing: true })).toBe(false);
+    expect(shouldCloseSoundMixerOnEscape({ code: 'Escape', keyCode: 229 })).toBe(false);
+
+    // Throwing composedPath / activeElement / classList getters never crash guards.
+    const throwingDoc = {
+      get activeElement() {
+        throw new Error('blocked');
+      },
+      documentElement: {
+        classList: {
+          contains() {
+            throw new Error('blocked');
+          },
+        },
+      },
+    };
     expect(
       shouldToggleSoundMixer(
-        { code: 'Digit4', altKey: true, shiftKey: true },
-        { querySelector: (sel: string) => (sel === '.aw-ui.aw-clean' ? ({} as Element) : null) },
+        {
+          code: 'Digit4',
+          altKey: true,
+          shiftKey: true,
+          composedPath() {
+            throw new Error('blocked');
+          },
+        },
+        throwingDoc,
       ),
-    ).toBe(false);
+    ).toBe(true);
+  });
+
+  it('mounts off top-center .aw-lock-hint, calls preventDefault on capture Escape, skips hidden focus in Clean View, and lets KeyH bubble (#2707)', () => {
+    const storage = makeMemoryStorage();
+    const spec = ringSpecFromName('amber-hollow', { ringClass: 'tuned' }).spec;
+    let cleanView = false;
+    let ariaModal = false;
+    let pillFocused = false;
+    const handlers: { rootKeydown: ((ev: Event) => void) | null } = { rootKeydown: null };
+    const winKeyListeners = new Set<(ev: Event) => void>();
+    const created: Array<{
+      tag: string;
+      id: string;
+      className: string;
+      textContent: string;
+      dataset: Record<string, string>;
+    }> = [];
+
+    const makeNode = (tag: string) => {
+      const node = {
+        tag,
+        id: '',
+        type: '',
+        className: '',
+        textContent: '',
+        hidden: false,
+        htmlFor: '',
+        min: '',
+        max: '',
+        step: '',
+        value: '',
+        dataset: {} as Record<string, string>,
+        children: [] as unknown[],
+        setAttribute() {},
+        appendChild(c: unknown) {
+          this.children.push(c);
+          return c;
+        },
+        focus() {
+          if (this.className === 'aw-sm-pill') pillFocused = true;
+        },
+        addEventListener(type: string, fn: (ev: Event) => void) {
+          if (this.className === 'aw-sm-root' && type === 'keydown') handlers.rootKeydown = fn;
+        },
+        removeEventListener(type: string, fn: (ev: Event) => void) {
+          if (
+            this.className === 'aw-sm-root' &&
+            type === 'keydown' &&
+            handlers.rootKeydown === fn
+          ) {
+            handlers.rootKeydown = null;
+          }
+        },
+        remove() {},
+      };
+      created.push(node);
+      return node;
+    };
+
+    const doc = {
+      head: makeNode('head'),
+      body: makeNode('body'),
+      documentElement: { classList: { contains: (c: string) => cleanView && c === 'aw-clean' } },
+      activeElement: null,
+      createElement: (tag: string) => makeNode(tag),
+      getElementById: (id: string) => created.find((n) => n.id === id) ?? null,
+      querySelector: (sel: string) =>
+        ariaModal && sel === '[aria-modal="true"]:not([hidden])' ? ({} as Element) : null,
+      addEventListener() {},
+      removeEventListener() {},
+      dispatchEvent: () => true,
+    } as unknown as Document;
+
+    const win = {
+      addEventListener(type: string, fn: (ev: Event) => void) {
+        if (type === 'keydown') winKeyListeners.add(fn);
+      },
+      removeEventListener(type: string, fn: (ev: Event) => void) {
+        if (type === 'keydown') winKeyListeners.delete(fn);
+      },
+    } as unknown as Window;
+
+    const ctrl = attachSoundMixer({ spec } as unknown as App, { doc, win, storage });
+    ctrl.setExpanded(true);
+
+    // Style clears top-center .aw-lock-hint (`top: 64px; left: 50%`) and docks right rail (`top: 112px; right: 14px`).
+    const styleEl = created.find((n) => n.tag === 'style');
+    expect(styleEl?.textContent).toContain('top: 112px;');
+    expect(styleEl?.textContent).toContain('right: 14px;');
+    expect(styleEl?.textContent).not.toContain('top: 60px;');
+    expect(styleEl?.textContent).not.toContain('left: 50%;');
+
+    const rootEl = created.find((n) => n.className === 'aw-sm-root');
+    expect(rootEl?.dataset.panel).toBe('sound-mixer');
+
+    const dispatchWinKey = (over: Record<string, unknown>) => {
+      let prevented = false;
+      const ev = {
+        code: '',
+        defaultPrevented: false,
+        repeat: false,
+        isComposing: false,
+        keyCode: 0,
+        altKey: false,
+        shiftKey: false,
+        ctrlKey: false,
+        metaKey: false,
+        preventDefault() {
+          prevented = true;
+          this.defaultPrevented = true;
+        },
+        ...over,
+      };
+      for (const fn of winKeyListeners) fn(ev as unknown as Event);
+      return prevented;
+    };
+
+    // Escape yields to [aria-modal="true"] and Clean View without focusing hidden pill.
+    ariaModal = true;
+    expect(dispatchWinKey({ code: 'Escape' })).toBe(false);
+    expect(ctrl.expanded).toBe(true);
+    ariaModal = false;
+
+    cleanView = true;
+    expect(dispatchWinKey({ code: 'Escape' })).toBe(false);
+    expect(ctrl.expanded).toBe(true);
+    expect(pillFocused).toBe(false);
+    cleanView = false;
+
+    // Plain Escape closes panel, calls preventDefault(), and focuses pill.
+    expect(dispatchWinKey({ code: 'Escape' })).toBe(true);
+    expect(ctrl.expanded).toBe(false);
+    expect(pillFocused).toBe(true);
+
+    // Plain KeyH bubbles through onRootKeyDown (Clean View shortcut stays responsive), while KeyW is stopped.
+    expect(handlers.rootKeydown).not.toBeNull();
+    let stoppedH = false;
+    handlers.rootKeydown?.({
+      code: 'KeyH',
+      stopPropagation() {
+        stoppedH = true;
+      },
+    } as unknown as Event);
+    expect(stoppedH).toBe(false);
+
+    let stoppedW = false;
+    handlers.rootKeydown?.({
+      code: 'KeyW',
+      stopPropagation() {
+        stoppedW = true;
+      },
+    } as unknown as Event);
+    expect(stoppedW).toBe(true);
+
+    ctrl.stop();
   });
 });
