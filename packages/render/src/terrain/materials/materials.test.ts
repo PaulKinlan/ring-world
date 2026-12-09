@@ -739,4 +739,18 @@ describe('surface manifest, KTX 2.0 BC5 decoder, and province packing (#161)', (
     expect(TERRAIN_MATERIAL_WGSL).toContain('min(surfaceMat.distances.w, 520.0)');
     expect(TERRAIN_MATERIAL_WGSL).toContain('let domCutoff = maxTop - 1e-6;');
   });
+
+  it('breaks up close-up organic meadow stipple with zero extra texture taps in terrain-material.wgsl', () => {
+    expect(TERRAIN_MATERIAL_WGSL).toContain(
+      'let isOrganicMeadow = materialId == 2u && !sandOverride;',
+    );
+    expect(TERRAIN_MATERIAL_WGSL).toContain('var flatDetailPos = detailPosM;');
+    expect(TERRAIN_MATERIAL_WGSL).toContain(
+      'let cavFlat = select(2.0, 0.92, isOrganicMeadow) * detailVis;',
+    );
+    expect(TERRAIN_MATERIAL_WGSL).toContain('let meadowHueShift =');
+    // Zero extra textureSampleGrad calls added by the analytical close-up breakup.
+    const gradSamples = TERRAIN_MATERIAL_WGSL.match(/textureSampleGrad\(/g) ?? [];
+    expect(gradSamples.length).toBeLessThanOrEqual(8);
+  });
 });

@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
+import { createTerrainSurfacesPass } from '../surfaces/pass.ts';
+import { SURFACES_FLAG } from './materials/index.ts';
 import { buildTerrainShaderWgsl, TerrainPass, flag as terrainFlag } from './pass.ts';
 
 const cleanups: (() => void)[] = [];
@@ -67,6 +69,9 @@ describe('M1 terrain water glint & wet shoreline transition (#252)', () => {
     expect(wgsl).toContain('waterSpec');
     expect(wgsl).toContain('shadowAt(in.camRelPos, N)');
     expect(wgsl).toContain('evaluateTerrainSurfaceGrad(');
+    // Wet shoreline classification reads pre-wet-rim mat.rgb/mat.a and applies surfWetShore afterward (#2835).
+    expect(wgsl).toContain('classifyTerrainSurfaceId(shoreWater, mat.rgb, mat.a, localN.z)');
+    expect(wgsl).toContain('let surfWetShore =');
   });
 
   it('renders anisotropic water sun sparkle and darkens the 1.5 m wet shoreline margin', async (t) => {
@@ -136,5 +141,81 @@ describe('M1 terrain water glint & wet shoreline transition (#252)', () => {
     const dryLuma = luma(shoreFrame, (row * W + dryX) * 4);
     const wetLuma = luma(shoreFrame, (row * W + wetX) * 4);
     expect(dryLuma).toBeGreaterThan(wetLuma + 8);
+  });
+
+  it('preserves the darkened wet-sand shoreline rim when ?flags=surfaces is active (#2835)', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const ring = debugRing();
+    const rk = computeRingKey(ring);
+
+    let device: GPUDevice | null = null;
+    const terrain = new TerrainPass({
+      initialQuality: 'high',
+      surfaceOptions: {
+        fetchFn: async () => new Response(null, { status: 404 }),
+      },
+    });
+    const surfacesPass = createTerrainSurfacesPass();
+    const view = new FakeView();
+    const W = 128;
+    const H = 72;
+    const r = new Renderer({
+      size: { width: W, height: H },
+      flags: new Set([terrainFlag, SURFACES_FLAG]),
+      quality: 'high',
+      passes: [
+        { id: 'surfaces', module: { flag: SURFACES_FLAG, default: () => surfacesPass } },
+        { id: 'terrain', module: { default: () => terrain, flag: terrainFlag } },
+      ],
+      view,
+      input: null,
+      onDevice: (gpu) => {
+        device = gpu.device;
+      },
+    });
+    r.uniforms.lightFill = (_ring, _view, sunDir, sunColor, light) => {
+      sunDir[0] = 0.94;
+      sunDir[1] = 0;
+      sunDir[2] = 0.3411;
+      sunDir[3] = 1;
+      sunColor[0] = 1;
+      sunColor[1] = 0.92;
+      sunColor[2] = 0.82;
+      sunColor[3] = 0.01;
+      light.fill(0);
+    };
+    cleanups.push(() => r.destroy());
+    await r.start();
+    r.setRing(ring);
+    await waitFor(() => r.stats.passes.includes('terrain') && r.stats.passes.includes('surfaces'));
+
+    for (let ts = -2; ts <= 2; ts++) {
+      for (let tu = -1; tu <= 1; tu++) {
+        terrain.preloadTile(makeBeachTile(rk, ts, tu, 64));
+      }
+    }
+
+    if (!device) throw new Error('device unavailable');
+    const gpuDevice = device as GPUDevice;
+    gpuDevice.pushErrorScope('validation');
+    // yaw = 0 faces +s (up-screen = +s dry upland sand, down-screen = -s toward shoreline s = 18 m).
+    view.set({ ts0: 0, s: 22, u: 0, h: 12, yaw: 0, pitch: -1.35, fovRad: 1.1 }, true);
+    const shoreFrame = (await captureFrame(r)).rgba;
+    await gpuDevice.queue.onSubmittedWorkDone();
+    expect(await gpuDevice.popErrorScope()).toBeNull();
+
+    const bandMeanLuma = (y: number) => {
+      let sum = 0;
+      let count = 0;
+      for (let x = 24; x < W - 24; x++) {
+        sum += luma(shoreFrame, (y * W + x) * 4);
+        count++;
+      }
+      return sum / count;
+    };
+    // Dry upland sand (+s, top of frame, h ~ 4 m) vs wet shoreline rim (near s = 19 m, h ~ 0.35 m).
+    const dryLuma = bandMeanLuma(Math.floor(H * 0.18));
+    const wetLuma = bandMeanLuma(Math.floor(H * 0.78));
+    expect(dryLuma).toBeGreaterThan(wetLuma + 15);
   });
 });
