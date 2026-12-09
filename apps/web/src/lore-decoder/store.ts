@@ -29,7 +29,7 @@ export function emptyLoreProgress(ringKey: string): LoreProgressRecord {
 
 export function sanitizeLoreProgress(raw: unknown, ringKey: string): LoreProgressRecord {
   const safeKey = typeof ringKey === 'string' ? ringKey : '';
-  if (!raw || typeof raw !== 'object') return emptyLoreProgress(safeKey);
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return emptyLoreProgress(safeKey);
   const rec = raw as Record<string, unknown>;
   if (rec.version !== 1) return emptyLoreProgress(safeKey);
 
@@ -87,7 +87,14 @@ export function createMemoryLoreStore(): LoreDecoderStore {
         : emptyLoreProgress(safeKey);
     },
     save(record) {
-      if (!record || typeof record !== 'object' || typeof record.ringKey !== 'string') return;
+      if (
+        !record ||
+        typeof record !== 'object' ||
+        Array.isArray(record) ||
+        typeof record.ringKey !== 'string'
+      ) {
+        return;
+      }
       byKey.set(record.ringKey, sanitizeLoreProgress(record, record.ringKey));
     },
   };
@@ -108,18 +115,28 @@ export function createBrowserLoreStore(storage?: Storage | null): LoreDecoderSto
 
   return {
     load(ringKey) {
+      const safeKey = typeof ringKey === 'string' ? ringKey : '';
       try {
-        const raw = backing?.getItem(`${STORAGE_PREFIX}${ringKey}`);
-        if (!raw) return mem.load(ringKey);
-        return sanitizeLoreProgress(JSON.parse(raw), ringKey);
+        const raw = backing?.getItem(`${STORAGE_PREFIX}${safeKey}`);
+        if (!raw) return mem.load(safeKey);
+        return sanitizeLoreProgress(JSON.parse(raw), safeKey);
       } catch {
-        return mem.load(ringKey);
+        return mem.load(safeKey);
       }
     },
     save(record) {
-      mem.save(record);
+      if (
+        !record ||
+        typeof record !== 'object' ||
+        Array.isArray(record) ||
+        typeof record.ringKey !== 'string'
+      ) {
+        return;
+      }
+      const clean = sanitizeLoreProgress(record, record.ringKey);
+      mem.save(clean);
       try {
-        backing?.setItem(`${STORAGE_PREFIX}${record.ringKey}`, JSON.stringify(record));
+        backing?.setItem(`${STORAGE_PREFIX}${clean.ringKey}`, JSON.stringify(clean));
       } catch {
         // Ignore quota / private mode failures cleanly.
       }

@@ -41,7 +41,7 @@ const takesMarkings = (pass: RenderPass): pass is RenderPass & MarkingsPassTaker
 
 /** Type guard for the private pre/post-init world-markings MessagePort handoff message. */
 export function isWorldMarkingsPortMessage(value: unknown): value is WorldMarkingsPortMessage {
-  if (typeof value !== 'object' || value === null) return false;
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
   const rec = value as Record<string, unknown>;
   if (rec.__arcwardWorldMarkingsPort !== true) return false;
   const port = rec.port;
@@ -121,9 +121,10 @@ export function attachWorldMarkingsRenderBridge(
   };
 
   const onPortMessage = (ev: MessageEvent): void => {
-    const data = ev.data as Partial<WorldMarkingsPortPayload> | null | undefined;
-    if (!data || typeof data !== 'object') return;
+    const data = ev?.data as Partial<WorldMarkingsPortPayload> | null | undefined;
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return;
     if (data.type === 'clear') {
+      if (data.ringKey !== undefined && typeof data.ringKey !== 'string') return;
       if (data.ringKey === undefined || latestBatch?.ringKey === data.ringKey) {
         latestBatch = null;
       }
@@ -147,7 +148,11 @@ export function attachWorldMarkingsRenderBridge(
   const bindPort = (port: MessagePort): void => {
     if (activePort === port) return;
     if (activePort) {
-      activePort.removeEventListener('message', onPortMessage);
+      try {
+        activePort.removeEventListener('message', onPortMessage);
+      } catch {
+        // Ignore removeEventListener errors on detached ports.
+      }
       try {
         activePort.close();
       } catch {
@@ -156,11 +161,15 @@ export function attachWorldMarkingsRenderBridge(
     }
     activePort = port;
     port.addEventListener('message', onPortMessage);
-    port.start?.();
+    try {
+      port.start?.();
+    } catch {
+      // Ignore start() errors on custom/stub MessagePorts.
+    }
   };
 
   const safeRingKey = (spec: RingSpec | null | undefined): RingKey | null => {
-    if (!spec) return null;
+    if (!spec || typeof spec !== 'object') return null;
     try {
       return ringKey(spec);
     } catch {
@@ -169,7 +178,7 @@ export function attachWorldMarkingsRenderBridge(
   };
 
   scope.addEventListener('message', (ev: MessageEvent) => {
-    if (!isWorldMarkingsPortMessage(ev.data)) return;
+    if (!ev || !isWorldMarkingsPortMessage(ev.data)) return;
     bindPort(ev.data.port);
   });
 
@@ -188,7 +197,7 @@ export function attachWorldMarkingsRenderBridge(
     },
     onPasses(passes: readonly RenderPass[], ring: RingSpec) {
       activeRingKey = safeRingKey(ring);
-      takers = passes.filter(takesMarkings);
+      takers = Array.isArray(passes) ? passes.filter(takesMarkings) : [];
       replayActive();
       baseHooks.onPasses?.(passes, ring);
     },

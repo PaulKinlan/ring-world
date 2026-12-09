@@ -96,15 +96,30 @@ export interface AttachWorldMarkingsOptions extends WorldMarkingStoreOptions {
  * has focus, modifier/repeat keys are held, or clean-view mode (`.aw-clean`) is active.
  */
 export function shouldIgnoreMarkingsHotkey(e: KeyboardEvent, doc: Document): boolean {
-  if (e.defaultPrevented || e.repeat) return true;
+  if (!e || !doc) return true;
+  if (e.isComposing || e.defaultPrevented || e.repeat) return true;
   if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return true;
-  if (isEditableKeyTarget(e.target) || isEditableKeyTarget(doc.activeElement)) return true;
-  if (hasOpenModalDialog(doc)) return true;
+  const composedFirst = typeof e.composedPath === 'function' ? e.composedPath()[0] : null;
   if (
-    doc.documentElement.classList.contains('aw-clean') ||
-    doc.querySelector('.aw-ui.aw-clean') !== null
+    isEditableKeyTarget(e.target) ||
+    isEditableKeyTarget(composedFirst) ||
+    isEditableKeyTarget(doc.activeElement)
   ) {
     return true;
+  }
+  if (hasOpenModalDialog(doc)) return true;
+  if (doc.documentElement?.classList?.contains('aw-clean')) return true;
+  if (typeof doc.querySelector === 'function') {
+    try {
+      if (
+        doc.querySelector('.aw-ui.aw-clean') !== null ||
+        doc.querySelector('[aria-modal="true"]:not([hidden])') !== null
+      ) {
+        return true;
+      }
+    } catch {
+      // Ignore querySelector failures on minimal stub documents.
+    }
   }
   return false;
 }
@@ -232,23 +247,31 @@ export function attachWorldMarkings(
     readonly yaw: number;
     readonly pitch: number;
   } | null => {
-    const live = app.readLiveView();
-    if (
-      live &&
-      isFinitePos(live.pos) &&
-      Number.isFinite(live.look[0]) &&
-      Number.isFinite(live.look[1])
-    ) {
-      return { pos: live.pos, yaw: live.look[0], pitch: live.look[1] };
+    try {
+      const live = app.readLiveView();
+      if (
+        live &&
+        isFinitePos(live.pos) &&
+        Number.isFinite(live.look[0]) &&
+        Number.isFinite(live.look[1])
+      ) {
+        return { pos: live.pos, yaw: live.look[0], pitch: live.look[1] };
+      }
+    } catch {
+      // Ignore transient view-read errors.
     }
-    const snap = app.readCurrentView?.();
-    if (
-      snap &&
-      isFinitePos(snap.pos) &&
-      Number.isFinite(snap.look[0]) &&
-      Number.isFinite(snap.look[1])
-    ) {
-      return { pos: snap.pos, yaw: snap.look[0], pitch: snap.look[1] };
+    try {
+      const snap = app.readCurrentView?.();
+      if (
+        snap &&
+        isFinitePos(snap.pos) &&
+        Number.isFinite(snap.look[0]) &&
+        Number.isFinite(snap.look[1])
+      ) {
+        return { pos: snap.pos, yaw: snap.look[0], pitch: snap.look[1] };
+      }
+    } catch {
+      // Ignore transient view-read errors.
     }
     if (lastViewPos) {
       return { pos: lastViewPos, yaw: lastLook[0], pitch: lastLook[1] };
@@ -283,16 +306,23 @@ export function attachWorldMarkings(
     renderSender.send(activeRingKey, nearby.map(toRenderItem));
   };
 
+  const dispatchPanelEvent = (detail: WorldMarkingsPanelDetail): void => {
+    if (!doc || typeof CustomEvent !== 'function') return;
+    try {
+      doc.dispatchEvent(
+        new CustomEvent<WorldMarkingsPanelDetail>(WORLD_MARKINGS_EVENT, { detail }),
+      );
+    } catch {
+      // Isolate DOM listener errors from world-markings controller state.
+    }
+  };
+
   const publish = (extra?: { readonly toggleDialogNonce?: number }): void => {
     if (stopped || !doc) return;
     const spec = activeSpec;
     const currentLog = log;
     if (!spec || !currentLog) {
-      doc.dispatchEvent(
-        new CustomEvent<WorldMarkingsPanelDetail>(WORLD_MARKINGS_EVENT, {
-          detail: { active: false },
-        }),
-      );
+      dispatchPanelEvent({ active: false });
       return;
     }
 
@@ -320,7 +350,7 @@ export function attachWorldMarkings(
         ? { toggleDialogNonce: extra.toggleDialogNonce }
         : {}),
     };
-    doc.dispatchEvent(new CustomEvent<WorldMarkingsPanelDetail>(WORLD_MARKINGS_EVENT, { detail }));
+    dispatchPanelEvent(detail);
   };
 
   const loadRing = async (spec: RingSpec): Promise<void> => {
@@ -433,9 +463,9 @@ export function attachWorldMarkings(
   });
 
   const onAction = (evt: Event): void => {
-    if (stopped) return;
+    if (stopped || !evt || typeof evt !== 'object') return;
     const detail = (evt as CustomEvent<WorldMarkingsActionDetail | undefined>).detail;
-    if (!detail) return;
+    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
 
     if (detail.type === 'ready') {
       // Replay latest state when `@arcward/ui` finishes lazy mounting after flag boot (#959).
@@ -619,13 +649,13 @@ export function attachWorldMarkings(
 
   const toggleKit = (): void => {
     if (stopped) return;
-    app.exitPointerLock();
+    app.exitPointerLock?.();
     toggleNonce++;
     publish({ toggleDialogNonce: toggleNonce });
   };
 
   const onKeyDown = (e: KeyboardEvent): void => {
-    if (stopped || e.code !== 'KeyX') return;
+    if (stopped || !doc || e.code !== 'KeyX') return;
     if (shouldIgnoreMarkingsHotkey(e, doc)) return;
     e.preventDefault();
     toggleKit();
@@ -726,6 +756,12 @@ export function attachWorldMarkings(
       } else {
         void store.flush();
       }
+      log = null;
+      cachedCtx = null;
+      cachedCtxSpec = undefined;
+      spawnAnchor = null;
+      lastViewPos = null;
+      lastSyncedPos = null;
     },
   };
 }

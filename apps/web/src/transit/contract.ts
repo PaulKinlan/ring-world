@@ -70,24 +70,36 @@ export const MIN_COMPRESSED_RIDE_S = 8;
 export const MAX_COMPRESSED_RIDE_S = 22;
 
 function clampNum(v: number, lo: number, hi: number): number {
-  return Math.max(lo, Math.min(hi, v));
+  if (typeof v !== 'number' || !Number.isFinite(v)) return lo;
+  const clamped = Math.max(lo, Math.min(hi, v));
+  return clamped === 0 ? 0 : clamped;
 }
 
 /** Formats a deterministic human-readable name for a ring transit station. */
 export function formatStationName(spec: RingSpec, station: TransitStation): string {
-  const sKm = Math.round(
-    ((station.surfacePos.ts0 * 64 + station.surfacePos.s) / 1000) % (spec.circumferenceM / 1000),
-  );
-  const tag = (Math.abs(station.nameSeed) >>> 0)
-    .toString(36)
-    .toUpperCase()
-    .slice(0, 3)
-    .padStart(2, '0');
-  if (station.kind === 'rim-terminal') {
-    const side = station.surfacePos.u >= 0 ? 'North Rim' : 'South Rim';
+  const circKm =
+    spec &&
+    typeof spec.circumferenceM === 'number' &&
+    Number.isFinite(spec.circumferenceM) &&
+    spec.circumferenceM > 0
+      ? spec.circumferenceM / 1000
+      : 0;
+  const ts0 = Number.isFinite(station?.surfacePos?.ts0) ? station.surfacePos.ts0 : 0;
+  const s = Number.isFinite(station?.surfacePos?.s) ? station.surfacePos.s : 0;
+  const rawKm = circKm > 0 ? ((ts0 * 64 + s) / 1000) % circKm : 0;
+  const wrappedKm = circKm > 0 ? ((rawKm % circKm) + circKm) % circKm : 0;
+  const roundedKm = Math.round(wrappedKm);
+  const sKm = roundedKm === 0 ? 0 : roundedKm;
+  const seedVal =
+    typeof station?.nameSeed === 'number' && Number.isFinite(station.nameSeed)
+      ? station.nameSeed
+      : 0;
+  const tag = (Math.abs(seedVal) >>> 0).toString(36).toUpperCase().slice(0, 3).padStart(2, '0');
+  if (station?.kind === 'rim-terminal') {
+    const side = (station.surfacePos?.u ?? 0) >= 0 ? 'North Rim' : 'South Rim';
     return `${side} Terminal ${tag} (${sKm} km)`;
   }
-  if (station.kind === 'buried-undercroft') {
+  if (station?.kind === 'buried-undercroft') {
     return `Undercroft Vault ${tag} (${sKm} km)`;
   }
   return `Surface Hub ${tag} (${sKm} km)`;
@@ -99,8 +111,17 @@ export function computeTransitDirection(
   fromPos: Readonly<RingPos>,
   toPos: Readonly<RingPos>,
 ): UiTransitDirection {
+  if (
+    !spec ||
+    !fromPos ||
+    !toPos ||
+    !Number.isFinite(spec.circumferenceM) ||
+    spec.circumferenceM <= 0
+  ) {
+    return 'spinward';
+  }
   const ds = deltaPosS(fromPos, toPos, spec.circumferenceM);
-  return ds >= 0 ? 'spinward' : 'antispin';
+  return !Number.isFinite(ds) || ds >= 0 ? 'spinward' : 'antispin';
 }
 
 /** Maps UI direction string to `@arcward/sim` `TransitRideDirection`. */
@@ -110,8 +131,8 @@ export function toSimDirection(dir: UiTransitDirection): SimTransitRideDirection
 
 /** Computes compressed UI ride duration within the designed `[8 s, 22 s]` range. */
 export function normalizeCompressedRideS(route: Pick<TransitRoute, 'compressedRideS'>): number {
-  const raw = route.compressedRideS;
-  if (!Number.isFinite(raw) || raw <= 0) return MIN_COMPRESSED_RIDE_S;
+  const raw = route?.compressedRideS;
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) return MIN_COMPRESSED_RIDE_S;
   return clampNum(raw, MIN_COMPRESSED_RIDE_S, MAX_COMPRESSED_RIDE_S);
 }
 
@@ -120,14 +141,16 @@ export function resolveEffectiveSegmentStates(
   route: Pick<TransitRoute, 'hops'>,
   repairedKeys: ReadonlySet<string>,
 ): readonly UiTransitSegmentState[] {
+  if (!route || !Array.isArray(route.hops)) return [];
   return route.hops.map((hop) => {
     if (hop.state === 'intact') return 'intact';
-    return repairedKeys.has(transitSegmentKey(hop.fromId, hop.toId)) ? 'intact' : hop.state;
+    return repairedKeys?.has?.(transitSegmentKey(hop.fromId, hop.toId)) ? 'intact' : hop.state;
   });
 }
 
 /** Summarizes worst segment state across a route (`broken > degraded > intact`). */
 export function worstSegmentState(states: readonly UiTransitSegmentState[]): UiTransitSegmentState {
+  if (!Array.isArray(states)) return 'intact';
   let hasDegraded = false;
   for (const s of states) {
     if (s === 'broken') return 'broken';
@@ -152,8 +175,9 @@ export function computeTransitRidePhase(
 
 /** Returns the number of repeating day/night shadow bands along the ring (`0` if non-periodic). */
 export function shadowBandCountForSpec(spec: RingSpec): number {
-  if (spec.light.kind === 'squares') {
-    return Math.max(0, spec.light.plates.count);
+  if (spec?.light?.kind === 'squares') {
+    const count = spec.light.plates?.count;
+    return typeof count === 'number' && Number.isFinite(count) ? Math.max(0, count) : 0;
   }
   return 1;
 }

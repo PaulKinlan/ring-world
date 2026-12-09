@@ -140,7 +140,7 @@ const takesLoreInscriptions = (pass: RenderPass): pass is RenderPass & LoreInscr
 export function isLoreInscriptionsPortMessage(
   value: unknown,
 ): value is LoreInscriptionsPortMessage {
-  if (typeof value !== 'object' || value === null) return false;
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
   const rec = value as Record<string, unknown>;
   if (rec[LORE_INSCRIPTIONS_PORT_FLAG] !== true) return false;
   const port = rec.port;
@@ -239,9 +239,10 @@ export function attachLoreInscriptionsRenderBridge(
   };
 
   const onPortMessage = (ev: MessageEvent): void => {
-    const data = ev.data as Partial<LoreInscriptionsPortPayload> | null | undefined;
-    if (!data || typeof data !== 'object') return;
+    const data = ev?.data as Partial<LoreInscriptionsPortPayload> | null | undefined;
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return;
     if (data.type === 'clear') {
+      if (data.ringKey !== undefined && typeof data.ringKey !== 'string') return;
       if (data.ringKey === undefined || latestState?.ringKey === data.ringKey) {
         latestState = null;
       }

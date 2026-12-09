@@ -175,4 +175,25 @@ describe('apps/web/world-markings/render-bridge', () => {
     sender.close();
     ch.port2.close();
   });
+
+  it('rejects array payloads cleanly in isWorldMarkingsPortMessage and message handler', async () => {
+    expect(isWorldMarkingsPortMessage([])).toBe(false);
+    const scope = new EventTarget();
+    const hooks = attachWorldMarkingsRenderBridge(scope as unknown as WorkerScope);
+    const ch = new MessageChannel();
+    const pass = makeFakePass();
+    const spec = ringSpecFromName('amber-reach', { ringClass: 'ringlet' }).spec;
+    hooks.onPasses?.([pass], spec);
+    scope.dispatchEvent(
+      new MessageEvent('message', {
+        data: { __arcwardWorldMarkingsPort: true, port: ch.port2 },
+      }),
+    );
+    pass.batches.length = 0;
+    ch.port1.postMessage([]);
+    await flushPort();
+    expect(pass.batches).toEqual([]);
+    ch.port1.close();
+    ch.port2.close();
+  });
 });
