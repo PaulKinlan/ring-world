@@ -9,6 +9,7 @@ export * from './clock/public.ts';
 export * from './core/public.ts';
 export * from './craft/chord/public.ts';
 export * from './craft/public.ts';
+export * from './cylinder-physics/public.ts';
 export * from './digging/public.ts';
 export * from './echo-stones/public.ts';
 export * from './ecology/public.ts';
