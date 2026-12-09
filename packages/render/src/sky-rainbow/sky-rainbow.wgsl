@@ -1,0 +1,161 @@
+// Physical 42-degree primary & 51-degree secondary double rainbow with supernumerary
+// interference fringes & Alexander's dark band contrast (`?flags=sky-rainbow`, order 351).
+// Prepended by `pass.ts` with f16/f32 type aliases (`srf16`, `srvec3`).
+//
+// Design invariants:
+// - Reversed-Z depth-attenuated via `textureLoad(depthTex)`: near foreground (< 120 m) emits
+//   exact 0 radiance, distant rain-curtain valleys (120..420 m) transition smoothly, and open
+//   sky (depth <= 1e-6) receives full luminous dispersion.
+// - Left-handed Arcward camera basis matching `frame/camera.ts` (`camRight = (-sin(yaw), cos(yaw), 0)`).
+// - Zero exponential power calls, zero screen-space derivatives, WCAG-calm HDR cap (<= 0.28),
+//   and exact 0-byte `reducedMotion` freeze.
+
+struct SkyRainbowUniforms {
+  // xyz: camera forward unit vector, w: tan(fovY / 2)
+  camForward: vec4<f32>,
+  // xyz: camera right unit vector (left-handed: (-sin(yaw), cos(yaw), 0)), w: viewport aspect ratio
+  camRight: vec4<f32>,
+  // xyz: camera up unit vector, w: animTimeS (strictly 0 when reducedMotion)
+  camUp: vec4<f32>,
+  // xyz: unit anti-solar direction (-sunDir), w: rainbowStrength [0, 1]
+  antiSunAndStrength: vec4<f32>,
+  // xyz: star/sun tint RGB, w: WCAG-calm max HDR cap (<= 0.28)
+  sunTint: vec4<f32>,
+  // x: nearM (0.05), y: minForegroundDistM (120.0), z: sunElevRad, w: motionScale (0 or 1)
+  depthParams: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> sr: SkyRainbowUniforms;
+@group(0) @binding(1) var depthTex: texture_depth_2d;
+
+struct VOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) ndc: vec2<f32>,
+};
+
+const SR_RAD_TO_DEG: f32 = 57.29577951308232;
+// cos(55.5 deg) ~ 0.5664: early-out skipping rays outside the secondary bow + outer veil.
+const SR_OUTER_COS_MIN: f32 = 0.5664;
+
+@vertex
+fn vs(@builtin(vertex_index) vid: u32) -> VOut {
+  let x = select(-1.0, 3.0, vid == 1u);
+  let y = select(-1.0, 3.0, vid == 2u);
+  var out: VOut;
+  out.pos = vec4<f32>(x, y, 0.0, 1.0);
+  out.ndc = vec2<f32>(x, y);
+  return out;
+}
+
+fn srGauss(thetaDeg: f32, centerDeg: f32, sigmaDeg: f32) -> f32 {
+  let d = (thetaDeg - centerDeg) / sigmaDeg;
+  return exp(-0.5 * d * d);
+}
+
+@fragment
+fn fs(in: VOut) -> @location(0) vec4<f32> {
+  let dims = vec2<i32>(textureDimensions(depthTex, 0));
+  if (dims.x <= 0 || dims.y <= 0) {
+    return vec4<f32>(0.0);
+  }
+  let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), dims - vec2<i32>(1));
+  let sceneDepth = textureLoad(depthTex, px, 0);
+
+  // Reversed-Z infinite perspective: depth <= 1e-6 is open sky (full optical path), while
+  // near foreground geometry (< 120 m) strictly occludes the distant rain curtain.
+  var depthVis: f32 = 1.0;
+  if (sceneDepth > 1e-6) {
+    let linearDist = sr.depthParams.x / sceneDepth;
+    let minDist = sr.depthParams.y;
+    if (linearDist <= minDist) {
+      return vec4<f32>(0.0);
+    }
+    depthVis = smoothstep(minDist, minDist + 300.0, linearDist);
+  }
+
+  let tanHalf = sr.camForward.w;
+  let aspect = sr.camRight.w;
+  let rawDir = sr.camForward.xyz
+    + sr.camRight.xyz * (in.ndc.x * aspect * tanHalf)
+    + sr.camUp.xyz * (in.ndc.y * tanHalf);
+  let len2 = dot(rawDir, rawDir);
+  if (len2 <= 1e-8) {
+    return vec4<f32>(0.0);
+  }
+  let rd = rawDir * inverseSqrt(len2);
+
+  // Full bow above the horizon, tapering smoothly into distant misty valleys below horizontal.
+  let horizonVis = smoothstep(-0.30, -0.02, rd.z);
+  if (horizonVis <= 0.002) {
+    return vec4<f32>(0.0);
+  }
+
+  let antiSun = sr.antiSunAndStrength.xyz;
+  let cosAnti = clamp(dot(rd, antiSun), -1.0, 1.0);
+  if (cosAnti < SR_OUTER_COS_MIN) {
+    return vec4<f32>(0.0);
+  }
+
+  let thetaDeg = acos(cosAnti) * SR_RAD_TO_DEG;
+
+  // Drift is strictly 0 when reducedMotion is active (exact 0-byte freeze across time).
+  let drift = sr.camUp.w * sr.depthParams.w;
+
+  // 1. Primary 42-deg bow (40.5..42.4 deg): Violet/Blue inner -> Green -> Yellow -> Red outer.
+  let pRed = srGauss(thetaDeg, 42.18, 0.44);
+  let pGreen = srGauss(thetaDeg, 41.42, 0.42);
+  let pBlue = srGauss(thetaDeg, 40.72, 0.40);
+  let pViolet = srGauss(thetaDeg, 40.32, 0.30);
+  let primaryRgb = srvec3(
+    srf16(pRed * 1.18 + pViolet * 0.34),
+    srf16(pGreen * 1.02),
+    srf16(pBlue * 1.14 + pViolet * 0.52),
+  ) * srf16(0.245);
+
+  // 2. Supernumerary Airy interference fringes just inside the violet edge (38.0..40.3 deg).
+  let supDelta = max(40.25 - thetaDeg, 0.0);
+  let supMask = smoothstep(37.6, 38.6, thetaDeg) * (1.0 - smoothstep(40.05, 40.55, thetaDeg));
+  let supNorm = supDelta / 0.95;
+  let supDecay = exp(-0.5 * supNorm * supNorm);
+  let supPhase = supDelta * 9.8 + drift * 0.35;
+  let supWave = 0.5 + 0.5 * cos(supPhase);
+  let supAlt = 0.5 + 0.5 * sin(supPhase);
+  let superRgb = srvec3(
+    srf16(0.55 + 0.45 * supAlt),
+    srf16(0.95 * supWave),
+    srf16(0.75 + 0.25 * supAlt),
+  ) * srf16(supMask * supDecay * 0.042);
+
+  // 3. Inner bright disc (< 40.5 deg) & faint outer veil (> 53 deg) leaving a crisp
+  //    zero-emission valley across Alexander's dark band (42.8..49.8 deg).
+  let innerBright = (1.0 - smoothstep(39.6, 42.1, thetaDeg))
+    * smoothstep(24.0, 38.5, thetaDeg)
+    * 0.032;
+  let outerVeil = smoothstep(52.0, 54.0, thetaDeg)
+    * (1.0 - smoothstep(54.2, 55.4, thetaDeg))
+    * 0.012;
+  let veilRgb = srvec3(srf16(innerBright + outerVeil));
+
+  // 4. Secondary 51-deg inverted bow (50.2..53.1 deg): Red INNER -> Green -> Blue/Violet OUTER.
+  let sRed = srGauss(thetaDeg, 50.62, 0.60);
+  let sGreen = srGauss(thetaDeg, 51.58, 0.58);
+  let sBlue = srGauss(thetaDeg, 52.52, 0.56);
+  let sViolet = srGauss(thetaDeg, 52.95, 0.42);
+  let secondaryRgb = srvec3(
+    srf16(sRed * 1.15 + sViolet * 0.30),
+    srf16(sGreen * 0.98),
+    srf16(sBlue * 1.10 + sViolet * 0.48),
+  ) * srf16(0.095);
+
+  // Subtle vertical rain-curtain shimmer across azimuth (frozen at drift = 0 under reducedMotion).
+  let curtain = 0.90
+    + 0.06 * sin(rd.x * 17.0 - rd.y * 11.0 + drift * 0.4)
+    + 0.04 * cos(rd.y * 23.0 + rd.x * 13.0 - drift * 0.28);
+
+  let scale = srf16(sr.antiSunAndStrength.w * depthVis * horizonVis * curtain);
+  let tint = srvec3(srf16(sr.sunTint.r), srf16(sr.sunTint.g), srf16(sr.sunTint.b));
+  let rawRgb = (primaryRgb + superRgb + veilRgb + secondaryRgb) * tint * scale;
+  let capped = min(rawRgb, srvec3(srf16(sr.sunTint.w)));
+
+  return vec4<f32>(vec3<f32>(capped), 0.0);
+}
