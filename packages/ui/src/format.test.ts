@@ -111,4 +111,21 @@ describe('speed slider', () => {
     expect(scaleToSlider(-10)).toBe(0);
     expect(scaleToSlider(Number.POSITIVE_INFINITY)).toBe(0);
   });
+
+  it('eliminates -0, tiny negative rounding -0.00, and exponent artifacts across extreme inputs', () => {
+    expect(formatLength(-0)).toBe('0 m');
+    expect(formatLength(-5e-324)).not.toBe('-0 m');
+    expect(formatDuration(-0)).toBe('0 s');
+    expect(formatDuration(-5e-324)).not.toBe('-0 s');
+    expect(formatGravity(-0.001)).toBe('0 g');
+    expect(formatGravity(-0)).toBe('0 g');
+    expect(formatScale(-0)).toBe('paused');
+    expect(formatMs(-0)).toBe('0.00 ms');
+    expect(formatMs(-0.001)).toBe('0.00 ms');
+    expect(formatMs(-50)).toBe('-50.0 ms');
+    expect(formatMs(Number.NEGATIVE_INFINITY)).toBe('—');
+    expect(formatBytes(-0)).toBe('0.0 MB');
+    expect(formatBytes(1e22)).not.toContain('e+');
+    expect(formatGravity(1e25)).not.toContain('e+');
+  });
 });

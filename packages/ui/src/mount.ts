@@ -44,17 +44,85 @@ export function discoverPanels(): Panel[] {
     .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
 }
 
+const TYPING_ROLES = new Set(['textbox', 'searchbox', 'combobox']);
+const NON_TYPING_INPUTS = new Set(['range', 'button', 'checkbox', 'radio', 'submit', 'reset']);
+
+interface ElementLike {
+  isContentEditable?: unknown;
+  tagName?: unknown;
+  type?: unknown;
+  hidden?: unknown;
+  disabled?: unknown;
+  blur?: unknown;
+  getAttribute?(name: string): unknown;
+  closest?(selector: string): Element | null;
+}
+
+function eventTarget(e: Event): EventTarget | null {
+  if (typeof e.composedPath === 'function') {
+    const path = e.composedPath();
+    if (Array.isArray(path) && path.length > 0) return path[0] ?? e.target ?? null;
+  }
+  return e.target ?? null;
+}
+
+function isHtmlEl(v: unknown): v is HTMLElement {
+  if (!v || typeof v !== 'object') return false;
+  if (typeof HTMLElement !== 'undefined') return v instanceof HTMLElement;
+  return typeof (v as ElementLike).blur === 'function';
+}
+
+function hostContains(host: HTMLElement, el: EventTarget | null): boolean {
+  if (!el || typeof host.contains !== 'function') return false;
+  if (el === host) return true;
+  if (typeof Node !== 'undefined') return el instanceof Node && host.contains(el);
+  return typeof el === 'object' && host.contains(el as Node);
+}
+
+function hasModal(doc: Document, includeSheet: boolean): boolean {
+  if (typeof doc.querySelector !== 'function') return false;
+  const selector = includeSheet
+    ? 'dialog[open], [aria-modal="true"]'
+    : 'dialog[open]:not(.aw-sheet), [aria-modal="true"]:not(.aw-sheet)';
+  return doc.querySelector(selector) !== null;
+}
+
 function isTypingTarget(target: EventTarget | null): boolean {
-  const t = target as HTMLElement | null;
-  if (!t) return false;
-  if (t.isContentEditable) return true;
-  const tag = t.tagName;
+  if (!target || typeof target !== 'object') return false;
+  const t = target as ElementLike;
+  if (t.isContentEditable === true) return true;
+  const tag = typeof t.tagName === 'string' ? t.tagName.toUpperCase() : '';
   if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
   if (tag === 'INPUT') {
-    const type = (t as HTMLInputElement).type;
-    return type !== 'range' && type !== 'button' && type !== 'checkbox' && type !== 'radio';
+    const type = typeof t.type === 'string' ? t.type.toLowerCase() : '';
+    return !NON_TYPING_INPUTS.has(type);
+  }
+  if (typeof t.getAttribute === 'function') {
+    const ce = t.getAttribute('contenteditable');
+    if (typeof ce === 'string') {
+      const norm = ce.trim().toLowerCase();
+      if (norm === '' || norm === 'true' || norm === 'plaintext-only') return true;
+    }
+    const role = t.getAttribute('role');
+    if (typeof role === 'string' && TYPING_ROLES.has(role.trim().toLowerCase())) return true;
   }
   return false;
+}
+
+function appendChildren(parent: HTMLElement, ...children: Node[]): void {
+  if (typeof parent.append === 'function') {
+    parent.append(...children);
+  } else if (typeof parent.appendChild === 'function') {
+    for (const child of children) parent.appendChild(child);
+  }
+}
+
+function safeRun(fn: () => void, report = false): void {
+  try {
+    fn();
+  } catch (err) {
+    if (report) obs.error(err);
+  }
 }
 
 function presetHotkeyIndex(e: KeyboardEvent): number {
@@ -76,11 +144,12 @@ function searchHasFlag(search: string, name: string): boolean {
 }
 
 function isVisibleControl(el: HTMLElement): boolean {
-  if (el.hidden || el.closest('[hidden]')) return false;
+  if (el.hidden || el.closest?.('[hidden]')) return false;
   return !(el as HTMLButtonElement | HTMLInputElement | HTMLSelectElement).disabled;
 }
 
 function firstFocusable(container: ParentNode, selector: string): HTMLElement | null {
+  if (typeof container?.querySelectorAll !== 'function') return null;
   for (const el of container.querySelectorAll<HTMLElement>(selector)) {
     if (isVisibleControl(el)) return el;
   }
@@ -101,7 +170,13 @@ export interface MountOptions {
 
 /** Mounts the overlay into `root` (normally a full-window element over the canvas). */
 export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {}): UiHandle {
-  const doc = root.ownerDocument;
+  if (!root || typeof root !== 'object') {
+    throw new TypeError('mountUi: root element is required');
+  }
+  const doc = root.ownerDocument ?? (typeof document !== 'undefined' ? document : undefined);
+  if (!doc || typeof doc.createElement !== 'function') {
+    throw new TypeError('mountUi: ownerDocument with createElement is required');
+  }
   const updateHist = obs.hist(UI_UPDATE_METRIC);
   const initialDatasetLuminance = parseDatasetLuminance(
     doc.documentElement?.dataset?.[SCENE_LUMINANCE_DATASET_KEY],
@@ -118,13 +193,13 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
   host.className = 'aw-ui';
   const style = doc.createElement('style');
   style.textContent = UI_CSS;
-  host.append(style);
+  appendChildren(host, style);
   const areas = new Map<PanelArea, HTMLElement>();
   for (const a of AREAS) {
     const el = doc.createElement('div');
     el.className = `aw-area aw-${a}`;
     areas.set(a, el);
-    host.append(el);
+    appendChildren(host, el);
   }
   const restoreBtn = doc.createElement('button');
   restoreBtn.type = 'button';
@@ -137,8 +212,8 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
   const restoreKey = doc.createElement('kbd');
   restoreKey.setAttribute('aria-hidden', 'true');
   restoreKey.textContent = 'H';
-  restoreBtn.append(restoreLabel, restoreKey);
-  host.append(restoreBtn);
+  appendChildren(restoreBtn, restoreLabel, restoreKey);
+  appendChildren(host, restoreBtn);
 
   const suppressLockHint =
     api.showLockHint === false ||
@@ -148,25 +223,25 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
   lockHintEl.setAttribute('aria-hidden', 'true');
   lockHintEl.textContent = 'Tab for cursor · Hold Alt to peek · Esc to exit';
   if (suppressLockHint) lockHintEl.hidden = true;
-  host.append(lockHintEl);
+  appendChildren(host, lockHintEl);
 
   const toastEl = doc.createElement('div');
   toastEl.className = 'aw-toast';
   toastEl.setAttribute('role', 'status');
   toastEl.setAttribute('aria-live', 'polite');
-  host.append(toastEl);
-  root.append(host);
+  appendChildren(host, toastEl);
+  appendChildren(root, host);
 
   let destroyed = false;
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
   const toast = (text: string) => {
     if (destroyed) return;
     toastEl.textContent = text;
-    toastEl.classList.add('aw-show');
+    toastEl.classList?.add('aw-show');
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {
       toastTimer = undefined;
-      if (!destroyed) toastEl.classList.remove('aw-show');
+      if (!destroyed) toastEl.classList?.remove('aw-show');
     }, TOAST_MS);
   };
 
@@ -179,7 +254,7 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
   };
 
   const update = (change: Partial<UiState>) => {
-    if (destroyed) return;
+    if (destroyed || !change || typeof change !== 'object') return;
     for (const k of Object.keys(change) as (keyof UiState)[]) {
       if (state[k] === change[k]) continue;
       (state as unknown as Record<string, unknown>)[k] = change[k];
@@ -189,7 +264,9 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
   };
 
   const releaseGameInput = () => {
-    host.dispatchEvent(new Event(RELEASE_GAME_INPUT_EVENT));
+    if (typeof Event === 'function' && typeof host.dispatchEvent === 'function') {
+      safeRun(() => host.dispatchEvent(new Event(RELEASE_GAME_INPUT_EVENT)));
+    }
     api.releaseGameInput?.();
   };
   // Proxy instead of spreading `api` so callers (such as workbench/main.ts) that mutate
@@ -204,13 +281,18 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
   });
 
   const mounted: Mounted[] = [];
-  const panels = (options.panels ?? discoverPanels()).filter((p) => api.dev || !p.devOnly);
+  const rawPanels = Array.isArray(options.panels) ? options.panels : discoverPanels();
+  const panels = rawPanels.filter(
+    (p) => p && typeof p.mount === 'function' && (api.dev || !p.devOnly),
+  );
   for (const panel of panels) {
     const el = doc.createElement('section');
     el.className = `aw-panel aw-p-${panel.id}`;
-    el.dataset.panel = panel.id;
+    if (el.dataset) el.dataset.panel = panel.id;
+    else el.setAttribute?.('data-panel', panel.id);
     if (panel.toggled) el.hidden = true;
-    areas.get(panel.area)?.append(el);
+    const area = areas.get(panel.area);
+    if (area) appendChildren(area, el);
     const m: Mounted = { panel, el, inst: {}, dirty: true };
     const ctx: PanelContext = {
       api: panelApi,
@@ -218,13 +300,19 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
       el,
       toast,
       invalidate: () => {
+        if (destroyed) return;
         m.dirty = true;
         schedule();
       },
       set: update,
     };
-    m.inst = panel.mount(ctx);
-    mounted.push(m);
+    try {
+      m.inst = panel.mount(ctx) ?? {};
+      mounted.push(m);
+    } catch (err) {
+      obs.error(err);
+      safeRun(() => el.remove?.());
+    }
   }
 
   let hudShown = false;
@@ -234,24 +322,24 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
   const hideLockHint = () => {
     clearTimeout(lockHintTimer);
     lockHintTimer = undefined;
-    lockHintEl.classList.remove('aw-show');
+    lockHintEl.classList?.remove('aw-show');
   };
   const syncLock = () => {
     if (destroyed) return;
     const nextLocked = api.isPointerLocked ? api.isPointerLocked() : doc.pointerLockElement != null;
     const entered = nextLocked && !pointerLocked;
     pointerLocked = nextLocked;
-    host.classList.toggle('aw-locked', pointerLocked);
+    host.classList?.toggle('aw-locked', pointerLocked);
     if (entered) {
       const active = doc.activeElement;
-      if (active instanceof HTMLElement && host.contains(active)) active.blur();
+      if (isHtmlEl(active) && hostContains(host, active)) active.blur();
     }
     if (!pointerLocked || cleanView || suppressLockHint) {
       hideLockHint();
       return;
     }
     if (entered) {
-      lockHintEl.classList.add('aw-show');
+      lockHintEl.classList?.add('aw-show');
       clearTimeout(lockHintTimer);
       lockHintTimer = setTimeout(hideLockHint, LOCK_HINT_MS);
     }
@@ -262,7 +350,7 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
     const nextAlpha = formatScrimAlpha(state.sceneLuminance);
     if (nextAlpha !== lastScrimAlpha) {
       lastScrimAlpha = nextAlpha;
-      host.style.setProperty('--aw-bg-alpha', nextAlpha);
+      host.style?.setProperty?.('--aw-bg-alpha', nextAlpha);
     }
   };
 
@@ -281,7 +369,7 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
       if (!(m.dirty || any) || m.el.hidden) continue;
       const all = m.dirty;
       m.dirty = false;
-      m.inst.render?.(all ? ALL : changed);
+      safeRun(() => m.inst.render?.(all ? ALL : changed), true);
     }
     changed.clear();
     updateHist.add(performance.now() - t0);
@@ -293,7 +381,7 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
     for (const m of mounted) {
       if (!m.panel.toggled) continue;
       m.el.hidden = !show;
-      m.inst.setVisible?.(show && !cleanView);
+      safeRun(() => m.inst.setVisible?.(show && !cleanView), true);
       if (show) m.dirty = true;
     }
     if (doSchedule && show && !cleanView) schedule();
@@ -304,13 +392,13 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
     if (destroyed || clean === cleanView) return;
     const hadRestoreFocus = doc.activeElement === restoreBtn;
     cleanView = clean;
-    host.classList.toggle('aw-clean', cleanView);
+    host.classList?.toggle('aw-clean', cleanView);
     for (const el of areas.values()) el.hidden = cleanView;
     restoreBtn.hidden = !cleanView;
     lockHintEl.hidden = cleanView || suppressLockHint;
     if (cleanView) hideLockHint();
     for (const m of mounted) {
-      if (m.panel.toggled) m.inst.setVisible?.(!cleanView && hudShown);
+      if (m.panel.toggled) safeRun(() => m.inst.setVisible?.(!cleanView && hudShown), true);
       if (!cleanView && !m.el.hidden) m.dirty = true;
     }
     if (!cleanView) {
@@ -334,9 +422,10 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
     } else if (doc.pointerLockElement != null && typeof doc.exitPointerLock === 'function') {
       doc.exitPointerLock();
     }
-    const collapse = entry.el.querySelector<HTMLButtonElement>(
-      'button.aw-collapse[aria-expanded="false"]',
-    );
+    const collapse =
+      typeof entry.el.querySelector === 'function'
+        ? entry.el.querySelector<HTMLButtonElement>('button.aw-collapse[aria-expanded="false"]')
+        : null;
     collapse?.click();
     const control =
       firstFocusable(entry.el, '.aw-body select, .aw-body button, .aw-body input') ??
@@ -352,13 +441,14 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
   // are handled here, since they no longer reach the document; Escape blurs back to the world.
   const stop = (e: Event) => e.stopPropagation();
   const onOverlayKey = (e: KeyboardEvent) => {
-    if (e.code === 'Escape' && !e.defaultPrevented) {
+    if (destroyed) return;
+    if (e.code === 'Escape' && !e.defaultPrevented && !e.isComposing) {
       const active = doc.activeElement;
       if (
-        active instanceof HTMLElement &&
-        host.contains(active) &&
-        !active.closest('dialog[open]') &&
-        doc.querySelector('dialog[open]') === null
+        isHtmlEl(active) &&
+        hostContains(host, active) &&
+        !active.closest?.('dialog[open], [aria-modal="true"]') &&
+        !hasModal(doc, true)
       ) {
         active.blur();
         e.preventDefault();
@@ -380,30 +470,36 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
   }
 
   const isShaderDebugActive = (): boolean =>
-    (state.address.flags?.includes('shader-debug') ?? false) ||
+    (state.address?.flags?.includes?.('shader-debug') ?? false) ||
     searchHasFlag(doc.defaultView?.location?.search ?? '', 'shader-debug');
 
   const onKey = (e: KeyboardEvent) => {
-    if (destroyed || e.defaultPrevented || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
-    if (isTypingTarget(e.target) || isTypingTarget(doc.activeElement)) return;
+    if (
+      destroyed ||
+      e.isComposing ||
+      e.defaultPrevented ||
+      e.repeat ||
+      e.ctrlKey ||
+      e.metaKey ||
+      e.altKey
+    ) {
+      return;
+    }
+    if (isTypingTarget(eventTarget(e)) || isTypingTarget(doc.activeElement)) return;
     if (e.code === 'Backquote') {
-      if (e.shiftKey || doc.querySelector('dialog[open]')) return;
+      if (e.shiftKey || hasModal(doc, true)) return;
       toggleHud();
     } else if (e.code === 'KeyH') {
-      if (e.shiftKey || doc.querySelector('dialog[open]')) return;
+      if (e.shiftKey || hasModal(doc, true)) return;
       toggleCleanView();
     } else if (!e.shiftKey) {
       const panelId = PANEL_HOTKEYS[e.code];
-      if (panelId && !doc.querySelector('dialog[open]:not(.aw-sheet)') && focusPanel(panelId)) {
+      if (panelId && !hasModal(doc, false) && focusPanel(panelId)) {
         e.preventDefault();
         return;
       }
       if (e.code === 'KeyG' && api.setCraftTier) {
-        if (
-          cleanView ||
-          host.classList.contains('aw-clean') ||
-          doc.querySelector('dialog[open]') !== null
-        ) {
+        if (cleanView || host.classList?.contains('aw-clean') || hasModal(doc, true)) {
           return;
         }
         const cur = state.craft ?? defaultCraftTelemetry('none', false);
@@ -418,13 +514,14 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
       if (digitIndex >= 0) {
         if (
           cleanView ||
-          host.classList.contains('aw-clean') ||
-          doc.querySelector('dialog[open]') !== null ||
+          host.classList?.contains('aw-clean') ||
+          hasModal(doc, true) ||
           isShaderDebugActive()
         ) {
           return;
         }
-        const preset = orderedTourPresets(api.presets)[digitIndex];
+        const presets = Array.isArray(api.presets) ? api.presets : [];
+        const preset = orderedTourPresets(presets)[digitIndex];
         if (preset && api.switchPreset) {
           api.switchPreset(preset.id, { preserveView: true });
           e.preventDefault();
@@ -433,8 +530,9 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
     }
   };
   const onSceneLuminance = (e: Event) => {
+    if (destroyed || !e || typeof e !== 'object') return;
     const detail = (e as CustomEvent<unknown>).detail;
-    if (detail === undefined) {
+    if (detail === undefined || detail === null) {
       update({ sceneLuminance: undefined });
     } else if (typeof detail === 'number' && Number.isFinite(detail)) {
       update({ sceneLuminance: detail });
@@ -454,7 +552,7 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
       name: 'ui',
       write(records: readonly ObsRecord[]) {
         if (destroyed) return;
-        for (const m of mounted) m.inst.records?.(records);
+        for (const m of mounted) safeRun(() => m.inst.records?.(records), true);
       },
     },
     toggleHud,
@@ -469,15 +567,15 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
       toastTimer = undefined;
       clearTimeout(lockHintTimer);
       lockHintTimer = undefined;
-      doc.removeEventListener('keydown', onKey);
-      doc.removeEventListener('pointerlockchange', syncLock);
-      doc.removeEventListener(SCENE_LUMINANCE_EVENT, onSceneLuminance);
-      host.removeEventListener('keydown', onOverlayKey);
+      safeRun(() => doc.removeEventListener('keydown', onKey));
+      safeRun(() => doc.removeEventListener('pointerlockchange', syncLock));
+      safeRun(() => doc.removeEventListener(SCENE_LUMINANCE_EVENT, onSceneLuminance));
+      safeRun(() => host.removeEventListener('keydown', onOverlayKey));
       for (const type of ['pointerdown', 'mousedown', 'wheel', 'contextmenu'] as const) {
-        host.removeEventListener(type, stop);
+        safeRun(() => host.removeEventListener(type, stop));
       }
-      for (const m of mounted) m.inst.destroy?.();
-      host.remove();
+      for (const m of mounted) safeRun(() => m.inst.destroy?.(), true);
+      safeRun(() => host.remove?.());
     },
   };
 }

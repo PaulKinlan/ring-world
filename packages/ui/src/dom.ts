@@ -12,9 +12,11 @@ export function h<K extends keyof HTMLElementTagNameMap>(
   ...children: (Node | string)[]
 ): HTMLElementTagNameMap[K] {
   const el = document.createElement(tag);
-  for (const [k, v] of Object.entries(attrs)) {
-    if (v === undefined || v === false) continue;
-    el.setAttribute(k, v === true ? '' : String(v));
+  if (attrs && typeof attrs === 'object') {
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v === undefined || v === false) continue;
+      el.setAttribute(k, v === true ? '' : String(v));
+    }
   }
   el.append(...children);
   return el;
@@ -22,12 +24,16 @@ export function h<K extends keyof HTMLElementTagNameMap>(
 
 /** Sets text only when it changed, so an update pass costs no layout when nothing moved. */
 export function setText(el: Node, text: string): void {
-  if (el.textContent !== text) el.textContent = text;
+  if (!el || typeof el !== 'object') return;
+  const s = typeof text === 'string' ? text : String(text);
+  if (el.textContent !== s) el.textContent = s;
 }
 
 /** Sets an attribute only when it changed, avoiding needless DOM / tooltip churn. */
 export function setAttr(el: Element, name: string, value: string): void {
-  if (el.getAttribute(name) !== value) el.setAttribute(name, value);
+  if (!el || typeof el.getAttribute !== 'function' || typeof el.setAttribute !== 'function') return;
+  const s = typeof value === 'string' ? value : String(value);
+  if (el.getAttribute(name) !== s) el.setAttribute(name, s);
 }
 
 let ids = 0;
