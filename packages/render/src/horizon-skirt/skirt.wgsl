@@ -227,20 +227,22 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let R = reflect(-V, nw);
     let rUp = clamp(dot(R, nw), 0.0, 1.0);
     let horizonLift = pow(1.0 - rUp, 2.2);
-    let skyBase = mix(
-      skirt.tint.xyz * 0.65,
-      skirt.tint.xyz * 1.45 + vec3<f32>(0.08, 0.10, 0.14),
-      horizonLift,
-    );
+    // Calibrated to match WaterPass sky probe & TerrainPass distant ocean reflection (#1319)
+    // without over-bright pale-cyan horizon boost or glowing night water.
+    let skyZen = skirt.tint.xyz * 0.52;
+    let skyHor = mix(vec3<f32>(0.54, 0.64, 0.80), skirt.tint.xyz * 1.05, 0.50);
+    let skyBase = mix(skyZen, skyHor, horizonLift);
     let sunFwd = pow(max(dot(R, sunDir), 0.0), 6.0) * sunVis;
+    let sunTint = mix(vec3<f32>(1.0), frame.sunColor.rgb, 0.45);
     let skyReflDay =
-      (skyBase * (0.16 + 0.84 * skyLight) + frame.sunColor.rgb * (sunFwd * 0.35)) * skirt.tex.w;
+      (skyBase * sunTint * (0.14 + 0.86 * skyLight) + frame.sunColor.rgb * (sunFwd * 0.28)) *
+      skirt.tex.w;
     let skyReflNight = mix(
       vec3<f32>(0.004, 0.006, 0.011),
-      vec3<f32>(0.014, 0.020, 0.036),
+      vec3<f32>(0.008, 0.012, 0.022),
       skirt.tex.w,
     );
-    let skyRefl = skyReflDay + skyReflNight;
+    let skyRefl = mix(skyReflNight, skyReflDay, smoothstep(0.0, 0.15, sunVis));
 
     let ndotlW = max(dot(nw, sunDir), 0.0);
     var waterGlint = vec3<f32>(0.0);
@@ -259,7 +261,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     }
 
     let waterDiffuse = landColor * 0.72;
-    let waterColor = mix(waterDiffuse, skyRefl, clamp(fresnel * 0.92, 0.0, 0.95)) + waterGlint;
+    let waterColor = mix(waterDiffuse, skyRefl, clamp(fresnel * 0.86, 0.0, 0.88)) + waterGlint;
     colour = mix(landColor, waterColor, waterWeight);
   }
 
