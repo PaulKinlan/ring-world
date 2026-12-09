@@ -191,8 +191,15 @@ describe('quarter-trace temporal resolve kernel (#736)', () => {
     expect(SSR_WGSL).toContain('override SSR_TEMPORAL: bool = true;');
     expect(SSR_WGSL).toContain('override SSR_PROBE_ONLY: bool = false;');
     expect(SSR_WGSL).toContain('override SSR_USE_WATER_DEPTH: bool = false;');
+    expect(SSR_WGSL).toContain('override SSR_SPEC_HIZ: bool = false;');
+    expect(SSR_WGSL).toContain('override SSR_SPEC_WATER_DEPTH: bool = false;');
+    expect(SSR_WGSL).toContain('fn refineSsrHit(');
+    expect(SSR_WGSL).not.toContain('var<workgroup> wgWetFound');
+    expect(SSR_WGSL).not.toContain('workgroupBarrier()');
     expect(SSR_CLASSIFY_WGSL).toContain('let wetOnly = sp.tile.w > 1.5;');
     expect(SSR_CLASSIFY_WGSL).toContain('if (!wetOnly)');
+    expect(SSR_CLASSIFY_WGSL).not.toContain('atomicAdd(&indirect[8]');
+    expect(SSR_CLASSIFY_WGSL).not.toContain('|| outW != sceneW || outH != sceneH');
   });
 
   it('builds shader-f16 variant only when enabled while keeping ray/fade math f32 (#736)', () => {

@@ -108,9 +108,11 @@ describe('octahedral sky-and-arch reflection probe helpers', () => {
     expect(REFLECTION_AT_WGSL).toContain('inverseSqrt(max(len2, 1e-12))');
     expect(REFLECTION_AT_WGSL).not.toContain('reflectDir * inverseSqrt(len2)');
     expect(PROBE_WGSL).toContain(
-      'let sunCorona = select(0.0, pow(max(mu, 1e-6), 180.0), mu > 1e-6);',
+      'let sunCorona = select(0.0, mu128 * mu32 * mu16 * mu4, mu > 1e-6);',
     );
-    expect(PROBE_WGSL).not.toContain('pow(mu, 180.0)');
+    expect(PROBE_WGSL).not.toContain('pow(');
+    expect(PROBE_WGSL).toContain('if (upMix > 0.0) {');
+    expect(PROBE_WGSL).toContain('if (upMix < 1.0) {');
     expect(PROBE_WGSL).toContain('atan2(hitX, select(1.0, -hitZRelAxis, hitValid))');
     expect(PROBE_WGSL).toContain('inwardRaw * inverseSqrt(max(hitLen2, 1e-12))');
     expect(PROBE_WGSL).toContain('let texDims = textureDimensions(dstMip);');
