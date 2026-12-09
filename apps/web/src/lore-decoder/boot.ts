@@ -1,5 +1,5 @@
 // Lazy-loaded `?flags=lore-decoder` ring lore, inscription scanner & Script Decoder bridge
-// (docs/tasks/web-lore-decoder-flag.md, Wave M4-D, #1353).
+// (docs/tasks/web-lore-decoder-flag.md, Wave M4-D, #1353, #1801).
 import { deltaPosS, fromAbsS, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
@@ -8,6 +8,7 @@ import {
   featuresNear,
   generateRingHistory,
   generateSiteInscription,
+  heightAt,
   LORE_CONCEPT_IDS,
   type LoreConceptId,
   type RingContext,
@@ -17,6 +18,12 @@ import {
 import type { App, AppRingUpdate } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
+import {
+  createLoreInscriptionsSender,
+  type LoreInscriptionRenderItem,
+  type LoreInscriptionsSender,
+  type LoreRingHistoryRenderSpec,
+} from './render-bridge.ts';
 import { createBrowserLoreStore, type LoreDecoderStore, type LoreProgressRecord } from './store.ts';
 import {
   LORE_INSCRIPTIONS_EVENT,
@@ -37,11 +44,13 @@ export const LORE_SCAN_INTERVAL_MS = 1000;
 export const LORE_RESCAN_DISTANCE_M = 256;
 
 const FEATURE_QUERY_RADIUS_M = 2000;
+const LANDMARK_INSCRIPTION_RANGE_M = 175;
+const MAX_RENDER_INSCRIPTIONS = 64;
 const ANCHOR_OFFSETS_M: readonly (readonly [number, number])[] = [
-  [0, 0],
-  [320, 120],
-  [-320, -120],
-  [0, -320],
+  [12, 0],
+  [48, 22],
+  [-42, -18],
+  [8, -64],
 ];
 
 export interface LoreDecoderController {
@@ -57,6 +66,38 @@ export interface AttachLoreDecoderOptions {
   readonly win?: Window;
   readonly store?: LoreDecoderStore;
   readonly intervalMs?: number;
+  /** Dedicated MessagePort transferred to `apps/web/src/workers/render.ts`. */
+  readonly renderPort?: MessagePort | null;
+  /** Injectable render sender for deterministic tests. */
+  readonly renderSender?: LoreInscriptionsSender | null;
+}
+
+function toRenderHistory(history: RingHistory): LoreRingHistoryRenderSpec {
+  return {
+    styleFamily: history.styleFamily,
+    glyphs: history.glyphs,
+  };
+}
+
+function toRenderItem(ins: SiteInscription, glyphSizeM: number): LoreInscriptionRenderItem {
+  return {
+    siteId: ins.siteId,
+    pos: ins.pos,
+    concepts: ins.concepts,
+    normal: [0, 0, 1],
+    glyphSizeM,
+    depthHalfM: 1.5,
+    weathering: 0.22,
+  };
+}
+
+function readReducedMotion(win: Window | undefined): MediaQueryList | null {
+  if (!win || typeof win.matchMedia !== 'function') return null;
+  try {
+    return win.matchMedia('(prefers-reduced-motion: reduce)');
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -104,13 +145,19 @@ export function attachLoreDecoder(
   const win = opts.win ?? (typeof window !== 'undefined' ? window : undefined);
   const store = opts.store ?? createBrowserLoreStore();
   const intervalMs = opts.intervalMs ?? LORE_SCAN_INTERVAL_MS;
+  const ownsSender = opts.renderSender === undefined && Boolean(opts.renderPort);
+  const sender =
+    opts.renderSender ?? (opts.renderPort ? createLoreInscriptionsSender(opts.renderPort) : null);
+  const reducedMql = readReducedMotion(win);
 
   let stopped = false;
   let dialogOpen = false;
+  let reducedMotion = Boolean(reducedMql?.matches);
   let selectedConcept: LoreConceptId | null = null;
   let currentSpec: RingSpec | undefined = app.spec;
   let currentLabel = app.address?.ring ?? 'ring';
   let currentKey = '';
+  let sentHistoryKey: string | null = null;
   let ctx: RingContext | null = null;
   let history: RingHistory | null = null;
   let progress: LoreProgressRecord = {
@@ -122,19 +169,24 @@ export function attachLoreDecoder(
   };
   let decodedSet = new Set<LoreConceptId>();
   let localInscriptions: SiteInscription[] = [];
+  let localRenderItems: LoreInscriptionRenderItem[] = [];
   let hasLastScan = false;
   let lastScanPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
   let lastPayload: ScriptDecoderPanelDetail | null = null;
 
   function hydrateRing(spec: RingSpec | undefined, label: string): void {
+    const prevKey = currentKey;
     currentSpec = spec;
     currentLabel = label;
+    sentHistoryKey = null;
+    localRenderItems = [];
     if (!spec) {
       currentKey = '';
       ctx = null;
       history = null;
       localInscriptions = [];
       hasLastScan = false;
+      sender?.clear(prevKey || undefined);
       return;
     }
     currentKey = ringKey(spec);
@@ -149,6 +201,7 @@ export function attachLoreDecoder(
   function scanSiteInscriptions(pos: RingPos): void {
     if (!ctx || !history || !currentSpec) {
       localInscriptions = [];
+      localRenderItems = [];
       return;
     }
     const C = currentSpec.circumferenceM;
@@ -157,26 +210,63 @@ export function attachLoreDecoder(
     const sectorScale = Math.max(1024, Math.min(4096, Math.round(C / 1000) || 1024));
     const cellS = Math.floor(baseAbsS / 512);
     const cellU = Math.floor(pos.u / 512);
+    const halfW = currentSpec.widthM * 0.5;
 
     const next: SiteInscription[] = [];
+    const renderNext: LoreInscriptionRenderItem[] = [];
     for (let i = 0; i < ANCHOR_OFFSETS_M.length; i++) {
       const off = ANCHOR_OFFSETS_M[i];
       if (!off) continue;
       const sampleAbsS = baseAbsS + off[0];
-      const halfW = currentSpec.widthM * 0.5;
       const sampleU = Math.max(-halfW, Math.min(halfW, pos.u + off[1]));
       const wrapped = fromAbsS(sampleAbsS, C);
-      const sitePos: RingPos = { ts0: wrapped.ts0, s: wrapped.s, u: sampleU, h: pos.h };
+      const rawGroundH = heightAt(ctx, wrapped.ts0, wrapped.s, sampleU);
+      const siteH = Number.isFinite(rawGroundH) ? rawGroundH : pos.h;
+      const sitePos: RingPos = { ts0: wrapped.ts0, s: wrapped.s, u: sampleU, h: siteH };
       const siteId = `site:${(cellS + i) % sectorScale}:${cellU}:${i}`;
-      next.push(
-        generateSiteInscription(ctx, history, siteId, sitePos, {
-          landmarks,
-        }),
-      );
+      const ins = generateSiteInscription(ctx, history, siteId, sitePos, {
+        landmarks,
+      });
+      next.push(ins);
+      renderNext.push(toRenderItem(ins, i === 0 ? 1.2 : 1.05));
     }
+
+    const rangeSq = LANDMARK_INSCRIPTION_RANGE_M * LANDMARK_INSCRIPTION_RANGE_M;
+    for (let i = 0; i < landmarks.length && renderNext.length < MAX_RENDER_INSCRIPTIONS; i++) {
+      const lm = landmarks[i];
+      if (!lm) continue;
+      const ds = deltaPosS(pos, lm.pos, C);
+      const du = lm.pos.u - pos.u;
+      if (!Number.isFinite(ds) || !Number.isFinite(du) || ds * ds + du * du > rangeSq) continue;
+      const lmGroundH = heightAt(ctx, lm.pos.ts0, lm.pos.s, lm.pos.u);
+      const lmPos: RingPos = {
+        ts0: lm.pos.ts0,
+        s: lm.pos.s,
+        u: lm.pos.u,
+        h: Number.isFinite(lmGroundH) ? lmGroundH : lm.pos.h,
+      };
+      const lmIns = generateSiteInscription(ctx, history, `landmark:${lm.id}`, lmPos, {
+        landmarks,
+      });
+      renderNext.push(toRenderItem(lmIns, 1.35));
+    }
+
     localInscriptions = next;
+    localRenderItems = renderNext;
     lastScanPos = { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h };
     hasLastScan = true;
+  }
+
+  function pushRenderState(): void {
+    if (stopped || !sender || !currentSpec || !history || !currentKey) return;
+    const includeHistory = sentHistoryKey !== currentKey;
+    sender.send(currentKey, {
+      ...(includeHistory ? { history: toRenderHistory(history) } : {}),
+      items: localRenderItems,
+      decodedConcepts: Array.from(decodedSet).sort(),
+      reducedMotion,
+    });
+    sentHistoryKey = currentKey;
   }
 
   function buildPanelDetail(): ScriptDecoderPanelDetail {
@@ -297,6 +387,7 @@ export function attachLoreDecoder(
       newlyDecoded,
       decodedTotal: decodedSet.size,
     });
+    pushRenderState();
     publish(false);
     return true;
   }
@@ -313,6 +404,7 @@ export function attachLoreDecoder(
     }
 
     scanSiteInscriptions(pos);
+    pushRenderState();
     return publish(true);
   }
 
@@ -352,9 +444,16 @@ export function attachLoreDecoder(
     setDialogOpen(!dialogOpen);
   };
 
+  const onReducedMotionChange = (ev: MediaQueryListEvent): void => {
+    if (stopped) return;
+    reducedMotion = Boolean(ev.matches);
+    pushRenderState();
+  };
+
   doc?.addEventListener(SCRIPT_DECODER_READY_EVENT, onReady as EventListener);
   doc?.addEventListener(SCRIPT_DECODER_ACTION_EVENT, onAction as EventListener);
   win?.addEventListener('keydown', onKeyDown as EventListener);
+  reducedMql?.addEventListener?.('change', onReducedMotionChange);
 
   const offRing = app.onRingChange?.((next: AppRingUpdate) => {
     if (stopped) return;
@@ -399,6 +498,11 @@ export function attachLoreDecoder(
       doc?.removeEventListener(SCRIPT_DECODER_READY_EVENT, onReady as EventListener);
       doc?.removeEventListener(SCRIPT_DECODER_ACTION_EVENT, onAction as EventListener);
       win?.removeEventListener('keydown', onKeyDown as EventListener);
+      reducedMql?.removeEventListener?.('change', onReducedMotionChange);
+      if (sender) {
+        sender.clear(currentKey || undefined);
+        if (ownsSender) sender.close();
+      }
       if (doc) {
         emitEvent(doc, SCRIPT_DECODER_EVENT, { active: false });
         emitEvent(doc, LORE_INSCRIPTIONS_EVENT, {

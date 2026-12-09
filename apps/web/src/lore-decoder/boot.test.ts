@@ -1,5 +1,6 @@
 // Deterministic unit and measureBudget tests for `?flags=lore-decoder` runtime bridge
-// (docs/tasks/web-lore-decoder-flag.md, #1353).
+// (docs/tasks/web-lore-decoder-flag.md, #1353, #1801).
+import type { RenderPass, WorkerScope } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { LORE_CONCEPT_IDS } from '@arcward/worldgen';
@@ -7,6 +8,13 @@ import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import { LORE_DECODER_FLAG } from '../flags/lore-decoder.ts';
 import { attachLoreDecoder, shouldIgnoreLoreHotkey } from './boot.ts';
+import {
+  attachLoreInscriptionsRenderBridge,
+  LORE_INSCRIPTIONS_PORT_FLAG,
+  type LoreConceptId,
+  type LoreInscriptionRenderItem,
+  type LoreRingHistoryRenderSpec,
+} from './render-bridge.ts';
 import { createMemoryLoreStore } from './store.ts';
 import {
   LORE_INSCRIPTIONS_EVENT,
@@ -329,5 +337,124 @@ describe('lore-decoder/boot (#1353)', () => {
     expect(perCallMs).toBeLessThan(5.0);
 
     ctrl.stop();
+  });
+
+  it('streams RingHistory, ground-snapped inscriptions, decoded glow & reducedMotion over MessageChannel to InscriptionPass', async () => {
+    const scope = new EventTarget();
+    const historyCalls: Array<LoreRingHistoryRenderSpec | null> = [];
+    const itemBatches: Array<readonly LoreInscriptionRenderItem[]> = [];
+    const decodedCalls: Array<readonly string[]> = [];
+    const reducedCalls: boolean[] = [];
+
+    const fakePass: RenderPass & {
+      setRingHistory(h: LoreRingHistoryRenderSpec | null): void;
+      setInscriptions(items: readonly LoreInscriptionRenderItem[]): void;
+      setDecodedConcepts(concepts: Iterable<LoreConceptId | string>): void;
+      setReducedMotion(reduced: boolean): void;
+    } = {
+      name: 'inscriptions',
+      order: 255,
+      async init() {},
+      setRing() {},
+      encode() {},
+      destroy() {},
+      setRingHistory(h) {
+        historyCalls.push(h);
+      },
+      setInscriptions(items) {
+        itemBatches.push(items);
+      },
+      setDecodedConcepts(concepts) {
+        decodedCalls.push(Array.from(concepts));
+      },
+      setReducedMotion(reduced) {
+        reducedCalls.push(reduced);
+      },
+    };
+
+    const hooks = attachLoreInscriptionsRenderBridge(scope as unknown as WorkerScope);
+    const { app, setPos, swapRing } = makeFakeApp('verdant-halo');
+    // Simulate high-flying camera; inscriptions must stay anchored near terrain, not pos.h=500.
+    setPos({ ts0: 0, s: 12, u: 0, h: 500 });
+
+    const channel = new MessageChannel();
+    scope.dispatchEvent(
+      new MessageEvent('message', {
+        data: { [LORE_INSCRIPTIONS_PORT_FLAG]: true, port: channel.port2 },
+      }),
+    );
+
+    if (!app.spec) throw new Error('expected initial app.spec');
+    hooks.onRing?.(app.spec);
+    hooks.onPasses?.([fakePass], app.spec);
+
+    const env = makeStubEnv(false);
+    const mqlHandlers: Array<(ev: MediaQueryListEvent) => void> = [];
+    const fakeWin = {
+      ...env.win,
+      matchMedia: () =>
+        ({
+          matches: false,
+          addEventListener: (_type: string, fn: (ev: MediaQueryListEvent) => void) => {
+            mqlHandlers.push(fn);
+          },
+          removeEventListener: (_type: string, fn: (ev: MediaQueryListEvent) => void) => {
+            const idx = mqlHandlers.indexOf(fn);
+            if (idx >= 0) mqlHandlers.splice(idx, 1);
+          },
+        }) as unknown as MediaQueryList,
+    };
+
+    const store = createMemoryLoreStore();
+    const ctrl = attachLoreDecoder(app, {
+      doc: env.doc as unknown as Document,
+      win: fakeWin as unknown as Window,
+      store,
+      intervalMs: 0,
+      renderPort: channel.port1,
+    });
+
+    await new Promise((r) => setTimeout(r, 25));
+
+    const initialHistories = historyCalls.filter((h) => h !== null);
+    expect(initialHistories).toHaveLength(1);
+    expect(initialHistories[0]?.styleFamily).toBeDefined();
+    const firstBatch = itemBatches.at(-1) ?? [];
+    expect(firstBatch.length).toBeGreaterThanOrEqual(4);
+    expect(firstBatch[0]?.pos.h).not.toBe(500);
+    expect(firstBatch[0]?.normal).toEqual([0, 0, 1]);
+    expect(decodedCalls.at(-1)).toEqual([]);
+    expect(reducedCalls.at(-1)).toBe(false);
+
+    // Study first site -> decoded inlay highlights without re-baking atlas!
+    const studied = firstBatch[0];
+    expect(studied).toBeDefined();
+    if (studied) {
+      expect(ctrl.studyInscription(studied.siteId)).toBe(true);
+    }
+    await new Promise((r) => setTimeout(r, 25));
+    expect(historyCalls.filter((h) => h !== null)).toHaveLength(1);
+    expect((decodedCalls.at(-1) ?? []).length).toBeGreaterThan(0);
+
+    // Reduced-motion media query toggle relays cleanly without atlas rebuild.
+    expect(mqlHandlers).toHaveLength(1);
+    mqlHandlers[0]?.({ matches: true } as MediaQueryListEvent);
+    await new Promise((r) => setTimeout(r, 25));
+    expect(historyCalls.filter((h) => h !== null)).toHaveLength(1);
+    expect(reducedCalls.at(-1)).toBe(true);
+
+    // Ring swap clears & pushes new ring history + empty decoded state.
+    swapRing('amber-reach');
+    if (!app.spec) throw new Error('expected swapped app.spec');
+    hooks.onRing?.(app.spec);
+    await new Promise((r) => setTimeout(r, 25));
+    expect(historyCalls.filter((h) => h !== null).length).toBeGreaterThanOrEqual(2);
+    expect(decodedCalls.at(-1)).toEqual([]);
+
+    // Stop clears decals and releases listener cleanly.
+    ctrl.stop();
+    await new Promise((r) => setTimeout(r, 25));
+    expect(itemBatches.at(-1)).toEqual([]);
+    expect(mqlHandlers).toHaveLength(0);
   });
 });
