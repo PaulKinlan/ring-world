@@ -8,7 +8,8 @@ owns:
   - docs/tasks/web-system-space-flag.md
   - apps/web/src/flags/system-space*
   - apps/web/src/system-space/**
-depends_on: [sim-system-space, ui-universe-chart]
+  - apps/web/src/workers/render.ts
+depends_on: [sim-system-space, render-system-space, ui-universe-chart]
 critical_path: false
 size: M
 design:
@@ -31,8 +32,8 @@ Wire Wave M6-A/B ("Beyond the Ring") cleanly into `@arcward/web` strictly behind
 
 ## Produces
 
-- `apps/web/src/flags/system-space.ts` (`FeatureFlag` dynamically importing `../system-space/boot.ts` only when `?flags=system-space` is active).
-- `apps/web/src/system-space/{store,boot}.ts` (staged cleanly with isolated `mirror.ts` while `#1400`/`#1405`/`#1406` clear merge queues).
+- `apps/web/src/flags/system-space.ts` (`FeatureFlag` dynamically importing `../system-space/boot.ts` only when `?flags=system-space` is active, transferring a dedicated `MessageChannel` port to the render worker).
+- `apps/web/src/system-space/{store,boot,render-bridge}.ts` and `attachSystemSpaceRenderBridge` wired into `apps/web/src/workers/render.ts`.
 
 ## Budgets
 
