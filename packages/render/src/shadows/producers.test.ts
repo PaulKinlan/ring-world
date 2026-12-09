@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ContactShadowPass } from './contact.ts';
+import { buildContactShaderWgsl, ContactShadowPass } from './contact.ts';
 import contactBodyWgsl from './contact.wgsl?raw';
 import { ShadowResources } from './resources.ts';
 import shadowSampleWgsl from './shadow-sample.wgsl?raw';
@@ -280,5 +280,121 @@ describe('Shadow producers contracts & ContactShadowPass dispatch (#736)', () =>
       }
     }
     expect(maxErr).toBeLessThan(1e-12);
+  });
+
+  it('gates shader-f16 and specializes CS_HAS_NR / CS_SAME_DIMS cleanly (#736)', async () => {
+    const f32Code = buildContactShaderWgsl(false);
+    const f16Code = buildContactShaderWgsl(true);
+    expect(f32Code.startsWith('enable f16;')).toBe(false);
+    expect(f32Code).not.toContain('enable f16;');
+    expect(f32Code).toContain('alias hf = f32;');
+    expect(f16Code.startsWith('enable f16;\n')).toBe(true);
+    expect(f16Code).toContain('alias hf = f16;');
+    expect(f16Code).not.toContain('alias hf = f32;');
+    expect(f16Code).toContain('override CS_HAS_NR: bool = true;');
+    expect(f16Code).toContain('override CS_SAME_DIMS: bool = false;');
+    // Normal decode, terminator cull, depth reconstruction, and ray clip math stay strictly f32.
+    expect(f16Code).toContain('if (len2 > 1e-8 && dot(rawN, frame.sunDir.xyz) <= 0.0)');
+    expect(f16Code).toContain('let clipStart = frame.viewProj * vec4<f32>(start, 1.0);');
+
+    const modules: string[] = [];
+    const syncPipes: Array<{ id: string }> = [];
+    const asyncRequests: Array<{
+      constants?: Record<string, number>;
+      resolve: (p: { id: string }) => void;
+      reject: (e: Error) => void;
+    }> = [];
+
+    const makeDevice = (hasF16: boolean) =>
+      ({
+        features: { has: (f: string) => hasF16 && f === 'shader-f16' },
+        limits: { maxTextureDimension2D: 8192 },
+        queue: { writeBuffer() {}, writeTexture() {}, submit() {} },
+        createTexture: () => ({ createView: () => ({}), destroy() {} }),
+        createBuffer: () => ({ destroy() {} }),
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createSampler: () => ({}),
+        createBindGroup: () => ({}),
+        createShaderModule: (desc: { code: string }) => {
+          modules.push(desc.code);
+          return {};
+        },
+        createComputePipeline: () => {
+          const p = { id: 'sync-default' };
+          syncPipes.push(p);
+          return p;
+        },
+        createComputePipelineAsync: (desc: { compute?: { constants?: Record<string, number> } }) =>
+          new Promise((resolve, reject) => {
+            asyncRequests.push({ constants: desc.compute?.constants, resolve, reject });
+          }),
+      }) as unknown as GPUDevice;
+
+    const usedPipes: Array<{ id: string }> = [];
+    const enc = {
+      beginComputePass() {
+        return {
+          setPipeline(p: { id: string }) {
+            usedPipes.push(p);
+          },
+          setBindGroup() {},
+          dispatchWorkgroups() {},
+          end() {},
+        };
+      },
+    } as unknown as GPUCommandEncoder;
+
+    // 1. Unsupported adapter stays pure f32.
+    const devF32 = makeDevice(false);
+    const resF32 = ShadowResources.acquire(devF32);
+    const cF32 = new ContactShadowPass(devF32);
+    expect(modules[0]).not.toContain('enable f16;');
+    cF32.destroy();
+    resF32.release();
+
+    // 2. Supported adapter enables f16, uses sync slot 2 on frame 1, specializes slot 3 & slot 0, retries reject, ignores post-destroy resolve.
+    modules.length = 0;
+    const devF16 = makeDevice(true);
+    const resF16 = ShadowResources.acquire(devF16);
+    const cF16 = new ContactShadowPass(devF16);
+    expect(modules[0]?.startsWith('enable f16;\n')).toBe(true);
+
+    const frameBuf = {} as GPUBuffer;
+    const depthView = {} as GPUTextureView;
+    const nrView = {} as GPUTextureView;
+
+    // Frame 1: nr + sameDims=true -> dispatches sync fallback while requesting slot 3 (CS_HAS_NR=1, CS_SAME_DIMS=1).
+    cF16.encode(enc, resF16, frameBuf, depthView, 640, 360, 'high', nrView, true);
+    expect(usedPipes[0]?.id).toBe('sync-default');
+    expect(asyncRequests).toHaveLength(1);
+    expect(asyncRequests[0]?.constants).toEqual({ CS_HAS_NR: 1, CS_SAME_DIMS: 1 });
+
+    // Duplicate encode while pending does not queue another async compile.
+    cF16.encode(enc, resF16, frameBuf, depthView, 640, 360, 'high', nrView, true);
+    expect(asyncRequests).toHaveLength(1);
+
+    // Rejection clears pending flag so subsequent encode retries cleanly.
+    asyncRequests[0]?.reject(new Error('transient'));
+    await Promise.resolve();
+    await Promise.resolve();
+    cF16.encode(enc, resF16, frameBuf, depthView, 640, 360, 'high', nrView, true);
+    expect(asyncRequests).toHaveLength(2);
+    asyncRequests[1]?.resolve({ id: 'slot-3-nr-same' });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    cF16.encode(enc, resF16, frameBuf, depthView, 640, 360, 'high', nrView, true);
+    expect(usedPipes[usedPipes.length - 1]?.id).toBe('slot-3-nr-same');
+
+    // No-NR encode triggers slot 0 (CS_HAS_NR=0, CS_SAME_DIMS=0), and post-destroy resolution is ignored.
+    cF16.encode(enc, resF16, frameBuf, depthView, 640, 360, 'high', null, false);
+    expect(asyncRequests).toHaveLength(3);
+    expect(asyncRequests[2]?.constants).toEqual({ CS_HAS_NR: 0, CS_SAME_DIMS: 0 });
+    cF16.destroy();
+    asyncRequests[2]?.resolve({ id: 'late-ignored' });
+    await Promise.resolve();
+    cF16.encode(enc, resF16, frameBuf, depthView, 640, 360, 'high', null, false);
+    resF16.release();
   });
 });
