@@ -6,6 +6,7 @@ import { numberToWord, SYLLABLE_COUNT } from './syllables.ts';
  * Letters and digits of any script are kept. Returns '' when nothing is left.
  */
 export function normaliseRingName(input: string): string {
+  if (typeof input !== 'string') return '';
   return (
     input
       // Lowercase first: some capitals lowercase to a letter plus a mark (İ -> i + U+0307).

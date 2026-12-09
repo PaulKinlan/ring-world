@@ -25,6 +25,9 @@ export const SYLLABLE_COUNT = ONSETS.length * VOWELS.length * CODAS.length;
 
 /** The syllable for digit `d` in [0, SYLLABLE_COUNT). */
 export function syllable(d: number): string {
+  if (!Number.isInteger(d) || d < 0 || d >= SYLLABLE_COUNT) {
+    throw new RangeError(`syllable digit out of range: ${d}`);
+  }
   const coda = d % CODAS.length;
   const rest = (d - coda) / CODAS.length;
   const vowel = rest % VOWELS.length;
@@ -34,6 +37,7 @@ export function syllable(d: number): string {
 
 /** Splits a lowercase word into syllable digits, most significant first; null if it does not fit the table. */
 export function splitSyllables(word: string): number[] | null {
+  if (typeof word !== 'string') return null;
   const digits: number[] = [];
   let k = 0;
   while (k < word.length) {
@@ -93,6 +97,7 @@ export function numberToWord(n: number): string {
 
 /** Decodes a word made by numberToWord; null if it is not one. */
 export function wordToNumber(word: string, maxSyllables: number): number | null {
+  if (!Number.isFinite(maxSyllables) || maxSyllables < 1) return null;
   const digits = splitSyllables(word);
   if (digits === null || digits.length > maxSyllables) return null;
   let v = 0;
