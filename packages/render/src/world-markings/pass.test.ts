@@ -55,10 +55,13 @@ function fakeView(overrides: Partial<ViewState> = {}): ViewState {
   } as ViewState;
 }
 
-function makeFakeDevice(opts: { failOnBuffer?: number; failOnTexture?: number } = {}) {
+function makeFakeDevice(
+  opts: { failOnBuffer?: number; failOnTexture?: number; failOnTextureLabel?: string } = {},
+) {
   let buffersCreated = 0;
   let texturesCreated = 0;
   const destroyed: string[] = [];
+  const boundGroups: number[] = [];
   let writeBufferCalls = 0;
   let beginPassCalls = 0;
   let drawCalls = 0;
@@ -94,8 +97,11 @@ function makeFakeDevice(opts: { failOnBuffer?: number; failOnTexture?: number } 
     },
     createTexture: (desc: GPUTextureDescriptor) => {
       texturesCreated++;
-      if (opts.failOnTexture === texturesCreated) {
-        throw new Error(`OOM texture ${texturesCreated}`);
+      if (
+        opts.failOnTexture === texturesCreated ||
+        (opts.failOnTextureLabel && desc.label === opts.failOnTextureLabel)
+      ) {
+        throw new Error(`OOM texture ${desc.label ?? texturesCreated}`);
       }
       const label = desc.label ?? `tex-${texturesCreated}`;
       return {
@@ -111,7 +117,9 @@ function makeFakeDevice(opts: { failOnBuffer?: number; failOnTexture?: number } 
       beginPassCalls++;
       return {
         setPipeline: () => {},
-        setBindGroup: () => {},
+        setBindGroup: (index: number) => {
+          boundGroups.push(index);
+        },
         draw: () => {
           drawCalls++;
         },
@@ -124,6 +132,7 @@ function makeFakeDevice(opts: { failOnBuffer?: number; failOnTexture?: number } 
     device,
     encoder,
     destroyed,
+    boundGroups,
     stats: () => ({ writeBufferCalls, beginPassCalls, drawCalls, bindGroupCalls }),
   };
 }
@@ -138,6 +147,16 @@ describe('WorldMarkingsPass CPU & lifecycle invariants (#172)', () => {
     expect(WORLD_MARKINGS_SHADER_WGSL).toContain('lightSampleAtVec4x4');
     expect(WORLD_MARKINGS_SHADER_WGSL).toContain('octDecode');
     expect(WORLD_MARKINGS_SHADER_WGSL).toContain('unprojectReversedZ');
+    expect(WORLD_MARKINGS_SHADER_WGSL).toContain('linearDepthFromReversedZ(');
+    expect(WORLD_MARKINGS_SHADER_WGSL).toContain('shadowAt(');
+    expect(WORLD_MARKINGS_SHADER_WGSL).toContain('ambientAt(');
+    // TAA dynamic-resolution guard (#1216): must unproject via depthTex internal dims, not viewport.
+    expect(decalBodyWgsl).not.toContain('frame.viewport.zw');
+    expect(decalBodyWgsl).toContain('textureDimensions(depthTex, 0)');
+    // Camera-invariant weathering guard (#1216): seedShift must never hash camera-relative centerRadius.xyz.
+    const seedShiftExpr = /let seedShift[\s\S]*?;/.exec(decalBodyWgsl)?.[0] ?? '';
+    expect(seedShiftExpr).toContain('d.normalWeather.x');
+    expect(seedShiftExpr).not.toMatch(/d\.centerRadius\.[xyz]/);
     // Must never pass array<...> by value in decal.wgsl (Metal 3 compiler guard).
     expect(decalBodyWgsl).not.toMatch(/fn\s+\w+\([^)]*array</);
     expect(decalBodyWgsl).not.toContain('lightSampleAtVec4(');
@@ -232,12 +251,13 @@ describe('WorldMarkingsPass CPU & lifecycle invariants (#172)', () => {
       timeS: 10,
     };
 
-    // Empty list -> 0 draws, 0 writeBuffer, 0 beginRenderPass.
+    // Empty list -> 0 draws, 0 writeBuffer during encode, 0 beginRenderPass.
+    const writesAfterInit = fake.stats().writeBufferCalls;
     pass.encode(ctx);
     expect(pass.lastVisibleCount).toBe(0);
     expect(pass.lastDrawCalls).toBe(0);
     expect(fake.stats().beginPassCalls).toBe(0);
-    expect(fake.stats().writeBufferCalls).toBe(0);
+    expect(fake.stats().writeBufferCalls).toBe(writesAfterInit);
 
     // Out-of-range marking -> still 0 draws, 0 beginRenderPass.
     pass.setMarkings([
@@ -291,6 +311,8 @@ describe('WorldMarkingsPass CPU & lifecycle invariants (#172)', () => {
     expect(pass.lastVisibleCount).toBe(16);
     expect(pass.lastDrawCalls).toBe(1);
     expect(pass.lastBindGroupRebuilds).toBe(1);
+    // Must bind @group(0) pass, @group(1) ShadowResources, and @group(2) AmbientResources (#1216).
+    expect(fake.boundGroups.slice(0, 3)).toEqual([0, 1, 2]);
 
     // Steady state reuses cached bind group.
     pass.encode(baseCtx);
@@ -320,16 +342,22 @@ describe('WorldMarkingsPass CPU & lifecycle invariants (#172)', () => {
     pass.destroy();
   });
 
-  it('rolls back partial GPU allocations on init() OOM without leaking resources', async () => {
-    // Fail on the second texture (fallbackNrTex) after both buffers and atlasTex were created.
-    const fake = makeFakeDevice({ failOnTexture: 2 });
+  it('rolls back partial GPU allocations and releases Shadow/Ambient resources on init() OOM (#1216)', async () => {
+    // Fail on fallbackNrTex after buffers, atlasTex, ShadowResources, and AmbientResources were acquired.
+    const fake = makeFakeDevice({ failOnTextureLabel: 'world-markings-fallback-nr' });
     const pass = createWorldMarkingsPass();
-    await expect(pass.init(fake.device, fakeRing())).rejects.toThrow('OOM texture 2');
-    expect(fake.destroyed).toEqual([
-      'world-markings-decals',
-      'world-markings-params',
-      'world-markings-atlas',
-    ]);
+    await expect(pass.init(fake.device, fakeRing())).rejects.toThrow(
+      'OOM texture world-markings-fallback-nr',
+    );
+    expect(fake.destroyed).toEqual(
+      expect.arrayContaining([
+        'world-markings-decals',
+        'world-markings-params',
+        'world-markings-atlas',
+        'shadow uniforms',
+        'ambient sample params',
+      ]),
+    );
   });
 
   it('is a strict no-op after destroy() and replays markings cleanly after re-init()', async () => {

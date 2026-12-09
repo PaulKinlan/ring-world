@@ -18,7 +18,9 @@ struct ProbeOut {
 
 @compute @workgroup_size(1)
 fn probe() {
-  let dims = vec2<i32>(max(1, i32(frame.viewport.x)), max(1, i32(frame.viewport.y)));
+  // Query actual `depthTex` internal dimensions so TAA dynamic resolution (`internalSize < viewport`)
+  // samples the exact internal pixel and never reads out-of-bounds (#1256).
+  let dims = max(vec2<i32>(textureDimensions(depthTex, 0)), vec2<i32>(1, 1));
   let nx = clamp(req.uv.x, 0.0, 0.999999);
   let ny = clamp(req.uv.y, 0.0, 0.999999);
   let px = vec2<i32>(
@@ -31,7 +33,7 @@ fn probe() {
     probeOut.normalValid = vec4<f32>(0.0, 0.0, 0.0, 0.0);
     return;
   }
-  let pC = unprojectPixel(px, depthC);
+  let pC = unprojectPixel(px, dims, depthC);
   let nInfo = reconstructSurfaceNormal(px, dims, depthC);
   probeOut.posDepth = vec4<f32>(pC, depthC);
   probeOut.normalValid = nInfo;

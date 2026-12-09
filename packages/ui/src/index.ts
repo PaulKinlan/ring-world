@@ -2,6 +2,34 @@
 // Public entry point. Other packages may import only from here.
 export { discoverPanels, type MountOptions, mountUi, UI_UPDATE_MS } from './mount.ts';
 export {
+  type A11ySettingsPanelHandle,
+  mountA11ySettingsPanel,
+} from './panels/a11y-settings/panel.ts';
+export {
+  A11Y_CAPTION_SCALE_MAX,
+  A11Y_CAPTION_SCALE_MIN,
+  A11Y_SCALE_PRESETS,
+  A11Y_SETTINGS_CHANGE_EVENT,
+  A11Y_SETTINGS_EVENT,
+  A11Y_SETTINGS_FLAG,
+  A11Y_SETTINGS_READY_EVENT,
+  A11Y_SETTINGS_STORAGE_KEY,
+  A11Y_UI_SCALE_MAX,
+  A11Y_UI_SCALE_MIN,
+  A11Y_UI_SCALE_STEP,
+  type A11yPreferences,
+  type A11ySettingsPanelDetail,
+  applyA11yPreferencesToHost,
+  clampA11yScale,
+  clampCaptionScale,
+  clampGain,
+  DEFAULT_A11Y_PREFERENCES,
+  loadA11yPreferences,
+  normalizeA11yPreferences,
+  normalizeA11ySettingsDetail,
+  saveA11yPreferences,
+} from './panels/a11y-settings/types.ts';
+export {
   MAX_VISIBLE_ARTIFACT_MARKERS,
   PHYSICAL_ARTIFACTS_ACTION_EVENT,
   PHYSICAL_ARTIFACTS_EVENT,
@@ -102,6 +130,28 @@ export {
   type UiJournalSummary,
 } from './panels/field-journal/types.ts';
 export {
+  type InventoryPanelHandle,
+  mountInventoryPanel,
+} from './panels/inventory/panel.ts';
+export {
+  formatLoadBadge,
+  formatWeightKg,
+  INVENTORY_ACTION_EVENT,
+  INVENTORY_FLAG,
+  INVENTORY_HUD_EVENT,
+  INVENTORY_READY_EVENT,
+  type InventoryActionDetail,
+  type InventoryActionKind,
+  type InventoryHudDetail,
+  type InventoryItemKind,
+  type InventoryRecipeInput,
+  type InventoryRecipeStatus,
+  type InventorySlot,
+  normalizeInventoryHudDetail,
+  UI_INVENTORY_KIND_LABELS,
+  UI_INVENTORY_KINDS,
+} from './panels/inventory/types.ts';
+export {
   MAX_PRESENCE_MARKERS,
   SKY_ARCH_BEACONS_ACTION_EVENT,
   SKY_ARCH_BEACONS_EVENT,
@@ -152,6 +202,25 @@ export {
   type SurveyCalloutPin,
   type SurveyCalloutsDetail,
 } from './panels/survey-callouts/types.ts';
+export {
+  mountSurvivalPanel,
+  type SurvivalPanelHandle,
+} from './panels/survival/panel.ts';
+export {
+  formatSurvivalAlertLabel,
+  formatSurvivalStatBadge,
+  normalizeSurvivalHudDetail,
+  SIM_SURVIVAL_FLAG,
+  SURVIVAL_ACTION_EVENT,
+  SURVIVAL_HUD_EVENT,
+  SURVIVAL_READY_EVENT,
+  type SurvivalActionDetail,
+  type SurvivalActionKind,
+  type SurvivalAlertLevel,
+  type SurvivalHazardFlags,
+  type SurvivalHudDetail,
+  UI_SURVIVAL_ALERT_LABELS,
+} from './panels/survival/types.ts';
 export {
   type FormattedLiftReadout,
   formatAloftSubline,

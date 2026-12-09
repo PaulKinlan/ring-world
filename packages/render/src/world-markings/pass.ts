@@ -12,8 +12,11 @@ import {
   type RingPos,
   type RingSpec,
 } from '@arcward/core';
+import { AMBIENT_BIND_GROUP, AmbientResources, ambientSampleWgsl } from '../ambient/resources.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { ShadowResources } from '../shadows/resources.ts';
+import { shadowAtWgsl } from '../shadows/shadow-at.ts';
 import { SKY_LIGHT_WGSL } from '../sky/light-compat.ts';
 import { composeWgsl, DEPTH_RECONSTRUCT_WGSL, OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
 import { buildStampAtlasTexture } from './atlas.ts';
@@ -41,6 +44,8 @@ export const WORLD_MARKINGS_SHADER_WGSL = composeWgsl(
   DEPTH_RECONSTRUCT_WGSL,
   OCTAHEDRAL_WGSL,
   SKY_LIGHT_WGSL,
+  shadowAtWgsl(1),
+  ambientSampleWgsl(AMBIENT_BIND_GROUP),
   decalBodyWgsl,
 );
 
@@ -241,6 +246,8 @@ export class WorldMarkingsPass implements RenderPass {
   #atlasSampler: GPUSampler | null = null;
   #fallbackNrTex: GPUTexture | null = null;
   #fallbackNrView: GPUTextureView | null = null;
+  #shadows: ShadowResources | null = null;
+  #ambient: AmbientResources | null = null;
 
   #bindGroup: GPUBindGroup | null = null;
   #boundFrameUniforms: GPUBuffer | null = null;
@@ -296,8 +303,12 @@ export class WorldMarkingsPass implements RenderPass {
     let paramsBuffer: GPUBuffer | null = null;
     let atlasTex: GPUTexture | null = null;
     let fallbackNrTex: GPUTexture | null = null;
+    let shadows: ShadowResources | null = null;
+    let ambient: AmbientResources | null = null;
 
     try {
+      shadows = ShadowResources.acquire(device);
+      ambient = AmbientResources.acquire(device);
       const module = device.createShaderModule({
         label: 'world-markings',
         code: WORLD_MARKINGS_SHADER_WGSL,
@@ -344,7 +355,9 @@ export class WorldMarkingsPass implements RenderPass {
         ],
       });
 
-      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+      const pipelineLayout = device.createPipelineLayout({
+        bindGroupLayouts: [layout, shadows.layout, ambient.layout],
+      });
       const desc: GPURenderPipelineDescriptor = {
         label: 'world-markings',
         layout: pipelineLayout,
@@ -383,6 +396,8 @@ export class WorldMarkingsPass implements RenderPass {
           : device.createRenderPipeline(desc);
 
       if (this.#initToken !== token || this.#destroyed) {
+        shadows.release();
+        ambient.release();
         return;
       }
 
@@ -440,6 +455,8 @@ export class WorldMarkingsPass implements RenderPass {
         paramsBuffer.destroy();
         atlasTex.destroy();
         fallbackNrTex.destroy();
+        shadows.release();
+        ambient.release();
         return;
       }
 
@@ -453,6 +470,8 @@ export class WorldMarkingsPass implements RenderPass {
       this.#atlasSampler = atlasSampler;
       this.#fallbackNrTex = fallbackNrTex;
       this.#fallbackNrView = fallbackNrView;
+      this.#shadows = shadows;
+      this.#ambient = ambient;
       this.#bindGroup = null;
       this.#boundFrameUniforms = null;
       this.#boundDepthView = null;
@@ -470,6 +489,12 @@ export class WorldMarkingsPass implements RenderPass {
       } catch {}
       try {
         fallbackNrTex?.destroy();
+      } catch {}
+      try {
+        shadows?.release();
+      } catch {}
+      try {
+        ambient?.release();
       } catch {}
       throw err;
     }
@@ -493,6 +518,8 @@ export class WorldMarkingsPass implements RenderPass {
       !this.#atlasView ||
       !this.#atlasSampler ||
       !this.#fallbackNrView ||
+      !this.#shadows ||
+      !this.#ambient ||
       !this.#ring ||
       this.#items.length === 0
     ) {
@@ -584,6 +611,8 @@ export class WorldMarkingsPass implements RenderPass {
     try {
       pass.setPipeline(this.#pipeline);
       pass.setBindGroup(0, this.#bindGroup);
+      pass.setBindGroup(1, this.#shadows.bindGroup);
+      pass.setBindGroup(2, this.#ambient.bindGroup);
       pass.draw(CUBE_VERTEX_COUNT, visible, 0, 0);
     } finally {
       pass.end();
@@ -609,6 +638,12 @@ export class WorldMarkingsPass implements RenderPass {
     try {
       this.#fallbackNrTex?.destroy();
     } catch {}
+    try {
+      this.#shadows?.release();
+    } catch {}
+    try {
+      this.#ambient?.release();
+    } catch {}
     this.#decalBuffer = null;
     this.#paramsBuffer = null;
     this.#atlasTex = null;
@@ -616,6 +651,8 @@ export class WorldMarkingsPass implements RenderPass {
     this.#atlasSampler = null;
     this.#fallbackNrTex = null;
     this.#fallbackNrView = null;
+    this.#shadows = null;
+    this.#ambient = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
     this.#boundDepthView = null;

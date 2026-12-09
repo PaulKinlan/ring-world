@@ -1051,4 +1051,101 @@ fn main() {
     }
     expect(shared?.destroyed).toBe(true);
   }, 120_000);
+
+  it('renders cleanly into coalesced sharedColorPass under 2x TAA dynres and live internal-size transitions with 0 WebGPU validation errors (#1332)', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const gpu = await createGpu();
+    const { device } = gpu;
+    const pass = new CloudsPass();
+    const ring = skyPresetById('tuned').spec;
+    const internalA = makeSceneHarness(device, 128, 72);
+    const internalB = makeSceneHarness(device, 160, 90);
+    try {
+      await pass.init(device, ring);
+      pass.layer.coverage = 0.72;
+      pass.layer.density = 1.1;
+
+      device.pushErrorScope('validation');
+
+      // Frame 1: 128x72 internal targets with 256x144 output viewport (2x TAA dynres) in sharedColorPass.
+      writeTestFrameUniforms(device, internalA.frameBuf, ring, 256, 144, 0.25, [0.3, 0.1, 0.95], 1);
+      const enc1 = device.createCommandEncoder();
+      internalA.fill(enc1, [0.08, 0.14, 0.3, 1], [0, 0, 0, 0], [0, 0]);
+      const ctx1 = {
+        encoder: enc1,
+        colorView: internalA.colorView,
+        depthView: internalA.depthView,
+        frameUniforms: internalA.frameBuf,
+        ring,
+        view: { ...emptyViewState(), h: 50, pitch: 0.25, fovRad: Math.PI / 3 },
+        origin: { absS: 0, u: 0, h: 50 },
+        width: 256,
+        height: 144,
+        timeS: 43_200,
+        quality: 'high' as const,
+        targets: {
+          internalWidth: 128,
+          internalHeight: 72,
+          outputWidth: 256,
+          outputHeight: 144,
+          views: {},
+        },
+        frameSeq: 1,
+      };
+      pass.preparePreComposite(ctx1 as never);
+      const rp1 = enc1.beginRenderPass({
+        colorAttachments: [{ view: internalA.colorView, loadOp: 'load', storeOp: 'store' }],
+      });
+      pass.encode({ ...ctx1, sharedColorPass: { encoder: rp1, hasDepth: false } } as never);
+      rp1.end();
+      device.queue.submit([enc1.finish()]);
+
+      expect(pass.stats.quarterWidth).toBe(32);
+      expect(pass.stats.quarterHeight).toBe(18);
+
+      // Frame 2: live dynres step to 160x90 internal targets with deferred retirement of 128x72 targets.
+      writeTestFrameUniforms(device, internalB.frameBuf, ring, 256, 144, 0.25, [0.3, 0.1, 0.95], 2);
+      const enc2 = device.createCommandEncoder();
+      internalB.fill(enc2, [0.08, 0.14, 0.3, 1], [0, 0, 0, 0], [0, 0]);
+      const ctx2 = {
+        ...ctx1,
+        encoder: enc2,
+        colorView: internalB.colorView,
+        depthView: internalB.depthView,
+        frameUniforms: internalB.frameBuf,
+        targets: {
+          internalWidth: 160,
+          internalHeight: 90,
+          outputWidth: 256,
+          outputHeight: 144,
+          views: {},
+        },
+        frameSeq: 2,
+      };
+      pass.preparePreComposite(ctx2 as never);
+      const rp2 = enc2.beginRenderPass({
+        colorAttachments: [{ view: internalB.colorView, loadOp: 'load', storeOp: 'store' }],
+      });
+      pass.encode({ ...ctx2, sharedColorPass: { encoder: rp2, hasDepth: false } } as never);
+      rp2.end();
+      device.queue.submit([enc2.finish()]);
+
+      expect(pass.stats.quarterWidth).toBe(40);
+      expect(pass.stats.quarterHeight).toBe(23);
+
+      // Read back internalB to confirm clouds composited brightly over the dark blue sky fill.
+      const rgba = await readRgba16fTex(device, internalB.color, 160, 90);
+      const [meanR, meanG, meanB] = sampleMeanRgb(rgba, 160, 0, 0, 160, 45);
+      expect(meanR + meanG + meanB).toBeGreaterThan(0.55);
+
+      await device.queue.onSubmittedWorkDone();
+      const validationErr = await device.popErrorScope();
+      expect(validationErr).toBeNull();
+    } finally {
+      pass.destroy();
+      internalA.destroy();
+      internalB.destroy();
+      device.destroy();
+    }
+  }, 120_000);
 });
