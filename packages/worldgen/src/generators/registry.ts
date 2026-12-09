@@ -8,6 +8,7 @@ import { canyonRiftV1Generator } from './canyon-rift-v1.ts';
 import { coralAtollV1Generator } from './coral-atoll-v1.ts';
 import { desertDunesV1Generator } from './desert-dunes-v1.ts';
 import { worldGeneratorStore } from './dispatch.ts';
+import { fistOfGodV1Generator } from './fist-of-god-v1.ts';
 import { glacialIcecapV1Generator } from './glacial-icecap-v1.ts';
 import { karstTowersV1Generator } from './karst-towers-v1.ts';
 import { oneillBandedV1Generator } from './oneill-banded-v1.ts';
@@ -28,6 +29,7 @@ worldGeneratorStore.set(volcanicCalderaV1Generator.id, volcanicCalderaV1Generato
 worldGeneratorStore.set(coralAtollV1Generator.id, coralAtollV1Generator);
 worldGeneratorStore.set(desertDunesV1Generator.id, desertDunesV1Generator);
 worldGeneratorStore.set(glacialIcecapV1Generator.id, glacialIcecapV1Generator);
+worldGeneratorStore.set(fistOfGodV1Generator.id, fistOfGodV1Generator);
 worldGeneratorStore.set(karstTowersV1Generator.id, karstTowersV1Generator);
 worldGeneratorStore.set(braidedDeltaV1Generator.id, braidedDeltaV1Generator);
 

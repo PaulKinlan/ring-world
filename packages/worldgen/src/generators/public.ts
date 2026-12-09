@@ -5,6 +5,7 @@ export { braidedDeltaV1Generator } from './braided-delta-v1.ts';
 export { canyonRiftV1Generator } from './canyon-rift-v1.ts';
 export { coralAtollV1Generator } from './coral-atoll-v1.ts';
 export { desertDunesV1Generator } from './desert-dunes-v1.ts';
+export { fistOfGodV1Generator } from './fist-of-god-v1.ts';
 export { glacialIcecapV1Generator } from './glacial-icecap-v1.ts';
 export { karstTowersV1Generator } from './karst-towers-v1.ts';
 export {
