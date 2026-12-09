@@ -6,6 +6,9 @@
 //   multiplayer region `(rs, ru)`, and rim-wall distance.
 // - v2: active generator/habitat badge, live `tAt()` local solar clock (`HH:MM LT` + phase),
 //   live `arcward:weather` wind/precip/storm extraction, and 1-click Markdown astrophysics card.
+// - v3 (#4132, Refs #2219): readable generator profile (18+ built-in generators), surface `g0` vs
+//   effective `g(h)`, atmospheric state (`Breathable | Thin | Airless Vacuum`), Option B strip
+//   seam proximity (`m`/`km`, normalizing even `6` & odd `3` bands), and 1-click telemetry snapshot.
 import { absS, floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 
 /** Canonical query flag enabling Live Habitat & Microgravity Flight Telemetry. */
@@ -27,6 +30,8 @@ const STANDARD_G_MPS2 = 9.80665;
 const DEFAULT_SOLAR_DAY_FRACTION = 0.38;
 
 export type MicrogravityZone = 'surface' | 'low-g' | 'micro-g' | 'zero-g';
+
+export type AtmosphereState = 'Breathable' | 'Thin' | 'Airless Vacuum';
 
 export type SolarPhase = 'Dawn' | 'Day' | 'Twilight' | 'Night';
 
@@ -55,6 +60,7 @@ export interface HabitatTelemetrySnapshot {
   readonly isCylinder: boolean;
   readonly ringName: string;
   readonly generatorId: string;
+  readonly generatorLabel: string;
   readonly habitatModeLabel: string;
   readonly radiusM: number;
   readonly circumferenceM: number;
@@ -66,11 +72,16 @@ export interface HabitatTelemetrySnapshot {
   readonly spinwardSpeedMps: number;
   /** Distance to nearest end-cap (`ends === 'caps'`) or rim wall (`ends !== 'caps'`), metres. */
   readonly boundaryDistM: number;
+  readonly surfaceGravityG: number;
   readonly effectiveGravityG: number;
   readonly coriolisG: number;
   readonly zeroGFactor: number;
   readonly microgravityZone: MicrogravityZone;
+  readonly atmosphereDensity: number;
+  readonly atmosphereState: AtmosphereState;
   readonly stripBadge: StripBadge;
+  /** Distance in metres to the nearest Option B Land/Window seam, or `null` on Open Rings & Option A. */
+  readonly stripSeamProximityM: number | null;
   readonly region: { readonly rs: number; readonly ru: number };
   readonly solarClock: SolarClockSnapshot;
   readonly weather: HabitatWeatherSummary | null;
@@ -91,6 +102,29 @@ export function isCylinderSpec(spec: Pick<RingSpec, 'ends'> | null | undefined):
   return spec?.ends === 'caps';
 }
 
+const KNOWN_GENERATOR_LABELS: Record<string, string> = {
+  'ring-v1': 'Ring Continents',
+  'archipelago-v1': 'Archipelago',
+  'canyon-rift-v1': 'Canyon Rift',
+  'alpine-fjord-v1': 'Alpine Fjord',
+  'terraced-garden-v1': 'Terraced Garden',
+  'volcanic-caldera-v1': 'Volcanic Caldera',
+  'coral-atoll-v1': 'Coral Atoll',
+  'desert-dunes-v1': 'Desert Dunes',
+  'glacial-icecap-v1': 'Glacial Icecap',
+  'karst-towers-v1': 'Karst Towers',
+  'braided-delta-v1': 'Braided Delta',
+  'mesa-buttes-v1': 'Mesa Buttes',
+  'basalt-columns-v1': 'Basalt Columns',
+  'salt-flats-v1': 'Salar Salt Flats',
+  'cloud-forest-v1': 'Tepui Cloud Forest',
+  'fist-of-god-v1': 'Fist of God',
+  'oneill-habitat-v1': "O'Neill Habitat",
+  'oneill-banded-v1': "O'Neill Banded 3+3",
+  'oneill-valley-v1': "O'Neill Valley",
+  'rama-sea-v1': 'Rama Sea',
+};
+
 /** Resolves the active world generator ID cleanly (`spec.generator ?? 'ring-v1'`). */
 export function resolveGeneratorId(spec: Pick<RingSpec, 'generator'> | null | undefined): string {
   const raw = spec?.generator;
@@ -99,6 +133,32 @@ export function resolveGeneratorId(spec: Pick<RingSpec, 'generator'> | null | un
     if (clean.length > 0) return clean;
   }
   return 'ring-v1';
+}
+
+/** Formats a readable world generator label across all 18+ built-in generators with clean fallback. */
+export function formatGeneratorLabel(raw: string | undefined): string {
+  const clean = (raw ?? '').trim().toLowerCase();
+  if (!clean) return 'Ring Continents';
+  if (KNOWN_GENERATOR_LABELS[clean]) return KNOWN_GENERATOR_LABELS[clean];
+  return clean
+    .replace(/-v\d+$/, '')
+    .split(/[-_\s]+/)
+    .filter(Boolean)
+    .map((part) => `${part.slice(0, 1).toUpperCase()}${part.slice(1)}`)
+    .join(' ');
+}
+
+/** Classifies atmospheric density into `'Breathable' | 'Thin' | 'Airless Vacuum'`. */
+export function classifyAtmosphereState(spec: Pick<RingSpec, 'atmosphere'> | null | undefined): {
+  readonly density: number;
+  readonly state: AtmosphereState;
+} {
+  const raw = spec?.atmosphere?.density;
+  const density =
+    typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, Math.round(raw * 100) / 100) : 1;
+  if (density <= 0.02) return { density, state: 'Airless Vacuum' };
+  if (density < 0.45) return { density, state: 'Thin' };
+  return { density, state: 'Breathable' };
 }
 
 /**
@@ -150,6 +210,26 @@ export function resolveStripBadge(
     return { kind: 'land', index: k, total: pairs, label: `Land Strip ${k}/${pairs}` };
   }
   return { kind: 'window', index: k, total: pairs, label: `Window Strip ${k}/${pairs}` };
+}
+
+/**
+ * Computes distance in metres to the nearest Option B Land/Window seam (normalizing both even
+ * `bands: 6` and odd `bands: 3` specs to `3L+3W`), or `null` on Open Rings & Option A cylinders.
+ */
+export function computeStripSeamProximityM(
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'circumferenceM'> | null | undefined,
+  absSM: number,
+): number | null {
+  const pairs = cylinderBandPairs(spec);
+  if (pairs <= 0 || !spec || !Number.isFinite(spec.circumferenceM) || spec.circumferenceM <= 0) {
+    return null;
+  }
+  const totalBands = pairs * 2;
+  const bandWidthM = spec.circumferenceM / totalBands;
+  const wrappedS = floorMod(Number.isFinite(absSM) ? absSM : 0, spec.circumferenceM);
+  const offsetInBand = floorMod(wrappedS, bandWidthM);
+  const distM = Math.min(offsetInBand, bandWidthM - offsetInBand);
+  return Math.max(0, Math.round(distM));
 }
 
 /**
@@ -376,7 +456,18 @@ export function computeHabitatTelemetry(
         : 3e9;
   const rawAbsS = absS(pos);
   const absSM = Number.isFinite(rawAbsS) ? floorMod(rawAbsS, circ > 0 ? circ : 262_144) : 0;
+  const generatorId = resolveGeneratorId(spec);
+  const generatorLabel = formatGeneratorLabel(generatorId);
+  const surfaceGravityG =
+    spec &&
+    typeof spec.gravityG === 'number' &&
+    Number.isFinite(spec.gravityG) &&
+    spec.gravityG >= 0
+      ? Math.round(spec.gravityG * 1_000) / 1_000
+      : 1;
+  const { density: atmosphereDensity, state: atmosphereState } = classifyAtmosphereState(spec);
   const stripBadge = resolveStripBadge(spec, absSM);
+  const stripSeamProximityM = computeStripSeamProximityM(spec, absSM);
   const region = computeLevel5Region(pos, circ);
   const solarClock = computeSolarClock(extras?.dayFraction);
   const weather = extras?.weather ?? null;
@@ -384,7 +475,8 @@ export function computeHabitatTelemetry(
   return {
     isCylinder: isCyl,
     ringName: spec?.name ?? 'ring',
-    generatorId: resolveGeneratorId(spec),
+    generatorId,
+    generatorLabel,
     habitatModeLabel: resolveHabitatModeLabel(spec),
     radiusM,
     circumferenceM: circ,
@@ -395,11 +487,15 @@ export function computeHabitatTelemetry(
     speedMps,
     spinwardSpeedMps: Math.round(vs * 10) / 10,
     boundaryDistM,
+    surfaceGravityG,
     effectiveGravityG,
     coriolisG,
     zeroGFactor,
     microgravityZone,
+    atmosphereDensity,
+    atmosphereState,
     stripBadge,
+    stripSeamProximityM,
     region,
     solarClock,
     weather,
@@ -424,11 +520,37 @@ export function buildAstrophysicsMarkdownCard(snap: HabitatTelemetrySnapshot): s
   const weatherLine = snap.weather ? snap.weather.summaryLabel : 'Standby (enable ?flags=weather)';
   return [
     `### Arcward Habitat Astrophysics — ${snap.ringName}`,
-    `- **Habitat:** ${snap.habitatModeLabel} · **Generator:** \`${snap.generatorId}\``,
+    `- **Habitat:** ${snap.habitatModeLabel} · **Generator:** \`${snap.generatorId}\` (${snap.generatorLabel})`,
     `- **Geometry:** R = ${formatDistanceM(snap.radiusM)} · C = ${formatDistanceM(snap.circumferenceM)}`,
-    `- **Gravity & Coriolis:** g(h) = ${snap.effectiveGravityG.toFixed(2)} g (${snap.microgravityZone}) · Coriolis Δg = ${coriolisSign}${snap.coriolisG.toFixed(3)} g`,
+    `- **Gravity & Coriolis:** g₀ = ${snap.surfaceGravityG.toFixed(2)} g · g(h) = ${snap.effectiveGravityG.toFixed(2)} g (${snap.microgravityZone}) · Coriolis Δg = ${coriolisSign}${snap.coriolisG.toFixed(3)} g`,
+    `- **Atmosphere:** ${snap.atmosphereState} (${snap.atmosphereDensity.toFixed(2)} atm)`,
+    ...(snap.stripSeamProximityM !== null
+      ? [
+          `- **Option B Seam Proximity:** ${formatDistanceM(snap.stripSeamProximityM)} to nearest Land/Window seam`,
+        ]
+      : []),
     `- **Coordinates:** ${locationLine}`,
     `- **Solar Clock:** ${snap.solarClock.localTimeLabel} (${snap.solarClock.phase}) · **Weather:** ${weatherLine}`,
+  ].join('\n');
+}
+
+/** Formats a compact plain-text Telemetry Snapshot for 1-click clipboard copy. */
+export function buildTelemetrySnapshotText(snap: HabitatTelemetrySnapshot): string {
+  const coriolisSign = snap.coriolisG > 0 ? '+' : '';
+  const seamLine =
+    snap.stripSeamProximityM !== null
+      ? `Option B Strip: ${snap.stripBadge.label} (${formatDistanceM(snap.stripSeamProximityM)} to nearest seam)`
+      : snap.isCylinder
+        ? `Cylinder Strip: ${snap.stripBadge.label}`
+        : `Region: (${snap.region.rs}, ${snap.region.ru}) · Rim ${formatDistanceM(snap.boundaryDistM)}`;
+  const weatherLine = snap.weather ? snap.weather.summaryLabel : 'Standby';
+  return [
+    `Arcward Telemetry Snapshot — ${snap.ringName}`,
+    `World: ${snap.generatorLabel} (${snap.generatorId}) · ${snap.habitatModeLabel}`,
+    `Physics: g0=${snap.surfaceGravityG.toFixed(2)}g -> g(h)=${snap.effectiveGravityG.toFixed(2)}g (${snap.microgravityZone}, Δg=${coriolisSign}${snap.coriolisG.toFixed(3)}g) · Atmosphere: ${snap.atmosphereState} (${snap.atmosphereDensity.toFixed(2)} atm)`,
+    `Pose: s=${Math.round(snap.absSM)} m, u=${Math.round(snap.uM)} m, h=${snap.altitudeM.toFixed(1)} m (AGL ${snap.aglM.toFixed(1)} m) · Speed ${snap.speedMps.toFixed(1)} m/s`,
+    seamLine,
+    `Solar: ${snap.solarClock.localTimeLabel} (${snap.solarClock.phase}) · Weather: ${weatherLine}`,
   ].join('\n');
 }
 
