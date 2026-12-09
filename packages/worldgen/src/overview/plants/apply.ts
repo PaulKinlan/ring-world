@@ -13,6 +13,7 @@ import {
   OVERVIEW_PLANT_SHORE_MIN,
   type OverviewPlantPalette,
 } from './palette.ts';
+import { applyOverviewPlantsWasm } from './wasm/runtime.ts';
 
 const INV_255 = 1 / 255;
 const INV_Q_MAX = 1 / ECOLOGY_Q_MAX;
@@ -308,6 +309,30 @@ export function applyOverviewPlants(
   waterLevelM: number,
   opts?: Readonly<ApplyOverviewPlantsOptions>,
 ): boolean {
+  return applyOverviewPlantsCore(base, target, grid, palette, waterLevelM, opts, true);
+}
+
+/** Pure TypeScript reference path for `applyOverviewPlants` (used as Wasm fallback & parity oracle). */
+export function applyOverviewPlantsTs(
+  base: Readonly<OverviewData>,
+  target: OverviewData,
+  grid: EcologyGrid,
+  palette: Readonly<OverviewPlantPalette>,
+  waterLevelM: number,
+  opts?: Readonly<ApplyOverviewPlantsOptions>,
+): boolean {
+  return applyOverviewPlantsCore(base, target, grid, palette, waterLevelM, opts, false);
+}
+
+function applyOverviewPlantsCore(
+  base: Readonly<OverviewData>,
+  target: OverviewData,
+  grid: EcologyGrid,
+  palette: Readonly<OverviewPlantPalette>,
+  waterLevelM: number,
+  opts: Readonly<ApplyOverviewPlantsOptions> | undefined,
+  allowWasm: boolean,
+): boolean {
   const width = base.width;
   const height = base.height;
   if (!Number.isSafeInteger(width) || width < 1) {
@@ -444,11 +469,41 @@ export function applyOverviewPlants(
 
   const cols = grid.layout.cols;
   const rows = grid.layout.rows;
+  const cur = grid.current;
+
+  if (allowWasm) {
+    const wasmStatus = applyOverviewPlantsWasm(
+      cur,
+      cols,
+      rows,
+      speciesCount,
+      activeSlots,
+      activeGain,
+      activeWR,
+      activeWG,
+      activeWB,
+      activeCount,
+      baseHeights,
+      baseAlbedo,
+      targetAlbedo,
+      width,
+      height,
+      r0,
+      yStart,
+      yEnd,
+      waterLevelM,
+      maxBlend,
+      halfSat,
+      fillEcologyRowStrip,
+    );
+    if (wasmStatus >= 0) {
+      return wasmStatus === 1;
+    }
+  }
 
   // Monotonic sliding 2-row strip cache: exploits linearity of bilinear interpolation to reduce
   // per-texel ecology work from O(speciesCount) to O(1) with zero per-texel allocations and
   // one unified path across every band size and `dirtyRows` range.
-  const cur = grid.current;
   let bufA = new Float64Array(cols * 4);
   let bufB = new Float64Array(cols * 4);
   const rowBlend = new Float64Array(cols * 4);
