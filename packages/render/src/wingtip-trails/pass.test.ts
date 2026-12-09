@@ -1,0 +1,238 @@
+import { emptyViewState, floorMod, PASS_ORDER, type RingSpec } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
+import { describe, expect, it } from 'vitest';
+import { debugRing } from '../debug/ring.ts';
+import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { isOneillWindowStrip } from '../sky/oneill.ts';
+import {
+  buildWingtipTrailsShaderWgsl,
+  createWingtipTrailsPass,
+  flag,
+  WINGTIP_TRAILS_PASS_ORDER,
+  WINGTIP_TRAILS_SHADER_WGSL,
+} from './pass.ts';
+import {
+  isContrailInOneillWindow,
+  packWingtipTrailsInto,
+  WINGTIP_TRAILS_INSTANCE_FLOATS,
+  WINGTIP_TRAILS_MAX_CONTRAILS,
+  WINGTIP_TRAILS_ONEILL_MAX_ALT_FRAC,
+  WINGTIP_TRAILS_ONEILL_MIN_ALT_FRAC,
+  WINGTIP_TRAILS_OPEN_MAX_ALT_M,
+  WINGTIP_TRAILS_OPEN_MIN_ALT_M,
+  WINGTIP_TRAILS_VERTS_PER_INSTANCE,
+  wingtipTrailsSkipReason,
+} from './placement.ts';
+
+describe('WingtipTrailsPass (Node unit, ?flags=wingtip-trails)', () => {
+  it('auto-discovers behind ?flags=wingtip-trails at unused order 353 (PASS_ORDER.clouds + 43)', () => {
+    const all = discoverPasses();
+    const entry = all.find((p) => p.id === 'wingtip-trails');
+    expect(entry).toBeDefined();
+    expect(entry?.module.flag).toBe(flag);
+    expect(WINGTIP_TRAILS_PASS_ORDER).toBe(PASS_ORDER.clouds + 43);
+    expect(WINGTIP_TRAILS_PASS_ORDER).toBeGreaterThan(PASS_ORDER.clouds);
+    expect(WINGTIP_TRAILS_PASS_ORDER).toBeLessThan(PASS_ORDER.resolve);
+    expect(enabledPasses(all, new Set()).some((p) => p.id === 'wingtip-trails')).toBe(false);
+    expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'wingtip-trails')).toBe(true);
+  });
+
+  it('fast-skips airless, wrecked, and inactive rings with zero work', () => {
+    const ring = debugRing();
+    expect(wingtipTrailsSkipReason(ring, false)).toBe('inactive');
+    expect(wingtipTrailsSkipReason(null, true)).toBe('inactive');
+    expect(
+      wingtipTrailsSkipReason({ ...ring, atmosphere: { ...ring.atmosphere, density: 0 } }),
+    ).toBe('vacuum');
+    expect(
+      wingtipTrailsSkipReason({ ...ring, atmosphere: { ...ring.atmosphere, density: 0.02 } }),
+    ).toBe('vacuum');
+    expect(wingtipTrailsSkipReason({ ...ring, condition: 'wrecked' })).toBe('wrecked');
+    expect(wingtipTrailsSkipReason(ring, true)).toBe('ok');
+
+    const out = new Float32Array(WINGTIP_TRAILS_MAX_CONTRAILS * WINGTIP_TRAILS_INSTANCE_FLOATS);
+    const view = emptyViewState();
+    expect(
+      packWingtipTrailsInto(
+        { ...ring, atmosphere: { ...ring.atmosphere, density: 0 } },
+        view,
+        10,
+        out,
+      ),
+    ).toBe(0);
+    expect(packWingtipTrailsInto({ ...ring, condition: 'wrecked' }, view, 10, out)).toBe(0);
+  });
+
+  it('packs deterministic wrap-safe open-ring corridors (600..4200 m) within CPU budget', async () => {
+    const ring = { ...debugRing(), seed: 535311n };
+    const outA = new Float32Array(WINGTIP_TRAILS_MAX_CONTRAILS * WINGTIP_TRAILS_INSTANCE_FLOATS);
+    const outB = new Float32Array(WINGTIP_TRAILS_MAX_CONTRAILS * WINGTIP_TRAILS_INSTANCE_FLOATS);
+    const viewSeam = { ...emptyViewState(), ts0: 0, s: ring.circumferenceM - 150, u: 0, h: 900 };
+
+    const nA = packWingtipTrailsInto(ring, viewSeam, 12.5, outA);
+    const nB = packWingtipTrailsInto(ring, viewSeam, 12.5, outB);
+    expect(nA).toBeGreaterThan(4);
+    expect(nA).toBeLessThanOrEqual(WINGTIP_TRAILS_MAX_CONTRAILS);
+    expect(nB).toBe(nA);
+    expect(outA.slice(0, nA * WINGTIP_TRAILS_INSTANCE_FLOATS)).toEqual(
+      outB.slice(0, nB * WINGTIP_TRAILS_INSTANCE_FLOATS),
+    );
+
+    for (let i = 0; i < nA; i++) {
+      const altM = outA[i * WINGTIP_TRAILS_INSTANCE_FLOATS + 2] ?? 0;
+      expect(altM).toBeGreaterThanOrEqual(WINGTIP_TRAILS_OPEN_MIN_ALT_M);
+      expect(altM).toBeLessThanOrEqual(WINGTIP_TRAILS_OPEN_MAX_ALT_M);
+    }
+
+    // Real CPU budget < 0.15 ms per frame (10x CI tolerance = 1.5 ms; generous 10 ms shared-CI cap).
+    const m = await measureBudget(() => packWingtipTrailsInto(ring, viewSeam, 12.5, outA), {
+      rounds: 20,
+      warmups: 5,
+      pauseMs: 2,
+    });
+    expect(m.normalisedMs).toBeLessThan(10);
+  });
+
+  it('keeps closed O’Neill cylinder corridors strictly within [0.15*R, 0.45*R] and excludes Option B window strips', () => {
+    const base = debugRing();
+    const oneillOptionB: RingSpec = {
+      ...base,
+      seed: 953204n,
+      ends: 'caps',
+      bands: 3,
+      radiusM: 3260,
+      circumferenceM: 20_480,
+      widthM: 8000,
+    };
+
+    const out = new Float32Array(WINGTIP_TRAILS_MAX_CONTRAILS * WINGTIP_TRAILS_INSTANCE_FLOATS);
+    let totalChecked = 0;
+
+    for (let k = 0; k < 12; k++) {
+      const camS = (k / 12) * oneillOptionB.circumferenceM;
+      const view = { ...emptyViewState(), ts0: 0, s: camS, u: 0, h: 300 };
+      const count = packWingtipTrailsInto(oneillOptionB, view, 18.0, out, { spawnChance: 0.9 });
+      for (let i = 0; i < count; i++) {
+        const o = i * WINGTIP_TRAILS_INSTANCE_FLOATS;
+        const ds = out[o] ?? 0;
+        const altM = out[o + 2] ?? 0;
+        const trailLenM = out[o + 3] ?? 0;
+        const dirS = out[o + 4] ?? 0;
+        const noseAbsS = floorMod(camS + ds, oneillOptionB.circumferenceM);
+        const midAbsS = floorMod(noseAbsS - dirS * trailLenM * 0.5, oneillOptionB.circumferenceM);
+        const tailAbsS = floorMod(noseAbsS - dirS * trailLenM, oneillOptionB.circumferenceM);
+
+        expect(altM).toBeGreaterThanOrEqual(
+          oneillOptionB.radiusM * WINGTIP_TRAILS_ONEILL_MIN_ALT_FRAC - 1e-3,
+        );
+        expect(altM).toBeLessThanOrEqual(
+          oneillOptionB.radiusM * WINGTIP_TRAILS_ONEILL_MAX_ALT_FRAC + 1e-3,
+        );
+        expect(isOneillWindowStrip(oneillOptionB, noseAbsS / oneillOptionB.circumferenceM)).toBe(
+          false,
+        );
+        expect(isOneillWindowStrip(oneillOptionB, midAbsS / oneillOptionB.circumferenceM)).toBe(
+          false,
+        );
+        expect(isOneillWindowStrip(oneillOptionB, tailAbsS / oneillOptionB.circumferenceM)).toBe(
+          false,
+        );
+        expect(isContrailInOneillWindow(oneillOptionB, noseAbsS)).toBe(false);
+        totalChecked++;
+      }
+    }
+    expect(totalChecked).toBeGreaterThan(20);
+    expect(isContrailInOneillWindow(oneillOptionB, oneillOptionB.circumferenceM * (1.5 / 6))).toBe(
+      true,
+    );
+  });
+
+  it('builds f16 & f32 WGSL without pow(), coalesces with HiFi-TAA internalWidth/internalHeight viewport, and guards mid-init destroy', async () => {
+    expect(WINGTIP_TRAILS_SHADER_WGSL).toContain('cylinderCamRelPos(');
+    expect(WINGTIP_TRAILS_SHADER_WGSL).not.toMatch(/\bpow\s*\(/);
+    expect(WINGTIP_TRAILS_SHADER_WGSL).not.toContain('enable f16;');
+
+    const f16Wgsl = buildWingtipTrailsShaderWgsl(true);
+    expect(f16Wgsl).toContain('enable f16;');
+    expect(f16Wgsl).toContain('vec4<f16>');
+    expect(f16Wgsl).not.toMatch(/\bpow\s*\(/);
+
+    const pass = createWingtipTrailsPass();
+    const ring = { ...debugRing(), seed: 535311n };
+    const viewports: number[][] = [];
+    const scissors: number[][] = [];
+    const draws: number[][] = [];
+
+    const fakeDevice = {
+      features: new Set(['shader-f16']),
+      createShaderModule: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipelineAsync: async () => ({}),
+      createBuffer: () => ({ destroy: () => {} }),
+      createBindGroup: () => ({}),
+      queue: { writeBuffer: () => {} },
+    } as unknown as GPUDevice;
+
+    await pass.init(fakeDevice, ring);
+    expect(pass.stats.usedF16).toBe(true);
+
+    pass.encode({
+      ring,
+      view: { ...emptyViewState(), ts0: 0, s: 0, u: 0, h: 1200, timeS: 20 },
+      width: 1280,
+      height: 720,
+      timeS: 20,
+      frameUniforms: {} as GPUBuffer,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      encoder: {} as GPUCommandEncoder,
+      targets: { internalWidth: 640, internalHeight: 360 },
+      sharedColorPass: {
+        hasDepth: true,
+        encoder: {
+          setViewport: (...args: number[]) => viewports.push(args),
+          setScissorRect: (...args: number[]) => scissors.push(args),
+          setPipeline: () => {},
+          setBindGroup: () => {},
+          draw: (...args: number[]) => draws.push(args),
+        },
+      },
+    } as never);
+
+    expect(pass.stats.lastSkipReason).toBe('ok');
+    expect(pass.stats.lastCoalesced).toBe(true);
+    expect(pass.stats.drawCalls).toBe(1);
+    expect(pass.stats.visibleCount).toBeGreaterThan(0);
+    expect(viewports).toEqual([[0, 0, 640, 360, 0, 1]]);
+    expect(scissors).toEqual([[0, 0, 640, 360]]);
+    expect(draws).toEqual([[WINGTIP_TRAILS_VERTS_PER_INSTANCE, pass.stats.visibleCount, 0, 0]]);
+
+    // Mid-init destroy cancels cleanly without leaking buffers.
+    let resolvePipe: () => void = () => {};
+    let destroyedBufs = 0;
+    const slowDevice = {
+      createShaderModule: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipelineAsync: () =>
+        new Promise<Record<string, unknown>>((resolve) => {
+          resolvePipe = () => resolve({});
+        }),
+      createBuffer: () => ({
+        destroy: () => {
+          destroyedBufs++;
+        },
+      }),
+    } as unknown as GPUDevice;
+
+    const pInit = pass.init(slowDevice, ring);
+    pass.destroy();
+    resolvePipe();
+    await pInit;
+    expect(destroyedBufs).toBe(2);
+    pass.encode({} as never);
+    expect(pass.stats.lastSkipReason).toBe('uninitialized');
+    expect(pass.stats.drawCalls).toBe(0);
+  });
+});
