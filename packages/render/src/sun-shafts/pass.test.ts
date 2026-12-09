@@ -14,12 +14,15 @@ import {
   SUN_SHAFTS_UNIFORM_FLOATS,
   sunShaftsGoldenHourFactor,
 } from './model.ts';
-import { flag, SUN_SHAFTS_SHADER_WGSL, SunShaftsPass } from './pass.ts';
+import { buildSunShaftsShaderWgsl, flag, SUN_SHAFTS_SHADER_WGSL, SunShaftsPass } from './pass.ts';
 
-function makeMockGpu(options: { deferAsync?: boolean } = {}) {
+function makeMockGpu(options: { deferAsync?: boolean; hasF16?: boolean } = {}) {
   const destroyed: string[] = [];
   const draws: number[] = [];
   const writes: Float32Array[] = [];
+  const shaderCodes: string[] = [];
+  const boundPipelines: GPURenderPipeline[] = [];
+  const pipelineDescs: GPURenderPipelineDescriptor[] = [];
   const pipelines: GPURenderPipeline[] = [];
   const passDescs: GPURenderPassDescriptor[] = [];
   let passBegins = 0;
@@ -31,7 +34,9 @@ function makeMockGpu(options: { deferAsync?: boolean } = {}) {
     ({
       setViewport: vi.fn(),
       setScissorRect: vi.fn(),
-      setPipeline: vi.fn(),
+      setPipeline: vi.fn((p: GPURenderPipeline) => {
+        boundPipelines.push(p);
+      }),
       setBindGroup: vi.fn(),
       draw: vi.fn((vertexCount: number) => {
         draws.push(vertexCount);
@@ -43,16 +48,22 @@ function makeMockGpu(options: { deferAsync?: boolean } = {}) {
     }) as unknown as GPURenderPassEncoder;
 
   const device = {
-    createShaderModule: vi.fn(() => ({}) as GPUShaderModule),
+    features: new Set<string>(options.hasF16 ? ['shader-f16'] : []),
+    createShaderModule: vi.fn((desc: { code: string }) => {
+      shaderCodes.push(desc.code);
+      return {} as GPUShaderModule;
+    }),
     createBindGroupLayout: vi.fn(() => ({}) as GPUBindGroupLayout),
     createPipelineLayout: vi.fn(() => ({}) as GPUPipelineLayout),
-    createRenderPipeline: vi.fn(() => {
-      const p = { id: pipelines.length } as unknown as GPURenderPipeline;
+    createRenderPipeline: vi.fn((desc: GPURenderPipelineDescriptor) => {
+      pipelineDescs.push(desc);
+      const p = { id: pipelines.length, label: desc.label } as unknown as GPURenderPipeline;
       pipelines.push(p);
       return p;
     }),
-    createRenderPipelineAsync: vi.fn(() => {
-      const p = { id: pipelines.length } as unknown as GPURenderPipeline;
+    createRenderPipelineAsync: vi.fn((desc: GPURenderPipelineDescriptor) => {
+      pipelineDescs.push(desc);
+      const p = { id: pipelines.length, label: desc.label } as unknown as GPURenderPipeline;
       pipelines.push(p);
       if (options.deferAsync) {
         return new Promise<GPURenderPipeline>((res) => {
@@ -144,6 +155,9 @@ function makeMockGpu(options: { deferAsync?: boolean } = {}) {
     destroyed,
     draws,
     writes,
+    shaderCodes,
+    boundPipelines,
+    pipelineDescs,
     passDescs,
     finishAsync: () => {
       for (const r of resolvers.splice(0)) r({} as GPURenderPipeline);
@@ -340,5 +354,100 @@ describe('SunShaftsPass model, fast-skips, WGSL invariants, and lifecycle (?flag
     slowGpu.finishAsync();
     await pending;
     expect(slowGpu.device.createBuffer).not.toHaveBeenCalled();
+  });
+
+  it('conditionally enables shader-f16 with pure-f32 fallback, reuses scratch.result without allocation, and selects SS_SUN_IN_BOUNDS specialization', async () => {
+    const wgslF32 = buildSunShaftsShaderWgsl(false);
+    const wgslF16 = buildSunShaftsShaderWgsl(true);
+    expect(wgslF32).toBe(SUN_SHAFTS_SHADER_WGSL);
+    expect(wgslF32).not.toContain('enable f16;');
+    expect(wgslF32).toContain('alias sf16 = f32;');
+    expect(wgslF32).toContain('override SS_SUN_IN_BOUNDS: bool = false;');
+    expect(wgslF16.startsWith('enable f16;\n')).toBe(true);
+    expect(wgslF16).toContain('alias sf16 = f16;');
+    expect(wgslF16).toContain('alias svec3 = vec3<f16>;');
+    expect(wgslF16).not.toMatch(/\bpow\s*\(/);
+
+    // Zero-alloc packSunShaftsInto returns scratch.result across active & skip paths.
+    const ring = debugRing();
+    const scratch = createSunShaftsScratch();
+    const out = new Float32Array(SUN_SHAFTS_UNIFORM_FLOATS);
+    const view = {
+      ts0: 0,
+      s: 0,
+      u: 0,
+      h: 12,
+      yaw: 0,
+      pitch: 0.14,
+      fovRad: 1.1,
+      timeS: 100,
+    };
+    const rIn = packSunShaftsInto(
+      ring,
+      view,
+      100,
+      1920,
+      1080,
+      1,
+      false,
+      { sunDirLocal: [0.987, 0, 0.16], sunVisible: 0.9 },
+      scratch,
+      out,
+    );
+    expect(rIn).toBe(scratch.result);
+    expect(rIn.active).toBe(true);
+    expect(rIn.sunInBounds).toBe(true);
+
+    const rOff = packSunShaftsInto(
+      ring,
+      { ...view, yaw: -0.92 },
+      100,
+      1920,
+      1080,
+      2,
+      false,
+      { sunDirLocal: [0.987, 0, 0.16], sunVisible: 0.9 },
+      scratch,
+      out,
+    );
+    expect(rOff).toBe(scratch.result);
+    expect(rOff.active).toBe(true);
+    expect(rOff.sunInBounds).toBe(false);
+
+    // Device without shader-f16 compiles pure-f32; device with shader-f16 compiles enable f16;.
+    const gpuF32 = makeMockGpu({ hasF16: false });
+    const passF32 = new SunShaftsPass();
+    await passF32.init(gpuF32.device, ring);
+    expect(gpuF32.shaderCodes[0]).not.toContain('enable f16;');
+    expect(gpuF32.pipelineDescs.map((d) => d.fragment?.constants?.SS_SUN_IN_BOUNDS)).toEqual([
+      0, 1, 0, 1,
+    ]);
+    passF32.destroy();
+
+    const gpuF16 = makeMockGpu({ hasF16: true });
+    const passF16 = new SunShaftsPass();
+    await passF16.init(gpuF16.device, ring);
+    expect(gpuF16.shaderCodes[0]?.startsWith('enable f16;\n')).toBe(true);
+
+    passF16.setDebugOverride({ sunDirLocal: [0.987, 0, 0.16], sunVisible: 0.9 });
+    // On-screen sun uses SS_SUN_IN_BOUNDS specialized pipeline (depthless & read-only-depth).
+    passF16.encode(gpuF16.makeCtx({ yaw: 0, useShared: true, sharedHasDepth: false }));
+    expect(passF16.lastSunInBounds).toBe(true);
+    expect((gpuF16.boundPipelines.at(-1) as unknown as { label: string }).label).toBe(
+      'sun-shafts-in-bounds',
+    );
+    passF16.encode(
+      gpuF16.makeCtx({ yaw: 0, useShared: true, sharedHasDepth: true, sharedDepthReadOnly: true }),
+    );
+    expect(passF16.lastSunInBounds).toBe(true);
+    expect((gpuF16.boundPipelines.at(-1) as unknown as { label: string }).label).toBe(
+      'sun-shafts-in-bounds (ro-depth)',
+    );
+
+    // Off-screen sun falls back to general nValid ray-box pipeline.
+    passF16.encode(gpuF16.makeCtx({ yaw: -0.92, useShared: true, sharedHasDepth: false }));
+    expect(passF16.lastSunInBounds).toBe(false);
+    expect((gpuF16.boundPipelines.at(-1) as unknown as { label: string }).label).toBe('sun-shafts');
+    passF16.destroy();
   });
 });

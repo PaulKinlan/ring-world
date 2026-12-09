@@ -38,8 +38,19 @@ const BUFFER_USAGE_UNIFORM = 0x40;
 /** Feature flag gating this pass (`?flags=sun-shafts`). */
 export const flag = SUN_SHAFTS_FLAG;
 
-/** Full composed WGSL source for the dawn/dusk crepuscular sun-shafts pass. */
+const SUN_SHAFTS_F32_ALIASES =
+  'alias sf16 = f32;\nalias svec2 = vec2<f32>;\nalias svec3 = vec3<f32>;';
+const SUN_SHAFTS_F16_ALIASES =
+  'alias sf16 = f16;\nalias svec2 = vec2<f16>;\nalias svec3 = vec3<f16>;';
+
+/** Full composed WGSL source (pure-`f32` default) for the dawn/dusk crepuscular sun-shafts pass. */
 export const SUN_SHAFTS_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${sunShaftsBodyWgsl}`;
+
+/** Builds the sun-shafts shader WGSL, enabling `shader-f16` when supported by the GPU device. */
+export function buildSunShaftsShaderWgsl(useF16: boolean): string {
+  if (!useF16) return SUN_SHAFTS_SHADER_WGSL;
+  return `enable f16;\n${SUN_SHAFTS_SHADER_WGSL.replace(SUN_SHAFTS_F32_ALIASES, SUN_SHAFTS_F16_ALIASES)}`;
+}
 
 function safeDestroy(resource: { destroy(): void } | null | undefined): void {
   if (!resource) return;
@@ -63,6 +74,8 @@ export class SunShaftsPass implements RenderPass {
   #device: GPUDevice | null = null;
   #pipeline: GPURenderPipeline | null = null;
   #readOnlyDepthPipeline: GPURenderPipeline | null = null;
+  #inBoundsPipeline: GPURenderPipeline | null = null;
+  #inBoundsReadOnlyDepthPipeline: GPURenderPipeline | null = null;
   #layout: GPUBindGroupLayout | null = null;
   #paramsBuffer: GPUBuffer | null = null;
   #bindGroup: GPUBindGroup | null = null;
@@ -93,6 +106,8 @@ export class SunShaftsPass implements RenderPass {
   lastSkipReason: SunShaftsSkipReason = 'uninitialized';
   /** Whether the last active draw coalesced into `ctx.sharedColorPass`. */
   lastCoalesced = false;
+  /** Whether the last active draw used the `SS_SUN_IN_BOUNDS` specialized pipeline. */
+  lastSunInBounds = false;
 
   constructor(opts: SunShaftsPassOptions = {}) {
     this.#reducedMotion = Boolean(opts.reducedMotion);
@@ -117,9 +132,10 @@ export class SunShaftsPass implements RenderPass {
 
     let paramsBuffer: GPUBuffer | null = null;
     try {
+      const useF16 = device.features?.has('shader-f16') ?? false;
       const module = device.createShaderModule({
         label: 'sun-shafts',
-        code: SUN_SHAFTS_SHADER_WGSL,
+        code: buildSunShaftsShaderWgsl(useF16),
       });
       const layout = device.createBindGroupLayout({
         label: 'sun-shafts',
@@ -141,32 +157,44 @@ export class SunShaftsPass implements RenderPass {
           },
         ],
       });
-      const baseDesc: GPURenderPipelineDescriptor = {
+      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+      const colorTarget: GPUColorTargetState = {
+        format: SCENE_COLOR_FORMAT,
+        blend: {
+          color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+          alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+        },
+      };
+      const generalDesc: GPURenderPipelineDescriptor = {
         label: 'sun-shafts',
-        layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
+        layout: pipelineLayout,
         vertex: { module, entryPoint: 'vs' },
         fragment: {
           module,
           entryPoint: 'fs',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-                alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
-              },
-            },
-          ],
+          constants: { SS_SUN_IN_BOUNDS: 0 },
+          targets: [colorTarget],
         },
         primitive: { topology: 'triangle-list' },
       };
-
-      const pipelines = await createSharedColorPipelines(
-        device,
-        baseDesc,
-        () => this.#initToken !== token || this.#destroyed,
-      );
-      if (!pipelines || this.#initToken !== token || this.#destroyed) {
+      const inBoundsDesc: GPURenderPipelineDescriptor = {
+        label: 'sun-shafts-in-bounds',
+        layout: pipelineLayout,
+        vertex: { module, entryPoint: 'vs' },
+        fragment: {
+          module,
+          entryPoint: 'fs',
+          constants: { SS_SUN_IN_BOUNDS: 1 },
+          targets: [colorTarget],
+        },
+        primitive: { topology: 'triangle-list' },
+      };
+      const isCancelled = () => this.#initToken !== token || this.#destroyed;
+      const [pipelines, inBoundsPipelines] = await Promise.all([
+        createSharedColorPipelines(device, generalDesc, isCancelled),
+        createSharedColorPipelines(device, inBoundsDesc, isCancelled),
+      ]);
+      if (!pipelines || !inBoundsPipelines || isCancelled()) {
         return;
       }
 
@@ -180,6 +208,8 @@ export class SunShaftsPass implements RenderPass {
       this.#layout = layout;
       this.#pipeline = pipelines.depthless;
       this.#readOnlyDepthPipeline = pipelines.readOnlyDepth;
+      this.#inBoundsPipeline = inBoundsPipelines.depthless;
+      this.#inBoundsReadOnlyDepthPipeline = inBoundsPipelines.readOnlyDepth;
       this.#paramsBuffer = paramsBuffer;
     } catch (err) {
       safeDestroy(paramsBuffer);
@@ -197,6 +227,7 @@ export class SunShaftsPass implements RenderPass {
   encode(ctx: FrameContext): void {
     this.lastDrawCalls = 0;
     this.lastCoalesced = false;
+    this.lastSunInBounds = false;
     const device = this.#device;
     const pipeline = this.#pipeline;
     const paramsBuffer = this.#paramsBuffer;
@@ -302,8 +333,20 @@ export class SunShaftsPass implements RenderPass {
       this.#boundDepthView = ctx.depthView;
     }
 
+    const useInBounds = packed.sunInBounds && this.#inBoundsPipeline !== null;
+    const activePipeline = useInBounds ? (this.#inBoundsPipeline as GPURenderPipeline) : pipeline;
+    const activeReadOnlyDepthPipeline =
+      useInBounds && this.#inBoundsReadOnlyDepthPipeline
+        ? this.#inBoundsReadOnlyDepthPipeline
+        : this.#readOnlyDepthPipeline;
+    this.lastSunInBounds = useInBounds;
+
     const shared = hifiCtx.sharedColorPass;
-    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
+    const sharedPipe = resolveSharedColorPipeline(
+      shared,
+      activePipeline,
+      activeReadOnlyDepthPipeline,
+    );
     if (shared && sharedPipe) {
       applySharedColorViewport(shared.encoder, w, h);
       shared.encoder.setPipeline(sharedPipe);
@@ -319,7 +362,7 @@ export class SunShaftsPass implements RenderPass {
     try {
       this.#colorAttachment.view = ctx.colorView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
-      rp.setPipeline(pipeline);
+      rp.setPipeline(activePipeline);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(3);
       this.lastDrawCalls = 1;
@@ -340,6 +383,8 @@ export class SunShaftsPass implements RenderPass {
     this.#paramsBuffer = null;
     this.#pipeline = null;
     this.#readOnlyDepthPipeline = null;
+    this.#inBoundsPipeline = null;
+    this.#inBoundsReadOnlyDepthPipeline = null;
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;

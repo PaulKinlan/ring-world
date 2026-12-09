@@ -67,11 +67,23 @@ export interface SunShaftsPackResult {
   readonly strength: number;
   readonly sunUvX: number;
   readonly sunUvY: number;
+  /** `true` when `active` and `sunUv` lies inside `[0, 1]^2` (`SS_SUN_IN_BOUNDS` fast path). */
+  readonly sunInBounds: boolean;
+}
+
+export interface MutableSunShaftsPackResult {
+  active: boolean;
+  reason: SunShaftsSkipReason;
+  strength: number;
+  sunUvX: number;
+  sunUvY: number;
+  sunInBounds: boolean;
 }
 
 export interface SunShaftsScratch {
   readonly light: ReturnType<typeof createLightSample>;
   readonly frustum: ReturnType<typeof createCameraFrustumBasis>;
+  readonly result: MutableSunShaftsPackResult;
 }
 
 /** Allocates reusable CPU scratch for zero-allocation per-frame `packSunShaftsInto` calls. */
@@ -79,7 +91,32 @@ export function createSunShaftsScratch(): SunShaftsScratch {
   return {
     light: createLightSample(),
     frustum: createCameraFrustumBasis(),
+    result: {
+      active: false,
+      reason: 'uninitialized',
+      strength: 0,
+      sunUvX: 0.5,
+      sunUvY: 0.5,
+      sunInBounds: false,
+    },
   };
+}
+
+function writePackResult(
+  dst: MutableSunShaftsPackResult,
+  active: boolean,
+  reason: SunShaftsSkipReason,
+  strength: number,
+  sunUvX: number,
+  sunUvY: number,
+): SunShaftsPackResult {
+  dst.active = active;
+  dst.reason = reason;
+  dst.strength = strength;
+  dst.sunUvX = sunUvX;
+  dst.sunUvY = sunUvY;
+  dst.sunInBounds = active && sunUvX >= 0 && sunUvX <= 1 && sunUvY >= 0 && sunUvY <= 1;
+  return dst;
 }
 
 function clamp(x: number, lo: number, hi: number): number {
@@ -121,12 +158,13 @@ export function packSunShaftsInto(
   scratch: SunShaftsScratch,
   out: Float32Array,
 ): SunShaftsPackResult {
+  const outResult = scratch.result;
   const atmoDensity =
     override?.atmoDensity !== undefined && Number.isFinite(override.atmoDensity)
       ? clamp(override.atmoDensity, 0, 2)
       : clamp(ring.atmosphere?.density ?? 0, 0, 2);
   if (atmoDensity <= 0.02) {
-    return { active: false, reason: 'airless', strength: 0, sunUvX: 0.5, sunUvY: 0.5 };
+    return writePackResult(outResult, false, 'airless', 0, 0.5, 0.5);
   }
 
   const halfW = 0.5 * ring.widthM;
@@ -140,7 +178,7 @@ export function packSunShaftsInto(
       : sample.sunVisible;
   const sunVis = clamp(rawVis, 0, 1);
   if (sunVis <= SUN_SHAFTS_MIN_SUN_VIS) {
-    return { active: false, reason: 'night', strength: 0, sunUvX: 0.5, sunUvY: 0.5 };
+    return writePackResult(outResult, false, 'night', 0, 0.5, 0.5);
   }
 
   const rawDir = override?.sunDirLocal ?? sample.sunDirLocal;
@@ -148,36 +186,36 @@ export function packSunShaftsInto(
   const sy = rawDir[1] ?? 0;
   const sz = rawDir[2] ?? 1;
   if (!Number.isFinite(sx) || !Number.isFinite(sy) || !Number.isFinite(sz)) {
-    return { active: false, reason: 'invalid-view', strength: 0, sunUvX: 0.5, sunUvY: 0.5 };
+    return writePackResult(outResult, false, 'invalid-view', 0, 0.5, 0.5);
   }
   const sLen = Math.hypot(sx, sy, sz);
   if (sLen <= 1e-5) {
-    return { active: false, reason: 'invalid-view', strength: 0, sunUvX: 0.5, sunUvY: 0.5 };
+    return writePackResult(outResult, false, 'invalid-view', 0, 0.5, 0.5);
   }
   const sunX = sx / sLen;
   const sunY = sy / sLen;
   const sunZ = sz / sLen;
 
   if (sunZ <= 0.005) {
-    return { active: false, reason: 'below-horizon', strength: 0, sunUvX: 0.5, sunUvY: 0.5 };
+    return writePackResult(outResult, false, 'below-horizon', 0, 0.5, 0.5);
   }
   if (sunZ > SUN_SHAFTS_MAX_SUN_Z) {
-    return { active: false, reason: 'high-noon', strength: 0, sunUvX: 0.5, sunUvY: 0.5 };
+    return writePackResult(outResult, false, 'high-noon', 0, 0.5, 0.5);
   }
 
   const golden = sunShaftsGoldenHourFactor(sunZ);
   if (golden <= 0.002) {
-    return { active: false, reason: 'high-noon', strength: 0, sunUvX: 0.5, sunUvY: 0.5 };
+    return writePackResult(outResult, false, 'high-noon', 0, 0.5, 0.5);
   }
 
   if (!fillCameraFrustumBasis(view.yaw, view.pitch, view.fovRad, width, height, scratch.frustum)) {
-    return { active: false, reason: 'invalid-view', strength: 0, sunUvX: 0.5, sunUvY: 0.5 };
+    return writePackResult(outResult, false, 'invalid-view', 0, 0.5, 0.5);
   }
 
   const fr = scratch.frustum;
   const dotFwd = sunX * fr.fx + sunY * fr.fy + sunZ * fr.fz;
   if (dotFwd <= 0.12) {
-    return { active: false, reason: 'behind-camera', strength: 0, sunUvX: 0.5, sunUvY: 0.5 };
+    return writePackResult(outResult, false, 'behind-camera', 0, 0.5, 0.5);
   }
 
   const dotRight = sunX * fr.rx + sunY * fr.ry;
@@ -190,7 +228,7 @@ export function packSunShaftsInto(
   const edgeDist = Math.max(Math.abs(sunUvX - 0.5), Math.abs(sunUvY - 0.5)) * 2.0;
   const edgeFade = (1 - smoothstep(0.85, 1.85, edgeDist)) * smoothstep(0.12, 0.42, dotFwd);
   if (edgeFade <= 0.005) {
-    return { active: false, reason: 'off-screen', strength: 0, sunUvX, sunUvY };
+    return writePackResult(outResult, false, 'off-screen', 0, sunUvX, sunUvY);
   }
 
   const atmoGain =
@@ -203,7 +241,7 @@ export function packSunShaftsInto(
       : 1;
   const strength = clamp(golden * atmoGain * visGain * edgeFade * intensity, 0, 2.5);
   if (strength <= 0.002) {
-    return { active: false, reason: 'off-screen', strength: 0, sunUvX, sunUvY };
+    return writePackResult(outResult, false, 'off-screen', 0, sunUvX, sunUvY);
   }
 
   // Warm dawn/dusk amber-gold atmospheric scattering tint (deepens toward copper at very low sun).
@@ -240,5 +278,5 @@ export function packSunShaftsInto(
   out[14] = jitterPhase;
   out[15] = reducedMotion ? 1 : 0;
 
-  return { active: true, reason: 'ok', strength, sunUvX, sunUvY };
+  return writePackResult(outResult, true, 'ok', strength, sunUvX, sunUvY);
 }
