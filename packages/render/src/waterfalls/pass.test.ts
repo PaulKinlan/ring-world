@@ -12,7 +12,7 @@ import {
   MIST_VOLUME_INSTANCE_FLOATS,
   mistLifecycleAlpha,
 } from './mist.ts';
-import { createWaterfallsPass } from './pass.ts';
+import { buildBillboardOctagonMesh, createWaterfallsPass } from './pass.ts';
 import { buildRibbonMesh, ribbonLipOverlapM, ribbonPlungeSinkM } from './ribbon.ts';
 import waterfallsBodyWgsl from './waterfalls.wgsl?raw';
 
@@ -486,6 +486,50 @@ describe('WaterfallsPass lifecycle & guards (#746)', () => {
     expect(waterfallsBodyWgsl).not.toContain('smoothstep(0.96, 0.25');
     expect(waterfallsBodyWgsl).not.toContain('smoothstep(0.94, 0.18');
 
+    // 8. WGSL optimization invariants: single depth read per billboard fragment & hoisted lighting (#736).
+    const fsBillboardSrc = waterfallsBodyWgsl.slice(waterfallsBodyWgsl.indexOf('fn fsBillboard('));
+    expect(fsBillboardSrc).toContain('sampleDepthRaw(');
+    expect(fsBillboardSrc).not.toContain('occludedBySceneDepth(');
+    expect(fsBillboardSrc).not.toContain('readSceneDistM(');
+    expect(fsBillboardSrc).not.toContain('cos(in.');
+    expect(fsBillboardSrc).not.toContain('sin(in.');
+    const fsRibbonSrc = waterfallsBodyWgsl.slice(
+      waterfallsBodyWgsl.indexOf('fn fsRibbon('),
+      waterfallsBodyWgsl.indexOf('struct VolumeVIn'),
+    );
+    expect(fsRibbonSrc).not.toContain('evalLightAtRing(');
+
     pass.destroy();
+  });
+
+  it('builds circumscribed octagon billboard mesh strictly enclosing the unit circle with ~17% less area (#736)', () => {
+    const oct = buildBillboardOctagonMesh();
+    expect(oct.vertices.length).toBe(8 * 4);
+    expect(oct.indexCount).toBe(18);
+    expect(oct.indices.length).toBe(18);
+
+    // Every edge must be tangent to or outside the unit circle (edge midpoint distance == 1).
+    let area = 0;
+    for (let t = 0; t < oct.indexCount; t += 3) {
+      const i0 = (oct.indices[t] ?? 0) * 4;
+      const i1 = (oct.indices[t + 1] ?? 0) * 4;
+      const i2 = (oct.indices[t + 2] ?? 0) * 4;
+      const x0 = oct.vertices[i0] ?? 0;
+      const y0 = oct.vertices[i0 + 1] ?? 0;
+      const x1 = oct.vertices[i1] ?? 0;
+      const y1 = oct.vertices[i1 + 1] ?? 0;
+      const x2 = oct.vertices[i2] ?? 0;
+      const y2 = oct.vertices[i2 + 1] ?? 0;
+      area += Math.abs((x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)) * 0.5;
+    }
+    expect(area).toBeGreaterThan(Math.PI);
+    expect(area).toBeLessThan(3.4);
+
+    for (let i = 0; i < 8; i++) {
+      const j = (i + 1) % 8;
+      const mx = 0.5 * ((oct.vertices[i * 4] ?? 0) + (oct.vertices[j * 4] ?? 0));
+      const my = 0.5 * ((oct.vertices[i * 4 + 1] ?? 0) + (oct.vertices[j * 4 + 1] ?? 0));
+      expect(Math.hypot(mx, my)).toBeCloseTo(1, 5);
+    }
   });
 });

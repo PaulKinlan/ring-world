@@ -40,7 +40,6 @@ import {
   type WaterPassRapidsTarget,
 } from './features.ts';
 import {
-  buildBillboardQuadMesh,
   buildUnitBoxMesh,
   fillMistBillboardsInto,
   fillMistVolumesInto,
@@ -102,6 +101,39 @@ const PREMULTIPLIED_HDR_BLEND: GPUBlendState = {
 
 function finiteOr(v: number | undefined, fallback: number): number {
   return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+}
+
+/**
+ * Builds an 8-vertex circumscribed regular octagon around the unit circle (`r <= 1`) so soft
+ * circular mist billboards shed the 4 wasted `r > 1` quad corners (~17.2% fewer rasterized
+ * pixels before `vsBillboard` further shrinks by `rMax`).
+ */
+export function buildBillboardOctagonMesh(): {
+  readonly vertices: Float32Array;
+  readonly indices: Uint16Array;
+  readonly indexCount: number;
+} {
+  const sides = 8;
+  const radius = 1 / Math.cos(Math.PI / sides);
+  const vertices = new Float32Array(sides * 4);
+  for (let i = 0; i < sides; i++) {
+    const theta = (i + 0.5) * ((Math.PI * 2) / sides);
+    const x = radius * Math.cos(theta);
+    const y = radius * Math.sin(theta);
+    const o = i * 4;
+    vertices[o] = x;
+    vertices[o + 1] = y;
+    vertices[o + 2] = 0.5 + 0.5 * x;
+    vertices[o + 3] = 0.5 + 0.5 * y;
+  }
+  const indices = new Uint16Array((sides - 2) * 3);
+  for (let t = 0; t < sides - 2; t++) {
+    const o = t * 3;
+    indices[o] = 0;
+    indices[o + 1] = t + 1;
+    indices[o + 2] = t + 2;
+  }
+  return { vertices, indices, indexCount: indices.length };
 }
 
 export class WaterfallsPass implements RenderPass {
@@ -288,7 +320,7 @@ export class WaterfallsPass implements RenderPass {
           },
           {
             binding: 5,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: GPUShaderStage.VERTEX,
             buffer: { type: 'read-only-storage' },
           },
         ],
@@ -350,7 +382,7 @@ export class WaterfallsPass implements RenderPass {
       });
       device.queue.writeBuffer(this.#ribbonIbo, 0, ribbonMesh.indices);
 
-      const quadMesh = buildBillboardQuadMesh();
+      const quadMesh = buildBillboardOctagonMesh();
       this.#quadIndexCount = quadMesh.indexCount;
       this.#quadVbo = device.createBuffer({
         label: 'waterfalls.quadVbo',
