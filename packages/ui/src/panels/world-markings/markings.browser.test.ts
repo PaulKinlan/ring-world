@@ -221,6 +221,17 @@ describe('ui/panels/world-markings (Chromium)', () => {
       expect(titleEl && summaryEl && stampBtn && pigmentBtn && submitBtn).toBeTruthy();
       if (!titleEl || !summaryEl || !stampBtn || !pigmentBtn || !submitBtn) return;
 
+      // .aw-ui button must NOT override opaque #141a28 / #2b261d / #362a16 composer surfaces (#1264).
+      const unselectedStampBtn = stampBtns.find((b) => b.getAttribute('aria-pressed') === 'false');
+      const pressedStampBtn = stampBtns.find((b) => b.getAttribute('aria-pressed') === 'true');
+      expect(unselectedStampBtn && pressedStampBtn).toBeTruthy();
+      if (unselectedStampBtn && pressedStampBtn) {
+        expect(getComputedStyle(unselectedStampBtn).backgroundColor).toBe('rgb(20, 26, 40)');
+        expect(getComputedStyle(pressedStampBtn).backgroundColor).toBe('rgb(43, 38, 29)');
+      }
+      expect(getComputedStyle(pigmentBtn).backgroundColor).toBe('rgb(20, 26, 40)');
+      expect(getComputedStyle(submitBtn).backgroundColor).toBe('rgb(54, 42, 22)');
+
       expect(contrastOverWhite(getComputedStyle(titleEl).color, dialogBg)).toBeGreaterThanOrEqual(
         4.5,
       );
