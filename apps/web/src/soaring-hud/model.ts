@@ -336,6 +336,8 @@ export function stepSoaringTracker(
 
 interface GuardKeyLike {
   readonly code?: string;
+  readonly key?: string;
+  readonly keyCode?: number;
   readonly altKey?: boolean;
   readonly shiftKey?: boolean;
   readonly ctrlKey?: boolean;
@@ -355,38 +357,114 @@ interface GuardDocLike {
 
 function isEditableTarget(el: unknown): boolean {
   if (!el || typeof el !== 'object') return false;
-  const node = el as { tagName?: string; isContentEditable?: boolean };
-  if (node.isContentEditable) return true;
-  const tag = typeof node.tagName === 'string' ? node.tagName.toUpperCase() : '';
-  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+  const node = el as {
+    nodeType?: unknown;
+    parentElement?: unknown;
+    tagName?: unknown;
+    isContentEditable?: unknown;
+    contentEditable?: unknown;
+    getAttribute?: (name: string) => string | null;
+  };
+  if (node.nodeType === 3 && node.parentElement) {
+    return isEditableTarget(node.parentElement);
+  }
+  if (node.isContentEditable === true) return true;
+  if (typeof node.contentEditable === 'string') {
+    const mode = node.contentEditable.trim().toLowerCase();
+    if (mode === '' || mode === 'true' || mode === 'plaintext-only') return true;
+  }
+  if (typeof node.tagName === 'string') {
+    const tag = node.tagName.toUpperCase();
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  }
+  if (typeof node.getAttribute === 'function') {
+    try {
+      const ce = node.getAttribute('contenteditable');
+      if (ce !== null && ce.trim().toLowerCase() !== 'false') return true;
+      const role = node.getAttribute('role')?.trim().toLowerCase();
+      if (role === 'textbox' || role === 'searchbox' || role === 'combobox') return true;
+    } catch {
+      // Tolerate minimal stub nodes.
+    }
+  }
+  return false;
 }
 
-/**
- * Guards collision-free `Alt+Shift+6` (`Digit6`) against bare `Digit6` (ring class switch),
- * `Shift+6`, other modifiers, IME composition, editable inputs, open modals, and Clean View.
- */
-export function shouldToggleSoaringHud(ev: GuardKeyLike, doc?: GuardDocLike | null): boolean {
-  if (!ev || ev.defaultPrevented || ev.repeat || ev.isComposing) return false;
-  if (!ev.altKey || !ev.shiftKey || ev.ctrlKey || ev.metaKey) return false;
-  if (ev.code !== 'Digit6') return false;
-
-  const target =
-    typeof ev.composedPath === 'function' ? (ev.composedPath()[0] ?? ev.target) : ev.target;
-  if (isEditableTarget(target) || isEditableTarget(doc?.activeElement)) return false;
-
-  if (doc?.documentElement?.classList?.contains('aw-clean')) return false;
-  if (typeof doc?.querySelector === 'function') {
+function isEditableEventTarget(ev: GuardKeyLike, doc?: GuardDocLike | null): boolean {
+  if (isEditableTarget(ev.target)) return true;
+  if (typeof ev.composedPath === 'function') {
     try {
-      if (
-        doc.querySelector('dialog[open]') != null ||
-        doc.querySelector('[aria-modal="true"]:not([hidden])') != null ||
-        doc.querySelector('.aw-ui.aw-clean') != null
-      ) {
-        return false;
+      const path = ev.composedPath();
+      if (isEditableTarget(path[0])) return true;
+      for (let i = 1; i < path.length; i++) {
+        if (isEditableTarget(path[i])) return true;
       }
+    } catch {
+      // Ignore composedPath failures.
+    }
+  }
+  if (doc) {
+    try {
+      if (isEditableTarget(doc.activeElement)) return true;
+    } catch {
+      // Ignore activeElement access failures.
+    }
+  }
+  return false;
+}
+
+export function isSoaringCleanViewActive(doc?: GuardDocLike | null): boolean {
+  if (!doc) return false;
+  try {
+    if (doc.documentElement?.classList?.contains?.('aw-clean')) return true;
+  } catch {
+    // Ignore classList errors.
+  }
+  if (typeof doc.querySelector === 'function') {
+    try {
+      if (doc.querySelector('.aw-ui.aw-clean') != null) return true;
     } catch {
       // Tolerate minimal stub documents.
     }
   }
+  return false;
+}
+
+export function hasSoaringBlockingModal(doc?: GuardDocLike | null): boolean {
+  if (!doc || typeof doc.querySelector !== 'function') return false;
+  try {
+    return (
+      doc.querySelector('dialog[open]') != null ||
+      doc.querySelector('[aria-modal="true"]:not([hidden])') != null
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Guards collision-free `Alt+Shift+6` (`Digit6`) against bare `Digit6` (ring class switch),
+ * `Shift+6`, other modifiers, IME composition (`isComposing || keyCode === 229`), editable inputs,
+ * open modals, and Clean View.
+ */
+export function shouldToggleSoaringHud(ev: GuardKeyLike, doc?: GuardDocLike | null): boolean {
+  if (!ev || ev.defaultPrevented || ev.repeat || ev.isComposing || ev.keyCode === 229) return false;
+  if (!ev.altKey || !ev.shiftKey || ev.ctrlKey || ev.metaKey) return false;
+  if (ev.code !== 'Digit6') return false;
+  if (isEditableEventTarget(ev, doc)) return false;
+  if (isSoaringCleanViewActive(doc) || hasSoaringBlockingModal(doc)) return false;
+  return true;
+}
+
+/**
+ * Guards capture-phase `Escape` dismissal of the soaring HUD against `defaultPrevented`, repeats,
+ * modifiers, IME (`isComposing || keyCode === 229`), editable targets, open modals, and Clean View.
+ */
+export function shouldHandleSoaringHudEscape(ev: GuardKeyLike, doc?: GuardDocLike | null): boolean {
+  if (!ev || ev.defaultPrevented || ev.repeat || ev.isComposing || ev.keyCode === 229) return false;
+  if (ev.altKey || ev.shiftKey || ev.ctrlKey || ev.metaKey) return false;
+  if (ev.code !== 'Escape' && ev.key !== 'Escape') return false;
+  if (isEditableEventTarget(ev, doc)) return false;
+  if (isSoaringCleanViewActive(doc) || hasSoaringBlockingModal(doc)) return false;
   return true;
 }

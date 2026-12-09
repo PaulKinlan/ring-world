@@ -8,12 +8,15 @@ import {
   buildJoinSharedWorldUrl,
   fetchSharedDirectory,
   formatRelativeActivity,
+  hasBlockingModalDialog,
+  isCleanViewActive,
   isSafeRelativeUrl,
   isSharedWorldPath,
   JOIN_WORLD_FLAGS,
   parseDirectoryResponse,
   SHARED_DIRECTORY_HOTKEY_CODE,
   sanitizeRingSlug,
+  shouldHandleSharedDirectoryEscape,
   shouldToggleSharedDirectoryKey,
 } from './model.ts';
 
@@ -192,5 +195,195 @@ describe('shared-directory privacy discipline, Alt+Shift+7 guards & lazy flag', 
     expect(sharedDirectoryFlag.name).toBe(SHARED_DIRECTORY_FLAG);
     expect(sharedDirectoryFlag.task).toBe('shared-worlds-directory');
     expect(typeof sharedDirectoryFlag.apply).toBe('function');
+  });
+
+  it('enforces #2678/#5106 Clean View (html.aw-clean), IME 229, ARIA/text-node/activeElement, modal & capture Escape guards', () => {
+    const baseToggle = {
+      altKey: true,
+      shiftKey: true,
+      ctrlKey: false,
+      metaKey: false,
+      repeat: false,
+      isComposing: false,
+      keyCode: 55,
+      defaultPrevented: false,
+      code: SHARED_DIRECTORY_HOTKEY_CODE,
+      target: {},
+    } as unknown as KeyboardEvent;
+
+    expect(
+      shouldToggleSharedDirectoryKey({ ...baseToggle, defaultPrevented: true } as KeyboardEvent),
+    ).toBe(false);
+    expect(shouldToggleSharedDirectoryKey({ ...baseToggle, keyCode: 229 } as KeyboardEvent)).toBe(
+      false,
+    );
+    expect(
+      shouldToggleSharedDirectoryKey({
+        ...baseToggle,
+        composedPath: () => [{ getAttribute: () => 'searchbox' }],
+      } as unknown as KeyboardEvent),
+    ).toBe(false);
+    expect(
+      shouldToggleSharedDirectoryKey({
+        ...baseToggle,
+        target: { nodeType: 3, parentElement: { contentEditable: 'plaintext-only' } },
+      } as unknown as KeyboardEvent),
+    ).toBe(false);
+    expect(
+      shouldToggleSharedDirectoryKey(baseToggle, {
+        activeElement: { getAttribute: () => 'combobox' },
+      } as unknown as Document),
+    ).toBe(false);
+    expect(
+      shouldToggleSharedDirectoryKey(baseToggle, {
+        documentElement: { classList: { contains: (c: string) => c === 'aw-clean' } },
+      } as unknown as Document),
+    ).toBe(false);
+    expect(
+      shouldToggleSharedDirectoryKey(baseToggle, {
+        querySelector: (sel: string) =>
+          sel.includes('aria-modal="true"') ? ({} as Element) : null,
+      } as unknown as Document),
+    ).toBe(false);
+
+    // isCleanViewActive tolerates throwing stubs & detects both html.aw-clean and .aw-ui.aw-clean.
+    expect(
+      isCleanViewActive({
+        documentElement: { classList: { contains: (c: string) => c === 'aw-clean' } },
+      } as unknown as Document),
+    ).toBe(true);
+    expect(
+      isCleanViewActive({
+        querySelector: () => {
+          throw new Error('stub');
+        },
+      } as unknown as Document),
+    ).toBe(false);
+
+    // Own dialog does not self-block Escape, while another open modal or ARIA modal does.
+    const ownDlg = { id: 'own' } as unknown as Element;
+    const otherModal = { id: 'other' } as unknown as Element;
+    expect(
+      hasBlockingModalDialog({ querySelectorAll: () => [ownDlg] } as unknown as Document, ownDlg),
+    ).toBe(false);
+    expect(
+      hasBlockingModalDialog(
+        { querySelectorAll: () => [ownDlg, otherModal] } as unknown as Document,
+        ownDlg,
+      ),
+    ).toBe(true);
+
+    const baseEsc = {
+      key: 'Escape',
+      code: 'Escape',
+      defaultPrevented: false,
+      repeat: false,
+      isComposing: false,
+      keyCode: 27,
+      altKey: false,
+      shiftKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      target: {},
+    } as unknown as KeyboardEvent;
+    expect(shouldHandleSharedDirectoryEscape(baseEsc, undefined, ownDlg)).toBe(true);
+    expect(
+      shouldHandleSharedDirectoryEscape({ ...baseEsc, defaultPrevented: true } as KeyboardEvent),
+    ).toBe(false);
+    expect(shouldHandleSharedDirectoryEscape({ ...baseEsc, repeat: true } as KeyboardEvent)).toBe(
+      false,
+    );
+    expect(shouldHandleSharedDirectoryEscape({ ...baseEsc, shiftKey: true } as KeyboardEvent)).toBe(
+      false,
+    );
+    expect(shouldHandleSharedDirectoryEscape({ ...baseEsc, keyCode: 229 } as KeyboardEvent)).toBe(
+      false,
+    );
+    expect(
+      shouldHandleSharedDirectoryEscape(baseEsc, {
+        activeElement: { tagName: 'INPUT' },
+      } as unknown as Document),
+    ).toBe(false);
+    expect(
+      shouldHandleSharedDirectoryEscape(baseEsc, {
+        documentElement: { classList: { contains: (c: string) => c === 'aw-clean' } },
+      } as unknown as Document),
+    ).toBe(false);
+
+    // Live capture-phase DOM wiring checks html.aw-clean CSS rule + never steals Escape/focus in Clean View.
+    let styleCss = '';
+    let pillFocusCount = 0;
+    let cleanHtml = false;
+    const listeners: Array<(ev: KeyboardEvent) => void> = [];
+    const makeEl = (tag: string) => {
+      const el: Record<string, unknown> = {
+        tagName: tag.toUpperCase(),
+        id: '',
+        className: '',
+        dataset: {},
+        textContent: '',
+        hidden: false,
+        open: false,
+        firstChild: null,
+        setAttribute: () => {},
+        removeAttribute: () => {},
+        addEventListener: () => {},
+        remove: () => {},
+        append: () => {},
+        appendChild: (c: { textContent?: string }) => {
+          if (tag === 'head' && typeof c.textContent === 'string') styleCss = c.textContent;
+          return c;
+        },
+        focus: () => {
+          if (tag === 'button' && el.className === 'aw-sd-pill') pillFocusCount++;
+        },
+      };
+      return el;
+    };
+    const fakeDoc = {
+      head: makeEl('head'),
+      body: makeEl('body'),
+      documentElement: { classList: { contains: (c: string) => c === 'aw-clean' && cleanHtml } },
+      activeElement: null as unknown,
+      getElementById: () => null,
+      createElement: (tag: string) => makeEl(tag),
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      dispatchEvent: () => true,
+    } as unknown as Document;
+    const fakeWin = {
+      location: { pathname: '/r/solo', assign: () => {} },
+      addEventListener: (_t: string, fn: (ev: KeyboardEvent) => void) => listeners.push(fn),
+      removeEventListener: () => {},
+    } as unknown as Window;
+
+    const ctrl = attachSharedDirectory(makeFakeApp(), { doc: fakeDoc, win: fakeWin });
+    expect(styleCss).toContain('html.aw-clean .aw-sd-host');
+    expect(styleCss).toContain('body:has(.aw-ui.aw-clean) .aw-sd-host');
+
+    ctrl.setOpen(true);
+    expect(ctrl.open).toBe(true);
+    cleanHtml = true;
+    const preventClean = vi.fn();
+    listeners[0]?.({
+      ...baseEsc,
+      preventDefault: preventClean,
+      stopPropagation: vi.fn(),
+    } as KeyboardEvent);
+    expect(ctrl.open).toBe(true);
+    expect(preventClean).not.toHaveBeenCalled();
+    expect(pillFocusCount).toBe(0);
+
+    cleanHtml = false;
+    const preventOk = vi.fn();
+    listeners[0]?.({
+      ...baseEsc,
+      preventDefault: preventOk,
+      stopPropagation: vi.fn(),
+    } as KeyboardEvent);
+    expect(ctrl.open).toBe(false);
+    expect(preventOk).toHaveBeenCalledTimes(1);
+    expect(pillFocusCount).toBe(1);
+    ctrl.stop();
   });
 });

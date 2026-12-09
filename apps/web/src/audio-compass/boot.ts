@@ -91,23 +91,39 @@ function safeCall(fn: (() => void) | undefined): void {
 function isEditableNode(node: EventTarget | null | undefined): boolean {
   if (!node || typeof node !== 'object') return false;
   const el = node as {
+    nodeType?: unknown;
+    parentElement?: EventTarget | null;
     tagName?: unknown;
     isContentEditable?: unknown;
+    contentEditable?: unknown;
     getAttribute?: (k: string) => string | null;
   };
+  if (el.nodeType === 3 && el.parentElement) {
+    return isEditableNode(el.parentElement);
+  }
   if (el.isContentEditable === true) return true;
+  if (typeof el.contentEditable === 'string') {
+    const mode = el.contentEditable.trim().toLowerCase();
+    if (mode === '' || mode === 'true' || mode === 'plaintext-only') return true;
+  }
   if (typeof el.tagName === 'string') {
     const tag = el.tagName.toUpperCase();
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
   }
   if (typeof el.getAttribute === 'function') {
-    const role = el.getAttribute('role');
-    if (role === 'textbox' || role === 'combobox' || role === 'searchbox') return true;
+    try {
+      const ce = el.getAttribute('contenteditable');
+      if (ce !== null && ce.trim().toLowerCase() !== 'false') return true;
+      const role = el.getAttribute('role')?.trim().toLowerCase();
+      if (role === 'textbox' || role === 'combobox' || role === 'searchbox') return true;
+    } catch {
+      // Ignore restricted or stub getAttribute errors.
+    }
   }
   return false;
 }
 
-function isEditableEventTarget(ev: KeyboardEvent): boolean {
+function isEditableEventTarget(ev: KeyboardEvent, doc?: Document | null): boolean {
   if (isEditableNode(ev.target)) return true;
   if (typeof ev.composedPath === 'function') {
     try {
@@ -116,6 +132,13 @@ function isEditableEventTarget(ev: KeyboardEvent): boolean {
       }
     } catch {
       // Ignore composedPath failures.
+    }
+  }
+  if (doc) {
+    try {
+      if (isEditableNode(doc.activeElement)) return true;
+    } catch {
+      // Ignore activeElement access errors.
     }
   }
   return false;
@@ -139,9 +162,7 @@ function isCleanViewActive(doc: Document | null | undefined): boolean {
 function hasOpenModalDialog(doc: Document | null | undefined): boolean {
   if (!doc || typeof doc.querySelector !== 'function') return false;
   try {
-    return Boolean(
-      doc.querySelector('dialog[open], [role="dialog"][aria-modal="true"]:not([hidden])'),
-    );
+    return Boolean(doc.querySelector('dialog[open], [aria-modal="true"]:not([hidden])'));
   } catch {
     return false;
   }
@@ -149,7 +170,8 @@ function hasOpenModalDialog(doc: Document | null | undefined): boolean {
 
 /**
  * Guards collision-free `Alt+Shift+8` (`Digit8`) against wrong modifiers, repeats, IME,
- * editable/Shadow DOM targets, open modals, and Clean View (`.aw-clean`).
+ * editable/Shadow DOM targets (`target`, `composedPath`, `doc.activeElement`), open modals,
+ * and Clean View (`.aw-clean`).
  */
 export function shouldIgnoreAudioCompassHotkey(
   e: Pick<
@@ -172,10 +194,43 @@ export function shouldIgnoreAudioCompassHotkey(
   if (e.isComposing || e.keyCode === 229) return true;
   if (e.code !== AUDIO_COMPASS_HOTKEY_CODE) return true;
   if (!e.altKey || !e.shiftKey || e.ctrlKey || e.metaKey) return true;
-  if (isEditableEventTarget(e as KeyboardEvent)) return true;
+  if (isEditableEventTarget(e as KeyboardEvent, doc)) return true;
   if (hasOpenModalDialog(doc)) return true;
   if (isCleanViewActive(doc)) return true;
   return false;
+}
+
+/**
+ * Guards capture-phase `Escape` dismissal of the Audio Compass drawer against `defaultPrevented`,
+ * repeats, modifiers, IME (`isComposing || keyCode === 229`), editable targets, open modals, and
+ * Clean View.
+ */
+export function shouldHandleAudioCompassEscape(
+  e: Pick<
+    KeyboardEvent,
+    | 'code'
+    | 'key'
+    | 'defaultPrevented'
+    | 'repeat'
+    | 'isComposing'
+    | 'keyCode'
+    | 'altKey'
+    | 'shiftKey'
+    | 'ctrlKey'
+    | 'metaKey'
+    | 'target'
+    | 'composedPath'
+  >,
+  doc: Document | null | undefined,
+): boolean {
+  if (!e || e.defaultPrevented || e.repeat) return false;
+  if (e.isComposing || e.keyCode === 229) return false;
+  if (e.altKey || e.shiftKey || e.ctrlKey || e.metaKey) return false;
+  if (e.code !== 'Escape' && e.key !== 'Escape') return false;
+  if (isEditableEventTarget(e as KeyboardEvent, doc)) return false;
+  if (hasOpenModalDialog(doc)) return false;
+  if (isCleanViewActive(doc)) return false;
+  return true;
 }
 
 function acquireStyle(doc: Document): void {
@@ -492,7 +547,7 @@ export function attachAudioCompass(
     closeBtn.textContent = 'Close';
     closeBtn.addEventListener('click', () => {
       setOpen(false);
-      pillBtn?.focus?.();
+      if (!isCleanViewActive(doc)) pillBtn?.focus?.();
     });
     hdr.appendChild(closeBtn);
     drawerEl.appendChild(hdr);
@@ -554,13 +609,12 @@ export function attachAudioCompass(
 
   const onEscapeCapture = (ev: Event): void => {
     if (stopped || !drawerOpen) return;
-    if (hasOpenModalDialog(doc)) return;
     const ke = ev as KeyboardEvent;
-    if (ke.code !== 'Escape' || ke.defaultPrevented) return;
+    if (!shouldHandleAudioCompassEscape(ke, doc)) return;
     ke.preventDefault?.();
     ke.stopPropagation?.();
     setOpen(false);
-    pillBtn?.focus?.();
+    if (!isCleanViewActive(doc)) pillBtn?.focus?.();
   };
 
   const onKeyDown = (ev: Event): void => {

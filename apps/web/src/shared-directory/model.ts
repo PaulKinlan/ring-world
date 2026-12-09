@@ -1,6 +1,5 @@
 // Pure data model, sanitization, URL safety, and privacy-first client for
 // `?flags=shared-directory` — Shared-Worlds Active Directory (`GET /_/w/directory`).
-import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 
 export const SHARED_DIRECTORY_FLAG = 'shared-directory';
 /** Collision-free shortcut (`Alt+Shift+7`) avoiding all occupied `Alt+Shift+A..Z`, `8`, and `9`. */
@@ -166,20 +165,128 @@ export async function fetchSharedDirectory(
   }
 }
 
-function isCleanViewActive(doc: Document | undefined): boolean {
-  if (!doc || typeof doc.querySelector !== 'function') return false;
-  try {
-    return doc.querySelector('.aw-ui.aw-clean') != null;
-  } catch {
-    return false;
+function isEditableNode(node: unknown): boolean {
+  if (!node || typeof node !== 'object') return false;
+  const el = node as {
+    nodeType?: unknown;
+    parentElement?: unknown;
+    tagName?: unknown;
+    isContentEditable?: unknown;
+    contentEditable?: unknown;
+    getAttribute?: (name: string) => string | null;
+  };
+  if (el.nodeType === 3 && el.parentElement) {
+    return isEditableNode(el.parentElement);
   }
+  if (el.isContentEditable === true) return true;
+  if (typeof el.contentEditable === 'string') {
+    const mode = el.contentEditable.trim().toLowerCase();
+    if (mode === '' || mode === 'true' || mode === 'plaintext-only') return true;
+  }
+  if (typeof el.tagName === 'string') {
+    const tag = el.tagName.toUpperCase();
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  }
+  if (typeof el.getAttribute === 'function') {
+    try {
+      const ce = el.getAttribute('contenteditable');
+      if (ce !== null && ce.trim().toLowerCase() !== 'false') return true;
+      const role = el.getAttribute('role')?.trim().toLowerCase();
+      if (role === 'textbox' || role === 'searchbox' || role === 'combobox') return true;
+    } catch {
+      // Tolerate minimal or restricted stub nodes.
+    }
+  }
+  return false;
 }
 
-export function shouldToggleSharedDirectoryKey(e: KeyboardEvent, doc?: Document): boolean {
-  if (e.repeat || e.isComposing) return false;
+export function isEditableSharedDirectoryTarget(e: KeyboardEvent, doc?: Document | null): boolean {
+  if (isEditableNode(e?.target)) return true;
+  if (typeof e?.composedPath === 'function') {
+    try {
+      const path = e.composedPath();
+      if (isEditableNode(path[0])) return true;
+      for (let i = 1; i < path.length; i++) {
+        if (isEditableNode(path[i])) return true;
+      }
+    } catch {
+      // Ignore composedPath failures.
+    }
+  }
+  if (doc) {
+    try {
+      if (isEditableNode(doc.activeElement)) return true;
+    } catch {
+      // Ignore activeElement access errors.
+    }
+  }
+  return false;
+}
+
+export function isCleanViewActive(doc: Document | null | undefined): boolean {
+  if (!doc) return false;
+  try {
+    if (doc.documentElement?.classList?.contains?.('aw-clean')) return true;
+  } catch {
+    // Ignore classList errors.
+  }
+  try {
+    if (typeof doc.querySelector === 'function' && doc.querySelector('.aw-ui.aw-clean') != null) {
+      return true;
+    }
+  } catch {
+    // Ignore querySelector errors.
+  }
+  return false;
+}
+
+const MODAL_SELECTOR = 'dialog[open], [aria-modal="true"]:not([hidden])';
+
+export function hasBlockingModalDialog(
+  doc: Document | null | undefined,
+  ownDialog?: Element | null,
+): boolean {
+  if (!doc) return false;
+  if (ownDialog && typeof doc.querySelectorAll === 'function') {
+    try {
+      const matches = doc.querySelectorAll(MODAL_SELECTOR);
+      for (let i = 0; i < matches.length; i++) {
+        if (matches[i] !== ownDialog) return true;
+      }
+      return false;
+    } catch {
+      // Fall through to querySelector.
+    }
+  }
+  if (typeof doc.querySelector === 'function') {
+    try {
+      const match = doc.querySelector(MODAL_SELECTOR);
+      return match != null && match !== ownDialog;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export function shouldToggleSharedDirectoryKey(e: KeyboardEvent, doc?: Document | null): boolean {
+  if (!e || e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return false;
   if (!e.altKey || !e.shiftKey || e.ctrlKey || e.metaKey) return false;
   if (e.code !== SHARED_DIRECTORY_HOTKEY_CODE) return false;
-  if (isEditableKeyTarget(e.target)) return false;
-  if (doc && (hasOpenModalDialog(doc) || isCleanViewActive(doc))) return false;
+  if (isEditableSharedDirectoryTarget(e, doc)) return false;
+  if (doc && (hasBlockingModalDialog(doc) || isCleanViewActive(doc))) return false;
+  return true;
+}
+
+export function shouldHandleSharedDirectoryEscape(
+  e: KeyboardEvent,
+  doc?: Document | null,
+  ownDialog?: Element | null,
+): boolean {
+  if (!e || e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return false;
+  if (e.altKey || e.shiftKey || e.ctrlKey || e.metaKey) return false;
+  if (e.code !== 'Escape' && e.key !== 'Escape') return false;
+  if (isEditableSharedDirectoryTarget(e, doc)) return false;
+  if (doc && (hasBlockingModalDialog(doc, ownDialog) || isCleanViewActive(doc))) return false;
   return true;
 }
