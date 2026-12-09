@@ -1,0 +1,410 @@
+import { PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { describe, expect, it } from 'vitest';
+import { debugRing } from '../debug/ring.ts';
+import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import createCoastalSurfPass, {
+  COASTAL_SURF_PASS_ORDER,
+  COASTAL_SURF_SHADER_WGSL,
+  type CoastalSurfPass,
+  composeCoastalSurfWgsl,
+  flag,
+} from './pass.ts';
+import {
+  COASTAL_SURF_INSTANCE_FLOATS,
+  COASTAL_SURF_MAX_ALT_M,
+  COASTAL_SURF_MIN_AIR_DENSITY,
+  type CoastalHeightSampler,
+  type CoastalSurfSkipReason,
+  createCoastalSurfScratch,
+  isInOneillWindowExclusion,
+  packCoastalSurfInto,
+} from './placement.ts';
+
+function makeMockGpuHarness() {
+  let writeBufferCalls = 0;
+  let drawCalls = 0;
+  let beginPassCalls = 0;
+  const fakeDevice = {
+    features: { has: (f: string) => f === 'shader-f16' },
+    createShaderModule: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createRenderPipelineAsync: async () => ({}),
+    createBuffer: () => ({ destroy: () => {} }),
+    createBindGroup: () => ({}),
+    queue: {
+      writeBuffer: () => {
+        writeBufferCalls++;
+      },
+    },
+  } as unknown as GPUDevice;
+
+  const makeCtx = (
+    opts: { s?: number; u?: number; h?: number; timeS?: number; sharedHasDepth?: boolean } = {},
+  ) =>
+    ({
+      view: {
+        ts0: 0,
+        s: opts.s ?? 0,
+        u: opts.u ?? 0,
+        h: opts.h ?? 45,
+        yaw: 0,
+        pitch: -0.25,
+        fovRad: 1.15,
+      },
+      timeS: opts.timeS ?? 12,
+      width: 1920,
+      height: 1080,
+      frameUniforms: {} as GPUBuffer,
+      depthView: {} as GPUTextureView,
+      colorView: {} as GPUTextureView,
+      encoder: {
+        beginRenderPass: () => {
+          beginPassCalls++;
+          return {
+            setPipeline: () => {},
+            setBindGroup: () => {},
+            draw: () => {
+              drawCalls++;
+            },
+            end: () => {},
+          };
+        },
+      },
+      sharedColorPass: opts.sharedHasDepth
+        ? {
+            hasDepth: true,
+            hasReadOnlyDepth: false,
+            encoder: {
+              setViewport: () => {},
+              setScissorRect: () => {},
+              setPipeline: () => {},
+              setBindGroup: () => {},
+              draw: () => {
+                drawCalls++;
+              },
+            },
+          }
+        : undefined,
+    }) as unknown as Parameters<CoastalSurfPass['encode']>[0];
+
+  return {
+    fakeDevice,
+    makeCtx,
+    getCounts: () => ({ writeBufferCalls, drawCalls, beginPassCalls }),
+    resetCounts: () => {
+      writeBufferCalls = 0;
+      drawCalls = 0;
+      beginPassCalls = 0;
+    },
+  };
+}
+
+describe('CoastalSurfPass (Node unit)', () => {
+  it('auto-discovers behind ?flags=coastal-surf at order 284 after water and before atmosphere', () => {
+    const all = discoverPasses();
+    const entry = all.find((p) => p.id === 'coastal-surf');
+    expect(entry).toBeDefined();
+    expect(entry?.module.flag).toBe(flag);
+    expect(COASTAL_SURF_PASS_ORDER).toBe(PASS_ORDER.water + 4);
+    expect(COASTAL_SURF_PASS_ORDER).toBeGreaterThan(PASS_ORDER.water);
+    expect(COASTAL_SURF_PASS_ORDER).toBeLessThan(PASS_ORDER.atmosphere);
+    expect(enabledPasses(all, new Set()).some((p) => p.id === 'coastal-surf')).toBe(false);
+    expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'coastal-surf')).toBe(true);
+  });
+
+  it('detects dynamic shorelines across beaches, steep fjords, and seams; caches probes; excludes Option B window strips; and freezes reducedMotion', () => {
+    const ring = debugRing();
+    const C = ring.circumferenceM;
+    const scratch = createCoastalSurfScratch();
+    const res = {
+      skip: false,
+      reason: 'ok' as CoastalSurfSkipReason,
+      instanceCount: 0,
+      anchorCount: 0,
+      cacheHit: false,
+    };
+
+    // Sloping shoreline at u = 0: water for u < 0, land for u > 0.
+    const gentleBeach: CoastalHeightSampler = (_r, _ts0, _s, u) => u * 0.08;
+    const steepFjord: CoastalHeightSampler = (_r, _ts0, _s, u) => u * 0.42;
+    const dryInland: CoastalHeightSampler = () => 65;
+    const deepOcean: CoastalHeightSampler = () => -80;
+
+    // 1. Dry inland & deep open ocean fast-skip with 0 instances.
+    packCoastalSurfInto(
+      ring,
+      { ts0: 0, s: 0, u: 0, h: 40, yaw: 0, pitch: -0.2, fovRad: 1.15 },
+      10,
+      false,
+      dryInland,
+      null,
+      scratch,
+      res,
+    );
+    expect(res.skip).toBe(true);
+    expect(res.reason).toBe('no-coastline');
+
+    packCoastalSurfInto(
+      ring,
+      { ts0: 0, s: 0, u: 0, h: 40, yaw: 0, pitch: -0.2, fovRad: 1.15 },
+      10,
+      false,
+      deepOcean,
+      null,
+      scratch,
+      res,
+    );
+    expect(res.skip).toBe(true);
+    expect(res.reason).toBe('no-coastline');
+
+    // 2. Airless, wrecked, dry-world, and high-altitude fast-skips.
+    const vacuumRing: RingSpec = {
+      ...ring,
+      atmosphere: { ...ring.atmosphere, density: COASTAL_SURF_MIN_AIR_DENSITY },
+    };
+    packCoastalSurfInto(
+      vacuumRing,
+      { ts0: 0, s: 0, u: 0, h: 40, yaw: 0, pitch: -0.2, fovRad: 1.15 },
+      10,
+      false,
+      gentleBeach,
+      null,
+      scratch,
+      res,
+    );
+    expect(res.reason).toBe('vacuum');
+
+    packCoastalSurfInto(
+      { ...ring, condition: 'wrecked' },
+      { ts0: 0, s: 0, u: 0, h: 40, yaw: 0, pitch: -0.2, fovRad: 1.15 },
+      10,
+      false,
+      gentleBeach,
+      null,
+      scratch,
+      res,
+    );
+    expect(res.reason).toBe('wrecked');
+
+    packCoastalSurfInto(
+      { ...ring, oceanFraction: 0 },
+      { ts0: 0, s: 0, u: 0, h: 40, yaw: 0, pitch: -0.2, fovRad: 1.15 },
+      10,
+      false,
+      gentleBeach,
+      null,
+      scratch,
+      res,
+    );
+    expect(res.reason).toBe('dry-world');
+
+    packCoastalSurfInto(
+      ring,
+      { ts0: 0, s: 0, u: 0, h: COASTAL_SURF_MAX_ALT_M + 10, yaw: 0, pitch: -0.5, fovRad: 1.15 },
+      10,
+      false,
+      gentleBeach,
+      null,
+      scratch,
+      res,
+    );
+    expect(res.reason).toBe('high-altitude');
+
+    // 3. Gentle beach near s = C - 10 seam wraps cleanly and hits probe cache on repeat frames!
+    packCoastalSurfInto(
+      ring,
+      { ts0: 0, s: C - 10, u: 0, h: 40, yaw: 0, pitch: -0.2, fovRad: 1.15 },
+      10,
+      true,
+      gentleBeach,
+      null,
+      scratch,
+      res,
+    );
+    expect(res.skip).toBe(false);
+    expect(res.reason).toBe('ok');
+    expect(res.cacheHit).toBe(false);
+    expect(res.anchorCount).toBeGreaterThan(6);
+    expect(res.instanceCount).toBeGreaterThan(0);
+    expect(res.instanceCount).toBeLessThanOrEqual(res.anchorCount * 2);
+    expect(res.instanceCount % 2).toBe(0);
+    const gentleWaveWidth = scratch.instances[6] ?? 0;
+    const gentleSprayH = scratch.instances[8] ?? 0;
+
+    // Exact 0-byte reducedMotion animation & instance freeze + probe cache hit on advancing timeS in same cell!
+    const uInfoSnap = new Uint8Array(scratch.uniforms.buffer.slice(0, 16));
+    const iSnap = new Uint8Array(
+      scratch.instances.buffer.slice(0, res.instanceCount * COASTAL_SURF_INSTANCE_FLOATS * 4),
+    );
+    packCoastalSurfInto(
+      ring,
+      { ts0: 0, s: C - 10, u: 0, h: 40, yaw: 0, pitch: -0.2, fovRad: 1.15 },
+      999.5,
+      true,
+      gentleBeach,
+      null,
+      scratch,
+      res,
+    );
+    expect(res.cacheHit).toBe(true);
+    expect(scratch.uniforms[1]).toBe(0);
+    expect(scratch.uniforms[2]).toBe(1);
+    expect(new Uint8Array(scratch.uniforms.buffer, 0, 16)).toEqual(uInfoSnap);
+    expect(
+      new Uint8Array(
+        scratch.instances.buffer.slice(0, res.instanceCount * COASTAL_SURF_INSTANCE_FLOATS * 4),
+      ),
+    ).toEqual(iSnap);
+
+    // 4. Steep fjord shore produces taller spray plumes & tighter breaking swash than gentle sandy beach!
+    packCoastalSurfInto(
+      ring,
+      { ts0: 0, s: 0, u: 0, h: 40, yaw: 0, pitch: -0.2, fovRad: 1.15 },
+      10,
+      false,
+      steepFjord,
+      null,
+      scratch,
+      res,
+    );
+    expect(res.skip).toBe(false);
+    const fjordWaveWidth = scratch.instances[6] ?? 0;
+    const fjordSprayH = scratch.instances[8] ?? 0;
+    expect(fjordSprayH).toBeGreaterThan(gentleSprayH);
+    expect(fjordWaveWidth).toBeLessThan(gentleWaveWidth);
+
+    // 5. O'Neill Option B (`ends: 'caps', bands: 6`): strictly excludes window strips!
+    const oneillBanded: RingSpec = {
+      ...ring,
+      ends: 'caps',
+      bands: 6,
+      radiusM: 3_200,
+      circumferenceM: 20_480,
+      widthM: 32_000,
+    };
+    const windowCenterS = oneillBanded.circumferenceM * 0.25; // Window Strip 0 center (phase = 0.75)
+    const landCenterS = oneillBanded.circumferenceM * (1 / 12); // Land Strip 0 center (phase = 0.25)
+    expect(
+      isInOneillWindowExclusion(oneillBanded, windowCenterS, oneillBanded.circumferenceM),
+    ).toBe(true);
+    expect(isInOneillWindowExclusion(oneillBanded, landCenterS, oneillBanded.circumferenceM)).toBe(
+      false,
+    );
+
+    // Even with a coastline running straight through the window strip, zero anchors are placed!
+    packCoastalSurfInto(
+      oneillBanded,
+      {
+        ts0: Math.floor(windowCenterS / TILE_BASE_M),
+        s: windowCenterS % TILE_BASE_M,
+        u: 0,
+        h: 40,
+        yaw: 0,
+        pitch: -0.2,
+        fovRad: 1.15,
+      },
+      10,
+      false,
+      gentleBeach,
+      null,
+      scratch,
+      res,
+    );
+    expect(res.skip).toBe(true);
+    expect(res.reason).toBe('no-coastline');
+    expect(res.anchorCount).toBe(0);
+
+    // On Land Strip 0 center, coastal surf packs cleanly!
+    packCoastalSurfInto(
+      oneillBanded,
+      {
+        ts0: Math.floor(landCenterS / TILE_BASE_M),
+        s: landCenterS % TILE_BASE_M,
+        u: 0,
+        h: 40,
+        yaw: 0,
+        pitch: -0.2,
+        fovRad: 1.15,
+      },
+      10,
+      false,
+      gentleBeach,
+      null,
+      scratch,
+      res,
+    );
+    expect(res.skip).toBe(false);
+    expect(res.anchorCount).toBeGreaterThan(4);
+  });
+
+  it('fast-skips with 0 GPU work, coalesces into sharedColorPass, supports shader-f16, and audits WGSL', async () => {
+    const f16Wgsl = composeCoastalSurfWgsl(true);
+    expect(COASTAL_SURF_SHADER_WGSL).toContain('fn vs(');
+    expect(COASTAL_SURF_SHADER_WGSL).toContain('fn fs(');
+    expect(COASTAL_SURF_SHADER_WGSL).toContain('cylinderCamRelPos');
+    expect(f16Wgsl).toContain('enable f16;');
+    expect(COASTAL_SURF_SHADER_WGSL).not.toContain('pow(');
+    expect(f16Wgsl).not.toContain('pow(');
+    expect(COASTAL_SURF_SHADER_WGSL).not.toMatch(/\b(dpdx|dpdy|fwidth)\b/);
+
+    const pass = createCoastalSurfPass() as CoastalSurfPass;
+    pass.encode({} as never);
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+
+    const ring = debugRing();
+    const harness = makeMockGpuHarness();
+    await pass.init(harness.fakeDevice, ring);
+    expect(pass.useF16).toBe(true);
+
+    // Dry inland -> 0 GPU work.
+    pass.setHeightSampler(() => 50);
+    pass.encode(harness.makeCtx({ sharedHasDepth: true }));
+    expect(pass.lastSkipReason).toBe('no-coastline');
+    expect(harness.getCounts()).toEqual({ writeBufferCalls: 0, drawCalls: 0, beginPassCalls: 0 });
+
+    // Active shoreline + sharedColorPass.hasDepth -> coalesces with 0 extra render passes.
+    pass.setHeightSampler((_r, _ts0, _s, u) => u * 0.12);
+    pass.encode(harness.makeCtx({ sharedHasDepth: true }));
+    expect(pass.lastSkipReason).toBe('ok');
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastInstanceCount).toBeGreaterThan(0);
+    expect(harness.getCounts().drawCalls).toBe(1);
+    expect(harness.getCounts().beginPassCalls).toBe(0);
+
+    // Inactive -> 0 GPU work.
+    harness.resetCounts();
+    pass.setActive(false);
+    pass.encode(harness.makeCtx({ sharedHasDepth: true }));
+    expect(pass.lastSkipReason).toBe('inactive');
+    expect(harness.getCounts()).toEqual({ writeBufferCalls: 0, drawCalls: 0, beginPassCalls: 0 });
+
+    // Lifecycle & mid-init destroy cancellation.
+    pass.destroy();
+    pass.destroy();
+
+    let triggerResolve: () => void = () => {};
+    const slowDevice = {
+      features: { has: () => false },
+      createShaderModule: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipelineAsync: () =>
+        new Promise<Record<string, unknown>>((resolve) => {
+          triggerResolve = () => resolve({});
+        }),
+      createBuffer: () => ({ destroy: () => {} }),
+      createBindGroup: () => ({}),
+    } as unknown as GPUDevice;
+
+    const initPromise = pass.init(slowDevice, ring);
+    pass.destroy();
+    triggerResolve();
+    await initPromise;
+    pass.encode(harness.makeCtx());
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+  });
+});
