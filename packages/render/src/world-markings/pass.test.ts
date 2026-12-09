@@ -1,0 +1,369 @@
+import {
+  type FrameContext,
+  PASS_ORDER,
+  type RingSpec,
+  TILE_BASE_M,
+  type ViewState,
+} from '@arcward/core';
+import { beforeAll, describe, expect, it } from 'vitest';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import decalBodyWgsl from './decal.wgsl?raw';
+import {
+  createWorldMarkingsPass,
+  flag,
+  packVisibleMarkingsInto,
+  WORLD_MARKINGS_SHADER_WGSL,
+} from './pass.ts';
+
+beforeAll(() => {
+  const g = globalThis as Record<string, unknown>;
+  g.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
+  g.GPUBufferUsage ??= { MAP_READ: 1, COPY_SRC: 4, COPY_DST: 8, UNIFORM: 64, STORAGE: 128 };
+  g.GPUTextureUsage ??= { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, RENDER_ATTACHMENT: 16 };
+});
+
+import {
+  DECAL_INSTANCE_FLOATS,
+  MARKING_DRAW_DISTANCE_M,
+  MAX_VISIBLE_DECALS,
+  WORLD_MARKINGS_FLAG,
+  WORLD_MARKINGS_PASS_ORDER,
+  type WorldMarkingRenderItem,
+} from './types.ts';
+import { buildMarkingsGallery } from './workbench.ts';
+
+function fakeRing(circumferenceM = 1_000_000): RingSpec {
+  return {
+    circumferenceM,
+    radiusM: circumferenceM / (2 * Math.PI),
+    widthM: 100_000,
+    rimWallHeightM: 20_000,
+  } as unknown as RingSpec;
+}
+
+function fakeView(overrides: Partial<ViewState> = {}): ViewState {
+  return {
+    ts0: 0,
+    s: 0,
+    u: 0,
+    h: 2,
+    yaw: 0,
+    pitch: 0,
+    fovRad: 1.1,
+    timeS: 10,
+    ...overrides,
+  } as ViewState;
+}
+
+function makeFakeDevice(opts: { failOnBuffer?: number; failOnTexture?: number } = {}) {
+  let buffersCreated = 0;
+  let texturesCreated = 0;
+  const destroyed: string[] = [];
+  let writeBufferCalls = 0;
+  let beginPassCalls = 0;
+  let drawCalls = 0;
+  let bindGroupCalls = 0;
+
+  const device = {
+    queue: {
+      writeBuffer: () => {
+        writeBufferCalls++;
+      },
+      writeTexture: () => {},
+    },
+    createShaderModule: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createRenderPipeline: () => ({}),
+    createRenderPipelineAsync: async () => ({}),
+    createSampler: () => ({}),
+    createBindGroup: () => {
+      bindGroupCalls++;
+      return { id: bindGroupCalls };
+    },
+    createBuffer: (desc: GPUBufferDescriptor) => {
+      buffersCreated++;
+      if (opts.failOnBuffer === buffersCreated) {
+        throw new Error(`OOM buffer ${buffersCreated}`);
+      }
+      const label = desc.label ?? `buf-${buffersCreated}`;
+      return {
+        label,
+        destroy: () => destroyed.push(label),
+      };
+    },
+    createTexture: (desc: GPUTextureDescriptor) => {
+      texturesCreated++;
+      if (opts.failOnTexture === texturesCreated) {
+        throw new Error(`OOM texture ${texturesCreated}`);
+      }
+      const label = desc.label ?? `tex-${texturesCreated}`;
+      return {
+        label,
+        createView: () => ({ label: `${label}-view` }),
+        destroy: () => destroyed.push(label),
+      };
+    },
+  } as unknown as GPUDevice;
+
+  const encoder = {
+    beginRenderPass: () => {
+      beginPassCalls++;
+      return {
+        setPipeline: () => {},
+        setBindGroup: () => {},
+        draw: () => {
+          drawCalls++;
+        },
+        end: () => {},
+      };
+    },
+  } as unknown as GPUCommandEncoder;
+
+  return {
+    device,
+    encoder,
+    destroyed,
+    stats: () => ({ writeBufferCalls, beginPassCalls, drawCalls, bindGroupCalls }),
+  };
+}
+
+describe('WorldMarkingsPass CPU & lifecycle invariants (#172)', () => {
+  it('registers flag, pass order, and valid Metal 3 WGSL shader source', () => {
+    expect(flag).toBe(WORLD_MARKINGS_FLAG);
+    expect(WORLD_MARKINGS_PASS_ORDER).toBe(PASS_ORDER.groundcover + 5);
+    expect(WORLD_MARKINGS_PASS_ORDER).toBe(245);
+    expect(WORLD_MARKINGS_SHADER_WGSL).toContain('fn vs(');
+    expect(WORLD_MARKINGS_SHADER_WGSL).toContain('fn fs(');
+    expect(WORLD_MARKINGS_SHADER_WGSL).toContain('lightSampleAtVec4x4');
+    expect(WORLD_MARKINGS_SHADER_WGSL).toContain('octDecode');
+    expect(WORLD_MARKINGS_SHADER_WGSL).toContain('unprojectReversedZ');
+    // Must never pass array<...> by value in decal.wgsl (Metal 3 compiler guard).
+    expect(decalBodyWgsl).not.toMatch(/fn\s+\w+\([^)]*array</);
+    expect(decalBodyWgsl).not.toContain('lightSampleAtVec4(');
+  });
+
+  it('culls to MAX_VISIBLE_DECALS nearest camera across the s = 0 seam and rejects non-finite items', () => {
+    const circumferenceM = 100 * TILE_BASE_M; // 100 tiles
+    const cam = { ts0: 0, s: 2, u: 0, h: 2 };
+    const items: WorldMarkingRenderItem[] = [];
+
+    // 1 marking right across the s = 0 wrap seam (distance = 5 m behind camera).
+    items.push({
+      id: 'seam-wrap',
+      pos: { ts0: 99, s: TILE_BASE_M - 3, u: 0, h: 2 },
+      normal: [1, 0, 0],
+      tangent: [0, 1, 0],
+      radiusM: 0.6,
+      stampId: 'handprint',
+      pigment: 'spore-ink',
+      weathering: 0.2,
+      sheltered: true,
+    });
+
+    // 80 valid markings at increasing distances inside draw distance + 1 beyond draw distance.
+    for (let i = 0; i < 80; i++) {
+      items.push({
+        id: `m-${i}`,
+        pos: { ts0: 0, s: 10 + i * 1.5, u: 0, h: 2 },
+        normal: [-1, 0, 0],
+        tangent: [0, 1, 0],
+        radiusM: 0.5,
+        stampId: 'arrow',
+        pigment: 'ochre',
+        weathering: 0,
+      });
+    }
+    items.push({
+      id: 'too-far',
+      pos: { ts0: 0, s: MARKING_DRAW_DISTANCE_M + 20, u: 0, h: 2 },
+      normal: [-1, 0, 0],
+      tangent: [0, 1, 0],
+      radiusM: 0.5,
+      stampId: 'arrow',
+      pigment: 'ochre',
+      weathering: 0,
+    });
+    // Non-finite poison item must be skipped cleanly.
+    items.push({
+      id: 'nan-item',
+      pos: { ts0: 0, s: Number.NaN, u: 0, h: 2 },
+      normal: [-1, 0, 0],
+      tangent: [0, 1, 0],
+      radiusM: 0.5,
+      stampId: 'arrow',
+      pigment: 'ochre',
+      weathering: 0,
+    });
+
+    const out = new Float32Array(MAX_VISIBLE_DECALS * DECAL_INSTANCE_FLOATS);
+    const selIdx = new Int32Array(MAX_VISIBLE_DECALS);
+    const selDistSq = new Float64Array(MAX_VISIBLE_DECALS);
+
+    const packed = packVisibleMarkingsInto(items, cam, circumferenceM, out, selIdx, selDistSq);
+    expect(packed).toBe(MAX_VISIBLE_DECALS);
+    // Nearest item must be the seam-wrapped marking at ds = -5 m.
+    expect(out[0]).toBeCloseTo(-5, 3);
+    expect(out[1]).toBeCloseTo(0, 3);
+    expect(out[2]).toBeCloseTo(0, 3);
+    // Emissive lane for spore-ink is nonzero, sheltered = 1.
+    expect(out[21]).toBeGreaterThan(0.5);
+    expect(out[23]).toBe(1);
+  });
+
+  it('skips GPU writes and render passes completely when 0 markings are visible', async () => {
+    const fake = makeFakeDevice();
+    const pass = createWorldMarkingsPass();
+    const ring = fakeRing();
+    await pass.init(fake.device, ring);
+
+    const ctx: FrameContext = {
+      device: fake.device,
+      encoder: fake.encoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      width: 1280,
+      height: 720,
+      view: fakeView(),
+      origin: { absS: 0, u: 0, h: 0 },
+      ring,
+      quality: 'high',
+      timeS: 10,
+    };
+
+    // Empty list -> 0 draws, 0 writeBuffer, 0 beginRenderPass.
+    pass.encode(ctx);
+    expect(pass.lastVisibleCount).toBe(0);
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(fake.stats().beginPassCalls).toBe(0);
+    expect(fake.stats().writeBufferCalls).toBe(0);
+
+    // Out-of-range marking -> still 0 draws, 0 beginRenderPass.
+    pass.setMarkings([
+      {
+        id: 'far',
+        pos: { ts0: 0, s: 500, u: 0, h: 2 },
+        normal: [-1, 0, 0],
+        tangent: [0, 1, 0],
+        radiusM: 0.5,
+        stampId: 'arch-motif',
+        pigment: 'chalk',
+        weathering: 0,
+      },
+    ]);
+    pass.encode(ctx);
+    expect(pass.lastVisibleCount).toBe(0);
+    expect(fake.stats().beginPassCalls).toBe(0);
+
+    pass.destroy();
+    pass.destroy(); // idempotent
+  });
+
+  it('rebuilds bind group when depthView or normalRoughness changes on resize/mode switch', async () => {
+    const fake = makeFakeDevice();
+    const pass = createWorldMarkingsPass();
+    const ring = fakeRing();
+    await pass.init(fake.device, ring);
+    pass.setMarkings(buildMarkingsGallery());
+
+    const frameUniforms = { id: 'fu' } as unknown as GPUBuffer;
+    const depthA = { id: 'dA' } as unknown as GPUTextureView;
+    const depthB = { id: 'dB' } as unknown as GPUTextureView;
+    const nrA = { id: 'nrA' } as unknown as GPUTextureView;
+
+    const baseCtx: HifiFrameContext = {
+      device: fake.device,
+      encoder: fake.encoder,
+      colorView: {} as GPUTextureView,
+      depthView: depthA,
+      frameUniforms,
+      width: 1280,
+      height: 720,
+      view: fakeView(),
+      origin: { absS: 0, u: 0, h: 0 },
+      ring,
+      quality: 'high',
+      timeS: 10,
+    };
+
+    pass.encode(baseCtx);
+    expect(pass.lastVisibleCount).toBe(16);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastBindGroupRebuilds).toBe(1);
+
+    // Steady state reuses cached bind group.
+    pass.encode(baseCtx);
+    expect(pass.lastBindGroupRebuilds).toBe(1);
+
+    // Resize changes depthView -> rebuilds bind group.
+    pass.encode({ ...baseCtx, depthView: depthB });
+    expect(pass.lastBindGroupRebuilds).toBe(2);
+
+    // Enabling M1.5 normalRoughness view -> rebuilds bind group.
+    const hifiWithNr: HifiFrameContext = {
+      ...baseCtx,
+      depthView: depthB,
+      targets: {
+        views: { normalRoughness: nrA },
+        textures: {},
+        internalWidth: 1280,
+        internalHeight: 720,
+        outputWidth: 1280,
+        outputHeight: 720,
+        requestDepthCopy: () => {},
+      },
+    };
+    pass.encode(hifiWithNr);
+    expect(pass.lastBindGroupRebuilds).toBe(3);
+
+    pass.destroy();
+  });
+
+  it('rolls back partial GPU allocations on init() OOM without leaking resources', async () => {
+    // Fail on the second texture (fallbackNrTex) after both buffers and atlasTex were created.
+    const fake = makeFakeDevice({ failOnTexture: 2 });
+    const pass = createWorldMarkingsPass();
+    await expect(pass.init(fake.device, fakeRing())).rejects.toThrow('OOM texture 2');
+    expect(fake.destroyed).toEqual([
+      'world-markings-decals',
+      'world-markings-params',
+      'world-markings-atlas',
+    ]);
+  });
+
+  it('is a strict no-op after destroy() and replays markings cleanly after re-init()', async () => {
+    const fake = makeFakeDevice();
+    const pass = createWorldMarkingsPass();
+    const ring = fakeRing();
+    await pass.init(fake.device, ring);
+    pass.setMarkings(buildMarkingsGallery());
+
+    const ctx: FrameContext = {
+      device: fake.device,
+      encoder: fake.encoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      width: 1280,
+      height: 720,
+      view: fakeView(),
+      origin: { absS: 0, u: 0, h: 0 },
+      ring,
+      quality: 'high',
+      timeS: 10,
+    };
+
+    pass.destroy();
+    pass.encode(ctx);
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(fake.stats().beginPassCalls).toBe(0);
+
+    // Re-init simulates WebGPU device loss recovery; stored markings remain intact.
+    await pass.init(fake.device, ring);
+    pass.encode(ctx);
+    expect(pass.lastVisibleCount).toBe(16);
+    expect(pass.lastDrawCalls).toBe(1);
+    pass.destroy();
+  });
+});

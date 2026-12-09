@@ -38,3 +38,33 @@ export { REBASE_M } from './frame/view.ts';
 export type { TileSlot } from './terrain/cache.ts';
 export type { TerrainTileSource } from './terrain/pass.ts';
 export { type RenderWorker, type RenderWorkerHooks, startRenderWorker } from './worker.ts';
+export { buildStampAtlasTexture, evaluateStampSdf } from './world-markings/atlas.ts';
+export {
+  createWorldMarkingsPass,
+  packVisibleMarkingsInto,
+  WORLD_MARKINGS_SHADER_WGSL,
+  WorldMarkingsPass,
+} from './world-markings/pass.ts';
+export {
+  DECAL_INSTANCE_BYTES,
+  DECAL_INSTANCE_FLOATS,
+  MARKING_ATLAS_COLS,
+  MARKING_ATLAS_ROWS,
+  MARKING_ATLAS_SIZE,
+  MARKING_DRAW_DISTANCE_M,
+  MARKING_FADE_START_M,
+  MARKING_PIGMENT_IDS,
+  MARKING_PIGMENT_RENDER_SPECS,
+  MARKING_STAMP_COUNT,
+  MARKING_STAMP_IDS,
+  MARKING_STAMP_INDEX,
+  MAX_VISIBLE_DECALS,
+  type MarkingPigmentId,
+  type MarkingPigmentRenderSpec,
+  type MarkingStampId,
+  type StampAtlasTexture,
+  WORLD_MARKINGS_FLAG,
+  WORLD_MARKINGS_PASS_ORDER,
+  type WorldMarkingRenderItem,
+} from './world-markings/types.ts';
+export { buildMarkingsGallery, type MarkingsWorkbenchOptions } from './world-markings/workbench.ts';
