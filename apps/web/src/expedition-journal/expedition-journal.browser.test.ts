@@ -102,12 +102,13 @@ describe('expedition-journal browser UI', () => {
     expect(trigger).not.toBeNull();
     expect(dialog?.open).toBe(false);
 
-    // Zero-overlap left placement (`left: 14px; top: 224px` — below RING, above fast-travel & TIME).
+    // Zero-overlap left placement (`left: 14px; top: 326px` — clears RING + controls-hint (`b <= 309px`),
+    // above fast-travel (`t >= 432px`) & TIME (`t >= 616px`)).
     if (host) {
       const cs = getComputedStyle(host);
       expect(cs.position).toBe('fixed');
       expect(cs.left).toBe('14px');
-      expect(cs.top).toBe('224px');
+      expect(cs.top).toBe('326px');
     }
 
     // Bare Digit1 does NOT open dialog; Alt+Shift+1 opens native <dialog>.
