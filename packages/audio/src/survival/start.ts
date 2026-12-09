@@ -16,6 +16,7 @@ import {
 import {
   emptySurvivalAudioParams,
   formatSurvivalCue,
+  isSurvivalCueKind,
   mergeSurvivalAudioParams,
   type SurvivalAudioCueEvent,
   type SurvivalAudioParams,
@@ -93,10 +94,30 @@ export function startSurvivalAudio(
     waiting.clear();
   };
   const pending: SurvivalAudioIn[] = [];
+  let pendingParamsIndex = -1;
 
-  const send = (m: SurvivalAudioIn) => {
-    if (node) node.port.postMessage(m);
-    else if (isActive) pending.push(m);
+  const send = (m: SurvivalAudioIn): boolean => {
+    if (node) {
+      try {
+        node.port.postMessage(m);
+        return true;
+      } catch {
+        // Port already closed or worklet terminated.
+        return false;
+      }
+    }
+    if (!isActive) return false;
+    if (m.type === 'params') {
+      if (pendingParamsIndex >= 0) {
+        pending[pendingParamsIndex] = m;
+      } else {
+        pendingParamsIndex = pending.length;
+        pending.push(m);
+      }
+      return true;
+    }
+    pending.push(m);
+    return true;
   };
 
   const pStats = playbackStats(ctx);
@@ -124,6 +145,7 @@ export function startSurvivalAudio(
       timer = undefined;
     }
     pending.length = 0;
+    pendingParamsIndex = -1;
     const current = node;
     node = null;
     const currentOut = output;
@@ -178,8 +200,21 @@ export function startSurvivalAudio(
         obs.error(new Error('survival audio processor error'));
         rejectWaiting('survival audio processor error');
       };
-      for (const m of pending) workletNode.port.postMessage(m);
-      pending.length = 0;
+      const queued = pending.splice(0, pending.length);
+      pendingParamsIndex = -1;
+      for (const m of queued) {
+        try {
+          workletNode.port.postMessage(m);
+        } catch {
+          if (m.type === 'stats') {
+            const w = waiting.get(m.id);
+            if (w) {
+              waiting.delete(m.id);
+              w.reject(new Error('survival audio port closed'));
+            }
+          }
+        }
+      }
       workletNode.connect(outNode);
       if (pStats) {
         baseUnderruns = Number.isFinite(pStats.underrunEvents) ? pStats.underrunEvents : 0;
@@ -220,6 +255,7 @@ export function startSurvivalAudio(
       if (isActive) {
         if (output) output.gain.value = targetVolume;
         void ensureBooted();
+        send({ type: 'params', params: { ...currentParams } });
       } else if (output) {
         output.gain.value = 0;
       }
@@ -241,16 +277,21 @@ export function startSurvivalAudio(
       if (isActive) send({ type: 'params', params: { ...currentParams } });
     },
     triggerCue(kind: SurvivalCueKind, pan = 0, gain = 0.85) {
-      if (stopped || failed) return;
+      if (stopped || failed || !isSurvivalCueKind(kind)) return;
       if (!isActive) {
         isActive = true;
         if (output) output.gain.value = targetVolume;
         void ensureBooted();
+        send({ type: 'params', params: { ...currentParams } });
       }
       const clampedPan = clampFinite(pan, -1, 1, 0);
       const clampedGain = clampFinite(gain, 0.05, 1.25, 0.85);
       send({ type: 'trigger', kind, pan: clampedPan, gain: clampedGain });
-      opts.onCue?.(formatSurvivalCue(kind, clampedPan));
+      try {
+        opts.onCue?.(formatSurvivalCue(kind, clampedPan));
+      } catch {
+        // Ignore caption callback errors so audio playback stays intact.
+      }
     },
     stats() {
       if (stopped || failed) return Promise.reject(new Error('survival audio is not running'));
@@ -266,7 +307,10 @@ export function startSurvivalAudio(
           },
           reject,
         });
-        send({ type: 'stats', id });
+        if (!send({ type: 'stats', id })) {
+          waiting.delete(id);
+          reject(new Error('survival audio port closed'));
+        }
       });
     },
     stop() {

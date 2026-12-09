@@ -168,8 +168,8 @@ export class SurvivalVoice {
 
   /** Queues a pre-allocated one-shot cue into the voice slot ring. */
   trigger(kind: SurvivalCueKind, pan = 0, gain = 0.85, mono = false): void {
+    if (!Object.hasOwn(CUE_CODE, kind)) return;
     const code = CUE_CODE[kind];
-    if (code === undefined) return;
     const profile = CUE_PROFILES[code];
     if (!profile) return;
 
@@ -279,6 +279,9 @@ export class SurvivalVoice {
       this.#smoothedBreathAmp = 0;
       this.#smoothedHeartAmp = 0;
       this.#smoothedShelter = 0;
+      this.#breathBp.reset();
+      this.#shelterLp.reset();
+      this.#cueNoiseBp.reset();
       for (let i = 0; i < n; i++) {
         left[i] = 0;
         right[i] = 0;

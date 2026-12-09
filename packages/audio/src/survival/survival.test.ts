@@ -153,4 +153,100 @@ describe('@arcward/audio survival voice & handle', () => {
     // Real budget: <= 0.25 ms; 10x CI ceiling per Rule 9.
     expect(perBlockNormMs).toBeLessThan(BUDGET_SURVIVAL_AUDIO_BLOCK_MS * 10);
   });
+
+  it('syncs inactive setParams on setActive(true), guards prototype cue keys, coalesces pre-boot params, and isolates port/onCue throws (#2023)', async () => {
+    // Prototype cue keys must not leak native function strings or allocate voice slots.
+    const voice = new SurvivalVoice(48_000, 77);
+    voice.trigger('toString' as never, 0, 1);
+    expect(voice.totalTriggers).toBe(0);
+    const safeCue = formatSurvivalCue('toString' as never, 0);
+    expect(safeCue.kind).toBe('visor-seal');
+    expect(safeCue.text).not.toContain('function');
+
+    const g = globalThis as unknown as { AudioWorkletNode?: unknown };
+    const origNode = g.AudioWorkletNode;
+    const posted: unknown[] = [];
+    let throwOnPost = false;
+    g.AudioWorkletNode = class FakeWorkletNode {
+      port = {
+        onmessage: null as unknown,
+        postMessage(msg: unknown) {
+          if (throwOnPost) throw new Error('port closed');
+          posted.push(msg);
+        },
+      };
+      onprocessorerror = null;
+      connect() {}
+      disconnect() {}
+    };
+
+    let resolveAddModule!: () => void;
+    const createGain = vi.fn(() => ({
+      gain: { value: 1, setTargetAtTime: vi.fn() },
+      connect: vi.fn(),
+      disconnect: vi.fn(),
+    }));
+    const ctx = {
+      sampleRate: 48_000,
+      currentTime: 0,
+      destination: {},
+      createGain,
+      audioWorklet: {
+        addModule: () =>
+          new Promise<void>((r) => {
+            resolveAddModule = r;
+          }),
+      },
+    } as unknown as BaseAudioContext;
+
+    try {
+      const handle = startSurvivalAudio(ctx, {
+        active: false,
+        onCue() {
+          throw new Error('caption boom');
+        },
+      });
+
+      // Invalid/prototype cue kind must NOT wake dormant worklet.
+      handle.triggerCue('toString' as never);
+      expect(handle.active).toBe(false);
+      expect(createGain).not.toHaveBeenCalled();
+
+      // Activate, queue multiple pre-boot setParams (coalesced to 1), then resolve boot.
+      handle.setActive(true);
+      handle.setParams({ exertion: 0.25 });
+      handle.setParams({ exertion: 0.9 });
+      resolveAddModule();
+      await handle.ready;
+
+      const bootParams = posted.filter(
+        (m): m is { type: string; params?: { exertion?: number } } =>
+          typeof m === 'object' && m !== null && (m as { type?: string }).type === 'params',
+      );
+      expect(bootParams).toHaveLength(1);
+      expect(bootParams[0]?.params?.exertion).toBeCloseTo(0.9, 6);
+
+      // Update params while inactive, then re-activate -> node must receive synced params!
+      posted.length = 0;
+      handle.setActive(false);
+      handle.setParams({ warmth: 0.15, pressurized: true });
+      expect(posted).toHaveLength(0);
+      handle.setActive(true);
+      expect(posted).toHaveLength(1);
+      expect(
+        (posted[0] as { type?: string; params?: { warmth?: number; pressurized?: boolean } })
+          .params,
+      ).toMatchObject({ warmth: 0.15, pressurized: true });
+
+      // Valid cue with throwing onCue callback does not throw.
+      expect(() => handle.triggerCue('visor-seal', 0, 0.8)).not.toThrow();
+
+      // Closed port rejects stats() cleanly instead of hanging forever.
+      throwOnPost = true;
+      await expect(handle.stats()).rejects.toThrow(/port closed/);
+      handle.stop();
+    } finally {
+      g.AudioWorkletNode = origNode;
+    }
+  });
 });

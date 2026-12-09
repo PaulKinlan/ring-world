@@ -117,13 +117,14 @@ export function isSurvivalCueKind(kind: unknown): kind is SurvivalCueKind {
 
 /** Formats directional WCAG caption copy for a survival audio cue. */
 export function formatSurvivalCue(kind: SurvivalCueKind, pan: number): SurvivalAudioCueEvent {
+  const safeKind: SurvivalCueKind = isSurvivalCueKind(kind) ? kind : 'visor-seal';
   const safePan = clampFinite(pan, -1, 1, 0);
   const direction: SurvivalAudioCueEvent['direction'] =
     safePan <= -0.25 ? 'left' : safePan >= 0.25 ? 'right' : 'center';
-  const label = CUE_LABELS[kind];
+  const label = CUE_LABELS[safeKind];
   const dirText = direction === 'center' ? '' : ` (${direction})`;
   return {
-    kind,
+    kind: safeKind,
     label,
     pan: safePan,
     direction,
