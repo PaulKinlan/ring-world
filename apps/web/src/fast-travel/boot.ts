@@ -5,7 +5,12 @@
 // `Alt+Shift+2`, capture-phase `Escape`, WCAG 2.2 AA, zero `innerHTML`, and idempotent `stop()`.
 import { PROTOCOL_VERSION, type RingSpec } from '@arcward/core';
 import type { App } from '../app.ts';
-import { isEditableKeyTarget } from '../keyboard-guards.ts';
+import {
+  isCleanViewActive,
+  isEditableKeyTarget,
+  type KeyboardGuardDocumentLike,
+  shouldHandlePanelEscape,
+} from '../keyboard-guards.ts';
 import {
   addFastTravelBookmark,
   buildBookmarkShareUrl,
@@ -104,7 +109,7 @@ body:has(.aw-ui.aw-clean) .aw-ft-host {
   width: min(560px, calc(100vw - 28px));
   max-height: min(680px, calc(100vh - 48px));
   margin: auto;
-  padding: 16px;
+  padding: 0;
   border-radius: 14px;
   border: 1px solid rgba(125, 211, 252, 0.48);
   background: rgba(10, 16, 28, 0.96);
@@ -112,6 +117,9 @@ body:has(.aw-ui.aw-clean) .aw-ft-host {
   font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
   overflow-y: auto;
+}
+.aw-ft-surface {
+  padding: 16px;
 }
 .aw-ft-dialog::backdrop {
   background: rgba(4, 8, 16, 0.64);
@@ -239,9 +247,9 @@ body:has(.aw-ui.aw-clean) .aw-ft-host {
   margin-top: 8px;
   padding: 8px 10px;
   border-radius: 9px;
-  border: 1px solid rgba(56, 189, 248, 0.55);
-  background: rgba(12, 74, 110, 0.42);
-  color: #e0f2fe;
+  border: 1px solid rgba(125, 211, 252, 0.62);
+  background: rgba(8, 22, 38, 0.94);
+  color: #f0f9ff;
   font-size: 12px;
 }
 .aw-ft-progress[hidden] {
@@ -258,16 +266,36 @@ body:has(.aw-ui.aw-clean) .aw-ft-host {
   .aw-ft-dialog,
   .aw-ft-card,
   .aw-ft-bm,
-  .aw-ft-btn,
-  .aw-ft-input {
+  .aw-ft-input,
+  .aw-ft-progress,
+  .aw-ft-kbd {
     background: Canvas;
     color: CanvasText;
     border-color: CanvasText;
+  }
+  .aw-ft-btn,
+  .aw-ft-btn-danger {
+    background: ButtonFace;
+    color: ButtonText;
+    border-color: ButtonText;
+  }
+  .aw-ft-title,
+  .aw-ft-sub,
+  .aw-ft-section-title,
+  .aw-ft-card-label,
+  .aw-ft-card-meta,
+  .aw-ft-status {
+    color: CanvasText;
   }
   .aw-ft-btn-primary {
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
+  }
+  .aw-ft-pill:focus-visible,
+  .aw-ft-btn:focus-visible,
+  .aw-ft-input:focus-visible {
+    outline: 2px solid Highlight;
   }
 }
 `;
@@ -299,12 +327,34 @@ function ringBookmarkKey(spec: RingSpec | undefined): string {
 
 function hasOtherOpenDialog(doc: Document, self: HTMLDialogElement | null): boolean {
   try {
-    const dialogs = doc.querySelectorAll('dialog[open]');
-    for (let i = 0; i < dialogs.length; i++) {
-      if (dialogs[i] !== self) return true;
+    if (typeof doc.querySelectorAll === 'function') {
+      const dialogs = doc.querySelectorAll('dialog[open]');
+      for (let i = 0; i < dialogs.length; i++) {
+        if (dialogs[i] !== self) return true;
+      }
+      return false;
     }
+    const found = doc.querySelector?.('dialog[open]');
+    return found != null && found !== self;
   } catch {
-    // Ignore non-standard fake DOM querySelectorAll implementations.
+    // Ignore non-standard fake DOM querySelector implementations.
+  }
+  return false;
+}
+
+function hasOtherAriaModal(doc: Document, self: HTMLDialogElement | null): boolean {
+  try {
+    if (typeof doc.querySelectorAll === 'function') {
+      const modals = doc.querySelectorAll('[aria-modal="true"]:not([hidden])');
+      for (let i = 0; i < modals.length; i++) {
+        if (modals[i] !== self) return true;
+      }
+      return false;
+    }
+    const found = doc.querySelector?.('[aria-modal="true"]:not([hidden])');
+    return found != null && found !== self;
+  } catch {
+    // Ignore non-standard fake DOM querySelector implementations.
   }
   return false;
 }
@@ -558,7 +608,11 @@ export function attachFastTravel(
       copyBtn.className = 'aw-ft-btn';
       copyBtn.textContent = 'Copy Link';
       copyBtn.addEventListener('click', () => {
-        const url = buildBookmarkShareUrl(pathname, ringName, bm, C);
+        const url = buildBookmarkShareUrl(pathname, ringName, bm, spec ?? C, {
+          overrides: app?.address?.overrides,
+          flags: app?.address?.flags,
+          gen: app?.address?.gen,
+        });
         const copyFn =
           opts.copyText ??
           (async (txt: string) => {
@@ -629,9 +683,21 @@ export function attachFastTravel(
     setStatus('Bookmark deleted.');
   };
 
+  const focusPillIfVisible = (): void => {
+    if (!pillBtn || isCleanViewActive(doc)) return;
+    try {
+      pillBtn.focus?.();
+    } catch {
+      // Ignore focus errors on minimal DOM stubs.
+    }
+  };
+
+  let closedByNativeEvent = false;
+
   const setOpen = (next: boolean): void => {
     if (stopped) return;
-    if (open === next) return;
+    const isDomOpen = Boolean(dialogEl?.open || dialogEl?.hasAttribute?.('open'));
+    if (open === next && (!dialogEl || isDomOpen === next)) return;
     open = next;
     pillBtn?.setAttribute('aria-expanded', next ? 'true' : 'false');
     if (dialogEl) {
@@ -647,40 +713,91 @@ export function attachFastTravel(
         }
         void refreshDestinations();
       } else {
+        closedByNativeEvent = false;
         if (typeof dialogEl.close === 'function' && dialogEl.open) {
           dialogEl.close();
         } else {
           dialogEl.removeAttribute('open');
         }
-        pillBtn?.focus?.();
+        if (!closedByNativeEvent) {
+          focusPillIfVisible();
+        }
       }
     } else if (next) {
       void refreshDestinations();
     }
   };
 
+  // Delegate document view excluding our own open `<dialog>` so shared `shouldHandlePanelEscape`
+  // still yields to OTHER open `<dialog>` / `[aria-modal="true"]:not([hidden])` overlays and Clean View.
+  const escapeGuardDoc: KeyboardGuardDocumentLike | undefined = doc
+    ? {
+        get activeElement() {
+          return doc.activeElement;
+        },
+        get documentElement() {
+          return doc.documentElement;
+        },
+        querySelector(selector: string) {
+          if (selector === 'dialog[open]') {
+            return hasOtherOpenDialog(doc, dialogEl) ? {} : null;
+          }
+          if (selector === '[aria-modal="true"]:not([hidden])') {
+            return hasOtherAriaModal(doc, dialogEl) ? {} : null;
+          }
+          return typeof doc.querySelector === 'function' ? doc.querySelector(selector) : null;
+        },
+      }
+    : undefined;
+
   // Build accessible DOM when running in a document environment.
   const onDialogClick = (e: MouseEvent) => {
-    if (e.target === dialogEl) setOpen(false);
+    if (!dialogEl || e.target !== dialogEl) return;
+    if (typeof dialogEl.getBoundingClientRect === 'function') {
+      try {
+        const rect = dialogEl.getBoundingClientRect();
+        if (rect && rect.width > 0 && rect.height > 0) {
+          const inside =
+            e.clientX >= rect.left &&
+            e.clientX <= rect.right &&
+            e.clientY >= rect.top &&
+            e.clientY <= rect.bottom;
+          if (inside) return;
+        }
+      } catch {
+        // Fall through on minimal DOM stubs.
+      }
+    }
+    setOpen(false);
   };
   const onDialogCancel = (e: Event) => {
     e.preventDefault();
     setOpen(false);
   };
+  const onDialogClose = () => {
+    if (stopped) return;
+    closedByNativeEvent = true;
+    open = false;
+    pillBtn?.setAttribute('aria-expanded', 'false');
+    focusPillIfVisible();
+  };
   const onKeyDown = (e: KeyboardEvent) => {
     if (stopped) return;
-    if (e.code === 'Escape' && open) {
-      if (doc && hasOtherOpenDialog(doc, dialogEl)) return;
+    const isCurrentlyOpen = open || Boolean(dialogEl?.open || dialogEl?.hasAttribute?.('open'));
+    if (isCurrentlyOpen && (e.code === 'Escape' || e.key === 'Escape')) {
+      if (!shouldHandlePanelEscape(e, escapeGuardDoc)) return;
       e.preventDefault();
       e.stopPropagation();
       setOpen(false);
       return;
     }
-    if (isEditableKeyTarget(e.target)) return;
+    if (isEditableKeyTarget(e, doc)) return;
+    if (isCleanViewActive(doc)) return;
+    if (doc && (hasOtherOpenDialog(doc, dialogEl) || hasOtherAriaModal(doc, dialogEl))) return;
     if (shouldToggleFastTravelKey(e)) {
       e.preventDefault();
       e.stopPropagation();
-      setOpen(!open);
+      setOpen(!isCurrentlyOpen);
     }
   };
 
@@ -785,9 +902,13 @@ export function attachFastTravel(
     status.setAttribute('role', 'status');
     status.setAttribute('aria-live', 'polite');
 
-    dialog.append(head, scenicHeading, grid, bmHeading, form, list, status);
+    const surface = doc.createElement('div');
+    surface.className = 'aw-ft-surface';
+    surface.append(head, scenicHeading, grid, bmHeading, form, list, status);
+    dialog.appendChild(surface);
     dialog.addEventListener('click', onDialogClick);
     dialog.addEventListener('cancel', onDialogCancel);
+    dialog.addEventListener('close', onDialogClose);
 
     doc.body.append(host, dialog);
     hostEl = host;
@@ -865,6 +986,7 @@ export function attachFastTravel(
       if (dialogEl) {
         dialogEl.removeEventListener('click', onDialogClick);
         dialogEl.removeEventListener('cancel', onDialogCancel);
+        dialogEl.removeEventListener('close', onDialogClose);
         if (typeof dialogEl.close === 'function' && dialogEl.open) {
           dialogEl.close();
         }

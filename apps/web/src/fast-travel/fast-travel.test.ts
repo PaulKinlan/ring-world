@@ -1,8 +1,10 @@
 // Unit & lifecycle tests for `?flags=fast-travel` Scenic Waypoint Warp & Express Transit (#331, #2219).
+import { parseAddress } from '@arcward/address';
 import { absS, PROTOCOL_VERSION, type RingSpec } from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import flag, { FAST_TRAVEL_FLAG } from '../flags/fast-travel.ts';
+import { placeFromAddress } from '../world.ts';
 import { attachFastTravel } from './boot.ts';
 import {
   addFastTravelBookmark,
@@ -214,13 +216,45 @@ describe('fast-travel model: scenic scanner, O’Neill window safety, swoop-warp
     expect(loaded).toHaveLength(1);
     expect(loaded[0]?.name).toBe('Fjord Overlook');
 
-    const url = buildBookmarkShareUrl(
-      '/w/amber-hollow',
+    const spec = makeSpec();
+    const bm = loaded[0] as (typeof loaded)[number];
+    const url = buildBookmarkShareUrl('/w/amber-hollow', 'amber-hollow', bm, spec, {
+      overrides: { ringClass: 'bishop' },
+      flags: [FAST_TRAVEL_FLAG],
+    });
+    expect(url.startsWith('/w/amber-hollow/')).toBe(true);
+    expect(url).not.toContain('?s=');
+    expect(url).not.toContain('&u=');
+
+    const parsed = parseAddress(url);
+    expect('error' in parsed).toBe(false);
+    if (!('error' in parsed)) {
+      expect(parsed.ring).toBe('amber-hollow');
+      expect(parsed.shared).toBe(true);
+      expect(parsed.sector).toBeDefined();
+      expect(parsed.flags).toContain(FAST_TRAVEL_FLAG);
+      const placed = placeFromAddress(spec, parsed);
+      expect(placed).not.toBeNull();
+      if (placed) {
+        expect(Math.abs(absS(placed.pos) - absS(bm.pos))).toBeLessThan(2);
+        expect(Math.abs(placed.pos.u - bm.pos.u)).toBeLessThan(2);
+      }
+    }
+
+    // Fly bookmark preserves altitude & /r/ prefix through parseAddress.
+    const flyUrl = buildBookmarkShareUrl(
+      '/r/amber-hollow',
       'amber-hollow',
-      loaded[0] as (typeof loaded)[number],
-      262_144,
+      { pos: { ts0: 10, s: 12, u: -400, h: 180 }, look: [0.5, -0.1], mode: 'fly' },
+      spec,
     );
-    expect(url).toBe('/w/amber-hollow?s=652&u=-400&h=180&mode=walk');
+    expect(flyUrl.startsWith('/r/amber-hollow/')).toBe(true);
+    const parsedFly = parseAddress(flyUrl);
+    expect('error' in parsedFly).toBe(false);
+    if (!('error' in parsedFly)) {
+      expect(parsedFly.shared).toBeUndefined();
+      expect(parsedFly.alt).toBe(180);
+    }
 
     const afterDelete = removeFastTravelBookmark(loaded, loaded[0]?.id ?? '');
     expect(afterDelete).toHaveLength(0);
@@ -309,5 +343,369 @@ describe('fast-travel model: scenic scanner, O’Neill window safety, swoop-warp
     ctrl.stop();
     ctrl.stop();
     expect(ringListeners.size).toBe(0);
+  });
+
+  it('hardens Alt+Shift+2, capture Escape, dialog close sync, Clean View focus, backdrop padding & AA/forced-colors CSS (#2757)', () => {
+    expect(
+      shouldToggleFastTravelKey({
+        altKey: true,
+        shiftKey: true,
+        ctrlKey: false,
+        metaKey: false,
+        code: 'Digit2',
+        isComposing: true,
+      }),
+    ).toBe(false);
+    expect(
+      shouldToggleFastTravelKey({
+        altKey: true,
+        shiftKey: true,
+        ctrlKey: false,
+        metaKey: false,
+        code: 'Digit2',
+        keyCode: 229,
+      }),
+    ).toBe(false);
+    expect(
+      shouldToggleFastTravelKey({
+        altKey: true,
+        shiftKey: true,
+        ctrlKey: false,
+        metaKey: false,
+        code: 'Digit2',
+        defaultPrevented: true,
+      }),
+    ).toBe(false);
+
+    // Lightweight DOM harness supporting dialog open/close, bounding rects, modals, and Clean View.
+    let pillFocused = 0;
+    let hasHtmlClean = false;
+    let hasUiClean = false;
+    let hasOtherDialog = false;
+    let hasAriaModal = false;
+    const otherDialog = { tagName: 'DIALOG', open: true };
+    const otherAriaModal = { tagName: 'DIV' };
+    const winKeyListeners = new Set<(ev: unknown) => void>();
+
+    interface FakeNode {
+      tag: string;
+      id: string;
+      className: string;
+      textContent: string;
+      value: string;
+      hidden: boolean;
+      open: boolean;
+      dataset: Record<string, string>;
+      attrs: Record<string, string>;
+      children: FakeNode[];
+      listeners: Map<string, Set<(ev: unknown) => void>>;
+      get firstChild(): FakeNode | null;
+      append(...nodes: FakeNode[]): void;
+      appendChild(node: FakeNode): FakeNode;
+      removeChild(node: FakeNode): FakeNode;
+      setAttribute(k: string, v: string): void;
+      removeAttribute(k: string): void;
+      hasAttribute(k: string): boolean;
+      addEventListener(type: string, fn: (ev: unknown) => void): void;
+      removeEventListener(type: string, fn: (ev: unknown) => void): void;
+      dispatch(type: string, ev: unknown): void;
+      focus(): void;
+      showModal(): void;
+      close(): void;
+      getBoundingClientRect(): {
+        left: number;
+        top: number;
+        right: number;
+        bottom: number;
+        width: number;
+        height: number;
+      };
+      remove(): void;
+    }
+
+    const created: FakeNode[] = [];
+    const makeEl = (tag: string): FakeNode => {
+      const node: FakeNode = {
+        tag,
+        id: '',
+        className: '',
+        textContent: '',
+        value: '',
+        hidden: false,
+        open: false,
+        dataset: {},
+        attrs: {},
+        children: [],
+        listeners: new Map(),
+        get firstChild() {
+          return this.children[0] ?? null;
+        },
+        append(...nodes: FakeNode[]) {
+          this.children.push(...nodes);
+        },
+        appendChild(n: FakeNode) {
+          this.children.push(n);
+          return n;
+        },
+        removeChild(n: FakeNode) {
+          const i = this.children.indexOf(n);
+          if (i >= 0) this.children.splice(i, 1);
+          return n;
+        },
+        setAttribute(k: string, v: string) {
+          this.attrs[k] = v;
+          if (k === 'open') this.open = true;
+        },
+        removeAttribute(k: string) {
+          delete this.attrs[k];
+          if (k === 'open') this.open = false;
+        },
+        hasAttribute(k: string) {
+          return k in this.attrs;
+        },
+        addEventListener(type: string, fn: (ev: unknown) => void) {
+          let set = this.listeners.get(type);
+          if (!set) {
+            set = new Set();
+            this.listeners.set(type, set);
+          }
+          set.add(fn);
+        },
+        removeEventListener(type: string, fn: (ev: unknown) => void) {
+          this.listeners.get(type)?.delete(fn);
+        },
+        dispatch(type: string, ev: unknown) {
+          for (const fn of this.listeners.get(type) ?? []) fn(ev);
+        },
+        focus() {
+          if (this.className === 'aw-ft-pill') pillFocused++;
+        },
+        showModal() {
+          this.open = true;
+          this.attrs.open = '';
+        },
+        close() {
+          const wasOpen = this.open;
+          this.open = false;
+          delete this.attrs.open;
+          if (wasOpen) this.dispatch('close', { type: 'close' });
+        },
+        getBoundingClientRect() {
+          return { left: 200, top: 100, right: 760, bottom: 560, width: 560, height: 460 };
+        },
+        remove() {},
+      };
+      created.push(node);
+      return node;
+    };
+
+    const fakeDoc = {
+      head: makeEl('head'),
+      body: makeEl('body'),
+      activeElement: null as unknown,
+      documentElement: {
+        classList: { contains: (cls: string) => cls === 'aw-clean' && hasHtmlClean },
+      },
+      createElement: (tag: string) => makeEl(tag),
+      getElementById: (id: string) => created.find((n) => n.id === id) ?? null,
+      querySelector: (sel: string) => {
+        if (sel.includes('.aw-ui.aw-clean') && hasUiClean) return { tagName: 'DIV' };
+        if (sel.includes('dialog[open]')) {
+          if (hasOtherDialog) return otherDialog;
+          const own = created.find((n) => n.tag === 'dialog' && n.open);
+          return own ?? null;
+        }
+        if (sel.includes('[aria-modal="true"]') && hasAriaModal) return otherAriaModal;
+        return null;
+      },
+      querySelectorAll: (sel: string) => {
+        if (sel.includes('dialog[open]')) {
+          const res: unknown[] = [];
+          const own = created.find((n) => n.tag === 'dialog' && n.open);
+          if (own) res.push(own);
+          if (hasOtherDialog) res.push(otherDialog);
+          return res;
+        }
+        if (sel.includes('[aria-modal="true"]')) {
+          return hasAriaModal ? [otherAriaModal] : [];
+        }
+        return [];
+      },
+    };
+
+    const fakeWin = {
+      location: { pathname: '/r/amber-hollow' },
+      addEventListener(type: string, fn: (ev: unknown) => void) {
+        if (type === 'keydown') winKeyListeners.add(fn);
+      },
+      removeEventListener(type: string, fn: (ev: unknown) => void) {
+        if (type === 'keydown') winKeyListeners.delete(fn);
+      },
+      dispatchKey(over: Record<string, unknown>) {
+        const ev = {
+          key: '',
+          code: '',
+          defaultPrevented: false,
+          repeat: false,
+          isComposing: false,
+          keyCode: 0,
+          altKey: false,
+          shiftKey: false,
+          ctrlKey: false,
+          metaKey: false,
+          target: null,
+          preventDefault() {
+            this.defaultPrevented = true;
+          },
+          stopPropagation() {},
+          ...over,
+        };
+        for (const fn of winKeyListeners) fn(ev);
+        return ev;
+      },
+    };
+
+    const app = {
+      spec: makeSpec(),
+      address: { ring: 'amber-hollow', overrides: {}, flags: [FAST_TRAVEL_FLAG] },
+      flags: [FAST_TRAVEL_FLAG],
+      sim: { send: () => {}, on: () => () => {} },
+      readCurrentView: () => ({
+        pos: { ts0: 0, s: 0, u: 0, h: 50 },
+        look: [0, 0] as const,
+        timeS: 0,
+        mode: 'walk' as const,
+      }),
+      onRingChange: () => () => {},
+    } as unknown as App;
+
+    const ctrl = attachFastTravel(app, {
+      doc: fakeDoc as unknown as Document,
+      win: fakeWin as unknown as Window,
+      storage: makeMemoryStorage(),
+      sampleHeightM: () => 25,
+    });
+
+    const dialogNode = created.find((n) => n.tag === 'dialog');
+    const surfaceNode = created.find((n) => n.className === 'aw-ft-surface');
+    const pillNode = created.find((n) => n.className === 'aw-ft-pill');
+    const styleNode = created.find((n) => n.tag === 'style');
+    expect(dialogNode).toBeDefined();
+    expect(surfaceNode).toBeDefined();
+
+    // Clean View blocks Alt+Shift+2 toggle.
+    hasHtmlClean = true;
+    fakeWin.dispatchKey({ code: 'Digit2', altKey: true, shiftKey: true });
+    expect(ctrl.open).toBe(false);
+    hasHtmlClean = false;
+
+    // Editable target via composedPath / ARIA role blocks Alt+Shift+2.
+    fakeWin.dispatchKey({
+      code: 'Digit2',
+      altKey: true,
+      shiftKey: true,
+      composedPath: () => [{ getAttribute: (k: string) => (k === 'role' ? 'textbox' : null) }],
+    });
+    expect(ctrl.open).toBe(false);
+
+    // Valid Alt+Shift+2 opens dialog cleanly.
+    fakeWin.dispatchKey({ code: 'Digit2', altKey: true, shiftKey: true });
+    expect(ctrl.open).toBe(true);
+    expect(dialogNode?.open).toBe(true);
+
+    // Clicking inner surface OR clicking inside dialog bounding box does NOT falsely close!
+    dialogNode?.dispatch('click', { target: surfaceNode, clientX: 205, clientY: 105 });
+    expect(ctrl.open).toBe(true);
+    dialogNode?.dispatch('click', { target: dialogNode, clientX: 208, clientY: 108 });
+    expect(ctrl.open).toBe(true);
+
+    // Clicking outside dialog bounding box (true ::backdrop) DOES close!
+    pillFocused = 0;
+    dialogNode?.dispatch('click', { target: dialogNode, clientX: 50, clientY: 50 });
+    expect(ctrl.open).toBe(false);
+    expect(pillFocused).toBe(1);
+
+    // Reopen and verify capture Escape guards: IME, repeat, modifiers, editable, other modal, aria-modal, Clean View.
+    ctrl.setOpen(true);
+    expect(ctrl.open).toBe(true);
+    for (const blocked of [
+      { code: 'Escape', isComposing: true },
+      { code: 'Escape', keyCode: 229 },
+      { code: 'Escape', repeat: true },
+      { code: 'Escape', defaultPrevented: true },
+      { code: 'Escape', shiftKey: true },
+      { code: 'Escape', target: { tagName: 'INPUT', type: 'text' } },
+      {
+        code: 'Escape',
+        target: { getAttribute: (k: string) => (k === 'role' ? 'combobox' : null) },
+      },
+    ]) {
+      fakeWin.dispatchKey(blocked);
+      expect(ctrl.open).toBe(true);
+    }
+
+    hasAriaModal = true;
+    fakeWin.dispatchKey({ code: 'Escape' });
+    expect(ctrl.open).toBe(true);
+    hasAriaModal = false;
+
+    hasOtherDialog = true;
+    fakeWin.dispatchKey({ code: 'Escape' });
+    expect(ctrl.open).toBe(true);
+    hasOtherDialog = false;
+
+    hasUiClean = true;
+    fakeWin.dispatchKey({ code: 'Escape' });
+    expect(ctrl.open).toBe(true);
+    // Native dialog close during Clean View syncs open=false and NEVER focuses hidden pill!
+    pillFocused = 0;
+    dialogNode?.close();
+    expect(ctrl.open).toBe(false);
+    expect(pillNode?.attrs['aria-expanded']).toBe('false');
+    expect(pillFocused).toBe(0);
+    hasUiClean = false;
+
+    // Plain Escape when only our own dialog is open closes cleanly and restores focus.
+    ctrl.setOpen(true);
+    pillFocused = 0;
+    const escEv = fakeWin.dispatchKey({ code: 'Escape' });
+    expect(escEv.defaultPrevented).toBe(true);
+    expect(ctrl.open).toBe(false);
+    expect(pillFocused).toBe(1);
+
+    // CSS hygiene, padding surface, WCAG 2.2 AA .aw-ft-progress contrast (>= 4.5:1 over white sky) & forced-colors.
+    const css = styleNode?.textContent ?? '';
+    expect(css).toContain('.aw-ft-surface');
+    expect(css).toContain('padding: 0;');
+    expect(css).toContain('rgba(8, 22, 38, 0.94)');
+    expect(css).toContain('#f0f9ff');
+    expect(css).not.toContain('!important');
+    expect(css).not.toContain('.aw-ui[hidden]');
+
+    // Exact WCAG 2.2 luminance contrast check for #f0f9ff over rgba(8, 22, 38, 0.94) on #ffffff backdrop.
+    const toLin = (c: number) => {
+      const s = c / 255;
+      return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    };
+    const lum = (r: number, g: number, b: number) =>
+      0.2126 * toLin(r) + 0.7152 * toLin(g) + 0.0722 * toLin(b);
+    const bgLum = lum(8 * 0.94 + 255 * 0.06, 22 * 0.94 + 255 * 0.06, 38 * 0.94 + 255 * 0.06);
+    const fgLum = lum(0xf0, 0xf9, 0xff);
+    const ratio = (Math.max(fgLum, bgLum) + 0.05) / (Math.min(fgLum, bgLum) + 0.05);
+    expect(ratio).toBeGreaterThanOrEqual(4.5);
+
+    // Forced-colors block covers progress, kbd, danger button, status, and focus-visible without hex colors.
+    const fcStart = css.indexOf('@media (forced-colors: active)');
+    expect(fcStart).toBeGreaterThan(0);
+    const fcBlock = css.slice(fcStart);
+    expect(fcBlock).toContain('.aw-ft-progress');
+    expect(fcBlock).toContain('.aw-ft-kbd');
+    expect(fcBlock).toContain('.aw-ft-btn-danger');
+    expect(fcBlock).toContain(':focus-visible');
+    expect(fcBlock).not.toMatch(/#[0-9a-f]{3,8}\b/i);
+
+    ctrl.stop();
+    expect(dialogNode?.listeners.get('close')?.size ?? 0).toBe(0);
+    expect(winKeyListeners.size).toBe(0);
   });
 });

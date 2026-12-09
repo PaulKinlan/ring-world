@@ -14,7 +14,7 @@ import {
 } from '@arcward/core';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
-import { syntheticHeightAt } from '../terrain/synthetic.ts';
+import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 import { CYLINDER_MATH_WGSL } from '../wgsl/cylinder.ts';
 import coastalSurfBodyWgsl from './coastal-surf.wgsl?raw';
 import {
@@ -124,7 +124,7 @@ export class CoastalSurfPass implements RenderPass {
 
   constructor(opts: CoastalSurfPassOptions = {}) {
     this.#reducedMotion = Boolean(opts.reducedMotion);
-    this.#heightSampler = opts.heightSampler ?? syntheticHeightAt;
+    this.#heightSampler = opts.heightSampler ?? syntheticHeightRaw;
     this.#passDesc = {
       label: 'coastal-surf',
       colorAttachments: [this.#color],
@@ -152,8 +152,8 @@ export class CoastalSurfPass implements RenderPass {
     this.#reducedMotion = Boolean(reduced);
   }
 
-  setHeightSampler(sampler: CoastalHeightSampler): void {
-    this.#heightSampler = sampler ?? syntheticHeightAt;
+  setHeightSampler(sampler: CoastalHeightSampler | null | undefined): void {
+    this.#heightSampler = sampler ?? syntheticHeightRaw;
     this.#scratch.cacheValid = false;
   }
 
