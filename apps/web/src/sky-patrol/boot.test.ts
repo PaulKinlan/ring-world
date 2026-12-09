@@ -233,6 +233,8 @@ describe('sky-patrol flag registration, HUD lifecycle, and #5106 keyboard guards
     expect(styleEl?.textContent).toContain(':focus-visible');
     expect(styleEl?.textContent).toContain('@media (prefers-reduced-motion: reduce)');
     expect(styleEl?.textContent).toContain('@media (forced-colors: active)');
+    expect(styleEl?.textContent).toContain('body:has(.aw-ui.aw-clean)');
+    expect(styleEl?.textContent).not.toContain('.aw-ui[hidden]');
     expect(styleEl?.textContent).not.toContain('!important');
 
     const hud = body.children.find((n) => n.dataset.skyPatrol === 'hud');

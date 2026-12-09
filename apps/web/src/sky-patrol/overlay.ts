@@ -51,7 +51,13 @@ const SKY_PATROL_CSS = `
   font-variant-numeric: tabular-nums;
   box-shadow: 0 8px 24px rgb(0 0 0 / 0.42);
 }
-.aw-sky-patrol-hud[hidden] { display: none; }
+.aw-sky-patrol-hud[hidden],
+html.aw-clean .aw-sky-patrol-hud,
+html.aw-clean .aw-sky-patrol-svg,
+body:has(.aw-ui.aw-clean) .aw-sky-patrol-hud,
+body:has(.aw-ui.aw-clean) .aw-sky-patrol-svg {
+  display: none;
+}
 .aw-sky-patrol-row {
   display: flex;
   align-items: center;
