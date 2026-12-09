@@ -14,7 +14,7 @@ import {
 import { lightWgsl } from '@arcward/light';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
-import { writeSkyCameraUniforms } from '../sky/geometry.ts';
+import { clampSkyBasinHeightM, writeSkyCameraUniforms } from '../sky/geometry.ts';
 import archOpticsBodyWgsl from './arch-optics.wgsl?raw';
 import {
   ARCH_OPTICS_FLAG,
@@ -231,12 +231,13 @@ export class ArchOpticsPass implements RenderPass {
     const fbH = Math.floor(rawH);
     if (fbW <= 0 || fbH <= 0) return;
 
+    const skyH = clampSkyBasinHeightM(ring, ctx.view.u, ctx.view.h);
     writeSkyCameraUniforms(
       ring,
       ctx.view.ts0,
       ctx.view.s,
       ctx.view.u,
-      ctx.view.h,
+      skyH,
       timeS,
       0,
       this.#skyCamScratch,

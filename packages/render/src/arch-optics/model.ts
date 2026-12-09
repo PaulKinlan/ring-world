@@ -129,7 +129,7 @@ export function archOceanGlint(
 }
 
 /**
- * Packs `ArchOpticsUniforms` (20 floats / 80 bytes) into `out` without allocating.
+ * Packs `ArchOpticsUniforms` (36 floats / 144 bytes) into `out` without allocating.
  * Expects `skyCam` to be the 16-float output of `writeSkyCameraUniforms(...)`.
  */
 export function packArchOpticsUniforms(

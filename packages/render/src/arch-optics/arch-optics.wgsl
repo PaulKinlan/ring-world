@@ -112,7 +112,11 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let rOverHalfW = ao.band.y;
   let u0Norm = ao.band.z;
 
-  // Ray-cylinder intersection with the local ring's inner surface (`r = R`).
+  // Ray-cylinder intersection with the local ring's inner surface (`r = R`), mirroring sky.wgsl:
+  // - Inside cylinder (`cCyl >= 0`): stable cancellation-free positive root `tRing`.
+  // - Outside cylinder (`cCyl < 0`): reject dark exterior hull hits (`tNear` inside band) and
+  //   fall through to the far habitable inner arch root `tFar = (b + sDisc) / a` when looking
+  //   past the open rim.
   let a = dir.x * dir.x + dir.z * dir.z;
   if (a <= 1e-12) {
     return vec4<f32>(0.0);
@@ -123,12 +127,23 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     return vec4<f32>(0.0);
   }
   let sDisc = sqrt(disc);
-  var tRing = (b + sDisc) / a;
+  var tRing: f32 = 0.0;
   if (cCyl < 0.0) {
-    let tNear = (b - sDisc) / a;
-    if (tNear > 1e-6) {
-      tRing = tNear;
+    if (b <= 0.0) {
+      return vec4<f32>(0.0);
     }
+    let tNear = (-cCyl) / max(b + sDisc, 1e-30);
+    if (tNear > 1e-6) {
+      let uNear = u0Norm + (tNear * dir.y) * rOverHalfW;
+      let aaNear = max(pixAng * max(tNear, 0.05) * rOverHalfW * 1.5, 0.004);
+      if (abs(uNear) <= 1.0 + aaNear) {
+        // Occluded by the dark exterior underside hull — never paint inner arch optics on it.
+        return vec4<f32>(0.0);
+      }
+    }
+    tRing = (b + sDisc) / a;
+  } else {
+    tRing = select(cCyl / max(sDisc - b, 1e-30), (b + sDisc) / a, b >= 0.0);
   }
   // Only enhance the distant overhead arch (`tRing > 0.06`, i.e., far beyond local ground/terrain).
   if (tRing <= 0.06) {

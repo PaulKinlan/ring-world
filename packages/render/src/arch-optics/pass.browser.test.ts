@@ -85,11 +85,17 @@ describe('ArchOpticsPass (WebGPU, ?flags=arch-optics)', () => {
     r.setRing(ring);
     await r.start();
 
-    // 1. Combined arch optics render cleanly onto open overhead arch.
+    // 1. Combined arch optics render cleanly onto open overhead arch (including below-datum basins).
     const fullFrame = await captureFrame(r);
     expect(pass.lastDrawCalls).toBe(1);
     const fullSums = sumChannels(fullFrame.rgba);
     expect(fullSums.total).toBeGreaterThan(200);
+
+    view.set({ ts0: 0, s: 0, u: 0, h: -15, yaw: 0, pitch: 0.65, fovRad: 1.15, timeS: 2_160 }, true);
+    const basinFrame = await captureFrame(r);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(sumChannels(basinFrame.rgba).total).toBeGreaterThan(200);
+    view.set({ ts0: 0, s: 0, u: 0, h: 12, yaw: 0, pitch: 0.65, fovRad: 1.15, timeS: 2_160 }, true);
 
     // 2. Isolate Twilight Terminator & Shadow-Square Edge Warmth: warm amber/copper (R > G > B).
     pass.setDebugOverride({ glintGain: 0, terminatorGain: 2.0, cloudGain: 0 });

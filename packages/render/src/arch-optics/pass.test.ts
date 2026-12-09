@@ -265,11 +265,16 @@ describe('ArchOpticsPass model, WGSL invariants, and lifecycle (?flags=arch-opti
   });
 
   it('coalesces into sharedColorPass, freezes drift under reducedMotion, and enforces WGSL invariants', async () => {
-    // WGSL safety: zero pow(), uniform-flow dpdx/dpdy, Metal-3-safe lightSampleAtVec4x4.
+    // WGSL safety: zero pow(), uniform-flow dpdx/dpdy, Metal-3-safe lightSampleAtVec4x4,
+    // exterior-hull rejection (`cCyl < 0`) and cancellation-free inner root.
     expect(ARCH_OPTICS_SHADER_WGSL).not.toMatch(/\bpow\s*\(/);
     expect(ARCH_OPTICS_SHADER_WGSL).toContain('lightSampleAtVec4x4(');
     expect(ARCH_OPTICS_SHADER_WGSL).toContain('let ddx = dpdx(dir);');
     expect(ARCH_OPTICS_SHADER_WGSL).toContain('let ddy = dpdy(dir);');
+    expect(ARCH_OPTICS_SHADER_WGSL).toContain('let tNear = (-cCyl) / max(b + sDisc, 1e-30);');
+    expect(ARCH_OPTICS_SHADER_WGSL).toContain(
+      'select(cCyl / max(sDisc - b, 1e-30), (b + sDisc) / a, b >= 0.0)',
+    );
 
     const gpu = makeMockGpu();
     const pass = new ArchOpticsPass();
@@ -293,6 +298,14 @@ describe('ArchOpticsPass model, WGSL invariants, and lifecycle (?flags=arch-opti
     expect(gpu.scissors).toEqual([[0, 0, 960, 540]]);
     expect(gpu.writes[0]?.byteLength).toBe(ARCH_OPTICS_UNIFORM_BYTES);
     expect(gpu.writes[0]?.[11]).toBe(420);
+
+    // Below-datum basin height (`h = -15 m`) must be clamped via `clampSkyBasinHeightM` so
+    // `cCyl` stays strictly positive (never flipping into exterior-hull branch).
+    const basinCtx = gpu.makeCtx({ useShared: true, sharedHasDepth: true });
+    basinCtx.view.h = -15;
+    pass.encode(basinCtx);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(gpu.writes.at(-1)?.[3]).toBeGreaterThan(0);
 
     // reducedMotion freezes driftS to exact 0 across advancing timeS.
     pass.setReducedMotion(true);
