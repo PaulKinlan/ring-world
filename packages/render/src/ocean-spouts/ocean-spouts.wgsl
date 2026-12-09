@@ -35,8 +35,10 @@ struct VsOut {
   @location(0) uv: osvec2,
   // x: kind, y: lifeU, z: hueSeed, w: distFade
   @location(1) traits: osvec4,
-  // x: mieBoost, y: windLean, z: flukeScale, w: animPhase
-  @location(2) optics: osvec4,
+  // x: mieBoost, y: windLean, z: flukeScale
+  @location(2) optics: osvec3,
+  // Kept strictly f32 and reduced mod 10*PI in VS so high session times never quantize/freeze.
+  @location(3) animPhase: f32,
 }
 
 @vertex
@@ -128,10 +130,17 @@ fn vsOceanSpout(
     worldPos = cylinderCamRelPos(dsVert, duVert, 0.08, frame.cameraRing.z, frame.ring.x);
   }
 
+  // Wrap animation phase in f32 modulo 10*PI (exact LCM period of 1.0, 2.4, and 1.8 trig terms
+  // in fsOceanSpout) so high session times never overflow or quantize in shader-f16.
+  let rawPhase = t * 2.1 + phaseOff;
+  let phasePeriod = 31.41592653589793;
+  let wrappedPhase = rawPhase - floor(rawPhase * (1.0 / phasePeriod)) * phasePeriod;
+
   out.clipPos = frame.viewProj * vec4<f32>(worldPos, 1.0);
   out.uv = osvec2(quadUv);
   out.traits = osvec4(vec4<f32>(kind, lifeU, hueSeed, distFade));
-  out.optics = osvec4(vec4<f32>(mieBoost, windLean, flukeScale, t * 2.1 + phaseOff));
+  out.optics = osvec3(vec3<f32>(mieBoost, windLean, flukeScale));
+  out.animPhase = wrappedPhase;
   return out;
 }
 
@@ -139,7 +148,7 @@ fn vsOceanSpout(
 fn fsOceanSpout(in: VsOut) -> @location(0) vec4<f32> {
   let uv = vec2<f32>(in.uv);
   let traits = vec4<f32>(in.traits);
-  let optics = vec4<f32>(in.optics);
+  let optics = vec3<f32>(in.optics);
 
   let kind = traits.x;
   let lifeU = traits.y;
@@ -152,7 +161,7 @@ fn fsOceanSpout(in: VsOut) -> @location(0) vec4<f32> {
   let mieBoost = optics.x;
   let windLean = optics.y;
   let flukeScale = optics.z;
-  let animPhase = optics.w;
+  let animPhase = in.animPhase;
   let daylight = osParams.timing.z;
   let sunTint = osParams.sunTint.xyz;
   let lightLevel = 0.20 + 0.80 * daylight;
