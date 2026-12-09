@@ -394,4 +394,139 @@ describe('foliage translucency, clump detail, and far-forest continuity (#162)',
     expect(WIND_WGSL).toContain('fn windOffsetFromSample(');
     expect(FOLIAGE_WGSL).toContain('return select(0.0, w, w >= 0.0 && w < FOLIAGE_CLUMP_PERIOD);');
   });
+
+  it('keeps all wind and foliage CPU mirrors strictly finite on NaN, Infinity, and overflow inputs (#966)', () => {
+    const badWinds: readonly WindUniform[] = [
+      [Number.NaN, 1, 0.5, 1],
+      [Number.POSITIVE_INFINITY, 0, 0.5, 1],
+      [1e200, 0, 0.5, 1],
+      [1e308, 0, 1, 1],
+      [4, 2, Number.NaN, 1],
+      [4, 2, Number.POSITIVE_INFINITY, Number.NaN],
+    ];
+    for (const w of badWinds) {
+      expect(windAt(10, 20, w).every((v) => Number.isFinite(v))).toBe(true);
+      expect(windOffset(10, 20, 4, 0.2, 0.5, w).every((v) => Number.isFinite(v))).toBe(true);
+      expect(
+        windTreeDisplacement(10, 20, 1, 2, 4, 0.8, 1, 0.5, w).every((v) => Number.isFinite(v)),
+      ).toBe(true);
+      expect(
+        windBladeDisplacement(10, 20, 0.8, 1, 0.9, 0.5, w).every((v) => Number.isFinite(v)),
+      ).toBe(true);
+    }
+
+    // Non-finite scalar params & huge phases/heights.
+    expect(
+      windOffset(10, 20, Number.POSITIVE_INFINITY, Number.NaN, Number.NaN, DEFAULT_WIND),
+    ).toEqual([0, 0, 0]);
+    expect(
+      windOffset(10, 20, Number.NaN, 0.2, Number.POSITIVE_INFINITY, DEFAULT_WIND).every((v) =>
+        Number.isFinite(v),
+      ),
+    ).toBe(true);
+    expect(
+      windTreeDisplacement(
+        10,
+        20,
+        Number.NaN,
+        Number.POSITIVE_INFINITY,
+        1e308,
+        Number.NaN,
+        Number.NaN,
+        Number.NaN,
+        DEFAULT_WIND,
+      ).every((v) => Number.isFinite(v)),
+    ).toBe(true);
+    expect(
+      windTreeDisplacement(
+        10,
+        20,
+        1e308,
+        Number.NaN,
+        Number.POSITIVE_INFINITY,
+        0.8,
+        Number.NaN,
+        1e308,
+        DEFAULT_WIND,
+      ).every((v) => Number.isFinite(v)),
+    ).toBe(true);
+    expect(windBladeDisplacement(10, 20, Number.POSITIVE_INFINITY, 1, 1, 0, DEFAULT_WIND)).toEqual([
+      0, 0, 0,
+    ]);
+    expect(
+      windBladeDisplacement(10, 20, Number.NaN, Number.NaN, Number.NaN, Number.NaN, DEFAULT_WIND),
+    ).toEqual([0, 0, 0]);
+
+    // Foliage mirrors: NaN, Infinity, overflow normalization, and extreme fade ranges.
+    const badClump = foliageClumpDetail(
+      [Number.NaN, Number.POSITIVE_INFINITY, 0.2],
+      [1e200, 0, 0],
+      [1, 2, 3],
+      Number.NaN,
+      Number.NaN,
+      Number.NaN,
+    );
+    expect(badClump.albedo.every((v) => Number.isFinite(v))).toBe(true);
+    expect(badClump.normal).toEqual([1, 0, 0]);
+    expect(Number.isFinite(badClump.thickness)).toBe(true);
+
+    const nanNormClump = foliageClumpDetail(
+      [0.3, 0.4, 0.1],
+      [Number.NaN, 0, 1],
+      [1, 2, 3],
+      0.5,
+      0.3,
+      10,
+    );
+    expect(nanNormClump.normal.every((v) => Number.isFinite(v))).toBe(true);
+    expect(Math.hypot(...nanNormClump.normal)).toBeCloseTo(1, 5);
+
+    const badShade = shadeFoliage(
+      [Number.NaN, 0.1, Number.POSITIVE_INFINITY],
+      [1e200, 1e200, 0.1],
+      [Number.NaN, Number.POSITIVE_INFINITY, 1],
+      [1e200, 0, 0],
+      [0, 0, 1e200],
+      [Number.POSITIVE_INFINITY, 1, Number.NaN],
+      Number.NaN,
+      Number.NaN,
+    );
+    expect(badShade.every((v) => Number.isFinite(v))).toBe(true);
+
+    const hugeAlbedoShade = shadeFoliage(
+      [0.1, 0.1, 0.1],
+      [1e200, 1e200, 1e199],
+      [-0.8, 0, 0.6],
+      [-0.98, 0, -0.19],
+      [0.98, 0, 0.17],
+      [1.5, 1.2, 0.8],
+      0.15,
+      1.0,
+    );
+    expect(hugeAlbedoShade.every((v) => Number.isFinite(v))).toBe(true);
+
+    const badFar = farForestTerrainColor(
+      [Number.NaN, 0.2, 0.1],
+      [Number.POSITIVE_INFINITY, 0.1, Number.NaN],
+      Number.NaN,
+      Number.NaN,
+      1e308,
+      1e308,
+      [Number.NaN, 0, 1],
+      [Number.POSITIVE_INFINITY, 0, 0],
+    );
+    expect(badFar.every((v) => Number.isFinite(v))).toBe(true);
+
+    const extremeSpanFar = farForestTerrainColor(
+      [0.2, 0.3, 0.1],
+      [0.4, 0.1, 0.1],
+      0.8,
+      1e308,
+      1e308,
+      -1e308,
+      [0, 0, 1],
+      [0, 0, 1],
+    );
+    expect(extremeSpanFar.every((v) => Number.isFinite(v))).toBe(true);
+  });
 });

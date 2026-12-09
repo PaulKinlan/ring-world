@@ -1,10 +1,15 @@
 // A fixed ring for workbenches and tests, until @arcward/ringspec is used to make real ones.
 import { CIRC_QUANTUM_M, GEN_VERSION, type RingSpec } from '@arcward/core';
 
+const DEFAULT_CIRC_M = 2 * Math.PI * 1e6;
+const MAX_RING_CIRC_M = Math.floor(1e300 / CIRC_QUANTUM_M) * CIRC_QUANTUM_M;
+
 /** An orbital-class ring of about 1,000 km radius, or the circumference given (rounded to CIRC_QUANTUM_M). */
-export function debugRing(circumferenceM = 2 * Math.PI * 1e6): RingSpec {
+export function debugRing(circumferenceM = DEFAULT_CIRC_M): RingSpec {
   const safeCirc =
-    Number.isFinite(circumferenceM) && circumferenceM > 0 ? circumferenceM : 2 * Math.PI * 1e6;
+    Number.isFinite(circumferenceM) && circumferenceM > 0
+      ? Math.min(circumferenceM, MAX_RING_CIRC_M)
+      : DEFAULT_CIRC_M;
   const C = Math.max(1, Math.round(safeCirc / CIRC_QUANTUM_M)) * CIRC_QUANTUM_M;
   const radiusM = C / (2 * Math.PI);
   const gravityG = 1;

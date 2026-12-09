@@ -1,6 +1,7 @@
 import { type FrameContext, PASS_ORDER, type RingSpec } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import debugGridFactory, { DEBUG_GRID_ORDER, flag } from './pass.ts';
+import { debugRing } from './ring.ts';
 
 describe('DebugGridPass ordering (#455)', () => {
   it('runs after every scene pass and strictly before resolve (800) and post (850)', () => {
@@ -138,11 +139,28 @@ describe('DebugGridPass ordering (#455)', () => {
       expect(renderPasses).toBe(1);
       expect(Array.from(writes[0] ?? [])).toEqual([800, 200, -12.5, 42]);
 
+      // 5. Extreme finite circumference / negative absS never overflow `C - absS` into NaN (#966).
+      pass.encode(makeCtx(1e308, { absS: -1e308, u: 0, h: 10 }));
+      expect(writes).toHaveLength(2);
+      expect(Array.from(writes[1] ?? []).every((v) => Number.isFinite(v))).toBe(true);
+      expect(writes[1]?.[1]).toBe(0);
+
       pass.destroy();
       expect(createdBuffers.every((b) => b.destroyed)).toBe(true);
     } finally {
       (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage = prevStage;
       (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = prevUsage;
+    }
+  });
+
+  it('keeps debugRing() strictly finite on extreme circumference values (#966)', () => {
+    for (const circ of [1e308, Number.MAX_VALUE]) {
+      const ring = debugRing(circ);
+      expect(Number.isFinite(ring.circumferenceM)).toBe(true);
+      expect(ring.circumferenceM).toBeGreaterThan(0);
+      expect(Number.isFinite(ring.radiusM)).toBe(true);
+      expect(Number.isFinite(ring.spinMps)).toBe(true);
+      expect(Number.isFinite(ring.rotationS)).toBe(true);
     }
   });
 });

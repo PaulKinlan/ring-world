@@ -169,19 +169,6 @@ export class ShaderDebugProbeSampler {
     this.#reading = true;
     const gen = this.#gen;
 
-    this.#reqData[0] = req.normX;
-    this.#reqData[1] = req.normY;
-    this.#reqData[2] = 0;
-    this.#reqData[3] = 0;
-    device.queue.writeBuffer(reqBuf, 0, this.#reqData);
-
-    const pass = encoder.beginComputePass({ label: 'shader-debug-probe' });
-    pass.setPipeline(pipeline);
-    pass.setBindGroup(0, this.#bindGroup);
-    pass.dispatchWorkgroups(1);
-    pass.end();
-    encoder.copyBufferToBuffer(outBuf, 0, readBuf, 0, PROBE_BYTES);
-
     const finishRead = (result: ShaderDebugProbe | null) => {
       if (this.#active === req) this.#active = null;
       if (gen === this.#gen) {
@@ -193,6 +180,23 @@ export class ShaderDebugProbeSampler {
       }
       req.resolve(result);
     };
+
+    this.#reqData[0] = req.normX;
+    this.#reqData[1] = req.normY;
+    this.#reqData[2] = 0;
+    this.#reqData[3] = 0;
+    try {
+      device.queue.writeBuffer(reqBuf, 0, this.#reqData);
+      const pass = encoder.beginComputePass({ label: 'shader-debug-probe' });
+      pass.setPipeline(pipeline);
+      pass.setBindGroup(0, this.#bindGroup);
+      pass.dispatchWorkgroups(1);
+      pass.end();
+      encoder.copyBufferToBuffer(outBuf, 0, readBuf, 0, PROBE_BYTES);
+    } catch {
+      finishRead(null);
+      return;
+    }
 
     const safeUnmap = () => {
       try {
