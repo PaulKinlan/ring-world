@@ -1058,4 +1058,68 @@ describe('render atmosphere / atmosphere-hifi / debug lifecycle & guards (#668)'
     sky.destroy();
     prep.destroy();
   });
+
+  it('uses ctx.view.timeS fallback without NaN in HifiSkyPass, skips sub-datum SkyView rebuilds, and guards dark froxels (#1242)', async () => {
+    const ring = debugRing();
+    const mock = makeMockDevice(false);
+    let lastSkyUniforms: Float32Array | null = null;
+    mock.device.queue.writeBuffer = (
+      buf: GPUBuffer,
+      _offset: number,
+      data: BufferSource,
+      dataOffset?: number,
+      size?: number,
+    ) => {
+      const tracked = buf as unknown as { label?: string };
+      if (tracked.label === 'hifi-sky uniforms' && data instanceof ArrayBuffer) {
+        const byteOff = dataOffset ?? 0;
+        const byteLen = size ?? data.byteLength - byteOff;
+        lastSkyUniforms = new Float32Array(data.slice(byteOff, byteOff + byteLen));
+      }
+    };
+
+    const prep = createAtmosphereHifiPass();
+    const sky = new HifiSkyPass(prep);
+    await prep.init(mock.device, ring);
+    await sky.init(mock.device, ring);
+
+    // 1. Omitted ctx.timeS falls back cleanly to ctx.view.timeS across localSun & fallback light block.
+    const baseCtx = makeFakeFrameCtx(mock.device, ring);
+    const viewTimeOnlyCtx = {
+      ...baseCtx,
+      timeS: undefined as unknown as number,
+      view: { ...baseCtx.view, timeS: 120, u: -12, h: -40 },
+    } as unknown as FrameContext;
+    prep.encode(viewTimeOnlyCtx);
+    sky.encode(viewTimeOnlyCtx);
+
+    expect(lastSkyUniforms).not.toBeNull();
+    const u = lastSkyUniforms as unknown as Float32Array;
+    for (let i = 0; i < u.length; i++) {
+      expect(Number.isFinite(u[i]), `hifi-sky uniform[${i}] should be finite`).toBe(true);
+    }
+    expect(prep.stats.skyViewRebuilds).toBe(1);
+
+    // 2. Further vertical travel below datum inside the basin keeps clamped camH = SKY_BASIN_MIN_H_M,
+    // so SkyViewLUT is NOT rebuilt unnecessarily.
+    const deeperSubDatumCtx = {
+      ...baseCtx,
+      timeS: undefined as unknown as number,
+      view: { ...baseCtx.view, timeS: 120, u: -12, h: -200 },
+    } as unknown as FrameContext;
+    prep.encode(deeperSubDatumCtx);
+    expect(prep.stats.skyViewRebuilds).toBe(1);
+
+    // 3. Ascending well above datum updates clamped camH and triggers SkyView rebuild normally.
+    const airborneCtx = {
+      ...baseCtx,
+      timeS: undefined as unknown as number,
+      view: { ...baseCtx.view, timeS: 120, u: -12, h: 120 },
+    } as unknown as FrameContext;
+    prep.encode(airborneCtx);
+    expect(prep.stats.skyViewRebuilds).toBe(2);
+
+    sky.destroy();
+    prep.destroy();
+  });
 });

@@ -431,12 +431,12 @@ export class HifiSkyPass implements RenderPass {
     // Clamp below-datum habitable-basin cameras (valleys, ocean floors, wading) just above datum
     // so analytic cylinder intersection stays inside the ring and SkyViewLUT remains active (#793).
     const skyH = clampSkyBasinHeightM(ring, ctx.view.u, ctx.view.h);
-    const setup = makeSkyCameraSetup(ring, ctx.view.ts0, ctx.view.s, ctx.view.u, skyH, ctx.timeS);
+    const setup = makeSkyCameraSetup(ring, ctx.view.ts0, ctx.view.s, ctx.view.u, skyH, timeS);
     const vTau = skyVerticalTau(ring);
     const airM = ringAirThicknessM(ring);
     const isVac = airM <= 0 || ring.atmosphere.density <= 0 || ring.atmosphere.haze <= 0;
     const camUClamped = clamp(ctx.view.u, -0.5 * ring.widthM, 0.5 * ring.widthM);
-    lightAtInto(ring, absS(ctx.view), camUClamped, ctx.timeS, this.#localLight);
+    lightAtInto(ring, absS(ctx.view), camUClamped, timeS, this.#localLight);
 
     const sd = this.#localLight.sunDirLocal;
     const starAlpha = Math.max(ring.star.angularRadiusRad, 1e-4);
@@ -510,9 +510,7 @@ export class HifiSkyPass implements RenderPass {
     } else {
       coneEdge = 0.08;
       const art = ring.light.kind === 'artificial' ? ring.light.artificial : null;
-      const phase = art
-        ? (((ctx.timeS / Math.max(1, art.dayLengthS) + art.phase) % 1) + 1) % 1
-        : 0.5;
+      const phase = art ? (((timeS / Math.max(1, art.dayLengthS) + art.phase) % 1) + 1) % 1 : 0.5;
       const dDist = Math.abs(phase - 0.5);
       sAuxX = clamp(art?.condition ?? 1, 0, 1);
       sAuxW = smoothstep(0.14, 0.32, dDist);
@@ -564,7 +562,7 @@ export class HifiSkyPass implements RenderPass {
     d[46] = isVac ? 1 : 0;
     d[47] = starCover;
 
-    packSkyLightBlock(ring, ctx.timeS, this.#lightBlock);
+    packSkyLightBlock(ring, timeS, this.#lightBlock);
     for (let i = 0; i < 16; i++) d[48 + i] = this.#lightBlock[i] ?? 0;
 
     const starMode = selectHifiSkyStarMode(starCover);
