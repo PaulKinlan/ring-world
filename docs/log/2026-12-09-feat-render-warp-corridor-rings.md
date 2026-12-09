@@ -2,11 +2,11 @@
 
 - **Agent:** `render-terrain` (`[antigravity gemini-flash-next]`)
 - **Branch:** `antigravity/feat-render-warp-corridor-rings`
-- **Flag & Order:** `?flags=warp-gates`, `PASS_ORDER.clouds + 81 = 391` (`packages/render/src/warp-gates/*`)
+- **Flag & Order:** `?flags=warp-gates`, `PASS_ORDER.clouds + 109 = 419` (`packages/render/src/warp-gates/*`)
 
 ## What Was Built
 
-Implemented the standalone M1.5 No Man's Sky / Ringworld Pulsed Orbital Jump-Corridor Beacon Gates pass:
+Implemented the standalone M1.5 Arcward Pulsed Orbital Jump-Corridor Beacon Gates pass:
 
 1. **`packages/render/src/warp-gates/placement.ts`:**
    - Concentric outward scan placing up to `24` hexagonal energy corridor beacon gates (`260–1,950 m` open rings; `0.12–0.38 * R` inside O'Neill cylinders).

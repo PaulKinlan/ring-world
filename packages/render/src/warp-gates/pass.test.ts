@@ -108,10 +108,10 @@ function makeFakeDevice(opts: { f16?: boolean; blockPipeline?: boolean } = {}) {
 }
 
 describe('warp-gates pass & placement (node)', () => {
-  it('registers ?flags=warp-gates cleanly at PASS_ORDER.clouds + 81 (391)', () => {
+  it('registers ?flags=warp-gates cleanly at PASS_ORDER.clouds + 109 (419)', () => {
     expect(flag).toBe('warp-gates');
-    expect(WARP_GATES_PASS_ORDER).toBe(PASS_ORDER.clouds + 81);
-    expect(WARP_GATES_PASS_ORDER).toBe(391);
+    expect(WARP_GATES_PASS_ORDER).toBe(PASS_ORDER.clouds + 109);
+    expect(WARP_GATES_PASS_ORDER).toBe(419);
     const entry = discoverPasses().find((e) => e.module.flag === 'warp-gates');
     expect(entry).toBeDefined();
     expect(entry?.id).toBe('warp-gates');

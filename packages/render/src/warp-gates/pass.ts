@@ -1,5 +1,5 @@
-// Auto-discovered No Man's Sky / Ringworld Pulsed Orbital Jump-Corridor Beacon Gates pass
-// (`?flags=warp-gates`, order 391 = PASS_ORDER.clouds + 81).
+// Auto-discovered Arcward Pulsed Orbital Jump-Corridor Beacon Gates pass
+// (`?flags=warp-gates`, order 419 = PASS_ORDER.clouds + 109).
 // Coalesces directly into depth-attached `ctx.sharedColorPass` via `applySharedColorViewport(...)`,
 // also applies `applySharedColorViewport(...)` on standalone fallback inside nested `try/finally`,
 // uses `depthWriteEnabled: false`, reversed-Z `depthCompare: 'greater-equal'`, conditional

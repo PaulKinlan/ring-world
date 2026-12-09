@@ -1,5 +1,5 @@
-// Deterministic wrap-safe placement for No Man's Sky / Ringworld Pulsed Orbital Jump-Corridor
-// Beacon Gates (`?flags=warp-gates`, order 391 = PASS_ORDER.clouds + 81).
+// Deterministic wrap-safe placement for Arcward Pulsed Orbital Jump-Corridor
+// Beacon Gates (`?flags=warp-gates`, order 419 = PASS_ORDER.clouds + 109).
 // Concentric radial scan around camera placing paired hexagonal energy corridor gates above
 // the ring floor (`260-1,950 m` on open rings; `0.12-0.38 * R` inside O'Neill cylinders with
 // strict Option B glass window exclusion via `windowBandPairCount`), full 32-bit salted PRNG
@@ -11,10 +11,10 @@ import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../s
 export const WARP_GATES_FLAG = 'warp-gates';
 
 /**
- * Pass order: unused slot `PASS_ORDER.clouds + 81 = 391` (disjoint from `380..390`
+ * Pass order: unused slot `PASS_ORDER.clouds + 109 = 419` (after `shadow-tugs` 418
  * and strictly before `PASS_ORDER.resolve` 800).
  */
-export const WARP_GATES_PASS_ORDER = PASS_ORDER.clouds + 81; // 391
+export const WARP_GATES_PASS_ORDER = PASS_ORDER.clouds + 109; // 419
 
 /** Nominal jump-corridor gate grid cell spacing (metres) on open rings. */
 export const WARP_GATES_CELL_M = 1600;

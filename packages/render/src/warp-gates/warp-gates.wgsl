@@ -1,5 +1,5 @@
-// No Man's Sky / Ringworld Pulsed Orbital Jump-Corridor Beacon Gates
-// (`?flags=warp-gates`, order 391).
+// Arcward Pulsed Orbital Jump-Corridor Beacon Gates
+// (`?flags=warp-gates`, order 419).
 // Composed with f16/f32 aliases + FRAME_UNIFORMS_WGSL + CYLINDER_MATH_WGSL in pass.ts.
 // Single instanced draw call (`draw(72, visible)`: 6 hexagonal outer frame segments + 6 inner wedges),
 // premultiplied alpha blending, depthWriteEnabled: false, reversed-Z depthCompare: 'greater-equal',
