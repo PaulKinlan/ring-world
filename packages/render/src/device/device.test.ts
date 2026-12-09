@@ -120,4 +120,38 @@ describe('createGpu feature negotiation', () => {
       } as unknown as GPU),
     ).rejects.toBeInstanceOf(NoWebGpuError);
   });
+
+  it('throws NoWebGpuError when navigator.gpu lacks requestAdapter or features is non-iterable', async () => {
+    await expect(createGpu({} as unknown as GPU)).rejects.toBeInstanceOf(NoWebGpuError);
+    await expect(
+      createGpu({
+        async requestAdapter() {
+          return {} as unknown as GPUAdapter;
+        },
+      } as unknown as GPU),
+    ).rejects.toBeInstanceOf(NoWebGpuError);
+
+    const res = await createGpu({
+      async requestAdapter() {
+        return {
+          features: undefined,
+          async requestDevice() {
+            return {
+              features: {},
+              limits: { maxTextureDimension2D: 2048 },
+              lost: new Promise<GPUDeviceLostInfo>(() => {}),
+              addEventListener() {},
+              removeEventListener() {},
+              createTexture: () => ({ destroy() {} }),
+              createBuffer: () => ({ destroy() {} }),
+              destroy() {},
+            } as unknown as GPUDevice;
+          },
+        } as unknown as GPUAdapter;
+      },
+    } as unknown as GPU);
+    expect(res.features).toEqual([]);
+    expect(res.timestamps).toBe(false);
+    res.vram.detach();
+  });
 });

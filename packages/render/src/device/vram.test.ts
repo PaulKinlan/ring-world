@@ -527,5 +527,20 @@ describe('VramGovernor', () => {
     expect(origBufDestroyed).toBe(1);
     expect(tracker2.totalBytes).toBe(0);
     tracker2.detach();
+
+    // Primitive device inputs and prototype-key qualities on VramGovernor never throw or corrupt state.
+    expect(() => attachVramTracker(null as unknown as GPUDevice)).toThrow(TypeError);
+    expect(vramTrackerFor(null as unknown as GPUDevice)).toBeNull();
+    expect(vramTrackerFor('not-a-device' as unknown as GPUDevice)).toBeNull();
+
+    const { device: d3 } = makeMockDevice();
+    const t3 = attachVramTracker(d3);
+    const gov3 = new VramGovernor({ tracker: t3, quality: 'high', now: () => 0 });
+    gov3.setQuality('toString' as unknown as 'low');
+    expect(gov3.ceilingBytes).toBe(VRAM_CEILING_BYTES.high);
+    expect(gov3.evaluate(100, '__proto__' as unknown as 'low').ceilingBytes).toBe(
+      VRAM_CEILING_BYTES.high,
+    );
+    t3.detach();
   });
 });

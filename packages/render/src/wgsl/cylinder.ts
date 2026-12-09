@@ -52,6 +52,7 @@ fn cylinderRotateNormal(localN: vec3<f32>, ds: f32, radiusM: f32) -> vec3<f32> {
 
 /** Pure TypeScript mirror of `sincSafe` in `CYLINDER_MATH_WGSL`. */
 export function sincSafe(x: number): number {
+  if (!Number.isFinite(x)) return 0;
   const ax = Math.abs(x);
   if (ax < 1e-2) {
     const x2 = x * x;
@@ -68,7 +69,7 @@ export function cylinderCamRelPos(
   camH: number,
   radiusM: number,
 ): [number, number, number] {
-  const R = Math.max(1000, radiusM);
+  const R = Number.isFinite(radiusM) ? Math.max(1000, radiusM) : 1000;
   const theta = ds / R;
   const halfTheta = 0.5 * theta;
   const s1 = sincSafe(theta);
@@ -86,7 +87,7 @@ export function cylinderRotateNormal(
   ds: number,
   radiusM: number,
 ): [number, number, number] {
-  const R = Math.max(1000, radiusM);
+  const R = Number.isFinite(radiusM) ? Math.max(1000, radiusM) : 1000;
   const theta = ds / R;
   const halfTheta = 0.5 * theta;
   const sinTheta = theta * sincSafe(theta);

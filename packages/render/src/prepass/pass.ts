@@ -96,15 +96,16 @@ export class PrepassPass implements RenderPass {
   encode(baseCtx: FrameContext): void {
     this.#lastOpaqueDrawers = 0;
     this.#lastWaterDrawers = 0;
-    if (this.#destroyed) return;
+    if (this.#destroyed || !baseCtx || typeof baseCtx !== 'object') return;
     const ctx = baseCtx as HifiFrameContext;
+    if (!ctx.encoder || typeof ctx.encoder.beginRenderPass !== 'function') return;
     const views = ctx.targets?.views;
     const normalView = views?.normalRoughness;
     const motionView = views?.motion;
     if (!normalView || !motionView || !ctx.depthView) return;
 
     const passes = ctx.passes;
-    const count = passes ? passes.length : 0;
+    const count = Array.isArray(passes) ? passes.length : 0;
 
     // 0. Allow compute-driven passes (e.g. groundcover scatter/cull) to prepare indirect args
     // before the shared opaque GPURenderPassEncoder locks ctx.encoder.

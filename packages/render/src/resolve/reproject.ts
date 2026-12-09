@@ -34,6 +34,21 @@ export function reprojectFromDepth<T extends { [i: number]: number }>(
   jitterNdcY: number,
   out: T,
 ): boolean {
+  if (
+    !out ||
+    typeof out !== 'object' ||
+    !invViewProj ||
+    typeof invViewProj !== 'object' ||
+    !prevViewProj ||
+    typeof prevViewProj !== 'object' ||
+    !Number.isFinite(uvX) ||
+    !Number.isFinite(uvY) ||
+    !Number.isFinite(depth) ||
+    !Number.isFinite(jitterNdcX) ||
+    !Number.isFinite(jitterNdcY)
+  ) {
+    return false;
+  }
   // The jittered matrix expects jittered NDC: the same point is `jitter` further along.
   const nx = uvX * 2 - 1 + jitterNdcX;
   const ny = 1 - uvY * 2 + jitterNdcY;
@@ -70,6 +85,7 @@ export function rgbToYCoCg<T extends { [i: number]: number }>(
   b: number,
   out: T,
 ): T {
+  if (!out || typeof out !== 'object') return out;
   out[0] = 0.25 * r + 0.5 * g + 0.25 * b;
   out[1] = 0.5 * r - 0.5 * b;
   out[2] = -0.25 * r + 0.5 * g - 0.25 * b;
@@ -83,6 +99,7 @@ export function yCoCgToRgb<T extends { [i: number]: number }>(
   cg: number,
   out: T,
 ): T {
+  if (!out || typeof out !== 'object') return out;
   out[0] = y + co - cg;
   out[1] = y + cg;
   out[2] = y - co - cg;
@@ -107,6 +124,7 @@ export function toneFwd<T extends { [i: number]: number }>(
   b: number,
   out: T,
 ): T {
+  if (!out || typeof out !== 'object') return out;
   const k = 1 / (1 + Math.max(0, r, g, b) / TONE_KNEE);
   out[0] = r * k;
   out[1] = g * k;
@@ -124,6 +142,7 @@ export function sane<T extends { [i: number]: number }>(
   b: number,
   out: T,
 ): T {
+  if (!out || typeof out !== 'object') return out;
   const clampChan = (v: number): number =>
     Number.isFinite(v) ? Math.min(Math.max(v, 0), MAX_RADIANCE) : v > 0 ? MAX_RADIANCE : 0;
   out[0] = clampChan(r);

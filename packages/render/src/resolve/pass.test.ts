@@ -812,6 +812,18 @@ describe('frame hooks', () => {
       const skippedBefore = pass.stats.skipped;
       pass.encode(makeCtx(false));
       expect(pass.stats.skipped).toBe(skippedBefore + 1);
+
+      // 4. Null/invalid encode contexts, prototype quality names, and missing init device guard safely.
+      expect(() => pass.encode(null as unknown as FrameContext)).not.toThrow();
+      expect(() => pass.encode({} as unknown as FrameContext)).not.toThrow();
+      expect(pass.stats.skipped).toBe(skippedBefore + 3);
+      expect(() =>
+        pass.setTuning(null as unknown as Parameters<ResolvePass['setTuning']>[0]),
+      ).not.toThrow();
+      expect(typeof new ResolvePass().taaFor('toString' as unknown as 'low')).toBe('boolean');
+      await expect(pass.init(null as unknown as GPUDevice, {} as RingSpec)).rejects.toThrow(
+        TypeError,
+      );
     } finally {
       vi.unstubAllGlobals();
     }

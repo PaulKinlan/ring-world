@@ -83,6 +83,9 @@ export class DynamicResolution {
   #lastStat = 0;
 
   constructor(o: DynResOptions) {
+    if (!o || typeof o !== 'object') {
+      throw new RangeError('dynres: options object is required');
+    }
     if (!Number.isFinite(o.min) || !Number.isFinite(o.max) || !(o.min > 0) || !(o.max >= o.min)) {
       throw new RangeError('dynres: need finite 0 < min <= max');
     }
@@ -177,6 +180,7 @@ export class DynamicResolution {
     if (
       !this.#gpuSeen &&
       intervalMs !== undefined &&
+      Number.isFinite(intervalMs) &&
       intervalMs > 0 &&
       intervalMs < PAUSE_MS &&
       this.#sinceStep > this.#settle

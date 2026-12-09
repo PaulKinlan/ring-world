@@ -71,6 +71,7 @@ export function jitterPhase(frameIndex: number): number {
  * without it.
  */
 export function jitterPx<T extends { [i: number]: number }>(frameIndex: number, out: T): T {
+  if (!out || typeof out !== 'object') return out;
   const p = jitterPhase(frameIndex) * 2;
   out[0] = OFFSETS_PX[p] as number;
   out[1] = OFFSETS_PX[p + 1] as number;
@@ -87,6 +88,7 @@ export function jitterNdc<T extends { [i: number]: number }>(
   height: number,
   out: T,
 ): T {
+  if (!out || typeof out !== 'object') return out;
   const p = jitterPhase(frameIndex) * 2;
   const w = Number.isFinite(width) && width >= 1 ? width : 1;
   const h = Number.isFinite(height) && height >= 1 ? height : 1;
@@ -106,6 +108,7 @@ export function applyJitter<T extends { [i: number]: number }>(
   jitterNdcY: number,
   out: T,
 ): T {
+  if (!out || typeof out !== 'object' || !viewProj || typeof viewProj !== 'object') return out;
   const jx = Number.isFinite(jitterNdcX) ? jitterNdcX : 0;
   const jy = Number.isFinite(jitterNdcY) ? jitterNdcY : 0;
   for (let c = 0; c < 16; c += 4) {

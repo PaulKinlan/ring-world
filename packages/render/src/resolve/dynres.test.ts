@@ -342,5 +342,9 @@ describe('DynamicResolution', () => {
       run(guarded, 40, load(0, 20, 0.1, 1));
       expect(guarded.scale).toBeCloseTo(0.8, 12);
     }
+
+    expect(() => new DynamicResolution(null as unknown as typeof HERO)).toThrow(RangeError);
+    expect(guarded.frame(Number.NaN)).toBeCloseTo(0.8, 12);
+    expect(guarded.frame(Number.POSITIVE_INFINITY)).toBeCloseTo(0.8, 12);
   });
 });

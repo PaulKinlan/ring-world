@@ -193,23 +193,34 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
     try {
       switch (m.type) {
         case 'resize':
+          if (!Number.isFinite(m.width) || !Number.isFinite(m.height) || !Number.isFinite(m.dpr)) {
+            break;
+          }
           r.resize(m.width, m.height, m.dpr);
           break;
         case 'setRing':
+          if (!m.spec || typeof m.spec !== 'object' || Array.isArray(m.spec)) break;
           r.uniforms.artificialRepairs = 0;
           r.setRing(m.spec);
           break;
         case 'setArtificialRepairs':
-          r.uniforms.artificialRepairs = m.repairedMask >>> 0;
+          r.uniforms.artificialRepairs = Number.isFinite(m.repairedMask) ? m.repairedMask >>> 0 : 0;
           break;
         case 'setQuality':
+          if (typeof m.quality !== 'string') break;
           r.setQuality(m.quality);
           break;
-        case 'captureFrame':
+        case 'captureFrame': {
+          const capId =
+            (typeof m.id === 'number' && Number.isFinite(m.id)) || typeof m.id === 'string'
+              ? (m.id as number)
+              : 0;
           void r
             .captureOneShot({
-              ...(m.scale !== undefined ? { scale: m.scale } : {}),
-              ...(m.maxDim !== undefined ? { maxDim: m.maxDim } : {}),
+              ...(m.scale === 1 || m.scale === 2 ? { scale: m.scale } : {}),
+              ...(m.maxDim !== undefined && Number.isFinite(m.maxDim) && m.maxDim > 0
+                ? { maxDim: m.maxDim }
+                : {}),
             })
             .then(
               ({ width, height, rgba }) => {
@@ -222,7 +233,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
                   {
                     v: PROTOCOL_VERSION,
                     type: 'capturedFrame',
-                    id: m.id,
+                    id: capId,
                     width,
                     height,
                     rgba: buf,
@@ -236,7 +247,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
                 post({
                   v: PROTOCOL_VERSION,
                   type: 'capturedFrame',
-                  id: m.id,
+                  id: capId,
                   width: 0,
                   height: 0,
                   rgba: null,
@@ -245,13 +256,16 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
               },
             );
           break;
+        }
         case 'setShaderDebug':
+          if (typeof m.mode !== 'string' || !Number.isFinite(m.splitX)) break;
           r.setShaderDebug(m.mode, m.splitX);
           break;
         case 'setCraftState':
           r.setCraftState(m);
           break;
         case 'probeShaderDebug':
+          if (!Number.isFinite(m.normX) || !Number.isFinite(m.normY)) break;
           void r.probeShaderDebug(m.normX, m.normY).then(
             (probe) => {
               if (!probe || stopped) return;
@@ -300,7 +314,10 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
         releaseInitResources();
         return;
       }
-      const flags = new Set(m.flags);
+      if (!m.snapshots || typeof m.snapshots !== 'object') {
+        throw new TypeError('RenderInit missing snapshots');
+      }
+      const flags = new Set(Array.isArray(m.flags) ? m.flags : []);
       const view = new SnapshotReader(asShared(m.snapshots.view), {
         name: 'view',
         bytes: VIEW_SNAPSHOT_BYTES,
@@ -357,10 +374,11 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
 
   const onMessage = (ev: MessageEvent): void => {
     if (stopped || failed) return;
-    const m = ev.data as unknown;
-    if (!isMessage(m)) return;
+    const m = ev?.data as unknown;
+    if (!isMessage(m) || Array.isArray(m)) return;
     const msg = m as MainToRender;
     if (msg.type === 'setRing') {
+      if (!msg.spec || typeof msg.spec !== 'object' || Array.isArray(msg.spec)) return;
       try {
         hooks.onRing?.(msg.spec);
       } catch (e) {

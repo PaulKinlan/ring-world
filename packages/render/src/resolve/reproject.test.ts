@@ -445,5 +445,13 @@ describe('history filter and accumulation', () => {
     const alpha = accumulate(Number.NaN, Number.POSITIVE_INFINITY, Number.NaN, accOut);
     expect(Number.isFinite(alpha)).toBe(true);
     expect(Number.isFinite(accOut[0])).toBe(true);
+
+    expect(reprojectFromDepth(0.5, 0.5, 0.5, null as unknown as Float32Array, id, 0, 0, uv)).toBe(
+      false,
+    );
+    expect(
+      reprojectFromDepth(0.5, 0.5, 0.5, id, id, 0, 0, null as unknown as [number, number]),
+    ).toBe(false);
+    expect(toneFwd(1, 2, 3, null as unknown as [number, number, number])).toBeNull();
   });
 });

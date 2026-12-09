@@ -624,4 +624,44 @@ describe('GpuTimer', () => {
     expect(totals[0]).toBeCloseTo(38 * 0.1 + 0.4 + 0.3, 6);
     timer.destroy();
   });
+
+  it('guards non-array segments, float segment indices, missing encoder methods, sync mapAsync throws, and partial destroy throws', () => {
+    const gpu = createFakeGpu();
+    const timer = new GpuTimer(gpu.device, true);
+    timer.setSegments(['a', 'b']);
+    timer.setSegments(null as unknown as string[]);
+
+    const enc = timer.begin(gpu.makeEncoder());
+    timer.beginSegment(0.5);
+    enc.beginRenderPass({ colorAttachments: [] }).end();
+    timer.endSegment();
+    timer.resolve(null as unknown as GPUCommandEncoder);
+
+    // Sync mapAsync throw in afterSubmit must reset buffer state to 0 instead of sticking at 2.
+    timer.begin(gpu.makeEncoder());
+    timer.beginSegment(0);
+    enc.beginRenderPass({ colorAttachments: [] }).end();
+    timer.resolve(gpu.makeEncoder());
+    for (const b of gpu.buffers) {
+      b.mapAsync = () => {
+        throw new Error('device lost before mapAsync');
+      };
+    }
+    expect(() => timer.afterSubmit()).not.toThrow();
+
+    // Throwing destroy() on querySet or first buffer must not skip later buffers.
+    gpu.querySet.destroy = () => {
+      throw new Error('querySet destroy boom');
+    };
+    const destroyedFlags: boolean[] = [];
+    for (const b of gpu.buffers) {
+      const orig = b.destroy.bind(b);
+      b.destroy = () => {
+        destroyedFlags.push(true);
+        orig();
+      };
+    }
+    expect(() => timer.destroy()).not.toThrow();
+    expect(destroyedFlags).toHaveLength(gpu.buffers.length);
+  });
 });

@@ -67,6 +67,15 @@ export function unprojectReversedZ(
   depth: number,
   invViewProj: ArrayLike<number>,
 ): [number, number, number] {
+  if (
+    !invViewProj ||
+    typeof invViewProj !== 'object' ||
+    !Number.isFinite(ndcX) ||
+    !Number.isFinite(ndcY) ||
+    !Number.isFinite(depth)
+  ) {
+    return [0, 0, 0];
+  }
   const m = invViewProj;
   const x = (m[0] ?? 0) * ndcX + (m[4] ?? 0) * ndcY + (m[8] ?? 0) * depth + (m[12] ?? 0);
   const y = (m[1] ?? 0) * ndcX + (m[5] ?? 0) * ndcY + (m[9] ?? 0) * depth + (m[13] ?? 0);

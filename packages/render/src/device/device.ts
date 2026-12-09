@@ -32,13 +32,19 @@ export class NoWebGpuError extends Error {
 
 /** Requests an adapter and a device. Throws NoWebGpuError when there is neither. */
 export async function createGpu(gpu: GPU | undefined = globalThis.navigator?.gpu): Promise<Gpu> {
-  if (!gpu) throw new NoWebGpuError('WebGPU is not available in this worker');
+  if (!gpu || typeof gpu.requestAdapter !== 'function') {
+    throw new NoWebGpuError('WebGPU is not available in this worker');
+  }
   const adapter = await gpu.requestAdapter({ powerPreference: 'high-performance' });
-  if (!adapter) throw new NoWebGpuError('no WebGPU adapter');
-  const timestamps = Boolean(adapter.features?.has('timestamp-query'));
+  if (!adapter || typeof adapter.requestDevice !== 'function') {
+    throw new NoWebGpuError('no WebGPU adapter');
+  }
+  const hasFeature = (f: GPUFeatureName): boolean =>
+    typeof adapter.features?.has === 'function' && adapter.features.has(f);
+  const timestamps = hasFeature('timestamp-query');
   const requiredFeatures: GPUFeatureName[] = [];
   if (timestamps) requiredFeatures.push('timestamp-query');
-  if (adapter.features?.has('texture-compression-bc')) {
+  if (hasFeature('texture-compression-bc')) {
     requiredFeatures.push('texture-compression-bc');
   }
   const device = await adapter.requestDevice({ requiredFeatures, label: 'arcward' });
@@ -52,7 +58,10 @@ export async function createGpu(gpu: GPU | undefined = globalThis.navigator?.gpu
       description: a?.description ?? '',
     };
     for (const k of RECORDED_LIMITS) info[k] = String(device.limits?.[k] ?? '');
-    const features = device.features ? [...device.features].map(String).sort() : [];
+    const features =
+      device.features && Symbol.iterator in device.features
+        ? [...device.features].map(String).sort()
+        : [];
     obs.event('gpu', { ...info, features: features.join(','), timestamps });
     watchDevice(device);
     const vram = attachVramTracker(device);

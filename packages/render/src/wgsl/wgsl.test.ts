@@ -159,5 +159,13 @@ describe('wgsl/compose', () => {
     expect(out.indexOf('fn octEncode')).toBe(out.lastIndexOf('fn octEncode'));
     expect(out.indexOf('fn octEncode')).toBeLessThan(out.indexOf('fn sincSafe'));
     expect(out.indexOf('fn sincSafe')).toBeLessThan(out.indexOf('fn pixelToNdc'));
+    expect(composeWgsl(null as unknown as string, OCTAHEDRAL_WGSL)).toBe(
+      `${OCTAHEDRAL_WGSL.trim()}\n`,
+    );
+    expect(sincSafe(Number.NaN)).toBe(0);
+    expect(cylinderCamRelPos(10, 0, 1, 0, Number.NaN).every(Number.isFinite)).toBe(true);
+    expect(unprojectReversedZ(Number.NaN, 0, 0.5, null as unknown as Float32Array)).toEqual([
+      0, 0, 0,
+    ]);
   });
 });

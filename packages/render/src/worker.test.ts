@@ -467,6 +467,18 @@ describe('startRenderWorker lifecycle and double-init guards (#724)', () => {
       expect(() => cb2(32)).not.toThrow();
       expect(handle.renderer).toBeNull();
       expect(rafQueue.length).toBe(0);
+
+      // Restarting a fresh worker ignores array/non-finite messages without dispatching to hooks/renderer.
+      const guardScope = makeFakeScope();
+      const guardHandle = startRenderWorker(guardScope as unknown as WorkerScope);
+      const arrPayload = [] as unknown as Record<string, unknown>;
+      arrPayload.v = PROTOCOL_VERSION;
+      arrPayload.type = 'resize';
+      expect(() => guardScope.dispatch('message', { data: arrPayload })).not.toThrow();
+      expect(() =>
+        guardScope.dispatch('message', null as unknown as { data: unknown }),
+      ).not.toThrow();
+      guardHandle.stop();
     } finally {
       startSpy.mockRestore();
       resizeSpy.mockRestore();

@@ -380,5 +380,16 @@ describe('PrepassPass scheduling and dry-water guard (#794)', () => {
     prepass.encode(noDepth.ctx);
     expect(noDepth.begunPasses).toEqual([]);
     expect(prepass.stats).toEqual({ opaqueDrawers: 0, waterDrawers: 0 });
+
+    // 4. Null/missing ctx, encoder, or non-array passes return cleanly without throwing.
+    expect(() => prepass.encode(null as unknown as HifiFrameContext)).not.toThrow();
+    expect(() =>
+      prepass.encode({
+        depthView: view,
+        passes: {} as unknown as FrameHookPass[],
+        targets: { views: { normalRoughness: view, motion: view } },
+      } as unknown as HifiFrameContext),
+    ).not.toThrow();
+    expect(prepass.stats).toEqual({ opaqueDrawers: 0, waterDrawers: 0 });
   });
 });

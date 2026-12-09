@@ -669,6 +669,9 @@ const deviceTrackers = new WeakMap<GPUDevice, VramTracker>();
 
 /** Attaches (or returns the existing) `VramTracker` for `device`. Strictly idempotent. */
 export function attachVramTracker(device: GPUDevice, opts?: VramTrackerOptions): VramTracker {
+  if (!device || (typeof device !== 'object' && typeof device !== 'function')) {
+    throw new TypeError('attachVramTracker requires a GPUDevice');
+  }
   const existing = deviceTrackers.get(device);
   if (existing && !existing.detached) return existing;
   const tracker = new VramTracker(device, opts);
@@ -678,6 +681,7 @@ export function attachVramTracker(device: GPUDevice, opts?: VramTrackerOptions):
 
 /** Returns the `VramTracker` attached to `device`, or `null` if untracked. */
 export function vramTrackerFor(device: GPUDevice): VramTracker | null {
+  if (!device || (typeof device !== 'object' && typeof device !== 'function')) return null;
   return deviceTrackers.get(device) ?? null;
 }
 
@@ -783,7 +787,9 @@ export class VramGovernor {
   }
 
   setQuality(quality: Quality | QualityLevel): void {
-    this.#quality = quality;
+    if (quality === 'laptop' || quality === 'hero' || Object.hasOwn(QUALITY_LEVEL_OF, quality)) {
+      this.#quality = quality;
+    }
   }
 
   /** Evaluates current VRAM pressure and updates the reused `VramGuidance` object with zero allocations. */
@@ -791,7 +797,9 @@ export class VramGovernor {
     nowMs: number = this.#now(),
     quality: Quality | QualityLevel = this.#quality,
   ): Readonly<VramGuidance> {
-    this.#quality = quality;
+    if (quality === 'laptop' || quality === 'hero' || Object.hasOwn(QUALITY_LEVEL_OF, quality)) {
+      this.#quality = quality;
+    }
     const ceiling = this.ceilingBytes;
     const rawUsed = this.#tracker.totalBytes;
     const used = Number.isFinite(rawUsed) && rawUsed > 0 ? rawUsed : 0;

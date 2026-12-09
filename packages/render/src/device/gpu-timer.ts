@@ -191,6 +191,7 @@ export class GpuTimer {
 
   /** Sets the names of the segments timed each frame, in order. Call when passes change. */
   setSegments(names: readonly string[]): void {
+    if (!Array.isArray(names)) return;
     const n = Math.min(names.length, MAX_SEGMENTS);
     this.#names = names.slice(0, n);
     this.#hists = this.#names.map(passHist);
@@ -222,7 +223,10 @@ export class GpuTimer {
 
   /** Routes subsequent render/compute passes on the wrapped encoder to segment `index`. */
   beginSegment(index: number): void {
-    this.#activeSegment = this.#current && index >= 0 && index < this.#names.length ? index : -1;
+    this.#activeSegment =
+      this.#current && Number.isInteger(index) && index >= 0 && index < this.#names.length
+        ? index
+        : -1;
   }
 
   /** Stops attaching timestamps until the next `beginSegment` call. */
@@ -235,7 +239,15 @@ export class GpuTimer {
     const rb = this.#current;
     this.#encoder = null;
     this.#activeSegment = -1;
-    if (!rb || !this.#querySet || !this.#resolve || this.#writeCount === 0) {
+    if (
+      !rb ||
+      !this.#querySet ||
+      !this.#resolve ||
+      this.#writeCount === 0 ||
+      !encoder ||
+      typeof encoder.resolveQuerySet !== 'function' ||
+      typeof encoder.copyBufferToBuffer !== 'function'
+    ) {
       this.#current = null;
       return;
     }
@@ -263,7 +275,11 @@ export class GpuTimer {
     this.#current = null;
     if (rb?.state !== 1) return;
     rb.state = 2;
-    rb.buffer.mapAsync(GPUMapMode.READ, 0, rb.writeCount * 16).then(rb.onMapped, rb.onFailed);
+    try {
+      rb.buffer.mapAsync(GPUMapMode.READ, 0, rb.writeCount * 16).then(rb.onMapped, rb.onFailed);
+    } catch {
+      rb.state = 0;
+    }
   }
 
   #read(rb: Readback): void {
@@ -312,11 +328,25 @@ export class GpuTimer {
     this.#encoder = null;
     this.#activeSegment = -1;
     this.#writeCount = 0;
-    this.#querySet?.destroy();
+    try {
+      this.#querySet?.destroy();
+    } catch {
+      // Ignore lost-device destroy throws so remaining buffers still release.
+    }
     this.#querySet = null;
-    this.#resolve?.destroy();
+    try {
+      this.#resolve?.destroy();
+    } catch {
+      // Ignore lost-device destroy throws so ring buffers still release.
+    }
     this.#resolve = null;
-    for (const rb of this.#ring) rb.buffer.destroy();
+    for (const rb of this.#ring) {
+      try {
+        rb.buffer.destroy();
+      } catch {
+        // Ignore individual buffer destroy throws during teardown.
+      }
+    }
     this.#ring.length = 0;
     this.#writes.length = 0;
   }

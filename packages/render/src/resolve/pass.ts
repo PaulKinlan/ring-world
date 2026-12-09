@@ -140,7 +140,8 @@ function finiteMin(v: number, min: number, fallback: number): number {
 }
 
 function toQualityLevel(quality: Quality | QualityLevel): QualityLevel {
-  return quality === 'laptop' || quality === 'hero' ? quality : QUALITY_LEVEL_OF[quality];
+  if (quality === 'laptop' || quality === 'hero') return quality;
+  return Object.hasOwn(QUALITY_LEVEL_OF, quality) ? QUALITY_LEVEL_OF[quality] : 'laptop';
 }
 
 export class ResolvePass implements RenderPass {
@@ -216,6 +217,7 @@ export class ResolvePass implements RenderPass {
 
   readonly frameHooks: ResolveFrameHooks = {
     jitter: (frameIndex, width, height, quality, out) => {
+      if (!out || typeof out !== 'object') return;
       if (this.taaFor(quality)) {
         jitterNdc(frameIndex, width, height, out);
       } else {
@@ -230,13 +232,14 @@ export class ResolvePass implements RenderPass {
   };
 
   constructor(opts: ResolveOptions = {}) {
-    this.#sharpness = clamp01(opts.sharpness ?? 0.5, 0.5);
-    this.#historyFrames = finiteMin(opts.historyFrames ?? 24, 2, 24);
-    this.#historyMoving = finiteMin(opts.historyFramesMoving ?? 8, 2, 8);
-    this.#clampStill = finiteMin(opts.clampStill ?? 1.5, 0, 1.5);
-    this.#clampMoving = finiteMin(opts.clampMoving ?? 1, 0, 1);
-    this.#falloff = finiteMin(opts.sampleFalloff ?? 1.5, 0, 1.5);
-    this.#taaOverride = opts.taa;
+    const o = opts && typeof opts === 'object' ? opts : {};
+    this.#sharpness = clamp01(o.sharpness ?? 0.5, 0.5);
+    this.#historyFrames = finiteMin(o.historyFrames ?? 24, 2, 24);
+    this.#historyMoving = finiteMin(o.historyFramesMoving ?? 8, 2, 8);
+    this.#clampStill = finiteMin(o.clampStill ?? 1.5, 0, 1.5);
+    this.#clampMoving = finiteMin(o.clampMoving ?? 1, 0, 1);
+    this.#falloff = finiteMin(o.sampleFalloff ?? 1.5, 0, 1.5);
+    this.#taaOverride = o.taa;
   }
 
   get sharpness(): number {
@@ -250,6 +253,7 @@ export class ResolvePass implements RenderPass {
 
   /** Tuning, for the workbench. Fields left out or non-finite keep their value. */
   setTuning(o: Omit<ResolveOptions, 'taa' | 'sharpness'>): void {
+    if (!o || typeof o !== 'object') return;
     if (o.historyFrames !== undefined && Number.isFinite(o.historyFrames)) {
       this.#historyFrames = Math.max(2, o.historyFrames);
     }
@@ -291,88 +295,91 @@ export class ResolvePass implements RenderPass {
   }
 
   async init(device: GPUDevice, _ring: RingSpec): Promise<void> {
+    if (!device || typeof device !== 'object') {
+      throw new TypeError('ResolvePass.init requires a GPUDevice');
+    }
     this.destroy();
     const gen = ++this.#initGen;
-    const layout = device.createBindGroupLayout({
-      label: 'resolve',
-      entries: [
-        {
-          binding: 0,
-          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
-          buffer: { type: 'uniform' },
-        },
-        { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-        { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
-        { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
-        { binding: 4, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
-        { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
-        { binding: 6, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
-      ],
-    });
-    const module = device.createShaderModule({ label: 'resolve', code: RESOLVE_WGSL });
-    const pipelineLayout = device.createPipelineLayout({
-      label: 'resolve',
-      bindGroupLayouts: [layout],
-    });
-    const make = (entryPoint: string): Promise<GPURenderPipeline> => {
-      const desc: GPURenderPipelineDescriptor = {
-        label: `resolve ${entryPoint}`,
-        layout: pipelineLayout,
-        vertex: { module, entryPoint: 'vs' },
-        fragment: { module, entryPoint, targets: [{ format: RENDER_TARGETS.history.format }] },
-        primitive: { topology: 'triangle-list' },
-      };
-      return typeof device.createRenderPipelineAsync === 'function'
-        ? device.createRenderPipelineAsync(desc)
-        : Promise.resolve(device.createRenderPipeline(desc));
-    };
-    const [resolve, upscale] = await Promise.all([make('fsResolve'), make('fsUpscale')]);
-    if (gen !== this.#initGen) return;
-    let csLayout: GPUBindGroupLayout | null = null;
-    let csResolve: GPUComputePipeline | null = null;
-    let csUpscale: GPUComputePipeline | null = null;
-    const hasComputeAsync = typeof device.createComputePipelineAsync === 'function';
-    const hasComputeSync = typeof device.createComputePipeline === 'function';
-    if (hasComputeAsync || hasComputeSync) {
-      csLayout = device.createBindGroupLayout({
-        label: 'resolve compute',
+    try {
+      const layout = device.createBindGroupLayout({
+        label: 'resolve',
         entries: [
-          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-          { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-          { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
-          { binding: 3, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'depth' } },
-          { binding: 4, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
-          { binding: 5, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
-          { binding: 6, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
           {
-            binding: 7,
-            visibility: GPUShaderStage.COMPUTE,
-            storageTexture: { access: 'write-only', format: RENDER_TARGETS.history.format },
+            binding: 0,
+            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            buffer: { type: 'uniform' },
           },
+          { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+          { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+          { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
+          { binding: 4, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+          { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+          { binding: 6, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
         ],
       });
-      const csModule = device.createShaderModule({
-        label: 'resolve compute',
-        code: RESOLVE_COMPUTE_WGSL,
+      const module = device.createShaderModule({ label: 'resolve', code: RESOLVE_WGSL });
+      const pipelineLayout = device.createPipelineLayout({
+        label: 'resolve',
+        bindGroupLayouts: [layout],
       });
-      const csPipelineLayout = device.createPipelineLayout({
-        label: 'resolve compute',
-        bindGroupLayouts: [csLayout],
-      });
-      const makeCs = (entryPoint: string): Promise<GPUComputePipeline> => {
-        const desc: GPUComputePipelineDescriptor = {
+      const make = (entryPoint: string): Promise<GPURenderPipeline> => {
+        const desc: GPURenderPipelineDescriptor = {
           label: `resolve ${entryPoint}`,
-          layout: csPipelineLayout,
-          compute: { module: csModule, entryPoint },
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs' },
+          fragment: { module, entryPoint, targets: [{ format: RENDER_TARGETS.history.format }] },
+          primitive: { topology: 'triangle-list' },
         };
-        return hasComputeAsync
-          ? device.createComputePipelineAsync(desc)
-          : Promise.resolve(device.createComputePipeline(desc));
+        return typeof device.createRenderPipelineAsync === 'function'
+          ? device.createRenderPipelineAsync(desc)
+          : Promise.resolve(device.createRenderPipeline(desc));
       };
-      [csResolve, csUpscale] = await Promise.all([makeCs('csResolve'), makeCs('csUpscale')]);
-    }
-    if (gen !== this.#initGen) return;
-    try {
+      const [resolve, upscale] = await Promise.all([make('fsResolve'), make('fsUpscale')]);
+      if (gen !== this.#initGen) return;
+      let csLayout: GPUBindGroupLayout | null = null;
+      let csResolve: GPUComputePipeline | null = null;
+      let csUpscale: GPUComputePipeline | null = null;
+      const hasComputeAsync = typeof device.createComputePipelineAsync === 'function';
+      const hasComputeSync = typeof device.createComputePipeline === 'function';
+      if (hasComputeAsync || hasComputeSync) {
+        csLayout = device.createBindGroupLayout({
+          label: 'resolve compute',
+          entries: [
+            { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+            { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+            { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+            { binding: 3, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'depth' } },
+            { binding: 4, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+            { binding: 5, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+            { binding: 6, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
+            {
+              binding: 7,
+              visibility: GPUShaderStage.COMPUTE,
+              storageTexture: { access: 'write-only', format: RENDER_TARGETS.history.format },
+            },
+          ],
+        });
+        const csModule = device.createShaderModule({
+          label: 'resolve compute',
+          code: RESOLVE_COMPUTE_WGSL,
+        });
+        const csPipelineLayout = device.createPipelineLayout({
+          label: 'resolve compute',
+          bindGroupLayouts: [csLayout],
+        });
+        const makeCs = (entryPoint: string): Promise<GPUComputePipeline> => {
+          const desc: GPUComputePipelineDescriptor = {
+            label: `resolve ${entryPoint}`,
+            layout: csPipelineLayout,
+            compute: { module: csModule, entryPoint },
+          };
+          return hasComputeAsync
+            ? device.createComputePipelineAsync(desc)
+            : Promise.resolve(device.createComputePipeline(desc));
+        };
+        [csResolve, csUpscale] = await Promise.all([makeCs('csResolve'), makeCs('csUpscale')]);
+      }
+      if (gen !== this.#initGen) return;
       this.#device = device;
       this.#layout = layout;
       this.#resolve = resolve;
@@ -418,13 +425,29 @@ export class ResolvePass implements RenderPass {
   setRing(_ring: RingSpec): void {}
 
   encode(ctx: FrameContext): void {
+    if (!ctx || typeof ctx !== 'object') {
+      this.stats.skipped++;
+      return;
+    }
     const t = ctx.targets;
     const out = t?.historyWrite;
     const device = this.#device;
     const resolve = this.#resolve;
     const upscale = this.#upscale;
     const paramsBuffer = this.#paramsBuffer;
-    if (!t || !out || !device || !resolve || !upscale || !paramsBuffer) {
+    if (
+      !t ||
+      !out ||
+      !ctx.encoder ||
+      typeof ctx.encoder.beginRenderPass !== 'function' ||
+      !ctx.colorView ||
+      !ctx.depthView ||
+      !ctx.frameUniforms ||
+      !device ||
+      !resolve ||
+      !upscale ||
+      !paramsBuffer
+    ) {
       this.stats.skipped++;
       return;
     }

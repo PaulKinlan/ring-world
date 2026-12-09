@@ -165,5 +165,9 @@ describe('applyJitter', () => {
     }
     const safe = applyJitter(vp, Number.NaN, Number.POSITIVE_INFINITY, mat4());
     for (let i = 0; i < 16; i++) expect(safe[i]).toBe(vp[i]);
+
+    expect(jitterPx(0, null as unknown as [number, number])).toBeNull();
+    expect(jitterNdc(0, 100, 100, null as unknown as [number, number])).toBeNull();
+    expect(applyJitter(null as unknown as Float64Array, 0, 0, mat4())).toBeInstanceOf(Float64Array);
   });
 });
