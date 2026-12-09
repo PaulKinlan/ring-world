@@ -88,6 +88,23 @@ export {
   type UiCairnPhrase,
 } from './panels/cairns/types.ts';
 export {
+  CAVES_HUD_ACTION_EVENT,
+  CAVES_HUD_EVENT,
+  CAVES_HUD_READY_EVENT,
+  type CaveHazardLevel,
+  type CaveShaftKind,
+  type CavesHudActionDetail,
+  type CavesHudActionKind,
+  type CavesHudDetail,
+  deriveCaveHazard,
+  FLOODED_CHAMBER_THRESHOLD_M,
+  formatCaveDepthReadout,
+  formatChamberSummary,
+  formatShaftDistance,
+  type NormalizedCavesHudDetail,
+  normalizeCavesHudDetail,
+} from './panels/caves-hud/types.ts';
+export {
   type ChordArcPanelHandle,
   mountChordArcPanel,
 } from './panels/chord-arc/panel.ts';
