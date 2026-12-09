@@ -1,0 +1,289 @@
+// Constants, uniform packing, seasonal blend math, and reduced-motion guards for `EcologyPass`
+// (`?flags=ecology`, docs/tasks/render-ecology.md). Allocates zero objects in the per-frame path.
+import { floorMod, PASS_ORDER, QUALITY_LEVEL_OF, type Quality, type RingSpec } from '@arcward/core';
+
+/** Feature flag gating the M3 ecological vitality & pollen/spore pass (`?flags=ecology`). */
+export const ECOLOGY_FLAG = 'ecology';
+
+/** Runs after `clouds` (310) / `micro-life` (320) and strictly before `resolve` (800). */
+export const ECOLOGY_PASS_ORDER = PASS_ORDER.clouds + 15;
+
+export const ECOLOGY_LAPTOP_COUNT = 72;
+export const ECOLOGY_HERO_COUNT = 128;
+
+/** Local world-torus wrapping box (metres) around the camera. */
+export const ECOLOGY_BOX_XY_M = 28;
+export const ECOLOGY_BOX_Z_M = 12;
+
+/** Altitude (metres above datum) above which surface pollen/spore motes fade to zero. */
+export const ECOLOGY_ALTITUDE_FADE_START_M = 100;
+export const ECOLOGY_ALTITUDE_FADE_END_M = 140;
+
+/** Strict WCAG 2.2 SC 2.3.1 animation ceiling (<= 0.25 Hz << 3 Hz). */
+export const ECOLOGY_WCAG_MAX_PULSE_HZ = 0.25;
+
+export const ECOLOGY_UNIFORM_VEC4S = 8;
+export const ECOLOGY_UNIFORM_FLOATS = ECOLOGY_UNIFORM_VEC4S * 4;
+export const ECOLOGY_UNIFORM_BYTES = ECOLOGY_UNIFORM_FLOATS * 4;
+
+const DEG_TO_RAD = Math.PI / 180;
+
+/**
+ * Optional ecological telemetry snapshot pushed by simulation/HUD bridges.
+ * All fields are dimensionless normalized `[0, 1]` ratios unless noted.
+ */
+export interface EcologyFieldState {
+  readonly totalProducer?: number;
+  readonly totalConsumer?: number;
+  readonly damage?: number;
+  readonly growthScale?: number;
+  readonly wetnessScale?: number;
+  readonly seasonPhaseDeg?: number;
+}
+
+export interface EcologyDebugOverride {
+  readonly biomass?: number;
+  readonly bloom?: number;
+  readonly faunaActivity?: number;
+  readonly stress?: number;
+  readonly moisture?: number;
+  readonly seasonPhaseDeg?: number;
+  readonly altitudeM?: number;
+}
+
+export interface EcologyVisualBlend {
+  sporeGain: number;
+  bloomGain: number;
+  mistGain: number;
+  stressMix: number;
+  seasonSin: number;
+  seasonCos: number;
+  pulseHz: number;
+  driftScale: number;
+}
+
+export interface EcologyCameraWrap {
+  sFrac: number;
+  uFrac: number;
+  hFrac: number;
+}
+
+function clamp01(v: number): number {
+  if (!Number.isFinite(v)) return 0;
+  return Math.max(0, Math.min(1, v));
+}
+
+function smoothstep01(t: number): number {
+  const c = clamp01(t);
+  return c * c * (3 - 2 * c);
+}
+
+/** Deterministic uint32 hash of a ring seed (accepts bigint, number, or fallback). */
+export function seedToEcologyU32(seed: bigint | number): number {
+  let x = typeof seed === 'bigint' ? Number(seed & 0xffffffffn) : Math.floor(seed) >>> 0;
+  x ^= x >>> 16;
+  x = Math.imul(x, 0x45d9f3b) >>> 0;
+  x ^= x >>> 16;
+  return x >>> 0;
+}
+
+/** Returns particle count budgeted for `quality` tier (`72` laptop / `128` hero). */
+export function ecologyInstanceCountForQuality(quality: Quality): number {
+  return QUALITY_LEVEL_OF[quality] === 'hero' ? ECOLOGY_HERO_COUNT : ECOLOGY_LAPTOP_COUNT;
+}
+
+/**
+ * Computes seasonal pollen, fauna seed-drift, and twilight humidity gains into `out`
+ * with zero heap allocations. Zeroes all gains on vacuum rings (`density <= 0.005`),
+ * degenerate dimensions, or camera altitudes above `ECOLOGY_ALTITUDE_FADE_END_M`.
+ */
+export function computeEcologyBlendInto(
+  ring: RingSpec,
+  skyLight: number,
+  sunVisible: number,
+  altitudeM: number,
+  field: EcologyFieldState | null,
+  reducedMotion: boolean,
+  override: EcologyDebugOverride | null,
+  out: EcologyVisualBlend,
+): EcologyVisualBlend {
+  const safeAlt = Number.isFinite(altitudeM) ? Math.max(0, altitudeM) : 0;
+  const airDensity = Number.isFinite(ring.atmosphere?.density) ? ring.atmosphere.density : 0;
+
+  if (airDensity <= 0.005 || safeAlt >= ECOLOGY_ALTITUDE_FADE_END_M) {
+    out.sporeGain = 0;
+    out.bloomGain = 0;
+    out.mistGain = 0;
+    out.stressMix = 0;
+    out.seasonSin = 0;
+    out.seasonCos = 1;
+    out.pulseHz = 0;
+    out.driftScale = reducedMotion ? 0.15 : 1;
+    return out;
+  }
+
+  const airScale = clamp01((airDensity - 0.005) / 0.35);
+  const altFade =
+    safeAlt <= ECOLOGY_ALTITUDE_FADE_START_M
+      ? 1
+      : 1 -
+        smoothstep01(
+          (safeAlt - ECOLOGY_ALTITUDE_FADE_START_M) /
+            (ECOLOGY_ALTITUDE_FADE_END_M - ECOLOGY_ALTITUDE_FADE_START_M),
+        );
+
+  const safeSky = clamp01(skyLight);
+  const safeSun = clamp01(sunVisible);
+
+  // Derive deterministic ring-wide baseline when no external sim snapshot has arrived yet.
+  const seedHash = (seedToEcologyU32(ring.seed) & 0xff) / 255;
+  const fallbackPhaseDeg = seedHash * 360;
+  const rawPhaseDeg = override?.seasonPhaseDeg ?? field?.seasonPhaseDeg ?? fallbackPhaseDeg;
+  const phaseRad = (Number.isFinite(rawPhaseDeg) ? rawPhaseDeg : 0) * DEG_TO_RAD;
+  const sCos = Math.cos(phaseRad);
+  const sSin = Math.sin(phaseRad);
+
+  const baseBiomass = clamp01(
+    override?.biomass ??
+      (field?.totalProducer !== undefined ? field.totalProducer : 0.62 + 0.22 * seedHash),
+  );
+  const baseFauna = clamp01(
+    override?.faunaActivity ??
+      (field?.totalConsumer !== undefined ? field.totalConsumer : 0.45 + 0.25 * (1 - seedHash)),
+  );
+  const stress = clamp01(override?.stress ?? field?.damage ?? 0.08);
+  const moisture = clamp01(
+    override?.moisture ?? (field?.wetnessScale !== undefined ? field.wetnessScale * 0.5 : 0.5),
+  );
+  const growth = clamp01(
+    override?.bloom ??
+      (field?.growthScale !== undefined
+        ? field.growthScale * 0.65
+        : 0.55 + 0.35 * Math.max(0, sSin)),
+  );
+
+  // Healthy daytime & golden-hour warmth drives floating bloom pollen; twilight/moisture drives spores.
+  const dayWarmth = clamp01(0.18 + 0.62 * safeSky + 0.3 * safeSun);
+  const nightShade = 1 - smoothstep01((safeSky - 0.08) / 0.45);
+  const stressDamping = 1 - 0.55 * stress;
+  const envScale = airScale * altFade;
+
+  out.bloomGain = envScale * baseBiomass * growth * dayWarmth * stressDamping;
+  out.sporeGain = envScale * (0.35 * baseBiomass + 0.65 * baseFauna) * (0.45 + 0.55 * safeSky);
+  out.mistGain =
+    envScale * (0.3 + 0.7 * moisture) * (0.25 * safeSky + 0.85 * nightShade) * stressDamping;
+  out.stressMix = stress;
+  out.seasonSin = sSin;
+  out.seasonCos = sCos;
+  out.pulseHz = reducedMotion ? 0 : ECOLOGY_WCAG_MAX_PULSE_HZ;
+  out.driftScale = reducedMotion ? 0.15 : 1;
+  return out;
+}
+
+/** Computes torus-wrapped fractional camera coordinates inside the particle cell box. */
+export function computeEcologyCameraWrapInto(
+  absS: number,
+  u: number,
+  h: number,
+  out: EcologyCameraWrap,
+): EcologyCameraWrap {
+  const safeS = Number.isFinite(absS) ? absS : 0;
+  const safeU = Number.isFinite(u) ? u : 0;
+  const safeH = Number.isFinite(h) ? h : 0;
+  out.sFrac = floorMod(safeS, ECOLOGY_BOX_XY_M) / ECOLOGY_BOX_XY_M;
+  out.uFrac = floorMod(safeU, ECOLOGY_BOX_XY_M) / ECOLOGY_BOX_XY_M;
+  out.hFrac = floorMod(safeH, ECOLOGY_BOX_Z_M) / ECOLOGY_BOX_Z_M;
+  return out;
+}
+
+function writeNormalizedBasisVec(
+  x: number,
+  y: number,
+  z: number,
+  fx: number,
+  fy: number,
+  fz: number,
+  out: Float32Array,
+  offset: number,
+  wValue: number,
+): void {
+  const len = Math.hypot(x, y, z);
+  const valid = Number.isFinite(len) && len > 1e-6;
+  const inv = valid ? 1 / len : 0;
+  out[offset] = valid ? x * inv : fx;
+  out[offset + 1] = valid ? y * inv : fy;
+  out[offset + 2] = valid ? z * inv : fz;
+  out[offset + 3] = Number.isFinite(wValue) ? wValue : 0;
+}
+
+/** Packs 8 `vec4<f32>` uniform slots cleanly without heap allocation. */
+export function packEcologyUniformsInto(
+  out: Float32Array,
+  wrap: Readonly<EcologyCameraWrap>,
+  yaw: number,
+  pitch: number,
+  timeS: number,
+  seedU32: number,
+  blend: Readonly<EcologyVisualBlend>,
+  starRgb: readonly [number, number, number],
+  sunDirLocal: readonly [number, number, number],
+  reducedMotion: boolean,
+): Float32Array {
+  const safeYaw = Number.isFinite(yaw) ? yaw : 0;
+  const safePitch = Number.isFinite(pitch) ? pitch : 0;
+  const safeTime = Number.isFinite(timeS) ? timeS : 0;
+
+  const cy = Math.cos(safeYaw);
+  const sy = Math.sin(safeYaw);
+  const cp = Math.cos(safePitch);
+  const sp = Math.sin(safePitch);
+
+  // Camera local frame matching camera.ts: right x up = +fwd (+s at yaw=0).
+  const fx = cp * cy;
+  const fy = cp * sy;
+  const fz = sp;
+  const rx = sy;
+  const ry = -cy;
+  const rz = 0;
+  const ux = fy * rz - fz * ry;
+  const uy = fz * rx - fx * rz;
+  const uz = fx * ry - fy * rx;
+
+  // vec4[0]: camWrap (sFrac, uFrac, hFrac, timeS)
+  out[0] = wrap.sFrac;
+  out[1] = wrap.uFrac;
+  out[2] = wrap.hFrac;
+  out[3] = safeTime;
+
+  // vec4[1]: box (boxXY, boxZ, normalized seed, maxPulseHz)
+  out[4] = ECOLOGY_BOX_XY_M;
+  out[5] = ECOLOGY_BOX_Z_M;
+  out[6] = (seedU32 & 0xffff) / 65535;
+  out[7] = blend.pulseHz;
+
+  // vec4[2]: camRight + driftScale
+  writeNormalizedBasisVec(rx, ry, rz, 0, -1, 0, out, 8, blend.driftScale);
+
+  // vec4[3]: camUp + reducedMotion (0 or 1)
+  writeNormalizedBasisVec(ux, uy, uz, 0, 0, 1, out, 12, reducedMotion ? 1 : 0);
+
+  // vec4[4]: camFwd + seasonCos
+  writeNormalizedBasisVec(fx, fy, fz, 1, 0, 0, out, 16, blend.seasonCos);
+
+  // vec4[5]: gains (sporeGain, bloomGain, mistGain, stressMix)
+  out[20] = blend.sporeGain;
+  out[21] = blend.bloomGain;
+  out[22] = blend.mistGain;
+  out[23] = blend.stressMix;
+
+  // vec4[6]: starTint RGB + seasonSin
+  out[24] = Number.isFinite(starRgb[0]) ? starRgb[0] : 1;
+  out[25] = Number.isFinite(starRgb[1]) ? starRgb[1] : 1;
+  out[26] = Number.isFinite(starRgb[2]) ? starRgb[2] : 1;
+  out[27] = blend.seasonSin;
+
+  // vec4[7]: local unit sunDir
+  writeNormalizedBasisVec(sunDirLocal[0], sunDirLocal[1], sunDirLocal[2], 0, 0, 1, out, 28, 0);
+
+  return out;
+}
