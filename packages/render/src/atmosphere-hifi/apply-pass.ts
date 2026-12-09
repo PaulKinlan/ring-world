@@ -157,8 +157,21 @@ export class AtmosphereHifiApplyPass implements RenderPass {
     ) {
       return;
     }
-    const fbW = Math.floor(ctx.width);
-    const fbH = Math.floor(ctx.height);
+    const hifiCtx = ctx as HifiFrameContext;
+    const rawW =
+      hifiCtx.targets &&
+      Number.isFinite(hifiCtx.targets.internalWidth) &&
+      hifiCtx.targets.internalWidth >= 1
+        ? hifiCtx.targets.internalWidth
+        : ctx.width;
+    const rawH =
+      hifiCtx.targets &&
+      Number.isFinite(hifiCtx.targets.internalHeight) &&
+      hifiCtx.targets.internalHeight >= 1
+        ? hifiCtx.targets.internalHeight
+        : ctx.height;
+    const fbW = Math.floor(rawW);
+    const fbH = Math.floor(rawH);
     if (fbW <= 0 || fbH <= 0) return;
 
     const R = ring.radiusM;
@@ -209,24 +222,29 @@ export class AtmosphereHifiApplyPass implements RenderPass {
     }
 
     const pipeline = insideAir ? pipelineInsideAir : pipelineGeneral;
-    const shared = (ctx as HifiFrameContext).sharedColorPass;
+    const shared = hifiCtx.sharedColorPass;
     if (shared && !shared.hasDepth) {
-      shared.encoder.setViewport(0, 0, fbW, fbH, 0, 1);
-      shared.encoder.setScissorRect(0, 0, fbW, fbH);
+      if (typeof shared.encoder.setViewport === 'function') {
+        shared.encoder.setViewport(0, 0, fbW, fbH, 0, 1);
+      }
+      if (typeof shared.encoder.setScissorRect === 'function') {
+        shared.encoder.setScissorRect(0, 0, fbW, fbH);
+      }
       shared.encoder.setPipeline(pipeline);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(3);
       return;
     }
 
-    this.#color.view = ctx.colorView;
-    const pass = ctx.encoder.beginRenderPass(this.#passDesc);
+    let pass: GPURenderPassEncoder | null = null;
     try {
+      this.#color.view = ctx.colorView;
+      pass = ctx.encoder.beginRenderPass(this.#passDesc);
       pass.setPipeline(pipeline);
       pass.setBindGroup(0, this.#bindGroup);
       pass.draw(3);
     } finally {
-      pass.end();
+      pass?.end();
       this.#color.view = undefined as unknown as GPUTextureView;
     }
   }
