@@ -144,6 +144,19 @@ function heapPop(): number {
   return top;
 }
 
+function safeHypot(a: number, b: number): number {
+  const sq = a * a + b * b;
+  if (Number.isFinite(sq)) return dsqrt(sq);
+  const adA = a < 0 ? -a : a;
+  const adB = b < 0 ? -b : b;
+  const m = Math.max(adA, adB);
+  if (!Number.isFinite(m)) return Number.POSITIVE_INFINITY;
+  if (m === 0) return 0;
+  const rA = a / m;
+  const rB = b / m;
+  return m * dsqrt(rA * rA + rB * rB);
+}
+
 function shortestAbsDeltaS(aS: number, bS: number, circumferenceM: number): number {
   let d = bS - aS;
   const half = circumferenceM * 0.5;
@@ -194,7 +207,7 @@ function buildTransitRoute(
     const stB = stations[i + 1];
     const ds = deltaPosS(stA.vaultPos, stB.vaultPos, circ);
     const du = stB.vaultPos.u - stA.vaultPos.u;
-    const dist = dsqrt(ds * ds + du * du);
+    const dist = safeHypot(ds, du);
     rawDists[i] = dist;
     totalDistM += dist;
 
@@ -250,7 +263,16 @@ export function findTransitRoute(
   toId: string,
   opts?: TransitRouteOptions,
 ): TransitRoute | null {
-  if (!Number.isFinite(ctx.spec.circumferenceM) || ctx.spec.circumferenceM <= 0) return null;
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    !ctx.spec ||
+    typeof ctx.spec !== 'object' ||
+    !Number.isFinite(ctx.spec.circumferenceM) ||
+    ctx.spec.circumferenceM <= 0
+  ) {
+    return null;
+  }
   const layout = getTransitLayout(ctx);
   const start = parseStationId(layout, fromId);
   const goal = parseStationId(layout, toId);
@@ -290,7 +312,10 @@ export function findTransitRoute(
 
   const totalNodes = cols * rows;
   const circ = ctx.spec.circumferenceM;
-  const brokenPenalty = circ * 64 + 1e9;
+  const rawBrokenPenalty = circ * 64 + 1e9;
+  const brokenPenalty = Number.isFinite(rawBrokenPenalty)
+    ? Math.min(1e300, rawBrokenPenalty)
+    : 1e300;
 
   ensureScratch(totalNodes);
   const stamp = scratchStamp;
@@ -306,7 +331,7 @@ export function findTransitRoute(
 
   const initDs = shortestAbsDeltaS(anchorS[startIdx] as number, goalS, circ);
   const initDu = goalU - (anchorU[startIdx] as number);
-  heapPush(startIdx, dsqrt(initDs * initDs + initDu * initDu));
+  heapPush(startIdx, safeHypot(initDs, initDu));
 
   const tryRelax = (
     curIdx: number,
@@ -329,7 +354,7 @@ export function findTransitRoute(
     const nU = anchorU[nIdx] as number;
     const segDs = shortestAbsDeltaS(curS, nS, circ);
     const segDu = nU - curU;
-    const segDist = dsqrt(segDs * segDs + segDu * segDu);
+    const segDist = safeHypot(segDs, segDu);
     const weight =
       state === 'broken'
         ? brokenPenalty + segDist
@@ -346,7 +371,7 @@ export function findTransitRoute(
 
       const ds = shortestAbsDeltaS(nS, goalS, circ);
       const du = goalU - nU;
-      heapPush(nIdx, nextG + dsqrt(ds * ds + du * du));
+      heapPush(nIdx, nextG + safeHypot(ds, du));
     }
   };
 

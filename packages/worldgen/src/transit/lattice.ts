@@ -84,6 +84,14 @@ export function minRimTerminalHeightM(gravityG: number): number {
 
 /** Normalises continuous `[absS, u, h]` into a canonical wrapped `RingPos`. */
 export function ringPosFromAbs(ctx: RingContext, absS: number, u: number, h: number): RingPos {
+  if (!ctx || typeof ctx !== 'object' || !ctx.spec || typeof ctx.spec !== 'object') {
+    return {
+      ts0: 0,
+      s: 0,
+      u: Number.isFinite(u) ? u : 0,
+      h: Number.isFinite(h) ? h : 0,
+    };
+  }
   const circ = ctx.spec.circumferenceM;
   const halfW = Number.isFinite(ctx.halfWidthM) && ctx.halfWidthM >= 0 ? ctx.halfWidthM : 0;
   const safeU = Number.isFinite(u) ? clamp(u, -halfW, halfW) : 0;
@@ -140,6 +148,9 @@ function safeHypot(a: number, b: number): number {
 
 /** Computes or retrieves the cached scale-invariant transit lattice layout for `ctx`. */
 export function getTransitLayout(ctx: RingContext): TransitLatticeLayout {
+  if (!ctx || typeof ctx !== 'object' || !ctx.spec || typeof ctx.spec !== 'object') {
+    throw new RangeError('getTransitLayout: ctx and ctx.spec are required');
+  }
   const cached = layoutCache.get(ctx);
   if (cached) return cached;
 
@@ -163,7 +174,9 @@ export function getTransitLayout(ctx: RingContext): TransitLatticeLayout {
     crossStride = Math.max(4, Math.floor(cellsS / 2));
   } else {
     // Larger rings: 1 trunk hub per 1–4 builder cells along s + 3 interior trunks + rim express lines.
-    const builderCells = Math.max(8, ctx.builderPeriodS);
+    const safeBuilderPeriod =
+      Number.isFinite(ctx.builderPeriodS) && ctx.builderPeriodS > 0 ? ctx.builderPeriodS : 8;
+    const builderCells = Math.max(8, safeBuilderPeriod);
     const builderStride = clamp(Math.ceil(builderCells / 256), 1, 4);
     cellsS = Math.max(8, Math.floor(builderCells / builderStride));
     interiorU = [-0.5 * halfW, 0, 0.5 * halfW];
@@ -207,7 +220,9 @@ export function getTransitLayout(ctx: RingContext): TransitLatticeLayout {
     rowLineId.push(11);
   }
 
-  const worldSeed = deriveSeed(spec.seed, 'worldgen', spec.gen);
+  const safeSeed = typeof spec.seed === 'bigint' ? spec.seed : 0n;
+  const safeGen = typeof spec.gen === 'string' ? spec.gen : '1-dev';
+  const worldSeed = deriveSeed(safeSeed, 'worldgen', safeGen);
   const transitSeed64 = deriveSeed(worldSeed, 'transit');
   const seed = seed32(transitSeed64);
   const edgeSeed = seed32(deriveSeed(transitSeed64, 'segments'));
@@ -294,7 +309,7 @@ function slopeAtAbs(ctx: RingContext, absS: number, u: number): { h: number; slo
   const hUm = heightAt(ctx, pUm.ts0, pUm.s, pUm.u);
   const ds = (hSp - hSm) * INV_TWO_SLOPE_EPS;
   const du = (hUp - hUm) * INV_TWO_SLOPE_EPS;
-  return { h, slope: dsqrt(ds * ds + du * du) };
+  return { h, slope: safeHypot(ds, du) };
 }
 
 function nodeLineIds(layout: TransitLatticeLayout, col: number, rowIdx: number): number[] {
@@ -448,6 +463,7 @@ export function parseStationId(
 
 /** Looks up one transit station by its canonical `id`, or `null` if unknown. */
 export function stationById(ctx: RingContext, id: string): TransitStation | null {
+  if (!ctx || typeof ctx !== 'object' || !ctx.spec || typeof ctx.spec !== 'object') return null;
   const layout = getTransitLayout(ctx);
   const parsed = parseStationId(layout, id);
   if (!parsed) return null;
@@ -464,6 +480,10 @@ export function stationsNear(
   radiusM: number,
 ): readonly TransitStation[] {
   if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    !ctx.spec ||
+    typeof ctx.spec !== 'object' ||
     !centre ||
     typeof centre !== 'object' ||
     !Number.isFinite(radiusM) ||

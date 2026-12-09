@@ -109,14 +109,14 @@ function ringSeaLevelTemp(ctx: RingContext, paramSeed: number): number {
   const spec = ctx.spec;
   let t = BASE_SEA_LEVEL_TEMP_C + (toUnit(hash2(paramSeed, 1, 0)) * 14 - 6);
   // Built light that is failing gives less heat (condition 1 working, 0 dead).
-  if (spec.light.kind === 'artificial') {
-    const cond = Number.isFinite(spec.light.artificial.condition)
-      ? clamp(spec.light.artificial.condition, 0, 1)
-      : 1;
+  if (spec.light?.kind === 'artificial') {
+    const rawCond = spec.light.artificial?.condition;
+    const cond = typeof rawCond === 'number' && Number.isFinite(rawCond) ? clamp(rawCond, 0, 1) : 1;
     t -= (1 - cond) * 18;
   }
   // Thin air holds less heat (a weak greenhouse); thick air more.
-  const density = Number.isFinite(spec.atmosphere.density) ? spec.atmosphere.density : 1;
+  const rawDensity = spec.atmosphere?.density;
+  const density = typeof rawDensity === 'number' && Number.isFinite(rawDensity) ? rawDensity : 1;
   t += clamp((density - 1) * 6, -10, 8);
   return t;
 }
@@ -276,6 +276,9 @@ export function marchRow(
   out: Float64Array,
   qIn?: Float64Array,
 ): void {
+  if (!heights || !out) {
+    throw new RangeError('climate: heights and out buffers are required');
+  }
   if (heights.length === 0) return;
   if (!Number.isFinite(waterM)) {
     throw new RangeError(`climate: waterM (${waterM}) must be finite`);
@@ -342,6 +345,9 @@ export function marchAcross(
   rechargeM: number,
   out: Float64Array,
 ): void {
+  if (!heights || !out) {
+    throw new RangeError('climate: heights and out buffers are required');
+  }
   const nu = heights.length;
   if (nu === 0) return;
   if (!Number.isFinite(qCentre) || !Number.isFinite(waterM)) {
@@ -372,14 +378,33 @@ function blurRowsOnce(src: Float32Array, dst: Float32Array, ns: number, nu: numb
 
 /** Build (or fetch) the climate grid for a ring. Deterministic; about 2 to 20 ms once. */
 export function ringClimate(ctx: RingContext): RingClimate {
+  if (!ctx || typeof ctx !== 'object' || !ctx.spec || typeof ctx.spec !== 'object') {
+    throw new RangeError('ringClimate: ctx and ctx.spec are required');
+  }
   const hit = climates.get(ctx);
   if (hit) return hit;
 
-  const climateSeed64 = deriveSeed(deriveSeed(ctx.spec.seed, 'worldgen', ctx.spec.gen), 'climate');
+  const safeSeed = typeof ctx.spec.seed === 'bigint' ? ctx.spec.seed : 0n;
+  const safeGen = typeof ctx.spec.gen === 'string' ? ctx.spec.gen : '1-dev';
+  const climateSeed64 = deriveSeed(deriveSeed(safeSeed, 'worldgen', safeGen), 'climate');
   const paramSeed = seed32(deriveSeed(climateSeed64, 'params'));
   const noiseSeed = seed32(deriveSeed(climateSeed64, 'noise'));
   const windSign = ringWindSign(paramSeed);
   const seaLevelTempC = ringSeaLevelTemp(ctx, paramSeed);
+
+  if (
+    !Number.isFinite(ctx.spec.circumferenceM) ||
+    ctx.spec.circumferenceM <= 0 ||
+    !Number.isFinite(ctx.spec.widthM) ||
+    ctx.spec.widthM <= 0 ||
+    !Number.isFinite(ctx.builderPeriodS) ||
+    ctx.builderPeriodS <= 0 ||
+    !Number.isFinite(ctx.waterLevelM)
+  ) {
+    throw new RangeError(
+      `ringClimate: invalid geometry/period (C=${ctx.spec.circumferenceM}, W=${ctx.spec.widthM}, period=${ctx.builderPeriodS}, water=${ctx.waterLevelM})`,
+    );
+  }
 
   const ns = Math.max(
     GRID_MIN_S,
@@ -496,6 +521,12 @@ export function climateInto(
   out: ClimateSample,
   groundM?: number,
 ): ClimateSample {
+  if (!ctx || typeof ctx !== 'object' || !ctx.spec || typeof ctx.spec !== 'object') {
+    throw new RangeError('climateInto: ctx and ctx.spec are required');
+  }
+  if (!out || typeof out !== 'object') {
+    throw new RangeError('climateInto: out sample object is required');
+  }
   if (!Number.isFinite(sNorm) || !Number.isFinite(uNorm)) {
     throw new RangeError(`climateInto: sNorm=${sNorm} uNorm=${uNorm} must be finite`);
   }

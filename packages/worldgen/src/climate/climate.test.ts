@@ -373,4 +373,79 @@ describe('climate fields', () => {
       ),
     ).toThrow(RangeError);
   });
+
+  it('guards nullish ctx/spec/out/buffers, missing light/atmosphere, and non-finite WASM constants', () => {
+    const ctx = ctxFor('climate-nullish-guards', presets.small);
+    const out = createClimateSample();
+
+    expect(() => ringClimate(null as unknown as typeof ctx)).toThrow(RangeError);
+    expect(() => climateInto(null as unknown as typeof ctx, 0.2, 0, out)).toThrow(RangeError);
+    expect(() => climateInto(ctx, 0.2, 0, null as unknown as typeof out)).toThrow(RangeError);
+    expect(() =>
+      marchRow(
+        null as unknown as Float32Array,
+        1,
+        0,
+        20_000,
+        RAINOUT_LENGTH_M,
+        RECHARGE_LENGTH_M,
+        new Float64Array(4),
+      ),
+    ).toThrow(RangeError);
+    expect(() =>
+      marchAcross(
+        new Float32Array(3),
+        0.5,
+        0,
+        20_000,
+        RAINOUT_LENGTH_M,
+        RECHARGE_LENGTH_M,
+        null as unknown as Float64Array,
+      ),
+    ).toThrow(RangeError);
+
+    // Missing spec.light / spec.atmosphere still computes finite climate cleanly.
+    const bareCtx = {
+      ...ctx,
+      spec: {
+        ...ctx.spec,
+        seed: 7 as unknown as bigint,
+        light: null as unknown as typeof ctx.spec.light,
+        atmosphere: null as unknown as typeof ctx.spec.atmosphere,
+      },
+    };
+    const bareSample = climateAt(bareCtx, 0.25, 0.1);
+    expect(Number.isFinite(bareSample.rainMm)).toBe(true);
+    expect(Number.isFinite(bareSample.tempC)).toBe(true);
+    expect(Number.isFinite(bareSample.wetness)).toBe(true);
+
+    // Degenerate ctx dimensions throw RangeError instead of producing NaN grids.
+    expect(() => ringClimate({ ...ctx, builderPeriodS: Number.NaN })).toThrow(RangeError);
+
+    // WASM helpers reject nullish inputs and non-finite step constants cleanly.
+    const kBad = {
+      landKeep: Number.NaN,
+      seaKeep: 0.9,
+      landMeanK: 0.95,
+      seaMeanK: 0.95,
+      perLength: 1,
+    };
+    const kOk = {
+      landKeep: 0.9,
+      seaKeep: 0.9,
+      landMeanK: 0.95,
+      seaMeanK: 0.95,
+      perLength: 1,
+    };
+    expect(
+      tryBuildClimateGridWasm(null as unknown as typeof ctx, 256, 25, 1, kOk, kOk, 1),
+    ).toBeNull();
+    expect(tryBuildClimateGridWasm(ctx, 256, 25, 1, kBad, kOk, 1)).toBeNull();
+    expect(
+      trySampleClimateWasm(null as unknown as ReturnType<typeof ringClimate>, 0, 0.2, 0, out),
+    ).toBe(false);
+    expect(trySampleClimateWasm(ringClimate(ctx), 0, 0.2, 0, null as unknown as typeof out)).toBe(
+      false,
+    );
+  });
 });

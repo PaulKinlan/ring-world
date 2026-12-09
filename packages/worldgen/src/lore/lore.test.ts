@@ -329,4 +329,65 @@ describe('worldgen-lore — site inscriptions, progressive decoding & measureBud
     );
     expect(weirdGlyphs.vault.strokes.length).toBeGreaterThanOrEqual(2);
   });
+
+  it('guards nullish spec/ctx/history/inscription/decodedSet and non-bigint seed cleanly', () => {
+    const fallbackHistory = generateRingHistory(
+      null as unknown as Parameters<typeof generateRingHistory>[0],
+    );
+    expect(fallbackHistory.events.length).toBeGreaterThanOrEqual(3);
+    expect(fallbackHistory.glyphs.vault.strokes.length).toBeGreaterThanOrEqual(2);
+
+    const spec = ringSpecFromName('lore-nullish-guards', presets.small).spec;
+    const ctx = ringContext(spec);
+    const history = generateRingHistory(spec);
+
+    expect(() =>
+      generateSiteInscription(null as unknown as typeof ctx, history, 'site', {
+        ts0: 0,
+        s: 0,
+        u: 0,
+        h: 0,
+      }),
+    ).toThrow(RangeError);
+    expect(() =>
+      generateSiteInscription(ctx, null as unknown as typeof history, 'site', {
+        ts0: 0,
+        s: 0,
+        u: 0,
+        h: 0,
+      }),
+    ).toThrow(RangeError);
+
+    // Non-bigint spec.seed and missing history.events/glyphs degrade cleanly without crashing.
+    const degradedCtx = { ...ctx, spec: { ...ctx.spec, seed: 42 as unknown as bigint } };
+    const degradedHistory = {
+      ...history,
+      events: null as unknown as typeof history.events,
+      glyphs: {} as unknown as typeof history.glyphs,
+    };
+    const degradedIns = generateSiteInscription(degradedCtx, degradedHistory, 'site-deg', {
+      ts0: 0,
+      s: 0,
+      u: 0,
+      h: 0,
+    });
+    expect(degradedIns.concepts.length).toBeGreaterThanOrEqual(2);
+    expect(degradedIns.glyphs).toEqual([]);
+
+    // decodeInscription guards nullish inscription, nullish decodedSet, non-array concepts, and NaN distanceKm.
+    expect(() => decodeInscription(null as unknown as typeof degradedIns, new Set())).toThrow(
+      RangeError,
+    );
+    const decodedNullSet = decodeInscription(
+      {
+        ...degradedIns,
+        distanceKm: Number.NaN,
+        concepts: null as unknown as typeof degradedIns.concepts,
+      },
+      null as unknown as ReadonlySet<LoreConceptId>,
+    );
+    expect(decodedNullSet.totalCount).toBe(0);
+    expect(decodedNullSet.ratio).toBe(1);
+    expect(decodedNullSet.text).toBe('');
+  });
 });

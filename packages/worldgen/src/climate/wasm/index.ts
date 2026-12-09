@@ -201,6 +201,12 @@ export function tryBuildClimateGridWasm(
   noiseSeed: number,
 ): { heightM: Float32Array; rain: Float32Array } | null {
   if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    !kRow ||
+    typeof kRow !== 'object' ||
+    !kU ||
+    typeof kU !== 'object' ||
     !Number.isInteger(ns) ||
     !Number.isInteger(nu) ||
     ns <= 0 ||
@@ -211,7 +217,17 @@ export function tryBuildClimateGridWasm(
     ctx.builderPeriodS <= 0 ||
     ctx.builderPeriodS > 0x1fff_ffff ||
     !Number.isFinite(ctx.builderSeaOffset) ||
-    !Number.isFinite(ctx.waterLevelM)
+    !Number.isFinite(ctx.waterLevelM) ||
+    !Number.isFinite(kRow.landKeep) ||
+    !Number.isFinite(kRow.seaKeep) ||
+    !Number.isFinite(kRow.landMeanK) ||
+    !Number.isFinite(kRow.seaMeanK) ||
+    !Number.isFinite(kRow.perLength) ||
+    !Number.isFinite(kU.landKeep) ||
+    !Number.isFinite(kU.seaKeep) ||
+    !Number.isFinite(kU.landMeanK) ||
+    !Number.isFinite(kU.seaMeanK) ||
+    !Number.isFinite(kU.perLength)
   ) {
     return null;
   }
@@ -290,6 +306,17 @@ export function trySampleClimateWasm(
   out: { rainMm: number; tempC: number; wetness: number },
   groundM?: number,
 ): boolean {
+  if (
+    !g ||
+    typeof g !== 'object' ||
+    !g.noiseOctaves ||
+    !g.heightM ||
+    !g.rain ||
+    !out ||
+    typeof out !== 'object'
+  ) {
+    return false;
+  }
   const rt = getRuntime();
   if (!rt) return false;
   const ns = g.ns;

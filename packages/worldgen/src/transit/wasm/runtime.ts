@@ -117,6 +117,16 @@ function syncLayout(
   ctx: RingContext,
   layout: TransitLatticeLayout,
 ): boolean {
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    !ctx.spec ||
+    typeof ctx.spec !== 'object' ||
+    !layout ||
+    typeof layout !== 'object'
+  ) {
+    return false;
+  }
   const cols = layout.cellsS;
   const rows = layout.rowCount;
   const circ = ctx.spec.circumferenceM;
@@ -137,9 +147,24 @@ function syncLayout(
     !Number.isFinite(layout.cellSpanS) ||
     layout.cellSpanS <= 0 ||
     !Number.isFinite(layout.brokenRate) ||
-    !Number.isFinite(layout.degradedRate)
+    !Number.isFinite(layout.degradedRate) ||
+    !Array.isArray(layout.cellU) ||
+    !Array.isArray(layout.rowBaseU) ||
+    !Array.isArray(layout.rowJitterU) ||
+    !Array.isArray(layout.isRimRow) ||
+    !Array.isArray(layout.rowLineId)
   ) {
     return false;
+  }
+  for (let r = 0; r < rows; r++) {
+    const baseU = layout.rowBaseU[r];
+    const jitterU = layout.rowJitterU[r];
+    if (
+      (baseU !== undefined && !Number.isFinite(baseU)) ||
+      (jitterU !== undefined && !Number.isFinite(jitterU))
+    ) {
+      return false;
+    }
   }
   if (rt.syncedLayout === layout) return true;
 
@@ -186,6 +211,7 @@ export function fillAnchorArraysWasm(
   outS: Float64Array,
   outU: Float64Array,
 ): boolean {
+  if (!outS || !outU) return false;
   const rt = getRuntime();
   if (rt === null || !syncLayout(rt, ctx, layout)) return false;
   const total = layout.cellsS * layout.rowCount;

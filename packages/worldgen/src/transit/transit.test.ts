@@ -464,4 +464,29 @@ describe('@arcward/worldgen transit topology', () => {
     expect(stationsNear(degenCtx, { ts0: 0, s: 0, u: 0, h: 0 }, 1000)).toEqual([]);
     expect(findTransitRoute(degenCtx, 'st:0:0', 'st:1:0')).toBeNull();
   });
+
+  it('guards nullish ctx, NaN builderPeriodS, non-bigint seed, and extreme-circumference A* overflow', () => {
+    const ctx = ctxFor('guard-nullish-transit', 'tuned');
+    const nullCtx = null as unknown as typeof ctx;
+
+    expect(() => getTransitLayout(nullCtx)).toThrow(RangeError);
+    expect(ringPosFromAbs(nullCtx, 10, 20, 30)).toEqual({ ts0: 0, s: 0, u: 20, h: 30 });
+    expect(stationById(nullCtx, 'st:0:0')).toBeNull();
+    expect(stationsNear(nullCtx, { ts0: 0, s: 0, u: 0, h: 0 }, 10_000)).toEqual([]);
+    expect(findTransitRoute(nullCtx, 'st:0:0', 'st:1:0')).toBeNull();
+
+    // NaN builderPeriodS and non-bigint seed produce valid finite lattice layouts.
+    const nanPeriodCtx = {
+      ...ctx,
+      builderPeriodS: Number.NaN,
+      spec: {
+        ...ctx.spec,
+        seed: 123 as unknown as bigint,
+        gen: null as unknown as string,
+      },
+    };
+    const nanLayout = getTransitLayout(nanPeriodCtx);
+    expect(Number.isInteger(nanLayout.cellsS) && nanLayout.cellsS >= 8).toBe(true);
+    expect(Number.isFinite(nanLayout.cellSpanS) && nanLayout.cellSpanS > 0).toBe(true);
+  });
 });

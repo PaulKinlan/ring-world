@@ -199,24 +199,29 @@ function findNearestLandmark(
   const stepS = C / countS;
   const baseSi = Math.floor(absS / stepS);
   const baseUj = Math.floor((u + halfW) / stepS);
-  const hasBreach = history.events.some((e) => e.kind === 'breach');
+  const events = Array.isArray(history?.events) ? history.events : [];
+  const cultureSeed =
+    typeof history?.cultureSeed === 'number' && Number.isFinite(history.cultureSeed)
+      ? history.cultureSeed >>> 0
+      : 0x51a7_992b;
+  const hasBreach = events.some((e) => e?.kind === 'breach');
 
   for (let di = -1; di <= 1; di++) {
     const si = floorMod(baseSi + di, countS);
     for (let dj = -1; dj <= 1; dj++) {
       const uj = baseUj + dj;
-      const cellS = (si + 0.15 + 0.7 * toUnit(hash2(history.cultureSeed, si, uj))) * stepS;
+      const cellS = (si + 0.15 + 0.7 * toUnit(hash2(cultureSeed, si, uj))) * stepS;
       const rawU =
-        (uj + 0.15 + 0.7 * toUnit(hash2(history.cultureSeed ^ 0x9e3779b9, si, uj))) * stepS - halfW;
+        (uj + 0.15 + 0.7 * toUnit(hash2(cultureSeed ^ 0x9e3779b9, si, uj))) * stepS - halfW;
       const cellU = clamp(rawU, -halfW * 0.9, halfW * 0.9);
       const ds = shortestDeltaS(absS, cellS, C);
       const du = cellU - u;
-      const dist = dsqrt(ds * ds + du * du);
+      const dist = safeDist2D(ds, du);
       if (dist < bestDist) {
         bestDist = dist;
         bestDs = ds;
         bestDu = du;
-        const kindRoll = hash2(history.cultureSeed, si, uj) >>> 0;
+        const kindRoll = hash2(cultureSeed, si, uj) >>> 0;
         if (hasBreach && kindRoll % 7 === 0) {
           bestKind = 'breach';
         } else {
@@ -240,6 +245,12 @@ export function generateSiteInscription(
   pos: RingPos,
   opts?: GenerateSiteInscriptionOptions,
 ): SiteInscription {
+  if (!ctx || typeof ctx !== 'object' || !ctx.spec || typeof ctx.spec !== 'object') {
+    throw new RangeError('generateSiteInscription: ctx and ctx.spec are required');
+  }
+  if (!history || typeof history !== 'object') {
+    throw new RangeError('generateSiteInscription: history is required');
+  }
   const C =
     Number.isFinite(ctx.spec.circumferenceM) && ctx.spec.circumferenceM > 0
       ? ctx.spec.circumferenceM
@@ -252,7 +263,8 @@ export function generateSiteInscription(
   const safeH = pos && Number.isFinite(pos.h) ? pos.h : 0;
 
   const absS = safeAbsS(safeTs0, safeS, C);
-  const nearest = findNearestLandmark(ctx, history, absS, safeU, C, W, opts?.landmarks);
+  const landmarks = Array.isArray(opts?.landmarks) ? opts.landmarks : undefined;
+  const nearest = findNearestLandmark(ctx, history, absS, safeU, C, W, landmarks);
 
   let bearing: LoreBearing = 'local';
   if (Number.isFinite(nearest.distM) && nearest.distM > 450) {
@@ -264,7 +276,8 @@ export function generateSiteInscription(
   }
   const distanceKm = quantizeKm(nearest.distM);
 
-  const siteHash = seed32(deriveSeed(ctx.spec.seed, 'lore-site', hashString32(safeSiteId)));
+  const safeSeed = typeof ctx.spec.seed === 'bigint' ? ctx.spec.seed : 0x51a7_992bn;
+  const siteHash = seed32(deriveSeed(safeSeed, 'lore-site', hashString32(safeSiteId)));
   const roll = hash2(siteHash, Math.floor(absS), Math.round(safeU)) >>> 0;
 
   const concepts: LoreConceptId[] = [];
@@ -276,13 +289,16 @@ export function generateSiteInscription(
   addConcept(bearingConcept(bearing));
 
   // Add either a depth/foundation marker or a history-consistent system concept.
+  const events = Array.isArray(history.events) ? history.events : [];
   if (safeH < 0 || nearest.kind === 'vault' || nearest.kind === 'canyon') {
     addConcept('depth');
   } else if (Math.abs(safeU) > W * 0.4) {
     addConcept('rim');
   } else {
-    const recentEvent = history.events[history.events.length - 2] ?? history.events[0];
-    if (recentEvent) addConcept(recentEvent.concept);
+    const recentEvent = events[events.length - 2] ?? events[0];
+    if (recentEvent && Object.hasOwn(CONCEPT_LABELS, recentEvent.concept)) {
+      addConcept(recentEvent.concept);
+    }
   }
 
   // Optionally add one danger/repair/foundation qualifier (keeping length inside 2..5).
@@ -294,7 +310,12 @@ export function generateSiteInscription(
   }
 
   const boundedConcepts = concepts.slice(0, 5);
-  const glyphs: BuilderGlyph[] = boundedConcepts.map((c) => history.glyphs[c]);
+  const glyphMap = history.glyphs && typeof history.glyphs === 'object' ? history.glyphs : null;
+  const glyphs: BuilderGlyph[] = [];
+  for (const c of boundedConcepts) {
+    const g = glyphMap && Object.hasOwn(glyphMap, c) ? glyphMap[c] : undefined;
+    if (g) glyphs.push(g);
+  }
 
   return {
     siteId: safeSiteId,
@@ -314,29 +335,35 @@ export function generateSiteInscription(
  */
 export function decodeInscription(
   inscription: SiteInscription,
-  decodedSet: ReadonlySet<LoreConceptId>,
+  decodedSet: ReadonlySet<LoreConceptId> | null | undefined,
 ): DecodedInscription {
+  if (!inscription || typeof inscription !== 'object') {
+    throw new RangeError('decodeInscription: inscription is required');
+  }
+  const hasFn = decodedSet && typeof decodedSet.has === 'function' ? decodedSet : null;
+  const conceptList = Array.isArray(inscription.concepts) ? inscription.concepts : [];
   const tokens: DecodedToken[] = [];
   let decodedCount = 0;
 
-  for (const concept of inscription.concepts) {
-    const known = Object.hasOwn(CONCEPT_LABELS, concept);
-    const decoded = known && decodedSet.has(concept);
+  for (const concept of conceptList) {
+    const known = typeof concept === 'string' && Object.hasOwn(CONCEPT_LABELS, concept);
+    const decoded = known && (hasFn ? hasFn.has(concept as LoreConceptId) : false);
     if (decoded) decodedCount++;
     tokens.push({
       concept,
       decoded,
-      label: decoded ? CONCEPT_LABELS[concept] : '?',
+      label: decoded ? CONCEPT_LABELS[concept as LoreConceptId] : '?',
     });
   }
 
   const totalCount = tokens.length;
   const ratio = totalCount > 0 ? decodedCount / totalCount : 1;
   const phrase = tokens.map((t) => t.label).join(' · ');
-  const text =
-    inscription.distanceKm > 0
-      ? `${phrase} (${inscription.distanceKm} km ${inscription.bearing})`
-      : phrase;
+  const distKm =
+    typeof inscription.distanceKm === 'number' && Number.isFinite(inscription.distanceKm)
+      ? inscription.distanceKm
+      : 0;
+  const text = distKm > 0 ? `${phrase} (${distKm} km ${inscription.bearing ?? 'local'})` : phrase;
 
   return {
     inscription,
