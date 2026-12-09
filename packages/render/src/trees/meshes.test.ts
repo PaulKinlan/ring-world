@@ -115,4 +115,53 @@ describe('SharedMeshAtlas', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('defers replaced GPU buffer destruction even when growth happens at zero base offset (#1452)', () => {
+    vi.stubGlobal('GPUBufferUsage', { VERTEX: 1, INDEX: 2, COPY_SRC: 4, COPY_DST: 8 });
+    try {
+      const destroyed: object[] = [];
+      const copies: number[] = [];
+      const device = {
+        createBuffer: ({ label }: { label: string }) => {
+          const buf = {
+            label,
+            destroy: () => destroyed.push(buf),
+          };
+          return buf;
+        },
+        queue: { writeBuffer: () => {} },
+      } as unknown as GPUDevice;
+      const makeEncoder = () =>
+        ({
+          copyBufferToBuffer: () => copies.push(1),
+        }) as unknown as GPUCommandEncoder;
+
+      const cache = new TreeMeshCache(device, null, 'ring');
+      const initialV = cache.vertexBuffer;
+      const initialI = cache.indexBuffer;
+      const enc1 = makeEncoder();
+      // First upload exceeds initial capacity at baseVertex === 0 and baseIndex === 0.
+      cache.preload(
+        fakeMesh(0, 0, cache.atlas.vertexCapacity + 32, cache.atlas.indexCapacity + 64, 0),
+        enc1,
+      );
+      expect(copies.length).toBe(0);
+      expect(destroyed).not.toContain(initialV);
+      expect(destroyed).not.toContain(initialI);
+
+      // Same encoder must keep replaced buffers alive.
+      cache.flushUploads(enc1, () => {});
+      expect(destroyed).not.toContain(initialV);
+      expect(destroyed).not.toContain(initialI);
+
+      // Subsequent encoder retires both replaced buffers.
+      const enc2 = makeEncoder();
+      cache.flushUploads(enc2, () => {});
+      expect(destroyed).toContain(initialV);
+      expect(destroyed).toContain(initialI);
+      cache.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

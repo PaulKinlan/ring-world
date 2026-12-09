@@ -421,10 +421,8 @@ export class TreeMeshCache {
           0,
           res.baseVertex * TREE_VERTEX_STRIDE_BYTES,
         );
-        this.#retiredBuffers.push({ encoder, buffer: this.#vertexBuffer });
-      } else {
-        this.#vertexBuffer.destroy();
       }
+      this.#retiredBuffers.push({ encoder, buffer: this.#vertexBuffer });
       this.#vertexBuffer = next;
     }
     if (res.grewIndices) {
@@ -436,10 +434,8 @@ export class TreeMeshCache {
       const baseIndex = res.lod0FirstIndex - mesh.lods[0].first;
       if (baseIndex > 0) {
         encoder.copyBufferToBuffer(this.#indexBuffer, 0, next, 0, baseIndex * 4);
-        this.#retiredBuffers.push({ encoder, buffer: this.#indexBuffer });
-      } else {
-        this.#indexBuffer.destroy();
       }
+      this.#retiredBuffers.push({ encoder, buffer: this.#indexBuffer });
       this.#indexBuffer = next;
     }
 
