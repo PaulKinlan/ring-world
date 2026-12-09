@@ -13,6 +13,7 @@ owns:
 depends_on:
   - app-shell
   - sim-gear
+  - ui-gear
 critical_path: false
 size: M
 design:
