@@ -63,10 +63,17 @@ export function pointerRayDir(
   ndcY: number,
   aspect: number,
 ): [number, number, number] {
-  const cy = Math.cos(yaw);
-  const sy = Math.sin(yaw);
-  const cp = Math.cos(pitch);
-  const sp = Math.sin(pitch);
+  const safeYaw = Number.isFinite(yaw) ? yaw : 0;
+  const safePitch = Number.isFinite(pitch) ? pitch : 0;
+  const safeFov = Number.isFinite(fovRad) ? fovRad : Math.PI / 3;
+  const safeNdcX = Number.isFinite(ndcX) ? ndcX : 0;
+  const safeNdcY = Number.isFinite(ndcY) ? ndcY : 0;
+  const safeAspect = Number.isFinite(aspect) && aspect > 0 ? aspect : 1;
+
+  const cy = Math.cos(safeYaw);
+  const sy = Math.sin(safeYaw);
+  const cp = Math.cos(safePitch);
+  const sp = Math.sin(safePitch);
 
   const fx = cp * cy;
   const fy = cp * sy;
@@ -79,15 +86,15 @@ export function pointerRayDir(
   const uy = -sp * sy;
   const uz = cp;
 
-  const clampedFov = Math.min(Math.PI - 0.05, Math.max(0.05, fovRad));
+  const clampedFov = Math.min(Math.PI - 0.05, Math.max(0.05, safeFov));
   const halfH = Math.tan(clampedFov * 0.5);
-  const halfW = halfH * Math.max(0.1, aspect);
+  const halfW = halfH * Math.max(0.1, safeAspect);
 
-  const dx = fx + rx * (ndcX * halfW) + ux * (ndcY * halfH);
-  const dy = fy + ry * (ndcX * halfW) + uy * (ndcY * halfH);
-  const dz = fz + uz * (ndcY * halfH);
+  const dx = fx + rx * (safeNdcX * halfW) + ux * (safeNdcY * halfH);
+  const dy = fy + ry * (safeNdcX * halfW) + uy * (safeNdcY * halfH);
+  const dz = fz + uz * (safeNdcY * halfH);
   const len = Math.hypot(dx, dy, dz);
-  if (!(len > 0)) return [fx, fy, fz];
+  if (!Number.isFinite(len) || !(len > 0)) return [fx, fy, fz];
   return [dx / len, dy / len, dz / len];
 }
 
@@ -105,7 +112,26 @@ export function intersectArchCylinder(
   const R = spec.radiusM;
   const W = spec.widthM;
   const C = spec.circumferenceM;
-  if (!(R > 0) || !(W > 0) || !(C > 0)) return null;
+  if (
+    !Number.isFinite(R) ||
+    !(R > 0) ||
+    !Number.isFinite(W) ||
+    !(W > 0) ||
+    !Number.isFinite(C) ||
+    !(C > 0)
+  ) {
+    return null;
+  }
+  if (
+    !pos ||
+    !Number.isFinite(pos.ts0) ||
+    !Number.isFinite(pos.s) ||
+    !Number.isFinite(pos.u) ||
+    !Number.isFinite(pos.h)
+  ) {
+    return null;
+  }
+  const safeMinDistM = Number.isFinite(minDistM) && minDistM >= 0 ? minDistM : 1e-3;
 
   const len = Math.hypot(dir[0], dir[1], dir[2]);
   if (!Number.isFinite(len) || len === 0) return null;
@@ -114,13 +140,13 @@ export function intersectArchCylinder(
   const dz = dir[2] / len;
 
   const a = dx * dx + dz * dz;
-  if (a <= 1e-18) return null;
+  if (!Number.isFinite(a) || a <= 1e-18) return null;
 
   const rc = R - pos.h;
   const q = rc * dz;
   const c = pos.h * (pos.h - 2 * R);
   const disc = q * q - a * c;
-  if (disc < 0) return null;
+  if (!Number.isFinite(disc) || disc < 0) return null;
 
   const s = Math.sqrt(disc);
   let tNear: number;
@@ -137,12 +163,15 @@ export function intersectArchCylinder(
 
   const halfW = W * 0.5;
   const tiles = C / TILE_BASE_M;
-  const sNorm0 = floorMod((pos.ts0 + pos.s / TILE_BASE_M) / tiles, 1);
+  const rawTiles = pos.ts0 + pos.s / TILE_BASE_M;
+  const sNorm0 = Number.isFinite(rawTiles)
+    ? floorMod(rawTiles / tiles, 1)
+    : floorMod((floorMod(pos.ts0, tiles) + floorMod(pos.s / TILE_BASE_M, tiles)) / tiles, 1);
 
   const tryRoot = (t: number): ArchCylinderHit | null => {
-    if (!Number.isFinite(t) || t <= minDistM) return null;
+    if (!Number.isFinite(t) || t <= safeMinDistM) return null;
     const uM = pos.u + t * dy;
-    if (Math.abs(uM) > halfW) return null;
+    if (!Number.isFinite(uM) || Math.abs(uM) > halfW) return null;
     const xHit = t * dx;
     const zFromAxis = rc - t * dz;
     const phiRad = Math.atan2(xHit, zFromAxis);
@@ -169,7 +198,8 @@ export function intersectArchCylinder(
 
 /** Ground raycast reach matching the tangent frame where terrain height-march is accurate. */
 export function maxGroundJumpRangeM(spec: RingSpec): number {
-  return Math.max(2_000, Math.min(50_000, spec.radiusM * 0.01));
+  const raw = Number.isFinite(spec.radiusM) && spec.radiusM > 0 ? spec.radiusM * 0.01 : 2_000;
+  return Math.max(2_000, Math.min(50_000, raw));
 }
 
 /**
@@ -254,7 +284,8 @@ export function planQuickJumpLanding(
 
 /** Compact distance string matching `@arcward/ui`'s m / km / million km scale. */
 export function formatJumpDistance(distanceM: number): string {
-  const m = Math.max(0, distanceM);
+  if (!Number.isFinite(distanceM) || distanceM <= 0) return '0 m';
+  const m = distanceM;
   if (m < 1_000) return `${Math.round(m)} m`;
   if (m < 1_000_000_000) {
     const km = m / 1_000;

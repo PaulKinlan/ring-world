@@ -393,4 +393,55 @@ describe('quick-jump interactive overlay (#169)', () => {
     expect(btn?.style.position).not.toBe('fixed');
     expect(overlay?.style.zIndex).toBe('9');
   });
+
+  it('cancels active targeting on ring change and ignores KeyT in .aw-clean or defaultPrevented (#1852)', async () => {
+    const { app } = mockApp();
+    const ringListeners = new Set<() => void>();
+    (app as unknown as { onRingChange: (cb: () => void) => () => void }).onRingChange = (cb) => {
+      ringListeners.add(cb);
+      return () => ringListeners.delete(cb);
+    };
+
+    const detach = attachQuickJump(app, {
+      fovRad: Number.NaN,
+      hoverThrottleMs: Number.NaN,
+      fadeMs: Number.NaN,
+    });
+    cleanups.push(detach);
+    await app.started;
+    await Promise.resolve();
+
+    const overlay = document.querySelector<HTMLDivElement>('div[data-flag="quick-jump-overlay"]');
+    expect(overlay?.hidden).toBe(true);
+
+    // .aw-clean ignores KeyT activation.
+    document.documentElement.classList.add('aw-clean');
+    try {
+      window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyT', key: 't', bubbles: true }));
+      expect(overlay?.hidden).toBe(true);
+    } finally {
+      document.documentElement.classList.remove('aw-clean');
+    }
+
+    // defaultPrevented ignores KeyT activation.
+    const prePrevented = new KeyboardEvent('keydown', {
+      code: 'KeyT',
+      key: 't',
+      bubbles: true,
+      cancelable: true,
+    });
+    prePrevented.preventDefault();
+    window.dispatchEvent(prePrevented);
+    expect(overlay?.hidden).toBe(true);
+
+    // Normal KeyT activates, then ring change cancels cleanly.
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyT', key: 't', bubbles: true }));
+    expect(overlay?.hidden).toBe(false);
+    for (const cb of ringListeners) cb();
+    expect(overlay?.hidden).toBe(true);
+
+    // Dispose unsubscribes onRingChange.
+    detach();
+    expect(ringListeners.size).toBe(0);
+  });
 });

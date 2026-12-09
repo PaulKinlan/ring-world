@@ -100,6 +100,15 @@ function hasOpenModalDialog(): boolean {
   );
 }
 
+function isCleanViewActive(): boolean {
+  return (
+    typeof document !== 'undefined' &&
+    (Boolean(document.documentElement?.classList?.contains('aw-clean')) ||
+      (typeof document.querySelector === 'function' &&
+        document.querySelector('.aw-ui.aw-clean') !== null))
+  );
+}
+
 function prefersReducedMotion(): boolean {
   const win =
     (typeof document !== 'undefined' ? document.defaultView : null) ??
@@ -121,22 +130,43 @@ export function clampBadgePosition(
   viewH: number,
   margin = BADGE_MARGIN_PX,
 ): { left: number; top: number } {
-  const maxX = Math.max(margin, viewW - margin - badgeW);
-  const maxY = Math.max(margin, viewH - margin - badgeH);
-  const preferX = pointerX + 20;
-  const preferY = pointerY - badgeH - 16;
-  const left = Math.min(maxX, Math.max(margin, preferX > maxX ? pointerX - badgeW - 20 : preferX));
-  const top = Math.min(maxY, Math.max(margin, preferY < margin ? pointerY + 20 : preferY));
+  const safeMargin = Number.isFinite(margin) && margin >= 0 ? margin : BADGE_MARGIN_PX;
+  const safeW = Number.isFinite(viewW) && viewW > 0 ? viewW : 1280;
+  const safeH = Number.isFinite(viewH) && viewH > 0 ? viewH : 720;
+  const safeBW = Number.isFinite(badgeW) && badgeW >= 0 ? badgeW : 0;
+  const safeBH = Number.isFinite(badgeH) && badgeH >= 0 ? badgeH : 0;
+  const safePX = Number.isFinite(pointerX) ? pointerX : safeW * 0.5;
+  const safePY = Number.isFinite(pointerY) ? pointerY : safeH * 0.5;
+  const maxX = Math.max(safeMargin, safeW - safeMargin - safeBW);
+  const maxY = Math.max(safeMargin, safeH - safeMargin - safeBH);
+  const preferX = safePX + 20;
+  const preferY = safePY - safeBH - 16;
+  const left = Math.min(
+    maxX,
+    Math.max(safeMargin, preferX > maxX ? safePX - safeBW - 20 : preferX),
+  );
+  const top = Math.min(maxY, Math.max(safeMargin, preferY < safeMargin ? safePY + 20 : preferY));
   return { left, top };
 }
 
 /** Attaches the `?flags=quick-jump` targeting mode, shortcut (`T`), and floating toggle button. */
 export function attachQuickJump(app: App, opts: AttachQuickJumpOptions = {}): () => void {
-  const fovRad = opts.fovRad ?? DEFAULT_FOV_RAD;
-  const hoverThrottleMs = opts.hoverThrottleMs ?? HOVER_THROTTLE_MS;
+  const fovRad =
+    typeof opts.fovRad === 'number' && Number.isFinite(opts.fovRad) && opts.fovRad > 0
+      ? opts.fovRad
+      : DEFAULT_FOV_RAD;
+  const hoverThrottleMs =
+    typeof opts.hoverThrottleMs === 'number' &&
+    Number.isFinite(opts.hoverThrottleMs) &&
+    opts.hoverThrottleMs >= 0
+      ? opts.hoverThrottleMs
+      : HOVER_THROTTLE_MS;
   const resolveTargetFn = opts.resolveTarget ?? resolveQuickJumpTarget;
   const planLandingFn = opts.planLanding ?? planQuickJumpLanding;
-  const fadeMs = opts.fadeMs ?? ARRIVAL_FADE_MS;
+  const fadeMs =
+    typeof opts.fadeMs === 'number' && Number.isFinite(opts.fadeMs) && opts.fadeMs >= 0
+      ? opts.fadeMs
+      : ARRIVAL_FADE_MS;
 
   let disposed = false;
   let active = false;
@@ -149,6 +179,7 @@ export function attachQuickJump(app: App, opts: AttachQuickJumpOptions = {}): ()
   let lastSimSpec: RingSpec | undefined;
   let lastSimView: LiveViewPose | null = null;
   let offView: (() => void) | undefined;
+  let offRingChange: (() => void) | undefined;
   let fadeTimer: ReturnType<typeof setTimeout> | null = null;
 
   let toggleBtn: HTMLButtonElement | null = null;
@@ -158,10 +189,14 @@ export function attachQuickJump(app: App, opts: AttachQuickJumpOptions = {}): ()
   let badge: HTMLDivElement | null = null;
   let veil: HTMLDivElement | null = null;
 
-  const getContext = (spec: RingSpec): RingContext => {
+  const getContext = (spec: RingSpec): RingContext | null => {
     if (cachedSpec !== spec || !cachedCtx) {
       cachedSpec = spec;
-      cachedCtx = ringContext(spec);
+      try {
+        cachedCtx = ringContext(spec);
+      } catch {
+        cachedCtx = null;
+      }
     }
     return cachedCtx;
   };
@@ -198,14 +233,15 @@ export function attachQuickJump(app: App, opts: AttachQuickJumpOptions = {}): ()
 
     const spec = app.spec;
     const view = spec ? readPose(spec) : null;
-    if (!spec || !view) {
+    const ctx = spec && view ? getContext(spec) : null;
+    if (!spec || !view || !ctx) {
       lastTarget = { kind: 'sky' };
     } else {
       const { width, height } = viewportSize();
       const ndcX = (clientX / width) * 2 - 1;
       const ndcY = 1 - (clientY / height) * 2;
       const dir = pointerRayDir(view.look[0], view.look[1], fovRad, ndcX, ndcY, width / height);
-      lastTarget = resolveTargetFn(spec, getContext(spec), view.pos, dir);
+      lastTarget = resolveTargetFn(spec, ctx, view.pos, dir);
     }
 
     if (badge) {
@@ -264,8 +300,10 @@ export function attachQuickJump(app: App, opts: AttachQuickJumpOptions = {}): ()
     if (!spec || !sim || !view) return false;
     const target = evaluateAt(clientX, clientY, true);
     if (target.kind === 'sky') return false;
+    const ctx = getContext(spec);
+    if (!ctx) return false;
 
-    const landing = planLandingFn(spec, getContext(spec), target, view.look[0]);
+    const landing = planLandingFn(spec, ctx, target, view.look[0]);
     if (target.kind === 'arch') triggerArrivalVeil();
     sim.send({ v: 1, type: 'setMode', mode: landing.mode });
     sim.send({
@@ -286,10 +324,13 @@ export function attachQuickJump(app: App, opts: AttachQuickJumpOptions = {}): ()
   };
 
   const onKeyDown = (ev: KeyboardEvent) => {
-    if (disposed || ev.repeat || ev.ctrlKey || ev.metaKey || ev.altKey) return;
-    if (isEditableTarget(ev.target)) return;
+    if (disposed || ev.defaultPrevented || ev.repeat || ev.ctrlKey || ev.metaKey || ev.altKey) {
+      return;
+    }
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+    if (isEditableTarget(ev.target) || isEditableTarget(activeEl)) return;
     if (!ev.shiftKey && (ev.code === 'KeyT' || ev.key === 't' || ev.key === 'T')) {
-      if (!active && hasOpenModalDialog()) return;
+      if (!active && (hasOpenModalDialog() || isCleanViewActive())) return;
       ev.preventDefault();
       ev.stopImmediatePropagation();
       setActive(!active);
@@ -481,6 +522,16 @@ export function attachQuickJump(app: App, opts: AttachQuickJumpOptions = {}): ()
         lastSimSpec = app.spec;
         lastSimView = { tick: 1, pos: m.pos, look: m.look };
       });
+      offRingChange = app.onRingChange?.(() => {
+        if (disposed) return;
+        setActive(false);
+        cachedSpec = undefined;
+        cachedCtx = null;
+        lastSimSpec = undefined;
+        lastSimView = null;
+        lastTarget = { kind: 'sky' };
+        lastEvalAt = -Infinity;
+      });
       window.addEventListener('keydown', onKeyDown, true);
     },
     () => {
@@ -495,6 +546,8 @@ export function attachQuickJump(app: App, opts: AttachQuickJumpOptions = {}): ()
       clearTimeout(fadeTimer);
       fadeTimer = null;
     }
+    offRingChange?.();
+    offRingChange = undefined;
     offView?.();
     offView = undefined;
     if (typeof window !== 'undefined') {
