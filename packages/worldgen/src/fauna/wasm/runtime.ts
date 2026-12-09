@@ -107,7 +107,7 @@ interface FaunaPlaceKernelRuntime {
   readonly ptRim: Float64Array;
   readonly ptYL: Float64Array;
   readonly outBaseH: Float64Array;
-  lastRingKey: string;
+  lastCtx: RingContext | null;
 }
 
 let cachedBytes: Uint8Array<ArrayBuffer> | null = null;
@@ -177,7 +177,7 @@ function getRuntime(): FaunaPlaceKernelRuntime | null {
       ptRim: new Float64Array(buffer, 9472, FAUNA_WASM_MAX_POINTS),
       ptYL: new Float64Array(buffer, 9984, FAUNA_WASM_MAX_POINTS),
       outBaseH: new Float64Array(buffer, 10496, FAUNA_WASM_MAX_POINTS),
-      lastRingKey: '',
+      lastCtx: null,
     };
     return runtime;
   } catch {
@@ -191,6 +191,25 @@ function ensureRingTables(rt: FaunaPlaceKernelRuntime, ctx: RingContext): boolea
   if (
     styleCount === 0 ||
     styleCount > MAX_PROVINCE_STYLES ||
+    ctx.provinceCdf.length < styleCount ||
+    !Number.isFinite(ctx.tilesAround0) ||
+    ctx.tilesAround0 <= 0 ||
+    !Number.isFinite(ctx.invTilesAround0) ||
+    ctx.invTilesAround0 <= 0 ||
+    !Number.isFinite(ctx.halfWidthM) ||
+    ctx.halfWidthM <= 0 ||
+    !Number.isFinite(ctx.invHalfWidthM) ||
+    ctx.invHalfWidthM <= 0 ||
+    !Number.isSafeInteger(ctx.builderPeriodS) ||
+    ctx.builderPeriodS <= 0 ||
+    ctx.builderPeriodS > 0x1fff_ffff ||
+    !Number.isSafeInteger(ctx.provincePeriodS) ||
+    ctx.provincePeriodS <= 0 ||
+    ctx.provincePeriodS > 0x7fff_ffff ||
+    !Number.isSafeInteger(ctx.localPeriodS) ||
+    ctx.localPeriodS <= 0 ||
+    ctx.localPeriodS > 0x1fff_ffff ||
+    !Number.isFinite(ctx.builderSeaOffset) ||
     ctx.builderOctaves.octaves !== BUILDER_OCTAVE_COUNT ||
     ctx.builderOctaves.gain !== BUILDER_GAIN ||
     ctx.builderOctaves.firstPeriodY !== 0 ||
@@ -200,8 +219,11 @@ function ensureRingTables(rt: FaunaPlaceKernelRuntime, ctx: RingContext): boolea
   ) {
     return false;
   }
-  if (rt.lastRingKey === ctx.ringKey) return true;
+  if (rt.lastCtx === ctx) return true;
 
+  // Clear cache marker before mutating shared linear-memory tables so a partial failure never
+  // leaves stale tables attributed to a previous RingContext.
+  rt.lastCtx = null;
   for (let i = 0; i < BUILDER_OCTAVE_COUNT; i++) {
     rt.octH0Builder[i] = octaveStartH0(ctx.builderSeed, i);
   }
@@ -213,13 +235,14 @@ function ensureRingTables(rt: FaunaPlaceKernelRuntime, ctx: RingContext): boolea
   const cdf = ctx.provinceCdf;
   for (let i = 0; i < styleCount; i++) {
     const s = styles[i];
-    if (!s) return false;
-    rt.provCdf[i] = cdf[i] as number;
+    const cdfVal = cdf[i];
+    if (!s || cdfVal === undefined) return false;
+    rt.provCdf[i] = cdfVal;
     rt.styleAmp[i] = s.heightAmplitudeM;
     rt.styleRidge[i] = s.ridgeWeight;
     rt.styleTerrace[i] = s.terraceStepM;
   }
-  rt.lastRingKey = ctx.ringKey;
+  rt.lastCtx = ctx;
   return true;
 }
 
@@ -238,6 +261,15 @@ export function fillFaunaWasmTriplet(
   normTs0Out: Float64Array,
   normSOut: Float64Array,
 ): void {
+  if (
+    !Number.isInteger(basePtIdx) ||
+    basePtIdx < 0 ||
+    basePtIdx + 2 >= FAUNA_WASM_MAX_POINTS ||
+    normTs0Out.length < basePtIdx + 3 ||
+    normSOut.length < basePtIdx + 3
+  ) {
+    throw new RangeError(`fillFaunaWasmTriplet: basePtIdx=${basePtIdx} out of bounds`);
+  }
   const tilesAround0 = ctx.tilesAround0;
   const invTilesAround0 = ctx.invTilesAround0;
   const builderPeriodS = ctx.builderPeriodS;
@@ -252,18 +284,28 @@ export function fillFaunaWasmTriplet(
   // Point 2: (localS, worldU + slopeProbeM) -- shares S terms with Point 0!
   for (let k = 0; k < 2; k++) {
     const pt = basePtIdx + k;
-    let nTs0 = ts0Base;
+    let nTs0 = Number.isFinite(ts0Base) ? ts0Base : 0;
     let nS = k === 0 ? localS : localS + slopeProbeM;
-    if (nS < 0 || nS >= TILE_BASE_M) {
+    if (!Number.isFinite(nS)) {
+      nS = 0;
+    } else if (nS < 0 || nS >= TILE_BASE_M) {
       let carry = Math.floor(nS / TILE_BASE_M);
-      nS -= carry * TILE_BASE_M;
-      if (nS >= TILE_BASE_M) {
-        nS = 0;
-        carry += 1;
-      } else if (nS < 0) {
-        nS = 0;
+      const carryM = carry * TILE_BASE_M;
+      if (Number.isFinite(carryM)) {
+        nS -= carryM;
+        if (nS >= TILE_BASE_M) {
+          nS = 0;
+          carry += 1;
+        } else if (nS < 0) {
+          nS = 0;
+        }
+      } else {
+        nS = floorMod(nS, TILE_BASE_M);
       }
-      nTs0 += carry;
+      const sum = nTs0 + carry;
+      nTs0 = Number.isFinite(sum)
+        ? sum
+        : floorMod(nTs0, tilesAround0) + floorMod(carry, tilesAround0);
     }
     if (nTs0 < 0 || nTs0 >= tilesAround0) {
       nTs0 = floorMod(nTs0, tilesAround0);
@@ -326,23 +368,37 @@ export function acquireFaunaWasmRuntime(ctx: RingContext): FaunaPlaceKernelRunti
   return rt;
 }
 
-/** Executes the batched point base-height kernel for `0..nPts-1`, writing into `rt.outBaseH`. */
+/**
+ * Executes the batched point base-height kernel for `0..nPts-1`, writing into `rt.outBaseH`.
+ * Returns `false` if `nPts` is out of range, `ctx` fails validation, or Wasm traps so callers
+ * can fall back cleanly to scalar TypeScript.
+ */
 export function runFaunaWasmBaseBatch(
   rt: FaunaPlaceKernelRuntime,
   ctx: RingContext,
   nPts: number,
-): void {
-  rt.exports.evalFaunaBasePointsBatch(
-    nPts,
-    ctx.builderPeriodS,
-    ctx.builderSeaOffset,
-    ctx.provincePeriodS,
-    ctx.provinceSeed | 0,
-    ctx.provinceStyles.length,
-    ctx.localPeriodS,
-    TERRAIN_OCTAVES,
-    LOCAL_OCTAVE_NORM,
-  );
+): boolean {
+  if (!Number.isInteger(nPts) || nPts < 0 || nPts > FAUNA_WASM_MAX_POINTS) {
+    return false;
+  }
+  if (nPts === 0) return true;
+  if (!ensureRingTables(rt, ctx)) return false;
+  try {
+    rt.exports.evalFaunaBasePointsBatch(
+      nPts,
+      ctx.builderPeriodS,
+      ctx.builderSeaOffset,
+      ctx.provincePeriodS,
+      ctx.provinceSeed | 0,
+      ctx.provinceStyles.length,
+      ctx.localPeriodS,
+      TERRAIN_OCTAVES,
+      LOCAL_OCTAVE_NORM,
+    );
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** Test helper forcing scalar TS fallback path to verify parity and `workerd`-style fallback. */

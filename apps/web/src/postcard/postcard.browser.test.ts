@@ -494,4 +494,84 @@ describe('postcard overlay (#251)', () => {
     expect(popover.hidden).toBe(true);
     expect(document.activeElement).toBe(pill);
   });
+
+  it('clears stale lastView on ring switch and ref-counts the shared postcard stylesheet (#1995)', async () => {
+    const canvas = makePaintedCanvas(160, 90, '#224466');
+    canvas.id = 'game';
+    document.body.append(canvas);
+    elements.push(canvas);
+
+    const first = buildRing('amber-hollow', { ringClass: 'great' }).spec;
+    const second = buildRing('bishop-vista', { ringClass: 'bishop' }).spec;
+    const viewListeners = new Set<
+      (m: {
+        pos: { ts0: number; s: number; u: number; h: number };
+        look: [number, number];
+        timeS: number;
+      }) => void
+    >();
+    const ringListeners = new Set<() => void>();
+
+    const fakeApp = {
+      spec: first,
+      address: { ...ADDRESS, ring: 'amber-hollow', t: 0.25 },
+      sim: {
+        on(type: string, fn: (m: never) => void) {
+          if (type === 'view') viewListeners.add(fn as never);
+          return () => {
+            viewListeners.delete(fn as never);
+          };
+        },
+      },
+      onRingChange(fn: () => void) {
+        ringListeners.add(fn);
+        return () => {
+          ringListeners.delete(fn);
+        };
+      },
+      exitPointerLock() {},
+      readLiveView: () => null,
+    } as unknown as App;
+
+    const detachA = attachPostcardCapture(fakeApp);
+    const secondHandle = mountPostcardOverlay({
+      canvas,
+      readCaptionInput: () => ({ address: ADDRESS, origin: 'https://arcward.app' }),
+    });
+    handles.push(secondHandle);
+    try {
+      // Emit a view at noon on ring A, then switch to ring B (whose address time is 0.25 = 06:00).
+      for (const fn of viewListeners) {
+        fn({
+          pos: { ts0: 100, s: 10, u: 0, h: 40 },
+          look: [0, 0],
+          timeS: 43_200,
+        });
+      }
+      (fakeApp as { spec: typeof second }).spec = second;
+      (fakeApp as { address: WorldAddress }).address = {
+        ring: 'bishop-vista',
+        t: 0.25,
+        overrides: {},
+        flags: ['postcard'],
+      };
+      for (const fn of ringListeners) fn();
+
+      const host = document.querySelector('[data-aw-postcard="true"]') as HTMLElement;
+      const pill = host.querySelector('.aw-postcard-pill') as HTMLButtonElement;
+      const preview = host.querySelector('.aw-postcard-preview-line') as HTMLElement;
+      pill.click();
+      // Stale lastView from ring A must be cleared so caption uses ring B's address (06:00, no stale amber-hollow sector).
+      expect(preview.textContent).toContain('bishop-vista');
+      expect(preview.textContent).toContain('06:00');
+      expect(preview.textContent).not.toContain('basne-gen');
+    } finally {
+      detachA();
+    }
+    // Style element must remain mounted while secondHandle is still active!
+    expect(document.getElementById('aw-postcard-style')).not.toBeNull();
+    secondHandle.dispose();
+    handles.pop();
+    expect(document.getElementById('aw-postcard-style')).toBeNull();
+  });
 });

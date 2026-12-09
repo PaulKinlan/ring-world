@@ -174,4 +174,48 @@ describe('detmath lazy WebAssembly runtime (#342)', () => {
       expect(mod.dsin(0)).toBe(0);
     });
   });
+
+  it('rejects swapped or foreign WebAssembly.Module instances passed to seedDetmathWasmModules (#2009)', async () => {
+    await withInstrumentedEnv(async (_counts, loadFresh) => {
+      const producer = await loadFresh();
+      const valid = producer.getDetmathWasmModules();
+
+      const consumer = await loadFresh();
+      // Pass modules into the wrong slots: must be ignored instead of poisoning live bindings.
+      consumer.seedDetmathWasmModules({
+        elem: valid.pow,
+        pow: valid.rempio2,
+        rempio2: valid.trig,
+        trig: valid.elem,
+      });
+      expect(consumer.dexp(0)).toBe(1);
+      expect(consumer.dlog(1)).toBe(0);
+      expect(consumer.dpow(2, 8)).toBe(256);
+      expect(consumer.dsin(0)).toBe(0);
+      expect(consumer.dcos(0)).toBe(1);
+    });
+  });
+
+  it('validates batch lengths and short-circuits empty batches before lazy WASM init or default allocation (#2009)', async () => {
+    await withInstrumentedEnv(async (counts, loadFresh) => {
+      const mod = await loadFresh();
+      const empty = new Float64Array(0);
+      const small = new Float64Array(2);
+      const big = new Float64Array(5);
+
+      // Mismatched lengths or undersized outputs throw RangeError with zero WASM init.
+      expect(() => mod.dsinBatch(big, small)).toThrow(RangeError);
+      expect(() => mod.dexpBatch(big, small)).toThrow(RangeError);
+      expect(() => mod.dpowBatch(big, small)).toThrow(RangeError);
+      expect(() => mod.datan2Batch(big, big, small)).toThrow(RangeError);
+      expect(counts).toEqual({ atob: 0, module: 0, instance: 0, scratchViews: 0 });
+
+      // Empty batches return immediately with zero WASM init or scratch allocation.
+      const outUnary = mod.dsinBatch(empty);
+      expect(outUnary.length).toBe(0);
+      const outBinary = mod.dpowBatch(empty, empty, small);
+      expect(outBinary).toBe(small);
+      expect(counts).toEqual({ atob: 0, module: 0, instance: 0, scratchViews: 0 });
+    });
+  });
 });

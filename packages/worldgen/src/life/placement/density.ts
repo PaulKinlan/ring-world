@@ -164,6 +164,9 @@ function evalGradSlot(gradBuf: Float64Array, off: number, tx: number, ty: number
 
 /** Bit-exact 3-octave cover fbm2 with 1-slot per-octave tile cell cache (3 hashes/tile). */
 export function evalCoverCached(seed: number, xIn: number, yIn: number, pxIn: number): number {
+  if (!Number.isFinite(xIn) || !Number.isFinite(yIn) || !Number.isFinite(pxIn) || pxIn < 0) {
+    return 0;
+  }
   if (seed !== cachedCoverSeed || pxIn !== cachedCoverPx) {
     cachedCoverSeed = seed;
     cachedCoverPx = pxIn;
@@ -217,6 +220,9 @@ export function evalCoverCached(seed: number, xIn: number, yIn: number, pxIn: nu
 
 /** Bit-exact 2-octave clump fbm2 with direct-mapped 2x2 + 4x4 tile cell cache (<=20 hashes/species). */
 export function evalClumpCached(seed: number, xIn: number, yIn: number, pxIn: number): number {
+  if (!Number.isFinite(xIn) || !Number.isFinite(yIn) || !Number.isFinite(pxIn) || pxIn < 0) {
+    return 0;
+  }
   if (seed !== cachedClumpSeed || pxIn !== cachedClumpPx) {
     cachedClumpSeed = seed;
     cachedClumpPx = pxIn;
@@ -443,10 +449,22 @@ const scratchBlend: ProvinceBlend = createProvinceBlend();
 /** Normalise (ts0, s) into canonical ring coordinates [0, tilesAround0) x [0, TILE_BASE_M). */
 export function normaliseTS(ctx: RingContext, ts0: number, s: number, out: [number, number]): void {
   const tiles = ctx.tilesAround0;
+  const C = ctx.spec.circumferenceM;
+  if (
+    !Number.isFinite(ts0) ||
+    !Number.isFinite(s) ||
+    !Number.isFinite(tiles) ||
+    tiles <= 0 ||
+    !Number.isFinite(C) ||
+    C <= 0
+  ) {
+    out[0] = 0;
+    out[1] = 0;
+    return;
+  }
   let nTs0 = ts0 < 0 || ts0 >= tiles ? floorMod(ts0, tiles) : ts0;
   let nS = s;
   if (nS < 0 || nS >= TILE_BASE_M) {
-    const C = ctx.spec.circumferenceM;
     if (Math.abs(nS) >= C) {
       nS = floorMod(nS, C);
     }
@@ -535,7 +553,23 @@ function evalTerrainFactors(
  * slope, altitude, water proximity, and low-frequency clearing/forest-edge noise.
  */
 export function plantCover(ctx: RingContext, ts0: number, s: number, u: number): number {
-  if (!Number.isFinite(ts0) || !Number.isFinite(s) || !Number.isFinite(u)) return 0;
+  if (
+    !Number.isFinite(ts0) ||
+    !Number.isFinite(s) ||
+    !Number.isFinite(u) ||
+    !Number.isFinite(ctx.tilesAround0) ||
+    ctx.tilesAround0 <= 0 ||
+    !Number.isFinite(ctx.invTilesAround0) ||
+    ctx.invTilesAround0 <= 0 ||
+    !Number.isFinite(ctx.halfWidthM) ||
+    ctx.halfWidthM <= 0 ||
+    !Number.isFinite(ctx.invHalfWidthM) ||
+    ctx.invHalfWidthM <= 0 ||
+    !Number.isFinite(ctx.spec.circumferenceM) ||
+    ctx.spec.circumferenceM <= 0
+  ) {
+    return 0;
+  }
   const uNorm = u * ctx.invHalfWidthM;
   const uAbs = uNorm < 0 ? -uNorm : uNorm;
   if (uAbs > 1) return 0;
@@ -648,7 +682,23 @@ export function speciesDensity(
   }
   const sp = pctx.species[speciesIndex] as CompiledPlantSpecies;
   if (!sp.isTree) return 0;
-  if (!Number.isFinite(ts0) || !Number.isFinite(s) || !Number.isFinite(u)) return 0;
+  if (
+    !Number.isFinite(ts0) ||
+    !Number.isFinite(s) ||
+    !Number.isFinite(u) ||
+    !Number.isFinite(ctx.tilesAround0) ||
+    ctx.tilesAround0 <= 0 ||
+    !Number.isFinite(ctx.invTilesAround0) ||
+    ctx.invTilesAround0 <= 0 ||
+    !Number.isFinite(ctx.halfWidthM) ||
+    ctx.halfWidthM <= 0 ||
+    !Number.isFinite(ctx.invHalfWidthM) ||
+    ctx.invHalfWidthM <= 0 ||
+    !Number.isFinite(ctx.spec.circumferenceM) ||
+    ctx.spec.circumferenceM <= 0
+  ) {
+    return 0;
+  }
 
   const uNorm = u * ctx.invHalfWidthM;
   const uAbs = uNorm < 0 ? -uNorm : uNorm;

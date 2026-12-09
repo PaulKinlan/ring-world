@@ -199,4 +199,118 @@ describe('apps/web/artifacts/store & permalink (#194)', () => {
     expect(parseArtifactPermalinkParam('?artifact=chime.invalid.brass')).toBeNull();
     expect(parseArtifactPermalinkParam('?artifact=hello-world')).toBeNull();
   });
+
+  it('serializes concurrent flush() calls without overlapping OPFS writers and awaits active writes before dispose()', async () => {
+    const spec = ringSpecFromName('amber-reach', { ringClass: 'ringlet' }).spec;
+    const key = ringKey(spec);
+    const snap1 = makeSnapshot(key, spec.circumferenceM);
+    const log2 = new RingArtifactLog(key);
+    log2.importSnapshot(snap1, spec.circumferenceM);
+    log2.applyPlaceChime(
+      { ts0: 2, s: 80, u: -50, h: 4 },
+      'dorian',
+      'brass',
+      240,
+      spec.circumferenceM,
+      'local',
+    );
+    const snap2 = log2.exportSnapshot();
+
+    const files = new Map<string, string>();
+    let activeWriters = 0;
+    let maxConcurrentWriters = 0;
+    let releaseFirstWrite!: () => void;
+    let firstWriteBlocked = false;
+    let opfsDir!: OpfsDirectoryHandleLike;
+    const firstWriteStarted = new Promise<void>((resolve) => {
+      const dir: OpfsDirectoryHandleLike = {
+        async getDirectoryHandle() {
+          return dir;
+        },
+        async getFileHandle(name, options) {
+          if (!options?.create && !files.has(name)) {
+            const err = new Error('File not found');
+            err.name = 'NotFoundError';
+            throw err;
+          }
+          const fh: OpfsFileHandleLike = {
+            async getFile() {
+              return {
+                async text() {
+                  return files.get(name) ?? '';
+                },
+              };
+            },
+            async createWritable() {
+              activeWriters++;
+              maxConcurrentWriters = Math.max(maxConcurrentWriters, activeWriters);
+              let buf = '';
+              return {
+                async write(data: string) {
+                  buf += data;
+                  if (!firstWriteBlocked) {
+                    firstWriteBlocked = true;
+                    resolve();
+                    await new Promise<void>((r) => {
+                      releaseFirstWrite = r;
+                    });
+                  }
+                },
+                async close() {
+                  files.set(name, buf);
+                  activeWriters--;
+                },
+              };
+            },
+          };
+          return fh;
+        },
+      };
+      opfsDir = dir;
+    });
+    const store = createArtifactStore({
+      debounceMs: 5_000,
+      getOpfsRoot: async () => opfsDir,
+      indexedDB: null,
+      eventTarget: null,
+    });
+
+    store.save(snap1);
+    const flush1 = store.flush();
+    await firstWriteStarted;
+
+    // A flush() while pending is empty must still await the in-flight write (stop()/dispose() race).
+    let idleFlushResolved = false;
+    const idleFlush = store.flush().then(() => {
+      idleFlushResolved = true;
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(idleFlushResolved).toBe(false);
+
+    // A second save + flush arriving mid-write must wait and drain sequentially without overlap.
+    store.save(snap2);
+    let secondFlushResolved = false;
+    const flush2 = store.flush().then(() => {
+      secondFlushResolved = true;
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(secondFlushResolved).toBe(false);
+    expect(maxConcurrentWriters).toBe(1);
+
+    releaseFirstWrite();
+    await Promise.all([flush1, idleFlush, flush2]);
+    expect(idleFlushResolved).toBe(true);
+    expect(secondFlushResolved).toBe(true);
+    expect(maxConcurrentWriters).toBe(1);
+    expect(store.backend()).toBe('opfs');
+
+    // Final persisted file must contain snap2 (2 chimes).
+    const loaded = await store.load(key, spec.circumferenceM);
+    expect(loaded?.chimes).toHaveLength(2);
+
+    // Degenerate circumferenceM returns null safely.
+    expect(await store.load(key, 0)).toBeNull();
+    expect(await store.load(key, Number.NaN)).toBeNull();
+    store.dispose();
+  });
 });

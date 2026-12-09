@@ -6,6 +6,10 @@ import type { App } from '../app.ts';
 
 export type { CraftTier };
 
+function finiteOr(v: number, fallback: number): number {
+  return Number.isFinite(v) ? v : fallback;
+}
+
 function toSetCraftStateMessage(
   telemetry: UiCraftState,
 ): Extract<MainToRender, { type: 'setCraftState' }> {
@@ -13,20 +17,20 @@ function toSetCraftStateMessage(
     v: PROTOCOL_VERSION,
     type: 'setCraftState',
     tier: telemetry.tier,
-    mounted: telemetry.mounted,
-    speedMps: telemetry.speedMps,
-    velS: telemetry.velS,
-    velU: telemetry.velU,
-    velH: telemetry.velH,
-    altAglM: telemetry.altAglM,
-    energy: telemetry.energy,
-    boostActive: telemetry.boostActive,
-    overWater: telemetry.overWater,
-    grounded: telemetry.grounded,
-    airDensity: telemetry.airDensity,
-    effectiveG: telemetry.effectiveG,
-    rollRad: telemetry.rollRad,
-    reducedMotion: telemetry.reducedMotion,
+    mounted: Boolean(telemetry.mounted),
+    speedMps: finiteOr(telemetry.speedMps, 0),
+    velS: finiteOr(telemetry.velS, 0),
+    velU: finiteOr(telemetry.velU, 0),
+    velH: finiteOr(telemetry.velH, 0),
+    altAglM: finiteOr(telemetry.altAglM, 0),
+    energy: finiteOr(telemetry.energy, 0),
+    boostActive: Boolean(telemetry.boostActive),
+    overWater: Boolean(telemetry.overWater),
+    grounded: Boolean(telemetry.grounded),
+    airDensity: finiteOr(telemetry.airDensity, 1),
+    effectiveG: finiteOr(telemetry.effectiveG, 1),
+    rollRad: finiteOr(telemetry.rollRad, 0),
+    reducedMotion: Boolean(telemetry.reducedMotion),
   };
 }
 
@@ -56,7 +60,11 @@ export function registerCraftBridge(app: App, handler: CraftBridgeHandler): () =
 export function publishCraftTelemetry(app: App, telemetry: UiCraftState): void {
   latestTelemetry.set(app, telemetry);
   if (handlers.has(app)) {
-    app.render?.send(toSetCraftStateMessage(telemetry));
+    try {
+      app.render?.send(toSetCraftStateMessage(telemetry));
+    } catch {
+      // Isolate detached/throwing render ports so UI and audio listeners still update.
+    }
   }
   const set = listeners.get(app);
   if (!set) return;

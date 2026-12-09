@@ -337,4 +337,89 @@ describe('worldgen-fauna', () => {
     expect(catRes.normalisedMs).toBeLessThan(10.0);
     expect(placeRes.normalisedMs).toBeLessThan(15.0);
   });
+
+  it('guards degenerate RingContext, unknown condition, OOB pool indices, malformed species & degenerate ecology (#1872)', () => {
+    const spec = makeSpec('small', 'fauna-guards', { oceanFraction: 0.4 });
+    const ctx = ringContext(spec);
+    const fullCat = generateFaunaCatalog(spec);
+
+    // Non-finite cell coords still throw RangeError.
+    expect(() => placeFaunaCell(ctx, fullCat, Number.NaN, 0, 0)).toThrow(RangeError);
+    expect(() => placeFaunaCell(ctx, fullCat, 0, Number.POSITIVE_INFINITY, 0)).toThrow(RangeError);
+
+    // Degenerate RingContext dimensions return clean empty tiles without NaN or throwing.
+    const badCtxs = [
+      { ...ctx, tilesAround0: 0 },
+      { ...ctx, tilesAround0: Number.POSITIVE_INFINITY },
+      { ...ctx, halfWidthM: 0 },
+      { ...ctx, halfWidthM: Number.NaN },
+      { ...ctx, waterLevelM: Number.NaN },
+    ];
+    for (const badCtx of badCtxs) {
+      const tile = placeFaunaCell(badCtx, fullCat, 5, 1, 0.25);
+      expect(tile.herdCount).toBe(0);
+      expect(Number.isFinite(tile.cellS)).toBe(true);
+      expect(Number.isFinite(tile.cellU)).toBe(true);
+    }
+
+    // Empty catalog returns clean empty tile.
+    const emptyCat: FaunaCatalog = {
+      ...fullCat,
+      species: [],
+      landIds: [],
+      seaIds: [],
+      airIds: [],
+      constructIds: [],
+    };
+    expect(placeFaunaCell(ctx, emptyCat, 2, 0, 0.25).herdCount).toBe(0);
+
+    // Prime scratchWeights with fullCat, then test smaller catalog with unknown condition,
+    // OOB pool indices, malformed NaN species preferences, and out-of-range herdSize.
+    placeFaunaCell(ctx, fullCat, 2, 0, 0.25);
+    const grazer = fullCat.species.find((s) => s.bodyPlan === 'grazer') as FaunaSpecies;
+    const glider = fullCat.species.find((s) => s.bodyPlan === 'glider') as FaunaSpecies;
+    const construct = fullCat.species.find((s) => s.bodyPlan === 'construct') as FaunaSpecies;
+    const smallMalformedCat: FaunaCatalog = {
+      ...fullCat,
+      condition: 'corrupted-runtime' as FaunaCatalog['condition'],
+      species: [
+        {
+          ...grazer,
+          id: 0,
+          preferredTemp: Number.NaN,
+          preferredMoisture: Number.POSITIVE_INFINITY,
+          seasonPeak: Number.NaN,
+          herdSize: [Number.NaN, 500],
+        },
+        { ...glider, id: 1, herdSize: [4, 2] },
+        { ...construct, id: 2, herdSize: [0, 300] },
+      ],
+      landIds: [0, fullCat.species.length - 1, -1],
+      seaIds: [999],
+      airIds: [1, 42],
+      constructIds: [2],
+    };
+
+    let sawAnyHerd = false;
+    for (let cx = 0; cx < 16; cx++) {
+      const tile = placeFaunaCell(ctx, smallMalformedCat, cx, 0, 0.3);
+      if (tile.herdCount > 0) sawAnyHerd = true;
+      for (let i = 0; i < tile.herdCount; i++) {
+        const spId = tile.speciesId[i] as number;
+        expect(spId).toBeGreaterThanOrEqual(0);
+        expect(spId).toBeLessThan(smallMalformedCat.species.length);
+        expect(Number.isFinite(tile.h[i] as number)).toBe(true);
+        expect(tile.count[i] as number).toBeGreaterThanOrEqual(1);
+        expect(tile.count[i] as number).toBeLessThanOrEqual(255);
+      }
+    }
+    expect(sawAnyHerd).toBe(true);
+
+    // Degenerate ecology grid (cols = 0) does not crash or poison placement.
+    const tree = generateTreeOfLife(spec);
+    const eco = createEcologyGrid(ctx, tree, { maxCells: 64, warmupSteps: 1 });
+    const badEco = { ...eco, layout: { ...eco.layout, cols: 0 } };
+    const tileWithBadEco = placeFaunaCell(ctx, fullCat, 3, 0, 0.2, badEco);
+    assertHerdTileStructure(tileWithBadEco, fullCat);
+  });
 });

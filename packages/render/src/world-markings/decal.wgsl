@@ -213,7 +213,9 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
 
   // Distance fade before draw-distance horizon.
   let camDist = length(posCam);
-  let distFade = 1.0 - smoothstep(passParams.info.z, passParams.info.w, camDist);
+  let fadeStart = max(passParams.info.z, 0.0);
+  let drawDist = max(passParams.info.w, fadeStart + 1.0);
+  let distFade = 1.0 - smoothstep(fadeStart, drawDist, camDist);
   if (distFade <= 0.001) {
     discard;
   }
@@ -288,7 +290,10 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
   let sheltered = clamp(d.emissiveShelter.w, 0.0, 1.0);
   let sunVis = clamp(frame.sunDir.w, 0.0, 1.0) * in.ringLight.x * (1.0 - sheltered * 0.92);
   let ndotl = max(dot(surfN, frame.sunDir.xyz), 0.0);
-  let castShadow = select(1.0, shadowAt(posCam, surfN), ndotl > 0.0 && sunVis > 0.001);
+  var castShadow = 1.0;
+  if (ndotl > 0.0 && sunVis > 0.001) {
+    castShadow = shadowAt(posCam, surfN);
+  }
   let directLight = frame.sunColor.rgb * (ndotl * sunVis * castShadow);
 
   let skyFactor = in.ringLight.y * mix(1.0, 0.14, sheltered);

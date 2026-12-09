@@ -37,6 +37,9 @@ export interface NetworkSink extends Sink {
 }
 
 function defaultBeacon(url: string, body: string): boolean {
+  if (typeof navigator === 'undefined' || typeof navigator.sendBeacon !== 'function') {
+    return false;
+  }
   return navigator.sendBeacon(url, new Blob([body], { type: 'application/json' }));
 }
 
@@ -52,12 +55,21 @@ export function networkSink(opts: NetworkSinkOptions): NetworkSink {
   let errorTimer: ReturnType<typeof setTimeout> | undefined;
   const stats = { sent: 0, failed: 0, dropped: 0 };
   const now = opts.now ?? (() => performance.now());
+  function safeNow(): number {
+    try {
+      const t = now();
+      return Number.isFinite(t) ? t : Number.NaN;
+    } catch {
+      return Number.NaN;
+    }
+  }
   /**
    * When the collector says it is busy (429, 503), nothing more is sent until this time:
    * the rest of the outbox stays queued (bounded by `trim`) for a later flush, so one
    * busy answer never turns into a burst of further rejected requests (issue #145).
    */
-  let backoffUntil = 0;
+  let backoffSetAt = Number.NEGATIVE_INFINITY;
+  let backoffUntil = Number.NEGATIVE_INFINITY;
 
   function trim(): void {
     // Pass 1: drop non-errors from the oldest groups first, pruning emptied groups.
@@ -115,17 +127,38 @@ export function networkSink(opts: NetworkSinkOptions): NetworkSink {
       stats.failed++;
       return Promise.resolve();
     }
+    if (!req || typeof req.then !== 'function') {
+      stats.failed++;
+      return Promise.resolve();
+    }
     return req.then(
       (res) => {
+        if (!res || typeof res !== 'object') {
+          stats.failed++;
+          return;
+        }
         if (res.ok) {
           stats.sent++;
           return;
         }
         stats.failed++;
         if (res.status === 429 || res.status === 503) {
-          const after = Number(res.headers.get('retry-after'));
-          const ms = after > 0 ? Math.min(after * 1000, MAX_BACKOFF_MS) : NETWORK_BACKOFF_MS;
-          backoffUntil = now() + ms;
+          let rawAfter: string | null = null;
+          try {
+            rawAfter = res.headers?.get?.('retry-after') ?? null;
+          } catch {
+            rawAfter = null;
+          }
+          const after = rawAfter === null ? Number.NaN : Number(rawAfter);
+          const ms =
+            Number.isFinite(after) && after > 0
+              ? Math.min(after * 1000, MAX_BACKOFF_MS)
+              : NETWORK_BACKOFF_MS;
+          const t = safeNow();
+          if (Number.isFinite(t)) {
+            backoffSetAt = t;
+            backoffUntil = t + ms;
+          }
           draining = false;
         }
       },
@@ -168,19 +201,27 @@ export function networkSink(opts: NetworkSinkOptions): NetworkSink {
 
   function pump(): void {
     if (closed || inFlight || !draining) return;
-    if (now() < backoffUntil) {
-      draining = false;
-      return;
+    const t = safeNow();
+    if (Number.isFinite(t)) {
+      if (t < backoffSetAt) {
+        // Non-monotonic clock jump backward: clear stale backoff so sending does not stall.
+        backoffSetAt = Number.NEGATIVE_INFINITY;
+        backoffUntil = Number.NEGATIVE_INFINITY;
+      } else if (t < backoffUntil) {
+        draining = false;
+        return;
+      }
     }
     const body = next();
     if (body === undefined) {
       draining = false;
       return;
     }
-    inFlight = post(body).then(() => {
+    const finish = () => {
       inFlight = undefined;
       pump();
-    });
+    };
+    inFlight = post(body).then(finish, finish);
   }
 
   function send(final: boolean): void {
@@ -241,7 +282,7 @@ export function networkSink(opts: NetworkSinkOptions): NetworkSink {
       while (inFlight) await inFlight;
     },
     write(records, ctx) {
-      if (closed) return;
+      if (closed || !Array.isArray(records) || records.length === 0) return;
       let g = groups[groups.length - 1];
       if (!g || g.ctx !== ctx) {
         g = { ctx, records: [], nonErrors: 0 };
@@ -256,7 +297,10 @@ export function networkSink(opts: NetworkSinkOptions): NetworkSink {
       held += records.length;
       if (held > NETWORK_BUFFER_MAX) trim();
       if (hasError && errorTimer === undefined) {
-        errorTimer = setTimeout(() => send(false), ERROR_FLUSH_MS);
+        errorTimer = setTimeout(() => {
+          if (!closed) send(false);
+        }, ERROR_FLUSH_MS);
+        (errorTimer as { unref?: () => void }).unref?.();
       }
     },
     flush(final) {

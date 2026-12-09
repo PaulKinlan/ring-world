@@ -142,17 +142,19 @@ fn hifiVToSkyViewEl(vCoord: f32) -> f32 {
 }
 
 fn hifiTexelUv(p: f32, texSize: f32) -> f32 {
-  return (0.5 + clamp(p, 0.0, 1.0) * (texSize - 1.0)) / texSize;
+  let safeSize = max(texSize, 1.0);
+  return (0.5 + clamp(p, 0.0, 1.0) * (safeSize - 1.0)) / safeSize;
 }
 
 // Longest path the SkyView and transmittance lookups integrate along a near-horizontal ray.
 const HIFI_HORIZON_CAP_M: f32 = 450000.0;
 
 fn hifiLutSlabDist(hMetres: f32, cosZ: f32, airThicknessM: f32) -> f32 {
-  let h = clamp(hMetres, 0.0, airThicknessM);
+  let safeAir = max(airThicknessM, 0.0);
+  let h = clamp(hMetres, 0.0, safeAir);
   let horizonCap = HIFI_HORIZON_CAP_M;
   if (cosZ >= 0.0) {
-    let dh = max(0.0, airThicknessM - h);
+    let dh = max(0.0, safeAir - h);
     if (cosZ * horizonCap > dh) {
       return dh / cosZ;
     }
@@ -170,18 +172,20 @@ fn hifiLutSlabDist(hMetres: f32, cosZ: f32, airThicknessM: f32) -> f32 {
 // cap is covered whole; any other ray only as far as hifiLutSlabDist (the top of the slab, or
 // the cap). The far haze in hifi-sky.wgsl and apply.wgsl starts past this distance.
 fn hifiNearCoveredDist(hMetres: f32, cosZ: f32, airThicknessM: f32) -> f32 {
-  let h = clamp(hMetres, 0.0, airThicknessM);
+  let safeAir = max(airThicknessM, 0.0);
+  let h = clamp(hMetres, 0.0, safeAir);
   if (cosZ < 0.0 && (-cosZ) * HIFI_HORIZON_CAP_M > h) {
     return 1e30;
   }
-  return hifiLutSlabDist(hMetres, cosZ, airThicknessM);
+  return hifiLutSlabDist(hMetres, cosZ, safeAir);
 }
 
 fn hifiTransSlabDist(hMetres: f32, cosZ: f32, airThicknessM: f32) -> f32 {
-  let h = clamp(hMetres, 0.0, airThicknessM);
+  let safeAir = max(airThicknessM, 0.0);
+  let h = clamp(hMetres, 0.0, safeAir);
   let horizonCap = HIFI_HORIZON_CAP_M;
   if (cosZ >= 0.0) {
-    let dh = max(0.0, airThicknessM - h);
+    let dh = max(0.0, safeAir - h);
     if (cosZ * horizonCap > dh) {
       return dh / cosZ;
     }
@@ -234,14 +238,14 @@ fn hifiSampleSkyView(
   lutSampler: sampler,
   dir: vec3<f32>,
 ) -> vec4<f32> {
-  let dim = vec2<f32>(textureDimensions(skyViewTex, 0));
-  let invDim = 1.0 / dim;
+  let safeDim = max(vec2<f32>(textureDimensions(skyViewTex, 0)), vec2<f32>(1.0));
+  let invDim = 1.0 / safeDim;
   var az = hifiFastAtan2(dir.y, dir.x);
   if (az < 0.0) {
     az += HIFI_TWO_PI;
   }
   let el = hifiFastAsin(dir.z);
   let p = clamp(vec2<f32>(az * HIFI_INV_TWO_PI, hifiSkyViewElToV(el)), vec2<f32>(0.0), vec2<f32>(1.0));
-  let uv = (0.5 + p * (dim - 1.0)) * invDim;
+  let uv = (0.5 + p * (safeDim - 1.0)) * invDim;
   return textureSampleLevel(skyViewTex, lutSampler, uv, 0.0);
 }
