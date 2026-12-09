@@ -323,6 +323,31 @@ export {
   type PlaceEchoStoneRequest,
 } from './echo-stones/types.ts';
 export {
+  ecologySimEnabled,
+  exportEcologySnapshot,
+  getEcologyDriverStatus,
+  getEcologyGrid,
+  getEcologyTreeOfLife,
+  getLocalEcologySample,
+  importEcologySnapshot,
+  queueEcologyDamage,
+  queueEcologyDelta,
+  sampleLocalEcologyAt,
+  setEcologySimOptions,
+  stepEcologySim,
+} from './ecology/state.ts';
+export {
+  createEcologyLocalSample,
+  ECOLOGY_SIM_DEFAULT_COLS_PER_TICK,
+  ECOLOGY_SIM_DEFAULT_MAX_CELLS,
+  ECOLOGY_SIM_DEFAULT_WARMUP_STEPS,
+  ECOLOGY_SIM_FLAG,
+  ECOLOGY_SIM_MAX_QUEUED_IMPULSES,
+  type EcologyDriverStatus,
+  type EcologyLocalSample,
+  type EcologySimOptions,
+} from './ecology/types.ts';
+export {
   flySpeed,
   MAX_SPEED_LOG10,
   MIN_SPEED_LOG10,
