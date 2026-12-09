@@ -1,5 +1,6 @@
 // Shared CPU/GPU packing types and constants for `?flags=sky-trails` (Refs #736).
 import { deltaPosS, PASS_ORDER, type RingPos, type RingSpec, type ViewState } from '@arcward/core';
+import { packSkyTrailsIntoWasm } from './wasm/runtime.ts';
 
 export const SKY_TRAILS_FLAG = 'sky-trails';
 export const SKY_TRAILS_PASS_ORDER = PASS_ORDER.clouds + 38; // 348
@@ -81,6 +82,22 @@ export function packSkyTrailsInto(
   if (circM <= 0 || !view || !Array.isArray(nodes) || nodes.length === 0) {
     uniforms.fill(0);
     return { instances: 0, reason: 'empty' };
+  }
+
+  const wasmCount = packSkyTrailsIntoWasm(
+    uniforms,
+    storage,
+    nodes,
+    circM,
+    view,
+    timeS,
+    reducedMotion,
+  );
+  if (wasmCount >= 0) {
+    return {
+      instances: wasmCount,
+      reason: wasmCount > 0 ? 'ok' : 'out-of-range',
+    };
   }
 
   const maxRangeSq = SKY_TRAIL_MAX_RANGE_M * SKY_TRAIL_MAX_RANGE_M;
