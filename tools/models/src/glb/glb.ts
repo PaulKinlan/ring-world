@@ -92,7 +92,7 @@ function pad4(n: number): number {
 function computeBounds(positions: Float32Array): ModelBounds {
   const min = [Infinity, Infinity, Infinity];
   const max = [-Infinity, -Infinity, -Infinity];
-  let r2 = 0;
+  let maxR = 0;
   for (let i = 0; i < positions.length; i += 3) {
     const x = positions[i] ?? 0;
     const y = positions[i + 1] ?? 0;
@@ -103,14 +103,15 @@ function computeBounds(positions: Float32Array): ModelBounds {
     max[0] = Math.max(max[0] ?? 0, x);
     max[1] = Math.max(max[1] ?? 0, y);
     max[2] = Math.max(max[2] ?? 0, z);
-    r2 = Math.max(r2, x * x + y * y + z * z);
+    const r = Math.hypot(x, y, z);
+    if (r > maxR) maxR = r;
   }
   if (positions.length === 0) return { min: [0, 0, 0], max: [0, 0, 0], radius: 0 };
   return {
     min: [min[0] ?? 0, min[1] ?? 0, min[2] ?? 0],
     max: [max[0] ?? 0, max[1] ?? 0, max[2] ?? 0],
     // Rounded up to float32 so the sphere surely holds every vertex.
-    radius: Math.fround(Math.sqrt(r2) * (1 + 1e-6)),
+    radius: Math.fround(maxR * (1 + 1e-6)),
   };
 }
 
@@ -140,7 +141,17 @@ export function encodeModelGlb(
   const fail = (message: string): never => {
     throw new RangeError(`encodeModelGlb: ${message}`);
   };
+  if (!mesh || typeof mesh !== 'object') fail('mesh must be an object');
+  if (!(masks instanceof Uint8Array)) fail('masks must be a Uint8Array');
   const { positions, normals, uvs, indices } = mesh;
+  if (
+    !(positions instanceof Float32Array) ||
+    !(normals instanceof Float32Array) ||
+    !(uvs instanceof Float32Array) ||
+    !(indices instanceof Uint32Array)
+  ) {
+    fail('mesh arrays must be typed arrays');
+  }
   if (positions.length % 3 !== 0) fail('positions length is not a multiple of 3');
   const n = positions.length / 3;
   if (n === 0) fail('the mesh has no vertices');
@@ -314,10 +325,13 @@ function isObject(v: unknown): v is Record<string, unknown> {
  * Throws `GlbFormatError` for anything outside the subset, saying what.
  */
 export function decodeModelGlb(input: Uint8Array | ArrayBuffer): DecodedModel {
-  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
   const fail = (message: string): never => {
     throw new GlbFormatError(`not a runtime model .glb: ${message}`);
   };
+  if (!(input instanceof Uint8Array) && !(input instanceof ArrayBuffer)) {
+    fail('input must be a Uint8Array or ArrayBuffer');
+  }
+  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
   if (bytes.byteLength < 28) fail(`too short (${bytes.byteLength} bytes)`);
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   if (dv.getUint32(0, true) !== GLB_MAGIC) fail('bad magic, expected "glTF"');
@@ -328,6 +342,7 @@ export function decodeModelGlb(input: Uint8Array | ArrayBuffer): DecodedModel {
 
   const jsonLength = dv.getUint32(12, true);
   if (dv.getUint32(16, true) !== CHUNK_JSON) fail('first chunk is not JSON');
+  if (jsonLength % 4 !== 0) fail(`JSON chunk length ${jsonLength} is not 4-byte aligned`);
   if (20 + jsonLength + 8 > total) fail('JSON chunk length runs past the end');
   const binHeader = 20 + jsonLength;
   const binLength = dv.getUint32(binHeader, true);
@@ -362,8 +377,14 @@ export function decodeModelGlb(input: Uint8Array | ArrayBuffer): DecodedModel {
   if (!isObject(buffer0)) fail('buffer 0 is not an object');
   if ((buffer0 as Record<string, unknown>).uri !== undefined)
     fail('buffer 0 is external (has a uri)');
-  if (((buffer0 as Record<string, unknown>).byteLength as number) > binLength) {
-    fail('buffer 0 is longer than the BIN chunk');
+  const buffer0ByteLength = (buffer0 as Record<string, unknown>).byteLength;
+  if (
+    typeof buffer0ByteLength !== 'number' ||
+    !Number.isInteger(buffer0ByteLength) ||
+    buffer0ByteLength < 0 ||
+    buffer0ByteLength > binLength
+  ) {
+    fail('buffer 0 byteLength is invalid or longer than the BIN chunk');
   }
 
   const meshes = gltf.meshes;
@@ -382,12 +403,24 @@ export function decodeModelGlb(input: Uint8Array | ArrayBuffer): DecodedModel {
   const accessors = (Array.isArray(gltf.accessors) ? gltf.accessors : []) as Accessor[];
   const views = (Array.isArray(gltf.bufferViews) ? gltf.bufferViews : []) as BufferView[];
   const getView = (index: unknown, what: string): BufferView => {
-    const v = typeof index === 'number' ? views[index] : undefined;
+    const v =
+      typeof index === 'number' && Number.isInteger(index) && index >= 0 ? views[index] : undefined;
     if (!isObject(v)) fail(`${what}: no such bufferView ${String(index)}`);
     const bv = v as BufferView;
     if ((bv.buffer ?? -1) !== 0) fail(`${what}: bufferView is not in buffer 0`);
-    if ((bv.byteOffset ?? 0) + (bv.byteLength ?? 0) > binLength)
-      fail(`${what}: bufferView runs past the BIN chunk`);
+    const off = bv.byteOffset ?? 0;
+    const len = bv.byteLength;
+    if (
+      typeof off !== 'number' ||
+      !Number.isInteger(off) ||
+      off < 0 ||
+      typeof len !== 'number' ||
+      !Number.isInteger(len) ||
+      len < 0 ||
+      off + len > binLength
+    ) {
+      fail(`${what}: bufferView runs outside the BIN chunk`);
+    }
     return bv;
   };
 
@@ -452,6 +485,15 @@ export function decodeModelGlb(input: Uint8Array | ArrayBuffer): DecodedModel {
   const iBase = iv.byteOffset ?? 0;
   if (iBase % indexSize !== 0) fail('index bufferView is not aligned');
 
+  const iaByteOffset = ia.byteOffset ?? 0;
+  if (
+    typeof iaByteOffset !== 'number' ||
+    !Number.isInteger(iaByteOffset) ||
+    iaByteOffset < 0 ||
+    iaByteOffset % indexSize !== 0
+  ) {
+    fail('indices accessor byteOffset is invalid or unaligned');
+  }
   let lods: ModelLodRange[];
   if (extras && Array.isArray(extras.lods)) {
     lods = (extras.lods as unknown[]).map((l, i) => {
@@ -460,11 +502,11 @@ export function decodeModelGlb(input: Uint8Array | ArrayBuffer): DecodedModel {
       return { firstIndex: Number(r.firstIndex), indexCount: Number(r.indexCount) };
     });
   } else {
-    lods = [{ firstIndex: ((ia.byteOffset ?? 0) / indexSize) | 0, indexCount: ia.count ?? 0 }];
+    lods = [{ firstIndex: iaByteOffset / indexSize, indexCount: ia.count ?? 0 }];
   }
   checkLods(lods, indexCount, fail);
   const lod0 = lods[0] as ModelLodRange;
-  if ((ia.byteOffset ?? 0) !== lod0.firstIndex * indexSize || ia.count !== lod0.indexCount) {
+  if (iaByteOffset !== lod0.firstIndex * indexSize || ia.count !== lod0.indexCount) {
     fail('primitive indices do not match level of detail 0');
   }
 

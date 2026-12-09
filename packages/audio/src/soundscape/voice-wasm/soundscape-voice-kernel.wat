@@ -54,7 +54,14 @@
   )
 
   (func $flush (param $v f64) (result f64)
-    (select (local.get $v) (f64.const 0.0) (f64.gt (f64.abs (local.get $v)) (f64.const 1e-20)))
+    (select
+      (local.get $v)
+      (f64.const 0.0)
+      (i32.and
+        (f64.eq (f64.sub (local.get $v) (local.get $v)) (f64.const 0.0))
+        (f64.gt (f64.abs (local.get $v)) (f64.const 1e-20))
+      )
+    )
   )
 
   (func $wrapPh (param $ph f64) (result f64)

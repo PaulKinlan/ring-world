@@ -4,6 +4,7 @@ import { mountUi } from '../../mount.ts';
 import { mountFlagHubPanel } from './panel.ts';
 import {
   FLAG_HUB_APPLY_EVENT,
+  FLAG_HUB_CONTROLS,
   FLAG_HUB_EVENT,
   FLAG_HUB_FLAG,
   FLAG_HUB_MILESTONES,
@@ -401,12 +402,45 @@ describe('ui/panels/flag-hub Chromium', () => {
     const styleEl = document.getElementById('aw-flag-hub-style');
     const cssText = styleEl?.textContent ?? '';
     expect(cssText).toContain('@media (forced-colors: active)');
+    expect(cssText).toContain('.aw-flaghub-ctrl');
     expect(cssText).toContain('background: ButtonFace;');
     expect(cssText).toContain('color: ButtonText;');
     expect(cssText).toContain('background: Canvas;');
     expect(cssText).toContain('color: LinkText;');
     expect(cssText).toContain('@media (prefers-reduced-motion: reduce)');
     expect(cssText).toContain(':focus-visible');
+
+    // Controls & Active-Flag Hotkeys reference highlights active flags, checks contrast, and filters cleanly.
+    const controlCards = [...overlay.querySelectorAll<HTMLElement>('[data-flaghub-control]')];
+    expect(controlCards).toHaveLength(FLAG_HUB_CONTROLS.length);
+    const faunaCtrl = overlay.querySelector<HTMLElement>('[data-flaghub-control="flag-fauna"]');
+    const weatherCtrl = overlay.querySelector<HTMLElement>('[data-flaghub-control="flag-weather"]');
+    const buildingCtrl = overlay.querySelector<HTMLElement>(
+      '[data-flaghub-control="flag-building"]',
+    );
+    const coreMoveCtrl = overlay.querySelector<HTMLElement>('[data-flaghub-control="core-move"]');
+    expect(faunaCtrl?.getAttribute('data-active')).toBe('true');
+    expect(weatherCtrl?.getAttribute('data-active')).toBe('true');
+    expect(buildingCtrl?.getAttribute('data-active')).toBe('false');
+    expect(coreMoveCtrl?.getAttribute('data-active')).toBe('true');
+
+    const ctrlFilterBtn = overlay.querySelector<HTMLButtonElement>(
+      'button[data-flaghub-ctrl-filter]',
+    );
+    expect(ctrlFilterBtn).toBeTruthy();
+    if (ctrlFilterBtn && faunaCtrl && buildingCtrl) {
+      for (const el of [ctrlFilterBtn, faunaCtrl, buildingCtrl]) {
+        const st = getComputedStyle(el);
+        expect(contrastRatio(st.color, st.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+      }
+      ctrlFilterBtn.click();
+      expect(ctrlFilterBtn.getAttribute('aria-pressed')).toBe('true');
+      expect(faunaCtrl.hidden).toBe(false);
+      expect(coreMoveCtrl?.hidden).toBe(false);
+      expect(buildingCtrl.hidden).toBe(true);
+      ctrlFilterBtn.click();
+      expect(buildingCtrl.hidden).toBe(false);
+    }
 
     // Multi-instance style ref-counting keeps #aw-flag-hub-style alive while another instance is active.
     const secondHost = document.createElement('section');

@@ -71,6 +71,16 @@ export function weighted<T>(items: readonly T[], weight: (t: T) => number, u: nu
 
 /** Distance in log space from v to a range, 0 inside it. */
 export function logDistance(v: number, r: Range): number {
+  if (
+    !Number.isFinite(v) ||
+    v <= 0 ||
+    !Number.isFinite(r[0]) ||
+    r[0] <= 0 ||
+    !Number.isFinite(r[1]) ||
+    r[1] <= 0
+  ) {
+    return Number.POSITIVE_INFINITY;
+  }
   if (v < r[0]) return dlog(r[0]) - dlog(v);
   if (v > r[1]) return dlog(v) - dlog(r[1]);
   return 0;

@@ -45,8 +45,9 @@ export function ringCircumferenceM(radiusM: number, circumferenceM?: number): nu
   return Number.isFinite(radiusM) && radiusM > 0 ? TWO_PI * radiusM : 0;
 }
 
-function isFiniteRingPos(pos: RingPos): boolean {
+function isFiniteRingPos(pos: RingPos | null | undefined): pos is RingPos {
   return (
+    pos != null &&
     Number.isFinite(pos.ts0) &&
     Number.isFinite(pos.s) &&
     Number.isFinite(pos.u) &&
@@ -79,6 +80,7 @@ export function projectRingPosInto(
   const C = ringCircumferenceM(radiusM, circumferenceM);
   if (
     !(C > 0) ||
+    !view ||
     !isFiniteRingPos(view.pos) ||
     !isFiniteRingPos(target) ||
     !Number.isFinite(view.yaw) ||
@@ -199,6 +201,7 @@ export function estimateSurveyHitPos(
   circumferenceM?: number,
 ): RingPos | null {
   if (
+    !view ||
     !Number.isFinite(distanceM) ||
     distanceM < 0 ||
     !isFiniteRingPos(view.pos) ||
@@ -219,15 +222,12 @@ export function estimateSurveyHitPos(
   // so great-ring ground marks keep exact tile-local precision.
   const tangentRangeM = Math.max(2_000, Math.min(50_000, rEff * 0.01));
   if (distanceM < tangentRangeM) {
-    return normalisePos(
-      {
-        ts0: view.pos.ts0,
-        s: view.pos.s + dx * distanceM,
-        u: view.pos.u + dy * distanceM,
-        h: view.pos.h + dz * distanceM,
-      },
-      C,
-    );
+    const s = view.pos.s + dx * distanceM;
+    const u = view.pos.u + dy * distanceM;
+    const h = view.pos.h + dz * distanceM;
+    if (!Number.isFinite(s) || !Number.isFinite(u) || !Number.isFinite(h)) return null;
+    const norm = normalisePos({ ts0: view.pos.ts0, s, u, h }, C);
+    return isFiniteRingPos(norm) ? norm : null;
   }
 
   const rc = rEff - view.pos.h;
@@ -249,10 +249,8 @@ export function estimateSurveyHitPos(
     ts0 = 0;
     s = 0;
   }
-  return {
-    ts0,
-    s,
-    u: view.pos.u + dy * distanceM,
-    h: rEff - rHit,
-  };
+  const u = view.pos.u + dy * distanceM;
+  const h = rEff - rHit;
+  if (!Number.isFinite(u) || !Number.isFinite(h)) return null;
+  return { ts0, s, u, h };
 }

@@ -309,4 +309,51 @@ describe('shared names', () => {
     expect(frames.length).toBe(0);
     expect(frames.stats()).toEqual({ count: 0, mean: 0, max: 0 });
   });
+
+  it('guards degenerate FrameRing capacities/indices and nullish MetricStore inputs', () => {
+    for (const badCap of [0, -5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const ring = new FrameRing(badCap);
+      expect(ring.capacity).toBe(1);
+      ring.push(12);
+      expect(ring.length).toBe(1);
+      expect(ring.at(0)).toBe(12);
+      expect(ring.at(-1)).toBe(0);
+      expect(ring.at(1)).toBe(0);
+      expect(ring.at(Number.NaN)).toBe(0);
+    }
+
+    const s = new MetricStore();
+    expect(s.add(null as unknown as readonly ObsRecord[])).toBe(false);
+    expect(
+      s.add([
+        null as unknown as ObsRecord,
+        {
+          k: 'event',
+          n: 'gpu',
+          th: 'render',
+          t: 1000,
+          d: ['bad'] as unknown as Record<string, unknown>,
+        },
+        {
+          k: 'event',
+          n: 'quality.start',
+          th: 'main',
+          t: 1000,
+          d: null as unknown as Record<string, unknown>,
+        },
+      ]),
+    ).toBe(false);
+    expect(s.adapter).toBeNull();
+    expect(s.quality).toBeNull();
+
+    const snap = buildPerfSnapshot(
+      s,
+      { address: { ring: 'test', overrides: {}, flags: [] } },
+      { origin: 'https://arcward.example' },
+      new FrameRing(2),
+      1000,
+    );
+    expect(Object.getPrototypeOf(snap.histograms)).toBeNull();
+    expect(Object.getPrototypeOf(snap.counters)).toBeNull();
+  });
 });

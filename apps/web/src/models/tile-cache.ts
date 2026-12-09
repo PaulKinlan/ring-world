@@ -32,11 +32,37 @@ export interface ModelSiteTileCacheOptions {
 }
 
 const DEFAULT_MAX_TILES = 128;
+const MAX_TILE_LEVEL = 8;
 
 function defaultNowMs(): number {
   return typeof performance !== 'undefined' && typeof performance.now === 'function'
     ? performance.now()
     : Date.now();
+}
+
+function sanitizeTileLevel(value: number | undefined): number {
+  if (value === undefined || !Number.isFinite(value)) return MODEL_SITE_TILE_LEVEL;
+  return Math.max(0, Math.min(MAX_TILE_LEVEL, Math.floor(value)));
+}
+
+function sanitizeMaxTiles(value: number | undefined): number {
+  if (value === undefined || !Number.isFinite(value)) return DEFAULT_MAX_TILES;
+  return Math.max(1, Math.floor(value));
+}
+
+function sanitizeRadiusM(value: number | undefined): number {
+  if (value === undefined || !Number.isFinite(value)) return MODELS_DRAW_DISTANCE_M;
+  return Math.max(64, value);
+}
+
+function isFiniteCamera(camera: RingPos | null | undefined): camera is RingPos {
+  return (
+    camera != null &&
+    Number.isFinite(camera.ts0) &&
+    Number.isFinite(camera.s) &&
+    Number.isFinite(camera.u) &&
+    Number.isFinite(camera.h)
+  );
 }
 
 /**
@@ -59,10 +85,10 @@ export class ModelSiteTileCache {
 
   constructor(query: ModelSiteQueryFn, opts: ModelSiteTileCacheOptions = {}) {
     this.#query = query;
-    this.#tileLevel = opts.tileLevel ?? MODEL_SITE_TILE_LEVEL;
-    this.#maxTiles = Math.max(1, opts.maxTiles ?? DEFAULT_MAX_TILES);
-    this.#radiusM = Math.max(64, opts.radiusM ?? MODELS_DRAW_DISTANCE_M);
-    this.#nowMs = opts.nowMs ?? defaultNowMs;
+    this.#tileLevel = sanitizeTileLevel(opts.tileLevel);
+    this.#maxTiles = sanitizeMaxTiles(opts.maxTiles);
+    this.#radiusM = sanitizeRadiusM(opts.radiusM);
+    this.#nowMs = typeof opts.nowMs === 'function' ? opts.nowMs : defaultNowMs;
   }
 
   /** Number of currently cached tiles for the active ring. */
@@ -84,6 +110,18 @@ export class ModelSiteTileCache {
    * a reused array containing their `ModelSite`s (do not retain across calls).
    */
   collectNear(spec: RingSpec, camera: RingPos): readonly ModelSite[] {
+    if (
+      !spec ||
+      typeof spec !== 'object' ||
+      !Number.isFinite(spec.circumferenceM) ||
+      spec.circumferenceM <= 0 ||
+      !Number.isFinite(spec.widthM) ||
+      spec.widthM <= 0 ||
+      !isFiniteCamera(camera)
+    ) {
+      this.#sitesScratch.length = 0;
+      return this.#sitesScratch;
+    }
     const ctx = this.#ensureContext(spec);
     if (!ctx) {
       this.#sitesScratch.length = 0;
@@ -112,6 +150,7 @@ export class ModelSiteTileCache {
         this.#visited.add(id);
 
         const tile = this.#getOrGenerate(ctx, key, id);
+        if (!tile || !Array.isArray(tile.sites)) continue;
         for (let i = 0; i < tile.sites.length; i++) {
           const site = tile.sites[i];
           if (site) this.#sitesScratch.push(site);
@@ -122,8 +161,23 @@ export class ModelSiteTileCache {
     return this.#sitesScratch;
   }
 
+  #safeNowMs(): number {
+    try {
+      const v = this.#nowMs();
+      return Number.isFinite(v) ? v : 0;
+    } catch {
+      return 0;
+    }
+  }
+
   #ensureContext(spec: RingSpec): RingContext | null {
-    const rk = ringKey(spec);
+    let rk: string;
+    try {
+      rk = ringKey(spec);
+    } catch (err) {
+      obs.error(err, { kind: 'models.ringKey' });
+      return null;
+    }
     if (this.#activeSpec === spec && this.#activeRingKey === rk && this.#activeCtx) {
       return this.#activeCtx;
     }
@@ -139,7 +193,7 @@ export class ModelSiteTileCache {
     return this.#activeCtx;
   }
 
-  #getOrGenerate(ctx: RingContext, key: TileKey, id: string): ModelSites {
+  #getOrGenerate(ctx: RingContext, key: TileKey, id: string): ModelSites | null {
     const hit = this.#tiles.get(id);
     if (hit) {
       // Refresh LRU recency.
@@ -148,9 +202,15 @@ export class ModelSiteTileCache {
       return hit;
     }
 
-    const t0 = this.#nowMs();
-    const generated = this.#query(ctx, key);
-    const elapsedMs = Math.max(0, this.#nowMs() - t0);
+    const t0 = this.#safeNowMs();
+    let generated: ModelSites;
+    try {
+      generated = this.#query(ctx, key);
+    } catch (err) {
+      obs.error(err, { kind: 'models.tileQuery', tile: id });
+      return null;
+    }
+    const elapsedMs = Math.max(0, this.#safeNowMs() - t0);
     obs.hist('modelSitesMs').add(elapsedMs);
 
     this.#tiles.set(id, generated);

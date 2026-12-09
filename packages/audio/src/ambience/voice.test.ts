@@ -331,4 +331,77 @@ describe('AmbienceVoice', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('guards closed-port pre-boot pending flush, nullish opts/onmessage, and nullish render left buffer', async () => {
+    const voice = new AmbienceVoice(RATE, 77);
+    expect(() =>
+      voice.render(null as unknown as Float32Array, null, BLOCK, 0, 0, emptyAmbienceParams()),
+    ).not.toThrow();
+
+    let resolveAddModule!: () => void;
+    const addModule = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveAddModule = resolve;
+        }),
+    );
+    const created: Array<{
+      port: {
+        onmessage: ((ev: MessageEvent) => void) | null;
+        postMessage: ReturnType<typeof vi.fn>;
+      };
+      connect: ReturnType<typeof vi.fn>;
+    }> = [];
+
+    class ThrowingPortNode {
+      port = {
+        onmessage: null as ((ev: MessageEvent) => void) | null,
+        postMessage: vi.fn(() => {
+          throw new Error('port closed at boot');
+        }),
+        close: vi.fn(),
+      };
+      onprocessorerror: ((ev: Event) => void) | null = null;
+      connect = vi.fn();
+      disconnect = vi.fn();
+      constructor() {
+        created.push(this);
+      }
+    }
+
+    vi.stubGlobal('AudioWorkletNode', ThrowingPortNode);
+    try {
+      const output = {
+        gain: { value: 0.6, setTargetAtTime: vi.fn() },
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      };
+      const ctx = {
+        sampleRate: RATE,
+        currentTime: 0,
+        destination: {},
+        createGain: () => output,
+        audioWorklet: { addModule },
+      } as unknown as BaseAudioContext;
+
+      const handle = startAmbienceAudio(
+        ctx,
+        null,
+        null as unknown as Parameters<typeof startAmbienceAudio>[2],
+      );
+      handle.setParams(null as unknown as Partial<AmbienceParams>);
+      const queuedStats = handle.stats();
+
+      resolveAddModule();
+      await expect(handle.ready).resolves.toBeUndefined();
+      await expect(queuedStats).rejects.toThrow('stats postMessage failed');
+      expect(created[0]?.connect).toHaveBeenCalledTimes(1);
+      expect(() =>
+        created[0]?.port.onmessage?.({ data: null } as unknown as MessageEvent),
+      ).not.toThrow();
+      handle.stop();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

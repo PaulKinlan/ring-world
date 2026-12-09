@@ -7,6 +7,7 @@ import {
   MARKING_ATLAS_SIZE,
   type StampAtlasTexture,
 } from './types.ts';
+import { tryBakeStampAtlasWasm } from './wasm.ts';
 
 function clamp01(x: number): number {
   return x <= 0 ? 0 : Math.min(x, 1);
@@ -649,14 +650,18 @@ function rasterTileSdf(
   }
 }
 
-/**
- * Generates a deterministic 4x4 `r8unorm` procedural stamp atlas (`512x512` = 256 KB by default).
- * Each tile keeps an 8% margin around its border so GPU bilinear filtering never bleeds across cells.
- */
-export function buildStampAtlasTexture(size = MARKING_ATLAS_SIZE): StampAtlasTexture {
-  const safeSize = Number.isFinite(size)
+function clampAtlasSize(size: number): number {
+  return Number.isFinite(size)
     ? Math.max(64, Math.min(1024, Math.floor(size / 4) * 4))
     : MARKING_ATLAS_SIZE;
+}
+
+/**
+ * Pure TypeScript reference implementation of `buildStampAtlasTexture` used as a fallback on
+ * runtimes without synchronous WASM instantiation (`workerd`) and as the parity baseline.
+ */
+export function buildStampAtlasTextureTs(size = MARKING_ATLAS_SIZE): StampAtlasTexture {
+  const safeSize = clampAtlasSize(size);
   const cell = safeSize / MARKING_ATLAS_COLS;
   const data = new Uint8Array(safeSize * safeSize);
   const invCell = 1 / cell;
@@ -711,4 +716,18 @@ export function buildStampAtlasTexture(size = MARKING_ATLAS_SIZE): StampAtlasTex
   }
 
   return { width: safeSize, height: safeSize, data };
+}
+
+/**
+ * Generates a deterministic 4x4 `r8unorm` procedural stamp atlas (`512x512` = 256 KB by default).
+ * Each tile keeps an 8% margin around its border so GPU bilinear filtering never bleeds across cells.
+ * Uses the synchronous zero-import WASM kernel when supported by the runtime.
+ */
+export function buildStampAtlasTexture(size = MARKING_ATLAS_SIZE): StampAtlasTexture {
+  const safeSize = clampAtlasSize(size);
+  const wasmData = tryBakeStampAtlasWasm(safeSize);
+  if (wasmData) {
+    return { width: safeSize, height: safeSize, data: wasmData };
+  }
+  return buildStampAtlasTextureTs(safeSize);
 }

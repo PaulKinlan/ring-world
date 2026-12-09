@@ -67,6 +67,7 @@ import {
   type GpuModelBuffers,
   type ModelStore,
 } from './store.ts';
+import { getModelsCullPackWasmKernel, type ModelsCullPackWasmKernel } from './wasm.ts';
 
 export const flag = 'models';
 
@@ -216,6 +217,7 @@ export class ModelPass implements FrameHookPass {
   readonly #bucketFill = new Uint32Array(MAX_MODELS * BUCKETS_PER_MODEL);
   readonly #radius = new Float32Array(MAX_MODELS);
   readonly #radiusKnown = new Uint8Array(MAX_MODELS);
+  readonly #wasmRadii = new Float32Array(MAX_MODELS).fill(-1);
   #maxModel = -1;
   #entries = 0;
   #visibleEntries = 0;
@@ -306,6 +308,7 @@ export class ModelPass implements FrameHookPass {
   setModelSource(getModel: ModelSource | null): void {
     this.#getModel = getModel;
     this.#radiusKnown.fill(0);
+    this.#wasmRadii.fill(-1);
   }
 
   /**
@@ -321,11 +324,6 @@ export class ModelPass implements FrameHookPass {
     }
     if (this.#instances.length < floats) {
       this.#instances = new Float32Array(floats);
-      this.#instLod = new Int8Array(n);
-      this.#instOther = new Int8Array(n);
-      this.#instWeight = new Float32Array(n);
-      this.#instVisible = new Uint8Array(n);
-      this.#staging = new Float32Array(floats * 2);
     }
     this.#instances.set(packed.subarray(0, floats));
     this.#count = n;
@@ -546,6 +544,7 @@ export class ModelPass implements FrameHookPass {
     this.#lastEvictions = 0;
     this.#requested.fill(0);
     this.#radiusKnown.fill(0);
+    this.#wasmRadii.fill(-1);
     const device = this.#device;
     const manifest = this.#manifest;
     if (!device || !manifest) return;
@@ -710,6 +709,7 @@ export class ModelPass implements FrameHookPass {
     this.#entries = 0;
     this.#visibleEntries = 0;
     this.#radiusKnown.fill(0);
+    this.#wasmRadii.fill(-1);
     const none = undefined as unknown as GPUTextureView;
     this.#color.view = none;
     this.#depth.view = none;
@@ -770,6 +770,211 @@ export class ModelPass implements FrameHookPass {
     const tanX = tanY * aspect;
     const invX = 1 / Math.sqrt(1 + tanX * tanX);
     const invY = 1 / Math.sqrt(1 + tanY * tanY);
+
+    const wasm = getModelsCullPackWasmKernel();
+    if (
+      wasm &&
+      MODEL_LOD_COUNT === 3 &&
+      MODEL_INSTANCE_STRIDE === 8 &&
+      MAX_MODELS === 256 &&
+      n <= MAX_MODEL_INSTANCES
+    ) {
+      this.#prepareWasm(
+        wasm,
+        device,
+        ctx.frameUniforms,
+        getModel,
+        store,
+        n,
+        t0,
+        fov,
+        heightPx,
+        fx,
+        fy,
+        fz,
+        rx,
+        ry,
+        ux,
+        uy,
+        uz,
+        tanX,
+        tanY,
+        invX,
+        invY,
+      );
+      return;
+    }
+
+    this.#prepareTs(
+      device,
+      ctx.frameUniforms,
+      getModel,
+      store,
+      n,
+      t0,
+      fov,
+      heightPx,
+      fx,
+      fy,
+      fz,
+      rx,
+      ry,
+      ux,
+      uy,
+      uz,
+      tanX,
+      tanY,
+      invX,
+      invY,
+    );
+  }
+
+  #prepareWasm(
+    wasm: ModelsCullPackWasmKernel,
+    device: GPUDevice,
+    frameUniforms: GPUBuffer,
+    getModel: ModelSource | null,
+    store: ModelStore | null,
+    n: number,
+    t0: number,
+    fov: number,
+    heightPx: number,
+    fx: number,
+    fy: number,
+    fz: number,
+    rx: number,
+    ry: number,
+    ux: number,
+    uy: number,
+    uz: number,
+    tanX: number,
+    tanY: number,
+    invX: number,
+    invY: number,
+  ): void {
+    const focal = 1 / Math.tan(0.5 * fov);
+    const levels = Math.min(MODEL_LOD_COUNT, this.#thresholds.length + 1);
+    const th0 = this.#thresholds[0] ?? 0;
+    const th1 = this.#thresholds[1] ?? 0;
+    const edgeRatio = this.#band > 0 ? 2 ** this.#band : 1;
+
+    wasm.instances.set(this.#instances.subarray(0, n * MODEL_INSTANCE_STRIDE));
+    wasm.radii.set(this.#wasmRadii);
+
+    let total = wasm.pass1CullCount(
+      n,
+      heightPx,
+      focal,
+      fx,
+      fy,
+      fz,
+      rx,
+      ry,
+      ux,
+      uy,
+      uz,
+      tanX,
+      tanY,
+      invX,
+      invY,
+      this.#band,
+      levels,
+      th0,
+      th1,
+      edgeRatio,
+    );
+
+    if ((wasm.res[2] as number) !== 0) {
+      let resolvedPositive = false;
+      for (let m = 0; m < MAX_MODELS; m++) {
+        if (wasm.missingFlags[m] === 1) {
+          const r = this.#modelRadius(m, getModel, store);
+          wasm.radii[m] = Number.isFinite(r) && r > 0 ? r : 0;
+          if (Number.isFinite(r) && r > 0) resolvedPositive = true;
+        }
+      }
+      if (resolvedPositive) {
+        total = wasm.pass1CullCount(
+          n,
+          heightPx,
+          focal,
+          fx,
+          fy,
+          fz,
+          rx,
+          ry,
+          ux,
+          uy,
+          uz,
+          tanX,
+          tanY,
+          invX,
+          invY,
+          this.#band,
+          levels,
+          th0,
+          th1,
+          edgeRatio,
+        );
+      }
+    }
+
+    const maxModel = wasm.res[1] as number;
+    this.#maxModel = maxModel;
+    if (maxModel >= 0) {
+      const buckets = (maxModel + 1) * BUCKETS_PER_MODEL;
+      this.#bucketStart.set(wasm.bucketStart.subarray(0, buckets + 1));
+    } else {
+      this.#bucketStart[0] = 0;
+    }
+    if (total === 0) {
+      this.#publish(t0);
+      return;
+    }
+
+    this.#ensureEntryCapacity(device, total, frameUniforms);
+    const visibleEntries = wasm.pass2Pack(n);
+    this.#entries = total;
+    this.#visibleEntries = visibleEntries;
+    device.queue.writeBuffer(
+      this.#instanceBuffer as GPUBuffer,
+      0,
+      wasm.staging.buffer,
+      wasm.staging.byteOffset,
+      total * INSTANCE_BYTES,
+    );
+    this.#publish(t0);
+  }
+
+  #prepareTs(
+    device: GPUDevice,
+    frameUniforms: GPUBuffer,
+    getModel: ModelSource | null,
+    store: ModelStore | null,
+    n: number,
+    t0: number,
+    fov: number,
+    heightPx: number,
+    fx: number,
+    fy: number,
+    fz: number,
+    rx: number,
+    ry: number,
+    ux: number,
+    uy: number,
+    uz: number,
+    tanX: number,
+    tanY: number,
+    invX: number,
+    invY: number,
+  ): void {
+    if (this.#instLod.length < n) {
+      this.#instLod = new Int8Array(n);
+      this.#instOther = new Int8Array(n);
+      this.#instWeight = new Float32Array(n);
+      this.#instVisible = new Uint8Array(n);
+      this.#staging = new Float32Array(n * MODEL_INSTANCE_STRIDE * 2);
+    }
 
     const inst = this.#instances;
     const counts = this.#bucketCount;
@@ -839,7 +1044,7 @@ export class ModelPass implements FrameHookPass {
       this.#publish(t0);
       return;
     }
-    this.#ensureEntryCapacity(device, total, ctx.frameUniforms);
+    this.#ensureEntryCapacity(device, total, frameUniforms);
 
     // Pass 2: write each copy into its bucket.
     const out = this.#staging;
@@ -951,6 +1156,10 @@ export class ModelPass implements FrameHookPass {
         if (model) {
           this.#radius[m] = model.boundsM.radius;
           this.#radiusKnown[m] = 1;
+          this.#wasmRadii[m] =
+            Number.isFinite(model.boundsM.radius) && model.boundsM.radius > 0
+              ? model.boundsM.radius
+              : 0;
           return model.boundsM.radius;
         }
       }
@@ -964,6 +1173,8 @@ export class ModelPass implements FrameHookPass {
         if (buf) {
           this.#radius[m] = buf.boundsM.radius;
           this.#radiusKnown[m] = 1;
+          this.#wasmRadii[m] =
+            Number.isFinite(buf.boundsM.radius) && buf.boundsM.radius > 0 ? buf.boundsM.radius : 0;
           return buf.boundsM.radius;
         }
       }

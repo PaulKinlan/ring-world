@@ -13,7 +13,7 @@ import {
   type DigChunkMesh,
   UNTOUCHED_FACE,
 } from './types.ts';
-import { isSurfaceNetsWasmAvailable } from './wasm/runtime.ts';
+import { isSurfaceNetsWasmAvailable, runSurfaceNetsWasm } from './wasm/runtime.ts';
 
 function fillField(
   span: number,
@@ -622,5 +622,49 @@ describe('meshDensityChunk (Naive Surface Nets)', () => {
     const meshB = meshDensityChunk(noisy32);
     expect(meshB.vertexCount).not.toBe(meshA.vertexCount);
     expect(meshA.positions).toEqual(snapA);
+  });
+
+  it('returns null cleanly from runSurfaceNetsWasm on invalid dimensions, truncated buffers, or >256 MiB / >2 GiB sizes (#1893)', () => {
+    const scratch = new DigMesherScratch();
+    const valid = fillField(8, (_s, _u, h) => 4.2 - h, undefined, { quantise: true });
+
+    // Non-finite / non-integer / out-of-range parameters return null instead of trapping.
+    expect(runSurfaceNetsWasm(valid, Number.NaN, 1, 8, 1, 1, -1, 1, scratch)).toBeNull();
+    expect(runSurfaceNetsWasm(valid, 10, 1, 8, 0, 1, -1, 1, scratch)).toBeNull();
+    expect(runSurfaceNetsWasm(valid, 10, 1, 7, 2, 1, -1, 1, scratch)).toBeNull();
+    expect(runSurfaceNetsWasm(valid, 10, 1, 8, 1, 0, -1, 1, scratch)).toBeNull();
+    expect(runSurfaceNetsWasm(valid, 10, 1, 8, 1, 1, -1, Number.NaN, scratch)).toBeNull();
+    expect(runSurfaceNetsWasm(valid, 10, 1, 8, 1, 1, -1, 0, scratch)).toBeNull();
+
+    // Truncated sdf / material buffers return null cleanly.
+    const shortSdf = { ...valid, sdf: new Int8Array(10) };
+    expect(runSurfaceNetsWasm(shortSdf, 10, 1, 8, 1, 1, -1, 1, scratch)).toBeNull();
+    const shortMat = { ...valid, material: new Uint8Array(10) };
+    expect(runSurfaceNetsWasm(shortMat, 10, 1, 8, 1, 1, -1, 1, scratch)).toBeNull();
+
+    // Huge dimensions that would overflow 256 MiB or wrap bitwise int32 align8 return null cleanly.
+    const hugeFake = {
+      size: 1024,
+      pad: 1,
+      sdf: { length: 1024 ** 3 } as unknown as Int8Array,
+      material: new Uint8Array(0),
+    };
+    expect(runSurfaceNetsWasm(hugeFake, 1024, 1, 1022, 1, 1, -1, 1, scratch)).toBeNull();
+    // Genuine Int8Array/Uint8Array with size exceeding MAX_WASM_MEMORY_BYTES (256 MiB) also returns null without growing WASM memory.
+    const stubInt8 = Object.create(Int8Array.prototype, { length: { value: 300 ** 3 } });
+    const stubMat = Object.create(Uint8Array.prototype, { length: { value: 300 ** 3 } });
+    expect(
+      runSurfaceNetsWasm(
+        { size: 300, pad: 1, sdf: stubInt8, material: stubMat },
+        300,
+        1,
+        298,
+        1,
+        1,
+        -1,
+        1,
+        scratch,
+      ),
+    ).toBeNull();
   });
 });

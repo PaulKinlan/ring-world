@@ -117,19 +117,92 @@ export function getDetmathWasmModules(): DetmathWasmModules {
   };
 }
 
+type ExportSpec = readonly [name: string, kind: WebAssembly.ImportExportKind];
+type ImportSpec = readonly [module: string, name: string, kind: WebAssembly.ImportExportKind];
+
+const ELEM_EXPORTS: readonly ExportSpec[] = [
+  ['mem', 'memory'],
+  ['dexp', 'function'],
+  ['dlog', 'function'],
+  ['dhypot', 'function'],
+  ['datan', 'function'],
+  ['datan2', 'function'],
+  ['dexp_batch', 'function'],
+  ['dlog_batch', 'function'],
+  ['datan2_batch', 'function'],
+];
+
+const POW_EXPORTS: readonly ExportSpec[] = [
+  ['mem', 'memory'],
+  ['dpow', 'function'],
+  ['dpow_batch', 'function'],
+];
+
+const REMPIO2_EXPORTS: readonly ExportSpec[] = [
+  ['mem', 'memory'],
+  ['rempio2', 'function'],
+];
+
+const TRIG_IMPORTS: readonly ImportSpec[] = [
+  ['rem', 'mem', 'memory'],
+  ['rem', 'rempio2', 'function'],
+];
+
+const TRIG_EXPORTS: readonly ExportSpec[] = [
+  ['dsin', 'function'],
+  ['dcos', 'function'],
+  ['dtan', 'function'],
+  ['dsin_batch', 'function'],
+  ['dcos_batch', 'function'],
+  ['dtan_batch', 'function'],
+];
+
+function matchesModuleSignature(
+  mod: unknown,
+  requiredExports: readonly ExportSpec[],
+  allowedImports: readonly ImportSpec[] = [],
+): mod is WebAssembly.Module {
+  if (!(mod instanceof WebAssembly.Module)) return false;
+  try {
+    const imports = WebAssembly.Module.imports(mod);
+    if (imports.length !== allowedImports.length) return false;
+    for (const imp of imports) {
+      if (
+        !allowedImports.some(([m, n, k]) => imp.module === m && imp.name === n && imp.kind === k)
+      ) {
+        return false;
+      }
+    }
+    const exports = WebAssembly.Module.exports(mod);
+    for (const [name, kind] of requiredExports) {
+      if (!exports.some((e) => e.name === name && e.kind === kind)) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Installs pre-compiled WebAssembly modules (typically received via structured clone from another
  * thread) for any module slot not yet compiled in this realm, avoiding redundant base64 decoding
- * and compilation on first use.
+ * and compilation on first use. Swapped or foreign modules that do not match the expected slot
+ * signature are ignored so they cannot poison lazy instantiation.
  */
 export function seedDetmathWasmModules(modules: Partial<DetmathWasmModules>): void {
   if (!modules || typeof modules !== 'object') return;
-  if (elemModule === null && modules.elem instanceof WebAssembly.Module) elemModule = modules.elem;
-  if (powModule === null && modules.pow instanceof WebAssembly.Module) powModule = modules.pow;
-  if (rempio2Module === null && modules.rempio2 instanceof WebAssembly.Module) {
+  if (elemModule === null && matchesModuleSignature(modules.elem, ELEM_EXPORTS)) {
+    elemModule = modules.elem;
+  }
+  if (powModule === null && matchesModuleSignature(modules.pow, POW_EXPORTS)) {
+    powModule = modules.pow;
+  }
+  if (rempio2Module === null && matchesModuleSignature(modules.rempio2, REMPIO2_EXPORTS)) {
     rempio2Module = modules.rempio2;
   }
-  if (trigModule === null && modules.trig instanceof WebAssembly.Module) trigModule = modules.trig;
+  if (trigModule === null && matchesModuleSignature(modules.trig, TRIG_EXPORTS, TRIG_IMPORTS)) {
+    trigModule = modules.trig;
+  }
 }
 
 let elemExports: ElemExports | null = null;
@@ -216,8 +289,8 @@ let powViews: BinaryBatchViews | null = null;
 let trigViews: UnaryBatchViews | null = null;
 
 function getElemViews(exports: ElemExports): BinaryBatchViews {
-  if (elemViews === null) {
-    const { buffer } = exports.mem;
+  const { buffer } = exports.mem;
+  if (elemViews === null || elemViews.a.buffer !== buffer) {
     elemViews = {
       a: new Float64Array(buffer, PTR_A, CHUNK),
       b: new Float64Array(buffer, PTR_B, CHUNK),
@@ -228,8 +301,8 @@ function getElemViews(exports: ElemExports): BinaryBatchViews {
 }
 
 function getPowViews(exports: PowExports): BinaryBatchViews {
-  if (powViews === null) {
-    const { buffer } = exports.mem;
+  const { buffer } = exports.mem;
+  if (powViews === null || powViews.a.buffer !== buffer) {
     powViews = {
       a: new Float64Array(buffer, PTR_A, CHUNK),
       b: new Float64Array(buffer, PTR_B, CHUNK),
@@ -240,8 +313,8 @@ function getPowViews(exports: PowExports): BinaryBatchViews {
 }
 
 function getTrigViews(): UnaryBatchViews {
-  if (trigViews === null) {
-    const { buffer } = getRem().mem;
+  const { buffer } = getRem().mem;
+  if (trigViews === null || trigViews.a.buffer !== buffer) {
     trigViews = {
       a: new Float64Array(buffer, PTR_A, CHUNK),
       out: new Float64Array(buffer, PTR_OUT, CHUNK),
@@ -305,74 +378,92 @@ function runBinaryBatch(
   return dst;
 }
 
-/** Bulk deterministic sine over a Float64Array inside WebAssembly linear memory. */
-export function dsinBatch(
-  xs: Float64Array,
-  out: Float64Array = new Float64Array(xs.length),
+function resolveUnaryOut(xs: Float64Array, out: Float64Array | undefined): Float64Array {
+  if (out !== undefined) {
+    if (out.length < xs.length) {
+      throw new RangeError(`output buffer length ${out.length} < input length ${xs.length}`);
+    }
+    return out;
+  }
+  return new Float64Array(xs.length);
+}
+
+function resolveBinaryOut(
+  a: Float64Array,
+  b: Float64Array,
+  out: Float64Array | undefined,
 ): Float64Array {
+  if (a.length !== b.length) {
+    throw new RangeError(`input buffer lengths differ (${a.length} !== ${b.length})`);
+  }
+  if (out !== undefined) {
+    if (out.length < a.length) {
+      throw new RangeError(`output buffer length ${out.length} < input length ${a.length}`);
+    }
+    return out;
+  }
+  return new Float64Array(a.length);
+}
+
+/** Bulk deterministic sine over a Float64Array inside WebAssembly linear memory. */
+export function dsinBatch(xs: Float64Array, out?: Float64Array): Float64Array {
+  const dst = resolveUnaryOut(xs, out);
+  if (xs.length === 0) return dst;
   const trig = getTrig();
   const views = getTrigViews();
-  return runUnaryBatch(xs, out, views.a, views.out, trig.dsin_batch);
+  return runUnaryBatch(xs, dst, views.a, views.out, trig.dsin_batch);
 }
 
 /** Bulk deterministic cosine over a Float64Array inside WebAssembly linear memory. */
-export function dcosBatch(
-  xs: Float64Array,
-  out: Float64Array = new Float64Array(xs.length),
-): Float64Array {
+export function dcosBatch(xs: Float64Array, out?: Float64Array): Float64Array {
+  const dst = resolveUnaryOut(xs, out);
+  if (xs.length === 0) return dst;
   const trig = getTrig();
   const views = getTrigViews();
-  return runUnaryBatch(xs, out, views.a, views.out, trig.dcos_batch);
+  return runUnaryBatch(xs, dst, views.a, views.out, trig.dcos_batch);
 }
 
 /** Bulk deterministic tangent over a Float64Array inside WebAssembly linear memory. */
-export function dtanBatch(
-  xs: Float64Array,
-  out: Float64Array = new Float64Array(xs.length),
-): Float64Array {
+export function dtanBatch(xs: Float64Array, out?: Float64Array): Float64Array {
+  const dst = resolveUnaryOut(xs, out);
+  if (xs.length === 0) return dst;
   const trig = getTrig();
   const views = getTrigViews();
-  return runUnaryBatch(xs, out, views.a, views.out, trig.dtan_batch);
+  return runUnaryBatch(xs, dst, views.a, views.out, trig.dtan_batch);
 }
 
 /** Bulk deterministic exp over a Float64Array inside WebAssembly linear memory. */
-export function dexpBatch(
-  xs: Float64Array,
-  out: Float64Array = new Float64Array(xs.length),
-): Float64Array {
+export function dexpBatch(xs: Float64Array, out?: Float64Array): Float64Array {
+  const dst = resolveUnaryOut(xs, out);
+  if (xs.length === 0) return dst;
   const elem = getElem();
   const views = getElemViews(elem);
-  return runUnaryBatch(xs, out, views.a, views.out, elem.dexp_batch);
+  return runUnaryBatch(xs, dst, views.a, views.out, elem.dexp_batch);
 }
 
 /** Bulk deterministic natural log over a Float64Array inside WebAssembly linear memory. */
-export function dlogBatch(
-  xs: Float64Array,
-  out: Float64Array = new Float64Array(xs.length),
-): Float64Array {
+export function dlogBatch(xs: Float64Array, out?: Float64Array): Float64Array {
+  const dst = resolveUnaryOut(xs, out);
+  if (xs.length === 0) return dst;
   const elem = getElem();
   const views = getElemViews(elem);
-  return runUnaryBatch(xs, out, views.a, views.out, elem.dlog_batch);
+  return runUnaryBatch(xs, dst, views.a, views.out, elem.dlog_batch);
 }
 
 /** Bulk deterministic pow(x, y) over Float64Arrays inside WebAssembly linear memory. */
-export function dpowBatch(
-  xs: Float64Array,
-  ys: Float64Array,
-  out: Float64Array = new Float64Array(xs.length),
-): Float64Array {
+export function dpowBatch(xs: Float64Array, ys: Float64Array, out?: Float64Array): Float64Array {
+  const dst = resolveBinaryOut(xs, ys, out);
+  if (xs.length === 0) return dst;
   const pow = getPow();
   const views = getPowViews(pow);
-  return runBinaryBatch(xs, ys, out, views.a, views.b, views.out, pow.dpow_batch);
+  return runBinaryBatch(xs, ys, dst, views.a, views.b, views.out, pow.dpow_batch);
 }
 
 /** Bulk deterministic atan2(y, x) over Float64Arrays inside WebAssembly linear memory. */
-export function datan2Batch(
-  ys: Float64Array,
-  xs: Float64Array,
-  out: Float64Array = new Float64Array(ys.length),
-): Float64Array {
+export function datan2Batch(ys: Float64Array, xs: Float64Array, out?: Float64Array): Float64Array {
+  const dst = resolveBinaryOut(ys, xs, out);
+  if (ys.length === 0) return dst;
   const elem = getElem();
   const views = getElemViews(elem);
-  return runBinaryBatch(ys, xs, out, views.a, views.b, views.out, elem.datan2_batch);
+  return runBinaryBatch(ys, xs, dst, views.a, views.b, views.out, elem.datan2_batch);
 }

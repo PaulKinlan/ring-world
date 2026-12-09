@@ -11,10 +11,12 @@ import {
   type RenderPass,
   type RenderPassFactory,
   type RingSpec,
+  TILE_BASE_M,
 } from '@arcward/core';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import {
+  CAVE_GLOW_BOX_XY_M,
   CAVE_GLOW_UNIFORM_BYTES,
   CAVE_GLOW_UNIFORM_FLOATS,
   type CaveWrap,
@@ -42,6 +44,14 @@ export interface UndergroundCavesDebugOverride {
   readonly depthBelowM?: number;
   /** Override acoustic/geometric enclosure in `[0, 1]`. */
   readonly enclosure?: number;
+}
+
+function safeDestroy(resource: { destroy(): void } | null | undefined): void {
+  try {
+    resource?.destroy();
+  } catch {
+    // Ignore device-lost / double-destroy errors during teardown.
+  }
 }
 
 export class UndergroundCavesPass implements RenderPass {
@@ -98,14 +108,14 @@ export class UndergroundCavesPass implements RenderPass {
 
   /** Sets optional test/workbench overrides (`null` clears). */
   setDebugOverride(override: UndergroundCavesDebugOverride | null): void {
-    this.#override = override;
+    this.#override = override ?? null;
   }
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     this.destroy();
     const token = ++this.#initToken;
     this.#ring = ring;
-    this.#seedU32 = caveSeedToU32(ring.seed);
+    this.#seedU32 = caveSeedToU32(ring?.seed ?? 1);
 
     const module = device.createShaderModule({
       label: 'underground-caves',
@@ -128,37 +138,37 @@ export class UndergroundCavesPass implements RenderPass {
       size: CAVE_GLOW_UNIFORM_BYTES,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
-    const pipelineDesc: GPURenderPipelineDescriptor = {
-      label: 'underground-caves',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-      vertex: { module, entryPoint: 'vs' },
-      fragment: {
-        module,
-        entryPoint: 'fs',
-        targets: [
-          {
-            format: SCENE_COLOR_FORMAT,
-            blend: {
-              color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
-            },
-          },
-        ],
-      },
-      primitive: { topology: 'triangle-strip', cullMode: 'none' },
-    };
     let pipeline: GPURenderPipeline;
     try {
+      const pipelineDesc: GPURenderPipelineDescriptor = {
+        label: 'underground-caves',
+        layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
+        vertex: { module, entryPoint: 'vs' },
+        fragment: {
+          module,
+          entryPoint: 'fs',
+          targets: [
+            {
+              format: SCENE_COLOR_FORMAT,
+              blend: {
+                color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+                alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+              },
+            },
+          ],
+        },
+        primitive: { topology: 'triangle-strip', cullMode: 'none' },
+      };
       pipeline =
         typeof device.createRenderPipelineAsync === 'function'
           ? await device.createRenderPipelineAsync(pipelineDesc)
           : device.createRenderPipeline(pipelineDesc);
     } catch (err) {
-      paramsBuffer.destroy();
+      safeDestroy(paramsBuffer);
       throw err;
     }
     if (this.#initToken !== token) {
-      paramsBuffer.destroy();
+      safeDestroy(paramsBuffer);
       return;
     }
     this.#device = device;
@@ -169,7 +179,7 @@ export class UndergroundCavesPass implements RenderPass {
 
   setRing(ring: RingSpec): void {
     this.#ring = ring;
-    this.#seedU32 = caveSeedToU32(ring.seed);
+    this.#seedU32 = caveSeedToU32(ring?.seed ?? 1);
   }
 
   encode(ctx: FrameContext): void {
@@ -201,7 +211,15 @@ export class UndergroundCavesPass implements RenderPass {
     }
 
     const rawAbsS = absS(ctx.view);
-    const camAbsS = Number.isFinite(rawAbsS) ? rawAbsS : 0;
+    let camAbsS = 0;
+    if (Number.isFinite(rawAbsS)) {
+      camAbsS = rawAbsS;
+    } else {
+      const ts0 = Number.isFinite(ctx.view.ts0) ? ctx.view.ts0 : 0;
+      const s = Number.isFinite(ctx.view.s) ? ctx.view.s : 0;
+      // lcm(TILE_BASE_M = 64, CAVE_GLOW_BOX_XY_M = 24) = 192 = 3 * 64.
+      camAbsS = (ts0 % 3) * TILE_BASE_M + (s % CAVE_GLOW_BOX_XY_M);
+    }
     const rawU = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
     const safeTimeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
 
@@ -241,8 +259,12 @@ export class UndergroundCavesPass implements RenderPass {
     const shared = (ctx as HifiFrameContext).sharedColorPass;
     if (shared && !shared.hasDepth) {
       const targets = (ctx as HifiFrameContext).targets;
-      const rawW = targets?.internalWidth ?? ctx.width;
-      const rawH = targets?.internalHeight ?? ctx.height;
+      const targetW = targets?.internalWidth;
+      const targetH = targets?.internalHeight;
+      const rawW =
+        targetW !== undefined && Number.isFinite(targetW) && targetW >= 1 ? targetW : ctx.width;
+      const rawH =
+        targetH !== undefined && Number.isFinite(targetH) && targetH >= 1 ? targetH : ctx.height;
       const w = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
       const h = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
       if (w > 0 && h > 0) {
@@ -269,15 +291,18 @@ export class UndergroundCavesPass implements RenderPass {
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(4, instances);
     } finally {
-      rp?.end();
-      this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      try {
+        rp?.end();
+      } finally {
+        this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      }
     }
     this.lastInstanceCount = instances;
   }
 
   destroy(): void {
+    const paramsBuffer = this.#paramsBuffer;
     this.#initToken++;
-    this.#paramsBuffer?.destroy();
     this.#paramsBuffer = null;
     this.#pipeline = null;
     this.#layout = null;
@@ -286,6 +311,7 @@ export class UndergroundCavesPass implements RenderPass {
     this.#boundDepthView = null;
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
+    safeDestroy(paramsBuffer);
   }
 }
 
