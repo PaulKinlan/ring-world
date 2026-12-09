@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { ringContext } from '../../context/ring-context.ts';
 import { discoverJobHandlers, type WorldgenJobHandler } from '../../worker.ts';
 import { emitFoliageSites, mergeLeafSitesForLod1 } from './foliage.ts';
-import { MeshBuilder, v3 } from './geom.ts';
+import { MeshBuilder, norm3, v3 } from './geom.ts';
 import { fingerprintTreeMesh } from './golden-cases.ts';
 import { growTree } from './grow.ts';
 
@@ -584,5 +584,102 @@ describe('growTree (worldgen-tree-shapes)', () => {
     const fast = trunkWidth(mFast);
     expect(Number.isFinite(gentle) && Number.isFinite(fast)).toBe(true);
     expect(gentle, `gentle taper ${gentle} vs fast taper ${fast}`).toBeGreaterThan(fast * 1.2);
+  });
+
+  it('guards MeshBuilder(0, 0) infinite loop, norm3/clampFrom/finalize/appendWasmBatch, and foliage inputs (#1892)', () => {
+    // 1. Zero/negative/NaN initial capacities must not hang in ensureVerts/ensureIndices.
+    const zeroCap = new MeshBuilder(0, 0);
+    expect(zeroCap.addVertex(v3(1, 2, 3), v3(0, 1, 0), 0, 0.2)).toBe(0);
+    zeroCap.addTri(0, 0, 0);
+    expect(zeroCap.vCount).toBe(1);
+    expect(zeroCap.iCount).toBe(3);
+
+    const negCap = new MeshBuilder(-4, Number.NaN);
+    expect(negCap.addVertex(v3(2, 4, 0), v3(0, 1, 0), 0, 0.5)).toBe(0);
+
+    // 2. norm3 returns finite fallback on NaN and overflowing (1e200) vectors.
+    expect(norm3(v3(Number.NaN, 1, 0))).toEqual({ x: 0, y: 1, z: 0 });
+    expect(norm3(v3(1e200, 1e200, 1e200))).toEqual({ x: 0, y: 1, z: 0 });
+
+    // 3. emitTube rejects NaN and fractional radialSides cleanly.
+    const ring = {
+      pos: v3(0, 0, 0),
+      dir: v3(0, 1, 0),
+      u: v3(1, 0, 0),
+      v: v3(0, 0, 1),
+      radius: 0.5,
+      slope: 0,
+      sway: 0,
+    };
+    const tubeB = new MeshBuilder(16, 32);
+    tubeB.emitTube([ring, { ...ring, pos: v3(0, 2, 0) }], Number.NaN, true);
+    tubeB.emitTube([ring, { ...ring, pos: v3(0, 2, 0) }], 4.5, true);
+    expect(tubeB.vCount).toBe(0);
+    expect(tubeB.iCount).toBe(0);
+
+    // 4. clampFrom with negative maxR clamps to axis (0, z=0) rather than inverting negative; NaN targetHeightM stays finite.
+    const clampB = new MeshBuilder(4, 4);
+    clampB.addVertex(v3(5, 10, 0), v3(0, 1, 0), 1, 0.5);
+    clampB.clampFrom(Number.NaN, 8, -2);
+    const finBadTarget = clampB.finalize(Number.NaN);
+    expect(finBadTarget.positions[0]).toBe(0);
+    expect(finBadTarget.positions[1]).toBe(8);
+    expect(finBadTarget.positions[2]).toBe(0);
+    expect(Number.isFinite(finBadTarget.heightM)).toBe(true);
+    expect(finBadTarget.heightM).toBe(8);
+
+    // 5. appendWasmBatch rejects negative/non-integer counts and truncated buffers cleanly.
+    const batchB = new MeshBuilder(4, 4);
+    batchB.appendWasmBatch(
+      -1,
+      new Float32Array(3),
+      new Float32Array(3),
+      new Float32Array(2),
+      0,
+      new Uint32Array(0),
+    );
+    batchB.appendWasmBatch(
+      4,
+      new Float32Array(3), // too short for 4 * 3 = 12
+      new Float32Array(12),
+      new Float32Array(8),
+      3,
+      new Uint32Array(3),
+    );
+    expect(batchB.vCount).toBe(0);
+    expect(batchB.iCount).toBe(0);
+
+    // 6. emitFoliageSites ignores unknown leafKind and handles null bounds + sparse sites cleanly.
+    const folB = new MeshBuilder(64, 128);
+    const sampleSite = {
+      pos: v3(0, 2, 0),
+      dir: v3(0, 1, 0),
+      upHint: v3(0, 1, 0),
+      radius: 0.5,
+      sway: 0.3,
+      groupId: 0,
+      archDrop: 0.1,
+      flattenY: 0.7,
+      widthScale: 1,
+    };
+    emitFoliageSites(
+      folB,
+      'unknown' as unknown as 'card',
+      [sampleSite],
+      new Pcg32(seedFromName('bad-leaf')),
+      { minY: 0, maxY: 5, maxR: 5 },
+      false,
+    );
+    expect(folB.vCount).toBe(0);
+
+    emitFoliageSites(
+      folB,
+      'card',
+      [undefined as unknown as typeof sampleSite, sampleSite],
+      new Pcg32(seedFromName('sparse-leaf')),
+      null as unknown as { minY: number; maxY: number; maxR: number },
+      false,
+    );
+    expect(folB.vCount).toBe(6);
   });
 });
