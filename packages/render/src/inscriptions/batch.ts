@@ -83,9 +83,29 @@ function buildBasis(
     rtz = 0;
   }
 
+  // Guaranteed unit fallback strictly orthogonal to `normal` if `tangentIn` is collinear or degenerate.
+  const fbRawX = Math.abs(ny) > 0.9 ? 1 : 0;
+  const fbRawY = Math.abs(ny) > 0.9 ? 0 : 1;
+  const fbDot = fbRawX * nx + fbRawY * ny;
+  const [ftx, fty, ftz] = normalize3(
+    fbRawX - fbDot * nx,
+    fbRawY - fbDot * ny,
+    -fbDot * nz,
+    1,
+    0,
+    0,
+  );
+
   // Gram-Schmidt orthogonalize tangent against normal.
   const dotTN = rtx * nx + rty * ny + rtz * nz;
-  const [tx, ty, tz] = normalize3(rtx - dotTN * nx, rty - dotTN * ny, rtz - dotTN * nz, 0, 1, 0);
+  const [tx, ty, tz] = normalize3(
+    rtx - dotTN * nx,
+    rty - dotTN * ny,
+    rtz - dotTN * nz,
+    ftx,
+    fty,
+    ftz,
+  );
 
   // Right-handed bitangent (`+v` up on plaque) = cross(normal, tangent).
   let bx = ny * tz - nz * ty;

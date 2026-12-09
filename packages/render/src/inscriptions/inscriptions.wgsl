@@ -103,7 +103,14 @@ fn hash21(p: vec2<f32>) -> f32 {
 @fragment
 fn fs(in: VsOut) -> @location(0) vec4<f32> {
   let dims = vec2<i32>(textureDimensions(depthTex, 0));
-  let pix = clamp(vec2<i32>(in.clipPos.xy), vec2<i32>(0, 0), dims - vec2<i32>(1, 1));
+  if (dims.x <= 0 || dims.y <= 0) {
+    discard;
+  }
+  let pix = clamp(
+    vec2<i32>(in.clipPos.xy),
+    vec2<i32>(0, 0),
+    max(dims - vec2<i32>(1, 1), vec2<i32>(0, 0)),
+  );
   let depth = textureLoad(depthTex, pix, 0);
   if (depth <= 0.0) {
     discard;
@@ -159,17 +166,29 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
   var surfN = d.normalPackedGlyphs.xyz;
   if (passParams.info.x > 0.5) {
     let nrDims = vec2<i32>(textureDimensions(normalRoughTex, 0));
-    let nrPix = clamp(pix, vec2<i32>(0, 0), nrDims - vec2<i32>(1, 1));
-    let nr = textureLoad(normalRoughTex, nrPix, 0);
-    if (nr.w > 0.001 || nr.z > 0.001) {
-      surfN = octDecode(nr.xy);
+    if (nrDims.x > 0 && nrDims.y > 0) {
+      let nrPix = clamp(
+        pix,
+        vec2<i32>(0, 0),
+        max(nrDims - vec2<i32>(1, 1), vec2<i32>(0, 0)),
+      );
+      let nr = textureLoad(normalRoughTex, nrPix, 0);
+      if (nr.w > 0.001 || nr.z > 0.001) {
+        surfN = octDecode(nr.xy);
+      }
     }
   }
 
   let bevelStrength = (1.0 - d.glyphMeta.z * 0.55) * 4.5;
   let gradT = (sdf - sdfR) * bevelStrength;
   let gradB = (sdfB - sdf) * bevelStrength;
-  let chiselN = normalize(surfN + d.tangentDepth.xyz * gradT + d.bitangentHalfHeight.xyz * gradB);
+  let chiselRaw = surfN + d.tangentDepth.xyz * gradT + d.bitangentHalfHeight.xyz * gradB;
+  let chiselLen2 = dot(chiselRaw, chiselRaw);
+  let chiselN = select(
+    d.normalPackedGlyphs.xyz,
+    chiselRaw * inverseSqrt(max(chiselLen2, 1e-8)),
+    chiselLen2 > 1e-8,
+  );
 
   let grooveMask = smoothstep(0.46, 0.56, sdf);
   let bevelRing = smoothstep(0.32, 0.50, sdf) * (1.0 - grooveMask * 0.65);
@@ -182,7 +201,12 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
     discard;
   }
 
-  let L = normalize(frame.sunDir.xyz);
+  let sunLen2 = dot(frame.sunDir.xyz, frame.sunDir.xyz);
+  let L = select(
+    vec3<f32>(0.0, 0.0, 1.0),
+    frame.sunDir.xyz * inverseSqrt(max(sunLen2, 1e-8)),
+    sunLen2 > 1e-8,
+  );
   let sunVis = clamp(frame.sunDir.w * in.ringLight.x, 0.0, 1.0);
   let ndl = max(dot(chiselN, L), 0.0);
   let irr = frame.sunColor.rgb * (ndl * 1.65 * sunVis) + frame.sunColor.rgb * (0.24 * in.ringLight.y);
