@@ -8,6 +8,14 @@ const LUMA_WEIGHTS: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
 const MAX_FP16: vec3<f32> = vec3<f32>(65504.0);
 
 override GAMMA_ENCODE: bool = true;
+override TM_USE_SPEC: bool = false;
+override TM_DIRECT_LOAD: bool = true;
+override TM_HAS_BLOOM: bool = true;
+override TM_HAS_GRAIN: bool = true;
+override TM_HAS_GAMMA: bool = false;
+override TM_HAS_LIFT_GAIN: bool = false;
+override TM_HAS_VIGNETTE: bool = true;
+override TM_CHECK_ART_DIAL: bool = false;
 
 struct TonemapParams {
   // x: bloomMix (0..1), y: manualExposure, z: compensationStops, w: autoExposureEnabled (> 0.5)
@@ -148,7 +156,7 @@ fn linearToSrgb(c: vec3<f32>) -> vec3<f32> {
 @fragment
 fn fsTonemap(in: VertexOut) -> @location(0) vec4<f32> {
   var hdrRaw = vec3<f32>(0.0);
-  if (params.reserved.z > 0.5) {
+  if ((TM_USE_SPEC && TM_DIRECT_LOAD) || (!TM_USE_SPEC && params.reserved.z > 0.5)) {
     if (in.sceneMaxLift.w > 0) {
       let loadCoord = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), in.sceneMaxLift.xy);
       hdrRaw = textureLoad(sceneTex, loadCoord, 0).rgb;
@@ -159,7 +167,7 @@ fn fsTonemap(in: VertexOut) -> @location(0) vec4<f32> {
   let hdr = max(hdrRaw, vec3<f32>(0.0));
   let bloomMix = in.expWbBloom.w;
   var c = hdr;
-  if (bloomMix > 0.0) {
+  if (select(bloomMix > 0.0, TM_HAS_BLOOM && (!TM_CHECK_ART_DIAL || bloomMix > 0.0), TM_USE_SPEC)) {
     let bloom = max(textureSampleLevel(bloomTex, linSampler, in.uv, 0.0).rgb, vec3<f32>(0.0));
     c = mix(hdr, bloom, bloomMix);
   }
@@ -174,10 +182,10 @@ fn fsTonemap(in: VertexOut) -> @location(0) vec4<f32> {
   c = acesFitted(c);
 
   // Display-linear lift / gamma / gain grade (identity bypass when lift=0 and gain=1).
-  if (in.sceneMaxLift.z > 0) {
+  if ((TM_USE_SPEC && TM_HAS_LIFT_GAIN) || (!TM_USE_SPEC && in.sceneMaxLift.z > 0)) {
     c = clamp(fma(c, in.gainMinusLift.xyz, params.liftGrain.xyz), vec3<f32>(0.0), vec3<f32>(1.0));
   }
-  if (in.invGammaFlags.w > 0.5) {
+  if ((TM_USE_SPEC && TM_HAS_GAMMA) || (!TM_USE_SPEC && in.invGammaFlags.w > 0.5)) {
     c = select(
       vec3<f32>(0.0),
       pow(max(c, vec3<f32>(1e-7)), in.invGammaFlags.xyz),
@@ -188,15 +196,17 @@ fn fsTonemap(in: VertexOut) -> @location(0) vec4<f32> {
   // Saturation and vignette (also carries comfort vignette when boosted per design 30).
   let lumaOut = dot(c, LUMA_WEIGHTS);
   c = max(mix(vec3<f32>(lumaOut), c, in.highlightGradeSat.w), vec3<f32>(0.0));
-  let q = in.uv - vec2<f32>(0.5);
-  c *= clamp(1.0 - dot(q, q) * params.whiteBalanceVignette.w, 0.0, 1.0);
+  if (!TM_USE_SPEC || TM_HAS_VIGNETTE) {
+    let q = in.uv - vec2<f32>(0.5);
+    c *= clamp(1.0 - dot(q, q) * params.whiteBalanceVignette.w, 0.0, 1.0);
+  }
 
   if (GAMMA_ENCODE) {
     c = linearToSrgb(c);
   }
 
   let grainAmp = in.shadowGradeGrain.w;
-  if (grainAmp > 0.0) {
+  if (select(grainAmp > 0.0, TM_HAS_GRAIN && (!TM_CHECK_ART_DIAL || grainAmp > 0.0), TM_USE_SPEC)) {
     let n = (grainHash(in.pos.xy + vec2<f32>(params.gammaSeed.w)) - 0.5) * grainAmp;
     if (GAMMA_ENCODE) {
       c = clamp(c + n, vec3<f32>(0.0), vec3<f32>(1.0));

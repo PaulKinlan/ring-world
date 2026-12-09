@@ -7,6 +7,14 @@
 // `csUp` reads the matching downsample mip via `textureLoad` and mixes the 8-tap blurred coarser
 // mip by `w = k / (k + 1)` so every octave carries an equal 1 / BLOOM_LEVELS energy share.
 
+// Baseline uses `f32`; `buildBloomWgsl(true)` swaps `bf16`/`bvec3` to `f16` when `shader-f16` is supported.
+alias bf16 = f32;
+alias bvec3 = vec3<f32>;
+
+override BL_USE_SPEC: bool = false;
+override BL_QUARTER_BOX: bool = true;
+override BL_HAS_FIREFLY: bool = true;
+
 const LUMA_WEIGHTS: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
 const MAX_FP16: vec3<f32> = vec3<f32>(65504.0);
 
@@ -24,12 +32,12 @@ struct BloomStepParams {
 
 @group(0) @binding(4) var baseTex: texture_2d<f32>;
 
-fn sanitizeHdr(c: vec3<f32>) -> vec3<f32> {
-  return min(max(c, vec3<f32>(0.0)), MAX_FP16);
+fn sanitizeHdr(c: vec3<f32>) -> bvec3 {
+  return bvec3(min(max(c, vec3<f32>(0.0)), MAX_FP16));
 }
 
-fn karisWeightScaled(c: vec3<f32>, baseWeight: f32, lumaScaled: vec3<f32>) -> f32 {
-  return baseWeight / (1.0 + dot(c, lumaScaled));
+fn karisWeightScaled(c: bvec3, baseWeight: f32, lumaScaled: vec3<f32>) -> f32 {
+  return baseWeight / (1.0 + dot(vec3<f32>(c), lumaScaled));
 }
 
 @compute @workgroup_size(8, 8, 1)
@@ -43,75 +51,76 @@ fn csDownFirst(@builtin(global_invocation_id) gid: vec3<u32>) {
   let uv = (vec2<f32>(gid.xy) + vec2<f32>(0.5)) * params.texelAndInvDst.zw;
   let t = params.texelAndInvDst.xy;
   let k = params.dimsAndWeights.z;
-  let isQuarterBox = params.dimsAndWeights.w > 0.5;
+  let isQuarterBox = select(params.dimsAndWeights.w > 0.5, BL_QUARTER_BOX, BL_USE_SPEC);
+  let hasFirefly = select(k > 0.0, BL_HAS_FIREFLY, BL_USE_SPEC);
   var outCol: vec3<f32>;
   if (isQuarterBox) {
     // 4 disjoint bilinear taps at (+/-1, +/-1) source texels cover all 16 texels of the 4x4 cell
     // with equal weight, cutting level-0 pixels and srcTex fetches ~4-5x on >=512px inputs.
-    if (k > 0.0) {
+    if (hasFirefly) {
       let lk = LUMA_WEIGHTS * k;
       let s1 = sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(-t.x, -t.y), 0.0).rgb);
       var sumW = karisWeightScaled(s1, 1.0, lk);
-      var sumCol = s1 * sumW;
+      var sumCol = vec3<f32>(s1) * sumW;
 
       let s2 = sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x, -t.y), 0.0).rgb);
       let w2 = karisWeightScaled(s2, 1.0, lk);
-      sumCol += s2 * w2;
+      sumCol += vec3<f32>(s2) * w2;
       sumW += w2;
 
       let s3 = sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(-t.x, t.y), 0.0).rgb);
       let w3 = karisWeightScaled(s3, 1.0, lk);
-      sumCol += s3 * w3;
+      sumCol += vec3<f32>(s3) * w3;
       sumW += w3;
 
       let s4 = sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x, t.y), 0.0).rgb);
       let w4 = karisWeightScaled(s4, 1.0, lk);
-      sumCol += s4 * w4;
+      sumCol += vec3<f32>(s4) * w4;
       sumW += w4;
 
       outCol = sumCol * (1.0 / max(sumW, 1e-6));
     } else {
-      var acc = sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(-t.x, -t.y), 0.0).rgb);
-      acc += sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x, -t.y), 0.0).rgb);
-      acc += sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(-t.x, t.y), 0.0).rgb);
-      acc += sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x, t.y), 0.0).rgb);
-      outCol = acc * 0.25;
+      var acc = sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(-t.x, -t.y), 0.0).rgb) * bf16(0.25);
+      acc += sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x, -t.y), 0.0).rgb) * bf16(0.25);
+      acc += sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(-t.x, t.y), 0.0).rgb) * bf16(0.25);
+      acc += sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x, t.y), 0.0).rgb) * bf16(0.25);
+      outCol = vec3<f32>(acc);
     }
-  } else if (k > 0.0) {
+  } else if (hasFirefly) {
     // Accumulate sequentially so only one HDR sample stays live in registers on Apple Metal 3.
     let lk = LUMA_WEIGHTS * k;
     let s0 = sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv, 0.0).rgb);
     var sumW = karisWeightScaled(s0, 4.0, lk);
-    var sumCol = s0 * sumW;
+    var sumCol = vec3<f32>(s0) * sumW;
 
     let s1 = sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(-t.x, -t.y), 0.0).rgb);
     let w1 = karisWeightScaled(s1, 1.0, lk);
-    sumCol += s1 * w1;
+    sumCol += vec3<f32>(s1) * w1;
     sumW += w1;
 
     let s2 = sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x, -t.y), 0.0).rgb);
     let w2 = karisWeightScaled(s2, 1.0, lk);
-    sumCol += s2 * w2;
+    sumCol += vec3<f32>(s2) * w2;
     sumW += w2;
 
     let s3 = sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(-t.x, t.y), 0.0).rgb);
     let w3 = karisWeightScaled(s3, 1.0, lk);
-    sumCol += s3 * w3;
+    sumCol += vec3<f32>(s3) * w3;
     sumW += w3;
 
     let s4 = sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x, t.y), 0.0).rgb);
     let w4 = karisWeightScaled(s4, 1.0, lk);
-    sumCol += s4 * w4;
+    sumCol += vec3<f32>(s4) * w4;
     sumW += w4;
 
     outCol = sumCol * (1.0 / max(sumW, 1e-6));
   } else {
-    var acc = sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv, 0.0).rgb) * 4.0;
-    acc += sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(-t.x, -t.y), 0.0).rgb);
-    acc += sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x, -t.y), 0.0).rgb);
-    acc += sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(-t.x, t.y), 0.0).rgb);
-    acc += sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x, t.y), 0.0).rgb);
-    outCol = acc * 0.125;
+    var acc = sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv, 0.0).rgb) * bf16(0.5);
+    acc += sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(-t.x, -t.y), 0.0).rgb) * bf16(0.125);
+    acc += sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x, -t.y), 0.0).rgb) * bf16(0.125);
+    acc += sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(-t.x, t.y), 0.0).rgb) * bf16(0.125);
+    acc += sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x, t.y), 0.0).rgb) * bf16(0.125);
+    outCol = vec3<f32>(acc);
   }
   textureStore(dstTex, vec2<i32>(gid.xy), vec4<f32>(outCol, 1.0));
 }
@@ -141,17 +150,17 @@ fn csUp(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
   let uv = (vec2<f32>(gid.xy) + vec2<f32>(0.5)) * params.texelAndInvDst.zw;
   let t = params.texelAndInvDst.xy;
-  // Energy-conserving 4-tap bilinear tent filter accumulated in-place to minimize live registers.
-  var blurred = textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(-t.x, -t.y), 0.0).rgb;
-  blurred += textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x, -t.y), 0.0).rgb;
-  blurred += textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(-t.x, t.y), 0.0).rgb;
-  blurred += textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x, t.y), 0.0).rgb;
+  // Energy-conserving 4-tap bilinear tent filter pre-scaled by 0.25 so f16 registers never saturate > 65504.
+  var blurred = bvec3(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(-t.x, -t.y), 0.0).rgb) * bf16(0.25);
+  blurred += bvec3(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x, -t.y), 0.0).rgb) * bf16(0.25);
+  blurred += bvec3(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(-t.x, t.y), 0.0).rgb) * bf16(0.25);
+  blurred += bvec3(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x, t.y), 0.0).rgb) * bf16(0.25);
   let baseDims = vec2<i32>(textureDimensions(baseTex, 0));
-  var base = vec3<f32>(0.0);
+  var base = bvec3(0.0);
   if (baseDims.x > 0 && baseDims.y > 0) {
     let baseCoord = clamp(vec2<i32>(gid.xy), vec2<i32>(0), baseDims - vec2<i32>(1));
-    base = textureLoad(baseTex, baseCoord, 0).rgb;
+    base = bvec3(textureLoad(baseTex, baseCoord, 0).rgb);
   }
-  let outCol = mix(base, blurred * 0.25, params.dimsAndWeights.w);
-  textureStore(dstTex, vec2<i32>(gid.xy), vec4<f32>(outCol, 1.0));
+  let outCol = mix(base, blurred, bf16(params.dimsAndWeights.w));
+  textureStore(dstTex, vec2<i32>(gid.xy), vec4<f32>(vec3<f32>(outCol), 1.0));
 }
