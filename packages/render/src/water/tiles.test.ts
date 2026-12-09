@@ -127,7 +127,8 @@ describe('packWaterTileData', () => {
       expect(Number.isFinite(packed.surfaceBed[i])).toBe(true);
     }
 
-    expect(waterCacheCapacity('high', Number.NaN)).toBe(192);
+    expect(waterCacheCapacity('high', Number.NaN)).toBe(256);
+    expect(waterCacheCapacity('high', 192)).toBe(192);
     expect(waterCacheCapacity('low', 12.9)).toBe(12);
 
     vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 4, COPY_DST: 8 });

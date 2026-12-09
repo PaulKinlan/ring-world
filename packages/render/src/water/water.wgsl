@@ -185,8 +185,11 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let bedM = sb.y;
   let depthM = surfaceM - bedM;
   let cov = metaSample.r;
-  // Collapse completely dry non-apron vertices immediately before Gerstner/cylinder math.
-  if (cov <= 0.0 && depthM < -12.0) {
+  let kindId = u32(round(metaSample.g * 255.0));
+  // Collapse far-dry non-apron vertices (kind == 0) immediately before Gerstner/cylinder math.
+  // Keep 1-ring shoreline bank aprons (cov == 0, kind > 0) even on steep cliffs/fjords where
+  // depthM < -12 m so shoreline triangles never collapse into rectangular stair-steps (#1049).
+  if (cov <= 0.0 && kindId == 0u) {
     var dryOut: VOut;
     dryOut.pos = vec4<f32>(0.0, 0.0, -1.0, 1.0);
     return dryOut;
@@ -196,7 +199,6 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let edgeM = tile.originEdgeLayer.z;
   let worldCoord = tile.detailOrigin.xy + normPos * edgeM;
   let flow = sb.zw;
-  let kindId = u32(round(metaSample.g * 255.0));
 
   let baseDs = (tile.originEdgeLayer.x + normPos.x * edgeM) - frame.originToCamera.x;
   let baseDu = (tile.originEdgeLayer.y + normPos.y * edgeM) - frame.originToCamera.y;
@@ -279,70 +281,129 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   return out;
 }
 
+// Two-octave mipmapped distant ocean-swell gradient & foam noise (#1049).
+// Uses exact integer harmonics over the 4096 m periodic detail domain (4/4096 and 45-deg 1/4096)
+// so swells tile seamlessly across ts0 = 0 and remain legible from 60 m out to farFadeEndM
+// without shimmering or moire.
+fn evaluateMacroSwell(
+  worldCoord: vec2<f32>,
+  effFlow: vec2<f32>,
+  timeS: f32,
+  distM: f32,
+) -> vec3<f32> {
+  let driftA = effFlow * (timeS * 1.15);
+  let uvA = (worldCoord - driftA) * (4.0 * WATER_INV_DETAIL_PERIOD);
+  let mipA = clamp(log2(max(1.0, distM * 0.0022)), 0.0, 4.5);
+  let tA = textureSampleLevel(rippleTex, rippleSampler, uvA, mipA);
+  let gA = (tA.gb * 255.0 - 128.0) * (1.0 / 63.0);
+
+  let rotCoord = vec2<f32>(worldCoord.x - worldCoord.y, worldCoord.x + worldCoord.y);
+  let rotDrift = vec2<f32>(effFlow.x - effFlow.y, effFlow.x + effFlow.y) * (timeS * 0.65);
+  let uvB = (rotCoord - rotDrift) * WATER_INV_DETAIL_PERIOD;
+  let mipB = clamp(log2(max(1.0, distM * 0.0008)), 0.0, 4.0);
+  let tB = textureSampleLevel(rippleTex, rippleSampler, uvB, mipB);
+  let gB = (tB.gb * 255.0 - 128.0) * (1.0 / 63.0);
+  let grB = vec2<f32>(gB.x + gB.y, -gB.x + gB.y) * 0.70710678;
+
+  return vec3<f32>(tA.r * 0.55 + tB.r * 0.45, gA * 0.58 + grB * 0.42);
+}
+
 fn evaluateSurfaceDetail(in: VOut, distM: f32) -> vec4<f32> {
   // Returns (normal.x, normal.y, normal.z, foamNoise01) in camera-relative local frame.
-  if (distM >= 110.0) {
-    return vec4<f32>(in.worldNormal, 0.5);
-  }
-  let distFade = 1.0 - smoothstep(28.0, 110.0, distM);
   let flow = in.flowDepthCov.xy;
   let speed = in.worldCoordInfo.z;
   let worldCoord = in.worldCoordInfo.xy;
   let timeS = water.emissiveAndTime.w;
-  let isHero = water.tuning.z > 0.5;
   let windVel = frame.wind.xy * 0.12 + vec2<f32>(0.22, 0.14);
   let effFlow = select(windVel, flow, speed > 0.05);
-  let cycleS = max(0.5, water.flowAndDepth.x);
-  let strengthM = water.flowAndDepth.y;
-  let mip = clamp(log2(max(1.0, distM * 0.04)), 0.0, 6.0);
 
-  var rSample: vec3<f32>;
-  // Two-phase flow-map crossfading prevents UV shear on flowing rivers; uniform wind drift
-  // over calm lakes/seas scrolls cleanly with a single ripple pair (-60% ripple texture fetches).
-  if (isHero && distM < 75.0 && speed > 0.05) {
-    let jitter = textureSampleLevel(rippleTex, rippleSampler, worldCoord * (1.0 / 512.0), mip).a * 0.35;
-    let t = timeS / cycleS + jitter;
-    let p0 = fract(t);
-    let p1 = fract(t + 0.5);
-    let w0 = 1.0 - abs(2.0 * p0 - 1.0);
-    let w1 = 1.0 - w0;
-    let d0 = (p0 - 0.5) * strengthM;
-    let d1 = (p1 - 0.5) * strengthM;
-    let s0 = rippleFieldGradMip(worldCoord - effFlow * d0, mip);
-    let s1 = rippleFieldGradMip(worldCoord - effFlow * d1, mip);
-    rSample = s0 * w0 + s1 * w1;
-  } else if (isHero && distM < 48.0) {
-    let offset = effFlow * (timeS * 0.28);
-    rSample = rippleFieldGradMip(worldCoord - offset, mip);
-  } else {
-    let offset = effFlow * (timeS * 0.28);
-    rSample = rippleFieldGrad1Mip(worldCoord - offset, mip);
+  var nXY = in.worldNormal.xy;
+  var foamNoise: f32 = 0.5;
+  var hasMicro = false;
+
+  if (distM < 110.0) {
+    let distFade = 1.0 - smoothstep(28.0, 110.0, distM);
+    let isHero = water.tuning.z > 0.5;
+    let cycleS = max(0.5, water.flowAndDepth.x);
+    let strengthM = water.flowAndDepth.y;
+    let mip = clamp(log2(max(1.0, distM * 0.04)), 0.0, 6.0);
+
+    var rSample: vec3<f32>;
+    // Two-phase flow-map crossfading prevents UV shear on flowing rivers; uniform wind drift
+    // over calm lakes/seas scrolls cleanly with a single ripple pair (-60% ripple texture fetches).
+    if (isHero && distM < 75.0 && speed > 0.05) {
+      let jitter = textureSampleLevel(rippleTex, rippleSampler, worldCoord * (1.0 / 512.0), mip).a * 0.35;
+      let t = timeS / cycleS + jitter;
+      let p0 = fract(t);
+      let p1 = fract(t + 0.5);
+      let w0 = 1.0 - abs(2.0 * p0 - 1.0);
+      let w1 = 1.0 - w0;
+      let d0 = (p0 - 0.5) * strengthM;
+      let d1 = (p1 - 0.5) * strengthM;
+      let s0 = rippleFieldGradMip(worldCoord - effFlow * d0, mip);
+      let s1 = rippleFieldGradMip(worldCoord - effFlow * d1, mip);
+      rSample = s0 * w0 + s1 * w1;
+    } else if (isHero && distM < 48.0) {
+      let offset = effFlow * (timeS * 0.28);
+      rSample = rippleFieldGradMip(worldCoord - offset, mip);
+    } else {
+      let offset = effFlow * (timeS * 0.28);
+      rSample = rippleFieldGrad1Mip(worldCoord - offset, mip);
+    }
+
+    let bumpAmp = in.camRelAndAct.w * 0.24 * distFade;
+    nXY -= rSample.yz * bumpAmp;
+    foamNoise = rSample.x;
+    hasMicro = true;
   }
 
-  let bumpAmp = in.camRelAndAct.w * 0.24 * distFade;
-  let worldN = normalize(vec3<f32>(
-    in.worldNormal.x - rSample.y * bumpAmp,
-    in.worldNormal.y - rSample.z * bumpAmp,
-    in.worldNormal.z,
-  ));
-  return vec4<f32>(worldN, rSample.x);
+  // Blend into seamless 4096 m-periodic macro ocean swells beyond 55 m so mid/far bays and
+  // open sea keep living wave normals, sky reflections, and broken surf foam (#1049).
+  if (distM > 55.0) {
+    let macroFade = smoothstep(55.0, 150.0, distM);
+    let macroSwell = evaluateMacroSwell(worldCoord, effFlow, timeS, distM);
+    let kindScale = waveKindScaleW(u32(round(in.worldCoordInfo.w)));
+    let depthMask = 0.25 + 0.75 * smoothstep(0.0, 4.0, max(in.flowDepthCov.z, 0.0));
+    let farCalm = 1.0 - 0.35 * smoothstep(2200.0, 4800.0, distM);
+    let macroAmp = in.camRelAndAct.w * (0.08 + 0.20 * kindScale) * depthMask * macroFade * farCalm;
+    nXY -= macroSwell.yz * macroAmp;
+    foamNoise = select(macroSwell.x, mix(foamNoise, macroSwell.x, macroFade), hasMicro);
+  }
+
+  let worldN = normalize(vec3<f32>(nXY.x, nXY.y, in.worldNormal.z));
+  return vec4<f32>(worldN, foamNoise);
 }
 
 // Lightweight normal evaluator for `fsPrepass` (#794): `waterSurface` stores octahedral
-// normals for ReflectionsPass / SSR and does not consume `foamNoise`. Beyond 90 m the
-// interpolated Gerstner macro normal suffices; within 90 m a single-phase ripple gradient
-// matches the animated flow direction without two-phase periodicNoiseW + double ripple fetches.
+// normals for ReflectionsPass / SSR and does not consume `foamNoise`. Within 90 m a
+// single-phase ripple gradient matches the animated flow direction; beyond 90 m a single
+// mipmapped macro swell fetch keeps distant reflections broken across ocean swells (#1049).
 fn evaluatePrepassWaterNormal(in: VOut, distSq: f32) -> vec3<f32> {
-  if (distSq >= 8100.0) {
-    return normalize(in.worldNormal);
-  }
-  let distFade = 1.0 - smoothstep(24.0, 90.0, sqrt(distSq));
   let flow = in.flowDepthCov.xy;
   let speed = in.worldCoordInfo.z;
+  let worldCoord = in.worldCoordInfo.xy;
   let timeS = water.emissiveAndTime.w;
   let windVel = frame.wind.xy * 0.12 + vec2<f32>(0.22, 0.14);
   let effFlow = select(windVel, flow, speed > 0.05);
-  let rSample = rippleFieldGrad(in.worldCoordInfo.xy - effFlow * (timeS * 0.28));
+  let distM = sqrt(distSq);
+  if (distSq >= 8100.0) {
+    let rotCoord = vec2<f32>(worldCoord.x - worldCoord.y, worldCoord.x + worldCoord.y);
+    let rotDrift = vec2<f32>(effFlow.x - effFlow.y, effFlow.x + effFlow.y) * (timeS * 0.65);
+    let uvB = (rotCoord - rotDrift) * WATER_INV_DETAIL_PERIOD;
+    let mipB = clamp(log2(max(1.0, distM * 0.0012)), 0.0, 4.0);
+    let tB = textureSampleLevel(rippleTex, rippleSampler, uvB, mipB);
+    let gB = (tB.gb * 255.0 - 128.0) * (1.0 / 63.0);
+    let grB = vec2<f32>(gB.x + gB.y, -gB.x + gB.y) * 0.70710678;
+    let kindScale = waveKindScaleW(u32(round(in.worldCoordInfo.w)));
+    let macroAmp = in.camRelAndAct.w * (0.08 + 0.16 * kindScale);
+    return normalize(vec3<f32>(
+      in.worldNormal.x - grB.x * macroAmp,
+      in.worldNormal.y - grB.y * macroAmp,
+      in.worldNormal.z,
+    ));
+  }
+  let distFade = 1.0 - smoothstep(24.0, 90.0, distM);
+  let rSample = rippleFieldGrad(worldCoord - effFlow * (timeS * 0.28));
   let bumpAmp = in.camRelAndAct.w * 0.24 * distFade;
   return normalize(vec3<f32>(
     in.worldNormal.x - rSample.y * bumpAmp,
@@ -470,11 +531,24 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let dropMask = in.foamInfo.y;
   let crestMask = in.foamInfo.z;
   let rapidsBoost = in.foamInfo.w;
+  let kindIdFs = u32(round(in.worldCoordInfo.w));
+  // Scale open-sea surf band gently with viewing distance so distant island coasts keep readable
+  // broken white surf lace without ringing calm inland lakes or narrow river banks (#1049).
+  let shoreMaxDepth = select(
+    0.72,
+    clamp(0.72 + max(0.0, distM - 180.0) * 0.0009, 0.72, 1.85),
+    kindIdFs == 1u,
+  );
   var foam: f32 = 0.0;
-  if (depthM < 0.72) {
-    let shoreBand = 1.0 - smoothstep(0.04, 0.72, depthM);
+  if (depthM < shoreMaxDepth) {
+    let shoreBand = 1.0 - smoothstep(0.04, shoreMaxDepth, depthM);
     let shorePulse = 0.08 * sin(water.emissiveAndTime.w * 2.2 - depthM * 7.0);
-    foam = shoreBand * smoothstep(0.24, 0.72, foamNoise + shoreBand * 0.46 + shorePulse);
+    let farFoamFade = select(1.0, 1.0 - 0.35 * smoothstep(240.0, 2200.0, distM), kindIdFs == 1u);
+    let foamLo = select(0.24, mix(0.24, 0.36, smoothstep(120.0, 600.0, distM)), kindIdFs == 1u);
+    foam =
+      shoreBand *
+      smoothstep(foamLo, 0.78, foamNoise + shoreBand * 0.44 + shorePulse) *
+      farFoamFade;
   }
   if (speedMask > 0.001 || rapidsBoost > 0.001 || dropMask > 0.001 || crestMask > 0.001) {
     var dynamicFoam: f32 = 0.0;
@@ -508,12 +582,17 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       reflCol = sampleReflectionProbe(R, baseRough);
     }
 
-    // Crisp GGX direct star glint.
+    // Crisp GGX direct star glint with distance-filtered roughness broadening across swells (#1049).
     var spec = vec3<f32>(0.0);
     if (ndotl > 1e-4 && sunVis > 1e-4) {
       let H = normalize(L + V);
       let ndoth = max(dot(N, H), 0.0);
-      let alpha = max(0.008, baseRough * baseRough);
+      let specRough = clamp(
+        baseRough + 0.065 * smoothstep(90.0, 2400.0, distM) * in.camRelAndAct.w,
+        baseRough,
+        0.24,
+      );
+      let alpha = max(0.008, specRough * specRough);
       let a2 = alpha * alpha;
       let denom = ndoth * ndoth * (a2 - 1.0) + 1.0;
       let D = a2 / (3.14159265 * denom * denom);
@@ -535,8 +614,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let baseEdgeWidth = select(0.28, 0.08, isHero && hasSceneCopy);
   let edgeWidth = max(baseEdgeWidth, distM * 0.0018);
   var shoreAlpha = 1.0;
-  if (depthM < edgeWidth || cov < 0.22) {
-    shoreAlpha = smoothstep(0.0, edgeWidth, depthM) * smoothstep(0.01, 0.22, cov);
+  if (depthM < edgeWidth || cov < 0.12) {
+    shoreAlpha = smoothstep(0.0, edgeWidth, depthM) * smoothstep(0.005, 0.12, cov);
   }
   let opaqueBlend = select(max(shoreAlpha * (1.0 - transmittance.g * 0.48), max(fresnel, foam)), shoreAlpha, isHero && hasSceneCopy);
   return vec4<f32>(color, clamp(opaqueBlend * farFade, 0.0, 1.0));
