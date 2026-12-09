@@ -1018,6 +1018,7 @@ export class TerrainPass implements RenderPass {
     t0: number,
   ): boolean {
     this.#frame++;
+    cache.flushRetired(ctx.encoder);
 
     // React to quality changes without reallocating unless texture-array capacity changed.
     if (ctx.quality !== this.#quality) {
