@@ -237,6 +237,7 @@ describe('GroundCoverPass (WebGPU)', () => {
     );
     const waterShot = (await captureFrame(waterH.r)).rgba;
     expect(await waterH.groundCover.readClumpCount()).toBe(0);
+    expect(await waterH.groundCover.readRockCount()).toBe(0);
 
     const bareWater = createHarness('low', false);
     await bareWater.r.start();
@@ -572,6 +573,78 @@ describe('GroundCoverPass (WebGPU)', () => {
     }
     expect(nonBlack).toBeGreaterThan(1000);
     expect(diffPixels(m1, hifi)).toBeLessThanOrEqual(4);
+  }, 90_000);
+
+  it('scatters grounded procedural rocks & boulders on rock/grass slopes and matches PrepassPass depthCompare equal (#1059)', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const ring = debugRing();
+    const rk = computeRingKey(ring);
+    const dayS = timeForDayFraction(ring, 1 * 64 + 32, 0.5);
+
+    // 5x5 rock tiles (materialId = 3 = rock, where meadow grass does not dominate) at h = 45 m.
+    const rockTiles: TileData[] = [];
+    for (let tu = -2; tu <= 2; tu++) {
+      for (let ts = 0; ts <= 4; ts++) {
+        rockTiles.push(makeFlatTile(rk, { level: 0, ts, tu }, 45, 3, 0.12));
+      }
+    }
+
+    const bare = createHarness('high', false);
+    await bare.r.start();
+    bare.r.setRing(ring);
+    await waitFor(() => bare.r.stats.passes.includes('terrain'));
+    for (const tile of rockTiles) bare.terrain.preloadTile(tile);
+    bare.view.set(
+      { ts0: 2, s: 32, u: 32, h: 52.0, yaw: 0.15, pitch: -0.35, fovRad: 1.2, timeS: dayS },
+      true,
+    );
+    const bareRockShot = (await captureFrame(bare.r)).rgba;
+
+    const withRocks = createHarness('high', true);
+    await withRocks.r.start();
+    withRocks.r.setRing(ring);
+    await waitFor(() => withRocks.r.stats.passes.includes('groundcover'));
+    preloadNeighborhood(withRocks.terrain, withRocks.groundCover, rockTiles);
+    withRocks.view.set(
+      { ts0: 2, s: 32, u: 32, h: 52.0, yaw: 0.15, pitch: -0.35, fovRad: 1.2, timeS: dayS },
+      true,
+    );
+    const rocksShot = (await captureFrame(withRocks.r)).rgba;
+    const rockCount = await withRocks.groundCover.readRockCount();
+    console.log(`[groundcover-rocks] high rocky slope rockCount=${rockCount}`);
+    expect(rockCount).toBeGreaterThan(20);
+    expect(diffPixels(bareRockShot, rocksShot)).toBeGreaterThan(40);
+    expect(withRocks.fatalErrors).toEqual([]);
+
+    // Prepass + depthCompare: 'equal' parity for procedural rock pipelines.
+    const viewHifi = new FakeView();
+    const terrainHifi = new TerrainPass({ initialQuality: 'high', detail: false });
+    const coverHifi = new GroundCoverPass({ initialQuality: 'high' });
+    const rHifi = new Renderer({
+      size: { width: W, height: H },
+      flags: new Set([HIFI_FLAG, groundCoverFlag]),
+      quality: 'high',
+      passes: [
+        { id: 'terrain', module: { default: () => terrainHifi } },
+        { id: 'groundcover', module: { default: () => coverHifi } },
+        { id: 'prepass', module: { default: () => new PrepassPass() } },
+        { id: 'scene-copy', module: { default: () => new SceneCopyPass() } },
+      ],
+      view: viewHifi,
+      input: null,
+    });
+    rHifi.uniforms.lightFill = skyLightFill;
+    made.push(rHifi);
+    await rHifi.start();
+    rHifi.setRing(ring);
+    await waitFor(() => rHifi.stats.passes.includes('groundcover'));
+    preloadNeighborhood(terrainHifi, coverHifi, rockTiles);
+    viewHifi.set(
+      { ts0: 2, s: 32, u: 32, h: 52.0, yaw: 0.15, pitch: -0.35, fovRad: 1.2, timeS: dayS },
+      true,
+    );
+    const hifiRocksShot = (await captureFrame(rHifi)).rgba;
+    expect(diffPixels(rocksShot, hifiRocksShot)).toBeLessThanOrEqual(4);
   }, 90_000);
 });
 
