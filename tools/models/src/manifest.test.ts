@@ -1,0 +1,268 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { MODEL_LIMITS, MODEL_LOD_COUNT, MODEL_MANIFEST_VERSION } from '@arcward/core';
+import { describe, expect, it } from 'vitest';
+import { parseModelsCliArgs, runModelsCli } from './cli.ts';
+import { decodeModelGlb, encodeModelGlb } from './glb/glb.ts';
+import { bakeMasks } from './glb/masks.ts';
+import { checkModelsDir, DEFAULT_MODEL_PIPELINE_OPS, importModel } from './manifest.ts';
+
+function withTempDir<T>(fn: (dir: string) => Promise<T> | T): Promise<T> {
+  const dir = mkdtempSync(join(tmpdir(), 'arcward-models-cli-'));
+  return Promise.resolve()
+    .then(() => fn(dir))
+    .finally(() => rmSync(dir, { recursive: true, force: true }));
+}
+
+function makeCubeGeneratorCode(): string {
+  return `
+export default function generate() {
+  // Simple closed tetrahedron/box-like mesh (4 verts, 4 tris) with 1 material slot.
+  const positions = new Float32Array([
+    0, 0, 0,
+    1, 0, 0,
+    0, 0, 1,
+    0.33, 1, 0.33,
+  ]);
+  const normals = new Float32Array([
+    0, -1, 0,
+    1, 0, 0,
+    0, 0, 1,
+    0, 1, 0,
+  ]);
+  const uvs = new Float32Array([0, 0, 1, 0, 0, 1, 0.5, 0.5]);
+  const materialIds = new Uint8Array([0, 0, 0, 0]);
+  const indices = new Uint32Array([
+    0, 1, 2,
+    0, 3, 1,
+    1, 3, 2,
+    2, 3, 0,
+  ]);
+  return {
+    mesh: { positions, normals, uvs, materialIds, indices },
+    materials: ['stone'],
+  };
+}
+`;
+}
+
+const REPO_ROOT = resolve(import.meta.dirname, '../../..');
+
+describe('tools-model-import-cli (#1112)', () => {
+  it('parses import/check CLI flags including --export and typed --arg', () => {
+    const parsed = parseModelsCliArgs([
+      'import',
+      'tools/models/generate/ruins/index.ts',
+      '--export',
+      'buildRuinPiece',
+      '--arg',
+      'wall',
+      '--arg',
+      '1',
+      '--id',
+      'ruin/wall-1',
+      '--kind',
+      'ruin',
+      '--licence',
+      'Arcward procedural',
+      '--materials',
+      'stone,trim',
+    ]);
+    expect(parsed.subcommand).toBe('import');
+    expect(parsed.exportName).toBe('buildRuinPiece');
+    expect(parsed.generatorArgs).toEqual(['wall', 1]);
+    expect(parsed.id).toBe('ruin/wall-1');
+    expect(parsed.materials).toEqual(['stone', 'trim']);
+  });
+
+  it('imports a generator through real buildLods/bakeMasks/encodeModelGlb, writes SOURCE.md + manifest.json, and passes both CLI check and tools/check', async () => {
+    await withTempDir(async (root) => {
+      const genPath = join(root, 'gen-prop.mjs');
+      const modelsDir = join(root, 'assets', 'models');
+      mkdirSync(modelsDir, { recursive: true });
+      writeFileSync(genPath, makeCubeGeneratorCode());
+
+      const imp = await runModelsCli(
+        [
+          'import',
+          genPath,
+          '--id',
+          'prop/test-marker',
+          '--kind',
+          'prop',
+          '--licence',
+          'CC0-1.0',
+          '--dir',
+          modelsDir,
+        ],
+        root,
+      );
+      expect(imp.code).toBe(0);
+      expect(imp.stderr).toEqual([]);
+      expect(imp.stdout[0]).toContain('imported prop/test-marker');
+
+      const manifestPath = join(modelsDir, 'manifest.json');
+      const sourcePath = join(modelsDir, 'prop', 'test-marker', 'SOURCE.md');
+      expect(existsSync(manifestPath)).toBe(true);
+      expect(existsSync(sourcePath)).toBe(true);
+
+      const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+      expect(manifest.version).toBe(MODEL_MANIFEST_VERSION);
+      expect(manifest.models).toHaveLength(1);
+      expect(manifest.models[0].id).toBe('prop/test-marker');
+      expect(manifest.models[0].lods).toHaveLength(MODEL_LOD_COUNT);
+      expect(manifest.models[0].materials).toEqual(['stone']);
+
+      // Re-decoding the written runtime GLB succeeds with valid 3-LOD ranges.
+      const glbBytes = new Uint8Array(readFileSync(join(modelsDir, manifest.models[0].file)));
+      const decoded = decodeModelGlb(glbBytes);
+      expect(decoded.lods).toHaveLength(MODEL_LOD_COUNT);
+
+      // `pnpm models check` passes cleanly.
+      const chk = await runModelsCli(['check', '--dir', modelsDir], root);
+      expect(chk.code).toBe(0);
+
+      // Mutating manifest.json causes `models check` to fail.
+      writeFileSync(manifestPath, '{"version":1,"models":[]}\n');
+      const drift = await runModelsCli(['check', '--dir', modelsDir], root);
+      expect(drift.code).toBe(1);
+      expect(drift.stderr.join('\n')).toContain('manifest.json: out of sync');
+
+      // Removing SOURCE.md fails check per AGENTS.md Rule 5.
+      rmSync(sourcePath);
+      const missingSource = checkModelsDir(modelsDir);
+      expect(missingSource.errors.join('\n')).toContain('missing SOURCE.md');
+    });
+  });
+
+  it('refuses models exceeding triangle or byte limits with both value and limit in the error message', async () => {
+    await withTempDir(async (root) => {
+      const modelsDir = join(root, 'assets', 'models');
+      mkdirSync(modelsDir, { recursive: true });
+
+      // Build a valid runtime GLB with LOD 2 exceeding prop's 250-triangle limit (300 tris).
+      const triCount = 300;
+      const positions = new Float32Array(triCount * 3 * 3);
+      const normals = new Float32Array(triCount * 3 * 3);
+      const uvs = new Float32Array(triCount * 3 * 2);
+      const materialIds = new Uint8Array(triCount * 3);
+      const indices = new Uint32Array(triCount * 3);
+      for (let t = 0; t < triCount; t++) {
+        const b = t * 3;
+        positions[b * 3] = t * 0.01;
+        positions[(b + 1) * 3] = t * 0.01 + 0.005;
+        positions[(b + 2) * 3] = t * 0.01;
+        positions[(b + 2) * 3 + 1] = 0.01;
+        for (let k = 0; k < 3; k++) {
+          normals[(b + k) * 3 + 2] = 1;
+          indices[b + k] = b + k;
+        }
+      }
+      const mesh = { positions, normals, uvs, materialIds, indices };
+      const masks = bakeMasks(mesh);
+      const glb = encodeModelGlb(mesh, masks, {
+        lods: [
+          { firstIndex: 0, indexCount: triCount * 3 },
+          { firstIndex: 0, indexCount: triCount * 3 },
+          { firstIndex: 0, indexCount: triCount * 3 },
+        ],
+      });
+      const overGlbPath = join(root, 'over-prop.glb');
+      writeFileSync(overGlbPath, glb);
+
+      await expect(
+        importModel({
+          sourcePath: overGlbPath,
+          id: 'prop/too-dense',
+          kind: 'prop',
+          licence: 'CC0-1.0',
+          modelsDir,
+          command: 'pnpm models import over-prop.glb',
+          ops: DEFAULT_MODEL_PIPELINE_OPS,
+        }),
+      ).rejects.toThrow(
+        `300 triangles, exceeding limit ${MODEL_LIMITS.prop.maxTrianglesPerLod[2]}`,
+      );
+
+      // File byte limit check: pass an oversized GLB (> 1 MiB).
+      const bigPad = new Uint8Array(MODEL_LIMITS.prop.maxFileBytes + 64);
+      bigPad.set(glb, 0);
+      const bigGlbPath = join(root, 'too-big.glb');
+      writeFileSync(bigGlbPath, bigPad);
+      await expect(
+        importModel({
+          sourcePath: bigGlbPath,
+          id: 'prop/too-big',
+          kind: 'prop',
+          licence: 'CC0-1.0',
+          modelsDir,
+          command: 'pnpm models import too-big.glb',
+          ops: {
+            ...DEFAULT_MODEL_PIPELINE_OPS,
+            decodeModelGlb: () => decodeModelGlb(glb),
+          },
+        }),
+      ).rejects.toThrow(
+        `${bigPad.byteLength} bytes exceeds limit ${MODEL_LIMITS.prop.maxFileBytes} bytes`,
+      );
+    });
+  });
+
+  it('imports real committed personal-ship and ruin-kit generators end-to-end', async () => {
+    await withTempDir(async (root) => {
+      const modelsDir = join(root, 'assets', 'models');
+      mkdirSync(modelsDir, { recursive: true });
+
+      const shipRes = await runModelsCli(
+        [
+          'import',
+          resolve(REPO_ROOT, 'tools/models/generate/personal-ship.ts'),
+          '--id',
+          'craft/personal-ship',
+          '--kind',
+          'craft',
+          '--licence',
+          'Arcward procedural',
+          '--materials',
+          'hull,trim,glass,thruster,underside',
+          '--dir',
+          modelsDir,
+        ],
+        REPO_ROOT,
+      );
+      expect(shipRes.stderr).toEqual([]);
+      expect(shipRes.code).toBe(0);
+
+      const ruinRes = await runModelsCli(
+        [
+          'import',
+          resolve(REPO_ROOT, 'tools/models/generate/ruins/index.ts'),
+          '--export',
+          'buildRuinPiece',
+          '--arg',
+          'plinth',
+          '--arg',
+          '1',
+          '--id',
+          'ruin/plinth-1',
+          '--kind',
+          'ruin',
+          '--licence',
+          'Arcward procedural',
+          '--materials',
+          'structure,panel,inlay,brokenCore',
+          '--dir',
+          modelsDir,
+        ],
+        REPO_ROOT,
+      );
+      expect(ruinRes.stderr).toEqual([]);
+      expect(ruinRes.code).toBe(0);
+
+      const chk = await runModelsCli(['check', '--dir', modelsDir], REPO_ROOT);
+      expect(chk.stderr).toEqual([]);
+      expect(chk.code).toBe(0);
+    });
+  });
+});
