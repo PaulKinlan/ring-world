@@ -15,7 +15,9 @@ function fract32(x: number): number {
 }
 
 function smoothstep32(edge0: number, edge1: number, x: number): number {
-  const t = f32(clamp(f32(f32(x - edge0) / f32(edge1 - edge0)), 0, 1));
+  const span = f32(edge1 - edge0);
+  if (!(span > 0)) return x >= edge1 ? 1 : 0;
+  const t = f32(clamp(f32(f32(x - edge0) / span), 0, 1));
   return f32(f32(t * t) * f32(3 - f32(2 * t)));
 }
 
@@ -45,7 +47,7 @@ export function sampleLightMirror(
   const un = f32(uNorm);
 
   const kind = f32(light[0] ?? 0);
-  const alpha = f32(light[1] ?? 0);
+  const alpha = f32(Math.max(f32(light[1] ?? 0), f32(1e-6)));
   const halfWidthOverR = f32(light[2] ?? 0);
   const nightFloor = f32(light[3] ?? 0);
 
@@ -56,7 +58,7 @@ export function sampleLightMirror(
     const halfLen = f32(light[6] ?? 0);
     const slotPhase0 = f32(light[7] ?? 0);
     const slotAngle = f32(light[8] ?? 0);
-    const twilightHalf = f32(light[10] ?? 0);
+    const twilightHalf = f32(Math.max(f32(light[10] ?? 0), f32(1e-6)));
 
     const f = fract32(f32(slotPhase0 - f32(count * sn)));
     const signedSlot = f >= 0.5 ? f32(f - 1) : f;
@@ -95,7 +97,7 @@ export function sampleLightMirror(
     const sinTilt = f32(light[5] ?? 0);
     const spinPhaseRad = f32(light[6] ?? 0);
     const twilightLo = f32(light[8] ?? 0);
-    const twilightHi = f32(light[9] ?? 0);
+    const twilightHi = f32(Math.max(f32(light[9] ?? 0), f32(twilightLo + f32(1e-6))));
 
     const psi = f32(f32(LIGHT_TWO_PI * sn) + spinPhaseRad);
     const sx = f32(cosTilt * f32(dsin(psi)));

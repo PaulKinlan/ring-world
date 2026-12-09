@@ -29,8 +29,10 @@ function artificialSegValueMirror(
   dimMask: number,
   dimGain: number,
 ): number {
-  if (((deadMask >>> idx) & 1) !== 0) return 0;
-  if (((dimMask >>> idx) & 1) !== 0) return dimGain;
+  if (idx >= 0 && idx < 32) {
+    if (((deadMask >>> idx) & 1) !== 0) return 0;
+    if (((dimMask >>> idx) & 1) !== 0) return dimGain;
+  }
   return 1;
 }
 
@@ -139,7 +141,7 @@ export function sampleArtificialLightMirror(
   const vx = f32(q * f32(dsin(delta)));
   const vy = f32(-uOverR);
   const vz = f32(1 - f32(q * f32(dcos(delta))));
-  const invLen = f32(1 / f32(dsqrt(f32(f32(vx * vx) + f32(vy * vy) + f32(vz * vz)))));
+  const vLen2 = f32(f32(vx * vx) + f32(vy * vy) + f32(vz * vz));
 
   const cosD = f32(dcos(delta));
   const beam = smoothstep32(ART_TRACK_LO, ART_TRACK_HI, cosD);
@@ -160,9 +162,16 @@ export function sampleArtificialLightMirror(
       f32(f32(1 - nightFloor) * f32(clamp(f32(f32(0.75 * sunVisible) + f32(0.25 * tw)), 0, 1))),
   );
 
-  out.sunDirLocal[0] = f32(vx * invLen) + 0;
-  out.sunDirLocal[1] = f32(vy * invLen) + 0;
-  out.sunDirLocal[2] = f32(vz * invLen);
+  if (vLen2 > 1e-12) {
+    const invLen = f32(1 / f32(dsqrt(vLen2)));
+    out.sunDirLocal[0] = f32(vx * invLen) + 0;
+    out.sunDirLocal[1] = f32(vy * invLen) + 0;
+    out.sunDirLocal[2] = f32(vz * invLen);
+  } else {
+    out.sunDirLocal[0] = 0;
+    out.sunDirLocal[1] = 0;
+    out.sunDirLocal[2] = 1;
+  }
   out.sunVisible = sunVisible;
   out.skyLight = skyLight;
   return out;

@@ -12,11 +12,13 @@ const ART_TRACK_HI: f32 = 0.65;
 const ART_DEAD_RAIL_EMBER: f32 = 0.08;
 
 fn artificialSegValueWgsl(idx: u32, deadMask: u32, dimMask: u32, dimGain: f32) -> f32 {
-  if (((deadMask >> idx) & 1u) != 0u) {
-    return 0.0;
-  }
-  if (((dimMask >> idx) & 1u) != 0u) {
-    return dimGain;
+  if (idx < 32u) {
+    if (((deadMask >> idx) & 1u) != 0u) {
+      return 0.0;
+    }
+    if (((dimMask >> idx) & 1u) != 0u) {
+      return dimGain;
+    }
   }
   return 1.0;
 }
@@ -28,7 +30,7 @@ fn artificialSegmentHealthWgsl(
   dimMaskF: f32,
   dimGain: f32,
 ) -> f32 {
-  let segCount = max(u32(round(segCountF)), 1u);
+  let segCount = max(u32(max(round(segCountF), 1.0)), 1u);
   let deadMask = u32(round(max(deadMaskF, 0.0)));
   let dimMask = u32(round(max(dimMaskF, 0.0)));
   let scaled = fract(sNorm) * f32(segCount);
@@ -95,7 +97,13 @@ fn artificialLightSampleAtVec4(
   let vx = q * sin(delta);
   let vy = -uOverR;
   let vz = 1.0 - q * cos(delta);
-  let sunDirLocal = normalize(vec3<f32>(vx, vy, vz));
+  let v = vec3<f32>(vx, vy, vz);
+  let vLen2 = dot(v, v);
+  let sunDirLocal = select(
+    vec3<f32>(0.0, 0.0, 1.0),
+    v * inverseSqrt(max(vLen2, 1e-12)),
+    vLen2 > 1e-12,
+  );
 
   let cosD = cos(delta);
   let beam = smoothstep(ART_TRACK_LO, ART_TRACK_HI, cosD);
