@@ -1,7 +1,7 @@
 // Interactive Live Soundscape & Acoustic Mixer (`?flags=sound-mixer`).
-// Zero `innerHTML`, WCAG 2.2 AA (>= 4.5:1), `#5106`-clean CSS, right-rail zero-overlap dock
-// (`top: 112px; right: 14px`, clearing `.aw-lock-hint` center, Share/Saved, `live-presence`,
-// and `ring-minimap`), collision-free `Alt+Shift+4` (`Digit4`), capture-phase `Escape`,
+// Zero `innerHTML`, WCAG 2.2 AA (>= 4.5:1), `#5106`-clean CSS, right-of-chat dock
+// (`bottom: 14px; right: 372px`, clearing `.aw-lock-hint` center, PERFORMANCE, PRIVACY,
+// and active Fly-mode toasts/audio captions), collision-free `Alt+Shift+4` (`Digit4`), capture-phase `Escape`,
 // localStorage persistence, live AudioDirector & a11y-settings sync, and full idempotent `stop()`.
 import type { App } from '../app.ts';
 import {
@@ -18,6 +18,7 @@ import {
   DEFAULT_SOUND_MIXER_STATE,
   extractDirectorTelemetry,
   getSoundMixerPreset,
+  isSoundMixerCleanViewActive,
   loadSoundMixerState,
   normalizeSoundMixerState,
   SOUND_MIXER_CHANNELS,
@@ -306,24 +307,79 @@ body:has(.aw-ui.aw-clean) .aw-sm-root,
   }
 }
 @media (forced-colors: active) {
-  .aw-sm-pill,
+  .aw-sm-root,
   .aw-sm-panel,
+  .aw-sm-pill,
   .aw-sm-btn,
   .aw-sm-preset-btn,
   .aw-sm-badge,
   .aw-sm-chip,
   .aw-sm-atmo-pill,
   .aw-sm-strip-pill {
+    forced-color-adjust: auto;
+    box-shadow: none;
+  }
+  .aw-sm-panel,
+  .aw-sm-badge,
+  .aw-sm-chip,
+  .aw-sm-atmo-pill,
+  .aw-sm-strip-pill,
+  .aw-sm-atmo-pill[data-atmosphere="vacuum"],
+  .aw-sm-strip-pill[data-strip="land-strip"],
+  .aw-sm-strip-pill[data-strip="window-strip"] {
     background: Canvas;
     color: CanvasText;
     border-color: CanvasText;
   }
+  .aw-sm-title,
+  .aw-sm-badge-title,
+  .aw-sm-badge[data-kind="oneill-hall"] .aw-sm-badge-title,
+  .aw-sm-badge[data-kind="vacuum"] .aw-sm-badge-title,
+  .aw-sm-badge-detail,
+  .aw-sm-section-label,
+  .aw-sm-live,
+  .aw-sm-row-label,
+  .aw-sm-row-val {
+    color: CanvasText;
+  }
+  .aw-sm-pill,
+  .aw-sm-pill:hover,
+  .aw-sm-pill:focus-visible,
+  .aw-sm-btn,
+  .aw-sm-btn:hover,
+  .aw-sm-btn:focus-visible,
+  .aw-sm-preset-btn,
+  .aw-sm-preset-btn:hover,
+  .aw-sm-preset-btn:focus-visible {
+    background: ButtonFace;
+    color: ButtonText;
+    border-color: ButtonText;
+    box-shadow: none;
+  }
   .aw-sm-btn[aria-pressed="true"],
+  .aw-sm-btn[aria-pressed="true"]:hover,
+  .aw-sm-btn[aria-pressed="true"]:focus-visible,
   .aw-sm-btn[aria-checked="true"],
-  .aw-sm-preset-btn[aria-pressed="true"] {
+  .aw-sm-btn[aria-checked="true"]:hover,
+  .aw-sm-btn[aria-checked="true"]:focus-visible,
+  .aw-sm-preset-btn[aria-pressed="true"],
+  .aw-sm-preset-btn[aria-pressed="true"]:hover,
+  .aw-sm-preset-btn[aria-pressed="true"]:focus-visible,
+  .aw-sm-chip[data-active="true"],
+  .aw-sm-chip[data-chip="mute"][data-active="true"] {
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
+  }
+  .aw-sm-pill:focus-visible,
+  .aw-sm-btn:focus-visible,
+  .aw-sm-preset-btn:focus-visible,
+  .aw-sm-range:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+  .aw-sm-range {
+    accent-color: Highlight;
   }
 }
 `;
@@ -641,7 +697,7 @@ export function attachSoundMixer(
     closeBtn.textContent = 'Close';
     closeBtn.addEventListener('click', () => {
       setExpanded(false);
-      pillBtn?.focus?.();
+      if (!isSoundMixerCleanViewActive(doc)) pillBtn?.focus?.();
     });
     head.appendChild(title);
     head.appendChild(closeBtn);
@@ -789,8 +845,9 @@ export function attachSoundMixer(
     const keyEv = ev as KeyboardEvent;
     if (expanded && shouldCloseSoundMixerOnEscape(keyEv, doc)) {
       keyEv.preventDefault?.();
+      keyEv.stopPropagation?.();
       setExpanded(false);
-      pillBtn?.focus?.();
+      if (!isSoundMixerCleanViewActive(doc)) pillBtn?.focus?.();
       return;
     }
     if (!shouldToggleSoundMixer(keyEv, doc)) return;
@@ -937,6 +994,8 @@ export function attachSoundMixer(
       atmoPillEl = null;
       stripPillEl = null;
       liveStatusEl = null;
+      muteBtn = null;
+      monoBtn = null;
       presetBtns.clear();
       chipEls.clear();
       sliderInputs.clear();

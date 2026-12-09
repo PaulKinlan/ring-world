@@ -505,6 +505,43 @@ describe('world-lab panel', () => {
       document.removeEventListener(WORLD_LAB_APPLY_EVENT, onApply);
     }
 
+    // Verify forced-colors CSSOM rules cover all button/hover/pressed/placeholder/focus-visible states (#3075).
+    const styleEl = document.getElementById(WORLD_LAB_STYLE_ID) as HTMLStyleElement | null;
+    const forcedColorsRule = Array.from(styleEl?.sheet?.cssRules ?? []).find(
+      (r): r is CSSMediaRule =>
+        typeof CSSMediaRule !== 'undefined' &&
+        r instanceof CSSMediaRule &&
+        r.conditionText.includes('forced-colors: active'),
+    );
+    expect(forcedColorsRule).toBeDefined();
+    const forcedCss = Array.from(forcedColorsRule?.cssRules ?? [])
+      .map((r) => r.cssText)
+      .join('\n');
+    const forcedCssLower = forcedCss.toLowerCase();
+    expect(forcedCss).toContain('.aw-ui button.aw-worldlab-open:hover:not(:disabled)');
+    expect(forcedCss).toContain('.aw-ui button.aw-worldlab-showcase-copy:hover');
+    expect(forcedCss).toContain('.aw-ui button.aw-worldlab-cat-filter:hover');
+    expect(forcedCss).toContain('.aw-ui button.aw-worldlab-switch[aria-checked="true"]');
+    expect(forcedCss).toContain('.aw-ui button.aw-worldlab-band:disabled');
+    expect(forcedCss).toContain('.aw-worldlab-search::placeholder');
+    expect(forcedCss).toContain('.aw-worldlab-search:focus-visible');
+    expect(forcedCss).toContain('.aw-ui button.aw-worldlab-primary:focus-visible');
+    expect(forcedCssLower).toContain('buttonface');
+    expect(forcedCssLower).toContain('buttontext');
+    expect(forcedCssLower).toContain('highlighttext');
+    expect(forcedCssLower).toContain('graytext');
+
+    // Clean View skips restoring focus onto the hidden open button when closing via WORLD_LAB_EVENT.
+    openBtn.click();
+    expect(dialog.open).toBe(true);
+    ui.toggleCleanView?.(true);
+    document.dispatchEvent(
+      new CustomEvent(WORLD_LAB_EVENT, { detail: { active: true, open: false } }),
+    );
+    expect(dialog.open).toBe(false);
+    expect(document.activeElement).not.toBe(openBtn);
+    ui.toggleCleanView?.(false);
+
     // Deactivating clears DOM & removes ref-counted style cleanly.
     document.dispatchEvent(new CustomEvent(WORLD_LAB_EVENT, { detail: { active: false } }));
     expect(el.hidden).toBe(true);

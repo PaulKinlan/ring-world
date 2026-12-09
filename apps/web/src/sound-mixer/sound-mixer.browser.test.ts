@@ -238,15 +238,62 @@ describe('sound-mixer (Chromium)', () => {
       expect(ctrl.expanded).toBe(true);
       modal.remove();
 
-      const escEv = new KeyboardEvent('keydown', {
-        code: 'Escape',
-        bubbles: true,
-        cancelable: true,
-      });
-      window.dispatchEvent(escEv);
-      expect(escEv.defaultPrevented).toBe(true);
+      // Verify forced-colors CSSOM rules cover interactive buttons, :hover, :focus-visible, Highlight, and sliders (#3075)
+      const styleEl = document.getElementById('aw-sound-mixer-style') as HTMLStyleElement | null;
+      const forcedRule = Array.from(styleEl?.sheet?.cssRules ?? []).find(
+        (r): r is CSSMediaRule =>
+          typeof CSSMediaRule !== 'undefined' &&
+          r instanceof CSSMediaRule &&
+          r.conditionText.includes('forced-colors: active'),
+      );
+      expect(forcedRule).toBeDefined();
+      const forcedCss = Array.from(forcedRule?.cssRules ?? [])
+        .map((r) => r.cssText)
+        .join('\n');
+      const forcedCssLower = forcedCss.toLowerCase();
+      expect(forcedCss).toContain('.aw-sm-pill:hover');
+      expect(forcedCss).toContain('.aw-sm-btn:hover');
+      expect(forcedCss).toContain('.aw-sm-preset-btn:hover');
+      expect(forcedCss).toContain('.aw-sm-btn[aria-checked="true"]:hover');
+      expect(forcedCss).toContain('.aw-sm-preset-btn[aria-pressed="true"]:focus-visible');
+      expect(forcedCss).toContain('.aw-sm-chip[data-chip="mute"][data-active="true"]');
+      expect(forcedCss).toContain('.aw-sm-badge[data-kind="vacuum"] .aw-sm-badge-title');
+      expect(forcedCssLower).toContain('buttonface');
+      expect(forcedCssLower).toContain('buttontext');
+      expect(forcedCssLower).toContain('highlighttext');
+      expect(forcedCssLower).toContain('accent-color: highlight');
+
+      let bubbleEscCount = 0;
+      const onDocEsc = (e: Event) => {
+        if ((e as KeyboardEvent).code === 'Escape') bubbleEscCount += 1;
+      };
+      document.addEventListener('keydown', onDocEsc);
+      try {
+        const escEv = new KeyboardEvent('keydown', {
+          code: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        });
+        window.dispatchEvent(escEv);
+        expect(escEv.defaultPrevented).toBe(true);
+        expect(bubbleEscCount).toBe(0);
+        expect(ctrl.expanded).toBe(false);
+        expect(panel?.hidden).toBe(true);
+      } finally {
+        document.removeEventListener('keydown', onDocEsc);
+      }
+
+      // Close button skips restoring focus to the hidden pill while Clean View is active.
+      ctrl.setExpanded(true);
+      const outsideBtn = document.createElement('button');
+      document.body.appendChild(outsideBtn);
+      outsideBtn.focus();
+      document.documentElement.classList.add('aw-clean');
+      panel?.querySelector<HTMLButtonElement>('.aw-sm-head .aw-sm-btn')?.click();
       expect(ctrl.expanded).toBe(false);
-      expect(panel?.hidden).toBe(true);
+      expect(document.activeElement).toBe(outsideBtn);
+      document.documentElement.classList.remove('aw-clean');
+      outsideBtn.remove();
     } finally {
       document.removeEventListener(A11Y_SETTINGS_CHANGE_EVENT_NAME, onPatch);
       ctrl.stop();

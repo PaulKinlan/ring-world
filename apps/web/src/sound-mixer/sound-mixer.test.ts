@@ -374,7 +374,10 @@ describe('sound-mixer (?flags=sound-mixer)', () => {
     let cleanView = false;
     let ariaModal = false;
     let pillFocused = false;
-    const handlers: { rootKeydown: ((ev: Event) => void) | null } = { rootKeydown: null };
+    const handlers: {
+      rootKeydown: ((ev: Event) => void) | null;
+      closeClick: ((ev: Event) => void) | null;
+    } = { rootKeydown: null, closeClick: null };
     const winKeyListeners = new Set<(ev: Event) => void>();
     const created: Array<{
       tag: string;
@@ -409,6 +412,9 @@ describe('sound-mixer (?flags=sound-mixer)', () => {
         },
         addEventListener(type: string, fn: (ev: Event) => void) {
           if (this.className === 'aw-sm-root' && type === 'keydown') handlers.rootKeydown = fn;
+          if (this.className === 'aw-sm-btn' && this.textContent === 'Close' && type === 'click') {
+            handlers.closeClick = fn;
+          }
         },
         removeEventListener(type: string, fn: (ev: Event) => void) {
           if (
@@ -459,6 +465,12 @@ describe('sound-mixer (?flags=sound-mixer)', () => {
     expect(styleEl?.textContent).toContain('right: 372px;');
     expect(styleEl?.textContent).toContain('flex-direction: column-reverse;');
     expect(styleEl?.textContent).toContain('@media (forced-colors: active)');
+    expect(styleEl?.textContent).toContain('ButtonFace');
+    expect(styleEl?.textContent).toContain('ButtonText');
+    expect(styleEl?.textContent).toContain('.aw-sm-pill:hover');
+    expect(styleEl?.textContent).toContain('.aw-sm-btn:focus-visible');
+    expect(styleEl?.textContent).toContain('.aw-sm-preset-btn[aria-pressed="true"]:hover');
+    expect(styleEl?.textContent).toContain('accent-color: Highlight');
     expect(styleEl?.textContent).toContain('@media (prefers-reduced-motion: reduce)');
     expect(styleEl?.textContent).not.toContain('top: 60px;');
     expect(styleEl?.textContent).not.toContain('top: 112px;');
@@ -469,6 +481,7 @@ describe('sound-mixer (?flags=sound-mixer)', () => {
 
     const dispatchWinKey = (over: Record<string, unknown>) => {
       let prevented = false;
+      let stoppedProp = false;
       const ev = {
         code: '',
         defaultPrevented: false,
@@ -483,26 +496,35 @@ describe('sound-mixer (?flags=sound-mixer)', () => {
           prevented = true;
           this.defaultPrevented = true;
         },
+        stopPropagation() {
+          stoppedProp = true;
+        },
         ...over,
       };
       for (const fn of winKeyListeners) fn(ev as unknown as Event);
-      return prevented;
+      return { prevented, stoppedProp };
     };
 
     // Escape yields to [aria-modal="true"] and Clean View without focusing hidden pill.
     ariaModal = true;
-    expect(dispatchWinKey({ code: 'Escape' })).toBe(false);
+    expect(dispatchWinKey({ code: 'Escape' })).toEqual({ prevented: false, stoppedProp: false });
     expect(ctrl.expanded).toBe(true);
     ariaModal = false;
 
     cleanView = true;
-    expect(dispatchWinKey({ code: 'Escape' })).toBe(false);
+    expect(dispatchWinKey({ code: 'Escape' })).toEqual({ prevented: false, stoppedProp: false });
     expect(ctrl.expanded).toBe(true);
     expect(pillFocused).toBe(false);
+
+    // Close button during Clean View collapses without focusing the hidden pill.
+    handlers.closeClick?.({} as Event);
+    expect(ctrl.expanded).toBe(false);
+    expect(pillFocused).toBe(false);
+    ctrl.setExpanded(true);
     cleanView = false;
 
-    // Plain Escape closes panel, calls preventDefault(), and focuses pill.
-    expect(dispatchWinKey({ code: 'Escape' })).toBe(true);
+    // Plain Escape closes panel, calls preventDefault() + stopPropagation(), and focuses pill.
+    expect(dispatchWinKey({ code: 'Escape' })).toEqual({ prevented: true, stoppedProp: true });
     expect(ctrl.expanded).toBe(false);
     expect(pillFocused).toBe(true);
 

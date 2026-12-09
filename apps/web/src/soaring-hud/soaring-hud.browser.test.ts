@@ -68,6 +68,29 @@ describe('soaring-hud (Chromium)', () => {
       expect(rootStyle.bottom).toBe('14px');
       expect(rootStyle.flexDirection).toBe('column-reverse');
 
+      // Yield cleanly above active audio-captions & bottom toast (#3050)
+      const cap = document.createElement('div');
+      cap.className = 'aw-panel aw-p-audio-captions';
+      cap.textContent = 'Captions: On';
+      document.body.appendChild(cap);
+      expect(getComputedStyle(root as HTMLElement).bottom).toBe('72px');
+
+      const pillCap = document.createElement('span');
+      pillCap.className = 'aw-cap-pill';
+      pillCap.textContent = '↑ Wind howling';
+      cap.appendChild(pillCap);
+      expect(getComputedStyle(root as HTMLElement).bottom).toBe('132px');
+
+      const toast = document.createElement('div');
+      toast.className = 'aw-toast aw-show';
+      toast.textContent = 'Craft: Flycycle';
+      document.body.appendChild(toast);
+      expect(getComputedStyle(root as HTMLElement).bottom).toBe('176px');
+
+      cap.remove();
+      toast.remove();
+      expect(getComputedStyle(root as HTMLElement).bottom).toBe('14px');
+
       // Toggle open via Alt+Shift+6
       window.dispatchEvent(
         new KeyboardEvent('keydown', {

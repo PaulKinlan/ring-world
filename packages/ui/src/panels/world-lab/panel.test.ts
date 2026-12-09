@@ -368,5 +368,11 @@ describe('world-lab URL builder, parser, and a11y CSS', () => {
     expect(WORLD_LAB_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-panel.aw-p-world-lab');
     expect(WORLD_LAB_CSS).toContain('.aw-ui.aw-clean .aw-panel.aw-p-world-lab');
     expect(WORLD_LAB_CSS).toContain('forced-color-adjust: auto');
+    expect(WORLD_LAB_CSS).toContain('ButtonFace');
+    expect(WORLD_LAB_CSS).toContain('ButtonText');
+    expect(WORLD_LAB_CSS).toContain('GrayText');
+    expect(WORLD_LAB_CSS).toContain('.aw-worldlab-search::placeholder');
+    expect(WORLD_LAB_CSS).toContain('.aw-ui button.aw-worldlab-showcase-copy:hover');
+    expect(WORLD_LAB_CSS).toContain('.aw-ui button.aw-worldlab-switch[aria-checked="true"]');
   });
 });
