@@ -688,9 +688,14 @@ describe('WaterfallsPass lifecycle & guards (#746)', () => {
     expect(waterfallsBodyWgsl).toContain('let accelStretch = 1.0 / (1.0 + 0.52 * vDown);');
     expect(waterfallsBodyWgsl).toContain('let ledgeBurst =');
     expect(waterfallsBodyWgsl).toContain('let plumeCurl =');
-    // Preserve #2439 shader-f16 snippet replacement cleanly.
+    // Preserve #2439 shader-f16 snippet replacement and Phase 3 Metal 3 noise/loop guards cleanly.
+    expect(buildWaterfallsShaderWgsl(false)).toContain('alias wf16 = f32;');
+    expect(buildWaterfallsShaderWgsl(false).startsWith('enable f16;\n')).toBe(false);
     expect(buildWaterfallsShaderWgsl(true)).toContain('enable f16;');
+    expect(buildWaterfallsShaderWgsl(true)).toContain('alias wf16 = f16;');
     expect(buildWaterfallsShaderWgsl(true)).toContain('let ndotl16 = max(dot(vec3<f16>(pertN)');
+    expect(waterfallsBodyWgsl).toContain('radialFalloff * densityScale <= 0.002');
+    expect(waterfallsBodyWgsl).toContain('if (basePlumeMask > 0.0)');
   });
 
   it('freezes animation time and packs reducedMotion flag into camForward.w without altering lighting', async () => {
