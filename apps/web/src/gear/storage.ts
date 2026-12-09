@@ -23,23 +23,34 @@ export function normalizeGearSnapshot(raw: unknown): GearSnapshot | null {
   if (typeof src.activeLens !== 'string' || typeof src.equippedSuit !== 'string') return null;
 
   const unlockedLensIds = Array.isArray(src.unlockedLensIds)
-    ? src.unlockedLensIds.filter(
-        (x): x is GearSnapshot['unlockedLensIds'][number] => typeof x === 'string',
-      )
+    ? [
+        ...new Set(
+          src.unlockedLensIds.filter(
+            (x): x is GearSnapshot['unlockedLensIds'][number] => typeof x === 'string',
+          ),
+        ),
+      ]
     : (['standard'] as const);
   const unlockedSuitTiers = Array.isArray(src.unlockedSuitTiers)
-    ? src.unlockedSuitTiers.filter(
-        (x): x is GearSnapshot['unlockedSuitTiers'][number] => typeof x === 'string',
-      )
+    ? [
+        ...new Set(
+          src.unlockedSuitTiers.filter(
+            (x): x is GearSnapshot['unlockedSuitTiers'][number] => typeof x === 'string',
+          ),
+        ),
+      ]
     : (['none'] as const);
 
   const rawBeacons = Array.isArray(src.beacons) ? src.beacons : [];
   const beacons: GearSnapshot['beacons'][number][] = [];
+  const seenBeaconIds = new Set<string>();
   for (const b of rawBeacons) {
     if (beacons.length >= MAX_DEPLOYED_BEACONS) break;
     if (!b || typeof b !== 'object') continue;
     const item = b as Record<string, unknown>;
     if (typeof item.id !== 'string' || !item.id.trim()) continue;
+    const id = item.id.trim();
+    if (seenBeaconIds.has(id)) continue;
     const pos = item.pos as Record<string, unknown> | undefined;
     if (
       !pos ||
@@ -59,9 +70,10 @@ export function normalizeGearSnapshot(raw: unknown): GearSnapshot | null {
     ) {
       continue;
     }
+    seenBeaconIds.add(id);
     beacons.push({
-      id: item.id.trim(),
-      label: typeof item.label === 'string' && item.label.trim() ? item.label.trim() : item.id,
+      id,
+      label: typeof item.label === 'string' && item.label.trim() ? item.label.trim() : id,
       ringKey: typeof item.ringKey === 'string' ? item.ringKey : src.ringKey,
       pos: { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h },
       radiusM:
@@ -76,9 +88,13 @@ export function normalizeGearSnapshot(raw: unknown): GearSnapshot | null {
   }
 
   const repairedTransitSegments = Array.isArray(src.repairedTransitSegments)
-    ? src.repairedTransitSegments.filter(
-        (s): s is string => typeof s === 'string' && s.includes('|'),
-      )
+    ? [
+        ...new Set(
+          src.repairedTransitSegments.filter(
+            (s): s is string => typeof s === 'string' && s.includes('|'),
+          ),
+        ),
+      ]
     : [];
 
   return {
@@ -97,7 +113,7 @@ export function normalizeGearSnapshot(raw: unknown): GearSnapshot | null {
         : 0,
     nextBeaconSeq:
       typeof src.nextBeaconSeq === 'number' && Number.isFinite(src.nextBeaconSeq)
-        ? Math.max(1, Math.trunc(src.nextBeaconSeq))
+        ? Math.min(Number.MAX_SAFE_INTEGER, Math.max(1, Math.trunc(src.nextBeaconSeq)))
         : 1,
   };
 }
@@ -121,7 +137,11 @@ export function createBrowserGearStorage(
       }
     })();
 
-  async function writeOpfs(key: string, json: string): Promise<void> {
+  const pendingOpfs = new Map<string, string>();
+  const activeOpfs = new Set<string>();
+
+  async function writeOpfsOnce(key: string, json: string): Promise<void> {
+    let writable: FileSystemWritableFileStream | undefined;
     try {
       const nav = typeof navigator !== 'undefined' ? navigator : undefined;
       const getDir = (
@@ -130,12 +150,38 @@ export function createBrowserGearStorage(
       if (typeof getDir !== 'function') return;
       const root = await getDir.call(nav?.storage);
       const handle = await root.getFileHandle(`${key}.json`, { create: true });
-      const writable = await handle.createWritable();
+      writable = await handle.createWritable();
       await writable.write(json);
       await writable.close();
     } catch {
+      if (writable && typeof writable.abort === 'function') {
+        try {
+          await writable.abort();
+        } catch {
+          // Ignore abort errors on failed OPFS writes.
+        }
+      }
       // OPFS is optional best-effort persistence alongside localStorage.
     }
+  }
+
+  function scheduleOpfsWrite(key: string, json: string): void {
+    pendingOpfs.set(key, json);
+    if (activeOpfs.has(key)) return;
+    activeOpfs.add(key);
+    void (async () => {
+      try {
+        while (pendingOpfs.has(key)) {
+          const nextJson = pendingOpfs.get(key);
+          pendingOpfs.delete(key);
+          if (nextJson !== undefined) {
+            await writeOpfsOnce(key, nextJson);
+          }
+        }
+      } finally {
+        activeOpfs.delete(key);
+      }
+    })();
   }
 
   async function readOpfs(key: string): Promise<GearSnapshot | null> {
@@ -167,7 +213,12 @@ export function createBrowserGearStorage(
     },
     write(ringKey: string, snapshot: GearSnapshot): void {
       const key = gearStorageKey(ringKey);
-      const json = JSON.stringify(snapshot);
+      let json: string;
+      try {
+        json = JSON.stringify(snapshot);
+      } catch {
+        return;
+      }
       if (ls) {
         try {
           ls.setItem(key, json);
@@ -175,7 +226,7 @@ export function createBrowserGearStorage(
           // Ignore quota/private-mode storage errors cleanly.
         }
       }
-      void writeOpfs(key, json);
+      scheduleOpfsWrite(key, json);
     },
     async readAsync(ringKey: string): Promise<GearSnapshot | null> {
       const key = gearStorageKey(ringKey);

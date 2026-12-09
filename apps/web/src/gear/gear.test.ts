@@ -4,7 +4,10 @@ import {
   GEAR_ACTION_EVENT,
   GEAR_HUD_EVENT,
   GEAR_READY_EVENT,
+  GEAR_SNAPSHOT_VERSION,
+  type GearActionDetail,
   type GearHudDetail,
+  type GearSnapshot,
 } from '@arcward/sim';
 import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
@@ -270,6 +273,147 @@ describe('web-gear-flag (#1472)', () => {
     // Real budget <= 0.05 ms; Rule-9 10x CI limit = 0.50 ms.
     expect(perCallMs).toBeLessThanOrEqual(0.5);
     ctrl.stop();
+  });
+
+  it('prevents async OPFS hydration clobber, hydrates OPFS on ring switch, and guards non-finite poses/storage throws (#1950)', async () => {
+    const { doc, win } = makeStubEnv();
+    const { app, swapRing } = makeFakeApp('amber-reach');
+
+    // 1. Pre-hydration user action must not be clobbered when a slower OPFS read resolves.
+    let resolveInitial!: (snap: GearSnapshot | null) => void;
+    let resolveRingB!: (snap: GearSnapshot | null) => void;
+    const readAsyncCalls: string[] = [];
+    const asyncStorage: GearStorageBackend = {
+      read: () => null,
+      write: () => {},
+      readAsync: (key) => {
+        readAsyncCalls.push(key);
+        return new Promise<GearSnapshot | null>((res) => {
+          if (readAsyncCalls.length === 1) resolveInitial = res;
+          else resolveRingB = res;
+        });
+      },
+    };
+
+    const ctrl = createGearBridge(app, { doc, win, storage: asyncStorage });
+    expect(readAsyncCalls).toHaveLength(1);
+    const unlockRes = ctrl.handleAction({ action: 'unlock-lens', lensId: 'long-range' });
+    expect(unlockRes.ok).toBe(true);
+    expect(ctrl.getDetail().activeLens).toBe('long-range');
+
+    // Stale async snapshot (still on 'standard') resolves after the user unlocked 'long-range'.
+    resolveInitial({
+      version: GEAR_SNAPSHOT_VERSION,
+      ringKey: readAsyncCalls[0] as string,
+      activeLens: 'standard',
+      equippedSuit: 'none',
+      unlockedLensIds: ['standard'],
+      unlockedSuitTiers: ['none'],
+      activeBeaconId: null,
+      beacons: [],
+      repairedTransitSegments: [],
+      repairedLightMask: 0,
+      nextBeaconSeq: 1,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(ctrl.getDetail().activeLens).toBe('long-range');
+
+    // 2. Switching rings must trigger OPFS readAsync for the new ring and apply it when clean.
+    swapRing('ring-opfs-b');
+    expect(readAsyncCalls).toHaveLength(2);
+    resolveRingB({
+      version: GEAR_SNAPSHOT_VERSION,
+      ringKey: readAsyncCalls[1] as string,
+      activeLens: 'long-range',
+      equippedSuit: 'pressurized-rim-suit',
+      unlockedLensIds: ['standard', 'long-range'],
+      unlockedSuitTiers: ['none', 'pressurized-rim-suit'],
+      activeBeaconId: null,
+      beacons: [],
+      repairedTransitSegments: [],
+      repairedLightMask: 2,
+      nextBeaconSeq: 1,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(ctrl.getDetail().activeLens).toBe('long-range');
+    expect(ctrl.getDetail().equippedSuit).toBe('pressurized-rim-suit');
+    expect(ctrl.getDetail().repairedLightMask).toBe(2);
+    ctrl.stop();
+
+    // 3. Throwing storage, non-finite poses, malformed actions, and throwing offRing stay isolated.
+    let listener: ((next: AppRingUpdate) => void) | null = null;
+    const hostileApp = {
+      spec: ringSpecFromName('amber-reach').spec,
+      readLiveView: () => ({
+        tick: 1,
+        pos: { ts0: Number.NaN, s: 0, u: 0, h: Number.POSITIVE_INFINITY },
+        look: [Number.NaN, 0] as const,
+      }),
+      onRingChange: (fn: (next: AppRingUpdate) => void) => {
+        listener = fn;
+        return () => {
+          throw new Error('offRing boom');
+        };
+      },
+    } as unknown as App;
+    const throwingStorage: GearStorageBackend = {
+      read: () => {
+        throw new Error('read boom');
+      },
+      write: () => {
+        throw new Error('write boom');
+      },
+      readAsync: () => {
+        throw new Error('readAsync boom');
+      },
+    };
+
+    const ctrl2 = createGearBridge(hostileApp, {
+      doc: makeStubEnv().doc,
+      win: makeStubEnv().win,
+      storage: throwingStorage,
+    });
+    expect(ctrl2.handleAction(null as unknown as GearActionDetail)).toEqual({
+      ok: false,
+      reason: 'unknown-id',
+    });
+    expect(
+      ctrl2.handleAction({ action: 'repair-light-relay', lightRelayIndex: Number.NaN }),
+    ).toEqual({ ok: false, reason: 'unknown-id' });
+    // Deploying a beacon when live pose has NaN falls back cleanly to finite default pose.
+    const deployRes = ctrl2.handleAction({ action: 'deploy-beacon', label: 'Safe Camp' });
+    expect(deployRes.ok).toBe(true);
+    const beaconPos = ctrl2.getDetail().beacons[0]?.pos;
+    expect(beaconPos && Number.isFinite(beaconPos.ts0) && Number.isFinite(beaconPos.h)).toBe(true);
+    // Missing spec / non-finite spawn in onRingChange must not throw.
+    expect(() => listener?.({} as AppRingUpdate)).not.toThrow();
+    expect(() => ctrl2.stop()).not.toThrow();
+
+    // 4. normalizeGearSnapshot deduplicates lenses, suits, beacons, and transit segments.
+    const dedup = normalizeGearSnapshot({
+      version: GEAR_SNAPSHOT_VERSION,
+      ringKey: 'great:1',
+      activeLens: 'standard',
+      equippedSuit: 'none',
+      unlockedLensIds: ['standard', 'standard', 'long-range'],
+      unlockedSuitTiers: ['none', 'none'],
+      activeBeaconId: null,
+      beacons: [
+        { id: 'b-1', label: 'A', ringKey: 'great:1', pos: { ts0: 0, s: 1, u: 2, h: 3 } },
+        { id: ' b-1 ', label: 'Dup', ringKey: 'great:1', pos: { ts0: 0, s: 9, u: 9, h: 9 } },
+      ],
+      repairedTransitSegments: ['a|b', 'a|b', 'b|c'],
+      repairedLightMask: 1,
+      nextBeaconSeq: 1e30,
+    });
+    expect(dedup?.unlockedLensIds).toEqual(['standard', 'long-range']);
+    expect(dedup?.unlockedSuitTiers).toEqual(['none']);
+    expect(dedup?.beacons).toHaveLength(1);
+    expect(dedup?.beacons[0]?.label).toBe('A');
+    expect(dedup?.repairedTransitSegments).toEqual(['a|b', 'b|c']);
+    expect(dedup?.nextBeaconSeq).toBe(Number.MAX_SAFE_INTEGER);
   });
 
   it('wires SurveyLens renderPort cleanly: dormant when closed, Shift+V/lens-select active, beacon markers, ring swap & stop cleanup', () => {
