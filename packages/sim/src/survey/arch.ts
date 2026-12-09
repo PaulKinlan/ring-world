@@ -50,7 +50,17 @@ export function intersectRingArch(
   const R = spec.radiusM;
   const W = spec.widthM;
   const C = spec.circumferenceM;
-  if (!(R > 0) || !(W > 0) || !(C > 0)) return null;
+  if (
+    !Number.isFinite(R) ||
+    !Number.isFinite(W) ||
+    !Number.isFinite(C) ||
+    R <= 0 ||
+    W <= 0 ||
+    C <= 0 ||
+    !Number.isFinite(minDistM)
+  ) {
+    return null;
+  }
   if (
     !Number.isFinite(pos.ts0) ||
     !Number.isFinite(pos.s) ||
@@ -130,17 +140,28 @@ export function sectorCoordsAt(
   absSM: number,
   uM: number,
 ): { i: number; j: number } {
+  if (
+    !Number.isFinite(spec.circumferenceM) ||
+    spec.circumferenceM <= 0 ||
+    !Number.isFinite(spec.widthM) ||
+    spec.widthM <= 0
+  ) {
+    return { i: 0, j: 0 };
+  }
   const size = sectorSizeM(spec);
+  if (!Number.isFinite(size) || size <= 0) return { i: 0, j: 0 };
   const alongCount = Math.min(Math.ceil(spec.circumferenceM / size), SECTOR_I_LIMIT);
   const maxAbsJ = Math.min(
     Math.max(0, Math.ceil(spec.widthM / (2 * size) + 0.5) - 1),
     SECTOR_J_LIMIT - 1,
   );
-  const along = floorMod(absSM, spec.circumferenceM);
-  const u = Math.min(Math.max(uM, -spec.widthM * 0.5), spec.widthM * 0.5);
+  const safeAbsS = Number.isFinite(absSM) ? absSM : 0;
+  const safeU = Number.isFinite(uM) ? uM : 0;
+  const along = floorMod(safeAbsS, spec.circumferenceM);
+  const u = Math.min(Math.max(safeU, -spec.widthM * 0.5), spec.widthM * 0.5);
   const i = Math.min(Math.floor(along / size), alongCount - 1);
   const j = Math.min(Math.max(Math.floor(u / size + 0.5), -maxAbsJ), maxAbsJ);
-  return { i, j };
+  return { i: i === 0 ? 0 : i, j: j === 0 ? 0 : j };
 }
 
 /**
