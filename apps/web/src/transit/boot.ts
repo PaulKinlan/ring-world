@@ -4,6 +4,7 @@
 // and optional GPU ride telemetry callback (#1334). Zero cost when `?flags=transit` is inactive.
 import { absS, deltaPosS, PROTOCOL_VERSION, type RingPos, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
+import { ringKey } from '@arcward/ringspec';
 import {
   findTransitRoute,
   getTransitLayout,
@@ -47,6 +48,11 @@ import {
   UNDERCROFT_DISCOVER_RADIUS_M,
   worstSegmentState,
 } from './contract.ts';
+import {
+  createTransitRideSender,
+  type TransitRideRenderTelemetry,
+  type TransitRideSender,
+} from './render-bridge.ts';
 
 /** Collision-free keyboard shortcut toggling the Transit Network selector `<dialog>`. */
 export const TRANSIT_HOTKEY_CODE = 'KeyZ';
@@ -59,19 +65,7 @@ const MIN_QUERY_RADIUS_M = 80_000;
 const RESCAN_MOVE_THRESHOLD_M = 48;
 const MAX_UI_STATIONS = 24;
 
-export interface TransitRenderBridgePayload {
-  readonly phase: 'idle' | 'riding';
-  readonly direction: 'spinward' | 'anti-spinward' | 'cross-ring';
-  readonly isRimExpress: boolean;
-  readonly progress: number;
-  readonly visualSpeedMps: number;
-  readonly effectiveG: number;
-  readonly weightless: boolean;
-  readonly altitudeM: number;
-  readonly flickerHz: number;
-  readonly bandPhase: number;
-  readonly reducedMotion: boolean;
-}
+export type TransitRenderBridgePayload = TransitRideRenderTelemetry;
 
 export interface TransitBootHandle {
   /** Stops timers/listeners, clears any active render telemetry, and hides the dormant HUD. */
@@ -85,6 +79,8 @@ export interface TransitBootHandle {
 export interface AttachTransitBootOptions {
   readonly doc?: Document;
   readonly win?: Window;
+  /** Dedicated `MessagePort` transferred into the render worker (`configure` hook). */
+  readonly renderPort?: MessagePort | null;
   /** Overrides polling timer interval in ms (`0` disables background interval timers in unit tests). */
   readonly intervalMs?: number;
   /** When `true`, disables automatic initial trunk survey at spawn so only close proximity unlocks. */
@@ -227,8 +223,19 @@ export function attachTransitBoot(
     }
   };
 
+  const renderSender: TransitRideSender | null = opts.renderPort
+    ? createTransitRideSender(opts.renderPort)
+    : null;
+
   const emitRenderTelemetry = (payload: TransitRenderBridgePayload | null): void => {
     opts.onRenderTelemetry?.(payload);
+    if (!renderSender || !activeSpec) return;
+    const rk = ringKey(activeSpec);
+    if (!payload) {
+      renderSender.clear(rk);
+    } else {
+      renderSender.send(rk, payload);
+    }
   };
 
   const discoverStationsAround = (spec: RingSpec, pos: RingPos, force: boolean): void => {
@@ -527,7 +534,6 @@ export function attachTransitBoot(
       flickerScratch,
     );
 
-    const uiFlickerHz = clampShadowFlickerHz(flickerScratch.flickerHz, reducedMotion);
     emitRenderTelemetry({
       phase: 'riding',
       direction: simDir,
@@ -537,8 +543,14 @@ export function attachTransitBoot(
       effectiveG: lastEffectiveG,
       weightless: lastWeightless,
       altitudeM: ridePosScratch.h,
-      flickerHz: uiFlickerHz,
-      bandPhase: flickerScratch.bandPhase,
+      flicker: {
+        sunVisible: flickerScratch.sunVisible,
+        dayNightTransitionsPerS: flickerScratch.dayNightTransitionsPerS,
+        flickerHz: clampShadowFlickerHz(flickerScratch.flickerHz, reducedMotion),
+        bandPhase: flickerScratch.bandPhase,
+        safePulseGain: flickerScratch.safePulseGain,
+        epilepsySafeClamped: flickerScratch.epilepsySafeClamped,
+      },
       reducedMotion,
     });
 
@@ -755,6 +767,7 @@ export function attachTransitBoot(
       win?.removeEventListener('keydown', onKeyDown, true);
       ride = null;
       emitRenderTelemetry(null);
+      renderSender?.close();
       dispatchPanel({ active: false, openDialog: false });
     },
   };

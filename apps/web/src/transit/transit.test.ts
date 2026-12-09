@@ -1,6 +1,6 @@
-import type { MainToSim, RingPos, RingSpec } from '@arcward/core';
+import type { MainToSim, RenderPass, RingPos, RingSpec, WorkerScope } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
-import { ringSpecFromName } from '@arcward/ringspec';
+import { ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { getTransitLayout, ringContext, stationsNear } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
@@ -23,6 +23,12 @@ import {
   type TransitRidePanelDetail,
   WCAG_MAX_SHADOW_FLICKER_HZ,
 } from './contract.ts';
+import {
+  attachTransitRideRenderBridge,
+  createTransitRideSender,
+  isTransitRidePortMessage,
+  type TransitRideRenderTelemetry,
+} from './render-bridge.ts';
 
 class FakeEventTarget extends EventTarget {}
 
@@ -340,7 +346,9 @@ describe('transit/boot end-to-end controller (#1355)', () => {
     const ridingSnap = boot.getSnapshot();
     expect(ridingSnap.ride).toBeTruthy();
     expect(ridingSnap.ride?.shadowFlickerHz).toBe(0); // prefers-reduced-motion active!
-    expect(renderPayloads.some((p) => p?.phase === 'riding' && p.flickerHz === 0)).toBe(true);
+    expect(renderPayloads.some((p) => p?.phase === 'riding' && p.flicker.flickerHz === 0)).toBe(
+      true,
+    );
 
     // Advance compressed ride cleanly to arrival in 1 s substeps.
     for (let i = 0; i < 30 && boot.getSnapshot().ride !== null; i++) {
@@ -415,5 +423,78 @@ describe('transit/boot end-to-end controller (#1355)', () => {
     );
     expect(measured.normalisedMs).toBeLessThan(0.15 * 10);
     boot.stop();
+  });
+
+  it('bridges ride telemetry to render pass takers over MessageChannel and clears on ring change', async () => {
+    const specA = ringSpecFromName('amber-arc').spec;
+    const specB = ringSpecFromName('birch-hollow').spec;
+    const rkA = ringKey(specA);
+    const scope = new FakeEventTarget();
+    const received: (Omit<TransitRideRenderTelemetry, 'reducedMotion'> | null)[] = [];
+    const reducedStates: boolean[] = [];
+
+    const mockPass = {
+      name: 'transit-ride',
+      order: 245,
+      init: async () => {},
+      encode: () => {},
+      destroy: () => {},
+      setRideTelemetry(t: Omit<TransitRideRenderTelemetry, 'reducedMotion'> | null) {
+        received.push(t);
+      },
+      setReducedMotion(r: boolean) {
+        reducedStates.push(r);
+      },
+    } as unknown as RenderPass;
+
+    const hooks = attachTransitRideRenderBridge(
+      scope as unknown as Pick<WorkerScope, 'addEventListener'>,
+    );
+    const channel = new MessageChannel();
+    expect(isTransitRidePortMessage({ __arcwardTransitRidePort: true, port: channel.port2 })).toBe(
+      true,
+    );
+    expect(isTransitRidePortMessage({ __arcwardTransitRidePort: false })).toBe(false);
+
+    scope.dispatchEvent(
+      Object.assign(new Event('message'), {
+        data: { __arcwardTransitRidePort: true, port: channel.port2 },
+      }),
+    );
+
+    hooks.onPasses?.([mockPass], specA);
+    expect(received.at(-1)).toBeNull();
+
+    const sender = createTransitRideSender(channel.port1);
+    sender.send(rkA, {
+      phase: 'riding',
+      direction: 'anti-spinward',
+      isRimExpress: true,
+      progress: 0.5,
+      visualSpeedMps: 900_000,
+      effectiveG: 0,
+      weightless: true,
+      altitudeM: 120_000,
+      flicker: {
+        sunVisible: 1,
+        dayNightTransitionsPerS: 10,
+        flickerHz: 2.5,
+        bandPhase: 0.25,
+        safePulseGain: 0.5,
+        epilepsySafeClamped: true,
+      },
+      reducedMotion: true,
+    });
+
+    await new Promise((r) => setTimeout(r, 20));
+    expect(reducedStates.at(-1)).toBe(true);
+    expect(received.at(-1)?.phase).toBe('riding');
+
+    // Ring switch resets cached active ride cleanly.
+    hooks.onRing?.(specB);
+    expect(received.at(-1)).toBeNull();
+
+    sender.close();
+    channel.port2.close();
   });
 });

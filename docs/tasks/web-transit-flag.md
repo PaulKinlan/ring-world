@@ -8,10 +8,16 @@ owns:
   - docs/tasks/web-transit-flag.md
   - apps/web/src/flags/transit.ts
   - apps/web/src/flags/transit.test.ts
+  - apps/web/src/flags/transit.browser.test.ts
   - apps/web/src/transit/**
+  - apps/web/src/workers/render.ts          # minimal attachTransitRideRenderBridge MessagePort hook
+  - docs/log/2026-12-09-web-transit-flag.md
 depends_on:
   - app-shell
   - worldgen-transit
+  - sim-transit
+  - ui-transit-overlay
+  - render-transit-ride
 critical_path: false
 size: M
 design:
