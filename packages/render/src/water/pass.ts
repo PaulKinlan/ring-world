@@ -130,6 +130,9 @@ fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
 @fragment
 fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
   let dims = vec2<i32>(textureDimensions(depthTex));
+  if (dims.x <= 0 || dims.y <= 0) {
+    return vec4<f32>(0.0);
+  }
   let px = clamp(vec2<i32>(pos.xy), vec2<i32>(0), max(vec2<i32>(0), dims - vec2<i32>(1)));
   let rawD = textureLoad(depthTex, px, 0);
   let distM = select(120.0, min(120.0, uw.tintAndNear.w / max(rawD, 1e-6)), rawD > 0.0);
@@ -207,6 +210,15 @@ interface WaterBindGroupSlot {
   sceneCopy: GPUTextureView | null;
   reflection: GPUTextureView | null;
   probe: GPUTextureView | null;
+}
+
+function safeDestroy(resource: { destroy(): void } | null): void {
+  if (!resource) return;
+  try {
+    resource.destroy();
+  } catch {
+    // Ignore lost-device destroy errors so remaining handles still clear.
+  }
 }
 
 function emptyBindGroupSlot(): WaterBindGroupSlot {
@@ -544,77 +556,88 @@ export class WaterPass implements RenderPass {
       frontFace: 'cw',
     };
 
-    const [pipeline, prepassPipeline, underwaterPipeline] = await Promise.all([
-      device.createRenderPipelineAsync({
-        label: 'water.lit',
-        layout: litPipelineLayout,
-        vertex: vertexState,
-        fragment: {
-          module: waterMod,
-          entryPoint: 'fs',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: {
-                  srcFactor: 'src-alpha',
-                  dstFactor: 'one-minus-src-alpha',
-                  operation: 'add',
-                },
-                alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+    const litDesc: GPURenderPipelineDescriptor = {
+      label: 'water.lit',
+      layout: litPipelineLayout,
+      vertex: vertexState,
+      fragment: {
+        module: waterMod,
+        entryPoint: 'fs',
+        targets: [
+          {
+            format: SCENE_COLOR_FORMAT,
+            blend: {
+              color: {
+                srcFactor: 'src-alpha',
+                dstFactor: 'one-minus-src-alpha',
+                operation: 'add',
               },
+              alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
             },
-          ],
-        },
-        primitive,
-      }),
-      device.createRenderPipelineAsync({
-        label: 'water.prepass',
-        layout: prepassPipelineLayout,
-        vertex: { ...vertexState, entryPoint: 'vsPrepass' },
-        fragment: {
-          module: waterMod,
-          entryPoint: 'fsPrepass',
-          targets: [
-            { format: RENDER_TARGETS.waterDepth.format },
-            { format: RENDER_TARGETS.waterSurface.format },
-          ],
-        },
-        primitive: {
-          topology: 'triangle-list',
-          cullMode: 'back',
-          frontFace: 'cw',
-        },
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'greater',
-        },
-      }),
-      device.createRenderPipelineAsync({
-        label: 'water.underwater',
-        layout: device.createPipelineLayout({ bindGroupLayouts: [underwaterLayout] }),
-        vertex: { module: uwMod, entryPoint: 'vs' },
-        fragment: {
-          module: uwMod,
-          entryPoint: 'fs',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: {
-                  srcFactor: 'src-alpha',
-                  dstFactor: 'one-minus-src-alpha',
-                  operation: 'add',
-                },
-                alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+          },
+        ],
+      },
+      primitive,
+    };
+    const prepassDesc: GPURenderPipelineDescriptor = {
+      label: 'water.prepass',
+      layout: prepassPipelineLayout,
+      vertex: { ...vertexState, entryPoint: 'vsPrepass' },
+      fragment: {
+        module: waterMod,
+        entryPoint: 'fsPrepass',
+        targets: [
+          { format: RENDER_TARGETS.waterDepth.format },
+          { format: RENDER_TARGETS.waterSurface.format },
+        ],
+      },
+      primitive: {
+        topology: 'triangle-list',
+        cullMode: 'back',
+        frontFace: 'cw',
+      },
+      depthStencil: {
+        format: SCENE_DEPTH_FORMAT,
+        depthWriteEnabled: false,
+        depthCompare: 'greater',
+      },
+    };
+    const uwDesc: GPURenderPipelineDescriptor = {
+      label: 'water.underwater',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [underwaterLayout] }),
+      vertex: { module: uwMod, entryPoint: 'vs' },
+      fragment: {
+        module: uwMod,
+        entryPoint: 'fs',
+        targets: [
+          {
+            format: SCENE_COLOR_FORMAT,
+            blend: {
+              color: {
+                srcFactor: 'src-alpha',
+                dstFactor: 'one-minus-src-alpha',
+                operation: 'add',
               },
+              alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
             },
-          ],
-        },
-        primitive: { topology: 'triangle-list' },
-      }),
-    ]);
+          },
+        ],
+      },
+      primitive: { topology: 'triangle-list' },
+    };
+
+    const [pipeline, prepassPipeline, underwaterPipeline] =
+      typeof device.createRenderPipelineAsync === 'function'
+        ? await Promise.all([
+            device.createRenderPipelineAsync(litDesc),
+            device.createRenderPipelineAsync(prepassDesc),
+            device.createRenderPipelineAsync(uwDesc),
+          ])
+        : [
+            device.createRenderPipeline(litDesc),
+            device.createRenderPipeline(prepassDesc),
+            device.createRenderPipeline(uwDesc),
+          ];
     if (gen !== this.#initGen) return;
 
     try {
@@ -865,8 +888,11 @@ export class WaterPass implements RenderPass {
             pass = ctx.encoder.beginRenderPass(this.#passDesc);
             this.#drawBatches(pass, pipeline, this.#depthBindGroup);
           } finally {
-            pass?.end();
-            this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+            try {
+              pass?.end();
+            } finally {
+              this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+            }
           }
         }
       }
@@ -934,8 +960,11 @@ export class WaterPass implements RenderPass {
             uwPass.setBindGroup(0, this.#uwBindGroup);
             uwPass.draw(3);
           } finally {
-            uwPass?.end();
-            this.#uwColorAttachment.view = undefined as unknown as GPUTextureView;
+            try {
+              uwPass?.end();
+            } finally {
+              this.#uwColorAttachment.view = undefined as unknown as GPUTextureView;
+            }
           }
         }
       }
@@ -1590,15 +1619,15 @@ export class WaterPass implements RenderPass {
 
   destroy(): void {
     this.#initGen++;
-    this.#cache?.destroy();
+    safeDestroy(this.#cache);
     this.#cache = null;
-    this.#vertexBuffer?.destroy();
+    safeDestroy(this.#vertexBuffer);
     this.#vertexBuffer = null;
-    this.#indexBuffer?.destroy();
+    safeDestroy(this.#indexBuffer);
     this.#indexBuffer = null;
-    this.#prepassMidIndexBuffer?.destroy();
+    safeDestroy(this.#prepassMidIndexBuffer);
     this.#prepassMidIndexBuffer = null;
-    this.#coarseIndexBuffer?.destroy();
+    safeDestroy(this.#coarseIndexBuffer);
     this.#coarseIndexBuffer = null;
     this.#indexCount = 0;
     this.#prepassMidIndexCount = 0;
@@ -1609,23 +1638,23 @@ export class WaterPass implements RenderPass {
     this.#preparedCoarsePrepassCount = 0;
     this.#preparedCoarseCount = 0;
     this.#prepassEnabled = false;
-    this.#instanceBuffer?.destroy();
+    safeDestroy(this.#instanceBuffer);
     this.#instanceBuffer = null;
-    this.#paramsBuffer?.destroy();
+    safeDestroy(this.#paramsBuffer);
     this.#paramsBuffer = null;
-    this.#underwaterBuffer?.destroy();
+    safeDestroy(this.#underwaterBuffer);
     this.#underwaterBuffer = null;
     this.#sampler = null;
     this.#layout = null;
     this.#depthLayout = null;
     this.#underwaterLayout = null;
-    this.#dummyBlack?.destroy();
+    safeDestroy(this.#dummyBlack);
     this.#dummyBlack = null;
     this.#dummyBlackView = null;
-    this.#fallbackProbe?.destroy();
+    safeDestroy(this.#fallbackProbe);
     this.#fallbackProbe = null;
     this.#fallbackProbeView = null;
-    this.#rippleTex?.destroy();
+    safeDestroy(this.#rippleTex);
     this.#rippleTex = null;
     this.#rippleView = null;
     this.#rippleSampler = null;
