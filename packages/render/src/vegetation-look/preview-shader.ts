@@ -58,9 +58,15 @@ fn previewSky(rd: vec3<f32>, sunDir: vec3<f32>, sunCol: vec3<f32>) -> vec3<f32> 
   let up = clamp(rd.z, 0.0, 1.0);
   let zenith = vec3<f32>(0.11, 0.20, 0.39);
   let horizon = vec3<f32>(0.76, 0.52, 0.34);
-  var col = mix(horizon, zenith, pow(up, 0.52));
+  let skyGrad = select(0.0, pow(max(up, 1e-6), 0.52), up > 1e-6);
+  var col = mix(horizon, zenith, skyGrad);
   let mu = clamp(dot(rd, sunDir), 0.0, 1.0);
-  col += sunCol * (pow(mu, 6.0) * 0.36 + pow(mu, 48.0) * 0.95);
+  let mu2 = mu * mu;
+  let mu4 = mu2 * mu2;
+  let mu6 = mu4 * mu2;
+  let mu16 = mu4 * mu4 * mu4 * mu4;
+  let mu48 = mu16 * mu16 * mu16;
+  col += sunCol * (mu6 * 0.36 + mu48 * 0.95);
   let disc = smoothstep(0.9991, 0.9997, mu);
   col += sunCol * disc * 9.0;
   return col;
@@ -80,7 +86,7 @@ fn intersectEllipsoid(ro: vec3<f32>, rd: vec3<f32>, center: vec3<f32>, radii: ve
   let b = dot(oc, rds);
   let c = dot(oc, oc) - 1.0;
   let disc = b * b - a * c;
-  if (disc <= 0.0) {
+  if (a <= 1e-12 || disc <= 0.0) {
     return vec2<f32>(-1.0, -1.0);
   }
   let s = sqrt(disc);
@@ -251,7 +257,9 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
   if (bestT < 4100.0) {
     let haze = 1.0 - exp(-bestT * 0.00048);
     let mu = clamp(dot(rd, sunDir), 0.0, 1.0);
-    let hazeCol = mix(vec3<f32>(0.42, 0.46, 0.56), sunCol * 0.62, pow(mu, 4.0) * 0.72);
+    let mu2 = mu * mu;
+    let mu4 = mu2 * mu2;
+    let hazeCol = mix(vec3<f32>(0.42, 0.46, 0.56), sunCol * 0.62, mu4 * 0.72);
     col = mix(col, hazeCol, haze * 0.82);
   }
 
@@ -260,7 +268,12 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
     return vec4<f32>(0.95, 0.95, 0.95, 1.0);
   }
 
-  let ldr = pow(previewAces(col * 0.92), vec3<f32>(1.0 / 2.2));
+  let tm = previewAces(col * 0.92);
+  let ldr = select(
+    vec3<f32>(0.0),
+    pow(max(tm, vec3<f32>(1e-6)), vec3<f32>(1.0 / 2.2)),
+    tm > vec3<f32>(1e-6),
+  );
   return vec4<f32>(ldr, 1.0);
 }
 `,

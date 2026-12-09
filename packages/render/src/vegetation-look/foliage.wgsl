@@ -20,7 +20,7 @@ struct FoliageClumpSample {
 
 fn foliageSafeNormalize(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
   let len2 = dot(v, v);
-  return select(fallback, v * inverseSqrt(len2), len2 > 1e-10);
+  return select(fallback, v * inverseSqrt(max(len2, 1e-10)), len2 > 1e-10);
 }
 
 fn foliageHash3(ix: u32, iy: u32, iz: u32) -> f32 {
