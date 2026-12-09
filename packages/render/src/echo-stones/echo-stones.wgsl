@@ -74,7 +74,7 @@ fn buildStoneBasis(rawUp: vec3<f32>, seedPhase: f32) -> StoneBasis {
 fn vsMonolith(in: MonoVIn, @builtin(instance_index) instIdx: u32) -> MonoVOut {
   let inst = stones[instIdx];
   let drawDist = max(40.0, echoParams.config.x);
-  let fadeStart = max(20.0, echoParams.config.y);
+  let fadeStart = min(max(20.0, echoParams.config.y), drawDist - 1.0);
   let distM = inst.baseColorDist.w;
   let distFade = 1.0 - smoothstep(fadeStart, drawDist, distM);
 
@@ -160,11 +160,6 @@ fn fsMonolith(in: MonoVOut) -> @location(0) vec4<f32> {
     ao = ambientAt(screenUv, 1.0, distM);
   }
 
-  var sh = 1.0;
-  if (sunVis > 1e-5) {
-    sh = shadowAt(in.camRelPos, N);
-  }
-
   let patina = in.matData.y;
   let accent = in.matData.z;
   let brassColor = mix(vec3<f32>(0.54, 0.40, 0.18), vec3<f32>(0.24, 0.30, 0.22), patina);
@@ -177,20 +172,24 @@ fn fsMonolith(in: MonoVOut) -> @location(0) vec4<f32> {
   albedo = mix(albedo, crystalDark, isCrystal);
 
   let ndotl = max(dot(N, L), 0.0);
-  let direct = albedo * sunCol * (ndotl * 1.85 * sunVis * sh);
+  var direct = vec3<f32>(0.0);
+  var specAmt = 0.0;
+  if (ndotl > 0.0 && sunVis > 1e-5) {
+    let sh = shadowAt(in.camRelPos, N);
+    direct = albedo * sunCol * (ndotl * 1.85 * sunVis * sh);
+    let hv = L + V;
+    let hvLen2 = dot(hv, hv);
+    let H = select(N, hv * inverseSqrt(max(hvLen2, 1e-8)), hvLen2 > 1e-8);
+    let ndoth = max(dot(N, H), 1e-4);
+    let rough = in.matData.x;
+    let specPow = mix(6.0, 56.0, 1.0 - rough);
+    specAmt = pow(ndoth, specPow) * (1.0 - rough) * 0.35 * sunVis * sh;
+  }
 
   let upFactor = 0.5 + 0.5 * N.z;
   let skyCol = max(sunCol * (0.28 * sunVis), vec3<f32>(0.035, 0.048, 0.072));
   let groundBounce = vec3<f32>(0.06, 0.055, 0.045) * (0.3 + 0.7 * sunVis);
   let hemi = mix(groundBounce, skyCol, upFactor);
-
-  let hv = L + V;
-  let hvLen2 = dot(hv, hv);
-  let H = select(N, hv * inverseSqrt(max(hvLen2, 1e-8)), hvLen2 > 1e-8);
-  let ndoth = max(dot(N, H), 1e-4);
-  let rough = in.matData.x;
-  let specPow = mix(6.0, 56.0, 1.0 - rough);
-  let specAmt = pow(ndoth, specPow) * (1.0 - rough) * 0.35 * sunVis * sh;
 
   let emissiveStrength = isCrystal * in.matData.w * (1.0 - 0.38 * patina);
   let emissive = in.glowColor * emissiveStrength * 1.45;
@@ -214,7 +213,7 @@ fn vsPulseRing(
 ) -> RingVOut {
   let inst = stones[instIdx];
   let drawDist = max(40.0, echoParams.config.x);
-  let fadeStart = max(20.0, echoParams.config.y);
+  let fadeStart = min(max(20.0, echoParams.config.y), drawDist - 1.0);
   let distM = inst.baseColorDist.w;
   let distFade = 1.0 - smoothstep(fadeStart, drawDist, distM);
 

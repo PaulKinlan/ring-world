@@ -440,4 +440,92 @@ describe('EchoStonesPass unit & lifecycle contracts (#193)', () => {
     expect(ECHO_STONES_SHADER_WGSL).toContain('shadowAt');
     expect(ECHO_STONES_SHADER_WGSL).toContain('ambientAt');
   });
+
+  it('guards WGSL smoothstep & back-facing shadowAt/spec, non-finite scratch/pack bounds, and pass.end() view clearing (#2026)', async () => {
+    // 1. WGSL invariants: fadeStart < drawDist in both vertex stages + back-facing shadowAt/spec gate.
+    const fadeGuardMatches = echoStonesBodyWgsl.match(
+      /let fadeStart = min\(max\(20\.0, echoParams\.config\.y\), drawDist - 1\.0\);/g,
+    );
+    expect(fadeGuardMatches).toHaveLength(2);
+    expect(echoStonesBodyWgsl).toContain('if (ndotl > 0.0 && sunVis > 1e-5)');
+
+    // 2. Non-finite maxVisible / maxDistM / nullish item.pos guards in scratch & packer.
+    const nanScratch = createEchoStonePackScratch(Number.NaN);
+    expect(nanScratch.selIdx.length).toBe(MAX_VISIBLE_ECHO_STONES);
+    const infScratch = createEchoStonePackScratch(Number.POSITIVE_INFINITY);
+    expect(infScratch.selIdx.length).toBe(MAX_VISIBLE_ECHO_STONES);
+
+    const sampleItems: EchoStoneRenderItem[] = [
+      {
+        pos: undefined as unknown as EchoStoneRenderItem['pos'],
+        timbre: 'crystal',
+        cadence: 'beacon',
+      },
+      { pos: { ts0: 0, s: 10, u: 0, h: 1 }, timbre: 'brass', cadence: 'welcome' },
+    ];
+    const cam = { ts0: 0, s: 0, u: 0, h: 1 };
+    expect(
+      packVisibleEchoStonesInto(
+        sampleItems,
+        cam,
+        1_000_000,
+        nanScratch.instanceData,
+        nanScratch.selIdx,
+        nanScratch.selDistSq,
+        160,
+        Number.NaN,
+      ),
+    ).toBe(0);
+    expect(
+      packVisibleEchoStonesInto(
+        sampleItems,
+        cam,
+        1_000_000,
+        nanScratch.instanceData,
+        nanScratch.selIdx,
+        nanScratch.selDistSq,
+        Number.POSITIVE_INFINITY,
+        16,
+      ),
+    ).toBe(0);
+    expect(
+      packVisibleEchoStonesInto(
+        sampleItems,
+        cam,
+        1_000_000,
+        nanScratch.instanceData,
+        nanScratch.selIdx,
+        nanScratch.selDistSq,
+        160,
+        16,
+      ),
+    ).toBe(1);
+
+    // 3. Throwing pass.end() must still clear color & depth attachment views in nested finally.
+    const fake = makeFakeDevice();
+    const pass = createEchoStonesPass();
+    await pass.init(fake.device, fakeRing());
+    pass.setEchoStones([
+      { pos: { ts0: 0, s: 10, u: 0, h: 0 }, timbre: 'crystal', cadence: 'beacon' },
+    ]);
+    let capturedDesc: GPURenderPassDescriptor | undefined;
+    const endThrowCtx = fake.makeCtx({
+      encoder: {
+        beginRenderPass(desc: GPURenderPassDescriptor) {
+          capturedDesc = desc;
+          return {
+            ...fake.makePassMock(),
+            end() {
+              throw new Error('echo-stones pass.end() boom');
+            },
+          };
+        },
+      } as unknown as GPUCommandEncoder,
+    });
+    expect(() => pass.encode(endThrowCtx)).toThrow('echo-stones pass.end() boom');
+    const cAtt = Array.from(capturedDesc?.colorAttachments ?? [])[0];
+    expect(cAtt?.view).toBeUndefined();
+    expect(capturedDesc?.depthStencilAttachment?.view).toBeUndefined();
+    pass.destroy();
+  });
 });
