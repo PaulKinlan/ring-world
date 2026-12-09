@@ -8,7 +8,12 @@ import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { AURORA_SEGMENTS_PER_CURTAIN } from './aurora.ts';
-import createRimAuroraPass, { flag, RIM_AURORA_PASS_ORDER, type RimAuroraPass } from './pass.ts';
+import createRimAuroraPass, {
+  buildRimAuroraShaderWgsl,
+  flag,
+  RIM_AURORA_PASS_ORDER,
+  type RimAuroraPass,
+} from './pass.ts';
 
 function sumRgb(rgba: Uint8Array): number {
   let total = 0;
@@ -294,8 +299,32 @@ describe('RimAuroraPass (WebGPU, ?flags=rim-aurora)', () => {
     expect(coalPass.lastCoalesced).toBe(true);
     expect(sumRgb(coalFrame.rgba)).toBeGreaterThan(60);
 
+    // 10. Both pure-f32 and conditional shader-f16 WGSL compile cleanly with 0 errors.
+    const ad32 = await navigator.gpu.requestAdapter();
+    expect(ad32).not.toBeNull();
+    const isSw = ad32 ? isSoftwareWebGpuAdapter(ad32) : true;
+    const hasF16 = Boolean(ad32?.features.has('shader-f16'));
+    if (ad32) {
+      const dev32 = await ad32.requestDevice();
+      const mod32 = dev32.createShaderModule({ code: buildRimAuroraShaderWgsl(false) });
+      const info32 = await mod32.getCompilationInfo();
+      expect(info32.messages.filter((m) => m.type === 'error')).toEqual([]);
+      dev32.destroy();
+    }
+    if (hasF16) {
+      const ad16 = await navigator.gpu.requestAdapter();
+      if (ad16?.features.has('shader-f16')) {
+        const dev16 = await ad16.requestDevice({ requiredFeatures: ['shader-f16'] });
+        const mod16 = dev16.createShaderModule({ code: buildRimAuroraShaderWgsl(true) });
+        const info16 = await mod16.getCompilationInfo();
+        expect(info16.messages.filter((m) => m.type === 'error')).toEqual([]);
+        dev16.destroy();
+      }
+    }
+
     const m = await measureBudget(() => rCoal.frame(), { rounds: 5, warmups: 1, pauseMs: 10 });
-    expect(m.normalisedMs).toBeLessThan(50);
+    // Real budget < 0.25 ms; Rule-9 10x cap = 5.0 ms HW / 50.0 ms SwiftShader
+    expect(m.normalisedMs).toBeLessThan(isSw ? 50.0 : 5.0);
   });
 
   it('meets GPU timestamp budget at 1080p high on hardware GPUs (with SwiftShader CI guard)', async () => {

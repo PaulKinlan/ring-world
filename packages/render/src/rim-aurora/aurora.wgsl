@@ -1,11 +1,14 @@
 // High-altitude Ringworld magnetospheric aurora curtains (`?flags=rim-aurora`, order 340).
 // Composed with f16/f32 aliases + FRAME_UNIFORMS_WGSL + CYLINDER_MATH_WGSL in pass.ts.
 // Uses cylinderCamRelPos so multi-kilometer aurora arcs follow the inner ring cylinder cleanly,
-// with reversed-Z depthTex occlusion, dual-harmonic geomagnetic curtain folds with grazing
-// edge brightening, two-stage 557.7 nm emerald -> 630.0 nm violet emission spectra, WCAG-calm
-// HDR cap (<= 0.30), zero power calls, zero derivatives, and strict smoothstep(lo < hi).
+// with AU_USE_HW_EARLY_Z hardware reversed-Z depthCompare: 'greater-equal' when a read-only depth
+// attachment is bound (0 textureLoads) and depthTex fallback for depthless sharedColorPass hosts,
+// dual-harmonic geomagnetic folds, zero-SFU Remez degree-5 striations, WCAG-calm HDR cap (<= 0.30).
+
+override AU_USE_HW_EARLY_Z: bool = false;
 
 const AURORA_TWO_PI: f32 = 6.283185307179586;
+const AURORA_INV_TWO_PI: f32 = 0.15915494309189535;
 const AURORA_MAX_HDR_CAP: f32 = 0.30;
 
 struct AuroraUniforms {
@@ -37,29 +40,38 @@ struct VOut {
   @location(1) @interpolate(flat) palPhase: vec2<f32>,
 };
 
-fn auroraPaletteColor(paletteId: f32, vHeight: f32) -> vec3<f32> {
+fn auroraPaletteColor(paletteId: f32, vHeight: auf16) -> auvec3 {
   // Two-stage oxygen/nitrogen emission spectrum:
   // lower 557.7 nm vibrant emerald-teal -> cyan-jade mid -> upper 630.0 nm rose-violet crown.
   if (paletteId < 0.5) {
-    let lowCol = vec3<f32>(0.10, 0.96, 0.62);
-    let midCol = vec3<f32>(0.18, 0.72, 0.88);
-    let highCol = vec3<f32>(0.54, 0.32, 0.92);
-    let lower = mix(lowCol, midCol, smoothstep(0.12, 0.52, vHeight));
-    return mix(lower, highCol, smoothstep(0.48, 0.92, vHeight));
+    let lowCol = auvec3(0.10, 0.96, 0.62);
+    let midCol = auvec3(0.18, 0.72, 0.88);
+    let highCol = auvec3(0.54, 0.32, 0.92);
+    let lower = mix(lowCol, midCol, smoothstep(auf16(0.12), auf16(0.52), vHeight));
+    return mix(lower, highCol, smoothstep(auf16(0.48), auf16(0.92), vHeight));
   }
   if (paletteId < 1.5) {
-    let lowCol = vec3<f32>(0.14, 0.95, 0.72);
-    let midCol = vec3<f32>(0.24, 0.68, 0.86);
-    let highCol = vec3<f32>(0.84, 0.24, 0.94);
-    let lower = mix(lowCol, midCol, smoothstep(0.14, 0.48, vHeight));
-    return mix(lower, highCol, smoothstep(0.42, 0.86, vHeight));
+    let lowCol = auvec3(0.14, 0.95, 0.72);
+    let midCol = auvec3(0.24, 0.68, 0.86);
+    let highCol = auvec3(0.84, 0.24, 0.94);
+    let lower = mix(lowCol, midCol, smoothstep(auf16(0.14), auf16(0.48), vHeight));
+    return mix(lower, highCol, smoothstep(auf16(0.42), auf16(0.86), vHeight));
   }
   // Geomagnetic solar-storm crescent: rose-magenta base into luminous cyan-gold crest.
-  let lowCol = vec3<f32>(0.94, 0.32, 0.66);
-  let midCol = vec3<f32>(0.36, 0.88, 0.92);
-  let highCol = vec3<f32>(0.78, 0.92, 0.62);
-  let lower = mix(lowCol, midCol, smoothstep(0.12, 0.56, vHeight));
-  return mix(lower, highCol, smoothstep(0.52, 0.90, vHeight));
+  let lowCol = auvec3(0.94, 0.32, 0.66);
+  let midCol = auvec3(0.36, 0.88, 0.92);
+  let highCol = auvec3(0.78, 0.92, 0.62);
+  let lower = mix(lowCol, midCol, smoothstep(auf16(0.12), auf16(0.56), vHeight));
+  return mix(lower, highCol, smoothstep(auf16(0.52), auf16(0.90), vHeight));
+}
+
+// Zero-SFU quarter-wave Remez degree-5 sine on normalized turns t = rad / (2*pi) (strictly f32 for smoothstep/band accuracy).
+fn auSinT2(t: vec2<f32>) -> vec2<f32> {
+  let p = fract(t + 0.5) - 0.5;
+  let u = 1.0 - abs(4.0 * abs(p) - 1.0);
+  let u2 = u * u;
+  let mag = u * (1.5706291 + u2 * (-0.6432292 + u2 * 0.0727068));
+  return select(mag, -mag, p < vec2<f32>(0.0));
 }
 
 @vertex
@@ -74,11 +86,6 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   let segIdx = iid % segCount;
   let activeCount = u32(max(au.info.x, 0.0) + 0.5);
   if (curtainIdx >= activeCount) {
-    return out;
-  }
-
-  let depthDims = vec2<i32>(textureDimensions(depthTex, 0));
-  if (depthDims.x <= 0 || depthDims.y <= 0) {
     return out;
   }
 
@@ -153,24 +160,28 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     discard;
   }
 
-  let dims = vec2<i32>(textureDimensions(depthTex, 0));
-  if (dims.x <= 0 || dims.y <= 0) {
-    discard;
-  }
-  let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), dims - vec2<i32>(1));
-  let sceneDepth = textureLoad(depthTex, px, 0);
-  if (in.pos.z < sceneDepth) {
-    discard;
+  if (!AU_USE_HW_EARLY_Z) {
+    let dims = vec2<i32>(textureDimensions(depthTex, 0));
+    if (dims.x <= 0 || dims.y <= 0) {
+      discard;
+    }
+    let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), dims - vec2<i32>(1));
+    let sceneDepth = textureLoad(depthTex, px, 0);
+    if (in.pos.z < sceneDepth) {
+      discard;
+    }
   }
 
-  // Fine vertical magnetic-field-line striated shimmer rays.
-  let phase = in.palPhase.y;
-  let striation1 = 0.56 + 0.44 * sin(u * 26.0 * AURORA_TWO_PI + phase + v * 1.2);
-  let striation2 = 0.66 + 0.34 * cos(u * 11.0 * AURORA_TWO_PI - phase * 0.5 + v * 1.8);
-  let rays = striation1 * striation2;
+  // Fine vertical magnetic-field-line striated shimmer rays via vectorized zero-SFU Remez sine.
+  let phaseTurn = in.palPhase.y * AURORA_INV_TWO_PI;
+  let sPair = auSinT2(vec2<f32>(
+    u * 26.0 + phaseTurn + v * 0.19098593,
+    u * 11.0 - phaseTurn * 0.5 + v * 0.28647890 + 0.25,
+  ));
+  let rays = (0.56 + 0.44 * sPair.x) * (0.66 + 0.34 * sPair.y);
 
-  let baseCol = auroraPaletteColor(in.palPhase.x, v) * au.tint.rgb;
-  let energy = intensity * vertEnv * rays * foldGlow * 0.42;
-  let hdr = min(baseCol * energy, vec3<f32>(AURORA_MAX_HDR_CAP));
-  return vec4<f32>(hdr, 0.0);
+  let baseCol = auroraPaletteColor(in.palPhase.x, auf16(v)) * auvec3(au.tint.rgb);
+  let energy = auf16(intensity * vertEnv * rays * foldGlow * 0.42);
+  let hdr = min(baseCol * energy, auvec3(auf16(AURORA_MAX_HDR_CAP)));
+  return vec4<f32>(vec3<f32>(hdr), 0.0);
 }
