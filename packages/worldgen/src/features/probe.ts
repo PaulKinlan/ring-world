@@ -1,7 +1,13 @@
 // Shared terrain probing, 1.7m eye vista sightlines, landform classification, and scoring
 // helpers for sector-scale and walking-scale notable features.
 // Pure deterministic math + @arcward/detmath + @arcward/rng only (no Math.sin/cos/hypot/**).
-import { type FeatureKind, floorMod, type RingPos, TILE_BASE_M } from '@arcward/core';
+import {
+  type FeatureKind,
+  floorMod,
+  type RingPos,
+  TILE_BASE_M,
+  WATER_KIND_IDS,
+} from '@arcward/core';
 import { clamp, smoothstep } from '@arcward/detmath';
 import { hash2 } from '@arcward/rng';
 import {
@@ -16,7 +22,9 @@ import {
   groundAndWaterAt,
   heightAt,
 } from '../terrain/layers.ts';
+import { type ProvinceCarve, SEG_DRY } from '../water/carve/prepare.ts';
 import { emptyWaterInfo, type WaterInfo } from '../water/carve/valley.ts';
+import { WATERFALL_DROP_M, WATERFALL_SLOPE } from '../water/network/features.ts';
 
 export const EYE_HEIGHT_M = 1.7;
 export const WALK_CELL_M = 256;
@@ -445,4 +453,202 @@ export function snapToStandableNear(
     }
   }
   return null;
+}
+
+export interface WaterfallCandidate {
+  readonly absS: number;
+  readonly u: number;
+  readonly dropM: number;
+  readonly dischargeM3s: number;
+  readonly halfWidthM: number;
+  readonly rimCascade: boolean;
+}
+
+/**
+ * Collect wet river/stream waterfall reaches (`dropM >= WATERFALL_DROP_M`, `slope >= WATERFALL_SLOPE`)
+ * from a prepared `ProvinceCarve` block whose midpoints lie inside `[sMin, sMax) x [uMin, uMax]`.
+ */
+export function collectBlockWaterfalls(
+  p: ProvinceCarve,
+  circumferenceM: number,
+  sMin: number,
+  sMax: number,
+  uMin: number,
+  uMax: number,
+  out: WaterfallCandidate[],
+): void {
+  const count = p.count;
+  if (count === 0) return;
+  for (let k = 0; k < count; k++) {
+    if (((p.flags[k] as number) & SEG_DRY) !== 0) continue;
+    const dropM = (p.sa[k] as number) - (p.sb[k] as number);
+    if (dropM < WATERFALL_DROP_M) continue;
+    const ax = p.ax[k] as number;
+    const ay = p.ay[k] as number;
+    const bx = p.bx[k] as number;
+    const by = p.by[k] as number;
+    const dx = bx - ax;
+    const dy = by - ay;
+    const len = Math.sqrt(dx * dx + dy * dy);
+    if (len <= 1e-6 || dropM / len < WATERFALL_SLOPE) continue;
+    const midS = floorMod(p.originS + (ax + bx) * 0.5, circumferenceM);
+    const midU = p.originU + (ay + by) * 0.5;
+    if (midS < sMin || midS >= sMax || midU < uMin || midU > uMax) continue;
+    const halfWidthM = ((p.ha[k] as number) + (p.hb[k] as number)) * 0.5;
+    const avgDepth = ((p.da[k] as number) + (p.db[k] as number)) * 0.5;
+    const avgSpeed = ((p.va[k] as number) + (p.vb[k] as number)) * 0.5;
+    out.push({
+      absS: midS,
+      u: midU,
+      dropM,
+      dischargeM3s: 2 * halfWidthM * avgDepth * avgSpeed,
+      halfWidthM,
+      rimCascade: false,
+    });
+  }
+}
+
+/**
+ * Find the strongest wet waterfall segment inside a small walking-cell box `[sStart, sEnd) x [uMin, uMax]`
+ * using `ProvinceCarve`'s O(1) CSR spatial buckets.
+ */
+export function findCellWaterfall(
+  p: ProvinceCarve,
+  circumferenceM: number,
+  sStart: number,
+  sEnd: number,
+  uMin: number,
+  uMax: number,
+): WaterfallCandidate | null {
+  if (p.count === 0) return null;
+  const sMid = (sStart + sEnd) * 0.5;
+  let rsMid = sMid - p.originS;
+  if (rsMid > (p.spanS + circumferenceM) * 0.5) rsMid -= circumferenceM;
+  else if (rsMid < (p.spanS - circumferenceM) * 0.5) rsMid += circumferenceM;
+  const halfS = (sEnd - sStart) * 0.5;
+  const cellM = p.cellM;
+  const pad = p.bucketPad ?? 0;
+  const bnx = p.nx + 2 * pad;
+  const bny = p.ny + 2 * pad;
+  const ci0 = Math.max(0, Math.floor((rsMid - halfS) / cellM) + pad);
+  const ci1 = Math.min(bnx - 1, Math.floor((rsMid + halfS) / cellM) + pad);
+  const cj0 = Math.max(0, Math.floor((uMin - p.originU) / cellM) + pad);
+  const cj1 = Math.min(bny - 1, Math.floor((uMax - p.originU) / cellM) + pad);
+  if (ci1 < ci0 || cj1 < cj0) return null;
+
+  let best: WaterfallCandidate | null = null;
+  let bestMetric = -1;
+  for (let cj = cj0; cj <= cj1; cj++) {
+    const rowOff = cj * bnx;
+    for (let ci = ci0; ci <= ci1; ci++) {
+      const bcell = rowOff + ci;
+      const b0 = p.bucketStart[bcell] as number;
+      const b1 = p.bucketStart[bcell + 1] as number;
+      for (let q = b0; q < b1; q++) {
+        const k = p.bucketItems[q] as number;
+        if (((p.flags[k] as number) & SEG_DRY) !== 0) continue;
+        const dropM = (p.sa[k] as number) - (p.sb[k] as number);
+        if (dropM < WATERFALL_DROP_M) continue;
+        const ax = p.ax[k] as number;
+        const ay = p.ay[k] as number;
+        const bx = p.bx[k] as number;
+        const by = p.by[k] as number;
+        const dx = bx - ax;
+        const dy = by - ay;
+        const len = Math.sqrt(dx * dx + dy * dy);
+        if (len <= 1e-6 || dropM / len < WATERFALL_SLOPE) continue;
+        const midS = floorMod(p.originS + (ax + bx) * 0.5, circumferenceM);
+        const midU = p.originU + (ay + by) * 0.5;
+        if (midS < sStart || midS >= sEnd || midU < uMin || midU > uMax) continue;
+        const halfWidthM = ((p.ha[k] as number) + (p.hb[k] as number)) * 0.5;
+        const avgDepth = ((p.da[k] as number) + (p.db[k] as number)) * 0.5;
+        const avgSpeed = ((p.va[k] as number) + (p.vb[k] as number)) * 0.5;
+        const dischargeM3s = 2 * halfWidthM * avgDepth * avgSpeed;
+        const metric = dropM * (1 + dischargeM3s * 0.05);
+        if (metric > bestMetric) {
+          bestMetric = metric;
+          best = {
+            absS: midS,
+            u: midU,
+            dropM,
+            dischargeM3s,
+            halfWidthM,
+            rimCascade: false,
+          };
+        }
+      }
+    }
+  }
+  return best;
+}
+
+const adjWaterScratch: WaterInfo = emptyWaterInfo();
+
+/**
+ * Probe 4 cardinal offsets at `spanM` around `(absS, u)` for open sea, lake, or river water.
+ * Returns the adjacent water surface elevation in metres, or `NaN` when dry on all sides.
+ */
+export function probeAdjacentWaterM(
+  ctx: RingContext,
+  absS: number,
+  u: number,
+  spanM: number,
+): number {
+  for (let dIdx = 0; dIdx < DIR4_COS.length; dIdx++) {
+    const nu = u + (DIR4_SIN[dIdx] as number) * spanM;
+    if (Math.abs(nu) > ctx.halfWidthM) continue;
+    const np = makeNormPos(ctx, absS + (DIR4_COS[dIdx] as number) * spanM, nu, 0);
+    const nh = groundAndWaterAt(ctx, np.ts0, np.s, np.u, adjWaterScratch);
+    if (!Number.isFinite(nh)) continue;
+    if (nh <= ctx.waterLevelM) return ctx.waterLevelM;
+    const wk = adjWaterScratch.kind;
+    if (
+      (wk === WATER_KIND_IDS.sea || wk === WATER_KIND_IDS.lake || wk === WATER_KIND_IDS.river) &&
+      adjWaterScratch.surfaceM > nh + 0.05
+    ) {
+      return adjWaterScratch.surfaceM;
+    }
+  }
+  return Number.NaN;
+}
+
+/** Deterministic notability score in `[0.24, 0.95]` for coastal/headland/lakeside `'shore'` landmarks. */
+export function scoreShoreFeature(
+  ctx: RingContext,
+  probe: StandableProbe,
+  reliefM: number,
+  vistaScore: number,
+  wetCount: number,
+  waterSurfaceM: number,
+): number {
+  const heightAboveWater = Math.max(0, probe.pos.h - waterSurfaceM);
+  const headlandScore = heightAboveWater / (heightAboveWater + 38);
+  const exposureScore = clamp(wetCount / 5, 0.2, 1);
+  const reliefScore = reliefM / (reliefM + 45);
+  const ids = ctx.materialIds;
+  let matScore = 0.55;
+  if (probe.matId === ids.rock) matScore = 0.86;
+  else if (probe.matId === ids.sand) matScore = 0.8;
+  else if (probe.matId === ids.snow) matScore = 0.84;
+  const combined =
+    0.34 * vistaScore +
+    0.26 * exposureScore +
+    0.22 * headlandScore +
+    0.1 * reliefScore +
+    0.08 * matScore;
+  return clamp(0.24 + 0.71 * combined, 0.24, 0.95);
+}
+
+/** Deterministic notability score in `[0.42, 0.98]` for steep river drops and flowing rim cascades. */
+export function scoreWaterfallFeature(
+  dropM: number,
+  dischargeM3s: number,
+  vistaScore: number,
+  rimCascade: boolean,
+): number {
+  const dropScore = dropM / (dropM + 45);
+  const flowScore = dischargeM3s / (dischargeM3s + 60);
+  const rimBonus = rimCascade ? 0.14 : 0;
+  const combined = 0.44 * dropScore + 0.28 * flowScore + 0.28 * vistaScore + rimBonus;
+  return clamp(0.42 + 0.56 * clamp(combined, 0, 1), 0.42, 0.98);
 }

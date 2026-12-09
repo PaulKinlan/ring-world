@@ -183,9 +183,9 @@ function makePool(ringRef: { current: RingSpec }) {
 }
 
 async function waitFor(cond: () => boolean, timeoutMs = 20_000): Promise<void> {
-  const end = performance.now() + timeoutMs;
+  const end = Date.now() + timeoutMs;
   while (!cond()) {
-    if (performance.now() > end) throw new Error('timed out waiting for tree pass');
+    if (Date.now() > end) throw new Error('timed out waiting for tree pass');
     await new Promise((res) => setTimeout(res, 10));
   }
 }
