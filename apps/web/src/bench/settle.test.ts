@@ -2,6 +2,11 @@ import { type ObsRecord, tilesMetric } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import {
   createShotSettleTracker,
+  resolveShotFirstFrameTimeoutMs,
+  SHOT_FIRST_FRAME_BASE_MS,
+  SHOT_FIRST_FRAME_MAX_MS,
+  SHOT_FIRST_FRAME_MIN_MS,
+  SHOT_FIRST_FRAME_SOFTWARE_MS,
   SHOT_SETTLE_BASE_MS,
   SHOT_SETTLE_HARD_CAP_MS,
   SHOT_SETTLE_PROGRESS_GRACE_MS,
@@ -89,5 +94,28 @@ describe('createShotSettleTracker (#858)', () => {
     expect(woke).toBe(true);
     expect(tracker.snapshot().settled).toBe(false);
     expect(tracker.snapshot().errors).toEqual(['[render] device lost']);
+  });
+
+  it('resolves shot first-frame timeout cleanly for software adapters and query overrides (#2310)', () => {
+    expect(resolveShotFirstFrameTimeoutMs(null)).toBe(SHOT_FIRST_FRAME_BASE_MS);
+    expect(
+      resolveShotFirstFrameTimeoutMs(null, {
+        vendor: 'apple',
+        architecture: 'metal-3',
+        description: 'Apple M3',
+      }),
+    ).toBe(SHOT_FIRST_FRAME_BASE_MS);
+    expect(
+      resolveShotFirstFrameTimeoutMs(null, {
+        vendor: 'google',
+        architecture: 'swiftshader',
+        description: 'Google SwiftShader',
+      }),
+    ).toBe(SHOT_FIRST_FRAME_SOFTWARE_MS);
+    expect(resolveShotFirstFrameTimeoutMs('90000')).toBe(90_000);
+    expect(resolveShotFirstFrameTimeoutMs('50')).toBe(SHOT_FIRST_FRAME_MIN_MS);
+    expect(resolveShotFirstFrameTimeoutMs('999999')).toBe(SHOT_FIRST_FRAME_MAX_MS);
+    expect(resolveShotFirstFrameTimeoutMs('NaN')).toBe(SHOT_FIRST_FRAME_BASE_MS);
+    expect(resolveShotFirstFrameTimeoutMs('-5000')).toBe(SHOT_FIRST_FRAME_BASE_MS);
   });
 });
