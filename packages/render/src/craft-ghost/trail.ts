@@ -1,7 +1,16 @@
 // Deterministic ghost-craft ribbon trail & holographic beacon packing for CraftGhostPass
-// (`?flags=craft-ghost`, Refs #331, #1115).
-import { deltaPosS, PASS_ORDER, type RingPos, type RingSpec } from '@arcward/core';
+// (`?flags=craft-ghost`, Refs #331, #1115). Hot wrapping, cylindrical placement, sorting,
+// and uniform serialization run in the zero-import WebAssembly kernel (`./wasm/ghost-kernel.wat`)
+// with automatic pure-TS fallback.
+import { deltaPosS, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { cylinderCamRelPos } from '../wgsl/index.ts';
+import {
+  GHOST_TRAIL_IN_STRIDE,
+  GHOST_TRIG_FAST_RANGE,
+  getGhostKernel,
+  isWithinGhostTrigFastRange,
+  MAX_GHOST_CHUNK_NODES,
+} from './wasm/runtime.ts';
 
 /** Canonical URL flag gating craft ghost replay & holographic beacon (`?flags=craft-ghost`). */
 export const CRAFT_GHOST_FLAG = 'craft-ghost';
@@ -100,11 +109,12 @@ export function createGhostPackScratch(): GhostPackScratch {
   };
 }
 
-/**
- * Wraps the ghost craft and up to 32 trailing wake nodes across `s = 0` via `deltaPosS`
- * and `cylinderCamRelPos`, sorts back-to-front, and packs into `outUniforms` with zero allocs.
- */
-export function packGhostInto(
+function numOrNaN(v: number | undefined): number {
+  return typeof v === 'number' ? v : Number.NaN;
+}
+
+/** Pure-TS reference implementation of {@link packGhostInto} used as fallback and parity oracle. */
+export function packGhostIntoTs(
   outUniforms: Float32Array,
   scratch: GhostPackScratch,
   ring: Readonly<RingSpec>,
@@ -252,4 +262,347 @@ export function packGhostInto(
 
   outResult.instanceCount = count;
   return outResult;
+}
+
+/**
+ * Wraps the ghost craft and up to 32 trailing wake nodes across `s = 0` via `deltaPosS`
+ * and `cylinderCamRelPos`, sorts back-to-front, and packs into `outUniforms` with zero allocs.
+ */
+export function packGhostInto(
+  outUniforms: Float32Array,
+  scratch: GhostPackScratch,
+  ring: Readonly<RingSpec>,
+  camPos: Readonly<RingPos>,
+  camYaw: number,
+  camPitch: number,
+  timeS: number,
+  reducedMotion: boolean,
+  ghost: GhostRenderInput | null | undefined,
+  outResult: PackedGhostResult,
+): PackedGhostResult {
+  if (!outUniforms || !scratch || !ring || !camPos || !ghost?.pos) {
+    outResult.instanceCount = 0;
+    return outResult;
+  }
+
+  const kernel = getGhostKernel();
+  const circM =
+    Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0 ? ring.circumferenceM : 1e6;
+  const radiusM = Number.isFinite(ring.radiusM) && ring.radiusM > 1000 ? ring.radiusM : 1e5;
+  if (
+    kernel === null ||
+    circM / (2 * radiusM) > GHOST_TRIG_FAST_RANGE ||
+    !isWithinGhostTrigFastRange(camYaw) ||
+    !isWithinGhostTrigFastRange(camPitch) ||
+    !isWithinGhostTrigFastRange(ghost.yaw)
+  ) {
+    return packGhostIntoTs(
+      outUniforms,
+      scratch,
+      ring,
+      camPos,
+      camYaw,
+      camPitch,
+      timeS,
+      reducedMotion,
+      ghost,
+      outResult,
+    );
+  }
+
+  const camTs0 = numOrNaN(camPos.ts0);
+  const camS = numOrNaN(camPos.s);
+  const camU = Number.isFinite(camPos.u) ? camPos.u : 0;
+  const camH = Number.isFinite(camPos.h) ? camPos.h : 0;
+  const gPos = ghost.pos;
+  const gTs0 = numOrNaN(gPos.ts0);
+  const gS = numOrNaN(gPos.s);
+  const gU = numOrNaN(gPos.u);
+  const gH = numOrNaN(gPos.h);
+  const gYaw = numOrNaN(ghost.yaw);
+  const gRoll = numOrNaN(ghost.roll);
+  const gSpeed = numOrNaN(ghost.speedMps);
+  const gBoost = ghost.boostActive ? 1 : 0;
+  const modeCode = ghost.mode === 'champion' ? 1 : 0;
+  const rmFlag = reducedMotion ? 1 : 0;
+
+  const trail = Array.isArray(ghost.trail) ? ghost.trail : [];
+  const inBuf = kernel.trailInF64;
+  let count = 0;
+
+  if (trail.length <= MAX_GHOST_CHUNK_NODES) {
+    let slot = 0;
+    for (let i = 0; i < trail.length; i++) {
+      const node = trail[i];
+      if (!node?.pos) continue;
+      const p = node.pos;
+      const off = slot * GHOST_TRAIL_IN_STRIDE;
+      inBuf[off] = numOrNaN(p.ts0);
+      inBuf[off + 1] = numOrNaN(p.s);
+      inBuf[off + 2] = numOrNaN(p.u);
+      inBuf[off + 3] = numOrNaN(p.h);
+      inBuf[off + 4] = numOrNaN(node.age01);
+      inBuf[off + 5] = node.boostActive ? 1 : 0;
+      inBuf[off + 6] = i;
+      slot++;
+    }
+    count = kernel.exports.pack_ghost_single(
+      slot,
+      gTs0,
+      gS,
+      gU,
+      gH,
+      gYaw,
+      gRoll,
+      gSpeed,
+      gBoost,
+      modeCode,
+      camTs0,
+      camS,
+      camU,
+      camH,
+      numOrNaN(camYaw),
+      numOrNaN(camPitch),
+      numOrNaN(timeS),
+      rmFlag,
+      circM,
+      radiusM,
+      TILE_BASE_M,
+    );
+  } else {
+    kernel.exports.begin_ghost_pack(gTs0, gS, gU);
+    let packedTrail = 0;
+    let i = 0;
+    while (i < trail.length && packedTrail < MAX_GHOST_TRAIL_POINTS) {
+      let slot = 0;
+      while (i < trail.length && slot < MAX_GHOST_CHUNK_NODES) {
+        const node = trail[i];
+        if (node?.pos) {
+          const p = node.pos;
+          const off = slot * GHOST_TRAIL_IN_STRIDE;
+          inBuf[off] = numOrNaN(p.ts0);
+          inBuf[off + 1] = numOrNaN(p.s);
+          inBuf[off + 2] = numOrNaN(p.u);
+          inBuf[off + 3] = numOrNaN(p.h);
+          inBuf[off + 4] = numOrNaN(node.age01);
+          inBuf[off + 5] = node.boostActive ? 1 : 0;
+          inBuf[off + 6] = i;
+          slot++;
+        }
+        i++;
+      }
+      if (slot > 0) {
+        packedTrail = kernel.exports.pack_ghost_trail_chunk(
+          slot,
+          camTs0,
+          camS,
+          camU,
+          camH,
+          circM,
+          radiusM,
+          TILE_BASE_M,
+        );
+      }
+    }
+    count = kernel.exports.finish_ghost_pack(
+      gTs0,
+      gS,
+      gU,
+      gH,
+      gYaw,
+      gRoll,
+      gSpeed,
+      gBoost,
+      modeCode,
+      camTs0,
+      camS,
+      camU,
+      camH,
+      numOrNaN(camYaw),
+      numOrNaN(camPitch),
+      numOrNaN(timeS),
+      rmFlag,
+      circM,
+      radiusM,
+      TILE_BASE_M,
+    );
+  }
+
+  if (count === 0) {
+    outResult.instanceCount = 0;
+    return outResult;
+  }
+  const src = kernel.uniformOutF32;
+  const floats = (GHOST_HEADER_VEC4S + count * GHOST_ITEM_VEC4S) * 4;
+  for (let k = 0; k < floats; k++) outUniforms[k] = src[k] ?? 0;
+  outResult.instanceCount = count;
+  return outResult;
+}
+
+/**
+ * Flat-SoA variant of {@link packGhostInto} reading `7`-float64-stride trail records
+ * `[ts0, s, u, h, age01, boostFlag, origIdx]` directly into the WASM kernel (or pure-TS fallback).
+ */
+export function packGhostSoAInto(
+  outUniforms: Float32Array,
+  scratch: GhostPackScratch,
+  ring: Readonly<RingSpec>,
+  camPos: Readonly<RingPos>,
+  camYaw: number,
+  camPitch: number,
+  timeS: number,
+  reducedMotion: boolean,
+  ghost: Omit<GhostRenderInput, 'trail'> | null | undefined,
+  trailSoA: Float64Array,
+  trailCount: number,
+  outResult: PackedGhostResult,
+): PackedGhostResult {
+  if (!outUniforms || !scratch || !ring || !camPos || !ghost?.pos) {
+    outResult.instanceCount = 0;
+    return outResult;
+  }
+  const total = Math.max(
+    0,
+    Math.min(trailCount | 0, (trailSoA.length / GHOST_TRAIL_IN_STRIDE) | 0),
+  );
+  const circM =
+    Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0 ? ring.circumferenceM : 1e6;
+  const radiusM = Number.isFinite(ring.radiusM) && ring.radiusM > 1000 ? ring.radiusM : 1e5;
+  const kernel = getGhostKernel();
+
+  if (
+    kernel !== null &&
+    circM / (2 * radiusM) <= GHOST_TRIG_FAST_RANGE &&
+    isWithinGhostTrigFastRange(camYaw) &&
+    isWithinGhostTrigFastRange(camPitch) &&
+    isWithinGhostTrigFastRange(ghost.yaw)
+  ) {
+    const camTs0 = numOrNaN(camPos.ts0);
+    const camS = numOrNaN(camPos.s);
+    const camU = Number.isFinite(camPos.u) ? camPos.u : 0;
+    const camH = Number.isFinite(camPos.h) ? camPos.h : 0;
+    const gPos = ghost.pos;
+    const gTs0 = numOrNaN(gPos.ts0);
+    const gS = numOrNaN(gPos.s);
+    const gU = numOrNaN(gPos.u);
+    const gH = numOrNaN(gPos.h);
+    const gYaw = numOrNaN(ghost.yaw);
+    const gRoll = numOrNaN(ghost.roll);
+    const gSpeed = numOrNaN(ghost.speedMps);
+    const gBoost = ghost.boostActive ? 1 : 0;
+    const modeCode = ghost.mode === 'champion' ? 1 : 0;
+    const rmFlag = reducedMotion ? 1 : 0;
+    const inBuf = kernel.trailInF64;
+
+    let count = 0;
+    if (total <= MAX_GHOST_CHUNK_NODES) {
+      if (total > 0) inBuf.set(trailSoA.subarray(0, total * GHOST_TRAIL_IN_STRIDE));
+      count = kernel.exports.pack_ghost_single(
+        total,
+        gTs0,
+        gS,
+        gU,
+        gH,
+        gYaw,
+        gRoll,
+        gSpeed,
+        gBoost,
+        modeCode,
+        camTs0,
+        camS,
+        camU,
+        camH,
+        numOrNaN(camYaw),
+        numOrNaN(camPitch),
+        numOrNaN(timeS),
+        rmFlag,
+        circM,
+        radiusM,
+        TILE_BASE_M,
+      );
+    } else {
+      kernel.exports.begin_ghost_pack(gTs0, gS, gU);
+      let packedTrail = 0;
+      for (
+        let base = 0;
+        base < total && packedTrail < MAX_GHOST_TRAIL_POINTS;
+        base += MAX_GHOST_CHUNK_NODES
+      ) {
+        const chunk = Math.min(MAX_GHOST_CHUNK_NODES, total - base);
+        inBuf.set(
+          trailSoA.subarray(base * GHOST_TRAIL_IN_STRIDE, (base + chunk) * GHOST_TRAIL_IN_STRIDE),
+        );
+        packedTrail = kernel.exports.pack_ghost_trail_chunk(
+          chunk,
+          camTs0,
+          camS,
+          camU,
+          camH,
+          circM,
+          radiusM,
+          TILE_BASE_M,
+        );
+      }
+      count = kernel.exports.finish_ghost_pack(
+        gTs0,
+        gS,
+        gU,
+        gH,
+        gYaw,
+        gRoll,
+        gSpeed,
+        gBoost,
+        modeCode,
+        camTs0,
+        camS,
+        camU,
+        camH,
+        numOrNaN(camYaw),
+        numOrNaN(camPitch),
+        numOrNaN(timeS),
+        rmFlag,
+        circM,
+        radiusM,
+        TILE_BASE_M,
+      );
+    }
+    if (count === 0) {
+      outResult.instanceCount = 0;
+      return outResult;
+    }
+    const src = kernel.uniformOutF32;
+    const floats = (GHOST_HEADER_VEC4S + count * GHOST_ITEM_VEC4S) * 4;
+    for (let k = 0; k < floats; k++) outUniforms[k] = src[k] ?? 0;
+    outResult.instanceCount = count;
+    return outResult;
+  }
+
+  // Pure-TS fallback for SoA
+  const nodes: GhostTrailNodeInput[] = new Array(total);
+  for (let i = 0; i < total; i++) {
+    const off = i * GHOST_TRAIL_IN_STRIDE;
+    const rawAge = trailSoA[off + 4];
+    nodes[i] = {
+      pos: {
+        ts0: trailSoA[off] ?? Number.NaN,
+        s: trailSoA[off + 1] ?? Number.NaN,
+        u: trailSoA[off + 2] ?? Number.NaN,
+        h: trailSoA[off + 3] ?? Number.NaN,
+      },
+      age01: rawAge,
+      boostActive: (trailSoA[off + 5] ?? 0) !== 0,
+    };
+  }
+  return packGhostIntoTs(
+    outUniforms,
+    scratch,
+    ring,
+    camPos,
+    camYaw,
+    camPitch,
+    timeS,
+    reducedMotion,
+    { ...ghost, trail: nodes },
+    outResult,
+  );
 }
