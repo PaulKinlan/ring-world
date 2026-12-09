@@ -1,10 +1,6 @@
+import { MODEL_LIMITS } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
-import {
-  buildPersonalShip,
-  MODEL_LIMITS_CRAFT,
-  PERSONAL_SHIP_MATERIALS,
-  PERSONAL_SHIP_SPEC,
-} from './personal-ship.ts';
+import { buildPersonalShip, PERSONAL_SHIP_MATERIALS, PERSONAL_SHIP_SPEC } from './personal-ship.ts';
 
 function num(arr: Float32Array | Uint32Array | Uint8Array, index: number): number {
   const v = arr[index];
@@ -39,7 +35,7 @@ describe('buildPersonalShip (assets-model-personal-ship)', () => {
     expect(Number.isInteger(triCount)).toBe(true);
     expect(vertexCount).toBeGreaterThan(100);
     expect(triCount).toBeGreaterThan(800);
-    expect(triCount).toBeLessThanOrEqual(MODEL_LIMITS_CRAFT.maxTrianglesPerLod[0]);
+    expect(triCount).toBeLessThanOrEqual(MODEL_LIMITS.craft.maxTrianglesPerLod[0]);
 
     expect(mesh.normals.length).toBe(vertexCount * 3);
     expect(mesh.uvs.length).toBe(vertexCount * 2);
@@ -66,7 +62,7 @@ describe('buildPersonalShip (assets-model-personal-ship)', () => {
 
       const mat = num(mesh.materialIds, i);
       expect(mat).toBeGreaterThanOrEqual(0);
-      expect(mat).toBeLessThan(MODEL_LIMITS_CRAFT.maxMaterials);
+      expect(mat).toBeLessThan(MODEL_LIMITS.craft.maxMaterials);
     }
 
     const triCountsByMaterial = new Map<number, number>();

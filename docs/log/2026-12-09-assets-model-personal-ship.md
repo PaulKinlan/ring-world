@@ -15,8 +15,8 @@
 
 2. **Procedural Personal Ship generator (`tools/models/generate/personal-ship.ts`):**
    - Self-contained generator with inline geometry helpers (`emitClosedSolid`, `addLoftedSolid`, `addMirroredLoftedSolid`, `addSweptTube`) — zero shared helper files, zero external dependencies, zero baked RGB colour.
-   - Matches `packages/core/src/models.ts` (`PR #1089` / `contract-models`) coordinate convention: metres, right-handed, `+y` up (`+h`), `+x` forward (`+s`), `-z` starboard (`+u`), origin at the centre of the model's base (`minY = 0`), CCW outward triangles, one material ID per vertex (`0..4 < 8`).
-   - Uses a temporary local contract mirror (`SourceMesh`, `ModelLimits`, `MODEL_LIMITS_CRAFT`) staged while `#1095` (`PR #1089`) merges; will swap directly to `@arcward/core` imports once `#1095` lands on `main`.
+   - Matches `packages/core/src/models.ts` (`#1095` / `contract-models`) coordinate convention: metres, right-handed, `+y` up (`+h`), `+x` forward (`+s`), `-z` starboard (`+u`), origin at the centre of the model's base (`minY = 0`), CCW outward triangles, one material ID per vertex (`0..4 < 8`).
+   - Imports `MODEL_LIMITS`, `type ModelLimits`, and `type SourceMesh` directly from `@arcward/core` (temporary local mirror deleted after `PR #1089` merged onto `main`).
    - Builds nine watertight 2-manifold assemblies:
      1. Chined lifting-body main fuselage (`hull`, ventral `underside` heat-shield, `trim` nose/chine)
      2. Forward panoramic teardrop canopy (`glass`) framed around `eyeOffsetM = 1.80 m` with flush swept A-pillar ribs, cross-bows, and sill rails (`trim`)
@@ -41,15 +41,16 @@
   - Extents: **`9.0000 m`** length (`0.00%` error), **`6.2000 m`** wingspan (`0.00%` error), **`2.7000 m`** height (`0.00%` error)
   - Enclosed signed volume: **`22.581 m³`** (`0` non-manifold edges, `0` boundary edges, `0` degenerate triangles)
   - Triangles by material ID: `0: hull = 466`, `1: trim = 1,504`, `2: glass = 144`, `3: thruster = 456`, `4: underside = 282`
-- **Verification commands:**
-  - `pnpm exec vitest run tools/models/generate/personal-ship.test.ts`: `1/1` file, `4/4` tests PASS (`247 ms`).
-  - `pnpm exec biome check tools/models/generate/personal-ship.ts tools/models/generate/personal-ship.test.ts`: `2` files checked, `0` errors, `0` warnings (`12 ms`).
-  - `pnpm exec tsc --noEmit --strict --noUncheckedIndexedAccess --verbatimModuleSyntax --allowImportingTsExtensions --erasableSyntaxOnly --target ES2023 --module ESNext --moduleResolution bundler --types node tools/models/generate/personal-ship.ts tools/models/generate/personal-ship.test.ts`: PASS (`0` errors).
+- **Verification commands (post-`PR #1089` `@arcward/core` swap):**
+  - `pnpm exec vitest run tools/models/generate/personal-ship.test.ts` (with temporary untracked `@arcward/core` link while `#1097` `tools/models/package.json` lands): `1/1` file, `4/4` tests PASS (`134 ms`).
+  - `pnpm exec biome check tools/models/generate/personal-ship.ts tools/models/generate/personal-ship.test.ts`: `2` files checked, `0` errors, `0` warnings (`49 ms`).
+  - `pnpm exec tsc --noEmit --strict --noUncheckedIndexedAccess --verbatimModuleSyntax --allowImportingTsExtensions --erasableSyntaxOnly --skipLibCheck --target ES2023 --lib ES2023,DOM --module ESNext --moduleResolution bundler --types node tools/models/generate/personal-ship.ts tools/models/generate/personal-ship.test.ts`: PASS (`0` errors).
   - `node tools/check/src/cli.ts`: PASS (`layers, imports, determinism, task files, wgsl`).
+  - `pnpm exec turbo run typecheck lint test --affected` & `pnpm --filter @arcward/web build` (`474` modules, `397 ms`): PASS.
 - **Four-side & 3/4 renders (direct shaded software rasterization of `buildPersonalShip()`):**
   - [Four-side orthographic sheet](2026-12-09-assets-model-personal-ship/personal-ship-four-sides.png)
   - [Front-starboard & rear-port 3/4 perspective views](2026-12-09-assets-model-personal-ship/personal-ship-hero-3q.png)
 
-## Follow-up before marking Ready
+## Notes
 
-- Waiting on `#1095` (`PR #1089`, `contract-models`) and `#1097` (`PR #1129`, `tools/models` package manifest) to land on `main`; once merged, merge `origin/main`, swap the inline `SourceMesh`/`MODEL_LIMITS_CRAFT` mirror to `@arcward/core` imports, run full `pnpm check`, and mark Ready for review.
+- `#1095` (`PR #1089`, `contract-models`) has merged onto `main` and `personal-ship{,.test}.ts` imports directly from `@arcward/core`. Once `#1097` (`PR #1129`, `tools/models/package.json`) lands on `main`, `pnpm --filter @arcward/tool-models test` will automatically discover and execute `tools/models/generate/personal-ship.test.ts` in CI.

@@ -5,34 +5,16 @@
 // winglets, twin shoulder intakes, twin canted tail finlets, a hollow fluted rear thruster
 // bell with lateral RCS nozzles, ventral keel, and twin articulated landing skids.
 //
-// Coordinate frame (matches `packages/core/src/models.ts` in PR #1089 / contract-models):
+// Coordinate frame (`packages/core/src/models.ts`, contract-models):
 //   Metres, right-handed, +y is up (the ring's +h), +x is forward (+s), -z is starboard (+u),
 //   origin at the centre of the model's base (landing skids rest on y = 0, symmetric in z,
 //   centred fore/aft in x). Counter-clockwise outward triangles, one material id per vertex.
-//
-// Temporary local mirror of `packages/core/src/models.ts` (PR #1089) — swap `SourceMesh` and
-// `MODEL_LIMITS` to `@arcward/core` imports once #1095 (`contract-models`) merges onto `main`.
+import { MODEL_LIMITS, type ModelLimits, type SourceMesh } from '@arcward/core';
 
-export interface SourceMesh {
-  positions: Float32Array;
-  normals: Float32Array;
-  uvs: Float32Array;
-  materialIds: Uint8Array;
-  indices: Uint32Array;
-}
+export type { ModelLimits, SourceMesh };
 
-export interface ModelLimits {
-  readonly maxTrianglesPerLod: readonly [number, number, number];
-  readonly maxMaterials: number;
-  readonly maxFileBytes: number;
-}
-
-/** Exact local mirror of `MODEL_LIMITS.craft` from `contract-models` (PR #1089). */
-export const MODEL_LIMITS_CRAFT: ModelLimits = {
-  maxTrianglesPerLod: [15_000, 4_000, 800],
-  maxMaterials: 8,
-  maxFileBytes: 1_048_576,
-};
+/** Craft triangle, material, and file size ceilings from `@arcward/core`. */
+export const MODEL_LIMITS_CRAFT: ModelLimits = MODEL_LIMITS.craft;
 
 /** Colour-free semantic material slots (`0 .. maxMaterials - 1`). */
 export const PERSONAL_SHIP_MATERIALS = {
