@@ -13,6 +13,7 @@ export * from './panels/echo-stones/public.ts';
 export * from './panels/fauna-guide/public.ts';
 export * from './panels/field-journal/public.ts';
 export * from './panels/flag-hub/public.ts';
+export * from './panels/flight-overdrive/public.ts';
 export * from './panels/gear/public.ts';
 export * from './panels/inventory/public.ts';
 export * from './panels/presence/public.ts';
