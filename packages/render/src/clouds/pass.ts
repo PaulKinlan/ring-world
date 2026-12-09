@@ -1088,6 +1088,12 @@ export class CloudsPass implements FrameHookPass {
   #initGen = 0;
   #preparedShadowSeq = -1;
   #preparedShadowCpuMs = 0;
+  #preparedCompSeq = -1;
+  #preparedCompCpuMs = 0;
+  #preparedCompActive = false;
+  #preparedCompScissorH = 0;
+  #preparedCompUseSparse = 0;
+  #preparedCompWriteIdx: 0 | 1 = 0;
   #preparedActive = false;
   #preparedShapeOffsetU = 0;
   #preparedShapeOffsetV = 0;
@@ -1435,6 +1441,9 @@ export class CloudsPass implements FrameHookPass {
     this.#lastShadowCleared = false;
     this.#preparedShadowSeq = -1;
     this.#preparedShadowCpuMs = 0;
+    this.#preparedCompSeq = -1;
+    this.#preparedCompCpuMs = 0;
+    this.#preparedCompActive = false;
     this.#preparedActive = false;
     this.resetHistory();
   }
@@ -1444,6 +1453,9 @@ export class CloudsPass implements FrameHookPass {
     this.#noise?.invalidateWeather();
     this.#preparedShadowSeq = -1;
     this.#preparedShadowCpuMs = 0;
+    this.#preparedCompSeq = -1;
+    this.#preparedCompCpuMs = 0;
+    this.#preparedCompActive = false;
     this.resetHistory();
   }
 
@@ -1867,6 +1879,54 @@ export class CloudsPass implements FrameHookPass {
     this.#preparedShadowSeq = (ctx as HifiFrameContext).frameSeq ?? -1;
   }
 
+  /**
+   * Dispatches quarter-res march and temporal reprojection compute passes before
+   * `[PASS_ORDER.water .. PASS_ORDER.resolve)` opens its shared `ctx.colorView` pass,
+   * allowing water (order 280), aerial-perspective apply (order 300), and cloud composite
+   * (order 310) to share one render pass on Apple TBDR GPUs when depthless.
+   */
+  preparePreComposite(ctx: FrameContext): void {
+    const res = this.#readyResources();
+    if (!res) return;
+    const ring = ctx.ring ?? this.#ring;
+    if (!ring) return;
+    const tStart = performance.now();
+    const compRes = this.#prepareComputeStep(
+      ctx,
+      res.device,
+      res.noise,
+      res.shadow,
+      res.marchPipes,
+      res.reprojPipe,
+      res.uBuf,
+      ring,
+    );
+    this.#preparedCompCpuMs = compRes.priorShadowCpuMs + (performance.now() - tStart);
+    this.#preparedCompSeq = (ctx as HifiFrameContext).frameSeq ?? -1;
+  }
+
+  #readyResources(): {
+    device: GPUDevice;
+    noise: CloudNoise;
+    shadow: CloudShadowMap;
+    marchPipes: Record<QualityLevel, GPUComputePipeline>;
+    reprojPipe: GPUComputePipeline;
+    compPipe: GPURenderPipeline;
+    uBuf: GPUBuffer;
+  } | null {
+    const device = this.#device;
+    const noise = this.#noise;
+    const shadow = this.#shadow;
+    const marchPipes = this.#marchPipes;
+    const reprojPipe = this.#reprojPipe;
+    const compPipe = this.#compPipe;
+    const uBuf = this.#uniformBuffer;
+    if (!device || !noise || !shadow || !marchPipes || !reprojPipe || !compPipe || !uBuf) {
+      return null;
+    }
+    return { device, noise, shadow, marchPipes, reprojPipe, compPipe, uBuf };
+  }
+
   #prepareShadowStep(
     ctx: FrameContext,
     device: GPUDevice,
@@ -1969,21 +2029,16 @@ export class CloudsPass implements FrameHookPass {
     return true;
   }
 
-  encode(ctx: FrameContext): void {
-    const device = this.#device;
-    const noise = this.#noise;
-    const shadow = this.#shadow;
-    const marchPipes = this.#marchPipes;
-    const reprojPipe = this.#reprojPipe;
-    const compPipe = this.#compPipe;
-    const uBuf = this.#uniformBuffer;
-    if (!device || !noise || !shadow || !marchPipes || !reprojPipe || !compPipe || !uBuf) {
-      return;
-    }
-    const tStart = performance.now();
-    const ring = ctx.ring ?? this.#ring;
-    if (!ring) return;
-
+  #prepareComputeStep(
+    ctx: FrameContext,
+    device: GPUDevice,
+    noise: CloudNoise,
+    shadow: CloudShadowMap,
+    marchPipes: Record<QualityLevel, GPUComputePipeline>,
+    reprojPipe: GPUComputePipeline,
+    uBuf: GPUBuffer,
+    ring: RingSpec,
+  ): { active: boolean; priorShadowCpuMs: number } {
     const frameSeq = (ctx as HifiFrameContext).frameSeq;
     const preRun = frameSeq !== undefined && this.#preparedShadowSeq === frameSeq;
     const priorCpuMs = preRun ? this.#preparedShadowCpuMs : 0;
@@ -2002,8 +2057,10 @@ export class CloudsPass implements FrameHookPass {
         this.stats.quarterHeight = 0;
       }
       this.resetHistory();
-      this.stats.lastEncodeCpuMs = priorCpuMs + (performance.now() - tStart);
-      return;
+      this.#preparedCompActive = false;
+      this.#preparedCompScissorH = 0;
+      this.#preparedCompUseSparse = 0;
+      return { active: false, priorShadowCpuMs: priorCpuMs };
     }
     this.stats.active = true;
 
@@ -2141,11 +2198,68 @@ export class CloudsPass implements FrameHookPass {
     reprojPass.dispatchWorkgroups(wgX, wgY, 1);
     reprojPass.end();
     this.#histRead = writeIdx;
+    this.stats.quarterWidth = this.#qW;
+    this.stats.quarterHeight = this.#qH;
+    this.stats.shadowMapSize = shadow.size;
+    this.stats.weatherUpdates = noise.weatherUpdates;
+    this.#preparedCompActive = true;
+    this.#preparedCompScissorH = scissorH;
+    this.#preparedCompUseSparse = useSparse;
+    this.#preparedCompWriteIdx = writeIdx;
+    return { active: true, priorShadowCpuMs: priorCpuMs };
+  }
+
+  encode(ctx: FrameContext): void {
+    const res = this.#readyResources();
+    if (!res) return;
+    const { device, noise, shadow, marchPipes, reprojPipe, compPipe, uBuf } = res;
+    const tStart = performance.now();
+    const ring = ctx.ring ?? this.#ring;
+    if (!ring) return;
+
+    const frameSeq = (ctx as HifiFrameContext).frameSeq;
+    const compPreRun = frameSeq !== undefined && this.#preparedCompSeq === frameSeq;
+    let priorCpuMs: number;
+    let active: boolean;
+    if (compPreRun) {
+      priorCpuMs = this.#preparedCompCpuMs;
+      this.#preparedCompSeq = -1;
+      this.#preparedCompCpuMs = 0;
+      active = this.#preparedCompActive;
+    } else {
+      const compRes = this.#prepareComputeStep(
+        ctx,
+        device,
+        noise,
+        shadow,
+        marchPipes,
+        reprojPipe,
+        uBuf,
+        ring,
+      );
+      priorCpuMs = compRes.priorShadowCpuMs;
+      active = compRes.active;
+    }
+    if (!active) {
+      this.stats.lastEncodeCpuMs = priorCpuMs + (performance.now() - tStart);
+      return;
+    }
+
+    const scissorH = this.#preparedCompScissorH;
+    const useSparse = this.#preparedCompUseSparse;
+    const writeIdx = this.#preparedCompWriteIdx;
 
     // 6. Full-resolution bilateral depth-aware upsample and composite into ctx.colorView.
     if (scissorH > 0) {
-      this.#colorAttachment.view = ctx.colorView;
-      const compPass = ctx.encoder.beginRenderPass(this.#compPassDesc);
+      const shared = (ctx as HifiFrameContext).sharedColorPass;
+      const useShared = shared !== undefined && !shared.hasDepth;
+      if (!useShared) {
+        this.#colorAttachment.view = ctx.colorView;
+      }
+      const compPass = useShared ? shared.encoder : ctx.encoder.beginRenderPass(this.#compPassDesc);
+      if (useShared) {
+        compPass.setViewport(0, 0, this.#fullW, this.#fullH, 0, 1);
+      }
       compPass.setScissorRect(0, 0, this.#fullW, scissorH);
       compPass.setPipeline(compPipe);
       compPass.setBindGroup(0, (this.#compBgs as [GPUBindGroup, GPUBindGroup])[writeIdx]);
@@ -2156,13 +2270,13 @@ export class CloudsPass implements FrameHookPass {
         compPass.setVertexBuffer(0, this.#fullQuadInstanceBuf as GPUBuffer);
         compPass.draw(4, 1);
       }
-      compPass.end();
+      if (useShared) {
+        compPass.setScissorRect(0, 0, this.#fullW, this.#fullH);
+      } else {
+        compPass.end();
+      }
     }
 
-    this.stats.quarterWidth = this.#qW;
-    this.stats.quarterHeight = this.#qH;
-    this.stats.shadowMapSize = shadow.size;
-    this.stats.weatherUpdates = noise.weatherUpdates;
     this.stats.lastEncodeCpuMs = priorCpuMs + (performance.now() - tStart);
   }
 
@@ -2211,6 +2325,9 @@ export class CloudsPass implements FrameHookPass {
     this.#lastShadowCleared = false;
     this.#preparedShadowSeq = -1;
     this.#preparedShadowCpuMs = 0;
+    this.#preparedCompSeq = -1;
+    this.#preparedCompCpuMs = 0;
+    this.#preparedCompActive = false;
     this.#preparedActive = false;
   }
 }
