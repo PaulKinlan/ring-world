@@ -5,7 +5,9 @@ import { alpineFjordV1Generator } from './alpine-fjord-v1.ts';
 import { archipelagoV1Generator } from './archipelago-v1.ts';
 import { canyonRiftV1Generator } from './canyon-rift-v1.ts';
 import { coralAtollV1Generator } from './coral-atoll-v1.ts';
+import { desertDunesV1Generator } from './desert-dunes-v1.ts';
 import { worldGeneratorStore } from './dispatch.ts';
+import { glacialIcecapV1Generator } from './glacial-icecap-v1.ts';
 import { oneillBandedV1Generator } from './oneill-banded-v1.ts';
 import { oneillHabitatV1Generator } from './oneill-habitat-v1.ts';
 import { ringV1Generator } from './ring-v1.ts';
@@ -22,6 +24,8 @@ worldGeneratorStore.set(alpineFjordV1Generator.id, alpineFjordV1Generator);
 worldGeneratorStore.set(terracedGardenV1Generator.id, terracedGardenV1Generator);
 worldGeneratorStore.set(volcanicCalderaV1Generator.id, volcanicCalderaV1Generator);
 worldGeneratorStore.set(coralAtollV1Generator.id, coralAtollV1Generator);
+worldGeneratorStore.set(desertDunesV1Generator.id, desertDunesV1Generator);
+worldGeneratorStore.set(glacialIcecapV1Generator.id, glacialIcecapV1Generator);
 
 const registry = worldGeneratorStore;
 
