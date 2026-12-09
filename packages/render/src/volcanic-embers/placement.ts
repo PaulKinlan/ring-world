@@ -16,6 +16,7 @@ import {
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
+import { tryPackVolcanicEmbersInstancesWasm } from './wasm/index.ts';
 
 export const VOLCANIC_EMBERS_FLAG = 'volcanic-embers';
 export const VOLCANIC_EMBERS_PASS_ORDER = PASS_ORDER.clouds + 51; // 361: strictly after halo-sundogs (360), before post
@@ -83,6 +84,15 @@ export interface VolcanicEmbersScratch {
   readonly instances: Float32Array;
   readonly light: ReturnType<typeof createLightSample>;
   readonly embers: CachedEmber[];
+  readonly emberS: Float64Array;
+  readonly emberU: Float64Array;
+  readonly emberSizeM: Float64Array;
+  readonly emberVentH: Float32Array;
+  readonly emberRiseHeightM: Float32Array;
+  readonly emberPhase: Float32Array;
+  readonly emberRiseRate: Float32Array;
+  readonly emberFlickerHz: Float32Array;
+  wasmCacheGen: number;
   emberCount: number;
   cachedGroundH: number;
   cachedRing: Readonly<RingSpec> | null;
@@ -95,6 +105,8 @@ export interface VolcanicEmbersScratch {
   cachedCellU: number;
   hasCache: boolean;
 }
+
+let nextWasmCacheGen = 1;
 
 export interface VolcanicEmbersPackResult {
   skip: boolean;
@@ -125,6 +137,15 @@ export function createVolcanicEmbersScratch(): VolcanicEmbersScratch {
     instances: new Float32Array(VOLCANIC_EMBERS_STORAGE_FLOATS),
     light: createLightSample(),
     embers,
+    emberS: new Float64Array(VOLCANIC_EMBERS_MAX_EMBERS),
+    emberU: new Float64Array(VOLCANIC_EMBERS_MAX_EMBERS),
+    emberSizeM: new Float64Array(VOLCANIC_EMBERS_MAX_EMBERS),
+    emberVentH: new Float32Array(VOLCANIC_EMBERS_MAX_EMBERS),
+    emberRiseHeightM: new Float32Array(VOLCANIC_EMBERS_MAX_EMBERS),
+    emberPhase: new Float32Array(VOLCANIC_EMBERS_MAX_EMBERS),
+    emberRiseRate: new Float32Array(VOLCANIC_EMBERS_MAX_EMBERS),
+    emberFlickerHz: new Float32Array(VOLCANIC_EMBERS_MAX_EMBERS),
+    wasmCacheGen: 0,
     emberCount: 0,
     cachedGroundH: 0,
     cachedRing: null,
@@ -298,24 +319,38 @@ function rebuildVentCache(
 
           if (isEmberInOneillWindow(ring, worldS, 16)) continue;
 
+          const riseHeightM = 42 + 56 * rR;
+          const sizeM = 0.32 + 0.36 * rF;
+          const riseRate = 0.055 + 0.065 * rR;
+          const flickerHz = 3.2 + 4.8 * rF;
+
           const slot = embers[count];
           if (slot) {
             slot.worldS = worldS;
             slot.worldU = worldU;
             slot.ventH = hC;
-            slot.riseHeightM = 42 + 56 * rR;
-            slot.sizeM = 0.32 + 0.36 * rF;
+            slot.riseHeightM = riseHeightM;
+            slot.sizeM = sizeM;
             slot.phase = rP;
-            slot.riseRate = 0.055 + 0.065 * rR;
-            slot.flickerHz = 3.2 + 4.8 * rF;
+            slot.riseRate = riseRate;
+            slot.flickerHz = flickerHz;
             slot.heatBias = rF;
           }
+          scratch.emberS[count] = worldS;
+          scratch.emberU[count] = worldU;
+          scratch.emberSizeM[count] = sizeM;
+          scratch.emberVentH[count] = hC;
+          scratch.emberRiseHeightM[count] = riseHeightM;
+          scratch.emberPhase[count] = rP;
+          scratch.emberRiseRate[count] = riseRate;
+          scratch.emberFlickerHz[count] = flickerHz;
           count++;
         }
       }
     }
   }
 
+  scratch.wasmCacheGen = nextWasmCacheGen++;
   scratch.emberCount = count;
   scratch.cachedRing = ring;
   scratch.cachedRingSeed = ring.seed ?? 0n;
@@ -329,13 +364,53 @@ function rebuildVentCache(
   return probes;
 }
 
-/**
- * Evaluates fast-skips (`vacuum`, `wrecked`, `non-volcanic`, `high-altitude`, `no-vents`),
- * updates the warm-frame volcanic vent cache (`0` probes on hit), and packs
- * `VolcanicEmbersUniforms` (`64 B`) + rising ember descriptors (`32 B` each) into `scratch`
- * with zero per-frame heap allocations.
- */
-export function packVolcanicEmbersInto(
+function packVolcanicEmbersInstancesTs(
+  scratch: VolcanicEmbersScratch,
+  wrappedCamS: number,
+  camU: number,
+  circ: number,
+  emberCount: number,
+): number {
+  const inst = scratch.instances;
+  const emberS = scratch.emberS;
+  const emberU = scratch.emberU;
+  const emberSizeM = scratch.emberSizeM;
+  const emberVentH = scratch.emberVentH;
+  const emberRiseHeightM = scratch.emberRiseHeightM;
+  const emberPhase = scratch.emberPhase;
+  const emberRiseRate = scratch.emberRiseRate;
+  const emberFlickerHz = scratch.emberFlickerHz;
+  const fadeStart = VOLCANIC_EMBERS_MAX_RANGE_M * 0.68;
+
+  let visible = 0;
+  for (let i = 0; i < emberCount; i++) {
+    const ds = wrapDeltaS(wrappedCamS, emberS[i] ?? 0, circ);
+    if (!(Math.abs(ds) <= VOLCANIC_EMBERS_MAX_RANGE_M)) continue;
+    const du = (emberU[i] ?? 0) - camU;
+    if (!(Math.abs(du) <= VOLCANIC_EMBERS_MAX_RANGE_M)) continue;
+    const dist = Math.sqrt(ds * ds + du * du);
+    if (!(dist <= VOLCANIC_EMBERS_MAX_RANGE_M)) continue;
+    const distFade =
+      smoothstep(2.0, 10.0, dist) * (1 - smoothstep(fadeStart, VOLCANIC_EMBERS_MAX_RANGE_M, dist));
+    if (distFade <= 0.01) continue;
+
+    const base = visible * VOLCANIC_EMBERS_INSTANCE_FLOATS;
+    // vec4[0]: cam-rel ds, du, ventH (m), riseHeightM
+    inst[base + 0] = ds;
+    inst[base + 1] = du;
+    inst[base + 2] = emberVentH[i] ?? 0;
+    inst[base + 3] = emberRiseHeightM[i] ?? 0;
+    // vec4[1]: phase [0, 1], riseRate, flickerHz, packed size/weight
+    inst[base + 4] = emberPhase[i] ?? 0;
+    inst[base + 5] = emberRiseRate[i] ?? 0;
+    inst[base + 6] = emberFlickerHz[i] ?? 0;
+    inst[base + 7] = (emberSizeM[i] ?? 0) * (0.65 + 0.35 * distFade);
+    visible++;
+  }
+  return visible;
+}
+
+function packVolcanicEmbersIntoImpl(
   scratch: VolcanicEmbersScratch,
   ring: Readonly<RingSpec> | null | undefined,
   view: Readonly<VolcanicEmbersViewInput> | null | undefined,
@@ -344,6 +419,7 @@ export function packVolcanicEmbersInto(
   sampler: VolcanicEmbersHeightSampler | undefined,
   override: VolcanicEmbersDebugOverride | null,
   resultOut: VolcanicEmbersPackResult,
+  allowWasm: boolean,
 ): VolcanicEmbersPackResult {
   resultOut.skip = true;
   resultOut.reason = 'uninitialized';
@@ -468,34 +544,20 @@ export function packVolcanicEmbersInto(
   const uy = -sp * sy;
   const uz = cp;
 
-  const inst = scratch.instances;
-  const embers = scratch.embers;
-  let visible = 0;
-  for (let i = 0; i < emberCount; i++) {
-    const e = embers[i];
-    if (!e) continue;
-    const ds = wrapDeltaS(wrappedCamS, e.worldS, circ);
-    const du = e.worldU - camU;
-    const dist = Math.hypot(ds, du);
-    if (dist > VOLCANIC_EMBERS_MAX_RANGE_M) continue;
-    const distFade =
-      smoothstep(2.0, 10.0, dist) *
-      (1 - smoothstep(VOLCANIC_EMBERS_MAX_RANGE_M * 0.68, VOLCANIC_EMBERS_MAX_RANGE_M, dist));
-    if (distFade <= 0.01) continue;
-
-    const base = visible * VOLCANIC_EMBERS_INSTANCE_FLOATS;
-    // vec4[0]: cam-rel ds, du, ventH (m), riseHeightM
-    inst[base + 0] = ds;
-    inst[base + 1] = du;
-    inst[base + 2] = e.ventH;
-    inst[base + 3] = e.riseHeightM;
-    // vec4[1]: phase [0, 1], riseRate, flickerHz, packed size/weight (sizeM encoded via heatBias)
-    inst[base + 4] = e.phase;
-    inst[base + 5] = e.riseRate;
-    inst[base + 6] = e.flickerHz;
-    inst[base + 7] = e.sizeM * (0.65 + 0.35 * distFade);
-    visible++;
-  }
+  const wasmVisible = allowWasm
+    ? tryPackVolcanicEmbersInstancesWasm(
+        scratch,
+        wrappedCamS,
+        camU,
+        circ,
+        VOLCANIC_EMBERS_MAX_RANGE_M,
+        emberCount,
+      )
+    : -1;
+  const visible =
+    wasmVisible >= 0
+      ? wasmVisible
+      : packVolcanicEmbersInstancesTs(scratch, wrappedCamS, camU, circ, emberCount);
 
   if (visible <= 0) {
     resultOut.reason = 'no-vents';
@@ -532,4 +594,59 @@ export function packVolcanicEmbersInto(
   resultOut.emberCount = visible;
   resultOut.glowGain = glowGain;
   return resultOut;
+}
+
+/**
+ * Pure TypeScript reference implementation of `packVolcanicEmbersInto` for fallback & 0-ULP parity.
+ */
+export function packVolcanicEmbersIntoTs(
+  scratch: VolcanicEmbersScratch,
+  ring: Readonly<RingSpec> | null | undefined,
+  view: Readonly<VolcanicEmbersViewInput> | null | undefined,
+  timeS: number,
+  reducedMotion: boolean,
+  sampler: VolcanicEmbersHeightSampler | undefined,
+  override: VolcanicEmbersDebugOverride | null,
+  resultOut: VolcanicEmbersPackResult,
+): VolcanicEmbersPackResult {
+  return packVolcanicEmbersIntoImpl(
+    scratch,
+    ring,
+    view,
+    timeS,
+    reducedMotion,
+    sampler,
+    override,
+    resultOut,
+    false,
+  );
+}
+
+/**
+ * Evaluates fast-skips (`vacuum`, `wrecked`, `non-volcanic`, `high-altitude`, `no-vents`),
+ * updates the warm-frame volcanic vent cache (`0` probes on hit), and packs
+ * `VolcanicEmbersUniforms` (`64 B`) + rising ember descriptors (`32 B` each) into `scratch`
+ * via the synchronous WASM kernel with transparent pure-TS fallback and zero per-frame allocs.
+ */
+export function packVolcanicEmbersInto(
+  scratch: VolcanicEmbersScratch,
+  ring: Readonly<RingSpec> | null | undefined,
+  view: Readonly<VolcanicEmbersViewInput> | null | undefined,
+  timeS: number,
+  reducedMotion: boolean,
+  sampler: VolcanicEmbersHeightSampler | undefined,
+  override: VolcanicEmbersDebugOverride | null,
+  resultOut: VolcanicEmbersPackResult,
+): VolcanicEmbersPackResult {
+  return packVolcanicEmbersIntoImpl(
+    scratch,
+    ring,
+    view,
+    timeS,
+    reducedMotion,
+    sampler,
+    override,
+    resultOut,
+    true,
+  );
 }
