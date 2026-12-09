@@ -5,6 +5,27 @@ import type { ScenicTourRoute, ScenicTourStop } from './routes.ts';
 
 export type ScenicTourPhase = 'dwell' | 'transit';
 export type ScenicTourPauseReason = 'manual' | 'player-takeover' | 'shared-world' | 'closed';
+export type ScenicTourPace = 'calm' | 'scenic' | 'brisk';
+
+export const SCENIC_TOUR_PACES: readonly ScenicTourPace[] = Object.freeze([
+  'calm',
+  'scenic',
+  'brisk',
+]);
+
+export const SCENIC_TOUR_PACE_MULTIPLIERS: Readonly<Record<ScenicTourPace, number>> = Object.freeze(
+  {
+    calm: 0.6,
+    scenic: 1.0,
+    brisk: 1.75,
+  },
+);
+
+export const SCENIC_TOUR_PACE_LABELS: Readonly<Record<ScenicTourPace, string>> = Object.freeze({
+  calm: 'Calm',
+  scenic: 'Scenic',
+  brisk: 'Brisk',
+});
 
 export interface ScenicTourPose {
   readonly pos: RingPos;
@@ -14,6 +35,7 @@ export interface ScenicTourPose {
 export interface ScenicTourSnapshot {
   readonly playing: boolean;
   readonly pauseReason: ScenicTourPauseReason | null;
+  readonly pace: ScenicTourPace;
   readonly stopIndex: number;
   readonly stopCount: number;
   readonly currentStop: ScenicTourStop;
@@ -32,6 +54,7 @@ export interface ScenicTourDirector {
   next(): ScenicTourPose;
   prev(): ScenicTourPose;
   goTo(index: number): ScenicTourPose;
+  setPace(pace: ScenicTourPace): void;
   setReducedMotion(reduced: boolean): void;
   setRoute(route: ScenicTourRoute, spec: RingSpec): void;
   step(dtS: number): ScenicTourPose;
@@ -138,12 +161,13 @@ export function interpolateTourPose(
 export function createScenicTourDirector(
   initialRoute: ScenicTourRoute,
   initialSpec: RingSpec,
-  opts: { readonly reducedMotion?: boolean } = {},
+  opts: { readonly reducedMotion?: boolean; readonly pace?: ScenicTourPace } = {},
 ): ScenicTourDirector {
   let route = initialRoute;
   let spec = initialSpec;
   let playing = false;
   let pauseReason: ScenicTourPauseReason | null = 'manual';
+  let pace: ScenicTourPace = opts.pace ?? 'scenic';
   let stopIndex = 0;
   let phase: ScenicTourPhase = 'dwell';
   let phaseElapsedS = 0;
@@ -209,6 +233,12 @@ export function createScenicTourDirector(
       return snapToStop(index);
     },
 
+    setPace(nextPace: ScenicTourPace): void {
+      if (nextPace === 'calm' || nextPace === 'scenic' || nextPace === 'brisk') {
+        pace = nextPace;
+      }
+    },
+
     setReducedMotion(reduced: boolean): void {
       reducedMotion = Boolean(reduced);
       if (reducedMotion && phase === 'transit') {
@@ -228,7 +258,7 @@ export function createScenicTourDirector(
       if (!playing || route.stops.length === 0 || !Number.isFinite(dtS) || dtS <= 0) {
         return currentPose;
       }
-      const dt = Math.min(0.5, dtS);
+      const dt = Math.min(0.5, dtS) * SCENIC_TOUR_PACE_MULTIPLIERS[pace];
       const cur = stopAt(stopIndex);
 
       if (reducedMotion) {
@@ -283,6 +313,7 @@ export function createScenicTourDirector(
       return {
         playing,
         pauseReason,
+        pace,
         stopIndex,
         stopCount: route.stops.length,
         currentStop: cur,

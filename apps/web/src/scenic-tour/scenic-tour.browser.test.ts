@@ -72,6 +72,21 @@ describe('scenic-tour Chromium HUD, takeover & teardown (?flags=scenic-tour)', (
     expect(getComputedStyle(root).bottom).toBe('106px');
     capHud.remove();
 
+    // Tour Pace selector (Calm | Scenic | Brisk) inside the control bar updates aria-pressed & aria-live subtitle.
+    const briskBtn = bar?.querySelector<HTMLButtonElement>('button[data-pace="brisk"]');
+    const calmBtn = bar?.querySelector<HTMLButtonElement>('button[data-pace="calm"]');
+    const subEl = root.querySelector<HTMLElement>('.aw-st-sub');
+    expect(briskBtn).not.toBeNull();
+    expect(calmBtn).not.toBeNull();
+    briskBtn?.click();
+    expect(ctrl.pace).toBe('brisk');
+    expect(briskBtn?.getAttribute('aria-pressed')).toBe('true');
+    expect(subEl?.textContent).toContain('Brisk pace');
+    calmBtn?.click();
+    expect(ctrl.pace).toBe('calm');
+    expect(calmBtn?.getAttribute('aria-pressed')).toBe('true');
+    expect(subEl?.textContent).toContain('Calm pace');
+
     // Play -> WASD immediately triggers player takeover pause.
     expect(ctrl.play()).toBe(true);
     expect(ctrl.playing).toBe(true);
