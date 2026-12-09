@@ -799,4 +799,61 @@ describe('sim-atlas worker message wiring', () => {
     });
     expect(survey.feature?.ref.id).toBe(9);
   });
+
+  it('guards degenerate ring geometry, clears atlas state on ring detach/disable, and blocks MAX_SAFE_INTEGER waypoint IDs (#1673)', () => {
+    const ring = makeRing(41n);
+    const key = ringKey(ring);
+
+    // 1. loadSnapshot rejects undefined/primitive payloads without throwing and drops MAX_SAFE_INTEGER waypoint IDs.
+    const atlas = new RingAtlas(key);
+    expect(atlas.loadSnapshot(undefined as unknown as AtlasSnapshot)).toBe(false);
+    expect(atlas.loadSnapshot('corrupt' as unknown as AtlasSnapshot)).toBe(false);
+    expect(
+      atlas.loadSnapshot({
+        ringKey: key,
+        entries: [],
+        waypoints: [
+          {
+            id: Number.MAX_SAFE_INTEGER,
+            pos: { ts0: 1, s: 0, u: 0, h: 10 },
+            label: 'overflow',
+          },
+          { id: 5, pos: { ts0: 2, s: 0, u: 0, h: 10 }, label: 'ok' },
+        ],
+        sectorsVisited: 0,
+      }),
+    ).toBe(true);
+    expect(atlas.snapshot().waypoints.map((w) => w.id)).toEqual([5]);
+    const nextWp = atlas.setWaypoint({ ts0: 3, s: 0, u: 0, h: 10 }, 'fresh');
+    expect(nextWp?.id).toBe(6);
+
+    // 2. Detaching world.ring (spec -> null -> same spec) clears stale discoveries & waypoints.
+    const world = createWorld([SIM_ATLAS_FLAG]);
+    const peak = makeFeature({
+      id: 77,
+      pos: { ts0: 5, s: 0, u: 0, h: 10 },
+      sizeM: 25,
+    });
+    setWorldFeatureSource(world, fakeSource([peak]).source);
+    setRing(world, ring, { ts0: 5, s: 0, u: 0, h: 10 + EYE_HEIGHT_M }, [0, 0]);
+    stepAtlas(world);
+    handleSetWaypoint(world, { ts0: 5, s: 0, u: 0, h: 10 }, 'camp');
+    expect(getWorldAtlas(world)?.entryCount).toBe(1);
+    expect(getWorldAtlas(world)?.waypointCount).toBe(1);
+
+    world.ring = null;
+    stepAtlas(world);
+    expect(getWorldAtlas(world)).toBeNull();
+
+    // Re-attaching the exact same RingSpec reference starts with a fresh atlas!
+    setRing(world, ring, { ts0: 100, s: 0, u: 0, h: 10 + EYE_HEIGHT_M }, [0, 0]);
+    expect(getWorldAtlas(world)?.entryCount).toBe(0);
+    expect(getWorldAtlas(world)?.waypointCount).toBe(0);
+
+    // 3. Degenerate ring geometry (circumferenceM <= 0 / widthM <= 0) skips stepAtlas safely without NaN sectors.
+    const badRing = { ...ring, circumferenceM: 0, widthM: Number.NaN };
+    setRing(world, badRing, { ts0: 0, s: 0, u: 0, h: 10 + EYE_HEIGHT_M }, [0, 0]);
+    expect(() => stepAtlas(world)).not.toThrow();
+    expect(getWorldAtlas(world)?.sectorsVisited).toBe(0);
+  });
 });

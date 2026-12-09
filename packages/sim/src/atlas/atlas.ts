@@ -214,6 +214,9 @@ export class RingAtlas {
       this.#forceSync = true;
       return true;
     }
+    if (!snapshot || typeof snapshot !== 'object') {
+      return false;
+    }
     if (snapshot.ringKey !== this.ringKey) {
       obs.event('atlas.loadIgnored', {
         reason: 'ringKeyMismatch',
@@ -250,7 +253,15 @@ export class RingAtlas {
     const dedupedWaypoints = new Map<number, Waypoint>();
     for (let i = 0; i < rawWaypoints.length; i++) {
       const wp = rawWaypoints[i];
-      if (!wp || !Number.isSafeInteger(wp.id) || wp.id < 1 || !isValidPos(wp.pos)) continue;
+      if (
+        !wp ||
+        !Number.isSafeInteger(wp.id) ||
+        wp.id < 1 ||
+        wp.id >= Number.MAX_SAFE_INTEGER ||
+        !isValidPos(wp.pos)
+      ) {
+        continue;
+      }
       if (wp.id >= this.#waypointIds.next) {
         this.#waypointIds.next = wp.id + 1;
       }
@@ -311,7 +322,7 @@ export class RingAtlas {
 
   /** Appends a waypoint with a session-unique id, dropping the oldest when above `MAX_WAYPOINTS`. */
   setWaypoint(pos: RingPos, label: string, feature?: FeatureRef): Waypoint | null {
-    if (!isValidPos(pos)) return null;
+    if (!isValidPos(pos) || this.#waypointIds.next >= Number.MAX_SAFE_INTEGER) return null;
     const id = this.#waypointIds.next++;
     const cleanLabel = sanitizeLabel(label);
     const wp: Waypoint = isValidRef(feature)
