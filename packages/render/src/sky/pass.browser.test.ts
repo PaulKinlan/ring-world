@@ -16,6 +16,7 @@ import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { skyDayLengthS, skyLightFill } from './light-compat.ts';
+import { buildOneillCylinderRingSpec } from './oneill.ts';
 import { createSkyPass, SKY_PASS_ORDER, type SkyPass, flag as skyFlag } from './pass.ts';
 import { skyPresetById, withLightKind } from './presets.ts';
 
@@ -695,6 +696,88 @@ describe('SkyPass (WebGPU)', () => {
     }
     expect(maxArchStep).toBeLessThan(8);
     expect(maxSideStep).toBeLessThan(8);
+  });
+
+  it('renders closed O’Neill cylinder end caps (Island Three & Rama) inside and from exterior space (#2219)', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const { r, view } = await getSharedSkyRenderer();
+    const base = skyPresetById('orbital').spec;
+    const islandThree = buildOneillCylinderRingSpec(base, 'island-three');
+    const openSameScale = { ...islandThree, ends: 'rim' as const };
+    const dayS = skyDayLengthS(islandThree);
+
+    // Compare looking along +u toward the +W/2 end cap vs an open rim of the same dimensions at dusk/night.
+    r.setRing(openSameScale);
+    view.set(
+      {
+        ts0: 0,
+        s: 0,
+        u: 0,
+        h: 120,
+        yaw: Math.PI / 2,
+        pitch: 0.19,
+        fovRad: 1.2,
+        timeS: dayS * 0.42,
+      },
+      true,
+    );
+    const openAxial = (await captureFrame(r)).rgba;
+
+    r.setRing(islandThree);
+    view.set(
+      {
+        ts0: 0,
+        s: 0,
+        u: 0,
+        h: 120,
+        yaw: Math.PI / 2,
+        pitch: 0.19,
+        fovRad: 1.2,
+        timeS: dayS * 0.42,
+      },
+      true,
+    );
+    const cappedAxial = (await captureFrame(r)).rgba;
+
+    // The closed Island Three end cap visibly fills the axial center where open rim sees sky/space.
+    expect(diffFraction(openAxial, cappedAxial, 12)).toBeGreaterThan(0.08);
+    expect(luma(px(cappedAxial, W / 2, H / 2))).toBeGreaterThan(40);
+
+    // Rama (R = 8 km, W = 50 km): interior axial view + exterior bulkhead from outside |u| > W/2.
+    const rama = buildOneillCylinderRingSpec(base, 'rama');
+    r.setRing(rama);
+    view.set(
+      {
+        ts0: 0,
+        s: 0,
+        u: 0,
+        h: 200,
+        yaw: -Math.PI / 2,
+        pitch: 0.28,
+        fovRad: 1.2,
+        timeS: dayS * 0.45,
+      },
+      true,
+    );
+    const ramaInside = (await captureFrame(r)).rgba;
+    expect(luma(px(ramaInside, W / 2, H / 2))).toBeGreaterThan(35);
+
+    view.set(
+      {
+        ts0: 0,
+        s: 0,
+        u: 38_000,
+        h: 8_000,
+        yaw: -Math.PI / 2,
+        pitch: 0,
+        fovRad: 1.2,
+        timeS: dayS * 0.45,
+      },
+      true,
+    );
+    const ramaOutside = (await captureFrame(r)).rgba;
+    expect(ramaOutside.length).toBe(W * H * 4);
+    expect(luma(px(ramaOutside, 2, 2))).toBeLessThan(30);
   });
 });
 

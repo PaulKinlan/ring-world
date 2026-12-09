@@ -19,6 +19,7 @@ import { SKY_ARTIFICIAL_WGSL } from './artificial/index.ts';
 import { SKY_ATMOS_WGSL, skyVerticalTau } from './atmosphere.ts';
 import { clampSkyBasinHeightM, writeSkyCameraUniforms } from './geometry.ts';
 import { packSkyLightBlock, SKY_LIGHT_WGSL } from './light-compat.ts';
+import { SKY_ENDCAP_WGSL } from './oneill.ts';
 import {
   buildAlbedoMipLevels,
   generateStandInOverview,
@@ -43,7 +44,7 @@ export const supersededBy: readonly string[] = ['atmo-hifi'];
 export const SKY_PASS_ORDER = 260;
 
 /** Full composed WGSL source for the sky pass. */
-export const SKY_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${SKY_LIGHT_WGSL}\n${SKY_ATMOS_WGSL}\n${SKY_ARTIFICIAL_WGSL}\n${skyBodyWgsl}`;
+export const SKY_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${SKY_LIGHT_WGSL}\n${SKY_ATMOS_WGSL}\n${SKY_ARTIFICIAL_WGSL}\n${SKY_ENDCAP_WGSL}\n${skyBodyWgsl}`;
 
 const SKY_UNIFORM_FLOATS = 76; // 11 vec4s + 4 vec4s fallbackLight + 4 vec4s atmosPre = 304 bytes
 const SKY_UNIFORM_BYTES = SKY_UNIFORM_FLOATS * 4;
@@ -659,7 +660,8 @@ export class SkyPass implements RenderPass {
     const horG = 0.82 * 0.75 + tintG * 0.25;
     const horB = 0.96 * 0.75 + tintB * 0.25;
     const airOverR = finiteNonNeg(d[9], 0);
-    const tauPerR = airOverR > 0 && verticalTau > 0 ? verticalTau / airOverR : 0;
+    const effVerticalTau = finiteNonNeg(d[11], 0);
+    const tauPerR = airOverR > 0 && effVerticalTau > 0 ? effVerticalTau / airOverR : 0;
     const clampedWarmth = clamp(warmth, 0, 1);
     const skyLightScale = skyLight * 1.45;
     const cosConeEdge = Math.cos(Math.min(Math.PI, coneEdge + 0.06));
