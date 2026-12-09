@@ -1,8 +1,10 @@
 // Unit tests for procedural fauna meshes, float64 ring-wrap culling & packing,
 // flag gating, and normalised CPU budget (#1304, ?flags=fauna).
+import type { FrameContext } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import {
   buildFaunaBatchFromItems,
@@ -11,7 +13,7 @@ import {
   packFaunaBatchInto,
 } from './batch.ts';
 import { buildAllFaunaMeshes } from './meshes.ts';
-import { flag } from './pass.ts';
+import { FAUNA_SHADER_WGSL, FaunaPass, flag } from './pass.ts';
 import {
   FAUNA_BODY_PLANS,
   FAUNA_FLAG,
@@ -192,5 +194,223 @@ describe('render-fauna (#1304, ?flags=fauna)', () => {
     expect(bucketSum).toBe(scratch.totalPacked);
     // AGENTS.md Rule 9: CI asserts at most 10x real 0.25 ms budget.
     expect(m.normalisedMs).toBeLessThan(2.5);
+  });
+
+  it('sets internal TAA dynres viewport/scissor when coalesced and clears standalone attachment views in finally (#1438)', async () => {
+    const small = ringSpecFromName('amber-hollow', presets.small).spec;
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', {
+      VERTEX: 0x20,
+      INDEX: 0x10,
+      UNIFORM: 0x40,
+      STORAGE: 0x80,
+      COPY_DST: 0x08,
+    });
+    vi.stubGlobal('GPUTextureUsage', {
+      COPY_DST: 0x02,
+      TEXTURE_BINDING: 0x04,
+      RENDER_ATTACHMENT: 0x10,
+    });
+
+    try {
+      const mockDevice = {
+        createShaderModule: () => ({}),
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createRenderPipelineAsync: async () => ({}),
+        createBuffer: () => ({ destroy() {} }),
+        createTexture: () => ({
+          createView: () => ({}),
+          destroy() {},
+        }),
+        createSampler: () => ({}),
+        createBindGroup: () => ({}),
+        queue: { writeBuffer() {}, writeTexture() {} },
+      } as unknown as GPUDevice;
+
+      const pass = new FaunaPass();
+      await pass.init(mockDevice, small);
+      const cam = { ts0: 10, s: 0, u: 0, h: 10 };
+      pass.setFaunaBatch(
+        buildFaunaBatchFromItems('dynres-test', [
+          { ts0: 10, s: 18, u: 2, h: 10, yawRad: 0, speedMps: 3, bodyPlan: 'grazer' },
+        ]),
+      );
+
+      // 1) Coalesced path under TAA dynamic resolution (1920x1080 output, 1280x720 internal).
+      const viewports: number[][] = [];
+      const scissors: number[][] = [];
+      let sharedDraws = 0;
+      let ownPassCalls = 0;
+      const sharedEnc = {
+        setViewport: (...args: number[]) => {
+          viewports.push(args);
+        },
+        setScissorRect: (...args: number[]) => {
+          scissors.push(args);
+        },
+        setPipeline() {},
+        setBindGroup() {},
+        setVertexBuffer() {},
+        setIndexBuffer() {},
+        drawIndexed() {
+          sharedDraws++;
+        },
+        end() {},
+      } as unknown as GPURenderPassEncoder;
+
+      const baseCtx = {
+        width: 1920,
+        height: 1080,
+        view: { ...cam, yaw: 0, pitch: 0, timeS: 0 },
+        origin: cam,
+        frameUniforms: {} as GPUBuffer,
+        colorView: { id: 'color-1' } as unknown as GPUTextureView,
+        depthView: { id: 'depth-1' } as unknown as GPUTextureView,
+        encoder: {
+          beginRenderPass: () => {
+            ownPassCalls++;
+            return sharedEnc;
+          },
+        } as unknown as GPUCommandEncoder,
+        targets: { internalWidth: 1280, internalHeight: 720 },
+        sharedColorPass: { encoder: sharedEnc, hasDepth: true },
+      } as unknown as FrameContext & HifiFrameContext;
+
+      pass.encode(baseCtx);
+      expect(ownPassCalls).toBe(0);
+      expect(sharedDraws).toBe(1);
+      expect(pass.stats.lastCoalesced).toBe(true);
+      expect(viewports).toEqual([[0, 0, 1280, 720, 0, 1]]);
+      expect(scissors).toEqual([[0, 0, 1280, 720]]);
+
+      // Fallback to ctx.width / ctx.height when targets is omitted.
+      viewports.length = 0;
+      scissors.length = 0;
+      pass.encode({ ...baseCtx, targets: undefined } as unknown as FrameContext);
+      expect(viewports).toEqual([[0, 0, 1920, 1080, 0, 1]]);
+      expect(scissors).toEqual([[0, 0, 1920, 1080]]);
+
+      let capturedDesc: GPURenderPassDescriptor | null = null;
+      const assertViewsCleared = (desc: GPURenderPassDescriptor | null): void => {
+        if (!desc) throw new Error('expected beginRenderPass descriptor');
+        expect(Array.from(desc.colorAttachments)[0]?.view).toBeUndefined();
+        expect(desc.depthStencilAttachment?.view).toBeUndefined();
+      };
+
+      // 1b) M1.5 prepassRan: true -> sharedColorPass has depthReadOnly: true, so depth-writing
+      // FaunaPass must NOT coalesce into sharedColorPass (opens its own writable-depth pass).
+      let prepassStandaloneBegins = 0;
+      let prepassStandaloneEnds = 0;
+      const prepassCtx = {
+        ...baseCtx,
+        prepassRan: true,
+        encoder: {
+          beginRenderPass: (desc: GPURenderPassDescriptor) => {
+            prepassStandaloneBegins++;
+            capturedDesc = desc;
+            expect(desc.depthStencilAttachment?.depthReadOnly).toBeUndefined();
+            expect(desc.depthStencilAttachment?.depthStoreOp).toBe('store');
+            return {
+              setPipeline() {},
+              setBindGroup() {},
+              setVertexBuffer() {},
+              setIndexBuffer() {},
+              drawIndexed() {},
+              end() {
+                prepassStandaloneEnds++;
+              },
+            } as unknown as GPURenderPassEncoder;
+          },
+        } as unknown as GPUCommandEncoder,
+      } as unknown as FrameContext & HifiFrameContext;
+
+      pass.encode(prepassCtx);
+      expect(prepassStandaloneBegins).toBe(1);
+      expect(prepassStandaloneEnds).toBe(1);
+      expect(pass.stats.lastCoalesced).toBe(false);
+      assertViewsCleared(capturedDesc);
+
+      // 2) Standalone path: normal exit clears color/depth attachment views and ends pass.
+      capturedDesc = null;
+      let standaloneEnds = 0;
+      const standaloneCtx = {
+        ...baseCtx,
+        sharedColorPass: undefined,
+        encoder: {
+          beginRenderPass: (desc: GPURenderPassDescriptor) => {
+            capturedDesc = desc;
+            expect(Array.from(desc.colorAttachments)[0]?.view).toBe(baseCtx.colorView);
+            expect(desc.depthStencilAttachment?.view).toBe(baseCtx.depthView);
+            return {
+              setPipeline() {},
+              setBindGroup() {},
+              setVertexBuffer() {},
+              setIndexBuffer() {},
+              drawIndexed() {},
+              end() {
+                standaloneEnds++;
+              },
+            } as unknown as GPURenderPassEncoder;
+          },
+        } as unknown as GPUCommandEncoder,
+      } as unknown as FrameContext;
+
+      pass.encode(standaloneCtx);
+      expect(standaloneEnds).toBe(1);
+      assertViewsCleared(capturedDesc);
+
+      // 3) Standalone path: draw throw still ends pass and clears attachment views.
+      let throwEnds = 0;
+      const drawThrowCtx = {
+        ...standaloneCtx,
+        encoder: {
+          beginRenderPass: (desc: GPURenderPassDescriptor) => {
+            capturedDesc = desc;
+            return {
+              setPipeline() {},
+              setBindGroup() {},
+              setVertexBuffer() {},
+              setIndexBuffer() {},
+              drawIndexed() {
+                throw new Error('injected draw failure');
+              },
+              end() {
+                throwEnds++;
+              },
+            } as unknown as GPURenderPassEncoder;
+          },
+        } as unknown as GPUCommandEncoder,
+      } as unknown as FrameContext;
+
+      expect(() => pass.encode(drawThrowCtx)).toThrow('injected draw failure');
+      expect(throwEnds).toBe(1);
+      assertViewsCleared(capturedDesc);
+
+      // 4) Standalone path: beginRenderPass throw still clears attachment views.
+      const beginThrowCtx = {
+        ...standaloneCtx,
+        encoder: {
+          beginRenderPass: (desc: GPURenderPassDescriptor) => {
+            capturedDesc = desc;
+            throw new Error('injected beginRenderPass failure');
+          },
+        } as unknown as GPUCommandEncoder,
+      } as unknown as FrameContext;
+
+      expect(() => pass.encode(beginThrowCtx)).toThrow('injected beginRenderPass failure');
+      assertViewsCleared(capturedDesc);
+
+      // 5) WGSL guards against zero-length normal/sunDir and missing internalSize.
+      expect(FAUNA_SHADER_WGSL).toContain('sunLen > 1e-6');
+      expect(FAUNA_SHADER_WGSL).toContain('nLen > 1e-6');
+      expect(FAUNA_SHADER_WGSL).toContain(
+        'select(frame.viewport.zw, frame.internalSize.zw, frame.internalSize.x > 0.5)',
+      );
+
+      pass.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
