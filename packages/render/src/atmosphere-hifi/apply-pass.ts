@@ -115,9 +115,13 @@ export class AtmosphereHifiApplyPass implements RenderPass {
       code: HIFI_APPLY_SHADER_WGSL,
     });
     const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+    const compile = (desc: GPURenderPipelineDescriptor): Promise<GPURenderPipeline> =>
+      typeof device.createRenderPipelineAsync === 'function'
+        ? device.createRenderPipelineAsync(desc)
+        : Promise.resolve(device.createRenderPipeline(desc));
     const [pipelineGeneral, pipelineInsideAir] = await Promise.all([
-      device.createRenderPipelineAsync(this.#pipelineDesc(mod, pipelineLayout, false)),
-      device.createRenderPipelineAsync(this.#pipelineDesc(mod, pipelineLayout, true)),
+      compile(this.#pipelineDesc(mod, pipelineLayout, false)),
+      compile(this.#pipelineDesc(mod, pipelineLayout, true)),
     ]);
     if (this.#initToken !== token) return;
     this.#device = device;
@@ -244,8 +248,11 @@ export class AtmosphereHifiApplyPass implements RenderPass {
       pass.setBindGroup(0, this.#bindGroup);
       pass.draw(3);
     } finally {
-      pass?.end();
-      this.#color.view = undefined as unknown as GPUTextureView;
+      try {
+        pass?.end();
+      } finally {
+        this.#color.view = undefined as unknown as GPUTextureView;
+      }
     }
   }
 

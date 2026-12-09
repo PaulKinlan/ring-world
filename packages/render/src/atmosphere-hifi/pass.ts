@@ -59,6 +59,15 @@ export interface AtmosphereHifiPrepareStats {
   skyLight: SkyLightSample;
 }
 
+function safeDestroy(resource: { destroy(): void } | null | undefined): void {
+  if (!resource) return;
+  try {
+    resource.destroy();
+  } catch {
+    // Ignore secondary GPU teardown errors (e.g., lost device).
+  }
+}
+
 export class AtmosphereHifiPass implements RenderPass {
   readonly name = 'atmosphere-hifi';
   readonly order = PASS_ORDER.prepare;
@@ -267,6 +276,10 @@ export class AtmosphereHifiPass implements RenderPass {
 
     const texUsage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING;
     const cfg = HIFI_ATMOS_QUALITY_SETTINGS[this.#activeTier];
+    const compileCompute = (desc: GPUComputePipelineDescriptor): Promise<GPUComputePipeline> =>
+      typeof device.createComputePipelineAsync === 'function'
+        ? device.createComputePipelineAsync(desc)
+        : Promise.resolve(device.createComputePipeline(desc));
 
     try {
       this.#paramsBuffer = device.createBuffer({
@@ -335,7 +348,7 @@ export class AtmosphereHifiPass implements RenderPass {
         label: 'atmo-hifi trans',
         code: HIFI_TRANS_SHADER_WGSL,
       });
-      const transPipe = await device.createComputePipelineAsync({
+      const transPipe = await compileCompute({
         label: 'atmo-hifi trans',
         layout: device.createPipelineLayout({ bindGroupLayouts: [transLayout] }),
         compute: { module: transMod, entryPoint: 'buildTransmittance' },
@@ -366,7 +379,7 @@ export class AtmosphereHifiPass implements RenderPass {
         ],
       });
       const msMod = device.createShaderModule({ label: 'atmo-hifi ms', code: HIFI_MS_SHADER_WGSL });
-      const msPipe = await device.createComputePipelineAsync({
+      const msPipe = await compileCompute({
         label: 'atmo-hifi ms',
         layout: device.createPipelineLayout({ bindGroupLayouts: [msLayout] }),
         compute: { module: msMod, entryPoint: 'buildMultiScatter' },
@@ -403,7 +416,7 @@ export class AtmosphereHifiPass implements RenderPass {
         label: 'atmo-hifi skyview',
         code: HIFI_SKYVIEW_SHADER_WGSL,
       });
-      const skyViewPipe = await device.createComputePipelineAsync({
+      const skyViewPipe = await compileCompute({
         label: 'atmo-hifi skyview',
         layout: device.createPipelineLayout({ bindGroupLayouts: [svLayout] }),
         compute: { module: svMod, entryPoint: 'buildSkyView' },
@@ -438,7 +451,7 @@ export class AtmosphereHifiPass implements RenderPass {
         label: 'atmo-hifi skylight',
         code: HIFI_SKYLIGHT_SHADER_WGSL,
       });
-      const skyLightPipe = await device.createComputePipelineAsync({
+      const skyLightPipe = await compileCompute({
         label: 'atmo-hifi skylight',
         layout: device.createPipelineLayout({ bindGroupLayouts: [this.#skyLightLayout] }),
         compute: { module: slMod, entryPoint: 'integrateSkyLight' },
@@ -466,7 +479,7 @@ export class AtmosphereHifiPass implements RenderPass {
         label: 'atmo-hifi froxel',
         code: HIFI_FROXEL_SHADER_WGSL,
       });
-      const froxelPipe = await device.createComputePipelineAsync({
+      const froxelPipe = await compileCompute({
         label: 'atmo-hifi froxel',
         layout: device.createPipelineLayout({ bindGroupLayouts: [this.#froxelLayout] }),
         compute: { module: froxMod, entryPoint: 'buildFroxel' },
@@ -493,7 +506,7 @@ export class AtmosphereHifiPass implements RenderPass {
       });
       nextView = nextTex.createView({ dimension: '3d' });
     } catch (err) {
-      nextTex?.destroy();
+      safeDestroy(nextTex);
       throw err;
     }
     this.#retireTex.retire(this.#froxelTex);
@@ -763,8 +776,8 @@ export class AtmosphereHifiPass implements RenderPass {
 
     const staging = this.#skyLightStaging;
     if (copySkyLight && staging && !this.#readbackPending) {
-      this.#readbackPending = true;
       ctx.encoder.copyBufferToBuffer(skyLightBuffer, 0, staging, 0, SKYLIGHT_BUFFER_BYTES);
+      this.#readbackPending = true;
       queueMicrotask(() => {
         void device.queue
           .onSubmittedWorkDone()
@@ -802,14 +815,13 @@ export class AtmosphereHifiPass implements RenderPass {
 
   destroy(): void {
     this.#initToken++;
-    this.#retireTex.drain();
-    this.#paramsBuffer?.destroy();
-    this.#skyLightBuffer?.destroy();
-    this.#skyLightStaging?.destroy();
-    this.#transTex?.destroy();
-    this.#msTex?.destroy();
-    this.#skyViewTex?.destroy();
-    this.#froxelTex?.destroy();
+    const paramsBuffer = this.#paramsBuffer;
+    const skyLightBuffer = this.#skyLightBuffer;
+    const skyLightStaging = this.#skyLightStaging;
+    const transTex = this.#transTex;
+    const msTex = this.#msTex;
+    const skyViewTex = this.#skyViewTex;
+    const froxelTex = this.#froxelTex;
     this.#paramsBuffer = null;
     this.#skyLightBuffer = null;
     this.#skyLightStaging = null;
@@ -839,6 +851,14 @@ export class AtmosphereHifiPass implements RenderPass {
     this.#froxelBG = null;
     this.#boundFrameUniforms = null;
     this.#device = null;
+    this.#retireTex.drain();
+    safeDestroy(paramsBuffer);
+    safeDestroy(skyLightBuffer);
+    safeDestroy(skyLightStaging);
+    safeDestroy(transTex);
+    safeDestroy(msTex);
+    safeDestroy(skyViewTex);
+    safeDestroy(froxelTex);
   }
 }
 

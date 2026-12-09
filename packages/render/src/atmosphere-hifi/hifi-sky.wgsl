@@ -281,7 +281,10 @@ fn hskyShadeWall(
   let surfaceLit = wallLight.sunVisible;
   let sTex = wallSNorm * max(sky.overview.x * 0.25, 32.0);
   let strata = 0.5 + 0.5 * hskyVnoise2(vec2<f32>(sTex, wallHNorm * 16.0));
-  let inAirFrac = 1.0 - smoothstep(airOverR * 0.65, airOverR * 1.45, wallHOverR);
+  var inAirFrac: f32 = 0.0;
+  if (airOverR > 1e-12) {
+    inAirFrac = 1.0 - smoothstep(airOverR * 0.65, airOverR * 1.45, wallHOverR);
+  }
   let baseRock = mix(vec3<f32>(0.06, 0.065, 0.075), vec3<f32>(0.11, 0.115, 0.125), strata);
   let vacuumWall = mix(vec3<f32>(0.025, 0.03, 0.045), vec3<f32>(0.05, 0.058, 0.078), strata);
   let rock = mix(vacuumWall, baseRock, inAirFrac);
@@ -312,7 +315,7 @@ fn hskyShadeInnerArch(
   let uv = vec2<f32>(sNorm, uSample * 0.5 + 0.5);
   let duTex = tRing * pixAng * sky.band.y * 0.5 * sky.overview.y;
   let dsTex = max(tRing * pixAng * HSKY_INV_TWO_PI, 1e-6) * sky.overview.x;
-  let lod = clamp(log2(max(max(dsTex, duTex), 1.0)), 0.0, sky.overview.z);
+  let lod = clamp(log2(max(max(dsTex, duTex), 1.0)), 0.0, max(sky.overview.z, 0.0));
   let ov = textureSampleLevel(overviewAlbedo, overviewSampler, uv, lod);
   let albedo = ov.rgb;
   let waterMask = ov.a;

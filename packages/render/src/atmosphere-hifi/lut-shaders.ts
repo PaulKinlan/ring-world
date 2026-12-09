@@ -85,7 +85,8 @@ fn buildMultiScatter(@builtin(global_invocation_id) id: vec3<u32>) {
       let sunT = hifiSampleTrans(transTexIn, lutSampler, u, y, sunCosZ);
 
       let stepT = exp(-med.totalExt * dt);
-      let integ = select(vec3<f32>(dt), (vec3<f32>(1.0) - stepT) / med.totalExt, med.totalExt > vec3<f32>(1e-12));
+      let safeExt = max(med.totalExt, vec3<f32>(1e-12));
+      let integ = select(vec3<f32>(dt), (vec3<f32>(1.0) - stepT) / safeExt, med.totalExt > vec3<f32>(1e-12));
 
       rayL += accT * med.totalScat * (HIFI_INV_FOUR_PI * sunHorizonVis) * u.star.xyz * sunT * integ;
       rayF += accT * med.totalScat * integ;
@@ -168,7 +169,8 @@ fn buildSkyView(@builtin(global_invocation_id) id: vec3<u32>) {
     let ms = hifiSampleMs(msTexIn, lutSampler, u, y, sunDir.z);
 
     let stepT = exp(-med.totalExt * dt);
-    let integ = select(vec3<f32>(dt), (vec3<f32>(1.0) - stepT) / med.totalExt, med.totalExt > vec3<f32>(1e-12));
+    let safeExt = max(med.totalExt, vec3<f32>(1e-12));
+    let integ = select(vec3<f32>(dt), (vec3<f32>(1.0) - stepT) / safeExt, med.totalExt > vec3<f32>(1e-12));
 
     let sunLit = u.star.xyz * sunT * sunHorizonVis;
     let nightFill = u.cam0.xyz * vec3<f32>(0.004, 0.0055, 0.008) * med.totalExt;

@@ -116,7 +116,10 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   }
 
   let depthDims = vec2<i32>(textureDimensions(depthTex, 0));
-  let depthPx = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), max(depthDims - vec2<i32>(1), vec2<i32>(0)));
+  if (depthDims.x <= 0 || depthDims.y <= 0) {
+    return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+  }
+  let depthPx = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), depthDims - vec2<i32>(1));
   let depth = textureLoad(depthTex, depthPx, 0);
   if (depth <= 0.0) {
     return vec4<f32>(0.0, 0.0, 0.0, 1.0);

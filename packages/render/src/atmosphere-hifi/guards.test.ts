@@ -1,0 +1,253 @@
+// Regression unit tests for atmosphere-hifi WGSL UB guards, sync pipeline fallbacks,
+// isolated destroy()/retire()/pass.end() cleanup, prototype condition key safety, and
+// copyBufferToBuffer readback recovery (#1966).
+import { emptyViewState, type FrameContext, type RingSpec } from '@arcward/core';
+import { describe, expect, it, vi } from 'vitest';
+import { debugRing } from '../debug/ring.ts';
+import applyWgsl from './apply.wgsl?raw';
+import { AtmosphereHifiApplyPass } from './apply-pass.ts';
+import commonWgsl from './common.wgsl?raw';
+import hifiSkyWgsl from './hifi-sky.wgsl?raw';
+import { HifiSkyPass } from './hifi-sky-pass.ts';
+import { HIFI_MS_SHADER_WGSL, HIFI_SKYVIEW_SHADER_WGSL } from './lut-shaders.ts';
+import { AtmosphereHifiPass } from './pass.ts';
+import { DeferredTextureRetirer } from './retire.ts';
+import skylightWgsl from './skylight.wgsl?raw';
+
+function stubWebGpuGlobals(): void {
+  const g = globalThis as Record<string, unknown>;
+  g.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
+  g.GPUBufferUsage ??= { MAP_READ: 1, COPY_SRC: 4, COPY_DST: 8, UNIFORM: 64, STORAGE: 128 };
+  g.GPUTextureUsage ??= { COPY_DST: 2, TEXTURE_BINDING: 4, STORAGE_BINDING: 8 };
+  g.GPUMapMode ??= { READ: 1 };
+}
+
+describe('atmosphere-hifi WGSL and lifecycle guards (#1966)', () => {
+  it('eliminates eager-select 0/0, vacuum-wall smoothstep(0,0), atan2(0,0), and zero-dim WGSL UBs', () => {
+    // lut-shaders: safeExt guards division inside select() in both multi-scatter and sky-view.
+    expect(HIFI_MS_SHADER_WGSL).toContain('let safeExt = max(med.totalExt, vec3<f32>(1e-12));');
+    expect(HIFI_MS_SHADER_WGSL).not.toContain('/ med.totalExt,');
+    expect(HIFI_SKYVIEW_SHADER_WGSL).toContain(
+      'let safeExt = max(med.totalExt, vec3<f32>(1e-12));',
+    );
+    expect(HIFI_SKYVIEW_SHADER_WGSL).not.toContain('/ med.totalExt,');
+
+    // hifi-sky: non-eager vacuum rim-wall branch and clamped overview max mip.
+    expect(hifiSkyWgsl).toContain('if (airOverR > 1e-12)');
+    expect(hifiSkyWgsl).toContain('max(sky.overview.z, 0.0)');
+
+    // skylight: R <= 0 guard and non-eager atan2(0, 0) guard.
+    expect(skylightWgsl).toContain('if (R <= 0.0 || a <= 1e-12)');
+    expect(skylightWgsl).toContain('atan2(qx, select(1.0, -qz, qOk))');
+
+    // common & apply: safe texel dims, non-negative airThickness clamp, and depthDims <= 0 guard.
+    expect(commonWgsl).toContain('let safeSize = max(texSize, 1.0);');
+    expect(commonWgsl).toContain('let safeAir = max(airThicknessM, 0.0);');
+    expect(commonWgsl).toContain(
+      'let safeDim = max(vec2<f32>(textureDimensions(skyViewTex, 0)), vec2<f32>(1.0));',
+    );
+    expect(applyWgsl).toContain('if (depthDims.x <= 0 || depthDims.y <= 0)');
+  });
+
+  it('isolates throwing texture destroy() calls in DeferredTextureRetirer.flushFrame() and drain()', () => {
+    const destroyed: string[] = [];
+    const mkTex = (label: string, throws: boolean): GPUTexture =>
+      ({
+        destroy() {
+          destroyed.push(label);
+          if (throws) throw new Error(`${label} destroy failed`);
+        },
+      }) as unknown as GPUTexture;
+
+    const retirer = new DeferredTextureRetirer();
+    retirer.retire(mkTex('t1', true));
+    retirer.retire(mkTex('t2', false));
+    retirer.flushFrame(); // promotes to #prev
+    retirer.retire(mkTex('t3', true));
+    retirer.retire(mkTex('t4', false));
+
+    // flushFrame must destroy t2 even though t1 throws, and still promote t3/t4.
+    expect(() => retirer.flushFrame()).not.toThrow();
+    expect(destroyed).toEqual(['t1', 't2']);
+
+    // drain must destroy t4 even though t3 throws, and clear both queues.
+    expect(() => retirer.drain()).not.toThrow();
+    expect(destroyed).toEqual(['t1', 't2', 't3', 't4']);
+  });
+
+  it('supports sync pipeline fallbacks, rejects prototype condition keys, isolates destroy()/pass.end() throws, and does not latch readbackPending on copyBufferToBuffer throw', async () => {
+    stubWebGpuGlobals();
+    const ring = debugRing();
+    const destroyed: string[] = [];
+    const skyUniformWrites: Float32Array[] = [];
+    let syncRenderPipes = 0;
+    let syncComputePipes = 0;
+
+    const syncDevice = {
+      limits: { maxTextureDimension2D: 8192 },
+      createBuffer: (desc: GPUBufferDescriptor) => ({
+        label: desc.label ?? 'buf',
+        destroy() {
+          destroyed.push(desc.label ?? 'buf');
+          if (desc.label === 'atmo-hifi uniforms' || desc.label === 'hifi-sky uniforms') {
+            throw new Error(`${desc.label} destroy boom`);
+          }
+        },
+        mapAsync: vi.fn(async () => {}),
+        getMappedRange: vi.fn(() => new ArrayBuffer(64)),
+        unmap: vi.fn(),
+      }),
+      createTexture: (desc: GPUTextureDescriptor) => ({
+        label: desc.label ?? 'tex',
+        createView: () => ({}) as GPUTextureView,
+        destroy() {
+          destroyed.push(desc.label ?? 'tex');
+          if (desc.label === 'hifi-sky overview albedo' || desc.label === 'atmo-hifi trans') {
+            throw new Error(`${desc.label} destroy boom`);
+          }
+        },
+      }),
+      createSampler: () => ({}) as GPUSampler,
+      createShaderModule: () => ({}) as GPUShaderModule,
+      createBindGroupLayout: () => ({}) as GPUBindGroupLayout,
+      createPipelineLayout: () => ({}) as GPUPipelineLayout,
+      createRenderPipeline: () => {
+        syncRenderPipes += 1;
+        return {} as GPURenderPipeline;
+      },
+      createComputePipeline: () => {
+        syncComputePipes += 1;
+        return {} as GPUComputePipeline;
+      },
+      createBindGroup: () => ({}) as GPUBindGroup,
+      queue: {
+        writeBuffer(
+          buf: { label?: string },
+          _off: number,
+          src: ArrayBufferLike,
+          byteOff = 0,
+          byteLen?: number,
+        ) {
+          if (buf.label === 'hifi-sky uniforms') {
+            skyUniformWrites.push(new Float32Array(src, byteOff, (byteLen ?? 256) / 4).slice());
+          }
+        },
+        writeTexture() {},
+        onSubmittedWorkDone: vi.fn(async () => {}),
+      },
+    } as unknown as GPUDevice;
+
+    const prepare = new AtmosphereHifiPass();
+    const apply = new AtmosphereHifiApplyPass(prepare);
+    const sky = new HifiSkyPass(prepare);
+    await prepare.init(syncDevice, ring);
+    await apply.init(syncDevice, ring);
+    await sky.init(syncDevice, ring);
+    expect(syncComputePipes).toBe(5);
+    expect(syncRenderPipes).toBe(6);
+
+    // 1. copyBufferToBuffer throw must NOT latch #readbackPending = true forever.
+    let failCopy = true;
+    let copyAttempts = 0;
+    const makePrepareCtx = (): FrameContext =>
+      ({
+        device: syncDevice,
+        encoder: {
+          beginComputePass: () => ({
+            setPipeline() {},
+            setBindGroup() {},
+            dispatchWorkgroups() {},
+            end() {},
+          }),
+          copyBufferToBuffer() {
+            copyAttempts += 1;
+            if (failCopy) throw new Error('copyBufferToBuffer transient failure');
+          },
+        } as unknown as GPUCommandEncoder,
+        frameUniforms: {} as GPUBuffer,
+        colorView: { tag: 'c' } as unknown as GPUTextureView,
+        depthView: { tag: 'd' } as unknown as GPUTextureView,
+        width: 1280,
+        height: 720,
+        quality: 'high',
+        timeS: 1,
+        dtS: 1 / 60,
+        frameIndex: 1,
+        origin: { absS: 0, ts0: 0, s: 0, u: 0, h: 0 },
+        view: emptyViewState(),
+        ring,
+      }) as unknown as FrameContext;
+
+    expect(() => prepare.encode(makePrepareCtx())).toThrow(/copyBufferToBuffer transient failure/);
+    expect(copyAttempts).toBe(1);
+    failCopy = false;
+    prepare.setDials({ archBrightness: 1.5 }); // mark skylight dirty again
+    expect(() => prepare.encode(makePrepareCtx())).not.toThrow();
+    expect(copyAttempts).toBe(2);
+
+    // 2. ApplyPass clears color attachment view even if pass.end() throws.
+    let applyDesc: GPURenderPassDescriptor | undefined;
+    const applyThrowCtx = {
+      ...makePrepareCtx(),
+      encoder: {
+        beginRenderPass(desc: GPURenderPassDescriptor) {
+          applyDesc = desc;
+          return {
+            setPipeline() {},
+            setBindGroup() {},
+            draw() {},
+            end() {
+              throw new Error('apply pass.end() boom');
+            },
+          };
+        },
+      } as unknown as GPUCommandEncoder,
+    } as unknown as FrameContext;
+    expect(() => apply.encode(applyThrowCtx)).toThrow(/apply pass\.end\(\) boom/);
+    expect(Array.from(applyDesc?.colorAttachments ?? [])[0]?.view).toBeUndefined();
+
+    // 3. HifiSkyPass rejects prototype condition key ('toString'), sanitizes NaN starRgb/luminositySun,
+    //    and clears both color & depth views when pass.end() throws.
+    let skyDesc: GPURenderPassDescriptor | undefined;
+    const badRing: RingSpec = {
+      ...ring,
+      condition: 'toString' as unknown as RingSpec['condition'],
+      star: {
+        ...ring.star,
+        luminositySun: Number.NaN,
+        colorRGB: [Number.NaN, Number.POSITIVE_INFINITY, -5],
+      },
+    };
+    const skyThrowCtx = {
+      ...makePrepareCtx(),
+      ring: badRing,
+      encoder: {
+        beginRenderPass(desc: GPURenderPassDescriptor) {
+          skyDesc = desc;
+          return {
+            setPipeline() {},
+            setBindGroup() {},
+            draw() {},
+            end() {
+              throw new Error('hifi-sky pass.end() boom');
+            },
+          };
+        },
+      } as unknown as GPUCommandEncoder,
+    } as unknown as FrameContext;
+    expect(() => sky.encode(skyThrowCtx)).toThrow(/hifi-sky pass\.end\(\) boom/);
+    expect(skyUniformWrites[0]?.[19]).toBe(0.5);
+    expect(Number.isFinite(skyUniformWrites[0]?.[36])).toBe(true);
+    expect(Number.isFinite(skyUniformWrites[0]?.[37])).toBe(true);
+    expect(Number.isFinite(skyUniformWrites[0]?.[38])).toBe(true);
+    expect(Array.from(skyDesc?.colorAttachments ?? [])[0]?.view).toBeUndefined();
+    expect(skyDesc?.depthStencilAttachment?.view).toBeUndefined();
+
+    // 4. Isolated destroy() releases all remaining textures/buffers even when earlier destroy() calls throw.
+    expect(() => sky.destroy()).not.toThrow();
+    expect(() => apply.destroy()).not.toThrow();
+    expect(() => prepare.destroy()).not.toThrow();
+    expect(destroyed).toContain('hifi-sky overview heights');
+    expect(destroyed).toContain('atmo-hifi froxel 3d');
+  });
+});
