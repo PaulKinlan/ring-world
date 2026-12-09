@@ -24,13 +24,13 @@ import {
 } from './placement.ts';
 
 describe('RaceHoopsPass (Node unit, ?flags=race-hoops)', () => {
-  it('auto-discovers behind ?flags=race-hoops at unused order 382 (PASS_ORDER.clouds + 72)', () => {
+  it('auto-discovers behind ?flags=race-hoops at unused order 412 (PASS_ORDER.clouds + 102)', () => {
     const all = discoverPasses();
     const entry = all.find((p) => p.id === 'race-hoops');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(flag);
-    expect(RACE_HOOPS_PASS_ORDER).toBe(PASS_ORDER.clouds + 72);
-    expect(RACE_HOOPS_PASS_ORDER).toBe(382);
+    expect(RACE_HOOPS_PASS_ORDER).toBe(PASS_ORDER.clouds + 102);
+    expect(RACE_HOOPS_PASS_ORDER).toBe(412);
     expect(RACE_HOOPS_PASS_ORDER).toBeGreaterThan(PASS_ORDER.clouds);
     expect(RACE_HOOPS_PASS_ORDER).toBeLessThan(PASS_ORDER.resolve);
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'race-hoops')).toBe(false);

@@ -1,5 +1,5 @@
 // Auto-discovered Ringworld / No Man's Sky Aerial Boost-Gate Race Hoops & Checkpoint Energy
-// Arches pass (`?flags=race-hoops`, order 382 = PASS_ORDER.clouds + 72).
+// Arches pass (`?flags=race-hoops`, order 412 = PASS_ORDER.clouds + 102).
 // Uses conditional `shader-f16` with pure-`f32` fallback, keeps all phase/trig in `f32` VS with
 // bounded varyings, allocates 0 heap objects / calls 0 `performance.now()` in `encode()`,
 // coalesces into depth-attached `ctx.sharedColorPass` via `applySharedColorViewport`, and wraps
@@ -453,6 +453,13 @@ export class RaceHoopsPass implements RenderPass {
         this.#colorAttachment.view = ctx.colorView;
         this.#depthAttachment.view = ctx.depthView;
         rp = ctx.encoder.beginRenderPass(this.#passDesc);
+        applySharedColorViewport(
+          rp,
+          targets?.internalWidth,
+          targets?.internalHeight,
+          ctx.width,
+          ctx.height,
+        );
       }
 
       rp.setPipeline(pipeline);

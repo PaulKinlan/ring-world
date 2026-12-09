@@ -4,7 +4,7 @@ Tool/model: `[antigravity gemini-flash-next]`
 
 ## What was done
 
-Implemented `RaceHoopsPass` (`?flags=race-hoops`, order `382 = PASS_ORDER.clouds + 72`) under `packages/render/src/race-hoops/`:
+Implemented `RaceHoopsPass` (`?flags=race-hoops`, order `412 = PASS_ORDER.clouds + 102`) under `packages/render/src/race-hoops/`:
 
 1. **`placement.ts`:**
    - Wrap-safe aerial checkpoint corridor grid with warm `RaceHoopsCellCache` (`0` probes on warm frames), O'Neill Option B glass window exclusion via `windowBandPairCount`, full 32-bit salted `mixHashU32` PRNG (`0` shift collapse), and fast-skips (`inactive`, `wrecked`, `underground`, `zero-viewport`, `no-hoops`).

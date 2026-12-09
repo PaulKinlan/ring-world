@@ -70,7 +70,7 @@ describe('RaceHoopsPass (WebGPU, ?flags=race-hoops)', () => {
     const all = discoverPasses();
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'race-hoops')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'race-hoops')).toBe(true);
-    expect(RACE_HOOPS_PASS_ORDER).toBe(PASS_ORDER.clouds + 72);
+    expect(RACE_HOOPS_PASS_ORDER).toBe(PASS_ORDER.clouds + 102);
 
     const ring = { ...debugRing(), seed: 370911n };
     const wreckedRing = { ...ring, condition: 'wrecked' as const };

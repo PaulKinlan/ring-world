@@ -1,5 +1,5 @@
 // Ringworld / No Man's Sky Aerial Boost-Gate Race Hoops & Checkpoint Energy Arches
-// (`?flags=race-hoops`, order 382 = PASS_ORDER.clouds + 72).
+// (`?flags=race-hoops`, order 412 = PASS_ORDER.clouds + 102).
 // All phase & trig math evaluated in f32 inside `@vertex`; only bounded [-1, 1] / [0, 1] scalars
 // pass into `@fragment` (`f16` when supported, `f32` fallback). Zero power calls, derivatives,
 // or synchronization primitives.

@@ -1,5 +1,5 @@
 // Deterministic wrap-safe placement for Ringworld / No Man's Sky Aerial Boost-Gate Race
-// Hoops & Checkpoint Energy Arches (`?flags=race-hoops`, order 382 = PASS_ORDER.clouds + 72).
+// Hoops & Checkpoint Energy Arches (`?flags=race-hoops`, order 412 = PASS_ORDER.clouds + 102).
 // Uses warm-frame 0-probe terrain caching, O'Neill Option B glass window exclusion via
 // `windowBandPairCount`, full 32-bit salted PRNG (`mixHashU32`), and 0 heap allocations.
 import {
@@ -16,8 +16,8 @@ import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 /** Feature flag gating aerial boost-gate race hoops & checkpoint energy arches. */
 export const RACE_HOOPS_FLAG = 'race-hoops';
 
-/** Pass order: unused slot `PASS_ORDER.clouds + 72 = 382` (< `PASS_ORDER.resolve` 800). */
-export const RACE_HOOPS_PASS_ORDER = PASS_ORDER.clouds + 72; // 382
+/** Pass order: unused slot `PASS_ORDER.clouds + 102 = 412` (< `PASS_ORDER.resolve` 800). */
+export const RACE_HOOPS_PASS_ORDER = PASS_ORDER.clouds + 102; // 412
 
 /** Wrap-safe slalom circuit grid spacing (metres). */
 export const RACE_HOOPS_CELL_M = 896;
