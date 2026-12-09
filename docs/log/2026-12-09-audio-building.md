@@ -13,4 +13,11 @@
 
 ## Measurements & Checks
 
-- Pending TDD implementation & `@arcward/perfkit` `measureBudget` (`<= 0.25 ms` / 128-frame block).
+- `pnpm exec biome check --write packages/audio/src/building packages/audio/src/index.ts`: `Checked 7 files in 6ms. No fixes applied.`
+- `pnpm --filter @arcward/audio run typecheck`: PASS (`0` errors)
+- `pnpm --filter @arcward/audio exec vitest run --project node`: `22 passed (22)` files (`126 passed (126)` tests in `2.29s`; `src/building/building.test.ts` `3/3` PASS in `231ms`).
+- `pnpm --filter @arcward/audio exec vitest run --project chromium-isolated src/building/start.browser.test.ts`: `1 passed (1)` (`46ms` test / `956ms` total) on real `OfflineAudioContext` + `'arcward-building'` `AudioWorklet`.
+- `@arcward/perfkit` `measureBudget`: `[building audio bench] 128-frame stereo parts+shelter raw=0.0690 ms normalised=0.0690 ms factor=1.00 (budget <= 0.25 ms)`.
+- `node tools/check/src/cli.ts`: `repo checks passed: layers, imports, determinism, task files, wgsl, lockfile, decisions, models`.
+- `pnpm turbo run typecheck lint --affected`: `4 successful, 4 total` (`@arcward/audio`, `@arcward/web` typecheck & lint).
+- `pnpm --filter @arcward/web build`: PASS (`built in 525ms`).
