@@ -116,6 +116,15 @@ function yieldMacrotask(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
+function safeClock(now: () => number): number {
+  try {
+    const t = now();
+    return typeof t === 'number' && Number.isFinite(t) ? t : 0;
+  } catch {
+    return 0;
+  }
+}
+
 function reject(reason: AtlasRejectReason, foundVersion?: number): ValidateAtlasResult {
   const info: AtlasRejectInfo = foundVersion === undefined ? { reason } : { reason, foundVersion };
   return { ok: false, info };
@@ -133,9 +142,17 @@ export async function validateAtlasRecord(
 ): Promise<ValidateAtlasResult> {
   if (!isRecord(raw)) return reject('not-object');
   if (raw.version !== ATLAS_VERSION) {
-    return reject('unknown-version', typeof raw.version === 'number' ? raw.version : undefined);
+    return reject(
+      'unknown-version',
+      typeof raw.version === 'number' && Number.isFinite(raw.version) ? raw.version : undefined,
+    );
   }
-  if (typeof raw.ringKey !== 'string' || raw.ringKey !== expectedRingKey) {
+  if (
+    typeof expectedRingKey !== 'string' ||
+    expectedRingKey.length === 0 ||
+    typeof raw.ringKey !== 'string' ||
+    raw.ringKey !== expectedRingKey
+  ) {
     return reject('ring-key-mismatch');
   }
   if (typeof raw.savedAtMs !== 'number' || !Number.isFinite(raw.savedAtMs)) {
@@ -166,33 +183,39 @@ export async function validateAtlasRecord(
       ? Math.max(1, Math.floor(opts.chunkSize))
       : DEFAULT_CHUNK_SIZE;
   const now = opts.now ?? (() => performance.now());
-  let sliceStart = now();
+  let sliceStart = safeClock(now);
+  const maybeYield = async (): Promise<void> => {
+    const t = safeClock(now);
+    const elapsed = t - sliceStart;
+    if (!Number.isFinite(elapsed) || elapsed < 0) {
+      // Clock jumped backward or wrapped; rebase so future slices still yield.
+      sliceStart = t;
+      return;
+    }
+    if (elapsed >= sliceBudgetMs) {
+      await yieldMacrotask();
+      sliceStart = safeClock(now);
+    }
+  };
 
   const entries = snap.entries;
   for (let i = 0; i < entries.length; i++) {
-    if (i > 0 && i % chunkSize === 0 && now() - sliceStart >= sliceBudgetMs) {
-      await yieldMacrotask();
-      sliceStart = now();
-    }
+    if (i > 0 && i % chunkSize === 0) await maybeYield();
     if (!isValidEntry(entries[i])) return reject('invalid-entry');
   }
 
   const waypoints = snap.waypoints;
+  if (waypoints.length > 0 && entries.length > 0) await maybeYield();
   for (let i = 0; i < waypoints.length; i++) {
-    if (i > 0 && i % chunkSize === 0 && now() - sliceStart >= sliceBudgetMs) {
-      await yieldMacrotask();
-      sliceStart = now();
-    }
+    if (i > 0 && i % chunkSize === 0) await maybeYield();
     if (!isValidWaypoint(waypoints[i])) return reject('invalid-waypoint');
   }
 
   if (snap.visitedSectors !== undefined) {
     const visited = snap.visitedSectors as unknown[];
+    if (visited.length > 0 && (entries.length > 0 || waypoints.length > 0)) await maybeYield();
     for (let i = 0; i < visited.length; i++) {
-      if (i > 0 && i % chunkSize === 0 && now() - sliceStart >= sliceBudgetMs) {
-        await yieldMacrotask();
-        sliceStart = now();
-      }
+      if (i > 0 && i % chunkSize === 0) await maybeYield();
       const key = visited[i];
       if (typeof key !== 'string' || parseSectorKey(key) === null) {
         return reject('invalid-snapshot');

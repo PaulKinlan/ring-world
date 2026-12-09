@@ -65,8 +65,16 @@ function reportRejected(
 ): void {
   const data: Record<string, unknown> = { reason: info.reason };
   if (info.foundVersion !== undefined) data.foundVersion = info.foundVersion;
-  obs.event('atlas.store.rejected', data);
-  cb?.(ringKey, info);
+  try {
+    obs.event('atlas.store.rejected', data);
+  } catch {
+    // Telemetry failures must never break storage reads.
+  }
+  try {
+    cb?.(ringKey, info);
+  } catch {
+    // Observer callback errors must never turn load() into a rejection.
+  }
 }
 
 /**
@@ -88,16 +96,32 @@ export function createAtlasStore(opts: AtlasStoreOptions = {}): AtlasStore {
   const perfNow = opts.perfNow ?? (() => performance.now());
 
   const pending = new Map<RingKey, AtlasSnapshot>();
+  const inFlightSnapshots = new Map<RingKey, AtlasSnapshot>();
   let openDb: IDBDatabase | null = null;
   let openPromise: Promise<IDBDatabase | null> | null = null;
+  let inFlightFlush: Promise<void> | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let unavailable = idb === null;
   let disposed = false;
+
+  const safeNow = (): number => {
+    try {
+      const t = now();
+      if (typeof t === 'number' && Number.isFinite(t)) return t;
+    } catch {
+      // Fall back to wall clock if custom clock throws.
+    }
+    return Date.now();
+  };
+
+  const latestBuffered = (ringKey: RingKey): AtlasSnapshot | undefined =>
+    pending.get(ringKey) ?? inFlightSnapshots.get(ringKey);
 
   const markUnavailable = (): void => {
     unavailable = true;
     openPromise = null;
     pending.clear();
+    inFlightSnapshots.clear();
     if (timer !== undefined) {
       clearTimeout(timer);
       timer = undefined;
@@ -130,12 +154,21 @@ export function createAtlasStore(opts: AtlasStoreOptions = {}): AtlasStore {
       req.onsuccess = () => {
         const db = req.result;
         if (disposed) {
-          db.close();
+          try {
+            db.close();
+          } catch {
+            // Ignore close errors during teardown.
+          }
+          openPromise = null;
           resolve(null);
           return;
         }
         db.onversionchange = () => {
-          db.close();
+          try {
+            db.close();
+          } catch {
+            // Ignore close errors on version change.
+          }
           if (openDb === db) openDb = null;
           openPromise = null;
         };
@@ -161,8 +194,22 @@ export function createAtlasStore(opts: AtlasStoreOptions = {}): AtlasStore {
 
   const writeBatchSync = (db: IDBDatabase, batch: readonly AtlasSnapshot[]): Promise<void> => {
     if (batch.length === 0) return Promise.resolve();
-    const savedAtMs = now();
+    const savedAtMs = safeNow();
+    for (const snapshot of batch) {
+      inFlightSnapshots.set(snapshot.ringKey, snapshot);
+    }
     return new Promise<void>((resolve) => {
+      let settled = false;
+      const finish = (): void => {
+        if (settled) return;
+        settled = true;
+        for (const snapshot of batch) {
+          if (inFlightSnapshots.get(snapshot.ringKey) === snapshot) {
+            inFlightSnapshots.delete(snapshot.ringKey);
+          }
+        }
+        resolve();
+      };
       try {
         const tx = db.transaction(ATLAS_STORE_NAME, 'readwrite');
         const store = tx.objectStore(ATLAS_STORE_NAME);
@@ -175,11 +222,11 @@ export function createAtlasStore(opts: AtlasStoreOptions = {}): AtlasStore {
           };
           store.put(record);
         }
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => resolve();
-        tx.onabort = () => resolve();
+        tx.oncomplete = finish;
+        tx.onerror = finish;
+        tx.onabort = finish;
       } catch {
-        resolve();
+        finish();
       }
     });
   };
@@ -190,21 +237,42 @@ export function createAtlasStore(opts: AtlasStoreOptions = {}): AtlasStore {
     return batch;
   };
 
+  const runFlushPass = (): Promise<void> => {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+    if (unavailable || disposed || pending.size === 0) return Promise.resolve();
+    // When the database handle is already open, begin the readwrite transaction synchronously
+    // so writes initiated inside a `pagehide` handler stay eligible to commit before unload.
+    const pass =
+      openDb !== null
+        ? writeBatchSync(openDb, drainPending())
+        : ensureOpen().then((db) => {
+            if (db === null || disposed || pending.size === 0) return;
+            return writeBatchSync(db, drainPending());
+          });
+    return pass.then(() => {
+      if (!unavailable && !disposed && pending.size > 0) {
+        return runFlushPass();
+      }
+    });
+  };
+
   const flush = (): Promise<void> => {
     if (timer !== undefined) {
       clearTimeout(timer);
       timer = undefined;
     }
-    if (unavailable || pending.size === 0) return Promise.resolve();
-    // When the database handle is already open, begin the readwrite transaction synchronously
-    // so writes initiated inside a `pagehide` handler stay eligible to commit before unload.
-    if (openDb !== null) {
-      return writeBatchSync(openDb, drainPending());
+    if (inFlightFlush !== null) {
+      return inFlightFlush.then(() => flush());
     }
-    return ensureOpen().then((db) => {
-      if (db === null || pending.size === 0) return;
-      return writeBatchSync(db, drainPending());
+    if (unavailable || disposed || pending.size === 0) return Promise.resolve();
+    const current = runFlushPass().finally(() => {
+      if (inFlightFlush === current) inFlightFlush = null;
     });
+    inFlightFlush = current;
+    return current;
   };
 
   const onPageHide = (): void => {
@@ -214,12 +282,14 @@ export function createAtlasStore(opts: AtlasStoreOptions = {}): AtlasStore {
 
   return {
     async load(ringKey: RingKey): Promise<AtlasSnapshot | null> {
-      if (unavailable || disposed || ringKey.length === 0) return null;
-      const queued = pending.get(ringKey);
+      if (unavailable || disposed || typeof ringKey !== 'string' || ringKey.length === 0) {
+        return null;
+      }
+      const queued = latestBuffered(ringKey);
       if (queued !== undefined) return queued;
       const db = await ensureOpen();
       if (disposed) return null;
-      const queuedAfterOpen = pending.get(ringKey);
+      const queuedAfterOpen = latestBuffered(ringKey);
       if (queuedAfterOpen !== undefined) return queuedAfterOpen;
       if (db === null) return null;
       const raw = await new Promise<unknown>((resolve) => {
@@ -234,7 +304,7 @@ export function createAtlasStore(opts: AtlasStoreOptions = {}): AtlasStore {
         }
       });
       if (disposed) return null;
-      const queuedAfterRead = pending.get(ringKey);
+      const queuedAfterRead = latestBuffered(ringKey);
       if (queuedAfterRead !== undefined) return queuedAfterRead;
       if (raw === undefined) return null;
       const checked = await validateAtlasRecord(raw, ringKey, {
@@ -242,7 +312,7 @@ export function createAtlasStore(opts: AtlasStoreOptions = {}): AtlasStore {
         now: perfNow,
       });
       if (disposed) return null;
-      const queuedAfterValidate = pending.get(ringKey);
+      const queuedAfterValidate = latestBuffered(ringKey);
       if (queuedAfterValidate !== undefined) return queuedAfterValidate;
       if (!checked.ok) {
         reportRejected(ringKey, checked.info, opts.onRejected);
@@ -252,7 +322,7 @@ export function createAtlasStore(opts: AtlasStoreOptions = {}): AtlasStore {
     },
 
     save(snapshot: AtlasSnapshot): void {
-      if (unavailable || disposed) return;
+      if (unavailable || disposed || !snapshot || typeof snapshot !== 'object') return;
       if (typeof snapshot.ringKey !== 'string' || snapshot.ringKey.length === 0) return;
       pending.set(snapshot.ringKey, snapshot);
       if (openDb === null && openPromise === null) void ensureOpen();
@@ -288,6 +358,7 @@ export function createAtlasStore(opts: AtlasStoreOptions = {}): AtlasStore {
           sliceBudgetMs: opts.sliceBudgetMs,
           now: perfNow,
         });
+        if (disposed) return [];
         if (checked.ok) summaries.push(summary);
       }
       return summaries;
@@ -298,15 +369,25 @@ export function createAtlasStore(opts: AtlasStoreOptions = {}): AtlasStore {
     dispose(): void {
       if (disposed) return;
       disposed = true;
-      eventTarget?.removeEventListener('pagehide', onPageHide);
+      try {
+        eventTarget?.removeEventListener('pagehide', onPageHide);
+      } catch {
+        // Isolate listener teardown so db handle still closes.
+      }
       if (timer !== undefined) {
         clearTimeout(timer);
         timer = undefined;
       }
       pending.clear();
+      inFlightSnapshots.clear();
       if (openDb !== null) {
-        openDb.close();
+        const db = openDb;
         openDb = null;
+        try {
+          db.close();
+        } catch {
+          // Ignore close errors during disposal.
+        }
       }
       openPromise = null;
     },

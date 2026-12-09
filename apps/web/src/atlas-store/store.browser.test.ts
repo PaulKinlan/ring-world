@@ -651,4 +651,24 @@ describe('createAtlasStore (IndexedDB)', () => {
     const loaded = await loadPromise;
     expect(loaded).toEqual(newer);
   });
+
+  it('waits for in-flight flush transactions before dispose() and preserves queued saves across concurrent flushes', async () => {
+    const dbName = freshDbName('concurrent-flush');
+    const key = '1:8888888888888888:concurrent';
+    const first = sampleSnapshot(key, 2, 'First flush');
+    const second = sampleSnapshot(key, 4, 'Second flush');
+
+    const writer = track(createAtlasStore({ dbName, debounceMs: 60_000, eventTarget: null }));
+    expect(await writer.load(key)).toBeNull();
+
+    writer.save(first);
+    const f1 = writer.flush();
+    // Immediately queue a newer snapshot while f1 is committing, then run teardown flush().finally(dispose).
+    writer.save(second);
+    const f2 = writer.flush().finally(() => writer.dispose());
+    await Promise.all([f1, f2]);
+
+    const reader = track(createAtlasStore({ dbName, eventTarget: null }));
+    expect(await reader.load(key)).toEqual(second);
+  });
 });
