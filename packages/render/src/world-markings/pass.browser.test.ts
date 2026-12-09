@@ -5,10 +5,12 @@
 import { FRAME_UNIFORMS_BYTES, type RingSpec, type ViewState } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { AmbientResources } from '../ambient/resources.ts';
 import { createGpu, type Gpu } from '../device/device.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
+import { ShadowResources } from '../shadows/resources.ts';
 import { octEncode } from '../wgsl/octahedral.ts';
 import { buildStampAtlasTexture } from './atlas.ts';
 import { createWorldMarkingsPass } from './pass.ts';
@@ -238,9 +240,11 @@ describe('WorldMarkingsPass WebGPU projection (#172)', () => {
       wallNormal?: [number, number, number];
       wallCenterS?: number;
       darkSun?: boolean;
+      viewportScale?: number;
     }): Promise<[number, number, number]> => {
       const view = makeView();
       const [ox, oy] = octEncode(...(opts.wallNormal ?? [-1, 0, 0]));
+      const vpScale = opts.viewportScale ?? 1;
       writer.lightFill = (_r, _v, sunDir, sunColor, light, time) => {
         // Point sun straight at the wall (-s facing -> sun at -s/+z) unless dark cave.
         sunDir[0] = -0.8;
@@ -260,8 +264,8 @@ describe('WorldMarkingsPass WebGPU projection (#172)', () => {
         view,
         ring,
         toCamera: new Float64Array([0, 0, 0]),
-        width: W,
-        height: H,
+        width: W * vpScale,
+        height: H * vpScale,
         frameIndex: 1,
         exposure: 1,
       });
@@ -413,6 +417,59 @@ describe('WorldMarkingsPass WebGPU projection (#172)', () => {
     });
     expect(caveSpore[1]).toBeGreaterThan(caveOchre[1] + 0.08);
     expect(caveSpore[2]).toBeGreaterThan(caveOchre[2] + 0.06);
+
+    // 7. TAA dynamic-resolution alignment (#1216): output viewport 2x internal depthTex must still
+    // unproject and draw identically to 1x (previously shifted off-target via frame.viewport.zw).
+    const dynResChalk = await renderScenario({
+      markings: [freshChalk],
+      useNr: true,
+      viewportScale: 2,
+    });
+    expect(Math.abs(dynResChalk[0] - hifiChalk[0])).toBeLessThan(0.01);
+
+    // 8. Live ShadowResources + AmbientResources grounding (#1216): cast shadow attenuates direct
+    // sunlight on markings and GTAO attenuates indirect ambient without affecting direct sun.
+    const darkShadowTex = device.createTexture({
+      size: { width: 1, height: 1 },
+      format: 'r8unorm',
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    });
+    device.queue.writeTexture(
+      { texture: darkShadowTex },
+      new Uint8Array([0]),
+      { bytesPerRow: 256 },
+      { width: 1, height: 1 },
+    );
+    const darkAoTex = device.createTexture({
+      size: { width: 1, height: 1 },
+      format: 'r32uint',
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    });
+    // Pack f16(ao=0.0) in low 16 bits and f16(linZ=3.0 -> 0x4200) in high 16 bits.
+    device.queue.writeTexture(
+      { texture: darkAoTex },
+      new Uint32Array([0x42000000]),
+      { bytesPerRow: 256 },
+      { width: 1, height: 1 },
+    );
+    const shadows = ShadowResources.for(device);
+    const ambient = AmbientResources.for(device);
+    try {
+      shadows.setCloudShadow(darkShadowTex.createView());
+      const shadowedChalk = await renderScenario({ markings: [freshChalk], useNr: true });
+      expect(shadowedChalk[0]).toBeLessThan(hifiChalk[0] * 0.45);
+      expect(shadowedChalk[0]).toBeGreaterThan(baseWall[0] + 0.01);
+
+      // Under dark shadow + full GTAO occlusion, indirect ambient darkens further.
+      ambient.setPacked(darkAoTex.createView(), 1.0);
+      const occludedChalk = await renderScenario({ markings: [freshChalk], useNr: true });
+      expect(occludedChalk[0]).toBeLessThan(shadowedChalk[0] * 0.7);
+    } finally {
+      shadows.setCloudShadow(null);
+      ambient.setPacked(null, 0);
+      darkShadowTex.destroy();
+      darkAoTex.destroy();
+    }
 
     pass.destroy();
     colorTex.destroy();

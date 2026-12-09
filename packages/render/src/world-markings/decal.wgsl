@@ -1,5 +1,6 @@
 // Projected OBB mineral pigment decal shader (`?flags=world-markings`, #172).
-// Composed after FRAME_UNIFORMS_WGSL, DEPTH_RECONSTRUCT_WGSL, OCTAHEDRAL_WGSL, and SKY_LIGHT_WGSL.
+// Composed after FRAME_UNIFORMS_WGSL, DEPTH_RECONSTRUCT_WGSL, OCTAHEDRAL_WGSL, SKY_LIGHT_WGSL,
+// shadowAtWgsl(1), and ambientSampleWgsl(2).
 // Uses a colour-only HDR pass (`rgba16float`) reading `depthTex` (`texture_depth_2d`) and optional
 // M1.5 `normalRoughTex` (`rgba8unorm`), avoiding WebGPU depth read/attachment conflicts.
 
@@ -178,14 +179,17 @@ fn reconstructDepthNormal(
 @fragment
 fn fs(in: VsOut) -> @location(0) vec4<f32> {
   let dims = vec2<i32>(textureDimensions(depthTex, 0));
+  let invInternal = 1.0 / vec2<f32>(max(dims, vec2<i32>(1, 1)));
   let pix = clamp(vec2<i32>(in.clipPos.xy), vec2<i32>(0, 0), dims - vec2<i32>(1, 1));
   let depth = textureLoad(depthTex, pix, 0);
   if (depth <= 0.0) {
     discard;
   }
 
-  let invVp = frame.viewport.zw;
-  let ndc = pixelToNdc(in.clipPos.xy, invVp);
+  // Unproject using depthTex internal dimensions (not output viewport) so decals stay locked
+  // to geometry whenever M1.5 TAA dynamic resolution scales internalSize < viewport (#1216).
+  let screenUv = in.clipPos.xy * invInternal;
+  let ndc = pixelToNdc(in.clipPos.xy, invInternal);
   let posCam = unprojectReversedZ(ndc, depth, frame.invViewProj);
 
   let d = decals[in.instanceIdx];
@@ -228,10 +232,10 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
     if (nr.w > 0.001 || nr.z > 0.001) {
       surfN = octDecode(nr.xy);
     } else {
-      surfN = reconstructDepthNormal(pix, dims, posCam, invVp, d.normalWeather.xyz);
+      surfN = reconstructDepthNormal(pix, dims, posCam, invInternal, d.normalWeather.xyz);
     }
   } else {
-    surfN = reconstructDepthNormal(pix, dims, posCam, invVp, d.normalWeather.xyz);
+    surfN = reconstructDepthNormal(pix, dims, posCam, invInternal, d.normalWeather.xyz);
   }
 
   // Smooth fadeout on grazing surface angles (zero below dot(surfN, decalN) = 0.35).
@@ -243,10 +247,17 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
 
   let depthFade = 1.0 - smoothstep(0.72, 1.0, abs(lz));
 
-  // Deterministic rock-crevice grain + weathering erosion noise anchored in decal-local metres.
+  // Deterministic rock-crevice grain + weathering erosion noise anchored to camera-invariant
+  // decal orientation/tile attributes so grain never shimmers as the camera walks (#1216).
   let seedShift = vec2<f32>(
-    fract(d.centerRadius.x * 0.17 + d.bitangentTile.w * 0.31) * 19.0,
-    fract(d.centerRadius.y * 0.23 + d.centerRadius.z * 0.13) * 23.0,
+    fract(
+      d.normalWeather.x * 13.17 + d.normalWeather.y * 7.31 + d.normalWeather.z * 5.19 +
+      d.bitangentTile.w * 0.31 + d.centerRadius.w * 1.73
+    ) * 19.0,
+    fract(
+      d.tangentDepth.x * 11.23 + d.tangentDepth.y * 17.13 + d.tangentDepth.z * 3.71 +
+      d.bitangentTile.w * 0.53 + d.tangentDepth.w * 2.11
+    ) * 23.0,
   );
   let grain = rockNoise2(vec2<f32>(lx, ly) * (d.centerRadius.w * 7.0) + seedShift);
   let weather = clamp(d.normalWeather.w, 0.0, 1.0);
@@ -262,11 +273,14 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
   let sheltered = clamp(d.emissiveShelter.w, 0.0, 1.0);
   let sunVis = clamp(frame.sunDir.w, 0.0, 1.0) * in.ringLight.x * (1.0 - sheltered * 0.92);
   let ndotl = max(dot(surfN, frame.sunDir.xyz), 0.0);
-  let directLight = frame.sunColor.rgb * (ndotl * sunVis);
+  let castShadow = select(1.0, shadowAt(posCam, surfN), ndotl > 0.0 && sunVis > 0.001);
+  let directLight = frame.sunColor.rgb * (ndotl * sunVis * castShadow);
 
   let skyFactor = in.ringLight.y * mix(1.0, 0.14, sheltered);
   let hemi = 0.55 + 0.45 * clamp(surfN.z, -1.0, 1.0);
-  let ambientLight = vec3<f32>(0.24, 0.28, 0.36) * (skyFactor * hemi) + vec3<f32>(0.012, 0.014, 0.018);
+  let rawAmbient = vec3<f32>(0.24, 0.28, 0.36) * (skyFactor * hemi) + vec3<f32>(0.012, 0.014, 0.018);
+  let ao = ambientAt(screenUv, 1.0, linearDepthFromReversedZ(depth));
+  let ambientLight = rawAmbient * ao;
 
   // Spore-ink bioluminescence: subtle at noon, clearly luminous in dark caves (feeds HDR bloom).
   let brightness = clamp(dot(directLight + ambientLight, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
