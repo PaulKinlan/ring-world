@@ -182,13 +182,14 @@ export const FLAG_HUB_CATALOG: readonly FlagHubEntry[] = [
     id: 'fauna',
     label: 'Fauna',
     milestone: 'm3-living-ring',
-    description: 'Boid herds, terrain-conforming wildlife, and directional calls.',
+    description: 'Boid herds, Creature Field Guide HUD (Shift+K), and directional animal calls.',
   },
   {
     id: 'ecology',
     label: 'Ecology',
     milestone: 'm3-living-ring',
-    description: 'Whole-ring seasonal ecology balance and Field Readout HUD (Shift+E).',
+    description:
+      'Whole-ring seasonal vitality render bridge, pollen haze & Field Readout (Shift+E).',
   },
   {
     id: 'overview-plants',
@@ -206,7 +207,7 @@ export const FLAG_HUB_CATALOG: readonly FlagHubEntry[] = [
     id: 'weather',
     label: 'Weather',
     milestone: 'm3-living-ring',
-    description: 'Synoptic storm fronts, telemetry HUD (Shift+W), and delayed thunder audio.',
+    description: 'Synoptic Barometer & Forecast HUD (Shift+W), storm fronts & delayed thunder.',
   },
   {
     id: 'weather-precip',
@@ -257,7 +258,7 @@ export const FLAG_HUB_CATALOG: readonly FlagHubEntry[] = [
     id: 'transit',
     label: 'Transit',
     milestone: 'm4-transit-lore-building',
-    description: 'Under-floor tubes, rim express stations & shadow-flicker HUD (KeyZ).',
+    description: 'Rim express tubes, maglev AudioWorklet hum, station chimes & HUD (KeyZ).',
   },
   {
     id: 'underground-caves',
@@ -269,14 +270,14 @@ export const FLAG_HUB_CATALOG: readonly FlagHubEntry[] = [
     id: 'caves-lighting',
     label: 'Caves Lighting',
     milestone: 'm4-transit-lore-building',
-    description: 'Starwell skylight shafts, SDF enclosure bounce light & suit lamp (Shift+C).',
+    description: 'Starwell skylight shafts, Caves Depth/Flood HUD & suit headlamp (Shift+C).',
     implies: ['underground-caves'],
   },
   {
     id: 'lore-decoder',
     label: 'Lore Decoder',
     milestone: 'm4-transit-lore-building',
-    description: 'Builders cipher decoder and cross-ring inscription log.',
+    description: 'Builders cipher decoder, carved SDF inscriptions & cross-ring log.',
   },
   {
     id: 'field-journal',
@@ -300,7 +301,7 @@ export const FLAG_HUB_CATALOG: readonly FlagHubEntry[] = [
     id: 'signal-cairns',
     label: 'Signal Cairns',
     milestone: 'm4-transit-lore-building',
-    description: 'Player-placed Trail Cairns & beacons with phrase wheel & tracking (KeyB).',
+    description: 'GPU-rendered Trail Cairns with beacon plumes, phrase wheel & tracking (KeyB).',
   },
   {
     id: 'world-markings',
@@ -320,13 +321,14 @@ export const FLAG_HUB_CATALOG: readonly FlagHubEntry[] = [
     id: 'survival',
     label: 'Survival & Inventory',
     milestone: 'm5-survival-inventory',
-    description: 'Hydration, thermal/hypoxia hazards, shelter warmth & pack HUD.',
+    description: 'Visor breath & vitals audio, thermal/hypoxia hazards, shelter & pack HUD (KeyB).',
   },
   {
     id: 'gear',
     label: 'Field Gear',
     milestone: 'm5-survival-inventory',
-    description: 'Equipment loadout presets, Signal Beacon (G) & Light Relay (H) kit (Shift+G).',
+    description:
+      'Opt-in Field Gear kit, Survey Lens Visor (Shift+V), beacon (G) & relay (H) (Shift+G).',
   },
   {
     id: 'a11y-settings',
@@ -418,7 +420,8 @@ export const FLAG_HUB_CATALOG: readonly FlagHubEntry[] = [
     id: 'render-hifi',
     label: 'Render HiFi',
     milestone: 'm6-beyond-ring',
-    description: 'Full M1.5/M6 visual stack (Hillaire sky, PBR, shadows, water, TAA & post).',
+    description:
+      'Full M1.5/M6 visual stack (Hillaire sky, PBR, 3D craft/fauna models, water, TAA & post).',
   },
   {
     id: 'atmo-hifi',
@@ -466,44 +469,81 @@ export const FLAG_HUB_CATALOG: readonly FlagHubEntry[] = [
 
 export const FLAG_HUB_PRESETS: readonly FlagHubPreset[] = [
   {
-    id: 'living-ring',
-    label: 'Living Ring',
-    summary: 'M3 wildlife herds, ecology balance, synoptic storms, and sky arcs.',
-    flags: ['ecology', 'fauna', 'micro-life', 'weather', 'sky-delighters'],
-  },
-  {
-    id: 'chord-flight',
-    label: 'Chord Flight',
-    summary: 'M2 flight craft, chord harmonics, thermals, beacons, and soundscape.',
-    flags: ['craft', 'chord-drive', 'audio-soundscape', 'ring-thermals', 'sky-arch-beacons'],
-  },
-  {
-    id: 'survival-building',
-    label: 'Survival + Building',
-    summary: 'M5 survival vitals & field gear paired with M4 shelter building & cave light.',
-    flags: ['survival', 'gear', 'building', 'digging', 'weather', 'caves-lighting'],
-  },
-  {
-    id: 'tonight-showcase',
-    label: 'Full Field Showcase',
-    summary: 'Shipped M2-M6 highlights: gear, stings, caves lighting, transit, fauna & weather.',
+    id: 'm2-models-landmarks',
+    label: 'M2 Models & Landmarks',
+    summary: 'M2 3D models, craft flight, chord harmonics, digging, arch sightlines & stings.',
     flags: [
-      'gear',
-      'survival',
-      'audio-stings',
+      'render-hifi',
+      'craft',
+      'chord-drive',
+      'digging',
+      'arch-sightlines',
       'audio-soundscape',
-      'caves-lighting',
-      'transit',
-      'building',
-      'fauna',
-      'weather',
+      'audio-stings',
     ],
   },
   {
+    id: 'living-ring',
+    label: 'M3 Living Ring',
+    summary: 'M3 fauna herds & guide, synoptic weather + precip, caves lighting & ecology.',
+    flags: [
+      'fauna',
+      'weather',
+      'weather-precip',
+      'caves-lighting',
+      'ecology',
+      'micro-life',
+      'ring-thermals',
+      'sky-delighters',
+    ],
+  },
+  {
+    id: 'shared-transit',
+    label: 'M4 Shared Worlds & Transit',
+    summary: 'M4 rim express transit, signal cairns, echo stones, markings, lore & building.',
+    flags: [
+      'transit',
+      'signal-cairns',
+      'echo-stones',
+      'world-markings',
+      'lore-decoder',
+      'building',
+    ],
+  },
+  {
+    id: 'survival-visor',
+    label: 'M5 Survival & Survey Visor',
+    summary: 'M5 survival vitals & audio paired with Survey Lens Visor (Shift+V), gear & storms.',
+    flags: ['survival', 'gear', 'building', 'digging', 'weather'],
+  },
+  {
     id: 'system-space',
-    label: 'System Space',
+    label: 'M6 Beyond the Ring',
     summary: 'M6 orbital departure, whole-ring view, star chart, and HiFi sky.',
     flags: ['system-space', 'render-hifi', 'atmo-hifi', 'audio-soundscape'],
+  },
+  {
+    id: 'tonight-showcase',
+    label: 'All M2–M6 Showcase',
+    summary:
+      'Complete shipped M2-M6 field showcase: models, stings, living ring, transit, gear & survival.',
+    flags: [
+      'render-hifi',
+      'craft',
+      'audio-stings',
+      'audio-soundscape',
+      'fauna',
+      'ecology',
+      'weather',
+      'weather-precip',
+      'caves-lighting',
+      'transit',
+      'signal-cairns',
+      'lore-decoder',
+      'building',
+      'gear',
+      'survival',
+    ],
   },
 ];
 
@@ -516,25 +556,11 @@ export const FLAG_HUB_WORKBENCHES: readonly FlagHubWorkbench[] = [
     href: '/wb/',
   },
   {
-    id: 'ui-m3-m6',
-    label: 'UI M3-M6 Showcase',
-    pkg: 'ui',
-    summary: 'Interactive HUD & modals for survival, gear, transit, lore, journal & chart.',
-    href: '/wb/ui/m3-m6.html',
-  },
-  {
-    id: 'ui-overlay',
-    label: 'UI M1 Overlay',
-    pkg: 'ui',
-    summary: 'Core HUD overlay, ring switcher, compass, reticle, survey & a11y controls.',
-    href: '/wb/ui/index.html',
-  },
-  {
-    id: 'worldgen-suite',
-    label: 'Worldgen Workbench',
-    pkg: 'worldgen',
-    summary: 'Terrain, caves, transit, ecology, fauna, weather, lore & Tree of Life labs.',
-    href: '/wb/worldgen/',
+    id: 'render-all',
+    label: 'Render Pass Index',
+    pkg: 'render',
+    summary: 'All WebGPU pass harnesses (sky, clouds, shadows, water & reflections).',
+    href: '/wb/render/',
   },
   {
     id: 'render-hifi',
@@ -551,32 +577,81 @@ export const FLAG_HUB_WORKBENCHES: readonly FlagHubWorkbench[] = [
     href: '/wb/render/models.html',
   },
   {
-    id: 'render-all',
-    label: 'Render Pass Index',
+    id: 'render-fauna',
+    label: 'Render Fauna Pass',
     pkg: 'render',
-    summary: 'All WebGPU pass harnesses (clouds, waterfalls, shadows & system space).',
-    href: '/wb/render/',
+    summary: 'M3 procedural wildlife boids, gait cycles & directional herd showcase.',
+    href: '/wb/render/fauna.html',
+  },
+  {
+    id: 'render-weather',
+    label: 'Render Weather & Precip',
+    pkg: 'render',
+    summary: 'M3 rain streaks, snow crystals, dust sheets & cloud shadows harness.',
+    href: '/wb/render/weather.html',
+  },
+  {
+    id: 'render-building',
+    label: 'Render Building Shelters',
+    pkg: 'render',
+    summary: 'M4 modular shelter snap-grid pieces, interior bounce & weather enclosure.',
+    href: '/wb/render/building.html',
+  },
+  {
+    id: 'render-caves-lighting',
+    label: 'Render Caves Lighting',
+    pkg: 'render',
+    summary: 'M3-D starwell skylight shafts, SDF cavern enclosure & headlamp harness.',
+    href: '/wb/render/caves-lighting.html',
+  },
+  {
+    id: 'render-system-space',
+    label: 'Render System Space',
+    pkg: 'render',
+    summary: 'M6 orbital ring panorama, rim wall departure & star chart optics.',
+    href: '/wb/render/system-space.html',
+  },
+  {
+    id: 'worldgen-suite',
+    label: 'Worldgen Workbench',
+    pkg: 'worldgen',
+    summary: 'Terrain, caves, transit, ecology, fauna, weather, lore & Tree of Life labs.',
+    href: '/wb/worldgen/',
+  },
+  {
+    id: 'ui-m3-m6',
+    label: 'UI M3-M6 Showcase',
+    pkg: 'ui',
+    summary: 'Interactive HUD & modals for survival, gear, transit, lore, journal & chart.',
+    href: '/wb/ui/m3-m6.html',
+  },
+  {
+    id: 'ui-overlay',
+    label: 'UI M1 Overlay',
+    pkg: 'ui',
+    summary: 'Core HUD overlay, ring switcher, compass, reticle, survey & a11y controls.',
+    href: '/wb/ui/',
   },
   {
     id: 'audio-soundscape',
     label: 'Audio Soundscape Lab',
     pkg: 'audio',
-    summary: 'Procedural AudioWorklet wind, hall reverb, stings, echo stones & captions.',
-    href: '/wb/audio/index.html',
+    summary: 'Procedural AudioWorklet M1-M6 wind, transit, survival, stings & captions.',
+    href: '/wb/audio/',
   },
   {
     id: 'light-optics',
     label: 'Light & Optics Lab',
     pkg: 'light',
     summary: 'Star spectral temperature, limb darkening, terminator & shadow-square optics.',
-    href: '/wb/light/index.html',
+    href: '/wb/light/',
   },
   {
     id: 'noise-fields',
     label: 'Noise Field Lab',
     pkg: 'noise',
     summary: 'Interactive procedural fBm, ridged, Voronoi & domain-warp field visualizer.',
-    href: '/wb/noise/index.html',
+    href: '/wb/noise/',
   },
 ];
 
@@ -713,11 +788,16 @@ export function matchingPresetId(
   presets: readonly FlagHubPreset[] = FLAG_HUB_PRESETS,
 ): string | null {
   const active = new Set(normalizeFlagList(flags));
+  let bestId: string | null = null;
+  let bestCount = 0;
   for (const preset of presets) {
     if (preset.flags.length === 0) continue;
-    if (preset.flags.every((f) => active.has(f))) return preset.id;
+    if (preset.flags.every((f) => active.has(f)) && preset.flags.length > bestCount) {
+      bestId = preset.id;
+      bestCount = preset.flags.length;
+    }
   }
-  return null;
+  return bestId;
 }
 
 function normalizeEntries(entries: readonly FlagHubEntry[] | undefined): readonly FlagHubEntry[] {

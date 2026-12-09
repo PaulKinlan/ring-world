@@ -43,7 +43,8 @@ fn vs(
   @builtin(vertex_index) vid: u32,
   @builtin(instance_index) inst: u32,
 ) -> VOut {
-  let quad = u.quads[inst];
+  let quadIdx = min(inst, 8u);
+  let quad = u.quads[quadIdx];
   let corner = vec2<f32>(
     select(0.0, 1.0, vid == 1u || vid == 4u || vid == 5u),
     select(0.0, 1.0, vid == 2u || vid == 3u || vid == 5u),
@@ -55,7 +56,7 @@ fn vs(
   let validW = abs(nearP.w) > 1e-6;
   let safeW = select(1.0, nearP.w, validW);
   out.ray = select(vec3<f32>(0.0, 0.0, 1.0), nearP.xyz / safeW, validW);
-  out.quadIdx = inst;
+  out.quadIdx = quadIdx;
   return out;
 }
 
@@ -240,8 +241,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let ddy = dpdy(dir);
   let pixAng = max(sqrt(max(dot(ddx, ddx), dot(ddy, ddy))), 1e-5);
 
-  let q = u.quads[in.quadIdx];
-  let kind = u32(q.d.x + 0.5);
+  let q = u.quads[min(in.quadIdx, 8u)];
+  let kind = u32(max(q.d.x + 0.5, 0.0));
   if (kind == QUAD_KIND_SISTER) {
     return vec4<f32>(evalSisterQuad(dir, q, pixAng), 0.0);
   }

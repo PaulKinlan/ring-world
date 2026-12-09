@@ -13,6 +13,7 @@ import {
   type LoreConceptId,
   type RingHistoryRenderSpec,
 } from './types.ts';
+import { rasterizeGlyphAtlasIntoWasm } from './wasm.ts';
 
 /** Signed-distance texel encoding: `128` marks exact carved edge (`> 128` inside chisel groove). */
 export const GLYPH_SDF_SURFACE = 128;
@@ -164,10 +165,10 @@ function strokeSignedDistance(px: number, py: number, stroke: GlyphStroke): numb
 }
 
 /**
- * Rasterizes all 24 `LoreConceptId` glyph recipes into a `768x512` `r8unorm` signed-distance field.
- * `outBytes` must have length `>= GLYPH_ATLAS_WIDTH * GLYPH_ATLAS_HEIGHT`.
+ * Reference TS implementation rasterizing all 24 `LoreConceptId` glyph recipes into a `768x512`
+ * `r8unorm` signed-distance field. Used as the `workerd`/CSP fallback when Wasm is unavailable.
  */
-export function rasterizeGlyphAtlasInto(
+export function rasterizeGlyphAtlasIntoTs(
   glyphs: Readonly<Record<LoreConceptId, BuilderGlyph>>,
   outBytes: Uint8Array,
 ): void {
@@ -202,4 +203,15 @@ export function rasterizeGlyphAtlasInto(
       }
     }
   }
+}
+
+/**
+ * Rasterizes all 24 `LoreConceptId` glyph recipes into a `768x512` `r8unorm` signed-distance field.
+ * `outBytes` must have length `>= GLYPH_ATLAS_WIDTH * GLYPH_ATLAS_HEIGHT`.
+ */
+export function rasterizeGlyphAtlasInto(
+  glyphs: Readonly<Record<LoreConceptId, BuilderGlyph>>,
+  outBytes: Uint8Array,
+): void {
+  rasterizeGlyphAtlasIntoWasm(glyphs, outBytes, rasterizeGlyphAtlasIntoTs);
 }

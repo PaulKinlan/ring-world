@@ -45,7 +45,8 @@ export interface LeafBounds {
   readonly maxR: number;
 }
 
-function clampLeafPos(p: Vec3, b: LeafBounds): Vec3 {
+function clampLeafPos(p: Vec3, b: LeafBounds | null | undefined): Vec3 {
+  if (!b) return p;
   let { x, y, z } = p;
   const maxY = Number.isFinite(b.maxY) ? b.maxY : Number.POSITIVE_INFINITY;
   const minY = Math.min(Number.isFinite(b.minY) ? b.minY : maxY, maxY);
@@ -300,6 +301,12 @@ function emitFrondBlade(
   builder.emitLeafHull(verts, SECT2_TRIS, [s0, s1, s1, s1, s1, s2, s2, s2, s2, s2]);
 }
 
+const UNBOUNDED_LEAF_BOUNDS: LeafBounds = {
+  minY: Number.NEGATIVE_INFINITY,
+  maxY: Number.POSITIVE_INFINITY,
+  maxR: Number.POSITIVE_INFINITY,
+};
+
 export function emitFoliageSites(
   builder: MeshBuilder,
   leafKind: PlantLeaf,
@@ -308,14 +315,33 @@ export function emitFoliageSites(
   bounds: LeafBounds,
   simplified: boolean,
 ): void {
-  if (tryEmitFoliageSitesWasm(builder, leafKind, sites, rng, bounds, simplified)) {
+  if (
+    !sites ||
+    sites.length === 0 ||
+    (leafKind !== 'card' && leafKind !== 'needle' && leafKind !== 'frond')
+  ) {
+    return;
+  }
+  const safeBounds = bounds ?? UNBOUNDED_LEAF_BOUNDS;
+  let hasSparse = false;
+  for (let i = 0; i < sites.length; i++) {
+    if (!sites[i]) {
+      hasSparse = true;
+      break;
+    }
+  }
+  if (
+    !hasSparse &&
+    tryEmitFoliageSitesWasm(builder, leafKind, sites, rng, safeBounds, simplified)
+  ) {
     return;
   }
   for (let i = 0; i < sites.length; i++) {
-    const site = sites[i] as LeafSite;
-    if (leafKind === 'card') emitCardCluster(builder, site, rng, bounds, simplified);
-    else if (leafKind === 'needle') emitNeedleCluster(builder, site, rng, bounds, simplified);
-    else emitFrondBlade(builder, site, rng, bounds, simplified);
+    const site = sites[i];
+    if (!site) continue;
+    if (leafKind === 'card') emitCardCluster(builder, site, rng, safeBounds, simplified);
+    else if (leafKind === 'needle') emitNeedleCluster(builder, site, rng, safeBounds, simplified);
+    else emitFrondBlade(builder, site, rng, safeBounds, simplified);
   }
 }
 

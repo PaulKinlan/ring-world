@@ -137,15 +137,19 @@ export function getWaterCarveWasmRuntime(): CarveWasmRuntime | null {
   return cachedRuntime;
 }
 
+const MAX_WASM_BYTES = 0x4000_0000;
+
 export function ensureBucketItemsCapacity(rt: CarveWasmRuntime, totalItems: number): boolean {
+  if (!Number.isSafeInteger(totalItems) || totalItems < 0) return false;
   const neededBytes = BUCKET_ITEMS_BYTE_OFFSET + totalItems * 4;
+  if (!Number.isFinite(neededBytes) || neededBytes > MAX_WASM_BYTES) return false;
   const currentBytes = rt.exports.mem.buffer.byteLength;
   if (neededBytes <= currentBytes) return true;
   const extraPages = Math.ceil((neededBytes - currentBytes) / 65_536);
   try {
     rt.exports.mem.grow(extraPages);
     bindViews(rt.exports, rt);
-    return true;
+    return rt.exports.mem.buffer.byteLength >= neededBytes;
   } catch {
     return false;
   }

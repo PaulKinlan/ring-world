@@ -300,4 +300,49 @@ describe('raycastGround', () => {
       expect(Math.abs(res.distM - unitRef.distM)).toBeLessThan(1e-6);
     }
   });
+
+  it('guards nullish from/dir, degenerate RingContext, and extreme ts0/maxDistM float64 overflow (#1917)', () => {
+    const { spec } = ringSpecFromName('ray-guard-1917', presets.small);
+    const ctx = ringContext(spec);
+
+    // 1. Nullish from / dir never throw.
+    const nullFrom = raycastGround(ctx, null as unknown as RingPos, [0, 0, -1], 100);
+    expect(nullFrom.hit).toBe(false);
+    expect(Number.isFinite(nullFrom.pos.s)).toBe(true);
+
+    const nullDir = raycastGround(
+      ctx,
+      { ts0: 0, s: 10, u: 0, h: 100 },
+      null as unknown as readonly [number, number, number],
+      100,
+    );
+    expect(nullDir.hit).toBe(false);
+
+    // 2. Degenerate RingContext dimensions return finite miss without NaN.
+    const badCtx = {
+      ...ctx,
+      tilesAround0: 0,
+      spec: { ...ctx.spec, circumferenceM: 0 },
+    };
+    const badRes = raycastGround(badCtx, { ts0: 1, s: 10, u: 0, h: 100 }, [0, 0, -1], 100);
+    expect(badRes.hit).toBe(false);
+    expect(Number.isFinite(badRes.pos.ts0)).toBe(true);
+    expect(Number.isFinite(badRes.pos.s)).toBe(true);
+
+    // 3. Extreme finite from.ts0 (1e308) & maxDistM (1e308) stay strictly finite.
+    const extTs0 = raycastGround(ctx, { ts0: 1e308, s: 10, u: 0, h: 5000 }, [0, 0, -1], 10_000);
+    expect(Number.isFinite(extTs0.pos.ts0)).toBe(true);
+    expect(Number.isFinite(extTs0.pos.s)).toBe(true);
+    expect(Number.isFinite(extTs0.distM)).toBe(true);
+
+    const extDist = raycastGround(
+      ctx,
+      { ts0: 1, s: 10, u: 0, h: ctx.maxPossibleHeightM + 1000 },
+      [1, 0, -1e-295],
+      1e308,
+    );
+    expect(Number.isFinite(extDist.pos.ts0)).toBe(true);
+    expect(Number.isFinite(extDist.pos.s)).toBe(true);
+    expect(Number.isFinite(extDist.distM)).toBe(true);
+  });
 });

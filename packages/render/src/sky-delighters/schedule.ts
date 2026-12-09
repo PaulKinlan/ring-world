@@ -252,7 +252,7 @@ export function evaluateMeteorsInto(
     const localT = shifted - cycle * periodS;
     const durationS = 0.78 + 0.48 * hashFloat(seed, cycle, 500 + i * 13);
 
-    if (localT < 0 || localT >= durationS) {
+    if (!Number.isFinite(localT) || localT < 0 || localT >= durationS) {
       slot.active = false;
       continue;
     }
@@ -375,17 +375,21 @@ export function evaluateCoronaInto(
     dz = 0;
   }
 
-  const starAlpha = Math.max(ring.star.angularRadiusRad, 0.003);
+  const rawAlpha = ring.star.angularRadiusRad;
+  const starAlpha = Number.isFinite(rawAlpha) ? Math.min(0.5, Math.max(rawAlpha, 0.003)) : 0.003;
   const tint = ring.star.colorRGB;
+  const tintR = Number.isFinite(tint[0]) && tint[0] >= 0 ? tint[0] : 1;
+  const tintG = Number.isFinite(tint[1]) && tint[1] >= 0 ? tint[1] : 1;
+  const tintB = Number.isFinite(tint[2]) && tint[2] >= 0 ? tint[2] : 1;
   // Pearlescent gold-white corona tinted lightly by the parent star.
   out.strength = strength;
   out.starX = ux;
   out.starY = uy;
   out.starZ = uz;
   out.starAlpha = starAlpha;
-  out.r = (0.72 + 0.28 * tint[0]) * strength;
-  out.g = (0.68 + 0.32 * tint[1]) * strength;
-  out.b = (0.62 + 0.38 * tint[2]) * strength;
+  out.r = (0.72 + 0.28 * tintR) * strength;
+  out.g = (0.68 + 0.32 * tintG) * strength;
+  out.b = (0.62 + 0.38 * tintB) * strength;
   out.diamondX = dx;
   out.diamondY = dy;
   out.diamondZ = dz;
@@ -426,7 +430,8 @@ export function evaluateArchStormsInto(
     }
     return 0;
   }
-  const camSNorm = floorMod(absS({ ts0, s, u: 0, h: 0 }) / ring.circumferenceM, 1);
+  const rawAbsS = absS({ ts0, s, u: 0, h: 0 });
+  const camSNorm = Number.isFinite(rawAbsS) ? floorMod(rawAbsS / ring.circumferenceM, 1) : 0;
   const halfWOverR = (0.5 * ring.widthM) / ring.radiusM;
   let activeCount = 0;
   const n = Math.min(out.length, MAX_ARCH_STORMS);
@@ -440,7 +445,7 @@ export function evaluateArchStormsInto(
     const cycle = Math.floor(shifted / periodS);
     const localT = shifted - cycle * periodS;
     const pulseS = 1.6;
-    if (localT < 0 || localT >= pulseS) {
+    if (!Number.isFinite(localT) || localT < 0 || localT >= pulseS) {
       slot.active = false;
       continue;
     }

@@ -1,6 +1,7 @@
 // Bridge between App lifecycle, `@arcward/sim` gear progression, storage, and `ui-gear`.
 import type { RingPos, RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
+import { ringKey as formatCanonicalRingKey } from '@arcward/ringspec';
 import {
   activateShelterBeacon,
   createWorld,
@@ -30,6 +31,12 @@ import {
 } from '@arcward/sim';
 import type { App, AppRingUpdate } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
+import {
+  createGearRenderSender,
+  type GearRenderSender,
+  type SurveyLensRenderState,
+  type SurveyRuinRenderMarker,
+} from './render-bridge.ts';
 import { createBrowserGearStorage, type GearStorageBackend, gearRingKey } from './storage.ts';
 
 const STARTER_MATERIALS: readonly [string, number][] = [
@@ -94,14 +101,20 @@ export interface GearBridgeOptions {
   readonly doc?: Document;
   readonly win?: Window;
   readonly storage?: GearStorageBackend;
+  readonly renderPort?: MessagePort | null;
   readonly initialOpen?: boolean;
+  readonly visorOpen?: boolean;
+  readonly reducedMotion?: boolean;
   readonly seedStarterKit?: boolean;
 }
 
 export interface GearBridgeController {
   readonly open: boolean;
+  readonly visorOpen: boolean;
   setOpen(open: boolean): void;
+  setVisorOpen(open: boolean): void;
   toggle(): boolean;
+  toggleVisor(): boolean;
   refresh(): GearHudDetail;
   handleAction(detail: GearActionDetail): GearOperationResult;
   getDetail(): GearHudDetail;
@@ -109,11 +122,10 @@ export interface GearBridgeController {
   stop(): void;
 }
 
-/** Guards `Shift+G` against unshifted gameplay keys, modifiers, text inputs, dialogs, and `.aw-clean`. */
-export function shouldIgnoreGearHotkey(e: KeyboardEvent, doc: Document): boolean {
+function shouldIgnoreShiftHotkey(e: KeyboardEvent, doc: Document, code: 'KeyG' | 'KeyV'): boolean {
   if (e.defaultPrevented || e.repeat) return true;
   if (!e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return true;
-  if (e.code !== 'KeyG') return true;
+  if (e.code !== code) return true;
   if (isEditableKeyTarget(e.target) || isEditableKeyTarget(doc.activeElement)) return true;
   if (hasOpenModalDialog(doc)) return true;
   if (
@@ -123,6 +135,16 @@ export function shouldIgnoreGearHotkey(e: KeyboardEvent, doc: Document): boolean
     return true;
   }
   return false;
+}
+
+/** Guards `Shift+G` against unshifted gameplay keys, modifiers, text inputs, dialogs, and `.aw-clean`. */
+export function shouldIgnoreGearHotkey(e: KeyboardEvent, doc: Document): boolean {
+  return shouldIgnoreShiftHotkey(e, doc, 'KeyG');
+}
+
+/** Guards `Shift+V` visor toggle against unshifted `KeyV` (scale guide), modifiers, text inputs, dialogs, and `.aw-clean`. */
+export function shouldIgnoreVisorHotkey(e: KeyboardEvent, doc: Document): boolean {
+  return shouldIgnoreShiftHotkey(e, doc, 'KeyV');
 }
 
 function seedStarterPack(world: World): void {
@@ -145,9 +167,17 @@ export function createGearBridge(app: App, opts: GearBridgeOptions = {}): GearBr
   const win = opts.win ?? (typeof window !== 'undefined' ? window : undefined);
   const storage = opts.storage ?? createBrowserGearStorage();
   const seedStarter = opts.seedStarterKit ?? true;
+  const renderSender: GearRenderSender | null = opts.renderPort
+    ? createGearRenderSender(opts.renderPort)
+    : null;
+  const reducedQuery =
+    opts.reducedMotion === undefined && typeof win?.matchMedia === 'function'
+      ? win.matchMedia('(prefers-reduced-motion: reduce)')
+      : null;
 
   let activeSpec: RingSpec = app.spec ?? FALLBACK_RING;
   let ringKey = gearRingKey(activeSpec);
+  let canonicalRingKey = formatCanonicalRingKey(activeSpec);
   const world = createWorld([GEAR_FLAG]);
   setRing(world, activeSpec, { ts0: 0, s: 0, u: 0, h: 2 }, [0, 0]);
   setGearEnabled(world, true);
@@ -156,6 +186,9 @@ export function createGearBridge(app: App, opts: GearBridgeOptions = {}): GearBr
   let open = opts.initialOpen ?? false;
   let ringDirty = false;
   let hydrateGen = 0;
+  let visorOpen = opts.visorOpen ?? false;
+
+  const isReducedMotion = (): boolean => opts.reducedMotion ?? reducedQuery?.matches ?? false;
 
   function readSyncSaved(key: string): GearSnapshot | null {
     try {
@@ -165,8 +198,43 @@ export function createGearBridge(app: App, opts: GearBridgeOptions = {}): GearBr
     }
   }
 
+  function pushRenderLens(): void {
+    if (!renderSender) return;
+    if (stopped || !visorOpen) {
+      try {
+        renderSender.clear(canonicalRingKey);
+      } catch {
+        // Ignore render port errors so gameplay stays intact.
+      }
+      return;
+    }
+    const detail = getGearHudDetail(world);
+    const ruinMarkers: SurveyRuinRenderMarker[] = [];
+    for (let i = 0; i < detail.beacons.length && ruinMarkers.length < 4; i++) {
+      const b = detail.beacons[i];
+      if (!b) continue;
+      const radiusM = Number.isFinite(b.radiusM) ? Math.max(4, Math.min(2_500, b.radiusM)) : 28;
+      ruinMarkers.push({
+        ringPos: b.pos,
+        radiusM,
+        strength: b.id === detail.activeBeaconId ? 1 : 0.65,
+      });
+    }
+    const lensState: SurveyLensRenderState = {
+      active: true,
+      mode: detail.activeLens,
+      ...(ruinMarkers.length > 0 ? { ruinMarkers } : {}),
+    };
+    try {
+      renderSender.send(canonicalRingKey, lensState, isReducedMotion());
+    } catch {
+      // Ignore render port errors so gameplay stays intact.
+    }
+  }
+
   function hydrateForRing(spec: RingSpec): void {
     ringKey = gearRingKey(spec);
+    canonicalRingKey = formatCanonicalRingKey(spec);
     ringDirty = false;
     const gen = ++hydrateGen;
     const saved = readSyncSaved(ringKey);
@@ -198,6 +266,7 @@ export function createGearBridge(app: App, opts: GearBridgeOptions = {}): GearBr
           }
           importGearSnapshot(world, asyncSaved);
           refresh();
+          pushRenderLens();
         },
         () => {
           // Ignore OPFS hydration errors cleanly.
@@ -207,7 +276,6 @@ export function createGearBridge(app: App, opts: GearBridgeOptions = {}): GearBr
   }
 
   hydrateForRing(activeSpec);
-
   function persistNow(): void {
     try {
       storage.write(ringKey, exportGearSnapshot(world));
@@ -242,7 +310,12 @@ export function createGearBridge(app: App, opts: GearBridgeOptions = {}): GearBr
         if (actionDetail.lensId) res = unlockSurveyLens(world, actionDetail.lensId);
         break;
       case 'select-lens':
-        if (actionDetail.lensId) res = selectSurveyLens(world, actionDetail.lensId);
+        if (actionDetail.lensId) {
+          res = selectSurveyLens(world, actionDetail.lensId);
+          if (res.ok && actionDetail.lensId !== 'standard') {
+            visorOpen = true;
+          }
+        }
         break;
       case 'unlock-suit':
         if (actionDetail.suitTier) res = unlockAndEquipSuitGear(world, actionDetail.suitTier);
@@ -281,6 +354,7 @@ export function createGearBridge(app: App, opts: GearBridgeOptions = {}): GearBr
       ringDirty = true;
       persistNow();
       refresh();
+      pushRenderLens();
     }
     return res;
   }
@@ -297,42 +371,77 @@ export function createGearBridge(app: App, opts: GearBridgeOptions = {}): GearBr
   };
 
   const onKeyDown = (ev: KeyboardEvent): void => {
-    if (stopped || !doc || shouldIgnoreGearHotkey(ev, doc)) return;
-    ev.preventDefault();
-    open = !open;
-    refresh();
+    if (stopped || !doc) return;
+    if (!shouldIgnoreGearHotkey(ev, doc)) {
+      ev.preventDefault();
+      open = !open;
+      refresh();
+      return;
+    }
+    if (!shouldIgnoreVisorHotkey(ev, doc)) {
+      ev.preventDefault();
+      visorOpen = !visorOpen;
+      obs.event('web.gear.visor', { open: visorOpen });
+      pushRenderLens();
+    }
+  };
+
+  const onReducedMotionChange = (): void => {
+    if (!stopped && visorOpen) pushRenderLens();
   };
 
   doc?.addEventListener(GEAR_READY_EVENT, onReady as EventListener);
   doc?.addEventListener(GEAR_ACTION_EVENT, onAction as EventListener);
   win?.addEventListener('keydown', onKeyDown as EventListener);
+  reducedQuery?.addEventListener?.('change', onReducedMotionChange);
 
   const offRing = app.onRingChange?.((next: AppRingUpdate) => {
     if (stopped || !next?.spec) return;
     persistNow();
+    try {
+      renderSender?.clear(canonicalRingKey);
+    } catch {
+      // Ignore render port errors during ring swap.
+    }
     activeSpec = next.spec;
     setRing(world, next.spec, sanitizePos(next.spawn), sanitizeLook(next.look));
     setGearEnabled(world, true);
     hydrateForRing(next.spec);
     refresh();
+    pushRenderLens();
   });
 
   refresh();
+  pushRenderLens();
 
   return {
     get open() {
       return open;
+    },
+    get visorOpen() {
+      return visorOpen;
     },
     setOpen(next: boolean) {
       if (stopped) return;
       open = next;
       refresh();
     },
+    setVisorOpen(next: boolean) {
+      if (stopped) return;
+      visorOpen = next;
+      pushRenderLens();
+    },
     toggle() {
       if (stopped) return false;
       open = !open;
       refresh();
       return open;
+    },
+    toggleVisor() {
+      if (stopped) return false;
+      visorOpen = !visorOpen;
+      pushRenderLens();
+      return visorOpen;
     },
     refresh,
     handleAction,
@@ -342,6 +451,8 @@ export function createGearBridge(app: App, opts: GearBridgeOptions = {}): GearBr
       if (stopped) return;
       persistNow();
       stopped = true;
+      open = false;
+      visorOpen = false;
       hydrateGen++;
       try {
         setGearEnabled(world, false);
@@ -349,9 +460,24 @@ export function createGearBridge(app: App, opts: GearBridgeOptions = {}): GearBr
         // Ignore teardown errors so listeners are still detached.
       }
       try {
+        renderSender?.clear();
+      } catch {
+        // Ignore render port clear errors during teardown.
+      }
+      try {
+        renderSender?.close();
+      } catch {
+        // Ignore render port close errors during teardown.
+      }
+      try {
         offRing?.();
       } catch {
         // Ignore teardown errors so listeners are still detached.
+      }
+      try {
+        reducedQuery?.removeEventListener?.('change', onReducedMotionChange);
+      } catch {
+        // Ignore teardown errors.
       }
       try {
         doc?.removeEventListener(GEAR_READY_EVENT, onReady as EventListener);

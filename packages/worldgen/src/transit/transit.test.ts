@@ -14,7 +14,7 @@ import {
   TRANSIT_FLAG,
 } from '../index.ts';
 import { FOUNDATION_SHELL_MARGIN_M, foundationHeightAt } from '../volume/foundation.ts';
-import { ringPosFromAbs, transitSegmentState } from './lattice.ts';
+import { parseStationId, ringPosAbsS, ringPosFromAbs, transitSegmentState } from './lattice.ts';
 
 function ctxFor(
   seedName: string,
@@ -412,5 +412,56 @@ describe('@arcward/worldgen transit topology', () => {
       );
       expect(routeNormMs).toBeLessThan(10 * 1.0);
     }
+  });
+
+  it('guards ts0/radius overflow, null/prototype inputs, and degenerate rings (#1843)', () => {
+    const ctx = ctxFor('guard-small', 'small');
+    const layout = getTransitLayout(ctx);
+    const circ = ctx.spec.circumferenceM;
+
+    // ringPosAbsS: null pos, non-finite coords, degenerate circumference, and ts0 = 1e308 overflow.
+    expect(ringPosAbsS(null as unknown as RingPos, circ)).toBe(0);
+    expect(ringPosAbsS({ ts0: Number.NaN, s: 0, u: 0, h: 0 }, circ)).toBe(0);
+    expect(ringPosAbsS({ ts0: 1, s: 2, u: 0, h: 0 }, 0)).toBe(0);
+    expect(ringPosAbsS({ ts0: 1, s: 2, u: 0, h: 0 }, Number.NaN)).toBe(0);
+    const extremeAbs = ringPosAbsS({ ts0: 1e308, s: 12, u: 0, h: 0 }, circ);
+    expect(Number.isFinite(extremeAbs)).toBe(true);
+    expect(extremeAbs).toBeGreaterThanOrEqual(0);
+    expect(extremeAbs).toBeLessThan(circ);
+
+    // parseStationId / stationById / findTransitRoute reject null/non-string IDs cleanly.
+    expect(parseStationId(layout, null as unknown as string)).toBeNull();
+    expect(parseStationId(layout, 42 as unknown as string)).toBeNull();
+    expect(stationById(ctx, null as unknown as string)).toBeNull();
+    expect(findTransitRoute(ctx, null as unknown as string, 'st:0:0')).toBeNull();
+
+    // stationsNear: null centre, extreme ts0 = 1e308 (wraps cleanly without deltaPosS NaN), and huge radiusM/u.
+    expect(stationsNear(ctx, null as unknown as RingPos, 50_000)).toEqual([]);
+    const nearExtremeTs0 = stationsNear(ctx, { ts0: 1e308, s: 0, u: 0, h: 0 }, circ);
+    expect(nearExtremeTs0.length).toBe(layout.cellsS * layout.rowCount);
+    const nearExtremeU = stationsNear(ctx, { ts0: 0, s: 0, u: 1e308, h: 0 }, 1e308);
+    expect(nearExtremeU.length).toBeGreaterThan(0);
+
+    // Unknown or prototype spec.condition ('toString') falls back safely instead of throwing or polluting rates.
+    const protoCtx = {
+      ...ctx,
+      spec: { ...ctx.spec, condition: 'toString' as RingSpec['condition'] },
+    };
+    const protoLayout = getTransitLayout(protoCtx);
+    expect(Number.isFinite(protoLayout.brokenRate)).toBe(true);
+    expect(Number.isFinite(protoLayout.degradedRate)).toBe(true);
+    expect(Number.isFinite(protoLayout.buriedRate)).toBe(true);
+
+    // Degenerate circumferenceM <= 0 returns empty/null without NaN.
+    const degenCtx = {
+      ...ctx,
+      tilesAround0: 0,
+      spec: { ...ctx.spec, circumferenceM: 0, widthM: 0 },
+    };
+    const degenPos = ringPosFromAbs(degenCtx, 100, 10, 5);
+    expect(Number.isFinite(degenPos.ts0)).toBe(true);
+    expect(Number.isFinite(degenPos.s)).toBe(true);
+    expect(stationsNear(degenCtx, { ts0: 0, s: 0, u: 0, h: 0 }, 1000)).toEqual([]);
+    expect(findTransitRoute(degenCtx, 'st:0:0', 'st:1:0')).toBeNull();
   });
 });

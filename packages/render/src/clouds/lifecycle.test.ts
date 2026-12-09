@@ -25,6 +25,7 @@ function makeMockGpu() {
   const buffers: TrackedResource[] = [];
   const viewports: Array<[number, number, number, number, number, number]> = [];
   const scissors: Array<[number, number, number, number]> = [];
+  const computeDispatches: Array<[number, number, number]> = [];
   const standaloneDescs: GPURenderPassDescriptor[] = [];
   let throwOnDraw = false;
   let standaloneEnded = 0;
@@ -65,7 +66,9 @@ function makeMockGpu() {
     ({
       setPipeline: () => {},
       setBindGroup: () => {},
-      dispatchWorkgroups: () => {},
+      dispatchWorkgroups: (x: number, y = 1, z = 1) => {
+        computeDispatches.push([x, y, z]);
+      },
       end: () => {},
     }) as unknown as GPUComputePassEncoder;
 
@@ -177,6 +180,7 @@ function makeMockGpu() {
     buffers,
     viewports,
     scissors,
+    computeDispatches,
     standaloneDescs,
     makeCtx,
     setThrowOnDraw(v: boolean) {
@@ -408,5 +412,61 @@ describe('CloudsPass TAA dynres, deferred target retirement, and view cleanup (#
     expect(shapeEnds).toBe(1);
     expect(detailEnds).toBe(1);
     expect(destroyedTex).toEqual(expect.arrayContaining(['clouds shape 3d', 'clouds detail 3d']));
+  });
+
+  it('prunes below-horizon march and reproject workgroups while clearing shrunk ping-pong history bands', async () => {
+    const gpu = makeMockGpu();
+    const pass = new CloudsPass({ noise: { shapeSize: 4, detailSize: 4, weatherSize: 8 } });
+    await pass.init(gpu.device, RING);
+
+    // Level view (h = 50 m < baseM = 1500 m, pitch = 0 rad): horizon splits screen cleanly in half.
+    const ctx = gpu.makeCtx({ width: 256, height: 144, shared: true, frameSeq: 1 });
+    ctx.view.pitch = 0;
+    pass.encode(ctx);
+    // Initial frame at 64x36 quarter-res (full wgY = 5): shadow(16) + march(3) + reproj(3) -> march/reproj < 5.
+    const initialDispatches = gpu.computeDispatches.slice(-2);
+    expect(initialDispatches[0]?.[1]).toBeLessThan(5);
+    expect(initialDispatches[1]?.[1]).toBeLessThan(5);
+
+    // Pitch straight up so horizon is below screen -> full qH = 36 rows (wgY = 5) execute.
+    gpu.computeDispatches.length = 0;
+    const upCtx1 = gpu.makeCtx({ width: 256, height: 144, shared: true, frameSeq: 2 });
+    upCtx1.view.pitch = 0.7;
+    pass.encode(upCtx1);
+    expect(gpu.computeDispatches.slice(-2).map((d) => d[1])).toEqual([5, 5]);
+
+    const upCtx2 = gpu.makeCtx({ width: 256, height: 144, shared: true, frameSeq: 3 });
+    upCtx2.view.pitch = 0.7;
+    pass.encode(upCtx2);
+    expect(gpu.computeDispatches.slice(-2).map((d) => d[1])).toEqual([5, 5]);
+
+    // Pitch back down (pitch = 0): march drops immediately (< 5); both ping-pong buffers clear old bottom band over 2 frames, then reproj drops too.
+    gpu.computeDispatches.length = 0;
+    const down1 = gpu.makeCtx({ width: 256, height: 144, shared: true, frameSeq: 4 });
+    down1.view.pitch = 0;
+    pass.encode(down1);
+    expect(gpu.computeDispatches.slice(-2).map((d) => d[1])).toEqual([3, 5]);
+
+    gpu.computeDispatches.length = 0;
+    const down2 = gpu.makeCtx({ width: 256, height: 144, shared: true, frameSeq: 5 });
+    down2.view.pitch = 0;
+    pass.encode(down2);
+    expect(gpu.computeDispatches.slice(-2).map((d) => d[1])).toEqual([3, 5]);
+
+    gpu.computeDispatches.length = 0;
+    const down3 = gpu.makeCtx({ width: 256, height: 144, shared: true, frameSeq: 6 });
+    down3.view.pitch = 0;
+    pass.encode(down3);
+    expect(gpu.computeDispatches.slice(-2).map((d) => d[1])).toEqual([3, 3]);
+
+    // shadowOverlay disables horizon pruning cleanly.
+    pass.shadowOverlay = true;
+    gpu.computeDispatches.length = 0;
+    const ovCtx = gpu.makeCtx({ width: 256, height: 144, shared: true, frameSeq: 7 });
+    ovCtx.view.pitch = 0;
+    pass.encode(ovCtx);
+    expect(gpu.computeDispatches.slice(-2).map((d) => d[1])).toEqual([5, 5]);
+
+    pass.destroy();
   });
 });

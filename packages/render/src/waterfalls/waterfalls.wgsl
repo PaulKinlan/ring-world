@@ -588,11 +588,11 @@ fn fsVolume(in: VolumeVOut) -> @location(0) vec4<f32> {
     let q = roLocal + rdLocal * t;
     let radXY = length(q.xy);
     let verticalShape = select(
-      exp(-max(0.0, q.z + 0.45) * 1.4) * smoothstep(-0.96, -0.42, q.z) * smoothstep(0.96, 0.35, q.z),
-      smoothstep(0.96, 0.25, abs(q.z)),
+      exp(-max(0.0, q.z + 0.45) * 1.4) * smoothstep(-0.96, -0.42, q.z) * (1.0 - smoothstep(0.35, 0.96, q.z)),
+      1.0 - smoothstep(0.25, 0.96, abs(q.z)),
       isRim,
     );
-    let radialFalloff = smoothstep(0.94, 0.18, radXY);
+    let radialFalloff = 1.0 - smoothstep(0.18, 0.94, radXY);
     let shape = radialFalloff * verticalShape;
     if (shape <= 0.004) {
       continue;
