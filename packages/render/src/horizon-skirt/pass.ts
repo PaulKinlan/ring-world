@@ -52,9 +52,17 @@ export class OverviewSkirtPass implements FrameHookPass {
   readonly #options: OverviewSkirtOptions | undefined;
   readonly #uniformData = new Float32Array(SKIRT_UNIFORM_FLOATS);
   #device: GPUDevice | null = null;
+  #pipelineLayout: GPUPipelineLayout | null = null;
+  #module: GPUShaderModule | null = null;
   #pipeline: GPURenderPipeline | null = null;
   #pipelineEqual: GPURenderPipeline | null = null;
   #prepassPipeline: GPURenderPipeline | null = null;
+  readonly #specColor: Array<GPURenderPipeline | null> = [null, null, null, null];
+  readonly #specEqual: Array<GPURenderPipeline | null> = [null, null, null, null];
+  readonly #specColorPending: boolean[] = [false, false, false, false];
+  readonly #specPrepass: Array<GPURenderPipeline | null> = [null, null];
+  readonly #specPrepassPending: boolean[] = [false, false];
+  #initToken = 0;
   #layout: GPUBindGroupLayout | null = null;
   #uniformBuffer: GPUBuffer | null = null;
   #indexBuffer: GPUBuffer | null = null;
@@ -71,6 +79,7 @@ export class OverviewSkirtPass implements FrameHookPass {
   #overviewMaxMip = 0;
   #ringKey: string | null = null;
   #hasCompleteOverview = false;
+  #hasWater = true;
   #bindGroup: GPUBindGroup | null = null;
   #boundFrameUniforms: GPUBuffer | null = null;
   #preparedFrameSeq = -1;
@@ -125,6 +134,7 @@ export class OverviewSkirtPass implements FrameHookPass {
 
   async init(device: GPUDevice, _ring: RingSpec): Promise<void> {
     this.destroy();
+    this.#initToken++;
     this.#destroyed = false;
     this.#device = device;
     try {
@@ -160,10 +170,17 @@ export class OverviewSkirtPass implements FrameHookPass {
       });
       const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [this.#layout] });
       const module = device.createShaderModule({ label: 'horizon-skirt wgsl', code: SKIRT_WGSL });
+      this.#pipelineLayout = pipelineLayout;
+      this.#module = module;
+      const baseConstants = {
+        ANGULAR_SEGS: SKIRT_ANGULAR_SEGS,
+        RADIAL_RINGS: SKIRT_RADIAL_RINGS,
+        SKIRT_USE_SPEC: 0,
+      };
       const vertexState: GPUVertexState = {
         module,
         entryPoint: 'vs',
-        constants: { ANGULAR_SEGS: SKIRT_ANGULAR_SEGS, RADIAL_RINGS: SKIRT_RADIAL_RINGS },
+        constants: baseConstants,
       };
       const primitiveState: GPUPrimitiveState = {
         topology: 'triangle-list',
@@ -177,6 +194,7 @@ export class OverviewSkirtPass implements FrameHookPass {
         fragment: {
           module,
           entryPoint: 'fs',
+          constants: baseConstants,
           targets: [{ format: SCENE_COLOR_FORMAT }],
         },
         primitive: primitiveState,
@@ -193,6 +211,7 @@ export class OverviewSkirtPass implements FrameHookPass {
         fragment: {
           module,
           entryPoint: 'fs',
+          constants: baseConstants,
           targets: [{ format: SCENE_COLOR_FORMAT }],
         },
         primitive: primitiveState,
@@ -208,11 +227,12 @@ export class OverviewSkirtPass implements FrameHookPass {
         vertex: {
           module,
           entryPoint: 'vsPrepass',
-          constants: { ANGULAR_SEGS: SKIRT_ANGULAR_SEGS, RADIAL_RINGS: SKIRT_RADIAL_RINGS },
+          constants: baseConstants,
         },
         fragment: {
           module,
           entryPoint: 'fsPrepass',
+          constants: baseConstants,
           targets: [
             { format: RENDER_TARGETS.normalRoughness.format },
             { format: RENDER_TARGETS.motion.format },
@@ -268,6 +288,7 @@ export class OverviewSkirtPass implements FrameHookPass {
     // previous ring's silhouette or half-filled uninitialised bands never flash during switches.
     this.#ringKey = null;
     this.#hasCompleteOverview = false;
+    this.#hasWater = true;
     this.#preparedFrameSeq = -1;
     this.#preparedReady = false;
     this.#uploadedRows = 0;
@@ -283,6 +304,7 @@ export class OverviewSkirtPass implements FrameHookPass {
 
     if (this.#ringKey !== null && this.#ringKey !== data.ringKey) {
       this.#hasCompleteOverview = false;
+      this.#hasWater = true;
       this.#preparedFrameSeq = -1;
       this.#preparedReady = false;
       this.#uploadedRows = 0;
@@ -339,6 +361,7 @@ export class OverviewSkirtPass implements FrameHookPass {
       this.#rowReady = new Uint8Array(band.height);
       this.#uploadedRows = 0;
       this.#hasCompleteOverview = false;
+      this.#hasWater = true;
       this.#preparedFrameSeq = -1;
       this.#preparedReady = false;
       this.#overviewWidth = band.width;
@@ -397,6 +420,13 @@ export class OverviewSkirtPass implements FrameHookPass {
         { bytesPerRow: m.width * 4, rowsPerImage: m.height },
         { width: m.width, height: m.height },
       );
+    }
+    this.#hasWater = false;
+    for (let i = 3; i < shadow.length; i += 4) {
+      if ((shadow[i] ?? 0) > 0) {
+        this.#hasWater = true;
+        break;
+      }
     }
     this.#hasCompleteOverview = true;
   }
@@ -492,6 +522,148 @@ export class OverviewSkirtPass implements FrameHookPass {
     pass.draw(SKIRT_VERTEX_COUNT);
   }
 
+  #prepassPipelineFor(
+    device: GPUDevice,
+    fallback: GPURenderPipeline,
+    hasWater: boolean,
+  ): GPURenderPipeline {
+    const idx = hasWater ? 1 : 0;
+    const cached = this.#specPrepass[idx];
+    if (cached) return cached;
+    if (this.#specPrepassPending[idx] || typeof device.createRenderPipelineAsync !== 'function') {
+      return fallback;
+    }
+    const pipelineLayout = this.#pipelineLayout;
+    const module = this.#module;
+    if (!pipelineLayout || !module) return fallback;
+    this.#specPrepassPending[idx] = true;
+    const token = this.#initToken;
+    const constants = {
+      ANGULAR_SEGS: SKIRT_ANGULAR_SEGS,
+      RADIAL_RINGS: SKIRT_RADIAL_RINGS,
+      SKIRT_USE_SPEC: 1,
+      SKIRT_HAS_WATER: idx,
+    };
+    try {
+      void device
+        .createRenderPipelineAsync({
+          label: `horizon-skirt pipeline.prepass.spec(${idx})`,
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vsPrepass', constants },
+          fragment: {
+            module,
+            entryPoint: 'fsPrepass',
+            constants,
+            targets: [
+              { format: RENDER_TARGETS.normalRoughness.format },
+              { format: RENDER_TARGETS.motion.format },
+            ],
+          },
+          primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'none' },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: true,
+            depthCompare: 'greater',
+          },
+        })
+        .then(
+          (pipe) => {
+            this.#specPrepassPending[idx] = false;
+            if (this.#destroyed || this.#initToken !== token) return;
+            this.#specPrepass[idx] = pipe;
+          },
+          () => {
+            this.#specPrepassPending[idx] = false;
+          },
+        );
+    } catch {
+      this.#specPrepassPending[idx] = false;
+    }
+    return fallback;
+  }
+
+  #colorPipelineFor(
+    device: GPUDevice,
+    fallbackColor: GPURenderPipeline,
+    fallbackEqual: GPURenderPipeline | null,
+    hasAir: boolean,
+    hasWater: boolean,
+    useEqual: boolean,
+  ): GPURenderPipeline {
+    const idx = (hasAir ? 2 : 0) | (hasWater ? 1 : 0);
+    const cached = useEqual ? this.#specEqual[idx] : this.#specColor[idx];
+    if (cached) return cached;
+    const fallback = useEqual && fallbackEqual ? fallbackEqual : fallbackColor;
+    if (this.#specColorPending[idx] || typeof device.createRenderPipelineAsync !== 'function') {
+      return fallback;
+    }
+    const pipelineLayout = this.#pipelineLayout;
+    const module = this.#module;
+    if (!pipelineLayout || !module) return fallback;
+    this.#specColorPending[idx] = true;
+    const token = this.#initToken;
+    const constants = {
+      ANGULAR_SEGS: SKIRT_ANGULAR_SEGS,
+      RADIAL_RINGS: SKIRT_RADIAL_RINGS,
+      SKIRT_USE_SPEC: 1,
+      SKIRT_HAS_AIR: hasAir ? 1 : 0,
+      SKIRT_HAS_WATER: hasWater ? 1 : 0,
+    };
+    const vertex: GPUVertexState = { module, entryPoint: 'vs', constants };
+    const fragment: GPUFragmentState = {
+      module,
+      entryPoint: 'fs',
+      constants,
+      targets: [{ format: SCENE_COLOR_FORMAT }],
+    };
+    const primitive: GPUPrimitiveState = {
+      topology: 'triangle-list',
+      frontFace: 'ccw',
+      cullMode: 'none',
+    };
+    try {
+      void Promise.all([
+        device.createRenderPipelineAsync({
+          label: `horizon-skirt pipeline.spec(${idx})`,
+          layout: pipelineLayout,
+          vertex,
+          fragment,
+          primitive,
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: true,
+            depthCompare: 'greater',
+          },
+        }),
+        device.createRenderPipelineAsync({
+          label: `horizon-skirt pipeline.equal.spec(${idx})`,
+          layout: pipelineLayout,
+          vertex,
+          fragment,
+          primitive,
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'equal',
+          },
+        }),
+      ]).then(
+        ([pipeColor, pipeEqual]) => {
+          this.#specColorPending[idx] = false;
+          if (this.#destroyed || this.#initToken !== token) return;
+          this.#specColor[idx] = pipeColor;
+          this.#specEqual[idx] = pipeEqual;
+        },
+        () => {
+          this.#specColorPending[idx] = false;
+        },
+      );
+    } catch {
+      this.#specColorPending[idx] = false;
+    }
+    return fallback;
+  }
+
   prepass(ctx: FrameContext, pass: GPURenderPassEncoder): void {
     const prepassPipeline = this.#prepassPipeline;
     if (!prepassPipeline || !ctx || !pass) return;
@@ -509,8 +681,9 @@ export class OverviewSkirtPass implements FrameHookPass {
       this.#preparedReady = true;
       this.#preparedFrameSeq = seq !== undefined ? seq : -2;
     }
-    if (!this.#bindGroup) return;
-    pass.setPipeline(prepassPipeline);
+    if (!this.#bindGroup || !this.#device) return;
+    const activePrepass = this.#prepassPipelineFor(this.#device, prepassPipeline, this.#hasWater);
+    pass.setPipeline(activePrepass);
     pass.setBindGroup(0, this.#bindGroup);
     this.#drawSkirt(pass);
   }
@@ -530,10 +703,18 @@ export class OverviewSkirtPass implements FrameHookPass {
     if (!reusedPrepass && !this.#prepareFrame(ctx)) {
       return;
     }
-    if (!this.#bindGroup) return;
+    if (!this.#bindGroup || !this.#device) return;
 
     const useEqual = !!hifiCtx.prepassRan && this.#pipelineEqual !== null;
-    const activePipeline = useEqual ? (this.#pipelineEqual as GPURenderPipeline) : pipeline;
+    const hasAir = (this.#uniformData[15] ?? 0) > 0.5;
+    const activePipeline = this.#colorPipelineFor(
+      this.#device,
+      pipeline,
+      this.#pipelineEqual,
+      hasAir,
+      this.#hasWater,
+      useEqual,
+    );
 
     // Coalesce into TerrainPass's open read-only-depth TBDR pass when prepass populated depth (#1090).
     const shared = hifiCtx.sharedColorPass;
@@ -593,7 +774,9 @@ export class OverviewSkirtPass implements FrameHookPass {
 
   destroy(): void {
     this.#destroyed = true;
+    this.#initToken++;
     this.#hasCompleteOverview = false;
+    this.#hasWater = true;
     this.#preparedFrameSeq = -1;
     this.#preparedReady = false;
     this.#uploadedRows = 0;
@@ -601,6 +784,11 @@ export class OverviewSkirtPass implements FrameHookPass {
     this.#overviewWidth = 0;
     this.#overviewHeight = 0;
     this.#overviewMaxMip = 0;
+    this.#specColor.fill(null);
+    this.#specEqual.fill(null);
+    this.#specColorPending.fill(false);
+    this.#specPrepass.fill(null);
+    this.#specPrepassPending.fill(false);
     const uniformBuffer = this.#uniformBuffer;
     const indexBuffer = this.#indexBuffer;
     const albedoTex = this.#albedoTex;
@@ -619,6 +807,8 @@ export class OverviewSkirtPass implements FrameHookPass {
     this.#rowReady = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
+    this.#pipelineLayout = null;
+    this.#module = null;
     this.#pipeline = null;
     this.#pipelineEqual = null;
     this.#prepassPipeline = null;
