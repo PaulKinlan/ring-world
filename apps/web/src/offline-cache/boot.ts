@@ -121,7 +121,7 @@ function isEditableNode(node: EventTarget | null | undefined): boolean {
   return false;
 }
 
-function isEditableEventTarget(ev: KeyboardEvent): boolean {
+function isEditableEventTarget(ev: KeyboardEvent, doc?: Document | null): boolean {
   if (isEditableNode(ev.target)) return true;
   if (typeof ev.composedPath === 'function') {
     try {
@@ -130,6 +130,13 @@ function isEditableEventTarget(ev: KeyboardEvent): boolean {
       }
     } catch {
       // Ignore synthetic event composedPath failures.
+    }
+  }
+  if (doc) {
+    try {
+      if (isEditableNode(doc.activeElement)) return true;
+    } catch {
+      // Ignore inaccessible activeElement in synthetic/sandboxed documents.
     }
   }
   return false;
@@ -153,11 +160,21 @@ function isCleanViewActive(doc: Document | null | undefined): boolean {
 function hasOpenModalDialog(doc: Document | null | undefined): boolean {
   if (!doc || typeof doc.querySelector !== 'function') return false;
   try {
-    return Boolean(
-      doc.querySelector('dialog[open], [role="dialog"][aria-modal="true"]:not([hidden])'),
-    );
+    return Boolean(doc.querySelector('dialog[open], [aria-modal="true"]:not([hidden])'));
   } catch {
     return false;
+  }
+}
+
+function focusElementOutsideCleanView(
+  el: HTMLElement | null | undefined,
+  doc: Document | null | undefined,
+): void {
+  if (!el || isCleanViewActive(doc)) return;
+  try {
+    el.focus?.();
+  } catch {
+    // Ignore focus failures in synthetic DOM environments.
   }
 }
 
@@ -186,7 +203,7 @@ export function shouldIgnoreOfflineCacheHotkey(
   if (e.isComposing || e.keyCode === 229) return true;
   if (e.code !== OFFLINE_CACHE_HOTKEY_CODE) return true;
   if (!e.altKey || !e.shiftKey || e.ctrlKey || e.metaKey) return true;
-  if (isEditableEventTarget(e as KeyboardEvent)) return true;
+  if (isEditableEventTarget(e as KeyboardEvent, doc)) return true;
   if (hasOpenModalDialog(doc)) return true;
   if (isCleanViewActive(doc)) return true;
   return false;
@@ -623,7 +640,7 @@ export function attachOfflineCache(
     closeBtn.textContent = 'Close';
     closeBtn.addEventListener('click', () => {
       setOpen(false);
-      pillBtn?.focus?.();
+      focusElementOutsideCleanView(pillBtn, doc);
     });
     hdr.appendChild(closeBtn);
     drawerEl.appendChild(hdr);
@@ -730,11 +747,16 @@ export function attachOfflineCache(
   const onEscapeCapture = (ev: Event): void => {
     if (stopped || !drawerOpen) return;
     const ke = ev as KeyboardEvent;
-    if (ke.code !== 'Escape' || ke.defaultPrevented) return;
+    if (!ke || ke.defaultPrevented || ke.repeat) return;
+    if (ke.isComposing || ke.keyCode === 229) return;
+    if (ke.code !== 'Escape') return;
+    if (isEditableEventTarget(ke, doc)) return;
+    if (hasOpenModalDialog(doc)) return;
+    if (isCleanViewActive(doc)) return;
     ke.preventDefault?.();
     ke.stopPropagation?.();
     setOpen(false);
-    pillBtn?.focus?.();
+    focusElementOutsideCleanView(pillBtn, doc);
   };
 
   const onKeyDown = (ev: Event): void => {

@@ -469,3 +469,246 @@ describe('RegionShardDO Headless MCP 3D Presence Bridge runtime', () => {
     ).toBe(413);
   });
 });
+
+describe('RegionShardDO hibernation & int32/float32 bounds regressions', () => {
+  function createPersistentDoHarness() {
+    const kv = new Map<string, unknown>();
+    const sockets: {
+      sent: (string | Uint8Array)[];
+      attachment: unknown;
+      closed: boolean;
+      send(msg: string | ArrayBuffer | ArrayBufferView): void;
+      close(): void;
+      serializeAttachment(v: unknown): void;
+      deserializeAttachment(): unknown;
+    }[] = [];
+    let lastAlarmMs: number | null = null;
+    let alarmDeletes = 0;
+
+    const state = {
+      storage: {
+        async get<T = unknown>(key: string): Promise<T | undefined> {
+          const val = kv.get(key);
+          return val === undefined ? undefined : (structuredClone(val) as T);
+        },
+        async put<T = unknown>(key: string, value: T): Promise<void> {
+          kv.set(key, structuredClone(value));
+        },
+        async delete(key: string): Promise<boolean> {
+          return kv.delete(key);
+        },
+        async setAlarm(scheduledTime: number | Date): Promise<void> {
+          lastAlarmMs = typeof scheduledTime === 'number' ? scheduledTime : scheduledTime.getTime();
+        },
+        async deleteAlarm(): Promise<void> {
+          lastAlarmMs = null;
+          alarmDeletes += 1;
+        },
+      },
+      acceptWebSocket(ws: (typeof sockets)[number]) {
+        sockets.push(ws);
+      },
+      getWebSockets() {
+        return sockets.filter((s) => !s.closed);
+      },
+    };
+
+    const makeSocket = () => ({
+      sent: [] as (string | Uint8Array)[],
+      attachment: null as unknown,
+      closed: false,
+      send(msg: string | ArrayBuffer | ArrayBufferView) {
+        if (typeof msg === 'string') {
+          this.sent.push(msg);
+        } else if (msg instanceof ArrayBuffer) {
+          this.sent.push(new Uint8Array(msg.slice(0)));
+        } else {
+          this.sent.push(
+            new Uint8Array(msg.buffer.slice(msg.byteOffset, msg.byteOffset + msg.byteLength)),
+          );
+        }
+      },
+      close() {
+        this.closed = true;
+      },
+      serializeAttachment(v: unknown) {
+        this.attachment = structuredClone(v);
+      },
+      deserializeAttachment() {
+        return this.attachment;
+      },
+    });
+
+    return {
+      state,
+      makeSocket,
+      getLastAlarmMs: () => lastAlarmMs,
+      getAlarmDeletes: () => alarmDeletes,
+    };
+  }
+
+  it('returns HTTP 400 (never RangeError/500) on out-of-range int32/f32/circumference inputs', async () => {
+    const harness = createPersistentDoHarness();
+    const shard = new RegionShardDO(harness.state, { now: () => 1_000 });
+
+    const basePose = {
+      authorId: 'agent:claude:bounds-probe',
+      form: 'explorer',
+      pos: { ts0: 0, s: 100, u: 25, h: 10 },
+      yawRad: 0,
+      pitchRad: 0,
+    };
+
+    const badPayloads: unknown[] = [
+      { ...basePose, pos: { ts0: 0, s: 100, u: 1e18, h: 10 } },
+      { ...basePose, pos: { ts0: 0, s: 100, u: -1e18, h: 10 } },
+      { ...basePose, pos: { ts0: 0x80000000, s: 100, u: 25, h: 10 } },
+      { ...basePose, pos: { ts0: 0, s: 1e308, u: 25, h: 10 } },
+      { ...basePose, circumferenceM: 1e16 },
+    ];
+
+    for (const payload of badPayloads) {
+      const res = await shard.fetch(
+        new Request('https://region-shard.internal/internal/agent-pose', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        }),
+      );
+      expect(res.status).toBe(400);
+      const body = (await res.json()) as { ok: boolean; code: string; error: string };
+      expect(body.ok).toBe(false);
+      expect(body.code).toBe('invalid_input');
+      expect(body.error.length).toBeGreaterThan(0);
+    }
+  });
+
+  it('persists virtual agents across DO hibernation, avoids entityId collisions, and sweeps ghost avatars on alarm/leave', async () => {
+    let nowMs = 10_000;
+    const harness = createPersistentDoHarness();
+    const humanWs = harness.makeSocket();
+
+    const shard1 = new RegionShardDO(harness.state, { now: () => nowMs });
+    const humanAtt = shard1.attachSocket(humanWs, {
+      authorId: 'human:paul',
+      actorKind: 'human',
+    });
+    expect(humanAtt?.entityId).toBe(1);
+
+    const firstPose = await pushAgentPoseToShard(shard1, {
+      authorId: 'agent:claude:hibernator',
+      form: 'flycycle',
+      pos: { ts0: 0, s: 250, u: 40, h: 20 },
+      yawRad: 0.4,
+      pitchRad: 0,
+    });
+    expect(firstPose.ok).toBe(true);
+    if (!firstPose.ok) throw new Error('expected first pose to succeed');
+    expect(firstPose.entityId).toBe(2);
+
+    // Simulate Durable Object eviction & cold wake on a brand-new instance backed by the same storage.
+    nowMs += 20;
+    const shard2 = new RegionShardDO(harness.state, { now: () => nowMs });
+
+    const statusRes = await shard2.fetch(new Request('https://region-shard.internal/status'));
+    expect(statusRes.status).toBe(200);
+    expect(await statusRes.json()).toEqual({
+      connected: 1,
+      humans: 1,
+      agents: 1,
+      readOnlySubscribers: 0,
+    });
+
+    // 10 Hz rate limit state survives hibernation.
+    const tooFast = await pushAgentPoseToShard(shard2, {
+      authorId: 'agent:claude:hibernator',
+      form: 'flycycle',
+      pos: { ts0: 0, s: 251, u: 40, h: 20 },
+      yawRad: 0.4,
+      pitchRad: 0,
+    });
+    expect(tooFast).toMatchObject({ ok: false, status: 429, code: 'rate_limited' });
+
+    // Valid follow-up pose keeps the same entityId and advances without entityId collision.
+    nowMs += 200;
+    const secondPose = await pushAgentPoseToShard(shard2, {
+      authorId: 'agent:claude:hibernator',
+      form: 'flycycle',
+      pos: { ts0: 0, s: 255, u: 40, h: 20 },
+      yawRad: 0.5,
+      pitchRad: 0,
+    });
+    expect(secondPose.ok).toBe(true);
+    if (secondPose.ok) expect(secondPose.entityId).toBe(2);
+
+    // A new WebSocket client joining after hibernation never collides with entityId 2.
+    const human2Ws = harness.makeSocket();
+    const shard2Upgrade = new RegionShardDO(harness.state, { now: () => nowMs });
+    await shard2Upgrade.fetch(new Request('https://region-shard.internal/status'));
+    const human2Att = shard2Upgrade.attachSocket(human2Ws, {
+      authorId: 'human:guest',
+      actorKind: 'human',
+    });
+    expect(human2Att?.entityId).toBe(3);
+    const welcome2 = JSON.parse(human2Ws.sent[0] as string) as { type: string; entityId: number };
+    expect(welcome2.type).toBe('welcome');
+    expect(welcome2.entityId).toBe(3);
+
+    // Hibernated explicit leave broadcasts peer_left and clears agent from persistent storage.
+    const leaveRes = await shard2Upgrade.fetch(
+      new Request('https://region-shard.internal/internal/agent-leave', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ authorId: 'agent:claude:hibernator' }),
+      }),
+    );
+    expect(leaveRes.status).toBe(200);
+    expect(await leaveRes.json()).toEqual({
+      ok: true,
+      authorId: 'agent:claude:hibernator',
+      removed: true,
+    });
+    expect(
+      humanWs.sent.some(
+        (m) => typeof m === 'string' && m.includes('"peer_left"') && m.includes('"entityId":2'),
+      ),
+    ).toBe(true);
+
+    // Re-spawn a second agent, hibernate, advance past 15s TTL, and wake directly via alarm().
+    nowMs += 200;
+    const shard3 = new RegionShardDO(harness.state, { now: () => nowMs });
+    const thirdPose = await pushAgentPoseToShard(shard3, {
+      authorId: 'agent:codex:ghost-check',
+      form: 'explorer',
+      pos: { ts0: 0, s: 300, u: 50, h: 12 },
+      yawRad: 0,
+      pitchRad: 0,
+    });
+    expect(thirdPose.ok).toBe(true);
+    const ghostEntityId = thirdPose.ok ? thirdPose.entityId : -1;
+    expect(ghostEntityId).toBe(4);
+    expect(harness.getLastAlarmMs()).toBe(nowMs + 15_000);
+
+    nowMs += 15_001;
+    const shard4 = new RegionShardDO(harness.state, { now: () => nowMs });
+    await shard4.alarm();
+
+    expect(
+      humanWs.sent.some(
+        (m) =>
+          typeof m === 'string' &&
+          m.includes('"peer_left"') &&
+          m.includes(`"entityId":${ghostEntityId}`),
+      ),
+    ).toBe(true);
+    expect(harness.getAlarmDeletes()).toBeGreaterThanOrEqual(1);
+
+    const finalStatus = await shard4.fetch(new Request('https://region-shard.internal/status'));
+    expect(await finalStatus.json()).toEqual({
+      connected: 2,
+      humans: 2,
+      agents: 0,
+      readOnlySubscribers: 0,
+    });
+  });
+});
