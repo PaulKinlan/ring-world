@@ -186,8 +186,9 @@ fn fsFrame(in: FrameVOut) -> @location(0) vec4<f32> {
   let pulseGlow = select(0.0, boost * (1.0 - airDensity), tierId == 3);
   let altNorm = 1.0 - airDensity;
 
-  // Pixel-sharp anti-aliasing step derived from FrameUniforms.viewport.w (zero fwidth/control-flow hazard).
-  let aa = clamp(max(frame.viewport.w * 1.45, 0.0014), 0.0014, 0.012);
+  // Pixel-sharp anti-aliasing step derived from internal target height (zero fwidth/control-flow hazard).
+  let invH = select(frame.viewport.w, frame.internalSize.w, frame.internalSize.y > 0.5);
+  let aa = clamp(max(invH * 1.45, 0.0014), 0.0014, 0.012);
 
   // Live star & environment light from FrameUniforms.
   let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);

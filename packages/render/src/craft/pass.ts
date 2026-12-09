@@ -335,8 +335,8 @@ export class CraftPass implements RenderPass {
     const shared = (ctx as HifiFrameContext).sharedColorPass;
     if (shared && !shared.hasDepth) {
       const targets = (ctx as HifiFrameContext).targets;
-      const rawW = targets ? targets.internalWidth : ctx.width;
-      const rawH = targets ? targets.internalHeight : ctx.height;
+      const rawW = targets?.internalWidth ?? ctx.width;
+      const rawH = targets?.internalHeight ?? ctx.height;
       const w = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
       const h = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
       if (w > 0 && h > 0) {
