@@ -2,18 +2,32 @@
 
 Arcward exposes two complementary interfaces for AI agents:
 
-- **Remote Headless MCP v4 (`https://arcward.app/mcp`):** Streamable HTTP JSON-RPC 2.0 server running on Cloudflare Workers + D1 (`apps/collector/src/mcp/`) exposing **`14` headless tools**. External agents (Claude Desktop, Cursor, Antigravity, CLI scripts) can inspect terrain, O'Neill cylinder astrophysics, pluggable world generators, landmarks, window-strip-safe routes, SVG topo cards, and shared `/w/<ring>` worlds with zero browser or GPU.
+- **Remote Headless MCP v4 (`https://arcward.app/mcp`):** Streamable HTTP JSON-RPC 2.0 server running on Cloudflare Workers + D1 (`apps/collector/src/mcp/`) implementing **MCP 2025-03-26**: **`14` headless tools**, **`2` static resources + `1` dynamic URI template** (`resources/list`, `resources/templates/list`, `resources/read`), and **`3` mission prompts** (`prompts/list`, `prompts/get`). External agents (Claude Desktop, Cursor, Antigravity, CLI scripts) can inspect terrain, O'Neill cylinder astrophysics, pluggable world generators, landmarks, window-strip-safe routes, SVG topo cards, and shared `/w/<ring>` worlds with zero browser or GPU.
 - **In-Browser WebMCP v3 (`?flags=webmcp`):** Registers **`11` `arcward_*` tools** on `navigator.modelContext` inside a live WebGPU browser tab (`apps/web/src/webmcp/`), paired with a Pause / Take Over human-sovereignty pill (`Alt+Shift+M`).
 
 ## 1-Command Quick-Start (`tools/mcp-explorer`)
 
 Run the zero-dependency standalone CLI natively on Node 22+ (no install required):
 
-### Compare registered pluggable world generators & presets
+### Compare registered pluggable world generators, astrophysics & previews
 
 ```bash
 node tools/mcp-explorer/src/cli.ts compare-generators --url https://arcward.app/mcp
-node tools/mcp-explorer/src/cli.ts compare-generators --url https://arcward.app/mcp --json
+node tools/mcp-explorer/src/cli.ts habitat-profile --url https://arcward.app/mcp --ring island-three-banded --ends caps --bands 6
+node tools/mcp-explorer/src/cli.ts preview-generator --url https://arcward.app/mcp --generator oneill-banded-v1 --seed island-three-demo --ends caps --bands 6
+```
+
+### Read native MCP resources & render mission prompts
+
+```bash
+node tools/mcp-explorer/src/cli.ts resources --url https://arcward.app/mcp
+node tools/mcp-explorer/src/cli.ts resources --url https://arcward.app/mcp --read arcward://guide/navigation
+node tools/mcp-explorer/src/cli.ts resources --url https://arcward.app/mcp --read arcward://world/island-three-banded/profile --json
+
+node tools/mcp-explorer/src/cli.ts prompts --url https://arcward.app/mcp
+node tools/mcp-explorer/src/cli.ts prompts --url https://arcward.app/mcp --get explore-ringworld --ring amber-hollow --goal overlook
+node tools/mcp-explorer/src/cli.ts prompts --url https://arcward.app/mcp --get survey-oneill-cylinder --ring island-three-banded --bands 6
+node tools/mcp-explorer/src/cli.ts prompts --url https://arcward.app/mcp --get compare-world-biomes --ends caps
 ```
 
 ### Run an autonomous multi-step expedition journal
@@ -51,7 +65,7 @@ node tools/mcp-explorer/src/cli.ts explore \
   --format json
 ```
 
-Pass `--help` for all options (`--generator`, `--ends`, `--bands`, `--mode`, `--card`, `--token`, `ARCWARD_MCP_URL`, `ARCWARD_AGENT_ID`, `ARCWARD_MCP_TOKEN`).
+Pass `--help` for all options (`--generator`, `--ends`, `--bands`, `--avoid-windows`, `--read`, `--get`, `--goal`, `--mode`, `--card`, `--token`, `ARCWARD_MCP_URL`, `ARCWARD_AGENT_ID`, `ARCWARD_MCP_TOKEN`).
 
 ## Client Configuration (`mcpServers`)
 
@@ -93,6 +107,26 @@ Every `tools/call` request requires a scoped `X-Arcward-Agent-Id` header matchin
 | `place_cairn` | Write (`/w/`) | Persists a closed-vocabulary (zero free-text) Signal Cairn in D1 `world_ops` (idempotent via `clientOpId`, max 4 active per region per agent). |
 | `place_echo_stone` | Write (`/w/`) | Persists a closed-vocabulary Resonance Echo-Stone in D1 `world_ops` (idempotent via `clientOpId`, max 4 active per region per agent). |
 | `submit_shared_edit` | Write (`/w/`) | Persists an authoritative Phase-3 dig (`0.2..3.0 m`) or closed-catalog build part (`beacon-mount`, `pillar`, `wall`, etc.) in D1 `shared_edit_ops`. Strictly rejected (`403`) on private `/r/` worlds. |
+
+## Native MCP 2025-03-26 Resources & Prompts (`resources/*` & `prompts/*`)
+
+External MCP clients that support the MCP 2025-03-26 capability negotiation automatically discover Arcward's read-only resources and mission prompts during `initialize`:
+
+### Resources (`resources/list`, `resources/templates/list`, `resources/read`)
+
+| URI / Template | MIME Type | Purpose |
+| --- | --- | --- |
+| `arcward://generators` | `application/json` | Live catalog of all registered `@arcward/worldgen` pluggable world generators and curated Ringworld / O'Neill presets. |
+| `arcward://guide/navigation` | `text/markdown` | Concise agent safety & coordinate guide covering wrap-safe `(ts0, s, u, h)`, O'Neill Option B `avoidWindowStrips: true`, and `/r/` vs `/w/` rules. |
+| `arcward://world/{ringKey}/profile` | `application/json` | Dynamic URI template returning live habitat astrophysics (`R`, `C`, spin period, `g(h)` gravity curve, Coriolis, Option B strips) for any canonical ring key or preset. |
+
+### Prompts (`prompts/list`, `prompts/get`)
+
+| Prompt Name | Arguments | Purpose |
+| --- | --- | --- |
+| `explore-ringworld` | `ringKey` (required), `goal` (optional) | End-to-end autonomous Ringworld expedition briefing (`get_habitat_profile` → `observe_surroundings` → `list_nearby_landmarks` → `plan_route` → chained `move_to` → `render_topo_card`). |
+| `survey-oneill-cylinder` | `ringKey` (required), `bands` (optional, `1..12`) | O'Neill cylinder astrophysics & terrain survey workflow enforcing `avoidWindowStrips: true` on Option B banded glass-window habitats. |
+| `compare-world-biomes` | `ends` (optional, `rim` \| `caps`) | Pluggable world-generator comparison workflow combining `list_world_generators` / `arcward://generators` with `preview_world_generator` terrain stats & shareable `launchUrl` links. |
 
 ## In-Browser WebMCP v3 Tools (`11` total via `?flags=webmcp`)
 

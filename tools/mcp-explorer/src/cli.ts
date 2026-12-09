@@ -18,18 +18,35 @@ import {
   runAutonomousExpedition,
 } from './expedition.ts';
 import {
+  fetchPromptGet,
+  fetchPromptsCatalog,
+  fetchResourceRead,
+  fetchResourcesCatalog,
+  formatPromptGet,
+  formatPromptsCatalog,
+  formatResourceRead,
+  formatResourcesCatalog,
+} from './resources-prompts.ts';
+import {
   fetchGeneratorPreview,
   fetchHabitatProfile,
   formatGeneratorPreview,
   formatHabitatProfile,
 } from './v4.ts';
 
-export type CliCommand = 'explore' | 'compare-generators' | 'habitat-profile' | 'preview-generator';
+export type CliCommand =
+  | 'explore'
+  | 'compare-generators'
+  | 'habitat-profile'
+  | 'preview-generator'
+  | 'resources'
+  | 'prompts';
 
 export interface CliConfig {
   readonly command: CliCommand;
   readonly url: string;
   readonly ringKey: string;
+  readonly explicitRing: boolean;
   readonly seed?: string;
   readonly agentId: string;
   readonly bearerToken?: string;
@@ -43,6 +60,9 @@ export interface CliConfig {
   readonly ends?: 'rim' | 'caps';
   readonly bands?: number;
   readonly generator?: string;
+  readonly readUri?: string;
+  readonly promptName?: string;
+  readonly goal?: string;
   readonly avoidWindowStrips: boolean;
   readonly leaveBeacon: boolean;
   readonly cardView: 'horizon' | 'topdown';
@@ -63,6 +83,8 @@ Usage:
   node tools/mcp-explorer/src/cli.ts compare-generators --url <endpoint> [--json]
   node tools/mcp-explorer/src/cli.ts habitat-profile --url <endpoint> --ring <name> [--ends caps --bands 6] [--json]
   node tools/mcp-explorer/src/cli.ts preview-generator --url <endpoint> --generator <id> [--seed <name>] [--ends caps --bands 6] [--json]
+  node tools/mcp-explorer/src/cli.ts resources --url <endpoint> [--read <uri>] [--json]
+  node tools/mcp-explorer/src/cli.ts prompts --url <endpoint> [--get <name>] [--ring <name>] [--bands <n>] [--ends rim|caps] [--goal <text>] [--json]
   node tools/mcp-explorer/src/cli.ts [explore options]
 
 Commands:
@@ -70,12 +92,17 @@ Commands:
   compare-generators    List & compare registered pluggable world generators and presets
   habitat-profile       Inspect Ringworld / O'Neill astrophysics, g(h), Coriolis & Option B strips
   preview-generator     Preview any pluggable world generator's terrain stats & launch URL
+  resources             List native MCP resources/templates or read a specific arcward:// URI
+  prompts               List native MCP prompts or render a mission briefing with prompts/get
 
 Options:
   --url <url>           MCP endpoint (default: ${DEFAULT_MCP_URL})
-  --ring <key>          Ring key to explore or profile (default: amber-hollow)
+  --ring <key>          Ring key to explore, profile, or pass to prompts (default: amber-hollow)
   --preset <name>       Preset alias (amber-hollow, island-three, island-three-banded, rama)
   --seed <name>         Optional ring seed for preview-generator
+  --read <uri>          Resource URI to fetch via resources/read (e.g. arcward://generators)
+  --get <name>          Prompt name to render via prompts/get (e.g. explore-ringworld)
+  --goal <text>         Optional scouting goal for prompts --get explore-ringworld
   --agent <id|name>     Agent ID (agent:<provider>:<slug>) or short slug (default: ${DEFAULT_AGENT_ID})
   --token <bearer>      Optional MCP Bearer token (or env ARCWARD_MCP_TOKEN)
   --steps <n>           Autopilot move_to steps to run (0..20, default: 3)
@@ -116,7 +143,9 @@ export function parseCliArgs(
     argv[0] === 'explore' ||
     argv[0] === 'compare-generators' ||
     argv[0] === 'habitat-profile' ||
-    argv[0] === 'preview-generator'
+    argv[0] === 'preview-generator' ||
+    argv[0] === 'resources' ||
+    argv[0] === 'prompts'
   ) {
     command = argv[0];
     startIdx = 1;
@@ -124,6 +153,7 @@ export function parseCliArgs(
 
   let url = env.ARCWARD_MCP_URL ?? DEFAULT_MCP_URL;
   let ringKey = 'amber-hollow';
+  let explicitRing = false;
   let seed: string | undefined;
   let agentId = env.ARCWARD_AGENT_ID ? normalizeAgentArg(env.ARCWARD_AGENT_ID) : DEFAULT_AGENT_ID;
   let bearerToken = env.ARCWARD_MCP_TOKEN;
@@ -137,6 +167,9 @@ export function parseCliArgs(
   let ends: 'rim' | 'caps' | undefined;
   let bands: number | undefined;
   let generator: string | undefined;
+  let readUri: string | undefined;
+  let promptName: string | undefined;
+  let goal: string | undefined;
   let avoidWindowStrips = false;
   let leaveBeacon = false;
   let cardView: CliConfig['cardView'] = 'horizon';
@@ -167,10 +200,23 @@ export function parseCliArgs(
       case '--ring':
       case '--preset':
         ringKey = takeValue(arg, i);
+        explicitRing = true;
         i += 1;
         break;
       case '--seed':
         seed = takeValue(arg, i);
+        i += 1;
+        break;
+      case '--read':
+        readUri = takeValue(arg, i);
+        i += 1;
+        break;
+      case '--get':
+        promptName = takeValue(arg, i);
+        i += 1;
+        break;
+      case '--goal':
+        goal = takeValue(arg, i);
         i += 1;
         break;
       case '--agent':
@@ -296,6 +342,7 @@ export function parseCliArgs(
     command,
     url,
     ringKey,
+    explicitRing,
     ...(seed ? { seed } : {}),
     agentId,
     ...(bearerToken ? { bearerToken } : {}),
@@ -309,6 +356,9 @@ export function parseCliArgs(
     ...(ends ? { ends } : {}),
     ...(bands !== undefined ? { bands } : {}),
     ...(generator ? { generator } : {}),
+    ...(readUri ? { readUri } : {}),
+    ...(promptName ? { promptName } : {}),
+    ...(goal ? { goal } : {}),
     avoidWindowStrips,
     leaveBeacon,
     cardView,
@@ -399,6 +449,34 @@ export async function executeCli(
       ...(cfg.bands !== undefined ? { bands: cfg.bands } : {}),
     });
     return { output: `${formatGeneratorPreview(report, cfg.jsonOutput)}\n` };
+  }
+
+  if (cfg.command === 'resources') {
+    if (cfg.readUri) {
+      const report = await fetchResourceRead(client, cfg.readUri);
+      return { output: `${formatResourceRead(report, cfg.jsonOutput)}\n` };
+    }
+    const report = await fetchResourcesCatalog(client);
+    return { output: `${formatResourcesCatalog(report, cfg.jsonOutput)}\n` };
+  }
+
+  if (cfg.command === 'prompts') {
+    if (cfg.promptName) {
+      const report = await fetchPromptGet(
+        client,
+        {
+          name: cfg.promptName,
+          ...(cfg.explicitRing ? { ringKey: cfg.ringKey } : {}),
+          ...(cfg.bands !== undefined ? { bands: cfg.bands } : {}),
+          ...(cfg.ends ? { ends: cfg.ends } : {}),
+          ...(cfg.goal ? { goal: cfg.goal } : {}),
+        },
+        cfg.ringKey,
+      );
+      return { output: `${formatPromptGet(report, cfg.jsonOutput)}\n` };
+    }
+    const report = await fetchPromptsCatalog(client);
+    return { output: `${formatPromptsCatalog(report, cfg.jsonOutput)}\n` };
   }
 
   const journal = await runAutonomousExpedition(client, {
