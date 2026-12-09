@@ -201,7 +201,7 @@ describe('physical-artifacts Chromium integration (#194)', () => {
     expect(snapAfter?.bottles[0]?.traveledM).toBeGreaterThan(5);
 
     // Click bottle marker & verify Track as Waypoint sends setWaypoint.
-    const markers = [...host.querySelectorAll<HTMLButtonElement>('.aw-artifact-marker')];
+    const markers = [...root.querySelectorAll<HTMLButtonElement>('.aw-artifact-marker')];
     markers[1]?.click();
     const inspectorBtns = [
       ...host.querySelectorAll<HTMLButtonElement>('.aw-artifact-inspector-actions button'),

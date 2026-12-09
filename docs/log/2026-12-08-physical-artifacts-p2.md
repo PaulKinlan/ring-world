@@ -7,7 +7,8 @@
 ## What changed
 
 1. **`packages/ui/src/panels/artifacts/**`, `packages/ui/src/index.ts`, & `packages/ui/src/mount.browser.test.ts`**:
-   - Added dormant panel `artifacts` (`area: 'bottom-left'`, `order: 55`): starts `el.hidden = true` with zero DOM nodes and zero rAF loop until `PHYSICAL_ARTIFACTS_EVENT` activates it (`0.0002 ms/frame` dormant).
+   - Added dormant panel `artifacts` (`area: 'bottom-left'`, `order: 55`): starts `el.hidden = true` with zero DOM nodes and zero rAF loop until `PHYSICAL_ARTIFACTS_EVENT` activates it (`0.0001 ms/frame` dormant).
+   - Mounts `.aw-artifact-markers-layer` directly onto `.aw-ui` (outside `[data-panel="artifacts"]`'s `backdrop-filter` containing block so `position: fixed; inset: 0` spans the full viewport instead of being clipped to the `bottom-left` card).
    - Emits `PHYSICAL_ARTIFACTS_READY_EVENT` synchronously on `document` after attaching its listener so `mountUi()` resolving after `flag.apply(app)` never drops initial hydration.
    - Renders up to `12` projected markers (`projectRingPosInto`) with distinct river-bottle vs wind-chime styling, weathered patina opacity (`>= 0.68`/`0.72`), audible chime pulse cue (honoring `prefers-reduced-motion` and `forced-colors`), compact detail card (**Track as Waypoint**, **Copy Permalink**, **Remove**), read-only `?artifact=` arrival banner, and accessible `<dialog>` composer (`showModal()`, zero free-text inputs, WCAG 2.2 AA contrast `>= 4.5:1`, `Escape` focus restore).
    - Additive exports in `packages/ui/src/index.ts` and alphabetical `'artifacts'` entry in `packages/ui/src/mount.browser.test.ts`.
@@ -22,12 +23,12 @@
 
 ## Measurements & verification
 
-- `pnpm exec biome check --write packages/ui/ apps/web/ docs/log/2026-12-08-physical-artifacts-p2.md`: `276` files checked, `0` errors (`140 ms`).
+- `pnpm exec biome check --write packages/ui/ apps/web/`: `276` files checked, `0` errors (`100 ms`).
 - `pnpm --filter @arcward/ui typecheck` & `pnpm --filter @arcward/web typecheck`: PASS.
 - `pnpm --filter @arcward/ui exec vitest run --project node`: `18/18` files, `81/81` tests PASS (`314 ms`, incl. `artifacts/artifacts.test.ts` `3/3`).
 - `pnpm --filter @arcward/web exec vitest run --project node`: `43/43` files, `247/247` tests PASS (`5.36 s`, incl. `artifacts/store.test.ts` `4/4` & `flags/physical-artifacts.test.ts` `3/3`).
-- `pnpm --filter @arcward/ui exec vitest run --project chromium-isolated src/panels/artifacts/artifacts.browser.test.ts src/mount.browser.test.ts`: `2/2` files, `24/24` tests PASS (`4.02 s`), active 12-marker panel update **`0.0008 ms`** (budget `< 0.200 ms`), dormant `ui panel artifacts: 0.0002 ms/frame` (budget `< 0.002 ms`).
-- `pnpm --filter @arcward/web exec vitest run --project chromium-isolated src/flags/physical-artifacts.browser.test.ts`: `1/1` file, `2/2` tests PASS (`1.40 s`).
-- `pnpm --filter @arcward/web build`: PASS (`435` modules transformed, `358 ms`).
+- `pnpm --filter @arcward/ui exec vitest run --project chromium-isolated src/panels/artifacts/artifacts.browser.test.ts src/mount.browser.test.ts`: `2/2` files, `24/24` tests PASS (`4.09 s`), active 12-marker panel update **`0.0008 ms`** (budget `< 0.200 ms`), dormant `ui panel artifacts: 0.0001 ms/frame` (budget `< 0.002 ms`).
+- `pnpm --filter @arcward/web exec vitest run --project chromium-isolated src/flags/physical-artifacts.browser.test.ts`: `1/1` file, `2/2` tests PASS (`1.27 s`).
+- `pnpm --filter @arcward/web build`: PASS (`435` modules transformed, `348 ms`).
 - `node tools/check/src/cli.ts`: PASS (`layers, imports, determinism, task files, wgsl`).
 - Live Cloudflare Preview `?flags=physical-artifacts&artifact=chime.lydian.glass` verification posted on the PR once Workers Preview finishes deploying.

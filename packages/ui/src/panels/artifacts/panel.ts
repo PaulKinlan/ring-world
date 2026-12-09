@@ -97,6 +97,10 @@ const CSS = `
   overflow: hidden;
   z-index: 2;
 }
+.aw-artifact-markers-layer[hidden],
+.aw-ui.aw-clean .aw-artifact-markers-layer {
+  display: none !important;
+}
 .aw-artifact-marker {
   position: absolute;
   left: 0;
@@ -1023,8 +1027,10 @@ const panel: Panel = {
         }
       });
 
-      frag.append(markersLayer, bar, arrivalEl, inspectorEl, dialogEl);
+      frag.append(bar, arrivalEl, inspectorEl, dialogEl);
       el.append(frag);
+      const layerHost = el.closest('.aw-ui') ?? doc.body;
+      layerHost.append(markersLayer);
       syncComposer();
     };
 
@@ -1033,6 +1039,7 @@ const panel: Panel = {
       if (!detail.active) {
         active = false;
         el.hidden = true;
+        if (markersLayer) markersLayer.hidden = true;
         artifacts = [];
         selectedId = null;
         stopLoop();
@@ -1042,6 +1049,7 @@ const panel: Panel = {
       active = true;
       el.hidden = false;
       ensureDom();
+      if (markersLayer) markersLayer.hidden = false;
 
       if (detail.counts) counts = detail.counts;
       if (detail.artifacts) artifacts = detail.artifacts;
@@ -1111,6 +1119,8 @@ const panel: Panel = {
         stopLoop();
         doc.removeEventListener(PHYSICAL_ARTIFACTS_EVENT, onArtifactsEvent);
         closeComposer();
+        markersLayer?.remove();
+        markersLayer = null;
         artifacts = [];
         slots.length = 0;
         el.replaceChildren();

@@ -208,6 +208,21 @@ describe('ui/panels/artifacts (Chromium #194)', () => {
       expect(host.querySelector('.aw-artifact-arrival')?.hasAttribute('hidden')).toBe(false);
       expect(host.querySelector('.aw-artifact-badge')?.textContent).toBe('2');
 
+      // Marker layer mounts on .aw-ui (never clipped inside .aw-panel backdrop-filter containing block).
+      const layer = root.querySelector<HTMLElement>('.aw-artifact-markers-layer');
+      expect(layer).not.toBeNull();
+      expect(layer?.parentElement?.classList.contains('aw-ui')).toBe(true);
+      expect(layer ? host.contains(layer) : true).toBe(false);
+      const layerRect = layer?.getBoundingClientRect();
+      expect(layerRect?.width ?? 0).toBe(window.innerWidth);
+      expect(layerRect?.height ?? 0).toBe(window.innerHeight);
+      expect(layerRect?.height ?? 0).toBeGreaterThan(host.getBoundingClientRect().height);
+
+      // Clean view hides the detached marker layer too.
+      ui.toggleCleanView?.(true);
+      expect(layer ? getComputedStyle(layer).display : '').toBe('none');
+      ui.toggleCleanView?.(false);
+
       const openBtn = host.querySelector<HTMLButtonElement>('.aw-artifact-open-btn');
       openBtn?.focus();
       openBtn?.click();
@@ -254,7 +269,7 @@ describe('ui/panels/artifacts (Chromium #194)', () => {
       });
 
       // Inspector opens from projected marker click and emits track/copy/remove actions.
-      const markers = [...host.querySelectorAll<HTMLButtonElement>('.aw-artifact-marker')];
+      const markers = [...root.querySelectorAll<HTMLButtonElement>('.aw-artifact-marker')];
       expect(markers[1]?.dataset.audible).toBe('true');
       markers[0]?.click();
       const inspector = host.querySelector<HTMLElement>('.aw-artifact-inspector');
@@ -270,9 +285,14 @@ describe('ui/panels/artifacts (Chromium #194)', () => {
         { type: 'copy-permalink', id: 'b-1' },
         { type: 'remove', id: 'b-1' },
       ]);
+
+      // Deactivating hides markersLayer, and destroy() removes it cleanly from .aw-ui.
+      dispatchArtifacts({ active: false });
+      expect(layer?.hidden).toBe(true);
     } finally {
       document.removeEventListener(PHYSICAL_ARTIFACTS_ACTION_EVENT, onAction);
       ui.destroy();
+      expect(root.querySelector('.aw-artifact-markers-layer')).toBeNull();
     }
   });
 
