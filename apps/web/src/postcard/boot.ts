@@ -6,6 +6,34 @@ import { addressFromView } from '../world.ts';
 import { mountPostcardOverlay } from './overlay.ts';
 import { createWorkerFrameCapture } from './worker-capture.ts';
 
+function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
+  return (
+    !!pos &&
+    typeof pos === 'object' &&
+    Number.isFinite(pos.ts0) &&
+    Number.isFinite(pos.s) &&
+    Number.isFinite(pos.u) &&
+    Number.isFinite(pos.h)
+  );
+}
+
+function isFiniteLook(
+  look: readonly [number, number] | null | undefined,
+): look is [number, number] {
+  return (
+    Array.isArray(look) && look.length >= 2 && Number.isFinite(look[0]) && Number.isFinite(look[1])
+  );
+}
+
+function safeCall(fn: (() => void) | undefined): void {
+  if (!fn) return;
+  try {
+    fn();
+  } catch {
+    // Isolate teardown errors so every listener and handle cleans up.
+  }
+}
+
 /** Attaches the floating Postcard capture control to the active `#game` canvas. */
 export function attachPostcardCapture(app: App): () => void {
   const canvas = (document.getElementById('game') ??
@@ -14,8 +42,22 @@ export function attachPostcardCapture(app: App): () => void {
 
   const workerCapture = app.render ? createWorkerFrameCapture(app.render) : undefined;
   let lastView: { pos: RingPos; look: [number, number]; timeS: number } | undefined;
+  let stopped = false;
   const offView = app.sim?.on('view', (m) => {
-    lastView = { pos: m.pos, look: m.look, timeS: m.timeS };
+    if (
+      stopped ||
+      !m ||
+      !isFinitePos(m.pos) ||
+      !isFiniteLook(m.look) ||
+      !Number.isFinite(m.timeS)
+    ) {
+      return;
+    }
+    lastView = { pos: m.pos, look: [m.look[0], m.look[1]], timeS: m.timeS };
+  });
+  const offRing = app.onRingChange?.(() => {
+    // Clear cached view from the departing ring so captures never stamp old coordinates/time.
+    lastView = undefined;
   });
 
   const handle = mountPostcardOverlay({
@@ -35,7 +77,7 @@ export function attachPostcardCapture(app: App): () => void {
         return { address: app.address, origin };
       }
       const live = app.readLiveView();
-      if (live && lastView) {
+      if (live && isFinitePos(live.pos) && isFiniteLook(live.look) && lastView) {
         const view = {
           pos: live.pos,
           look: [live.look[0], live.look[1]] as [number, number],
@@ -66,8 +108,11 @@ export function attachPostcardCapture(app: App): () => void {
   });
 
   return () => {
-    offView?.();
-    workerCapture?.dispose();
-    handle.dispose();
+    if (stopped) return;
+    stopped = true;
+    safeCall(offView);
+    safeCall(offRing);
+    safeCall(() => workerCapture?.dispose());
+    safeCall(() => handle.dispose());
   };
 }

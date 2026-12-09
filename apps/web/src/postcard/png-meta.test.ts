@@ -145,5 +145,27 @@ describe('postcard PNG tEXt metadata codec (#175)', () => {
         url: 'https://arcward.app/r/amber-hollow',
       }),
     ).toThrow(RangeError);
+
+    // Reject non-zero-length IEND chunks and non-Uint8Array / nullish metadata inputs.
+    const png = makeMinimalPng();
+    const badIend = new Uint8Array(png.length + 1);
+    badIend.set(png.subarray(0, png.length - 12), 0);
+    const dv = new DataView(badIend.buffer);
+    const iendPos = png.length - 12;
+    dv.setUint32(iendPos, 1, false);
+    badIend[iendPos + 4] = 0x49;
+    badIend[iendPos + 5] = 0x45;
+    badIend[iendPos + 6] = 0x4e;
+    badIend[iendPos + 7] = 0x44;
+    badIend[iendPos + 8] = 0xaa;
+    dv.setUint32(iendPos + 9, crc32(badIend.subarray(iendPos + 4, iendPos + 9)), false);
+    expect(() =>
+      embedPostcardPngMetadata(badIend, { url: 'https://arcward.app/r/amber-hollow' }),
+    ).toThrow(RangeError);
+    expect(readPostcardPngMetadata(badIend)).toBeNull();
+    expect(readPostcardPngMetadata(null as unknown as Uint8Array)).toBeNull();
+    expect(() => embedPostcardPngMetadata(png, null as unknown as PostcardPngMetadata)).toThrow(
+      RangeError,
+    );
   });
 });

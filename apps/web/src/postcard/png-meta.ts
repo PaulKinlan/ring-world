@@ -58,6 +58,7 @@ function readChunkType(bytes: Uint8Array, offset: number): string {
 
 /** Sanitizes text into printable ISO-8859-1 bytes accepted by PNG `tEXt` chunks. */
 function sanitizeLatin1(raw: string): string {
+  if (typeof raw !== 'string') return '';
   let out = '';
   for (let i = 0; i < raw.length; i += 1) {
     const ch = raw[i] ?? '';
@@ -132,8 +133,11 @@ export function embedPostcardPngMetadata(
   pngBytes: Uint8Array,
   meta: PostcardPngMetadata,
 ): Uint8Array {
-  if (!hasPngSignature(pngBytes)) {
+  if (!(pngBytes instanceof Uint8Array) || !hasPngSignature(pngBytes)) {
     throw new RangeError('Expected a valid PNG signature before embedding postcard metadata');
+  }
+  if (!meta || typeof meta !== 'object') {
+    throw new RangeError('Expected metadata object before embedding postcard metadata');
   }
   const view = new DataView(pngBytes.buffer, pngBytes.byteOffset, pngBytes.byteLength);
   const keptParts: Uint8Array[] = [PNG_SIGNATURE];
@@ -148,6 +152,9 @@ export function embedPostcardPngMetadata(
     }
     const type = readChunkType(pngBytes, offset + 4);
     if (type === 'IEND') {
+      if (len !== 0) {
+        throw new RangeError('Invalid non-empty PNG IEND chunk while embedding postcard metadata');
+      }
       sawIend = true;
       break;
     }
@@ -204,7 +211,7 @@ export function embedPostcardPngMetadata(
  * non-PNG, truncated, CRC-corrupted, or metadata-free inputs.
  */
 export function readPostcardPngMetadata(pngBytes: Uint8Array): PostcardPngMetadata | null {
-  if (!hasPngSignature(pngBytes)) return null;
+  if (!(pngBytes instanceof Uint8Array) || !hasPngSignature(pngBytes)) return null;
   const view = new DataView(pngBytes.buffer, pngBytes.byteOffset, pngBytes.byteLength);
   let offset = PNG_SIGNATURE.length;
   let sawIend = false;
@@ -232,6 +239,7 @@ export function readPostcardPngMetadata(pngBytes: Uint8Array): PostcardPngMetada
         else if (parsed.keyword === KEY_DESCRIPTION) description = parsed.value;
       }
     } else if (type === 'IEND') {
+      if (len !== 0) return null;
       sawIend = true;
       break;
     }

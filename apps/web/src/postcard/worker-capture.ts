@@ -38,25 +38,39 @@ export function createWorkerFrameCapture(
   render: RenderCaptureChannel,
   timeoutMs: number = DEFAULT_WORKER_CAPTURE_TIMEOUT_MS,
 ): WorkerFrameCaptureHandle {
+  const safeTimeoutMs =
+    typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? timeoutMs
+      : DEFAULT_WORKER_CAPTURE_TIMEOUT_MS;
   let nextId = 1;
   let disposed = false;
   const pending = new Map<number, PendingRequest>();
 
   const off = render.on('capturedFrame', (msg) => {
+    if (!msg || typeof msg !== 'object') return;
     const entry = pending.get(msg.id);
     if (!entry) return;
     pending.delete(msg.id);
     clearTimeout(entry.timer);
-    if (msg.rgba === null || msg.error) {
+    if (msg.rgba === null || msg.error || !(msg.rgba instanceof ArrayBuffer)) {
       entry.reject(new Error(msg.error ?? 'Render worker returned no frame pixels'));
       return;
     }
-    if (!(msg.width > 0 && msg.height > 0)) {
+    if (
+      !(
+        typeof msg.width === 'number' &&
+        Number.isSafeInteger(msg.width) &&
+        msg.width > 0 &&
+        typeof msg.height === 'number' &&
+        Number.isSafeInteger(msg.height) &&
+        msg.height > 0
+      )
+    ) {
       entry.reject(new Error(`Invalid captured frame dimensions (${msg.width}×${msg.height})`));
       return;
     }
     const expectedBytes = msg.width * msg.height * 4;
-    if (msg.rgba.byteLength !== expectedBytes) {
+    if (!Number.isSafeInteger(expectedBytes) || msg.rgba.byteLength !== expectedBytes) {
       entry.reject(
         new Error(
           `Captured frame byte length mismatch (got ${msg.rgba.byteLength}, expected ${expectedBytes})`,
@@ -74,14 +88,18 @@ export function createWorkerFrameCapture(
 
   const requestRaw = (req: FrameCaptureRequestOptions = {}): Promise<RawCapturedFrame> => {
     if (disposed) return Promise.reject(new Error('Worker frame capture disposed'));
-    const scale: 1 | 2 = req.scale === 2 ? 2 : 1;
-    const maxDim = req.maxDim ?? MAX_POSTCARD_DIM_PX;
+    const scale: 1 | 2 = req?.scale === 2 ? 2 : 1;
+    const rawMaxDim = req?.maxDim;
+    const maxDim =
+      typeof rawMaxDim === 'number' && Number.isFinite(rawMaxDim) && rawMaxDim >= 1
+        ? Math.floor(rawMaxDim)
+        : MAX_POSTCARD_DIM_PX;
     const id = nextId++;
     return new Promise<RawCapturedFrame>((resolve, reject) => {
       const timer = setTimeout(() => {
         pending.delete(id);
         reject(new Error('Timed out waiting for render worker frame capture'));
-      }, timeoutMs);
+      }, safeTimeoutMs);
       pending.set(id, { scale, timer, resolve, reject });
       try {
         render.send({ v: PROTOCOL_VERSION, type: 'captureFrame', id, scale, maxDim });
@@ -116,7 +134,11 @@ export function createWorkerFrameCapture(
     dispose() {
       if (disposed) return;
       disposed = true;
-      off();
+      try {
+        off();
+      } catch {
+        // Isolate channel unsubscribe errors so pending requests and timers always clear.
+      }
       const err = new Error('Worker frame capture disposed');
       for (const entry of pending.values()) {
         clearTimeout(entry.timer);

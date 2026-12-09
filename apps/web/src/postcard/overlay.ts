@@ -210,10 +210,12 @@ function cameraIcon(): SVGSVGElement {
 }
 
 function isEditableTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  const tag = target.tagName;
+  const el =
+    target instanceof HTMLElement ? target : target instanceof Node ? target.parentElement : null;
+  if (!el) return false;
+  const tag = el.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
-  return target.isContentEditable;
+  return el.isContentEditable;
 }
 
 function defaultDownload(blob: Blob, filename: string): void {
@@ -234,14 +236,16 @@ export function mountPostcardOverlay(options: PostcardOverlayOptions): PostcardO
   const doc = options.canvas.ownerDocument;
   const parent = options.container ?? doc.body;
 
-  let ownedStyle = false;
   let styleEl = doc.getElementById(STYLE_ID);
   if (!styleEl) {
     styleEl = doc.createElement('style');
     styleEl.id = STYLE_ID;
     styleEl.textContent = CSS;
+    styleEl.dataset.refCount = '1';
     doc.head.append(styleEl);
-    ownedStyle = true;
+  } else {
+    const prev = Number(styleEl.dataset.refCount ?? '1');
+    styleEl.dataset.refCount = String((Number.isFinite(prev) && prev >= 0 ? prev : 1) + 1);
   }
 
   const host = doc.createElement('div');
@@ -333,8 +337,13 @@ export function mountPostcardOverlay(options: PostcardOverlayOptions): PostcardO
 
   const revokeThumb = () => {
     if (!thumbUrl) return;
-    URL.revokeObjectURL(thumbUrl);
+    const url = thumbUrl;
     thumbUrl = undefined;
+    try {
+      URL.revokeObjectURL(url);
+    } catch {
+      // Ignore object URL revocation failures during teardown.
+    }
     thumb.removeAttribute('src');
     thumb.hidden = true;
   };
@@ -358,12 +367,18 @@ export function mountPostcardOverlay(options: PostcardOverlayOptions): PostcardO
   };
 
   const refreshPreview = () => {
-    const caption = formatPostcardCaption(options.readCaptionInput());
-    previewLine.textContent = captionInput.checked
-      ? caption.subtitle
-        ? `${caption.title} · ${caption.subtitle}`
-        : caption.title
-      : 'Clean frame · no caption stamp';
+    try {
+      const caption = formatPostcardCaption(options.readCaptionInput());
+      previewLine.textContent = captionInput.checked
+        ? caption.subtitle
+          ? `${caption.title} · ${caption.subtitle}`
+          : caption.title
+        : 'Clean frame · no caption stamp';
+    } catch {
+      previewLine.textContent = captionInput.checked
+        ? 'Postcard preview unavailable'
+        : 'Clean frame · no caption stamp';
+    }
   };
 
   const setOpen = (next: boolean, restoreFocus = false) => {
@@ -554,7 +569,7 @@ export function mountPostcardOverlay(options: PostcardOverlayOptions): PostcardO
     }
     if (e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
     if (e.code !== 'KeyP') return;
-    if (isEditableTarget(e.target)) return;
+    if (isEditableTarget(e.target) || isEditableTarget(doc.activeElement)) return;
     e.preventDefault();
     void capture();
   };
@@ -592,7 +607,15 @@ export function mountPostcardOverlay(options: PostcardOverlayOptions): PostcardO
       doc.removeEventListener('pointerlockchange', syncVisibility);
       win?.removeEventListener('resize', syncPosition);
       host.remove();
-      if (ownedStyle && styleEl) styleEl.remove();
+      if (styleEl) {
+        const prev = Number(styleEl.dataset.refCount ?? '1');
+        const next = (Number.isFinite(prev) ? prev : 1) - 1;
+        if (next <= 0) {
+          styleEl.remove();
+        } else {
+          styleEl.dataset.refCount = String(next);
+        }
+      }
     },
   };
 }
