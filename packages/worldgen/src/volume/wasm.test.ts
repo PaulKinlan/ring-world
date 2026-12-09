@@ -287,7 +287,7 @@ describe('volume WASM kernels (#1513)', () => {
           fillPaddedChunk(ctx, store, editedKey, out34, { spanVoxels: 32, lod: 0 });
         }
       },
-      { rounds: 5, warmups: 1 },
+      { rounds: 5, warmups: 1, pauseMs: 5 },
     );
     setForceVolumeTsFallback(true);
     let padTs: Awaited<ReturnType<typeof measureBudget>>;
@@ -298,7 +298,7 @@ describe('volume WASM kernels (#1513)', () => {
             fillPaddedChunk(ctx, store, editedKey, out34, { spanVoxels: 32, lod: 0 });
           }
         },
-        { rounds: 4, warmups: 1 },
+        { rounds: 4, warmups: 1, pauseMs: 5 },
       );
     } finally {
       setForceVolumeTsFallback(false);
@@ -313,7 +313,7 @@ describe('volume WASM kernels (#1513)', () => {
         }
         return s;
       },
-      { rounds: 5, warmups: 1 },
+      { rounds: 5, warmups: 1, pauseMs: 5 },
     );
     setForceVolumeTsFallback(true);
     let ghTs: Awaited<ReturnType<typeof measureBudget>>;
@@ -326,7 +326,7 @@ describe('volume WASM kernels (#1513)', () => {
           }
           return s;
         },
-        { rounds: 4, warmups: 1 },
+        { rounds: 4, warmups: 1, pauseMs: 5 },
       );
     } finally {
       setForceVolumeTsFallback(false);
@@ -348,7 +348,7 @@ describe('volume WASM kernels (#1513)', () => {
         }
         return sum;
       },
-      { rounds: 4, warmups: 1 },
+      { rounds: 4, warmups: 1, pauseMs: 5 },
     );
     setForceVolumeTsFallback(true);
     let rayTs: Awaited<ReturnType<typeof measureBudget>>;
@@ -368,7 +368,7 @@ describe('volume WASM kernels (#1513)', () => {
           }
           return sum;
         },
-        { rounds: 3, warmups: 1 },
+        { rounds: 3, warmups: 1, pauseMs: 5 },
       );
     } finally {
       setForceVolumeTsFallback(false);
@@ -386,7 +386,7 @@ describe('volume WASM kernels (#1513)', () => {
         }
         return acc;
       },
-      { rounds: 3, warmups: 1 },
+      { rounds: 3, warmups: 1, pauseMs: 5 },
     );
     setForceVolumeTsFallback(true);
     let colTs: Awaited<ReturnType<typeof measureBudget>>;
@@ -401,7 +401,7 @@ describe('volume WASM kernels (#1513)', () => {
           }
           return acc;
         },
-        { rounds: 3, warmups: 1 },
+        { rounds: 3, warmups: 1, pauseMs: 5 },
       );
     } finally {
       setForceVolumeTsFallback(false);
@@ -424,7 +424,7 @@ describe('volume WASM kernels (#1513)', () => {
         }
         return sum;
       },
-      { rounds: 3, warmups: 1 },
+      { rounds: 3, warmups: 1, pauseMs: 5 },
     );
     setForceVolumeTsFallback(true);
     let untTs: Awaited<ReturnType<typeof measureBudget>>;
@@ -444,7 +444,7 @@ describe('volume WASM kernels (#1513)', () => {
           }
           return sum;
         },
-        { rounds: 2, warmups: 1 },
+        { rounds: 2, warmups: 1, pauseMs: 5 },
       );
     } finally {
       setForceVolumeTsFallback(false);

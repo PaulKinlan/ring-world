@@ -130,7 +130,7 @@ describe('sim-digging system ordering and zero-cost untouched guard', () => {
           diggingSystem.tick(onWorld, TICK_S);
         }
       },
-      { rounds: 3 },
+      { rounds: 3, pauseMs: 5 },
     );
     const perTickMs = idleM.normalisedMs / idleN;
     console.log(
@@ -378,7 +378,7 @@ describe('brush modes, ts0 = 0 wrap, foundation clamping, and capsule stepping',
           { ignoreCadence: true },
         );
       },
-      { rounds: 3, warmups: 0 },
+      { rounds: 3, warmups: 0, pauseMs: 5 },
     );
     console.log(
       `dig apply cold multi-chunk (r=3m across ts0=0): ${coldM.normalisedMs.toFixed(2)} ms after runner factor ${coldM.runnerFactor.toFixed(2)}`,
@@ -420,7 +420,7 @@ describe('brush modes, ts0 = 0 wrap, foundation clamping, and capsule stepping',
           { ignoreCadence: true },
         );
       },
-      { rounds: 3, warmups: 0 },
+      { rounds: 3, warmups: 0, pauseMs: 5 },
     );
     console.log(
       `dig apply warm (r=2m): ${warmM.normalisedMs.toFixed(2)} ms after runner factor ${warmM.runnerFactor.toFixed(2)} (budget <= 2.5 ms)`,

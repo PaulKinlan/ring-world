@@ -82,7 +82,7 @@ async function waitForSelector<T extends Element>(selector: string, ms = 4_000):
       if (!el) throw new Error(`waiting for ${selector}`);
       return el;
     },
-    { timeout: ms },
+    { timeout: ms, interval: 5 },
   );
 }
 
@@ -152,15 +152,21 @@ describe('instant-class-switch integration (#179)', () => {
     document.body.dispatchEvent(
       new KeyboardEvent('keydown', { code: 'Digit5', bubbles: true, cancelable: true }),
     );
-    await vi.waitFor(() => {
-      if (sk?.app.spec?.ringClass !== 'bishop') throw new Error('waiting for bishop swap');
-    });
+    await vi.waitFor(
+      () => {
+        if (sk?.app.spec?.ringClass !== 'bishop') throw new Error('waiting for bishop swap');
+      },
+      { interval: 5 },
+    );
     expect(urls.at(-1)).toContain('class=bishop');
     expect(urls.at(-1)).toContain('q=low');
     expect(urls.at(-1)).toContain('tour=1');
-    await vi.waitFor(() => {
-      expect(select.value).toBe('bishop');
-    });
+    await vi.waitFor(
+      () => {
+        expect(select.value).toBe('bishop');
+      },
+      { interval: 5 },
+    );
 
     const bishopRender = getRender()
       .messages.filter((m) => (m as { type?: string }).type === 'setRing')
@@ -170,21 +176,30 @@ describe('instant-class-switch integration (#179)', () => {
     document.body.dispatchEvent(
       new KeyboardEvent('keydown', { code: 'Digit3', bubbles: true, cancelable: true }),
     );
-    await vi.waitFor(() => {
-      if (sk?.app.spec?.ringClass !== 'tuned') throw new Error('waiting for tuned swap');
-    });
+    await vi.waitFor(
+      () => {
+        if (sk?.app.spec?.ringClass !== 'tuned') throw new Error('waiting for tuned swap');
+      },
+      { interval: 5 },
+    );
     expect(urls.at(-1)).toContain('class=tuned');
-    await vi.waitFor(() => {
-      expect(select.value).toBe('tuned');
-    });
+    await vi.waitFor(
+      () => {
+        expect(select.value).toBe('tuned');
+      },
+      { interval: 5 },
+    );
     expect(sk.app.readCurrentView?.()?.look).toEqual(flyLook);
 
     // Dropdown change while Keep view is checked also swaps in place back to orbital.
     select.value = 'orbital';
     select.dispatchEvent(new Event('change'));
-    await vi.waitFor(() => {
-      if (sk?.app.spec?.ringClass !== 'orbital') throw new Error('waiting for orbital swap');
-    });
+    await vi.waitFor(
+      () => {
+        if (sk?.app.spec?.ringClass !== 'orbital') throw new Error('waiting for orbital swap');
+      },
+      { interval: 5 },
+    );
     expect(urls.at(-1)).toContain('class=orbital');
     expect(sk.app.readCurrentView?.()?.mode).toBe('fly');
     expect(Number.isFinite(sk.app.readCurrentView?.()?.pos.h)).toBe(true);
@@ -260,7 +275,7 @@ describe('instant-class-switch integration (#179)', () => {
             throw new Error('waiting for fly mode after debugHop');
           }
         },
-        { timeout: 6_000 },
+        { timeout: 6_000, interval: 5 },
       );
 
       // Consecutive swaps: 1 (great) -> 5 (bishop) -> 3 (tuned).
@@ -271,11 +286,14 @@ describe('instant-class-switch integration (#179)', () => {
         () => {
           if (sk?.app.spec?.ringClass !== 'bishop') throw new Error('waiting for bishop');
         },
-        { timeout: 10_000 },
+        { timeout: 10_000, interval: 5 },
       );
-      await vi.waitFor(() => {
-        expect(select.value).toBe('bishop');
-      });
+      await vi.waitFor(
+        () => {
+          expect(select.value).toBe('bishop');
+        },
+        { interval: 5 },
+      );
       expect(urls.at(-1)).toContain('class=bishop');
 
       document.body.dispatchEvent(
@@ -285,11 +303,14 @@ describe('instant-class-switch integration (#179)', () => {
         () => {
           if (sk?.app.spec?.ringClass !== 'tuned') throw new Error('waiting for tuned');
         },
-        { timeout: 10_000 },
+        { timeout: 10_000, interval: 5 },
       );
-      await vi.waitFor(() => {
-        expect(select.value).toBe('tuned');
-      });
+      await vi.waitFor(
+        () => {
+          expect(select.value).toBe('tuned');
+        },
+        { interval: 5 },
+      );
       expect(urls.at(-1)).toContain('class=tuned');
 
       // Poll until the post-swap sim/render view is settled in fly mode at +40 deg pitch (#807).
@@ -301,7 +322,7 @@ describe('instant-class-switch integration (#179)', () => {
           }
           return v;
         },
-        { timeout: 6_000 },
+        { timeout: 6_000, interval: 5 },
       );
       expect(finalView.mode).toBe('fly');
       expect(finalView.look[1]).toBeCloseTo((40 * Math.PI) / 180, 2);

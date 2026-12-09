@@ -660,7 +660,7 @@ describe('budget', () => {
         () => {
           for (const id of ids) generateWaterNetwork(ctx, id);
         },
-        { rounds: 3, warmups: 0 },
+        { rounds: 3, warmups: 0, pauseMs: 5 },
       );
       const ms = m.ms / ids.length;
       const normMs = m.normalisedMs / ids.length;

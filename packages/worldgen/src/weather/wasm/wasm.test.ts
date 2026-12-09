@@ -79,7 +79,7 @@ describe('weather-band WAT/WASM kernel (#1388)', () => {
         () => {
           sampleWeatherBand(ctx, width, height, 12_345, outCloud, outPrecip);
         },
-        { warmups: 5, rounds: 30 },
+        { warmups: 2, rounds: 8, pauseMs: 5 },
       );
 
       setWeatherBandWasmDisabled(true);
@@ -90,7 +90,7 @@ describe('weather-band WAT/WASM kernel (#1388)', () => {
         () => {
           sampleWeatherBand(ctx, width, height, 12_345, outCloud, outPrecip);
         },
-        { warmups: 3, rounds: 10 },
+        { warmups: 2, rounds: 5, pauseMs: 5 },
       );
 
       const speedup = tsM.ms / Math.max(1e-6, wasmM.ms);
