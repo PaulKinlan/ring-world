@@ -1,6 +1,7 @@
 // Composable world-generator registry (design 36, #2219).
 // Works identically in Node, browsers, and Cloudflare workerd (no import.meta.glob).
 import { DEFAULT_WORLD_GENERATOR, type RingSpec, type WorldGeneratorId } from '@arcward/core';
+import { oneillBandedV1Generator } from './oneill-banded-v1.ts';
 import { oneillHabitatV1Generator } from './oneill-habitat-v1.ts';
 import { ringV1Generator } from './ring-v1.ts';
 import type { WorldGenerator } from './types.ts';
@@ -8,6 +9,7 @@ import type { WorldGenerator } from './types.ts';
 const registry = new Map<string, WorldGenerator>([
   [ringV1Generator.id, ringV1Generator],
   [oneillHabitatV1Generator.id, oneillHabitatV1Generator],
+  [oneillBandedV1Generator.id, oneillBandedV1Generator],
 ]);
 
 /** Registers a pluggable `WorldGenerator` (rejects empty ids or missing required methods). */

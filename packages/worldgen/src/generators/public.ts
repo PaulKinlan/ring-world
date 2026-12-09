@@ -1,4 +1,15 @@
 // Public exports for packages/worldgen/src/generators (#2219).
+export {
+  BAND_MULLION_HALF_PHASE,
+  DEFAULT_BANDED_PAIRS,
+  DEFAULT_BANDED_STRIPS,
+  isWindowStrip,
+  oneillBandedV1Generator,
+  resolveCylinderBandPairs,
+  sampleWindowBand,
+  stripPhaseAt,
+  type WindowBandSample,
+} from './oneill-banded-v1.ts';
 export { oneillHabitatV1Generator } from './oneill-habitat-v1.ts';
 export {
   generatorForSpec,
