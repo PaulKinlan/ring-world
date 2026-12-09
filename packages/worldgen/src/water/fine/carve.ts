@@ -511,8 +511,18 @@ export function prepareSubLattice(ctx: RingContext, sub: SubLattice): ProvinceCa
 
 const MAX_FINE_CARVE_BLOCKS = 2048;
 const BLOCK_J_BIAS = 65536;
-const BLOCK_J_STRIDE = 131072; // 2^17; combined with wbi (< 2^30) stays exact in float64 (< 2^53)
-const fineCarveCache = new WeakMap<RingContext, Map<number, ProvinceCarve>>();
+const BLOCK_J_STRIDE = 131072; // 2^17; fast numeric key when |bj| < 65536 and bi * stride + bjOffset <= MAX_SAFE_INTEGER
+const fineCarveCache = new WeakMap<RingContext, Map<number | string, ProvinceCarve>>();
+
+/** Collision-free cache key for fine carve block `(bi, bj)` across standard and arbitrary wide open rings. */
+export function fineBlockCacheKey(bi: number, bj: number): number | string {
+  const bjOffset = bj + BLOCK_J_BIAS;
+  if (bjOffset >= 0 && bjOffset < BLOCK_J_STRIDE) {
+    const key = bi * BLOCK_J_STRIDE + bjOffset;
+    if (Number.isSafeInteger(key)) return key;
+  }
+  return `${bi}:${bj}`;
+}
 
 /** Leaf block edge length in metres (parent cell size of the finest leaf sub-lattice). */
 export function fineBlockEdgeM(ctx: RingContext): number {
@@ -540,7 +550,7 @@ export function fineCarveBlockAt(ctx: RingContext, sAbs: number, u: number): Pro
   const blockM = fineBlockEdgeM(ctx);
   const bi = Math.floor(sw / blockM);
   const bj = Math.floor(uIn / blockM);
-  const blockKey = bi * BLOCK_J_STRIDE + (bj + BLOCK_J_BIAS);
+  const blockKey = fineBlockCacheKey(bi, bj);
 
   let cache = fineCarveCache.get(ctx);
   if (!cache) {
@@ -569,7 +579,8 @@ export function fineCarveBlockAt(ctx: RingContext, sAbs: number, u: number): Pro
   const carved = prepareSubLattice(ctx, cur);
   cache.set(blockKey, carved);
   while (cache.size > MAX_FINE_CARVE_BLOCKS) {
-    const oldest = cache.keys().next().value as number;
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
     cache.delete(oldest);
   }
   return carved;

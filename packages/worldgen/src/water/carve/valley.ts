@@ -20,7 +20,7 @@ import { lerp, smoothstep } from '@arcward/detmath';
 import { hash2, toUnit } from '@arcward/rng';
 import type { RingContext } from '../../context/ring-context.ts';
 import { createFineCarveGrid, type FineCarveGrid, gatherFineCarves } from '../fine/carve.ts';
-import { needsFineLattice } from '../fine/sublattice.ts';
+import { interiorRimU, needsFineLattice } from '../fine/sublattice.ts';
 import {
   PROVINCE_ROW_MAX,
   PROVINCE_ROW_MIN,
@@ -593,10 +593,11 @@ export function carveInSet(
   if (gullies) {
     if (fg && fg.cols > 0 && fg.rows > 0) {
       const sw = floorMod(sAbs, C);
-      const p = fineGridBlockAt(fg, Math.floor(sw / fg.blockM), Math.floor(u / fg.blockM));
+      const uIn = interiorRimU(u, ctx.halfWidthM);
+      const p = fineGridBlockAt(fg, Math.floor(sw / fg.blockM), Math.floor(uIn / fg.blockM));
       if (p) {
         const rs = relS(p, sw, C);
-        const ru = u - p.originU;
+        const ru = uIn - p.originU;
         const ci = Math.floor(rs / p.cellM);
         const cj = Math.floor(ru / p.cellM);
         if (ci >= 0 && cj >= 0 && ci < p.nx && cj < p.ny) {

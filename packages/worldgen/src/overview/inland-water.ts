@@ -242,8 +242,11 @@ function accumulateCellOverlap(
   areaM2: number,
   level: number,
 ): boolean {
+  if (sb <= sa) return false;
   const xa = Math.floor(sa * invTexelS);
-  const xb = Math.floor((sb - 1e-9) * invTexelS);
+  // Subtract epsilon in texel space (not metre space) so large great-ring coordinates
+  // (sb ~ 1e12 m, ulp ~ 1e-4 m) do not swallow 1e-9 and miss the single-texel fast path.
+  const xb = Math.max(xa, Math.floor(sb * invTexelS - 1e-9));
   if (!Number.isSafeInteger(xa) || !Number.isSafeInteger(xb) || xb < xa || xb - xa > w.width) {
     return false;
   }
