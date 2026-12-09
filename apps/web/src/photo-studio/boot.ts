@@ -1,4 +1,4 @@
-// Lazy-loaded Cinematic Photo Studio & Postcard Capture controller (`?flags=photo-studio`, #3305).
+// Lazy-loaded Cinematic Photo Studio & Postcard Capture controller (`?flags=photo-studio`, v2 #3698).
 // `#5106`-clean: zero `innerHTML`, zero `.aw-ui[hidden]`, zero `!important`, `body:has(.aw-ui.aw-clean)`.
 import { PROTOCOL_VERSION } from '@arcward/core';
 import { obs } from '@arcward/obs';
@@ -17,6 +17,8 @@ import {
   GOLDEN_SPIRAL_DIVIDERS,
   GOLDEN_SPIRAL_PATH_D,
   GOLDEN_SPIRAL_VIEWBOX,
+  HORIZON_CROSSHAIR_LINES,
+  HORIZON_CROSSHAIR_RING_R,
   isSharedWorldPath,
   PHOTO_STUDIO_ASPECTS,
   PHOTO_STUDIO_EVENT,
@@ -464,6 +466,16 @@ function createSvgEl(doc: Document, tag: string, attrs: Record<string, string | 
   return el;
 }
 
+function setSvgVisibility(svg: Element, visible: boolean): void {
+  if (visible) {
+    svg.removeAttribute('hidden');
+    svg.removeAttribute('display');
+  } else {
+    svg.setAttribute('hidden', '');
+    svg.setAttribute('display', 'none');
+  }
+}
+
 function buildRuleOfThirdsSvg(doc: Document): Element {
   const svg = createSvgEl(doc, 'svg', {
     class: 'aw-ps-guide-svg',
@@ -485,7 +497,7 @@ function buildRuleOfThirdsSvg(doc: Document): Element {
       }),
     );
   }
-  svg.setAttribute('hidden', '');
+  setSvgVisibility(svg, false);
   return svg;
 }
 
@@ -519,7 +531,43 @@ function buildGoldenSpiralSvg(doc: Document): Element {
       'vector-effect': 'non-scaling-stroke',
     }),
   );
-  svg.setAttribute('hidden', '');
+  setSvgVisibility(svg, false);
+  return svg;
+}
+
+function buildHorizonCrosshairSvg(doc: Document): Element {
+  const svg = createSvgEl(doc, 'svg', {
+    class: 'aw-ps-guide-svg',
+    viewBox: '0 0 1000 1000',
+    preserveAspectRatio: 'xMidYMid meet',
+    'aria-hidden': 'true',
+    'data-guide-svg': 'horizon-crosshair',
+  });
+  for (const line of HORIZON_CROSSHAIR_LINES) {
+    svg.appendChild(
+      createSvgEl(doc, 'line', {
+        x1: line.x1,
+        y1: line.y1,
+        x2: line.x2,
+        y2: line.y2,
+        stroke: 'rgba(237, 246, 255, 0.62)',
+        'stroke-width': 1.8,
+        'vector-effect': 'non-scaling-stroke',
+      }),
+    );
+  }
+  svg.appendChild(
+    createSvgEl(doc, 'circle', {
+      cx: 500,
+      cy: 500,
+      r: HORIZON_CROSSHAIR_RING_R,
+      fill: 'none',
+      stroke: 'rgba(123, 224, 195, 0.82)',
+      'stroke-width': 2,
+      'vector-effect': 'non-scaling-stroke',
+    }),
+  );
+  setSvgVisibility(svg, false);
   return svg;
 }
 
@@ -552,6 +600,7 @@ interface StudioDom {
   readonly guideFrame: HTMLElement;
   readonly thirdsSvg: Element;
   readonly spiralSvg: Element;
+  readonly crosshairSvg: Element;
   readonly dock: HTMLElement;
   readonly trigger: HTMLButtonElement;
   readonly panel: HTMLElement;
@@ -601,8 +650,10 @@ function mountStudioDom(
     guideFrame.className = 'aw-ps-guide-frame';
     const thirdsSvg = buildRuleOfThirdsSvg(doc);
     const spiralSvg = buildGoldenSpiralSvg(doc);
+    const crosshairSvg = buildHorizonCrosshairSvg(doc);
     guideFrame.appendChild(thirdsSvg);
     guideFrame.appendChild(spiralSvg);
+    guideFrame.appendChild(crosshairSvg);
 
     stage.appendChild(barTop);
     stage.appendChild(barBottom);
@@ -734,12 +785,12 @@ function mountStudioDom(
     stampBtn.className = 'aw-ps-switch';
     stampBtn.dataset.action = 'toggle-stamp';
     stampBtn.setAttribute('role', 'switch');
-    stampBtn.setAttribute('aria-checked', 'true');
+    stampBtn.setAttribute('aria-checked', 'false');
     const stampText = doc.createElement('span');
-    stampText.textContent = 'Postcard Stamp';
+    stampText.textContent = 'Metadata Stamp';
     const stampBadge = doc.createElement('span');
     stampBadge.className = 'aw-ps-badge';
-    stampBadge.textContent = 'ON';
+    stampBadge.textContent = 'OFF';
     stampBtn.appendChild(stampText);
     stampBtn.appendChild(stampBadge);
     stampBtn.addEventListener('click', handlers.onToggleStamp);
@@ -802,6 +853,7 @@ function mountStudioDom(
       guideFrame,
       thirdsSvg,
       spiralSvg,
+      crosshairSvg,
       dock,
       trigger,
       panel,
@@ -840,7 +892,7 @@ export function attachPhotoStudio(
     guide: 'off',
     aspect: 'full',
     lighting: null,
-    stampEnabled: true,
+    stampEnabled: false,
     sharedWorld,
     status: `Ready · Press ${PHOTO_STUDIO_HOTKEY} to toggle studio.`,
   };
@@ -889,16 +941,9 @@ export function attachPhotoStudio(
       dom.guideFrame.style.height = `${crop.sh}px`;
     }
 
-    if (state.guide === 'thirds') {
-      dom.thirdsSvg.removeAttribute('hidden');
-      dom.spiralSvg.setAttribute('hidden', '');
-    } else if (state.guide === 'golden-spiral') {
-      dom.thirdsSvg.setAttribute('hidden', '');
-      dom.spiralSvg.removeAttribute('hidden');
-    } else {
-      dom.thirdsSvg.setAttribute('hidden', '');
-      dom.spiralSvg.setAttribute('hidden', '');
-    }
+    setSvgVisibility(dom.thirdsSvg, state.guide === 'thirds');
+    setSvgVisibility(dom.spiralSvg, state.guide === 'golden-spiral');
+    setSvgVisibility(dom.crosshairSvg, state.guide === 'horizon-crosshair');
   };
 
   const syncDom = (): void => {
@@ -1002,7 +1047,10 @@ export function attachPhotoStudio(
         update({ status: 'No active canvas frame available to capture.' });
         return null;
       }
-      const stamp = buildPostcardStamp(app, state.aspect);
+      const activePreset = state.lighting
+        ? PHOTO_STUDIO_LIGHTING_PRESETS.find((p) => p.id === state.lighting)
+        : undefined;
+      const stamp = buildPostcardStamp(app, state.aspect, activePreset?.dayFraction);
       const outCanvas = composeStudioPostcardCanvas({
         doc,
         source: frame.source,

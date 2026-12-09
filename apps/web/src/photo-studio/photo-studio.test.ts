@@ -1,4 +1,4 @@
-// Deterministic Node unit tests for `?flags=photo-studio` (Cinematic Photo Studio & Postcard Capture, #3305).
+// Deterministic Node unit tests for `?flags=photo-studio` (Photo Studio v2, #3698).
 import { ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import type { App } from '../app.ts';
@@ -11,8 +11,13 @@ import {
   computeLetterboxCrop,
   describeHabitatPreset,
   formatAltitudeLabel,
+  formatGeneratorLabel,
+  formatLocalSolarTime,
+  formatOneillGravityLabel,
   GOLDEN_SPIRAL_DIVIDERS,
   GOLDEN_SPIRAL_PATH_D,
+  HORIZON_CROSSHAIR_LINES,
+  HORIZON_CROSSHAIR_RING_R,
   isSharedWorldPath,
   PHOTO_STUDIO_ASPECTS,
   PHOTO_STUDIO_GUIDES,
@@ -21,12 +26,15 @@ import {
   shouldIgnorePhotoStudioHotkey,
 } from './model.ts';
 
-function makeFakeApp(opts: { ends?: 'open' | 'caps'; bands?: number; h?: number } = {}) {
+function makeFakeApp(
+  opts: { ends?: 'rim' | 'caps'; bands?: number; h?: number; generator?: string } = {},
+) {
   const { spec: baseSpec } = ringSpecFromName('amber-hollow', { ringClass: 'tuned' });
   const spec = {
     ...baseSpec,
     ...(opts.ends ? { ends: opts.ends } : {}),
     ...(opts.bands !== undefined ? { bands: opts.bands } : {}),
+    ...(opts.generator ? { generator: opts.generator } : {}),
   };
   const sent: unknown[] = [];
   const app = {
@@ -179,22 +187,30 @@ function makeStubDom(pathname = '/r/amber-hollow') {
   };
 }
 
-describe('photo-studio (?flags=photo-studio, #3305)', () => {
+describe('photo-studio v2 (?flags=photo-studio, #3698)', () => {
   it('stays strictly opt-in off bare `/` defaults and registers cleanly in allFlags()', () => {
     expect(SKELETON_DEFAULT_FLAGS).not.toContain(PHOTO_STUDIO_FLAG);
     expect(photoStudioFlag.name).toBe(PHOTO_STUDIO_FLAG);
     expect(allFlags().some((f) => f.name === PHOTO_STUDIO_FLAG)).toBe(true);
-    expect(PHOTO_STUDIO_GUIDES.map((g) => g.id)).toEqual(['off', 'thirds', 'golden-spiral']);
+    expect(PHOTO_STUDIO_GUIDES.map((g) => g.id)).toEqual([
+      'off',
+      'thirds',
+      'golden-spiral',
+      'horizon-crosshair',
+    ]);
     expect(PHOTO_STUDIO_ASPECTS.map((a) => a.id)).toEqual(['full', '16:9', '21:9', '1:1']);
     expect(PHOTO_STUDIO_LIGHTING_PRESETS.map((l) => l.id)).toEqual([
       'golden-dawn',
       'high-noon',
       'amber-dusk',
+      'twilight',
       'archlight-night',
     ]);
     expect(RULE_OF_THIRDS_LINES.length).toBe(4);
     expect(GOLDEN_SPIRAL_DIVIDERS.length).toBe(5);
     expect(GOLDEN_SPIRAL_PATH_D).toContain('A 1000 1000');
+    expect(HORIZON_CROSSHAIR_LINES.length).toBe(8);
+    expect(HORIZON_CROSSHAIR_RING_R).toBeGreaterThan(0);
   });
 
   it('computes exact letterbox & pillarbox crop frames across Full, 16:9, 21:9 Cinema & 1:1 Square', () => {
@@ -230,25 +246,46 @@ describe('photo-studio (?flags=photo-studio, #3305)', () => {
     expect(portrait.barTopPx + portrait.barBottomPx + portrait.sh).toBe(900);
   });
 
-  it('detects shared /w/ paths and formats Clean Postcard Stamp metadata for Ringworlds & O’Neill Cylinders', () => {
+  it('detects shared /w/ paths and formats Clean Postcard Stamp metadata with generator, O’Neill g(h) & local solar time', () => {
     expect(isSharedWorldPath('/r/amber-hollow')).toBe(false);
     expect(isSharedWorldPath('/w')).toBe(true);
     expect(isSharedWorldPath('/w/amber-hollow')).toBe(true);
     expect(formatAltitudeLabel(42.4)).toBe('42 m AGL');
     expect(formatAltitudeLabel(1650)).toBe('1.65 km AGL');
+    expect(formatGeneratorLabel('alpine-fjord-v1')).toBe('Alpine Fjord');
+    expect(formatGeneratorLabel('terraced-garden-v1')).toBe('Terraced Garden');
+    expect(formatLocalSolarTime(0.5)).toBe('12:00 LT');
+    expect(formatLocalSolarTime(0.75)).toBe('18:00 LT');
 
-    const { app: ringApp } = makeFakeApp({ ends: 'open', h: 85 });
-    const ringStamp = buildPostcardStamp(ringApp, '21:9');
-    expect(ringStamp).toEqual({
+    const { app: ringApp } = makeFakeApp({ ends: 'rim', h: 85, generator: 'alpine-fjord-v1' });
+    const ringStamp = buildPostcardStamp(ringApp, '21:9', 0.25);
+    expect(ringStamp).toMatchObject({
       worldName: 'Amber Hollow',
       habitatPreset: 'Open Ringworld',
+      generatorLabel: 'Alpine Fjord',
       altitudeLabel: '85 m AGL',
+      gravityLabel: null,
+      localTimeLabel: '06:00 LT',
+      captionLine: 'Open Ringworld · Alpine Fjord · 85 m AGL · 06:00 LT',
       filename: 'arcward-amber-hollow-21x9.png',
     });
 
-    const { app: bandedApp } = makeFakeApp({ ends: 'caps', bands: 6, h: 1200 });
+    const { app: bandedApp } = makeFakeApp({
+      ends: 'caps',
+      bands: 6,
+      h: 1200,
+      generator: 'terraced-garden-v1',
+    });
     expect(describeHabitatPreset(bandedApp.spec)).toBe("O'Neill Cylinder · 3+3 Windows");
-    expect(buildPostcardStamp(bandedApp, '1:1').altitudeLabel).toBe('1.20 km AGL');
+    const bandedStamp = buildPostcardStamp(bandedApp, '1:1', 0.785);
+    expect(bandedStamp.altitudeLabel).toBe('1.20 km AGL');
+    expect(bandedStamp.generatorLabel).toBe('Terraced Garden');
+    expect(bandedStamp.gravityLabel).toBe(formatOneillGravityLabel(bandedApp.spec, 1200));
+    expect(bandedStamp.gravityLabel).toMatch(/^\d+\.\d{2} g$/);
+    expect(bandedStamp.localTimeLabel).toBe('18:50 LT');
+    expect(bandedStamp.captionLine).toContain('Terraced Garden');
+    expect(bandedStamp.captionLine).toContain('1.20 km AGL');
+    expect(bandedStamp.captionLine).toContain('18:50 LT');
 
     const { app: contApp } = makeFakeApp({ ends: 'caps', bands: 1 });
     expect(describeHabitatPreset(contApp.spec)).toBe("O'Neill Cylinder · Continuous");
@@ -264,6 +301,22 @@ describe('photo-studio (?flags=photo-studio, #3305)', () => {
 
     expect(ctrl.state.open).toBe(false);
     expect(ctrl.state.sharedWorld).toBe(false);
+    expect(ctrl.state.stampEnabled).toBe(false);
+
+    // Horizon Crosshair guide toggles explicit hidden + display="none" SVG hygiene cleanly.
+    ctrl.setOpen(true);
+    ctrl.setGuide('horizon-crosshair');
+    const crosshairSvg = dom.createdNodes.find(
+      (n) => n.tag === 'svg' && n.attrs['data-guide-svg'] === 'horizon-crosshair',
+    );
+    const thirdsSvg = dom.createdNodes.find(
+      (n) => n.tag === 'svg' && n.attrs['data-guide-svg'] === 'thirds',
+    );
+    expect(crosshairSvg?.hidden).toBe(false);
+    expect(crosshairSvg?.attrs.display).toBeUndefined();
+    expect(thirdsSvg?.hidden).toBe(true);
+    expect(thirdsSvg?.attrs.display).toBe('none');
+    ctrl.setOpen(false);
 
     // Keydown listener is registered in capture phase.
     const keydownMap = dom.winListeners.get('keydown');
@@ -288,11 +341,13 @@ describe('photo-studio (?flags=photo-studio, #3305)', () => {
     expect(ctrl.state.open).toBe(false);
     expect(dom.triggerFocused).toBe(true);
 
-    // Solo /r/ lighting sends setTime to sim cleanly.
+    // Solo /r/ lighting sends setTime to sim cleanly (incl. new Twilight preset).
     expect(ctrl.setLighting('golden-dawn')).toBe(true);
     expect(ctrl.state.lighting).toBe('golden-dawn');
-    expect(sent.length).toBe(1);
-    expect((sent[0] as { type: string }).type).toBe('setTime');
+    expect(ctrl.setLighting('twilight')).toBe(true);
+    expect(ctrl.state.lighting).toBe('twilight');
+    expect(sent.length).toBe(2);
+    expect((sent[1] as { type: string }).type).toBe('setTime');
 
     // Hotkey guard edge cases.
     const mkKey = (over: Record<string, unknown> = {}): KeyboardEvent =>

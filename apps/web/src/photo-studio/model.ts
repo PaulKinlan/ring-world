@@ -1,16 +1,22 @@
 // Pure composition geometry, lighting presets, aspect-ratio letterbox math, postcard Canvas2D
-// composer, and collision-free `Alt+Shift+9` hotkey guards for `?flags=photo-studio` (#3305).
+// composer, and collision-free `Alt+Shift+9` hotkey guards for `?flags=photo-studio` (v2, #3698).
 import type { RingSpec } from '@arcward/core';
 import type { App } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
+import { tAt } from '../world.ts';
 
 export const PHOTO_STUDIO_FLAG = 'photo-studio';
 export const PHOTO_STUDIO_HOTKEY = 'Alt+Shift+9';
 export const PHOTO_STUDIO_EVENT = 'arcward:photo-studio';
 
-export type PhotoStudioGuide = 'off' | 'thirds' | 'golden-spiral';
+export type PhotoStudioGuide = 'off' | 'thirds' | 'golden-spiral' | 'horizon-crosshair';
 export type PhotoStudioAspect = 'full' | '16:9' | '21:9' | '1:1';
-export type PhotoStudioLightingId = 'golden-dawn' | 'high-noon' | 'amber-dusk' | 'archlight-night';
+export type PhotoStudioLightingId =
+  | 'golden-dawn'
+  | 'high-noon'
+  | 'amber-dusk'
+  | 'twilight'
+  | 'archlight-night';
 
 export interface PhotoStudioLightingPreset {
   readonly id: PhotoStudioLightingId;
@@ -47,6 +53,7 @@ export const PHOTO_STUDIO_GUIDES: readonly PhotoStudioGuideOption[] = [
   { id: 'off', label: 'Off' },
   { id: 'thirds', label: 'Rule of Thirds' },
   { id: 'golden-spiral', label: 'Golden Spiral' },
+  { id: 'horizon-crosshair', label: 'Horizon Crosshair' },
 ];
 
 export const PHOTO_STUDIO_ASPECTS: readonly PhotoStudioAspectOption[] = [
@@ -59,26 +66,32 @@ export const PHOTO_STUDIO_ASPECTS: readonly PhotoStudioAspectOption[] = [
 export const PHOTO_STUDIO_LIGHTING_PRESETS: readonly PhotoStudioLightingPreset[] = [
   {
     id: 'golden-dawn',
-    label: 'Golden Dawn',
-    summary: 'Low warm sunrise across valleys and rimwalls',
+    label: 'Dawn',
+    summary: 'Low warm sunrise across valleys, valley mist and rimwalls',
     dayFraction: 0.255,
   },
   {
     id: 'high-noon',
     label: 'High Noon',
-    summary: 'Crisp zenith sun revealing coastal bathymetry',
+    summary: 'Crisp zenith sun revealing coastal bathymetry and O’Neill sunbeams',
     dayFraction: 0.5,
   },
   {
     id: 'amber-dusk',
-    label: 'Amber Dusk',
-    summary: 'Long twilight shadows and glowing horizon haze',
+    label: 'Golden Hour',
+    summary: 'Long golden-hour shadows, sun-shafts and warm horizon haze',
     dayFraction: 0.745,
   },
   {
+    id: 'twilight',
+    label: 'Twilight',
+    summary: 'Deep blue-hour Belt of Venus, noctilucent clouds and shoreline lights',
+    dayFraction: 0.785,
+  },
+  {
     id: 'archlight-night',
-    label: 'Archlight Night',
-    summary: 'Starfield canopy illuminated by the overhead arch',
+    label: 'Archlight',
+    summary: 'Starfield canopy illuminated by the overhead arch and bioluminescent shores',
     dayFraction: 0.02,
   },
 ];
@@ -115,6 +128,29 @@ export const GOLDEN_SPIRAL_DIVIDERS: readonly {
 /** Continuous quarter-arc logarithmic-approximating Fibonacci spiral across `0 0 1618 1000`. */
 export const GOLDEN_SPIRAL_PATH_D =
   'M 0 1000 A 1000 1000 0 0 1 1000 0 A 618 618 0 0 1 1618 618 A 382 382 0 0 1 1236 1000 A 236 236 0 0 1 1000 764 A 146 146 0 0 1 1146 618 A 90 90 0 0 1 1236 708';
+
+/** Horizon Crosshair guide geometry inside a `0..1000` normalized SVG viewBox (center reticle + horizon & zenith axes). */
+export const HORIZON_CROSSHAIR_RING_R = 72;
+
+export const HORIZON_CROSSHAIR_LINES: readonly {
+  readonly x1: number;
+  readonly y1: number;
+  readonly x2: number;
+  readonly y2: number;
+}[] = [
+  // Left & right horizon level arms (leaving open gap around center reticle)
+  { x1: 60, y1: 500, x2: 416, y2: 500 },
+  { x1: 584, y1: 500, x2: 940, y2: 500 },
+  // Upper & lower zenith/nadir plumb arms
+  { x1: 500, y1: 80, x2: 500, y2: 416 },
+  { x1: 500, y1: 584, x2: 500, y2: 920 },
+  // Horizon quarter ticks for aligning Ringworld arch or O'Neill window ribs
+  { x1: 250, y1: 482, x2: 250, y2: 518 },
+  { x1: 750, y1: 482, x2: 750, y2: 518 },
+  // Fine center crosshair ticks
+  { x1: 478, y1: 500, x2: 522, y2: 500 },
+  { x1: 500, y1: 478, x2: 500, y2: 522 },
+];
 
 export interface LetterboxCrop {
   readonly sx: number;
@@ -217,8 +253,60 @@ export function computeLetterboxCrop(
 export interface PostcardStampMeta {
   readonly worldName: string;
   readonly habitatPreset: string;
+  readonly generatorLabel: string;
   readonly altitudeLabel: string;
+  readonly gravityLabel: string | null;
+  readonly localTimeLabel: string;
+  readonly captionLine: string;
   readonly filename: string;
+}
+
+const KNOWN_GENERATOR_LABELS: Record<string, string> = {
+  'ring-v1': 'Ring Continents',
+  'archipelago-v1': 'Archipelago',
+  'canyon-rift-v1': 'Canyon Rift',
+  'alpine-fjord-v1': 'Alpine Fjord',
+  'terraced-garden-v1': 'Terraced Garden',
+  'volcanic-caldera-v1': 'Volcanic Caldera',
+  'coral-atoll-v1': 'Coral Atoll',
+  'oneill-valley-v1': "O'Neill Valley",
+  'rama-sea-v1': 'Rama Sea',
+};
+
+export function formatGeneratorLabel(raw: string | undefined): string {
+  const clean = (raw ?? '').trim().toLowerCase();
+  if (!clean) return 'Ring Continents';
+  if (KNOWN_GENERATOR_LABELS[clean]) return KNOWN_GENERATOR_LABELS[clean];
+  return clean
+    .replace(/-v\d+$/, '')
+    .split(/[-_\s]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(' ');
+}
+
+/** Computes effective O'Neill spin gravity `g(h) = g_surface * max(0, 1 - h / R)` on closed cylinders. */
+export function formatOneillGravityLabel(
+  spec: RingSpec | undefined,
+  altitudeM: number,
+): string | null {
+  if (spec?.ends !== 'caps') return null;
+  const radiusM = Number.isFinite(spec.radiusM) && spec.radiusM > 0 ? spec.radiusM : 0;
+  if (radiusM <= 0) return null;
+  const gSurface = Number.isFinite(spec.gravityG) && spec.gravityG > 0 ? spec.gravityG : 1;
+  const clampedH = Number.isFinite(altitudeM) ? Math.max(0, altitudeM) : 0;
+  const gEff = gSurface * Math.max(0, 1 - clampedH / radiusM);
+  return `${gEff.toFixed(2)} g`;
+}
+
+/** Formats local solar day fraction `t ∈ [0, 1)` (`0.50` = `12:00` local noon) as `HH:MM`. */
+export function formatLocalSolarTime(dayFraction: number | undefined): string {
+  const raw = typeof dayFraction === 'number' && Number.isFinite(dayFraction) ? dayFraction : 0.5;
+  const wrapped = ((raw % 1) + 1) % 1;
+  const totalMinutes = Math.floor(wrapped * 24 * 60 + 0.5) % (24 * 60);
+  const hh = String(Math.floor(totalMinutes / 60)).padStart(2, '0');
+  const mm = String(totalMinutes % 60).padStart(2, '0');
+  return `${hh}:${mm} LT`;
 }
 
 function formatWorldName(raw: string | undefined): string {
@@ -259,28 +347,52 @@ export function formatAltitudeLabel(altitudeM: number | undefined): string {
   return `${rounded} m AGL`;
 }
 
-/** Extracts clean postcard stamp metadata from the live `App` pose & active `RingSpec`. */
+/** Extracts clean postcard stamp metadata from the live `App` pose, generator, O'Neill `g(h)` & local solar time. */
 export function buildPostcardStamp(
   app: App | undefined,
   aspect: PhotoStudioAspect,
+  fallbackDayFraction?: number,
 ): PostcardStampMeta {
   const worldName = formatWorldName(app?.address?.ring);
   const habitatPreset = describeHabitatPreset(app?.spec);
+  const generatorLabel = formatGeneratorLabel(app?.spec?.generator ?? app?.address?.gen);
   let altitudeM = 0;
+  let dayFraction: number | undefined = fallbackDayFraction;
   try {
     const live = app?.readLiveView?.();
     const cur = app?.readCurrentView?.();
-    const h = live?.pos?.h ?? cur?.pos?.h;
-    if (typeof h === 'number' && Number.isFinite(h)) {
-      altitudeM = h;
+    const pos = live?.pos ?? cur?.pos;
+    if (typeof pos?.h === 'number' && Number.isFinite(pos.h)) {
+      altitudeM = pos.h;
+    }
+    if (app?.spec && pos && typeof cur?.timeS === 'number' && Number.isFinite(cur.timeS)) {
+      if (fallbackDayFraction === undefined || cur.timeS !== 0) {
+        const computed = tAt(app.spec, pos, cur.timeS);
+        if (Number.isFinite(computed)) {
+          dayFraction = computed;
+        }
+      }
     }
   } catch {
     // Fall back safely when view reader is unavailable.
   }
   const altitudeLabel = formatAltitudeLabel(altitudeM);
+  const gravityLabel = formatOneillGravityLabel(app?.spec, altitudeM);
+  const localTimeLabel = formatLocalSolarTime(dayFraction);
+  const altAndG = gravityLabel ? `${altitudeLabel} · ${gravityLabel}` : altitudeLabel;
+  const captionLine = `${habitatPreset} · ${generatorLabel} · ${altAndG} · ${localTimeLabel}`;
   const aspectSlug = PHOTO_STUDIO_ASPECTS.find((a) => a.id === aspect)?.slug ?? 'full';
   const filename = `arcward-${slugify(worldName)}-${aspectSlug}.png`;
-  return { worldName, habitatPreset, altitudeLabel, filename };
+  return {
+    worldName,
+    habitatPreset,
+    generatorLabel,
+    altitudeLabel,
+    gravityLabel,
+    localTimeLabel,
+    captionLine,
+    filename,
+  };
 }
 
 export interface ComposeStudioPostcardInput {
@@ -318,7 +430,8 @@ export function composeStudioPostcardCanvas(input: ComposeStudioPostcardInput): 
     const gap = Math.round(4 * scale);
 
     const titleText = input.stamp.worldName;
-    const subText = `${input.stamp.habitatPreset} · ${input.stamp.altitudeLabel}`;
+    const subText =
+      input.stamp.captionLine || `${input.stamp.habitatPreset} · ${input.stamp.altitudeLabel}`;
 
     ctx.save();
     ctx.font = `600 ${titlePx}px system-ui, -apple-system, sans-serif`;
