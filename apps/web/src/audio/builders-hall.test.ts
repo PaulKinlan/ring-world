@@ -1,0 +1,198 @@
+import type { ModelSite, RingPos, TileKey } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
+import { ringSpecFromName } from '@arcward/ringspec';
+import {
+  type CaveEntrance,
+  modelSitesFor,
+  ringContext,
+  stationsNear,
+  type TransitStation,
+} from '@arcward/worldgen';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  type BuildersHallQueries,
+  computeBuildersHallResonance,
+  createBuildersHallCache,
+  createWorldgenBuildersHallQueries,
+} from './builders-hall.ts';
+
+function fakeStation(kind: TransitStation['kind'], pos: RingPos): TransitStation {
+  return {
+    id: `st-${kind}`,
+    kind,
+    nameSeed: 1,
+    surfacePos: pos,
+    vaultPos: { ...pos, h: pos.h - 28 },
+    accessibleFromSurface: kind !== 'buried-undercroft',
+    lineIds: [0],
+  };
+}
+
+describe('builders-hall acoustic proximity probe (#1750)', () => {
+  it('computes smooth metallic resonance near ruins, buried undercrofts, and starwell vaults, and stays 0 in vacuum', () => {
+    const spec = ringSpecFromName('amber-hollow', { ringClass: 'small' }).spec;
+    const ruinSite: ModelSite = {
+      modelKind: 'ruin',
+      pos: { ts0: 0, s: 40, u: 0, h: 10 },
+      yawRad: 0,
+      scale: 1,
+      seed: 11,
+    };
+    const propSite: ModelSite = {
+      modelKind: 'prop',
+      pos: { ts0: 0, s: 120, u: 0, h: 10 },
+      yawRad: 0,
+      scale: 1,
+      seed: 12,
+    };
+    const vaultStation = fakeStation('buried-undercroft', { ts0: 0, s: 500, u: 0, h: 10 });
+    const starwellEntrance: CaveEntrance = {
+      id: 7,
+      kind: 'starwell',
+      theme: 'undercroft',
+      pos: { ts0: 0, s: 900, u: 0, h: 10 },
+      radiusM: 16,
+      topHM: 10,
+      bottomHM: -30,
+      depthM: 40,
+    };
+
+    const tileCalls: TileKey[] = [];
+    const queries: BuildersHallQueries = {
+      modelSitesFor: (key) => {
+        tileCalls.push(key);
+        return key.ts === 0 && key.tu === 0 ? [ruinSite, propSite] : [];
+      },
+      stationsNear: (pos) => (Math.abs(pos.s - 500) < 200 ? [vaultStation] : []),
+      caveEntrancesNear: (pos) => (Math.abs(pos.s - 900) < 180 ? [starwellEntrance] : []),
+      sampleCave: (pos, groundH, out) => {
+        if (Math.abs(pos.s - 1200) < 15 && groundH - pos.h > 5) {
+          out.carveM = 4;
+          out.kind = 'undercroft';
+          out.theme = 'undercroft';
+          out.skylightFactor = 0.05;
+          return true;
+        }
+        return false;
+      },
+    };
+    const cache = createBuildersHallCache();
+
+    // Near ruin site -> high metallic hall resonance (>= 0.7), cached across stationary 10 Hz polls.
+    const rAtRuin = computeBuildersHallResonance({
+      spec,
+      pos: { ts0: 0, s: 44, u: 0, h: 10 },
+      queries,
+      cache,
+    });
+    expect(rAtRuin).toBeGreaterThan(0.75);
+    const callsAfterFirst = tileCalls.length;
+    const rRepeat = computeBuildersHallResonance({
+      spec,
+      pos: { ts0: 0, s: 44, u: 0, h: 10 },
+      queries,
+      cache,
+    });
+    expect(rRepeat).toBeCloseTo(rAtRuin, 6);
+    expect(tileCalls.length).toBe(callsAfterFirst);
+
+    // Near prop-only site -> props do not trigger Builders' Hall resonance.
+    expect(
+      computeBuildersHallResonance({
+        spec,
+        pos: { ts0: 0, s: 120, u: 0, h: 10 },
+        queries,
+        cache,
+      }),
+    ).toBe(0);
+
+    // Inside buried-undercroft transit vault -> maximum hall resonance (~1.0).
+    expect(
+      computeBuildersHallResonance({
+        spec,
+        pos: { ts0: 0, s: 500, u: 0, h: -18 },
+        queries,
+        cache,
+      }),
+    ).toBeCloseTo(1, 3);
+
+    // Inside subterranean undercroft cave chamber -> strong resonance.
+    expect(
+      computeBuildersHallResonance({
+        spec,
+        pos: { ts0: 0, s: 1200, u: 0, h: -10 },
+        groundH: 10,
+        queries,
+        cache,
+      }),
+    ).toBeGreaterThan(0.85);
+
+    // Near starwell shaft -> smooth resonance.
+    expect(
+      computeBuildersHallResonance({
+        spec,
+        pos: { ts0: 0, s: 905, u: 0, h: 10 },
+        queries,
+        cache,
+      }),
+    ).toBeGreaterThan(0.65);
+
+    // Strict 0 in vacuum (`density === 0` or `h >= airThicknessM`) even inside a hall.
+    expect(
+      computeBuildersHallResonance({
+        spec,
+        pos: { ts0: 0, s: 44, u: 0, h: 10 },
+        airDensity: 0,
+        queries,
+        cache,
+      }),
+    ).toBe(0);
+    expect(
+      computeBuildersHallResonance({
+        spec,
+        pos: { ts0: 0, s: 44, u: 0, h: 35_000 },
+        airThicknessM: 30_000,
+        queries,
+        cache,
+      }),
+    ).toBe(0);
+  });
+
+  it('wraps real @arcward/worldgen services cleanly and clears cache on ring swap within Rule-9 budget', async () => {
+    const specA = { ...ringSpecFromName('amber-hollow').spec, condition: 'wrecked' as const };
+    const specB = ringSpecFromName('pale-ash').spec;
+    const spyModelSites = vi.fn(modelSitesFor);
+    const spyStations = vi.fn(stationsNear);
+    const queriesA = createWorldgenBuildersHallQueries(
+      { ringContext, modelSitesFor: spyModelSites, stationsNear: spyStations },
+      specA,
+    );
+    const cache = createBuildersHallCache();
+    const pos = { ts0: 0, s: 10, u: 0, h: 12 };
+
+    // Real budget <= 0.10 ms per 10 Hz poll (cached); Rule-9 10x ceiling = 1.0 ms.
+    computeBuildersHallResonance({ spec: specA, pos, queries: queriesA, cache });
+    const measured = await measureBudget(
+      () => {
+        for (let i = 0; i < 100; i++) {
+          computeBuildersHallResonance({ spec: specA, pos, queries: queriesA, cache });
+        }
+      },
+      { rounds: 4, warmups: 1, pauseMs: 10 },
+    );
+    const perCallMs = measured.normalisedMs / 100;
+    console.info(
+      `[web-builders-hall] computeBuildersHallResonance cached: ${perCallMs.toFixed(4)} ms/call (raw=${(measured.ms / 100).toFixed(4)} ms, factor=${measured.runnerFactor.toFixed(2)})`,
+    );
+    expect(perCallMs).toBeLessThan(1.0);
+
+    // Switching RingSpec invalidates cached tile/station scan cleanly.
+    const queriesB = createWorldgenBuildersHallQueries(
+      { ringContext, modelSitesFor: spyModelSites, stationsNear: spyStations },
+      specB,
+    );
+    const beforeSwapCalls = spyModelSites.mock.calls.length;
+    computeBuildersHallResonance({ spec: specB, pos, queries: queriesB, cache });
+    expect(spyModelSites.mock.calls.length).toBeGreaterThan(beforeSwapCalls);
+  });
+});
