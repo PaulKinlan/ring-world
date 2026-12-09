@@ -74,6 +74,7 @@ export interface AutonomousExpeditionOptions {
   readonly ends?: 'rim' | 'caps';
   readonly bands?: number;
   readonly generator?: string;
+  readonly avoidWindowStrips?: boolean;
   readonly leaveBeacon?: boolean;
   readonly renderCard?: boolean;
   readonly cardView?: 'horizon' | 'topdown';
@@ -418,6 +419,7 @@ export async function runAutonomousExpedition(
         distM: Math.min(10_000, stepDistM * stepsCount),
       },
       steps: Math.max(4, Math.min(24, stepsCount * 2)),
+      ...(opts.avoidWindowStrips ? { avoidWindowStrips: true } : {}),
       ...habitatArgs,
     });
     plannedRoute = routeRes.structuredContent.route ?? null;
@@ -783,8 +785,11 @@ export function formatExpeditionJournal(journal: ExpeditionJournal, format: Outp
   if (journal.plannedRoute) {
     const r = journal.plannedRoute;
     const warnCount = Array.isArray(r.warnings) ? r.warnings.length : 0;
+    const detourSuffix = r.reroutedAroundWindowStrip
+      ? ` detoured=${String(r.detouredWaypointCount ?? 0)} window waypoints`
+      : '';
     lines.push(
-      `Route plan: dist=${String(r.totalDistanceM ?? '?')}m mode=${String(r.recommendedMode ?? '?')} warnings=${warnCount}`,
+      `Route plan: dist=${String(r.totalDistanceM ?? '?')}m mode=${String(r.recommendedMode ?? '?')} warnings=${warnCount}${detourSuffix}`,
     );
   }
   for (const s of journal.steps) {

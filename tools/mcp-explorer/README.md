@@ -16,9 +16,30 @@ JSON output for external AI agents and automation scripts:
 node tools/mcp-explorer/src/cli.ts compare-generators --url https://arcward.app/mcp --json
 ```
 
-### 2. Run an autonomous multi-step expedition journal
+### 2. Inspect Ringworld / O'Neill astrophysics (`habitat-profile`)
 
-Explore an O'Neill Island Three banded cylinder (`3+3` land/window strips) and print a Markdown Expedition Journal with elevation profile, biomes visited, landmarks reached, and an ASCII topographic mini-map:
+```bash
+node tools/mcp-explorer/src/cli.ts habitat-profile \
+  --url https://arcward.app/mcp \
+  --ring island-three-banded \
+  --ends caps \
+  --bands 6
+```
+
+### 3. Preview any pluggable world generator (`preview-generator`)
+
+```bash
+node tools/mcp-explorer/src/cli.ts preview-generator \
+  --url https://arcward.app/mcp \
+  --generator oneill-banded-v1 \
+  --seed island-three-demo \
+  --ends caps \
+  --bands 6
+```
+
+### 4. Run an autonomous multi-step expedition journal
+
+Explore an O'Neill Island Three banded cylinder (`3+3` land/window strips) with Option B ground-safe window-strip detouring (`--avoid-windows`) and print a Markdown Expedition Journal with elevation profile, biomes visited, landmarks reached, and an ASCII topographic mini-map:
 
 ```bash
 node tools/mcp-explorer/src/cli.ts explore \
@@ -26,6 +47,7 @@ node tools/mcp-explorer/src/cli.ts explore \
   --ring island-three-banded \
   --agent scout-1 \
   --steps 5 \
+  --avoid-windows \
   --format md
 ```
 
