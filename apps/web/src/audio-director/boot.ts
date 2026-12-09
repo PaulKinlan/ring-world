@@ -738,21 +738,45 @@ export function attachAudioDirector(
     }
     if (m.pos && Number.isFinite(m.pos.h)) {
       lastHeightM = m.pos.h;
-      const nextAgl = Math.max(0, m.pos.h - lastGroundH);
+      const now = nowMs();
+      const simMode: 'walk' | 'fly' = m.mode === 'fly' ? 'fly' : 'walk';
+
+      const refreshGroundH = (): void => {
+        if (simMode === 'fly' || !worldgenMod || !app.spec) return;
+        if (cachedSpec !== app.spec) {
+          cachedSpec = app.spec;
+          try {
+            cachedWorldCtx = worldgenMod.ringContext(app.spec);
+          } catch {
+            cachedWorldCtx = null;
+          }
+        }
+        if (cachedWorldCtx) {
+          try {
+            const h = worldgenMod.heightAt(cachedWorldCtx, m.pos.ts0, m.pos.s, m.pos.u);
+            if (Number.isFinite(h)) lastGroundH = h;
+          } catch {
+            // Keep previous groundH on height query error.
+          }
+        }
+      };
+
+      const computeAgl = () => Math.max(0, m.pos.h - lastGroundH);
+      let nextAgl = computeAgl();
       if (Math.abs(nextAgl - lastAglM) >= 2) {
         lastAglM = nextAgl;
         syncHabitatParams();
       }
 
       // 120 Hz-safe (>= 15 ms window) traversal velocity, surface & stride/impact cadence sync.
-      const now = nowMs();
-      const simMode: 'walk' | 'fly' = m.mode === 'fly' ? 'fly' : 'walk';
-      const grounded = simMode !== 'fly' && nextAgl <= 1.8;
-      const surface = resolveTraversalSurfaceForPose(app.spec, m.pos, lastGroundH, nextAgl);
-
+      // EYE_HEIGHT_M is 1.65 m; 2.15 m allows +0.50 m of slope/step jitter while staying below jump apex.
       if (prevViewPos !== null && prevViewTimeMs !== null) {
         const dtS = (now - prevViewTimeMs) / 1000;
         if (dtS >= 0.015 && dtS <= 2.0) {
+          refreshGroundH();
+          nextAgl = computeAgl();
+          const grounded = simMode !== 'fly' && nextAgl <= 2.15;
+          const surface = resolveTraversalSurfaceForPose(app.spec, m.pos, lastGroundH, nextAgl);
           const circ = app.spec?.circumferenceM ?? 0;
           const ds =
             circ > 0
@@ -813,6 +837,10 @@ export function attachAudioDirector(
           prevViewTimeMs = now;
         }
       } else {
+        refreshGroundH();
+        nextAgl = computeAgl();
+        const grounded = simMode !== 'fly' && nextAgl <= 2.15;
+        const surface = resolveTraversalSurfaceForPose(app.spec, m.pos, lastGroundH, nextAgl);
         traversalGrounded = grounded;
         traversalSurface = surface;
         traversalMode = classifyTraversalMode(simMode, grounded, 0, 0);

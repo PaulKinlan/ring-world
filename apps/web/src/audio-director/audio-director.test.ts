@@ -835,6 +835,53 @@ describe('apps/web/src/audio-director', () => {
     expect(fallbackCtrl.traversal).toBeNull();
     expect(fallbackCtrl.getStatus().traversal.active).toBe(false);
     fallbackCtrl.stop();
+
+    // 8. Uphill walking on a 10° slope with EYE_HEIGHT_M = 1.65 m stays grounded cleanly without 500 ms polling.
+    const uphillCadence: TraversalCadenceInput[] = [];
+    let uphillNow = 5_000;
+    const uphillCtrl = attachAudioDirector(harness.app, {
+      director,
+      win: winTarget as unknown as Window & Record<string, unknown>,
+      doc: docTarget as unknown as Document,
+      storage: null,
+      nowMs: () => uphillNow,
+      pollMs: 0,
+      lightMod: null,
+      worldgenMod: {
+        ringContext: () => ({}) as unknown as import('@arcward/worldgen').RingContext,
+        heightAt: (_ctx, _ts0, s) => 10 + 0.2 * s,
+      },
+      startHabitat: null,
+      startTraversal: () => ({
+        ready: Promise.resolve(),
+        params: emptyTraversalAudioParams(),
+        setParams() {},
+        trigger() {},
+        advanceCadence(input) {
+          uphillCadence.push(input);
+          return null;
+        },
+        reset() {},
+        stats: async () => ({ blocks: 0, activeVoices: 0, aeroEnvelope: 0, peakAbs: 0 }),
+        stop() {},
+      }),
+    });
+    uphillCtrl.unlock();
+    for (let step = 0; step <= 6; step++) {
+      const sPos = step * 1.5; // Climbs +1.8 m total across 6 steps (> old 1.8 m stale margin!)
+      const groundAtS = 10 + 0.2 * sPos;
+      if (step > 0) uphillNow += 150;
+      harness.emitSim('view', {
+        type: 'view',
+        pos: { ts0: 0, s: sPos, u: 0, h: groundAtS + 1.65 },
+        look: [0, 0],
+        mode: 'walk',
+        timeS: 10 + step * 0.15,
+      });
+    }
+    expect(uphillCadence.length).toBe(6);
+    expect(uphillCadence.every((c) => c.grounded)).toBe(true);
+    uphillCtrl.stop();
     director.dispose();
   });
 });
