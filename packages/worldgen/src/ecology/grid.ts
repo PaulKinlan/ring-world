@@ -185,7 +185,12 @@ function fillColDynSuit(
         const delta = dBase - dNow;
         if (delta !== 0) {
           const mag = delta < 0 ? -delta : delta;
-          const shift = (Math.imul(mag, invTol[sp] as number) >>> 0) >>> 1;
+          const tol = invTol[sp] as number;
+          // Saturate cleanly before Math.imul wraps uint32 modulo 2^32 for huge finite temp deltas.
+          const shift =
+            mag >= 131_072 || mag * tol >= 131_072
+              ? ECOLOGY_Q_MAX
+              : (Math.imul(mag, tol) >>> 0) >>> 1;
           suit = delta > 0 ? suit + shift : suit - shift;
         }
       }

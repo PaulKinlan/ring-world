@@ -96,6 +96,7 @@ export function networkSink(opts: NetworkSinkOptions): NetworkSink {
    */
   let inFlight: Promise<void> | undefined;
   let draining = false;
+  let closed = false;
 
   function post(body: string): Promise<void> {
     let req: Promise<Response>;
@@ -162,7 +163,7 @@ export function networkSink(opts: NetworkSinkOptions): NetworkSink {
   }
 
   function pump(): void {
-    if (inFlight || !draining) return;
+    if (closed || inFlight || !draining) return;
     if (now() < backoffUntil) {
       draining = false;
       return;
@@ -236,6 +237,7 @@ export function networkSink(opts: NetworkSinkOptions): NetworkSink {
       while (inFlight) await inFlight;
     },
     write(records, ctx) {
+      if (closed) return;
       let g = groups[groups.length - 1];
       if (!g || g.ctx !== ctx) {
         g = { ctx, records: [], nonErrors: 0 };
@@ -254,9 +256,12 @@ export function networkSink(opts: NetworkSinkOptions): NetworkSink {
       }
     },
     flush(final) {
+      if (closed) return;
       send(final);
     },
     close() {
+      if (closed) return;
+      closed = true;
       send(true);
     },
   };

@@ -174,11 +174,19 @@ export function buildFoodWeb(tree: TreeOfLife, opts: { maxSpecies?: number } = {
   for (let slot = 0; slot < chosen.length; slot++) {
     const { sp, idx } = chosen[slot] as { sp: Species; idx: number };
     const base = roleDefaults(sp.role, sp.habitat);
-    const rugged = clamp(sp.climateAffinity.ruggedness, 0, 1);
-    const optimalTempC =
-      Math.round((-5 + clamp(sp.climateAffinity.temperature, 0, 1) * 38) * 10) / 10;
+    const rawTemp = Number.isFinite(sp.climateAffinity.temperature)
+      ? sp.climateAffinity.temperature
+      : 0.5;
+    const rawMoist = Number.isFinite(sp.climateAffinity.moisture)
+      ? sp.climateAffinity.moisture
+      : 0.5;
+    const rawRug = Number.isFinite(sp.climateAffinity.ruggedness)
+      ? sp.climateAffinity.ruggedness
+      : 0.3;
+    const rugged = clamp(rawRug, 0, 1);
+    const optimalTempC = Math.round((-5 + clamp(rawTemp, 0, 1) * 38) * 10) / 10;
     const tempToleranceC = Math.round((12 + rugged * 10) * 10) / 10;
-    const optimalWetnessQ16 = toQ16(clamp(sp.climateAffinity.moisture, 0.05, 0.98));
+    const optimalWetnessQ16 = toQ16(clamp(rawMoist, 0.05, 0.98));
 
     species.push({
       speciesIndex: idx,

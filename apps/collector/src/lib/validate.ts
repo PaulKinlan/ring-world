@@ -11,6 +11,8 @@ export const MAX_RECORDS = 2000;
 export const MAX_ANALYTICS_RECORDS = 250;
 const MAX_NAME = 128;
 const MAX_CTX = 256;
+const MAX_REPORT_URL = 4096;
+const MAX_REPORT_UA = 1024;
 
 export type Check<T> = { ok: true; value: T } | { ok: false; error: string };
 
@@ -24,6 +26,9 @@ function str(v: unknown, max: number): v is string {
 }
 function num(v: unknown): v is number {
   return typeof v === 'number' && Number.isFinite(v);
+}
+function nonNegNum(v: unknown): v is number {
+  return num(v) && v >= 0;
 }
 
 /** Checks that `data` is an `ObsBatch` (core `obs.ts`) within the collector's limits. */
@@ -55,11 +60,13 @@ function checkRecord(r: unknown): string | null {
   switch (r.k) {
     case 'span':
       if (!str(r.n, MAX_NAME)) return 'n invalid';
-      return num(r.t0) && num(r.d) ? null : 't0 or d invalid';
+      return num(r.t0) && nonNegNum(r.d) ? null : 't0 or d invalid';
     case 'hist':
       if (!str(r.n, MAX_NAME)) return 'n invalid';
-      for (const f of ['t', 'count', 'p50', 'p95', 'p99', 'max'] as const) {
-        if (!num(r[f])) return `${f} invalid`;
+      if (!num(r.t)) return 't invalid';
+      if (!nonNegNum(r.count) || !Number.isInteger(r.count)) return 'count invalid';
+      for (const f of ['p50', 'p95', 'p99', 'max'] as const) {
+        if (!nonNegNum(r[f])) return `${f} invalid`;
       }
       return null;
     case 'count':
@@ -97,7 +104,13 @@ export function checkReports(data: unknown): Check<BrowserReport[]> {
     const r = data[i] as unknown;
     if (!isObj(r)) return { ok: false, error: `reports[${i}] is not an object` };
     if (!str(r.type, 64) || r.type.length === 0) return { ok: false, error: `reports[${i}].type` };
-    if (typeof r.url !== 'string') return { ok: false, error: `reports[${i}].url` };
+    if (!str(r.url, MAX_REPORT_URL)) return { ok: false, error: `reports[${i}].url` };
+    if (r.user_agent !== undefined && !str(r.user_agent, MAX_REPORT_UA)) {
+      return { ok: false, error: `reports[${i}].user_agent` };
+    }
+    if (r.age !== undefined && !nonNegNum(r.age)) {
+      return { ok: false, error: `reports[${i}].age` };
+    }
     if (r.body !== null && r.body !== undefined && !isObj(r.body)) {
       return { ok: false, error: `reports[${i}].body` };
     }

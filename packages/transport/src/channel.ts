@@ -77,11 +77,13 @@ export class Channel<In extends Msg, Out extends Msg> {
   }
 
   send(msg: Out, transfer?: Transferable[]): void {
+    if (this.#closed) return;
     if (transfer) this.#port.postMessage(msg, transfer);
     else this.#port.postMessage(msg);
   }
 
   on<T extends In['type']>(type: T, fn: (msg: Extract<In, { type: T }>) => void): () => void {
+    if (this.#closed) return () => {};
     // Copy on change (subscribing is rare; dispatch is not).
     const list = this.#handlers.get(type);
     this.#handlers.set(type, list ? list.concat(fn as Handler) : [fn as Handler]);
@@ -109,7 +111,11 @@ export class Channel<In extends Msg, Out extends Msg> {
       );
     }
     const id = this.#nextId++;
-    (msg as Out & { rid: number }).rid = id;
+    try {
+      (msg as Out & { rid: number }).rid = id;
+    } catch (e) {
+      return Promise.reject(e);
+    }
     return new Promise<R>((resolve, reject) => {
       const p: Pending = {
         resolve: resolve as (v: unknown) => void,
@@ -173,11 +179,12 @@ export class Channel<In extends Msg, Out extends Msg> {
     });
   }
 
-  /** Stops listening and rejects every outstanding request. */
+  /** Stops listening, releases retained handlers, and rejects every outstanding request. */
   close(): void {
     if (this.#closed) return;
     this.#closed = true;
     this.#unlisten();
+    this.#handlers.clear();
     for (const [id, p] of this.#pending) {
       this.#settle(id);
       p.reject(new Error('channel closed'));
@@ -224,6 +231,7 @@ export class Channel<In extends Msg, Out extends Msg> {
   }
 
   readonly #onMessage = (ev: MessageEvent): void => {
+    if (this.#closed) return;
     const m = ev.data as { v?: unknown; type?: unknown } | null;
     if (import.meta.env.DEV) {
       if (typeof m !== 'object' || m === null || m.v !== PROTOCOL_VERSION) {

@@ -1,5 +1,6 @@
 import { REPORTS_ENDPOINT } from '@arcward/core';
 import type { Env } from './env.ts';
+import { OG_CARD_ENDPOINT } from './og/route.ts';
 
 export const TELEMETRY_COOKIE = 'arcward_telemetry';
 
@@ -53,9 +54,17 @@ export function securityHeaders(opts: HeaderOptions): [string, string][] {
  * the immutable responses that the assets binding returns.
  */
 export function withHeaders(response: Response, request: Request, env: Env): Response {
+  const url = new URL(request.url);
+  if (url.pathname === OG_CARD_ENDPOINT) {
+    // Public, cookie-independent Open Graph image: allow cross-origin embedding and omit Vary: Cookie, Sec-GPC.
+    const out = new Response(response.body, response);
+    out.headers.set('Cross-Origin-Resource-Policy', 'cross-origin');
+    out.headers.set('X-Content-Type-Options', 'nosniff');
+    return out;
+  }
   const out = new Response(response.body, response);
   const opts: HeaderOptions = {
-    origin: new URL(request.url).origin,
+    origin: url.origin,
     mode: env.ISOLATION_MODE === 'report-only' ? 'report-only' : 'enforce',
     optedOut: hasOptedOut(request),
   };

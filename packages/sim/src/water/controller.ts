@@ -16,6 +16,8 @@ import {
   CAPSULE_HEIGHT_M,
   CAPSULE_RADIUS_M,
   type CapsuleState,
+  isFiniteRingPos,
+  isValidCircumference,
   localToRingPos,
   REBASE_DISTANCE_M,
   RUN_SPEED_MPS,
@@ -93,7 +95,14 @@ export function waterStep(
   move: WaterMove,
   dtS: number,
 ): boolean {
-  if (!waterEnabled(world)) return false;
+  if (
+    !waterEnabled(world) ||
+    !isValidCircumference(circumferenceM) ||
+    !Number.isFinite(dtS) ||
+    dtS <= 0
+  ) {
+    return false;
+  }
   const state = getWaterState(world);
   if (
     state.kind === 'none' ||
@@ -179,7 +188,14 @@ export function stepSwim(
   move: WaterMove,
   dtS: number,
 ): void {
-  if (!Number.isFinite(dtS) || dtS <= 0 || !Number.isFinite(surfaceM)) return;
+  if (
+    !isValidCircumference(circumferenceM) ||
+    !Number.isFinite(dtS) ||
+    dtS <= 0 ||
+    !Number.isFinite(surfaceM)
+  ) {
+    return;
+  }
   capsule.grounded = false;
   capsule.onSteepSlope = false;
 
@@ -225,6 +241,9 @@ export function stepSwim(
       scratchTo,
     );
     const hit = ground.sweepCapsule(scratchFrom, scratchTo, CAPSULE_RADIUS_M, CAPSULE_HEIGHT_M);
+    if (!isFiniteRingPos(hit.pos)) {
+      break;
+    }
     ringPosToLocal(o, hit.pos, circumferenceM, scratchLocal);
     remS -= scratchLocal[0] - capsule.localS;
     remU -= scratchLocal[1] - capsule.localU;
@@ -235,7 +254,7 @@ export function stepSwim(
     if (!hit.hitNormal) break;
     const n = hit.hitNormal;
     const nLen = Math.hypot(n[0], n[1], n[2]);
-    if (nLen < 1e-9) break;
+    if (!Number.isFinite(nLen) || nLen < 1e-9) break;
     const ns = n[0] / nLen;
     const nu = n[1] / nLen;
     const nh = n[2] / nLen;

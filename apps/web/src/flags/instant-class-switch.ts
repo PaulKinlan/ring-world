@@ -3,6 +3,7 @@
 // with "Keep view" checked, keeping (h - groundH, yaw, pitch, dayFraction) intact and
 // updating ?class= without reloading the page. Lazy-imports the swap controller so initial
 // boot chunk size stays unchanged when this flag is off.
+import { obs } from '@arcward/obs';
 import { registerInstantClassSwitch } from '../instant-class-switch/bridge.ts';
 import type { SwapController } from '../instant-class-switch/swap.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
@@ -20,22 +21,33 @@ const flag: FeatureFlag = {
     let controller: SwapController | undefined;
 
     const getController = () => {
-      controllerPromise ??= import('../instant-class-switch/swap.ts').then(
-        ({ createSwapController }) => {
-          const ctrl = createSwapController(app);
-          if (stopped) ctrl.stop();
-          else controller = ctrl;
-          return ctrl;
-        },
-      );
+      if (!controllerPromise) {
+        const pending = import('../instant-class-switch/swap.ts').then(
+          ({ createSwapController }) => {
+            const ctrl = createSwapController(app);
+            if (stopped) ctrl.stop();
+            else controller = ctrl;
+            return ctrl;
+          },
+          (err) => {
+            if (controllerPromise === pending) controllerPromise = undefined;
+            throw err;
+          },
+        );
+        controllerPromise = pending;
+      }
       return controllerPromise;
     };
 
     const unregister = registerInstantClassSwitch(app, (ringClass, opts) => {
       if (stopped) return;
-      void getController().then((ctrl) => {
-        if (!stopped) return ctrl.swap(ringClass, opts);
-      });
+      void getController()
+        .then((ctrl) => {
+          if (!stopped) return ctrl.swap(ringClass, opts);
+        })
+        .catch((err) => {
+          if (!stopped) obs.error(err, { kind: 'flag.apply', flag: INSTANT_CLASS_SWITCH_FLAG });
+        });
     });
 
     return () => {

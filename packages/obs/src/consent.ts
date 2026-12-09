@@ -13,6 +13,15 @@ export interface ConsentEnv {
   gpc: boolean;
 }
 
+function readDocumentCookie(doc?: { cookie: string }): string {
+  if (!doc) return '';
+  try {
+    return doc.cookie ?? '';
+  } catch {
+    return '';
+  }
+}
+
 function browserEnv(): ConsentEnv {
   const g = globalThis as {
     location?: { search: string };
@@ -21,7 +30,7 @@ function browserEnv(): ConsentEnv {
   };
   return {
     search: g.location?.search ?? '',
-    cookie: g.document?.cookie ?? '',
+    cookie: readDocumentCookie(g.document),
     gpc: g.navigator?.globalPrivacyControl === true,
   };
 }
@@ -60,7 +69,13 @@ export function telemetryCookie(on: boolean, secure = true): string {
  */
 export function setTelemetry(on: boolean): boolean {
   const g = globalThis as { document?: { cookie: string }; location?: { protocol: string } };
-  if (g.document) g.document.cookie = telemetryCookie(on, g.location?.protocol === 'https:');
+  if (g.document) {
+    try {
+      g.document.cookie = telemetryCookie(on, g.location?.protocol === 'https:');
+    } catch {
+      return false;
+    }
+  }
   return true;
 }
 
@@ -78,7 +93,7 @@ export function applyTelemetryQuery(search: string = browserEnv().search): strin
   // Keep the parameter unless the setting really was stored (cookies can be blocked);
   // otherwise removing it would silently undo an opt-out.
   const doc = (globalThis as { document?: { cookie: string } }).document;
-  const stored = cookieValue(doc?.cookie ?? '') === 'off';
+  const stored = cookieValue(readDocumentCookie(doc)) === 'off';
   if (stored !== (q === 'off')) return search;
   params.delete('telemetry');
   const rest = params.toString();
@@ -88,7 +103,15 @@ export function applyTelemetryQuery(search: string = browserEnv().search): strin
     history?: { replaceState(data: unknown, unused: string, url: string): void; state: unknown };
   };
   if (g.history && g.location && g.location.search === search) {
-    g.history.replaceState(g.history.state, '', `${g.location.pathname}${next}${g.location.hash}`);
+    try {
+      g.history.replaceState(
+        g.history.state,
+        '',
+        `${g.location.pathname}${next}${g.location.hash}`,
+      );
+    } catch {
+      // Sandboxed or opaque-origin frames disallow replaceState; return the cleaned search anyway.
+    }
   }
   return next;
 }

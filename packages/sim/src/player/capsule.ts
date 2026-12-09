@@ -68,6 +68,39 @@ export interface CapsuleState {
   rebaseCount: number;
 }
 
+/** True when `circumferenceM` is finite and strictly positive. */
+export function isValidCircumference(circumferenceM: number): boolean {
+  return Number.isFinite(circumferenceM) && circumferenceM > 0;
+}
+
+/** True when every RingPos coordinate (`ts0`, `s`, `u`, `h`) is finite. */
+export function isFiniteRingPos(pos: RingPos): boolean {
+  return (
+    Number.isFinite(pos.ts0) &&
+    Number.isFinite(pos.s) &&
+    Number.isFinite(pos.u) &&
+    Number.isFinite(pos.h)
+  );
+}
+
+function safeFinite(v: number, fallback = 0): number {
+  return Number.isFinite(v) ? v : fallback;
+}
+
+function sanitiseRingPos(pos: RingPos): RingPos {
+  return {
+    ts0: safeFinite(pos.ts0),
+    s: safeFinite(pos.s),
+    u: safeFinite(pos.u),
+    h: safeFinite(pos.h),
+  };
+}
+
+function wrapOrSanitise(pos: RingPos, circumferenceM: number): RingPos {
+  const clean = sanitiseRingPos(pos);
+  return isValidCircumference(circumferenceM) ? normalisePos(clean, circumferenceM) : clean;
+}
+
 /** Converts a local-frame offset relative to `origin` into a normalised RingPos. */
 export function localToRingPos(
   origin: RingPos,
@@ -77,10 +110,10 @@ export function localToRingPos(
   circumferenceM: number,
   out: RingPos = { ts0: 0, s: 0, u: 0, h: 0 },
 ): RingPos {
-  out.ts0 = origin.ts0;
-  out.s = origin.s + localS;
-  out.u = origin.u + localU;
-  out.h = origin.h + localH;
+  out.ts0 = safeFinite(origin.ts0);
+  out.s = safeFinite(origin.s) + safeFinite(localS);
+  out.u = safeFinite(origin.u) + safeFinite(localU);
+  out.h = safeFinite(origin.h) + safeFinite(localH);
   return wrapPos(out, circumferenceM);
 }
 
@@ -91,7 +124,15 @@ export function ringPosToLocal(
   circumferenceM: number,
   out: [number, number, number],
 ): [number, number, number] {
-  out[0] = deltaPosS(origin, pos, circumferenceM);
+  if (!isFiniteRingPos(origin) || !isFiniteRingPos(pos)) {
+    out[0] = 0;
+    out[1] = 0;
+    out[2] = 0;
+    return out;
+  }
+  out[0] = isValidCircumference(circumferenceM)
+    ? deltaPosS(origin, pos, circumferenceM)
+    : (pos.ts0 - origin.ts0) * TILE_BASE_M + (pos.s - origin.s);
   out[1] = pos.u - origin.u;
   out[2] = pos.h - origin.h;
   return out;
@@ -103,7 +144,7 @@ export function createCapsuleState(
   circumferenceM: number,
   grounded = true,
 ): CapsuleState {
-  const origin = wrapPos({ ...footPos }, circumferenceM);
+  const origin = wrapOrSanitise(footPos, circumferenceM);
   return {
     origin,
     localS: 0,
@@ -158,7 +199,7 @@ export function resetCapsule(
   circumferenceM: number,
   grounded: boolean,
 ): void {
-  const p = wrapPos({ ...footPos }, circumferenceM);
+  const p = wrapOrSanitise(footPos, circumferenceM);
   state.origin.ts0 = p.ts0;
   state.origin.s = p.s;
   state.origin.u = p.u;
@@ -178,7 +219,12 @@ export function resetCapsule(
 
 /** True if a unit surface normal is within the walkable slope limit (<= 45 deg). */
 export function isWalkableNormal(normal: readonly [number, number, number]): boolean {
-  return normal[2] >= MIN_WALKABLE_NORMAL_H;
+  return (
+    Number.isFinite(normal[0]) &&
+    Number.isFinite(normal[1]) &&
+    Number.isFinite(normal[2]) &&
+    normal[2] >= MIN_WALKABLE_NORMAL_H
+  );
 }
 
 // Reusable scratch buffers so stepCapsule allocates zero objects on the hot path.
@@ -205,11 +251,22 @@ export function stepCapsule(
   jumpPressed: boolean,
   dtS: number,
 ): void {
-  if (!Number.isFinite(dtS) || dtS <= 0) return;
+  if (!isValidCircumference(circumferenceM) || !Number.isFinite(dtS) || dtS <= 0) return;
+  const origin = state.origin;
+  if (
+    !isFiniteRingPos(origin) ||
+    !Number.isFinite(state.localS) ||
+    !Number.isFinite(state.localU) ||
+    !Number.isFinite(state.localH)
+  ) {
+    return;
+  }
+  if (!Number.isFinite(state.velS)) state.velS = 0;
+  if (!Number.isFinite(state.velU)) state.velU = 0;
+  if (!Number.isFinite(state.velH)) state.velH = 0;
   const wishS = Number.isFinite(moveS) ? moveS : 0;
   const wishU = Number.isFinite(moveU) ? moveU : 0;
   const g = (Number.isFinite(gravityG) && gravityG > 0 ? gravityG : 1) * STANDARD_GRAVITY_MPS2;
-  const origin = state.origin;
 
   let jumped = false;
   if (jumpPressed && state.grounded) {
@@ -233,7 +290,7 @@ export function stepCapsule(
       scratchTo,
     );
     const probe = ground.sweepCapsule(scratchFrom, scratchTo, CAPSULE_RADIUS_M, CAPSULE_HEIGHT_M);
-    if (probe.hitNormal && isWalkableNormal(probe.hitNormal)) {
+    if (probe.hitNormal && isWalkableNormal(probe.hitNormal) && isFiniteRingPos(probe.pos)) {
       ringPosToLocal(origin, probe.pos, circumferenceM, scratchHitLocal);
       // Only adjust vertically if the surface actually moved more than a tiny skin tolerance;
       // never move horizontally so standing on a walkable slope has strictly zero slide.
@@ -314,6 +371,7 @@ export function stepCapsule(
     localToRingPos(origin, curS, curU, curH, circumferenceM, scratchFrom);
     localToRingPos(origin, curS + remS, curU + remU, curH + remH, circumferenceM, scratchTo);
     const hit = ground.sweepCapsule(scratchFrom, scratchTo, CAPSULE_RADIUS_M, CAPSULE_HEIGHT_M);
+    if (!isFiniteRingPos(hit.pos)) break;
     ringPosToLocal(origin, hit.pos, circumferenceM, scratchHitLocal);
     const hitS = scratchHitLocal[0];
     const hitU = scratchHitLocal[1];
@@ -328,7 +386,7 @@ export function stepCapsule(
 
     // Normalise defensively in case a Ground implementation returns a slightly non-unit normal.
     const nLen = Math.hypot(hit.hitNormal[0], hit.hitNormal[1], hit.hitNormal[2]);
-    if (nLen < 1e-9) {
+    if (!Number.isFinite(nLen) || nLen < 1e-9) {
       curS = hitS;
       curU = hitU;
       curH = hitH;
@@ -444,7 +502,7 @@ export function stepCapsule(
     localToRingPos(origin, curS, curU, curH, circumferenceM, scratchFrom);
     localToRingPos(origin, curS, curU, curH - snapDist, circumferenceM, scratchTo);
     const snap = ground.sweepCapsule(scratchFrom, scratchTo, CAPSULE_RADIUS_M, CAPSULE_HEIGHT_M);
-    if (snap.hitNormal && isWalkableNormal(snap.hitNormal)) {
+    if (snap.hitNormal && isWalkableNormal(snap.hitNormal) && isFiniteRingPos(snap.pos)) {
       ringPosToLocal(origin, snap.pos, circumferenceM, scratchHitLocal);
       curH = scratchHitLocal[2] + SKIN_WIDTH_M;
       state.grounded = true;
@@ -460,7 +518,7 @@ export function stepCapsule(
     localToRingPos(origin, curS, curU, curH, circumferenceM, scratchFrom);
     localToRingPos(origin, curS, curU, curH - 0.02, circumferenceM, scratchTo);
     const probe = ground.sweepCapsule(scratchFrom, scratchTo, CAPSULE_RADIUS_M, CAPSULE_HEIGHT_M);
-    if (probe.hitNormal && isWalkableNormal(probe.hitNormal)) {
+    if (probe.hitNormal && isWalkableNormal(probe.hitNormal) && isFiniteRingPos(probe.pos)) {
       ringPosToLocal(origin, probe.pos, circumferenceM, scratchHitLocal);
       curH = scratchHitLocal[2] + SKIN_WIDTH_M;
       state.grounded = true;
@@ -493,35 +551,42 @@ function maybeRebase(state: CapsuleState, circumferenceM: number): void {
  * Used before `worldgen-terrain`'s `groundFor(ctx)` is wired and in unit tests.
  */
 export function createFlatGround(circumferenceM: number, heightM = 0): Ground {
+  const hM = safeFinite(heightM);
   const flatNormal: readonly [number, number, number] = [0, 0, 1];
+  const hasRing = isValidCircumference(circumferenceM);
   return {
     heightAt() {
-      return heightM;
+      return hM;
     },
     sweepCapsule(from: RingPos, to: RingPos): CapsuleHit {
-      const ds = deltaPosS(from, to, circumferenceM);
+      if (!isFiniteRingPos(from) || !isFiniteRingPos(to)) {
+        return { pos: wrapOrSanitise(to, circumferenceM) };
+      }
+      const ds = hasRing
+        ? deltaPosS(from, to, circumferenceM)
+        : (to.ts0 - from.ts0) * TILE_BASE_M + (to.s - from.s);
       const du = to.u - from.u;
       const dh = to.h - from.h;
-      const gap0 = from.h - heightM;
-      const gap1 = to.h - heightM;
+      const gap0 = from.h - hM;
+      const gap1 = to.h - hM;
 
       if (gap0 >= -1e-6 && gap1 >= -1e-6) {
-        return { pos: normalisePos({ ...to }, circumferenceM) };
+        return { pos: wrapOrSanitise(to, circumferenceM) };
       }
       if (gap0 < -1e-4 && dh > 0 && gap1 > 0) {
-        return { pos: normalisePos({ ...to }, circumferenceM) };
+        return { pos: wrapOrSanitise(to, circumferenceM) };
       }
       if (gap0 <= 0 && dh <= 0) {
         return {
-          pos: normalisePos({ ts0: from.ts0, s: from.s, u: from.u, h: heightM }, circumferenceM),
+          pos: wrapOrSanitise({ ts0: from.ts0, s: from.s, u: from.u, h: hM }, circumferenceM),
           hitNormal: flatNormal,
         };
       }
       const denom = gap0 - gap1;
       const t = denom > 1e-12 ? Math.max(0, Math.min(1, gap0 / denom)) : 0;
       return {
-        pos: normalisePos(
-          { ts0: from.ts0, s: from.s + ds * t, u: from.u + du * t, h: heightM },
+        pos: wrapOrSanitise(
+          { ts0: from.ts0, s: from.s + ds * t, u: from.u + du * t, h: hM },
           circumferenceM,
         ),
         hitNormal: flatNormal,
@@ -591,7 +656,8 @@ function considerHemispherePoint(
  * against an arbitrary height function, wrapping cleanly across `s = 0`.
  */
 export function createHeightFieldGround(heightFn: HeightFn, circumferenceM: number): Ground {
-  const tiles = circumferenceM / TILE_BASE_M;
+  const hasRing = isValidCircumference(circumferenceM);
+  const tiles = hasRing ? circumferenceM / TILE_BASE_M : 0;
   const samplePos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
   const clr0: ClearanceSample = { clearance: 0, ns: 0, nu: 0, nh: 1 };
   const clr1: ClearanceSample = { clearance: 0, ns: 0, nu: 0, nh: 1 };
@@ -600,18 +666,19 @@ export function createHeightFieldGround(heightFn: HeightFn, circumferenceM: numb
   const resolvedStart: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 
   function evalHeight(ts0: number, s: number, u: number): number {
-    if (s >= 0 && s < TILE_BASE_M) return heightFn(ts0, s, u);
+    if (!Number.isFinite(ts0) || !Number.isFinite(s) || !Number.isFinite(u)) return 0;
+    if (s >= 0 && s < TILE_BASE_M) return safeFinite(heightFn(ts0, s, u), 0);
     const carry = Math.floor(s / TILE_BASE_M);
     let ns = s - carry * TILE_BASE_M;
-    let nt = (ts0 + carry) % tiles;
-    if (nt < 0) nt += tiles;
+    let nt = hasRing ? (ts0 + carry) % tiles : ts0 + carry;
+    if (hasRing && nt < 0) nt += tiles;
     if (ns >= TILE_BASE_M) {
       ns = 0;
-      nt = (nt + 1) % tiles;
+      nt = hasRing ? (nt + 1) % tiles : nt + 1;
     } else if (ns < 0) {
       ns = 0;
     }
-    return heightFn(nt, ns, u);
+    return safeFinite(heightFn(nt, ns, u), 0);
   }
 
   function surfaceNormalAt(
@@ -800,6 +867,15 @@ export function createHeightFieldGround(heightFn: HeightFn, circumferenceM: numb
       return evalHeight(ts0, s, u);
     },
     sweepCapsule(from: RingPos, to: RingPos, radiusM: number): CapsuleHit {
+      if (
+        !hasRing ||
+        !isFiniteRingPos(from) ||
+        !isFiniteRingPos(to) ||
+        !Number.isFinite(radiusM) ||
+        radiusM <= 0
+      ) {
+        return { pos: wrapOrSanitise(to, circumferenceM) };
+      }
       const ds = deltaPosS(from, to, circumferenceM);
       const du = to.u - from.u;
       const dh = to.h - from.h;

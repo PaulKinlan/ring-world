@@ -1099,4 +1099,71 @@ describe('gamepad', () => {
       cancelSpy.mockRestore();
     }
   });
+
+  it('guards navigator.getGamepads SecurityError, partial pad arrays, and exitPointerLock errors (#910)', () => {
+    handle.stop();
+
+    const getGamepadsSpy = vi.spyOn(navigator, 'getGamepads').mockImplementation(() => {
+      throw new DOMException('gamepad blocked by permissions policy', 'SecurityError');
+    });
+    let secHandle: InputHandle | null = null;
+    try {
+      secHandle = startInput(target, buffer, {
+        bindings: defaultBindings,
+        lockOnClick: false,
+        lookRequiresLock: false,
+      });
+      secHandle.pollGamepads(100);
+      window.dispatchEvent(new Event('gamepadconnected'));
+      key('keydown', 'KeyW');
+      expect(read().moveY).toBe(1);
+      secHandle.stop();
+      expect(read().moveY).toBe(0);
+    } finally {
+      secHandle?.stop();
+      getGamepadsSpy.mockRestore();
+    }
+
+    // Partial Gamepad omitting buttons/axes must not crash pollGamepads().
+    const partialHandle = startInput(target, buffer, {
+      bindings: defaultBindings,
+      lockOnClick: false,
+      lookRequiresLock: false,
+      gamepad: {
+        autoPoll: false,
+        getGamepads: () => [{ connected: true, mapping: 'standard' } as unknown as Gamepad],
+      },
+    });
+    expect(() => partialHandle.pollGamepads(200)).not.toThrow();
+    partialHandle.stop();
+
+    // If document.exitPointerLock throws during stop(), held state and looking listeners still clean up.
+    const lockElSpy = vi.spyOn(document, 'pointerLockElement', 'get').mockReturnValue(null);
+    const exitLockSpy = vi.spyOn(document, 'exitPointerLock').mockImplementation(() => {
+      throw new DOMException('exitPointerLock blocked', 'SecurityError');
+    });
+    const lockHandle = startInput(target, buffer, {
+      bindings: defaultBindings,
+      lockOnClick: false,
+      gamepad: false,
+    });
+    try {
+      const lookEvents: boolean[] = [];
+      lockHandle.onLookingChange((v) => lookEvents.push(v));
+      lockElSpy.mockReturnValue(target);
+      document.dispatchEvent(new Event('pointerlockchange'));
+      expect(lockHandle.isLooking()).toBe(true);
+      key('keydown', 'ShiftLeft');
+      expect(read().buttons & INPUT_BUTTONS.run).toBeTruthy();
+
+      expect(() => lockHandle.stop()).not.toThrow();
+      expect(lockHandle.isLooking()).toBe(false);
+      expect(lookEvents).toEqual([true, false]);
+      expect(read().buttons).toBe(0);
+    } finally {
+      lockElSpy.mockRestore();
+      exitLockSpy.mockRestore();
+      lockHandle.stop();
+    }
+  });
 });

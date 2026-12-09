@@ -90,9 +90,13 @@ describe('ring-picker', () => {
     const tourBtn = [...el.querySelectorAll('button')].find((b) => b.textContent === 'Tour');
     const tourBar = el.querySelector<HTMLElement>('[data-tour="bar"]');
     expect(tourBtn).toBeDefined();
+    expect(tourBtn?.getAttribute('aria-expanded')).toBe('false');
+    expect(tourBtn?.getAttribute('aria-controls')).toBe(tourBar?.id);
+    expect(tourBar?.id).toBeTruthy();
     expect(tourBar?.hidden).toBe(true);
 
     tourBtn?.click();
+    expect(tourBtn?.getAttribute('aria-expanded')).toBe('true');
     expect(tourBar?.hidden).toBe(false);
     expect(el.querySelector('[data-tour-step]')?.textContent).toBe('1/5 · Great · Ground');
 

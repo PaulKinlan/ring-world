@@ -397,6 +397,8 @@ describe('atlas panel', () => {
     const exitPointerLock = vi.fn();
     const { ui, panel } = mountFake({
       explore: true,
+      setWaypoint: vi.fn(),
+      clearWaypoint: vi.fn(),
       exitPointerLock,
       initial: {
         ring: {
@@ -433,7 +435,7 @@ describe('atlas panel', () => {
     const el = panel('atlas');
     const sheet = must(el.querySelector<HTMLElement>('.aw-atlas-sheet'), 'atlas sheet');
 
-    // Tab must not open the atlas while an open <dialog> is active.
+    // Tab and Escape must not toggle or close the atlas while an open <dialog> is active.
     const dlg = document.createElement('dialog');
     dlg.setAttribute('open', '');
     document.body.append(dlg);
@@ -443,9 +445,23 @@ describe('atlas panel', () => {
       );
       expect(sheet.hidden).toBe(true);
       expect(exitPointerLock).not.toHaveBeenCalled();
+
+      el.querySelector<HTMLButtonElement>('.aw-atlas-toggle')?.click();
+      expect(sheet.hidden).toBe(false);
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', { code: 'Escape', bubbles: true, cancelable: true }),
+      );
+      el.dispatchEvent(
+        new KeyboardEvent('keydown', { code: 'Escape', bubbles: true, cancelable: true }),
+      );
+      expect(sheet.hidden).toBe(false);
     } finally {
       dlg.remove();
     }
+
+    // Reopen cleanly from closed state before malformed-ref & live-focus checks.
+    el.querySelector<HTMLButtonElement>('.aw-atlas-toggle')?.click();
+    expect(sheet.hidden).toBe(true);
 
     // Opening with a malformed ref renders cleanly without throwing.
     el.querySelector<HTMLButtonElement>('.aw-atlas-toggle')?.click();
@@ -453,6 +469,72 @@ describe('atlas panel', () => {
     expect(el.querySelector<HTMLButtonElement>('.aw-atlas-row')?.dataset.featureKey).toBe(
       'NaN/0/1',
     );
+
+    // Focus stays on the same discovery row across live atlas updates and degrades safely on empty.
+    const initialRow = must(el.querySelector<HTMLButtonElement>('.aw-atlas-row'), 'initial row');
+    initialRow.focus();
+    expect(document.activeElement).toBe(initialRow);
+    const newerEntry = {
+      ref: { i: 2, j: 0, id: 99 },
+      kind: 'vista' as const,
+      nameSeed: 99,
+      pos: { ts0: 2, s: 0, u: 0, h: 10 },
+      atMs: 500,
+      how: 'arrived' as const,
+    };
+    ui.update({
+      atlas: {
+        ringKey: '1-dev:c:1',
+        entries: [
+          newerEntry,
+          {
+            ref: { i: Number.NaN, j: 0, id: 1 },
+            kind: 'peak',
+            nameSeed: 12,
+            pos: { ts0: 1, s: 0, u: 0, h: 10 },
+            atMs: 100,
+            how: 'arrived',
+          },
+        ],
+        waypoints: [
+          { id: 1, pos: { ts0: 1, s: 0, u: 0, h: 10 }, label: 'First WP' },
+          { id: 2, pos: { ts0: 2, s: 0, u: 0, h: 10 }, label: 'Second WP' },
+        ],
+        sectorsVisited: 2,
+      },
+    });
+    ui.flush();
+    expect((document.activeElement as HTMLButtonElement | null)?.dataset.featureKey).toBe(
+      'NaN/0/1',
+    );
+
+    // Deleting a focused waypoint preserves focus on the remaining Remove button, then close button.
+    const wpRms = el.querySelectorAll<HTMLButtonElement>('.aw-atlas-wp-rm');
+    expect(wpRms).toHaveLength(2);
+    wpRms[0]?.focus();
+    ui.update({
+      atlas: {
+        ringKey: '1-dev:c:1',
+        entries: [newerEntry],
+        waypoints: [{ id: 2, pos: { ts0: 2, s: 0, u: 0, h: 10 }, label: 'Second WP' }],
+        sectorsVisited: 2,
+      },
+    });
+    ui.flush();
+    const nextWpRm = el.querySelector<HTMLButtonElement>('.aw-atlas-wp-rm');
+    expect(nextWpRm).not.toBeNull();
+    expect(document.activeElement).toBe(nextWpRm);
+    ui.update({
+      atlas: {
+        ringKey: '1-dev:c:1',
+        entries: [newerEntry],
+        waypoints: [],
+        sectorsVisited: 2,
+      },
+    });
+    ui.flush();
+    expect(el.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).not.toBe(document.body);
 
     // After destroy, Escape on el and subsequent Tab/render calls are ignored.
     const callsBeforeDestroy = exitPointerLock.mock.calls.length;

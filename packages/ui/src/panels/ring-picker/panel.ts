@@ -148,11 +148,13 @@ const panel: Panel = {
     const locSearch = win?.location?.search ?? '';
     if (isTourInSearch(locSearch)) setTourStored(true);
     let tourOpen = isTourInSearch(locSearch) || isTourStored();
+    const tourBarId = uid('tour');
     const tourBtn = h(
       'button',
       {
         type: 'button',
-        'aria-pressed': tourOpen ? 'true' : 'false',
+        'aria-expanded': tourOpen ? 'true' : 'false',
+        'aria-controls': tourBarId,
         title: 'Guided 5-preset tour (?tour=1)',
       },
       'Tour',
@@ -211,6 +213,7 @@ const panel: Panel = {
     const tourBox = h(
       'div',
       {
+        id: tourBarId,
         'data-tour': 'bar',
         style: 'margin-top:0.65em;padding-top:0.55em;border-top:1px solid var(--aw-line)',
       },
@@ -383,7 +386,7 @@ const panel: Panel = {
     el.append(styleEl, header.heading, body);
 
     const syncTourUi = () => {
-      tourBtn.setAttribute('aria-pressed', tourOpen ? 'true' : 'false');
+      tourBtn.setAttribute('aria-expanded', tourOpen ? 'true' : 'false');
       tourBox.hidden = !tourOpen;
       if (!tourOpen) return;
       setText(tourStepEl, tourStepLabel(api.presets, state.ring.ringClass, state.address.look));

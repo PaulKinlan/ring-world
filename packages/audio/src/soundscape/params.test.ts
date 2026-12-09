@@ -229,25 +229,38 @@ describe('soundscape params and shared seqlock', () => {
       workerData: { sab, stopSab },
     });
     const out = emptySoundscapeParams();
-    const deadline = Date.now() + 200;
     let reads = 0;
+    let torn = 0;
     try {
-      while (Date.now() < deadline) {
-        if (readSoundscapeParams(views, out, 8)) {
+      await new Promise<void>((resolve, reject) => {
+        worker.once('online', () => resolve());
+        worker.once('error', reject);
+      });
+      const deadline = performance.now() + 200;
+      const hardDeadline = deadline + 5_000;
+      // Wait for at least 1,000 consistent reads (up to hardDeadline) so slow CI worker startup never flakes.
+      while ((performance.now() < deadline || reads < 1_000) && performance.now() < hardDeadline) {
+        if (readSoundscapeParams(views, out)) {
           reads++;
-          expect(out.rimProximity).toBe(out.shelter);
-          expect(out.enclosure).toBe(out.rimProximity);
-          expect(out.caveDepth).toBe(out.rimProximity);
-          expect(out.dripActivity).toBe(out.rimProximity);
-          expect(out.daylight).toBeCloseTo(1 - out.rimProximity, 5);
-          expect(out.rimGain).toBeCloseTo(1 + out.rimProximity, 5);
-          expect(out.caveGain).toBeCloseTo(2 - out.rimProximity, 5);
+          const v = out.rimProximity;
+          if (
+            out.shelter !== v ||
+            out.enclosure !== v ||
+            out.caveDepth !== v ||
+            out.dripActivity !== v ||
+            out.daylight !== 1 - v ||
+            out.rimGain !== 1 + v ||
+            out.caveGain !== 2 - v
+          ) {
+            torn++;
+          }
         }
       }
+      expect(reads).toBeGreaterThan(200);
+      expect(torn).toBe(0);
     } finally {
       Atomics.store(stopFlag, 0, 1);
       await worker.terminate();
     }
-    expect(reads).toBeGreaterThan(20);
   });
 });

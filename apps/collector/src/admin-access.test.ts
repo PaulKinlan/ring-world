@@ -171,4 +171,45 @@ describe('verifyAccessJwt', () => {
       globalThis.fetch = origFetch;
     }
   });
+
+  it('skips non-signing or malformed JWKs without breaking valid signing keys (#901)', async () => {
+    const mixed: Jwk[] = [
+      { kty: 'RSA', kid: 'enc-1', use: 'enc', n: 'bad', e: 'AQAB' },
+      { kty: 'RSA', kid: 'corrupt-1', n: '!!!', e: 'AQAB' },
+      ...jwks,
+    ];
+    const id = await verifyAccessJwt(
+      await sign(good()),
+      { teamDomain: TEAM, aud: AUD },
+      { now: NOW, fetchKeys: async () => mixed },
+    );
+    expect(id.email).toBe('paul@example.com');
+  });
+
+  it('turns default JWKS network and malformed JSON failures into AccessDenied (#901)', async () => {
+    const origFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = (async () => {
+        throw new TypeError('network down');
+      }) as typeof fetch;
+      await expect(
+        verifyAccessJwt(await sign(good()), { teamDomain: TEAM, aud: AUD }, { now: NOW }),
+      ).rejects.toBeInstanceOf(AccessDenied);
+
+      clearAccessKeyCache();
+      globalThis.fetch = (async () => new Response('not-json', { status: 200 })) as typeof fetch;
+      await expect(
+        verifyAccessJwt(await sign(good()), { teamDomain: TEAM, aud: AUD }, { now: NOW }),
+      ).rejects.toBeInstanceOf(AccessDenied);
+
+      clearAccessKeyCache();
+      globalThis.fetch = (async () =>
+        new Response(JSON.stringify({ keys: 'bad' }), { status: 200 })) as typeof fetch;
+      await expect(
+        verifyAccessJwt(await sign(good()), { teamDomain: TEAM, aud: AUD }, { now: NOW }),
+      ).rejects.toBeInstanceOf(AccessDenied);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
 });

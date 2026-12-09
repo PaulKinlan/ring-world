@@ -57,8 +57,12 @@ describe('headers on every response', () => {
     );
   });
 
-  it('serves index.html for /r/ addresses', async () => {
-    expect(await (await w.fetch('/r/anything/deep')).text()).toBe(INDEX_HTML);
+  it('serves index.html for /r/ addresses with injected OG tags', async () => {
+    const ringHtml = await (await w.fetch('/r/anything/deep')).text();
+    expect(ringHtml.startsWith('<!doctype html>')).toBe(true);
+    expect(ringHtml).toContain('<title>Tuned Ring · Arcward</title>');
+    expect(ringHtml).toContain('<meta property="og:title" content="Tuned Ring · Arcward">');
+    expect(ringHtml).not.toContain('content="anything');
     expect(await (await w.fetch('/')).text()).toBe(INDEX_HTML);
   });
 
@@ -71,7 +75,10 @@ describe('headers on every response', () => {
       const res = await w.fetch(path);
       expect(res.status, path).toBe(200);
       expect(res.headers.get('location'), path).toBeNull();
-      expect(await res.text(), path).toBe(INDEX_HTML);
+      const html = await res.text();
+      expect(html.startsWith('<!doctype html>'), path).toBe(true);
+      expect(html, path).toContain('property="og:image"');
+      expect(res.headers.get('cross-origin-resource-policy'), path).toBe('same-origin');
     }
   });
 
@@ -288,5 +295,63 @@ describe('dev routes', () => {
   });
   it('health checks the database', async () => {
     expect(await (await w.fetch('/_/health?db=1')).json()).toMatchObject({ ok: true, db: 'ok' });
+  });
+});
+
+describe('Open Graph postcard routes (#175)', () => {
+  it('renders /_/og/card.png as 1200x630 PNG with CORP: cross-origin and 405s non-GET/HEAD', async () => {
+    const res = await w.fetch('/_/og/card.png?c=great&t=0.5');
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toBe('image/png');
+    expect(res.headers.get('cross-origin-resource-policy')).toBe('cross-origin');
+    expect(res.headers.get('cache-control')).toContain('immutable');
+    expect(res.headers.get('vary')).toBeNull();
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    expect(bytes.byteLength).toBeLessThan(40 * 1024);
+    expect([...bytes.subarray(0, 8)]).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    expect(dv.getUint32(16, false)).toBe(1200);
+    expect(dv.getUint32(20, false)).toBe(630);
+
+    const head = await w.fetch('/_/og/card.png?c=great&t=0.5', { method: 'HEAD' });
+    expect(head.status).toBe(200);
+    expect(head.headers.get('content-type')).toBe('image/png');
+    expect((await head.arrayBuffer()).byteLength).toBe(0);
+
+    const post = await w.fetch('/_/og/card.png', { method: 'POST' });
+    expect(post.status).toBe(405);
+    expect(post.headers.get('allow')).toBe('GET, HEAD');
+    await post.arrayBuffer();
+  });
+
+  it('injects safe OG tags on /r/ and /w/ HTML while preserving isolation headers and XSS safety', async () => {
+    const res = await w.fetch('/r/amber-hollow?t=0.45');
+    expect(res.status).toBe(200);
+    for (const h of REQUIRED) expect(res.headers.get(h), h).toBeTruthy();
+    expect(res.headers.get('cross-origin-resource-policy')).toBe('same-origin');
+    const html = await res.text();
+    expect(html).toContain(
+      '<meta property="og:title" content="amber-hollow — Tuned Ring · Arcward">',
+    );
+    expect(html).toContain('<meta property="og:image:width" content="1200">');
+    expect(html).toContain('<meta name="twitter:card" content="summary_large_image">');
+
+    const shared = await w.fetch('/w/amber-hollow');
+    expect(shared.status).toBe(200);
+    const sharedHtml = await shared.text();
+    expect(sharedHtml).toContain('Shared world');
+    expect(shared.headers.get('cross-origin-resource-policy')).toBe('same-origin');
+
+    const xss = await w.fetch('/r/%22%27><script>alert(1)<%2Fscript>?class=bishop');
+    expect(xss.status).toBe(200);
+    const xssHtml = await xss.text();
+    expect(xssHtml).toContain('<meta property="og:title" content="Bishop Ring · Arcward">');
+    expect(xssHtml).toContain(
+      '<meta property="og:description" content="Untouched ring · Bishop Ring',
+    );
+    expect(xssHtml.toLowerCase()).not.toContain('<script');
+    expect(xssHtml).not.toContain('alert(1)');
+    expect(xssHtml).not.toContain("'><");
+    expect(xssHtml).not.toContain('"><meta><script');
   });
 });

@@ -119,32 +119,48 @@ export class ShaderDebugProbeSampler {
     if (this.#device !== device) {
       this.#gen++;
       this.#releaseGpuResources();
-      this.#initGpuResources(device);
+      try {
+        this.#initGpuResources(device);
+      } catch {
+        this.#failPendingProbes();
+        return;
+      }
     }
     const pipeline = this.#pipeline;
     const layout = this.#layout;
     const reqBuf = this.#reqBuf;
     const outBuf = this.#outBuf;
     const readBuf = this.#readBuf;
-    if (!pipeline || !layout || !reqBuf || !outBuf || !readBuf) return;
+    if (!pipeline || !layout || !reqBuf || !outBuf || !readBuf) {
+      this.#failPendingProbes();
+      return;
+    }
 
     if (
       !this.#bindGroup ||
       this.#boundUniforms !== frameUniforms ||
       this.#boundDepthView !== depthView
     ) {
-      this.#bindGroup = device.createBindGroup({
-        label: 'shader-debug probe',
-        layout,
-        entries: [
-          { binding: 0, resource: { buffer: frameUniforms } },
-          { binding: 1, resource: { buffer: reqBuf } },
-          { binding: 2, resource: depthView },
-          { binding: 3, resource: { buffer: outBuf } },
-        ],
-      });
-      this.#boundUniforms = frameUniforms;
-      this.#boundDepthView = depthView;
+      try {
+        this.#bindGroup = device.createBindGroup({
+          label: 'shader-debug probe',
+          layout,
+          entries: [
+            { binding: 0, resource: { buffer: frameUniforms } },
+            { binding: 1, resource: { buffer: reqBuf } },
+            { binding: 2, resource: depthView },
+            { binding: 3, resource: { buffer: outBuf } },
+          ],
+        });
+        this.#boundUniforms = frameUniforms;
+        this.#boundDepthView = depthView;
+      } catch {
+        this.#bindGroup = null;
+        this.#boundUniforms = null;
+        this.#boundDepthView = null;
+        this.#failPendingProbes();
+        return;
+      }
     }
 
     const req = this.#pending;
@@ -246,42 +262,57 @@ export class ShaderDebugProbeSampler {
     this.#releaseGpuResources();
   }
 
+  #failPendingProbes(): void {
+    const pending = this.#pending;
+    const queued = this.#queued;
+    this.#pending = null;
+    this.#queued = null;
+    pending?.resolve(null);
+    queued?.resolve(null);
+  }
+
   #initGpuResources(device: GPUDevice): void {
-    this.#device = device;
-    const layout = device.createBindGroupLayout({
-      label: 'shader-debug probe',
-      entries: [
-        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-        { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'depth' } },
-        { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-      ],
-    });
-    const module = device.createShaderModule({
-      label: 'shader-debug probe',
-      code: SHADER_DEBUG_PROBE_WGSL,
-    });
-    this.#pipeline = device.createComputePipeline({
-      label: 'shader-debug probe',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-      compute: { module, entryPoint: 'probe' },
-    });
-    this.#layout = layout;
-    this.#reqBuf = device.createBuffer({
-      label: 'shader-debug probe req',
-      size: 16,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
-    this.#outBuf = device.createBuffer({
-      label: 'shader-debug probe out',
-      size: PROBE_BYTES,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
-    });
-    this.#readBuf = device.createBuffer({
-      label: 'shader-debug probe read',
-      size: PROBE_BYTES,
-      usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
-    });
+    try {
+      const layout = device.createBindGroupLayout({
+        label: 'shader-debug probe',
+        entries: [
+          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'depth' } },
+          { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        ],
+      });
+      const module = device.createShaderModule({
+        label: 'shader-debug probe',
+        code: SHADER_DEBUG_PROBE_WGSL,
+      });
+      const pipeline = device.createComputePipeline({
+        label: 'shader-debug probe',
+        layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
+        compute: { module, entryPoint: 'probe' },
+      });
+      this.#reqBuf = device.createBuffer({
+        label: 'shader-debug probe req',
+        size: 16,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+      this.#outBuf = device.createBuffer({
+        label: 'shader-debug probe out',
+        size: PROBE_BYTES,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+      });
+      this.#readBuf = device.createBuffer({
+        label: 'shader-debug probe read',
+        size: PROBE_BYTES,
+        usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+      });
+      this.#layout = layout;
+      this.#pipeline = pipeline;
+      this.#device = device;
+    } catch (err) {
+      this.#releaseGpuResources();
+      throw err;
+    }
   }
 
   #releaseGpuResources(): void {

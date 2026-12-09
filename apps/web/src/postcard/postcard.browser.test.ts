@@ -327,4 +327,40 @@ describe('postcard overlay (#251)', () => {
       detach();
     }
   });
+
+  it('ignores KeyP while a modal dialog is open (#836)', async () => {
+    const source = makePaintedCanvas(160, 90, '#224466');
+    const dialog = document.createElement('dialog');
+    document.body.append(source, dialog);
+    elements.push(source, dialog);
+
+    let captures = 0;
+    const handle = mountPostcardOverlay({
+      canvas: source,
+      readCaptionInput: () => ({ address: ADDRESS, origin: 'https://arcward.app' }),
+      provider: async () => {
+        captures++;
+        const bitmap = await createImageBitmap(source);
+        return {
+          source: bitmap,
+          width: bitmap.width,
+          height: bitmap.height,
+          via: 'provider',
+          release: () => bitmap.close(),
+        };
+      },
+      copyText: async () => {},
+      downloadBlob: () => {},
+    });
+    handles.push(handle);
+
+    dialog.showModal();
+    try {
+      dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', code: 'KeyP', bubbles: true }));
+      await new Promise((r) => setTimeout(r, 20));
+      expect(captures).toBe(0);
+    } finally {
+      dialog.close();
+    }
+  });
 });

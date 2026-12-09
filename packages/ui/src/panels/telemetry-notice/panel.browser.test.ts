@@ -205,6 +205,28 @@ describe('telemetry-notice', () => {
       // Clicking Turn off still calls api.reload() even when both storage.setItem and history.replaceState throw.
       el.querySelector<HTMLButtonElement>('button[data-action="toggle"]')?.click();
       expect(reload).toHaveBeenCalledTimes(1);
+
+      // Even when document.cookie itself throws SecurityError on read, toggling does not throw.
+      Object.defineProperty(document, 'cookie', {
+        configurable: true,
+        get: () => {
+          throw new DOMException('cookie blocked', 'SecurityError');
+        },
+        set: () => {},
+      });
+      const reload2 = vi.fn();
+      const { panel: pCookie } = mountFake({
+        telemetry: true,
+        gpc: false,
+        storage: throwingStorage,
+        reload: reload2,
+      });
+      expect(() =>
+        pCookie('telemetry-notice')
+          .querySelector<HTMLButtonElement>('button[data-action="toggle"]')
+          ?.click(),
+      ).not.toThrow();
+      expect(reload2).toHaveBeenCalledTimes(1);
     } finally {
       replaceSpy.mockRestore();
       history.replaceState(history.state, '', prevHref);

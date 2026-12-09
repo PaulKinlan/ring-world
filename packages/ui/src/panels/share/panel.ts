@@ -2,7 +2,7 @@
 // current place, view and time, plus a collapsible `localStorage` Saved Vistas drawer (`B`
 // shortcut) for jumping back across rings or exporting a Markdown / JSON comparison list.
 import { formatAddress } from '@arcward/address';
-import { h, setText } from '../../dom.ts';
+import { h, setText, uid } from '../../dom.ts';
 import type { Panel } from '../../types.ts';
 import { isEditableTarget } from '../atlas/helpers.ts';
 import {
@@ -168,6 +168,8 @@ const panel: Panel = {
   order: 0,
   mount({ api, state, el, toast }) {
     const doc = el.ownerDocument;
+    const win = doc.defaultView;
+    const getLocation = () => win?.location ?? globalThis.location;
     const storage = resolveStorage(api.storage);
     let bookmarks: VistaBookmark[] = loadBookmarks(storage);
     let destroyed = false;
@@ -182,6 +184,7 @@ const panel: Panel = {
       h('span', {}, 'Share'),
     );
 
+    const drawerId = uid('saved-vistas');
     const bmToggleLabel = h('span', {}, 'Saved');
     const bmToggle = h(
       'button',
@@ -189,6 +192,7 @@ const panel: Panel = {
         type: 'button',
         class: 'aw-share-btn aw-bm-toggle',
         'aria-expanded': 'false',
+        'aria-controls': drawerId,
         'aria-keyshortcuts': 'b',
         title: 'Saved vista bookmarks (press B to save current view)',
       },
@@ -251,7 +255,7 @@ const panel: Panel = {
 
     const drawer = h(
       'div',
-      { class: 'aw-bm-drawer', hidden: true },
+      { id: drawerId, class: 'aw-bm-drawer', hidden: true },
       h(
         'div',
         { class: 'aw-bm-head' },
@@ -265,6 +269,13 @@ const panel: Panel = {
 
     const syncBookmarksUi = () => {
       const n = bookmarks.length;
+      const activeEl = doc.activeElement;
+      const activeDelIdx =
+        activeEl && listEl.contains(activeEl as Node)
+          ? [...listEl.querySelectorAll<HTMLButtonElement>('.aw-bm-del')].indexOf(
+              activeEl as HTMLButtonElement,
+            )
+          : -1;
       setText(bmToggleLabel, n > 0 ? `Saved (${n})` : 'Saved');
       copyMdBtn.disabled = n === 0;
       copyJsonBtn.disabled = n === 0;
@@ -282,7 +293,7 @@ const panel: Panel = {
         );
         jumpBtn.addEventListener('click', () => {
           if (api.navigate) api.navigate(bm.path);
-          else location.assign(bm.path);
+          else getLocation().assign(bm.path);
         });
         const delBtn = h(
           'button',
@@ -302,6 +313,12 @@ const panel: Panel = {
         });
         listEl.append(h('li', { class: 'aw-bm-item' }, jumpBtn, delBtn));
       }
+      if (activeDelIdx >= 0 && !drawer.hidden) {
+        const nextDels = [...listEl.querySelectorAll<HTMLButtonElement>('.aw-bm-del')];
+        const nextFocus = nextDels[Math.min(activeDelIdx, nextDels.length - 1)];
+        if (nextFocus) nextFocus.focus();
+        else noteInput.focus();
+      }
     };
 
     const setDrawerOpen = (open: boolean) => {
@@ -319,7 +336,6 @@ const panel: Panel = {
     };
 
     bmToggle.addEventListener('click', () => {
-      bmToggle.blur();
       setDrawerOpen(Boolean(drawer.hidden));
     });
     saveBtn.addEventListener('click', () => {
@@ -344,7 +360,7 @@ const panel: Panel = {
 
     const copyExport = async (kind: 'md' | 'json') => {
       if (destroyed || bookmarks.length === 0) return;
-      const origin = api.origin ?? location.origin;
+      const origin = api.origin ?? getLocation().origin;
       const text =
         kind === 'md'
           ? formatBookmarksMarkdown(origin, bookmarks)
@@ -380,7 +396,7 @@ const panel: Panel = {
 
     button.addEventListener('click', async () => {
       if (destroyed) return;
-      const url = shareUrl(api.origin ?? location.origin, state.address);
+      const url = shareUrl(api.origin ?? getLocation().origin, state.address);
       try {
         await (api.copyText ? api.copyText(url) : navigator.clipboard.writeText(url));
         if (destroyed) return;
