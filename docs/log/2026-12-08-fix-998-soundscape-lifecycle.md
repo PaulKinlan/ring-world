@@ -3,11 +3,19 @@
 - **Date:** 2026-12-08
 - **Tool / Model:** `antigravity hydrogen-l-tf-xhigh`
 - **Issue:** `#998` (`bug,found,size-S`)
-- **Branch:** `antigravity/fix-998-soundscape-lifecycle`
+- **PR:** `#1001` (`Closes #998`, branch `antigravity/fix-998-soundscape-lifecycle`)
+- **Scope:** `packages/audio/src/soundscape/{worklet.ts,start.ts,worklet.test.ts,start.test.ts}`, `docs/log/2026-12-08-fix-998-soundscape-lifecycle.md`
 
-## Plan
+## What Changed
 
-1. Add TDD failing tests in `packages/audio/src/soundscape/worklet.test.ts` (wrapped negative int32 `SEQ_INDEX` updates + non-finite motion rejection) and `packages/audio/src/soundscape/start.test.ts` (output disconnect isolation when `port.close()`/`node.disconnect()` throws, idempotent `onprocessorerror`, and `nextUnderrunDelta` sanitization).
-2. Fix `packages/audio/src/soundscape/worklet.ts:126` (`m.seq !== 0 && Number.isFinite(m.heightM) && Number.isFinite(m.speedMps)`).
-3. Update `packages/audio/src/soundscape/start.ts` to reuse `safeTeardownWorklet` and `nextUnderrunDelta` from `packages/audio/src/lifecycle.ts` plus idempotent `onprocessorerror` / `ready.catch` / `stopped` post-await guards (matching `start.ts`, `ambience/start.ts`, and `chimes/start.ts`).
-4. Verify `@arcward/audio` Node + `chromium-isolated` `soundscape/start.browser.test.ts`, `biome`, `turbo typecheck`, and `node tools/check/src/cli.ts`.
+1. **`packages/audio/src/soundscape/worklet.ts`:** Updated `if (m.seq > 0)` to `if (m.seq !== 0 && Number.isFinite(m.heightM) && Number.isFinite(m.speedMps))` so live motion continues updating across wrapped signed int32 `SEQ_INDEX` snapshots (matching sibling `ambience/worklet.ts` and `worklet/wind.ts`) without latching non-finite motion values.
+2. **`packages/audio/src/soundscape/start.ts`:** Replaced manual `port.close()` / `node.disconnect()` / `output.disconnect()` and raw `underrunEvents - baseUnderruns` math with shared `safeTeardownWorklet` and `nextUnderrunDelta` from `packages/audio/src/lifecycle.ts`, plus post-`await` `stopped || failed` node cleanup and idempotent `onprocessorerror` / `ready.catch` guards (matching sibling `start.ts`, `ambience/start.ts`, and `chimes/start.ts`).
+3. **Tests:** Added `packages/audio/src/soundscape/worklet.test.ts` (`SEQ_INDEX = -2` + `NaN` motion preservation) and regression test in `packages/audio/src/soundscape/start.test.ts` (`port.close()`/`node.disconnect()` throws still disconnect `output` idempotently; `NaN` underrun counter sanitized to `0`). Verified TDD red (`2 failed | 3 passed`) prior to fixing.
+
+## Verification
+
+- **`pnpm -s biome check packages/audio/`:** PASS (`55` files, `0` errors)
+- **`node tools/check/src/cli.ts`:** PASS (`layers, imports, determinism, task files, wgsl`)
+- **`pnpm -s turbo run typecheck --affected` (`@arcward/audio`, `@arcward/web`):** PASS (`2/2`)
+- **`pnpm --filter @arcward/audio exec vitest run --project node`:** `14 passed (14)` files, `69 passed (69)` tests (`834 ms`)
+- **`pnpm --filter @arcward/audio exec vitest run --project chromium-isolated src/soundscape/start.browser.test.ts`:** `1 passed (1)` file, `2 passed (2)` tests (`2.11 s`)

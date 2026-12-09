@@ -122,4 +122,52 @@ describe('startSoundscapeAudio teardown lifecycle', () => {
     handle.stop();
     expect(output.disconnect).toHaveBeenCalledTimes(1);
   });
+
+  it('disconnects output even if node/port throws during teardown and sanitizes underrun counters (#998)', async () => {
+    const mock = installMockWorkletNode();
+    restoreWorklet = mock.restore;
+    const playbackStats = { underrunEvents: 5 };
+    const { ctx, output } = makeMockCtx();
+    (ctx as unknown as { playbackStats: { underrunEvents: number } }).playbackStats = playbackStats;
+
+    const handle = startSoundscapeAudio(ctx, null, { forceCopyParams: true });
+    await handle.ready;
+    const n = mock.created[0];
+    if (!n) throw new Error('expected mock node');
+
+    playbackStats.underrunEvents = Number.NaN;
+    const pending = handle.stats();
+    const statsMsg = n.port.postMessage.mock.calls.at(-1)?.[0] as { id?: number } | undefined;
+    if (statsMsg?.id === undefined) throw new Error('expected stats id');
+    const statsId = statsMsg.id;
+    n.port.onmessage?.({
+      data: {
+        type: 'stats',
+        id: statsId,
+        blocks: 1,
+        viewReads: 0,
+        failedViewReads: 0,
+        paramReads: 0,
+        failedParamReads: 0,
+        windLevel: 0,
+        waterLevel: 0,
+        rimLevel: 0,
+        caveLevel: 0,
+        sharedView: false,
+        sharedParams: false,
+      },
+    } as MessageEvent);
+    const stats = await pending;
+    expect(stats.underruns).toBe(0);
+
+    n.port.close.mockImplementation(() => {
+      throw new Error('port closed');
+    });
+    n.disconnect.mockImplementation(() => {
+      throw new Error('already disconnected');
+    });
+    n.onprocessorerror?.(new Event('processorerror'));
+    n.onprocessorerror?.(new Event('processorerror'));
+    expect(output.disconnect).toHaveBeenCalledTimes(1);
+  });
 });
