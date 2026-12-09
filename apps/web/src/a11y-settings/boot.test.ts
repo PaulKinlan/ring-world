@@ -362,6 +362,67 @@ describe('a11y-settings/boot (#1364, #1890)', () => {
     ctrl.stop();
   });
 
+  it('ignores prototype-pollution patch keys, syncs OS matchMedia changes safely, and survives throwing cleanup hooks', () => {
+    const env = createFakeDomEnv({ reducedMotion: false });
+    const mqListeners = new Set<(ev: MediaQueryListEvent) => void>();
+    env.win.matchMedia = ((query: string) =>
+      ({
+        matches: false,
+        media: query,
+        addEventListener: (_type: string, fn: (ev: MediaQueryListEvent) => void) => {
+          mqListeners.add(fn);
+        },
+        removeEventListener: (_type: string, fn: (ev: MediaQueryListEvent) => void) => {
+          mqListeners.delete(fn);
+        },
+      }) as unknown as MediaQueryList) as typeof env.win.matchMedia;
+
+    const throwingApp = {
+      spec: { name: 'amber-reach' },
+      onRingChange: () => () => {
+        throw new Error('unsub failed');
+      },
+    } as unknown as App;
+
+    const ctrl = attachA11ySettings(throwingApp, {
+      doc: env.doc,
+      win: env.win as unknown as Window,
+      storage: null,
+    });
+
+    // Malicious prototype patch keys must never mutate Object prototype or parsed output.
+    const malicious = JSON.parse('{"__proto__":{"polluted":true},"highContrast":true}') as Record<
+      string,
+      unknown
+    >;
+    env.doc.dispatchEvent(new CustomEvent(A11Y_SETTINGS_CHANGE_EVENT, { detail: malicious }));
+    expect(ctrl.getPreferences().highContrast).toBe(true);
+    expect(({} as { polluted?: boolean }).polluted).toBeUndefined();
+
+    // Live OS reduced-motion change updates preferences when no explicit override was set.
+    for (const fn of mqListeners) {
+      fn({ matches: true } as MediaQueryListEvent);
+    }
+    expect(ctrl.getPreferences().reducedMotion).toBe(true);
+    expect(env.attrs.get('data-aw-reduced-motion')).toBe('true');
+
+    // Explicit user override prevents later OS media changes from clobbering it.
+    env.doc.dispatchEvent(
+      new CustomEvent(A11Y_SETTINGS_CHANGE_EVENT, { detail: { reducedMotion: false } }),
+    );
+    for (const fn of mqListeners) {
+      fn({ matches: true } as MediaQueryListEvent);
+    }
+    expect(ctrl.getPreferences().reducedMotion).toBe(false);
+
+    // Even if unsubRing throws, stop() must clear every DOM attribute and media listener cleanly.
+    expect(() => ctrl.stop()).not.toThrow();
+    expect(mqListeners.size).toBe(0);
+    expect(env.attrs.has('data-aw-reduced-motion')).toBe(false);
+    expect(env.props.has('--aw-caption-scale')).toBe(false);
+    expect(env.docListeners.get(A11Y_SETTINGS_CHANGE_EVENT)?.size ?? 0).toBe(0);
+  });
+
   it('guards nullish opts and isolates throwing onApplyPreferences, dispatchEvent, and teardown steps', () => {
     const env = createFakeDomEnv();
     const { app } = makeStubApp();

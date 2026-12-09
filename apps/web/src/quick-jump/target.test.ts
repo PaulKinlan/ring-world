@@ -197,5 +197,52 @@ describe('quick-jump target math (#169)', () => {
     );
     expect(Number.isFinite(badge.left)).toBe(true);
     expect(Number.isFinite(badge.top)).toBe(true);
+
+    // Sub-tile precision at large ts0 (1e16) is preserved via modulo reduction before tile addition.
+    const halfTileHit = intersectArchCylinder(spec, { ts0: 1e16, s: 256, u: 0, h: 100 }, [0, 0, 1]);
+    expect(halfTileHit).not.toBeNull();
+    expect(Number.isFinite(halfTileHit?.sNorm)).toBe(true);
+
+    // resolveQuickJumpTarget and planQuickJumpLanding reject NaN/degenerate specs & NaN waterLevelM safely.
+    const ctx = ringContext(spec);
+    expect(
+      resolveQuickJumpTarget(spec, ctx, { ts0: Number.NaN, s: 0, u: 0, h: 0 }, [1, 0, 0]),
+    ).toEqual({ kind: 'sky' });
+    expect(resolveQuickJumpTarget(spec, ctx, { ts0: 0, s: 0, u: 0, h: 0 }, [0, 0, 0])).toEqual({
+      kind: 'sky',
+    });
+    expect(
+      resolveQuickJumpTarget(
+        { ...spec, radiusM: -1 },
+        ctx,
+        { ts0: 0, s: 0, u: 0, h: 0 },
+        [1, 0, 0],
+      ),
+    ).toEqual({ kind: 'sky' });
+
+    const safeLanding = planQuickJumpLanding(
+      spec,
+      { ...ctx, waterLevelM: Number.NaN },
+      {
+        kind: 'ground',
+        distanceM: 50,
+        pos: { ts0: 0, s: 50, u: 0, h: 0 },
+        sector: 'kalo',
+        materialId: 2,
+      },
+      Number.NaN,
+    );
+    expect(Number.isFinite(safeLanding.pos.h)).toBe(true);
+    expect(safeLanding.look[0]).toBe(0);
+
+    expect(
+      formatQuickJumpBadge({
+        kind: 'ground',
+        distanceM: 120,
+        pos: { ts0: 0, s: 0, u: 0, h: 0 },
+        sector: '',
+        materialId: Number.NaN as unknown as number,
+      }),
+    ).toBe('Jump to unknown-sector · Terrain · 120 m');
   });
 });
