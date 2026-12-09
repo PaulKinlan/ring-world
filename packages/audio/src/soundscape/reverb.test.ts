@@ -149,4 +149,67 @@ describe('CaveReverb', () => {
     const lateEnd = Math.floor(RATE * 0.9);
     expect(rms(slapL, lateStart, lateEnd)).toBeLessThan(rms(deepL, lateStart, lateEnd) * 0.5);
   });
+
+  it("produces a longer, brighter metallic tail for Builders' Halls while remaining unconditionally stable and mono-safe (#1555)", () => {
+    const total = RATE * 3;
+    const caveRev = new CaveReverb(RATE);
+    const hallRev = new CaveReverb(RATE);
+    const caveL = new Float32Array(total);
+    const caveR = new Float32Array(total);
+    const hallL = new Float32Array(total);
+    const hallR = new Float32Array(total);
+    caveL[0] = 0.85;
+    caveR[0] = 0.85;
+    hallL[0] = 0.85;
+    hallR[0] = 0.85;
+
+    caveRev.processBlock(caveL, caveR, total, 0.85, 0.8, false, 0, 0);
+    hallRev.processBlock(hallL, hallR, total, 0.85, 0.8, false, 0, 1);
+
+    let peak = 0;
+    for (let i = 0; i < total; i++) {
+      const lv = hallL[i] ?? 0;
+      const rv = hallR[i] ?? 0;
+      expect(Number.isFinite(lv) && Number.isFinite(rv)).toBe(true);
+      peak = Math.max(peak, Math.abs(lv), Math.abs(rv));
+    }
+    expect(peak).toBeLessThanOrEqual(1);
+
+    // Late tail (1.5..2.8 s) is longer in a Builders' Hall than in a damp stone cave, while still decaying.
+    const earlyHall = rms(hallL, Math.floor(RATE * 0.1), Math.floor(RATE * 0.4));
+    const lateStart = Math.floor(RATE * 1.5);
+    const lateEnd = Math.floor(RATE * 2.8);
+    const lateHall = rms(hallL, lateStart, lateEnd);
+    const lateCave = rms(caveL, lateStart, lateEnd);
+    expect(earlyHall).toBeGreaterThan(lateHall);
+    expect(lateHall).toBeGreaterThan(lateCave * 1.4);
+
+    // High-frequency brightness ratio (normalized first-difference energy) is brighter in metallic halls.
+    const hfRatio = (buf: Float32Array, a: number, b: number) => {
+      let diffSq = 0;
+      let sigSq = 0;
+      for (let i = a + 1; i < b; i++) {
+        const cur = buf[i] ?? 0;
+        const prev = buf[i - 1] ?? 0;
+        const d = cur - prev;
+        diffSq += d * d;
+        sigSq += cur * cur;
+      }
+      return sigSq > 0 ? Math.sqrt(diffSq / sigSq) : 0;
+    };
+    const midA = Math.floor(RATE * 0.25);
+    const midB = Math.floor(RATE * 1.0);
+    expect(hfRatio(hallL, midA, midB)).toBeGreaterThan(hfRatio(caveL, midA, midB) * 1.2);
+
+    // Mono collapse stays bit-identical L/R even with metallic shimmer active.
+    const monoRev = new CaveReverb(RATE);
+    const mL = new Float32Array(4096);
+    const mR = new Float32Array(4096);
+    mL[0] = 0.9;
+    mR[0] = 0.2;
+    monoRev.processBlock(mL, mR, 4096, 0.85, 0.8, true, 0, 1);
+    for (let i = 0; i < 4096; i++) {
+      expect(mL[i]).toBe(mR[i]);
+    }
+  });
 });

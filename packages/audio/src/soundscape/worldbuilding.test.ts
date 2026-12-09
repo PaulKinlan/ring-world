@@ -190,6 +190,25 @@ describe('SoundscapeVoice M2 living-world acoustics & DSP hardening (#1131, #113
     expect(rms(space.right)).toBe(0);
   });
 
+  it("synthesizes Builders' Hall metallic resonance without triggering wet cave drips (#1555)", () => {
+    const hallParams: SoundscapeParams = {
+      ...emptySoundscapeParams(),
+      hallResonance: 0.9,
+      caveDepth: 0.8,
+      dripActivity: 0.9,
+      enclosure: 0,
+      windGain: 1,
+      caveGain: 1,
+    };
+    const voice = new SoundscapeVoice(RATE, 88, hallParams, 20, 4);
+    const out = renderBlocks(voice, 240, 20, 4, hallParams);
+    expect(rms(out.left)).toBeGreaterThan(0.01);
+    expect(voice.totalDripsTriggered).toBe(0);
+    for (let i = 0; i < out.left.length; i++) {
+      expect(Number.isFinite(out.left[i]) && Number.isFinite(out.right[i])).toBe(true);
+    }
+  });
+
   it('meets < 0.25 ms 128-frame stereo quantum CPU budget with all M2 worldbuilding layers active', async () => {
     const fullLoad: SoundscapeParams = {
       ...emptySoundscapeParams(),
@@ -207,6 +226,7 @@ describe('SoundscapeVoice M2 living-world acoustics & DSP hardening (#1131, #113
       waterfallPan: 0.5,
       cliffEcho: 0.5,
       craftAirspeed: 0.7,
+      hallResonance: 0.7,
     };
     const voice = new SoundscapeVoice(RATE, 777, fullLoad, 900, 180);
     const left = new Float32Array(BLOCK);

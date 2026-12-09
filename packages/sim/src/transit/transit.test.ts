@@ -568,4 +568,151 @@ describe('sim-transit (?flags=transit)', () => {
     const finalErr = Math.abs(deltaPosS(second.surfacePos, world.view.pos, spec.circumferenceM));
     expect(finalErr).toBeLessThan(1.0);
   });
+
+  it('restores view mode on mid-ride ring switch or flag disable, guards Infinity pose inputs, and hardens snapshot imports (#1558)', () => {
+    const specA = ringSpecFromName('amber-reach', { ringClass: 'small' }).spec;
+    const specB = ringSpecFromName('cold-arch', { ringClass: 'small' }).spec;
+    const fx = createFixtureNetwork(specA);
+
+    // 1. Mid-ride ring switch restores saved walk mode instead of leaving the explorer stuck in fly mode.
+    const world = createWorld([TRANSIT_FLAG]);
+    setTransitNetworkSource(world, fx.source);
+    setRing(world, specA, posAt(specA, specA.circumferenceM - 120, 0, 11.7), [0, 0]);
+    expect(world.view.mode).toBe('walk');
+    discoverTransitStation(world, 'st:0:0', 'manual');
+    discoverTransitStation(world, 'st:1:0', 'manual');
+    expect(startTransitRide(world, 'st:0:0', 'st:1:0').ok).toBe(true);
+    expect(world.view.mode).toBe('fly');
+
+    setRing(world, specB, posAt(specB, 100, 0, 10), [0, 0]);
+    stepTransit(world, 1 / 60);
+    expect(world.view.mode).toBe('walk');
+    expect(getTransitState(world)?.ride.phase).toBe('idle');
+    expect(listDiscoveredStationIds(world)).toEqual([]);
+
+    // 2. Disabling ?flags=transit mid-ride restores saved walk mode on next tick (and abortTransitRide works too).
+    const world2 = createWorld([TRANSIT_FLAG]);
+    setTransitNetworkSource(world2, fx.source);
+    setRing(world2, specA, posAt(specA, specA.circumferenceM - 120, 0, 11.7), [0, 0]);
+    discoverTransitStation(world2, 'st:0:0', 'manual');
+    discoverTransitStation(world2, 'st:1:0', 'manual');
+    expect(startTransitRide(world2, 'st:0:0', 'st:1:0').ok).toBe(true);
+    expect(world2.view.mode).toBe('fly');
+    (world2.flags as Set<string>).delete(TRANSIT_FLAG);
+    stepTransit(world2, 1 / 60);
+    expect(world2.view.mode).toBe('walk');
+    // Re-enabling the flag must see an idle ride, not resume the old aborted route.
+    (world2.flags as Set<string>).add(TRANSIT_FLAG);
+    expect(getTransitState(world2)?.ride.phase).toBe('idle');
+
+    // 3. sampleCompressedRidePose guards Infinity coordinates and writes caller-provided outDeriv in place.
+    const outPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+    const outLook = { yaw: 0, pitch: 0 };
+    const outDeriv = { dsDerivScale: -1, duDerivScale: -1 };
+    const ret = sampleCompressedRidePose(
+      specA,
+      { ts0: Number.POSITIVE_INFINITY, s: Number.NEGATIVE_INFINITY, u: 0, h: 0 },
+      posAt(specA, 500, 0, 0),
+      0.5,
+      10,
+      10,
+      -20,
+      -20,
+      false,
+      outPos,
+      outLook,
+      1.7,
+      outDeriv,
+    );
+    expect(ret).toBe(outDeriv);
+    expect(Number.isFinite(outPos.ts0)).toBe(true);
+    expect(Number.isFinite(outPos.s)).toBe(true);
+    expect(Number.isFinite(outLook.yaw)).toBe(true);
+    expect(outDeriv.dsDerivScale).toBeGreaterThan(0);
+
+    // 4. importTransitSnapshot handles malformed/non-array payloads, rejects invalid keys, and canonicalizes order.
+    expect(repairTransitSegment(world2, 'st:0|bad', 'st:1:0')).toBe(false);
+    const malformed = {
+      version: 1 as const,
+      ringSeed: String(specA.seed),
+      gen: specA.gen,
+      discoveredIds: null as unknown as string[],
+      repairedSegments: ['|', 'a|', '|b', 'st:1:0|st:1:0', 'a|b|c', 'st:2:0|st:1:0'],
+    };
+    expect(importTransitSnapshot(world2, malformed)).toBe(true);
+    expect(listDiscoveredStationIds(world2)).toEqual([]);
+    expect(isTransitSegmentRepaired(world2, 'st:1:0', 'st:2:0')).toBe(true);
+    expect(exportTransitSnapshot(world2)?.repairedSegments).toEqual(['st:1:0|st:2:0']);
+
+    // 5. Multi-hop startTransitRide aims frame-0 yaw toward hop 0 (`stations[1]`) rather than final `toSt`.
+    const stStart: TransitStation = {
+      id: 'mh:0',
+      kind: 'surface-hub',
+      nameSeed: 1,
+      surfacePos: posAt(specA, 1000, 0, 10),
+      vaultPos: posAt(specA, 1000, 0, -20),
+      lineIds: [1],
+      accessibleFromSurface: true,
+    };
+    const stMid: TransitStation = {
+      id: 'mh:1',
+      kind: 'surface-hub',
+      nameSeed: 2,
+      surfacePos: posAt(specA, 1000, 500, 10), // +u (yaw = +pi/2)
+      vaultPos: posAt(specA, 1000, 500, -20),
+      lineIds: [1],
+      accessibleFromSurface: true,
+    };
+    const stEnd: TransitStation = {
+      id: 'mh:2',
+      kind: 'surface-hub',
+      nameSeed: 3,
+      surfacePos: posAt(specA, 2000, 0, 10), // +s (yaw = 0)
+      vaultPos: posAt(specA, 2000, 0, -20),
+      lineIds: [1],
+      accessibleFromSurface: true,
+    };
+    const mhMap = new Map([
+      [stStart.id, stStart],
+      [stMid.id, stMid],
+      [stEnd.id, stEnd],
+    ]);
+    const mhSource: TransitNetworkSource = {
+      stationsNear: () => [stStart, stMid, stEnd],
+      stationById: (_r, id) => mhMap.get(id) ?? null,
+      findTransitRoute: () => ({
+        fromId: 'mh:0',
+        toId: 'mh:2',
+        hops: [
+          {
+            fromId: 'mh:0',
+            toId: 'mh:1',
+            lineId: 1,
+            state: 'intact',
+            distanceM: 500,
+            durationS: 2,
+          },
+          {
+            fromId: 'mh:1',
+            toId: 'mh:2',
+            lineId: 1,
+            state: 'intact',
+            distanceM: 1118,
+            durationS: 2,
+          },
+        ],
+        stationIds: ['mh:0', 'mh:1', 'mh:2'],
+        distanceM: 1618,
+        compressedRideS: 4,
+        brokenHops: 0,
+      }),
+    };
+    const world3 = createWorld([TRANSIT_FLAG]);
+    setTransitNetworkSource(world3, mhSource);
+    setRing(world3, specA, stStart.surfacePos, [0, 0]);
+    discoverTransitStation(world3, 'mh:0', 'manual');
+    discoverTransitStation(world3, 'mh:2', 'manual');
+    expect(startTransitRide(world3, 'mh:0', 'mh:2').ok).toBe(true);
+    expect(world3.view.yaw).toBeCloseTo(Math.PI / 2, 4);
+  });
 });

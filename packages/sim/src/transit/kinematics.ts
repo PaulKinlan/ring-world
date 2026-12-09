@@ -25,6 +25,7 @@ const DEFAULT_PROBE_PERIOD_S = 86_400;
 const lightCenter = createLightSample();
 const lightMinus = createLightSample();
 const lightPlus = createLightSample();
+const scratchFromPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 
 function clampUnit(x: number): number {
   if (!Number.isFinite(x) || x <= 0) return 0;
@@ -162,6 +163,7 @@ export function sampleCompressedRidePose(
   outPos: RingPos,
   outLook: { yaw: number; pitch: number },
   eyeHeightM = TRANSIT_DEFAULT_EYE_HEIGHT_M,
+  outDeriv?: { dsDerivScale: number; duDerivScale: number },
 ): { dsDerivScale: number; duDerivScale: number } {
   const C =
     Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0 ? ring.circumferenceM : 1;
@@ -170,13 +172,21 @@ export function sampleCompressedRidePose(
   const ease = smootherstep(f);
   const dEase = smootherstepDeriv(f);
 
-  const safeFromS = Number.isFinite(fromPos.ts0) && Number.isFinite(fromPos.s) ? absS(fromPos) : 0;
+  const safeFromTs0 = Number.isFinite(fromPos.ts0) ? fromPos.ts0 : 0;
+  const safeFromLocalS = Number.isFinite(fromPos.s) ? fromPos.s : 0;
   const safeFromU = Number.isFinite(fromPos.u) ? Math.max(-halfW, Math.min(halfW, fromPos.u)) : 0;
   const safeToU = Number.isFinite(toPos.u) ? Math.max(-halfW, Math.min(halfW, toPos.u)) : safeFromU;
 
+  scratchFromPos.ts0 = safeFromTs0;
+  scratchFromPos.s = safeFromLocalS;
+  scratchFromPos.u = safeFromU;
+  scratchFromPos.h = 0;
+
+  const safeFromS =
+    Number.isFinite(fromPos.ts0) && Number.isFinite(fromPos.s) ? absS(scratchFromPos) : 0;
   const ds =
     Number.isFinite(toPos.ts0) && Number.isFinite(toPos.s)
-      ? deltaPosS({ ts0: fromPos.ts0 || 0, s: fromPos.s || 0, u: safeFromU, h: 0 }, toPos, C)
+      ? deltaPosS(scratchFromPos, toPos, C)
       : 0;
   const safeDs = Number.isFinite(ds) ? ds : 0;
   const du = Number.isFinite(safeToU - safeFromU) ? safeToU - safeFromU : 0;
@@ -218,10 +228,15 @@ export function sampleCompressedRidePose(
     outLook.yaw = wrapAngle(Math.atan2(vU, vS));
     outLook.pitch = clampPitch(Math.atan2(dhDeriv, horiz) * 0.65);
   } else {
-    outLook.yaw = wrapAngle(Math.atan2(du, safeDs || 1));
+    outLook.yaw = safeDs === 0 && du === 0 ? 0 : wrapAngle(Math.atan2(du, safeDs));
     outLook.pitch = clampPitch(0);
   }
 
+  if (outDeriv) {
+    outDeriv.dsDerivScale = dEase;
+    outDeriv.duDerivScale = dEase;
+    return outDeriv;
+  }
   return { dsDerivScale: dEase, duDerivScale: dEase };
 }
 
