@@ -126,7 +126,7 @@ describe('startSoundscapeAudio teardown lifecycle', () => {
   it('disconnects output even if node/port throws during teardown and sanitizes underrun counters (#998)', async () => {
     const mock = installMockWorkletNode();
     restoreWorklet = mock.restore;
-    const playbackStats = { underrunEvents: 5 };
+    const playbackStats = { underrunEvents: Number.NaN };
     const { ctx, output } = makeMockCtx();
     (ctx as unknown as { playbackStats: { underrunEvents: number } }).playbackStats = playbackStats;
 
@@ -135,30 +135,38 @@ describe('startSoundscapeAudio teardown lifecycle', () => {
     const n = mock.created[0];
     if (!n) throw new Error('expected mock node');
 
+    // Recover cleanly once underrunEvents becomes finite after starting as NaN.
+    playbackStats.underrunEvents = 4;
+    const replyStats = () => {
+      const statsMsg = n.port.postMessage.mock.calls.at(-1)?.[0] as { id?: number } | undefined;
+      if (statsMsg?.id === undefined) throw new Error('expected stats id');
+      n.port.onmessage?.({
+        data: {
+          type: 'stats',
+          id: statsMsg.id,
+          blocks: 1,
+          viewReads: 0,
+          failedViewReads: 0,
+          paramReads: 0,
+          failedParamReads: 0,
+          windLevel: 0,
+          waterLevel: 0,
+          rimLevel: 0,
+          caveLevel: 0,
+          sharedView: false,
+          sharedParams: false,
+        },
+      } as MessageEvent);
+    };
+
+    const p1 = handle.stats();
+    replyStats();
+    expect((await p1).underruns).toBe(4);
+
     playbackStats.underrunEvents = Number.NaN;
-    const pending = handle.stats();
-    const statsMsg = n.port.postMessage.mock.calls.at(-1)?.[0] as { id?: number } | undefined;
-    if (statsMsg?.id === undefined) throw new Error('expected stats id');
-    const statsId = statsMsg.id;
-    n.port.onmessage?.({
-      data: {
-        type: 'stats',
-        id: statsId,
-        blocks: 1,
-        viewReads: 0,
-        failedViewReads: 0,
-        paramReads: 0,
-        failedParamReads: 0,
-        windLevel: 0,
-        waterLevel: 0,
-        rimLevel: 0,
-        caveLevel: 0,
-        sharedView: false,
-        sharedParams: false,
-      },
-    } as MessageEvent);
-    const stats = await pending;
-    expect(stats.underruns).toBe(0);
+    const p2 = handle.stats();
+    replyStats();
+    expect((await p2).underruns).toBe(4);
 
     n.port.close.mockImplementation(() => {
       throw new Error('port closed');
