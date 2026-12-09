@@ -98,11 +98,11 @@ describe('sim worker', () => {
       readView(viewV, view);
       const tick0 = view.tick;
       writeInput(inV, { ...emptyInputState(), moveY: 1 });
-      const t0 = performance.now();
+      const t0 = Date.now();
       await sleep(500);
       readView(viewV, view);
       const ticks = view.tick - tick0;
-      const elapsedS = (performance.now() - t0 + 100) / 1000;
+      const elapsedS = (Date.now() - t0 + 100) / 1000;
       // About 60 per second; loose bounds for a shared CI machine.
       expect(ticks).toBeGreaterThan(elapsedS * 60 * 0.5);
       expect(ticks).toBeLessThan(elapsedS * 60 * 1.2);
@@ -111,9 +111,7 @@ describe('sim worker', () => {
       expect(view.ts0).toBe(testRing().circumferenceM / 64 - 1);
       expect(view.s).toBeGreaterThanOrEqual(0);
       expect(view.s).toBeLessThan(64);
-      expect(Math.abs(view.tickTimeMs - (performance.timeOrigin + performance.now()))).toBeLessThan(
-        1000,
-      );
+      expect(Math.abs(view.tickTimeMs - Date.now())).toBeLessThan(1000);
     },
     TEST_TIMEOUT_MS,
   );
@@ -125,7 +123,7 @@ describe('sim worker', () => {
       await sim.ready;
       const views: number[] = [];
       sim.w.addEventListener('message', (ev) => {
-        if (ev.data?.type === 'view') views.push(performance.now());
+        if (ev.data?.type === 'view') views.push(Date.now());
       });
       sim.send({
         v: 1,

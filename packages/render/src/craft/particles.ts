@@ -44,6 +44,9 @@ export interface CraftVisualState {
   energy: number;
   machGlow: number;
   skimIntensity: number;
+  groundWashIntensity: number;
+  slipstreamIntensity: number;
+  orbitalWakeIntensity: number;
   reducedMotion: boolean;
   phaseS: number;
   initialized: boolean;
@@ -69,6 +72,9 @@ export function createCraftVisualState(): CraftVisualState {
     energy: 1,
     machGlow: 0,
     skimIntensity: 0,
+    groundWashIntensity: 0,
+    slipstreamIntensity: 0,
+    orbitalWakeIntensity: 0,
     reducedMotion: false,
     phaseS: 0,
     initialized: false,
@@ -88,6 +94,9 @@ export function resetCraftVisualState(s: CraftVisualState): void {
   s.energy = 1;
   s.machGlow = 0;
   s.skimIntensity = 0;
+  s.groundWashIntensity = 0;
+  s.slipstreamIntensity = 0;
+  s.orbitalWakeIntensity = 0;
   s.reducedMotion = false;
   s.phaseS = 0;
   s.initialized = false;
@@ -205,8 +214,64 @@ export function computeCraftVisualUniformsInto(
     tier === 'flycycle'
       ? (1 - smoothstep(1.5, 6.0, state.altAglM)) * smoothstep(6, 35, state.speedMps)
       : 0;
+
+  // Altitude- and atmosphere-attenuated ground-wash dust / spray (exact 0 in vacuum or high alt).
+  let groundWashIntensity = 0;
+  if (effectiveAir > 0) {
+    if (tier === 'flycycle') {
+      groundWashIntensity =
+        effectiveAir *
+        (1 - smoothstep(1.5, 12.0, state.altAglM)) *
+        Math.max(smoothstep(6, 35, state.speedMps), state.boostRamp * 0.9);
+    } else if (tier === 'ship') {
+      groundWashIntensity =
+        effectiveAir *
+        (1 - smoothstep(3.0, 45.0, state.altAglM)) *
+        Math.max(smoothstep(12, 85, state.speedMps), state.boostRamp);
+    } else if (tier === 'suit') {
+      groundWashIntensity =
+        effectiveAir * (1 - smoothstep(0.5, 8.0, state.altAglM)) * state.boostRamp;
+    }
+  }
+
+  // Volumetric boost & high-speed slipstream ribbons (zero when flycycle cruises unboosted <= 50 m/s).
+  let slipstreamIntensity = 0;
+  if (tier === 'flycycle') {
+    slipstreamIntensity = clamp(
+      state.boostRamp * (0.45 + 0.55 * effectiveAir) +
+        smoothstep(52, 110, state.speedMps) * effectiveAir * 0.65,
+      0,
+      1,
+    );
+  } else if (tier === 'ship') {
+    slipstreamIntensity = clamp(
+      state.boostRamp * (0.55 + 0.45 * effectiveAir) +
+        smoothstep(220, 780, state.speedMps) * effectiveAir * 0.7,
+      0,
+      1,
+    );
+  } else if (tier === 'suit') {
+    slipstreamIntensity = clamp(state.boostRamp * (0.4 + 0.6 * effectiveAir), 0, 1);
+  }
+
+  // Orbital wake shimmer on ship at high-altitude orbital velocity or thin-air boost.
+  const orbitalWakeIntensity =
+    tier === 'ship'
+      ? clamp(
+          Math.max(
+            smoothstep(6_000, 35_000, state.altAglM) * smoothstep(260, 950, state.speedMps),
+            (1 - effectiveAir * 0.65) * state.boostRamp * smoothstep(120, 500, state.speedMps),
+          ),
+          0,
+          1,
+        )
+      : 0;
+
   state.machGlow = machGlow;
   state.skimIntensity = skimIntensity;
+  state.groundWashIntensity = groundWashIntensity;
+  state.slipstreamIntensity = slipstreamIntensity;
+  state.orbitalWakeIntensity = orbitalWakeIntensity;
 
   // Monotonic bounded clock advance for particle motion (freezes smoothly under reducedMotion).
   const phaseRate = reducedMotion ? 0.25 : 1.0 + Math.min(2.5, state.speedMps * 0.008);
@@ -226,11 +291,15 @@ export function computeCraftVisualUniformsInto(
   const maxTrails = isHero ? MAX_TRAIL_INSTANCES : LAPTOP_MAX_TRAIL_INSTANCES;
   let trailCount = 0;
 
-  // Skim wake tint: dusty ochre (0.76, 0.58, 0.36) on terrain -> cyan-white (0.62, 0.90, 0.98) on water.
+  // Skim & ground-wash tint: sunlit ochre dust on terrain -> cyan-white mist spray over water.
   const ow = state.overWaterBlend;
   const skimR = 0.76 + (0.62 - 0.76) * ow;
   const skimG = 0.58 + (0.9 - 0.58) * ow;
   const skimB = 0.36 + (0.98 - 0.36) * ow;
+  const washR = 0.8 + (0.62 - 0.8) * ow;
+  const washG = 0.62 + (0.9 - 0.62) * ow;
+  const washB = 0.4 + (0.98 - 0.4) * ow;
+  const washAlphaScale = reducedMotion ? 0.35 : 1.0;
 
   // Tier accent HDR tint (subtle, feeds downstream bloom only on strong boost/Mach).
   let accentR = 1.0;
@@ -247,72 +316,134 @@ export function computeCraftVisualUniformsInto(
     accentB = 1.25 - 0.85 * machGlow;
   }
 
-  // Pack instanced screen-space wake / plume streaks into `outInstances` (zero allocations).
-  if (tier === 'flycycle' && skimIntensity > 0.01) {
-    const desired = Math.min(maxTrails, isHero ? 40 : 20);
-    const count = reducedMotion ? Math.min(desired, 12) : desired;
-    for (let i = 0; i < count; i++) {
-      const side = (i & 1) === 0 ? -1 : 1;
-      const seed = slotHash(i, 11);
-      const lane = slotHash(i, 29);
-      const life = (state.phaseS * (0.95 + seed * 0.65) + seed) % 1;
-      const fade = Math.sin(life * Math.PI) * skimIntensity;
-      if (fade <= 0.005) continue;
-      // Stream outward from twin lower-rim cowl edges, strictly inside bottom <= 14% of viewport.
-      const xNdc = side * (0.18 + life * 0.78 + lane * 0.08);
-      const yNdc = -0.96 + (0.04 + life * 0.16 + lane * 0.04) * (1 - 0.25 * life);
-      const halfW = (0.025 + life * 0.045) / safeAspect;
-      const halfH = 0.012 + life * 0.024;
-      const o = trailCount * TRAIL_INSTANCE_FLOATS;
-      outInstances[o] = xNdc;
-      outInstances[o + 1] = yNdc;
-      outInstances[o + 2] = halfW;
-      outInstances[o + 3] = halfH;
-      outInstances[o + 4] = skimR * (0.9 + 0.25 * lane);
-      outInstances[o + 5] = skimG * (0.9 + 0.25 * lane);
-      outInstances[o + 6] = skimB * (0.9 + 0.25 * lane);
-      outInstances[o + 7] = clamp(fade * (ow > 0.5 ? 0.58 : 0.46), 0, 0.75);
-      trailCount++;
+  // Pack instanced screen-space ground-wash dust puffs (positive alpha) and volumetric
+  // slipstream ribbons (negative alpha) into `outInstances` (zero heap allocations).
+  if (tier === 'flycycle') {
+    const dustStrength = Math.max(skimIntensity, groundWashIntensity);
+    if (dustStrength > 0.01) {
+      const desired = Math.min(maxTrails, isHero ? 36 : 18);
+      const count = reducedMotion ? Math.min(desired, 12) : desired;
+      for (let i = 0; i < count && trailCount < maxTrails; i++) {
+        const side = (i & 1) === 0 ? -1 : 1;
+        const seed = slotHash(i, 11);
+        const lane = slotHash(i, 29);
+        const life = (state.phaseS * (0.95 + seed * 0.65) + seed) % 1;
+        const fade = Math.sin(life * Math.PI) * dustStrength;
+        if (fade <= 0.005) continue;
+        // Stream outward from twin lower-rim cowl edges, strictly inside bottom <= 14% of viewport.
+        const xNdc = side * (0.18 + life * 0.78 + lane * 0.08);
+        const yNdc = -0.96 + (0.04 + life * 0.15 + lane * 0.035) * (1 - 0.25 * life);
+        const halfW = (0.025 + life * 0.045) / safeAspect;
+        const halfH = 0.012 + life * 0.022;
+        const o = trailCount * TRAIL_INSTANCE_FLOATS;
+        outInstances[o] = xNdc;
+        outInstances[o + 1] = yNdc;
+        outInstances[o + 2] = halfW;
+        outInstances[o + 3] = halfH;
+        outInstances[o + 4] = skimR * (0.9 + 0.25 * lane);
+        outInstances[o + 5] = skimG * (0.9 + 0.25 * lane);
+        outInstances[o + 6] = skimB * (0.9 + 0.25 * lane);
+        outInstances[o + 7] = clamp(fade * (ow > 0.5 ? 0.56 : 0.46) * washAlphaScale, 0, 0.75);
+        trailCount++;
+      }
     }
-  } else if (tier === 'ship' && state.boostRamp > 0.01 && !reducedMotion) {
-    const count = Math.min(maxTrails, isHero ? 44 : 22);
-    for (let i = 0; i < count; i++) {
-      const side = (i & 1) === 0 ? -1 : 1;
-      const seed = slotHash(i, 41);
-      const lane = slotHash(i, 59);
-      const life = (state.phaseS * (1.2 + seed * 0.8) + seed) % 1;
-      const fade = Math.sin(life * Math.PI) * state.boostRamp;
-      if (fade <= 0.005) continue;
-      // Peripheral radial HDR exhaust streaks confined to outer edges (clear central sightline).
-      const xNdc = side * (0.68 + life * 0.34);
-      const yNdc = -0.75 + lane * 1.45;
-      const halfW = (0.055 + life * 0.07) / safeAspect;
-      const halfH = 0.0045 + seed * 0.004;
-      const o = trailCount * TRAIL_INSTANCE_FLOATS;
-      outInstances[o] = xNdc;
-      outInstances[o + 1] = yNdc;
-      outInstances[o + 2] = halfW;
-      outInstances[o + 3] = halfH;
-      outInstances[o + 4] = accentR * 1.4;
-      outInstances[o + 5] = accentG * 1.35;
-      outInstances[o + 6] = accentB * 1.45;
-      outInstances[o + 7] = clamp(fade * 0.42, 0, 0.55);
-      trailCount++;
+    // Volumetric peripheral slipstream ribbons while boosting or sprinting (suppressed in reducedMotion).
+    if (slipstreamIntensity > 0.01 && !reducedMotion) {
+      const ribbonCount = Math.min(maxTrails - trailCount, isHero ? 24 : 12);
+      for (let i = 0; i < ribbonCount && trailCount < maxTrails; i++) {
+        const side = (i & 1) === 0 ? -1 : 1;
+        const seed = slotHash(i, 103);
+        const lane = slotHash(i, 127);
+        const life = (state.phaseS * (1.35 + seed * 0.75) + seed) % 1;
+        const fade = Math.sin(life * Math.PI) * slipstreamIntensity;
+        if (fade <= 0.005) continue;
+        // Strictly inside outer perimeter (|xNdc| >= 0.74 -> outside 20%..80% center sightline).
+        const xNdc = side * (0.76 + life * 0.24);
+        const yNdc = -0.88 + lane * 1.48;
+        const halfW = (0.06 + life * 0.085) / safeAspect;
+        const halfH = 0.005 + seed * 0.0045;
+        const o = trailCount * TRAIL_INSTANCE_FLOATS;
+        outInstances[o] = xNdc;
+        outInstances[o + 1] = yNdc;
+        outInstances[o + 2] = halfW;
+        outInstances[o + 3] = halfH;
+        outInstances[o + 4] = accentR * 1.3;
+        outInstances[o + 5] = accentG * 1.3;
+        outInstances[o + 6] = accentB * 1.35;
+        // Negative alpha selects crisp volumetric slipstream ribbon shading in fsTrail.
+        outInstances[o + 7] = -clamp(fade * 0.48, 0, 0.62);
+        trailCount++;
+      }
+    }
+  } else if (tier === 'ship' && !reducedMotion) {
+    // 1. Volumetric boost / high-speed peripheral slipstream ribbons.
+    if (slipstreamIntensity > 0.01) {
+      const count = Math.min(maxTrails, isHero ? 36 : 18);
+      for (let i = 0; i < count && trailCount < maxTrails; i++) {
+        const side = (i & 1) === 0 ? -1 : 1;
+        const seed = slotHash(i, 41);
+        const lane = slotHash(i, 59);
+        const life = (state.phaseS * (1.25 + seed * 0.8) + seed) % 1;
+        const fade = Math.sin(life * Math.PI) * slipstreamIntensity;
+        if (fade <= 0.005) continue;
+        // Peripheral volumetric ribbons strictly confined to outer edges (clear central sightline).
+        const xNdc = side * (0.74 + life * 0.28);
+        const yNdc = -0.76 + lane * 1.48;
+        const halfW = (0.065 + life * 0.085) / safeAspect;
+        const halfH = 0.005 + seed * 0.0045;
+        const o = trailCount * TRAIL_INSTANCE_FLOATS;
+        outInstances[o] = xNdc;
+        outInstances[o + 1] = yNdc;
+        outInstances[o + 2] = halfW;
+        outInstances[o + 3] = halfH;
+        outInstances[o + 4] = accentR * 1.4;
+        outInstances[o + 5] = accentG * 1.35;
+        outInstances[o + 6] = accentB * 1.45;
+        outInstances[o + 7] = -clamp(fade * 0.46, 0, 0.58);
+        trailCount++;
+      }
+    }
+    // 2. Low-altitude ship downwash ground-wash dust / spray puffs (exact 0 in vacuum or > 45 m AGL).
+    if (groundWashIntensity > 0.01) {
+      const washCount = Math.min(maxTrails - trailCount, isHero ? 24 : 12);
+      for (let i = 0; i < washCount && trailCount < maxTrails; i++) {
+        const side = (i & 1) === 0 ? -1 : 1;
+        const seed = slotHash(i, 151);
+        const lane = slotHash(i, 173);
+        const life = (state.phaseS * (0.85 + seed * 0.55) + seed) % 1;
+        const fade = Math.sin(life * Math.PI) * groundWashIntensity;
+        if (fade <= 0.005) continue;
+        // Strictly inside lower <= 13% rim so center sightline remains 100% clear.
+        const xNdc = side * (0.2 + life * 0.78 + lane * 0.08);
+        const yNdc = -0.96 + (0.04 + life * 0.14 + lane * 0.03) * (1 - 0.2 * life);
+        const halfW = (0.032 + life * 0.055) / safeAspect;
+        const halfH = 0.014 + life * 0.024;
+        const o = trailCount * TRAIL_INSTANCE_FLOATS;
+        outInstances[o] = xNdc;
+        outInstances[o + 1] = yNdc;
+        outInstances[o + 2] = halfW;
+        outInstances[o + 3] = halfH;
+        outInstances[o + 4] = washR * (0.88 + 0.24 * lane);
+        outInstances[o + 5] = washG * (0.88 + 0.24 * lane);
+        outInstances[o + 6] = washB * (0.88 + 0.24 * lane);
+        outInstances[o + 7] = clamp(fade * 0.44, 0, 0.58);
+        trailCount++;
+      }
     }
   } else if (tier === 'suit' && state.boostRamp > 0.01 && !reducedMotion) {
-    const count = Math.min(maxTrails, isHero ? 20 : 12);
-    for (let i = 0; i < count; i++) {
+    const count = Math.min(maxTrails, isHero ? 18 : 10);
+    for (let i = 0; i < count && trailCount < maxTrails; i++) {
       const side = (i & 1) === 0 ? -1 : 1;
       const seed = slotHash(i, 73);
       const lane = slotHash(i, 89);
-      const life = (state.phaseS * (0.85 + seed * 0.5) + seed) % 1;
+      const life = (state.phaseS * (0.95 + seed * 0.55) + seed) % 1;
       const fade = Math.sin(life * Math.PI) * state.boostRamp;
       if (fade <= 0.005) continue;
-      // Subtle peripheral bottom-edge warmth motes (<= 10% bottom rim).
-      const xNdc = side * (0.52 + lane * 0.44);
-      const yNdc = -0.97 + life * 0.14;
-      const halfW = (0.03 + life * 0.035) / safeAspect;
-      const halfH = 0.006 + seed * 0.006;
+      // Peripheral boost slipstream wisps (<= 10% bottom rim).
+      const xNdc = side * (0.56 + lane * 0.4);
+      const yNdc = -0.96 + life * 0.14;
+      const halfW = (0.036 + life * 0.045) / safeAspect;
+      const halfH = 0.0055 + seed * 0.005;
       const o = trailCount * TRAIL_INSTANCE_FLOATS;
       outInstances[o] = xNdc;
       outInstances[o + 1] = yNdc;
@@ -321,8 +452,33 @@ export function computeCraftVisualUniformsInto(
       outInstances[o + 4] = accentR * 1.25;
       outInstances[o + 5] = accentG * 1.15;
       outInstances[o + 6] = accentB * 0.95;
-      outInstances[o + 7] = clamp(fade * 0.32, 0, 0.42);
+      outInstances[o + 7] = -clamp(fade * 0.36, 0, 0.45);
       trailCount++;
+    }
+    if (groundWashIntensity > 0.01) {
+      const washCount = Math.min(maxTrails - trailCount, isHero ? 12 : 6);
+      for (let i = 0; i < washCount && trailCount < maxTrails; i++) {
+        const side = (i & 1) === 0 ? -1 : 1;
+        const seed = slotHash(i, 191);
+        const lane = slotHash(i, 211);
+        const life = (state.phaseS * (0.8 + seed * 0.5) + seed) % 1;
+        const fade = Math.sin(life * Math.PI) * groundWashIntensity;
+        if (fade <= 0.005) continue;
+        const xNdc = side * (0.28 + life * 0.66 + lane * 0.08);
+        const yNdc = -0.97 + life * 0.11;
+        const halfW = (0.028 + life * 0.04) / safeAspect;
+        const halfH = 0.012 + life * 0.018;
+        const o = trailCount * TRAIL_INSTANCE_FLOATS;
+        outInstances[o] = xNdc;
+        outInstances[o + 1] = yNdc;
+        outInstances[o + 2] = halfW;
+        outInstances[o + 3] = halfH;
+        outInstances[o + 4] = washR;
+        outInstances[o + 5] = washG;
+        outInstances[o + 6] = washB;
+        outInstances[o + 7] = clamp(fade * 0.34, 0, 0.45);
+        trailCount++;
+      }
     }
   }
 
@@ -362,15 +518,17 @@ export function computeCraftVisualUniformsInto(
   outUniforms[22] = accentB;
   outUniforms[23] = state.boostRamp;
 
-  outUniforms[24] = 0;
-  outUniforms[25] = 0;
-  outUniforms[26] = 0;
-  outUniforms[27] = 0;
+  // washAndSlip (vec4): groundWashIntensity, slipstreamIntensity, orbitalWakeIntensity, altNorm
+  outUniforms[24] = groundWashIntensity;
+  outUniforms[25] = slipstreamIntensity;
+  outUniforms[26] = orbitalWakeIntensity;
+  outUniforms[27] = clamp(state.altAglM / 50, 0, 1);
 
-  outUniforms[28] = 0;
-  outUniforms[29] = 0;
-  outUniforms[30] = 0;
-  outUniforms[31] = 0;
+  // washTint (vec4): ground-wash RGB + reducedMotion-aware alpha scale
+  outUniforms[28] = washR;
+  outUniforms[29] = washG;
+  outUniforms[30] = washB;
+  outUniforms[31] = washAlphaScale;
 
   outResult.shouldDraw = true;
   outResult.trailCount = trailCount;

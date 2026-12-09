@@ -1,8 +1,10 @@
 // Runs every repository check. Exit code 1 on any problem. Used by `pnpm check` and CI.
 import { resolve } from 'node:path';
+import { checkDecisions } from './decisions.ts';
 import { checkDeterminism } from './determinism.ts';
 import { checkImports } from './imports.ts';
 import { checkLayers } from './layers.ts';
+import { checkLockfile } from './lockfile.ts';
 import { checkTestPerfNow } from './perf-now.ts';
 import { readTasks } from './tasks.ts';
 import { checkWgsl } from './wgsl.ts';
@@ -16,6 +18,8 @@ export function runAll(root: string): string[] {
     ...checkDeterminism(root),
     ...readTasks(root).errors,
     ...checkWgsl(root),
+    ...checkLockfile(root),
+    ...checkDecisions(root),
     ...checkTestPerfNow(root),
   ];
 }
@@ -28,5 +32,7 @@ if (import.meta.main) {
     for (const e of errors) console.error(`  ${e}`);
     process.exit(1);
   }
-  console.log('repo checks passed: layers, imports, determinism, task files, wgsl, perf-now');
+  console.log(
+    'repo checks passed: layers, imports, determinism, task files, wgsl, lockfile, decisions, perf-now',
+  );
 }
