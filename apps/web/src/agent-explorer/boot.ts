@@ -11,10 +11,19 @@ import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { type AgentExplorerEngine, createAgentExplorerEngine } from './engine.ts';
 import { type PerceptionCanvas2DLike, renderPerceptionGridCanvas } from './lens.ts';
 import {
+  AGENT_EXPLORER_PERSONAS,
+  buildMcpMissionPrompt,
+  DEFAULT_AGENT_PERSONA_ID,
+  formatStripTelemetry,
+  getAgentPersona,
+  resolveGeneratorCommentary,
+} from './personas.ts';
+import {
   AGENT_EXPLORER_HOTKEY_CODE,
   AGENT_EXPLORER_PRESETS,
   AGENT_GOAL_LABELS,
   type AgentExplorerGoal,
+  type AgentExplorerPersonaId,
   type AgentExplorerPresetId,
   type AgentExplorerSnapshot,
   type ExplorerAvatarsBridgeDetail,
@@ -54,14 +63,18 @@ export interface AgentExplorerController {
   readonly rideAlongId: string | null;
   readonly count: number;
   readonly isSharedWorld: boolean;
+  readonly activePersonaId: AgentExplorerPersonaId;
   setOpen(next: boolean): void;
   spawn(presetId: AgentExplorerPresetId): AgentExplorerSnapshot | null;
   dismiss(id: string): boolean;
   select(id: string | null): void;
   setGoal(id: string, goal: AgentExplorerGoal): boolean;
+  setPersona(id: string | null, personaId: AgentExplorerPersonaId): boolean;
   setPaused(id: string, paused: boolean): boolean;
   jumpToAgent(id: string): boolean;
   setRideAlong(id: string | null): boolean;
+  getMcpMissionPrompt(): string;
+  copyMcpMissionPrompt(): Promise<boolean>;
   step(dtS?: number): void;
   snapshots(): AgentExplorerSnapshot[];
   stop(): void;
@@ -75,6 +88,7 @@ export interface AttachAgentExplorerOptions {
   readonly autoStartLoop?: boolean;
   readonly initialOpen?: boolean;
   readonly engine?: AgentExplorerEngine;
+  readonly copyText?: (text: string) => Promise<void> | void;
 }
 
 export function isSharedWorldPath(pathname: string | null | undefined): boolean {
@@ -350,10 +364,93 @@ body:has(.aw-ui.aw-clean) .aw-ae-root {
   color: #bfd3ec;
   font-size: 11px;
 }
+.aw-ae-section-label {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #b7d3f5;
+}
+.aw-ae-persona-block {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.aw-ae-perception {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  background: rgba(7, 12, 22, 0.88);
+  border: 1px solid rgba(120, 165, 220, 0.28);
+  border-radius: 8px;
+  padding: 8px;
+}
+.aw-ae-perception-head {
+  grid-column: 1 / -1;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #b7d3f5;
+}
+.aw-ae-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.aw-ae-metric-full {
+  grid-column: 1 / -1;
+}
+.aw-ae-metric-k {
+  font-size: 10px;
+  font-weight: 600;
+  color: #a9c6e8;
+}
+.aw-ae-metric-v {
+  font-size: 11px;
+  font-weight: 600;
+  color: #f0f6fc;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.aw-ae-mcp-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.aw-ae-copy-btn {
+  min-height: 30px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  border: 1px solid #38bdf8;
+  background: #0369a1;
+  color: #f8fafc;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.aw-ae-copy-btn:hover {
+  background: #0284c7;
+  border-color: #7dd3fc;
+}
+.aw-ae-copy-btn:focus-visible {
+  outline: 2px solid #7ee7ff;
+  outline-offset: 2px;
+}
+.aw-ae-copy-status {
+  font-size: 11px;
+  color: #bae6fd;
+  min-height: 15px;
+}
 @media (prefers-reduced-motion: reduce) {
   .aw-ae-pill,
   .aw-ae-btn,
-  .aw-ae-chip {
+  .aw-ae-chip,
+  .aw-ae-copy-btn {
     transition: none;
   }
 }
@@ -361,7 +458,9 @@ body:has(.aw-ui.aw-clean) .aw-ae-root {
   .aw-ae-pill,
   .aw-ae-drawer,
   .aw-ae-btn,
-  .aw-ae-chip {
+  .aw-ae-chip,
+  .aw-ae-perception,
+  .aw-ae-copy-btn {
     border: 1px solid CanvasText;
     background: Canvas;
     color: CanvasText;
@@ -404,9 +503,11 @@ export function attachAgentExplorer(
   let activeSpec: RingSpec | undefined = app.spec;
   let activeRingKey = activeSpec ? safeRingKey(activeSpec) : 'ring-unknown';
   let open = Boolean(opts.initialOpen);
+  let activePersonaId: AgentExplorerPersonaId = DEFAULT_AGENT_PERSONA_ID;
   let rideAlongId: string | null = null;
   let lastRideCamPos: RingPos | null = null;
   let pointerDragStart: { x: number; y: number } | null = null;
+  let copyResetTimer: ReturnType<Window['setTimeout']> | null = null;
   let stopped = false;
 
   const engine: AgentExplorerEngine | null =
@@ -440,6 +541,7 @@ export function attachAgentExplorer(
           open,
           count: engine?.count ?? 0,
           selectedId: engine?.selectedId ?? null,
+          activePersonaId,
           rideAlongId,
           sharedWorld,
         },
@@ -496,6 +598,13 @@ export function attachAgentExplorer(
   let statBearing: HTMLDivElement | null = null;
   let statIntent: HTMLDivElement | null = null;
   let statBadge: HTMLSpanElement | null = null;
+  let metricBiome: HTMLSpanElement | null = null;
+  let metricAltitude: HTMLSpanElement | null = null;
+  let metricStrip: HTMLSpanElement | null = null;
+  let metricWaypoint: HTMLSpanElement | null = null;
+  let metricIntent: HTMLSpanElement | null = null;
+  let copyMcpBtn: HTMLButtonElement | null = null;
+  let copyStatusEl: HTMLSpanElement | null = null;
   let logList: HTMLUListElement | null = null;
   let pauseBtn: HTMLButtonElement | null = null;
   let dismissBtn: HTMLButtonElement | null = null;
@@ -503,6 +612,7 @@ export function attachAgentExplorer(
   let rideBtn: HTMLButtonElement | null = null;
   let sharedNote: HTMLParagraphElement | null = null;
   const spawnBtns = new Map<AgentExplorerPresetId, HTMLButtonElement>();
+  const personaBtns = new Map<AgentExplorerPersonaId, HTMLButtonElement>();
   const goalBtns = new Map<AgentExplorerGoal, HTMLButtonElement>();
 
   function renderHud(): void {
@@ -539,6 +649,11 @@ export function attachAgentExplorer(
           rosterRow.appendChild(chip);
         }
       }
+    }
+
+    const displayedPersonaId = sel?.personaId ?? activePersonaId;
+    for (const [personaId, btn] of personaBtns) {
+      btn.setAttribute('aria-pressed', displayedPersonaId === personaId ? 'true' : 'false');
     }
 
     for (const [goal, btn] of goalBtns) {
@@ -594,6 +709,33 @@ export function attachAgentExplorer(
           : sel.recoveryPhase !== 'none'
             ? `Recovery: ${sel.recoveryPhase}`
             : `Status: ${sel.status}`;
+      }
+    }
+
+    if (metricBiome && metricAltitude && metricStrip && metricWaypoint && metricIntent) {
+      if (!sel) {
+        const gen = resolveGeneratorCommentary(activeSpec?.generator);
+        const persona = getAgentPersona(activePersonaId);
+        metricBiome.textContent = `${gen.label} · Standby`;
+        metricAltitude.textContent = persona.preferredAltitudeBand;
+        metricStrip.textContent =
+          activeSpec?.ends === 'caps' ? "O'Neill Cylinder · 0 avoids" : 'Open Ring · continuous';
+        metricWaypoint.textContent = 'No active waypoint';
+        metricIntent.textContent = `Standby (${persona.label})`;
+      } else {
+        metricBiome.textContent = `${sel.generatorLabel} · ${sel.biomeLabel}`;
+        metricAltitude.textContent = sel.isCylinder
+          ? `${Math.round(sel.pos.h)} m · ${sel.effectiveGravityG.toFixed(2)} g`
+          : `${Math.round(sel.pos.h)} m AGL`;
+        metricStrip.textContent = formatStripTelemetry(
+          sel.isCylinder,
+          sel.stripStatus,
+          sel.stripIndex,
+          sel.stripCount,
+          sel.avoidedWindowStrips,
+        );
+        metricWaypoint.textContent = `${Math.round(sel.distanceToGoalM)} m · Brg ${Math.round(sel.bearingDeg)}°`;
+        metricIntent.textContent = `${sel.intent} (${sel.personaLabel})`;
       }
     }
 
@@ -664,6 +806,29 @@ export function attachAgentExplorer(
     rosterRow = doc.createElement('div');
     rosterRow.className = 'aw-ae-row';
 
+    const personaBlock = doc.createElement('div');
+    personaBlock.className = 'aw-ae-persona-block';
+    const personaLabel = doc.createElement('p');
+    personaLabel.className = 'aw-ae-section-label';
+    personaLabel.textContent = 'Mission Persona';
+    const personaRow = doc.createElement('div');
+    personaRow.className = 'aw-ae-row';
+    personaRow.setAttribute('role', 'group');
+    personaRow.setAttribute('aria-label', 'Exploration Mission Persona');
+    for (const persona of AGENT_EXPLORER_PERSONAS) {
+      const btn = createButton(doc, persona.label, 'aw-ae-chip');
+      btn.dataset.persona = persona.id;
+      btn.title = `${persona.summary} (${persona.preferredAltitudeBand})`;
+      btn.setAttribute('aria-pressed', persona.id === activePersonaId ? 'true' : 'false');
+      btn.addEventListener('click', () => {
+        const sel = engine?.selectedSnapshot();
+        controller.setPersona(sel?.id ?? null, persona.id);
+      });
+      personaBtns.set(persona.id, btn);
+      personaRow.appendChild(btn);
+    }
+    personaBlock.append(personaLabel, personaRow);
+
     goalRow = doc.createElement('div');
     goalRow.className = 'aw-ae-row';
     for (const goal of GOALS) {
@@ -700,6 +865,54 @@ export function attachAgentExplorer(
     meta.append(statName, statBearing, statIntent, statBadge);
     lensWrap.append(lensCanvas, meta);
 
+    const makeMetric = (
+      keyLabel: string,
+      metricKey: string,
+      fullWidth = false,
+      live = false,
+    ): { readonly wrap: HTMLDivElement; readonly value: HTMLSpanElement } => {
+      const wrap = doc.createElement('div');
+      wrap.className = fullWidth ? 'aw-ae-metric aw-ae-metric-full' : 'aw-ae-metric';
+      const k = doc.createElement('span');
+      k.className = 'aw-ae-metric-k';
+      k.textContent = keyLabel;
+      const v = doc.createElement('span');
+      v.className = 'aw-ae-metric-v';
+      v.dataset.aeMetric = metricKey;
+      if (live) {
+        v.setAttribute('role', 'status');
+        v.setAttribute('aria-live', 'polite');
+      }
+      wrap.append(k, v);
+      return { wrap, value: v };
+    };
+
+    const perceptionCard = doc.createElement('div');
+    perceptionCard.className = 'aw-ae-perception';
+    perceptionCard.dataset.aePerception = 'readout';
+    perceptionCard.setAttribute('aria-label', 'What the Agent Sees');
+    const perceptionHead = doc.createElement('div');
+    perceptionHead.className = 'aw-ae-perception-head';
+    perceptionHead.textContent = 'What the Agent Sees';
+    const biomeCell = makeMetric('Generator · Biome', 'biome');
+    const altCell = makeMetric('Altitude', 'altitude');
+    const stripCell = makeMetric('Option B Strip · Avoids', 'strip');
+    const waypointCell = makeMetric('Next Waypoint', 'waypoint');
+    const intentCell = makeMetric('Live Intent', 'intent', true, true);
+    metricBiome = biomeCell.value;
+    metricAltitude = altCell.value;
+    metricStrip = stripCell.value;
+    metricWaypoint = waypointCell.value;
+    metricIntent = intentCell.value;
+    perceptionCard.append(
+      perceptionHead,
+      biomeCell.wrap,
+      altCell.wrap,
+      stripCell.wrap,
+      waypointCell.wrap,
+      intentCell.wrap,
+    );
+
     logList = doc.createElement('ul');
     logList.className = 'aw-ae-log';
     logList.setAttribute('aria-live', 'polite');
@@ -729,12 +942,39 @@ export function attachAgentExplorer(
     });
     actionRow.append(pauseBtn, dismissBtn, jumpBtn, rideBtn);
 
+    const mcpRow = doc.createElement('div');
+    mcpRow.className = 'aw-ae-mcp-row';
+    copyMcpBtn = createButton(doc, 'Copy MCP Mission Prompt', 'aw-ae-copy-btn');
+    copyMcpBtn.dataset.action = 'copy-mcp-prompt';
+    copyMcpBtn.title = 'Copy a ready-to-use MCP exploration prompt for this world & companion';
+    copyMcpBtn.addEventListener('click', () => {
+      void controller.copyMcpMissionPrompt();
+    });
+    copyStatusEl = doc.createElement('span');
+    copyStatusEl.className = 'aw-ae-copy-status';
+    copyStatusEl.dataset.aeCopyStatus = '';
+    copyStatusEl.setAttribute('role', 'status');
+    copyStatusEl.setAttribute('aria-live', 'polite');
+    mcpRow.append(copyMcpBtn, copyStatusEl);
+
     sharedNote = doc.createElement('p');
     sharedNote.className = 'aw-ae-note';
     sharedNote.textContent = 'Shared /w/ world: Jump-to-Agent & Ride-Along disabled (AG3).';
     sharedNote.hidden = !sharedWorld;
 
-    drawer.append(header, spawnRow, rosterRow, goalRow, lensWrap, logList, actionRow, sharedNote);
+    drawer.append(
+      header,
+      spawnRow,
+      rosterRow,
+      personaBlock,
+      goalRow,
+      lensWrap,
+      perceptionCard,
+      logList,
+      actionRow,
+      mcpRow,
+      sharedNote,
+    );
 
     pillBtn = createButton(doc, '', 'aw-ae-pill');
     pillBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
@@ -847,6 +1087,62 @@ export function attachAgentExplorer(
         }, tickMs)
       : null;
 
+  async function writeClipboardText(text: string): Promise<boolean> {
+    if (opts.copyText) {
+      try {
+        await opts.copyText(text);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    try {
+      const clip = win?.navigator?.clipboard;
+      if (clip && typeof clip.writeText === 'function') {
+        await clip.writeText(text);
+        return true;
+      }
+    } catch {
+      // Fall through to execCommand('copy') fallback below.
+    }
+    if (doc?.body && typeof doc.execCommand === 'function') {
+      const ta = doc.createElement('textarea');
+      try {
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.setAttribute('aria-hidden', 'true');
+        if (ta.style) {
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          ta.style.pointerEvents = 'none';
+        }
+        doc.body.appendChild(ta);
+        ta.select?.();
+        return Boolean(doc.execCommand('copy'));
+      } catch {
+        return false;
+      } finally {
+        ta.remove();
+      }
+    }
+    return false;
+  }
+
+  function setCopyStatus(message: string): void {
+    if (!copyStatusEl) return;
+    copyStatusEl.textContent = message;
+    if (copyResetTimer !== null && typeof win?.clearTimeout === 'function') {
+      win.clearTimeout(copyResetTimer);
+      copyResetTimer = null;
+    }
+    if (message && typeof win?.setTimeout === 'function') {
+      copyResetTimer = win.setTimeout(() => {
+        copyResetTimer = null;
+        if (!stopped && copyStatusEl) copyStatusEl.textContent = '';
+      }, 2500);
+    }
+  }
+
   const controller: AgentExplorerController = {
     get open(): boolean {
       return open;
@@ -859,6 +1155,9 @@ export function attachAgentExplorer(
     },
     get isSharedWorld(): boolean {
       return sharedWorld;
+    },
+    get activePersonaId(): AgentExplorerPersonaId {
+      return engine?.selectedSnapshot()?.personaId ?? activePersonaId;
     },
 
     setOpen(next: boolean): void {
@@ -873,7 +1172,7 @@ export function attachAgentExplorer(
 
     spawn(presetId: AgentExplorerPresetId): AgentExplorerSnapshot | null {
       if (stopped || !engine) return null;
-      const snap = engine.spawn(presetId, readPlayerPos(app));
+      const snap = engine.spawn(presetId, readPlayerPos(app), activePersonaId);
       if (!snap) return null;
       dispatchAvatars(false);
       renderHud();
@@ -898,6 +1197,8 @@ export function attachAgentExplorer(
     select(id: string | null): void {
       if (stopped || !engine) return;
       engine.select(id);
+      const sel = engine.selectedSnapshot();
+      if (sel) activePersonaId = sel.personaId;
       renderHud();
       dispatchStatus();
     },
@@ -906,6 +1207,25 @@ export function attachAgentExplorer(
       if (stopped || !engine) return false;
       const ok = engine.setGoal(id, goal, readPlayerPos(app));
       if (!ok) return false;
+      renderHud();
+      dispatchStatus();
+      return true;
+    },
+
+    setPersona(id: string | null, personaId: AgentExplorerPersonaId): boolean {
+      if (stopped) return false;
+      const persona = getAgentPersona(personaId);
+      activePersonaId = persona.id;
+      if (id !== null) {
+        if (!engine) return false;
+        const ok = engine.setPersona(id, persona.id, readPlayerPos(app));
+        if (!ok) return false;
+      } else if (engine) {
+        const sel = engine.selectedSnapshot();
+        if (sel) {
+          engine.setPersona(sel.id, persona.id, readPlayerPos(app));
+        }
+      }
       renderHud();
       dispatchStatus();
       return true;
@@ -948,6 +1268,26 @@ export function attachAgentExplorer(
       return true;
     },
 
+    getMcpMissionPrompt(): string {
+      const sel = engine?.selectedSnapshot() ?? null;
+      return buildMcpMissionPrompt({
+        ringKey: activeRingKey,
+        spec: activeSpec,
+        personaId: sel?.personaId ?? activePersonaId,
+        snapshot: sel,
+        fallbackPos: readPlayerPos(app),
+      });
+    },
+
+    async copyMcpMissionPrompt(): Promise<boolean> {
+      if (stopped) return false;
+      const prompt = controller.getMcpMissionPrompt();
+      const copied = await writeClipboardText(prompt);
+      if (stopped) return false;
+      setCopyStatus(copied ? 'Copied MCP mission prompt' : 'Copy unavailable in this browser');
+      return copied;
+    },
+
     step(dtS = tickMs / 1000): void {
       if (stopped || !engine || engine.count === 0) return;
       engine.step(dtS, readPlayerPos(app));
@@ -973,6 +1313,10 @@ export function attachAgentExplorer(
       rideAlongId = null;
       lastRideCamPos = null;
       pointerDragStart = null;
+      if (copyResetTimer !== null && typeof win?.clearTimeout === 'function') {
+        win.clearTimeout(copyResetTimer);
+        copyResetTimer = null;
+      }
       if (timerId !== null && win) {
         win.clearInterval(timerId);
       }

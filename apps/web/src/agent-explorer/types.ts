@@ -17,6 +17,24 @@ export const MAX_REASONING_ENTRIES = 3;
 export type AgentExplorerGoal = 'landmark' | 'follow' | 'high_peak' | 'orbit_horizon';
 export type AgentExplorerPresetId = 'scout' | 'surveyor' | 'glider';
 export type AgentAvatarForm = 'explorer' | 'flycycle' | 'ship';
+export type AgentExplorerPersonaId =
+  | 'scenic_surveyor'
+  | 'coastal_scout'
+  | 'oneill_strip_patrol'
+  | 'high_soarer';
+
+export interface AgentExplorerPersona {
+  readonly id: AgentExplorerPersonaId;
+  readonly label: string;
+  readonly shortLabel: string;
+  readonly summary: string;
+  readonly defaultGoal: AgentExplorerGoal;
+  readonly preferredAltitudeBand: string;
+  readonly speedScale: number;
+  readonly altitudeOffsetM: number;
+  readonly waypointCadenceS: number;
+  readonly waypointHopScale: number;
+}
 
 export interface AgentExplorerPreset {
   readonly id: AgentExplorerPresetId;
@@ -83,6 +101,8 @@ export type AgentHabitatStripStatus = 'continuous' | 'land' | 'window';
 export interface AgentExplorerSnapshot {
   readonly id: string;
   readonly presetId: AgentExplorerPresetId;
+  readonly personaId: AgentExplorerPersonaId;
+  readonly personaLabel: string;
   readonly name: string;
   readonly form: AgentAvatarForm;
   readonly goal: AgentExplorerGoal;
@@ -99,8 +119,14 @@ export interface AgentExplorerSnapshot {
   readonly recoveryPhase: AgentRecoveryPhase;
   readonly targetLabel: string;
   readonly intent: string;
+  readonly generatorId: string;
+  readonly generatorLabel: string;
+  readonly biomeLabel: string;
   readonly effectiveGravityG: number;
   readonly stripStatus: AgentHabitatStripStatus;
+  readonly stripIndex: number;
+  readonly stripCount: number;
+  readonly avoidedWindowStrips: number;
   readonly isCylinder: boolean;
   readonly reasoning: readonly AgentReasoningEntry[];
   readonly grid: AgentLocalGrid | null;

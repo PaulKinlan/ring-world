@@ -3,6 +3,7 @@
 import { deltaPosS, type RingPos, type RingSpec, type WorldAddress } from '@arcward/core';
 import { cylinderPresets, ringSpecFromName, ringSpecFromSeed } from '@arcward/ringspec';
 import { AGENT_API_VERSION, type AgentLocalGrid } from '@arcward/sim';
+import { listWorldGenerators } from '@arcward/worldgen';
 import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import agentExplorerFlag, { AGENT_EXPLORER_FLAG } from '../flags/agent-explorer.ts';
@@ -14,11 +15,21 @@ import {
 } from './boot.ts';
 import {
   clampToOptionBLandStrip,
+  classifyAgentStripStatus,
   computeCompanionGravityG,
   createAgentExplorerEngine,
   isOptionBWindowStrip,
 } from './engine.ts';
 import { type PerceptionCanvas2DLike, renderPerceptionGridCanvas } from './lens.ts';
+import {
+  AGENT_EXPLORER_PERSONAS,
+  buildMcpMissionPrompt,
+  describeSurfaceBiome,
+  formatStripTelemetry,
+  normalizeOptionBStripCount,
+  resolveGeneratorCommentary,
+  resolveHabitatClass,
+} from './personas.ts';
 import {
   AGENT_EXPLORER_HOTKEY_CODE,
   type ExplorerAvatarsBridgeDetail,
@@ -765,5 +776,167 @@ describe('agent-explorer HUD boot, hotkeys, AG3 /w/ guard & lazy flag', () => {
     expect(dom.winListeners.get('pointerdown') ?? []).toHaveLength(0);
     expect(dom.winListeners.get('pointermove') ?? []).toHaveLength(0);
     expect(dom.winListeners.get('pointerup') ?? []).toHaveLength(0);
+  });
+
+  it('supports all 4 exploration personas, 11+ generator commentary, even/odd Option B strip counting, live perception readout, and 1-click MCP mission prompt copy (v3)', async () => {
+    // 1. All 4 personas exist and every live world generator (+ upcoming & unknown fallback) resolves cleanly.
+    expect(AGENT_EXPLORER_PERSONAS.map((p) => p.id)).toEqual([
+      'scenic_surveyor',
+      'coastal_scout',
+      'oneill_strip_patrol',
+      'high_soarer',
+    ]);
+    for (const gen of listWorldGenerators()) {
+      const profile = resolveGeneratorCommentary(gen.id);
+      expect(profile.id).toBe(gen.id);
+      expect(profile.label.length).toBeGreaterThan(2);
+      expect(profile.scenicCue.length).toBeGreaterThan(10);
+    }
+    expect(resolveGeneratorCommentary('karst-towers-v1').label).toBe('Karst Towers');
+    expect(resolveGeneratorCommentary('braided-delta-v1').label).toBe('Braided Delta');
+    expect(resolveGeneratorCommentary('custom-exo-arch-v2').label).toBe('Custom Exo Arch');
+
+    // 2. Even (6) and odd (3) Option B band counts normalize identically to 3 Land + 3 Window = 6 strips.
+    const bandedEven = ringSpecFromName(
+      'island-three-banded',
+      cylinderPresets.islandThreeBanded,
+    ).spec;
+    const bandedOdd: RingSpec = { ...bandedEven, bands: 3 };
+    expect(normalizeOptionBStripCount(bandedEven)).toEqual({
+      isBanded: true,
+      pairCount: 3,
+      stripCount: 6,
+    });
+    expect(normalizeOptionBStripCount(bandedOdd)).toEqual({
+      isBanded: true,
+      pairCount: 3,
+      stripCount: 6,
+    });
+    expect(resolveHabitatClass(bandedEven)).toBe('Island Three');
+    expect(resolveHabitatClass(ringSpecFromName('rama', cylinderPresets.rama).spec)).toBe('Rama');
+    expect(resolveHabitatClass(makeTestRing(55))).toBe('Ringworld');
+
+    const windowPos: RingPos = { ts0: 0, s: 4_500, u: 0, h: 10 };
+    expect(classifyAgentStripStatus(bandedOdd, windowPos).stripStatus).toBe('window');
+    expect(describeSurfaceBiome(null, 300)).toBe('Highland Ridge');
+    expect(formatStripTelemetry(true, 'land', 2, 6, 3)).toBe('Land Strip 2/3 · 3 window avoids');
+
+    // 3. Engine persona tuning: avoidedWindowStrips tracks window clamps; O'Neill Strip Patrol & High Soarer apply cleanly.
+    const engine = createAgentExplorerEngine({ spec: bandedOdd, originPos: windowPos });
+    const scout = engine.spawn('scout', windowPos, 'oneill_strip_patrol');
+    if (!scout) throw new Error('expected scout snapshot');
+    expect(scout.personaId).toBe('oneill_strip_patrol');
+    expect(scout.stripStatus).toBe('land');
+    expect(scout.stripCount).toBe(6);
+    expect(scout.avoidedWindowStrips).toBeGreaterThanOrEqual(1);
+    expect(scout.targetLabel).toContain('Land Strip');
+    expect(scout.intent).toContain("O'Neill Strip Patrol");
+
+    // High Soarer climbs higher than Scenic Surveyor while respecting cylinder ceiling 0.85 * R.
+    const glider = engine.spawn('glider', { ts0: 0, s: 500, u: 0, h: 10 }, 'scenic_surveyor');
+    if (!glider) throw new Error('expected glider snapshot');
+    const baseH = glider.pos.h;
+    expect(engine.setPersona(glider.id, 'high_soarer')).toBe(true);
+    for (let i = 0; i < 15; i++) {
+      engine.step(0.15);
+    }
+    const soared = engine.snapshots().find((s) => s.id === glider.id);
+    if (!soared) throw new Error('expected soared glider snapshot');
+    expect(soared.personaId).toBe('high_soarer');
+    expect(soared.pos.h).toBeGreaterThan(baseH + 20);
+    expect(soared.pos.h).toBeLessThanOrEqual(bandedOdd.radiusM * 0.85 + 2);
+    expect(soared.reasoning.some((r) => r.text.includes('High Soarer'))).toBe(true);
+
+    // Coastal Scout persona switch updates reasoning with generator commentary.
+    expect(engine.setPersona(scout.id, 'coastal_scout')).toBe(true);
+    const coastalSnap = engine.snapshots().find((s) => s.id === scout.id);
+    expect(coastalSnap?.personaId).toBe('coastal_scout');
+    expect(coastalSnap?.intent).toBe('Coastal Scout · Shoreline Sweep');
+
+    // 4. HUD drawer integration: persona buttons, live perception readout ("What the Agent Sees"), and 1-click Copy MCP Mission Prompt.
+    const dom = makeFakeDom();
+    const fake = makeFakeApp(bandedOdd);
+    const copiedTexts: string[] = [];
+    const ctrl = attachAgentExplorer(fake.app, {
+      doc: dom.doc,
+      win: dom.win,
+      pathname: '/r/island-three-banded',
+      autoStartLoop: false,
+      initialOpen: true,
+      engine,
+      copyText: async (text) => {
+        copiedTexts.push(text);
+      },
+    });
+
+    try {
+      const walk = (node: FakeEl, pred: (el: FakeEl) => boolean): FakeEl | null => {
+        if (pred(node)) return node;
+        for (const ch of node.children) {
+          const hit = walk(ch, pred);
+          if (hit) return hit;
+        }
+        return null;
+      };
+
+      ctrl.select(scout.id);
+      const readout = walk(dom.body, (el) => el.dataset.aePerception === 'readout');
+      const biomeEl = walk(dom.body, (el) => el.dataset.aeMetric === 'biome');
+      const altEl = walk(dom.body, (el) => el.dataset.aeMetric === 'altitude');
+      const stripEl = walk(dom.body, (el) => el.dataset.aeMetric === 'strip');
+      const waypointEl = walk(dom.body, (el) => el.dataset.aeMetric === 'waypoint');
+      const liveIntentEl = walk(dom.body, (el) => el.dataset.aeMetric === 'intent');
+
+      expect(readout).not.toBeNull();
+      expect(biomeEl?.textContent).toContain("O'Neill");
+      expect(altEl?.textContent).toContain('g');
+      expect(stripEl?.textContent).toContain('Land Strip');
+      expect(stripEl?.textContent).toContain('avoid');
+      expect(waypointEl?.textContent).toContain('Brg');
+      expect(liveIntentEl?.getAttribute('aria-live')).toBe('polite');
+      expect(liveIntentEl?.textContent).toContain('Coastal Scout');
+
+      // Click O'Neill Strip Patrol persona button in drawer -> updates activePersonaId & aria-pressed.
+      const patrolBtn = walk(dom.body, (el) => el.dataset.persona === 'oneill_strip_patrol');
+      expect(patrolBtn).not.toBeNull();
+      patrolBtn?.click();
+      expect(ctrl.activePersonaId).toBe('oneill_strip_patrol');
+      expect(patrolBtn?.getAttribute('aria-pressed')).toBe('true');
+
+      // Click 1-click Copy MCP Mission Prompt button -> copies prompt with ringKey, generator, persona, coords & Option B info.
+      const copyBtn = walk(dom.body, (el) => el.dataset.action === 'copy-mcp-prompt');
+      const copyStatus = walk(dom.body, (el) => 'aeCopyStatus' in el.dataset);
+      expect(copyBtn).not.toBeNull();
+      expect(copyStatus?.getAttribute('aria-live')).toBe('polite');
+      copyBtn?.click();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(copiedTexts).toHaveLength(1);
+      expect(copiedTexts[0]).toContain("O'Neill Strip Patrol");
+      expect(copiedTexts[0]).toContain('generator=');
+      expect(copiedTexts[0]).toContain('arcward_get_world_catalog');
+      expect(copiedTexts[0]).toContain('arcward_navigate_habitat');
+      expect(copiedTexts[0]).toContain('Land Strip');
+      expect(copyStatus?.textContent).toBe('Copied MCP mission prompt');
+
+      // Direct builder check on open ring with no companion.
+      const fallbackPrompt = buildMcpMissionPrompt({
+        ringKey: 'ring-alpine-42',
+        spec: { ...makeTestRing(42), generator: 'alpine-fjord-v1' },
+        personaId: 'high_soarer',
+        snapshot: null,
+        fallbackPos: ORIGIN,
+      });
+      expect(fallbackPrompt).toContain('ring-alpine-42');
+      expect(fallbackPrompt).toContain('generator=alpine-fjord-v1 (Alpine Fjord)');
+      expect(fallbackPrompt).toContain('High Soarer');
+    } finally {
+      ctrl.stop();
+    }
+
+    expect(dom.activeTimers.size).toBe(0);
+    expect(dom.body.children).toHaveLength(0);
+    expect(dom.head.children).toHaveLength(0);
   });
 });
