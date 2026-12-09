@@ -1,9 +1,11 @@
 // Pure physics & habitat telemetry model for `?flags=habitat-telemetry`:
-// - O'Neill Cylinder (`ends === 'caps'`): live effective gravity `g(h, v_s)`, axial microgravity
-//   zone (`surface` / `low-g` / `micro-g` / `zero-g`), end-cap distance, and exact `#3109` Option B
-//   Land vs. Window strip classification (`bands: 6` -> 3 land + 3 window strips).
+// - O'Neill Cylinder (`ends === 'caps'`): live effective gravity `g(h, v_s)`, Coriolis Δg, axial
+//   microgravity zone (`surface` / `low-g` / `micro-g` / `zero-g`), end-cap distance, and exact
+//   `#3109` Option B Land vs. Window strip classification (`bands: 6` -> 3 land + 3 window strips).
 // - Open Ringworld (`ends !== 'caps'`): AGL altitude, ground/air speed, wrap-safe Level-5 `2,048 m`
 //   multiplayer region `(rs, ru)`, and rim-wall distance.
+// - v2: active generator/habitat badge, live `tAt()` local solar clock (`HH:MM LT` + phase),
+//   live `arcward:weather` wind/precip/storm extraction, and 1-click Markdown astrophysics card.
 import { absS, floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 
 /** Canonical query flag enabling Live Habitat & Microgravity Flight Telemetry. */
@@ -15,12 +17,32 @@ export const HABITAT_TELEMETRY_TOGGLE_KEY = 'KeyY';
 /** CustomEvent dispatched on `document` whenever telemetry updates or expands/collapses. */
 export const HABITAT_TELEMETRY_EVENT = 'arcward:habitat-telemetry';
 
+/** CustomEvent listened on `window` (+ `document` fallback) from `?flags=weather`. */
+export const HABITAT_WEATHER_EVENT = 'arcward:weather';
+
 /** Level-5 multiplayer region tile edge in metres (`2,048 m`). */
 export const LEVEL5_REGION_EDGE_M = 2_048;
 
 const STANDARD_G_MPS2 = 9.80665;
+const DEFAULT_SOLAR_DAY_FRACTION = 0.38;
 
 export type MicrogravityZone = 'surface' | 'low-g' | 'micro-g' | 'zero-g';
+
+export type SolarPhase = 'Dawn' | 'Day' | 'Twilight' | 'Night';
+
+export interface SolarClockSnapshot {
+  readonly dayFraction: number;
+  readonly localTimeLabel: string;
+  readonly phase: SolarPhase;
+}
+
+export interface HabitatWeatherSummary {
+  readonly windSpeedMps: number;
+  readonly precipKind: string;
+  readonly precipRate: number;
+  readonly stormSeverity: string;
+  readonly summaryLabel: string;
+}
 
 export interface StripBadge {
   readonly kind: 'continuous' | 'land' | 'window';
@@ -32,6 +54,12 @@ export interface StripBadge {
 export interface HabitatTelemetrySnapshot {
   readonly isCylinder: boolean;
   readonly ringName: string;
+  readonly generatorId: string;
+  readonly habitatModeLabel: string;
+  readonly radiusM: number;
+  readonly circumferenceM: number;
+  readonly absSM: number;
+  readonly uM: number;
   readonly altitudeM: number;
   readonly aglM: number;
   readonly speedMps: number;
@@ -39,10 +67,18 @@ export interface HabitatTelemetrySnapshot {
   /** Distance to nearest end-cap (`ends === 'caps'`) or rim wall (`ends !== 'caps'`), metres. */
   readonly boundaryDistM: number;
   readonly effectiveGravityG: number;
+  readonly coriolisG: number;
   readonly zeroGFactor: number;
   readonly microgravityZone: MicrogravityZone;
   readonly stripBadge: StripBadge;
   readonly region: { readonly rs: number; readonly ru: number };
+  readonly solarClock: SolarClockSnapshot;
+  readonly weather: HabitatWeatherSummary | null;
+}
+
+export interface HabitatTelemetryExtras {
+  readonly dayFraction?: number | null;
+  readonly weather?: HabitatWeatherSummary | null;
 }
 
 function clamp01(v: number): number {
@@ -53,6 +89,16 @@ function clamp01(v: number): number {
 /** True iff `spec` describes a closed O'Neill cylinder (`ends === 'caps'`). */
 export function isCylinderSpec(spec: Pick<RingSpec, 'ends'> | null | undefined): boolean {
   return spec?.ends === 'caps';
+}
+
+/** Resolves the active world generator ID cleanly (`spec.generator ?? 'ring-v1'`). */
+export function resolveGeneratorId(spec: Pick<RingSpec, 'generator'> | null | undefined): string {
+  const raw = spec?.generator;
+  if (typeof raw === 'string') {
+    const clean = raw.trim();
+    if (clean.length > 0) return clean;
+  }
+  return 'ring-v1';
 }
 
 /**
@@ -70,6 +116,20 @@ export function cylinderBandPairs(
   const n = Math.floor(raw);
   if (n % 2 === 0) return Math.min(12, n / 2);
   return Math.min(12, n);
+}
+
+/** Formats a concise habitat mode label (`O'Neill Option B (3L+3W)`, `O'Neill Option A`, or `Open Ring`). */
+export function resolveHabitatModeLabel(
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'ringClass'> | null | undefined,
+): string {
+  if (isCylinderSpec(spec)) {
+    const pairs = cylinderBandPairs(spec);
+    if (pairs > 0) return `O'Neill Option B (${pairs}L+${pairs}W)`;
+    return "O'Neill Option A (Solid)";
+  }
+  const cls =
+    typeof spec?.ringClass === 'string' && spec.ringClass.trim() ? spec.ringClass : 'orbital';
+  return `Open Ring (${cls})`;
 }
 
 /** Classifies the current circumferential position `absSM` into Land Strip / Window Strip `k/N`. */
@@ -129,6 +189,33 @@ export function computeEffectiveGravityG(
   };
 }
 
+/** Computes linear spinward Coriolis weight shift `Δg = (2 * ω * v_s) / g_0` in standard `g`. */
+export function computeCoriolisShiftG(
+  spec: Pick<RingSpec, 'ends' | 'gravityG' | 'radiusM' | 'spinMps'> | null | undefined,
+  spinwardSpeedMps = 0,
+): number {
+  const vs = Number.isFinite(spinwardSpeedMps) ? spinwardSpeedMps : 0;
+  if (vs === 0 || !spec) return 0;
+  const R =
+    typeof spec.radiusM === 'number' && Number.isFinite(spec.radiusM) && spec.radiusM > 0
+      ? spec.radiusM
+      : isCylinderSpec(spec)
+        ? 3_200
+        : 3e9;
+  const g0 =
+    typeof spec.gravityG === 'number' && Number.isFinite(spec.gravityG) && spec.gravityG >= 0
+      ? spec.gravityG
+      : 1;
+  const vRim =
+    typeof spec.spinMps === 'number' && Number.isFinite(spec.spinMps) && spec.spinMps > 0
+      ? spec.spinMps
+      : Math.sqrt(Math.max(1e-6, g0 * STANDARD_G_MPS2 * R));
+  const omega = vRim / R;
+  const deltaG = (2 * omega * vs) / STANDARD_G_MPS2;
+  const rounded = Math.round(deltaG * 1_000) / 1_000;
+  return rounded === 0 ? 0 : rounded;
+}
+
 /** Classifies normalized `zeroGFactor` (`0` ground -> `1` axis) into readable microgravity zones. */
 export function classifyMicrogravityZone(zeroGFactor: number): MicrogravityZone {
   const z = clamp01(zeroGFactor);
@@ -136,6 +223,103 @@ export function classifyMicrogravityZone(zeroGFactor: number): MicrogravityZone 
   if (z >= 0.75) return 'micro-g';
   if (z >= 0.25) return 'low-g';
   return 'surface';
+}
+
+/** Formats local solar day fraction (`0` = midnight, `0.5` = noon) into `HH:MM LT` and phase. */
+export function computeSolarClock(dayFraction?: number | null): SolarClockSnapshot {
+  const raw =
+    typeof dayFraction === 'number' && Number.isFinite(dayFraction)
+      ? dayFraction
+      : DEFAULT_SOLAR_DAY_FRACTION;
+  const f = floorMod(raw, 1);
+  const totalMinutes = Math.floor(f * 1_440) % 1_440;
+  const hh = String(Math.floor(totalMinutes / 60)).padStart(2, '0');
+  const mm = String(totalMinutes % 60).padStart(2, '0');
+  let phase: SolarPhase;
+  if (f >= 0.21 && f < 0.3) {
+    phase = 'Dawn';
+  } else if (f >= 0.3 && f < 0.72) {
+    phase = 'Day';
+  } else if (f >= 0.72 && f < 0.82) {
+    phase = 'Twilight';
+  } else {
+    phase = 'Night';
+  }
+  return {
+    dayFraction: Math.round(f * 10_000) / 10_000,
+    localTimeLabel: `${hh}:${mm} LT`,
+    phase,
+  };
+}
+
+function titleCaseToken(raw: string): string {
+  const clean = raw.trim().toLowerCase();
+  if (!clean) return 'Calm';
+  return `${clean.slice(0, 1).toUpperCase()}${clean.slice(1)}`;
+}
+
+/** Extracts a concise live weather summary from an `arcward:weather` event detail (`WeatherHudSnapshot`). */
+export function extractHabitatWeather(detail: unknown): HabitatWeatherSummary | null {
+  if (!detail || typeof detail !== 'object') return null;
+  const d = detail as {
+    windSpeedMps?: unknown;
+    precipKind?: unknown;
+    precipRate?: unknown;
+    severity?: unknown;
+    stormCellDistM?: unknown;
+  };
+  const hasAnyMetric =
+    typeof d.windSpeedMps === 'number' ||
+    typeof d.precipRate === 'number' ||
+    typeof d.precipKind === 'string' ||
+    typeof d.severity === 'string' ||
+    typeof d.stormCellDistM === 'number';
+  if (!hasAnyMetric) return null;
+
+  const windSpeedMps =
+    typeof d.windSpeedMps === 'number' && Number.isFinite(d.windSpeedMps) && d.windSpeedMps >= 0
+      ? Math.round(d.windSpeedMps * 10) / 10
+      : 0;
+  const precipRate =
+    typeof d.precipRate === 'number' && Number.isFinite(d.precipRate) && d.precipRate >= 0
+      ? Math.round(d.precipRate * 100) / 100
+      : 0;
+  const precipKind =
+    typeof d.precipKind === 'string' && d.precipKind.trim()
+      ? d.precipKind.trim().toLowerCase()
+      : 'none';
+  let stormSeverity =
+    typeof d.severity === 'string' && d.severity.trim() ? d.severity.trim().toLowerCase() : 'calm';
+  if (
+    stormSeverity === 'calm' &&
+    typeof d.stormCellDistM === 'number' &&
+    Number.isFinite(d.stormCellDistM)
+  ) {
+    if (d.stormCellDistM <= 12_000 || windSpeedMps >= 18 || precipRate >= 0.6) {
+      stormSeverity = 'storm';
+    } else if (d.stormCellDistM <= 28_000 || windSpeedMps >= 11 || precipRate >= 0.25) {
+      stormSeverity = 'advisory';
+    }
+  }
+
+  const precipLabel =
+    precipKind !== 'none' && precipRate > 0.02
+      ? titleCaseToken(precipKind)
+      : stormSeverity !== 'calm'
+        ? titleCaseToken(stormSeverity)
+        : 'Clear';
+  const severitySuffix =
+    stormSeverity !== 'calm' && precipLabel.toLowerCase() !== stormSeverity
+      ? ` · ${titleCaseToken(stormSeverity)}`
+      : '';
+  const summaryLabel = `${precipLabel} · ${windSpeedMps.toFixed(1)} m/s${severitySuffix}`;
+  return {
+    windSpeedMps,
+    precipKind,
+    precipRate,
+    stormSeverity,
+    summaryLabel,
+  };
 }
 
 /** Computes exact wrap-safe Level-5 (`2,048 m`) multiplayer region coordinates `(rs, ru)`. */
@@ -163,6 +347,7 @@ export function computeHabitatTelemetry(
   pos: Readonly<RingPos>,
   velocity: { readonly vs: number; readonly vu: number; readonly vh: number },
   groundH?: number,
+  extras?: HabitatTelemetryExtras,
 ): HabitatTelemetrySnapshot {
   const isCyl = isCylinderSpec(spec);
   const h = Number.isFinite(pos.h) ? pos.h : 0;
@@ -176,37 +361,75 @@ export function computeHabitatTelemetry(
   const speedMps = Math.round(Math.hypot(vs, vu, vh) * 10) / 10;
 
   const halfW = spec && Number.isFinite(spec.widthM) && spec.widthM > 0 ? spec.widthM * 0.5 : 0;
-  const uAbs = Number.isFinite(pos.u) ? Math.abs(pos.u) : 0;
-  const boundaryDistM = Math.max(0, Math.round(halfW - uAbs));
+  const uVal = Number.isFinite(pos.u) ? pos.u : 0;
+  const boundaryDistM = Math.max(0, Math.round(halfW - Math.abs(uVal)));
 
   const { effectiveGravityG, zeroGFactor } = computeEffectiveGravityG(spec, h, vs);
+  const coriolisG = computeCoriolisShiftG(spec, vs);
   const microgravityZone = classifyMicrogravityZone(zeroGFactor);
   const circ = spec && Number.isFinite(spec.circumferenceM) ? spec.circumferenceM : 262_144;
-  const stripBadge = resolveStripBadge(spec, absS(pos));
+  const radiusM =
+    spec && typeof spec.radiusM === 'number' && Number.isFinite(spec.radiusM) && spec.radiusM > 0
+      ? spec.radiusM
+      : isCyl
+        ? 3_200
+        : 3e9;
+  const rawAbsS = absS(pos);
+  const absSM = Number.isFinite(rawAbsS) ? floorMod(rawAbsS, circ > 0 ? circ : 262_144) : 0;
+  const stripBadge = resolveStripBadge(spec, absSM);
   const region = computeLevel5Region(pos, circ);
+  const solarClock = computeSolarClock(extras?.dayFraction);
+  const weather = extras?.weather ?? null;
 
   return {
     isCylinder: isCyl,
     ringName: spec?.name ?? 'ring',
+    generatorId: resolveGeneratorId(spec),
+    habitatModeLabel: resolveHabitatModeLabel(spec),
+    radiusM,
+    circumferenceM: circ,
+    absSM: Math.round(absSM * 10) / 10,
+    uM: Math.round(uVal * 10) / 10,
     altitudeM: Math.round(h * 10) / 10,
     aglM: Math.round(aglM * 10) / 10,
     speedMps,
     spinwardSpeedMps: Math.round(vs * 10) / 10,
     boundaryDistM,
     effectiveGravityG,
+    coriolisG,
     zeroGFactor,
     microgravityZone,
     stripBadge,
     region,
+    solarClock,
+    weather,
   };
 }
 
-/** Formats distances compactly (`850 m` / `14.2 km`). */
+/** Formats distances compactly (`850 m` / `14.2 km` / `3.00e6 km`). */
 export function formatDistanceM(metres: number): string {
   if (!Number.isFinite(metres) || metres < 0) return '0 m';
+  if (metres >= 1_000_000_000) return `${(metres / 1_000_000_000).toFixed(2)} Gm`;
   if (metres >= 10_000) return `${(metres / 1_000).toFixed(1)} km`;
   if (metres >= 1_000) return `${(metres / 1_000).toFixed(2)} km`;
   return `${Math.round(metres)} m`;
+}
+
+/** Builds a concise, copy-ready Markdown astrophysics summary card from a telemetry snapshot. */
+export function buildAstrophysicsMarkdownCard(snap: HabitatTelemetrySnapshot): string {
+  const coriolisSign = snap.coriolisG > 0 ? '+' : '';
+  const locationLine = snap.isCylinder
+    ? `s = ${Math.round(snap.absSM)} m, u = ${Math.round(snap.uM)} m, h = ${snap.altitudeM.toFixed(1)} m (${snap.stripBadge.label}, End-Cap ${formatDistanceM(snap.boundaryDistM)})`
+    : `s = ${Math.round(snap.absSM)} m, u = ${Math.round(snap.uM)} m, AGL = ${snap.aglM.toFixed(1)} m (Region (${snap.region.rs}, ${snap.region.ru}), Rim ${formatDistanceM(snap.boundaryDistM)})`;
+  const weatherLine = snap.weather ? snap.weather.summaryLabel : 'Standby (enable ?flags=weather)';
+  return [
+    `### Arcward Habitat Astrophysics — ${snap.ringName}`,
+    `- **Habitat:** ${snap.habitatModeLabel} · **Generator:** \`${snap.generatorId}\``,
+    `- **Geometry:** R = ${formatDistanceM(snap.radiusM)} · C = ${formatDistanceM(snap.circumferenceM)}`,
+    `- **Gravity & Coriolis:** g(h) = ${snap.effectiveGravityG.toFixed(2)} g (${snap.microgravityZone}) · Coriolis Δg = ${coriolisSign}${snap.coriolisG.toFixed(3)} g`,
+    `- **Coordinates:** ${locationLine}`,
+    `- **Solar Clock:** ${snap.solarClock.localTimeLabel} (${snap.solarClock.phase}) · **Weather:** ${weatherLine}`,
+  ].join('\n');
 }
 
 interface KeyLikeEvent {
