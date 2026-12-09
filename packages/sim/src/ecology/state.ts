@@ -138,8 +138,15 @@ function flushQueuedImpulses(rt: EcologyRuntime): void {
 
 function ensureGrid(world: World, rt: EcologyRuntime): EcologyGrid | null {
   const ring = world.ring;
-  if (!ring || !isFullRingSpec(ring)) {
-    if (rt.grid !== null) resetGridState(rt);
+  if (
+    !ring ||
+    !isFullRingSpec(ring) ||
+    !Number.isFinite(ring.circumferenceM) ||
+    ring.circumferenceM <= 0 ||
+    !Number.isFinite(ring.widthM) ||
+    ring.widthM <= 0
+  ) {
+    if (rt.grid !== null || rt.ring !== null) resetGridState(rt);
     return null;
   }
   if (rt.ring === ring && rt.grid !== null) {
@@ -174,14 +181,19 @@ function resolveColsPerTick(opts: EcologySimOptions, totalCols: number): number 
 }
 
 function resolveNormS(ring: RingSpec, pos: RingPos): number {
+  const C = ring.circumferenceM;
+  if (!Number.isFinite(C) || C <= 0) return 0;
   const rawS = pos.ts0 * TILE_BASE_M + pos.s;
-  const sAbs = Number.isFinite(rawS) ? floorMod(rawS, ring.circumferenceM) : 0;
-  return ring.circumferenceM > 0 ? sAbs / ring.circumferenceM : 0;
+  if (!Number.isFinite(rawS)) return 0;
+  const sAbs = floorMod(rawS, C);
+  return Number.isFinite(sAbs) ? sAbs / C : 0;
 }
 
 function resolveNormU(ring: RingSpec, pos: RingPos): number {
   const halfW = ring.widthM * 0.5;
-  return halfW > 0 && Number.isFinite(pos.u) ? Math.max(-1, Math.min(1, pos.u / halfW)) : 0;
+  return Number.isFinite(halfW) && halfW > 0 && Number.isFinite(pos.u)
+    ? Math.max(-1, Math.min(1, pos.u / halfW))
+    : 0;
 }
 
 function populateLocalSample(
@@ -197,8 +209,8 @@ function populateLocalSample(
 
   sampleEcologyInto(grid, sNorm, uNorm, out.densities);
 
-  const col = Math.min(cols - 1, Math.floor(sNorm * cols));
-  const row = Math.min(rows - 1, Math.floor((uNorm + 1) * 0.5 * rows));
+  const col = Math.max(0, Math.min(cols - 1, Math.floor(sNorm * cols)));
+  const row = Math.max(0, Math.min(rows - 1, Math.floor((uNorm + 1) * 0.5 * rows)));
   const cell = col * rows + row;
   const dmgQ16 = grid.damageQ16[cell] ?? 0;
 
@@ -325,7 +337,13 @@ export function queueEcologyDamage(
  * `?flags=ecology` is absent from `world.flags`.
  */
 export function stepEcologySim(world: World): void {
-  if (!world.flags.has(ECOLOGY_SIM_FLAG)) return;
+  if (!world.flags.has(ECOLOGY_SIM_FLAG)) {
+    const existing = runtimes.get(world);
+    if (existing && (existing.grid !== null || existing.ring !== null)) {
+      resetGridState(existing);
+    }
+    return;
+  }
   const rt = getOrCreateRuntime(world);
   const grid = ensureGrid(world, rt);
   if (!grid || !rt.ring) return;
@@ -337,11 +355,12 @@ export function stepEcologySim(world: World): void {
     rt.hasClock = true;
   } else if (nowS >= rt.lastClockS) {
     const elapsedS = nowS - rt.lastClockS;
-    if (elapsedS >= grid.stepGameS) {
+    if (Number.isFinite(grid.stepGameS) && grid.stepGameS > 0 && elapsedS >= grid.stepGameS) {
       const rawSteps = Math.floor(elapsedS / grid.stepGameS);
       const stepsDue = Math.min(8, rawSteps);
       rt.pendingSteps = Math.min(16, rt.pendingSteps + stepsDue);
-      rt.lastClockS += rawSteps * grid.stepGameS;
+      const nextClock = rt.lastClockS + rawSteps * grid.stepGameS;
+      rt.lastClockS = Number.isFinite(nextClock) ? Math.min(nowS, nextClock) : nowS;
     }
   } else {
     // Clock rewound (e.g. jump or reset): re-anchor without double-stepping.
@@ -432,7 +451,11 @@ export function sampleLocalEcologyBatch(
     coordsScratch && coordsScratch.length >= n * 2 ? coordsScratch : new Float32Array(n * 2);
   for (let i = 0; i < n; i++) {
     const pos = positions[i];
-    if (!pos) continue;
+    if (!pos) {
+      coords[i * 2] = 0;
+      coords[i * 2 + 1] = 0;
+      continue;
+    }
     coords[i * 2] = resolveNormS(ring, pos);
     coords[i * 2 + 1] = resolveNormU(ring, pos);
   }
