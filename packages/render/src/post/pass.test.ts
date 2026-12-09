@@ -259,6 +259,28 @@ describe('PostPass contract and hook ordering', () => {
 
       // Turning bloom off reclaims all 11 textures immediately.
       pass.setDials({ bloom: 0 });
+      // Explicit undefined fields in setDials must not clobber existing tuple/scalar dials,
+      // while explicit null whiteBalanceOverride clears the override (#970).
+      pass.setDials({
+        shadowTint: undefined,
+        whiteBalanceOverride: [1.2, 1.0, 0.9],
+      } as unknown as Parameters<typeof pass.setDials>[0]);
+      expect(pass.dials.shadowTint).toHaveLength(3);
+      expect(pass.dials.whiteBalanceOverride).toEqual([1.2, 1.0, 0.9]);
+      pass.setDials({ whiteBalanceOverride: null });
+      expect(pass.dials.whiteBalanceOverride).toBeNull();
+
+      // Extreme log2 range must produce strictly finite f32 ExposureStage uniforms (#970).
+      pass.setExposureConfig(
+        { keyValue: undefined } as unknown as Parameters<typeof pass.setExposureConfig>[0],
+        {
+          minLog2Lum: -2000,
+          maxLog2Lum: 2000,
+          minExposure: Number.NaN,
+          maxExposure: Number.NaN,
+        },
+      );
+      const writesBeforeExtreme = mock.writtenFloats.length;
       pass.encodePost({
         encoder: makeEncoder(),
         frameUniforms,
@@ -271,6 +293,11 @@ describe('PostPass contract and hook ordering', () => {
         quality: 'high',
         frameIndex: 1,
       });
+      for (const write of mock.writtenFloats.slice(writesBeforeExtreme)) {
+        for (let i = 0; i < write.data.length; i++) {
+          expect(Number.isFinite(write.data[i])).toBe(true);
+        }
+      }
       expect(mock.textures.every((t) => t.destroyed)).toBe(true);
       pass.destroy();
       expect(mock.buffers.every((b) => b.destroyed)).toBe(true);
