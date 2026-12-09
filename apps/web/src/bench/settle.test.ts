@@ -2,6 +2,9 @@ import { type ObsRecord, tilesMetric } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import {
   createShotSettleTracker,
+  parseShotFirstFrameTimeoutMs,
+  SHOT_FIRST_FRAME_DEFAULT_MS,
+  SHOT_FIRST_FRAME_MAX_MS,
   SHOT_SETTLE_BASE_MS,
   SHOT_SETTLE_HARD_CAP_MS,
   SHOT_SETTLE_PROGRESS_GRACE_MS,
@@ -89,5 +92,17 @@ describe('createShotSettleTracker (#858)', () => {
     expect(woke).toBe(true);
     expect(tracker.snapshot().settled).toBe(false);
     expect(tracker.snapshot().errors).toEqual(['[render] device lost']);
+  });
+});
+
+describe('parseShotFirstFrameTimeoutMs (#2310)', () => {
+  it('defaults to 30_000 ms when unset or invalid and clamps finite overrides cleanly', () => {
+    expect(parseShotFirstFrameTimeoutMs(null)).toBe(SHOT_FIRST_FRAME_DEFAULT_MS);
+    expect(parseShotFirstFrameTimeoutMs('')).toBe(SHOT_FIRST_FRAME_DEFAULT_MS);
+    expect(parseShotFirstFrameTimeoutMs('NaN')).toBe(SHOT_FIRST_FRAME_DEFAULT_MS);
+    expect(parseShotFirstFrameTimeoutMs('-100')).toBe(SHOT_FIRST_FRAME_DEFAULT_MS);
+    expect(parseShotFirstFrameTimeoutMs('100')).toBe(5_000);
+    expect(parseShotFirstFrameTimeoutMs('90000')).toBe(90_000);
+    expect(parseShotFirstFrameTimeoutMs('999999')).toBe(SHOT_FIRST_FRAME_MAX_MS);
   });
 });

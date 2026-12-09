@@ -5,6 +5,10 @@ import { type ObsRecord, tilesMetric } from '@arcward/core';
 import { isSoftwareAdapterInfo } from './collect.ts';
 import type { BenchAdapterInfo } from './types.ts';
 
+/** Default first-frame timeout for shot-only bench/visual captures (ms). */
+export const SHOT_FIRST_FRAME_DEFAULT_MS = 30_000;
+/** Maximum `?firstFrameTimeoutMs=` override for CPU-bound SwiftShader CI captures (#2310). */
+export const SHOT_FIRST_FRAME_MAX_MS = 180_000;
 /** Default base settle timeout for comparison captures (ms). */
 export const SHOT_SETTLE_BASE_MS = 120_000;
 /** Base settle timeout when `?fullSettle=1` requests 100% upload drain (ms). */
@@ -18,6 +22,21 @@ export const SHOT_SETTLE_HARD_CAP_MS = 240_000;
  * settle once worldgen is idle (`queued === 0`). Matches hardware baselines within < 0.5%.
  */
 export const SOFTWARE_UPLOADED_FLOOR = 112;
+
+/**
+ * Parses an optional `?firstFrameTimeoutMs=` query parameter, returning `[5_000, 180_000]`
+ * ms or falling back to `SHOT_FIRST_FRAME_DEFAULT_MS` (`30_000` ms) when absent or invalid (#2310).
+ */
+export function parseShotFirstFrameTimeoutMs(raw: string | null | undefined): number {
+  if (raw === null || raw === undefined || raw.trim() === '') {
+    return SHOT_FIRST_FRAME_DEFAULT_MS;
+  }
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    return SHOT_FIRST_FRAME_DEFAULT_MS;
+  }
+  return Math.max(5_000, Math.min(SHOT_FIRST_FRAME_MAX_MS, Math.round(parsed)));
+}
 
 export interface ShotSettleOptions {
   readonly fullSettle: boolean;

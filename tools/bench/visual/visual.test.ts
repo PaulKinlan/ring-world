@@ -10,16 +10,21 @@ import {
   CORE_REFERENCE_VIEW_IDS,
   defaultBaselinesDir,
   discoverReferenceScenes,
+  FIRST_FRAME_TIMEOUT_ERROR_PREFIX,
   filterRunnableReferenceScenes,
   formatSceneErrorLog,
+  isRetryableSoftwareFirstFrameTimeout,
   modeSettings,
   resolveVisualConcurrency,
+  resolveVisualFirstFrameTimeoutMs,
   resolveVisualSettleMs,
   runVisualSuite,
   softwareBaselineSkipReason,
   VISUAL_GOTO_TIMEOUT_MS,
+  VISUAL_HARDWARE_FIRST_FRAME_TIMEOUT_MS,
   VISUAL_SCREENSHOT_OPTIONS,
   VISUAL_SCREENSHOT_TIMEOUT_MS,
+  VISUAL_SOFTWARE_FIRST_FRAME_TIMEOUT_MS,
 } from './runner.ts';
 import { resolveVisualModelAsset, startVisualServer } from './server.ts';
 
@@ -335,6 +340,58 @@ describe('bench visual unit helpers', () => {
     expect(resolveVisualSettleMs('software', undefined, false)).toBe(1200);
     expect(resolveVisualSettleMs('software', 500, true)).toBe(500);
     expect(resolveVisualSettleMs('hardware', undefined, false)).toBe(3000);
+  });
+
+  it('grants >30s first-frame timeout to software CI shots and identifies retryable parallel timeouts (#2310)', async () => {
+    expect(VISUAL_SOFTWARE_FIRST_FRAME_TIMEOUT_MS).toBeGreaterThanOrEqual(90_000);
+    expect(resolveVisualFirstFrameTimeoutMs('software')).toBe(
+      VISUAL_SOFTWARE_FIRST_FRAME_TIMEOUT_MS,
+    );
+    expect(resolveVisualFirstFrameTimeoutMs('hardware')).toBe(
+      VISUAL_HARDWARE_FIRST_FRAME_TIMEOUT_MS,
+    );
+    expect(resolveVisualFirstFrameTimeoutMs('software', 120_000)).toBe(120_000);
+    expect(resolveVisualFirstFrameTimeoutMs('software', Number.NaN)).toBe(
+      VISUAL_SOFTWARE_FIRST_FRAME_TIMEOUT_MS,
+    );
+
+    const scenes = await discoverReferenceScenes();
+    const intoTheStar = scenes.find((s) => s.id === 'ref-into-the-star');
+    if (!intoTheStar) throw new Error('expected ref-into-the-star scene');
+    const url = buildShotUrl(
+      'http://localhost:5173',
+      intoTheStar,
+      'low',
+      200,
+      false,
+      VISUAL_SOFTWARE_FIRST_FRAME_TIMEOUT_MS,
+    );
+    expect(url).toContain(`firstFrameTimeoutMs=${VISUAL_SOFTWARE_FIRST_FRAME_TIMEOUT_MS}`);
+
+    expect(
+      isRetryableSoftwareFirstFrameTimeout('software', {
+        status: 'fail',
+        error: `${FIRST_FRAME_TIMEOUT_ERROR_PREFIX}ref-into-the-star`,
+      }),
+    ).toBe(true);
+    expect(
+      isRetryableSoftwareFirstFrameTimeout('hardware', {
+        status: 'fail',
+        error: `${FIRST_FRAME_TIMEOUT_ERROR_PREFIX}ref-into-the-star`,
+      }),
+    ).toBe(false);
+    expect(
+      isRetryableSoftwareFirstFrameTimeout('software', {
+        status: 'fail',
+        error: '[render] shader compilation error',
+      }),
+    ).toBe(false);
+    expect(
+      isRetryableSoftwareFirstFrameTimeout('software', {
+        status: 'pass',
+        error: undefined,
+      }),
+    ).toBe(false);
   });
 
   it('pre-bundles runner.html once and serves immutable assets, surfaces, and models with isolation headers (#2048)', async () => {

@@ -38,6 +38,8 @@ export interface VisualRunOptions {
   skipIfNoWebGpu?: boolean;
   /** Number of Playwright pages capturing scenes in parallel (`software` defaults to `min(scenes, 2)`; `hardware` defaults to `1`). */
   concurrency?: number;
+  /** First-frame deadline forwarded to `?firstFrameTimeoutMs=` (`software` defaults to `90_000` ms, `hardware` to `30_000` ms; #2310). */
+  firstFrameTimeoutMs?: number;
   /** Optional logger callback. */
   log?: (line: string) => void;
 }
@@ -57,6 +59,12 @@ const DEFAULT_MAX_DIFF_RATIO = 0.025;
 export const VISUAL_GOTO_TIMEOUT_MS = 90_000;
 /** Generous frame readback timeout covering SwiftShader screenshot capture under concurrent CI (#594). */
 export const VISUAL_SCREENSHOT_TIMEOUT_MS = 120_000;
+/** First-frame deadline for software WebGPU captures (covers SwiftShader shader compile bursts, #2310). */
+export const VISUAL_SOFTWARE_FIRST_FRAME_TIMEOUT_MS = 90_000;
+/** First-frame deadline for hardware WebGPU captures (ms). */
+export const VISUAL_HARDWARE_FIRST_FRAME_TIMEOUT_MS = 30_000;
+/** Error prefix emitted when `shotReady.firstFrameMs` stays null past deadline (#2310). */
+export const FIRST_FRAME_TIMEOUT_ERROR_PREFIX = 'renderer timed out waiting for first frame on ';
 /** Playwright screenshot options shared by every visual scene capture (#594). */
 export const VISUAL_SCREENSHOT_OPTIONS: { type: 'png'; timeout: number } = {
   type: 'png',
@@ -139,6 +147,33 @@ export function resolveVisualConcurrency(
   }
   if (mode === 'hardware') return 1;
   return Math.max(1, Math.min(safeCount, 2));
+}
+
+/**
+ * Resolves the per-shot `app.firstFrame` deadline (`?firstFrameTimeoutMs=`): software CI runs
+ * need `90_000` ms to ride out concurrent SwiftShader WGSL pipeline compilation spikes (#2310).
+ */
+export function resolveVisualFirstFrameTimeoutMs(mode: VisualMode, requestedMs?: number): number {
+  if (requestedMs !== undefined && Number.isFinite(requestedMs) && requestedMs > 0) {
+    return Math.max(5_000, Math.min(180_000, Math.round(requestedMs)));
+  }
+  return mode === 'software'
+    ? VISUAL_SOFTWARE_FIRST_FRAME_TIMEOUT_MS
+    : VISUAL_HARDWARE_FIRST_FRAME_TIMEOUT_MS;
+}
+
+/** Returns true when a parallel software capture missed `firstFrame` under CPU/SwiftShader load (#2310). */
+export function isRetryableSoftwareFirstFrameTimeout(
+  mode: VisualMode,
+  view: Pick<VisualViewReport, 'status' | 'error'> | undefined,
+): boolean {
+  return (
+    mode === 'software' &&
+    view !== undefined &&
+    view.status === 'fail' &&
+    typeof view.error === 'string' &&
+    view.error.startsWith(FIRST_FRAME_TIMEOUT_ERROR_PREFIX)
+  );
 }
 
 async function fileExists(path: string): Promise<boolean> {
@@ -227,6 +262,7 @@ export function buildShotUrl(
   quality: BenchQuality,
   settleMs: number,
   fullSettle = false,
+  firstFrameTimeoutMs?: number,
 ): string {
   const u = new URL('/src/bench/runner.html', baseUrl);
   u.searchParams.set('benchShot', '1');
@@ -235,6 +271,13 @@ export function buildShotUrl(
   u.searchParams.set('settleMs', String(settleMs));
   if (fullSettle) {
     u.searchParams.set('fullSettle', '1');
+  }
+  if (
+    firstFrameTimeoutMs !== undefined &&
+    Number.isFinite(firstFrameTimeoutMs) &&
+    firstFrameTimeoutMs > 0
+  ) {
+    u.searchParams.set('firstFrameTimeoutMs', String(Math.round(firstFrameTimeoutMs)));
   }
   if (scene.flags && scene.flags.length > 0) {
     u.searchParams.set('flags', [...new Set(scene.flags)].filter(Boolean).join(','));
@@ -412,6 +455,7 @@ interface SceneCaptureParams {
   readonly quality: BenchQuality;
   readonly viewport: { width: number; height: number };
   readonly settleMs: number;
+  readonly firstFrameTimeoutMs: number;
   readonly requireHardwareGpu: boolean;
   readonly updateBaselines: boolean;
   readonly allowHardwareForSoftware: boolean;
@@ -439,7 +483,14 @@ async function captureSceneOnPage(
   let wroteCurrent = false;
 
   try {
-    const targetUrl = buildShotUrl(p.serverUrl, p.scene, p.quality, p.settleMs, p.updateBaselines);
+    const targetUrl = buildShotUrl(
+      p.serverUrl,
+      p.scene,
+      p.quality,
+      p.settleMs,
+      p.updateBaselines,
+      p.firstFrameTimeoutMs,
+    );
     p.log(`capturing ${p.scene.id} (${p.mode}, ${p.viewport.width}x${p.viewport.height}) ...`);
     await page.goto(targetUrl, {
       waitUntil: 'domcontentloaded',
@@ -456,7 +507,7 @@ async function captureSceneOnPage(
       throw new Error([...ready.errors, ...pageErrors].join('; '));
     }
     if (ready.firstFrameMs === null) {
-      throw new Error(`renderer timed out waiting for first frame on ${p.scene.id}`);
+      throw new Error(`${FIRST_FRAME_TIMEOUT_ERROR_PREFIX}${p.scene.id}`);
     }
     const resolvedSoftware = ready.isSoftwareAdapter || isSoftwareAdapter(ready.adapter);
     if (p.requireHardwareGpu && resolvedSoftware) {
@@ -694,13 +745,19 @@ export async function runVisualSuite(options: VisualRunOptions = {}): Promise<Vi
         }
 
         const orderedViews = new Array<VisualViewReport>(scenes.length);
+        const retryIndices: number[] = [];
         let nextSceneIndex = 0;
+        const firstFrameTimeoutMs = resolveVisualFirstFrameTimeoutMs(
+          mode,
+          options.firstFrameTimeoutMs,
+        );
         const sharedParams = {
           serverUrl: server.url,
           mode,
           quality: cfg.quality,
           viewport: cfg.viewport,
           settleMs,
+          firstFrameTimeoutMs,
           requireHardwareGpu: cfg.requireHardwareGpu,
           updateBaselines: Boolean(options.updateBaselines),
           allowHardwareForSoftware: Boolean(options.allowHardwareForSoftware),
@@ -721,12 +778,31 @@ export async function runVisualSuite(options: VisualRunOptions = {}): Promise<Vi
               if (!scene) continue;
               const result = await captureSceneOnPage(page, { ...sharedParams, scene });
               orderedViews[idx] = result.view;
+              if (workerCount > 1 && isRetryableSoftwareFirstFrameTimeout(mode, result.view)) {
+                retryIndices.push(idx);
+              }
               if (result.updatedIsSoftware !== undefined) {
                 lastUpdatedIsSoftware = result.updatedIsSoftware;
               }
             }
           }),
         );
+        if (retryIndices.length > 0 && pooledPages[0]) {
+          retryIndices.sort((a, b) => a - b);
+          for (const idx of retryIndices) {
+            const scene = scenes[idx];
+            if (!scene) continue;
+            log(`  retrying ${scene.id} solo after software first-frame timeout (#2310) ...`);
+            const retryResult = await captureSceneOnPage(pooledPages[0], {
+              ...sharedParams,
+              scene,
+            });
+            orderedViews[idx] = retryResult.view;
+            if (retryResult.updatedIsSoftware !== undefined) {
+              lastUpdatedIsSoftware = retryResult.updatedIsSoftware;
+            }
+          }
+        }
         views = orderedViews;
       }
     } finally {

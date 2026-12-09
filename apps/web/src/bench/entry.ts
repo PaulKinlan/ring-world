@@ -9,7 +9,12 @@ import { seedWorkerDetmath } from '../integration/detmath-seed.ts';
 import { startSkeleton } from '../skeleton/wire.ts';
 import { isSoftwareAdapterInfo } from './collect.ts';
 import { attachBench } from './harness.ts';
-import { createShotSettleTracker, SHOT_SETTLE_BASE_MS, SHOT_SETTLE_FULL_MS } from './settle.ts';
+import {
+  createShotSettleTracker,
+  parseShotFirstFrameTimeoutMs,
+  SHOT_SETTLE_BASE_MS,
+  SHOT_SETTLE_FULL_MS,
+} from './settle.ts';
 import type { BenchAdapterInfo } from './types.ts';
 
 const benchWorkers: WorkerFactory = (kind, index) => {
@@ -102,6 +107,7 @@ if (params.has('bench')) {
   const quality = shotQuality ?? 'high';
   const settleMs = Math.max(0, Number(params.get('settleMs') ?? 1000) || 1000);
   const fullSettle = params.get('fullSettle') === '1';
+  const firstFrameTimeoutMs = parseShotFirstFrameTimeoutMs(params.get('firstFrameTimeoutMs'));
   const baseTileSettleMs = fullSettle ? SHOT_SETTLE_FULL_MS : SHOT_SETTLE_BASE_MS;
   let adapter: BenchAdapterInfo = { vendor: '', architecture: '', description: '' };
   const tracker = createShotSettleTracker({ fullSettle, baseTimeoutMs: baseTileSettleMs });
@@ -140,7 +146,7 @@ if (params.has('bench')) {
       app.setQuality(quality);
       const firstFrameMs = await Promise.race([
         app.firstFrame,
-        new Promise<null>((r) => setTimeout(() => r(null), 30_000)),
+        new Promise<null>((r) => setTimeout(() => r(null), firstFrameTimeoutMs)),
       ]);
       await new Promise((r) => setTimeout(r, settleMs));
       const beforeWait = tracker.snapshot();
