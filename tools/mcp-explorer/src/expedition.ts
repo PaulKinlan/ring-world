@@ -114,6 +114,15 @@ export interface GeneratorComparisonReport {
 
 const ASCII_HEIGHT_RAMP = ' .:-=+*#%@';
 const LANDMARK_REACH_RADIUS_M = 80;
+const SURFACE_CODE_NAMES: Readonly<Record<string, string>> = {
+  W: 'water',
+  S: 'sand',
+  G: 'grass',
+  R: 'rock',
+  I: 'snow',
+  F: 'foundation',
+  B: 'building',
+};
 
 function asRecord(raw: unknown): Record<string, unknown> | null {
   return typeof raw === 'object' && raw !== null && !Array.isArray(raw)
@@ -160,16 +169,21 @@ function parseLandmarks(raw: unknown): ExpeditionLandmark[] {
     const o = asRecord(item);
     if (!o) continue;
     const id = typeof o.id === 'string' && o.id ? o.id : `lm-${out.length + 1}`;
-    const name = typeof o.name === 'string' && o.name ? o.name : id;
+    const name =
+      typeof o.name === 'string' && o.name
+        ? o.name
+        : typeof o.subkind === 'string' && o.subkind
+          ? o.subkind
+          : id;
     const category = typeof o.category === 'string' && o.category ? o.category : 'landmark';
     const pos = asRingPos(o.pos);
     out.push({
       id,
       name,
       category,
-      distanceM: asNum(o.distanceM, 0),
+      distanceM: asNum(o.distM ?? o.distanceM, 0),
       bearingDeg: asNum(o.bearingDeg, 0),
-      elevationM: asNum(o.elevationM, pos?.h ?? 0),
+      elevationM: asNum(o.elevM ?? o.elevationM, pos?.h ?? 0),
       pos,
     });
   }
@@ -183,31 +197,53 @@ interface ParsedGrid {
   readonly summary: string;
 }
 
+function decodeSurfaceCode(code: string | undefined): string | null {
+  if (!code) return null;
+  return SURFACE_CODE_NAMES[code] ?? null;
+}
+
 function parseLocalGrid(rawGrid: unknown): ParsedGrid | null {
   const g = asRecord(rawGrid);
   if (!g) return null;
   const size = Math.max(1, Math.floor(asNum(g.size, 0)));
-  const cells = Array.isArray(g.cells) ? g.cells : [];
-  if (cells.length === 0) return null;
 
   const surfaceCounts = new Map<string, number>();
   const heights: number[] = [];
   const surfaceList: (string | null)[] = [];
 
-  for (const rawCell of cells) {
-    const c = asRecord(rawCell);
-    const h = asNum(c?.h ?? c?.heightM, 0);
-    heights.push(h);
-    const surf =
-      typeof c?.surface === 'string' && c.surface.trim()
-        ? c.surface.trim()
-        : typeof c?.biome === 'string' && c.biome.trim()
-          ? c.biome.trim()
-          : null;
-    surfaceList.push(surf);
-    if (surf) {
-      surfaceCounts.set(surf, (surfaceCounts.get(surf) ?? 0) + 1);
+  if (Array.isArray(g.elevDeltaDm) && g.elevDeltaDm.length > 0) {
+    // Real `AgentLocalGrid` wire format (`packages/sim/src/agent-api/grid.ts`):
+    // heights are `originHeightM + elevDeltaDm[i] * 0.1` and `surface` is a compact code string.
+    const originHeightM = asNum(g.originHeightM, 0);
+    const surfaceStr = typeof g.surface === 'string' ? g.surface : '';
+    for (let i = 0; i < g.elevDeltaDm.length; i++) {
+      const dm = asNum(g.elevDeltaDm[i], 0);
+      heights.push(originHeightM + dm * 0.1);
+      const surf = decodeSurfaceCode(surfaceStr[i]);
+      surfaceList.push(surf);
+      if (surf) {
+        surfaceCounts.set(surf, (surfaceCounts.get(surf) ?? 0) + 1);
+      }
     }
+  } else if (Array.isArray(g.cells) && g.cells.length > 0) {
+    // Fallback `{ cells: [{ h, surface }] }` format.
+    for (const rawCell of g.cells) {
+      const c = asRecord(rawCell);
+      const h = asNum(c?.h ?? c?.heightM, 0);
+      heights.push(h);
+      const surf =
+        typeof c?.surface === 'string' && c.surface.trim()
+          ? c.surface.trim()
+          : typeof c?.biome === 'string' && c.biome.trim()
+            ? c.biome.trim()
+            : null;
+      surfaceList.push(surf);
+      if (surf) {
+        surfaceCounts.set(surf, (surfaceCounts.get(surf) ?? 0) + 1);
+      }
+    }
+  } else {
+    return null;
   }
 
   let minH = Number.POSITIVE_INFINITY;

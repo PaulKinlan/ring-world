@@ -172,7 +172,7 @@ function createMockMcpFetch(opts: MockServerOptions = {}): {
               },
               surroundings: {
                 pose: { pos: { ts0: 10, s: 10, u: 0, h: 12 } },
-                env: { biome: 'meadow' },
+                env: { daylight: 0.9, gravityG: 1.0 },
               },
             },
           },
@@ -188,13 +188,16 @@ function createMockMcpFetch(opts: MockServerOptions = {}): {
             structuredContent: {
               landmarks: [
                 {
-                  id: 'lm-overlook',
-                  name: 'Solarium Ridge Overlook',
+                  id: 'lm-overlook-1',
                   category: 'overlook',
-                  distanceM: 90,
-                  bearingDeg: 0,
-                  elevationM: 42,
+                  subkind: 'solarium-ridge',
                   pos: { ts0: 11, s: 36, u: 0, h: 42 },
+                  distM: 90,
+                  bearingDeg: 0,
+                  relBearingDeg: 0,
+                  elevM: 42,
+                  elevDeltaM: 30,
+                  stripStatus: 'land',
                 },
               ],
             },
@@ -243,18 +246,30 @@ function createMockMcpFetch(opts: MockServerOptions = {}): {
       }
 
       if (name === 'sample_local_grid') {
-        const cells = Array.from({ length: 49 }, (_, idx) => ({
-          h: 10 + (idx % 7) * 5,
-          surface: idx < 7 ? 'water' : idx % 2 === 0 ? 'grass' : 'rock',
-          walkable: idx >= 7,
-        }));
+        // Real `AgentLocalGrid` wire format (`originHeightM`, `elevDeltaDm`, compact `surface` codes).
+        const elevDeltaDm = Array.from({ length: 49 }, (_, idx) => (idx % 7) * 50);
+        const surface = Array.from({ length: 49 }, (_, idx) =>
+          idx < 7 ? 'W' : idx >= 42 ? 'I' : idx % 2 === 0 ? 'G' : 'R',
+        ).join('');
+        const walkable = Array.from({ length: 49 }, (_, idx) => (idx < 7 ? '0' : '1')).join('');
         return makeJsonResponse({
           jsonrpc: '2.0',
           id: body.id,
           result: {
             content: [{ type: 'text', text: '{}' }],
             structuredContent: {
-              grid: { size: 7, stepM: 12, cells },
+              grid: {
+                version: 1,
+                size: 7,
+                stepM: 12,
+                originPos: { ts0: 10, s: 55, u: 0, h: 28 },
+                yawDeg: 0,
+                originHeightM: 10,
+                elevDeltaDm,
+                surface,
+                walkable,
+                overlays: [],
+              },
             },
           },
         });
@@ -329,9 +344,14 @@ describe('MCP Explorer autonomous expedition & generator comparison', () => {
       totalDescentM: 0,
       samplesM: [12, 28, 42],
     });
-    assert.deepEqual(journal.biomesVisited, ['grass', 'meadow', 'rock', 'water']);
-    assert.deepEqual(journal.landmarksReached, ['Solarium Ridge Overlook']);
+    assert.deepEqual(journal.biomesVisited, ['grass', 'rock', 'snow', 'water']);
+    assert.equal(journal.landmarksDiscovered[0]?.name, 'solarium-ridge');
+    assert.equal(journal.landmarksDiscovered[0]?.distanceM, 90);
+    assert.equal(journal.landmarksDiscovered[0]?.elevationM, 42);
+    assert.deepEqual(journal.landmarksReached, ['solarium-ridge']);
+    assert.equal(journal.steps[0]?.surface, 'grass');
     assert.ok(journal.asciiTopoMap?.includes('ASCII Topo (7x7'));
+    assert.ok(journal.asciiTopoMap?.includes('h=10.0..40.0m'));
     assert.ok(journal.asciiTopoMap?.includes('A'));
     assert.ok(journal.asciiTopoMap?.includes('~'));
     assert.equal(journal.beacon.placed, true);
@@ -344,12 +364,12 @@ describe('MCP Explorer autonomous expedition & generator comparison', () => {
 
     const md = formatExpeditionJournal(journal, 'md');
     assert.match(md, /# Arcward Expedition Journal — `\/w\/island-three-banded`/);
-    assert.match(md, /Solarium Ridge Overlook/);
+    assert.match(md, /solarium-ridge/);
     assert.match(md, /## Local Topographic Map/);
     assert.match(md, /submit_shared_edit/);
 
     const text = formatExpeditionJournal(journal, 'text');
-    assert.match(text, /Biomes visited: grass, meadow, rock, water/);
+    assert.match(text, /Biomes visited: grass, rock, snow, water/);
     assert.match(text, /Beacon: placed via submit_shared_edit/);
 
     const parsedJson = JSON.parse(formatExpeditionJournal(journal, 'json')) as {
