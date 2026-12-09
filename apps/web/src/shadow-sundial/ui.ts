@@ -10,6 +10,8 @@ const SUNDIAL_CSS = `
   position: fixed;
   right: 16px;
   top: 64px;
+  left: auto;
+  bottom: auto;
   z-index: 19;
   width: min(332px, calc(100vw - 32px));
   box-sizing: border-box;
@@ -24,11 +26,13 @@ const SUNDIAL_CSS = `
   font-variant-numeric: tabular-nums;
   pointer-events: auto;
 }
+.aw-shadow-sundial[hidden],
 .aw-shadow-sundial[data-open='false'] {
   display: none;
 }
-html.aw-clean .aw-ui,
-body:has(.aw-ui.aw-clean) .aw-ui {
+html.aw-clean .aw-shadow-sundial,
+.aw-clean .aw-shadow-sundial,
+body:has(.aw-ui.aw-clean) .aw-shadow-sundial {
   display: none;
 }
 .aw-sd-head {
@@ -221,7 +225,8 @@ export function createShadowSundialUi(opts: ShadowSundialUiOptions = {}): Shadow
     createdStyle = true;
   }
 
-  const root = el(doc, 'aside', 'aw-ui aw-shadow-sundial');
+  const root = el(doc, 'aside', 'aw-shadow-sundial');
+  root.dataset.panel = 'shadow-sundial';
   root.setAttribute('aria-label', 'Ringworld Shadow-Square Sundial');
   root.dataset.open = 'false';
   root.hidden = true;
