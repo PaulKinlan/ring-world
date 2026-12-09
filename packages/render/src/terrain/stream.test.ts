@@ -475,4 +475,36 @@ describe('terrain TileStreamer', () => {
     expect(Number.isFinite(streamer.stats.totalRequestToVisibleMs)).toBe(true);
     expect(Number.isFinite(streamer.stats.requestToVisibleP95Ms)).toBe(true);
   });
+
+  it('keeps resident immediate parent L+1 warm for morphing tiles when cache has headroom (#1055)', () => {
+    const ring = debugRing();
+    const ringKey = 'ring-morph-parent';
+    const cache = new TileLayerPool(128);
+    const streamer = new TileStreamer(null);
+
+    const childKey: TileKey = { level: 3, ts: 2, tu: 0 };
+    const pKey: TileKey = { level: 4, ts: 1, tu: 0 };
+    const mkTile = (key: TileKey): TileData => ({
+      key,
+      ringKey,
+      heights: new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES).fill(10),
+      material: new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES).fill(2),
+      minH: 10,
+      maxH: 10,
+    });
+    cache.allocate(mkTile(pKey), 1);
+    cache.allocate(mkTile(childKey), 1);
+
+    const morphSel: SelectedTile = {
+      ...sel(childKey, 1200, 400),
+      morph: 0.5,
+      morphStart: 1000,
+      morphEnd: 1400,
+    };
+
+    streamer.update([morphSel], cache, ring, ringKey, 25, 100, TILE_UPLOAD_BYTES * 4);
+    const parentSlot = cache.get(pKey, ringKey);
+    expect(parentSlot).not.toBeNull();
+    expect(parentSlot?.lastUsedFrame).toBe(25);
+  });
 });
