@@ -4,24 +4,37 @@ import type { App, LiveViewPose } from '../app.ts';
 import { attachRingAtlas } from './boot.ts';
 import { RING_ATLAS_STORAGE_KEY } from './types.ts';
 
-function makeFakeApp(): App {
+function makeFakeApp(
+  opts: { ends?: 'rim' | 'caps'; bands?: number; generator?: string } = {},
+): App {
   const live: LiveViewPose = {
     tick: 1,
     pos: { ts0: 1, s: 16, u: 24, h: 48 },
     look: [0.25, 0.1],
   };
   return {
-    spec: { name: 'amber-hollow', circumferenceM: 262_144 } as unknown as RingSpec,
+    spec: {
+      name: 'amber-hollow',
+      ends: opts.ends ?? 'caps',
+      bands: opts.bands ?? 6,
+      circumferenceM: 20_480,
+      widthM: 32_000,
+      radiusM: 3_260,
+      generator: opts.generator ?? 'oneill-banded-v1',
+    } as unknown as RingSpec,
+    sim: { send() {} },
     readLiveView: () => live,
+    readCurrentView: () => ({ ...live, timeS: 0, mode: 'walk' as const }),
     onRingChange: () => () => {},
   } as unknown as App;
 }
 
-describe('ring-atlas HUD (browser)', () => {
-  it('mounts WCAG dialog & pill, toggles via Alt+Shift+Z & capture Escape, launches Featured Worlds, saves/deletes bookmarks, syncs cross-tab, and cleans up', () => {
+describe('ring-atlas v2 HUD (browser)', () => {
+  it('mounts WCAG dialog & pill, renders O’Neill Option B strip map, active generator/habitat badges, safe teleport, Recenter & Copy Coord Link, and cleans up', () => {
     window.localStorage.removeItem(RING_ATLAS_STORAGE_KEY);
     const navigated: string[] = [];
     const copied: string[] = [];
+    const teleports: Array<{ adjusted: string; s: number }> = [];
 
     const ctrl = attachRingAtlas(makeFakeApp(), {
       pathname: '/r/amber-hollow',
@@ -30,6 +43,7 @@ describe('ring-atlas HUD (browser)', () => {
       copyText: (text) => {
         copied.push(text);
       },
+      onTeleport: (res) => teleports.push({ adjusted: res.adjusted, s: res.s }),
     });
 
     const trigger = document.querySelector<HTMLButtonElement>('[data-panel="ring-atlas"]');
@@ -46,6 +60,49 @@ describe('ring-atlas HUD (browser)', () => {
     );
     expect(ctrl.open).toBe(true);
     expect(dialog?.open).toBe(true);
+
+    // Active generator & habitat badges in modal header
+    expect(dialog?.querySelector('[data-atlas-badge="generator"]')?.textContent).toBe(
+      'Gen: oneill-banded-v1',
+    );
+    expect(dialog?.querySelector('[data-atlas-badge="habitat"]')?.textContent).toBe(
+      "O'Neill 3+3 Banded",
+    );
+
+    // O'Neill Option B 3+3 SVG strip map renders 3 Land Strips + 3 Glass Window Strips + hidden target marker
+    const landRects = dialog?.querySelectorAll('[data-strip-kind="land"]') ?? [];
+    const winRects = dialog?.querySelectorAll('[data-strip-kind="window"]') ?? [];
+    expect(landRects.length).toBe(3);
+    expect(winRects.length).toBe(3);
+    const initialTarget = dialog?.querySelector<SVGCircleElement>('[data-atlas-marker="target"]');
+    expect(initialTarget?.getAttribute('display')).toBe('none');
+    if (initialTarget) expect(getComputedStyle(initialTarget).display).toBe('none');
+
+    // Safe teleport onto a window strip in walk mode snaps onto Land Strip & announces via aria-live="polite"
+    const tp = ctrl.teleportToCoord((20_480 * 3) / 12, 0);
+    expect(tp.adjusted).toBe('snapped-to-land');
+    expect(teleports.at(-1)?.adjusted).toBe('snapped-to-land');
+    const statusEl = dialog?.querySelector<HTMLElement>('.aw-atlas-status');
+    expect(statusEl?.getAttribute('aria-live')).toBe('polite');
+    expect(statusEl?.textContent).toContain('Snapped off glass window strip');
+
+    // 1-Click Recenter on Explorer clears target marker & announces coordinates
+    const recenterBtn = dialog?.querySelector<HTMLButtonElement>('button[data-action="recenter"]');
+    recenterBtn?.click();
+    expect(statusEl?.textContent).toContain('Recentered on explorer');
+    expect(dialog?.querySelector('[data-atlas-marker="target"]')?.getAttribute('display')).toBe(
+      'none',
+    );
+
+    // 1-Click Copy Shareable Coord Link copies full URL with gen, ends=caps & bands=6
+    const copyCoordBtn = dialog?.querySelector<HTMLButtonElement>(
+      'button[data-action="copy-coord-link"]',
+    );
+    copyCoordBtn?.click();
+    expect(copied.at(-1)).toContain('https://arcward.app/r/amber-hollow?');
+    expect(copied.at(-1)).toContain('gen=oneill-banded-v1');
+    expect(copied.at(-1)).toContain('ends=caps');
+    expect(copied.at(-1)).toContain('bands=6');
 
     // Featured Worlds: 6 cards; clicking Launch on the 6th (/w/) navigates to shared world
     const launchBtns = Array.from(

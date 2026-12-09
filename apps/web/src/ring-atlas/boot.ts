@@ -1,19 +1,25 @@
-// Runtime HUD & Bookmark Warp Launcher for `?flags=ring-atlas`:
+// Runtime HUD & Bookmark Warp Launcher for `?flags=ring-atlas` (v2, #3812):
+// - Interactive Ring & O'Neill Option B 3+3 Window-Strip Map with safe walk/fly teleport
+// - Active Generator & Habitat badges + 1-click Recenter on Explorer & Copy Shareable Coord Link
 // - Featured Worlds Gallery (Ringworld, O'Neill Option A & B, Rama, Living Explore, Shared /w/)
 // - Personal Waypoint Bookmarks (`localStorage` `arcward.atlas.v1`, cross-tab sync, Copy URL,
 //   Delete, validated JSON Export/Import, bounded to 50 entries)
 // - Accessible WCAG 2.2 AA (`>= 4.5:1`), zero-`innerHTML`, `#5106`-compliant `<dialog>` toggled
 //   via collision-free `Alt+Shift+Z`, capture-phase `Escape`, Clean View safe, idempotent `stop()`.
-import { absS } from '@arcward/core';
+import { absS, floorMod, fromAbsS, PROTOCOL_VERSION, type RingSpec } from '@arcward/core';
 import type { App } from '../app.ts';
 import {
   type AtlasPathKind,
+  type AtlasTeleportResult,
   type BookmarkImportResult,
   buildBookmarkShareUrl,
+  buildCurrentCoordShareUrl,
   buildFeaturedWorlds,
+  describeAtlasStrips,
   detectAtlasPathKind,
   exportBookmarksJson,
   importBookmarksJson,
+  isAtlasCoordinateOnWindowStrip,
   isSafeRelativeAtlasUrl,
   RING_ATLAS_MAX_BOOKMARKS,
   RING_ATLAS_STATUS_EVENT,
@@ -22,6 +28,9 @@ import {
   type RingAtlasBookmark,
   type RingAtlasStatus,
   readStoredBookmarks,
+  resolveAtlasGeneratorId,
+  resolveAtlasHabitatBadge,
+  resolveSafeAtlasTeleport,
   sanitizeBookmark,
   sanitizeRingSlug,
   shouldToggleRingAtlas,
@@ -29,6 +38,9 @@ import {
 } from './types.ts';
 
 const STYLE_ATTR = 'data-aw-ring-atlas-style';
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const MAP_W = 600;
+const MAP_H = 120;
 
 const ATLAS_CSS = `
 .aw-atlas-trigger {
@@ -91,6 +103,64 @@ body:has(.aw-ui.aw-clean) .aw-atlas-trigger {
   font-size: 16px;
   font-weight: 700;
   color: #f8fafc;
+}
+.aw-atlas-head-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+.aw-atlas-map-wrap {
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  border-radius: 10px;
+  background: #08101c;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.aw-atlas-map-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 7px;
+  background: #0b1526;
+  cursor: crosshair;
+}
+.aw-atlas-map-svg [hidden] {
+  display: none;
+}
+.aw-atlas-map-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: #cbd5e1;
+}
+.aw-atlas-legend-items {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.aw-atlas-swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  margin-right: 4px;
+  vertical-align: -1px;
+}
+.aw-atlas-swatch--land {
+  background: #1a4d3e;
+  border: 1px solid #6ee7b7;
+}
+.aw-atlas-swatch--window {
+  background: #14365c;
+  border: 1px solid #7dd3fc;
 }
 .aw-atlas-section {
   margin-top: 14px;
@@ -293,6 +363,9 @@ export interface RingAtlasController {
   getBookmarks(): RingAtlasBookmark[];
   saveCurrentBookmark(label?: string): RingAtlasBookmark | null;
   deleteBookmark(id: string): boolean;
+  teleportToCoord(s: number, u: number): AtlasTeleportResult;
+  recenterOnExplorer(): void;
+  getCurrentCoordShareUrl(): string;
   exportJson(): string;
   importJson(rawJson: string): BookmarkImportResult;
   status(): RingAtlasStatus;
@@ -308,6 +381,7 @@ export interface AttachRingAtlasOptions {
   readonly now?: () => number;
   readonly navigate?: (url: string) => void;
   readonly copyText?: (text: string) => Promise<void> | void;
+  readonly onTeleport?: (result: AtlasTeleportResult) => void;
   readonly mountHud?: boolean;
 }
 
@@ -362,6 +436,18 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
         await navigator.clipboard.writeText(text);
         return true;
       }
+      if (doc && typeof doc.execCommand === 'function' && doc.body) {
+        const ta = doc.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        doc.body.appendChild(ta);
+        ta.select();
+        const ok = doc.execCommand('copy');
+        ta.remove();
+        return ok;
+      }
     } catch {
       // Clipboard may be blocked in headless or unprivileged contexts.
     }
@@ -370,13 +456,20 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
 
   let stopped = false;
   let dialogOpen = false;
-  let ringKey = sanitizeRingSlug(app.spec?.name, 'amber-hollow');
+  let activeSpec: RingSpec | undefined = app.spec;
+  let ringKey = sanitizeRingSlug(activeSpec?.name, 'amber-hollow');
   let pathKind: AtlasPathKind = detectAtlasPathKind(resolvePathname());
   let bookmarks: RingAtlasBookmark[] = readStoredBookmarks(opts.storage);
   let seq = 1;
+  let selectedTarget: { s: number; u: number } | null = null;
 
   let triggerBtn: HTMLButtonElement | null = null;
   let dialogEl: HTMLDialogElement | null = null;
+  let genBadgeEl: HTMLSpanElement | null = null;
+  let habitatBadgeEl: HTMLSpanElement | null = null;
+  let mapSvgEl: Element | null = null;
+  let mapLegendEl: HTMLDivElement | null = null;
+  let mapReadoutEl: HTMLSpanElement | null = null;
   let featuredGridEl: HTMLDivElement | null = null;
   let bookmarkListEl: HTMLDivElement | null = null;
   let labelInputEl: HTMLInputElement | null = null;
@@ -384,13 +477,264 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
   let statusLineEl: HTMLDivElement | null = null;
   let releaseStyle: (() => void) | null = null;
 
+  const createSvgEl = (tag: string, attrs: Record<string, string | number>): Element => {
+    const el =
+      doc && typeof doc.createElementNS === 'function'
+        ? doc.createElementNS(SVG_NS, tag)
+        : (doc as Document).createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      el.setAttribute(k, String(v));
+    }
+    return el;
+  };
+
+  const readPose = (): {
+    s: number;
+    u: number;
+    h: number;
+    yaw: number;
+    pitch: number;
+    mode: 'walk' | 'fly';
+  } => {
+    const live = app.readLiveView?.();
+    const cur = app.readCurrentView?.();
+    const pos = live?.pos ?? cur?.pos ?? { ts0: 0, s: 0, u: 0, h: 0 };
+    const look = live?.look ?? cur?.look ?? [0, 0];
+    const mode = cur?.mode === 'fly' ? 'fly' : 'walk';
+    return {
+      s: absS(pos),
+      u: Number.isFinite(pos.u) ? pos.u : 0,
+      h: Number.isFinite(pos.h) ? pos.h : 0,
+      yaw: Number.isFinite(look[0]) ? look[0] : 0,
+      pitch: Number.isFinite(look[1]) ? look[1] : 0,
+      mode,
+    };
+  };
+
   const getStatus = (): RingAtlasStatus => ({
     active: !stopped,
     open: dialogOpen && !stopped,
     ringKey,
     pathKind,
     bookmarkCount: bookmarks.length,
+    generatorId: resolveAtlasGeneratorId(activeSpec),
+    habitatBadge: resolveAtlasHabitatBadge(activeSpec),
   });
+
+  const renderHeaderBadges = (): void => {
+    if (genBadgeEl) {
+      genBadgeEl.textContent = `Gen: ${resolveAtlasGeneratorId(activeSpec)}`;
+    }
+    if (habitatBadgeEl) {
+      habitatBadgeEl.textContent = resolveAtlasHabitatBadge(activeSpec);
+    }
+  };
+
+  const coordToSvgXY = (sVal: number, uVal: number): { x: number; y: number } => {
+    const circ =
+      typeof activeSpec?.circumferenceM === 'number' &&
+      Number.isFinite(activeSpec.circumferenceM) &&
+      activeSpec.circumferenceM > 0
+        ? activeSpec.circumferenceM
+        : 262_144;
+    const widthM =
+      typeof activeSpec?.widthM === 'number' &&
+      Number.isFinite(activeSpec.widthM) &&
+      activeSpec.widthM > 0
+        ? activeSpec.widthM
+        : 64_000;
+    const sFrac = floorMod(sVal, circ) / circ;
+    const uFrac = Math.max(0, Math.min(1, uVal / widthM + 0.5));
+    return {
+      x: Math.round(sFrac * MAP_W * 10) / 10,
+      y: Math.round((1 - uFrac) * MAP_H * 10) / 10,
+    };
+  };
+
+  const renderMap = (): void => {
+    if (!doc || !mapSvgEl) return;
+    mapSvgEl.replaceChildren();
+
+    const strips = describeAtlasStrips(activeSpec);
+    if (strips.length >= 2) {
+      for (const seg of strips) {
+        const x = seg.startFrac * MAP_W;
+        const w = (seg.endFrac - seg.startFrac) * MAP_W;
+        const rect = createSvgEl('rect', {
+          x: x.toFixed(2),
+          y: 0,
+          width: w.toFixed(2),
+          height: MAP_H,
+          fill: seg.kind === 'window' ? '#102a48' : '#14332a',
+          stroke: seg.kind === 'window' ? '#38bdf8' : '#34d399',
+          'stroke-opacity': seg.kind === 'window' ? '0.45' : '0.32',
+          'stroke-width': 1,
+          'data-strip-kind': seg.kind,
+          'data-strip-label': seg.label,
+        });
+        mapSvgEl.appendChild(rect);
+        if (seg.kind === 'window') {
+          mapSvgEl.appendChild(
+            createSvgEl('line', {
+              x1: x.toFixed(2),
+              y1: 0,
+              x2: (x + w).toFixed(2),
+              y2: MAP_H,
+              stroke: '#7dd3fc',
+              'stroke-opacity': '0.28',
+              'stroke-width': 1.2,
+            }),
+          );
+        }
+        const txt = createSvgEl('text', {
+          x: (x + w / 2).toFixed(1),
+          y: 16,
+          'text-anchor': 'middle',
+          fill: seg.kind === 'window' ? '#bae6fd' : '#a7f3d0',
+          'font-size': 11,
+          'font-weight': 700,
+        });
+        txt.textContent = seg.label;
+        mapSvgEl.appendChild(txt);
+      }
+    } else {
+      mapSvgEl.appendChild(
+        createSvgEl('rect', {
+          x: 0,
+          y: 0,
+          width: MAP_W,
+          height: MAP_H,
+          fill: '#112236',
+        }),
+      );
+    }
+
+    // Centerline & quarter-circumference reference ticks
+    mapSvgEl.appendChild(
+      createSvgEl('line', {
+        x1: 0,
+        y1: MAP_H / 2,
+        x2: MAP_W,
+        y2: MAP_H / 2,
+        stroke: '#94a3b8',
+        'stroke-opacity': '0.3',
+        'stroke-dasharray': '4 4',
+      }),
+    );
+
+    const pose = readPose();
+    const exp = coordToSvgXY(pose.s, pose.u);
+    mapSvgEl.appendChild(
+      createSvgEl('circle', {
+        cx: exp.x,
+        cy: exp.y,
+        r: 6,
+        fill: '#38bdf8',
+        stroke: '#f8fafc',
+        'stroke-width': 2,
+        'data-atlas-marker': 'explorer',
+      }),
+    );
+
+    const targetAttrs: Record<string, string | number> = selectedTarget
+      ? {
+          ...(() => {
+            const pt = coordToSvgXY(selectedTarget.s, selectedTarget.u);
+            return { cx: pt.x, cy: pt.y };
+          })(),
+          r: 5,
+          fill: '#fbbf24',
+          stroke: '#0c121a',
+          'stroke-width': 1.5,
+          'data-atlas-marker': 'target',
+        }
+      : {
+          cx: 0,
+          cy: 0,
+          r: 5,
+          fill: '#fbbf24',
+          'data-atlas-marker': 'target',
+          hidden: '',
+          display: 'none',
+        };
+    mapSvgEl.appendChild(createSvgEl('circle', targetAttrs));
+
+    if (mapLegendEl) {
+      mapLegendEl.hidden = strips.length < 2;
+    }
+    if (mapReadoutEl) {
+      const stripNote =
+        strips.length >= 2
+          ? isAtlasCoordinateOnWindowStrip(activeSpec, pose.s)
+            ? ' · Window Strip'
+            : ' · Land Strip'
+          : '';
+      mapReadoutEl.textContent = `Explorer: s ${Math.round(pose.s)} m · u ${Math.round(pose.u)} m · h ${Math.round(pose.h)} m${stripNote}`;
+    }
+  };
+
+  const getCurrentCoordShareUrl = (): string => {
+    const pose = readPose();
+    return buildCurrentCoordShareUrl(
+      {
+        ringKey,
+        pathKind,
+        s: pose.s,
+        u: pose.u,
+        h: pose.h,
+        yaw: pose.yaw,
+        pitch: pose.pitch,
+        spec: activeSpec,
+      },
+      resolveOrigin(),
+    );
+  };
+
+  const teleportToCoord = (targetS: number, targetU: number): AtlasTeleportResult => {
+    const pose = readPose();
+    const res = resolveSafeAtlasTeleport(activeSpec, targetS, targetU, pose.mode);
+    selectedTarget = { s: res.s, u: res.u };
+    const circ =
+      typeof activeSpec?.circumferenceM === 'number' &&
+      Number.isFinite(activeSpec.circumferenceM) &&
+      activeSpec.circumferenceM > 0
+        ? activeSpec.circumferenceM
+        : 262_144;
+    if (app.sim && typeof app.sim.send === 'function') {
+      try {
+        const destPos = fromAbsS(res.s, circ, res.u, res.h);
+        app.sim.send({
+          v: PROTOCOL_VERSION,
+          type: 'teleport',
+          pos: destPos,
+          look: [pose.yaw, pose.pitch],
+        });
+      } catch {
+        // Isolate sim worker errors cleanly.
+      }
+    }
+    opts.onTeleport?.(res);
+    renderMap();
+    setNotice(res.reason);
+    return res;
+  };
+
+  const recenterOnExplorer = (): void => {
+    if (stopped) return;
+    selectedTarget = null;
+    renderMap();
+    const pose = readPose();
+    const onWin = isAtlasCoordinateOnWindowStrip(activeSpec, pose.s);
+    const stripLabel =
+      describeAtlasStrips(activeSpec).length >= 2
+        ? onWin
+          ? ' (60° Window Strip)'
+          : ' (Land Strip)'
+        : '';
+    setNotice(
+      `Recentered on explorer at s ${Math.round(pose.s)} m · u ${Math.round(pose.u)} m · h ${Math.round(pose.h)} m${stripLabel}.`,
+    );
+  };
 
   const emitStatus = (): void => {
     if (stopped) return;
@@ -530,6 +874,8 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
     if (triggerBtn) triggerBtn.setAttribute('aria-expanded', String(dialogOpen));
     if (dialogEl) {
       if (dialogOpen) {
+        renderHeaderBadges();
+        renderMap();
         safeCall(() => app.exitPointerLock?.());
         try {
           if (typeof dialogEl.showModal === 'function' && !dialogEl.open) {
@@ -673,17 +1019,127 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
 
     const head = doc.createElement('div');
     head.className = 'aw-atlas-head';
+    const headLeft = doc.createElement('div');
     const title = doc.createElement('h2');
     title.className = 'aw-atlas-title';
     title.textContent = 'Arcward World Atlas & Bookmarks';
+    const headBadges = doc.createElement('div');
+    headBadges.className = 'aw-atlas-head-badges';
+    genBadgeEl = doc.createElement('span');
+    genBadgeEl.className = 'aw-atlas-badge';
+    genBadgeEl.setAttribute('data-atlas-badge', 'generator');
+    habitatBadgeEl = doc.createElement('span');
+    habitatBadgeEl.className = 'aw-atlas-badge';
+    habitatBadgeEl.setAttribute('data-atlas-badge', 'habitat');
+    headBadges.appendChild(habitatBadgeEl);
+    headBadges.appendChild(genBadgeEl);
+    headLeft.appendChild(title);
+    headLeft.appendChild(headBadges);
+
     const closeBtn = doc.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'aw-atlas-btn';
     closeBtn.textContent = 'Close';
     closeBtn.setAttribute('aria-label', 'Close Arcward World Atlas');
     closeBtn.addEventListener('click', () => setOpen(false));
-    head.appendChild(title);
+    head.appendChild(headLeft);
     head.appendChild(closeBtn);
+
+    const mapSec = doc.createElement('section');
+    mapSec.className = 'aw-atlas-section';
+    mapSec.setAttribute('data-section', 'atlas-map');
+    const mapTitle = doc.createElement('h3');
+    mapTitle.className = 'aw-atlas-section-title';
+    mapTitle.textContent = 'Ring & O’Neill Strip Map (Click to Safe Teleport)';
+    const mapWrap = doc.createElement('div');
+    mapWrap.className = 'aw-atlas-map-wrap';
+    mapSvgEl = createSvgEl('svg', {
+      class: 'aw-atlas-map-svg',
+      viewBox: `0 0 ${MAP_W} ${MAP_H}`,
+      role: 'img',
+      'aria-label': 'Interactive Ring and O’Neill Strip Map — click to teleport safely',
+    });
+    mapSvgEl.addEventListener('click', (ev: Event) => {
+      if (stopped || !mapSvgEl) return;
+      const me = ev as MouseEvent;
+      const rect =
+        typeof (mapSvgEl as HTMLElement).getBoundingClientRect === 'function'
+          ? (mapSvgEl as HTMLElement).getBoundingClientRect()
+          : { left: 0, top: 0, width: MAP_W, height: MAP_H };
+      const w = rect.width > 0 ? rect.width : MAP_W;
+      const h = rect.height > 0 ? rect.height : MAP_H;
+      const rx = Math.max(0, Math.min(1, (me.clientX - rect.left) / w));
+      const ry = Math.max(0, Math.min(1, (me.clientY - rect.top) / h));
+      const circ =
+        typeof activeSpec?.circumferenceM === 'number' &&
+        Number.isFinite(activeSpec.circumferenceM) &&
+        activeSpec.circumferenceM > 0
+          ? activeSpec.circumferenceM
+          : 262_144;
+      const widthM =
+        typeof activeSpec?.widthM === 'number' &&
+        Number.isFinite(activeSpec.widthM) &&
+        activeSpec.widthM > 0
+          ? activeSpec.widthM
+          : 64_000;
+      teleportToCoord(rx * circ, (0.5 - ry) * widthM);
+    });
+
+    const legendRow = doc.createElement('div');
+    legendRow.className = 'aw-atlas-map-legend';
+    mapReadoutEl = doc.createElement('span');
+    mapReadoutEl.setAttribute('data-atlas-readout', 'explorer');
+    mapLegendEl = doc.createElement('div');
+    mapLegendEl.className = 'aw-atlas-legend-items';
+    mapLegendEl.setAttribute('data-atlas-legend', 'option-b');
+    const landLegend = doc.createElement('span');
+    const landSwatch = doc.createElement('span');
+    landSwatch.className = 'aw-atlas-swatch aw-atlas-swatch--land';
+    const landText = doc.createElement('span');
+    landText.textContent = 'Land Strip';
+    landLegend.appendChild(landSwatch);
+    landLegend.appendChild(landText);
+    const winLegend = doc.createElement('span');
+    const winSwatch = doc.createElement('span');
+    winSwatch.className = 'aw-atlas-swatch aw-atlas-swatch--window';
+    const winText = doc.createElement('span');
+    winText.textContent = '60° Glass Window';
+    winLegend.appendChild(winSwatch);
+    winLegend.appendChild(winText);
+    mapLegendEl.appendChild(landLegend);
+    mapLegendEl.appendChild(winLegend);
+    legendRow.appendChild(mapReadoutEl);
+    legendRow.appendChild(mapLegendEl);
+
+    const mapActions = doc.createElement('div');
+    mapActions.className = 'aw-atlas-row';
+    const recenterBtn = doc.createElement('button');
+    recenterBtn.type = 'button';
+    recenterBtn.className = 'aw-atlas-btn';
+    recenterBtn.setAttribute('data-action', 'recenter');
+    recenterBtn.textContent = 'Recenter on Explorer';
+    recenterBtn.addEventListener('click', () => {
+      recenterOnExplorer();
+    });
+    const copyCoordBtn = doc.createElement('button');
+    copyCoordBtn.type = 'button';
+    copyCoordBtn.className = 'aw-atlas-btn aw-atlas-btn-primary';
+    copyCoordBtn.setAttribute('data-action', 'copy-coord-link');
+    copyCoordBtn.textContent = 'Copy Shareable Coord Link';
+    copyCoordBtn.addEventListener('click', () => {
+      const shareUrl = getCurrentCoordShareUrl();
+      void copyText(shareUrl).then((ok) => {
+        setNotice(ok ? 'Copied shareable coordinate link.' : shareUrl);
+      });
+    });
+    mapActions.appendChild(recenterBtn);
+    mapActions.appendChild(copyCoordBtn);
+
+    mapWrap.appendChild(mapSvgEl);
+    mapWrap.appendChild(legendRow);
+    mapWrap.appendChild(mapActions);
+    mapSec.appendChild(mapTitle);
+    mapSec.appendChild(mapWrap);
 
     const featSec = doc.createElement('section');
     featSec.className = 'aw-atlas-section';
@@ -766,6 +1222,7 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
     bmSec.appendChild(bookmarkListEl);
 
     dialogEl.appendChild(head);
+    dialogEl.appendChild(mapSec);
     dialogEl.appendChild(featSec);
     dialogEl.appendChild(bmSec);
     dialogEl.appendChild(ioSec);
@@ -779,6 +1236,8 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
     const mountTarget = doc.body ?? doc.documentElement;
     mountTarget?.appendChild(triggerBtn);
     mountTarget?.appendChild(dialogEl);
+    renderHeaderBadges();
+    renderMap();
     renderFeatured();
     renderBookmarks();
   }
@@ -810,8 +1269,12 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
 
   const offRing = app.onRingChange?.((next) => {
     if (stopped) return;
+    activeSpec = next.spec ?? activeSpec;
     ringKey = sanitizeRingSlug(next.spec?.name, ringKey);
     pathKind = detectAtlasPathKind(resolvePathname());
+    selectedTarget = null;
+    renderHeaderBadges();
+    renderMap();
     renderFeatured();
     emitStatus();
   });
@@ -827,6 +1290,9 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
     getBookmarks: () => [...bookmarks],
     saveCurrentBookmark,
     deleteBookmark,
+    teleportToCoord,
+    recenterOnExplorer,
+    getCurrentCoordShareUrl,
     exportJson,
     importJson,
     status: getStatus,
@@ -853,6 +1319,11 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
       safeCall(() => dialogEl?.remove?.());
       triggerBtn = null;
       dialogEl = null;
+      genBadgeEl = null;
+      habitatBadgeEl = null;
+      mapSvgEl = null;
+      mapLegendEl = null;
+      mapReadoutEl = null;
       featuredGridEl = null;
       bookmarkListEl = null;
       labelInputEl = null;
