@@ -723,8 +723,26 @@ fn evaluateTerrainSurfaceGrad(
           select(sampleW.w * midFade, sampleW.w, sampleW.w >= cutoff),
         );
       }
+
+      // Close/mid-range analytical patch variation + gentle organic domain warp on flat cover
+      // (zero extra texture fetches, 4096 m exact periodic wrap) breaks up repeating 1.5 m
+      // cushion-moss / soil stipple tiling in the 2..50 m walking field while keeping cliff strata crisp.
+      let isOrganicMeadow = materialId == 2u && !sandOverride;
+      let flatCoverMask = (1.0 - triFactor) * (1.0 - smoothstep(0.18, 0.42, slope));
+      let nearPatchVis = (1.0 - smoothstep(55.0, 145.0, d)) * flatCoverMask;
+      var flatDetailPos = detailPosM;
+      var nearPatchA = vec3<f32>(0.5, 0.0, 0.0);
+      var nearPatchB = vec3<f32>(0.5, 0.0, 0.0);
+      if (nearPatchVis > 0.005) {
+        nearPatchA = surfaceNoiseGrad(detailPosM.xy * 0.125, 511); // ~8 m turf/soil patches (4096 m exact wrap)
+        nearPatchB = surfaceNoiseGrad(detailPosM.xy * 0.03125, 127); // ~32 m meadow swells (4096 m exact wrap)
+        let warpAmp = select(0.16, 0.30, isOrganicMeadow) * nearPatchVis;
+        let warpM = (nearPatchA.yz * 0.65 + nearPatchB.yz * 0.95) * warpAmp;
+        flatDetailPos = vec3<f32>(detailPosM.xy + warpM, detailPosM.z);
+      }
+
       let domCutoff = maxTop - 1e-6;
-      var s0 = surfaceSamplePlanarTap(flatLayerId, detailPosM, posDx, posDy, macroN, fineFade, macroFade, macroBlend, sampleW.x);
+      var s0 = surfaceSamplePlanarTap(flatLayerId, flatDetailPos, posDx, posDy, macroN, fineFade, macroFade, macroBlend, sampleW.x);
       var s1 = surfaceSamplePlanarTap(surfaceMat.layerIds.y, detailPosM, posDx, posDy, macroN, fineFade, macroFade, macroBlend, sampleW.y);
       var s2 = surfaceSamplePlanarTap(surfaceMat.layerIds.z, detailPosM, posDx, posDy, macroN, fineFade, macroFade, macroBlend, sampleW.z);
       var s3 = surfaceSamplePlanarTap(surfaceMat.layerIds.w, detailPosM, posDx, posDy, macroN, fineFade, macroFade, macroBlend, sampleW.w);
@@ -753,11 +771,15 @@ fn evaluateTerrainSurfaceGrad(
       let st3 = surfaceMat.layerStats[min(surfaceMat.layerIds.w, 15u)];
 
       // Tactile ambient-cavity shading driven by each layer's zero-mean micro-height relief.
-      // Scanned rock/scree height maps have stdHeight ~0.09-0.11, so 2.0-2.75x brings crevices into
-      // natural 0.44-1.38 shading contrast under ACES instead of imperceptible +/-3% modulation.
-      let cavFlat = 2.0 * detailVis;
+      // Soft meadow/grass cover uses gentle organic micro-relief so 1.5 m cushion-moss scans do
+      // not read as repeating leopard-spot stipple, while sand, scree, and rock retain crisp 2.0-2.75x contrast.
+      let cavFlat = select(2.0, 0.92, isOrganicMeadow) * detailVis;
       let cavRock = 2.75 * detailVis;
-      let c0 = clamp(1.0 + (s0.height - st0.y) * cavFlat, 0.56, 1.32);
+      let c0 = clamp(
+        1.0 + (s0.height - st0.y) * cavFlat,
+        select(0.56, 0.84, isOrganicMeadow),
+        select(1.32, 1.15, isOrganicMeadow),
+      );
       let c1 = clamp(1.0 + (s1.height - st1.y) * cavRock, 0.46, 1.36);
       let c2 = clamp(1.0 + (s2.height - st2.y) * cavRock, 0.44, 1.38);
       let c3 = clamp(1.0 + (s3.height - st3.y) * cavFlat, 0.56, 1.30);
@@ -780,6 +802,21 @@ fn evaluateTerrainSurfaceGrad(
         s0.normal * w.x + s1.normal * w.y + s2.normal * w.z + s3.normal * w.w,
         macroN,
       );
+
+      // Multi-scale organic meadow/ground patch variation across 0..145 m (zero extra texture taps):
+      // breaks flat expanses into natural warm-sunlit vs cool-damp botanical patches and subtle rolls.
+      if (nearPatchVis > 0.005) {
+        let patchTone = (nearPatchA.x - 0.5) * 0.16 + (nearPatchB.x - 0.5) * 0.22;
+        let patchWeight = nearPatchVis * (0.45 + 0.55 * w.x);
+        let meadowHueShift = vec3<f32>(0.022, 0.012, -0.014) * ((nearPatchB.x - 0.5) * select(0.25, 1.0, isOrganicMeadow) * patchWeight);
+        albedo = clamp(albedo * (1.0 + patchTone * patchWeight) + meadowHueShift, vec3<f32>(0.0), vec3<f32>(1.5));
+        roughness = clamp(roughness + (nearPatchA.x - 0.5) * (0.10 * patchWeight), 0.06, 0.98);
+        let rollSlope = (nearPatchA.yz * 0.042 + nearPatchB.yz * 0.032) * patchWeight;
+        localN = surfaceSafeNormalize(
+          vec3<f32>(localN.x - rollSlope.x, localN.y - rollSlope.y, localN.z),
+          macroN,
+        );
+      }
 
       // Sedimentary strata bands read strongest on exposed layered cliffs and gently across slopes.
       if (surfaceMat.strata.x > 0.0 && surfaceMat.strata.y > 0.0) {
