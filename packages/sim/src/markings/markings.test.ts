@@ -14,6 +14,8 @@ import {
   MARKING_PIGMENTS,
   MARKING_STAMP_META,
   MARKING_STAMPS,
+  pigmentSpec,
+  stampMeta,
 } from './catalog.ts';
 import {
   computeWeathering,
@@ -900,6 +902,94 @@ describe('world-markings RingMarkingLog, validation, weathering, and atomic snap
     expect(
       sampleMarkingSurface(badCtx, null, {
         pos: { ts0: 0, s: 10, u: 0, h: 50 },
+        yaw: 0,
+        pitch: -Math.PI * 0.48,
+      }).hit,
+    ).toBe(false);
+
+    // 5. Prototype-safe & frozen catalog lookups + overflowing ts0 / null request / out-of-bounds op guards.
+    expect(Object.isFrozen(stampMeta('handprint'))).toBe(true);
+    const ochre = pigmentSpec('ochre');
+    expect(Object.isFrozen(ochre)).toBe(true);
+    expect(Object.isFrozen(ochre.linearRgb)).toBe(true);
+    expect(Object.isFrozen(ochre.emissiveRgb)).toBe(true);
+    for (const bad of ['__proto__', 'constructor', 'toString', 'not-valid']) {
+      expect(() => stampMeta(bad as never)).toThrow(RangeError);
+      expect(() => pigmentSpec(bad as never)).toThrow(RangeError);
+    }
+
+    expect(markingCellKey({ ts0: 1e308, s: 0, u: 0, h: 0 }, C)).toBe('0:0');
+    expect(stampWorldMarking(world, null as never)).toEqual({
+      ok: false,
+      reason: 'invalid-stamp',
+      marking: null,
+      op: null,
+    });
+    expect(eraseWorldMarking(world, '   ')).toBeNull();
+    expect(replayMarkingOps('ring-null-ops', null as never, C).count).toBe(0);
+
+    // Overflowing spawnAnchor does not crash or silently stay active.
+    world.ring = ring;
+    world.tick = 500;
+    world.view.pos = { ts0: 0, s: 10, u: 0, h: 10 };
+    setWorldMarkingSpawnAnchor(world, { ts0: 1e308, s: 0, u: 0, h: 0 });
+    expect(
+      stampWorldMarking(world, {
+        pos: { ts0: 0, s: 11, u: 0, h: 10 },
+        normal: [0, 0, 1],
+        tangent: [1, 0, 0],
+        stampId: 'handprint',
+        pigment: 'ochre',
+        sheltered: false,
+      }).ok,
+    ).toBe(true);
+
+    // Whitespace-only explicitId rejects cleanly; importSnapshot rejects arrays, whitespace IDs & out-of-bounds ops.
+    expect(() =>
+      log.applyStamp(
+        { ts0: 0, s: 10, u: 0, h: 0 },
+        [0, 0, 1],
+        [1, 0, 0],
+        0.5,
+        'handprint',
+        'ochre',
+        false,
+        0,
+        C,
+        'local',
+        '   ',
+      ),
+    ).toThrow(RangeError);
+    expect(importWorldMarkingSnapshot(world, [])).toBe(false);
+    expect(
+      log.importSnapshot(
+        {
+          ...baseSnap,
+          nextSeq: 2,
+          ops: [
+            {
+              kind: 'stamp',
+              seq: 1,
+              author: 'local',
+              simTimeS: 0,
+              id: 'm-oob',
+              pos: { ts0: 0, s: 10, u: ring.widthM, h: 0 },
+              normal: [0, 0, 1],
+              tangent: [1, 0, 0],
+              radiusM: 0.5,
+              stampId: 'handprint',
+              pigment: 'ochre',
+              sheltered: false,
+            },
+          ],
+        },
+        C,
+        ring.widthM * 0.5,
+      ),
+    ).toBe(false);
+    expect(
+      sampleMarkingSurface(validCtx, null, {
+        pos: { ts0: 1e308, s: 10, u: 0, h: 50 },
         yaw: 0,
         pitch: -Math.PI * 0.48,
       }).hit,
