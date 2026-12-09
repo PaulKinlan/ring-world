@@ -19,6 +19,7 @@ import {
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import { CYLINDER_MATH_WGSL } from '../wgsl/cylinder.ts';
 import {
+  AVATAR_INSTANCE_FLOATS,
   AVATAR_STORAGE_BYTES,
   AVATAR_STORAGE_FLOATS,
   AVATAR_UNIFORM_BYTES,
@@ -283,7 +284,11 @@ export class ExplorerAvatarsPass implements RenderPass {
     }
 
     device.queue.writeBuffer(uniformBuffer, 0, this.#uniforms);
-    device.queue.writeBuffer(storageBuffer, 0, this.#storage);
+    device.queue.writeBuffer(
+      storageBuffer,
+      0,
+      this.#storage.subarray(0, packed.instances * AVATAR_INSTANCE_FLOATS),
+    );
 
     if (
       !this.#bindGroup ||

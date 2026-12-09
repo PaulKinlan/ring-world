@@ -1,7 +1,7 @@
 // ?flags=explorer-avatars (Multiplayer + MCP Phase 2 Render):
 // Enables the 3D Instanced Remote Explorer & AI-Agent Avatar Pass (`ExplorerAvatarsPass`,
 // order 349) behind a lazy import so bare `/` boots incur zero bundle/GPU cost
-// (Alt+Shift+A toggles client-side hideAgents human-sovereignty filter).
+// (Alt+Shift+V toggles client-side hideAgents human-sovereignty filter).
 import { obs } from '@arcward/obs';
 import { defaultWorkers } from '../app.ts';
 import type { ExplorerAvatarsController } from '../avatars/boot.ts';
@@ -31,7 +31,7 @@ const flag: FeatureFlag = {
   name: EXPLORER_AVATARS_FLAG,
   task: 'render-explorer-avatars',
   turnsOn:
-    '3D instanced remote explorer & badged AI-Agent avatars with hideAgents filter (Alt+Shift+A)',
+    '3D instanced remote explorer & badged AI-Agent avatars with hideAgents filter (Alt+Shift+V)',
   configure(opts) {
     const channel = typeof MessageChannel === 'function' ? new MessageChannel() : null;
     const entry: PendingAvatarsBoot = {

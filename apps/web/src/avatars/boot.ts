@@ -1,7 +1,7 @@
 // Lazy-loaded `?flags=explorer-avatars` controller (Phase 2 Render):
 // Smoothly interpolates remote human explorer & AI-Agent poses via `AvatarInterpolator` and
 // streams them to `ExplorerAvatarsPass` (`order 349`), honoring client-side `hideAgents`
-// human sovereignty (`Alt+Shift+A`), `prefers-reduced-motion`, and zero GPU work when empty.
+// human sovereignty (`Alt+Shift+V`), `prefers-reduced-motion`, and zero GPU work when empty.
 import type { RingKey, RingPos, RingSpec } from '@arcward/core';
 import { ringKey } from '@arcward/ringspec';
 import type { App, AppRingUpdate } from '../app.ts';
@@ -18,8 +18,8 @@ import {
 export const EXPLORER_AVATARS_EVENT = 'arcward:explorer-avatars';
 /** Document CustomEvent reporting active avatar counts & `hideAgents` human-sovereignty state. */
 export const EXPLORER_AVATARS_STATUS_EVENT = 'arcward:explorer-avatars-status';
-/** Collision-free hotkey toggling client-side `hideAgents` filtering (`Alt+Shift+A`). */
-export const EXPLORER_AVATARS_HIDE_AGENTS_KEY = 'KeyA';
+/** Collision-free hotkey toggling client-side `hideAgents` filtering (`Alt+Shift+V`). */
+export const EXPLORER_AVATARS_HIDE_AGENTS_KEY = 'KeyV';
 export const EXPLORER_AVATARS_TICK_MS = 60;
 
 export interface ExplorerAvatarsEventDetail {

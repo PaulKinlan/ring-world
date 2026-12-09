@@ -13,7 +13,7 @@
     - `avatars.wgsl`: `cylinderCamRelPos` / `cylinderRotateNormal` inner-cylinder placement, reversed-Z `depthTex` occlusion, calm `0.30 Hz <= 0.35 Hz` WCAG 2.2 SC 2.3.1 pulse (frozen under `reducedMotion`), distance-adaptive minimum angular readability, coalescing into `ctx.sharedColorPass` with `#initToken` fencing, OOM cleanup, and zero GPU writes/draws when `count === 0` or all agents are hidden by `hideAgents`.
 - **`apps/web/src/avatars/` (`interpolator.ts`, `render-bridge.ts`, `boot.ts`, `avatars.test.ts`) & `apps/web/src/flags/explorer-avatars.ts`:**
   - Auto-discovered `attachExplorerAvatarsRenderBridge` with strict sanitization (rejecting prototype keys & non-finite coords), `ringKey` gating, `hideAgents` forwarding, and `obs.error` pass isolation.
-  - Lazy-loaded `attachExplorerAvatars` controller bridging `EXPLORER_AVATARS_EVENT` (`arcward:explorer-avatars`) + `WebAvatarInterpolator` + `Alt+Shift+A` `hideAgents` human-sovereignty toggle + `prefers-reduced-motion` + clean teardown (zero shared-index edits).
+  - Lazy-loaded `attachExplorerAvatars` controller bridging `EXPLORER_AVATARS_EVENT` (`arcward:explorer-avatars`) + `WebAvatarInterpolator` + `Alt+Shift+V` `hideAgents` human-sovereignty toggle + `prefers-reduced-motion` + clean teardown (zero shared-index edits).
 
 ## Verification
 

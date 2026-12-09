@@ -168,6 +168,21 @@ describe('explorer-avatars flag, render bridge, and interpolation controller', (
       querySelector: () => null,
     } as unknown as Document;
 
+    const winListeners = new Map<string, ((ev: KeyboardEvent) => void)[]>();
+    const fakeWin = {
+      addEventListener(type: string, fn: (ev: KeyboardEvent) => void) {
+        const list = winListeners.get(type) ?? [];
+        list.push(fn);
+        winListeners.set(type, list);
+      },
+      removeEventListener(type: string, fn: (ev: KeyboardEvent) => void) {
+        const list = winListeners.get(type);
+        if (!list) return;
+        const idx = list.indexOf(fn);
+        if (idx >= 0) list.splice(idx, 1);
+      },
+    } as unknown as Window;
+
     let clockS = 10;
     const fakeApp = {
       spec,
@@ -177,6 +192,7 @@ describe('explorer-avatars flag, render bridge, and interpolation controller', (
     const ctrl = attachExplorerAvatars(fakeApp, {
       renderSender: sender,
       doc: fakeDoc,
+      win: fakeWin,
       tickMs: 60_000,
       nowS: () => clockS,
     });
@@ -194,9 +210,36 @@ describe('explorer-avatars flag, render bridge, and interpolation controller', (
     expect(sent.length).toBe(1);
     expect(sent[0]?.avatars.length).toBe(2);
 
-    // Human sovereignty: hideAgents=true filters out AI agents cleanly.
+    // Collision-free Alt+Shift+V toggles hideAgents (while Alt+Shift+A is ignored).
     clockS += 0.1;
-    ctrl.setHideAgents(true);
+    let prevented = 0;
+    for (const fn of winListeners.get('keydown') ?? []) {
+      fn({
+        altKey: true,
+        shiftKey: true,
+        ctrlKey: false,
+        metaKey: false,
+        repeat: false,
+        isComposing: false,
+        code: 'KeyA',
+        preventDefault: () => {
+          prevented++;
+        },
+      } as unknown as KeyboardEvent);
+      fn({
+        altKey: true,
+        shiftKey: true,
+        ctrlKey: false,
+        metaKey: false,
+        repeat: false,
+        isComposing: false,
+        code: 'KeyV',
+        preventDefault: () => {
+          prevented++;
+        },
+      } as unknown as KeyboardEvent);
+    }
+    expect(prevented).toBe(1);
     expect(ctrl.hideAgents).toBe(true);
     expect(hides).toEqual([true]);
     expect(sent[sent.length - 1]?.avatars.map((a) => a.actorKind)).toEqual(['human']);
@@ -206,6 +249,7 @@ describe('explorer-avatars flag, render bridge, and interpolation controller', (
     expect(clears).toBeGreaterThanOrEqual(1);
     expect(closed).toBe(1);
     expect(docListeners.get(EXPLORER_AVATARS_EVENT)?.length ?? 0).toBe(0);
+    expect(winListeners.get('keydown')?.length ?? 0).toBe(0);
 
     const _payloadCheck: ExplorerAvatarsPortPayload = { type: 'clear' };
     expect(_payloadCheck.type).toBe('clear');
