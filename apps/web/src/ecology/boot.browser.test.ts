@@ -99,4 +99,28 @@ describe('ecology/boot HUD placement (#1399)', () => {
 
     expect(pill?.parentElement).toBe(area);
   });
+
+  it('re-parents into .aw-area.aw-bottom-left via MutationObserver when UI shell mounts AFTER app.started resolves (#1399)', async () => {
+    const ctrl = attachEcologyHud(makeBrowserApp(Promise.resolve(true)), {
+      intervalMs: 0,
+      maxCells: 64,
+      warmupSteps: 1,
+    });
+    cleanups.push(() => ctrl.stop());
+    await Promise.resolve();
+
+    const pill = document.querySelector<HTMLElement>('.aw-eco-pill');
+    expect(pill?.parentElement).toBe(document.body);
+
+    const ui = document.createElement('div');
+    ui.className = 'aw-ui';
+    const area = document.createElement('div');
+    area.className = 'aw-area aw-bottom-left';
+    ui.append(area);
+    document.body.append(ui);
+    cleanups.push(() => ui.remove());
+
+    await new Promise((r) => setTimeout(r, 20));
+    expect(pill?.parentElement).toBe(area);
+  });
 });

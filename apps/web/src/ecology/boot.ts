@@ -179,6 +179,7 @@ export function attachEcologyHud(
   const seasonScratch = createSeasonForcing();
 
   let rootEl: HTMLElement | null = null;
+  let shellObserver: MutationObserver | null = null;
   let metaEl: HTMLElement | null = null;
   let seasonValEl: HTMLElement | null = null;
   let domValEl: HTMLElement | null = null;
@@ -417,6 +418,8 @@ export function attachEcologyHud(
       if (pill.parentElement !== bottomLeft) {
         bottomLeft.append(pill);
       }
+      shellObserver?.disconnect();
+      shellObserver = null;
       return true;
     };
 
@@ -431,6 +434,20 @@ export function attachEcologyHud(
             // Startup errors are handled by the shell.
           },
         );
+      }
+      // The UI shell (`ui-onboarding-and-privacy`) mounts `.aw-area.aw-bottom-left`
+      // asynchronously via dynamic import, which can land after `app.started` resolves.
+      // Watch `doc.body` with a one-shot observer and disconnect the instant it mounts.
+      if (typeof MutationObserver !== 'undefined') {
+        shellObserver = new MutationObserver(() => {
+          if (stopped || rootEl !== pill) {
+            shellObserver?.disconnect();
+            shellObserver = null;
+            return;
+          }
+          mountInBottomLeft();
+        });
+        shellObserver.observe(doc.body, { childList: true, subtree: true });
       }
     }
     rootEl = pill;
@@ -474,6 +491,8 @@ export function attachEcologyHud(
       if (timer !== null) clearInterval(timer);
       win?.removeEventListener('keydown', onKeyDown);
       unsubRing?.();
+      shellObserver?.disconnect();
+      shellObserver = null;
       rootEl?.remove();
       rootEl = null;
       grid = null;
