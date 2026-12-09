@@ -11,6 +11,7 @@ import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
 import { ShadowResources } from '../shadows/resources.ts';
+import { isSoftwareWebGpuAdapter, tierForAdapter } from '../testing/software-adapter.ts';
 import { octEncode } from '../wgsl/octahedral.ts';
 import { buildStampAtlasTexture } from './atlas.ts';
 import { createWorldMarkingsPass } from './pass.ts';
@@ -590,7 +591,14 @@ describe('WorldMarkingsPass WebGPU projection (#172)', () => {
     const writer = new FrameUniformWriter();
     const view = makeView();
     const hasTs = device.features.has('timestamp-query');
-    const RUNS = 20;
+    const software = isSoftwareWebGpuAdapter(gpu.adapter);
+    const adapterTier = tierForAdapter(gpu.adapter);
+    const RUNS = software ? adapterTier.frames : 20;
+    const warmupSkip = software ? 1 : 4;
+    const lowW = software ? adapterTier.laptop.width : 1280;
+    const lowH = software ? adapterTier.laptop.height : 720;
+    const highW = software ? adapterTier.hero.width : 1920;
+    const highH = software ? adapterTier.hero.height : 1080;
     const querySet = hasTs ? device.createQuerySet({ type: 'timestamp', count: RUNS * 2 }) : null;
     const resolveBuf = hasTs
       ? device.createBuffer({
@@ -747,7 +755,7 @@ describe('WorldMarkingsPass WebGPU projection (#172)', () => {
       if (readBuf) {
         await readBuf.mapAsync(GPUMapMode.READ);
         const ts = new BigUint64Array(readBuf.getMappedRange());
-        for (let f = 4; f < RUNS; f++) {
+        for (let f = warmupSkip; f < RUNS; f++) {
           const deltaNs = Number((ts[f * 2 + 1] ?? 0n) - (ts[f * 2] ?? 0n));
           if (deltaNs >= 0 && deltaNs < 1e9) samplesMs.push(deltaNs / 1e6);
         }
@@ -769,17 +777,19 @@ describe('WorldMarkingsPass WebGPU projection (#172)', () => {
     };
 
     // Warm up Apple Metal GPU DVFS clock to steady-state active frequency before timing.
-    await benchRes(1920, 1080, true, decals64);
-    await benchRes(1920, 1080, true, decals64);
+    if (!software) {
+      await benchRes(highW, highH, true, decals64);
+      await benchRes(highW, highH, true, decals64);
+    }
 
-    const emptyFhd = await benchRes(1920, 1080, true, [], true);
-    const hdHifi = await benchRes(1280, 720, true, decals64);
-    const fhdHifi = await benchRes(1920, 1080, true, decals64);
-    const hdM1 = await benchRes(1280, 720, false, decals64);
-    const fhdM1 = await benchRes(1920, 1080, false, decals64);
+    const emptyFhd = await benchRes(highW, highH, true, [], true);
+    const hdHifi = await benchRes(lowW, lowH, true, decals64);
+    const fhdHifi = await benchRes(highW, highH, true, decals64);
+    const hdM1 = await benchRes(lowW, lowH, false, decals64);
+    const fhdM1 = await benchRes(highW, highH, false, decals64);
 
     console.log(
-      `[world-markings gpu] ts=${hdHifi.hasTimestamp} atlas=${atlasMs.toFixed(2)}ms | empty1080=${emptyFhd.p50.toFixed(3)}ms | 1280x720(hifi,64): p50=${hdHifi.p50.toFixed(3)}ms p95=${hdHifi.p95.toFixed(3)}ms | 1920x1080(hifi,64): p50=${fhdHifi.p50.toFixed(3)}ms p95=${fhdHifi.p95.toFixed(3)}ms | 1280x720(m1,64): p50=${hdM1.p50.toFixed(3)}ms p95=${hdM1.p95.toFixed(3)}ms | 1920x1080(m1,64): p50=${fhdM1.p50.toFixed(3)}ms p95=${fhdM1.p95.toFixed(3)}ms`,
+      `[world-markings gpu] adapter=${software ? 'software' : 'hardware'} ts=${hdHifi.hasTimestamp} atlas=${atlasMs.toFixed(2)}ms | empty(${highW}x${highH})=${emptyFhd.p50.toFixed(3)}ms | ${lowW}x${lowH}(hifi,64): p50=${hdHifi.p50.toFixed(3)}ms p95=${hdHifi.p95.toFixed(3)}ms | ${highW}x${highH}(hifi,64): p50=${fhdHifi.p50.toFixed(3)}ms p95=${fhdHifi.p95.toFixed(3)}ms | ${lowW}x${lowH}(m1,64): p50=${hdM1.p50.toFixed(3)}ms p95=${hdM1.p95.toFixed(3)}ms | ${highW}x${highH}(m1,64): p50=${fhdM1.p50.toFixed(3)}ms p95=${fhdM1.p95.toFixed(3)}ms`,
     );
 
     querySet?.destroy();

@@ -705,6 +705,79 @@ export function selectShowcaseTab(
   activeController?.selectTab(id, opts);
 }
 
+/** Broadcasts the 12 M3–M6 showcase panel states onto `doc` cleanly (shared with `all-panels.ts`). */
+export function emitShowcaseStates(
+  doc: Document,
+  states: ShowcaseStates,
+  activeTab: ShowcaseTabId | null,
+  openDialog: boolean,
+): void {
+  const dispatch = (type: string, detail: unknown): void => {
+    doc.dispatchEvent(new CustomEvent(type, { detail }));
+  };
+  dispatch(FLAG_HUB_EVENT, {
+    ...states.flagHub,
+    active: activeTab === 'flag-hub',
+    visible: activeTab === 'flag-hub' && openDialog,
+  });
+  dispatch(UNIVERSE_CHART_EVENT, {
+    ...states.universeChart,
+    active: activeTab === 'universe-chart',
+    openDialog: activeTab === 'universe-chart' && openDialog,
+  });
+  dispatch(TRANSIT_RIDE_EVENT, {
+    ...states.transit,
+    active: activeTab === 'transit',
+    openDialog: activeTab === 'transit' && openDialog,
+  });
+  dispatch(SCRIPT_DECODER_EVENT, {
+    ...states.scriptDecoder,
+    active: activeTab === 'script-decoder',
+    openDialog: activeTab === 'script-decoder' && openDialog,
+  });
+  dispatch(SURVIVAL_HUD_EVENT, {
+    ...states.survival,
+    active: activeTab === 'survival',
+    visible: activeTab === 'survival',
+  });
+  dispatch(INVENTORY_HUD_EVENT, {
+    ...states.inventory,
+    active: activeTab === 'inventory',
+    visible: activeTab === 'inventory',
+    openDialog: activeTab === 'inventory' && openDialog,
+  });
+  dispatch(GEAR_HUD_EVENT, {
+    ...states.gear,
+    active: activeTab === 'gear',
+    visible: activeTab === 'gear' && openDialog,
+  });
+  dispatch(BUILDING_HUD_EVENT, {
+    ...states.building,
+    active: activeTab === 'building',
+    visible: activeTab === 'building',
+  });
+  dispatch(A11Y_SETTINGS_EVENT, {
+    ...states.a11ySettings,
+    active: activeTab === 'a11y-settings',
+    openDialog: activeTab === 'a11y-settings' && openDialog,
+  });
+  dispatch(FAUNA_GUIDE_EVENT, {
+    ...states.faunaGuide,
+    active: activeTab === 'fauna-guide',
+    openDialog: activeTab === 'fauna-guide' && openDialog,
+  });
+  dispatch(WEATHER_PRECIP_HUD_EVENT, {
+    ...states.weatherHud,
+    active: activeTab === 'weather-hud',
+    visible: activeTab === 'weather-hud',
+  });
+  dispatch(CAVES_HUD_EVENT, {
+    ...states.cavesHud,
+    active: activeTab === 'caves-hud',
+    visible: activeTab === 'caves-hud',
+  });
+}
+
 /** Mounts the interactive 12-tab M3–M6 showcase workbench into the provided `Document`. */
 export function mountM3M6Showcase(doc: Document = document): void {
   const uiRoot = doc.getElementById('ui') as HTMLElement;
@@ -724,10 +797,6 @@ export function mountM3M6Showcase(doc: Document = document): void {
   let weatherScenarioIdx = 0;
   let caveScenarioIdx = 0;
 
-  function emit(type: string, detail: unknown): void {
-    doc.dispatchEvent(new CustomEvent(type, { detail }));
-  }
-
   function closeOpenDialogs(): void {
     for (const dialog of doc.querySelectorAll<HTMLDialogElement>('dialog[open]')) {
       dialog.close?.();
@@ -742,67 +811,7 @@ export function mountM3M6Showcase(doc: Document = document): void {
 
   function broadcastTabState(openDialog: boolean): void {
     closeOpenDialogs();
-    emit(FLAG_HUB_EVENT, {
-      ...states.flagHub,
-      active: activeTab === 'flag-hub',
-      visible: activeTab === 'flag-hub' && openDialog,
-    });
-    emit(UNIVERSE_CHART_EVENT, {
-      ...states.universeChart,
-      active: activeTab === 'universe-chart',
-      openDialog: activeTab === 'universe-chart' && openDialog,
-    });
-    emit(TRANSIT_RIDE_EVENT, {
-      ...states.transit,
-      active: activeTab === 'transit',
-      openDialog: activeTab === 'transit' && openDialog,
-    });
-    emit(SCRIPT_DECODER_EVENT, {
-      ...states.scriptDecoder,
-      active: activeTab === 'script-decoder',
-      openDialog: activeTab === 'script-decoder' && openDialog,
-    });
-    emit(SURVIVAL_HUD_EVENT, {
-      ...states.survival,
-      active: activeTab === 'survival',
-      visible: activeTab === 'survival',
-    });
-    emit(INVENTORY_HUD_EVENT, {
-      ...states.inventory,
-      active: activeTab === 'inventory',
-      visible: activeTab === 'inventory',
-      openDialog: activeTab === 'inventory' && openDialog,
-    });
-    emit(GEAR_HUD_EVENT, {
-      ...states.gear,
-      active: activeTab === 'gear',
-      visible: activeTab === 'gear' && openDialog,
-    });
-    emit(BUILDING_HUD_EVENT, {
-      ...states.building,
-      active: activeTab === 'building',
-      visible: activeTab === 'building',
-    });
-    emit(A11Y_SETTINGS_EVENT, {
-      ...states.a11ySettings,
-      active: activeTab === 'a11y-settings',
-      openDialog: activeTab === 'a11y-settings' && openDialog,
-    });
-    emit(FAUNA_GUIDE_EVENT, {
-      ...states.faunaGuide,
-      active: activeTab === 'fauna-guide',
-      openDialog: activeTab === 'fauna-guide' && openDialog,
-    });
-    emit(WEATHER_PRECIP_HUD_EVENT, {
-      ...states.weatherHud,
-      active: activeTab === 'weather-hud',
-      visible: activeTab === 'weather-hud',
-    });
-    emit(CAVES_HUD_EVENT, {
-      ...states.cavesHud,
-      active: activeTab === 'caves-hud',
-      visible: activeTab === 'caves-hud',
-    });
+    emitShowcaseStates(doc, states, activeTab, openDialog);
   }
 
   function renderTabBar(): void {
@@ -1154,6 +1163,6 @@ export function mountM3M6Showcase(doc: Document = document): void {
   selectTab('flag-hub', { openDialog: false });
 }
 
-if (typeof document !== 'undefined') {
+if (typeof document !== 'undefined' && document.getElementById('m3-m6-tabs') !== null) {
   mountM3M6Showcase(document);
 }

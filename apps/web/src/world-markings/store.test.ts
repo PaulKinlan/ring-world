@@ -1,11 +1,19 @@
 import { ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { RingMarkingLog, type WorldMarkingSnapshot } from '@arcward/sim';
+import {
+  WORLD_MARKINGS_ACTION_EVENT,
+  WORLD_MARKINGS_EVENT,
+  type WorldMarkingsPanelDetail,
+} from '@arcward/ui';
 import { describe, expect, it, vi } from 'vitest';
+import type { App, AppRingUpdate } from '../app.ts';
+import { attachWorldMarkings } from './boot.ts';
 import {
   createWorldMarkingStore,
   markingFileNameForRingKey,
   type OpfsDirectoryHandleLike,
   type OpfsFileHandleLike,
+  type WorldMarkingStore,
 } from './store.ts';
 
 function makeMockOpfs(): {
@@ -244,5 +252,200 @@ describe('apps/web/world-markings/store', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('serializes concurrent flush() calls so a second flush awaits the in-flight write (#1965)', async () => {
+    const files = new Map<string, string>();
+    let releaseClose!: () => void;
+    let closeStarted = false;
+    const dir: OpfsDirectoryHandleLike = {
+      async getDirectoryHandle() {
+        return dir;
+      },
+      async getFileHandle(name) {
+        return {
+          async getFile() {
+            return {
+              async text() {
+                return files.get(name) ?? '';
+              },
+            };
+          },
+          async createWritable() {
+            let buf = '';
+            return {
+              async write(data: string) {
+                buf += data;
+              },
+              async close() {
+                closeStarted = true;
+                await new Promise<void>((r) => {
+                  releaseClose = r;
+                });
+                files.set(name, buf);
+              },
+            };
+          },
+        };
+      },
+    };
+
+    const spec = ringSpecFromName('amber-reach', { ringClass: 'ringlet' }).spec;
+    const key = ringKey(spec);
+    const snap = makeSnapshot(key, spec.circumferenceM);
+    const store = createWorldMarkingStore({
+      debounceMs: 5_000,
+      getOpfsRoot: async () => dir,
+      indexedDB: null,
+      eventTarget: null,
+    });
+
+    store.save(snap);
+    const flush1 = store.flush();
+    await vi.waitFor(() => {
+      expect(closeStarted).toBe(true);
+    });
+
+    let flush2Resolved = false;
+    const flush2 = store.flush().then(() => {
+      flush2Resolved = true;
+    });
+    // load() while flush1 is in flight must return the in-flight snapshot rather than stale disk data.
+    const midFlushLoaded = await store.load(key, spec.circumferenceM);
+    expect(midFlushLoaded?.markings).toHaveLength(1);
+    expect(await store.load(key, 0)).toBeNull();
+    expect(await store.load(key, Number.NaN)).toBeNull();
+    await Promise.resolve();
+    expect(flush2Resolved).toBe(false);
+
+    releaseClose();
+    await Promise.all([flush1, flush2]);
+    expect(flush2Resolved).toBe(true);
+    expect(files.has(markingFileNameForRingKey(key))).toBe(true);
+    store.dispose();
+  });
+
+  it('merges pre-load stamps when async loadRing resolves, guards NaN live.tick, and clears departing ringKey on swap (#1965)', async () => {
+    const specA = ringSpecFromName('amber-reach', { ringClass: 'small' }).spec;
+    const specB = ringSpecFromName('pale-span', { ringClass: 'great' }).spec;
+    const keyA = ringKey(specA);
+    const keyB = ringKey(specB);
+    const persistedSnap = makeSnapshot(keyA, specA.circumferenceM);
+
+    let resolveLoad!: (snap: WorldMarkingSnapshot | null) => void;
+    const savedSnaps: WorldMarkingSnapshot[] = [];
+    const slowStore: WorldMarkingStore = {
+      load: () =>
+        new Promise<WorldMarkingSnapshot | null>((r) => {
+          resolveLoad = r;
+        }),
+      save: (snap) => savedSnaps.push(snap),
+      flush: async () => {},
+      backend: () => 'memory',
+      dispose: () => {},
+    };
+
+    const doc = new EventTarget();
+    const win = new EventTarget();
+    const events: WorldMarkingsPanelDetail[] = [];
+    doc.addEventListener(WORLD_MARKINGS_EVENT, (ev) => {
+      events.push((ev as CustomEvent<WorldMarkingsPanelDetail>).detail);
+    });
+
+    const clearedKeys: Array<string | undefined> = [];
+    const ringListeners = new Set<(next: AppRingUpdate) => void>();
+    const app = {
+      spec: specA,
+      address: { ring: specA.name, overrides: {}, flags: ['world-markings'] },
+      readLiveView: () => ({
+        tick: Number.NaN,
+        pos: { ts0: 5, s: 10, u: 0, h: 10 },
+        look: [0, 0] as const,
+      }),
+      readCurrentView: () => null,
+      onRingChange: (cb: (next: AppRingUpdate) => void) => {
+        ringListeners.add(cb);
+        return () => ringListeners.delete(cb);
+      },
+      exitPointerLock: () => {},
+      sim: { on: () => () => {} },
+    } as unknown as App;
+
+    const ctrl = attachWorldMarkings(app, {
+      doc: doc as unknown as Document,
+      win: win as unknown as Window,
+      store: slowStore,
+      featureSource: null,
+      initialSpawnAnchor: { ts0: 0, s: 0, u: 0, h: 10 },
+      renderSender: {
+        send: () => {},
+        clear: (rk) => clearedKeys.push(rk),
+        close: () => {},
+      },
+      sampleSurface: () => ({
+        hit: true,
+        rejectedWater: false,
+        pos: { ts0: 5, s: 11, u: 0, h: 10 },
+        normal: [0, 0, 1] as const,
+        tangent: [1, 0, 0] as const,
+        sheltered: false,
+        distM: 1,
+        material: 3,
+      }),
+    });
+
+    // Stamp before async store.load resolves (with live.tick = NaN).
+    doc.dispatchEvent(
+      new CustomEvent(WORLD_MARKINGS_ACTION_EVENT, {
+        detail: {
+          type: 'stamp',
+          stampId: 'glyph-star',
+          pigment: 'spore-ink',
+          radiusM: 0.6,
+          rollDeg: 0,
+        },
+      }),
+    );
+    expect(events.at(-1)?.counts?.ringCount).toBe(1);
+
+    // Async load resolves with 1 persisted marking -> merged total must be 2!
+    resolveLoad(persistedSnap);
+    await ctrl.ready;
+    expect(events.at(-1)?.counts?.ringCount).toBe(2);
+    expect(savedSnaps.at(-1)?.markings).toHaveLength(2);
+
+    // Ring switch must clear departing keyA BEFORE keyB.
+    clearedKeys.length = 0;
+    for (const cb of ringListeners) {
+      cb({
+        spec: specB,
+        address: { ring: specB.name, overrides: {}, flags: ['world-markings'] },
+        spawn: { ts0: 0, s: 0, u: 0, h: 10 },
+        look: [0, 0],
+        timeS: 0,
+        mode: 'walk',
+        fromClass: specA.ringClass,
+        toClass: specB.ringClass,
+        keepView: false,
+      });
+    }
+    expect(clearedKeys[0]).toBe(keyA);
+    expect(clearedKeys[1]).toBe(keyB);
+
+    // Invalid pigment reports invalid-pigment (not invalid-stamp).
+    doc.dispatchEvent(
+      new CustomEvent(WORLD_MARKINGS_ACTION_EVENT, {
+        detail: {
+          type: 'stamp',
+          stampId: 'glyph-star',
+          pigment: 'not-a-pigment',
+          radiusM: 0.6,
+          rollDeg: 0,
+        },
+      }),
+    );
+    expect(events.at(-1)?.statusMessage?.text).toBe('Choose a mineral pigment from the palette.');
+
+    ctrl.stop();
   });
 });

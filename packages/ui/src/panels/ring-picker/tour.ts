@@ -42,12 +42,15 @@ export const TOUR_TIMES: readonly TourTimeBookmark[] = [
 
 /** Orders `presets` in canonical tour order, appending any extra/custom presets at the end. */
 export function orderedTourPresets(presets: readonly UiPreset[]): UiPreset[] {
+  if (!Array.isArray(presets)) return [];
   const rank = new Map<string, number>(TOUR_PRESET_ORDER.map((id, i) => [id, i]));
-  return [...presets].sort((a, b) => {
-    const ra = rank.get(a.id) ?? Number.MAX_SAFE_INTEGER;
-    const rb = rank.get(b.id) ?? Number.MAX_SAFE_INTEGER;
-    return ra - rb;
-  });
+  return presets
+    .filter((p): p is UiPreset => p != null && typeof p.id === 'string')
+    .sort((a, b) => {
+      const ra = rank.get(a.id) ?? Number.MAX_SAFE_INTEGER;
+      const rb = rank.get(b.id) ?? Number.MAX_SAFE_INTEGER;
+      return ra - rb;
+    });
 }
 
 /** Returns the next (`delta = +1`) or previous (`delta = -1`) preset, wrapping cleanly. */
@@ -96,6 +99,7 @@ export function activeTourTimeId(dayFraction: number): string | null {
 }
 
 export function isTourInSearch(search: string): boolean {
+  if (typeof search !== 'string' || search.length === 0) return false;
   return new URLSearchParams(search).get('tour') === '1';
 }
 

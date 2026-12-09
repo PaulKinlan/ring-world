@@ -6,7 +6,7 @@
 // `new WebAssembly.Module` compiles synchronously on main threads, Workers, and Node.
 // Environments that disallow runtime Wasm compilation (e.g. `workerd`) fall back cleanly to TS.
 import type { OverviewData } from '@arcward/core';
-import { packedNetworkLayout } from '../../../water/network/pack.ts';
+import { PACKED_LAKE_BYTES, packedNetworkLayout } from '../../../water/network/pack.ts';
 import type { OverviewInlandWater } from '../../inland-water.ts';
 import { OVERVIEW_INLAND_WATER_KERNEL_WASM_B64 } from './bytes.ts';
 
@@ -66,6 +66,7 @@ interface InlandWaterWasmRuntime {
 
 const SCRATCH_BASE = 64;
 const MAX_TOUCHED = 65_536;
+const MAX_WASM_BYTES = 256 * 1024 * 1024;
 let forceTsFallback = false;
 let cachedRuntime: InlandWaterWasmRuntime | null | undefined;
 let residentWater: OverviewInlandWater | null = null;
@@ -118,16 +119,24 @@ function refreshViews(rt: InlandWaterWasmRuntime): void {
   }
 }
 
-function ensureBytes(rt: InlandWaterWasmRuntime, totalBytes: number): void {
+function ensureBytes(rt: InlandWaterWasmRuntime, totalBytes: number): boolean {
+  if (!Number.isSafeInteger(totalBytes) || totalBytes < 0 || totalBytes > MAX_WASM_BYTES) {
+    return false;
+  }
   refreshViews(rt);
-  if (totalBytes <= rt.buf.byteLength) return;
+  if (totalBytes <= rt.buf.byteLength) return true;
   const pages = Math.ceil((totalBytes - rt.buf.byteLength) / 65_536);
-  rt.exports.mem.grow(pages);
+  try {
+    rt.exports.mem.grow(pages);
+  } catch {
+    return false;
+  }
   refreshViews(rt);
+  return true;
 }
 
 function align8(n: number): number {
-  return (n + 7) & ~7;
+  return Math.ceil(n / 8) * 8;
 }
 
 /** Forces pure-TypeScript fallback execution in tests to verify `workerd` compatibility parity. */
@@ -158,19 +167,46 @@ function syncResidentOverview(
   readonly touchedPtr: number;
   readonly statsPtr: number;
   readonly tailPtr: number;
-} {
+} | null {
+  if (
+    !w ||
+    !Number.isSafeInteger(w.width) ||
+    w.width <= 0 ||
+    !Number.isSafeInteger(w.height) ||
+    w.height <= 0 ||
+    !Number.isSafeInteger(extraTailBytes) ||
+    extraTailBytes < 0
+  ) {
+    return null;
+  }
   const nTexels = w.width * w.height;
+  if (
+    !Number.isSafeInteger(nTexels) ||
+    !w.coverM2 ||
+    w.coverM2.length < nTexels ||
+    !w.levelM ||
+    w.levelM.length < nTexels
+  ) {
+    return null;
+  }
   const coverPtr = align8(SCRATCH_BASE);
   const levelPtr = align8(coverPtr + nTexels * 4);
   const seenEpochPtr = align8(levelPtr + nTexels * 4);
   const touchedPtr = align8(seenEpochPtr + nTexels * 4);
   const statsPtr = align8(touchedPtr + MAX_TOUCHED * 4);
   const tailPtr = align8(statsPtr + 16);
-  ensureBytes(rt, tailPtr + extraTailBytes);
+  if (!ensureBytes(rt, tailPtr + extraTailBytes)) return null;
 
   if (residentWater !== w || residentDirtyFromJs || residentEpoch >= 0x7fff_fff0) {
-    rt.f32.set(w.coverM2, coverPtr >>> 2);
-    rt.f32.set(w.levelM, levelPtr >>> 2);
+    residentWater = null;
+    rt.f32.set(
+      w.coverM2.length === nTexels ? w.coverM2 : w.coverM2.subarray(0, nTexels),
+      coverPtr >>> 2,
+    );
+    rt.f32.set(
+      w.levelM.length === nTexels ? w.levelM : w.levelM.subarray(0, nTexels),
+      levelPtr >>> 2,
+    );
     rt.u32.fill(0, seenEpochPtr >>> 2, (seenEpochPtr >>> 2) + nTexels);
     residentEpoch = 1;
     residentWater = w;
@@ -198,51 +234,84 @@ export function accumulatePackedNetworkWasm(
 ): [number, number] | null | undefined {
   const rt = getRuntime();
   if (!rt) return undefined;
+  if (
+    !(buf instanceof ArrayBuffer) ||
+    !Number.isSafeInteger(nx) ||
+    nx <= 0 ||
+    !Number.isSafeInteger(ny) ||
+    ny <= 0 ||
+    !Number.isSafeInteger(nl) ||
+    nl < 0 ||
+    !Number.isSafeInteger(lakeAt) ||
+    lakeAt < 0 ||
+    !Number.isFinite(specWidthM) ||
+    specWidthM <= 0 ||
+    !w ||
+    !Number.isFinite(w.texelS) ||
+    w.texelS <= 0 ||
+    !Number.isFinite(w.texelU) ||
+    w.texelU <= 0 ||
+    !Number.isFinite(originS) ||
+    !Number.isFinite(originU) ||
+    !Number.isFinite(cellM) ||
+    cellM <= 0
+  ) {
+    return undefined;
+  }
 
   const n = nx * ny;
-  const { coverPtr, levelPtr, seenEpochPtr, touchedPtr, statsPtr, tailPtr } = syncResidentOverview(
-    rt,
-    w,
-    buf.byteLength + 16,
-  );
+  if (!Number.isSafeInteger(n)) return undefined;
+  const L = packedNetworkLayout(n);
+  if (L.lakeIndex + n * 2 > buf.byteLength || lakeAt + nl * PACKED_LAKE_BYTES > buf.byteLength) {
+    return undefined;
+  }
+
+  const synced = syncResidentOverview(rt, w, buf.byteLength + 16);
+  if (!synced) return undefined;
+  const { coverPtr, levelPtr, seenEpochPtr, touchedPtr, statsPtr, tailPtr } = synced;
 
   const bufPtr = tailPtr;
   rt.u8.set(new Uint8Array(buf), bufPtr);
 
-  const L = packedNetworkLayout(n);
   const epoch = residentEpoch++;
   const halfM = specWidthM * 0.5;
   const invTexelS = 1 / w.texelS;
   const cellA = cellM * cellM;
 
-  rt.exports.accumulatePackedNetwork(
-    nx,
-    ny,
-    nl,
-    w.width,
-    w.height,
-    specWidthM,
-    halfM,
-    w.texelS,
-    w.texelU,
-    invTexelS,
-    originS,
-    originU,
-    cellM,
-    cellA,
-    bufPtr + L.flags,
-    bufPtr + L.level,
-    bufPtr + L.width,
-    bufPtr + L.lakeIndex,
-    bufPtr + lakeAt,
-    coverPtr,
-    levelPtr,
-    seenEpochPtr,
-    touchedPtr,
-    epoch,
-    MAX_TOUCHED,
-    statsPtr,
-  );
+  try {
+    rt.exports.accumulatePackedNetwork(
+      nx,
+      ny,
+      nl,
+      w.width,
+      w.height,
+      specWidthM,
+      halfM,
+      w.texelS,
+      w.texelU,
+      invTexelS,
+      originS,
+      originU,
+      cellM,
+      cellA,
+      bufPtr + L.flags,
+      bufPtr + L.level,
+      bufPtr + L.width,
+      bufPtr + L.lakeIndex,
+      bufPtr + lakeAt,
+      coverPtr,
+      levelPtr,
+      seenEpochPtr,
+      touchedPtr,
+      epoch,
+      MAX_TOUCHED,
+      statsPtr,
+    );
+  } catch {
+    residentWater = null;
+    residentDirtyFromJs = true;
+    return undefined;
+  }
 
   const statsBase = statsPtr >>> 2;
   const touchedCount = rt.i32[statsBase] ?? 0;
@@ -284,15 +353,48 @@ export function applyInlandWaterBandWasm(
 ): boolean | undefined {
   const rt = getRuntime();
   if (!rt) return undefined;
+  if (
+    !w ||
+    !band ||
+    !Number.isSafeInteger(w.width) ||
+    w.width <= 0 ||
+    !Number.isSafeInteger(w.height) ||
+    w.height <= 0 ||
+    !Number.isSafeInteger(r0) ||
+    !Number.isSafeInteger(yStart) ||
+    !Number.isSafeInteger(yEnd) ||
+    r0 < 0 ||
+    yStart < r0 ||
+    yEnd < yStart ||
+    yEnd > w.height ||
+    !Number.isFinite(need)
+  ) {
+    return undefined;
+  }
 
   const width = w.width;
   const bandRows = yEnd - yStart;
+  if (bandRows === 0) return false;
   const bandSliceTex = bandRows * width;
   const startBandTex = (yStart - r0) * width;
   const totalTex = width * w.height;
+  if (
+    !Number.isSafeInteger(totalTex) ||
+    !Number.isSafeInteger(startBandTex + bandSliceTex) ||
+    !w.stamped ||
+    w.stamped.length < totalTex ||
+    !band.albedo ||
+    band.albedo.length < (startBandTex + bandSliceTex) * 4 ||
+    !band.heights ||
+    band.heights.length < startBandTex + bandSliceTex
+  ) {
+    return undefined;
+  }
 
   const extraBytes = totalTex + bandSliceTex * 4 + bandSliceTex * 4 + 64;
-  const { coverPtr, levelPtr, tailPtr } = syncResidentOverview(rt, w, extraBytes);
+  const synced = syncResidentOverview(rt, w, extraBytes);
+  if (!synced) return undefined;
+  const { coverPtr, levelPtr, tailPtr } = synced;
 
   const stampedPtr = align8(tailPtr);
   const albedoPtr = align8(stampedPtr + totalTex);
@@ -312,19 +414,26 @@ export function applyInlandWaterBandWasm(
   const rgb2 = w.rgb[2] & 0xff;
   const rgbaPack = rgb0 | (rgb1 << 8) | (rgb2 << 16) | (0xff << 24);
 
-  const changed = rt.exports.applyInlandWaterBand(
-    yStart,
-    yEnd,
-    yStart,
-    width,
-    need,
-    rgbaPack,
-    coverPtr,
-    levelPtr,
-    stampedPtr,
-    albedoPtr,
-    heightsPtr,
-  );
+  let changed: number;
+  try {
+    changed = rt.exports.applyInlandWaterBand(
+      yStart,
+      yEnd,
+      yStart,
+      width,
+      need,
+      rgbaPack,
+      coverPtr,
+      levelPtr,
+      stampedPtr,
+      albedoPtr,
+      heightsPtr,
+    );
+  } catch {
+    residentWater = null;
+    residentDirtyFromJs = true;
+    return undefined;
+  }
 
   if (changed !== 0) {
     w.stamped.set(

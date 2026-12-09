@@ -1,0 +1,26 @@
+// Public exports for packages/ui/src/panels/a11y-settings (#1495, #2049).
+export { type A11ySettingsPanelHandle, mountA11ySettingsPanel } from './panel.ts';
+export {
+  A11Y_CAPTION_SCALE_MAX,
+  A11Y_CAPTION_SCALE_MIN,
+  A11Y_SCALE_PRESETS,
+  A11Y_SETTINGS_CHANGE_EVENT,
+  A11Y_SETTINGS_EVENT,
+  A11Y_SETTINGS_FLAG,
+  A11Y_SETTINGS_READY_EVENT,
+  A11Y_SETTINGS_STORAGE_KEY,
+  A11Y_UI_SCALE_MAX,
+  A11Y_UI_SCALE_MIN,
+  A11Y_UI_SCALE_STEP,
+  type A11yPreferences,
+  type A11ySettingsPanelDetail,
+  applyA11yPreferencesToHost,
+  clampA11yScale,
+  clampCaptionScale,
+  clampGain,
+  DEFAULT_A11Y_PREFERENCES,
+  loadA11yPreferences,
+  normalizeA11yPreferences,
+  normalizeA11ySettingsDetail,
+  saveA11yPreferences,
+} from './types.ts';

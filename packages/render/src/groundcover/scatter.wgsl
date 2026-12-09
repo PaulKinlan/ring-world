@@ -70,6 +70,11 @@ const MAT_UV_MAX: f32 = 64.5 / 65.0;
 const CONE_MARGIN_M: f32 = 0.75;
 const ROCK_MAX_CELL_PROB: f32 = 0.032;
 const MAX_ROCK_INSTANCES: u32 = 8192u;
+const FAR_THIN_START_M: f32 = 26.0;
+const FAR_THIN_START_SQ: f32 = FAR_THIN_START_M * FAR_THIN_START_M;
+
+var<workgroup> wgClumpCount: atomic<u32>;
+var<workgroup> wgClumpBase: u32;
 
 fn hashU32(xIn: u32) -> u32 {
   var x = xIn;
@@ -189,12 +194,11 @@ fn classifyMaterial(matSample: vec4<f32>) -> u32 {
   return bestId;
 }
 
-@compute @workgroup_size(8, 8, 1)
-fn cs(@builtin(global_invocation_id) gid: vec3<u32>) {
+fn evalScatterCell(gid: vec3<u32>, outClump: ptr<function, ClumpInstance>) -> bool {
   let cols = params.gridDims.x;
   let rows = params.gridDims.y;
   if (gid.x >= cols || gid.y >= rows) {
-    return;
+    return false;
   }
 
   let relS = params.gridCellInfo.z + i32(gid.x);
@@ -207,8 +211,6 @@ fn cs(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   let cellRelS = f32(relS) + jx;
   let cellRelU = f32(relU) + jy;
-  let rootDs = params.gridInfo.x + cellRelS * CELL_SIZE_M;
-  let rootDu = params.gridInfo.y + cellRelU * CELL_SIZE_M;
 
   // Subtract originToCamera from the tile-table origin first so camera-relative offsets are
   // bit-identical before and after floating-origin rebases.
@@ -220,7 +222,13 @@ fn cs(@builtin(global_invocation_id) gid: vec3<u32>) {
   let maxRangeM = params.gridInfo.z;
   let maxRange2 = maxRangeM * maxRangeM;
   if (dist2 > maxRange2) {
-    return;
+    return false;
+  }
+  // Since 3D distance >= horizontal distance, cells past the fade-to-0.01 threshold horizontally
+  // always produce fade <= 0.00725 < 0.01 and can skip tile lookup and texture loads cleanly.
+  let fadeCutoff = mix(params.gridInfo.w, maxRangeM, 0.95);
+  if (dist2 >= fadeCutoff * fadeCutoff) {
+    return false;
   }
 
   // View cone from the pitched frustum (frustumAzimuthHalfAngle in cell.ts): drop clumps more
@@ -231,8 +239,30 @@ fn cs(@builtin(global_invocation_id) gid: vec3<u32>) {
     let lateral = sqrt(max(0.0, dist2 - horizFwd * horizFwd));
     let coneSin = sqrt(max(0.0, 1.0 - coneCos * coneCos));
     if (lateral * coneCos - horizFwd * coneSin > CONE_MARGIN_M) {
-      return;
+      return false;
     }
+  }
+
+  // Reject cells neither grass nor rocks can occupy before reading tile descriptors or textures.
+  let spawnDraw = hashToUnit(hashCell2D(cs, cu, 37u));
+  let rockDraw = hashToUnit(hashCell2D(cs, cu, 211u));
+  let maxP = params.worldParams.z;
+  let maxAmpBound = bitcast<f32>(params.matMeta.y);
+  var canGrassPre = spawnDraw < min(1.0, maxP * (1.0 + maxAmpBound));
+  let canRockPre = rockDraw < ROCK_MAX_CELL_PROB;
+  var farT = 0.0;
+  let farDistActive = maxRangeM > 32.0 && dist2 > FAR_THIN_START_SQ;
+  if (farDistActive) {
+    farT = smoothstep(FAR_THIN_START_M, maxRangeM, sqrt(dist2));
+    if (canGrassPre) {
+      let farKeep = mix(1.0, 0.18, farT);
+      if (hashToUnit(hashCell2D(cs, cu, 307u)) >= farKeep) {
+        canGrassPre = false;
+      }
+    }
+  }
+  if (!canGrassPre && !canRockPre) {
+    return false;
   }
 
   let tileCoord = vec2<f32>(cellRelS, cellRelU) * (1.0 / 128.0);
@@ -240,22 +270,11 @@ fn cs(@builtin(global_invocation_id) gid: vec3<u32>) {
   let ty = clamp(i32(floor(tileCoord.y)), 0, 4);
   let entry = params.tiles[ty * 5 + tx];
   if (entry.w < 0.0) {
-    return;
+    return false;
   }
   let layer = u32(entry.w);
   let tileUv = tileCoord - vec2<f32>(f32(tx), f32(ty));
   let atlasUv = entry.xy + tileUv * entry.z;
-
-  // Reject cells neither grass nor rocks can occupy, before reading any terrain textures.
-  let spawnDraw = hashToUnit(hashCell2D(cs, cu, 37u));
-  let rockDraw = hashToUnit(hashCell2D(cs, cu, 211u));
-  let maxP = params.worldParams.z;
-  let maxAmpBound = bitcast<f32>(params.matMeta.y);
-  let canGrassPre = spawnDraw < min(1.0, maxP * (1.0 + maxAmpBound));
-  let canRockPre = rockDraw < ROCK_MAX_CELL_PROB;
-  if (!canGrassPre && !canRockPre) {
-    return;
-  }
 
   // Above the noise mean the largest clump amplitude gives the highest density; below it the
   // smallest does (clumpDensityUpperBound in cell.ts).
@@ -269,26 +288,26 @@ fn cs(@builtin(global_invocation_id) gid: vec3<u32>) {
     canGrass = spawnDraw < upperDens;
   }
   if (!canGrass && !canRockPre) {
-    return;
+    return false;
   }
 
   let waterLevel = params.worldParams.x;
   let surface = sampleTerrainHeight(atlasUv.x * 64.0 + 1.0, atlasUv.y * 64.0 + 1.0, layer, waterLevel);
   let groundH = surface.x;
   if (surface.y > 0.08 || groundH <= waterLevel + 0.02) {
-    return;
+    return false;
   }
 
   let camH = frame.cameraRing.z;
   let dh = groundH - camH;
   let dist3dSq = dist2 + dh * dh;
   if (dist3dSq >= maxRange2) {
-    return;
+    return false;
   }
   let dist3d = sqrt(dist3dSq);
   let fade = 1.0 - smoothstep(params.gridInfo.w, maxRangeM, dist3d);
   if (fade <= 0.01) {
-    return;
+    return false;
   }
 
   let matUv = clamp((atlasUv * 64.0 + 0.5) * (1.0 / 65.0), vec2<f32>(MAT_UV_MIN), vec2<f32>(MAT_UV_MAX));
@@ -297,11 +316,11 @@ fn cs(@builtin(global_invocation_id) gid: vec3<u32>) {
   let slopeTan = length(slope);
   let matId = classifyMaterial(matSample);
   if (matId == params.matMeta.x) {
-    return;
+    return false;
   }
 
-  // Emit procedural instanced rocks, fieldstones, coastal cobbles, and hillside boulders using
-  // the already-sampled height, slope, and material values (zero extra texture reads).
+  // Emit procedural instanced rocks directly (~1-2% of cells = zero atomic contention and keeps
+  // live register footprint compact across the grass workgroupBarrier).
   if (canRockPre) {
     let packedIds = params.matMeta.w;
     let rockId = packedIds & 0xffu;
@@ -336,7 +355,8 @@ fn cs(@builtin(global_invocation_id) gid: vec3<u32>) {
       // Thin tiny pebbles smoothly at range while keeping boulders readable to the horizon.
       let sizeFade = smoothstep(0.08, 0.34, baseRad - (1.0 - fade) * 0.22);
       let radiusM = baseRad * fade * sizeFade;
-      if (radiusM >= 0.06) {
+      let minRockRad = select(0.06, mix(0.06, 0.16, farT), farDistActive);
+      if (radiusM >= minRockRad) {
         let rIdx = atomicAdd(&rockIndirect.instanceCount, 1u);
         if (rIdx < MAX_ROCK_INSTANCES) {
           let toneU = hashToUnit(hashCell2D(cs, cu, 241u));
@@ -344,7 +364,6 @@ fn cs(@builtin(global_invocation_id) gid: vec3<u32>) {
           let stretchU = hashToUnit(hashCell2D(cs, cu, 269u));
           let rockAngleU = hashToUnit(hashCell2D(cs, cu, 281u));
 
-          // Grounded mineral rock palette (cool slate -> warm granite -> ochre sandstone) tinted subtly by biome.
           let slateCol = vec3<f32>(0.16, 0.165, 0.18);
           let graniteCol = vec3<f32>(0.24, 0.22, 0.195);
           let warmStoneCol = vec3<f32>(0.28, 0.23, 0.18);
@@ -380,21 +399,24 @@ fn cs(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 
   if (!canGrass) {
-    return;
+    return false;
   }
 
   let spCount = min(params.gridDims.z, 8u);
   let matBit = 1u << matId;
-  var weights: array<f32, 8>;
-  var totalW = 0.0;
   let shoreBias = 1.0 - smoothstep(0.5, 22.0, groundH - waterLevel);
   let dryBias = smoothstep(35.0, 220.0, groundH - waterLevel);
   let drift = regionalPatchNoise(cs, cu, 509u);
+  let speciesPickU = hashToUnit(hashCell2D(cs, cu, 97u));
+  let speciesPickSalt = u32(speciesPickU * 65535.0);
 
+  // Single-pass species selection avoids an 8-float register array while matching colony scoring.
+  var chosenIdx = 0u;
+  var bestScore = -1.0;
+  var anyEligible = false;
   for (var i = 0u; i < spCount; i++) {
     let sp = params.species[i];
     let mask = bitcast<u32>(sp.meta1.w);
-    var w = 0.0;
     if ((mask & matBit) != 0u && slopeTan <= sp.meta1.x && groundH >= sp.meta1.y && groundH <= sp.meta1.z) {
       let aff = sp.stem.w;
       let moisturePref = mix(1.0, 0.25 + 1.65 * shoreBias, max(0.0, aff)) *
@@ -402,29 +424,19 @@ fn cs(@builtin(global_invocation_id) gid: vec3<u32>) {
       let altNorm = clamp((groundH - sp.meta1.y) / max(1.0, sp.meta1.z - sp.meta1.y), 0.0, 1.0);
       let altAffinity = 0.55 + 0.65 * (1.0 - abs(altNorm * 2.0 - 0.6));
       let colony = 0.5 + 0.5 * cos((drift + f32(i) * 0.29) * 6.2831853);
-      w = sp.meta0.x * moisturePref * altAffinity * (0.28 + 1.15 * colony);
+      let w = sp.meta0.x * moisturePref * altAffinity * (0.28 + 1.15 * colony);
+      if (w > 1e-6) {
+        anyEligible = true;
+        let score = w * (0.72 + 0.28 * hashToUnit(hashU32(speciesPickSalt ^ (i * 0x9e3779b1u))));
+        if (score > bestScore) {
+          bestScore = score;
+          chosenIdx = i;
+        }
+      }
     }
-    weights[i] = w;
-    totalW += w;
   }
-  if (totalW <= 1e-6) {
-    return;
-  }
-
-  // Pick dominant regional colony species cleanly (~64 m ecological drifts) with soft mixing at edges.
-  let speciesPickU = hashToUnit(hashCell2D(cs, cu, 97u));
-  let speciesPickSalt = u32(speciesPickU * 65535.0);
-  var chosenIdx = 0u;
-  var bestScore = -1.0;
-  for (var i = 0u; i < spCount; i++) {
-    if (weights[i] <= 0.0) {
-      continue;
-    }
-    let score = weights[i] * (0.72 + 0.28 * hashToUnit(hashU32(speciesPickSalt ^ (i * 0x9e3779b1u))));
-    if (score > bestScore) {
-      bestScore = score;
-      chosenIdx = i;
-    }
+  if (!anyEligible) {
+    return false;
   }
   let sp = params.species[chosenIdx];
 
@@ -433,23 +445,21 @@ fn cs(@builtin(global_invocation_id) gid: vec3<u32>) {
   let amp = sp.meta0.y * maxAmp;
   let effDensity = clamp(baseP * (1.0 + amp * (clump * 2.0 - 1.0)), 0.0, 1.0);
   if (spawnDraw >= effDensity) {
-    return;
+    return false;
   }
 
   let heightU = hashToUnit(hashCell2D(cs, cu, 53u));
   let shoreThin = smoothstep(0.25, 1.2, groundH - waterLevel);
   let clumpScale = 0.72 + 0.40 * clump;
-  // Mix ~12% broader woody low-shrub tufts into dense meadow clumps (only for natural mid-height species).
   let isShrubTuft = sp.meta0.w >= 0.25 && clump > 0.68 && hashToUnit(hashCell2D(cs, cu, 163u)) < 0.12;
   let shrubHeightMul = select(1.0, 1.35, isShrubTuft);
   let shrubWidthMul = select(1.0, 1.55, isShrubTuft);
   let shrubToneMul = select(1.0, 0.82, isShrubTuft);
   let cellHeightM = mix(sp.meta0.z, sp.meta0.w, heightU * heightU) * clumpScale * shrubHeightMul * fade * shoreThin;
   if (cellHeightM < 0.015) {
-    return;
+    return false;
   }
 
-  // Keep ~80% lush primary leaf tones with distinct localized wildflower/accent drifts.
   let tintU = hashToUnit(hashCell2D(cs, cu, 83u));
   let rawTint = clamp(mix(tintU, drift, 0.62), 0.0, 1.0);
   let cosPair = dot(normalize(sp.leafA.rgb + vec3<f32>(1e-4)), normalize(sp.leafB.rgb + vec3<f32>(1e-4)));
@@ -459,26 +469,90 @@ fn cs(@builtin(global_invocation_id) gid: vec3<u32>) {
   let foliageCol = mix(matSample.rgb * 1.04, rawLeaf, 0.35 + 0.65 * fade);
   let rootCol = mix(matSample.rgb * 0.90, rawLeaf * 0.85, 0.35);
 
-  let widthM = (0.020 + 0.012 * hashToUnit(hashCell2D(cs, cu, 149u))) * sp.leafA.w * shrubWidthMul * (0.45 + 0.55 * fade);
-
-  let maxClumps = u32(params.camFwd.z);
-  let outIdx = atomicAdd(&indirect.instanceCount, 1u);
-  if (outIdx >= maxClumps) {
-    return;
-  }
+  let farWidthMul = select(1.0, 1.0 + 0.45 * farT, farDistActive);
+  let widthM = (0.020 + 0.012 * hashToUnit(hashCell2D(cs, cu, 149u))) * sp.leafA.w * shrubWidthMul * (0.45 + 0.55 * fade) * farWidthMul;
 
   let angleU = hashToUnit(hashCell2D(cs, cu, 67u));
   let angleBits = u32(round(angleU * 65535.0)) & 0xffffu;
   let bloomBits = (u32(round(clamp(tint * sp.leafB.w, 0.0, 1.0) * 255.0)) & 0xffu) << 16u;
 
-  var inst: ClumpInstance;
-  inst.rootAndHeight = vec4<f32>(toRoot.x, toRoot.y, groundH, cellHeightM);
-  inst.slopeFadeWidth = vec4<f32>(slope.x, slope.y, fade, widthM);
-  inst.packed = vec4<u32>(
+  (*outClump).rootAndHeight = vec4<f32>(toRoot.x, toRoot.y, groundH, cellHeightM);
+  (*outClump).slopeFadeWidth = vec4<f32>(slope.x, slope.y, fade, widthM);
+  (*outClump).packed = vec4<u32>(
     pack4x8unorm(vec4<f32>(foliageCol, 1.0)),
     pack4x8unorm(vec4<f32>(rootCol, 1.0)),
     hashCell2D(cs, cu, 131u),
     angleBits | bloomBits,
   );
-  outClumps[outIdx] = inst;
+  return true;
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cs(
+  @builtin(global_invocation_id) gid: vec3<u32>,
+  @builtin(local_invocation_index) lid: u32,
+  @builtin(workgroup_id) wgid: vec3<u32>,
+) {
+  // Uniform workgroup-level AABB distance & view-cone rejection before any cell hash or barrier.
+  let baseOriginS = params.gridInfo.x - frame.originToCamera.x;
+  let baseOriginU = params.gridInfo.y - frame.originToCamera.y;
+  let bxMin = baseOriginS + f32(params.gridCellInfo.z + i32(wgid.x * 8u)) * CELL_SIZE_M;
+  let byMin = baseOriginU + f32(params.gridCellInfo.w + i32(wgid.y * 8u)) * CELL_SIZE_M;
+  let bxMax = bxMin + 4.05;
+  let byMax = byMin + 4.05;
+
+  let nearX = clamp(0.0, bxMin, bxMax);
+  let nearY = clamp(0.0, byMin, byMax);
+  let maxRangeM = params.gridInfo.z;
+  let fadeCutoff = mix(params.gridInfo.w, maxRangeM, 0.95);
+  if (nearX * nearX + nearY * nearY >= fadeCutoff * fadeCutoff) {
+    return;
+  }
+
+  let coneCos = params.camFwd.w;
+  if (coneCos >= 0.0) {
+    let fwd = params.camFwd.xy;
+    let right = vec2<f32>(-fwd.y, fwd.x);
+    let coneSin = sqrt(max(0.0, 1.0 - coneCos * coneCos));
+    let nPos = right * coneCos - fwd * coneSin;
+    let minPos = select(bxMax, bxMin, nPos.x >= 0.0) * nPos.x + select(byMax, byMin, nPos.y >= 0.0) * nPos.y;
+    if (minPos > CONE_MARGIN_M + 0.01) {
+      return;
+    }
+    let nNeg = -right * coneCos - fwd * coneSin;
+    let minNeg = select(bxMax, bxMin, nNeg.x >= 0.0) * nNeg.x + select(byMax, byMin, nNeg.y >= 0.0) * nNeg.y;
+    if (minNeg > CONE_MARGIN_M + 0.01) {
+      return;
+    }
+  }
+
+  var clumpInst: ClumpInstance;
+  let hasClump = evalScatterCell(gid, &clumpInst);
+  let maxClumps = u32(params.camFwd.z);
+
+  if (lid == 0u) {
+    atomicStore(&wgClumpCount, 0u);
+  }
+  workgroupBarrier();
+
+  var localClump = 0u;
+  if (hasClump) {
+    localClump = atomicAdd(&wgClumpCount, 1u);
+  }
+  workgroupBarrier();
+
+  if (lid == 0u) {
+    let cc = atomicLoad(&wgClumpCount);
+    if (cc > 0u) {
+      wgClumpBase = atomicAdd(&indirect.instanceCount, cc);
+    }
+  }
+  workgroupBarrier();
+
+  if (hasClump) {
+    let outIdx = wgClumpBase + localClump;
+    if (outIdx < maxClumps) {
+      outClumps[outIdx] = clumpInst;
+    }
+  }
 }
