@@ -232,5 +232,31 @@ describe('world-probe spatial acoustics (#1131, #1132)', () => {
     expect(seenSNorm[0]).toBeLessThan(1);
     expect(Number.isFinite(res.waterProximity)).toBe(true);
     expect(Number.isFinite(res.waterfallProximity)).toBe(true);
+
+    // Array payloads, partial NaN flow, and non-string materialAt outputs degrade safely.
+    const arrRes = probeWorldAcoustics(
+      [] as unknown as typeof spec,
+      [] as unknown as Parameters<typeof probeWorldAcoustics>[1],
+      0,
+      [] as unknown as AcousticWorldQueries,
+    );
+    expect(arrRes.surfaceMaterial).toBe('grass');
+    expect(arrRes.waterFlow).toBe(0.25);
+
+    const partialNan = probeWorldAcoustics(spec, { ts0: 0, s: 0, u: 0, h: 51.5 }, 0, {
+      ...queries,
+      heightAt: () => 50,
+      waterAt: () => ({ kind: 'river', surfaceM: 50, depthM: 1, flowS: Number.NaN, flowU: 2 }),
+    });
+    expect(Number.isFinite(partialNan.waterFlow)).toBe(true);
+
+    const dryBadMat = probeWorldAcoustics(spec, { ts0: 0, s: 0, u: 0, h: 51.5 }, 0, {
+      ...queries,
+      heightAt: () => 50,
+      waterAt: () => ({ kind: 'none', surfaceM: Number.NaN, depthM: 0, flowS: 0, flowU: 0 }),
+      materialAt: () =>
+        '' as unknown as ReturnType<NonNullable<AcousticWorldQueries['materialAt']>>,
+    });
+    expect(dryBadMat.surfaceMaterial).toBe('grass');
   });
 });

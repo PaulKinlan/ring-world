@@ -129,13 +129,13 @@ export function createScaleGuideOverlay(
   spec: RingSpec,
   onToggle?: (visible: boolean) => void,
 ): ScaleGuideOverlayHandle {
-  let styleEl = doc.getElementById(STYLE_ID);
+  let styleEl = doc.getElementById?.(STYLE_ID) ?? null;
   if (!styleEl) {
     styleEl = doc.createElement('style');
     styleEl.id = STYLE_ID;
     styleEl.textContent = SCALE_GUIDE_CSS;
     styleEl.dataset.refCount = '0';
-    doc.head.append(styleEl);
+    doc.head?.append?.(styleEl);
   }
   const prevRefs = Number.parseInt(styleEl.dataset.refCount ?? '0', 10);
   styleEl.dataset.refCount = String((Number.isFinite(prevRefs) && prevRefs > 0 ? prevRefs : 0) + 1);
@@ -256,10 +256,16 @@ export function createScaleGuideOverlay(
   summaryBar.append(summarySpan, toggleButton);
 
   const syncVisibility = () => {
-    const cleanMode =
-      doc.documentElement?.classList?.contains('aw-clean') === true ||
-      doc.querySelector('.aw-ui.aw-clean') !== null ||
-      doc.querySelector('.aw-ui[hidden]') !== null;
+    let cleanMode = doc.documentElement?.classList?.contains('aw-clean') === true;
+    if (!cleanMode && typeof doc.querySelector === 'function') {
+      try {
+        cleanMode =
+          doc.querySelector('.aw-ui.aw-clean') !== null ||
+          doc.querySelector('.aw-ui[hidden]') !== null;
+      } catch {
+        cleanMode = false;
+      }
+    }
     const showOverlay = visible && !cleanMode;
     svg.style.display = showOverlay ? '' : 'none';
     summaryBar.hidden = cleanMode;
@@ -287,7 +293,7 @@ export function createScaleGuideOverlay(
   };
   toggleButton.addEventListener('click', onBtnClick);
 
-  doc.body.append(svg, summaryBar);
+  doc.body?.append?.(svg, summaryBar);
   syncVisibility();
 
   // Reusable projection scratch structs (zero per-frame heap allocations).
@@ -302,6 +308,8 @@ export function createScaleGuideOverlay(
     if (
       svg.style.display === 'none' ||
       !pose ||
+      typeof pose !== 'object' ||
+      Array.isArray(pose) ||
       !Number.isFinite(widthPx) ||
       !Number.isFinite(heightPx) ||
       !(widthPx > 0) ||
@@ -462,16 +470,32 @@ export function createScaleGuideOverlay(
     destroy() {
       if (destroyed) return;
       destroyed = true;
-      toggleButton.removeEventListener('click', onBtnClick);
-      svg.remove();
-      summaryBar.remove();
+      try {
+        toggleButton.removeEventListener('click', onBtnClick);
+      } catch {
+        // Ignore teardown listener removal failures.
+      }
+      try {
+        svg.remove();
+      } catch {
+        // Ignore teardown DOM removal failures.
+      }
+      try {
+        summaryBar.remove();
+      } catch {
+        // Ignore teardown DOM removal failures.
+      }
       if (styleEl) {
-        const cur = Number.parseInt(styleEl.dataset.refCount ?? '1', 10);
-        const next = Math.max(0, (Number.isFinite(cur) ? cur : 1) - 1);
-        if (next === 0) {
-          styleEl.remove();
-        } else {
-          styleEl.dataset.refCount = String(next);
+        try {
+          const cur = Number.parseInt(styleEl.dataset.refCount ?? '1', 10);
+          const next = Math.max(0, (Number.isFinite(cur) ? cur : 1) - 1);
+          if (next === 0) {
+            styleEl.remove();
+          } else {
+            styleEl.dataset.refCount = String(next);
+          }
+        } catch {
+          // Ignore teardown style ref-count cleanup failures.
         }
       }
     },

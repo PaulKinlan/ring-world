@@ -246,4 +246,90 @@ describe('apps/web/src/journal/boot hardening (#1939)', () => {
 
     ctrl.stop();
   });
+
+  it('guards isComposing, composedPath, aria-modal, throwing querySelector/readLiveView/copyText, and array actions', async () => {
+    const spec = ringSpecFromName('amber-reach', presets.small).spec;
+    const doc = makeFakeDoc();
+    expect(
+      shouldIgnoreJournalHotkey(
+        {
+          defaultPrevented: false,
+          repeat: false,
+          isComposing: true,
+          ctrlKey: false,
+          metaKey: false,
+          altKey: false,
+          shiftKey: false,
+          target: null,
+        },
+        doc as unknown as Document,
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnoreJournalHotkey(
+        {
+          defaultPrevented: false,
+          repeat: false,
+          ctrlKey: false,
+          metaKey: false,
+          altKey: false,
+          shiftKey: false,
+          target: null,
+          composedPath: () => [{ tagName: 'INPUT', type: 'text', isContentEditable: false }],
+        },
+        doc as unknown as Document,
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnoreJournalHotkey(
+        {
+          defaultPrevented: false,
+          repeat: false,
+          ctrlKey: false,
+          metaKey: false,
+          altKey: false,
+          shiftKey: false,
+          target: null,
+        },
+        {
+          querySelector: (sel: string) =>
+            sel.includes('[aria-modal="true"]:not([hidden])') ? ({} as Element) : null,
+        },
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnoreJournalHotkey(
+        {
+          defaultPrevented: false,
+          repeat: false,
+          ctrlKey: false,
+          metaKey: false,
+          altKey: false,
+          shiftKey: false,
+          target: null,
+        },
+        {
+          querySelector: () => {
+            throw new Error('querySelector boom');
+          },
+        },
+      ),
+    ).toBe(false);
+
+    const app = makeFakeApp(spec);
+    app.readLiveView = () => {
+      throw new Error('live boom');
+    };
+    const ctrl = attachFieldJournal(app as unknown as App, {
+      doc: doc as unknown as Document,
+      provinceIdAt: () => -1,
+      copyText: () => {
+        throw new Error('sync clipboard boom');
+      },
+    });
+    expect(() =>
+      doc.dispatchEvent(new CustomEvent('arcward:field-journal-action', { detail: [] })),
+    ).not.toThrow();
+    ctrl.stop();
+  });
 });

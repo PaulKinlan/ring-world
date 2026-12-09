@@ -109,7 +109,7 @@ export function mountArchSightlines(opts: ArchSightlinesOptions): ArchSightlines
   overlay.style.cssText = `position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:${ARCH_OVERLAY_Z_INDEX};`;
   overlay.dataset.flag = ARCH_SIGHTLINES_FLAG;
   overlay.setAttribute('aria-hidden', 'true');
-  (hostCanvas.parentElement ?? doc.body).append(overlay);
+  (hostCanvas?.parentElement ?? doc.body)?.append?.(overlay);
   const ctx2d = overlay.getContext('2d');
 
   let enabled = opts.initialEnabled ?? true;
@@ -124,19 +124,28 @@ export function mountArchSightlines(opts: ArchSightlinesOptions): ArchSightlines
   let cssH = 0;
   let dpr = 1;
   const syncBounds = () => {
-    const rect = hostCanvas.getBoundingClientRect();
-    leftCss = Number.isFinite(rect.left) ? rect.left : 0;
-    topCss = Number.isFinite(rect.top) ? rect.top : 0;
+    let rect: { left?: number; top?: number; width?: number; height?: number } | null = null;
+    try {
+      rect = hostCanvas?.getBoundingClientRect?.() ?? null;
+    } catch {
+      rect = null;
+    }
+    leftCss = typeof rect?.left === 'number' && Number.isFinite(rect.left) ? rect.left : 0;
+    topCss = typeof rect?.top === 'number' && Number.isFinite(rect.top) ? rect.top : 0;
     const rawW =
-      Number.isFinite(rect.width) && rect.width > 0
+      typeof rect?.width === 'number' && Number.isFinite(rect.width) && rect.width > 0
         ? rect.width
-        : Number.isFinite(win.innerWidth) && win.innerWidth > 0
+        : typeof win?.innerWidth === 'number' &&
+            Number.isFinite(win.innerWidth) &&
+            win.innerWidth > 0
           ? win.innerWidth
           : 1;
     const rawH =
-      Number.isFinite(rect.height) && rect.height > 0
+      typeof rect?.height === 'number' && Number.isFinite(rect.height) && rect.height > 0
         ? rect.height
-        : Number.isFinite(win.innerHeight) && win.innerHeight > 0
+        : typeof win?.innerHeight === 'number' &&
+            Number.isFinite(win.innerHeight) &&
+            win.innerHeight > 0
           ? win.innerHeight
           : 1;
     cssW = Math.max(1, Math.round(rawW));
@@ -193,7 +202,13 @@ export function mountArchSightlines(opts: ArchSightlinesOptions): ArchSightlines
   const isCleanView = (): boolean => {
     if (doc.documentElement?.classList?.contains('aw-clean')) return true;
     if (cachedUiRoot && !cachedUiRoot.isConnected) cachedUiRoot = null;
-    if (!cachedUiRoot) cachedUiRoot = doc.querySelector('.aw-ui');
+    if (!cachedUiRoot && typeof doc.querySelector === 'function') {
+      try {
+        cachedUiRoot = doc.querySelector('.aw-ui');
+      } catch {
+        cachedUiRoot = null;
+      }
+    }
     if (!cachedUiRoot) return false;
     return cachedUiRoot.classList.contains('aw-clean') || cachedUiRoot.hasAttribute('hidden');
   };
@@ -275,7 +290,12 @@ export function mountArchSightlines(opts: ArchSightlinesOptions): ArchSightlines
       if (dirtyClear) clearOverlay();
       return;
     }
-    const view = readView();
+    let view: ArchViewSample | null = null;
+    try {
+      view = readView();
+    } catch {
+      view = null;
+    }
     if (
       !view?.pos ||
       !Number.isFinite(view.pos.ts0) ||
@@ -599,18 +619,23 @@ export function mountArchSightlines(opts: ArchSightlinesOptions): ArchSightlines
   };
 
   const onKeyDown = (ev: KeyboardEvent) => {
-    if (shouldIgnoreToggleEvent(ev, doc)) return;
-    if (typeof doc.querySelector === 'function' && doc.querySelector('dialog[open]')) return;
+    if (disposed || shouldIgnoreToggleEvent(ev, doc)) return;
     setEnabled(!enabled);
   };
-  win.addEventListener('keydown', onKeyDown);
+  if (typeof win?.addEventListener === 'function') {
+    win.addEventListener('keydown', onKeyDown);
+  }
 
   const tick = () => {
     if (disposed) return;
-    rafId = win.requestAnimationFrame(tick);
+    if (typeof win?.requestAnimationFrame === 'function') {
+      rafId = win.requestAnimationFrame(tick);
+    }
     renderNow();
   };
-  rafId = win.requestAnimationFrame(tick);
+  if (typeof win?.requestAnimationFrame === 'function') {
+    rafId = win.requestAnimationFrame(tick);
+  }
 
   return {
     canvas: overlay,

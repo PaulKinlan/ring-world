@@ -183,6 +183,8 @@ function safeSNorm(ts0: number, s: number, circM: number): number {
 function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
   return (
     !!pos &&
+    typeof pos === 'object' &&
+    !Array.isArray(pos) &&
     Number.isFinite(pos.ts0) &&
     Number.isFinite(pos.s) &&
     Number.isFinite(pos.u) &&
@@ -193,7 +195,7 @@ function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
 function safeWater(queries: AcousticWorldQueries, ts0: number, s: number, u: number): WaterSample {
   try {
     const w = queries.waterAt(ts0, s, u);
-    return w && typeof w === 'object' ? w : DRY_WATER;
+    return w && typeof w === 'object' && !Array.isArray(w) ? w : DRY_WATER;
   } catch {
     return DRY_WATER;
   }
@@ -209,7 +211,17 @@ export function probeWorldAcoustics(
   yawRad: number,
   queries: AcousticWorldQueries,
 ): WorldAcousticProbe {
-  if (!spec || !pos || !queries) {
+  if (
+    !spec ||
+    typeof spec !== 'object' ||
+    Array.isArray(spec) ||
+    !pos ||
+    typeof pos !== 'object' ||
+    Array.isArray(pos) ||
+    !queries ||
+    typeof queries !== 'object' ||
+    Array.isArray(queries)
+  ) {
     return {
       groundH: 0,
       submerged: 0,
@@ -260,7 +272,9 @@ export function probeWorldAcoustics(
     const vertDist = Math.abs(h - centerWater.surfaceM);
     const prox = clamp01(1 - vertDist / 28);
     if (prox > waterProx) waterProx = prox;
-    const flowSpeed = Math.hypot(centerWater.flowS, centerWater.flowU);
+    const flowS = Number.isFinite(centerWater.flowS) ? centerWater.flowS : 0;
+    const flowU = Number.isFinite(centerWater.flowU) ? centerWater.flowU : 0;
+    const flowSpeed = Math.hypot(flowS, flowU);
     const baseFlow =
       centerWater.kind === 'river' || centerWater.kind === 'stream'
         ? clamp01(0.32 + flowSpeed * 0.22)
@@ -309,7 +323,9 @@ export function probeWorldAcoustics(
       waterDirU += (du / horizDist) * prox;
       waterDirWeight += prox;
 
-      const flowSpeed = Math.hypot(sampleW.flowS, sampleW.flowU);
+      const flowS = Number.isFinite(sampleW.flowS) ? sampleW.flowS : 0;
+      const flowU = Number.isFinite(sampleW.flowU) ? sampleW.flowU : 0;
+      const flowSpeed = Math.hypot(flowS, flowU);
       const isShoreBoundary = !centerWet && sampleW.kind === 'sea';
       const sampleFlow =
         sampleW.kind === 'river' || sampleW.kind === 'stream'
@@ -326,7 +342,9 @@ export function probeWorldAcoustics(
     // Detect steep flowing cascades / waterfalls directly from water surface drop & flow velocity.
     const isFlowing = sampleW.kind === 'river' || sampleW.kind === 'stream';
     if (isFlowing) {
-      const flowSpeed = Math.hypot(sampleW.flowS, sampleW.flowU);
+      const flowS = Number.isFinite(sampleW.flowS) ? sampleW.flowS : 0;
+      const flowU = Number.isFinite(sampleW.flowU) ? sampleW.flowU : 0;
+      const flowSpeed = Math.hypot(flowS, flowU);
       const surfDrop = centerWet ? Math.abs(sampleW.surfaceM - centerWater.surfaceM) : 0;
       const bedDrop = Math.abs(sampleH - groundH);
       const cascadeScore =
@@ -408,8 +426,10 @@ export function probeWorldAcoustics(
   let tempC = 14;
   try {
     const clim = queries.climateAt(sNorm, uNorm, groundH);
-    if (Number.isFinite(clim.wetness)) wetness = clamp01(clim.wetness);
-    if (Number.isFinite(clim.tempC)) tempC = clim.tempC;
+    if (clim && typeof clim === 'object') {
+      if (Number.isFinite(clim.wetness)) wetness = clamp01(clim.wetness);
+      if (Number.isFinite(clim.tempC)) tempC = clim.tempC;
+    }
   } catch {
     // Keep ring-level wetness fallback cleanly.
   }
@@ -438,7 +458,8 @@ export function probeWorldAcoustics(
     surfaceMaterial = 'water';
   } else if (agl <= 4 && queries.materialAt) {
     try {
-      surfaceMaterial = queries.materialAt(ts0, s, u);
+      const mat = queries.materialAt(ts0, s, u);
+      if (typeof mat === 'string' && mat.length > 0) surfaceMaterial = mat;
     } catch {
       surfaceMaterial = 'grass';
     }

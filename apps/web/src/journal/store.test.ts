@@ -202,6 +202,19 @@ describe('apps/web/src/journal/store (#1109)', () => {
     expect(await store.save(RING_B, logB.exportSnapshot())).toBe(true);
     expect(aborted).toBe(1);
 
+    // Invalid ringKey, array/null snapshots, and non-function scheduleSave getters fail safely.
+    expect(await store.load('')).toBeNull();
+    expect(await store.save('', logB.exportSnapshot())).toBe(false);
+    expect(
+      await store.save(RING_B, [] as unknown as ReturnType<FieldJournalLog['exportSnapshot']>),
+    ).toBe(false);
+    expect(() =>
+      store.scheduleSave(
+        RING_B,
+        null as unknown as () => ReturnType<FieldJournalLog['exportSnapshot']>,
+      ),
+    ).not.toThrow();
+
     store.dispose();
   });
 });

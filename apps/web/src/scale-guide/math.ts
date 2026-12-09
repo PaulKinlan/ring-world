@@ -94,11 +94,12 @@ export function earthAngularDiameterRad(distanceM: number): number {
 /** Formats physical distance cleanly across km, M km, and AU. */
 export function formatMetricDistance(metres: number): string {
   if (!Number.isFinite(metres) || metres < 0) return '0 km';
-  if (metres >= 0.5 * AU_M) {
-    const au = metres / AU_M;
+  const safeMetres = metres === 0 ? 0 : metres;
+  if (safeMetres >= 0.5 * AU_M) {
+    const au = safeMetres / AU_M;
     return `${au >= 10 ? au.toFixed(1) : au.toFixed(2)} AU`;
   }
-  const km = metres / 1000;
+  const km = safeMetres / 1000;
   if (km >= 1_000_000) {
     const mkm = km / 1_000_000;
     return `${mkm >= 100 ? Math.round(mkm).toLocaleString('en-US') : mkm.toFixed(1)}M km`;
@@ -171,6 +172,7 @@ export function ringScaleSummary(spec: RingSpec): RingScaleSummary {
 
 /** Builds all along-arch scale ticks (+s spinward, -s antispinward, and 90 deg zenith). */
 export function buildScaleGuideTicks(spec: RingSpec): readonly ScaleGuideTick[] {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return [];
   const out: ScaleGuideTick[] = [];
   for (const elDeg of SCALE_GUIDE_ELEVATIONS_DEG) {
     const phiRad = 2 * elDeg * DEG_TO_RAD;
@@ -229,6 +231,9 @@ export function projectLocalDir(
   heightPx: number,
   out: ProjectedPoint,
 ): ProjectedPoint {
+  if (!out || typeof out !== 'object') {
+    return { x: 0, y: 0, visible: false };
+  }
   if (
     !Number.isFinite(dx) ||
     !Number.isFinite(dy) ||

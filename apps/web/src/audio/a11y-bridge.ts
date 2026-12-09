@@ -31,7 +31,8 @@ export const DEFAULT_AUDIO_A11Y_PREFERENCES: AudioA11yPreferences = {
 
 function clampGain(value: unknown, fallback: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
-  return Math.round(Math.max(0, Math.min(1, value)) * 100) / 100;
+  const rounded = Math.round(Math.max(0, Math.min(1, value)) * 100) / 100;
+  return rounded === 0 ? 0 : rounded;
 }
 
 /** Normalizes partial or untrusted preference payloads into clamped audio accessibility settings. */
@@ -135,7 +136,16 @@ export function subscribeAudioA11yPreferences(
   const onSettingsHydrate = (ev: Event) => {
     const detail = (ev as CustomEvent<{ active?: boolean; preferences?: unknown }> | undefined)
       ?.detail;
-    if (!detail || typeof detail !== 'object' || !detail.active || !detail.preferences) return;
+    if (
+      !detail ||
+      typeof detail !== 'object' ||
+      Array.isArray(detail) ||
+      !detail.active ||
+      !detail.preferences ||
+      Array.isArray(detail.preferences)
+    ) {
+      return;
+    }
     applyRaw(detail.preferences);
   };
 

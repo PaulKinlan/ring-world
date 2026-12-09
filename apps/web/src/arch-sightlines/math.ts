@@ -171,6 +171,9 @@ export function archLocalVector(
   radiusM: number,
   out: ArchLocalVec,
 ): ArchLocalVec {
+  if (!out || typeof out !== 'object') {
+    return { dx: 0, dy: 0, dz: 0, distanceM: 0 };
+  }
   if (
     !Number.isFinite(phiRad) ||
     !Number.isFinite(uTargetM) ||
@@ -214,6 +217,9 @@ export function projectDirection(
   out: ProjectedPoint,
   ndcMargin = 0.08,
 ): ProjectedPoint {
+  if (!out || typeof out !== 'object') {
+    return { x: 0, y: 0, ndcX: 0, ndcY: 0, visible: false };
+  }
   if (
     !Number.isFinite(dx) ||
     !Number.isFinite(dy) ||
@@ -323,6 +329,9 @@ export function intersectArchCenterRay(
   out: ArchGazeHit,
   minPhiRad = MIN_ARCH_GAZE_PHI_RAD,
 ): ArchGazeHit {
+  if (!out || typeof out !== 'object') {
+    return createArchGazeHit();
+  }
   out.hit = false;
   out.plateIndex = 0;
   if (
@@ -392,7 +401,7 @@ export function intersectArchCenterRay(
   out.uM = uM;
   out.uNorm = uNorm;
   out.distanceM = t * R;
-  if (spec.light.kind === 'squares') {
+  if (spec.light?.kind === 'squares') {
     const plates = spec.light.plates;
     if (
       Number.isFinite(plates.count) &&
@@ -614,6 +623,8 @@ export function describeArchLight(
 ): string {
   if (
     !spec ||
+    !scratchLight ||
+    typeof scratchLight !== 'object' ||
     !Number.isFinite(sNorm) ||
     !Number.isFinite(timeS) ||
     !Number.isFinite(spec.circumferenceM) ||
@@ -630,7 +641,7 @@ export function describeArchLight(
   if (scratchLight.sunVisible >= 0.05) {
     return f < 0.5 ? 'Dawn' : 'Dusk';
   }
-  if (spec.light.kind === 'squares') {
+  if (spec.light?.kind === 'squares') {
     const idx = nearestShadowPlateIndex(spec, sNorm, timeS);
     return idx > 0 ? `Shadow #${idx}` : 'Eclipse';
   }
@@ -639,21 +650,43 @@ export function describeArchLight(
 
 /** True when the URL query string activates headless benchmark shot framing (`?benchShot=1`). */
 export function isBenchShotSearch(search: string): boolean {
-  return typeof search === 'string' && new URLSearchParams(search).get('benchShot') === '1';
+  if (typeof search !== 'string' || !search) return false;
+  try {
+    return new URLSearchParams(search).get('benchShot') === '1';
+  } catch {
+    return false;
+  }
 }
 
 function isEditableLike(target: EventTarget | null | undefined): boolean {
   if (!target || typeof target !== 'object') return false;
   const node = target as {
     tagName?: string;
+    type?: string;
     isContentEditable?: boolean;
-    parentElement?: { tagName?: string; isContentEditable?: boolean } | null;
+    parentElement?: { tagName?: string; type?: string; isContentEditable?: boolean } | null;
   };
   const el = typeof node.tagName === 'string' ? node : (node.parentElement ?? null);
   if (!el) return false;
   if (el.isContentEditable) return true;
   const tag = el.tagName?.toUpperCase();
-  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+  if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (tag === 'INPUT') {
+    const type = el.type?.toLowerCase();
+    return (
+      type !== 'button' &&
+      type !== 'checkbox' &&
+      type !== 'radio' &&
+      type !== 'range' &&
+      type !== 'submit' &&
+      type !== 'reset' &&
+      type !== 'file' &&
+      type !== 'image' &&
+      type !== 'color' &&
+      type !== 'hidden'
+    );
+  }
+  return false;
 }
 
 export interface ToggleGuardDoc {
@@ -675,21 +708,47 @@ export function shouldIgnoreToggleEvent(
         readonly altKey: boolean;
         readonly shiftKey?: boolean;
         readonly repeat: boolean;
+        readonly isComposing?: boolean;
         readonly target: EventTarget | null;
+        readonly composedPath?: () => unknown[];
       }
     | null
     | undefined,
   doc?: ToggleGuardDoc | null,
 ): boolean {
-  if (ev?.code !== 'KeyO') return true;
-  if (ev.defaultPrevented || ev.ctrlKey || ev.metaKey || ev.altKey || ev.shiftKey || ev.repeat) {
+  if (!ev || typeof ev !== 'object' || ev.code !== 'KeyO') return true;
+  if (
+    ev.defaultPrevented ||
+    ev.ctrlKey ||
+    ev.metaKey ||
+    ev.altKey ||
+    ev.shiftKey ||
+    ev.repeat ||
+    ev.isComposing
+  ) {
     return true;
   }
-  if (isEditableLike(ev.target) || isEditableLike(doc?.activeElement)) return true;
+  const pathTarget =
+    typeof ev.composedPath === 'function'
+      ? (ev.composedPath()[0] as EventTarget | undefined)
+      : null;
+  if (
+    isEditableLike(pathTarget) ||
+    isEditableLike(ev.target) ||
+    isEditableLike(doc?.activeElement)
+  ) {
+    return true;
+  }
   if (doc) {
     if (doc.documentElement?.classList?.contains?.('aw-clean')) return true;
     if (typeof doc.querySelector === 'function') {
-      if (doc.querySelector('.aw-ui.aw-clean, .aw-ui[hidden]') !== null) return true;
+      try {
+        if (doc.querySelector('.aw-ui.aw-clean, .aw-ui[hidden]') !== null) return true;
+        if (doc.querySelector('dialog[open]') !== null) return true;
+        if (doc.querySelector('[aria-modal="true"]:not([hidden])') !== null) return true;
+      } catch {
+        // Ignore querySelector errors on stub documents.
+      }
     }
   }
   return false;

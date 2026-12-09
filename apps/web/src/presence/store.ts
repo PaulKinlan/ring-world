@@ -82,7 +82,10 @@ export function createPresencePrefStore(opts: PresencePrefStoreOptions = {}): Pr
     },
 
     save(prefs: PresencePrefs): void {
-      const safePrefs = prefs && typeof prefs === 'object' ? prefs : DEFAULT_PRESENCE_PREFS;
+      const safePrefs =
+        prefs && typeof prefs === 'object' && !Array.isArray(prefs)
+          ? prefs
+          : DEFAULT_PRESENCE_PREFS;
       const sanitized: PresencePrefs = {
         visibility: isValidPresenceVisibility(safePrefs.visibility)
           ? safePrefs.visibility

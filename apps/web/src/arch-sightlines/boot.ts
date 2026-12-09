@@ -52,12 +52,17 @@ export function attachArchSightlines(app: App, preferredCanvas?: HTMLCanvasEleme
   } | null = null;
 
   const readView = (): ArchViewSample | null => {
-    const live = app.readLiveView?.();
+    let live: ReturnType<App['readLiveView']> = null;
+    try {
+      live = app.readLiveView?.() ?? null;
+    } catch {
+      live = null;
+    }
     const useLive = !!live && isFinitePos(live.pos) && isFiniteLook(live.look);
-    const pos = useLive ? live.pos : lastPos;
+    const pos = useLive && live ? live.pos : lastPos;
     if (!pos) return null;
-    const yaw = useLive ? live.look[0] : lastYaw;
-    const pitch = useLive ? live.look[1] : lastPitch;
+    const yaw = useLive && live ? live.look[0] : lastYaw;
+    const pitch = useLive && live ? live.look[1] : lastPitch;
     if (!activeSample) {
       activeSample = { pos, yaw, pitch, timeS: lastTimeS, fovRad: DEFAULT_FOV_RAD };
     } else {
@@ -70,15 +75,22 @@ export function attachArchSightlines(app: App, preferredCanvas?: HTMLCanvasEleme
   };
 
   const attachForSpec = (spec: RingSpec) => {
-    if (disposed || handle) return;
+    if (disposed || handle || !spec || typeof spec !== 'object' || Array.isArray(spec)) return;
     const hostCanvas = (
       preferredCanvas?.isConnected
         ? preferredCanvas
-        : (document.getElementById('game') ?? document.querySelector('canvas'))
+        : typeof document !== 'undefined'
+          ? (document.getElementById('game') ?? document.querySelector('canvas'))
+          : null
     ) as HTMLCanvasElement | null;
     if (!hostCanvas) return;
 
-    const initialPlace = placeFromAddress(spec, app.address);
+    let initialPlace: ReturnType<typeof placeFromAddress> | null = null;
+    try {
+      initialPlace = placeFromAddress(spec, app.address);
+    } catch {
+      initialPlace = null;
+    }
     lastPos = initialPlace && isFinitePos(initialPlace.pos) ? initialPlace.pos : null;
     lastYaw = initialPlace && isFiniteLook(initialPlace.look) ? initialPlace.look[0] : 0;
     lastPitch = initialPlace && isFiniteLook(initialPlace.look) ? initialPlace.look[1] : 0;
@@ -108,7 +120,7 @@ export function attachArchSightlines(app: App, preferredCanvas?: HTMLCanvasEleme
     handle = mountArchSightlines({ spec, hostCanvas, readView });
 
     offRing = app.onRingChange?.((u) => {
-      if (disposed || !u?.spec) return;
+      if (disposed || !u || typeof u !== 'object' || !u.spec || typeof u.spec !== 'object') return;
       const nextPos = isFinitePos(u.spawn)
         ? typeof u.altM === 'number' && Number.isFinite(u.altM)
           ? { ...u.spawn, h: u.altM }
@@ -157,6 +169,8 @@ export function attachArchSightlines(app: App, preferredCanvas?: HTMLCanvasEleme
   return () => {
     if (disposed) return;
     disposed = true;
+    lastPos = null;
+    activeSample = null;
     safeCall(offRing);
     offRing = undefined;
     safeCall(offView);

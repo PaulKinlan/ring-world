@@ -223,12 +223,24 @@ describe('builders-hall acoustic proximity probe (#1750)', () => {
     expect(seenTs.length).toBeGreaterThan(0);
     expect(seenTs.every((ts) => Number.isFinite(ts))).toBe(true);
 
-    // Nullish spec/atmosphere returns 0 without throwing.
+    // Nullish spec/atmosphere and array payloads return 0 without throwing.
     expect(
       computeBuildersHallResonance({
         spec: { ...spec, atmosphere: undefined } as unknown as typeof spec,
         pos: { ts0: 0, s: 0, u: 0, h: 10 },
       }),
+    ).toBe(0);
+    expect(
+      computeBuildersHallResonance(
+        [] as unknown as Parameters<typeof computeBuildersHallResonance>[0],
+      ),
+    ).toBe(0);
+    expect(
+      computeBuildersHallResonance({
+        spec,
+        pos: [0, 0, 0, 10] as unknown as { ts0: number; s: number; u: number; h: number },
+        queries: [],
+      } as unknown as Parameters<typeof computeBuildersHallResonance>[0]),
     ).toBe(0);
   });
 });

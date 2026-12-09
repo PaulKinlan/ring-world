@@ -77,5 +77,9 @@ describe('apps/web/presence/store', () => {
       nullOptsStore.save(null as unknown as typeof DEFAULT_PRESENCE_PREFS),
     ).not.toThrow();
     expect(nullOptsStore.load()).toEqual(DEFAULT_PRESENCE_PREFS);
+    expect(() =>
+      store1.save(['public', 'local'] as unknown as typeof DEFAULT_PRESENCE_PREFS),
+    ).not.toThrow();
+    expect(store1.load()).toEqual(DEFAULT_PRESENCE_PREFS);
   });
 });

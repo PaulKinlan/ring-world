@@ -100,6 +100,8 @@ function smoothFalloff(distM: number, innerM: number, outerM: number): number {
 function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
   return (
     !!pos &&
+    typeof pos === 'object' &&
+    !Array.isArray(pos) &&
     Number.isFinite(pos.ts0) &&
     Number.isFinite(pos.s) &&
     Number.isFinite(pos.u) &&
@@ -145,7 +147,7 @@ export function createWorldgenBuildersHallQueries(
   const ctx = worldgen.ringContext(spec);
   return {
     modelSitesFor: worldgen.modelSitesFor
-      ? (key) => worldgen.modelSitesFor?.(ctx, key).sites ?? []
+      ? (key) => worldgen.modelSitesFor?.(ctx, key)?.sites ?? []
       : undefined,
     stationsNear: worldgen.stationsNear
       ? (pos, radiusM) => worldgen.stationsNear?.(ctx, pos, radiusM) ?? []
@@ -289,7 +291,16 @@ function refreshNearbyStructures(
  * buried undercroft transit stations, and subterranean undercroft/starwell chambers. Returns `0` in vacuum.
  */
 export function computeBuildersHallResonance(input: BuildersHallProbeInput): number {
-  if (!input?.spec) return 0;
+  if (
+    !input ||
+    typeof input !== 'object' ||
+    Array.isArray(input) ||
+    !input.spec ||
+    typeof input.spec !== 'object' ||
+    Array.isArray(input.spec)
+  ) {
+    return 0;
+  }
   const { spec, pos, queries, cache } = input;
   if (!isFinitePos(pos)) return 0;
 
@@ -306,7 +317,7 @@ export function computeBuildersHallResonance(input: BuildersHallProbeInput): num
     return 0;
   }
 
-  if (!queries) return 0;
+  if (!queries || typeof queries !== 'object' || Array.isArray(queries)) return 0;
   if (cache) resetCacheIfRingChanged(cache, spec);
 
   const circ = spec.circumferenceM;

@@ -103,5 +103,28 @@ describe('audio/moments — earned-moment sting detector (#1401)', () => {
 
     expect(claimDiscoveryMoment(t, 50_000)).toBe(true);
     expect(claimDiscoveryMoment(t, 1_000)).toBe(true);
+
+    // Rejects array trackers/samples and normalizes -0 timestamps cleanly.
+    expect(
+      evaluateEarnedMoment([] as unknown as ReturnType<typeof createEarnedMomentTracker>, {
+        daylight: 0.9,
+        aglM: 0,
+        groundH: 0,
+        pitchRad: 0,
+        nowMs: 1_000,
+      }),
+    ).toBeNull();
+    expect(
+      claimDiscoveryMoment([] as unknown as ReturnType<typeof createEarnedMomentTracker>, -0),
+    ).toBe(false);
+    const negZeroTracker = createEarnedMomentTracker();
+    evaluateEarnedMoment(negZeroTracker, {
+      daylight: 0.9,
+      aglM: 0,
+      groundH: 0,
+      pitchRad: 0,
+      nowMs: -0,
+    });
+    expect(Object.is(negZeroTracker.lastSampleMs, 0)).toBe(true);
   });
 });

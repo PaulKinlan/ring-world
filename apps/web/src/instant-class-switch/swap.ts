@@ -87,9 +87,22 @@ export function createSwapController(
   };
 
   const runSwap = async (ringClass: RingClass, preserveView: boolean): Promise<void> => {
-    if (stopped || !app || typeof ringClass !== 'string' || ringClass.length === 0) return;
+    if (
+      stopped ||
+      !app ||
+      typeof app !== 'object' ||
+      typeof ringClass !== 'string' ||
+      ringClass.length === 0
+    ) {
+      return;
+    }
     const oldSpec = app.spec;
-    const currentView = app.readCurrentView?.();
+    let currentView: ReturnType<NonNullable<App['readCurrentView']>> = null;
+    try {
+      currentView = app.readCurrentView?.() ?? null;
+    } catch {
+      currentView = null;
+    }
     const currentAddress = app.address;
     if (!oldSpec || !currentView || !currentAddress || !app.updateRing) return;
     if (oldSpec.ringClass === ringClass) return;

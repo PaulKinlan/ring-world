@@ -344,4 +344,68 @@ describe('apps/web/presence/boot (#1993)', () => {
     const finalDetail = h.docMock.events[h.docMock.events.length - 1]?.detail;
     expect(finalDetail?.active).toBe(false);
   });
+
+  it('guards isComposing, composedPath, aria-modal, throwing querySelector/readLiveView, and array events', () => {
+    const plainDoc = {
+      activeElement: null,
+      querySelector: () => null,
+      documentElement: { classList: { contains: () => false } },
+    } as unknown as Document;
+    expect(
+      shouldIgnorePresenceHotkey(
+        { code: 'KeyU', isComposing: true } as unknown as KeyboardEvent,
+        plainDoc,
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnorePresenceHotkey(
+        {
+          code: 'KeyU',
+          composedPath: () => [{ tagName: 'INPUT', type: 'text', isContentEditable: false }],
+        } as unknown as KeyboardEvent,
+        plainDoc,
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnorePresenceHotkey(
+        { code: 'KeyU' } as unknown as KeyboardEvent,
+        {
+          activeElement: null,
+          querySelector: (sel: string) =>
+            sel.includes('[aria-modal="true"]:not([hidden])') ? ({} as Element) : null,
+          documentElement: { classList: { contains: () => false } },
+        } as unknown as Document,
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnorePresenceHotkey(
+        { code: 'KeyU' } as unknown as KeyboardEvent,
+        {
+          activeElement: null,
+          querySelector: () => {
+            throw new Error('stub boom');
+          },
+          documentElement: { classList: { contains: () => false } },
+        } as unknown as Document,
+      ),
+    ).toBe(false);
+
+    const h = makeHarness(specA);
+    h.app.readLiveView = () => {
+      throw new Error('live boom');
+    };
+    h.app.readCurrentView = () => {
+      throw new Error('current boom');
+    };
+    const ctrl = attachSkyArchBeacons(h.app, {
+      doc: h.doc,
+      win: h.win,
+      prefStore: createPresencePrefStore({ storage: null }),
+    });
+    expect(() =>
+      h.doc.dispatchEvent(new CustomEvent(SKY_ARCH_BEACONS_ACTION_EVENT, { detail: [] })),
+    ).not.toThrow();
+    expect(() => ctrl.setVisibility('public')).not.toThrow();
+    ctrl.stop();
+  });
 });

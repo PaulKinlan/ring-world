@@ -274,5 +274,14 @@ describe('instant-class-switch controller & flag (#179)', () => {
     await ctrlNull.swap('small', null as unknown as { preserveView: boolean });
     expect(h3.updates).toHaveLength(1);
     expect(h3.updates[0]?.keepView).toBe(false);
+
+    // Throwing readCurrentView degrades cleanly without propagating rejection.
+    const h4 = fakeAppHarness('great');
+    h4.app.readCurrentView = () => {
+      throw new Error('view read boom');
+    };
+    const ctrlViewBoom = createSwapController(h4.app);
+    await expect(ctrlViewBoom.swap('small', { preserveView: true })).resolves.toBeUndefined();
+    expect(h4.updates).toHaveLength(0);
   });
 });
