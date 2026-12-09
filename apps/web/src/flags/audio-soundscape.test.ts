@@ -1,4 +1,5 @@
 import {
+  computeCraftAirspeedFactor,
   computeHighAltitudeFactor,
   computeRimWallPan,
   computeRimWallProximity,
@@ -10,6 +11,7 @@ import { buildRing } from '../world.ts';
 import flag, { computeSoundscapeSnapshotParams } from './audio-soundscape.ts';
 
 const mathFns = {
+  computeCraftAirspeedFactor,
   computeHighAltitudeFactor,
   computeRimWallPan,
   computeRimWallProximity,
@@ -65,17 +67,23 @@ function fakeEnv() {
       contexts.push(this);
     }
   }
+  const nodes: FakeAudioWorkletNode[] = [];
   class FakeAudioWorkletNode {
     port = { onmessage: null, postMessage: vi.fn(), close: vi.fn() };
     onprocessorerror = null;
     connect = vi.fn();
     disconnect = vi.fn();
+    options: unknown;
+    constructor(_ctx: unknown, _name: string, options?: unknown) {
+      this.options = options;
+      nodes.push(this);
+    }
   }
   vi.stubGlobal('window', win);
   vi.stubGlobal('document', doc);
   vi.stubGlobal('AudioContext', FakeAudioContext);
   vi.stubGlobal('AudioWorkletNode', FakeAudioWorkletNode);
-  return { win, docEvents, contexts };
+  return { win, docEvents, contexts, nodes };
 }
 
 function fakeApp(spec: RingSpec, getView: () => LiveViewPose | null): App {
@@ -230,5 +238,81 @@ describe('audio-soundscape flag math and lifecycle', () => {
 
     dispose?.();
     expect(ringListeners.size).toBe(0);
+  });
+
+  it('forwards world-probe spatial acoustics, craft slipstream, and true surface airDensity + setMotion (#1131, #1132)', async () => {
+    await Promise.all([import('@arcward/audio'), import('@arcward/light'), import('@arcward/ui')]);
+    const spec = fakeSpec({ widthM: 40_000 });
+    const lightDay = {
+      sunDirLocal: [0, 0, 1] as [number, number, number],
+      sunVisible: 1,
+      skyLight: 1,
+    };
+
+    const withProbe = computeSoundscapeSnapshotParams(
+      {
+        spec,
+        pos: { ts0: 0, s: 10, u: 0, h: 120 },
+        yawRad: 0,
+        speedMps: 240,
+        airThicknessM: 30_000,
+        light: lightDay,
+        probe: {
+          groundH: 100,
+          submerged: 0,
+          waterProximity: 0.72,
+          waterFlow: 0.85,
+          waterPan: -0.65,
+          waterfallProximity: 0.9,
+          waterfallPan: 0.75,
+          shelter: 0.3,
+          cliffEcho: 0.6,
+          foliageRustle: 0.7,
+          biomeChorus: 0.55,
+          wetness: 0.8,
+        },
+      },
+      mathFns,
+    );
+    expect(withProbe.waterProximity).toBe(0.72);
+    expect(withProbe.waterFlow).toBe(0.85);
+    expect(withProbe.waterPan).toBe(-0.65);
+    expect(withProbe.waterfallProximity).toBe(0.9);
+    expect(withProbe.waterfallPan).toBe(0.75);
+    expect(withProbe.cliffEcho).toBe(0.6);
+    expect(withProbe.foliageRustle).toBe(0.7);
+    expect(withProbe.biomeChorus).toBe(0.55);
+    expect(withProbe.craftAirspeed).toBeGreaterThan(0.4);
+
+    // Live high-altitude pose streams true heightM via motion message + unmodified surface airDensity.
+    vi.useFakeTimers();
+    const { win, nodes } = fakeEnv();
+    const highAltM = 19_500;
+    const app = fakeApp(spec, () => ({
+      tick: 1,
+      pos: { ts0: 0, s: 0, u: 0, h: highAltM },
+      look: [0, 0],
+    }));
+
+    const dispose = flag.apply?.(app);
+    await vi.advanceTimersByTimeAsync(50);
+    win.dispatch('pointerdown');
+    await vi.advanceTimersByTimeAsync(150);
+
+    const worklet = nodes[0];
+    expect(worklet).toBeDefined();
+    const procOpts = (
+      worklet?.options as
+        | {
+            processorOptions?: { initialHeightM?: number; initialParams?: { airDensity?: number } };
+          }
+        | undefined
+    )?.processorOptions;
+    expect(procOpts?.initialHeightM).toBe(highAltM);
+    expect(procOpts?.initialParams?.airDensity).toBeCloseTo(spec.atmosphere.density, 5);
+    expect(worklet?.port.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'motion', heightM: highAltM }),
+    );
+    dispose?.();
   });
 });

@@ -1,0 +1,161 @@
+// Deterministic Node unit tests for lazy `?flags=craft` Web Audio bridge (`#1099` PR 2/2).
+import type { CraftAudioController } from '@arcward/audio';
+import type { CraftTelemetry } from '@arcward/core';
+import { describe, expect, it, vi } from 'vitest';
+import type { App } from '../app.ts';
+import { attachCraftAudio } from './audio.ts';
+import { publishCraftTelemetry } from './bridge.ts';
+
+function makeFakeWin() {
+  const listeners = new Map<string, Set<EventListener>>();
+  return {
+    addEventListener(type: string, fn: EventListener) {
+      let set = listeners.get(type);
+      if (!set) {
+        set = new Set();
+        listeners.set(type, set);
+      }
+      set.add(fn);
+    },
+    removeEventListener(type: string, fn: EventListener) {
+      listeners.get(type)?.delete(fn);
+    },
+    dispatch(type: string) {
+      for (const fn of [...(listeners.get(type) ?? [])]) fn(new Event(type));
+    },
+    count(type: string) {
+      return listeners.get(type)?.size ?? 0;
+    },
+  };
+}
+
+function makeFakeController(): CraftAudioController & {
+  readonly unlockSpy: ReturnType<typeof vi.fn>;
+  readonly updateSpy: ReturnType<typeof vi.fn>;
+  readonly updateTelemetrySpy: ReturnType<typeof vi.fn>;
+  readonly disposeSpy: ReturnType<typeof vi.fn>;
+} {
+  const unlockSpy = vi.fn();
+  const updateSpy = vi.fn(() => ({
+    engineLevel: 0,
+    slipstreamLevel: 0,
+    boostLevel: 0,
+    outputLevel: 0,
+  }));
+  const updateTelemetrySpy = vi.fn(() => ({
+    engineLevel: 0.25,
+    slipstreamLevel: 0.15,
+    boostLevel: 0,
+    outputLevel: 0.35,
+  }));
+  const disposeSpy = vi.fn();
+  return {
+    ready: Promise.resolve(),
+    disposed: false,
+    unlocked: false,
+    unlock: unlockSpy,
+    update: updateSpy,
+    updateTelemetry: updateTelemetrySpy,
+    setVolume: vi.fn(),
+    getFrame: () => ({ engineLevel: 0, slipstreamLevel: 0, boostLevel: 0, outputLevel: 0 }),
+    dispose: disposeSpy,
+    unlockSpy,
+    updateSpy,
+    updateTelemetrySpy,
+    disposeSpy,
+  };
+}
+
+const SAMPLE_FLYCYCLE: CraftTelemetry = {
+  tier: 'flycycle',
+  mounted: true,
+  speedMps: 45,
+  velS: 45,
+  velU: 0,
+  velH: 0,
+  altAglM: 1.8,
+  energy: 0.85,
+  boostActive: false,
+  overWater: false,
+  grounded: false,
+  airDensity: 1,
+  effectiveG: 1,
+  rollRad: 0.08,
+  reducedMotion: false,
+};
+
+describe('web/craft/audio — attachCraftAudio lazy gesture, telemetry & ring reset (#1099)', () => {
+  it('waits for first user gesture to unlock, streams CraftTelemetry, resets on ring switch, and disposes cleanly', () => {
+    const win = makeFakeWin();
+    const ctrl = makeFakeController();
+    const ringListeners = new Set<() => void>();
+    const app = {
+      onRingChange: (fn: () => void) => {
+        ringListeners.add(fn);
+        return () => ringListeners.delete(fn);
+      },
+    } as unknown as App;
+
+    const handle = attachCraftAudio(app, {
+      win,
+      createController: () => ctrl,
+    });
+
+    expect(ctrl.unlockSpy).not.toHaveBeenCalled();
+    expect(win.count('pointerdown')).toBe(1);
+    expect(win.count('keydown')).toBe(1);
+
+    // Streams CraftTelemetry published on the shared bridge.
+    publishCraftTelemetry(app, SAMPLE_FLYCYCLE);
+    expect(ctrl.updateTelemetrySpy).toHaveBeenCalledTimes(1);
+    expect(ctrl.updateTelemetrySpy).toHaveBeenCalledWith(SAMPLE_FLYCYCLE);
+
+    // First user gesture unlocks Web Audio and removes both gesture listeners cleanly.
+    win.dispatch('pointerdown');
+    expect(ctrl.unlockSpy).toHaveBeenCalledTimes(1);
+    expect(win.count('pointerdown')).toBe(0);
+    expect(win.count('keydown')).toBe(0);
+
+    // Subsequent keydown does not double-unlock.
+    win.dispatch('keydown');
+    expect(ctrl.unlockSpy).toHaveBeenCalledTimes(1);
+
+    // Switching rings resets craft audio cleanly to silent idle.
+    for (const fn of ringListeners) fn();
+    expect(ctrl.updateSpy).toHaveBeenCalledWith({
+      tier: 'none',
+      mounted: false,
+      speedMps: 0,
+      boostActive: false,
+    });
+
+    // Idempotent stop disposes controller and detaches all listeners.
+    handle.stop();
+    handle.stop();
+    expect(ctrl.disposeSpy).toHaveBeenCalledTimes(1);
+    expect(ringListeners.size).toBe(0);
+
+    // Telemetry published after stop is ignored.
+    publishCraftTelemetry(app, { ...SAMPLE_FLYCYCLE, speedMps: 80, boostActive: true });
+    expect(ctrl.updateTelemetrySpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('removes gesture listeners cleanly if stopped before any user gesture occurs', () => {
+    const win = makeFakeWin();
+    const ctrl = makeFakeController();
+    const app = {} as unknown as App;
+
+    const handle = attachCraftAudio(app, {
+      win,
+      createController: () => ctrl,
+    });
+    expect(win.count('pointerdown')).toBe(1);
+    expect(win.count('keydown')).toBe(1);
+
+    handle.stop();
+    expect(win.count('pointerdown')).toBe(0);
+    expect(win.count('keydown')).toBe(0);
+    expect(ctrl.unlockSpy).not.toHaveBeenCalled();
+    expect(ctrl.disposeSpy).toHaveBeenCalledTimes(1);
+  });
+});

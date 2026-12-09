@@ -1,0 +1,398 @@
+// Verifies the hand-written WAT/WASM fractal & tile noise kernels (size <= 4,096 B each,
+// validity, byte-identical match against committed .wasm binaries, bit-for-bit IEEE-754 parity
+// against the TypeScript reference across edge/seam/NaN/overflow/eviction cases, chunked
+// tile/batch entry points, workerd-compatible TS fallback, and measureBudget speedup).
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { measureBudget } from '@arcward/perfkit';
+import { Pcg32 } from '@arcward/rng';
+import { describe, expect, it } from 'vitest';
+import { fbm2, type Octaves, ridged2 } from '../fractal.ts';
+import {
+  fbm2Batch,
+  fbm2Tile,
+  fbm2Wasm,
+  getNoiseFractalWasmBytes,
+  getNoiseTileWasmBytes,
+  getNoiseWasmModules,
+  isNoiseWasmAvailable,
+  ridged2Batch,
+  ridged2Tile,
+  ridged2Wasm,
+  seedNoiseWasmModules,
+  setNoiseWasmFallbackForTest,
+} from './runtime.ts';
+
+const wasmDir = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'wasm');
+
+const f64View = new Float64Array(1);
+const u64View = new BigUint64Array(f64View.buffer);
+
+/** True iff two IEEE-754 f64 values have identical bit patterns (treating canonical NaNs as equal). */
+function sameBits(a: number, b: number): boolean {
+  if (Number.isNaN(a) && Number.isNaN(b)) return true;
+  f64View[0] = a;
+  const ba = u64View[0];
+  f64View[0] = b;
+  const bb = u64View[0];
+  return ba === bb;
+}
+
+const O_TORUS: Octaves = {
+  octaves: 8,
+  lacunarity: 2,
+  gain: 0.5,
+  firstPeriodX: 13,
+  firstPeriodY: 5,
+};
+const O_RING: Octaves = {
+  octaves: 8,
+  lacunarity: 2,
+  gain: 0.5,
+  firstPeriodX: 4096,
+  firstPeriodY: 0,
+};
+const O_NOWRAP: Octaves = {
+  octaves: 6,
+  lacunarity: 2,
+  gain: 0.625,
+  firstPeriodX: 0,
+  firstPeriodY: 0,
+};
+const O_HUGE_PERIOD: Octaves = {
+  octaves: 4,
+  lacunarity: 2,
+  gain: 0.5,
+  firstPeriodX: 2 ** 31,
+  firstPeriodY: 0,
+};
+
+describe('noise WebAssembly modules (node)', () => {
+  it('keep every module valid, <= 4,096 bytes, and byte-identical to committed .wasm binaries', () => {
+    const entries: [string, Uint8Array<ArrayBuffer>][] = [
+      ['noise-fractal.wasm', getNoiseFractalWasmBytes()],
+      ['noise-tile.wasm', getNoiseTileWasmBytes()],
+    ];
+    for (const [file, bytes] of entries) {
+      expect(WebAssembly.validate(bytes), file).toBe(true);
+      expect(bytes.byteLength, file).toBeLessThanOrEqual(4096);
+      const onDisk = new Uint8Array(readFileSync(join(wasmDir, file)));
+      expect(bytes, `${file} matches src/wasm/bytes.ts`).toEqual(onDisk);
+    }
+
+    const mods = getNoiseWasmModules();
+    expect(mods).not.toBeNull();
+    expect(mods?.fractal).toBeInstanceOf(WebAssembly.Module);
+    expect(mods?.tile).toBeInstanceOf(WebAssembly.Module);
+    if (mods) seedNoiseWasmModules(mods);
+    expect(isNoiseWasmAvailable()).toBe(true);
+  });
+
+  it('matches TS fbm2 and ridged2 bit-for-bit across random points, seams, extreme coords, NaN/Inf, and octave slices', () => {
+    const rng = new Pcg32(42n);
+    const seeds = [0, 1, -1, 0x1234_5678, 0x7fff_ffff, -0x8000_0000];
+    const coords: [number, number][] = [
+      [0, 0],
+      [-0, -0],
+      [0, -0],
+      [-0, 0],
+      [1, 1],
+      [-1, -1],
+      [13, 5],
+      [13 - 2 ** -30, 5 - 2 ** -30],
+      [-(2 ** -30), -(2 ** -30)],
+      [-1e-17, -1e-17],
+      [4096 - 1e-12, -1234.5],
+      [2 ** 31 - 0.25, -(2 ** 31) + 0.25],
+      [2 ** 31 + 17.5, 2 ** 32 + 0.375],
+      [2 ** 52 + 0.5, -(2 ** 52) - 0.5],
+      [2 ** 60, -(2 ** 60)],
+      [1e25, -1e25],
+      [Number.NaN, 1.5],
+      [1.5, Number.NaN],
+      [Number.POSITIVE_INFINITY, 1.5],
+      [1.5, Number.NEGATIVE_INFINITY],
+    ];
+    for (let i = 0; i < 400; i++) {
+      coords.push([rng.range(-5000, 5000), rng.range(-5000, 5000)]);
+    }
+
+    const configs: [Octaves, number, number][] = [
+      [O_TORUS, 0, 8],
+      [O_TORUS, 0, 1],
+      [O_TORUS, 3, 8],
+      [O_TORUS, 4, 4],
+      [O_RING, 0, 8],
+      [O_RING, 2, 7],
+      [O_NOWRAP, 0, 6],
+      [O_HUGE_PERIOD, 0, 4],
+    ];
+
+    for (const seed of seeds) {
+      for (const [o, start, end] of configs) {
+        for (const [x, y] of coords) {
+          const wf = fbm2Wasm(seed, x, y, o, start, end);
+          const tf = fbm2(seed, x, y, o, start, end);
+          if (!sameBits(wf, tf)) {
+            throw new Error(
+              `fbm2 mismatch seed=${seed} x=${x} y=${y} [${start},${end}): wasm=${wf} ts=${tf}`,
+            );
+          }
+          const wr = ridged2Wasm(seed, x, y, o, start, end);
+          const tr = ridged2(seed, x, y, o, start, end);
+          if (!sameBits(wr, tr)) {
+            throw new Error(
+              `ridged2 mismatch seed=${seed} x=${x} y=${y} [${start},${end}): wasm=${wr} ts=${tr}`,
+            );
+          }
+        }
+      }
+    }
+  });
+
+  it('stays bit-identical across 400+ distinct seeds forcing WASM seed-cache evictions', () => {
+    const x = 17.34375;
+    const y = -9.609375;
+    for (let i = 0; i < 420; i++) {
+      const seed = (Math.imul(i + 13, 0x45d9_f3b) ^ 0x5a5a_a5a5) | 0;
+      expect(sameBits(fbm2Wasm(seed, x, y, O_RING), fbm2(seed, x, y, O_RING))).toBe(true);
+      expect(sameBits(ridged2Wasm(seed, x, y, O_RING), ridged2(seed, x, y, O_RING))).toBe(true);
+    }
+    for (let i = 0; i < 32; i++) {
+      const seed = (Math.imul(i + 13, 0x45d9_f3b) ^ 0x5a5a_a5a5) | 0;
+      expect(sameBits(fbm2Wasm(seed, x, y, O_RING), fbm2(seed, x, y, O_RING))).toBe(true);
+      expect(sameBits(ridged2Wasm(seed, x, y, O_RING), ridged2(seed, x, y, O_RING))).toBe(true);
+    }
+  });
+
+  it('fills 65x65 tiles, seam-straddling tiles, and >8192 chunked tiles bit-identically', () => {
+    const seed = 0x2468_ace0;
+
+    // 1. Standard 65x65 terrain tile (4,225 samples, single WASM call) straddling seam x = 4096.
+    const w1 = 65;
+    const h1 = 65;
+    const x0 = 4095.5;
+    const y0 = -32.25;
+    const dx = 1 / 64;
+    const dy = 1 / 64;
+    const fbmOut = fbm2Tile(seed, x0, y0, dx, dy, w1, h1, O_RING);
+    const ridOut = ridged2Tile(seed, x0, y0, dx, dy, w1, h1, O_RING);
+    expect(fbmOut.length).toBe(w1 * h1);
+    expect(ridOut.length).toBe(w1 * h1);
+    for (let iy = 0; iy < h1; iy++) {
+      const y = y0 + iy * dy;
+      for (let ix = 0; ix < w1; ix++) {
+        const idx = iy * w1 + ix;
+        const x = x0 + ix * dx;
+        if (!sameBits(fbmOut[idx] as number, fbm2(seed, x, y, O_RING))) {
+          throw new Error(`fbm2Tile 65x65 mismatch at (${ix},${iy})`);
+        }
+        if (!sameBits(ridOut[idx] as number, ridged2(seed, x, y, O_RING))) {
+          throw new Error(`ridged2Tile 65x65 mismatch at (${ix},${iy})`);
+        }
+      }
+    }
+
+    // 2. Multi-strip chunked tile: 100x96 = 9,600 > 8,192 samples with partial octaves [2, 6).
+    const w2 = 100;
+    const h2 = 96;
+    const dx2 = 0.137;
+    const dy2 = 0.193;
+    const chunkFbm = fbm2Tile(seed, -3.1, 4.7, dx2, dy2, w2, h2, O_TORUS, undefined, 2, 6);
+    const chunkRid = ridged2Tile(seed, -3.1, 4.7, dx2, dy2, w2, h2, O_TORUS, undefined, 2, 6);
+    for (const iy of [0, 1, 80, 81, 82, 95]) {
+      const y = 4.7 + iy * dy2;
+      for (const ix of [0, 1, 49, 99]) {
+        const idx = iy * w2 + ix;
+        const x = -3.1 + ix * dx2;
+        expect(sameBits(chunkFbm[idx] as number, fbm2(seed, x, y, O_TORUS, 2, 6))).toBe(true);
+        expect(sameBits(chunkRid[idx] as number, ridged2(seed, x, y, O_TORUS, 2, 6))).toBe(true);
+      }
+    }
+
+    // 3. Ultra-wide tile: 8,300 x 2 (> 256 strip width and > 8,192 samples).
+    const w3 = 8300;
+    const wideOut = fbm2Tile(seed, 0.3, -1.2, 0.017, 0.5, w3, 2, O_RING, undefined, 0, 4);
+    for (const iy of [0, 1]) {
+      const y = -1.2 + iy * 0.5;
+      for (const ix of [0, 255, 256, 4095, 8191, 8192, 8299]) {
+        const x = 0.3 + ix * 0.017;
+        expect(sameBits(wideOut[iy * w3 + ix] as number, fbm2(seed, x, y, O_RING, 0, 4))).toBe(
+          true,
+        );
+      }
+    }
+
+    // 4. Empty tile & empty octave slice.
+    expect(fbm2Tile(seed, 0, 0, 1, 1, 0, 5, O_RING).length).toBe(0);
+    const emptyOct = fbm2Tile(seed, 0, 0, 1, 1, 4, 4, O_RING, undefined, 3, 3);
+    for (let i = 0; i < 16; i++) expect(emptyOct[i]).toBe(0);
+  });
+
+  it('evaluates bulk batches (> 4,096 chunk boundary, in-place, forward-overlapping) bit-identically', () => {
+    const seed = 0x9988_7766;
+    const n = 5000;
+    const xs = new Float64Array(n);
+    const ys = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+      xs[i] = (i - 2500) * 0.173;
+      ys[i] = ((i % 131) - 65) * 0.311;
+    }
+    xs[10] = Number.NaN;
+    ys[11] = Number.POSITIVE_INFINITY;
+    xs[12] = 2 ** 60;
+
+    const fbmOut = fbm2Batch(seed, xs, ys, O_TORUS);
+    const ridOut = ridged2Batch(seed, xs, ys, O_TORUS);
+    for (let i = 0; i < n; i++) {
+      if (!sameBits(fbmOut[i] as number, fbm2(seed, xs[i] as number, ys[i] as number, O_TORUS))) {
+        throw new Error(`fbm2Batch mismatch at ${i}`);
+      }
+      if (
+        !sameBits(ridOut[i] as number, ridged2(seed, xs[i] as number, ys[i] as number, O_TORUS))
+      ) {
+        throw new Error(`ridged2Batch mismatch at ${i}`);
+      }
+    }
+
+    // Forward-overlapping view across chunk boundary (> 4,096).
+    const xBuf = new Float64Array(n + 1);
+    xBuf.set(xs, 0);
+    const overlapOut = xBuf.subarray(1);
+    fbm2Batch(seed, xBuf.subarray(0, n), ys, O_TORUS, overlapOut);
+    for (const i of [0, 1, 4095, 4096, 4999]) {
+      expect(sameBits(overlapOut[i] as number, fbmOut[i] as number)).toBe(true);
+    }
+
+    expect(fbm2Batch(seed, new Float64Array(0), new Float64Array(0), O_TORUS).length).toBe(0);
+  });
+
+  it('falls back seamlessly to TS with bit-identical results when dynamic Wasm is unavailable (workerd)', () => {
+    const seed = 0x1357_2468;
+    const wasmTile = fbm2Tile(seed, 1.25, -2.5, 0.25, 0.25, 9, 9, O_TORUS);
+    const wasmRidTile = ridged2Tile(seed, 1.25, -2.5, 0.25, 0.25, 9, 9, O_TORUS);
+    const xs = new Float64Array([0.5, 13 - 1e-9, -4.25, Number.NaN]);
+    const ys = new Float64Array([-0.5, 2.25, 5.75, 1.0]);
+    const wasmBatch = fbm2Batch(seed, xs, ys, O_TORUS);
+
+    setNoiseWasmFallbackForTest(true);
+    try {
+      expect(isNoiseWasmAvailable()).toBe(false);
+      expect(getNoiseWasmModules()).toBeNull();
+      expect(sameBits(fbm2Wasm(seed, 1.25, -2.5, O_TORUS), fbm2(seed, 1.25, -2.5, O_TORUS))).toBe(
+        true,
+      );
+      expect(
+        sameBits(ridged2Wasm(seed, 1.25, -2.5, O_TORUS), ridged2(seed, 1.25, -2.5, O_TORUS)),
+      ).toBe(true);
+
+      const fbTile = fbm2Tile(seed, 1.25, -2.5, 0.25, 0.25, 9, 9, O_TORUS);
+      const fbRidTile = ridged2Tile(seed, 1.25, -2.5, 0.25, 0.25, 9, 9, O_TORUS);
+      const fbBatch = fbm2Batch(seed, xs, ys, O_TORUS);
+      for (let i = 0; i < wasmTile.length; i++) {
+        expect(sameBits(fbTile[i] as number, wasmTile[i] as number)).toBe(true);
+        expect(sameBits(fbRidTile[i] as number, wasmRidTile[i] as number)).toBe(true);
+      }
+      for (let i = 0; i < xs.length; i++) {
+        expect(sameBits(fbBatch[i] as number, wasmBatch[i] as number)).toBe(true);
+      }
+    } finally {
+      setNoiseWasmFallbackForTest(false);
+    }
+    expect(isNoiseWasmAvailable()).toBe(true);
+  });
+
+  it('rejects invalid inputs with RangeError in both Wasm and fallback paths', () => {
+    for (const fallback of [false, true]) {
+      setNoiseWasmFallbackForTest(fallback);
+      try {
+        expect(() => fbm2Wasm(1, 0, 0, { ...O_RING, octaves: 0 })).toThrow(RangeError);
+        expect(() => ridged2Wasm(1, 0, 0, { ...O_RING, gain: 0 })).toThrow(RangeError);
+        expect(() => fbm2Tile(1, 0, 0, 1, 1, -1, 4, O_RING)).toThrow(RangeError);
+        expect(() => fbm2Tile(1, 0, 0, 1, 1, 4, 1.5, O_RING)).toThrow(RangeError);
+        expect(() => fbm2Tile(1, 0, 0, 1, 1, 4, 4, O_RING, new Float64Array(10))).toThrow(
+          RangeError,
+        );
+        expect(() => fbm2Batch(1, new Float64Array(4), new Float64Array(3), O_RING)).toThrow(
+          RangeError,
+        );
+        expect(() =>
+          ridged2Batch(1, new Float64Array(4), new Float64Array(4), O_RING, new Float64Array(2)),
+        ).toThrow(RangeError);
+      } finally {
+        setNoiseWasmFallbackForTest(false);
+      }
+    }
+  });
+
+  it('beats the TS baseline on 65x65 tile fills under @arcward/perfkit measureBudget', async () => {
+    const seed = 0x2468_ace0;
+    const w = 65;
+    const h = 65;
+    const tiles = 16;
+    const out = new Float64Array(w * h);
+
+    const tsFbm = await measureBudget(
+      () => {
+        for (let t = 0; t < tiles; t++) {
+          let idx = 0;
+          for (let iy = 0; iy < h; iy++) {
+            const y = -32.25 + iy * (1 / 64);
+            for (let ix = 0; ix < w; ix++) {
+              out[idx++] = fbm2(seed, 4095.5 + ix * (1 / 64), y, O_RING);
+            }
+          }
+        }
+      },
+      { warmups: 2, rounds: 5, pauseMs: 10 },
+    );
+
+    const wasmFbm = await measureBudget(
+      () => {
+        for (let t = 0; t < tiles; t++) {
+          fbm2Tile(seed, 4095.5, -32.25, 1 / 64, 1 / 64, w, h, O_RING, out);
+        }
+      },
+      { warmups: 2, rounds: 5, pauseMs: 10 },
+    );
+
+    const tsRidged = await measureBudget(
+      () => {
+        for (let t = 0; t < tiles; t++) {
+          let idx = 0;
+          for (let iy = 0; iy < h; iy++) {
+            const y = -32.25 + iy * (1 / 64);
+            for (let ix = 0; ix < w; ix++) {
+              out[idx++] = ridged2(seed, 4095.5 + ix * (1 / 64), y, O_RING);
+            }
+          }
+        }
+      },
+      { warmups: 2, rounds: 5, pauseMs: 10 },
+    );
+
+    const wasmRidged = await measureBudget(
+      () => {
+        for (let t = 0; t < tiles; t++) {
+          ridged2Tile(seed, 4095.5, -32.25, 1 / 64, 1 / 64, w, h, O_RING, out);
+        }
+      },
+      { warmups: 2, rounds: 5, pauseMs: 10 },
+    );
+
+    const fbmPerTileMs = wasmFbm.normalisedMs / tiles;
+    const ridgedPerTileMs = wasmRidged.normalisedMs / tiles;
+    const fbmSpeedup = tsFbm.normalisedMs / wasmFbm.normalisedMs;
+    const ridgedSpeedup = tsRidged.normalisedMs / wasmRidged.normalisedMs;
+    console.log(
+      `noise-wasm 65x65 (8 oct): fbm2Tile ${fbmPerTileMs.toFixed(3)} ms/tile (${fbmSpeedup.toFixed(2)}x vs TS ${(tsFbm.normalisedMs / tiles).toFixed(3)} ms), ridged2Tile ${ridgedPerTileMs.toFixed(3)} ms/tile (${ridgedSpeedup.toFixed(2)}x vs TS ${(tsRidged.normalisedMs / tiles).toFixed(3)} ms), factor=${wasmFbm.runnerFactor.toFixed(2)}`,
+    );
+
+    // Real budget: 0.25 ms per 65x65 8-octave tile (10x CI threshold: 2.5 ms/tile, AGENTS.md rule 9).
+    expect(fbmPerTileMs).toBeLessThan(2.5);
+    expect(ridgedPerTileMs).toBeLessThan(2.5);
+    expect(wasmFbm.normalisedMs).toBeLessThan(tsFbm.normalisedMs);
+    expect(wasmRidged.normalisedMs).toBeLessThan(tsRidged.normalisedMs);
+  });
+});

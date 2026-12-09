@@ -3,6 +3,7 @@
 import { emptyViewState, type FrameContext, type RingSpec } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { OverviewSkirtPass } from '../horizon-skirt/pass.ts';
 import { SkyDelightersPass } from '../sky-delighters/pass.ts';
 import { createSkyPass } from './pass.ts';
@@ -362,5 +363,74 @@ describe('sky, sky-delighters, and horizon-skirt lifecycle & NaN guards (#707)',
       expect(h.buffers.every((b) => b.destroyed)).toBe(true);
       expect(h.textures.every((t) => t.destroyed)).toBe(true);
     }
+  });
+
+  it('coalesces SkyPass into depth-attached sharedColorPass and falls back cleanly otherwise (#1219)', async () => {
+    const h = makeMockDevice(false);
+    const ring = debugRing();
+    const pass = createSkyPass();
+    await pass.init(h.device, ring);
+
+    const sharedCalls: string[] = [];
+    const sharedEncoder = {
+      setViewport(x: number, y: number, w: number, hPx: number) {
+        sharedCalls.push(`vp:${x},${y},${w},${hPx}`);
+      },
+      setScissorRect(x: number, y: number, w: number, hPx: number) {
+        sharedCalls.push(`sc:${x},${y},${w},${hPx}`);
+      },
+      setPipeline() {
+        sharedCalls.push('pipe');
+      },
+      setBindGroup() {
+        sharedCalls.push('bg');
+      },
+      draw(count: number) {
+        sharedCalls.push(`draw:${count}`);
+      },
+      end() {
+        sharedCalls.push('end');
+      },
+    } as unknown as GPURenderPassEncoder;
+
+    // 1. With sharedColorPass.hasDepth === true -> draws into shared pass with 0 beginRenderPass calls.
+    const coalescedCtx = {
+      ...makeFrameContext(h, ring),
+      sharedColorPass: { encoder: sharedEncoder, hasDepth: true },
+    } as HifiFrameContext;
+    pass.encode(coalescedCtx);
+    expect(h.passes).toHaveLength(0);
+    expect(sharedCalls).toEqual(['vp:0,0,1280,720', 'sc:0,0,1280,720', 'pipe', 'bg', 'draw:3']);
+
+    // 2. With sharedColorPass.hasDepth === false -> falls back to standalone depthReadOnly pass.
+    const depthlessCtx = {
+      ...makeFrameContext(h, ring),
+      sharedColorPass: { encoder: sharedEncoder, hasDepth: false },
+    } as HifiFrameContext;
+    pass.encode(depthlessCtx);
+    expect(h.passes).toHaveLength(1);
+    expect(h.passes[0]?.desc.depthStencilAttachment?.depthReadOnly).toBe(true);
+    expect(h.passes[0]?.draws).toBe(1);
+
+    // 3. Standalone pass still calls end() via try/finally when draw throws.
+    let ended = 0;
+    const throwCtx = makeFrameContext(h, ring, {
+      encoder: {
+        beginRenderPass: () => ({
+          setPipeline() {},
+          setBindGroup() {},
+          draw() {
+            throw new Error('simulated sky draw throw');
+          },
+          end() {
+            ended++;
+          },
+        }),
+      } as unknown as GPUCommandEncoder,
+    });
+    expect(() => pass.encode(throwCtx)).toThrow(/simulated sky draw throw/);
+    expect(ended).toBe(1);
+
+    pass.destroy();
   });
 });

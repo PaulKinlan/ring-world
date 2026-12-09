@@ -1,0 +1,21 @@
+{
+  "name": "@arcward/tool-models",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "3D model tools: write and read the runtime .glb subset, levels of detail, import and check.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "arcward": {
+    "layer": 8
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "lint": "biome check .",
+    "test": "vitest run --passWithNoTests"
+  },
+  "dependencies": {
+    "@arcward/core": "workspace:*"
+  }
+}
