@@ -64,7 +64,7 @@ function checkRecord(r: unknown): string | null {
     case 'hist':
       if (!str(r.n, MAX_NAME)) return 'n invalid';
       if (!num(r.t)) return 't invalid';
-      if (!nonNegNum(r.count) || !Number.isInteger(r.count)) return 'count invalid';
+      if (!nonNegNum(r.count) || !Number.isSafeInteger(r.count)) return 'count invalid';
       for (const f of ['p50', 'p95', 'p99', 'max'] as const) {
         if (!nonNegNum(r[f])) return `${f} invalid`;
       }

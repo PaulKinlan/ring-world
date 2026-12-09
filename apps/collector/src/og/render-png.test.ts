@@ -1,7 +1,14 @@
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { buildOgMeta } from './moderate.ts';
-import { CARD_HEIGHT, CARD_WIDTH, parseCardParams, renderOgCardPng } from './render-png.ts';
+import {
+  CARD_HEIGHT,
+  CARD_WIDTH,
+  type OgRenderParams,
+  parseCardParams,
+  renderOgCardPng,
+} from './render-png.ts';
+import { handleOgCard } from './route.ts';
 
 function crc32(bytes: Uint8Array): number {
   let c = 0xffffffff;
@@ -92,5 +99,53 @@ describe('OG deterministic 1200x630 PNG card renderer (#175)', () => {
     expect(png.byteLength).toBeGreaterThan(200);
     expect(Buffer.from(png).includes('script')).toBe(false);
     expect(Buffer.from(png).includes('secret')).toBe(false);
+  });
+
+  it('falls back cleanly on empty query params, direct non-finite/negative OgRenderParams, and invalid route requests', async () => {
+    // Empty/whitespace query params must use defaults rather than coercing "" -> 0.
+    const emptyParams = parseCardParams(
+      new URLSearchParams({ t: '', rad: '   ', w: '', atmo: '', ocean: '' }),
+    );
+    expect(emptyParams.t).toBe(0.5);
+    expect(emptyParams.radiusKm).toBe(347_000);
+    expect(emptyParams.widthKm).toBe(14_400);
+    expect(emptyParams.atmosphereDensity).toBe(1);
+    expect(emptyParams.oceanFraction).toBe(0.45);
+
+    const nullParams = parseCardParams(null as unknown as URLSearchParams);
+    expect(nullParams.ringClass).toBe('tuned');
+
+    // Direct renderOgCardPng calls with NaN / negative / nullish fields stay valid & deterministic.
+    const baseline = await renderOgCardPng(nullParams);
+    const corrupted = await renderOgCardPng({
+      ringClass: 'invalid',
+      t: Number.NaN,
+      radiusKm: -100,
+      widthKm: -50,
+      starRgb: [Number.NaN, 240, 210],
+      atmosphereDensity: Number.NaN,
+      oceanFraction: Number.NaN,
+      seed: Number.NaN,
+      verifiedTitle: 123 as unknown as string,
+    });
+    expect(corrupted).toEqual(baseline);
+
+    const negativeT = await renderOgCardPng({
+      ...nullParams,
+      t: -0.25,
+    });
+    const wrappedT = await renderOgCardPng({
+      ...nullParams,
+      t: 0.75,
+    });
+    expect(negativeT).toEqual(wrappedT);
+
+    const fromNull = await renderOgCardPng(null as unknown as OgRenderParams);
+    expect(fromNull).toEqual(baseline);
+
+    const badReqRes = await handleOgCard(null as unknown as Request);
+    expect(badReqRes.status).toBe(400);
+    const badUrlRes = await handleOgCard({ method: 'GET', url: 'not a valid url' } as Request);
+    expect(badUrlRes.status).toBe(400);
   });
 });

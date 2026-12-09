@@ -16,6 +16,12 @@ function getEdgeCache(): Cache | null {
 
 /** Handles `GET` and `HEAD` requests to `/_/og/card.png` with edge caching and strict 405 checks. */
 export async function handleOgCard(request: Request): Promise<Response> {
+  if (!request || typeof request.url !== 'string') {
+    return new Response(JSON.stringify({ error: 'invalid request' }), {
+      status: 400,
+      headers: { 'Content-Type': 'application/json; charset=utf-8' },
+    });
+  }
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     return new Response(JSON.stringify({ error: 'method not allowed' }), {
       status: 405,
@@ -26,8 +32,18 @@ export async function handleOgCard(request: Request): Promise<Response> {
     });
   }
 
+  let url: URL;
+  try {
+    url = new URL(request.url);
+  } catch {
+    return new Response(JSON.stringify({ error: 'invalid url' }), {
+      status: 400,
+      headers: { 'Content-Type': 'application/json; charset=utf-8' },
+    });
+  }
+
   const cache = getEdgeCache();
-  const cacheKey = request.method === 'GET' ? new Request(request.url, { method: 'GET' }) : null;
+  const cacheKey = request.method === 'GET' ? new Request(url.href, { method: 'GET' }) : null;
   if (cache && cacheKey) {
     try {
       const hit = await cache.match(cacheKey);
@@ -37,7 +53,6 @@ export async function handleOgCard(request: Request): Promise<Response> {
     }
   }
 
-  const url = new URL(request.url);
   const params = parseCardParams(url.searchParams);
   const png = await renderOgCardPng(params);
 
