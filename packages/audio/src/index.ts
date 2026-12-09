@@ -9,6 +9,7 @@ export * from './bus/public.ts';
 export * from './chimes/public.ts';
 export * from './core/public.ts';
 export * from './craft/public.ts';
+export * from './cylinder-resonance/public.ts';
 export * from './echo-stones/public.ts';
 export * from './fauna/public.ts';
 export * from './footsteps/public.ts';
