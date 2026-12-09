@@ -184,5 +184,162 @@ describe('apps/web/src/ring-atlas', () => {
         ownDialog,
       ),
     ).toBe(true);
+
+    // Regression (#2575): html.aw-clean, doc.activeElement editable controls, and throwing DOM accessors.
+    expect(
+      shouldToggleRingAtlas(
+        { code: 'KeyZ', altKey: true, shiftKey: true },
+        { documentElement: { classList: { contains: (cls: string) => cls === 'aw-clean' } } },
+      ),
+    ).toBe(false);
+    expect(
+      shouldToggleRingAtlas(
+        { code: 'KeyZ', altKey: true, shiftKey: true },
+        { activeElement: { tagName: 'INPUT' } },
+      ),
+    ).toBe(false);
+    expect(
+      shouldToggleRingAtlas(
+        { code: 'KeyZ', altKey: true, shiftKey: true },
+        {
+          querySelector: () => {
+            throw new Error('detached');
+          },
+        },
+      ),
+    ).toBe(false);
+  });
+
+  it('syncs dialogOpen, aria-expanded, focus, and listener cleanup on native dialog.close() (#2575)', () => {
+    const winListeners = new Map<string, Set<(ev: Event) => void>>();
+    interface NodeStub {
+      tagName: string;
+      className: string;
+      textContent: string;
+      open: boolean;
+      focused: boolean;
+      attrs: Map<string, string>;
+      listeners: Map<string, Set<(ev: Event) => void>>;
+      setAttribute(k: string, v: string): void;
+      getAttribute(k: string): string | null;
+      removeAttribute(k: string): void;
+      appendChild<T>(c: T): T;
+      replaceChildren(..._nodes: unknown[]): void;
+      addEventListener(type: string, fn: (ev: Event) => void): void;
+      removeEventListener(type: string, fn: (ev: Event) => void): void;
+      dispatch(type: string): void;
+      showModal(): void;
+      close(): void;
+      focus(): void;
+      remove(): void;
+    }
+    const makeNode = (tag: string): NodeStub => {
+      const node: NodeStub = {
+        tagName: tag.toUpperCase(),
+        className: '',
+        textContent: '',
+        open: false,
+        focused: false,
+        attrs: new Map(),
+        listeners: new Map(),
+        setAttribute(k, v) {
+          this.attrs.set(k, v);
+        },
+        getAttribute(k) {
+          return this.attrs.get(k) ?? null;
+        },
+        removeAttribute(k) {
+          this.attrs.delete(k);
+        },
+        appendChild(c) {
+          return c;
+        },
+        replaceChildren() {},
+        addEventListener(type, fn) {
+          let set = this.listeners.get(type);
+          if (!set) {
+            set = new Set();
+            this.listeners.set(type, set);
+          }
+          set.add(fn);
+        },
+        removeEventListener(type, fn) {
+          this.listeners.get(type)?.delete(fn);
+        },
+        dispatch(type) {
+          for (const fn of this.listeners.get(type) ?? []) fn({ type } as Event);
+        },
+        showModal() {
+          this.open = true;
+        },
+        close() {
+          this.open = false;
+          this.dispatch('close');
+        },
+        focus() {
+          this.focused = true;
+        },
+        remove() {},
+      };
+      return node;
+    };
+
+    const head = makeNode('head');
+    const body = makeNode('body');
+    const created: NodeStub[] = [];
+    const doc = {
+      head,
+      body,
+      createElement(tag: string) {
+        const el = makeNode(tag);
+        created.push(el);
+        return el;
+      },
+      getElementById: () => null,
+      querySelector: () => null,
+    } as unknown as Document;
+    const win = {
+      addEventListener(t: string, fn: (ev: Event) => void) {
+        let set = winListeners.get(t);
+        if (!set) {
+          set = new Set();
+          winListeners.set(t, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener(t: string, fn: (ev: Event) => void) {
+        winListeners.get(t)?.delete(fn);
+      },
+    } as unknown as Window;
+
+    const app = {
+      address: { ring: 'amber-hollow', flags: ['ring-atlas'] },
+      readLiveView: () => ({ pos: { ts0: 0, s: 100, u: 0, h: 5 }, look: [0, 0] as const }),
+    } as unknown as App;
+
+    const ctrl = attachRingAtlas(app, { doc, win, storage: null });
+    const triggerBtn = created.find((e) => e.className.includes('aw-atlas-trigger'));
+    const dialogEl = created.find((e) => e.tagName === 'DIALOG');
+    expect(triggerBtn).toBeDefined();
+    expect(dialogEl).toBeDefined();
+    if (!triggerBtn || !dialogEl) return;
+
+    ctrl.setOpen(true);
+    expect(ctrl.open).toBe(true);
+    expect(triggerBtn.getAttribute('aria-expanded')).toBe('true');
+
+    // Direct native dialog.close() without calling setOpen(false) syncs state cleanly.
+    triggerBtn.focused = false;
+    dialogEl.close();
+    expect(ctrl.open).toBe(false);
+    expect(triggerBtn.getAttribute('aria-expanded')).toBe('false');
+    expect(triggerBtn.focused).toBe(true);
+
+    // Next toggle opens cleanly (was not stuck at dialogOpen=true).
+    expect(ctrl.toggleOpen()).toBe(true);
+    expect(dialogEl.open).toBe(true);
+
+    ctrl.stop();
+    expect(dialogEl.listeners.get('close')?.size ?? 0).toBe(0);
   });
 });
