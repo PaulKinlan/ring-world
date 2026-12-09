@@ -9,7 +9,6 @@ import { FrameRing } from './frames.ts';
 import {
   type BarRow,
   type BudgetStatus,
-  budgetStatus,
   buildPerfSnapshot,
   groupMetrics,
   histKey,
@@ -265,7 +264,7 @@ function syncBars(
       dom.row.classList.toggle('aw-selected', isSelected);
       dom.name.setAttribute('aria-pressed', isSelected ? 'true' : 'false');
     }
-    const status = budgetStatus(r.p95, r.budget);
+    const status = r.status;
     const meta = STATUS_META[status];
     if (dom.status !== status) {
       dom.status = status;

@@ -1,4 +1,5 @@
 import {
+  FRAME_INTERVAL_METRIC,
   frameMetric,
   gpuPassMetric,
   type ObsRecord,
@@ -381,5 +382,38 @@ describe('perf-hud', () => {
     // Late obs batch after destroy must not throw or re-open telemetry bars (#697).
     ui.sink.write([hist('render', gpuPassMetric('sky'), 2.1)]);
     ui.flush();
+  });
+
+  it('shows green OK for frame interval at locked 60 Hz (16.7-17.8 ms) and WARN/OVER on real drops (#1155)', () => {
+    const { panel, ui } = mountFake();
+    ui.toggleHud(true);
+
+    // Locked 60 Hz display vsync (17.4 ms p95 against 16.6 ms total) must show OK, not red OVER.
+    ui.sink.write([hist('render', FRAME_INTERVAL_METRIC, 17.4)]);
+    ui.flush();
+    const el = panel('perf-hud');
+    const row = el.querySelector<HTMLElement>('[data-metric="frame interval"]') as HTMLElement;
+    const bar = row.querySelector<HTMLElement>('.aw-bar') as HTMLElement;
+    const badge = row.querySelector<HTMLElement>('.aw-badge') as HTMLElement;
+    expect(badge.dataset.status).toBe('ok');
+    expect(badge.textContent).toContain('OK');
+    expect(bar.classList.contains('aw-over')).toBe(false);
+    expect(bar.classList.contains('aw-near')).toBe(false);
+    expect(bar.getAttribute('aria-valuetext')).toContain('within budget');
+
+    // Moderate hitch (20.5 ms, between 1.1x and 1.5x) transitions to WARN.
+    ui.sink.write([hist('render', FRAME_INTERVAL_METRIC, 20.5)]);
+    ui.flush();
+    expect(badge.dataset.status).toBe('warn');
+    expect(badge.textContent).toContain('WARN');
+    expect(bar.classList.contains('aw-near')).toBe(true);
+    expect(bar.classList.contains('aw-over')).toBe(false);
+
+    // Severe drop (26.0 ms, > 1.5x) transitions to OVER.
+    ui.sink.write([hist('render', FRAME_INTERVAL_METRIC, 26.0)]);
+    ui.flush();
+    expect(badge.dataset.status).toBe('over');
+    expect(badge.textContent).toContain('OVER');
+    expect(bar.classList.contains('aw-over')).toBe(true);
   });
 });
