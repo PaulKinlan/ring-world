@@ -1,0 +1,361 @@
+// Pure-Node accessibility, pointer-lock release, focus restoration, CSS, and ref-counted style
+// tests for `packages/ui/src/panels/ring-picker/panel.ts` (#1908).
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { PanelContext, UiApi, UiState } from '../../types.ts';
+import panel, { RING_PICKER_CSS, RING_PICKER_STYLE_ID } from './panel.ts';
+
+class FakeNode {
+  readonly ownerDocument: FakeDocument;
+  readonly children: FakeNode[] = [];
+  readonly attrs = new Map<string, string>();
+  readonly style: Record<string, string> = {};
+  readonly listeners = new Map<string, Set<(ev: FakeEvent) => void>>();
+  readonly tagName: string;
+  parent: FakeNode | null = null;
+  disabled = false;
+  checked = false;
+  value = '';
+  textContent = '';
+
+  constructor(doc: FakeDocument, tagName: string) {
+    this.ownerDocument = doc;
+    this.tagName = tagName.toUpperCase();
+  }
+
+  get hidden(): boolean {
+    return this.attrs.has('hidden');
+  }
+  set hidden(v: boolean) {
+    if (v) this.attrs.set('hidden', '');
+    else this.attrs.delete('hidden');
+  }
+
+  get id(): string {
+    return this.attrs.get('id') ?? '';
+  }
+  set id(v: string) {
+    this.setAttribute('id', v);
+  }
+  get className(): string {
+    return this.attrs.get('class') ?? '';
+  }
+  set className(v: string) {
+    this.setAttribute('class', v);
+  }
+  get isConnected(): boolean {
+    let cur: FakeNode | null = this;
+    while (cur) {
+      if (cur === this.ownerDocument.rootNode) return true;
+      cur = cur.parent;
+    }
+    return false;
+  }
+  get options(): FakeNode[] {
+    return this.children.filter((c) => c.tagName === 'OPTION');
+  }
+  get classList() {
+    return {
+      contains: (cls: string) =>
+        (this.attrs.get('class') ?? '').split(/\s+/).filter(Boolean).includes(cls),
+    };
+  }
+
+  setAttribute(k: string, v: string): void {
+    this.attrs.set(k, v);
+  }
+  getAttribute(k: string): string | null {
+    return this.attrs.get(k) ?? null;
+  }
+  hasAttribute(k: string): boolean {
+    return this.attrs.has(k);
+  }
+  removeAttribute(k: string): void {
+    this.attrs.delete(k);
+  }
+  append(...nodes: (FakeNode | string)[]): void {
+    for (const n of nodes) {
+      if (typeof n === 'string') {
+        this.textContent += n;
+      } else {
+        if (n.parent) {
+          const idx = n.parent.children.indexOf(n);
+          if (idx >= 0) n.parent.children.splice(idx, 1);
+        }
+        n.parent = this;
+        this.children.push(n);
+      }
+    }
+  }
+  replaceChildren(...nodes: (FakeNode | string)[]): void {
+    for (const c of this.children) c.parent = null;
+    this.children.length = 0;
+    if (nodes.length === 0) return;
+    this.append(...nodes);
+  }
+  remove(): void {
+    if (!this.parent) return;
+    const idx = this.parent.children.indexOf(this);
+    if (idx >= 0) this.parent.children.splice(idx, 1);
+    this.parent = null;
+  }
+  contains(target: FakeNode | null): boolean {
+    let cur = target;
+    while (cur) {
+      if (cur === this) return true;
+      cur = cur.parent;
+    }
+    return false;
+  }
+  closest(): null {
+    return null;
+  }
+  addEventListener(type: string, fn: (ev: FakeEvent) => void): void {
+    let set = this.listeners.get(type);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(type, set);
+    }
+    set.add(fn);
+  }
+  removeEventListener(type: string, fn: (ev: FakeEvent) => void): void {
+    this.listeners.get(type)?.delete(fn);
+  }
+  dispatchEvent(ev: FakeEvent): boolean {
+    let cur: FakeNode | null = this;
+    while (cur && !ev.propagationStopped) {
+      for (const fn of cur.listeners.get(ev.type) ?? []) fn(ev);
+      if (!ev.bubbles) break;
+      cur = cur.parent;
+    }
+    return !ev.defaultPrevented;
+  }
+  click(): void {
+    this.dispatchEvent(new FakeEvent('click', { bubbles: true }));
+  }
+  focus(): void {
+    this.ownerDocument.activeElement = this;
+    this.dispatchEvent(new FakeEvent('focus', { bubbles: false }));
+  }
+  findAll(pred: (n: FakeNode) => boolean): FakeNode[] {
+    const out: FakeNode[] = [];
+    const visit = (n: FakeNode) => {
+      if (pred(n)) out.push(n);
+      for (const c of n.children) visit(c);
+    };
+    visit(this);
+    return out;
+  }
+  querySelectorAll(selector: string): FakeNode[] {
+    if (selector.startsWith('[')) {
+      const m = /^\[([^=\]]+)="([^"]+)"\]$/.exec(selector);
+      if (m) return this.findAll((n) => n.getAttribute(m[1] ?? '') === m[2]);
+    }
+    return this.findAll((n) => n.tagName.toLowerCase() === selector.toLowerCase());
+  }
+  querySelector(selector: string): FakeNode | null {
+    return this.querySelectorAll(selector)[0] ?? null;
+  }
+}
+
+class FakeEvent {
+  readonly type: string;
+  readonly key: string;
+  readonly code: string;
+  readonly bubbles: boolean;
+  defaultPrevented = false;
+  propagationStopped = false;
+  constructor(type: string, init?: { key?: string; code?: string; bubbles?: boolean }) {
+    this.type = type;
+    this.key = init?.key ?? '';
+    this.code = init?.code ?? '';
+    this.bubbles = Boolean(init?.bubbles);
+  }
+  preventDefault(): void {
+    this.defaultPrevented = true;
+  }
+  stopPropagation(): void {
+    this.propagationStopped = true;
+  }
+}
+
+class FakeDocument {
+  readonly rootNode: FakeNode;
+  readonly documentElement: FakeNode;
+  readonly head: FakeNode;
+  readonly body: FakeNode;
+  activeElement: FakeNode | null = null;
+  pointerLockElement: unknown = null;
+  exitPointerLockCalls = 0;
+  readonly defaultView = { location: { search: '' } };
+
+  constructor() {
+    this.rootNode = new FakeNode(this, 'html');
+    this.documentElement = this.rootNode;
+    this.head = new FakeNode(this, 'head');
+    this.body = new FakeNode(this, 'body');
+    this.rootNode.append(this.head, this.body);
+    this.activeElement = this.body;
+  }
+  createElement(tag: string): FakeNode {
+    return new FakeNode(this, tag);
+  }
+  createElementNS(_ns: string, tag: string): FakeNode {
+    return new FakeNode(this, tag);
+  }
+  getElementById(id: string): FakeNode | null {
+    return this.rootNode.findAll((n) => n.id === id)[0] ?? null;
+  }
+  exitPointerLock(): void {
+    this.exitPointerLockCalls++;
+    this.pointerLockElement = null;
+  }
+}
+
+function makeTestState(): UiState {
+  return {
+    ring: {
+      name: 'brightwater',
+      ringClass: 'great',
+      radiusM: 95_300_000,
+      widthM: 1_600_000,
+      dayLengthS: 30 * 3600,
+      gravityG: 0.99,
+    },
+    address: { ring: 'brightwater', overrides: { ringClass: 'great' }, look: [90, 5], flags: [] },
+    dayFraction: 0.25,
+    timeScale: 1,
+    mode: 'walk',
+    survey: null,
+  };
+}
+
+describe('ring-picker/panel (#1908)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('includes focus-visible, prefers-reduced-motion, and forced-colors CSS coverage', () => {
+    expect(RING_PICKER_CSS).toContain(':focus-visible');
+    expect(RING_PICKER_CSS).toContain('@media (prefers-reduced-motion: reduce)');
+    expect(RING_PICKER_CSS).toContain('@media (forced-colors: active)');
+    expect(RING_PICKER_CSS).toContain('forced-color-adjust: auto');
+    expect(RING_PICKER_CSS).toContain('ButtonText');
+    expect(RING_PICKER_CSS).toContain('HighlightText');
+  });
+
+  it('releases pointer lock/input, restores Tour focus on Exit/Escape, and ref-counts styles across mounts', () => {
+    const doc = new FakeDocument();
+    vi.stubGlobal('document', doc as unknown as Document);
+
+    const exitPointerLock = vi.fn();
+    const releaseGameInput = vi.fn();
+    const state = makeTestState();
+    const api: UiApi = {
+      presets: [
+        { id: 'great', name: 'Great' },
+        { id: 'small', name: 'Small' },
+      ],
+      initial: state,
+      dev: false,
+      setTimeScale() {},
+      setTimeOfDay() {},
+      setMode() {},
+      exitPointerLock,
+      releaseGameInput,
+    };
+
+    const elA = doc.createElement('section');
+    const elB = doc.createElement('section');
+    doc.body.append(elA, elB);
+
+    const instA = panel.mount({
+      api,
+      state,
+      el: elA as unknown as HTMLElement,
+      set() {},
+      toast() {},
+    } as unknown as PanelContext);
+    const instB = panel.mount({
+      api,
+      state,
+      el: elB as unknown as HTMLElement,
+      set() {},
+      toast() {},
+    } as unknown as PanelContext);
+
+    // Style injected once in head via ref-counting, zero inline <style> duplicates inside panel roots.
+    expect(doc.head.findAll((n) => n.id === RING_PICKER_STYLE_ID)).toHaveLength(1);
+    expect(elA.findAll((n) => n.tagName === 'STYLE')).toHaveLength(0);
+    expect(elB.findAll((n) => n.tagName === 'STYLE')).toHaveLength(0);
+
+    // Expanding/focusing main select via hotkey path releases held game keys without double-calling exitPointerLock.
+    const selectEl = elA.querySelector('select');
+    selectEl?.dispatchEvent(new FakeEvent('focus'));
+    expect(exitPointerLock).toHaveBeenCalledTimes(0);
+    expect(releaseGameInput).toHaveBeenCalledTimes(1);
+
+    // Expanding Tour releases pointer lock + held input and labels region accessibly.
+    const tourBtn = elA.findAll((n) => n.tagName === 'BUTTON' && n.textContent === 'Tour')[0];
+    const tourBox = elA.querySelector('[data-tour="bar"]');
+    expect(tourBtn).toBeDefined();
+    expect(tourBox?.getAttribute('role')).toBe('region');
+    expect(tourBox?.hidden).toBe(true);
+
+    tourBtn?.focus();
+    tourBtn?.click();
+    expect(tourBox?.hidden).toBe(false);
+    expect(exitPointerLock).toHaveBeenCalledTimes(1);
+    expect(releaseGameInput).toHaveBeenCalledTimes(2);
+
+    // Clicking Exit inside Tour closes tourBox and restores focus to Tour toggle (not body).
+    const exitBtn = elA.querySelector('[aria-label="Exit guided tour"]');
+    exitBtn?.focus();
+    exitBtn?.click();
+    expect(tourBox?.hidden).toBe(true);
+    expect(doc.activeElement).toBe(tourBtn);
+
+    // Re-opening Tour then pressing Escape inside a tour control closes Tour and restores focus.
+    tourBtn?.click();
+    expect(tourBox?.hidden).toBe(false);
+    const nextBtn = elA.querySelector('[aria-label="Next preset"]');
+    nextBtn?.focus();
+    const esc = new FakeEvent('keydown', { key: 'Escape', bubbles: true });
+    nextBtn?.dispatchEvent(esc);
+    expect(esc.defaultPrevented).toBe(true);
+    expect(esc.propagationStopped).toBe(true);
+    expect(tourBox?.hidden).toBe(true);
+    expect(doc.activeElement).toBe(tourBtn);
+
+    // Opening Pocket Orrery releases pointer lock + held input too.
+    const orreryBtn = elA.findAll((n) => n.tagName === 'BUTTON' && n.textContent === 'Orrery')[0];
+    const orreryBox = elA.querySelector('[data-orrery="panel"]');
+    expect(orreryBox?.getAttribute('role')).toBe('region');
+    orreryBtn?.click();
+    expect(orreryBox?.hidden).toBe(false);
+    expect(exitPointerLock).toHaveBeenCalledTimes(3);
+    expect(releaseGameInput).toHaveBeenCalledTimes(4);
+
+    // Ref-counted style stays alive until the final instance destroys idempotently.
+    instA.destroy?.();
+    instA.destroy?.();
+    expect(doc.getElementById(RING_PICKER_STYLE_ID)).not.toBeNull();
+    instB.destroy?.();
+    expect(doc.getElementById(RING_PICKER_STYLE_ID)).toBeNull();
+
+    // Fallback document.exitPointerLock runs when api.exitPointerLock is omitted.
+    const elC = doc.createElement('section');
+    doc.body.append(elC);
+    doc.pointerLockElement = elC;
+    const instC = panel.mount({
+      api: { ...api, exitPointerLock: undefined },
+      state,
+      el: elC as unknown as HTMLElement,
+      set() {},
+      toast() {},
+    } as unknown as PanelContext);
+    const cOrrery = elC.findAll((n) => n.tagName === 'BUTTON' && n.textContent === 'Orrery')[0];
+    cOrrery?.click();
+    expect(doc.exitPointerLockCalls).toBe(1);
+    instC.destroy?.();
+  });
+});

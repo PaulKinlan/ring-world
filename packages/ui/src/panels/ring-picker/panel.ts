@@ -37,7 +37,9 @@ function goTour(api: UiApi, a: WorldAddress, win: Window | null = null): void {
   else (win ?? globalThis).location.assign(path);
 }
 
-const CSS = `
+export const RING_PICKER_STYLE_ID = 'aw-ring-picker-style';
+
+export const RING_PICKER_CSS = `
 .aw-p-ring-picker .aw-keep-view-row {
   gap: 0.35em;
   align-items: center;
@@ -86,12 +88,34 @@ const CSS = `
   border-bottom: 2px solid #0d111a;
   transform: translateY(-1px) rotate(45deg);
 }
+.aw-p-ring-picker button:focus-visible,
+.aw-p-ring-picker select:focus-visible,
+.aw-p-ring-picker input.aw-keep-view:focus-visible {
+  outline: 2px solid #9be6ff;
+  outline-offset: 2px;
+}
 @media (prefers-reduced-motion: reduce) {
+  .aw-p-ring-picker,
+  .aw-p-ring-picker *,
   .aw-p-ring-picker input.aw-keep-view::before {
-    transition: none;
+    transition: none !important;
+    animation: none !important;
+    scroll-behavior: auto !important;
   }
 }
 @media (forced-colors: active) {
+  .aw-p-ring-picker button,
+  .aw-p-ring-picker select {
+    forced-color-adjust: auto;
+    border: 1px solid ButtonText;
+    background: ButtonFace;
+    color: ButtonText;
+  }
+  .aw-p-ring-picker button[aria-pressed="true"] {
+    border: 2px solid Highlight;
+    background: Highlight;
+    color: HighlightText;
+  }
   .aw-p-ring-picker input.aw-keep-view::before {
     background: Canvas;
     border-color: ButtonText;
@@ -103,15 +127,65 @@ const CSS = `
   .aw-p-ring-picker input.aw-keep-view:checked::after {
     border-color: HighlightText;
   }
+  .aw-p-ring-picker button:focus-visible,
+  .aw-p-ring-picker select:focus-visible,
+  .aw-p-ring-picker input.aw-keep-view:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
 }
 `;
+
+const styleUsersByDoc = new WeakMap<Document, number>();
+
+function acquireStyle(doc: Document): void {
+  const prev = styleUsersByDoc.get(doc) ?? 0;
+  styleUsersByDoc.set(doc, prev + 1);
+  const host = doc.head ?? doc.documentElement;
+  if (!host || doc.getElementById(RING_PICKER_STYLE_ID)) return;
+  const style = doc.createElement('style');
+  style.id = RING_PICKER_STYLE_ID;
+  style.textContent = RING_PICKER_CSS;
+  host.append(style);
+}
+
+function releaseStyle(doc: Document): void {
+  const prev = styleUsersByDoc.get(doc) ?? 0;
+  const next = Math.max(0, prev - 1);
+  if (next === 0) {
+    styleUsersByDoc.delete(doc);
+    doc.getElementById(RING_PICKER_STYLE_ID)?.remove();
+    return;
+  }
+  styleUsersByDoc.set(doc, next);
+}
+
+function releaseControlsForOverlay(api: UiApi, doc: Document): void {
+  try {
+    if (api.exitPointerLock) {
+      api.exitPointerLock();
+    } else if (doc.pointerLockElement && typeof doc.exitPointerLock === 'function') {
+      doc.exitPointerLock();
+    }
+  } catch {
+    // ignore pointer lock exit failures
+  }
+  try {
+    api.releaseGameInput?.();
+  } catch {
+    // ignore game input release failures
+  }
+}
 
 const panel: Panel = {
   id: 'ring-picker',
   area: 'top-left',
   order: 0,
   mount({ api, state, el, set }) {
-    const styleEl = h('style', {}, CSS);
+    const doc = el.ownerDocument;
+    const win = doc.defaultView;
+    let styleAcquired = true;
+    acquireStyle(doc);
     const title = h('div', { class: 'aw-title' });
     const selectId = uid('class');
     const select = h('select', { id: selectId, class: 'aw-grow' });
@@ -144,7 +218,6 @@ const panel: Panel = {
     };
     syncKeepView();
 
-    const win = el.ownerDocument.defaultView;
     const locSearch = win?.location?.search ?? '';
     if (isTourInSearch(locSearch)) setTourStored(true);
     let tourOpen = isTourInSearch(locSearch) || isTourStored();
@@ -217,6 +290,8 @@ const panel: Panel = {
       'div',
       {
         id: tourBarId,
+        role: 'region',
+        'aria-label': 'Guided ring tour',
         'data-tour': 'bar',
         style: 'margin-top:0.65em;padding-top:0.55em;border-top:1px solid var(--aw-line)',
       },
@@ -248,7 +323,6 @@ const panel: Panel = {
       'Orrery',
     );
     const SVG_NS = 'http://www.w3.org/2000/svg';
-    const doc = el.ownerDocument;
     const svgEl = <K extends keyof SVGElementTagNameMap>(
       tag: K,
       attrs: Record<string, string>,
@@ -332,6 +406,8 @@ const panel: Panel = {
       'div',
       {
         id: orreryPanelId,
+        role: 'region',
+        'aria-label': 'Pocket Orrery',
         'data-orrery': 'panel',
         style: 'margin-top:0.55em;padding-top:0.5em;border-top:1px solid var(--aw-line)',
       },
@@ -385,8 +461,13 @@ const panel: Panel = {
     header.button.style.width = 'auto';
     header.button.style.flex = '1 1 auto';
     header.button.style.minWidth = '0';
+    // Avoid re-calling `exitPointerLock()` on collapse click (`mountUi`'s `focusPanel` already calls
+    // it once before expanding & focusing controls); still release held game keys cleanly.
+    header.button.addEventListener('click', () => {
+      if (!destroyed && header.isExpanded()) api.releaseGameInput?.();
+    });
     header.heading.append(orreryBtn);
-    el.append(styleEl, header.heading, body);
+    el.append(header.heading, body);
 
     const syncTourUi = () => {
       tourBtn.setAttribute('aria-expanded', tourOpen ? 'true' : 'false');
@@ -422,14 +503,38 @@ const panel: Panel = {
     prevBtn.addEventListener('click', () => stepPreset(-1));
     nextBtn.addEventListener('click', () => stepPreset(1));
 
+    let returnTourFocusEl: HTMLElement | null = null;
+    const canFocus = (node: HTMLElement | null): node is HTMLElement =>
+      Boolean(node?.isConnected && typeof node.focus === 'function' && !el.hidden);
+
     const setTourOpen = (next: boolean) => {
       if (destroyed) return;
+      const active = doc.activeElement as HTMLElement | null;
+      const hadFocusInside = Boolean(active && tourBox.contains(active));
+      if (next && !tourOpen) {
+        returnTourFocusEl =
+          active && typeof active.focus === 'function' && active !== doc.body ? active : tourBtn;
+        releaseControlsForOverlay(api, doc);
+      }
       tourOpen = next;
       setTourStored(next);
       syncTourUi();
+      if (!next && hadFocusInside) {
+        const target = canFocus(returnTourFocusEl) ? returnTourFocusEl : tourBtn;
+        returnTourFocusEl = null;
+        if (canFocus(target)) target.focus();
+      } else if (!next) {
+        returnTourFocusEl = null;
+      }
     };
     tourBtn.addEventListener('click', () => setTourOpen(!tourOpen));
     exitBtn.addEventListener('click', () => setTourOpen(false));
+    tourBox.addEventListener('keydown', (e) => {
+      if (destroyed || !tourOpen || e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      setTourOpen(false);
+    });
 
     const syncOrrery = () => {
       orreryBtn.setAttribute('aria-expanded', orreryOpen ? 'true' : 'false');
@@ -458,7 +563,10 @@ const panel: Panel = {
     orreryBtn.addEventListener('click', () => {
       if (destroyed) return;
       orreryOpen = !orreryOpen;
-      if (orreryOpen && !header.isExpanded()) header.setExpanded(true);
+      if (orreryOpen) {
+        releaseControlsForOverlay(api, doc);
+        if (!header.isExpanded()) header.setExpanded(true);
+      }
       syncOrrery();
     });
 
@@ -472,6 +580,10 @@ const panel: Panel = {
     };
 
     fillOptions();
+    // Avoid redundant `exitPointerLock()` when `mountUi` focuses the select after `KeyM`/`KeyR`.
+    select.addEventListener('focus', () => {
+      if (!destroyed) api.releaseGameInput?.();
+    });
     select.addEventListener('change', () => {
       if (destroyed || select.value === state.ring.ringClass) return;
       if (api.switchPreset && keepViewInput.checked) {
@@ -527,7 +639,13 @@ const panel: Panel = {
         }
       },
       destroy() {
+        if (destroyed) return;
         destroyed = true;
+        returnTourFocusEl = null;
+        if (styleAcquired) {
+          styleAcquired = false;
+          releaseStyle(doc);
+        }
       },
     };
   },

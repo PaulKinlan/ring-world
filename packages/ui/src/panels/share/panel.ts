@@ -3,7 +3,7 @@
 // shortcut) for jumping back across rings or exporting a Markdown / JSON comparison list.
 import { formatAddress } from '@arcward/address';
 import { h, setText, uid } from '../../dom.ts';
-import type { Panel } from '../../types.ts';
+import type { Panel, UiApi } from '../../types.ts';
 import { isEditableTarget } from '../atlas/helpers.ts';
 import {
   type BookmarkStorage,
@@ -22,7 +22,9 @@ export function shareUrl(origin: string, address: Parameters<typeof formatAddres
   return new URL(formatAddress(address), origin).href;
 }
 
-const CSS = `
+export const SHARE_STYLE_ID = 'aw-share-style';
+
+export const SHARE_CSS = `
 .aw-panel.aw-p-share:has(.aw-bm-drawer:not([hidden])) {
   padding: 0.65em 0.8em;
   border-radius: var(--aw-radius);
@@ -127,11 +129,96 @@ const CSS = `
   font-size: 0.84em;
   color: var(--aw-dim);
 }
+.aw-p-share button:focus-visible,
+.aw-p-share input:focus-visible {
+  outline: 2px solid #9be6ff;
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .aw-p-share,
+  .aw-p-share * {
+    transition: none !important;
+    animation: none !important;
+    scroll-behavior: auto !important;
+  }
+}
+@media (forced-colors: active) {
+  .aw-panel.aw-p-share:has(.aw-bm-drawer:not([hidden])),
+  .aw-p-share .aw-bm-drawer {
+    background: Canvas;
+    color: CanvasText;
+    border-color: CanvasText;
+  }
+  .aw-p-share button {
+    forced-color-adjust: auto;
+    border: 1px solid ButtonText;
+    background: ButtonFace;
+    color: ButtonText;
+  }
+  .aw-p-share .aw-bm-toggle[aria-expanded="true"] {
+    border: 2px solid Highlight;
+    background: Highlight;
+    color: HighlightText;
+  }
+  .aw-p-share input.aw-link,
+  .aw-p-share input.aw-bm-note {
+    forced-color-adjust: auto;
+    background: Canvas;
+    color: CanvasText;
+    border: 1px solid ButtonText;
+  }
+  .aw-p-share button:focus-visible,
+  .aw-p-share input:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+}
 `;
 
-function shareIcon(): SVGSVGElement {
+const styleUsersByDoc = new WeakMap<Document, number>();
+
+function acquireStyle(doc: Document): void {
+  const prev = styleUsersByDoc.get(doc) ?? 0;
+  styleUsersByDoc.set(doc, prev + 1);
+  const host = doc.head ?? doc.documentElement;
+  if (!host || doc.getElementById(SHARE_STYLE_ID)) return;
+  const style = doc.createElement('style');
+  style.id = SHARE_STYLE_ID;
+  style.textContent = SHARE_CSS;
+  host.append(style);
+}
+
+function releaseStyle(doc: Document): void {
+  const prev = styleUsersByDoc.get(doc) ?? 0;
+  const next = Math.max(0, prev - 1);
+  if (next === 0) {
+    styleUsersByDoc.delete(doc);
+    doc.getElementById(SHARE_STYLE_ID)?.remove();
+    return;
+  }
+  styleUsersByDoc.set(doc, next);
+}
+
+function releaseControlsForOverlay(api: UiApi, doc: Document): void {
+  try {
+    if (api.exitPointerLock) {
+      api.exitPointerLock();
+    } else if (doc.pointerLockElement && typeof doc.exitPointerLock === 'function') {
+      doc.exitPointerLock();
+    }
+  } catch {
+    // ignore pointer lock exit failures
+  }
+  try {
+    api.releaseGameInput?.();
+  } catch {
+    // ignore game input release failures
+  }
+}
+
+function shareIcon(doc: Document): SVGSVGElement {
   const ns = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(ns, 'svg');
+  const svg = doc.createElementNS(ns, 'svg');
   svg.setAttribute('viewBox', '0 0 16 16');
   svg.setAttribute('width', '14');
   svg.setAttribute('height', '14');
@@ -146,7 +233,7 @@ function shareIcon(): SVGSVGElement {
     'M5 5.2 8 2.2l3 3',
     'M3.5 9.5v3a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1v-3',
   ]) {
-    const p = document.createElementNS(ns, 'path');
+    const p = doc.createElementNS(ns, 'path');
     p.setAttribute('d', d);
     svg.append(p);
   }
@@ -173,14 +260,14 @@ const panel: Panel = {
     const storage = resolveStorage(api.storage);
     let bookmarks: VistaBookmark[] = loadBookmarks(storage);
     let destroyed = false;
-
-    const styleEl = h('style', {}, CSS);
+    let styleAcquired = true;
+    acquireStyle(doc);
 
     // Keep Share as the first <button> inside `.aw-p-share`.
     const button = h(
       'button',
       { type: 'button', class: 'aw-share-btn', title: 'Copy a link to this place and time' },
-      shareIcon(),
+      shareIcon(doc),
       h('span', {}, 'Share'),
     );
 
@@ -216,10 +303,10 @@ const panel: Panel = {
       hidden: true,
     });
     field.addEventListener('blur', () => {
-      field.hidden = true;
+      if (!destroyed) field.hidden = true;
     });
     field.addEventListener('keydown', (e) => {
-      if (e.key !== 'Escape') return;
+      if (destroyed || e.key !== 'Escape') return;
       e.preventDefault();
       field.hidden = true;
       button.focus();
@@ -255,7 +342,13 @@ const panel: Panel = {
 
     const drawer = h(
       'div',
-      { id: drawerId, class: 'aw-bm-drawer', hidden: true },
+      {
+        id: drawerId,
+        role: 'region',
+        'aria-label': 'Saved vistas',
+        class: 'aw-bm-drawer',
+        hidden: true,
+      },
       h(
         'div',
         { class: 'aw-bm-head' },
@@ -323,9 +416,29 @@ const panel: Panel = {
       }
     };
 
+    let returnDrawerFocusEl: HTMLElement | null = null;
+    const canFocus = (node: HTMLElement | null): node is HTMLElement =>
+      Boolean(node?.isConnected && typeof node.focus === 'function' && !el.hidden);
+
     const setDrawerOpen = (open: boolean) => {
+      if (destroyed) return;
+      const active = doc.activeElement as HTMLElement | null;
+      const hadFocusInside = Boolean(active && drawer.contains(active));
+      const wasHidden = drawer.hidden;
+      if (open && wasHidden) {
+        returnDrawerFocusEl =
+          active && typeof active.focus === 'function' && active !== doc.body ? active : bmToggle;
+        releaseControlsForOverlay(api, doc);
+      }
       drawer.hidden = !open;
       bmToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+      if (!open && hadFocusInside) {
+        const target = canFocus(returnDrawerFocusEl) ? returnDrawerFocusEl : bmToggle;
+        returnDrawerFocusEl = null;
+        if (canFocus(target)) target.focus();
+      } else if (!open) {
+        returnDrawerFocusEl = null;
+      }
     };
 
     const saveCurrentVista = (customLabel?: string) => {
@@ -352,15 +465,15 @@ const panel: Panel = {
         saveCurrentVista(noteInput.value);
       } else if (e.key === 'Escape') {
         e.preventDefault();
+        e.stopPropagation();
         setDrawerOpen(false);
-        bmToggle.focus();
       }
     });
     drawer.addEventListener('keydown', (e) => {
       if (destroyed || e.key !== 'Escape') return;
       e.preventDefault();
+      e.stopPropagation();
       setDrawerOpen(false);
-      bmToggle.focus();
     });
 
     const copyExport = async (kind: 'md' | 'json') => {
@@ -409,7 +522,7 @@ const panel: Panel = {
     };
     doc.addEventListener('keydown', onKeyDown);
 
-    el.append(styleEl, bar, field, drawer);
+    el.append(bar, field, drawer);
     syncBookmarksUi();
 
     button.addEventListener('click', async () => {
@@ -422,7 +535,8 @@ const panel: Panel = {
         field.hidden = true;
       } catch {
         if (destroyed) return;
-        // No clipboard permission: show the link, selected, so it can be copied by hand.
+        // No clipboard permission: release pointer lock/held keys before focusing fallback link.
+        releaseControlsForOverlay(api, doc);
         field.value = url;
         field.hidden = false;
         field.focus();
@@ -432,8 +546,14 @@ const panel: Panel = {
     });
     return {
       destroy() {
+        if (destroyed) return;
         destroyed = true;
+        returnDrawerFocusEl = null;
         doc.removeEventListener('keydown', onKeyDown);
+        if (styleAcquired) {
+          styleAcquired = false;
+          releaseStyle(doc);
+        }
       },
     };
   },
