@@ -14,6 +14,10 @@ export const MATERIAL_BLOCK_FLOATS = MAX_GROUNDCOVER_MATERIALS * 4;
 export interface GroundCoverMaterialSpec {
   readonly materials: readonly TerrainMaterialColor[];
   readonly waterId: number;
+  readonly rockId: number;
+  readonly sandId: number;
+  readonly snowId: number;
+  readonly grassId: number;
   readonly materialCount: number;
 }
 
@@ -48,8 +52,16 @@ export function packMaterialClassifiers(
   out.fill(0, offsetFloats, offsetFloats + MATERIAL_BLOCK_FLOATS);
   let maxId = -1;
   let waterId = 0;
+  let rockId = 255;
+  let sandId = 255;
+  let snowId = 255;
+  let grassId = 255;
   for (const m of materials) {
     if (m.key === 'water') waterId = m.id;
+    else if (m.key === 'rock') rockId = m.id;
+    else if (m.key === 'sand') sandId = m.id;
+    else if (m.key === 'snow') snowId = m.id;
+    else if (m.key === 'grass') grassId = m.id;
     if (m.id < 0 || m.id >= MAX_GROUNDCOVER_MATERIALS) continue;
     if (m.id > maxId) maxId = m.id;
     const o = offsetFloats + m.id * 4;
@@ -61,6 +73,10 @@ export function packMaterialClassifiers(
   return {
     materials,
     waterId,
+    rockId,
+    sandId,
+    snowId,
+    grassId,
     materialCount: Math.max(1, maxId + 1),
   };
 }
