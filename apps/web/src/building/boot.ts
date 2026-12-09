@@ -6,6 +6,7 @@ import { ringKey } from '@arcward/ringspec';
 import type { App, AppRingUpdate } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { type BuildingAudioCreator, createBuildingAudioBridge } from './audio.ts';
+import { type BuildingRenderSender, createBuildingRenderSender } from './render-bridge.ts';
 import { type BuildingStore, createBrowserBuildingStore } from './store.ts';
 import {
   BUILDING_ACTION_EVENT,
@@ -43,9 +44,19 @@ export interface AttachBuildingOptions {
   readonly doc?: Document;
   readonly win?: Window;
   readonly store?: BuildingStore;
+  readonly renderPort?: MessagePort | null;
+  readonly onRenderSync?: (snapshot: BuildingStateSnapshot | null) => void;
   readonly enableAudio?: boolean;
   readonly createAudio?: BuildingAudioCreator;
   readonly storage?: Pick<Storage, 'getItem'> | null;
+}
+
+function isReducedMotionPreferred(win: Window | undefined): boolean {
+  try {
+    return Boolean(win?.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+  } catch {
+    return false;
+  }
 }
 
 /** Guards `Shift+B` against unshifted `KeyB` (cairns/share), modifiers, inputs, dialogs, and `.aw-clean`. */
@@ -184,6 +195,9 @@ export function attachBuildingBridge(
     createAudio: opts.createAudio,
     storage: opts.storage,
   });
+  const renderSender: BuildingRenderSender | null = opts.renderPort
+    ? createBuildingRenderSender(opts.renderPort)
+    : null;
 
   let stopped = false;
   let panelOpen = false;
@@ -290,11 +304,16 @@ export function attachBuildingBridge(
 
     const hud = buildHudDetail();
     lastHud = hud;
+    if (emitRender) {
+      const renderSnapshot = currentSpec ? buildState() : null;
+      opts.onRenderSync?.(renderSnapshot);
+      renderSender?.send(renderSnapshot, isReducedMotionPreferred(win));
+      if (doc && renderSnapshot) {
+        emitEvent(doc, BUILDING_RENDER_EVENT, renderSnapshot);
+      }
+    }
     if (doc) {
       emitEvent(doc, BUILDING_HUD_EVENT, hud);
-      if (emitRender) {
-        emitEvent(doc, BUILDING_RENDER_EVENT, buildState());
-      }
     }
   }
 
@@ -446,6 +465,9 @@ export function attachBuildingBridge(
       stopped = true;
       offRing?.();
       audioBridge.stop();
+      opts.onRenderSync?.(null);
+      renderSender?.clear(currentKey || undefined);
+      renderSender?.close();
       doc?.removeEventListener(BUILDING_READY_EVENT, onReady as EventListener);
       doc?.removeEventListener(BUILDING_ACTION_EVENT, onAction as EventListener);
       win?.removeEventListener('keydown', onKeyDown as EventListener);
