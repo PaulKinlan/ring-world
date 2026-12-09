@@ -30,7 +30,7 @@ await page.goto(`http://localhost:${port}/workbench/m3-m6.html`, { waitUntil: 'n
 await page.waitForSelector('#m3-m6-tabs button[role="tab"]');
 
 const tabs = await page.locator('#m3-m6-tabs button[role="tab"]').all();
-assert.equal(tabs.length, 8, 'expected all 8 M3-M6 showcase tabs');
+assert.equal(tabs.length, 9, 'expected all 9 M3-M6 showcase tabs');
 
 const visited = [];
 for (const tabBtn of tabs) {
@@ -56,6 +56,21 @@ for (const tabBtn of tabs) {
   visited.push(tabId);
 }
 
+// Verify interactive Gear tab modal & action round-trip
+await page.locator('button[data-wb-tab="gear"]').click();
+await page.locator('#wb-open-modal').click();
+await page.waitForTimeout(40);
+await page.locator('.aw-p-gear button[data-gear-relay="1"]').click();
+await page.waitForTimeout(30);
+const gearStatusText = await page.locator('#m3-m6-status').textContent();
+assert.ok(
+  gearStatusText?.includes('repair-light-relay'),
+  `expected Gear repair-light-relay status, got: ${gearStatusText}`,
+);
+await page.evaluate(() => {
+  for (const d of document.querySelectorAll('dialog[open]')) d.close();
+});
+
 // Verify bright-sky backdrop toggle + live Building part interaction
 await page.locator('button[data-wb-tab="building"]').click();
 await page.locator('#wb-sky-toggle').click();
@@ -68,7 +83,7 @@ assert.ok(statusText?.includes('select-part'), `expected select-part status, got
 assert.deepEqual(pageErrors, [], `unexpected pageerrors: ${pageErrors.join('; ')}`);
 assert.deepEqual(consoleErrors, [], `unexpected console errors: ${consoleErrors.join('; ')}`);
 
-console.info(`[ui-workbench-m3-m6] PASS: 8/8 tabs verified in Chromium (${visited.join(', ')})`);
+console.info(`[ui-workbench-m3-m6] PASS: 9/9 tabs verified in Chromium (${visited.join(', ')})`);
 
 await browser.close();
 await server.close();
