@@ -183,11 +183,21 @@ describe('dual-filter bloom mip pyramid', () => {
       const pyramid = new BloomPyramid(device);
       const srcView = { label: 'src' } as unknown as GPUTextureView;
 
-      // Full-size quarter mode with maxQuarterLevels = 2 skips up[0], allocating 2 down textures and 2 dispatches.
+      // Full-size quarter mode with maxQuarterLevels = 2 and even quarter dims fuses down0+down1 into
+      // 1 texture (`down1`) and 1 `csDownFused` 16x8 dispatch, eliminating `down0` VRAM and barrier.
       const outQuarter = pyramid.prepare(srcView, 2560, 1440, 1.0, 1.0, null, 2);
       pyramid.encodeIntoPass(pass);
-      expect(textures).toEqual(['post.bloom.down0', 'post.bloom.down1']);
+      expect(textures).toEqual(['post.bloom.down1']);
       expect((outQuarter as unknown as { label: string }).label).toBe('post.bloom.down1');
+      expect(dispatches).toEqual([[40, 45, 1]]);
+
+      // Odd quarter dimensions (1004x604 -> 251x151 -> 125x75) fall back cleanly to 2 textures & 2 dispatches.
+      textures.length = 0;
+      dispatches.length = 0;
+      const outOdd = pyramid.prepare(srcView, 1004, 604, 1.0, 1.0, null, 2);
+      pyramid.encodeIntoPass(pass);
+      expect(textures).toEqual(['post.bloom.down0', 'post.bloom.down1']);
+      expect((outOdd as unknown as { label: string }).label).toBe('post.bloom.down1');
       expect(dispatches).toHaveLength(2);
 
       // Below 512 px keeps the full 11-texture half-res pyramid and 11 dispatches (6 down + 5 up).
@@ -207,7 +217,7 @@ describe('dual-filter bloom mip pyramid', () => {
   });
 
   it('clamps compute dstTex and baseTex bounds in bloom.wgsl (#1671)', () => {
-    expect(BLOOM_WGSL.match(/textureDimensions\(dstTex\)/g)).toHaveLength(3);
+    expect(BLOOM_WGSL.match(/textureDimensions\(dstTex\)/g)).toHaveLength(4);
     expect(BLOOM_WGSL).toContain('min(u32(max(params.dimsAndWeights.x, 0.0)), outDims.x)');
     expect(BLOOM_WGSL).toContain('let baseDims = vec2<i32>(textureDimensions(baseTex, 0));');
     expect(BLOOM_WGSL).toContain('if (baseDims.x > 0 && baseDims.y > 0)');
@@ -252,6 +262,7 @@ describe('dual-filter bloom mip pyramid', () => {
       const makeMock = (hasF16: boolean) => {
         const shaderCodes: string[] = [];
         const baseDownFirst = { id: 'base-down-first' } as unknown as GPUComputePipeline;
+        const baseDownFused = { id: 'base-down-fused' } as unknown as GPUComputePipeline;
         const usedPipelines: GPUComputePipeline[] = [];
         const pending: Array<{
           desc: GPUComputePipelineDescriptor;
@@ -269,7 +280,9 @@ describe('dual-filter bloom mip pyramid', () => {
           createComputePipeline: (desc: { compute: { entryPoint: string } }) =>
             desc.compute.entryPoint === 'csDownFirst'
               ? baseDownFirst
-              : ({ id: desc.compute.entryPoint } as unknown as GPUComputePipeline),
+              : desc.compute.entryPoint === 'csDownFused'
+                ? baseDownFused
+                : ({ id: desc.compute.entryPoint } as unknown as GPUComputePipeline),
           createComputePipelineAsync: vi.fn((desc: GPUComputePipelineDescriptor) => {
             return new Promise<GPUComputePipeline>((resolve) => {
               pending.push({ desc, resolve });
@@ -286,7 +299,7 @@ describe('dual-filter bloom mip pyramid', () => {
           dispatchWorkgroups() {},
           dispatchWorkgroupsIndirect() {},
         } as unknown as GPUComputePassEncoder;
-        return { device, pass, shaderCodes, baseDownFirst, usedPipelines, pending };
+        return { device, pass, shaderCodes, baseDownFirst, baseDownFused, usedPipelines, pending };
       };
 
       const noF16 = makeMock(false);
@@ -299,14 +312,14 @@ describe('dual-filter bloom mip pyramid', () => {
       expect(withF16.shaderCodes[0]?.startsWith('enable f16;\n')).toBe(true);
       const srcView = {} as GPUTextureView;
 
-      // Frame 1: runs baseline downFirst while queuing 1 async specialized compile.
+      // Frame 1 (1920x1080 even quarter): runs baseline csDownFused while queuing 1 async specialized compile.
       pyramid.prepare(srcView, 1920, 1080, 0.25, 1.0, null, 2);
       pyramid.encodeIntoPass(withF16.pass);
-      expect(withF16.usedPipelines[0]).toBe(withF16.baseDownFirst);
+      expect(withF16.usedPipelines[0]).toBe(withF16.baseDownFused);
       expect(withF16.pending).toHaveLength(1);
+      expect(withF16.pending[0]?.desc.compute.entryPoint).toBe('csDownFused');
       expect(withF16.pending[0]?.desc.compute.constants).toEqual({
         BL_USE_SPEC: 1,
-        BL_QUARTER_BOX: 1,
         BL_HAS_FIREFLY: 1,
       });
 
@@ -314,29 +327,42 @@ describe('dual-filter bloom mip pyramid', () => {
       pyramid.encodeIntoPass(withF16.pass);
       expect(withF16.pending).toHaveLength(1);
 
-      const specPipe = { id: 'spec-quarter-firefly' } as unknown as GPUComputePipeline;
-      withF16.pending[0]?.resolve(specPipe);
+      const specFusedPipe = { id: 'spec-fused-firefly' } as unknown as GPUComputePipeline;
+      withF16.pending[0]?.resolve(specFusedPipe);
       await Promise.resolve();
 
-      // Frame 2: selects cached specialized pipeline.
+      // Frame 2: selects cached specialized csDownFused pipeline.
       withF16.usedPipelines.length = 0;
       pyramid.encodeIntoPass(withF16.pass);
-      expect(withF16.usedPipelines[0]).toBe(specPipe);
+      expect(withF16.usedPipelines[0]).toBe(specFusedPipe);
       expect(withF16.pending).toHaveLength(1);
 
-      // Variant without firefly warms distinct slot; destroy() drops stale promise cleanly.
+      // Odd quarter dimensions fall back to csDownFirst and lazily specialize it too.
+      withF16.usedPipelines.length = 0;
+      pyramid.prepare(srcView, 1004, 604, 0.25, 1.0, null, 2);
+      pyramid.encodeIntoPass(withF16.pass);
+      expect(withF16.usedPipelines[0]).toBe(withF16.baseDownFirst);
+      expect(withF16.pending).toHaveLength(2);
+      expect(withF16.pending[1]?.desc.compute.entryPoint).toBe('csDownFirst');
+      expect(withF16.pending[1]?.desc.compute.constants).toEqual({
+        BL_USE_SPEC: 1,
+        BL_QUARTER_BOX: 1,
+        BL_HAS_FIREFLY: 1,
+      });
+
+      // Small-res variant without firefly warms distinct csDownFirst slot; destroy() drops stale promise cleanly.
       pyramid.prepare(srcView, 256, 256, 0, 1.0, null, 2);
       pyramid.encodeIntoPass(withF16.pass);
-      expect(withF16.pending).toHaveLength(2);
-      expect(withF16.pending[1]?.desc.compute.constants).toEqual({
+      expect(withF16.pending).toHaveLength(3);
+      expect(withF16.pending[2]?.desc.compute.constants).toEqual({
         BL_USE_SPEC: 1,
         BL_QUARTER_BOX: 0,
         BL_HAS_FIREFLY: 0,
       });
       pyramid.destroy();
-      withF16.pending[1]?.resolve({ id: 'stale' } as unknown as GPUComputePipeline);
+      withF16.pending[2]?.resolve({ id: 'stale' } as unknown as GPUComputePipeline);
       await Promise.resolve();
-      expect(withF16.pending).toHaveLength(2);
+      expect(withF16.pending).toHaveLength(3);
     } finally {
       vi.unstubAllGlobals();
     }

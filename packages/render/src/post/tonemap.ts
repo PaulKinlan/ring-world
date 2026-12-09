@@ -157,6 +157,15 @@ export const DEFAULT_POST_DIALS: Readonly<PostArtDials> = {
 /** Full composed WGSL source for the final tone map and grade shader. */
 export const POST_TONEMAP_WGSL = composeWgsl(FRAME_UNIFORMS_WGSL, tonemapBodyWgsl);
 
+/** Builds tone-map WGSL with optional `shader-f16` post-ACES FP16 registers (#736). */
+export function buildTonemapWgsl(useF16: boolean): string {
+  if (!useF16) return POST_TONEMAP_WGSL;
+  return `enable f16;\n${POST_TONEMAP_WGSL.replace(
+    'alias tf16 = f32;\nalias tvec3 = vec3<f32>;',
+    'alias tf16 = f16;\nalias tvec3 = vec3<f16>;',
+  )}`;
+}
+
 function clamp(x: number, lo: number, hi: number): number {
   return Math.min(hi, Math.max(lo, x));
 }
@@ -517,7 +526,7 @@ export interface TonemapEncodeOptions {
   readonly params: Float32Array;
 }
 
-const SPEC_SLOT_COUNT = 256;
+const SPEC_SLOT_COUNT = 128;
 
 interface TonemapFormatCache {
   readonly base: GPURenderPipeline;
@@ -595,7 +604,12 @@ export class PostToneMapStage {
         label: 'post.tonemap',
         bindGroupLayouts: [this.#layout],
       });
-      this.#module = device.createShaderModule({ label: 'post.tonemap', code: POST_TONEMAP_WGSL });
+      const hasF16 =
+        typeof device.features?.has === 'function' && device.features.has('shader-f16');
+      this.#module = device.createShaderModule({
+        label: 'post.tonemap',
+        code: buildTonemapWgsl(hasF16),
+      });
       this.#attachment = {
         view: undefined as unknown as GPUTextureView,
         loadOp: 'clear',
@@ -633,7 +647,6 @@ export class PostToneMapStage {
       this.#pipelines.set(format, cache);
     }
 
-    const directLoad = (params[30] ?? 0) > 0.5;
     const hasBloom = (params[0] ?? 0) > 0;
     const hasGrain = (params[19] ?? 0) > 0;
     const g0 = Math.max(params[20] ?? 1, 0.05);
@@ -654,13 +667,12 @@ export class PostToneMapStage {
     const checkArtDial = (params[27] ?? 0) > 0.5;
     const slot =
       (gammaEncode ? 1 : 0) |
-      (directLoad ? 2 : 0) |
-      (hasBloom ? 4 : 0) |
-      (hasGrain ? 8 : 0) |
-      (hasGamma ? 16 : 0) |
-      (hasLiftGain ? 32 : 0) |
-      (hasVignette ? 64 : 0) |
-      (checkArtDial ? 128 : 0);
+      (hasBloom ? 2 : 0) |
+      (hasGrain ? 4 : 0) |
+      (hasGamma ? 8 : 0) |
+      (hasLiftGain ? 16 : 0) |
+      (hasVignette ? 32 : 0) |
+      (checkArtDial ? 64 : 0);
 
     const specialized = cache.spec[slot];
     if (specialized) return specialized;
@@ -682,7 +694,6 @@ export class PostToneMapStage {
             constants: {
               GAMMA_ENCODE: gammaEncode ? 1 : 0,
               TM_USE_SPEC: 1,
-              TM_DIRECT_LOAD: directLoad ? 1 : 0,
               TM_HAS_BLOOM: hasBloom ? 1 : 0,
               TM_HAS_GRAIN: hasGrain ? 1 : 0,
               TM_HAS_GAMMA: hasGamma ? 1 : 0,
