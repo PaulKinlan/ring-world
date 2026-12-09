@@ -591,15 +591,22 @@ export function attachPhysicalArtifacts(
 
   const offRingChange = app.onRingChange?.((next) => {
     if (stopped || !next?.spec) return;
+    void store.flush();
     arrivalPreview = null;
     const validSpawn = isFinitePos(next.spawn) ? { ...next.spawn } : null;
     spawnAnchor = validSpawn;
     lastViewPos = validSpawn ? { ...validSpawn } : null;
-    lastViewLook = [0, 0];
+    lastViewLook =
+      Array.isArray(next.look) &&
+      next.look.length >= 2 &&
+      Number.isFinite(next.look[0]) &&
+      Number.isFinite(next.look[1])
+        ? [next.look[0], next.look[1]]
+        : [0, 0];
     lastViewTimeMs = 0;
     lastSpeedMps = 0;
-    lastSimTimeS = 0;
-    lastSimTick = 0;
+    lastSimTimeS = Number.isFinite(next.timeS) ? next.timeS : 0;
+    lastSimTick = Math.round(lastSimTimeS * TICK_HZ);
     lastPlaceTick = -10_000;
     lastAudibleId = null;
     lastStatus = null;
@@ -782,6 +789,7 @@ export function attachPhysicalArtifacts(
     if (stopped || e.code !== 'KeyY') return;
     if (shouldIgnoreArtifactHotkey(e, doc)) return;
     e.preventDefault();
+    app.exitPointerLock?.();
     publish({ open: true });
   };
 
@@ -808,7 +816,11 @@ export function attachPhysicalArtifacts(
       win?.removeEventListener('keydown', onKeyDown);
       offView?.();
       offRingChange?.();
-      chimeAudio?.stop();
+      try {
+        chimeAudio?.stop();
+      } catch {
+        // Ignore teardown errors from already-closed audio handles.
+      }
       chimeAudio = null;
       if (ownedAudioCtx) {
         void ownedAudioCtx.close().catch(() => {});
@@ -816,6 +828,8 @@ export function attachPhysicalArtifacts(
       }
       if (ownsStore) {
         void store.flush().finally(() => store.dispose());
+      } else {
+        void store.flush();
       }
       if (doc) {
         doc.dispatchEvent(

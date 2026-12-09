@@ -147,8 +147,11 @@ describe('apps/web/artifacts/boot (#1933)', () => {
     expect(chimeMock.volumes.at(-1)).toBeCloseTo(0.7 * 0.8, 6);
     expect(chimeMock.params.at(-1)?.mono).toBe(false);
 
-    // Stop unsubscribes from live a11y updates and stops audio.
-    ctrl.stop();
+    // Stop unsubscribes from live a11y updates, flushes injected store, and isolates chimeAudio.stop() throws.
+    chimeMock.stop.mockImplementationOnce(() => {
+      throw new Error('audio teardown boom');
+    });
+    expect(() => ctrl.stop()).not.toThrow();
     expect(chimeMock.stop).toHaveBeenCalledTimes(1);
     const volCountAfterStop = chimeMock.volumes.length;
     doc.dispatchEvent(
