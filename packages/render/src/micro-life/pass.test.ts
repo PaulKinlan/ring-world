@@ -192,4 +192,55 @@ describe('MicroLifePass lifecycle & guards (#709, #736)', () => {
 
     pass.destroy();
   });
+
+  it('sanitizes non-finite view coordinates, timeS, and invalid ring width without NaN uniforms', async () => {
+    const writes: Float32Array[] = [];
+    const mock = makeMockDevice();
+    (
+      mock.device.queue as { writeBuffer: (_b: GPUBuffer, _o: number, data: Float32Array) => void }
+    ).writeBuffer = (_buf: GPUBuffer, _off: number, data: Float32Array) => {
+      writes.push(new Float32Array(data));
+    };
+    const pass = new MicroLifePass();
+    const ring = { ...debugRing(), widthM: Number.NaN };
+    await pass.init(mock.device, ring);
+    pass.setDebugOverride({ skyLight: 0.9, sunVisible: 1.0, gustStrength: 0.4 });
+
+    const sharedPass = {
+      setViewport() {},
+      setScissorRect() {},
+      setPipeline() {},
+      setBindGroup() {},
+      draw() {},
+    } as unknown as GPURenderPassEncoder;
+
+    pass.encode({
+      device: mock.device,
+      frameUniforms: {} as GPUBuffer,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      ring,
+      origin: { absS: 0, u: 0, h: 10 },
+      quality: 'high',
+      width: 1280,
+      height: 720,
+      timeS: Number.NaN,
+      view: {
+        ts0: Number.NaN,
+        s: Number.POSITIVE_INFINITY,
+        u: Number.NaN,
+        h: Number.NEGATIVE_INFINITY,
+        yaw: Number.NaN,
+        pitch: Number.NaN,
+      } as FrameContext['view'],
+      encoder: {} as GPUCommandEncoder,
+      sharedColorPass: { encoder: sharedPass, hasDepth: false },
+    } as HifiFrameContext);
+
+    expect(writes).toHaveLength(1);
+    for (const v of writes[0] as Float32Array) {
+      expect(Number.isFinite(v)).toBe(true);
+    }
+    pass.destroy();
+  });
 });

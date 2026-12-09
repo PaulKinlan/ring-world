@@ -162,11 +162,14 @@ export class MicroLifePass implements RenderPass {
     const ring = this.#ring;
     if (!device || !pipeline || !paramsBuffer || !ring) return;
 
-    const halfW = 0.5 * ring.widthM;
-    const camUClamped = Math.min(halfW, Math.max(-halfW, ctx.view.u));
-    const camAbsS = absS(ctx.view);
+    const halfW = Number.isFinite(ring.widthM) && ring.widthM > 0 ? 0.5 * ring.widthM : 0;
+    const rawU = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
+    const camUClamped = Math.min(halfW, Math.max(-halfW, rawU));
+    const rawAbsS = absS(ctx.view);
+    const camAbsS = Number.isFinite(rawAbsS) ? rawAbsS : 0;
+    const safeTimeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
     const sample = this.#lightSample;
-    lightAtInto(ring, camAbsS, camUClamped, ctx.timeS, sample);
+    lightAtInto(ring, camAbsS, camUClamped, safeTimeS, sample);
 
     const ov = this.#override;
     const skyLight = ov?.skyLight !== undefined ? ov.skyLight : sample.skyLight;
@@ -182,13 +185,13 @@ export class MicroLifePass implements RenderPass {
       return;
     }
 
-    computeCameraWrapInto(camAbsS, ctx.view.u, ctx.view.h, this.#wrap);
+    computeCameraWrapInto(camAbsS, rawU, ctx.view.h, this.#wrap);
     packMicroLifeUniforms(
       this.#uniforms,
       this.#wrap,
       ctx.view.yaw,
       ctx.view.pitch,
-      ctx.timeS,
+      safeTimeS,
       this.#seedU32,
       this.#blend,
       ring.star.colorRGB,
