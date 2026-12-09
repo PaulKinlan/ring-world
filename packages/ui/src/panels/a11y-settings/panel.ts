@@ -1,0 +1,576 @@
+// Dormant Accessibility & Comfort Settings panel (`?flags=a11y-settings`, #1335).
+// Starts hidden (`el.hidden = true`), zero DOM nodes, zero `<style>` injection, and zero
+// per-frame work until activated via `A11Y_SETTINGS_EVENT`. Zero `style.ts` edits.
+import { h, setAttr, setText } from '../../dom.ts';
+import type { Panel, PanelInstance } from '../../types.ts';
+import {
+  A11Y_CAPTION_SCALE_MAX,
+  A11Y_CAPTION_SCALE_MIN,
+  A11Y_SCALE_PRESETS,
+  A11Y_SETTINGS_CHANGE_EVENT,
+  A11Y_SETTINGS_EVENT,
+  A11Y_SETTINGS_READY_EVENT,
+  A11Y_UI_SCALE_MAX,
+  A11Y_UI_SCALE_MIN,
+  A11Y_UI_SCALE_STEP,
+  type A11yPreferences,
+  type A11ySettingsPanelDetail,
+  applyA11yPreferencesToHost,
+  clampA11yScale,
+  clampCaptionScale,
+  clampGain,
+  DEFAULT_A11Y_PREFERENCES,
+  loadA11yPreferences,
+  normalizeA11yPreferences,
+  normalizeA11ySettingsDetail,
+  saveA11yPreferences,
+} from './types.ts';
+
+type BooleanPrefKey = 'highContrast' | 'reducedMotion' | 'softenFlashes' | 'monoAudio';
+
+const STYLE_ID = 'aw-a11y-settings-style';
+
+const CSS = `
+.aw-panel.aw-p-a11y-settings {
+  padding: 0;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+.aw-panel.aw-p-a11y-settings[hidden],
+html.aw-clean .aw-panel.aw-p-a11y-settings,
+.aw-ui.aw-clean .aw-panel.aw-p-a11y-settings {
+  display: none;
+}
+.aw-ui button.aw-a11y-open,
+button.aw-a11y-open {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45em;
+  padding: 0.42em 0.78em;
+  border-radius: 999px;
+  border: 1px solid #93e5ff;
+  background: #141a28;
+  background-color: #141a28;
+  color: #f4f7fc;
+  font-size: 0.84em;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.45);
+}
+.aw-ui button.aw-a11y-open:hover:not(:disabled),
+button.aw-a11y-open:hover:not(:disabled) {
+  background: #1c273c;
+  background-color: #1c273c;
+  border-color: #baefff;
+}
+dialog.aw-a11y-dialog {
+  width: min(35rem, calc(100vw - 2rem));
+  max-height: calc(100dvh - 2.5rem);
+  margin: auto;
+  padding: 1rem 1.15rem;
+  border-radius: 0.85em;
+  border: 1px solid #75b4de;
+  background: #0e1420;
+  color: #f4f7fc;
+  box-shadow: 0 22px 48px rgb(0 0 0 / 0.72);
+  overflow-y: auto;
+  font-size: calc(0.84rem * clamp(0.75, var(--aw-scale, 1), 2));
+}
+dialog.aw-a11y-dialog::backdrop {
+  background: rgb(6 9 14 / 0.68);
+}
+.aw-a11y-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+}
+.aw-a11y-title {
+  margin: 0;
+  font-size: 1.08em;
+  font-weight: 700;
+  color: #f4f7fc;
+}
+.aw-a11y-sub {
+  margin: 0.25rem 0 0.75rem;
+  font-size: 0.84em;
+  color: #cbd7ea;
+}
+.aw-a11y-head-actions {
+  display: flex;
+  gap: 0.45rem;
+}
+.aw-ui button.aw-a11y-close,
+button.aw-a11y-close,
+.aw-ui button.aw-a11y-reset,
+button.aw-a11y-reset,
+.aw-ui button.aw-a11y-preset,
+button.aw-a11y-preset,
+.aw-ui button.aw-a11y-toggle,
+button.aw-a11y-toggle {
+  padding: 0.34em 0.68em;
+  border-radius: 0.45em;
+  border: 1px solid #596c8c;
+  background: #141a28;
+  background-color: #141a28;
+  color: #f4f7fc;
+  font-size: 0.82em;
+  font-weight: 600;
+  cursor: pointer;
+}
+.aw-ui button.aw-a11y-close:hover:not(:disabled),
+button.aw-a11y-close:hover:not(:disabled),
+.aw-ui button.aw-a11y-reset:hover:not(:disabled),
+button.aw-a11y-reset:hover:not(:disabled),
+.aw-ui button.aw-a11y-preset:hover:not(:disabled),
+button.aw-a11y-preset:hover:not(:disabled),
+.aw-ui button.aw-a11y-toggle:hover:not(:disabled),
+button.aw-a11y-toggle:hover:not(:disabled) {
+  background: #1f2a40;
+  background-color: #1f2a40;
+  border-color: #93e5ff;
+}
+.aw-ui button.aw-a11y-preset[aria-pressed="true"],
+button.aw-a11y-preset[aria-pressed="true"],
+.aw-ui button.aw-a11y-toggle[aria-pressed="true"],
+button.aw-a11y-toggle[aria-pressed="true"] {
+  background: #2c2416;
+  background-color: #2c2416;
+  color: #ffe3ab;
+  border-color: #ffc872;
+}
+.aw-a11y-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  padding: 0.65rem 0;
+  border-top: 1px solid #2b3850;
+}
+.aw-a11y-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+.aw-a11y-label {
+  font-size: 0.86em;
+  font-weight: 600;
+  color: #f4f7fc;
+}
+.aw-a11y-val {
+  font-size: 0.82em;
+  font-variant-numeric: tabular-nums;
+  color: #93e5ff;
+  min-width: 3.4em;
+  text-align: right;
+}
+.aw-a11y-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+.aw-a11y-toggles {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.45rem;
+}
+@media (max-width: 520px) {
+  .aw-a11y-toggles {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.aw-a11y-range {
+  width: 100%;
+  accent-color: #ffc872;
+}
+@media (forced-colors: active) {
+  .aw-ui button.aw-a11y-open,
+  .aw-ui button.aw-a11y-preset[aria-pressed="true"],
+  .aw-ui button.aw-a11y-toggle[aria-pressed="true"],
+  dialog.aw-a11y-dialog {
+    forced-color-adjust: auto;
+    border: 2px solid ButtonText;
+  }
+}
+`;
+
+function injectStyle(doc: Document): void {
+  if (doc.getElementById(STYLE_ID)) return;
+  const style = doc.createElement('style');
+  style.id = STYLE_ID;
+  style.textContent = CSS;
+  (doc.head ?? doc.documentElement).appendChild(style);
+}
+
+function resolveUiRoot(host: HTMLElement): HTMLElement | null {
+  return host.closest<HTMLElement>('.aw-ui') ?? host.parentElement;
+}
+
+export interface A11ySettingsPanelHandle extends PanelInstance {
+  readonly applySnapshot: (detail: A11ySettingsPanelDetail) => void;
+  readonly getPreferences: () => A11yPreferences;
+}
+
+/**
+ * Mount the dormant Accessibility & Comfort Settings panel (`?flags=a11y-settings`).
+ * Strictly hidden with zero DOM children until activated by `A11Y_SETTINGS_EVENT`.
+ */
+export function mountA11ySettingsPanel(host: HTMLElement): A11ySettingsPanelHandle {
+  const doc = host.ownerDocument;
+  const win = doc.defaultView;
+  host.hidden = true;
+  host.replaceChildren();
+
+  let built = false;
+  let destroyed = false;
+  let active = false;
+  let prefs: A11yPreferences = loadA11yPreferences(win?.localStorage);
+  let returnFocusEl: HTMLElement | null = null;
+
+  let openBtn: HTMLButtonElement | null = null;
+  let openSpan: HTMLSpanElement | null = null;
+  let dialog: HTMLDialogElement | null = null;
+  let uiScaleInput: HTMLInputElement | null = null;
+  let uiScaleVal: HTMLElement | null = null;
+  let captionScaleInput: HTMLInputElement | null = null;
+  let captionScaleVal: HTMLElement | null = null;
+  let ambienceInput: HTMLInputElement | null = null;
+  let ambienceVal: HTMLElement | null = null;
+  let effectsInput: HTMLInputElement | null = null;
+  let effectsVal: HTMLElement | null = null;
+  let uiGainInput: HTMLInputElement | null = null;
+  let uiGainVal: HTMLElement | null = null;
+  let liveEl: HTMLElement | null = null;
+  const presetBtns = new Map<number, HTMLButtonElement>();
+  const toggleBtns = new Map<BooleanPrefKey, HTMLButtonElement>();
+
+  function syncDomAndHost(announceText?: string): void {
+    applyA11yPreferencesToHost(resolveUiRoot(host), prefs);
+    if (openSpan) {
+      const hcSuffix = prefs.highContrast ? ' · HC' : '';
+      setText(openSpan, `A11y · ${Math.round(prefs.uiScale * 100)}%${hcSuffix}`);
+    }
+    if (uiScaleInput) uiScaleInput.value = prefs.uiScale.toFixed(2);
+    if (uiScaleVal) setText(uiScaleVal, `${Math.round(prefs.uiScale * 100)}%`);
+    if (captionScaleInput) captionScaleInput.value = prefs.captionScale.toFixed(2);
+    if (captionScaleVal) setText(captionScaleVal, `${Math.round(prefs.captionScale * 100)}%`);
+    if (ambienceInput) ambienceInput.value = prefs.ambienceGain.toFixed(2);
+    if (ambienceVal) setText(ambienceVal, `${Math.round(prefs.ambienceGain * 100)}%`);
+    if (effectsInput) effectsInput.value = prefs.effectsGain.toFixed(2);
+    if (effectsVal) setText(effectsVal, `${Math.round(prefs.effectsGain * 100)}%`);
+    if (uiGainInput) uiGainInput.value = prefs.uiGain.toFixed(2);
+    if (uiGainVal) setText(uiGainVal, `${Math.round(prefs.uiGain * 100)}%`);
+
+    for (const [scale, btn] of presetBtns) {
+      setAttr(btn, 'aria-pressed', Math.abs(prefs.uiScale - scale) < 0.01 ? 'true' : 'false');
+    }
+    for (const [key, btn] of toggleBtns) {
+      setAttr(btn, 'aria-pressed', prefs[key] ? 'true' : 'false');
+    }
+    if (announceText && liveEl) {
+      setText(liveEl, announceText);
+    }
+  }
+
+  function updatePreferences(patch: Partial<A11yPreferences>, announceText?: string): void {
+    prefs = normalizeA11yPreferences({ ...prefs, ...patch });
+    saveA11yPreferences(win?.localStorage, prefs);
+    syncDomAndHost(announceText);
+    doc.dispatchEvent(new CustomEvent(A11Y_SETTINGS_CHANGE_EVENT, { detail: prefs }));
+  }
+
+  function closeDialog(): void {
+    if (!dialog) return;
+    if (dialog.open) {
+      if (typeof dialog.close === 'function') dialog.close();
+      else dialog.removeAttribute('open');
+    }
+    const target = returnFocusEl;
+    returnFocusEl = null;
+    if (target?.isConnected && typeof target.focus === 'function') {
+      target.focus();
+    }
+  }
+
+  function openDialog(): void {
+    if (!dialog) return;
+    if (!dialog.open) {
+      returnFocusEl = (doc.activeElement as HTMLElement | null) ?? openBtn;
+      if (dialog.isConnected && typeof dialog.showModal === 'function') {
+        try {
+          dialog.showModal();
+        } catch {
+          dialog.setAttribute('open', '');
+        }
+      } else {
+        dialog.setAttribute('open', '');
+      }
+    }
+  }
+
+  function buildRangeRow(
+    labelText: string,
+    id: string,
+    min: number,
+    max: number,
+    step: number,
+    onInput: (val: number) => void,
+  ): { row: HTMLElement; input: HTMLInputElement; valEl: HTMLElement } {
+    const valEl = h('span', { class: 'aw-a11y-val' }, '100%');
+    const labelEl = h('label', { class: 'aw-a11y-label', for: id }, labelText);
+    const input = h('input', {
+      id,
+      type: 'range',
+      class: 'aw-a11y-range',
+      min: String(min),
+      max: String(max),
+      step: String(step),
+    }) as HTMLInputElement;
+    input.addEventListener('input', () => onInput(Number(input.value)));
+    const row = h('div', undefined, h('div', { class: 'aw-a11y-row' }, labelEl, valEl), input);
+    return { row, input, valEl };
+  }
+
+  function buildDom(): void {
+    if (built) return;
+    built = true;
+    injectStyle(doc);
+
+    openSpan = h('span', undefined, 'A11y · 100%') as HTMLSpanElement;
+    openBtn = h(
+      'button',
+      {
+        type: 'button',
+        class: 'aw-a11y-open',
+        'aria-label': 'Open Accessibility and Comfort settings',
+      },
+      openSpan,
+    ) as HTMLButtonElement;
+    openBtn.addEventListener('click', () => openDialog());
+
+    const closeBtn = h(
+      'button',
+      { type: 'button', class: 'aw-a11y-close', 'aria-label': 'Close accessibility settings' },
+      'Close',
+    ) as HTMLButtonElement;
+    closeBtn.addEventListener('click', () => closeDialog());
+
+    const resetBtn = h(
+      'button',
+      { type: 'button', class: 'aw-a11y-reset', 'aria-label': 'Reset accessibility defaults' },
+      'Reset',
+    ) as HTMLButtonElement;
+    resetBtn.addEventListener('click', () => {
+      updatePreferences(DEFAULT_A11Y_PREFERENCES, 'Accessibility defaults restored.');
+    });
+
+    const uiScaleControl = buildRangeRow(
+      'UI Scale (75% – 200%)',
+      'aw-a11y-ui-scale',
+      A11Y_UI_SCALE_MIN,
+      A11Y_UI_SCALE_MAX,
+      A11Y_UI_SCALE_STEP,
+      (v) => {
+        const s = clampA11yScale(v);
+        updatePreferences({ uiScale: s }, `UI scale ${Math.round(s * 100)} percent`);
+      },
+    );
+    uiScaleInput = uiScaleControl.input;
+    uiScaleVal = uiScaleControl.valEl;
+
+    const presetsEl = h('div', {
+      class: 'aw-a11y-presets',
+      role: 'group',
+      'aria-label': 'UI Scale Presets',
+    });
+    for (const s of A11Y_SCALE_PRESETS) {
+      const btn = h(
+        'button',
+        {
+          type: 'button',
+          class: 'aw-a11y-preset',
+          'data-scale': String(s),
+          'aria-pressed': 'false',
+        },
+        `${Math.round(s * 100)}%`,
+      ) as HTMLButtonElement;
+      btn.addEventListener('click', () => {
+        updatePreferences({ uiScale: s }, `UI scale ${Math.round(s * 100)} percent`);
+      });
+      presetBtns.set(s, btn);
+      presetsEl.appendChild(btn);
+    }
+
+    const captionControl = buildRangeRow(
+      'Caption Text Size',
+      'aw-a11y-caption-scale',
+      A11Y_CAPTION_SCALE_MIN,
+      A11Y_CAPTION_SCALE_MAX,
+      0.05,
+      (v) => {
+        const c = clampCaptionScale(v);
+        updatePreferences({ captionScale: c });
+      },
+    );
+    captionScaleInput = captionControl.input;
+    captionScaleVal = captionControl.valEl;
+
+    const togglesWrap = h('div', { class: 'aw-a11y-toggles' });
+    const toggleDefs: ReadonlyArray<readonly [BooleanPrefKey, string]> = [
+      ['highContrast', 'High-Contrast Scrim'],
+      ['reducedMotion', 'Reduce Motion'],
+      ['softenFlashes', 'Soften Flashes (< 3 Hz)'],
+      ['monoAudio', 'Mono Audio Output'],
+    ];
+    for (const [key, label] of toggleDefs) {
+      const btn = h(
+        'button',
+        {
+          type: 'button',
+          class: 'aw-a11y-toggle',
+          'data-pref': key,
+          'aria-pressed': 'false',
+        },
+        label,
+      ) as HTMLButtonElement;
+      btn.addEventListener('click', () => {
+        const nextVal = !prefs[key];
+        updatePreferences({ [key]: nextVal }, `${label} ${nextVal ? 'enabled' : 'disabled'}`);
+      });
+      toggleBtns.set(key, btn);
+      togglesWrap.appendChild(btn);
+    }
+
+    const ambCtrl = buildRangeRow('Ambience Audio Level', 'aw-a11y-amb-gain', 0, 1, 0.05, (v) =>
+      updatePreferences({ ambienceGain: clampGain(v) }),
+    );
+    ambienceInput = ambCtrl.input;
+    ambienceVal = ambCtrl.valEl;
+
+    const effCtrl = buildRangeRow('Effects Audio Level', 'aw-a11y-eff-gain', 0, 1, 0.05, (v) =>
+      updatePreferences({ effectsGain: clampGain(v) }),
+    );
+    effectsInput = effCtrl.input;
+    effectsVal = effCtrl.valEl;
+
+    const uiCtrl = buildRangeRow('UI Cues Audio Level', 'aw-a11y-ui-gain', 0, 1, 0.05, (v) =>
+      updatePreferences({ uiGain: clampGain(v) }),
+    );
+    uiGainInput = uiCtrl.input;
+    uiGainVal = uiCtrl.valEl;
+
+    liveEl = h('div', { class: 'aw-sr-only', 'aria-live': 'polite' }, '');
+
+    dialog = doc.createElement('dialog');
+    dialog.className = 'aw-a11y-dialog';
+    dialog.setAttribute('aria-label', 'Accessibility and Comfort Settings');
+    dialog.appendChild(
+      h(
+        'div',
+        { class: 'aw-a11y-head' },
+        h('h2', { class: 'aw-a11y-title' }, 'Accessibility & Comfort'),
+        h('div', { class: 'aw-a11y-head-actions' }, resetBtn, closeBtn),
+      ),
+    );
+    dialog.appendChild(
+      h(
+        'p',
+        { class: 'aw-a11y-sub' },
+        'UI scaling, high-contrast scrim boost, motion & flash safety, and audio clarity.',
+      ),
+    );
+    dialog.appendChild(h('div', { class: 'aw-a11y-section' }, uiScaleControl.row, presetsEl));
+    dialog.appendChild(h('div', { class: 'aw-a11y-section' }, togglesWrap));
+    dialog.appendChild(
+      h(
+        'div',
+        { class: 'aw-a11y-section' },
+        captionControl.row,
+        ambCtrl.row,
+        effCtrl.row,
+        uiCtrl.row,
+      ),
+    );
+    dialog.addEventListener('cancel', (ev) => {
+      ev.preventDefault();
+      closeDialog();
+    });
+
+    host.appendChild(openBtn);
+    host.appendChild(dialog);
+    host.appendChild(liveEl);
+  }
+
+  function applySnapshot(detail: A11ySettingsPanelDetail): void {
+    if (destroyed) return;
+    active = detail.active;
+    if (detail.preferences) {
+      prefs = normalizeA11yPreferences({ ...prefs, ...detail.preferences });
+    }
+    if (!active) {
+      closeDialog();
+      host.hidden = true;
+      return;
+    }
+    buildDom();
+    host.hidden = false;
+    syncDomAndHost();
+    if (detail.openDialog === true) openDialog();
+    else if (detail.openDialog === false) closeDialog();
+  }
+
+  function onSettingsEvent(ev: Event): void {
+    const clean = normalizeA11ySettingsDetail((ev as CustomEvent).detail);
+    if (!clean) return;
+    applySnapshot(clean);
+  }
+
+  doc.addEventListener(A11Y_SETTINGS_EVENT, onSettingsEvent);
+  doc.dispatchEvent(new CustomEvent(A11Y_SETTINGS_READY_EVENT));
+
+  return {
+    applySnapshot,
+    getPreferences: () => prefs,
+    render() {
+      // Strictly dormant: zero per-frame DOM touches (event-driven only).
+    },
+    destroy() {
+      if (destroyed) return;
+      destroyed = true;
+      doc.removeEventListener(A11Y_SETTINGS_EVENT, onSettingsEvent);
+      closeDialog();
+      host.replaceChildren();
+      host.hidden = true;
+      openBtn = null;
+      openSpan = null;
+      dialog = null;
+      uiScaleInput = null;
+      uiScaleVal = null;
+      captionScaleInput = null;
+      captionScaleVal = null;
+      ambienceInput = null;
+      ambienceVal = null;
+      effectsInput = null;
+      effectsVal = null;
+      uiGainInput = null;
+      uiGainVal = null;
+      liveEl = null;
+      presetBtns.clear();
+      toggleBtns.clear();
+      returnFocusEl = null;
+    },
+  };
+}
+
+const panel: Panel = {
+  id: 'a11y-settings',
+  area: 'bottom-left',
+  order: 74,
+  mount({ el }) {
+    return mountA11ySettingsPanel(el);
+  },
+};
+
+export default panel;

@@ -1,0 +1,176 @@
+// Public UI event and storage contracts for the dormant Accessibility & Comfort panel
+// (`docs/tasks/ui-a11y-settings.md`, #1335, `?flags=a11y-settings`, `docs/design/30-accessibility.md`).
+// Layer 6 `@arcward/ui` only; zero edits to `style.ts`.
+
+export const A11Y_SETTINGS_FLAG = 'a11y-settings';
+export const A11Y_SETTINGS_STORAGE_KEY = 'arcward.a11y.v1';
+
+/** Dispatched on `document` by runtime to activate/hydrate Accessibility & Comfort panel. */
+export const A11Y_SETTINGS_EVENT = 'arcward:a11y-settings';
+
+/** Dispatched synchronously on `document` on mount for late-mount hydration replay. */
+export const A11Y_SETTINGS_READY_EVENT = 'arcward:a11y-settings-ready';
+
+/** Dispatched on `document` whenever accessibility preferences change or hydrate. */
+export const A11Y_SETTINGS_CHANGE_EVENT = 'arcward:a11y-settings-change';
+
+export const A11Y_UI_SCALE_MIN = 0.75;
+export const A11Y_UI_SCALE_MAX = 2.0;
+export const A11Y_UI_SCALE_STEP = 0.05;
+export const A11Y_CAPTION_SCALE_MIN = 0.85;
+export const A11Y_CAPTION_SCALE_MAX = 1.75;
+export const A11Y_SCALE_PRESETS = [0.75, 1, 1.25, 1.5, 2] as const;
+
+export interface A11yPreferences {
+  readonly uiScale: number;
+  readonly highContrast: boolean;
+  readonly reducedMotion: boolean;
+  readonly softenFlashes: boolean;
+  readonly captionScale: number;
+  readonly monoAudio: boolean;
+  readonly ambienceGain: number;
+  readonly effectsGain: number;
+  readonly uiGain: number;
+}
+
+export interface A11ySettingsPanelDetail {
+  readonly active: boolean;
+  readonly openDialog?: boolean;
+  readonly preferences?: Partial<A11yPreferences>;
+}
+
+export const DEFAULT_A11Y_PREFERENCES: A11yPreferences = {
+  uiScale: 1,
+  highContrast: false,
+  reducedMotion: false,
+  softenFlashes: true,
+  captionScale: 1,
+  monoAudio: false,
+  ambienceGain: 1,
+  effectsGain: 1,
+  uiGain: 1,
+};
+
+function clamp(v: number, lo: number, hi: number): number {
+  return Math.max(lo, Math.min(hi, v));
+}
+
+export function clampA11yScale(value: number): number {
+  if (!Number.isFinite(value)) return 1;
+  return Math.round(clamp(value, A11Y_UI_SCALE_MIN, A11Y_UI_SCALE_MAX) * 100) / 100;
+}
+
+export function clampCaptionScale(value: number): number {
+  if (!Number.isFinite(value)) return 1;
+  return Math.round(clamp(value, A11Y_CAPTION_SCALE_MIN, A11Y_CAPTION_SCALE_MAX) * 100) / 100;
+}
+
+export function clampGain(value: number): number {
+  if (!Number.isFinite(value)) return 1;
+  return Math.round(clamp(value, 0, 1) * 100) / 100;
+}
+
+export function normalizeA11yPreferences(raw: unknown): A11yPreferences {
+  if (!raw || typeof raw !== 'object') return DEFAULT_A11Y_PREFERENCES;
+  const r = raw as Record<string, unknown>;
+  return {
+    uiScale:
+      typeof r.uiScale === 'number' ? clampA11yScale(r.uiScale) : DEFAULT_A11Y_PREFERENCES.uiScale,
+    highContrast:
+      typeof r.highContrast === 'boolean' ? r.highContrast : DEFAULT_A11Y_PREFERENCES.highContrast,
+    reducedMotion:
+      typeof r.reducedMotion === 'boolean'
+        ? r.reducedMotion
+        : DEFAULT_A11Y_PREFERENCES.reducedMotion,
+    softenFlashes:
+      typeof r.softenFlashes === 'boolean'
+        ? r.softenFlashes
+        : DEFAULT_A11Y_PREFERENCES.softenFlashes,
+    captionScale:
+      typeof r.captionScale === 'number'
+        ? clampCaptionScale(r.captionScale)
+        : DEFAULT_A11Y_PREFERENCES.captionScale,
+    monoAudio: typeof r.monoAudio === 'boolean' ? r.monoAudio : DEFAULT_A11Y_PREFERENCES.monoAudio,
+    ambienceGain:
+      typeof r.ambienceGain === 'number'
+        ? clampGain(r.ambienceGain)
+        : DEFAULT_A11Y_PREFERENCES.ambienceGain,
+    effectsGain:
+      typeof r.effectsGain === 'number'
+        ? clampGain(r.effectsGain)
+        : DEFAULT_A11Y_PREFERENCES.effectsGain,
+    uiGain: typeof r.uiGain === 'number' ? clampGain(r.uiGain) : DEFAULT_A11Y_PREFERENCES.uiGain,
+  };
+}
+
+export function normalizeA11ySettingsDetail(raw: unknown): A11ySettingsPanelDetail | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const d = raw as Record<string, unknown>;
+  const prefsRaw =
+    d.preferences && typeof d.preferences === 'object'
+      ? (d.preferences as Partial<A11yPreferences>)
+      : undefined;
+  return {
+    active: Boolean(d.active),
+    openDialog: typeof d.openDialog === 'boolean' ? d.openDialog : undefined,
+    preferences: prefsRaw,
+  };
+}
+
+export function loadA11yPreferences(
+  storage: Pick<Storage, 'getItem'> | null | undefined,
+): A11yPreferences {
+  if (!storage) return DEFAULT_A11Y_PREFERENCES;
+  try {
+    const raw = storage.getItem(A11Y_SETTINGS_STORAGE_KEY);
+    if (!raw) return DEFAULT_A11Y_PREFERENCES;
+    return normalizeA11yPreferences(JSON.parse(raw));
+  } catch {
+    return DEFAULT_A11Y_PREFERENCES;
+  }
+}
+
+export function saveA11yPreferences(
+  storage: Pick<Storage, 'setItem'> | null | undefined,
+  prefs: A11yPreferences,
+): void {
+  if (!storage) return;
+  try {
+    storage.setItem(A11Y_SETTINGS_STORAGE_KEY, JSON.stringify(prefs));
+  } catch {
+    // Private browsing or quota full; non-fatal.
+  }
+}
+
+/**
+ * Apply scale, contrast, caption scale, and motion tokens cleanly onto `.aw-ui`
+ * root (or parent element) without modifying shared `style.ts`.
+ */
+export function applyA11yPreferencesToHost(
+  uiRoot: HTMLElement | null,
+  prefs: A11yPreferences,
+): void {
+  if (!uiRoot) return;
+  uiRoot.style.setProperty('--aw-scale', prefs.uiScale.toFixed(2));
+  uiRoot.style.setProperty('--aw-caption-scale', prefs.captionScale.toFixed(2));
+
+  if (prefs.highContrast) {
+    uiRoot.setAttribute('data-aw-hc', 'true');
+    uiRoot.style.setProperty('--aw-bg-alpha', '0.96');
+    uiRoot.style.setProperty('--aw-line', 'rgb(186 230 253 / 0.72)');
+    uiRoot.style.setProperty('--aw-control-line', 'rgb(224 242 254 / 0.86)');
+    uiRoot.style.setProperty('--aw-dim', '#e2e8f0');
+  } else {
+    uiRoot.removeAttribute('data-aw-hc');
+    uiRoot.style.removeProperty('--aw-bg-alpha');
+    uiRoot.style.removeProperty('--aw-line');
+    uiRoot.style.removeProperty('--aw-control-line');
+    uiRoot.style.removeProperty('--aw-dim');
+  }
+
+  if (prefs.reducedMotion) {
+    uiRoot.setAttribute('data-aw-reduced-motion', 'true');
+  } else {
+    uiRoot.removeAttribute('data-aw-reduced-motion');
+  }
+}
