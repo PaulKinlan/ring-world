@@ -5,8 +5,8 @@ import {
   attachWorldMarkingsRenderBridge,
   createWorldMarkingsSender,
   isWorldMarkingsPortMessage,
+  type WorldMarkingRenderItem,
 } from './render-bridge.ts';
-import type { WorldMarkingRenderItem } from './sim-mirror.ts';
 
 function makeItem(id: string): WorldMarkingRenderItem {
   return {

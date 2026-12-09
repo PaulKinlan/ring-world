@@ -1,6 +1,6 @@
 import { ringKey, ringSpecFromName } from '@arcward/ringspec';
+import { RingMarkingLog, type WorldMarkingSnapshot } from '@arcward/sim';
 import { describe, expect, it, vi } from 'vitest';
-import { RingMarkingLog, type WorldMarkingSnapshot } from './sim-mirror.ts';
 import {
   createWorldMarkingStore,
   markingFileNameForRingKey,

@@ -3,11 +3,24 @@
 // coordinator can push projected decal batches directly into `WorldMarkingsPass.setMarkings(...)`
 // without modifying `@arcward/core`'s MainToRender message union. Replays the latest batch on
 // device recovery (`onPasses`) and clears/isolates markings across ring switches (`onRing`).
-import type { RenderPass, RingKey, RingSpec, WorkerScope } from '@arcward/core';
+import type { RenderPass, RingKey, RingPos, RingSpec, WorkerScope } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { RenderWorkerHooks } from '@arcward/render';
 import { ringKey } from '@arcward/ringspec';
-import type { WorldMarkingRenderItem } from './sim-mirror.ts';
+import type { MarkingPigmentId, Vec3 } from '@arcward/sim';
+
+/** Projected decal payload forwarded into `WorldMarkingsPass.setMarkings(...)`. */
+export interface WorldMarkingRenderItem {
+  readonly id: string;
+  readonly pos: RingPos;
+  readonly normal: Vec3;
+  readonly tangent: Vec3;
+  readonly radiusM: number;
+  readonly stampIndex: number;
+  readonly pigment: MarkingPigmentId;
+  readonly weathering: number;
+  readonly sheltered?: boolean;
+}
 
 export interface WorldMarkingsPortMessage {
   readonly __arcwardWorldMarkingsPort: true;

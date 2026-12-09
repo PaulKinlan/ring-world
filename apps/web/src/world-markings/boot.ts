@@ -1,7 +1,22 @@
 import { deltaPosS, type RingPos, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
-import { TICK_HZ } from '@arcward/sim';
+import {
+  MARKING_AUTHOR_LOCAL,
+  MAX_MARKING_REACH_M,
+  MAX_MARKINGS_PER_CELL,
+  MAX_MARKINGS_PER_RING,
+  type MarkingRejectReason,
+  type MarkingSurfaceSample,
+  type MarkingValidationContext,
+  markingCellKey,
+  RingMarkingLog,
+  sampleMarkingSurface,
+  stampMeta,
+  TICK_HZ,
+  type VisibleWorldMarking,
+  validateMarkingPlacement,
+} from '@arcward/sim';
 import {
   clampUiMarkingRadiusM,
   isValidUiMarkingPigmentId,
@@ -17,28 +32,19 @@ import {
 } from '@arcward/ui';
 import { featuresNear, type RingContext, ringContext, type VolumeStore } from '@arcward/worldgen';
 import type { App } from '../app.ts';
-import { createWorldMarkingsSender, type WorldMarkingsSender } from './render-bridge.ts';
+import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import {
-  MARKING_AUTHOR_LOCAL,
-  MAX_MARKING_REACH_M,
-  MAX_MARKINGS_PER_CELL,
-  MAX_MARKINGS_PER_RING,
-  type MarkingFeatureSource,
-  type MarkingRejectReason,
-  type MarkingSurfaceSample,
-  markingCellKey,
-  RingMarkingLog,
-  sampleMarkingSurface,
-  stampMeta,
-  type VisibleWorldMarking,
-  validateMarkingPlacement,
+  createWorldMarkingsSender,
   type WorldMarkingRenderItem,
-} from './sim-mirror.ts';
+  type WorldMarkingsSender,
+} from './render-bridge.ts';
 import {
   createWorldMarkingStore,
   type WorldMarkingStore,
   type WorldMarkingStoreOptions,
 } from './store.ts';
+
+type MarkingFeatureSource = NonNullable<MarkingValidationContext['featureSource']>;
 
 /** Maximum draw distance (m) for decals forwarded to `WorldMarkingsPass`. */
 export const MARKINGS_RENDER_RANGE_M = 160;
@@ -85,19 +91,6 @@ export interface AttachWorldMarkingsOptions extends WorldMarkingStoreOptions {
   ) => MarkingSurfaceSample;
 }
 
-function isEditableTarget(target: EventTarget | null): boolean {
-  const el = target as HTMLElement | null;
-  if (!el) return false;
-  if (el.isContentEditable) return true;
-  const tag = el.tagName;
-  if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
-  if (tag === 'INPUT') {
-    const type = (el as HTMLInputElement).type;
-    return type !== 'range' && type !== 'button' && type !== 'checkbox' && type !== 'radio';
-  }
-  return false;
-}
-
 /**
  * Returns true when `KeyX` must be ignored because a modal dialog is open, an editable input
  * has focus, modifier/repeat keys are held, or clean-view mode (`.aw-clean`) is active.
@@ -105,8 +98,8 @@ function isEditableTarget(target: EventTarget | null): boolean {
 export function shouldIgnoreMarkingsHotkey(e: KeyboardEvent, doc: Document): boolean {
   if (e.defaultPrevented || e.repeat) return true;
   if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return true;
-  if (isEditableTarget(e.target) || isEditableTarget(doc.activeElement)) return true;
-  if (doc.querySelector('dialog[open]') !== null) return true;
+  if (isEditableKeyTarget(e.target) || isEditableKeyTarget(doc.activeElement)) return true;
+  if (hasOpenModalDialog(doc)) return true;
   if (
     doc.documentElement.classList.contains('aw-clean') ||
     doc.querySelector('.aw-ui.aw-clean') !== null

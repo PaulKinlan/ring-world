@@ -1,10 +1,6 @@
 import type { RingKey } from '@arcward/core';
 import { obs } from '@arcward/obs';
-import {
-  MARKING_SNAPSHOT_VERSION,
-  RingMarkingLog,
-  type WorldMarkingSnapshot,
-} from './sim-mirror.ts';
+import { MARKING_SNAPSHOT_VERSION, RingMarkingLog, type WorldMarkingSnapshot } from '@arcward/sim';
 
 export const WORLD_MARKINGS_OPFS_DIR = 'arcward-world-markings';
 export const WORLD_MARKINGS_IDB_NAME = 'arcward-world-markings';

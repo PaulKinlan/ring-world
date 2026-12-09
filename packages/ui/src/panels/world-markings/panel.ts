@@ -393,7 +393,7 @@ const DEFAULT_COUNTS: WorldMarkingsCounts = {
 const panel: Panel = {
   id: 'world-markings',
   area: 'bottom-left',
-  order: 56,
+  order: 58,
   mount({ api, el, toast }) {
     const doc = el.ownerDocument;
 

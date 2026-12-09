@@ -4,8 +4,10 @@ import { discoverPanels, mountUi, type UiApi } from '@arcward/ui';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { App } from '../app.ts';
 import { attachWorldMarkings, type WorldMarkingsController } from '../world-markings/boot.ts';
-import { attachWorldMarkingsRenderBridge } from '../world-markings/render-bridge.ts';
-import type { WorldMarkingRenderItem } from '../world-markings/sim-mirror.ts';
+import {
+  attachWorldMarkingsRenderBridge,
+  type WorldMarkingRenderItem,
+} from '../world-markings/render-bridge.ts';
 import { createWorldMarkingStore } from '../world-markings/store.ts';
 
 let activeRoot: HTMLElement | null = null;
