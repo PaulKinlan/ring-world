@@ -333,4 +333,98 @@ describe('bakeMasks', () => {
     // A concave crease is not worn, and neither are open edges.
     for (let v = 0; v < 8; v++) expect(wear(v)).toBe(0);
   });
+
+  it('guards non-finite normals, out-of-range indices, octahedral bounds, and malformed GLB bufferView offsets/lengths', () => {
+    // Octahedral encode/decode non-finite & out-of-range guards.
+    const enc = new Int16Array(2);
+    octEncode(Number.POSITIVE_INFINITY, 0, 0, enc, 0);
+    expect([enc[0], enc[1]]).toEqual([0, 0]);
+
+    const dec = new Float32Array(3);
+    octDecode(100_000, Number.NaN, dec, 0);
+    expect(Number.isFinite(dec[0]) && Number.isFinite(dec[1]) && Number.isFinite(dec[2])).toBe(
+      true,
+    );
+    expect(Math.hypot(dec[0] ?? 0, dec[1] ?? 0, dec[2] ?? 0)).toBeCloseTo(1, 5);
+
+    // bakeMasks survives NaN normal and out-of-range triangle index without poisoning AO to 0.
+    const badMesh: SourceMesh = {
+      positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 0, 1]),
+      normals: new Float32Array([Number.NaN, 1, 0, 0, 1, 0, 0, 1, 0]),
+      uvs: new Float32Array(6),
+      materialIds: new Uint8Array([0, 0, 0]),
+      indices: new Uint32Array([0, 1, 2, 0, 1, 999]),
+    };
+    const badMasks = bakeMasks(badMesh);
+    expect(badMasks[MODEL_MASK.ambientOcclusion]).toBe(255);
+
+    // decodeModelGlb rejects non-buffer input as GlbFormatError.
+    expect(() => decodeModelGlb(null as unknown as Uint8Array)).toThrow(GlbFormatError);
+    expect(() => encodeModelGlb(null as unknown as SourceMesh, new Uint8Array(0))).toThrow(
+      RangeError,
+    );
+
+    // Helper to repack a valid GLB with a mutated JSON chunk.
+    const cube = makeCube();
+    const valid = encodeModelGlb(cube, bakeMasks(cube));
+    const repackWithMutatedJson = (mutate: (gltf: Record<string, unknown>) => void): Uint8Array => {
+      const gltf = readJson(valid);
+      mutate(gltf);
+      const dv = new DataView(valid.buffer, valid.byteOffset, valid.byteLength);
+      const origJsonLen = dv.getUint32(12, true);
+      const binChunk = valid.subarray(20 + origJsonLen);
+      let text = JSON.stringify(gltf);
+      while (text.length % 4 !== 0) text += ' ';
+      const jsonBytes = new TextEncoder().encode(text);
+      const out = new Uint8Array(20 + jsonBytes.length + binChunk.byteLength);
+      const ov = new DataView(out.buffer);
+      ov.setUint32(0, 0x46546c67, true);
+      ov.setUint32(4, 2, true);
+      ov.setUint32(8, out.byteLength, true);
+      ov.setUint32(12, jsonBytes.length, true);
+      ov.setUint32(16, 0x4e4f534a, true);
+      out.set(jsonBytes, 20);
+      out.set(binChunk, 20 + jsonBytes.length);
+      return out;
+    };
+
+    // Negative bufferView.byteOffset previously bypassed `off + len > binLength` and threw RangeError.
+    expect(() =>
+      decodeModelGlb(
+        repackWithMutatedJson((gltf) => {
+          const bvs = gltf.bufferViews as Array<Record<string, unknown>>;
+          if (bvs[0]) bvs[0].byteOffset = -4;
+        }),
+      ),
+    ).toThrow(GlbFormatError);
+
+    // Missing/negative bufferView.byteLength or missing buffer[0].byteLength rejected as GlbFormatError.
+    expect(() =>
+      decodeModelGlb(
+        repackWithMutatedJson((gltf) => {
+          const bvs = gltf.bufferViews as Array<Record<string, unknown>>;
+          if (bvs[0]) delete bvs[0].byteLength;
+        }),
+      ),
+    ).toThrow(GlbFormatError);
+
+    expect(() =>
+      decodeModelGlb(
+        repackWithMutatedJson((gltf) => {
+          const bufs = gltf.buffers as Array<Record<string, unknown>>;
+          if (bufs[0]) delete bufs[0].byteLength;
+        }),
+      ),
+    ).toThrow(GlbFormatError);
+
+    // Negative / unaligned index accessor byteOffset rejected cleanly as GlbFormatError.
+    expect(() =>
+      decodeModelGlb(
+        repackWithMutatedJson((gltf) => {
+          const accs = gltf.accessors as Array<Record<string, unknown>>;
+          if (accs[4]) accs[4].byteOffset = -2;
+        }),
+      ),
+    ).toThrow(GlbFormatError);
+  });
 });
