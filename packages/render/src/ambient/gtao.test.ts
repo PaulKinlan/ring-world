@@ -349,4 +349,144 @@ describe('ambient lifecycle and non-finite guards (#705)', () => {
     pass.destroy();
     expect(litRes.destroyed).toBe(true);
   });
+
+  it('guards temporalVarianceClamp overflow, #ensureTargets fallback/stage OOM VRAM accounting, size-mismatched copy fallback, and undefined setConfig (#969)', async () => {
+    // 1. temporalVarianceClamp clamps huge finite AO values instead of overflowing to NaN.
+    const clamped = temporalVarianceClamp(0.5, [1e200, 1e200, -1e200, 0.4]);
+    expect(Number.isFinite(clamped)).toBe(true);
+    expect(clamped).toBeGreaterThanOrEqual(0);
+    expect(clamped).toBeLessThanOrEqual(1);
+
+    vi.stubGlobal('GPUShaderStage', { COMPUTE: 4, FRAGMENT: 2, VERTEX: 1 });
+    vi.stubGlobal('GPUBufferUsage', { UNIFORM: 64, COPY_DST: 8, COPY_SRC: 4, STORAGE: 128 });
+    vi.stubGlobal('GPUTextureUsage', {
+      STORAGE_BINDING: 8,
+      TEXTURE_BINDING: 4,
+      COPY_SRC: 1,
+      COPY_DST: 2,
+      RENDER_ATTACHMENT: 16,
+    });
+
+    let failFallbackView = false;
+    let failStageBuffer = false;
+    const createdTextures: { label: string; destroyed: boolean }[] = [];
+    const device = {
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createShaderModule: () => ({}),
+      createBindGroup: (desc: { label?: string }) => ({ label: desc.label }),
+      createComputePipelineAsync: () => Promise.resolve({}),
+      createRenderPipelineAsync: () => Promise.resolve({}),
+      createBuffer: (desc: { label?: string }) => {
+        if (failStageBuffer && desc.label === 'ambient r8 pack stage') {
+          throw new Error('simulated stage buffer OOM');
+        }
+        return { destroy() {} };
+      },
+      createTexture: (desc: { label?: string }) => {
+        const t = {
+          label: desc.label ?? '',
+          destroyed: false,
+          destroy() {
+            this.destroyed = true;
+          },
+          createView: () => {
+            if (failFallbackView && desc.label === 'ambient r8unorm fallback') {
+              throw new Error('simulated fallback createView OOM');
+            }
+            return {};
+          },
+        };
+        createdTextures.push(t);
+        return t;
+      },
+      queue: { writeBuffer() {} },
+    } as unknown as GPUDevice;
+
+    const ring = ringSpecFromSeed(1n, 'ambient-969', presets.orbital).spec;
+    const pass = new AmbientPass();
+    await pass.init(device, ring);
+
+    // 2. setConfig ignores explicit undefined values.
+    const origRadius = pass.config.radiusM;
+    pass.setConfig({ radiusM: undefined });
+    expect(pass.config.radiusM).toBe(origRadius);
+
+    let copyCalls = 0;
+    let blitCalls = 0;
+    const encoder = {
+      beginComputePass: () => ({
+        setPipeline() {},
+        setBindGroup() {},
+        dispatchWorkgroups() {},
+        end() {},
+      }),
+      beginRenderPass: () => ({
+        setPipeline() {},
+        setBindGroup() {},
+        draw() {
+          blitCalls++;
+        },
+        end() {},
+      }),
+      copyBufferToTexture: () => {
+        copyCalls++;
+      },
+    } as unknown as GPUCommandEncoder;
+    const fakeView = {} as GPUTextureView;
+    const makeCtx = (width: number, height: number): FrameContext => ({
+      device,
+      encoder,
+      colorView: fakeView,
+      depthView: fakeView,
+      frameUniforms: {} as GPUBuffer,
+      width,
+      height,
+      quality: 'high',
+      ring,
+      view: emptyViewState(),
+      origin: { absS: 0, u: 0, h: 0 },
+      timeS: 0,
+    });
+
+    // 3. Fallback createView() throw destroys fallback texture and keeps vramBytes in sync.
+    pass.setExternalInputs({
+      depthView: fakeView,
+      normalRoughnessView: fakeView,
+      motionView: fakeView,
+    });
+    failFallbackView = true;
+    expect(() => pass.encode(makeCtx(128, 128))).toThrow(/simulated fallback createView OOM/);
+    const fallbackTex = createdTextures.find((t) => t.label === 'ambient r8unorm fallback');
+    expect(fallbackTex?.destroyed).toBe(true);
+    expect(pass.ambientView).toBeNull();
+    expect(pass.stats.vramBytes).toBeGreaterThan(0);
+
+    // 4. Stage buffer throw keeps vramBytes accurately tracked (no permanent drift on destroy).
+    failFallbackView = false;
+    failStageBuffer = true;
+    expect(() => pass.encode(makeCtx(128, 128))).toThrow(/simulated stage buffer OOM/);
+    expect(pass.stats.vramBytes).toBeGreaterThan(0);
+
+    // 5. Undersized externalAmbientTex falls back to fullscreen blit instead of copyBufferToTexture.
+    failStageBuffer = false;
+    const tinyExternalTex = {
+      width: 16,
+      height: 16,
+      usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
+    } as unknown as GPUTexture;
+    pass.setExternalInputs({
+      depthView: fakeView,
+      normalRoughnessView: fakeView,
+      motionView: fakeView,
+      ambientView: fakeView,
+      ambientTexture: tinyExternalTex,
+    });
+    pass.encode(makeCtx(128, 128));
+    expect(copyCalls).toBe(0);
+    expect(blitCalls).toBe(1);
+
+    pass.destroy();
+    expect(pass.stats.vramBytes).toBe(0);
+  });
 });
