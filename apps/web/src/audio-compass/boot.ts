@@ -1,0 +1,739 @@
+// Runtime HUD & lifecycle wiring for `?flags=audio-compass` (`30-accessibility.md`):
+// - Spatial cardinal crossing ear-cons + on-demand stereo-panned "Ping Nearest Landmark" bell
+// - Optional WCAG-calm airborne glide variometer (`aglM > 15 m`, silent in level cruise)
+// - Collision-free `Alt+Shift+8` (`Digit8`) + paired capture-phase `Escape`, zero-`innerHTML`
+//   WCAG 2.2 AA `#5106`-compliant HUD at `top: 12px; right: 184px` (zero overlap with `.aw-bottom-left`,
+//   `Share | Saved`, `PERFORMANCE`, `COMPASS`, `RING`, `PRIVACY`), and idempotent `stop()`.
+import { obs } from '@arcward/obs';
+import type { App } from '../app.ts';
+import {
+  AUDIO_A11Y_CHANGE_EVENT,
+  AUDIO_A11Y_SETTINGS_EVENT,
+  AUDIO_A11Y_STORAGE_KEY,
+  AUDIO_CAPTIONS_CUE_EVENT,
+  subscribeAudioA11yPreferences,
+} from '../audio/a11y-bridge.ts';
+import {
+  createSpatialAudioCompassSynth,
+  describeRelativeDirection,
+  detectCardinalCrossing,
+  findNearestRingLandmark,
+  type LandmarkTarget,
+  nearestCardinalForYaw,
+  normalizeAngleRad,
+  type SpatialAudioCompassSynth,
+  type VariometerCueState,
+  yawRadToBearingDeg,
+} from './synth.ts';
+
+/** Collision-free hotkey (`Alt+Shift+8`) toggling the Spatial Audio Compass drawer. */
+export const AUDIO_COMPASS_HOTKEY_CODE = 'Digit8';
+
+/** Global window inspection handle while `?flags=audio-compass` is active. */
+export const AUDIO_COMPASS_GLOBAL_KEY = '__arcwardAudioCompass';
+
+const STYLE_ID = 'aw-audio-compass-style';
+let activeStyleRefs = 0;
+
+export interface AttachAudioCompassOptions {
+  readonly win?: (Window & Record<string, unknown>) | null;
+  readonly doc?: Document | null;
+  readonly storage?: Pick<Storage, 'getItem'> | null;
+  /** Optional injected synthesizer for deterministic tests. */
+  readonly synth?: SpatialAudioCompassSynth;
+  /** Optional shared AudioContext (never closed on `stop()`). */
+  readonly context?: BaseAudioContext | null;
+  /** Optional monotonic ms clock (defaults to `Date.now`). */
+  readonly nowMs?: () => number;
+  /** Optional custom landmark resolver override. */
+  readonly resolveNearestLandmark?: () => LandmarkTarget;
+}
+
+export interface AudioCompassStatus {
+  readonly open: boolean;
+  readonly compassEnabled: boolean;
+  readonly varioEnabled: boolean;
+  readonly bearingDeg: number;
+  readonly cardinal: string;
+  readonly aglM: number;
+  readonly climbMps: number;
+  readonly vario: VariometerCueState;
+  readonly mono: boolean;
+  readonly reducedMotion: boolean;
+  readonly lastAnnouncement: string;
+}
+
+export interface AudioCompassController {
+  readonly open: boolean;
+  getStatus(): AudioCompassStatus;
+  setOpen(open: boolean): void;
+  toggleOpen(): boolean;
+  setCompassEnabled(enabled: boolean): void;
+  setVarioEnabled(enabled: boolean): void;
+  pingNearestLandmark(): {
+    target: LandmarkTarget;
+    pan: number;
+    freqHz: number;
+    announcement: string;
+  };
+  stop(): void;
+}
+
+function safeCall(fn: (() => void) | undefined): void {
+  if (typeof fn !== 'function') return;
+  try {
+    fn();
+  } catch {
+    // Isolate listener or teardown errors.
+  }
+}
+
+function isEditableNode(node: EventTarget | null | undefined): boolean {
+  if (!node || typeof node !== 'object') return false;
+  const el = node as {
+    tagName?: unknown;
+    isContentEditable?: unknown;
+    getAttribute?: (k: string) => string | null;
+  };
+  if (el.isContentEditable === true) return true;
+  if (typeof el.tagName === 'string') {
+    const tag = el.tagName.toUpperCase();
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  }
+  if (typeof el.getAttribute === 'function') {
+    const role = el.getAttribute('role');
+    if (role === 'textbox' || role === 'combobox' || role === 'searchbox') return true;
+  }
+  return false;
+}
+
+function isEditableEventTarget(ev: KeyboardEvent): boolean {
+  if (isEditableNode(ev.target)) return true;
+  if (typeof ev.composedPath === 'function') {
+    try {
+      for (const node of ev.composedPath()) {
+        if (isEditableNode(node)) return true;
+      }
+    } catch {
+      // Ignore composedPath failures.
+    }
+  }
+  return false;
+}
+
+function isCleanViewActive(doc: Document | null | undefined): boolean {
+  if (!doc) return false;
+  try {
+    if (doc.documentElement?.classList?.contains?.('aw-clean')) return true;
+  } catch {
+    // Ignore classList errors.
+  }
+  try {
+    if (doc.querySelector?.('.aw-ui.aw-clean')) return true;
+  } catch {
+    // Ignore querySelector errors.
+  }
+  return false;
+}
+
+function hasOpenModalDialog(doc: Document | null | undefined): boolean {
+  if (!doc || typeof doc.querySelector !== 'function') return false;
+  try {
+    return Boolean(
+      doc.querySelector('dialog[open], [role="dialog"][aria-modal="true"]:not([hidden])'),
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Guards collision-free `Alt+Shift+8` (`Digit8`) against wrong modifiers, repeats, IME,
+ * editable/Shadow DOM targets, open modals, and Clean View (`.aw-clean`).
+ */
+export function shouldIgnoreAudioCompassHotkey(
+  e: Pick<
+    KeyboardEvent,
+    | 'code'
+    | 'defaultPrevented'
+    | 'repeat'
+    | 'isComposing'
+    | 'keyCode'
+    | 'altKey'
+    | 'shiftKey'
+    | 'ctrlKey'
+    | 'metaKey'
+    | 'target'
+    | 'composedPath'
+  >,
+  doc: Document | null | undefined,
+): boolean {
+  if (!e || e.defaultPrevented || e.repeat) return true;
+  if (e.isComposing || e.keyCode === 229) return true;
+  if (e.code !== AUDIO_COMPASS_HOTKEY_CODE) return true;
+  if (!e.altKey || !e.shiftKey || e.ctrlKey || e.metaKey) return true;
+  if (isEditableEventTarget(e as KeyboardEvent)) return true;
+  if (hasOpenModalDialog(doc)) return true;
+  if (isCleanViewActive(doc)) return true;
+  return false;
+}
+
+function acquireStyle(doc: Document): void {
+  activeStyleRefs++;
+  if (doc.getElementById?.(STYLE_ID)) return;
+  const style = doc.createElement('style');
+  style.id = STYLE_ID;
+  style.textContent = [
+    '.aw-ac-host{position:fixed;top:12px;right:184px;z-index:26;display:flex;flex-direction:column;align-items:flex-end;gap:8px;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:12px;line-height:1.4;color:#eef4ff;pointer-events:none;}',
+    'html.aw-clean .aw-ac-host,body:has(.aw-ui.aw-clean) .aw-ac-host{display:none;}',
+    '.aw-ac-pill,.aw-ac-btn{pointer-events:auto;appearance:none;border:1px solid rgba(158,197,254,0.42);background:rgba(11,16,26,0.92);color:#eef4ff;border-radius:999px;min-height:36px;padding:6px 12px;font-size:12px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:6px;box-shadow:0 4px 16px rgba(0,0,0,0.4);}',
+    '.aw-ac-pill:hover,.aw-ac-btn:hover{background:rgba(20,30,48,0.96);border-color:#93c5fd;}',
+    '.aw-ac-pill:focus-visible,.aw-ac-btn:focus-visible{outline:2px solid #93c5fd;outline-offset:2px;}',
+    '.aw-ac-btn-primary{background:#1d4ed8;border-color:#93c5fd;color:#ffffff;}',
+    '.aw-ac-btn-primary:hover{background:#2563eb;}',
+    '.aw-ac-drawer{pointer-events:auto;background:rgba(11,16,26,0.95);border:1px solid rgba(158,197,254,0.45);border-radius:12px;padding:12px;width:276px;max-width:calc(100vw - 24px);display:flex;flex-direction:column;gap:10px;box-shadow:0 12px 32px rgba(0,0,0,0.52);}',
+    '.aw-ac-drawer[hidden]{display:none;}',
+    '.aw-ac-hdr{display:flex;align-items:center;justify-content:space-between;gap:8px;}',
+    '.aw-ac-title{font-weight:700;font-size:13px;color:#ffffff;margin:0;}',
+    '.aw-ac-sub{color:#c7d8f7;font-size:11px;margin:0;}',
+    '.aw-ac-actions{display:flex;flex-wrap:wrap;gap:6px;}',
+    '.aw-ac-live{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;}',
+  ].join('\n');
+  (doc.head ?? doc.documentElement)?.appendChild?.(style);
+}
+
+function releaseStyle(doc: Document | null | undefined): void {
+  if (activeStyleRefs > 0) activeStyleRefs--;
+  if (activeStyleRefs === 0 && doc) {
+    try {
+      doc.getElementById?.(STYLE_ID)?.remove?.();
+    } catch {
+      // Ignore teardown errors.
+    }
+  }
+}
+
+function dispatchDocEvent(doc: Document | null, type: string, detail: unknown): void {
+  if (!doc || typeof doc.dispatchEvent !== 'function') return;
+  try {
+    const EvCtor = typeof CustomEvent === 'function' ? CustomEvent : null;
+    const ev = EvCtor ? new EvCtor(type, { detail }) : ({ type, detail } as unknown as Event);
+    doc.dispatchEvent(ev);
+  } catch {
+    // Isolate synthetic/headless event dispatch errors.
+  }
+}
+
+/**
+ * Attaches the `?flags=audio-compass` Spatial Audio Compass, stereo-panned landmark ping bell,
+ * optional airborne variometer cue, and WCAG 2.2 AA `#5106`-compliant HUD (`Alt+Shift+8`).
+ */
+export function attachAudioCompass(
+  app: App,
+  opts: AttachAudioCompassOptions = {},
+): AudioCompassController {
+  const win =
+    opts.win !== undefined
+      ? opts.win
+      : typeof window !== 'undefined'
+        ? (window as unknown as Window & Record<string, unknown>)
+        : null;
+  const doc = opts.doc !== undefined ? opts.doc : typeof document !== 'undefined' ? document : null;
+  const nowMs = typeof opts.nowMs === 'function' ? opts.nowMs : () => Date.now();
+
+  const synth =
+    opts.synth ??
+    createSpatialAudioCompassSynth({
+      context: opts.context,
+    });
+
+  const a11ySub = subscribeAudioA11yPreferences(
+    () => {
+      if (!stopped) renderUi();
+    },
+    { doc, storage: opts.storage },
+  );
+
+  let reducedMotion = (() => {
+    try {
+      const store = opts.storage !== undefined ? opts.storage : win?.localStorage;
+      const raw = store?.getItem?.(AUDIO_A11Y_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Record<string, unknown>;
+        if (typeof parsed?.reducedMotion === 'boolean') return parsed.reducedMotion;
+      }
+    } catch {
+      // Ignore storage read failures.
+    }
+    try {
+      return Boolean(win?.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
+    } catch {
+      return false;
+    }
+  })();
+
+  let stopped = false;
+  let drawerOpen = false;
+  let compassEnabled = true;
+  let varioEnabled = true;
+  let lastAnnouncement = '';
+
+  const initLive = app.readLiveView?.() ?? app.readCurrentView?.();
+  let lastYawRad =
+    initLive && Number.isFinite(initLive.look[0]) ? normalizeAngleRad(initLive.look[0]) : 0;
+  let lastPos = initLive?.pos ?? { ts0: 0, s: 0, u: 0, h: 2 };
+  let lastAglM = Math.max(0, lastPos.h);
+  let lastVarioSampleH = lastPos.h;
+  let lastVarioSampleMs = nowMs();
+  let climbMps = 0;
+  let lastVarioState: VariometerCueState = {
+    active: false,
+    kind: 'silent',
+    freqHz: 0,
+    pulseHz: 0,
+    gain: 0,
+  };
+  let lastCardinalTickMs = Number.NEGATIVE_INFINITY;
+
+  const getSynthParams = () => {
+    const prefs = a11ySub.get();
+    return {
+      gain: prefs.effectsGain,
+      mono: prefs.monoAudio,
+      reducedMotion,
+      muted: prefs.effectsGain <= 0,
+    };
+  };
+
+  // --- DOM Construction (0 innerHTML, WCAG 2.2 AA, #5106-compliant) ---
+  let host: HTMLDivElement | null = null;
+  let pillBtn: HTMLButtonElement | null = null;
+  let drawerEl: HTMLElement | null = null;
+  let headingEl: HTMLParagraphElement | null = null;
+  let varioLineEl: HTMLParagraphElement | null = null;
+  let landmarkLineEl: HTMLParagraphElement | null = null;
+  let compassToggleBtn: HTMLButtonElement | null = null;
+  let varioToggleBtn: HTMLButtonElement | null = null;
+  let liveRegionEl: HTMLDivElement | null = null;
+  let styleAcquired = false;
+
+  const announce = (msg: string): void => {
+    lastAnnouncement = msg;
+    if (liveRegionEl) liveRegionEl.textContent = msg;
+  };
+
+  const renderUi = (): void => {
+    if (stopped || !host) return;
+    const deg = yawRadToBearingDeg(lastYawRad);
+    const card = nearestCardinalForYaw(lastYawRad);
+    const degStr = String(deg).padStart(3, '0');
+
+    if (pillBtn) {
+      pillBtn.textContent = `Compass ${degStr}° · Alt+Shift+8`;
+      pillBtn.setAttribute('aria-expanded', drawerOpen ? 'true' : 'false');
+    }
+    if (drawerEl) {
+      drawerEl.hidden = !drawerOpen;
+    }
+    if (headingEl) {
+      const modeTag = a11ySub.get().monoAudio ? ' · Mono' : ' · Stereo';
+      headingEl.textContent = `Heading: ${card.label} (${degStr}°)${modeTag}`;
+    }
+    if (varioLineEl) {
+      if (!varioEnabled) {
+        varioLineEl.textContent = 'Variometer: Off';
+      } else if (lastVarioState.kind === 'climb') {
+        varioLineEl.textContent = `Variometer: Climb +${climbMps.toFixed(1)} m/s (${Math.round(lastVarioState.freqHz)} Hz)`;
+      } else if (lastVarioState.kind === 'sink') {
+        varioLineEl.textContent = `Variometer: Sink ${climbMps.toFixed(1)} m/s (${Math.round(lastVarioState.freqHz)} Hz)`;
+      } else {
+        varioLineEl.textContent =
+          lastAglM > 15 ? 'Variometer: Level cruise (silent)' : 'Variometer: Grounded (silent)';
+      }
+    }
+    if (compassToggleBtn) {
+      compassToggleBtn.textContent = compassEnabled ? 'Cardinal Ticks: On' : 'Cardinal Ticks: Off';
+      compassToggleBtn.setAttribute('aria-pressed', compassEnabled ? 'true' : 'false');
+    }
+    if (varioToggleBtn) {
+      varioToggleBtn.textContent = varioEnabled ? 'Airborne Vario: On' : 'Airborne Vario: Off';
+      varioToggleBtn.setAttribute('aria-pressed', varioEnabled ? 'true' : 'false');
+    }
+  };
+
+  const setOpen = (next: boolean): void => {
+    if (stopped) return;
+    drawerOpen = Boolean(next);
+    if (drawerOpen) synth.unlock();
+    renderUi();
+  };
+
+  const toggleOpen = (): boolean => {
+    setOpen(!drawerOpen);
+    return drawerOpen;
+  };
+
+  const setCompassEnabled = (enabled: boolean): void => {
+    if (stopped) return;
+    compassEnabled = Boolean(enabled);
+    if (compassEnabled) synth.unlock();
+    const deg = yawRadToBearingDeg(lastYawRad);
+    const card = nearestCardinalForYaw(lastYawRad);
+    announce(
+      compassEnabled
+        ? `Audio compass on. Facing ${card.label}, ${deg} degrees.`
+        : 'Audio compass off.',
+    );
+    renderUi();
+  };
+
+  const setVarioEnabled = (enabled: boolean): void => {
+    if (stopped) return;
+    varioEnabled = Boolean(enabled);
+    if (varioEnabled) synth.unlock();
+    lastVarioState = synth.updateVariometer(lastAglM, climbMps, varioEnabled, getSynthParams());
+    announce(varioEnabled ? 'Airborne variometer on.' : 'Airborne variometer off.');
+    renderUi();
+  };
+
+  const pingNearestLandmark = () => {
+    synth.unlock();
+    const target =
+      typeof opts.resolveNearestLandmark === 'function'
+        ? opts.resolveNearestLandmark()
+        : findNearestRingLandmark(app.spec, lastPos);
+    const relAzimuth = normalizeAngleRad(target.bearingRad - lastYawRad);
+    const dir = describeRelativeDirection(relAzimuth);
+    const sp = getSynthParams();
+    const { pan, freqHz } = synth.playLandmarkPing(relAzimuth, target.distanceM, sp);
+    const announcement = `${target.label}, ${target.distanceM} metres ${dir.phrase}.`;
+    announce(announcement);
+    if (landmarkLineEl) {
+      landmarkLineEl.textContent = `Last ping: ${target.label} · ${target.distanceM} m (${dir.phrase})`;
+    }
+    dispatchDocEvent(doc, AUDIO_CAPTIONS_CUE_EVENT, {
+      kind: 'audio-compass-landmark',
+      label: `${target.label} (${target.distanceM} m ${dir.phrase})`,
+      direction: sp.mono ? 'center' : dir.panDirection,
+      pan,
+      intensity: 0.72,
+      tsMs: nowMs(),
+    });
+    try {
+      obs.event('audio.compass.ping', {
+        distanceM: target.distanceM,
+        freqHz: Math.round(freqHz),
+        mono: sp.mono,
+      });
+    } catch {
+      // Isolate telemetry errors.
+    }
+    renderUi();
+    return { target, pan, freqHz, announcement };
+  };
+
+  const onHostKeyDown = (ev: Event): void => {
+    const ke = ev as KeyboardEvent;
+    if (ke.code === 'Escape') return;
+    if (ke.code === 'KeyH' && !ke.altKey && !ke.shiftKey && !ke.ctrlKey && !ke.metaKey) return;
+    if (
+      ke.code === AUDIO_COMPASS_HOTKEY_CODE &&
+      ke.altKey &&
+      ke.shiftKey &&
+      !ke.ctrlKey &&
+      !ke.metaKey
+    ) {
+      return;
+    }
+    ke.stopPropagation?.();
+  };
+
+  if (doc && typeof doc.createElement === 'function') {
+    acquireStyle(doc);
+    styleAcquired = true;
+
+    host = doc.createElement('div');
+    host.className = 'aw-ac-host';
+    host.setAttribute('data-flag', 'audio-compass');
+    host.addEventListener('keydown', onHostKeyDown);
+
+    liveRegionEl = doc.createElement('div');
+    liveRegionEl.className = 'aw-ac-live';
+    liveRegionEl.setAttribute('aria-live', 'polite');
+    liveRegionEl.setAttribute('role', 'status');
+    host.appendChild(liveRegionEl);
+
+    pillBtn = doc.createElement('button');
+    pillBtn.type = 'button';
+    pillBtn.className = 'aw-ac-pill';
+    pillBtn.setAttribute('aria-expanded', 'false');
+    pillBtn.setAttribute('aria-label', 'Toggle Spatial Audio Compass drawer (Alt+Shift+8)');
+    pillBtn.addEventListener('click', () => {
+      toggleOpen();
+    });
+    host.appendChild(pillBtn);
+
+    drawerEl = doc.createElement('section');
+    drawerEl.className = 'aw-ac-drawer';
+    drawerEl.setAttribute('aria-label', 'Spatial Audio Compass and Airborne Variometer');
+    drawerEl.hidden = true;
+
+    const hdr = doc.createElement('div');
+    hdr.className = 'aw-ac-hdr';
+    const title = doc.createElement('h2');
+    title.className = 'aw-ac-title';
+    title.textContent = 'Spatial Audio Compass';
+    hdr.appendChild(title);
+
+    const closeBtn = doc.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'aw-ac-btn';
+    closeBtn.setAttribute('aria-label', 'Close Spatial Audio Compass (Escape)');
+    closeBtn.textContent = 'Close';
+    closeBtn.addEventListener('click', () => {
+      setOpen(false);
+      pillBtn?.focus?.();
+    });
+    hdr.appendChild(closeBtn);
+    drawerEl.appendChild(hdr);
+
+    headingEl = doc.createElement('p');
+    headingEl.className = 'aw-ac-sub';
+    drawerEl.appendChild(headingEl);
+
+    varioLineEl = doc.createElement('p');
+    varioLineEl.className = 'aw-ac-sub';
+    drawerEl.appendChild(varioLineEl);
+
+    landmarkLineEl = doc.createElement('p');
+    landmarkLineEl.className = 'aw-ac-sub';
+    landmarkLineEl.textContent = 'Ping a stereo bell toward the nearest ring landmark.';
+    drawerEl.appendChild(landmarkLineEl);
+
+    const actions = doc.createElement('div');
+    actions.className = 'aw-ac-actions';
+
+    const pingBtn = doc.createElement('button');
+    pingBtn.type = 'button';
+    pingBtn.className = 'aw-ac-btn aw-ac-btn-primary';
+    pingBtn.textContent = 'Ping Nearest Landmark';
+    pingBtn.addEventListener('click', () => {
+      pingNearestLandmark();
+    });
+    actions.appendChild(pingBtn);
+
+    compassToggleBtn = doc.createElement('button');
+    compassToggleBtn.type = 'button';
+    compassToggleBtn.className = 'aw-ac-btn';
+    compassToggleBtn.addEventListener('click', () => {
+      setCompassEnabled(!compassEnabled);
+    });
+    actions.appendChild(compassToggleBtn);
+
+    varioToggleBtn = doc.createElement('button');
+    varioToggleBtn.type = 'button';
+    varioToggleBtn.className = 'aw-ac-btn';
+    varioToggleBtn.addEventListener('click', () => {
+      setVarioEnabled(!varioEnabled);
+    });
+    actions.appendChild(varioToggleBtn);
+
+    drawerEl.appendChild(actions);
+    host.appendChild(drawerEl);
+
+    (doc.body ?? doc.documentElement)?.appendChild?.(host);
+    renderUi();
+  }
+
+  const onGestureUnlock = (): void => {
+    if (stopped) return;
+    synth.unlock();
+    safeCall(() => win?.removeEventListener?.('pointerdown', onGestureUnlock));
+  };
+  win?.addEventListener?.('pointerdown', onGestureUnlock, { passive: true });
+
+  const onEscapeCapture = (ev: Event): void => {
+    if (stopped || !drawerOpen) return;
+    if (hasOpenModalDialog(doc)) return;
+    const ke = ev as KeyboardEvent;
+    if (ke.code !== 'Escape' || ke.defaultPrevented) return;
+    ke.preventDefault?.();
+    ke.stopPropagation?.();
+    setOpen(false);
+    pillBtn?.focus?.();
+  };
+
+  const onKeyDown = (ev: Event): void => {
+    if (stopped) return;
+    const ke = ev as KeyboardEvent;
+    if (shouldIgnoreAudioCompassHotkey(ke, doc)) return;
+    ke.preventDefault?.();
+    toggleOpen();
+  };
+
+  win?.addEventListener?.('keydown', onEscapeCapture, true);
+  win?.addEventListener?.('keydown', onKeyDown);
+
+  const onA11yReducedMotion = (ev: Event): void => {
+    if (stopped) return;
+    const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
+    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    if (typeof detail.reducedMotion === 'boolean' && detail.reducedMotion !== reducedMotion) {
+      reducedMotion = detail.reducedMotion;
+      lastVarioState = synth.updateVariometer(lastAglM, climbMps, varioEnabled, getSynthParams());
+      renderUi();
+    }
+  };
+  doc?.addEventListener?.(AUDIO_A11Y_SETTINGS_EVENT, onA11yReducedMotion);
+  doc?.addEventListener?.(AUDIO_A11Y_CHANGE_EVENT, onA11yReducedMotion);
+
+  const reducedMotionMql = (() => {
+    try {
+      return win?.matchMedia?.('(prefers-reduced-motion: reduce)') ?? null;
+    } catch {
+      return null;
+    }
+  })();
+  const onReducedMotionMedia = (ev: MediaQueryListEvent): void => {
+    if (stopped) return;
+    const next = Boolean(ev?.matches);
+    if (next !== reducedMotion) {
+      reducedMotion = next;
+      lastVarioState = synth.updateVariometer(lastAglM, climbMps, varioEnabled, getSynthParams());
+      renderUi();
+    }
+  };
+  try {
+    reducedMotionMql?.addEventListener?.('change', onReducedMotionMedia);
+  } catch {
+    // Ignore unsupported MediaQueryList listeners.
+  }
+
+  const offView = app.sim?.on('view', (m) => {
+    if (stopped) return;
+    const now = nowMs();
+
+    if (Array.isArray(m.look) && Number.isFinite(m.look[0])) {
+      const nextYaw = normalizeAngleRad(m.look[0]);
+      if (compassEnabled && now - lastCardinalTickMs >= 160) {
+        const crossed = detectCardinalCrossing(lastYawRad, nextYaw);
+        if (crossed) {
+          lastCardinalTickMs = now;
+          synth.playCardinalTick(crossed, getSynthParams());
+          dispatchDocEvent(doc, AUDIO_CAPTIONS_CUE_EVENT, {
+            kind: 'audio-compass-cardinal',
+            label: `Facing ${crossed.label} (${crossed.bearingDeg}°)`,
+            direction: 'center',
+            pan: 0,
+            intensity: 0.45,
+            tsMs: now,
+          });
+        }
+      }
+      lastYawRad = nextYaw;
+    }
+
+    if (m.pos && Number.isFinite(m.pos.h)) {
+      lastPos = m.pos;
+      lastAglM = Math.max(0, m.pos.h);
+      const dtS = (now - lastVarioSampleMs) / 1000;
+      // Accumulate >= 50 ms windows so 120 Hz ProMotion displays never zero out climb rate.
+      if (dtS >= 0.05 && dtS <= 5) {
+        const rawClimb = (m.pos.h - lastVarioSampleH) / dtS;
+        if (Number.isFinite(rawClimb) && Math.abs(rawClimb) < 250) {
+          climbMps = rawClimb;
+        }
+        lastVarioSampleH = m.pos.h;
+        lastVarioSampleMs = now;
+      } else if (dtS > 5) {
+        climbMps = 0;
+        lastVarioSampleH = m.pos.h;
+        lastVarioSampleMs = now;
+      }
+      lastVarioState = synth.updateVariometer(lastAglM, climbMps, varioEnabled, getSynthParams());
+    }
+
+    renderUi();
+  });
+
+  const offRing = app.onRingChange?.((next) => {
+    if (stopped) return;
+    lastPos = next.spawn;
+    lastAglM = Math.max(0, next.spawn.h);
+    lastVarioSampleH = next.spawn.h;
+    lastVarioSampleMs = nowMs();
+    climbMps = 0;
+    lastVarioState = synth.updateVariometer(lastAglM, 0, varioEnabled, getSynthParams());
+    renderUi();
+  });
+
+  const prevGlobal = win ? win[AUDIO_COMPASS_GLOBAL_KEY] : undefined;
+
+  const controller: AudioCompassController = {
+    get open(): boolean {
+      return drawerOpen && !stopped;
+    },
+    getStatus(): AudioCompassStatus {
+      const card = nearestCardinalForYaw(lastYawRad);
+      return {
+        open: drawerOpen && !stopped,
+        compassEnabled,
+        varioEnabled,
+        bearingDeg: yawRadToBearingDeg(lastYawRad),
+        cardinal: card.label,
+        aglM: lastAglM,
+        climbMps,
+        vario: lastVarioState,
+        mono: a11ySub.get().monoAudio,
+        reducedMotion,
+        lastAnnouncement,
+      };
+    },
+    setOpen,
+    toggleOpen,
+    setCompassEnabled,
+    setVarioEnabled,
+    pingNearestLandmark,
+    stop(): void {
+      if (stopped) return;
+      stopped = true;
+      safeCall(offView);
+      safeCall(offRing);
+      safeCall(() => a11ySub.stop());
+      safeCall(() => win?.removeEventListener?.('pointerdown', onGestureUnlock));
+      safeCall(() => win?.removeEventListener?.('keydown', onEscapeCapture, true));
+      safeCall(() => win?.removeEventListener?.('keydown', onKeyDown));
+      safeCall(() => doc?.removeEventListener?.(AUDIO_A11Y_SETTINGS_EVENT, onA11yReducedMotion));
+      safeCall(() => doc?.removeEventListener?.(AUDIO_A11Y_CHANGE_EVENT, onA11yReducedMotion));
+      safeCall(() => reducedMotionMql?.removeEventListener?.('change', onReducedMotionMedia));
+      safeCall(() => host?.removeEventListener?.('keydown', onHostKeyDown));
+      safeCall(() => host?.remove?.());
+      host = null;
+      pillBtn = null;
+      drawerEl = null;
+      synth.stop();
+      if (styleAcquired) {
+        styleAcquired = false;
+        releaseStyle(doc);
+      }
+      if (win && win[AUDIO_COMPASS_GLOBAL_KEY] === controller) {
+        try {
+          if (prevGlobal === undefined) delete win[AUDIO_COMPASS_GLOBAL_KEY];
+          else win[AUDIO_COMPASS_GLOBAL_KEY] = prevGlobal;
+        } catch {
+          win[AUDIO_COMPASS_GLOBAL_KEY] = prevGlobal;
+        }
+      }
+    },
+  };
+
+  if (win) {
+    try {
+      win[AUDIO_COMPASS_GLOBAL_KEY] = controller;
+    } catch {
+      // Ignore read-only window hosts.
+    }
+  }
+
+  return controller;
+}
