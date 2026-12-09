@@ -38,6 +38,31 @@ export {
   type UiCairnPhrase,
 } from './panels/cairns/types.ts';
 export {
+  type ChordArcPanelHandle,
+  mountChordArcPanel,
+} from './panels/chord-arc/panel.ts';
+export {
+  buildChordArcSvgPath,
+  CHORD_DRIVE_ACTION_EVENT,
+  CHORD_DRIVE_EVENT,
+  CHORD_DRIVE_READY_EVENT,
+  CHORD_PHASE_LABELS,
+  type ChordArcPreviewPoint,
+  type ChordDriveAction,
+  type ChordDriveActionDetail,
+  type ChordDriveHudDetail,
+  type ChordDrivePhase,
+  formatChordAltitude,
+  formatChordBearing,
+  formatChordDistance,
+  formatChordEta,
+  formatChordReadinessLine,
+  isWeightlessChord,
+  MAX_CHORD_PREVIEW_POINTS,
+  normalizeChordDriveDetail,
+  WEIGHTLESS_CHORD_G_THRESHOLD,
+} from './panels/chord-arc/types.ts';
+export {
   DEFAULT_UI_ECHO_CADENCE,
   DEFAULT_UI_ECHO_TIMBRE,
   ECHO_STONES_ACTION_EVENT,
