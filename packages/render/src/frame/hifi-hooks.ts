@@ -217,14 +217,17 @@ export function resolveInternalSize(
   maxDim: number,
   out2: Int32Array,
 ): void {
-  const ow = Math.max(1, Math.min(maxDim, outputWidth | 0));
-  const oh = Math.max(1, Math.min(maxDim, outputHeight | 0));
+  const safeMax = Number.isFinite(maxDim) && maxDim >= 1 ? Math.floor(maxDim) : 8192;
+  const rawW = Number.isFinite(outputWidth) && outputWidth >= 1 ? Math.floor(outputWidth) : 1;
+  const rawH = Number.isFinite(outputHeight) && outputHeight >= 1 ? Math.floor(outputHeight) : 1;
+  const ow = Math.max(1, Math.min(safeMax, rawW));
+  const oh = Math.max(1, Math.min(safeMax, rawH));
   if (!hooks?.internalScale) {
     out2[0] = ow;
     out2[1] = oh;
     return;
   }
   const scale = clampInternalScale(quality, hooks.internalScale(quality, rafDeltaMs));
-  out2[0] = Math.min(maxDim, renderTargetExtent(ow, scale));
-  out2[1] = Math.min(maxDim, renderTargetExtent(oh, scale));
+  out2[0] = Math.max(1, Math.min(safeMax, renderTargetExtent(ow, scale)));
+  out2[1] = Math.max(1, Math.min(safeMax, renderTargetExtent(oh, scale)));
 }
