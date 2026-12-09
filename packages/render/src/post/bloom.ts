@@ -12,6 +12,15 @@ export const DEFAULT_FIREFLY_STRENGTH = 0.25;
 export const DEFAULT_BLOOM_RADIUS = 1.0;
 export const BLOOM_WGSL = bloomWgsl;
 
+/** Builds compute bloom WGSL with optional `shader-f16` half-precision registers (#736). */
+export function buildBloomWgsl(useF16: boolean): string {
+  if (!useF16) return BLOOM_WGSL;
+  return `enable f16;\n${BLOOM_WGSL.replace(
+    'alias bf16 = f32;\nalias bvec3 = vec3<f32>;',
+    'alias bf16 = f16;\nalias bvec3 = vec3<f16>;',
+  )}`;
+}
+
 const BLOOM_FORMAT: GPUTextureFormat = 'rgba16float';
 const BLOOM_WG_X = 8;
 const BLOOM_WG_Y = 8;
@@ -199,8 +208,12 @@ export class BloomPyramid {
   readonly #levels: number;
   readonly #downLayout: GPUBindGroupLayout;
   readonly #upLayout: GPUBindGroupLayout;
+  readonly #downPipeLayout: GPUPipelineLayout;
+  readonly #module: GPUShaderModule;
   readonly #sampler: GPUSampler;
   readonly #downFirstPipeline: GPUComputePipeline;
+  readonly #downFirstSpec: Array<GPUComputePipeline | null> = [null, null, null, null];
+  readonly #downFirstSpecPending: boolean[] = [false, false, false, false];
   readonly #downPipeline: GPUComputePipeline;
   readonly #upPipeline: GPUComputePipeline;
   readonly #gateLayout: GPUBindGroupLayout;
@@ -266,11 +279,18 @@ export class BloomPyramid {
         label: 'post.bloom.down',
         bindGroupLayouts: [this.#downLayout],
       });
+      this.#downPipeLayout = downPipeLayout;
       const upPipeLayout = device.createPipelineLayout({
         label: 'post.bloom.up',
         bindGroupLayouts: [this.#upLayout],
       });
-      const module = device.createShaderModule({ label: 'post.bloom', code: BLOOM_WGSL });
+      const hasF16 =
+        typeof device.features?.has === 'function' && device.features.has('shader-f16');
+      const module = device.createShaderModule({
+        label: 'post.bloom',
+        code: buildBloomWgsl(hasF16),
+      });
+      this.#module = module;
       this.#downFirstPipeline = device.createComputePipeline({
         label: 'post.bloom.downFirst',
         layout: downPipeLayout,
@@ -596,6 +616,44 @@ export class BloomPyramid {
     return this.#resolvedOutputView() ?? level0.downView;
   }
 
+  #resolveDownFirstPipeline(): GPUComputePipeline {
+    const hasFirefly = this.#lastFirefly > 0;
+    const slot = (this.#quarterMode ? 2 : 0) | (hasFirefly ? 1 : 0);
+    const cached = this.#downFirstSpec[slot];
+    if (cached) return cached;
+
+    const createAsync = this.#device.createComputePipelineAsync;
+    if (typeof createAsync === 'function' && !this.#downFirstSpecPending[slot]) {
+      this.#downFirstSpecPending[slot] = true;
+      void createAsync
+        .call(this.#device, {
+          label: `post.bloom.downFirst.spec-${slot}`,
+          layout: this.#downPipeLayout,
+          compute: {
+            module: this.#module,
+            entryPoint: 'csDownFirst',
+            constants: {
+              BL_USE_SPEC: 1,
+              BL_QUARTER_BOX: this.#quarterMode ? 1 : 0,
+              BL_HAS_FIREFLY: hasFirefly ? 1 : 0,
+            },
+          },
+        })
+        .then(
+          (pipe) => {
+            this.#downFirstSpecPending[slot] = false;
+            if (!this.#destroyed) {
+              this.#downFirstSpec[slot] = pipe;
+            }
+          },
+          () => {
+            this.#downFirstSpecPending[slot] = false;
+          },
+        );
+    }
+    return this.#downFirstPipeline;
+  }
+
   /** Dispatches all downsample and upsample levels inside an open `GPUComputePassEncoder`. */
   encodeIntoPass(pass: GPUComputePassEncoder): void {
     if (this.#destroyed) return;
@@ -608,7 +666,7 @@ export class BloomPyramid {
       pass.setBindGroup(0, gateBg);
       pass.dispatchWorkgroups(1);
     }
-    pass.setPipeline(this.#downFirstPipeline);
+    pass.setPipeline(this.#resolveDownFirstPipeline());
     pass.setBindGroup(0, this.#level0DownBindGroup);
     if (gateBg) {
       pass.dispatchWorkgroupsIndirect(this.#indirectBuf, 0);
@@ -718,6 +776,8 @@ export class BloomPyramid {
     this.#destroySlotList(this.#retireSlotsNow);
     safeDestroy(this.#gateBaseBuf);
     safeDestroy(this.#indirectBuf);
+    this.#downFirstSpec.fill(null);
+    this.#downFirstSpecPending.fill(false);
     this.#gateBindGroups = new WeakMap();
     this.#activeGateBindGroup = null;
   }
