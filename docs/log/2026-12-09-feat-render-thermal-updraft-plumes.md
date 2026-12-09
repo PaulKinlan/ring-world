@@ -20,10 +20,11 @@ Implemented opt-in `?flags=thermal-plumes` (`0` bundle bytes and `0` GPU work on
 
 ## Verification (Post-Final Edit)
 
-- `pnpm biome check --write packages/render/src/thermal-plumes apps/web/src/thermal-plumes apps/web/src/flags/thermal-plumes.ts` + `@arcward/render lint` (`546` files) & `@arcward/web lint` (`389` files): **PASS**
-- `pnpm --filter @arcward/render typecheck` & `pnpm --filter @arcward/web typecheck`: **PASS**
+- `pnpm exec biome check apps/web/src/thermal-plumes/ packages/render/src/thermal-plumes/`: **PASS** (`8` files, `0` issues)
+- `pnpm --filter @arcward/render exec tsc --noEmit` & `pnpm --filter @arcward/web exec tsc --noEmit`: **PASS**
 - `node tools/check/src/cli.ts`: **PASS** (`layers, imports, determinism, task files, wgsl, lockfile, decisions, models, perf-now, exports, wasm-budget, no-innerhtml`)
-- `pnpm --filter @arcward/render exec vitest run --project node src/thermal-plumes/pass.test.ts`: **`1/1` file (`3/3` tests) PASS** (`495ms`)
-- `pnpm --filter @arcward/web exec vitest run --project node`: **`129/129` files (`649/649` tests) PASS** (`8.49s`)
-- `pnpm --filter @arcward/web build`: **PASS** (`726ms`)
-- `pnpm --filter @arcward/render exec vitest run --project chromium-isolated src/thermal-plumes/pass.browser.test.ts`: **`1/1` PASS** (`324ms`, `1.45s`, real Metal 3 Chromium)
+- `pnpm --filter @arcward/render exec vitest run --project node src/thermal-plumes/`: **`1/1` file (`3/3` tests) PASS** (`446ms`)
+- `pnpm --filter @arcward/web exec vitest run --project node`: **`129/129` files (`649/649` tests) PASS** (`6.56s`; `src/thermal-plumes/` `1/1`, `3/3`, `575ms`)
+- `pnpm --filter @arcward/web build`: **PASS** (`773ms`)
+- `pnpm --filter @arcward/render exec vitest run --project chromium-isolated src/thermal-plumes/pass.browser.test.ts`: **`1/1` PASS** (`324ms`, `1.45s`, real Metal 3 Chromium on `5552d3a4`; follow-up WGSL change adds `midLen2 <= 1e-8` early return around `-pMid * inverseSqrt(midLen2)`)
+- **v2 polish (`6c114416`):** `querySelector`/`hasOpenModalDialog` `try/catch` fall-through in `shouldIgnoreThermalPlumesKeyEvent`, `if (stopped)` in `setVisible`/`onReducedMotionChange`/`onHostKeyDown`, `Escape`/`KeyH`/`Shift+S` bubble preservation, `midLen2 <= 1e-8` WGSL UB guard, `latestBatch` ring mismatch skip, plus regression tests.
