@@ -98,6 +98,7 @@ describe('startSoundscapeAudio teardown lifecycle', () => {
     const h1 = startSoundscapeAudio(c1, null);
     await expect(h1.ready).rejects.toThrow('connect failed');
     expect(o1.disconnect).toHaveBeenCalledTimes(1);
+    expect(mockErr.created[0]?.port.postMessage).toHaveBeenCalledWith({ type: 'stop' });
     expect(mockErr.created[0]?.port.close).toHaveBeenCalledTimes(1);
     mockErr.restore();
 
@@ -107,6 +108,18 @@ describe('startSoundscapeAudio teardown lifecycle', () => {
     const h2 = startSoundscapeAudio(c2, null);
     await expect(h2.ready).rejects.toThrow('bad worklet');
     expect(o2.disconnect).toHaveBeenCalledTimes(1);
+
+    const { ctx: c3, output: o3 } = makeMockCtx();
+    (c3 as { currentTime: number }).currentTime = Number.NaN;
+    o3.gain.setTargetAtTime.mockImplementationOnce(() => {
+      throw new Error('closed context');
+    });
+    const h3 = startSoundscapeAudio(c3, null);
+    await h3.ready;
+    expect(() => h3.setVolume(0.5)).not.toThrow();
+    expect(o3.gain.setTargetAtTime).toHaveBeenCalledWith(0.5, 0, 0.05);
+    expect(o3.gain.value).toBe(0.5);
+    h3.stop();
   });
 
   it('ignores stop() races cleanly and rejects pending stats requests', async () => {

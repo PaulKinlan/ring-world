@@ -189,22 +189,28 @@ export function buildProvinceSurfaceSet(style: ProvinceStyleData): ProvinceSurfa
       };
     default: {
       // Covers `bloom-downs` and any future province JSON style generically from its offsets.
-      const strataStepM = Math.max(style.terraceStepM, 0);
+      const strataStepM = style.terraceStepM > 0 ? style.terraceStepM : 48;
+      const loamTalus = mixRgb(rock, mixRgb(grass, sand, 0.28), 0.42);
       return {
         id: style.id,
         layers: ['moss', 'dry-soil', 'rock-broken', 'wet-mud'],
         snowLayer: 'ice',
-        tints: [grass, mixRgb(grass, sand, 0.45), rock, scaleRgb(sand, 0.48, 0.46, 0.4)],
+        tints: [
+          grass,
+          loamTalus,
+          scaleRgb(rock, 0.88, 0.87, 0.86),
+          scaleRgb(sand, 0.42, 0.39, 0.34),
+        ],
         roughness: [0.76, 0.92, 0.84, 0.4],
         snowTint: snow,
         snowRoughness: 0.54,
         tileScaleMul: 1.0,
         strataStepM,
-        strataStrength: strataStepM > 0 ? 0.32 : 0.0,
-        strataColorA: mixRgb(rock, sand, 0.4),
-        strataColorB: scaleRgb(rock, 0.65, 0.6, 0.56),
-        heightContrast: 0.2,
-        snowLineM: 950,
+        strataStrength: style.terraceStepM > 0 ? 0.34 : 0.28,
+        strataColorA: mixRgb(rock, sand, 0.32),
+        strataColorB: scaleRgb(rock, 0.48, 0.46, 0.44),
+        heightContrast: 0.15,
+        snowLineM: 1450,
       };
     }
   }
@@ -281,8 +287,8 @@ export function packSurfaceUniforms(
   const u32 = new Uint32Array(out, 0, SURFACE_UNIFORMS_WORDS);
   const p = opts.province;
   const maxLayers = surfaceMaxLayersForQuality(opts.quality);
-  const cosStart = opts.triplanarCosStart ?? 0.78;
-  const cosEnd = opts.triplanarCosEnd ?? 0.56;
+  const cosStart = opts.triplanarCosStart ?? 0.86;
+  const cosEnd = opts.triplanarCosEnd ?? 0.64;
 
   // vec4 0: flags (enabledMix, maxLayers, triplanarCosStart, triplanarCosEnd)
   f32[0] = opts.enabled ? 1.0 : 0.0;
@@ -291,10 +297,10 @@ export function packSurfaceUniforms(
   f32[3] = cosEnd;
 
   // vec4 1: distances (detailFadeStartM, detailFadeEndM, macroFadeStartM, macroFadeEndM)
-  f32[4] = opts.detailFadeStartM ?? 28.0;
-  f32[5] = opts.detailFadeEndM ?? 240.0;
-  f32[6] = opts.macroFadeStartM ?? 90.0;
-  f32[7] = opts.macroFadeEndM ?? 900.0;
+  f32[4] = opts.detailFadeStartM ?? 45.0;
+  f32[5] = opts.detailFadeEndM ?? 360.0;
+  f32[6] = opts.macroFadeStartM ?? 180.0;
+  f32[7] = opts.macroFadeEndM ?? 1600.0;
 
   // vec4 2: strata (strength, invStepM, heightContrast, snowLineM)
   f32[8] = p.strataStepM > 0 ? clamp01(p.strataStrength) : 0.0;

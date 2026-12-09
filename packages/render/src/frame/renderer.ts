@@ -12,6 +12,7 @@
 // command buffer) are the only exceptions.
 import {
   ART_DIAL_DEFAULTS,
+  CRAFT_FLAG,
   type CraftTelemetry,
   emptyInputState,
   emptyViewState,
@@ -138,6 +139,13 @@ interface Hists {
   submit: Hist;
   frame: Hist;
 }
+
+interface CraftLookaheadTarget {
+  setCraftLookaheadState(state: CraftTelemetry, enabled: boolean): void;
+}
+
+const takesCraftLookahead = (p: RenderPass): p is RenderPass & CraftLookaheadTarget =>
+  typeof (p as Partial<CraftLookaheadTarget>).setCraftLookaheadState === 'function';
 
 export class Renderer {
   readonly stats: RendererStats = {
@@ -1007,10 +1015,14 @@ export class Renderer {
   }
 
   #applyCraftState(): void {
+    const craftEnabled = this.#opts.flags.has(CRAFT_FLAG);
     for (let i = 0; i < this.#passes.length; i++) {
       const p = this.#passes[i];
       if (p instanceof CraftPass) {
         p.setCraftState(this.#craftState);
+      }
+      if (p && takesCraftLookahead(p)) {
+        p.setCraftLookaheadState(this.#craftState, craftEnabled);
       }
     }
   }

@@ -1064,52 +1064,105 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
     }
 
     const useEqual = !!hifiCtx.prepassRan && this.#renderPipelineEqual !== null;
-    this.#color.view = ctx.colorView;
-    const desc = useEqual ? this.#passDescEqual : this.#passDesc;
-    if (useEqual) {
-      this.#depthReadOnly.view = ctx.depthView;
-    } else {
-      this.#depth.view = ctx.depthView;
-    }
     const shadows = this.#shadows;
     const ambient = this.#ambient;
     if (!shadows || !ambient) return;
     shadows.flush();
-    const rpass = ctx.encoder.beginRenderPass(desc);
-    try {
-      rpass.setPipeline(
-        useEqual ? (this.#renderPipelineEqual as GPURenderPipeline) : renderPipeline,
-      );
-      rpass.setBindGroup(0, this.#renderBindGroup);
-      rpass.setBindGroup(1, shadows.bindGroup);
-      rpass.setBindGroup(AMBIENT_BIND_GROUP, ambient.bindGroup);
-      rpass.setVertexBuffer(0, vertexBuffer);
-      rpass.setIndexBuffer(indexBuffer, 'uint16');
-      rpass.drawIndexedIndirect(indirectBuffer, 0);
+    const grassPipe = useEqual ? (this.#renderPipelineEqual as GPURenderPipeline) : renderPipeline;
+    const rockPipe = useEqual ? this.#rockRenderPipelineEqual : this.#rockRenderPipeline;
 
-      const rockPipe = useEqual ? this.#rockRenderPipelineEqual : this.#rockRenderPipeline;
-      if (
-        rockPipe &&
-        this.#rockRenderBindGroup &&
-        this.#rockVertexBuffer &&
-        this.#rockIndexBuffer &&
-        this.#rockIndirectBuffer
-      ) {
-        rpass.setPipeline(rockPipe);
-        rpass.setBindGroup(0, this.#rockRenderBindGroup);
-        rpass.setBindGroup(1, shadows.bindGroup);
-        rpass.setBindGroup(AMBIENT_BIND_GROUP, ambient.bindGroup);
-        rpass.setVertexBuffer(0, this.#rockVertexBuffer);
-        rpass.setIndexBuffer(this.#rockIndexBuffer, 'uint16');
-        rpass.drawIndexedIndirect(this.#rockIndirectBuffer, 0);
+    // When prepass already ran `#dispatchScatter` (`reused === true`, so no compute pass flushed
+    // `ctx.encoder` during `encode`), coalesce directly into `ctx.sharedColorPass` (#1202).
+    const shared = hifiCtx.sharedColorPass;
+    if (reused && useEqual && shared?.hasDepth) {
+      const fbW = Number.isFinite(ctx.width) ? Math.floor(ctx.width) : 0;
+      const fbH = Number.isFinite(ctx.height) ? Math.floor(ctx.height) : 0;
+      if (fbW > 0 && fbH > 0) {
+        if (typeof shared.encoder.setViewport === 'function') {
+          shared.encoder.setViewport(0, 0, fbW, fbH, 0, 1);
+        }
+        if (typeof shared.encoder.setScissorRect === 'function') {
+          shared.encoder.setScissorRect(0, 0, fbW, fbH);
+        }
       }
-    } finally {
-      rpass.end();
+      this.#recordDraws(
+        shared.encoder,
+        grassPipe,
+        rockPipe,
+        shadows.bindGroup,
+        ambient.bindGroup,
+        vertexBuffer,
+        indexBuffer,
+        indirectBuffer,
+      );
+    } else {
+      this.#color.view = ctx.colorView;
+      const desc = useEqual ? this.#passDescEqual : this.#passDesc;
+      if (useEqual) {
+        this.#depthReadOnly.view = ctx.depthView;
+      } else {
+        this.#depth.view = ctx.depthView;
+      }
+      const rpass = ctx.encoder.beginRenderPass(desc);
+      try {
+        this.#recordDraws(
+          rpass,
+          grassPipe,
+          rockPipe,
+          shadows.bindGroup,
+          ambient.bindGroup,
+          vertexBuffer,
+          indexBuffer,
+          indirectBuffer,
+        );
+      } finally {
+        rpass.end();
+        const none = undefined as unknown as GPUTextureView;
+        this.#color.view = none;
+        this.#depth.view = none;
+        this.#depthReadOnly.view = none;
+      }
     }
 
     this.#lastDrawnCells = this.#preparedCells;
     const elapsed = performance.now() - t0;
     this.#lastEncodeCpuMs = reused ? this.#lastEncodeCpuMs + elapsed : elapsed;
+  }
+
+  #recordDraws(
+    rpass: GPURenderPassEncoder,
+    grassPipe: GPURenderPipeline,
+    rockPipe: GPURenderPipeline | null,
+    shadowBg: GPUBindGroup,
+    ambientBg: GPUBindGroup,
+    vertexBuffer: GPUBuffer,
+    indexBuffer: GPUBuffer,
+    indirectBuffer: GPUBuffer,
+  ): void {
+    if (!this.#renderBindGroup) return;
+    rpass.setPipeline(grassPipe);
+    rpass.setBindGroup(0, this.#renderBindGroup);
+    rpass.setBindGroup(1, shadowBg);
+    rpass.setBindGroup(AMBIENT_BIND_GROUP, ambientBg);
+    rpass.setVertexBuffer(0, vertexBuffer);
+    rpass.setIndexBuffer(indexBuffer, 'uint16');
+    rpass.drawIndexedIndirect(indirectBuffer, 0);
+
+    if (
+      rockPipe &&
+      this.#rockRenderBindGroup &&
+      this.#rockVertexBuffer &&
+      this.#rockIndexBuffer &&
+      this.#rockIndirectBuffer
+    ) {
+      rpass.setPipeline(rockPipe);
+      rpass.setBindGroup(0, this.#rockRenderBindGroup);
+      rpass.setBindGroup(1, shadowBg);
+      rpass.setBindGroup(AMBIENT_BIND_GROUP, ambientBg);
+      rpass.setVertexBuffer(0, this.#rockVertexBuffer);
+      rpass.setIndexBuffer(this.#rockIndexBuffer, 'uint16');
+      rpass.drawIndexedIndirect(this.#rockIndirectBuffer, 0);
+    }
   }
 
   #dispatchScatter(ctx: FrameContext, t0: number): boolean {

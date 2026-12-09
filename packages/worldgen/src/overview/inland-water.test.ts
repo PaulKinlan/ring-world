@@ -360,4 +360,47 @@ describe('inland water on the overview', () => {
     expect(() => addPackedNetworkToOverview({ widthM: 0 }, wPacked, sampleBuf)).toThrow(RangeError);
     expect(wPacked.added.size).toBe(0);
   });
+
+  it('accumulates great-ring cells ending on exact texel boundaries without Float64 ULP spill (#1195)', () => {
+    const greatSpec = ringSpecFromName('great-ulp', presets.great).spec;
+    const gCtx = ringContext(greatSpec);
+    const gw = 16384;
+    const gh = 16;
+    const gWater = createOverviewInlandWater(gCtx, gw, gh);
+    const cellM = 8_388_608;
+    const targetCol = 10_000;
+    // End strictly on the upper edge of texel `targetCol` (~5.85e11 m, where sb - 1e-9 === sb in f64).
+    const sb = (targetCol + 1) * gWater.texelS;
+    expect(sb - 1e-9).toBe(sb);
+    const originS = sb - cellM;
+    const singleCell: WaterNetwork = {
+      provinceId: 909,
+      originS,
+      originU: -gCtx.halfWidthM,
+      cellM,
+      nx: 1,
+      ny: 1,
+      flags: new Uint8Array([CELL_IN | CELL_LAKE]),
+      lakeIndex: new Uint16Array([0]),
+      widthM: new Float32Array([0]),
+      levelM: new Float32Array([-15]),
+      lakes: [
+        {
+          levelM: -15,
+          areaM2: cellM * cellM,
+          maxDepthM: 5,
+          outletCell: -1,
+          cellCount: 1,
+          flags: 0,
+          polygon: new Float32Array(),
+        },
+      ],
+    } as unknown as WaterNetwork;
+
+    const rows = addNetworkToOverview(gCtx, gWater, singleCell);
+    expect(rows).toEqual([0, 1]);
+    expect(gWater.coverM2[targetCol]).toBeCloseTo(cellM * cellM, -4);
+    expect(gWater.levelM[targetCol]).toBe(-15);
+    expect(gWater.coverM2[targetCol + 1]).toBe(0);
+  });
 });

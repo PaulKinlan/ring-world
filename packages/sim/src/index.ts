@@ -152,6 +152,43 @@ export type {
 } from './core/types.ts';
 export { createWorld, DEFAULT_FOV_RAD, setMode, setRing, teleport } from './core/world.ts';
 export {
+  type BallisticLaunchVel,
+  createChordArcSamples,
+  createChordHopPlan,
+  isFiniteRingPos,
+  isValidChordRing,
+  maxChordSpeedMps,
+  offsetPosSInPlace,
+  planChordHop,
+  sinMinusX,
+  solveBallisticChord,
+} from './craft/chord/solver.ts';
+export {
+  abortChordDrive,
+  applyChordDriveToCraft,
+  createChordDriveState,
+  engageChordDrive,
+  stepChordDrive,
+} from './craft/chord/step.ts';
+export {
+  CHORD_ARC_SAMPLES,
+  CHORD_DRIVE_FLAG,
+  CHORD_MIN_HOP_DISTANCE_M,
+  CHORD_MIN_SPEED_CAP_MPS,
+  CHORD_PULSE_CLIMB_S,
+  CHORD_REENTRY_HANDOFF_AGL_M,
+  CHORD_REGIONAL_MAX_TIME_S,
+  CHORD_REGIONAL_MIN_TIME_S,
+  CHORD_SPEED_OF_SOUND_MPS,
+  CHORD_SPIN_SPEED_CAP_FACTOR,
+  type ChordArcSample,
+  type ChordDriveState,
+  type ChordHopPlan,
+  type ChordPhase,
+  type ChordPlanOptions,
+  type ChordRejectReason,
+} from './craft/chord/types.ts';
+export {
   airDensityAt,
   craftAirThicknessM,
   ringGravityMps2,
@@ -285,6 +322,31 @@ export {
   type PlaceEchoStoneOutcome,
   type PlaceEchoStoneRequest,
 } from './echo-stones/types.ts';
+export {
+  ecologySimEnabled,
+  exportEcologySnapshot,
+  getEcologyDriverStatus,
+  getEcologyGrid,
+  getEcologyTreeOfLife,
+  getLocalEcologySample,
+  importEcologySnapshot,
+  queueEcologyDamage,
+  queueEcologyDelta,
+  sampleLocalEcologyAt,
+  setEcologySimOptions,
+  stepEcologySim,
+} from './ecology/state.ts';
+export {
+  createEcologyLocalSample,
+  ECOLOGY_SIM_DEFAULT_COLS_PER_TICK,
+  ECOLOGY_SIM_DEFAULT_MAX_CELLS,
+  ECOLOGY_SIM_DEFAULT_WARMUP_STEPS,
+  ECOLOGY_SIM_FLAG,
+  ECOLOGY_SIM_MAX_QUEUED_IMPULSES,
+  type EcologyDriverStatus,
+  type EcologyLocalSample,
+  type EcologySimOptions,
+} from './ecology/types.ts';
 export {
   flySpeed,
   MAX_SPEED_LOG10,
