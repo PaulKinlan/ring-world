@@ -8,4 +8,4 @@ export {
   ringSpecFromSeed,
 } from './generate.ts';
 export { ringKey, sectorSizeM } from './key.ts';
-export { presets } from './presets.ts';
+export { cylinderPresets, presets } from './presets.ts';

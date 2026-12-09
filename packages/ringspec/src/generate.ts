@@ -12,12 +12,18 @@ import {
 import {
   CIRC_QUANTUM_M,
   type Condition,
+  CYLINDER_CIRC_QUANTUM_M,
+  DEFAULT_RING_BANDS,
+  DEFAULT_RING_ENDS,
+  DEFAULT_WORLD_GENERATOR,
   GEN_VERSION,
   type LightScheme,
   type Rgb,
+  type RingEnds,
   type RingOverrides,
   type RingSpec,
   type Seed,
+  type WorldGeneratorId,
 } from '@arcward/core';
 import { dsqrt } from '@arcward/detmath';
 import { seedFromName } from '@arcward/rng';
@@ -27,7 +33,10 @@ import {
   ATMOSPHERE_HAZE,
   AU_M,
   CONDITION_WEIGHTS,
+  CYLINDER_RADIUS_RANGE_M,
+  CYLINDER_WIDTH_RANGE_M,
   G0,
+  MAX_CYLINDER_BANDS,
   NIGHT_FRACTION,
   OCEAN_FRACTION,
   PLATE_ECLIPSE_MARGIN,
@@ -85,23 +94,36 @@ export interface RingSpecResult {
   corrected: RingOverrides;
 }
 
-const CIRC_PER_RAD_N = TWO_PI / CIRC_QUANTUM_M;
-const MAX_QUANTUM_N = Math.floor(Number.MAX_VALUE / CIRC_QUANTUM_M);
-
-/** The circumference for a radius, a whole number of CIRC_QUANTUM_M, kept inside `range` where it can be. */
-export function quantiseCircumference(radiusM: number, range: Range): number {
+/**
+ * The circumference for a radius, a whole number of `quantumM` (default `CIRC_QUANTUM_M`,
+ * or `CYLINDER_CIRC_QUANTUM_M` for closed cylinders), kept inside `range` where it can be.
+ */
+export function quantiseCircumference(
+  radiusM: number,
+  range: Range,
+  quantumM: number = CIRC_QUANTUM_M,
+): number {
+  const q = Number.isFinite(quantumM) && quantumM > 0 ? quantumM : CIRC_QUANTUM_M;
+  const circPerRadN = TWO_PI / q;
+  const maxQuantumN = Math.floor(Number.MAX_VALUE / q);
   const loR = Array.isArray(range) ? range[0] : Number.NaN;
   const hiR = Array.isArray(range) ? range[1] : Number.NaN;
   const lo = Number.isFinite(loR)
-    ? Math.max(1, Math.min(MAX_QUANTUM_N, Math.ceil(CIRC_PER_RAD_N * Math.max(0, loR))))
+    ? Math.max(1, Math.min(maxQuantumN, Math.ceil(circPerRadN * Math.max(0, loR))))
     : 1;
   const hi = Number.isFinite(hiR)
-    ? Math.min(MAX_QUANTUM_N, Math.floor(CIRC_PER_RAD_N * Math.max(0, hiR)))
-    : MAX_QUANTUM_N;
-  let n = Number.isFinite(radiusM) ? Math.round(CIRC_PER_RAD_N * Math.max(0, radiusM)) : lo;
+    ? Math.min(maxQuantumN, Math.floor(circPerRadN * Math.max(0, hiR)))
+    : maxQuantumN;
+  let n = Number.isFinite(radiusM) ? Math.round(circPerRadN * Math.max(0, radiusM)) : lo;
   if (lo <= hi) n = Math.min(Math.max(n, lo), hi);
-  else n = Math.min(Math.max(1, n), MAX_QUANTUM_N);
-  return Math.max(1, n) * CIRC_QUANTUM_M;
+  else n = Math.min(Math.max(1, n), maxQuantumN);
+  return Math.max(1, n) * q;
+}
+
+function normaliseBands(raw: number): number {
+  if (!Number.isFinite(raw) || raw <= 1) return DEFAULT_RING_BANDS;
+  const clamped = Math.min(MAX_CYLINDER_BANDS, Math.max(2, Math.round(raw)));
+  return clamped % 2 === 0 ? clamped : Math.min(MAX_CYLINDER_BANDS, clamped + 1);
 }
 
 /** v = sqrt(g r), m/s (01). */
@@ -187,6 +209,19 @@ export function ringSpecFromSeed(
   if (ringClasses.length === 0) throw new Error('no ring classes in content');
   if (starClasses.length === 0) throw new Error('no star classes in content');
 
+  // Parametric ends, bands, and world generator (#2219). Omitted on open rings for bit-exact goldens.
+  const ends: RingEnds = o.ends === 'caps' ? 'caps' : DEFAULT_RING_ENDS;
+  const isCylinder = ends === 'caps';
+  if (o.ends !== undefined) corrected.ends = ends;
+  const bands = o.bands !== undefined ? normaliseBands(o.bands) : DEFAULT_RING_BANDS;
+  if (o.bands !== undefined) corrected.bands = bands;
+  let generator: WorldGeneratorId = DEFAULT_WORLD_GENERATOR;
+  if (o.generator !== undefined) {
+    const trimmed = typeof o.generator === 'string' ? o.generator.trim() : '';
+    generator = trimmed.length > 0 ? trimmed : DEFAULT_WORLD_GENERATOR;
+    corrected.generator = generator;
+  }
+
   // Ring class: weighted draw; an override naming a class that exists wins.
   const uClass = unit(seed, 'class');
   const drawnClass = weighted(ringClasses, (c) => c.drawWeight, uClass);
@@ -205,6 +240,14 @@ export function ringSpecFromSeed(
       (c) => c.drawWeight,
       uClass,
     );
+  }
+  if (isCylinder && rc.starInside) {
+    // Closed O'Neill cylinders orbit outside their star; swap off any starInside class cleanly.
+    const orbitClass = ringClasses.find((c) => !c.starInside);
+    if (orbitClass) {
+      rc = orbitClass;
+      if (o.ringClass !== undefined) corrected.ringClass = rc.id;
+    }
   }
 
   const profile = options?.classAtmosphere ? rc.atmosphereProfile : undefined;
@@ -257,10 +300,12 @@ export function ringSpecFromSeed(
     luminositySun = clampTo(au * au, sc.luminositySun);
     starDistanceM = r;
   } else {
+    const activeRadiusRange: Range = isCylinder ? CYLINDER_RADIUS_RANGE_M : rc.radiusM;
+    const activeQuantumM = isCylinder ? CYLINDER_CIRC_QUANTUM_M : CIRC_QUANTUM_M;
     const r0 = radiusGiven
-      ? clampTo(o.radiusM as number, rc.radiusM)
-      : logLerp(rc.radiusM, unit(seed, 'radius'));
-    circumferenceM = quantiseCircumference(r0, rc.radiusM);
+      ? clampTo(o.radiusM as number, activeRadiusRange)
+      : logLerp(activeRadiusRange, unit(seed, 'radius'));
+    circumferenceM = quantiseCircumference(r0, activeRadiusRange, activeQuantumM);
     luminositySun = logLerp(sc.luminositySun, uLum);
     // The ring orbits where the star gives Earth's sunlight.
     starDistanceM = dsqrt(luminositySun) * AU_M;
@@ -269,9 +314,10 @@ export function ringSpecFromSeed(
   if (o.radiusM !== undefined) corrected.radiusM = radiusM;
 
   // Width and gravity.
+  const activeWidthRange: Range = isCylinder ? CYLINDER_WIDTH_RANGE_M : rc.widthM;
   const widthM = usable(o.widthM, true)
-    ? clampTo(o.widthM, rc.widthM)
-    : logLerp(rc.widthM, unit(seed, 'width'));
+    ? clampTo(o.widthM, activeWidthRange)
+    : logLerp(activeWidthRange, unit(seed, 'width'));
   if (o.widthM !== undefined) corrected.widthM = widthM;
   const gravityG = usable(o.gravityG, true)
     ? clampTo(o.gravityG, rc.gravityG)
@@ -410,8 +456,11 @@ export function ringSpecFromSeed(
       haze: lerp(profile?.haze ?? ATMOSPHERE_HAZE, unit(seed, 'haze')),
     },
     condition: condition as Condition,
-    rimWallHeightM: lerp(rc.rimWallHeightM, unit(seed, 'rimWall')),
+    rimWallHeightM: isCylinder ? radiusM : lerp(rc.rimWallHeightM, unit(seed, 'rimWall')),
   };
+  if (ends !== DEFAULT_RING_ENDS) spec.ends = ends;
+  if (bands !== DEFAULT_RING_BANDS) spec.bands = bands;
+  if (generator !== DEFAULT_WORLD_GENERATOR) spec.generator = generator;
   return { spec, corrected: canonicalOverrides(corrected) };
 }
 
@@ -426,6 +475,9 @@ function canonicalOverrides(c: RingOverrides): RingOverrides {
   if (c.gravityG !== undefined) out.gravityG = c.gravityG;
   if (c.oceanFraction !== undefined) out.oceanFraction = c.oceanFraction;
   if (c.starClass !== undefined) out.starClass = c.starClass;
+  if (c.ends !== undefined) out.ends = c.ends;
+  if (c.bands !== undefined) out.bands = c.bands;
+  if (c.generator !== undefined) out.generator = c.generator;
   return out;
 }
 
