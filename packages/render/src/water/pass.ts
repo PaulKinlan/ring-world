@@ -794,19 +794,24 @@ export class WaterPass implements RenderPass {
     if (reused && drawCount > 0 && this.#cache) {
       this.#refreshBindings(device, ctx, this.#cache, true);
     }
+    const shared =
+      ctx.sharedColorPass && !ctx.sharedColorPass.hasDepth ? ctx.sharedColorPass.encoder : null;
     this.#lastDrawn = drawCount;
     if (drawCount > 0 && this.#bindGroup) {
       this.#ensureDepthBindGroup(device, ctx.depthView);
       if (this.#depthBindGroup) {
-        const shared =
-          ctx.sharedColorPass && !ctx.sharedColorPass.hasDepth ? ctx.sharedColorPass.encoder : null;
         if (shared) {
+          this.#applyCoalescedViewport(shared, ctx);
           this.#drawBatches(shared, pipeline, this.#depthBindGroup);
         } else {
           this.#colorAttachment.view = ctx.colorView;
           const pass = ctx.encoder.beginRenderPass(this.#passDesc);
-          this.#drawBatches(pass, pipeline, this.#depthBindGroup);
-          pass.end();
+          try {
+            this.#drawBatches(pass, pipeline, this.#depthBindGroup);
+          } finally {
+            pass.end();
+            this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+          }
         }
       }
     }
@@ -859,13 +864,35 @@ export class WaterPass implements RenderPass {
           : 0;
         uw[11] = 1.0;
         device.queue.writeBuffer(this.#underwaterBuffer, 0, uw);
-        this.#uwColorAttachment.view = ctx.colorView;
-        const uwPass = ctx.encoder.beginRenderPass(this.#uwPassDesc);
-        uwPass.setPipeline(this.#underwaterPipeline);
-        uwPass.setBindGroup(0, this.#uwBindGroup);
-        uwPass.draw(3);
-        uwPass.end();
+        if (shared) {
+          this.#applyCoalescedViewport(shared, ctx);
+          shared.setPipeline(this.#underwaterPipeline);
+          shared.setBindGroup(0, this.#uwBindGroup);
+          shared.draw(3);
+        } else {
+          this.#uwColorAttachment.view = ctx.colorView;
+          const uwPass = ctx.encoder.beginRenderPass(this.#uwPassDesc);
+          try {
+            uwPass.setPipeline(this.#underwaterPipeline);
+            uwPass.setBindGroup(0, this.#uwBindGroup);
+            uwPass.draw(3);
+          } finally {
+            uwPass.end();
+            this.#uwColorAttachment.view = undefined as unknown as GPUTextureView;
+          }
+        }
       }
+    }
+  }
+
+  #applyCoalescedViewport(pass: GPURenderPassEncoder, ctx: WaterFrameContext): void {
+    const rawW = ctx.targets?.internalWidth ?? ctx.width;
+    const rawH = ctx.targets?.internalHeight ?? ctx.height;
+    const w = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
+    const h = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
+    if (w > 0 && h > 0) {
+      if (typeof pass.setViewport === 'function') pass.setViewport(0, 0, w, h, 0, 1);
+      if (typeof pass.setScissorRect === 'function') pass.setScissorRect(0, 0, w, h);
     }
   }
 
@@ -908,6 +935,7 @@ export class WaterPass implements RenderPass {
     const paramsBuf = this.#paramsBuffer;
     if (!cache || !instanceBuf || !paramsBuf) return 0;
 
+    cache.flushRetired();
     if (this.#quality !== ctx.quality) {
       this.#quality = ctx.quality;
       if (this.#capacityOverride === undefined) {
@@ -1317,6 +1345,8 @@ export class WaterPass implements RenderPass {
     this.#boundLitDepth = null;
     this.#uwBindGroup = null;
     this.#boundUwDepth = null;
+    this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    this.#uwColorAttachment.view = undefined as unknown as GPUTextureView;
     this.#preparedFrameSeq = -1;
     this.#preparedDrawCount = 0;
     this.#lastDrawn = 0;

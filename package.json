@@ -14,6 +14,7 @@
     "wb": "pnpm --filter @arcward/web run wb",
     "bench": "pnpm --filter @arcward/tool-bench run bench",
     "logs": "pnpm --filter @arcward/tool-logs run logs",
+    "models": "node tools/models/src/cli.ts",
     "trace": "pnpm --filter @arcward/tool-trace run trace --",
     "new:package": "node tools/new-package/src/cli.ts",
     "golden:update": "node tools/check/src/pkg-run.ts golden:update",

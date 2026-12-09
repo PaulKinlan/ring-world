@@ -133,6 +133,37 @@ export {
 } from './echo-stones/types.ts';
 export { EchoStoneVoice } from './echo-stones/voice.ts';
 export {
+  type ActivityCycleMirror,
+  AUDIO_FAUNA_CUE_EVENT,
+  type CreateFaunaAudioControllerOptions,
+  computeFaunaActivityWeights,
+  createFaunaAudioController,
+  createFaunaCueTracker,
+  DEFAULT_FAUNA_AUDIO_PARAMS,
+  emptyFaunaActivityWeights,
+  emptyFaunaAudioParams,
+  evaluateFaunaCues,
+  FAUNA_AUDIO_FLAG,
+  FAUNA_CUE_COOLDOWN_MS,
+  FAUNA_PROCESSOR,
+  type FaunaActivityWeights,
+  type FaunaAudioController,
+  type FaunaAudioFrame,
+  type FaunaAudioParams,
+  type FaunaAudioStats,
+  type FaunaBodyPlanMirror,
+  type FaunaCallKind,
+  type FaunaCueEvent,
+  type FaunaCueKind,
+  type FaunaCueTracker,
+  FaunaVoice,
+  type FaunaWorldAudioInput,
+  faunaParamsFromWorldState,
+  isFaunaAudioActive,
+  mergeFaunaAudioParams,
+  sanitizeFaunaAudioParams,
+} from './fauna/index.ts';
+export {
   type FootstepAudioHandle,
   type FootstepAudioStats,
   type StartFootstepOptions,
@@ -214,6 +245,28 @@ export {
   startAudio,
   UNDERRUN_POLL_MS,
 } from './start.ts';
+export {
+  type CreateStingPlayerOptions,
+  createStingPlayer,
+  type StingPlayer,
+} from './stings/player.ts';
+export {
+  emptyStingParams,
+  formatStingCaption,
+  isStingKind,
+  type RingHarmonicPalette,
+  ringPaletteFromSeed,
+  STING_DURATIONS_S,
+  STING_KINDS,
+  type StingCaptionEvent,
+  type StingCategory,
+  type StingKind,
+  type StingParams,
+  type StingTriggerOptions,
+  sanitizeStingParams,
+  stingCategory,
+} from './stings/types.ts';
+export { renderStingToBuffers, StingVoice } from './stings/voice.ts';
 export {
   type StartWeatherOptions,
   startWeatherAudio,

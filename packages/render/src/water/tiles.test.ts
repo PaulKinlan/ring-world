@@ -192,8 +192,9 @@ describe('packWaterTileData', () => {
       }
       lru.destroy();
 
-      // resize() grows texture arrays, migrates resident tiles without eviction, destroys old textures,
-      // and leaves existing textures intact on OOM allocation failure (#792).
+      // resize() grows texture arrays, migrates resident tiles without eviction, defers old
+      // texture destruction across 2 flushRetired() frames (#1374), and leaves existing textures
+      // intact on OOM allocation failure (#792).
       const growDev = makeDevice();
       const grow = new GpuWaterTileCache(growDev.device, 2);
       if (t0 && t1 && t2) {
@@ -207,6 +208,13 @@ describe('packWaterTileData', () => {
         expect(grow.capacity).toBe(4);
         expect(grow.surfaceBedTex).not.toBe(oldBed);
         expect(grow.metaTex).not.toBe(oldMeta);
+        // Old textures stay alive until 2 frames later so in-flight GPU work finishes safely.
+        expect(growDev.textures[0]?.destroyed).toBe(false);
+        expect(growDev.textures[1]?.destroyed).toBe(false);
+        grow.flushRetired();
+        expect(growDev.textures[0]?.destroyed).toBe(false);
+        expect(growDev.textures[1]?.destroyed).toBe(false);
+        grow.flushRetired();
         expect(growDev.textures[0]?.destroyed).toBe(true);
         expect(growDev.textures[1]?.destroyed).toBe(true);
         expect(growDev.textures[2]?.destroyed).toBe(false);
@@ -216,6 +224,10 @@ describe('packWaterTileData', () => {
         const l2 = grow.upsert(t2);
         expect(l2).toBe(2);
         expect(grow.size).toBe(3);
+        // Unflushed resize is drained immediately on destroy().
+        expect(grow.resize(6)).toBe(true);
+        expect(growDev.textures[2]?.destroyed).toBe(false);
+        expect(growDev.textures[3]?.destroyed).toBe(false);
       }
       grow.destroy();
       expect(grow.resize(8)).toBe(false);

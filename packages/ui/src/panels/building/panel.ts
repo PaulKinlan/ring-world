@@ -1,0 +1,415 @@
+// Dormant Wave M4-C Modular Building Palette & Shelter HUD (`?flags=building`, #1383).
+// Strictly hidden (`el.hidden = true`), zero DOM nodes, zero `<style>` injection, and zero
+// per-frame work until activated via `BUILDING_HUD_EVENT`. Zero `@arcward/sim` imports.
+import { h, setAttr, setText } from '../../dom.ts';
+import type { Panel, PanelInstance } from '../../types.ts';
+import {
+  BUILDING_ACTION_EVENT,
+  BUILDING_GRID_M,
+  BUILDING_HUD_EVENT,
+  BUILDING_PART_KINDS,
+  BUILDING_PART_META,
+  BUILDING_READY_EVENT,
+  BUILDING_STEP_H_M,
+  type BuildingActionDetail,
+  type BuildingHudDetail,
+  type BuildingPartKind,
+  normalizeBuildingHudDetail,
+} from './types.ts';
+
+const STYLE_ID = 'aw-building-style';
+
+const CSS = `
+.aw-panel.aw-p-building {
+  min-width: 18.5em;
+  max-width: 24em;
+  padding: 0.62em 0.8em;
+  border-radius: var(--aw-radius, 0.8em);
+  background: var(--aw-bg, rgb(10 15 26 / var(--aw-bg-alpha, 0.88)));
+  background-color: var(--aw-bg, rgb(10 15 26 / var(--aw-bg-alpha, 0.88)));
+  color: var(--aw-text, #f4f7fc);
+  border: 1px solid var(--aw-control-line, rgb(255 255 255 / 0.26));
+}
+.aw-panel.aw-p-building[hidden],
+html.aw-clean .aw-panel.aw-p-building,
+.aw-ui.aw-clean .aw-panel.aw-p-building {
+  display: none;
+}
+.aw-bld-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45em;
+}
+.aw-bld-title {
+  font-size: 0.88em;
+  font-weight: 700;
+  color: #f4f7fc;
+}
+.aw-bld-shelter {
+  padding: 0.12em 0.48em;
+  border-radius: 999px;
+  font-size: 0.72em;
+  font-weight: 700;
+  border: 1px solid #485b7a;
+  background: #141a28;
+  color: #dbe7f5;
+  white-space: nowrap;
+}
+.aw-bld-shelter[data-sheltered="true"] {
+  background: #142b22;
+  color: #b8f7d9;
+  border-color: #6ee7b7;
+}
+.aw-bld-meta {
+  margin-top: 0.22em;
+  font-size: 0.75em;
+  font-variant-numeric: tabular-nums;
+  color: #cbd7ea;
+}
+.aw-bld-palette {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 0.28em;
+  margin-top: 0.42em;
+}
+.aw-ui button.aw-bld-part,
+button.aw-bld-part {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.12em;
+  padding: 0.34em 0.24em;
+  border-radius: 0.44em;
+  border: 1px solid #425370;
+  background: #141a28;
+  background-color: #141a28;
+  color: #f4f7fc;
+  font-size: 0.72em;
+  font-weight: 600;
+  cursor: pointer;
+}
+.aw-ui button.aw-bld-part:hover:not(:disabled),
+button.aw-bld-part:hover:not(:disabled) {
+  background: #1c273c;
+  background-color: #1c273c;
+  border-color: #93e5ff;
+}
+.aw-ui button.aw-bld-part[aria-pressed="true"],
+button.aw-bld-part[aria-pressed="true"] {
+  background: #2c2416;
+  background-color: #2c2416;
+  color: #ffe3ab;
+  border-color: #ffc872;
+}
+.aw-ui button.aw-bld-part:disabled,
+button.aw-bld-part:disabled {
+  background: #1a2130;
+  background-color: #1a2130;
+  color: #8f9bb3;
+  border-color: #343e52;
+  cursor: not-allowed;
+}
+.aw-bld-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.34em;
+  margin-top: 0.42em;
+}
+.aw-ui button.aw-bld-rotate,
+button.aw-bld-rotate,
+.aw-ui button.aw-bld-snap,
+button.aw-bld-snap,
+.aw-ui button.aw-bld-remove,
+button.aw-bld-remove {
+  padding: 0.26em 0.56em;
+  border-radius: 0.42em;
+  border: 1px solid #596c8c;
+  background: #141a28;
+  background-color: #141a28;
+  color: #f4f7fc;
+  font-size: 0.76em;
+  font-weight: 600;
+  cursor: pointer;
+}
+.aw-ui button.aw-bld-rotate:hover:not(:disabled),
+button.aw-bld-rotate:hover:not(:disabled),
+.aw-ui button.aw-bld-snap:hover:not(:disabled),
+button.aw-bld-snap:hover:not(:disabled),
+.aw-ui button.aw-bld-remove:hover:not(:disabled),
+button.aw-bld-remove:hover:not(:disabled) {
+  background: #1f2a40;
+  background-color: #1f2a40;
+  border-color: #93e5ff;
+}
+.aw-ui button.aw-bld-snap[aria-pressed="true"],
+button.aw-bld-snap[aria-pressed="true"] {
+  background: #182b3a;
+  background-color: #182b3a;
+  color: #b8f3ff;
+  border-color: #67e8f9;
+}
+.aw-ui button.aw-bld-place,
+button.aw-bld-place {
+  padding: 0.28em 0.72em;
+  border-radius: 0.42em;
+  border: 1px solid #ffd28a;
+  background: #f0b65a;
+  background-color: #f0b65a;
+  color: #0b111c;
+  font-size: 0.76em;
+  font-weight: 700;
+  cursor: pointer;
+}
+.aw-ui button.aw-bld-place:hover:not(:disabled),
+button.aw-bld-place:hover:not(:disabled) {
+  background: #ffc872;
+  background-color: #ffc872;
+}
+.aw-ui button.aw-bld-place:disabled,
+button.aw-bld-place:disabled {
+  background: #232c3d;
+  background-color: #232c3d;
+  color: #9ba8bf;
+  border-color: #414e66;
+  cursor: not-allowed;
+}
+@media (forced-colors: active) {
+  .aw-panel.aw-p-building,
+  .aw-ui button.aw-bld-part[aria-pressed="true"],
+  .aw-ui button.aw-bld-snap[aria-pressed="true"],
+  .aw-ui button.aw-bld-place {
+    forced-color-adjust: auto;
+    border: 2px solid ButtonText;
+  }
+}
+`;
+
+function injectStyle(doc: Document): void {
+  if (doc.getElementById(STYLE_ID)) return;
+  const style = doc.createElement('style');
+  style.id = STYLE_ID;
+  style.textContent = CSS;
+  (doc.head ?? doc.documentElement).appendChild(style);
+}
+
+export interface BuildingPanelHandle extends PanelInstance {
+  readonly applySnapshot: (detail: BuildingHudDetail) => void;
+}
+
+/**
+ * Mount the dormant Wave M4-C Modular Building Palette & Shelter HUD inside `host`.
+ * Zero DOM nodes and zero `<style>` injection until activated via `BUILDING_HUD_EVENT`.
+ */
+export function mountBuildingPanel(host: HTMLElement): BuildingPanelHandle {
+  const doc = host.ownerDocument;
+  host.hidden = true;
+  host.replaceChildren();
+
+  let built = false;
+  let destroyed = false;
+  let lastDetail: BuildingHudDetail | null = null;
+  let lastMsg = '';
+
+  let shelterEl: HTMLElement | null = null;
+  let metaEl: HTMLElement | null = null;
+  let rotateBtn: HTMLButtonElement | null = null;
+  let snapBtn: HTMLButtonElement | null = null;
+  let placeBtn: HTMLButtonElement | null = null;
+  let removeBtn: HTMLButtonElement | null = null;
+  let liveEl: HTMLElement | null = null;
+  const partBtns = new Map<BuildingPartKind, HTMLButtonElement>();
+
+  function emitAction(detail: BuildingActionDetail): void {
+    doc.dispatchEvent(new CustomEvent(BUILDING_ACTION_EVENT, { detail }));
+  }
+
+  function buildDom(): void {
+    if (built) return;
+    built = true;
+    injectStyle(doc);
+
+    shelterEl = h('span', { class: 'aw-bld-shelter', 'data-sheltered': 'false' }, 'Open · 0W/0R');
+    metaEl = h('div', { class: 'aw-bld-meta' }, 'Ready');
+
+    const paletteEl = h('div', {
+      class: 'aw-bld-palette',
+      role: 'group',
+      'aria-label': 'Modular building parts',
+    });
+    for (const kind of BUILDING_PART_KINDS) {
+      const meta = BUILDING_PART_META[kind];
+      const btn = h(
+        'button',
+        {
+          type: 'button',
+          class: 'aw-bld-part',
+          'data-part': kind,
+          'aria-pressed': 'false',
+          'aria-label': `${meta.label} (${meta.role})`,
+        },
+        h('span', undefined, meta.glyph),
+      ) as HTMLButtonElement;
+      btn.addEventListener('click', () => {
+        emitAction({ action: 'select-part', partKind: kind });
+      });
+      partBtns.set(kind, btn);
+      paletteEl.appendChild(btn);
+    }
+
+    rotateBtn = h(
+      'button',
+      { type: 'button', class: 'aw-bld-rotate' },
+      'Rot 0°',
+    ) as HTMLButtonElement;
+    rotateBtn.addEventListener('click', () => {
+      emitAction({ action: 'rotate-step', deltaDeg: 90 });
+    });
+
+    snapBtn = h(
+      'button',
+      { type: 'button', class: 'aw-bld-snap', 'aria-pressed': 'true' },
+      `Snap ${BUILDING_GRID_M.toFixed(1)}m`,
+    ) as HTMLButtonElement;
+    snapBtn.addEventListener('click', () => {
+      const next = !(lastDetail?.snapEnabled ?? true);
+      emitAction({ action: 'toggle-snap', snapEnabled: next });
+    });
+
+    placeBtn = h('button', { type: 'button', class: 'aw-bld-place' }, 'Place') as HTMLButtonElement;
+    placeBtn.addEventListener('click', () => {
+      if (!lastDetail?.validPlacement) return;
+      emitAction({
+        action: 'place-part',
+        partKind: lastDetail.selectedPart,
+        yawDeg: lastDetail.yawDeg,
+        snapEnabled: lastDetail.snapEnabled,
+      });
+    });
+
+    removeBtn = h(
+      'button',
+      { type: 'button', class: 'aw-bld-remove', 'aria-label': 'Remove nearest building part' },
+      'Remove',
+    ) as HTMLButtonElement;
+    removeBtn.addEventListener('click', () => {
+      emitAction({ action: 'remove-nearest' });
+    });
+
+    liveEl = h('div', { class: 'aw-sr-only', 'aria-live': 'polite' }, '');
+
+    host.append(
+      h(
+        'div',
+        { class: 'aw-bld-head' },
+        h('span', { class: 'aw-bld-title' }, 'Builder Kit'),
+        shelterEl,
+      ),
+      metaEl,
+      paletteEl,
+      h('div', { class: 'aw-bld-controls' }, rotateBtn, snapBtn, placeBtn, removeBtn),
+      liveEl,
+    );
+  }
+
+  function applySnapshot(detail: BuildingHudDetail): void {
+    if (destroyed) return;
+    lastDetail = detail;
+    if (!detail.active || detail.visible === false) {
+      host.hidden = true;
+      return;
+    }
+    buildDom();
+    host.hidden = false;
+
+    const enc = detail.enclosedShelter;
+    if (shelterEl) {
+      setAttr(shelterEl, 'data-sheltered', enc.sheltered ? 'true' : 'false');
+      setText(
+        shelterEl,
+        enc.sheltered
+          ? `Sheltered · ${enc.wallCount}W/${enc.roofCount}R`
+          : `Open · ${enc.wallCount}W/${enc.roofCount}R`,
+      );
+    }
+
+    const partMeta = BUILDING_PART_META[detail.selectedPart];
+    if (metaEl) {
+      setText(
+        metaEl,
+        `${partMeta.label} · ${detail.count}/${detail.maxParts} · ${detail.placementReason}`,
+      );
+    }
+
+    const unlockedSet = detail.unlockedKinds ? new Set(detail.unlockedKinds) : null;
+    for (const [kind, btn] of partBtns) {
+      setAttr(btn, 'aria-pressed', kind === detail.selectedPart ? 'true' : 'false');
+      btn.disabled = unlockedSet ? !unlockedSet.has(kind) : false;
+    }
+
+    if (rotateBtn) setText(rotateBtn, `Rot ${detail.yawDeg}°`);
+    if (snapBtn) {
+      setAttr(snapBtn, 'aria-pressed', detail.snapEnabled ? 'true' : 'false');
+      setText(
+        snapBtn,
+        detail.snapEnabled
+          ? `Snap ${BUILDING_GRID_M.toFixed(0)}×${BUILDING_STEP_H_M.toFixed(1)}m`
+          : 'Free Place',
+      );
+    }
+    if (placeBtn) placeBtn.disabled = !detail.validPlacement || detail.count >= detail.maxParts;
+    if (removeBtn) removeBtn.disabled = detail.count <= 0;
+
+    const msgKey = detail.statusMessage ?? (enc.sheltered ? 'sheltered' : '');
+    if (liveEl && msgKey && msgKey !== lastMsg) {
+      lastMsg = msgKey;
+      setText(
+        liveEl,
+        detail.statusMessage ??
+          `Enclosed shelter active (${enc.wallCount} walls, ${enc.roofCount} roof parts).`,
+      );
+    }
+  }
+
+  function onBuildingEvent(ev: Event): void {
+    const clean = normalizeBuildingHudDetail((ev as CustomEvent).detail);
+    if (!clean) return;
+    applySnapshot(clean);
+  }
+
+  doc.addEventListener(BUILDING_HUD_EVENT, onBuildingEvent);
+  doc.dispatchEvent(new CustomEvent(BUILDING_READY_EVENT));
+
+  return {
+    applySnapshot,
+    render() {
+      // Strictly dormant: zero per-frame DOM touches.
+    },
+    destroy() {
+      if (destroyed) return;
+      destroyed = true;
+      doc.removeEventListener(BUILDING_HUD_EVENT, onBuildingEvent);
+      host.replaceChildren();
+      host.hidden = true;
+      shelterEl = null;
+      metaEl = null;
+      rotateBtn = null;
+      snapBtn = null;
+      placeBtn = null;
+      removeBtn = null;
+      liveEl = null;
+      partBtns.clear();
+    },
+  };
+}
+
+const panel: Panel = {
+  id: 'building',
+  area: 'bottom-left',
+  order: 69,
+  mount({ el }) {
+    return mountBuildingPanel(el);
+  },
+};
+
+export default panel;

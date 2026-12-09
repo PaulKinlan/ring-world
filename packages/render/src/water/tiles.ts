@@ -294,6 +294,8 @@ export class GpuWaterTileCache {
   readonly #dryKeys = new Set<string>();
   readonly #activeList: ResidentWaterTile[] = [];
   readonly #scratchKey = { level: 0, ts: 0, tu: 0 };
+  readonly #retirePrev: GPUTexture[] = [];
+  readonly #retireNow: GPUTexture[] = [];
   #stamp = 0;
   #destroyed = false;
 
@@ -408,9 +410,22 @@ export class GpuWaterTileCache {
       this.#slots.push(null);
     }
     this.#capacity = nextCap;
-    oldSurfaceBedTex.destroy();
-    oldMetaTex.destroy();
+    this.#retireNow.push(oldSurfaceBedTex, oldMetaTex);
     return true;
+  }
+
+  /** Destroys replaced texture arrays retired at least two frames ago so in-flight GPU work finishes safely. */
+  flushRetired(): void {
+    for (let i = 0; i < this.#retirePrev.length; i++) {
+      this.#retirePrev[i]?.destroy();
+    }
+    this.#retirePrev.length = 0;
+    if (this.#retireNow.length > 0) {
+      for (let i = 0; i < this.#retireNow.length; i++) {
+        this.#retirePrev.push(this.#retireNow[i] as GPUTexture);
+      }
+      this.#retireNow.length = 0;
+    }
   }
 
   get size(): number {
@@ -647,6 +662,14 @@ export class GpuWaterTileCache {
     if (this.#destroyed) return;
     this.#destroyed = true;
     this.clear();
+    for (let i = 0; i < this.#retirePrev.length; i++) {
+      this.#retirePrev[i]?.destroy();
+    }
+    this.#retirePrev.length = 0;
+    for (let i = 0; i < this.#retireNow.length; i++) {
+      this.#retireNow[i]?.destroy();
+    }
+    this.#retireNow.length = 0;
     this.#surfaceBedTex.destroy();
     this.#metaTex.destroy();
   }

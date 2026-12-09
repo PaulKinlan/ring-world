@@ -422,6 +422,7 @@ export class HifiTargets {
 
   /** Destroys all owned GPU textures and clears cached views. */
   destroy(): void {
+    this.#depthCopyRequested = false;
     this.#cachedDevice = null;
     this.#cachedQuality = null;
     this.#cachedIw = 0;
