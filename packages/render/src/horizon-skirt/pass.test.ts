@@ -2,7 +2,7 @@ import { emptyViewState, type FrameContext, type OverviewData } from '@arcward/c
 import { presets, ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { SKIRT_VERTEX_COUNT } from './geometry.ts';
+import { SKIRT_INDEX_COUNT } from './geometry.ts';
 import { OverviewSkirtPass } from './pass.ts';
 import skirtBodyWgsl from './skirt.wgsl?raw';
 
@@ -20,14 +20,14 @@ function makeFullOverview(key: string, width: number, height: number): OverviewD
 function makeMockGpu(opts?: { failTextureOnCall?: number; failSamplerOnCall?: number }) {
   const g = globalThis as {
     GPUShaderStage?: { VERTEX: number; FRAGMENT: number };
-    GPUBufferUsage?: { UNIFORM: number; COPY_DST: number };
+    GPUBufferUsage?: { UNIFORM: number; COPY_DST: number; INDEX?: number };
     GPUTextureUsage?: { TEXTURE_BINDING: number; COPY_DST: number };
   };
   const origStage = g.GPUShaderStage;
   const origBuf = g.GPUBufferUsage;
   const origTex = g.GPUTextureUsage;
   g.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2 };
-  g.GPUBufferUsage = { UNIFORM: 1, COPY_DST: 2 };
+  g.GPUBufferUsage = { UNIFORM: 1, COPY_DST: 2, INDEX: 16 };
   g.GPUTextureUsage = { TEXTURE_BINDING: 4, COPY_DST: 2 };
 
   let texCall = 0;
@@ -55,10 +55,14 @@ function makeMockGpu(opts?: { failTextureOnCall?: number; failSamplerOnCall?: nu
       createdPipelines.push(label);
       return { label };
     },
-    createBuffer: () => {
+    createBuffer: (desc?: { size?: number }) => {
       const id = liveBuffers.size + destroyedBuffers.length + 1;
       liveBuffers.add(id);
+      const backing = new ArrayBuffer(desc?.size ?? 16);
       return {
+        id,
+        getMappedRange: () => backing,
+        unmap() {},
         destroy() {
           if (liveBuffers.delete(id)) destroyedBuffers.push(id);
         },
@@ -160,7 +164,7 @@ describe('OverviewSkirtPass OOM & resize lifecycle (#847)', () => {
       await pass.init(gpu.device, spec);
       pass.uploadOverview(makeFullOverview(key1, 64, 16));
 
-      const prepassDraws: Array<{ pipeline: string; count: number }> = [];
+      const prepassDraws: Array<{ pipeline: string; indexFormat?: string; count: number }> = [];
       const sharedCalls: string[] = [];
       let beginRenderPassCount = 0;
       const openedDescriptors: GPURenderPassDescriptor[] = [];
@@ -170,6 +174,14 @@ describe('OverviewSkirtPass OOM & resize lifecycle (#847)', () => {
           prepassDraws.push({ pipeline: p.label, count: 0 });
         },
         setBindGroup() {},
+        setIndexBuffer(_buf: GPUBuffer, format: string) {
+          const last = prepassDraws[prepassDraws.length - 1];
+          if (last) last.indexFormat = format;
+        },
+        drawIndexed(count: number) {
+          const last = prepassDraws[prepassDraws.length - 1];
+          if (last) last.count = count;
+        },
         draw(count: number) {
           const last = prepassDraws[prepassDraws.length - 1];
           if (last) last.count = count;
@@ -189,6 +201,12 @@ describe('OverviewSkirtPass OOM & resize lifecycle (#847)', () => {
         setBindGroup() {
           sharedCalls.push('bg');
         },
+        setIndexBuffer(_buf: GPUBuffer, format: string) {
+          sharedCalls.push(`idx:${format}`);
+        },
+        drawIndexed(count: number) {
+          sharedCalls.push(`drawIndexed:${count}`);
+        },
         draw(count: number) {
           sharedCalls.push(`draw:${count}`);
         },
@@ -207,6 +225,8 @@ describe('OverviewSkirtPass OOM & resize lifecycle (#847)', () => {
               return {
                 setPipeline() {},
                 setBindGroup() {},
+                setIndexBuffer() {},
+                drawIndexed() {},
                 draw() {},
                 end() {},
               };
@@ -235,7 +255,11 @@ describe('OverviewSkirtPass OOM & resize lifecycle (#847)', () => {
       expect(pass.hasPrepassWork).toBe(true);
       pass.prepass(hifiCtx, prepassEncoder);
       expect(prepassDraws).toEqual([
-        { pipeline: 'horizon-skirt pipeline.prepass', count: SKIRT_VERTEX_COUNT },
+        {
+          pipeline: 'horizon-skirt pipeline.prepass',
+          indexFormat: 'uint16',
+          count: SKIRT_INDEX_COUNT,
+        },
       ]);
       pass.encode(hifiCtx);
       expect(beginRenderPassCount).toBe(0);
@@ -245,7 +269,8 @@ describe('OverviewSkirtPass OOM & resize lifecycle (#847)', () => {
         'sc:0,0,1440,900',
         'pipe:horizon-skirt pipeline.equal',
         'bg',
-        `draw:${SKIRT_VERTEX_COUNT}`,
+        'idx:uint16',
+        `drawIndexed:${SKIRT_INDEX_COUNT}`,
       ]);
 
       // 2. prepassRan without sharedColorPass (or depthless shared pass) opens depthReadOnly pass.
@@ -456,6 +481,7 @@ describe('OverviewSkirtPass OOM & resize lifecycle (#847)', () => {
       expect(() => pass2.destroy()).not.toThrow();
       expect(destroyed).toEqual([
         'buf',
+        'buf',
         'horizon-skirt overview albedo',
         'horizon-skirt overview heights',
       ]);
@@ -474,5 +500,7 @@ describe('OverviewSkirtPass OOM & resize lifecycle (#847)', () => {
     expect(skirtBodyWgsl).toContain('select(0.0, pow(max(omr, 1e-6), 2.2), omr > 1e-6)');
     expect(skirtBodyWgsl).toContain('let maxMip = max(skirt.tex.z, 0.0);');
     expect(skirtBodyWgsl).toContain('let uLo = min(skirt.cam.z, skirt.cam.w);');
+    expect(skirtBodyWgsl).toContain('let stride = ANGULAR_SEGS + 1u;');
+    expect(skirtBodyWgsl).toContain('fn skirtVertexSlopes(');
   });
 });

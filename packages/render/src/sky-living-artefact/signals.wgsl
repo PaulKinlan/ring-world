@@ -40,7 +40,19 @@ struct VOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) ray: vec3<f32>,
   @location(1) @interpolate(flat) quadIdx: u32,
+  @location(2) @interpolate(flat) perp: vec3<f32>,
 };
+
+fn basisPerp(center: vec3<f32>, axis: vec3<f32>) -> vec3<f32> {
+  let raw = cross(center, axis);
+  let len2 = dot(raw, raw);
+  if (len2 > 1e-10) {
+    return raw * inverseSqrt(len2);
+  }
+  let fallback = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(center.y) >= 0.9);
+  let c = cross(center, fallback);
+  return c * inverseSqrt(max(dot(c, c), 1e-10));
+}
 
 @vertex
 fn vs(
@@ -61,6 +73,7 @@ fn vs(
   out.pos = vec4<f32>(ndc, 0.0, 1.0);
   out.ray = select(vec3<f32>(0.0, 0.0, 1.0), nearP.xyz / safeW, validW);
   out.quadIdx = quadIdx;
+  out.perp = basisPerp(quad.a.xyz, quad.b.xyz);
   return out;
 }
 
@@ -97,19 +110,8 @@ fn archCoverage(dir: vec3<f32>, pixAng: f32) -> f32 {
   return smoothstep(-aa, aa, edgeDist);
 }
 
-fn basisPerp(center: vec3<f32>, axis: vec3<f32>) -> vec3<f32> {
-  let raw = cross(center, axis);
-  let len2 = dot(raw, raw);
-  if (len2 > 1e-10) {
-    return raw * inverseSqrt(len2);
-  }
-  let fallback = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(center.y) >= 0.9);
-  let c = cross(center, fallback);
-  return c * inverseSqrt(max(dot(c, c), 1e-10));
-}
-
 // Shadow-plate station-keeping thruster pulse: bright nozzle core + collimated exhaust plume.
-fn evalThrusterQuad(dir: vec3<f32>, q: SignalQuad, pixAng: f32) -> vec3<f32> {
+fn evalThrusterQuad(dir: vec3<f32>, q: SignalQuad, perp: vec3<f32>, pixAng: f32) -> vec3<f32> {
   let col = q.c.xyz;
   if (max(col.x, max(col.y, col.z)) <= 0.001) {
     return vec3<f32>(0.0);
@@ -123,7 +125,6 @@ fn evalThrusterQuad(dir: vec3<f32>, q: SignalQuad, pixAng: f32) -> vec3<f32> {
   let rad = max(q.a.w, pixAng * 1.4);
   let rel = dir - center * cosA;
   let axis = q.b.xyz;
-  let perp = basisPerp(center, axis);
   let uAlong = dot(rel, axis);
   let vAcross = dot(rel, perp);
 
@@ -141,7 +142,7 @@ fn evalThrusterQuad(dir: vec3<f32>, q: SignalQuad, pixAng: f32) -> vec3<f32> {
 }
 
 // Rim-wall breach atmospheric venting fan plume expanding above rim crest into vacuum.
-fn evalVentQuad(dir: vec3<f32>, q: SignalQuad, pixAng: f32) -> vec3<f32> {
+fn evalVentQuad(dir: vec3<f32>, q: SignalQuad, perp: vec3<f32>, pixAng: f32) -> vec3<f32> {
   let col = q.c.xyz;
   if (max(col.x, max(col.y, col.z)) <= 0.001) {
     return vec3<f32>(0.0);
@@ -155,7 +156,6 @@ fn evalVentQuad(dir: vec3<f32>, q: SignalQuad, pixAng: f32) -> vec3<f32> {
   let rad = max(q.a.w, pixAng * 2.0);
   let rel = dir - center * cosA;
   let axis = q.b.xyz;
-  let perp = basisPerp(center, axis);
   let uAlong = dot(rel, axis);
   let vAcross = dot(rel, perp);
 
@@ -175,7 +175,7 @@ fn evalVentQuad(dir: vec3<f32>, q: SignalQuad, pixAng: f32) -> vec3<f32> {
 }
 
 // Far-arch telemetry & transit beacon clipped cleanly to `archCoverage > 0.05`.
-fn evalBeaconQuad(dir: vec3<f32>, q: SignalQuad, pixAng: f32) -> vec3<f32> {
+fn evalBeaconQuad(dir: vec3<f32>, q: SignalQuad, perp: vec3<f32>, pixAng: f32) -> vec3<f32> {
   let col = q.c.xyz;
   if (max(col.x, max(col.y, col.z)) <= 0.001) {
     return vec3<f32>(0.0);
@@ -193,7 +193,6 @@ fn evalBeaconQuad(dir: vec3<f32>, q: SignalQuad, pixAng: f32) -> vec3<f32> {
   let rad = max(q.a.w, pixAng * 1.4);
   let rel = dir - center * cosA;
   let axis = q.b.xyz;
-  let perp = basisPerp(center, axis);
   let uAlong = dot(rel, axis);
   let vAcross = dot(rel, perp);
 
@@ -210,7 +209,7 @@ fn evalBeaconQuad(dir: vec3<f32>, q: SignalQuad, pixAng: f32) -> vec3<f32> {
 }
 
 // Artificial dead/dim-segment fault discharge wisp along inner light rail.
-fn evalFaultQuad(dir: vec3<f32>, q: SignalQuad, pixAng: f32) -> vec3<f32> {
+fn evalFaultQuad(dir: vec3<f32>, q: SignalQuad, perp: vec3<f32>, pixAng: f32) -> vec3<f32> {
   let col = q.c.xyz;
   if (max(col.x, max(col.y, col.z)) <= 0.001) {
     return vec3<f32>(0.0);
@@ -224,7 +223,6 @@ fn evalFaultQuad(dir: vec3<f32>, q: SignalQuad, pixAng: f32) -> vec3<f32> {
   let rad = max(q.a.w, pixAng * 1.6);
   let rel = dir - center * cosA;
   let axis = q.b.xyz;
-  let perp = basisPerp(center, axis);
   let uAlong = dot(rel, axis);
   let vAcross = dot(rel, perp);
 
@@ -249,13 +247,13 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let q = u.quads[min(in.quadIdx, 15u)];
   let kind = u32(max(q.d.x + 0.5, 0.0));
   if (kind == SIGNAL_KIND_THRUSTER) {
-    return vec4<f32>(evalThrusterQuad(dir, q, pixAng), 0.0);
+    return vec4<f32>(evalThrusterQuad(dir, q, in.perp, pixAng), 0.0);
   }
   if (kind == SIGNAL_KIND_VENT) {
-    return vec4<f32>(evalVentQuad(dir, q, pixAng), 0.0);
+    return vec4<f32>(evalVentQuad(dir, q, in.perp, pixAng), 0.0);
   }
   if (kind == SIGNAL_KIND_BEACON) {
-    return vec4<f32>(evalBeaconQuad(dir, q, pixAng), 0.0);
+    return vec4<f32>(evalBeaconQuad(dir, q, in.perp, pixAng), 0.0);
   }
-  return vec4<f32>(evalFaultQuad(dir, q, pixAng), 0.0);
+  return vec4<f32>(evalFaultQuad(dir, q, in.perp, pixAng), 0.0);
 }
