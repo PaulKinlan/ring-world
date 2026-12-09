@@ -53,4 +53,70 @@ describe('workers/render-bridges import.meta.glob auto-discovery (#1494)', () =>
     expect(baseHooks.onRing).toHaveBeenCalledTimes(1);
     expect(baseHooks.onPasses).toHaveBeenCalledTimes(1);
   });
+
+  it('guards nullish modules/baseHooks, ignores inherited attachRenderBridge, and isolates throwing or nullish bridges (#2087)', () => {
+    expect(
+      collectRenderWorkerBridgeAttachers(
+        null as unknown as Readonly<Record<string, Readonly<Record<string, unknown>>>>,
+      ),
+    ).toEqual([]);
+
+    // Inherited attachRenderBridge on prototype must not bypass own-property check.
+    const proto = { attachRenderBridge: () => ({}) };
+    const inheritedMod = Object.create(proto) as Record<string, unknown>;
+    expect(() =>
+      collectRenderWorkerBridgeAttachers({
+        '../inherited/render-bridge.ts': inheritedMod,
+      }),
+    ).toThrow(/attachRenderBridge/);
+
+    const events: string[] = [];
+    const scope = {
+      addEventListener() {},
+    } as unknown as Pick<WorkerScope, 'addEventListener'>;
+
+    const baseHooks: RenderWorkerHooks = {
+      onInit: () => events.push('base:init'),
+    };
+
+    const composed = composeRenderWorkerBridges(scope, baseHooks, {
+      '../01-good/render-bridge.ts': {
+        attachRenderBridge: (_s: unknown, prev: RenderWorkerHooks = {}) => ({
+          ...prev,
+          onInit: (d: Parameters<NonNullable<RenderWorkerHooks['onInit']>>[0]) => {
+            prev.onInit?.(d);
+            events.push('good1:init');
+          },
+        }),
+      },
+      '../02-throws/render-bridge.ts': {
+        attachRenderBridge: () => {
+          throw new Error('bridge exploded');
+        },
+      },
+      '../03-nullish/render-bridge.ts': {
+        attachRenderBridge: () => undefined as unknown as RenderWorkerHooks,
+      },
+      '../04-after/render-bridge.ts': {
+        attachRenderBridge: (_s: unknown, prev: RenderWorkerHooks = {}) => ({
+          ...prev,
+          onInit: (d: Parameters<NonNullable<RenderWorkerHooks['onInit']>>[0]) => {
+            prev.onInit?.(d);
+            events.push('good4:init');
+          },
+        }),
+      },
+    });
+
+    composed.onInit?.({} as Parameters<NonNullable<RenderWorkerHooks['onInit']>>[0]);
+    expect(events).toEqual(['base:init', 'good1:init', 'good4:init']);
+
+    // Nullish baseHooks does not crash composition.
+    const fromNullBase = composeRenderWorkerBridges(
+      scope,
+      null as unknown as RenderWorkerHooks,
+      {},
+    );
+    expect(fromNullBase).toEqual({});
+  });
 });

@@ -212,4 +212,56 @@ describe('backingCanvasSize and nextQualityUrlParam (#300)', () => {
     expect(nextQualityUrlParam('high', 'low', 'low')).toBe('high');
     expect(nextQualityUrlParam('low', 'high', 'high')).toBe('low');
   });
+
+  it('guards non-string search, nullish env, invalid runtime quality overrides, and subnormal DPR overflow (#2087)', () => {
+    expect(parseQualityParam(null as unknown as string)).toBeUndefined();
+    expect(parseQualityParam(undefined as unknown as string)).toBeUndefined();
+    expect(parseQualityParam({ q: 'low' } as unknown as string)).toBeUndefined();
+
+    // Invalid runtime override falls through to URL / default instead of leaking an unknown quality string.
+    expect(resolveQuality('?q=low', 'ultra' as unknown as 'high')).toEqual({
+      quality: 'low',
+      urlParam: 'low',
+    });
+    expect(resolveQuality('', 'ultra' as unknown as 'high')).toEqual({ quality: 'high' });
+
+    // Nullish env and invalid runtime overrides in startQuality.
+    expect(
+      startQuality(
+        '?q=low',
+        null as unknown as { coarsePointer: boolean },
+        'ultra' as unknown as 'high',
+      ),
+    ).toEqual({
+      quality: 'low',
+      reason: 'url',
+    });
+    expect(startQuality('', null as unknown as { coarsePointer: boolean })).toEqual({
+      quality: 'high',
+      reason: 'default',
+    });
+
+    // Subnormal rawDpr where deviceBox.inlineSize / raw overflows to Infinity falls back to CSS size.
+    const subnormal = scaledCanvasSize(1e308, 1e308, 1e-308, 'high', {
+      inlineSize: 2,
+      blockSize: 2,
+    });
+    expect(Number.isFinite(subnormal.width)).toBe(true);
+    expect(Number.isFinite(subnormal.height)).toBe(true);
+    expect(subnormal).toEqual({ width: 1e308, height: 1e308, dpr: 1e-308 });
+
+    // Invalid runtime quality values in backingCanvasSize and nextQualityUrlParam.
+    expect(backingCanvasSize(800, 600, 2, 'ultra' as unknown as 'high')).toEqual({
+      quality: 'high',
+      width: 1600,
+      height: 1200,
+      dpr: 2,
+    });
+    expect(
+      nextQualityUrlParam('ultra' as unknown as 'high', 'bogus' as unknown as 'low', 'high'),
+    ).toBeUndefined();
+    expect(
+      nextQualityUrlParam('low', 'bogus' as unknown as 'low', 'ultra' as unknown as 'high'),
+    ).toBe('low');
+  });
 });
