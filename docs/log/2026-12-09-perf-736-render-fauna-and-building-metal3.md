@@ -81,7 +81,11 @@ committed branch WGSL. All runs reported `validationError = null`.
 
 `rgba16float` parity at `960x540` (`2,073,600` half floats):
 
-- Building: **`bitDiffs = 0`, `maxAbs = 0`** (bit-exact).
+- Building: **`bitDiffs = 0`, `maxAbs = 0`**: identical fp16 output on Metal 3 in this
+  scene. This is measured, not exact by construction. The fragment shader no longer
+  re-normalizes the interpolated normal, the cylinder math is inlined, and the specular
+  half-vector is computed in a different order, so f32 intermediates can differ on other
+  drivers or scenes.
 - Fauna: `bitDiffs = 23` (`0.0011%`), **`diffGt1e3 = 0`**, `maxAbs = 9.766e-4` (1 fp16 ulp in
   `[1, 2)`). The differences come from the `sin(p + PI)` to `-sin(p)` rewrite, `inverseSqrt`
   against `1/length`, and the skipped re-normalize.
