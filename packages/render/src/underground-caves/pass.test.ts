@@ -229,14 +229,160 @@ describe('UndergroundCavesPass lifecycle (Node)', () => {
       const throwAtt = Array.from(throwDesc?.colorAttachments ?? [])[0];
       expect(throwAtt?.view).toBeUndefined();
 
-      // 5. WGSL guards box divisors, singular centerClip.w, and empty depthDims (#1596).
+      // 5. WGSL guards box divisors, singular centerClip.w, empty depthDims, u32 cast & freq clamp (#1596, #2068).
       expect(UNDERGROUND_CAVES_SHADER_WGSL).toContain('max(cave.box.x, 1e-4)');
       expect(UNDERGROUND_CAVES_SHADER_WGSL).toContain('max(cave.box.y, 1e-4)');
       expect(UNDERGROUND_CAVES_SHADER_WGSL).toContain('centerClip.w <= 1e-6');
       expect(UNDERGROUND_CAVES_SHADER_WGSL).toContain('depthDims.x > 0 && depthDims.y > 0');
       expect(UNDERGROUND_CAVES_SHADER_WGSL).toContain('dims.x <= 0 || dims.y <= 0');
+      expect(UNDERGROUND_CAVES_SHADER_WGSL).toContain('u32(clamp(cave.box.z, 0.0, 1.0) * 65535.0)');
+      expect(UNDERGROUND_CAVES_SHADER_WGSL).toContain('clamp(cave.box.w / 0.45, 0.0, 1.0)');
 
       pass.destroy();
+    } finally {
+      g.GPUShaderStage = prevStage;
+      g.GPUBufferUsage = prevUsage;
+    }
+  });
+
+  it('releases paramsBuffer on createPipelineLayout throw, isolates destroy/end throws, and handles 0/NaN targets + extreme ts0 (#2068)', async () => {
+    const ring = debugRing();
+    const pass = new UndergroundCavesPass();
+    const g = globalThis as Record<string, unknown>;
+    const prevStage = g.GPUShaderStage;
+    const prevUsage = g.GPUBufferUsage;
+    g.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
+    g.GPUBufferUsage = { UNIFORM: 0x40, COPY_DST: 0x08 };
+    try {
+      // 1. Throwing createPipelineLayout destroys paramsBuffer even when buffer.destroy() also throws.
+      let destroyCalls = 0;
+      const layoutFailDevice = {
+        createShaderModule: () => ({}) as GPUShaderModule,
+        createBindGroupLayout: () => ({}) as GPUBindGroupLayout,
+        createPipelineLayout() {
+          throw new Error('simulated pipelineLayout error');
+        },
+        createBuffer() {
+          return {
+            destroy() {
+              destroyCalls++;
+              throw new Error('simulated destroy throw');
+            },
+          } as unknown as GPUBuffer;
+        },
+        createRenderPipeline: () => ({}) as GPURenderPipeline,
+        queue: { writeBuffer() {} },
+      } as unknown as GPUDevice;
+      await expect(pass.init(layoutFailDevice, ring)).rejects.toThrow(
+        /simulated pipelineLayout error/,
+      );
+      expect(destroyCalls).toBe(1);
+
+      // 2. Zero/NaN targets.internalWidth/Height fall back to ctx.width/ctx.height, and extreme ts0 wraps finitely.
+      const written: Float32Array[] = [];
+      let destroyThrows = 0;
+      const okDevice = {
+        createShaderModule: () => ({}) as GPUShaderModule,
+        createBindGroupLayout: () => ({}) as GPUBindGroupLayout,
+        createPipelineLayout: () => ({}) as GPUPipelineLayout,
+        createBuffer() {
+          return {
+            destroy() {
+              destroyThrows++;
+              throw new Error('device lost during destroy');
+            },
+          } as unknown as GPUBuffer;
+        },
+        createRenderPipeline: () => ({}) as GPURenderPipeline,
+        createBindGroup: () => ({}) as GPUBindGroup,
+        queue: {
+          writeBuffer(_buf: GPUBuffer, _offset: number, data: ArrayBufferView) {
+            written.push(new Float32Array(data.buffer, data.byteOffset, data.byteLength / 4));
+          },
+        },
+      } as unknown as GPUDevice;
+
+      await pass.init(okDevice, ring);
+      pass.setDebugOverride({ depthBelowM: 30, enclosure: 0.9 });
+      const sharedCalls: string[] = [];
+      const sharedPass = {
+        setViewport(x: number, y: number, w: number, h: number) {
+          sharedCalls.push(`viewport:${x},${y},${w},${h}`);
+        },
+        setScissorRect(x: number, y: number, w: number, h: number) {
+          sharedCalls.push(`scissor:${x},${y},${w},${h}`);
+        },
+        setPipeline() {},
+        setBindGroup() {},
+        draw() {},
+        end() {},
+      } as unknown as GPURenderPassEncoder;
+
+      pass.encode({
+        device: okDevice,
+        frameUniforms: {} as GPUBuffer,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        ring,
+        origin: { absS: 0, u: 0, h: -30 },
+        quality: 'high',
+        width: 1440,
+        height: 900,
+        timeS: 12,
+        view: { ts0: 1e308, s: 12, u: 0, h: -30, yaw: 0, pitch: 0 },
+        encoder: {} as GPUCommandEncoder,
+        targets: {
+          internalWidth: 0,
+          internalHeight: Number.NaN,
+          outputWidth: 1440,
+          outputHeight: 900,
+        },
+        sharedColorPass: { encoder: sharedPass, hasDepth: false },
+      } as unknown as HifiFrameContext);
+      expect(sharedCalls).toEqual(['viewport:0,0,1440,900', 'scissor:0,0,1440,900']);
+      expect(written.length).toBe(1);
+      const uBuf = written[0];
+      expect(uBuf).toBeDefined();
+      expect(Number.isFinite(uBuf?.[0])).toBe(true);
+      expect(uBuf?.[0]).toBeGreaterThanOrEqual(0);
+      expect(uBuf?.[0]).toBeLessThan(1);
+
+      // 3. Throwing rp.end() still clears #colorAttachment.view.
+      let endThrowDesc: GPURenderPassDescriptor | undefined;
+      expect(() =>
+        pass.encode({
+          device: okDevice,
+          frameUniforms: {} as GPUBuffer,
+          colorView: { tag: 'end-throw' } as unknown as GPUTextureView,
+          depthView: {} as GPUTextureView,
+          ring,
+          origin: { absS: 0, u: 0, h: -30 },
+          quality: 'high',
+          width: 1280,
+          height: 720,
+          timeS: 12,
+          view: { ts0: 0, s: 0, u: 0, h: -30, yaw: 0, pitch: 0 },
+          encoder: {
+            beginRenderPass(desc: GPURenderPassDescriptor) {
+              endThrowDesc = desc;
+              return {
+                setPipeline() {},
+                setBindGroup() {},
+                draw() {},
+                end() {
+                  throw new Error('simulated rp.end throw');
+                },
+              };
+            },
+          } as unknown as GPUCommandEncoder,
+        } as unknown as FrameContext),
+      ).toThrow(/simulated rp.end throw/);
+      expect(Array.from(endThrowDesc?.colorAttachments ?? [])[0]?.view).toBeUndefined();
+
+      // 4. destroy() isolates throwing buffer.destroy() and remains idempotent.
+      expect(() => pass.destroy()).not.toThrow();
+      expect(destroyThrows).toBe(1);
+      expect(() => pass.destroy()).not.toThrow();
     } finally {
       g.GPUShaderStage = prevStage;
       g.GPUBufferUsage = prevUsage;

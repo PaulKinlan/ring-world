@@ -60,7 +60,7 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   out.color = vec3<f32>(0.0);
   out.shape = 0.0;
 
-  let seedSalt = u32(cave.box.z * 65535.0) * 1301u;
+  let seedSalt = u32(clamp(cave.box.z, 0.0, 1.0) * 65535.0) * 1301u;
   let baseId = iid * 7u + seedSalt + 29u;
 
   // Deterministic partition: 0..48% fungal spores, 48..84% mineral crystal seams, 84..100% deep embers.
@@ -149,7 +149,7 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
 
   let corner = caveQuadCorner(vid);
   // Smooth WCAG-safe breathing wave strictly <= maxPulseHz (0.45 Hz << 3 Hz).
-  let freq = (0.10 + 0.30 * h3) * min(cave.box.w / 0.45, 1.0);
+  let freq = (0.10 + 0.30 * h3) * clamp(cave.box.w / 0.45, 0.0, 1.0);
   let wave = sin(t * freq * CAVE_TWO_PI + h4 * CAVE_TWO_PI);
   let w2 = wave * wave;
 
