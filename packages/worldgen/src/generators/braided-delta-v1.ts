@@ -30,6 +30,7 @@ import {
 } from '../context/ring-context.ts';
 import { overviewTexelCoords } from '../overview/overview.ts';
 import { assertTileLevel, octavesForLevel } from '../terrain/layers.ts';
+import { evalBraidedDeltaTileWasm } from './braided-delta-wasm/runtime.ts';
 import type { WorldGenerator } from './types.ts';
 
 const TWO_PI = 2 * Math.PI;
@@ -228,6 +229,26 @@ function deltaGenerateTile(ctx: RingContext, key: TileKey): TileData {
   const invC = 1 / c;
   const uplandAmp = deltaUplandAmpM(ctx);
   const braidCount = braidWaveCountS(ctx);
+
+  const wasmTile = evalBraidedDeltaTileWasm(
+    ctx,
+    step,
+    wrappedTs,
+    tu,
+    safeOct,
+    uplandAmp,
+    braidCount,
+  );
+  if (wasmTile !== null) {
+    return {
+      key,
+      ringKey: ctx.ringKey,
+      heights: wasmTile.heights,
+      material: wasmTile.material,
+      minH: wasmTile.minH,
+      maxH: wasmTile.maxH,
+    };
+  }
 
   const localOct =
     safeOct === TERRAIN_OCTAVES
