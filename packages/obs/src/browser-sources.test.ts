@@ -1,6 +1,6 @@
 import type { ObsRecord } from '@arcward/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { observePerformance } from './browser-sources.ts';
+import { observeMemory, observePerformance } from './browser-sources.ts';
 import { attachLocal, flushObs, initObs, stopObs } from './recorder.ts';
 
 type PerfCallback = (list: { getEntries(): PerformanceEntry[] }) => void;
@@ -98,5 +98,54 @@ describe('observePerformance loaf events', () => {
     stop?.();
     // Both non-throwing observers ('longtask' and 'resource') must be registered and disconnected cleanly.
     expect(disconnected).toBe(2);
+  });
+
+  it('observeMemory isolates sync throws and ignores late promises resolving after stop() (#1659)', async () => {
+    vi.useFakeTimers();
+    const savedIso = globalThis.crossOriginIsolated;
+    const perf = performance as Performance & {
+      measureUserAgentSpecificMemory?: () => Promise<{ bytes: number }>;
+    };
+    const savedMeasure = perf.measureUserAgentSpecificMemory;
+    try {
+      Object.defineProperty(globalThis, 'crossOriginIsolated', {
+        configurable: true,
+        value: true,
+      });
+
+      initObs({ thread: 'main', dev: false });
+      const got: ObsRecord[] = [];
+      attachLocal((rs) => got.push(...rs));
+
+      // 1. Synchronous throw inside setInterval does not escape.
+      perf.measureUserAgentSpecificMemory = () => {
+        throw new DOMException('blocked', 'SecurityError');
+      };
+      const stop1 = observeMemory();
+      expect(() => vi.advanceTimersByTime(60_000)).not.toThrow();
+      stop1();
+
+      // 2. Promise resolving after stop() does not record a stale gauge.
+      let resolveMem!: (v: { bytes: number }) => void;
+      perf.measureUserAgentSpecificMemory = () =>
+        new Promise<{ bytes: number }>((res) => {
+          resolveMem = res;
+        });
+      const stop2 = observeMemory();
+      vi.advanceTimersByTime(60_000);
+      stop2();
+      resolveMem({ bytes: 99_999 });
+      await Promise.resolve();
+      flushObs();
+      expect(got.some((r) => r.k === 'count' && r.n === 'mem.ua.bytes')).toBe(false);
+    } finally {
+      Object.defineProperty(globalThis, 'crossOriginIsolated', {
+        configurable: true,
+        value: savedIso,
+      });
+      if (savedMeasure === undefined) delete perf.measureUserAgentSpecificMemory;
+      else perf.measureUserAgentSpecificMemory = savedMeasure;
+      vi.useRealTimers();
+    }
   });
 });

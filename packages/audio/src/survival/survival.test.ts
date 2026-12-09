@@ -1,0 +1,156 @@
+import { measureBudget } from '@arcward/perfkit';
+import { describe, expect, it, vi } from 'vitest';
+import { startSurvivalAudio } from './start.ts';
+import {
+  BUDGET_SURVIVAL_AUDIO_BLOCK_MS,
+  emptySurvivalAudioParams,
+  formatSurvivalCue,
+  mergeSurvivalAudioParams,
+  sanitizeSurvivalAudioParams,
+} from './types.ts';
+import { SurvivalVoice } from './voice.ts';
+
+function peakAbs(buf: Float32Array): number {
+  let max = 0;
+  for (let i = 0; i < buf.length; i++) {
+    const a = Math.abs(buf[i] ?? 0);
+    if (a > max) max = a;
+  }
+  return max;
+}
+
+describe('@arcward/audio survival voice & handle', () => {
+  it('sanitizes/clamps parameters and formats WCAG directional cues cleanly', () => {
+    const p = sanitizeSurvivalAudioParams({
+      airDensity: Number.NaN,
+      pressurized: true,
+      shelterEnclosure: 2.5,
+      warmth: -0.4,
+      exertion: 1.5,
+      oxygen: 0.3,
+      mono: true,
+    });
+    expect(p.airDensity).toBe(1.2);
+    expect(p.pressurized).toBe(true);
+    expect(p.shelterEnclosure).toBe(1);
+    expect(p.warmth).toBe(0);
+    expect(p.exertion).toBe(1);
+    expect(p.oxygen).toBe(0.3);
+    expect(p.mono).toBe(true);
+
+    mergeSurvivalAudioParams(p, { airDensity: 0, warmth: 0.9 });
+    expect(p.airDensity).toBe(0);
+    expect(p.warmth).toBe(0.9);
+
+    expect(formatSurvivalCue('visor-seal', 0).text).toBe('Visor sealed');
+    expect(formatSurvivalCue('hypothermia-chime', -0.8).text).toBe('Low temperature alert (left)');
+    expect(formatSurvivalCue('pressurize', 0.7).direction).toBe('right');
+  });
+
+  it('enforces exact 0 unpressurized vacuum silence, preserves internal suit cues in vacuum, and collapses mono', () => {
+    const voice = new SurvivalVoice(48_000, 1234);
+    const L = new Float32Array(128);
+    const R = new Float32Array(128);
+    const vacParams = {
+      ...emptySurvivalAudioParams(),
+      airDensity: 0,
+      pressurized: false,
+      shelterEnclosure: 0.9,
+      exertion: 0,
+    };
+
+    // Unpressurized vacuum external trigger must drain silently (exact 0).
+    voice.trigger('depressurize', 0.6, 1);
+    voice.render(L, R, 128, vacParams);
+    expect(peakAbs(L)).toBe(0);
+    expect(peakAbs(R)).toBe(0);
+
+    // Pressurized suit in vacuum keeps bone-conducted visor cues & breathing audible while dropping external cues.
+    const suitParams = { ...vacParams, pressurized: true, exertion: 0.85 };
+    voice.trigger('visor-seal', 0, 1);
+    voice.render(L, R, 128, suitParams);
+    expect(peakAbs(L)).toBeGreaterThan(0.01);
+    expect(peakAbs(R)).toBeGreaterThan(0.01);
+
+    // Mono collapses L === R identically.
+    const monoVoice = new SurvivalVoice(48_000, 5678);
+    monoVoice.trigger('shelter-warmth', -0.9, 1, true);
+    monoVoice.render(L, R, 128, {
+      ...emptySurvivalAudioParams(),
+      airDensity: 1.2,
+      mono: true,
+    });
+    expect(peakAbs(L)).toBeGreaterThan(0.01);
+    for (let i = 0; i < 128; i++) {
+      expect(L[i]).toBe(R[i]);
+    }
+
+    // Overflow frame count clamps cleanly without throwing.
+    monoVoice.render(L, R, 9999, emptySurvivalAudioParams());
+  });
+
+  it('stays dormant with 0 nodes when active=false and preserves targetVolume across setActive toggles', () => {
+    const addModule = vi.fn(async () => {});
+    const createGain = vi.fn(() => ({
+      gain: { value: 1, setTargetAtTime: vi.fn() },
+      connect: vi.fn(),
+      disconnect: vi.fn(),
+    }));
+    const ctx = {
+      sampleRate: 48_000,
+      currentTime: 0,
+      destination: {},
+      createGain,
+      audioWorklet: { addModule },
+    } as unknown as BaseAudioContext;
+
+    const handle = startSurvivalAudio(ctx, { active: false, volume: 0.72 });
+    expect(handle.active).toBe(false);
+    expect(handle.output).toBeNull();
+    expect(createGain).not.toHaveBeenCalled();
+    expect(addModule).not.toHaveBeenCalled();
+
+    // Activate -> builds GainNode at configured volume 0.72 -> mute -> restore keeps 0.72!
+    handle.setActive(true);
+    expect(handle.active).toBe(true);
+    expect(handle.output).not.toBeNull();
+    expect(handle.output?.gain.value).toBeCloseTo(0.72, 5);
+    handle.setActive(false);
+    expect(handle.output?.gain.value).toBe(0);
+    handle.setActive(true);
+    expect(handle.output?.gain.value).toBeCloseTo(0.72, 5);
+    handle.stop();
+  });
+
+  it('meets Rule-9 SurvivalVoice.render() 128-frame DSP budget via measureBudget', async () => {
+    const voice = new SurvivalVoice(48_000, 999);
+    const L = new Float32Array(128);
+    const R = new Float32Array(128);
+    const params = {
+      ...emptySurvivalAudioParams(),
+      airDensity: 1.2,
+      pressurized: true,
+      shelterEnclosure: 0.8,
+      exertion: 0.75,
+      warmth: 0.25,
+    };
+    voice.trigger('pressurize', 0.2, 0.9);
+    voice.trigger('hypothermia-chime', -0.4, 0.8);
+
+    const N = 200;
+    const stats = await measureBudget(
+      () => {
+        for (let i = 0; i < N; i++) {
+          voice.render(L, R, 128, params);
+        }
+      },
+      { rounds: 10, warmups: 2 },
+    );
+    const perBlockNormMs = stats.normalisedMs / N;
+    console.info(
+      `[audio-survival] block(128): norm=${perBlockNormMs.toFixed(4)} ms/block (factor ${stats.runnerFactor.toFixed(2)}, real budget ${BUDGET_SURVIVAL_AUDIO_BLOCK_MS} ms)`,
+    );
+    // Real budget: <= 0.25 ms; 10x CI ceiling per Rule 9.
+    expect(perBlockNormMs).toBeLessThan(BUDGET_SURVIVAL_AUDIO_BLOCK_MS * 10);
+  });
+});

@@ -1,23 +1,51 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { findWorkbenches, workbenchIndex, workbenchTarget } from './workbenches.ts';
+import { findWorkbenches, workbenches, workbenchIndex, workbenchTarget } from './workbenches.ts';
 
 const repo = mkdtempSync(join(tmpdir(), 'arcward-wb-'));
 afterAll(() => rmSync(repo, { recursive: true, force: true }));
 
+type MiddlewareFn = (
+  req: { url?: string },
+  res: { statusCode: number; setHeader: (k: string, v: string) => void; end: () => void },
+  next: () => void,
+) => void;
+
+function extractMiddleware(targetRepo: string, cacheDir: string): MiddlewareFn {
+  let mw: MiddlewareFn | undefined;
+  const plugin = workbenches(targetRepo, cacheDir);
+  const configure = plugin.configureServer as (srv: {
+    middlewares: { use: (fn: MiddlewareFn) => void };
+  }) => void;
+  configure({
+    middlewares: {
+      use(fn) {
+        mw = fn;
+      },
+    },
+  });
+  if (!mw) throw new Error('middleware not registered');
+  return mw;
+}
+
 describe('workbench discovery', () => {
   mkdirSync(join(repo, 'packages/noise/workbench'), { recursive: true });
+  mkdirSync(join(repo, 'packages/render/workbench'), { recursive: true });
   mkdirSync(join(repo, 'packages/core/src'), { recursive: true });
   writeFileSync(join(repo, 'packages/noise/workbench/fbm.html'), '');
   writeFileSync(join(repo, 'packages/noise/workbench/fbm.ts'), '');
   writeFileSync(join(repo, 'packages/noise/workbench/a.html'), '');
+  writeFileSync(join(repo, 'packages/render/workbench/index.html'), '<title>Render Hub</title>');
+  writeFileSync(join(repo, 'packages/render/workbench/sky.html'), '');
 
   it('finds packages/*/workbench/*.html with no list to edit', () => {
     expect(findWorkbenches(repo)).toEqual([
       { pkg: 'noise', file: 'a.html' },
       { pkg: 'noise', file: 'fbm.html' },
+      { pkg: 'render', file: 'index.html' },
+      { pkg: 'render', file: 'sky.html' },
     ]);
   });
 
@@ -30,10 +58,77 @@ describe('workbench discovery', () => {
     expect(workbenchTarget(repo, '/src/main.ts')).toBeUndefined();
   });
 
-  it('lists them, or says how to add one', () => {
+  it('renders dark-mode grouped gallery with package hubs or empty-state guidance', () => {
     const html = workbenchIndex(findWorkbenches(repo));
+    expect(html).toContain('color-scheme: dark');
     expect(html).toContain('href="/wb/noise/fbm.html"');
-    expect(workbenchIndex([], 'sky')).toContain('No workbench in packages/sky/workbench/');
+    expect(html).toContain('href="/wb/render/"');
+    expect(html).toContain('Open render hub');
+    expect(workbenchIndex([], 'sky')).toContain(
+      'No workbench in <code>packages/sky/workbench/</code>',
+    );
+  });
+
+  it('redirects /wb and /wb/<pkg> to trailing slash and serves custom packages/<pkg>/workbench/index.html (#1743)', () => {
+    const cacheDir = mkdtempSync(join(tmpdir(), 'arcward-wb-cache-'));
+    try {
+      const mw = extractMiddleware(repo, cacheDir);
+
+      // 1. Bare /wb and /wb/<pkg> redirect to trailing slash while preserving query strings.
+      for (const [inUrl, expectedLoc] of [
+        ['/wb', '/wb/'],
+        ['/wb?q=1', '/wb/?q=1'],
+        ['/wb/render', '/wb/render/'],
+        ['/wb/render?flags=hifi', '/wb/render/?flags=hifi'],
+        ['/wb/noise', '/wb/noise/'],
+      ] as const) {
+        const headers: Record<string, string> = {};
+        let ended = false;
+        let nextCalled = false;
+        const req = { url: inUrl };
+        const res = {
+          statusCode: 200,
+          setHeader: (k: string, v: string) => {
+            headers[k] = v;
+          },
+          end: () => {
+            ended = true;
+          },
+        };
+        mw(req, res, () => {
+          nextCalled = true;
+        });
+        expect(res.statusCode).toBe(302);
+        expect(headers.Location).toBe(expectedLoc);
+        expect(ended).toBe(true);
+        expect(nextCalled).toBe(false);
+      }
+
+      // 2. /wb/render/ serves packages/render/workbench/index.html instead of bullet fallback.
+      const customReq = { url: '/wb/render/?mode=ssr' };
+      let customNext = false;
+      mw(customReq, { statusCode: 200, setHeader: () => {}, end: () => {} }, () => {
+        customNext = true;
+      });
+      expect(customNext).toBe(true);
+      expect(customReq.url).toBe(
+        `/@fs${join(repo, 'packages/render/workbench/index.html')}?mode=ssr`,
+      );
+
+      // 3. /wb/noise/ (no custom index.html) generates fallback gallery page cleanly.
+      const fallbackReq = { url: '/wb/noise/' };
+      let fallbackNext = false;
+      mw(fallbackReq, { statusCode: 200, setHeader: () => {}, end: () => {} }, () => {
+        fallbackNext = true;
+      });
+      expect(fallbackNext).toBe(true);
+      expect(fallbackReq.url).toBe(`/@fs${join(cacheDir, 'noise.html')}`);
+      expect(readFileSync(join(cacheDir, 'noise.html'), 'utf8')).toContain(
+        'href="/wb/noise/fbm.html"',
+      );
+    } finally {
+      rmSync(cacheDir, { recursive: true, force: true });
+    }
   });
 
   it('blocks URL-encoded, double-encoded, backslash, and NUL traversal in workbenchTarget and tolerates non-dir workbenches (#727)', () => {

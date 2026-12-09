@@ -1,6 +1,6 @@
 // Auto-discovered Wave M6-A sim system (`order: 240`).
 // Completely inert (0.000 ms, 0 heap allocs) unless `?flags=system-space` is active.
-import { INPUT_BUTTONS } from '@arcward/core';
+import { INPUT_BUTTONS, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { System, World } from '../core/types.ts';
 import { setMode, teleport } from '../core/world.ts';
@@ -19,6 +19,7 @@ import {
   SYSTEM_SPACE_LAUNCH_ENGAGE_RANGE_M,
   SYSTEM_SPACE_TRAJECTORY_SAMPLES,
 } from './types.ts';
+import { getSystemSpaceWasmKernel, syncSystemSpaceRingAndPorts } from './wasm/index.ts';
 
 function updateLaunchSequence(rt: SystemSpaceRuntime, world: World, dtS: number): void {
   const ring = world.ring;
@@ -319,6 +320,183 @@ function updateGuidanceAndTrajectory(rt: SystemSpaceRuntime, world: World): void
   }
 }
 
+function copyFrameFromWasm(f: Float64Array, rt: SystemSpaceRuntime, ring: RingSpec): void {
+  const frame = rt.frame;
+  frame.center.x = f[64] as number;
+  frame.center.y = f[65] as number;
+  frame.center.z = f[66] as number;
+  frame.centerVel.x = f[67] as number;
+  frame.centerVel.y = f[68] as number;
+  frame.centerVel.z = f[69] as number;
+  frame.ex.x = 1;
+  frame.ex.y = 0;
+  frame.ex.z = 0;
+  frame.axisDir.x = 0;
+  frame.axisDir.y = f[70] as number;
+  frame.axisDir.z = f[71] as number;
+  frame.ez.x = 0;
+  frame.ez.y = f[72] as number;
+  frame.ez.z = f[73] as number;
+  frame.ringPhaseRad = f[74] as number;
+  frame.starOrbitDistanceM = f[75] as number;
+  frame.starRadiusM = f[76] as number;
+
+  const snap = rt.snapshot;
+  snap.active = true;
+  snap.starRadiusM = frame.starRadiusM;
+  snap.starOrbitDistanceM = frame.starOrbitDistanceM;
+  snap.ringCenterStarPos.x = frame.center.x;
+  snap.ringCenterStarPos.y = frame.center.y;
+  snap.ringCenterStarPos.z = frame.center.z;
+  snap.ringAxisDir.x = 0;
+  snap.ringAxisDir.y = frame.axisDir.y;
+  snap.ringAxisDir.z = frame.axisDir.z;
+  snap.ringPhaseRad = frame.ringPhaseRad;
+  if (ring.light.kind === 'squares') {
+    const p = ring.light.plates;
+    rt.shadowPlatesBuf.count = p.count;
+    rt.shadowPlatesBuf.plateRadiusM = p.plateRadiusM;
+    rt.shadowPlatesBuf.angularLength = p.angularLength;
+    rt.shadowPlatesBuf.phaseRad = f[77] as number;
+    snap.shadowPlates = rt.shadowPlatesBuf;
+  } else {
+    snap.shadowPlates = null;
+  }
+}
+
+function tickWithWasm(
+  kernel: NonNullable<ReturnType<typeof getSystemSpaceWasmKernel>>,
+  rt: SystemSpaceRuntime,
+  world: World,
+  safeDt: number,
+): void {
+  const ring = world.ring;
+  if (!ring) return;
+  const ports = rimPortsForRing(ring);
+  const snap = rt.snapshot;
+
+  if (rt.lastRing !== ring) {
+    syncRingMetadata(rt, ring, world.clock.timeS, world);
+  }
+  syncSystemSpaceRingAndPorts(kernel, ring, ports, world.clock.timeS);
+
+  const isOrbital = rt.phase === 'orbital' ? 1 : 0;
+  const f = kernel.memF64;
+  if (rt.phase === 'launching' || rt.phase === 'returning') {
+    kernel.updateFrame();
+    copyFrameFromWasm(f, rt, ring);
+    if (rt.phase === 'launching') {
+      updateLaunchSequence(rt, world, safeDt);
+    } else {
+      updateReturnSequence(rt, world, safeDt);
+    }
+  } else if (isOrbital) {
+    rt.phaseElapsedS += safeDt;
+    snap.phaseElapsedS = rt.phaseElapsedS;
+  }
+
+  const activePortIdx = rt.activePortId ? (findRimPort(ring, rt.activePortId)?.index ?? -1) : -1;
+  const vp = world.view.pos;
+  f[13] = safeDt;
+  f[14] = ports.length;
+  f[15] = rt.phase === 'on-ring' ? 1 : 0;
+  f[16] = activePortIdx;
+  f[17] = vp.ts0;
+  f[18] = vp.s;
+  f[19] = vp.u;
+  f[20] = vp.h;
+  f[21] = snap.shipStarPos.x;
+  f[22] = snap.shipStarPos.y;
+  f[23] = snap.shipStarPos.z;
+  f[24] = snap.shipStarVel.x;
+  f[25] = snap.shipStarVel.y;
+  f[26] = snap.shipStarVel.z;
+
+  if (isOrbital) {
+    const cur = world.input.cur;
+    const c = rt.orbitalControls;
+    const fwd = rt.controlsDirty ? c.forward : Number.isFinite(cur.moveY) ? cur.moveY : 0;
+    const strafe = rt.controlsDirty ? c.strafe : Number.isFinite(cur.moveX) ? cur.moveX : 0;
+    const up = rt.controlsDirty
+      ? c.up
+      : ((cur.buttons & INPUT_BUTTONS.jump) !== 0 ? 1 : 0) -
+        ((cur.buttons & INPUT_BUTTONS.crouch) !== 0 ? 1 : 0);
+    const boost = rt.controlsDirty ? c.boost : (cur.buttons & INPUT_BUTTONS.run) !== 0;
+    f[27] = fwd;
+    f[28] = strafe;
+    f[29] = up;
+    f[30] = Math.max(ring.spinMps * 0.25, ring.radiusM * 0.04) * (boost ? 4 : 1);
+    f[31] = c.brake ? Math.exp(-3.5 * safeDt) : 1;
+    f[32] = c.matchRingSpin ? 1 - Math.exp(-4.0 * safeDt) : 0;
+  }
+
+  kernel.stepTickGuidance(isOrbital);
+  copyFrameFromWasm(f, rt, ring);
+
+  snap.shipStarPos.x = f[224] as number;
+  snap.shipStarPos.y = f[225] as number;
+  snap.shipStarPos.z = f[226] as number;
+  snap.shipStarVel.x = f[227] as number;
+  snap.shipStarVel.y = f[228] as number;
+  snap.shipStarVel.z = f[229] as number;
+  if (rt.phase === 'on-ring') {
+    snap.shipLookYawRad = world.view.yaw;
+    snap.shipLookPitchRad = world.view.pitch;
+  }
+
+  const nearestIdx = f[230] as number;
+  const np = nearestIdx >= 0 ? (ports[nearestIdx] ?? null) : null;
+  snap.nearestPortId = np ? np.id : null;
+  snap.nearestPortName = np ? np.name : null;
+  snap.nearestPortDistM = f[231] as number;
+  snap.nearestPortHasGate = np ? np.hasBuildersGate : false;
+  snap.canLaunchFromPort =
+    rt.phase === 'on-ring' &&
+    np !== null &&
+    snap.nearestPortDistM <= SYSTEM_SPACE_LAUNCH_ENGAGE_RANGE_M;
+  snap.altitudeAboveFloorM = f[232] as number;
+  snap.distanceFromRingAxisM = f[233] as number;
+  snap.shipSpeedMps = f[234] as number;
+
+  const guideIdx = f[235] as number;
+  const guidePort = guideIdx >= 0 ? (ports[guideIdx] ?? null) : null;
+  const g = snap.guidance;
+  if (guidePort) {
+    g.targetPortId = guidePort.id;
+    (g.targetPortStarPos as { x: number; y: number; z: number }).x = f[236] as number;
+    (g.targetPortStarPos as { x: number; y: number; z: number }).y = f[237] as number;
+    (g.targetPortStarPos as { x: number; y: number; z: number }).z = f[238] as number;
+    (g.targetPortStarVel as { x: number; y: number; z: number }).x = f[239] as number;
+    (g.targetPortStarVel as { x: number; y: number; z: number }).y = f[240] as number;
+    (g.targetPortStarVel as { x: number; y: number; z: number }).z = f[241] as number;
+    g.distanceM = f[242] as number;
+    g.relativeSpeedMps = f[243] as number;
+    g.spinMatched = (f[244] as number) !== 0;
+    g.alignedForEntry = (f[245] as number) !== 0;
+    g.etaS = f[246] as number;
+  } else {
+    g.targetPortId = null;
+    g.distanceM = Number.POSITIVE_INFINITY;
+    g.relativeSpeedMps = 0;
+    g.spinMatched = false;
+    g.alignedForEntry = false;
+    g.etaS = Number.POSITIVE_INFINITY;
+  }
+
+  const trajCount = (f[251] as number) | 0;
+  snap.trajectoryCount = trajCount;
+  if (trajCount > 0) {
+    for (let i = 0; i < trajCount; i++) {
+      const pt = snap.trajectoryPreview[i];
+      if (!pt) continue;
+      const base = 256 + i * 3;
+      pt.x = f[base] as number;
+      pt.y = f[base + 1] as number;
+      pt.z = f[base + 2] as number;
+    }
+  }
+}
+
 /**
  * Rim-wall launch ports, spin-velocity departure, Float64 star-centered orbital space,
  * and assisted return entry system (`order: 240`).
@@ -342,8 +520,15 @@ export const system: System = {
     }
 
     const rt = getOrCreateSystemSpaceRuntime(world);
-    syncRingMetadata(rt, world.ring, world.clock.timeS, world);
     const safeDt = Number.isFinite(dtS) && dtS > 0 ? dtS : 0;
+    const kernel = getSystemSpaceWasmKernel();
+    if (kernel && rimPortsForRing(world.ring).length <= 16) {
+      tickWithWasm(kernel, rt, world, safeDt);
+      rt.hasTicked = true;
+      return;
+    }
+
+    syncRingMetadata(rt, world.ring, world.clock.timeS, world);
 
     if (rt.phase === 'launching') {
       updateLaunchSequence(rt, world, safeDt);

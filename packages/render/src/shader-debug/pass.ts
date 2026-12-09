@@ -189,7 +189,7 @@ export class ShaderDebugPass implements RenderPass {
     });
     const module = device.createShaderModule({ label: 'shader-debug', code: SHADER_DEBUG_WGSL });
     // No depthStencil attachment so we can sample ctx.depthView as texture_depth_2d safely.
-    const pipeline = await device.createRenderPipelineAsync({
+    const pipelineDesc: GPURenderPipelineDescriptor = {
       label: 'shader-debug',
       layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
       vertex: { module, entryPoint: 'vs' },
@@ -199,7 +199,11 @@ export class ShaderDebugPass implements RenderPass {
         targets: [{ format: SCENE_COLOR_FORMAT }],
       },
       primitive: { topology: 'triangle-list' },
-    });
+    };
+    const pipeline =
+      typeof device.createRenderPipelineAsync === 'function'
+        ? await device.createRenderPipelineAsync(pipelineDesc)
+        : device.createRenderPipeline(pipelineDesc);
     if (this.#destroyed || token !== this.#initToken) return;
 
     let paramsBuffer: GPUBuffer;
@@ -256,14 +260,15 @@ export class ShaderDebugPass implements RenderPass {
       this.#boundDepthView = ctx.depthView;
     }
 
-    this.#color.view = ctx.colorView;
-    const pass = ctx.encoder.beginRenderPass(this.#passDesc);
+    let pass: GPURenderPassEncoder | null = null;
     try {
+      this.#color.view = ctx.colorView;
+      pass = ctx.encoder.beginRenderPass(this.#passDesc);
       pass.setPipeline(pipeline);
       pass.setBindGroup(0, this.#bindGroup);
       pass.draw(3);
     } finally {
-      pass.end();
+      pass?.end();
       this.#color.view = undefined as unknown as GPUTextureView;
     }
     if (this.#probe.hasPending) {

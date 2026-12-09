@@ -147,15 +147,33 @@ function mixSeed(seed: number, salt: number): number {
   return (h ^ (h >>> 13)) >>> 0 || 1;
 }
 
+function resetFaunaRuntime(rt: FaunaRuntime): void {
+  rt.lastRing = null;
+  rt.ctx = null;
+  rt.catalog = null;
+  rt.defaultGround = null;
+  rt.creatures.count = 0;
+  rt.herds.count = 0;
+  rt.scatterCount = 0;
+  rt.loadedSeasonBucket = -1;
+  rt.hasLoadedCells = false;
+  rt.hasLastPlayerPos = false;
+  rt.hasLightSample = false;
+  resetSteeringGroundCache(rt.groundCache);
+}
+
 function seasonPhaseAt(ring: RingSpec, timeS: number): number {
   const safeT = Number.isFinite(timeS) ? timeS : 0;
-  const periodS =
-    ring.light.kind === 'orbital'
-      ? Math.max(86_400, ring.light.orbit.dayLengthS * 12)
-      : ring.light.kind === 'squares'
-        ? Math.max(86_400, ring.light.plates.periodS * 8)
-        : 604_800;
-  return floorMod(safeT / periodS, 1);
+  let periodS = 604_800;
+  if (ring.light.kind === 'orbital') {
+    const raw = ring.light.orbit.dayLengthS * 12;
+    periodS = Number.isFinite(raw) && raw > 86_400 ? raw : 86_400;
+  } else if (ring.light.kind === 'squares') {
+    const raw = ring.light.plates.periodS * 8;
+    periodS = Number.isFinite(raw) && raw > 86_400 ? raw : 86_400;
+  }
+  const phase = floorMod(safeT / periodS, 1);
+  return Number.isFinite(phase) ? phase : 0;
 }
 
 function reloadLocalHerds(
@@ -398,6 +416,7 @@ export function triggerFaunaScatter(
   if (!rt?.catalog || rt.lastRing !== world.ring) return 0;
 
   const C = world.ring.circumferenceM;
+  if (!Number.isFinite(C) || C <= 0) return 0;
   const rSq = radiusM * radiusM;
   let startled = 0;
   for (let hIdx = 0; hIdx < rt.herds.count; hIdx++) {
@@ -406,7 +425,7 @@ export function triggerFaunaScatter(
     tmpAnchorPos.u = rt.herds.anchorU[hIdx] as number;
     const ds = deltaPosS(originPos, tmpAnchorPos, C);
     const du = tmpAnchorPos.u - originPos.u;
-    if (ds * ds + du * du <= rSq) {
+    if (Number.isFinite(ds) && Number.isFinite(du) && ds * ds + du * du <= rSq) {
       rt.herds.fleeTimerS[hIdx] = 6.0;
       startled++;
     }
@@ -429,22 +448,18 @@ function exportCatalogSummary(catalog: FaunaCatalog): { speciesCount: number } {
  * Completely inert (`O(1)`, zero allocations) when `?flags=fauna` is absent or `world.ring` is null.
  */
 export function stepFauna(world: World, dtS: number): void {
-  if (!world.flags.has(SIM_FAUNA_FLAG)) return;
+  if (!world.flags.has(SIM_FAUNA_FLAG)) {
+    const existing = runtimes.get(world);
+    if (existing && (existing.lastRing !== null || existing.catalog !== null)) {
+      resetFaunaRuntime(existing);
+    }
+    return;
+  }
   const ring = world.ring;
   if (!ring) {
     const existing = runtimes.get(world);
-    if (existing) {
-      existing.lastRing = null;
-      existing.ctx = null;
-      existing.catalog = null;
-      existing.creatures.count = 0;
-      existing.herds.count = 0;
-      existing.scatterCount = 0;
-      existing.loadedSeasonBucket = -1;
-      existing.hasLoadedCells = false;
-      existing.hasLastPlayerPos = false;
-      existing.hasLightSample = false;
-      resetSteeringGroundCache(existing.groundCache);
+    if (existing && (existing.lastRing !== null || existing.catalog !== null)) {
+      resetFaunaRuntime(existing);
     }
     return;
   }
@@ -452,7 +467,13 @@ export function stepFauna(world: World, dtS: number): void {
 
   const C = ring.circumferenceM;
   const W = ring.widthM;
-  if (!Number.isFinite(C) || C <= 0 || !Number.isFinite(W) || W <= 0) return;
+  if (!Number.isFinite(C) || C <= 0 || !Number.isFinite(W) || W <= 0) {
+    const existing = runtimes.get(world);
+    if (existing && (existing.lastRing !== null || existing.catalog !== null)) {
+      resetFaunaRuntime(existing);
+    }
+    return;
+  }
   if (!isFiniteRingPos(world.view.pos)) return;
 
   const rt = getOrCreateRuntime(world);
@@ -496,13 +517,15 @@ export function stepFauna(world: World, dtS: number): void {
   if (rt.hasLastPlayerPos) {
     const pDs = deltaPosS(rt.lastPlayerPos, pos, C);
     const pDu = pos.u - rt.lastPlayerPos.u;
-    playerSpeed = Math.hypot(pDs, pDu) / dtS;
+    const spd = Math.hypot(pDs, pDu) / dtS;
+    playerSpeed = Number.isFinite(spd) ? spd : 0;
   }
   copyPos(pos, rt.lastPlayerPos);
   rt.hasLastPlayerPos = true;
 
   if (!rt.hasLightSample || (world.tick & 7) === 0) {
-    const absS = floorMod(pos.ts0 * TILE_BASE_M + pos.s, C);
+    const rawAbsS = pos.ts0 * TILE_BASE_M + pos.s;
+    const absS = Number.isFinite(rawAbsS) ? floorMod(rawAbsS, C) : 0;
     const tS = Number.isFinite(world.clock.timeS) ? world.clock.timeS : 0;
     lightAtInto(ring, absS, pos.u, tS, rt.lightSample, getArtificialRepairedMask(world));
     const rawDot = rt.lightSample.sunDirLocal[2];

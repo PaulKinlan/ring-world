@@ -73,6 +73,11 @@ fn vsFrame(@builtin(vertex_index) vid: u32) -> FrameVOut {
   return out;
 }
 
+fn safeNormalizeCraft(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
+  let len2 = dot(v, v);
+  return select(fallback, v * inverseSqrt(max(len2, 1e-8)), len2 > 1e-8);
+}
+
 // Projects world-space sun direction into cockpit view space (+x right, +y up, +z toward pilot)
 // using the camera basis embedded in FrameUniforms.viewProj rows 0, 1, and 3.
 fn viewSpaceSunDir() -> vec3<f32> {
@@ -84,14 +89,15 @@ fn viewSpaceSunDir() -> vec3<f32> {
   let fLen = length(fRaw);
   let sWorld = frame.sunDir.xyz;
   let sLen = length(sWorld);
+  let fallback = vec3<f32>(0.36000001, 0.77999997, 0.50999999);
   if (rLen > 1e-4 && uLen > 1e-4 && fLen > 1e-4 && sLen > 1e-4) {
     let sn = sWorld / sLen;
     let camR = rRaw / rLen;
     let camU = uRaw / uLen;
     let camF = fRaw / fLen;
-    return normalize(vec3<f32>(dot(sn, camR), dot(sn, camU), -dot(sn, camF)));
+    return safeNormalizeCraft(vec3<f32>(dot(sn, camR), dot(sn, camU), -dot(sn, camF)), fallback);
   }
-  return normalize(vec3<f32>(0.36, 0.78, 0.51));
+  return safeNormalizeCraft(fallback, vec3<f32>(0.0, 1.0, 0.0));
 }
 
 // Physically-inspired brushed anodized metal / aerospace composite shading in cockpit view space.
@@ -106,24 +112,29 @@ fn shadeCraftMetal(
   groundBounce: vec3<f32>,
   rimBoost: f32,
 ) -> vec3<f32> {
-  let n = normalize(normal);
+  let n = safeNormalizeCraft(normal, vec3<f32>(0.0, 0.0, 1.0));
   let v = vec3<f32>(0.0, 0.0, 1.0);
   let ndotv = max(dot(n, v), 0.001);
   let ndotl = max(dot(n, sunL), 0.0);
   // Subtle forward-sun wrap rim so cowls keep crisp sculptural edges even when flying toward the star.
-  let backRim = pow(clamp(1.0 - ndotv, 0.0, 1.0), 2.6) * (0.45 + 0.55 * max(-sunL.z, 0.0));
+  let omv = clamp(1.0 - ndotv, 0.0, 1.0);
+  let omv2 = omv * omv;
+  let backRim = select(0.0, pow(max(omv, 1e-6), 2.6), omv > 1e-6) *
+    (0.45 + 0.55 * max(-sunL.z, 0.0));
 
   let hv = sunL + v;
   let hLen2 = dot(hv, hv);
   let shininess = mix(96.0, 14.0, clamp(roughness, 0.05, 1.0));
   let specNorm = (shininess + 2.0) * 0.045;
   let f0 = mix(vec3<f32>(0.04), baseAlbedo * 2.4 + vec3<f32>(0.16), metallic);
-  let fresnel = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - ndotv, 4.0);
+  let fresnel = f0 + (vec3<f32>(1.0) - f0) * (omv2 * omv2);
   var spec = vec3<f32>(0.0);
   if (ndotl > 0.0 && hLen2 > 1e-8) {
-    let h = hv * inverseSqrt(hLen2);
+    let h = hv * inverseSqrt(max(hLen2, 1e-8));
     let ndoth = max(dot(n, h), 0.0);
-    spec = fresnel * pow(ndoth, shininess) * specNorm * sunKey;
+    if (ndoth > 1e-6) {
+      spec = fresnel * pow(ndoth, shininess) * specNorm * sunKey;
+    }
   }
 
   let hemi = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
@@ -269,7 +280,7 @@ fn fsFrame(in: FrameVOut) -> @location(0) vec4<f32> {
       let slopeX = sign(rx) * (0.28 * clamp(ax / 0.35, 0.0, 1.0) + isVane * 0.22);
       let slopeY = mix(0.24, 0.88, bevelBand);
       let slopeZ = mix(0.92, 0.46, bevelBand);
-      let metalN = normalize(vec3<f32>(slopeX, slopeY, slopeZ));
+      let metalN = safeNormalizeCraft(vec3<f32>(slopeX, slopeY, slopeZ), vec3<f32>(0.0, 0.0, 1.0));
 
       // Subtle contour-aligned brushed-metal sheen & structural seam lines.
       let grain = 0.982 + 0.018 * sin(ry * 480.0 + ax * 42.0);
@@ -427,9 +438,11 @@ fn fsFrame(in: FrameVOut) -> @location(0) vec4<f32> {
 
     // Continuous tapered A-pillar corner struts inside sideDist <= 0.055 (strictly within the 8% side strip).
     let yNorm = clamp(in.uv.y, 0.0, 1.0);
+    let pillarBotT = 1.0 - min(yNorm / 0.24, 1.0);
+    let pillarTopT = max((yNorm - 0.80) / 0.20, 0.0);
     let pillarInner = mix(0.036, 0.015, smoothstep(0.08, 0.96, yNorm)) +
-      0.016 * pow(1.0 - min(yNorm / 0.24, 1.0), 2.0) +
-      0.014 * pow(max((yNorm - 0.80) / 0.20, 0.0), 2.0);
+      0.016 * (pillarBotT * pillarBotT) +
+      0.014 * (pillarTopT * pillarTopT);
     let pillarMask = 1.0 - smoothstep(pillarInner - aa, pillarInner + aa, sideDist);
 
     // Unified signed distance to the cockpit window opening (>0 inside clear glass, <0 inside opaque frame).
@@ -465,7 +478,7 @@ fn fsFrame(in: FrameVOut) -> @location(0) vec4<f32> {
       let nX = sideSign * (bevel * isPillarDominant * 0.65 + isNoseDominant * clamp(ax * 0.45, 0.0, 0.22));
       let nY = bevel * (isNoseDominant * 0.78 - isHeaderDominant * 0.76) + (1.0 - bevel) * 0.12;
       let nZ = mix(0.95, 0.55, bevel);
-      let hullN = normalize(vec3<f32>(nX, nY, nZ));
+      let hullN = safeNormalizeCraft(vec3<f32>(nX, nY, nZ), vec3<f32>(0.0, 0.0, 1.0));
 
       // Dark matte-satin aerospace titanium with crisp machined panel grooves on the nose bow.
       let panelGroove =

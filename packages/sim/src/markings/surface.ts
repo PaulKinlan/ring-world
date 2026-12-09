@@ -131,6 +131,10 @@ export function sampleMarkingSurface(
   });
 
   if (
+    !Number.isFinite(ctx.spec.circumferenceM) ||
+    ctx.spec.circumferenceM <= 0 ||
+    !Number.isFinite(ctx.spec.widthM) ||
+    ctx.spec.widthM <= 0 ||
     !Number.isFinite(view.pos.ts0) ||
     !Number.isFinite(view.pos.s) ||
     !Number.isFinite(view.pos.u) ||
@@ -147,8 +151,26 @@ export function sampleMarkingSurface(
   const rayHit = digRaycastView(ctx, store, view, reachM);
   if (!rayHit.hit) return miss(false);
   if (rayHit.material === ctx.materialIds.water) return miss(true);
+  if (
+    !Number.isFinite(rayHit.distM) ||
+    rayHit.distM < 0 ||
+    !Number.isFinite(rayHit.pos.ts0) ||
+    !Number.isFinite(rayHit.pos.s) ||
+    !Number.isFinite(rayHit.pos.u) ||
+    !Number.isFinite(rayHit.pos.h)
+  ) {
+    return miss(false);
+  }
 
   const hitPos = normalisePos(rayHit.pos, ctx.spec.circumferenceM);
+  if (
+    !Number.isFinite(hitPos.ts0) ||
+    !Number.isFinite(hitPos.s) ||
+    !Number.isFinite(hitPos.u) ||
+    !Number.isFinite(hitPos.h)
+  ) {
+    return miss(false);
+  }
   const rayDir = viewDirection(view.yaw, view.pitch);
   const backFallback = normalizeVec3(-rayDir[0], -rayDir[1], -rayDir[2], [0, 0, 1]);
 

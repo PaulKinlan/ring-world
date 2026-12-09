@@ -87,8 +87,8 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   let h5 = mlHash(baseId + 5u);
 
   let t = ml.camWrap.w;
-  let boxXY = ml.box.x;
-  let boxZ = ml.box.y;
+  let boxXY = max(ml.box.x, 1e-4);
+  let boxZ = max(ml.box.y, 1e-4);
   let wind = frame.wind.xy;
   let windSpeed = length(wind);
 
@@ -135,7 +135,7 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
 
   // Frustum-cull particle center before color/rotation/quad expansion.
   let centerClip = frame.viewProj * vec4<f32>(rel, 1.0);
-  if (centerClip.w <= 0.0) {
+  if (centerClip.w <= 1e-6) {
     return out;
   }
   let invCenterW = 1.0 / centerClip.w;
@@ -149,14 +149,16 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   // exact per-pixel depth testing, including for particles straddling the viewport edge).
   if (abs(centerNdc.x) <= 1.0 && abs(centerNdc.y) <= 1.0) {
     let depthDims = vec2<i32>(textureDimensions(depthTex, 0));
-    let centerUv = vec2<f32>(centerNdc.x * 0.5 + 0.5, 0.5 - centerNdc.y * 0.5);
-    let centerPx = clamp(
-      vec2<i32>(centerUv * vec2<f32>(depthDims)),
-      vec2<i32>(0),
-      max(depthDims - vec2<i32>(1), vec2<i32>(0)),
-    );
-    if (centerNdc.z < textureLoad(depthTex, centerPx, 0)) {
-      return out;
+    if (depthDims.x > 0 && depthDims.y > 0) {
+      let centerUv = vec2<f32>(centerNdc.x * 0.5 + 0.5, 0.5 - centerNdc.y * 0.5);
+      let centerPx = clamp(
+        vec2<i32>(centerUv * vec2<f32>(depthDims)),
+        vec2<i32>(0),
+        max(depthDims - vec2<i32>(1), vec2<i32>(0)),
+      );
+      if (centerNdc.z < textureLoad(depthTex, centerPx, 0)) {
+        return out;
+      }
     }
   }
 
@@ -221,6 +223,9 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     return vec4<f32>(0.0);
   }
   let dims = vec2<i32>(textureDimensions(depthTex, 0));
+  if (dims.x <= 0 || dims.y <= 0) {
+    return vec4<f32>(0.0);
+  }
   let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), max(dims - vec2<i32>(1), vec2<i32>(0)));
   let sceneDepth = textureLoad(depthTex, px, 0);
   if (in.pos.z < sceneDepth) {

@@ -216,30 +216,36 @@ export class CraftPass implements RenderPass {
       alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
     };
 
-    const [framePipeline, trailPipeline] = await Promise.all([
-      device.createRenderPipelineAsync({
-        label: 'craft.frame',
-        layout: pipelineLayout,
-        vertex: { module: shader, entryPoint: 'vsFrame' },
-        fragment: {
-          module: shader,
-          entryPoint: 'fsFrame',
-          targets: [{ format: SCENE_COLOR_FORMAT, blend }],
-        },
-        primitive: { topology: 'triangle-list', cullMode: 'none' },
-      }),
-      device.createRenderPipelineAsync({
-        label: 'craft.trails',
-        layout: pipelineLayout,
-        vertex: { module: shader, entryPoint: 'vsTrail' },
-        fragment: {
-          module: shader,
-          entryPoint: 'fsTrail',
-          targets: [{ format: SCENE_COLOR_FORMAT, blend }],
-        },
-        primitive: { topology: 'triangle-list', cullMode: 'none' },
-      }),
-    ]);
+    const frameDesc: GPURenderPipelineDescriptor = {
+      label: 'craft.frame',
+      layout: pipelineLayout,
+      vertex: { module: shader, entryPoint: 'vsFrame' },
+      fragment: {
+        module: shader,
+        entryPoint: 'fsFrame',
+        targets: [{ format: SCENE_COLOR_FORMAT, blend }],
+      },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+    };
+    const trailDesc: GPURenderPipelineDescriptor = {
+      label: 'craft.trails',
+      layout: pipelineLayout,
+      vertex: { module: shader, entryPoint: 'vsTrail' },
+      fragment: {
+        module: shader,
+        entryPoint: 'fsTrail',
+        targets: [{ format: SCENE_COLOR_FORMAT, blend }],
+      },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+    };
+
+    const [framePipeline, trailPipeline] =
+      typeof device.createRenderPipelineAsync === 'function'
+        ? await Promise.all([
+            device.createRenderPipelineAsync(frameDesc),
+            device.createRenderPipelineAsync(trailDesc),
+          ])
+        : [device.createRenderPipeline(frameDesc), device.createRenderPipeline(trailDesc)];
 
     if (gen !== this.#initGen) return;
 
@@ -335,8 +341,14 @@ export class CraftPass implements RenderPass {
     const shared = (ctx as HifiFrameContext).sharedColorPass;
     if (shared && !shared.hasDepth) {
       const targets = (ctx as HifiFrameContext).targets;
-      const rawW = targets?.internalWidth ?? ctx.width;
-      const rawH = targets?.internalHeight ?? ctx.height;
+      const rawW =
+        targets && Number.isFinite(targets.internalWidth) && targets.internalWidth >= 1
+          ? targets.internalWidth
+          : ctx.width;
+      const rawH =
+        targets && Number.isFinite(targets.internalHeight) && targets.internalHeight >= 1
+          ? targets.internalHeight
+          : ctx.height;
       const w = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
       const h = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
       if (w > 0 && h > 0) {

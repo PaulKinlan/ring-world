@@ -22,6 +22,8 @@ import {
 } from './types.ts';
 import footstepUrl from './worklet.ts?worker&url';
 
+const MAX_PENDING_TRIGGERS = 16;
+
 export interface StartFootstepOptions {
   /** Master output volume, linear. Default `0.55`. */
   volume?: number;
@@ -83,9 +85,36 @@ export function startFootstepAudio(
     waiting.clear();
   };
   const pending: FootstepIn[] = [];
-  const send = (m: FootstepIn) => {
-    if (node) node.port.postMessage(m);
-    else pending.push(m);
+  const send = (m: FootstepIn): boolean => {
+    if (node) {
+      try {
+        node.port.postMessage(m);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    if (m.type === 'params') {
+      const idx = pending.findIndex((item) => item.type === 'params');
+      if (idx >= 0) pending[idx] = m;
+      else pending.push(m);
+      return true;
+    }
+    if (m.type === 'trigger') {
+      let triggerCount = 0;
+      let firstTriggerIdx = -1;
+      for (let i = 0; i < pending.length; i++) {
+        if (pending[i]?.type === 'trigger') {
+          if (firstTriggerIdx < 0) firstTriggerIdx = i;
+          triggerCount++;
+        }
+      }
+      if (triggerCount >= MAX_PENDING_TRIGGERS && firstTriggerIdx >= 0) {
+        pending.splice(firstTriggerIdx, 1);
+      }
+    }
+    pending.push(m);
+    return true;
   };
 
   const pStats = playbackStats(ctx);
@@ -185,7 +214,11 @@ export function startFootstepAudio(
       try {
         output.gain.setTargetAtTime(safe, t, 0.03);
       } catch {
-        // Ignore InvalidStateError if the AudioContext closed concurrently.
+        try {
+          output.gain.value = safe;
+        } catch {
+          // Ignore InvalidStateError if the AudioContext closed concurrently.
+        }
       }
     },
     setParams(patch: Readonly<Partial<FootstepParams>>) {
@@ -216,7 +249,10 @@ export function startFootstepAudio(
           },
           reject,
         });
-        send({ type: 'stats', id });
+        if (!send({ type: 'stats', id })) {
+          waiting.delete(id);
+          reject(new Error('stats postMessage failed'));
+        }
       });
     },
     stop() {

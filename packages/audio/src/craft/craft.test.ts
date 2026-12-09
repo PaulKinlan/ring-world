@@ -533,4 +533,114 @@ describe('audio/craft — createCraftAudioController lazy user-gesture & teardow
     ctrl.dispose();
     expect(close).not.toHaveBeenCalled();
   });
+
+  it('resets smoothedSpeed & filters across idle silence and centers banking on right === null mono outputs (#1672)', () => {
+    const voice = new CraftAudioVoice(48_000);
+    const L = new Float32Array(256);
+    const R = new Float32Array(256);
+
+    // Fly at high speed with slipstream, then dismount until idle exact-silence resets state.
+    const highSpeed = {
+      tier: 'ship' as const,
+      mounted: true,
+      speedMps: 400,
+      airDensity: 1,
+      gain: 1,
+    };
+    for (let i = 0; i < 40; i++) voice.render(L, R, 256, highSpeed);
+
+    const idle = { tier: 'none' as const, mounted: false, speedMps: 0, airDensity: 1, gain: 1 };
+    for (let i = 0; i < 160; i++) voice.render(L, R, 256, idle);
+
+    // Remount at standstill (speedMps = 0): slipstream must remain exact 0 (stale 400 m/s cleared).
+    const standstill = {
+      tier: 'ship' as const,
+      mounted: true,
+      speedMps: 0,
+      airDensity: 1,
+      gain: 1,
+    };
+    const remountFrame = voice.render(L, R, 256, standstill);
+    expect(remountFrame.slipstreamLevel).toBe(0);
+
+    // Mono output (`right === null`) must ignore bank roll attenuation (identical to `rollRad = 0`).
+    const vCenter = new CraftAudioVoice(48_000);
+    const vBanked = new CraftAudioVoice(48_000);
+    const monoA = new Float32Array(256);
+    const monoB = new Float32Array(256);
+    vCenter.render(monoA, null, 256, {
+      tier: 'flycycle',
+      mounted: true,
+      speedMps: 60,
+      airDensity: 1,
+      rollRad: 0,
+      mono: false,
+      gain: 1,
+    });
+    vBanked.render(monoB, null, 256, {
+      tier: 'flycycle',
+      mounted: true,
+      speedMps: 60,
+      airDensity: 1,
+      rollRad: 0.4,
+      mono: false,
+      gain: 1,
+    });
+    for (let i = 0; i < 256; i++) {
+      expect(monoB[i]).toBe(monoA[i]);
+    }
+  });
+
+  it('attempts createContext at most once when null, fences stale addModule, and sanitizes setVolume currentTime (#1672)', async () => {
+    const nullFactory = vi.fn(() => null);
+    const noCtxCtrl = createCraftAudioController(undefined, { createContext: nullFactory });
+    noCtxCtrl.unlock();
+    noCtxCtrl.update({ tier: 'flycycle', mounted: true, speedMps: 50, airDensity: 1 });
+    noCtxCtrl.update({ tier: 'flycycle', mounted: true, speedMps: 60, airDensity: 1 });
+    expect(nullFactory).toHaveBeenCalledTimes(1);
+    noCtxCtrl.dispose();
+
+    const resolvers: Array<() => void> = [];
+    const gainParam = {
+      value: 0.75,
+      setTargetAtTime: vi.fn((_v: number, t: number) => {
+        if (!Number.isFinite(t)) throw new RangeError('non-finite startTime');
+        throw new Error('immutable');
+      }),
+    };
+    const fakeCtx = {
+      state: 'running',
+      sampleRate: 48_000,
+      currentTime: Number.NaN,
+      destination: {},
+      audioWorklet: {
+        addModule: vi.fn(
+          () =>
+            new Promise<void>((resolve) => {
+              resolvers.push(resolve);
+            }),
+        ),
+      },
+      createGain: () => ({ gain: gainParam, connect: vi.fn(), disconnect: vi.fn() }),
+    } as unknown as AudioContext;
+
+    const original = globalThis.AudioWorkletNode;
+    const awnSpy = vi.fn();
+    (globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode = awnSpy;
+    restoreWorklet = () => {
+      (globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode = original;
+    };
+
+    const ctrl = createCraftAudioController(fakeCtx);
+    ctrl.unlock();
+    ctrl.update({ tier: 'ship', mounted: true, speedMps: 120, airDensity: 1 });
+    ctrl.setVolume(0.35);
+    expect(gainParam.setTargetAtTime).toHaveBeenCalledWith(0.35, 0, 0.05);
+    expect(gainParam.value).toBe(0.35);
+
+    ctrl.dispose();
+    for (const r of resolvers) r();
+    await ctrl.ready;
+    expect(awnSpy).not.toHaveBeenCalled();
+  });
 });

@@ -2,7 +2,15 @@ import type { ObsRecord } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { gpuErrorScope, watchDevice } from './gpu.ts';
-import { attachLocal, flushAll, flushObs, initObs, obs, stopObs } from './recorder.ts';
+import {
+  attachLocal,
+  flushAll,
+  flushObs,
+  initObs,
+  MAX_SPAN_NAMES,
+  obs,
+  stopObs,
+} from './recorder.ts';
 
 function capture(): ObsRecord[] {
   const got: ObsRecord[] = [];
@@ -288,5 +296,34 @@ describe('recorder with a listener', () => {
     await Promise.resolve();
     flushObs();
     expect(got.some((r) => r.k === 'error' && r.d?.kind === 'gpu.uncaptured')).toBe(true);
+  });
+
+  it('guards obs.count finite overflow and caps span name table at MAX_SPAN_NAMES without Uint16 wrap (#1659)', () => {
+    initObs({ thread: 'sim', dev: false, sampleEvery: 1 });
+    const got = capture();
+
+    // 1. Finite increments that would overflow to Infinity keep the prior finite total.
+    obs.count('big', Number.MAX_VALUE);
+    obs.count('big', Number.MAX_VALUE);
+    flushObs();
+    const bigRec = got.find((r) => r.k === 'count' && r.n === 'big');
+    expect(bigRec?.k === 'count' && bigRec.v).toBe(Number.MAX_VALUE);
+
+    // 2. Filling MAX_SPAN_NAMES distinct span names maps further names to `obs.other` instead of wrapping to index 0.
+    got.length = 0;
+    for (let i = 0; i < MAX_SPAN_NAMES; i++) {
+      const tok = obs.begin(`s${i}`);
+      obs.end(tok);
+      if ((i & 0x7ff) === 0x7ff) flushObs();
+    }
+    flushObs();
+    got.length = 0;
+
+    const overflowTok = obs.begin('overflow.span.name');
+    obs.end(overflowTok);
+    flushObs();
+    const spans = got.filter((r) => r.k === 'span');
+    expect(spans).toHaveLength(1);
+    expect(spans[0]?.n).toBe('obs.other');
   });
 });
