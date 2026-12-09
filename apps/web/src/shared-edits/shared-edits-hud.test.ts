@@ -5,7 +5,9 @@ import type { App } from '../app.ts';
 import { attachSharedEdits, SHARED_EDITS_HUD_CSS } from './boot.ts';
 import { createSharedEditsClient } from './client.ts';
 import {
+  buildSharedEditsSummaryText,
   classifySharedEditAuthor,
+  classifySharedEditCategory,
   filterSharedEditEntries,
   isPosOnOneillWindowStrip,
   isSharedEditsCleanViewActive,
@@ -436,12 +438,139 @@ describe('shared-edits HUD hotkey, Escape, ARIA modal & Clean View guards (#2654
     expect(client.activeOps()).toHaveLength(1);
     client.stop();
 
-    // Preserves #2605 exact trigger placement & #5106 CSS compliance
+    // Preserves #2605 exact trigger placement, double top-center yield (#3088), & #5106 CSS compliance
     expect(SHARED_EDITS_HUD_CSS).toContain('top: 60px;');
     expect(SHARED_EDITS_HUD_CSS).toContain('left: 50%;');
     expect(SHARED_EDITS_HUD_CSS).toContain('transform: translateX(-50%);');
+    expect(SHARED_EDITS_HUD_CSS).toContain('top: 108px;');
+    expect(SHARED_EDITS_HUD_CSS).toContain('top: 152px;');
     expect(SHARED_EDITS_HUD_CSS).not.toMatch(/\.aw-ui\s*\[hidden\]/);
     expect(SHARED_EDITS_HUD_CSS).toContain('body:has(.aw-ui.aw-clean)');
     expect(SHARED_EDITS_HUD_CSS).toContain('forced-colors: active');
+  });
+
+  it('classifies Pins/Notes/Routes categories, composes search + filters, and builds/copies Shared Edits Summary (v3)', async () => {
+    const entries: SharedEditOverlayEntry[] = [
+      {
+        chunk: { chunkX: 0, chunkY: 0, chunkZ: 0 },
+        rs: 0,
+        ru: 0,
+        kind: 'build',
+        action: 'place',
+        entityId: 'cairn-north-1',
+        clientOpId: 'op-pin',
+        authorId: 'agent:claude:scout',
+        authorKind: 'agent',
+        simTimeS: 1,
+        payload: {
+          pos: { ts0: 0, s: 10, u: 0, h: 4 },
+          partKind: 'beacon-mount',
+          material: 'stone',
+          yawDeg: 0,
+        },
+        state: 'confirmed',
+        seq: 1,
+        createdAt: 100,
+      },
+      {
+        chunk: { chunkX: 0, chunkY: 0, chunkZ: 0 },
+        rs: 0,
+        ru: 0,
+        kind: 'build',
+        action: 'place',
+        entityId: 'note-overlook-2',
+        clientOpId: 'op-note',
+        authorId: 'explorer-paul',
+        authorKind: 'human',
+        simTimeS: 2,
+        payload: {
+          pos: { ts0: 0, s: 20, u: 0, h: 4 },
+          partKind: 'wall',
+          material: 'timber',
+          yawDeg: 0,
+        },
+        state: 'confirmed',
+        seq: 2,
+        createdAt: 200,
+      },
+      {
+        chunk: { chunkX: 0, chunkY: 0, chunkZ: 0 },
+        rs: 0,
+        ru: 0,
+        kind: 'dig',
+        action: 'carve',
+        entityId: 'trail-ridge-3',
+        clientOpId: 'op-route',
+        authorId: 'explorer-paul',
+        authorKind: 'human',
+        simTimeS: 3,
+        payload: { pos: { ts0: 0, s: 30, u: 0, h: 4 }, radiusM: 1.5, strength: 1 },
+        state: 'pending',
+        seq: null,
+        createdAt: 300,
+      },
+    ];
+
+    expect(classifySharedEditCategory(entries[0] as SharedEditOverlayEntry)).toBe('pins');
+    expect(classifySharedEditCategory(entries[1] as SharedEditOverlayEntry)).toBe('notes');
+    expect(classifySharedEditCategory(entries[2] as SharedEditOverlayEntry)).toBe('routes');
+
+    expect(filterSharedEditEntries(entries, 'all', 'pins').map((e) => e.entityId)).toEqual([
+      'cairn-north-1',
+    ]);
+    expect(filterSharedEditEntries(entries, 'all', 'notes').map((e) => e.entityId)).toEqual([
+      'note-overlook-2',
+    ]);
+    expect(filterSharedEditEntries(entries, 'all', 'routes').map((e) => e.entityId)).toEqual([
+      'trail-ridge-3',
+    ]);
+    expect(
+      filterSharedEditEntries(entries, 'human', 'all', 'OVERLOOK').map((e) => e.entityId),
+    ).toEqual(['note-overlook-2']);
+    expect(filterSharedEditEntries(entries, 'all', 'all', 'zzz-none')).toHaveLength(0);
+
+    const dom = makeStubDom();
+    let copied = '';
+    const ctrl = attachSharedEdits(makeStubApp(), {
+      doc: dom.doc as unknown as Document,
+      win: dom.win as unknown as Window,
+      pathname: '/r/amber-hollow',
+      copyText: async (text: string) => {
+        copied = text;
+      },
+    });
+    try {
+      ctrl.submitEdit({
+        kind: 'build',
+        action: 'place',
+        entityId: 'pin-summit-1',
+        authorId: 'explorer-paul',
+        authorKind: 'human',
+        payload: {
+          pos: { ts0: 0, s: 100, u: 0, h: 8 },
+          partKind: 'beacon-mount',
+          material: 'stone',
+          yawDeg: 0,
+        },
+      });
+      ctrl.setCategoryFilter('pins');
+      ctrl.setSearchQuery('summit');
+      expect(ctrl.getCategoryFilter()).toBe('pins');
+      expect(ctrl.getSearchQuery()).toBe('summit');
+      expect(await ctrl.copySummary()).toBe(true);
+      expect(copied).toContain('# Arcward Shared Edits Summary — amber-hollow');
+      expect(copied).toContain('1 Pins · 0 Notes · 0 Routes');
+      expect(copied).toContain('pin-summit-1');
+      expect(ctrl.getSummaryText()).toBe(copied);
+
+      const summaryDirect = buildSharedEditsSummaryText(ctrl.status(), entries, {
+        authorFilter: 'all',
+        categoryFilter: 'routes',
+      });
+      expect(summaryDirect).toContain('1 Pins · 1 Notes · 1 Routes');
+      expect(summaryDirect).toContain('trail-ridge-3');
+    } finally {
+      ctrl.stop();
+    }
   });
 });
