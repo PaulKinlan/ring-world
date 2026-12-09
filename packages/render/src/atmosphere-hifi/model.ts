@@ -55,7 +55,12 @@ export interface MediumSample {
 }
 
 export function clamp(x: number, lo: number, hi: number): number {
+  if (Number.isNaN(x)) return lo;
   return Math.min(hi, Math.max(lo, x));
+}
+
+function finiteNonNeg(x: number, fallback = 0): number {
+  return Number.isFinite(x) ? Math.max(0, x) : fallback;
 }
 
 export function smoothstep(edge0: number, edge1: number, x: number): number {
@@ -68,18 +73,22 @@ export function hifiAtmosParams(
   ring: RingSpec,
   dials: HifiArtDials = DEFAULT_HIFI_ART_DIALS,
 ): HifiAtmosParams {
-  const airThicknessM = ringAirThicknessM(ring);
-  const density = Math.max(0, ring.atmosphere.density);
-  const haze = Math.max(0, ring.atmosphere.haze);
-  const hazeScale = Math.max(0, dials.hazeScale);
-  const archBrightness = Math.max(0, dials.archBrightness);
-  const tintRGB = ring.atmosphere.tintRGB;
-  const lum = Math.max(0, ring.star.luminositySun);
+  const airThicknessM = finiteNonNeg(ringAirThicknessM(ring));
+  const density = finiteNonNeg(ring.atmosphere.density);
+  const haze = finiteNonNeg(ring.atmosphere.haze);
+  const hazeScale = finiteNonNeg(dials.hazeScale, 1);
+  const archBrightness = finiteNonNeg(dials.archBrightness, 1);
+  const tintRGB: readonly [number, number, number] = [
+    finiteNonNeg(ring.atmosphere.tintRGB[0]),
+    finiteNonNeg(ring.atmosphere.tintRGB[1]),
+    finiteNonNeg(ring.atmosphere.tintRGB[2]),
+  ];
+  const lum = finiteNonNeg(ring.star.luminositySun);
   const starRGB = ring.star.colorRGB;
   const starRadiance: readonly [number, number, number] = [
-    starRGB[0] * lum * HIFI_SOLAR_IRRADIANCE,
-    starRGB[1] * lum * HIFI_SOLAR_IRRADIANCE,
-    starRGB[2] * lum * HIFI_SOLAR_IRRADIANCE,
+    finiteNonNeg(starRGB[0]) * lum * HIFI_SOLAR_IRRADIANCE,
+    finiteNonNeg(starRGB[1]) * lum * HIFI_SOLAR_IRRADIANCE,
+    finiteNonNeg(starRGB[2]) * lum * HIFI_SOLAR_IRRADIANCE,
   ];
 
   const isVacuum = airThicknessM <= 0 || density <= 0 || haze <= 0;

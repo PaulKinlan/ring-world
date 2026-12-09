@@ -807,4 +807,185 @@ describe('render atmosphere / atmosphere-hifi / debug lifecycle & guards (#668)'
     apply.destroy();
     prep.destroy();
   });
+
+  it('guards non-finite/invalid inputs, prevents SkyView/SkyLight NaN key latching, sanitizes uniforms, and wraps compute/render passes in try/finally (#1002)', async () => {
+    const ring = debugRing();
+    const mock = makeMockDevice(false);
+    let writeBuffers = 0;
+    const origWrite = mock.device.queue.writeBuffer.bind(mock.device.queue);
+    mock.device.queue.writeBuffer = (...args: Parameters<GPUQueue['writeBuffer']>) => {
+      writeBuffers++;
+      return origWrite(...args);
+    };
+
+    const prep = createAtmosphereHifiPass();
+    await prep.init(mock.device, ring);
+
+    // 1. Non-finite/invalid ring/view/time on cold dirty start must skip encode without NaN-latching keys.
+    const badH = makeFakeFrameCtx(mock.device, ring);
+    (badH.view as { h: number }).h = Number.NaN;
+    const badTime = makeFakeFrameCtx(mock.device, ring);
+    (badTime as { timeS: number }).timeS = Number.NaN;
+    const badRadius = makeFakeFrameCtx(mock.device, { ...ring, radiusM: 0 });
+    prep.encode(badH);
+    prep.encode(badTime);
+    prep.encode(badRadius);
+    expect(writeBuffers).toBe(0);
+    expect(prep.stats.froxelUpdates).toBe(0);
+
+    // Subsequent valid frame must rebuild cleanly (not NaN-latched).
+    const goodCtx = makeFakeFrameCtx(mock.device, ring);
+    prep.encode(goodCtx);
+    expect(prep.stats.lutRebuilds).toBe(1);
+    expect(prep.stats.skyViewRebuilds).toBe(1);
+    expect(prep.stats.froxelUpdates).toBe(1);
+
+    const higherCtx = makeFakeFrameCtx(mock.device, ring);
+    (higherCtx.view as { h: number }).h = 500;
+    (higherCtx as { timeS: number }).timeS = 50;
+    prep.encode(higherCtx);
+    expect(prep.stats.skyViewRebuilds).toBe(2);
+
+    // Compute pass exception still ends encoder via try/finally.
+    let computeEnds = 0;
+    const throwComputeCtx: FrameContext = {
+      ...goodCtx,
+      encoder: {
+        beginComputePass() {
+          return {
+            setPipeline() {},
+            setBindGroup() {},
+            dispatchWorkgroups() {
+              throw new Error('compute dispatch boom');
+            },
+            end() {
+              computeEnds++;
+            },
+          } as unknown as GPUComputePassEncoder;
+        },
+      } as unknown as GPUCommandEncoder,
+    };
+    expect(() => prep.encode(throwComputeCtx)).toThrow('compute dispatch boom');
+    expect(computeEnds).toBe(1);
+
+    // 2. HifiSkyPass skips invalid ring.radiusM <= 0 / NaN and ends render pass on throw.
+    const sky = new HifiSkyPass(prep);
+    await sky.init(mock.device, ring);
+    const writesBeforeSkyBad = writeBuffers;
+    sky.encode(makeFakeFrameCtx(mock.device, { ...ring, radiusM: 0 }));
+    sky.encode(makeFakeFrameCtx(mock.device, { ...ring, radiusM: Number.NaN }));
+    expect(writeBuffers).toBe(writesBeforeSkyBad);
+
+    let skyEnds = 0;
+    const throwSkyCtx: FrameContext = {
+      ...goodCtx,
+      encoder: {
+        beginRenderPass() {
+          return {
+            setPipeline() {},
+            setBindGroup() {},
+            draw() {
+              throw new Error('sky draw boom');
+            },
+            end() {
+              skyEnds++;
+            },
+          } as unknown as GPURenderPassEncoder;
+        },
+      } as unknown as GPUCommandEncoder,
+    };
+    expect(() => sky.encode(throwSkyCtx)).toThrow('sky draw boom');
+    expect(skyEnds).toBe(1);
+
+    // 3. AtmosphereHifiApplyPass skips zero/sub-1px/non-finite viewports & invalid ring, and wraps pass.end().
+    const apply = new AtmosphereHifiApplyPass(prep);
+    await apply.init(mock.device, ring);
+    let sharedViewports = 0;
+    let sharedScissors = 0;
+    let sharedDraws = 0;
+    const sharedEnc = {
+      setViewport() {
+        sharedViewports++;
+      },
+      setScissorRect() {
+        sharedScissors++;
+      },
+      setPipeline() {},
+      setBindGroup() {},
+      draw() {
+        sharedDraws++;
+      },
+    } as unknown as GPURenderPassEncoder;
+
+    for (const badApply of [
+      { ...goodCtx, width: 0, sharedColorPass: { encoder: sharedEnc, hasDepth: false } },
+      { ...goodCtx, width: 0.5, sharedColorPass: { encoder: sharedEnc, hasDepth: false } },
+      { ...goodCtx, height: Number.NaN, sharedColorPass: { encoder: sharedEnc, hasDepth: false } },
+      {
+        ...goodCtx,
+        ring: { ...ring, radiusM: 0 },
+        sharedColorPass: { encoder: sharedEnc, hasDepth: false },
+      },
+    ]) {
+      apply.encode(badApply as HifiFrameContext);
+    }
+    expect(sharedViewports).toBe(0);
+    expect(sharedScissors).toBe(0);
+    expect(sharedDraws).toBe(0);
+
+    let applyEnds = 0;
+    const throwApplyCtx: FrameContext = {
+      ...goodCtx,
+      encoder: {
+        beginRenderPass() {
+          return {
+            setPipeline() {},
+            setBindGroup() {},
+            draw() {
+              throw new Error('apply draw boom');
+            },
+            end() {
+              applyEnds++;
+            },
+          } as unknown as GPURenderPassEncoder;
+        },
+      } as unknown as GPUCommandEncoder,
+    };
+    expect(() => apply.encode(throwApplyCtx)).toThrow('apply draw boom');
+    expect(applyEnds).toBe(1);
+
+    // 4. packHifiAtmosUniforms sanitizes non-finite sunDirLocal / hazeScale / sunVisible.
+    const tmpOut = new Float32Array(HIFI_ATMOS_UNIFORM_FLOATS);
+    const tmpBlock = new Float32Array(16);
+    const orbital = {
+      ...ring,
+      light: { kind: 'orbital' as const, orbit: { dayLengthS: 86_400, phase: 0, tiltRad: 0 } },
+    };
+    const badSample = createLightSample();
+    badSample.sunDirLocal = [Number.NaN, 0, 1];
+    badSample.sunVisible = Number.NaN;
+    const packed = packHifiAtmosUniforms(
+      orbital,
+      { ...DEFAULT_HIFI_ART_DIALS, hazeScale: Number.NaN },
+      HIFI_ATMOS_QUALITY_SETTINGS.hero,
+      0,
+      0,
+      0,
+      10,
+      10,
+      badSample,
+      tmpBlock,
+      tmpOut,
+    );
+    expect(packed.sunDir.every((v) => Number.isFinite(v))).toBe(true);
+    expect(Number.isFinite(packed.sunVisible)).toBe(true);
+    expect(Number.isFinite(packed.sunHorizonVis)).toBe(true);
+    for (const v of tmpOut) {
+      expect(Number.isFinite(v)).toBe(true);
+    }
+
+    apply.destroy();
+    sky.destroy();
+    prep.destroy();
+  });
 });

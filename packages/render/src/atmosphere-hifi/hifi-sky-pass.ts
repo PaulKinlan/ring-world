@@ -410,12 +410,16 @@ export class HifiSkyPass implements RenderPass {
     }
 
     const ring = ctx.ring;
+    const timeS = ctx.timeS ?? ctx.view.timeS;
     if (
+      !ring ||
       !Number.isFinite(ctx.view.ts0) ||
       !Number.isFinite(ctx.view.s) ||
       !Number.isFinite(ctx.view.u) ||
       !Number.isFinite(ctx.view.h) ||
-      !Number.isFinite(ctx.timeS) ||
+      !Number.isFinite(timeS) ||
+      !Number.isFinite(ring.radiusM) ||
+      !(ring.radiusM > 0) ||
       !Number.isFinite(ring.circumferenceM) ||
       !(ring.circumferenceM > 0) ||
       !Number.isFinite(ring.widthM) ||
@@ -446,8 +450,9 @@ export class HifiSkyPass implements RenderPass {
     }
 
     const d = this.#uniformData;
-    writeSkyCameraUniforms(ring, ctx.view.ts0, ctx.view.s, ctx.view.u, skyH, ctx.timeS, vTau, d, 0);
+    writeSkyCameraUniforms(ring, ctx.view.ts0, ctx.view.s, ctx.view.u, skyH, timeS, vTau, d, 0);
     const inertialAngleRad = d[15] ?? 0;
+    if (!Number.isFinite(inertialAngleRad)) return;
     d[16] = this.#overviewW;
     d[17] = this.#overviewH;
     d[18] = this.#overviewMaxMip;
@@ -570,10 +575,15 @@ export class HifiSkyPass implements RenderPass {
     this.#colorAttachment.view = ctx.colorView;
     this.#depthAttachment.view = ctx.depthView;
     const pass = ctx.encoder.beginRenderPass(this.#passDesc);
-    pass.setPipeline(pipeline);
-    pass.setBindGroup(0, this.#bindGroup);
-    pass.draw(3);
-    pass.end();
+    try {
+      pass.setPipeline(pipeline);
+      pass.setBindGroup(0, this.#bindGroup);
+      pass.draw(3);
+    } finally {
+      pass.end();
+      this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      this.#depthAttachment.view = undefined as unknown as GPUTextureView;
+    }
   }
 
   destroy(): void {

@@ -553,6 +553,26 @@ export class AtmosphereHifiPass implements RenderPass {
       return;
     }
 
+    const ring = ctx.ring;
+    const timeS = ctx.timeS ?? ctx.view.timeS;
+    if (
+      !ring ||
+      !Number.isFinite(ring.radiusM) ||
+      !(ring.radiusM > 0) ||
+      !Number.isFinite(ring.widthM) ||
+      !(ring.widthM > 0) ||
+      !Number.isFinite(ring.circumferenceM) ||
+      !(ring.circumferenceM > 0) ||
+      !Number.isFinite(timeS) ||
+      !Number.isFinite(ctx.view.ts0) ||
+      !Number.isFinite(ctx.view.s) ||
+      !Number.isFinite(ctx.view.u) ||
+      !Number.isFinite(ctx.view.h)
+    ) {
+      this.#lastEncodeCpuMs = performance.now() - t0;
+      return;
+    }
+
     const tier = this.#tierOverride ?? QUALITY_LEVEL_OF[ctx.quality];
     this.#activeTier = tier;
     const cfg = HIFI_ATMOS_QUALITY_SETTINGS[tier];
@@ -596,7 +616,7 @@ export class AtmosphereHifiPass implements RenderPass {
       ctx.view.s,
       ctx.view.u,
       ctx.view.h,
-      ctx.timeS,
+      timeS,
       this.#localLight,
       this.#lightBlock,
       this.#uniformData,
@@ -627,6 +647,19 @@ export class AtmosphereHifiPass implements RenderPass {
       sk[10] !== cfg.transmittanceSteps;
 
     if (staticChanged) {
+      const cp = ctx.encoder.beginComputePass({ label: 'atmo-hifi static luts' });
+      try {
+        cp.setPipeline(transPipe);
+        cp.setBindGroup(0, transBG);
+        cp.dispatchWorkgroups(Math.ceil(cfg.transmittanceW / 8), Math.ceil(cfg.transmittanceH / 8));
+
+        cp.setPipeline(msPipe);
+        cp.setBindGroup(0, msBG);
+        cp.dispatchWorkgroups(Math.ceil(cfg.msSize / 8), Math.ceil(cfg.msSize / 8));
+      } finally {
+        cp.end();
+      }
+
       sk[0] = p.airThicknessM;
       sk[1] = p.density;
       sk[2] = p.haze;
@@ -641,30 +674,37 @@ export class AtmosphereHifiPass implements RenderPass {
       this.#lutDirty = false;
       this.#skyViewDirty = true;
       this.#skyLightDirty = true;
-
-      const cp = ctx.encoder.beginComputePass({ label: 'atmo-hifi static luts' });
-      cp.setPipeline(transPipe);
-      cp.setBindGroup(0, transBG);
-      cp.dispatchWorkgroups(Math.ceil(cfg.transmittanceW / 8), Math.ceil(cfg.transmittanceH / 8));
-
-      cp.setPipeline(msPipe);
-      cp.setBindGroup(0, msBG);
-      cp.dispatchWorkgroups(Math.ceil(cfg.msSize / 8), Math.ceil(cfg.msSize / 8));
-      cp.end();
-
       this.#lutRebuilds++;
     }
 
     const svk = this.#lastSkyViewKey;
+    const svFinite =
+      Number.isFinite(packed.sunDir[0]) &&
+      Number.isFinite(packed.sunDir[1]) &&
+      Number.isFinite(packed.sunDir[2]) &&
+      Number.isFinite(packed.sunVisible) &&
+      Number.isFinite(ctx.view.h);
     const skyViewChanged =
-      this.#skyViewDirty ||
-      Math.abs((svk[0] ?? 0) - packed.sunDir[0]) > 5e-4 ||
-      Math.abs((svk[1] ?? 0) - packed.sunDir[1]) > 5e-4 ||
-      Math.abs((svk[2] ?? 0) - packed.sunDir[2]) > 5e-4 ||
-      Math.abs((svk[3] ?? 0) - packed.sunVisible) > 5e-4 ||
-      Math.abs((svk[4] ?? 0) - ctx.view.h) > 25;
+      svFinite &&
+      (this.#skyViewDirty ||
+        !Number.isFinite(svk[0]) ||
+        !Number.isFinite(svk[4]) ||
+        Math.abs((svk[0] ?? 0) - packed.sunDir[0]) > 5e-4 ||
+        Math.abs((svk[1] ?? 0) - packed.sunDir[1]) > 5e-4 ||
+        Math.abs((svk[2] ?? 0) - packed.sunDir[2]) > 5e-4 ||
+        Math.abs((svk[3] ?? 0) - packed.sunVisible) > 5e-4 ||
+        Math.abs((svk[4] ?? 0) - ctx.view.h) > 25);
 
     if (skyViewChanged) {
+      const cp = ctx.encoder.beginComputePass({ label: 'atmo-hifi skyview' });
+      try {
+        cp.setPipeline(svPipe);
+        cp.setBindGroup(0, svBG);
+        cp.dispatchWorkgroups(Math.ceil(cfg.skyViewW / 8), Math.ceil(cfg.skyViewH / 8));
+      } finally {
+        cp.end();
+      }
+
       svk[0] = packed.sunDir[0];
       svk[1] = packed.sunDir[1];
       svk[2] = packed.sunDir[2];
@@ -672,29 +712,40 @@ export class AtmosphereHifiPass implements RenderPass {
       svk[4] = ctx.view.h;
       this.#skyViewDirty = false;
       this.#skyLightDirty = true;
-
-      const cp = ctx.encoder.beginComputePass({ label: 'atmo-hifi skyview' });
-      cp.setPipeline(svPipe);
-      cp.setBindGroup(0, svBG);
-      cp.dispatchWorkgroups(Math.ceil(cfg.skyViewW / 8), Math.ceil(cfg.skyViewH / 8));
-      cp.end();
-
       this.#skyViewRebuilds++;
     }
 
     const slk = this.#lastSkyLightKey;
+    const slFinite =
+      svFinite &&
+      Number.isFinite(p.archBrightness) &&
+      Number.isFinite(packed.camSNorm) &&
+      Number.isFinite(ctx.view.u) &&
+      Number.isFinite(timeS);
     const skyLightChanged =
-      this.#skyLightDirty ||
-      Math.abs((slk[0] ?? 0) - packed.sunDir[0]) > 5e-4 ||
-      Math.abs((slk[1] ?? 0) - packed.sunDir[1]) > 5e-4 ||
-      Math.abs((slk[2] ?? 0) - packed.sunDir[2]) > 5e-4 ||
-      Math.abs((slk[3] ?? 0) - packed.sunVisible) > 5e-4 ||
-      Math.abs((slk[4] ?? 0) - p.archBrightness) > 5e-4 ||
-      Math.abs((slk[5] ?? 0) - packed.camSNorm) > 2e-3 ||
-      Math.abs((slk[6] ?? 0) - ctx.view.u) > 200 ||
-      Math.abs((slk[7] ?? 0) - ctx.timeS) > 1.0;
+      slFinite &&
+      (this.#skyLightDirty ||
+        !Number.isFinite(slk[0]) ||
+        !Number.isFinite(slk[7]) ||
+        Math.abs((slk[0] ?? 0) - packed.sunDir[0]) > 5e-4 ||
+        Math.abs((slk[1] ?? 0) - packed.sunDir[1]) > 5e-4 ||
+        Math.abs((slk[2] ?? 0) - packed.sunDir[2]) > 5e-4 ||
+        Math.abs((slk[3] ?? 0) - packed.sunVisible) > 5e-4 ||
+        Math.abs((slk[4] ?? 0) - p.archBrightness) > 5e-4 ||
+        Math.abs((slk[5] ?? 0) - packed.camSNorm) > 2e-3 ||
+        Math.abs((slk[6] ?? 0) - ctx.view.u) > 200 ||
+        Math.abs((slk[7] ?? 0) - timeS) > 1.0);
 
     if (skyLightChanged) {
+      const cp = ctx.encoder.beginComputePass({ label: 'atmo-hifi skylight' });
+      try {
+        cp.setPipeline(slPipe);
+        cp.setBindGroup(0, this.#skyLightBG);
+        cp.dispatchWorkgroups(1);
+      } finally {
+        cp.end();
+      }
+
       slk[0] = packed.sunDir[0];
       slk[1] = packed.sunDir[1];
       slk[2] = packed.sunDir[2];
@@ -702,14 +753,8 @@ export class AtmosphereHifiPass implements RenderPass {
       slk[4] = p.archBrightness;
       slk[5] = packed.camSNorm;
       slk[6] = ctx.view.u;
-      slk[7] = ctx.timeS;
+      slk[7] = timeS;
       this.#skyLightDirty = false;
-
-      const cp = ctx.encoder.beginComputePass({ label: 'atmo-hifi skylight' });
-      cp.setPipeline(slPipe);
-      cp.setBindGroup(0, this.#skyLightBG);
-      cp.dispatchWorkgroups(1);
-      cp.end();
 
       const staging = this.#skyLightStaging;
       if (staging && !this.#readbackPending) {
@@ -749,10 +794,13 @@ export class AtmosphereHifiPass implements RenderPass {
     }
 
     const froxPass = ctx.encoder.beginComputePass({ label: 'atmo-hifi froxel' });
-    froxPass.setPipeline(froxPipe);
-    froxPass.setBindGroup(0, this.#froxelBG);
-    froxPass.dispatchWorkgroups(Math.ceil(cfg.froxelW / 8), Math.ceil(cfg.froxelH / 8));
-    froxPass.end();
+    try {
+      froxPass.setPipeline(froxPipe);
+      froxPass.setBindGroup(0, this.#froxelBG);
+      froxPass.dispatchWorkgroups(Math.ceil(cfg.froxelW / 8), Math.ceil(cfg.froxelH / 8));
+    } finally {
+      froxPass.end();
+    }
     this.#froxelUpdates++;
 
     this.#lastEncodeCpuMs = performance.now() - t0;

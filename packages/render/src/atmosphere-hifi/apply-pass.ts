@@ -142,19 +142,30 @@ export class AtmosphereHifiApplyPass implements RenderPass {
     }
 
     const ring = ctx.ring;
+    if (
+      !ring ||
+      !Number.isFinite(ctx.width) ||
+      !(ctx.width >= 1) ||
+      !Number.isFinite(ctx.height) ||
+      !(ctx.height >= 1) ||
+      !Number.isFinite(ring.radiusM) ||
+      !(ring.radiusM > 0) ||
+      !Number.isFinite(ring.widthM) ||
+      !(ring.widthM > 0) ||
+      !Number.isFinite(ring.circumferenceM) ||
+      !(ring.circumferenceM > 0)
+    ) {
+      return;
+    }
+    const fbW = Math.floor(ctx.width);
+    const fbH = Math.floor(ctx.height);
+    if (fbW <= 0 || fbH <= 0) return;
+
     const R = ring.radiusM;
     const halfW = 0.5 * ring.widthM;
     const airM = ringAirThicknessM(ring);
     let insideAir = false;
-    if (
-      Number.isFinite(R) &&
-      R > 0 &&
-      Number.isFinite(halfW) &&
-      halfW > 0 &&
-      airM > 0 &&
-      Number.isFinite(ctx.view.u) &&
-      Number.isFinite(ctx.view.h)
-    ) {
+    if (airM > 0 && Number.isFinite(ctx.view.u) && Number.isFinite(ctx.view.h)) {
       const effH = clampSkyBasinHeightM(ring, ctx.view.u, ctx.view.h);
       const ehF32 = Math.fround(effH / R);
       const rcF32 = Math.fround(1 - effH / R);
@@ -200,8 +211,8 @@ export class AtmosphereHifiApplyPass implements RenderPass {
     const pipeline = insideAir ? pipelineInsideAir : pipelineGeneral;
     const shared = (ctx as HifiFrameContext).sharedColorPass;
     if (shared && !shared.hasDepth) {
-      shared.encoder.setViewport(0, 0, ctx.width, ctx.height, 0, 1);
-      shared.encoder.setScissorRect(0, 0, ctx.width, ctx.height);
+      shared.encoder.setViewport(0, 0, fbW, fbH, 0, 1);
+      shared.encoder.setScissorRect(0, 0, fbW, fbH);
       shared.encoder.setPipeline(pipeline);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(3);
@@ -210,10 +221,14 @@ export class AtmosphereHifiApplyPass implements RenderPass {
 
     this.#color.view = ctx.colorView;
     const pass = ctx.encoder.beginRenderPass(this.#passDesc);
-    pass.setPipeline(pipeline);
-    pass.setBindGroup(0, this.#bindGroup);
-    pass.draw(3);
-    pass.end();
+    try {
+      pass.setPipeline(pipeline);
+      pass.setBindGroup(0, this.#bindGroup);
+      pass.draw(3);
+    } finally {
+      pass.end();
+      this.#color.view = undefined as unknown as GPUTextureView;
+    }
   }
 
   destroy(): void {
