@@ -93,7 +93,7 @@ const WATER_LEVEL_M = 0;
 const TERRAIN_PARAMS_FLOATS = 16;
 const TERRAIN_PARAMS_BYTES = TERRAIN_PARAMS_FLOATS * 4;
 /** Distant tile levels >= this switch to the stride-2 33x33 coarse grid index buffer. */
-const COARSE_MESH_MIN_LEVEL = 3;
+const COARSE_MESH_MIN_LEVEL = 1;
 /** Velocity look-ahead prefetch thresholds (#212: speed > 50 m/s, 2-4 s horizon). */
 const LOOKAHEAD_MIN_SPEED_MPS = 50;
 const LOOKAHEAD_HORIZON_S = 3.5;
