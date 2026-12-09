@@ -13,6 +13,7 @@ import {
 } from '@arcward/core';
 import { hash2, hash3, toUnit } from '@arcward/rng';
 import type { RingContext } from '../../context/ring-context.ts';
+import { resolveNonDefaultGenerator } from '../../generators/dispatch.ts';
 import { createCarveSet, gatherRegion } from '../../water/carve/valley.ts';
 import { getLifePass2Kernel, MAX_LIFE_PASS2_CANDIDATES } from '../wasm/runtime.ts';
 import {
@@ -554,25 +555,30 @@ export function placePlants(ctx: RingContext, key: TileKey): PlantTile {
 
   // Gather river/lake carve contributors once for the entire 256 m tile (+1 m border for
   // central-difference slopes) so rank-sorted Pass 2 never thrashes carvePoint's 64 m block cache.
-  const tileSMin = baseTs0 * TILE_BASE_M - 1;
-  const tileSMax = baseTs0 * TILE_BASE_M + PLANT_TILE_EDGE_M + 1;
-  gatherRegion(
-    ctx,
-    baseTs0 * TILE_BASE_M + PLANT_TILE_EDGE_M * 0.5,
-    PLANT_TILE_EDGE_M * 0.5 + 1,
-    uTileMin - 1,
-    uTileMax + 1,
-    tileCarveSet,
-  );
-  prepareTileCarveFast(
-    ctx,
-    tileCarveSet,
-    tileSMin,
-    tileSMax,
-    uTileMin - 1,
-    uTileMax + 1,
-    tileCarveFast,
-  );
+  // Non-default pluggable world generators bypass ring-v1 river carving and evaluate their own
+  // `heightAt` / `materialAt` directly inside `evalCellTerrainProb`.
+  const customGen = resolveNonDefaultGenerator(ctx.spec);
+  if (customGen === null) {
+    const tileSMin = baseTs0 * TILE_BASE_M - 1;
+    const tileSMax = baseTs0 * TILE_BASE_M + PLANT_TILE_EDGE_M + 1;
+    gatherRegion(
+      ctx,
+      baseTs0 * TILE_BASE_M + PLANT_TILE_EDGE_M * 0.5,
+      PLANT_TILE_EDGE_M * 0.5 + 1,
+      uTileMin - 1,
+      uTileMax + 1,
+      tileCarveSet,
+    );
+    prepareTileCarveFast(
+      ctx,
+      tileCarveSet,
+      tileSMin,
+      tileSMax,
+      uTileMin - 1,
+      uTileMax + 1,
+      tileCarveFast,
+    );
+  }
 
   // Sort by ascending rank BEFORE terrain evaluation so same-cell suppression never lets a
   // higher-rank candidate evict an already-accepted lower-rank tree or run heightAt past cap/block.
