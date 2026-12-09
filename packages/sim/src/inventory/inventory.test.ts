@@ -6,6 +6,8 @@ import {
   BUDGET_INVENTORY_TICK_MS,
   consumeInventoryItem,
   craftInventoryRecipe,
+  craftPackRecipe,
+  createInventoryPack,
   DEFAULT_MAX_INVENTORY_SLOTS,
   DEFAULT_MAX_INVENTORY_WEIGHT_KG,
   dropAllInventoryAt,
@@ -13,10 +15,12 @@ import {
   exportWorldInventorySnapshot,
   getInventoryHudDetail,
   grantDugMaterial,
+  grantPackItem,
   harvestNativeFlora,
   importWorldInventorySnapshot,
   inventoryEnabled,
   system as inventorySystem,
+  resolveDugMaterialItemId,
   SIM_SURVIVAL_FLAG,
   salvageBuildersRuins,
   setInventoryEnabled,
@@ -227,5 +231,67 @@ describe('sim/inventory (#1349)', () => {
     expect(afterSwitch.salvagedCount).toBe(0);
     expect(afterSwitch.sheltered).toBe(false);
     expect(exportWorldInventorySnapshot(w).slots).toEqual([]);
+  });
+
+  it('guards non-string materialName, syncs disabled ring-switch HUD, prevents craftPackRecipe rounding loss, and caps safe-int counts (#1747)', () => {
+    // 1. Non-string materialName must not throw TypeError.
+    expect(resolveDugMaterialItemId(null as unknown as string)).toBeNull();
+    expect(resolveDugMaterialItemId(123 as unknown as string)).toBeNull();
+
+    const specA = makeRing();
+    const small = presets.small;
+    if (!small) throw new Error('Missing small ring preset');
+    const specB = ringSpecFromName('inv-ring-guard-b', { ...small, gravityG: 1 }).spec;
+    const w = createWorld([SIM_SURVIVAL_FLAG]);
+    setRing(w, specA, { ts0: 0, s: 0, u: 0, h: 10 }, [0, 0]);
+    expect(grantDugMaterial(w, null as unknown as string, 2)).toEqual({
+      granted: 0,
+      remainder: 2,
+      reason: 'unknown-item',
+    });
+
+    // 2. Huge counts clamp to MAX_SAFE_INTEGER in grantPackItem and importInventorySnapshot.
+    const hugeRes = grantDugMaterial(w, 'soil', 1e308);
+    expect(hugeRes.remainder).toBeLessThanOrEqual(Number.MAX_SAFE_INTEGER);
+    expect(Number.isSafeInteger(hugeRes.remainder)).toBe(true);
+
+    expect(
+      importWorldInventorySnapshot(w, {
+        v: 1,
+        maxSlots: 16,
+        maxWeightKg: 36,
+        harvestedCount: 1e308,
+        craftedCount: 1e308,
+        salvagedCount: -5,
+        slots: [{ itemId: 'reed-fibre', count: 3 }],
+      }),
+    ).toBe(true);
+    const detailRef = getInventoryHudDetail(w);
+    expect(detailRef.harvestedCount).toBe(Number.MAX_SAFE_INTEGER);
+    expect(detailRef.craftedCount).toBe(Number.MAX_SAFE_INTEGER);
+    expect(detailRef.salvagedCount).toBe(0);
+
+    // 3. Disabling flag then switching rings syncs hudDetail counters/slots on disabled tick.
+    (w.flags as Set<string>).delete(SIM_SURVIVAL_FLAG);
+    setRing(w, specB, { ts0: 0, s: 0, u: 0, h: 10 }, [0, 0]);
+    inventorySystem.tick(w, 1 / 60);
+    expect(detailRef.active).toBe(false);
+    expect(detailRef.visible).toBe(false);
+    expect(detailRef.usedSlots).toBe(0);
+    expect(detailRef.weightKg).toBe(0);
+    expect(detailRef.harvestedCount).toBe(0);
+    expect(detailRef.craftedCount).toBe(0);
+
+    // 4. craftPackRecipe recomputes stale weightKg & matches grantPackItem's exact weight limit so inputs are never lost.
+    const tightPack = createInventoryPack(4, 1.1996);
+    grantPackItem(tightPack, 'reed-fibre', 3); // 0.75 kg
+    tightPack.weightKg = 0; // simulate stale weightKg
+    // hand-rope-coil consumes 3 reed-fibre (0.75 kg) and outputs 1 rope-coil (1.2 kg > 1.1996 kg).
+    expect(craftPackRecipe(tightPack, 'hand-rope-coil', false, true)).toEqual({
+      crafted: false,
+      reason: 'weight-limit',
+    });
+    expect(tightPack.slots[0]?.itemId).toBe('reed-fibre');
+    expect(tightPack.slots[0]?.count).toBe(3);
   });
 });
