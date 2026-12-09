@@ -41,7 +41,7 @@ fn evalDepthColor(depth: f32, nearM: f32, maxLogRange: f32) -> vec3<f32> {
   if (depth <= 0.0) {
     return vec3<f32>(0.02, 0.025, 0.06);
   }
-  let linearM = nearM / depth;
+  let linearM = nearM / max(depth, 1e-30);
   // Map log10(linearM) from -1 (0.1 m) .. maxLogRange (100 km) into [0, 1].
   let logD = log2(max(linearM, 0.1)) * 0.30103;
   let t = clamp((logD + 1.0) / max(1.0, maxLogRange + 1.0), 0.0, 1.0);
@@ -75,7 +75,10 @@ fn evalDistanceContours(px: vec2<i32>, dims: vec2<i32>, depthC: f32, nearM: f32,
 fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
   // Query actual `depthTex` internal dimensions so TAA dynamic resolution (`internalSize < viewport`)
   // keeps depth bounds, normal unprojection, distance contours, and split divider exact (#1256).
-  let dims = max(vec2<i32>(textureDimensions(depthTex, 0)), vec2<i32>(1, 1));
+  let dims = vec2<i32>(textureDimensions(depthTex, 0));
+  if (dims.x <= 0 || dims.y <= 0) {
+    return vec4<f32>(0.02, 0.025, 0.06, 1.0);
+  }
   let px = vec2<i32>(fragPos.xy);
   let depthC = loadDepthChecked(px, dims);
   let mode = i32(dbg.config.x + 0.5);
