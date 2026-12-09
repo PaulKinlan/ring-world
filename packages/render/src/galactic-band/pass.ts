@@ -14,12 +14,13 @@ import {
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
-import { clampSkyBasinHeightM, makeSkyCameraSetup } from '../sky/geometry.ts';
+import { clampSkyBasinHeightM, writeSkyCameraUniforms } from '../sky/geometry.ts';
 import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import galacticBandBodyWgsl from './galactic-band.wgsl?raw';
 import {
   computeGalacticBandVisibility,
+  type GalacticBandUniformInput,
   galacticBandOrientationFromSeed,
   packGalacticBandUniforms,
   shouldSkipGalacticBand,
@@ -66,6 +67,10 @@ export class GalacticBandPass implements RenderPass {
   #debugOverride: GalacticBandDebugOverride | null = null;
 
   readonly #uniforms = new Float32Array(GALACTIC_BAND_UNIFORM_FLOATS);
+  readonly #skyCamScratch = new Float32Array(16);
+  readonly #uniformInputScratch: {
+    -readonly [K in keyof GalacticBandUniformInput]: GalacticBandUniformInput[K];
+  };
   readonly #scratchLight = createLightSample();
   readonly #colorAttachment: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
@@ -87,6 +92,25 @@ export class GalacticBandPass implements RenderPass {
 
   constructor(opts: GalacticBandOptions = {}) {
     this.#reducedMotion = Boolean(opts.reducedMotion);
+    this.#uniformInputScratch = {
+      orientation: this.#orientation,
+      visibility: 0,
+      inertialAngleRad: 0,
+      animTimeS: 0,
+      reducedMotion: this.#reducedMotion,
+      rc: 1,
+      u0Norm: 0,
+      halfWOverR: 0.01,
+      rOverHalfW: 100,
+      cCyl: 0,
+      isCapped: false,
+      bandPairs: 0,
+      camSNorm: 0,
+      widthPx: 1280,
+      heightPx: 720,
+      fovRad: 1.1,
+      atmosDensity: 0,
+    };
     this.#passDesc = {
       label: 'galactic-band',
       colorAttachments: [this.#colorAttachment],
@@ -226,7 +250,17 @@ export class GalacticBandPass implements RenderPass {
     }
 
     const safeCamH = clampSkyBasinHeightM(ring, camU, camH);
-    const setup = makeSkyCameraSetup(ring, ctx.view.ts0, ctx.view.s, camU, safeCamH, lightTimeS);
+    writeSkyCameraUniforms(
+      ring,
+      ctx.view.ts0,
+      ctx.view.s,
+      camU,
+      safeCamH,
+      lightTimeS,
+      0,
+      this.#skyCamScratch,
+      0,
+    );
     const rawAnimTimeS =
       override?.timeS ??
       this.#explicitTimeS ??
@@ -234,25 +268,25 @@ export class GalacticBandPass implements RenderPass {
       ctx.timeS;
     const animTimeS = Number.isFinite(rawAnimTimeS) ? rawAnimTimeS : 0;
 
-    packGalacticBandUniforms(this.#uniforms, {
-      orientation: this.#orientation,
-      visibility,
-      inertialAngleRad: setup.inertialAngleRad,
-      animTimeS,
-      reducedMotion: this.#reducedMotion,
-      rc: setup.rc,
-      u0Norm: setup.u0Norm,
-      halfWOverR: setup.halfWOverR,
-      rOverHalfW: setup.rOverHalfW,
-      cCyl: setup.cCyl,
-      isCapped: isCappedCylinder(ring),
-      bandPairs: windowBandPairCount(ring),
-      camSNorm: setup.camSNorm,
-      widthPx: ctx.targets?.internalWidth ?? ctx.width,
-      heightPx: ctx.targets?.internalHeight ?? ctx.height,
-      fovRad: ctx.view.fovRad,
-      atmosDensity: ring.atmosphere.density,
-    });
+    const uIn = this.#uniformInputScratch;
+    uIn.orientation = this.#orientation;
+    uIn.visibility = visibility;
+    uIn.inertialAngleRad = this.#skyCamScratch[15] ?? 0;
+    uIn.animTimeS = animTimeS;
+    uIn.reducedMotion = this.#reducedMotion;
+    uIn.rc = this.#skyCamScratch[2] ?? 1;
+    uIn.u0Norm = this.#skyCamScratch[6] ?? 0;
+    uIn.halfWOverR = this.#skyCamScratch[4] ?? 0.01;
+    uIn.rOverHalfW = this.#skyCamScratch[5] ?? 100;
+    uIn.cCyl = this.#skyCamScratch[3] ?? 0;
+    uIn.isCapped = isCappedCylinder(ring);
+    uIn.bandPairs = windowBandPairCount(ring);
+    uIn.camSNorm = this.#skyCamScratch[0] ?? 0;
+    uIn.widthPx = ctx.targets?.internalWidth ?? ctx.width;
+    uIn.heightPx = ctx.targets?.internalHeight ?? ctx.height;
+    uIn.fovRad = ctx.view.fovRad;
+    uIn.atmosDensity = ring.atmosphere.density;
+    packGalacticBandUniforms(this.#uniforms, uIn);
     device.queue.writeBuffer(paramsBuffer, 0, this.#uniforms);
 
     if (!this.#bindGroup || this.#boundFrameUniforms !== ctx.frameUniforms) {

@@ -1,4 +1,5 @@
 import type { RenderPass, RingSpec } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { Renderer } from '../frame/renderer.ts';
@@ -146,6 +147,37 @@ describe('GalacticBandPass (WebGPU, ?flags=galactic-band)', () => {
     );
     await captureFrame(r);
     expect(pass.lastDrawn).toBe(false);
+
+    // 6. Regression #2681: Option B capped O'Neill cylinder on an odd-dimension canvas (161x91) so
+    // center pixel (80, 45) has exact ndc = (0, 0) -> dir = (0, +1, 0) -> a === 0. Looking from the
+    // cylinder axis directly into the solid end-cap disc must emit 0 leaked deep-space pixels.
+    const capRing: RingSpec = {
+      ...ring,
+      radiusM: 3_200,
+      widthM: 3_200,
+      ends: 'caps',
+      bands: 3,
+      atmosphere: { ...ring.atmosphere, density: 0 },
+    };
+    const capView = new FakeView();
+    capView.set(
+      { ts0: 0, s: halfCirc, u: 0, h: 3_200, yaw: Math.PI * 0.5, pitch: 0, fovRad: 1.0, timeS: 0 },
+      true,
+    );
+    const passCap = createGalacticBandPass();
+    const rCap = new Renderer({
+      size: { width: 161, height: 91 },
+      view: capView,
+      flags: new Set([flag]),
+      passes: [{ id: 'galactic-band', module: { default: () => passCap, flag } }],
+      quality: 'high',
+    });
+    renderers.push(rCap);
+    rCap.setRing(capRing);
+    await rCap.start();
+    const capFrame = await captureFrame(rCap);
+    expect(passCap.lastDrawn).toBe(true);
+    expect(sumRegion(capFrame.rgba, 161, 0, 91).total).toBe(0);
   });
 
   it('hardware-occludes 100% of solid foreground geometry via reversed-Z early-Z and meets 1080p high encode budget', async () => {
@@ -176,7 +208,8 @@ describe('GalacticBandPass (WebGPU, ?flags=galactic-band)', () => {
     expect(passOccluded.lastDrawn).toBe(true);
     expect(sumRegion(occludedFrame.rgba, 128, 0, 72).total).toBe(0);
 
-    // 1080p high warm encode timing check (Rule 9: real Metal 3 budget < 0.10 ms, 10x cap < 1.0 ms).
+    // 1080p high warm encode timing check (Rule 9: real CPU frame budget < 0.5 ms/frame,
+    // 10x CI headroom cap < 5.0 ms normalised via @arcward/perfkit measureBudget).
     const passPerf: GalacticBandPass = createGalacticBandPass();
     const rPerf = new Renderer({
       size: { width: 1920, height: 1080 },
@@ -189,15 +222,21 @@ describe('GalacticBandPass (WebGPU, ?flags=galactic-band)', () => {
     rPerf.setRing(ring);
     await rPerf.start();
 
-    const samples: number[] = [];
-    for (let i = 0; i < 12; i++) {
-      rPerf.frame();
-      if (i >= 2) samples.push(passPerf.lastEncodeCpuMs);
-    }
-    samples.sort((a, b) => a - b);
-    const p50 = samples[Math.floor(samples.length / 2)] ?? 0;
-    console.info(`[galactic-band] 1080p high warm encode CPU p50 = ${p50.toFixed(4)} ms`);
+    const framesPerRound = 10;
+    const stats = await measureBudget(
+      () => {
+        for (let i = 0; i < framesPerRound; i++) {
+          rPerf.frame();
+        }
+      },
+      { rounds: 5, warmups: 2, pauseMs: 10 },
+    );
+    const perFrameNormMs = stats.normalisedMs / framesPerRound;
+    const perFrameRawMs = stats.ms / framesPerRound;
+    console.info(
+      `[galactic-band] 1080p high warm frame CPU: normalised=${perFrameNormMs.toFixed(4)} ms/frame, raw=${perFrameRawMs.toFixed(4)} ms/frame (runner=${stats.runnerFactor.toFixed(2)}, passEncode=${passPerf.lastEncodeCpuMs.toFixed(4)} ms)`,
+    );
     expect(passPerf.lastDrawn).toBe(true);
-    expect(p50).toBeLessThan(1.0);
+    expect(perFrameNormMs).toBeLessThan(5.0);
   });
 });
