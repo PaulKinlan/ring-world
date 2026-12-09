@@ -100,12 +100,14 @@ export function createCraftAudioController(
 
   let audioCtx: BaseAudioContext | null = ctx ?? null;
   let ownsContext = false;
+  let contextAttempted = Boolean(ctx);
   let unlocked = false;
   let masterVolume = opts.volume === undefined ? 0.75 : clampFinite(opts.volume, 0, 2, 0);
 
   let output: GainNode | null = null;
   let outputConnected = false;
   let node: AudioWorkletNode | null = null;
+  let startGen = 0;
   let workletLoading = false;
   let workletFailed = false;
   let startedAudio = false;
@@ -150,7 +152,9 @@ export function createCraftAudioController(
   };
 
   const teardownWorklet = (sendStop: boolean): void => {
+    startGen++;
     pending.length = 0;
+    hasSent = false;
     const cur = node;
     node = null;
     workletLoading = false;
@@ -220,12 +224,13 @@ export function createCraftAudioController(
     const out = ensureOutput(c);
     if (!out) return;
 
+    const gen = ++startGen;
     workletLoading = true;
     startedAudio = true;
 
     const startup = (async () => {
       await c.audioWorklet.addModule(workletUrl);
-      if (disposed || workletFailed) return;
+      if (disposed || workletFailed || gen !== startGen) return;
       const processorOptions: CraftWorkletOptions = {
         initialParams: { ...current },
       };
@@ -235,7 +240,7 @@ export function createCraftAudioController(
         outputChannelCount: [2],
         processorOptions,
       });
-      if (disposed || workletFailed) {
+      if (disposed || workletFailed || gen !== startGen) {
         safeTeardownWorklet(workletNode, out, false, true);
         return;
       }
@@ -245,7 +250,7 @@ export function createCraftAudioController(
       hasSent = true;
 
       workletNode.onprocessorerror = () => {
-        if (workletFailed || disposed) return;
+        if (workletFailed || disposed || gen !== startGen) return;
         workletFailed = true;
         teardownWorklet(true);
         obs.error(new Error('craft audio processor error'));
@@ -267,7 +272,7 @@ export function createCraftAudioController(
     })();
 
     readyPromise = startup.catch((err: unknown) => {
-      if (!workletFailed && !disposed) {
+      if (!workletFailed && !disposed && gen === startGen) {
         workletFailed = true;
         teardownWorklet(node !== null);
         obs.error(err, { where: 'audio.craft.start' });
@@ -288,14 +293,20 @@ export function createCraftAudioController(
     }
   };
 
+  const tryCreateContext = (): void => {
+    if (audioCtx || contextAttempted) return;
+    contextAttempted = true;
+    const created = createCtxFn();
+    if (created) {
+      audioCtx = created;
+      ownsContext = true;
+    }
+  };
+
   const maybeStartIfActive = (resumeAllowed: boolean): void => {
     if (disposed || !isCraftAudioActive(current)) return;
-    if (!audioCtx && unlocked) {
-      const created = createCtxFn();
-      if (created) {
-        audioCtx = created;
-        ownsContext = true;
-      }
+    if (unlocked) {
+      tryCreateContext();
     }
     if (!audioCtx || audioCtx.state === 'closed') return;
     const canStart = unlocked || audioCtx.state === 'running' || isOfflineAudioContext(audioCtx);
@@ -320,13 +331,7 @@ export function createCraftAudioController(
     unlock(): void {
       if (disposed) return;
       unlocked = true;
-      if (!audioCtx) {
-        const created = createCtxFn();
-        if (created) {
-          audioCtx = created;
-          ownsContext = true;
-        }
-      }
+      tryCreateContext();
       if (audioCtx) {
         resumeIfSuspended(audioCtx);
       }
@@ -357,10 +362,11 @@ export function createCraftAudioController(
       if (disposed) return;
       masterVolume = clampFinite(v, 0, 2, 0);
       if (output && audioCtx && audioCtx.state !== 'closed') {
+        const t = Number.isFinite(audioCtx.currentTime) ? audioCtx.currentTime : 0;
         try {
-          output.gain.setTargetAtTime(masterVolume, audioCtx.currentTime, 0.05);
+          output.gain.setTargetAtTime(masterVolume, t, 0.05);
         } catch {
-          // Ignore closed or immutable AudioParam errors.
+          output.gain.value = masterVolume;
         }
       }
     },
