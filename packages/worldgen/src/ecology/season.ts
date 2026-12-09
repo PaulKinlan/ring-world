@@ -64,8 +64,10 @@ export function deriveSeasonCycle(spec: RingSpec): SeasonCycle {
   const kind = spec.light.kind;
 
   if (spec.light.kind === 'orbital') {
-    const tiltNorm = clamp(Math.abs(spec.light.orbit.tiltRad) / 0.5, 0.25, 1.4);
-    const orbitDays = Math.max(1, spec.light.orbit.dayLengthS / 86_400);
+    const rawTilt = spec.light.orbit.tiltRad;
+    const tiltNorm = Number.isFinite(rawTilt) ? clamp(Math.abs(rawTilt) / 0.5, 0.25, 1.4) : 0.5;
+    const rawDay = spec.light.orbit.dayLengthS;
+    const orbitDays = Number.isFinite(rawDay) ? Math.max(1, rawDay / 86_400) : 1;
     // Span 12 game hours .. 4 game days scaled gently by orbital day length.
     const periodGameS = Math.round(
       clamp(
@@ -94,7 +96,8 @@ export function deriveSeasonCycle(spec: RingSpec): SeasonCycle {
   if (spec.light.kind === 'squares') {
     // Slow shadow-plate duty-cycle drift: 8..48 game hours.
     const periodGameS = Math.round(28_800 + rng.nextFloat() * 144_000);
-    const squareFactor = clamp(spec.light.plates.count / 20, 0.5, 1.3);
+    const rawCount = spec.light.plates.count;
+    const squareFactor = Number.isFinite(rawCount) ? clamp(rawCount / 20, 0.5, 1.3) : 1;
     const tempAmplitudeC =
       Math.round(clamp(4.0 * squareFactor + rng.range(0.5, 2.5), 2, 10) * 10) / 10;
     const wetnessAmplitudeQ16 = Math.round(clamp(0.14 + rng.range(0, 0.08), 0.06, 0.26) * Q16_ONE);
@@ -110,9 +113,12 @@ export function deriveSeasonCycle(spec: RingSpec): SeasonCycle {
   }
 
   // Artificial illumination: gentle periodic modulation scaled by hardware & ring condition.
-  const condScale =
-    (CONDITION_DAMPING[spec.condition] ?? 0.8) *
-    (0.4 + 0.6 * clamp(spec.light.artificial.condition, 0, 1));
+  const damp = Object.hasOwn(CONDITION_DAMPING, spec.condition)
+    ? CONDITION_DAMPING[spec.condition]
+    : 0.8;
+  const rawArtCond = spec.light.artificial.condition;
+  const artCond = Number.isFinite(rawArtCond) ? clamp(rawArtCond, 0, 1) : 1;
+  const condScale = damp * (0.4 + 0.6 * artCond);
   const periodGameS = Math.round(21_600 + rng.nextFloat() * 64_800);
   const tempAmplitudeC =
     Math.round(clamp((1.8 + rng.range(0, 1.4)) * condScale, 0.5, 4.5) * 10) / 10;
