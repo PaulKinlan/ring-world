@@ -22,6 +22,7 @@ import { wrapPos } from '../core/pos.ts';
 import type { View } from '../core/types.ts';
 import { isFiniteRingPos } from '../player/capsule.ts';
 import { intersectRingArch, sectorNameAt, viewDirection } from './arch.ts';
+import { ARCH_WASM_MAX_BATCH, getArchWasmRuntime } from './wasm/runtime.ts';
 
 /** The water a survey ray lands on (`SurveyResult.water`, 35). */
 export type SurveyWater = NonNullable<SurveyResult['water']>;
@@ -56,10 +57,9 @@ export function groundSurveyRangeM(spec: RingSpec): number {
 }
 
 /**
- * Ray interval `[tStart, tEnd]` inside the ring's `[-halfW, +halfW]` band, clipped to
- * `[0, maxDistM]`, or `null` if the ray never enters the band within `maxDistM`.
+ * Pure-TS reference for `bandRaySpan`.
  */
-function bandRaySpan(
+export function bandRaySpanTs(
   u0: number,
   du: number,
   halfW: number,
@@ -83,6 +83,73 @@ function bandRaySpan(
   const tStart = Math.max(0, Math.min(tLo, tHi));
   const tEnd = Math.min(maxDistM, Math.max(tLo, tHi));
   return tEnd > tStart ? [tStart, tEnd] : null;
+}
+
+/**
+ * Ray interval `[tStart, tEnd]` inside the ring's `[-halfW, +halfW]` band, clipped to
+ * `[0, maxDistM]`, or `null` if the ray never enters the band within `maxDistM`.
+ */
+export function bandRaySpan(
+  u0: number,
+  du: number,
+  halfW: number,
+  maxDistM: number,
+): readonly [number, number] | null {
+  const rt = getArchWasmRuntime();
+  if (rt) {
+    if (!rt.exports.bandRaySpan(u0, du, halfW, maxDistM)) return null;
+    return [rt.out0[0] ?? 0, rt.out1[0] ?? 0];
+  }
+  return bandRaySpanTs(u0, du, halfW, maxDistM);
+}
+
+/**
+ * Clips `count` `(u0, du)` rays against `[-halfW, +halfW]` and `[0, maxDistM]` into caller
+ * typed arrays. Returns the number of rays with a positive span inside the band.
+ */
+export function bandRaySpanBatch(
+  u0s: ArrayLike<number>,
+  dus: ArrayLike<number>,
+  count: number,
+  halfW: number,
+  maxDistM: number,
+  outTStart: Float64Array,
+  outTEnd: Float64Array,
+  outHit: Uint8Array,
+): number {
+  const n = Math.min(Math.max(0, count | 0), u0s.length, dus.length);
+  if (n <= 0) return 0;
+  const rt = getArchWasmRuntime();
+  if (rt) {
+    const { exports, in0, in1, out0, out1, outHit: wasmHit } = rt;
+    let totalHits = 0;
+    for (let base = 0; base < n; base += ARCH_WASM_MAX_BATCH) {
+      const chunk = Math.min(ARCH_WASM_MAX_BATCH, n - base);
+      for (let i = 0; i < chunk; i++) {
+        in0[i] = u0s[base + i] ?? Number.NaN;
+        in1[i] = dus[base + i] ?? Number.NaN;
+      }
+      totalHits += exports.bandRaySpanBatch(chunk, halfW, maxDistM);
+      outTStart.set(out0.subarray(0, chunk), base);
+      outTEnd.set(out1.subarray(0, chunk), base);
+      outHit.set(wasmHit.subarray(0, chunk), base);
+    }
+    return totalHits;
+  }
+
+  let totalHits = 0;
+  for (let i = 0; i < n; i++) {
+    const span = bandRaySpanTs(u0s[i] ?? Number.NaN, dus[i] ?? Number.NaN, halfW, maxDistM);
+    if (!span) {
+      outHit[i] = 0;
+      continue;
+    }
+    outHit[i] = 1;
+    outTStart[i] = span[0];
+    outTEnd[i] = span[1];
+    totalHits++;
+  }
+  return totalHits;
 }
 
 export interface SurveyArtificialOptions {
