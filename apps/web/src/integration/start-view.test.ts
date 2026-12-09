@@ -204,11 +204,51 @@ describe('findStartPlace', () => {
 
   it('yields to the page during the main-thread sliced fallback', async () => {
     const { spec, from } = ring('great');
-    let ticks = 0;
-    const tick = setInterval(() => ticks++, 0);
-    await findStartPlace(spec, { pos: from, look: [0, 0] }, false, { worker: false });
-    clearInterval(tick);
-    expect(ticks).toBeGreaterThan(0);
+    const NativeMC = globalThis.MessageChannel;
+    const openPorts: MessagePort[] = [];
+    let yieldCalls = 0;
+    let interleavedAfterYield = 0;
+    let fakeMs = 1_000;
+    const nowSpy = vi.spyOn(globalThis.performance, 'now').mockImplementation(() => {
+      fakeMs += 0.5;
+      return fakeMs;
+    });
+
+    const scheduleProbeTask = () => {
+      const ch = new NativeMC();
+      openPorts.push(ch.port1, ch.port2);
+      ch.port1.onmessage = () => {
+        ch.port1.close();
+        ch.port2.close();
+        interleavedAfterYield++;
+      };
+      ch.port2.postMessage(0);
+    };
+
+    class SpyMessageChannel extends NativeMC {
+      constructor() {
+        super();
+        yieldCalls++;
+        if (yieldCalls === 1) {
+          scheduleProbeTask();
+        }
+      }
+    }
+
+    globalThis.MessageChannel = SpyMessageChannel as unknown as typeof MessageChannel;
+    try {
+      await findStartPlace(spec, { pos: from, look: [0, 0] }, false, { worker: false });
+    } finally {
+      globalThis.MessageChannel = NativeMC;
+      nowSpy.mockRestore();
+      for (const p of openPorts) {
+        try {
+          p.close();
+        } catch {}
+      }
+    }
+    expect(yieldCalls).toBeGreaterThan(0);
+    expect(interleavedAfterYield).toBe(1);
   });
 
   it('rejects with AbortError immediately when signalled', async () => {
