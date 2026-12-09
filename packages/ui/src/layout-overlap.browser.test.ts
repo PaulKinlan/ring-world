@@ -118,4 +118,47 @@ describe('HUD layout non-overlap invariants (#936)', () => {
     expect(toastRect).toBeTruthy();
     expect(toastRect?.bottom ?? 9999).toBeLessThanOrEqual(capRect.top + 1);
   });
+
+  it('keeps stacked M2 bottom-left action panels clear of top-left controls-hint at 1280x720 (#1259)', async () => {
+    await page.viewport(1280, 720);
+    const { root, panel, ui } = mountFake();
+    ui.flush();
+
+    // Activate every in-flow M2 bottom-left action panel simultaneously alongside expanded
+    // ring-picker and controls-hint (matching the full M2 combined-flags stack).
+    const controlsHint = panel('controls-hint');
+    controlsHint.hidden = false;
+    for (const id of [
+      'time',
+      'mode',
+      'thermals',
+      'cairns',
+      'artifacts',
+      'echo-stones',
+      'world-markings',
+    ]) {
+      const el = panel(id);
+      el.hidden = false;
+      if (el.childElementCount === 0) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.textContent = id;
+        el.append(btn);
+      }
+    }
+
+    const topLeft = root.querySelector<HTMLElement>('.aw-top-left');
+    const bottomLeft = root.querySelector<HTMLElement>('.aw-bottom-left');
+    expect(topLeft).toBeTruthy();
+    expect(bottomLeft).toBeTruthy();
+    if (!topLeft || !bottomLeft) return;
+
+    const tlRect = topLeft.getBoundingClientRect();
+    const blRect = bottomLeft.getBoundingClientRect();
+    const hintRect = controlsHint.getBoundingClientRect();
+
+    expect(getComputedStyle(bottomLeft).overflowY).toBe('auto');
+    expect(tlRect.bottom).toBeLessThanOrEqual(blRect.top);
+    expect(hintRect.bottom).toBeLessThanOrEqual(blRect.top);
+  });
 });

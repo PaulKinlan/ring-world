@@ -329,12 +329,40 @@ export const UI_CSS = `
   --aw-rh-atlas: 0px;
   --aw-rh-privacy: 0px;
   --aw-rh-presence: 0px;
+  --aw-lh-ring: 0px;
+  --aw-lh-tour: 0px;
+  --aw-lh-orrery: 0px;
+  --aw-lh-controls: 0px;
+  --aw-lh-presence: 0px;
 }
 .aw-ui:has(.aw-p-craft:not([hidden])) { --aw-rh-craft: 112px; }
 .aw-ui:has(.aw-p-craft:not([hidden]) .aw-craft-instruments:not([hidden])) { --aw-rh-craft: 290px; }
 .aw-ui:has(.aw-p-atlas:not([hidden])) { --aw-rh-atlas: 60px; }
 .aw-ui:has(.aw-privacy-card:not([hidden])) { --aw-rh-privacy: 228px; }
 .aw-ui:has(.aw-p-presence:not([hidden])) { --aw-rh-presence: 52px; }
+.aw-ui:has(.aw-p-ring-picker:not([hidden])) { --aw-lh-ring: 58px; }
+.aw-ui:has(.aw-p-ring-picker:not([hidden]) > .aw-body:not([hidden])) { --aw-lh-ring: 216px; }
+.aw-ui:has(.aw-p-ring-picker:not([hidden]) [data-tour="bar"]:not([hidden])) { --aw-lh-tour: 120px; }
+.aw-ui:has(.aw-p-ring-picker:not([hidden]) [data-orrery="panel"]:not([hidden])) { --aw-lh-orrery: 118px; }
+.aw-ui:has(.aw-p-controls-hint:not([hidden])) { --aw-lh-controls: 100px; }
+.aw-ui:has(.aw-top-left > .aw-p-presence:not([hidden])) { --aw-lh-presence: 52px; }
+@media (min-width: 641px) {
+  .aw-ui .aw-bottom-left {
+    max-height: max(
+      140px,
+      calc(
+        100dvh - 36px - var(--aw-lh-ring) - var(--aw-lh-tour) - var(--aw-lh-orrery) -
+          var(--aw-lh-controls) - var(--aw-lh-presence)
+      )
+    );
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+  }
+  .aw-ui .aw-bottom-left > .aw-panel {
+    flex: 0 0 auto;
+  }
+}
 .aw-panel.aw-p-perf-hud {
   max-height: max(
     72px,
