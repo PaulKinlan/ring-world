@@ -456,8 +456,15 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
       waterfallsPending.set(provinceId, id);
       result.then(
         (res) => {
-          if (gen !== waterfallsGen || key !== k || res.kind !== 'waterNetwork') return;
+          if (gen !== waterfallsGen || key !== k) return;
           waterfallsPending.delete(provinceId);
+          if (res.kind !== 'waterNetwork') {
+            obs.error(new Error(`unexpected genWaterNetwork result kind: ${res.kind}`), {
+              kind: 'render.waterfalls.network',
+            });
+            pumpWaterfalls();
+            return;
+          }
           try {
             const parsed = extractPackedWaterfallProvince(res.data, provinceId);
             if (parsed) cacheWaterfallProvince(activeSpec, parsed);
@@ -695,6 +702,16 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
     }
   };
 
+  const safeUploadOverview = (band: OverviewData): void => {
+    for (const t of overviewTakers) {
+      try {
+        t.uploadOverview(band);
+      } catch (e) {
+        obs.error(e, { kind: 'worldgen.overview' });
+      }
+    }
+  };
+
   const applyDirtyInland = (upload: boolean): void => {
     if (!inland || inlandDirtyR1 <= inlandDirtyR0) return;
     dirtyWindow[0] = inlandDirtyR0;
@@ -703,7 +720,7 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
     inlandDirtyR1 = -1;
     for (const b of bands) {
       if (applyInlandWater(inland, b, dirtyWindow) && upload) {
-        for (const t of overviewTakers) t.uploadOverview(b);
+        safeUploadOverview(b);
       }
     }
   };
@@ -773,7 +790,7 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
         if (touched[1] > inlandDirtyR1) inlandDirtyR1 = touched[1];
         inlandTimer ??= setTimeout(flushInland, INLAND_WATER_FLUSH_MS);
       }
-      if (inland.added.size === inlandTotal) {
+      if (!inlandComplete && inland.added.size >= inlandTotal) {
         inlandComplete = true;
         syncCachedInland();
         obs.event('worldgen.overview-inland-water', {
@@ -802,8 +819,15 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
       inlandPending.push(id);
       result.then(
         (res) => {
-          if (gen !== inlandGen || !inland || res.kind !== 'waterNetwork') return;
+          if (gen !== inlandGen || !inland) return;
           removeId(inlandPending, id);
+          if (res.kind !== 'waterNetwork') {
+            obs.error(new Error(`unexpected genWaterNetwork result kind: ${res.kind}`), {
+              kind: 'worldgen.overview-inland-water',
+            });
+            pumpInland();
+            return;
+          }
           inlandQueue.push(res.data);
           inlandDrainTimer ??= setTimeout(drainInland, 0);
         },
@@ -864,9 +888,7 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
     if (cached && cached.width === width && cached.height === height) {
       touchCache(k, cached);
       bands = cached.bands.slice();
-      for (const b of bands) {
-        for (const t of overviewTakers) t.uploadOverview(b);
-      }
+      for (const b of bands) safeUploadOverview(b);
       startInland(s, k, width, height, cached);
       emitBootOverviewReady(0, width, height, bands.length, true);
       obs.event('worldgen.overview', {
@@ -942,13 +964,7 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
         removeId(pending, id);
         bands.push(res.data);
         if (inland) applyInlandWater(inland, res.data);
-        for (const t of overviewTakers) {
-          try {
-            t.uploadOverview(res.data);
-          } catch (e) {
-            obs.error(e, { kind: 'worldgen.overview' });
-          }
-        }
+        safeUploadOverview(res.data);
         finishBand();
       }, onFailure);
     };
@@ -1044,9 +1060,7 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
       // A new set of passes (first ring, or after a device recovery) starts with the
       // stand-in map: give every overview consumer every band that has already arrived.
       if (overviewTakers.length === 0) return;
-      for (const b of bands) {
-        for (const t of overviewTakers) t.uploadOverview(b);
-      }
+      for (const b of bands) safeUploadOverview(b);
       if (spec && key) requestOverview(spec, key);
     },
   };

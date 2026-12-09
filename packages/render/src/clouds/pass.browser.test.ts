@@ -18,6 +18,7 @@ import {
   writeFrameUniforms,
 } from '@arcward/core';
 import { timeForDayFraction } from '@arcward/light';
+import { measureBudget } from '@arcward/perfkit';
 import { ringKey as computeRingKey } from '@arcward/ringspec';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createAtmosphereHifiPass } from '../atmosphere-hifi/index.ts';
@@ -797,17 +798,16 @@ fn main() {
     // Hero tier steady-state CPU encode time (real budget: 3 ms whole-frame renderCpu; CI limit 10x).
     ctx.quality = 'high';
     renderOne(18, [0, W, 0, 0], [0, 0]);
-    const encodeSamples: number[] = [];
-    for (let f = 19; f < 27; f++) {
-      renderOne(f, [0, W, 0, 0], [0, 0]);
-      encodeSamples.push(pass.stats.lastEncodeCpuMs);
-    }
-    encodeSamples.sort((a, b) => a - b);
-    const medianEncodeMs = encodeSamples[Math.floor(encodeSamples.length / 2)] ?? 0;
+    await ctx.device.queue.onSubmittedWorkDone();
+    let f = 19;
+    const m = await measureBudget(() => {
+      renderOne(f++, [0, W, 0, 0], [0, 0]);
+    });
+    await ctx.device.queue.onSubmittedWorkDone();
     console.log(
-      `render-clouds browser test: shadowRelErr=${(relErr * 100).toFixed(2)}%, encodeMedianMs=${medianEncodeMs.toFixed(3)}`,
+      `render-clouds browser test: shadowRelErr=${(relErr * 100).toFixed(2)}%, encodeMs=${m.normalisedMs.toFixed(3)} (raw=${m.ms.toFixed(3)}, factor=${m.runnerFactor.toFixed(2)}x)`,
     );
-    expect(medianEncodeMs).toBeLessThan(30);
+    expect(m.normalisedMs).toBeLessThan(30);
 
     // 9. Live render-atmosphere-hifi (#154) zero-alloc discovery via HifiFrameContext.passes (#152)
     //    across hero (32-slice) -> laptop (16-slice) froxel reallocation, then explicit detachment

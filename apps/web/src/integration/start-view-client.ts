@@ -51,11 +51,16 @@ function runInWorker(spec: RingSpec, from: RingPos, signal?: AbortSignal): Promi
       if (settled) return;
       settled = true;
       const msgStart = performance.now();
-      const data = ev.data;
+      const data = ev.data as unknown;
       cleanup();
       busyMs += performance.now() - msgStart;
-      if (data.ok) resolve({ ok: true, view: data.view, busyMs });
-      else reject(new Error(data.message));
+      if (!data || typeof data !== 'object' || typeof (data as { ok?: unknown }).ok !== 'boolean') {
+        resolve({ ok: false, fallback: true });
+        return;
+      }
+      const res = data as StartViewResponse;
+      if (res.ok) resolve({ ok: true, view: res.view, busyMs });
+      else reject(new Error(res.message));
     };
     const onError = (ev: Event) => {
       if (settled) return;

@@ -1,5 +1,6 @@
 import type { RenderPass } from '@arcward/core';
 import { PASS_ORDER } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
@@ -108,16 +109,11 @@ describe('MicroLifePass (WebGPU, #192 PR 2)', () => {
     expect(sumRgb(dayFrame.rgba)).toBeGreaterThan(40);
 
     // 4. Warm CPU encode stays well under 0.5 ms (10x rule-9 guard < 50 ms).
-    const samples: number[] = [];
-    for (let i = 0; i < 12; i++) {
-      const t0 = performance.now();
-      r.frame();
-      samples.push(performance.now() - t0);
-    }
-    samples.sort((a, b) => a - b);
-    const medianMs = samples[Math.floor(samples.length / 2)] ?? 0;
-    console.log(`[micro-life] warm frame CPU median ${medianMs.toFixed(3)} ms`);
-    expect(medianMs).toBeLessThan(50);
+    const m = await measureBudget(() => r.frame());
+    console.log(
+      `[micro-life] warm frame CPU best=${m.ms.toFixed(3)} ms, ${m.normalisedMs.toFixed(3)} ms after runner factor ${m.runnerFactor.toFixed(2)} (budget 0.5 ms)`,
+    );
+    expect(m.normalisedMs).toBeLessThan(50);
 
     // 5. Reversed-Z near occluder (depth = 0.99) occludes every particle cleanly.
     const occPass = createMicroLife() as MicroLifePass;

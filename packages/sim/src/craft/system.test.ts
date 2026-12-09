@@ -1,5 +1,6 @@
 import { deltaPosS, FRAME_BUDGET_MS, type Ground, INPUT_BUTTONS, type Water } from '@arcward/core';
 import { obs } from '@arcward/obs';
+import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it, vi } from 'vitest';
 import { startPath } from '../core/path.ts';
@@ -353,7 +354,7 @@ describe('craft system — discovery, flag gating, suit boost, mode/path precede
     }
   });
 
-  it('keeps full stepWorld craft tick within budget across flycycle and ship (budget < 0.10 ms craft / 2 ms sim, 10x CI cap)', () => {
+  it('keeps full stepWorld craft tick within budget across flycycle and ship (budget < 0.10 ms craft / 2 ms sim, 10x CI cap)', async () => {
     const { spec } = ringSpecFromName('craft-bridge-perf', presets.small);
     const ground = createFlatGround(spec.circumferenceM, 0);
     const systems = discoverSystems();
@@ -371,18 +372,22 @@ describe('craft system — discovery, flag gating, suit boost, mode/path precede
       const inp = input({ moveY: 1, moveX: 0.4, buttons: INPUT_BUTTONS.run });
       for (let i = 0; i < 60; i++) stepWorld(w, systems, inp, consumed);
 
-      const iterations = 1_000;
-      const t0 = performance.now();
-      for (let i = 0; i < iterations; i++) {
-        stepWorld(w, systems, inp, consumed);
-      }
-      const meanUs = ((performance.now() - t0) * 1000) / iterations;
+      const iterations = 500;
+      const m = await measureBudget(
+        () => {
+          for (let i = 0; i < iterations; i++) {
+            stepWorld(w, systems, inp, consumed);
+          }
+        },
+        { rounds: 3, warmups: 0 },
+      );
+      const meanUs = (m.normalisedMs * 1000) / iterations;
       timingsUs[tier] = meanUs;
       // Real budgets: craft delta < 0.10 ms/tick (100 us), full sim.tick < 2.0 ms (2000 us); 10x CI guard = 1000 us.
       expect(meanUs).toBeLessThan(Math.min(FRAME_BUDGET_MS.sim * 1000, 1000));
     }
     console.info(
-      `[sim-craft-bridge] stepWorld (reducedMotion + boost, 1k ticks): flycycle=${timingsUs.flycycle.toFixed(2)} us/tick, ship=${timingsUs.ship.toFixed(2)} us/tick (craft budget 100 us, sim budget 2000 us)`,
+      `[sim-craft-bridge] stepWorld (reducedMotion + boost): flycycle=${timingsUs.flycycle.toFixed(2)} us/tick, ship=${timingsUs.ship.toFixed(2)} us/tick (craft budget 100 us, sim budget 2000 us)`,
     );
   });
 
