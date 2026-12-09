@@ -1,22 +1,20 @@
-import { PASS_ORDER, type RenderPass } from '@arcward/core';
+import { emptyViewState, FRAME_UNIFORMS_BYTES, PASS_ORDER, type RenderPass } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { NEAR_M } from '../frame/camera.ts';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import { Renderer } from '../frame/renderer.ts';
+import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
-import createSkyRainbowPass, { flag, SKY_RAINBOW_PASS_ORDER, type SkyRainbowPass } from './pass.ts';
-
-function isSoftwareAdapter(adapter: GPUAdapter | null): boolean {
-  if (!adapter) return false;
-  const info = adapter.info as
-    | { isFallbackAdapter?: boolean; description?: string; device?: string; vendor?: string }
-    | undefined;
-  if (info?.isFallbackAdapter) return true;
-  const desc = `${info?.vendor ?? ''} ${info?.device ?? ''} ${info?.description ?? ''}`;
-  return /swiftshader|llvmpipe|lavapipe|mesa|software/i.test(desc);
-}
+import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import createSkyRainbowPass, {
+  buildSkyRainbowShaderWgsl,
+  flag,
+  SKY_RAINBOW_PASS_ORDER,
+  type SkyRainbowPass,
+} from './pass.ts';
 
 function sumRgb(rgba: Uint8Array): number {
   let total = 0;
@@ -103,7 +101,7 @@ describe('SkyRainbowPass (WebGPU, ?flags=sky-rainbow)', () => {
     expect(SKY_RAINBOW_PASS_ORDER).toBe(PASS_ORDER.clouds + 41);
 
     const adapter = await navigator.gpu?.requestAdapter();
-    const isSoftware = isSoftwareAdapter(adapter ?? null);
+    const isSoftware = isSoftwareWebGpuAdapter(adapter ?? null);
 
     const ring = { ...debugRing(), seed: 77427n };
     const vacuumRing = { ...ring, atmosphere: { ...ring.atmosphere, density: 0 } };
@@ -222,7 +220,16 @@ describe('SkyRainbowPass (WebGPU, ?flags=sky-rainbow)', () => {
     const rightLimb = sampleBandRgb(limbFrame.rgba, 512, 512, 0.68, 0.46, 0.82, 0.54);
     expect(rightLimb.total).toBeGreaterThan(5_000);
     expect(leftMirror.total).toBe(0);
-    view.set({ pitch: camPitchRad }, true);
+
+    // 1c. Extreme oblique grazing view where outer annulus vertices hit w < 0 (`dotAntiSun ~ 0.14`)
+    //     renders cleanly via hardware clipping with zero drop-outs!
+    view.set({ yaw: 1.44, pitch: 0.12, fovRad: 1.35 }, true);
+    pass.setDebugOverride({ sunDir: sunBehind, sunVisible: 1, strength: 1.0 });
+    const obliqueFrame = await captureFrame(r);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(sumRgb(obliqueFrame.rgba)).toBeGreaterThan(3_000);
+
+    view.set({ yaw: 0, pitch: camPitchRad, fovRad }, true);
 
     // 2. High-noon sun (> 42.4 deg / > 0.74 rad) -> strict 0-draw fast-skip + 0 RGB.
     pass.setDebugOverride({
@@ -326,5 +333,189 @@ describe('SkyRainbowPass (WebGPU, ?flags=sky-rainbow)', () => {
     );
     expect(perfPass.lastDrawCalls).toBe(1);
     expect(budget.normalisedMs).toBeLessThan(capMs);
+  });
+
+  it('compiles f32 and shader-f16 variants and meets 1080p GPU timestamp budget', async () => {
+    const adapter = await navigator.gpu.requestAdapter();
+    expect(adapter).not.toBeNull();
+    if (!adapter) return;
+
+    const hasF16 = adapter.features.has('shader-f16');
+    const hasTimestamps = adapter.features.has('timestamp-query');
+    const requiredFeatures: GPUFeatureName[] = [];
+    if (hasF16) requiredFeatures.push('shader-f16');
+    if (hasTimestamps) requiredFeatures.push('timestamp-query');
+
+    const device = await adapter.requestDevice({ requiredFeatures });
+    const resources: Array<{ destroy(): void }> = [];
+    try {
+      const f32Module = device.createShaderModule({ code: buildSkyRainbowShaderWgsl(false) });
+      const f32Info = await f32Module.getCompilationInfo();
+      expect(f32Info.messages.filter((m) => m.type === 'error')).toEqual([]);
+
+      if (hasF16) {
+        const f16Module = device.createShaderModule({ code: buildSkyRainbowShaderWgsl(true) });
+        const f16Info = await f16Module.getCompilationInfo();
+        expect(f16Info.messages.filter((m) => m.type === 'error')).toEqual([]);
+      }
+
+      const ring = debugRing();
+      const pass = createSkyRainbowPass() as SkyRainbowPass;
+      resources.push(pass);
+      await pass.init(device, ring);
+      expect(pass.usedF16).toBe(hasF16);
+
+      const isSoftware = isSoftwareWebGpuAdapter(adapter);
+      const width = isSoftware ? 320 : 1920;
+      const height = isSoftware ? 180 : 1080;
+      const totalFrames = isSoftware ? 8 : 24;
+      const warmupFrames = isSoftware ? 2 : 8;
+
+      const colorTex = device.createTexture({
+        size: [width, height],
+        format: SCENE_COLOR_FORMAT,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+      });
+      resources.push(colorTex);
+      const depthTex = device.createTexture({
+        size: [width, height],
+        format: SCENE_DEPTH_FORMAT,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+      });
+      resources.push(depthTex);
+
+      const uniformBuf = device.createBuffer({
+        size: FRAME_UNIFORMS_BYTES,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+      resources.push(uniformBuf);
+
+      const u8 = new Uint8Array(FRAME_UNIFORMS_BYTES);
+      const f32 = new Float32Array(u8.buffer);
+      f32.set([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], 0); // viewProj
+      f32.set([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], 16); // invViewProj
+      f32.set([0, 0, -1, 0], 48); // viewDir
+      f32.set([0.4, 0.25, -0.88, 0], 52); // sunDir
+      f32.set([0.9, 0.9, 0.9, 1.0], 56); // sunIrradiance
+      f32.set([width, height, 1 / width, 1 / height], 60); // viewport
+      f32.set([0, 0, 0, NEAR_M], 64); // camera
+      f32.set([3.5, 0, 0, 0], 68); // timeSec
+      device.queue.writeBuffer(uniformBuf, 0, u8);
+
+      const querySet = hasTimestamps
+        ? device.createQuerySet({ type: 'timestamp', count: 2 })
+        : null;
+      if (querySet) resources.push(querySet);
+      const resolveBuf = hasTimestamps
+        ? device.createBuffer({
+            size: 16,
+            usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC,
+          })
+        : null;
+      if (resolveBuf) resources.push(resolveBuf);
+      const readbackBuf = hasTimestamps
+        ? device.createBuffer({
+            size: 16,
+            usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+          })
+        : null;
+      if (readbackBuf) resources.push(readbackBuf);
+
+      const colorView = colorTex.createView();
+      const depthView = depthTex.createView();
+      const view = emptyViewState();
+      const gpuSamplesMs: number[] = [];
+
+      device.pushErrorScope('validation');
+      for (let i = 0; i < totalFrames; i++) {
+        const encoder = device.createCommandEncoder();
+        // Seed depth with a clear (z = 0 reversed-Z sky) so Early-Z + depthReadOnly exercise real depth.
+        encoder
+          .beginRenderPass({
+            colorAttachments: [],
+            depthStencilAttachment: {
+              view: depthView,
+              depthClearValue: 0,
+              depthLoadOp: 'clear',
+              depthStoreOp: 'store',
+            },
+          })
+          .end();
+
+        let injectedTs = false;
+        const timedEncoder = new Proxy(encoder, {
+          get(target, prop) {
+            if (prop === 'beginRenderPass') {
+              return (desc: GPURenderPassDescriptor) => {
+                if (querySet && !injectedTs) {
+                  injectedTs = true;
+                  return target.beginRenderPass({
+                    ...desc,
+                    timestampWrites: {
+                      querySet,
+                      beginningOfPassWriteIndex: 0,
+                      endOfPassWriteIndex: 1,
+                    },
+                  });
+                }
+                return target.beginRenderPass(desc);
+              };
+            }
+            const v: unknown = Reflect.get(target, prop, target);
+            return typeof v === 'function' ? v.bind(target) : v;
+          },
+        });
+
+        const ctx: HifiFrameContext = {
+          device,
+          encoder: timedEncoder,
+          colorView,
+          depthView,
+          frameUniforms: uniformBuf,
+          view,
+          origin: { absS: 0, u: 0, h: 0 },
+          ring,
+          timeS: 3.5 + i * 0.016,
+          dtS: 0.016,
+          quality: 'high',
+          width,
+          height,
+        };
+        pass.encode(ctx);
+        if (querySet && resolveBuf && readbackBuf && injectedTs && i >= warmupFrames) {
+          encoder.resolveQuerySet(querySet, 0, 2, resolveBuf, 0);
+          encoder.copyBufferToBuffer(resolveBuf, 0, readbackBuf, 0, 16);
+          device.queue.submit([encoder.finish()]);
+          await readbackBuf.mapAsync(GPUMapMode.READ);
+          const times = new BigUint64Array(readbackBuf.getMappedRange());
+          const t0 = times[0] ?? 0n;
+          const t1 = times[1] ?? 0n;
+          const dtNs = t1 >= t0 ? t1 - t0 : 0n;
+          readbackBuf.unmap();
+          gpuSamplesMs.push(Number(dtNs) / 1e6);
+        } else {
+          device.queue.submit([encoder.finish()]);
+        }
+      }
+      await device.queue.onSubmittedWorkDone();
+      const err = await device.popErrorScope();
+      expect(err).toBeNull();
+
+      if (gpuSamplesMs.length > 0) {
+        const sorted = [...gpuSamplesMs].sort((a, b) => a - b);
+        const p50 = sorted[Math.floor(sorted.length * 0.5)] ?? 0;
+        const p95 = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))] ?? 0;
+        const capMs = isSoftware ? 25.0 : 0.5;
+        console.info(
+          `[sky-rainbow ${width}x${height} gpu] p50=${p50.toFixed(4)} ms p95=${p95.toFixed(4)} ms (f16=${hasF16}, sw=${isSoftware}, cap=${capMs} ms)`,
+        );
+        expect(p50).toBeLessThan(capMs);
+      }
+    } finally {
+      for (const res of resources.reverse()) {
+        res.destroy();
+      }
+      device.destroy();
+    }
   });
 });

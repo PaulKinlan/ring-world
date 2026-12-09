@@ -9,11 +9,10 @@
 import type { FrameContext, RenderPass, RenderPassFactory, RingSpec } from '@arcward/core';
 import {
   applySharedColorViewport,
-  createSharedColorPipelines,
   type HifiFrameContext,
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
-import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import {
   createSkyRainbowPackScratch,
@@ -22,6 +21,7 @@ import {
   SKY_RAINBOW_PASS_ORDER,
   SKY_RAINBOW_UNIFORM_BYTES,
   SKY_RAINBOW_UNIFORM_FLOATS,
+  SKY_RAINBOW_VERTEX_COUNT,
   type SkyRainbowDebugOverride,
   type SkyRainbowSkipReason,
 } from './model.ts';
@@ -52,7 +52,7 @@ export function buildSkyRainbowShaderWgsl(useF16 = false): string {
 }
 
 export const flag = SKY_RAINBOW_FLAG;
-export { SKY_RAINBOW_PASS_ORDER };
+export { SKY_RAINBOW_PASS_ORDER, SKY_RAINBOW_VERTEX_COUNT };
 export const SKY_RAINBOW_SHADER_WGSL = buildSkyRainbowShaderWgsl(false);
 
 export interface SkyRainbowPassOptions {
@@ -93,6 +93,10 @@ export class SkyRainbowPass implements RenderPass {
     loadOp: 'load',
     storeOp: 'store',
   };
+  readonly #depth: GPURenderPassDepthStencilAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    depthReadOnly: true,
+  };
   readonly #passDesc: GPURenderPassDescriptor;
 
   lastDrawCalls = 0;
@@ -106,6 +110,7 @@ export class SkyRainbowPass implements RenderPass {
     this.#passDesc = {
       label: 'sky-rainbow',
       colorAttachments: [this.#color],
+      depthStencilAttachment: this.#depth,
     };
   }
 
@@ -158,10 +163,16 @@ export class SkyRainbowPass implements RenderPass {
         },
       ],
     });
-    const pipelineDesc: GPURenderPipelineDescriptor = {
+    const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+    const createPipe = (desc: GPURenderPipelineDescriptor) =>
+      typeof device.createRenderPipelineAsync === 'function'
+        ? device.createRenderPipelineAsync(desc)
+        : Promise.resolve(device.createRenderPipeline(desc));
+
+    const depthlessDesc: GPURenderPipelineDescriptor = {
       label: 'sky-rainbow',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-      vertex: { module, entryPoint: 'vs' },
+      layout: pipelineLayout,
+      vertex: { module, entryPoint: 'vs', constants: { SR_EARLY_Z: 0 } },
       fragment: {
         module,
         entryPoint: 'fs',
@@ -175,15 +186,26 @@ export class SkyRainbowPass implements RenderPass {
           },
         ],
       },
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      primitive: { topology: 'triangle-strip', cullMode: 'none' },
     };
 
-    const pipes = await createSharedColorPipelines(
-      device,
-      pipelineDesc,
-      () => this.#initToken !== token,
-    );
-    if (!pipes) return;
+    const depthless = await createPipe(depthlessDesc);
+    if (this.#initToken !== token) return;
+
+    // Early-Z companion (`SR_EARLY_Z = true`): hardware-rejects `< 120 m` foreground pixels
+    // before fragment dispatch while keeping read-only depth compatible with `textureLoad`.
+    const roDepthDesc: GPURenderPipelineDescriptor = {
+      ...depthlessDesc,
+      label: 'sky-rainbow (ro-depth-ez)',
+      vertex: { module, entryPoint: 'vs', constants: { SR_EARLY_Z: 1 } },
+      depthStencil: {
+        format: SCENE_DEPTH_FORMAT,
+        depthWriteEnabled: false,
+        depthCompare: 'greater',
+      },
+    };
+    const readOnlyDepth = await createPipe(roDepthDesc);
+    if (this.#initToken !== token) return;
 
     let uniformBuffer: GPUBuffer | null = null;
     try {
@@ -192,6 +214,10 @@ export class SkyRainbowPass implements RenderPass {
         size: SKY_RAINBOW_UNIFORM_BYTES,
         usage: GPU_USAGE_UNIFORM | GPU_USAGE_COPY_DST,
       });
+      if (this.#initToken !== token) {
+        safeDestroy(uniformBuffer);
+        return;
+      }
     } catch (err) {
       safeDestroy(uniformBuffer);
       this.destroy();
@@ -201,8 +227,8 @@ export class SkyRainbowPass implements RenderPass {
     this.#device = device;
     this.#layout = layout;
     this.#uniformBuffer = uniformBuffer;
-    this.#pipeline = pipes.depthless;
-    this.#readOnlyDepthPipeline = pipes.readOnlyDepth;
+    this.#pipeline = depthless;
+    this.#readOnlyDepthPipeline = readOnlyDepth;
     this.#usedF16 = useF16;
   }
 
@@ -293,7 +319,7 @@ export class SkyRainbowPass implements RenderPass {
       applySharedColorViewport(shared.encoder, w, h);
       shared.encoder.setPipeline(sharedPipe);
       shared.encoder.setBindGroup(0, this.#bindGroup);
-      shared.encoder.draw(3);
+      shared.encoder.draw(SKY_RAINBOW_VERTEX_COUNT);
       this.lastDrawCalls = 1;
       this.lastCoalesced = true;
       this.lastStrength = packed.strength;
@@ -304,15 +330,19 @@ export class SkyRainbowPass implements RenderPass {
     let rp: GPURenderPassEncoder | null = null;
     try {
       this.#color.view = ctx.colorView;
+      this.#depth.view = ctx.depthView;
+      const standalonePipe = this.#readOnlyDepthPipeline ?? pipeline;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
-      rp.setPipeline(pipeline);
+      applySharedColorViewport(rp, w, h);
+      rp.setPipeline(standalonePipe);
       rp.setBindGroup(0, this.#bindGroup);
-      rp.draw(3);
+      rp.draw(SKY_RAINBOW_VERTEX_COUNT);
     } finally {
       try {
         rp?.end();
       } finally {
         this.#color.view = undefined as unknown as GPUTextureView;
+        this.#depth.view = undefined as unknown as GPUTextureView;
       }
     }
 
@@ -331,6 +361,7 @@ export class SkyRainbowPass implements RenderPass {
     this.#bindGroup = null;
     this.#boundDepthView = null;
     this.#color.view = undefined as unknown as GPUTextureView;
+    this.#depth.view = undefined as unknown as GPUTextureView;
     this.#device = null;
     this.#usedF16 = false;
     this.lastDrawCalls = 0;

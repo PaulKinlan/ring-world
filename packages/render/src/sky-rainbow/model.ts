@@ -9,6 +9,10 @@ export const SKY_RAINBOW_FLAG = 'sky-rainbow';
 export const SKY_RAINBOW_PASS_ORDER = PASS_ORDER.clouds + 41; // 351: unused slot after meteor-shower (350), before starwell-beams (356)
 export const SKY_RAINBOW_UNIFORM_FLOATS = 24; // 96 bytes (6 x vec4f)
 export const SKY_RAINBOW_UNIFORM_BYTES = SKY_RAINBOW_UNIFORM_FLOATS * 4;
+/** Hollow 3D tangent-plane 24-segment annulus count (matches `SR_ANNULUS_SEGS` in `sky-rainbow.wgsl`). */
+export const SKY_RAINBOW_ANNULUS_SEGMENTS = 24;
+/** Triangle-strip vertex count for the closed 24-segment hollow annulus (`2 * (24 + 1) = 50`). */
+export const SKY_RAINBOW_VERTEX_COUNT = (SKY_RAINBOW_ANNULUS_SEGMENTS + 1) * 2;
 
 export const SKY_RAINBOW_MIN_AIR_DENSITY = 0.02;
 export const SKY_RAINBOW_MIN_SUN_VIS = 0.12;
@@ -283,11 +287,11 @@ export function packSkyRainbowUniformsInto(
   out[6] = rz;
   out[7] = aspect;
 
-  // vec4[2]: camUp + animTimeS (strictly 0 under reducedMotion for exact 0-byte freeze)
+  // vec4[2]: camUp + positive-wrapped animTimeS (strictly 0 under reducedMotion for exact 0-byte freeze)
   out[8] = ux;
   out[9] = uy;
   out[10] = uz;
-  out[11] = reducedMotion ? 0 : safeTime % 3600;
+  out[11] = reducedMotion ? 0 : ((safeTime % 3600) + 3600) % 3600;
 
   // vec4[3]: antiSunDir + strength
   out[12] = asX;

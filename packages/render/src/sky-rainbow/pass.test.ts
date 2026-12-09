@@ -1,4 +1,5 @@
 import type { FrameContext, RingSpec } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { NEAR_M } from '../frame/camera.ts';
@@ -13,6 +14,7 @@ import {
   SKY_RAINBOW_MIN_FOREGROUND_DIST_M,
   SKY_RAINBOW_PASS_ORDER,
   SKY_RAINBOW_UNIFORM_FLOATS,
+  SKY_RAINBOW_VERTEX_COUNT,
   type SkyRainbowSkipReason,
 } from './model.ts';
 import createSkyRainbowPass, {
@@ -91,10 +93,14 @@ function makeFrameCtx(
   const draw = vi.fn();
   const setPipeline = vi.fn();
   const setBindGroup = vi.fn();
+  const setViewport = vi.fn();
+  const setScissorRect = vi.fn();
   const end = vi.fn();
   const beginRenderPass = vi.fn(() => ({
     setPipeline,
     setBindGroup,
+    setViewport,
+    setScissorRect,
     draw,
     end,
   }));
@@ -135,7 +141,7 @@ function makeFrameCtx(
         setScissorRect: sharedSetScissorRect,
         draw: sharedDraw,
       },
-      hasDepth: mode === 'writable-depth',
+      hasDepth: mode === 'writable-depth' || mode === 'readonly-depth',
       hasReadOnlyDepth: mode === 'readonly-depth',
     };
   }
@@ -143,6 +149,7 @@ function makeFrameCtx(
   return {
     ctx,
     draw,
+    setViewport,
     beginRenderPass,
     sharedDraw,
     sharedSetPipeline,
@@ -155,6 +162,7 @@ describe('SkyRainbowPass (?flags=sky-rainbow)', () => {
   it('exports auto-discovery flag, unused order 351, and shader invariants', () => {
     expect(flag).toBe(SKY_RAINBOW_FLAG);
     expect(SKY_RAINBOW_PASS_ORDER).toBe(351);
+    expect(SKY_RAINBOW_VERTEX_COUNT).toBe(50);
     const pass = createSkyRainbowPass();
     expect(pass.name).toBe('sky-rainbow');
     expect(pass.order).toBe(351);
@@ -162,11 +170,16 @@ describe('SkyRainbowPass (?flags=sky-rainbow)', () => {
     const f32Wgsl = buildSkyRainbowShaderWgsl(false);
     const f16Wgsl = buildSkyRainbowShaderWgsl(true);
     expect(SKY_RAINBOW_SHADER_WGSL).toBe(f32Wgsl);
-    expect(f16Wgsl).toContain('enable f16;');
+    expect(f16Wgsl.startsWith('enable f16;')).toBe(true);
     expect(f32Wgsl).not.toContain('enable f16;');
-    // Zero pow() calls and zero screen-space derivatives anywhere in shader source.
-    expect(f32Wgsl).not.toMatch(/\bpow\s*\(/);
-    expect(f32Wgsl).not.toMatch(/\b(dpdx|dpdy|fwidth)\b/);
+    for (const src of [f32Wgsl, f16Wgsl]) {
+      const codeOnly = src.replace(/\/\/[^\n]*/g, '');
+      expect(codeOnly).toContain('SR_ANNULUS_SEGS');
+      expect(codeOnly).toContain('SR_EARLY_Z');
+      expect(codeOnly).toContain('exp2(');
+      expect(codeOnly).not.toMatch(/\bpow\s*\(/);
+      expect(codeOnly).not.toMatch(/\b(dpdx|dpdy|fwidth|workgroupBarrier|storageBarrier)\b/);
+    }
   });
 
   it('computes physical rainbow strength and enforces airless/wrecked/night/high-sun skips', () => {
@@ -315,13 +328,18 @@ describe('SkyRainbowPass (?flags=sky-rainbow)', () => {
     expect(pass.lastDrawCalls).toBe(1);
     expect(pass.lastCoalesced).toBe(true);
     expect(pass.lastSkipReason).toBe('ok');
-    expect(ro.sharedDraw).toHaveBeenCalledWith(3);
+    expect(ro.sharedDraw).toHaveBeenCalledWith(SKY_RAINBOW_VERTEX_COUNT);
     expect(ro.sharedSetViewport).toHaveBeenCalledWith(0, 0, 1280, 720, 0, 1);
     expect(ro.sharedSetScissorRect).toHaveBeenCalledWith(0, 0, 1280, 720);
     expect(ro.beginRenderPass).not.toHaveBeenCalled();
 
-    // 2. Writable-depth sharedColorPass must NOT coalesce (cannot sample writable depth).
+    // 2. Writable-depth sharedColorPass must NOT coalesce (cannot sample writable depth);
+    //    standalone fallback attaches read-only depth & applies 5-arg viewport.
     const wr = makeFrameCtx(makeView({ yaw: 0, pitch: 0.45 }), {
+      width: 1920,
+      height: 1080,
+      internalWidth: 1280,
+      internalHeight: 720,
       sharedMode: 'writable-depth',
     });
     pass.encode(wr.ctx);
@@ -329,7 +347,8 @@ describe('SkyRainbowPass (?flags=sky-rainbow)', () => {
     expect(pass.lastCoalesced).toBe(false);
     expect(wr.sharedDraw).not.toHaveBeenCalled();
     expect(wr.beginRenderPass).toHaveBeenCalledTimes(1);
-    expect(wr.draw).toHaveBeenCalledWith(3);
+    expect(wr.setViewport).toHaveBeenCalledWith(0, 0, 1280, 720, 0, 1);
+    expect(wr.draw).toHaveBeenCalledWith(SKY_RAINBOW_VERTEX_COUNT);
 
     // 3. Inactive fast-skip executes 0 writes and 0 draws.
     writeBuffer.mockClear();
@@ -340,6 +359,42 @@ describe('SkyRainbowPass (?flags=sky-rainbow)', () => {
     expect(pass.lastSkipReason).toBe('inactive');
     expect(writeBuffer).not.toHaveBeenCalled();
     expect(off.sharedDraw).not.toHaveBeenCalled();
+
+    // 4. Rule-9 CPU uniform packing budget (real budget <= 0.10 ms -> 10x CI cap = 2.0 ms for 64 frames).
+    const packOut = new Float32Array(SKY_RAINBOW_UNIFORM_FLOATS);
+    const packScratch = createSkyRainbowPackScratch();
+    const packRes = {
+      skip: true,
+      reason: 'uninitialized' as SkyRainbowSkipReason,
+      strength: 0,
+      sunElevRad: 0,
+      dotAntiSun: 0,
+    };
+    const packView = makeView({ yaw: 0, pitch: 0.45 });
+    const packOverride = {
+      sunDir: [-Math.cos(sunElev), 0, Math.sin(sunElev)] as const,
+      sunVisible: 1,
+    };
+    const m = await measureBudget(() => {
+      for (let i = 0; i < 64; i++) {
+        packSkyRainbowUniformsInto(
+          packOut,
+          ring,
+          packView,
+          1920,
+          1080,
+          10 + i * 0.016,
+          false,
+          packScratch,
+          packOverride,
+          packRes,
+        );
+      }
+    });
+    console.log(
+      `[sky-rainbow] CPU pack(64f): ms=${m.ms.toFixed(4)} normalised=${m.normalisedMs.toFixed(4)} (factor=${m.runnerFactor.toFixed(2)})`,
+    );
+    expect(m.normalisedMs).toBeLessThan(2.0);
 
     pass.destroy();
     expect(pass.usedF16).toBe(false);
