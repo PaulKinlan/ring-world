@@ -56,6 +56,27 @@ function hashString32(str: string): number {
   return h >>> 0;
 }
 
+function safeAbsS(ts0: number, s: number, C: number): number {
+  const raw = ts0 * TILE_BASE_M + s;
+  if (Number.isFinite(raw)) return floorMod(raw, C);
+  const tilesAround = C / TILE_BASE_M;
+  if (!Number.isFinite(tilesAround) || !(tilesAround > 0)) return 0;
+  const wrapped = floorMod(ts0, tilesAround) * TILE_BASE_M + floorMod(s, C);
+  return Number.isFinite(wrapped) ? floorMod(wrapped, C) : 0;
+}
+
+function safeDist2D(ds: number, du: number): number {
+  const distSq = ds * ds + du * du;
+  if (Number.isFinite(distSq)) return dsqrt(distSq);
+  const adS = ds < 0 ? -ds : ds;
+  const adU = du < 0 ? -du : du;
+  const m = Math.max(adS, adU);
+  if (!(m > 0) || !Number.isFinite(m)) return Number.POSITIVE_INFINITY;
+  const rS = ds / m;
+  const rU = du / m;
+  return m * dsqrt(rS * rS + rU * rU);
+}
+
 function shortestDeltaS(fromS: number, toS: number, circumferenceM: number): number {
   let ds = floorMod(toS - fromS, circumferenceM);
   if (ds > circumferenceM * 0.5) ds -= circumferenceM;
@@ -119,6 +140,8 @@ function targetConcept(kind: LoreLandmarkKind): LoreConceptId {
       return 'sea';
     case 'waterfall':
       return 'river';
+    default:
+      return 'vault';
   }
 }
 
@@ -129,10 +152,10 @@ function findNearestLandmark(
   history: RingHistory,
   absS: number,
   u: number,
+  C: number,
+  W: number,
   landmarks?: readonly Feature[],
 ): { kind: LoreLandmarkKind; ds: number; du: number; distM: number } {
-  const C = ctx.spec.circumferenceM;
-  const W = ctx.spec.widthM;
   const halfW = W * 0.5;
 
   let bestDist = Number.POSITIVE_INFINITY;
@@ -141,11 +164,23 @@ function findNearestLandmark(
   let bestKind: LoreLandmarkKind = 'vault';
 
   if (landmarks && landmarks.length > 0) {
+    let validCount = 0;
     for (const f of landmarks) {
-      const fAbsS = floorMod(f.pos.ts0 * TILE_BASE_M + f.pos.s, C);
+      if (
+        !f?.pos ||
+        !Number.isFinite(f.pos.ts0) ||
+        !Number.isFinite(f.pos.s) ||
+        !Number.isFinite(f.pos.u)
+      ) {
+        continue;
+      }
+      const fAbsS = safeAbsS(f.pos.ts0, f.pos.s, C);
       const ds = shortestDeltaS(absS, fAbsS, C);
       const du = f.pos.u - u;
-      const dist = dsqrt(ds * ds + du * du);
+      if (!Number.isFinite(ds) || !Number.isFinite(du)) continue;
+      const dist = safeDist2D(ds, du);
+      if (!Number.isFinite(dist)) continue;
+      validCount++;
       if (dist < bestDist) {
         bestDist = dist;
         bestDs = ds;
@@ -153,7 +188,9 @@ function findNearestLandmark(
         bestKind = f.kind;
       }
     }
-    return { kind: bestKind, ds: bestDs, du: bestDu, distM: bestDist };
+    if (validCount > 0) {
+      return { kind: bestKind, ds: bestDs, du: bestDu, distM: bestDist };
+    }
   }
 
   // O(1) deterministic builder-vault / station lattice around `(absS, u)` using `sectorSizeM`.
@@ -208,16 +245,17 @@ export function generateSiteInscription(
       ? ctx.spec.circumferenceM
       : 1;
   const W = Number.isFinite(ctx.spec.widthM) && ctx.spec.widthM > 0 ? ctx.spec.widthM : 1;
-  const safeTs0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
-  const safeS = Number.isFinite(pos.s) ? pos.s : 0;
-  const safeU = Number.isFinite(pos.u) ? clamp(pos.u, -W * 0.5, W * 0.5) : 0;
-  const safeH = Number.isFinite(pos.h) ? pos.h : 0;
+  const safeSiteId = typeof siteId === 'string' ? siteId : '';
+  const safeTs0 = pos && Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const safeS = pos && Number.isFinite(pos.s) ? pos.s : 0;
+  const safeU = pos && Number.isFinite(pos.u) ? clamp(pos.u, -W * 0.5, W * 0.5) : 0;
+  const safeH = pos && Number.isFinite(pos.h) ? pos.h : 0;
 
-  const absS = floorMod(safeTs0 * TILE_BASE_M + safeS, C);
-  const nearest = findNearestLandmark(ctx, history, absS, safeU, opts?.landmarks);
+  const absS = safeAbsS(safeTs0, safeS, C);
+  const nearest = findNearestLandmark(ctx, history, absS, safeU, C, W, opts?.landmarks);
 
   let bearing: LoreBearing = 'local';
-  if (nearest.distM > 450) {
+  if (Number.isFinite(nearest.distM) && nearest.distM > 450) {
     if (Math.abs(nearest.ds) >= Math.abs(nearest.du)) {
       bearing = nearest.ds >= 0 ? 'spinward' : 'antispin';
     } else {
@@ -226,7 +264,7 @@ export function generateSiteInscription(
   }
   const distanceKm = quantizeKm(nearest.distM);
 
-  const siteHash = seed32(deriveSeed(ctx.spec.seed, 'lore-site', hashString32(siteId)));
+  const siteHash = seed32(deriveSeed(ctx.spec.seed, 'lore-site', hashString32(safeSiteId)));
   const roll = hash2(siteHash, Math.floor(absS), Math.round(safeU)) >>> 0;
 
   const concepts: LoreConceptId[] = [];
@@ -259,7 +297,7 @@ export function generateSiteInscription(
   const glyphs: BuilderGlyph[] = boundedConcepts.map((c) => history.glyphs[c]);
 
   return {
-    siteId,
+    siteId: safeSiteId,
     pos: { ts0: safeTs0, s: safeS, u: safeU, h: safeH },
     concepts: boundedConcepts,
     glyphs,
@@ -282,7 +320,8 @@ export function decodeInscription(
   let decodedCount = 0;
 
   for (const concept of inscription.concepts) {
-    const decoded = decodedSet.has(concept);
+    const known = Object.hasOwn(CONCEPT_LABELS, concept);
+    const decoded = known && decodedSet.has(concept);
     if (decoded) decodedCount++;
     tokens.push({
       concept,
