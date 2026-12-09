@@ -91,7 +91,7 @@ function formatRingTitle(slug: string): string {
 }
 
 function sanitizeEntry(raw: unknown): UniverseSystemEntry | null {
-  if (!raw || typeof raw !== 'object') return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const r = raw as Record<string, unknown>;
   if (typeof r.id !== 'string' || r.id.length > 80) return null;
   const id = r.id.trim();
@@ -173,6 +173,7 @@ export class DiscoveredUniverseStore {
   }
 
   find(systemId: string): UniverseSystemEntry | null {
+    if (typeof systemId !== 'string' || systemId.length === 0) return null;
     for (let i = 0; i < this.#entries.length; i++) {
       const e = this.#entries[i];
       if (e && e.id === systemId) return e;
@@ -181,21 +182,32 @@ export class DiscoveredUniverseStore {
   }
 
   registerRing(spec: RingSpec): UniverseSystemEntry {
-    const existing = this.find(spec.name);
+    const rawName =
+      spec && typeof spec === 'object' && typeof spec.name === 'string' ? spec.name.trim() : '';
+    const safeName = rawName || 'unknown-ring';
+    const existing = this.find(safeName);
     if (existing) return existing;
 
-    const h = hashName(spec.name);
+    const h = hashName(safeName);
+    const starClass =
+      spec && typeof spec === 'object' && typeof spec.star?.starClass === 'string'
+        ? spec.star.starClass
+        : 'yellow';
+    const ringClass =
+      spec && typeof spec === 'object' && typeof spec.ringClass === 'string'
+        ? spec.ringClass
+        : 'great';
     const entry: UniverseSystemEntry = {
-      id: spec.name,
-      name: formatRingTitle(spec.name) || spec.name,
-      starClass: spec.star.starClass,
-      ringClass: spec.ringClass,
+      id: safeName,
+      name: formatRingTitle(safeName) || safeName,
+      starClass,
+      ringClass,
       xNorm: 0.14 + ((h & 0xffff) / 0xffff) * 0.72,
       yNorm: 0.14 + (((h >>> 16) & 0xffff) / 0xffff) * 0.72,
       distanceLy: Math.round(((h % 950) / 10 + 5) * 10) / 10,
       gateLinked: true,
       discovered: true,
-      address: `/r/${encodeURIComponent(spec.name)}?class=${encodeURIComponent(spec.ringClass)}`,
+      address: `/r/${encodeURIComponent(safeName)}?class=${encodeURIComponent(ringClass)}`,
     };
     const next = [...this.#entries, entry];
     this.#entries =

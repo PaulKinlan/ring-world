@@ -168,9 +168,23 @@ export function attachSystemSpaceRenderBridge(
     }
   };
 
+  const safeRingKey = (spec: RingSpec | null | undefined): RingKey | null => {
+    if (!spec) return null;
+    try {
+      return ringKey(spec);
+    } catch {
+      return null;
+    }
+  };
+
   const bindPort = (port: MessagePort): void => {
-    if (activePort && activePort !== port) {
-      activePort.removeEventListener('message', onPortMessage);
+    if (activePort === port) return;
+    if (activePort) {
+      try {
+        activePort.removeEventListener('message', onPortMessage);
+      } catch {
+        // Ignore teardown errors on closed ports.
+      }
       try {
         activePort.close();
       } catch {
@@ -179,33 +193,37 @@ export function attachSystemSpaceRenderBridge(
     }
     activePort = port;
     port.addEventListener('message', onPortMessage);
-    port.start?.();
+    try {
+      port.start?.();
+    } catch {
+      // Ignore start() errors on already-closed ports.
+    }
   };
 
   scope.addEventListener('message', (ev: MessageEvent) => {
-    if (!isSystemSpacePortMessage(ev.data)) return;
+    if (!isSystemSpacePortMessage(ev?.data)) return;
     bindPort(ev.data.port);
   });
 
   return {
     onInit(init) {
-      baseHooks.onInit?.(init);
+      baseHooks?.onInit?.(init);
     },
     onRing(spec: RingSpec) {
-      const nextKey = ringKey(spec);
+      const nextKey = safeRingKey(spec);
       const changed = activeRingKey !== nextKey;
       activeRingKey = nextKey;
       if (changed) {
         latest = null;
         pushToTakers(null);
       }
-      baseHooks.onRing?.(spec);
+      baseHooks?.onRing?.(spec);
     },
     onPasses(passes: readonly RenderPass[], ring: RingSpec) {
-      activeRingKey = ringKey(ring);
-      takers = passes.filter(takesSystemSpace);
+      activeRingKey = safeRingKey(ring);
+      takers = Array.isArray(passes) ? passes.filter(takesSystemSpace) : [];
       replayActive();
-      baseHooks.onPasses?.(passes, ring);
+      baseHooks?.onPasses?.(passes, ring);
     },
   };
 }
