@@ -6,7 +6,9 @@ import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { SKY_PASS_ORDER } from '../sky/pass.ts';
+import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import createNoctilucentPass, {
+  buildNoctilucentShaderWgsl,
   flag,
   NOCTILUCENT_PASS_ORDER,
   type NoctilucentPass,
@@ -164,7 +166,31 @@ describe('NoctilucentPass (WebGPU, ?flags=noctilucent)', () => {
     expect(occPass.lastDrawCalls).toBe(1);
     expect(sumChannels(occFrame.rgba).total).toBe(0);
 
-    // 7. 1080p high warm frame Metal 3 budget check (real budget < 0.08 ms; CI 10x+ relaxed).
+    // 7. Compile both pure-f32 and conditional shader-f16 variants with 0 WGSL errors.
+    // WebGPU adapters are single-use once `requestDevice` consumes them, so request fresh adapters.
+    const ad32 = await navigator.gpu.requestAdapter();
+    expect(ad32).not.toBeNull();
+    const isSw = ad32 ? isSoftwareWebGpuAdapter(ad32) : true;
+    const hasF16 = Boolean(ad32?.features.has('shader-f16'));
+    if (ad32) {
+      const dev32 = await ad32.requestDevice();
+      const mod32 = dev32.createShaderModule({ code: buildNoctilucentShaderWgsl(false) });
+      const info32 = await mod32.getCompilationInfo();
+      expect(info32.messages.filter((m) => m.type === 'error')).toEqual([]);
+      dev32.destroy();
+    }
+    if (hasF16) {
+      const ad16 = await navigator.gpu.requestAdapter();
+      if (ad16?.features.has('shader-f16')) {
+        const dev16 = await ad16.requestDevice({ requiredFeatures: ['shader-f16'] });
+        const mod16 = dev16.createShaderModule({ code: buildNoctilucentShaderWgsl(true) });
+        const info16 = await mod16.getCompilationInfo();
+        expect(info16.messages.filter((m) => m.type === 'error')).toEqual([]);
+        dev16.destroy();
+      }
+    }
+
+    // 8. 1080p high warm frame Metal 3 budget check (real budget < 0.08 ms; Rule-9 10x cap).
     const perfPass = createNoctilucentPass() as NoctilucentPass;
     perfPass.setDebugOverride({ sunDir: twilightSun });
     const r1080 = new Renderer({
@@ -183,9 +209,9 @@ describe('NoctilucentPass (WebGPU, ?flags=noctilucent)', () => {
       pauseMs: 5,
     });
     console.info(
-      `[noctilucent 1080p high] warm frame CPU=${budget.normalisedMs.toFixed(3)} ms, intensity=${perfPass.lastIntensity.toFixed(2)}, RGB=(${ch.r},${ch.g},${ch.b})`,
+      `[noctilucent 1080p high] warm frame norm=${budget.normalisedMs.toFixed(3)} ms, usesF16=${String(perfPass.usesF16)}, sw=${String(isSw)}, intensity=${perfPass.lastIntensity.toFixed(2)}, RGB=(${ch.r},${ch.g},${ch.b})`,
     );
     expect(perfPass.lastDrawCalls).toBe(1);
-    expect(budget.normalisedMs).toBeLessThan(50);
+    expect(budget.normalisedMs).toBeLessThan(isSw ? 50.0 : 5.0);
   });
 });

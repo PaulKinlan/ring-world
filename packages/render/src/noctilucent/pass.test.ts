@@ -1,4 +1,5 @@
 import { PASS_ORDER, type RingSpec } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
@@ -16,21 +17,38 @@ import {
   packNoctilucentUniformsInto,
 } from './model.ts';
 import createNoctilucentPass, {
+  buildNoctilucentShaderWgsl,
   flag,
   NOCTILUCENT_PASS_ORDER,
   NOCTILUCENT_SHADER_WGSL,
+  NOCTILUCENT_VERTEX_COUNT,
   type NoctilucentPass,
 } from './pass.ts';
 
-function makeMockGpuHarness() {
+function makeMockGpuHarness(options: { withF16?: boolean } = {}) {
   let writeBufferCalls = 0;
   let drawCalls = 0;
+  let lastDrawVerts = 0;
   let beginPassCalls = 0;
+  let lastPipeline: unknown = null;
+  let compiledCode = '';
+  const createdPipelines: Array<{ label?: string; constants?: Record<string, number> }> = [];
   const fakeDevice = {
-    createShaderModule: () => ({}),
+    features: new Set<string>(options.withF16 ? ['shader-f16'] : []),
+    createShaderModule: (desc: { code?: string }) => {
+      compiledCode = desc?.code ?? '';
+      return {};
+    },
     createBindGroupLayout: () => ({}),
     createPipelineLayout: () => ({}),
-    createRenderPipelineAsync: async () => ({}),
+    createRenderPipelineAsync: async (desc: {
+      label?: string;
+      fragment?: { constants?: Record<string, number> };
+    }) => {
+      const p = { label: desc?.label, constants: desc?.fragment?.constants };
+      createdPipelines.push(p);
+      return p;
+    },
     createBuffer: () => ({ destroy: () => {} }),
     createBindGroup: () => ({}),
     queue: {
@@ -63,10 +81,15 @@ function makeMockGpuHarness() {
         beginRenderPass: () => {
           beginPassCalls++;
           return {
-            setPipeline: () => {},
+            setViewport: () => {},
+            setScissorRect: () => {},
+            setPipeline: (p: unknown) => {
+              lastPipeline = p;
+            },
             setBindGroup: () => {},
-            draw: () => {
+            draw: (v: number) => {
               drawCalls++;
+              lastDrawVerts = v;
             },
             end: () => {},
           };
@@ -79,10 +102,13 @@ function makeMockGpuHarness() {
             encoder: {
               setViewport: () => {},
               setScissorRect: () => {},
-              setPipeline: () => {},
+              setPipeline: (p: unknown) => {
+                lastPipeline = p;
+              },
               setBindGroup: () => {},
-              draw: () => {
+              draw: (v: number) => {
                 drawCalls++;
+                lastDrawVerts = v;
               },
             },
           }
@@ -92,10 +118,14 @@ function makeMockGpuHarness() {
   return {
     fakeDevice,
     makeCtx,
-    getCounts: () => ({ writeBufferCalls, drawCalls, beginPassCalls }),
+    getCounts: () => ({ writeBufferCalls, drawCalls, beginPassCalls, lastDrawVerts }),
+    getCompiledCode: () => compiledCode,
+    getCreatedPipelines: () => createdPipelines,
+    getLastPipeline: () => lastPipeline,
     resetCounts: () => {
       writeBufferCalls = 0;
       drawCalls = 0;
+      lastDrawVerts = 0;
       beginPassCalls = 0;
     },
   };
@@ -274,12 +304,20 @@ describe('NoctilucentPass (Node unit)', () => {
     expect(new Uint8Array(uniforms.buffer)).toEqual(snap);
   });
 
-  it('fast-skips with 0 GPU work in daylight/midnight/inactive, coalesces into sharedColorPass, and audits WGSL', async () => {
+  it('fast-skips with 0 GPU work in daylight/midnight/inactive, selects NLC_ECLIPSE_MODE, gates shader-f16, and audits WGSL', async () => {
     expect(NOCTILUCENT_SHADER_WGSL).toContain('fn vs(');
     expect(NOCTILUCENT_SHADER_WGSL).toContain('fn fs(');
-    expect(NOCTILUCENT_SHADER_WGSL).toContain('nlcWave');
+    expect(NOCTILUCENT_SHADER_WGSL).toContain('computeBandYBounds');
+    expect(NOCTILUCENT_SHADER_WGSL).toContain('nlcSinT3H');
+    expect(NOCTILUCENT_SHADER_WGSL).not.toContain('enable f16');
     expect(NOCTILUCENT_SHADER_WGSL).not.toContain('pow(');
-    expect(NOCTILUCENT_SHADER_WGSL).not.toMatch(/\b(dpdx|dpdy|fwidth)\b/);
+    expect(NOCTILUCENT_SHADER_WGSL).not.toMatch(/\b(dpdx|dpdy|fwidth|discard)\b/);
+
+    const f16Wgsl = buildNoctilucentShaderWgsl(true);
+    expect(f16Wgsl).toContain('enable f16;');
+    expect(f16Wgsl).toContain('alias nhf = f16;');
+    expect(f16Wgsl).toContain('alias nhvec3 = vec3<f16>;');
+    expect(f16Wgsl).not.toContain('enable f16;\nenable f16;');
 
     const pass = createNoctilucentPass() as NoctilucentPass;
     pass.encode({} as never);
@@ -287,21 +325,34 @@ describe('NoctilucentPass (Node unit)', () => {
     expect(pass.lastSkipReason).toBe('uninitialized');
 
     const ring = debugRing();
-    const harness = makeMockGpuHarness();
+    const harness = makeMockGpuHarness({ withF16: false });
     await pass.init(harness.fakeDevice, ring);
+    expect(pass.usesF16).toBe(false);
+    expect(harness.getCompiledCode()).not.toContain('enable f16;');
+    expect(harness.getCreatedPipelines().map((p) => p.constants?.NLC_ECLIPSE_MODE)).toEqual([0, 1]);
 
     // Bright daylight -> 0-draw fast-skip.
     pass.setDebugOverride({ sunDir: [0.5, 0, 0.866] });
     pass.encode(harness.makeCtx());
     expect(pass.lastSkipReason).toBe('daylight');
     expect(pass.lastDrawCalls).toBe(0);
-    expect(harness.getCounts()).toEqual({ writeBufferCalls: 0, drawCalls: 0, beginPassCalls: 0 });
+    expect(harness.getCounts()).toEqual({
+      writeBufferCalls: 0,
+      drawCalls: 0,
+      beginPassCalls: 0,
+      lastDrawVerts: 0,
+    });
 
     // Deep midnight -> 0-draw fast-skip.
     pass.setDebugOverride({ sunDir: [0.5, 0, -0.866] });
     pass.encode(harness.makeCtx());
     expect(pass.lastSkipReason).toBe('deep-night');
-    expect(harness.getCounts()).toEqual({ writeBufferCalls: 0, drawCalls: 0, beginPassCalls: 0 });
+    expect(harness.getCounts()).toEqual({
+      writeBufferCalls: 0,
+      drawCalls: 0,
+      beginPassCalls: 0,
+      lastDrawVerts: 0,
+    });
 
     // Blue-hour twilight with sharedColorPass.hasDepth -> coalesces with 0 extra render passes.
     pass.setDebugOverride({ sunDir: [Math.cos(-0.07), 0, Math.sin(-0.07)] });
@@ -310,27 +361,102 @@ describe('NoctilucentPass (Node unit)', () => {
     expect(pass.lastDrawCalls).toBe(1);
     expect(pass.lastCoalesced).toBe(true);
     expect(harness.getCounts().drawCalls).toBe(1);
+    expect(harness.getCounts().lastDrawVerts).toBe(NOCTILUCENT_VERTEX_COUNT);
     expect(harness.getCounts().beginPassCalls).toBe(0);
+    expect(
+      (harness.getLastPipeline() as { constants?: Record<string, number> })?.constants
+        ?.NLC_ECLIPSE_MODE,
+    ).toBe(0);
+
+    // Shadow-square ring selects NLC_ECLIPSE_MODE = 1 pipeline when override.sunDir is absent.
+    const squaresRing: RingSpec = {
+      ...ring,
+      light: {
+        kind: 'squares',
+        plates: {
+          count: 20,
+          plateRadiusM: ring.radiusM * 0.28,
+          angularLength: Math.PI / 20,
+          periodS: 86_400,
+          phase: 0,
+        },
+      },
+    };
+    const sqPass = createNoctilucentPass() as NoctilucentPass;
+    const f16Harness = makeMockGpuHarness({ withF16: true });
+    await sqPass.init(f16Harness.fakeDevice, squaresRing);
+    expect(sqPass.usesF16).toBe(true);
+    expect(f16Harness.getCompiledCode()).toContain('enable f16;');
+    const packScratch = createNoctilucentPackScratch();
+    const u = new Float32Array(NOCTILUCENT_UNIFORM_FLOATS);
+    const sqCheck = packNoctilucentUniformsInto(
+      u,
+      squaresRing,
+      { ts0: 0, s: 0, u: 0, h: 180, yaw: 0, pitch: 0.2, fovRad: 1.2 },
+      1920,
+      1080,
+      0,
+      false,
+      packScratch,
+      { sunVisible: 0.22 },
+    );
+    expect(sqCheck).toBe(packScratch.result);
+    expect(sqCheck.eclipseMode).toBe(true);
+    sqPass.setDebugOverride({ sunVisible: 0.22 });
+    sqPass.encode(f16Harness.makeCtx({ sharedHasDepth: true }));
+    expect(sqPass.lastSkipReason).toBe('ok');
+    expect(
+      (f16Harness.getLastPipeline() as { constants?: Record<string, number> })?.constants
+        ?.NLC_ECLIPSE_MODE,
+    ).toBe(1);
+    sqPass.destroy();
 
     // Inactive -> 0-draw skip.
     harness.resetCounts();
     pass.setActive(false);
     pass.encode(harness.makeCtx({ sharedHasDepth: true }));
     expect(pass.lastSkipReason).toBe('inactive');
-    expect(harness.getCounts()).toEqual({ writeBufferCalls: 0, drawCalls: 0, beginPassCalls: 0 });
+    expect(harness.getCounts()).toEqual({
+      writeBufferCalls: 0,
+      drawCalls: 0,
+      beginPassCalls: 0,
+      lastDrawVerts: 0,
+    });
+
+    // Zero-alloc pack CPU budget check (Rule 9 10x margin).
+    const cpuPackBudget = await measureBudget(
+      () => {
+        packNoctilucentUniformsInto(
+          u,
+          ring,
+          { ts0: 0, s: 0, u: 0, h: 180, yaw: 0, pitch: 0.2, fovRad: 1.2 },
+          1920,
+          1080,
+          12.5,
+          false,
+          packScratch,
+          null,
+        );
+      },
+      { rounds: 6, warmups: 2, pauseMs: 1 },
+    );
+    console.info(`[noctilucent pack node] normalised=${cpuPackBudget.normalisedMs.toFixed(4)} ms`);
+    // Real budget < 0.05 ms/call; Rule-9 10x cap = 0.5 ms
+    expect(cpuPackBudget.normalisedMs).toBeLessThan(0.5);
 
     // Lifecycle & mid-init destroy cancellation.
     pass.destroy();
     pass.destroy();
 
-    let triggerResolve: () => void = () => {};
+    const pendingResolves: Array<() => void> = [];
     const slowDevice = {
+      features: new Set<string>(),
       createShaderModule: () => ({}),
       createBindGroupLayout: () => ({}),
       createPipelineLayout: () => ({}),
       createRenderPipelineAsync: () =>
         new Promise<Record<string, unknown>>((resolve) => {
-          triggerResolve = () => resolve({});
+          pendingResolves.push(() => resolve({}));
         }),
       createBuffer: () => ({ destroy: () => {} }),
       createBindGroup: () => ({}),
@@ -338,7 +464,7 @@ describe('NoctilucentPass (Node unit)', () => {
 
     const initPromise = pass.init(slowDevice, ring);
     pass.destroy();
-    triggerResolve();
+    while (pendingResolves.length > 0) pendingResolves.pop()?.();
     await initPromise;
     pass.encode(harness.makeCtx());
     expect(pass.lastDrawCalls).toBe(0);

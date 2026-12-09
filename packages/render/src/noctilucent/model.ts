@@ -42,6 +42,13 @@ export interface NoctilucentDebugOverride {
 
 export interface NoctilucentPackScratch {
   readonly light: ReturnType<typeof createLightSample>;
+  readonly result: {
+    skip: boolean;
+    reason: NoctilucentSkipReason;
+    intensity: number;
+    sunZ: number;
+    eclipseMode: boolean;
+  };
 }
 
 export interface NoctilucentPackResult {
@@ -49,10 +56,20 @@ export interface NoctilucentPackResult {
   readonly reason: NoctilucentSkipReason;
   readonly intensity: number;
   readonly sunZ: number;
+  readonly eclipseMode: boolean;
 }
 
 export function createNoctilucentPackScratch(): NoctilucentPackScratch {
-  return { light: createLightSample() };
+  return {
+    light: createLightSample(),
+    result: {
+      skip: true,
+      reason: 'uninitialized',
+      intensity: 0,
+      sunZ: 0,
+      eclipseMode: false,
+    },
+  };
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -117,30 +134,33 @@ export function packNoctilucentUniformsInto(
   reducedMotion: boolean,
   scratch: NoctilucentPackScratch,
   override: NoctilucentDebugOverride | null,
-  resultOut: {
+  resultOut?: {
     skip: boolean;
     reason: NoctilucentSkipReason;
     intensity: number;
     sunZ: number;
+    eclipseMode?: boolean;
   },
 ): NoctilucentPackResult {
-  resultOut.skip = true;
-  resultOut.reason = 'uninitialized';
-  resultOut.intensity = 0;
-  resultOut.sunZ = 0;
+  const res = resultOut ?? scratch.result;
+  res.skip = true;
+  res.reason = 'uninitialized';
+  res.intensity = 0;
+  res.sunZ = 0;
+  res.eclipseMode = false;
 
   if (!out || out.length < NOCTILUCENT_UNIFORM_FLOATS || !ring || !view) {
-    return resultOut;
+    return res as NoctilucentPackResult;
   }
   if (!Number.isFinite(width) || !Number.isFinite(height) || width < 1 || height < 1) {
-    resultOut.reason = 'zero-viewport';
-    return resultOut;
+    res.reason = 'zero-viewport';
+    return res as NoctilucentPackResult;
   }
 
   const airDensity = Number.isFinite(ring.atmosphere?.density) ? ring.atmosphere.density : 0;
   if (airDensity <= NOCTILUCENT_MIN_AIR_DENSITY) {
-    resultOut.reason = 'vacuum';
-    return resultOut;
+    res.reason = 'vacuum';
+    return res as NoctilucentPackResult;
   }
 
   const yaw = Number.isFinite(view.yaw) ? view.yaw : 0;
@@ -170,8 +190,8 @@ export function packNoctilucentUniformsInto(
     const hasWindowBands =
       typeof ring.bands === 'number' && Number.isFinite(ring.bands) && ring.bands >= 2;
     if (!hasWindowBands || ring.light?.kind === 'artificial' || Math.abs(fy) > 0.72 || fz < -0.15) {
-      resultOut.reason = 'cylinder-enclosed';
-      return resultOut;
+      res.reason = 'cylinder-enclosed';
+      return res as NoctilucentPackResult;
     }
   }
 
@@ -215,28 +235,28 @@ export function packNoctilucentUniformsInto(
     sunVis = clamp(override?.sunVisible ?? scratch.light.sunVisible, 0, 1);
   }
 
-  resultOut.sunZ = sz;
+  res.sunZ = sz;
 
   const isShadowSquares = !hasExplicitSunDir && ring.light?.kind === 'squares';
   let twilightBell: number;
   if (isShadowSquares) {
     if (sunVis > 0.55) {
-      resultOut.reason = 'daylight';
-      return resultOut;
+      res.reason = 'daylight';
+      return res as NoctilucentPackResult;
     }
     if (sunVis < 0.04) {
-      resultOut.reason = 'deep-night';
-      return resultOut;
+      res.reason = 'deep-night';
+      return res as NoctilucentPackResult;
     }
     twilightBell = computeNoctilucentEclipseBell(sunVis);
   } else {
     if (sz > NOCTILUCENT_DAYLIGHT_SKIP_SUN_Z) {
-      resultOut.reason = 'daylight';
-      return resultOut;
+      res.reason = 'daylight';
+      return res as NoctilucentPackResult;
     }
     if (sz < NOCTILUCENT_NIGHT_SKIP_SUN_Z) {
-      resultOut.reason = 'deep-night';
-      return resultOut;
+      res.reason = 'deep-night';
+      return res as NoctilucentPackResult;
     }
     twilightBell = computeNoctilucentTwilightBell(sz);
   }
@@ -249,13 +269,16 @@ export function packNoctilucentUniformsInto(
       : clamp(twilightBell * densityGain * moistureGain, 0, 1);
 
   if (intensity <= 0.004) {
-    resultOut.reason = sz >= 0 ? 'daylight' : 'deep-night';
-    return resultOut;
+    res.reason = sz >= 0 ? 'daylight' : 'deep-night';
+    return res as NoctilucentPackResult;
   }
 
   const tanHalfFovY = Math.tan(fovRad * 0.5);
   const aspect = width / height;
   const seedPhase = seedPhase01(ring.seed);
+
+  // Positive-wrapped time modulo 3600 so shader drift stays tightly bounded even for large negative timeS.
+  const wrappedTime = reducedMotion ? 0 : ((safeTime % 3600) + 3600) % 3600;
 
   // Horizontal twilight azimuth unit vector (toward setting/rising sun; fallback +s when overhead).
   const horizLen = Math.hypot(sx, syDir);
@@ -278,7 +301,7 @@ export function packNoctilucentUniformsInto(
   out[8] = ux;
   out[9] = uy;
   out[10] = uz;
-  out[11] = reducedMotion ? 0 : safeTime % 3600;
+  out[11] = wrappedTime;
 
   // vec4[3]: twilightAzimuthXY, intensity, seedPhase
   out[12] = azX;
@@ -292,8 +315,9 @@ export function packNoctilucentUniformsInto(
   out[18] = reducedMotion ? 1 : 0;
   out[19] = isShadowSquares ? 1 : 0;
 
-  resultOut.skip = false;
-  resultOut.reason = 'ok';
-  resultOut.intensity = intensity;
-  return resultOut;
+  res.skip = false;
+  res.reason = 'ok';
+  res.intensity = intensity;
+  res.eclipseMode = isShadowSquares;
+  return res as NoctilucentPackResult;
 }

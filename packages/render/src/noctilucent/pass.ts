@@ -35,7 +35,19 @@ function safeDestroy(resource: { destroy(): void } | null | undefined): void {
 
 export const flag = NOCTILUCENT_FLAG;
 export { NOCTILUCENT_PASS_ORDER };
-export const NOCTILUCENT_SHADER_WGSL = noctilucentWgsl;
+export const NOCTILUCENT_VERTEX_COUNT = 6;
+
+/** Builds the noctilucent WGSL module, optionally enabling hardware `shader-f16` (`enable f16;`). */
+export function buildNoctilucentShaderWgsl(useF16 = false): string {
+  if (!useF16) return noctilucentWgsl;
+  const specialized = noctilucentWgsl
+    .replaceAll('alias nhf = f32;', 'alias nhf = f16;')
+    .replaceAll('alias nhvec2 = vec2<f32>;', 'alias nhvec2 = vec2<f16>;')
+    .replaceAll('alias nhvec3 = vec3<f32>;', 'alias nhvec3 = vec3<f16>;');
+  return `enable f16;\n${specialized}`;
+}
+
+export const NOCTILUCENT_SHADER_WGSL = buildNoctilucentShaderWgsl(false);
 
 export interface NoctilucentPassOptions {
   readonly reducedMotion?: boolean;
@@ -46,8 +58,11 @@ export class NoctilucentPass implements RenderPass {
   readonly order = NOCTILUCENT_PASS_ORDER;
 
   #initToken = 0;
+  #destroyed = false;
   #device: GPUDevice | null = null;
-  #pipeline: GPURenderPipeline | null = null;
+  #twilightPipeline: GPURenderPipeline | null = null;
+  #eclipsePipeline: GPURenderPipeline | null = null;
+  #usesF16 = false;
   #uniformBuffer: GPUBuffer | null = null;
   #bindGroup: GPUBindGroup | null = null;
   #ring: RingSpec | null = null;
@@ -58,12 +73,6 @@ export class NoctilucentPass implements RenderPass {
 
   // Pre-allocated CPU scratch (zero per-frame heap allocations).
   readonly #packScratch = createNoctilucentPackScratch();
-  readonly #packResult = {
-    skip: true,
-    reason: 'uninitialized' as NoctilucentSkipReason,
-    intensity: 0,
-    sunZ: 0,
-  };
   readonly #uniforms = new Float32Array(NOCTILUCENT_UNIFORM_FLOATS);
   readonly #color: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
@@ -98,6 +107,10 @@ export class NoctilucentPass implements RenderPass {
     return this.#reducedMotion;
   }
 
+  get usesF16(): boolean {
+    return this.#usesF16;
+  }
+
   setActive(active: boolean): void {
     this.#active = Boolean(active);
   }
@@ -112,12 +125,14 @@ export class NoctilucentPass implements RenderPass {
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     this.destroy();
+    this.#destroyed = false;
     const token = ++this.#initToken;
     this.#ring = ring;
 
+    const usesF16 = Boolean(device.features?.has?.('shader-f16'));
     const module = device.createShaderModule({
       label: 'noctilucent',
-      code: NOCTILUCENT_SHADER_WGSL,
+      code: buildNoctilucentShaderWgsl(usesF16),
     });
     const layout = device.createBindGroupLayout({
       label: 'noctilucent',
@@ -129,31 +144,43 @@ export class NoctilucentPass implements RenderPass {
         },
       ],
     });
-    const pipeline = await device.createRenderPipelineAsync({
-      label: 'noctilucent',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-      vertex: { module, entryPoint: 'vs' },
-      fragment: {
-        module,
-        entryPoint: 'fs',
-        targets: [
-          {
-            format: SCENE_COLOR_FORMAT,
-            blend: {
-              color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+    const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+    const makePipeline = (eclipseMode: boolean): Promise<GPURenderPipeline> => {
+      const desc: GPURenderPipelineDescriptor = {
+        label: eclipseMode ? 'noctilucent (eclipse)' : 'noctilucent',
+        layout: pipelineLayout,
+        vertex: { module, entryPoint: 'vs' },
+        fragment: {
+          module,
+          entryPoint: 'fs',
+          constants: { NLC_ECLIPSE_MODE: eclipseMode ? 1 : 0 },
+          targets: [
+            {
+              format: SCENE_COLOR_FORMAT,
+              blend: {
+                color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+                alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+              },
             },
-          },
-        ],
-      },
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
-      depthStencil: {
-        format: SCENE_DEPTH_FORMAT,
-        depthWriteEnabled: false,
-        depthCompare: 'equal',
-      },
-    });
-    if (this.#initToken !== token) return;
+          ],
+        },
+        primitive: { topology: 'triangle-list', cullMode: 'none' },
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: false,
+          depthCompare: 'equal',
+        },
+      };
+      return typeof device.createRenderPipelineAsync === 'function'
+        ? device.createRenderPipelineAsync(desc)
+        : Promise.resolve(device.createRenderPipeline(desc));
+    };
+
+    const [twilightPipeline, eclipsePipeline] = await Promise.all([
+      makePipeline(false),
+      makePipeline(true),
+    ]);
+    if (this.#destroyed || this.#initToken !== token) return;
 
     let uniformBuffer: GPUBuffer | null = null;
     try {
@@ -167,12 +194,14 @@ export class NoctilucentPass implements RenderPass {
         layout,
         entries: [{ binding: 0, resource: { buffer: uniformBuffer } }],
       });
-      if (this.#initToken !== token) {
+      if (this.#destroyed || this.#initToken !== token) {
         safeDestroy(uniformBuffer);
         return;
       }
       this.#device = device;
-      this.#pipeline = pipeline;
+      this.#twilightPipeline = twilightPipeline;
+      this.#eclipsePipeline = eclipsePipeline;
+      this.#usesF16 = usesF16;
       this.#uniformBuffer = uniformBuffer;
       this.#bindGroup = bindGroup;
     } catch (err) {
@@ -192,13 +221,16 @@ export class NoctilucentPass implements RenderPass {
     this.lastIntensity = 0;
 
     const device = this.#device;
-    const pipeline = this.#pipeline;
+    const twilightPipeline = this.#twilightPipeline;
+    const eclipsePipeline = this.#eclipsePipeline;
     const uniformBuffer = this.#uniformBuffer;
     const bindGroup = this.#bindGroup;
     const ring = this.#ring;
     if (
+      this.#destroyed ||
       !device ||
-      !pipeline ||
+      !twilightPipeline ||
+      !eclipsePipeline ||
       !uniformBuffer ||
       !bindGroup ||
       !ring ||
@@ -240,13 +272,13 @@ export class NoctilucentPass implements RenderPass {
       this.#reducedMotion,
       this.#packScratch,
       this.#override,
-      this.#packResult,
     );
     if (packed.skip) {
       this.lastSkipReason = packed.reason;
       return;
     }
 
+    const pipeline = packed.eclipseMode ? eclipsePipeline : twilightPipeline;
     device.queue.writeBuffer(uniformBuffer, 0, this.#uniforms);
 
     const shared = (ctx as HifiFrameContext).sharedColorPass;
@@ -254,7 +286,7 @@ export class NoctilucentPass implements RenderPass {
       applySharedColorViewport(shared.encoder, w, h);
       shared.encoder.setPipeline(pipeline);
       shared.encoder.setBindGroup(0, bindGroup);
-      shared.encoder.draw(3);
+      shared.encoder.draw(NOCTILUCENT_VERTEX_COUNT);
       this.lastDrawCalls = 1;
       this.lastCoalesced = true;
       this.lastIntensity = packed.intensity;
@@ -267,9 +299,10 @@ export class NoctilucentPass implements RenderPass {
       this.#color.view = ctx.colorView;
       this.#depth.view = ctx.depthView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
+      applySharedColorViewport(rp, w, h);
       rp.setPipeline(pipeline);
       rp.setBindGroup(0, bindGroup);
-      rp.draw(3);
+      rp.draw(NOCTILUCENT_VERTEX_COUNT);
     } finally {
       try {
         rp?.end();
@@ -286,9 +319,12 @@ export class NoctilucentPass implements RenderPass {
 
   destroy(): void {
     const uniformBuffer = this.#uniformBuffer;
+    this.#destroyed = true;
     this.#initToken++;
     this.#uniformBuffer = null;
-    this.#pipeline = null;
+    this.#twilightPipeline = null;
+    this.#eclipsePipeline = null;
+    this.#usesF16 = false;
     this.#bindGroup = null;
     this.#color.view = undefined as unknown as GPUTextureView;
     this.#depth.view = undefined as unknown as GPUTextureView;
