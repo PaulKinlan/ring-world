@@ -1,12 +1,12 @@
 // Physical 42-degree primary & 51-degree secondary double rainbow with supernumerary
-// interference fringes (`?flags=sky-rainbow`, order 347). Zero GPU API dependencies;
+// interference fringes (`?flags=sky-rainbow`, order 351). Zero GPU API dependencies;
 // zero per-frame heap allocations.
 import { absS, PASS_ORDER, type RingSpec } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { NEAR_M } from '../frame/camera.ts';
 
 export const SKY_RAINBOW_FLAG = 'sky-rainbow';
-export const SKY_RAINBOW_PASS_ORDER = PASS_ORDER.clouds + 37; // 347: unused slot after craft-slipstream (346), before chord-arc (348)
+export const SKY_RAINBOW_PASS_ORDER = PASS_ORDER.clouds + 41; // 351: unused slot after meteor-shower (350), before starwell-beams (356)
 export const SKY_RAINBOW_UNIFORM_FLOATS = 24; // 96 bytes (6 x vec4f)
 export const SKY_RAINBOW_UNIFORM_BYTES = SKY_RAINBOW_UNIFORM_FLOATS * 4;
 

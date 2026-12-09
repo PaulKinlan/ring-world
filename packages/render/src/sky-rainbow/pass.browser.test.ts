@@ -100,7 +100,7 @@ describe('SkyRainbowPass (WebGPU, ?flags=sky-rainbow)', () => {
     const all = discoverPasses();
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'sky-rainbow')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'sky-rainbow')).toBe(true);
-    expect(SKY_RAINBOW_PASS_ORDER).toBe(PASS_ORDER.clouds + 37);
+    expect(SKY_RAINBOW_PASS_ORDER).toBe(PASS_ORDER.clouds + 41);
 
     const adapter = await navigator.gpu?.requestAdapter();
     const isSoftware = isSoftwareAdapter(adapter ?? null);

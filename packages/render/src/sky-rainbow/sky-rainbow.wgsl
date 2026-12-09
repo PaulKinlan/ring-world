@@ -1,5 +1,5 @@
 // Physical 42-degree primary & 51-degree secondary double rainbow with supernumerary
-// interference fringes & Alexander's dark band contrast (`?flags=sky-rainbow`, order 347).
+// interference fringes & Alexander's dark band contrast (`?flags=sky-rainbow`, order 351).
 // Prepended by `pass.ts` with f16/f32 type aliases (`srf16`, `srvec3`).
 //
 // Design invariants:

@@ -6,7 +6,7 @@
 
 ## What was built
 1. **`packages/render/src/sky-rainbow/model.ts`**
-   - Auto-discovered behind `export const flag = 'sky-rainbow'` at unused `SKY_RAINBOW_PASS_ORDER = PASS_ORDER.clouds + 37` (`347`, cleanly between `craft-slipstream` `346` and `chord-arc` `348`).
+   - Auto-discovered behind `export const flag = 'sky-rainbow'` at unused `SKY_RAINBOW_PASS_ORDER = PASS_ORDER.clouds + 41` (`351`, cleanly between `meteor-shower` `350` and `starwell-beams` `356`).
    - Computes physical double-rainbow visibility (`computeSkyRainbowStrength`) scaling with atmospheric density, solar visibility, solar elevation in `(0.01, 0.74]` rad (`0.6..42.4°`), and ocean/haze moisture.
    - Strict `0`-draw / `0`-writeBuffer fast-skips on `wrecked`, `vacuum` (`density <= 0.02`), `night` (`sunVisible <= 0.12` or `sunElev <= 0.01 rad`), `high-sun` (`sunElev > 0.74 rad`, where the `42°` primary bow drops below the horizon), `away-from-antisolar` (exact analytical `55° + halfDiagFov` frustum cone check), `inactive`, and `zero-viewport`.
    - Exact left-handed Arcward camera basis matching `packages/render/src/frame/camera.ts` (`camRight = (-sin(yaw), cos(yaw), 0)`), zero per-frame heap allocations, `96 B` uniform layout, WCAG-calm HDR cap (`<= 0.28`), and strict `reducedMotion` freeze (`animTimeS = 0`, `motionScale = 0`).

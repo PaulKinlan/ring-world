@@ -1,5 +1,5 @@
 // Physical 42-degree primary & 51-degree secondary double rainbow with supernumerary
-// interference fringes (`?flags=sky-rainbow`, order 347). Auto-discovered by
+// interference fringes (`?flags=sky-rainbow`, order 351). Auto-discovered by
 // `packages/render/src/frame/passes.ts`.
 // Coalesces cleanly into depthless and read-only-depth `ctx.sharedColorPass` via
 // `createSharedColorPipelines`/`resolveSharedColorPipeline` with dynres-safe viewport,

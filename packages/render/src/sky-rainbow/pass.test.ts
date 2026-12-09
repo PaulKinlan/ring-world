@@ -152,12 +152,12 @@ function makeFrameCtx(
 }
 
 describe('SkyRainbowPass (?flags=sky-rainbow)', () => {
-  it('exports auto-discovery flag, unused order 347, and shader invariants', () => {
+  it('exports auto-discovery flag, unused order 351, and shader invariants', () => {
     expect(flag).toBe(SKY_RAINBOW_FLAG);
-    expect(SKY_RAINBOW_PASS_ORDER).toBe(347);
+    expect(SKY_RAINBOW_PASS_ORDER).toBe(351);
     const pass = createSkyRainbowPass();
     expect(pass.name).toBe('sky-rainbow');
-    expect(pass.order).toBe(347);
+    expect(pass.order).toBe(351);
 
     const f32Wgsl = buildSkyRainbowShaderWgsl(false);
     const f16Wgsl = buildSkyRainbowShaderWgsl(true);
