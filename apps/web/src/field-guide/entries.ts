@@ -12,6 +12,25 @@ export const FIELD_GUIDE_WEATHER_EVENT = 'arcward:weather';
 export const FIELD_GUIDE_G0_MPS2 = 9.80665;
 
 export type FieldGuideCategory = 'Habitat' | 'Atmosphere' | 'Astrophysics';
+export type FieldGuideTabId = 'here' | 'biomes' | 'habitat';
+export type FieldGuideHabitatClass = 'Ringworld' | 'Island Three' | 'Rama';
+export type FieldGuideStripKind = 'continuous' | 'land' | 'window';
+
+export interface FieldGuideBiomeProfile {
+  readonly id: string;
+  readonly name: string;
+  readonly geology: string;
+  readonly floraAndPhenomena: string;
+  readonly elevationZones: string;
+}
+
+export interface FieldGuideStripInfo {
+  readonly kind: FieldGuideStripKind;
+  readonly index: number;
+  readonly total: number;
+  readonly label: string;
+  readonly isOptionB: boolean;
+}
 
 export type FieldGuideEntryId =
   | 'coastal-shelf'
@@ -141,13 +160,188 @@ export interface FieldGuideSampleInput {
   readonly stormSeverity?: string;
 }
 
+export const FIELD_GUIDE_BIOME_PROFILES: readonly FieldGuideBiomeProfile[] = Object.freeze([
+  {
+    id: 'ring-v1',
+    name: 'Standard Ringworld',
+    geology: 'Continental basins, tectonic ridge arcs, and wide oceanic channels.',
+    floraAndPhenomena: 'Temperate forests, river valleys, shadow-square archlight & thermals.',
+    elevationZones: 'Sea (0 m) · Forests (15–380 m) · Alpine snowline (> 420 m)',
+  },
+  {
+    id: 'oneill-habitat-v1',
+    name: "O'Neill Habitat · Option A",
+    geology: 'Continuous 360° curved valley floor bounded by hemispherical end-cap foothills.',
+    floraAndPhenomena:
+      'Axial rivers, terraced groves, Coriolis wind spirals & axial low-g soaring.',
+    elevationZones: 'Rim floor (1.0 g) · Ridges (0.5–0.8 g) · Zero-G central axis (h ≈ R)',
+  },
+  {
+    id: 'oneill-banded-v1',
+    name: "O'Neill Banded · Option B",
+    geology: 'Three 60° sculpted land valleys alternating with three 60° glazed window strips.',
+    floraAndPhenomena: '45° solar mirror beams, axial sunbeams, valley mist & opposite-strip glow.',
+    elevationZones: 'Land valleys (1.0 g) · Window mullions · Central zero-g hub (0.0 g)',
+  },
+  {
+    id: 'archipelago-v1',
+    name: 'Volcanic Archipelago',
+    geology: 'Deep-cobalt global ocean (~78% water) with crescent atolls and caldera spires.',
+    floraAndPhenomena: 'Coastal surf, shallow reef shoals, sea-traffic lanes & thermal seabirds.',
+    elevationZones: 'Trenches (< -15 m) · Lagoons (-14..0 m) · Caldera peaks (50–650 m)',
+  },
+  {
+    id: 'canyon-rift-v1',
+    name: 'Grand Canyon Rift',
+    geology: 'Stratified arid red-rock mesa plateaus incised by sinuous braided chasm rivers.',
+    floraAndPhenomena: 'Escarpment updrafts, convective dust devils & backlit sand-crest veils.',
+    elevationZones: 'Chasm rivers (0–40 m) · Stepped benches (80–320 m) · Mesa rims (380–780 m)',
+  },
+  {
+    id: 'alpine-fjord-v1',
+    name: 'Alpine Fjord',
+    geology: 'Glaciated U-shaped coastal fjords, hanging cirque lakes & steep granite headwalls.',
+    floraAndPhenomena: 'Alpine spindrift plumes, waterfalls, lenticular cap clouds & diamond dust.',
+    elevationZones: 'Deep fjords (< -20 m) · Conifer ledges (15–300 m) · Snow peaks (> 420 m)',
+  },
+  {
+    id: 'terraced-garden-v1',
+    name: 'Terraced Garden',
+    geology: 'Pastoral stepped agricultural terraces, contour irrigation canals & stone walls.',
+    floraAndPhenomena:
+      'Blossom petal drift, morning canopy mist, meadow fireflies & gentle breezes.',
+    elevationZones: 'Canals (0–25 m) · Cultivated terraces (30–240 m) · Upper orchards (250–480 m)',
+  },
+  {
+    id: 'volcanic-caldera-v1',
+    name: 'Volcanic Caldera',
+    geology: 'Collapsed obsidian caldera rings enclosing turquoise crater lakes & basalt shelves.',
+    floraAndPhenomena: 'Geothermal steam plumes, cinder-cone thermals, lenticular caps & glow.',
+    elevationZones:
+      'Crater lakes (-18..0 m) · Obsidian shelves (20–340 m) · Caldera rims (420–900 m)',
+  },
+  {
+    id: 'coral-atoll-v1',
+    name: 'Coral Atoll',
+    geology: 'Sunlit shallow emerald lagoons ringed by barrier reef necklaces & outer trenches.',
+    floraAndPhenomena:
+      'Water caustics, giant kelp forests, manta shoals, whale spouts & sun-glitter.',
+    elevationZones: 'Outer abyss (< -25 m) · Reef shelves (-12..-0.5 m) · Sandy cays (1–35 m)',
+  },
+  {
+    id: 'desert-dunes-v1',
+    name: 'Desert Dunes & Oasis',
+    geology: 'Asymmetric wind-sculpted barchan & star dune ergs, sandstone yardangs & oases.',
+    floraAndPhenomena: 'Convective dust devils, blowing sand veils, dry thermals & starlit nights.',
+    elevationZones: 'Oasis pools (-3..5 m) · Dune crests (15–180 m) · Yardang mesas (200–450 m)',
+  },
+  {
+    id: 'glacial-icecap-v1',
+    name: 'Glacial Icecap & Nunataks',
+    geology: 'Sweeping polar ice-dome plateaus pierced by granite nunataks & fractured ice bays.',
+    floraAndPhenomena: 'Tabular icebergs, diamond-dust sparkles, spindrift & nacreous wave clouds.',
+    elevationZones:
+      'Ice bays (< -10 m) · Polar ice dome (80–520 m) · Granite nunataks (550–1,100 m)',
+  },
+  {
+    id: 'karst-towers-v1',
+    name: 'Karst Towers',
+    geology: 'Limestone karst spire clusters, winding emerald rivers & sunken misty sinkholes.',
+    floraAndPhenomena: 'Canopy transpiration mist, cliffside echoes, valley thermals & dawn haze.',
+    elevationZones: 'Emerald rivers (-12..0 m) · Sinkholes (0–60 m) · Limestone crowns (120–420 m)',
+  },
+  {
+    id: 'braided-delta-v1',
+    name: 'Braided Delta',
+    geology: 'Alluvial braided river-delta islands, distributary channels & oxbow lagoons.',
+    floraAndPhenomena: 'Shallow caustics, sandy shoals, wetland bird flocks & warm delta updrafts.',
+    elevationZones: 'Channels & oxbows (-6..0 m) · Sandbars (1–18 m) · Outer bluffs (25–140 m)',
+  },
+]);
+
+const BIOME_PROFILE_MAP = new Map<string, FieldGuideBiomeProfile>(
+  FIELD_GUIDE_BIOME_PROFILES.map((p) => [p.id, p]),
+);
+
+/** Resolves the ecology profile for any `RingSpec.generator` ID with graceful fallback. */
+export function resolveGeneratorEcologyProfile(rawId: unknown): FieldGuideBiomeProfile {
+  const clean =
+    typeof rawId === 'string' && rawId.trim().length > 0 ? rawId.trim().toLowerCase() : 'ring-v1';
+  const hit = BIOME_PROFILE_MAP.get(clean);
+  if (hit) return hit;
+  const title = clean
+    .replace(/-v\d+$/, '')
+    .split('-')
+    .filter(Boolean)
+    .map((w) => `${w.slice(0, 1).toUpperCase()}${w.slice(1)}`)
+    .join(' ');
+  return {
+    id: clean,
+    name: title || clean,
+    geology: `Pluggable procedural terrain profile (${clean}).`,
+    floraAndPhenomena: 'Adaptive biome cover, atmospheric optics, and elevation-driven weather.',
+    elevationZones: 'Littoral (< 15 m) · Midlands (15–400 m) · Highlands (> 400 m)',
+  };
+}
+
+/** Classifies active world geometry into `Ringworld`, `Island Three`, or `Rama`. */
+export function resolveHabitatGeometryClass(
+  spec: Pick<RingSpec, 'ends' | 'radiusM' | 'widthM'> | null | undefined,
+): FieldGuideHabitatClass {
+  if (spec?.ends !== 'caps') return 'Ringworld';
+  const r =
+    typeof spec.radiusM === 'number' && Number.isFinite(spec.radiusM) ? spec.radiusM : 3_200;
+  const w = typeof spec.widthM === 'number' && Number.isFinite(spec.widthM) ? spec.widthM : 32_000;
+  if (r >= 6_000 || w >= 42_000) return 'Rama';
+  return 'Island Three';
+}
+
+/**
+ * Classifies live circumferential position into Option B Land vs Window Strip `k/N`
+ * (normalizing both even `bands: 6` and odd `bands: 3` -> `6` alternating `3L+3W` strips).
+ */
+export function resolveFieldGuideStrip(
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'circumferenceM'> | null | undefined,
+  pos: Readonly<RingPos>,
+): FieldGuideStripInfo {
+  if (spec?.ends !== 'caps') {
+    return { kind: 'continuous', index: 0, total: 0, label: 'Continuous Land', isOptionB: false };
+  }
+  const rawBands =
+    typeof spec.bands === 'number' && Number.isFinite(spec.bands) ? Math.floor(spec.bands) : 1;
+  if (rawBands < 2 || !Number.isFinite(spec.circumferenceM) || spec.circumferenceM <= 0) {
+    return { kind: 'continuous', index: 0, total: 0, label: 'Continuous Land', isOptionB: false };
+  }
+  const pairs = rawBands % 2 === 0 ? Math.min(12, rawBands / 2) : Math.min(12, rawBands);
+  const stripCount = pairs * 2;
+  const f = safeAbsS(pos, spec.circumferenceM) / spec.circumferenceM;
+  const idx = floorMod(Math.floor(f * stripCount), stripCount);
+  const pairNum = Math.floor(idx / 2) + 1;
+  const kind: FieldGuideStripKind = idx % 2 === 0 ? 'land' : 'window';
+  return {
+    kind,
+    index: pairNum,
+    total: pairs,
+    label: kind === 'land' ? `Land Strip ${pairNum}/${pairs}` : `Window Strip ${pairNum}/${pairs}`,
+    isOptionB: true,
+  };
+}
+
 export interface FieldGuideContext {
   readonly ringName: string;
+  readonly generatorId: string;
+  readonly biomeProfile: FieldGuideBiomeProfile;
+  readonly habitatClass: FieldGuideHabitatClass;
   readonly isCylinder: boolean;
+  readonly radiusM: number;
+  readonly circumferenceM: number;
+  readonly widthM: number;
+  readonly gravityG0: number;
   readonly altitudeM: number;
   readonly aglM: number;
   readonly effectiveGravityG: number;
   readonly stripLabel: string;
+  readonly stripInfo: FieldGuideStripInfo;
   readonly activeEntryIds: readonly FieldGuideEntryId[];
   readonly liveNotes: Readonly<Partial<Record<FieldGuideEntryId, string>>>;
   readonly triggeredMilestones: readonly FieldGuideMilestoneId[];
@@ -198,17 +392,19 @@ export function evaluateFieldGuideContext(input: FieldGuideSampleInput): FieldGu
   const sev = typeof input.stormSeverity === 'string' ? input.stormSeverity.toLowerCase() : 'calm';
   const stormActive = sev === 'watch' || sev === 'warning' || sev === 'gale' || sev === 'storm';
 
-  let stripLabel = 'Continuous Land';
-  if (isBanded && spec) {
-    const stripCount = bands % 2 === 0 ? bands : bands * 2;
-    const f =
-      spec.circumferenceM > 0 ? safeAbsS(pos, spec.circumferenceM) / spec.circumferenceM : 0;
-    const idx = Math.floor(f * stripCount) % stripCount;
-    const pairNum = Math.floor(idx / 2) + 1;
-    const pairs = stripCount / 2;
-    stripLabel =
-      idx % 2 === 0 ? `Land Strip ${pairNum}/${pairs}` : `Window Strip ${pairNum}/${pairs}`;
-  }
+  const stripInfo = resolveFieldGuideStrip(spec, pos);
+  const stripLabel = stripInfo.label;
+  const generatorId =
+    spec && typeof spec.generator === 'string' && spec.generator.trim().length > 0
+      ? spec.generator.trim().toLowerCase()
+      : 'ring-v1';
+  const biomeProfile = resolveGeneratorEcologyProfile(generatorId);
+  const habitatClass = resolveHabitatGeometryClass(spec);
+  const circumferenceM =
+    spec && Number.isFinite(spec.circumferenceM) && spec.circumferenceM > 0
+      ? spec.circumferenceM
+      : 262_144;
+  const widthM = spec && Number.isFinite(spec.widthM) && spec.widthM > 0 ? spec.widthM : 0;
 
   const activeEntryIds: FieldGuideEntryId[] = [];
   const liveNotes: Partial<Record<FieldGuideEntryId, string>> = {};
@@ -267,11 +463,19 @@ export function evaluateFieldGuideContext(input: FieldGuideSampleInput): FieldGu
 
   return {
     ringName,
+    generatorId,
+    biomeProfile,
+    habitatClass,
     isCylinder,
+    radiusM,
+    circumferenceM,
+    widthM,
+    gravityG0: g0G,
     altitudeM: Math.round(safeH * 10) / 10,
     aglM: Math.round(aglM * 10) / 10,
     effectiveGravityG,
     stripLabel,
+    stripInfo,
     activeEntryIds,
     liveNotes,
     triggeredMilestones,

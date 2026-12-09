@@ -87,6 +87,44 @@ describe('field-guide (Chromium)', () => {
       const dlgStyle = getComputedStyle(dialog as HTMLElement);
       expect(contrastRatio(dlgStyle.color, dlgStyle.backgroundColor)).toBeGreaterThanOrEqual(4.5);
 
+      // v2 Banner & Tabbed View (Here | Biomes | Habitat) with WCAG AA contrast
+      expect(dialog?.querySelector('[data-fg-habitat-class]')?.textContent).toBe('Island Three');
+      expect(dialog?.querySelector('[data-fg-strip-badge]')?.textContent).toBe('Land Strip 1/3');
+
+      const hereTab = dialog?.querySelector<HTMLButtonElement>('button[data-tab="here"]');
+      const biomesTab = dialog?.querySelector<HTMLButtonElement>('button[data-tab="biomes"]');
+      const habitatTab = dialog?.querySelector<HTMLButtonElement>('button[data-tab="habitat"]');
+      const herePanel = dialog?.querySelector<HTMLElement>('[data-tabpanel="here"]');
+      const biomesPanel = dialog?.querySelector<HTMLElement>('[data-tabpanel="biomes"]');
+      const habitatPanel = dialog?.querySelector<HTMLElement>('[data-tabpanel="habitat"]');
+      expect(ctrl.getTab()).toBe('here');
+      expect(hereTab?.getAttribute('aria-selected')).toBe('true');
+      expect(herePanel?.hidden).toBe(false);
+      expect(biomesPanel?.hidden).toBe(true);
+
+      // Switch to Biomes tab -> shows active generator ecology & all 13 profiles
+      biomesTab?.click();
+      expect(ctrl.getTab()).toBe('biomes');
+      expect(biomesTab?.getAttribute('aria-selected')).toBe('true');
+      expect(biomesPanel?.hidden).toBe(false);
+      expect(herePanel?.hidden).toBe(true);
+      expect(biomesPanel?.querySelector('[data-fg-active-biome="true"]')).not.toBeNull();
+      expect(biomesPanel?.querySelectorAll('[data-biome-id]').length).toBeGreaterThanOrEqual(13);
+      if (biomesTab) {
+        const st = getComputedStyle(biomesTab);
+        expect(contrastRatio(st.color, st.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+      }
+
+      // Keyboard ArrowRight from Biomes switches to Habitat tab cleanly
+      biomesTab?.dispatchEvent(
+        new KeyboardEvent('keydown', { code: 'ArrowRight', bubbles: true, cancelable: true }),
+      );
+      expect(ctrl.getTab()).toBe('habitat');
+      expect(habitatTab?.getAttribute('aria-selected')).toBe('true');
+      expect(habitatPanel?.hidden).toBe(false);
+      expect(habitatPanel?.textContent).toContain('Island Three');
+      expect(habitatPanel?.textContent).toContain('Land Strip 1/3');
+
       // Capture-phase Escape closes dialog
       window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', bubbles: true }));
       expect(ctrl.open).toBe(false);
