@@ -240,4 +240,52 @@ describe('createResolutionGovernor', () => {
     expect(g.scale).toBe(1.0);
     expect(changes).toEqual([]);
   });
+
+  it('sanitizes NaN threshold/timing options, NaN/throwing/backward clocks, overflow p95, and throwing onScale (#2051)', () => {
+    let t: number = Number.NaN;
+    let throwNow = false;
+    let shouldThrowScale = true;
+    const changes: ScaleChange[] = [];
+    const g = createResolutionGovernor({
+      maxScale: 1.5,
+      initialScale: 1.5,
+      downAboveMs: Number.NaN,
+      downWindowMs: Number.NaN,
+      upBelowMs: Number.NaN,
+      upHoldMs: Number.NaN,
+      minStepGapMs: Number.NaN,
+      failedProbeHoldMs: Number.NaN,
+      maxProbeHoldMs: Number.NaN,
+      now: () => {
+        if (throwNow) throw new Error('clock boom');
+        return t;
+      },
+      onScale: (c) => {
+        changes.push(c);
+        if (shouldThrowScale) throw new Error('observer boom');
+      },
+    });
+
+    // NaN/throwing clock must fall back to finite timestamp rather than poisoning lastStepAt with NaN.
+    expect(g.observe(35, 2500)).toBe(1.4);
+    expect(changes).toHaveLength(1);
+    // Throwing onScale must not leave cooldown/recent un-updated; immediate second slow window must respect minStepGapMs.
+    shouldThrowScale = false;
+    throwNow = true;
+    expect(g.observe(35, 2500)).toBeUndefined();
+    throwNow = false;
+
+    // Advance clock forward, step down once more, then jump clock backward — must rebase instead of stalling forever.
+    t = 50_000;
+    expect(g.observe(35, 2500)).toBe(1.3);
+    t = 1_000; // backward jump!
+    expect(g.observe(35, 2500)).toBeUndefined(); // rebased cooldown from 1_000
+    t = 2_500;
+    expect(g.observe(35, 2500)).toBe(1.2);
+
+    // Extreme finite p95 that overflows p95 * span still produces a finite weighted average and steps down cleanly.
+    t = 5_000;
+    expect(g.observe(1e308, 2500)).toBe(1.1);
+    expect(Number.isFinite(changes.at(-1)?.p95 ?? Number.NaN)).toBe(true);
+  });
 });

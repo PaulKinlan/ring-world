@@ -6,8 +6,8 @@ import { setTelemetry } from '@arcward/obs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { App, AppOptions } from '../../app.ts';
 import { type Skeleton, startSkeleton } from '../../skeleton/wire.ts';
-import { applyTier, configureTier, type TierEnv } from './tier.ts';
-import { UNSUPPORTED_ID } from './unsupported.ts';
+import { applyTier, configureTier, refreshFromIntervals, type TierEnv } from './tier.ts';
+import { browserInfo, classifyFatal, UNSUPPORTED_ID } from './unsupported.ts';
 
 const ANDROID_CHROME =
   'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
@@ -276,5 +276,40 @@ describe('applyTier', () => {
     off?.();
     state.dispose();
     expect(document.getElementById(UNSUPPORTED_ID)).toBeNull();
+  });
+
+  it('ignores NaN render.interval timestamps without poisoning lastT, resets on backward jump, and guards non-string helpers (#2051)', () => {
+    expect(refreshFromIntervals(null as unknown as number[])).toBeUndefined();
+    expect(browserInfo(null as unknown as string)).toEqual({ android: false, ios: false });
+    expect(classifyFatal(undefined as unknown as string)).toBeUndefined();
+
+    let now = 0;
+    const boot = bootOpts();
+    const state = configureTier(boot, env({ now: () => now })) as NonNullable<
+      ReturnType<typeof configureTier>
+    >;
+    const { app, sinks, sent } = fakeApp();
+    const off = applyTier(app, state);
+    const sink = sinks[0] as Sink;
+
+    // Seed clock at t=0, then feed NaN timestamp — must NOT poison lastT!
+    sink.write([hist(0, 33.3)], {} as never);
+    sink.write([hist(Number.NaN, 33.3)], {} as never);
+    now = 5000;
+    sink.write([hist(now, 33.3)], {} as never);
+    expect(sent).toHaveLength(1);
+    expect((sent[0] as { dpr: number }).dpr).toBe(1.4);
+
+    // Backward timestamp resets recent windows instead of stepping immediately.
+    now = 1000;
+    sink.write([hist(now, 33.3)], {} as never);
+    expect(sent).toHaveLength(1);
+
+    // Idempotent teardown.
+    off?.();
+    off?.();
+    state.dispose();
+    state.dispose();
+    expect(sinks).toHaveLength(0);
   });
 });

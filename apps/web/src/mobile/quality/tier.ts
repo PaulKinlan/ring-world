@@ -58,14 +58,15 @@ export function browserTierEnv(
   opts: AppOptions,
 ): TierEnv {
   const scale = new URLSearchParams(search).get('scale');
+  const nav = globalThis.navigator as Navigator | undefined;
   return {
     coarsePointer: globalThis.matchMedia?.('(pointer: coarse)').matches === true,
     forced: flags.has('mobile-quality-tier'),
     fixedScale: scale === 'fixed',
-    hasWebGPU: opts.hasWebGPU ?? 'gpu' in navigator,
+    hasWebGPU: opts.hasWebGPU ?? (nav !== undefined && 'gpu' in nav),
     search,
     href: globalThis.location?.href ?? '',
-    userAgent: navigator.userAgent,
+    userAgent: nav?.userAgent ?? '',
     doc: document,
     dpr: () => normaliseDpr(globalThis.devicePixelRatio),
     now: () => performance.now(),
@@ -82,15 +83,48 @@ export function configureTier(boot: AppOptions, env: TierEnv): TierState | undef
   let disposed = false;
   let removeUnsupported: (() => void) | undefined;
   const workerOff: Array<() => void> = [];
+  const origWorkers = boot.workers;
+  const inner: WorkerFactory = origWorkers ?? defaultWorkers;
+  const wrappedWorkers: WorkerFactory = (kind, index) => {
+    const w = inner(kind, index);
+    if (kind === 'render' && !disposed) {
+      const onMessage = (ev: MessageEvent) => {
+        const m = ev.data as { type?: unknown; reason?: unknown } | null;
+        if (m?.type !== 'fatal' || typeof m.reason !== 'string') return;
+        const reason = classifyFatal(m.reason);
+        if (reason) unsupported(reason, m.reason);
+      };
+      w.addEventListener('message', onMessage);
+      workerOff.push(() => w.removeEventListener('message', onMessage));
+    }
+    return w;
+  };
   const state: TierState = {
     env,
     boot,
     dispose() {
       if (disposed) return;
       disposed = true;
-      for (const off of workerOff.splice(0)) off();
-      removeUnsupported?.();
+      for (const off of workerOff.splice(0)) {
+        try {
+          off();
+        } catch {
+          // Isolate teardown errors so all worker listeners & overlays clean up.
+        }
+      }
+      if (boot.workers === wrappedWorkers) {
+        if (origWorkers !== undefined) boot.workers = origWorkers;
+        else delete boot.workers;
+      }
+      const remove = removeUnsupported;
       removeUnsupported = undefined;
+      if (remove) {
+        try {
+          remove();
+        } catch {
+          // Isolate overlay removal errors on teardown.
+        }
+      }
     },
   };
   const start = startQuality(env.search, env, boot.quality);
@@ -107,21 +141,7 @@ export function configureTier(boot: AppOptions, env: TierEnv): TierState | undef
     obs.event('quality.unsupported', detail ? { reason, detail } : { reason });
   };
 
-  const inner: WorkerFactory = boot.workers ?? defaultWorkers;
-  boot.workers = (kind, index) => {
-    const w = inner(kind, index);
-    if (kind === 'render' && !disposed) {
-      const onMessage = (ev: MessageEvent) => {
-        const m = ev.data as { type?: unknown; reason?: unknown } | null;
-        if (m?.type !== 'fatal' || typeof m.reason !== 'string') return;
-        const reason = classifyFatal(m.reason);
-        if (reason) unsupported(reason, m.reason);
-      };
-      w.addEventListener('message', onMessage);
-      workerOff.push(() => w.removeEventListener('message', onMessage));
-    }
-    return w;
-  };
+  boot.workers = wrappedWorkers;
 
   // startApp runs synchronously after this and starts the obs hub first; report after it.
   (env.later ?? queueMicrotask)(() => {
@@ -139,7 +159,10 @@ export function configureTier(boot: AppOptions, env: TierEnv): TierState | undef
 
 /** The median of a list of frame intervals: the display's refresh interval, ms. */
 export function refreshFromIntervals(intervals: readonly number[]): number | undefined {
-  const xs = intervals.filter((x) => x > 2 && x < 100).sort((a, b) => a - b);
+  if (!Array.isArray(intervals)) return undefined;
+  const xs = intervals
+    .filter((x) => typeof x === 'number' && Number.isFinite(x) && x > 2 && x < 100)
+    .sort((a, b) => a - b);
   if (xs.length < 5) return undefined;
   return xs[Math.floor(xs.length / 2)];
 }
@@ -162,16 +185,26 @@ export function applyTier(app: App, state: TierState): (() => void) | undefined 
       // startApp reads `dpr` from its options on every resize, so later resizes (rotation,
       // quality change) keep the governor's scale; this one is sent at once.
       boot.dpr = c.to;
-      const rect = boot.canvas.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0) {
-        const msg: MainToRender = {
-          v: 1,
-          type: 'resize',
-          width: rect.width,
-          height: rect.height,
-          dpr: c.to,
-        };
-        app.render?.send(msg);
+      try {
+        const rect = boot.canvas?.getBoundingClientRect?.();
+        if (
+          rect &&
+          Number.isFinite(rect.width) &&
+          Number.isFinite(rect.height) &&
+          rect.width > 0 &&
+          rect.height > 0
+        ) {
+          const msg: MainToRender = {
+            v: 1,
+            type: 'resize',
+            width: rect.width,
+            height: rect.height,
+            dpr: c.to,
+          };
+          app.render?.send(msg);
+        }
+      } catch {
+        // Isolate transient canvas/render-worker send errors during scale updates.
       }
       obs.event('quality.scale', {
         from: c.from,
@@ -185,12 +218,13 @@ export function applyTier(app: App, state: TierState): (() => void) | undefined 
   const sink: Sink = {
     name: 'mobile-quality-tier',
     write(records: readonly ObsRecord[]) {
-      if (stopped || state.unsupported) return;
+      if (stopped || state.unsupported || !Array.isArray(records)) return;
       for (const r of records) {
-        if (r.k !== 'hist' || r.n !== FRAME_INTERVAL_METRIC || r.th !== 'render') continue;
+        if (r?.k !== 'hist' || r.n !== FRAME_INTERVAL_METRIC || r.th !== 'render') continue;
         // The ceiling follows quality and devicePixelRatio (zoom, moving to another screen).
         const max = ceiling();
         if (max !== governor.maxScale) governor.setMaxScale(max);
+        if (!Number.isFinite(r.t)) continue;
         // The first window after start (or after a pause) holds shader compiles and tile
         // loads, not the steady frame rate: it only starts the clock.
         if (lastT === undefined) {
@@ -199,7 +233,12 @@ export function applyTier(app: App, state: TierState): (() => void) | undefined 
         }
         const span = r.t - lastT;
         lastT = r.t;
-        if (r.count < MIN_WINDOW_FRAMES) {
+        if (
+          !Number.isFinite(span) ||
+          span <= 0 ||
+          !Number.isFinite(r.count) ||
+          r.count < MIN_WINDOW_FRAMES
+        ) {
           governor.reset();
           continue;
         }
@@ -226,7 +265,7 @@ export function applyTier(app: App, state: TierState): (() => void) | undefined 
     const tick = (t: number): void => {
       rafId = undefined;
       if (stopped || state.unsupported) return;
-      times.push(t);
+      if (Number.isFinite(t)) times.push(t);
       if (times.length <= REFRESH_PROBE_FRAMES) {
         rafId = raf(tick);
         return;
@@ -242,12 +281,26 @@ export function applyTier(app: App, state: TierState): (() => void) | undefined 
   }
 
   return () => {
+    if (stopped) return;
     stopped = true;
     if (rafId !== undefined) {
-      globalThis.cancelAnimationFrame?.(rafId);
+      const id = rafId;
       rafId = undefined;
+      try {
+        globalThis.cancelAnimationFrame?.(id);
+      } catch {
+        // Isolate rAF cancel failures on teardown.
+      }
     }
-    app.hub.removeSink(sink);
-    env.doc.removeEventListener('visibilitychange', onVisibility);
+    try {
+      app.hub.removeSink(sink);
+    } catch {
+      // Isolate hub sink removal failures on teardown.
+    }
+    try {
+      env.doc.removeEventListener('visibilitychange', onVisibility);
+    } catch {
+      // Isolate listener removal failures on teardown.
+    }
   };
 }
