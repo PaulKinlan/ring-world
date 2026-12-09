@@ -108,6 +108,7 @@ export class SoundscapeVoice {
   #caveWet: number;
   #caveDepth: number;
   #cliffSlapback: number;
+  #hallMetallic: number;
   #dripTrim: number;
   #foliageGain: number;
   #foliageHz: number;
@@ -142,6 +143,10 @@ export class SoundscapeVoice {
     this.seed = s;
 
     sanitizeSoundscapeParams(initialParams, this.#ambienceScratch);
+    this.#ambienceScratch.shelter = Math.max(
+      this.#ambienceScratch.shelter,
+      this.#ambienceScratch.enclosure * 0.72,
+    );
     this.#ambience = new AmbienceVoice(
       sr,
       s,
@@ -188,6 +193,7 @@ export class SoundscapeVoice {
     this.#caveWet = t.caveWetGain;
     this.#caveDepth = t.caveDepth;
     this.#cliffSlapback = t.cliffSlapback;
+    this.#hallMetallic = t.hallMetallic;
     this.#dripTrim = t.dripTrim;
     this.#foliageGain = t.foliageGain;
     this.#foliageHz = t.foliageCutoffHz;
@@ -366,11 +372,13 @@ export class SoundscapeVoice {
     params: Readonly<SoundscapeParams>,
     windStrengthOverride = -1,
   ): void {
-    if (!Number.isFinite(n) || n <= 0) return;
+    if (!left || !Number.isFinite(n) || n <= 0) return;
     const count = Math.min(Math.floor(n), left.length, right ? right.length : left.length);
     if (count <= 0) return;
 
+    const hasRight = right !== null;
     const p = sanitizeSoundscapeParams(params, this.#sanitizedScratch);
+    if (!hasRight) p.mono = true;
     const t = this.#targets;
     computeSoundscapeTargets(heightM, speedMps, p, t, windStrengthOverride);
 
@@ -400,28 +408,15 @@ export class SoundscapeVoice {
     const blockAlpha = 1 - (1 - k) ** count;
     const sr = this.sampleRate;
     const mono = t.mono;
-    const hasRight = right !== null;
 
     this.#rimHz += (t.rimShearCutoffHz - this.#rimHz) * blockAlpha;
     this.#hissHz += (t.highAltitudeCutoffHz - this.#hissHz) * blockAlpha;
     this.#caveDepth += (t.caveDepth - this.#caveDepth) * blockAlpha;
     this.#cliffSlapback += (t.cliffSlapback - this.#cliffSlapback) * blockAlpha;
+    this.#hallMetallic += (t.hallMetallic - this.#hallMetallic) * blockAlpha;
     this.#foliageHz += (t.foliageCutoffHz - this.#foliageHz) * blockAlpha;
     this.#craftHz += (t.craftSlipstreamCutoffHz - this.#craftHz) * blockAlpha;
     this.#dayCutoffHz += (t.daylightCutoffHz - this.#dayCutoffHz) * blockAlpha;
-
-    const timeS = this.frames / sr;
-    const rimLobe = 0.78 + 0.22 * Math.sin(TWO_PI * 0.14 * timeS);
-    const hissLfo = 0.72 + 0.28 * Math.sin(TWO_PI * 0.31 * timeS + 0.9);
-    const hissLfoB = 0.76 + 0.24 * Math.sin(TWO_PI * 0.23 * timeS + 2.4);
-    const folLfoL =
-      0.72 + 0.18 * Math.sin(TWO_PI * 0.43 * timeS) + 0.1 * Math.sin(TWO_PI * 0.71 * timeS + 1.1);
-    const folLfoR =
-      0.72 +
-      0.18 * Math.sin(TWO_PI * 0.39 * timeS + 2.2) +
-      0.1 * Math.sin(TWO_PI * 0.67 * timeS + 0.5);
-    const wfChurn =
-      0.84 + 0.1 * Math.sin(TWO_PI * 0.19 * timeS) + 0.06 * Math.sin(TWO_PI * 0.33 * timeS + 1.7);
 
     let rimGL = this.#rimGainL;
     let rimGR = this.#rimGainR;
@@ -458,6 +453,22 @@ export class SoundscapeVoice {
     const foliageActive = folG > 1e-6 || tFolG > 1e-6;
     const wfActive = wfTot > 1e-6 || tWfTot > 1e-6;
     const craftActive = craftG > 1e-6 || tCraftG > 1e-6;
+
+    const timeS = this.frames / sr;
+    const rimLobe = rimActive ? 0.78 + 0.22 * Math.sin(TWO_PI * 0.14 * timeS) : 1;
+    const hissLfo = hissActive ? 0.72 + 0.28 * Math.sin(TWO_PI * 0.31 * timeS + 0.9) : 1;
+    const hissLfoB = hissActive ? 0.76 + 0.24 * Math.sin(TWO_PI * 0.23 * timeS + 2.4) : 1;
+    const folLfoL = foliageActive
+      ? 0.72 + 0.18 * Math.sin(TWO_PI * 0.43 * timeS) + 0.1 * Math.sin(TWO_PI * 0.71 * timeS + 1.1)
+      : 1;
+    const folLfoR = foliageActive
+      ? 0.72 +
+        0.18 * Math.sin(TWO_PI * 0.39 * timeS + 2.2) +
+        0.1 * Math.sin(TWO_PI * 0.67 * timeS + 0.5)
+      : 1;
+    const wfChurn = wfActive
+      ? 0.84 + 0.1 * Math.sin(TWO_PI * 0.19 * timeS) + 0.06 * Math.sin(TWO_PI * 0.33 * timeS + 1.7)
+      : 1;
 
     if (rimActive) {
       // Dual-SVF resonant wall shear band strictly inside 55–180 Hz.
@@ -527,7 +538,7 @@ export class SoundscapeVoice {
     const dripNeedsLoop = dripRate > 0 || this.#activeDrips > 0;
     const reverbActive = caveW > 1e-6 || tCaveW > 1e-6 || this.#reverb.isActive;
     if (reverbActive) {
-      this.#reverb.prepareBlock(this.#caveDepth, this.#cliffSlapback);
+      this.#reverb.prepareBlock(this.#caveDepth, this.#cliffSlapback, this.#hallMetallic);
     }
 
     const decorrAmt = mono ? 0 : 0.14 * (1 - Math.abs(p.rimPan));
@@ -722,9 +733,17 @@ export class SoundscapeVoice {
         }
       }
 
-      // 8. Cave Hadamard FDN reverb & canyon slapback.
+      // 8. Cave Hadamard FDN reverb, canyon slapback, and Builders' Hall metallic resonance.
       if (reverbActive) {
-        this.#reverb.processSample(dryL, dryR, caveW, this.#caveDepth, mono, this.#cliffSlapback);
+        this.#reverb.processSample(
+          dryL,
+          dryR,
+          caveW,
+          this.#caveDepth,
+          mono,
+          this.#cliffSlapback,
+          this.#hallMetallic,
+        );
         left[i] = this.#reverb.outL;
         if (right) right[i] = this.#reverb.outR;
       } else if (mono) {

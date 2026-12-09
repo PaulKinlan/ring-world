@@ -5,22 +5,51 @@ import {
   PASS_ORDER,
   writeFrameUniforms,
 } from '@arcward/core';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { createGpu } from '../device/device.ts';
+import { createGpu, type Gpu } from '../device/device.ts';
 import { invert, mat4, viewProjection } from '../frame/camera.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import type { TerrainTileSource } from '../terrain/pass.ts';
+import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { CONTACT_SHADOWS_PASS_ORDER, ContactShadowsRenderPass } from './contact-pass.ts';
 import { FunctionTerrainSource } from './function-source.ts';
 import { SHADOW_UNIFORM_FLOATS, SHADOW_UNIFORM_OFFSETS } from './layout.ts';
 import { ShadowsPass, flag as shadowsFlag } from './pass.ts';
 import { shadowAtWgsl } from './shadow-at.ts';
 
+interface SharedGpu {
+  gpu: Gpu;
+  isSoftware: boolean;
+}
+
+let sharedGpuPromise: Promise<SharedGpu> | null = null;
+let activeGpuErrors: string[] | null = null;
+
+async function getSharedGpu(): Promise<SharedGpu> {
+  if (!sharedGpuPromise) {
+    sharedGpuPromise = createGpu().then((gpu) => {
+      gpu.device.addEventListener('uncapturederror', (e) => {
+        activeGpuErrors?.push((e as GPUUncapturedErrorEvent).error.message);
+      });
+      return { gpu, isSoftware: isSoftwareWebGpuAdapter(gpu.adapter) };
+    });
+  }
+  return sharedGpuPromise;
+}
+
 const cleanups: (() => void)[] = [];
 afterEach(() => {
   for (const fn of cleanups.splice(0)) fn();
+  activeGpuErrors = null;
+});
+
+afterAll(async () => {
+  if (!sharedGpuPromise) return;
+  const { gpu } = await sharedGpuPromise.catch(() => ({ gpu: null }));
+  sharedGpuPromise = null;
+  gpu?.device.destroy();
 });
 
 async function hasWebGpu(): Promise<boolean> {
@@ -58,12 +87,11 @@ describe('ShadowsPass (discovery & composition)', () => {
 
   it('compiles shadowAtWgsl at group 1 and runs init -> setRing -> encode -> destroy cleanly', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
-    const gpu = await createGpu();
-    const { device } = gpu;
+    const {
+      gpu: { device },
+    } = await getSharedGpu();
     const gpuErrors: string[] = [];
-    device.addEventListener('uncapturederror', (e) => {
-      gpuErrors.push((e as GPUUncapturedErrorEvent).error.message);
-    });
+    activeGpuErrors = gpuErrors;
 
     const pass = new ShadowsPass();
     const ring = debugRing();
@@ -236,18 +264,17 @@ fn main() {
       outBuf.destroy();
       fBuf.destroy();
       expect(gpuErrors).toEqual([]);
-      device.destroy();
     });
   });
 
   it('runs ContactShadowsRenderPass after prepass and softens translucent foliage occluders (#1056)', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
-    const gpu = await createGpu();
-    const { device } = gpu;
+    const {
+      gpu: { device },
+      isSoftware,
+    } = await getSharedGpu();
     const gpuErrors: string[] = [];
-    device.addEventListener('uncapturederror', (e) => {
-      gpuErrors.push((e as GPUUncapturedErrorEvent).error.message);
-    });
+    activeGpuErrors = gpuErrors;
 
     const W = 128;
     const H = 72;
@@ -457,6 +484,13 @@ fn main() {
       size: 4,
       usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
     });
+    const evalIoBg = device.createBindGroup({
+      layout: evalIoLayout,
+      entries: [
+        { binding: 0, resource: { buffer: fBuf } },
+        { binding: 1, resource: { buffer: outBuf } },
+      ],
+    });
 
     const runCase = async (groundBg: GPUBindGroup, boxBg: GPUBindGroup): Promise<number> => {
       const enc = device.createCommandEncoder();
@@ -509,16 +543,7 @@ fn main() {
       expect(resources.uniformData[SHADOW_UNIFORM_OFFSETS.contactInfo]).toBe(1);
       const cp = enc.beginComputePass();
       cp.setPipeline(evalPipe);
-      cp.setBindGroup(
-        0,
-        device.createBindGroup({
-          layout: evalIoLayout,
-          entries: [
-            { binding: 0, resource: { buffer: fBuf } },
-            { binding: 1, resource: { buffer: outBuf } },
-          ],
-        }),
-      );
+      cp.setBindGroup(0, evalIoBg);
       cp.setBindGroup(1, resources.bindGroup);
       cp.dispatchWorkgroups(1);
       cp.end();
@@ -540,8 +565,156 @@ fn main() {
     expect(foliageOnFoliageVis).toBeGreaterThan(0.6);
     expect(foliageOnFoliageVis).toBeLessThan(0.85);
 
+    // Regression guard (#1190): simulate an earlier pass in the SAME CommandEncoder binding
+    // ShadowResources.bindGroup (holding the previous frame's contact shadow texture) BEFORE
+    // ContactShadowsRenderPass resizes, downgrades to 'low', or releases on prepassRan=false.
+    // Must submit cleanly with zero "Destroyed texture [Texture \"contact shadows\"]" errors.
+    const smallW = 96;
+    const smallH = 54;
+    const smallDepth = device.createTexture({
+      size: { width: smallW, height: smallH },
+      format: 'depth32float',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    const smallNr = device.createTexture({
+      size: { width: smallW, height: smallH },
+      format: 'rgba8unorm',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    const runPreBoundTransition = async (opts: {
+      w: number;
+      h: number;
+      depth: GPUTexture;
+      nr: GPUTexture;
+      quality: 'high' | 'low';
+      prepassRan: boolean;
+    }): Promise<void> => {
+      const enc = device.createCommandEncoder();
+      // Earlier pass (order < 155) binds previous frame's ShadowResources.bindGroup.
+      const pre = enc.beginComputePass();
+      pre.setPipeline(evalPipe);
+      pre.setBindGroup(0, evalIoBg);
+      pre.setBindGroup(1, resources.bindGroup);
+      pre.dispatchWorkgroups(1);
+      pre.end();
+
+      // ContactShadowsRenderPass (order 155) resizes / downgrades / releases in the SAME encoder.
+      contactPass.encode({
+        device,
+        encoder: enc,
+        colorView: undefined as unknown as GPUTextureView,
+        depthView: opts.depth.createView(),
+        frameUniforms: fBuf,
+        view: emptyViewState(),
+        origin: { absS: 0, u: 0, h: camH },
+        ring,
+        timeS: 0,
+        quality: opts.quality,
+        width: opts.w,
+        height: opts.h,
+        prepassRan: opts.prepassRan,
+        targets: {
+          internalWidth: opts.w,
+          internalHeight: opts.h,
+          views: { normalRoughness: opts.nr.createView() },
+        },
+      } as unknown as HifiFrameContext);
+
+      // Downstream lit pass (order > 155) binds the updated ShadowResources.bindGroup.
+      const post = enc.beginComputePass();
+      post.setPipeline(evalPipe);
+      post.setBindGroup(0, evalIoBg);
+      post.setBindGroup(1, resources.bindGroup);
+      post.dispatchWorkgroups(1);
+      post.end();
+
+      device.queue.submit([enc.finish()]);
+      await device.queue.onSubmittedWorkDone();
+    };
+
+    // 1. Dynamic-resolution resize 128x72 -> 96x54 in same CommandEncoder.
+    await runPreBoundTransition({
+      w: smallW,
+      h: smallH,
+      depth: smallDepth,
+      nr: smallNr,
+      quality: 'high',
+      prepassRan: true,
+    });
+    // 2. Hero -> laptop ('low') downgrade in same CommandEncoder.
+    await runPreBoundTransition({
+      w: smallW,
+      h: smallH,
+      depth: smallDepth,
+      nr: smallNr,
+      quality: 'low',
+      prepassRan: true,
+    });
+    // 3. Re-enable hero then drop prepassRan=false in same CommandEncoder.
+    await runPreBoundTransition({
+      w: W,
+      h: H,
+      depth: depthTex,
+      nr: nrTex,
+      quality: 'high',
+      prepassRan: true,
+    });
+    await runPreBoundTransition({
+      w: W,
+      h: H,
+      depth: depthTex,
+      nr: nrTex,
+      quality: 'high',
+      prepassRan: false,
+    });
+
+    // 4. ShadowsPass live high -> low -> high quality toggle in the same CommandEncoder after
+    //    an earlier pass bound ShadowResources.bindGroup must not destroy the cascade map mid-submit (#1277).
+    const shadowsPass = new ShadowsPass();
+    await shadowsPass.init(device, ring);
+    const qualities = isSoftware
+      ? (['high', 'low', 'high'] as const)
+      : (['high', 'low', 'high', 'low'] as const);
+    for (const q of qualities) {
+      const enc = device.createCommandEncoder();
+      const pre = enc.beginComputePass();
+      pre.setPipeline(evalPipe);
+      pre.setBindGroup(0, evalIoBg);
+      pre.setBindGroup(1, resources.bindGroup);
+      pre.dispatchWorkgroups(1);
+      pre.end();
+
+      shadowsPass.encode({
+        device,
+        encoder: enc,
+        colorView: undefined as unknown as GPUTextureView,
+        depthView: depthTex.createView(),
+        frameUniforms: fBuf,
+        view: emptyViewState(),
+        origin: { absS: 0, u: 0, h: camH },
+        ring,
+        timeS: 0,
+        quality: q,
+        width: W,
+        height: H,
+      });
+
+      const post = enc.beginComputePass();
+      post.setPipeline(evalPipe);
+      post.setBindGroup(0, evalIoBg);
+      post.setBindGroup(1, resources.bindGroup);
+      post.dispatchWorkgroups(1);
+      post.end();
+
+      device.queue.submit([enc.finish()]);
+      await device.queue.onSubmittedWorkDone();
+    }
+
     cleanups.push(() => {
+      shadowsPass.destroy();
       contactPass.destroy();
+      smallDepth.destroy();
+      smallNr.destroy();
       readBuf.destroy();
       outBuf.destroy();
       opaqueFlagBuf.destroy();
@@ -552,7 +725,6 @@ fn main() {
       gBuf.destroy();
       fBuf.destroy();
       expect(gpuErrors).toEqual([]);
-      device.destroy();
     });
   });
 });

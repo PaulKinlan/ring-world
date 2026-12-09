@@ -252,6 +252,7 @@ export function recordDirtyChunks(
   includeGhostNeighbours = true,
 ): VolumeChunkKey[] {
   const nCs = ctx.tilesAround0 * CHUNKS_PER_TILE0;
+  if (!Number.isFinite(nCs) || nCs <= 0) return [];
   const added: VolumeChunkKey[] = [];
   const push = (cs: number, cu: number, ch: number): void => {
     const key: VolumeChunkKey = { cs: floorMod(cs, nCs), cu, ch };

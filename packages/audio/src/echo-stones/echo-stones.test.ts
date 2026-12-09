@@ -821,4 +821,171 @@ describe('audio/echo-stones — createEchoStonePlayer lazy lifecycle & ducking (
     expect(output.disconnect).toHaveBeenCalledTimes(1);
     player.dispose();
   });
+
+  it('downmixes hard-right pan on right === null, resets SVFs in vacuum, hardens setVolume, and cleans up throwing fallback src.start() (#1689)', () => {
+    const calcRms = (buf: Float32Array) => {
+      let s = 0;
+      for (let i = 0; i < buf.length; i++) s += (buf[i] ?? 0) ** 2;
+      return Math.sqrt(s / Math.max(1, buf.length));
+    };
+
+    // 1. Hard-right stone (pan = +1) rendered into a mono output (right === null) stays audible.
+    const v = new EchoStoneVoice(SR);
+    v.trigger('crystal', 'wonder', 99, 0.1);
+    const monoOut = new Float32Array(BLOCK * 20);
+    const chunk = new Float32Array(BLOCK);
+    for (let b = 0; b < 20; b++) {
+      v.render(chunk, null, BLOCK, { distanceM: 2, pan: 1, airDensity: 1, gain: 1, mono: false });
+      monoOut.set(chunk, b * BLOCK);
+    }
+    expect(calcRms(monoOut)).toBeGreaterThan(0.02);
+
+    // 2. Entering vacuum silences output and resets SVFs cleanly before returning to air.
+    v.render(chunk, null, BLOCK, { distanceM: 2, pan: 0, airDensity: 0, gain: 1 });
+    expect(calcRms(chunk)).toBe(0);
+    v.render(chunk, null, BLOCK, { distanceM: 2, pan: 0, airDensity: 1, gain: 1 });
+    for (let i = 0; i < BLOCK; i++) {
+      expect(Number.isFinite(chunk[i])).toBe(true);
+    }
+
+    // 3. Fallback src.start() throw disconnects source cleanly; setVolume guards NaN currentTime and falls back to gain.value.
+    const gainParam = {
+      value: 0.85,
+      setTargetAtTime: vi.fn((_v: number, t: number) => {
+        if (t === 0) throw new Error('immutable AudioParam');
+      }),
+    };
+    const outGain = {
+      gain: gainParam,
+      connect: vi.fn(),
+      disconnect: vi.fn(),
+    };
+    const fallbackSrc = {
+      buffer: null as unknown,
+      onended: null as (() => void) | null,
+      connect: vi.fn(),
+      disconnect: vi.fn(),
+      start: vi.fn(() => {
+        throw new Error('start failed');
+      }),
+      stop: vi.fn(),
+    };
+    const ctx = {
+      state: 'running',
+      sampleRate: SR,
+      currentTime: Number.NaN,
+      destination: {},
+      createGain: vi.fn(() => outGain),
+      createBuffer: vi.fn((ch: number, len: number) => {
+        const bufs = Array.from({ length: ch }, () => new Float32Array(len));
+        return { getChannelData: (i: number) => bufs[i] as Float32Array };
+      }),
+      createBufferSource: vi.fn(() => fallbackSrc),
+    } as unknown as BaseAudioContext;
+
+    const p = createEchoStonePlayer(ctx, { disableWorklet: true });
+    p.preview('brass', 'beacon', 7, 0.2);
+    // Throwing start() must immediately clean up and disconnect the source.
+    expect(fallbackSrc.disconnect).toHaveBeenCalledTimes(1);
+
+    // Non-finite currentTime clamps to 0 and falls back to gain.value when setTargetAtTime throws.
+    p.setVolume(0.4);
+    expect(gainParam.setTargetAtTime).toHaveBeenCalledWith(0.4, 0, 0.05);
+    expect(gainParam.value).toBe(0.4);
+
+    p.dispose();
+  });
+
+  it('prevents pre-boot fadeStop/params replay race, isolates throwing createContext/nowMs, and guards nullish inputs (#2103)', async () => {
+    // 1. Pre-boot play(A) -> updateSpatial(old) -> stop() -> play(B) -> updateSpatial(new) must NOT replay stale fadeStop or old params.
+    let resolveAddModule!: () => void;
+    const posted: unknown[] = [];
+    let capturedOpts: Record<string, unknown> | undefined;
+    const original = globalThis.AudioWorkletNode;
+    class RecordingWorkletNode {
+      readonly port = {
+        onmessage: null,
+        postMessage: vi.fn((m: unknown) => posted.push(m)),
+        close: vi.fn(),
+      };
+      onprocessorerror = null;
+      connect = vi.fn();
+      disconnect = vi.fn();
+      constructor(
+        _ctx: unknown,
+        _name: string,
+        opts?: { processorOptions?: Record<string, unknown> },
+      ) {
+        capturedOpts = opts?.processorOptions;
+      }
+    }
+    (globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode =
+      RecordingWorkletNode;
+    restoreWorklet = () => {
+      (globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode = original;
+    };
+
+    const output = {
+      gain: { value: 1, setTargetAtTime: vi.fn() },
+      connect: vi.fn(),
+      disconnect: vi.fn(),
+    };
+    const ctx = {
+      state: 'suspended',
+      sampleRate: SR,
+      currentTime: 0,
+      destination: {},
+      resume: vi.fn(() => undefined as unknown as Promise<void>),
+      close: vi.fn(() => undefined as unknown as Promise<void>),
+      createGain: vi.fn(() => output),
+      audioWorklet: {
+        addModule: vi.fn(
+          () =>
+            new Promise<void>((r) => {
+              resolveAddModule = r;
+            }),
+        ),
+      },
+    } as unknown as BaseAudioContext;
+
+    const p = createEchoStonePlayer(ctx);
+    p.play('crystal', 'beacon', 11, 0.1);
+    p.updateSpatial({ distanceM: 40, pan: -0.8 });
+    p.stop();
+    p.play('basalt', 'wonder', 22, 0.7);
+    p.updateSpatial({ distanceM: 5, pan: 0.6 });
+
+    resolveAddModule();
+    await p.ready;
+    expect((capturedOpts?.initialTrigger as { timbre?: string } | undefined)?.timbre).toBe(
+      'basalt',
+    );
+    expect((capturedOpts?.initialParams as { distanceM?: number } | undefined)?.distanceM).toBe(5);
+    expect(posted).toEqual([]);
+    p.dispose();
+
+    // 2. Throwing createContext / nowMs and nullish inputs never throw.
+    const bad = createEchoStonePlayer(null, {
+      createContext: () => {
+        throw new Error('blocked');
+      },
+      nowMs: () => {
+        throw new Error('clock boom');
+      },
+    });
+    expect(() => bad.play('crystal', 'beacon', 3, 0)).not.toThrow();
+    expect(() => bad.updateSpatial(null as unknown as Record<string, never>)).not.toThrow();
+    expect(bad.getFrame().duckGain).toBeGreaterThanOrEqual(0.42);
+    bad.dispose();
+
+    const voice = new EchoStoneVoice(SR);
+    expect(() =>
+      voice.render(
+        null as unknown as Float32Array,
+        null,
+        BLOCK,
+        null as unknown as Record<string, never>,
+      ),
+    ).not.toThrow();
+  });
 });

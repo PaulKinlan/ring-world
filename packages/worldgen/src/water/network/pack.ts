@@ -67,15 +67,84 @@ export function packedNetworkLayout(n: number) {
 const layout = packedNetworkLayout;
 
 export function packNetwork(net: WaterNetwork): ArrayBuffer {
+  if (!net || typeof net !== 'object') {
+    throw new RangeError('water network: invalid network object');
+  }
+  if (!Number.isInteger(net.provinceId) || net.provinceId < 0 || net.provinceId > 0xffff_ffff) {
+    throw new RangeError(`water network: invalid provinceId (${net.provinceId})`);
+  }
+  if (
+    !Number.isInteger(net.nx) ||
+    net.nx < 0 ||
+    net.nx > 0xffff ||
+    !Number.isInteger(net.ny) ||
+    net.ny < 0 ||
+    net.ny > 0xffff
+  ) {
+    throw new RangeError(`water network: invalid dimensions (${net.nx}x${net.ny})`);
+  }
   const n = net.nx * net.ny;
+  const cellMf32 = Math.fround(net.cellM);
+  if (
+    !Number.isFinite(net.originS) ||
+    !Number.isFinite(net.originU) ||
+    !Number.isFinite(net.cellM) ||
+    !Number.isFinite(cellMf32) ||
+    (n > 0 ? cellMf32 <= 0 : cellMf32 < 0)
+  ) {
+    throw new RangeError(
+      `water network: invalid geometry (originS=${net.originS}, originU=${net.originU}, cellM=${net.cellM})`,
+    );
+  }
+  if (
+    !net.flags ||
+    !net.down ||
+    !net.groundM ||
+    !net.levelM ||
+    !net.dischargeM3s ||
+    !net.widthM ||
+    !net.depthM ||
+    !net.speedMps ||
+    !net.lakeIndex ||
+    !Array.isArray(net.crossings) ||
+    !Array.isArray(net.lakes) ||
+    !Array.isArray(net.features) ||
+    net.flags.length < n ||
+    net.down.length < n ||
+    net.groundM.length < n ||
+    net.levelM.length < n ||
+    net.dischargeM3s.length < n ||
+    net.widthM.length < n ||
+    net.depthM.length < n ||
+    net.speedMps.length < n ||
+    net.lakeIndex.length < n
+  ) {
+    throw new RangeError(`water network: typed arrays shorter than ${net.nx}x${net.ny} (${n})`);
+  }
   const L = layout(n);
   let polyFloats = 0;
-  for (const l of net.lakes) polyFloats += l.polygon.length;
+  for (const l of net.lakes) {
+    if (!l?.polygon || l.polygon.length % 2 !== 0) {
+      throw new RangeError('water network: odd lake polygon float count');
+    }
+    polyFloats += l.polygon.length;
+  }
+  if (
+    net.crossings.length > 0xffff_ffff ||
+    net.lakes.length > 0xffff_ffff ||
+    net.features.length > 0xffff_ffff ||
+    polyFloats > 0xffff_ffff
+  ) {
+    throw new RangeError('water network: section count exceeds uint32 limit');
+  }
   const crossAt = L.end;
   const lakeAt = crossAt + net.crossings.length * CROSSING_BYTES;
   const polyAt = lakeAt + net.lakes.length * LAKE_BYTES;
   const featAt = polyAt + polyFloats * 4;
   const total = featAt + net.features.length * FEATURE_BYTES;
+  if (!Number.isSafeInteger(total)) {
+    throw new RangeError('water network: packed byte length overflow');
+  }
 
   const buf = new ArrayBuffer(total);
   const v = new DataView(buf);
@@ -94,8 +163,8 @@ export function packNetwork(net: WaterNetwork): ArrayBuffer {
   v.setUint32(48, polyFloats, true);
 
   const u8 = new Uint8Array(buf);
-  u8.set(net.flags, L.flags);
-  u8.set(net.down, L.down);
+  u8.set(net.flags.subarray(0, n), L.flags);
+  u8.set(net.down.subarray(0, n), L.down);
   const f32s: [number, Float32Array][] = [
     [L.ground, net.groundM],
     [L.level, net.levelM],
@@ -156,7 +225,12 @@ export function unpackNetwork(buf: ArrayBuffer): WaterNetwork {
   if (!(buf instanceof ArrayBuffer) || buf.byteLength < HEADER_BYTES) {
     throw new RangeError('water network: buffer too short');
   }
-  const v = new DataView(buf);
+  let v: DataView;
+  try {
+    v = new DataView(buf);
+  } catch {
+    throw new RangeError('water network: detached or invalid buffer');
+  }
   const version = v.getUint8(0);
   if (version !== WATER_NETWORK_VERSION) {
     throw new RangeError(`water network: version ${version}, expected ${WATER_NETWORK_VERSION}`);

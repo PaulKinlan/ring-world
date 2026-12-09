@@ -288,8 +288,11 @@ describe('surface manifest, KTX 2.0 BC5 decoder, and province packing (#161)', (
     const banded = resolveProvinceSurfaceSet('banded-reach');
     const redwold = resolveProvinceSurfaceSet('redwold');
     const blue = resolveProvinceSurfaceSet('blue-shelf');
+    const bloom = resolveProvinceSurfaceSet('bloom-downs');
     expect(banded.strataStepM).toBe(80);
     expect(banded.strataStrength).toBeGreaterThan(0.35);
+    expect(bloom.strataStrength).toBeGreaterThan(0.15);
+    expect(bloom.snowLineM).toBeGreaterThanOrEqual(1400);
     expect(banded.tints[0]).not.toEqual(redwold.tints[0]);
     expect(redwold.tints[0]).not.toEqual(blue.tints[0]);
 
@@ -304,6 +307,10 @@ describe('surface manifest, KTX 2.0 BC5 decoder, and province packing (#161)', (
     const u32 = new Uint32Array(buf);
     expect(f32[0]).toBe(1);
     expect(f32[1]).toBe(2);
+    expect(f32[2]).toBeCloseTo(0.86, 4);
+    expect(f32[3]).toBeCloseTo(0.64, 4);
+    expect(f32[5]).toBeGreaterThanOrEqual(320);
+    expect(f32[7]).toBeGreaterThanOrEqual(1400);
     expect(u32[26]).toBe(SURFACE_INDEX['rock-layered']);
     expect(f32[44 + SURFACE_INDEX['rock-layered'] * 4 + 3]).toBe(1);
     expect(f32[44 + SURFACE_INDEX.moss * 4 + 3]).toBe(0);
@@ -682,6 +689,54 @@ describe('surface manifest, KTX 2.0 BC5 decoder, and province packing (#161)', (
       libQualityOom.destroy();
       expect(mockQualityOom.liveTextures.size).toBe(0);
       expect(mockQualityOom.liveBuffers.size).toBe(0);
+
+      // 5. Tier texture-array swaps defer previous normal/hr destruction across 2 frames and drain on destroy (#1469).
+      const mockRetire = makeMockDevice();
+      const libRetire = createSurfaceLibrary(mockRetire.device, {
+        quality: 'low',
+        formatOverride: 'fallback',
+        fetchFn: async (url) => {
+          if (url.endsWith('manifest.json')) {
+            return new Response(JSON.stringify(manifestJson), { status: 200 });
+          }
+          return new Response(new Uint8Array(4), { status: 200 });
+        },
+        decodePngFn: async () => ({ width: 4, height: 4, data: new Uint8Array(4 * 4 * 4) }),
+      });
+      // Placeholder pair: textures #1, #2.
+      expect(mockRetire.liveTextures).toEqual(new Set([1, 2]));
+      // Initial 1k stream allocates pair #3, #4 and defers placeholders #1, #2 (NOT destroyed synchronously).
+      await libRetire.startStreaming();
+      expect(mockRetire.liveTextures).toEqual(new Set([1, 2, 3, 4]));
+      expect(mockRetire.destroyedTextures).toEqual([]);
+
+      // 1st flushRetired shifts #1, #2 to prev (still alive for in-flight GPU work).
+      libRetire.flushRetired();
+      expect(mockRetire.destroyedTextures).toEqual([]);
+      // 2nd flushRetired destroys #1, #2 while active 1k pair #3, #4 stays live.
+      libRetire.flushRetired();
+      expect(mockRetire.destroyedTextures).toEqual([1, 2]);
+      expect(mockRetire.liveTextures).toEqual(new Set([3, 4]));
+
+      // Live toggle low -> high with cached manifest allocates 2k pair #5, #6 and defers 1k pair #3, #4.
+      libRetire.setQuality('high');
+      await libRetire.startStreaming();
+      expect(mockRetire.liveTextures).toEqual(new Set([3, 4, 5, 6]));
+      expect(mockRetire.destroyedTextures).toEqual([1, 2]);
+
+      // Immediate destroy() reclaims both retired #3, #4 and active #5, #6 with zero leaks.
+      libRetire.destroy();
+      expect(mockRetire.liveTextures.size).toBe(0);
+      expect(mockRetire.liveBuffers.size).toBe(0);
     });
+  });
+
+  it('keeps steep-wall triplanar, layer pruning, and distance-taper guards intact in terrain-material.wgsl (#1579)', () => {
+    expect(TERRAIN_MATERIAL_WGSL).toContain('sampleMacroHr: bool');
+    expect(TERRAIN_MATERIAL_WGSL).toContain('if (sampleMacroHr && !useFine)');
+    expect(TERRAIN_MATERIAL_WGSL).toContain('triWeights.x > 0.06');
+    expect(TERRAIN_MATERIAL_WGSL).toContain('min(surfaceMat.distances.y, 220.0)');
+    expect(TERRAIN_MATERIAL_WGSL).toContain('min(surfaceMat.distances.w, 520.0)');
+    expect(TERRAIN_MATERIAL_WGSL).toContain('let domCutoff = maxTop - 1e-6;');
   });
 });

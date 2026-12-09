@@ -6,11 +6,11 @@
     <title>@arcward/light workbench</title>
     <style>
       body { margin: 0; font: 14px system-ui, sans-serif; background: #0e1116; color: #e2e8f0; }
-      main { display: grid; grid-template-columns: 280px 1fr; gap: 16px; padding: 16px; }
+      main { display: grid; grid-template-columns: 310px 1fr; gap: 16px; padding: 16px; }
       fieldset { border: 1px solid #2b3442; border-radius: 6px; margin: 0 0 12px; padding: 10px 12px; }
+      fieldset[hidden], [hidden] { display: none; }
       legend { color: #94a3b8; font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; }
       label { display: grid; grid-template-columns: 1fr auto; gap: 4px 8px; margin: 8px 0; }
-      label[hidden] { display: none; }
       label.check { display: flex; align-items: center; gap: 8px; }
       input[type='text'], select {
         background: #161b22;
@@ -26,6 +26,48 @@
         box-sizing: border-box;
       }
       output { font-variant-numeric: tabular-nums; color: #7dd3fc; }
+      .preset-bar, .btn-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin: 6px 0;
+      }
+      button {
+        background: #1a2230;
+        color: #e2e8f0;
+        border: 1px solid #3a4a63;
+        border-radius: 5px;
+        padding: 5px 9px;
+        min-height: 28px;
+        font: 12px/1.2 system-ui, sans-serif;
+        cursor: pointer;
+      }
+      button:hover { background: #243044; }
+      button:focus-visible { outline: 2px solid #38bdf8; outline-offset: 2px; }
+      button[aria-pressed='true'] {
+        background: #0c4a6e;
+        border-color: #38bdf8;
+        color: #f8fafc;
+        font-weight: 700;
+      }
+      .seg-grid {
+        display: grid;
+        grid-template-columns: repeat(8, 1fr);
+        gap: 4px;
+        margin-top: 6px;
+      }
+      .seg-btn {
+        min-height: 24px;
+        padding: 2px 0;
+        font: 11px ui-monospace, monospace;
+        border-radius: 4px;
+        border: 1px solid #334155;
+      }
+      .seg-btn[data-fault='nominal'] { background: #14532d; border-color: #22c55e; color: #f0fdf4; }
+      .seg-btn[data-fault='brownout'] { background: #713f12; border-color: #eab308; color: #fefce8; }
+      .seg-btn[data-fault='flicker'] { background: #7c2d12; border-color: #f97316; color: #fff7ed; }
+      .seg-btn[data-fault='dead'] { background: #7f1d1d; border-color: #ef4444; color: #fef2f2; }
+      .seg-btn[aria-pressed='true'] { box-shadow: inset 0 0 0 2px #38bdf8; }
       canvas {
         width: 100%;
         max-width: 960px;
@@ -34,12 +76,13 @@
         border: 1px solid #2b3442;
         border-radius: 6px;
         background: #0a0d12;
+        margin-bottom: 10px;
       }
       .legend-row {
         display: flex;
         flex-wrap: wrap;
         gap: 16px;
-        margin: 10px 0;
+        margin: 8px 0;
         font-size: 12px;
         color: #cbd5e1;
       }
@@ -50,8 +93,8 @@
         vertical-align: middle;
         margin-right: 6px;
       }
-      #stats, #hover {
-        white-space: pre;
+      .panel-box {
+        white-space: pre-wrap;
         font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
         font-size: 12px;
         line-height: 1.5;
@@ -63,6 +106,26 @@
         margin-top: 10px;
         max-width: 936px;
       }
+      .irr-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+        gap: 8px;
+        max-width: 960px;
+        margin-top: 8px;
+      }
+      .irr-card {
+        background: #141922;
+        border: 1px solid #2b3442;
+        border-radius: 6px;
+        padding: 8px 10px;
+      }
+      .irr-card .irr-k { font-size: 11px; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.05em; }
+      .irr-card .irr-v {
+        margin-top: 2px;
+        font: 700 15px/1.3 ui-monospace, monospace;
+        color: #f8fafc;
+        font-variant-numeric: tabular-nums;
+      }
       p { max-width: 75ch; color: #94a3b8; font-size: 13px; }
     </style>
   </head>
@@ -70,7 +133,8 @@
     <main>
       <form id="controls">
         <fieldset>
-          <legend>Ring preset</legend>
+          <legend>All 5 ring classes</legend>
+          <div id="preset-bar" class="preset-bar"></div>
           <label>
             preset
             <select name="preset" aria-label="Ring preset"></select>
@@ -88,13 +152,41 @@
               <option value="track-sun">artificial: track-sun</option>
             </select>
           </label>
-          <label id="art-cond-row" hidden>
-            artificial condition <output name="condOut"></output>
-            <input type="range" name="artCond" min="0" max="1" step="0.05" value="1" />
-          </label>
         </fieldset>
+
+        <fieldset id="squares-panel">
+          <legend>Shadow-square eclipse</legend>
+          <label>
+            plate phase offset <output name="phaseOut"></output>
+            <input type="range" name="squaresPhaseDeg" min="-180" max="180" step="1" value="0" />
+          </label>
+          <div class="btn-row">
+            <button type="button" id="btn-phase-reset">Reset phase</button>
+          </div>
+        </fieldset>
+
+        <fieldset id="art-panel" hidden>
+          <legend>Artificial lamps &amp; spine</legend>
+          <div class="btn-row">
+            <button type="button" id="btn-lamp-preset" data-lamp="preset">Natural</button>
+            <button type="button" id="btn-lamp-axis" data-lamp="axis-line">Axis-line</button>
+            <button type="button" id="btn-lamp-track" data-lamp="track-sun">Track-sun</button>
+          </div>
+          <div id="art-fault-controls" hidden>
+            <label>
+              infrastructure condition <output name="condOut"></output>
+              <input type="range" name="artCond" min="0" max="1" step="0.05" value="1" />
+            </label>
+            <div class="btn-row">
+              <button type="button" id="btn-repair-all">Repair all</button>
+              <button type="button" id="btn-clear-repairs">Clear repairs</button>
+            </div>
+            <div id="seg-grid" class="seg-grid"></div>
+          </div>
+        </fieldset>
+
         <fieldset>
-          <legend>Position on ring</legend>
+          <legend>Position &amp; time</legend>
           <label>
             s / circumference <output name="sOut"></output>
             <input type="range" name="sFrac" min="0" max="1" step="0.005" value="0" />
@@ -103,34 +195,46 @@
             u / (width / 2) <output name="uOut"></output>
             <input type="range" name="uNorm" min="-1" max="1" step="0.05" value="0" />
           </label>
-        </fieldset>
-        <fieldset>
-          <legend>Time inspector</legend>
           <label>
             inspect time <output name="inspectOut"></output>
             <input type="range" name="inspectFrac" min="0" max="1" step="0.002" value="0.5" />
           </label>
+          <div class="btn-row">
+            <button type="button" id="btn-jump-dawn" data-jump="dawn">Dawn</button>
+            <button type="button" id="btn-jump-noon" data-jump="noon">Noon</button>
+            <button type="button" id="btn-jump-dusk" data-jump="dusk">Dusk</button>
+            <button type="button" id="btn-jump-eclipse" data-jump="eclipse">Eclipse</button>
+          </div>
           <label class="check">
             <input type="checkbox" name="showMirror" checked />
             overlay WGSL mirror
           </label>
+          <label class="check">
+            <input type="checkbox" name="showArchBounce" checked />
+            overlay opposite-arch bounce
+          </label>
         </fieldset>
       </form>
+
       <section>
         <canvas id="strip" width="960" height="340"></canvas>
+        <canvas id="ring-diagram" width="960" height="168"></canvas>
         <div class="legend-row">
           <span><span class="swatch" style="background:#facc15"></span>sunVisible (0..1)</span>
           <span><span class="swatch" style="background:#38bdf8"></span>skyLight (0..1)</span>
           <span><span class="swatch" style="background:#f97316"></span>star elevation (-90°..+90°)</span>
+          <span><span class="swatch" style="background:#34d399"></span>arch bounce (scaled ×20)</span>
           <span><span class="swatch" style="background:#a78bfa"></span>WGSL mirror (dashed)</span>
         </div>
-        <div id="hover" aria-live="polite"></div>
-        <div id="stats"></div>
+
+        <section id="irradiance" class="irr-grid" aria-label="Surface and arch-bounce irradiance readout"></section>
+        <div id="hover" class="panel-box" aria-live="polite"></div>
+        <div id="stats" class="panel-box"></div>
         <p>
-          One local day at the chosen <code>s</code> along the ring (time <code>0</code> to
-          <code>dayLengthS</code>). Top band renders the daylight/twilight/night strip; curves show
-          <code>sunVisible</code>, <code>skyLight</code>, and star elevation. Hover to inspect
-          exact CPU and WGSL-mirror values.
+          Explore all 5 ring classes (<code>small</code>, <code>bishop</code>, <code>tuned</code>,
+          <code>orbital</code>, <code>great</code>), shadow-square eclipse phasing, opposite-arch
+          bounce irradiance (evaluating <code>s + C/2</code>), and repairable 24-segment artificial
+          lamps.
         </p>
       </section>
     </main>

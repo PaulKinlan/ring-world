@@ -12,6 +12,7 @@ import {
   TILE_BASE_M,
 } from '@arcward/core';
 import { wrapPos } from '../core/pos.ts';
+import { getCapsuleWasmRuntime } from './wasm.ts';
 
 /** Standard Earth gravity (m/s^2); multiplied by RingSpec.gravityG on each ring. */
 export const STANDARD_GRAVITY_MPS2 = 9.80665;
@@ -45,6 +46,7 @@ const GROUND_SNAP_EXTRA_M = 0.05;
 const EPS_SQ = 1e-12;
 const WALL_NORMAL_MIN_H = -0.01;
 const MIN_STEP_SQ = 1e-14;
+const MAX_SWEEP_STEPS = 4096;
 
 /** Mutable kinematic capsule state in its local physics frame. */
 export interface CapsuleState {
@@ -74,8 +76,10 @@ export function isValidCircumference(circumferenceM: number): boolean {
 }
 
 /** True when every RingPos coordinate (`ts0`, `s`, `u`, `h`) is finite. */
-export function isFiniteRingPos(pos: RingPos): boolean {
+export function isFiniteRingPos(pos: RingPos | null | undefined): boolean {
   return (
+    pos != null &&
+    typeof pos === 'object' &&
     Number.isFinite(pos.ts0) &&
     Number.isFinite(pos.s) &&
     Number.isFinite(pos.u) &&
@@ -87,7 +91,8 @@ function safeFinite(v: number, fallback = 0): number {
   return Number.isFinite(v) ? v : fallback;
 }
 
-function sanitiseRingPos(pos: RingPos): RingPos {
+function sanitiseRingPos(pos: RingPos | null | undefined): RingPos {
+  if (!pos || typeof pos !== 'object') return { ts0: 0, s: 0, u: 0, h: 0 };
   return {
     ts0: safeFinite(pos.ts0),
     s: safeFinite(pos.s),
@@ -110,11 +115,25 @@ export function localToRingPos(
   circumferenceM: number,
   out: RingPos = { ts0: 0, s: 0, u: 0, h: 0 },
 ): RingPos {
-  out.ts0 = safeFinite(origin.ts0);
-  out.s = safeFinite(origin.s) + safeFinite(localS);
-  out.u = safeFinite(origin.u) + safeFinite(localU);
-  out.h = safeFinite(origin.h) + safeFinite(localH);
-  return wrapPos(out, circumferenceM);
+  const oTs0 = safeFinite(origin.ts0);
+  const oS = safeFinite(origin.s);
+  const oU = safeFinite(origin.u);
+  const oH = safeFinite(origin.h);
+  const sumS = oS + safeFinite(localS);
+  const sumU = oU + safeFinite(localU);
+  const sumH = oH + safeFinite(localH);
+  out.ts0 = oTs0;
+  out.s = Number.isFinite(sumS) ? sumS : oS;
+  out.u = Number.isFinite(sumU) ? sumU : oU;
+  out.h = Number.isFinite(sumH) ? sumH : oH;
+  wrapPos(out, circumferenceM);
+  if (!isFiniteRingPos(out)) {
+    out.ts0 = 0;
+    out.s = 0;
+    out.u = Number.isFinite(out.u) ? out.u : 0;
+    out.h = Number.isFinite(out.h) ? out.h : 0;
+  }
+  return out;
 }
 
 /** Converts a RingPos into a local offset relative to `origin`, using deltaPosS (21 rule 3). */
@@ -130,11 +149,14 @@ export function ringPosToLocal(
     out[2] = 0;
     return out;
   }
-  out[0] = isValidCircumference(circumferenceM)
+  const ds = isValidCircumference(circumferenceM)
     ? deltaPosS(origin, pos, circumferenceM)
     : (pos.ts0 - origin.ts0) * TILE_BASE_M + (pos.s - origin.s);
-  out[1] = pos.u - origin.u;
-  out[2] = pos.h - origin.h;
+  const du = pos.u - origin.u;
+  const dh = pos.h - origin.h;
+  out[0] = Number.isFinite(ds) ? ds : 0;
+  out[1] = Number.isFinite(du) ? du : 0;
+  out[2] = Number.isFinite(dh) ? dh : 0;
   return out;
 }
 
@@ -220,9 +242,10 @@ export function resetCapsule(
 const scratchNormal: [number, number, number] = [0, 0, 1];
 
 function normaliseUnitNormal(
-  normal: readonly [number, number, number],
+  normal: readonly [number, number, number] | null | undefined,
   out: [number, number, number],
 ): boolean {
+  if (!normal || normal.length < 3) return false;
   const len = Math.hypot(normal[0], normal[1], normal[2]);
   if (!Number.isFinite(len) || len <= 1e-9) return false;
   out[0] = normal[0] / len;
@@ -233,9 +256,9 @@ function normaliseUnitNormal(
 
 function trySetWalkableGround(
   state: CapsuleState,
-  hit: CapsuleHit,
+  hit: CapsuleHit | null | undefined,
 ): hit is CapsuleHit & { hitNormal: readonly [number, number, number] } {
-  if (!hit.hitNormal || !isFiniteRingPos(hit.pos) || !isWalkableNormal(hit.hitNormal)) {
+  if (!hit?.hitNormal || !isFiniteRingPos(hit.pos) || !isWalkableNormal(hit.hitNormal)) {
     return false;
   }
   state.groundNormal[0] = scratchNormal[0];
@@ -248,6 +271,13 @@ function trySetWalkableGround(
 export function isWalkableNormal(normal: readonly [number, number, number]): boolean {
   return normaliseUnitNormal(normal, scratchNormal) && scratchNormal[2] >= MIN_WALKABLE_NORMAL_H;
 }
+
+// Tracks pristine createFlatGround instances so stepCapsule can execute its analytical
+// floating-origin flat sweep & rebase in linear WASM memory without breaking monkey-patched spies.
+const flatGroundMeta = new WeakMap<
+  Ground,
+  { readonly heightM: number; readonly sweepFn: Ground['sweepCapsule'] }
+>();
 
 // Reusable scratch buffers so stepCapsule allocates zero objects on the hot path.
 const scratchFrom: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
@@ -273,7 +303,17 @@ export function stepCapsule(
   jumpPressed: boolean,
   dtS: number,
 ): void {
-  if (!isValidCircumference(circumferenceM) || !Number.isFinite(dtS) || dtS <= 0) return;
+  if (
+    !state ||
+    !ground ||
+    !state.origin ||
+    !Array.isArray(state.groundNormal) ||
+    !isValidCircumference(circumferenceM) ||
+    !Number.isFinite(dtS) ||
+    dtS <= 0
+  ) {
+    return;
+  }
   const origin = state.origin;
   if (
     !isFiniteRingPos(origin) ||
@@ -283,22 +323,74 @@ export function stepCapsule(
   ) {
     return;
   }
+
   if (!Number.isFinite(state.velS)) state.velS = 0;
   if (!Number.isFinite(state.velU)) state.velU = 0;
   if (!Number.isFinite(state.velH)) state.velH = 0;
   const wishS = Number.isFinite(moveS) ? moveS : 0;
   const wishU = Number.isFinite(moveU) ? moveU : 0;
-  const g = (Number.isFinite(gravityG) && gravityG > 0 ? gravityG : 1) * STANDARD_GRAVITY_MPS2;
+  const safeGravityG = Number.isFinite(gravityG) && gravityG > 0 ? gravityG : 1;
+  const g = safeGravityG * STANDARD_GRAVITY_MPS2;
 
-  let jumped = false;
-  if (jumpPressed && state.grounded) {
-    state.velH = JUMP_VELOCITY_MPS;
-    state.grounded = false;
-    jumped = true;
+  const rt = getCapsuleWasmRuntime();
+  const flatMeta = flatGroundMeta.get(ground);
+  if (rt && flatMeta && flatMeta.sweepFn === ground.sweepCapsule) {
+    try {
+      const f = rt.stF64;
+      const i32 = rt.stI32;
+      f[0] = origin.ts0;
+      f[1] = origin.s;
+      f[2] = origin.u;
+      f[3] = origin.h;
+      f[4] = state.localS;
+      f[5] = state.localU;
+      f[6] = state.localH;
+      f[7] = state.velS;
+      f[8] = state.velU;
+      f[9] = state.velH;
+      f[10] = Number.isFinite(state.groundNormal[0]) ? state.groundNormal[0] : 0;
+      f[11] = Number.isFinite(state.groundNormal[1]) ? state.groundNormal[1] : 0;
+      f[12] = Number.isFinite(state.groundNormal[2]) ? state.groundNormal[2] : 1;
+      i32[0] = state.grounded ? 1 : 0;
+      i32[1] = state.onSteepSlope ? 1 : 0;
+      i32[2] = Number.isFinite(state.rebaseCount) ? state.rebaseCount | 0 : 0;
+      if (
+        rt.exports.stepCapsuleFlatBatch(
+          1,
+          flatMeta.heightM,
+          circumferenceM,
+          safeGravityG,
+          wishS,
+          wishU,
+          jumpPressed ? 1 : 0,
+          dtS,
+        )
+      ) {
+        origin.ts0 = f[0] ?? origin.ts0;
+        origin.s = f[1] ?? origin.s;
+        origin.u = f[2] ?? origin.u;
+        origin.h = f[3] ?? origin.h;
+        state.localS = f[4] ?? state.localS;
+        state.localU = f[5] ?? state.localU;
+        state.localH = f[6] ?? state.localH;
+        state.velS = f[7] ?? 0;
+        state.velU = f[8] ?? 0;
+        state.velH = f[9] ?? 0;
+        state.groundNormal[0] = f[10] ?? 0;
+        state.groundNormal[1] = f[11] ?? 0;
+        state.groundNormal[2] = f[12] ?? 1;
+        state.grounded = i32[0] !== 0;
+        state.onSteepSlope = i32[1] !== 0;
+        state.rebaseCount = i32[2] ?? state.rebaseCount;
+        return;
+      }
+    } catch {
+      // Fall through to pure TS path on WASM trap.
+    }
   }
 
   // Grounded and standing still: verify support straight down without applying gravity slide.
-  if (state.grounded && !jumped && wishS === 0 && wishU === 0) {
+  if (state.grounded && !jumpPressed && wishS === 0 && wishU === 0) {
     state.velS = 0;
     state.velU = 0;
     state.velH = 0;
@@ -330,164 +422,205 @@ export function stepCapsule(
   let remS: number;
   let remU: number;
   let remH: number;
-  const startedGrounded = state.grounded;
-
-  if (startedGrounded) {
-    state.onSteepSlope = false;
-    state.velS = wishS;
-    state.velU = wishU;
-    state.velH = 0;
-    const horizSpeed = Math.hypot(wishS, wishU);
-    const stepLen = horizSpeed * dtS;
-    const ns = state.groundNormal[0];
-    const nu = state.groundNormal[1];
-    const nh = state.groundNormal[2];
-    if (nh >= MIN_WALKABLE_NORMAL_H && stepLen > 0) {
-      // Project horizontal wish vector onto the walkable ground plane and preserve surface speed.
-      const rawS = wishS * dtS;
-      const rawU = wishU * dtS;
-      const rawH = -(rawS * ns + rawU * nu) / nh;
-      const slopeLen = Math.hypot(rawS, rawU, rawH);
-      const scale = slopeLen > 1e-12 ? stepLen / slopeLen : 1;
-      remS = rawS * scale;
-      remU = rawU * scale;
-      remH = rawH * scale;
-    } else {
-      remS = wishS * dtS;
-      remU = wishU * dtS;
-      remH = 0;
-    }
-  } else {
-    if (!state.onSteepSlope) {
-      state.velS = wishS;
-      state.velU = wishU;
-    }
-    // Exact constant-acceleration midpoint step: zero parabolic drift at 60 Hz.
-    const nextVelH = Math.max(-MAX_FALL_SPEED_MPS, state.velH - g * dtS);
-    const avgVelH = 0.5 * (state.velH + nextVelH);
-    remS = state.velS * dtS;
-    remU = state.velU * dtS;
-    remH = avgVelH * dtS;
-    state.velH = nextVelH;
-  }
-
-  let curS = state.localS;
-  let curU = state.localU;
-  let curH = state.localH;
-  const startS = curS;
-  const startU = curU;
-
+  let jumped = false;
+  let startedGrounded = state.grounded;
+  let curS: number;
+  let curU: number;
+  let curH: number;
+  let startS: number;
+  let startU: number;
   let landedWalkable = false;
   let hitSteepSlope = false;
   let landNs = 0;
   let landNu = 0;
   let landNh = 1;
 
-  // Sweep-and-slide loop against Ground.
-  for (let iter = 0; iter < MAX_SLIDE_ITERS; iter++) {
-    if (remS * remS + remU * remU + remH * remH < EPS_SQ) break;
+  if (rt) {
+    const f = rt.stF64;
+    const i32 = rt.stI32;
+    const sl = rt.slideF64;
+    f[4] = state.localS;
+    f[5] = state.localU;
+    f[6] = state.localH;
+    f[7] = state.velS;
+    f[8] = state.velU;
+    f[9] = state.velH;
+    f[10] = state.groundNormal[0];
+    f[11] = state.groundNormal[1];
+    f[12] = state.groundNormal[2];
+    i32[0] = state.grounded ? 1 : 0;
+    i32[1] = state.onSteepSlope ? 1 : 0;
+    rt.exports.beginCapsuleStep(g, wishS, wishU, jumpPressed ? 1 : 0, dtS);
 
-    localToRingPos(origin, curS, curU, curH, circumferenceM, scratchFrom);
-    localToRingPos(origin, curS + remS, curU + remU, curH + remH, circumferenceM, scratchTo);
-    const hit = ground.sweepCapsule(scratchFrom, scratchTo, CAPSULE_RADIUS_M, CAPSULE_HEIGHT_M);
-    if (!isFiniteRingPos(hit.pos)) break;
-    ringPosToLocal(origin, hit.pos, circumferenceM, scratchHitLocal);
-    const hitS = scratchHitLocal[0];
-    const hitU = scratchHitLocal[1];
-    const hitH = scratchHitLocal[2];
-
-    if (!hit.hitNormal) {
-      curS = hitS;
-      curU = hitU;
-      curH = hitH;
-      break;
-    }
-
-    // Normalise defensively in case a Ground implementation returns a slightly non-unit normal.
-    if (!normaliseUnitNormal(hit.hitNormal, scratchNormal)) {
-      curS = hitS;
-      curU = hitU;
-      curH = hitH;
-      break;
-    }
-    const ns = scratchNormal[0];
-    const nu = scratchNormal[1];
-    const nh = scratchNormal[2];
-
-    const movedS = hitS - curS;
-    const movedU = hitU - curU;
-    const movedH = hitH - curH;
-    remS -= movedS;
-    remU -= movedU;
-    remH -= movedH;
-
-    // Step slightly off the hit plane along its outward normal so the next sweep does not re-hit at t=0.
-    curS = hitS + ns * SKIN_WIDTH_M;
-    curU = hitU + nu * SKIN_WIDTH_M;
-    curH = hitH + nh * SKIN_WIDTH_M;
-
-    if (nh >= MIN_WALKABLE_NORMAL_H) {
-      // Walkable surface (<= 45 deg).
-      if (!jumped || state.velH <= 0) {
-        landedWalkable = true;
-        landNs = ns;
-        landNu = nu;
-        landNh = nh;
-        if (state.velH < 0) state.velH = 0;
+    for (let iter = 0; iter < MAX_SLIDE_ITERS; iter++) {
+      remS = sl[0] ?? 0;
+      remU = sl[1] ?? 0;
+      remH = sl[2] ?? 0;
+      if (remS * remS + remU * remU + remH * remH < EPS_SQ) break;
+      curS = sl[3] ?? 0;
+      curU = sl[4] ?? 0;
+      curH = sl[5] ?? 0;
+      localToRingPos(origin, curS, curU, curH, circumferenceM, scratchFrom);
+      localToRingPos(origin, curS + remS, curU + remU, curH + remH, circumferenceM, scratchTo);
+      const hit = ground.sweepCapsule(scratchFrom, scratchTo, CAPSULE_RADIUS_M, CAPSULE_HEIGHT_M);
+      if (!hit || !isFiniteRingPos(hit.pos)) break;
+      ringPosToLocal(origin, hit.pos, circumferenceM, scratchHitLocal);
+      const hitS = scratchHitLocal[0];
+      const hitU = scratchHitLocal[1];
+      const hitH = scratchHitLocal[2];
+      if (!hit.hitNormal) {
+        sl[3] = hitS;
+        sl[4] = hitU;
+        sl[5] = hitH;
+        break;
       }
-      // Slide remaining displacement smoothly along the walkable slope plane.
-      const hRem = Math.hypot(remS, remU);
-      if (startedGrounded && hRem > 1e-9) {
-        // Keep moving along the walkable ramp at the remaining surface speed.
-        const projH = -(remS * ns + remU * nu) / nh;
-        const projLen = Math.hypot(remS, remU, projH);
-        const remLen = Math.hypot(remS, remU, remH);
-        const scale = projLen > 1e-12 ? remLen / projLen : 1;
-        remS *= scale;
-        remU *= scale;
-        remH = projH * scale;
+      const hn = hit.hitNormal;
+      if (!rt.exports.resolveSlideHit(hitS, hitU, hitH, hn[0], hn[1], hn[2])) {
+        break;
+      }
+    }
+
+    state.velS = f[7] ?? 0;
+    state.velU = f[8] ?? 0;
+    state.velH = f[9] ?? 0;
+    curS = sl[3] ?? state.localS;
+    curU = sl[4] ?? state.localU;
+    curH = sl[5] ?? state.localH;
+    landNs = sl[6] ?? 0;
+    landNu = sl[7] ?? 0;
+    landNh = sl[8] ?? 1;
+    startS = sl[9] ?? state.localS;
+    startU = sl[10] ?? state.localU;
+    startedGrounded = i32[3] !== 0;
+    jumped = i32[4] !== 0;
+    landedWalkable = i32[5] !== 0;
+    hitSteepSlope = (sl[11] ?? 0) !== 0;
+  } else {
+    if (jumpPressed && state.grounded) {
+      state.velH = JUMP_VELOCITY_MPS;
+      state.grounded = false;
+      jumped = true;
+    }
+    startedGrounded = state.grounded;
+
+    if (startedGrounded) {
+      state.onSteepSlope = false;
+      state.velS = wishS;
+      state.velU = wishU;
+      state.velH = 0;
+      const horizSpeed = Math.hypot(wishS, wishU);
+      const stepLen = horizSpeed * dtS;
+      const ns = state.groundNormal[0];
+      const nu = state.groundNormal[1];
+      const nh = state.groundNormal[2];
+      if (nh >= MIN_WALKABLE_NORMAL_H && stepLen > 0) {
+        // Project horizontal wish vector onto the walkable ground plane and preserve surface speed.
+        const rawS = wishS * dtS;
+        const rawU = wishU * dtS;
+        const rawH = -(rawS * ns + rawU * nu) / nh;
+        const slopeLen = Math.hypot(rawS, rawU, rawH);
+        const scale = slopeLen > 1e-12 ? stepLen / slopeLen : 1;
+        remS = rawS * scale;
+        remU = rawU * scale;
+        remH = rawH * scale;
       } else {
-        const dot = remS * ns + remU * nu + remH * nh;
-        if (dot < 0) {
-          remS -= dot * ns;
-          remU -= dot * nu;
-          remH -= dot * nh;
-        }
+        remS = wishS * dtS;
+        remU = wishU * dtS;
+        remH = 0;
       }
-    } else if (nh < WALL_NORMAL_MIN_H) {
-      // Ceiling or overhang: standard 3D slide and cancel upward velocity into ceiling.
-      const dot = remS * ns + remU * nu + remH * nh;
-      if (dot < 0) {
-        remS -= dot * ns;
-        remU -= dot * nu;
-        remH -= dot * nh;
-      }
-      const vDot = state.velS * ns + state.velU * nu + state.velH * nh;
-      if (vDot < 0) state.velH -= vDot * nh;
     } else {
-      // Steep slope (> 45 deg) or vertical wall:
-      // 1. Remove any horizontal push INTO the steep face so the capsule can never climb it.
-      const hLen = Math.hypot(ns, nu);
-      if (hLen > 1e-6) {
-        const wS = ns / hLen;
-        const wU = nu / hLen;
-        const hDot = remS * wS + remU * wU;
-        if (hDot < 0) {
-          remS -= hDot * wS;
-          remU -= hDot * wU;
-        }
-        const vhDot = state.velS * wS + state.velU * wU;
-        if (vhDot < 0) {
-          state.velS -= vhDot * wS;
-          state.velU -= vhDot * wU;
-        }
+      if (!state.onSteepSlope) {
+        state.velS = wishS;
+        state.velU = wishU;
       }
-      if (startedGrounded) {
-        // Never allow an unwalkable wall to push a grounded player upward.
-        if (remH > 0) remH = 0;
-      } else {
-        // Airborne against a steep slope: allow gravity to slide downhill along the 3D surface.
-        hitSteepSlope = true;
+      // Exact constant-acceleration midpoint step: zero parabolic drift at 60 Hz.
+      const nextVelH = Math.max(-MAX_FALL_SPEED_MPS, state.velH - g * dtS);
+      const avgVelH = 0.5 * (state.velH + nextVelH);
+      remS = state.velS * dtS;
+      remU = state.velU * dtS;
+      remH = avgVelH * dtS;
+      state.velH = nextVelH;
+    }
+
+    curS = state.localS;
+    curU = state.localU;
+    curH = state.localH;
+    startS = curS;
+    startU = curU;
+
+    // Sweep-and-slide loop against Ground.
+    for (let iter = 0; iter < MAX_SLIDE_ITERS; iter++) {
+      if (remS * remS + remU * remU + remH * remH < EPS_SQ) break;
+
+      localToRingPos(origin, curS, curU, curH, circumferenceM, scratchFrom);
+      localToRingPos(origin, curS + remS, curU + remU, curH + remH, circumferenceM, scratchTo);
+      const hit = ground.sweepCapsule(scratchFrom, scratchTo, CAPSULE_RADIUS_M, CAPSULE_HEIGHT_M);
+      if (!hit || !isFiniteRingPos(hit.pos)) break;
+      ringPosToLocal(origin, hit.pos, circumferenceM, scratchHitLocal);
+      const hitS = scratchHitLocal[0];
+      const hitU = scratchHitLocal[1];
+      const hitH = scratchHitLocal[2];
+
+      if (!hit.hitNormal) {
+        curS = hitS;
+        curU = hitU;
+        curH = hitH;
+        break;
+      }
+
+      // Normalise defensively in case a Ground implementation returns a slightly non-unit normal.
+      if (!normaliseUnitNormal(hit.hitNormal, scratchNormal)) {
+        curS = hitS;
+        curU = hitU;
+        curH = hitH;
+        break;
+      }
+      const ns = scratchNormal[0];
+      const nu = scratchNormal[1];
+      const nh = scratchNormal[2];
+
+      const movedS = hitS - curS;
+      const movedU = hitU - curU;
+      const movedH = hitH - curH;
+      remS -= movedS;
+      remU -= movedU;
+      remH -= movedH;
+
+      // Step slightly off the hit plane along its outward normal so the next sweep does not re-hit at t=0.
+      curS = hitS + ns * SKIN_WIDTH_M;
+      curU = hitU + nu * SKIN_WIDTH_M;
+      curH = hitH + nh * SKIN_WIDTH_M;
+
+      if (nh >= MIN_WALKABLE_NORMAL_H) {
+        // Walkable surface (<= 45 deg).
+        if (!jumped || state.velH <= 0) {
+          landedWalkable = true;
+          landNs = ns;
+          landNu = nu;
+          landNh = nh;
+          if (state.velH < 0) state.velH = 0;
+        }
+        // Slide remaining displacement smoothly along the walkable slope plane.
+        const hRem = Math.hypot(remS, remU);
+        if (startedGrounded && hRem > 1e-9) {
+          // Keep moving along the walkable ramp at the remaining surface speed.
+          const projH = -(remS * ns + remU * nu) / nh;
+          const projLen = Math.hypot(remS, remU, projH);
+          const remLen = Math.hypot(remS, remU, remH);
+          const scale = projLen > 1e-12 ? remLen / projLen : 1;
+          remS *= scale;
+          remU *= scale;
+          remH = projH * scale;
+        } else {
+          const dot = remS * ns + remU * nu + remH * nh;
+          if (dot < 0) {
+            remS -= dot * ns;
+            remU -= dot * nu;
+            remH -= dot * nh;
+          }
+        }
+      } else if (nh < WALL_NORMAL_MIN_H) {
+        // Ceiling or overhang: standard 3D slide and cancel upward velocity into ceiling.
         const dot = remS * ns + remU * nu + remH * nh;
         if (dot < 0) {
           remS -= dot * ns;
@@ -495,10 +628,43 @@ export function stepCapsule(
           remH -= dot * nh;
         }
         const vDot = state.velS * ns + state.velU * nu + state.velH * nh;
-        if (vDot < 0) {
-          state.velS -= vDot * ns;
-          state.velU -= vDot * nu;
-          state.velH -= vDot * nh;
+        if (vDot < 0) state.velH -= vDot * nh;
+      } else {
+        // Steep slope (> 45 deg) or vertical wall:
+        // 1. Remove any horizontal push INTO the steep face so the capsule can never climb it.
+        const hLen = Math.hypot(ns, nu);
+        if (hLen > 1e-6) {
+          const wS = ns / hLen;
+          const wU = nu / hLen;
+          const hDot = remS * wS + remU * wU;
+          if (hDot < 0) {
+            remS -= hDot * wS;
+            remU -= hDot * wU;
+          }
+          const vhDot = state.velS * wS + state.velU * wU;
+          if (vhDot < 0) {
+            state.velS -= vhDot * wS;
+            state.velU -= vhDot * wU;
+          }
+        }
+        if (startedGrounded) {
+          // Never allow an unwalkable wall to push a grounded player upward.
+          if (remH > 0) remH = 0;
+        } else {
+          // Airborne against a steep slope: allow gravity to slide downhill along the 3D surface.
+          hitSteepSlope = true;
+          const dot = remS * ns + remU * nu + remH * nh;
+          if (dot < 0) {
+            remS -= dot * ns;
+            remU -= dot * nu;
+            remH -= dot * nh;
+          }
+          const vDot = state.velS * ns + state.velU * nu + state.velH * nh;
+          if (vDot < 0) {
+            state.velS -= vDot * ns;
+            state.velU -= vDot * nu;
+            state.velH -= vDot * nh;
+          }
         }
       }
     }
@@ -550,9 +716,9 @@ export function stepCapsule(
 
 function maybeRebase(state: CapsuleState, circumferenceM: number): void {
   if (
-    Math.abs(state.localS) > REBASE_DISTANCE_M ||
-    Math.abs(state.localU) > REBASE_DISTANCE_M ||
-    Math.abs(state.localH) > REBASE_DISTANCE_M
+    !(Math.abs(state.localS) <= REBASE_DISTANCE_M) ||
+    !(Math.abs(state.localU) <= REBASE_DISTANCE_M) ||
+    !(Math.abs(state.localH) <= REBASE_DISTANCE_M)
   ) {
     rebaseOrigin(state, circumferenceM);
   }
@@ -566,7 +732,7 @@ export function createFlatGround(circumferenceM: number, heightM = 0): Ground {
   const hM = safeFinite(heightM);
   const flatNormal: readonly [number, number, number] = [0, 0, 1];
   const hasRing = isValidCircumference(circumferenceM);
-  return {
+  const ground: Ground = {
     heightAt() {
       return hM;
     },
@@ -605,6 +771,10 @@ export function createFlatGround(circumferenceM: number, heightM = 0): Ground {
       };
     },
   };
+  if (hasRing) {
+    flatGroundMeta.set(ground, { heightM: hM, sweepFn: ground.sweepCapsule });
+  }
+  return ground;
 }
 
 /** Analytic height function for stand-in terrain (`ts0`, `s` in [0, 64), `u` in metres). */
@@ -676,17 +846,26 @@ export function createHeightFieldGround(heightFn: HeightFn, circumferenceM: numb
   const clrMid: ClearanceSample = { clearance: 0, ns: 0, nu: 0, nh: 1 };
   const slopeScratch: ClearanceSample = { clearance: 0, ns: 0, nu: 0, nh: 1 };
   const resolvedStart: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+  let slopeDhds = 0;
+  let slopeDhdu = 0;
 
   function evalHeight(ts0: number, s: number, u: number): number {
     if (!Number.isFinite(ts0) || !Number.isFinite(s) || !Number.isFinite(u)) return 0;
     if (s >= 0 && s < TILE_BASE_M) return safeFinite(heightFn(ts0, s, u), 0);
     const carry = Math.floor(s / TILE_BASE_M);
     let ns = s - carry * TILE_BASE_M;
-    let nt = hasRing ? (ts0 + carry) % tiles : ts0 + carry;
-    if (hasRing && nt < 0) nt += tiles;
+    const validTiles = hasRing && Number.isFinite(tiles) && tiles > 0;
+    const sumTs = ts0 + carry;
+    let nt = validTiles
+      ? Number.isFinite(sumTs)
+        ? sumTs % tiles
+        : ((ts0 % tiles) + (carry % tiles)) % tiles
+      : sumTs;
+    if (!Number.isFinite(nt) || !Number.isFinite(ns)) return 0;
+    if (validTiles && nt < 0) nt += tiles;
     if (ns >= TILE_BASE_M) {
       ns = 0;
-      nt = hasRing ? (nt + 1) % tiles : nt + 1;
+      nt = validTiles ? (nt + 1) % tiles : nt + 1;
     } else if (ns < 0) {
       ns = 0;
     }
@@ -699,14 +878,15 @@ export function createHeightFieldGround(heightFn: HeightFn, circumferenceM: numb
     u: number,
     out: ClearanceSample,
     eps = 0.05,
-  ): { dhds: number; dhdu: number } {
+  ): void {
     const dhds = (evalHeight(ts0, s + eps, u) - evalHeight(ts0, s - eps, u)) / (2 * eps);
     const dhdu = (evalHeight(ts0, s, u + eps) - evalHeight(ts0, s, u - eps)) / (2 * eps);
     const inv = 1 / Math.hypot(dhds, dhdu, 1);
     out.ns = -dhds * inv;
     out.nu = -dhdu * inv;
     out.nh = inv;
-    return { dhds, dhdu };
+    slopeDhds = dhds;
+    slopeDhdu = dhdu;
   }
 
   function evalRadial(
@@ -794,7 +974,9 @@ export function createHeightFieldGround(heightFn: HeightFn, circumferenceM: numb
 
     // Probe along local uphill gradient so tilted planes match exact tangent clearance
     // and convex corners roll smoothly without raising flat plateaus.
-    const { dhds, dhdu } = surfaceNormalAt(ts0, s, u, slopeScratch);
+    surfaceNormalAt(ts0, s, u, slopeScratch);
+    const dhds = slopeDhds;
+    const dhdu = slopeDhdu;
     const gradSq = dhds * dhds + dhdu * dhdu;
     if (gradSq > 1e-4) {
       const gradLen = Math.sqrt(gradSq);
@@ -849,12 +1031,9 @@ export function createHeightFieldGround(heightFn: HeightFn, circumferenceM: numb
     if (hasUphillRim) {
       // Sample the local uphill slope tangent at an uphill rim contact so concave folds
       // (such as flat ground meeting a 60-degree ramp) resolve against the steep ramp face.
-      const { dhds: rds, dhdu: rdu } = surfaceNormalAt(
-        ts0,
-        s + bestUphillOx,
-        u + bestUphillOy,
-        slopeScratch,
-      );
+      surfaceNormalAt(ts0, s + bestUphillOx, u + bestUphillOy, slopeScratch);
+      const rds = slopeDhds;
+      const rdu = slopeDhdu;
       const rGradSq = rds * rds + rdu * rdu;
       if (rGradSq > 1e-4) {
         const rLen = Math.sqrt(rGradSq);
@@ -893,8 +1072,9 @@ export function createHeightFieldGround(heightFn: HeightFn, circumferenceM: numb
       const dh = to.h - from.h;
       const dist = Math.hypot(ds, du, dh);
 
-      if (dist * dist < MIN_STEP_SQ) {
-        return { pos: normalisePos({ ...to }, circumferenceM) };
+      if (!Number.isFinite(dist) || dist * dist < MIN_STEP_SQ) {
+        const copy: RingPos = { ts0: to.ts0, s: to.s, u: to.u, h: to.h };
+        return { pos: hasRing ? wrapPos(copy, circumferenceM) : copy };
       }
 
       evalClearance(from.ts0, from.s, from.u, from.h, radiusM, clr0);
@@ -930,9 +1110,14 @@ export function createHeightFieldGround(heightFn: HeightFn, circumferenceM: numb
         }
       }
 
-      // March along the sweep in steps at most half the capsule radius so fast motion never tunnels.
+      // March along the sweep in steps at most half the capsule radius so fast motion never tunnels,
+      // capped at MAX_SWEEP_STEPS so pathological giant sweeps cannot hang the worker thread.
       const maxStep = Math.max(0.15, radiusM * 0.5);
-      const steps = Math.max(1, Math.ceil(dist / maxStep));
+      const rawSteps = Math.ceil(dist / maxStep);
+      const steps =
+        Number.isFinite(rawSteps) && rawSteps > 0
+          ? Math.min(MAX_SWEEP_STEPS, rawSteps)
+          : MAX_SWEEP_STEPS;
       let prevT = 0;
 
       for (let i = 1; i <= steps; i++) {
@@ -978,7 +1163,8 @@ export function createHeightFieldGround(heightFn: HeightFn, circumferenceM: numb
         posAt(resolvedStart, ds, du, dh, 1, samplePos);
         return { pos: { ...samplePos } };
       }
-      return { pos: normalisePos({ ...to }, circumferenceM) };
+      const copy: RingPos = { ts0: to.ts0, s: to.s, u: to.u, h: to.h };
+      return { pos: hasRing ? wrapPos(copy, circumferenceM) : copy };
     },
   };
 }

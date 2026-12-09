@@ -5,11 +5,17 @@ import {
   evalDepthColor,
   evalDepthHeatmap,
   SHADER_DEBUG_ORDER,
+  SHADER_DEBUG_WGSL,
   type ShaderDebugMode,
   ShaderDebugPass,
   shaderDebugModeIndex,
 } from './pass.ts';
-import { clampProbeCoord, decodeProbeReadback, ShaderDebugProbeSampler } from './probe.ts';
+import {
+  clampProbeCoord,
+  decodeProbeReadback,
+  SHADER_DEBUG_PROBE_WGSL,
+  ShaderDebugProbeSampler,
+} from './probe.ts';
 
 describe('shader-debug pure math', () => {
   it('places all modes strictly after debug-grid (790) and before resolve/post (800/850)', () => {
@@ -460,6 +466,251 @@ describe('shader-debug pure math', () => {
       (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage = prevStage;
       (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = prevUsage;
       (globalThis as { GPUMapMode?: unknown }).GPUMapMode = prevMap;
+    }
+  });
+
+  it('derives internal dimensions from textureDimensions(depthTex, 0) instead of frame.viewport and cleans up passes in try/finally (#1256)', async () => {
+    // Strip comments and check shader bodies after FRAME_UNIFORMS_WGSL so TAA dynamic resolution
+    // (`internalSize < viewport`) never regresses back to output `frame.viewport`.
+    const stripComments = (src: string) => src.replace(/\/\/[^\n]*/g, '');
+    const debugBody = stripComments(SHADER_DEBUG_WGSL);
+    const probeBody = stripComments(SHADER_DEBUG_PROBE_WGSL);
+    expect(debugBody).toContain('textureDimensions(depthTex, 0)');
+    expect(probeBody).toContain('textureDimensions(depthTex, 0)');
+    expect(debugBody).not.toContain('frame.viewport');
+    expect(probeBody).not.toContain('frame.viewport');
+
+    const prevStage = globalThis.GPUShaderStage;
+    const prevUsage = globalThis.GPUBufferUsage;
+    (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage = { FRAGMENT: 2, COMPUTE: 4 };
+    (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = {
+      UNIFORM: 0x40,
+      COPY_DST: 0x08,
+      STORAGE: 0x80,
+      COPY_SRC: 0x04,
+      MAP_READ: 0x01,
+    };
+    try {
+      const mockDevice = {
+        createBindGroupLayout: () => ({}),
+        createShaderModule: () => ({}),
+        createPipelineLayout: () => ({}),
+        createRenderPipelineAsync: () => Promise.resolve({} as GPURenderPipeline),
+        createComputePipeline: () => ({}),
+        createBindGroup: () => ({}),
+        createBuffer: () => ({ destroy() {} }),
+        queue: { writeBuffer() {}, onSubmittedWorkDone: () => Promise.resolve() },
+      } as unknown as GPUDevice;
+
+      const pass = new ShaderDebugPass({ mode: 'split' });
+      await pass.init(mockDevice, {} as RingSpec);
+
+      let passEnded = 0;
+      let capturedDesc: GPURenderPassDescriptor | null = null;
+      const throwingEncoder = {
+        beginRenderPass(desc: GPURenderPassDescriptor) {
+          capturedDesc = desc;
+          return {
+            setPipeline() {},
+            setBindGroup() {},
+            draw() {
+              throw new Error('simulated draw failure');
+            },
+            end() {
+              passEnded++;
+            },
+          };
+        },
+      } as unknown as GPUCommandEncoder;
+
+      expect(() =>
+        pass.encode({
+          encoder: throwingEncoder,
+          colorView: { label: 'transient-color' } as unknown as GPUTextureView,
+          depthView: {} as GPUTextureView,
+          frameUniforms: {} as GPUBuffer,
+        } as unknown as Parameters<ShaderDebugPass['encode']>[0]),
+      ).toThrow('simulated draw failure');
+
+      // Render pass ended cleanly in finally and released transient colorView reference.
+      expect(passEnded).toBe(1);
+      const attachments = Array.from(
+        (capturedDesc as GPURenderPassDescriptor | null)?.colorAttachments ?? [],
+      );
+      expect(attachments[0]?.view).toBeUndefined();
+      pass.destroy();
+
+      // Compute probe also closes its compute pass via try/finally when dispatch throws.
+      const sampler = new ShaderDebugProbeSampler();
+      let computeEnded = 0;
+      const throwingComputeEnc = {
+        beginComputePass() {
+          return {
+            setPipeline() {},
+            setBindGroup() {},
+            dispatchWorkgroups() {
+              throw new Error('simulated dispatch failure');
+            },
+            end() {
+              computeEnded++;
+            },
+          };
+        },
+        copyBufferToBuffer() {},
+      } as unknown as GPUCommandEncoder;
+      const p = sampler.request(0.75, 0.75);
+      sampler.encode(mockDevice, throwingComputeEnc, {} as GPUBuffer, {} as GPUTextureView);
+      expect(computeEnded).toBe(1);
+      expect(await p).toBeNull();
+      sampler.destroy();
+    } finally {
+      (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage = prevStage;
+      (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = prevUsage;
+    }
+  });
+
+  it('clears #color.view when beginRenderPass throws, falls back to sync createRenderPipeline, and guards WGSL (#1625)', async () => {
+    const prevStage = (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage;
+    const prevUsage = (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage;
+    (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage = {
+      VERTEX: 1,
+      FRAGMENT: 2,
+      COMPUTE: 4,
+    };
+    (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = {
+      UNIFORM: 64,
+      COPY_DST: 8,
+    };
+    try {
+      let syncCreated = 0;
+      const syncDevice = {
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createShaderModule: () => ({}),
+        createRenderPipeline: () => {
+          syncCreated++;
+          return {};
+        },
+        createBindGroup: () => ({}),
+        createBuffer: () => ({ destroy() {} }),
+        queue: { writeBuffer() {} },
+      } as unknown as GPUDevice;
+
+      const pass = new ShaderDebugPass({ mode: 'depth' });
+      await pass.init(syncDevice, {} as RingSpec);
+      expect(syncCreated).toBe(1);
+
+      let capturedDesc: GPURenderPassDescriptor | null = null;
+      const throwingBeginEnc = {
+        beginRenderPass(desc: GPURenderPassDescriptor) {
+          capturedDesc = desc;
+          throw new Error('simulated beginRenderPass failure');
+        },
+      } as unknown as GPUCommandEncoder;
+
+      expect(() =>
+        pass.encode({
+          encoder: throwingBeginEnc,
+          colorView: { label: 'transient-color' } as unknown as GPUTextureView,
+          depthView: {} as GPUTextureView,
+          frameUniforms: {} as GPUBuffer,
+        } as unknown as Parameters<ShaderDebugPass['encode']>[0]),
+      ).toThrow('simulated beginRenderPass failure');
+
+      const attachments = Array.from(
+        (capturedDesc as GPURenderPassDescriptor | null)?.colorAttachments ?? [],
+      );
+      expect(attachments[0]?.view).toBeUndefined();
+
+      expect(SHADER_DEBUG_WGSL).toContain('abs(u.w) > 1e-12');
+      expect(SHADER_DEBUG_WGSL).toContain('dims.x <= 0 || dims.y <= 0');
+      expect(SHADER_DEBUG_WGSL).toContain('nearM / max(depth, 1e-30)');
+      expect(SHADER_DEBUG_WGSL).toContain('let nearM = max(dbg.config.z, 1e-4);');
+      expect(SHADER_DEBUG_PROBE_WGSL).toContain('abs(u.w) > 1e-12');
+      expect(SHADER_DEBUG_PROBE_WGSL).toContain('dims.x <= 0 || dims.y <= 0');
+
+      // Throwing pass.end() still clears #color.view, and throwing destroy() is isolated.
+      let endThrowDesc: GPURenderPassDescriptor | null = null;
+      expect(() =>
+        pass.encode({
+          encoder: {
+            beginRenderPass(desc: GPURenderPassDescriptor) {
+              endThrowDesc = desc;
+              return {
+                setPipeline() {},
+                setBindGroup() {},
+                draw() {},
+                end() {
+                  throw new Error('simulated shader-debug end throw');
+                },
+              };
+            },
+          } as unknown as GPUCommandEncoder,
+          colorView: { label: 'end-throw-color' } as unknown as GPUTextureView,
+          depthView: {} as GPUTextureView,
+          frameUniforms: {} as GPUBuffer,
+        } as unknown as Parameters<ShaderDebugPass['encode']>[0]),
+      ).toThrow('simulated shader-debug end throw');
+      expect(
+        Array.from((endThrowDesc as GPURenderPassDescriptor | null)?.colorAttachments ?? [])[0]
+          ?.view,
+      ).toBeUndefined();
+
+      // decodeProbeReadback guards nullish data and clamps normX/normY.
+      const safeNullProbe = decodeProbeReadback(Number.NaN, 5, null as unknown as Float32Array);
+      expect(safeNullProbe.normX).toBe(0.5);
+      expect(safeNullProbe.normY).toBe(1);
+      expect(safeNullProbe.worldPos).toBeNull();
+
+      // Synchronous onSubmittedWorkDone() throw resolves probe to null without wedging #reading,
+      // and #releaseGpuResources isolates per-buffer destroy throws.
+      const prevMap = globalThis.GPUMapMode;
+      (globalThis as { GPUMapMode?: unknown }).GPUMapMode = { READ: 1 };
+      try {
+        let destroyedBufs = 0;
+        const syncThrowDevice = {
+          createBindGroupLayout: () => ({}),
+          createPipelineLayout: () => ({}),
+          createShaderModule: () => ({}),
+          createComputePipeline: () => ({}),
+          createBindGroup: () => ({}),
+          createBuffer: () => ({
+            mapState: 'unmapped',
+            destroy() {
+              destroyedBufs++;
+              throw new Error('lost device');
+            },
+          }),
+          queue: {
+            writeBuffer() {},
+            onSubmittedWorkDone() {
+              throw new Error('sync workDone throw');
+            },
+          },
+        } as unknown as GPUDevice;
+        const enc = {
+          beginComputePass: () => ({
+            setPipeline() {},
+            setBindGroup() {},
+            dispatchWorkgroups() {},
+            end() {},
+          }),
+          copyBufferToBuffer() {},
+        } as unknown as GPUCommandEncoder;
+        const sampler = new ShaderDebugProbeSampler();
+        const p = sampler.request(0.5, 0.5);
+        sampler.encode(syncThrowDevice, enc, {} as GPUBuffer, {} as GPUTextureView);
+        expect(await p).toBeNull();
+        expect(() => sampler.destroy()).not.toThrow();
+        expect(destroyedBufs).toBe(3);
+      } finally {
+        (globalThis as { GPUMapMode?: unknown }).GPUMapMode = prevMap;
+      }
+
+      pass.destroy();
+    } finally {
+      (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage = prevStage;
+      (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = prevUsage;
     }
   });
 });

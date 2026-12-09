@@ -52,9 +52,9 @@ class SoundscapeProcessor extends AudioWorkletProcessor {
   #paramReads = 0;
   #failedParamReads = 0;
 
-  constructor(options: AudioWorkletNodeOptions) {
+  constructor(options?: AudioWorkletNodeOptions) {
     super(options);
-    const opts = (options.processorOptions ?? {}) as Partial<SoundscapeWorkletOptions>;
+    const opts = (options?.processorOptions ?? {}) as Partial<SoundscapeWorkletOptions>;
     const rawFixed = opts.fixedStrength ?? FIXED_STRENGTH;
     this.#fixedStrength = Number.isFinite(rawFixed)
       ? Math.min(1, Math.max(0, rawFixed))
@@ -85,10 +85,13 @@ class SoundscapeProcessor extends AudioWorkletProcessor {
       initS,
       this.#hasLiveMotion ? -1 : this.#fixedStrength,
     );
-    this.port.onmessage = (ev: MessageEvent<SoundscapeIn>) => this.#onMessage(ev.data);
+    this.port.onmessage = (ev: MessageEvent<SoundscapeIn>) => {
+      if (ev?.data) this.#onMessage(ev.data);
+    };
   }
 
   #onMessage(m: SoundscapeIn): void {
+    if (!m || typeof m !== 'object') return;
     switch (m.type) {
       case 'params':
         mergeSoundscapeParams(this.#params, m.params);
@@ -125,7 +128,11 @@ class SoundscapeProcessor extends AudioWorkletProcessor {
           sharedView: this.#viewReader !== null,
           sharedParams: this.#paramViews !== null,
         };
-        this.port.postMessage(out);
+        try {
+          this.port.postMessage(out);
+        } catch {
+          // Ignore closed port during teardown.
+        }
         break;
       }
       case 'stop':

@@ -94,12 +94,14 @@ export class PrepassPass implements RenderPass {
   setRing(_ring: RingSpec): void {}
 
   encode(baseCtx: FrameContext): void {
+    this.#lastOpaqueDrawers = 0;
+    this.#lastWaterDrawers = 0;
     if (this.#destroyed) return;
     const ctx = baseCtx as HifiFrameContext;
     const views = ctx.targets?.views;
     const normalView = views?.normalRoughness;
     const motionView = views?.motion;
-    if (!normalView || !motionView) return;
+    if (!normalView || !motionView || !ctx.depthView) return;
 
     const passes = ctx.passes;
     const count = passes ? passes.length : 0;
@@ -114,19 +116,26 @@ export class PrepassPass implements RenderPass {
     }
 
     // 1. Shared opaque prepass: depth (reversed Z, write 'greater'), normalRoughness, motion.
-    //    Schedule in three TBDR-friendly phases so hardware HSR / Early-Z maximizes rejection:
+    //    Schedule in four TBDR-friendly phases so hardware HSR / Early-Z maximizes rejection:
     //    (a) non-discard foreground (e.g. groundcover, digging; order > terrain) fills near depth,
     //    (b) non-discard base geometry (e.g. terrain; order <= terrain) fills horizon depth,
-    //    (c) alpha-tested / discard passes (e.g. trees fade + impostors) run last against full Hi-Z.
-    this.#normalAttachment.view = normalView;
-    this.#motionAttachment.view = motionView;
-    this.#opaqueDepth.view = ctx.depthView;
+    //    (c) alpha-tested / discard passes (e.g. trees fade + impostors) run against terrain Hi-Z,
+    //    (d) distant background passes (`prepassBackground`, e.g. horizon-skirt) run last so
+    //        Early-Z skips every pixel already covered by terrain and foreground (#794).
     let opaqueDrawers = 0;
     let waterDrawers = 0;
     let hasDiscardOpaque = false;
-    const opaquePass = ctx.encoder.beginRenderPass(this.#opaqueDesc);
+    let hasBackgroundOpaque = false;
+    let opaquePass: GPURenderPassEncoder | null = null;
     try {
+      this.#normalAttachment.view = normalView;
+      this.#motionAttachment.view = motionView;
+      this.#opaqueDepth.view = ctx.depthView;
+      opaquePass = ctx.encoder.beginRenderPass(this.#opaqueDesc);
       // Phase (a): non-discard foreground passes (descending order: closest first).
+      // Discard-using foreground passes that expose `prepassOpaque` (e.g. TreePass Band 0/1
+      // opaque meshes) emit their discard-free subset here before terrain so HSR skips covered
+      // terrain prepass fragments, then run fade/impostors in Phase (c) (#794).
       for (let i = count - 1; i >= 0; i--) {
         const p = passes?.[i] as FrameHookPass | undefined;
         if (!p || p === this || !p.prepass) continue;
@@ -135,8 +144,15 @@ export class PrepassPass implements RenderPass {
           waterDrawers++;
           continue;
         }
+        if (p.prepassBackground) {
+          hasBackgroundOpaque = true;
+          continue;
+        }
         if (p.prepassHasDiscard) {
           hasDiscardOpaque = true;
+          if (p.prepassOpaque && p.order > PASS_ORDER.terrain) {
+            p.prepassOpaque(ctx, opaquePass);
+          }
           continue;
         }
         if (p.order > PASS_ORDER.terrain) {
@@ -150,7 +166,7 @@ export class PrepassPass implements RenderPass {
         if (!p || p === this || !p.prepass) continue;
         if (p.hasPrepassWork === false) continue;
         if ((p.prepassKind ?? 'opaque') === 'waterSurface') continue;
-        if (p.prepassHasDiscard || p.order > PASS_ORDER.terrain) continue;
+        if (p.prepassBackground || p.prepassHasDiscard || p.order > PASS_ORDER.terrain) continue;
         p.prepass(ctx, opaquePass);
         opaqueDrawers++;
       }
@@ -158,7 +174,20 @@ export class PrepassPass implements RenderPass {
       if (hasDiscardOpaque) {
         for (let i = 0; i < count; i++) {
           const p = passes?.[i] as FrameHookPass | undefined;
-          if (!p || p === this || !p.prepass || !p.prepassHasDiscard) continue;
+          if (!p || p === this || !p.prepass || !p.prepassHasDiscard || p.prepassBackground) {
+            continue;
+          }
+          if (p.hasPrepassWork === false) continue;
+          if ((p.prepassKind ?? 'opaque') === 'waterSurface') continue;
+          p.prepass(ctx, opaquePass);
+          opaqueDrawers++;
+        }
+      }
+      // Phase (d): distant background passes behind terrain (e.g. horizon-skirt).
+      if (hasBackgroundOpaque) {
+        for (let i = 0; i < count; i++) {
+          const p = passes?.[i] as FrameHookPass | undefined;
+          if (!p || p === this || !p.prepass || !p.prepassBackground) continue;
           if (p.hasPrepassWork === false) continue;
           if ((p.prepassKind ?? 'opaque') === 'waterSurface') continue;
           p.prepass(ctx, opaquePass);
@@ -166,7 +195,14 @@ export class PrepassPass implements RenderPass {
         }
       }
     } finally {
-      opaquePass.end();
+      try {
+        opaquePass?.end();
+      } finally {
+        const none = undefined as unknown as GPUTextureView;
+        this.#normalAttachment.view = none;
+        this.#motionAttachment.view = none;
+        this.#opaqueDepth.view = none;
+      }
     }
     ctx.prepassRan = true;
 
@@ -176,12 +212,18 @@ export class PrepassPass implements RenderPass {
     const waterDepthView = views.waterDepth;
     const waterSurfaceView = views.waterSurface;
     if (waterDepthView && waterSurfaceView && (waterDrawers > 0 || this.#waterSurfaceDirty)) {
-      this.#waterDepthAttachment.view = waterDepthView;
-      this.#waterSurfaceAttachment.view = waterSurfaceView;
-      this.#waterDepthStencil.view = ctx.depthView;
-      const waterPass = ctx.encoder.beginRenderPass(this.#waterDesc);
+      let waterPass: GPURenderPassEncoder | null = null;
+      let waterCommitted = false;
       try {
+        this.#waterDepthAttachment.view = waterDepthView;
+        this.#waterSurfaceAttachment.view = waterSurfaceView;
+        this.#waterDepthStencil.view = ctx.depthView;
+        waterPass = ctx.encoder.beginRenderPass(this.#waterDesc);
         if (waterDrawers > 0) {
+          // Once the water pass begins with active drawers, waterSurface may receive partial
+          // writes even if a drawer throws mid-pass, so mark dirty immediately so a subsequent
+          // dry frame still runs a clear pass.
+          this.#waterSurfaceDirty = true;
           for (let i = 0; i < count; i++) {
             const p = passes?.[i] as FrameHookPass | undefined;
             if (
@@ -196,9 +238,19 @@ export class PrepassPass implements RenderPass {
             p.prepass(ctx, waterPass);
           }
         }
+        waterCommitted = true;
       } finally {
-        waterPass.end();
-        this.#waterSurfaceDirty = waterDrawers > 0;
+        try {
+          waterPass?.end();
+        } finally {
+          const none = undefined as unknown as GPUTextureView;
+          this.#waterDepthAttachment.view = none;
+          this.#waterSurfaceAttachment.view = none;
+          this.#waterDepthStencil.view = none;
+        }
+        if (waterCommitted && waterDrawers === 0) {
+          this.#waterSurfaceDirty = false;
+        }
       }
     }
 

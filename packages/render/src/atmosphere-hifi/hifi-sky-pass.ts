@@ -32,6 +32,7 @@ import { SKY_PASS_ORDER } from '../sky/pass.ts';
 import commonWgsl from './common.wgsl?raw';
 import hifiSkyBodyWgsl from './hifi-sky.wgsl?raw';
 import { type HifiAtmosphereSource, HifiPrepareResolver } from './prepare-lookup.ts';
+import { DeferredTextureRetirer } from './retire.ts';
 
 export const HIFI_SKY_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${SKY_LIGHT_WGSL}\n${SKY_ATMOS_WGSL}\n${SKY_ARTIFICIAL_WGSL}\n${commonWgsl}\n${hifiSkyBodyWgsl}`;
 
@@ -47,6 +48,19 @@ const CONDITION_SCORE: Record<RingSpec['condition'], number> = {
   failing: 0.5,
   wrecked: 0.2,
 };
+
+function safeDestroy(resource: { destroy(): void } | null | undefined): void {
+  if (!resource) return;
+  try {
+    resource.destroy();
+  } catch {
+    // Ignore secondary GPU teardown errors (e.g., lost device).
+  }
+}
+
+function finiteNonNeg(v: number | undefined, fallback = 0): number {
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : fallback;
+}
 
 function clamp(x: number, lo: number, hi: number): number {
   if (!Number.isFinite(x)) return lo;
@@ -121,6 +135,7 @@ export class HifiSkyPass implements RenderPass {
   #heightsTex: GPUTexture | null = null;
   #albedoView: GPUTextureView | null = null;
   #heightsView: GPUTextureView | null = null;
+  readonly #retireTex = new DeferredTextureRetirer();
   #overviewW = 1024;
   #overviewH = 32;
   #overviewMaxMip = 0;
@@ -177,11 +192,15 @@ export class HifiSkyPass implements RenderPass {
     const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
     const initKind: 0 | 1 | 2 =
       ring.light.kind === 'squares' ? 0 : ring.light.kind === 'orbital' ? 1 : 2;
+    const compile = (desc: GPURenderPipelineDescriptor): Promise<GPURenderPipeline> =>
+      typeof device.createRenderPipelineAsync === 'function'
+        ? device.createRenderPipelineAsync(desc)
+        : Promise.resolve(device.createRenderPipeline(desc));
     const [gen, s0, s1, s2] = await Promise.all([
-      device.createRenderPipelineAsync(this.#pipelineDesc(mod, pipelineLayout, initKind, 2, false)),
-      device.createRenderPipelineAsync(this.#pipelineDesc(mod, pipelineLayout, initKind, 0, true)),
-      device.createRenderPipelineAsync(this.#pipelineDesc(mod, pipelineLayout, initKind, 1, true)),
-      device.createRenderPipelineAsync(this.#pipelineDesc(mod, pipelineLayout, initKind, 2, true)),
+      compile(this.#pipelineDesc(mod, pipelineLayout, initKind, 2, false)),
+      compile(this.#pipelineDesc(mod, pipelineLayout, initKind, 0, true)),
+      compile(this.#pipelineDesc(mod, pipelineLayout, initKind, 1, true)),
+      compile(this.#pipelineDesc(mod, pipelineLayout, initKind, 2, true)),
     ]);
     if (this.#initToken !== token) return;
 
@@ -307,12 +326,12 @@ export class HifiSkyPass implements RenderPass {
         nextHeightsView = nextHeights.createView();
         nextShadow = new Uint8Array(width * height * 4);
       } catch (err) {
-        nextAlbedo?.destroy();
-        nextHeights?.destroy();
+        safeDestroy(nextAlbedo);
+        safeDestroy(nextHeights);
         throw err;
       }
-      this.#albedoTex?.destroy();
-      this.#heightsTex?.destroy();
+      this.#retireTex.retire(this.#albedoTex);
+      this.#retireTex.retire(this.#heightsTex);
       this.#albedoTex = nextAlbedo;
       this.#heightsTex = nextHeights;
       this.#albedoView = nextAlbedoView;
@@ -365,6 +384,7 @@ export class HifiSkyPass implements RenderPass {
   }
 
   encode(ctx: FrameContext): void {
+    this.#retireTex.flushFrame();
     const device = this.#device;
     const layout = this.#layout;
     const paramsBuffer = this.#paramsBuffer;
@@ -431,12 +451,12 @@ export class HifiSkyPass implements RenderPass {
     // Clamp below-datum habitable-basin cameras (valleys, ocean floors, wading) just above datum
     // so analytic cylinder intersection stays inside the ring and SkyViewLUT remains active (#793).
     const skyH = clampSkyBasinHeightM(ring, ctx.view.u, ctx.view.h);
-    const setup = makeSkyCameraSetup(ring, ctx.view.ts0, ctx.view.s, ctx.view.u, skyH, ctx.timeS);
+    const setup = makeSkyCameraSetup(ring, ctx.view.ts0, ctx.view.s, ctx.view.u, skyH, timeS);
     const vTau = skyVerticalTau(ring);
     const airM = ringAirThicknessM(ring);
     const isVac = airM <= 0 || ring.atmosphere.density <= 0 || ring.atmosphere.haze <= 0;
     const camUClamped = clamp(ctx.view.u, -0.5 * ring.widthM, 0.5 * ring.widthM);
-    lightAtInto(ring, absS(ctx.view), camUClamped, ctx.timeS, this.#localLight);
+    lightAtInto(ring, absS(ctx.view), camUClamped, timeS, this.#localLight);
 
     const sd = this.#localLight.sunDirLocal;
     const starAlpha = Math.max(ring.star.angularRadiusRad, 1e-4);
@@ -457,7 +477,7 @@ export class HifiSkyPass implements RenderPass {
     d[16] = this.#overviewW;
     d[17] = this.#overviewH;
     d[18] = this.#overviewMaxMip;
-    d[19] = CONDITION_SCORE[ring.condition] ?? 0.5;
+    d[19] = Object.hasOwn(CONDITION_SCORE, ring.condition) ? CONDITION_SCORE[ring.condition] : 0.5;
     d[20] = Math.cos(inertialAngleRad);
     d[21] = Math.sin(inertialAngleRad);
     d[22] = 1 / Math.max(1, this.#overviewW);
@@ -473,10 +493,10 @@ export class HifiSkyPass implements RenderPass {
     d[31] = starAlpha;
 
     const starRgb = ring.star.colorRGB;
-    const starLum = Math.max(0.05, ring.star.luminositySun);
-    const sr = Math.max(0, starRgb[0] * starLum);
-    const sg = Math.max(0, starRgb[1] * starLum);
-    const sb = Math.max(0, starRgb[2] * starLum);
+    const starLum = Math.max(0.05, finiteNonNeg(ring.star.luminositySun, 1));
+    const sr = finiteNonNeg(starRgb[0], 1) * starLum;
+    const sg = finiteNonNeg(starRgb[1], 0.92) * starLum;
+    const sb = finiteNonNeg(starRgb[2], 0.85) * starLum;
     let sx = 0;
     let sy = 0;
     let sz = 1;
@@ -510,9 +530,7 @@ export class HifiSkyPass implements RenderPass {
     } else {
       coneEdge = 0.08;
       const art = ring.light.kind === 'artificial' ? ring.light.artificial : null;
-      const phase = art
-        ? (((ctx.timeS / Math.max(1, art.dayLengthS) + art.phase) % 1) + 1) % 1
-        : 0.5;
+      const phase = art ? (((timeS / Math.max(1, art.dayLengthS) + art.phase) % 1) + 1) % 1 : 0.5;
       const dDist = Math.abs(phase - 0.5);
       sAuxX = clamp(art?.condition ?? 1, 0, 1);
       sAuxW = smoothstep(0.14, 0.32, dDist);
@@ -564,7 +582,7 @@ export class HifiSkyPass implements RenderPass {
     d[46] = isVac ? 1 : 0;
     d[47] = starCover;
 
-    packSkyLightBlock(ring, ctx.timeS, this.#lightBlock);
+    packSkyLightBlock(ring, timeS, this.#lightBlock);
     for (let i = 0; i < 16; i++) d[48 + i] = this.#lightBlock[i] ?? 0;
 
     const starMode = selectHifiSkyStarMode(starCover);
@@ -573,10 +591,23 @@ export class HifiSkyPass implements RenderPass {
 
     device.queue.writeBuffer(paramsBuffer, 0, d.buffer, d.byteOffset, HIFI_SKY_UNIFORM_BYTES);
 
-    const shared = (ctx as HifiFrameContext).sharedColorPass;
+    const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx.sharedColorPass;
     if (shared?.hasDepth) {
-      const fbW = Number.isFinite(ctx.width) ? Math.floor(ctx.width) : 0;
-      const fbH = Number.isFinite(ctx.height) ? Math.floor(ctx.height) : 0;
+      const rawW =
+        hifiCtx.targets &&
+        Number.isFinite(hifiCtx.targets.internalWidth) &&
+        hifiCtx.targets.internalWidth >= 1
+          ? hifiCtx.targets.internalWidth
+          : ctx.width;
+      const rawH =
+        hifiCtx.targets &&
+        Number.isFinite(hifiCtx.targets.internalHeight) &&
+        hifiCtx.targets.internalHeight >= 1
+          ? hifiCtx.targets.internalHeight
+          : ctx.height;
+      const fbW = Number.isFinite(rawW) ? Math.floor(rawW) : 0;
+      const fbH = Number.isFinite(rawH) ? Math.floor(rawH) : 0;
       if (fbW > 0 && fbH > 0) {
         if (typeof shared.encoder.setViewport === 'function') {
           shared.encoder.setViewport(0, 0, fbW, fbH, 0, 1);
@@ -591,29 +622,33 @@ export class HifiSkyPass implements RenderPass {
       return;
     }
 
-    this.#colorAttachment.view = ctx.colorView;
-    this.#depthAttachment.view = ctx.depthView;
-    const pass = ctx.encoder.beginRenderPass(this.#passDesc);
+    let pass: GPURenderPassEncoder | null = null;
     try {
+      this.#colorAttachment.view = ctx.colorView;
+      this.#depthAttachment.view = ctx.depthView;
+      pass = ctx.encoder.beginRenderPass(this.#passDesc);
       pass.setPipeline(pipeline);
       pass.setBindGroup(0, this.#bindGroup);
       pass.draw(3);
     } finally {
-      pass.end();
-      this.#colorAttachment.view = undefined as unknown as GPUTextureView;
-      this.#depthAttachment.view = undefined as unknown as GPUTextureView;
+      try {
+        pass?.end();
+      } finally {
+        this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+        this.#depthAttachment.view = undefined as unknown as GPUTextureView;
+      }
     }
   }
 
   destroy(): void {
     this.#initToken++;
+    const paramsBuffer = this.#paramsBuffer;
+    const albedoTex = this.#albedoTex;
+    const heightsTex = this.#heightsTex;
     this.#prepare.reset();
     this.#pipelines.fill(null);
     this.#shaderModule = null;
     this.#pipelineLayout = null;
-    this.#paramsBuffer?.destroy();
-    this.#albedoTex?.destroy();
-    this.#heightsTex?.destroy();
     this.#paramsBuffer = null;
     this.#albedoTex = null;
     this.#heightsTex = null;
@@ -632,5 +667,9 @@ export class HifiSkyPass implements RenderPass {
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     this.#depthAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
+    this.#retireTex.drain();
+    safeDestroy(paramsBuffer);
+    safeDestroy(albedoTex);
+    safeDestroy(heightsTex);
   }
 }

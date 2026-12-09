@@ -14,6 +14,7 @@ import {
   clampUiMarkingRadiusM,
   formatUiMarkingSummary,
   normalizeUiMarkingRollDeg,
+  normalizeWorldMarkingsDetail,
   UI_MARKING_DEFAULT_RADIUS_M,
   UI_MARKING_MAX_RADIUS_M,
   UI_MARKING_MIN_RADIUS_M,
@@ -27,7 +28,6 @@ import {
   WORLD_MARKINGS_EVENT,
   type WorldMarkingsActionDetail,
   type WorldMarkingsCounts,
-  type WorldMarkingsPanelDetail,
 } from './types.ts';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -132,6 +132,7 @@ const CSS = `
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 0.38em;
 }
+.aw-ui button.aw-markings-stamp-btn,
 .aw-markings-stamp-btn {
   display: flex;
   flex-direction: column;
@@ -148,6 +149,12 @@ const CSS = `
   font-size: 0.82em;
   line-height: 1.18;
 }
+.aw-ui button.aw-markings-stamp-btn:hover:not(:disabled),
+.aw-markings-stamp-btn:hover:not(:disabled) {
+  background: #1c2538;
+  border-color: rgb(255 255 255 / 0.42);
+}
+.aw-ui button.aw-markings-stamp-btn[aria-pressed="true"],
 .aw-markings-stamp-btn[aria-pressed="true"] {
   border-color: var(--aw-accent);
   background: #2b261d;
@@ -165,6 +172,7 @@ const CSS = `
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 0.38em;
 }
+.aw-ui button.aw-markings-pigment-btn,
 .aw-markings-pigment-btn {
   display: flex;
   align-items: center;
@@ -177,6 +185,12 @@ const CSS = `
   background: #141a28;
   color: var(--aw-text);
 }
+.aw-ui button.aw-markings-pigment-btn:hover:not(:disabled),
+.aw-markings-pigment-btn:hover:not(:disabled) {
+  background: #1c2538;
+  border-color: rgb(255 255 255 / 0.42);
+}
+.aw-ui button.aw-markings-pigment-btn[aria-pressed="true"],
 .aw-markings-pigment-btn[aria-pressed="true"] {
   border-color: var(--aw-accent);
   background: #2b261d;
@@ -242,6 +256,7 @@ const CSS = `
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 0.34em;
 }
+.aw-ui button.aw-markings-roll-btn,
 .aw-markings-roll-btn {
   min-height: 32px;
   padding: 0.24em 0.4em;
@@ -249,6 +264,12 @@ const CSS = `
   background: #141a28;
   color: var(--aw-text);
 }
+.aw-ui button.aw-markings-roll-btn:hover:not(:disabled),
+.aw-markings-roll-btn:hover:not(:disabled) {
+  background: #1c2538;
+  border-color: rgb(255 255 255 / 0.42);
+}
+.aw-ui button.aw-markings-roll-btn[aria-pressed="true"],
 .aw-markings-roll-btn[aria-pressed="true"] {
   border-color: var(--aw-accent);
   background: #2b261d;
@@ -281,6 +302,7 @@ const CSS = `
   justify-content: flex-end;
   gap: 0.48em;
 }
+.aw-ui button.aw-markings-btn-primary,
 .aw-markings-btn-primary {
   background: #362a16;
   border-color: var(--aw-accent);
@@ -289,15 +311,42 @@ const CSS = `
   min-height: 36px;
   padding: 0.36em 0.92em;
 }
+.aw-ui button.aw-markings-btn-primary:hover:not(:disabled),
+.aw-markings-btn-primary:hover:not(:disabled) {
+  background: #47371d;
+  border-color: var(--aw-accent);
+}
+.aw-ui button.aw-markings-btn-secondary,
 .aw-markings-btn-secondary {
   min-height: 36px;
   padding: 0.36em 0.8em;
   background: #141a28;
   color: var(--aw-text);
 }
+.aw-ui button.aw-markings-btn-secondary:hover:not(:disabled),
+.aw-markings-btn-secondary:hover:not(:disabled) {
+  background: #1c2538;
+  border-color: rgb(255 255 255 / 0.42);
+}
+.aw-ui button.aw-markings-btn-secondary:disabled,
 .aw-markings-btn-secondary:disabled {
   opacity: 0.52;
   cursor: not-allowed;
+}
+.aw-ui button.aw-markings-open-btn:focus-visible,
+.aw-markings-open-btn:focus-visible,
+.aw-ui button.aw-markings-stamp-btn:focus-visible,
+.aw-markings-stamp-btn:focus-visible,
+.aw-ui button.aw-markings-pigment-btn:focus-visible,
+.aw-markings-pigment-btn:focus-visible,
+.aw-ui button.aw-markings-roll-btn:focus-visible,
+.aw-markings-roll-btn:focus-visible,
+.aw-ui button.aw-markings-btn-primary:focus-visible,
+.aw-markings-btn-primary:focus-visible,
+.aw-ui button.aw-markings-btn-secondary:focus-visible,
+.aw-markings-btn-secondary:focus-visible {
+  outline: 2px solid var(--aw-accent, #93e5ff);
+  outline-offset: 2px;
 }
 @media (max-width: 560px) {
   .aw-markings-stamp-grid {
@@ -312,6 +361,9 @@ const CSS = `
 }
 @media (prefers-reduced-motion: reduce) {
   .aw-markings-dialog,
+  .aw-ui button.aw-markings-stamp-btn,
+  .aw-ui button.aw-markings-pigment-btn,
+  .aw-ui button.aw-markings-roll-btn,
   .aw-markings-stamp-btn,
   .aw-markings-pigment-btn,
   .aw-markings-roll-btn {
@@ -325,6 +377,11 @@ const CSS = `
     color: CanvasText;
     border-color: Highlight;
   }
+  .aw-ui button.aw-markings-stamp-btn,
+  .aw-ui button.aw-markings-pigment-btn,
+  .aw-ui button.aw-markings-roll-btn,
+  .aw-ui button.aw-markings-btn-primary,
+  .aw-ui button.aw-markings-btn-secondary,
   .aw-markings-stamp-btn,
   .aw-markings-pigment-btn,
   .aw-markings-roll-btn,
@@ -334,12 +391,30 @@ const CSS = `
     color: ButtonText;
     border-color: ButtonText;
   }
+  .aw-ui button.aw-markings-stamp-btn[aria-pressed="true"],
+  .aw-ui button.aw-markings-pigment-btn[aria-pressed="true"],
+  .aw-ui button.aw-markings-roll-btn[aria-pressed="true"],
   .aw-markings-stamp-btn[aria-pressed="true"],
   .aw-markings-pigment-btn[aria-pressed="true"],
   .aw-markings-roll-btn[aria-pressed="true"] {
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
+  }
+  .aw-ui button.aw-markings-open-btn:focus-visible,
+  .aw-markings-open-btn:focus-visible,
+  .aw-ui button.aw-markings-stamp-btn:focus-visible,
+  .aw-markings-stamp-btn:focus-visible,
+  .aw-ui button.aw-markings-pigment-btn:focus-visible,
+  .aw-markings-pigment-btn:focus-visible,
+  .aw-ui button.aw-markings-roll-btn:focus-visible,
+  .aw-markings-roll-btn:focus-visible,
+  .aw-ui button.aw-markings-btn-primary:focus-visible,
+  .aw-markings-btn-primary:focus-visible,
+  .aw-ui button.aw-markings-btn-secondary:focus-visible,
+  .aw-markings-btn-secondary:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
   .aw-markings-badge {
     color: Highlight;
@@ -391,12 +466,20 @@ const DEFAULT_COUNTS: WorldMarkingsCounts = {
   nearbyCount: 0,
 };
 
+function isFocusableElement(value: unknown): value is HTMLElement {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    typeof (value as HTMLElement).focus === 'function'
+  );
+}
+
 const panel: Panel = {
   id: 'world-markings',
   area: 'bottom-left',
   order: 58,
   mount({ api, el, toast }) {
-    const doc = el.ownerDocument;
+    const doc = el.ownerDocument ?? document;
 
     // Completely dormant (hidden, zero DOM built) until `?flags=world-markings` activates it.
     el.hidden = true;
@@ -431,6 +514,7 @@ const panel: Panel = {
     const rollBtns = new Map<UiMarkingRollDeg, HTMLButtonElement>();
 
     const dispatchAction = (detail: WorldMarkingsActionDetail): void => {
+      if (destroyed) return;
       doc.dispatchEvent(
         new CustomEvent<WorldMarkingsActionDetail>(WORLD_MARKINGS_ACTION_EVENT, { detail }),
       );
@@ -485,29 +569,41 @@ const panel: Panel = {
     };
 
     const openDialog = (): void => {
-      if (!dialogEl || dialogEl.open) return;
+      if (destroyed || !dialogEl || dialogEl.open) return;
       const activeEl = doc.activeElement;
-      returnFocusTo = activeEl instanceof HTMLElement ? activeEl : openBtn;
+      returnFocusTo = isFocusableElement(activeEl) ? activeEl : openBtn;
       api.exitPointerLock?.();
       api.releaseGameInput?.();
       syncSelectionUi();
       syncCountsUi();
       if (typeof dialogEl.showModal === 'function') {
-        dialogEl.showModal();
+        try {
+          dialogEl.showModal();
+        } catch {
+          dialogEl.setAttribute('open', '');
+        }
       } else {
         dialogEl.setAttribute('open', '');
       }
-      (stampBtns.get(selectedStamp) ?? dialogEl.querySelector<HTMLElement>('button'))?.focus();
+      const focusTarget =
+        stampBtns.get(selectedStamp) ?? dialogEl.querySelector<HTMLElement>('button');
+      if (typeof focusTarget?.focus === 'function') {
+        focusTarget.focus();
+      }
     };
 
     const closeDialog = (): void => {
       if (!dialogEl) return;
       if (dialogEl.open && typeof dialogEl.close === 'function') {
-        dialogEl.close();
+        try {
+          dialogEl.close();
+        } catch {
+          dialogEl.removeAttribute('open');
+        }
       } else {
         dialogEl.removeAttribute('open');
       }
-      if (returnFocusTo?.isConnected) {
+      if (!destroyed && returnFocusTo?.isConnected && typeof returnFocusTo.focus === 'function') {
         returnFocusTo.focus();
       }
       returnFocusTo = null;
@@ -535,7 +631,9 @@ const panel: Panel = {
         keyBadge,
         badgeEl,
       );
-      openBtn.addEventListener('click', () => openDialog());
+      openBtn.addEventListener('click', () => {
+        if (!destroyed) openDialog();
+      });
       frag.append(h('div', { class: 'aw-markings-bar' }, openBtn));
 
       // 2. Accessible Stamp & Stencil Kit <dialog>
@@ -551,7 +649,9 @@ const panel: Panel = {
         },
         'Close',
       );
-      headCloseBtn.addEventListener('click', () => closeDialog());
+      headCloseBtn.addEventListener('click', () => {
+        if (!destroyed) closeDialog();
+      });
 
       const explorerGrid = h('div', { class: 'aw-markings-stamp-grid' });
       const glyphGrid = h('div', { class: 'aw-markings-stamp-grid' });
@@ -570,6 +670,7 @@ const panel: Panel = {
           h('span', {}, stamp.label),
         );
         btn.addEventListener('click', () => {
+          if (destroyed) return;
           selectedStamp = stamp.id;
           syncSelectionUi();
         });
@@ -618,6 +719,7 @@ const panel: Panel = {
           copy,
         );
         btn.addEventListener('click', () => {
+          if (destroyed) return;
           selectedPigment = pig.id;
           syncSelectionUi();
         });
@@ -649,7 +751,7 @@ const panel: Panel = {
         'aria-valuetext': `${radiusM.toFixed(2)} metres`,
       });
       sizeSlider.addEventListener('input', () => {
-        if (!sizeSlider) return;
+        if (destroyed || !sizeSlider) return;
         radiusM = clampUiMarkingRadiusM(Number(sizeSlider.value));
         syncSelectionUi();
       });
@@ -692,6 +794,7 @@ const panel: Panel = {
           text,
         );
         btn.addEventListener('click', () => {
+          if (destroyed) return;
           rollDeg = normalizeUiMarkingRollDeg(deg);
           syncSelectionUi();
         });
@@ -723,7 +826,7 @@ const panel: Panel = {
         'Erase Nearest',
       );
       eraseBtn.addEventListener('click', () => {
-        if (!canEraseNearest) return;
+        if (destroyed || !canEraseNearest) return;
         dispatchAction({ type: 'eraseNearest' });
       });
 
@@ -737,6 +840,7 @@ const panel: Panel = {
         'Stamp Surface',
       );
       stampSubmitBtn.addEventListener('click', () => {
+        if (destroyed) return;
         dispatchAction({
           type: 'stamp',
           stampId: selectedStamp,
@@ -767,10 +871,11 @@ const panel: Panel = {
       );
       dialogEl.addEventListener('cancel', (ev) => {
         ev.preventDefault();
-        closeDialog();
+        if (!destroyed) closeDialog();
       });
       // Handle Escape directly on `<dialog>` before `.aw-ui`'s `onOverlayKey` can swallow it.
       dialogEl.addEventListener('keydown', (ev) => {
+        if (destroyed || ev.isComposing) return;
         if (ev.code === 'Escape' && dialogEl?.open) {
           ev.preventDefault();
           ev.stopPropagation();
@@ -788,8 +893,8 @@ const panel: Panel = {
     };
 
     const onEvent = (evt: Event): void => {
-      if (destroyed) return;
-      const detail = (evt as CustomEvent<WorldMarkingsPanelDetail | undefined>).detail;
+      if (destroyed || !evt || typeof evt !== 'object') return;
+      const detail = normalizeWorldMarkingsDetail((evt as CustomEvent<unknown>).detail);
       if (!detail) return;
 
       if (!detail.active) {
@@ -852,13 +957,28 @@ const panel: Panel = {
       destroy() {
         if (destroyed) return;
         destroyed = true;
+        active = false;
+        mountedDom = false;
+        lastToggleNonce = 0;
+        lastOpenNonce = 0;
+        lastStatusNonce = -1;
         doc.removeEventListener(WORLD_MARKINGS_EVENT, onEvent);
         closeDialog();
         dialogEl?.remove();
         dialogEl = null;
+        openBtn = null;
+        badgeEl = null;
+        countsEl = null;
+        sizeSlider = null;
+        sizeValEl = null;
+        summaryEl = null;
+        statusEl = null;
+        eraseBtn = null;
+        returnFocusTo = null;
         stampBtns.clear();
         pigmentBtns.clear();
         rollBtns.clear();
+        el.hidden = true;
         el.textContent = '';
       },
     };

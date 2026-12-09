@@ -105,12 +105,298 @@
       <label>Canyon / cliff echo: <output id="cliffecho-out">0.00</output>
         <input id="cliffecho" type="range" min="0" max="1" step="0.01" value="0" />
       </label>
+      <label>Builders' hall (metallic): <output id="hallres-out">0.00</output>
+        <input id="hallres" type="range" min="0" max="1" step="0.01" value="0" />
+      </label>
       <label>Craft slipstream: <output id="craftair-out">0.00</output>
         <input id="craftair" type="range" min="0" max="1" step="0.01" value="0" />
       </label>
       <label>Living biome gain: <output id="biomegain-out">1.00</output>
         <input id="biomegain" type="range" min="0" max="2" step="0.05" value="1" />
       </label>
+    </fieldset>
+    <fieldset>
+      <legend>M2 Footsteps &amp; Weather audition (#1172, #1189)</legend>
+      <label>Footstep surface material:
+        <select id="step-mat">
+          <option value="grass">grass</option>
+          <option value="sand">sand</option>
+          <option value="rock">rock</option>
+          <option value="snow">snow</option>
+          <option value="water">water</option>
+          <option value="foundation">foundation (scrith)</option>
+          <option value="metal">metal (builder)</option>
+        </select>
+      </label>
+      <label>Footstep intensity: <output id="step-int-out">0.70</output>
+        <input id="step-int" type="range" min="0.1" max="1" step="0.05" value="0.7" />
+      </label>
+      <button id="step-once" type="button">Trigger step (L/R)</button>
+      <button id="step-land" type="button">Trigger landing impact</button>
+      <label>Rain intensity: <output id="rain-out">0.00</output>
+        <input id="rain" type="range" min="0" max="1" step="0.01" value="0" />
+      </label>
+      <button id="thunder-near" type="button">Thunder 0.5 km (1.5 s)</button>
+      <button id="thunder-mid" type="button">Thunder 3 km (8.7 s)</button>
+      <button id="thunder-far" type="button">Thunder 10 km (29.2 s)</button>
+    </fieldset>
+    <fieldset>
+      <legend>M2 UI &amp; Ring-Seeded Earned Stings (#1263)</legend>
+      <label>Ring seed: <output id="sting-palette">lydian 261.6 Hz</output>
+        <input id="sting-seed" type="number" min="0" step="1" value="42" />
+      </label>
+      <label>UI cue gain: <output id="ui-gain-out">0.70</output>
+        <input id="ui-gain" type="range" min="0" max="2" step="0.05" value="0.7" />
+      </label>
+      <label>Earned music gain: <output id="music-gain-out">0.65</output>
+        <input id="music-gain" type="range" min="0" max="2" step="0.05" value="0.65" />
+      </label>
+      <button id="sting-click" type="button">UI click</button>
+      <button id="sting-tick" type="button">Survey tick</button>
+      <button id="sting-wp" type="button">Waypoint lock</button>
+      <button id="sting-disc" type="button">Discovery</button>
+      <button id="sting-dawn" type="button">Dawn</button>
+      <button id="sting-arch" type="button">Arch reveal</button>
+    </fieldset>
+    <fieldset>
+      <legend>M3 Wildlife Fauna (?flags=fauna, #1309)</legend>
+      <label>Fauna density: <output id="fauna-density-out">0.00</output>
+        <input id="fauna-density" type="range" min="0" max="1" step="0.05" value="0" />
+      </label>
+      <label>Ecology health: <output id="fauna-ecology-out">0.65</output>
+        <input id="fauna-ecology" type="range" min="0" max="1" step="0.05" value="0.65" />
+      </label>
+      <label>Birds: <output id="fauna-birds-out">0.50</output>
+        <input id="fauna-birds" type="range" min="0" max="1" step="0.05" value="0.5" />
+      </label>
+      <label>Insects: <output id="fauna-insects-out">0.40</output>
+        <input id="fauna-insects" type="range" min="0" max="1" step="0.05" value="0.4" />
+      </label>
+      <label>Gliders: <output id="fauna-gliders-out">0.30</output>
+        <input id="fauna-gliders" type="range" min="0" max="1" step="0.05" value="0.3" />
+      </label>
+      <label>Herds: <output id="fauna-herds-out">0.35</output>
+        <input id="fauna-herds" type="range" min="0" max="1" step="0.05" value="0.35" />
+      </label>
+      <label>Dawn/dusk chorus: <output id="fauna-dawn-out">0.25</output>
+        <input id="fauna-dawn" type="range" min="0" max="1" step="0.05" value="0.25" />
+      </label>
+      <label>Fauna gain: <output id="fauna-gain-out">1.00</output>
+        <input id="fauna-gain" type="range" min="0" max="2" step="0.05" value="1" />
+      </label>
+      <button id="fauna-bird" type="button">Bird call (L)</button>
+      <button id="fauna-glider" type="button">Glider call (R)</button>
+      <button id="fauna-herd" type="button">Herd call (C)</button>
+      <button id="fauna-chorus-preset" type="button">Preset: Dawn chorus</button>
+    </fieldset>
+    <fieldset>
+      <legend>M4 Modular Building (?flags=building, #1453)</legend>
+      <label><input id="bld-active" type="checkbox" /> Active shelter acoustics</label>
+      <label>Part kind:
+        <select id="bld-part">
+          <option value="timber-beam">timber-beam</option>
+          <option value="stone-wall">stone-wall</option>
+          <option value="roof-slate">roof-slate</option>
+          <option value="alloy-strut">alloy-strut</option>
+          <option value="shelter-beacon">shelter-beacon</option>
+        </select>
+      </label>
+      <label>Exterior wind: <output id="bld-wind-out">0.40</output>
+        <input id="bld-wind" type="range" min="0" max="1" step="0.05" value="0.4" />
+      </label>
+      <label>Shelter enclosure: <output id="bld-enclosure-out">0.00</output>
+        <input id="bld-enclosure" type="range" min="0" max="1" step="0.05" value="0" />
+      </label>
+      <label>Beacon warmth: <output id="bld-beacon-out">0.00</output>
+        <input id="bld-beacon" type="range" min="0" max="1" step="0.05" value="0" />
+      </label>
+      <button id="bld-place" type="button">Place part</button>
+      <button id="bld-remove" type="button">Remove part</button>
+      <button id="bld-sanctuary" type="button">Preset: Enclosed shelter</button>
+    </fieldset>
+    <fieldset>
+      <legend>M4-A Transit (?flags=transit, #1598)</legend>
+      <label><input id="trn-active" type="checkbox" /> Active transit acoustics</label>
+      <label><input id="trn-riding" type="checkbox" /> Riding maglev capsule</label>
+      <label>Station kind:
+        <select id="trn-station">
+          <option value="surface-halt">surface-halt</option>
+          <option value="undercroft-vault">undercroft-vault</option>
+          <option value="rim-wall-terminal">rim-wall-terminal</option>
+        </select>
+      </label>
+      <label>Maglev speed: <output id="trn-speed-out">0.00</output>
+        <input id="trn-speed" type="range" min="0" max="1" step="0.05" value="0" />
+      </label>
+      <label>Viaduct crosswind: <output id="trn-viaduct-out">0.00</output>
+        <input id="trn-viaduct" type="range" min="0" max="1" step="0.05" value="0" />
+      </label>
+      <label>Tunnel reverb mix: <output id="trn-tunnel-out">0.00</output>
+        <input id="trn-tunnel" type="range" min="0" max="1" step="0.05" value="0" />
+      </label>
+      <label>Rim Express shimmer: <output id="trn-rim-out">0.00</output>
+        <input id="trn-rim" type="range" min="0" max="1" step="0.05" value="0" />
+      </label>
+      <label>Direction pan (- anti-spin / + spin): <output id="trn-pan-out">0.00</output>
+        <input id="trn-pan" type="range" min="-1" max="1" step="0.05" value="0" />
+      </label>
+      <button id="trn-depart" type="button">Departure chime</button>
+      <button id="trn-arrive" type="button">Arrival chime</button>
+      <button id="trn-tunnel-cue" type="button">Tunnel entry</button>
+      <button id="trn-express" type="button">Preset: Rim Express</button>
+      <button id="trn-beacon" type="button">Station beacon</button>
+    </fieldset>
+    <fieldset>
+      <legend>M5-A Survival (?flags=survival, #1679)</legend>
+      <label><input id="srv-active" type="checkbox" /> Active survival acoustics</label>
+      <label><input id="srv-pressurized" type="checkbox" /> Pressurized visor sealed</label>
+      <label>Shelter enclosure: <output id="srv-shelter-out">0.00</output>
+        <input id="srv-shelter" type="range" min="0" max="1" step="0.05" value="0" />
+      </label>
+      <label>Thermal warmth: <output id="srv-warmth-out">0.75</output>
+        <input id="srv-warmth" type="range" min="0" max="1" step="0.05" value="0.75" />
+      </label>
+      <label>Exertion (breath / BPM): <output id="srv-exertion-out">0.00</output>
+        <input id="srv-exertion" type="range" min="0" max="1" step="0.05" value="0" />
+      </label>
+      <label>Oxygen reserve: <output id="srv-oxygen-out">1.00</output>
+        <input id="srv-oxygen" type="range" min="0" max="1" step="0.05" value="1" />
+      </label>
+      <button id="srv-visor" type="button">Visor seal</button>
+      <button id="srv-pressurize" type="button">Pressurize</button>
+      <button id="srv-depressurize" type="button">Depressurize</button>
+      <button id="srv-warmth-cue" type="button">Shelter warmth</button>
+      <button id="srv-recover" type="button">Breath steady</button>
+      <button id="srv-hypo" type="button">Hypothermia chime</button>
+      <button id="srv-cold-vac" type="button">Preset: Freezing vacuum</button>
+      <button id="srv-warm-shelter" type="button">Preset: Warm sanctuary</button>
+    </fieldset>
+    <fieldset>
+      <legend>M6 System-Space (?flags=system-space, #1441)</legend>
+      <label><input id="sys-active" type="checkbox" /> Active system-space controller</label>
+      <label>Phase:
+        <select id="sys-phase">
+          <option value="on-ring">on-ring</option>
+          <option value="launching">launching</option>
+          <option value="orbital">orbital</option>
+          <option value="returning">returning</option>
+        </select>
+      </label>
+      <label><input id="sys-pressurized" type="checkbox" checked /> Pressurized cabin</label>
+      <label>Cabin level: <output id="sys-cabin-out">0.72</output>
+        <input id="sys-cabin" type="range" min="0" max="1" step="0.02" value="0.72" />
+      </label>
+      <label>Rim-launch drive: <output id="sys-launch-out">0.00</output>
+        <input id="sys-launch" type="range" min="0" max="1" step="0.05" value="0" />
+      </label>
+      <label>Launch speed factor: <output id="sys-speed-out">0.00</output>
+        <input id="sys-speed" type="range" min="0" max="1" step="0.05" value="0" />
+      </label>
+      <label>Return plasma roar: <output id="sys-plasma-out">0.00</output>
+        <input id="sys-plasma" type="range" min="0" max="1" step="0.05" value="0" />
+      </label>
+      <button id="sys-rim-launch" type="button">Rim launch</button>
+      <button id="sys-plasma-entry" type="button">Plasma entry</button>
+      <button id="sys-gate-jump" type="button">Builders' Gate jump</button>
+      <button id="sys-dock-seal" type="button">Dock seal</button>
+      <button id="sys-vacuum" type="button">Preset: Exterior vacuum</button>
+    </fieldset>
+    <fieldset>
+      <legend>M2 Personal Craft (?flags=craft, #1099)</legend>
+      <label>Craft tier:
+        <select id="crf-tier">
+          <option value="none">none</option>
+          <option value="suit">suit</option>
+          <option value="flycycle">flycycle</option>
+          <option value="ship">ship</option>
+        </select>
+      </label>
+      <label><input id="crf-boost" type="checkbox" /> Boost thrust active</label>
+      <label><input id="crf-water" type="checkbox" /> Skimming over water</label>
+      <label>Airspeed: <output id="crf-speed-out">0</output> m/s
+        <input id="crf-speed" type="range" min="0" max="900" step="5" value="0" />
+      </label>
+      <label>Altitude AGL: <output id="crf-alt-out">8.0</output> m
+        <input id="crf-alt" type="range" min="0" max="250" step="1" value="8" />
+      </label>
+      <label>Boost capacitor: <output id="crf-energy-out">1.00</output>
+        <input id="crf-energy" type="range" min="0" max="1" step="0.05" value="1" />
+      </label>
+      <label>Bank roll: <output id="crf-roll-out">0.00</output> rad
+        <input id="crf-roll" type="range" min="-0.5" max="0.5" step="0.05" value="0" />
+      </label>
+      <label>Craft gain: <output id="crf-gain-out">0.85</output>
+        <input id="crf-gain" type="range" min="0" max="1" step="0.05" value="0.85" />
+      </label>
+      <button id="crf-flycycle-skim" type="button">Preset: Flycycle water skim</button>
+      <button id="crf-ship-boost" type="button">Preset: Ship chord boost</button>
+    </fieldset>
+    <fieldset>
+      <legend>M2 Modal Wind Chimes (?flags=physical-artifacts, #194)</legend>
+      <label><input id="chm-active" type="checkbox" /> Active wind-chime worklet</label>
+      <label>Scale:
+        <select id="chm-scale">
+          <option value="pentatonic">pentatonic</option>
+          <option value="dorian">dorian</option>
+          <option value="lydian" selected>lydian</option>
+          <option value="harmonic">harmonic</option>
+        </select>
+      </label>
+      <label>Material:
+        <select id="chm-material">
+          <option value="brass">brass</option>
+          <option value="glass" selected>glass</option>
+          <option value="stone">stone</option>
+          <option value="reed">reed</option>
+        </select>
+      </label>
+      <label>Wind exposure: <output id="chm-wind-out">0.45</output>
+        <input id="chm-wind" type="range" min="0" max="1" step="0.05" value="0.45" />
+      </label>
+      <label>Thermal gust: <output id="chm-gust-out">0.20</output>
+        <input id="chm-gust" type="range" min="0" max="1" step="0.05" value="0.2" />
+      </label>
+      <label>Chime pan: <output id="chm-pan-out">0.00</output>
+        <input id="chm-pan" type="range" min="-1" max="1" step="0.05" value="0" />
+      </label>
+      <label>Chime gain: <output id="chm-gain-out">0.80</output>
+        <input id="chm-gain" type="range" min="0" max="1" step="0.05" value="0.8" />
+      </label>
+      <button id="chm-gust-burst" type="button">Preset: Canyon glass gust</button>
+    </fieldset>
+    <fieldset>
+      <legend>M4 Resonance Echo-Stones (?flags=echo-stones, #193)</legend>
+      <label>Timbre:
+        <select id="ech-timbre">
+          <option value="crystal" selected>crystal</option>
+          <option value="brass">brass</option>
+          <option value="basalt">basalt</option>
+          <option value="reed">reed</option>
+        </select>
+      </label>
+      <label>Cadence:
+        <select id="ech-cadence">
+          <option value="beacon" selected>beacon</option>
+          <option value="welcome">welcome</option>
+          <option value="warning">warning</option>
+          <option value="wonder">wonder</option>
+          <option value="farewell">farewell</option>
+          <option value="mystery">mystery</option>
+        </select>
+      </label>
+      <label>Patina (age warmth): <output id="ech-patina-out">0.25</output>
+        <input id="ech-patina" type="range" min="0" max="1" step="0.05" value="0.25" />
+      </label>
+      <label>Distance: <output id="ech-dist-out">12</output> m
+        <input id="ech-dist" type="range" min="0" max="64" step="1" value="12" />
+      </label>
+      <label>Echo pan: <output id="ech-pan-out">0.00</output>
+        <input id="ech-pan" type="range" min="-1" max="1" step="0.05" value="0" />
+      </label>
+      <button id="ech-play" type="button">Play spatial cadence</button>
+      <button id="ech-preview" type="button">Preview centered</button>
+      <button id="ech-duck" type="button">Update proximity hum</button>
+      <button id="ech-stop" type="button">Fade stop</button>
     </fieldset>
     <pre id="stats">Not started.</pre>
     <script type="module" src="./main.ts"></script>

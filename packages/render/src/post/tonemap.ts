@@ -633,12 +633,18 @@ export class PostToneMapStage {
       this.#bindGroups.set(opts.sceneView, cached);
     }
 
-    this.#attachment.view = opts.outputView;
-    const pass = encoder.beginRenderPass(this.#passDesc);
-    pass.setPipeline(this.#pipelineFor(opts.outputFormat));
-    pass.setBindGroup(0, cached.group);
-    pass.draw(3);
-    pass.end();
+    const pipe = this.#pipelineFor(opts.outputFormat);
+    let pass: GPURenderPassEncoder | null = null;
+    try {
+      this.#attachment.view = opts.outputView;
+      pass = encoder.beginRenderPass(this.#passDesc);
+      pass.setPipeline(pipe);
+      pass.setBindGroup(0, cached.group);
+      pass.draw(3);
+    } finally {
+      pass?.end();
+      this.#attachment.view = undefined as unknown as GPUTextureView;
+    }
   }
 
   destroy(): void {

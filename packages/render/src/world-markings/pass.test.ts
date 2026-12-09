@@ -5,8 +5,9 @@ import {
   TILE_BASE_M,
   type ViewState,
 } from '@arcward/core';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { ShadowResources } from '../shadows/resources.ts';
 import decalBodyWgsl from './decal.wgsl?raw';
 import {
   createWorldMarkingsPass,
@@ -55,10 +56,13 @@ function fakeView(overrides: Partial<ViewState> = {}): ViewState {
   } as ViewState;
 }
 
-function makeFakeDevice(opts: { failOnBuffer?: number; failOnTexture?: number } = {}) {
+function makeFakeDevice(
+  opts: { failOnBuffer?: number; failOnTexture?: number; failOnTextureLabel?: string } = {},
+) {
   let buffersCreated = 0;
   let texturesCreated = 0;
   const destroyed: string[] = [];
+  const boundGroups: number[] = [];
   let writeBufferCalls = 0;
   let beginPassCalls = 0;
   let drawCalls = 0;
@@ -94,8 +98,11 @@ function makeFakeDevice(opts: { failOnBuffer?: number; failOnTexture?: number } 
     },
     createTexture: (desc: GPUTextureDescriptor) => {
       texturesCreated++;
-      if (opts.failOnTexture === texturesCreated) {
-        throw new Error(`OOM texture ${texturesCreated}`);
+      if (
+        opts.failOnTexture === texturesCreated ||
+        (opts.failOnTextureLabel && desc.label === opts.failOnTextureLabel)
+      ) {
+        throw new Error(`OOM texture ${desc.label ?? texturesCreated}`);
       }
       const label = desc.label ?? `tex-${texturesCreated}`;
       return {
@@ -111,7 +118,9 @@ function makeFakeDevice(opts: { failOnBuffer?: number; failOnTexture?: number } 
       beginPassCalls++;
       return {
         setPipeline: () => {},
-        setBindGroup: () => {},
+        setBindGroup: (index: number) => {
+          boundGroups.push(index);
+        },
         draw: () => {
           drawCalls++;
         },
@@ -124,6 +133,7 @@ function makeFakeDevice(opts: { failOnBuffer?: number; failOnTexture?: number } 
     device,
     encoder,
     destroyed,
+    boundGroups,
     stats: () => ({ writeBufferCalls, beginPassCalls, drawCalls, bindGroupCalls }),
   };
 }
@@ -138,6 +148,16 @@ describe('WorldMarkingsPass CPU & lifecycle invariants (#172)', () => {
     expect(WORLD_MARKINGS_SHADER_WGSL).toContain('lightSampleAtVec4x4');
     expect(WORLD_MARKINGS_SHADER_WGSL).toContain('octDecode');
     expect(WORLD_MARKINGS_SHADER_WGSL).toContain('unprojectReversedZ');
+    expect(WORLD_MARKINGS_SHADER_WGSL).toContain('linearDepthFromReversedZ(');
+    expect(WORLD_MARKINGS_SHADER_WGSL).toContain('shadowAt(');
+    expect(WORLD_MARKINGS_SHADER_WGSL).toContain('ambientAt(');
+    // TAA dynamic-resolution guard (#1216): must unproject via depthTex internal dims, not viewport.
+    expect(decalBodyWgsl).not.toContain('frame.viewport.zw');
+    expect(decalBodyWgsl).toContain('textureDimensions(depthTex, 0)');
+    // Camera-invariant weathering guard (#1216): seedShift must never hash camera-relative centerRadius.xyz.
+    const seedShiftExpr = /let seedShift[\s\S]*?;/.exec(decalBodyWgsl)?.[0] ?? '';
+    expect(seedShiftExpr).toContain('d.normalWeather.x');
+    expect(seedShiftExpr).not.toMatch(/d\.centerRadius\.[xyz]/);
     // Must never pass array<...> by value in decal.wgsl (Metal 3 compiler guard).
     expect(decalBodyWgsl).not.toMatch(/fn\s+\w+\([^)]*array</);
     expect(decalBodyWgsl).not.toContain('lightSampleAtVec4(');
@@ -232,12 +252,13 @@ describe('WorldMarkingsPass CPU & lifecycle invariants (#172)', () => {
       timeS: 10,
     };
 
-    // Empty list -> 0 draws, 0 writeBuffer, 0 beginRenderPass.
+    // Empty list -> 0 draws, 0 writeBuffer during encode, 0 beginRenderPass.
+    const writesAfterInit = fake.stats().writeBufferCalls;
     pass.encode(ctx);
     expect(pass.lastVisibleCount).toBe(0);
     expect(pass.lastDrawCalls).toBe(0);
     expect(fake.stats().beginPassCalls).toBe(0);
-    expect(fake.stats().writeBufferCalls).toBe(0);
+    expect(fake.stats().writeBufferCalls).toBe(writesAfterInit);
 
     // Out-of-range marking -> still 0 draws, 0 beginRenderPass.
     pass.setMarkings([
@@ -291,6 +312,8 @@ describe('WorldMarkingsPass CPU & lifecycle invariants (#172)', () => {
     expect(pass.lastVisibleCount).toBe(16);
     expect(pass.lastDrawCalls).toBe(1);
     expect(pass.lastBindGroupRebuilds).toBe(1);
+    // Must bind @group(0) pass, @group(1) ShadowResources, and @group(2) AmbientResources (#1216).
+    expect(fake.boundGroups.slice(0, 3)).toEqual([0, 1, 2]);
 
     // Steady state reuses cached bind group.
     pass.encode(baseCtx);
@@ -320,16 +343,22 @@ describe('WorldMarkingsPass CPU & lifecycle invariants (#172)', () => {
     pass.destroy();
   });
 
-  it('rolls back partial GPU allocations on init() OOM without leaking resources', async () => {
-    // Fail on the second texture (fallbackNrTex) after both buffers and atlasTex were created.
-    const fake = makeFakeDevice({ failOnTexture: 2 });
+  it('rolls back partial GPU allocations and releases Shadow/Ambient resources on init() OOM (#1216)', async () => {
+    // Fail on fallbackNrTex after buffers, atlasTex, ShadowResources, and AmbientResources were acquired.
+    const fake = makeFakeDevice({ failOnTextureLabel: 'world-markings-fallback-nr' });
     const pass = createWorldMarkingsPass();
-    await expect(pass.init(fake.device, fakeRing())).rejects.toThrow('OOM texture 2');
-    expect(fake.destroyed).toEqual([
-      'world-markings-decals',
-      'world-markings-params',
-      'world-markings-atlas',
-    ]);
+    await expect(pass.init(fake.device, fakeRing())).rejects.toThrow(
+      'OOM texture world-markings-fallback-nr',
+    );
+    expect(fake.destroyed).toEqual(
+      expect.arrayContaining([
+        'world-markings-decals',
+        'world-markings-params',
+        'world-markings-atlas',
+        'shadow uniforms',
+        'ambient sample params',
+      ]),
+    );
   });
 
   it('is a strict no-op after destroy() and replays markings cleanly after re-init()', async () => {
@@ -364,6 +393,190 @@ describe('WorldMarkingsPass CPU & lifecycle invariants (#172)', () => {
     pass.encode(ctx);
     expect(pass.lastVisibleCount).toBe(16);
     expect(pass.lastDrawCalls).toBe(1);
+    pass.destroy();
+  });
+
+  it('flushes ShadowResources, skips stale normalRoughness when prepassRan is false, clears colorAttachment.view on beginRenderPass throw, and guards WGSL texture dims (#1493)', async () => {
+    expect(WORLD_MARKINGS_SHADER_WGSL).toContain('if (dims.x <= 0 || dims.y <= 0)');
+    expect(WORLD_MARKINGS_SHADER_WGSL).toContain('if (nrDims.x > 0 && nrDims.y > 0)');
+
+    const fake = makeFakeDevice();
+    const pass = createWorldMarkingsPass();
+    const ring = fakeRing();
+    await pass.init(fake.device, ring);
+    pass.setMarkings(buildMarkingsGallery());
+
+    const flushSpy = vi.spyOn(ShadowResources.prototype, 'flush');
+    try {
+      const staleNr = { id: 'stale-nr' } as unknown as GPUTextureView;
+      const depthView = { id: 'depth-view' } as unknown as GPUTextureView;
+      const frameUniforms = { id: 'fu' } as unknown as GPUBuffer;
+      let lastDesc: GPURenderPassDescriptor | null = null;
+      let shouldThrowOnBegin = false;
+
+      const makeCtx = (prepassRan: boolean): HifiFrameContext => ({
+        device: fake.device,
+        encoder: {
+          beginRenderPass: (desc: GPURenderPassDescriptor) => {
+            lastDesc = desc;
+            if (shouldThrowOnBegin) throw new Error('simulated beginRenderPass failure');
+            return fake.encoder.beginRenderPass(desc);
+          },
+        } as unknown as GPUCommandEncoder,
+        colorView: { id: 'scene-color' } as unknown as GPUTextureView,
+        depthView,
+        frameUniforms,
+        width: 1280,
+        height: 720,
+        view: fakeView(),
+        origin: { absS: 0, u: 0, h: 0 },
+        ring,
+        quality: 'high',
+        timeS: 10,
+        prepassRan,
+        targets: {
+          views: { normalRoughness: staleNr },
+          textures: {},
+          internalWidth: 1280,
+          internalHeight: 720,
+          outputWidth: 1280,
+          outputHeight: 720,
+          requestDepthCopy: () => {},
+        },
+      });
+
+      pass.encode(makeCtx(false));
+      expect(flushSpy).toHaveBeenCalledTimes(1);
+      expect(pass.lastBindGroupRebuilds).toBe(1);
+
+      // Switching prepassRan from false -> true swaps from fallbackNrView to real staleNr -> rebuilds bind group.
+      pass.encode(makeCtx(true));
+      expect(flushSpy).toHaveBeenCalledTimes(2);
+      expect(pass.lastBindGroupRebuilds).toBe(2);
+
+      // Throwing inside beginRenderPass must still clear #colorAttachment.view in finally.
+      shouldThrowOnBegin = true;
+      expect(() => pass.encode(makeCtx(true))).toThrow('simulated beginRenderPass failure');
+      const colorAtt = [
+        ...((lastDesc as GPURenderPassDescriptor | null)?.colorAttachments ?? []),
+      ][0];
+      expect(colorAtt?.view).toBeUndefined();
+    } finally {
+      flushSpy.mockRestore();
+      pass.destroy();
+    }
+  });
+
+  it('guards WGSL smoothstep & conditional shadowAt, rejects non-finite pack bounds/malformed items, and clears view when pass.end() throws (#1833)', async () => {
+    // 1. WGSL guards smoothstep low < high and avoids eager select() around 4-tap PCF shadowAt().
+    expect(WORLD_MARKINGS_SHADER_WGSL).toContain('let fadeStart = max(passParams.info.z, 0.0);');
+    expect(WORLD_MARKINGS_SHADER_WGSL).toContain(
+      'let drawDist = max(passParams.info.w, fadeStart + 1.0);',
+    );
+    expect(WORLD_MARKINGS_SHADER_WGSL).toContain('smoothstep(fadeStart, drawDist, camDist)');
+    expect(decalBodyWgsl).not.toContain('select(1.0, shadowAt(');
+    expect(decalBodyWgsl).toContain('if (ndotl > 0.0 && sunVis > 0.001)');
+    expect(decalBodyWgsl).toContain('lightInvExtent');
+    expect(decalBodyWgsl).toContain('if (dot(d.emissiveShelter.rgb, d.emissiveShelter.rgb) > 0.0)');
+
+    // 2. Non-finite maxDistM/maxVisible returns 0; malformed items lacking pos/normal/tangent are skipped cleanly.
+    const out = new Float32Array(4 * DECAL_INSTANCE_FLOATS);
+    const selIdx = new Int32Array(4);
+    const selDistSq = new Float64Array(4);
+    const validItem: WorldMarkingRenderItem = {
+      id: 'ok',
+      pos: { ts0: 0, s: 5, u: 0, h: 2 },
+      normal: [-1, 0, 0],
+      tangent: [0, 1, 0],
+      radiusM: 0.5,
+      stampId: 'arrow',
+      pigment: 'ochre',
+      weathering: 0,
+    };
+    const cam = { ts0: 0, s: 0, u: 0, h: 2 };
+    expect(
+      packVisibleMarkingsInto(
+        [validItem],
+        cam,
+        1_000_000,
+        out,
+        selIdx,
+        selDistSq,
+        Number.POSITIVE_INFINITY,
+        4,
+      ),
+    ).toBe(0);
+    expect(
+      packVisibleMarkingsInto(
+        [validItem],
+        cam,
+        1_000_000,
+        out,
+        selIdx,
+        selDistSq,
+        100,
+        Number.POSITIVE_INFINITY,
+      ),
+    ).toBe(0);
+    expect(
+      packVisibleMarkingsInto(
+        [
+          { id: 'bad-no-pos' } as unknown as WorldMarkingRenderItem,
+          {
+            id: 'bad-no-normal',
+            pos: { ts0: 0, s: 4, u: 0, h: 2 },
+          } as unknown as WorldMarkingRenderItem,
+          validItem,
+        ],
+        cam,
+        1_000_000,
+        out,
+        selIdx,
+        selDistSq,
+      ),
+    ).toBe(1);
+
+    // 3. Throwing pass.end() still clears #colorAttachment.view.
+    const fake = makeFakeDevice();
+    const pass = createWorldMarkingsPass();
+    const ring = fakeRing();
+    await pass.init(fake.device, ring);
+    pass.setMarkings([validItem]);
+
+    let capturedDesc: GPURenderPassDescriptor | null = null;
+    expect(() =>
+      pass.encode({
+        device: fake.device,
+        encoder: {
+          beginRenderPass: (desc: GPURenderPassDescriptor) => {
+            capturedDesc = desc;
+            return {
+              setPipeline: () => {},
+              setBindGroup: () => {},
+              draw: () => {},
+              end: () => {
+                throw new Error('end failed');
+              },
+            };
+          },
+        } as unknown as GPUCommandEncoder,
+        colorView: { id: 'c' } as unknown as GPUTextureView,
+        depthView: { id: 'd' } as unknown as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        width: 1280,
+        height: 720,
+        view: fakeView(),
+        origin: { absS: 0, u: 0, h: 0 },
+        ring,
+        quality: 'high',
+        timeS: 10,
+      }),
+    ).toThrow('end failed');
+    const att = [...((capturedDesc as GPURenderPassDescriptor | null)?.colorAttachments ?? [])][0];
+    expect(att?.view).toBeUndefined();
+    const dsAtt = (capturedDesc as GPURenderPassDescriptor | null)?.depthStencilAttachment;
+    expect(dsAtt?.depthReadOnly).toBe(true);
+    expect(dsAtt?.view).toBeUndefined();
     pass.destroy();
   });
 });

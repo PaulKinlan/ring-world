@@ -19,6 +19,7 @@ import {
   safeNonNeg,
   writeLocalSunDir,
 } from '../sanitize.ts';
+import { evalArtificialLightWasmInto, evalArtificialStateWasm } from '../wasm/runtime.ts';
 
 /** Number of discrete emitter / power-rail segments around the ring (fits exact in f32 mantissa). */
 export const ARTIFICIAL_SEGMENTS = 24;
@@ -51,8 +52,9 @@ function mix32(x: number): number {
 
 /** Deterministic 32-bit hash derived once from a 64-bit RingSpec seed. */
 export function seedHash32(seed: Seed): number {
-  const lo = Number(seed & 0xffff_ffffn) >>> 0;
-  const hi = Number((seed >> 32n) & 0xffff_ffffn) >>> 0;
+  const s = typeof seed === 'bigint' ? seed : 0n;
+  const lo = Number(s & 0xffff_ffffn) >>> 0;
+  const hi = Number((s >> 32n) & 0xffff_ffffn) >>> 0;
   return mix32(lo ^ mix32(hi ^ 0x9e3779b9));
 }
 
@@ -96,6 +98,10 @@ export function artificialSegmentMasksInto(
   }
 
   const s32 = seedHash32(seed);
+  if (evalArtificialStateWasm(s32, 0, cond, repairedMask, out, null)) {
+    return out;
+  }
+
   const damage = 1 - cond; // (0.05..1.0)
   let deadMask = 0;
   let dimMask = 0;
@@ -178,6 +184,10 @@ export function artificialFlickerInto(
   }
 
   const s32 = seedHash32(seed);
+  if (evalArtificialStateWasm(s32, timeS, cond, repairedMask, null, out)) {
+    return out;
+  }
+
   const damage = 1 - cond;
   const safeTimeS = Number.isFinite(timeS) ? timeS : 0;
 
@@ -322,8 +332,8 @@ export function artificialDuskDurationS(art: ArtificialLight): number {
   return (spanRad / TWO_PI) * dayS;
 }
 
-/** Evaluates Scheme C artificial light into `out` without allocating. */
-export function artificialLightInto(
+/** Pure TypeScript fallback evaluator for Scheme C artificial lighting (#1599). */
+export function artificialLightIntoTs(
   spec: RingSpec,
   art: ArtificialLight,
   sNorm: number,
@@ -395,6 +405,33 @@ export function artificialLightInto(
   return out;
 }
 
+/** Evaluates Scheme C artificial light into `out` without allocating. */
+export function artificialLightInto(
+  spec: RingSpec,
+  art: ArtificialLight,
+  sNorm: number,
+  u: number,
+  timeS: number,
+  out: LightSample,
+  repairedMask = 0,
+): LightSample {
+  if (
+    evalArtificialLightWasmInto(
+      seedHash32(spec.seed),
+      spec,
+      sNorm,
+      u,
+      timeS,
+      repairedMask,
+      out.sunDirLocal,
+      out,
+    )
+  ) {
+    return out;
+  }
+  return artificialLightIntoTs(spec, art, sNorm, u, timeS, out, repairedMask);
+}
+
 /**
  * Packs Scheme C artificial light parameters into the 16-float (`LIGHT_BLOCK_FLOATS`) block
  * of `FrameUniforms.light`. All time phases and 24-bit masks are exact in IEEE-754 float32.
@@ -406,19 +443,24 @@ export function artificialPackUniforms(
   out: Float32Array,
   repairedMask = 0,
 ): void {
-  if (out.length < LIGHT_BLOCK_FLOATS) {
-    throw new RangeError(`out must have length >= ${LIGHT_BLOCK_FLOATS}, got ${out.length}`);
+  if (!out || out.length < LIGHT_BLOCK_FLOATS) {
+    throw new RangeError(
+      `out must have length >= ${LIGHT_BLOCK_FLOATS}, got ${out ? out.length : 0}`,
+    );
   }
-  const alpha = safeAlphaRad(spec.star.angularRadiusRad);
+  const alpha = safeAlphaRad(spec?.star?.angularRadiusRad ?? 0);
   const dayPhase = safeDayFrac(timeS, art.dayLengthS, art.phase);
   const cond = Number.isFinite(art.condition) ? clamp(art.condition, 0, 1) : 0;
-  artificialSegmentMasksInto(spec.seed, cond, _scratchMasks, repairedMask);
-  artificialFlickerInto(spec.seed, timeS, cond, _scratchFlicker, repairedMask);
+  const s32 = seedHash32(spec.seed);
+  if (!evalArtificialStateWasm(s32, timeS, cond, repairedMask, _scratchMasks, _scratchFlicker)) {
+    artificialSegmentMasksInto(spec.seed, cond, _scratchMasks, repairedMask);
+    artificialFlickerInto(spec.seed, timeS, cond, _scratchFlicker, repairedMask);
+  }
   const deadMask = _scratchMasks.deadMask;
   const dimMask = _scratchMasks.dimMask;
   const globalFlicker = _scratchFlicker.globalFlicker;
   const dimGain = _scratchFlicker.dimGain;
-  const seedFrac = seedHash32(spec.seed) / 4294967296;
+  const seedFrac = s32 / 4294967296;
 
   // light[0]: common header
   out[0] = LIGHT_KIND_ARTIFICIAL;

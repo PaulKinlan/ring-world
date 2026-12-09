@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { createCascadeFrame } from '../shadows/cascades.ts';
-import { tileCascadeOverlapMask } from './shadow-caster.ts';
+import {
+  MAX_TREE_SHADOW_CASCADES,
+  SHADOW_CASCADE_MAX_INSTANCES,
+  SHADOW_CASCADE_MAX_RANK,
+  SHADOW_MIN_BOUND_TEXELS,
+  TREE_SHADOW_CULL_SHADER_WGSL,
+  TREE_SHADOW_DRAW_SHADER_WGSL,
+  tileCascadeOverlapMask,
+  treeShadowReachM,
+} from './shadow-caster.ts';
 
 describe('TreeShadowCaster tileCascadeOverlapMask (#1067)', () => {
   function makeCascades() {
@@ -52,5 +61,44 @@ describe('TreeShadowCaster tileCascadeOverlapMask (#1067)', () => {
     cascades.sun[2] = 1;
     cascades.count = 0;
     expect(tileCascadeOverlapMask(30, 0, 0, 20, cascades)).toBe(0);
+  });
+
+  it('bounds tree shadow upstream reach and per-cascade budgets for grazing dawn sun (#1198)', () => {
+    // At night / non-finite sun elevation, reach is 0.
+    expect(treeShadowReachM(0)).toBe(0);
+    expect(treeShadowReachM(-0.2)).toBe(0);
+    expect(treeShadowReachM(Number.NaN)).toBe(0);
+    // High sun stays compact (64 m); low dawn sun expands up to 240 m (not 1000 m mountain reach).
+    expect(treeShadowReachM(1.0)).toBe(64);
+    expect(treeShadowReachM(Math.SQRT1_2)).toBe(64);
+    expect(treeShadowReachM(0.2)).toBeCloseTo(180, 6);
+    expect(treeShadowReachM(0.05)).toBe(240);
+
+    // Cascade 3 tree shadows are disabled; Cascades 0..2 tighten rank & instance caps monotonically.
+    expect(MAX_TREE_SHADOW_CASCADES).toBe(3);
+    expect(SHADOW_CASCADE_MAX_RANK[0]).toBe(1.0);
+    expect(SHADOW_CASCADE_MAX_RANK[1]).toBeLessThan(SHADOW_CASCADE_MAX_RANK[0]);
+    expect(SHADOW_CASCADE_MAX_RANK[2]).toBeLessThan(SHADOW_CASCADE_MAX_RANK[1]);
+    expect(SHADOW_CASCADE_MAX_RANK[3]).toBe(0);
+    expect(SHADOW_CASCADE_MAX_INSTANCES[3]).toBe(0);
+  });
+
+  it('uses workgroup histogramming, sub-texel filtering, and precomputed vertex transforms (#1067)', () => {
+    expect(SHADOW_MIN_BOUND_TEXELS[0]).toBe(0);
+    expect(SHADOW_MIN_BOUND_TEXELS[1]).toBeGreaterThan(0);
+    expect(SHADOW_MIN_BOUND_TEXELS[2]).toBeGreaterThan(0);
+    expect(SHADOW_MIN_BOUND_TEXELS[3]).toBe(0);
+
+    // Shadow cull shader uses LOD 1 whenever available and workgroup-local histogramming.
+    expect(TREE_SHADOW_CULL_SHADER_WGSL).toContain('let useLod1 = vInfo.lods.w > 0u;');
+    expect(TREE_SHADOW_CULL_SHADER_WGSL).toContain('var<workgroup> wgCounts');
+
+    // Shadow depth vertex shader consumes precomputed cos/sin(yaw) and primary wind sway (no per-vertex trig).
+    const vsBody = TREE_SHADOW_DRAW_SHADER_WGSL.slice(
+      TREE_SHADOW_DRAW_SHADER_WGSL.indexOf('fn vsShadow'),
+    );
+    expect(vsBody).toContain('inst.yawAndSway');
+    expect(vsBody).not.toContain('cos(');
+    expect(vsBody).not.toContain('sin(');
   });
 });

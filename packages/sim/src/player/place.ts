@@ -21,6 +21,7 @@ export const DEFAULT_MAX_SEARCH_RADIUS_M = 512;
 export const FALLBACK_FLIGHT_CLEARANCE_M = 10;
 
 const SLOPE_SAMPLE_M = 0.5;
+const MAX_FINITE_SEARCH_RADIUS_M = 1e9;
 const SEARCH_RADII_M = [1, 2, 4, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512] as const;
 
 export interface SafePlacementOptions {
@@ -54,21 +55,32 @@ export interface PlacementResult {
 }
 
 function shiftPos(base: RingPos, dS: number, dU: number, circumferenceM?: number): RingPos {
-  const s = base.s + dS;
-  const u = base.u + dU;
+  const baseTs0 = Number.isFinite(base.ts0) ? base.ts0 : 0;
+  const baseS = Number.isFinite(base.s) ? base.s : 0;
+  const baseU = Number.isFinite(base.u) ? base.u : 0;
+  const baseH = Number.isFinite(base.h) ? base.h : 0;
+  const rawS = baseS + (Number.isFinite(dS) ? dS : 0);
+  const rawU = baseU + (Number.isFinite(dU) ? dU : 0);
+  const s = Number.isFinite(rawS) ? rawS : baseS;
+  const u = Number.isFinite(rawU) ? rawU : baseU;
   if (circumferenceM !== undefined) {
-    return normalisePos({ ts0: base.ts0, s, u, h: base.h }, circumferenceM);
+    const wrapped = normalisePos({ ts0: baseTs0, s, u, h: baseH }, circumferenceM);
+    if (isFiniteRingPos(wrapped)) return wrapped;
+    return { ts0: 0, s: 0, u, h: baseH };
   }
   const carry = Math.floor(s / TILE_BASE_M);
   let rem = s - carry * TILE_BASE_M;
-  let ts0 = base.ts0 + carry;
+  let ts0 = baseTs0 + carry;
+  if (!Number.isFinite(ts0) || !Number.isFinite(rem)) {
+    return { ts0: 0, s: 0, u, h: baseH };
+  }
   if (rem >= TILE_BASE_M) {
     rem = 0;
     ts0 += 1;
   } else if (rem < 0) {
     rem = 0;
   }
-  return { ts0, s: rem, u, h: base.h };
+  return { ts0, s: rem, u, h: baseH };
 }
 
 function effectiveWaterLevel(
@@ -76,12 +88,29 @@ function effectiveWaterLevel(
   water: Water | null | undefined,
   pos: RingPos,
 ): number {
-  if (!water) return waterLevelM;
-  const sample = water.waterAt(pos.ts0, pos.s, pos.u);
-  if (isSurfaceWater(sample.kind) && sample.depthM > 0 && Number.isFinite(sample.surfaceM)) {
-    return Math.max(waterLevelM, sample.surfaceM);
+  if (!water || typeof water.waterAt !== 'function') return waterLevelM;
+  try {
+    const sample = water.waterAt(pos.ts0, pos.s, pos.u);
+    if (
+      sample &&
+      isSurfaceWater(sample.kind) &&
+      sample.depthM > 0 &&
+      Number.isFinite(sample.surfaceM)
+    ) {
+      return Math.max(waterLevelM, sample.surfaceM);
+    }
+  } catch {
+    // Fall back to base sea level if water query throws.
   }
   return waterLevelM;
+}
+
+function safeHeightAt(ground: Ground, ts0: number, s: number, u: number): number {
+  try {
+    return ground.heightAt(ts0, s, u);
+  } catch {
+    return Number.NaN;
+  }
 }
 
 function heightAtOffset(
@@ -92,7 +121,7 @@ function heightAtOffset(
   circumferenceM?: number,
 ): number {
   const p = shiftPos(pos, dS, dU, circumferenceM);
-  return ground.heightAt(p.ts0, p.s, p.u);
+  return safeHeightAt(ground, p.ts0, p.s, p.u);
 }
 
 interface CandidateEval {
@@ -112,7 +141,7 @@ function evaluateGroundCandidate(
   heightM: number,
   circumferenceM?: number,
 ): CandidateEval {
-  const h = ground.heightAt(cand.ts0, cand.s, cand.u);
+  const h = safeHeightAt(ground, cand.ts0, cand.s, cand.u);
   const dhds =
     (heightAtOffset(ground, cand, SLOPE_SAMPLE_M, 0, circumferenceM) -
       heightAtOffset(ground, cand, -SLOPE_SAMPLE_M, 0, circumferenceM)) /
@@ -130,8 +159,18 @@ function evaluateGroundCandidate(
   // Verify the capsule can settle cleanly from above without hitting an unwalkable overhang/cliff.
   const from: RingPos = { ts0: cand.ts0, s: cand.s, u: cand.u, h: h + heightM };
   const to: RingPos = { ts0: cand.ts0, s: cand.s, u: cand.u, h: h - 0.1 };
-  const hit = ground.sweepCapsule(from, to, radiusM, heightM);
-  if (hit.hitNormal) {
+  let hit: ReturnType<Ground['sweepCapsule']> | null = null;
+  try {
+    hit = ground.sweepCapsule(from, to, radiusM, heightM);
+  } catch {
+    return {
+      safe: false,
+      pos: { ts0: cand.ts0, s: cand.s, u: cand.u, h },
+      grad,
+      heightM: h,
+    };
+  }
+  if (hit?.hitNormal) {
     const nLen = Math.hypot(hit.hitNormal[0], hit.hitNormal[1], hit.hitNormal[2]);
     const nh = Number.isFinite(nLen) && nLen > 1e-9 ? hit.hitNormal[2] / nLen : 0;
     if (
@@ -172,68 +211,96 @@ export function resolvePlacement(
   target: RingPos,
   opts: SafePlacementOptions = {},
 ): PlacementResult {
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
   const circumferenceM =
-    opts.circumferenceM !== undefined &&
-    Number.isFinite(opts.circumferenceM) &&
-    opts.circumferenceM > 0
-      ? opts.circumferenceM
+    safeOpts.circumferenceM !== undefined &&
+    Number.isFinite(safeOpts.circumferenceM) &&
+    safeOpts.circumferenceM > 0
+      ? safeOpts.circumferenceM
       : undefined;
   const waterLevelM =
-    opts.waterLevelM !== undefined && Number.isFinite(opts.waterLevelM)
-      ? opts.waterLevelM
+    safeOpts.waterLevelM !== undefined && Number.isFinite(safeOpts.waterLevelM)
+      ? safeOpts.waterLevelM
       : DEFAULT_WATER_LEVEL_M;
   const maxSlopeRad =
-    opts.maxSlopeRad !== undefined &&
-    Number.isFinite(opts.maxSlopeRad) &&
-    opts.maxSlopeRad > 0 &&
-    opts.maxSlopeRad < Math.PI / 2
-      ? opts.maxSlopeRad
+    safeOpts.maxSlopeRad !== undefined &&
+    Number.isFinite(safeOpts.maxSlopeRad) &&
+    safeOpts.maxSlopeRad > 0 &&
+    safeOpts.maxSlopeRad < Math.PI / 2
+      ? safeOpts.maxSlopeRad
       : MAX_WALKABLE_SLOPE_RAD;
+  const searchCapM =
+    circumferenceM !== undefined
+      ? Math.min(
+          MAX_FINITE_SEARCH_RADIUS_M,
+          Math.max(DEFAULT_MAX_SEARCH_RADIUS_M, circumferenceM * 0.5),
+        )
+      : MAX_FINITE_SEARCH_RADIUS_M;
   const maxSearchRadiusM =
-    opts.maxSearchRadiusM !== undefined && Number.isFinite(opts.maxSearchRadiusM)
-      ? Math.max(0, opts.maxSearchRadiusM)
+    safeOpts.maxSearchRadiusM !== undefined && Number.isFinite(safeOpts.maxSearchRadiusM)
+      ? Math.min(searchCapM, Math.max(0, safeOpts.maxSearchRadiusM))
       : DEFAULT_MAX_SEARCH_RADIUS_M;
   const radiusM =
-    opts.capsuleRadiusM !== undefined &&
-    Number.isFinite(opts.capsuleRadiusM) &&
-    opts.capsuleRadiusM > 0
-      ? opts.capsuleRadiusM
+    safeOpts.capsuleRadiusM !== undefined &&
+    Number.isFinite(safeOpts.capsuleRadiusM) &&
+    safeOpts.capsuleRadiusM > 0
+      ? safeOpts.capsuleRadiusM
       : CAPSULE_RADIUS_M;
   const heightM =
-    opts.capsuleHeightM !== undefined &&
-    Number.isFinite(opts.capsuleHeightM) &&
-    opts.capsuleHeightM > 0
-      ? opts.capsuleHeightM
+    safeOpts.capsuleHeightM !== undefined &&
+    Number.isFinite(safeOpts.capsuleHeightM) &&
+    safeOpts.capsuleHeightM > 0
+      ? safeOpts.capsuleHeightM
       : CAPSULE_HEIGHT_M;
   const maxU =
-    opts.widthM !== undefined && Number.isFinite(opts.widthM) && opts.widthM > 0
-      ? Math.max(0, opts.widthM * 0.5 - radiusM)
+    safeOpts.widthM !== undefined && Number.isFinite(safeOpts.widthM) && safeOpts.widthM > 0
+      ? Math.max(0, safeOpts.widthM * 0.5 - radiusM)
       : Infinity;
 
+  const rawTarget = target && typeof target === 'object' ? target : { ts0: 0, s: 0, u: 0, h: 0 };
   const safeTarget: RingPos = {
-    ts0: Number.isFinite(target.ts0) ? target.ts0 : 0,
-    s: Number.isFinite(target.s) ? target.s : 0,
-    u: Number.isFinite(target.u) ? target.u : 0,
-    h: Number.isFinite(target.h) ? target.h : 0,
+    ts0: Number.isFinite(rawTarget.ts0) ? rawTarget.ts0 : 0,
+    s: Number.isFinite(rawTarget.s) ? rawTarget.s : 0,
+    u: Number.isFinite(rawTarget.u) ? rawTarget.u : 0,
+    h: Number.isFinite(rawTarget.h) ? rawTarget.h : 0,
   };
   const base = shiftPos(safeTarget, 0, 0, circumferenceM);
   if (Math.abs(base.u) > maxU) base.u = maxU === 0 ? 0 : Math.sign(base.u) * maxU;
-  const baseWaterM = effectiveWaterLevel(waterLevelM, opts.water, base);
+  const baseWaterM = effectiveWaterLevel(waterLevelM, safeOpts.water, base);
+  if (
+    !ground ||
+    typeof ground.heightAt !== 'function' ||
+    typeof ground.sweepCapsule !== 'function'
+  ) {
+    const clearH =
+      safeOpts.altM !== undefined && Number.isFinite(safeOpts.altM) && safeOpts.altM > baseWaterM
+        ? safeOpts.altM
+        : baseWaterM + FALLBACK_FLIGHT_CLEARANCE_M;
+    return {
+      pos: { ts0: base.ts0, s: base.s, u: base.u, h: clearH },
+      mode: 'fly',
+      exact: false,
+    };
+  }
 
   // 1. If `alt=` was provided and the air there is clear (above ground, above water, no collision),
   // keep the exact height and arrive in flight (21, PR 8).
-  if (opts.altM !== undefined && Number.isFinite(opts.altM)) {
-    const groundH = ground.heightAt(base.ts0, base.s, base.u);
-    if (opts.altM > groundH && opts.altM > baseWaterM) {
-      const probeFrom: RingPos = { ts0: base.ts0, s: base.s, u: base.u, h: opts.altM + 0.1 };
-      const probeTo: RingPos = { ts0: base.ts0, s: base.s, u: base.u, h: opts.altM };
-      const probe = ground.sweepCapsule(probeFrom, probeTo, radiusM, heightM);
-      if (!probe.hitNormal) {
-        return {
-          pos: { ts0: base.ts0, s: base.s, u: base.u, h: opts.altM },
-          mode: 'fly',
-          exact: true,
-        };
+  if (safeOpts.altM !== undefined && Number.isFinite(safeOpts.altM)) {
+    const groundH = safeHeightAt(ground, base.ts0, base.s, base.u);
+    if (safeOpts.altM > groundH && safeOpts.altM > baseWaterM) {
+      const probeFrom: RingPos = { ts0: base.ts0, s: base.s, u: base.u, h: safeOpts.altM + 0.1 };
+      const probeTo: RingPos = { ts0: base.ts0, s: base.s, u: base.u, h: safeOpts.altM };
+      try {
+        const probe = ground.sweepCapsule(probeFrom, probeTo, radiusM, heightM);
+        if (!probe?.hitNormal) {
+          return {
+            pos: { ts0: base.ts0, s: base.s, u: base.u, h: safeOpts.altM },
+            mode: 'fly',
+            exact: true,
+          };
+        }
+      } catch {
+        // Fall through to ground search if sweepCapsule throws.
       }
     }
   }
@@ -256,7 +323,7 @@ export function resolvePlacement(
     return {
       pos: atTarget.pos,
       mode: 'walk',
-      exact: opts.altM === undefined,
+      exact: safeOpts.altM === undefined,
     };
   }
 
@@ -287,7 +354,7 @@ export function resolvePlacement(
       const theta = (ai / angles) * Math.PI * 2;
       const cand = shiftPos(base, Math.cos(theta) * r, Math.sin(theta) * r, circumferenceM);
       if (Math.abs(cand.u) > maxU) continue;
-      const candWaterM = effectiveWaterLevel(waterLevelM, opts.water, cand);
+      const candWaterM = effectiveWaterLevel(waterLevelM, safeOpts.water, cand);
       const ev = evaluateGroundCandidate(
         ground,
         cand,
@@ -313,14 +380,29 @@ export function resolvePlacement(
   const baseFloor = Number.isFinite(atTarget.heightM)
     ? Math.max(atTarget.heightM, baseWaterM)
     : baseWaterM;
-  let clearH = baseFloor + FALLBACK_FLIGHT_CLEARANCE_M;
+  const rawClear = baseFloor + FALLBACK_FLIGHT_CLEARANCE_M;
+  let clearH = Number.isFinite(rawClear) ? rawClear : baseFloor;
   for (let attempt = 0; attempt < 8; attempt++) {
-    const probeFrom: RingPos = { ts0: base.ts0, s: base.s, u: base.u, h: clearH + 0.1 };
+    const probeFromH = clearH + 0.1;
+    if (!Number.isFinite(probeFromH)) break;
+    const probeFrom: RingPos = { ts0: base.ts0, s: base.s, u: base.u, h: probeFromH };
     const probeTo: RingPos = { ts0: base.ts0, s: base.s, u: base.u, h: clearH };
-    const probe = ground.sweepCapsule(probeFrom, probeTo, radiusM, heightM);
-    if (!probe.hitNormal) break;
+    let probe: ReturnType<Ground['sweepCapsule']> | null = null;
+    try {
+      probe = ground.sweepCapsule(probeFrom, probeTo, radiusM, heightM);
+    } catch {
+      break;
+    }
+    if (!probe?.hitNormal) break;
     const stepH = clearH + FALLBACK_FLIGHT_CLEARANCE_M * (1 << attempt);
-    clearH = Number.isFinite(probe.pos.h) ? Math.max(stepH, probe.pos.h + heightM) : stepH;
+    const hitAbove = probe.pos && Number.isFinite(probe.pos.h) ? probe.pos.h + heightM : Number.NaN;
+    const candidateH = Number.isFinite(hitAbove)
+      ? Number.isFinite(stepH)
+        ? Math.max(stepH, hitAbove)
+        : hitAbove
+      : stepH;
+    if (!Number.isFinite(candidateH)) break;
+    clearH = candidateH;
   }
   return {
     pos: {

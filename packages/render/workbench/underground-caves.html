@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:," />
+    <title>Arcward · underground-caves workbench</title>
+    <style>
+      #stats[hidden],
+      #hud[hidden] {
+        display: none;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #000;
+        overflow: hidden;
+        color: #eef3fb;
+        font: 12px/1.35 ui-monospace, Menlo, monospace;
+      }
+      canvas {
+        display: block;
+        width: 100vw;
+        height: 100vh;
+      }
+      #stats {
+        position: fixed;
+        top: 10px;
+        left: 10px;
+        margin: 0;
+        padding: 9px 12px;
+        background: rgb(8 12 18 / 0.78);
+        border: 1px solid rgb(160 190 230 / 0.22);
+        border-radius: 8px;
+        pointer-events: none;
+        white-space: pre;
+      }
+      #hud {
+        position: fixed;
+        top: 10px;
+        right: 10px;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        max-width: 700px;
+        justify-content: flex-end;
+        align-items: center;
+      }
+      #hud button,
+      #hud select,
+      #hud label {
+        padding: 6px 9px;
+        border: 1px solid rgb(255 255 255 / 0.25);
+        border-radius: 6px;
+        background: rgb(10 14 22 / 0.82);
+        color: #eef3fb;
+        font: inherit;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+      #hud button:hover,
+      #hud select:hover {
+        background: rgb(32 45 64 / 0.9);
+      }
+      #hud input[type='range'] {
+        width: 78px;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas></canvas>
+    <pre id="stats">starting…</pre>
+    <div id="hud">
+      <select id="sel-preset" title="Cavern biome preset">
+        <option value="surface-skip">Surface Skip (0 Draws)</option>
+        <option value="shallow-mouth">Shallow Mouth</option>
+        <option value="fungal-grotto" selected>Fungal Grotto</option>
+        <option value="mineral-geode">Mineral Geode</option>
+        <option value="ember-foundry">Ember Foundry</option>
+        <option value="vacuum-cavern">Vacuum Cavern</option>
+        <option value="live-context">Live Context</option>
+      </select>
+      <label title="Depth below surface (m)">
+        Depth <input id="rng-depth" type="range" min="0" max="120" step="2" value="28" />
+      </label>
+      <label title="Enclosure factor">
+        Enc <input id="rng-enc" type="range" min="0" max="1" step="0.05" value="0.9" />
+      </label>
+      <label title="Atmosphere density">
+        Atmos <input id="rng-atmos" type="range" min="0" max="1.2" step="0.05" value="1" />
+      </label>
+      <select id="sel-light" title="Ring light kind">
+        <option value="squares" selected>Light: Squares</option>
+        <option value="orbital">Light: Orbital</option>
+        <option value="artificial">Light: Artificial</option>
+      </select>
+      <label title="Time fraction">
+        Time <input id="rng-time" type="range" min="0" max="1" step="0.02" value="0.4" />
+      </label>
+      <select id="sel-quality" title="Render quality">
+        <option value="low" selected>Quality: low</option>
+        <option value="high">Quality: high</option>
+      </select>
+      <button id="btn-reduced" type="button">Reduced motion: OFF</button>
+    </div>
+    <script type="module">
+      import { mountUndergroundCavesWorkbench } from '../src/underground-caves/workbench.ts';
+
+      const canvas = document.querySelector('canvas');
+      const statsEl = document.getElementById('stats');
+      const hudEl = document.getElementById('hud');
+      const params = new URLSearchParams(location.search);
+      const showHud = params.get('hud') !== '0';
+      statsEl.hidden = !showHud;
+      hudEl.hidden = !showHud;
+
+      let pageClosed = false;
+      let handle = null;
+      const cleanup = () => {
+        pageClosed = true;
+        handle?.destroy();
+        handle = null;
+      };
+      window.addEventListener('pagehide', cleanup, { once: true });
+      window.addEventListener('pageshow', (e) => {
+        if (e.persisted) location.reload();
+      });
+
+      try {
+        handle = await mountUndergroundCavesWorkbench({
+          canvas,
+          statsEl,
+          querySearch: location.search,
+          controls: {
+            presetSelect: document.getElementById('sel-preset'),
+            depthInput: document.getElementById('rng-depth'),
+            enclosureInput: document.getElementById('rng-enc'),
+            atmosInput: document.getElementById('rng-atmos'),
+            lightSelect: document.getElementById('sel-light'),
+            timeFracInput: document.getElementById('rng-time'),
+            qualitySelect: document.getElementById('sel-quality'),
+            reducedMotionBtn: document.getElementById('btn-reduced'),
+          },
+        });
+        if (pageClosed) cleanup();
+      } catch (err) {
+        statsEl.textContent = err instanceof Error ? err.message : String(err);
+      }
+    </script>
+  </body>
+</html>

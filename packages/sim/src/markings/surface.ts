@@ -15,6 +15,7 @@ import { digRaycastView } from '../digging/raycast.ts';
 import { viewDirection } from '../survey/arch.ts';
 import { MAX_MARKING_REACH_M, type MarkingSurfaceSample, type Vec3 } from './types.ts';
 
+const MAX_SAFE_RING_COORD = 1e15;
 const GRAD_EPS_M = 0.15;
 const SHELTER_PROBES_M = [2, 4, 8, 12, 18, 24] as const;
 const sampleScratch: VolumeSample = { densityM: 0, material: 0 };
@@ -131,10 +132,22 @@ export function sampleMarkingSurface(
   });
 
   if (
+    !ctx?.spec ||
+    !view?.pos ||
+    !Number.isFinite(ctx.spec.circumferenceM) ||
+    ctx.spec.circumferenceM <= 0 ||
+    !Number.isFinite(ctx.spec.widthM) ||
+    ctx.spec.widthM <= 0 ||
+    !Number.isFinite(ctx.spec.radiusM) ||
+    ctx.spec.radiusM <= 0 ||
     !Number.isFinite(view.pos.ts0) ||
+    Math.abs(view.pos.ts0) > MAX_SAFE_RING_COORD ||
     !Number.isFinite(view.pos.s) ||
+    Math.abs(view.pos.s) > MAX_SAFE_RING_COORD ||
     !Number.isFinite(view.pos.u) ||
+    Math.abs(view.pos.u) > MAX_SAFE_RING_COORD ||
     !Number.isFinite(view.pos.h) ||
+    Math.abs(view.pos.h) > MAX_SAFE_RING_COORD ||
     !Number.isFinite(view.yaw) ||
     !Number.isFinite(view.pitch) ||
     !Number.isFinite(maxReachM) ||
@@ -147,8 +160,26 @@ export function sampleMarkingSurface(
   const rayHit = digRaycastView(ctx, store, view, reachM);
   if (!rayHit.hit) return miss(false);
   if (rayHit.material === ctx.materialIds.water) return miss(true);
+  if (
+    !Number.isFinite(rayHit.distM) ||
+    rayHit.distM < 0 ||
+    !Number.isFinite(rayHit.pos.ts0) ||
+    !Number.isFinite(rayHit.pos.s) ||
+    !Number.isFinite(rayHit.pos.u) ||
+    !Number.isFinite(rayHit.pos.h)
+  ) {
+    return miss(false);
+  }
 
   const hitPos = normalisePos(rayHit.pos, ctx.spec.circumferenceM);
+  if (
+    !Number.isFinite(hitPos.ts0) ||
+    !Number.isFinite(hitPos.s) ||
+    !Number.isFinite(hitPos.u) ||
+    !Number.isFinite(hitPos.h)
+  ) {
+    return miss(false);
+  }
   const rayDir = viewDirection(view.yaw, view.pitch);
   const backFallback = normalizeVec3(-rayDir[0], -rayDir[1], -rayDir[2], [0, 0, 1]);
 

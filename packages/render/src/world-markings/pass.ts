@@ -12,8 +12,11 @@ import {
   type RingPos,
   type RingSpec,
 } from '@arcward/core';
+import { AMBIENT_BIND_GROUP, AmbientResources, ambientSampleWgsl } from '../ambient/resources.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import { ShadowResources } from '../shadows/resources.ts';
+import { shadowAtWgsl } from '../shadows/shadow-at.ts';
 import { SKY_LIGHT_WGSL } from '../sky/light-compat.ts';
 import { composeWgsl, DEPTH_RECONSTRUCT_WGSL, OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
 import { buildStampAtlasTexture } from './atlas.ts';
@@ -41,6 +44,8 @@ export const WORLD_MARKINGS_SHADER_WGSL = composeWgsl(
   DEPTH_RECONSTRUCT_WGSL,
   OCTAHEDRAL_WGSL,
   SKY_LIGHT_WGSL,
+  shadowAtWgsl(1),
+  ambientSampleWgsl(AMBIENT_BIND_GROUP),
   decalBodyWgsl,
 );
 
@@ -74,7 +79,15 @@ export function packVisibleMarkingsInto(
   maxDistM = MARKING_DRAW_DISTANCE_M,
   maxVisible = MAX_VISIBLE_DECALS,
 ): number {
-  if (items.length === 0 || maxVisible <= 0 || !(maxDistM > 0)) return 0;
+  if (
+    items.length === 0 ||
+    !Number.isFinite(maxVisible) ||
+    maxVisible <= 0 ||
+    !Number.isFinite(maxDistM) ||
+    !(maxDistM > 0)
+  ) {
+    return 0;
+  }
   if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
   if (
     !Number.isFinite(camPos.ts0) ||
@@ -91,7 +104,7 @@ export function packVisibleMarkingsInto(
 
   for (let i = 0; i < items.length; i++) {
     const item = items[i];
-    if (!item) continue;
+    if (!item?.pos || !item.normal || !item.tangent) continue;
     const pos = item.pos;
     if (
       !Number.isFinite(pos.ts0) ||
@@ -241,6 +254,8 @@ export class WorldMarkingsPass implements RenderPass {
   #atlasSampler: GPUSampler | null = null;
   #fallbackNrTex: GPUTexture | null = null;
   #fallbackNrView: GPUTextureView | null = null;
+  #shadows: ShadowResources | null = null;
+  #ambient: AmbientResources | null = null;
 
   #bindGroup: GPUBindGroup | null = null;
   #boundFrameUniforms: GPUBuffer | null = null;
@@ -266,9 +281,14 @@ export class WorldMarkingsPass implements RenderPass {
     loadOp: 'load',
     storeOp: 'store',
   };
+  readonly #depthAttachment: GPURenderPassDepthStencilAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    depthReadOnly: true,
+  };
   readonly #passDesc: GPURenderPassDescriptor = {
     label: 'world-markings',
     colorAttachments: [this.#colorAttachment],
+    depthStencilAttachment: this.#depthAttachment,
   };
 
   /** Diagnostics exposed for tests and benchmarks. */
@@ -296,8 +316,12 @@ export class WorldMarkingsPass implements RenderPass {
     let paramsBuffer: GPUBuffer | null = null;
     let atlasTex: GPUTexture | null = null;
     let fallbackNrTex: GPUTexture | null = null;
+    let shadows: ShadowResources | null = null;
+    let ambient: AmbientResources | null = null;
 
     try {
+      shadows = ShadowResources.acquire(device);
+      ambient = AmbientResources.acquire(device);
       const module = device.createShaderModule({
         label: 'world-markings',
         code: WORLD_MARKINGS_SHADER_WGSL,
@@ -344,7 +368,9 @@ export class WorldMarkingsPass implements RenderPass {
         ],
       });
 
-      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+      const pipelineLayout = device.createPipelineLayout({
+        bindGroupLayouts: [layout, shadows.layout, ambient.layout],
+      });
       const desc: GPURenderPipelineDescriptor = {
         label: 'world-markings',
         layout: pipelineLayout,
@@ -375,6 +401,11 @@ export class WorldMarkingsPass implements RenderPass {
           frontFace: 'ccw',
           cullMode: 'front',
         },
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: false,
+          depthCompare: 'less-equal',
+        },
       };
 
       const pipeline =
@@ -383,6 +414,12 @@ export class WorldMarkingsPass implements RenderPass {
           : device.createRenderPipeline(desc);
 
       if (this.#initToken !== token || this.#destroyed) {
+        try {
+          shadows.release();
+        } catch {}
+        try {
+          ambient.release();
+        } catch {}
         return;
       }
 
@@ -436,10 +473,24 @@ export class WorldMarkingsPass implements RenderPass {
       });
 
       if (this.#initToken !== token || this.#destroyed) {
-        decalBuffer.destroy();
-        paramsBuffer.destroy();
-        atlasTex.destroy();
-        fallbackNrTex.destroy();
+        try {
+          decalBuffer.destroy();
+        } catch {}
+        try {
+          paramsBuffer.destroy();
+        } catch {}
+        try {
+          atlasTex.destroy();
+        } catch {}
+        try {
+          fallbackNrTex.destroy();
+        } catch {}
+        try {
+          shadows.release();
+        } catch {}
+        try {
+          ambient.release();
+        } catch {}
         return;
       }
 
@@ -453,6 +504,8 @@ export class WorldMarkingsPass implements RenderPass {
       this.#atlasSampler = atlasSampler;
       this.#fallbackNrTex = fallbackNrTex;
       this.#fallbackNrView = fallbackNrView;
+      this.#shadows = shadows;
+      this.#ambient = ambient;
       this.#bindGroup = null;
       this.#boundFrameUniforms = null;
       this.#boundDepthView = null;
@@ -470,6 +523,12 @@ export class WorldMarkingsPass implements RenderPass {
       } catch {}
       try {
         fallbackNrTex?.destroy();
+      } catch {}
+      try {
+        shadows?.release();
+      } catch {}
+      try {
+        ambient?.release();
       } catch {}
       throw err;
     }
@@ -493,6 +552,8 @@ export class WorldMarkingsPass implements RenderPass {
       !this.#atlasView ||
       !this.#atlasSampler ||
       !this.#fallbackNrView ||
+      !this.#shadows ||
+      !this.#ambient ||
       !this.#ring ||
       this.#items.length === 0
     ) {
@@ -527,7 +588,8 @@ export class WorldMarkingsPass implements RenderPass {
     if (visible === 0) return;
 
     const hifiCtx = ctx as HifiFrameContext;
-    const nrView = hifiCtx.targets?.views.normalRoughness ?? null;
+    const nrView =
+      hifiCtx.prepassRan !== false ? (hifiCtx.targets?.views.normalRoughness ?? null) : null;
     const activeNrView = nrView ?? this.#fallbackNrView;
     const hasNr = nrView !== null ? 1 : 0;
 
@@ -579,15 +641,24 @@ export class WorldMarkingsPass implements RenderPass {
       this.#lastHasNr = hasNr;
     }
 
-    this.#colorAttachment.view = ctx.colorView;
-    const pass = ctx.encoder.beginRenderPass(this.#passDesc);
+    this.#shadows.flush();
+    let pass: GPURenderPassEncoder | null = null;
     try {
+      this.#colorAttachment.view = ctx.colorView;
+      this.#depthAttachment.view = ctx.depthView;
+      pass = ctx.encoder.beginRenderPass(this.#passDesc);
       pass.setPipeline(this.#pipeline);
       pass.setBindGroup(0, this.#bindGroup);
+      pass.setBindGroup(1, this.#shadows.bindGroup);
+      pass.setBindGroup(2, this.#ambient.bindGroup);
       pass.draw(CUBE_VERTEX_COUNT, visible, 0, 0);
     } finally {
-      pass.end();
-      this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      try {
+        pass?.end();
+      } finally {
+        this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+        this.#depthAttachment.view = undefined as unknown as GPUTextureView;
+      }
     }
 
     this.lastVisibleCount = visible;
@@ -609,6 +680,12 @@ export class WorldMarkingsPass implements RenderPass {
     try {
       this.#fallbackNrTex?.destroy();
     } catch {}
+    try {
+      this.#shadows?.release();
+    } catch {}
+    try {
+      this.#ambient?.release();
+    } catch {}
     this.#decalBuffer = null;
     this.#paramsBuffer = null;
     this.#atlasTex = null;
@@ -616,6 +693,8 @@ export class WorldMarkingsPass implements RenderPass {
     this.#atlasSampler = null;
     this.#fallbackNrTex = null;
     this.#fallbackNrView = null;
+    this.#shadows = null;
+    this.#ambient = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
     this.#boundDepthView = null;
@@ -625,6 +704,7 @@ export class WorldMarkingsPass implements RenderPass {
     this.#device = null;
     this.#lastHasNr = -1;
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    this.#depthAttachment.view = undefined as unknown as GPUTextureView;
   }
 }
 

@@ -96,6 +96,14 @@ export function evalDepthColor(
   return evalDepthHeatmap(t);
 }
 
+function safeDestroy(resource: { destroy(): void } | null | undefined): void {
+  try {
+    resource?.destroy();
+  } catch {
+    // Ignore device-lost / double-destroy errors during teardown.
+  }
+}
+
 export class ShaderDebugPass implements RenderPass {
   readonly name: string;
   readonly order: number;
@@ -128,13 +136,14 @@ export class ShaderDebugPass implements RenderPass {
   };
 
   constructor(opts: ShaderDebugOptions = {}) {
-    this.#mode = isShaderDebugMode(opts.mode) ? opts.mode : 'split';
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    this.#mode = isShaderDebugMode(safeOpts.mode) ? safeOpts.mode : 'split';
     this.name =
-      opts.name ?? (this.#mode === 'split' ? 'shader-debug' : `shader-debug-${this.#mode}`);
+      safeOpts.name ?? (this.#mode === 'split' ? 'shader-debug' : `shader-debug-${this.#mode}`);
     this.order = SHADER_DEBUG_ORDER + MODE_INDEX[this.#mode];
-    const rawSplit = opts.splitX ?? 0.5;
+    const rawSplit = safeOpts.splitX ?? 0.5;
     this.#splitX = Number.isFinite(rawSplit) ? Math.max(0, Math.min(1, rawSplit)) : 0.5;
-    const rawRange = opts.maxLogRange ?? 5;
+    const rawRange = safeOpts.maxLogRange ?? 5;
     this.#maxLogRange = Number.isFinite(rawRange) ? Math.max(1, rawRange) : 5;
   }
 
@@ -162,7 +171,7 @@ export class ShaderDebugPass implements RenderPass {
   }
 
   #releaseGpuResources(): void {
-    this.#paramsBuffer?.destroy();
+    const paramsBuffer = this.#paramsBuffer;
     this.#paramsBuffer = null;
     this.#pipeline = null;
     this.#layout = null;
@@ -171,6 +180,7 @@ export class ShaderDebugPass implements RenderPass {
     this.#boundDepthView = null;
     this.#color.view = undefined as unknown as GPUTextureView;
     this.#device = null;
+    safeDestroy(paramsBuffer);
   }
 
   async init(device: GPUDevice, _ring: RingSpec): Promise<void> {
@@ -189,7 +199,7 @@ export class ShaderDebugPass implements RenderPass {
     });
     const module = device.createShaderModule({ label: 'shader-debug', code: SHADER_DEBUG_WGSL });
     // No depthStencil attachment so we can sample ctx.depthView as texture_depth_2d safely.
-    const pipeline = await device.createRenderPipelineAsync({
+    const pipelineDesc: GPURenderPipelineDescriptor = {
       label: 'shader-debug',
       layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
       vertex: { module, entryPoint: 'vs' },
@@ -199,7 +209,11 @@ export class ShaderDebugPass implements RenderPass {
         targets: [{ format: SCENE_COLOR_FORMAT }],
       },
       primitive: { topology: 'triangle-list' },
-    });
+    };
+    const pipeline =
+      typeof device.createRenderPipelineAsync === 'function'
+        ? await device.createRenderPipelineAsync(pipelineDesc)
+        : device.createRenderPipeline(pipelineDesc);
     if (this.#destroyed || token !== this.#initToken) return;
 
     let paramsBuffer: GPUBuffer;
@@ -256,12 +270,20 @@ export class ShaderDebugPass implements RenderPass {
       this.#boundDepthView = ctx.depthView;
     }
 
-    this.#color.view = ctx.colorView;
-    const pass = ctx.encoder.beginRenderPass(this.#passDesc);
-    pass.setPipeline(pipeline);
-    pass.setBindGroup(0, this.#bindGroup);
-    pass.draw(3);
-    pass.end();
+    let pass: GPURenderPassEncoder | null = null;
+    try {
+      this.#color.view = ctx.colorView;
+      pass = ctx.encoder.beginRenderPass(this.#passDesc);
+      pass.setPipeline(pipeline);
+      pass.setBindGroup(0, this.#bindGroup);
+      pass.draw(3);
+    } finally {
+      try {
+        pass?.end();
+      } finally {
+        this.#color.view = undefined as unknown as GPUTextureView;
+      }
+    }
     if (this.#probe.hasPending) {
       this.#probe.encode(device, ctx.encoder, ctx.frameUniforms, ctx.depthView);
     }

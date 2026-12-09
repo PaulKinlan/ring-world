@@ -37,6 +37,8 @@ import {
   type UiEchoStoneItem,
 } from '@arcward/ui';
 import type { App } from '../app.ts';
+import { subscribeAudioA11yPreferences } from '../audio/a11y-bridge.ts';
+import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import {
   createEchoStoneStore,
   type EchoStoneStore,
@@ -76,17 +78,20 @@ export interface AttachEchoStonesOptions extends EchoStoneStoreOptions {
   readonly mono?: boolean;
 }
 
-function isEditableTarget(target: EventTarget | null): boolean {
-  const el = target as HTMLElement | null;
-  if (!el) return false;
-  if (el.isContentEditable) return true;
-  const tag = el.tagName;
-  if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
-  if (tag === 'INPUT') {
-    const type = (el as HTMLInputElement).type;
-    return type !== 'range' && type !== 'button' && type !== 'checkbox' && type !== 'radio';
-  }
-  return false;
+function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
+  return (
+    !!pos &&
+    Number.isFinite(pos.ts0) &&
+    Number.isFinite(pos.s) &&
+    Number.isFinite(pos.u) &&
+    Number.isFinite(pos.h)
+  );
+}
+
+function monotonicNowMs(): number {
+  return typeof globalThis.performance?.now === 'function'
+    ? globalThis.performance.now()
+    : Date.now();
 }
 
 /**
@@ -96,16 +101,18 @@ function isEditableTarget(target: EventTarget | null): boolean {
 export function shouldIgnoreEchoStoneHotkey(e: KeyboardEvent, doc: Document): boolean {
   if (e.defaultPrevented || e.repeat) return true;
   if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return true;
-  if (isEditableTarget(e.target) || isEditableTarget(doc.activeElement)) return true;
-  if (doc.querySelector('dialog[open]') !== null) return true;
+  if (isEditableKeyTarget(e.target) || isEditableKeyTarget(doc.activeElement)) return true;
+  if (hasOpenModalDialog(doc)) return true;
   if (
-    doc.documentElement.classList.contains('aw-clean') ||
-    doc.querySelector('.aw-ui.aw-clean') !== null
+    doc.documentElement?.classList?.contains('aw-clean') ||
+    (typeof doc.querySelector === 'function' && doc.querySelector('.aw-ui.aw-clean') !== null)
   ) {
     return true;
   }
   return false;
 }
+
+const ECHO_STONE_BASE_VOLUME = 0.85;
 
 const REJECT_MESSAGES: Readonly<Record<EchoStoneRejectReason, string>> = {
   disabled: 'Echo-Stones are not enabled on this ring.',
@@ -130,6 +137,14 @@ function computeSpatialPan(
   mono: boolean,
 ): number {
   if (mono) return 0;
+  if (
+    !Number.isFinite(spec.circumferenceM) ||
+    spec.circumferenceM <= 0 ||
+    !isFinitePos(listenerPos) ||
+    !isFinitePos(targetPos)
+  ) {
+    return 0;
+  }
   const ds = deltaPosS(listenerPos, targetPos, spec.circumferenceM);
   const du = targetPos.u - listenerPos.u;
   const horiz = Math.hypot(ds, du);
@@ -171,16 +186,35 @@ export function attachEchoStones(
   const store = opts.store ?? createEchoStoneStore(opts);
   const ownsPlayer = opts.player === undefined;
   const player = opts.player ?? createEchoStonePlayer();
-  const mono = Boolean(opts.mono);
+  const forcedMono = Boolean(opts.mono);
 
   let stopped = false;
+  const a11ySub = subscribeAudioA11yPreferences(
+    (prefs) => {
+      if (stopped) return;
+      mono = forcedMono || prefs.monoAudio;
+      player.setVolume(ECHO_STONE_BASE_VOLUME * prefs.effectsGain);
+      player.updateSpatial({ mono });
+    },
+    { doc: doc ?? null },
+  );
+  const initialA11y = a11ySub.get();
+  let mono = forcedMono || initialA11y.monoAudio;
+  if (initialA11y.effectsGain !== 1) {
+    player.setVolume(ECHO_STONE_BASE_VOLUME * initialA11y.effectsGain);
+  }
+  if (mono) {
+    player.updateSpatial({ mono: true });
+  }
   let loadGen = 0;
   let openComposerNonce = 0;
   let statusNonce = 0;
   let activeSpec: RingSpec | undefined = app.spec;
   let activeRingKey = activeSpec ? ringKey(activeSpec) : '';
   let log: RingEchoStoneLog | null = activeSpec ? new RingEchoStoneLog(activeRingKey) : null;
-  let spawnAnchor: RingPos | null = opts.initialSpawnAnchor ?? null;
+  let spawnAnchor: RingPos | null = isFinitePos(opts.initialSpawnAnchor)
+    ? { ...opts.initialSpawnAnchor }
+    : null;
   let lastViewPos: RingPos | null = null;
   let lastViewYaw = 0;
   let lastSimTimeS = 0;
@@ -194,44 +228,50 @@ export function attachEchoStones(
   let lastAutoPlayedId: string | null = null;
   let playbackTimer: ReturnType<typeof setInterval> | undefined;
 
-  if (doc) {
+  if (doc?.documentElement?.dataset) {
     doc.documentElement.dataset[ECHO_STONES_DATASET_KEY] = '1';
   }
 
   const currentPose = (): { pos: RingPos; yaw: number } | null => {
     const live = app.readLiveView();
-    if (live) return { pos: live.pos, yaw: live.look[0] };
+    if (live && isFinitePos(live.pos)) {
+      return { pos: live.pos, yaw: Number.isFinite(live.look[0]) ? live.look[0] : 0 };
+    }
     const snap = app.readCurrentView?.();
-    if (snap) return { pos: snap.pos, yaw: snap.look[0] };
-    if (lastViewPos) return { pos: lastViewPos, yaw: lastViewYaw };
+    if (snap && isFinitePos(snap.pos)) {
+      return { pos: snap.pos, yaw: Number.isFinite(snap.look[0]) ? snap.look[0] : 0 };
+    }
+    if (isFinitePos(lastViewPos)) {
+      return { pos: lastViewPos, yaw: Number.isFinite(lastViewYaw) ? lastViewYaw : 0 };
+    }
     return null;
   };
 
   const readViewInto = (out: ViewState): boolean => {
     const live = app.readLiveView();
-    if (live) {
+    if (live && isFinitePos(live.pos)) {
       out.ts0 = live.pos.ts0;
       out.s = live.pos.s;
       out.u = live.pos.u;
       out.h = live.pos.h;
-      out.yaw = live.look[0];
-      out.pitch = live.look[1];
+      out.yaw = Number.isFinite(live.look[0]) ? live.look[0] : 0;
+      out.pitch = Number.isFinite(live.look[1]) ? live.look[1] : 0;
       out.fovRad = 1.2;
-      out.tick = live.tick;
+      out.tick = Number.isFinite(live.tick) ? live.tick : lastSimTick;
       out.timeS = lastSimTimeS;
       return true;
     }
     const snap = app.readCurrentView?.();
-    if (snap) {
+    if (snap && isFinitePos(snap.pos)) {
       out.ts0 = snap.pos.ts0;
       out.s = snap.pos.s;
       out.u = snap.pos.u;
       out.h = snap.pos.h;
-      out.yaw = snap.look[0];
-      out.pitch = snap.look[1];
+      out.yaw = Number.isFinite(snap.look[0]) ? snap.look[0] : 0;
+      out.pitch = Number.isFinite(snap.look[1]) ? snap.look[1] : 0;
       out.fovRad = 1.2;
       out.tick = 0;
-      out.timeS = snap.timeS;
+      out.timeS = Number.isFinite(snap.timeS) ? snap.timeS : lastSimTimeS;
       return true;
     }
     return false;
@@ -265,7 +305,7 @@ export function attachEchoStones(
     if (!stone) return null;
     const pose = currentPose();
     const pan = pose ? computeSpatialPan(activeSpec, pose.pos, pose.yaw, stone.pos, mono) : 0;
-    const elapsedS = (performance.now() - playingStartedMs) / 1000;
+    const elapsedS = (monotonicNowMs() - playingStartedMs) / 1000;
     const progress = Math.min(1, Math.max(0, elapsedS / ECHO_PLAYBACK_DURATION_S));
     return {
       stoneId: stone.id,
@@ -319,16 +359,22 @@ export function attachEchoStones(
 
     const nearestHit =
       items[0] && items[0].distanceM <= ECHO_PROXIMITY_HUM_RANGE_M ? items[0] : null;
-    const airDensity = spec.atmosphere?.density ?? 1;
+    const rawDensity = spec.atmosphere?.density;
+    const airDensity =
+      typeof rawDensity === 'number' && Number.isFinite(rawDensity) ? rawDensity : 1;
 
     // Update spatial player with either active playing stone or nearest proximity hum stone.
     const activeStone = playingStoneId ? currentLog.get(playingStoneId) : undefined;
-    if (activeStone) {
+    if (activeStone && Number.isFinite(spec.circumferenceM) && spec.circumferenceM > 0) {
       const ds = deltaPosS(pose.pos, activeStone.pos, spec.circumferenceM);
       const distM = Math.hypot(ds, activeStone.pos.u - pose.pos.u, activeStone.pos.h - pose.pos.h);
       const pan = computeSpatialPan(spec, pose.pos, pose.yaw, activeStone.pos, mono);
-      const elapsedS = (performance.now() - playingStartedMs) / 1000;
-      if (distM > ECHO_AUDIBLE_RANGE_M || elapsedS >= ECHO_PLAYBACK_DURATION_S) {
+      const elapsedS = (monotonicNowMs() - playingStartedMs) / 1000;
+      if (
+        !Number.isFinite(distM) ||
+        distM > ECHO_AUDIBLE_RANGE_M ||
+        elapsedS >= ECHO_PLAYBACK_DURATION_S
+      ) {
         player.stop();
         playingStoneId = null;
         clearPlaybackTimer();
@@ -395,20 +441,23 @@ export function attachEchoStones(
   };
 
   const playStone = (id: string): boolean => {
-    if (stopped || !activeSpec || !log) return false;
+    if (stopped || !activeSpec || !log || typeof id !== 'string' || !id) return false;
+    if (!Number.isFinite(activeSpec.circumferenceM) || activeSpec.circumferenceM <= 0) return false;
     const stone = log.get(id);
     if (!stone) return false;
     const pose = currentPose() ?? { pos: { ts0: 0, s: 0, u: 0, h: 0 }, yaw: 0 };
     const ds = deltaPosS(pose.pos, stone.pos, activeSpec.circumferenceM);
     const distM = Math.hypot(ds, stone.pos.u - pose.pos.u, stone.pos.h - pose.pos.h);
-    if (distM > ECHO_AUDIBLE_RANGE_M) return false;
+    if (!Number.isFinite(distM) || distM > ECHO_AUDIBLE_RANGE_M) return false;
 
     const pan = computeSpatialPan(activeSpec, pose.pos, pose.yaw, stone.pos, mono);
     const patina = computeEchoPatina(stone, lastSimTimeS);
-    const airDensity = activeSpec.atmosphere?.density ?? 1;
+    const rawDensity = activeSpec.atmosphere?.density;
+    const airDensity =
+      typeof rawDensity === 'number' && Number.isFinite(rawDensity) ? rawDensity : 1;
 
     playingStoneId = stone.id;
-    playingStartedMs = performance.now();
+    playingStartedMs = monotonicNowMs();
     player.play({
       timbre: stone.timbre,
       cadence: stone.cadence,
@@ -433,7 +482,7 @@ export function attachEchoStones(
         clearPlaybackTimer();
         return;
       }
-      if ((performance.now() - playingStartedMs) / 1000 >= ECHO_PLAYBACK_DURATION_S) {
+      if ((monotonicNowMs() - playingStartedMs) / 1000 >= ECHO_PLAYBACK_DURATION_S) {
         playingStoneId = null;
         player.stop();
         clearPlaybackTimer();
@@ -477,7 +526,13 @@ export function attachEchoStones(
     lastStatus = null;
     publish();
 
-    const snap = await store.load(activeRingKey, spec.circumferenceM);
+    let snap: ReturnType<RingEchoStoneLog['exportSnapshot']> | null = null;
+    try {
+      snap = await store.load(activeRingKey, spec.circumferenceM);
+    } catch (err) {
+      obs.error(err, { kind: 'echo_stones.load', ringKey: activeRingKey });
+      snap = null;
+    }
     if (stopped || gen !== loadGen || !log) return;
     if (snap) {
       log.importSnapshot(snap, spec.circumferenceM);
@@ -487,12 +542,7 @@ export function attachEchoStones(
 
   const offView = app.sim?.on('view', (m) => {
     if (stopped) return;
-    if (
-      !Number.isFinite(m.pos.ts0) ||
-      !Number.isFinite(m.pos.s) ||
-      !Number.isFinite(m.pos.u) ||
-      !Number.isFinite(m.pos.h)
-    ) {
+    if (!isFinitePos(m.pos)) {
       return;
     }
     lastViewPos = m.pos;
@@ -511,9 +561,14 @@ export function attachEchoStones(
   const offRingChange = app.onRingChange?.((next) => {
     if (stopped) return;
     void store.flush();
-    spawnAnchor = { ...next.spawn };
-    lastViewPos = next.spawn;
-    lastViewYaw = 0;
+    if (isFinitePos(next.spawn)) {
+      spawnAnchor = { ...next.spawn };
+      lastViewPos = { ...next.spawn };
+    } else {
+      spawnAnchor = null;
+      lastViewPos = null;
+    }
+    lastViewYaw = Number.isFinite(next.look?.[0]) ? next.look[0] : 0;
     lastSimTimeS = Number.isFinite(next.timeS) ? next.timeS : 0;
     lastSimTick = Math.floor(lastSimTimeS * TICK_HZ);
     void loadRing(next.spec);
@@ -613,6 +668,7 @@ export function attachEchoStones(
         return;
       }
       case 'remove': {
+        if (typeof detail.id !== 'string' || !detail.id) return;
         const removed = log.applyRemove(detail.id, lastSimTimeS, ECHO_STONE_AUTHOR_LOCAL);
         if (!removed) return;
         if (playingStoneId === detail.id) {
@@ -657,9 +713,9 @@ export function attachEchoStones(
   win?.addEventListener('keydown', onKeyDown);
 
   const initialView = app.readCurrentView?.();
-  if (initialView) {
+  if (initialView && isFinitePos(initialView.pos)) {
     lastViewPos = initialView.pos;
-    lastViewYaw = initialView.look[0];
+    lastViewYaw = Number.isFinite(initialView.look[0]) ? initialView.look[0] : 0;
     if (spawnAnchor === null) spawnAnchor = { ...initialView.pos };
     if (Number.isFinite(initialView.timeS)) {
       lastSimTimeS = initialView.timeS;
@@ -667,11 +723,11 @@ export function attachEchoStones(
     }
   } else {
     const live = app.readLiveView();
-    if (live) {
+    if (live && isFinitePos(live.pos)) {
       lastViewPos = live.pos;
-      lastViewYaw = live.look[0];
+      lastViewYaw = Number.isFinite(live.look[0]) ? live.look[0] : 0;
       if (spawnAnchor === null) spawnAnchor = { ...live.pos };
-      lastSimTick = live.tick;
+      lastSimTick = Number.isFinite(live.tick) ? live.tick : 0;
     }
   }
 
@@ -692,6 +748,7 @@ export function attachEchoStones(
       stopped = true;
       loadGen++;
       clearPlaybackTimer();
+      a11ySub.stop();
       playingStoneId = null;
       offView?.();
       offRingChange?.();
@@ -699,7 +756,9 @@ export function attachEchoStones(
       doc?.removeEventListener(ECHO_STONES_READY_EVENT, onReady);
       win?.removeEventListener('keydown', onKeyDown);
       if (doc) {
-        delete doc.documentElement.dataset[ECHO_STONES_DATASET_KEY];
+        if (doc.documentElement?.dataset) {
+          delete doc.documentElement.dataset[ECHO_STONES_DATASET_KEY];
+        }
         doc.dispatchEvent(
           new CustomEvent<EchoStonesPanelDetail>(ECHO_STONES_EVENT, {
             detail: { active: false },

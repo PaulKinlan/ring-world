@@ -48,7 +48,7 @@ async function until<T>(
     const v = f();
     if (v !== undefined && v !== null && v !== false) return v;
     if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
-    await new Promise((r) => setTimeout(r, 20));
+    await new Promise((r) => setTimeout(r, 5));
   }
 }
 /** The DevTools session of the test page (Playwright provider; vitest types it as empty). */
@@ -98,6 +98,8 @@ function boot(search = ''): Page {
     telemetry: false,
     reload: null,
     random: () => 0.5,
+    genWorkers: 1,
+    quality: 'low',
   });
   const views: View[] = [];
   sk.app.sim?.on('view', (m) => views.push(m));
@@ -161,7 +163,7 @@ function touchEvent(type: string, at: Pt, pointerId: number): Element {
 async function touchDrag(from: Pt, to: Pt, holdMs = 700): Promise<Element> {
   const id = nextPointerId++;
   const hit = touchEvent('pointerdown', from, id);
-  const steps = 8;
+  const steps = 6;
   for (let i = 1; i <= steps; i++) {
     const p = {
       x: from.x + ((to.x - from.x) * i) / steps,
@@ -179,7 +181,7 @@ async function touchDrag(from: Pt, to: Pt, holdMs = 700): Promise<Element> {
         composed: true,
       }),
     );
-    await sleep(16);
+    await sleep(10);
   }
   await sleep(holdMs);
   hit.dispatchEvent(
@@ -295,13 +297,13 @@ describe('mobile first slice on an emulated phone (844x390, touch, dpr 3)', () =
 
     // Left thumb: drag up from low on the left walks forward.
     const before = await nextView(p);
-    expect(await touchDrag({ x: 140, y: 300 }, { x: 140, y: 230 })).toBe(p.canvas);
+    expect(await touchDrag({ x: 140, y: 300 }, { x: 140, y: 230 }, 400)).toBe(p.canvas);
     const walked = await nextView(p);
     expect(moved(walked, before)).toBeGreaterThan(0.5);
 
     // Right thumb: a sideways drag in the right half turns the view.
     const preLook = await nextView(p);
-    expect(await touchDrag({ x: 560, y: 180 }, { x: 680, y: 180 }, 200)).toBe(p.canvas);
+    expect(await touchDrag({ x: 560, y: 180 }, { x: 680, y: 180 }, 150)).toBe(p.canvas);
     const looked = await nextView(p);
     expect(turned(looked, preLook)).toBeGreaterThan(0.05);
 
@@ -323,7 +325,7 @@ describe('mobile first slice on an emulated phone (844x390, touch, dpr 3)', () =
     await tapOn(close);
     await until(() => !sheet.open, 5_000, 'the Menu sheet to close');
     const after = await nextView(p);
-    expect(await touchDrag({ x: 140, y: 300 }, { x: 140, y: 230 })).toBe(p.canvas);
+    expect(await touchDrag({ x: 140, y: 300 }, { x: 140, y: 230 }, 400)).toBe(p.canvas);
     const walkedAgain = await nextView(p);
     expect(moved(walkedAgain, after)).toBeGreaterThan(0.5);
 
@@ -396,11 +398,11 @@ async function laptopPage(search: string) {
     20_000,
     'the overlay',
   );
-  await sleep(300);
+  const frame = await Promise.race([p.sk.app.firstFrame, sleep(20_000).then(() => -1)]);
+  await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
   const layout = overlayLayout();
   const phone = document.querySelector('#arcward-ui .aw-phone') !== null;
   const startStep = document.querySelector('.aw-mobile-start') !== null;
-  const frame = await Promise.race([p.sk.app.firstFrame, sleep(20_000).then(() => -1)]);
   // The canvas box (the drawing buffer belongs to the render worker once transferred).
   const box = p.canvas.getBoundingClientRect();
   const size = `${box.width}x${box.height}`;

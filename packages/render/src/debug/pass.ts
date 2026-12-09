@@ -72,12 +72,17 @@ struct FOut {
 fn fs(in: VOut) -> FOut {
   // A point on the near plane (depth 1 in reversed Z); the camera is at the origin.
   let near = frame.invViewProj * vec4<f32>(in.ndc, 1.0, 1.0);
-  let dir = normalize(near.xyz / near.w);
+  let nearValidW = abs(near.w) > 1e-12;
+  let safeNearW = select(1.0, near.w, nearValidW);
+  let rawDir = select(vec3<f32>(0.0, 0.0, 1.0), near.xyz / safeNearW, nearValidW);
+  let dirLen2 = dot(rawDir, rawDir);
+  let dir = select(vec3<f32>(0.0, 0.0, 1.0), rawDir * inverseSqrt(max(dirLen2, 1e-8)), dirLen2 > 1e-8);
   // The camera's height above h = 0.
   let camH = grid.origin.w + frame.originToCamera.z;
   // Derivatives below need uniform control flow, so a miss is discarded only at the end.
   let miss = dir.z >= -1e-4 || camH <= 0.0;
-  let t = select(camH / -dir.z, 1.0, miss);
+  let safeNegZ = max(-dir.z, 1e-4);
+  let t = select(camH / safeNegZ, 1.0, miss);
   let p = dir * t;
   // Ground coordinates, relative to the origin then to the 1000 m grid cell.
   let rel = p.xy + frame.originToCamera.xy;
@@ -94,10 +99,20 @@ fn fs(in: VOut) -> FOut {
   if (miss) { discard; }
   var o: FOut;
   o.color = vec4<f32>(c, 1.0);
-  o.depth = clamp(clip.z / clip.w, 0.0, 1.0);
+  let clipValidW = abs(clip.w) > 1e-6;
+  let safeClipW = select(1.0, clip.w, clipValidW);
+  o.depth = clamp(select(0.0, clip.z / safeClipW, clipValidW), 0.0, 1.0);
   return o;
 }
 `;
+
+function safeDestroy(resource: { destroy(): void } | null | undefined): void {
+  try {
+    resource?.destroy();
+  } catch {
+    // Ignore device-lost / double-destroy errors during teardown.
+  }
+}
 
 class DebugGridPass implements RenderPass {
   readonly name = 'debug';
@@ -137,14 +152,18 @@ class DebugGridPass implements RenderPass {
       ],
     });
     const module = device.createShaderModule({ label: 'debug grid', code: DEBUG_GRID_WGSL });
-    const pipeline = await device.createRenderPipelineAsync({
+    const pipelineDesc: GPURenderPipelineDescriptor = {
       label: 'debug grid',
       layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
       vertex: { module, entryPoint: 'vs' },
       fragment: { module, entryPoint: 'fs', targets: [{ format: 'rgba16float' }] },
       primitive: { topology: 'triangle-list' },
       depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'greater' },
-    });
+    };
+    const pipeline =
+      typeof device.createRenderPipelineAsync === 'function'
+        ? await device.createRenderPipelineAsync(pipelineDesc)
+        : device.createRenderPipeline(pipelineDesc);
     if (this.#initToken !== token) return;
     let params: GPUBuffer;
     try {
@@ -169,15 +188,19 @@ class DebugGridPass implements RenderPass {
     const device = this.#device;
     if (!device || !this.#pipeline || !this.#layout || !this.#params) return;
     // In float64 here, so the shader sees only small numbers.
-    const C = ctx.ring.circumferenceM;
-    const absS = ctx.origin.absS;
-    const u = ctx.origin.u;
-    const h = ctx.origin.h;
+    const C = ctx.ring?.circumferenceM;
+    const absS = ctx.origin?.absS;
+    const u = ctx.origin?.u;
+    const h = ctx.origin?.h;
     if (
+      typeof C !== 'number' ||
       !Number.isFinite(C) ||
       !(C > 0) ||
+      typeof absS !== 'number' ||
       !Number.isFinite(absS) ||
+      typeof u !== 'number' ||
       !Number.isFinite(u) ||
+      typeof h !== 'number' ||
       !Number.isFinite(h)
     ) {
       return;
@@ -205,18 +228,27 @@ class DebugGridPass implements RenderPass {
     d[2] = u;
     d[3] = h;
     device.queue.writeBuffer(this.#params, 0, d);
-    this.#color.view = ctx.colorView;
-    this.#depth.view = ctx.depthView;
-    const pass = ctx.encoder.beginRenderPass(this.#desc);
-    pass.setPipeline(this.#pipeline);
-    pass.setBindGroup(0, this.#bindGroup);
-    pass.draw(3);
-    pass.end();
+    let pass: GPURenderPassEncoder | null = null;
+    try {
+      this.#color.view = ctx.colorView;
+      this.#depth.view = ctx.depthView;
+      pass = ctx.encoder.beginRenderPass(this.#desc);
+      pass.setPipeline(this.#pipeline);
+      pass.setBindGroup(0, this.#bindGroup);
+      pass.draw(3);
+    } finally {
+      try {
+        pass?.end();
+      } finally {
+        this.#color.view = undefined as unknown as GPUTextureView;
+        this.#depth.view = undefined as unknown as GPUTextureView;
+      }
+    }
   }
 
   destroy(): void {
+    const params = this.#params;
     this.#initToken++;
-    this.#params?.destroy();
     this.#params = null;
     this.#pipeline = null;
     this.#layout = null;
@@ -225,6 +257,7 @@ class DebugGridPass implements RenderPass {
     this.#color.view = undefined as unknown as GPUTextureView;
     this.#depth.view = undefined as unknown as GPUTextureView;
     this.#device = null;
+    safeDestroy(params);
   }
 }
 

@@ -513,4 +513,101 @@ describe('watchUncleanExit (unit)', () => {
       intervalSpy.mockRestore();
     }
   });
+
+  it('ignores non-finite now() in writeMarker and fences rapid pagehide/pageshow Web Locks races (#1659)', async () => {
+    const storage = memoryStorage();
+    const target = new EventTarget();
+    let clock = Number.NaN;
+    const lockCallbacks: Array<() => Promise<void>> = [];
+    const released: number[] = [];
+    const locks = {
+      request(
+        _name: string,
+        _opts: { ifAvailable?: boolean },
+        cb: (lock: unknown | null) => Promise<void> | void,
+      ): Promise<void> {
+        const idx = lockCallbacks.length;
+        return new Promise<void>((done) => {
+          lockCallbacks.push(async () => {
+            await cb({});
+            released.push(idx);
+            done();
+          });
+        });
+      },
+    };
+    const { hub } = makeHub('lock-race');
+    activeHub = hub;
+    const stop = watchUncleanExit(hub, {
+      storage,
+      target,
+      locks,
+      now: () => clock,
+      tabId: 'race-tab',
+    });
+    stops.push(stop);
+
+    // Non-finite clock must not write a corrupt marker.
+    expect(storage.getItem(`${MARKER_PREFIX}race-tab`)).toBeNull();
+    expect(lockCallbacks).toHaveLength(1);
+
+    // Rapid pagehide -> pageshow before lock #0 callback settles: lock #0 must auto-release on arrival.
+    clock = 1_700_000_060_000;
+    target.dispatchEvent(new Event('pagehide'));
+    const ps = new Event('pageshow') as PageTransitionEvent;
+    Object.defineProperty(ps, 'persisted', { value: true });
+    target.dispatchEvent(ps);
+    expect(lockCallbacks).toHaveLength(2);
+    expect(parseMarker(storage.getItem(`${MARKER_PREFIX}race-tab`) ?? '')?.at).toBe(clock);
+
+    // Stale lock #0 resolves immediately when granted because lockGen moved on.
+    await lockCallbacks[0]?.();
+    expect(released).toEqual([0]);
+
+    // Current lock #1 stays held until stop().
+    const p1 = lockCallbacks[1]?.();
+    await Promise.resolve();
+    expect(released).toEqual([0]);
+    stop();
+    await p1;
+    expect(released).toEqual([0, 1]);
+  });
+
+  it('filters prototype/excess memory keys in parseMarker and ignores NaN now() in checkWithoutLocks', () => {
+    expect(parseMarker('[]')).toBeUndefined();
+    expect(
+      parseMarker(JSON.stringify({ v: 1, session: 's'.repeat(300), address: 'seed:01', at: 1000 })),
+    ).toBeUndefined();
+
+    const parsed = parseMarker(
+      '{"v":1,"session":"s1","address":"seed:01","at":1000,"memory":{"__proto__":99,"constructor":1,"prototype":2,"jsHeapUsedBytes":512}}',
+    );
+    expect(parsed?.memory).toEqual({ jsHeapUsedBytes: 512 });
+    expect(Object.hasOwn(parsed?.memory ?? {}, '__proto__')).toBe(false);
+
+    // checkWithoutLocks ignores NaN clock without scheduling setTimeout(..., NaN)
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    try {
+      const storage = memoryStorage();
+      storage.setItem(
+        `${MARKER_PREFIX}other-tab`,
+        JSON.stringify({ v: 1, session: 's-other', address: 'seed:01', at: 1000 }),
+      );
+      const { hub } = makeHub('nan-check');
+      activeHub = hub;
+      setTimeoutSpy.mockClear();
+      stops.push(
+        watchUncleanExit(hub, {
+          storage,
+          target: new EventTarget(),
+          locks: null,
+          now: () => Number.NaN,
+          tabId: 'cur-tab',
+        }),
+      );
+      expect(setTimeoutSpy).not.toHaveBeenCalled();
+    } finally {
+      setTimeoutSpy.mockRestore();
+    }
+  });
 });

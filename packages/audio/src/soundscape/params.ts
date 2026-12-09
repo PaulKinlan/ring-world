@@ -57,6 +57,8 @@ export interface SoundscapeParams extends AmbienceParams {
   craftAirspeed: number;
   /** Independent living-world foliage & chorus linear gain trim in `[0, 2]`. */
   biomeGain: number;
+  /** Builders' Hall / vaulted metallic mega-structure resonance in `[0, 1]` (`25-audio.md`). */
+  hallResonance: number;
 }
 
 export const DEFAULT_SOUNDSCAPE_PARAMS: Readonly<SoundscapeParams> = {
@@ -77,6 +79,7 @@ export const DEFAULT_SOUNDSCAPE_PARAMS: Readonly<SoundscapeParams> = {
   cliffEcho: 0,
   craftAirspeed: 0,
   biomeGain: 1,
+  hallResonance: 0,
 };
 
 /** Allocates a fresh mutable `SoundscapeParams` initialized to `DEFAULT_SOUNDSCAPE_PARAMS`. */
@@ -86,69 +89,65 @@ export function emptySoundscapeParams(): SoundscapeParams {
 
 /** Clamps every field of `input` into `out`, converting non-finite values to safe defaults. */
 export function sanitizeSoundscapeParams(
-  input: Readonly<Partial<SoundscapeParams>>,
+  input: Readonly<Partial<SoundscapeParams>> | null | undefined,
   out: SoundscapeParams,
 ): SoundscapeParams {
-  out.shelter = clampFinite(input.shelter, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.shelter);
+  const src: Readonly<Partial<SoundscapeParams>> =
+    input !== null && typeof input === 'object' ? input : DEFAULT_SOUNDSCAPE_PARAMS;
+  out.shelter = clampFinite(src.shelter, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.shelter);
   out.waterProximity = clampFinite(
-    input.waterProximity,
+    src.waterProximity,
     0,
     1,
     DEFAULT_SOUNDSCAPE_PARAMS.waterProximity,
   );
-  out.waterFlow = clampFinite(input.waterFlow, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.waterFlow);
-  out.waterPan = clampFinite(input.waterPan, -1, 1, DEFAULT_SOUNDSCAPE_PARAMS.waterPan);
-  out.airDensity = clampFinite(input.airDensity, 0, 4, DEFAULT_SOUNDSCAPE_PARAMS.airDensity);
+  out.waterFlow = clampFinite(src.waterFlow, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.waterFlow);
+  out.waterPan = clampFinite(src.waterPan, -1, 1, DEFAULT_SOUNDSCAPE_PARAMS.waterPan);
+  out.airDensity = clampFinite(src.airDensity, 0, 4, DEFAULT_SOUNDSCAPE_PARAMS.airDensity);
   out.airThicknessM = clampFinite(
-    input.airThicknessM,
+    src.airThicknessM,
     0,
     1e7,
     DEFAULT_SOUNDSCAPE_PARAMS.airThicknessM,
   );
-  out.submerged = clampFinite(input.submerged, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.submerged);
-  out.windGain = clampFinite(input.windGain, 0, 2, DEFAULT_SOUNDSCAPE_PARAMS.windGain);
-  out.waterGain = clampFinite(input.waterGain, 0, 2, DEFAULT_SOUNDSCAPE_PARAMS.waterGain);
-  out.mono = Boolean(input.mono ?? DEFAULT_SOUNDSCAPE_PARAMS.mono);
+  out.submerged = clampFinite(src.submerged, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.submerged);
+  out.windGain = clampFinite(src.windGain, 0, 2, DEFAULT_SOUNDSCAPE_PARAMS.windGain);
+  out.waterGain = clampFinite(src.waterGain, 0, 2, DEFAULT_SOUNDSCAPE_PARAMS.waterGain);
+  out.mono = Boolean(src.mono ?? DEFAULT_SOUNDSCAPE_PARAMS.mono);
 
-  out.rimProximity = clampFinite(input.rimProximity, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.rimProximity);
-  out.rimPan = clampFinite(input.rimPan, -1, 1, DEFAULT_SOUNDSCAPE_PARAMS.rimPan);
-  out.highAltitude = clampFinite(input.highAltitude, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.highAltitude);
-  out.enclosure = clampFinite(input.enclosure, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.enclosure);
-  out.caveDepth = clampFinite(input.caveDepth, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.caveDepth);
-  out.dripActivity = clampFinite(input.dripActivity, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.dripActivity);
-  out.daylight = clampFinite(input.daylight, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.daylight);
-  out.rimGain = clampFinite(input.rimGain, 0, 2, DEFAULT_SOUNDSCAPE_PARAMS.rimGain);
-  out.caveGain = clampFinite(input.caveGain, 0, 2, DEFAULT_SOUNDSCAPE_PARAMS.caveGain);
-  out.foliageRustle = clampFinite(
-    input.foliageRustle,
-    0,
-    1,
-    DEFAULT_SOUNDSCAPE_PARAMS.foliageRustle,
-  );
-  out.biomeChorus = clampFinite(input.biomeChorus, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.biomeChorus);
+  out.rimProximity = clampFinite(src.rimProximity, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.rimProximity);
+  out.rimPan = clampFinite(src.rimPan, -1, 1, DEFAULT_SOUNDSCAPE_PARAMS.rimPan);
+  out.highAltitude = clampFinite(src.highAltitude, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.highAltitude);
+  out.enclosure = clampFinite(src.enclosure, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.enclosure);
+  out.caveDepth = clampFinite(src.caveDepth, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.caveDepth);
+  out.dripActivity = clampFinite(src.dripActivity, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.dripActivity);
+  out.daylight = clampFinite(src.daylight, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.daylight);
+  out.rimGain = clampFinite(src.rimGain, 0, 2, DEFAULT_SOUNDSCAPE_PARAMS.rimGain);
+  out.caveGain = clampFinite(src.caveGain, 0, 2, DEFAULT_SOUNDSCAPE_PARAMS.caveGain);
+  out.foliageRustle = clampFinite(src.foliageRustle, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.foliageRustle);
+  out.biomeChorus = clampFinite(src.biomeChorus, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.biomeChorus);
   out.waterfallProximity = clampFinite(
-    input.waterfallProximity,
+    src.waterfallProximity,
     0,
     1,
     DEFAULT_SOUNDSCAPE_PARAMS.waterfallProximity,
   );
-  out.waterfallPan = clampFinite(input.waterfallPan, -1, 1, DEFAULT_SOUNDSCAPE_PARAMS.waterfallPan);
-  out.cliffEcho = clampFinite(input.cliffEcho, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.cliffEcho);
-  out.craftAirspeed = clampFinite(
-    input.craftAirspeed,
-    0,
-    1,
-    DEFAULT_SOUNDSCAPE_PARAMS.craftAirspeed,
-  );
-  out.biomeGain = clampFinite(input.biomeGain, 0, 2, DEFAULT_SOUNDSCAPE_PARAMS.biomeGain);
+  out.waterfallPan = clampFinite(src.waterfallPan, -1, 1, DEFAULT_SOUNDSCAPE_PARAMS.waterfallPan);
+  out.cliffEcho = clampFinite(src.cliffEcho, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.cliffEcho);
+  out.craftAirspeed = clampFinite(src.craftAirspeed, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.craftAirspeed);
+  out.biomeGain = clampFinite(src.biomeGain, 0, 2, DEFAULT_SOUNDSCAPE_PARAMS.biomeGain);
+  out.hallResonance = clampFinite(src.hallResonance, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.hallResonance);
   return out;
 }
 
 /** Applies a partial `patch` into `target` and sanitizes all fields in place. */
 export function mergeSoundscapeParams(
   target: SoundscapeParams,
-  patch: Readonly<Partial<SoundscapeParams>>,
+  patch: Readonly<Partial<SoundscapeParams>> | null | undefined,
 ): SoundscapeParams {
+  if (patch === null || typeof patch !== 'object') {
+    return sanitizeSoundscapeParams(target, target);
+  }
   if (patch.shelter !== undefined) target.shelter = patch.shelter;
   if (patch.waterProximity !== undefined) target.waterProximity = patch.waterProximity;
   if (patch.waterFlow !== undefined) target.waterFlow = patch.waterFlow;
@@ -175,6 +174,7 @@ export function mergeSoundscapeParams(
   if (patch.cliffEcho !== undefined) target.cliffEcho = patch.cliffEcho;
   if (patch.craftAirspeed !== undefined) target.craftAirspeed = patch.craftAirspeed;
   if (patch.biomeGain !== undefined) target.biomeGain = patch.biomeGain;
+  if (patch.hallResonance !== undefined) target.hallResonance = patch.hallResonance;
   return sanitizeSoundscapeParams(target, target);
 }
 
@@ -255,6 +255,7 @@ export interface SoundscapeTargets {
   caveWetGain: number;
   caveDepth: number;
   cliffSlapback: number;
+  hallMetallic: number;
   dripRateFactor: number;
   dripTrim: number;
   foliageGain: number;
@@ -285,6 +286,7 @@ export function emptySoundscapeTargets(): SoundscapeTargets {
     caveWetGain: 0,
     caveDepth: 0,
     cliffSlapback: 0,
+    hallMetallic: 0,
     dripRateFactor: 0,
     dripTrim: 0,
     foliageGain: 0,
@@ -324,8 +326,9 @@ export function computeSoundscapeTargets(
     : 0;
   const dryAirFactor = upperAirScale * (1 - p.submerged);
 
-  // When submerged or in a deep enclosed cave, shelter dampens open surface wind naturally.
-  p.shelter = Math.max(p.shelter, p.enclosure * 0.72);
+  // When submerged, inside a deep cave, or in a Builders' Hall, shelter dampens open surface wind.
+  const indoor = Math.max(p.enclosure, p.hallResonance);
+  p.shelter = Math.max(p.shelter, p.enclosure * 0.72, p.hallResonance * 0.65);
   computeAmbienceTargets(
     effectiveHeight,
     effectiveSpeed,
@@ -357,7 +360,7 @@ export function computeSoundscapeTargets(
     : 0;
   out.highAltitudeCutoffHz = 2150 + 1850 * highEff;
 
-  // Cave acoustics, canyon/cliff slapback, and subterranean drip triggers.
+  // Cave acoustics, canyon/cliff slapback, Builders' Hall long metallic reverb, and subterranean drips.
   out.enclosure = p.enclosure;
   out.caveDepth = p.caveDepth;
   const canCaveResonate = hasAir && p.submerged < 0.5 ? 1 - p.submerged * 2 : 0;
@@ -367,8 +370,16 @@ export function computeSoundscapeTargets(
       : 0;
   const cliffWet =
     p.cliffEcho > 0.02 ? Math.min(0.45, 0.38 * p.cliffEcho * p.caveGain * canCaveResonate) : 0;
-  out.caveWetGain = Math.max(caveWet, cliffWet);
-  out.cliffSlapback = p.cliffEcho > 0.02 ? clamp01(p.cliffEcho * (1 - p.enclosure * 0.85)) : 0;
+  const hallWet =
+    p.hallResonance > 0.02
+      ? Math.min(
+          0.85,
+          0.72 * p.hallResonance * (0.65 + 0.35 * p.caveDepth) * p.caveGain * canCaveResonate,
+        )
+      : 0;
+  out.caveWetGain = Math.max(caveWet, cliffWet, hallWet);
+  out.cliffSlapback = p.cliffEcho > 0.02 ? clamp01(p.cliffEcho * (1 - indoor * 0.85)) : 0;
+  out.hallMetallic = p.hallResonance > 0.02 ? clamp01(p.hallResonance) : 0;
   out.dripRateFactor =
     p.enclosure > 0.25 && p.dripActivity > 0.05 && canCaveResonate > 0 && p.caveGain > 0
       ? clamp01(((p.enclosure - 0.25) / 0.75) * p.dripActivity) * canCaveResonate
@@ -377,7 +388,7 @@ export function computeSoundscapeTargets(
 
   // Living-world canopy/grass foliage rustle bed (1.45–3.55 kHz).
   const windNorm = clamp01(out.ambience.windBodyGain / 0.22);
-  const openAir = out.airEnvelope * (1 - p.submerged) * (1 - p.enclosure * 0.72);
+  const openAir = out.airEnvelope * (1 - p.submerged) * (1 - indoor * 0.72);
   out.foliageGain =
     p.foliageRustle > 0.01 && hasAir
       ? 0.16 *
@@ -391,10 +402,10 @@ export function computeSoundscapeTargets(
 
   // Living-world procedural insect/bird micro-grain chorus (hushes gently across shadow edges).
   const chorusEligible =
-    hasAir && out.airEnvelope > 0.08 && p.submerged < 0.2 && p.enclosure < 0.7 && p.biomeGain > 0;
+    hasAir && out.airEnvelope > 0.08 && p.submerged < 0.2 && indoor < 0.7 && p.biomeGain > 0;
   out.chorusRateFactor =
     chorusEligible && p.biomeChorus > 0.05
-      ? clamp01(p.biomeChorus * (0.25 + 0.75 * dl) * (1 - p.enclosure) * (1 - p.submerged * 5))
+      ? clamp01(p.biomeChorus * (0.25 + 0.75 * dl) * (1 - indoor) * (1 - p.submerged * 5))
       : 0;
   out.chorusGain = chorusEligible
     ? 0.13 * p.biomeGain * out.airEnvelope * (1 - p.submerged) * (0.35 + 0.65 * dl)

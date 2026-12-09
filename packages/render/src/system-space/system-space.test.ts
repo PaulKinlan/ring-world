@@ -1,0 +1,247 @@
+import { emptyViewState, type FrameContext } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
+import { describe, expect, it, vi } from 'vitest';
+import { debugRing } from '../debug/ring.ts';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { SYSTEM_SPACE_SHADER_WGSL, SystemSpacePass } from './pass.ts';
+import { buildSystemSpaceUniformsInto } from './scene.ts';
+import {
+  SYSTEM_SPACE_FLAG,
+  SYSTEM_SPACE_PASS_ORDER,
+  SYSTEM_SPACE_UNIFORM_FLOATS,
+} from './types.ts';
+
+describe('render-system-space (#1394, ?flags=system-space)', () => {
+  it('excludes SystemSpacePass without ?flags=system-space and registers at order 335', () => {
+    const all = discoverPasses();
+    const entry = all.find((p) => p.id === 'system-space');
+    expect(entry).toBeDefined();
+    expect(entry?.module.flag).toBe(SYSTEM_SPACE_FLAG);
+
+    expect(enabledPasses(all, new Set()).some((p) => p.id === 'system-space')).toBe(false);
+    expect(
+      enabledPasses(all, new Set([SYSTEM_SPACE_FLAG])).some((p) => p.id === 'system-space'),
+    ).toBe(true);
+    expect(SYSTEM_SPACE_PASS_ORDER).toBe(335);
+  });
+
+  it('normalizes 1 AU Great Ring coordinates cleanly in Float64 without float32 overflow', () => {
+    const greatRing = {
+      ...debugRing(),
+      radiusM: 1.496e11,
+      circumferenceM: 2 * Math.PI * 1.496e11,
+      widthM: 1.6e9,
+      rimWallHeightM: 1.6e6,
+      condition: 'wrecked' as const,
+    };
+    const out = new Float32Array(SYSTEM_SPACE_UNIFORM_FLOATS);
+    const view = emptyViewState();
+    view.fovRad = 1.1;
+
+    // Position camera 0.5 AU above +Z looking back at the whole star-centered ring.
+    const ok = buildSystemSpaceUniformsInto(
+      greatRing,
+      view,
+      1920,
+      1080,
+      {
+        active: true,
+        camStarPosM: [1.496e11 * 1.4, -0.4 * 1.496e11, 0.55 * 1.496e11],
+        camForward: [-0.8, 0.25, -0.4],
+        camRight: [-0.25, -0.9, 0],
+        camUp: [0.35, -0.1, 0.92],
+        launchArcProgress: 0.8,
+      },
+      false,
+      out,
+    );
+
+    expect(ok).toBe(true);
+    expect(out[0]).toBeCloseTo(1.4, 4);
+    expect(out[1]).toBeCloseTo(-0.4, 4);
+    expect(out[2]).toBeCloseTo(0.55, 4);
+    expect(out[3]).toBe(1);
+    expect(out[22]).toBeGreaterThan(0.5); // wrecked breach amount
+    expect(out[35]).toBe(1); // gate 0 enabled
+    expect(out[51]).toBeGreaterThan(0); // launch arc enabled
+
+    // Inactive snapshot returns false without modifying active output.
+    expect(
+      buildSystemSpaceUniformsInto(greatRing, view, 1920, 1080, { active: false }, false, out),
+    ).toBe(false);
+  });
+
+  it('computes star-centered uniforms cleanly under CPU budget via measureBudget', async () => {
+    const ring = debugRing();
+    const out = new Float32Array(SYSTEM_SPACE_UNIFORM_FLOATS);
+    const view = emptyViewState();
+    const snap = {
+      active: true,
+      camStarPosM: [ring.radiusM * 1.8, 0, ring.radiusM * 0.65] as const,
+      camForward: [-0.94, 0, -0.34] as const,
+      camRight: [0, 1, 0] as const,
+      camUp: [-0.34, 0, 0.94] as const,
+    };
+
+    const m = await measureBudget(() => {
+      for (let i = 0; i < 100; i++) {
+        buildSystemSpaceUniformsInto(ring, view, 2560, 1440, snap, false, out);
+      }
+    });
+    const perCallNorm = m.normalisedMs / 100;
+    console.info(
+      `[render-system-space #1394] uniform build: ${(m.ms / 100).toFixed(4)} ms norm=${perCallNorm.toFixed(4)} ms/call (factor=${m.runnerFactor.toFixed(2)}, real budget=0.050 ms)`,
+    );
+    expect(perCallNorm).toBeLessThan(0.5);
+  });
+
+  it('recovers cleanly after destroy/re-init, avoids buffer leak on cancelled init, falls back to ctx size in sharedColorPass, clears views on throw, and guards WGSL (#1563)', async () => {
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2 });
+    vi.stubGlobal('GPUBufferUsage', { UNIFORM: 64, COPY_DST: 8 });
+    try {
+      const createdBuffers: Array<{ destroyed: boolean; destroy(): void }> = [];
+      let releasePipelines: (() => void) | null = null;
+      let deferPipelines = false;
+      const device = {
+        createShaderModule: () => ({}),
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createRenderPipelineAsync: () =>
+          deferPipelines
+            ? new Promise<GPURenderPipeline>((res) => {
+                releasePipelines = () => res({} as GPURenderPipeline);
+              })
+            : Promise.resolve({} as GPURenderPipeline),
+        createBuffer: () => {
+          const buf = {
+            destroyed: false,
+            destroy() {
+              this.destroyed = true;
+            },
+          };
+          createdBuffers.push(buf);
+          return buf;
+        },
+        createBindGroup: () => ({}),
+        queue: { writeBuffer() {} },
+      } as unknown as GPUDevice;
+
+      const ring = debugRing();
+      const pass = new SystemSpacePass();
+      pass.setSystemState({
+        active: true,
+        camStarPosM: [ring.radiusM * 1.5, 0, ring.radiusM * 0.4],
+        camForward: [-0.9, 0, -0.3],
+        camRight: [0, 1, 0],
+        camUp: [-0.3, 0, 0.9],
+      });
+
+      // 1. Mid-init destroy() cancels before allocating any uniform buffer.
+      deferPipelines = true;
+      let pendingResolves: Array<() => void> = [];
+      (
+        device as unknown as { createRenderPipelineAsync: () => Promise<GPURenderPipeline> }
+      ).createRenderPipelineAsync = () =>
+        new Promise<GPURenderPipeline>((res) => {
+          pendingResolves.push(() => res({} as GPURenderPipeline));
+        });
+      const initPromise = pass.init(device, ring);
+      pass.destroy();
+      for (const r of pendingResolves) r();
+      pendingResolves = [];
+      await initPromise;
+      expect(createdBuffers).toHaveLength(0);
+
+      // 2. Re-init after destroy() restores live rendering, and repeated init() destroys prior buffer.
+      (
+        device as unknown as { createRenderPipelineAsync: () => Promise<GPURenderPipeline> }
+      ).createRenderPipelineAsync = () => Promise.resolve({} as GPURenderPipeline);
+      expect(releasePipelines).toBeNull();
+      await pass.init(device, ring);
+      expect(createdBuffers).toHaveLength(1);
+      expect(createdBuffers[0]?.destroyed).toBe(false);
+
+      await pass.init(device, ring);
+      expect(createdBuffers).toHaveLength(2);
+      expect(createdBuffers[0]?.destroyed).toBe(true);
+      expect(createdBuffers[1]?.destroyed).toBe(false);
+
+      // 3. Coalesced sharedColorPass falls back to ctx.width/height when targets is absent,
+      //    and uses targets.internalWidth/internalHeight when present.
+      const viewports: Array<[number, number, number, number]> = [];
+      const scissors: Array<[number, number, number, number]> = [];
+      const sharedEncoder = {
+        setPipeline() {},
+        setBindGroup() {},
+        setViewport(x: number, y: number, w: number, h: number) {
+          viewports.push([x, y, w, h]);
+        },
+        setScissorRect(x: number, y: number, w: number, h: number) {
+          scissors.push([x, y, w, h]);
+        },
+        draw() {},
+      } as unknown as GPURenderPassEncoder;
+
+      const baseCtx = {
+        device,
+        encoder: {} as GPUCommandEncoder,
+        colorView: { tag: 'color' } as unknown as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        ring,
+        quality: 'high',
+        width: 1440,
+        height: 900,
+        timeS: 1,
+        view: emptyViewState(),
+        origin: { absS: 0, u: 0, h: 0 },
+      } as FrameContext;
+
+      pass.encode({
+        ...baseCtx,
+        sharedColorPass: { encoder: sharedEncoder, hasDepth: true },
+      } as HifiFrameContext);
+      expect(pass.stats.lastActive).toBe(true);
+      expect(pass.stats.lastCoalesced).toBe(true);
+      expect(viewports.at(-1)).toEqual([0, 0, 1440, 900]);
+      expect(scissors.at(-1)).toEqual([0, 0, 1440, 900]);
+
+      pass.encode({
+        ...baseCtx,
+        targets: { internalWidth: 960, internalHeight: 540 } as HifiFrameContext['targets'],
+        sharedColorPass: { encoder: sharedEncoder, hasDepth: false },
+      } as HifiFrameContext);
+      expect(viewports.at(-1)).toEqual([0, 0, 960, 540]);
+      expect(scissors.at(-1)).toEqual([0, 0, 960, 540]);
+
+      // 4. Standalone beginRenderPass throw still clears #colorAttachment.view in finally.
+      let capturedDesc: GPURenderPassDescriptor | undefined;
+      const throwEncoder = {
+        beginRenderPass(desc: GPURenderPassDescriptor) {
+          capturedDesc = desc;
+          throw new Error('simulated system-space beginRenderPass throw');
+        },
+      } as unknown as GPUCommandEncoder;
+      expect(() => pass.encode({ ...baseCtx, encoder: throwEncoder })).toThrow(
+        /simulated system-space beginRenderPass throw/,
+      );
+      expect(Array.from(capturedDesc?.colorAttachments ?? [])[0]?.view).toBeUndefined();
+
+      // 5. WGSL guards pow(0, 0.55) limb UB, normalize(), zenith aCyl false-hit, vertex-hoisted constants,
+      //    single front-to-back compositing loop, and pre-divide rayPointGlow cone rejection.
+      expect(SYSTEM_SPACE_SHADER_WGSL).toContain('fn safeNormalize2(');
+      expect(SYSTEM_SPACE_SHADER_WGSL).toContain('fn safeNormalize3(');
+      expect(SYSTEM_SPACE_SHADER_WGSL).toContain('pow(max(mu, 1e-6), 0.55)');
+      expect(SYSTEM_SPACE_SHADER_WGSL).toContain('if (aCylRaw > 1e-8)');
+      expect(SYSTEM_SPACE_SHADER_WGSL).toContain('@interpolate(flat) roConsts: vec4<f32>');
+      expect(SYSTEM_SPACE_SHADER_WGSL).toContain('let tHits = array<f32, 4>(tM0, tS0, tS1, tM1);');
+      expect(SYSTEM_SPACE_SHADER_WGSL).toContain('if (perpScaled >= projSq)');
+
+      pass.destroy();
+      expect(createdBuffers[1]?.destroyed).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});

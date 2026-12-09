@@ -71,14 +71,19 @@ function emptyMutableAnchor(): MutableAnchor {
 }
 
 function writeAnchorInto(src: CrashReplayAnchor, dst: MutableAnchor): void {
+  if (!src || typeof src !== 'object' || !src.spec) {
+    throw new TypeError('InputRingBuffer.reset requires a valid CrashReplayAnchor with spec');
+  }
+  const spawn = src.spawn;
+  const look = src.look;
   dst.valid = true;
   dst.spec = src.spec;
-  dst.ts0 = Number.isFinite(src.spawn.ts0) ? src.spawn.ts0 : 0;
-  dst.s = Number.isFinite(src.spawn.s) ? src.spawn.s : 0;
-  dst.u = Number.isFinite(src.spawn.u) ? src.spawn.u : 0;
-  dst.h = Number.isFinite(src.spawn.h) ? src.spawn.h : 0;
-  dst.yaw = Number.isFinite(src.look[0]) ? src.look[0] : 0;
-  dst.pitch = Number.isFinite(src.look[1]) ? src.look[1] : 0;
+  dst.ts0 = spawn && Number.isFinite(spawn.ts0) ? spawn.ts0 : 0;
+  dst.s = spawn && Number.isFinite(spawn.s) ? spawn.s : 0;
+  dst.u = spawn && Number.isFinite(spawn.u) ? spawn.u : 0;
+  dst.h = spawn && Number.isFinite(spawn.h) ? spawn.h : 0;
+  dst.yaw = look && Number.isFinite(look[0]) ? look[0] : 0;
+  dst.pitch = look && Number.isFinite(look[1]) ? look[1] : 0;
   dst.timeS = Number.isFinite(src.timeS) ? src.timeS : 0;
   dst.timeScale = src.timeScale !== undefined && Number.isFinite(src.timeScale) ? src.timeScale : 1;
   dst.mode = src.mode === 'fly' ? 'fly' : 'walk';
@@ -150,25 +155,31 @@ function clampI16(q: number): number {
   return Math.max(I16_MIN, Math.min(I16_MAX, q));
 }
 
-function quantizeDeltaWithResidual(
+const quantScratch = { q: 0, rem: 0 };
+
+function quantizeDeltaWithResidualInto(
   delta: number,
   residual: number,
   scale: number,
-): [quantized: number, nextResidual: number] {
+  out: { q: number; rem: number },
+): void {
   const total = delta + residual;
   if (!Number.isFinite(total)) {
-    const q = delta > 0 ? I16_MAX : delta < 0 ? I16_MIN : 0;
-    return [q, 0];
+    out.q = delta > 0 ? I16_MAX : delta < 0 ? I16_MIN : 0;
+    out.rem = 0;
+    return;
   }
   const scaled = total * scale;
   if (!Number.isFinite(scaled) || scaled >= I16_MAX || scaled <= I16_MIN) {
-    const q = scaled >= I16_MAX ? I16_MAX : scaled <= I16_MIN ? I16_MIN : 0;
+    out.q = scaled >= I16_MAX ? I16_MAX : scaled <= I16_MIN ? I16_MIN : 0;
     // Drop overflow debt on saturation so residual only ever carries sub-quantum rounding error.
-    return [q, 0];
+    out.rem = 0;
+    return;
   }
   const q = clampI16(Math.round(scaled));
   const rem = total - q / scale;
-  return [q, Number.isFinite(rem) ? rem : 0];
+  out.q = q;
+  out.rem = Number.isFinite(rem) ? rem : 0;
 }
 
 function clampU8(n: number): number {
@@ -186,11 +197,11 @@ export function captureCrashReplayAnchor(
   consumed: Readonly<LookConsumed>,
   logicalTick = 0,
 ): CrashReplayAnchor {
-  if (!world.ring) {
+  if (!world?.ring) {
     throw new Error('cannot capture crash replay anchor before world.ring is set');
   }
-  const cx = Number.isFinite(consumed.x) ? consumed.x : 0;
-  const cy = Number.isFinite(consumed.y) ? consumed.y : 0;
+  const cx = consumed && Number.isFinite(consumed.x) ? consumed.x : 0;
+  const cy = consumed && Number.isFinite(consumed.y) ? consumed.y : 0;
   return {
     v: CRASH_REPLAY_FORMAT_VERSION,
     spec: world.ring,
@@ -275,8 +286,9 @@ export class InputRingBuffer {
     this.#markerFlags = new Uint8Array(capacity);
     this.#markerFlySpeed = new Float32Array(capacity);
 
+    const epochSlots = Math.max(EPOCH_SLOTS, Math.ceil(capacity / this.#epochInterval) + 1);
     const epochs: MutableAnchor[] = [];
-    for (let i = 0; i < EPOCH_SLOTS; i++) epochs.push(emptyMutableAnchor());
+    for (let i = 0; i < epochSlots; i++) epochs.push(emptyMutableAnchor());
     this.#epochs = epochs;
   }
 
@@ -327,6 +339,7 @@ export class InputRingBuffer {
     dWheel: number,
     dtOrMarkers?: number | CrashReplayTickMarkers,
   ): void {
+    if (!world || !input) return;
     const idx = this.#writeIdx;
 
     if (!this.#hasPrevCounters) {
@@ -356,14 +369,17 @@ export class InputRingBuffer {
     const cleanDy = Number.isFinite(lookDy) ? lookDy : 0;
     const cleanDw = Number.isFinite(dWheel) ? dWheel : 0;
 
-    const [qx, nextResX] = quantizeDeltaWithResidual(cleanDx, this.#resLookX, REPLAY_LOOK_QUANT);
-    this.#resLookX = nextResX;
+    quantizeDeltaWithResidualInto(cleanDx, this.#resLookX, REPLAY_LOOK_QUANT, quantScratch);
+    const qx = quantScratch.q;
+    this.#resLookX = quantScratch.rem;
 
-    const [qy, nextResY] = quantizeDeltaWithResidual(cleanDy, this.#resLookY, REPLAY_LOOK_QUANT);
-    this.#resLookY = nextResY;
+    quantizeDeltaWithResidualInto(cleanDy, this.#resLookY, REPLAY_LOOK_QUANT, quantScratch);
+    const qy = quantScratch.q;
+    this.#resLookY = quantScratch.rem;
 
-    const [qw, nextResW] = quantizeDeltaWithResidual(cleanDw, this.#resWheel, REPLAY_WHEEL_QUANT);
-    this.#resWheel = nextResW;
+    quantizeDeltaWithResidualInto(cleanDw, this.#resWheel, REPLAY_WHEEL_QUANT, quantScratch);
+    const qw = quantScratch.q;
+    this.#resWheel = quantScratch.rem;
 
     this.#buttons[idx] = (input.buttons >>> 0) & U16_MAX;
     this.#moveX[idx] = quantizeMove(input.moveX);
@@ -383,7 +399,7 @@ export class InputRingBuffer {
       if (Number.isFinite(f32Dt) && f32Dt > 0 && Math.abs(dtOrMarkers - TICK_S) > DT_DEFAULT_EPS) {
         dtVal = f32Dt;
       }
-    } else if (dtOrMarkers !== undefined) {
+    } else if (dtOrMarkers != null && typeof dtOrMarkers === 'object') {
       const dt = dtOrMarkers.dtS;
       if (dt !== undefined) {
         const f32Dt = Math.fround(dt);
@@ -411,10 +427,10 @@ export class InputRingBuffer {
     if (this.#count < this.capacity) this.#count++;
     this.#totalTicks++;
 
-    if (this.#totalTicks % this.#epochInterval === 0 && world.ring !== null) {
+    if (this.#totalTicks % this.#epochInterval === 0 && world.ring != null) {
       const slot = this.#epochs[this.#epochWrite] as MutableAnchor;
       copyWorldToMutableAnchor(world, world.ring, this.#baseAnchor.tick + this.#totalTicks, slot);
-      this.#epochWrite = this.#epochWrite + 1 === EPOCH_SLOTS ? 0 : this.#epochWrite + 1;
+      this.#epochWrite = this.#epochWrite + 1 === this.#epochs.length ? 0 : this.#epochWrite + 1;
     }
   }
 

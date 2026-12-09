@@ -34,16 +34,42 @@ const SHADOW_TILE_STRIDE_BYTES = SHADOW_TILE_STRIDE_FLOATS * 4;
 const MAX_SHADOW_CHUNKS = MAX_SHADOW_TILES * (MAX_INSTANCES_PER_TILE / WORKGROUP_SIZE);
 const SHADOW_BUCKET_COUNT = MAX_CASCADES * MAX_TREE_VARIANTS; // 256
 const SHADOW_COUNTERS_U32S = SHADOW_BUCKET_COUNT * 3; // counts, cursors, bases
+const SHADOW_CHUNK_MASK_U32S = MAX_SHADOW_CHUNKS * 2; // 64-lane visibility bitmask per chunk
 const SHADOW_ARG_STRIDE_BYTES = 20; // 5 x u32 DrawIndexedIndirectArgs
 const SHADOW_INDIRECT_BYTES = SHADOW_BUCKET_COUNT * SHADOW_ARG_STRIDE_BYTES; // 5120
-const SHADOW_CONFIG_BYTES = 112; // 7 x vec4 (sunAndReach + 4 spheres + countsAndCaps + limits)
+const SHADOW_CONFIG_BYTES = 160; // 10 x vec4 (sunAndReach + 4 spheres + countsAndCaps + limits + cascadeCaps + minBoundR + windParams)
 const SHADOW_DRAW_BUCKET_BYTES = 32; // ids: vec4<u32>, dims: vec4<f32>
 const VISIBLE_SHADOW_TREE_BYTES = 32; // 2 x vec4<f32>
-const MAX_VISIBLE_SHADOW = 49_152; // ~1.5 MB shared across active cascades (nearest cascades first)
-/** Fraction of rank-sorted trees kept on the furthest hero cascade (cascade 3, ~1.2 km). */
-export const SHADOW_FAR_CASCADE_MAX_RANK = 0.6;
+/** Maximum cascades receiving tree depth draws (Cascades 0..2; Cascade 3 relies on HeightfieldPart). */
+export const MAX_TREE_SHADOW_CASCADES = 3;
+/** Per-cascade rank-sorted tree retention fractions (Cascades 0..3). */
+export const SHADOW_CASCADE_MAX_RANK: readonly [number, number, number, number] = [
+  1.0, 0.65, 0.25, 0.0,
+];
+/** Per-cascade minimum unpadded tree bound radius as a multiple of cascade texel size (cascades 0..3). */
+export const SHADOW_MIN_BOUND_TEXELS: readonly [number, number, number, number] = [0, 2.5, 4.5, 0];
+/** Per-cascade instance ceilings preventing dense dawn forests from saturating rasterization (#1198). */
+export const SHADOW_CASCADE_MAX_INSTANCES: readonly [number, number, number, number] = [
+  1536, 2048, 2048, 0,
+];
+const MAX_VISIBLE_SHADOW =
+  SHADOW_CASCADE_MAX_INSTANCES[0] +
+  SHADOW_CASCADE_MAX_INSTANCES[1] +
+  SHADOW_CASCADE_MAX_INSTANCES[2]; // 5632 (~180 KB)
+/** Kept exported for callers referencing far cascade thinning; Cascade 3 tree shadows are now disabled (0). */
+export const SHADOW_FAR_CASCADE_MAX_RANK = SHADOW_CASCADE_MAX_RANK[3];
 /** Conservative vertical + crown radius pad (metres) for coarse tile-to-cascade overlap tests. */
-const TILE_CROWN_PAD_M = 56;
+const TILE_CROWN_PAD_M = 48;
+
+/**
+ * Physical upstream star-ray reach (m) for tree shadow casters as a function of star elevation
+ * `sunZ = sin(elev)`. A 36 m tree casts a shadow of `36 / tan(elev)` (~64–240 m) rather than
+ * `CASTER_REACH_M` (1000 m, sized for kilometre-tall ridges), keeping grazing dawn frustums lean (#1198).
+ */
+export function treeShadowReachM(sunZ: number): number {
+  if (!Number.isFinite(sunZ) || !(sunZ > 0)) return 0;
+  return Math.min(240, Math.max(64, 36 / Math.max(sunZ, 0.15)));
+}
 
 export const TREE_SHADOW_CULL_SHADER_WGSL = composeWgsl(
   FRAME_UNIFORMS_WGSL,
@@ -118,6 +144,8 @@ export interface TreeShadowPrepareCallbacks {
 
 export class TreeShadowCaster implements ShadowCaster {
   readonly name = 'trees';
+  /** Bitmask (bit `c` = cascade `c`) of cascades with overlapping tree tiles this frame. */
+  activeCascadeMask = 0;
 
   readonly #device: GPUDevice;
   readonly #callbacks: TreeShadowPrepareCallbacks;
@@ -206,7 +234,7 @@ export class TreeShadowCaster implements ShadowCaster {
       );
       this.#countersBuffer = makeBuf(
         'trees shadow counters',
-        SHADOW_COUNTERS_U32S * 4,
+        (SHADOW_COUNTERS_U32S + SHADOW_CHUNK_MASK_U32S) * 4,
         GPUBufferUsage.STORAGE,
       );
       this.#indirectBuffer = makeBuf(
@@ -340,8 +368,7 @@ export class TreeShadowCaster implements ShadowCaster {
                 arrayStride: TREE_VERTEX_STRIDE_BYTES,
                 attributes: [
                   { shaderLocation: 0, offset: 0, format: 'float32x3' },
-                  { shaderLocation: 1, offset: 12, format: 'float32x3' },
-                  { shaderLocation: 2, offset: 24, format: 'float32x2' },
+                  { shaderLocation: 1, offset: 24, format: 'float32x2' },
                 ],
               },
             ],
@@ -375,6 +402,7 @@ export class TreeShadowCaster implements ShadowCaster {
 
   prepareShadow(ctx: FrameContext, cascades: CascadeFrame): void {
     this.#active = false;
+    this.activeCascadeMask = 0;
     this.#activeCascades = 0;
     this.#activeVariantCount = 0;
     this.#activeMeshes = null;
@@ -388,8 +416,12 @@ export class TreeShadowCaster implements ShadowCaster {
     ) {
       return;
     }
-    const cCount = Math.min(MAX_CASCADES, Math.max(0, cascades.count | 0));
+    const cCount = Math.min(MAX_TREE_SHADOW_CASCADES, Math.max(0, cascades.count | 0));
     if (cCount === 0) return;
+
+    const sunZ = cascades.sun[2] ?? 0;
+    const reachM = treeShadowReachM(sunZ);
+    if (!(reachM > 0)) return;
 
     const src = this.#callbacks.syncForShadow(ctx);
     if (!src || src.variantCount <= 0 || src.meshes.loadedCount <= 0) return;
@@ -427,7 +459,9 @@ export class TreeShadowCaster implements ShadowCaster {
       const cz = midH - camH + sagitta;
       const tileRadius = Math.hypot(HALF_TILE_M, HALF_TILE_M, halfSpanH) + sagitta;
 
-      const cMask = tileCascadeOverlapMask(dsCenter, duCenter, cz, tileRadius, cascades);
+      const cMask =
+        tileCascadeOverlapMask(dsCenter, duCenter, cz, tileRadius, cascades, reachM) &
+        ((1 << cCount) - 1);
       if (cMask === 0) continue;
 
       const tileChunks = Math.ceil(slot.count / WORKGROUP_SIZE);
@@ -457,6 +491,14 @@ export class TreeShadowCaster implements ShadowCaster {
 
     if (tileCount === 0 || chunkCount === 0) return;
 
+    let activeMask = 0;
+    for (let c = 0; c < cCount; c++) {
+      if ((this.#cascadeMaskLo[c] ?? 0) !== 0 || (this.#cascadeMaskHi[c] ?? 0) !== 0) {
+        activeMask |= 1 << c;
+      }
+    }
+    if (activeMask === 0) return;
+
     this.#ensureBindGroups(
       ctx.frameUniforms,
       src.variantTableBuffer,
@@ -469,8 +511,8 @@ export class TreeShadowCaster implements ShadowCaster {
     const u32 = this.#configU32;
     f32[0] = cascades.sun[0] ?? 0;
     f32[1] = cascades.sun[1] ?? 0;
-    f32[2] = cascades.sun[2] ?? 1;
-    f32[3] = CASTER_REACH_M;
+    f32[2] = sunZ;
+    f32[3] = reachM;
     for (let c = 0; c < MAX_CASCADES; c++) {
       const dst = 4 + c * 4;
       if (c < cCount) {
@@ -490,10 +532,22 @@ export class TreeShadowCaster implements ShadowCaster {
     u32[21] = chunkCount >>> 0;
     u32[22] = MAX_VISIBLE_SHADOW >>> 0;
     u32[23] = cCount >>> 0;
-    f32[24] = SHADOW_FAR_CASCADE_MAX_RANK;
-    f32[25] = 0;
-    f32[26] = 0;
-    f32[27] = 0;
+    f32[24] = SHADOW_CASCADE_MAX_RANK[0];
+    f32[25] = SHADOW_CASCADE_MAX_RANK[1];
+    f32[26] = SHADOW_CASCADE_MAX_RANK[2];
+    f32[27] = SHADOW_CASCADE_MAX_RANK[3];
+    u32[28] = SHADOW_CASCADE_MAX_INSTANCES[0] >>> 0;
+    u32[29] = SHADOW_CASCADE_MAX_INSTANCES[1] >>> 0;
+    u32[30] = SHADOW_CASCADE_MAX_INSTANCES[2] >>> 0;
+    u32[31] = SHADOW_CASCADE_MAX_INSTANCES[3] >>> 0;
+    for (let c = 0; c < MAX_CASCADES; c++) {
+      const texelM = c < cCount ? (cascades.texelM[c] ?? 0) : 0;
+      f32[32 + c] = texelM * (SHADOW_MIN_BOUND_TEXELS[c] ?? 0);
+    }
+    f32[36] = src.windTimeS;
+    f32[37] = src.windStrength;
+    f32[38] = 0;
+    f32[39] = 0;
 
     this.#drawParamsF32[0] = src.windTimeS;
     this.#drawParamsF32[1] = src.windStrength;
@@ -507,18 +561,22 @@ export class TreeShadowCaster implements ShadowCaster {
     q.writeBuffer(this.#chunksBuffer, 0, chunks.buffer, chunks.byteOffset, chunkCount * 4);
 
     const cpass = ctx.encoder.beginComputePass(this.#computeDesc);
-    cpass.setBindGroup(0, this.#cullBindGroup);
-    cpass.setPipeline(this.#clearPipeline);
-    cpass.dispatchWorkgroups(Math.ceil(SHADOW_BUCKET_COUNT / WORKGROUP_SIZE));
-    cpass.setPipeline(this.#countPipeline);
-    cpass.dispatchWorkgroups(chunkCount);
-    cpass.setPipeline(this.#prefixPipeline);
-    cpass.dispatchWorkgroups(1);
-    cpass.setPipeline(this.#scatterPipeline);
-    cpass.dispatchWorkgroups(chunkCount);
-    cpass.end();
+    try {
+      cpass.setBindGroup(0, this.#cullBindGroup);
+      cpass.setPipeline(this.#clearPipeline);
+      cpass.dispatchWorkgroups(Math.ceil(SHADOW_BUCKET_COUNT / WORKGROUP_SIZE));
+      cpass.setPipeline(this.#countPipeline);
+      cpass.dispatchWorkgroups(chunkCount);
+      cpass.setPipeline(this.#prefixPipeline);
+      cpass.dispatchWorkgroups(1);
+      cpass.setPipeline(this.#scatterPipeline);
+      cpass.dispatchWorkgroups(chunkCount);
+    } finally {
+      cpass.end();
+    }
 
     this.#active = true;
+    this.activeCascadeMask = activeMask;
     this.#activeCascades = cCount;
     this.#activeVariantCount = src.variantCount;
     this.#activeMeshes = src.meshes;
@@ -567,6 +625,7 @@ export class TreeShadowCaster implements ShadowCaster {
     if (this.#destroyed) return;
     this.#destroyed = true;
     this.#active = false;
+    this.activeCascadeMask = 0;
     this.#activeMeshes = null;
     this.#configBuffer.destroy();
     this.#drawParamsBuffer.destroy();

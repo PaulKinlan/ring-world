@@ -37,6 +37,7 @@ import {
   isValidUiEchoCadence,
   isValidUiEchoTimbre,
   MAX_VISIBLE_ECHO_MARKERS,
+  normalizeEchoStonesPanelDetail,
   subjectLabel,
   timbreLabel,
   UI_CAIRN_DIRECTIONS,
@@ -150,7 +151,7 @@ const CSS = `
   flex-wrap: wrap;
   gap: 0.38em;
 }
-.aw-echo-play-btn {
+.aw-ui button.aw-echo-play-btn {
   min-height: 30px;
   padding: 0.24em 0.68em;
   font-size: 0.84em;
@@ -159,12 +160,12 @@ const CSS = `
   border-color: var(--aw-accent);
   color: var(--aw-text);
 }
-.aw-echo-policy-btn {
+.aw-ui button.aw-echo-policy-btn {
   min-height: 30px;
   padding: 0.24em 0.58em;
   font-size: 0.8em;
 }
-.aw-echo-policy-btn[aria-pressed="true"] {
+.aw-ui button.aw-echo-policy-btn[aria-pressed="true"] {
   background: var(--aw-accent-bg);
   border-color: var(--aw-accent);
   font-weight: 650;
@@ -205,7 +206,14 @@ const CSS = `
   border-color: var(--aw-accent);
   box-shadow: 0 0 12px rgb(255 200 114 / 0.4), 0 2px 10px rgb(0 0 0 / 0.52);
 }
-.aw-ui button.aw-echo-marker:focus-visible {
+.aw-ui button.aw-echo-marker:focus-visible,
+.aw-ui button.aw-echo-open-btn:focus-visible,
+.aw-ui button.aw-echo-play-btn:focus-visible,
+.aw-ui button.aw-echo-policy-btn:focus-visible,
+.aw-ui button.aw-echo-chip:focus-visible,
+.aw-ui button.aw-echo-submit:focus-visible,
+.aw-ui button.aw-echo-secondary:focus-visible,
+.aw-echo-field select:focus-visible {
   outline: 2px solid var(--aw-accent);
   outline-offset: 2px;
 }
@@ -284,7 +292,7 @@ const CSS = `
   flex-wrap: wrap;
   gap: 0.36em;
 }
-.aw-echo-chip {
+.aw-ui button.aw-echo-chip {
   min-height: 32px;
   padding: 0.28em 0.64em;
   font-size: 0.84em;
@@ -294,7 +302,7 @@ const CSS = `
   color: var(--aw-text);
   cursor: pointer;
 }
-.aw-echo-chip[aria-pressed="true"] {
+.aw-ui button.aw-echo-chip[aria-pressed="true"] {
   border-color: var(--aw-accent);
   background: var(--aw-accent-bg);
   font-weight: 650;
@@ -363,7 +371,7 @@ const CSS = `
   display: flex;
   gap: 0.5em;
 }
-.aw-echo-submit {
+.aw-ui button.aw-echo-submit {
   background: var(--aw-accent-bg);
   border-color: var(--aw-accent);
   color: var(--aw-text);
@@ -371,13 +379,14 @@ const CSS = `
   min-height: 36px;
   padding: 0.36em 0.9em;
 }
-.aw-echo-secondary {
+.aw-ui button.aw-echo-secondary {
   min-height: 36px;
   padding: 0.36em 0.8em;
 }
 @media (prefers-reduced-motion: reduce) {
   .aw-ui button.aw-echo-marker,
   .aw-echo-dialog,
+  .aw-echo-dialog::backdrop,
   .aw-echo-progress-fill {
     transition: none;
     animation: none;
@@ -391,6 +400,21 @@ const CSS = `
     color: CanvasText;
     border-color: Highlight;
   }
+  .aw-ui button.aw-echo-play-btn,
+  .aw-ui button.aw-echo-policy-btn,
+  .aw-ui button.aw-echo-chip,
+  .aw-ui button.aw-echo-submit,
+  .aw-ui button.aw-echo-secondary {
+    background: ButtonFace;
+    color: ButtonText;
+    border-color: ButtonText;
+  }
+  .aw-ui button.aw-echo-policy-btn[aria-pressed="true"],
+  .aw-ui button.aw-echo-chip[aria-pressed="true"] {
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+  }
   .aw-echo-dir,
   .aw-echo-badge {
     color: Highlight;
@@ -398,6 +422,27 @@ const CSS = `
   .aw-echo-marker-dot,
   .aw-echo-progress-fill {
     background: Highlight;
+    forced-color-adjust: none;
+  }
+  .aw-echo-progress-track {
+    forced-color-adjust: none;
+    background: Canvas;
+    border: 1px solid CanvasText;
+  }
+  .aw-ui button.aw-echo-marker[data-playing="true"],
+  .aw-echo-proximity[data-playing="true"] {
+    border: 2px solid Highlight;
+  }
+  .aw-ui button.aw-echo-marker:focus-visible,
+  .aw-ui button.aw-echo-open-btn:focus-visible,
+  .aw-ui button.aw-echo-play-btn:focus-visible,
+  .aw-ui button.aw-echo-policy-btn:focus-visible,
+  .aw-ui button.aw-echo-chip:focus-visible,
+  .aw-ui button.aw-echo-submit:focus-visible,
+  .aw-ui button.aw-echo-secondary:focus-visible,
+  .aw-echo-field select:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
 }
 `;
@@ -414,6 +459,19 @@ interface EchoMarkerSlot {
   lastPlaying: string;
   halfW: number;
   halfH: number;
+  projX: number;
+  projY: number;
+  sizeDirty: boolean;
+  visibleThisFrame: boolean;
+}
+
+/** Focused element, descending into open shadow roots so focus restore targets the real control. */
+function deepActiveElement(doc: Document): HTMLElement | null {
+  let active: Element | null = doc.activeElement;
+  for (let depth = 0; depth < 16 && active?.shadowRoot?.activeElement; depth++) {
+    active = active.shadowRoot.activeElement;
+  }
+  return active instanceof HTMLElement ? active : null;
 }
 
 const panel: Panel = {
@@ -493,6 +551,7 @@ const panel: Panel = {
     let removeNearestBtn: HTMLButtonElement | null = null;
 
     const dispatchAction = (detail: EchoStonesActionDetail): void => {
+      if (destroyed) return;
       doc.dispatchEvent(
         new CustomEvent<EchoStonesActionDetail>(ECHO_STONES_ACTION_EVENT, { detail }),
       );
@@ -515,7 +574,9 @@ const panel: Panel = {
         removeNearestBtn.disabled = nearest === null;
         setText(
           removeNearestBtn,
-          nearest ? `Remove Nearest (${formatLength(nearest.distanceM)})` : 'Remove Nearest',
+          nearest && Number.isFinite(nearest.distanceM)
+            ? `Remove Nearest (${formatLength(nearest.distanceM)})`
+            : 'Remove Nearest',
         );
       }
       if (badgeEl) {
@@ -573,7 +634,8 @@ const panel: Panel = {
       if (isPlaying && playback) {
         setText(proxTranscriptEl, playback.label);
         proxProgressTrack.hidden = false;
-        const pct = Math.round(Math.min(1, Math.max(0, playback.progress)) * 100);
+        const progress = Number.isFinite(playback.progress) ? playback.progress : 0;
+        const pct = Math.round(Math.min(1, Math.max(0, progress)) * 100);
         proxProgressFill.style.width = `${pct}%`;
         setText(proxPlayBtn, 'Stop');
         setAttr(proxPlayBtn, 'aria-label', 'Stop Echo-Stone playback');
@@ -591,31 +653,51 @@ const panel: Panel = {
     };
 
     const openComposer = (): void => {
-      if (!dialogEl || dialogEl.open) return;
-      const activeEl = doc.activeElement;
-      returnFocusTo = activeEl instanceof HTMLElement ? activeEl : openBtn;
+      if (destroyed || !dialogEl || dialogEl.open) return;
+      returnFocusTo = deepActiveElement(doc) ?? openBtn;
       api.exitPointerLock?.();
       api.releaseGameInput?.();
       updateComposerControls();
       if (typeof dialogEl.showModal === 'function') {
-        dialogEl.showModal();
+        try {
+          dialogEl.showModal();
+          // Only claim modality when the browser actually made the dialog modal.
+          dialogEl.setAttribute('aria-modal', 'true');
+        } catch {
+          // Detached or already non-modally open: fall back to the `open` attribute.
+          dialogEl.removeAttribute('aria-modal');
+          dialogEl.setAttribute('open', '');
+        }
       } else {
+        dialogEl.removeAttribute('aria-modal');
         dialogEl.setAttribute('open', '');
       }
       timbreBtns.get(selectedTimbre)?.focus();
     };
 
     const restoreFocus = (): void => {
-      if (returnFocusTo?.isConnected) {
-        returnFocusTo.focus();
-      }
+      const target = returnFocusTo;
       returnFocusTo = null;
+      if (!destroyed && target?.isConnected && typeof target.focus === 'function') {
+        target.focus();
+      }
     };
 
     const closeComposer = (): void => {
       if (!dialogEl) return;
+      if (!dialogEl.open && !dialogEl.hasAttribute('open')) {
+        dialogEl.removeAttribute('aria-modal');
+        returnFocusTo = null;
+        return;
+      }
+      dialogEl.removeAttribute('aria-modal');
       if (dialogEl.open && typeof dialogEl.close === 'function') {
-        dialogEl.close();
+        try {
+          dialogEl.close();
+        } catch {
+          dialogEl.removeAttribute('open');
+          restoreFocus();
+        }
       } else {
         dialogEl.removeAttribute('open');
         restoreFocus();
@@ -658,6 +740,9 @@ const panel: Panel = {
       const radiusM = state.ring.radiusM;
       const circumferenceM = state.ring.circumferenceM;
 
+      // Pass 1 (write-only): project every echo-stone and update visibility/text/attrs without
+      // reading layout geometry so dirty markers incur at most one batched reflow (#1182).
+      let anySizeDirty = false;
       for (let i = 0; i < count; i++) {
         const item = stones[i];
         const slot = slots[i];
@@ -679,10 +764,15 @@ const panel: Panel = {
         ) {
           slot.button.hidden = true;
           slot.stoneId = '';
+          slot.visibleThisFrame = false;
+          slot.sizeDirty = false;
           continue;
         }
         const wasHidden = slot.button.hidden;
         slot.button.hidden = false;
+        slot.visibleThisFrame = true;
+        slot.projX = projScratch.x;
+        slot.projY = projScratch.y;
         slot.stoneId = item.id;
         setAttr(slot.button, 'data-echo-id', item.id);
         const playingStr = String(Boolean(playback?.active && playback.stoneId === item.id));
@@ -692,7 +782,7 @@ const panel: Panel = {
         }
         const motif = formatEchoMotif(item.timbre, item.cadence);
         const distText = formatLength(projScratch.distanceM);
-        let sizeDirty = wasHidden || slot.halfW === 0;
+        let sizeDirty = Boolean(wasHidden) || slot.halfW === 0;
         if (motif !== slot.lastLabel) {
           slot.lastLabel = motif;
           setText(slot.label, motif);
@@ -704,23 +794,8 @@ const panel: Panel = {
           setText(slot.dist, distText);
           sizeDirty = true;
         }
-        if (sizeDirty) {
-          slot.halfW = slot.button.offsetWidth * 0.5;
-          slot.halfH = slot.button.offsetHeight * 0.5;
-        }
-        const padX = Math.max(12, slot.halfW + 12);
-        const padY = Math.max(12, slot.halfH + 12);
-        const drawX =
-          width > padX * 2 ? Math.max(padX, Math.min(width - padX, projScratch.x)) : width * 0.5;
-        const drawY =
-          height > padY * 2 ? Math.max(padY, Math.min(height - padY, projScratch.y)) : height * 0.5;
-        if (!(Math.abs(drawX - slot.lastX) < 0.25) || !(Math.abs(drawY - slot.lastY) < 0.25)) {
-          slot.lastX = drawX;
-          slot.lastY = drawY;
-          slot.button.dataset.x = drawX.toFixed(1);
-          slot.button.dataset.y = drawY.toFixed(1);
-          slot.button.style.transform = `translate3d(${drawX.toFixed(1)}px, ${drawY.toFixed(1)}px, 0) translate(-50%, -50%)`;
-        }
+        slot.sizeDirty = sizeDirty;
+        if (sizeDirty) anySizeDirty = true;
       }
 
       for (let i = count; i < slots.length; i++) {
@@ -728,6 +803,38 @@ const panel: Panel = {
         if (slot) {
           slot.button.hidden = true;
           slot.stoneId = '';
+          slot.visibleThisFrame = false;
+          slot.sizeDirty = false;
+        }
+      }
+
+      // Pass 2 (read-only): measure dirty marker dimensions in a single batched pass.
+      if (anySizeDirty) {
+        for (let i = 0; i < count; i++) {
+          const slot = slots[i];
+          if (!slot?.visibleThisFrame || !slot.sizeDirty) continue;
+          slot.halfW = slot.button.offsetWidth * 0.5;
+          slot.halfH = slot.button.offsetHeight * 0.5;
+          slot.sizeDirty = false;
+        }
+      }
+
+      // Pass 3 (write-only): apply clamped screen transforms without reading layout.
+      for (let i = 0; i < count; i++) {
+        const slot = slots[i];
+        if (!slot?.visibleThisFrame) continue;
+        const padX = Math.max(12, slot.halfW + 12);
+        const padY = Math.max(12, slot.halfH + 12);
+        const drawX =
+          width > padX * 2 ? Math.max(padX, Math.min(width - padX, slot.projX)) : width * 0.5;
+        const drawY =
+          height > padY * 2 ? Math.max(padY, Math.min(height - padY, slot.projY)) : height * 0.5;
+        if (!(Math.abs(drawX - slot.lastX) < 0.25) || !(Math.abs(drawY - slot.lastY) < 0.25)) {
+          slot.lastX = drawX;
+          slot.lastY = drawY;
+          slot.button.dataset.x = drawX.toFixed(1);
+          slot.button.dataset.y = drawY.toFixed(1);
+          slot.button.style.transform = `translate3d(${drawX.toFixed(1)}px, ${drawY.toFixed(1)}px, 0) translate(-50%, -50%)`;
         }
       }
     };
@@ -794,9 +901,13 @@ const panel: Panel = {
           lastPlaying: 'false',
           halfW: 0,
           halfH: 0,
+          projX: 0,
+          projY: 0,
+          sizeDirty: false,
+          visibleThisFrame: false,
         };
         button.addEventListener('click', () => {
-          if (!slot.stoneId) return;
+          if (destroyed || !slot.stoneId) return;
           if (playback?.active && playback.stoneId === slot.stoneId) {
             dispatchAction({ type: 'stop' });
           } else {
@@ -821,7 +932,9 @@ const panel: Panel = {
         'Echo-Stone',
         badgeEl,
       );
-      openBtn.addEventListener('click', () => openComposer());
+      openBtn.addEventListener('click', () => {
+        if (!destroyed) openComposer();
+      });
       frag.append(h('div', { class: 'aw-echo-bar' }, openBtn));
 
       // 3. Proximity & synchronized Tier 1 transcript pill
@@ -845,6 +958,7 @@ const panel: Panel = {
         'Play Echo',
       );
       proxPlayBtn.addEventListener('click', () => {
+        if (destroyed) return;
         if (playback?.active) {
           dispatchAction({ type: 'stop' });
         } else if (nearest) {
@@ -862,6 +976,7 @@ const panel: Panel = {
         'Auto-play: Off',
       );
       proxPolicyBtn.addEventListener('click', () => {
+        if (destroyed) return;
         const next: UiEchoPlaybackPolicy = playbackPolicy === 'auto' ? 'manual' : 'auto';
         playbackPolicy = next;
         renderProximityCard();
@@ -890,7 +1005,9 @@ const panel: Panel = {
         { type: 'button', class: 'aw-echo-secondary', 'aria-label': 'Close Echo-Stone composer' },
         'Close',
       );
-      closeXBtn.addEventListener('click', () => closeComposer());
+      closeXBtn.addEventListener('click', () => {
+        if (!destroyed) closeComposer();
+      });
 
       const timbreGrid = h('div', { class: 'aw-echo-chip-grid' });
       for (const timbre of UI_ECHO_TIMBRES) {
@@ -905,6 +1022,7 @@ const panel: Panel = {
           timbreLabel(timbre),
         );
         btn.addEventListener('click', () => {
+          if (destroyed) return;
           selectedTimbre = timbre;
           updateComposerControls();
         });
@@ -925,6 +1043,7 @@ const panel: Panel = {
           cadenceLabel(cadence),
         );
         btn.addEventListener('click', () => {
+          if (destroyed) return;
           selectedCadence = cadence;
           updateComposerControls();
         });
@@ -938,6 +1057,7 @@ const panel: Panel = {
         'Preview Tone',
       );
       previewToneBtn.addEventListener('click', () => {
+        if (destroyed) return;
         dispatchAction({
           type: 'preview',
           timbre: selectedTimbre,
@@ -980,6 +1100,7 @@ const panel: Panel = {
       );
 
       const syncPhraseFromSelects = (): void => {
+        if (destroyed) return;
         const candidate: UiCairnPhrase = {
           direction: (dirSelect?.value ?? DEFAULT_UI_CAIRN_PHRASE.direction) as UiCairnDirection,
           subject: (subjSelect?.value ?? DEFAULT_UI_CAIRN_PHRASE.subject) as UiCairnSubject,
@@ -1015,7 +1136,7 @@ const panel: Panel = {
         'Remove Nearest',
       );
       removeNearestBtn.addEventListener('click', () => {
-        if (!nearest) return;
+        if (destroyed || !nearest) return;
         dispatchAction({ type: 'remove', id: nearest.id });
       });
 
@@ -1024,7 +1145,9 @@ const panel: Panel = {
         { type: 'button', class: 'aw-echo-secondary', 'data-action': 'cancel' },
         'Cancel',
       );
-      cancelBtn.addEventListener('click', () => closeComposer());
+      cancelBtn.addEventListener('click', () => {
+        if (!destroyed) closeComposer();
+      });
 
       const submitBtn = h(
         'button',
@@ -1093,6 +1216,7 @@ const panel: Panel = {
 
       form.addEventListener('submit', (e) => {
         e.preventDefault();
+        if (destroyed) return;
         syncPhraseFromSelects();
         if (
           !isValidUiEchoTimbre(selectedTimbre) ||
@@ -1124,6 +1248,7 @@ const panel: Panel = {
         form,
       );
       dialogEl.addEventListener('close', () => {
+        dialogEl?.removeAttribute('aria-modal');
         restoreFocus();
       });
 
@@ -1134,8 +1259,13 @@ const panel: Panel = {
     };
 
     const onEchoStonesEvent = (evt: Event): void => {
+      if (destroyed || !evt || typeof evt !== 'object') return;
+      applySnapshot(normalizeEchoStonesPanelDetail((evt as CustomEvent<unknown>).detail));
+    };
+
+    /** Applies a detail that has already been through `normalizeEchoStonesPanelDetail`. */
+    const applySnapshot = (detail: EchoStonesPanelDetail | null): void => {
       if (destroyed) return;
-      const detail = (evt as CustomEvent<EchoStonesPanelDetail | undefined>).detail;
       if (!detail?.active) {
         active = false;
         stones = [];
@@ -1211,13 +1341,19 @@ const panel: Panel = {
         projectMarkers();
       },
       destroy() {
+        if (destroyed) return;
         destroyed = true;
         active = false;
         stopLoop();
         doc.removeEventListener(ECHO_STONES_EVENT, onEchoStonesEvent);
         closeComposer();
+        returnFocusTo = null;
         markersLayer?.remove();
         markersLayer = null;
+        stones = [];
+        nearest = null;
+        playback = null;
+        bridgeReadView = undefined;
       },
     };
   },

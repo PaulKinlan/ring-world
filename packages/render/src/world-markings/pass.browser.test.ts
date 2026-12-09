@@ -5,10 +5,13 @@
 import { FRAME_UNIFORMS_BYTES, type RingSpec, type ViewState } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { AmbientResources } from '../ambient/resources.ts';
 import { createGpu, type Gpu } from '../device/device.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
+import { ShadowResources } from '../shadows/resources.ts';
+import { isSoftwareWebGpuAdapter, tierForAdapter } from '../testing/software-adapter.ts';
 import { octEncode } from '../wgsl/octahedral.ts';
 import { buildStampAtlasTexture } from './atlas.ts';
 import { createWorldMarkingsPass } from './pass.ts';
@@ -238,9 +241,11 @@ describe('WorldMarkingsPass WebGPU projection (#172)', () => {
       wallNormal?: [number, number, number];
       wallCenterS?: number;
       darkSun?: boolean;
+      viewportScale?: number;
     }): Promise<[number, number, number]> => {
       const view = makeView();
       const [ox, oy] = octEncode(...(opts.wallNormal ?? [-1, 0, 0]));
+      const vpScale = opts.viewportScale ?? 1;
       writer.lightFill = (_r, _v, sunDir, sunColor, light, time) => {
         // Point sun straight at the wall (-s facing -> sun at -s/+z) unless dark cave.
         sunDir[0] = -0.8;
@@ -260,8 +265,8 @@ describe('WorldMarkingsPass WebGPU projection (#172)', () => {
         view,
         ring,
         toCamera: new Float64Array([0, 0, 0]),
-        width: W,
-        height: H,
+        width: W * vpScale,
+        height: H * vpScale,
         frameIndex: 1,
         exposure: 1,
       });
@@ -414,6 +419,59 @@ describe('WorldMarkingsPass WebGPU projection (#172)', () => {
     expect(caveSpore[1]).toBeGreaterThan(caveOchre[1] + 0.08);
     expect(caveSpore[2]).toBeGreaterThan(caveOchre[2] + 0.06);
 
+    // 7. TAA dynamic-resolution alignment (#1216): output viewport 2x internal depthTex must still
+    // unproject and draw identically to 1x (previously shifted off-target via frame.viewport.zw).
+    const dynResChalk = await renderScenario({
+      markings: [freshChalk],
+      useNr: true,
+      viewportScale: 2,
+    });
+    expect(Math.abs(dynResChalk[0] - hifiChalk[0])).toBeLessThan(0.01);
+
+    // 8. Live ShadowResources + AmbientResources grounding (#1216): cast shadow attenuates direct
+    // sunlight on markings and GTAO attenuates indirect ambient without affecting direct sun.
+    const darkShadowTex = device.createTexture({
+      size: { width: 1, height: 1 },
+      format: 'r8unorm',
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    });
+    device.queue.writeTexture(
+      { texture: darkShadowTex },
+      new Uint8Array([0]),
+      { bytesPerRow: 256 },
+      { width: 1, height: 1 },
+    );
+    const darkAoTex = device.createTexture({
+      size: { width: 1, height: 1 },
+      format: 'r32uint',
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    });
+    // Pack f16(ao=0.0) in low 16 bits and f16(linZ=3.0 -> 0x4200) in high 16 bits.
+    device.queue.writeTexture(
+      { texture: darkAoTex },
+      new Uint32Array([0x42000000]),
+      { bytesPerRow: 256 },
+      { width: 1, height: 1 },
+    );
+    const shadows = ShadowResources.for(device);
+    const ambient = AmbientResources.for(device);
+    try {
+      shadows.setCloudShadow(darkShadowTex.createView());
+      const shadowedChalk = await renderScenario({ markings: [freshChalk], useNr: true });
+      expect(shadowedChalk[0]).toBeLessThan(hifiChalk[0] * 0.45);
+      expect(shadowedChalk[0]).toBeGreaterThan(baseWall[0] + 0.01);
+
+      // Under dark shadow + full GTAO occlusion, indirect ambient darkens further.
+      ambient.setPacked(darkAoTex.createView(), 1.0);
+      const occludedChalk = await renderScenario({ markings: [freshChalk], useNr: true });
+      expect(occludedChalk[0]).toBeLessThan(shadowedChalk[0] * 0.7);
+    } finally {
+      shadows.setCloudShadow(null);
+      ambient.setPacked(null, 0);
+      darkShadowTex.destroy();
+      darkAoTex.destroy();
+    }
+
     pass.destroy();
     colorTex.destroy();
     depthTex.destroy();
@@ -533,7 +591,14 @@ describe('WorldMarkingsPass WebGPU projection (#172)', () => {
     const writer = new FrameUniformWriter();
     const view = makeView();
     const hasTs = device.features.has('timestamp-query');
-    const RUNS = 20;
+    const software = isSoftwareWebGpuAdapter(gpu.adapter);
+    const adapterTier = tierForAdapter(gpu.adapter);
+    const RUNS = software ? adapterTier.frames : 20;
+    const warmupSkip = software ? 1 : 4;
+    const lowW = software ? adapterTier.laptop.width : 1280;
+    const lowH = software ? adapterTier.laptop.height : 720;
+    const highW = software ? adapterTier.hero.width : 1920;
+    const highH = software ? adapterTier.hero.height : 1080;
     const querySet = hasTs ? device.createQuerySet({ type: 'timestamp', count: RUNS * 2 }) : null;
     const resolveBuf = hasTs
       ? device.createBuffer({
@@ -690,7 +755,7 @@ describe('WorldMarkingsPass WebGPU projection (#172)', () => {
       if (readBuf) {
         await readBuf.mapAsync(GPUMapMode.READ);
         const ts = new BigUint64Array(readBuf.getMappedRange());
-        for (let f = 4; f < RUNS; f++) {
+        for (let f = warmupSkip; f < RUNS; f++) {
           const deltaNs = Number((ts[f * 2 + 1] ?? 0n) - (ts[f * 2] ?? 0n));
           if (deltaNs >= 0 && deltaNs < 1e9) samplesMs.push(deltaNs / 1e6);
         }
@@ -712,17 +777,19 @@ describe('WorldMarkingsPass WebGPU projection (#172)', () => {
     };
 
     // Warm up Apple Metal GPU DVFS clock to steady-state active frequency before timing.
-    await benchRes(1920, 1080, true, decals64);
-    await benchRes(1920, 1080, true, decals64);
+    if (!software) {
+      await benchRes(highW, highH, true, decals64);
+      await benchRes(highW, highH, true, decals64);
+    }
 
-    const emptyFhd = await benchRes(1920, 1080, true, [], true);
-    const hdHifi = await benchRes(1280, 720, true, decals64);
-    const fhdHifi = await benchRes(1920, 1080, true, decals64);
-    const hdM1 = await benchRes(1280, 720, false, decals64);
-    const fhdM1 = await benchRes(1920, 1080, false, decals64);
+    const emptyFhd = await benchRes(highW, highH, true, [], true);
+    const hdHifi = await benchRes(lowW, lowH, true, decals64);
+    const fhdHifi = await benchRes(highW, highH, true, decals64);
+    const hdM1 = await benchRes(lowW, lowH, false, decals64);
+    const fhdM1 = await benchRes(highW, highH, false, decals64);
 
     console.log(
-      `[world-markings gpu] ts=${hdHifi.hasTimestamp} atlas=${atlasMs.toFixed(2)}ms | empty1080=${emptyFhd.p50.toFixed(3)}ms | 1280x720(hifi,64): p50=${hdHifi.p50.toFixed(3)}ms p95=${hdHifi.p95.toFixed(3)}ms | 1920x1080(hifi,64): p50=${fhdHifi.p50.toFixed(3)}ms p95=${fhdHifi.p95.toFixed(3)}ms | 1280x720(m1,64): p50=${hdM1.p50.toFixed(3)}ms p95=${hdM1.p95.toFixed(3)}ms | 1920x1080(m1,64): p50=${fhdM1.p50.toFixed(3)}ms p95=${fhdM1.p95.toFixed(3)}ms`,
+      `[world-markings gpu] adapter=${software ? 'software' : 'hardware'} ts=${hdHifi.hasTimestamp} atlas=${atlasMs.toFixed(2)}ms | empty(${highW}x${highH})=${emptyFhd.p50.toFixed(3)}ms | ${lowW}x${lowH}(hifi,64): p50=${hdHifi.p50.toFixed(3)}ms p95=${hdHifi.p95.toFixed(3)}ms | ${highW}x${highH}(hifi,64): p50=${fhdHifi.p50.toFixed(3)}ms p95=${fhdHifi.p95.toFixed(3)}ms | ${lowW}x${lowH}(m1,64): p50=${hdM1.p50.toFixed(3)}ms p95=${hdM1.p95.toFixed(3)}ms | ${highW}x${highH}(m1,64): p50=${fhdM1.p50.toFixed(3)}ms p95=${fhdM1.p95.toFixed(3)}ms`,
     );
 
     querySet?.destroy();

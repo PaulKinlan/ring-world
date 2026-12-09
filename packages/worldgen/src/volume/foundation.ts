@@ -5,8 +5,9 @@ import { floorMod, type MaterialId, TILE_BASE_M } from '@arcward/core';
 import { clamp, smoothstep } from '@arcward/detmath';
 import { fbm2 } from '@arcward/noise';
 import { LOCAL_CELL0_M, LOCAL_TILES_PER_CELL0, type RingContext } from '../context/ring-context.ts';
-import { evalBaseHeightNormalised, heightAt, materialAt } from '../terrain/layers.ts';
+import { evalBaseHeightNormalised, materialAt } from '../terrain/layers.ts';
 import { normaliseSU } from './types.ts';
+import { evalBaseFoundationWasm, evalHeightFast, evalMaterialFast } from './wasm/index.ts';
 
 /** Proposed cover thickness bounds (metres, design 10 "How deep: down to the ring"). */
 export const FOUNDATION_SEA_COVER_MIN_M = 3;
@@ -72,24 +73,34 @@ export function baseFoundationHeightAt(
   groundH: number,
   rawSurfaceMat?: MaterialId,
 ): number {
-  const norm = normaliseSU(ctx.tilesAround0, ts0, s);
+  const safeGroundH = Number.isFinite(groundH) ? groundH : 0;
+  if (!ctx || !Number.isFinite(ctx.tilesAround0) || ctx.tilesAround0 <= 0) {
+    return safeGroundH - FOUNDATION_PLAIN_COVER_MIN_M;
+  }
+  const safeTs0 = Number.isFinite(ts0) ? ts0 : 0;
+  const safeS = Number.isFinite(s) ? s : 0;
+  const safeU = Number.isFinite(u) ? u : 0;
+  const wasmF = evalBaseFoundationWasm(ctx, safeTs0, safeS, safeU, safeGroundH, rawSurfaceMat);
+  if (wasmF !== null) return wasmF;
+
+  const norm = normaliseSU(ctx.tilesAround0, safeTs0, safeS);
   const nTs0 = norm.ts0;
   const nS = norm.s;
   if (
     ctx.foundationBandM > 0 &&
-    groundH <= ctx.foundationBandM &&
-    (rawSurfaceMat ?? materialAt(ctx, nTs0, nS, u)) === ctx.materialIds.foundation
+    safeGroundH <= ctx.foundationBandM &&
+    (rawSurfaceMat ?? materialAt(ctx, nTs0, nS, safeU)) === ctx.materialIds.foundation
   ) {
-    return groundH;
+    return safeGroundH;
   }
 
-  const mountainT = smoothstep(MOUNTAIN_COVER_START_M, MOUNTAIN_COVER_FULL_M, groundH);
-  const slope = mountainT > 0 ? evalRegionalSlope(ctx, nTs0, nS, u) : 0;
+  const mountainT = smoothstep(MOUNTAIN_COVER_START_M, MOUNTAIN_COVER_FULL_M, safeGroundH);
+  const slope = mountainT > 0 ? evalRegionalSlope(ctx, nTs0, nS, safeU) : 0;
 
   const tilePosS = nTs0 + nS * INV_TILE_BASE;
   let xL = tilePosS * INV_LOCAL_TILES;
   if (xL >= ctx.localPeriodS) xL = floorMod(xL, ctx.localPeriodS);
-  const yL = u * INV_LOCAL_CELL0;
+  const yL = safeU * INV_LOCAL_CELL0;
   const seed = (ctx.fbmSeed ^ FOUNDATION_NOISE_SALT) >>> 0;
   const rawN = fbm2(seed, xL, yL, ctx.localOctaves, 0, FOUNDATION_NOISE_OCTAVES);
   const n = clamp(0.5 + 0.5 * rawN, 0, 1);
@@ -99,14 +110,14 @@ export function baseFoundationHeightAt(
   const plainDepth =
     FOUNDATION_PLAIN_COVER_MIN_M +
     n * (FOUNDATION_PLAIN_COVER_MAX_M - FOUNDATION_PLAIN_COVER_MIN_M);
-  const seaToPlain = smoothstep(ctx.waterLevelM, ctx.waterLevelM + 25, groundH);
+  const seaToPlain = smoothstep(ctx.waterLevelM, ctx.waterLevelM + 25, safeGroundH);
   const ridgeThin = mountainT > 0 ? 1 - 0.72 * smoothstep(0.65, 1.5, slope) : 1;
   const coverM =
     seaDepth +
     (plainDepth - seaDepth) * seaToPlain +
     mountainT * ridgeThin * (FOUNDATION_MOUNTAIN_COVER_MAX_M - plainDepth);
 
-  return Math.min(groundH - coverM, groundH);
+  return Math.min(safeGroundH - coverM, safeGroundH);
 }
 
 /**
@@ -114,8 +125,14 @@ export function baseFoundationHeightAt(
  * `(ts0, s, u)`. Guaranteed `<= heightAt(ctx, ts0, s, u)` and periodic across `ts0 = 0`.
  */
 export function foundationHeightAt(ctx: RingContext, ts0: number, s: number, u: number): number {
-  const groundH = heightAt(ctx, ts0, s, u);
-  return baseFoundationHeightAt(ctx, ts0, s, u, groundH);
+  if (!ctx || !Number.isFinite(ctx.tilesAround0) || ctx.tilesAround0 <= 0) {
+    return -FOUNDATION_PLAIN_COVER_MIN_M;
+  }
+  const safeTs0 = Number.isFinite(ts0) ? ts0 : 0;
+  const safeS = Number.isFinite(s) ? s : 0;
+  const safeU = Number.isFinite(u) ? u : 0;
+  const groundH = evalHeightFast(ctx, safeTs0, safeS, safeU);
+  return baseFoundationHeightAt(ctx, safeTs0, safeS, safeU, groundH);
 }
 
 /**
@@ -143,21 +160,31 @@ export function subsurfaceMaterialAt(
   foundationH?: number,
   surfaceMat?: MaterialId,
 ): MaterialId {
-  const g = groundH ?? heightAt(ctx, ts0, s, u);
+  if (!ctx?.materialIds) return 0 as MaterialId;
+  const safeTs0 = Number.isFinite(ts0) ? ts0 : 0;
+  const safeS = Number.isFinite(s) ? s : 0;
+  const safeU = Number.isFinite(u) ? u : 0;
+  const g =
+    groundH !== undefined && Number.isFinite(groundH)
+      ? groundH
+      : evalHeightFast(ctx, safeTs0, safeS, safeU);
+  const safeH = Number.isFinite(h) ? h : g;
+  const safeFound =
+    foundationH !== undefined && Number.isFinite(foundationH) ? foundationH : undefined;
   // Since `baseFoundationHeightAt` is always <= `g`, and <= `g - FOUNDATION_SEA_COVER_MIN_M` (3 m)
   // whenever `ctx.foundationBandM <= 0 || g > ctx.foundationBandM`, heights strictly above the
   // foundation shell margin cannot classify as `foundation` and skip foundation noise completely.
   if (
-    foundationH === undefined &&
-    (h > g + FOUNDATION_SHELL_MARGIN_M ||
-      (h >= g - SURFACE_SKIN_DEPTH_M && (ctx.foundationBandM <= 0 || g > ctx.foundationBandM)))
+    safeFound === undefined &&
+    (safeH > g + FOUNDATION_SHELL_MARGIN_M ||
+      (safeH >= g - SURFACE_SKIN_DEPTH_M && (ctx.foundationBandM <= 0 || g > ctx.foundationBandM)))
   ) {
-    return solidSurfaceMaterial(ctx, surfaceMat ?? materialAt(ctx, ts0, s, u));
+    return solidSurfaceMaterial(ctx, surfaceMat ?? evalMaterialFast(ctx, safeTs0, safeS, safeU));
   }
-  const f = foundationH ?? baseFoundationHeightAt(ctx, ts0, s, u, g, surfaceMat);
-  if (h <= f + FOUNDATION_SHELL_MARGIN_M) return ctx.materialIds.foundation;
-  if (h >= g - SURFACE_SKIN_DEPTH_M) {
-    return solidSurfaceMaterial(ctx, surfaceMat ?? materialAt(ctx, ts0, s, u));
+  const f = safeFound ?? baseFoundationHeightAt(ctx, safeTs0, safeS, safeU, g, surfaceMat);
+  if (safeH <= f + FOUNDATION_SHELL_MARGIN_M) return ctx.materialIds.foundation;
+  if (safeH >= g - SURFACE_SKIN_DEPTH_M) {
+    return solidSurfaceMaterial(ctx, surfaceMat ?? evalMaterialFast(ctx, safeTs0, safeS, safeU));
   }
   return ctx.materialIds.rock;
 }

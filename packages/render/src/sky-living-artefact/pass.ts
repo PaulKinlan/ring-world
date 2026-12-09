@@ -166,7 +166,9 @@ export class SkyLivingArtefactPass implements RenderPass {
       this.#paramsBuffer = buffer;
     } catch (err) {
       buffer?.destroy();
-      this.destroy();
+      if (this.#initToken === token) {
+        this.destroy();
+      }
       throw err;
     }
   }
@@ -252,8 +254,21 @@ export class SkyLivingArtefactPass implements RenderPass {
       return;
     }
 
-    const fbW = Math.floor(ctx.width);
-    const fbH = Math.floor(ctx.height);
+    const hifiCtx = ctx as HifiFrameContext;
+    const rawW =
+      hifiCtx.targets &&
+      Number.isFinite(hifiCtx.targets.internalWidth) &&
+      hifiCtx.targets.internalWidth >= 1
+        ? hifiCtx.targets.internalWidth
+        : ctx.width;
+    const rawH =
+      hifiCtx.targets &&
+      Number.isFinite(hifiCtx.targets.internalHeight) &&
+      hifiCtx.targets.internalHeight >= 1
+        ? hifiCtx.targets.internalHeight
+        : ctx.height;
+    const fbW = Math.floor(rawW);
+    const fbH = Math.floor(rawH);
     if (fbW <= 0 || fbH <= 0) return;
 
     const activeTotal = evaluateSignalsInto(
@@ -494,31 +509,43 @@ export class SkyLivingArtefactPass implements RenderPass {
       this.#boundFrameUniforms = ctx.frameUniforms;
     }
 
-    const shared = (ctx as HifiFrameContext).sharedColorPass;
-    let pass: GPURenderPassEncoder;
-    let ownPass = false;
-    if (shared?.hasDepth) {
-      pass = shared.encoder;
-    } else {
-      this.#color.view = ctx.colorView;
-      this.#depth.view = ctx.depthView;
-      pass = ctx.encoder.beginRenderPass(this.#passDesc);
-      ownPass = true;
-    }
-    const clipScissor = (scW < fbW || scH < fbH) && typeof pass.setScissorRect === 'function';
+    const shared = hifiCtx.sharedColorPass;
+    const useShared = Boolean(shared?.hasDepth);
+    let pass: GPURenderPassEncoder | undefined;
     let scissorApplied = false;
     try {
+      if (useShared && shared) {
+        pass = shared.encoder;
+      } else {
+        this.#color.view = ctx.colorView;
+        this.#depth.view = ctx.depthView;
+        pass = ctx.encoder.beginRenderPass(this.#passDesc);
+      }
+      const clipScissor = (scW < fbW || scH < fbH) && typeof pass.setScissorRect === 'function';
+      if (useShared && typeof pass.setViewport === 'function') {
+        pass.setViewport(0, 0, fbW, fbH, 0, 1);
+      }
       if (clipScissor) {
         pass.setScissorRect(scX, scY, scW, scH);
         scissorApplied = true;
+      } else if (useShared && typeof pass.setScissorRect === 'function') {
+        pass.setScissorRect(0, 0, fbW, fbH);
       }
       pass.setPipeline(pipeline);
       pass.setBindGroup(0, this.#bindGroup);
       pass.draw(6, quadCount);
       this.lastDrawCalls = 1;
     } finally {
-      if (scissorApplied) pass.setScissorRect(0, 0, fbW, fbH);
-      if (ownPass) pass.end();
+      if (useShared) {
+        if (scissorApplied && pass) pass.setScissorRect(0, 0, fbW, fbH);
+      } else {
+        try {
+          pass?.end();
+        } finally {
+          this.#color.view = undefined as unknown as GPUTextureView;
+          this.#depth.view = undefined as unknown as GPUTextureView;
+        }
+      }
     }
   }
 

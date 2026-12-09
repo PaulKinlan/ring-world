@@ -16,14 +16,20 @@ const SHADOW_INV_65535: f32 = 1.0 / 65535.0;
 const SHADOW_INV_4096: f32 = 1.0 / 4096.0;
 
 struct ShadowCullConfig {
-  // xyz: unit direction towards the star (camera-relative local frame), w: casterReachM
+  // xyz: unit direction towards the star (camera-relative local frame), w: treeShadowReachM
   sunAndReach: vec4<f32>,
   // Per cascade (0..3): xyz = camera-relative sphere center (m), w = sphere radius (m)
   spheres: array<vec4<f32>, 4>,
-  // x: variantCount, y: chunkCount, z: maxVisible, w: cascadeCount (1..4)
+  // x: variantCount, y: chunkCount, z: maxVisible, w: cascadeCount (1..3)
   countsAndCaps: vec4<u32>,
-  // x: farCascadeMaxRank (in (0, 1] for cascade 3 thinning), yzw: reserved
+  // Per-cascade max normalized rank in [0, 1] (0 disables cascade)
   limits: vec4<f32>,
+  // Per-cascade maximum emitted shadow instances (#1198)
+  cascadeCaps: vec4<u32>,
+  // Per-cascade minimum unpadded bound radius (m) to filter sub-texel saplings (cascades 0..3)
+  minBoundR: vec4<f32>,
+  // x: wrapped wind time (s), y: wind strength, zw: reserved
+  windParams: vec4<f32>,
 };
 
 struct ShadowVariantInfo {
@@ -46,8 +52,8 @@ struct ShadowCullTile {
 struct VisibleShadowTree {
   // x: camera-relative ds (m), y: camera-relative du (m), z: terrain h (m), w: uniform scale
   posScale: vec4<f32>,
-  // x: yaw (rad), y: deterministic wind phase (rad), zw: reserved
-  yawAndPhase: vec4<f32>,
+  // x: cos(yaw), y: sin(yaw), z: precomputed primary wind sway (m, 0 on cascades >= 2), w: reserved
+  yawAndSway: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
@@ -67,6 +73,7 @@ struct ShadowEval {
   du: f32,
   h: f32,
   scale: f32,
+  baseHeight: f32,
   yaw: f32,
   phase: f32,
 };
@@ -74,6 +81,26 @@ struct ShadowEval {
 fn evaluateShadowPacked(tile: ShadowCullTile, raw: vec4<u32>, needAngles: bool) -> ShadowEval {
   var res: ShadowEval;
   res.cascadeMask = 0u;
+
+  let cCount = min(cfg.countsAndCaps.w, SHADOW_MAX_CASCADES);
+  // Reject rank-thinned or disabled cascades before unpacking coordinates or cylinder projection.
+  var effMask = tile.slotInfo.z & ((1u << cCount) - 1u);
+  let rankNorm = f32((raw.w >> 18u) & 0xfffu) * SHADOW_INV_4096;
+  if (cfg.limits.x <= 0.0 || rankNorm > cfg.limits.x) {
+    effMask = effMask & ~1u;
+  }
+  if (cfg.limits.y <= 0.0 || rankNorm > cfg.limits.y) {
+    effMask = effMask & ~2u;
+  }
+  if (cfg.limits.z <= 0.0 || rankNorm > cfg.limits.z) {
+    effMask = effMask & ~4u;
+  }
+  if (cfg.limits.w <= 0.0 || rankNorm > cfg.limits.w) {
+    effMask = effMask & ~8u;
+  }
+  if (effMask == 0u) {
+    return res;
+  }
 
   let vSlot = raw.w & 0xffu;
   if (vSlot >= cfg.countsAndCaps.x || vSlot >= SHADOW_MAX_VARIANTS) {
@@ -84,36 +111,43 @@ fn evaluateShadowPacked(tile: ShadowCullTile, raw: vec4<u32>, needAngles: bool) 
     return res;
   }
 
-  let localDs = f32(raw.x & 0xffffu) * SHADOW_INV_65535 * SHADOW_PLANT_TILE_EDGE_M;
-  let localDu = f32((raw.x >> 16u) & 0xffffu) * SHADOW_INV_65535 * SHADOW_PLANT_TILE_EDGE_M;
-  let h = bitcast<f32>(raw.y);
   let scale = f32((raw.z >> 16u) & 0xffffu) * SHADOW_INV_65535 * SHADOW_MAX_PACKED_SCALE;
   if (!(scale > 0.0)) {
     return res;
   }
 
+  // Filter sub-texel saplings per cascade before cylinder projection.
+  let rawBoundR = vInfo.dims.z * scale;
+  if (rawBoundR < cfg.minBoundR.y) {
+    effMask = effMask & ~2u;
+  }
+  if (rawBoundR < cfg.minBoundR.z) {
+    effMask = effMask & ~4u;
+  }
+  if (rawBoundR < cfg.minBoundR.w) {
+    effMask = effMask & ~8u;
+  }
+  if (effMask == 0u) {
+    return res;
+  }
+
+  let localDs = f32(raw.x & 0xffffu) * SHADOW_INV_65535 * SHADOW_PLANT_TILE_EDGE_M;
+  let localDu = f32((raw.x >> 16u) & 0xffffu) * SHADOW_INV_65535 * SHADOW_PLANT_TILE_EDGE_M;
+  let h = bitcast<f32>(raw.y);
   let ds = tile.originAndAnchor.x + localDs;
   let du = tile.originAndAnchor.y + localDu;
   let heightM = vInfo.dims.x * scale;
-  let boundR = vInfo.dims.z * scale * 1.12 + 1.5;
+  let boundR = rawBoundR * 1.12 + 1.5;
   let centerH = h + 0.5 * heightM;
   let camRelCenter = cylinderCamRelPos(ds, du, centerH, frame.cameraRing.z, frame.ring.x);
 
   let sun = cfg.sunAndReach.xyz;
   let reach = cfg.sunAndReach.w;
-  let cCount = min(cfg.countsAndCaps.w, SHADOW_MAX_CASCADES);
-  let tileMask = tile.slotInfo.z;
-  let rankNorm = f32((raw.w >> 18u) & 0xfffu) * SHADOW_INV_4096;
   var hitMask: u32 = 0u;
 
   for (var c = 0u; c < cCount; c++) {
     let bit = 1u << c;
-    if ((tileMask & bit) == 0u) {
-      continue;
-    }
-    // On the furthest cascade (index 3, ~1.2 km), skip sub-texel saplings so major canopy trees
-    // keep crisp shadows without saturating the shared instance budget.
-    if (c == 3u && rankNorm > cfg.limits.x) {
+    if ((effMask & bit) == 0u) {
       continue;
     }
     let sph = cfg.spheres[c];
@@ -139,14 +173,25 @@ fn evaluateShadowPacked(tile: ShadowCullTile, raw: vec4<u32>, needAngles: bool) 
   res.du = du;
   res.h = h;
   res.scale = scale;
+  res.baseHeight = vInfo.dims.x;
   if (needAngles) {
     res.yaw = f32(raw.z & 0xffffu) * SHADOW_INV_65535 * SHADOW_TWO_PI;
-    let anchorS = tile.originAndAnchor.z + localDs;
-    let anchorU = tile.originAndAnchor.w + localDu;
-    res.phase = fract(sin(anchorS * 0.0713 + anchorU * 0.1137) * 43758.5453) * SHADOW_TWO_PI;
+    if ((hitMask & 3u) != 0u && cfg.windParams.y > 0.0) {
+      let anchorS = tile.originAndAnchor.z + localDs;
+      let anchorU = tile.originAndAnchor.w + localDu;
+      res.phase = fract(sin(anchorS * 0.0713 + anchorU * 0.1137) * 43758.5453) * SHADOW_TWO_PI;
+    }
   }
   return res;
 }
+
+const SHADOW_CHUNK_MASK_OFFSET: u32 = 768u;
+
+var<workgroup> wgCounts: array<atomic<u32>, SHADOW_BUCKET_COUNT>;
+var<workgroup> wgShadowLaneMasks: array<atomic<u32>, 2>;
+var<workgroup> wgShadowScatterMask: array<u32, 2>;
+var<workgroup> shadowPrefixScan: array<u32, SHADOW_BUCKET_COUNT>;
+var<workgroup> shadowCascadeTotals: array<u32, SHADOW_MAX_CASCADES>;
 
 @compute @workgroup_size(64)
 fn csShadowClear(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -174,56 +219,119 @@ fn csShadowCount(
   if (chunkIdx >= cfg.countsAndCaps.y) {
     return;
   }
+  let cCount = min(cfg.countsAndCaps.w, SHADOW_MAX_CASCADES);
+  let activeBuckets = cCount * SHADOW_MAX_VARIANTS;
+  if (lid.x < 2u) {
+    atomicStore(&wgShadowLaneMasks[lid.x], 0u);
+  }
+  for (var i = lid.x; i < activeBuckets; i += 64u) {
+    atomicStore(&wgCounts[i], 0u);
+  }
+  workgroupBarrier();
+
   let packedChunk = chunks[chunkIdx];
   let tileIdx = packedChunk & 0xffffu;
   let subChunk = packedChunk >> 16u;
   let tile = cullTiles[tileIdx];
   let localIdx = subChunk * 64u + lid.x;
-  if (localIdx >= tile.slotInfo.y) {
+  if (localIdx < tile.slotInfo.y) {
+    let raw = packedPool[tile.slotInfo.x * SHADOW_MAX_INSTANCES_PER_TILE + localIdx];
+    let ev = evaluateShadowPacked(tile, raw, false);
+    if (ev.cascadeMask != 0u) {
+      atomicOr(&wgShadowLaneMasks[lid.x >> 5u], 1u << (lid.x & 31u));
+      for (var c = 0u; c < cCount; c++) {
+        if ((ev.cascadeMask & (1u << c)) != 0u) {
+          atomicAdd(&wgCounts[c * SHADOW_MAX_VARIANTS + ev.variantSlot], 1u);
+        }
+      }
+    }
+  }
+  workgroupBarrier();
+
+  if (lid.x < 2u) {
+    atomicStore(
+      &counters[SHADOW_CHUNK_MASK_OFFSET + chunkIdx * 2u + lid.x],
+      atomicLoad(&wgShadowLaneMasks[lid.x]),
+    );
+  }
+  if ((atomicLoad(&wgShadowLaneMasks[0]) | atomicLoad(&wgShadowLaneMasks[1])) == 0u) {
     return;
   }
-  let raw = packedPool[tile.slotInfo.x * SHADOW_MAX_INSTANCES_PER_TILE + localIdx];
-  let ev = evaluateShadowPacked(tile, raw, false);
-  if (ev.cascadeMask == 0u) {
-    return;
-  }
-  let cCount = min(cfg.countsAndCaps.w, SHADOW_MAX_CASCADES);
-  for (var c = 0u; c < cCount; c++) {
-    if ((ev.cascadeMask & (1u << c)) != 0u) {
-      atomicAdd(&counters[c * SHADOW_MAX_VARIANTS + ev.variantSlot], 1u);
+
+  for (var i = lid.x; i < activeBuckets; i += 64u) {
+    let n = atomicLoad(&wgCounts[i]);
+    if (n > 0u) {
+      atomicAdd(&counters[i], n);
     }
   }
 }
 
-@compute @workgroup_size(1)
-fn csShadowPrefix() {
-  let maxVis = cfg.countsAndCaps.z;
+@compute @workgroup_size(256)
+fn csShadowPrefix(@builtin(local_invocation_id) localId: vec3<u32>) {
+  let lid = localId.x;
+  let c = lid >> 6u;
+  let v = lid & 63u;
   let cCount = min(cfg.countsAndCaps.w, SHADOW_MAX_CASCADES);
-  var running: u32 = 0u;
-  for (var c = 0u; c < cCount; c++) {
-    for (var v = 0u; v < SHADOW_MAX_VARIANTS; v++) {
-      let b = c * SHADOW_MAX_VARIANTS + v;
-      let rawCount = atomicLoad(&counters[b]);
-      let avail = select(0u, maxVis - running, running < maxVis);
-      let capped = min(rawCount, avail);
-      atomicStore(&counters[SHADOW_BASE_OFFSET + b], running);
-      atomicStore(&counters[b], capped);
-      running += capped;
+  let cascadeActive = c < cCount;
 
-      let vInfo = variants.entries[v];
-      // Use full LOD 0 mesh on Cascade 0 (near camera) for crisp frond/branch silhouettes,
-      // and simplified LOD 1 on Cascades 1..3 for fast distant shadow rasterization.
-      let useLod1 = c > 0u && vInfo.lods.w > 0u;
-      let idxCount = select(vInfo.lods.y, vInfo.lods.w, useLod1);
-      let firstIdx = select(vInfo.lods.x, vInfo.lods.z, useLod1);
-      let ao = b * 5u;
-      indirectArgs[ao] = idxCount;
-      indirectArgs[ao + 1u] = select(0u, capped, idxCount > 0u);
-      indirectArgs[ao + 2u] = firstIdx;
-      indirectArgs[ao + 3u] = vInfo.header.z;
-      indirectArgs[ao + 4u] = 0u;
-    }
+  var rawCount: u32 = 0u;
+  if (cascadeActive) {
+    rawCount = atomicLoad(&counters[lid]);
   }
+  shadowPrefixScan[lid] = rawCount;
+  workgroupBarrier();
+
+  for (var offset: u32 = 1u; offset < SHADOW_MAX_VARIANTS; offset = offset << 1u) {
+    var addVal: u32 = 0u;
+    if (v >= offset) {
+      addVal = shadowPrefixScan[lid - offset];
+    }
+    workgroupBarrier();
+    if (v >= offset) {
+      shadowPrefixScan[lid] = shadowPrefixScan[lid] + addVal;
+    }
+    workgroupBarrier();
+  }
+
+  let cascadeLimit = cfg.cascadeCaps[c];
+  var prevInCascade: u32 = 0u;
+  if (v > 0u) {
+    prevInCascade = min(shadowPrefixScan[lid - 1u], cascadeLimit);
+  }
+  let endInCascade = min(shadowPrefixScan[lid], cascadeLimit);
+  if (v == (SHADOW_MAX_VARIANTS - 1u)) {
+    shadowCascadeTotals[c] = select(0u, endInCascade, cascadeActive);
+  }
+  workgroupBarrier();
+
+  if (!cascadeActive) {
+    return;
+  }
+  var cascadeBase: u32 = 0u;
+  if (c > 0u) { cascadeBase += shadowCascadeTotals[0]; }
+  if (c > 1u) { cascadeBase += shadowCascadeTotals[1]; }
+  if (c > 2u) { cascadeBase += shadowCascadeTotals[2]; }
+
+  let maxVis = cfg.countsAndCaps.z;
+  let globalStart = min(cascadeBase + prevInCascade, maxVis);
+  let globalEnd = min(cascadeBase + endInCascade, maxVis);
+  let capped = globalEnd - globalStart;
+
+  atomicStore(&counters[SHADOW_BASE_OFFSET + lid], globalStart);
+  atomicStore(&counters[lid], capped);
+
+  let vInfo = variants.entries[v];
+  // Use simplified LOD 1 across all active shadow cascades (falling back to LOD 0 only when
+  // lod1IndexCount == 0) to keep PCF-filtered tree shadows crisp at 3-4x lower vertex cost (#1198).
+  let useLod1 = vInfo.lods.w > 0u;
+  let idxCount = select(vInfo.lods.y, vInfo.lods.w, useLod1);
+  let firstIdx = select(vInfo.lods.x, vInfo.lods.z, useLod1);
+  let ao = lid * 5u;
+  indirectArgs[ao] = idxCount;
+  indirectArgs[ao + 1u] = select(0u, capped, idxCount > 0u);
+  indirectArgs[ao + 2u] = firstIdx;
+  indirectArgs[ao + 3u] = vInfo.header.z;
+  indirectArgs[ao + 4u] = 0u;
 }
 
 @compute @workgroup_size(64)
@@ -233,6 +341,16 @@ fn csShadowScatter(
 ) {
   let chunkIdx = wid.x;
   if (chunkIdx >= cfg.countsAndCaps.y) {
+    return;
+  }
+  if (lid.x < 2u) {
+    wgShadowScatterMask[lid.x] = atomicLoad(&counters[SHADOW_CHUNK_MASK_OFFSET + chunkIdx * 2u + lid.x]);
+  }
+  workgroupBarrier();
+  if ((wgShadowScatterMask[0] | wgShadowScatterMask[1]) == 0u) {
+    return;
+  }
+  if ((wgShadowScatterMask[lid.x >> 5u] & (1u << (lid.x & 31u))) == 0u) {
     return;
   }
   let packedChunk = chunks[chunkIdx];
@@ -248,6 +366,13 @@ fn csShadowScatter(
   if (ev.cascadeMask == 0u) {
     return;
   }
+  let cy = cos(ev.yaw);
+  let sy = sin(ev.yaw);
+  var primarySway = 0.0;
+  if ((ev.cascadeMask & 3u) != 0u && cfg.windParams.y > 0.0) {
+    let amp = cfg.windParams.y * max(0.4, ev.scale * (ev.baseHeight * 0.06));
+    primarySway = sin(cfg.windParams.x * 1.15 + ev.phase) * (0.28 * amp);
+  }
   let cCount = min(cfg.countsAndCaps.w, SHADOW_MAX_CASCADES);
   for (var c = 0u; c < cCount; c++) {
     if ((ev.cascadeMask & (1u << c)) != 0u) {
@@ -256,9 +381,10 @@ fn csShadowScatter(
       let idx = atomicAdd(&counters[SHADOW_CURSOR_OFFSET + b], 1u);
       if (idx < limit) {
         let base = atomicLoad(&counters[SHADOW_BASE_OFFSET + b]);
+        let swayAmt = select(0.0, primarySway, c <= 1u);
         visibleInstances[base + idx] = VisibleShadowTree(
           vec4<f32>(ev.ds, ev.du, ev.h, ev.scale),
-          vec4<f32>(ev.yaw, ev.phase, 0.0, 0.0),
+          vec4<f32>(cy, sy, swayAmt, 0.0),
         );
       }
     }

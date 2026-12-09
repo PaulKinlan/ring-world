@@ -40,16 +40,56 @@ export interface AttachSurveyCalloutsOptions {
 }
 
 function isEditableTarget(target: EventTarget | null): boolean {
-  const el = target as HTMLElement | null;
-  if (!el) return false;
+  if (!target || typeof target !== 'object') return false;
+  const el = target as { tagName?: string; isContentEditable?: boolean; type?: string };
   if (el.isContentEditable) return true;
-  const tag = el.tagName;
+  const tag = el.tagName?.toUpperCase();
   if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
   if (tag === 'INPUT') {
-    const type = (el as HTMLInputElement).type;
-    return type !== 'range' && type !== 'button' && type !== 'checkbox' && type !== 'radio';
+    const type = el.type?.toLowerCase();
+    return (
+      type !== 'range' &&
+      type !== 'button' &&
+      type !== 'checkbox' &&
+      type !== 'radio' &&
+      type !== 'submit' &&
+      type !== 'reset' &&
+      type !== 'file' &&
+      type !== 'image' &&
+      type !== 'color' &&
+      type !== 'hidden'
+    );
   }
   return false;
+}
+
+function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
+  return (
+    pos !== null &&
+    pos !== undefined &&
+    typeof pos === 'object' &&
+    Number.isFinite(pos.ts0) &&
+    Number.isFinite(pos.s) &&
+    Number.isFinite(pos.u) &&
+    Number.isFinite(pos.h)
+  );
+}
+
+function isFiniteLook(
+  look: readonly [number, number] | null | undefined,
+): look is readonly [number, number] {
+  return (
+    Array.isArray(look) && look.length >= 2 && Number.isFinite(look[0]) && Number.isFinite(look[1])
+  );
+}
+
+function safeRun(fn: (() => void) | undefined): void {
+  if (!fn) return;
+  try {
+    fn();
+  } catch {
+    // Isolate teardown throws so remaining listeners and dataset flags are always cleaned up.
+  }
 }
 
 /**
@@ -57,23 +97,40 @@ function isEditableTarget(target: EventTarget | null): boolean {
  * has focus, modifier/repeat keys are held, or clean-view mode (`.aw-clean`) is active.
  */
 export function shouldIgnoreSurveyCalloutsHotkey(e: KeyboardEvent, doc: Document): boolean {
-  if (e.defaultPrevented || e.repeat) return true;
+  if (!e || !doc) return true;
+  if (e.defaultPrevented || e.repeat || e.isComposing) return true;
   if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return true;
-  if (isEditableTarget(e.target) || isEditableTarget(doc.activeElement)) return true;
-  if (doc.querySelector('dialog[open]') !== null) return true;
+  const pathTarget =
+    typeof e.composedPath === 'function' ? (e.composedPath()[0] as EventTarget | undefined) : null;
   if (
-    doc.documentElement.classList.contains('aw-clean') ||
-    doc.querySelector('.aw-ui.aw-clean') !== null
+    isEditableTarget(pathTarget ?? null) ||
+    isEditableTarget(e.target) ||
+    isEditableTarget(doc.activeElement)
   ) {
+    return true;
+  }
+  if (typeof doc.querySelector === 'function') {
+    try {
+      if (doc.querySelector('dialog[open]') != null) return true;
+      if (doc.querySelector('[aria-modal="true"]:not([hidden])') != null) return true;
+      if (doc.querySelector('.aw-ui.aw-clean') != null) return true;
+    } catch {
+      // Ignore querySelector errors on stub documents.
+    }
+  }
+  if (doc.documentElement?.classList?.contains('aw-clean')) {
     return true;
   }
   return false;
 }
 
 function sameSpot(spec: RingSpec, a: RingPos, b: RingPos): boolean {
+  if (!Number.isFinite(spec.circumferenceM) || spec.circumferenceM <= 0) return false;
+  if (!isFinitePos(a) || !isFinitePos(b)) return false;
   const ds = deltaPosS(a, b, spec.circumferenceM);
   const du = b.u - a.u;
-  return ds * ds + du * du <= DEDUPE_RADIUS_M * DEDUPE_RADIUS_M;
+  if (!Number.isFinite(ds) || !Number.isFinite(du)) return false;
+  return Math.hypot(ds, du) <= DEDUPE_RADIUS_M;
 }
 
 /**
@@ -95,24 +152,26 @@ export function attachSurveyCallouts(
   let pins: SurveyCalloutPin[] = [];
 
   const readView = (out: ViewState): boolean => {
-    if (stopped) return false;
-    const live = app.readLiveView?.();
-    const cur = live ? null : app.readCurrentView?.();
+    if (stopped || !out || typeof out !== 'object') return false;
+    let live: ReturnType<App['readLiveView']> = null;
+    try {
+      live = app.readLiveView?.() ?? null;
+    } catch {
+      live = null;
+    }
+    let cur: ReturnType<NonNullable<App['readCurrentView']>> = null;
+    if (!live) {
+      try {
+        cur = app.readCurrentView?.() ?? null;
+      } catch {
+        cur = null;
+      }
+    }
     const src = live ?? cur;
-    if (!src) return false;
+    if (!src || !isFinitePos(src.pos) || !isFiniteLook(src.look)) return false;
     const { ts0, s, u, h } = src.pos;
     const yaw = src.look[0];
     const pitch = src.look[1];
-    if (
-      !Number.isFinite(ts0) ||
-      !Number.isFinite(s) ||
-      !Number.isFinite(u) ||
-      !Number.isFinite(h) ||
-      !Number.isFinite(yaw) ||
-      !Number.isFinite(pitch)
-    ) {
-      return false;
-    }
     out.ts0 = ts0;
     out.s = s;
     out.u = u;
@@ -126,14 +185,22 @@ export function attachSurveyCallouts(
 
   const dispatch = (enabled: boolean) => {
     if (!doc) return;
+    let canvas: HTMLCanvasElement | null = null;
+    if (enabled && typeof doc.querySelector === 'function') {
+      try {
+        canvas = doc.querySelector<HTMLCanvasElement>('canvas');
+      } catch {
+        canvas = null;
+      }
+    }
     const detail: SurveyCalloutsDetail = {
       enabled,
       visible: enabled && visible,
       pins: enabled ? pins : [],
       readView: enabled ? readView : null,
-      canvas: enabled ? doc.querySelector<HTMLCanvasElement>('canvas') : null,
+      canvas,
     };
-    doc.dispatchEvent(new CustomEvent(SURVEY_CALLOUTS_EVENT, { detail }));
+    safeRun(() => doc.dispatchEvent(new CustomEvent(SURVEY_CALLOUTS_EVENT, { detail })));
   };
 
   if (doc?.documentElement?.dataset) {
@@ -149,34 +216,66 @@ export function attachSurveyCallouts(
 
   const offAtlas = app.sim?.on('atlas', (m) => {
     if (stopped) return;
-    atlasEntries = m.snapshot?.entries ?? [];
+    const entries = m?.snapshot?.entries;
+    atlasEntries = Array.isArray(entries) ? entries : [];
   });
 
   const offSurvey = app.sim?.on('survey', (msg) => {
-    if (stopped || !spec) return;
+    if (stopped || !spec || !msg || typeof msg !== 'object') return;
+    if (
+      !Number.isFinite(spec.radiusM) ||
+      spec.radiusM <= 0 ||
+      !Number.isFinite(spec.circumferenceM) ||
+      spec.circumferenceM <= 0
+    ) {
+      return;
+    }
     const survey: SurveyResult = msg;
-    const live = app.readLiveView?.();
-    const cur = live ? null : app.readCurrentView?.();
+    let live: ReturnType<App['readLiveView']> = null;
+    try {
+      live = app.readLiveView?.() ?? null;
+    } catch {
+      live = null;
+    }
+    let cur: ReturnType<NonNullable<App['readCurrentView']>> = null;
+    if (!live) {
+      try {
+        cur = app.readCurrentView?.() ?? null;
+      } catch {
+        cur = null;
+      }
+    }
     const poseSrc = live ?? cur;
-    const pose = poseSrc
-      ? {
-          pos: poseSrc.pos,
-          yaw: poseSrc.look[0],
-          pitch: poseSrc.look[1],
-        }
-      : null;
+    const pose =
+      poseSrc && isFinitePos(poseSrc.pos) && isFiniteLook(poseSrc.look)
+        ? {
+            pos: poseSrc.pos,
+            yaw: poseSrc.look[0],
+            pitch: poseSrc.look[1],
+          }
+        : null;
 
-    const hitPos = resolveSurveyCalloutPos(
-      survey,
-      atlasEntries,
-      pose,
-      spec.radiusM,
-      spec.circumferenceM,
-    );
-    if (!hitPos) return;
+    let hitPos: RingPos | null = null;
+    try {
+      hitPos = resolveSurveyCalloutPos(
+        survey,
+        atlasEntries,
+        pose,
+        spec.radiusM,
+        spec.circumferenceM,
+      );
+    } catch {
+      hitPos = null;
+    }
+    if (!isFinitePos(hitPos)) return;
 
     const id = `sc-${nextPinSeq++}`;
-    const nextPrimary = buildSurveyCalloutPin(survey, hitPos, true, id);
+    let nextPrimary: SurveyCalloutPin;
+    try {
+      nextPrimary = buildSurveyCalloutPin(survey, hitPos, true, id);
+    } catch {
+      return;
+    }
     const activeSpec = spec;
     const kept: SurveyCalloutPin[] = [nextPrimary];
     for (let i = 0; i < pins.length && kept.length < MAX_SURVEY_CALLOUTS; i++) {
@@ -195,8 +294,8 @@ export function attachSurveyCallouts(
   });
 
   const offRing = app.onRingChange?.((next) => {
-    if (stopped) return;
-    spec = next.spec;
+    if (stopped || !next || typeof next !== 'object' || Array.isArray(next)) return;
+    if (next.spec && typeof next.spec === 'object') spec = next.spec;
     atlasEntries = [];
     pins = [];
     dispatch(true);
@@ -232,17 +331,19 @@ export function attachSurveyCallouts(
     stop() {
       if (stopped) return;
       stopped = true;
-      offSurvey?.();
-      offAtlas?.();
-      offRing?.();
-      doc?.removeEventListener(SURVEY_CALLOUTS_READY_EVENT, onReady);
-      win?.removeEventListener('keydown', onKeyDown);
+      safeRun(offSurvey);
+      safeRun(offAtlas);
+      safeRun(offRing);
+      safeRun(() => doc?.removeEventListener(SURVEY_CALLOUTS_READY_EVENT, onReady));
+      safeRun(() => win?.removeEventListener('keydown', onKeyDown));
       pins = [];
       atlasEntries = [];
-      if (doc?.documentElement?.dataset) {
-        delete doc.documentElement.dataset[SURVEY_CALLOUTS_DATASET_KEY];
-      }
-      dispatch(false);
+      safeRun(() => {
+        if (doc?.documentElement?.dataset) {
+          delete doc.documentElement.dataset[SURVEY_CALLOUTS_DATASET_KEY];
+        }
+      });
+      safeRun(() => dispatch(false));
     },
   };
 }

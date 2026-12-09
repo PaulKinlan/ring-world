@@ -5,7 +5,7 @@
 // fields, gully directions) as `carve/prepare.ts`, so `carveInSet` carves 1–2 km fine rivers
 // and lakes with identical valley, bank, meander and shoreline math.
 import { floorMod } from '@arcward/core';
-import { clamp } from '@arcward/detmath';
+import { clamp, dhypot } from '@arcward/detmath';
 import { hash2, toUnit } from '@arcward/rng';
 import type { RingContext } from '../../context/ring-context.ts';
 import {
@@ -46,6 +46,7 @@ import {
   type SubLattice,
   subDivForCellM,
 } from './sublattice.ts';
+import { buildCarveBucketsAndLakeNearWasm } from './wasm/index.ts';
 
 const VALLEY_BASE_M = 40;
 const VALLEY_PER_WIDTH = 6;
@@ -62,6 +63,7 @@ const EMPTY_U8 = new Uint8Array(0);
 const EMPTY_I32 = new Int32Array(0);
 
 function valleyRadius(halfW: number, cellM: number): number {
+  if (!Number.isFinite(halfW) || halfW < 0 || !Number.isFinite(cellM) || cellM <= 0) return 0;
   const r = halfW + VALLEY_BASE_M + VALLEY_PER_WIDTH * 2 * halfW;
   const cap = VALLEY_MAX_CELL_SHARE * cellM;
   return Math.min(r, cap);
@@ -82,6 +84,19 @@ function clampCrossingEndpoint(
   margin: number,
   out: [number, number],
 ): void {
+  if (
+    !Number.isFinite(px) ||
+    !Number.isFinite(py) ||
+    !Number.isFinite(qx) ||
+    !Number.isFinite(qy) ||
+    !Number.isFinite(spanS) ||
+    !Number.isFinite(spanU) ||
+    !Number.isFinite(margin)
+  ) {
+    out[0] = Number.isFinite(px) ? px : 0;
+    out[1] = Number.isFinite(py) ? py : 0;
+    return;
+  }
   const minX = -margin;
   const maxX = spanS + margin;
   const minY = -margin;
@@ -98,15 +113,70 @@ function clampCrossingEndpoint(
   else if (dx > 0 && qx > maxX) t = Math.min(t, (maxX - px) / dx);
   if (dy < 0 && qy < minY) t = Math.min(t, (minY - py) / dy);
   else if (dy > 0 && qy > maxY) t = Math.min(t, (maxY - py) / dy);
-  t = clamp(t, 0, 1);
+  t = Number.isFinite(t) ? clamp(t, 0, 1) : 0;
   out[0] = px + dx * t;
   out[1] = py + dy * t;
 }
 
 /** Build a `ProvinceCarve` block from one leaf `SubLattice`. Pure and deterministic. */
+/** Build fine `ProvinceCarve` channels, halo buckets, and lakes from `sub` using WASM with TS fallback. */
 export function prepareSubLattice(ctx: RingContext, sub: SubLattice): ProvinceCarve {
+  return prepareSubLatticeImpl(ctx, sub, true);
+}
+
+/** Pure-TypeScript reference implementation for `prepareSubLattice` (`workerd` fallback & tests). */
+export function prepareSubLatticeTs(ctx: RingContext, sub: SubLattice): ProvinceCarve {
+  return prepareSubLatticeImpl(ctx, sub, false);
+}
+
+function prepareSubLatticeImpl(ctx: RingContext, sub: SubLattice, useWasm: boolean): ProvinceCarve {
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    !ctx.spec ||
+    typeof ctx.spec !== 'object' ||
+    !Number.isFinite(ctx.spec.circumferenceM) ||
+    ctx.spec.circumferenceM <= 0
+  ) {
+    throw new RangeError('prepareSubLattice: invalid RingContext');
+  }
+  if (
+    !sub ||
+    typeof sub !== 'object' ||
+    !Number.isInteger(sub.nx) ||
+    sub.nx <= 0 ||
+    !Number.isInteger(sub.ny) ||
+    sub.ny <= 0 ||
+    !Number.isFinite(sub.cellM) ||
+    sub.cellM <= 0 ||
+    !Array.isArray(sub.crossings) ||
+    !Array.isArray(sub.lakes)
+  ) {
+    throw new RangeError('prepareSubLattice: invalid SubLattice');
+  }
   const { nx, ny, cellM } = sub;
   const n = nx * ny;
+  if (
+    !Number.isSafeInteger(n) ||
+    !sub.flags ||
+    sub.flags.length < n ||
+    !sub.down ||
+    sub.down.length < n ||
+    !sub.levelM ||
+    sub.levelM.length < n ||
+    !sub.dischargeM3s ||
+    sub.dischargeM3s.length < n ||
+    !sub.widthM ||
+    sub.widthM.length < n ||
+    !sub.depthM ||
+    sub.depthM.length < n ||
+    !sub.speedMps ||
+    sub.speedMps.length < n ||
+    !sub.lakeIndex ||
+    sub.lakeIndex.length < n
+  ) {
+    throw new RangeError('prepareSubLattice: SubLattice buffers shorter than nx * ny');
+  }
   const blockSalt = hash2(
     ringWaterGraph(ctx).netSeed ^ 0x6669_6e65,
     Math.floor(sub.originS / cellM) | 0,
@@ -134,9 +204,17 @@ export function prepareSubLattice(ctx: RingContext, sub: SubLattice): ProvinceCa
   }
 
   // Monotonic surface heights at sub-cell centres (float64 copy capped at inflows).
-  const L = Float64Array.from(sub.levelM);
+  const L = Float64Array.from(sub.levelM.subarray(0, n));
   for (const x of sub.crossings) {
-    if (x.cell < 0) continue;
+    if (
+      !x ||
+      !Number.isInteger(x.cell) ||
+      x.cell < 0 ||
+      x.cell >= n ||
+      !Number.isFinite(x.heightM)
+    ) {
+      continue;
+    }
     const h = Math.fround(x.heightM);
     if (h < (L[x.cell] as number)) L[x.cell] = h;
   }
@@ -183,9 +261,25 @@ export function prepareSubLattice(ctx: RingContext, sub: SubLattice): ProvinceCa
     flags: number,
     salt: number,
   ): void => {
+    if (
+      !Number.isFinite(ax) ||
+      !Number.isFinite(ay) ||
+      !Number.isFinite(bx) ||
+      !Number.isFinite(by) ||
+      !Number.isFinite(sa) ||
+      !Number.isFinite(sb) ||
+      !Number.isFinite(wa) ||
+      !Number.isFinite(wb) ||
+      !Number.isFinite(da) ||
+      !Number.isFinite(db) ||
+      !Number.isFinite(va) ||
+      !Number.isFinite(vb)
+    ) {
+      return;
+    }
     const halfMax = Math.max(wa, wb) * 0.5;
-    const len = Math.sqrt((bx - ax) * (bx - ax) + (by - ay) * (by - ay));
-    if (len <= 0) return;
+    const len = dhypot(bx - ax, by - ay);
+    if (!(len > 0) || !Number.isFinite(len)) return;
     const amp = MEANDER_SHARE * len;
     const h = hash2(seed, salt, sub.provinceId);
     const m1 = (toUnit(h) * 2 - 1) * amp;
@@ -315,7 +409,7 @@ export function prepareSubLattice(ctx: RingContext, sub: SubLattice): ProvinceCa
   // Inflow crossing segments start at the exact boundary crossing point & height.
   for (let xi = 0; xi < sub.crossings.length; xi++) {
     const x = sub.crossings[xi];
-    if (x?.dir !== 0 || x.cell < 0) continue;
+    if (x?.dir !== 0 || !Number.isInteger(x.cell) || x.cell < 0 || x.cell >= n) continue;
     const fc = sub.flags[x.cell] as number;
     if (!isChannel(fc)) continue;
     centre(x.cell, pb);
@@ -358,60 +452,114 @@ export function prepareSubLattice(ctx: RingContext, sub: SubLattice): ProvinceCa
   const flags = count === 0 ? EMPTY_U8 : new Uint8Array(count);
   for (let i = 0; i < count; i++) flags[i] = (segs[i] as number[])[16] as number;
 
+  // Lakes index prepared ahead of spatial bucketing so Wasm computes buckets & lakeNear in one pass.
+  const lakeIndex = new Uint16Array(n).fill(0xffff);
+  for (let c = 0; c < n; c++) {
+    if (((sub.flags[c] as number) & CELL_LAKE) !== 0) lakeIndex[c] = sub.lakeIndex[c] as number;
+  }
+
   // CSR bucket grid with a 1-cell halo (`[-1..nx] x [-1..ny]`) so channel segments crossing
   // leaf edges, diagonal corners or province borders remain queryable in adjacent blocks.
+  const wasmBuckets = useWasm
+    ? buildCarveBucketsAndLakeNearWasm(
+        nx,
+        ny,
+        count,
+        FINE_BUCKET_PAD,
+        cellM,
+        ax,
+        ay,
+        bx,
+        by,
+        reach,
+        lakeIndex,
+      )
+    : null;
+
   const bnx = nx + 2 * FINE_BUCKET_PAD;
   const bny = ny + 2 * FINE_BUCKET_PAD;
   const bn = bnx * bny;
   let bucketStart: Int32Array;
   let bucketItems: Int32Array;
-  if (count === 0) {
-    bucketStart = new Int32Array(bn + 1);
-    bucketItems = EMPTY_I32;
+  let lakeNear: Uint8Array;
+  if (wasmBuckets) {
+    bucketStart = wasmBuckets.bucketStart;
+    bucketItems = wasmBuckets.bucketItems;
+    lakeNear = wasmBuckets.lakeNear;
   } else {
-    const counts = new Int32Array(bn + 1);
-    const rg = [0, 0, 0, 0];
-    const cellRange = (i: number): void => {
-      const r = reach[i] as number;
-      const x0 = Math.min(ax[i] as number, bx[i] as number) - r;
-      const x1 = Math.max(ax[i] as number, bx[i] as number) + r;
-      const y0 = Math.min(ay[i] as number, by[i] as number) - r;
-      const y1 = Math.max(ay[i] as number, by[i] as number) + r;
-      rg[0] = Math.max(-FINE_BUCKET_PAD, Math.floor(x0 / cellM));
-      rg[1] = Math.min(nx - 1 + FINE_BUCKET_PAD, Math.floor(x1 / cellM));
-      rg[2] = Math.max(-FINE_BUCKET_PAD, Math.floor(y0 / cellM));
-      rg[3] = Math.min(ny - 1 + FINE_BUCKET_PAD, Math.floor(y1 / cellM));
-    };
-    for (let i = 0; i < count; i++) {
-      cellRange(i);
-      for (let j = rg[2] as number; j <= (rg[3] as number); j++) {
-        for (let k = rg[0] as number; k <= (rg[1] as number); k++) {
-          const at = (j + FINE_BUCKET_PAD) * bnx + (k + FINE_BUCKET_PAD) + 1;
-          counts[at] = (counts[at] as number) + 1;
+    if (count === 0) {
+      bucketStart = new Int32Array(bn + 1);
+      bucketItems = EMPTY_I32;
+    } else {
+      const counts = new Int32Array(bn + 1);
+      const rg = [0, 0, 0, 0];
+      const cellRange = (i: number): void => {
+        const r = reach[i] as number;
+        const x0 = Math.min(ax[i] as number, bx[i] as number) - r;
+        const x1 = Math.max(ax[i] as number, bx[i] as number) + r;
+        const y0 = Math.min(ay[i] as number, by[i] as number) - r;
+        const y1 = Math.max(ay[i] as number, by[i] as number) + r;
+        if (
+          !Number.isFinite(x0) ||
+          !Number.isFinite(x1) ||
+          !Number.isFinite(y0) ||
+          !Number.isFinite(y1)
+        ) {
+          rg[0] = 1;
+          rg[1] = 0;
+          rg[2] = 1;
+          rg[3] = 0;
+          return;
+        }
+        rg[0] = Math.max(-FINE_BUCKET_PAD, Math.floor(x0 / cellM));
+        rg[1] = Math.min(nx - 1 + FINE_BUCKET_PAD, Math.floor(x1 / cellM));
+        rg[2] = Math.max(-FINE_BUCKET_PAD, Math.floor(y0 / cellM));
+        rg[3] = Math.min(ny - 1 + FINE_BUCKET_PAD, Math.floor(y1 / cellM));
+      };
+      for (let i = 0; i < count; i++) {
+        cellRange(i);
+        for (let j = rg[2] as number; j <= (rg[3] as number); j++) {
+          for (let k = rg[0] as number; k <= (rg[1] as number); k++) {
+            const at = (j + FINE_BUCKET_PAD) * bnx + (k + FINE_BUCKET_PAD) + 1;
+            counts[at] = (counts[at] as number) + 1;
+          }
+        }
+      }
+      for (let k = 0; k < bn; k++)
+        counts[k + 1] = (counts[k + 1] as number) + (counts[k] as number);
+      bucketStart = counts.slice();
+      const fill = counts.slice();
+      bucketItems = new Int32Array(counts[bn] as number);
+      for (let i = 0; i < count; i++) {
+        cellRange(i);
+        for (let j = rg[2] as number; j <= (rg[3] as number); j++) {
+          for (let k = rg[0] as number; k <= (rg[1] as number); k++) {
+            const cell = (j + FINE_BUCKET_PAD) * bnx + (k + FINE_BUCKET_PAD);
+            bucketItems[fill[cell] as number] = i;
+            fill[cell] = (fill[cell] as number) + 1;
+          }
         }
       }
     }
-    for (let k = 0; k < bn; k++) counts[k + 1] = (counts[k + 1] as number) + (counts[k] as number);
-    bucketStart = counts.slice();
-    const fill = counts.slice();
-    bucketItems = new Int32Array(counts[bn] as number);
-    for (let i = 0; i < count; i++) {
-      cellRange(i);
-      for (let j = rg[2] as number; j <= (rg[3] as number); j++) {
-        for (let k = rg[0] as number; k <= (rg[1] as number); k++) {
-          const cell = (j + FINE_BUCKET_PAD) * bnx + (k + FINE_BUCKET_PAD);
-          bucketItems[fill[cell] as number] = i;
-          fill[cell] = (fill[cell] as number) + 1;
+    lakeNear = new Uint8Array(n);
+    for (let j = 0; j < ny; j++) {
+      for (let i = 0; i < nx; i++) {
+        let any = false;
+        for (let dj = 0; dj <= 1 && !any; dj++) {
+          for (let di = 0; di <= 1; di++) {
+            const ii = i + di;
+            const jj = j + dj;
+            if (ii < nx && jj < ny && lakeIndex[jj * nx + ii] !== 0xffff) {
+              any = true;
+              break;
+            }
+          }
         }
+        lakeNear[j * nx + i] = any ? 1 : 0;
       }
     }
   }
 
-  // Lakes.
-  const lakeIndex = new Uint16Array(n).fill(0xffff);
-  for (let c = 0; c < n; c++) {
-    if (((sub.flags[c] as number) & CELL_LAKE) !== 0) lakeIndex[c] = sub.lakeIndex[c] as number;
-  }
   const nl = sub.lakes.length;
   const lakeLevel = new Float64Array(nl);
   const lakeDepth = new Float64Array(nl);
@@ -422,23 +570,6 @@ export function prepareSubLattice(ctx: RingContext, sub: SubLattice): ProvinceCa
     lakeLevel[k] = l.levelM;
     lakeDepth[k] = Math.min(LAKE_MAX_CARVE_M, Math.max(LAKE_MIN_CARVE_M, l.maxDepthM));
     lakeDry[k] = (l.flags & LAKE_EPHEMERAL) !== 0 ? 1 : 0;
-  }
-  const lakeNear = new Uint8Array(n);
-  for (let j = 0; j < ny; j++) {
-    for (let i = 0; i < nx; i++) {
-      let any = false;
-      for (let dj = 0; dj <= 1 && !any; dj++) {
-        for (let di = 0; di <= 1; di++) {
-          const ii = i + di;
-          const jj = j + dj;
-          if (ii < nx && jj < ny && lakeIndex[jj * nx + ii] !== 0xffff) {
-            any = true;
-            break;
-          }
-        }
-      }
-      lakeNear[j * nx + i] = any ? 1 : 0;
-    }
   }
 
   // Gullies follow each land sub-cell's flow direction.
@@ -511,16 +642,34 @@ export function prepareSubLattice(ctx: RingContext, sub: SubLattice): ProvinceCa
 
 const MAX_FINE_CARVE_BLOCKS = 2048;
 const BLOCK_J_BIAS = 65536;
-const BLOCK_J_STRIDE = 131072; // 2^17; combined with wbi (< 2^30) stays exact in float64 (< 2^53)
-const fineCarveCache = new WeakMap<RingContext, Map<number, ProvinceCarve>>();
+const BLOCK_J_STRIDE = 131072; // 2^17; fast numeric key when |bj| < 65536 and bi * stride + bjOffset <= MAX_SAFE_INTEGER
+const fineCarveCache = new WeakMap<RingContext, Map<number | string, ProvinceCarve>>();
+
+/** Collision-free cache key for fine carve block `(bi, bj)` across standard and arbitrary wide open rings. */
+export function fineBlockCacheKey(bi: number, bj: number): number | string {
+  const bjOffset = bj + BLOCK_J_BIAS;
+  if (bjOffset >= 0 && bjOffset < BLOCK_J_STRIDE) {
+    const key = bi * BLOCK_J_STRIDE + bjOffset;
+    if (Number.isSafeInteger(key)) return key;
+  }
+  return `${bi}:${bj}`;
+}
 
 /** Leaf block edge length in metres (parent cell size of the finest leaf sub-lattice). */
 export function fineBlockEdgeM(ctx: RingContext): number {
+  if (!ctx || typeof ctx !== 'object' || !ctx.spec || typeof ctx.spec !== 'object') {
+    throw new RangeError('fineBlockEdgeM: invalid RingContext');
+  }
   let c = latticeCellM(ctx);
+  if (!Number.isFinite(c) || c <= 0) {
+    throw new RangeError(`fineBlockEdgeM: invalid cellM ${c}`);
+  }
   let prev = c;
   while (c > MAX_FINE_CELL_M) {
+    const d = subDivForCellM(c);
+    if (d <= 1) break;
     prev = c;
-    c /= subDivForCellM(c);
+    c /= d;
   }
   return prev;
 }
@@ -540,7 +689,7 @@ export function fineCarveBlockAt(ctx: RingContext, sAbs: number, u: number): Pro
   const blockM = fineBlockEdgeM(ctx);
   const bi = Math.floor(sw / blockM);
   const bj = Math.floor(uIn / blockM);
-  const blockKey = bi * BLOCK_J_STRIDE + (bj + BLOCK_J_BIAS);
+  const blockKey = fineBlockCacheKey(bi, bj);
 
   let cache = fineCarveCache.get(ctx);
   if (!cache) {
@@ -563,13 +712,16 @@ export function fineCarveBlockAt(ctx: RingContext, sAbs: number, u: number): Pro
   while (cur.cellM > MAX_FINE_CELL_M) {
     const idx = cellIndexAt(ctx, cur, sw, uIn);
     if (idx < 0 || ((cur.flags[idx] as number) & CELL_IN) === 0) return null;
-    cur = cachedSubLattice(ctx, cur, idx);
+    const next = cachedSubLattice(ctx, cur, idx);
+    if (!(next.cellM < cur.cellM)) break;
+    cur = next;
   }
 
   const carved = prepareSubLattice(ctx, cur);
   cache.set(blockKey, carved);
   while (cache.size > MAX_FINE_CARVE_BLOCKS) {
-    const oldest = cache.keys().next().value as number;
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
     cache.delete(oldest);
   }
   return carved;
@@ -625,15 +777,16 @@ export function gatherFineCarves(
   out: ProvinceCarve[],
   gridOut?: FineCarveGrid,
 ): void {
-  out.length = 0;
+  if (out) out.length = 0;
   if (gridOut) {
     gridOut.cols = 0;
     gridOut.rows = 0;
     gridOut.hasSegments = false;
     gridOut.hasLakes = false;
-    gridOut.blocks.length = 0;
+    if (gridOut.blocks) gridOut.blocks.length = 0;
   }
   if (
+    !out ||
     !needsFineLattice(ctx) ||
     !Number.isFinite(sMid) ||
     !Number.isFinite(halfS) ||
@@ -710,5 +863,6 @@ export function gatherFineCarves(
 
 /** Clear fine carve caches for `ctx` (tests). */
 export function clearFineCarveCache(ctx: RingContext): void {
+  if (!ctx || typeof ctx !== 'object') return;
   fineCarveCache.delete(ctx);
 }

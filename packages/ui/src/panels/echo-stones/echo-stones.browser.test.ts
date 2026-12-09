@@ -1,6 +1,6 @@
 import type { ViewState } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { discoverPanels, mountUi } from '../../mount.ts';
 import type { UiApi, UiState } from '../../types.ts';
 import {
@@ -328,6 +328,19 @@ describe('ui/panels/echo-stones (Chromium)', () => {
       ).color;
       expect(contrastRatio(titleFg, dlgBg)).toBeGreaterThanOrEqual(4.5);
 
+      // Regression (#1294): primary CTAs keep accent styling over base `.aw-ui button` specificity.
+      const playBtn = root.querySelector<HTMLButtonElement>('.aw-echo-play-btn');
+      const submitBtn = dialog?.querySelector<HTMLButtonElement>('.aw-echo-submit');
+      expect(playBtn).not.toBeNull();
+      expect(submitBtn).not.toBeNull();
+      const playStyle = getComputedStyle(playBtn as HTMLElement);
+      const submitStyle = getComputedStyle(submitBtn as HTMLElement);
+      expect(playStyle.borderTopColor).toBe('rgb(255, 200, 114)');
+      expect(playStyle.backgroundColor).toBe('rgba(255, 200, 114, 0.24)');
+      expect(submitStyle.borderTopColor).toBe('rgb(255, 200, 114)');
+      expect(submitStyle.backgroundColor).toBe('rgba(255, 200, 114, 0.24)');
+      expect(submitStyle.minHeight).toBe('36px');
+
       // Select brass + wonder, preview tone, adjust phrase wheel, place, remove nearest
       dialog?.querySelector<HTMLButtonElement>('button[data-timbre="brass"]')?.click();
       dialog?.querySelector<HTMLButtonElement>('button[data-cadence="wonder"]')?.click();
@@ -429,5 +442,59 @@ describe('ui/panels/echo-stones (Chromium)', () => {
     );
     // Real budget: 0.20 ms/update. CI fails only at 10x (2.0 ms) per AGENTS.md Rule 9.
     expect(perUpdateNormMs).toBeLessThan(2.0);
+  });
+
+  it('toggles aria-modal cleanly, does not steal focus when closed, and ignores clicks after idempotent destroy()', async () => {
+    const { root } = mountTestUi();
+    const otherBtn = document.createElement('button');
+    otherBtn.textContent = 'External';
+    root.append(otherBtn);
+
+    const stone = makeStone('echo-modal-1');
+    dispatchEcho({ active: true, stones: [stone], nearest: stone, totalCount: 1, maxCount: 24 });
+
+    const openBtn = root.querySelector<HTMLButtonElement>('.aw-echo-open-btn');
+    const playBtn = root.querySelector<HTMLButtonElement>('.aw-echo-play-btn');
+    const dialog = root.querySelector<HTMLDialogElement>('.aw-echo-dialog');
+    expect(openBtn).toBeTruthy();
+    expect(playBtn).toBeTruthy();
+    expect(dialog).toBeTruthy();
+    if (!openBtn || !playBtn || !dialog) return;
+
+    const actions: EchoStonesActionDetail[] = [];
+    const onAction = (e: Event) => {
+      actions.push((e as CustomEvent<EchoStonesActionDetail>).detail);
+    };
+    document.addEventListener(ECHO_STONES_ACTION_EVENT, onAction);
+    try {
+      openBtn.click();
+      expect(dialog.open).toBe(true);
+      expect(dialog.getAttribute('aria-modal')).toBe('true');
+
+      dialog.close();
+      await vi.waitFor(
+        () => {
+          expect(dialog.hasAttribute('aria-modal')).toBe(false);
+        },
+        { interval: 5 },
+      );
+      expect(dialog.open).toBe(false);
+
+      otherBtn.focus();
+      expect(document.activeElement).toBe(otherBtn);
+      dispatchEcho({ active: false, stones: [], nearest: null, totalCount: 0, maxCount: 24 });
+      expect(document.activeElement).toBe(otherBtn);
+
+      cleanupHandle?.destroy();
+      cleanupHandle?.destroy();
+      cleanupHandle = null;
+
+      openBtn.click();
+      playBtn.click();
+      expect(dialog.open).toBe(false);
+      expect(actions).toHaveLength(0);
+    } finally {
+      document.removeEventListener(ECHO_STONES_ACTION_EVENT, onAction);
+    }
   });
 });

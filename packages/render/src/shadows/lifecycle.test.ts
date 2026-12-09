@@ -5,12 +5,16 @@ import { HifiTargets } from '../frame/hifi-targets.ts';
 import { TextureOutput } from '../frame/output.ts';
 import { SceneTargets } from '../frame/targets.ts';
 import { CascadeShadowPart } from './cascade-part.ts';
+import { registerShadowCaster, unregisterShadowCaster } from './casters.ts';
 import { ContactShadowPass } from './contact.ts';
+import contactBodyWgsl from './contact.wgsl?raw';
 import { CONTACT_SHADOWS_PASS_ORDER, ContactShadowsRenderPass } from './contact-pass.ts';
 import { HeightfieldPart } from './heightfield.ts';
+import heightfieldMarchWgsl from './heightfield-march.wgsl?raw';
 import { SHADOW_UNIFORM_OFFSETS } from './layout.ts';
 import { ShadowsPass } from './pass.ts';
 import { ShadowResources } from './resources.ts';
+import shadowSampleWgsl from './shadow-sample.wgsl?raw';
 
 // Minimal WebGPU constants so lifecycle tests run in Node without a browser.
 const g = globalThis as unknown as {
@@ -20,9 +24,11 @@ const g = globalThis as unknown as {
 };
 if (!g.GPUBufferUsage) {
   g.GPUBufferUsage = {
+    COPY_SRC: 0x0004,
+    COPY_DST: 0x0008,
     VERTEX: 0x0020,
     UNIFORM: 0x0040,
-    COPY_DST: 0x0008,
+    STORAGE: 0x0080,
   };
 }
 if (!g.GPUTextureUsage) {
@@ -184,7 +190,7 @@ describe('render core GPU lifecycle and target dimension guards', () => {
     const firstTex = textures.slice(texBefore);
     const firstBuf = buffers.slice(bufBefore);
     expect(firstTex).toHaveLength(6);
-    expect(firstBuf).toHaveLength(2);
+    expect(firstBuf).toHaveLength(4);
     expect(firstTex.every((t) => !t.destroyed)).toBe(true);
     expect(firstBuf.every((b) => !b.destroyed)).toBe(true);
 
@@ -231,11 +237,16 @@ describe('render core GPU lifecycle and target dimension guards', () => {
     expect(clampedTex.height).toBe(1);
     expect(pass.texture).not.toBeNull();
 
-    // Downgrading to a laptop tier destroys the screen-sized contact texture immediately.
+    // Downgrading to a laptop tier detaches the screen-sized contact texture from ShadowResources
+    // immediately while deferring GPU destruction across the active command buffer (#1190).
     pass.encode(encoder, resources, frameBuf, depthView, 1920, 1080, 'low');
-    expect(clampedTex.destroyed).toBe(true);
+    expect(clampedTex.destroyed).toBe(false);
     expect(pass.texture).toBeNull();
     expect(pass.view).toBeNull();
+    // Two subsequent frames (or destroy()) flush the deferred retirement queue cleanly.
+    pass.encode(encoder, resources, frameBuf, depthView, 1920, 1080, 'low');
+    pass.encode(encoder, resources, frameBuf, depthView, 1920, 1080, 'low');
+    expect(clampedTex.destroyed).toBe(true);
 
     pass.destroy();
     resources.release();
@@ -496,22 +507,41 @@ describe('render core GPU lifecycle and target dimension guards', () => {
     expect(activeTex?.height).toBe(720);
     expect(resources?.uniformData[SHADOW_UNIFORM_OFFSETS.contactInfo]).toBe(1);
 
-    // 3. Dropping prepassRan releases the target texture and disables contactInfo.x = 0.
+    // 3. Dropping prepassRan detaches contactInfo.x = 0 immediately and defers texture destroy (#1190).
     pass.encode(baseCtx);
-    expect(activeTex?.destroyed).toBe(true);
+    expect(activeTex?.destroyed).toBe(false);
     expect(pass.contact?.texture).toBeNull();
     expect(resources?.uniformData[SHADOW_UNIFORM_OFFSETS.contactInfo]).toBe(0);
 
-    // 4. Re-enabling then switching to laptop ('low') releases target cleanly.
+    // 4. Re-enabling then switching to laptop ('low') retires the second target cleanly and flushes activeTex.
     pass.encode({ ...baseCtx, prepassRan: true } as typeof baseCtx);
     const secondTex = pass.contact?.texture as unknown as TrackedTex | null;
     expect(secondTex).not.toBeNull();
     pass.encode({ ...baseCtx, prepassRan: true, quality: 'low' } as typeof baseCtx);
-    expect(secondTex?.destroyed).toBe(true);
+    expect(activeTex?.destroyed).toBe(true);
+    expect(secondTex?.destroyed).toBe(false);
     expect(resources?.uniformData[SHADOW_UNIFORM_OFFSETS.contactInfo]).toBe(0);
 
-    // 5. Destroy releases all GPU textures and clears ShadowResources.
+    // 5. Dynamic-resolution resize defers previous texture destruction until post-submit frames.
+    pass.encode({ ...baseCtx, prepassRan: true } as typeof baseCtx);
+    const fullTex = pass.contact?.texture as unknown as TrackedTex | null;
+    expect(fullTex).not.toBeNull();
+    pass.encode({
+      ...baseCtx,
+      prepassRan: true,
+      targets: {
+        internalWidth: 960,
+        internalHeight: 540,
+        views: { normalRoughness: normalView },
+      },
+    } as unknown as typeof baseCtx);
+    expect(fullTex?.destroyed).toBe(false);
+    expect(pass.contact?.texture).not.toBe(fullTex);
+
+    // 6. Destroy releases active and deferred GPU textures immediately and clears ShadowResources.
     pass.destroy();
+    expect(fullTex?.destroyed).toBe(true);
+    expect(secondTex?.destroyed).toBe(true);
     expect(pass.resources).toBeNull();
     expect(pass.contact).toBeNull();
     expect(textures.every((t) => t.destroyed)).toBe(true);
@@ -524,5 +554,334 @@ describe('render core GPU lifecycle and target dimension guards', () => {
     expect(oomPass.resources).toBeNull();
     expect(oom.textures.every((t) => t.destroyed)).toBe(true);
     expect(oom.buffers.every((b) => b.destroyed)).toBe(true);
+  });
+
+  it('defers CascadeShadowPart map retirement across quality toggles and closes passes on throw (#1277)', () => {
+    const { device, textures } = createFakeDevice();
+    const resources = ShadowResources.acquire(device);
+    const part = new CascadeShadowPart();
+    part.init(device, smallRing, resources);
+
+    const makeCtx = (quality: 'high' | 'low', encoder: GPUCommandEncoder) =>
+      ({
+        device,
+        encoder,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        view: emptyViewState(),
+        origin: { absS: 0, u: 0, h: 1.7 },
+        ring: smallRing,
+        timeS: 0,
+        quality,
+        width: 1280,
+        height: 720,
+      }) as unknown as Parameters<CascadeShadowPart['encode']>[0];
+
+    const enc = createFakeEncoder();
+    // 1. Frame 1 ('high'): allocates first cascade texture array.
+    part.encode(makeCtx('high', enc), resources);
+    const highTex = part.texture as unknown as TrackedTex | null;
+    expect(highTex).not.toBeNull();
+    expect(highTex?.destroyed).toBe(false);
+
+    // 2. Frame 2 ('low'): replaces cascade map; highTex stays alive through this encoder submit.
+    part.encode(makeCtx('low', enc), resources);
+    const lowTex = part.texture as unknown as TrackedTex | null;
+    expect(lowTex).not.toBeNull();
+    expect(lowTex).not.toBe(highTex);
+    expect(highTex?.destroyed).toBe(false);
+
+    // 3. Frame 3 ('low'): shifts highTex from #retireNow -> #retirePrev (still alive for 1 more frame).
+    part.encode(makeCtx('low', enc), resources);
+    expect(highTex?.destroyed).toBe(false);
+
+    // 4. Frame 4 ('high'): flushes highTex and defers lowTex.
+    part.encode(makeCtx('high', enc), resources);
+    const highTex2 = part.texture as unknown as TrackedTex | null;
+    expect(highTex?.destroyed).toBe(true);
+    expect(lowTex?.destroyed).toBe(false);
+    expect(highTex2).not.toBe(lowTex);
+
+    // 5. Throwing inside beginRenderPass's setBindGroup still calls pass.end().
+    let ended = 0;
+    const throwingEncoder = {
+      ...createFakeEncoder(),
+      beginRenderPass() {
+        return {
+          setPipeline() {},
+          setBindGroup() {
+            throw new Error('simulated cascade bind failure');
+          },
+          end() {
+            ended++;
+          },
+        };
+      },
+    } as unknown as GPUCommandEncoder;
+    const dummyCaster = {
+      name: 'dummy-throw-test',
+      drawShadow() {},
+    };
+    const starUp = new CascadeShadowPart({
+      star(_ctx, out) {
+        out.x = 0;
+        out.y = 0;
+        out.z = 1;
+        out.visible = 1;
+        out.angularRadius = 0.01;
+        return out;
+      },
+    });
+    starUp.init(device, smallRing, resources);
+    registerShadowCaster(device, dummyCaster);
+    try {
+      expect(() => starUp.encode(makeCtx('high', throwingEncoder), resources)).toThrow(
+        /simulated cascade bind failure/,
+      );
+      expect(ended).toBe(1);
+    } finally {
+      unregisterShadowCaster(device, dummyCaster);
+      starUp.destroy();
+    }
+
+    // 6. destroy() reclaims active and retired cascade maps immediately.
+    part.destroy();
+    expect(lowTex?.destroyed).toBe(true);
+    expect(highTex2?.destroyed).toBe(true);
+    resources.release();
+    expect(textures.every((t) => t.destroyed)).toBe(true);
+  });
+
+  it('closes ContactShadowPass and HeightfieldPart passes unconditionally on throw (#1277)', () => {
+    const { device } = createFakeDevice();
+    const resources = ShadowResources.acquire(device);
+    const contact = new ContactShadowPass(device);
+
+    let computeEnded = 0;
+    const throwingComputeEnc = {
+      beginComputePass() {
+        return {
+          setPipeline() {},
+          setBindGroup() {},
+          dispatchWorkgroups() {
+            throw new Error('simulated contact dispatch failure');
+          },
+          end() {
+            computeEnded++;
+          },
+        };
+      },
+    } as unknown as GPUCommandEncoder;
+
+    expect(() =>
+      contact.encode(
+        throwingComputeEnc,
+        resources,
+        {} as GPUBuffer,
+        {} as GPUTextureView,
+        128,
+        72,
+        'high',
+        {} as GPUTextureView,
+      ),
+    ).toThrow(/simulated contact dispatch failure/);
+    expect(computeEnded).toBe(1);
+
+    contact.destroy();
+    resources.release();
+  });
+
+  it('fences ShadowsPass async init against destroy() and overlapping init() (#1618)', async () => {
+    // 1. destroy() while an async part.init() is pending tears down initialized parts and releases ShadowResources.
+    {
+      const { device, textures, buffers } = createFakeDevice();
+      let resolvePart!: () => void;
+      let partDestroyed = 0;
+      const slowPart = {
+        name: 'slow-hf',
+        init() {
+          return new Promise<void>((resolve) => {
+            resolvePart = resolve;
+          });
+        },
+        setRing() {},
+        encode() {},
+        destroy() {
+          partDestroyed++;
+        },
+      } as unknown as HeightfieldPart;
+      const cascades = new CascadeShadowPart();
+      const pass = new ShadowsPass(slowPart, cascades);
+
+      const pending = pass.init(device, smallRing);
+      pass.destroy();
+      resolvePart();
+      await pending;
+
+      expect(pass.resources).toBeNull();
+      expect(partDestroyed).toBeGreaterThanOrEqual(2);
+      expect(textures.every((t) => t.destroyed)).toBe(true);
+      expect(buffers.every((b) => b.destroyed)).toBe(true);
+    }
+
+    // 2. Overlapping init() cancels the earlier in-flight init without clobbering the newer session or leaking refcount.
+    {
+      const { device, textures, buffers } = createFakeDevice();
+      const resolvers: Array<() => void> = [];
+      let activeToken = 0;
+      let destroyedAfterSecond = 0;
+      const asyncPart = {
+        name: 'async-hf',
+        init() {
+          activeToken++;
+          return new Promise<void>((resolve) => {
+            resolvers.push(resolve);
+          });
+        },
+        setRing() {},
+        encode() {},
+        destroy() {
+          if (activeToken >= 2) destroyedAfterSecond++;
+        },
+      } as unknown as HeightfieldPart;
+      const cascades = new CascadeShadowPart();
+      const pass = new ShadowsPass(asyncPart, cascades);
+
+      const first = pass.init(device, smallRing);
+      const second = pass.init(device, smallRing);
+      // Resolve the stale first init before the second finishes: must release its own refcount and not destroy part #2.
+      resolvers[0]?.();
+      await first;
+      expect(pass.resources).toBeNull();
+      expect(destroyedAfterSecond).toBe(0);
+
+      resolvers[1]?.();
+      await second;
+      expect(pass.resources).not.toBeNull();
+      expect(pass.resources?.destroyed).toBe(false);
+
+      pass.destroy();
+      expect(pass.resources).toBeNull();
+      expect(textures.every((t) => t.destroyed)).toBe(true);
+      expect(buffers.every((b) => b.destroyed)).toBe(true);
+    }
+  });
+
+  it('falls back to ctx.width/height when ContactShadowsRenderPass receives partial targets (#1618)', async () => {
+    const { device, textures } = createFakeDevice();
+    const encoder = createFakeEncoder();
+    const pass = new ContactShadowsRenderPass();
+    await pass.init(device, smallRing);
+
+    const ctx = {
+      device,
+      encoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view: emptyViewState(),
+      origin: { absS: 0, u: 0, h: 1.7 },
+      ring: smallRing,
+      timeS: 0,
+      quality: 'high' as const,
+      width: 1280,
+      height: 720,
+      prepassRan: true,
+      targets: {
+        views: { normalRoughness: {} as GPUTextureView },
+      },
+    } as unknown as Parameters<ContactShadowsRenderPass['encode']>[0];
+
+    pass.encode(ctx);
+    const tex = pass.contact?.texture as unknown as TrackedTex | null;
+    expect(tex).not.toBeNull();
+    expect(tex?.width).toBe(1280);
+    expect(tex?.height).toBe(720);
+
+    pass.destroy();
+    expect(textures.every((t) => t.destroyed)).toBe(true);
+  });
+
+  it('guards WGSL shadow-sample, contact, and heightfield-march edge cases (#1618)', () => {
+    // shadow-sample.wgsl: atan2(0,0) & tan(pi/2), array count clamps, smoothstep fadeSpan UB, fadeEnd <= 0.
+    expect(shadowSampleWgsl).toContain('atan2(worldPos.x, select(1.0, dAxis, hasAngle))');
+    expect(shadowSampleWgsl).toContain('clamp(0.5 * theta, -1.5707, 1.5707)');
+    expect(shadowSampleWgsl).toContain('let texels = max(1.0, shadowU.hfInfo.y);');
+    expect(shadowSampleWgsl).toContain('let count = min(i32(shadowU.hfInfo.x), 8);');
+    expect(shadowSampleWgsl).toContain('let count = min(i32(shadowU.cascadeInfo.x), 4);');
+    expect(shadowSampleWgsl).toContain('smoothstep(end - max(fadeSpan, 1e-4), end, dist)');
+    expect(shadowSampleWgsl).toContain(
+      'if (fadeEnd <= 0.0 || dot(worldPos, worldPos) >= fadeEnd * fadeEnd)',
+    );
+
+    // contact.wgsl: zero-length octDecodeContact normalize, NaN-safe depth guard, div-free reversed-Z compare & depthDims <= 0.
+    expect(contactBodyWgsl).toContain('v * inverseSqrt(max(len2, 1e-8))');
+    expect(contactBodyWgsl).not.toContain('return normalize(v);');
+    expect(contactBodyWgsl).toContain('if (depthDims.x <= 0 || depthDims.y <= 0)');
+    expect(contactBodyWgsl).toContain('!(depth * CONTACT_FADE_END_M > REVERSED_Z_NEAR_M)');
+    expect(contactBodyWgsl).toContain('let diffMul = REVERSED_Z_NEAR_M * (sceneDepth - rayRevZ);');
+
+    // heightfield-march.wgsl: level/count bounds, local newHeights early-out & positive texel/penumbra divisors.
+    expect(heightfieldMarchWgsl).toContain('level < 0 || level >= MAX_LEVELS');
+    expect(heightfieldMarchWgsl).toContain('let count = min(i32(P.job.w), MAX_LEVELS);');
+    expect(heightfieldMarchWgsl).toContain('max(texelM, 1e-4)');
+    expect(heightfieldMarchWgsl).toContain('let w = max(t * soft + minSoft, 1e-5);');
+    expect(heightfieldMarchWgsl).toContain(
+      'let staysInNew = newValid && inside(ownAt) && inside(ownEnd);',
+    );
+  });
+
+  it('keeps shadowAt loop-free over heightfield levels and cascades (#736 Metal 3)', () => {
+    const body = (name: string): string => {
+      const start = shadowSampleWgsl.indexOf(`fn ${name}(`);
+      expect(start).toBeGreaterThanOrEqual(0);
+      const next = shadowSampleWgsl.indexOf('\nfn ', start + 1);
+      return shadowSampleWgsl.slice(start, next < 0 ? undefined : next);
+    };
+    // Heightfield: every level 0..7 visited in order with a constant index, none twice.
+    const hf = body('shadowHeightfieldAt');
+    expect(hf).not.toMatch(/\bfor\s*\(/);
+    const steps = [...hf.matchAll(/shadowHfStep\((\d), ringPos, &acc\)/g)].map((m) => Number(m[1]));
+    expect(steps).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+    for (let k = 1; k < 8; k++) {
+      expect(hf).toContain(
+        `if (!done && count > ${k}) { done = shadowHfStep(${k}, ringPos, &acc); }`,
+      );
+    }
+    expect(body('shadowCascadesAt')).not.toMatch(/\bfor\s*\(/);
+  });
+
+  it('picks the same cascade as the old first-far-beyond scan, monotonic or not (#736)', () => {
+    // The scan `shadowCascadesAt` used to run, and the loop-free pick it runs now.
+    const scan = (far: number[], count: number, dist: number): number => {
+      for (let i = 0; i < count; i++) if (!(dist >= (far[i] ?? 0))) return i;
+      return count;
+    };
+    const pick = (far: number[], count: number, dist: number): number => {
+      let i = count;
+      if (dist < (far[count - 1] ?? 0)) i = count - 1;
+      if (count > 3 && dist < (far[2] ?? 0)) i = 2;
+      if (count > 2 && dist < (far[1] ?? 0)) i = 1;
+      if (count > 1 && dist < (far[0] ?? 0)) i = 0;
+      return i;
+    };
+    let seed = 7;
+    const rnd = (): number => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    let checked = 0;
+    for (let trial = 0; trial < 4000; trial++) {
+      const count = 1 + (trial % 4);
+      const monotonic = trial % 3 !== 0;
+      const far = [0, 0, 0, 0].map(() => rnd() * 900);
+      if (monotonic) far.sort((a, b) => a - b);
+      for (const dist of [0, rnd() * 1000, far[0] ?? 0, far[1] ?? 0, (far[2] ?? 0) - 1e-3]) {
+        expect(pick(far, count, dist)).toBe(scan(far, count, dist));
+        checked++;
+      }
+    }
+    expect(checked).toBe(20000);
   });
 });

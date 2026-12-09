@@ -36,6 +36,15 @@ struct VOut {
   @location(1) distNorm: f32,
   @location(2) camRelPos: vec3<f32>,
   @location(3) cylCosSin: vec2<f32>,
+  @location(4) slopeSU: vec2<f32>,
+};
+
+struct PrepassVOut {
+  @invariant @builtin(position) pos: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+  @location(1) distNorm: f32,
+  @location(2) cylCosSin: vec2<f32>,
+  @location(3) prevClip: vec4<f32>,
 };
 
 struct SkirtPrepassOut {
@@ -52,60 +61,60 @@ fn skirtSincSafe(x: f32) -> f32 {
   return sin(x) / x;
 }
 
+fn skirtSafeNormalize(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
+  let len2 = dot(v, v);
+  return select(fallback, v * inverseSqrt(max(len2, 1e-12)), len2 > 1e-12);
+}
+
 fn skirtWaterWeight(waterMask: f32) -> f32 {
   return smoothstep(0.15, 0.75, waterMask);
 }
 
-// Ring-scale-aware relief normal rotated onto the curved inner ring cylinder.
-fn skirtWorldNormal(uv: vec2<f32>, waterWeight: f32, cylCosSin: vec2<f32>) -> vec3<f32> {
-  var slopeS: f32 = 0.0;
-  var slopeU: f32 = 0.0;
+// Ring-scale-aware relief slopes sampled once per shared grid vertex and interpolated in `fs`.
+fn skirtVertexSlopes(uv: vec2<f32>) -> vec2<f32> {
+  let invW = skirt.tex.x;
+  let invH = skirt.tex.y;
+  let hL = textureSampleLevel(overviewHeights, overviewSampler, uv - vec2<f32>(invW, 0.0), 0.0).r;
+  let hR = textureSampleLevel(overviewHeights, overviewSampler, uv + vec2<f32>(invW, 0.0), 0.0).r;
+  let hD = textureSampleLevel(overviewHeights, overviewSampler, uv - vec2<f32>(0.0, invH), 0.0).r;
+  let hU = textureSampleLevel(overviewHeights, overviewSampler, uv + vec2<f32>(0.0, invH), 0.0).r;
+  // Physical 2-texel span (metres) along circumference (s) and ring width (u).
+  let spanS = max(2.0 * invW / max(skirt.ring.x, 1e-12), 64.0);
+  let spanU = max(4.0 * invH / max(skirt.ring.y, 1e-12), 64.0);
+  return vec2<f32>(
+    clamp(((hL - hR) / spanS) * 1.35, -0.65, 0.65),
+    clamp(((hD - hU) / spanU) * 1.35, -0.65, 0.65),
+  );
+}
+
+fn skirtWorldNormalFromSlopes(slopeSU: vec2<f32>, waterWeight: f32, cylCosSin: vec2<f32>) -> vec3<f32> {
   let reliefScale = 1.0 - waterWeight;
-  if (reliefScale > 0.01) {
-    let invW = skirt.tex.x;
-    let invH = skirt.tex.y;
-    let hL = textureSampleLevel(overviewHeights, overviewSampler, uv - vec2<f32>(invW, 0.0), 0.0).r;
-    let hR = textureSampleLevel(overviewHeights, overviewSampler, uv + vec2<f32>(invW, 0.0), 0.0).r;
-    let hD = textureSampleLevel(overviewHeights, overviewSampler, uv - vec2<f32>(0.0, invH), 0.0).r;
-    let hU = textureSampleLevel(overviewHeights, overviewSampler, uv + vec2<f32>(0.0, invH), 0.0).r;
-    // Physical 2-texel span (metres) along circumference (s) and ring width (u).
-    let spanS = max(2.0 * invW / max(skirt.ring.x, 1e-12), 64.0);
-    let spanU = max(4.0 * invH / max(skirt.ring.y, 1e-12), 64.0);
-    slopeS = clamp(((hL - hR) / spanS) * 1.35, -0.65, 0.65) * reliefScale;
-    slopeU = clamp(((hD - hU) / spanU) * 1.35, -0.65, 0.65) * reliefScale;
-  }
-  let localN = normalize(vec3<f32>(slopeS, slopeU, 1.0));
+  let sS = slopeSU.x * reliefScale;
+  let sU = slopeSU.y * reliefScale;
+  let invLenN = inverseSqrt(max(sS * sS + sU * sU + 1.0, 1e-12));
+  let localN = vec3<f32>(sS * invLenN, sU * invLenN, invLenN);
   let cosTheta = cylCosSin.x;
   let sinTheta = cylCosSin.y;
-  return normalize(vec3<f32>(
+  let rotN = vec3<f32>(
     localN.x * cosTheta - localN.z * sinTheta,
     localN.y,
     localN.x * sinTheta + localN.z * cosTheta,
-  ));
+  );
+  return skirtSafeNormalize(rotN, vec3<f32>(0.0, 0.0, 1.0));
 }
 
-@vertex
-fn vs(@builtin(vertex_index) vid: u32) -> VOut {
-  let quad = vid / 6u;
-  let corner = vid - quad * 6u;
-  let ai0 = quad % ANGULAR_SEGS;
-  let ri0 = quad / ANGULAR_SEGS;
+fn computeSkirtVert(vid: u32) -> VOut {
+  let stride = ANGULAR_SEGS + 1u;
+  let ai = vid % stride;
+  let ri = vid / stride;
 
-  // Two CCW triangles per polar cell: (0,0)-(1,0)-(1,1) and (0,0)-(1,1)-(0,1) in (dr, da).
-  var dr: u32 = 0u;
-  var da: u32 = 0u;
-  if (corner == 1u || corner == 2u || corner == 4u) {
-    dr = 1u;
-  }
-  if (corner == 2u || corner == 4u || corner == 5u) {
-    da = 1u;
-  }
-
-  let t = f32(ri0 + dr) / f32(RADIAL_RINGS);
+  let t = f32(ri) / f32(RADIAL_RINGS);
   let r = skirt.radial.x * exp(t * skirt.radial.y);
-  let angle = (f32(ai0 + da) / f32(ANGULAR_SEGS)) * SKIRT_TWO_PI;
+  let angle = (f32(ai) / f32(ANGULAR_SEGS)) * SKIRT_TWO_PI;
   let ds = cos(angle) * r;
-  let du = clamp(sin(angle) * r, skirt.cam.z, skirt.cam.w);
+  let uLo = min(skirt.cam.z, skirt.cam.w);
+  let uHi = max(skirt.cam.z, skirt.cam.w);
+  let du = clamp(sin(angle) * r, uLo, uHi);
 
   let sNorm = fract(skirt.cam.x + ds * skirt.ring.x);
   let uNorm = clamp(skirt.ring.z + du * skirt.ring.y, -1.0, 1.0);
@@ -139,24 +148,47 @@ fn vs(@builtin(vertex_index) vid: u32) -> VOut {
   out.distNorm = clamp(r * skirt.tint.w, 0.0, 1.0);
   out.camRelPos = camRelPos;
   out.cylCosSin = vec2<f32>(cosTheta, sinTheta);
+  out.slopeSU = vec2<f32>(0.0, 0.0);
+  return out;
+}
+
+@vertex
+fn vs(@builtin(vertex_index) vid: u32) -> VOut {
+  var out = computeSkirtVert(vid);
+  out.slopeSU = skirtVertexSlopes(out.uv);
+  return out;
+}
+
+@vertex
+fn vsPrepass(@builtin(vertex_index) vid: u32) -> PrepassVOut {
+  let base = computeSkirtVert(vid);
+  var out: PrepassVOut;
+  out.pos = base.pos;
+  out.uv = base.uv;
+  out.distNorm = base.distNorm;
+  out.cylCosSin = base.cylCosSin;
+  out.prevClip = frame.prevViewProj * vec4<f32>(base.camRelPos, 1.0);
   return out;
 }
 
 @fragment
-fn fsPrepass(in: VOut) -> SkirtPrepassOut {
-  let lod = clamp(in.distNorm * skirt.tex.z * 0.75, 0.0, skirt.tex.z);
+fn fsPrepass(in: PrepassVOut) -> SkirtPrepassOut {
+  let maxMip = max(skirt.tex.z, 0.0);
+  let lod = clamp(in.distNorm * maxMip * 0.75, 0.0, maxMip);
   let waterMask = textureSampleLevel(overviewAlbedo, overviewSampler, in.uv, lod).a;
   let waterWeight = skirtWaterWeight(waterMask);
-  let n = skirtWorldNormal(in.uv, waterWeight, in.cylCosSin);
+  // Horizon skirt sits >= 256 m (well beyond GTAO 220 m and contact-shadow 45 m fades),
+  // so cylinder-up normal avoids 4 overviewHeights fetches per fragment (#794); `cylCosSin`
+  // is unit `(cosTheta, sinTheta)` directly.
+  let n = vec3<f32>(-in.cylCosSin.y, 0.0, in.cylCosSin.x);
   let roughness = mix(0.88, 0.20, waterWeight);
 
   // Unjittered screen UV (viewProj bakes clip.xy += frame.jitter.xy * clip.w).
   let curUv =
     in.pos.xy * frame.internalSize.zw - vec2<f32>(frame.jitter.x * 0.5, -frame.jitter.y * 0.5);
-  let prevClip = frame.prevViewProj * vec4<f32>(in.camRelPos, 1.0);
   var motionUv = vec2<f32>(2.0, 2.0);
-  if (prevClip.w > 1e-6) {
-    let prevNdc = prevClip.xy / prevClip.w;
+  if (in.prevClip.w > 1e-6) {
+    let prevNdc = in.prevClip.xy / in.prevClip.w;
     let prevUv = vec2<f32>(prevNdc.x * 0.5 + 0.5, 0.5 - prevNdc.y * 0.5);
     motionUv = curUv - prevUv;
   }
@@ -169,12 +201,13 @@ fn fsPrepass(in: VOut) -> SkirtPrepassOut {
 
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
-  let lod = clamp(in.distNorm * skirt.tex.z * 0.75, 0.0, skirt.tex.z);
+  let maxMip = max(skirt.tex.z, 0.0);
+  let lod = clamp(in.distNorm * maxMip * 0.75, 0.0, maxMip);
   let ov = textureSampleLevel(overviewAlbedo, overviewSampler, in.uv, lod);
   let albedo = ov.rgb;
   let waterWeight = skirtWaterWeight(ov.a);
 
-  let n = skirtWorldNormal(in.uv, waterWeight, in.cylCosSin);
+  let n = skirtWorldNormalFromSlopes(in.slopeSU, waterWeight, in.cylCosSin);
   let sunDir = frame.sunDir.xyz;
   let sunVis = max(frame.sunDir.w, 0.0);
   let ndl = max(dot(n, sunDir), 0.0);
@@ -190,38 +223,44 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   // Seamless reflective ocean horizon beyond WaterPass (14-16 km) out to 280 km:
   // grazing Schlick Fresnel sky reflection + horizon lift + distance-broadened GGX sun glint.
   if (waterWeight > 0.001) {
-    let distM = max(length(in.camRelPos), 1.0);
-    let V = -in.camRelPos / distM;
-    let nw = normalize(vec3<f32>(-in.cylCosSin.y, 0.0, in.cylCosSin.x));
+    let dist2 = dot(in.camRelPos, in.camRelPos);
+    let V = -in.camRelPos * inverseSqrt(max(dist2, 1.0));
+    let nw = vec3<f32>(-in.cylCosSin.y, 0.0, in.cylCosSin.x);
     let ndotv = clamp(dot(nw, V), 0.001, 1.0);
     let omv = 1.0 - ndotv;
     let omv2 = omv * omv;
     let fresnel = 0.02 + 0.98 * (omv2 * omv2 * omv);
 
-    let R = reflect(-V, nw);
+    let R = 2.0 * dot(nw, V) * nw - V;
     let rUp = clamp(dot(R, nw), 0.0, 1.0);
-    let horizonLift = pow(1.0 - rUp, 2.2);
-    let skyBase = mix(
-      skirt.tint.xyz * 0.65,
-      skirt.tint.xyz * 1.45 + vec3<f32>(0.08, 0.10, 0.14),
-      horizonLift,
-    );
-    let sunFwd = pow(max(dot(R, sunDir), 0.0), 6.0) * sunVis;
+    let omr = max(1.0 - rUp, 0.0);
+    let horizonLift = select(0.0, pow(max(omr, 1e-6), 2.2), omr > 1e-6);
+    // Calibrated to match WaterPass sky probe & TerrainPass distant ocean reflection (#1319)
+    // without over-bright pale-cyan horizon boost or glowing night water.
+    let skyZen = skirt.tint.xyz * 0.52;
+    let skyHor = mix(vec3<f32>(0.54, 0.64, 0.80), skirt.tint.xyz * 1.05, 0.50);
+    let skyBase = mix(skyZen, skyHor, horizonLift);
+    let sunDot = max(dot(R, sunDir), 0.0);
+    let sunDot2 = sunDot * sunDot;
+    let sunFwd = (sunDot2 * sunDot2 * sunDot2) * sunVis;
+    let sunTint = mix(vec3<f32>(1.0), frame.sunColor.rgb, 0.45);
     let skyReflDay =
-      (skyBase * (0.16 + 0.84 * skyLight) + frame.sunColor.rgb * (sunFwd * 0.35)) * skirt.tex.w;
+      (skyBase * sunTint * (0.14 + 0.86 * skyLight) + frame.sunColor.rgb * (sunFwd * 0.28)) *
+      skirt.tex.w;
     let skyReflNight = mix(
       vec3<f32>(0.004, 0.006, 0.011),
-      vec3<f32>(0.014, 0.020, 0.036),
+      vec3<f32>(0.008, 0.012, 0.022),
       skirt.tex.w,
     );
-    let skyRefl = skyReflDay + skyReflNight;
+    let skyRefl = mix(skyReflNight, skyReflDay, smoothstep(0.0, 0.15, sunVis));
 
     let ndotlW = max(dot(nw, sunDir), 0.0);
     var waterGlint = vec3<f32>(0.0);
     if (ndotlW > 1e-4 && sunVis > 1e-4) {
       let hv = sunDir + V;
-      if (dot(hv, hv) > 1e-8) {
-        let H = normalize(hv);
+      let hv2 = dot(hv, hv);
+      if (hv2 > 1e-8) {
+        let H = hv * inverseSqrt(hv2);
         let ndoth = max(dot(nw, H), 0.0);
         let roughW = mix(0.14, 0.28, in.distNorm);
         let a = roughW * roughW;
@@ -233,7 +272,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     }
 
     let waterDiffuse = landColor * 0.72;
-    let waterColor = mix(waterDiffuse, skyRefl, clamp(fresnel * 0.92, 0.0, 0.95)) + waterGlint;
+    let waterColor = mix(waterDiffuse, skyRefl, clamp(fresnel * 0.86, 0.0, 0.88)) + waterGlint;
     colour = mix(landColor, waterColor, waterWeight);
   }
 

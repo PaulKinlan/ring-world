@@ -6,11 +6,12 @@ import {
   RENDER_TARGETS,
   writeFrameUniforms,
 } from '@arcward/core';
-import { afterEach, describe, expect, it } from 'vitest';
-import { createGpu } from '../device/device.ts';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
+import { createGpu, type Gpu } from '../device/device.ts';
 import { invert, mat4, NEAR_M, viewProjection } from '../frame/camera.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import { skyPresetById } from '../sky/presets.ts';
+import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { composeWgsl } from '../wgsl/compose.ts';
 import { OCTAHEDRAL_WGSL, octEncode } from '../wgsl/octahedral.ts';
 import { createReflectionsPass, REFLECTION_AT_WGSL, flag as reflFlag } from './pass.ts';
@@ -29,6 +30,17 @@ const cleanups: (() => void)[] = [];
 afterEach(() => {
   for (const fn of cleanups.splice(0)) fn();
 });
+
+let sharedGpu: Gpu | null = null;
+afterAll(() => {
+  sharedGpu?.device.destroy();
+  sharedGpu = null;
+});
+
+async function getSharedGpu(): Promise<Gpu> {
+  if (!sharedGpu) sharedGpu = await createGpu();
+  return sharedGpu;
+}
 
 async function hasWebGpu(): Promise<boolean> {
   return !!(await navigator.gpu?.requestAdapter());
@@ -100,8 +112,7 @@ describe('render-reflections (WebGPU)', () => {
 
   it('compiles all reflection WGSL modules and the reflectionAt include with zero errors', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
-    const gpu = await createGpu();
-    cleanups.push(() => gpu.device.destroy());
+    const gpu = await getSharedGpu();
     const reflectionAtHarness = composeWgsl(
       OCTAHEDRAL_WGSL,
       /* wgsl */ `
@@ -140,8 +151,7 @@ describe('render-reflections (WebGPU)', () => {
 
   it('reflects a bright overhead beacon on a flat mirror to the predicted texel and falls back smoothly to the sky-and-arch probe on misses', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
-    const gpu = await createGpu();
-    cleanups.push(() => gpu.device.destroy());
+    const gpu = await getSharedGpu();
     const { device } = gpu;
 
     const w = 160;
@@ -585,12 +595,13 @@ describe('render-reflections (WebGPU)', () => {
 
   it('executes quarterTrace + csResolveQuarter + clear transitions cleanly from wet to dry', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
-    const gpu = await createGpu();
-    cleanups.push(() => gpu.device.destroy());
+    const gpu = await getSharedGpu();
     const { device } = gpu;
 
+    const isSoftware = isSoftwareWebGpuAdapter(gpu.adapter);
+    // Keep w = 640 so reflW satisfies QUARTER_TRACE_MIN_WIDTH (640) on software adapters while scaling height 5.6x.
     const w = 640;
-    const h = 360;
+    const h = isSoftware ? 64 : 360;
     const view = emptyViewState();
     view.yaw = 0;
     view.pitch = -0.05;

@@ -168,6 +168,11 @@ describe('dev', () => {
     expect((await get(dev, '/admin/api/sessions/%E0%A4%A')).res.status).toBe(400);
     expect((await get(dev, '/admin/api/nope')).res.status).toBe(404);
     expect((await get(dev, '/admin/api/errors', { method: 'POST' })).res.status).toBe(405);
+    const postUi = await get(dev, '/admin', { method: 'POST' });
+    expect(postUi.res.status).toBe(405);
+    expect(postUi.res.headers.get('allow')).toBe('GET, HEAD');
+    expect((await get(dev, `/admin/api/errors?q=${'x'.repeat(257)}`)).res.status).toBe(400);
+    expect((await get(dev, '/admin/api/errors?q=a%00b')).res.status).toBe(400);
   });
 
   it('rejects malformed report user_agent with 400 instead of 500 (#901)', async () => {

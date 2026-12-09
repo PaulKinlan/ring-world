@@ -1,0 +1,544 @@
+// Lifecycle, TAA dynamic-resolution target/viewport sizing, and 2-frame deferred GPU retirement
+// tests for CloudsPass (#1332).
+import { emptyViewState, type FrameContext } from '@arcward/core';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { HifiFrameContext, HifiFrameTargets } from '../frame/hifi-hooks.ts';
+import { skyPresetById } from '../sky/presets.ts';
+import { CloudNoise } from './noise.ts';
+import {
+  CLOUD_COMPOSITE_WGSL,
+  CLOUD_MARCH_WGSL,
+  CLOUD_REPROJECT_WGSL,
+  CloudsPass,
+} from './pass.ts';
+
+const RING = skyPresetById('tuned').spec;
+
+interface TrackedResource {
+  label: string;
+  destroyed: boolean;
+  destroy(): void;
+}
+
+function makeMockGpu() {
+  const textures: TrackedResource[] = [];
+  const buffers: TrackedResource[] = [];
+  const viewports: Array<[number, number, number, number, number, number]> = [];
+  const scissors: Array<[number, number, number, number]> = [];
+  const computeDispatches: Array<[number, number, number]> = [];
+  const standaloneDescs: GPURenderPassDescriptor[] = [];
+  let throwOnDraw = false;
+  let standaloneEnded = 0;
+
+  const makeTex = (desc: GPUTextureDescriptor): GPUTexture => {
+    const rec: TrackedResource = {
+      label: desc.label ?? '',
+      destroyed: false,
+      destroy() {
+        rec.destroyed = true;
+      },
+    };
+    textures.push(rec);
+    return {
+      label: rec.label,
+      destroy: () => rec.destroy(),
+      createView: () => ({ label: `${rec.label}.view` }) as unknown as GPUTextureView,
+    } as unknown as GPUTexture;
+  };
+
+  const makeBuf = (desc: GPUBufferDescriptor): GPUBuffer => {
+    const rec: TrackedResource = {
+      label: desc.label ?? '',
+      destroyed: false,
+      destroy() {
+        rec.destroyed = true;
+      },
+    };
+    buffers.push(rec);
+    return {
+      label: rec.label,
+      size: desc.size,
+      destroy: () => rec.destroy(),
+    } as unknown as GPUBuffer;
+  };
+
+  const makeComputePass = (): GPUComputePassEncoder =>
+    ({
+      setPipeline: () => {},
+      setBindGroup: () => {},
+      dispatchWorkgroups: (x: number, y = 1, z = 1) => {
+        computeDispatches.push([x, y, z]);
+      },
+      end: () => {},
+    }) as unknown as GPUComputePassEncoder;
+
+  const makeRenderPass = (isShared: boolean): GPURenderPassEncoder =>
+    ({
+      setViewport: (x: number, y: number, w: number, h: number, minD: number, maxD: number) => {
+        viewports.push([x, y, w, h, minD, maxD]);
+      },
+      setScissorRect: (x: number, y: number, w: number, h: number) => {
+        scissors.push([x, y, w, h]);
+      },
+      setPipeline: () => {},
+      setBindGroup: () => {},
+      setVertexBuffer: () => {},
+      draw: () => {
+        if (throwOnDraw) throw new Error('boom-draw');
+      },
+      drawIndirect: () => {
+        if (throwOnDraw) throw new Error('boom-draw-indirect');
+      },
+      end: () => {
+        if (!isShared) standaloneEnded++;
+      },
+    }) as unknown as GPURenderPassEncoder;
+
+  const makeEncoder = (): GPUCommandEncoder =>
+    ({
+      beginComputePass: () => makeComputePass(),
+      beginRenderPass: (desc: GPURenderPassDescriptor) => {
+        standaloneDescs.push(desc);
+        return makeRenderPass(false);
+      },
+      clearBuffer: () => {},
+      finish: () => ({}) as unknown as GPUCommandBuffer,
+    }) as unknown as GPUCommandEncoder;
+
+  const device = {
+    createBindGroupLayout: () => ({}) as unknown as GPUBindGroupLayout,
+    createPipelineLayout: () => ({}) as unknown as GPUPipelineLayout,
+    createShaderModule: () => ({}) as unknown as GPUShaderModule,
+    createComputePipeline: () => ({}) as unknown as GPUComputePipeline,
+    createComputePipelineAsync: async () => ({}) as unknown as GPUComputePipeline,
+    createRenderPipeline: () => ({}) as unknown as GPURenderPipeline,
+    createRenderPipelineAsync: async () => ({}) as unknown as GPURenderPipeline,
+    createBindGroup: () => ({}) as unknown as GPUBindGroup,
+    createSampler: () => ({}) as unknown as GPUSampler,
+    createTexture: (desc: GPUTextureDescriptor) => makeTex(desc),
+    createBuffer: (desc: GPUBufferDescriptor) => makeBuf(desc),
+    createCommandEncoder: () => makeEncoder(),
+    queue: {
+      writeBuffer: () => {},
+      writeTexture: () => {},
+      submit: () => {},
+    },
+  } as unknown as GPUDevice;
+
+  const frameUniforms = makeBuf({ label: 'frameUniforms', size: 528, usage: 0 });
+  const colorView = { label: 'scene.color' } as unknown as GPUTextureView;
+  const depthView = { label: 'scene.depth' } as unknown as GPUTextureView;
+
+  const makeCtx = (opts: {
+    width?: number;
+    height?: number;
+    internalWidth?: number;
+    internalHeight?: number;
+    shared?: boolean;
+    frameSeq?: number;
+  }): HifiFrameContext => {
+    const w = opts.width ?? 256;
+    const h = opts.height ?? 144;
+    const targets: HifiFrameTargets | undefined =
+      opts.internalWidth !== undefined && opts.internalHeight !== undefined
+        ? ({
+            internalWidth: opts.internalWidth,
+            internalHeight: opts.internalHeight,
+            outputWidth: w,
+            outputHeight: h,
+            views: {},
+            textures: {},
+            requestDepthCopy: () => {},
+          } as unknown as HifiFrameTargets)
+        : undefined;
+    const base: FrameContext = {
+      device,
+      encoder: makeEncoder(),
+      colorView,
+      depthView,
+      frameUniforms,
+      ring: RING,
+      view: { ...emptyViewState(), h: 50, pitch: 0.2, fovRad: Math.PI / 3 },
+      origin: { absS: 0, u: 0, h: 50 },
+      width: w,
+      height: h,
+      timeS: 43_200,
+      quality: 'high',
+      targets,
+    };
+    return {
+      ...base,
+      targets,
+      frameSeq: opts.frameSeq,
+      sharedColorPass: opts.shared ? { encoder: makeRenderPass(true), hasDepth: false } : undefined,
+    };
+  };
+
+  return {
+    device,
+    textures,
+    buffers,
+    viewports,
+    scissors,
+    computeDispatches,
+    standaloneDescs,
+    makeCtx,
+    setThrowOnDraw(v: boolean) {
+      throwOnDraw = v;
+    },
+    getStandaloneEnded() {
+      return standaloneEnded;
+    },
+  };
+}
+
+describe('CloudsPass TAA dynres, deferred target retirement, and view cleanup (#1332)', () => {
+  beforeEach(() => {
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', {
+      UNIFORM: 64,
+      STORAGE: 128,
+      COPY_DST: 8,
+      COPY_SRC: 4,
+      INDIRECT: 256,
+      VERTEX: 32,
+    });
+    vi.stubGlobal('GPUTextureUsage', {
+      COPY_SRC: 1,
+      COPY_DST: 2,
+      TEXTURE_BINDING: 4,
+      STORAGE_BINDING: 8,
+      RENDER_ATTACHMENT: 16,
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('clamps depthTex textureLoad coordinates against textureDimensions(depthTex) in march and composite WGSL', () => {
+    expect(CLOUD_MARCH_WGSL).toContain(
+      'let depthMax = max(vec2<i32>(textureDimensions(depthTex)) - vec2<i32>(1), vec2<i32>(0));',
+    );
+    expect(CLOUD_COMPOSITE_WGSL).toContain(
+      'let depthMax = max(vec2<i32>(textureDimensions(depthTex)) - vec2<i32>(1), vec2<i32>(0));',
+    );
+  });
+
+  it('sizes quarter-res targets and coalesced viewport/scissor from internalWidth/internalHeight under TAA dynres and defers target destruction by 2 frames', async () => {
+    const gpu = makeMockGpu();
+    const pass = new CloudsPass();
+    await pass.init(gpu.device, RING);
+
+    // Frame 1: 2x TAA dynres (128x72 internal vs 256x144 output) into coalesced sharedColorPass.
+    pass.encode(
+      gpu.makeCtx({
+        width: 256,
+        height: 144,
+        internalWidth: 128,
+        internalHeight: 72,
+        shared: true,
+        frameSeq: 1,
+      }),
+    );
+
+    expect(pass.stats.quarterWidth).toBe(32);
+    expect(pass.stats.quarterHeight).toBe(18);
+    expect(gpu.viewports.at(-1)).toEqual([0, 0, 128, 72, 0, 1]);
+    // Both active composite scissor and finally restore scissor stay within 128x72 internal target.
+    expect(gpu.scissors.length).toBeGreaterThanOrEqual(2);
+    for (const [, , sw, sh] of gpu.scissors) {
+      expect(sw).toBeLessThanOrEqual(128);
+      expect(sh).toBeLessThanOrEqual(72);
+    }
+    expect(gpu.scissors.at(-1)).toEqual([0, 0, 128, 72]);
+
+    const firstWaveCloudTex = gpu.textures.filter(
+      (t) => t.label.startsWith('clouds raw ') || t.label.startsWith('clouds history '),
+    );
+    const firstWaveTileBufs = gpu.buffers.filter((b) => b.label.startsWith('clouds tile '));
+    expect(firstWaveCloudTex).toHaveLength(6);
+    expect(firstWaveTileBufs).toHaveLength(2);
+    expect(firstWaveCloudTex.every((t) => !t.destroyed)).toBe(true);
+    expect(firstWaveTileBufs.every((b) => !b.destroyed)).toBe(true);
+
+    // Frame 2: live TAA dynres step to 192x108 -> old targets must NOT be destroyed immediately.
+    pass.encode(
+      gpu.makeCtx({
+        width: 256,
+        height: 144,
+        internalWidth: 192,
+        internalHeight: 108,
+        shared: true,
+        frameSeq: 2,
+      }),
+    );
+    expect(pass.stats.quarterWidth).toBe(48);
+    expect(pass.stats.quarterHeight).toBe(27);
+    expect(gpu.viewports.at(-1)).toEqual([0, 0, 192, 108, 0, 1]);
+    expect(firstWaveCloudTex.every((t) => !t.destroyed)).toBe(true);
+    expect(firstWaveTileBufs.every((b) => !b.destroyed)).toBe(true);
+
+    // Frame 3: 1 frame later -> still alive in Prev queue.
+    pass.encode(
+      gpu.makeCtx({
+        width: 256,
+        height: 144,
+        internalWidth: 192,
+        internalHeight: 108,
+        shared: true,
+        frameSeq: 3,
+      }),
+    );
+    expect(firstWaveCloudTex.every((t) => !t.destroyed)).toBe(true);
+    expect(firstWaveTileBufs.every((b) => !b.destroyed)).toBe(true);
+
+    // Frame 4: 2 frames after resize -> retired textures and buffers are destroyed cleanly.
+    pass.encode(
+      gpu.makeCtx({
+        width: 256,
+        height: 144,
+        internalWidth: 192,
+        internalHeight: 108,
+        shared: true,
+        frameSeq: 4,
+      }),
+    );
+    expect(firstWaveCloudTex.every((t) => t.destroyed)).toBe(true);
+    expect(firstWaveTileBufs.every((b) => b.destroyed)).toBe(true);
+
+    // Resize again and verify destroy() drains queued retired targets immediately.
+    const secondWaveCloudTex = gpu.textures.filter(
+      (t) =>
+        (t.label.startsWith('clouds raw ') || t.label.startsWith('clouds history ')) &&
+        !firstWaveCloudTex.includes(t),
+    );
+    pass.encode(
+      gpu.makeCtx({
+        width: 256,
+        height: 144,
+        internalWidth: 128,
+        internalHeight: 72,
+        shared: true,
+        frameSeq: 5,
+      }),
+    );
+    expect(secondWaveCloudTex.every((t) => !t.destroyed)).toBe(true);
+    pass.destroy();
+    expect(secondWaveCloudTex.every((t) => t.destroyed)).toBe(true);
+  });
+
+  it('closes standalone composite render pass and clears #colorAttachment.view even on throw', async () => {
+    const gpu = makeMockGpu();
+    const pass = new CloudsPass();
+    await pass.init(gpu.device, RING);
+
+    gpu.setThrowOnDraw(true);
+    expect(() =>
+      pass.encode(
+        gpu.makeCtx({
+          width: 256,
+          height: 144,
+          internalWidth: 128,
+          internalHeight: 72,
+          shared: false,
+          frameSeq: 1,
+        }),
+      ),
+    ).toThrow('boom-draw');
+
+    expect(gpu.getStandaloneEnded()).toBe(1);
+    const desc = gpu.standaloneDescs[0];
+    const att = Array.isArray(desc?.colorAttachments) ? desc.colorAttachments[0] : undefined;
+    expect(att?.view).toBeUndefined();
+
+    pass.destroy();
+  });
+
+  it('guards eager-select divisors, singular clip1.w/normalize, and maxIdx in cloud WGSL and closes noise bake passes via try/finally (#1542)', async () => {
+    expect(CLOUD_MARCH_WGSL).toContain('dAcc / max(wAcc, 1e-4)');
+    expect(CLOUD_MARCH_WGSL).toContain('if (abs(clip1.w) <= 1e-6)');
+    expect(CLOUD_REPROJECT_WGSL).toContain('if (abs(clip1.w) <= 1e-6)');
+    expect(CLOUD_REPROJECT_WGSL).toContain('inverseSqrt(max(dirLen2, 1e-12))');
+    expect(CLOUD_REPROJECT_WGSL).not.toContain('normalize(clip1.xyz / clip1.w)');
+    expect(CLOUD_REPROJECT_WGSL).toContain('max(vec2<i32>(qW - 1, qH - 1), vec2<i32>(0))');
+    expect(CLOUD_COMPOSITE_WGSL).toContain('if (abs(in.clip1.w) <= 1e-6)');
+    expect(CLOUD_COMPOSITE_WGSL).toContain('dz / max(denom, 1e-12)');
+    expect(CLOUD_COMPOSITE_WGSL).toContain(
+      'max(vec2<i32>(i32(cu.sizes.z) - 1, i32(cu.sizes.w) - 1), vec2<i32>(0))',
+    );
+
+    let shapeEnds = 0;
+    let detailEnds = 0;
+    const destroyedTex: string[] = [];
+    const device = {
+      createShaderModule: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createComputePipeline: () => ({}),
+      createBuffer: () => ({ destroy() {} }),
+      createSampler: () => ({}),
+      createBindGroup: () => ({}),
+      createTexture: (desc: GPUTextureDescriptor) => ({
+        label: desc.label ?? '',
+        createView: () => ({}),
+        destroy() {
+          destroyedTex.push(desc.label ?? '');
+        },
+      }),
+      createCommandEncoder: () => ({
+        beginComputePass: (desc?: GPUComputePassDescriptor) => ({
+          setPipeline() {},
+          setBindGroup() {},
+          dispatchWorkgroups() {
+            if (desc?.label === 'clouds bake detail pass') {
+              throw new Error('simulated detail bake failure');
+            }
+          },
+          end() {
+            if (desc?.label === 'clouds bake shape pass') shapeEnds++;
+            if (desc?.label === 'clouds bake detail pass') detailEnds++;
+          },
+        }),
+        finish: () => ({}),
+      }),
+      queue: {
+        writeBuffer() {},
+        submit() {},
+      },
+    } as unknown as GPUDevice;
+
+    expect(() => new CloudNoise(device)).toThrow('simulated detail bake failure');
+    expect(shapeEnds).toBe(1);
+    expect(detailEnds).toBe(1);
+    expect(destroyedTex).toEqual(expect.arrayContaining(['clouds shape 3d', 'clouds detail 3d']));
+  });
+
+  it('prunes below-horizon march and reproject workgroups while clearing shrunk ping-pong history bands', async () => {
+    const gpu = makeMockGpu();
+    const pass = new CloudsPass({ noise: { shapeSize: 4, detailSize: 4, weatherSize: 8 } });
+    await pass.init(gpu.device, RING);
+
+    // Level view (h = 50 m < baseM = 1500 m, pitch = 0 rad): horizon splits screen cleanly in half.
+    const ctx = gpu.makeCtx({ width: 256, height: 144, shared: true, frameSeq: 1 });
+    ctx.view.pitch = 0;
+    pass.encode(ctx);
+    // Initial frame at 64x36 quarter-res: march uses (16, 4) (full wgY = 9), reproj uses (8, 8) (full wgY = 5).
+    const initialDispatches = gpu.computeDispatches.slice(-2);
+    expect(initialDispatches[0]?.[0]).toBe(4);
+    expect(initialDispatches[0]?.[1]).toBeLessThan(9);
+    expect(initialDispatches[1]?.[0]).toBe(8);
+    expect(initialDispatches[1]?.[1]).toBeLessThan(5);
+
+    // Pitch straight up so horizon is below screen -> full qH = 36 rows (march wgY = 9, reproj wgY = 5) execute.
+    gpu.computeDispatches.length = 0;
+    const upCtx1 = gpu.makeCtx({ width: 256, height: 144, shared: true, frameSeq: 2 });
+    upCtx1.view.pitch = 0.7;
+    pass.encode(upCtx1);
+    expect(gpu.computeDispatches.slice(-2).map((d) => d[1])).toEqual([9, 5]);
+
+    const upCtx2 = gpu.makeCtx({ width: 256, height: 144, shared: true, frameSeq: 3 });
+    upCtx2.view.pitch = 0.7;
+    pass.encode(upCtx2);
+    expect(gpu.computeDispatches.slice(-2).map((d) => d[1])).toEqual([9, 5]);
+
+    // Pitch back down (pitch = 0): march drops immediately (< 9); both ping-pong buffers clear old bottom band over 2 frames, then reproj drops too.
+    gpu.computeDispatches.length = 0;
+    const down1 = gpu.makeCtx({ width: 256, height: 144, shared: true, frameSeq: 4 });
+    down1.view.pitch = 0;
+    pass.encode(down1);
+    expect(gpu.computeDispatches.slice(-2).map((d) => d[1])).toEqual([6, 5]);
+
+    gpu.computeDispatches.length = 0;
+    const down2 = gpu.makeCtx({ width: 256, height: 144, shared: true, frameSeq: 5 });
+    down2.view.pitch = 0;
+    pass.encode(down2);
+    expect(gpu.computeDispatches.slice(-2).map((d) => d[1])).toEqual([6, 5]);
+
+    gpu.computeDispatches.length = 0;
+    const down3 = gpu.makeCtx({ width: 256, height: 144, shared: true, frameSeq: 6 });
+    down3.view.pitch = 0;
+    pass.encode(down3);
+    expect(gpu.computeDispatches.slice(-2).map((d) => d[1])).toEqual([6, 3]);
+
+    // shadowOverlay disables horizon pruning cleanly.
+    pass.shadowOverlay = true;
+    gpu.computeDispatches.length = 0;
+    const ovCtx = gpu.makeCtx({ width: 256, height: 144, shared: true, frameSeq: 7 });
+    ovCtx.view.pitch = 0;
+    pass.encode(ovCtx);
+    expect(gpu.computeDispatches.slice(-2).map((d) => d[1])).toEqual([9, 5]);
+
+    expect(CLOUD_MARCH_WGSL).toContain('@workgroup_size(16, 4, 1)');
+    expect(CLOUD_MARCH_WGSL).toContain('if (t - lastWeatherT >= 300.0)');
+    expect(CLOUD_REPROJECT_WGSL).toContain(
+      'let tileMask = select(0u, 1u, isCloudy) | select(0u, 2u, !res.pureSky);',
+    );
+    expect(CLOUD_COMPOSITE_WGSL).toContain('if (in.isMixed == 0u)');
+
+    pass.destroy();
+  });
+
+  it('coalesces into readOnlyDepth sharedColorPass with read-only depth pipeline and falls back standalone on writable depth (#2080)', async () => {
+    const gpu = makeMockGpu();
+    const pipeByDesc = new WeakMap<GPURenderPipeline, string>();
+    let seq = 0;
+    gpu.device.createRenderPipelineAsync = (async (desc: GPURenderPipelineDescriptor) => {
+      const p = { tag: `${desc.label ?? 'pipe'}#${++seq}` } as unknown as GPURenderPipeline;
+      pipeByDesc.set(p, desc.label ?? '');
+      return p;
+    }) as typeof gpu.device.createRenderPipelineAsync;
+
+    const boundPipes: string[] = [];
+    const makeTrackedPass = (): GPURenderPassEncoder =>
+      ({
+        setViewport: () => {},
+        setScissorRect: () => {},
+        setPipeline: (p: GPURenderPipeline) => {
+          boundPipes.push(pipeByDesc.get(p) ?? 'unknown');
+        },
+        setBindGroup: () => {},
+        setVertexBuffer: () => {},
+        draw: () => {},
+        drawIndirect: () => {},
+        end: () => {},
+      }) as unknown as GPURenderPassEncoder;
+
+    const pass = new CloudsPass({ noise: { shapeSize: 4, detailSize: 4, weatherSize: 8 } });
+    await pass.init(gpu.device, RING);
+
+    const baseCtx = gpu.makeCtx({ width: 256, height: 144, shared: false, frameSeq: 1 });
+    // 1. Read-only depth sharedColorPass (e.g. AtmospherePass host) coalesces with 0 standalone passes.
+    const roCtx: HifiFrameContext = {
+      ...baseCtx,
+      sharedColorPass: { encoder: makeTrackedPass(), hasDepth: true, hasReadOnlyDepth: true },
+    };
+    pass.encode(roCtx);
+    expect(gpu.standaloneDescs).toHaveLength(0);
+    expect(boundPipes).toEqual(['clouds composite (ro-depth)']);
+
+    // 2. Depthless sharedColorPass still selects the depthless composite pipeline.
+    boundPipes.length = 0;
+    const depthlessCtx: HifiFrameContext = {
+      ...baseCtx,
+      frameSeq: 2,
+      sharedColorPass: { encoder: makeTrackedPass(), hasDepth: false },
+    };
+    pass.encode(depthlessCtx);
+    expect(gpu.standaloneDescs).toHaveLength(0);
+    expect(boundPipes).toEqual(['clouds composite']);
+
+    // 3. Writable depth sharedColorPass (hasDepth: true, hasReadOnlyDepth absent) opens standalone pass.
+    boundPipes.length = 0;
+    const writableCtx: HifiFrameContext = {
+      ...baseCtx,
+      frameSeq: 3,
+      sharedColorPass: { encoder: makeTrackedPass(), hasDepth: true },
+    };
+    pass.encode(writableCtx);
+    expect(gpu.standaloneDescs).toHaveLength(1);
+    expect(boundPipes).toEqual([]);
+
+    pass.destroy();
+  });
+});

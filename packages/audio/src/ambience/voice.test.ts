@@ -1,6 +1,7 @@
 import { measureBudget } from '@arcward/perfkit';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { type AmbienceParams, emptyAmbienceParams, ringSeedToAudioSeed } from './params.ts';
+import { startAmbienceAudio } from './start.ts';
 import { AmbienceVoice } from './voice.ts';
 
 const RATE = 48_000;
@@ -227,6 +228,180 @@ describe('AmbienceVoice', () => {
       const rv = right[i] ?? Number.NaN;
       expect(Number.isFinite(lv) && lv >= -1 && lv <= 1).toBe(true);
       expect(Number.isFinite(rv) && rv >= -1 && rv <= 1).toBe(true);
+    }
+  });
+
+  it('preserves hard-right water loudness on right=null mono outputs and coalesces pending messages / guards detached stats() (#1695)', async () => {
+    const rightWater: AmbienceParams = {
+      ...emptyAmbienceParams(),
+      windGain: 0,
+      waterProximity: 1,
+      waterFlow: 1,
+      waterPan: 1,
+      mono: false,
+    };
+    const voice = new AmbienceVoice(RATE, 77, rightWater);
+    const monoBuf = new Float32Array(BLOCK);
+    let sumSq = 0;
+    let totalSamples = 0;
+    for (let b = 0; b < 120; b++) {
+      voice.render(monoBuf, null, BLOCK, 0, 0, rightWater);
+      for (let i = 0; i < BLOCK; i++) {
+        const s = monoBuf[i] ?? 0;
+        expect(Number.isFinite(s)).toBe(true);
+        sumSq += s * s;
+      }
+      totalSamples += BLOCK;
+    }
+    expect(Math.sqrt(sumSq / totalSamples)).toBeGreaterThan(0.02);
+
+    // startAmbienceAudio coalesces pending params/windOverride while preserving stats and guards detached ports.
+    let resolveAddModule!: () => void;
+    const addModule = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveAddModule = resolve;
+        }),
+    );
+    let throwOnNextPost = false;
+    const posted: unknown[] = [];
+
+    class MockAmbienceNode {
+      port = {
+        onmessage: null as ((ev: MessageEvent) => void) | null,
+        postMessage: vi.fn((m: unknown) => {
+          if (throwOnNextPost) throw new Error('port detached');
+          posted.push(m);
+        }),
+        close: vi.fn(),
+      };
+      onprocessorerror: ((ev: Event) => void) | null = null;
+      connect = vi.fn();
+      disconnect = vi.fn();
+    }
+
+    vi.stubGlobal('AudioWorkletNode', MockAmbienceNode);
+    try {
+      const output = {
+        gain: {
+          value: 0.6,
+          setTargetAtTime: vi.fn(() => {
+            throw new Error('closed context');
+          }),
+        },
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      };
+      const ctx = {
+        sampleRate: RATE,
+        currentTime: 0,
+        destination: {},
+        createGain: () => output,
+        audioWorklet: { addModule },
+      } as unknown as BaseAudioContext;
+
+      const handle = startAmbienceAudio(ctx, null, { forceCopyParams: true });
+      handle.setVolume(1.1);
+      expect(output.gain.value).toBe(1.1);
+
+      for (let i = 0; i < 25; i++) {
+        handle.setParams({ shelter: i / 25 });
+        handle.setWindOverride(i / 25);
+      }
+      const pendingStats = handle.stats();
+
+      resolveAddModule();
+      await handle.ready;
+
+      const paramMsgs = posted.filter((m) => (m as { type?: string }).type === 'params');
+      const overrideMsgs = posted.filter((m) => (m as { type?: string }).type === 'windOverride');
+      const statsMsgs = posted.filter((m) => (m as { type?: string }).type === 'stats');
+      expect(paramMsgs).toHaveLength(1);
+      expect(overrideMsgs).toHaveLength(1);
+      expect(statsMsgs).toHaveLength(1);
+
+      throwOnNextPost = true;
+      expect(() => handle.setParams({ shelter: 0.5 })).not.toThrow();
+      expect(() => handle.setWindOverride(0.4)).not.toThrow();
+      await expect(handle.stats()).rejects.toThrow('stats postMessage failed');
+
+      handle.stop();
+      await expect(pendingStats).rejects.toThrow('audio stopped');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('guards closed-port pre-boot pending flush, nullish opts/onmessage, and nullish render left buffer', async () => {
+    const voice = new AmbienceVoice(RATE, 77);
+    expect(() =>
+      voice.render(null as unknown as Float32Array, null, BLOCK, 0, 0, emptyAmbienceParams()),
+    ).not.toThrow();
+
+    let resolveAddModule!: () => void;
+    const addModule = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveAddModule = resolve;
+        }),
+    );
+    const created: Array<{
+      port: {
+        onmessage: ((ev: MessageEvent) => void) | null;
+        postMessage: ReturnType<typeof vi.fn>;
+      };
+      connect: ReturnType<typeof vi.fn>;
+    }> = [];
+
+    class ThrowingPortNode {
+      port = {
+        onmessage: null as ((ev: MessageEvent) => void) | null,
+        postMessage: vi.fn(() => {
+          throw new Error('port closed at boot');
+        }),
+        close: vi.fn(),
+      };
+      onprocessorerror: ((ev: Event) => void) | null = null;
+      connect = vi.fn();
+      disconnect = vi.fn();
+      constructor() {
+        created.push(this);
+      }
+    }
+
+    vi.stubGlobal('AudioWorkletNode', ThrowingPortNode);
+    try {
+      const output = {
+        gain: { value: 0.6, setTargetAtTime: vi.fn() },
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      };
+      const ctx = {
+        sampleRate: RATE,
+        currentTime: 0,
+        destination: {},
+        createGain: () => output,
+        audioWorklet: { addModule },
+      } as unknown as BaseAudioContext;
+
+      const handle = startAmbienceAudio(
+        ctx,
+        null,
+        null as unknown as Parameters<typeof startAmbienceAudio>[2],
+      );
+      handle.setParams(null as unknown as Partial<AmbienceParams>);
+      const queuedStats = handle.stats();
+
+      resolveAddModule();
+      await expect(handle.ready).resolves.toBeUndefined();
+      await expect(queuedStats).rejects.toThrow('stats postMessage failed');
+      expect(created[0]?.connect).toHaveBeenCalledTimes(1);
+      expect(() =>
+        created[0]?.port.onmessage?.({ data: null } as unknown as MessageEvent),
+      ).not.toThrow();
+      handle.stop();
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 });

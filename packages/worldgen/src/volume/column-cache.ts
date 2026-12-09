@@ -13,6 +13,7 @@ import {
   voxelOriginS,
   voxelsAround0,
 } from './types.ts';
+import { evalBaseHeightFast, fillBaseGridRectWasm } from './wasm/index.ts';
 
 const COL_CELLS = VOLUME_CHUNK_VOXELS * VOLUME_CHUNK_VOXELS; // 256
 const MAX_CACHED_COLUMNS = 64; // 128 × 128 m active dig footprint; <= ~280 KiB per active RingContext
@@ -46,7 +47,7 @@ function evalEdgeHeight(ctx: RingContext, vsWrapped: number, vu: number): number
   voxelOriginS(vsWrapped, originScratch);
   const ts0 = originScratch[0];
   const sc = originScratch[1];
-  const base = evalBaseHeightNormalised(ctx, ts0, sc, vu, TERRAIN_OCTAVES);
+  const base = evalBaseHeightFast(ctx, ts0, sc, vu, TERRAIN_OCTAVES);
   return carveInSet(carveSet, ts0 * TILE_BASE_M + sc, vu, base, true, null);
 }
 
@@ -56,6 +57,7 @@ export function peekColumnSlice(
   cs: number,
   cu: number,
 ): VolumeColumnSlice | undefined {
+  if (!ctx || !Number.isSafeInteger(cs) || !Number.isSafeInteger(cu)) return undefined;
   const cache = ringCaches.get(ctx);
   if (cache === undefined) return undefined;
   if (cache.lastSlice !== undefined && cache.lastCs === cs && cache.lastCu === cu) {
@@ -66,6 +68,12 @@ export function peekColumnSlice(
 
 /** Returns the cached `16 × 16` carved ground/water column for wrapped `(cs, cu)`. */
 export function getColumnSlice(ctx: RingContext, cs: number, cu: number): VolumeColumnSlice {
+  if (!ctx?.spec) {
+    throw new RangeError('volume column cache: invalid ring context');
+  }
+  if (!Number.isSafeInteger(cs) || !Number.isSafeInteger(cu)) {
+    throw new RangeError(`volume column cache: invalid chunk coords (${cs}, ${cu})`);
+  }
   let cache = ringCaches.get(ctx);
   if (cache === undefined) {
     cache = { map: new Map(), lastCs: 0, lastCu: 0, lastSlice: undefined };
@@ -102,14 +110,44 @@ export function getColumnSlice(ctx: RingContext, cs: number, cu: number): Volume
 
   const ground = new Float64Array(COL_CELLS);
   const waterSurface = new Float64Array(COL_CELLS);
-  for (let lu = 0; lu < VOLUME_CHUNK_VOXELS; lu++) {
-    const vu = baseU + lu;
-    const row = lu * VOLUME_CHUNK_VOXELS;
-    for (let ls = 0; ls < VOLUME_CHUNK_VOXELS; ls++) {
-      const sc = baseS + ls;
-      const base = evalBaseHeightNormalised(ctx, ts0, sc, vu, TERRAIN_OCTAVES);
-      ground[row + ls] = carveInSet(carveSet, ts0 * TILE_BASE_M + sc, vu, base, true, waterInfo);
-      waterSurface[row + ls] = waterInfo.surfaceM;
+  if (
+    fillBaseGridRectWasm(
+      ctx,
+      ts0,
+      baseS,
+      baseU,
+      VOLUME_CHUNK_VOXELS,
+      VOLUME_CHUNK_VOXELS,
+      1,
+      ground,
+    )
+  ) {
+    for (let lu = 0; lu < VOLUME_CHUNK_VOXELS; lu++) {
+      const vu = baseU + lu;
+      const row = lu * VOLUME_CHUNK_VOXELS;
+      for (let ls = 0; ls < VOLUME_CHUNK_VOXELS; ls++) {
+        const sc = baseS + ls;
+        ground[row + ls] = carveInSet(
+          carveSet,
+          ts0 * TILE_BASE_M + sc,
+          vu,
+          ground[row + ls] as number,
+          true,
+          waterInfo,
+        );
+        waterSurface[row + ls] = waterInfo.surfaceM;
+      }
+    }
+  } else {
+    for (let lu = 0; lu < VOLUME_CHUNK_VOXELS; lu++) {
+      const vu = baseU + lu;
+      const row = lu * VOLUME_CHUNK_VOXELS;
+      for (let ls = 0; ls < VOLUME_CHUNK_VOXELS; ls++) {
+        const sc = baseS + ls;
+        const base = evalBaseHeightNormalised(ctx, ts0, sc, vu, TERRAIN_OCTAVES);
+        ground[row + ls] = carveInSet(carveSet, ts0 * TILE_BASE_M + sc, vu, base, true, waterInfo);
+        waterSurface[row + ls] = waterInfo.surfaceM;
+      }
     }
   }
 
@@ -134,6 +172,9 @@ export function getColumnSlice(ctx: RingContext, cs: number, cu: number): Volume
 
 /** Lazily populates and returns the `16 × 16` foundation elevations for `slice`. */
 export function ensureColumnFoundation(ctx: RingContext, slice: VolumeColumnSlice): Float64Array {
+  if (!ctx?.spec || !slice?.ground) {
+    throw new RangeError('volume column cache: invalid context or slice');
+  }
   if (slice.foundation !== null) return slice.foundation;
   chunkOriginS(slice.cs, originScratch);
   const ts0 = originScratch[0];
@@ -160,6 +201,9 @@ export function ensureColumnFoundation(ctx: RingContext, slice: VolumeColumnSlic
 
 /** Lazily populates and returns the `16 × 16` solid surface skin materials (never `water`). */
 export function ensureColumnSurfaceMat(ctx: RingContext, slice: VolumeColumnSlice): Uint8Array {
+  if (!ctx?.spec || !slice?.ground || !slice.waterSurface) {
+    throw new RangeError('volume column cache: invalid context or slice');
+  }
   if (slice.surfaceMat !== null) return slice.surfaceMat;
   chunkOriginS(slice.cs, originScratch);
   const ts0 = originScratch[0];

@@ -18,7 +18,11 @@ import {
   formatPatinaState,
   formatUiCairnPhrase,
   formatUiChimeLabel,
+  isValidUiCairnPhrase,
+  isValidUiChimeMaterial,
+  isValidUiChimeScale,
   MAX_VISIBLE_ARTIFACT_MARKERS,
+  normalizePhysicalArtifactsPanelDetail,
   PHYSICAL_ARTIFACTS_ACTION_EVENT,
   PHYSICAL_ARTIFACTS_EVENT,
   PHYSICAL_ARTIFACTS_READY_EVENT,
@@ -130,6 +134,7 @@ html.aw-clean .aw-artifact-markers-layer {
   background: rgb(16 22 34 / 0.96);
   border-color: var(--aw-accent);
 }
+.aw-ui button.aw-artifact-marker[hidden],
 .aw-artifact-marker[hidden] { display: none; }
 .aw-ui button.aw-artifact-marker[data-kind="chime"],
 .aw-artifact-marker[data-kind="chime"] {
@@ -144,7 +149,14 @@ html.aw-clean .aw-artifact-markers-layer {
   0%, 100% { box-shadow: 0 0 0 2px rgb(255 200 114 / 0.42), 0 0 10px rgb(255 200 114 / 0.3), 0 2px 10px rgb(0 0 0 / 0.52); }
   50% { box-shadow: 0 0 0 4px rgb(255 200 114 / 0.65), 0 0 18px rgb(255 200 114 / 0.55), 0 2px 10px rgb(0 0 0 / 0.52); }
 }
-.aw-artifact-marker:focus-visible {
+.aw-artifact-marker:focus-visible,
+.aw-artifact-open-btn:focus-visible,
+.aw-artifact-arrival button:focus-visible,
+.aw-artifact-inspector button:focus-visible,
+.aw-artifact-kind-btn:focus-visible,
+.aw-artifact-submit:focus-visible,
+.aw-artifact-cancel:focus-visible,
+.aw-artifact-field select:focus-visible {
   outline: 2px solid var(--aw-accent);
   outline-offset: 2px;
 }
@@ -257,6 +269,7 @@ html.aw-clean .aw-artifact-markers-layer {
   margin: 0;
   padding: 0;
 }
+.aw-ui button.aw-artifact-kind-btn,
 .aw-artifact-kind-btn {
   display: flex;
   flex-direction: column;
@@ -271,6 +284,7 @@ html.aw-clean .aw-artifact-markers-layer {
   color: var(--aw-text);
   cursor: pointer;
 }
+.aw-ui button.aw-artifact-kind-btn[aria-pressed="true"],
 .aw-artifact-kind-btn[aria-pressed="true"] {
   border-color: var(--aw-accent);
   background: var(--aw-accent-bg);
@@ -336,19 +350,24 @@ html.aw-clean .aw-artifact-markers-layer {
   min-height: 36px;
   padding: 0.36em 0.9em;
 }
+.aw-ui button.aw-artifact-cancel,
 .aw-artifact-cancel {
   min-height: 36px;
   padding: 0.36em 0.8em;
 }
 @media (prefers-reduced-motion: reduce) {
+  .aw-ui button.aw-artifact-marker,
+  .aw-ui button.aw-artifact-marker[data-audible="true"],
   .aw-artifact-marker,
   .aw-artifact-marker[data-audible="true"],
-  .aw-artifact-dialog {
+  .aw-artifact-dialog,
+  .aw-artifact-dialog::backdrop {
     transition: none;
     animation: none;
   }
 }
 @media (forced-colors: active) {
+  .aw-ui button.aw-artifact-marker,
   .aw-artifact-marker,
   .aw-artifact-inspector,
   .aw-artifact-dialog {
@@ -356,11 +375,42 @@ html.aw-clean .aw-artifact-markers-layer {
     color: CanvasText;
     border-color: Highlight;
   }
+  .aw-ui button.aw-artifact-kind-btn,
+  .aw-ui button.aw-artifact-submit,
+  .aw-ui button.aw-artifact-cancel,
+  .aw-artifact-kind-btn,
+  .aw-artifact-submit,
+  .aw-artifact-cancel {
+    background: ButtonFace;
+    color: ButtonText;
+    border-color: ButtonText;
+  }
+  .aw-ui button.aw-artifact-kind-btn[aria-pressed="true"],
+  .aw-artifact-kind-btn[aria-pressed="true"] {
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+  }
   .aw-artifact-icon,
   .aw-artifact-arrow,
   .aw-artifact-badge,
   .aw-artifact-inspector-kind {
     color: Highlight;
+  }
+  .aw-ui button.aw-artifact-marker[data-audible="true"],
+  .aw-artifact-marker[data-audible="true"] {
+    border: 2px solid Highlight;
+  }
+  .aw-artifact-marker:focus-visible,
+  .aw-artifact-open-btn:focus-visible,
+  .aw-artifact-arrival button:focus-visible,
+  .aw-artifact-inspector button:focus-visible,
+  .aw-artifact-kind-btn:focus-visible,
+  .aw-artifact-submit:focus-visible,
+  .aw-artifact-cancel:focus-visible,
+  .aw-artifact-field select:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
 }
 `;
@@ -389,6 +439,15 @@ function makeArrowSvg(doc: Document): SVGSVGElement {
   return svg;
 }
 
+/** Focused element, descending into open shadow roots so focus restore targets the real control. */
+function deepActiveElement(doc: Document): HTMLElement | null {
+  let active: Element | null = doc.activeElement;
+  for (let depth = 0; depth < 16 && active?.shadowRoot?.activeElement; depth++) {
+    active = active.shadowRoot.activeElement;
+  }
+  return active instanceof HTMLElement ? active : null;
+}
+
 interface ArtifactMarkerSlot {
   button: HTMLButtonElement;
   icon: SVGSVGElement;
@@ -407,6 +466,12 @@ interface ArtifactMarkerSlot {
   lastOpacity: string;
   halfW: number;
   halfH: number;
+  projX: number;
+  projY: number;
+  projDeg: number;
+  projOff: boolean;
+  sizeDirty: boolean;
+  visibleThisFrame: boolean;
 }
 
 const DEFAULT_COUNTS: PhysicalArtifactsCounts = {
@@ -576,7 +641,7 @@ const panel: Panel = {
       if (!active || !dialogEl || destroyed) return;
       if (doc.querySelector('dialog[open]')) return;
       if (initialKind) selectedKind = initialKind;
-      returnFocusTo = doc.activeElement instanceof HTMLElement ? doc.activeElement : openBtn;
+      returnFocusTo = deepActiveElement(doc) ?? openBtn;
       api.releaseGameInput?.();
       api.exitPointerLock?.();
       if (statusEl) {
@@ -585,8 +650,19 @@ const panel: Panel = {
       }
       syncComposer();
       if (typeof dialogEl.showModal === 'function') {
-        if (!dialogEl.open) dialogEl.showModal();
+        if (!dialogEl.open) {
+          try {
+            dialogEl.showModal();
+            // Only claim modality when the browser actually made the dialog modal.
+            dialogEl.setAttribute('aria-modal', 'true');
+          } catch {
+            // Detached or already non-modally open: fall back to the `open` attribute.
+            dialogEl.removeAttribute('aria-modal');
+            dialogEl.setAttribute('open', '');
+          }
+        }
       } else {
+        dialogEl.removeAttribute('aria-modal');
         dialogEl.setAttribute('open', '');
       }
       (selectedKind === 'bottle' ? bottleKindBtn : chimeKindBtn)?.focus();
@@ -594,13 +670,24 @@ const panel: Panel = {
 
     const closeComposer = (): void => {
       if (!dialogEl) return;
-      if (dialogEl.open) {
-        if (typeof dialogEl.close === 'function') dialogEl.close();
-        else dialogEl.removeAttribute('open');
+      if (!dialogEl.open && !dialogEl.hasAttribute('open')) {
+        dialogEl.removeAttribute('aria-modal');
+        returnFocusTo = null;
+        return;
+      }
+      dialogEl.removeAttribute('aria-modal');
+      if (dialogEl.open && typeof dialogEl.close === 'function') {
+        try {
+          dialogEl.close();
+        } catch {
+          dialogEl.removeAttribute('open');
+        }
+      } else {
+        dialogEl.removeAttribute('open');
       }
       const back = returnFocusTo;
       returnFocusTo = null;
-      if (back?.isConnected) back.focus();
+      if (!destroyed && back?.isConnected && typeof back.focus === 'function') back.focus();
     };
 
     const projectMarkers = (): void => {
@@ -611,15 +698,25 @@ const panel: Panel = {
       const circM = ringCircumferenceM(radiusM, state.ring.circumferenceM);
       const pose = readPose();
       const count = Math.min(slots.length, artifacts.length);
+      // Pass 1 (write-only): project artifacts and update DOM text/visibility/attrs before
+      // measuring geometry so dirty markers incur at most one batched reflow and measure after
+      // label/distance updates (#1182).
+      let anySizeDirty = false;
       for (let i = 0; i < slots.length; i++) {
         const slot = slots[i];
         if (!slot) continue;
         if (i >= count || !pose) {
           if (!slot.button.hidden) slot.button.hidden = true;
+          slot.visibleThisFrame = false;
+          slot.sizeDirty = false;
           continue;
         }
         const item = artifacts[i];
-        if (!item) continue;
+        if (!item) {
+          slot.visibleThisFrame = false;
+          slot.sizeDirty = false;
+          continue;
+        }
         slot.artifactId = item.id;
         projectRingPosInto(
           pose,
@@ -631,15 +728,19 @@ const panel: Panel = {
           projScratch,
           DEFAULT_MARKER_MARGIN_PX,
         );
-        if (slot.button.hidden) {
+        const wasHidden = slot.button.hidden;
+        if (wasHidden) {
           slot.button.hidden = false;
           slot.halfW = 0;
           slot.halfH = 0;
         }
-        if (slot.halfW === 0 || slot.lastLabel !== item.label) {
-          slot.halfW = slot.button.offsetWidth * 0.5;
-          slot.halfH = slot.button.offsetHeight * 0.5;
-        }
+        slot.visibleThisFrame = true;
+        slot.projX = projScratch.x;
+        slot.projY = projScratch.y;
+        slot.projDeg = projScratch.arrowDeg;
+        slot.projOff = projScratch.offScreen;
+
+        let sizeDirty = Boolean(wasHidden) || slot.halfW === 0;
         if (slot.lastKind !== item.kind) {
           slot.lastKind = item.kind;
           slot.button.dataset.kind = item.kind;
@@ -652,6 +753,7 @@ const panel: Panel = {
         if (slot.lastLabel !== item.label) {
           slot.lastLabel = item.label;
           setText(slot.label, item.label);
+          sizeDirty = true;
         }
         const dText = Number.isFinite(projScratch.distanceM)
           ? formatLength(projScratch.distanceM)
@@ -659,7 +761,7 @@ const panel: Panel = {
         if (slot.lastDist !== dText) {
           slot.lastDist = dText;
           setText(slot.dist, dText);
-          slot.halfW = slot.button.offsetWidth * 0.5;
+          sizeDirty = true;
         }
         const opacity = String(artifactMarkerOpacityForPatina(item.patina, item.kind));
         if (slot.lastOpacity !== opacity) {
@@ -676,16 +778,40 @@ const panel: Panel = {
             slot.arrow.setAttribute('hidden', '');
             slot.icon.removeAttribute('hidden');
           }
+          sizeDirty = true;
         }
-        const tx = Math.round(projScratch.x - slot.halfW);
-        const ty = Math.round(projScratch.y - slot.halfH);
+        slot.sizeDirty = sizeDirty;
+        if (sizeDirty) anySizeDirty = true;
+      }
+
+      // Pass 2 (read-only): measure dirty marker dimensions in a single batched pass.
+      if (anySizeDirty) {
+        for (let i = 0; i < count; i++) {
+          const slot = slots[i];
+          if (!slot?.visibleThisFrame || !slot.sizeDirty) continue;
+          slot.halfW = slot.button.offsetWidth * 0.5;
+          slot.halfH = slot.button.offsetHeight * 0.5;
+          slot.sizeDirty = false;
+        }
+      }
+
+      // Pass 3 (write-only): apply screen transforms without reading layout.
+      for (let i = 0; i < count; i++) {
+        const slot = slots[i];
+        if (!slot?.visibleThisFrame) continue;
+        if (!Number.isFinite(slot.projX) || !Number.isFinite(slot.projY)) {
+          slot.button.hidden = true;
+          continue;
+        }
+        const tx = Math.round(slot.projX - slot.halfW);
+        const ty = Math.round(slot.projY - slot.halfH);
         if (tx !== slot.lastX || ty !== slot.lastY) {
           slot.lastX = tx;
           slot.lastY = ty;
           slot.button.style.transform = `translate3d(${tx}px, ${ty}px, 0)`;
         }
-        if (projScratch.offScreen) {
-          const deg = Math.round(projScratch.arrowDeg);
+        if (slot.projOff) {
+          const deg = Number.isFinite(slot.projDeg) ? Math.round(slot.projDeg) : 0;
           if (deg !== slot.lastDeg) {
             slot.lastDeg = deg;
             slot.arrow.style.transform = `rotate(${deg}deg)`;
@@ -746,6 +872,7 @@ const panel: Panel = {
         );
         const slotIndex = i;
         button.addEventListener('click', () => {
+          if (destroyed) return;
           const slot = slots[slotIndex];
           if (!slot?.artifactId) return;
           selectedId = selectedId === slot.artifactId ? null : slot.artifactId;
@@ -770,6 +897,12 @@ const panel: Panel = {
           lastOpacity: '',
           halfW: 0,
           halfH: 0,
+          projX: 0,
+          projY: 0,
+          projDeg: 0,
+          projOff: false,
+          sizeDirty: false,
+          visibleThisFrame: false,
         });
       }
 
@@ -786,7 +919,9 @@ const panel: Panel = {
         badgeEl,
         h('kbd', { class: 'aw-artifact-kbd', 'aria-hidden': 'true' }, 'Y'),
       );
-      openBtn.addEventListener('click', () => openComposer());
+      openBtn.addEventListener('click', () => {
+        if (!destroyed) openComposer();
+      });
 
       const bar = h('div', { class: 'aw-artifact-bar' }, openBtn);
 
@@ -813,6 +948,7 @@ const panel: Panel = {
         'Close',
       );
       closeInspectorBtn.addEventListener('click', () => {
+        if (destroyed) return;
         selectedId = null;
         syncInspector();
         openBtn?.focus();
@@ -822,17 +958,17 @@ const panel: Panel = {
 
       const trackBtn = h('button', { type: 'button' }, 'Track as Waypoint');
       trackBtn.addEventListener('click', () => {
-        if (!selectedId) return;
+        if (destroyed || !selectedId) return;
         dispatchAction({ type: 'track-waypoint', id: selectedId });
       });
       const copyBtn = h('button', { type: 'button' }, 'Copy Permalink');
       copyBtn.addEventListener('click', () => {
-        if (!selectedId) return;
+        if (destroyed || !selectedId) return;
         dispatchAction({ type: 'copy-permalink', id: selectedId });
       });
       const removeBtn = h('button', { type: 'button' }, 'Remove');
       removeBtn.addEventListener('click', () => {
-        if (!selectedId) return;
+        if (destroyed || !selectedId) return;
         const id = selectedId;
         selectedId = null;
         syncInspector();
@@ -854,7 +990,9 @@ const panel: Panel = {
         { type: 'button', class: 'aw-artifact-cancel', 'aria-label': 'Close dialog' },
         'Close',
       );
-      dialogCloseBtn.addEventListener('click', () => closeComposer());
+      dialogCloseBtn.addEventListener('click', () => {
+        if (!destroyed) closeComposer();
+      });
 
       bottleKindSub = h('span', { class: 'aw-artifact-kind-sub' });
       bottleKindBtn = h(
@@ -864,6 +1002,7 @@ const panel: Panel = {
         bottleKindSub,
       );
       bottleKindBtn.addEventListener('click', () => {
+        if (destroyed) return;
         selectedKind = 'bottle';
         syncComposer();
       });
@@ -876,6 +1015,7 @@ const panel: Panel = {
         chimeKindSub,
       );
       chimeKindBtn.addEventListener('click', () => {
+        if (destroyed) return;
         selectedKind = 'chime';
         syncComposer();
       });
@@ -924,7 +1064,10 @@ const panel: Panel = {
         }
         select.value = phrase[key];
         select.addEventListener('change', () => {
-          phrase = { ...phrase, [key]: select.value as UiCairnPhrase[K] };
+          if (destroyed) return;
+          const candidate = { ...phrase, [key]: select.value as UiCairnPhrase[K] };
+          if (!isValidUiCairnPhrase(candidate)) return;
+          phrase = candidate;
           syncComposer();
         });
         return {
@@ -960,7 +1103,10 @@ const panel: Panel = {
       for (const s of UI_CHIME_SCALES) scaleSelect.append(h('option', { value: s.id }, s.label));
       scaleSelect.value = chimeScale;
       scaleSelect.addEventListener('change', () => {
-        chimeScale = scaleSelect?.value as UiChimeScale;
+        if (destroyed) return;
+        const next = scaleSelect?.value;
+        if (!isValidUiChimeScale(next)) return;
+        chimeScale = next;
         syncComposer();
       });
 
@@ -971,7 +1117,10 @@ const panel: Panel = {
       }
       materialSelect.value = chimeMaterial;
       materialSelect.addEventListener('change', () => {
-        chimeMaterial = materialSelect?.value as UiChimeMaterial;
+        if (destroyed) return;
+        const next = materialSelect?.value;
+        if (!isValidUiChimeMaterial(next)) return;
+        chimeMaterial = next;
         syncComposer();
       });
 
@@ -996,7 +1145,9 @@ const panel: Panel = {
       statusEl = h('div', { class: 'aw-artifact-status', role: 'status', 'aria-live': 'polite' });
 
       const cancelBtn = h('button', { type: 'button', class: 'aw-artifact-cancel' }, 'Cancel');
-      cancelBtn.addEventListener('click', () => closeComposer());
+      cancelBtn.addEventListener('click', () => {
+        if (!destroyed) closeComposer();
+      });
 
       submitBtn = h('button', { type: 'submit', class: 'aw-artifact-submit' }, 'Drop River Bottle');
 
@@ -1012,6 +1163,7 @@ const panel: Panel = {
       );
       form.addEventListener('submit', (e) => {
         e.preventDefault();
+        if (destroyed) return;
         if (selectedKind === 'bottle') {
           dispatchAction({ type: 'place-bottle', phrase: { ...phrase } });
         } else {
@@ -1034,12 +1186,17 @@ const panel: Panel = {
         ),
         form,
       ) as HTMLDialogElement;
+      dialogEl.addEventListener('close', () => {
+        dialogEl?.removeAttribute('aria-modal');
+        returnFocusTo = null;
+      });
       dialogEl.addEventListener('cancel', (e) => {
         e.preventDefault();
-        closeComposer();
+        if (!destroyed) closeComposer();
       });
       dialogEl.addEventListener('keydown', (e) => {
         e.stopPropagation();
+        if (destroyed || e.isComposing) return;
         if (e.code === 'Escape') {
           e.preventDefault();
           closeComposer();
@@ -1123,8 +1280,9 @@ const panel: Panel = {
     };
 
     const onArtifactsEvent = (ev: Event): void => {
-      const detail = (ev as CustomEvent<PhysicalArtifactsPanelDetail | undefined>).detail;
-      if (!detail || typeof detail !== 'object') return;
+      if (destroyed || !ev || typeof ev !== 'object') return;
+      const detail = normalizePhysicalArtifactsPanelDetail((ev as CustomEvent<unknown>).detail);
+      if (!detail) return;
       applyDetail(detail);
     };
 
@@ -1137,6 +1295,7 @@ const panel: Panel = {
         projectMarkers();
       },
       destroy() {
+        if (destroyed) return;
         destroyed = true;
         active = false;
         eventReadView = null;
@@ -1146,6 +1305,8 @@ const panel: Panel = {
         markersLayer?.remove();
         markersLayer = null;
         artifacts = [];
+        selectedId = null;
+        returnFocusTo = null;
         slots.length = 0;
         el.replaceChildren();
         el.hidden = true;

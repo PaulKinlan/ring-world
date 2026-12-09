@@ -97,10 +97,19 @@ const BUCKET_GROUPS = 5; // 0: full opaque, 1: simple opaque, 2: full fade, 3: s
 const MESH_BUCKET_COUNT = MAX_TREE_VARIANTS * 4;
 const BUCKET_COUNT = MAX_TREE_VARIANTS * BUCKET_GROUPS;
 const COUNTERS_U32S = BUCKET_COUNT * 3; // counts, cursors, bucketBases
+const CHUNK_MASK_U32S = 512 * (MAX_INSTANCES_PER_TILE / 64) * 2; // 64-lane visibility bitmask per chunk
 const MESH_ARG_STRIDE_BYTES = 20; // 5 x u32 DrawIndexedIndirectArgs
 const IMPOSTOR_ARG_BASE_BYTES = MESH_BUCKET_COUNT * MESH_ARG_STRIDE_BYTES; // 5120
 const IMPOSTOR_ARG_STRIDE_BYTES = 16; // 4 x u32 DrawIndirectArgs
-const INDIRECT_ARGS_BYTES = IMPOSTOR_ARG_BASE_BYTES + MAX_TREE_VARIANTS * IMPOSTOR_ARG_STRIDE_BYTES; // 6144
+// Indexed impostor quads (4 unique vertices, 6 indices) draw from a second 5 x u32
+// DrawIndexedIndirectArgs block that `csPrefixSum` writes after the non-indexed block.
+const IMPOSTOR_INDEXED_ARG_BASE_BYTES =
+  IMPOSTOR_ARG_BASE_BYTES + MAX_TREE_VARIANTS * IMPOSTOR_ARG_STRIDE_BYTES; // 6144
+const IMPOSTOR_INDEXED_ARG_STRIDE_BYTES = 20; // 5 x u32 DrawIndexedIndirectArgs
+const INDIRECT_ARGS_BYTES =
+  IMPOSTOR_INDEXED_ARG_BASE_BYTES + MAX_TREE_VARIANTS * IMPOSTOR_INDEXED_ARG_STRIDE_BYTES; // 7424
+/** Two triangles over `impostor-draw.wgsl`'s 4 quad corners, in the old 6-vertex order. */
+const IMPOSTOR_QUAD_INDICES = new Uint16Array([0, 1, 2, 0, 2, 3]);
 
 const MAX_CULL_TILES = 512;
 const CULL_TILE_STRIDE_FLOATS = 8; // 2 x vec4 = 32 bytes
@@ -227,9 +236,10 @@ const TREE_IMP_VOUT_HOOKED = [
 const TREE_IMP_WIND_ANCHOR =
   '  let camRelPos = centerCamRel + worldRight * (qFit.x * halfExtent + swayOffset) + worldUp * (qFit.y * halfExtent) + worldSharedWind;';
 const TREE_IMP_WIND_HOOKED = [
-  '  if (topMask > 0.0) {',
+  '  if (topMask > 0.0 && distM < 600.0) {',
+  '    let windFade = 1.0 - smoothstep(420.0, 600.0, distM);',
   '    let windPos = vec3<f32>(treeParams.windOrigin.x + ds, treeParams.windOrigin.y + du, baseH);',
-  '    let sharedWind = windOffset(windPos, 1.0 - topMask * topMask, phase, frame.wind);',
+  '    let sharedWind = windOffset(windPos, 1.0 - topMask * topMask, phase, frame.wind) * windFade;',
   '    worldSharedWind = vec3<f32>(sharedWind.x * cosTheta - sharedWind.z * sinTheta, sharedWind.y, sharedWind.x * sinTheta + sharedWind.z * cosTheta);',
   '  }',
   '  let camRelPos = centerCamRel + worldRight * (qFit.x * halfExtent + swayOffset) + worldUp * (qFit.y * halfExtent) + worldSharedWind;',
@@ -370,7 +380,7 @@ fn vsPrepass(@builtin(vertex_index) vertIdx: u32, @builtin(instance_index) instI
   let prevWindT = treeParams.wind.z;
   let prevWindStr = treeParams.wind.w;
   var prevCamRelPos = g.camRelPos;
-  if (topMask > 0.0 && (treeParams.wind.x != prevWindT || treeParams.wind.y != prevWindStr)) {
+  if (topMask > 0.0 && g.distM < 600.0 && (treeParams.wind.x != prevWindT || treeParams.wind.y != prevWindStr)) {
     let effScale = g.posScale.w;
     let phase = g.windMeta.x;
     let topSq = topMask * topMask;
@@ -386,7 +396,8 @@ fn vsPrepass(@builtin(vertex_index) vertIdx: u32, @builtin(instance_index) instI
       treeParams.windOrigin.y + g.posScale.y,
       g.posScale.z,
     );
-    let prevSharedWind = windOffset(windPos, 1.0 - topSq, phase, prevFrameWind);
+    let windFade = 1.0 - smoothstep(420.0, 600.0, g.distM);
+    let prevSharedWind = windOffset(windPos, 1.0 - topSq, phase, prevFrameWind) * windFade;
     let sinTheta = g.rotTrig.z;
     let cosTheta = g.rotTrig.w;
     let prevWorldSharedWind = vec3<f32>(
@@ -720,12 +731,18 @@ export class TreePass implements RenderPass {
   #meshes: TreeMeshCache | null = null;
   #impostors: ImpostorAtlas | null = null;
   #packedPoolBuffer: GPUBuffer | null = null;
+  // Two-slot deferred retirement queue so an earlier pass in the same GPUCommandEncoder
+  // (e.g. CascadeShadowPart -> TreeShadowCaster at order 100) never submits with a destroyed
+  // pool buffer when quality toggles mid-frame (#1221).
+  #retirePoolPrev: GPUBuffer | null = null;
+  #retirePoolNow: GPUBuffer | null = null;
   #cullConfigBuffer: GPUBuffer | null = null;
   #variantTableBuffer: GPUBuffer | null = null;
   #cullTilesBuffer: GPUBuffer | null = null;
   #chunksBuffer: GPUBuffer | null = null;
   #countersBuffer: GPUBuffer | null = null;
   #indirectArgsBuffer: GPUBuffer | null = null;
+  #impostorIndexBuffer: GPUBuffer | null = null;
   #visibleInstancesBuffer: GPUBuffer | null = null;
   #speciesPaletteBuffer: GPUBuffer | null = null;
   #treeParamsBuffer: GPUBuffer | null = null;
@@ -786,6 +803,7 @@ export class TreePass implements RenderPass {
   #meshFadePrepassPipeline: GPURenderPipeline | null = null;
   #impostorPrepassPipeline: GPURenderPipeline | null = null;
   #preparedFrameSeq = -1;
+  #opaquePrepassFrameSeq = -1;
   #preparedReady = false;
   #preparedBandMask = 0;
   #preparedVariantCount = 0;
@@ -960,20 +978,6 @@ export class TreePass implements RenderPass {
       this.#paletteDirty = false;
 
       this.#meshes = new TreeMeshCache(device, this.#poolClient, this.#ringKey);
-      const impostors = await ImpostorAtlas.create(device, this.#speciesPaletteBuffer);
-      if (gen !== this.#initGen) {
-        impostors.destroy();
-        return;
-      }
-      this.#impostors = impostors;
-      const shadowCaster = await TreeShadowCaster.create(device, {
-        syncForShadow: (ctx) => this.#syncForShadow(ctx),
-      });
-      if (gen !== this.#initGen) {
-        shadowCaster.destroy();
-        return;
-      }
-      this.#shadowCaster = shadowCaster;
       this.#createPackedPoolBuffer(device, cfg.capacity);
 
       this.#cullConfigBuffer = device.createBuffer({
@@ -998,7 +1002,7 @@ export class TreePass implements RenderPass {
       });
       this.#countersBuffer = device.createBuffer({
         label: 'trees counters',
-        size: COUNTERS_U32S * 4,
+        size: (COUNTERS_U32S + CHUNK_MASK_U32S) * 4,
         usage: GPUBufferUsage.STORAGE,
       });
       this.#indirectArgsBuffer = device.createBuffer({
@@ -1006,6 +1010,12 @@ export class TreePass implements RenderPass {
         size: INDIRECT_ARGS_BYTES,
         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT,
       });
+      this.#impostorIndexBuffer = device.createBuffer({
+        label: 'trees impostor quad indices',
+        size: IMPOSTOR_QUAD_INDICES.byteLength,
+        usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+      });
+      device.queue.writeBuffer(this.#impostorIndexBuffer, 0, IMPOSTOR_QUAD_INDICES);
       this.#visibleInstancesBuffer = device.createBuffer({
         label: 'trees visible instances',
         size: (MAX_VISIBLE_MESH + MAX_VISIBLE_IMPOSTOR) * VISIBLE_TREE_BYTES,
@@ -1126,6 +1136,9 @@ export class TreePass implements RenderPass {
       const meshPipelineLayout = device.createPipelineLayout({
         bindGroupLayouts: [this.#meshBgl, this.#bucketBgl, shadows.layout, ambient.layout],
       });
+      const meshPrepassPipelineLayout = device.createPipelineLayout({
+        bindGroupLayouts: [this.#meshBgl, this.#bucketBgl],
+      });
       const meshVertexBuffers: GPUVertexBufferLayout[] = [
         {
           arrayStride: TREE_VERTEX_STRIDE_BYTES,
@@ -1149,6 +1162,9 @@ export class TreePass implements RenderPass {
 
       const impostorPipelineLayout = device.createPipelineLayout({
         bindGroupLayouts: [this.#impostorBgl, this.#bucketBgl, shadows.layout, ambient.layout],
+      });
+      const impostorPrepassPipelineLayout = device.createPipelineLayout({
+        bindGroupLayouts: [this.#impostorBgl, this.#bucketBgl],
       });
       const prepassTargets: GPUColorTargetState[] = [
         { format: RENDER_TARGETS.normalRoughness.format },
@@ -1174,7 +1190,30 @@ export class TreePass implements RenderPass {
         depthCompare: 'equal',
       };
 
+      const impostorsPromise = ImpostorAtlas.create(device, this.#speciesPaletteBuffer).then(
+        (impostors) => {
+          if (gen !== this.#initGen) {
+            impostors.destroy();
+            return null;
+          }
+          this.#impostors = impostors;
+          return impostors;
+        },
+      );
+      const shadowCasterPromise = TreeShadowCaster.create(device, {
+        syncForShadow: (ctx) => this.#syncForShadow(ctx),
+      }).then((shadowCaster) => {
+        if (gen !== this.#initGen) {
+          shadowCaster.destroy();
+          return null;
+        }
+        this.#shadowCaster = shadowCaster;
+        return shadowCaster;
+      });
+
       const [
+        impostors,
+        shadowCaster,
         clearP,
         countP,
         prefixP,
@@ -1188,6 +1227,8 @@ export class TreePass implements RenderPass {
         meshFadePreP,
         impostorPreP,
       ] = await Promise.all([
+        impostorsPromise,
+        shadowCasterPromise,
         device.createComputePipelineAsync({
           label: 'trees cull clear',
           layout: cullLayout,
@@ -1270,7 +1311,7 @@ export class TreePass implements RenderPass {
         }),
         device.createRenderPipelineAsync({
           label: 'trees mesh opaque prepass',
-          layout: meshPipelineLayout,
+          layout: meshPrepassPipelineLayout,
           vertex: meshPrepassVertex,
           fragment: {
             module: meshModule,
@@ -1282,7 +1323,7 @@ export class TreePass implements RenderPass {
         }),
         device.createRenderPipelineAsync({
           label: 'trees mesh fade prepass',
-          layout: meshPipelineLayout,
+          layout: meshPrepassPipelineLayout,
           vertex: meshPrepassVertex,
           fragment: {
             module: meshModule,
@@ -1294,7 +1335,7 @@ export class TreePass implements RenderPass {
         }),
         device.createRenderPipelineAsync({
           label: 'trees impostor prepass',
-          layout: impostorPipelineLayout,
+          layout: impostorPrepassPipelineLayout,
           vertex: { module: impostorModule, entryPoint: 'vsPrepass' },
           fragment: {
             module: impostorModule,
@@ -1306,7 +1347,7 @@ export class TreePass implements RenderPass {
         }),
       ]);
 
-      if (gen !== this.#initGen) return;
+      if (gen !== this.#initGen || !impostors || !shadowCaster) return;
       this.#clearPipeline = clearP;
       this.#countPipeline = countP;
       this.#prefixPipeline = prefixP;
@@ -1350,6 +1391,7 @@ export class TreePass implements RenderPass {
     this.#impostors?.reset();
     this.#variantsDirty = true;
     this.#preparedFrameSeq = -1;
+    this.#opaquePrepassFrameSeq = -1;
     this.#preparedReady = false;
     this.#hasPrevWind = false;
     this.#treeParamsFrameSeq = -1;
@@ -1361,10 +1403,41 @@ export class TreePass implements RenderPass {
 
   /** Uploads tree/impostor work and dispatches GPU culling before `PrepassPass` opens its encoder. */
   preparePrepass(baseCtx: FrameContext): void {
+    this.#opaquePrepassFrameSeq = -1;
     this.#prepareCull(baseCtx as HifiFrameContext);
   }
 
-  /** Draws visible opaque meshes, fading meshes, and impostor billboards into the shared prepass. */
+  /**
+   * Draws only discard-free opaque Band 0/1 tree meshes in `PrepassPass` Phase (a) before
+   * base terrain so hardware HSR / Early-Z rejects covered terrain prepass fragments (#794).
+   */
+  prepassOpaque(baseCtx: FrameContext, rpass: GPURenderPassEncoder): void {
+    const ctx = baseCtx as HifiFrameContext;
+    if (ctx.frameSeq !== undefined && this.#preparedFrameSeq !== ctx.frameSeq) return;
+    if (
+      !this.#preparedReady ||
+      !this.#meshOpaquePrepassPipeline ||
+      !this.#meshFadePrepassPipeline ||
+      !this.#impostorPrepassPipeline
+    ) {
+      return;
+    }
+    this.#opaquePrepassFrameSeq = ctx.frameSeq !== undefined ? ctx.frameSeq : -2;
+    this.#recordDraws(
+      rpass,
+      this.#meshOpaquePrepassPipeline,
+      this.#meshFadePrepassPipeline,
+      this.#impostorPrepassPipeline,
+      true,
+      true,
+      false,
+    );
+  }
+
+  /**
+   * Draws fading meshes and impostor billboards in `PrepassPass` Phase (c) after base terrain
+   * (and also includes opaque meshes when invoked standalone without `prepassOpaque`).
+   */
   prepass(baseCtx: FrameContext, rpass: GPURenderPassEncoder): void {
     const ctx = baseCtx as HifiFrameContext;
     if (ctx.frameSeq !== undefined && this.#preparedFrameSeq !== ctx.frameSeq) return;
@@ -1376,11 +1449,18 @@ export class TreePass implements RenderPass {
     ) {
       return;
     }
+    const seq = ctx.frameSeq;
+    const opaqueAlreadyRan =
+      (seq !== undefined && this.#opaquePrepassFrameSeq === seq) ||
+      (seq === undefined && this.#opaquePrepassFrameSeq === -2);
+    this.#opaquePrepassFrameSeq = -1;
     this.#recordDraws(
       rpass,
       this.#meshOpaquePrepassPipeline,
       this.#meshFadePrepassPipeline,
       this.#impostorPrepassPipeline,
+      true,
+      !opaqueAlreadyRan,
       true,
     );
   }
@@ -1405,18 +1485,44 @@ export class TreePass implements RenderPass {
     if (!opaqueP || !fadeP || !impostorP) return;
 
     // 2. Scene render pass: front-to-back by band (full mesh -> simplified mesh -> impostors).
-    this.#color.view = ctx.colorView;
-    let desc: GPURenderPassDescriptor;
-    if (useEqual) {
-      this.#depthReadOnly.view = ctx.depthView;
-      desc = this.#passDescReadOnly;
+    // When prepass already ran `#prepareCull` (`reused === true`, so no compute pass flushed
+    // `ctx.encoder` during `encode`), coalesce directly into `ctx.sharedColorPass` (#1170).
+    const shared = ctx.sharedColorPass;
+    if (reused && useEqual && shared?.hasDepth) {
+      const rawW = ctx.targets?.internalWidth ?? ctx.width;
+      const rawH = ctx.targets?.internalHeight ?? ctx.height;
+      const fbW = Number.isFinite(rawW) ? Math.floor(rawW) : 0;
+      const fbH = Number.isFinite(rawH) ? Math.floor(rawH) : 0;
+      if (fbW > 0 && fbH > 0) {
+        if (typeof shared.encoder.setViewport === 'function') {
+          shared.encoder.setViewport(0, 0, fbW, fbH, 0, 1);
+        }
+        if (typeof shared.encoder.setScissorRect === 'function') {
+          shared.encoder.setScissorRect(0, 0, fbW, fbH);
+        }
+      }
+      this.#recordDraws(shared.encoder, opaqueP, fadeP, impostorP);
     } else {
-      this.#depth.view = ctx.depthView;
-      desc = this.#passDesc;
+      this.#color.view = ctx.colorView;
+      let desc: GPURenderPassDescriptor;
+      if (useEqual) {
+        this.#depthReadOnly.view = ctx.depthView;
+        desc = this.#passDescReadOnly;
+      } else {
+        this.#depth.view = ctx.depthView;
+        desc = this.#passDesc;
+      }
+      const rpass = ctx.encoder.beginRenderPass(desc);
+      try {
+        this.#recordDraws(rpass, opaqueP, fadeP, impostorP);
+      } finally {
+        rpass.end();
+        const none = undefined as unknown as GPUTextureView;
+        this.#color.view = none;
+        this.#depth.view = none;
+        this.#depthReadOnly.view = none;
+      }
     }
-    const rpass = ctx.encoder.beginRenderPass(desc);
-    this.#recordDraws(rpass, opaqueP, fadeP, impostorP);
-    rpass.end();
     this.#lastEncodeCpuMs = reused
       ? this.#lastEncodeCpuMs + (performance.now() - t0)
       : performance.now() - t0;
@@ -1452,6 +1558,7 @@ export class TreePass implements RenderPass {
 
     const t0 = performance.now();
     this.#frame++;
+    this.#flushRetiredPool();
 
     if (ctx.quality !== this.#quality) {
       this.#quality = ctx.quality;
@@ -1656,16 +1763,19 @@ export class TreePass implements RenderPass {
 
     // 1. GPU frustum + band + rank-prefix compaction.
     const cpass = ctx.encoder.beginComputePass(this.#computeDesc);
-    cpass.setBindGroup(0, this.#cullBindGroup);
-    cpass.setPipeline(this.#clearPipeline);
-    cpass.dispatchWorkgroups(Math.ceil(BUCKET_COUNT / WORKGROUP_SIZE));
-    cpass.setPipeline(this.#countPipeline);
-    cpass.dispatchWorkgroups(chunkCount);
-    cpass.setPipeline(this.#prefixPipeline);
-    cpass.dispatchWorkgroups(1);
-    cpass.setPipeline(this.#scatterPipeline);
-    cpass.dispatchWorkgroups(chunkCount);
-    cpass.end();
+    try {
+      cpass.setBindGroup(0, this.#cullBindGroup);
+      cpass.setPipeline(this.#clearPipeline);
+      cpass.dispatchWorkgroups(Math.ceil(BUCKET_COUNT / WORKGROUP_SIZE));
+      cpass.setPipeline(this.#countPipeline);
+      cpass.dispatchWorkgroups(chunkCount);
+      cpass.setPipeline(this.#prefixPipeline);
+      cpass.dispatchWorkgroups(1);
+      cpass.setPipeline(this.#scatterPipeline);
+      cpass.dispatchWorkgroups(chunkCount);
+    } finally {
+      cpass.end();
+    }
 
     this.#preparedBandMask = frameBandMask;
     this.#preparedVariantCount = variantCount;
@@ -1685,6 +1795,8 @@ export class TreePass implements RenderPass {
     fadePipeline: GPURenderPipeline,
     impostorPipeline: GPURenderPipeline,
     isPrepass = false,
+    drawOpaque = true,
+    drawDiscard = true,
   ): void {
     const meshes = this.#meshes;
     const impostors = this.#impostors;
@@ -1700,91 +1812,113 @@ export class TreePass implements RenderPass {
     const impostorMaskHi = this.#preparedImpostorMaskHi;
     const slots = meshes.atlas.slots;
     const stride = this.#bucketStrideBytes;
-    const shadows = this.#shadows;
-    const ambient = this.#ambient;
-    if (!shadows || !ambient) return;
-    shadows.flush();
-    const shadowBg = shadows.bindGroup;
-    // Prepass runs before AmbientPass and does not read ambientAt; bind the permanent fallback
-    // so AmbientPass resizing/destroying history textures later in the same encoder stays valid.
-    const ambientBg = isPrepass ? ambient.fallbackBindGroup : ambient.bindGroup;
+    let shadowBg: GPUBindGroup | null = null;
+    let ambientBg: GPUBindGroup | null = null;
+    if (!isPrepass) {
+      const shadows = this.#shadows;
+      const ambient = this.#ambient;
+      if (!shadows || !ambient) return;
+      shadows.flush();
+      shadowBg = shadows.bindGroup;
+      ambientBg = ambient.bindGroup;
+    }
     const dyn = this.#dynOffset;
 
-    if ((frameBandMask & (BAND_BIT_FULL | BAND_BIT_SIMPLE)) !== 0 && this.#meshBindGroup) {
+    if (
+      (drawOpaque || drawDiscard) &&
+      (frameBandMask & (BAND_BIT_FULL | BAND_BIT_SIMPLE)) !== 0 &&
+      this.#meshBindGroup
+    ) {
       rpass.setBindGroup(0, this.#meshBindGroup);
-      rpass.setBindGroup(2, shadowBg);
-      rpass.setBindGroup(TREE_AMBIENT_BIND_GROUP, ambientBg);
+      if (shadowBg && ambientBg) {
+        rpass.setBindGroup(2, shadowBg);
+        rpass.setBindGroup(TREE_AMBIENT_BIND_GROUP, ambientBg);
+      }
       rpass.setVertexBuffer(0, meshes.vertexBuffer);
       rpass.setIndexBuffer(meshes.indexBuffer, 'uint32');
 
-      // Opaque non-fading meshes first (no `discard` -> hardware HSR + early-Z fill depth buffer).
-      rpass.setPipeline(opaquePipeline);
-      if ((frameBandMask & BAND_BIT_FULL) !== 0) {
-        for (let v = 0; v < variantCount; v++) {
-          if (!this.#variantActive(v, fullMaskLo, fullMaskHi)) continue;
-          const alloc = slots[v];
-          if (!alloc?.ready || alloc.lod0IndexCount === 0) continue;
-          dyn[0] = v * stride;
-          rpass.setBindGroup(1, this.#bucketBindGroup, dyn);
-          rpass.drawIndexedIndirect(indirect, v * MESH_ARG_STRIDE_BYTES);
+      if (drawOpaque) {
+        // Opaque non-fading meshes first (no `discard` -> hardware HSR + early-Z fill depth buffer).
+        rpass.setPipeline(opaquePipeline);
+        if ((frameBandMask & BAND_BIT_FULL) !== 0) {
+          for (let v = 0; v < variantCount; v++) {
+            if (!this.#variantActive(v, fullMaskLo, fullMaskHi)) continue;
+            const alloc = slots[v];
+            if (!alloc?.ready || alloc.lod0IndexCount === 0) continue;
+            dyn[0] = v * stride;
+            rpass.setBindGroup(1, this.#bucketBindGroup, dyn);
+            rpass.drawIndexedIndirect(indirect, v * MESH_ARG_STRIDE_BYTES);
+          }
         }
-      }
-      if ((frameBandMask & BAND_BIT_SIMPLE) !== 0) {
-        for (let v = 0; v < variantCount; v++) {
-          if (!this.#variantActive(v, simpleMaskLo, simpleMaskHi)) continue;
-          const alloc = slots[v];
-          if (!alloc?.ready || alloc.lod1IndexCount === 0) continue;
-          const bucket = MAX_TREE_VARIANTS + v;
-          dyn[0] = bucket * stride;
-          rpass.setBindGroup(1, this.#bucketBindGroup, dyn);
-          rpass.drawIndexedIndirect(indirect, bucket * MESH_ARG_STRIDE_BYTES);
+        if ((frameBandMask & BAND_BIT_SIMPLE) !== 0) {
+          for (let v = 0; v < variantCount; v++) {
+            if (!this.#variantActive(v, simpleMaskLo, simpleMaskHi)) continue;
+            const alloc = slots[v];
+            if (!alloc?.ready || alloc.lod1IndexCount === 0) continue;
+            const bucket = MAX_TREE_VARIANTS + v;
+            dyn[0] = bucket * stride;
+            rpass.setBindGroup(1, this.#bucketBindGroup, dyn);
+            rpass.drawIndexedIndirect(indirect, bucket * MESH_ARG_STRIDE_BYTES);
+          }
         }
       }
 
-      // Narrow 20% cross-fade ramps rendered after opaque geometry with complementary IGN dither.
-      if (fadePipeline !== opaquePipeline) {
-        rpass.setPipeline(fadePipeline);
-      }
-      if ((frameBandMask & BAND_BIT_FULL) !== 0) {
-        for (let v = 0; v < variantCount; v++) {
-          if (!this.#variantActive(v, fullMaskLo, fullMaskHi)) continue;
-          const alloc = slots[v];
-          if (!alloc?.ready || alloc.lod0IndexCount === 0) continue;
-          const bucket = MAX_TREE_VARIANTS * 2 + v;
-          dyn[0] = bucket * stride;
-          rpass.setBindGroup(1, this.#bucketBindGroup, dyn);
-          rpass.drawIndexedIndirect(indirect, bucket * MESH_ARG_STRIDE_BYTES);
+      if (drawDiscard) {
+        // Narrow 20% cross-fade ramps rendered after opaque geometry with complementary IGN dither.
+        if (!drawOpaque || fadePipeline !== opaquePipeline) {
+          rpass.setPipeline(fadePipeline);
         }
-      }
-      if ((frameBandMask & BAND_BIT_SIMPLE) !== 0) {
-        for (let v = 0; v < variantCount; v++) {
-          if (!this.#variantActive(v, simpleMaskLo, simpleMaskHi)) continue;
-          const alloc = slots[v];
-          if (!alloc?.ready || alloc.lod1IndexCount === 0) continue;
-          const bucket = MAX_TREE_VARIANTS * 3 + v;
-          dyn[0] = bucket * stride;
-          rpass.setBindGroup(1, this.#bucketBindGroup, dyn);
-          rpass.drawIndexedIndirect(indirect, bucket * MESH_ARG_STRIDE_BYTES);
+        if ((frameBandMask & BAND_BIT_FULL) !== 0) {
+          for (let v = 0; v < variantCount; v++) {
+            if (!this.#variantActive(v, fullMaskLo, fullMaskHi)) continue;
+            const alloc = slots[v];
+            if (!alloc?.ready || alloc.lod0IndexCount === 0) continue;
+            const bucket = MAX_TREE_VARIANTS * 2 + v;
+            dyn[0] = bucket * stride;
+            rpass.setBindGroup(1, this.#bucketBindGroup, dyn);
+            rpass.drawIndexedIndirect(indirect, bucket * MESH_ARG_STRIDE_BYTES);
+          }
+        }
+        if ((frameBandMask & BAND_BIT_SIMPLE) !== 0) {
+          for (let v = 0; v < variantCount; v++) {
+            if (!this.#variantActive(v, simpleMaskLo, simpleMaskHi)) continue;
+            const alloc = slots[v];
+            if (!alloc?.ready || alloc.lod1IndexCount === 0) continue;
+            const bucket = MAX_TREE_VARIANTS * 3 + v;
+            dyn[0] = bucket * stride;
+            rpass.setBindGroup(1, this.#bucketBindGroup, dyn);
+            rpass.drawIndexedIndirect(indirect, bucket * MESH_ARG_STRIDE_BYTES);
+          }
         }
       }
     }
 
     if (
+      drawDiscard &&
       (frameBandMask & BAND_BIT_IMPOSTOR) !== 0 &&
       impostors.queue.readyCount > 0 &&
-      this.#impostorBindGroup
+      this.#impostorBindGroup &&
+      this.#impostorIndexBuffer
     ) {
       rpass.setPipeline(impostorPipeline);
       rpass.setBindGroup(0, this.#impostorBindGroup);
-      rpass.setBindGroup(2, shadowBg);
-      rpass.setBindGroup(TREE_AMBIENT_BIND_GROUP, ambientBg);
+      if (shadowBg && ambientBg) {
+        rpass.setBindGroup(2, shadowBg);
+        rpass.setBindGroup(TREE_AMBIENT_BIND_GROUP, ambientBg);
+      }
+      // Indexed 4-corner quads run the heavy per-instance impostor vertex shader 4 times per
+      // billboard instead of 6, drawing the same two triangles as the old 6-vertex list.
+      rpass.setIndexBuffer(this.#impostorIndexBuffer, 'uint16');
       for (let v = 0; v < variantCount; v++) {
         if (!this.#variantActive(v, impostorMaskLo, impostorMaskHi)) continue;
         if (!impostors.queue.isReady(v)) continue;
         const bucket = MESH_BUCKET_COUNT + v;
         dyn[0] = bucket * stride;
         rpass.setBindGroup(1, this.#bucketBindGroup, dyn);
-        rpass.drawIndirect(indirect, IMPOSTOR_ARG_BASE_BYTES + v * IMPOSTOR_ARG_STRIDE_BYTES);
+        rpass.drawIndexedIndirect(
+          indirect,
+          IMPOSTOR_INDEXED_ARG_BASE_BYTES + v * IMPOSTOR_INDEXED_ARG_STRIDE_BYTES,
+        );
       }
     }
   }
@@ -1801,6 +1935,10 @@ export class TreePass implements RenderPass {
     this.#meshes = null;
     this.#impostors?.destroy();
     this.#impostors = null;
+    this.#retirePoolPrev?.destroy();
+    this.#retirePoolPrev = null;
+    this.#retirePoolNow?.destroy();
+    this.#retirePoolNow = null;
     this.#packedPoolBuffer?.destroy();
     this.#packedPoolBuffer = null;
     this.#cullConfigBuffer?.destroy();
@@ -1815,6 +1953,8 @@ export class TreePass implements RenderPass {
     this.#countersBuffer = null;
     this.#indirectArgsBuffer?.destroy();
     this.#indirectArgsBuffer = null;
+    this.#impostorIndexBuffer?.destroy();
+    this.#impostorIndexBuffer = null;
     this.#visibleInstancesBuffer?.destroy();
     this.#visibleInstancesBuffer = null;
     this.#speciesPaletteBuffer?.destroy();
@@ -1849,6 +1989,7 @@ export class TreePass implements RenderPass {
     this.#meshFadePrepassPipeline = null;
     this.#impostorPrepassPipeline = null;
     this.#preparedFrameSeq = -1;
+    this.#opaquePrepassFrameSeq = -1;
     this.#preparedReady = false;
     this.#hasPrevWind = false;
     this.#boundUniforms = null;
@@ -1879,13 +2020,26 @@ export class TreePass implements RenderPass {
     };
   }
 
+  #flushRetiredPool(): void {
+    this.#retirePoolPrev?.destroy();
+    this.#retirePoolPrev = this.#retirePoolNow;
+    this.#retirePoolNow = null;
+  }
+
   #createPackedPoolBuffer(device: GPUDevice, capacity: number): void {
     const next = device.createBuffer({
       label: `trees plant pool (${capacity})`,
       size: capacity * MAX_INSTANCES_PER_TILE * PACKED_TREE_INSTANCE_BYTES,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     });
-    this.#packedPoolBuffer?.destroy();
+    const prev = this.#packedPoolBuffer;
+    if (prev) {
+      if (this.#retirePoolNow) {
+        this.#retirePoolPrev?.destroy();
+        this.#retirePoolPrev = this.#retirePoolNow;
+      }
+      this.#retirePoolNow = prev;
+    }
     this.#packedPoolBuffer = next;
     this.#poolGen++;
   }

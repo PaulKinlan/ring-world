@@ -298,6 +298,22 @@ describe('PostPass contract and hook ordering', () => {
           expect(Number.isFinite(write.data[i])).toBe(true);
         }
       }
+      // Retired bloom textures stay alive across the toggle frame (#1265), then drain 2 frames later.
+      expect(mock.textures.every((t) => !t.destroyed)).toBe(true);
+      for (let f = 2; f <= 3; f++) {
+        pass.encodePost({
+          encoder: makeEncoder(),
+          frameUniforms,
+          sourceView,
+          sourceWidth: 128,
+          sourceHeight: 64,
+          outputView,
+          outputTexture,
+          outputFormat: 'rgba8unorm',
+          quality: 'high',
+          frameIndex: f,
+        });
+      }
       expect(mock.textures.every((t) => t.destroyed)).toBe(true);
       pass.destroy();
       expect(mock.buffers.every((b) => b.destroyed)).toBe(true);
@@ -331,6 +347,276 @@ describe('PostPass contract and hook ordering', () => {
       expect(oomMock.textures.length).toBe(4);
       expect(oomMock.textures.every((t) => t.destroyed)).toBe(true);
       oomBloom.destroy();
+
+      // 4. Deferred bloom retirement on resize + try/finally pass cleanup on throw (#1265).
+      const lifeMock = makeMockDevice();
+      const lifePass = createPostPass();
+      await lifePass.init(lifeMock.device, skyPresetById('tuned').spec);
+      let computeEnds = 0;
+      let renderEnds = 0;
+      let renderBegins = 0;
+      let throwOnDispatch = false;
+      let throwOnDraw = false;
+      const makeGuardedEncoder = (): GPUCommandEncoder =>
+        ({
+          beginComputePass: () => ({
+            setPipeline() {},
+            setBindGroup() {},
+            dispatchWorkgroups() {
+              if (throwOnDispatch) throw new Error('simulated compute throw');
+            },
+            dispatchWorkgroupsIndirect() {
+              if (throwOnDispatch) throw new Error('simulated compute throw');
+            },
+            end() {
+              computeEnds++;
+            },
+          }),
+          beginRenderPass: () => {
+            renderBegins++;
+            return {
+              setPipeline() {},
+              setBindGroup() {},
+              draw() {
+                if (throwOnDraw) throw new Error('simulated draw throw');
+              },
+              end() {
+                renderEnds++;
+              },
+            };
+          },
+        }) as unknown as GPUCommandEncoder;
+
+      lifePass.encodePost({
+        encoder: makeGuardedEncoder(),
+        frameUniforms,
+        sourceView,
+        sourceWidth: 128,
+        sourceHeight: 64,
+        outputView,
+        outputTexture,
+        outputFormat: 'rgba8unorm',
+        quality: 'high',
+        frameIndex: 0,
+      });
+      const firstGenTexs = [...lifeMock.textures];
+      expect(firstGenTexs.length).toBeGreaterThan(0);
+
+      // Resize keeps prior bloom mips alive during the resize frame, then reclaims 2 frames later.
+      lifePass.encodePost({
+        encoder: makeGuardedEncoder(),
+        frameUniforms,
+        sourceView,
+        sourceWidth: 64,
+        sourceHeight: 32,
+        outputView,
+        outputTexture,
+        outputFormat: 'rgba8unorm',
+        quality: 'high',
+        frameIndex: 1,
+      });
+      expect(firstGenTexs.every((t) => !t.destroyed)).toBe(true);
+      lifePass.encodePost({
+        encoder: makeGuardedEncoder(),
+        frameUniforms,
+        sourceView,
+        sourceWidth: 64,
+        sourceHeight: 32,
+        outputView,
+        outputTexture,
+        outputFormat: 'rgba8unorm',
+        quality: 'high',
+        frameIndex: 2,
+      });
+      expect(firstGenTexs.every((t) => !t.destroyed)).toBe(true);
+      lifePass.encodePost({
+        encoder: makeGuardedEncoder(),
+        frameUniforms,
+        sourceView,
+        sourceWidth: 64,
+        sourceHeight: 32,
+        outputView,
+        outputTexture,
+        outputFormat: 'rgba8unorm',
+        quality: 'high',
+        frameIndex: 3,
+      });
+      expect(firstGenTexs.every((t) => t.destroyed)).toBe(true);
+
+      // Compute throw still calls computePass.end() via try/finally.
+      const ceBefore = computeEnds;
+      throwOnDispatch = true;
+      expect(() =>
+        lifePass.encodePost({
+          encoder: makeGuardedEncoder(),
+          frameUniforms,
+          sourceView,
+          sourceWidth: 64,
+          sourceHeight: 32,
+          outputView,
+          outputTexture,
+          outputFormat: 'rgba8unorm',
+          quality: 'high',
+          frameIndex: 4,
+        }),
+      ).toThrow('simulated compute throw');
+      expect(computeEnds).toBe(ceBefore + 1);
+      throwOnDispatch = false;
+
+      // Render draw throw still calls renderPass.end() via try/finally.
+      const reBefore = renderEnds;
+      throwOnDraw = true;
+      expect(() =>
+        lifePass.encodePost({
+          encoder: makeGuardedEncoder(),
+          frameUniforms,
+          sourceView,
+          sourceWidth: 64,
+          sourceHeight: 32,
+          outputView,
+          outputTexture,
+          outputFormat: 'rgba8unorm',
+          quality: 'high',
+          frameIndex: 5,
+        }),
+      ).toThrow('simulated draw throw');
+      expect(renderEnds).toBe(reBefore + 1);
+      throwOnDraw = false;
+
+      // Immediate destroy drains both active and pending retired bloom mips cleanly.
+      lifePass.encodePost({
+        encoder: makeGuardedEncoder(),
+        frameUniforms,
+        sourceView,
+        sourceWidth: 96,
+        sourceHeight: 48,
+        outputView,
+        outputTexture,
+        outputFormat: 'rgba8unorm',
+        quality: 'high',
+        frameIndex: 6,
+      });
+
+      // Partial targets with non-finite outputWidth/Height fall back to ctx.width/height cleanly (#1671).
+      const partialCtx = {
+        device: lifeMock.device,
+        encoder: makeGuardedEncoder(),
+        colorView: sourceView,
+        depthView: {} as GPUTextureView,
+        frameUniforms,
+        ring: skyPresetById('tuned').spec,
+        quality: 'high' as const,
+        width: 96,
+        height: 48,
+        resolvedHistory: true,
+        targets: {
+          historyWrite: sourceView,
+          outputWidth: Number.NaN,
+          outputHeight: 0,
+        },
+        outputView,
+        outputTexture,
+        outputFormat: 'rgba8unorm' as GPUTextureFormat,
+      } as unknown as PostFrameContext;
+      lifePass.encode(partialCtx);
+      expect(partialCtx.postToneMapHooksRan).toBe(true);
+
+      lifePass.destroy();
+      expect(lifeMock.textures.every((t) => t.destroyed)).toBe(true);
+      expect(lifeMock.buffers.every((b) => b.destroyed)).toBe(true);
+      expect(renderBegins).toBeGreaterThan(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('preserves pending ExposureStage reset flag when prepare() throws before completing (#1671)', async () => {
+    vi.stubGlobal('GPUBufferUsage', {
+      COPY_SRC: 4,
+      COPY_DST: 8,
+      UNIFORM: 64,
+      STORAGE: 128,
+      INDIRECT: 256,
+    });
+    vi.stubGlobal('GPUTextureUsage', {
+      TEXTURE_BINDING: 4,
+      STORAGE_BINDING: 8,
+      RENDER_ATTACHMENT: 16,
+    });
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    try {
+      let shouldThrowWrite = true;
+      const writes: Float32Array[] = [];
+      const device = {
+        queue: {
+          writeBuffer(
+            _buf: GPUBuffer,
+            _offset: number,
+            data: ArrayBufferLike,
+            byteOffset = 0,
+            size = 0,
+          ) {
+            const view =
+              data instanceof ArrayBuffer
+                ? new Float32Array(data.slice(byteOffset, byteOffset + size))
+                : new Float32Array(0);
+            if (view.length === 20 && shouldThrowWrite) {
+              shouldThrowWrite = false;
+              throw new Error('simulated writeBuffer failure');
+            }
+            if (view.length === 20) writes.push(view);
+          },
+        },
+        createBuffer: () => ({ destroy() {} }) as unknown as GPUBuffer,
+        createBindGroupLayout: () => ({}) as unknown as GPUBindGroupLayout,
+        createPipelineLayout: () => ({}) as unknown as GPUPipelineLayout,
+        createShaderModule: () => ({}) as unknown as GPUShaderModule,
+        createComputePipeline: () => ({}) as unknown as GPUComputePipeline,
+        createRenderPipeline: () => ({}) as unknown as GPURenderPipeline,
+        createSampler: () => ({}) as unknown as GPUSampler,
+        createBindGroup: () => ({}) as unknown as GPUBindGroup,
+        createTexture: () => ({ createView: () => ({}), destroy() {} }) as unknown as GPUTexture,
+      } as unknown as GPUDevice;
+
+      const pass = createPostPass();
+      await pass.init(device, skyPresetById('tuned').spec);
+      pass.setDials({ bloom: 0 });
+
+      const enc = {
+        beginComputePass: () => ({
+          setPipeline() {},
+          setBindGroup() {},
+          dispatchWorkgroups() {},
+          end() {},
+        }),
+        beginRenderPass: () => ({
+          setPipeline() {},
+          setBindGroup() {},
+          draw() {},
+          end() {},
+        }),
+      } as unknown as GPUCommandEncoder;
+      const opts = {
+        encoder: enc,
+        frameUniforms: {} as GPUBuffer,
+        sourceView: {} as GPUTextureView,
+        sourceWidth: 64,
+        sourceHeight: 32,
+        outputView: {} as GPUTextureView,
+        outputTexture: { width: 64, height: 32 } as unknown as GPUTexture,
+        outputFormat: 'rgba8unorm' as GPUTextureFormat,
+        quality: 'high' as const,
+        frameIndex: 0,
+      };
+
+      expect(() => pass.encodePost(opts)).toThrow('simulated writeBuffer failure');
+      // Retry frame must still carry resetFlag = 1 in ExposureParams slot 15.
+      expect(pass.encodePost({ ...opts, frameIndex: 1 })).toBe(true);
+      expect(writes[0]?.[15]).toBe(1);
+      // Following frame clears resetFlag to 0.
+      expect(pass.encodePost({ ...opts, frameIndex: 2 })).toBe(true);
+      expect(writes[1]?.[15]).toBe(0);
+      pass.destroy();
     } finally {
       vi.unstubAllGlobals();
     }

@@ -228,4 +228,58 @@ describe('SoundscapeVoice', () => {
     // Real budget: < 0.25 ms/quantum; CI test guard is 10x = 2.5 ms per AGENTS.md rule 9.
     expect(normMs).toBeLessThan(2.5);
   });
+
+  it('preserves hard-right rim shear and waterfall layers when rendering to a single-channel (right === null) output', () => {
+    const hardRightParams = {
+      ...emptySoundscapeParams(),
+      windGain: 0,
+      waterGain: 1,
+      rimGain: 1,
+      rimProximity: 1,
+      rimPan: 1,
+      waterfallProximity: 1,
+      waterfallPan: 1,
+      mono: false,
+    };
+    const initSilent = { ...emptySoundscapeParams(), windGain: 0, waterGain: 0 };
+    const vNull = new SoundscapeVoice(RATE, 77, initSilent, 0, 0);
+    const vMono = new SoundscapeVoice(RATE, 77, initSilent, 0, 0);
+    const lNull = new Float32Array(BLOCK);
+    const lMono = new Float32Array(BLOCK);
+    const rMono = new Float32Array(BLOCK);
+    let maxDiff = 0;
+    let sumSq = 0;
+    for (let b = 0; b < 96; b++) {
+      vNull.render(lNull, null, BLOCK, 0, 0, hardRightParams);
+      vMono.render(lMono, rMono, BLOCK, 0, 0, { ...hardRightParams, mono: true });
+      for (let i = 0; i < BLOCK; i++) {
+        const a = lNull[i] ?? 0;
+        const c = lMono[i] ?? 0;
+        sumSq += a * a;
+        maxDiff = Math.max(maxDiff, Math.abs(a - c));
+      }
+    }
+    expect(Math.sqrt(sumSq / (96 * BLOCK))).toBeGreaterThan(0.02);
+    expect(maxDiff).toBeLessThan(1e-6);
+  });
+
+  it('initializes cave enclosure shelter without a block-0 wind jump and guards nullish left/params', () => {
+    const open = { ...emptySoundscapeParams(), waterGain: 0, enclosure: 0, caveGain: 0 };
+    const cave = { ...open, enclosure: 1 };
+    const vOpen = new SoundscapeVoice(RATE, 31, open, 400, 20);
+    const vCave = new SoundscapeVoice(RATE, 31, cave, 400, 20);
+
+    // Constructor should initialize AmbienceVoice with enclosure shelter so block 0 has no wind spike.
+    expect(vCave.windLevel).toBeLessThan(vOpen.windLevel * 0.6);
+
+    // Nullish left buffer and nullish params must not throw.
+    expect(() =>
+      vCave.render(null as unknown as Float32Array, null, BLOCK, 0, 0, cave),
+    ).not.toThrow();
+    const l = new Float32Array(BLOCK);
+    expect(() =>
+      vCave.render(l, null, BLOCK, 0, 0, null as unknown as SoundscapeParams),
+    ).not.toThrow();
+    expect(Number.isFinite(l[0] ?? Number.NaN)).toBe(true);
+  });
 });

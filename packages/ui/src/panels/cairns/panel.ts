@@ -13,15 +13,18 @@ import { formatLength } from '../../format.ts';
 import type { Panel } from '../../types.ts';
 import { type ProjectedMarker, projectRingPosInto } from '../waypoints/project.ts';
 import {
+  DEFAULT_SIGNAL_CAIRNS_COUNTS,
   DEFAULT_UI_CAIRN_PHRASE,
   directionLabel,
   distanceLabel,
+  formatPatinaPercent,
   formatPatinaState,
   formatUiCairnPhrase,
   glyphLabel,
   isValidUiCairnPhrase,
   MAX_VISIBLE_CAIRN_MARKERS,
   markerOpacityForPatina,
+  normalizeSignalCairnsPanelDetail,
   SIGNAL_CAIRNS_ACTION_EVENT,
   SIGNAL_CAIRNS_EVENT,
   SIGNAL_CAIRNS_READY_EVENT,
@@ -89,9 +92,10 @@ const CSS = `
   overflow: hidden;
   z-index: 2;
 }
-.aw-cairn-markers-layer[hidden] { display: none; }
+.aw-cairn-markers-layer[hidden],
 .aw-ui.aw-clean .aw-cairn-markers-layer,
-html.aw-clean .aw-cairn-markers-layer { display: none; }
+html.aw-clean .aw-cairn-markers-layer { display: none !important; }
+.aw-ui button.aw-cairn-marker,
 .aw-cairn-marker {
   position: absolute;
   left: 0;
@@ -114,11 +118,19 @@ html.aw-clean .aw-cairn-markers-layer { display: none; }
   box-shadow: 0 2px 10px rgb(0 0 0 / 0.52);
   will-change: transform;
 }
+.aw-ui button.aw-cairn-marker:hover:not(:disabled),
+.aw-cairn-marker:hover:not(:disabled) {
+  background: rgb(16 22 34 / 0.96);
+  border-color: var(--aw-accent);
+}
+.aw-ui button.aw-cairn-marker[hidden],
 .aw-cairn-marker[hidden] { display: none; }
+.aw-ui button.aw-cairn-marker[data-kind="beacon"],
 .aw-cairn-marker[data-kind="beacon"] {
   border-color: var(--aw-accent);
   box-shadow: 0 0 12px rgb(255 200 114 / 0.32), 0 2px 10px rgb(0 0 0 / 0.52);
 }
+.aw-ui button.aw-cairn-marker:focus-visible,
 .aw-cairn-marker:focus-visible {
   outline: 2px solid var(--aw-accent);
   outline-offset: 2px;
@@ -232,6 +244,7 @@ html.aw-clean .aw-cairn-markers-layer { display: none; }
   margin: 0;
   padding: 0;
 }
+.aw-ui button.aw-cairn-kind-btn,
 .aw-cairn-kind-btn {
   display: flex;
   flex-direction: column;
@@ -246,6 +259,7 @@ html.aw-clean .aw-cairn-markers-layer { display: none; }
   color: var(--aw-text);
   cursor: pointer;
 }
+.aw-ui button.aw-cairn-kind-btn[aria-pressed="true"],
 .aw-cairn-kind-btn[aria-pressed="true"] {
   border-color: var(--aw-accent);
   background: var(--aw-accent-bg);
@@ -305,6 +319,7 @@ html.aw-clean .aw-cairn-markers-layer { display: none; }
   gap: 0.5em;
   margin-top: 0.2em;
 }
+.aw-ui button.aw-cairn-submit,
 .aw-cairn-submit {
   background: var(--aw-accent-bg);
   border-color: var(--aw-accent);
@@ -313,18 +328,36 @@ html.aw-clean .aw-cairn-markers-layer { display: none; }
   min-height: 36px;
   padding: 0.36em 0.9em;
 }
+.aw-ui button.aw-cairn-cancel,
 .aw-cairn-cancel {
   min-height: 36px;
   padding: 0.36em 0.8em;
 }
+.aw-ui button.aw-cairn-open-btn:focus-visible,
+.aw-ui button.aw-cairn-kind-btn:focus-visible,
+.aw-ui button.aw-cairn-submit:focus-visible,
+.aw-ui button.aw-cairn-cancel:focus-visible,
+.aw-cairn-inspector button:focus-visible,
+.aw-cairn-field select:focus-visible,
+.aw-cairn-open-btn:focus-visible,
+.aw-cairn-kind-btn:focus-visible,
+.aw-cairn-submit:focus-visible,
+.aw-cairn-cancel:focus-visible {
+  outline: 2px solid var(--aw-accent, #93e5ff);
+  outline-offset: 2px;
+}
 @media (prefers-reduced-motion: reduce) {
+  .aw-ui button.aw-cairn-marker,
   .aw-cairn-marker,
-  .aw-cairn-dialog {
+  .aw-cairn-arrow,
+  .aw-cairn-dialog,
+  .aw-cairn-dialog::backdrop {
     transition: none;
     animation: none;
   }
 }
 @media (forced-colors: active) {
+  .aw-ui button.aw-cairn-marker,
   .aw-cairn-marker,
   .aw-cairn-inspector,
   .aw-cairn-dialog {
@@ -332,11 +365,45 @@ html.aw-clean .aw-cairn-markers-layer { display: none; }
     color: CanvasText;
     border-color: Highlight;
   }
+  .aw-ui button.aw-cairn-kind-btn,
+  .aw-ui button.aw-cairn-submit,
+  .aw-ui button.aw-cairn-cancel,
+  .aw-cairn-kind-btn,
+  .aw-cairn-submit,
+  .aw-cairn-cancel {
+    background: ButtonFace;
+    color: ButtonText;
+    border-color: ButtonText;
+  }
+  .aw-ui button.aw-cairn-kind-btn[aria-pressed="true"],
+  .aw-cairn-kind-btn[aria-pressed="true"] {
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+  }
   .aw-cairn-icon,
   .aw-cairn-arrow,
   .aw-cairn-badge,
   .aw-cairn-inspector-kind {
     color: Highlight;
+  }
+  .aw-cairn-status[data-kind="error"],
+  .aw-cairn-status[data-kind="info"] {
+    color: CanvasText;
+  }
+  .aw-ui button.aw-cairn-marker:focus-visible,
+  .aw-ui button.aw-cairn-open-btn:focus-visible,
+  .aw-ui button.aw-cairn-kind-btn:focus-visible,
+  .aw-ui button.aw-cairn-submit:focus-visible,
+  .aw-ui button.aw-cairn-cancel:focus-visible,
+  .aw-cairn-inspector button:focus-visible,
+  .aw-cairn-field select:focus-visible,
+  .aw-cairn-marker:focus-visible,
+  .aw-cairn-kind-btn:focus-visible,
+  .aw-cairn-submit:focus-visible,
+  .aw-cairn-cancel:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
 }
 `;
@@ -382,14 +449,15 @@ interface CairnMarkerSlot {
   lastOpacity: string;
   halfW: number;
   halfH: number;
+  projX: number;
+  projY: number;
+  projDeg: number;
+  projOff: boolean;
+  sizeDirty: boolean;
+  visibleThisFrame: boolean;
 }
 
-const DEFAULT_COUNTS: SignalCairnsCounts = {
-  trail: 0,
-  maxTrail: 64,
-  beacon: 0,
-  maxBeacon: 16,
-};
+const DEFAULT_COUNTS: SignalCairnsCounts = DEFAULT_SIGNAL_CAIRNS_COUNTS;
 
 const panel: Panel = {
   id: 'cairns',
@@ -503,7 +571,7 @@ const panel: Panel = {
       inspectorEl.hidden = false;
       setText(inspectorKindEl, item.kind === 'beacon' ? 'Signal Beacon' : 'Trail Cairn');
       setText(inspectorPhraseEl, item.label);
-      const patinaPct = Math.round(Math.min(1, Math.max(0, item.patina)) * 100);
+      const patinaPct = formatPatinaPercent(item.patina);
       const distText = Number.isFinite(item.distanceM) ? formatLength(item.distanceM) : '—';
       setText(
         inspectorMetaEl,
@@ -515,14 +583,25 @@ const panel: Panel = {
       if (destroyed || !dialogEl) return;
       if (dialogEl.open) return;
       const activeEl = doc.activeElement;
-      returnFocusTo = activeEl instanceof HTMLElement ? activeEl : openBtn;
+      returnFocusTo =
+        activeEl && typeof (activeEl as HTMLElement).focus === 'function'
+          ? (activeEl as HTMLElement)
+          : openBtn;
       api.exitPointerLock?.();
       api.releaseGameInput?.();
       updateKindButtons();
       updatePreview();
-      if (typeof dialogEl.showModal === 'function') {
-        dialogEl.showModal();
+      if (dialogEl.isConnected && typeof dialogEl.showModal === 'function') {
+        try {
+          dialogEl.showModal();
+          // Only a real top-layer modal is announced as modal (#5137).
+          dialogEl.setAttribute('aria-modal', 'true');
+        } catch {
+          dialogEl.removeAttribute('aria-modal');
+          dialogEl.setAttribute('open', '');
+        }
       } else {
+        dialogEl.removeAttribute('aria-modal');
         dialogEl.setAttribute('open', '');
       }
       trailKindBtn?.focus();
@@ -530,15 +609,26 @@ const panel: Panel = {
 
     const closeComposer = (): void => {
       if (!dialogEl) return;
+      if (!dialogEl.open && !dialogEl.hasAttribute('open')) {
+        dialogEl.removeAttribute('aria-modal');
+        returnFocusTo = null;
+        return;
+      }
       if (dialogEl.open && typeof dialogEl.close === 'function') {
-        dialogEl.close();
+        try {
+          dialogEl.close();
+        } catch {
+          dialogEl.removeAttribute('open');
+        }
       } else {
         dialogEl.removeAttribute('open');
       }
-      if (returnFocusTo?.isConnected) {
-        returnFocusTo.focus();
-      }
+      dialogEl.removeAttribute('aria-modal');
+      const target = returnFocusTo;
       returnFocusTo = null;
+      if (!destroyed && target?.isConnected && typeof target.focus === 'function') {
+        target.focus();
+      }
     };
 
     const stopLoop = (): void => {
@@ -574,6 +664,9 @@ const panel: Panel = {
       const radiusM = state.ring.radiusM;
       const circumferenceM = state.ring.circumferenceM;
 
+      // Pass 1 (write-only): project every cairn and update visibility/text/attrs without
+      // reading layout geometry so dirty markers incur at most one batched reflow (#1182).
+      let anySizeDirty = false;
       for (let i = 0; i < count; i++) {
         const item = cairns[i];
         const slot = slots[i];
@@ -594,10 +687,17 @@ const panel: Panel = {
         ) {
           slot.button.hidden = true;
           slot.cairnId = '';
+          slot.visibleThisFrame = false;
+          slot.sizeDirty = false;
           continue;
         }
         const wasHidden = slot.button.hidden;
         slot.button.hidden = false;
+        slot.visibleThisFrame = true;
+        slot.projX = projScratch.x;
+        slot.projY = projScratch.y;
+        slot.projDeg = Number.isFinite(projScratch.arrowDeg) ? projScratch.arrowDeg : 0;
+        slot.projOff = projScratch.offScreen;
         slot.cairnId = item.id;
         setAttr(slot.button, 'data-cairn-id', item.id);
         if (item.kind !== slot.lastKind) {
@@ -610,7 +710,7 @@ const panel: Panel = {
           slot.button.style.opacity = opacity;
         }
         const distText = formatLength(projScratch.distanceM);
-        let sizeDirty = wasHidden || slot.halfW === 0;
+        let sizeDirty = Boolean(wasHidden) || slot.halfW === 0;
         if (item.label !== slot.lastLabel) {
           slot.lastLabel = item.label;
           setText(slot.label, item.label);
@@ -633,27 +733,8 @@ const panel: Panel = {
           slot.arrow.toggleAttribute('hidden', !projScratch.offScreen);
           sizeDirty = true;
         }
-        if (sizeDirty) {
-          slot.halfW = slot.button.offsetWidth * 0.5;
-          slot.halfH = slot.button.offsetHeight * 0.5;
-        }
-        const padX = Math.max(12, slot.halfW + 12);
-        const padY = Math.max(12, slot.halfH + 12);
-        const drawX =
-          width > padX * 2 ? Math.max(padX, Math.min(width - padX, projScratch.x)) : width * 0.5;
-        const drawY =
-          height > padY * 2 ? Math.max(padY, Math.min(height - padY, projScratch.y)) : height * 0.5;
-        if (projScratch.offScreen && !(Math.abs(projScratch.arrowDeg - slot.lastDeg) < 0.5)) {
-          slot.lastDeg = projScratch.arrowDeg;
-          slot.arrow.style.transform = `rotate(${projScratch.arrowDeg.toFixed(1)}deg)`;
-        }
-        if (!(Math.abs(drawX - slot.lastX) < 0.25) || !(Math.abs(drawY - slot.lastY) < 0.25)) {
-          slot.lastX = drawX;
-          slot.lastY = drawY;
-          slot.button.dataset.x = drawX.toFixed(1);
-          slot.button.dataset.y = drawY.toFixed(1);
-          slot.button.style.transform = `translate3d(${drawX.toFixed(1)}px, ${drawY.toFixed(1)}px, 0) translate(-50%, -50%)`;
-        }
+        slot.sizeDirty = sizeDirty;
+        if (sizeDirty) anySizeDirty = true;
       }
 
       for (let i = count; i < slots.length; i++) {
@@ -661,6 +742,42 @@ const panel: Panel = {
         if (slot) {
           slot.button.hidden = true;
           slot.cairnId = '';
+          slot.visibleThisFrame = false;
+          slot.sizeDirty = false;
+        }
+      }
+
+      // Pass 2 (read-only): measure dirty marker dimensions in a single batched pass.
+      if (anySizeDirty) {
+        for (let i = 0; i < count; i++) {
+          const slot = slots[i];
+          if (!slot?.visibleThisFrame || !slot.sizeDirty) continue;
+          slot.halfW = slot.button.offsetWidth * 0.5;
+          slot.halfH = slot.button.offsetHeight * 0.5;
+          slot.sizeDirty = false;
+        }
+      }
+
+      // Pass 3 (write-only): apply clamped screen transforms without reading layout.
+      for (let i = 0; i < count; i++) {
+        const slot = slots[i];
+        if (!slot?.visibleThisFrame) continue;
+        const padX = Math.max(12, slot.halfW + 12);
+        const padY = Math.max(12, slot.halfH + 12);
+        const drawX =
+          width > padX * 2 ? Math.max(padX, Math.min(width - padX, slot.projX)) : width * 0.5;
+        const drawY =
+          height > padY * 2 ? Math.max(padY, Math.min(height - padY, slot.projY)) : height * 0.5;
+        if (slot.projOff && !(Math.abs(slot.projDeg - slot.lastDeg) < 0.5)) {
+          slot.lastDeg = slot.projDeg;
+          slot.arrow.style.transform = `rotate(${slot.projDeg.toFixed(1)}deg)`;
+        }
+        if (!(Math.abs(drawX - slot.lastX) < 0.25) || !(Math.abs(drawY - slot.lastY) < 0.25)) {
+          slot.lastX = drawX;
+          slot.lastY = drawY;
+          slot.button.dataset.x = drawX.toFixed(1);
+          slot.button.dataset.y = drawY.toFixed(1);
+          slot.button.style.transform = `translate3d(${drawX.toFixed(1)}px, ${drawY.toFixed(1)}px, 0) translate(-50%, -50%)`;
         }
       }
     };
@@ -734,9 +851,15 @@ const panel: Panel = {
           lastOpacity: '',
           halfW: 0,
           halfH: 0,
+          projX: 0,
+          projY: 0,
+          projDeg: 0,
+          projOff: false,
+          sizeDirty: false,
+          visibleThisFrame: false,
         };
         button.addEventListener('click', () => {
-          if (!slot.cairnId) return;
+          if (destroyed || !slot.cairnId) return;
           selectedCairnId = slot.cairnId;
           renderInspector();
         });
@@ -760,7 +883,9 @@ const panel: Panel = {
         'Place Cairn',
         badgeEl,
       );
-      openBtn.addEventListener('click', () => openComposer());
+      openBtn.addEventListener('click', () => {
+        if (!destroyed) openComposer();
+      });
       arrivalEl = h('div', { class: 'aw-cairn-arrival', hidden: true, role: 'status' });
       frag.append(h('div', { class: 'aw-cairn-bar' }, openBtn), arrivalEl);
 
@@ -772,6 +897,7 @@ const panel: Panel = {
         'Close',
       );
       closeInspectorBtn.addEventListener('click', () => {
+        if (destroyed) return;
         selectedCairnId = null;
         renderInspector();
       });
@@ -780,6 +906,7 @@ const panel: Panel = {
 
       const trackBtn = h('button', { type: 'button', 'data-action': 'track' }, 'Track as Waypoint');
       trackBtn.addEventListener('click', () => {
+        if (destroyed) return;
         const item = findSelected();
         if (!item) return;
         dispatchAction({ type: 'track', id: item.id, pos: item.pos, label: item.label });
@@ -788,6 +915,7 @@ const panel: Panel = {
 
       const copyBtn = h('button', { type: 'button', 'data-action': 'copy' }, 'Copy Permalink');
       copyBtn.addEventListener('click', () => {
+        if (destroyed) return;
         const item = findSelected();
         if (!item) return;
         const writer =
@@ -808,6 +936,7 @@ const panel: Panel = {
 
       const removeBtn = h('button', { type: 'button', 'data-action': 'remove' }, 'Remove');
       removeBtn.addEventListener('click', () => {
+        if (destroyed) return;
         const item = findSelected();
         if (!item) return;
         dispatchAction({ type: 'remove', id: item.id });
@@ -839,6 +968,7 @@ const panel: Panel = {
         trailKindSub,
       );
       trailKindBtn.addEventListener('click', () => {
+        if (destroyed) return;
         selectedKind = 'trail';
         updateKindButtons();
         updatePreview();
@@ -852,6 +982,7 @@ const panel: Panel = {
         beaconKindSub,
       );
       beaconKindBtn.addEventListener('click', () => {
+        if (destroyed) return;
         selectedKind = 'beacon';
         updateKindButtons();
         updatePreview();
@@ -874,6 +1005,8 @@ const panel: Panel = {
         );
         select.value = initial;
         select.addEventListener('change', () => {
+          if (destroyed) return;
+          if (!(values as readonly string[]).includes(select.value)) return;
           onChange(select.value as T);
           updatePreview();
         });
@@ -941,13 +1074,17 @@ const panel: Panel = {
       });
 
       const cancelBtn = h('button', { type: 'button', class: 'aw-cairn-cancel' }, 'Cancel');
-      cancelBtn.addEventListener('click', () => closeComposer());
+      cancelBtn.addEventListener('click', () => {
+        if (!destroyed) closeComposer();
+      });
       const closeXBtn = h(
         'button',
         { type: 'button', class: 'aw-cairn-cancel', 'aria-label': 'Close composer' },
         '✕',
       );
-      closeXBtn.addEventListener('click', () => closeComposer());
+      closeXBtn.addEventListener('click', () => {
+        if (!destroyed) closeComposer();
+      });
       const submitBtn = h('button', { type: 'submit', class: 'aw-cairn-submit' }, 'Place');
 
       const form = h(
@@ -975,6 +1112,7 @@ const panel: Panel = {
 
       form.addEventListener('submit', (e) => {
         e.preventDefault();
+        if (destroyed) return;
         const candidate: UiCairnPhrase = {
           direction: (dirSelect?.value ?? phrase.direction) as UiCairnDirection,
           subject: (subjSelect?.value ?? phrase.subject) as UiCairnSubject,
@@ -1002,7 +1140,7 @@ const panel: Panel = {
       );
       dialogEl.addEventListener('cancel', (e) => {
         e.preventDefault();
-        closeComposer();
+        if (!destroyed) closeComposer();
       });
 
       frag.append(dialogEl);
@@ -1011,8 +1149,9 @@ const panel: Panel = {
       updatePreview();
     };
 
-    const applyEventDetail = (detail: SignalCairnsPanelDetail | undefined): void => {
+    const applyEventDetail = (rawDetail: SignalCairnsPanelDetail | undefined): void => {
       if (destroyed) return;
+      const detail = normalizeSignalCairnsPanelDetail(rawDetail);
       if (!detail?.active) {
         active = false;
         cairns = [];
@@ -1090,6 +1229,7 @@ const panel: Panel = {
     };
 
     const onCairnsEvent = (evt: Event): void => {
+      if (destroyed || !evt || typeof evt !== 'object') return;
       const detail = (evt as CustomEvent<SignalCairnsPanelDetail | undefined>).detail;
       applyEventDetail(detail);
     };
@@ -1104,6 +1244,7 @@ const panel: Panel = {
         projectMarkers();
       },
       destroy() {
+        if (destroyed) return;
         destroyed = true;
         active = false;
         eventReadView = null;
@@ -1112,6 +1253,28 @@ const panel: Panel = {
         closeComposer();
         markersLayer?.remove();
         markersLayer = null;
+        cairns = [];
+        selectedCairnId = null;
+        returnFocusTo = null;
+        slots.length = 0;
+        openBtn = null;
+        badgeEl = null;
+        arrivalEl = null;
+        inspectorEl = null;
+        inspectorKindEl = null;
+        inspectorPhraseEl = null;
+        inspectorMetaEl = null;
+        dialogEl = null;
+        trailKindBtn = null;
+        trailKindSub = null;
+        beaconKindBtn = null;
+        beaconKindSub = null;
+        dirSelect = null;
+        subjSelect = null;
+        distSelect = null;
+        glyphSelect = null;
+        previewEl = null;
+        statusEl = null;
       },
     };
   },

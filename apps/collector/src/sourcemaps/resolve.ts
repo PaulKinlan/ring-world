@@ -5,6 +5,7 @@ import type { SourceMapStore } from './store.ts';
 
 /** Default number of top stack frames resolved per error on ingest. */
 export const DEFAULT_MAX_RESOLVED_FRAMES = 10;
+const MAX_RESOLVED_FRAMES_CAP = 200;
 
 export interface ResolvedFrame {
   readonly generated: ParsedFrame;
@@ -39,9 +40,16 @@ export interface ResolveStackOptions {
 export async function resolveStack(
   stack: string,
   store: SourceMapStore,
-  opts: ResolveStackOptions = {},
+  opts: ResolveStackOptions | null = {},
 ): Promise<ResolvedStackResult> {
-  const maxFrames = Math.max(0, opts.maxFrames ?? DEFAULT_MAX_RESOLVED_FRAMES);
+  if (typeof stack !== 'string') {
+    return { resolved: '', fingerprintStack: '', resolvedCount: 0, frames: [] };
+  }
+  const rawMax = opts?.maxFrames;
+  const maxFrames =
+    typeof rawMax === 'number' && Number.isFinite(rawMax)
+      ? Math.max(0, Math.min(MAX_RESOLVED_FRAMES_CAP, Math.floor(rawMax)))
+      : DEFAULT_MAX_RESOLVED_FRAMES;
   const rawLines = stack.split('\n');
   const outLines: string[] = [];
   const fpLines: string[] = [];
@@ -49,9 +57,16 @@ export async function resolveStack(
   let resolvedCount = 0;
   let seenFrames = 0;
 
-  for (const rawLine of rawLines) {
+  for (let i = 0; i < rawLines.length; i++) {
+    if (seenFrames >= maxFrames) {
+      const tail = rawLines.slice(i).join('\n');
+      outLines.push(tail);
+      fpLines.push(tail);
+      break;
+    }
+    const rawLine = rawLines[i] as string;
     const parsed = parseStackFrame(rawLine);
-    if (!parsed || seenFrames >= maxFrames) {
+    if (!parsed) {
       outLines.push(rawLine);
       fpLines.push(rawLine);
       continue;
@@ -59,10 +74,14 @@ export async function resolveStack(
     seenFrames++;
 
     let original: OriginalPosition | null = null;
-    if (parsed.pathname) {
-      const map = await store.get(parsed.pathname);
-      if (map) {
-        original = lookupPosition(map, parsed.line, parsed.column);
+    if (parsed.pathname && store && typeof store.get === 'function') {
+      try {
+        const map = await store.get(parsed.pathname);
+        if (map) {
+          original = lookupPosition(map, parsed.line, parsed.column);
+        }
+      } catch {
+        original = null;
       }
     }
 

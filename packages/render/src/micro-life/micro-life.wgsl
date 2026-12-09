@@ -87,8 +87,8 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   let h5 = mlHash(baseId + 5u);
 
   let t = ml.camWrap.w;
-  let boxXY = ml.box.x;
-  let boxZ = ml.box.y;
+  let boxXY = max(ml.box.x, 1e-4);
+  let boxZ = max(ml.box.y, 1e-4);
   let wind = frame.wind.xy;
   let windSpeed = length(wind);
 
@@ -125,7 +125,7 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
     return out;
   }
   let dist = length(rel);
-  let nearFade = smoothstep(0.45, 1.6, dist);
+  let nearFade = smoothstep(1.2, 3.2, dist);
   let farFade = 1.0 - smoothstep(boxXY * 0.32, boxXY * 0.48, dist);
   let zFade = 1.0 - smoothstep(boxZ * 0.34, boxZ * 0.49, abs(rel.z));
   let envFade = nearFade * farFade * zFade;
@@ -135,7 +135,7 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
 
   // Frustum-cull particle center before color/rotation/quad expansion.
   let centerClip = frame.viewProj * vec4<f32>(rel, 1.0);
-  if (centerClip.w <= 0.0) {
+  if (centerClip.w <= 1e-6) {
     return out;
   }
   let invCenterW = 1.0 / centerClip.w;
@@ -149,14 +149,16 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   // exact per-pixel depth testing, including for particles straddling the viewport edge).
   if (abs(centerNdc.x) <= 1.0 && abs(centerNdc.y) <= 1.0) {
     let depthDims = vec2<i32>(textureDimensions(depthTex, 0));
-    let centerUv = vec2<f32>(centerNdc.x * 0.5 + 0.5, 0.5 - centerNdc.y * 0.5);
-    let centerPx = clamp(
-      vec2<i32>(centerUv * vec2<f32>(depthDims)),
-      vec2<i32>(0),
-      max(depthDims - vec2<i32>(1), vec2<i32>(0)),
-    );
-    if (centerNdc.z < textureLoad(depthTex, centerPx, 0)) {
-      return out;
+    if (depthDims.x > 0 && depthDims.y > 0) {
+      let centerUv = vec2<f32>(centerNdc.x * 0.5 + 0.5, 0.5 - centerNdc.y * 0.5);
+      let centerPx = clamp(
+        vec2<i32>(centerUv * vec2<f32>(depthDims)),
+        vec2<i32>(0),
+        max(depthDims - vec2<i32>(1), vec2<i32>(0)),
+      );
+      if (centerNdc.z < textureLoad(depthTex, centerPx, 0)) {
+        return out;
+      }
     }
   }
 
@@ -171,31 +173,31 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
     let wave = sin(t * freq * ML_TWO_PI + h4 * ML_TWO_PI);
     let w2 = wave * wave;
     let pulse = 0.14 + 0.86 * (w2 * w2);
-    sizeM = 0.055 + 0.045 * h5;
+    sizeM = 0.048 + 0.036 * h5;
     let warmFirefly = mix(vec3<f32>(0.78, 1.0, 0.28), vec3<f32>(1.0, 0.78, 0.24), h3);
     col = warmFirefly * (gain * envFade * pulse * 2.2);
     shape = 0.0;
   } else if (isPollen) {
-    sizeM = 0.036 + 0.036 * h5;
+    sizeM = 0.018 + 0.018 * h5;
     let viewDir = rel / max(dist, 1e-4);
     let mieBase = max(dot(viewDir, ml.sunDir.xyz), 0.0);
     let mie2 = mieBase * mieBase;
     let shimmer = 0.78 + 0.22 * sin(t * 0.85 + h4 * ML_TWO_PI);
-    let sparkle = (0.72 + 1.35 * (mie2 * mie2)) * shimmer;
+    let sparkle = (0.68 + 1.25 * (mie2 * mie2)) * shimmer;
     let pollenCol = mix(ml.starTint.xyz, vec3<f32>(1.0, 0.96, 0.76), 0.50);
-    col = pollenCol * (gain * envFade * sparkle * 0.98);
+    col = pollenCol * (gain * envFade * sparkle * 0.85);
     shape = 0.0;
   } else {
-    sizeM = 0.068 + 0.062 * h5;
+    sizeM = 0.032 + 0.028 * h5;
     let coolTint = ml.gains.w;
     let warmLeaf = mix(vec3<f32>(0.96, 0.84, 0.46), vec3<f32>(0.76, 0.94, 0.52), h3);
     let leafCol = mix(warmLeaf, vec3<f32>(0.76, 0.92, 1.0), coolTint);
     let glint = 0.65 + 0.35 * sin(t * 1.1 + h3 * ML_TWO_PI);
-    col = leafCol * ml.starTint.xyz * (gain * envFade * glint * 1.15);
+    col = leafCol * ml.starTint.xyz * (gain * envFade * glint * 0.78);
     shape = 1.0;
   }
 
-  let stretch = select(vec2<f32>(1.0, 1.0), vec2<f32>(1.75, 0.58), shape > 0.5);
+  let stretch = select(vec2<f32>(1.0, 1.0), vec2<f32>(1.55, 0.55), shape > 0.5);
   var rotQ = corner * stretch;
   if (shape > 0.5) {
     let angle = t * (0.4 + 0.6 * h4) + h5 * ML_TWO_PI;
@@ -221,6 +223,9 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     return vec4<f32>(0.0);
   }
   let dims = vec2<i32>(textureDimensions(depthTex, 0));
+  if (dims.x <= 0 || dims.y <= 0) {
+    return vec4<f32>(0.0);
+  }
   let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), max(dims - vec2<i32>(1), vec2<i32>(0)));
   let sceneDepth = textureLoad(depthTex, px, 0);
   if (in.pos.z < sceneDepth) {

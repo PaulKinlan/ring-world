@@ -14,6 +14,7 @@ import {
   renderTargetExtent,
   type ViewState,
 } from '@arcward/core';
+import { SCENE_DEPTH_FORMAT } from './targets.ts';
 import type { PostToneMapHook } from './tonemap.ts';
 import type { UniformInputs } from './uniforms.ts';
 
@@ -71,6 +72,12 @@ export interface FrameHookPass extends RenderPass {
   /** Optional compute prep run by `PrepassPass` immediately before opening the opaque render pass. */
   preparePrepass?(ctx: FrameContext): void;
   /**
+   * Optional non-discard foreground opaque subset of a `prepassHasDiscard` pass (e.g. close-up
+   * Band 0/1 opaque tree meshes) scheduled in Phase (a) before base terrain so hardware HSR /
+   * Early-Z rejects covered terrain prepass fragments (#794).
+   */
+  prepassOpaque?(ctx: FrameContext, pass: GPURenderPassEncoder): void;
+  /**
    * Optional flag populated by `preparePrepass` indicating whether this pass has prepass draws
    * queued for the current frame. When explicitly `false`, `PrepassPass` skips invoking
    * `prepass()` (and avoids opening an empty `prepass.waterSurface` render pass on dry frames).
@@ -82,6 +89,12 @@ export interface FrameHookPass extends RenderPass {
    * rejects occluded discard fragments before they fetch textures.
    */
   readonly prepassHasDiscard?: boolean;
+  /**
+   * Optional hint that this pass draws distant background/horizon geometry behind base terrain
+   * (e.g. `OverviewSkirtPass`). `PrepassPass` schedules it last in the opaque prepass so Early-Z
+   * / Hi-Z rejects pixels already covered by foreground, terrain, and vegetation (#794).
+   */
+  readonly prepassBackground?: boolean;
   /** Resets temporal history buffers after a teleport or ring change. */
   resetHistory?(): void;
 }
@@ -116,6 +129,90 @@ export interface SharedColorPass {
   readonly encoder: GPURenderPassEncoder;
   /** True when the open pass has `ctx.depthView` attached (`depth32float`). */
   readonly hasDepth: boolean;
+  /**
+   * True when `hasDepth` is attached with `depthReadOnly: true` (e.g. `AtmospherePass` at order
+   * 300), allowing depth-sampling overlay passes (`texture_depth_2d`) to coalesce via a
+   * `depthWriteEnabled: false` pipeline without splitting the TBDR `rgba16float` pass (#2080).
+   */
+  readonly hasReadOnlyDepth?: boolean;
+}
+
+/** Shared read-only `depth32float` stencil state for passes coalescing into `hasReadOnlyDepth` hosts (#2080). */
+export const READ_ONLY_DEPTH_STENCIL: GPUDepthStencilState = {
+  format: SCENE_DEPTH_FORMAT,
+  depthWriteEnabled: false,
+  depthCompare: 'always',
+};
+
+export interface SharedColorPipelinePair {
+  readonly depthless: GPURenderPipeline;
+  readonly readOnlyDepth: GPURenderPipeline;
+}
+
+/**
+ * Compiles the depthless primary pipeline and its `depthReadOnly: true` companion sequentially so
+ * mid-init cancellation (`shouldAbort()`) aborts cleanly before issuing the second compilation (#2080).
+ */
+export async function createSharedColorPipelines(
+  device: GPUDevice,
+  desc: GPURenderPipelineDescriptor,
+  shouldAbort: () => boolean,
+): Promise<SharedColorPipelinePair | null> {
+  const depthless =
+    typeof device.createRenderPipelineAsync === 'function'
+      ? await device.createRenderPipelineAsync(desc)
+      : device.createRenderPipeline(desc);
+  if (shouldAbort()) return null;
+
+  const roDesc: GPURenderPipelineDescriptor = {
+    ...desc,
+    label: desc.label ? `${desc.label} (ro-depth)` : 'ro-depth',
+    depthStencil: READ_ONLY_DEPTH_STENCIL,
+  };
+  const readOnlyDepth =
+    typeof device.createRenderPipelineAsync === 'function'
+      ? await device.createRenderPipelineAsync(roDesc)
+      : device.createRenderPipeline(roDesc);
+  if (shouldAbort()) return null;
+
+  return { depthless, readOnlyDepth };
+}
+
+/**
+ * Resolves the compatible pipeline when coalescing into `ctx.sharedColorPass`, returning `null`
+ * if `sharedColorPass` is absent or attaches writable depth (`hasDepth && !hasReadOnlyDepth`).
+ */
+export function resolveSharedColorPipeline(
+  shared: SharedColorPass | undefined,
+  depthless: GPURenderPipeline,
+  readOnlyDepth: GPURenderPipeline | null,
+): GPURenderPipeline | null {
+  if (!shared?.encoder) return null;
+  if (!shared.hasDepth) return depthless;
+  return shared.hasReadOnlyDepth && readOnlyDepth ? readOnlyDepth : null;
+}
+
+/** Sets viewport and scissor on a coalesced `sharedColorPass` encoder, falling back to output dims on invalid `internal*`. */
+export function applySharedColorViewport(
+  encoder: GPURenderPassEncoder,
+  rawWidth: number | undefined,
+  rawHeight: number | undefined,
+  fallbackWidth = 0,
+  fallbackHeight = 0,
+): void {
+  const pick = (v: number | undefined, fb: number): number => {
+    if (v !== undefined && Number.isFinite(v) && v >= 1) return Math.floor(v);
+    return Number.isFinite(fb) && fb >= 1 ? Math.floor(fb) : 0;
+  };
+  const w = pick(rawWidth, fallbackWidth);
+  const h = pick(rawHeight, fallbackHeight);
+  if (w <= 0 || h <= 0) return;
+  if (typeof encoder.setViewport === 'function') {
+    encoder.setViewport(0, 0, w, h, 0, 1);
+  }
+  if (typeof encoder.setScissorRect === 'function') {
+    encoder.setScissorRect(0, 0, w, h);
+  }
 }
 
 /** Extended runtime view of `FrameContext` delivered inside `@arcward/render`. */
@@ -205,14 +302,17 @@ export function resolveInternalSize(
   maxDim: number,
   out2: Int32Array,
 ): void {
-  const ow = Math.max(1, Math.min(maxDim, outputWidth | 0));
-  const oh = Math.max(1, Math.min(maxDim, outputHeight | 0));
+  const safeMax = Number.isFinite(maxDim) && maxDim >= 1 ? Math.floor(maxDim) : 8192;
+  const rawW = Number.isFinite(outputWidth) && outputWidth >= 1 ? Math.floor(outputWidth) : 1;
+  const rawH = Number.isFinite(outputHeight) && outputHeight >= 1 ? Math.floor(outputHeight) : 1;
+  const ow = Math.max(1, Math.min(safeMax, rawW));
+  const oh = Math.max(1, Math.min(safeMax, rawH));
   if (!hooks?.internalScale) {
     out2[0] = ow;
     out2[1] = oh;
     return;
   }
   const scale = clampInternalScale(quality, hooks.internalScale(quality, rafDeltaMs));
-  out2[0] = Math.min(maxDim, renderTargetExtent(ow, scale));
-  out2[1] = Math.min(maxDim, renderTargetExtent(oh, scale));
+  out2[0] = Math.max(1, Math.min(safeMax, renderTargetExtent(ow, scale)));
+  out2[1] = Math.max(1, Math.min(safeMax, renderTargetExtent(oh, scale)));
 }

@@ -23,7 +23,21 @@ import { provinceIdAt, provinceNode } from '../water/network/province.ts';
 import { createWater } from '../water/water-at.ts';
 import { discoverJobHandlers, type WorldgenJobHandler } from '../worker.ts';
 import { featuresNear, sectorBoundsFor, sectorFeatures } from './index.ts';
-import { probeStandableAbs, snapToStandableNear } from './probe.ts';
+import {
+  analyseStencil,
+  collectBlockWaterfalls,
+  evalStencilHeightsInto,
+  evalVistaEye17Ts,
+  findCellWaterfall,
+  makeNormPos,
+  normaliseRingPos,
+  probeAdjacentWaterM,
+  probeStandableAbs,
+  scoreShoreFeature,
+  scoreWaterfallFeature,
+  shortestDeltaS,
+  snapToStandableNear,
+} from './probe.ts';
 
 const PRESET_NAMES = ['small', 'tuned', 'orbital', 'bishop', 'great'] as const;
 const MAX_WALKABLE_SLOPE = Math.tan(Math.PI / 4); // 1.0 (45 deg)
@@ -807,5 +821,185 @@ describe('notable features (worldgen)', () => {
     expect(snapToStandableNear(ctx, 50, 0, Number.NaN, 100, -10, 10, 20)).toBeNull();
     expect(snapToStandableNear(ctx, 50, 0, 0, 100, -10, 10, Number.NaN)).toBeNull();
     expect(snapToStandableNear(ctx, 50, 0, 0, 100, -10, 10, -5)).toBeNull();
+  });
+
+  it('guards degenerate specs/contexts, Great-ring wrap seam, multi-wrap deltas, and NaN/div-by-zero scoring (#1947)', () => {
+    const { spec } = ringSpecFromName('guard-small', presets.small);
+    const ctx = ringContext(spec);
+    const S = sectorSizeM(spec);
+
+    // 1. sectorBoundsFor / sectorFeatures / featuresNear reject nullish or degenerate dimensions cleanly.
+    expect(() => sectorBoundsFor(null as unknown as RingSpec, 0, 0)).toThrow(RangeError);
+    expect(() => sectorBoundsFor({ ...spec, circumferenceM: 0 }, 0, 0)).toThrow(RangeError);
+    expect(() => sectorBoundsFor({ ...spec, circumferenceM: Number.NaN }, 0, 0)).toThrow(
+      RangeError,
+    );
+    expect(() => sectorBoundsFor({ ...spec, widthM: 0 }, 0, 0)).toThrow(RangeError);
+    expect(() => sectorFeatures(null as unknown as typeof ctx, 0, 0)).toThrow(RangeError);
+    expect(() => sectorFeatures({ ...ctx, halfWidthM: 0 }, 0, 0)).toThrow(RangeError);
+    expect(() =>
+      featuresNear(null as unknown as typeof ctx, { ts0: 0, s: 0, u: 0, h: 0 }, 100),
+    ).toThrow(RangeError);
+    expect(() => featuresNear(ctx, null as unknown as RingPos, 100)).toThrow(RangeError);
+    expect(() =>
+      featuresNear({ ...ctx, tilesAround0: 0 }, { ts0: 0, s: 0, u: 0, h: 0 }, 100),
+    ).toThrow(RangeError);
+
+    // 2. Great-ring tiny negative wrap seam (where float64 minRawS + C === C) must not skip or throw.
+    const { spec: greatSpec } = ringSpecFromName('guard-great-seam', presets.great);
+    const greatCtx = ringContext(greatSpec);
+    const greatC = greatSpec.circumferenceM;
+    expect(greatC - 1e-6).toBe(greatC);
+    expect(greatC - 1e-7).toBe(greatC);
+    const seamResult = featuresNear(greatCtx, { ts0: 0, s: 0, u: 0, h: 0 }, 1e-7);
+    expect(Array.isArray(seamResult)).toBe(true);
+
+    // 3. Multi-circumference & non-finite shortestDeltaS.
+    expect(shortestDeltaS(0, 2.25 * 1000, 1000)).toBeCloseTo(250, 9);
+    expect(shortestDeltaS(0, -2.25 * 1000, 1000)).toBeCloseTo(-250, 9);
+    expect(shortestDeltaS(10, 30, 1000)).toBe(20);
+    expect(shortestDeltaS(Number.NaN, 10, 1000)).toBe(0);
+    expect(shortestDeltaS(0, 10, 0)).toBe(0);
+    expect(shortestDeltaS(0, 10, -100)).toBe(0);
+
+    // 4. normaliseRingPos & makeNormPos never leak NaN on non-finite coords or degenerate ctx.
+    const badNorm = normaliseRingPos(ctx, {
+      ts0: Number.NaN,
+      s: Number.POSITIVE_INFINITY,
+      u: Number.NaN,
+      h: Number.NEGATIVE_INFINITY,
+    });
+    expect(badNorm).toEqual({ ts0: 0, s: 0, u: 0, h: 0 });
+    expect(normaliseRingPos(null as unknown as typeof ctx, null as unknown as RingPos)).toEqual({
+      ts0: 0,
+      s: 0,
+      u: 0,
+      h: 0,
+    });
+    expect(makeNormPos(ctx, Number.NaN, Number.NaN, Number.POSITIVE_INFINITY)).toEqual({
+      ts0: 0,
+      s: 0,
+      u: 0,
+      h: 0,
+    });
+    expect(makeNormPos({ ...ctx, tilesAround0: 0 }, 100, 5, 10)).toEqual({
+      ts0: 0,
+      s: 0,
+      u: 5,
+      h: 10,
+    });
+
+    // 5. evalStencilHeightsInto rejects undersized output buffer.
+    expect(() => evalStencilHeightsInto(ctx, 100, 0, 64, 5, new Float64Array(4))).toThrow(
+      RangeError,
+    );
+
+    // 6. evalVistaEye17Ts guards non-finite inputs and degenerate radiusM <= 0 (inv2R = Infinity).
+    expect(evalVistaEye17Ts(ctx, Number.NaN, 0, 10, false)).toBe(0);
+    expect(evalVistaEye17Ts(ctx, 0, Number.POSITIVE_INFINITY, 10, true)).toBe(0);
+    const badRadiusVista = evalVistaEye17Ts(
+      { ...ctx, spec: { ...spec, radiusM: 0 } },
+      100,
+      0,
+      20,
+      false,
+    );
+    expect(Number.isFinite(badRadiusVista)).toBe(true);
+    expect(badRadiusVista).toBeGreaterThanOrEqual(0);
+    expect(badRadiusVista).toBeLessThanOrEqual(1);
+
+    // 7. analyseStencil, scoreShoreFeature & scoreWaterfallFeature guard negative denominators & NaN.
+    const fakeProbe = {
+      pos: { ts0: 0, s: 10, u: 0, h: 50 },
+      absS: 10,
+      slope: 0.2,
+      matId: ctx.materialIds.rock,
+      maxAmpM: 120,
+      ridgeWeight: 0.5,
+    };
+    const stencilBad = analyseStencil(
+      ctx,
+      fakeProbe,
+      Number.NaN,
+      40,
+      40,
+      40,
+      40,
+      40,
+      40,
+      40,
+      Number.NaN,
+      -10,
+      false,
+    );
+    expect(Number.isFinite(stencilBad.baseScore)).toBe(true);
+    expect(stencilBad.baseScore).toBeGreaterThanOrEqual(0.12);
+    expect(stencilBad.baseScore).toBeLessThanOrEqual(0.98);
+
+    const shoreScore = scoreShoreFeature(ctx, fakeProbe, -45, Number.NaN, Number.NaN, Number.NaN);
+    expect(Number.isFinite(shoreScore)).toBe(true);
+    expect(shoreScore).toBeGreaterThanOrEqual(0.24);
+    expect(shoreScore).toBeLessThanOrEqual(0.95);
+
+    const wfScore = scoreWaterfallFeature(-45, -60, Number.NaN, false);
+    expect(Number.isFinite(wfScore)).toBe(true);
+    expect(wfScore).toBeGreaterThanOrEqual(0.42);
+    expect(wfScore).toBeLessThanOrEqual(0.98);
+
+    // 8. Waterfall collectors & adjacent water probe handle malformed ProvinceCarve & bad bounds safely.
+    const wfOut: Array<{
+      readonly absS: number;
+      readonly u: number;
+      readonly dropM: number;
+      readonly dischargeM3s: number;
+      readonly halfWidthM: number;
+      readonly rimCascade: boolean;
+    }> = [];
+    collectBlockWaterfalls(
+      null as unknown as ReturnType<typeof provinceCarve>,
+      1000,
+      0,
+      100,
+      -10,
+      10,
+      wfOut,
+    );
+    expect(wfOut.length).toBe(0);
+    const badCarve = {
+      count: 5,
+      originS: 0,
+      originU: 0,
+      spanS: 100,
+      cellM: 0,
+      nx: 1,
+      ny: 1,
+      bucketPad: 0,
+      bucketStart: new Int32Array([0, 2]),
+      bucketItems: new Int32Array([99, -1]),
+      flags: new Uint8Array(1),
+      sa: new Float64Array(1),
+      sb: new Float64Array(1),
+      ax: new Float64Array(1),
+      ay: new Float64Array(1),
+      bx: new Float64Array(1),
+      by: new Float64Array(1),
+      ha: new Float64Array(1),
+      hb: new Float64Array(1),
+      da: new Float64Array(1),
+      db: new Float64Array(1),
+      va: new Float64Array(1),
+      vb: new Float64Array(1),
+    } as unknown as ReturnType<typeof provinceCarve>;
+    expect(findCellWaterfall(badCarve, 1000, 0, 100, -10, 10)).toBeNull();
+    expect(findCellWaterfall({ ...badCarve, cellM: 50 }, 1000, 0, 100, -10, 10)).toBeNull();
+    expect(Number.isNaN(probeAdjacentWaterM(ctx, Number.NaN, 0, 20))).toBe(true);
+    expect(Number.isNaN(probeAdjacentWaterM(ctx, 100, 0, -5))).toBe(true);
+
+    // 9. Half-width boundary with exact multiple of S never throws empty bounds in maxSectorJ.
+    const exactWidthSpec = { ...spec, widthM: S * 3 };
+    const exactWidthCtx = ringContext(exactWidthSpec);
+    expect(
+      Array.isArray(featuresNear(exactWidthCtx, { ts0: 0, s: 10, u: S * 1.5, h: 10 }, 200)),
+    ).toBe(true);
   });
 });

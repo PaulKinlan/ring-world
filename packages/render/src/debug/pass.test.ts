@@ -1,6 +1,6 @@
 import { type FrameContext, PASS_ORDER, type RingSpec } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
-import debugGridFactory, { DEBUG_GRID_ORDER, flag } from './pass.ts';
+import debugGridFactory, { DEBUG_GRID_ORDER, DEBUG_GRID_WGSL, flag } from './pass.ts';
 import { debugRing } from './ring.ts';
 
 describe('DebugGridPass ordering (#455)', () => {
@@ -144,6 +144,129 @@ describe('DebugGridPass ordering (#455)', () => {
       expect(writes).toHaveLength(2);
       expect(Array.from(writes[1] ?? []).every((v) => Number.isFinite(v))).toBe(true);
       expect(writes[1]?.[1]).toBe(0);
+
+      // 6. Throwing during draw() closes the render pass and clears color/depth attachment views (#1333).
+      let throwEnds = 0;
+      let capturedDesc: GPURenderPassDescriptor | undefined;
+      expect(() =>
+        pass.encode({
+          ring: { circumferenceM: 1000 } as RingSpec,
+          origin: { absS: 10, u: 0, h: 5 },
+          frameUniforms: {} as GPUBuffer,
+          colorView: { tag: 'color' } as unknown as GPUTextureView,
+          depthView: { tag: 'depth' } as unknown as GPUTextureView,
+          encoder: {
+            beginRenderPass(desc: GPURenderPassDescriptor) {
+              capturedDesc = desc;
+              return {
+                setPipeline() {},
+                setBindGroup() {},
+                draw() {
+                  throw new Error('simulated debug grid draw error');
+                },
+                end() {
+                  throwEnds++;
+                },
+              } as unknown as GPURenderPassEncoder;
+            },
+          } as unknown as GPUCommandEncoder,
+        } as unknown as FrameContext),
+      ).toThrow(/simulated debug grid draw error/);
+      expect(throwEnds).toBe(1);
+      const colorAtt = Array.from(capturedDesc?.colorAttachments ?? [])[0];
+      expect(colorAtt?.view).toBeUndefined();
+      expect(capturedDesc?.depthStencilAttachment?.view).toBeUndefined();
+
+      // 7. Throwing from beginRenderPass() still clears color/depth attachment views, sync pipeline fallback works, and WGSL avoids eager div-by-zero/normalize UB (#1639).
+      let beginThrowDesc: GPURenderPassDescriptor | undefined;
+      expect(() =>
+        pass.encode({
+          ring: { circumferenceM: 1000 } as RingSpec,
+          origin: { absS: 10, u: 0, h: 5 },
+          frameUniforms: {} as GPUBuffer,
+          colorView: { tag: 'color-begin' } as unknown as GPUTextureView,
+          depthView: { tag: 'depth-begin' } as unknown as GPUTextureView,
+          encoder: {
+            beginRenderPass(desc: GPURenderPassDescriptor) {
+              beginThrowDesc = desc;
+              throw new Error('simulated debug grid beginRenderPass error');
+            },
+          } as unknown as GPUCommandEncoder,
+        } as unknown as FrameContext),
+      ).toThrow(/simulated debug grid beginRenderPass error/);
+      const beginColorAtt = Array.from(beginThrowDesc?.colorAttachments ?? [])[0];
+      expect(beginColorAtt?.view).toBeUndefined();
+      expect(beginThrowDesc?.depthStencilAttachment?.view).toBeUndefined();
+
+      let syncCreates = 0;
+      const syncDevice = {
+        ...makeDevice(false),
+        createRenderPipelineAsync: undefined,
+        createRenderPipeline: () => {
+          syncCreates++;
+          return {} as GPURenderPipeline;
+        },
+      } as unknown as GPUDevice;
+      const syncPass = debugGridFactory();
+      await syncPass.init(syncDevice, {} as RingSpec);
+      expect(syncCreates).toBe(1);
+      syncPass.destroy();
+
+      expect(DEBUG_GRID_WGSL).toContain('let safeNegZ = max(-dir.z, 1e-4);');
+      expect(DEBUG_GRID_WGSL).toContain('let t = select(camH / safeNegZ, 1.0, miss);');
+      expect(DEBUG_GRID_WGSL).toContain('inverseSqrt(max(dirLen2, 1e-8))');
+      expect(DEBUG_GRID_WGSL).toContain('let clipValidW = abs(clip.w) > 1e-6;');
+      expect(DEBUG_GRID_WGSL).not.toContain('camH / -dir.z');
+      expect(DEBUG_GRID_WGSL).not.toContain('normalize(near.xyz / near.w)');
+
+      // 8. Throwing pass.end() clears both color/depth views, nullish ring/origin skips cleanly, and throwing destroy() is isolated.
+      let endThrowDesc: GPURenderPassDescriptor | undefined;
+      expect(() =>
+        pass.encode({
+          ring: { circumferenceM: 1000 } as RingSpec,
+          origin: { absS: 10, u: 0, h: 5 },
+          frameUniforms: {} as GPUBuffer,
+          colorView: { tag: 'color-end-throw' } as unknown as GPUTextureView,
+          depthView: { tag: 'depth-end-throw' } as unknown as GPUTextureView,
+          encoder: {
+            beginRenderPass(desc: GPURenderPassDescriptor) {
+              endThrowDesc = desc;
+              return {
+                setPipeline() {},
+                setBindGroup() {},
+                draw() {},
+                end() {
+                  throw new Error('simulated debug grid end error');
+                },
+              } as unknown as GPURenderPassEncoder;
+            },
+          } as unknown as GPUCommandEncoder,
+        } as unknown as FrameContext),
+      ).toThrow(/simulated debug grid end error/);
+      expect(Array.from(endThrowDesc?.colorAttachments ?? [])[0]?.view).toBeUndefined();
+      expect(endThrowDesc?.depthStencilAttachment?.view).toBeUndefined();
+
+      expect(() =>
+        pass.encode({
+          ring: null,
+          origin: null,
+        } as unknown as FrameContext),
+      ).not.toThrow();
+
+      const throwingDestroyPass = debugGridFactory();
+      await throwingDestroyPass.init(
+        {
+          ...makeDevice(false),
+          createBuffer: () => ({
+            destroy() {
+              throw new Error('lost device');
+            },
+          }),
+        } as unknown as GPUDevice,
+        {} as RingSpec,
+      );
+      expect(() => throwingDestroyPass.destroy()).not.toThrow();
+      expect(() => throwingDestroyPass.destroy()).not.toThrow();
 
       pass.destroy();
       expect(createdBuffers.every((b) => b.destroyed)).toBe(true);

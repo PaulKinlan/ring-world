@@ -603,4 +603,150 @@ describe('sim-crash-replay (#181)', () => {
     expect(Number.isFinite(res.finalLook[0])).toBe(true);
     expect(Math.abs(res.finalLook[0])).toBeGreaterThan(0);
   });
+
+  it('retains full small-capacity epoch windows on wrap and clamps negative/overflow press, move, and anchor values (#1667)', () => {
+    const spec = makeFullRingSpec('squares');
+    const world = createWorld(['fly']);
+    setRing(world, spec, { ts0: 0, s: 0, u: 0, h: 10 }, [0, 0]);
+    const consumed: LookConsumed = { x: 0, y: 0 };
+
+    // 1. Small capacity = 11 (epochInterval = 1) wrapping past capacity must retain all 11 ticks.
+    const smallBuf = new InputRingBuffer(11);
+    smallBuf.reset(captureCrashReplayAnchor(world, consumed));
+    const inp = makeInput();
+    for (let i = 0; i < 15; i++) {
+      stepWorld(world, testSystems(), inp, consumed, TICK_S);
+      smallBuf.record(world, inp, 0, 0, 0);
+    }
+    const wrappedSnap = smallBuf.snapshot();
+    expect(wrappedSnap.ticks).toHaveLength(11);
+    expect(wrappedSnap.anchor.tick).toBe(4);
+
+    // 2. Codec clamps negative/overflowing press deltas and saturates extreme i32 look deltas cleanly.
+    const edgeEncoded = encodeCrashReplay({
+      anchor: wrappedSnap.anchor,
+      ticks: [
+        {
+          buttons: 0,
+          moveX: 0,
+          moveY: 0,
+          dLookX: 1e12,
+          dLookY: -1e12,
+          dWheel: Number.NaN,
+          dJumpPresses: -1,
+          dFlyTogglePresses: 300,
+          dSurveyPresses: 256,
+        },
+      ],
+    });
+    const edgeDecoded = decodeCrashReplay(edgeEncoded);
+    expect(edgeDecoded.ticks[0]?.dJumpPresses).toBe(0);
+    expect(edgeDecoded.ticks[0]?.dFlyTogglePresses).toBe(255);
+    expect(edgeDecoded.ticks[0]?.dSurveyPresses).toBe(255);
+    expect(edgeDecoded.ticks[0]?.dLookX).toBe(2147483647);
+    expect(edgeDecoded.ticks[0]?.dLookY).toBe(-2147483648);
+    expect(edgeDecoded.ticks[0]?.dWheel).toBe(0);
+
+    // 3. Direct replayCrashTrace clamps negative press deltas to 0 (no 0xffffffff wrap),
+    // clamps moveX/moveY to [-1, 1], and sanitizes non-finite anchor spawn/look.
+    const replayRes = replayCrashTrace(
+      {
+        anchor: {
+          ...wrappedSnap.anchor,
+          spawn: { ts0: Number.NaN, s: Number.POSITIVE_INFINITY, u: 0, h: 10 },
+          look: [Number.NaN, Number.NEGATIVE_INFINITY],
+          mode: 'walk',
+        },
+        ticks: [
+          {
+            buttons: Number.NaN,
+            moveX: 500,
+            moveY: -500,
+            dLookX: 0,
+            dLookY: 0,
+            dWheel: 0,
+            dJumpPresses: -1,
+            dFlyTogglePresses: -1,
+            dSurveyPresses: -5,
+          },
+        ],
+      },
+      () => [clockSystem, flySystem],
+      { flags: ['fly'] },
+    );
+    expect(replayRes.world.input.cur.jumpPresses).toBe(0);
+    expect(replayRes.world.input.cur.flyTogglePresses).toBe(0);
+    expect(replayRes.world.input.cur.surveyPresses).toBe(0);
+    expect(replayRes.world.input.cur.moveX).toBe(1);
+    expect(replayRes.world.input.cur.moveY).toBe(-1);
+    expect(replayRes.world.view.mode).toBe('walk');
+    expect(Number.isFinite(replayRes.finalPos.s)).toBe(true);
+    expect(Number.isFinite(replayRes.finalLook[0])).toBe(true);
+    expect(Number.isFinite(replayRes.finalLook[1])).toBe(true);
+  });
+
+  it('guards nullish dtOrMarkers/options/ticks and sanitizes non-finite anchor fields in codec', () => {
+    const spec = makeFullRingSpec();
+    const world = createWorld(['fly']);
+    setRing(world, spec, { ts0: 0, s: 10, u: 0, h: 5 }, [0, 0]);
+    const consumed: LookConsumed = { x: 0, y: 0 };
+    const anchor = captureCrashReplayAnchor(world, consumed, 0);
+
+    // 1. InputRingBuffer.record tolerates dtOrMarkers = null and nullish world/input safely.
+    const buf = new InputRingBuffer(16);
+    buf.reset(anchor);
+    const input = emptyInputState();
+    expect(() => buf.record(world, input, 0, 0, 0, null as unknown as number)).not.toThrow();
+    expect(() => buf.record(null as unknown as typeof world, input, 0, 0, 0)).not.toThrow();
+    expect(buf.length).toBe(1);
+    expect(() => buf.reset(null as unknown as typeof anchor)).toThrow(TypeError);
+    expect(() => captureCrashReplayAnchor(world, null as unknown as LookConsumed, 0)).not.toThrow();
+
+    // 2. encodeCrashReplay sanitizes non-finite anchor fields & nullish tick holes so decode succeeds.
+    const encoded = encodeCrashReplay({
+      anchor: {
+        ...anchor,
+        spawn: { ts0: Number.NaN, s: Number.POSITIVE_INFINITY, u: 0, h: 5 },
+        look: [Number.NaN, Number.NEGATIVE_INFINITY],
+        timeS: Number.NaN,
+        timeScale: Number.NaN,
+        flySpeed: Number.NaN,
+        consumedX: Number.NaN,
+        consumedY: Number.NaN,
+      },
+      ticks: [
+        null as unknown as CrashReplayTick,
+        {
+          buttons: 1,
+          moveX: 0,
+          moveY: 0,
+          dLookX: 0,
+          dLookY: 0,
+          dWheel: 0,
+          dJumpPresses: 0,
+          dFlyTogglePresses: 0,
+          dSurveyPresses: 0,
+        },
+      ],
+    });
+    const decoded = decodeCrashReplay(encoded);
+    expect(decoded.anchor.spawn.ts0).toBe(0);
+    expect(decoded.anchor.timeScale).toBe(1);
+    expect(decoded.ticks).toHaveLength(2);
+    expect(() => encodeCrashReplay(null as unknown as CrashReplayTrace)).toThrow(TypeError);
+
+    // 3. replayCrashTrace handles null options & nullish tick entries cleanly.
+    const res = replayCrashTrace(
+      {
+        anchor,
+        ticks: [null as unknown as CrashReplayTick, decoded.ticks[1] as CrashReplayTick],
+      },
+      () => [clockSystem, flySystem],
+      null as unknown as Parameters<typeof replayCrashTrace>[2],
+    );
+    expect(res.ticksReplayed).toBe(1);
+    expect(() => replayCrashTrace(null as unknown as CrashReplayTrace, () => [])).toThrow(
+      TypeError,
+    );
+  });
 });

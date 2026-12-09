@@ -721,7 +721,7 @@ describe('worldgen-overview-plants', () => {
     expect(tintedA.albedo).toEqual(tintedB.albedo);
     const hash = fnv1a32(tintedA.albedo).toString(16).padStart(8, '0');
     console.info(`[worldgen-overview-plants] compact 64x16 tinted checksum=${hash}`);
-    expect(hash).toBe('0c754070');
+    expect(hash).toBe('c4e4d0fd');
 
     // Full 16,384 x 32 (524,288 texels) benchmark with synthetic land/sea mix matching a ring.
     const W = 16_384;
@@ -889,5 +889,40 @@ describe('worldgen-overview-plants', () => {
       ),
     ).toThrow(RangeError);
     expect(targetA.albedo).toEqual(snapshot);
+
+    // 4. Nullish inputs & speciesCount > 65535 throw structured RangeError cleanly.
+    expect(() => buildOverviewPlantPalette(null as unknown as typeof tree, grid)).toThrow(
+      RangeError,
+    );
+    expect(() => buildOverviewPlantPalette(tree, null as unknown as typeof grid)).toThrow(
+      RangeError,
+    );
+    expect(() =>
+      sampleOverviewPlantColorInto(
+        grid,
+        palette,
+        0.5,
+        0,
+        10,
+        0,
+        scratch,
+        null as unknown as typeof out,
+      ),
+    ).toThrow(RangeError);
+    expect(() =>
+      applyOverviewPlants(null as unknown as typeof base, targetA, grid, palette, ctx.waterLevelM),
+    ).toThrow(RangeError);
+    expect(() =>
+      applyOverviewPlants(base, null as unknown as typeof targetA, grid, palette, ctx.waterLevelM),
+    ).toThrow(RangeError);
+    expect(() =>
+      applyOverviewPlants(
+        base,
+        targetA,
+        { ...grid, layout: { ...grid.layout, speciesCount: 70000 } },
+        palette,
+        ctx.waterLevelM,
+      ),
+    ).toThrow(RangeError);
   });
 });

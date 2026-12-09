@@ -12,6 +12,7 @@
 // command buffer) are the only exceptions.
 import {
   ART_DIAL_DEFAULTS,
+  CRAFT_FLAG,
   type CraftTelemetry,
   emptyInputState,
   emptyViewState,
@@ -138,6 +139,13 @@ interface Hists {
   submit: Hist;
   frame: Hist;
 }
+
+interface CraftLookaheadTarget {
+  setCraftLookaheadState(state: CraftTelemetry, enabled: boolean): void;
+}
+
+const takesCraftLookahead = (p: RenderPass): p is RenderPass & CraftLookaheadTarget =>
+  typeof (p as Partial<CraftLookaheadTarget>).setCraftLookaheadState === 'function';
 
 export class Renderer {
   readonly stats: RendererStats = {
@@ -479,10 +487,24 @@ export class Renderer {
     } finally {
       const buf = staging as GPUBuffer | null;
       if (buf) {
-        if (mapped) buf.unmap();
-        buf.destroy();
+        if (mapped) {
+          try {
+            buf.unmap();
+          } catch {
+            // Buffer may already be unmapped or destroyed on device loss.
+          }
+        }
+        try {
+          buf.destroy();
+        } catch {
+          // Ignore cleanup errors on lost device.
+        }
       }
-      tempOut.destroy();
+      try {
+        tempOut.destroy();
+      } catch {
+        // Ignore cleanup errors on lost device.
+      }
       this.#capturing = false;
     }
   }
@@ -499,13 +521,14 @@ export class Renderer {
     const h = this.#hist;
     obs.frame();
     const t0 = performance.now();
+    const safeNowMs = Number.isFinite(nowMs) ? nowMs : t0;
 
     const rawDeltaMs = Number.isFinite(this.#lastFrameNowMs)
-      ? nowMs - this.#lastFrameNowMs
+      ? safeNowMs - this.#lastFrameNowMs
       : DEFAULT_FRAME_MS;
     const rafDeltaMs =
       rawDeltaMs > 0 && rawDeltaMs <= MAX_FRAME_DELTA_MS ? rawDeltaMs : DEFAULT_FRAME_MS;
-    this.#lastFrameNowMs = nowMs;
+    this.#lastFrameNowMs = safeNowMs;
 
     // 1. Snapshots.
     const view = this.#opts.view;
@@ -515,7 +538,7 @@ export class Renderer {
       this.#stage = s;
       if (this.#snap.tick !== this.#lastTick) {
         this.#lastTick = this.#snap.tick;
-        this.#tickArrivalMs = nowMs;
+        this.#tickArrivalMs = safeNowMs;
       }
     }
     const input = this.#opts.input;
@@ -532,8 +555,9 @@ export class Renderer {
       activeHooks?.gpuSample?.(gpuMs);
     }
 
-    const outputWidth = Math.max(1, out.width);
-    const outputHeight = Math.max(1, out.height);
+    const outputWidth = Number.isFinite(out.width) && out.width >= 1 ? Math.floor(out.width) : 1;
+    const outputHeight =
+      Number.isFinite(out.height) && out.height >= 1 ? Math.floor(out.height) : 1;
     const maxDim = device.limits.maxTextureDimension2D;
     resolveInternalSize(
       outputWidth,
@@ -553,8 +577,10 @@ export class Renderer {
       this.#jitterScratch[0] = 0;
       this.#jitterScratch[1] = 0;
       activeHooks.jitter(this.stats.frames, width, height, qualityLevel, this.#jitterScratch);
-      jitterX = this.#jitterScratch[0] as number;
-      jitterY = this.#jitterScratch[1] as number;
+      const rawJx = this.#jitterScratch[0] as number;
+      const rawJy = this.#jitterScratch[1] as number;
+      jitterX = Number.isFinite(rawJx) ? rawJx : 0;
+      jitterY = Number.isFinite(rawJy) ? rawJy : 0;
     }
 
     if (ring) {
@@ -564,7 +590,7 @@ export class Renderer {
       const stamped = Math.abs(epoch - this.#snap.tickTimeMs) < 1000;
       const alpha = stamped
         ? tickAlpha(epoch, this.#snap.tickTimeMs, SIM_TICK_MS)
-        : tickAlpha(nowMs, this.#tickArrivalMs, SIM_TICK_MS);
+        : tickAlpha(safeNowMs, this.#tickArrivalMs, SIM_TICK_MS);
       interpolateView(this.#snap, this.#input, haveInput, alpha, ring.circumferenceM, this.view);
       if (updateOrigin(this.origin, this.view, ring.circumferenceM, this.#toCamera)) {
         this.stats.rebases++;
@@ -648,6 +674,7 @@ export class Renderer {
     this.#encoding = true;
     let encoder: GPUCommandEncoder;
     let postEncoded = false;
+    let timerResolved = false;
     try {
       encoder = device.createCommandEncoder();
       const passEncoder = timer.begin(encoder);
@@ -775,7 +802,9 @@ export class Renderer {
       }
       timer.endSegment();
       timer.resolve(encoder);
+      timerResolved = true;
     } finally {
+      if (!timerResolved) timer.abort();
       this.#coalescer.abandon();
       ctx.sharedColorPass = undefined;
       ctx.outputView = undefined;
@@ -786,8 +815,13 @@ export class Renderer {
     const t3 = performance.now();
 
     // 4. Submit.
-    this.#commands[0] = encoder.finish();
-    device.queue.submit(this.#commands);
+    try {
+      this.#commands[0] = encoder.finish();
+      device.queue.submit(this.#commands);
+    } catch (e) {
+      timer.abort();
+      throw e;
+    }
     timer.afterSubmit();
     if (ctx.resolvedHistory && this.#hifiActive) {
       this.hifiTargets.swapHistory();
@@ -811,9 +845,17 @@ export class Renderer {
   /** Releases everything. The renderer cannot be used again. */
   destroy(): void {
     this.#destroyed = true;
-    this.#teardown();
-    this.#gpu?.device.destroy();
+    const gpu = this.#gpu;
     this.#gpu = null;
+    try {
+      this.#teardown();
+    } finally {
+      try {
+        gpu?.device.destroy();
+      } catch {
+        // Ignore secondary device destroy errors during renderer shutdown.
+      }
+    }
   }
 
   #notifyResetHistory(): void {
@@ -1007,10 +1049,14 @@ export class Renderer {
   }
 
   #applyCraftState(): void {
+    const craftEnabled = this.#opts.flags.has(CRAFT_FLAG);
     for (let i = 0; i < this.#passes.length; i++) {
       const p = this.#passes[i];
       if (p instanceof CraftPass) {
         p.setCraftState(this.#craftState);
+      }
+      if (p && takesCraftLookahead(p)) {
+        p.setCraftLookaheadState(this.#craftState, craftEnabled);
       }
     }
   }
@@ -1052,15 +1098,38 @@ export class Renderer {
     this.#hasResolvePass = false;
     this.#postPassIndex = -1;
     this.#latestGpuTotalMs = -1;
-    this.#timer?.destroy();
+    const timer = this.#timer;
     this.#timer = null;
-    this.hifiTargets.destroy();
-    this.#targets.destroy();
-    this.#uniformBuffer?.destroy();
+    try {
+      timer?.destroy();
+    } catch {
+      // Ignore timer cleanup errors during teardown.
+    }
+    try {
+      this.hifiTargets.destroy();
+    } catch {
+      // Ignore hifi target cleanup errors during teardown.
+    }
+    try {
+      this.#targets.destroy();
+    } catch {
+      // Ignore scene target cleanup errors during teardown.
+    }
+    const uniformBuffer = this.#uniformBuffer;
     this.#uniformBuffer = null;
+    try {
+      uniformBuffer?.destroy();
+    } catch {
+      // Ignore uniform buffer cleanup errors during teardown.
+    }
     this.#toneMap = null;
-    this.#out?.destroy();
+    const out = this.#out;
     this.#out = null;
+    try {
+      out?.destroy();
+    } catch {
+      // Ignore output cleanup errors during teardown.
+    }
     this.uniforms.resetHistory();
   }
 

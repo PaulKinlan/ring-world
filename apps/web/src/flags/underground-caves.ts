@@ -5,9 +5,10 @@
 import type { SoundscapeAudioHandle } from '@arcward/audio';
 import type { RingPos, RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
-import type { RingContext } from '@arcward/worldgen';
-import type { App } from '../app.ts';
+import type { CaveKind, CaveSample, CaveTheme, RingContext } from '@arcward/worldgen';
+import { type App, defaultWorkers } from '../app.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
+import type { UndergroundCavesSender } from '../underground-caves/render-bridge.ts';
 import { computeSlabThicknessM } from './audio-ambience.ts';
 
 export const UNDERGROUND_CAVES_FLAG = 'underground-caves';
@@ -16,6 +17,43 @@ export const UNDERGROUND_CAVE_ACOUSTICS_EVENT = 'arcward:underground-cave-acoust
 const POLL_MS = 100;
 const MIN_ATMOS_DENSITY = 0.03;
 const DEFAULT_PROBE_DIST_M = 6;
+
+const VALID_CAVE_KINDS: ReadonlySet<string> = new Set<CaveKind>([
+  'none',
+  'tunnel',
+  'cavern',
+  'sinkhole',
+  'undercroft',
+  'starwell',
+]);
+
+const VALID_CAVE_THEMES: ReadonlySet<string> = new Set<CaveTheme>([
+  'root-hall',
+  'ember-tube',
+  'ice-hollow',
+  'sea-cave',
+  'slot-cave',
+  'undercroft',
+]);
+
+const THEME_MOISTURE_BIAS: Readonly<Record<CaveTheme, number>> = {
+  'root-hall': 0.08,
+  'ember-tube': -0.18,
+  'ice-hollow': 0.12,
+  'sea-cave': 0.25,
+  'slot-cave': -0.08,
+  undercroft: -0.05,
+};
+
+function sanitizeCaveKind(kind: unknown): CaveKind {
+  return typeof kind === 'string' && VALID_CAVE_KINDS.has(kind) ? (kind as CaveKind) : 'none';
+}
+
+function sanitizeCaveTheme(theme: unknown): CaveTheme {
+  return typeof theme === 'string' && VALID_CAVE_THEMES.has(theme)
+    ? (theme as CaveTheme)
+    : 'root-hall';
+}
 
 function clamp01(x: number): number {
   if (!Number.isFinite(x) || x <= 0) return 0;
@@ -98,6 +136,8 @@ export interface CaveAcousticInput {
   readonly probe?: CaveEnclosureProbeResult;
   /** Optional count of nearby carved tunnel/cavern edits. */
   readonly editCount?: number;
+  /** Optional deterministic 3D natural cave sample at `pos` from `@arcward/worldgen`. */
+  readonly cave?: Readonly<CaveSample>;
 }
 
 export interface CaveAcousticState {
@@ -113,27 +153,144 @@ export interface CaveAcousticState {
   readonly caveGain: number;
   /** Estimated `CaveReverb` RT60 decay time in seconds (`0` when inactive). */
   readonly rt60EstS: number;
+  /** Active natural cave classification at `pos` (`'none'` outside natural caves). */
+  readonly caveKind: CaveKind;
+  /** Subterranean biome/structural theme at `pos` (`'root-hall'` default). */
+  readonly caveTheme: CaveTheme;
+  /** Normalized `[0, 1]` sky/viewport daylight exposure inside shafts, mouths, and starwells. */
+  readonly skylightFactor: number;
+  /** True when `pos` lies inside a flooded natural cave below `waterLevelM`. */
+  readonly flooded: boolean;
+}
+
+/** Minimal `@arcward/worldgen` subset used by `probeNaturalCaveAt`. */
+export interface NaturalCaveWorldgenApi {
+  heightAt(ctx: RingContext, ts0: number, s: number, u: number): number;
+  baseFoundationHeightAt(
+    ctx: RingContext,
+    ts0: number,
+    s: number,
+    u: number,
+    groundH: number,
+  ): number;
+  caveSampleInto(
+    ctx: RingContext,
+    ts0: number,
+    s: number,
+    u: number,
+    h: number,
+    surfaceH: number,
+    foundationH: number,
+    out: CaveSample,
+  ): void;
+  applyCavesToDensity(baseDensityM: number, cave: CaveSample): number;
+}
+
+export interface NaturalCaveProbeResult {
+  readonly groundH: number | undefined;
+  readonly probe: CaveEnclosureProbeResult | undefined;
+  readonly cave: CaveSample | undefined;
 }
 
 /**
- * Maps player subterranean depth, geometric rock enclosure, nearby dug tunnel edits, and ring
- * physical atmosphere/moisture into sanitized `CaveReverb` acoustic coupling parameters.
+ * Evaluates terrain surface elevation, deterministic 3D natural cave classification (`caveSampleInto`),
+ * and 6-point cave-aware geometric enclosure (`applyCavesToDensity`) into caller-provided scratch structs
+ * (`0` per-poll heap allocations beyond the small result object). Reuses the center column's `(groundH, foundationH)`
+ * across both overhead roof probes to eliminate redundant heightfield queries.
+ */
+export function probeNaturalCaveAt(
+  wg: NaturalCaveWorldgenApi,
+  wctx: RingContext,
+  pos: Readonly<RingPos>,
+  outCave: CaveSample,
+  probeCaveScratch: CaveSample,
+  probeDistM = DEFAULT_PROBE_DIST_M,
+): NaturalCaveProbeResult {
+  if (
+    !Number.isFinite(pos.ts0) ||
+    !Number.isFinite(pos.s) ||
+    !Number.isFinite(pos.u) ||
+    !Number.isFinite(pos.h)
+  ) {
+    return { groundH: undefined, probe: undefined, cave: undefined };
+  }
+
+  const halfW = Number.isFinite(wctx.halfWidthM) && wctx.halfWidthM > 0 ? wctx.halfWidthM : 0;
+  const clampU = (uVal: number) => (halfW > 0 ? Math.max(-halfW, Math.min(halfW, uVal)) : uVal);
+
+  let groundH: number | undefined;
+  let centerFoundationH: number | undefined;
+  let sampledCave: CaveSample | undefined;
+  try {
+    const centerU = clampU(pos.u);
+    const gh = wg.heightAt(wctx, pos.ts0, pos.s, centerU);
+    if (Number.isFinite(gh)) {
+      groundH = gh;
+      const fh = wg.baseFoundationHeightAt(wctx, pos.ts0, pos.s, centerU, gh);
+      if (Number.isFinite(fh)) {
+        centerFoundationH = fh;
+        wg.caveSampleInto(wctx, pos.ts0, pos.s, centerU, pos.h, gh, fh, outCave);
+        sampledCave = outCave;
+      }
+    }
+
+    const probe = probeCaveEnclosure(
+      (pTs0, pS, pU, pH) => {
+        const clampedU = clampU(pU);
+        const isCenterCol = pTs0 === pos.ts0 && pS === pos.s && clampedU === centerU;
+        const pGh =
+          isCenterCol && groundH !== undefined ? groundH : wg.heightAt(wctx, pTs0, pS, clampedU);
+        if (!Number.isFinite(pGh)) return -1;
+        const baseDensity = pGh - pH;
+        const pFh =
+          isCenterCol && centerFoundationH !== undefined
+            ? centerFoundationH
+            : wg.baseFoundationHeightAt(wctx, pTs0, pS, clampedU, pGh);
+        if (!Number.isFinite(pFh)) return baseDensity;
+        wg.caveSampleInto(wctx, pTs0, pS, clampedU, pH, pGh, pFh, probeCaveScratch);
+        return wg.applyCavesToDensity(baseDensity, probeCaveScratch);
+      },
+      pos,
+      probeDistM,
+    );
+
+    return { groundH, probe, cave: sampledCave };
+  } catch {
+    return { groundH: undefined, probe: undefined, cave: undefined };
+  }
+}
+
+/**
+ * Maps player subterranean depth, geometric rock enclosure, nearby dug tunnel edits, natural 3D cave
+ * chambers/skylights/flooding, and ring physical atmosphere/moisture into sanitized `CaveReverb`
+ * acoustic coupling parameters.
  */
 export function computeCaveAcousticCoupling(input: CaveAcousticInput): CaveAcousticState {
-  const { spec, pos, groundH, probe, editCount } = input;
+  const { spec, pos, groundH, probe, editCount, cave } = input;
   const h = Number.isFinite(pos.h) ? pos.h : 0;
   const depthBelowM =
     groundH !== undefined && Number.isFinite(groundH) ? Math.max(0, groundH - h) : Math.max(0, -h);
+
+  const rawKind = cave ? sanitizeCaveKind(cave.kind) : 'none';
+  const inNaturalCave =
+    cave !== undefined && Number.isFinite(cave.carveM) && cave.carveM > 0 && rawKind !== 'none';
+  const caveKind: CaveKind = inNaturalCave ? rawKind : 'none';
+  const caveTheme: CaveTheme = inNaturalCave ? sanitizeCaveTheme(cave.theme) : 'root-hall';
+  const skylightFactor = inNaturalCave ? clampFinite(cave.skylightFactor, 0, 1, 0) : 0;
+  const flooded = inNaturalCave && Boolean(cave.flooded);
 
   const probeEnc = clampFinite(probe?.enclosure, 0, 1, 0);
   const depthEnc = depthBelowM > 1.2 ? clamp01((depthBelowM - 1.2) / 14) : 0;
   const safeEdits = Number.isFinite(editCount) && (editCount ?? 0) > 0 ? (editCount as number) : 0;
   const editBoost = depthBelowM > 1.2 || probeEnc > 0.2 ? Math.min(0.15, safeEdits * 0.03) : 0;
-  const enclosure = clamp01(Math.max(probeEnc, depthEnc) + editBoost);
+  const rawEnclosure = clamp01(Math.max(probeEnc, depthEnc) + editBoost);
+  // Open starwells, sinkholes, and sunlit cave mouths vent low-frequency buildup proportionally.
+  const enclosure = clamp01(rawEnclosure * (1 - 0.45 * skylightFactor));
 
   const rawAtmos = spec.atmosphere?.density;
   const atmos = Number.isFinite(rawAtmos) ? Math.max(0, rawAtmos) : 0;
-  const activeUnderground = depthBelowM > 1.2 || enclosure > 0.25;
+  const activeUnderground =
+    depthBelowM > 1.2 || enclosure > 0.25 || (inNaturalCave && enclosure > 0.08);
   if (!activeUnderground || atmos < MIN_ATMOS_DENSITY) {
     return {
       depthBelowM,
@@ -142,17 +299,38 @@ export function computeCaveAcousticCoupling(input: CaveAcousticInput): CaveAcous
       dripActivity: 0,
       caveGain: 0,
       rt60EstS: 0,
+      caveKind,
+      caveTheme,
+      skylightFactor,
+      flooded,
     };
   }
 
   const airScale = clamp01((atmos - MIN_ATMOS_DENSITY) / (0.35 - MIN_ATMOS_DENSITY));
   const depthNorm = clamp01((depthBelowM - 1.2) / 45);
-  const caveDepth = clamp01(depthNorm * (0.45 + 0.55 * enclosure) + enclosure * 0.18);
+  let chamberBias = 0;
+  if (inNaturalCave) {
+    if (caveKind === 'cavern') chamberBias = 0.18;
+    else if (caveKind === 'undercroft') chamberBias = 0.14;
+    else if (caveKind === 'sinkhole' || caveKind === 'starwell') {
+      chamberBias = -0.08 * skylightFactor;
+    } else if (caveTheme === 'slot-cave') {
+      chamberBias = 0.06;
+    }
+  }
+  const caveDepth = clamp01(depthNorm * (0.45 + 0.55 * enclosure) + enclosure * 0.18 + chamberBias);
 
   const ocean = clamp01(spec.oceanFraction ?? 0);
+  const themeMoisture = inNaturalCave ? (THEME_MOISTURE_BIAS[caveTheme] ?? 0) : 0;
+  const floodBoost = flooded ? 0.3 : 0;
   const dripActivity =
-    ocean > 0 || depthBelowM > 3.5
-      ? clamp01((0.2 + 0.5 * ocean + 0.3 * caveDepth) * enclosure) * airScale
+    ocean > 0 || depthBelowM > 3.5 || flooded || (inNaturalCave && caveTheme === 'sea-cave')
+      ? clamp01(
+          ((0.2 + 0.5 * ocean + 0.3 * caveDepth) * enclosure +
+            themeMoisture * enclosure +
+            floodBoost) *
+            airScale,
+        )
       : 0;
 
   const caveGain = clamp01(0.35 + 0.65 * enclosure) * (0.85 + 0.35 * caveDepth) * airScale;
@@ -165,7 +343,28 @@ export function computeCaveAcousticCoupling(input: CaveAcousticInput): CaveAcous
     dripActivity,
     caveGain,
     rt60EstS,
+    caveKind,
+    caveTheme,
+    skylightFactor,
+    flooded,
   };
+}
+
+interface PendingRenderPort {
+  readonly port1: MessagePort;
+  readonly port2: MessagePort;
+  port2Transferred: boolean;
+  claimed: boolean;
+}
+
+const pendingPorts: PendingRenderPort[] = [];
+
+function closePortQuietly(port: MessagePort): void {
+  try {
+    port.close();
+  } catch {
+    // Ignore already-closed or transferred ports.
+  }
 }
 
 const flag: FeatureFlag = {
@@ -173,8 +372,52 @@ const flag: FeatureFlag = {
   task: 'underground-caves',
   turnsOn:
     'subterranean bioluminescent mineral/fungal cavern glow pass and dynamic CaveReverb acoustic coupling',
+  configure(boot) {
+    if (typeof MessageChannel !== 'function') return undefined;
+    const baseWorkers = boot.workers ?? defaultWorkers;
+    const channel = new MessageChannel();
+    const entry: PendingRenderPort = {
+      port1: channel.port1,
+      port2: channel.port2,
+      port2Transferred: false,
+      claimed: false,
+    };
+    pendingPorts.push(entry);
+
+    boot.workers = (kind, index) => {
+      const worker = baseWorkers(kind, index);
+      if (kind === 'render' && !entry.port2Transferred) {
+        entry.port2Transferred = true;
+        try {
+          worker.postMessage({ __arcwardUndergroundCavesPort: true, port: entry.port2 }, [
+            entry.port2,
+          ]);
+        } catch {
+          closePortQuietly(entry.port2);
+        }
+      }
+      return worker;
+    };
+
+    return () => {
+      const idx = pendingPorts.indexOf(entry);
+      if (idx >= 0) pendingPorts.splice(idx, 1);
+      if (!entry.claimed) closePortQuietly(entry.port1);
+      if (!entry.port2Transferred) closePortQuietly(entry.port2);
+    };
+  },
   apply(app: App) {
-    if (typeof window === 'undefined') return undefined;
+    const pending = pendingPorts.shift();
+    let renderPort: MessagePort | null = null;
+    if (pending) {
+      pending.claimed = true;
+      renderPort = pending.port1;
+    }
+
+    if (typeof window === 'undefined') {
+      if (renderPort) closePortQuietly(renderPort);
+      return undefined;
+    }
 
     let disposed = false;
     let audioStarted = false;
@@ -183,8 +426,13 @@ const flag: FeatureFlag = {
     let timer: ReturnType<typeof setInterval> | undefined;
     let audioMod: typeof import('@arcward/audio') | undefined;
     let worldgenMod: typeof import('@arcward/worldgen') | undefined;
+    let renderSender: UndergroundCavesSender | null = null;
+    let activeSpec: RingSpec | undefined = app.spec;
     let cachedSpec: RingSpec | undefined;
     let cachedCtx: RingContext | null = null;
+    let centerCaveScratch: CaveSample | null = null;
+    let probeCaveScratch: CaveSample | null = null;
+    let lastUnderground: boolean | null = null;
 
     // If `?flags=audio-soundscape` is already enabled, avoid spinning up a second AudioContext.
     const soundscapeAlreadyActive =
@@ -207,29 +455,27 @@ const flag: FeatureFlag = {
       if (closing) void closing.close().catch(() => {});
     };
 
-    const offRing = app.onRingChange?.(() => {
-      if (disposed) return;
-      cachedSpec = undefined;
-      cachedCtx = null;
-    });
-
     const syncFromPose = () => {
       if (disposed) return;
       const spec = app.spec;
       if (!spec) return;
-      const live = app.readLiveView();
+      activeSpec = spec;
+      const live = typeof app.readLiveView === 'function' ? app.readLiveView() : null;
+      const current = live ? null : app.readCurrentView?.();
+      const pos = live?.pos ?? current?.pos;
       if (
-        !live ||
-        !Number.isFinite(live.pos.ts0) ||
-        !Number.isFinite(live.pos.s) ||
-        !Number.isFinite(live.pos.u) ||
-        !Number.isFinite(live.pos.h)
+        !pos ||
+        !Number.isFinite(pos.ts0) ||
+        !Number.isFinite(pos.s) ||
+        !Number.isFinite(pos.u) ||
+        !Number.isFinite(pos.h)
       ) {
         return;
       }
 
       let groundH: number | undefined;
       let probe: CaveEnclosureProbeResult | undefined;
+      let cave: CaveSample | undefined;
       if (worldgenMod) {
         if (cachedSpec !== spec) {
           cachedSpec = spec;
@@ -239,24 +485,39 @@ const flag: FeatureFlag = {
             cachedCtx = null;
           }
         }
-        if (cachedCtx) {
-          const wctx = cachedCtx;
-          const wg = worldgenMod;
-          try {
-            const gh = wg.heightAt(wctx, live.pos.ts0, live.pos.s, live.pos.u);
-            if (Number.isFinite(gh)) groundH = gh;
-            probe = probeCaveEnclosure(
-              (ts0, s, u, h) => wg.heightAt(wctx, ts0, s, u) - h,
-              live.pos,
-            );
-          } catch {
-            groundH = undefined;
-            probe = undefined;
-          }
+        if (cachedCtx && centerCaveScratch && probeCaveScratch) {
+          const sampled = probeNaturalCaveAt(
+            worldgenMod,
+            cachedCtx,
+            pos,
+            centerCaveScratch,
+            probeCaveScratch,
+          );
+          groundH = sampled.groundH;
+          probe = sampled.probe;
+          cave = sampled.cave;
         }
       }
 
-      const acoustics = computeCaveAcousticCoupling({ spec, pos: live.pos, groundH, probe });
+      const acoustics = computeCaveAcousticCoupling({ spec, pos, groundH, probe, cave });
+      const surfaceHeightM = groundH !== undefined && Number.isFinite(groundH) ? groundH : null;
+
+      if (renderSender) {
+        renderSender.send(spec, {
+          surfaceHeightM,
+          enclosure: acoustics.enclosure,
+        });
+      }
+
+      const underground = acoustics.enclosure > 0 || acoustics.depthBelowM > 1.2;
+      if (lastUnderground !== underground) {
+        lastUnderground = underground;
+        obs.event('underground_caves.context', {
+          underground,
+          caveKind: acoustics.caveKind,
+          enclosure: Math.round(acoustics.enclosure * 100) / 100,
+        });
+      }
 
       if (typeof document !== 'undefined') {
         document.dispatchEvent(
@@ -269,6 +530,7 @@ const flag: FeatureFlag = {
         const density = Number.isFinite(spec.atmosphere.density)
           ? Math.max(0, spec.atmosphere.density)
           : 0;
+        handle.setMotion(pos.h, 0);
         handle.setParams({
           airDensity: density,
           airThicknessM,
@@ -283,21 +545,71 @@ const flag: FeatureFlag = {
       }
     };
 
-    const lazyModules = Promise.all([
-      import('@arcward/audio'),
-      import('@arcward/worldgen').catch(() => undefined),
-    ]).then(([a, w]) => {
+    const offRing = app.onRingChange?.((next) => {
       if (disposed) return;
-      audioMod = a;
+      const prevSpec = activeSpec;
+      activeSpec = next?.spec ?? app.spec;
+      cachedSpec = undefined;
+      cachedCtx = null;
+      lastUnderground = null;
+      if (renderSender) {
+        renderSender.clear(prevSpec);
+      }
+      if (activeSpec) {
+        syncFromPose();
+      }
+    });
+
+    const lazyRender = Promise.all([
+      import('@arcward/worldgen').catch(() => undefined),
+      import('../underground-caves/render-bridge.ts').catch((err: unknown) => {
+        if (!disposed) obs.error(err, { where: 'flag.underground-caves.render-bridge' });
+        return undefined;
+      }),
+    ]).then(([w, rb]) => {
+      if (disposed) {
+        if (renderPort) {
+          closePortQuietly(renderPort);
+          renderPort = null;
+        }
+        return;
+      }
       worldgenMod = w;
+      if (renderPort && rb) {
+        renderSender = rb.createUndergroundCavesSender(renderPort);
+        renderPort = null;
+      } else if (renderPort) {
+        closePortQuietly(renderPort);
+        renderPort = null;
+      }
+      obs.event('underground_caves.render_bridge', { attached: renderSender !== null });
+      if (w) {
+        centerCaveScratch = w.createCaveSample();
+        probeCaveScratch = w.createCaveSample();
+      }
       syncFromPose();
       if (timer === undefined) {
         timer = setInterval(syncFromPose, POLL_MS);
       }
     });
-    lazyModules.catch((err: unknown) => {
+    lazyRender.catch((err: unknown) => {
       if (!disposed) obs.error(err, { where: 'flag.underground-caves.init' });
     });
+
+    let audioPromise: Promise<typeof import('@arcward/audio') | undefined> | undefined;
+    const ensureAudioMod = () => {
+      if (audioPromise) return audioPromise;
+      audioPromise = import('@arcward/audio')
+        .then((a) => {
+          if (!disposed) audioMod = a;
+          return a;
+        })
+        .catch((err: unknown) => {
+          if (!disposed) obs.error(err, { where: 'flag.underground-caves.audio' });
+          return undefined;
+        });
+      return audioPromise;
+    };
 
     const onGesture = () => {
       if (
@@ -320,7 +632,7 @@ const flag: FeatureFlag = {
       ctx = audioCtx;
       const resumePromise = audioCtx.resume().catch(() => {});
 
-      void Promise.all([lazyModules, resumePromise])
+      void Promise.all([lazyRender, ensureAudioMod(), resumePromise])
         .then(async () => {
           if (disposed || !audioMod || !app.spec) {
             releaseAudio();
@@ -376,6 +688,14 @@ const flag: FeatureFlag = {
         timer = undefined;
       }
       offRing?.();
+      if (renderSender) {
+        renderSender.clear();
+        renderSender.close();
+        renderSender = null;
+      } else if (renderPort) {
+        closePortQuietly(renderPort);
+        renderPort = null;
+      }
       releaseAudio();
     };
   },

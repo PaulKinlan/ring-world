@@ -1,0 +1,669 @@
+// Lazy-loaded `?flags=building` modular shelter snap-grid, enclosed-shelter detector,
+// SoA render-buffer packer, and per-ring storage bridge (docs/tasks/web-building-flag.md, #1382).
+import { deltaPosS, type RingPos, type RingSpec } from '@arcward/core';
+import { obs } from '@arcward/obs';
+import { ringKey } from '@arcward/ringspec';
+import type { App, AppRingUpdate } from '../app.ts';
+import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
+import { type BuildingAudioCreator, createBuildingAudioBridge } from './audio.ts';
+import { type BuildingRenderSender, createBuildingRenderSender } from './render-bridge.ts';
+import { type BuildingStore, createBrowserBuildingStore } from './store.ts';
+import {
+  BUILDING_ACTION_EVENT,
+  BUILDING_HUD_EVENT,
+  BUILDING_MAX_PARTS,
+  BUILDING_PART_KIND_ID,
+  BUILDING_READY_EVENT,
+  BUILDING_RENDER_EVENT,
+  type BuildingActionDetail,
+  type BuildingHudDetail,
+  type BuildingPartInstanceBuffer,
+  type BuildingPartKind,
+  type BuildingPartRecord,
+  type BuildingStateSnapshot,
+  createBuildingInstanceBuffer,
+  type EnclosedShelterStatus,
+  normalizeBuildingYawDeg,
+  snapBuildingGridPos,
+} from './types.ts';
+
+const SHELTER_GROUP_RADIUS_M = 14;
+const REMOVE_MAX_RADIUS_M = 16;
+const DEG_TO_RAD = Math.PI / 180;
+
+export interface BuildingBridgeController {
+  readonly panelOpen: boolean;
+  getState(): BuildingStateSnapshot;
+  placePartAt(kind: BuildingPartKind, rawPos: RingPos, yawDeg?: number): boolean;
+  packNow(): BuildingPartInstanceBuffer;
+  setPanelOpen(open: boolean): void;
+  stop(): void;
+}
+
+export interface AttachBuildingOptions {
+  readonly doc?: Document;
+  readonly win?: Window;
+  readonly store?: BuildingStore;
+  readonly renderPort?: MessagePort | null;
+  readonly onRenderSync?: (snapshot: BuildingStateSnapshot | null) => void;
+  readonly enableAudio?: boolean;
+  readonly createAudio?: BuildingAudioCreator;
+  readonly storage?: Pick<Storage, 'getItem'> | null;
+}
+
+function isReducedMotionPreferred(win: Window | undefined): boolean {
+  try {
+    return Boolean(win?.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+  } catch {
+    return false;
+  }
+}
+
+/** Guards `Shift+B` against unshifted `KeyB` (cairns/share), modifiers, inputs, dialogs, and `.aw-clean`. */
+export function shouldIgnoreBuildingHotkey(e: KeyboardEvent, doc: Document): boolean {
+  if (e.defaultPrevented || e.repeat) return true;
+  if (!e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return true;
+  if (e.code !== 'KeyB') return true;
+  if (isEditableKeyTarget(e.target) || isEditableKeyTarget(doc.activeElement)) return true;
+  if (hasOpenModalDialog(doc)) return true;
+  if (
+    doc.documentElement?.classList?.contains('aw-clean') ||
+    (typeof doc.querySelector === 'function' && doc.querySelector('.aw-ui.aw-clean') !== null)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isValidBuildingPartKind(kind: unknown): kind is BuildingPartKind {
+  return typeof kind === 'string' && Object.hasOwn(BUILDING_PART_KIND_ID, kind);
+}
+
+function safeObsEvent(name: string, payload: Record<string, unknown>): void {
+  try {
+    obs.event(name, payload);
+  } catch {
+    // Telemetry isolation: never disrupt building bridge state.
+  }
+}
+
+function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
+  return (
+    !!pos &&
+    Number.isFinite(pos.ts0) &&
+    Number.isFinite(pos.s) &&
+    Number.isFinite(pos.u) &&
+    Number.isFinite(pos.h)
+  );
+}
+
+/** Snaps `(s, u, h)` onto `@arcward/sim`'s `2.0 m / 1.5 m` seam-safe grid and clamps across ring width. */
+export function snapBuildingPos(
+  pos: RingPos,
+  spec: Pick<RingSpec, 'circumferenceM' | 'widthM'>,
+  snapEnabled = true,
+): RingPos {
+  const halfW = Number.isFinite(spec.widthM) && spec.widthM > 0 ? spec.widthM * 0.5 : 1e6;
+  if (!snapEnabled) {
+    const rawU = Number.isFinite(pos.u) ? pos.u : 0;
+    return {
+      ts0: Number.isFinite(pos.ts0) ? Math.trunc(pos.ts0) : 0,
+      s: Number.isFinite(pos.s) ? pos.s : 0,
+      u: Math.max(-halfW, Math.min(halfW, rawU)),
+      h: Number.isFinite(pos.h) ? pos.h : 0,
+    };
+  }
+  const snapped = snapBuildingGridPos(pos, spec.circumferenceM);
+  return {
+    ts0: snapped.ts0,
+    s: snapped.s,
+    u: Math.max(-halfW, Math.min(halfW, snapped.u)),
+    h: snapped.h,
+  };
+}
+
+function hashPartSeed(seq: number, kindId: number, ts0: number, u: number): number {
+  let h = (2166136261 ^ seq ^ (kindId * 374761393)) >>> 0;
+  h = Math.imul(h ^ (Math.floor(ts0) | 0), 16777619) >>> 0;
+  h = Math.imul(h ^ (Math.round(u) | 0), 2246822519) >>> 0;
+  return h || 1;
+}
+
+function emitEvent(doc: Pick<Document, 'dispatchEvent'>, type: string, detail: unknown): void {
+  try {
+    if (typeof CustomEvent === 'function') {
+      doc.dispatchEvent(new CustomEvent(type, { detail }));
+    } else {
+      doc.dispatchEvent({ type, detail } as unknown as Event);
+    }
+  } catch {
+    // Ignore host DOM listener exceptions cleanly.
+  }
+}
+
+function computeEnclosedShelter(
+  parts: readonly BuildingPartRecord[],
+  circumferenceM: number,
+): EnclosedShelterStatus {
+  if (parts.length === 0 || !Number.isFinite(circumferenceM) || circumferenceM <= 0) {
+    return {
+      sheltered: false,
+      shelterCenter: null,
+      radiusM: 0,
+      wallCount: 0,
+      roofCount: 0,
+    };
+  }
+
+  let best: EnclosedShelterStatus | null = null;
+  let bestHasBeacon = false;
+  let evaluatedAny = false;
+
+  const evalAnchor = (anchor: RingPos): void => {
+    evaluatedAny = true;
+    let wallCount = 0;
+    let roofCount = 0;
+    let hasBeacon = false;
+    let maxR = 0;
+    for (let j = 0; j < parts.length; j++) {
+      const q = parts[j];
+      if (!q) continue;
+      const ds = deltaPosS(anchor, q.pos, circumferenceM);
+      const du = q.pos.u - anchor.u;
+      const d = Math.hypot(ds, du);
+      if (d > SHELTER_GROUP_RADIUS_M) continue;
+      if (d > maxR) maxR = d;
+      if (q.kind === 'stone-wall') wallCount++;
+      else if (q.kind === 'roof-slate') roofCount++;
+      else if (q.kind === 'shelter-beacon') hasBeacon = true;
+    }
+    const sheltered = wallCount >= 3 && roofCount >= 1 && (hasBeacon || wallCount >= 4);
+    const candidate: EnclosedShelterStatus = {
+      sheltered,
+      shelterCenter: sheltered ? anchor : null,
+      radiusM: Math.round(maxR * 10) / 10,
+      wallCount,
+      roofCount,
+    };
+    if (!best) {
+      best = candidate;
+      bestHasBeacon = hasBeacon;
+      return;
+    }
+    if (candidate.sheltered !== best.sheltered) {
+      if (candidate.sheltered) {
+        best = candidate;
+        bestHasBeacon = hasBeacon;
+      }
+      return;
+    }
+    if (hasBeacon !== bestHasBeacon) {
+      if (hasBeacon) {
+        best = candidate;
+        bestHasBeacon = hasBeacon;
+      }
+      return;
+    }
+    const score = candidate.wallCount + candidate.roofCount;
+    const bestScore = best.wallCount + best.roofCount;
+    if (score > bestScore || (score === bestScore && candidate.wallCount > best.wallCount)) {
+      best = candidate;
+      bestHasBeacon = hasBeacon;
+    }
+  };
+
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i];
+    if (!p) continue;
+    if (p.kind === 'shelter-beacon' || p.kind === 'roof-slate' || p.kind === 'stone-wall') {
+      evalAnchor(p.pos);
+    }
+  }
+  if (!evaluatedAny && parts[0]) {
+    evalAnchor(parts[0].pos);
+  }
+  return (
+    best ?? {
+      sheltered: false,
+      shelterCenter: null,
+      radiusM: 0,
+      wallCount: 0,
+      roofCount: 0,
+    }
+  );
+}
+
+/** Attaches the `?flags=building` modular snap-grid bridge cleanly to `app`. */
+export function attachBuildingBridge(
+  app: App,
+  opts: AttachBuildingOptions = {},
+): BuildingBridgeController {
+  const doc = opts.doc ?? (typeof document !== 'undefined' ? document : undefined);
+  const win = opts.win ?? (typeof window !== 'undefined' ? window : undefined);
+  const store = opts.store ?? createBrowserBuildingStore();
+  const audioBridge = createBuildingAudioBridge({
+    doc,
+    win,
+    enableAudio: opts.enableAudio,
+    createAudio: opts.createAudio,
+    storage: opts.storage,
+  });
+  const renderSender: BuildingRenderSender | null = opts.renderPort
+    ? createBuildingRenderSender(opts.renderPort)
+    : null;
+
+  let stopped = false;
+  let panelOpen = false;
+  let selectedPart: BuildingPartKind = 'stone-wall';
+  let snapEnabled = true;
+  let yawDeg = 0;
+  let currentSpec: RingSpec | undefined = app.spec;
+  let currentKey = '';
+  let parts: BuildingPartRecord[] = [];
+  let nextPartId = 1;
+  let shelter: EnclosedShelterStatus = {
+    sheltered: false,
+    shelterCenter: null,
+    radiusM: 0,
+    wallCount: 0,
+    roofCount: 0,
+  };
+  let wasSheltered = false;
+  let statusMessage = '';
+  const buffer = createBuildingInstanceBuffer(BUILDING_MAX_PARTS);
+  let lastHud: BuildingHudDetail | null = null;
+
+  function packNow(): BuildingPartInstanceBuffer {
+    const count = Math.min(BUILDING_MAX_PARTS, parts.length);
+    buffer.count = count;
+    const encFlag = shelter.sheltered ? 1 : 0;
+    for (let i = 0; i < count; i++) {
+      const rec = parts[i];
+      if (!rec) continue;
+      buffer.ts0[i] = rec.pos.ts0;
+      buffer.s[i] = rec.pos.s;
+      buffer.u[i] = rec.pos.u;
+      buffer.h[i] = rec.pos.h;
+      buffer.yawRad[i] = rec.yawRad;
+      buffer.partKindId[i] = BUILDING_PART_KIND_ID[rec.kind];
+      buffer.scaleX[i] = rec.scaleX;
+      buffer.scaleY[i] = rec.scaleY;
+      buffer.scaleZ[i] = rec.scaleZ;
+      buffer.enclosed[i] = encFlag;
+      buffer.patina[i] = rec.patina;
+      buffer.seed[i] = rec.seed;
+    }
+    return buffer;
+  }
+
+  function buildState(): BuildingStateSnapshot {
+    return {
+      active: Boolean(currentSpec),
+      ringKey: currentKey,
+      count: parts.length,
+      enclosedShelter: shelter,
+      parts: buffer,
+    };
+  }
+
+  function buildHudDetail(): BuildingHudDetail {
+    const hasCap = parts.length < BUILDING_MAX_PARTS;
+    return {
+      active: Boolean(currentSpec),
+      visible: panelOpen,
+      selectedPart,
+      yawDeg,
+      snapEnabled,
+      count: parts.length,
+      maxParts: BUILDING_MAX_PARTS,
+      validPlacement: Boolean(currentSpec) && hasCap,
+      placementReason: !currentSpec
+        ? 'No ring loaded'
+        : hasCap
+          ? 'Ready to place'
+          : 'Ring structure limit reached',
+      enclosedShelter: {
+        sheltered: shelter.sheltered,
+        wallCount: shelter.wallCount,
+        roofCount: shelter.roofCount,
+        radiusM: shelter.radiusM,
+      },
+      statusMessage,
+    };
+  }
+
+  function readLivePosAndYaw(): { pos: RingPos | undefined; yawRad: number } {
+    let view:
+      | ReturnType<NonNullable<typeof app.readCurrentView>>
+      | ReturnType<NonNullable<typeof app.readLiveView>>
+      | null
+      | undefined;
+    try {
+      view = app.readCurrentView?.() ?? app.readLiveView?.();
+    } catch {
+      view = null;
+    }
+    const rawYaw = view?.look?.[0];
+    return {
+      pos: isFinitePos(view?.pos) ? view.pos : undefined,
+      yawRad: typeof rawYaw === 'number' && Number.isFinite(rawYaw) ? rawYaw : 0,
+    };
+  }
+
+  function recomputeAndPublish(emitRender = true): void {
+    const C = currentSpec?.circumferenceM ?? 1;
+    shelter = computeEnclosedShelter(parts, C);
+    if (shelter.sheltered && !wasSheltered) {
+      safeObsEvent('building.shelter.enclosed', {
+        walls: shelter.wallCount,
+        roofs: shelter.roofCount,
+      });
+    }
+    wasSheltered = shelter.sheltered;
+    packNow();
+
+    const { pos } = readLivePosAndYaw();
+    try {
+      audioBridge.sync(parts, shelter, currentSpec, pos);
+    } catch {
+      // Ignore isolated audio sync errors.
+    }
+
+    const hud = buildHudDetail();
+    lastHud = hud;
+    if (emitRender) {
+      const renderSnapshot = currentSpec ? buildState() : null;
+      try {
+        opts.onRenderSync?.(renderSnapshot);
+      } catch {
+        // Ignore isolated render listener errors.
+      }
+      renderSender?.send(renderSnapshot, isReducedMotionPreferred(win));
+      if (doc && renderSnapshot) {
+        emitEvent(doc, BUILDING_RENDER_EVENT, renderSnapshot);
+      }
+    }
+    if (doc) {
+      emitEvent(doc, BUILDING_HUD_EVENT, hud);
+    }
+  }
+
+  function loadForRing(spec: RingSpec | undefined): void {
+    currentSpec = spec;
+    statusMessage = '';
+    try {
+      audioBridge.onRingSwap(spec);
+    } catch {
+      // Ignore isolated audio ring-swap errors.
+    }
+    if (!spec || !Number.isFinite(spec.circumferenceM) || spec.circumferenceM <= 0) {
+      currentSpec = undefined;
+      currentKey = '';
+      parts = [];
+      nextPartId = 1;
+      wasSheltered = false;
+      recomputeAndPublish(true);
+      return;
+    }
+    currentKey = ringKey(spec);
+    let savedParts: readonly BuildingPartRecord[] = [];
+    try {
+      savedParts = store.load(currentKey).parts;
+    } catch {
+      savedParts = [];
+    }
+    parts = [...savedParts];
+    let maxId = 0;
+    for (const p of parts) {
+      if (p.id > maxId && p.id < Number.MAX_SAFE_INTEGER) maxId = p.id;
+    }
+    nextPartId = maxId + 1;
+    wasSheltered = false;
+    recomputeAndPublish(true);
+  }
+
+  function allocatePartId(): number {
+    if (nextPartId < Number.MAX_SAFE_INTEGER) {
+      return nextPartId++;
+    }
+    const used = new Set<number>();
+    for (const p of parts) used.add(p.id);
+    let id = 1;
+    while (used.has(id)) id++;
+    nextPartId = id + 1;
+    return id;
+  }
+
+  function placePartAt(kind: BuildingPartKind, rawPos: RingPos, partYawDeg = yawDeg): boolean {
+    if (
+      stopped ||
+      !currentSpec ||
+      !isValidBuildingPartKind(kind) ||
+      parts.length >= BUILDING_MAX_PARTS ||
+      !isFinitePos(rawPos) ||
+      !Number.isFinite(currentSpec.circumferenceM) ||
+      currentSpec.circumferenceM <= 0
+    ) {
+      return false;
+    }
+    const snapped = snapBuildingPos(rawPos, currentSpec, snapEnabled);
+    const normDeg = normalizeBuildingYawDeg(partYawDeg);
+    const seq = allocatePartId();
+    const kindId = BUILDING_PART_KIND_ID[kind];
+    const rec: BuildingPartRecord = {
+      id: seq,
+      kind,
+      kindId,
+      pos: snapped,
+      yawRad: normDeg * DEG_TO_RAD,
+      scaleX: 1,
+      scaleY: 1,
+      scaleZ: 1,
+      enclosed: false,
+      patina: 0,
+      seed: hashPartSeed(seq, kindId, snapped.ts0, snapped.u),
+      createdTick: 0,
+    };
+    parts.push(rec);
+    statusMessage = `Placed ${kind}`;
+    try {
+      store.save({ version: 1, ringKey: currentKey, parts });
+    } catch {
+      // Continue live state even if storage quota is exceeded.
+    }
+    safeObsEvent('building.part.placed', { kind, count: parts.length });
+    recomputeAndPublish(true);
+    const { pos, yawRad } = readLivePosAndYaw();
+    try {
+      audioBridge.onPlace(kind, snapped, shelter, currentSpec, pos, yawRad);
+    } catch {
+      // Ignore isolated audio placement cue errors.
+    }
+    return true;
+  }
+
+  function removeNearest(refPos: RingPos): boolean {
+    if (
+      stopped ||
+      !currentSpec ||
+      parts.length === 0 ||
+      !isFinitePos(refPos) ||
+      !Number.isFinite(currentSpec.circumferenceM) ||
+      currentSpec.circumferenceM <= 0
+    ) {
+      return false;
+    }
+    const C = currentSpec.circumferenceM;
+    let bestIdx = -1;
+    let bestDist = REMOVE_MAX_RADIUS_M;
+    for (let i = 0; i < parts.length; i++) {
+      const p = parts[i];
+      if (!p) continue;
+      const ds = deltaPosS(refPos, p.pos, C);
+      const du = p.pos.u - refPos.u;
+      const dh = p.pos.h - refPos.h;
+      const d = Math.hypot(ds, du, dh);
+      if (d <= bestDist) {
+        bestDist = d;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx < 0) {
+      bestIdx = parts.length - 1;
+    }
+    const [removed] = parts.splice(bestIdx, 1);
+    if (!removed) return false;
+    statusMessage = `Removed ${removed.kind}`;
+    try {
+      store.save({ version: 1, ringKey: currentKey, parts });
+    } catch {
+      // Continue live state even if storage quota is exceeded.
+    }
+    safeObsEvent('building.part.removed', { kind: removed.kind, count: parts.length });
+    recomputeAndPublish(true);
+    const { pos, yawRad } = readLivePosAndYaw();
+    try {
+      audioBridge.onRemove(removed.kind, removed.pos, shelter, currentSpec, pos, yawRad);
+    } catch {
+      // Ignore isolated audio removal cue errors.
+    }
+    return true;
+  }
+
+  function setPanelOpen(open: boolean): void {
+    if (stopped) return;
+    panelOpen = open;
+    recomputeAndPublish(false);
+  }
+
+  const onReady = (): void => {
+    if (stopped || !doc) return;
+    emitEvent(doc, BUILDING_HUD_EVENT, lastHud ?? buildHudDetail());
+  };
+
+  const onAction = (ev: Event): void => {
+    if (stopped) return;
+    const detail = (ev as CustomEvent<BuildingActionDetail>).detail;
+    if (!detail || typeof detail !== 'object') return;
+    if (detail.action === 'select-part') {
+      if (!isValidBuildingPartKind(detail.partKind)) return;
+      selectedPart = detail.partKind;
+      statusMessage = '';
+      recomputeAndPublish(false);
+    } else if (detail.action === 'place-part') {
+      if (!isValidBuildingPartKind(detail.partKind)) return;
+      audioBridge.unlock();
+      selectedPart = detail.partKind;
+      yawDeg = normalizeBuildingYawDeg(detail.yawDeg);
+      if (typeof detail.snapEnabled === 'boolean') {
+        snapEnabled = detail.snapEnabled;
+      }
+      let view:
+        | ReturnType<NonNullable<typeof app.readCurrentView>>
+        | ReturnType<NonNullable<typeof app.readLiveView>>
+        | null
+        | undefined;
+      try {
+        view = app.readCurrentView?.() ?? app.readLiveView?.();
+      } catch {
+        view = null;
+      }
+      if (view) placePartAt(selectedPart, view.pos, yawDeg);
+    } else if (detail.action === 'rotate-step') {
+      if (typeof detail.deltaDeg !== 'number' || !Number.isFinite(detail.deltaDeg)) return;
+      yawDeg = normalizeBuildingYawDeg(yawDeg + detail.deltaDeg);
+      recomputeAndPublish(false);
+    } else if (detail.action === 'toggle-snap') {
+      if (typeof detail.snapEnabled !== 'boolean') return;
+      snapEnabled = detail.snapEnabled;
+      recomputeAndPublish(false);
+    } else if (detail.action === 'remove-nearest') {
+      audioBridge.unlock();
+      let view:
+        | ReturnType<NonNullable<typeof app.readCurrentView>>
+        | ReturnType<NonNullable<typeof app.readLiveView>>
+        | null
+        | undefined;
+      try {
+        view = app.readCurrentView?.() ?? app.readLiveView?.();
+      } catch {
+        view = null;
+      }
+      if (view) removeNearest(view.pos);
+    }
+  };
+
+  const onKeyDown = (ev: KeyboardEvent): void => {
+    if (stopped || !doc || shouldIgnoreBuildingHotkey(ev, doc)) return;
+    ev.preventDefault();
+    setPanelOpen(!panelOpen);
+  };
+
+  doc?.addEventListener(BUILDING_READY_EVENT, onReady as EventListener);
+  doc?.addEventListener(BUILDING_ACTION_EVENT, onAction as EventListener);
+  win?.addEventListener('keydown', onKeyDown as EventListener);
+
+  const offRing = app.onRingChange?.((next: AppRingUpdate) => {
+    if (stopped || !next) return;
+    loadForRing(next.spec);
+  });
+
+  loadForRing(app.spec);
+
+  return {
+    get panelOpen() {
+      return panelOpen;
+    },
+    getState: buildState,
+    placePartAt,
+    packNow,
+    setPanelOpen,
+    stop() {
+      if (stopped) return;
+      stopped = true;
+      offRing?.();
+      try {
+        audioBridge.stop();
+      } catch {
+        // Ignore isolated audio teardown errors.
+      }
+      try {
+        opts.onRenderSync?.(null);
+      } catch {
+        // Ignore isolated render listener errors.
+      }
+      renderSender?.clear(currentKey || undefined);
+      renderSender?.close();
+      doc?.removeEventListener(BUILDING_READY_EVENT, onReady as EventListener);
+      doc?.removeEventListener(BUILDING_ACTION_EVENT, onAction as EventListener);
+      win?.removeEventListener('keydown', onKeyDown as EventListener);
+      lastHud = null;
+      if (doc) {
+        emitEvent(doc, BUILDING_HUD_EVENT, {
+          active: false,
+          visible: false,
+          selectedPart,
+          yawDeg,
+          snapEnabled,
+          count: 0,
+          maxParts: BUILDING_MAX_PARTS,
+          validPlacement: false,
+          placementReason: 'Inactive',
+          enclosedShelter: {
+            sheltered: false,
+            wallCount: 0,
+            roofCount: 0,
+            radiusM: 0,
+          },
+        });
+        emitEvent(doc, BUILDING_RENDER_EVENT, {
+          active: false,
+          ringKey: currentKey,
+          count: 0,
+          enclosedShelter: shelter,
+          parts: createBuildingInstanceBuffer(BUILDING_MAX_PARTS),
+        });
+      }
+    },
+  };
+}

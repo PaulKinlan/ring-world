@@ -49,4 +49,20 @@ describe('clock', () => {
     advanceClock(c, 0);
     expect(c.timeS).toBe(12);
   });
+
+  it('guards non-finite/negative scale and float64 overflow in advanceClock (#1812)', () => {
+    const c = { timeS: 10, scale: Number.NaN };
+    advanceClock(c, 1);
+    expect(c.timeS).toBe(10);
+
+    c.scale = -5;
+    advanceClock(c, 1);
+    expect(c.timeS).toBe(10);
+
+    c.timeS = 1e308;
+    c.scale = MAX_TIME_SCALE;
+    advanceClock(c, 1e305);
+    expect(Number.isFinite(c.timeS)).toBe(true);
+    expect(c.timeS).toBe(1e308);
+  });
 });

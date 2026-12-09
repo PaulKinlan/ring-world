@@ -41,6 +41,7 @@ import {
   type SeasonCycle,
   type SeasonForcing,
 } from './season.ts';
+import { stepEcologyColsWasm } from './wasm/runtime.ts';
 
 const Q16_ONE = 65_536;
 const ROLE_PRODUCER = ECOLOGY_ROLE_ID.producer;
@@ -336,12 +337,15 @@ export function createEcologyGrid(
       const coarse = sampleCoarse(ctx, sNorm, uNorm);
       climateInto(ctx, sNorm, uNorm, climateScratch, coarse.heightM);
 
-      const tempC = clamp(climateScratch.tempC, -100, 100);
+      const rawTemp = Number.isFinite(climateScratch.tempC) ? climateScratch.tempC : 15;
+      const tempC = clamp(rawTemp, -100, 100);
+      const rawWet = Number.isFinite(climateScratch.wetness) ? climateScratch.wetness : 0.5;
       const wetQ16 = Math.max(
         0,
-        Math.min(ECOLOGY_Q_MAX, Math.round(clamp(climateScratch.wetness, 0, 1) * ECOLOGY_Q_MAX)),
+        Math.min(ECOLOGY_Q_MAX, Math.round(clamp(rawWet, 0, 1) * ECOLOGY_Q_MAX)),
       );
-      const landFrac = smoothstep(-40, 40, coarse.heightM - ctx.waterLevelM);
+      const rawHeight = Number.isFinite(coarse.heightM) ? coarse.heightM : 0;
+      const landFrac = smoothstep(-40, 40, rawHeight - ctx.waterLevelM);
       const landQ16 = Math.max(0, Math.min(ECOLOGY_Q_MAX, Math.round(landFrac * ECOLOGY_Q_MAX)));
 
       baseTempC[cell] = Math.round(tempC * 10);
@@ -438,7 +442,8 @@ export function createEcologyGrid(
 
 /**
  * Advances columns `[startCol, startCol + colCount)` of `grid` strictly from `grid.current`
- * into `grid.next` using pure 32-bit integer math and zero heap allocations.
+ * into `grid.next` using pure 32-bit integer math and zero heap allocations (via synchronous
+ * WAT Wasm kernel when available, falling back transparently to pure TypeScript).
  * Call `commitEcologyStep(grid)` after all columns `[0, layout.cols)` have been stepped.
  */
 export function stepEcologyCols(
@@ -447,7 +452,33 @@ export function stepEcologyCols(
   colCount: number,
   config?: Readonly<EcologyStepConfig>,
 ): void {
+  stepEcologyColsCore(grid, startCol, colCount, config, true);
+}
+
+/**
+ * Pure TypeScript reference path for `stepEcologyCols` (also used as transparent fallback when
+ * synchronous WebAssembly compilation is unavailable or grid bounds exceed kernel tables).
+ */
+export function stepEcologyColsTs(
+  grid: EcologyGrid,
+  startCol: number,
+  colCount: number,
+  config?: Readonly<EcologyStepConfig>,
+): void {
+  stepEcologyColsCore(grid, startCol, colCount, config, false);
+}
+
+function stepEcologyColsCore(
+  grid: EcologyGrid,
+  startCol: number,
+  colCount: number,
+  config: Readonly<EcologyStepConfig> | undefined,
+  allowWasm: boolean,
+): void {
   const { cols, rows, speciesCount } = grid.layout;
+  if (!Number.isSafeInteger(cols) || cols <= 0 || !Number.isSafeInteger(rows) || rows <= 0) {
+    throw new RangeError(`stepEcologyCols: invalid layout ${cols}x${rows}`);
+  }
   if (!Number.isInteger(startCol) || !Number.isInteger(colCount)) {
     throw new RangeError(
       `stepEcologyCols: startCol=${startCol} colCount=${colCount} must be integers`,
@@ -564,12 +595,38 @@ export function stepEcologyCols(
     }
   }
 
-  // Sliding 3-column cache of seasonal `dynSuit` cuts redundant suitability evaluations by 5x.
-  const colSlots = rows * speciesCount;
-  ensureColScratch(colSlots);
   const hasTempShift = seasonTempDelta !== 0;
   const hasWetShift = seasonWetScale !== Q16_ONE;
   const wetBlend = 49_152 + (seasonWetScale >>> 2);
+
+  if (
+    allowWasm &&
+    stepEcologyColsWasm(
+      grid,
+      startCol,
+      colCount,
+      scratchMigRate,
+      scratchEffGrowth,
+      scratchBaseMort,
+      scratchLinkIntake,
+      seasonTempDelta,
+      wetBlend,
+      hasTempShift,
+      hasWetShift,
+      runBiology,
+      growthScale !== 0,
+      intakeScale !== 0,
+      mortalityScale !== 0,
+      hasRecyclers,
+      damageRecovery,
+    )
+  ) {
+    return;
+  }
+
+  // Sliding 3-column cache of seasonal `dynSuit` cuts redundant suitability evaluations by 5x.
+  const colSlots = rows * speciesCount;
+  ensureColScratch(colSlots);
 
   let colSuitW = scratchColW;
   let colSuitC = scratchColC;
@@ -955,6 +1012,9 @@ export function sampleEcologyInto(
   opts?: Readonly<SampleEcologyOptions>,
 ): Float32Array {
   const { cols, rows, speciesCount } = grid.layout;
+  if (!Number.isSafeInteger(cols) || cols <= 0 || !Number.isSafeInteger(rows) || rows <= 0) {
+    throw new RangeError(`sampleEcologyInto: invalid layout ${cols}x${rows}`);
+  }
   if (!Number.isFinite(sNorm) || !Number.isFinite(uNorm)) {
     throw new RangeError(`sampleEcologyInto: sNorm=${sNorm} uNorm=${uNorm} must be finite`);
   }

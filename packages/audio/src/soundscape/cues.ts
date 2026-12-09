@@ -17,7 +17,8 @@ export type SoundscapeCueKind =
   | 'waterfall-roar'
   | 'biome-chorus'
   | 'cliff-echo'
-  | 'craft-slipstream';
+  | 'craft-slipstream'
+  | 'builders-hall';
 
 export type SoundscapeCueDirection = 'left' | 'center' | 'right';
 
@@ -129,7 +130,7 @@ const CUE_RULES: readonly CueRule[] = [
     maxSubmerged: 0.25,
     measure: (p) =>
       Math.max(clamp01(p.biomeChorus), clamp01(p.foliageRustle) * 0.85) *
-      (1 - clamp01(p.enclosure) * 0.7),
+      (1 - Math.max(clamp01(p.enclosure), clamp01(p.hallResonance)) * 0.7),
     pan: () => 0,
   },
   {
@@ -139,7 +140,8 @@ const CUE_RULES: readonly CueRule[] = [
     exitThreshold: 0.2,
     airRequired: true,
     maxSubmerged: 0.85,
-    measure: (p) => clamp01(p.cliffEcho) * (1 - clamp01(p.enclosure)),
+    measure: (p) =>
+      clamp01(p.cliffEcho) * (1 - Math.max(clamp01(p.enclosure), clamp01(p.hallResonance))),
     pan: () => 0,
   },
   {
@@ -150,6 +152,16 @@ const CUE_RULES: readonly CueRule[] = [
     airRequired: true,
     maxSubmerged: 0.25,
     measure: (p) => clamp01(p.craftAirspeed),
+    pan: () => 0,
+  },
+  {
+    kind: 'builders-hall',
+    label: "Builders' hall resonance",
+    enterThreshold: 0.35,
+    exitThreshold: 0.2,
+    airRequired: true,
+    maxSubmerged: 0.85,
+    measure: (p) => clamp01(p.hallResonance),
     pan: () => 0,
   },
 ];
@@ -168,6 +180,7 @@ export function createSoundscapeCueTracker(): SoundscapeCueTracker {
       'biome-chorus': false,
       'cliff-echo': false,
       'craft-slipstream': false,
+      'builders-hall': false,
     },
     lastEmittedMs: {
       'rim-shear': Number.NEGATIVE_INFINITY,
@@ -180,6 +193,7 @@ export function createSoundscapeCueTracker(): SoundscapeCueTracker {
       'biome-chorus': Number.NEGATIVE_INFINITY,
       'cliff-echo': Number.NEGATIVE_INFINITY,
       'craft-slipstream': Number.NEGATIVE_INFINITY,
+      'builders-hall': Number.NEGATIVE_INFINITY,
     },
   };
 }
@@ -201,6 +215,7 @@ export function evaluateSoundscapeCues(
   params: Readonly<SoundscapeParams>,
   nowMs: number,
 ): SoundscapeCueEvent[] {
+  if (!tracker || !params) return [];
   const safeNow = Number.isFinite(nowMs) ? nowMs : 0;
   const hasAir =
     Number.isFinite(params.airDensity) &&
@@ -223,8 +238,8 @@ export function evaluateSoundscapeCues(
     }
 
     if (intensity >= rule.enterThreshold) {
-      const elapsed = safeNow - tracker.lastEmittedMs[rule.kind];
-      if (elapsed >= SOUNDSCAPE_CUE_COOLDOWN_MS) {
+      const last = tracker.lastEmittedMs[rule.kind];
+      if (safeNow < last || safeNow - last >= SOUNDSCAPE_CUE_COOLDOWN_MS) {
         tracker.active[rule.kind] = true;
         tracker.lastEmittedMs[rule.kind] = safeNow;
         const pan = rule.pan(params);

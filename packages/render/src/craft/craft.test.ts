@@ -15,7 +15,7 @@ import {
   REDUCED_MOTION_MAX_ROLL_RAD,
   TRAIL_INSTANCE_FLOATS,
 } from './particles.ts';
-import createCraftPass, { CraftPass, flag } from './pass.ts';
+import createCraftPass, { CRAFT_SHADER_WGSL, CraftPass, flag } from './pass.ts';
 
 const ring = {
   radiusM: 1e6,
@@ -159,6 +159,60 @@ describe('computeCraftVisualUniformsInto pure visual math (#331)', () => {
     }
     expect(uniforms[5]).toBeLessThan(1e-4); // airDensity
     expect(uniforms[6]).toBe(0); // machGlow === 0 in vacuum
+    expect(uniforms[24]).toBe(0); // groundWashIntensity === 0 in vacuum
+
+    // Vacuum boost activates slipstream + orbitalWake while keeping machGlow & groundWash at exact 0.
+    let vacBoostRes = { shouldDraw: false, trailCount: 0, frameVertCount: 0 };
+    for (let i = 0; i < 60; i++) {
+      vacBoostRes = computeCraftVisualUniformsInto(
+        state,
+        makeTelemetry({
+          tier: 'ship',
+          mounted: true,
+          speedMps: 1800,
+          airDensity: 0.0,
+          altAglM: 90_000,
+          boostActive: true,
+        }),
+        1 / 60,
+        16 / 9,
+        'high',
+        uniforms,
+        instances,
+      );
+    }
+    expect(uniforms[6]).toBe(0); // machGlow stays exact 0 in vacuum
+    expect(uniforms[24]).toBe(0); // groundWashIntensity stays exact 0 in vacuum
+    expect(uniforms[25]).toBeGreaterThan(0.5); // slipstreamIntensity active during vacuum boost
+    expect(uniforms[26]).toBeGreaterThan(0.8); // orbitalWakeIntensity active in vacuum
+    expect(vacBoostRes.trailCount).toBeGreaterThan(0);
+    // Every ship radial streak stays strictly outside the central 60% horizontal sightline (|xNdc| > 0.65),
+    // including on narrow portrait mobile viewports (aspect < 1).
+    for (const aspect of [16 / 9, 390 / 844]) {
+      const checkRes = computeCraftVisualUniformsInto(
+        state,
+        makeTelemetry({
+          tier: 'ship',
+          mounted: true,
+          speedMps: 1800,
+          airDensity: 0.0,
+          altAglM: 90_000,
+          boostActive: true,
+        }),
+        1 / 60,
+        aspect,
+        'high',
+        uniforms,
+        instances,
+      );
+      expect(checkRes.trailCount).toBeGreaterThan(0);
+      for (let i = 0; i < checkRes.trailCount; i++) {
+        const o = i * TRAIL_INSTANCE_FLOATS;
+        const xNdc = Math.abs(instances[o] ?? 0);
+        const halfLen = instances[o + 2] ?? 0;
+        expect(xNdc - halfLen).toBeGreaterThan(0.65);
+      }
+    }
   });
 
   it('switches flycycle low-altitude skim wake tint between dusty ochre and aerated cyan-white water spray', () => {
@@ -603,8 +657,268 @@ describe('CraftPass lifecycle, OOM safety, and sharedColorPass coalescing (#331)
       expect(ownEnd).toHaveBeenCalledTimes(1);
       expect(pass3.stats.coalesced).toBe(false);
 
+      // 4. TAA dynres coalesced viewport/scissor uses targets.internalWidth/Height and standalone finally clears colorAttachment.view (#1425).
+      expect(CRAFT_SHADER_WGSL).toContain(
+        'let invH = select(frame.viewport.w, frame.internalSize.w, frame.internalSize.y > 0.5);',
+      );
+      const vpMock = sharedPass.setViewport as ReturnType<typeof vi.fn>;
+      const scMock = sharedPass.setScissorRect as ReturnType<typeof vi.fn>;
+      vpMock.mockClear();
+      scMock.mockClear();
+      pass3.encode({
+        ...baseCtx,
+        timeS: 1.048,
+        targets: {
+          internalWidth: 960,
+          internalHeight: 540,
+          outputWidth: 1920,
+          outputHeight: 1080,
+          views: {},
+        },
+      } as unknown as HifiFrameContext);
+      expect(vpMock).toHaveBeenCalledWith(0, 0, 960, 540, 0, 1);
+      expect(scMock).toHaveBeenCalledWith(0, 0, 960, 540);
+
+      let capturedDesc: GPURenderPassDescriptor | undefined;
+      let throwEnds = 0;
+      const throwingEncoder = {
+        beginRenderPass: vi.fn((desc: GPURenderPassDescriptor) => {
+          capturedDesc = desc;
+          return {
+            setPipeline: vi.fn(),
+            setBindGroup: vi.fn(),
+            draw: vi.fn(() => {
+              throw new Error('craft draw boom');
+            }),
+            end: vi.fn(() => {
+              throwEnds++;
+            }),
+          };
+        }),
+      } as unknown as GPUCommandEncoder;
+      expect(() =>
+        pass3.encode({
+          ...baseCtx,
+          encoder: throwingEncoder,
+          timeS: 1.064,
+          sharedColorPass: undefined,
+        } as unknown as HifiFrameContext),
+      ).toThrow('craft draw boom');
+      expect(throwEnds).toBe(1);
+      const att = capturedDesc?.colorAttachments
+        ? Array.from(capturedDesc.colorAttachments)[0]
+        : undefined;
+      expect(att?.view).toBeUndefined();
+
+      // 5. Partial/invalid targets dimensions fall back to ctx.width/height, sync pipeline fallback works, and WGSL guards pow(0)/normalize (#1612).
+      vpMock.mockClear();
+      scMock.mockClear();
+      pass3.encode({
+        ...baseCtx,
+        timeS: 1.08,
+        targets: {
+          internalWidth: Number.NaN,
+          internalHeight: 0,
+          outputWidth: 1920,
+          outputHeight: 1080,
+          views: {},
+        },
+      } as unknown as HifiFrameContext);
+      expect(vpMock).toHaveBeenCalledWith(0, 0, 1920, 1080, 0, 1);
+      expect(scMock).toHaveBeenCalledWith(0, 0, 1920, 1080);
+
+      const syncPipelines = vi.fn(() => ({}) as GPURenderPipeline);
+      const syncDevice = {
+        ...ok.device,
+        createRenderPipelineAsync: undefined,
+        createRenderPipeline: syncPipelines,
+      } as unknown as GPUDevice;
+      const passSync = new CraftPass();
+      await passSync.init(syncDevice, ring);
+      expect(syncPipelines).toHaveBeenCalledTimes(2);
+      passSync.destroy();
+
+      expect(CRAFT_SHADER_WGSL).toContain('fn safeNormalizeCraft');
+      expect(CRAFT_SHADER_WGSL).toContain('inverseSqrt(max(len2, 1e-8))');
+      expect(CRAFT_SHADER_WGSL).toContain('select(0.0, pow(max(omv, 1e-6), 2.6), omv > 1e-6)');
+      expect(CRAFT_SHADER_WGSL).toContain('if (ndoth > 1e-6)');
+      expect(CRAFT_SHADER_WGSL).not.toContain('pow(1.0 - ndotv, 4.0)');
+      expect(CRAFT_SHADER_WGSL).not.toContain('pow(1.0 - min(yNorm / 0.24, 1.0), 2.0)');
+      expect(CRAFT_SHADER_WGSL).not.toContain('pow(max((yNorm - 0.80) / 0.20, 0.0), 2.0)');
+      expect(CRAFT_SHADER_WGSL).not.toContain('let n = normalize(normal)');
+
       pass3.destroy();
       expect(ok.buffers.every((b) => b.destroyed)).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('suppresses procedural silhouette when external 3D model is active while keeping trails, and hardens end()/destroy() teardown (#1809)', async () => {
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', { UNIFORM: 64, STORAGE: 128, COPY_DST: 8 });
+    try {
+      const destroyedLabels: string[] = [];
+      const writeBuffer = vi.fn();
+      const device = {
+        createBindGroupLayout: vi.fn(() => ({}) as GPUBindGroupLayout),
+        createPipelineLayout: vi.fn(() => ({}) as GPUPipelineLayout),
+        createShaderModule: vi.fn(() => ({}) as GPUShaderModule),
+        createRenderPipelineAsync: vi.fn(async (desc: { label?: string }) => ({
+          label: desc.label ?? '',
+        })),
+        createBindGroup: vi.fn(() => ({}) as GPUBindGroup),
+        createBuffer: vi.fn((desc: { label?: string }) => ({
+          destroy() {
+            destroyedLabels.push(desc.label ?? 'buf');
+            throw new Error(`lost device destroy ${desc.label ?? ''}`);
+          },
+        })),
+        queue: { writeBuffer },
+      } as unknown as GPUDevice;
+
+      const pass = new CraftPass();
+      expect(pass.hasExternalModelTier('ship')).toBe(false);
+      expect(pass.hasExternalModelTier('none')).toBe(false);
+      pass.setExternalModelTier('none', true);
+      expect(pass.hasExternalModelTier('none')).toBe(false);
+
+      await pass.init(device, ring);
+
+      const drawPipelines: string[] = [];
+      const sharedPass = {
+        setViewport: vi.fn(),
+        setScissorRect: vi.fn(),
+        setPipeline: vi.fn((p: { label: string }) => {
+          drawPipelines.push(p.label);
+        }),
+        setBindGroup: vi.fn(),
+        draw: vi.fn(),
+      } as unknown as GPURenderPassEncoder;
+
+      const makeCtx = (timeS: number, extra?: Partial<HifiFrameContext>): HifiFrameContext =>
+        ({
+          encoder: {
+            beginRenderPass: vi.fn(),
+          } as unknown as GPUCommandEncoder,
+          frameUniforms: {} as GPUBuffer,
+          colorView: { tag: 'color' } as unknown as GPUTextureView,
+          depthView: { tag: 'depth' } as unknown as GPUTextureView,
+          width: 1280,
+          height: 720,
+          quality: 'high',
+          timeS,
+          ring,
+          origin: { absS: 0, u: 0 },
+          view: { ts0: 0, s: 0, u: 0, h: 10, yaw: 0, pitch: 0, fovRad: 1 },
+          sharedColorPass: { encoder: sharedPass, hasDepth: false },
+          ...extra,
+        }) as unknown as HifiFrameContext;
+
+      // 1. Default (external model off): hovering ship draws its procedural 24-vertex frame.
+      pass.setCraftState(
+        makeTelemetry({
+          tier: 'ship',
+          mounted: true,
+          speedMps: 0,
+          altAglM: 120,
+          boostActive: false,
+          airDensity: 1,
+        }),
+      );
+      pass.encode(makeCtx(1.0));
+      expect(pass.stats.externalModelReplaced).toBe(false);
+      expect(pass.stats.drawnFrameVerts).toBe(24);
+      expect(drawPipelines).toContain('craft.frame');
+
+      // 2. External 3D model active on 'ship' while hovering (0 trails): skips ALL GPU work.
+      pass.setExternalModelTiers(['ship']);
+      expect(pass.hasExternalModelTier('ship')).toBe(true);
+      expect(pass.hasExternalModelTier('flycycle')).toBe(false);
+      writeBuffer.mockClear();
+      drawPipelines.length = 0;
+      pass.encode(makeCtx(1.016));
+      expect(pass.stats.externalModelReplaced).toBe(true);
+      expect(pass.stats.drawnFrameVerts).toBe(0);
+      expect(pass.stats.drawnTrails).toBe(0);
+      expect(pass.stats.active).toBe(false);
+      expect(writeBuffer).not.toHaveBeenCalled();
+      expect(drawPipelines).toEqual([]);
+
+      // 3. External 3D model active on 'ship' while boosting at high speed: keeps trails, suppresses frame.
+      pass.setCraftState(
+        makeTelemetry({
+          tier: 'ship',
+          mounted: true,
+          speedMps: 420,
+          velS: 420,
+          altAglM: 80,
+          boostActive: true,
+          airDensity: 1,
+        }),
+      );
+      drawPipelines.length = 0;
+      pass.encode(makeCtx(1.032));
+      expect(pass.stats.externalModelReplaced).toBe(true);
+      expect(pass.stats.drawnFrameVerts).toBe(0);
+      expect(pass.stats.drawnTrails).toBeGreaterThan(0);
+      expect(pass.stats.active).toBe(true);
+      expect(drawPipelines).toEqual(['craft.trails']);
+
+      // 4. Clearing external model tiers restores procedural frame immediately.
+      pass.setExternalModelTiers(null);
+      expect(pass.hasExternalModelTier('ship')).toBe(false);
+      drawPipelines.length = 0;
+      pass.encode(makeCtx(1.048));
+      expect(pass.stats.externalModelReplaced).toBe(false);
+      expect(pass.stats.drawnFrameVerts).toBe(24);
+      expect(drawPipelines).toContain('craft.frame');
+
+      // 5. Standalone rp.end() throwing still clears #colorAttachment.view.
+      let capturedDesc: GPURenderPassDescriptor | undefined;
+      const endThrowsEncoder = {
+        beginRenderPass: vi.fn((desc: GPURenderPassDescriptor) => {
+          capturedDesc = desc;
+          return {
+            setPipeline: vi.fn(),
+            setBindGroup: vi.fn(),
+            draw: vi.fn(),
+            end: vi.fn(() => {
+              throw new Error('craft rp.end boom');
+            }),
+          };
+        }),
+      } as unknown as GPUCommandEncoder;
+      expect(() =>
+        pass.encode(
+          makeCtx(1.064, {
+            encoder: endThrowsEncoder,
+            sharedColorPass: undefined,
+          }),
+        ),
+      ).toThrow('craft rp.end boom');
+      const att = capturedDesc?.colorAttachments
+        ? Array.from(capturedDesc.colorAttachments)[0]
+        : undefined;
+      expect(att?.view).toBeUndefined();
+
+      // 6. Throwing buffer.destroy() calls are isolated so both buffers are destroyed cleanly.
+      expect(() => pass.destroy()).not.toThrow();
+      expect(destroyedLabels).toEqual(['craft.params', 'craft.trails']);
+
+      // 7. WGSL optimization contract: frame-uniform lighting, half-vector & roll trig live in vsFrame,
+      //    hull normals normalize once inside shadeCraftMetal, and fsTrail rejects v2 >= 1 before smoothsteps.
+      const fsStart = CRAFT_SHADER_WGSL.indexOf('fn fsFrame(');
+      const vsSection = CRAFT_SHADER_WGSL.slice(0, fsStart);
+      const fsSection = CRAFT_SHADER_WGSL.slice(fsStart);
+      expect(vsSection).toContain('viewSpaceSunDir()');
+      expect(vsSection).toContain('cos(roll)');
+      expect(vsSection).toContain('sin(roll)');
+      expect(vsSection).toContain('sunHWrap');
+      expect(fsSection).not.toContain('viewSpaceSunDir()');
+      expect(fsSection).not.toContain('cos(roll)');
+      expect(fsSection).not.toContain('sin(roll)');
+      expect(fsSection).toContain('if (v2 >= 1.0) {\n      discard;\n    }');
     } finally {
       vi.unstubAllGlobals();
     }

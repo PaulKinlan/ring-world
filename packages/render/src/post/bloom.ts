@@ -13,7 +13,8 @@ export const DEFAULT_BLOOM_RADIUS = 1.0;
 export const BLOOM_WGSL = bloomWgsl;
 
 const BLOOM_FORMAT: GPUTextureFormat = 'rgba16float';
-const BLOOM_WG_SIZE = 8;
+const BLOOM_WG_X = 8;
+const BLOOM_WG_Y = 8;
 const BLOOM_PARAMS_FLOATS = 8;
 const BLOOM_PARAMS_BYTES = BLOOM_PARAMS_FLOATS * 4; // 32
 const INDIRECT_STRIDE_BYTES = 12; // 3 * u32 per mip level
@@ -198,6 +199,9 @@ export class BloomPyramid {
   readonly #passDesc: GPUComputePassDescriptor = { label: 'post.bloom' };
   readonly #scratch = new Float32Array(BLOOM_PARAMS_FLOATS);
   #slots: MipSlot[] = [];
+  // 2-slot deferred GPU retirement queue for replaced/released mip targets (#1265).
+  #retireSlotsPrev: MipSlot[] = [];
+  #retireSlotsNow: MipSlot[] = [];
   #sourceWidth = 0;
   #sourceHeight = 0;
   #quarterMode = false;
@@ -306,9 +310,19 @@ export class BloomPyramid {
     }
   }
 
-  get outputView(): GPUTextureView | null {
+  #resolvedOutputView(): GPUTextureView | null {
     const slot0 = this.#slots[0];
-    return slot0 ? (slot0.upView ?? slot0.downView) : null;
+    if (!slot0) return null;
+    if (this.#quarterMode && this.#slots.length >= 2) {
+      return (
+        this.#slots[1]?.upView ?? this.#slots[this.#slots.length - 1]?.downView ?? slot0.downView
+      );
+    }
+    return slot0.upView ?? slot0.downView;
+  }
+
+  get outputView(): GPUTextureView | null {
+    return this.#resolvedOutputView();
   }
 
   get mipSizes(): readonly BloomMipSize[] {
@@ -332,7 +346,7 @@ export class BloomPyramid {
     ) {
       return false;
     }
-    this.#releaseSlots();
+    this.#releaseSlots(true);
 
     const { sizes, quarterMode } = computePyramidSizes(w, h, this.#levels, maxQuarterLevels);
     this.#quarterMode = quarterMode;
@@ -355,7 +369,10 @@ export class BloomPyramid {
         });
         downTexs.push(dt);
         downViews.push(dt.createView());
-        if (i < sizes.length - 1) {
+        // Quarter-mode scenes (>= 512 px) skip the top up[0] pass so down[1]/up[1] feeds
+        // fsTonemap's bilinear sampler at 1/8 res, saving a full 1/4-res pass & VRAM buffer.
+        const needUp = (quarterMode && sizes.length >= 2 ? i > 0 : true) && i < sizes.length - 1;
+        if (needUp) {
           const ut = this.#device.createTexture({
             label: `post.bloom.up${i}`,
             size: { width: sz.width, height: sz.height },
@@ -423,8 +440,8 @@ export class BloomPyramid {
         slots.push({
           width: sz.width,
           height: sz.height,
-          wgX: Math.ceil(sz.width / BLOOM_WG_SIZE),
-          wgY: Math.ceil(sz.height / BLOOM_WG_SIZE),
+          wgX: Math.ceil(sz.width / BLOOM_WG_X),
+          wgY: Math.ceil(sz.height / BLOOM_WG_Y),
           downTexture: downTexs[i] as GPUTexture,
           downView,
           downUniform,
@@ -523,6 +540,7 @@ export class BloomPyramid {
       this.#activeGateBindGroup = null;
       return sourceView;
     }
+    this.#flushRetiredSlots();
     this.ensure(width, height, maxQuarterLevels);
     const safeFirefly = Number.isFinite(fireflyStrength)
       ? Math.max(0, fireflyStrength)
@@ -563,7 +581,7 @@ export class BloomPyramid {
     } else {
       this.#activeGateBindGroup = null;
     }
-    return level0.upView ?? level0.downView;
+    return this.#resolvedOutputView() ?? level0.downView;
   }
 
   /** Dispatches all downsample and upsample levels inside an open `GPUComputePassEncoder`. */
@@ -597,9 +615,14 @@ export class BloomPyramid {
           pass.dispatchWorkgroups(slot.wgX, slot.wgY, 1);
         }
       }
-      pass.setPipeline(this.#upPipeline);
+      let upBound = false;
       for (let i = this.#slots.length - 2; i >= 0; i--) {
         const slot = this.#slots[i] as MipSlot;
+        if (!slot.upBindGroup) continue;
+        if (!upBound) {
+          pass.setPipeline(this.#upPipeline);
+          upBound = true;
+        }
         pass.setBindGroup(0, slot.upBindGroup);
         if (gateBg) {
           pass.dispatchWorkgroupsIndirect(this.#indirectBuf, i * INDIRECT_STRIDE_BYTES);
@@ -621,23 +644,48 @@ export class BloomPyramid {
   ): GPUTextureView {
     const outView = this.prepare(sourceView, width, height, fireflyStrength, radius);
     const pass = encoder.beginComputePass(this.#passDesc);
-    this.encodeIntoPass(pass);
-    pass.end();
+    try {
+      this.encodeIntoPass(pass);
+    } finally {
+      pass.end();
+    }
     return outView;
   }
 
-  /** Releases mip textures and per-level uniform buffers while bloom is idle. */
+  /** Defers mip texture and uniform buffer destruction while bloom is idle (#1265). */
   releaseTargets(): void {
+    this.#flushRetiredSlots();
     if (this.#slots.length === 0) return;
-    this.#releaseSlots();
+    this.#releaseSlots(true);
   }
 
-  #releaseSlots(): void {
-    for (const slot of this.#slots) {
+  #destroySlotList(list: MipSlot[]): void {
+    for (let i = 0; i < list.length; i++) {
+      const slot = list[i] as MipSlot;
       slot.downTexture.destroy();
       slot.upTexture?.destroy();
       slot.downUniform.destroy();
       slot.upUniform?.destroy();
+    }
+    list.length = 0;
+  }
+
+  #flushRetiredSlots(): void {
+    this.#destroySlotList(this.#retireSlotsPrev);
+    if (this.#retireSlotsNow.length > 0) {
+      const tmp = this.#retireSlotsPrev;
+      this.#retireSlotsPrev = this.#retireSlotsNow;
+      this.#retireSlotsNow = tmp;
+    }
+  }
+
+  #releaseSlots(defer: boolean): void {
+    if (defer) {
+      for (let i = 0; i < this.#slots.length; i++) {
+        this.#retireSlotsNow.push(this.#slots[i] as MipSlot);
+      }
+    } else {
+      this.#destroySlotList(this.#slots);
     }
     this.#slots = [];
     this.#sourceWidth = 0;
@@ -653,7 +701,9 @@ export class BloomPyramid {
   destroy(): void {
     if (this.#destroyed) return;
     this.#destroyed = true;
-    this.#releaseSlots();
+    this.#releaseSlots(false);
+    this.#destroySlotList(this.#retireSlotsPrev);
+    this.#destroySlotList(this.#retireSlotsNow);
     this.#gateBaseBuf.destroy();
     this.#indirectBuf.destroy();
     this.#gateBindGroups = new WeakMap();

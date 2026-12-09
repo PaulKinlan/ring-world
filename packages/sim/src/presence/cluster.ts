@@ -13,10 +13,22 @@ import {
   type PresenceHeartbeat,
   REGIONAL_FILTER_MAX_M,
 } from './types.ts';
+import { batchOffsetsAndChordsWasm, projectAndPartitionGroupsWasm } from './wasm/index.ts';
 
 const TWO_PI = Math.PI * 2;
 const FLAG_OVERHEAD_ARCH = 1;
 const FLAG_HAS_RALLY = 2;
+const FLAG_EXACT_POS = 4;
+const WASM_CLUSTER_THRESHOLD = 512;
+const MAX_HEARTBEAT_COUNT = Number.MAX_SAFE_INTEGER;
+
+function computeViewerSNorm(viewerPos: RingPos, tiles: number): number {
+  const modTs0 = floorMod(viewerPos.ts0, tiles);
+  const modS = floorMod(viewerPos.s / TILE_BASE_M, tiles);
+  const combined = modTs0 + modS;
+  const sNorm = Number.isFinite(combined) ? floorMod(combined / tiles, 1) : 0;
+  return Number.isFinite(sNorm) ? sNorm : 0;
+}
 
 function isFinitePos(pos: RingPos): boolean {
   return (
@@ -142,6 +154,7 @@ let htMask = htCap - 1;
 let htKeys: string[] = new Array<string>(htCap).fill('');
 let htVals = new Int32Array(htCap);
 let activeGroupCount = 0;
+let activeHasExactPos = false;
 
 function ensureScratch(needed: number): void {
   if (needed > scratchCap) {
@@ -179,6 +192,7 @@ function ensureScratch(needed: number): void {
 function resetScratch(): void {
   const count = activeGroupCount;
   activeGroupCount = 0;
+  activeHasExactPos = false;
   const keys = htKeys;
   const used = htUsed;
   const sectors = gSector;
@@ -230,12 +244,27 @@ function mergeGroupIntoIdx(dst: number, src: number): void {
   const dstHadRally = (dstFlags & FLAG_HAS_RALLY) !== 0;
   const srcHasRally = (srcFlags & FLAG_HAS_RALLY) !== 0;
 
-  gCount[dst] = (gCount[dst] as number) + (gCount[src] as number);
+  gCount[dst] = Math.min(
+    Number.MAX_SAFE_INTEGER,
+    (gCount[dst] as number) + (gCount[src] as number),
+  );
   if (srcHasRally) gFlags[dst] = dstFlags | FLAG_HAS_RALLY;
-  gWalkCount[dst] = (gWalkCount[dst] as number) + (gWalkCount[src] as number);
-  gGlideCount[dst] = (gGlideCount[dst] as number) + (gGlideCount[src] as number);
-  gCampCount[dst] = (gCampCount[dst] as number) + (gCampCount[src] as number);
-  gRallyCount[dst] = (gRallyCount[dst] as number) + (gRallyCount[src] as number);
+  gWalkCount[dst] = Math.min(
+    Number.MAX_SAFE_INTEGER,
+    (gWalkCount[dst] as number) + (gWalkCount[src] as number),
+  );
+  gGlideCount[dst] = Math.min(
+    Number.MAX_SAFE_INTEGER,
+    (gGlideCount[dst] as number) + (gGlideCount[src] as number),
+  );
+  gCampCount[dst] = Math.min(
+    Number.MAX_SAFE_INTEGER,
+    (gCampCount[dst] as number) + (gCampCount[src] as number),
+  );
+  gRallyCount[dst] = Math.min(
+    Number.MAX_SAFE_INTEGER,
+    (gRallyCount[dst] as number) + (gRallyCount[src] as number),
+  );
 
   let srcWinsAnchor = false;
   if (srcHasRally !== dstHadRally) {
@@ -458,7 +487,7 @@ function aggregateHeartbeats(
       count = 1;
     } else {
       if (!Number.isFinite(rawCount) || rawCount <= 0) continue;
-      count = Math.floor(rawCount);
+      count = Math.min(MAX_HEARTBEAT_COUNT, Math.floor(rawCount));
       if (count <= 0) continue;
     }
 
@@ -466,6 +495,7 @@ function aggregateHeartbeats(
     const uNorm = Math.min(1, Math.max(-1, rawUNorm));
     const isRally = actKind === 3;
     const exactPos = isRally && hb.exactPos && isFinitePos(hb.exactPos) ? hb.exactPos : null;
+    if (exactPos !== null) activeHasExactPos = true;
 
     let slot = hashSector(sector) & mask;
     let existingIdx = -1;
@@ -498,11 +528,30 @@ function aggregateHeartbeats(
     }
 
     if (existingIdx >= 0) {
-      counts[existingIdx] = (counts[existingIdx] as number) + count;
-      if (actKind === 0) walks[existingIdx] = (walks[existingIdx] as number) + count;
-      else if (actKind === 1) glides[existingIdx] = (glides[existingIdx] as number) + count;
-      else if (actKind === 2) camps[existingIdx] = (camps[existingIdx] as number) + count;
-      else rallies[existingIdx] = (rallies[existingIdx] as number) + count;
+      counts[existingIdx] = Math.min(
+        Number.MAX_SAFE_INTEGER,
+        (counts[existingIdx] as number) + count,
+      );
+      if (actKind === 0)
+        walks[existingIdx] = Math.min(
+          Number.MAX_SAFE_INTEGER,
+          (walks[existingIdx] as number) + count,
+        );
+      else if (actKind === 1)
+        glides[existingIdx] = Math.min(
+          Number.MAX_SAFE_INTEGER,
+          (glides[existingIdx] as number) + count,
+        );
+      else if (actKind === 2)
+        camps[existingIdx] = Math.min(
+          Number.MAX_SAFE_INTEGER,
+          (camps[existingIdx] as number) + count,
+        );
+      else
+        rallies[existingIdx] = Math.min(
+          Number.MAX_SAFE_INTEGER,
+          (rallies[existingIdx] as number) + count,
+        );
 
       const curFlags = flags[existingIdx] as number;
       const hadRally = (curFlags & FLAG_HAS_RALLY) !== 0;
@@ -581,41 +630,90 @@ function runClusteringCore(
   let nearCount = 0;
   let archCount = 0;
 
-  for (let idx = 0; idx < groupCount; idx++) {
-    let phiRad: number;
-    let du: number;
-    const exactPos = exacts[idx];
-    if (exactPos !== null && exactPos !== undefined) {
-      const ds = deltaPosS(viewerPos, exactPos, C);
-      phiRad = wrapPhiRad(ds * invC);
-      du = exactPos.u - viewerU;
-    } else {
-      let dSNorm = (sNorms[idx] as number) - viewerSNorm;
-      if (dSNorm <= -0.5) dSNorm += 1;
-      else if (dSNorm > 0.5) dSNorm -= 1;
-      phiRad = dSNorm * TWO_PI;
-      if (phiRad <= -Math.PI) phiRad += TWO_PI;
-      du = (uNorms[idx] as number) * halfW - viewerU;
+  let usedWasmProj = false;
+  if (groupCount >= WASM_CLUSTER_THRESHOLD) {
+    if (activeHasExactPos) {
+      for (let idx = 0; idx < groupCount; idx++) {
+        const exactPos = exacts[idx];
+        if (exactPos !== null && exactPos !== undefined) {
+          const ds = deltaPosS(viewerPos, exactPos, C);
+          const du = exactPos.u - viewerU;
+          if (Number.isFinite(ds) && Number.isFinite(du)) {
+            phis[idx] = wrapPhiRad(ds * invC);
+            chords[idx] = du;
+            flags[idx] = (flags[idx] as number) | FLAG_EXACT_POS;
+          }
+        }
+      }
     }
-
-    const absPhi = phiRad >= 0 ? phiRad : -phiRad;
-    const arcChordM = twoR * Math.sin(absPhi * 0.5);
-    const chordDistanceM = fastHypot(arcChordM, du);
-    if (!Number.isFinite(chordDistanceM)) continue;
-
-    phis[idx] = phiRad;
-    chords[idx] = chordDistanceM;
-    const isOverheadArch = absPhi >= archMinPhiRad;
-    if (isOverheadArch) {
-      flags[idx] = (flags[idx] as number) | FLAG_OVERHEAD_ARCH;
+    const proj = projectAndPartitionGroupsWasm(
+      groupCount,
+      twoR,
+      halfW,
+      viewerSNorm,
+      viewerU,
+      archMinPhiRad,
+      regionalMaxM,
+      onlyArch,
+      onlyRegional,
+      sNorms,
+      uNorms,
+      flags,
+      phis,
+      chords,
+      archArr,
+      combArr,
+      activeHasExactPos,
+    );
+    if (proj.usedWasm) {
+      archCount = proj.archCount;
+      nearCount = proj.nearCount;
+      usedWasmProj = true;
+    } else if (activeHasExactPos) {
+      for (let idx = 0; idx < groupCount; idx++) {
+        flags[idx] = (flags[idx] as number) & ~FLAG_EXACT_POS;
+      }
     }
+  }
 
-    if (onlyArch && !isOverheadArch) continue;
-    if (onlyRegional && chordDistanceM > regionalMaxM) continue;
-    if (isOverheadArch) {
-      archArr[archCount++] = idx;
-    } else {
-      combArr[nearCount++] = idx;
+  if (!usedWasmProj) {
+    for (let idx = 0; idx < groupCount; idx++) {
+      let phiRad: number;
+      let du: number;
+      const exactPos = exacts[idx];
+      if (exactPos !== null && exactPos !== undefined) {
+        const ds = deltaPosS(viewerPos, exactPos, C);
+        if (!Number.isFinite(ds)) continue;
+        phiRad = wrapPhiRad(ds * invC);
+        du = exactPos.u - viewerU;
+      } else {
+        let dSNorm = (sNorms[idx] as number) - viewerSNorm;
+        if (dSNorm <= -0.5) dSNorm += 1;
+        else if (dSNorm > 0.5) dSNorm -= 1;
+        phiRad = dSNorm * TWO_PI;
+        if (phiRad <= -Math.PI) phiRad += TWO_PI;
+        du = (uNorms[idx] as number) * halfW - viewerU;
+      }
+
+      const absPhi = phiRad >= 0 ? phiRad : -phiRad;
+      const arcChordM = twoR * Math.sin(absPhi * 0.5);
+      const chordDistanceM = fastHypot(arcChordM, du);
+      if (!Number.isFinite(chordDistanceM)) continue;
+
+      phis[idx] = phiRad;
+      chords[idx] = chordDistanceM;
+      const isOverheadArch = absPhi >= archMinPhiRad;
+      if (isOverheadArch) {
+        flags[idx] = (flags[idx] as number) | FLAG_OVERHEAD_ARCH;
+      }
+
+      if (onlyArch && !isOverheadArch) continue;
+      if (onlyRegional && chordDistanceM > regionalMaxM) continue;
+      if (isOverheadArch) {
+        archArr[archCount++] = idx;
+      } else {
+        combArr[nearCount++] = idx;
+      }
     }
   }
 
@@ -675,6 +773,52 @@ function runClusteringCore(
 }
 
 /**
+ * Batch-evaluates ring angular offsets (`phiRad in (-pi, pi]`) and 3D chord distances for `n`
+ * normalised `(sNorm, uNorm)` targets around `viewerPos` via synchronous WAT/WASM or TS fallback.
+ */
+export function batchAngularOffsetsAndChords(
+  spec: Pick<RingSpec, 'radiusM' | 'circumferenceM' | 'widthM'>,
+  viewerPos: RingPos,
+  sNorms: Float64Array,
+  uNorms: Float64Array,
+  n: number,
+  outPhiRad: Float64Array,
+  outChordM: Float64Array,
+): boolean {
+  const C = spec.circumferenceM;
+  const W = spec.widthM;
+  if (
+    !Number.isFinite(C) ||
+    C <= 0 ||
+    !Number.isFinite(W) ||
+    W <= 0 ||
+    !isFinitePos(viewerPos) ||
+    !Number.isSafeInteger(n) ||
+    n <= 0 ||
+    n > sNorms.length ||
+    n > uNorms.length ||
+    n > outPhiRad.length ||
+    n > outChordM.length
+  ) {
+    return false;
+  }
+  const R = Number.isFinite(spec.radiusM) && spec.radiusM > 0 ? spec.radiusM : C / TWO_PI;
+  const tiles = C / TILE_BASE_M;
+  const viewerSNorm = computeViewerSNorm(viewerPos, tiles);
+  return batchOffsetsAndChordsWasm(
+    n,
+    2 * R,
+    W * 0.5,
+    viewerSNorm,
+    viewerPos.u,
+    sNorms,
+    uNorms,
+    outPhiRad,
+    outChordM,
+  );
+}
+
+/**
  * Filters, aggregates, and deterministically ranks ring-wide presence heartbeats into at most
  * `maxClusters` (`24` default) readable beacon / overhead-arch constellation nodes.
  */
@@ -727,7 +871,7 @@ export function clusterPresenceBeacons(
   const twoR = 2 * R;
   const halfW = W * 0.5;
   const tiles = C / TILE_BASE_M;
-  const viewerSNorm = floorMod((viewerPos.ts0 + viewerPos.s / TILE_BASE_M) / tiles, 1);
+  const viewerSNorm = computeViewerSNorm(viewerPos, tiles);
 
   ensureScratch(hbLen);
   try {

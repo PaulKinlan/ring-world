@@ -40,7 +40,13 @@ import {
   wadeSpeedFactor,
   waterStep,
 } from './controller.ts';
-import { getWaterState, NO_SIM_WATER_FLAG, SIM_WATER_FLAG, setWorldWater } from './state.ts';
+import {
+  defaultWaterForRing,
+  getWaterState,
+  NO_SIM_WATER_FLAG,
+  SIM_WATER_FLAG,
+  setWorldWater,
+} from './state.ts';
 import { system as waterSystem } from './system.ts';
 
 const C = 16 * CIRC_QUANTUM_M;
@@ -530,5 +536,94 @@ describe('survey reads water', () => {
     expect(Number.isFinite(capsule.localS)).toBe(true);
     expect(Number.isFinite(capsule.localU)).toBe(true);
     expect(Number.isFinite(capsule.localH)).toBe(true);
+  });
+
+  it('guards degenerate RingSpecs, non-finite pos/capsule coords, and resets swim hysteresis across ring switches', () => {
+    // 1. Degenerate full RingSpec returns null instead of throwing in ringContext().
+    const baseSpec = ringSpecFromName('amber-reach', presets.small).spec;
+    expect(defaultWaterForRing({ ...baseSpec, circumferenceM: 0 })).toBeNull();
+    expect(defaultWaterForRing({ ...baseSpec, widthM: -10 })).toBeNull();
+
+    // 2. Non-finite world.view.pos does not call waterAt() and dries out WaterState.
+    let waterCalls = 0;
+    const spyWater: Water = {
+      waterAt() {
+        waterCalls++;
+        return { kind: 'river', surfaceM: 2, depthM: 2, flowS: 0, flowU: 0 };
+      },
+    };
+    const w = createWorld([SIM_WATER_FLAG]);
+    const rA = { ...testRing(C), gravityG: 1 };
+    const rB = { ...testRing(C), gravityG: 1 };
+    setRing(w, rA, { ts0: TS0, s: 0, u: 0, h: EYE_HEIGHT_M }, [0, 0]);
+    setWorldWater(w, spyWater);
+    waterSystem.tick(w, 1 / 60);
+    expect(waterCalls).toBe(1);
+    const ws = getWaterState(w);
+    ws.mode = 'swim';
+
+    // Ring switch resets stale swim hysteresis even when waterSystem runs standalone.
+    setRing(w, rB, { ts0: TS0, s: 0, u: 0, h: EYE_HEIGHT_M }, [0, 0]);
+    waterSystem.tick(w, 1 / 60);
+    expect(ws.mode).toBe('dry');
+    expect(ws.kind).toBe('river');
+
+    // Corrupt view.pos skips waterAt() cleanly and dries state.
+    w.view.pos.s = Number.NaN;
+    const callsBeforeNan = waterCalls;
+    waterSystem.tick(w, 1 / 60);
+    expect(waterCalls).toBe(callsBeforeNan);
+    expect(ws.kind).toBe('none');
+    expect(ws.mode).toBe('dry');
+
+    // 3. Non-finite capsule coords do not poison feetDepthM or velH.
+    ws.kind = 'river';
+    ws.surfaceM = 2;
+    ws.depthM = 2;
+    const corruptCap = createCapsuleState(ORIGIN, C, false);
+    corruptCap.localH = Number.NaN;
+    const flat = createFlatGround(C, 0);
+    const move = { moveS: 1, moveU: 0, run: false, rise: false, dive: false };
+    expect(waterStep(w, corruptCap, flat, C, move, 1 / 60)).toBe(false);
+    expect(ws.feetDepthM).toBe(0);
+    expect(ws.mode).toBe('dry');
+
+    corruptCap.velH = 0;
+    stepSwim(corruptCap, flat, C, 2, 0, 0, move, 1 / 60);
+    expect(corruptCap.velH).toBe(0);
+
+    // 4. Throwing waterAt() dries WaterState cleanly; overflowing origin.h + localH and throwing ground do not crash.
+    setWorldWater(w, {
+      waterAt() {
+        throw new Error('water query failed');
+      },
+    });
+    w.view.pos.s = 5;
+    expect(() => waterSystem.tick(w, 1 / 60)).not.toThrow();
+    expect(ws.mode).toBe('dry');
+    expect(ws.kind).toBe('none');
+
+    ws.kind = 'river';
+    ws.surfaceM = 2;
+    ws.depthM = 2;
+    const overflowCap = createCapsuleState({ ts0: TS0, s: 0, u: 0, h: 1e308 }, C, false);
+    overflowCap.localH = 1e308;
+    expect(waterStep(w, overflowCap, flat, C, move, 1 / 60)).toBe(false);
+    expect(ws.mode).toBe('dry');
+
+    const throwingGround: Ground = {
+      heightAt() {
+        throw new Error('ground height boom');
+      },
+      sweepCapsule() {
+        throw new Error('ground sweep boom');
+      },
+    };
+    const swimCap = createCapsuleState({ ts0: TS0, s: 0, u: 0, h: 0 }, C, false);
+    expect(() =>
+      stepSwim(swimCap, throwingGround, C, 2, 1e308, 0, { ...move, moveS: 1e308 }, 1 / 60),
+    ).not.toThrow();
+    expect(Number.isFinite(swimCap.velS)).toBe(true);
+    expect(Number.isFinite(swimCap.localS)).toBe(true);
   });
 });

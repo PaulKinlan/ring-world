@@ -65,6 +65,9 @@ fn vsFullscreen(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4<f32>
 @fragment
 fn fsBlitAmbient(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
   let dims = vec2<i32>(textureDimensions(packedAoTex));
+  if (dims.x <= 0 || dims.y <= 0) {
+    return vec4<f32>(1.0, 0.0, 0.0, 1.0);
+  }
   let coord = clamp(vec2<i32>(fragPos.xy), vec2<i32>(0), dims - vec2<i32>(1));
   let packed = unpack2x16float(textureLoad(packedAoTex, coord, 0).r);
   return vec4<f32>(clamp(packed.x, 0.0, 1.0), 0.0, 0.0, 1.0);
@@ -88,12 +91,12 @@ struct PackR8Params {
 @group(0) @binding(1) var packedAoTex: texture_2d<u32>;
 @group(0) @binding(2) var<storage, read_write> r8Out: array<u32>;
 
-fn packAoByte(x: u32, y: u32) -> u32 {
-  if (x >= p.halfW) {
-    return 0u;
+fn loadAoScalar(x: u32, y: i32, dims: vec2<i32>) -> f32 {
+  if (x >= p.halfW || dims.x <= 0 || dims.y <= 0) {
+    return 0.0;
   }
-  let ao = unpack2x16float(textureLoad(packedAoTex, vec2<i32>(i32(x), i32(y)), 0).r).x;
-  return u32(round(clamp(ao, 0.0, 1.0) * 255.0));
+  let coord = clamp(vec2<i32>(i32(x), y), vec2<i32>(0), dims - vec2<i32>(1));
+  return unpack2x16float(textureLoad(packedAoTex, coord, 0).r).x;
 }
 
 @compute @workgroup_size(8, 8)
@@ -102,11 +105,15 @@ fn csPackR8(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (x0 >= p.halfW || gid.y >= p.halfH) {
     return;
   }
-  let b0 = packAoByte(x0, gid.y);
-  let b1 = packAoByte(x0 + 1u, gid.y);
-  let b2 = packAoByte(x0 + 2u, gid.y);
-  let b3 = packAoByte(x0 + 3u, gid.y);
-  r8Out[gid.y * p.u32PerRow + gid.x] = b0 | (b1 << 8u) | (b2 << 16u) | (b3 << 24u);
+  let dims = vec2<i32>(textureDimensions(packedAoTex));
+  let y = i32(gid.y);
+  let aoVec = vec4<f32>(
+    loadAoScalar(x0, y, dims),
+    loadAoScalar(x0 + 1u, y, dims),
+    loadAoScalar(x0 + 2u, y, dims),
+    loadAoScalar(x0 + 3u, y, dims),
+  );
+  r8Out[gid.y * p.u32PerRow + gid.x] = pack4x8unorm(aoVec);
 }
 `;
 
@@ -172,6 +179,33 @@ function align256(n: number): number {
   return (n + 255) & ~255;
 }
 
+function safeDestroy(resource: { destroy(): void } | null | undefined): void {
+  try {
+    resource?.destroy();
+  } catch {
+    // Ignore device-lost / double-destroy errors during teardown.
+  }
+}
+
+function safeRelease(resources: AmbientResources | null | undefined): void {
+  try {
+    resources?.release();
+  } catch {
+    // Ignore teardown errors on device loss.
+  }
+}
+
+function firstValidDim(
+  a: number | undefined,
+  b: number | undefined,
+  c: number | undefined,
+): number {
+  if (a !== undefined && Number.isFinite(a) && a >= 1) return Math.floor(a);
+  if (b !== undefined && Number.isFinite(b) && b >= 1) return Math.floor(b);
+  if (c !== undefined && Number.isFinite(c) && c >= 1) return Math.floor(c);
+  return 1;
+}
+
 export class AmbientPass implements RenderPass {
   readonly name = 'ambient';
   readonly order = PASS_ORDER_AMBIENT;
@@ -234,6 +268,12 @@ export class AmbientPass implements RenderPass {
   #fallbackAmbientView: GPUTextureView | null = null;
   #r8StageBuf: GPUBuffer | null = null;
   #r8StageBytesPerRow = 0;
+  // 2-slot deferred GPU retirement queue: keeps replaced textures/buffers alive across
+  // the current GPUCommandEncoder submit if an earlier pass bound AmbientResources (#1240).
+  #retireTexPrev: GPUTexture[] = [];
+  #retireTexNow: GPUTexture[] = [];
+  #retireBufPrev: GPUBuffer[] = [];
+  #retireBufNow: GPUBuffer[] = [];
 
   #gtaoBindGroups: [GPUBindGroup, GPUBindGroup] | null = null;
   #denoiseBindGroups: [GPUBindGroup, GPUBindGroup] | null = null;
@@ -322,23 +362,33 @@ export class AmbientPass implements RenderPass {
       label: 'ambient pack r8',
       code: AMBIENT_PACK_R8_WGSL,
     });
-    const [gtaoPipeline, denoisePipeline, packPipeline] = await Promise.all([
-      device.createComputePipelineAsync({
-        label: 'ambient csGtao',
-        layout: computeLayout,
-        compute: { module: computeModule, entryPoint: 'csGtao' },
-      }),
-      device.createComputePipelineAsync({
-        label: 'ambient csTemporalBilateral',
-        layout: computeLayout,
-        compute: { module: computeModule, entryPoint: 'csTemporalBilateral' },
-      }),
-      device.createComputePipelineAsync({
-        label: 'ambient csPackR8',
-        layout: packLayout,
-        compute: { module: packModule, entryPoint: 'csPackR8' },
-      }),
-    ]);
+    const gtaoDesc: GPUComputePipelineDescriptor = {
+      label: 'ambient csGtao',
+      layout: computeLayout,
+      compute: { module: computeModule, entryPoint: 'csGtao' },
+    };
+    const denoiseDesc: GPUComputePipelineDescriptor = {
+      label: 'ambient csTemporalBilateral',
+      layout: computeLayout,
+      compute: { module: computeModule, entryPoint: 'csTemporalBilateral' },
+    };
+    const packDesc: GPUComputePipelineDescriptor = {
+      label: 'ambient csPackR8',
+      layout: packLayout,
+      compute: { module: packModule, entryPoint: 'csPackR8' },
+    };
+    const [gtaoPipeline, denoisePipeline, packPipeline] =
+      typeof device.createComputePipelineAsync === 'function'
+        ? await Promise.all([
+            device.createComputePipelineAsync(gtaoDesc),
+            device.createComputePipelineAsync(denoiseDesc),
+            device.createComputePipelineAsync(packDesc),
+          ])
+        : [
+            device.createComputePipeline(gtaoDesc),
+            device.createComputePipeline(denoiseDesc),
+            device.createComputePipeline(packDesc),
+          ];
     if (gen !== this.#initGen) return;
 
     const blitBgl = device.createBindGroupLayout({
@@ -355,7 +405,7 @@ export class AmbientPass implements RenderPass {
       label: 'ambient blit',
       code: AMBIENT_BLIT_WGSL,
     });
-    const blitPipeline = await device.createRenderPipelineAsync({
+    const blitDesc: GPURenderPipelineDescriptor = {
       label: 'ambient r8unorm blit',
       layout: device.createPipelineLayout({ label: 'ambient blit', bindGroupLayouts: [blitBgl] }),
       vertex: { module: blitModule, entryPoint: 'vsFullscreen' },
@@ -365,7 +415,11 @@ export class AmbientPass implements RenderPass {
         targets: [{ format: AMBIENT_TARGET_FORMAT }],
       },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
-    });
+    };
+    const blitPipeline =
+      typeof device.createRenderPipelineAsync === 'function'
+        ? await device.createRenderPipelineAsync(blitDesc)
+        : device.createRenderPipeline(blitDesc);
     if (gen !== this.#initGen) return;
 
     const uniformBuffer = device.createBuffer({
@@ -384,9 +438,9 @@ export class AmbientPass implements RenderPass {
       resources = AmbientResources.acquire(device);
       resources.clear();
     } catch (err) {
-      resources?.release();
-      packParamsBuf?.destroy();
-      uniformBuffer.destroy();
+      safeRelease(resources);
+      safeDestroy(packParamsBuf);
+      safeDestroy(uniformBuffer);
       throw err;
     }
 
@@ -415,8 +469,9 @@ export class AmbientPass implements RenderPass {
 
   /** Overrides selected GTAO runtime parameters without reallocating GPU pipelines. */
   setConfig(partial: Partial<GtaoConfig>): void {
+    if (!partial || typeof partial !== 'object') return;
     for (const [k, v] of Object.entries(partial)) {
-      if (v !== undefined) {
+      if (v !== undefined && Object.hasOwn(DEFAULT_GTAO_CONFIG, k)) {
         (this.#config as unknown as Record<string, unknown>)[k] = v;
       }
     }
@@ -460,7 +515,10 @@ export class AmbientPass implements RenderPass {
 
   encode(ctx: FrameContext): void {
     const t0 = performance.now();
-    const tier = QUALITY_LEVEL_OF[ctx.quality];
+    this.#flushRetired();
+    const tier: QualityLevel = Object.hasOwn(QUALITY_LEVEL_OF, ctx.quality)
+      ? QUALITY_LEVEL_OF[ctx.quality]
+      : 'laptop';
     this.stats.tier = tier;
     const scale = RENDER_TARGETS.ambient.scale[tier];
     if (
@@ -475,9 +533,10 @@ export class AmbientPass implements RenderPass {
       if (this.stats.enabled) this.resetHistory();
       this.stats.enabled = false;
       this.#resources?.clear();
-      // Release half-res GTAO targets when downgraded to laptop tier so VRAM returns to 0.
+      // Defer-retire half-res GTAO targets on laptop downgrade so any pre-order pass in this
+      // frame's command encoder referencing AmbientResources stays valid through queue.submit (#1240).
       if (this.#rawTex || this.#historyTex || this.#fallbackAmbientTex || this.#r8StageBuf) {
-        this.#destroyTargets();
+        this.#releaseTargets(true);
         this.#invalidateBindGroups();
       }
       this.stats.lastEncodeCpuMs = performance.now() - t0;
@@ -497,10 +556,8 @@ export class AmbientPass implements RenderPass {
       return;
     }
 
-    const rawW = ext?.internalWidth ?? ctx.targets?.internalWidth ?? ctx.width;
-    const rawH = ext?.internalHeight ?? ctx.targets?.internalHeight ?? ctx.height;
-    const internalW = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 1;
-    const internalH = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 1;
+    const internalW = firstValidDim(ext?.internalWidth, ctx.targets?.internalWidth, ctx.width);
+    const internalH = firstValidDim(ext?.internalHeight, ctx.targets?.internalHeight, ctx.height);
     const halfW = renderTargetExtent(internalW, scale);
     const halfH = renderTargetExtent(internalH, scale);
     const externalAmbient = ext?.ambientView ?? targetViews?.ambient;
@@ -554,18 +611,21 @@ export class AmbientPass implements RenderPass {
     const groupsX = (halfW + 7) >> 3;
     const groupsY = (halfH + 7) >> 3;
     const cpass = ctx.encoder.beginComputePass(this.#computePassDesc);
-    cpass.setPipeline(this.#gtaoPipeline);
-    cpass.setBindGroup(0, gtaoBgs[curr]);
-    cpass.dispatchWorkgroups(groupsX, groupsY);
-    cpass.setPipeline(this.#denoisePipeline);
-    cpass.setBindGroup(0, denoiseBgs[curr]);
-    cpass.dispatchWorkgroups(groupsX, groupsY);
-    if (useComputePack && this.#packPipeline) {
-      cpass.setPipeline(this.#packPipeline);
-      cpass.setBindGroup(0, packBgs[curr]);
-      cpass.dispatchWorkgroups((((halfW + 3) >> 2) + 7) >> 3, groupsY);
+    try {
+      cpass.setPipeline(this.#gtaoPipeline);
+      cpass.setBindGroup(0, gtaoBgs[curr]);
+      cpass.dispatchWorkgroups(groupsX, groupsY);
+      cpass.setPipeline(this.#denoisePipeline);
+      cpass.setBindGroup(0, denoiseBgs[curr]);
+      cpass.dispatchWorkgroups(groupsX, groupsY);
+      if (useComputePack && this.#packPipeline) {
+        cpass.setPipeline(this.#packPipeline);
+        cpass.setBindGroup(0, packBgs[curr]);
+        cpass.dispatchWorkgroups((((halfW + 3) >> 2) + 7) >> 3, groupsY);
+      }
+    } finally {
+      cpass.end();
     }
-    cpass.end();
 
     if (useComputePack && this.#r8StageBuf && ambientTexOut) {
       this.#copySrc.buffer = this.#r8StageBuf;
@@ -573,16 +633,29 @@ export class AmbientPass implements RenderPass {
       this.#copyDst.texture = ambientTexOut;
       this.#copySize.width = halfW;
       this.#copySize.height = halfH;
-      ctx.encoder.copyBufferToTexture(this.#copySrc, this.#copyDst, this.#copySize);
+      try {
+        ctx.encoder.copyBufferToTexture(this.#copySrc, this.#copyDst, this.#copySize);
+      } finally {
+        this.#copySrc.buffer = undefined as unknown as GPUBuffer;
+        this.#copyDst.texture = undefined as unknown as GPUTexture;
+      }
     } else {
       const ambientOut = externalAmbient ?? this.#fallbackAmbientView;
       if (!this.#skipR8Blit && ambientOut) {
         this.#blitAttachment.view = ambientOut;
-        const rpass = ctx.encoder.beginRenderPass(this.#blitPassDesc);
-        rpass.setPipeline(this.#blitPipeline);
-        rpass.setBindGroup(0, blitBgs[curr]);
-        rpass.draw(3);
-        rpass.end();
+        let rpass: GPURenderPassEncoder | null = null;
+        try {
+          rpass = ctx.encoder.beginRenderPass(this.#blitPassDesc);
+          rpass.setPipeline(this.#blitPipeline);
+          rpass.setBindGroup(0, blitBgs[curr]);
+          rpass.draw(3);
+        } finally {
+          try {
+            rpass?.end();
+          } finally {
+            this.#blitAttachment.view = undefined as unknown as GPUTextureView;
+          }
+        }
       }
     }
 
@@ -634,6 +707,13 @@ export class AmbientPass implements RenderPass {
       1,
       Math.min(16, Math.floor(safeCfg(cfg.stepsPerSide, DEFAULT_GTAO_CONFIG.stepsPerSide))),
     );
+    const radiusM = Math.max(0.05, safeCfg(cfg.radiusM, DEFAULT_GTAO_CONFIG.radiusM));
+    const falloffRatio = Math.max(
+      0,
+      Math.min(0.95, safeCfg(cfg.falloffStartRatio, DEFAULT_GTAO_CONFIG.falloffStartRatio)),
+    );
+    const biasRad = Math.max(0, safeCfg(cfg.horizonBiasRad, DEFAULT_GTAO_CONFIG.horizonBiasRad));
+    const startM = radiusM * falloffRatio;
 
     // Matches camera.ts basis (right = (-sin yaw, cos yaw, 0), forward = (cp*cy, cp*sy, sp)).
     f32[0] = -sy;
@@ -651,13 +731,10 @@ export class AmbientPass implements RenderPass {
     f32[10] = sp;
     f32[11] = f;
 
-    f32[12] = Math.max(0.05, safeCfg(cfg.radiusM, DEFAULT_GTAO_CONFIG.radiusM));
-    f32[13] = Math.max(
-      0,
-      Math.min(0.95, safeCfg(cfg.falloffStartRatio, DEFAULT_GTAO_CONFIG.falloffStartRatio)),
-    );
+    f32[12] = radiusM;
+    f32[13] = falloffRatio;
     f32[14] = Math.max(1, safeCfg(cfg.maxScreenRadiusPx, DEFAULT_GTAO_CONFIG.maxScreenRadiusPx));
-    f32[15] = Math.max(0, safeCfg(cfg.horizonBiasRad, DEFAULT_GTAO_CONFIG.horizonBiasRad));
+    f32[15] = biasRad;
 
     f32[16] = fadeStartM;
     f32[17] = fadeEndM;
@@ -678,9 +755,9 @@ export class AmbientPass implements RenderPass {
     u32[27] = this.#historyValid ? 1 : 0;
 
     f32[28] = Math.max(0.1, safeCfg(cfg.power, DEFAULT_GTAO_CONFIG.power));
-    f32[29] = 0;
-    f32[30] = 0;
-    f32[31] = 0;
+    f32[29] = Math.sin(biasRad);
+    f32[30] = startM;
+    f32[31] = 1 / Math.max(1e-4, radiusM - startM);
 
     this.#device?.queue.writeBuffer(this.#uniformBuffer as GPUBuffer, 0, f32);
   }
@@ -707,7 +784,9 @@ export class AmbientPass implements RenderPass {
 
     try {
       if (sizeChanged) {
-        this.#destroyTargets();
+        // Retire prior targets (deferred) and revert AmbientResources to fallback before
+        // reallocating, so partial OOM never leaves a stale or synchronously destroyed view (#1240).
+        this.#releaseTargets(true);
         const usage =
           GPUTextureUsage.STORAGE_BINDING |
           GPUTextureUsage.TEXTURE_BINDING |
@@ -732,9 +811,9 @@ export class AmbientPass implements RenderPass {
           this.#historyTex = [h0, h1];
           this.#historyViews = [h0View, h1View];
         } catch (err) {
-          h1?.destroy();
-          h0?.destroy();
-          rawTex?.destroy();
+          safeDestroy(h1);
+          safeDestroy(h0);
+          safeDestroy(rawTex);
           this.#invalidateBindGroups();
           this.resetHistory();
           throw err;
@@ -764,11 +843,11 @@ export class AmbientPass implements RenderPass {
           this.#fallbackAmbientTex = fallbackTex;
           this.#fallbackAmbientView = fallbackView;
         } catch (err) {
-          fallbackTex?.destroy();
+          safeDestroy(fallbackTex);
           throw err;
         }
       } else if (!needFallbackAmbient && this.#fallbackAmbientTex) {
-        this.#fallbackAmbientTex.destroy();
+        this.#retireTexNow.push(this.#fallbackAmbientTex);
         this.#fallbackAmbientTex = null;
         this.#fallbackAmbientView = null;
       }
@@ -791,7 +870,7 @@ export class AmbientPass implements RenderPass {
         }
         this.#packBindGroups = null;
       } else if (!needR8Stage && this.#r8StageBuf) {
-        this.#r8StageBuf.destroy();
+        this.#retireBufNow.push(this.#r8StageBuf);
         this.#r8StageBuf = null;
         this.#r8StageBytesPerRow = 0;
         this.#packBindGroups = null;
@@ -928,25 +1007,78 @@ export class AmbientPass implements RenderPass {
     this.#boundMotionView = null;
   }
 
-  #destroyTargets(): void {
-    // Revert shared lit-pass bindGroup to fallback BEFORE destroying history textures so
+  #flushRetired(): void {
+    for (let i = 0; i < this.#retireTexPrev.length; i++) {
+      safeDestroy(this.#retireTexPrev[i]);
+    }
+    this.#retireTexPrev.length = 0;
+    if (this.#retireTexNow.length > 0) {
+      const tmp = this.#retireTexPrev;
+      this.#retireTexPrev = this.#retireTexNow;
+      this.#retireTexNow = tmp;
+    }
+    for (let i = 0; i < this.#retireBufPrev.length; i++) {
+      safeDestroy(this.#retireBufPrev[i]);
+    }
+    this.#retireBufPrev.length = 0;
+    if (this.#retireBufNow.length > 0) {
+      const tmp = this.#retireBufPrev;
+      this.#retireBufPrev = this.#retireBufNow;
+      this.#retireBufNow = tmp;
+    }
+  }
+
+  #flushAllRetired(): void {
+    for (let i = 0; i < this.#retireTexPrev.length; i++) safeDestroy(this.#retireTexPrev[i]);
+    for (let i = 0; i < this.#retireTexNow.length; i++) safeDestroy(this.#retireTexNow[i]);
+    this.#retireTexPrev.length = 0;
+    this.#retireTexNow.length = 0;
+    for (let i = 0; i < this.#retireBufPrev.length; i++) safeDestroy(this.#retireBufPrev[i]);
+    for (let i = 0; i < this.#retireBufNow.length; i++) safeDestroy(this.#retireBufNow[i]);
+    this.#retireBufPrev.length = 0;
+    this.#retireBufNow.length = 0;
+  }
+
+  #releaseTargets(defer: boolean): void {
+    // Revert shared lit-pass bindGroup to fallback BEFORE retiring/destroying history textures so
     // downstream lit passes never sample a destroyed view if reallocating targets throws.
-    this.#resources?.clear();
-    this.#rawTex?.destroy();
-    this.#rawTex = null;
-    this.#rawView = null;
+    try {
+      this.#resources?.clear();
+    } catch {
+      // Ignore lost-device errors while reverting fallback bind group.
+    }
+    if (this.#rawTex) {
+      const raw = this.#rawTex;
+      this.#rawTex = null;
+      this.#rawView = null;
+      if (defer) this.#retireTexNow.push(raw);
+      else safeDestroy(raw);
+    }
     if (this.#historyTex) {
-      this.#historyTex[0].destroy();
-      this.#historyTex[1].destroy();
+      const [h0, h1] = this.#historyTex;
       this.#historyTex = null;
       this.#historyViews = null;
+      if (defer) {
+        this.#retireTexNow.push(h0, h1);
+      } else {
+        safeDestroy(h0);
+        safeDestroy(h1);
+      }
     }
-    this.#fallbackAmbientTex?.destroy();
-    this.#fallbackAmbientTex = null;
-    this.#fallbackAmbientView = null;
-    this.#r8StageBuf?.destroy();
-    this.#r8StageBuf = null;
-    this.#r8StageBytesPerRow = 0;
+    if (this.#fallbackAmbientTex) {
+      const fb = this.#fallbackAmbientTex;
+      this.#fallbackAmbientTex = null;
+      this.#fallbackAmbientView = null;
+      if (defer) this.#retireTexNow.push(fb);
+      else safeDestroy(fb);
+    }
+    if (this.#r8StageBuf) {
+      const stage = this.#r8StageBuf;
+      this.#r8StageBuf = null;
+      this.#r8StageBytesPerRow = 0;
+      if (defer) this.#retireBufNow.push(stage);
+      else safeDestroy(stage);
+    }
     this.#packBindGroups = null;
     this.#blitAttachment.view = undefined as unknown as GPUTextureView;
     this.#copySrc.buffer = undefined as unknown as GPUBuffer;
@@ -957,18 +1089,25 @@ export class AmbientPass implements RenderPass {
     this.#halfWidth = 0;
     this.#halfHeight = 0;
     if (this.stats.vramBytes !== 0) {
-      obs.count(memMetric('ambient'), -this.stats.vramBytes);
+      const prevBytes = this.stats.vramBytes;
       this.stats.vramBytes = 0;
+      try {
+        obs.count(memMetric('ambient'), -prevBytes);
+      } catch {
+        // Ignore telemetry sink errors during teardown.
+      }
     }
   }
 
   destroy(): void {
+    const uniformBuffer = this.#uniformBuffer;
+    const packParamsBuf = this.#packParamsBuf;
+    const resources = this.#resources;
     this.#initGen++;
-    this.#destroyTargets();
+    this.#releaseTargets(false);
+    this.#flushAllRetired();
     this.#invalidateBindGroups();
-    this.#uniformBuffer?.destroy();
     this.#uniformBuffer = null;
-    this.#packParamsBuf?.destroy();
     this.#packParamsBuf = null;
     this.#computeBgl = null;
     this.#gtaoPipeline = null;
@@ -977,12 +1116,18 @@ export class AmbientPass implements RenderPass {
     this.#packPipeline = null;
     this.#blitBgl = null;
     this.#blitPipeline = null;
-    this.#resources?.clear();
-    this.#resources?.release();
     this.#resources = null;
     this.#device = null;
     this.stats.enabled = false;
     this.resetHistory();
+    safeDestroy(uniformBuffer);
+    safeDestroy(packParamsBuf);
+    try {
+      resources?.clear();
+    } catch {
+      // Ignore lost-device errors during teardown.
+    }
+    safeRelease(resources);
   }
 }
 

@@ -129,11 +129,34 @@ describe('audio loader lifecycle teardown & sanitization (#820)', () => {
       await expect(pendingStats).rejects.toThrow('failed to start');
 
       const node = mock.created.at(-1);
+      expect(node?.port.postMessage).toHaveBeenCalledWith({ type: 'stop' });
       expect(node?.port.onmessage).toBeNull();
       expect(node?.onprocessorerror).toBeNull();
       expect(node?.port.close).toHaveBeenCalledTimes(1);
       expect(node?.disconnect).toHaveBeenCalledTimes(1);
       expect(output.disconnect).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('guards non-finite ctx.currentTime and closed-context throws in setVolume (#1243)', async () => {
+    const mock = installMockWorkletNode();
+    restoreWorklet = mock.restore;
+
+    for (const kind of ['wind', 'ambience'] as const) {
+      const { ctx, output } = makeMockCtx();
+      (ctx as { currentTime: number }).currentTime = Number.NaN;
+      output.gain.setTargetAtTime.mockImplementationOnce(() => {
+        throw new Error('closed context');
+      });
+      const handle =
+        kind === 'wind'
+          ? startAudio(ctx, null)
+          : startAmbienceAudio(ctx, null, { forceCopyParams: true });
+      await handle.ready;
+      expect(() => handle.setVolume(0.75)).not.toThrow();
+      expect(output.gain.setTargetAtTime).toHaveBeenCalledWith(0.75, 0, 0.05);
+      expect(output.gain.value).toBe(0.75);
+      handle.stop();
     }
   });
 
@@ -222,5 +245,81 @@ describe('audio loader lifecycle teardown & sanitization (#820)', () => {
       expect(out2.disconnect).toHaveBeenCalledTimes(1);
       expect(h2.underruns).toBe(0);
     }
+  });
+
+  it('coalesces pending wind overrides during addModule startup, preserves stats, and rejects detached-port stats', async () => {
+    const mock = installMockWorkletNode();
+    restoreWorklet = mock.restore;
+    const resolvers: Array<() => void> = [];
+    const output = {
+      gain: { value: 1, setTargetAtTime: vi.fn() },
+      connect: vi.fn(),
+      disconnect: vi.fn(),
+    };
+    const ctx = {
+      sampleRate: 48_000,
+      currentTime: 0,
+      destination: {},
+      createGain: () => output,
+      audioWorklet: {
+        addModule: vi.fn(
+          () =>
+            new Promise<void>((resolve) => {
+              resolvers.push(resolve);
+            }),
+        ),
+      },
+    } as unknown as BaseAudioContext;
+
+    const handle = startAudio(ctx, null);
+    for (let i = 0; i < 10; i++) {
+      handle.override(i / 10);
+    }
+    const statsPromise = handle.stats();
+
+    resolvers[0]?.();
+    await handle.ready;
+
+    const node = mock.created.at(-1);
+    if (!node) throw new Error('expected worklet node');
+    const sent = node.port.postMessage.mock.calls.map(
+      (c) => c[0] as { type: string; id?: number; strength?: number | null },
+    );
+    const overrides = sent.filter((m) => m.type === 'override');
+    expect(overrides).toHaveLength(1);
+    expect(overrides[0]?.strength).toBeCloseTo(0.9);
+    const statsMsg = sent.find((m) => m.type === 'stats');
+    expect(statsMsg).toBeDefined();
+
+    node.port.onmessage?.({
+      data: {
+        type: 'stats',
+        id: statsMsg?.id,
+        blocks: 2,
+        reads: 1,
+        failedReads: 0,
+        strength: 0.9,
+        shared: false,
+      },
+    } as MessageEvent);
+    await expect(statsPromise).resolves.toMatchObject({ blocks: 2, strength: 0.9 });
+
+    node.port.postMessage.mockImplementation(() => {
+      throw new Error('port detached');
+    });
+    await expect(handle.stats()).rejects.toThrow('audio port closed');
+    handle.stop();
+  });
+
+  it('guards nullish startAudio opts and nullish port.onmessage data', async () => {
+    const mock = installMockWorkletNode();
+    restoreWorklet = mock.restore;
+    const { ctx } = makeMockCtx();
+    const handle = startAudio(ctx, null, null as unknown as Parameters<typeof startAudio>[2]);
+    await handle.ready;
+    expect(() =>
+      mock.created[0]?.port.onmessage?.({ data: null } as unknown as MessageEvent),
+    ).not.toThrow();
+    handle.stop();
   });
 });

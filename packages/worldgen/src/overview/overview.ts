@@ -4,6 +4,7 @@ import type { OverviewData, RingSpec } from '@arcward/core';
 import { clamp } from '@arcward/detmath';
 import type { RingContext } from '../context/ring-context.ts';
 import { sampleCoarse } from '../terrain/layers.ts';
+import { fillOverviewBandWasm } from './wasm/runtime.ts';
 
 /**
  * Default overview texture dimensions `[width, height]` derived from ring geometry
@@ -17,6 +18,9 @@ export function overviewSize(
   spec: RingSpec,
   maxWidth = 16384,
 ): readonly [width: number, height: number] {
+  if (!spec || typeof spec !== 'object') {
+    throw new RangeError('overviewSize: spec must be an object');
+  }
   if (!Number.isFinite(spec.radiusM) || spec.radiusM <= 0) {
     throw new RangeError(`overviewSize: radiusM (${spec.radiusM}) must be finite and > 0`);
   }
@@ -90,11 +94,40 @@ export function generateOverview(
   height: number,
   rows?: readonly [number, number],
 ): OverviewData {
+  return generateOverviewImpl(ctx, width, height, rows, true);
+}
+
+/**
+ * Pure-TypeScript reference path for `generateOverview`, kept bit-identical to the WASM kernel
+ * for parity verification, speedup benchmarks, and environments without dynamic Wasm.
+ */
+export function generateOverviewTs(
+  ctx: RingContext,
+  width: number,
+  height: number,
+  rows?: readonly [number, number],
+): OverviewData {
+  return generateOverviewImpl(ctx, width, height, rows, false);
+}
+
+function generateOverviewImpl(
+  ctx: RingContext,
+  width: number,
+  height: number,
+  rows: readonly [number, number] | undefined,
+  useWasm: boolean,
+): OverviewData {
+  if (!ctx || typeof ctx !== 'object' || typeof ctx.ringKey !== 'string') {
+    throw new RangeError('generateOverview: ctx must be a valid RingContext');
+  }
   if (!Number.isSafeInteger(width) || width < 1) {
     throw new RangeError(`generateOverview: width (${width}) must be a positive safe integer`);
   }
   if (!Number.isSafeInteger(height) || height < 1) {
     throw new RangeError(`generateOverview: height (${height}) must be a positive safe integer`);
+  }
+  if (rows !== undefined && (!Array.isArray(rows) || rows.length < 2)) {
+    throw new RangeError('generateOverview: rows must be a [start, end) tuple');
   }
   const r0 = rows ? rows[0] : 0;
   const r1 = rows ? rows[1] : height;
@@ -112,19 +145,24 @@ export function generateOverview(
   const albedo = new Uint8Array(total * 4);
   const heights = new Float32Array(total);
 
-  let idx = 0;
-  for (let y = r0; y < r1; y++) {
-    const uNorm = ((y + 0.5) / height) * 2 - 1;
-    for (let x = 0; x < width; x++) {
-      const sNorm = (x + 0.5) / width;
-      const sample = sampleCoarse(ctx, sNorm, uNorm);
-      heights[idx] = Math.fround(sample.heightM);
-      const aOff = idx * 4;
-      albedo[aOff] = Math.round(clamp(sample.albedo[0], 0, 1) * 255);
-      albedo[aOff + 1] = Math.round(clamp(sample.albedo[1], 0, 1) * 255);
-      albedo[aOff + 2] = Math.round(clamp(sample.albedo[2], 0, 1) * 255);
-      albedo[aOff + 3] = sample.water ? 255 : 0;
-      idx++;
+  if (
+    rowCount > 0 &&
+    (!useWasm || !fillOverviewBandWasm(ctx, width, height, r0, r1, heights, albedo))
+  ) {
+    let idx = 0;
+    for (let y = r0; y < r1; y++) {
+      const uNorm = ((y + 0.5) / height) * 2 - 1;
+      for (let x = 0; x < width; x++) {
+        const sNorm = (x + 0.5) / width;
+        const sample = sampleCoarse(ctx, sNorm, uNorm);
+        heights[idx] = Math.fround(sample.heightM);
+        const aOff = idx * 4;
+        albedo[aOff] = Math.round(clamp(sample.albedo[0], 0, 1) * 255);
+        albedo[aOff + 1] = Math.round(clamp(sample.albedo[1], 0, 1) * 255);
+        albedo[aOff + 2] = Math.round(clamp(sample.albedo[2], 0, 1) * 255);
+        albedo[aOff + 3] = sample.water ? 255 : 0;
+        idx++;
+      }
     }
   }
 

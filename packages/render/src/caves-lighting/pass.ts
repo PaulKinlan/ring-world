@@ -1,0 +1,606 @@
+// Auto-discovered M3-D cave interior skylight shafts, bounce, and torch/suit-lamp lighting pass
+// (`?flags=caves-lighting`, docs/tasks/render-caves-lighting.md, docs/design/16-caves-and-underground.md).
+import {
+  absS,
+  FRAME_UNIFORMS_WGSL,
+  type FrameContext,
+  type RenderPass,
+  type RenderPassFactory,
+  type RingSpec,
+} from '@arcward/core';
+import { createLightSample, lightAtInto } from '@arcward/light';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import cavesLightingBodyWgsl from './caves-lighting.wgsl?raw';
+import {
+  CAVES_LIGHTING_FLAG,
+  CAVES_LIGHTING_PASS_ORDER,
+  CAVES_LIGHTING_UNIFORM_FLOATS,
+  type CavePointLightInput,
+  type CaveShaftInput,
+  createCaveLightingPackResult,
+  MAX_CAVE_POINT_LIGHTS,
+  MAX_CAVE_SHAFTS,
+  packCaveLightingUniformsInto,
+  type SuitHeadlampState,
+} from './types.ts';
+
+const SOA_UNIFORM_FLOATS = 34 * 4;
+const SOA_UNIFORM_BYTES = SOA_UNIFORM_FLOATS * Float32Array.BYTES_PER_ELEMENT;
+const SHAFT_ORIGIN_OFFSET = 12;
+const SHAFT_META_OFFSET = 44;
+const POINT_POS_OFFSET = 76;
+const POINT_COLOR_OFFSET = 92;
+const SOA_PT_X_OFFSET = 8;
+const SOA_PT_Y_OFFSET = 12;
+const SOA_PT_Z_OFFSET = 16;
+const SOA_PT_INV_R2_OFFSET = 20;
+const SOA_PT_R_OFFSET = 24;
+const SOA_PT_G_OFFSET = 28;
+const SOA_PT_B_OFFSET = 32;
+const SOA_PT_MINDIST_OFFSET = 36;
+const SOA_BATCH0_OFFSET = 40;
+const SOA_BATCH_STRIDE = 48;
+const LOG2_E = Math.LOG2E;
+const TWO_PI = Math.PI * 2;
+const MAX_CAVE_LIGHT_DIST_M = 360;
+
+/** Feature flag gating this pass (`?flags=caves-lighting`, OFF by default). */
+export const flag = CAVES_LIGHTING_FLAG;
+
+/** Exported composed WGSL source for static shader checks and diagnostics. */
+export const CAVES_LIGHTING_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${cavesLightingBodyWgsl}`;
+
+export { CAVES_LIGHTING_PASS_ORDER };
+
+export class CavesLightingPass implements RenderPass {
+  readonly name = 'caves-lighting';
+  readonly order = CAVES_LIGHTING_PASS_ORDER;
+
+  #device: GPUDevice | null = null;
+  #pipeline: GPURenderPipeline | null = null;
+  #layout: GPUBindGroupLayout | null = null;
+  #paramsBuffer: GPUBuffer | null = null;
+  #bindGroup: GPUBindGroup | null = null;
+  #boundFrameUniforms: GPUBuffer | null = null;
+  #boundDepthView: GPUTextureView | null = null;
+  #ring: RingSpec | null = null;
+  #initGen = 0;
+
+  #surfaceHeightM: number | null = null;
+  #enclosure = 0;
+  #shafts: readonly CaveShaftInput[] = [];
+  #pointLights: readonly CavePointLightInput[] = [];
+  #headlamp: SuitHeadlampState = {
+    enabled: false,
+    radiusM: 28,
+    intensity: 1.4,
+    colorRgb: [1.0, 0.94, 0.85],
+    focus: 0.4,
+  };
+
+  // Pre-allocated scratch (zero per-frame heap allocations).
+  readonly #packScratch = new Float32Array(CAVES_LIGHTING_UNIFORM_FLOATS);
+  readonly #uniforms = new Float32Array(SOA_UNIFORM_FLOATS);
+  readonly #pointScratch = new Float32Array(MAX_CAVE_POINT_LIGHTS * 8);
+  readonly #pointDist = new Float32Array(MAX_CAVE_POINT_LIGHTS);
+  readonly #shaftScratch = new Float32Array(MAX_CAVE_SHAFTS * 12);
+  readonly #shaftDist = new Float32Array(MAX_CAVE_SHAFTS);
+  readonly #orderScratch = new Uint8Array(Math.max(MAX_CAVE_SHAFTS, MAX_CAVE_POINT_LIGHTS));
+  readonly #packResult = createCaveLightingPackResult();
+  readonly #lightSample = createLightSample();
+  readonly #colorAttachment: GPURenderPassColorAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    loadOp: 'load',
+    storeOp: 'store',
+  };
+  readonly #passDesc: GPURenderPassDescriptor;
+
+  /** True when the last encoded frame emitted draw calls; false when fast-path skipped. */
+  lastActive = false;
+
+  /** Number of active shafts + point lights submitted on the last drawn frame. */
+  lastActiveShafts = 0;
+  lastActivePointLights = 0;
+  lastCoalesced = false;
+
+  constructor() {
+    this.#passDesc = {
+      label: 'caves-lighting',
+      colorAttachments: [this.#colorAttachment],
+    };
+  }
+
+  /** Pushes current surface height (m) and cave enclosure `[0, 1]` (`null` falls back to `h = 0`). */
+  setCaveContext(surfaceHeightM: number | null, enclosure = 0): void {
+    this.#surfaceHeightM =
+      surfaceHeightM !== null && Number.isFinite(surfaceHeightM) ? surfaceHeightM : null;
+    this.#enclosure = Number.isFinite(enclosure) ? Math.max(0, Math.min(1, enclosure)) : 0;
+  }
+
+  /** Updates active sinkhole/mouth/starwell skylight shafts (`[]` clears). */
+  setShafts(shafts: readonly CaveShaftInput[]): void {
+    this.#shafts = shafts;
+  }
+
+  /** Updates placed cave torches, flares, or beacons (`[]` clears). */
+  setPointLights(lights: readonly CavePointLightInput[]): void {
+    this.#pointLights = lights;
+  }
+
+  /** Enables or configures the player's camera-attached suit headlamp. */
+  setSuitHeadlamp(state: Partial<SuitHeadlampState> & { readonly enabled: boolean }): void {
+    this.#headlamp = {
+      enabled: state.enabled,
+      radiusM: state.radiusM ?? this.#headlamp.radiusM,
+      intensity: state.intensity ?? this.#headlamp.intensity,
+      colorRgb: state.colorRgb ?? this.#headlamp.colorRgb,
+      focus: state.focus ?? this.#headlamp.focus,
+    };
+  }
+
+  async init(device: GPUDevice, ring: RingSpec): Promise<void> {
+    this.destroy();
+    const gen = ++this.#initGen;
+    this.#ring = ring;
+
+    const module = device.createShaderModule({
+      label: 'caves-lighting',
+      code: CAVES_LIGHTING_SHADER_WGSL,
+    });
+    const layout = device.createBindGroupLayout({
+      label: 'caves-lighting',
+      entries: [
+        {
+          binding: 0,
+          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          buffer: { type: 'uniform' },
+        },
+        { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
+      ],
+    });
+    const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+
+    const pipelineDesc: GPURenderPipelineDescriptor = {
+      label: 'caves-lighting',
+      layout: pipelineLayout,
+      vertex: { module, entryPoint: 'vs' },
+      fragment: {
+        module,
+        entryPoint: 'fs',
+        targets: [
+          {
+            format: SCENE_COLOR_FORMAT,
+            blend: {
+              color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+            },
+          },
+        ],
+      },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+    };
+    const pipeline =
+      typeof device.createRenderPipelineAsync === 'function'
+        ? await device.createRenderPipelineAsync(pipelineDesc)
+        : device.createRenderPipeline(pipelineDesc);
+
+    if (gen !== this.#initGen) return;
+
+    let paramsBuffer: GPUBuffer | null = null;
+    try {
+      paramsBuffer = device.createBuffer({
+        label: 'caves-lighting-uniforms',
+        size: SOA_UNIFORM_BYTES,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+    } catch (err) {
+      try {
+        paramsBuffer?.destroy();
+      } catch {
+        // Ignore lost-device cleanup error.
+      }
+      this.destroy();
+      throw err;
+    }
+
+    this.#device = device;
+    this.#layout = layout;
+    this.#paramsBuffer = paramsBuffer;
+    this.#pipeline = pipeline;
+  }
+
+  setRing(ring: RingSpec): void {
+    this.#ring = ring;
+  }
+
+  encode(ctx: FrameContext): void {
+    this.lastActive = false;
+    this.lastActiveShafts = 0;
+    this.lastActivePointLights = 0;
+    this.lastCoalesced = false;
+
+    const device = this.#device;
+    const pipeline = this.#pipeline;
+    const paramsBuffer = this.#paramsBuffer;
+    const ring = this.#ring;
+    if (
+      !device ||
+      !pipeline ||
+      !paramsBuffer ||
+      !ring ||
+      !Number.isFinite(ring.circumferenceM) ||
+      ring.circumferenceM <= 0 ||
+      !Number.isFinite(ring.widthM) ||
+      ring.widthM <= 0
+    ) {
+      return;
+    }
+
+    const rawAbsS = absS(ctx.view);
+    const camAbsS = Number.isFinite(rawAbsS) ? rawAbsS : 0;
+    const camU = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
+    const camH = Number.isFinite(ctx.view.h) ? ctx.view.h : 0;
+    const safeTimeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
+
+    const depthBelowM =
+      this.#surfaceHeightM !== null ? Math.max(0, this.#surfaceHeightM - camH) : Math.max(0, -camH);
+
+    const light = lightAtInto(ring, camAbsS, camU, safeTimeS, this.#lightSample);
+    const starTint = ring.star.colorRGB;
+    const yaw = Number.isFinite(ctx.view.yaw) ? ctx.view.yaw : 0;
+    const pitch = Number.isFinite(ctx.view.pitch) ? ctx.view.pitch : 0;
+    const cp = Math.cos(pitch);
+
+    const cy = Math.cos(yaw);
+    const sy = Math.sin(yaw);
+    const sp = Math.sin(pitch);
+
+    const packed = packCaveLightingUniformsInto(
+      this.#packScratch,
+      {
+        camAbsS,
+        camU,
+        camH,
+        camFwdX: cp * cy,
+        camFwdY: cp * sy,
+        camFwdZ: sp,
+        circumferenceM: ring.circumferenceM,
+        ringRadiusM: ring.radiusM,
+        timeS: safeTimeS,
+        depthBelowM,
+        enclosure: this.#enclosure,
+        skyLight: light.skyLight,
+        sunVisible: light.sunVisible,
+        sunRgb: starTint,
+        shafts: this.#shafts,
+        pointLights: this.#pointLights,
+        headlamp: this.#headlamp,
+      },
+      this.#packResult,
+    );
+
+    if (!packed.shouldDraw) {
+      return;
+    }
+
+    const { activeShafts, activePoints } = this.#prepareGpuUniforms(
+      ctx,
+      packed.activeShaftCount,
+      packed.activePointCount,
+      cp * cy,
+      cp * sy,
+      sp,
+      -sy,
+      cy,
+      -sp * cy,
+      -sp * sy,
+      cp,
+    );
+
+    if (activeShafts === 0 && activePoints === 0 && (this.#uniforms[2] ?? 0) <= 0.002) {
+      return;
+    }
+
+    device.queue.writeBuffer(paramsBuffer, 0, this.#uniforms);
+
+    if (
+      !this.#bindGroup ||
+      this.#boundFrameUniforms !== ctx.frameUniforms ||
+      this.#boundDepthView !== ctx.depthView
+    ) {
+      const layout = this.#layout;
+      if (!layout) return;
+      this.#bindGroup = device.createBindGroup({
+        label: 'caves-lighting',
+        layout,
+        entries: [
+          { binding: 0, resource: { buffer: ctx.frameUniforms } },
+          { binding: 1, resource: { buffer: paramsBuffer } },
+          { binding: 2, resource: ctx.depthView },
+        ],
+      });
+      this.#boundFrameUniforms = ctx.frameUniforms;
+      this.#boundDepthView = ctx.depthView;
+    }
+
+    const shared = (ctx as HifiFrameContext).sharedColorPass;
+    if (shared && !shared.hasDepth) {
+      const targets = (ctx as HifiFrameContext).targets;
+      const rawW =
+        targets && Number.isFinite(targets.internalWidth) && targets.internalWidth >= 1
+          ? targets.internalWidth
+          : ctx.width;
+      const rawH =
+        targets && Number.isFinite(targets.internalHeight) && targets.internalHeight >= 1
+          ? targets.internalHeight
+          : ctx.height;
+      const w = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
+      const h = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
+      if (w > 0 && h > 0) {
+        if (typeof shared.encoder.setViewport === 'function') {
+          shared.encoder.setViewport(0, 0, w, h, 0, 1);
+        }
+        if (typeof shared.encoder.setScissorRect === 'function') {
+          shared.encoder.setScissorRect(0, 0, w, h);
+        }
+      }
+      shared.encoder.setPipeline(pipeline);
+      shared.encoder.setBindGroup(0, this.#bindGroup);
+      shared.encoder.draw(3);
+      this.lastActive = true;
+      this.lastActiveShafts = activeShafts;
+      this.lastActivePointLights = activePoints;
+      this.lastCoalesced = true;
+      return;
+    }
+
+    let rp: GPURenderPassEncoder | null = null;
+    try {
+      this.#colorAttachment.view = ctx.colorView;
+      rp = ctx.encoder.beginRenderPass(this.#passDesc);
+      rp.setPipeline(pipeline);
+      rp.setBindGroup(0, this.#bindGroup);
+      rp.draw(3);
+    } finally {
+      try {
+        rp?.end();
+      } finally {
+        this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      }
+    }
+    this.lastActive = true;
+    this.lastActiveShafts = activeShafts;
+    this.lastActivePointLights = activePoints;
+  }
+
+  /**
+   * Bakes torch pulse weights, culls frustum-invisible spheres/cylinders conservatively,
+   * and sorts surviving point lights and shafts closest-first for early GPU break exits.
+   */
+  #prepareGpuUniforms(
+    ctx: FrameContext,
+    rawShaftCount: number,
+    rawPointCount: number,
+    fx: number,
+    fy: number,
+    fz: number,
+    rx: number,
+    ry: number,
+    ux: number,
+    uy: number,
+    uz: number,
+  ): { activeShafts: number; activePoints: number } {
+    const src = this.#packScratch;
+    const dst = this.#uniforms;
+    dst.fill(0);
+
+    const rawFov = ctx.view.fovRad;
+    const frustumEnabled =
+      ctx.width >= 1 &&
+      ctx.height >= 1 &&
+      Number.isFinite(ctx.width) &&
+      Number.isFinite(ctx.height) &&
+      Number.isFinite(rawFov) &&
+      rawFov > 0 &&
+      rawFov < Math.PI;
+    let tanHx = 0;
+    let tanHy = 0;
+    let invNormX = 0;
+    let invNormY = 0;
+    if (frustumEnabled) {
+      const safeFov = Math.min(Math.PI - 0.01, Math.max(0.01, rawFov));
+      tanHy = Math.tan(safeFov * 0.5);
+      tanHx = tanHy * (ctx.width / ctx.height);
+      invNormX = 1 / Math.hypot(1, tanHx);
+      invNormY = 1 / Math.hypot(1, tanHy);
+    }
+
+    const timeS = src[3] ?? 0;
+    const pulseHz = src[7] ?? 0;
+    const pulsePhase = timeS * pulseHz * TWO_PI;
+
+    let keptPoints = 0;
+    for (let i = 0; i < rawPointCount; i++) {
+      const pBase = POINT_POS_OFFSET + i * 4;
+      const cBase = POINT_COLOR_OFFSET + i * 4;
+      const px = src[pBase] ?? 0;
+      const py = src[pBase + 1] ?? 0;
+      const pz = src[pBase + 2] ?? 0;
+      const invR2 = src[pBase + 3] ?? 0;
+      const radiusM = invR2 > 1e-12 ? 1 / Math.sqrt(invR2) : 0;
+      if (frustumEnabled) {
+        const padR = radiusM + 0.5;
+        const vz = px * fx + py * fy + pz * fz;
+        if (vz + padR < 0 || vz - padR > MAX_CAVE_LIGHT_DIST_M) continue;
+        const vx = px * rx + py * ry;
+        if (Math.abs(vx) * invNormX - vz * (tanHx * invNormX) > padR) continue;
+        const vy = px * ux + py * uy + pz * uz;
+        if (Math.abs(vy) * invNormY - vz * (tanHy * invNormY) > padR) continue;
+      }
+      const phase = src[cBase + 3] ?? 0;
+      const pulse = phase > 0.001 ? 0.88 + 0.12 * Math.sin(pulsePhase + phase) : 1;
+      const minDist = Math.max(0, Math.hypot(px, py, pz) - radiusM);
+
+      const sBase = keptPoints * 8;
+      this.#pointScratch[sBase] = px;
+      this.#pointScratch[sBase + 1] = py;
+      this.#pointScratch[sBase + 2] = pz;
+      this.#pointScratch[sBase + 3] = invR2;
+      this.#pointScratch[sBase + 4] = (src[cBase] ?? 0) * pulse;
+      this.#pointScratch[sBase + 5] = (src[cBase + 1] ?? 0) * pulse;
+      this.#pointScratch[sBase + 6] = (src[cBase + 2] ?? 0) * pulse;
+      this.#pointScratch[sBase + 7] = minDist;
+      this.#pointDist[keptPoints] = minDist;
+      this.#orderScratch[keptPoints] = keptPoints;
+      keptPoints++;
+    }
+
+    for (let i = 1; i < keptPoints; i++) {
+      const idx = this.#orderScratch[i] ?? i;
+      const key = this.#pointDist[idx] ?? 0;
+      let j = i - 1;
+      while (j >= 0 && (this.#pointDist[this.#orderScratch[j] ?? 0] ?? 0) > key) {
+        this.#orderScratch[j + 1] = this.#orderScratch[j] ?? 0;
+        j--;
+      }
+      this.#orderScratch[j + 1] = idx;
+    }
+
+    for (let k = 0; k < MAX_CAVE_POINT_LIGHTS; k++) {
+      if (k < keptPoints) {
+        const idx = (this.#orderScratch[k] ?? k) * 8;
+        dst[SOA_PT_X_OFFSET + k] = this.#pointScratch[idx] ?? 0;
+        dst[SOA_PT_Y_OFFSET + k] = this.#pointScratch[idx + 1] ?? 0;
+        dst[SOA_PT_Z_OFFSET + k] = this.#pointScratch[idx + 2] ?? 0;
+        dst[SOA_PT_INV_R2_OFFSET + k] = this.#pointScratch[idx + 3] ?? 0;
+        dst[SOA_PT_R_OFFSET + k] = this.#pointScratch[idx + 4] ?? 0;
+        dst[SOA_PT_G_OFFSET + k] = this.#pointScratch[idx + 5] ?? 0;
+        dst[SOA_PT_B_OFFSET + k] = this.#pointScratch[idx + 6] ?? 0;
+        dst[SOA_PT_MINDIST_OFFSET + k] = this.#pointScratch[idx + 7] ?? 0;
+      } else {
+        dst[SOA_PT_X_OFFSET + k] = 1e6;
+        dst[SOA_PT_INV_R2_OFFSET + k] = 1;
+        dst[SOA_PT_MINDIST_OFFSET + k] = 1e6;
+      }
+    }
+
+    let keptShafts = 0;
+    for (let i = 0; i < rawShaftCount; i++) {
+      const oBase = SHAFT_ORIGIN_OFFSET + i * 4;
+      const mBase = SHAFT_META_OFFSET + i * 4;
+      const ds = src[oBase] ?? 0;
+      const du = src[oBase + 1] ?? 0;
+      const topH = src[oBase + 2] ?? 0;
+      const rawR = src[oBase + 3] ?? 0;
+      if (rawR <= 1e-4) continue;
+      const bottomH = src[mBase] ?? 0;
+      const decayM = Math.max(src[mBase + 1] ?? 0, 1e-3);
+      const radiusM = Math.max(rawR, 1e-3);
+      const maxBeamR = radiusM * 1.45;
+      const maxSpotR = radiusM * 1.35 * 1.8;
+
+      if (frustumEnabled) {
+        const midZ = 0.5 * (topH + bottomH);
+        const halfH = 0.5 * Math.max(0, topH - bottomH) + 6;
+        const sphereR = Math.hypot(maxSpotR, halfH) + 0.5;
+        const vz = ds * fx + du * fy + midZ * fz;
+        if (vz + sphereR < 0 || vz - sphereR > MAX_CAVE_LIGHT_DIST_M) continue;
+        const vx = ds * rx + du * ry;
+        if (Math.abs(vx) * invNormX - vz * (tanHx * invNormX) > sphereR) continue;
+        const vy = ds * ux + du * uy + midZ * uz;
+        if (Math.abs(vy) * invNormY - vz * (tanHy * invNormY) > sphereR) continue;
+      }
+
+      const minDist = Math.max(0, Math.hypot(ds, du) - maxSpotR);
+      const sBase = keptShafts * 12;
+      this.#shaftScratch[sBase] = ds;
+      this.#shaftScratch[sBase + 1] = du;
+      this.#shaftScratch[sBase + 2] = topH;
+      this.#shaftScratch[sBase + 3] = bottomH;
+      this.#shaftScratch[sBase + 4] = radiusM;
+      this.#shaftScratch[sBase + 5] = 1 / decayM;
+      this.#shaftScratch[sBase + 6] = -LOG2_E / decayM;
+      this.#shaftScratch[sBase + 7] = src[mBase + 3] ?? 0;
+      this.#shaftScratch[sBase + 8] = (src[mBase + 2] ?? 0) > 0.5 ? 1 : 0;
+      this.#shaftScratch[sBase + 9] = minDist;
+      this.#shaftScratch[sBase + 10] = maxSpotR * maxSpotR;
+      this.#shaftScratch[sBase + 11] = maxBeamR * maxBeamR;
+      this.#shaftDist[keptShafts] = minDist;
+      this.#orderScratch[keptShafts] = keptShafts;
+      keptShafts++;
+    }
+
+    for (let i = 1; i < keptShafts; i++) {
+      const idx = this.#orderScratch[i] ?? i;
+      const key = this.#shaftDist[idx] ?? 0;
+      let j = i - 1;
+      while (j >= 0 && (this.#shaftDist[this.#orderScratch[j] ?? 0] ?? 0) > key) {
+        this.#orderScratch[j + 1] = this.#orderScratch[j] ?? 0;
+        j--;
+      }
+      this.#orderScratch[j + 1] = idx;
+    }
+
+    for (let s = 0; s < MAX_CAVE_SHAFTS; s++) {
+      const batch = s >> 2;
+      const lane = s & 3;
+      const bOff = SOA_BATCH0_OFFSET + batch * SOA_BATCH_STRIDE;
+      if (s < keptShafts) {
+        const idx = (this.#orderScratch[s] ?? s) * 12;
+        dst[bOff + lane] = this.#shaftScratch[idx] ?? 0;
+        dst[bOff + 4 + lane] = this.#shaftScratch[idx + 1] ?? 0;
+        dst[bOff + 8 + lane] = this.#shaftScratch[idx + 2] ?? 0;
+        dst[bOff + 12 + lane] = this.#shaftScratch[idx + 3] ?? 0;
+        dst[bOff + 16 + lane] = this.#shaftScratch[idx + 4] ?? 1;
+        dst[bOff + 20 + lane] = this.#shaftScratch[idx + 5] ?? 1;
+        dst[bOff + 24 + lane] = this.#shaftScratch[idx + 6] ?? 0;
+        dst[bOff + 28 + lane] = this.#shaftScratch[idx + 7] ?? 0;
+        dst[bOff + 32 + lane] = this.#shaftScratch[idx + 8] ?? 0;
+        dst[bOff + 36 + lane] = this.#shaftScratch[idx + 9] ?? 0;
+        dst[bOff + 40 + lane] = this.#shaftScratch[idx + 10] ?? 0;
+        dst[bOff + 44 + lane] = this.#shaftScratch[idx + 11] ?? 0;
+      } else {
+        dst[bOff + 16 + lane] = 1;
+        dst[bOff + 20 + lane] = 1;
+        dst[bOff + 36 + lane] = 1e6;
+      }
+    }
+
+    dst[0] = keptShafts;
+    dst[1] = keptPoints;
+    dst[2] = src[5] ?? 0; // bounceGain
+    dst[3] = src[3] ?? 0;
+    dst[4] = src[8] ?? 0;
+    dst[5] = src[9] ?? 0;
+    dst[6] = src[10] ?? 0;
+    dst[7] = src[11] ?? 0;
+
+    return { activeShafts: keptShafts, activePoints: keptPoints };
+  }
+
+  destroy(): void {
+    this.#initGen++;
+    try {
+      this.#paramsBuffer?.destroy();
+    } catch {
+      // Ignore lost-device destroy errors so remaining handles still clear.
+    }
+    this.#paramsBuffer = null;
+    this.#pipeline = null;
+    this.#layout = null;
+    this.#bindGroup = null;
+    this.#boundFrameUniforms = null;
+    this.#boundDepthView = null;
+    this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    this.#device = null;
+    this.lastActive = false;
+    this.lastActiveShafts = 0;
+    this.lastActivePointLights = 0;
+    this.lastCoalesced = false;
+  }
+}
+
+const createCavesLightingPass: RenderPassFactory = () => new CavesLightingPass();
+export default createCavesLightingPass;

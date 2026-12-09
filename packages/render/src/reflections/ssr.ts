@@ -335,8 +335,10 @@ fn csResolve(
   textureStore(dstTex, px, vec4<f32>(outRgb, outConf));
 }
 
-var<workgroup> wgCur: array<vec4<f32>, 100>;
-
+// Quarter-trace resolve: one thread per 2x2 output block. The 5-tap cross is read straight from
+// curTex (no workgroup staging + barrier: Metal 3 measured -10%..-14% at 1440p, bit-exact), blocks
+// with no traced neighbour store their four zeros early, and fully interior temporal blocks resolve
+// all four texels in one unrolled step (per-texel uv / prevUv / water test identical to the loop).
 @compute @workgroup_size(8, 8, 1)
 fn csResolveQuarter(
   @builtin(workgroup_id) wid: vec3<u32>,
@@ -346,55 +348,24 @@ fn csResolveQuarter(
   let tx = packed & 0xffffu;
   let ty = (packed >> 16u) & 0x7fffu;
   let allWater = (packed & 0x80000000u) != 0u;
-  let curMax = vec2<i32>(
-    i32((rp.width + 1u) >> 1u) - 1,
-    i32((rp.height + 1u) >> 1u) - 1,
-  );
-  let cBase = vec2<i32>(i32(tx * 8u), i32(ty * 8u));
-  let sOff = (lid.y + 1u) * 10u + (lid.x + 1u);
-  wgCur[sOff] = textureLoad(curTex, clamp(cBase + vec2<i32>(lid.xy), vec2<i32>(0), curMax), 0);
-  if (lid.x == 0u) {
-    wgCur[(lid.y + 1u) * 10u] = textureLoad(
-      curTex,
-      clamp(cBase + vec2<i32>(-1, i32(lid.y)), vec2<i32>(0), curMax),
-      0,
-    );
-  }
-  if (lid.x == 7u) {
-    wgCur[(lid.y + 1u) * 10u + 9u] = textureLoad(
-      curTex,
-      clamp(cBase + vec2<i32>(8, i32(lid.y)), vec2<i32>(0), curMax),
-      0,
-    );
-  }
-  if (lid.y == 0u) {
-    wgCur[lid.x + 1u] = textureLoad(
-      curTex,
-      clamp(cBase + vec2<i32>(i32(lid.x), -1), vec2<i32>(0), curMax),
-      0,
-    );
-  }
-  if (lid.y == 7u) {
-    wgCur[90u + lid.x + 1u] = textureLoad(
-      curTex,
-      clamp(cBase + vec2<i32>(i32(lid.x), 8), vec2<i32>(0), curMax),
-      0,
-    );
-  }
-  workgroupBarrier();
-
   let bx = tx * 16u + lid.x * 2u;
   let by = ty * 16u + lid.y * 2u;
   if (bx >= rp.width || by >= rp.height) {
     return;
   }
 
-  var cur = wgCur[sOff];
+  let curMax = vec2<i32>(
+    i32((rp.width + 1u) >> 1u) - 1,
+    i32((rp.height + 1u) >> 1u) - 1,
+  );
+  let cq = vec2<i32>(i32(tx * 8u + lid.x), i32(ty * 8u + lid.y));
+  let cqClamped = min(cq, curMax);
+  var cur = textureLoad(curTex, cqClamped, 0);
   var curHas = cur.r + cur.g + cur.b + cur.a > 0.0;
-  let rawL = wgCur[sOff - 1u];
-  let rawR = wgCur[sOff + 1u];
-  let rawU = wgCur[sOff - 10u];
-  let rawD = wgCur[sOff + 10u];
+  let rawL = textureLoad(curTex, vec2<i32>(max(cqClamped.x - 1, 0), cqClamped.y), 0);
+  let rawR = textureLoad(curTex, vec2<i32>(min(cqClamped.x + 1, curMax.x), cqClamped.y), 0);
+  let rawU = textureLoad(curTex, vec2<i32>(cqClamped.x, max(cqClamped.y - 1, 0)), 0);
+  let rawD = textureLoad(curTex, vec2<i32>(cqClamped.x, min(cqClamped.y + 1, curMax.y)), 0);
   if (!curHas) {
     var sum = vec4<f32>(0.0);
     var cnt = 0.0;
@@ -407,6 +378,17 @@ fn csResolveQuarter(
       curHas = true;
     }
   }
+  let interior = (bx + 1u < rp.width) && (by + 1u < rp.height);
+  if (!curHas && interior) {
+    let ibx = i32(bx);
+    let iby = i32(by);
+    textureStore(dstTex, vec2<i32>(ibx, iby), vec4<f32>(0.0));
+    textureStore(dstTex, vec2<i32>(ibx + 1, iby), vec4<f32>(0.0));
+    textureStore(dstTex, vec2<i32>(ibx, iby + 1), vec4<f32>(0.0));
+    textureStore(dstTex, vec2<i32>(ibx + 1, iby + 1), vec4<f32>(0.0));
+    return;
+  }
+
   let doTemp = curHas && rp.alpha > 0.001;
   var boxMin = cur.rgb;
   var boxMax = cur.rgb;
@@ -426,6 +408,58 @@ fn csResolveQuarter(
   let blend = clamp(rp.alpha, 0.0, 0.95);
   let sceneSz = vec2<f32>(f32(rp.sceneW), f32(rp.sceneH));
   let maxScenePx = vec2<i32>(i32(rp.sceneW) - 1, i32(rp.sceneH) - 1);
+  let sameSize = rp.width == rp.sceneW && rp.height == rp.sceneH;
+
+  if (interior && doTemp) {
+    let ibx = i32(bx);
+    let iby = i32(by);
+    let p00 = vec2<i32>(ibx, iby);
+    let p10 = vec2<i32>(ibx + 1, iby);
+    let p01 = vec2<i32>(ibx, iby + 1);
+    let p11 = vec2<i32>(ibx + 1, iby + 1);
+    let uv00 = (vec2<f32>(f32(bx), f32(by)) + vec2<f32>(0.5)) * invRefl;
+    let uv10 = (vec2<f32>(f32(bx + 1u), f32(by)) + vec2<f32>(0.5)) * invRefl;
+    let uv01 = (vec2<f32>(f32(bx), f32(by + 1u)) + vec2<f32>(0.5)) * invRefl;
+    let uv11 = (vec2<f32>(f32(bx + 1u), f32(by + 1u)) + vec2<f32>(0.5)) * invRefl;
+    let puv00 = uv00 - motion;
+    let puv10 = uv10 - motion;
+    let puv01 = uv01 - motion;
+    let puv11 = uv11 - motion;
+
+    var w00 = true;
+    var w10 = true;
+    var w01 = true;
+    var w11 = true;
+    if (!allWater) {
+      if (sameSize) {
+        w00 = textureLoad(waterSurface, p00, 0).a > 0.001;
+        w10 = textureLoad(waterSurface, p10, 0).a > 0.001;
+        w01 = textureLoad(waterSurface, p01, 0).a > 0.001;
+        w11 = textureLoad(waterSurface, p11, 0).a > 0.001;
+      } else {
+        w00 = textureLoad(waterSurface, clamp(vec2<i32>(uv00 * sceneSz), vec2<i32>(0), maxScenePx), 0).a > 0.001;
+        w10 = textureLoad(waterSurface, clamp(vec2<i32>(uv10 * sceneSz), vec2<i32>(0), maxScenePx), 0).a > 0.001;
+        w01 = textureLoad(waterSurface, clamp(vec2<i32>(uv01 * sceneSz), vec2<i32>(0), maxScenePx), 0).a > 0.001;
+        w11 = textureLoad(waterSurface, clamp(vec2<i32>(uv11 * sceneSz), vec2<i32>(0), maxScenePx), 0).a > 0.001;
+      }
+    }
+
+    if (all(min(min(puv00, puv10), min(puv01, puv11)) >= vec2<f32>(0.0)) && all(max(max(puv00, puv10), max(puv01, puv11)) <= vec2<f32>(1.0))) {
+      let prev00 = textureSampleLevel(prevTex, linSampler, puv00, 0.0);
+      let prev10 = textureSampleLevel(prevTex, linSampler, puv10, 0.0);
+      let prev01 = textureSampleLevel(prevTex, linSampler, puv01, 0.0);
+      let prev11 = textureSampleLevel(prevTex, linSampler, puv11, 0.0);
+      let o00 = vec4<f32>(mix(cur.rgb, clamp(prev00.rgb, boxMin, boxMax), blend), mix(cur.a, prev00.a, blend));
+      let o10 = vec4<f32>(mix(cur.rgb, clamp(prev10.rgb, boxMin, boxMax), blend), mix(cur.a, prev10.a, blend));
+      let o01 = vec4<f32>(mix(cur.rgb, clamp(prev01.rgb, boxMin, boxMax), blend), mix(cur.a, prev01.a, blend));
+      let o11 = vec4<f32>(mix(cur.rgb, clamp(prev11.rgb, boxMin, boxMax), blend), mix(cur.a, prev11.a, blend));
+      textureStore(dstTex, p00, select(vec4<f32>(0.0), o00, w00));
+      textureStore(dstTex, p10, select(vec4<f32>(0.0), o10, w10));
+      textureStore(dstTex, p01, select(vec4<f32>(0.0), o01, w01));
+      textureStore(dstTex, p11, select(vec4<f32>(0.0), o11, w11));
+      return;
+    }
+  }
 
   for (var dy = 0u; dy < 2u; dy++) {
     let py = by + dy;
@@ -513,9 +547,6 @@ fn vsWetTile(@builtin(vertex_index) vi: u32, @location(0) packed: u32) -> VOut {
 @fragment
 fn fsAdd(in: VOut) -> @location(0) vec4<f32> {
   let c = textureSampleLevel(wetTex, wetSampler, in.uv, 0.0).rgb;
-  if (c.x + c.y + c.z <= 1e-5) {
-    discard;
-  }
   return vec4<f32>(c, 0.0);
 }
 `;
@@ -911,6 +942,7 @@ export class SsrEngine {
   #runQuarterTrace = false;
   #runCheckerTrace = false;
   #runWetOpaque = false;
+  #wetClassifyRan = false;
   #destroyed = false;
 
   constructor(device: GPUDevice) {
@@ -1456,6 +1488,12 @@ export class SsrEngine {
     this.#device.queue.writeBuffer(this.#indirectInitBuf, 0, r);
   }
 
+  /** Destroys resize-retired targets from prior submitted encoders without running SSR. */
+  drainRetired(): void {
+    if (this.#destroyed) return;
+    this.#drainRetired();
+  }
+
   prepare(opts: SsrPrepareOptions): void {
     if (this.#destroyed) return;
     // Destroy targets retired on prior resize/frame now that prior command buffers were submitted (#771).
@@ -1498,6 +1536,10 @@ export class SsrEngine {
       this.#wetGen++;
     }
 
+    const safeFrameIdx = Number.isFinite(opts.frameIndex) ? Math.floor(opts.frameIndex) : 0;
+    const wetClassify = this.#runWetOpaque && (this.#wetDryStreak < 2 || (safeFrameIdx & 7) === 0);
+    this.#wetClassifyRan = wetClassify;
+
     const p = this.#ssrParamsData;
     p[0] = reflW;
     p[1] = reflH;
@@ -1518,7 +1560,7 @@ export class SsrEngine {
     p[16] = opts.waterDepthView ? 1 : 0;
     p[17] = opts.probeOnly ? 1 : 0;
     p[18] = alpha;
-    p[19] = Number.isFinite(opts.frameIndex) ? Math.floor(opts.frameIndex) & 63 : 0;
+    p[19] = safeFrameIdx & 63;
     p[20] = this.#hizW;
     p[21] = this.#hizH;
     p[22] = PROBE_MIPS - 1;
@@ -1526,7 +1568,7 @@ export class SsrEngine {
     p[24] = this.#tilesX;
     p[25] = this.#tilesY;
     p[26] = quarterTrace ? 1 : 0;
-    p[27] = this.#runWetOpaque ? 1 : 0;
+    p[27] = wetClassify ? 1 : 0;
     p[28] = this.#wetW;
     p[29] = this.#wetH;
     p[30] = 1 / this.#wetW;
@@ -1673,7 +1715,7 @@ export class SsrEngine {
     if (typeof encoder.copyBufferToBuffer === 'function') {
       encoder.copyBufferToBuffer(this.#indirectInitBuf, 0, this.#indirectBuf, 0, INDIRECT_BYTES);
     }
-    if (!this.#runWetOpaque) return;
+    if (!this.#wetClassifyRan) return;
     if (typeof encoder.clearBuffer === 'function') {
       encoder.clearBuffer(this.#wetFlagBuf, 0, 4);
     } else {
@@ -1683,7 +1725,7 @@ export class SsrEngine {
 
   /** Starts a non-blocking GPU->CPU readback of `wetFlag` after `encodeIntoPass`. */
   readbackWetFlag(encoder: GPUCommandEncoder): void {
-    if (this.#destroyed || !this.#runWetOpaque || this.#wetReadPending) return;
+    if (this.#destroyed || !this.#wetClassifyRan || this.#wetReadPending) return;
     const staging = this.#wetFlagStaging;
     if (staging.mapState !== undefined && staging.mapState !== 'unmapped') return;
     if (
@@ -1773,7 +1815,7 @@ export class SsrEngine {
       pass.dispatchWorkgroupsIndirect(ind, 32);
     }
 
-    if (this.#runWetOpaque) {
+    if (this.#wetClassifyRan) {
       pass.setPipeline(this.#clearWetPipe);
       pass.setBindGroup(0, this.#opaqueBg);
       pass.setBindGroup(1, this.#tileReadBg);
@@ -1786,20 +1828,10 @@ export class SsrEngine {
     }
   }
 
-  /** Additively blends hero-tier wet opaque reflections onto `colorView` (no STORAGE_BINDING needed). */
-  encodeWetComposite(
-    encoder: GPUCommandEncoder,
-    colorView: GPUTextureView,
-    format: GPUTextureFormat = REFLECTION_FORMAT,
-  ): void {
-    if (this.#destroyed || !this.#runWetOpaque || !this.#wetCompositeBg) return;
-    if (this.#wetDryStreak >= 2) return;
-    this.#compAttachment.view = colorView;
-    const pass = encoder.beginRenderPass(this.#compPassDesc);
-    const canIndirect =
-      typeof pass.drawIndirect === 'function' &&
-      typeof pass.setVertexBuffer === 'function' &&
-      this.#wetTilesBuf !== null;
+  #wetCompositePipeline(format: GPUTextureFormat, indirect: boolean): GPURenderPipeline {
+    const cache = indirect ? this.#compositePipes : this.#compositeFullPipes;
+    let pipe = cache.get(format);
+    if (pipe) return pipe;
     const targets: [GPUColorTargetState] = [
       {
         format,
@@ -1809,10 +1841,8 @@ export class SsrEngine {
         },
       },
     ];
-    if (canIndirect) {
-      let pipe = this.#compositePipes.get(format);
-      if (!pipe) {
-        pipe = this.#device.createRenderPipeline({
+    pipe = indirect
+      ? this.#device.createRenderPipeline({
           label: `reflections.wetComposite.${format}`,
           layout: this.#compositePipeLayout,
           vertex: {
@@ -1828,30 +1858,53 @@ export class SsrEngine {
           },
           fragment: { module: this.#compositeMod, entryPoint: 'fsAdd', targets },
           primitive: { topology: 'triangle-list' },
-        });
-        this.#compositePipes.set(format, pipe);
-      }
-      pass.setPipeline(pipe);
-      pass.setBindGroup(0, this.#wetCompositeBg);
-      pass.setVertexBuffer(0, this.#wetTilesBuf as GPUBuffer);
-      pass.drawIndirect(this.#indirectBuf, WET_DRAW_INDIRECT_OFFSET);
-    } else {
-      let pipe = this.#compositeFullPipes.get(format);
-      if (!pipe) {
-        pipe = this.#device.createRenderPipeline({
+        })
+      : this.#device.createRenderPipeline({
           label: `reflections.wetComposite.full.${format}`,
           layout: this.#compositePipeLayout,
           vertex: { module: this.#compositeMod, entryPoint: 'vsFull' },
           fragment: { module: this.#compositeMod, entryPoint: 'fsAdd', targets },
           primitive: { topology: 'triangle-list' },
         });
-        this.#compositeFullPipes.set(format, pipe);
+    cache.set(format, pipe);
+    return pipe;
+  }
+
+  /** Additively blends hero-tier wet opaque reflections onto `colorView` (no STORAGE_BINDING needed). */
+  encodeWetComposite(
+    encoder: GPUCommandEncoder,
+    colorView: GPUTextureView,
+    format: GPUTextureFormat = REFLECTION_FORMAT,
+  ): void {
+    if (this.#destroyed || !this.#runWetOpaque || !this.#wetCompositeBg) return;
+    if (this.#wetDryStreak >= 2) return;
+    // Resolve the expected pipeline before opening the render pass so pipeline compilation
+    // errors never leave an active GPURenderPassEncoder open or #compAttachment.view pinned.
+    const wantIndirect = this.#wetTilesBuf !== null;
+    const preferredPipe = this.#wetCompositePipeline(format, wantIndirect);
+    let pass: GPURenderPassEncoder | null = null;
+    try {
+      this.#compAttachment.view = colorView;
+      pass = encoder.beginRenderPass(this.#compPassDesc);
+      const canIndirect =
+        wantIndirect &&
+        typeof pass.drawIndirect === 'function' &&
+        typeof pass.setVertexBuffer === 'function';
+      if (canIndirect) {
+        pass.setPipeline(preferredPipe);
+        pass.setBindGroup(0, this.#wetCompositeBg);
+        pass.setVertexBuffer(0, this.#wetTilesBuf as GPUBuffer);
+        pass.drawIndirect(this.#indirectBuf, WET_DRAW_INDIRECT_OFFSET);
+      } else {
+        const fullPipe = wantIndirect ? this.#wetCompositePipeline(format, false) : preferredPipe;
+        pass.setPipeline(fullPipe);
+        pass.setBindGroup(0, this.#wetCompositeBg);
+        pass.draw(3);
       }
-      pass.setPipeline(pipe);
-      pass.setBindGroup(0, this.#wetCompositeBg);
-      pass.draw(3);
+    } finally {
+      if (pass) pass.end();
+      this.#compAttachment.view = undefined as unknown as GPUTextureView;
     }
-    pass.end();
   }
 
   #releaseTargets(retireOnly: boolean): void {
@@ -1929,5 +1982,6 @@ export class SsrEngine {
     this.#indirectInitBuf.destroy();
     this.#compositePipes.clear();
     this.#compositeFullPipes.clear();
+    this.#compAttachment.view = undefined as unknown as GPUTextureView;
   }
 }

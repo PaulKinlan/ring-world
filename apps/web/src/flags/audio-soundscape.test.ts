@@ -1,15 +1,19 @@
 import {
+  computeCraftAirspeedFactor,
   computeHighAltitudeFactor,
   computeRimWallPan,
   computeRimWallProximity,
 } from '@arcward/audio';
-import type { RingSpec } from '@arcward/core';
+import type { CraftTelemetry, RingSpec } from '@arcward/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate, LiveViewPose } from '../app.ts';
+import { AUDIO_A11Y_CHANGE_EVENT, AUDIO_A11Y_STORAGE_KEY } from '../audio/a11y-bridge.ts';
+import { clearCraftTelemetry, publishCraftTelemetry } from '../craft/bridge.ts';
 import { buildRing } from '../world.ts';
 import flag, { computeSoundscapeSnapshotParams } from './audio-soundscape.ts';
 
 const mathFns = {
+  computeCraftAirspeedFactor,
   computeHighAltitudeFactor,
   computeRimWallPan,
   computeRimWallProximity,
@@ -23,10 +27,15 @@ function fakeSpec(over: Partial<RingSpec> = {}): RingSpec {
   };
 }
 
-function fakeEnv() {
+function fakeEnv(storedA11y?: Record<string, unknown>) {
   const winListeners = new Map<string, Set<() => void>>();
+  const docListeners = new Map<string, Set<(ev: Event) => void>>();
   const docEvents: CustomEvent[] = [];
   const win = {
+    localStorage: {
+      getItem: (key: string) =>
+        key === AUDIO_A11Y_STORAGE_KEY && storedA11y ? JSON.stringify(storedA11y) : null,
+    },
     addEventListener(type: string, fn: () => void) {
       let set = winListeners.get(type);
       if (!set) {
@@ -43,21 +52,38 @@ function fakeEnv() {
     },
   };
   const doc = {
+    addEventListener(type: string, fn: (ev: Event) => void) {
+      let set = docListeners.get(type);
+      if (!set) {
+        set = new Set();
+        docListeners.set(type, set);
+      }
+      set.add(fn);
+    },
+    removeEventListener(type: string, fn: (ev: Event) => void) {
+      docListeners.get(type)?.delete(fn);
+    },
     dispatchEvent(ev: CustomEvent) {
       docEvents.push(ev);
+      for (const fn of [...(docListeners.get(ev.type) ?? [])]) fn(ev);
       return true;
     },
   };
+  const gains: { gain: { value: number; setTargetAtTime: ReturnType<typeof vi.fn> } }[] = [];
   const contexts: { resume: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn> }[] = [];
   class FakeAudioContext {
     sampleRate = 48_000;
     currentTime = 0;
     destination = {};
-    createGain = () => ({
-      gain: { value: 0.6, setTargetAtTime: vi.fn() },
-      connect: vi.fn(),
-      disconnect: vi.fn(),
-    });
+    createGain = () => {
+      const g = {
+        gain: { value: 0.6, setTargetAtTime: vi.fn() },
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      };
+      gains.push(g);
+      return g;
+    };
     audioWorklet = { addModule: vi.fn().mockResolvedValue(undefined) };
     resume = vi.fn().mockResolvedValue(undefined);
     close = vi.fn().mockResolvedValue(undefined);
@@ -65,17 +91,25 @@ function fakeEnv() {
       contexts.push(this);
     }
   }
+  const nodes: FakeAudioWorkletNode[] = [];
   class FakeAudioWorkletNode {
     port = { onmessage: null, postMessage: vi.fn(), close: vi.fn() };
     onprocessorerror = null;
     connect = vi.fn();
     disconnect = vi.fn();
+    name: string;
+    options: unknown;
+    constructor(_ctx: unknown, name: string, options?: unknown) {
+      this.name = name;
+      this.options = options;
+      nodes.push(this);
+    }
   }
   vi.stubGlobal('window', win);
   vi.stubGlobal('document', doc);
   vi.stubGlobal('AudioContext', FakeAudioContext);
   vi.stubGlobal('AudioWorkletNode', FakeAudioWorkletNode);
-  return { win, docEvents, contexts };
+  return { win, doc, docEvents, docListeners, contexts, nodes, gains };
 }
 
 function fakeApp(spec: RingSpec, getView: () => LiveViewPose | null): App {
@@ -230,5 +264,483 @@ describe('audio-soundscape flag math and lifecycle', () => {
 
     dispose?.();
     expect(ringListeners.size).toBe(0);
+  });
+
+  it('forwards world-probe spatial acoustics, craft slipstream, and true surface airDensity + setMotion (#1131, #1132)', async () => {
+    await Promise.all([import('@arcward/audio'), import('@arcward/light'), import('@arcward/ui')]);
+    const spec = fakeSpec({ widthM: 40_000 });
+    const lightDay = {
+      sunDirLocal: [0, 0, 1] as [number, number, number],
+      sunVisible: 1,
+      skyLight: 1,
+    };
+
+    const withProbe = computeSoundscapeSnapshotParams(
+      {
+        spec,
+        pos: { ts0: 0, s: 10, u: 0, h: 120 },
+        yawRad: 0,
+        speedMps: 240,
+        airThicknessM: 30_000,
+        light: lightDay,
+        probe: {
+          groundH: 100,
+          submerged: 0,
+          waterProximity: 0.72,
+          waterFlow: 0.85,
+          waterPan: -0.65,
+          waterfallProximity: 0.9,
+          waterfallPan: 0.75,
+          shelter: 0.3,
+          cliffEcho: 0.6,
+          foliageRustle: 0.7,
+          biomeChorus: 0.55,
+          wetness: 0.8,
+          surfaceMaterial: 'grass',
+        },
+      },
+      mathFns,
+    );
+    expect(withProbe.waterProximity).toBe(0.72);
+    expect(withProbe.waterFlow).toBe(0.85);
+    expect(withProbe.waterPan).toBe(-0.65);
+    expect(withProbe.waterfallProximity).toBe(0.9);
+    expect(withProbe.waterfallPan).toBe(0.75);
+    expect(withProbe.cliffEcho).toBe(0.6);
+    expect(withProbe.foliageRustle).toBe(0.7);
+    expect(withProbe.biomeChorus).toBe(0.55);
+    expect(withProbe.craftAirspeed).toBeGreaterThan(0.4);
+
+    // Live high-altitude pose streams true heightM via motion message + unmodified surface airDensity.
+    vi.useFakeTimers();
+    const { win, nodes } = fakeEnv();
+    const highAltM = 19_500;
+    const app = fakeApp(spec, () => ({
+      tick: 1,
+      pos: { ts0: 0, s: 0, u: 0, h: highAltM },
+      look: [0, 0],
+    }));
+
+    const dispose = flag.apply?.(app);
+    await vi.advanceTimersByTimeAsync(50);
+    win.dispatch('pointerdown');
+    await vi.advanceTimersByTimeAsync(150);
+
+    const worklet = nodes[0];
+    expect(worklet).toBeDefined();
+    const procOpts = (
+      worklet?.options as
+        | {
+            processorOptions?: { initialHeightM?: number; initialParams?: { airDensity?: number } };
+          }
+        | undefined
+    )?.processorOptions;
+    expect(procOpts?.initialHeightM).toBe(highAltM);
+    expect(procOpts?.initialParams?.airDensity).toBeCloseTo(spec.atmosphere.density, 5);
+    expect(worklet?.port.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'motion', heightM: highAltM }),
+    );
+    dispose?.();
+  });
+
+  it('triggers material-aware footsteps when walking on terrain and stops footsteps cleanly on dispose (#1172)', async () => {
+    vi.useFakeTimers();
+    // Use a dry land spec so ts0=0 is guaranteed dry terrain above sea level.
+    const spec = fakeSpec({ oceanFraction: 0 });
+    const { win, nodes } = fakeEnv();
+
+    const worldgen = await import('@arcward/worldgen');
+    const rctx = worldgen.ringContext(spec);
+    const ts0 = 0;
+
+    let stepS = 0;
+    let curTs0 = ts0;
+    let extraAltM = 0;
+    const app = fakeApp(spec, () => ({
+      tick: 1,
+      pos: {
+        ts0: curTs0,
+        s: stepS,
+        u: 0,
+        h: worldgen.heightAt(rctx, curTs0, stepS, 0) + 1.65 + extraAltM,
+      },
+      look: [0, 0],
+    }));
+
+    const dispose = flag.apply?.(app);
+    await vi.advanceTimersByTimeAsync(150);
+    win.dispatch('pointerdown');
+    await vi.advanceTimersByTimeAsync(150);
+
+    const footstepNode = nodes.find((n) => n.name === 'arcward-footsteps');
+    expect(footstepNode).toBeDefined();
+
+    // Walk 6 m at ~5 m/s across 12 polls (100 ms each) -> must emit stride footstep triggers.
+    for (let i = 1; i <= 12; i++) {
+      stepS = i * 0.5;
+      await vi.advanceTimersByTimeAsync(100);
+    }
+    const triggerCalls =
+      footstepNode?.port.postMessage.mock.calls.filter(
+        (c) => (c[0] as { type?: string } | undefined)?.type === 'trigger',
+      ) ?? [];
+    expect(triggerCalls.length).toBeGreaterThanOrEqual(2);
+
+    // High-altitude Atlas teleport (>50 km) directly down onto ground must reset cadence and NOT
+    // fire a spurious max-intensity landing thud.
+    extraAltM = 5_000;
+    await vi.advanceTimersByTimeAsync(100);
+    const callsBeforeTeleport = footstepNode?.port.postMessage.mock.calls.length ?? 0;
+    curTs0 = 2_000; // 128 km spinward teleport
+    extraAltM = 0;
+    await vi.advanceTimersByTimeAsync(100);
+    const landCallsAfterTeleport =
+      footstepNode?.port.postMessage.mock.calls.slice(callsBeforeTeleport).filter((c) => {
+        const m = c[0] as { type?: string; kind?: string } | undefined;
+        return m?.type === 'trigger' && m.kind === 'land';
+      }) ?? [];
+    expect(landCallsAfterTeleport).toHaveLength(0);
+
+    dispose?.();
+    expect(footstepNode?.port.postMessage).toHaveBeenCalledWith({ type: 'stop' });
+  });
+
+  it('couples live ?flags=craft telemetry to slipstream, water-skim spray, vacuum silence, and mounted footstep suppression (#331)', async () => {
+    vi.useFakeTimers();
+    const spec = fakeSpec({ oceanFraction: 0 });
+    const { win, docEvents, nodes } = fakeEnv();
+
+    const worldgen = await import('@arcward/worldgen');
+    const rctx = worldgen.ringContext(spec);
+    const groundAt0 = worldgen.heightAt(rctx, 0, 0, 0);
+
+    // Snapshot math check: Flycycle boost over water boosts slipstream + skim spray,
+    // while Personal Ship at 2,400 m/s in vacuum stays strictly silent (craftAirspeed === 0).
+    const lightDay = { sunVisible: 1, skyLight: 1 };
+    const flycycleSkim: CraftTelemetry = {
+      tier: 'flycycle',
+      mounted: true,
+      speedMps: 110,
+      velS: 110,
+      velU: 0,
+      velH: 0,
+      altAglM: 2.0,
+      energy: 0.8,
+      boostActive: true,
+      overWater: true,
+      grounded: false,
+      airDensity: 1,
+      effectiveG: 1,
+      rollRad: 0.05,
+      reducedMotion: false,
+    };
+    const skimPatch = computeSoundscapeSnapshotParams(
+      {
+        spec,
+        pos: { ts0: 0, s: 0, u: 0, h: 2 },
+        yawRad: 0,
+        speedMps: 0,
+        airThicknessM: 30_000,
+        light: lightDay,
+        craft: flycycleSkim,
+      },
+      mathFns,
+    );
+    expect(skimPatch.craftAirspeed).toBeGreaterThan(0.28);
+    expect(skimPatch.waterProximity).toBeGreaterThan(0.5);
+    expect(skimPatch.waterFlow).toBeGreaterThan(0.6);
+
+    const exosphereShip: CraftTelemetry = {
+      ...flycycleSkim,
+      tier: 'ship',
+      speedMps: 2_400,
+      velS: 2_400,
+      altAglM: 80_000,
+      overWater: false,
+      airDensity: 0,
+    };
+    const vacuumPatch = computeSoundscapeSnapshotParams(
+      {
+        spec,
+        pos: { ts0: 0, s: 0, u: 0, h: 80_000 },
+        yawRad: 0,
+        speedMps: 2_400,
+        airThicknessM: 30_000,
+        light: lightDay,
+        craft: exosphereShip,
+      },
+      mathFns,
+    );
+    expect(vacuumPatch.craftAirspeed).toBe(0);
+
+    // Live runtime check: hovering Flycycle at 2.1 m AGL & 10 m/s MUST NOT emit walking footsteps,
+    // high-speed Flycycle boost MUST emit 'craft-slipstream' caption and stream authoritative speed,
+    // and vacuum Ship MUST NOT emit 'craft-slipstream'.
+    let stepS = 0;
+    let altM = groundAt0 + 2.1;
+    const app = fakeApp(spec, () => ({
+      tick: 1,
+      pos: { ts0: 0, s: stepS, u: 0, h: altM },
+      look: [0, 0],
+    }));
+
+    const dispose = flag.apply?.(app);
+    await vi.advanceTimersByTimeAsync(150);
+    win.dispatch('pointerdown');
+    await vi.advanceTimersByTimeAsync(150);
+
+    const soundscapeNode = nodes.find((n) => n.name === 'arcward-soundscape');
+    const footstepNode = nodes.find((n) => n.name === 'arcward-footsteps');
+    expect(soundscapeNode).toBeDefined();
+    expect(footstepNode).toBeDefined();
+
+    // 1. Hovering slow Flycycle near ground -> 0 phantom footsteps.
+    publishCraftTelemetry(app, {
+      ...flycycleSkim,
+      speedMps: 10,
+      velS: 10,
+      boostActive: false,
+      overWater: false,
+      altAglM: 2.1,
+    });
+    const footCallsBeforeHover = footstepNode?.port.postMessage.mock.calls.length ?? 0;
+    for (let i = 1; i <= 10; i++) {
+      stepS = i * 1.0;
+      await vi.advanceTimersByTimeAsync(100);
+    }
+    const hoverFootsteps =
+      footstepNode?.port.postMessage.mock.calls.slice(footCallsBeforeHover).filter((c) => {
+        return (c[0] as { type?: string } | undefined)?.type === 'trigger';
+      }) ?? [];
+    expect(hoverFootsteps).toHaveLength(0);
+
+    // 2. Boosting Flycycle in atmosphere with stationary pose (simulating floating-origin rebase) ->
+    // authoritative craft speed still reaches SoundscapeProcessor and emits 'craft-slipstream'.
+    publishCraftTelemetry(app, {
+      ...flycycleSkim,
+      speedMps: 210,
+      velS: 210,
+      boostActive: true,
+      overWater: false,
+    });
+    await vi.advanceTimersByTimeAsync(150);
+    expect(soundscapeNode?.port.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'motion', speedMps: 210 }),
+    );
+    expect(
+      docEvents.some(
+        (ev) => (ev.detail as { kind?: string } | undefined)?.kind === 'craft-slipstream',
+      ),
+    ).toBe(true);
+
+    // 3. Exospheric vacuum Ship after cooldown -> 0 bogus 'craft-slipstream' captions.
+    publishCraftTelemetry(app, { ...flycycleSkim, speedMps: 0, velS: 0, boostActive: false });
+    await vi.advanceTimersByTimeAsync(2_800);
+    const cuesBeforeVacuum = docEvents.length;
+    altM = 80_000;
+    publishCraftTelemetry(app, exosphereShip);
+    await vi.advanceTimersByTimeAsync(250);
+    const vacuumSlipstreamCues = docEvents
+      .slice(cuesBeforeVacuum)
+      .filter((ev) => (ev.detail as { kind?: string } | undefined)?.kind === 'craft-slipstream');
+    expect(vacuumSlipstreamCues).toHaveLength(0);
+
+    // 4. Dismount cleanly back onto ground -> no spurious landing thud on first tick, then walking steps resume.
+    clearCraftTelemetry(app);
+    altM = worldgen.heightAt(rctx, 0, stepS, 0) + 1.65;
+    const callsBeforeDismount = footstepNode?.port.postMessage.mock.calls.length ?? 0;
+    await vi.advanceTimersByTimeAsync(100);
+    const dismountLands =
+      footstepNode?.port.postMessage.mock.calls.slice(callsBeforeDismount).filter((c) => {
+        const m = c[0] as { type?: string; kind?: string } | undefined;
+        return m?.type === 'trigger' && m.kind === 'land';
+      }) ?? [];
+    expect(dismountLands).toHaveLength(0);
+
+    for (let i = 1; i <= 10; i++) {
+      stepS += 0.5;
+      altM = worldgen.heightAt(rctx, 0, stepS, 0) + 1.65;
+      await vi.advanceTimersByTimeAsync(100);
+    }
+    const resumedSteps =
+      footstepNode?.port.postMessage.mock.calls.slice(callsBeforeDismount).filter((c) => {
+        const m = c[0] as { type?: string; kind?: string } | undefined;
+        return m?.type === 'trigger' && m.kind === 'step';
+      }) ?? [];
+    expect(resumedSteps.length).toBeGreaterThanOrEqual(2);
+
+    dispose?.();
+  });
+
+  it('hydrates and applies live ?flags=a11y-settings monoAudio, ambienceGain, and effectsGain to soundscape and footsteps (#1537)', async () => {
+    vi.useFakeTimers();
+    const spec = fakeSpec({ oceanFraction: 0 });
+    const { win, doc, docListeners, nodes, gains } = fakeEnv({
+      monoAudio: true,
+      ambienceGain: 0.5,
+      effectsGain: 0.4,
+      uiGain: 1,
+    });
+    const app = fakeApp(spec, () => ({
+      tick: 1,
+      pos: { ts0: 0, s: 0, u: 0, h: 10 },
+      look: [0, 0],
+    }));
+
+    const dispose = flag.apply?.(app);
+    await vi.advanceTimersByTimeAsync(100);
+    win.dispatch('pointerdown');
+    await vi.advanceTimersByTimeAsync(150);
+
+    // Initial startup honors persisted gains & mono without any startup blast/pop.
+    expect(gains).toHaveLength(2);
+    expect(gains[0]?.gain.value).toBeCloseTo(0.6 * 0.5, 5);
+    expect(gains[1]?.gain.value).toBeCloseTo(0.55 * 0.4, 5);
+
+    const soundscapeNode = nodes.find((n) => n.name === 'arcward-soundscape');
+    const footstepNode = nodes.find((n) => n.name === 'arcward-footsteps');
+    expect(soundscapeNode).toBeDefined();
+    expect(footstepNode).toBeDefined();
+    expect(
+      (footstepNode?.options as { processorOptions?: { initialParams?: { mono?: boolean } } })
+        ?.processorOptions?.initialParams?.mono,
+    ).toBe(true);
+
+    // Live a11y settings update scales soundscape & footstep gains and flips mono cleanly.
+    doc.dispatchEvent(
+      new CustomEvent(AUDIO_A11Y_CHANGE_EVENT, {
+        detail: { monoAudio: false, ambienceGain: 0.25, effectsGain: 0.8, uiGain: 0.5 },
+      }),
+    );
+    expect(gains[0]?.gain.setTargetAtTime).toHaveBeenLastCalledWith(
+      expect.closeTo(0.6 * 0.25, 5),
+      0,
+      expect.any(Number),
+    );
+    expect(gains[1]?.gain.setTargetAtTime).toHaveBeenLastCalledWith(
+      expect.closeTo(0.55 * 0.8, 5),
+      0,
+      expect.any(Number),
+    );
+    expect(footstepNode?.port.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'params',
+        params: expect.objectContaining({ mono: false }),
+      }),
+    );
+
+    dispose?.();
+    expect(docListeners.get(AUDIO_A11Y_CHANGE_EVENT)?.size ?? 0).toBe(0);
+  });
+
+  it('wires Builders Hall hallResonance into computeSoundscapeSnapshotParams, soundscape worklet params, and builders-hall captions (#1750)', async () => {
+    const spec = fakeSpec({ oceanFraction: 0 });
+    const snapActive = computeSoundscapeSnapshotParams(
+      {
+        spec,
+        pos: { ts0: 0, s: 10, u: 0, h: 10 },
+        yawRad: 0,
+        speedMps: 0,
+        airThicknessM: 30_000,
+        light: { sunVisible: 1, skyLight: 1 },
+        hallResonance: 0.85,
+      },
+      mathFns,
+    );
+    expect(snapActive.hallResonance).toBeCloseTo(0.85, 5);
+
+    // Vacuum / above-atmosphere heights clamp hallResonance strictly to 0.
+    const vacuumSpec = { ...spec, atmosphere: { ...spec.atmosphere, density: 0 } };
+    expect(
+      computeSoundscapeSnapshotParams(
+        {
+          spec: vacuumSpec,
+          pos: { ts0: 0, s: 10, u: 0, h: 10 },
+          yawRad: 0,
+          speedMps: 0,
+          airThicknessM: 30_000,
+          light: { sunVisible: 1, skyLight: 1 },
+          hallResonance: 0.9,
+        },
+        mathFns,
+      ).hallResonance,
+    ).toBe(0);
+    expect(
+      computeSoundscapeSnapshotParams(
+        {
+          spec,
+          pos: { ts0: 0, s: 10, u: 0, h: 35_000 },
+          yawRad: 0,
+          speedMps: 0,
+          airThicknessM: 30_000,
+          light: { sunVisible: 1, skyLight: 1 },
+          hallResonance: 0.9,
+        },
+        mathFns,
+      ).hallResonance,
+    ).toBe(0);
+
+    // End-to-end flag poll emits hallResonance cleanly onto soundscape worklet params near an undercroft vault.
+    vi.useFakeTimers();
+    const worldgen = await import('@arcward/worldgen');
+    const rctx = worldgen.ringContext(spec);
+    const layout = worldgen.getTransitLayout(rctx);
+    const searchRadiusM = Math.hypot(layout.cellSpanS * 1.5, rctx.halfWidthM + 1000);
+    const stations = worldgen.stationsNear(rctx, { ts0: 0, s: 0, u: 0, h: 10 }, searchRadiusM);
+    const targetStation = stations.find((st) => st.kind === 'buried-undercroft') ?? stations[0];
+    if (!targetStation) throw new Error('expected at least one transit hall station on test ring');
+    const targetPos =
+      targetStation.kind === 'buried-undercroft'
+        ? targetStation.vaultPos
+        : targetStation.surfacePos;
+
+    const { win, docEvents, nodes } = fakeEnv();
+    const app = fakeApp(spec, () => ({
+      tick: 1,
+      pos: targetPos,
+      look: [0, 0],
+    }));
+
+    const dispose = flag.apply?.(app);
+    await vi.advanceTimersByTimeAsync(100);
+    win.dispatch('pointerdown');
+    await vi.advanceTimersByTimeAsync(150);
+
+    const audioMod = await import('@arcward/audio');
+    const soundscapeNode = nodes.find((n) => n.name === 'arcward-soundscape');
+    expect(soundscapeNode).toBeDefined();
+    const procOpts = (
+      soundscapeNode?.options as
+        | { processorOptions?: { paramsBuffer?: SharedArrayBuffer | null } }
+        | undefined
+    )?.processorOptions;
+    let observedHall = 0;
+    if (procOpts?.paramsBuffer) {
+      const parsed = audioMod.emptySoundscapeParams();
+      audioMod.readSoundscapeParams(audioMod.soundscapeViews(procOpts.paramsBuffer), parsed);
+      observedHall = parsed.hallResonance;
+    } else {
+      const sentHallValues =
+        soundscapeNode?.port.postMessage.mock.calls
+          .map(
+            (c) =>
+              (c[0] as { type?: string; params?: { hallResonance?: number } })?.params
+                ?.hallResonance,
+          )
+          .filter((v): v is number => typeof v === 'number') ?? [];
+      observedHall = Math.max(0, ...sentHallValues);
+    }
+    expect(observedHall).toBeGreaterThan(0.5);
+
+    const hallCaption = docEvents.find(
+      (e) => (e.detail as { kind?: string } | undefined)?.kind === 'builders-hall',
+    );
+    expect(hallCaption?.detail).toMatchObject({
+      kind: 'builders-hall',
+      label: "Builders' hall resonance",
+      direction: 'center',
+    });
+
+    dispose?.();
   });
 });

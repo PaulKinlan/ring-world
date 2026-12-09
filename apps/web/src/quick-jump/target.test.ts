@@ -9,6 +9,7 @@ import {
   formatJumpDistance,
   formatQuickJumpBadge,
   intersectArchCylinder,
+  maxGroundJumpRangeM,
   planQuickJumpLanding,
   pointerRayDir,
   resolveQuickJumpTarget,
@@ -140,5 +141,108 @@ describe('quick-jump target math (#169)', () => {
     expect(pos.left + 260).toBeLessThanOrEqual(1268);
     expect(pos.top).toBeGreaterThanOrEqual(12);
     expect(pos.top + 30).toBeLessThanOrEqual(708);
+  });
+
+  it('guards NaN/Infinity inputs across pointerRayDir, intersectArchCylinder, formatJumpDistance, maxGroundJumpRangeM & clampBadgePosition (#1852)', () => {
+    const { spec } = ringSpecFromName('amber-hollow', { ringClass: 'small' });
+
+    const dir = pointerRayDir(
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NaN,
+      Number.NaN,
+      Number.NaN,
+      Number.NaN,
+    );
+    expect(dir.every(Number.isFinite)).toBe(true);
+    expect(Math.hypot(dir[0], dir[1], dir[2])).toBeCloseTo(1, 6);
+
+    // Non-finite pos.u must return null instead of returning an ArchCylinderHit with NaN u/uNorm.
+    expect(
+      intersectArchCylinder(spec, { ts0: 0, s: 0, u: Number.NaN, h: 100 }, [0, 0, 1]),
+    ).toBeNull();
+    // Non-finite spec dimensions and minDistM = NaN are handled safely.
+    expect(
+      intersectArchCylinder(
+        { ...spec, radiusM: Number.POSITIVE_INFINITY },
+        { ts0: 0, s: 0, u: 0, h: 100 },
+        [0, 0, 1],
+      ),
+    ).toBeNull();
+    // Extreme ts0 does not overflow sNorm0 to NaN.
+    const extremeHit = intersectArchCylinder(
+      spec,
+      { ts0: 1e308, s: 1e308, u: 0, h: 100 },
+      [0, 0, 1],
+      Number.NaN,
+    );
+    expect(extremeHit).not.toBeNull();
+    expect(Number.isFinite(extremeHit?.sNorm)).toBe(true);
+    expect(Number.isFinite(extremeHit?.pos.ts0)).toBe(true);
+    expect(Number.isFinite(extremeHit?.pos.s)).toBe(true);
+
+    expect(formatJumpDistance(Number.NaN)).toBe('0 m');
+    expect(formatJumpDistance(Number.POSITIVE_INFINITY)).toBe('0 m');
+    expect(formatJumpDistance(-50)).toBe('0 m');
+    expect(maxGroundJumpRangeM({ ...spec, radiusM: Number.NaN })).toBe(2_000);
+
+    const badge = clampBadgePosition(
+      Number.NaN,
+      Number.NaN,
+      Number.NaN,
+      Number.NaN,
+      Number.NaN,
+      Number.NaN,
+      Number.NaN,
+    );
+    expect(Number.isFinite(badge.left)).toBe(true);
+    expect(Number.isFinite(badge.top)).toBe(true);
+
+    // Sub-tile precision at large ts0 (1e16) is preserved via modulo reduction before tile addition.
+    const halfTileHit = intersectArchCylinder(spec, { ts0: 1e16, s: 256, u: 0, h: 100 }, [0, 0, 1]);
+    expect(halfTileHit).not.toBeNull();
+    expect(Number.isFinite(halfTileHit?.sNorm)).toBe(true);
+
+    // resolveQuickJumpTarget and planQuickJumpLanding reject NaN/degenerate specs & NaN waterLevelM safely.
+    const ctx = ringContext(spec);
+    expect(
+      resolveQuickJumpTarget(spec, ctx, { ts0: Number.NaN, s: 0, u: 0, h: 0 }, [1, 0, 0]),
+    ).toEqual({ kind: 'sky' });
+    expect(resolveQuickJumpTarget(spec, ctx, { ts0: 0, s: 0, u: 0, h: 0 }, [0, 0, 0])).toEqual({
+      kind: 'sky',
+    });
+    expect(
+      resolveQuickJumpTarget(
+        { ...spec, radiusM: -1 },
+        ctx,
+        { ts0: 0, s: 0, u: 0, h: 0 },
+        [1, 0, 0],
+      ),
+    ).toEqual({ kind: 'sky' });
+
+    const safeLanding = planQuickJumpLanding(
+      spec,
+      { ...ctx, waterLevelM: Number.NaN },
+      {
+        kind: 'ground',
+        distanceM: 50,
+        pos: { ts0: 0, s: 50, u: 0, h: 0 },
+        sector: 'kalo',
+        materialId: 2,
+      },
+      Number.NaN,
+    );
+    expect(Number.isFinite(safeLanding.pos.h)).toBe(true);
+    expect(safeLanding.look[0]).toBe(0);
+
+    expect(
+      formatQuickJumpBadge({
+        kind: 'ground',
+        distanceM: 120,
+        pos: { ts0: 0, s: 0, u: 0, h: 0 },
+        sector: '',
+        materialId: Number.NaN as unknown as number,
+      }),
+    ).toBe('Jump to unknown-sector · Terrain · 120 m');
   });
 });

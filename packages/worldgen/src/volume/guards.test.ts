@@ -6,7 +6,15 @@ import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it, vi } from 'vitest';
 import { ringContext } from '../context/ring-context.ts';
 import { heightAt } from '../terrain/layers.ts';
+import { decodeVolumeChunk } from './codec.ts';
+import {
+  ensureColumnFoundation,
+  ensureColumnSurfaceMat,
+  getColumnSlice,
+  peekColumnSlice,
+} from './column-cache.ts';
 import { sampleDensityAt, sampleVolumeInto } from './field.ts';
+import { baseFoundationHeightAt, foundationHeightAt, subsurfaceMaterialAt } from './foundation.ts';
 import {
   createVolumeStore,
   encodeVolumeChunk,
@@ -252,5 +260,256 @@ describe('volume guards & long-sweep bounds (#656)', () => {
     );
     // Real budget: < 100 ms; CI allows 10x per AGENTS.md rule 9.
     expect(m.normalisedMs).toBeLessThan(1000);
+  });
+
+  it('detects capsule collisions within r + GRAD_EPS_M across vertical and lateral chunk borders (#1281)', () => {
+    const ctx = ringContext(ringSpecFromName('amber-hollow', presets.bishop).spec);
+    const store = createVolumeStore(ctx);
+    const h0 = heightAt(ctx, 0, 8, 0);
+    // Pick a 16 m chunk ceiling well above natural ground (> 40 m) so open-air skip applies.
+    const borderH = Math.ceil((h0 + 48) / 16) * 16;
+    const upperCh = Math.floor(borderH / 16);
+
+    // Fill a floating platform whose top reaches borderH - 0.15 m strictly inside chunk upperCh - 1.
+    store.applyBrush({
+      kind: 'fill',
+      centre: { ts0: 0, s: 8, u: 0, h: borderH - 2.15 },
+      radiusM: 2.0,
+      material: ctx.materialIds.rock,
+    });
+    // Ensure upper chunk above borderH has no edited cells (real case when fill sits <= borderH - 0.15).
+    store.deleteChunk({ cs: 0, cu: 0, ch: upperCh });
+    store.deleteChunk({ cs: 0, cu: -1, ch: upperCh });
+    expect(store.getColumnSpan(0, 0)?.maxCh).toBe(upperCh - 1);
+
+    const g = groundWithVolume(ctx, store);
+    // Verify the floating surface sits just below borderH inside chunk upperCh - 1 while
+    // borderH + 0.10 lies in untouched chunk upperCh.
+    const surfH = g.heightAt(0, 8, 0);
+    expect(surfH).toBeGreaterThan(borderH - 1.2);
+    expect(surfH).toBeLessThan(borderH);
+
+    // Descend a capsule (r = 1.25 m) to feet = surfH - 0.25 m -> lowestPh = surfH + 1.0 m > borderH
+    // (chunk upperCh > cachedMaxCh), while the sphere bottom extends 0.25 m into solid rock!
+    const topRes = g.sweepCapsule(
+      { ts0: 0, s: 8, u: 0, h: borderH + 0.5 },
+      { ts0: 0, s: 8, u: 0, h: surfH - 0.25 },
+      1.25,
+      2.5,
+    );
+    expect(topRes.hitNormal).toBeDefined();
+    expect(topRes.pos.h).toBeGreaterThanOrEqual(surfH - 0.05);
+
+    // Lateral chunk border: floating wall inside cs = 1 (s >= 16) well above ground, probed by a
+    // wide capsule (r = 1.25 m) whose centre stays at s = 14.95 m (both floor/ceil in cs = 0).
+    const wallStore = createVolumeStore(ctx);
+    const wallH = Math.ceil((h0 + 48) / 16) * 16 + 8;
+    wallStore.applyBrush({
+      kind: 'fill',
+      centre: { ts0: 0, s: 17.5, u: 0, h: wallH },
+      radiusM: 2.2,
+      material: ctx.materialIds.rock,
+    });
+    // Remove any spilled voxels on cs = 0 so only cs = 1 holds the edited wall.
+    for (const k of wallStore.listEditedChunks()) {
+      if (k.cs !== 1) wallStore.deleteChunk(k);
+    }
+    const wg = groundWithVolume(ctx, wallStore);
+    const sideRes = wg.sweepCapsule(
+      { ts0: 0, s: 14.2, u: 0, h: wallH - 1.25 },
+      { ts0: 0, s: 14.95, u: 0, h: wallH - 1.25 },
+      1.25,
+      2.5,
+    );
+    expect(sideRes.hitNormal).toBeDefined();
+    expect(sideRes.pos.s).toBeLessThan(14.95);
+  });
+
+  it('evaluates botH remainder in heightAt instead of falling through to deep foundation (#1281)', () => {
+    const ctx = ringContext(ringSpecFromName('amber-hollow', presets.bishop).spec);
+    const store = createVolumeStore(ctx);
+    const baseH = heightAt(ctx, 0, 8, 0);
+    // Dig a shallow pocket above a chunk boundary whose bottom range.minH - 1 leaves a non-0.5m
+    // remainder below topH while solid base ground lies right at [botH, botH + 0.5).
+    const editCh = Math.floor(baseH / 16) + 1;
+    store.applyBrush({
+      kind: 'fill',
+      centre: { ts0: 0, s: 8, u: 0, h: editCh * 16 + 8 },
+      radiusM: 1.5,
+      material: ctx.materialIds.rock,
+    });
+    // Carve the floating fill completely out again except one far-side voxel in the same chunk,
+    // leaving (0, 8, 0) open air down to baseH while chunk editCh stays edited in column (0, 0).
+    store.applyBrush({
+      kind: 'dig',
+      centre: { ts0: 0, s: 8, u: 0, h: editCh * 16 + 8 },
+      radiusM: 2.5,
+    });
+    store.applyBrush({
+      kind: 'fill',
+      centre: { ts0: 0, s: 14, u: 14, h: editCh * 16 + 8 },
+      radiusM: 1.5,
+      material: ctx.materialIds.rock,
+    });
+
+    const g = groundWithVolume(ctx, store);
+    const sampled = g.heightAt(0, 8, 0);
+    expect(Math.abs(sampled - baseH)).toBeLessThan(0.25);
+  });
+
+  it('rejects oversized brush radiusM, extreme coordinates, and malformed ops without OOM or RangeError (#1810)', () => {
+    const ctx = ringContext(ringSpecFromName('amber-hollow', presets.bishop).spec);
+    const store = createVolumeStore(ctx);
+    const h0 = heightAt(ctx, 0, 8, 0);
+
+    // Huge radiusM must return EMPTY_EDIT instead of throwing RangeError / OOMing Float64Array.
+    for (const radiusM of [65, 1e6, 1e308]) {
+      const res = store.applyBrush({
+        kind: 'dig',
+        centre: { ts0: 0, s: 8, u: 0, h: h0 },
+        radiusM,
+      });
+      expect(res.touched).toEqual([]);
+      expect(res.hitFoundation).toBe(false);
+      expect(res.clampedVoxels).toBe(0);
+    }
+
+    // Extreme u/h/ts0/s coordinates must return EMPTY_EDIT instead of creating un-packable chunks.
+    const extremeCentres = [
+      { ts0: 0, s: 8, u: 1e15, h: h0 },
+      { ts0: 0, s: 8, u: 0, h: 1e15 },
+      { ts0: 0, s: 8, u: -1e308, h: h0 },
+      { ts0: 1e308, s: 1e308, u: 0, h: h0 },
+      { ts0: 0, s: 1e308, u: 0, h: h0 },
+    ];
+    for (const centre of extremeCentres) {
+      const res = store.applyBrush({
+        kind: 'fill',
+        centre,
+        radiusM: 2,
+        material: ctx.materialIds.rock,
+      });
+      expect(res.touched).toEqual([]);
+    }
+
+    // Malformed op / centre / unknown kind must return EMPTY_EDIT instead of throwing TypeError or allocating buffers.
+    expect(
+      store.applyBrush(null as unknown as Parameters<typeof store.applyBrush>[0]).touched,
+    ).toEqual([]);
+    expect(
+      store.applyBrush({
+        kind: 'dig',
+        centre: null as unknown as { ts0: number; s: number; u: number; h: number },
+        radiusM: 2,
+      }).touched,
+    ).toEqual([]);
+    expect(
+      store.applyBrush({
+        kind: 'bogus' as 'dig',
+        centre: { ts0: 0, s: 8, u: 0, h: h0 },
+        radiusM: 2,
+      }).touched,
+    ).toEqual([]);
+
+    expect(store.editedChunkCount).toBe(0);
+    expect(store.byteLength).toBe(0);
+  });
+
+  it('rejects null, unsafe-integer cs, and out-of-int32 cu/ch chunk keys across store accessors (#1810)', () => {
+    const ctx = ringContext(ringSpecFromName('amber-hollow', presets.bishop).spec);
+    const store = createVolumeStore(ctx);
+
+    const badKeys = [
+      null as unknown as { cs: number; cu: number; ch: number },
+      { cs: 1e20, cu: 0, ch: 0 },
+      { cs: -1e20, cu: 0, ch: 0 },
+      { cs: 0, cu: 0x8000_0000, ch: 0 },
+      { cs: 0, cu: -0x8000_0001, ch: 0 },
+      { cs: 0, cu: 0, ch: 0x8000_0000 },
+      { cs: 0, cu: 0, ch: -0x8000_0001 },
+    ];
+
+    for (const key of badKeys) {
+      expect(store.hasChunk(key)).toBe(false);
+      expect(store.deleteChunk(key)).toBe(false);
+      expect(() => store.packChunk(key)).toThrow(RangeError);
+    }
+  });
+
+  it('guards raycastVolume extreme dir overflow/nullish inputs, codec types/detached buffers, foundation NaN & column-cache keys', () => {
+    const ctx = ringContext(ringSpecFromName('amber-hollow', presets.bishop).spec);
+    const store = createVolumeStore(ctx);
+    const h0 = heightAt(ctx, 0, 8, 0);
+    const start: RingPos = { ts0: 0, s: 8, u: 0, h: h0 + 25 };
+
+    // Overflow-magnitude direction [0, 0, -1e200] normalizes via dhypot and hits ground accurately.
+    const refHit = raycastVolume(ctx, store, start, [0, 0, -1], 80);
+    const hugeHit = raycastVolume(ctx, store, start, [0, 0, -1e200], 80);
+    expect(refHit.hit).toBe(true);
+    expect(hugeHit.hit).toBe(true);
+    expect(hugeHit.distM).toBeCloseTo(refHit.distM, 6);
+
+    // Nullish ctx/store/start/dir and degenerate ring circumference return clean misses.
+    expect(raycastVolume(null as never, store, start, [0, 0, -1], 50).hit).toBe(false);
+    expect(raycastVolume(ctx, null as never, start, [0, 0, -1], 50).hit).toBe(false);
+    expect(raycastVolume(ctx, store, null as never, [0, 0, -1], 50).hit).toBe(false);
+    expect(raycastVolume(ctx, store, start, null as never, 50).hit).toBe(false);
+    expect(
+      raycastVolume(
+        { ...ctx, spec: { ...ctx.spec, circumferenceM: 0 } },
+        store,
+        start,
+        [0, 0, -1],
+        50,
+      ).hit,
+    ).toBe(false);
+    // Tiny negative dh above maxPossibleHeightM must not overflow (maxH - start.h) / dh.
+    expect(
+      raycastVolume(
+        ctx,
+        store,
+        { ts0: 0, s: 8, u: 0, h: ctx.maxPossibleHeightM + 100 },
+        [0, 0, -1e-308],
+        1000,
+      ).hit,
+    ).toBe(false);
+
+    // Codec rejects non-Int8Array sdf, invalid material, and detached ArrayBuffer with RangeError.
+    const sdf = new Int8Array(VOLUME_CHUNK_CELL_COUNT);
+    expect(() => encodeVolumeChunk(0, 0, 0, null as unknown as Int8Array, null)).toThrow(
+      RangeError,
+    );
+    expect(() => encodeVolumeChunk(0, 0, 0, sdf, 'bad' as unknown as Uint8Array)).toThrow(
+      RangeError,
+    );
+    const packed = encodeVolumeChunk(0, 0, 0, sdf, null) as ArrayBuffer & {
+      transfer?: () => ArrayBuffer;
+    };
+    if (typeof packed.transfer === 'function') {
+      packed.transfer();
+      expect(() => decodeVolumeChunk(packed)).toThrow(RangeError);
+    }
+
+    // Foundation and subsurface classification stay finite on nullish ctx or non-finite coords/heights.
+    expect(Number.isFinite(baseFoundationHeightAt(null as never, 0, 0, 0, Number.NaN))).toBe(true);
+    expect(
+      Number.isFinite(
+        baseFoundationHeightAt(ctx, Number.NaN, Number.POSITIVE_INFINITY, Number.NaN, Number.NaN),
+      ),
+    ).toBe(true);
+    expect(Number.isFinite(foundationHeightAt(null as never, 0, 0, 0))).toBe(true);
+    expect(subsurfaceMaterialAt(null as never, 0, 0, 0, 0)).toBe(0);
+    expect(typeof subsurfaceMaterialAt(ctx, Number.NaN, 0, 0, Number.NaN, Number.NaN)).toBe(
+      'number',
+    );
+
+    // Column cache rejects non-safe-integer coords and nullish ctx/slice cleanly.
+    expect(peekColumnSlice(null as never, 0, 0)).toBeUndefined();
+    expect(peekColumnSlice(ctx, Number.NaN, 0)).toBeUndefined();
+    expect(() => getColumnSlice(null as never, 0, 0)).toThrow(RangeError);
+    expect(() => getColumnSlice(ctx, Number.NaN, 0)).toThrow(RangeError);
+    expect(() => getColumnSlice(ctx, 1.5, 0)).toThrow(RangeError);
+    expect(() => ensureColumnFoundation(null as never, null as never)).toThrow(RangeError);
+    expect(() => ensureColumnSurfaceMat(null as never, null as never)).toThrow(RangeError);
   });
 });

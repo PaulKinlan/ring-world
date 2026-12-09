@@ -9,7 +9,17 @@ import { debugRing } from '../debug/ring.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
+import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import createCraftPass, { type CraftPass, flag } from './pass.ts';
+
+let cachedSoftware: boolean | undefined;
+async function isSoftware(): Promise<boolean> {
+  if (cachedSoftware === undefined) {
+    const adapter = await navigator.gpu?.requestAdapter();
+    cachedSoftware = isSoftwareWebGpuAdapter(adapter);
+  }
+  return cachedSoftware;
+}
 
 function makeTelemetry(overrides: Partial<CraftTelemetry> = {}): CraftTelemetry {
   return {
@@ -30,6 +40,14 @@ function makeTelemetry(overrides: Partial<CraftTelemetry> = {}): CraftTelemetry 
     reducedMotion: false,
     ...overrides,
   };
+}
+
+async function waitForPassInit(cond: () => boolean, ms = 5000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!cond()) {
+    if (Date.now() > end) throw new Error('timed out waiting for CraftPass init');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
 }
 
 function diffPixels(a: Uint8Array, b: Uint8Array): number {
@@ -106,8 +124,10 @@ describe('CraftPass (WebGPU, #331)', () => {
     expect(enabledPasses(all, new Set()).some((e) => e.id === 'craft')).toBe(false);
     expect(enabledPasses(all, new Set([CRAFT_FLAG])).some((e) => e.id === 'craft')).toBe(true);
 
-    const width = 160;
-    const height = 90;
+    const sw = await isSoftware();
+    const width = sw ? 96 : 160;
+    const height = sw ? 54 : 90;
+    const areaScale = (width * height) / (160 * 90);
     const ring = debugRing();
     const view = new FakeView();
     view.set({ ts0: 0, s: 100, u: 0, h: 12, yaw: 0, pitch: 0, fovRad: 1.1, timeS: 1.0 }, true);
@@ -126,6 +146,7 @@ describe('CraftPass (WebGPU, #331)', () => {
     renderers.push(r);
     r.setRing(ring);
     await r.start();
+    await waitForPassInit(() => r.stats.passes.includes('craft'));
 
     // 1. Unmounted (tier none): 0 GPU draws, pixel-identical to backdrop.
     const unmounted = await captureFrame(r);
@@ -160,7 +181,7 @@ describe('CraftPass (WebGPU, #331)', () => {
 
     const flyChanged = diffPixels(unmounted.rgba, flyWater.rgba);
     const flyCenterChanged = centerDiffPixels(unmounted.rgba, flyWater.rgba, width, height);
-    expect(flyChanged).toBeGreaterThan(80);
+    expect(flyChanged).toBeGreaterThan(Math.round(80 * areaScale));
     expect(flyChanged / (width * height)).toBeLessThanOrEqual(0.14);
     expect(flyCenterChanged).toBe(0);
 
@@ -195,8 +216,20 @@ describe('CraftPass (WebGPU, #331)', () => {
     const shipAtmo = await captureFrame(r);
     expect(pass.stats.drawnFrameVerts).toBe(24);
     expect(pass.stats.machGlow).toBeGreaterThan(0.8);
-    expect(diffPixels(unmounted.rgba, shipAtmo.rgba)).toBeGreaterThan(100);
+    expect(diffPixels(unmounted.rgba, shipAtmo.rgba)).toBeGreaterThan(Math.round(100 * areaScale));
     expect(centerDiffPixels(unmounted.rgba, shipAtmo.rgba, width, height)).toBe(0);
+    // Seam-free Mach plasma boundary: inner edge of left perimeter strip (x ~ 0.08) matches
+    // adjacent unshaded backdrop column (x ~ 0.12) at mid-height with zero rectangular step.
+    const midY = Math.floor(height * 0.5);
+    const seamX = Math.floor(width * 0.08);
+    const clearX = Math.floor(width * 0.12);
+    const iSeam = (midY * width + seamX) * 4;
+    const iClear = (midY * width + clearX) * 4;
+    const seamDelta =
+      Math.abs((shipAtmo.rgba[iSeam] ?? 0) - (shipAtmo.rgba[iClear] ?? 0)) +
+      Math.abs((shipAtmo.rgba[iSeam + 1] ?? 0) - (shipAtmo.rgba[iClear + 1] ?? 0)) +
+      Math.abs((shipAtmo.rgba[iSeam + 2] ?? 0) - (shipAtmo.rgba[iClear + 2] ?? 0));
+    expect(seamDelta).toBeLessThanOrEqual(4);
 
     // Vacuum climb (airDensity = 0, boost off): Mach glow drops to 0 cleanly.
     pass.setCraftState(
@@ -230,6 +263,40 @@ describe('CraftPass (WebGPU, #331)', () => {
     expect(pass.stats.machGlow).toBe(0);
     expect(diffPixels(shipAtmo.rgba, shipVac.rgba)).toBeGreaterThan(20);
 
+    // Vacuum pulse boost (airDensity = 0, boost on): keeps machGlow === 0, draws pulse rim & radial streaks.
+    pass.setCraftState(
+      makeTelemetry({
+        tier: 'ship',
+        mounted: true,
+        speedMps: 2400,
+        airDensity: 0.0,
+        altAglM: 95_000,
+        boostActive: true,
+        energy: 0.7,
+      }),
+    );
+    for (let i = 1; i <= 35; i++) {
+      view.set(
+        {
+          ts0: 0,
+          s: 2300 + i * 20,
+          u: 0,
+          h: 95_000,
+          yaw: 0,
+          pitch: 0.2,
+          fovRad: 1.1,
+          timeS: 6.0 + i / 60,
+        },
+        true,
+      );
+      r.frame();
+    }
+    const shipVacPulse = await captureFrame(r);
+    expect(pass.stats.machGlow).toBe(0);
+    expect(pass.stats.drawnTrails).toBeGreaterThan(0);
+    expect(diffPixels(shipVac.rgba, shipVacPulse.rgba)).toBeGreaterThan(20);
+    expect(centerDiffPixels(unmounted.rgba, shipVacPulse.rgba, width, height)).toBe(0);
+
     // 4. Clean destroy + re-init parity.
     r.destroy();
     expect(pass.stats.active).toBe(false);
@@ -238,8 +305,9 @@ describe('CraftPass (WebGPU, #331)', () => {
   it('forwards Renderer.setCraftState across async pass init and live tier changes on WebGPU', async (t) => {
     if (!navigator.gpu) return t.skip();
 
-    const width = 128;
-    const height = 72;
+    const sw = await isSoftware();
+    const width = sw ? 96 : 128;
+    const height = sw ? 54 : 72;
     const view = new FakeView();
     view.set({ ts0: 0, s: 100, u: 0, h: 120, yaw: 0, pitch: 0.05, fovRad: 1.1, timeS: 0 }, true);
 
@@ -256,6 +324,7 @@ describe('CraftPass (WebGPU, #331)', () => {
         },
       ],
     });
+    renderers.push(r);
     // Set craft state before start()/setRing() finishes initializing passes.
     r.setCraftState(
       makeTelemetry({
@@ -271,6 +340,8 @@ describe('CraftPass (WebGPU, #331)', () => {
     const gpu = await r.start();
     expect(gpu).toBeTruthy();
     r.setRing(debugRing());
+    await waitForPassInit(() => r.stats.passes.includes('craft'), 10_000);
+    expect(r.stats.passes).toContain('craft');
     for (let i = 1; i <= 15; i++) {
       view.set(
         { ts0: 0, s: 100 + i, u: 0, h: 120, yaw: 0, pitch: 0.05, fovRad: 1.1, timeS: i / 60 },
@@ -279,8 +350,7 @@ describe('CraftPass (WebGPU, #331)', () => {
       r.frame();
     }
     const flyShot = await captureFrame(r);
-    const pass = (r as unknown as { stats: { passes: string[] } }).stats.passes;
-    expect(pass).toContain('craft');
+    expect(r.stats.passes).toContain('craft');
 
     // Update live through Renderer.setCraftState to ship boosting in atmosphere.
     r.setCraftState(
@@ -302,7 +372,9 @@ describe('CraftPass (WebGPU, #331)', () => {
       r.frame();
     }
     const shipShot = await captureFrame(r);
-    expect(diffPixels(flyShot.rgba, shipShot.rgba)).toBeGreaterThan(50);
+    expect(diffPixels(flyShot.rgba, shipShot.rgba)).toBeGreaterThan(
+      Math.round((50 * width * height) / (128 * 72)),
+    );
     expect(centerDiffPixels(flyShot.rgba, shipShot.rgba, width, height)).toBe(0);
     r.destroy();
   });
@@ -310,8 +382,10 @@ describe('CraftPass (WebGPU, #331)', () => {
   it('renders volumetric boost slipstream ribbons, orbital wake shimmer, and vacuum/altitude-gated ground-wash dust with 0 center occlusion (#1104)', async (t) => {
     if (!navigator.gpu) return t.skip();
 
-    const width = 160;
-    const height = 90;
+    const sw = await isSoftware();
+    const width = sw ? 96 : 160;
+    const height = sw ? 54 : 90;
+    const areaScale = (width * height) / (160 * 90);
     const ring = debugRing();
     const view = new FakeView();
     view.set({ ts0: 0, s: 100, u: 0, h: 6, yaw: 0, pitch: 0, fovRad: 1.1, timeS: 0 }, true);
@@ -330,6 +404,7 @@ describe('CraftPass (WebGPU, #331)', () => {
     renderers.push(r);
     r.setRing(ring);
     await r.start();
+    await waitForPassInit(() => r.stats.passes.includes('craft'));
 
     const baseline = await captureFrame(r);
 
@@ -390,7 +465,9 @@ describe('CraftPass (WebGPU, #331)', () => {
     expect(pass.stats.machGlow).toBe(0);
     expect(pass.stats.orbitalWakeIntensity).toBeGreaterThan(0.9);
     expect(centerDiffPixels(baseline.rgba, orbitalShip.rgba, width, height)).toBe(0);
-    expect(diffPixels(lowAtmoShip.rgba, orbitalShip.rgba)).toBeGreaterThan(40);
+    expect(diffPixels(lowAtmoShip.rgba, orbitalShip.rgba)).toBeGreaterThan(
+      Math.round(40 * areaScale),
+    );
 
     // 3. reducedMotion suppresses all ship ribbon/dust instances cleanly.
     pass.setCraftState(

@@ -56,7 +56,11 @@ fn vs(@builtin(vertex_index) vid: u32) -> VOut {
   }
   var out: VOut;
   out.pos = vec4<f32>(x, y, 0.0, 1.0);
-  out.ray = clip1.xyz / clip1.w;
+  var ray = vec3<f32>(0.0, 0.0, 1.0);
+  if (abs(clip1.w) > 1e-12) {
+    ray = clip1.xyz / clip1.w;
+  }
+  out.ray = ray;
   out.uv = vec2<f32>(x * 0.5 + 0.5, 0.5 - y * 0.5);
   out.nearParams = vec4<f32>(minExit, 1.0 / maxDist, (slices - 1.0) / slices, 0.5 / slices);
   out.fastCaps = vec4<f32>(
@@ -111,23 +115,30 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     return vec4<f32>(0.0, 0.0, 0.0, 1.0);
   }
 
-  let depth = textureLoad(depthTex, vec2<i32>(in.pos.xy), 0);
+  let depthDims = vec2<i32>(textureDimensions(depthTex, 0));
+  if (depthDims.x <= 0 || depthDims.y <= 0) {
+    return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+  }
+  let depthPx = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), depthDims - vec2<i32>(1));
+  let depth = textureLoad(depthTex, depthPx, 0);
   if (depth <= 0.0) {
     return vec4<f32>(0.0, 0.0, 0.0, 1.0);
   }
 
   let rayLen = length(in.ray);
-  let distM = rayLen / max(depth, 1e-30);
+  let safeDepth = max(depth, 1e-30);
+  let distM = rayLen / safeDepth;
   let wallDist = select(in.fastCaps.z, in.fastCaps.y, in.ray.y > 0.0);
 
   // Exact unified near-field fast path when inside the air shell: covers ALL downward,
   // horizontal, and upward rays within `min(maxDist, HIFI_HORIZON_CAP_M)` that neither cross
   // the facing rim wall (`abs(dir.y) * distM <= wallDist`) nor exit the air top
   // (`distM * max(dir.z, 0) <= minExit`), guaranteeing `dNearM == distM <= maxDist` and `m2 == 0`.
+  // Canceling positive `rayLen` out of both inequalities preserves exact algebra cleanly.
   if (
     distM <= in.fastCaps.x &&
-    distM * max(in.ray.z, 0.0) <= rayLen * in.nearParams.x &&
-    abs(in.ray.y) * distM <= rayLen * wallDist
+    max(in.ray.z, 0.0) <= safeDepth * in.nearParams.x &&
+    abs(in.ray.y) <= safeDepth * wallDist
   ) {
     let wNorm = sqrt(min(distM * in.nearParams.y, 1.0));
     let zUv = in.nearParams.w + wNorm * in.nearParams.z;
@@ -170,7 +181,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       dNearM = max(dClip, 0.0);
       // Same rule as hifi-sky.wgsl section 3, so terrain and the far arch agree: past the
       // ray's highest point and past what the near lookup covers, the rest is far haze.
-      let dHigh = select(0.0, (b / a) * R, b > 0.0 && a > 1e-12);
+      let dHigh = select(0.0, (b / max(a, 1e-12)) * R, b > 0.0 && a > 1e-12);
       let dCovered = hifiNearCoveredDist(u.cam0.w, dir.z, airThicknessM);
       m2 = max(0.0, dClip - max(dHigh, dCovered)) * invAirM;
     } else {

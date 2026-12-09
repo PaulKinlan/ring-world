@@ -9,6 +9,8 @@
 // - Hoists all per-instance trig (`cos/sin(yaw)`, `sin/cos(theta)`), elevation row blend,
 //   backscatter, tint, and distance calming to the vertex shader as `@interpolate(flat)`.
 // - Alpha-rejects on `albedoAtlas` BEFORE sampling `normalDepthAtlas`.
+// - Draws each billboard as an indexed 4-corner quad so the heavy per-instance vertex work runs
+//   4 times per impostor instead of 6 (`TreePass` binds a 6-entry uint16 index buffer).
 
 const BASE_OFFSET: u32 = 640u;
 const IMPOSTOR_AZIMUTHS: f32 = 8.0;
@@ -76,16 +78,15 @@ struct TreeImpGeom {
 };
 
 fn computeTreeImpGeom(vertIdx: u32, instIdx: u32) -> TreeImpGeom {
-  // Two triangles spanning [-1, 1]^2.
-  var corners = array<vec2<f32>, 6>(
+  // Four quad corners spanning [-1, 1]^2, drawn as indexed triangles (0, 1, 2) and (0, 2, 3):
+  // the same two triangles as a 6-vertex list, with 4 vertex invocations per billboard.
+  var corners = array<vec2<f32>, 4>(
     vec2<f32>(-1.0, -1.0),
     vec2<f32>(1.0, -1.0),
     vec2<f32>(1.0, 1.0),
-    vec2<f32>(-1.0, -1.0),
-    vec2<f32>(1.0, 1.0),
     vec2<f32>(-1.0, 1.0),
   );
-  let q = corners[vertIdx];
+  let q = corners[min(vertIdx, 3u)];
 
   let base = counters[BASE_OFFSET + bucket.ids.x];
   let inst = visibleInstances[base + instIdx];
@@ -135,7 +136,8 @@ fn computeTreeImpGeom(vertIdx: u32, instIdx: u32) -> TreeImpGeom {
     -tanViewDir.x * sy + tanViewDir.y * cy,
     tanViewDir.z,
   );
-  var az = atan2(localViewDir.y, localViewDir.x);
+  let hasAz = localViewDir.x * localViewDir.x + localViewDir.y * localViewDir.y > 1e-12;
+  var az = select(0.0, atan2(localViewDir.y, select(1.0, localViewDir.x, hasAz)), hasAz);
   if (az < 0.0) {
     az += TAU;
   }
@@ -161,9 +163,10 @@ fn computeTreeImpGeom(vertIdx: u32, instIdx: u32) -> TreeImpGeom {
 
   // Tangent-frame billboard axes matching impostorOrthoBasis (right x up = +viewDir).
   let hLen = length(tanViewDir.xy);
+  let safeHLen = max(hLen, 1e-4);
   let tanRight = select(
     vec3<f32>(0.0, 1.0, 0.0),
-    vec3<f32>(-tanViewDir.y / hLen, tanViewDir.x / hLen, 0.0),
+    vec3<f32>(-tanViewDir.y / safeHLen, tanViewDir.x / safeHLen, 0.0),
     hLen > 1e-4,
   );
   let tanUp = cross(tanViewDir, tanRight);

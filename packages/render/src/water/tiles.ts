@@ -20,6 +20,7 @@ import {
   WATER_KIND_IDS,
   wrapTs,
 } from '@arcward/core';
+import { bakeWaterRippleMipsWithWasm, packWaterTileDataWithWasm } from './wasm.ts';
 
 export const WATER_SAMPLES = TILE_MATERIAL_SAMPLES; // 65
 export const WATER_SAMPLE_COUNT = WATER_SAMPLES * WATER_SAMPLES;
@@ -64,6 +65,11 @@ export function packWaterTileData(
   tile: TileData,
   opts?: PackWaterTileOptions,
 ): PackedWaterTile | null {
+  const wasmPacked = packWaterTileDataWithWasm(tile, opts);
+  if (wasmPacked !== undefined) {
+    return wasmPacked;
+  }
+
   const wSurf = tile.waterSurface;
   const wKind = tile.waterKind;
   if (!wSurf || !wKind || wSurf.length < WATER_SAMPLE_COUNT || wKind.length < WATER_SAMPLE_COUNT) {
@@ -294,6 +300,8 @@ export class GpuWaterTileCache {
   readonly #dryKeys = new Set<string>();
   readonly #activeList: ResidentWaterTile[] = [];
   readonly #scratchKey = { level: 0, ts: 0, tu: 0 };
+  readonly #retirePrev: GPUTexture[] = [];
+  readonly #retireNow: GPUTexture[] = [];
   #stamp = 0;
   #destroyed = false;
 
@@ -408,9 +416,22 @@ export class GpuWaterTileCache {
       this.#slots.push(null);
     }
     this.#capacity = nextCap;
-    oldSurfaceBedTex.destroy();
-    oldMetaTex.destroy();
+    this.#retireNow.push(oldSurfaceBedTex, oldMetaTex);
     return true;
+  }
+
+  /** Destroys replaced texture arrays retired at least two frames ago so in-flight GPU work finishes safely. */
+  flushRetired(): void {
+    for (let i = 0; i < this.#retirePrev.length; i++) {
+      this.#retirePrev[i]?.destroy();
+    }
+    this.#retirePrev.length = 0;
+    if (this.#retireNow.length > 0) {
+      for (let i = 0; i < this.#retireNow.length; i++) {
+        this.#retirePrev.push(this.#retireNow[i] as GPUTexture);
+      }
+      this.#retireNow.length = 0;
+    }
   }
 
   get size(): number {
@@ -647,6 +668,14 @@ export class GpuWaterTileCache {
     if (this.#destroyed) return;
     this.#destroyed = true;
     this.clear();
+    for (let i = 0; i < this.#retirePrev.length; i++) {
+      this.#retirePrev[i]?.destroy();
+    }
+    this.#retirePrev.length = 0;
+    for (let i = 0; i < this.#retireNow.length; i++) {
+      this.#retireNow[i]?.destroy();
+    }
+    this.#retireNow.length = 0;
     this.#surfaceBedTex.destroy();
     this.#metaTex.destroy();
   }
@@ -674,49 +703,52 @@ export function createWaterRippleTexture(device: GPUDevice): {
   view: GPUTextureView;
   sampler: GPUSampler;
 } {
-  const mask = RIPPLE_PERIOD - 1;
-  const mip0 = new Uint8Array(RIPPLE_TEX_SIZE * RIPPLE_TEX_SIZE * 4);
-  for (let y = 0; y < RIPPLE_TEX_SIZE; y++) {
-    const py = y * RIPPLE_CELL_STEP;
-    const iy0 = Math.floor(py) & mask;
-    const iy1 = (iy0 + 1) & mask;
-    const fy = py - Math.floor(py);
-    const fy2 = fy * fy;
-    const fym1 = fy - 1;
-    const uy = fy2 * fy * (fy * (fy * 6 - 15) + 10);
-    const duy = 30 * fy2 * fym1 * fym1;
-    for (let x = 0; x < RIPPLE_TEX_SIZE; x++) {
-      const px = x * RIPPLE_CELL_STEP;
-      const ix0 = Math.floor(px) & mask;
-      const ix1 = (ix0 + 1) & mask;
-      const fx = px - Math.floor(px);
-      const fx2 = fx * fx;
-      const fxm1 = fx - 1;
-      const ux = fx2 * fx * (fx * (fx * 6 - 15) + 10);
-      const dux = 30 * fx2 * fxm1 * fxm1;
+  const wasmMips = bakeWaterRippleMipsWithWasm();
+  const mip0 = wasmMips ? null : new Uint8Array(RIPPLE_TEX_SIZE * RIPPLE_TEX_SIZE * 4);
+  if (mip0) {
+    const mask = RIPPLE_PERIOD - 1;
+    for (let y = 0; y < RIPPLE_TEX_SIZE; y++) {
+      const py = y * RIPPLE_CELL_STEP;
+      const iy0 = Math.floor(py) & mask;
+      const iy1 = (iy0 + 1) & mask;
+      const fy = py - Math.floor(py);
+      const fy2 = fy * fy;
+      const fym1 = fy - 1;
+      const uy = fy2 * fy * (fy * (fy * 6 - 15) + 10);
+      const duy = 30 * fy2 * fym1 * fym1;
+      for (let x = 0; x < RIPPLE_TEX_SIZE; x++) {
+        const px = x * RIPPLE_CELL_STEP;
+        const ix0 = Math.floor(px) & mask;
+        const ix1 = (ix0 + 1) & mask;
+        const fx = px - Math.floor(px);
+        const fx2 = fx * fx;
+        const fxm1 = fx - 1;
+        const ux = fx2 * fx * (fx * (fx * 6 - 15) + 10);
+        const dux = 30 * fx2 * fxm1 * fxm1;
 
-      const h00 = rippleCornerHash(ix0, iy0, 0);
-      const h10 = rippleCornerHash(ix1, iy0, 0);
-      const h01 = rippleCornerHash(ix0, iy1, 0);
-      const h11 = rippleCornerHash(ix1, iy1, 0);
-      const k1 = h10 - h00;
-      const k2 = h01 - h00;
-      const k3 = h00 - h10 - h01 + h11;
-      const val = h00 + k1 * ux + k2 * uy + k3 * ux * uy;
-      const gx = (k1 + k3 * uy) * dux;
-      const gy = (k2 + k3 * ux) * duy;
+        const h00 = rippleCornerHash(ix0, iy0, 0);
+        const h10 = rippleCornerHash(ix1, iy0, 0);
+        const h01 = rippleCornerHash(ix0, iy1, 0);
+        const h11 = rippleCornerHash(ix1, iy1, 0);
+        const k1 = h10 - h00;
+        const k2 = h01 - h00;
+        const k3 = h00 - h10 - h01 + h11;
+        const val = h00 + k1 * ux + k2 * uy + k3 * ux * uy;
+        const gx = (k1 + k3 * uy) * dux;
+        const gy = (k2 + k3 * ux) * duy;
 
-      const j00 = rippleCornerHash(ix0, iy0, 0x9e3779b9 | 0);
-      const j10 = rippleCornerHash(ix1, iy0, 0x9e3779b9 | 0);
-      const j01 = rippleCornerHash(ix0, iy1, 0x9e3779b9 | 0);
-      const j11 = rippleCornerHash(ix1, iy1, 0x9e3779b9 | 0);
-      const jit = (j00 * (1 - ux) + j10 * ux) * (1 - uy) + (j01 * (1 - ux) + j11 * ux) * uy;
+        const j00 = rippleCornerHash(ix0, iy0, 0x9e3779b9 | 0);
+        const j10 = rippleCornerHash(ix1, iy0, 0x9e3779b9 | 0);
+        const j01 = rippleCornerHash(ix0, iy1, 0x9e3779b9 | 0);
+        const j11 = rippleCornerHash(ix1, iy1, 0x9e3779b9 | 0);
+        const jit = (j00 * (1 - ux) + j10 * ux) * (1 - uy) + (j01 * (1 - ux) + j11 * ux) * uy;
 
-      const o = (y * RIPPLE_TEX_SIZE + x) * 4;
-      mip0[o] = Math.max(0, Math.min(255, Math.round(val * 255)));
-      mip0[o + 1] = Math.max(0, Math.min(255, Math.round(128 + gx * 63)));
-      mip0[o + 2] = Math.max(0, Math.min(255, Math.round(128 + gy * 63)));
-      mip0[o + 3] = Math.max(0, Math.min(255, Math.round(jit * 255)));
+        const o = (y * RIPPLE_TEX_SIZE + x) * 4;
+        mip0[o] = Math.max(0, Math.min(255, Math.round(val * 255)));
+        mip0[o + 1] = Math.max(0, Math.min(255, Math.round(128 + gx * 63)));
+        mip0[o + 2] = Math.max(0, Math.min(255, Math.round(128 + gy * 63)));
+        mip0[o + 3] = Math.max(0, Math.min(255, Math.round(jit * 255)));
+      }
     }
   }
 
@@ -737,7 +769,21 @@ export function createWaterRippleTexture(device: GPUDevice): {
       minFilter: 'linear',
       mipmapFilter: 'linear',
     });
-    let prev = mip0;
+    if (wasmMips) {
+      let size = RIPPLE_TEX_SIZE;
+      for (let mip = 0; mip < RIPPLE_TEX_MIPS; mip++) {
+        const mipBytes = wasmMips[mip] as Uint8Array<ArrayBuffer>;
+        device.queue.writeTexture(
+          { texture, mipLevel: mip },
+          mipBytes,
+          { bytesPerRow: size * 4 },
+          { width: size, height: size },
+        );
+        size >>= 1;
+      }
+      return { texture, view: texture.createView(), sampler };
+    }
+    let prev = mip0 as Uint8Array<ArrayBuffer>;
     let size = RIPPLE_TEX_SIZE;
     for (let mip = 0; mip < RIPPLE_TEX_MIPS; mip++) {
       device.queue.writeTexture(

@@ -20,7 +20,7 @@ import { lerp, smoothstep } from '@arcward/detmath';
 import { hash2, toUnit } from '@arcward/rng';
 import type { RingContext } from '../../context/ring-context.ts';
 import { createFineCarveGrid, type FineCarveGrid, gatherFineCarves } from '../fine/carve.ts';
-import { needsFineLattice } from '../fine/sublattice.ts';
+import { interiorRimU, needsFineLattice } from '../fine/sublattice.ts';
 import {
   PROVINCE_ROW_MAX,
   PROVINCE_ROW_MIN,
@@ -120,10 +120,15 @@ export function gatherRegion(
   u1: number,
   set: CarveSet,
 ): void {
-  set.ctx = ctx;
+  if (!set || typeof set !== 'object') return;
+  set.ctx = ctx && typeof ctx === 'object' ? ctx : null;
   set.provinces.length = 0;
   set.fineGrid = null;
   if (
+    set.ctx === null ||
+    !ctx.spec ||
+    !Number.isFinite(ctx.spec.circumferenceM) ||
+    ctx.spec.circumferenceM <= 0 ||
     !Number.isFinite(sMid) ||
     !Number.isFinite(halfS) ||
     !Number.isFinite(u0) ||
@@ -144,6 +149,14 @@ export function gatherRegion(
   const Ls = unitS(ctx);
   const Lu = unitU(ctx);
   const minUnit = Math.min(Ls, Lu);
+  if (
+    !Number.isFinite(minUnit) ||
+    minUnit <= 0 ||
+    !Number.isFinite(ctx.provincePeriodS) ||
+    ctx.provincePeriodS <= 0
+  ) {
+    return;
+  }
   const halfU = (u1 - u0) * 0.5;
   const uMid = u0 + halfU;
   const rUnits = (Math.sqrt(halfS * halfS + halfU * halfU) + gatherRadiusM(ctx)) / minUnit;
@@ -192,6 +205,7 @@ export function gatherRegion(
       ns++;
     }
   }
+  if (ai < 0 || ns === 0) return;
   const ax = siteXs[ai] as number;
   const ay = siteYs[ai] as number;
   candIds.length = 0;
@@ -345,6 +359,11 @@ function segFlowDir(
   const dx = (p.bx[k] as number) - (p.ax[k] as number);
   const dy = (p.by[k] as number) - (p.ay[k] as number);
   const len = Math.sqrt(dx * dx + dy * dy);
+  if (!(len > 0) || !Number.isFinite(len)) {
+    out.flowDx = 0;
+    out.flowDy = 0;
+    return;
+  }
   const ux = dx / len;
   const uy = dy / len;
   if (t <= 0 || t >= 1) {
@@ -358,6 +377,11 @@ function segFlowDir(
   const tx = len * ux - slope * uy;
   const ty = len * uy + slope * ux;
   const tl = Math.sqrt(tx * tx + ty * ty);
+  if (!(tl > 0) || !Number.isFinite(tl)) {
+    out.flowDx = ux;
+    out.flowDy = uy;
+    return;
+  }
   out.flowDx = tx / tl;
   out.flowDy = ty / tl;
 }
@@ -573,8 +597,16 @@ export function carveInSet(
   gullies: boolean,
   info: WaterInfo | null,
 ): number {
-  const ctx = set.ctx;
-  if (ctx === null || !Number.isFinite(sAbs) || !Number.isFinite(u) || !Number.isFinite(base)) {
+  const ctx = set && typeof set === 'object' ? set.ctx : null;
+  if (
+    ctx === null ||
+    !ctx.spec ||
+    !Number.isFinite(ctx.spec.circumferenceM) ||
+    ctx.spec.circumferenceM <= 0 ||
+    !Number.isFinite(sAbs) ||
+    !Number.isFinite(u) ||
+    !Number.isFinite(base)
+  ) {
     if (info) {
       info.kind = WATER_KIND_IDS.none;
       info.surfaceM = Number.NaN;
@@ -593,10 +625,11 @@ export function carveInSet(
   if (gullies) {
     if (fg && fg.cols > 0 && fg.rows > 0) {
       const sw = floorMod(sAbs, C);
-      const p = fineGridBlockAt(fg, Math.floor(sw / fg.blockM), Math.floor(u / fg.blockM));
+      const uIn = interiorRimU(u, ctx.halfWidthM);
+      const p = fineGridBlockAt(fg, Math.floor(sw / fg.blockM), Math.floor(uIn / fg.blockM));
       if (p) {
         const rs = relS(p, sw, C);
-        const ru = u - p.originU;
+        const ru = uIn - p.originU;
         const ci = Math.floor(rs / p.cellM);
         const cj = Math.floor(ru / p.cellM);
         if (ci >= 0 && cj >= 0 && ci < p.nx && cj < p.ny) {
@@ -891,6 +924,9 @@ const BLOCK_M = 64;
 function pointSetFor(ctx: RingContext, ts0: number, u: number): CarveSet {
   const ub = Math.floor(u / BLOCK_M);
   if (pointCtx !== ctx || pointTs0 !== ts0 || pointUb !== ub) {
+    // Clear cache key before mutating pointSet so an exception inside gatherRegion never leaves
+    // the previous (pointCtx, pointTs0, pointUb) aliasing a wiped or partial pointSet.
+    pointCtx = null;
     gatherRegion(
       ctx,
       ts0 * BLOCK_M + BLOCK_M * 0.5,
@@ -918,6 +954,8 @@ export function carvePoint(
 ): number {
   const sAbs = ts0 * BLOCK_M + s;
   if (
+    !ctx ||
+    typeof ctx !== 'object' ||
     !Number.isFinite(ts0) ||
     !Number.isFinite(s) ||
     !Number.isFinite(sAbs) ||

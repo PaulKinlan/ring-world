@@ -92,7 +92,12 @@ function sanitizeNameSeed(seed: unknown): number {
 
 function sanitizeLabel(label: unknown): string {
   if (typeof label === 'string') return label;
-  return label === undefined || label === null ? '' : String(label);
+  if (label === undefined || label === null) return '';
+  try {
+    return String(label);
+  } catch {
+    return '';
+  }
 }
 
 /** True when a player's feet at `footH` are close enough vertically to arrive at `feature`. */
@@ -100,7 +105,9 @@ export function withinArrivalHeight(
   footH: number,
   feature: Pick<Feature, 'pos' | 'sizeM'>,
 ): boolean {
-  const maxVertM = Math.min(MAX_ARRIVAL_ALTITUDE_M, Math.max(8, feature.sizeM));
+  if (!Number.isFinite(footH) || !feature || !isValidPos(feature.pos)) return false;
+  const safeSize = Number.isFinite(feature.sizeM) && feature.sizeM > 0 ? feature.sizeM : 0;
+  const maxVertM = Math.min(MAX_ARRIVAL_ALTITUDE_M, Math.max(8, safeSize));
   return Math.abs(footH - feature.pos.h) <= maxVertM;
 }
 
@@ -214,6 +221,9 @@ export class RingAtlas {
       this.#forceSync = true;
       return true;
     }
+    if (!snapshot || typeof snapshot !== 'object') {
+      return false;
+    }
     if (snapshot.ringKey !== this.ringKey) {
       obs.event('atlas.loadIgnored', {
         reason: 'ringKeyMismatch',
@@ -250,7 +260,15 @@ export class RingAtlas {
     const dedupedWaypoints = new Map<number, Waypoint>();
     for (let i = 0; i < rawWaypoints.length; i++) {
       const wp = rawWaypoints[i];
-      if (!wp || !Number.isSafeInteger(wp.id) || wp.id < 1 || !isValidPos(wp.pos)) continue;
+      if (
+        !wp ||
+        !Number.isSafeInteger(wp.id) ||
+        wp.id < 1 ||
+        wp.id >= Number.MAX_SAFE_INTEGER ||
+        !isValidPos(wp.pos)
+      ) {
+        continue;
+      }
       if (wp.id >= this.#waypointIds.next) {
         this.#waypointIds.next = wp.id + 1;
       }
@@ -311,7 +329,7 @@ export class RingAtlas {
 
   /** Appends a waypoint with a session-unique id, dropping the oldest when above `MAX_WAYPOINTS`. */
   setWaypoint(pos: RingPos, label: string, feature?: FeatureRef): Waypoint | null {
-    if (!isValidPos(pos)) return null;
+    if (!isValidPos(pos) || this.#waypointIds.next >= Number.MAX_SAFE_INTEGER) return null;
     const id = this.#waypointIds.next++;
     const cleanLabel = sanitizeLabel(label);
     const wp: Waypoint = isValidRef(feature)
@@ -355,6 +373,10 @@ export class RingAtlas {
 
   /** Returns a snapshot when forced (`loadAtlas`) or dirty past the 1-second tick throttle. */
   takePendingSnapshot(tick: number): AtlasSnapshot | null {
+    if (!Number.isFinite(tick)) return null;
+    if (Number.isFinite(this.#lastSyncTick) && tick < this.#lastSyncTick) {
+      this.#lastSyncTick = tick - ATLAS_SYNC_INTERVAL_TICKS;
+    }
     if (
       !this.#forceSync &&
       (!this.#dirty || tick - this.#lastSyncTick < ATLAS_SYNC_INTERVAL_TICKS)

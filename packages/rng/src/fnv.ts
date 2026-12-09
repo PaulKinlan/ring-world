@@ -10,6 +10,9 @@ const TWO_32 = 0x1_0000_0000;
 
 /** FNV-1a 64 of `bytes`. Returns the hash as [hi, lo] uint32 halves. */
 export function fnv1a64(bytes: Uint8Array): [number, number] {
+  if (!(bytes instanceof Uint8Array)) {
+    throw new RangeError('fnv1a64: bytes must be a Uint8Array');
+  }
   let hi = OFFSET_HI;
   let lo = OFFSET_LO;
   for (let i = 0; i < bytes.length; i++) {
@@ -31,5 +34,8 @@ const utf8 = new TextEncoder();
 
 /** UTF-8 bytes of a string. TextEncoder output is specified exactly, so this is the same everywhere. */
 export function utf8Bytes(s: string): Uint8Array {
+  if (typeof s !== 'string') {
+    throw new RangeError('utf8Bytes: input must be a string');
+  }
   return utf8.encode(s);
 }

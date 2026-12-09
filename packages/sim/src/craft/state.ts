@@ -1,16 +1,22 @@
 // Per-world craft runtime state and public mount/dismount/tier helpers
 // (docs/tasks/sim-flycycle-and-boost.md, Refs #331).
-import type { Ground, RingPos, RingSpec } from '@arcward/core';
+import type { Ground, RingPos, RingSpec, Water } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { wrapPos } from '../core/pos.ts';
 import type { World } from '../core/types.ts';
 import { copyPos } from '../core/world.ts';
-import { EYE_HEIGHT_M, STANDARD_GRAVITY_MPS2 } from '../player/capsule.ts';
+import { createFlatGround, EYE_HEIGHT_M, STANDARD_GRAVITY_MPS2 } from '../player/capsule.ts';
 import { getPlayerGround } from '../player/system.ts';
 import { activeWater, dryWaterState, getWaterState, waterEnabled } from '../water/state.ts';
 import { setCraftControllingView } from './control.ts';
 import { airDensityAt, ringOmegaRadS, rotatingFrameAccel } from './physics.ts';
-import { createCraftState, resetCraftAux, sampleCraftSupport, sanitisePos } from './step.ts';
+import {
+  createCraftState,
+  isCraftTier,
+  resetCraftAux,
+  sampleCraftSupport,
+  sanitisePos,
+} from './step.ts';
 import { DEFAULT_CRAFT_TUNING } from './tuning.ts';
 import type { CraftAccel, CraftState, CraftTier, MountedCraftTier } from './types.ts';
 
@@ -32,6 +38,16 @@ export interface CraftRuntime {
 
 const runtimes = new WeakMap<World, CraftRuntime>();
 const scratchRot: CraftAccel = { aS: 0, aU: 0, aH: 0 };
+const FALLBACK_FLAT_GROUND = createFlatGround(64, 0);
+
+function hasValidRingDims(ring: RingSpec): boolean {
+  return (
+    Number.isFinite(ring.circumferenceM) &&
+    ring.circumferenceM > 0 &&
+    Number.isFinite(ring.widthM) &&
+    ring.widthM > 0
+  );
+}
 
 export function peekCraftRuntime(world: World): CraftRuntime | undefined {
   return runtimes.get(world);
@@ -64,7 +80,14 @@ export function getOrCreateCraftRuntime(world: World): CraftRuntime {
 }
 
 export function resolveCraftGround(rt: CraftRuntime, world: World, ring: RingSpec): Ground {
-  return rt.customGround ?? getPlayerGround(world, ring);
+  if (rt.customGround) return rt.customGround;
+  if (!hasValidRingDims(ring)) return FALLBACK_FLAT_GROUND;
+  return getPlayerGround(world, ring);
+}
+
+export function resolveCraftWater(world: World, ring: RingSpec): Water | null {
+  if (!waterEnabled(world) || !hasValidRingDims(ring)) return null;
+  return activeWater(world);
 }
 
 /** Returns the live craft state for `world`, or `null` when craft has never been activated. */
@@ -86,7 +109,7 @@ function refreshMountTelemetry(rt: CraftRuntime, world: World, tier: CraftTier):
   const ring = world.ring;
   if (!ring) return;
   const ground = resolveCraftGround(rt, world, ring);
-  const water = waterEnabled(world) ? activeWater(world) : null;
+  const water = resolveCraftWater(world, ring);
   const sup = sampleCraftSupport(rt.state.pos, ground, water);
   rt.state.overWater = sup.overWater;
   rt.state.altAglM = Math.max(0, rt.state.pos.h - sup.supportH);
@@ -110,6 +133,9 @@ function refreshMountTelemetry(rt: CraftRuntime, world: World, tier: CraftTier):
 
 /** Mounts the player into `'flycycle'` or `'ship'`, placing craft datum cleanly above support. */
 export function mountCraft(world: World, tier: MountedCraftTier): void {
+  // Only the two mounted tiers have mount tuning; anything else (a corrupted string, a
+  // prototype key) would read undefined parameters and write NaN into the view.
+  if (tier !== 'flycycle' && tier !== 'ship') return;
   const rt = getOrCreateCraftRuntime(world);
   const prevTier = rt.state.tier;
   const wasMounted = rt.state.mounted;
@@ -132,7 +158,7 @@ export function mountCraft(world: World, tier: MountedCraftTier): void {
   wrapPos(rt.state.pos, C);
   if (ring) {
     const ground = resolveCraftGround(rt, world, ring);
-    const water = waterEnabled(world) ? activeWater(world) : null;
+    const water = resolveCraftWater(world, ring);
     const sup = sampleCraftSupport(rt.state.pos, ground, water);
     const minMountH =
       sup.supportH + (tier === 'flycycle' ? params.hoverTargetM : params.minClearanceM);
@@ -205,7 +231,7 @@ export function dismountCraft(world: World): void {
       Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0 ? ring.circumferenceM : 64;
     wrapPos(rt.state.pos, C);
     const ground = resolveCraftGround(rt, world, ring);
-    const water = waterEnabled(world) ? activeWater(world) : null;
+    const water = resolveCraftWater(world, ring);
     const sup = sampleCraftSupport(rt.state.pos, ground, water);
     footH = Math.max(sup.supportH, footH);
     rt.state.pos.h = footH;
@@ -238,6 +264,7 @@ export function dismountCraft(world: World): void {
 
 /** Switches the player's craft tier, mounting/dismounting and emitting lifecycle obs events. */
 export function setCraftTier(world: World, tier: CraftTier): void {
+  if (!isCraftTier(tier)) return;
   if (tier === 'flycycle' || tier === 'ship') {
     mountCraft(world, tier);
     return;

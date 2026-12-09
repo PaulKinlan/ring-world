@@ -41,21 +41,38 @@ interface PlayerRuntime {
 const runtimes = new WeakMap<World, PlayerRuntime>();
 const worldgenGroundCache = new WeakMap<RingSpec, Ground>();
 
-/** True when `ring` carries full RingSpec metadata needed by `@arcward/worldgen`. */
-export function isFullRingSpec(ring: RingSpec): boolean {
-  return typeof ring.seed === 'bigint' && typeof ring.ringClass === 'string';
+/** True when `ring` carries full RingSpec metadata and valid positive dimensions for `@arcward/worldgen`. */
+export function isFullRingSpec(ring: RingSpec | null | undefined): boolean {
+  return (
+    ring != null &&
+    typeof ring === 'object' &&
+    typeof ring.seed === 'bigint' &&
+    typeof ring.ringClass === 'string' &&
+    isValidCircumference(ring.circumferenceM) &&
+    Number.isFinite(ring.widthM) &&
+    ring.widthM > 0
+  );
 }
 
 /**
  * Default `Ground` for a ring: `@arcward/worldgen`'s `groundFor(ringContext(ring))` for full
- * `RingSpec`s (cached per spec), or a flat `h = 0` stand-in for partial test fixtures.
+ * `RingSpec`s (cached per spec), or a flat `h = 0` stand-in for partial/degenerate fixtures.
  */
 export function defaultGroundForRing(ring: RingSpec): Ground {
-  if (!isFullRingSpec(ring)) return createFlatGround(ring.circumferenceM, 0);
+  if (!isFullRingSpec(ring)) {
+    return createFlatGround(
+      ring && isValidCircumference(ring.circumferenceM) ? ring.circumferenceM : 64,
+      0,
+    );
+  }
   let g = worldgenGroundCache.get(ring);
   if (!g) {
-    g = groundFor(sharedRingContext(ring));
-    worldgenGroundCache.set(ring, g);
+    try {
+      g = groundFor(sharedRingContext(ring));
+      worldgenGroundCache.set(ring, g);
+    } catch {
+      return createFlatGround(ring.circumferenceM, 0);
+    }
   }
   return g;
 }
@@ -198,6 +215,19 @@ export function placePlayer(
 const scratchFoot: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 const scratchMove: WaterMove = { moveS: 0, moveU: 0, run: false, rise: false, dive: false };
 
+function resetRuntimeOnRingDetach(world: World): void {
+  const rt = runtimes.get(world);
+  if (!rt) return;
+  rt.lastRing = null;
+  rt.defaultGround = null;
+  rt.hasLastEye = false;
+  rt.capsule.velS = 0;
+  rt.capsule.velU = 0;
+  rt.capsule.velH = 0;
+  rt.capsule.grounded = false;
+  rt.capsule.onSteepSlope = false;
+}
+
 /**
  * Kinematic capsule player controller (order 110, right after `fly` at order 100).
  *
@@ -210,7 +240,11 @@ export const system: System = {
   order: 110,
   tick(world, dtS) {
     const { ring, view, input } = world;
-    if (!ring || !isValidCircumference(ring.circumferenceM) || !Number.isFinite(dtS) || dtS <= 0) {
+    if (!ring || !isValidCircumference(ring.circumferenceM)) {
+      resetRuntimeOnRingDetach(world);
+      return;
+    }
+    if (!Number.isFinite(dtS) || dtS <= 0) {
       return;
     }
 
@@ -248,7 +282,12 @@ export const system: System = {
       const safeTs0 = Number.isFinite(view.pos.ts0) ? view.pos.ts0 : 0;
       const safeS = Number.isFinite(view.pos.s) ? view.pos.s : 0;
       const safeU = Number.isFinite(view.pos.u) ? view.pos.u : 0;
-      const groundH = ground.heightAt(safeTs0, safeS, safeU);
+      let groundH = Number.NaN;
+      try {
+        groundH = ground.heightAt(safeTs0, safeS, safeU);
+      } catch {
+        groundH = Number.NaN;
+      }
       const rawFootH = Number.isFinite(view.pos.h) ? view.pos.h - EYE_HEIGHT_M : Number.NaN;
       const finiteGround = Number.isFinite(groundH);
       const liftedOutOfGround = finiteGround && (!Number.isFinite(rawFootH) || rawFootH < groundH);
@@ -274,13 +313,19 @@ export const system: System = {
     if ((fwd !== 0 || side !== 0) && Number.isFinite(view.yaw)) {
       const cy = Math.cos(view.yaw);
       const sy = Math.sin(view.yaw);
-      const dirS = fwd * cy - side * sy;
-      const dirU = fwd * sy + side * cy;
+      const axisMax = Math.max(Math.abs(fwd), Math.abs(side));
+      const preScale = axisMax > 1 ? 1 / axisMax : 1;
+      const normFwd = fwd * preScale;
+      const normSide = side * preScale;
+      const dirS = normFwd * cy - normSide * sy;
+      const dirU = normFwd * sy + normSide * cy;
       const len = Math.hypot(dirS, dirU);
-      const scale = len > 1 ? 1 / len : 1;
-      const speed = run ? RUN_SPEED_MPS : WALK_SPEED_MPS;
-      moveS = dirS * scale * speed;
-      moveU = dirU * scale * speed;
+      if (Number.isFinite(len) && len > 0) {
+        const scale = len > 1 ? 1 / len : 1;
+        const speed = run ? RUN_SPEED_MPS : WALK_SPEED_MPS;
+        moveS = dirS * scale * speed;
+        moveU = dirU * scale * speed;
+      }
     }
 
     const jumpPressed = discretePressCount(input, INPUT_BUTTONS.jump, 'jumpPresses') > 0;
