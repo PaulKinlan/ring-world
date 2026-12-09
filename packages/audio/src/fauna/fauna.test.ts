@@ -327,4 +327,121 @@ describe('audio-fauna types, weights, DSP voice, cues, and lazy lifecycle (#1309
     // Real budget: < 0.35 ms (350 us) per 128-sample block; fail only at 10x = 3.5 ms (AGENTS.md rule 9).
     expect(msPerBlock).toBeLessThan(3.5);
   });
+
+  it('guards non-finite/negative/fractional frames & buffer bounds and preserves right-panned calls in mono (#1651)', () => {
+    const voice = new FaunaVoice(48_000, 1651, DEFAULT_FAUNA_AUDIO_PARAMS);
+    const activeParams = mergeFaunaAudioParams(emptyFaunaAudioParams(), {
+      faunaDensity: 0.9,
+      ecologyHealth: 0.9,
+      birdActivity: 0.8,
+      daylight: 0.8,
+      airDensity: 1,
+      mono: false,
+    });
+
+    const left = new Float32Array(64);
+    const shortRight = new Float32Array(32);
+    left.fill(0.5);
+    shortRight.fill(0.5);
+
+    // Non-finite and non-positive frame counts must be strict no-ops (no NaN poisoning).
+    voice.render(left, shortRight, Number.NaN, activeParams);
+    voice.render(left, shortRight, Number.POSITIVE_INFINITY, activeParams);
+    voice.render(left, shortRight, -16, activeParams);
+    voice.render(left, shortRight, 0, activeParams);
+    expect(left[0]).toBe(0.5);
+    expect(shortRight[0]).toBe(0.5);
+
+    // Fractional & over-length frames must clamp to min(Math.floor(frames), left.length, right.length).
+    voice.triggerCall('bird', 1, 1);
+    voice.render(left, shortRight, 128.7, activeParams);
+    // Samples beyond shortRight.length (32) must remain untouched, and written samples must be finite.
+    expect(left[32]).toBe(0.5);
+    for (let i = 0; i < 32; i++) {
+      expect(Number.isFinite(left[i] ?? Number.NaN)).toBe(true);
+      expect(Number.isFinite(shortRight[i] ?? Number.NaN)).toBe(true);
+    }
+
+    // Switching mono = true mid-call must downmix (sumL + sumR) * 0.5 instead of dropping hard-right calls.
+    const quietBase = mergeFaunaAudioParams(emptyFaunaAudioParams(), {
+      faunaDensity: 0.9,
+      ecologyHealth: 0.9,
+      birdActivity: 0,
+      insectActivity: 0,
+      gliderActivity: 0,
+      herdProximity: 0,
+      daylight: 0.8,
+      airDensity: 1,
+      mono: false,
+    });
+    const monoVoice = new FaunaVoice(48_000, 1651, quietBase);
+    monoVoice.triggerCall('glider', 1, 1); // hard-right pan (gainL = 0, gainR = 1)
+    const monoParams = { ...quietBase, mono: true };
+    const mL = new Float32Array(256);
+    const mR = new Float32Array(256);
+    let peakL = 0;
+    let maxDiff = 0;
+    for (let block = 0; block < 16; block++) {
+      monoVoice.render(mL, mR, 256, monoParams);
+      for (let i = 0; i < 256; i++) {
+        const l = mL[i] ?? 0;
+        const r = mR[i] ?? 0;
+        peakL = Math.max(peakL, Math.abs(l));
+        maxDiff = Math.max(maxDiff, Math.abs(l - r));
+      }
+    }
+    expect(peakL).toBeGreaterThan(0.01);
+    expect(maxDiff).toBe(0);
+  });
+
+  it('fences stale async addModule resolution/rejection and handles non-finite currentTime in setVolume (#1651)', async () => {
+    const resolvers: Array<() => void> = [];
+    const gainParam = {
+      value: 0.65,
+      setTargetAtTime: vi.fn((_v: number, t: number) => {
+        if (!Number.isFinite(t)) throw new RangeError('non-finite startTime');
+        throw new Error('simulated immutable AudioParam');
+      }),
+    };
+    const fakeCtx = {
+      state: 'running',
+      sampleRate: 48_000,
+      currentTime: Number.NaN,
+      destination: {},
+      audioWorklet: {
+        addModule: vi.fn(
+          () =>
+            new Promise<void>((resolve) => {
+              resolvers.push(resolve);
+            }),
+        ),
+      },
+      createGain: () => ({
+        gain: gainParam,
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      }),
+    } as unknown as AudioContext;
+
+    const prevAWN = (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode;
+    const awnSpy = vi.fn();
+    (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode = awnSpy;
+    try {
+      const ctrl = createFaunaAudioController(fakeCtx);
+      ctrl.unlock();
+      ctrl.update({ birdActivity: 0.8, ecologyHealth: 0.8, airDensity: 1 });
+      // Non-finite currentTime must be sanitized to 0 and throw must fall back to gain.value.
+      ctrl.setVolume(0.42);
+      expect(gainParam.setTargetAtTime).toHaveBeenCalledWith(0.42, 0, 0.04);
+      expect(gainParam.value).toBe(0.42);
+
+      // Disposing before addModule resolves must fence stale worklet instantiation.
+      ctrl.dispose();
+      for (const r of resolvers) r();
+      await ctrl.ready;
+      expect(awnSpy).not.toHaveBeenCalled();
+    } finally {
+      (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode = prevAWN;
+    }
+  });
 });
