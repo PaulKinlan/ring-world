@@ -354,7 +354,12 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
   const onOverlayKey = (e: KeyboardEvent) => {
     if (e.code === 'Escape' && !e.defaultPrevented) {
       const active = doc.activeElement;
-      if (active instanceof HTMLElement && host.contains(active)) {
+      if (
+        active instanceof HTMLElement &&
+        host.contains(active) &&
+        !active.closest('dialog[open]') &&
+        doc.querySelector('dialog[open]') === null
+      ) {
         active.blur();
         e.preventDefault();
       }

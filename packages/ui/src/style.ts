@@ -324,22 +324,27 @@ export const UI_CSS = `
 .aw-lock-hint.aw-show { opacity: 1; transform: translate(-50%, 0); }
 :where(.aw-ui:has(.aw-p-compass:not([hidden]):not(:empty))) .aw-lock-hint { top: 64px; }
 .aw-lock-hint[hidden] { display: none; }
+.aw-ui {
+  --aw-rh-craft: 0px;
+  --aw-rh-atlas: 0px;
+  --aw-rh-privacy: 0px;
+  --aw-rh-presence: 0px;
+}
+.aw-ui:has(.aw-p-craft:not([hidden])) { --aw-rh-craft: 112px; }
+.aw-ui:has(.aw-p-craft:not([hidden]) .aw-craft-instruments:not([hidden])) { --aw-rh-craft: 290px; }
+.aw-ui:has(.aw-p-atlas:not([hidden])) { --aw-rh-atlas: 60px; }
+.aw-ui:has(.aw-privacy-card:not([hidden])) { --aw-rh-privacy: 228px; }
+.aw-ui:has(.aw-p-presence:not([hidden])) { --aw-rh-presence: 52px; }
 .aw-panel.aw-p-perf-hud {
-  max-height: calc(100dvh - 120px);
+  max-height: max(
+    72px,
+    calc(
+      100dvh - 116px - var(--aw-rh-craft) - var(--aw-rh-atlas) - var(--aw-rh-privacy) -
+        var(--aw-rh-presence)
+    )
+  );
   overflow-y: auto;
   overscroll-behavior: contain;
-}
-.aw-ui:has(.aw-p-craft:not([hidden])) .aw-panel.aw-p-perf-hud {
-  max-height: max(180px, calc(100dvh - 210px));
-}
-.aw-ui:has(.aw-p-craft:not([hidden]) .aw-craft-instruments:not([hidden])) .aw-panel.aw-p-perf-hud {
-  max-height: max(180px, calc(100dvh - 388px));
-}
-.aw-ui:has(.aw-privacy-card:not([hidden])) .aw-panel.aw-p-perf-hud {
-  max-height: max(140px, calc(100dvh - 340px));
-}
-.aw-ui:has(.aw-privacy-card:not([hidden])):has(.aw-p-craft:not([hidden]) .aw-craft-instruments:not([hidden])) .aw-panel.aw-p-perf-hud {
-  max-height: max(116px, calc(100dvh - 596px));
 }
 .aw-hud { width: min(26.5em, calc(100dvw - 24px)); font-size: 0.92em; }
 .aw-hud-head {
