@@ -15,6 +15,17 @@ import {
   type SystemsFactory,
 } from './types.ts';
 
+function clampPressDelta(v: number): number {
+  if (!Number.isFinite(v) || v <= 0) return 0;
+  return v >= 255 ? 255 : Math.trunc(v);
+}
+
+function clampMoveAxis(v: number): number {
+  if (!Number.isFinite(v)) return 0;
+  const scaled = v / REPLAY_MOVE_QUANT;
+  return Math.max(-1, Math.min(1, scaled));
+}
+
 /**
  * Re-initializes a fresh `World` from `trace.anchor` and deterministically steps `stepWorld`
  * across every recorded tick in `trace.ticks`, returning the final world, position, look, and
@@ -29,7 +40,17 @@ export function replayCrashTrace(
   const world = createWorld(options.flags ?? []);
   const systems = systemsFactory();
 
-  setRing(world, anchor.spec, anchor.spawn, anchor.look);
+  const safeSpawn = {
+    ts0: Number.isFinite(anchor.spawn.ts0) ? anchor.spawn.ts0 : 0,
+    s: Number.isFinite(anchor.spawn.s) ? anchor.spawn.s : 0,
+    u: Number.isFinite(anchor.spawn.u) ? anchor.spawn.u : 0,
+    h: Number.isFinite(anchor.spawn.h) ? anchor.spawn.h : 0,
+  };
+  const safeLook: readonly [number, number] = [
+    Number.isFinite(anchor.look[0]) ? anchor.look[0] : 0,
+    Number.isFinite(anchor.look[1]) ? anchor.look[1] : 0,
+  ];
+  setRing(world, anchor.spec, safeSpawn, safeLook);
   setMode(world, anchor.mode === 'fly' ? 'fly' : 'walk');
   setFlySpeed(world.fly, Number.isFinite(anchor.flySpeed) ? anchor.flySpeed : 1);
   setTime(world.clock, Number.isFinite(anchor.timeS) ? anchor.timeS : 0);
@@ -60,9 +81,9 @@ export function replayCrashTrace(
     if (t.mode !== undefined) setMode(world, t.mode === 'fly' ? 'fly' : 'walk');
     if (t.flySpeed !== undefined && Number.isFinite(t.flySpeed)) setFlySpeed(world.fly, t.flySpeed);
 
-    input.buttons = t.buttons & 0xffff;
-    input.moveX = Number.isFinite(t.moveX) ? t.moveX / REPLAY_MOVE_QUANT : 0;
-    input.moveY = Number.isFinite(t.moveY) ? t.moveY / REPLAY_MOVE_QUANT : 0;
+    input.buttons = Number.isFinite(t.buttons) ? (t.buttons >>> 0) & 0xffff : 0;
+    input.moveX = clampMoveAxis(t.moveX);
+    input.moveY = clampMoveAxis(t.moveY);
     if (Number.isFinite(t.dLookX)) {
       const nextX = input.lookAccumX + t.dLookX / REPLAY_LOOK_QUANT;
       if (Number.isFinite(nextX)) input.lookAccumX = nextX;
@@ -75,9 +96,9 @@ export function replayCrashTrace(
       const nextW = input.wheelAccum + t.dWheel / REPLAY_WHEEL_QUANT;
       if (Number.isFinite(nextW)) input.wheelAccum = nextW;
     }
-    input.jumpPresses = (input.jumpPresses + (t.dJumpPresses >>> 0)) >>> 0;
-    input.flyTogglePresses = (input.flyTogglePresses + (t.dFlyTogglePresses >>> 0)) >>> 0;
-    input.surveyPresses = (input.surveyPresses + (t.dSurveyPresses >>> 0)) >>> 0;
+    input.jumpPresses = (input.jumpPresses + clampPressDelta(t.dJumpPresses)) >>> 0;
+    input.flyTogglePresses = (input.flyTogglePresses + clampPressDelta(t.dFlyTogglePresses)) >>> 0;
+    input.surveyPresses = (input.surveyPresses + clampPressDelta(t.dSurveyPresses)) >>> 0;
 
     const dtS = t.dtS !== undefined && Number.isFinite(t.dtS) && t.dtS > 0 ? t.dtS : TICK_S;
     stepWorld(world, systems, input, consumed, dtS);
