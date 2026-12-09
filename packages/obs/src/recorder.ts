@@ -112,6 +112,9 @@ export function initObs(opts: ObsInitOptions): void {
   sampleEvery = Number.isFinite(rawSampleEvery) ? Math.max(1, Math.floor(rawSampleEvery)) : 60;
   frameNo = 0;
   sampled = true;
+  // stopObs() from inside a deliver callback leaves the outer flush's `finally` to take
+  // the depth below zero; start every recorder from a clean depth.
+  flushDepth = 0;
   const initNow = perf.now();
   lastHistFlush = Number.isFinite(initNow) ? initNow : 0;
   refreshActive();

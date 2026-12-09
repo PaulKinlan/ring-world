@@ -77,6 +77,8 @@ function scrubEmails(s: string): string {
 const MAX_STACK_LINES = 30;
 const MAX_STACK_LINE_CHARS = 512;
 const URL_USERINFO = /^([a-z][a-z0-9+.-]*:\/\/)[^/?#@\s]+@/i;
+/** `scheme://user:pass@` anywhere in a line: stack frames read `at fn (https://…)` or `fn@https://…`. */
+const URL_USERINFO_ANY = /([a-z][a-z0-9+.-]*:\/\/)[^/?#@\s()]+@/gi;
 const PROTO_REL_ORIGIN = /^\/\/[^/?#]+/;
 
 /** Cleans an error message or other free text before it is recorded. */
@@ -161,7 +163,9 @@ export function scrubStack(stack: string): string {
     .split('\n')
     .slice(0, MAX_STACK_LINES)
     .map((line) => {
-      const cleaned = scrubEmails(line.replace(URL_USERINFO, '$1').replace(STACK_QUERY, dropQuery));
+      const cleaned = scrubEmails(
+        line.replace(URL_USERINFO_ANY, '$1').replace(STACK_QUERY, dropQuery),
+      );
       return cleaned.length > MAX_STACK_LINE_CHARS
         ? `${cleaned.slice(0, MAX_STACK_LINE_CHARS)}…`
         : cleaned;

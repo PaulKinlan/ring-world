@@ -31,6 +31,20 @@ describe('scrubbing (docs/design/32 + obs-record-semantics point 5)', () => {
     const s = 'at f (https://a.test/m.js?token=abc:def:10:5)';
     expect(scrubStack(s)).toBe('at f (https://a.test/m.js:10:5)');
   });
+  it('strips URL user info inside stack frames, not only at the start of a line', () => {
+    const chrome =
+      'Error: x\n    at fn (https://alice:pw@arcward.app/assets/a.js?token=1:10:5)\n' +
+      '    at https://bob@arcward.app/assets/b.js:3:1';
+    expect(scrubStack(chrome)).toBe(
+      'Error: x\n    at fn (https://arcward.app/assets/a.js:10:5)\n' +
+        '    at https://arcward.app/assets/b.js:3:1',
+    );
+    const firefox = 'render@https://carol:s3cret@arcward.app/assets/c.js:7:2';
+    const out = scrubStack(firefox);
+    expect(out).toBe('render@https://arcward.app/assets/c.js:7:2');
+    expect(out).not.toContain('carol');
+    expect(out).not.toContain('s3cret');
+  });
   it('caps long free text', () => {
     expect(scrubText('y'.repeat(2000)).length).toBeLessThan(510);
   });
