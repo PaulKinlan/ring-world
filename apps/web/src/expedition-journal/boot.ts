@@ -35,7 +35,7 @@ const EXPEDITION_JOURNAL_CSS = `
 .aw-ej-host {
   position: fixed;
   left: 14px;
-  top: 224px;
+  top: 326px;
   z-index: 39;
   font: 500 12px/1.35 system-ui, -apple-system, sans-serif;
   color: #edf6ff;
