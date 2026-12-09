@@ -11,8 +11,9 @@ import {
   TILE_BASE_M,
   type ViewState,
 } from '@arcward/core';
-import { isCappedCylinder, isOneillWindowStrip } from '../sky/oneill.ts';
+import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
+import { getKelpForestWasmKernel, type KelpForestWasmKernel } from './wasm/index.ts';
 
 /** Feature flag gating shallow-coast swaying giant kelp forests (`?flags=kelp-forest`). */
 export const KELP_FOREST_FLAG = 'kelp-forest';
@@ -186,6 +187,8 @@ interface CachedKelpSlot {
   amberTint: number;
 }
 
+let nextKelpForestWasmTag = 1;
+
 /** Reusable zero-allocation per-cell cache eliminating bathymetry probes on warm frames. */
 export class KelpForestCellCache {
   ring: RingSpec | null = null;
@@ -194,6 +197,8 @@ export class KelpForestCellCache {
   camCellU = Number.NaN;
   spawnChance = -1;
   count = 0;
+  readonly wasmTag = nextKelpForestWasmTag++;
+  wasmGen = 0;
   readonly slots: CachedKelpSlot[];
 
   constructor() {
@@ -218,7 +223,73 @@ export class KelpForestCellCache {
     this.camCellU = Number.NaN;
     this.spawnChance = -1;
     this.count = 0;
+    this.wasmGen++;
   }
+}
+
+function syncKelpSlotsFromWasm(
+  kernel: KelpForestWasmKernel,
+  cache: KelpForestCellCache,
+  count: number,
+): void {
+  const {
+    slotAbsS,
+    slotU,
+    slotBedH,
+    slotTopZ,
+    slotCanopyR,
+    slotFrondHW,
+    slotYaw,
+    slotPhase,
+    slotSwayAmp,
+    slotAmber,
+  } = kernel;
+  for (let i = 0; i < count; i++) {
+    const slot = cache.slots[i];
+    if (!slot) break;
+    slot.worldAbsS = slotAbsS[i] ?? 0;
+    slot.worldU = slotU[i] ?? 0;
+    slot.bedH = slotBedH[i] ?? -6;
+    slot.topZ = slotTopZ[i] ?? KELP_FOREST_CANOPY_Z_M;
+    slot.canopyRadiusM = slotCanopyR[i] ?? 4;
+    slot.frondHalfWidthM = slotFrondHW[i] ?? 1.4;
+    slot.yawRad = slotYaw[i] ?? 0;
+    slot.phase01 = slotPhase[i] ?? 0;
+    slot.swayAmpM = slotSwayAmp[i] ?? 1;
+    slot.amberTint = slotAmber[i] ?? 0.5;
+  }
+}
+
+function syncKelpSlotsToWasm(kernel: KelpForestWasmKernel, cache: KelpForestCellCache): void {
+  const {
+    slotAbsS,
+    slotU,
+    slotBedH,
+    slotTopZ,
+    slotCanopyR,
+    slotFrondHW,
+    slotYaw,
+    slotPhase,
+    slotSwayAmp,
+    slotAmber,
+  } = kernel;
+  const count = Math.min(cache.count, KELP_FOREST_MAX_CLUSTERS);
+  for (let i = 0; i < count; i++) {
+    const slot = cache.slots[i];
+    if (!slot) break;
+    slotAbsS[i] = slot.worldAbsS;
+    slotU[i] = slot.worldU;
+    slotBedH[i] = slot.bedH;
+    slotTopZ[i] = slot.topZ;
+    slotCanopyR[i] = slot.canopyRadiusM;
+    slotFrondHW[i] = slot.frondHalfWidthM;
+    slotYaw[i] = slot.yawRad;
+    slotPhase[i] = slot.phase01;
+    slotSwayAmp[i] = slot.swayAmpM;
+    slotAmber[i] = slot.amberTint;
+  }
+  kernel.activeTag = cache.wasmTag;
+  kernel.activeGen = cache.wasmGen;
 }
 
 export interface PackKelpForestOptions {
@@ -279,6 +350,7 @@ export function packKelpForestInto(
     cache.camCellU === camCellU &&
     cache.spawnChance === spawnChance;
 
+  const wasmKernel = getKelpForestWasmKernel();
   let probes = 0;
   if (!hit) {
     const seed = seedLow32(ring);
@@ -287,90 +359,162 @@ export function packKelpForestInto(
     const radiusCells = Math.min(KELP_FOREST_GRID_RADIUS, Math.floor(cellsAround * 0.5));
     let count = 0;
 
-    for (let ringIdx = 0; ringIdx <= radiusCells && count < maxOut; ringIdx++) {
-      for (let dsCell = -ringIdx; dsCell <= ringIdx && count < maxOut; dsCell++) {
-        for (let duCell = -ringIdx; duCell <= ringIdx && count < maxOut; duCell++) {
-          if (ringIdx > 0 && Math.abs(dsCell) !== ringIdx && Math.abs(duCell) !== ringIdx) {
-            continue;
+    if (wasmKernel !== null) {
+      const bands = ring.bands;
+      const winPairs =
+        isCappedCylinder(ring) && typeof bands === 'number' && Number.isFinite(bands) && bands >= 2
+          ? windowBandPairCount(ring)
+          : 0;
+      const { cfgF64, cfgI32, candS, candU, pickIdx, pickBedH } = wasmKernel;
+      cfgF64[0] = circM;
+      cfgF64[1] = cellS;
+      cfgF64[2] = cellU;
+      cfgF64[3] = uLimit;
+      cfgF64[4] = spawnChance;
+      cfgI32[0] = camCellS;
+      cfgI32[1] = camCellU;
+      cfgI32[2] = cellsAround;
+      cfgI32[3] = radiusCells;
+      cfgI32[4] = seed | 0;
+      cfgI32[5] = winPairs;
+
+      const candCount = wasmKernel.prepKelpCandidates();
+      for (let k = 0; k < candCount && count < maxOut; k++) {
+        const bedH = sampler(ring, candS[k] ?? 0, candU[k] ?? 0);
+        probes++;
+        if (
+          !Number.isFinite(bedH) ||
+          bedH < KELP_FOREST_MIN_BED_H_M ||
+          bedH > KELP_FOREST_MAX_BED_H_M
+        ) {
+          continue;
+        }
+        pickIdx[count] = k;
+        pickBedH[count] = bedH;
+        count++;
+      }
+
+      wasmKernel.buildKelpSlots(count);
+      syncKelpSlotsFromWasm(wasmKernel, cache, count);
+      cache.ring = ring;
+      cache.sampler = sampler;
+      cache.camCellS = camCellS;
+      cache.camCellU = camCellU;
+      cache.spawnChance = spawnChance;
+      cache.count = count;
+      cache.wasmGen++;
+      wasmKernel.activeTag = cache.wasmTag;
+      wasmKernel.activeGen = cache.wasmGen;
+    } else {
+      for (let ringIdx = 0; ringIdx <= radiusCells && count < maxOut; ringIdx++) {
+        for (let dsCell = -ringIdx; dsCell <= ringIdx && count < maxOut; dsCell++) {
+          for (let duCell = -ringIdx; duCell <= ringIdx && count < maxOut; duCell++) {
+            if (ringIdx > 0 && Math.abs(dsCell) !== ringIdx && Math.abs(duCell) !== ringIdx) {
+              continue;
+            }
+
+            const cS = floorMod(camCellS + dsCell, cellsAround);
+            const cU = camCellU + duCell;
+            const h0 = hashU32(seed ^ 0x5be0cd19, cS, cU);
+            if (hashUnit(h0) > spawnChance) continue;
+
+            const h1 = hashU32(seed ^ 0x1f83d9ab, cS * 19 + 7, cU * 37 + 11);
+            const h2 = hashU32(seed ^ 0x9b05688c, cS * 29 + 5, cU * 17 + 13);
+
+            const jitterS = (0.12 + 0.76 * hashUnit(mixHashU32(h0, 0x9e3779b1))) * cellS;
+            const jitterU = (0.12 + 0.76 * hashUnit(mixHashU32(h0, 0x85ebca77))) * cellU;
+            const worldAbsS = floorMod(cS * cellS + jitterS, circM);
+            const worldU = cU * cellU + jitterU;
+
+            if (Math.abs(worldU) > uLimit) continue;
+
+            const canopyRadiusM = 3.2 + hashUnit(h1) * 4.4; // 3.2..7.6 m subsurface canopy mat
+            if (isKelpInOneillWindow(ring, worldAbsS, canopyRadiusM)) continue;
+
+            const bedH = sampler(ring, worldAbsS, worldU);
+            probes++;
+            if (
+              !Number.isFinite(bedH) ||
+              bedH < KELP_FOREST_MIN_BED_H_M ||
+              bedH > KELP_FOREST_MAX_BED_H_M
+            ) {
+              continue;
+            }
+
+            const slot = cache.slots[count];
+            if (!slot) break;
+            slot.worldAbsS = worldAbsS;
+            slot.worldU = worldU;
+            slot.bedH = bedH;
+            // Fronds rise toward -0.25 m beneath water surface (deeper beds peak slightly lower).
+            slot.topZ = Math.min(
+              KELP_FOREST_CANOPY_Z_M,
+              KELP_FOREST_CANOPY_Z_M - hashUnit(mixHashU32(h1, 0xc2b2ae3d)) * 0.45,
+            );
+            slot.canopyRadiusM = canopyRadiusM;
+            slot.frondHalfWidthM = 1.1 + hashUnit(mixHashU32(h1, 0x27d4eb2f)) * 1.3;
+            slot.yawRad = hashUnit(h2) * Math.PI * 2;
+            slot.phase01 = hashUnit(mixHashU32(h2, 0x165667b1));
+            slot.swayAmpM = 0.8 + hashUnit(mixHashU32(h2, 0x94d049bb)) * 1.4;
+            slot.amberTint = hashUnit(mixHashU32(h0, 0xbf58476d));
+            count++;
           }
-
-          const cS = floorMod(camCellS + dsCell, cellsAround);
-          const cU = camCellU + duCell;
-          const h0 = hashU32(seed ^ 0x5be0cd19, cS, cU);
-          if (hashUnit(h0) > spawnChance) continue;
-
-          const h1 = hashU32(seed ^ 0x1f83d9ab, cS * 19 + 7, cU * 37 + 11);
-          const h2 = hashU32(seed ^ 0x9b05688c, cS * 29 + 5, cU * 17 + 13);
-
-          const jitterS = (0.12 + 0.76 * hashUnit(mixHashU32(h0, 0x9e3779b1))) * cellS;
-          const jitterU = (0.12 + 0.76 * hashUnit(mixHashU32(h0, 0x85ebca77))) * cellU;
-          const worldAbsS = floorMod(cS * cellS + jitterS, circM);
-          const worldU = cU * cellU + jitterU;
-
-          if (Math.abs(worldU) > uLimit) continue;
-
-          const canopyRadiusM = 3.2 + hashUnit(h1) * 4.4; // 3.2..7.6 m subsurface canopy mat
-          if (isKelpInOneillWindow(ring, worldAbsS, canopyRadiusM)) continue;
-
-          const bedH = sampler(ring, worldAbsS, worldU);
-          probes++;
-          if (
-            !Number.isFinite(bedH) ||
-            bedH < KELP_FOREST_MIN_BED_H_M ||
-            bedH > KELP_FOREST_MAX_BED_H_M
-          ) {
-            continue;
-          }
-
-          const slot = cache.slots[count];
-          if (!slot) break;
-          slot.worldAbsS = worldAbsS;
-          slot.worldU = worldU;
-          slot.bedH = bedH;
-          // Fronds rise toward -0.25 m beneath water surface (deeper beds peak slightly lower).
-          slot.topZ = Math.min(
-            KELP_FOREST_CANOPY_Z_M,
-            KELP_FOREST_CANOPY_Z_M - hashUnit(mixHashU32(h1, 0xc2b2ae3d)) * 0.45,
-          );
-          slot.canopyRadiusM = canopyRadiusM;
-          slot.frondHalfWidthM = 1.1 + hashUnit(mixHashU32(h1, 0x27d4eb2f)) * 1.3;
-          slot.yawRad = hashUnit(h2) * Math.PI * 2;
-          slot.phase01 = hashUnit(mixHashU32(h2, 0x165667b1));
-          slot.swayAmpM = 0.8 + hashUnit(mixHashU32(h2, 0x94d049bb)) * 1.4;
-          slot.amberTint = hashUnit(mixHashU32(h0, 0xbf58476d));
-          count++;
         }
       }
-    }
 
-    cache.ring = ring;
-    cache.sampler = sampler;
-    cache.camCellS = camCellS;
-    cache.camCellU = camCellU;
-    cache.spawnChance = spawnChance;
-    cache.count = count;
+      cache.ring = ring;
+      cache.sampler = sampler;
+      cache.camCellS = camCellS;
+      cache.camCellU = camCellU;
+      cache.spawnChance = spawnChance;
+      cache.count = count;
+      cache.wasmGen++;
+    }
   }
 
-  const count = Math.min(cache.count, maxOut);
-  for (let i = 0; i < count; i++) {
-    const slot = cache.slots[i];
-    if (!slot) break;
-    const o = i * KELP_FOREST_INSTANCE_FLOATS;
-    // posAndDepth: (ds, du, bedH, topZ)
-    out[o] = wrapDeltaS(slot.worldAbsS, camAbsS, circM);
-    out[o + 1] = slot.worldU - camU;
-    out[o + 2] = slot.bedH;
-    out[o + 3] = slot.topZ;
-    // sizeAndYaw: (canopyRadiusM, frondHalfWidthM, yawRad, phase01)
-    out[o + 4] = slot.canopyRadiusM;
-    out[o + 5] = slot.frondHalfWidthM;
-    out[o + 6] = slot.yawRad;
-    out[o + 7] = slot.phase01;
-    // swayAndTint: (swayAmpM, amberTint, 0, 0)
-    out[o + 8] = slot.swayAmpM;
-    out[o + 9] = slot.amberTint;
-    out[o + 10] = 0;
-    out[o + 11] = 0;
+  let count = 0;
+  if (wasmKernel !== null && cache.count > 0) {
+    if (wasmKernel.activeTag !== cache.wasmTag || wasmKernel.activeGen !== cache.wasmGen) {
+      syncKelpSlotsToWasm(wasmKernel, cache);
+    }
+    const { cfgF64, cfgI32, outPacked } = wasmKernel;
+    cfgF64[0] = circM;
+    cfgF64[5] = camAbsS;
+    cfgF64[6] = camU;
+    cfgI32[7] = cache.count;
+    cfgI32[8] = maxOut;
+
+    count = wasmKernel.packKelpInstances();
+    const totalFloats = count * KELP_FOREST_INSTANCE_FLOATS;
+    if (totalFloats === outPacked.length) {
+      out.set(outPacked);
+    } else {
+      for (let i = 0; i < totalFloats; i++) {
+        out[i] = outPacked[i] ?? 0;
+      }
+    }
+  } else {
+    count = Math.min(cache.count, maxOut);
+    for (let i = 0; i < count; i++) {
+      const slot = cache.slots[i];
+      if (!slot) break;
+      const o = i * KELP_FOREST_INSTANCE_FLOATS;
+      // posAndDepth: (ds, du, bedH, topZ)
+      out[o] = wrapDeltaS(slot.worldAbsS, camAbsS, circM);
+      out[o + 1] = slot.worldU - camU;
+      out[o + 2] = slot.bedH;
+      out[o + 3] = slot.topZ;
+      // sizeAndYaw: (canopyRadiusM, frondHalfWidthM, yawRad, phase01)
+      out[o + 4] = slot.canopyRadiusM;
+      out[o + 5] = slot.frondHalfWidthM;
+      out[o + 6] = slot.yawRad;
+      out[o + 7] = slot.phase01;
+      // swayAndTint: (swayAmpM, amberTint, 0, 0)
+      out[o + 8] = slot.swayAmpM;
+      out[o + 9] = slot.amberTint;
+      out[o + 10] = 0;
+      out[o + 11] = 0;
+    }
   }
 
   resultOut.count = count;
