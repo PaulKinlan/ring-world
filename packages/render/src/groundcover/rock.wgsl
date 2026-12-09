@@ -59,9 +59,9 @@ fn rockHashToUnit(h: u32) -> f32 {
 
 fn rockSincSafe(x: f32) -> f32 {
   let ax = abs(x);
-  if (ax < 1e-2) {
+  if (ax < 0.2) {
     let x2 = x * x;
-    return 1.0 - x2 * (1.0 / 6.0 - x2 / 120.0);
+    return 1.0 - x2 * (1.0 / 6.0 - x2 * (1.0 / 120.0));
   }
   return sin(x) / x;
 }
@@ -162,16 +162,16 @@ fn evalRockVertex(rockVert: vec4<f32>, inst: RockInstance) -> RockVertexEval {
   );
 
   // Analytical sculpted outward normal transformed by non-uniform rock scale, yaw, and ring curvature.
-  let invScale = vec3<f32>(1.0 / max(scaleVec.x, 1e-4), 1.0 / max(scaleVec.y, 1e-4), 1.0 / max(scaleVec.z, 1e-4));
+  // Dividing out uniform radiusM leaves the exact normalized direction with two scalar divisions.
+  let invScale = vec3<f32>(1.0 / max(stretchXY, 1e-4), max(stretchXY, 0.5), 1.0 / max(flattenZ, 1e-4));
   let scaledN = sculptedDir * invScale;
   let nBase = scaledN * inverseSqrt(max(dot(scaledN, scaledN), 1e-8));
   let nRot = vec3<f32>(nBase.x * cy - nBase.y * sy, nBase.x * sy + nBase.y * cy, nBase.z);
-  let rawWorldN = vec3<f32>(
+  let worldN = vec3<f32>(
     nRot.x * cosTheta - nRot.z * sinTheta,
     nRot.y,
     nRot.x * sinTheta + nRot.z * cosTheta,
   );
-  let worldN = rawWorldN * inverseSqrt(max(dot(rawWorldN, rawWorldN), 1e-8));
 
   var res: RockVertexEval;
   res.camRelPos = camRelPos;
@@ -232,24 +232,6 @@ fn fsRock(in: RockVOut) -> @location(0) vec4<f32> {
   // Grounded contact darkening near base of stone.
   let baseAo = mix(0.46, 1.0, smoothstep(-0.45, 0.55, localZ));
 
-  let ndotl = max(dot(N, L), 0.0);
-  var spec = vec3<f32>(0.0);
-  if (sunVis > 1e-4 && ndotl > 0.0 && vLen2 < 2500.0) {
-    let hv = L + V;
-    let hvLen2 = dot(hv, hv);
-    if (hvLen2 > 1e-8) {
-      let H = hv * inverseSqrt(hvLen2);
-      let ndoth = max(dot(N, H), 0.0);
-      if (ndoth > 0.45) {
-        let h2 = ndoth * ndoth;
-        let h4 = h2 * h2;
-        let h8 = h4 * h4;
-        let h24 = h8 * h8 * h8;
-        spec = sunCol * (h24 * 0.14 * sunVis * (1.0 - 0.65 * topMask));
-      }
-    }
-  }
-
   let skyFill = vec3<f32>(0.15, 0.21, 0.32) * (0.12 + 0.88 * sunVis);
   let groundFill = vec3<f32>(0.05, 0.052, 0.044) * (0.15 + 0.85 * sunVis);
   let hemi = mix(groundFill, skyFill, 0.5 + 0.5 * N.z);
@@ -261,13 +243,33 @@ fn fsRock(in: RockVOut) -> @location(0) vec4<f32> {
   );
   let screenUv = in.pos.xy * invScreen;
   let occ = ambientAt(screenUv, 1.0, distM);
-  var sh = 0.0;
+  var direct = vec3<f32>(0.0);
   if (sunVis > 1e-4) {
-    sh = shadowAt(in.camRelPos, N);
+    let sh = shadowAt(in.camRelPos, N);
+    if (sh > 0.0) {
+      let ndotl = dot(N, L);
+      if (ndotl > 0.0) {
+        var spec = vec3<f32>(0.0);
+        if (vLen2 < 2500.0) {
+          let hvLen2 = 2.0 + 2.0 * dot(V, L);
+          let nDotHVec = ndotl + dot(N, V);
+          if (hvLen2 > 1e-8 && nDotHVec > 0.0) {
+            let ndoth = nDotHVec * inverseSqrt(hvLen2);
+            if (ndoth > 0.45) {
+              let h2 = ndoth * ndoth;
+              let h4 = h2 * h2;
+              let h8 = h4 * h4;
+              spec = sunCol * (h8 * h8 * h8 * 0.14 * sunVis * (1.0 - 0.65 * topMask));
+            }
+          }
+        }
+        let diffuse = alb * sunCol * (ndotl * sunVis * 2.05);
+        direct = (diffuse + spec) * sh;
+      }
+    }
   }
 
-  let diffuse = alb * sunCol * (ndotl * sunVis * 2.05);
-  let color = (alb * hemi * occ + (diffuse + spec) * sh) * baseAo;
+  let color = (alb * hemi * occ + direct) * baseAo;
   return vec4<f32>(color, 1.0);
 }
 // @rock-lit-end

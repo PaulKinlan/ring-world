@@ -126,4 +126,29 @@ describe('takeNextBatch', () => {
     const res = takeNextBatch(ctx, spans(3), 10);
     expect(res).toEqual({ body: undefined, consumed: 3, dropped: 3 });
   });
+
+  it('shrinks oversized event names and error src, and drops sparse holes safely in splitBatches', () => {
+    const bigSrcErr: ObsRecord = {
+      k: 'error',
+      th: 'main',
+      t: 1,
+      msg: 'x',
+      src: `/r/${'a'.repeat(4000)}`,
+      d: { blob: 'y'.repeat(100_000) },
+    };
+    const bigEvent: ObsRecord = {
+      k: 'event',
+      n: `ev.${'z'.repeat(2000)}`,
+      th: 'sim',
+      t: 2,
+      d: { blob: 'w'.repeat(100_000) },
+    };
+    const res = splitBatches(ctx, [null as never, bigSrcErr, bigEvent, undefined as never], 2048);
+    expect(res.dropped).toBe(2);
+    expect(res.bodies).toHaveLength(1);
+    const back = parseBatch(res.bodies[0] ?? '').records;
+    expect(back).toHaveLength(2);
+    expect(back[0]?.k === 'error' && back[0].src?.length).toBeLessThanOrEqual(500);
+    expect(back[1]?.k === 'event' && back[1].n.length).toBeLessThanOrEqual(200);
+  });
 });

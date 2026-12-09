@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:," />
+    <title>Arcward · echo-stones workbench</title>
+    <style>
+      #stats[hidden],
+      #hud[hidden] {
+        display: none;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #000;
+        overflow: hidden;
+        color: #eef3fb;
+        font: 12px/1.35 ui-monospace, Menlo, monospace;
+      }
+      canvas {
+        display: block;
+        width: 100vw;
+        height: 100vh;
+      }
+      #stats {
+        position: fixed;
+        top: 10px;
+        left: 10px;
+        margin: 0;
+        padding: 9px 12px;
+        background: rgb(8 12 18 / 0.78);
+        border: 1px solid rgb(160 190 230 / 0.22);
+        border-radius: 8px;
+        pointer-events: none;
+        white-space: pre;
+      }
+      #hud {
+        position: fixed;
+        top: 10px;
+        right: 10px;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        max-width: 660px;
+        justify-content: flex-end;
+        align-items: center;
+      }
+      #hud button,
+      #hud select,
+      #hud label {
+        padding: 6px 9px;
+        border: 1px solid rgb(255 255 255 / 0.25);
+        border-radius: 6px;
+        background: rgb(10 14 22 / 0.82);
+        color: #eef3fb;
+        font: inherit;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+      #hud button:hover,
+      #hud select:hover {
+        background: rgb(32 45 64 / 0.9);
+      }
+      #hud input[type='range'] {
+        width: 82px;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas></canvas>
+    <pre id="stats">starting…</pre>
+    <div id="hud">
+      <select id="sel-preset" title="Echo-Stones layout preset">
+        <option value="timbre-quartet" selected>Timbre Quartet</option>
+        <option value="cadence-showcase">Cadence Showcase</option>
+        <option value="seam-sanctuary">Seam Sanctuary (s = 0)</option>
+        <option value="weathering-gallery">Weathering Gallery</option>
+      </select>
+      <select id="sel-timbre" title="Resonator timbre filter">
+        <option value="all" selected>Timbre: All</option>
+        <option value="crystal">Crystal</option>
+        <option value="brass">Brass</option>
+        <option value="basalt">Basalt</option>
+        <option value="reed">Reed</option>
+      </select>
+      <select id="sel-cadence" title="Harmonic cadence override">
+        <option value="" selected>Cadence: Preset</option>
+        <option value="beacon">Beacon</option>
+        <option value="welcome">Welcome</option>
+        <option value="warning">Warning</option>
+        <option value="wonder">Wonder</option>
+        <option value="farewell">Farewell</option>
+        <option value="mystery">Mystery</option>
+      </select>
+      <label title="Activation envelope">
+        Act <input id="rng-activation" type="range" min="0" max="1" step="0.05" value="1" />
+      </label>
+      <button id="btn-play" type="button">Playing</button>
+      <button id="btn-reduced" type="button">Reduced motion: off</button>
+      <button id="btn-quality" type="button">Quality: low</button>
+    </div>
+    <script type="module">
+      import { mountEchoStonesWorkbench } from '../src/echo-stones/workbench.ts';
+
+      const canvas = document.querySelector('canvas');
+      const statsEl = document.getElementById('stats');
+      const hudEl = document.getElementById('hud');
+      const params = new URLSearchParams(location.search);
+      const showHud = params.get('hud') !== '0';
+      statsEl.hidden = !showHud;
+      hudEl.hidden = !showHud;
+
+      const syncCanvas = (renderer) => {
+        const w = Math.max(1, Math.round(window.innerWidth || 1280));
+        const h = Math.max(1, Math.round(window.innerHeight || 720));
+        if (canvas.width !== w || canvas.height !== h) {
+          canvas.width = w;
+          canvas.height = h;
+          renderer?.resize(w, h, 1);
+        }
+      };
+      syncCanvas(null);
+
+      let pageClosed = false;
+      let handle = null;
+      let onResize = null;
+      const cleanup = () => {
+        pageClosed = true;
+        if (onResize) {
+          window.removeEventListener('resize', onResize);
+          onResize = null;
+        }
+        handle?.destroy();
+        handle = null;
+      };
+      window.addEventListener('pagehide', cleanup, { once: true });
+      window.addEventListener('pageshow', (e) => {
+        if (e.persisted) location.reload();
+      });
+      const showFatal = (err) => {
+        statsEl.textContent = err instanceof Error ? err.message : String(err);
+      };
+
+      try {
+        handle = await mountEchoStonesWorkbench({
+          canvas,
+          statsEl,
+          search: location.search,
+        });
+      } catch (err) {
+        showFatal(err);
+      }
+
+      if (pageClosed) {
+        cleanup();
+      } else if (handle) {
+        syncCanvas(handle.renderer);
+
+        const presetSel = document.getElementById('sel-preset');
+        const timbreSel = document.getElementById('sel-timbre');
+        const cadenceSel = document.getElementById('sel-cadence');
+        const actInput = document.getElementById('rng-activation');
+        const playBtn = document.getElementById('btn-play');
+        const reducedBtn = document.getElementById('btn-reduced');
+        const qualityBtn = document.getElementById('btn-quality');
+
+        const syncUi = () => {
+          const s = handle.controller.snapshot();
+          presetSel.value = s.preset;
+          timbreSel.value = s.timbreFilter;
+          cadenceSel.value = s.cadenceOverride ?? '';
+          actInput.value = String(s.activation);
+          playBtn.textContent = s.playing ? 'Playing' : 'Paused';
+          reducedBtn.textContent = `Reduced motion: ${s.reducedMotion ? 'on' : 'off'}`;
+          qualityBtn.textContent = `Quality: ${s.quality}`;
+          handle.controller.updateStatsText();
+        };
+        syncUi();
+
+        presetSel.addEventListener('change', () => {
+          handle.controller.setPreset(presetSel.value);
+          syncUi();
+        });
+        timbreSel.addEventListener('change', () => {
+          handle.controller.setTimbreFilter(timbreSel.value);
+          syncUi();
+        });
+        cadenceSel.addEventListener('change', () => {
+          handle.controller.setCadenceOverride(cadenceSel.value || null);
+          syncUi();
+        });
+        actInput.addEventListener('input', () => {
+          handle.controller.setActivation(Number(actInput.value));
+          syncUi();
+        });
+        playBtn.addEventListener('click', () => {
+          handle.controller.setPlaying(!handle.controller.snapshot().playing);
+          syncUi();
+        });
+        reducedBtn.addEventListener('click', () => {
+          handle.controller.setReducedMotion(!handle.controller.snapshot().reducedMotion);
+          syncUi();
+        });
+        qualityBtn.addEventListener('click', () => {
+          const next = handle.controller.snapshot().quality === 'low' ? 'high' : 'low';
+          handle.controller.setQuality(next);
+          handle.renderer.setQuality(next);
+          syncUi();
+        });
+
+        onResize = () => syncCanvas(handle.renderer);
+        window.addEventListener('resize', onResize);
+      }
+    </script>
+  </body>
+</html>

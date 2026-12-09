@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { flushDenormal, TptSvf } from './dsp.ts';
 import { CAVE_REVERB_MAX_BYTES, CAVE_REVERB_MAX_DELAY_S, CaveReverb } from './reverb.ts';
+import { isCaveReverbWasmActive, setCaveReverbWasmDisabledForTest } from './wasm/index.ts';
 
 const RATE = 48_000;
 
@@ -15,6 +16,10 @@ function rms(buf: Float32Array, start = 0, end = buf.length): number {
 }
 
 describe('CaveReverb', () => {
+  afterEach(() => {
+    setCaveReverbWasmDisabledForTest(false);
+  });
+
   it('pre-allocates delay lines within budget (< 64 KB) and caps maximum delay <= 80 ms', () => {
     for (const rate of [44_100, 48_000, 96_000, 192_000]) {
       const rev = new CaveReverb(rate);
@@ -210,6 +215,36 @@ describe('CaveReverb', () => {
     monoRev.processBlock(mL, mR, 4096, 0.85, 0.8, true, 0, 1);
     for (let i = 0; i < 4096; i++) {
       expect(mL[i]).toBe(mR[i]);
+    }
+  });
+
+  it('produces matching outputs in pure-TS fallback mode when WASM is disabled', () => {
+    expect(isCaveReverbWasmActive()).toBe(true);
+    const revW = new CaveReverb(RATE);
+    setCaveReverbWasmDisabledForTest(true);
+    expect(isCaveReverbWasmActive()).toBe(false);
+    const revT = new CaveReverb(RATE);
+
+    const wl = new Float32Array(128);
+    const wr = new Float32Array(128);
+    const tl = new Float32Array(128);
+    const tr = new Float32Array(128);
+    wl[0] = 0.75;
+    wr[0] = -0.5;
+    tl[0] = 0.75;
+    tr[0] = -0.5;
+
+    for (let b = 0; b < 32; b++) {
+      revW.processBlock(wl, wr, 128, 0.8, 0.65, false, 0.1, 0.5);
+      revT.processBlock(tl, tr, 128, 0.8, 0.65, false, 0.1, 0.5);
+      for (let i = 0; i < 128; i++) {
+        expect(Math.abs((wl[i] ?? 0) - (tl[i] ?? 0))).toBeLessThanOrEqual(1e-6);
+        expect(Math.abs((wr[i] ?? 0) - (tr[i] ?? 0))).toBeLessThanOrEqual(1e-6);
+      }
+      wl.fill(0);
+      wr.fill(0);
+      tl.fill(0);
+      tr.fill(0);
     }
   });
 

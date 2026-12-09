@@ -159,7 +159,12 @@ export function getTerrainKernelWasmModule(): WebAssembly.Module | null {
  * `postMessage`) if not yet compiled in this realm.
  */
 export function seedTerrainKernelWasmModule(mod: WebAssembly.Module): void {
-  if (cachedModule === null && mod instanceof WebAssembly.Module) {
+  if (
+    cachedModule === null &&
+    typeof WebAssembly === 'object' &&
+    typeof WebAssembly.Module === 'function' &&
+    mod instanceof WebAssembly.Module
+  ) {
     cachedModule = mod;
     wasmUnavailable = false;
   }
@@ -229,6 +234,18 @@ const MATERIAL_COUNT = TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES;
 
 function ensureRingTables(rt: TerrainKernelRuntime, ctx: RingContext): boolean {
   if (rt.lastCtx === ctx) return true;
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    !Array.isArray(ctx.provinceStyles) ||
+    !ctx.provinceCdf ||
+    !ctx.builderOctaves ||
+    typeof ctx.builderOctaves !== 'object' ||
+    !ctx.localOctaves ||
+    typeof ctx.localOctaves !== 'object'
+  ) {
+    return false;
+  }
   const styleCount = ctx.provinceStyles.length;
   if (
     styleCount === 0 ||
@@ -258,6 +275,23 @@ function ensureRingTables(rt: TerrainKernelRuntime, ctx: RingContext): boolean {
     return false;
   }
 
+  const styles = ctx.provinceStyles;
+  const cdf = ctx.provinceCdf;
+  for (let i = 0; i < styleCount; i++) {
+    const s = styles[i];
+    const cVal = cdf[i];
+    if (
+      !s ||
+      typeof s !== 'object' ||
+      !Number.isFinite(cVal) ||
+      !Number.isFinite(s.heightAmplitudeM) ||
+      !Number.isFinite(s.ridgeWeight) ||
+      !Number.isFinite(s.terraceStepM)
+    ) {
+      return false;
+    }
+  }
+
   rt.lastCtx = null;
   for (let i = 0; i < BUILDER_OCTAVE_COUNT; i++) {
     rt.octH0Builder[i] = octaveStartH0(ctx.builderSeed, i);
@@ -266,11 +300,8 @@ function ensureRingTables(rt: TerrainKernelRuntime, ctx: RingContext): boolean {
     rt.octH0Fbm[i] = octaveStartH0(ctx.fbmSeed, i);
     rt.octH0Ridged[i] = octaveStartH0(ctx.ridgedSeed, i);
   }
-  const styles = ctx.provinceStyles;
-  const cdf = ctx.provinceCdf;
   for (let i = 0; i < styleCount; i++) {
-    const s = styles[i];
-    if (!s) return false;
+    const s = styles[i] as NonNullable<(typeof styles)[number]>;
     rt.provCdf[i] = cdf[i] as number;
     rt.styleAmp[i] = s.heightAmplitudeM;
     rt.styleRidge[i] = s.ridgeWeight;
@@ -294,15 +325,16 @@ export function fillTileBaseHeightsWasm(
   octaveEnd: number,
 ): Float64Array | null {
   if (
-    !colTs0 ||
-    !colS ||
+    !(colTs0 instanceof Float64Array) ||
+    !(colS instanceof Float64Array) ||
     colTs0.length < TILE_HEIGHT_SAMPLES ||
     colS.length < TILE_HEIGHT_SAMPLES ||
     !Number.isInteger(octaveEnd) ||
     octaveEnd < 0 ||
     octaveEnd > TERRAIN_OCTAVES ||
     !Number.isFinite(baseTuVert) ||
-    !Number.isFinite(step)
+    !Number.isFinite(step) ||
+    step <= 0
   ) {
     return null;
   }
@@ -329,7 +361,7 @@ export function fillTileBaseHeightsWasm(
   for (let col = 0; col < TILE_HEIGHT_SAMPLES; col++) {
     const cTs = colTs0[col] as number;
     const cS = colS[col] as number;
-    if (!Number.isFinite(cTs) || !Number.isFinite(cS)) return null;
+    if (!Number.isFinite(cTs) || cTs < 0 || !Number.isFinite(cS) || cS < 0) return null;
     const tilePosS = cTs + cS * INV_TILE_BASE;
     let sNorm = tilePosS * invTilesAround0;
     if (!Number.isFinite(sNorm)) return null;
@@ -385,15 +417,21 @@ export function classifyTileMaterialsWasm(
   outMaterial: Uint8Array,
 ): boolean {
   if (
-    !heights ||
+    !ctx ||
+    typeof ctx !== 'object' ||
+    !ctx.materialIds ||
+    typeof ctx.materialIds !== 'object' ||
+    !(heights instanceof Float32Array) ||
     heights.length < HEIGHT_COUNT ||
-    (hasWater && (!waterSurface || waterSurface.length < MATERIAL_COUNT)) ||
-    !outMaterial ||
+    (hasWater &&
+      (!(waterSurface instanceof Float32Array) || waterSurface.length < MATERIAL_COUNT)) ||
+    !(outMaterial instanceof Uint8Array) ||
     outMaterial.length < MATERIAL_COUNT ||
     !Number.isFinite(step) ||
     step <= 0 ||
     !Number.isFinite(baseTuVert) ||
     !Number.isFinite(ctx.invHalfWidthM) ||
+    ctx.invHalfWidthM <= 0 ||
     !Number.isFinite(ctx.waterLevelM) ||
     !Number.isFinite(ctx.foundationBandM)
   ) {

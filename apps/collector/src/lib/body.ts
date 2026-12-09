@@ -7,7 +7,8 @@ export class TooLarge extends Error {}
  */
 export async function readLimited(request: Request, limit: number): Promise<string> {
   if (!request) return '';
-  const safeLimit = Number.isFinite(limit) && limit >= 0 ? limit : 0;
+  if (!Number.isFinite(limit) || limit < 0) throw new TooLarge();
+  const safeLimit = limit;
   const declared = Number(request.headers.get('Content-Length') ?? 'NaN');
   if (Number.isFinite(declared) && declared > safeLimit) {
     await request.body?.cancel().catch(() => {});
@@ -45,6 +46,17 @@ export function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
     status,
     headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' },
+  });
+}
+
+export function methodNotAllowed(allow = 'GET, HEAD'): Response {
+  return new Response(JSON.stringify({ error: 'method not allowed' }), {
+    status: 405,
+    headers: {
+      Allow: allow,
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+    },
   });
 }
 

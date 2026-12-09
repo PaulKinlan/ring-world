@@ -116,7 +116,7 @@ async function until<T>(f: () => T | undefined, ms = 15_000): Promise<T> {
     const v = f();
     if (v !== undefined && v !== false) return v;
     if (Date.now() > end) throw new Error('timed out');
-    await new Promise((r) => setTimeout(r, 10));
+    await new Promise((r) => setTimeout(r, 2));
   }
 }
 
@@ -135,7 +135,7 @@ function boot(
     telemetry: false,
     dev: false,
     genWorkers: 2,
-    urlSyncMs: 100,
+    urlSyncMs: 20,
     reload: null,
     ...extra,
   });

@@ -1,7 +1,8 @@
 import type { WorldAddress } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import { formatAddress, parseAddress } from './address.ts';
-import { normaliseRingName } from './names.ts';
+import { featureName } from './feature-names.ts';
+import { normaliseRingName, randomRingName } from './names.ts';
 import { decodeSector } from './sector.ts';
 import { splitSyllables, syllable, wordToNumber } from './syllables.ts';
 
@@ -201,5 +202,29 @@ describe('review edge cases', () => {
     expect(splitSyllables(null as unknown as string)).toBeNull();
     expect(wordToNumber('tavu', Number.NaN)).toBeNull();
     expect(wordToNumber('tavu', 0)).toBeNull();
+  });
+
+  it('rejects control characters, oversized addresses, empty formatAddress ring, and bounds flags/tokens', () => {
+    expect(parseAddress('/r/amber\x00hollow')).toHaveProperty('error');
+    expect(parseAddress('/r/amber\r\nhollow')).toHaveProperty('error');
+    expect(parseAddress(`/r/amber?utm=${'a'.repeat(9000)}`)).toHaveProperty('error');
+
+    const manyFlags = Array.from({ length: 200 }, (_, i) => `f${i}`).join(',');
+    const parsedMany = ok(`/r/x?flags=${manyFlags}`);
+    expect(parsedMany.flags.length).toBeLessThanOrEqual(128);
+    expect(parsedMany.flags[0]).toBe('f0');
+
+    const parsedLongToken = ok(
+      `/r/x?class=${'a'.repeat(80)}&gen=${'1'.repeat(80)}&flags=${'b'.repeat(80)},ok`,
+    );
+    expect(parsedLongToken.overrides.ringClass).toBeUndefined();
+    expect(parsedLongToken.gen).toBeUndefined();
+    expect(parsedLongToken.flags).toEqual(['ok']);
+
+    expect(() => formatAddress({ ring: '!!!', overrides: {}, flags: [] })).toThrow(RangeError);
+    expect(() => formatAddress({ ring: '   ', overrides: {}, flags: [] })).toThrow(RangeError);
+
+    expect(randomRingName(null as unknown as () => number)).toBe('baba-baba');
+    expect(typeof featureName(123 as unknown as string, 7)).toBe('string');
   });
 });

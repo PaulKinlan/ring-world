@@ -61,14 +61,15 @@ function smoothWave(cycles: number): number {
   return 2 * (t * t * (3 - 2 * t)) - 1;
 }
 
-function isValidRingGeom(spec: RingSpec): boolean {
+function isValidRingGeom(spec: RingSpec | null | undefined): spec is RingSpec {
   return (
-    Number.isFinite(spec.circumferenceM) &&
-    spec.circumferenceM > 0 &&
-    Number.isFinite(spec.radiusM) &&
-    spec.radiusM > 0 &&
-    Number.isFinite(spec.widthM) &&
-    spec.widthM > 0
+    Boolean(spec && typeof spec === 'object') &&
+    Number.isFinite(spec?.circumferenceM) &&
+    (spec?.circumferenceM ?? 0) > 0 &&
+    Number.isFinite(spec?.radiusM) &&
+    (spec?.radiusM ?? 0) > 0 &&
+    Number.isFinite(spec?.widthM) &&
+    (spec?.widthM ?? 0) > 0
   );
 }
 
@@ -81,13 +82,26 @@ function seedToU32(seed: RingSpec['seed']): number {
   return 0x811c9dc5;
 }
 
+function hasValidLightConfig(light: RingSpec['light'] | undefined): boolean {
+  if (!light) return false;
+  if (light.kind === 'squares') return light.plates != null;
+  if (light.kind === 'orbital') return light.orbit != null;
+  if (light.kind === 'artificial') return light.artificial != null;
+  return false;
+}
+
 function lightPeriodS(spec: RingSpec): number {
+  if (!hasValidLightConfig(spec.light)) return 0;
   if (spec.light.kind === 'squares') {
     const p = spec.light.plates.periodS;
-    if (Number.isFinite(p) && p > 0) return p;
+    if (typeof p === 'number' && Number.isFinite(p) && p > 0) return p;
   }
-  const dayS = dayLengthS(spec);
-  return Number.isFinite(dayS) && dayS > 0 ? dayS : 0;
+  try {
+    const dayS = dayLengthS(spec);
+    return Number.isFinite(dayS) && dayS > 0 ? dayS : 0;
+  } catch {
+    return 0;
+  }
 }
 
 function resetSample(out: TerminatorMicroclimateSample): void {
@@ -141,26 +155,31 @@ export function evaluateTerminatorMicroclimateInto(
   opts?: Readonly<TerminatorMicroclimateOptions>,
   out: TerminatorMicroclimateSample = createTerminatorMicroclimateSample(),
 ): TerminatorMicroclimateSample {
-  resetSample(out);
+  const target = out && typeof out === 'object' ? out : createTerminatorMicroclimateSample();
+  resetSample(target);
 
   if (
     !isValidRingGeom(spec) ||
+    !hasValidLightConfig(spec.light) ||
     !Number.isFinite(absS) ||
     !Number.isFinite(u) ||
     !Number.isFinite(heightM) ||
     !Number.isFinite(timeS)
   ) {
-    return out;
+    return target;
   }
 
   const rho = airDensityAt(spec, heightM);
   const topM = craftAirThicknessM(spec);
-  out.airDensity = Number.isFinite(rho) && rho > 0 ? rho : 0;
-  if (!(out.airDensity > 0) || !(topM > 0) || heightM >= topM) {
-    return out;
+  target.airDensity = Number.isFinite(rho) && rho > 0 ? rho : 0;
+  if (!(target.airDensity > 0) || !(topM > 0) || heightM >= topM) {
+    return target;
   }
 
-  const tuning = opts?.tuning ?? DEFAULT_TERMINATOR_WEATHER_TUNING;
+  const tuning =
+    opts?.tuning && typeof opts.tuning === 'object'
+      ? opts.tuning
+      : DEFAULT_TERMINATOR_WEATHER_TUNING;
   const mask =
     opts?.repairedMask !== undefined && Number.isFinite(opts.repairedMask)
       ? opts.repairedMask >>> 0
@@ -173,11 +192,11 @@ export function evaluateTerminatorMicroclimateInto(
   let schemeScale = 1.0;
   let isDegradedArtificial = false;
   if (spec.light.kind === 'artificial') {
-    const cond = Number.isFinite(spec.light.artificial.condition)
-      ? clamp01(spec.light.artificial.condition)
-      : 0;
+    const art = spec.light.artificial;
+    if (!art || typeof art !== 'object') return target;
+    const cond = Number.isFinite(art.condition) ? clamp01(art.condition) : 0;
     const validMask = mask & ((1 << ARTIFICIAL_SEGMENTS) - 1);
-    if (spec.light.artificial.kind === 'axis-line') {
+    if (art.kind === 'axis-line') {
       const segIndex = Math.min(
         ARTIFICIAL_SEGMENTS - 1,
         Math.max(0, Math.floor((wrappedAbsS / spec.circumferenceM) * ARTIFICIAL_SEGMENTS)),
@@ -189,22 +208,36 @@ export function evaluateTerminatorMicroclimateInto(
       schemeScale = validMask !== 0 ? 1.0 : cond;
       isDegradedArtificial = cond < 0.999;
     }
-    if (schemeScale <= 0) return out;
+    if (schemeScale <= 0) return target;
 
     // Degraded artificial rings flicker at noon/midnight on brownout segments; gate cleanly to dawn/dusk windows.
-    const frac = dayFractionAt(spec, wrappedAbsS, tWrapped);
+    let frac = 0;
+    try {
+      frac = dayFractionAt(spec, wrappedAbsS, tWrapped);
+    } catch {
+      return target;
+    }
     const inDawnOrDusk = (frac > 0.15 && frac < 0.4) || (frac > 0.6 && frac < 0.85);
-    if (!inDawnOrDusk) return out;
+    if (!inDawnOrDusk) return target;
   }
 
-  const rawDuskS = duskDurationS(spec);
+  let rawDuskS = Number.NaN;
+  try {
+    rawDuskS = duskDurationS(spec);
+  } catch {
+    rawDuskS = Number.NaN;
+  }
   const validDusk = Number.isFinite(rawDuskS) && rawDuskS > 0;
   const dtProbe = validDusk ? clamp(rawDuskS * 0.05, 1, 60) : 5;
   const safeDuskS = validDusk ? rawDuskS : 100;
 
-  lightAtInto(spec, wrappedAbsS, u, tWrapped, lightNow, mask);
-  lightAtInto(spec, wrappedAbsS, u, tWrapped - dtProbe, lightPrev, mask);
-  lightAtInto(spec, wrappedAbsS, u, tWrapped + dtProbe, lightNext, mask);
+  try {
+    lightAtInto(spec, wrappedAbsS, u, tWrapped, lightNow, mask);
+    lightAtInto(spec, wrappedAbsS, u, tWrapped - dtProbe, lightPrev, mask);
+    lightAtInto(spec, wrappedAbsS, u, tWrapped + dtProbe, lightNext, mask);
+  } catch {
+    return target;
+  }
 
   const sunNow = clamp01(lightNow.sunVisible);
   const sunPrev = clamp01(lightPrev.sunVisible);
@@ -216,15 +249,19 @@ export function evaluateTerminatorMicroclimateInto(
   if (isDegradedArtificial) {
     // Reject dead-rail ember glow and high-frequency flicker reversals across +/-0.45*duskDurationS.
     const dtMacro = periodS > 0 ? Math.min(safeDuskS * 0.45, periodS * 0.2) : safeDuskS * 0.45;
-    lightAtInto(spec, wrappedAbsS, u, tWrapped - dtMacro, lightPrev, mask);
-    lightAtInto(spec, wrappedAbsS, u, tWrapped + dtMacro, lightNext, mask);
+    try {
+      lightAtInto(spec, wrappedAbsS, u, tWrapped - dtMacro, lightPrev, mask);
+      lightAtInto(spec, wrappedAbsS, u, tWrapped + dtMacro, lightNext, mask);
+    } catch {
+      return target;
+    }
     const macroDelta = clamp01(lightNext.sunVisible) - clamp01(lightPrev.sunVisible);
-    if (Math.abs(macroDelta) <= 0.15) return out;
+    if (Math.abs(macroDelta) <= 0.15) return target;
     rate = macroDelta;
   }
 
   if (penumbra <= TERMINATOR_PENUMBRA_EPS || Math.abs(rate) <= TERMINATOR_RATE_EPS) {
-    return out;
+    return target;
   }
 
   const scaleH = EARTH_SCALE_HEIGHT_M / Math.max(0.1, safeGravityG(spec));
@@ -242,10 +279,10 @@ export function evaluateTerminatorMicroclimateInto(
     DEFAULT_TERMINATOR_WEATHER_TUNING.ceilingScaleH,
   );
   const ceilingM = Math.min(topM, clamp(scaleH * ceilingScaleH, minCeilingM, maxCeilingM));
-  if (!(ceilingM > 0) || heightM >= ceilingM) return out;
+  if (!(ceilingM > 0) || heightM >= ceilingM) return target;
 
   const topTaper = 1 - smoothstep(ceilingM * 0.7, ceilingM, heightM);
-  if (!(topTaper > 0)) return out;
+  if (!(topTaper > 0)) return target;
 
   const safeAgl = Number.isFinite(aglM) ? Math.max(0, aglM) : 0;
   const rawWetness =
@@ -260,14 +297,14 @@ export function evaluateTerminatorMicroclimateInto(
   const heatFactor = 1 - 0.55 * smoothstep(22, 42, rawTempC);
   const moisture = clamp01(rawWetness * coldFactor * heatFactor);
 
-  const rhoFactor = Math.min(1.5, out.airDensity);
+  const rhoFactor = Math.min(1.5, target.airDensity);
   const baseStrength = penumbra * rhoFactor * topTaper * schemeScale;
-  if (!(baseStrength > 0)) return out;
+  if (!(baseStrength > 0)) return target;
 
   const isDawn = rate > 0;
-  out.phase = isDawn ? 'dawn' : 'dusk';
-  out.penumbra = penumbra;
-  out.moisture = moisture;
+  target.phase = isDawn ? 'dawn' : 'dusk';
+  target.penumbra = penumbra;
+  target.moisture = moisture;
 
   // Ground-hugging mist blanket and specular dew glint (strong on warming dawn edge, muted on dusk edge).
   const mistPhaseWeight = isDawn
@@ -300,11 +337,13 @@ export function evaluateTerminatorMicroclimateInto(
     tuning.maxDawnDewGlint,
     DEFAULT_TERMINATOR_WEATHER_TUNING.maxDawnDewGlint,
   );
-  out.mistHeightM = mistHeightM;
-  out.mistDensity = clamp01(
+  target.mistHeightM = mistHeightM;
+  target.mistDensity = clamp01(
     maxDawnMistDensity * mistPhaseWeight * baseStrength * mistAltFactor * moisture,
   );
-  out.dewGlint = clamp01(maxDawnDewGlint * dewPhaseWeight * baseStrength * dewAltFactor * moisture);
+  target.dewGlint = clamp01(
+    maxDawnDewGlint * dewPhaseWeight * baseStrength * dewAltFactor * moisture,
+  );
 
   // Deterministic spatio-temporal gust wave (in [0.85, 1.15]) ensuring dusk gusts strictly exceed dawn gusts.
   const seedPhase = (seedToU32(spec.seed) >>> 8) / 16_777_216;
@@ -317,7 +356,7 @@ export function evaluateTerminatorMicroclimateInto(
     : finiteNonNeg(tuning.duskMaxGustMps, DEFAULT_TERMINATOR_WEATHER_TUNING.duskMaxGustMps);
   const rawAlongMag = alongMax * baseStrength * gustPulse;
   const alongMag = Number.isFinite(rawAlongMag) ? Math.max(0, rawAlongMag) : 0;
-  out.gustS = isDawn ? alongMag : -alongMag;
+  target.gustS = isDawn ? alongMag : -alongMag;
 
   // Rim-wall katabatic drainage flows inward toward the ring centreline (`u = 0`).
   const halfW = spec.widthM * 0.5;
@@ -335,15 +374,15 @@ export function evaluateTerminatorMicroclimateInto(
   const rawRimMag =
     rimDownslopeMaxMps * rimWeight * baseStrength * (isDawn ? 0.45 : 1.0) * gustPulse;
   const rimMag = Number.isFinite(rawRimMag) ? Math.max(0, rawRimMag) : 0;
-  out.gustU = u > 0 ? -rimMag : u < 0 ? rimMag : 0;
+  target.gustU = u > 0 ? -rimMag : u < 0 ? rimMag : 0;
 
-  const rawGustMps = Math.hypot(out.gustS, out.gustU);
-  out.gustMps = Number.isFinite(rawGustMps) ? rawGustMps : 0;
+  const rawGustMps = Math.hypot(target.gustS, target.gustU);
+  target.gustMps = Number.isFinite(rawGustMps) ? rawGustMps : 0;
   const refGustMps = finiteNonNeg(
     tuning.audioGustReferenceMps,
     DEFAULT_TERMINATOR_WEATHER_TUNING.audioGustReferenceMps,
   );
-  out.audioGustLevel = clamp01(out.gustMps / Math.max(1e-3, refGustMps));
+  target.audioGustLevel = clamp01(target.gustMps / Math.max(1e-3, refGustMps));
 
-  return out;
+  return target;
 }

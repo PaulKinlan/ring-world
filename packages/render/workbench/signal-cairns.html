@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:," />
+    <title>Arcward · signal-cairns workbench</title>
+    <style>
+      #stats[hidden],
+      #hud[hidden] {
+        display: none;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #000;
+        overflow: hidden;
+        color: #eef3fb;
+        font: 12px/1.35 ui-monospace, Menlo, monospace;
+      }
+      canvas {
+        display: block;
+        width: 100vw;
+        height: 100vh;
+      }
+      #stats {
+        position: fixed;
+        top: 10px;
+        left: 10px;
+        margin: 0;
+        padding: 9px 12px;
+        background: rgb(8 12 18 / 0.78);
+        border: 1px solid rgb(160 190 230 / 0.22);
+        border-radius: 8px;
+        pointer-events: none;
+        white-space: pre;
+      }
+      #hud {
+        position: fixed;
+        top: 10px;
+        right: 10px;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        max-width: 660px;
+        justify-content: flex-end;
+        align-items: center;
+      }
+      #hud button,
+      #hud select,
+      #hud label {
+        padding: 6px 9px;
+        border: 1px solid rgb(255 255 255 / 0.25);
+        border-radius: 6px;
+        background: rgb(10 14 22 / 0.82);
+        color: #eef3fb;
+        font: inherit;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+      #hud button:hover,
+      #hud select:hover {
+        background: rgb(32 45 64 / 0.9);
+      }
+      #hud input[type='range'] {
+        width: 82px;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas></canvas>
+    <pre id="stats">starting…</pre>
+    <div id="hud">
+      <select id="sel-preset" title="Signal cairn preset">
+        <option value="trail-cluster" selected>Trail Cluster</option>
+        <option value="horizon-beacons">Horizon Beacons</option>
+        <option value="seam-crossing">Seam Crossing (s = 0)</option>
+        <option value="dormant-empty">Dormant Empty</option>
+      </select>
+      <label title="Beacon charge scale">
+        Charge <input id="rng-charge" type="range" min="0" max="2" step="0.1" value="1" />
+      </label>
+      <label title="Cairn scale multiplier">
+        Scale <input id="rng-scale" type="range" min="0.5" max="2" step="0.1" value="1" />
+      </label>
+      <button id="btn-active" type="button">Cairns: on</button>
+      <button id="btn-play" type="button">Playing</button>
+      <button id="btn-reduced" type="button">Reduced motion: off</button>
+      <button id="btn-quality" type="button">Quality: low</button>
+    </div>
+    <script type="module">
+      import { mountSignalCairnsWorkbench } from '../src/signal-cairns/workbench.ts';
+
+      const canvas = document.querySelector('canvas');
+      const statsEl = document.getElementById('stats');
+      const hudEl = document.getElementById('hud');
+      const params = new URLSearchParams(location.search);
+      const showHud = params.get('hud') !== '0';
+      statsEl.hidden = !showHud;
+      hudEl.hidden = !showHud;
+
+      const syncCanvas = (renderer) => {
+        const w = Math.max(1, Math.round(window.innerWidth || 1280));
+        const h = Math.max(1, Math.round(window.innerHeight || 720));
+        if (canvas.width !== w || canvas.height !== h) {
+          canvas.width = w;
+          canvas.height = h;
+          renderer?.resize(w, h, 1);
+        }
+      };
+      syncCanvas(null);
+
+      let pageClosed = false;
+      let handle = null;
+      let onResize = null;
+      const cleanup = () => {
+        pageClosed = true;
+        if (onResize) {
+          window.removeEventListener('resize', onResize);
+          onResize = null;
+        }
+        handle?.destroy();
+        handle = null;
+      };
+      window.addEventListener('pagehide', cleanup, { once: true });
+      window.addEventListener('pageshow', (e) => {
+        if (e.persisted) location.reload();
+      });
+      const showFatal = (err) => {
+        statsEl.textContent = err instanceof Error ? err.message : String(err);
+      };
+
+      try {
+        handle = await mountSignalCairnsWorkbench({
+          canvas,
+          statsEl,
+          search: location.search,
+        });
+      } catch (err) {
+        showFatal(err);
+      }
+
+      if (pageClosed) {
+        cleanup();
+      } else if (handle) {
+        syncCanvas(handle.renderer);
+
+        const presetSel = document.getElementById('sel-preset');
+        const chargeInput = document.getElementById('rng-charge');
+        const scaleInput = document.getElementById('rng-scale');
+        const activeBtn = document.getElementById('btn-active');
+        const playBtn = document.getElementById('btn-play');
+        const reducedBtn = document.getElementById('btn-reduced');
+        const qualityBtn = document.getElementById('btn-quality');
+
+        const syncUi = () => {
+          const s = handle.controller.snapshot();
+          presetSel.value = s.preset;
+          chargeInput.value = String(s.chargeScale);
+          scaleInput.value = String(s.scaleMultiplier);
+          activeBtn.textContent = `Cairns: ${s.active ? 'on' : 'off'}`;
+          playBtn.textContent = s.playing ? 'Playing' : 'Paused';
+          reducedBtn.textContent = `Reduced motion: ${s.reducedMotion ? 'on' : 'off'}`;
+          qualityBtn.textContent = `Quality: ${s.quality}`;
+          handle.controller.updateStatsText();
+        };
+        syncUi();
+
+        presetSel.addEventListener('change', () => {
+          handle.controller.setPreset(presetSel.value);
+          syncUi();
+        });
+        chargeInput.addEventListener('input', () => {
+          handle.controller.setChargeScale(Number(chargeInput.value));
+          syncUi();
+        });
+        scaleInput.addEventListener('input', () => {
+          handle.controller.setScaleMultiplier(Number(scaleInput.value));
+          syncUi();
+        });
+        activeBtn.addEventListener('click', () => {
+          handle.controller.setActive(!handle.controller.snapshot().active);
+          syncUi();
+        });
+        playBtn.addEventListener('click', () => {
+          handle.controller.setPlaying(!handle.controller.snapshot().playing);
+          syncUi();
+        });
+        reducedBtn.addEventListener('click', () => {
+          handle.controller.setReducedMotion(!handle.controller.snapshot().reducedMotion);
+          syncUi();
+        });
+        qualityBtn.addEventListener('click', () => {
+          const next = handle.controller.snapshot().quality === 'low' ? 'high' : 'low';
+          handle.controller.setQuality(next);
+          handle.renderer.setQuality(next);
+          syncUi();
+        });
+
+        onResize = () => syncCanvas(handle.renderer);
+        window.addEventListener('resize', onResize);
+      }
+    </script>
+  </body>
+</html>

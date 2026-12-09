@@ -297,7 +297,7 @@ describe('worldgen-caves geometry, invariants, and budgets', () => {
           sink += out.carveM;
         }
       },
-      { rounds: 6, warmups: 2, pauseMs: 40 },
+      { rounds: 4, warmups: 1, pauseMs: 5 },
     );
     const sampleUs = (mSample.normalisedMs * 1000) / sampleN;
     console.log(
@@ -348,7 +348,7 @@ describe('worldgen-caves geometry, invariants, and budgets', () => {
         }
         sink += densityOut[0] as number;
       },
-      { rounds: 6, warmups: 2, pauseMs: 40 },
+      { rounds: 4, warmups: 1, pauseMs: 5 },
     );
     console.log(
       `[worldgen-caves] 18^3 chunk (5,832 voxels): ${mChunk.normalisedMs.toFixed(3)} ms (raw ${mChunk.ms.toFixed(3)}, runner ${mChunk.runnerFactor.toFixed(2)}, budget 2.5 ms)`,

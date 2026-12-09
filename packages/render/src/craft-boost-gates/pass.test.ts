@@ -1,0 +1,141 @@
+import { type FrameContext, PASS_ORDER, type RingSpec } from '@arcward/core';
+import { describe, expect, it, vi } from 'vitest';
+import { debugRing } from '../debug/ring.ts';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import createCraftBoostGatesPass, {
+  CRAFT_BOOST_GATES_PASS_ORDER,
+  CRAFT_BOOST_GATES_SHADER_WGSL,
+  type CraftBoostGatesPass,
+  flag,
+} from './pass.ts';
+
+function makeFakeDevice(opts: { throwCreateBuffer?: boolean } = {}) {
+  const buffers: Array<{ destroyed: boolean; destroy(): void }> = [];
+  const writeBuffer = vi.fn();
+  const device = {
+    createShaderModule: vi.fn(() => ({})),
+    createBindGroupLayout: vi.fn(() => ({})),
+    createPipelineLayout: vi.fn(() => ({})),
+    createRenderPipeline: vi.fn((desc: GPURenderPipelineDescriptor) => ({ label: desc.label })),
+    createBindGroup: vi.fn(() => ({})),
+    createBuffer: vi.fn(() => {
+      if (opts.throwCreateBuffer) throw new Error('OOM uniforms');
+      const b = {
+        destroyed: false,
+        destroy() {
+          this.destroyed = true;
+        },
+      };
+      buffers.push(b);
+      return b;
+    }),
+    queue: { writeBuffer },
+  } as unknown as GPUDevice;
+  return { device, buffers, writeBuffer };
+}
+
+describe('CraftBoostGatesPass (?flags=craft-boost-gates)', () => {
+  it('auto-discovers cleanly behind ?flags=craft-boost-gates and keeps WGSL safe', () => {
+    const all = discoverPasses();
+    const entry = all.find((p) => p.id === 'craft-boost-gates');
+    expect(entry).toBeDefined();
+    expect(entry?.module.flag).toBe(flag);
+    expect(CRAFT_BOOST_GATES_PASS_ORDER).toBeGreaterThan(PASS_ORDER.clouds);
+    expect(CRAFT_BOOST_GATES_PASS_ORDER).toBeLessThan(PASS_ORDER.resolve);
+    expect(enabledPasses(all, new Set()).some((p) => p.id === 'craft-boost-gates')).toBe(false);
+    expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'craft-boost-gates')).toBe(
+      true,
+    );
+    expect(CRAFT_BOOST_GATES_SHADER_WGSL).not.toContain('return normalize(');
+    expect(CRAFT_BOOST_GATES_SHADER_WGSL).not.toContain('pow(');
+  });
+
+  it('fast-skips with 0 GPU work when empty/inactive, coalesces sharedColorPass, and isolates try/finally + OOM destroy', async () => {
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', { UNIFORM: 0x40, COPY_DST: 0x08 });
+    try {
+      const pass = createCraftBoostGatesPass() as CraftBoostGatesPass;
+      const { device, buffers, writeBuffer } = makeFakeDevice();
+      const ring = debugRing();
+      await pass.init(device, ring);
+
+      const drawCalls: number[] = [];
+      const endSpy = vi.fn();
+      const baseCtx = {
+        device,
+        encoder: {
+          beginRenderPass: () => ({
+            setPipeline: vi.fn(),
+            setBindGroup: vi.fn(),
+            draw: (_v: number, inst: number) => drawCalls.push(inst),
+            end: endSpy,
+          }),
+        },
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        quality: 'high',
+        width: 1280,
+        height: 720,
+        timeS: 10,
+        view: { ts0: 0, s: 0, u: 0, h: 50, yaw: 0, pitch: 0, fovRad: 1.1, mode: 'fly' },
+      } as unknown as FrameContext;
+
+      // 1. Empty gates list skips with 0 buffer writes and 0 draws.
+      pass.encode(baseCtx);
+      expect(pass.lastSkipReason).toBe('empty');
+      expect(writeBuffer).not.toHaveBeenCalled();
+
+      // 2. Inactive flag mutes draw cleanly.
+      pass.setBoostGates([{ pos: { ts0: 0, s: 120, u: 0, h: 65 }, radiusM: 18, state: 'next' }]);
+      pass.setActive(false);
+      pass.encode(baseCtx);
+      expect(pass.lastSkipReason).toBe('inactive');
+      expect(writeBuffer).not.toHaveBeenCalled();
+
+      // 3. Active standalone draw + coalesced sharedColorPass draw.
+      pass.setActive(true);
+      pass.setReducedMotion(true);
+      expect(pass.reducedMotion).toBe(true);
+      pass.encode(baseCtx);
+      expect(pass.lastSkipReason).toBe('ok');
+      expect(pass.lastInstanceCount).toBe(1);
+      expect(pass.lastCoalesced).toBe(false);
+      expect(endSpy).toHaveBeenCalledTimes(1);
+
+      const sharedDraw = vi.fn();
+      const hifiCtx: HifiFrameContext = {
+        ...(baseCtx as HifiFrameContext),
+        sharedColorPass: {
+          encoder: {
+            setViewport: vi.fn(),
+            setScissorRect: vi.fn(),
+            setPipeline: vi.fn(),
+            setBindGroup: vi.fn(),
+            draw: sharedDraw,
+          } as unknown as GPURenderPassEncoder,
+          hasDepth: false,
+        },
+      };
+      pass.encode(hifiCtx);
+      expect(pass.lastCoalesced).toBe(true);
+      expect(sharedDraw).toHaveBeenCalledWith(4, 1);
+
+      // 4. Null/throwing beginRenderPass guards cleanly via try/finally.
+      expect(() => pass.encode(null as unknown as FrameContext)).not.toThrow();
+
+      // 5. Idempotent destroy releases uniform buffer strictly once.
+      pass.destroy();
+      pass.destroy();
+      expect(buffers[0]?.destroyed).toBe(true);
+
+      // 6. OOM during createBuffer cleans up cleanly and rejects.
+      const oom = makeFakeDevice({ throwCreateBuffer: true });
+      await expect(pass.init(oom.device, {} as RingSpec)).rejects.toThrow('OOM uniforms');
+      expect(pass.lastSkipReason).toBe('uninitialized');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});

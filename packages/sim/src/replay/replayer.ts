@@ -34,21 +34,31 @@ function clampMoveAxis(v: number): number {
 export function replayCrashTrace(
   trace: CrashReplayTrace,
   systemsFactory: SystemsFactory,
-  options: ReplayCrashTraceOptions = {},
+  options?: ReplayCrashTraceOptions | null,
 ): CrashReplayResult {
-  const { anchor, ticks } = trace;
-  const world = createWorld(options.flags ?? []);
+  if (!trace || typeof trace !== 'object' || !trace.anchor || !trace.anchor.spec) {
+    throw new TypeError('replayCrashTrace requires a valid CrashReplayTrace with anchor.spec');
+  }
+  if (typeof systemsFactory !== 'function') {
+    throw new TypeError('replayCrashTrace requires a systemsFactory function');
+  }
+  const safeOptions = options ?? {};
+  const { anchor } = trace;
+  const ticks = Array.isArray(trace.ticks) ? trace.ticks : [];
+  const world = createWorld(safeOptions.flags ?? []);
   const systems = systemsFactory();
 
+  const spawn = anchor.spawn;
+  const look = anchor.look;
   const safeSpawn = {
-    ts0: Number.isFinite(anchor.spawn.ts0) ? anchor.spawn.ts0 : 0,
-    s: Number.isFinite(anchor.spawn.s) ? anchor.spawn.s : 0,
-    u: Number.isFinite(anchor.spawn.u) ? anchor.spawn.u : 0,
-    h: Number.isFinite(anchor.spawn.h) ? anchor.spawn.h : 0,
+    ts0: spawn && Number.isFinite(spawn.ts0) ? spawn.ts0 : 0,
+    s: spawn && Number.isFinite(spawn.s) ? spawn.s : 0,
+    u: spawn && Number.isFinite(spawn.u) ? spawn.u : 0,
+    h: spawn && Number.isFinite(spawn.h) ? spawn.h : 0,
   };
   const safeLook: readonly [number, number] = [
-    Number.isFinite(anchor.look[0]) ? anchor.look[0] : 0,
-    Number.isFinite(anchor.look[1]) ? anchor.look[1] : 0,
+    look && Number.isFinite(look[0]) ? look[0] : 0,
+    look && Number.isFinite(look[1]) ? look[1] : 0,
   ];
   setRing(world, anchor.spec, safeSpawn, safeLook);
   setMode(world, anchor.mode === 'fly' ? 'fly' : 'walk');
@@ -67,17 +77,23 @@ export function replayCrashTrace(
 
   // Prime `world.input` from anchor baselines so tick 0 deltas are not swallowed by `stepWorld`.
   const input = emptyInputState();
-  input.buttons = (anchor.initialButtons ?? 0) & 0xffff;
+  input.buttons =
+    anchor.initialButtons !== undefined && Number.isFinite(anchor.initialButtons)
+      ? (anchor.initialButtons >>> 0) & 0xffff
+      : 0;
   input.lookAccumX = consumed.x;
   input.lookAccumY = consumed.y;
   world.input.primed = true;
   copyInput(input, world.input.cur);
   copyInput(input, world.input.prev);
 
-  options.onWorldInit?.(world);
+  safeOptions.onWorldInit?.(world);
 
+  let ticksReplayed = 0;
   for (let i = 0; i < ticks.length; i++) {
-    const t = ticks[i] as CrashReplayTick;
+    const t = ticks[i] as CrashReplayTick | null | undefined;
+    if (!t || typeof t !== 'object') continue;
+    ticksReplayed++;
     if (t.mode !== undefined) setMode(world, t.mode === 'fly' ? 'fly' : 'walk');
     if (t.flySpeed !== undefined && Number.isFinite(t.flySpeed)) setFlySpeed(world.fly, t.flySpeed);
 
@@ -113,6 +129,6 @@ export function replayCrashTrace(
       h: world.view.pos.h,
     },
     finalLook: [world.view.yaw, world.view.pitch],
-    ticksReplayed: ticks.length,
+    ticksReplayed,
   };
 }

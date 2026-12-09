@@ -164,10 +164,21 @@ export function exportWorldBuildingSnapshot(world: World): BuildingSnapshot {
 export function importWorldBuildingSnapshot(world: World, raw: unknown): boolean {
   const rt = getOrCreateRuntime(world);
   syncRing(world, rt);
-  if (!world.ring) return false;
-  const ok = rt.log.importSnapshot(raw, world.ring.circumferenceM);
+  const ring = world.ring;
+  if (
+    !ring ||
+    !Number.isFinite(ring.circumferenceM) ||
+    ring.circumferenceM <= 0 ||
+    !Number.isFinite(ring.widthM) ||
+    ring.widthM <= 0 ||
+    !Number.isFinite(ring.radiusM) ||
+    ring.radiusM <= 0
+  ) {
+    return false;
+  }
+  const ok = rt.log.importSnapshot(raw, ring.circumferenceM, ring.widthM * 0.5);
   if (ok) {
-    rt.log.syncToBuffer(rt.parts, world.tick, world.ring.circumferenceM, rt.state.enclosedShelter);
+    rt.log.syncToBuffer(rt.parts, world.tick, ring.circumferenceM, rt.state.enclosedShelter);
     rt.state.count = rt.parts.count;
   }
   return ok;

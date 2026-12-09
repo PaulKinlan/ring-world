@@ -6,8 +6,17 @@ import type { App } from '../app.ts';
 
 export type { CraftTier };
 
+function isObjectRef(value: unknown): value is object {
+  return value !== null && typeof value === 'object';
+}
+
+function isValidCraftTier(tier: unknown): tier is CraftTier {
+  return tier === 'none' || tier === 'suit' || tier === 'flycycle' || tier === 'ship';
+}
+
 function finiteOr(v: number, fallback: number): number {
-  return Number.isFinite(v) ? v : fallback;
+  const n = Number.isFinite(v) ? v : fallback;
+  return n === 0 ? 0 : n;
 }
 
 function toSetCraftStateMessage(
@@ -16,7 +25,7 @@ function toSetCraftStateMessage(
   return {
     v: PROTOCOL_VERSION,
     type: 'setCraftState',
-    tier: telemetry.tier,
+    tier: isValidCraftTier(telemetry.tier) ? telemetry.tier : 'none',
     mounted: Boolean(telemetry.mounted),
     speedMps: finiteOr(telemetry.speedMps, 0),
     velS: finiteOr(telemetry.velS, 0),
@@ -47,6 +56,14 @@ const latestTelemetry = new WeakMap<App, UiCraftState>();
 
 /** Registers synchronous UI callbacks while `?flags=craft` is active; returns a disposer. */
 export function registerCraftBridge(app: App, handler: CraftBridgeHandler): () => void {
+  if (
+    !isObjectRef(app) ||
+    !isObjectRef(handler) ||
+    typeof handler.setCraftTier !== 'function' ||
+    typeof handler.setCraftReducedMotion !== 'function'
+  ) {
+    return () => {};
+  }
   handlers.set(app, handler);
   return () => {
     if (handlers.get(app) === handler) {
@@ -58,10 +75,11 @@ export function registerCraftBridge(app: App, handler: CraftBridgeHandler): () =
 
 /** Publishes the latest sim `craft` telemetry snapshot to any mounted UI listener and the render worker. */
 export function publishCraftTelemetry(app: App, telemetry: UiCraftState): void {
+  if (!isObjectRef(app) || !isObjectRef(telemetry)) return;
   latestTelemetry.set(app, telemetry);
-  if (handlers.has(app)) {
+  if (handlers.has(app) && typeof app.render?.send === 'function') {
     try {
-      app.render?.send(toSetCraftStateMessage(telemetry));
+      app.render.send(toSetCraftStateMessage(telemetry));
     } catch {
       // Isolate detached/throwing render ports so UI and audio listeners still update.
     }
@@ -79,40 +97,51 @@ export function publishCraftTelemetry(app: App, telemetry: UiCraftState): void {
 
 /** Returns the latest active `craft` telemetry snapshot for `app`, or `undefined` if inactive. */
 export function readLatestCraftTelemetry(app: App): UiCraftState | undefined {
+  if (!isObjectRef(app)) return undefined;
   return latestTelemetry.get(app);
 }
 
 /** Clears cached `craft` telemetry for `app` (e.g., on ring swap or controller teardown). */
 export function clearCraftTelemetry(app: App): void {
+  if (!isObjectRef(app)) return;
   latestTelemetry.delete(app);
 }
 
 /** Sends a dismounted reset message to the render worker when tearing down an active craft controller. */
 export function resetCraftRenderState(app: App): void {
+  if (!isObjectRef(app)) return;
   latestTelemetry.delete(app);
-  app.render?.send({
-    v: PROTOCOL_VERSION,
-    type: 'setCraftState',
-    tier: 'none',
-    mounted: false,
-    speedMps: 0,
-    velS: 0,
-    velU: 0,
-    velH: 0,
-    altAglM: 0,
-    energy: 0,
-    boostActive: false,
-    overWater: false,
-    grounded: true,
-    airDensity: 1,
-    effectiveG: 1,
-    rollRad: 0,
-    reducedMotion: false,
-  });
+  if (typeof app.render?.send !== 'function') return;
+  try {
+    app.render.send({
+      v: PROTOCOL_VERSION,
+      type: 'setCraftState',
+      tier: 'none',
+      mounted: false,
+      speedMps: 0,
+      velS: 0,
+      velU: 0,
+      velH: 0,
+      altAglM: 0,
+      energy: 0,
+      boostActive: false,
+      overWater: false,
+      grounded: true,
+      airDensity: 1,
+      effectiveG: 1,
+      rollRad: 0,
+      reducedMotion: false,
+    });
+  } catch {
+    // Isolate detached/terminated render ports during teardown or ring switch.
+  }
 }
 
 /** Subscribes to live `craft` telemetry snapshots for `app`, replaying the latest if present. */
 export function subscribeCraftTelemetry(app: App, listener: TelemetryListener): () => void {
+  if (!isObjectRef(app) || typeof listener !== 'function') {
+    return () => {};
+  }
   let set = listeners.get(app);
   if (!set) {
     set = new Set();
@@ -127,9 +156,12 @@ export function subscribeCraftTelemetry(app: App, listener: TelemetryListener): 
       // Isolate replay exceptions so callers still receive the unsubscribe handle.
     }
   }
+  let unsubscribed = false;
   return () => {
+    if (unsubscribed) return;
+    unsubscribed = true;
     set.delete(listener);
-    if (set.size === 0) listeners.delete(app);
+    if (set.size === 0 && listeners.get(app) === set) listeners.delete(app);
   };
 }
 
@@ -139,14 +171,14 @@ export function craftUiApi(app: App): {
   setCraftTier?: (tier: CraftTier) => void;
   setCraftReducedMotion?: (reducedMotion: boolean) => void;
 } {
-  if (!handlers.has(app)) return {};
+  if (!isObjectRef(app) || !handlers.has(app)) return {};
   return {
     ...(latestTelemetry.get(app) ? { initialCraft: latestTelemetry.get(app) } : {}),
     setCraftTier(tier) {
-      handlers.get(app)?.setCraftTier(tier);
+      if (isValidCraftTier(tier)) handlers.get(app)?.setCraftTier(tier);
     },
     setCraftReducedMotion(reducedMotion) {
-      handlers.get(app)?.setCraftReducedMotion(reducedMotion);
+      handlers.get(app)?.setCraftReducedMotion(Boolean(reducedMotion));
     },
   };
 }

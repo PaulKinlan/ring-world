@@ -52,6 +52,9 @@ interface StoredEditRecord {
 }
 
 function cloneOp(op: VolumeBrushOp): VolumeBrushOp {
+  if (!op || typeof op !== 'object' || !op.centre || typeof op.centre !== 'object') {
+    throw new RangeError('invalid dig brush op: expected object with centre');
+  }
   const centre = {
     ts0: op.centre.ts0,
     s: op.centre.s,
@@ -116,14 +119,34 @@ function captureAffectedBefore(
     return before;
   }
 
+  if (
+    !ctx?.spec ||
+    !Number.isFinite(ctx.spec.circumferenceM) ||
+    ctx.spec.circumferenceM <= 0 ||
+    !Number.isFinite(ctx.tilesAround0) ||
+    ctx.tilesAround0 <= 0
+  ) {
+    return before;
+  }
   const normCentre = normalisePos(op.centre, ctx.spec.circumferenceM);
+  if (
+    !Number.isFinite(normCentre.ts0) ||
+    !Number.isFinite(normCentre.s) ||
+    !Number.isFinite(normCentre.u) ||
+    !Number.isFinite(normCentre.h)
+  ) {
+    return before;
+  }
   const reach = op.radiusM + VOLUME_BAND_M;
   const cKey = chunkKeyAt(ctx, normCentre.ts0, normCentre.s, normCentre.u, normCentre.h);
   const span = Math.ceil(reach / CHUNK_EXTENT_M) + 1;
   const nCs = ctx.tilesAround0 * CHUNKS_PER_TILE0;
+  if (!Number.isFinite(nCs) || nCs <= 0) return before;
   const side = 2 * span + 1;
+  const scanVol = side * side * side;
   const safeGridBounds =
     Number.isSafeInteger(span) &&
+    Number.isFinite(scanVol) &&
     Number.isSafeInteger(cKey.cu - span) &&
     Number.isSafeInteger(cKey.cu + span) &&
     Number.isSafeInteger(cKey.ch - span) &&
@@ -131,7 +154,7 @@ function captureAffectedBefore(
 
   // When the 3D scan volume exceeds the number of edited chunks (or overflows safe integers),
   // iterate existing chunks directly so large radii never freeze in an O(span^3) scan (#670).
-  if (!safeGridBounds || side * side * side > store.editedChunkCount) {
+  if (!safeGridBounds || scanVol > store.editedChunkCount) {
     const edited = store.listEditedChunks();
     for (let i = 0; i < edited.length; i++) {
       const key = edited[i] as VolumeChunkKey;
@@ -266,8 +289,10 @@ export class DigEditLog {
 /** Replays a sequence of recorded `DigEditEntry`s deterministically into a fresh `VolumeStore`. */
 export function replayEdits(ctx: RingContext, entries: readonly DigEditEntry[]): VolumeStore {
   const store = createVolumeStore(ctx);
+  if (!Array.isArray(entries)) return store;
   for (let i = 0; i < entries.length; i++) {
-    const e = entries[i] as DigEditEntry;
+    const e = entries[i];
+    if (!e || typeof e !== 'object' || !e.op || typeof e.op !== 'object') continue;
     store.applyBrush(e.op);
   }
   return store;
@@ -288,7 +313,7 @@ export function exportDigSnapshot(store: VolumeStore): DigSnapshot {
  * Throws `RangeError` on invalid or tampered snapshots.
  */
 export function stageDigSnapshot(ctx: RingContext, snapshot: unknown): VolumeStore {
-  if (typeof snapshot !== 'object' || snapshot === null) {
+  if (typeof snapshot !== 'object' || snapshot === null || Array.isArray(snapshot)) {
     throw new RangeError('invalid dig snapshot: expected object');
   }
   const snap = snapshot as Partial<DigSnapshot>;

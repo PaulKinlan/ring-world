@@ -133,9 +133,16 @@ export function stepFieldJournal(world: World): void {
   }
 }
 
-/** Returns the active ring's `FieldJournalLog`, or `null` when the flag is off or no ring is loaded. */
+/** Returns the active ring's `FieldJournalLog`, or `null` when the flag is off, no ring is loaded, or circumferenceM is invalid. */
 export function getWorldFieldJournal(world: World): FieldJournalLog | null {
-  if (!fieldJournalEnabled(world) || !world.ring) return null;
+  if (
+    !fieldJournalEnabled(world) ||
+    !world.ring ||
+    !Number.isFinite(world.ring.circumferenceM) ||
+    world.ring.circumferenceM <= 0
+  ) {
+    return null;
+  }
   return syncRing(getOrCreateRuntime(world), world.ring);
 }
 

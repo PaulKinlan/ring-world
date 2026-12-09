@@ -44,7 +44,7 @@ function isNotFoundError(err: unknown): boolean {
 function parseSnapshotText(raw: string, expectedRingKey: RingKey): FieldJournalSnapshot | null {
   try {
     const parsed = JSON.parse(raw) as Partial<FieldJournalSnapshot>;
-    if (!parsed || typeof parsed !== 'object') return null;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
     if (parsed.version !== FIELD_JOURNAL_SNAPSHOT_VERSION) return null;
     if (parsed.ringKey !== expectedRingKey) return null;
     if (!Array.isArray(parsed.entries)) return null;
@@ -64,7 +64,7 @@ async function resolveOpfsDir(
         : typeof navigator !== 'undefined' && navigator.storage?.getDirectory
           ? await navigator.storage.getDirectory()
           : null;
-    if (!root) return null;
+    if (!root || typeof root.getDirectoryHandle !== 'function') return null;
     return await root.getDirectoryHandle(OPFS_DIR, { create: true });
   } catch {
     return null;
@@ -208,8 +208,10 @@ export async function createFieldJournalStore(
         let raw: string | null = null;
         try {
           const snap = getter();
-          if (!snap) continue;
-          raw = JSON.stringify(snap);
+          if (!snap || typeof snap !== 'object' || Array.isArray(snap)) continue;
+          const serialized = JSON.stringify(snap);
+          if (typeof serialized !== 'string') continue;
+          raw = serialized;
         } catch {
           continue;
         }
@@ -248,20 +250,39 @@ export async function createFieldJournalStore(
       return backend;
     },
     async load(ringKey: RingKey): Promise<FieldJournalSnapshot | null> {
+      if (typeof ringKey !== 'string' || ringKey.length === 0) return null;
       const raw = await readRaw(ringKey);
       if (!raw) return null;
       return parseSnapshotText(raw, ringKey);
     },
     async save(ringKey: RingKey, snapshot: FieldJournalSnapshot): Promise<boolean> {
-      if (disposed) return false;
+      if (
+        disposed ||
+        typeof ringKey !== 'string' ||
+        ringKey.length === 0 ||
+        !snapshot ||
+        typeof snapshot !== 'object' ||
+        Array.isArray(snapshot)
+      ) {
+        return false;
+      }
       try {
-        return await writeRaw(ringKey, JSON.stringify(snapshot));
+        const serialized = JSON.stringify(snapshot);
+        if (typeof serialized !== 'string') return false;
+        return await writeRaw(ringKey, serialized);
       } catch {
         return false;
       }
     },
     scheduleSave(ringKey: RingKey, getSnapshot: () => FieldJournalSnapshot | null): void {
-      if (disposed) return;
+      if (
+        disposed ||
+        typeof ringKey !== 'string' ||
+        ringKey.length === 0 ||
+        typeof getSnapshot !== 'function'
+      ) {
+        return;
+      }
       pending.set(ringKey, getSnapshot);
       if (timer !== null) clearTimeout(timer);
       timer = setTimeout(() => {
