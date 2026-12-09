@@ -214,20 +214,34 @@ function hashCell(seed: number, cx: number, cu: number): number {
 
 /**
  * Deterministically locates the nearest ring-seeded landmark beacon around `pos` on a 1,200 m
- * ring-aligned grid (zero `@arcward/worldgen` dependency, zero heap allocations beyond return value).
+ * ring-aligned grid using full circumferential `worldS = (pos.ts0 ?? 0) * 64 + pos.s` and
+ * wrap-safe shortest-arc distance across `spec.circumferenceM` (zero `@arcward/worldgen` import).
  */
 export function findNearestRingLandmark(
-  spec: Pick<RingSpec, 'seed' | 'widthM'> | null | undefined,
-  pos: Pick<RingPos, 's' | 'u'>,
+  spec:
+    | (Pick<RingSpec, 'seed' | 'widthM'> & { readonly circumferenceM?: number })
+    | null
+    | undefined,
+  pos: Pick<RingPos, 's' | 'u'> & { readonly ts0?: number },
 ): LandmarkTarget {
   const seed =
     typeof spec?.seed === 'bigint' ? Number(spec.seed & 0xffff_ffffn) >>> 0 : 0x4a7c_19e3;
-  const cellM = 1_200;
+  const rawCirc =
+    typeof spec?.circumferenceM === 'number' &&
+    Number.isFinite(spec.circumferenceM) &&
+    spec.circumferenceM >= 1_200
+      ? spec.circumferenceM
+      : 0;
+  const cellsAround = rawCirc > 0 ? Math.max(2, Math.round(rawCirc / 1_200)) : 0;
+  const cellM = cellsAround > 0 ? rawCirc / cellsAround : 1_200;
   const halfW =
     typeof spec?.widthM === 'number' && Number.isFinite(spec.widthM) && spec.widthM > 0
       ? spec.widthM * 0.45
       : 100_000;
-  const curS = Number.isFinite(pos.s) ? pos.s : 0;
+  const ts0 = typeof pos.ts0 === 'number' && Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const localS = Number.isFinite(pos.s) ? pos.s : 0;
+  const rawWorldS = ts0 * 64 + localS;
+  const curS = rawCirc > 0 ? ((rawWorldS % rawCirc) + rawCirc) % rawCirc : rawWorldS;
   const curU = Number.isFinite(pos.u) ? pos.u : 0;
   const baseCs = Math.floor(curS / cellM);
   const baseCu = Math.floor(curU / cellM);
@@ -237,14 +251,19 @@ export function findNearestRingLandmark(
 
   for (let dsCell = -1; dsCell <= 1; dsCell++) {
     for (let duCell = -1; duCell <= 1; duCell++) {
-      const cs = baseCs + dsCell;
+      const csRaw = baseCs + dsCell;
+      const cs = cellsAround > 0 ? ((csRaw % cellsAround) + cellsAround) % cellsAround : csRaw;
       const cu = baseCu + duCell;
       const h1 = hashCell(seed, cs, cu);
       const h2 = hashCell(seed ^ 0x9e37_79b9, cs, cu);
       const lx = (cs + 0.15 + (h1 / 0xffff_ffff) * 0.7) * cellM;
       const luRaw = (cu + 0.15 + (h2 / 0xffff_ffff) * 0.7) * cellM;
       const lu = Math.max(-halfW, Math.min(halfW, luRaw));
-      const dS = lx - curS;
+      let dS = lx - curS;
+      if (rawCirc > 0) {
+        if (dS > rawCirc * 0.5) dS -= rawCirc;
+        else if (dS < -rawCirc * 0.5) dS += rawCirc;
+      }
       const dU = lu - curU;
       const distSq = dS * dS + dU * dU;
       if (distSq >= 25 && distSq < bestDistSq) {
@@ -396,6 +415,7 @@ export function createSpatialAudioCompassSynth(
         try {
           osc.disconnect();
           env.disconnect();
+          if (outNode !== env) outNode.disconnect();
         } catch {
           // Ignore teardown errors.
         }

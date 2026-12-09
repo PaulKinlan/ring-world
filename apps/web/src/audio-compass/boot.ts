@@ -2,8 +2,8 @@
 // - Spatial cardinal crossing ear-cons + on-demand stereo-panned "Ping Nearest Landmark" bell
 // - Optional WCAG-calm airborne glide variometer (`aglM > 15 m`, silent in level cruise)
 // - Collision-free `Alt+Shift+8` (`Digit8`) + paired capture-phase `Escape`, zero-`innerHTML`
-//   WCAG 2.2 AA `#5106`-compliant HUD at `top: 60px; right: 12px` (zero overlap with `.aw-bottom-left`,
-//   `Share | Saved`, `COMPASS`, `RING`, `PERFORMANCE`, `PRIVACY`), and idempotent `stop()`.
+//   WCAG 2.2 AA `#5106`-compliant HUD at `top: 12px; right: 184px` (zero overlap with `.aw-bottom-left`,
+//   `Share | Saved`, `PERFORMANCE`, `COMPASS`, `RING`, `PRIVACY`), and idempotent `stop()`.
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
 import {
@@ -184,7 +184,7 @@ function acquireStyle(doc: Document): void {
   const style = doc.createElement('style');
   style.id = STYLE_ID;
   style.textContent = [
-    '.aw-ac-host{position:fixed;top:60px;right:12px;z-index:26;display:flex;flex-direction:column;align-items:flex-end;gap:8px;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:12px;line-height:1.4;color:#eef4ff;pointer-events:none;}',
+    '.aw-ac-host{position:fixed;top:12px;right:184px;z-index:26;display:flex;flex-direction:column;align-items:flex-end;gap:8px;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:12px;line-height:1.4;color:#eef4ff;pointer-events:none;}',
     'html.aw-clean .aw-ac-host,body:has(.aw-ui.aw-clean) .aw-ac-host{display:none;}',
     '.aw-ac-pill,.aw-ac-btn{pointer-events:auto;appearance:none;border:1px solid rgba(158,197,254,0.42);background:rgba(11,16,26,0.92);color:#eef4ff;border-radius:999px;min-height:36px;padding:6px 12px;font-size:12px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:6px;box-shadow:0 4px 16px rgba(0,0,0,0.4);}',
     '.aw-ac-pill:hover,.aw-ac-btn:hover{background:rgba(20,30,48,0.96);border-color:#93c5fd;}',

@@ -26,11 +26,11 @@ describe('audio-compass — Chromium DOM, Alt+Shift+8, capture Escape & zero-ove
     expect(host).not.toBeNull();
     expect(document.getElementById('aw-audio-compass-style')).not.toBeNull();
 
-    // Verify top-right placement clears Share (top:12px height ~36px) and .aw-bottom-left.
+    // Verify top-right placement clears Share | Saved & PERFORMANCE (right: 12px) and .aw-bottom-left.
     const style = window.getComputedStyle(host as HTMLElement);
     expect(style.position).toBe('fixed');
-    expect(style.top).toBe('60px');
-    expect(style.right).toBe('12px');
+    expect(style.top).toBe('12px');
+    expect(style.right).toBe('184px');
 
     // Alt+Shift+8 opens drawer; capture-phase Escape closes it.
     window.dispatchEvent(

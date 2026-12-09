@@ -313,9 +313,27 @@ describe('audio-compass — pure bearing, landmark pitch, variometer & Web Audio
     const farHz = landmarkDistanceToPitchHz(3500);
     expect(closeHz).toBeGreaterThan(farHz * 1.8);
 
-    const lm = findNearestRingLandmark({ seed: 0x1234n, widthM: 1_000_000 }, { s: 100, u: 50 });
-    expect(lm.distanceM).toBeGreaterThanOrEqual(5);
-    expect(lm.distanceM).toBeLessThan(2000);
+    const spec = { seed: 0x1234n, widthM: 1_000_000, circumferenceM: 20_480 };
+    const lm0 = findNearestRingLandmark(spec, { ts0: 0, s: 20, u: 50 });
+    const lmFar = findNearestRingLandmark(spec, { ts0: 200, s: 20, u: 50 });
+    expect(lm0.distanceM).toBeGreaterThanOrEqual(5);
+    expect(lm0.distanceM).toBeLessThan(2000);
+    // Distant tiles (`ts0 = 0` vs `ts0 = 200`, 12.8 km apart) resolve distinct landmarks.
+    expect(Math.hypot(lmFar.s - lm0.s, lmFar.u - lm0.u)).toBeGreaterThan(2000);
+
+    // Moving 100 m along `lm0.bearingRad` strictly decreases distance to `lm0`.
+    const stepS = 20 + Math.cos(lm0.bearingRad) * 100;
+    const stepU = 50 + Math.sin(lm0.bearingRad) * 100;
+    const closer = findNearestRingLandmark(spec, {
+      ts0: Math.floor(stepS / 64),
+      s: ((stepS % 64) + 64) % 64,
+      u: stepU,
+    });
+    expect(closer.distanceM).toBeLessThan(lm0.distanceM);
+
+    // Circumference wrap seam (`ts0 = 319, s = 60` -> `20,476 m` on `20,480 m` cylinder) wraps cleanly.
+    const seam = findNearestRingLandmark(spec, { ts0: 319, s: 60, u: 50 });
+    expect(seam.distanceM).toBeLessThan(1500);
   });
 
   it('computes WCAG-calm airborne variometer (silent grounded/level, rising climb, no pulse under reducedMotion) and never closes shared ctx', () => {
