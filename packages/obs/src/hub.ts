@@ -1,6 +1,7 @@
 // The main-thread hub (plan section 10): gathers records from every thread's obs port and
 // from the main thread itself, watches the page, and hands everything to the sinks.
 import { isMessage, type ObsContext, type ObsRecord } from '@arcward/core';
+import { safeJson, utf8Length } from './batch.ts';
 import {
   observeMemory,
   observePageErrors,
@@ -166,11 +167,8 @@ export function startHub(opts: HubOptions): Hub {
       }
       if (!cachedReplay) break;
       const nextData = { ...(r.d ?? {}), replay: cachedReplay };
-      try {
-        if (JSON.stringify(nextData).length > COLLECTOR_MAX_DATA_BYTES) continue;
-      } catch {
-        continue;
-      }
+      const encoded = safeJson(nextData);
+      if (encoded === undefined || utf8Length(encoded) > COLLECTOR_MAX_DATA_BYTES) continue;
       out ??= records.slice();
       out[i] = { ...r, d: nextData };
     }

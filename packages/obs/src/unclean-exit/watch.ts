@@ -252,8 +252,15 @@ export function watchUncleanExit(hub: Hub, opts: UncleanExitOptions = {}): () =>
 
   const target = opts.target ?? globalThis;
   const locks = opts.locks === null ? undefined : (opts.locks ?? defaultLocks());
-  const intervalMs = Math.max(opts.intervalMs ?? HEARTBEAT_MS, HEARTBEAT_MS);
-  const staleMs = Math.max(opts.staleMs ?? intervalMs * 3, intervalMs * 2);
+  const MAX_TIMER_MS = 2_147_483_647;
+  const rawInterval = opts.intervalMs ?? HEARTBEAT_MS;
+  const intervalMs = Number.isFinite(rawInterval)
+    ? Math.min(MAX_TIMER_MS, Math.max(rawInterval, HEARTBEAT_MS))
+    : HEARTBEAT_MS;
+  const rawStale = opts.staleMs ?? intervalMs * 3;
+  const staleMs = Number.isFinite(rawStale)
+    ? Math.min(MAX_TIMER_MS, Math.max(rawStale, intervalMs * 2))
+    : Math.min(MAX_TIMER_MS, intervalMs * 3);
   const now = opts.now ?? nowEpoch;
   const tabId = opts.tabId ?? makeTabId();
   const myKey = `${MARKER_PREFIX}${tabId}`;

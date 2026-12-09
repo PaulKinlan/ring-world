@@ -74,4 +74,29 @@ describe('observePerformance loaf events', () => {
       scripts: [{ src: '/assets/main.js', invoker: 'RAF', ms: 60 }],
     });
   });
+
+  it('isolates throwing PerformanceObserver.observe calls without leaking prior observers (#1003)', () => {
+    let disconnected = 0;
+    let created = 0;
+    class PartiallyThrowingPO {
+      static supportedEntryTypes = ['longtask', 'event', 'resource'];
+      observe(init: { type: string }) {
+        created++;
+        if (init.type === 'event') throw new TypeError('durationThreshold unsupported');
+      }
+      disconnect() {
+        disconnected++;
+      }
+    }
+    (globalThis as { PerformanceObserver?: unknown }).PerformanceObserver = PartiallyThrowingPO;
+
+    let stop: (() => void) | undefined;
+    expect(() => {
+      stop = observePerformance();
+    }).not.toThrow();
+    expect(created).toBe(3);
+    stop?.();
+    // Both non-throwing observers ('longtask' and 'resource') must be registered and disconnected cleanly.
+    expect(disconnected).toBe(2);
+  });
 });

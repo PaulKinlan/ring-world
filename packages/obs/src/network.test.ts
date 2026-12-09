@@ -380,4 +380,29 @@ describe('network sink', () => {
       vi.useRealTimers();
     }
   });
+
+  it('sanitizes non-finite or non-positive maxBytes back to default collector limit (#1003)', async () => {
+    const sent: string[] = [];
+    const sink = networkSink({
+      endpoint: '/_/obs',
+      maxBytes: Number.NaN,
+      fetch: async (_u, init) => {
+        sent.push(String(init?.body));
+        return new Response(null, { status: 204 });
+      },
+      beacon: (_u, body) => {
+        sent.push(body);
+        return true;
+      },
+    });
+    sink.write([ev('after-nan')], ctxA);
+    sink.flush?.(false);
+    await sink.idle();
+    expect(sink.stats.sent).toBe(1);
+    expect(sink.stats.dropped).toBe(0);
+
+    sink.write([ev('beacon-ok')], ctxA);
+    sink.flush?.(true);
+    expect(sink.stats.sent).toBe(2);
+  });
 });

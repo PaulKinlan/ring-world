@@ -209,7 +209,11 @@ function deliver(records: ObsRecord[]): void {
           return { ...r, d: { uncloneable: true } };
         }
       });
-      port.postMessage({ v: 1, type: 'obs', records: fixed } satisfies ObsPortMessage);
+      try {
+        port.postMessage({ v: 1, type: 'obs', records: fixed } satisfies ObsPortMessage);
+      } catch {
+        // Port may be closed or neutered; never throw out of telemetry delivery.
+      }
     }
   }
 }

@@ -43,6 +43,10 @@ function defaultBeacon(url: string, body: string): boolean {
 export function networkSink(opts: NetworkSinkOptions): NetworkSink {
   const doFetch = opts.fetch ?? globalThis.fetch.bind(globalThis);
   const beacon = opts.beacon ?? defaultBeacon;
+  const maxBytes =
+    typeof opts.maxBytes === 'number' && Number.isFinite(opts.maxBytes) && opts.maxBytes > 0
+      ? Math.floor(opts.maxBytes)
+      : OBS_MAX_BATCH_BYTES;
   let groups: Group[] = [];
   let held = 0;
   let errorTimer: ReturnType<typeof setTimeout> | undefined;
@@ -141,7 +145,7 @@ export function networkSink(opts: NetworkSinkOptions): NetworkSink {
       }
       let r: NextBatchResult;
       try {
-        r = takeNextBatch(g.ctx, g.records, opts.maxBytes);
+        r = takeNextBatch(g.ctx, g.records, maxBytes);
       } catch {
         // One bad group must not block the others.
         stats.dropped += g.records.length;
@@ -199,7 +203,7 @@ export function networkSink(opts: NetworkSinkOptions): NetworkSink {
         const recs = g.records.filter(pick);
         if (recs.length === 0) continue;
         try {
-          const r = splitBatches(g.ctx, recs, opts.maxBytes);
+          const r = splitBatches(g.ctx, recs, maxBytes);
           stats.dropped += r.dropped;
           out.push(...r.bodies);
         } catch {
@@ -208,7 +212,7 @@ export function networkSink(opts: NetworkSinkOptions): NetworkSink {
       }
       return out;
     };
-    let budget = opts.maxBytes ?? OBS_MAX_BATCH_BYTES;
+    let budget = maxBytes;
     for (const body of [...bodiesOf((r) => r.k === 'error'), ...bodiesOf((r) => r.k !== 'error')]) {
       const len = utf8Length(body);
       if (len > budget) {

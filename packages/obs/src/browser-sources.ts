@@ -17,10 +17,19 @@ export function observeReports(): Stop {
   const handle = (reports: Report[]) => {
     for (const r of reports) obs.event(`report.${r.type}`, reportData(r));
   };
-  const ro = new RO((reports) => handle(reports), { buffered: true });
-  ro.observe();
+  let ro: ReportingObserver;
+  try {
+    ro = new RO((reports) => handle(reports), { buffered: true });
+    ro.observe();
+  } catch {
+    return () => {};
+  }
   return () => {
-    handle(ro.takeRecords());
+    try {
+      handle(ro.takeRecords());
+    } catch {
+      // Ignore reporting observer teardown errors.
+    }
     ro.disconnect();
   };
 }
@@ -61,11 +70,15 @@ export function observePerformance(): Stop {
 
   const watch = (type: string, fn: (e: PerformanceEntry) => void, extra?: object) => {
     if (!supported.has(type)) return;
-    const po = new PO((list) => {
-      for (const e of list.getEntries()) fn(e);
-    });
-    po.observe({ type, buffered: true, ...extra } as PerformanceObserverInit);
-    observers.push(po);
+    try {
+      const po = new PO((list) => {
+        for (const e of list.getEntries()) fn(e);
+      });
+      po.observe({ type, buffered: true, ...extra } as PerformanceObserverInit);
+      observers.push(po);
+    } catch {
+      // Ignore entry types whose observe options are unsupported in this engine.
+    }
   };
 
   watch('long-animation-frame', (e) => {

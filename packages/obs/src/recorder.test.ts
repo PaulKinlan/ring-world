@@ -1,5 +1,6 @@
 import type { ObsRecord } from '@arcward/core';
 import { afterEach, describe, expect, it } from 'vitest';
+import { gpuErrorScope, watchDevice } from './gpu.ts';
 import { attachLocal, flushAll, flushObs, initObs, obs, stopObs } from './recorder.ts';
 
 function capture(): ObsRecord[] {
@@ -224,5 +225,67 @@ describe('recorder with a listener', () => {
     expect(byName.get('draws')).toBe(5);
     expect(byName.get('mem.tiles')).toBe(1024);
     expect(got.filter((r) => r.k === 'span')).toHaveLength(1);
+  });
+
+  it('guards throwing port fallback, gpuErrorScope push/pop errors, and watchDevice nullish error (#1003)', async () => {
+    const brokenPort = {
+      postMessage() {
+        throw new Error('port closed');
+      },
+    } as unknown as MessagePort;
+    initObs({ thread: 'sim', port: brokenPort, dev: false });
+    expect(() => obs.error(new Error('worker boom'))).not.toThrow();
+
+    stopObs();
+    initObs({ thread: 'render', dev: false });
+    const got = capture();
+
+    // 1. gpuErrorScope pops out-of-memory if pushing validation throws.
+    let pushed: string[] = [];
+    let popped = 0;
+    const partialPushDevice = {
+      pushErrorScope(filter: string) {
+        if (filter === 'validation') throw new Error('push validation failed');
+        pushed.push(filter);
+      },
+      popErrorScope() {
+        popped++;
+        return Promise.resolve(null);
+      },
+    } as unknown as GPUDevice;
+    expect(() => gpuErrorScope(partialPushDevice, 'lbl', () => 123)).toThrow(
+      'push validation failed',
+    );
+    expect(pushed).toEqual(['out-of-memory']);
+    expect(popped).toBe(1);
+
+    // 2. gpuErrorScope does not mask fn() result if popErrorScope throws synchronously.
+    pushed = [];
+    popped = 0;
+    const throwingPopDevice = {
+      pushErrorScope(filter: string) {
+        pushed.push(filter);
+      },
+      popErrorScope() {
+        popped++;
+        throw new Error('pop failed');
+      },
+    } as unknown as GPUDevice;
+    expect(gpuErrorScope(throwingPopDevice, 'lbl2', () => 456)).toBe(456);
+    expect(popped).toBe(2);
+
+    // 3. watchDevice tolerates nullish ev.error and handles device.lost rejection cleanly.
+    const listeners = new Map<string, (ev: Event) => void>();
+    const stubDevice = {
+      addEventListener(type: string, fn: (ev: Event) => void) {
+        listeners.set(type, fn);
+      },
+      lost: Promise.reject(new Error('lost rejected')),
+    } as unknown as GPUDevice;
+    watchDevice(stubDevice);
+    expect(() => listeners.get('uncapturederror')?.({} as Event)).not.toThrow();
+    await Promise.resolve();
+    flushObs();
+    expect(got.some((r) => r.k === 'error' && r.d?.kind === 'gpu.uncaptured')).toBe(true);
   });
 });

@@ -471,4 +471,46 @@ describe('watchUncleanExit (unit)', () => {
     expect(parsedBad?.session).toBe('s');
     expect(parsedBad?.replay).toBeUndefined();
   });
+
+  it('guards non-finite and >int32 intervalMs/staleMs options against timer busy-loops (#1003)', () => {
+    const intervalSpy = vi.spyOn(globalThis, 'setInterval');
+    try {
+      const storage = memoryStorage();
+      const clock = 1_700_000_050_000;
+      storage.setItem(
+        `${MARKER_PREFIX}dead-nan`,
+        JSON.stringify({
+          v: 1,
+          session: 'dead-nan',
+          address: 'seed:04',
+          at: clock - DEFAULT_STALE_MS - 1000,
+        }),
+      );
+      const { hub, records } = makeHub('nan-timer');
+      activeHub = hub;
+      stops.push(
+        watchUncleanExit(hub, {
+          storage,
+          target: new EventTarget(),
+          locks: null,
+          now: () => clock,
+          intervalMs: Number.NaN,
+          staleMs: Number.NaN,
+          tabId: 'live-nan',
+        }),
+      );
+      hub.flush();
+
+      const lastCall = intervalSpy.mock.calls[intervalSpy.mock.calls.length - 1];
+      const delay = Number(lastCall?.[1]);
+      expect(Number.isFinite(delay)).toBe(true);
+      expect(delay).toBeGreaterThanOrEqual(HEARTBEAT_MS);
+      expect(delay).toBeLessThanOrEqual(2_147_483_647);
+
+      const ev = records.find((r) => r.k === 'event' && r.n === 'session.unclean-exit');
+      expect(ev?.k === 'event' && ev.d?.session).toBe('dead-nan');
+    } finally {
+      intervalSpy.mockRestore();
+    }
+  });
 });
