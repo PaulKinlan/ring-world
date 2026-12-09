@@ -821,4 +821,78 @@ describe('audio/echo-stones — createEchoStonePlayer lazy lifecycle & ducking (
     expect(output.disconnect).toHaveBeenCalledTimes(1);
     player.dispose();
   });
+
+  it('downmixes hard-right pan on right === null, resets SVFs in vacuum, hardens setVolume, and cleans up throwing fallback src.start() (#1689)', () => {
+    const calcRms = (buf: Float32Array) => {
+      let s = 0;
+      for (let i = 0; i < buf.length; i++) s += (buf[i] ?? 0) ** 2;
+      return Math.sqrt(s / Math.max(1, buf.length));
+    };
+
+    // 1. Hard-right stone (pan = +1) rendered into a mono output (right === null) stays audible.
+    const v = new EchoStoneVoice(SR);
+    v.trigger('crystal', 'wonder', 99, 0.1);
+    const monoOut = new Float32Array(BLOCK * 20);
+    const chunk = new Float32Array(BLOCK);
+    for (let b = 0; b < 20; b++) {
+      v.render(chunk, null, BLOCK, { distanceM: 2, pan: 1, airDensity: 1, gain: 1, mono: false });
+      monoOut.set(chunk, b * BLOCK);
+    }
+    expect(calcRms(monoOut)).toBeGreaterThan(0.02);
+
+    // 2. Entering vacuum silences output and resets SVFs cleanly before returning to air.
+    v.render(chunk, null, BLOCK, { distanceM: 2, pan: 0, airDensity: 0, gain: 1 });
+    expect(calcRms(chunk)).toBe(0);
+    v.render(chunk, null, BLOCK, { distanceM: 2, pan: 0, airDensity: 1, gain: 1 });
+    for (let i = 0; i < BLOCK; i++) {
+      expect(Number.isFinite(chunk[i])).toBe(true);
+    }
+
+    // 3. Fallback src.start() throw disconnects source cleanly; setVolume guards NaN currentTime and falls back to gain.value.
+    const gainParam = {
+      value: 0.85,
+      setTargetAtTime: vi.fn((_v: number, t: number) => {
+        if (t === 0) throw new Error('immutable AudioParam');
+      }),
+    };
+    const outGain = {
+      gain: gainParam,
+      connect: vi.fn(),
+      disconnect: vi.fn(),
+    };
+    const fallbackSrc = {
+      buffer: null as unknown,
+      onended: null as (() => void) | null,
+      connect: vi.fn(),
+      disconnect: vi.fn(),
+      start: vi.fn(() => {
+        throw new Error('start failed');
+      }),
+      stop: vi.fn(),
+    };
+    const ctx = {
+      state: 'running',
+      sampleRate: SR,
+      currentTime: Number.NaN,
+      destination: {},
+      createGain: vi.fn(() => outGain),
+      createBuffer: vi.fn((ch: number, len: number) => {
+        const bufs = Array.from({ length: ch }, () => new Float32Array(len));
+        return { getChannelData: (i: number) => bufs[i] as Float32Array };
+      }),
+      createBufferSource: vi.fn(() => fallbackSrc),
+    } as unknown as BaseAudioContext;
+
+    const p = createEchoStonePlayer(ctx, { disableWorklet: true });
+    p.preview('brass', 'beacon', 7, 0.2);
+    // Throwing start() must immediately clean up and disconnect the source.
+    expect(fallbackSrc.disconnect).toHaveBeenCalledTimes(1);
+
+    // Non-finite currentTime clamps to 0 and falls back to gain.value when setTargetAtTime throws.
+    p.setVolume(0.4);
+    expect(gainParam.setTargetAtTime).toHaveBeenCalledWith(0.4, 0, 0.05);
+    expect(gainParam.value).toBe(0.4);
+
+    p.dispose();
+  });
 });
