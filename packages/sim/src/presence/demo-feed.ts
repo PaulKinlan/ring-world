@@ -1,7 +1,7 @@
 // Deterministic offline preview feed for `?flags=sky-arch-beacons` (docs/tasks/sky-arch-beacons.md).
 // Uses a self-contained FNV-1a + splitmix32 PRNG seeded from `spec.seed` and `ringKey` (zero extra
 // package dependencies, zero Math.random(), zero Date.now(), Durable Object safe).
-import { floorMod, type RingKey, type RingSpec } from '@arcward/core';
+import { floorMod, type RingKey, type RingPos, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { sectorNameAt } from '../survey/arch.ts';
 import {
@@ -42,18 +42,37 @@ export interface DemoPresenceFeedOptions {
 
 const DEMO_ACTIVITIES: readonly PresenceActivity[] = ['walking', 'gliding', 'camped'];
 
+function isFinitePos(pos: unknown): pos is RingPos {
+  if (!pos || typeof pos !== 'object') return false;
+  const p = pos as Partial<RingPos>;
+  return (
+    typeof p.ts0 === 'number' &&
+    Number.isFinite(p.ts0) &&
+    typeof p.s === 'number' &&
+    Number.isFinite(p.s) &&
+    typeof p.u === 'number' &&
+    Number.isFinite(p.u) &&
+    typeof p.h === 'number' &&
+    Number.isFinite(p.h)
+  );
+}
+
 function buildDemoHeartbeats(
   spec: RingSpec,
   ringKey: RingKey,
   simTimeS: number,
 ): PresenceHeartbeat[] {
-  const seedLo = Number(spec.seed & 0xffffffffn) >>> 0;
-  const seedHi = Number((spec.seed >> 32n) & 0xffffffffn) >>> 0;
+  const C = spec.circumferenceM;
+  const W = spec.widthM;
+  if (!Number.isFinite(C) || C <= 0 || !Number.isFinite(W) || W <= 0) {
+    return [];
+  }
+  const hasBigSeed = typeof spec.seed === 'bigint';
+  const seedLo = hasBigSeed ? Number(spec.seed & 0xffffffffn) >>> 0 : 0x811c9dc5;
+  const seedHi = hasBigSeed ? Number((spec.seed >> 32n) & 0xffffffffn) >>> 0 : 0;
   const combinedSeed = fnv1a32(ringKey, (seedLo ^ Math.imul(seedHi, 0x9e3779b9)) >>> 0);
   const rand = makeSplitMix32(combinedSeed);
 
-  const C = spec.circumferenceM;
-  const W = spec.widthM;
   const halfW = W * 0.5;
   const out: PresenceHeartbeat[] = [];
 
@@ -146,7 +165,10 @@ export function createDemoPresenceFeed(
   const notify = (): void => {
     if (disposed) return;
     const snap = snapshot();
-    for (const cb of listeners) cb(snap);
+    for (const cb of [...listeners]) {
+      if (disposed) break;
+      if (listeners.has(cb)) cb(snap);
+    }
   };
 
   return {
@@ -176,10 +198,10 @@ export function createDemoPresenceFeed(
     },
 
     publishHeartbeat(hb) {
-      if (disposed || visibility === 'stealth') return false;
+      if (disposed || visibility === 'stealth' || !hb || typeof hb !== 'object') return false;
       if (
         typeof hb.sector !== 'string' ||
-        hb.sector.length === 0 ||
+        hb.sector.trim().length === 0 ||
         !isValidPresenceActivity(hb.activity) ||
         !Number.isFinite(hb.sNorm) ||
         !Number.isFinite(hb.uNorm) ||
@@ -187,7 +209,16 @@ export function createDemoPresenceFeed(
       ) {
         return false;
       }
-      // Strip exact meter-level pose unless explicit public rally beacon.
+      // Strip exact meter-level pose unless explicit public rally beacon with finite coordinates.
+      const exactPos =
+        hb.activity === 'rally' && isFinitePos(hb.exactPos)
+          ? {
+              ts0: hb.exactPos.ts0,
+              s: hb.exactPos.s,
+              u: hb.exactPos.u,
+              h: hb.exactPos.h,
+            }
+          : undefined;
       localHeartbeat = {
         sector: hb.sector,
         sNorm: floorMod(hb.sNorm, 1),
@@ -195,7 +226,7 @@ export function createDemoPresenceFeed(
         activity: hb.activity,
         updatedSimS: hb.updatedSimS,
         count: 1,
-        ...(hb.activity === 'rally' && hb.exactPos ? { exactPos: { ...hb.exactPos } } : {}),
+        ...(exactPos ? { exactPos } : {}),
       };
       notify();
       return true;
