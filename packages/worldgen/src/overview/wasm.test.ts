@@ -1,0 +1,110 @@
+// Bit-exact parity and @arcward/perfkit measureBudget speedup verification for the
+// hand-written WAT overview map kernel (issue #1203).
+import { BUDGETS, type OverviewData } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
+import { presets, ringSpecFromName } from '@arcward/ringspec';
+import { describe, expect, it } from 'vitest';
+import { ringContext } from '../context/ring-context.ts';
+import { generateOverview, generateOverviewTs, overviewSize } from './overview.ts';
+import { getOverviewKernelWasmBytes, isOverviewWasmAvailable } from './wasm/runtime.ts';
+
+function assertOverviewBitExact(wasm: OverviewData, ts: OverviewData, label: string): void {
+  expect(wasm.ringKey, `${label}: ringKey`).toBe(ts.ringKey);
+  expect(wasm.width, `${label}: width`).toBe(ts.width);
+  expect(wasm.height, `${label}: height`).toBe(ts.height);
+  expect(wasm.rows, `${label}: rows`).toEqual(ts.rows);
+
+  const wBits = new Int32Array(wasm.heights.buffer, wasm.heights.byteOffset, wasm.heights.length);
+  const tBits = new Int32Array(ts.heights.buffer, ts.heights.byteOffset, ts.heights.length);
+  for (let i = 0; i < wBits.length; i++) {
+    const wb = wBits[i] ?? 0;
+    const tb = tBits[i] ?? 0;
+    if (wb !== tb) {
+      throw new Error(
+        `${label}: height mismatch at texel ${i}: wasm=${wasm.heights[i]} (0x${(wb >>> 0).toString(16)}) vs ts=${ts.heights[i]} (0x${(tb >>> 0).toString(16)})`,
+      );
+    }
+  }
+
+  for (let i = 0; i < wasm.albedo.length; i++) {
+    if (wasm.albedo[i] !== ts.albedo[i]) {
+      throw new Error(
+        `${label}: albedo byte mismatch at index ${i} (texel ${i >> 2}, ch ${i & 3}): wasm=${wasm.albedo[i]} vs ts=${ts.albedo[i]}`,
+      );
+    }
+  }
+}
+
+describe('overview WAT/WASM kernel (Node)', () => {
+  it('ships a valid <= 4,096 B synchronous WebAssembly module', () => {
+    const bytes = getOverviewKernelWasmBytes();
+    expect(bytes.byteLength).toBeGreaterThan(0);
+    expect(bytes.byteLength).toBeLessThanOrEqual(4096);
+    expect(WebAssembly.validate(bytes)).toBe(true);
+    expect(isOverviewWasmAvailable()).toBe(true);
+  });
+
+  it('matches generateOverviewTs bit-for-bit across all presets, multi-chunk widths, row bands, and wrecked rings', () => {
+    const presetNames = ['great', 'orbital', 'small', 'tuned', 'bishop'] as const;
+    for (const presetName of presetNames) {
+      const { spec } = ringSpecFromName(`ov-wasm-parity-${presetName}`, presets[presetName]);
+      const ctx = ringContext(spec);
+      // Exercise non-power-of-two width > 4096 to verify multi-chunk boundary stitching + seam wrap.
+      const wasmOv = generateOverview(ctx, 4157, 15, [2, 13]);
+      const tsOv = generateOverviewTs(ctx, 4157, 15, [2, 13]);
+      assertOverviewBitExact(wasmOv, tsOv, `${presetName}@4157x15[2..13]`);
+    }
+
+    // Exercise wrecked condition (`foundationBandM = 14`) across full height including rim walls.
+    const { spec: baseSmall } = ringSpecFromName('ov-wasm-wrecked', presets.small);
+    const wreckedCtx = ringContext({ ...baseSmall, condition: 'wrecked' });
+    assertOverviewBitExact(
+      generateOverview(wreckedCtx, 512, 32),
+      generateOverviewTs(wreckedCtx, 512, 32),
+      'wrecked@512x32',
+    );
+  });
+
+  it('achieves measurable generateOverview speedup over pure TS via measureBudget', async () => {
+    for (const presetName of ['great', 'tuned', 'orbital', 'small'] as const) {
+      const { spec } = ringSpecFromName(`ov-wasm-bench-${presetName}`, presets[presetName]);
+      const ctx = ringContext(spec);
+      const [width, height] = overviewSize(spec);
+      // Time an 8-row full-width band (1/4 of great/orbital, 1/8 of tuned/small; matches
+      // worker JobPool band granularity and stays fast on contended CI runners).
+      const bandRows: readonly [number, number] = [0, Math.min(8, height)];
+      const bandScale = height / (bandRows[1] - bandRows[0]);
+
+      // Warm JIT and Wasm tiers before timing.
+      let sink = 0;
+      sink += generateOverviewTs(ctx, width, height, [0, 2]).heights[0] ?? 0;
+      sink += generateOverview(ctx, width, height, [0, 2]).heights[0] ?? 0;
+
+      const tsRes = await measureBudget(
+        () => {
+          sink += generateOverviewTs(ctx, width, height, bandRows).heights[0] ?? 0;
+        },
+        { rounds: 3, warmups: 1, pauseMs: 0 },
+      );
+      const wasmRes = await measureBudget(
+        () => {
+          sink += generateOverview(ctx, width, height, bandRows).heights[0] ?? 0;
+        },
+        { rounds: 5, warmups: 1, pauseMs: 0 },
+      );
+
+      const tsFullMs = tsRes.ms * bandScale;
+      const wasmFullMs = wasmRes.ms * bandScale;
+      const wasmNormFullMs = wasmRes.normalisedMs * bandScale;
+      const speedup = tsRes.ms / wasmRes.ms;
+      console.log(
+        `[node-overview-wasm] ${presetName} (${width}x${height}, band 8r): TS = ${tsFullMs.toFixed(2)} ms eq, WASM = ${wasmFullMs.toFixed(2)} ms eq (${wasmNormFullMs.toFixed(2)} ms norm, ${speedup.toFixed(2)}x speedup, budget ${BUDGETS.overviewMs} ms)`,
+      );
+
+      expect(Number.isFinite(sink)).toBe(true);
+      expect(wasmRes.ms).toBeLessThan(tsRes.ms);
+      // Real budget: BUDGETS.overviewMs (300 ms); test limit: 10x = 3000 ms (AGENTS.md rule 9).
+      expect(wasmNormFullMs).toBeLessThan(BUDGETS.overviewMs * 10);
+    }
+  });
+});
