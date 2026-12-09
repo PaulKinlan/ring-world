@@ -19,6 +19,7 @@ Tool / model: `antigravity gemini-4-neon` (`scale-specs` builder).
 
 - `node tools/check/src/cli.ts`: PASS (`layers, imports, determinism, task files, wgsl`)
 - `node tools/check/src/tasks-cli.ts` (`pnpm tasks`): PASS (valid YAML front matter, `sim-ring-thermals` in Wave 14, 0 unknown dependencies, 0 cycles)
+- Addressed `@verifier-2` review items: switched main-thread `boot.ts` spec from internal `sharedRingContext` to cached `ringContext(app.spec)` (`@arcward/worldgen`), added `app.readCurrentView?.()` for `timeS`/`mode`, added additive `packages/ui/src/mount.browser.test.ts` to `owns`, and added `RING_THERMALS_READY_EVENT` mount-ready handshake.
 
 ## Left unfinished / next
 

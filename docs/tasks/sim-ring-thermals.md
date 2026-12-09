@@ -8,7 +8,8 @@ owns:
   - packages/sim/src/thermals/**
   - packages/sim/src/index.ts                 # additive re-exports only
   - packages/ui/src/panels/thermals/**        # dormant lift-variometer pill unless ?flags=ring-thermals is active
-  - packages/ui/src/index.ts                  # additive re-exports only (RING_THERMALS_EVENT & types)
+  - packages/ui/src/index.ts                  # additive re-exports only (RING_THERMALS_* events & types)
+  - packages/ui/src/mount.browser.test.ts     # additive 'thermals' discovery entry only
   - apps/web/src/thermals/**                  # main-thread deterministic variometer sampler, KeyL toggle, panel bridge
   - apps/web/src/flags/ring-thermals.ts
   - apps/web/src/flags/ring-thermals.test.ts
@@ -68,7 +69,7 @@ Every consumed package and symbol is verified against the workspace `package.jso
   - `Panel`, `PanelContext`, `PanelInstance`, `discoverPanels` (`packages/ui/src/mount.ts`, `packages/ui/src/types.ts`).
   - `h`, `setAttr`, `setText` (`packages/ui/src/dom.ts`), adaptive scrim tokens (`packages/ui/src/scrim.ts`).
 - `apps/web`:
-  - `App` (`app.spec`, `app.readLiveView()`, `app.onRingChange`), `FeatureFlag` (`apps/web/src/skeleton/flags.ts`).
+  - `App` (`app.spec`, `app.readLiveView()`, `app.readCurrentView?.()`, `app.onRingChange`), `FeatureFlag` (`apps/web/src/skeleton/flags.ts`).
 
 ### Physical Formulas Verified Against `docs/design/01-physics-and-scale.md` (Rule 7)
 
@@ -141,15 +142,15 @@ Additive exports from `packages/sim/src/index.ts` backed by `packages/sim/src/th
 ### PR 2/2 — Minimal HUD lift-variometer pill and `?flags=ring-thermals` web wiring (`packages/ui`, `apps/web`)
 
 - **Dormant lift-variometer pill (`packages/ui/src/panels/thermals/**`, additive export in `packages/ui/src/index.ts`):**
-  - Exports `RING_THERMALS_EVENT = 'arcward:ring-thermals'` and `RingThermalsHudDetail` from `packages/ui/src/index.ts` (zero edits to `packages/ui/src/mount.ts` or `types.ts`, zero `@arcward/sim`/`@arcward/light`/`@arcward/worldgen` imports inside `packages/ui`).
-  - Auto-discovered via `discoverPanels()` (`id: 'thermals'`, `area: 'bottom-left'`, `order: 25`), staying completely `hidden` (`0.000 ms`, zero DOM mutations) unless `?flags=ring-thermals` dispatches `RING_THERMALS_EVENT`.
+  - Exports `RING_THERMALS_EVENT = 'arcward:ring-thermals'`, `RING_THERMALS_READY_EVENT = 'arcward:ring-thermals-ready'`, and `RingThermalsHudDetail` from `packages/ui/src/index.ts` (zero edits to `packages/ui/src/mount.ts` or `types.ts`, zero `@arcward/sim`/`@arcward/light`/`@arcward/worldgen` imports inside `packages/ui`).
+  - Auto-discovered via `discoverPanels()` (`id: 'thermals'`, `area: 'bottom-left'`, `order: 25`), staying completely `hidden` (`0.000 ms`, zero DOM mutations) unless `?flags=ring-thermals` dispatches `RING_THERMALS_EVENT`; dispatches `RING_THERMALS_READY_EVENT` on mount so `boot.ts` replays the active snapshot even when `mountUi` resolves asynchronously.
   - Compact pill UI:
     - Bipolar lift-rate variometer bar + tabular numeric readout (`+8.4 m/s ↑`, `-1.2 m/s ↓`, `0.0 m/s ·`) using directional glyphs + polarity text (never relying on color alone).
     - Active thermal source badge (`Terminator Dawn`, `Terminator Dusk`, `Spire Uplift`, `Rim Cascade`, `Waterfall Mist`, or `Calm Air`).
     - Compact glider / apparent-`g` sub-line when aloft (`Gliding · 18 m/s · 0.99 g`), plus `aria-live="polite"` announcement throttled on source transitions only (never spamming every tick).
     - Uses adaptive scrim tokens (`scrim.ts`) guaranteeing `>= 4.5:1` WCAG 2.2 AA contrast, hides automatically in `.aw-clean`, and disables bar transitions under `prefers-reduced-motion: reduce`.
 - **Main-thread deterministic bridge & lazy flag (`apps/web/src/thermals/**`, `apps/web/src/flags/ring-thermals*`):**
-  - `apps/web/src/thermals/boot.ts`: samples `evaluateThermalField` at `10 Hz` (`100 ms`) from `app.spec` + `app.readLiveView()` (reusing `sharedRingContext(app.spec)` / cached `collectThermalColumns`, deriving vertical climb rate `dh/dt` cleanly from consecutive poses, zero `@arcward/core` `SimToMain` changes) and dispatches `RING_THERMALS_EVENT` to the variometer panel.
+  - `apps/web/src/thermals/boot.ts`: samples `evaluateThermalField` at `10 Hz` (`100 ms`) from `app.spec`, `app.readLiveView()` (high-rate pose), and `app.readCurrentView?.()` (`AppViewSnapshot` providing `timeS` & `mode`), caching `ringContext(app.spec)` from `@arcward/worldgen` + `collectThermalColumns(...)` per ring, deriving vertical climb rate `dh/dt` cleanly from consecutive poses (zero `@arcward/core` `SimToMain` changes), and dispatching `RING_THERMALS_EVENT` to the variometer panel (replaying immediately on `RING_THERMALS_READY_EVENT` to avoid async `mountUi` startup races).
   - `apps/web/src/flags/ring-thermals.ts` (+ `.test.ts` + `.browser.test.ts`):
     - Dynamically imports `apps/web/src/thermals/boot.ts` only when `?flags=ring-thermals` is active (`0` bytes / `0 ms` on default pages).
     - Wires collision-free **`KeyL`** hotkey (verified unused across `packages/input`, `packages/ui`, and `apps/web`) to toggle the variometer pill visibility while keeping thermal physics active, strictly guarded against `dialog[open]`, editable targets (`INPUT`/`TEXTAREA`/`SELECT`/`isContentEditable`), modifiers (`ctrlKey`/`metaKey`/`altKey`/`shiftKey`), `repeat`, and `.aw-clean`.
@@ -199,7 +200,7 @@ Additive exports from `packages/sim/src/index.ts` backed by `packages/sim/src/th
   - Default page without `?flags=ring-thermals` pays `0` bundle bytes and `0 ms` CPU (lazy dynamic import).
 - **Accessibility (`docs/design/30-accessibility.md`):**
   - Variometer pill meets WCAG 2.2 AA (`>= 4.5:1`) using `scrim.ts`, communicates lift/sink via arrow glyph + signed number + source label (never color alone), honors `prefers-reduced-motion`, hides in `.aw-clean`, and guards `KeyL` cleanly.
-- **Strict isolation:** Zero edits to `packages/core`, `pnpm-lock.yaml`, `packages/sim/src/player/**`, `packages/sim/src/craft/**`, `packages/ui/src/mount.ts`, or `packages/ui/src/types.ts`; zero manual Cloudflare secrets; verified live behind `?flags=ring-thermals` on preview URL (`Refs #173`).
+- **Strict isolation:** Zero edits to `packages/core`, `pnpm-lock.yaml`, `packages/sim/src/player/**`, `packages/sim/src/craft/**`, `packages/ui/src/mount.ts`, or `packages/ui/src/types.ts` (only an additive `'thermals'` panel-discovery entry in `packages/ui/src/mount.browser.test.ts`); zero manual Cloudflare secrets; verified live behind `?flags=ring-thermals` on preview URL (`Refs #173`).
 
 ## Out of scope
 
