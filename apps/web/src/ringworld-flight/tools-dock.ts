@@ -168,15 +168,27 @@ export function buildFlightOverlayToggleUrl(
 }
 
 const RINGWORLD_FLIGHT_HUD_CSS = `
-/* Yield bottom-center Soaring HUD cleanly above active audio captions and toast banners (#3050). */
+/* Progressive bottom-center Soaring HUD clearance above active audio captions & toast (#3050, #3053). */
 body:has(.aw-toast.aw-show) .aw-sh-root {
   bottom: 68px;
 }
 body:has(.aw-p-audio-captions:not([hidden]):not(:empty)) .aw-sh-root {
-  bottom: 112px;
+  bottom: 64px;
 }
 body:has(.aw-p-audio-captions:not([hidden]):not(:empty)):has(.aw-toast.aw-show) .aw-sh-root {
-  bottom: 156px;
+  bottom: 112px;
+}
+body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden])) .aw-sh-root {
+  bottom: 116px;
+}
+body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show) .aw-sh-root {
+  bottom: 162px;
+}
+body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])) .aw-sh-root {
+  bottom: 152px;
+}
+body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show) .aw-sh-root {
+  bottom: 198px;
 }
 .aw-sh-root {
   transition: bottom 140ms ease;

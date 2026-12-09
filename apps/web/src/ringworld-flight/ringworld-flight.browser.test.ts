@@ -70,12 +70,16 @@ describe('?flags=ringworld-flight HUD layout & zero-overlap verification (#3050)
       .aw-bottom-right { position: fixed; bottom: 12px; right: 12px; width: 170px; height: 84px; }
       .aw-fa-host { position: fixed; left: 14px; top: 374px; width: 156px; height: 38px; }
       .aw-sh-root { position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%); width: 240px; height: 34px; }
-      .aw-p-audio-captions { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); width: 320px; display: flex; flex-direction: column; gap: 6px; }
+      .aw-p-audio-captions { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); width: 320px; display: flex; flex-direction: column; align-items: center; gap: 6px; }
       .aw-p-audio-captions:empty { display: none; }
-      .aw-cap-pill { height: 38px; }
+      .aw-cap-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; width: 100%; }
+      .aw-cap-pill { height: 34px; }
+      .aw-cap-toggle { height: 36px; width: 120px; }
       .aw-toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); width: 240px; height: 34px; display: none; }
       .aw-toast.aw-show { display: block; }
-      .aw-ui:has(.aw-p-audio-captions:not([hidden]):not(:empty)) .aw-toast { bottom: 112px; }
+      .aw-ui:has(.aw-p-audio-captions:not([hidden]):not(:empty)) .aw-toast { bottom: 64px; }
+      .aw-ui:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden])) .aw-toast { bottom: 116px; }
+      .aw-ui:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])) .aw-toast { bottom: 152px; }
     `;
     document.head.appendChild(fixtureStyle);
 
@@ -94,6 +98,12 @@ describe('?flags=ringworld-flight HUD layout & zero-overlap verification (#3050)
     bottomRight.className = 'aw-bottom-right';
     const captions = document.createElement('div');
     captions.className = 'aw-p-audio-captions';
+    const capList = document.createElement('ul');
+    capList.className = 'aw-cap-list';
+    const capToggle = document.createElement('button');
+    capToggle.type = 'button';
+    capToggle.className = 'aw-cap-toggle';
+    capToggle.textContent = 'Captions';
     const toast = document.createElement('div');
     toast.className = 'aw-toast';
     toast.textContent = 'Boost ready';
@@ -134,36 +144,60 @@ describe('?flags=ringworld-flight HUD layout & zero-overlap verification (#3050)
       { name: 'Toast', el: toast },
     ];
 
+    const cap1 = document.createElement('li');
+    cap1.className = 'aw-cap-pill';
+    cap1.textContent = '[Wind] High ridge thermal';
+    const cap2 = document.createElement('li');
+    cap2.className = 'aw-cap-pill';
+    cap2.textContent = '[Craft] Mach 1.1 cone';
+
     // 1. Calm boot (no captions, no toast): 0 overlaps & Flight Tools sits cleanly below Autopilot.
     assertZeroPairwiseOverlaps(baseBoxes);
     const faRect = autopilot.getBoundingClientRect();
     const dockRect = dock.getBoundingClientRect();
     expect(dockRect.top).toBeGreaterThanOrEqual(faRect.bottom + 4);
 
-    // 2. Active 2-line audio captions: Soaring HUD shifts cleanly above captions.
-    const cap1 = document.createElement('div');
-    cap1.className = 'aw-cap-pill';
-    cap1.textContent = '[Wind] High ridge thermal';
-    const cap2 = document.createElement('div');
-    cap2.className = 'aw-cap-pill';
-    cap2.textContent = '[Craft] Mach 1.1 cone';
-    captions.append(cap1, cap2);
-
-    assertZeroPairwiseOverlaps(baseBoxes);
-    expect(soaring.getBoundingClientRect().bottom).toBeLessThanOrEqual(
-      captions.getBoundingClientRect().top - 4,
-    );
-
-    // 3. Active toast only (captions cleared): Soaring HUD shifts cleanly above toast.
-    captions.replaceChildren();
+    // 2. Active toast only: Soaring HUD shifts cleanly above toast (68 px).
     toast.classList.add('aw-show');
     assertZeroPairwiseOverlaps(baseBoxes);
     expect(soaring.getBoundingClientRect().bottom).toBeLessThanOrEqual(
       toast.getBoundingClientRect().top - 4,
     );
+    toast.classList.remove('aw-show');
 
-    // 4. Both active audio captions AND active toast: Soaring HUD clears both cleanly.
-    captions.append(cap1, cap2);
+    // 3. Bare captions toggle (0 live pills) + with toast (64 px / 112 px).
+    captions.append(capList, capToggle);
+    assertZeroPairwiseOverlaps(baseBoxes);
+    expect(soaring.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      captions.getBoundingClientRect().top - 4,
+    );
+    toast.classList.add('aw-show');
+    assertZeroPairwiseOverlaps(baseBoxes);
+    expect(soaring.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      toast.getBoundingClientRect().top - 4,
+    );
+    toast.classList.remove('aw-show');
+
+    // 4. 1 live caption pill + toggle + with toast (116 px / 162 px).
+    capList.append(cap1);
+    assertZeroPairwiseOverlaps(baseBoxes);
+    expect(soaring.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      captions.getBoundingClientRect().top - 4,
+    );
+    toast.classList.add('aw-show');
+    assertZeroPairwiseOverlaps(baseBoxes);
+    expect(soaring.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      toast.getBoundingClientRect().top - 4,
+    );
+    toast.classList.remove('aw-show');
+
+    // 5. 2 live caption pills + toggle + with toast (152 px / 198 px).
+    capList.append(cap2);
+    assertZeroPairwiseOverlaps(baseBoxes);
+    expect(soaring.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      captions.getBoundingClientRect().top - 4,
+    );
+    toast.classList.add('aw-show');
     assertZeroPairwiseOverlaps(baseBoxes);
     expect(soaring.getBoundingClientRect().bottom).toBeLessThanOrEqual(
       toast.getBoundingClientRect().top - 4,
