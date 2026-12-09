@@ -256,7 +256,7 @@ describe('tools-model-import-cli (#1112)', () => {
           '--licence',
           'Arcward procedural',
           '--materials',
-          'structure,panel,inlay,brokenCore',
+          'primary,secondary,accent,metal,trim,stone,marking,glass',
           '--dir',
           modelsDir,
         ],
