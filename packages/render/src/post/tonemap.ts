@@ -647,5 +647,6 @@ export class PostToneMapStage {
     this.#paramsBuffer.destroy();
     this.#pipelines.clear();
     this.#bindGroups = new WeakMap();
+    this.#attachment.view = undefined as unknown as GPUTextureView;
   }
 }

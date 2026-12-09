@@ -289,4 +289,27 @@ describe('exposure adaptation speed (1 s up / 3 s down)', () => {
     expect(res.targetExposure).toBeGreaterThanOrEqual(0.5);
     expect(res.targetExposure).toBeLessThanOrEqual(4);
   });
+
+  it('prevents collinear overflow in isInsideStarDisc and extreme log2/bin overflow in computeHistogramTarget (#970)', () => {
+    expect(isInsideStarDisc([1e200, 0, 0], [1e200, 0, 0], 1, 0.05)).toBe(true);
+    expect(isInsideStarDisc([-1e200, 0, 0], [1e200, 0, 0], 1, 0.05)).toBe(false);
+
+    const bins = new Float64Array(HISTOGRAM_BINS);
+    bins[32] = 1e308;
+    bins[33] = 1e308;
+    const res = computeHistogramTarget(bins, {
+      ...DEFAULT_EXPOSURE_CONFIG,
+      minLog2Lum: -2000,
+      maxLog2Lum: 2000,
+      minExposure: Number.NaN,
+      maxExposure: Number.NaN,
+    });
+    expect(Number.isFinite(res.targetExposure)).toBe(true);
+    expect(res.targetExposure).toBeGreaterThan(0);
+    expect(Number.isFinite(res.avgLog2Lum)).toBe(true);
+    expect(Number.isFinite(res.avgLuminance)).toBe(true);
+    expect(Number.isFinite(res.totalCount)).toBe(true);
+    expect(Number.isFinite(res.usedCount)).toBe(true);
+    expect(res.usedCount).toBeGreaterThan(0);
+  });
 });

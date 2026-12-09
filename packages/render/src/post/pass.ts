@@ -259,7 +259,11 @@ export class PostPass implements FrameHookPass {
   }
 
   setDials(patch: Partial<PostArtDials>): void {
-    this.#dials = { ...this.#dials, ...patch };
+    const next = { ...this.#dials } as Record<string, unknown>;
+    for (const [k, v] of Object.entries(patch)) {
+      if (v !== undefined) next[k] = v;
+    }
+    this.#dials = next as unknown as PostArtDials;
     if (this.#ring) {
       this.#whiteBalance = computeStarWhiteBalance(
         this.#ring.star.colorRGB,
@@ -273,7 +277,11 @@ export class PostPass implements FrameHookPass {
   }
 
   setExposureConfig(patch: Partial<ExposureConfig>, rangeOverride?: ExposureRange): void {
-    this.#exposureConfig = { ...this.#exposureConfig, ...patch };
+    const next = { ...this.#exposureConfig } as Record<string, unknown>;
+    for (const [k, v] of Object.entries(patch)) {
+      if (v !== undefined) next[k] = v;
+    }
+    this.#exposureConfig = next as unknown as ExposureConfig;
     if (rangeOverride) {
       this.#range = rangeOverride;
     } else if (this.#ring) {
@@ -470,6 +478,20 @@ export class PostPass implements FrameHookPass {
     this.#exposure = null;
     this.#bloom = null;
     this.#tonemap = null;
+    this.#outputTarget = null;
+    this.#exposureOpts.frameUniforms = undefined as unknown as GPUBuffer;
+    this.#exposureOpts.sceneView = undefined as unknown as GPUTextureView;
+    this.#tonemapOpts.frameUniforms = undefined as unknown as GPUBuffer;
+    this.#tonemapOpts.sceneView = undefined as unknown as GPUTextureView;
+    this.#tonemapOpts.bloomView = undefined as unknown as GPUTextureView;
+    this.#tonemapOpts.exposureStateBuffer = undefined as unknown as GPUBuffer;
+    this.#tonemapOpts.outputView = undefined as unknown as GPUTextureView;
+    this.#standaloneOpts.encoder = undefined as unknown as GPUCommandEncoder;
+    this.#standaloneOpts.frameUniforms = undefined as unknown as GPUBuffer;
+    this.#standaloneOpts.sourceView = undefined as unknown as GPUTextureView;
+    this.#standaloneOpts.outputView = undefined as unknown as GPUTextureView;
+    this.#standaloneOpts.outputTexture = undefined as unknown as GPUTexture;
+    this.#standaloneOpts.extraHooks = undefined;
     this.#lastWallMs = -1;
   }
 }
