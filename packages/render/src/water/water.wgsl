@@ -125,13 +125,17 @@ fn rippleFieldGrad1Mip(p: vec2<f32>, mip: f32) -> vec3<f32> {
 }
 
 fn rippleFieldGradMip(p: vec2<f32>, mip: f32) -> vec3<f32> {
-  let t0 = textureSampleLevel(rippleTex, rippleSampler, p * (1.0 / 128.0), mip);
+  // Soft mip bias smooths the 4-texel value-noise lattice zero-derivative seams so calm ponds
+  // never show a static rotated crosshatch waffle in grazing reflections.
+  let mip0 = min(mip + 0.45, 6.0);
+  let mip1 = min(mip + 0.90, 6.0);
+  let t0 = textureSampleLevel(rippleTex, rippleSampler, p * (1.0 / 128.0), mip0);
   let rot = vec2<f32>(p.x - 0.75 * p.y, 0.75 * p.x + p.y) + vec2<f32>(17.3, -9.1);
-  let t1 = textureSampleLevel(rippleTex, rippleSampler, rot * (1.0 / 64.0), mip);
+  let t1 = textureSampleLevel(rippleTex, rippleSampler, rot * (1.0 / 64.0), mip1);
   let g0 = (t0.gb * 255.0 - 128.0) * (1.0 / 63.0);
   let g1 = (t1.gb * 255.0 - 128.0) * (1.0 / 63.0);
   let gr1 = vec2<f32>(g1.x + 0.75 * g1.y, -0.75 * g1.x + g1.y);
-  return vec3<f32>(t0.r * 0.6 + t1.r * 0.4, g0 * 0.325 + gr1 * 0.35);
+  return vec3<f32>(t0.r * 0.6 + t1.r * 0.4, g0 * 0.36 + gr1 * 0.24);
 }
 
 fn rippleFieldGrad(p: vec2<f32>) -> vec3<f32> {
@@ -420,7 +424,9 @@ fn evaluatePrepassWaterNormal(in: VOut, distSq: f32) -> vec3<f32> {
 
   if (distSq < 12100.0) {
     let distFade = 1.0 - smoothstep(28.0, 110.0, distM);
-    let mip = clamp(log2(max(1.0, distM * 0.04)), 0.0, 6.0);
+    // Keep prepass reflection normals smooth across calm inland ponds so 8-bit octahedral
+    // quantization in waterSurface does not scatter quarter-res SSR rays into a crosshatch.
+    let mip = clamp(log2(max(1.0, distM * 0.04)) + 1.0, 0.75, 6.0);
     let rippleP = worldCoord - effFlow * (timeS * 0.28);
     var rSample: vec3<f32>;
     if (distSq < 2304.0) {
@@ -428,7 +434,9 @@ fn evaluatePrepassWaterNormal(in: VOut, distSq: f32) -> vec3<f32> {
     } else {
       rSample = rippleFieldGrad1Mip(rippleP, mip);
     }
-    let bumpAmp = in.camRelAndAct.w * 0.24 * distFade;
+    let prepassKind = waveKindScaleW(u32(max(round(in.worldCoordInfo.w), 0.0)));
+    let calmScale = 0.45 + 0.55 * max(prepassKind, clamp(speed * 0.4, 0.0, 1.0));
+    let bumpAmp = in.camRelAndAct.w * 0.16 * calmScale * distFade;
     nXY -= rSample.yz * bumpAmp;
   }
 
@@ -483,6 +491,59 @@ fn fsPrepass(in: VOut) -> WaterPrepassOut {
     (kindByte + 0.5) / 16.0,
   );
   return out;
+}
+
+// 4-tap diagonal bilinear filter over `reflectionTex` removes quarter/checker-trace SSR dither
+// on calm mirror water while rejecting dry `0.0` bank texels so shorelines stay halo-free.
+fn sampleSmoothWaterReflection(
+  uv: vec2<f32>,
+  reflectDir: vec3<f32>,
+  roughness: f32,
+  invSize: vec2<f32>,
+) -> vec3<f32> {
+  let c0 = clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0));
+  let d = invSize * 1.25;
+  let s0 = textureSampleLevel(
+    reflectionTex,
+    reflectionSampler,
+    clamp(c0 + vec2<f32>(-d.x, -d.y), vec2<f32>(0.0), vec2<f32>(1.0)),
+    0.0,
+  );
+  let s1 = textureSampleLevel(
+    reflectionTex,
+    reflectionSampler,
+    clamp(c0 + vec2<f32>(d.x, -d.y), vec2<f32>(0.0), vec2<f32>(1.0)),
+    0.0,
+  );
+  let s2 = textureSampleLevel(
+    reflectionTex,
+    reflectionSampler,
+    clamp(c0 + vec2<f32>(-d.x, d.y), vec2<f32>(0.0), vec2<f32>(1.0)),
+    0.0,
+  );
+  let s3 = textureSampleLevel(
+    reflectionTex,
+    reflectionSampler,
+    clamp(c0 + vec2<f32>(d.x, d.y), vec2<f32>(0.0), vec2<f32>(1.0)),
+    0.0,
+  );
+  let w0 = select(0.0, 1.0, s0.r + s0.g + s0.b + s0.a > 1e-4);
+  let w1 = select(0.0, 1.0, s1.r + s1.g + s1.b + s1.a > 1e-4);
+  let w2 = select(0.0, 1.0, s2.r + s2.g + s2.b + s2.a > 1e-4);
+  let w3 = select(0.0, 1.0, s3.r + s3.g + s3.b + s3.a > 1e-4);
+  let wSum = w0 + w1 + w2 + w3;
+  if (wSum <= 0.5) {
+    return reflectionAt(c0, reflectDir, roughness);
+  }
+  let ssr = (s0 * w0 + s1 * w1 + s2 * w2 + s3 * w3) / wSum;
+  let edge = max(abs(uv.x - 0.5), abs(uv.y - 0.5)) * 2.0;
+  let inBounds = 1.0 - smoothstep(0.92, 1.0, edge);
+  let weight = clamp(ssr.a, 0.0, 1.0) * inBounds;
+  if (weight >= 0.999) {
+    return ssr.rgb;
+  }
+  let probe = sampleReflectionProbe(reflectDir, roughness);
+  return mix(probe, ssr.rgb, weight);
 }
 
 @fragment
@@ -550,8 +611,10 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let optDepth = depthM / max(0.32, ndotv);
     transmittance = exp(-absorption * optDepth);
   }
-  let skyAmbient = mix(vec3<f32>(0.03, 0.04, 0.05), vec3<f32>(0.18, 0.26, 0.38), 0.15 + 0.85 * sunVis);
-  let bodyCol = scatter * (sunCol * (sunVis * 1.45) + skyAmbient * 2.2);
+  let sunElev = clamp(L.z * 2.5 + 0.12, 0.0, 1.0);
+  let dayLight = sunVis * sunElev;
+  let skyAmbient = mix(vec3<f32>(0.010, 0.014, 0.022), vec3<f32>(0.16, 0.23, 0.34), dayLight);
+  let bodyCol = scatter * (sunCol * (sunVis * 1.35 * max(sunElev, 0.15)) + skyAmbient * 2.0);
 
   let invInternal = select(
     frame.viewport.zw,
@@ -608,21 +671,51 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let kindIdFs = u32(max(round(in.worldCoordInfo.w), 0.0));
   // Scale open-sea surf band gently with viewing distance so distant island coasts keep readable
   // broken white surf lace without ringing calm inland lakes or narrow river banks (#1049).
+  let waveEnergy = clamp(water.scatterAndWave.w * water.foamAndWind.w, 0.0, 1.5);
+  let shoreKindGain = select(
+    select(0.22, 0.30, kindIdFs == 2u) * clamp(0.45 + 0.55 * waveEnergy, 0.25, 1.25),
+    1.0,
+    kindIdFs == 1u,
+  );
   let shoreMaxDepth = select(
-    0.72,
-    clamp(0.72 + max(0.0, distM - 180.0) * 0.0009, 0.72, 1.85),
+    0.42,
+    clamp(0.78 + max(0.0, distM - 180.0) * 0.0009, 0.78, 1.85),
     kindIdFs == 1u,
   );
   var foam: f32 = 0.0;
   if (depthM < shoreMaxDepth) {
-    let shoreBand = 1.0 - smoothstep(0.04, shoreMaxDepth, depthM);
-    let shorePulse = 0.08 * sin(water.emissiveAndTime.w * 2.2 - depthM * 7.0);
+    // Multi-frequency organic breakup prevents a razor-straight continuous white shoreline stripe
+    // on calm inland ponds while preserving scalloped, broken coastal surf on open seas.
+    let wc = in.worldCoordInfo.xy;
+    let tShore = water.emissiveAndTime.w;
+    let shorePatch = textureSampleLevel(
+      rippleTex,
+      rippleSampler,
+      wc * (1.0 / 24.0) - vec2<f32>(tShore * 0.012, tShore * 0.008),
+      1.0,
+    ).r;
+    let shoreLace = textureSampleLevel(
+      rippleTex,
+      rippleSampler,
+      vec2<f32>(wc.x * 0.8 - wc.y * 0.6, wc.x * 0.6 + wc.y * 0.8) * (1.0 / 9.0) +
+        vec2<f32>(tShore * 0.025, -tShore * 0.018),
+      0.5,
+    ).r;
+    let organic = foamNoise * 0.42 + shoreLace * 0.38 + shorePatch * 0.20;
+    let warpedDepth = depthM / max(0.35, 0.55 + shorePatch * 0.90);
+    let innerFade = smoothstep(0.015, 0.12, depthM);
+    let shoreBand = (1.0 - smoothstep(0.04, shoreMaxDepth, warpedDepth)) * innerFade;
+    let shorePulse = 0.09 * sin(tShore * 1.9 - warpedDepth * 6.5 + shorePatch * 4.2);
     let farFoamFade = select(1.0, 1.0 - 0.35 * smoothstep(240.0, 2200.0, distM), kindIdFs == 1u);
-    let foamLo = select(0.24, mix(0.24, 0.36, smoothstep(120.0, 600.0, distM)), kindIdFs == 1u);
-    foam =
-      shoreBand *
-      smoothstep(foamLo, 0.78, foamNoise + shoreBand * 0.44 + shorePulse) *
-      farFoamFade;
+    let foamLo = select(0.46, mix(0.34, 0.44, smoothstep(120.0, 600.0, distM)), kindIdFs == 1u);
+    let foamHi = select(0.84, 0.78, kindIdFs == 1u);
+    let shoreWave = smoothstep(foamLo, foamHi, organic + shoreBand * 0.22 + shorePulse);
+    let patchGate = select(
+      smoothstep(0.30, 0.76, shorePatch * 0.70 + shoreLace * 0.30),
+      0.35 + 0.65 * smoothstep(0.18, 0.65, shorePatch),
+      kindIdFs == 1u,
+    );
+    foam = shoreBand * shoreWave * patchGate * shoreKindGain * farFoamFade;
   }
   if (speedMask > 0.001 || rapidsBoost > 0.001 || dropMask > 0.001 || crestMask > 0.001) {
     var dynamicFoam: f32 = 0.0;
@@ -642,16 +735,23 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 
   let oneMinusV = 1.0 - ndotv;
   let o2 = oneMinusV * oneMinusV;
-  let fresnel = (0.02 + 0.98 * o2 * o2 * oneMinusV) * (1.0 - foam * 0.85);
+  // Near the 0..0.26 m bank contact edge, the rising shore occludes the grazing horizon sky probe
+  // so shallow edges blend smoothly into the bank instead of flashing a 1-px sky-probe hairline.
+  let shoreHorizonOcc = smoothstep(0.02, 0.26, depthM);
+  let fresnel =
+    (0.02 + 0.98 * o2 * o2 * oneMinusV) *
+    (1.0 - foam * 0.85) *
+    mix(0.18, 1.0, shoreHorizonOcc);
 
   var surfaceCol = underCol;
   if (foam < 0.995) {
-    // Reflections: hero with live SSR reads reflectionAt (SSR + probe); otherwise sample probe directly.
-    let reflUv = clamp(screenUv + N.xy * 0.018, vec2<f32>(0.0), vec2<f32>(1.0));
+    // Reflections: hero with live SSR reads a 4-tap filtered reflection sample (gentle 0.006 UV
+    // ripple kick avoids double-distorting SSR already traced with prepass wave normals).
+    let reflUv = clamp(screenUv + N.xy * 0.006, vec2<f32>(0.0), vec2<f32>(1.0));
     let hasReflection = W_HAS_REFL && (water.flowAndDepth.w > 0.5);
     var reflCol: vec3<f32>;
     if (isHero && hasReflection) {
-      reflCol = reflectionAt(reflUv, R, baseRough);
+      reflCol = sampleSmoothWaterReflection(reflUv, R, baseRough, invInternal);
     } else {
       reflCol = sampleReflectionProbe(R, baseRough);
     }
@@ -691,7 +791,10 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   }
   var color = surfaceCol;
   if (foam > 0.0) {
-    let foamLit = foamRgb * (sunCol * (ndotl * sunVis * 1.35) + skyAmbient * 1.8) * water.rapids.w;
+    // Attenuate foam with sun + elevation-scaled ambient irradiance so shadowed dusk/night
+    // shorelines never glow bright white under auto-exposure.
+    let foamIrrad = sunCol * (ndotl * sunVis * 1.15) + skyAmbient * 1.15;
+    let foamLit = foamRgb * foamIrrad * water.rapids.w;
     color = mix(surfaceCol, foamLit, foam);
   }
   if (W_HAS_EMISSIVE && dot(emissive, emissive) > 1e-8) {
@@ -699,7 +802,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     color += emissive * glowDepth;
   }
 
-  let baseEdgeWidth = select(0.28, 0.08, isHero && hasSceneCopy);
+  let baseEdgeWidth = select(0.28, 0.14, isHero && hasSceneCopy);
   let edgeWidth = max(baseEdgeWidth, distM * 0.0018);
   var shoreAlpha = 1.0;
   if (depthM < edgeWidth || cov < 0.12) {

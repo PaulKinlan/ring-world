@@ -1451,4 +1451,37 @@ describe('WaterPass coalesced underwater overlay, dynres viewport, clamped depth
       vi.unstubAllGlobals();
     }
   });
+
+  it('attenuates dusk/night shoreline foam, breaks up calm pond shore strips, and smooths calm-water SSR reflections', () => {
+    // 1. Sun-elevation + sunVis ambient attenuation prevents neon-white shoreline foam in dusk shadow.
+    expect(WATER_SHADER_WGSL).toContain('let sunElev = clamp(L.z * 2.5 + 0.12, 0.0, 1.0);');
+    expect(WATER_SHADER_WGSL).toContain('let dayLight = sunVis * sunElev;');
+    expect(WATER_SHADER_WGSL).toContain(
+      'let foamIrrad = sunCol * (ndotl * sunVis * 1.15) + skyAmbient * 1.15;',
+    );
+    expect(WATER_SHADER_WGSL).not.toContain('0.15 + 0.85 * sunVis');
+
+    // 2. Kind-scaled multi-frequency shoreline breakup + bank horizon occlusion eliminate solid
+    // 2-px shoreline stripes and 1-px sky-probe contact hairlines on calm inland ponds.
+    expect(WATER_SHADER_WGSL).toContain('let shoreKindGain = select(');
+    expect(WATER_SHADER_WGSL).toContain('let shorePatch = textureSampleLevel(');
+    expect(WATER_SHADER_WGSL).toContain('let shoreLace = textureSampleLevel(');
+    expect(WATER_SHADER_WGSL).toContain('let innerFade = smoothstep(0.015, 0.12, depthM);');
+    expect(WATER_SHADER_WGSL).toContain('let shoreHorizonOcc = smoothstep(0.02, 0.26, depthM);');
+    expect(WATER_SHADER_WGSL).not.toContain('foamNoise + shoreBand * 0.44');
+
+    // 3. Soft mip-biased capillary ripples, calm prepass normals, and 4-tap dry-rejecting SSR filter
+    // eliminate rotated value-noise waffle & quarter-trace crosshatch dither on calm water.
+    expect(WATER_SHADER_WGSL).toContain('let mip1 = min(mip + 0.90, 6.0);');
+    expect(WATER_SHADER_WGSL).toContain(
+      'let calmScale = 0.45 + 0.55 * max(prepassKind, clamp(speed * 0.4, 0.0, 1.0));',
+    );
+    expect(WATER_SHADER_WGSL).toContain('fn sampleSmoothWaterReflection(');
+    expect(WATER_SHADER_WGSL).toContain(
+      'let reflUv = clamp(screenUv + N.xy * 0.006, vec2<f32>(0.0), vec2<f32>(1.0));',
+    );
+    expect(WATER_SHADER_WGSL).toContain(
+      'reflCol = sampleSmoothWaterReflection(reflUv, R, baseRough, invInternal);',
+    );
+  });
 });
