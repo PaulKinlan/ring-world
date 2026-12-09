@@ -804,12 +804,13 @@ export class WaterPass implements RenderPass {
           this.#applyCoalescedViewport(shared, ctx);
           this.#drawBatches(shared, pipeline, this.#depthBindGroup);
         } else {
-          this.#colorAttachment.view = ctx.colorView;
-          const pass = ctx.encoder.beginRenderPass(this.#passDesc);
+          let pass: GPURenderPassEncoder | null = null;
           try {
+            this.#colorAttachment.view = ctx.colorView;
+            pass = ctx.encoder.beginRenderPass(this.#passDesc);
             this.#drawBatches(pass, pipeline, this.#depthBindGroup);
           } finally {
-            pass.end();
+            pass?.end();
             this.#colorAttachment.view = undefined as unknown as GPUTextureView;
           }
         }
@@ -870,14 +871,15 @@ export class WaterPass implements RenderPass {
           shared.setBindGroup(0, this.#uwBindGroup);
           shared.draw(3);
         } else {
-          this.#uwColorAttachment.view = ctx.colorView;
-          const uwPass = ctx.encoder.beginRenderPass(this.#uwPassDesc);
+          let uwPass: GPURenderPassEncoder | null = null;
           try {
+            this.#uwColorAttachment.view = ctx.colorView;
+            uwPass = ctx.encoder.beginRenderPass(this.#uwPassDesc);
             uwPass.setPipeline(this.#underwaterPipeline);
             uwPass.setBindGroup(0, this.#uwBindGroup);
             uwPass.draw(3);
           } finally {
-            uwPass.end();
+            uwPass?.end();
             this.#uwColorAttachment.view = undefined as unknown as GPUTextureView;
           }
         }
@@ -886,8 +888,10 @@ export class WaterPass implements RenderPass {
   }
 
   #applyCoalescedViewport(pass: GPURenderPassEncoder, ctx: WaterFrameContext): void {
-    const rawW = ctx.targets?.internalWidth ?? ctx.width;
-    const rawH = ctx.targets?.internalHeight ?? ctx.height;
+    const tW = ctx.targets?.internalWidth;
+    const tH = ctx.targets?.internalHeight;
+    const rawW = tW !== undefined && Number.isFinite(tW) && tW >= 1 ? tW : ctx.width;
+    const rawH = tH !== undefined && Number.isFinite(tH) && tH >= 1 ? tH : ctx.height;
     const w = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
     const h = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
     if (w > 0 && h > 0) {
