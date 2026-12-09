@@ -404,6 +404,80 @@ describe('WeatherPass lifecycle & encode safety (Node mock GPU)', () => {
       expect(sharedDraws).toBe(1);
       expect(pass.lastCoalesced).toBe(true);
 
+      // Partial/non-finite targets.internalWidth/Height fall back to ctx.width/height.
+      const viewports: Array<[number, number, number, number]> = [];
+      const scissors: Array<[number, number, number, number]> = [];
+      pass.encode({
+        device: asyncDevice,
+        encoder,
+        colorView: { label: 'scene.color' } as unknown as GPUTextureView,
+        depthView: { label: 'scene.depth' } as unknown as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        view: new FakeView() as unknown as FrameContext['view'],
+        origin: { absS: 0, u: 0, h: 10 },
+        ring,
+        timeS: 3,
+        quality: 'high',
+        width: 1280,
+        height: 720,
+        targets: {
+          internalWidth: 0,
+          internalHeight: Number.NaN,
+        },
+        sharedColorPass: {
+          hasDepth: false,
+          encoder: {
+            setViewport: (x: number, y: number, w: number, h: number) =>
+              viewports.push([x, y, w, h]),
+            setScissorRect: (x: number, y: number, w: number, h: number) =>
+              scissors.push([x, y, w, h]),
+            setPipeline: () => {},
+            setBindGroup: () => {},
+            draw: () => {},
+          } as unknown as GPURenderPassEncoder,
+        },
+      } as unknown as FrameContext);
+      expect(viewports).toEqual([[0, 0, 1280, 720]]);
+      expect(scissors).toEqual([[0, 0, 1280, 720]]);
+
+      // Throwing beginRenderPass still clears colorAttachment.view in finally.
+      let throwDesc: GPURenderPassDescriptor | null = null;
+      const throwingEncoder = {
+        beginRenderPass: (desc: GPURenderPassDescriptor) => {
+          throwDesc = desc;
+          throw new Error('simulated beginRenderPass failure');
+        },
+      } as unknown as GPUCommandEncoder;
+      expect(() =>
+        pass.encode({
+          device: asyncDevice,
+          encoder: throwingEncoder,
+          colorView: { label: 'scene.color' } as unknown as GPUTextureView,
+          depthView: { label: 'scene.depth' } as unknown as GPUTextureView,
+          frameUniforms: {} as GPUBuffer,
+          view: new FakeView() as unknown as FrameContext['view'],
+          origin: { absS: 0, u: 0, h: 10 },
+          ring,
+          timeS: 4,
+          quality: 'high',
+          width: 1280,
+          height: 720,
+        }),
+      ).toThrow('simulated beginRenderPass failure');
+      const throwAtt = [
+        ...((throwDesc as GPURenderPassDescriptor | null)?.colorAttachments ?? []),
+      ][0];
+      expect(throwAtt?.view).toBeUndefined();
+
+      expect(WEATHER_SHADER_WGSL).toContain('1.0 - smoothstep(0.0, 0.065, dx)');
+      expect(WEATHER_SHADER_WGSL).toContain('1.0 - smoothstep(0.02, 0.16, dist)');
+      expect(WEATHER_SHADER_WGSL).not.toContain('smoothstep(0.065, 0.0');
+      expect(WEATHER_SHADER_WGSL).not.toContain('smoothstep(0.16, 0.02');
+      expect(WEATHER_SHADER_WGSL).toContain('if (dims.x <= 0 || dims.y <= 0)');
+      expect(WEATHER_SHADER_WGSL).toContain('u32(max(wu.metrics.x + 0.5, 0.0))');
+      expect(WEATHER_SHADER_WGSL).toContain('select(0.0, pow(max(omz, 1e-6), 2.2), omz > 1e-6)');
+      expect(WEATHER_SHADER_WGSL).not.toContain('pow(clamp(');
+
       pass.destroy();
     } finally {
       if (prevStage === undefined) delete g.GPUShaderStage;

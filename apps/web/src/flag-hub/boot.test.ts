@@ -213,6 +213,10 @@ describe('flag-hub/boot (#1413)', () => {
     expect(afterSwap.urlPreview).toContain('/r/verdant-halo');
 
     const cleanEnv = makeStubEnv(true);
+    const dialogDoc = {
+      ...env.doc,
+      querySelector: (sel: string) => (sel === 'dialog[open]' ? {} : null),
+    };
     const mkKey = (over: Partial<KeyboardEvent> = {}): KeyboardEvent =>
       ({
         defaultPrevented: false,
@@ -225,13 +229,93 @@ describe('flag-hub/boot (#1413)', () => {
         target: null,
         ...over,
       }) as unknown as KeyboardEvent;
+
+    // Clean Shift+F opens/toggles; unshifted KeyF (fly mode), modifiers, repeat, and non-F are ignored.
     expect(shouldIgnoreFlagHubHotkey(mkKey(), env.doc as unknown as Document)).toBe(false);
     expect(
       shouldIgnoreFlagHubHotkey(mkKey({ shiftKey: false }), env.doc as unknown as Document),
     ).toBe(true);
+    expect(
+      shouldIgnoreFlagHubHotkey(mkKey({ ctrlKey: true }), env.doc as unknown as Document),
+    ).toBe(true);
+    expect(
+      shouldIgnoreFlagHubHotkey(mkKey({ metaKey: true }), env.doc as unknown as Document),
+    ).toBe(true);
+    expect(shouldIgnoreFlagHubHotkey(mkKey({ altKey: true }), env.doc as unknown as Document)).toBe(
+      true,
+    );
+    expect(shouldIgnoreFlagHubHotkey(mkKey({ repeat: true }), env.doc as unknown as Document)).toBe(
+      true,
+    );
+    expect(
+      shouldIgnoreFlagHubHotkey(mkKey({ defaultPrevented: true }), env.doc as unknown as Document),
+    ).toBe(true);
+    expect(shouldIgnoreFlagHubHotkey(mkKey({ code: 'KeyG' }), env.doc as unknown as Document)).toBe(
+      true,
+    );
+
+    // Editable inputs/textarea/select/contentEditable (both target and activeElement) block Shift+F,
+    // while non-text checkbox/button controls allow it cleanly.
+    const textInput = { tagName: 'INPUT', type: 'search' } as unknown as EventTarget;
+    const textArea = { tagName: 'TEXTAREA' } as unknown as EventTarget;
+    const selectEl = { tagName: 'SELECT' } as unknown as EventTarget;
+    const contentEditable = { isContentEditable: true } as unknown as EventTarget;
+    const checkbox = { tagName: 'INPUT', type: 'checkbox' } as unknown as EventTarget;
+
+    expect(
+      shouldIgnoreFlagHubHotkey(mkKey({ target: textInput }), env.doc as unknown as Document),
+    ).toBe(true);
+    expect(
+      shouldIgnoreFlagHubHotkey(mkKey({ target: textArea }), env.doc as unknown as Document),
+    ).toBe(true);
+    expect(
+      shouldIgnoreFlagHubHotkey(mkKey({ target: selectEl }), env.doc as unknown as Document),
+    ).toBe(true);
+    expect(
+      shouldIgnoreFlagHubHotkey(mkKey({ target: contentEditable }), env.doc as unknown as Document),
+    ).toBe(true);
+    expect(
+      shouldIgnoreFlagHubHotkey(mkKey({ target: checkbox }), env.doc as unknown as Document),
+    ).toBe(false);
+
+    env.doc.activeElement = textInput;
+    expect(shouldIgnoreFlagHubHotkey(mkKey(), env.doc as unknown as Document)).toBe(true);
+    env.doc.activeElement = null;
+
+    // Open modal <dialog> and .aw-clean screenshot mode block Shift+F.
+    expect(shouldIgnoreFlagHubHotkey(mkKey(), dialogDoc as unknown as Document)).toBe(true);
     expect(shouldIgnoreFlagHubHotkey(mkKey(), cleanEnv.doc as unknown as Document)).toBe(true);
 
+    // keepHub = false respects caller's explicit flag set (including complete flag removal).
+    env.dispatchApply({ flags: ['fauna'], keepHub: false });
+    expect(navigated.at(-1)).toContain('flags=fauna');
+    expect(navigated.at(-1)).not.toContain('flag-hub');
+
+    const clearedUrl = ctrl.applyFlags([], false);
+    expect(clearedUrl).not.toContain('flags=');
+
+    // stop() resets open state, emits deactivated snapshot, and removes DOM/Window listeners.
     ctrl.stop();
+    expect(ctrl.open).toBe(false);
+    const stoppedDetail = [...env.events].reverse().find((e) => e.type === FLAG_HUB_EVENT)
+      ?.detail as FlagHubDetail;
+    expect(stoppedDetail).toEqual({
+      active: false,
+      visible: false,
+      activeFlags: [],
+      availableFlags: [],
+      urlPreview: '',
+    });
+
+    const hubEventsAtStop = env.events.filter((e) => e.type === FLAG_HUB_EVENT).length;
+    const navAtStop = navigated.length;
+    env.win.dispatchKey({ code: 'KeyF', shiftKey: true });
+    env.dispatchReady();
+    env.dispatchApply({ flags: ['transit'], keepHub: true });
+    ctrl.setOpen(true);
+    expect(ctrl.open).toBe(false);
+    expect(env.events.filter((e) => e.type === FLAG_HUB_EVENT).length).toBe(hubEventsAtStop);
+    expect(navigated.length).toBe(navAtStop);
   });
 
   it('builds flag URLs well within 0.05 ms real CPU budget via measureBudget', async () => {

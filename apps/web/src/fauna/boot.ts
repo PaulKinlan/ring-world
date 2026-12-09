@@ -30,6 +30,11 @@ import type { App, AppRingUpdate } from '../app.ts';
 import { AUDIO_CAPTIONS_CUE_EVENT, subscribeAudioA11yPreferences } from '../audio/a11y-bridge.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
 import {
+  createFaunaGuideBridge,
+  type FaunaGuideBridge,
+  type FaunaGuideStorageLike,
+} from './guide.ts';
+import {
   createFaunaBatchPacker,
   createFaunaRenderSender,
   type FaunaRenderSender,
@@ -60,6 +65,7 @@ export interface FaunaStatusSnapshot {
 
 export interface FaunaController {
   readonly snapshot: FaunaStatusSnapshot | null;
+  readonly quietObserve: boolean;
   stepNow(): FaunaStatusSnapshot | null;
   triggerScatter(radiusM?: number): number;
   unlockAudio(): void;
@@ -72,6 +78,8 @@ export interface AttachFaunaOptions {
   readonly renderPort?: MessagePort | null;
   readonly intervalMs?: number;
   readonly nowMs?: () => number;
+  readonly guideStorage?: FaunaGuideStorageLike | null;
+  readonly discoverRadiusM?: number;
   readonly createAudioController?: (opts: {
     readonly onCue?: (cue: FaunaCueEvent) => void;
     readonly seed?: bigint | number;
@@ -145,6 +153,10 @@ export function attachFaunaExperience(
   let lastCatalog: FaunaCatalog | null = null;
   let cachedRenderSpecs: readonly FaunaSpeciesRenderSpec[] = [];
   let lastSnapshot: FaunaStatusSnapshot | null = null;
+  let lastValidPos: RingPos | null = null;
+  let lastState: ReturnType<typeof getFaunaState> = null;
+  let quietObserve = false;
+  let guide: FaunaGuideBridge | null = null;
 
   const packer = createFaunaBatchPacker(FAUNA_MAX_CREATURES);
   const sender: FaunaRenderSender | null = opts.renderPort
@@ -218,7 +230,9 @@ export function attachFaunaExperience(
     currentRingKey = ringKey(spec);
     lastCatalog = null;
     cachedRenderSpecs = [];
+    lastState = null;
     sender?.clear(currentRingKey);
+    guide?.resetForRing();
     obs.event('web.fauna.ring', { ring: spec.name });
   };
 
@@ -244,6 +258,19 @@ export function attachFaunaExperience(
     obs.event('web.fauna.start', { ring: app.spec.name });
   }
 
+  guide = createFaunaGuideBridge({
+    win,
+    doc,
+    storage: opts.guideStorage,
+    discoverRadiusM: opts.discoverRadiusM,
+    getSpec: () => app.spec,
+    getPos: () => lastValidPos,
+    getState: () => lastState,
+    onQuietObserveChanged: (enabled) => {
+      quietObserve = enabled;
+    },
+  });
+
   const unsubRing = app.onRingChange?.((next: AppRingUpdate) => {
     if (stopped || !next?.spec) return;
     initRing(next.spec);
@@ -264,6 +291,7 @@ export function attachFaunaExperience(
     const liveView = app.readLiveView?.() ?? null;
     const pos = currentView?.pos ?? liveView?.pos;
     if (!isFinitePos(pos)) return lastSnapshot;
+    lastValidPos = pos;
 
     const lookYaw = Number.isFinite(currentView?.look?.[0])
       ? (currentView?.look?.[0] as number)
@@ -283,6 +311,7 @@ export function attachFaunaExperience(
     stepFauna(simWorld, dtS);
 
     const state = getFaunaState(simWorld);
+    lastState = state;
     if (!state?.catalog) return lastSnapshot;
     if (lastCatalog !== state.catalog) {
       lastCatalog = state.catalog;
@@ -363,6 +392,7 @@ export function attachFaunaExperience(
       audioFrame,
     };
     lastSnapshot = snapshot;
+    guide?.sync();
 
     if (win && typeof CustomEvent === 'function') {
       win.dispatchEvent(new CustomEvent(FAUNA_STATE_EVENT, { detail: snapshot }));
@@ -378,12 +408,21 @@ export function attachFaunaExperience(
     get snapshot() {
       return lastSnapshot;
     },
+    get quietObserve() {
+      return quietObserve;
+    },
     stepNow,
     triggerScatter(radiusM = 80): number {
       if (stopped) return 0;
       const pos = app.readCurrentView?.()?.pos ?? app.readLiveView?.()?.pos;
       if (!isFinitePos(pos)) return 0;
-      return triggerFaunaScatter(simWorld, pos, radiusM);
+      const effectiveRadius = quietObserve ? radiusM * 0.35 : radiusM;
+      const startled = triggerFaunaScatter(simWorld, pos, effectiveRadius);
+      if (startled > 0) {
+        lastState = getFaunaState(simWorld);
+        guide?.sync(true);
+      }
+      return startled;
     },
     unlockAudio(): void {
       if (!stopped) handleUnlock();
@@ -399,6 +438,10 @@ export function attachFaunaExperience(
       a11ySub.stop();
       removeUnlockListeners();
       unsubRing?.();
+      guide?.stop();
+      guide = null;
+      lastState = null;
+      lastValidPos = null;
       sender?.clear();
       sender?.close();
       audio.dispose();

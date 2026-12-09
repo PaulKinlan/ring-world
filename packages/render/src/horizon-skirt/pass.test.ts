@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SKIRT_VERTEX_COUNT } from './geometry.ts';
 import { OverviewSkirtPass } from './pass.ts';
+import skirtBodyWgsl from './skirt.wgsl?raw';
 
 function makeFullOverview(key: string, width: number, height: number): OverviewData {
   return {
@@ -273,5 +274,205 @@ describe('OverviewSkirtPass OOM & resize lifecycle (#847)', () => {
     } finally {
       gpu.restore();
     }
+  });
+
+  it('uses targets.internalWidth/Height (with independent fallback) for TAA dynres sharedColorPass viewport/scissor (#1784)', async () => {
+    const spec = ringSpecFromName('amber-hollow', presets.small).spec;
+    const key1 = ringKey(spec);
+    const gpu = makeMockGpu();
+    try {
+      const pass = new OverviewSkirtPass();
+      await pass.init(gpu.device, spec);
+      pass.uploadOverview(makeFullOverview(key1, 64, 16));
+
+      const calls: string[] = [];
+      const sharedEncoder = {
+        setViewport(x: number, y: number, w: number, h: number) {
+          calls.push(`vp:${x},${y},${w},${h}`);
+        },
+        setScissorRect(x: number, y: number, w: number, h: number) {
+          calls.push(`sc:${x},${y},${w},${h}`);
+        },
+        setPipeline() {},
+        setBindGroup() {},
+        draw() {},
+      } as unknown as GPURenderPassEncoder;
+
+      const baseCtx = {
+        device: gpu.device,
+        encoder: {
+          beginRenderPass() {
+            throw new Error('should coalesce into sharedColorPass');
+          },
+        } as unknown as GPUCommandEncoder,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        view: { ...emptyViewState(), h: 200 },
+        origin: { absS: 0, u: 0, h: 200 },
+        ring: spec,
+        timeS: 0,
+        quality: 'high' as const,
+        width: 1920,
+        height: 1080,
+        prepassRan: true,
+        sharedColorPass: { encoder: sharedEncoder, hasDepth: true },
+      };
+
+      // Full internal targets under 2x TAA dynamic resolution (960x540 vs 1920x1080 output).
+      pass.encode({
+        ...baseCtx,
+        frameSeq: 1,
+        targets: { internalWidth: 960, internalHeight: 540 },
+      } as unknown as HifiFrameContext);
+      expect(calls).toEqual(['vp:0,0,960,540', 'sc:0,0,960,540']);
+
+      // Partial targets: valid internalWidth + invalid internalHeight falls back independently.
+      calls.length = 0;
+      pass.encode({
+        ...baseCtx,
+        frameSeq: 2,
+        targets: { internalWidth: 1280, internalHeight: Number.NaN },
+      } as unknown as HifiFrameContext);
+      expect(calls).toEqual(['vp:0,0,1280,1080', 'sc:0,0,1280,1080']);
+
+      pass.destroy();
+    } finally {
+      gpu.restore();
+    }
+  });
+
+  it('clears attachment views when beginRenderPass or pass.end throws (#1784)', async () => {
+    const spec = ringSpecFromName('amber-hollow', presets.small).spec;
+    const key1 = ringKey(spec);
+    const gpu = makeMockGpu();
+    try {
+      const pass = new OverviewSkirtPass();
+      await pass.init(gpu.device, spec);
+      pass.uploadOverview(makeFullOverview(key1, 64, 16));
+
+      const capturedDescs: GPURenderPassDescriptor[] = [];
+      const makeCtx = (
+        mode: 'begin-throws' | 'end-throws',
+        prepassRan: boolean,
+      ): HifiFrameContext =>
+        ({
+          device: gpu.device,
+          encoder: {
+            beginRenderPass(desc: GPURenderPassDescriptor) {
+              capturedDescs.push(desc);
+              if (mode === 'begin-throws') {
+                throw new Error('beginRenderPass boom');
+              }
+              return {
+                setPipeline() {},
+                setBindGroup() {},
+                draw() {},
+                end() {
+                  throw new Error('pass.end boom');
+                },
+              };
+            },
+          } as unknown as GPUCommandEncoder,
+          colorView: { tag: 'color' } as unknown as GPUTextureView,
+          depthView: { tag: 'depth' } as unknown as GPUTextureView,
+          frameUniforms: {} as GPUBuffer,
+          view: { ...emptyViewState(), h: 200 },
+          origin: { absS: 0, u: 0, h: 200 },
+          ring: spec,
+          timeS: 0,
+          quality: 'high',
+          width: 640,
+          height: 360,
+          prepassRan,
+        }) as unknown as HifiFrameContext;
+
+      // 1. beginRenderPass throws on writable-depth path.
+      expect(() => pass.encode(makeCtx('begin-throws', false))).toThrow(/beginRenderPass boom/);
+      const desc0 = capturedDescs[0];
+      const colorAtt = Array.from(desc0?.colorAttachments ?? [])[0];
+      expect(colorAtt?.view).toBeUndefined();
+      expect(desc0?.depthStencilAttachment?.view).toBeUndefined();
+
+      // 2. pass.end throws on depthReadOnly path.
+      expect(() => pass.encode(makeCtx('end-throws', true))).toThrow(/pass\.end boom/);
+      const desc1 = capturedDescs[1];
+      const colorAttEq = Array.from(desc1?.colorAttachments ?? [])[0];
+      expect(colorAttEq?.view).toBeUndefined();
+      expect(desc1?.depthStencilAttachment?.view).toBeUndefined();
+
+      pass.destroy();
+    } finally {
+      gpu.restore();
+    }
+  });
+
+  it('commits ready only after mip writes succeed and isolates throwing destroy() calls (#1784)', async () => {
+    const spec = ringSpecFromName('amber-hollow', presets.small).spec;
+    const key1 = ringKey(spec);
+    const gpu = makeMockGpu();
+    try {
+      const pass = new OverviewSkirtPass();
+      await pass.init(gpu.device, spec);
+
+      // Fail on the 3rd writeTexture call (first mip upload after albedo+heights mip 0).
+      let writes = 0;
+      const origWriteTexture = gpu.device.queue.writeTexture;
+      gpu.device.queue.writeTexture = () => {
+        writes++;
+        if (writes === 3) throw new Error('mock mip writeTexture failure');
+      };
+      expect(() => pass.uploadOverview(makeFullOverview(key1, 64, 16))).toThrow(
+        /mip writeTexture failure/,
+      );
+      expect(pass.ready).toBe(false);
+
+      // Restore writeTexture and complete upload cleanly.
+      gpu.device.queue.writeTexture = origWriteTexture;
+      pass.uploadOverview(makeFullOverview(key1, 64, 16));
+      expect(pass.ready).toBe(true);
+
+      // Throwing buffer/texture destroy() must not prevent remaining resources from being destroyed.
+      const destroyed: string[] = [];
+      const throwingDevice = {
+        ...gpu.device,
+        createBuffer: () => ({
+          destroy() {
+            destroyed.push('buf');
+            throw new Error('lost device buf destroy');
+          },
+        }),
+        createTexture: (desc?: { label?: string }) => ({
+          createView: () => ({}),
+          destroy() {
+            destroyed.push(desc?.label ?? 'tex');
+            throw new Error('lost device tex destroy');
+          },
+        }),
+      } as unknown as GPUDevice;
+      const pass2 = new OverviewSkirtPass();
+      await pass2.init(throwingDevice, spec);
+      pass2.uploadOverview(makeFullOverview(key1, 32, 8));
+      expect(() => pass2.destroy()).not.toThrow();
+      expect(destroyed).toEqual([
+        'buf',
+        'horizon-skirt overview albedo',
+        'horizon-skirt overview heights',
+      ]);
+
+      pass.destroy();
+    } finally {
+      gpu.restore();
+    }
+  });
+
+  it('guards skirt.wgsl against pow(0, y), unguarded cylCosSin normalize(), and inverted clamp bounds (#1784)', () => {
+    expect(skirtBodyWgsl).toContain('fn skirtSafeNormalize(');
+    expect(skirtBodyWgsl).toContain('inverseSqrt(max(len2, 1e-12))');
+    expect(skirtBodyWgsl).not.toContain('pow(1.0 - rUp');
+    expect(skirtBodyWgsl).not.toContain('pow(max(dot(R, sunDir)');
+    expect(skirtBodyWgsl).toContain('select(0.0, pow(max(omr, 1e-6), 2.2), omr > 1e-6)');
+    expect(skirtBodyWgsl).toContain('let maxMip = max(skirt.tex.z, 0.0);');
+    expect(skirtBodyWgsl).toContain('let uLo = min(skirt.cam.z, skirt.cam.w);');
   });
 });

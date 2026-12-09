@@ -114,6 +114,7 @@ export class BuildingPass implements RenderPass {
   }
 
   setDrawDistance(distM: number): void {
+    if (!Number.isFinite(distM)) return;
     this.#drawDistanceM = Math.max(60, Math.min(800, distM));
   }
 
@@ -156,7 +157,7 @@ export class BuildingPass implements RenderPass {
         code: BUILDING_SHADER_WGSL,
       });
 
-      const pipeline = await device.createRenderPipelineAsync({
+      const pipelineDesc: GPURenderPipelineDescriptor = {
         label: 'building',
         layout: device.createPipelineLayout({
           label: 'building',
@@ -191,7 +192,11 @@ export class BuildingPass implements RenderPass {
           depthWriteEnabled: true,
           depthCompare: 'greater',
         },
-      });
+      };
+      const pipeline =
+        typeof device.createRenderPipelineAsync === 'function'
+          ? await device.createRenderPipelineAsync(pipelineDesc)
+          : device.createRenderPipeline(pipelineDesc);
 
       if (this.#initToken !== token || this.#destroyed) {
         shadows.release();
@@ -263,6 +268,7 @@ export class BuildingPass implements RenderPass {
       this.#ambient = ambient;
       this.#bindGroup = null;
       this.#boundFrameUniforms = null;
+      this.#paramsData.fill(Number.NaN);
     } catch (err) {
       try {
         vertexBuffer?.destroy();
@@ -276,8 +282,12 @@ export class BuildingPass implements RenderPass {
       try {
         paramsBuffer?.destroy();
       } catch {}
-      shadows?.release();
-      ambient?.release();
+      try {
+        shadows?.release();
+      } catch {}
+      try {
+        ambient?.release();
+      } catch {}
       throw err;
     }
   }
@@ -440,9 +450,12 @@ export class BuildingPass implements RenderPass {
       }
     } finally {
       if (!shared) {
-        pass?.end();
-        this.#colorAttachment.view = undefined as unknown as GPUTextureView;
-        this.#depthAttachment.view = undefined as unknown as GPUTextureView;
+        try {
+          pass?.end();
+        } finally {
+          this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+          this.#depthAttachment.view = undefined as unknown as GPUTextureView;
+        }
       }
     }
 
@@ -465,8 +478,13 @@ export class BuildingPass implements RenderPass {
     try {
       this.#paramsBuffer?.destroy();
     } catch {}
-    this.#shadows?.release();
-    this.#ambient?.release();
+    try {
+      this.#shadows?.release();
+    } catch {}
+    try {
+      this.#ambient?.release();
+    } catch {}
+    this.#paramsData.fill(Number.NaN);
     this.#vertexBuffer = null;
     this.#indexBuffer = null;
     this.#instanceBuffer = null;

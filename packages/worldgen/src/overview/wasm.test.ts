@@ -6,7 +6,11 @@ import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { ringContext } from '../context/ring-context.ts';
 import { generateOverview, generateOverviewTs, overviewSize } from './overview.ts';
-import { getOverviewKernelWasmBytes, isOverviewWasmAvailable } from './wasm/runtime.ts';
+import {
+  fillOverviewBandWasm,
+  getOverviewKernelWasmBytes,
+  isOverviewWasmAvailable,
+} from './wasm/runtime.ts';
 
 function assertOverviewBitExact(wasm: OverviewData, ts: OverviewData, label: string): void {
   expect(wasm.ringKey, `${label}: ringKey`).toBe(ts.ringKey);
@@ -106,5 +110,33 @@ describe('overview WAT/WASM kernel (Node)', () => {
       // Real budget: BUDGETS.overviewMs (300 ms); test limit: 10x = 3000 ms (AGENTS.md rule 9).
       expect(wasmNormFullMs).toBeLessThan(BUDGETS.overviewMs * 10);
     }
+  });
+
+  it('guards invalid band dims/buffers and prevents lastRingKey cache aliasing in fillOverviewBandWasm (#1869)', () => {
+    const { spec } = ringSpecFromName('ov-wasm-guards-1869', presets.small);
+    const ctx = ringContext(spec);
+    const h = new Float32Array(16);
+    const a = new Uint8Array(64);
+
+    expect(fillOverviewBandWasm(ctx, 4, 0, 0, 1, h, a)).toBe(false);
+    expect(fillOverviewBandWasm(ctx, Number.NaN, 4, 0, 4, h, a)).toBe(false);
+    expect(fillOverviewBandWasm(ctx, 4, 4, 3, 2, h, a)).toBe(false);
+    expect(fillOverviewBandWasm(ctx, 4, 4, 0, 5, h, a)).toBe(false);
+    expect(fillOverviewBandWasm(ctx, 4, 4, 0, 4, new Float32Array(4), a)).toBe(false);
+    expect(fillOverviewBandWasm(ctx, 4, 4, 0, 4, h, new Uint8Array(8))).toBe(false);
+
+    // Cache aliasing check: aborted mid-loop load on ringB must not corrupt subsequent ringA output.
+    const refH = new Float32Array(16);
+    const refA = new Uint8Array(64);
+    expect(fillOverviewBandWasm(ctx, 4, 4, 0, 4, refH, refA)).toBe(true);
+
+    const { spec: specB } = ringSpecFromName('ov-wasm-guards-1869-b', presets.tuned);
+    const ctxB = ringContext(specB);
+    const brokenB = { ...ctxB, provinceStyles: [ctxB.provinceStyles[0], undefined] } as never;
+    expect(fillOverviewBandWasm(brokenB, 4, 4, 0, 4, h, a)).toBe(false);
+
+    expect(fillOverviewBandWasm(ctx, 4, 4, 0, 4, h, a)).toBe(true);
+    expect(h).toEqual(refH);
+    expect(a).toEqual(refA);
   });
 });

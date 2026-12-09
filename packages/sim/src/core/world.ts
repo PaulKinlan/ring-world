@@ -38,8 +38,9 @@ function copyPos(from: RingPos, to: RingPos): void {
   to.h = from.h;
 }
 
-function isFinitePos(pos: RingPos): boolean {
+function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
   return (
+    pos != null &&
     Number.isFinite(pos.ts0) &&
     Number.isFinite(pos.s) &&
     Number.isFinite(pos.u) &&
@@ -53,12 +54,15 @@ function isFinitePos(pos: RingPos): boolean {
  */
 export function teleport(world: World, pos: RingPos, look: readonly [number, number]): void {
   if (isFinitePos(pos)) {
-    const p = world.ring ? wrapPos({ ...pos }, world.ring.circumferenceM) : { ...pos };
+    const C = world.ring?.circumferenceM;
+    const p = C !== undefined && Number.isFinite(C) && C > 0 ? wrapPos({ ...pos }, C) : { ...pos };
     copyPos(p, world.view.pos);
     copyPos(p, world.view.prev);
   }
-  if (Number.isFinite(look[0])) world.view.yaw = wrapAngle(look[0]);
-  if (Number.isFinite(look[1])) world.view.pitch = clampPitch(look[1]);
+  if (Array.isArray(look)) {
+    if (Number.isFinite(look[0])) world.view.yaw = wrapAngle(look[0]);
+    if (Number.isFinite(look[1])) world.view.pitch = clampPitch(look[1]);
+  }
   world.path = null;
 }
 
@@ -70,11 +74,15 @@ export function setRing(
   altM?: number,
 ): void {
   world.ring = spec;
-  const target = altM !== undefined && Number.isFinite(altM) ? { ...spawn, h: altM } : spawn;
+  const target =
+    isFinitePos(spawn) && altM !== undefined && Number.isFinite(altM)
+      ? { ...spawn, h: altM }
+      : spawn;
   teleport(world, target, look);
 }
 
 export function setMode(world: World, mode: ViewMode): void {
+  if (mode !== 'walk' && mode !== 'fly') return;
   world.view.mode = mode;
 }
 

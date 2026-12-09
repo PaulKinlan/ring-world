@@ -185,7 +185,13 @@ fn evaluateShadowPacked(tile: ShadowCullTile, raw: vec4<u32>, needAngles: bool) 
   return res;
 }
 
+const SHADOW_CHUNK_MASK_OFFSET: u32 = 768u;
+
 var<workgroup> wgCounts: array<atomic<u32>, SHADOW_BUCKET_COUNT>;
+var<workgroup> wgShadowLaneMasks: array<atomic<u32>, 2>;
+var<workgroup> wgShadowScatterMask: array<u32, 2>;
+var<workgroup> shadowPrefixScan: array<u32, SHADOW_BUCKET_COUNT>;
+var<workgroup> shadowCascadeTotals: array<u32, SHADOW_MAX_CASCADES>;
 
 @compute @workgroup_size(64)
 fn csShadowClear(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -209,34 +215,50 @@ fn csShadowCount(
   @builtin(workgroup_id) wid: vec3<u32>,
   @builtin(local_invocation_id) lid: vec3<u32>,
 ) {
-  for (var i = lid.x; i < SHADOW_BUCKET_COUNT; i += 64u) {
+  let chunkIdx = wid.x;
+  if (chunkIdx >= cfg.countsAndCaps.y) {
+    return;
+  }
+  let cCount = min(cfg.countsAndCaps.w, SHADOW_MAX_CASCADES);
+  let activeBuckets = cCount * SHADOW_MAX_VARIANTS;
+  if (lid.x < 2u) {
+    atomicStore(&wgShadowLaneMasks[lid.x], 0u);
+  }
+  for (var i = lid.x; i < activeBuckets; i += 64u) {
     atomicStore(&wgCounts[i], 0u);
   }
   workgroupBarrier();
 
-  let chunkIdx = wid.x;
-  if (chunkIdx < cfg.countsAndCaps.y) {
-    let packedChunk = chunks[chunkIdx];
-    let tileIdx = packedChunk & 0xffffu;
-    let subChunk = packedChunk >> 16u;
-    let tile = cullTiles[tileIdx];
-    let localIdx = subChunk * 64u + lid.x;
-    if (localIdx < tile.slotInfo.y) {
-      let raw = packedPool[tile.slotInfo.x * SHADOW_MAX_INSTANCES_PER_TILE + localIdx];
-      let ev = evaluateShadowPacked(tile, raw, false);
-      if (ev.cascadeMask != 0u) {
-        let cCount = min(cfg.countsAndCaps.w, SHADOW_MAX_CASCADES);
-        for (var c = 0u; c < cCount; c++) {
-          if ((ev.cascadeMask & (1u << c)) != 0u) {
-            atomicAdd(&wgCounts[c * SHADOW_MAX_VARIANTS + ev.variantSlot], 1u);
-          }
+  let packedChunk = chunks[chunkIdx];
+  let tileIdx = packedChunk & 0xffffu;
+  let subChunk = packedChunk >> 16u;
+  let tile = cullTiles[tileIdx];
+  let localIdx = subChunk * 64u + lid.x;
+  if (localIdx < tile.slotInfo.y) {
+    let raw = packedPool[tile.slotInfo.x * SHADOW_MAX_INSTANCES_PER_TILE + localIdx];
+    let ev = evaluateShadowPacked(tile, raw, false);
+    if (ev.cascadeMask != 0u) {
+      atomicOr(&wgShadowLaneMasks[lid.x >> 5u], 1u << (lid.x & 31u));
+      for (var c = 0u; c < cCount; c++) {
+        if ((ev.cascadeMask & (1u << c)) != 0u) {
+          atomicAdd(&wgCounts[c * SHADOW_MAX_VARIANTS + ev.variantSlot], 1u);
         }
       }
     }
   }
   workgroupBarrier();
 
-  for (var i = lid.x; i < SHADOW_BUCKET_COUNT; i += 64u) {
+  if (lid.x < 2u) {
+    atomicStore(
+      &counters[SHADOW_CHUNK_MASK_OFFSET + chunkIdx * 2u + lid.x],
+      atomicLoad(&wgShadowLaneMasks[lid.x]),
+    );
+  }
+  if ((atomicLoad(&wgShadowLaneMasks[0]) | atomicLoad(&wgShadowLaneMasks[1])) == 0u) {
+    return;
+  }
+
+  for (var i = lid.x; i < activeBuckets; i += 64u) {
     let n = atomicLoad(&wgCounts[i]);
     if (n > 0u) {
       atomicAdd(&counters[i], n);
@@ -244,39 +266,72 @@ fn csShadowCount(
   }
 }
 
-@compute @workgroup_size(1)
-fn csShadowPrefix() {
-  let maxVis = cfg.countsAndCaps.z;
+@compute @workgroup_size(256)
+fn csShadowPrefix(@builtin(local_invocation_id) localId: vec3<u32>) {
+  let lid = localId.x;
+  let c = lid >> 6u;
+  let v = lid & 63u;
   let cCount = min(cfg.countsAndCaps.w, SHADOW_MAX_CASCADES);
-  var running: u32 = 0u;
-  for (var c = 0u; c < cCount; c++) {
-    let cascadeLimit = cfg.cascadeCaps[c];
-    var cascadeUsed: u32 = 0u;
-    for (var v = 0u; v < SHADOW_MAX_VARIANTS; v++) {
-      let b = c * SHADOW_MAX_VARIANTS + v;
-      let rawCount = atomicLoad(&counters[b]);
-      let availGlobal = select(0u, maxVis - running, running < maxVis);
-      let availCascade = select(0u, cascadeLimit - cascadeUsed, cascadeUsed < cascadeLimit);
-      let capped = min(rawCount, min(availGlobal, availCascade));
-      atomicStore(&counters[SHADOW_BASE_OFFSET + b], running);
-      atomicStore(&counters[b], capped);
-      running += capped;
-      cascadeUsed += capped;
+  let cascadeActive = c < cCount;
 
-      let vInfo = variants.entries[v];
-      // Use simplified LOD 1 across all active shadow cascades (falling back to LOD 0 only when
-      // lod1IndexCount == 0) to keep PCF-filtered tree shadows crisp at 3-4x lower vertex cost (#1198).
-      let useLod1 = vInfo.lods.w > 0u;
-      let idxCount = select(vInfo.lods.y, vInfo.lods.w, useLod1);
-      let firstIdx = select(vInfo.lods.x, vInfo.lods.z, useLod1);
-      let ao = b * 5u;
-      indirectArgs[ao] = idxCount;
-      indirectArgs[ao + 1u] = select(0u, capped, idxCount > 0u);
-      indirectArgs[ao + 2u] = firstIdx;
-      indirectArgs[ao + 3u] = vInfo.header.z;
-      indirectArgs[ao + 4u] = 0u;
-    }
+  var rawCount: u32 = 0u;
+  if (cascadeActive) {
+    rawCount = atomicLoad(&counters[lid]);
   }
+  shadowPrefixScan[lid] = rawCount;
+  workgroupBarrier();
+
+  for (var offset: u32 = 1u; offset < SHADOW_MAX_VARIANTS; offset = offset << 1u) {
+    var addVal: u32 = 0u;
+    if (v >= offset) {
+      addVal = shadowPrefixScan[lid - offset];
+    }
+    workgroupBarrier();
+    if (v >= offset) {
+      shadowPrefixScan[lid] = shadowPrefixScan[lid] + addVal;
+    }
+    workgroupBarrier();
+  }
+
+  let cascadeLimit = cfg.cascadeCaps[c];
+  var prevInCascade: u32 = 0u;
+  if (v > 0u) {
+    prevInCascade = min(shadowPrefixScan[lid - 1u], cascadeLimit);
+  }
+  let endInCascade = min(shadowPrefixScan[lid], cascadeLimit);
+  if (v == (SHADOW_MAX_VARIANTS - 1u)) {
+    shadowCascadeTotals[c] = select(0u, endInCascade, cascadeActive);
+  }
+  workgroupBarrier();
+
+  if (!cascadeActive) {
+    return;
+  }
+  var cascadeBase: u32 = 0u;
+  if (c > 0u) { cascadeBase += shadowCascadeTotals[0]; }
+  if (c > 1u) { cascadeBase += shadowCascadeTotals[1]; }
+  if (c > 2u) { cascadeBase += shadowCascadeTotals[2]; }
+
+  let maxVis = cfg.countsAndCaps.z;
+  let globalStart = min(cascadeBase + prevInCascade, maxVis);
+  let globalEnd = min(cascadeBase + endInCascade, maxVis);
+  let capped = globalEnd - globalStart;
+
+  atomicStore(&counters[SHADOW_BASE_OFFSET + lid], globalStart);
+  atomicStore(&counters[lid], capped);
+
+  let vInfo = variants.entries[v];
+  // Use simplified LOD 1 across all active shadow cascades (falling back to LOD 0 only when
+  // lod1IndexCount == 0) to keep PCF-filtered tree shadows crisp at 3-4x lower vertex cost (#1198).
+  let useLod1 = vInfo.lods.w > 0u;
+  let idxCount = select(vInfo.lods.y, vInfo.lods.w, useLod1);
+  let firstIdx = select(vInfo.lods.x, vInfo.lods.z, useLod1);
+  let ao = lid * 5u;
+  indirectArgs[ao] = idxCount;
+  indirectArgs[ao + 1u] = select(0u, capped, idxCount > 0u);
+  indirectArgs[ao + 2u] = firstIdx;
+  indirectArgs[ao + 3u] = vInfo.header.z;
+  indirectArgs[ao + 4u] = 0u;
 }
 
 @compute @workgroup_size(64)
@@ -286,6 +341,16 @@ fn csShadowScatter(
 ) {
   let chunkIdx = wid.x;
   if (chunkIdx >= cfg.countsAndCaps.y) {
+    return;
+  }
+  if (lid.x < 2u) {
+    wgShadowScatterMask[lid.x] = atomicLoad(&counters[SHADOW_CHUNK_MASK_OFFSET + chunkIdx * 2u + lid.x]);
+  }
+  workgroupBarrier();
+  if ((wgShadowScatterMask[0] | wgShadowScatterMask[1]) == 0u) {
+    return;
+  }
+  if ((wgShadowScatterMask[lid.x >> 5u] & (1u << (lid.x & 31u))) == 0u) {
     return;
   }
   let packedChunk = chunks[chunkIdx];

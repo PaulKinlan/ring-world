@@ -26,7 +26,7 @@ const CAPTION_COOLDOWN_MS = 12_000;
 const CLIMATE_REFRESH_M = 250;
 
 function clamp(v: number, lo: number, hi: number): number {
-  if (!Number.isFinite(v)) return lo;
+  if (Number.isNaN(v)) return lo <= 0 && hi >= 0 ? 0 : lo;
   return Math.min(Math.max(v, lo), hi);
 }
 
@@ -46,39 +46,42 @@ export function computeTerminatorCaptionCue(
   if (sample.phase === 'none') return null;
 
   const safeYaw = Number.isFinite(yawRad) ? yawRad : 0;
-  const gustMag = Math.hypot(sample.gustS, sample.gustU);
+  const safeGustS = Number.isFinite(sample.gustS) ? sample.gustS : 0;
+  const safeGustU = Number.isFinite(sample.gustU) ? sample.gustU : 0;
+  const gustMag = Math.hypot(safeGustS, safeGustU);
   let pan = 0;
-  if (gustMag > 0.25) {
+  if (gustMag > 0.25 && Number.isFinite(gustMag)) {
     // Camera right vector is `(-sin yaw, cos yaw)` in `(s, u)`; wind blows toward `(gustS, gustU)`
     // so the incoming gust arrives from `(-gustS, -gustU)`.
-    pan = clamp(
-      (sample.gustS * Math.sin(safeYaw) - sample.gustU * Math.cos(safeYaw)) / gustMag,
-      -1,
-      1,
-    );
+    pan = clamp((safeGustS * Math.sin(safeYaw) - safeGustU * Math.cos(safeYaw)) / gustMag, -1, 1);
   }
   const direction: AudioCaptionDirection = pan < -0.25 ? 'left' : pan > 0.25 ? 'right' : 'center';
+  const safeTsMs = Number.isFinite(nowMs) ? nowMs : 0;
+  const safeMist = clamp01(sample.mistDensity);
+  const safeDew = clamp01(sample.dewGlint);
+  const safeGustMps = Number.isFinite(sample.gustMps) ? sample.gustMps : 0;
+  const safeAudioGust = clamp01(sample.audioGustLevel);
 
   if (sample.phase === 'dawn') {
-    const label = sample.mistDensity >= 0.3 ? 'Dawn mist rising' : 'Morning light warming';
+    const label = safeMist >= 0.3 ? 'Dawn mist rising' : 'Morning light warming';
     return {
       kind: 'terminator-dawn',
       label,
       direction,
       pan,
-      intensity: clamp01(Math.max(sample.mistDensity, sample.dewGlint)),
-      tsMs: nowMs,
+      intensity: clamp01(Math.max(safeMist, safeDew)),
+      tsMs: safeTsMs,
     };
   }
 
-  const label = sample.gustMps >= 6 ? 'Dusk cooling gusts' : 'Shadow edge cooling';
+  const label = safeGustMps >= 6 ? 'Dusk cooling gusts' : 'Shadow edge cooling';
   return {
     kind: 'terminator-dusk',
     label,
     direction,
     pan,
-    intensity: clamp01(Math.max(sample.audioGustLevel, sample.mistDensity)),
-    tsMs: nowMs,
+    intensity: clamp01(Math.max(safeAudioGust, safeMist)),
+    tsMs: safeTsMs,
   };
 }
 
@@ -137,7 +140,9 @@ export function attachTerminatorWeather(
   });
 
   const offRepairs = app.sim?.on('artificialRepairs', (m) => {
-    if (stopped) return;
+    if (stopped || !m || typeof m.repairedMask !== 'number' || !Number.isFinite(m.repairedMask)) {
+      return;
+    }
     repairedMask = m.repairedMask >>> 0;
   });
 
@@ -147,6 +152,8 @@ export function attachTerminatorWeather(
     hasSimTime = true;
     repairedMask = 0;
     lastPhase = 'none';
+    lastCaptionMs = -CAPTION_COOLDOWN_MS;
+    hasSample = false;
     hasClimate = false;
     cachedSpec = null;
     cachedCtx = null;
@@ -175,7 +182,8 @@ export function attachTerminatorWeather(
     const sNorm = absSM / C;
     const uNorm = clamp(live.pos.u / (W * 0.5), -1, 1);
 
-    const ds = absSM - climateS;
+    const rawDs = Math.abs(absSM - climateS);
+    const ds = Math.min(rawDs, Math.max(0, C - rawDs));
     const du = live.pos.u - climateU;
     if (
       cachedSpec !== spec ||
@@ -201,6 +209,8 @@ export function attachTerminatorWeather(
           climate.wetness = 0.45;
         }
       }
+      climate.wetness = clamp01(climate.wetness);
+      climate.tempC = Number.isFinite(climate.tempC) ? clamp(climate.tempC, -120, 90) : 14;
       cachedSpec = spec;
       climateS = absSM;
       climateU = live.pos.u;
@@ -234,13 +244,21 @@ export function attachTerminatorWeather(
     }
 
     if (sample.phase !== 'none' && doc) {
-      const now = nowFn();
+      const rawNow = nowFn();
+      const now = Number.isFinite(rawNow) ? rawNow : 0;
       if (phaseChanged || now - lastCaptionMs >= CAPTION_COOLDOWN_MS) {
         const yawRad = Number.isFinite(live.look[0]) ? live.look[0] : 0;
         const cue = computeTerminatorCaptionCue(sample, yawRad, now);
         if (cue) {
           lastCaptionMs = now;
-          doc.dispatchEvent(new CustomEvent(AUDIO_SOUNDSCAPE_CUE_EVENT, { detail: cue }));
+          if (typeof CustomEvent === 'function') {
+            doc.dispatchEvent(new CustomEvent(AUDIO_SOUNDSCAPE_CUE_EVENT, { detail: cue }));
+          } else {
+            doc.dispatchEvent({
+              type: AUDIO_SOUNDSCAPE_CUE_EVENT,
+              detail: cue,
+            } as unknown as Event);
+          }
         }
       }
     }
