@@ -263,5 +263,25 @@ describe('backingCanvasSize and nextQualityUrlParam (#300)', () => {
     expect(
       nextQualityUrlParam('low', 'bogus' as unknown as 'low', 'ultra' as unknown as 'high'),
     ).toBe('low');
+
+    // Collapsed 0px/NaN CSS dimensions must stay 0 even if deviceBox has small 1..2 px size.
+    expect(scaledCanvasSize(0, 600, 1, 'high', { inlineSize: 1, blockSize: 600 })).toEqual({
+      width: 0,
+      height: 600,
+      dpr: 1,
+    });
+    expect(
+      scaledCanvasSize(
+        800,
+        600,
+        1,
+        'high',
+        123 as unknown as { inlineSize: number; blockSize: number },
+      ),
+    ).toEqual({
+      width: 800,
+      height: 600,
+      dpr: 1,
+    });
   });
 });

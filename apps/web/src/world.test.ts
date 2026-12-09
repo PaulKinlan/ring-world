@@ -229,5 +229,18 @@ describe('places from addresses and back', () => {
     expect(Number.isFinite(aHuge.look?.[0])).toBe(true);
     expect(Number.isFinite(aHuge.look?.[1])).toBe(true);
     expect(Number.isFinite(aHuge.t)).toBe(true);
+
+    // Array/null/non-string-sector inputs guard cleanly without crashing.
+    expect(placeFromAddress([] as unknown as typeof spec, base)).toBeNull();
+    expect(placeFromAddress(spec, { ...base, sector: 123 as unknown as string })).toBeNull();
+    expect(timeForT(null as unknown as typeof spec, extremePos, 0.5)).toBe(0);
+    expect(tAt([] as unknown as typeof spec, extremePos, 100)).toBe(0);
+    const safeAddr = addressFromView(
+      spec,
+      null as unknown as typeof base,
+      null as unknown as { pos: typeof extremePos; look: [number, number]; timeS: number },
+    );
+    expect(safeAddr.ring).toBe('');
+    expect(safeAddr.flags).toEqual([]);
   });
 });

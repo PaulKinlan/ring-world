@@ -24,6 +24,7 @@ export interface Throttle<T> {
 const MAX_TIMEOUT_MS = 2_147_483_647;
 
 function safeClockNow(clock: Clock, fallback: number): number {
+  if (typeof clock?.now !== 'function') return fallback;
   try {
     const t = clock.now();
     return Number.isFinite(t) ? t : fallback;
@@ -38,7 +39,10 @@ export function throttle<T>(
   minIntervalMs: number,
   clock: Clock = realClock,
 ): Throttle<T> {
-  const safeClock = clock ?? realClock;
+  if (typeof write !== 'function') {
+    throw new TypeError('throttle requires a write callback');
+  }
+  const safeClock = clock && typeof clock === 'object' ? clock : realClock;
   const interval = Number.isFinite(minIntervalMs)
     ? Math.min(MAX_TIMEOUT_MS, Math.max(0, minIntervalMs))
     : 0;
@@ -50,7 +54,7 @@ export function throttle<T>(
   const clearPendingTimer = (): void => {
     const active = timer;
     timer = undefined;
-    if (active === undefined) return;
+    if (active === undefined || typeof safeClock.clearTimeout !== 'function') return;
     try {
       safeClock.clearTimeout(active);
     } catch {
@@ -84,10 +88,10 @@ export function throttle<T>(
         last = Number.NEGATIVE_INFINITY;
       }
       const rawWait = last + interval - now;
-      if (!Number.isFinite(rawWait) || rawWait <= 0) {
+      if (!Number.isFinite(rawWait) || rawWait <= 0 || typeof safeClock.setTimeout !== 'function') {
         fire();
       } else {
-        const wait = Math.min(interval, rawWait);
+        const wait = Math.max(0, Math.min(interval, rawWait));
         try {
           timer = safeClock.setTimeout(fire, wait);
         } catch {

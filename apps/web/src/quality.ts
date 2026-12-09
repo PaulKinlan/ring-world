@@ -77,6 +77,9 @@ export function scaledCanvasSize(
   const safeH = Number.isFinite(cssHeight) && cssHeight > 0 ? cssHeight : 0;
   if (
     deviceBox &&
+    typeof deviceBox === 'object' &&
+    safeW > 0 &&
+    safeH > 0 &&
     Number.isFinite(deviceBox.inlineSize) &&
     Number.isFinite(deviceBox.blockSize) &&
     deviceBox.inlineSize > 0 &&

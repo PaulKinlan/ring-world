@@ -116,5 +116,16 @@ describe('throttle (address bar sync)', () => {
     // Throwing clearTimeout in flush()/stop() must not throw
     expect(() => t.flush()).not.toThrow();
     expect(() => t.stop()).not.toThrow();
+
+    // Non-function write throws TypeError; partial clock without setTimeout falls back to immediate writes.
+    expect(() => throttle(null as unknown as (v: number) => void, 100, flakeyClock)).toThrow(
+      TypeError,
+    );
+    const immediate: number[] = [];
+    const partial = throttle<number>((v) => immediate.push(v), 5000, {} as Clock);
+    partial.push(7);
+    partial.push(8);
+    expect(immediate).toEqual([7, 8]);
+    partial.stop();
   });
 });

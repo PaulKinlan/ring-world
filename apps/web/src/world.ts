@@ -26,7 +26,9 @@ export function buildRing(
   overrides: RingOverrides,
   options?: RingSpecOptions,
 ): { spec: RingSpec; corrected: RingOverrides } {
-  return ringSpecFromName(name, overrides, options);
+  const safeOverrides =
+    overrides && typeof overrides === 'object' && !Array.isArray(overrides) ? overrides : {};
+  return ringSpecFromName(name, safeOverrides, options);
 }
 
 /**
@@ -59,15 +61,19 @@ function safePositive(v: number | undefined, fallback: number): number {
   return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : fallback;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
 function safeSectorSize(spec: RingSpec | null | undefined): number {
-  if (!spec) return 1;
+  if (!isRecord(spec)) return 1;
   const raw = sectorSizeM(spec);
   return Number.isFinite(raw) && raw > 0 ? raw : 1;
 }
 
 /** Wraps `pos` into `[0, circumferenceM)` safely even when `pos.ts0 * TILE_BASE_M` overflows float64. */
 function safeAbsSOnRing(pos: RingPos | null | undefined, circumferenceM: number): number {
-  if (!pos || !Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  if (!isRecord(pos) || !Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
   const raw = absS(pos);
   if (Number.isFinite(raw)) return floorMod(raw, circumferenceM);
   const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
@@ -117,7 +123,12 @@ const DEG = Math.PI / 180;
  * Returns null if the sector does not exist on this ring.
  */
 export function placeFromAddress(spec: RingSpec, a: WorldAddress): Place | null {
-  if (!spec || !a || !Number.isFinite(spec.circumferenceM) || spec.circumferenceM <= 0) {
+  if (
+    !isRecord(spec) ||
+    !isRecord(a) ||
+    !Number.isFinite(spec.circumferenceM) ||
+    spec.circumferenceM <= 0
+  ) {
     return null;
   }
   if (!Number.isFinite(spec.widthM) || spec.widthM < 0) return null;
@@ -127,6 +138,7 @@ export function placeFromAddress(spec: RingSpec, a: WorldAddress): Place | null 
   let along = 0;
   let u = 0;
   if (a.sector !== undefined) {
+    if (typeof a.sector !== 'string') return null;
     const ij = decodeSector(a.sector);
     if (!ij) return null;
     const counts = sectorCounts(spec);
@@ -165,7 +177,7 @@ export function sectorOf(
   const C = safePositive(spec?.circumferenceM, size);
   const W = safePositive(spec?.widthM, 0);
   const along = safeAbsSOnRing(pos, C);
-  const rawU = pos && Number.isFinite(pos.u) ? pos.u : 0;
+  const rawU = isRecord(pos) && Number.isFinite(pos.u) ? pos.u : 0;
   const u = Math.min(Math.max(rawU, -W / 2), W / 2);
   const i = Math.max(0, Math.min(Math.floor(along / size), counts.along - 1));
   const j = Math.min(Math.max(Math.floor(u / size + 0.5), -counts.maxAbsJ), counts.maxAbsJ);
@@ -178,15 +190,17 @@ export function sectorOf(
 
 /** Game time for `?t=` at a place. */
 export function timeForT(spec: RingSpec, pos: RingPos, t: number): number {
-  const raw = pos ? absS(pos) : 0;
-  const s = Number.isFinite(raw) ? raw : safeAbsSOnRing(pos, spec?.circumferenceM ?? 0);
+  if (!isRecord(spec)) return 0;
+  const raw = isRecord(pos) ? absS(pos) : 0;
+  const s = Number.isFinite(raw) ? raw : safeAbsSOnRing(pos, spec.circumferenceM ?? 0);
   return timeForDayFraction(spec, s, Number.isFinite(t) ? t : 0);
 }
 
 /** The `t` of an address for a game time at a place: the inverse of timeForT. */
 export function tAt(spec: RingSpec, pos: RingPos, timeS: number): number {
-  const raw = pos ? absS(pos) : 0;
-  const s = Number.isFinite(raw) ? raw : safeAbsSOnRing(pos, spec?.circumferenceM ?? 0);
+  if (!isRecord(spec)) return 0;
+  const raw = isRecord(pos) ? absS(pos) : 0;
+  const s = Number.isFinite(raw) ? raw : safeAbsSOnRing(pos, spec.circumferenceM ?? 0);
   return dayFractionAt(spec, s, Number.isFinite(timeS) ? timeS : 0);
 }
 
@@ -199,28 +213,30 @@ export function addressFromView(
   base: WorldAddress,
   view: { pos: RingPos; look: [number, number]; timeS: number },
 ): WorldAddress {
-  const s = sectorOf(spec, view?.pos);
-  const hasLook = Array.isArray(view?.look) && view.look.length >= 2;
-  const rawYaw = hasLook && Number.isFinite(view.look[0]) ? view.look[0] : 0;
-  const rawPitch = hasLook && Number.isFinite(view.look[1]) ? view.look[1] : 0;
+  const safeBase = isRecord(base) ? base : ({ ring: '', overrides: {}, flags: [] } as WorldAddress);
+  const safeView = isRecord(view) ? view : undefined;
+  const s = sectorOf(spec, safeView?.pos as RingPos);
+  const hasLook = Array.isArray(safeView?.look) && safeView.look.length >= 2;
+  const rawYaw = safeView && hasLook && Number.isFinite(safeView.look[0]) ? safeView.look[0] : 0;
+  const rawPitch = safeView && hasLook && Number.isFinite(safeView.look[1]) ? safeView.look[1] : 0;
   const yawDeg = rawYaw / DEG;
   const wrappedYaw = Number.isFinite(yawDeg)
     ? floorMod(yawDeg, 360)
     : floorMod(rawYaw, 2 * Math.PI) / DEG;
   const pitchDeg = rawPitch / DEG;
   const clampedPitch = Number.isFinite(pitchDeg) ? Math.min(90, Math.max(-90, pitchDeg)) : 0;
-  const safeTimeS = Number.isFinite(view?.timeS) ? view.timeS : 0;
-  const rawT = tAt(spec, view?.pos, safeTimeS);
+  const safeTimeS = safeView && Number.isFinite(safeView.timeS) ? safeView.timeS : 0;
+  const rawT = tAt(spec, safeView?.pos as RingPos, safeTimeS);
   const a: WorldAddress = {
-    ring: base.ring,
+    ring: typeof safeBase.ring === 'string' ? safeBase.ring : '',
     sector: s.sector,
     x: s.x,
     y: s.y,
     t: Number.isFinite(rawT) ? rawT : 0,
     look: [Number.isFinite(wrappedYaw) ? wrappedYaw : 0, clampedPitch],
-    overrides: base.overrides,
-    flags: base.flags,
+    overrides: isRecord(safeBase.overrides) ? safeBase.overrides : {},
+    flags: Array.isArray(safeBase.flags) ? safeBase.flags : [],
   };
-  if (base.gen !== undefined) a.gen = base.gen;
+  if (safeBase.gen !== undefined) a.gen = safeBase.gen;
   return a;
 }
