@@ -225,7 +225,14 @@ export class ChimeVoice {
     n: number,
     params: Readonly<Partial<ChimeParams>>,
   ): void {
-    if (!left || !Number.isFinite(n) || n <= 0) return;
+    if (
+      !(left instanceof Float32Array) ||
+      (right !== null && !(right instanceof Float32Array)) ||
+      !Number.isFinite(n) ||
+      n <= 0
+    ) {
+      return;
+    }
     const count = Math.min(Math.floor(n), left.length, right ? right.length : left.length);
     if (count <= 0) return;
 
@@ -330,7 +337,8 @@ export class ChimeVoice {
           off += chunk;
         }
       }
-      this.#currentGain = wasm.memF64[CHIME_WASM_STATE_F64_OFFSET] ?? 0;
+      const rawGain = wasm.memF64[CHIME_WASM_STATE_F64_OFFSET] ?? 0;
+      this.#currentGain = rawGain <= 1e-7 && t.gain === 0 ? 0 : flushDenormal(rawGain);
       this.#nextStrikeSamples = wasm.memI32[CHIME_WASM_NEXT_STRIKE_I32_OFFSET] ?? -1;
       this.#chimeLevel = maxWasmOut;
       this.frames += count;

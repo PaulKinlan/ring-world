@@ -33,3 +33,9 @@ Built a hand-written **`1,347 B` (`<= 4,096 B`)** zero-import synchronous WAT/WA
   - `pnpm --filter @arcward/audio exec vitest run --project node`: PASS (`27/27` files, `168/168` tests).
   - `pnpm --filter @arcward/web exec vitest run --project node`: PASS (`116/116` files, `530/530` tests).
   - `pnpm --filter @arcward/web build`: PASS (`919ms`).
+
+## Merge Reconciliation with `origin/main` (`#2142` -> `#2144`)
+
+- Merged `origin/main` (`400a64d1`, `#2142`) cleanly without rebasing (`[antigravity hydrogen-l-tf-high]`).
+- Preserved `#2142`'s `softLimit`, `!left` guard, and denormal `#currentGain` flush on both the TS and WAT/WASM paths (`instanceof Float32Array` buffer guard + `flushDenormal` on `memF64[CHIME_WASM_STATE_F64_OFFSET]`).
+- Re-verified after merge: `biome` (`138` audio files), `@arcward/audio typecheck`, `node tools/check/src/cli.ts` (`wasm-budget` `1,347 B <= 4,096 B` + `0` imports + `no-innerhtml`), and `@arcward/audio` Node Vitest **`28/28 (182/182)`** PASS (`ChimeVoice quantum(128): raw=1.37 us`, `5.88s`).
