@@ -8,12 +8,13 @@
 import { type OverviewData, PASS_ORDER, type RenderPass, TILE_BASE_M } from '@arcward/core';
 import { timeForDayFraction } from '@arcward/light';
 import { measureBudget } from '@arcward/perfkit';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { commands } from 'vitest/browser';
 import { discoverPasses, enabledPasses, type PassEntry } from '../frame/passes.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
+import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { skyDayLengthS, skyLightFill } from './light-compat.ts';
 import { createSkyPass, SKY_PASS_ORDER, type SkyPass, flag as skyFlag } from './pass.ts';
 import { skyPresetById, withLightKind } from './presets.ts';
@@ -24,21 +25,50 @@ const GOLDEN_GREAT = 'src/sky/__golden__/great-night-128x72.json';
 const GOLDEN_TUNED = 'src/sky/__golden__/tuned-night-128x72.json';
 
 const made: Renderer[] = [];
-afterEach(() => {
-  for (const r of made.splice(0)) r.destroy();
-});
+interface SkyHarness {
+  r: Renderer;
+  view: FakeView;
+  getSkyPass: () => SkyPass | null;
+}
+
+let adapterInfoPromise: Promise<{ available: boolean; isSoftware: boolean }> | null = null;
+let sharedSkyPromise: Promise<SkyHarness> | null = null;
+
+async function probeAdapter(): Promise<{ available: boolean; isSoftware: boolean }> {
+  if (!adapterInfoPromise) {
+    adapterInfoPromise = (async () => {
+      const adapter = await navigator.gpu?.requestAdapter();
+      return {
+        available: !!adapter,
+        isSoftware: isSoftwareWebGpuAdapter(adapter),
+      };
+    })();
+  }
+  return adapterInfoPromise;
+}
 
 async function hasWebGpu(): Promise<boolean> {
-  return !!(await navigator.gpu?.requestAdapter());
+  return (await probeAdapter()).available;
 }
 
 async function waitFor(cond: () => boolean, ms = 20_000): Promise<void> {
   const end = Date.now() + ms;
   while (!cond()) {
     if (Date.now() > end) throw new Error('timed out');
-    await new Promise((res) => setTimeout(res, 10));
+    await new Promise((res) => setTimeout(res, 2));
   }
 }
+
+afterEach(() => {
+  for (const r of made.splice(0)) r.destroy();
+});
+
+afterAll(async () => {
+  if (!sharedSkyPromise) return;
+  const shared = await sharedSkyPromise.catch(() => null);
+  sharedSkyPromise = null;
+  shared?.r.destroy();
+});
 
 function px(rgba: Uint8Array, x: number, y: number, w = W): [number, number, number] {
   const i = (y * w + x) * 4;
@@ -62,7 +92,12 @@ function fromBase64(b: string): Uint8Array {
   return out;
 }
 
-function makeSkyRenderer(extraPasses: PassEntry[] = [], width = W, height = H) {
+function makeSkyRenderer(
+  extraPasses: PassEntry[] = [],
+  width = W,
+  height = H,
+  track = true,
+): SkyHarness {
   let passRef: SkyPass | null = null;
   const skyEntry: PassEntry = {
     id: 'sky',
@@ -84,8 +119,21 @@ function makeSkyRenderer(extraPasses: PassEntry[] = [], width = W, height = H) {
     input: null,
   });
   r.uniforms.lightFill = skyLightFill;
-  made.push(r);
+  if (track) made.push(r);
   return { r, view, getSkyPass: () => passRef };
+}
+
+async function getSharedSkyRenderer(): Promise<SkyHarness> {
+  if (!sharedSkyPromise) {
+    sharedSkyPromise = (async () => {
+      const h = makeSkyRenderer([], W, H, false);
+      await h.r.start();
+      h.r.setRing(skyPresetById('great').spec);
+      await waitFor(() => h.r.stats.passes.includes('sky'));
+      return h;
+    })();
+  }
+  return sharedSkyPromise;
 }
 
 /** Tiny depth-writing pass that writes bright magenta across `[ndcYMin, ndcYMax]` where `depth > 0` passes. */
@@ -210,14 +258,12 @@ describe('SkyPass (WebGPU)', () => {
 
   it('renders great, orbital, tuned, and small presets across day, dusk/eclipse, night, and 100,000 km', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
-    const { r, view } = makeSkyRenderer();
-    await r.start();
+    const { r, view } = await getSharedSkyRenderer();
 
     // 1. Great ring: noon vs eclipse/night
     const great = skyPresetById('great').spec;
     const greatDay = skyDayLengthS(great);
     r.setRing(great);
-    await waitFor(() => r.stats.passes.includes('sky'));
 
     // Noon (timeS = 0.5 * dayS: centre of sunlit gap between shadow plates)
     view.set(
@@ -297,13 +343,11 @@ describe('SkyPass (WebGPU)', () => {
 
   it('produces identical frames around a great ring (s near 0, C/2, and C) with a uniform overview', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
-    const { r, view, getSkyPass } = makeSkyRenderer();
+    const { r, view, getSkyPass } = await getSharedSkyRenderer();
     const great = skyPresetById('great').spec;
     const greatDay = skyDayLengthS(great);
     const tiles = great.circumferenceM / TILE_BASE_M;
-    await r.start();
     r.setRing(great);
-    await waitFor(() => r.stats.passes.includes('sky'));
 
     // Upload a spatially uniform overview so arch texture doesn't vary with sNorm;
     // keep timeS = 0 and test camera at identical plate-phase positions (exact multiple of 1/count round ring).
@@ -361,12 +405,10 @@ describe('SkyPass (WebGPU)', () => {
 
   it('updates arch appearance when OverviewData is uploaded (full and banded rows)', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
-    const { r, view, getSkyPass } = makeSkyRenderer();
+    const { r, view, getSkyPass } = await getSharedSkyRenderer();
     const tuned = skyPresetById('tuned').spec;
     const tunedDay = skyDayLengthS(tuned);
-    await r.start();
     r.setRing(tuned);
-    await waitFor(() => r.stats.passes.includes('sky'));
 
     // Look straight up at the sunlit opposite arch at midnight on Tuned ring (6-deg wide arch right in centre).
     view.set(
@@ -407,14 +449,12 @@ describe('SkyPass (WebGPU)', () => {
 
   it('renders hoisted Scheme C artificial axis-line and track-sun accurately at day and night', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
-    const { r, view } = makeSkyRenderer();
-    await r.start();
+    const { r, view } = await getSharedSkyRenderer();
 
     const small = skyPresetById('small').spec;
     const axisRing = withLightKind(small, 'artificial', { kind: 'axis-line', condition: 1 });
     const axisDay = skyDayLengthS(axisRing);
     r.setRing(axisRing);
-    await waitFor(() => r.stats.passes.includes('sky'));
 
     view.set(
       { ts0: 0, s: 0, u: 0, h: 320, yaw: 0, pitch: 0.85, fovRad: 1.2, timeS: axisDay * 0.5 },
@@ -474,8 +514,7 @@ describe('SkyPass (WebGPU)', () => {
 
   it('preserves daytime ocean-vs-land arch contrast and great-arch dash visibility (#284)', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
-    const { r, view, getSkyPass } = makeSkyRenderer();
-    await r.start();
+    const { r, view, getSkyPass } = await getSharedSkyRenderer();
 
     const baseSmall = skyPresetById('small').spec;
     const hazySmall = {
@@ -483,7 +522,6 @@ describe('SkyPass (WebGPU)', () => {
       atmosphere: { ...baseSmall.atmosphere, density: 1.19, haze: 0.34 },
     };
     r.setRing(hazySmall);
-    await waitFor(() => r.stats.passes.includes('sky'));
 
     const archPose = {
       ts0: 0,
@@ -553,12 +591,10 @@ describe('SkyPass (WebGPU)', () => {
 
   it('renders specialized orbital sunset forward/back scatter and warm horizon cleanly (#341)', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
-    const { r, view } = makeSkyRenderer();
-    await r.start();
+    const { r, view } = await getSharedSkyRenderer();
 
     const orbital = skyPresetById('orbital').spec;
     r.setRing(orbital);
-    await waitFor(() => r.stats.passes.includes('sky'));
 
     // True local sunset (day fraction 0.75, low warm sun toward +s): looking toward vs away from sun.
     const sunsetT = timeForDayFraction(orbital, 0, 0.75);
@@ -582,17 +618,18 @@ describe('SkyPass (WebGPU)', () => {
   });
 
   it('keeps sky pass CPU encode time small', async (t) => {
-    if (!(await hasWebGpu())) return t.skip();
-    const { r, view } = makeSkyRenderer();
+    const { available, isSoftware } = await probeAdapter();
+    if (!available) return t.skip();
+    const { r, view } = await getSharedSkyRenderer();
     const great = skyPresetById('great').spec;
     const greatDay = skyDayLengthS(great);
-    await r.start();
     r.setRing(great);
-    await waitFor(() => r.stats.passes.includes('sky'));
+    view.set({ ts0: 0, s: 0, u: 0, h: 1.7, yaw: 0, pitch: 0.2, fovRad: 1.2, timeS: 0 }, true);
 
-    for (let i = 0; i < 20; i++) r.frame();
+    const warmupFrames = isSoftware ? 4 : 20;
+    for (let i = 0; i < warmupFrames; i++) r.frame();
     await r.device?.queue.onSubmittedWorkDone();
-    const n = 10;
+    const n = isSoftware ? 4 : 10;
     let step = 0;
     const m = await measureBudget(() => {
       for (let i = 0; i < n; i++) {
