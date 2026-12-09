@@ -28,6 +28,28 @@ export const SUIT_DASH_UP_MPS = 7.0;
 export const SHIP_MIN_SPEED_CAP_MPS = 2_000;
 /** Spin-speed multiplier for personal ship speed ceiling (`max(2000, 1.05 * vSpin)`). */
 export const SHIP_SPIN_SPEED_CAP_FACTOR = 1.05;
+/** Altitude above hover target where flycycle ground-effect cushion begins feathering smoothly, metres. */
+export const FLYCYCLE_CUSHION_FULL_M = 2.5;
+/** Altitude above hover target where flycycle ground-effect cushion reaches exact 0, metres. */
+export const FLYCYCLE_CUSHION_FADE_END_M = 6.5;
+/** Predictive terrain look-ahead time horizon for fast flycycle slope anticipation, seconds. */
+export const FLYCYCLE_LOOKAHEAD_S = 0.16;
+/** Maximum horizontal distance for flycycle predictive terrain look-ahead, metres. */
+export const FLYCYCLE_LOOKAHEAD_MAX_M = 14;
+/** Maximum upward support preview added by flycycle predictive look-ahead, metres. */
+export const FLYCYCLE_LOOKAHEAD_MAX_RISE_M = 6.0;
+/** Vertical velocity damping during hands-off personal ship atmospheric VTOL hover, 1/s. */
+export const SHIP_ATMO_HOVER_DAMP_PER_S = 2.4;
+/** Air density threshold below which personal ship boost transitions smoothly into Exospheric Pulse Drive. */
+export const SHIP_PULSE_AIR_THRESHOLD = 0.05;
+/** Minimum exospheric pulse-drive acceleration in vacuum, m/s^2. */
+export const SHIP_PULSE_MIN_ACCEL_MPS2 = 600;
+/** Maximum exospheric pulse-drive acceleration on orbital/great rings, m/s^2. */
+export const SHIP_PULSE_MAX_ACCEL_MPS2 = 6_000;
+/** Ring spin-speed scaling factor for exospheric pulse-drive acceleration (`vSpin * factor`). */
+export const SHIP_PULSE_SPIN_ACCEL_FACTOR = 0.1;
+/** Capacitor drain multiplier while burning boost in exospheric vacuum (`rho < SHIP_PULSE_AIR_THRESHOLD`). */
+export const SHIP_PULSE_DRAIN_SCALE = 0.55;
 
 /**
  * Provisional default tuning for all active craft tiers.

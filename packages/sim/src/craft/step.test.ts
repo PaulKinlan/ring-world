@@ -400,4 +400,121 @@ describe('stepCraft — ballistic conservation, seam wrap, hover, ship, and perf
     expect(Number.isFinite(ship.velH)).toBe(true);
     expect(Number.isFinite(ship.pos.h)).toBe(true);
   });
+
+  it('feathers flycycle ground-effect cushion smoothly and anticipates rising slopes at boost speed (#331)', () => {
+    const { spec } = ringSpecFromName('craft-flycycle-slope', presets.small);
+    const C = spec.circumferenceM;
+    const flat = createFlatGround(C, 0);
+
+    // 1. Smooth vertical acceleration across the cushion feather zone (no hard snap at +4.0 m).
+    const samples: number[] = [];
+    for (let h = 3.5; h <= 9.0; h += 0.25) {
+      const st = createCraftState({ ts0: 0, s: 0, u: 0, h }, C, 'flycycle');
+      stepCraft(st, spec, flat, null, controls(), DT);
+      samples.push(st.velH / DT);
+    }
+    for (let i = 1; i < samples.length; i++) {
+      // Max acceleration step between adjacent 0.25 m altitudes must be smooth (< 2.5 m/s^2), not a ~10 m/s^2 snap.
+      expect(Math.abs((samples[i] ?? 0) - (samples[i - 1] ?? 0))).toBeLessThan(2.5);
+    }
+
+    // 2. Predictive upslope anticipation: boosting at 80 m/s into a 10 m ramp clears minClearanceM smoothly.
+    const ramp = createHeightFieldGround((ts0, s) => {
+      const x = ts0 * TILE_BASE_M + s;
+      if (x <= 30) return 0;
+      if (x >= 70) return 10;
+      return ((x - 30) / 40) * 10;
+    }, C);
+    const rider = createCraftState({ ts0: 0, s: 0, u: 0, h: 1.8 }, C, 'flycycle');
+    rider.velS = 75;
+    let minAgl = Infinity;
+    for (let i = 0; i < 80; i++) {
+      stepCraft(rider, spec, ramp, null, controls({ forward: 1, boost: true }), DT);
+      minAgl = Math.min(minAgl, rider.altAglM);
+    }
+    expect(rider.pos.ts0 * TILE_BASE_M + rider.pos.s).toBeGreaterThan(70);
+    // Clears the ramp comfortably above the hard 0.5 m floor clamp.
+    expect(minAgl).toBeGreaterThan(DEFAULT_CRAFT_TUNING.flycycle.minClearanceM + 0.3);
+  });
+
+  it('holds personal ship steady in hands-off atmospheric VTOL hover, descends on crouch, and stays purely ballistic in vacuum (#331)', () => {
+    const base = ringSpecFromName('craft-ship-vtol', presets.small).spec;
+    const atmoSpec = { ...base, atmosphere: { ...base.atmosphere, density: 1 } };
+    const vacSpec = { ...base, atmosphere: { ...base.atmosphere, density: 0 } };
+    const C = atmoSpec.circumferenceM;
+    const flat = createFlatGround(C, 0);
+
+    // Hands-off in atmosphere (rho ~ 1): holds altitude smoothly and damps initial vertical drift.
+    const vtol = createCraftState({ ts0: 0, s: 0, u: 0, h: 200 }, C, 'ship');
+    vtol.velH = -6;
+    for (let i = 0; i < 120; i++) {
+      stepCraft(vtol, atmoSpec, flat, null, controls(), DT);
+    }
+    expect(Math.abs(vtol.velH)).toBeLessThan(0.2);
+    expect(vtol.pos.h).toBeGreaterThan(195);
+    expect(vtol.pos.h).toBeLessThan(201);
+
+    // Holding descend in atmosphere releases VTOL hold and descends cleanly.
+    const preDescendH = vtol.pos.h;
+    for (let i = 0; i < 60; i++) {
+      stepCraft(vtol, atmoSpec, flat, null, controls({ descend: true }), DT);
+    }
+    expect(vtol.pos.h).toBeLessThan(preDescendH - 12);
+
+    // Hands-off in vacuum (rho === 0): zero VTOL stabilizers — pure rotating-frame freefall.
+    const freefall = createCraftState({ ts0: 0, s: 0, u: 0, h: 500 }, C, 'ship');
+    for (let i = 0; i < 120; i++) {
+      stepCraft(freefall, vacSpec, flat, null, controls(), DT);
+    }
+    expect(freefall.pos.h).toBeLessThan(485);
+    expect(freefall.velH).toBeLessThan(-15);
+  });
+
+  it('engages ring-scaled Exospheric Pulse Drive on vacuum ship boost while preserving atmospheric boost equilibrium and ballistic conservation (#331)', () => {
+    const base = ringSpecFromName('craft-ship-pulse', presets.small).spec;
+    const spec = { ...base, atmosphere: { ...base.atmosphere, density: 1 } };
+    const C = spec.circumferenceM;
+    const flat = createFlatGround(C, 0);
+
+    // 1. Sea-level boost stays drag-limited near 900 m/s (pulse drive stays 0 in atmosphere).
+    const atmoBoost = createCraftState({ ts0: 0, s: 0, u: 0, h: 300 }, C, 'ship');
+    for (let i = 0; i < 60; i++) {
+      stepCraft(atmoBoost, spec, flat, null, controls({ forward: 1, boost: true }), DT);
+    }
+    expect(atmoBoost.airDensity).toBeGreaterThan(0.9);
+    expect(atmoBoost.velS).toBeGreaterThan(80);
+    expect(atmoBoost.velS).toBeLessThan(125); // ~108 m/s^2 minus drag over 1 s
+
+    // 2. Above atmosphere top (rho === 0): anti-spin pulse boost rapidly accelerates into orbital float
+    //    (effectiveG < 0.05) on a single capacitor burn, then conserves L & E on release.
+    const topM = craftAirThicknessM(spec);
+    const pulse = createCraftState({ ts0: 0, s: 0, u: 0, h: topM + 5_000 }, C, 'ship');
+    const antiSpinYaw = Math.PI; // -s anti-spinward
+    for (let i = 0; i < 60 * 9; i++) {
+      stepCraft(
+        pulse,
+        spec,
+        flat,
+        null,
+        controls({ forward: 1, boost: true, yaw: antiSpinYaw }),
+        DT,
+      );
+    }
+    expect(pulse.airDensity).toBe(0);
+    expect(pulse.velS).toBeLessThan(-3_500);
+    expect(pulse.effectiveG).toBeLessThan(0.05);
+    expect(pulse.energy).toBeGreaterThan(0.15); // exospheric reduced drain keeps charge reserve
+
+    // Release boost & thrust: pure rotating-frame angular momentum conservation (< 1e-4).
+    const R = spec.radiusM;
+    const omega = ringOmegaRadS(spec);
+    const r0 = R - pulse.pos.h;
+    const L0 = r0 * (omega * r0 + pulse.velS);
+    for (let i = 0; i < 180; i++) {
+      stepCraft(pulse, spec, flat, null, controls(), DT);
+    }
+    const r1 = R - pulse.pos.h;
+    const L1 = r1 * (omega * r1 + pulse.velS);
+    expect(Math.abs(L1 - L0) / Math.max(1, Math.abs(L0))).toBeLessThan(1e-4);
+  });
 });
