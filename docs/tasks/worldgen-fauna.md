@@ -34,10 +34,10 @@ Generate deterministic, ring-native procedural fauna lineages and tile-level her
 - From `@arcward/detmath` (existing): `clamp`, `dcos`, `dpow`, `dsin`, `dsqrt`, `lerp`, `smoothstep` (strict determinism ban on host `Math.sin`/`Math.cos`/`Math.pow`/`Math.random`).
 - From `@arcward/rng` (existing): `Pcg32`, `deriveSeed`, `hash2`, `seed32`, `toUnit`.
 - From `@arcward/worldgen` (existing):
-  - `RingContext` (`packages/worldgen/src/context/ring-context.ts`)
-  - `heightAt`, `materialAt`, `provinceAt` (`packages/worldgen/src/terrain/layers.ts`)
-  - `generateTreeOfLife`, `Biosphere` (`packages/worldgen/src/life/tree-of-life/**`)
-  - `EcologyGrid`, `sampleEcologyAt` (`packages/worldgen/src/ecology/**`)
+  - `RingContext`, `createProvinceBlend`, `sampleProvinceInto` (`packages/worldgen/src/context/ring-context.ts`)
+  - `heightAt`, `materialAt` (`packages/worldgen/src/terrain/layers.ts`)
+  - `generateTreeOfLife`, `Biosphere`, `gravityHeightScale` (`packages/worldgen/src/life/tree-of-life/index.ts`)
+  - `EcologyGrid`, `sampleEcologyInto` (`packages/worldgen/src/ecology/index.ts`)
 - From `@arcward/perfkit` (existing devDep): `measureBudget`.
 - **Layer 4 note:** Carries deterministic `nameSeed: number` (`uint32`) per lineage/species so higher layers can render ring-consistent names via `@arcward/address` without a Layer 4 sibling import.
 

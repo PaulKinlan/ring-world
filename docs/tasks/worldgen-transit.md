@@ -35,8 +35,8 @@ Generate a coherent, ring-wide deterministic fast-travel transit topology (plan 
 - From `@arcward/detmath` (existing): `clamp`, `dsqrt`, `smoothstep` (no banned `Math.*` calls).
 - From `@arcward/rng` (existing): `deriveSeed`, `hash2`, `seed32`, `toUnit`.
 - From `@arcward/worldgen` (existing):
-  - `RingContext`, `PROVINCE_U_CELLS` (`packages/worldgen/src/context/ring-context.ts`)
-  - `heightAt`, `evalRimHeight`, `provinceAt` (`packages/worldgen/src/terrain/layers.ts`)
+  - `RingContext`, `PROVINCE_U_CELLS`, `createProvinceBlend`, `sampleProvinceInto` (`packages/worldgen/src/context/ring-context.ts`)
+  - `heightAt`, `evalRimHeight` (`packages/worldgen/src/terrain/layers.ts`)
   - `foundationHeightAt`, `FOUNDATION_SHELL_MARGIN_M` (`packages/worldgen/src/volume/foundation.ts`)
 - From `@arcward/perfkit` (existing devDep): `measureBudget`.
 - **Layer 4 note:** Stations emit deterministic `nameSeed: number` (`uint32`) so Layer 5/7 callers derive consistent ring-phonology station names via `@arcward/address`.
@@ -61,8 +61,8 @@ Generate a coherent, ring-wide deterministic fast-travel transit topology (plan 
 
 ## Physical & Scale Rules (`01-physics-and-scale.md` & `13-fast-travel.md`)
 
-1. **Scale-invariant lattice spacing:** Station grid adapts purely from `ring.circumferenceM` and `ring.widthM` (zero string branching on `ringClass`):
-   - Small / Bishop rings (`circumferenceM <= 5e7 m`): `8–24` stations around, `1–2` cross-ring lines.
+1. **Scale-invariant lattice spacing:** Station grid adapts purely from `ctx.circumferenceM` (`2 * pi * ring.radiusM`) and `ring.widthM` (zero string branching on `ringClass`):
+   - Small / Bishop rings (`ctx.circumferenceM <= 5e7 m`): `8–24` stations around, `1–2` cross-ring lines.
    - Tuned / Orbital / Great rings: coarse builder-cell spacing (`~1` trunk hub per `1–4` builder cells along `s` plus twin rim-wall express lines along `u = ±(widthM / 2)` where rim walls stand at least `12 * H = 102 km / g` above datum).
 2. **Seam-safe wrapping:** Trunk line topology wraps seamlessly across `cellS = cellsAround - 1 -> 0` and uses shortest signed circumferential arc (`deltaPosS`).
 3. **Dry standable surface entrances:** Every `'surface-hub'` probes local terrain to sit strictly above `ctx.waterLevelM` on standable slope (`<= 0.45`); submerged cells become `'buried-undercroft'` vaults safely beneath `foundationHeightAt` sea cover (`3–12 m`).
