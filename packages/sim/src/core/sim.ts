@@ -62,10 +62,11 @@ export function stepWorld(
   const dy = Number.isFinite(rawDy) ? rawDy : 0;
   if (Number.isFinite(input.lookAccumX)) consumed.x = input.lookAccumX;
   if (Number.isFinite(input.lookAccumY)) consumed.y = input.lookAccumY;
-  if (world.path) stepPath(world, dtS);
+  const safeDtS = Number.isFinite(dtS) && dtS > 0 ? dtS : 0;
+  if (world.path) stepPath(world, safeDtS);
   else if (dx !== 0 || dy !== 0) applyLook(view.yaw, view.pitch, dx, dy, view);
 
-  for (let i = 0; i < systems.length; i++) (systems[i] as System).tick(world, dtS);
+  for (let i = 0; i < systems.length; i++) (systems[i] as System).tick(world, safeDtS);
   if (world.path?.done) world.path = null;
   world.tick++;
 }

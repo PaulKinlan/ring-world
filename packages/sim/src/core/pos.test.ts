@@ -22,4 +22,17 @@ describe('wrapPos', () => {
     expect(wrapPos(bad, 0)).toEqual({ ts0: 2, s: 12, u: 0, h: 0 });
     expect(wrapPos(bad, Number.NaN)).toEqual({ ts0: 2, s: 12, u: 0, h: 0 });
   });
+
+  it('guards subnormal tiny circumferenceM and extreme 1e308 ts0/s without throwing or NaN (#1016)', () => {
+    const tiny = { ts0: 5, s: 10, u: 0, h: 0 };
+    expect(wrapPos(tiny, Number.MIN_VALUE)).toEqual({ ts0: 5, s: 10, u: 0, h: 0 });
+
+    const huge = wrapPos({ ts0: 1e308, s: 1e308, u: 0, h: 0 }, C);
+    expect(Number.isFinite(huge.ts0)).toBe(true);
+    expect(Number.isFinite(huge.s)).toBe(true);
+    expect(huge.ts0).toBeGreaterThanOrEqual(0);
+    expect(huge.ts0).toBeLessThan(C / 64);
+    expect(huge.s).toBeGreaterThanOrEqual(0);
+    expect(huge.s).toBeLessThan(64);
+  });
 });

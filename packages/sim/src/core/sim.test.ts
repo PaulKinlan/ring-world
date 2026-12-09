@@ -124,6 +124,24 @@ describe('stepWorld', () => {
     teleport(w, { ts0: -1, s: 12, u: 3, h: 4 }, [0, 0]);
     expect(w.view.pos).toEqual({ ts0: testRing().circumferenceM / 64 - 1, s: 12, u: 3, h: 4 });
   });
+
+  it('clamps non-finite and negative dtS to 0 before invoking systems (#1016)', () => {
+    const w = createWorld(['fly']);
+    setRing(w, testRing(), { ts0: 0, s: 10, u: 0, h: 5 }, [0, 0]);
+    const seenDt: number[] = [];
+    const spy = {
+      name: 'spy',
+      order: 1,
+      tick(_world: World, dtS: number) {
+        seenDt.push(dtS);
+      },
+    };
+    const c = { x: 0, y: 0 };
+    stepWorld(w, [spy], input(), c, Number.NaN);
+    stepWorld(w, [spy], input(), c, -1);
+    stepWorld(w, [spy], input(), c, Number.POSITIVE_INFINITY);
+    expect(seenDt).toEqual([0, 0, 0]);
+  });
 });
 
 describe('systems', () => {

@@ -208,11 +208,30 @@ class ByteReader {
     return v;
   }
 
+  finiteF64(label: string): number {
+    const v = this.f64();
+    if (!Number.isFinite(v)) {
+      throw new Error(`non-finite ${label} in crash replay payload`);
+    }
+    return v;
+  }
+
+  posF64(label: string): number {
+    const v = this.finiteF64(label);
+    if (!(v > 0)) {
+      throw new Error(`non-positive ${label} in crash replay payload`);
+    }
+    return v;
+  }
+
   varUint(): number {
     let result = 0;
     let shift = 0;
     for (let i = 0; i < 5; i++) {
       const b = this.u8();
+      if (i === 4 && b > 0x0f) {
+        throw new Error('varint overflow in crash replay payload');
+      }
       result |= (b & 0x7f) << shift;
       if ((b & 0x80) === 0) return result >>> 0;
       shift += 7;
@@ -355,19 +374,19 @@ function readRingSpec(r: ByteReader): RingSpec {
   const name = r.str();
   const seed = r.u64();
   const ringClass = r.str();
-  const radiusM = r.f64();
-  const widthM = r.f64();
-  const circumferenceM = r.f64();
-  const gravityG = r.f64();
-  const spinMps = r.f64();
-  const rotationS = r.f64();
+  const radiusM = r.posF64('ring radiusM');
+  const widthM = r.posF64('ring widthM');
+  const circumferenceM = r.posF64('ring circumferenceM');
+  const gravityG = r.finiteF64('ring gravityG');
+  const spinMps = r.finiteF64('ring spinMps');
+  const rotationS = r.finiteF64('ring rotationS');
 
   const starClass = r.str();
-  const luminositySun = r.f64();
-  const sr = r.f64();
-  const sg = r.f64();
-  const sb = r.f64();
-  const angularRadiusRad = r.f64();
+  const luminositySun = r.finiteF64('star luminositySun');
+  const sr = r.finiteF64('star colorR');
+  const sg = r.finiteF64('star colorG');
+  const sb = r.finiteF64('star colorB');
+  const angularRadiusRad = r.finiteF64('star angularRadiusRad');
 
   const lightTag = r.u8();
   let light: LightScheme;
@@ -375,48 +394,51 @@ function readRingSpec(r: ByteReader): RingSpec {
     light = {
       kind: 'squares',
       plates: {
-        count: r.f64(),
-        plateRadiusM: r.f64(),
-        angularLength: r.f64(),
-        periodS: r.f64(),
-        phase: r.f64(),
+        count: r.finiteF64('plates count'),
+        plateRadiusM: r.finiteF64('plates plateRadiusM'),
+        angularLength: r.finiteF64('plates angularLength'),
+        periodS: r.finiteF64('plates periodS'),
+        phase: r.finiteF64('plates phase'),
       },
     };
   } else if (lightTag === 1) {
     light = {
       kind: 'orbital',
       orbit: {
-        tiltRad: r.f64(),
-        dayLengthS: r.f64(),
-        phase: r.f64(),
+        tiltRad: r.finiteF64('orbit tiltRad'),
+        dayLengthS: r.finiteF64('orbit dayLengthS'),
+        phase: r.finiteF64('orbit phase'),
       },
     };
   } else if (lightTag === 2) {
     const artKind = r.u8();
+    if (artKind !== 0 && artKind !== 1) {
+      throw new Error(`invalid artificial light kind tag ${artKind} in crash replay`);
+    }
     light = {
       kind: 'artificial',
       artificial: {
         kind: artKind === 1 ? 'track-sun' : 'axis-line',
-        dayLengthS: r.f64(),
-        phase: r.f64(),
-        condition: r.f64(),
+        dayLengthS: r.finiteF64('artificial dayLengthS'),
+        phase: r.finiteF64('artificial phase'),
+        condition: r.finiteF64('artificial condition'),
       },
     };
   } else {
     throw new Error(`unknown light scheme tag ${lightTag} in crash replay`);
   }
 
-  const oceanFraction = r.f64();
-  const density = r.f64();
-  const ar = r.f64();
-  const ag = r.f64();
-  const ab = r.f64();
-  const haze = r.f64();
+  const oceanFraction = r.finiteF64('ring oceanFraction');
+  const density = r.finiteF64('atmosphere density');
+  const ar = r.finiteF64('atmosphere tintR');
+  const ag = r.finiteF64('atmosphere tintG');
+  const ab = r.finiteF64('atmosphere tintB');
+  const haze = r.finiteF64('atmosphere haze');
 
   const condIdx = r.u8();
   const condition = CONDITIONS[condIdx];
   if (!condition) throw new Error(`invalid ring condition tag ${condIdx} in crash replay`);
-  const rimWallHeightM = r.f64();
+  const rimWallHeightM = r.finiteF64('ring rimWallHeightM');
 
   return {
     gen,
@@ -486,19 +508,19 @@ function readAnchor(r: ByteReader): CrashReplayAnchor {
 
   const spec = readRingSpec(r);
 
-  const ts0 = r.f64();
-  const s = r.f64();
-  const u = r.f64();
-  const h = r.f64();
-  const yaw = r.f64();
-  const pitch = r.f64();
-  const timeS = r.f64();
-  const timeScale = r.f64();
-  const flySpeed = r.f64();
+  const ts0 = r.finiteF64('anchor spawn.ts0');
+  const s = r.finiteF64('anchor spawn.s');
+  const u = r.finiteF64('anchor spawn.u');
+  const h = r.finiteF64('anchor spawn.h');
+  const yaw = r.finiteF64('anchor yaw');
+  const pitch = r.finiteF64('anchor pitch');
+  const timeS = r.finiteF64('anchor timeS');
+  const timeScale = r.finiteF64('anchor timeScale');
+  const flySpeed = r.finiteF64('anchor flySpeed');
   const tick = r.u32();
   const worldTick = r.u32();
-  const consumedX = r.f64();
-  const consumedY = r.f64();
+  const consumedX = r.finiteF64('anchor consumedX');
+  const consumedY = r.finiteF64('anchor consumedY');
   const initialButtons = r.u16();
 
   return {
@@ -572,22 +594,25 @@ function encodeTickStream(
 
     let mask = 0;
     const buttons = t.buttons & 0xffff;
-    const moveX = t.moveX | 0;
-    const moveY = t.moveY | 0;
+    const moveX = Math.max(-128, Math.min(127, Number.isFinite(t.moveX) ? Math.trunc(t.moveX) : 0));
+    const moveY = Math.max(-128, Math.min(127, Number.isFinite(t.moveY) ? Math.trunc(t.moveY) : 0));
     const dLookX = t.dLookX | 0;
     const dLookY = t.dLookY | 0;
     const dWheel = t.dWheel | 0;
     const dJump = t.dJumpPresses & 0xff;
     const dFly = t.dFlyTogglePresses & 0xff;
     const dSurvey = t.dSurveyPresses & 0xff;
+    const f32Dt = t.dtS !== undefined ? Math.fround(t.dtS) : 0;
+    const hasDt = t.dtS !== undefined && Number.isFinite(f32Dt) && f32Dt > 0;
+    const hasFlySpeed = t.flySpeed !== undefined && Number.isFinite(Math.fround(t.flySpeed));
 
     if (buttons !== prevButtons) mask |= TICK_BIT_BUTTONS;
     if (moveX !== prevMoveX || moveY !== prevMoveY) mask |= TICK_BIT_MOVE;
     if (dLookX !== 0 || dLookY !== 0) mask |= TICK_BIT_LOOK;
     if (dWheel !== 0) mask |= TICK_BIT_WHEEL;
     if (dJump !== 0 || dFly !== 0 || dSurvey !== 0) mask |= TICK_BIT_PRESSES;
-    if (t.dtS !== undefined && Number.isFinite(t.dtS) && t.dtS > 0) mask |= TICK_BIT_DT;
-    if (t.mode !== undefined || (t.flySpeed !== undefined && Number.isFinite(t.flySpeed))) {
+    if (hasDt) mask |= TICK_BIT_DT;
+    if (t.mode !== undefined || hasFlySpeed) {
       mask |= TICK_BIT_MARKERS;
     }
 
@@ -620,7 +645,7 @@ function encodeTickStream(
       if (dSurvey !== 0) w.u8(dSurvey);
     }
     if ((mask & TICK_BIT_DT) !== 0) {
-      w.f32(t.dtS as number);
+      w.f32(f32Dt);
     }
     if ((mask & TICK_BIT_MARKERS) !== 0) {
       let mm = 0;
@@ -628,12 +653,12 @@ function encodeTickStream(
         mm |= MARKER_BIT_MODE;
         if (t.mode === 'fly') mm |= MARKER_BIT_MODE_FLY;
       }
-      if (t.flySpeed !== undefined && Number.isFinite(t.flySpeed)) {
+      if (hasFlySpeed) {
         mm |= MARKER_BIT_FLY_SPEED;
       }
       w.u8(mm);
       if ((mm & MARKER_BIT_FLY_SPEED) !== 0) {
-        w.f32(t.flySpeed as number);
+        w.f32(Math.fround(t.flySpeed as number));
       }
     }
     i++;
@@ -704,6 +729,9 @@ function decodeTickStream(r: ByteReader, initialButtons: number): CrashReplayTic
     let dtS: number | undefined;
     if ((tag & TICK_BIT_DT) !== 0) {
       dtS = r.f32();
+      if (!Number.isFinite(dtS) || !(dtS > 0)) {
+        throw new Error('invalid tick dtS in crash replay payload');
+      }
     }
     let mode: ViewMode | undefined;
     let flySpeed: number | undefined;
@@ -714,6 +742,9 @@ function decodeTickStream(r: ByteReader, initialButtons: number): CrashReplayTic
       }
       if ((mm & MARKER_BIT_FLY_SPEED) !== 0) {
         flySpeed = r.f32();
+        if (!Number.isFinite(flySpeed)) {
+          throw new Error('non-finite tick flySpeed in crash replay payload');
+        }
       }
     }
 
