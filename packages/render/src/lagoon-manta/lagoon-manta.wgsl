@@ -91,6 +91,13 @@ fn vsMain(
   out.clipPos = frame.viewProj * vec4<f32>(camRel, 1.0);
 
   let alphaScale = params.anim.y * inst.style.y * inst.style.z;
+  if (alphaScale <= 0.005) {
+    out.clipPos = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+    out.bodyUv = lmvec4(lmf16(0.0), lmf16(0.0), lmf16(0.0), lmf16(0.0));
+    out.visualInfo = lmvec4(lmf16(0.0), lmf16(0.0), lmf16(0.0), lmf16(0.0));
+    return out;
+  }
+
   let bankTilt = select(-1.0, 1.0, omega >= 0.0);
 
   out.bodyUv = lmvec4(lmf16(corner.x), lmf16(corner.y), lmf16(flapPhase), lmf16(kind));
@@ -116,83 +123,98 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
     discard;
   }
 
-  let ax = abs(x);
-  var mask = 0.0;
-  var rimHighlight = 0.0;
+  let x16 = in.bodyUv.x;
+  let y16 = in.bodyUv.y;
+  let ax = abs(x16);
+  var mask = lmf16(0.0);
+  var rimHighlight = lmf16(0.0);
 
   if (kind < 0.5) {
     // Kind 0: Graceful winged manta ray silhouette (+y = forward nose, -y = trailing whip tail)
     // Traveling pectoral wing-flap wave along span ax in [0, 1]
-    let wingWave = sin(flapPhase - ax * 2.35);
-    let sweptY = y + ax * ax * 0.24 - wingWave * ax * 0.065;
+    let wingWave = lmf16(sin(flapPhase - f32(ax) * 2.35));
+    let sweptY = y16 + ax * ax * lmf16(0.24) - wingWave * ax * lmf16(0.065);
 
     // Swept diamond pectoral wing envelope: broad leading edge curving cleanly to narrow wingtips
-    let leadEdge = 0.34 - ax * 0.42 + 0.14 * (1.0 - ax) * (1.0 - ax);
-    let trailEdge = -0.34 + ax * 0.24 - 0.12 * sin(ax * 3.1415926);
+    let oneMinusAx = lmf16(1.0) - ax;
+    let leadEdge = lmf16(0.34) - ax * lmf16(0.42) + lmf16(0.14) * oneMinusAx * oneMinusAx;
+    let trailEdge = lmf16(-0.34) + ax * lmf16(0.24) - lmf16(0.12) * lmf16(sin(f32(ax) * 3.1415926));
     let wingInY =
-      (1.0 - smoothstep(leadEdge - 0.07, leadEdge + 0.05, sweptY)) *
-      smoothstep(trailEdge - 0.06, trailEdge + 0.06, sweptY);
-    let wingSpan = 1.0 - smoothstep(0.76, 0.96, ax);
+      (lmf16(1.0) - smoothstep(leadEdge - lmf16(0.07), leadEdge + lmf16(0.05), sweptY)) *
+      smoothstep(trailEdge - lmf16(0.06), trailEdge + lmf16(0.06), sweptY);
+    let wingSpan = lmf16(1.0) - smoothstep(lmf16(0.76), lmf16(0.96), ax);
     let wingBody = wingInY * wingSpan;
 
-    // Twin forward cephalic horn lobes flanking mouth at y in [0.28, 0.52], ax in [0.06, 0.18]
-    let lobeDist = length(vec2<f32>((ax - 0.11) * 1.35, (y - 0.38) * 1.15));
-    let cephalicLobes = 1.0 - smoothstep(0.05, 0.14, lobeDist);
+    // Bounding-gated twin forward cephalic horn lobes flanking mouth
+    var cephalicLobes = lmf16(0.0);
+    if (y16 > lmf16(0.22) && y16 < lmf16(0.56) && ax < lmf16(0.26)) {
+      let lobeDist = length(lmvec2((ax - lmf16(0.11)) * lmf16(1.35), (y16 - lmf16(0.38)) * lmf16(1.15)));
+      cephalicLobes = lmf16(1.0) - smoothstep(lmf16(0.05), lmf16(0.14), lobeDist);
+    }
 
-    // Slender trailing whip tail extending down to y = -0.94
-    let tailSway = 0.045 * sin(flapPhase * 1.15 - y * 4.5) * clamp(-y, 0.0, 1.0);
-    let tailWidth = mix(0.045, 0.012, clamp((-y - 0.28) / 0.65, 0.0, 1.0));
-    let tailMask =
-      (1.0 - smoothstep(tailWidth, tailWidth + 0.025, abs(x - tailSway))) *
-      smoothstep(-0.96, -0.78, y) *
-      (1.0 - smoothstep(-0.26, -0.14, y));
+    // Bounding-gated slender trailing whip tail extending down to y = -0.94
+    var tailMask = lmf16(0.0);
+    if (y16 < lmf16(-0.14) && y16 > lmf16(-0.96) && ax < lmf16(0.14)) {
+      let tailSway = lmf16(0.045 * sin(flapPhase * 1.15 - y * 4.5)) * clamp(-y16, lmf16(0.0), lmf16(1.0));
+      let tailWidth = mix(
+        lmf16(0.045),
+        lmf16(0.012),
+        clamp((-y16 - lmf16(0.28)) * lmf16(1.5384615), lmf16(0.0), lmf16(1.0)),
+      );
+      tailMask =
+        (lmf16(1.0) - smoothstep(tailWidth, tailWidth + lmf16(0.025), abs(x16 - tailSway))) *
+        smoothstep(lmf16(-0.96), lmf16(-0.78), y16) *
+        (lmf16(1.0) - smoothstep(lmf16(-0.26), lmf16(-0.14), y16));
+    }
 
-    mask = clamp(max(wingBody, max(cephalicLobes * 0.85, tailMask * 0.85)), 0.0, 1.0);
+    mask = clamp(max(wingBody, max(cephalicLobes * lmf16(0.85), tailMask * lmf16(0.85))), lmf16(0.0), lmf16(1.0));
     // Subtle pale chevron shoulder/dorsal ridge shimmer catching sunlit water caustics
-    let dorsalArc = 1.0 - smoothstep(0.06, 0.24, abs(y - 0.06 + ax * 0.22));
-    rimHighlight = wingBody * dorsalArc * (0.45 + 0.35 * (0.5 + 0.5 * wingWave));
+    let dorsalArc = lmf16(1.0) - smoothstep(lmf16(0.06), lmf16(0.24), abs(y16 - lmf16(0.06) + ax * lmf16(0.22)));
+    rimHighlight = wingBody * dorsalArc * (lmf16(0.45) + lmf16(0.35) * (lmf16(0.5) + lmf16(0.5) * wingWave));
   } else {
-    // Kind 1: Fluid companion shallow-reef fish school (7 elongated darting fish ellipses)
-    var schoolMask = 0.0;
-    let r2 = x * x + y * y;
-    if (r2 > 0.95) {
+    // Kind 1: Vectorized companion shallow-reef fish school (1 sqrt(minD2) replacing 6 scalar length() calls)
+    let r2 = x16 * x16 + y16 * y16;
+    if (r2 > lmf16(0.95)) {
       discard;
     }
-    let sway = sin(flapPhase + x * 4.0) * 0.04;
-    // Compact unrolled cluster of 6 coordinated reef swimmers oriented along +y
-    let p0 = vec2<f32>( 0.00,  0.34 + sway);
-    let p1 = vec2<f32>(-0.28,  0.14 - sway);
-    let p2 = vec2<f32>( 0.26,  0.10 + sway * 0.8);
-    let p3 = vec2<f32>(-0.14, -0.16 + sway * 0.6);
-    let p4 = vec2<f32>( 0.22, -0.22 - sway * 0.9);
-    let p5 = vec2<f32>(-0.36, -0.34 + sway);
-
-    let d0 = length(vec2<f32>((x - p0.x) * 2.8, (y - p0.y) * 1.25));
-    let d1 = length(vec2<f32>((x - p1.x) * 2.9, (y - p1.y) * 1.30));
-    let d2 = length(vec2<f32>((x - p2.x) * 2.9, (y - p2.y) * 1.30));
-    let d3 = length(vec2<f32>((x - p3.x) * 3.0, (y - p3.y) * 1.35));
-    let d4 = length(vec2<f32>((x - p4.x) * 3.0, (y - p4.y) * 1.35));
-    let d5 = length(vec2<f32>((x - p5.x) * 3.1, (y - p5.y) * 1.40));
-
-    let minD = min(min(d0, d1), min(min(d2, d3), min(d4, d5)));
-    schoolMask = 1.0 - smoothstep(0.11, 0.24, minD);
-    mask = schoolMask * 0.88;
-    rimHighlight = schoolMask * (0.5 + 0.5 * sin(flapPhase * 1.4 + (x + y) * 5.0)) * 0.45;
+    let sw = lmf16(sin(flapPhase + x * 4.0) * 0.04);
+    let vx0 = lmvec4(x16, x16, x16, x16) - lmvec4(lmf16(0.00), lmf16(-0.28), lmf16(0.26), lmf16(-0.14));
+    let vy0 =
+      lmvec4(y16, y16, y16, y16) -
+      (lmvec4(lmf16(0.34), lmf16(0.14), lmf16(0.10), lmf16(-0.16)) + lmvec4(sw, -sw, sw * lmf16(0.8), sw * lmf16(0.6)));
+    let sx0 = vx0 * lmvec4(lmf16(2.8), lmf16(2.9), lmf16(2.9), lmf16(3.0));
+    let sy0 = vy0 * lmvec4(lmf16(1.25), lmf16(1.30), lmf16(1.30), lmf16(1.35));
+    let d2a = sx0 * sx0 + sy0 * sy0;
+    let vx1 = lmvec2(x16, x16) - lmvec2(lmf16(0.22), lmf16(-0.36));
+    let vy1 = lmvec2(y16, y16) - (lmvec2(lmf16(-0.22), lmf16(-0.34)) + lmvec2(-sw * lmf16(0.9), sw));
+    let sx1 = vx1 * lmvec2(lmf16(3.0), lmf16(3.1));
+    let sy1 = vy1 * lmvec2(lmf16(1.35), lmf16(1.40));
+    let d2b = sx1 * sx1 + sy1 * sy1;
+    let minD2 = min(min(min(d2a.x, d2a.y), min(d2a.z, d2a.w)), min(d2b.x, d2b.y));
+    let minD = sqrt(minD2);
+    let schoolMask = lmf16(1.0) - smoothstep(lmf16(0.11), lmf16(0.24), minD);
+    mask = schoolMask * lmf16(0.88);
+    rimHighlight = schoolMask * (lmf16(0.5) + lmf16(0.5) * lmf16(sin(flapPhase * 1.4 + (x + y) * 5.0))) * lmf16(0.45);
   }
 
-  if (mask <= 0.01) {
+  if (mask <= lmf16(0.01)) {
     discard;
   }
 
   // Deep marine slate-indigo subsurface silhouette with gentle sunlit turquoise dorsal rim
-  let deepIndigo = vec3<f32>(0.025, 0.075, 0.125);
-  let lagoonTeal = vec3<f32>(0.06, 0.24, 0.30) * params.starRgb.xyz;
-  let dorsalGlint = vec3<f32>(0.18, 0.44, 0.48) * params.starRgb.xyz;
+  let deepIndigo = lmvec3(lmf16(0.025), lmf16(0.075), lmf16(0.125));
+  let starRgb = lmvec3(params.starRgb.xyz);
+  let lagoonTeal = lmvec3(lmf16(0.06), lmf16(0.24), lmf16(0.30)) * starRgb;
+  let dorsalGlint = lmvec3(lmf16(0.18), lmf16(0.44), lmf16(0.48)) * starRgb;
 
   // Deeper mantas blend further toward turquoise water; shallow ones read rich dark silhouettes
-  var bodyRgb = mix(lagoonTeal, deepIndigo, depthVis * 0.85);
-  bodyRgb = mix(bodyRgb, dorsalGlint, clamp(rimHighlight * 0.45, 0.0, 0.45));
+  var bodyRgb = mix(lagoonTeal, deepIndigo, in.visualInfo.y * lmf16(0.85));
+  bodyRgb = mix(bodyRgb, dorsalGlint, clamp(rimHighlight * lmf16(0.45), lmf16(0.0), lmf16(0.45)));
 
-  let alpha = clamp(mask * alphaScale * select(0.76, 0.62, kind > 0.5), 0.0, 0.78);
-  return vec4<f32>(bodyRgb * alpha, alpha);
+  let alpha = clamp(
+    mask * in.visualInfo.x * select(lmf16(0.76), lmf16(0.62), kind > 0.5),
+    lmf16(0.0),
+    lmf16(0.78),
+  );
+  return vec4<f32>(vec3<f32>(bodyRgb * alpha), f32(alpha));
 }

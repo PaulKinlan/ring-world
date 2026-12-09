@@ -97,6 +97,8 @@ describe('CliffSprayPass (Node)', () => {
     expect(wgsl32).not.toContain('enable f16;');
     expect(wgsl16).toContain('enable f16;');
     expect(wgsl32).toContain('cylinderCamRelPos');
+    expect(wgsl32).not.toContain('discard;');
+    expect(wgsl16).not.toContain('discard;');
     expect(wgsl32).not.toMatch(/\bpow\s*\(/);
     expect(wgsl32).not.toMatch(/\b(fwidth|dpdx|dpdy)\s*\(/);
     expect(wgsl16).not.toMatch(/\bpow\s*\(/);
@@ -342,6 +344,18 @@ describe('CliffSprayPass (Node)', () => {
     expect(mock.end).toHaveBeenCalledTimes(3);
     expect(firstColor?.view).toBeUndefined();
     expect(firstDesc?.depthStencilAttachment?.view).toBeUndefined();
+
+    // Missing frameUniforms or standalone targets safely skip with 0 draws & 0 writeBuffer calls.
+    mock.draw.mockClear();
+    mock.writeBuffer.mockClear();
+    pass.encode({ ...ctx, frameUniforms: undefined as unknown as GPUBuffer });
+    expect(pass.stats.lastSkippedReason).toBe('inactive');
+    expect(pass.stats.lastDrawCalls).toBe(0);
+    pass.encode({ ...standaloneCtx, colorView: undefined as unknown as GPUTextureView });
+    expect(pass.stats.lastSkippedReason).toBe('inactive');
+    expect(pass.stats.lastDrawCalls).toBe(0);
+    expect(mock.draw).not.toHaveBeenCalled();
+    expect(mock.writeBuffer).not.toHaveBeenCalled();
 
     pass.destroy();
   });
