@@ -14,7 +14,13 @@ import {
   MARKING_STAMP_META,
   MARKING_STAMPS,
 } from './catalog.ts';
-import { computeWeathering, markingCellKey, RingMarkingLog, replayMarkingOps } from './log.ts';
+import {
+  computeWeathering,
+  markingCellKey,
+  RingMarkingLog,
+  replayMarkingOps,
+  validateMarkingPlacement,
+} from './log.ts';
 import {
   eraseWorldMarking,
   exportWorldMarkingSnapshot,
@@ -548,5 +554,92 @@ describe('world-markings RingMarkingLog, validation, weathering, and atomic snap
     );
     const res = log.queryNearby(ring, { ts0: 0, s: 0, u: 0, h: 0 }, 20, 10, 0);
     expect(res.map((r) => r.record.id)).toEqual(['m-a', 'm-b']);
+  });
+
+  it('guards direct applyStamp invalid inputs, NaN radiusM, NaN queryNearby maxCount, and NaN cooldown tick (#1016)', () => {
+    const ring = makeRing('edge-guards');
+    const C = ring.circumferenceM;
+    const log = new RingMarkingLog('ring-edges');
+
+    // Non-finite radiusM falls back to default radius instead of storing NaN.
+    const { marking } = log.applyStamp(
+      { ts0: 0, s: 10, u: 0, h: 0 },
+      [0, 0, 1],
+      [1, 0, 0],
+      Number.NaN,
+      'handprint',
+      'ochre',
+      false,
+      0,
+      C,
+    );
+    expect(marking.radiusM).toBe(MARKING_DEFAULT_RADIUS_M);
+
+    // Invalid pos / circumferenceM / stampId / pigment throw RangeError cleanly instead of storing NaN.
+    expect(() =>
+      log.applyStamp(
+        { ts0: Number.NaN, s: 0, u: 0, h: 0 },
+        [0, 0, 1],
+        [1, 0, 0],
+        0.5,
+        'handprint',
+        'ochre',
+        false,
+        0,
+        C,
+      ),
+    ).toThrow(RangeError);
+    expect(() =>
+      log.applyStamp(
+        { ts0: 0, s: 10, u: 0, h: 0 },
+        [0, 0, 1],
+        [1, 0, 0],
+        0.5,
+        'handprint',
+        'ochre',
+        false,
+        0,
+        0,
+      ),
+    ).toThrow(RangeError);
+    expect(() =>
+      log.applyStamp(
+        { ts0: 0, s: 10, u: 0, h: 0 },
+        [0, 0, 1],
+        [1, 0, 0],
+        0.5,
+        'not-a-stamp' as never,
+        'ochre',
+        false,
+        0,
+        C,
+      ),
+    ).toThrow(RangeError);
+
+    // NaN maxCount returns [] instead of returning all records.
+    expect(log.queryNearby(ring, { ts0: 0, s: 10, u: 0, h: 0 }, 50, Number.NaN, 0)).toEqual([]);
+
+    // NaN tick cannot bypass placement cooldown.
+    expect(
+      validateMarkingPlacement(
+        log,
+        {
+          pos: { ts0: 0, s: 10, u: 0, h: 0 },
+          normal: [0, 0, 1],
+          tangent: [1, 0, 0],
+          stampId: 'handprint',
+          pigment: 'ochre',
+          sheltered: false,
+        },
+        {
+          spec: ring,
+          playerPos: { ts0: 0, s: 10, u: 0, h: 0 },
+          tick: Number.NaN,
+          lastPlaceTick: 0,
+          featureSource: null,
+          spawnAnchor: null,
+        },
+      ),
+    ).toBe('cooldown');
   });
 });

@@ -13,6 +13,9 @@ export function wrapPos(pos: RingPos, circumferenceM: number): RingPos {
     return pos;
   }
   const tilesAround = circumferenceM / TILE_BASE_M;
+  if (!Number.isFinite(tilesAround) || !(tilesAround > 0)) {
+    return pos;
+  }
   if (
     pos.s >= 0 &&
     pos.s < TILE_BASE_M &&
@@ -29,13 +32,19 @@ export function wrapPos(pos: RingPos, circumferenceM: number): RingPos {
     s += (ts0 - whole) * TILE_BASE_M;
     ts0 = whole;
   }
+  ts0 = floorMod(ts0, tilesAround);
   if (s >= 0 && s < TILE_BASE_M) {
-    pos.ts0 = floorMod(ts0, tilesAround);
+    pos.ts0 = ts0;
     pos.s = s;
     return pos;
   }
+  if (!Number.isFinite(s) || Math.abs(s) >= circumferenceM) {
+    s = floorMod(s, circumferenceM);
+  }
   const p = normalisePos({ ts0, s, u: pos.u, h: pos.h }, circumferenceM);
-  pos.ts0 = p.ts0;
-  pos.s = p.s;
+  if (Number.isFinite(p.ts0) && Number.isFinite(p.s)) {
+    pos.ts0 = p.ts0;
+    pos.s = p.s;
+  }
   return pos;
 }

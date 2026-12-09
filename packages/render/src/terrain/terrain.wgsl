@@ -238,6 +238,9 @@ fn sampleCoarseHeight(
     cy,
     suppressBefore,
   );
+  if (u == 0.0 && v == 0.0) {
+    return s00;
+  }
   let s11 = resolveWaterCorner(
     textureLoad(heightTex, vec2<i32>(ix + 2, iy + 2), l, 0).r,
     waterLevel,

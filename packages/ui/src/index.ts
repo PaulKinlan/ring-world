@@ -2,6 +2,22 @@
 // Public entry point. Other packages may import only from here.
 export { discoverPanels, type MountOptions, mountUi, UI_UPDATE_MS } from './mount.ts';
 export {
+  MAX_VISIBLE_ARTIFACT_MARKERS,
+  PHYSICAL_ARTIFACTS_ACTION_EVENT,
+  PHYSICAL_ARTIFACTS_EVENT,
+  PHYSICAL_ARTIFACTS_READY_EVENT,
+  type PhysicalArtifactsActionDetail,
+  type PhysicalArtifactsArrivalPreview,
+  type PhysicalArtifactsCounts,
+  type PhysicalArtifactsPanelDetail,
+  type PhysicalArtifactsStatus,
+  type UiArtifactItem,
+  type UiArtifactKind,
+  type UiBottleState,
+  type UiChimeMaterial,
+  type UiChimeScale,
+} from './panels/artifacts/types.ts';
+export {
   AUDIO_CAPTIONS_STORAGE_KEY,
   AUDIO_SOUNDSCAPE_CUE_EVENT,
   type AudioCaptionCue,
@@ -32,6 +48,35 @@ export {
   type UiPresenceDistanceFilter,
   type UiPresenceVisibility,
 } from './panels/presence/types.ts';
+export {
+  clampUiMarkingRadiusM,
+  formatUiMarkingSummary,
+  isValidUiMarkingPigmentId,
+  isValidUiMarkingStampId,
+  normalizeUiMarkingRollDeg,
+  UI_MARKING_DEFAULT_RADIUS_M,
+  UI_MARKING_MAX_RADIUS_M,
+  UI_MARKING_MIN_RADIUS_M,
+  UI_MARKING_PIGMENT_IDS,
+  UI_MARKING_PIGMENTS,
+  UI_MARKING_ROLL_PRESETS,
+  UI_MARKING_STAMP_IDS,
+  UI_MARKING_STAMPS,
+  type UiMarkingPigmentId,
+  type UiMarkingPigmentMeta,
+  type UiMarkingRollDeg,
+  type UiMarkingStampGroup,
+  type UiMarkingStampId,
+  type UiMarkingStampMeta,
+  uiMarkingPigmentMeta,
+  uiMarkingStampMeta,
+  WORLD_MARKINGS_ACTION_EVENT,
+  WORLD_MARKINGS_EVENT,
+  type WorldMarkingsActionDetail,
+  type WorldMarkingsCounts,
+  type WorldMarkingsPanelDetail,
+  type WorldMarkingsStatusMessage,
+} from './panels/world-markings/types.ts';
 export {
   formatScrimAlpha,
   parseDatasetLuminance,

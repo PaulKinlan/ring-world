@@ -17,6 +17,12 @@ export function overviewSize(
   spec: RingSpec,
   maxWidth = 16384,
 ): readonly [width: number, height: number] {
+  if (!Number.isFinite(spec.radiusM) || spec.radiusM <= 0) {
+    throw new RangeError(`overviewSize: radiusM (${spec.radiusM}) must be finite and > 0`);
+  }
+  if (!Number.isFinite(spec.widthM) || spec.widthM <= 0) {
+    throw new RangeError(`overviewSize: widthM (${spec.widthM}) must be finite and > 0`);
+  }
   if (!Number.isFinite(maxWidth) || maxWidth < 1) {
     throw new RangeError(`overviewSize: maxWidth (${maxWidth}) must be finite and >= 1`);
   }
@@ -34,6 +40,14 @@ export function overviewTexelCoords(
   width: number,
   height: number,
 ): { sNorm: number; uNorm: number } {
+  if (!Number.isFinite(x) || !Number.isFinite(y)) {
+    throw new RangeError(`overviewTexelCoords: coordinates (${x}, ${y}) must be finite`);
+  }
+  if (!Number.isFinite(width) || width <= 0 || !Number.isFinite(height) || height <= 0) {
+    throw new RangeError(
+      `overviewTexelCoords: dimensions (${width}x${height}) must be finite and > 0`,
+    );
+  }
   return {
     sNorm: (x + 0.5) / width,
     // Row 0 = uNorm -1 (u = -W/2), row height - 1 = uNorm +1 (u = +W/2), matching sky.wgsl.

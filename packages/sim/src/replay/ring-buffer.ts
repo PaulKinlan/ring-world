@@ -101,18 +101,18 @@ function copyWorldToMutableAnchor(
 ): void {
   dst.valid = true;
   dst.spec = spec;
-  dst.ts0 = world.view.pos.ts0;
-  dst.s = world.view.pos.s;
-  dst.u = world.view.pos.u;
-  dst.h = world.view.pos.h;
-  dst.yaw = world.view.yaw;
-  dst.pitch = world.view.pitch;
-  dst.timeS = world.clock.timeS;
-  dst.timeScale = world.clock.scale;
-  dst.mode = world.view.mode;
-  dst.flySpeed = world.fly.speedLog10;
-  dst.tick = logicalTick;
-  dst.worldTick = world.tick;
+  dst.ts0 = Number.isFinite(world.view.pos.ts0) ? world.view.pos.ts0 : 0;
+  dst.s = Number.isFinite(world.view.pos.s) ? world.view.pos.s : 0;
+  dst.u = Number.isFinite(world.view.pos.u) ? world.view.pos.u : 0;
+  dst.h = Number.isFinite(world.view.pos.h) ? world.view.pos.h : 0;
+  dst.yaw = Number.isFinite(world.view.yaw) ? world.view.yaw : 0;
+  dst.pitch = Number.isFinite(world.view.pitch) ? world.view.pitch : 0;
+  dst.timeS = Number.isFinite(world.clock.timeS) ? world.clock.timeS : 0;
+  dst.timeScale = Number.isFinite(world.clock.scale) ? world.clock.scale : 1;
+  dst.mode = world.view.mode === 'fly' ? 'fly' : 'walk';
+  dst.flySpeed = Number.isFinite(world.fly.speedLog10) ? world.fly.speedLog10 : 1;
+  dst.tick = Number.isFinite(logicalTick) ? Math.max(0, Math.trunc(logicalTick)) : 0;
+  dst.worldTick = Number.isFinite(world.tick) ? Math.max(0, Math.trunc(world.tick)) : 0;
   dst.consumedX = Number.isFinite(world.input.cur.lookAccumX) ? world.input.cur.lookAccumX : 0;
   dst.consumedY = Number.isFinite(world.input.cur.lookAccumY) ? world.input.cur.lookAccumY : 0;
   dst.initialButtons = (world.input.cur.buttons >>> 0) & U16_MAX;
@@ -146,7 +146,29 @@ function quantizeMove(v: number): number {
 }
 
 function clampI16(q: number): number {
+  if (!Number.isFinite(q)) return 0;
   return Math.max(I16_MIN, Math.min(I16_MAX, q));
+}
+
+function quantizeDeltaWithResidual(
+  delta: number,
+  residual: number,
+  scale: number,
+): [quantized: number, nextResidual: number] {
+  const total = delta + residual;
+  if (!Number.isFinite(total)) {
+    const q = delta > 0 ? I16_MAX : delta < 0 ? I16_MIN : 0;
+    return [q, 0];
+  }
+  const scaled = total * scale;
+  if (!Number.isFinite(scaled) || scaled >= I16_MAX || scaled <= I16_MIN) {
+    const q = scaled >= I16_MAX ? I16_MAX : scaled <= I16_MIN ? I16_MIN : 0;
+    // Drop overflow debt on saturation so residual only ever carries sub-quantum rounding error.
+    return [q, 0];
+  }
+  const q = clampI16(Math.round(scaled));
+  const rem = total - q / scale;
+  return [q, Number.isFinite(rem) ? rem : 0];
 }
 
 function clampU8(n: number): number {
@@ -173,20 +195,23 @@ export function captureCrashReplayAnchor(
     v: CRASH_REPLAY_FORMAT_VERSION,
     spec: world.ring,
     spawn: {
-      ts0: world.view.pos.ts0,
-      s: world.view.pos.s,
-      u: world.view.pos.u,
-      h: world.view.pos.h,
+      ts0: Number.isFinite(world.view.pos.ts0) ? world.view.pos.ts0 : 0,
+      s: Number.isFinite(world.view.pos.s) ? world.view.pos.s : 0,
+      u: Number.isFinite(world.view.pos.u) ? world.view.pos.u : 0,
+      h: Number.isFinite(world.view.pos.h) ? world.view.pos.h : 0,
     },
-    look: [world.view.yaw, world.view.pitch],
-    timeS: world.clock.timeS,
-    mode: world.view.mode,
-    flySpeed: world.fly.speedLog10,
+    look: [
+      Number.isFinite(world.view.yaw) ? world.view.yaw : 0,
+      Number.isFinite(world.view.pitch) ? world.view.pitch : 0,
+    ],
+    timeS: Number.isFinite(world.clock.timeS) ? world.clock.timeS : 0,
+    mode: world.view.mode === 'fly' ? 'fly' : 'walk',
+    flySpeed: Number.isFinite(world.fly.speedLog10) ? world.fly.speedLog10 : 1,
     tick: Number.isFinite(logicalTick) ? Math.max(0, Math.trunc(logicalTick)) : 0,
-    worldTick: world.tick,
+    worldTick: Number.isFinite(world.tick) ? Math.max(0, Math.trunc(world.tick)) : 0,
     consumedX: cx,
     consumedY: cy,
-    timeScale: world.clock.scale,
+    timeScale: Number.isFinite(world.clock.scale) ? world.clock.scale : 1,
     initialButtons: (world.input.cur.buttons >>> 0) & U16_MAX,
   };
 }
@@ -331,17 +356,14 @@ export class InputRingBuffer {
     const cleanDy = Number.isFinite(lookDy) ? lookDy : 0;
     const cleanDw = Number.isFinite(dWheel) ? dWheel : 0;
 
-    const scaledX = (cleanDx + this.#resLookX) * REPLAY_LOOK_QUANT;
-    const qx = clampI16(Math.round(scaledX));
-    this.#resLookX = cleanDx + this.#resLookX - qx / REPLAY_LOOK_QUANT;
+    const [qx, nextResX] = quantizeDeltaWithResidual(cleanDx, this.#resLookX, REPLAY_LOOK_QUANT);
+    this.#resLookX = nextResX;
 
-    const scaledY = (cleanDy + this.#resLookY) * REPLAY_LOOK_QUANT;
-    const qy = clampI16(Math.round(scaledY));
-    this.#resLookY = cleanDy + this.#resLookY - qy / REPLAY_LOOK_QUANT;
+    const [qy, nextResY] = quantizeDeltaWithResidual(cleanDy, this.#resLookY, REPLAY_LOOK_QUANT);
+    this.#resLookY = nextResY;
 
-    const scaledW = (cleanDw + this.#resWheel) * REPLAY_WHEEL_QUANT;
-    const qw = clampI16(Math.round(scaledW));
-    this.#resWheel = cleanDw + this.#resWheel - qw / REPLAY_WHEEL_QUANT;
+    const [qw, nextResW] = quantizeDeltaWithResidual(cleanDw, this.#resWheel, REPLAY_WHEEL_QUANT);
+    this.#resWheel = nextResW;
 
     this.#buttons[idx] = (input.buttons >>> 0) & U16_MAX;
     this.#moveX[idx] = quantizeMove(input.moveX);
@@ -357,30 +379,28 @@ export class InputRingBuffer {
     let mFlags = 0;
     let mFlySpeed = 0;
     if (typeof dtOrMarkers === 'number') {
-      if (
-        Number.isFinite(dtOrMarkers) &&
-        dtOrMarkers > 0 &&
-        Math.abs(dtOrMarkers - TICK_S) > DT_DEFAULT_EPS
-      ) {
-        dtVal = dtOrMarkers;
+      const f32Dt = Math.fround(dtOrMarkers);
+      if (Number.isFinite(f32Dt) && f32Dt > 0 && Math.abs(dtOrMarkers - TICK_S) > DT_DEFAULT_EPS) {
+        dtVal = f32Dt;
       }
     } else if (dtOrMarkers !== undefined) {
       const dt = dtOrMarkers.dtS;
-      if (
-        dt !== undefined &&
-        Number.isFinite(dt) &&
-        dt > 0 &&
-        Math.abs(dt - TICK_S) > DT_DEFAULT_EPS
-      ) {
-        dtVal = dt;
+      if (dt !== undefined) {
+        const f32Dt = Math.fround(dt);
+        if (Number.isFinite(f32Dt) && f32Dt > 0 && Math.abs(dt - TICK_S) > DT_DEFAULT_EPS) {
+          dtVal = f32Dt;
+        }
       }
       if (dtOrMarkers.mode !== undefined) {
         mFlags |= MARKER_HAS_MODE;
         if (dtOrMarkers.mode === 'fly') mFlags |= MARKER_MODE_FLY;
       }
-      if (dtOrMarkers.flySpeed !== undefined && Number.isFinite(dtOrMarkers.flySpeed)) {
+      if (
+        dtOrMarkers.flySpeed !== undefined &&
+        Number.isFinite(Math.fround(dtOrMarkers.flySpeed))
+      ) {
         mFlags |= MARKER_HAS_FLY_SPEED;
-        mFlySpeed = dtOrMarkers.flySpeed;
+        mFlySpeed = Math.fround(dtOrMarkers.flySpeed);
       }
     }
     this.#dtS[idx] = dtVal;
@@ -459,12 +479,13 @@ export class InputRingBuffer {
         dFlyTogglePresses: this.#dFly[slot] ?? 0,
         dSurveyPresses: this.#dSurvey[slot] ?? 0,
       };
-      if (dt > 0) entry.dtS = dt;
+      if (Number.isFinite(dt) && dt > 0) entry.dtS = dt;
       if ((mf & MARKER_HAS_MODE) !== 0) {
         entry.mode = (mf & MARKER_MODE_FLY) !== 0 ? 'fly' : 'walk';
       }
       if ((mf & MARKER_HAS_FLY_SPEED) !== 0) {
-        entry.flySpeed = this.#markerFlySpeed[slot] ?? 1;
+        const fs = this.#markerFlySpeed[slot] ?? 1;
+        if (Number.isFinite(fs)) entry.flySpeed = fs;
       }
       ticks[i] = entry;
     }
