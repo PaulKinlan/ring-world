@@ -1,8 +1,11 @@
+import { emptyViewState, type FrameContext } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { TerrainPass } from './pass.ts';
 
-function makeMockDevice(opts: { deferPipelines?: boolean } = {}) {
+function makeMockDevice(
+  opts: { deferPipelines?: boolean; failBufferOnCall?: number; rejectPipeline?: boolean } = {},
+) {
   const g = globalThis as Record<string, unknown>;
   g.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
   g.GPUBufferUsage ??= {
@@ -39,6 +42,9 @@ function makeMockDevice(opts: { deferPipelines?: boolean } = {}) {
       writeTexture() {},
     },
     createBuffer() {
+      if (opts.failBufferOnCall === buffersCreated + 1) {
+        throw new Error(`OOM on terrain buffer #${buffersCreated + 1}`);
+      }
       buffersCreated++;
       let destroyed = false;
       return {
@@ -81,6 +87,9 @@ function makeMockDevice(opts: { deferPipelines?: boolean } = {}) {
       return {};
     },
     createRenderPipelineAsync() {
+      if (opts.rejectPipeline) {
+        return Promise.reject(new Error('OOM on terrain pipeline'));
+      }
       if (!opts.deferPipelines) {
         return Promise.resolve({} as GPURenderPipeline);
       }
@@ -141,5 +150,69 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
     expect(pass.terrainTileSource).toBeNull();
     expect(s.buffersDestroyed).toBe(s.buffersCreated);
     expect(s.texturesDestroyed).toBe(s.texturesCreated);
+  });
+
+  it('destroys partial GPU resources on init() OOM (sync buffer throw and async pipeline rejection) and guards non-finite inputs (#977)', async () => {
+    const ring = debugRing();
+
+    // 1. Sync OOM on 4th buffer destroys GpuTileCache textures and earlier buffers.
+    const oomBufMock = makeMockDevice({ failBufferOnCall: 4 });
+    const pass1 = new TerrainPass();
+    await expect(pass1.init(oomBufMock.device, ring)).rejects.toThrow('OOM on terrain buffer #4');
+    const s1 = oomBufMock.stats();
+    expect(s1.buffersCreated).toBe(3);
+    expect(s1.buffersDestroyed).toBe(s1.buffersCreated);
+    expect(s1.texturesCreated).toBeGreaterThan(0);
+    expect(s1.texturesDestroyed).toBe(s1.texturesCreated);
+    expect(pass1.terrainTileSource).toBeNull();
+
+    // 2. Async pipeline rejection destroys every buffer and texture created prior to await.
+    const oomPipeMock = makeMockDevice({ rejectPipeline: true });
+    const pass2 = new TerrainPass();
+    await expect(pass2.init(oomPipeMock.device, ring)).rejects.toThrow('OOM on terrain pipeline');
+    const s2 = oomPipeMock.stats();
+    expect(s2.buffersCreated).toBeGreaterThan(0);
+    expect(s2.buffersDestroyed).toBe(s2.buffersCreated);
+    expect(s2.texturesCreated).toBeGreaterThan(0);
+    expect(s2.texturesDestroyed).toBe(s2.texturesCreated);
+    expect(pass2.terrainTileSource).toBeNull();
+
+    // 3. Non-finite ring/origin/view inputs skip cleanly without opening a render pass.
+    const okMock = makeMockDevice();
+    const pass3 = new TerrainPass();
+    await pass3.init(okMock.device, ring);
+    let renderPasses = 0;
+    const baseCtx = {
+      device: okMock.device,
+      encoder: {
+        beginRenderPass() {
+          renderPasses++;
+          return {
+            setPipeline() {},
+            setBindGroup() {},
+            setVertexBuffer() {},
+            setIndexBuffer() {},
+            drawIndexed() {},
+            end() {},
+          };
+        },
+      },
+      colorView: {},
+      depthView: {},
+      frameUniforms: {},
+      view: emptyViewState(),
+      origin: { absS: 0, u: 0, h: 0 },
+      ring,
+      timeS: 0,
+      quality: 'low',
+      width: 640,
+      height: 360,
+    } as unknown as FrameContext;
+
+    pass3.encode({ ...baseCtx, origin: { absS: Number.NaN, u: 0, h: 0 } });
+    pass3.encode({ ...baseCtx, view: { ...emptyViewState(), h: Number.POSITIVE_INFINITY } });
+    pass3.encode({ ...baseCtx, ring: { ...ring, circumferenceM: 0 } });
+    expect(renderPasses).toBe(0);
+    pass3.destroy();
   });
 });
