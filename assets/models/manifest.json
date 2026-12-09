@@ -137,6 +137,52 @@
       ]
     },
     {
+      "id": "craft/orbital-shuttle",
+      "kind": "craft",
+      "file": "craft/orbital-shuttle/orbital-shuttle.2eb32886.glb",
+      "bytes": 145584,
+      "vertexCount": 3666,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 13704,
+          "maxDistanceM": 60
+        },
+        {
+          "firstIndex": 13704,
+          "indexCount": 12000,
+          "maxDistanceM": 220
+        },
+        {
+          "firstIndex": 25704,
+          "indexCount": 2400,
+          "maxDistanceM": 700
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -3.200000047683716,
+          0,
+          -4.800000190734863
+        ],
+        "max": [
+          3.200000047683716,
+          2.799999952316284,
+          4.800000190734863
+        ],
+        "radius": 5.569022178649902
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
       "id": "craft/personal-ship",
       "kind": "craft",
       "file": "craft/personal-ship/personal-ship.2e637171.glb",
@@ -354,6 +400,98 @@
           4.449999809265137
         ],
         "radius": 12.155440330505371
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "ruin/cable-aqueduct",
+      "kind": "ruin",
+      "file": "ruin/cable-aqueduct/cable-aqueduct.5fb017cb.glb",
+      "bytes": 155804,
+      "vertexCount": 4610,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 11100,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 11100,
+          "indexCount": 9000,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 20100,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -2.4000000953674316,
+          0,
+          -8
+        ],
+        "max": [
+          2.4000000953674316,
+          9.600000381469727,
+          8
+        ],
+        "radius": 10.537941932678223
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "ruin/geothermal-bathhouse",
+      "kind": "ruin",
+      "file": "ruin/geothermal-bathhouse/geothermal-bathhouse.b03326f1.glb",
+      "bytes": 145540,
+      "vertexCount": 4166,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 11280,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 11280,
+          "indexCount": 9000,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 20280,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -3.7080037593841553,
+          0,
+          -3.7080037593841553
+        ],
+        "max": [
+          3.7080037593841553,
+          5.800000190734863,
+          4.519999980926514
+        ],
+        "radius": 5.8002214431762695
       },
       "materials": [
         "primary",
@@ -957,6 +1095,52 @@
           3.140000104904175
         ],
         "radius": 15.000056266784668
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "station/mirror-relay",
+      "kind": "station",
+      "file": "station/mirror-relay/mirror-relay.273bea79.glb",
+      "bytes": 192992,
+      "vertexCount": 5197,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 15432,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 15432,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 30432,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -2.6570723056793213,
+          0,
+          -2.6570723056793213
+        ],
+        "max": [
+          2.6570723056793213,
+          12.826519966125488,
+          2.680000066757202
+        ],
+        "radius": 12.826578140258789
       },
       "materials": [
         "primary",
