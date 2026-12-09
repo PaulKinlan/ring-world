@@ -46,11 +46,16 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
+function finiteNonNeg(v: number, fallback: number): number {
+  return Number.isFinite(v) ? Math.max(0, v) : fallback;
+}
+
 /**
  * Pure C1-continuous periodic wave in `[-1, 1]` built solely from `+`, `-`, `*` and `floorMod`,
  * guaranteeing bit-exact cross-engine determinism without transcendental calls.
  */
 function smoothWave(cycles: number): number {
+  if (!Number.isFinite(cycles)) return 0;
   const p = floorMod(cycles, 1);
   const t = p < 0.5 ? 2 * p : 2 * (1 - p);
   return 2 * (t * t * (3 - 2 * t)) - 1;
@@ -223,11 +228,21 @@ export function evaluateTerminatorMicroclimateInto(
   }
 
   const scaleH = EARTH_SCALE_HEIGHT_M / Math.max(0.1, safeGravityG(spec));
-  const ceilingM = Math.min(
-    topM,
-    clamp(scaleH * tuning.ceilingScaleH, tuning.minCeilingM, tuning.maxCeilingM),
+  const minCeilingM = finiteNonNeg(
+    tuning.minCeilingM,
+    DEFAULT_TERMINATOR_WEATHER_TUNING.minCeilingM,
   );
-  if (heightM >= ceilingM) return out;
+  const rawMaxCeilingM = finiteNonNeg(
+    tuning.maxCeilingM,
+    DEFAULT_TERMINATOR_WEATHER_TUNING.maxCeilingM,
+  );
+  const maxCeilingM = Math.max(minCeilingM, rawMaxCeilingM);
+  const ceilingScaleH = finiteNonNeg(
+    tuning.ceilingScaleH,
+    DEFAULT_TERMINATOR_WEATHER_TUNING.ceilingScaleH,
+  );
+  const ceilingM = Math.min(topM, clamp(scaleH * ceilingScaleH, minCeilingM, maxCeilingM));
+  if (!(ceilingM > 0) || heightM >= ceilingM) return out;
 
   const topTaper = 1 - smoothstep(ceilingM * 0.7, ceilingM, heightM);
   if (!(topTaper > 0)) return out;
@@ -255,24 +270,41 @@ export function evaluateTerminatorMicroclimateInto(
   out.moisture = moisture;
 
   // Ground-hugging mist blanket and specular dew glint (strong on warming dawn edge, muted on dusk edge).
-  const mistPhaseWeight = isDawn ? 1.0 : tuning.duskMistRatio;
-  const dewPhaseWeight = isDawn ? 1.0 : tuning.duskDewRatio;
-  const mistHeightM =
-    (tuning.baseMistHeightM + tuning.moistureMistHeightM * moisture) *
-    (0.35 + 0.65 * penumbra) *
-    schemeScale;
+  const mistPhaseWeight = isDawn
+    ? 1.0
+    : finiteNonNeg(tuning.duskMistRatio, DEFAULT_TERMINATOR_WEATHER_TUNING.duskMistRatio);
+  const dewPhaseWeight = isDawn
+    ? 1.0
+    : finiteNonNeg(tuning.duskDewRatio, DEFAULT_TERMINATOR_WEATHER_TUNING.duskDewRatio);
+  const baseMistHeightM = finiteNonNeg(
+    tuning.baseMistHeightM,
+    DEFAULT_TERMINATOR_WEATHER_TUNING.baseMistHeightM,
+  );
+  const moistureMistHeightM = finiteNonNeg(
+    tuning.moistureMistHeightM,
+    DEFAULT_TERMINATOR_WEATHER_TUNING.moistureMistHeightM,
+  );
+  const rawMistHeightM =
+    (baseMistHeightM + moistureMistHeightM * moisture) * (0.35 + 0.65 * penumbra) * schemeScale;
+  const mistHeightM = Number.isFinite(rawMistHeightM) ? Math.max(0, rawMistHeightM) : 0;
+  const dewMaxAglM = finiteNonNeg(tuning.dewMaxAglM, DEFAULT_TERMINATOR_WEATHER_TUNING.dewMaxAglM);
   const mistAltFactor =
     mistHeightM > 0 ? 1 - smoothstep(mistHeightM * 0.5, mistHeightM * 1.8, safeAgl) : 0;
-  const dewAltFactor =
-    tuning.dewMaxAglM > 0 ? 1 - smoothstep(tuning.dewMaxAglM * 0.2, tuning.dewMaxAglM, safeAgl) : 0;
+  const dewAltFactor = dewMaxAglM > 0 ? 1 - smoothstep(dewMaxAglM * 0.2, dewMaxAglM, safeAgl) : 0;
 
+  const maxDawnMistDensity = finiteNonNeg(
+    tuning.maxDawnMistDensity,
+    DEFAULT_TERMINATOR_WEATHER_TUNING.maxDawnMistDensity,
+  );
+  const maxDawnDewGlint = finiteNonNeg(
+    tuning.maxDawnDewGlint,
+    DEFAULT_TERMINATOR_WEATHER_TUNING.maxDawnDewGlint,
+  );
   out.mistHeightM = mistHeightM;
   out.mistDensity = clamp01(
-    tuning.maxDawnMistDensity * mistPhaseWeight * baseStrength * mistAltFactor * moisture,
+    maxDawnMistDensity * mistPhaseWeight * baseStrength * mistAltFactor * moisture,
   );
-  out.dewGlint = clamp01(
-    tuning.maxDawnDewGlint * dewPhaseWeight * baseStrength * dewAltFactor * moisture,
-  );
+  out.dewGlint = clamp01(maxDawnDewGlint * dewPhaseWeight * baseStrength * dewAltFactor * moisture);
 
   // Deterministic spatio-temporal gust wave (in [0.85, 1.15]) ensuring dusk gusts strictly exceed dawn gusts.
   const seedPhase = (seedToU32(spec.seed) >>> 8) / 16_777_216;
@@ -280,20 +312,38 @@ export function evaluateTerminatorMicroclimateInto(
   const waveB = smoothWave(seedPhase * 1.61803398875 + u / 1_400 - tWrapped / 29);
   const gustPulse = 1.0 + 0.1 * waveA + 0.05 * waveB;
 
-  const alongMag =
-    (isDawn ? tuning.dawnMaxGustMps : tuning.duskMaxGustMps) * baseStrength * gustPulse;
+  const alongMax = isDawn
+    ? finiteNonNeg(tuning.dawnMaxGustMps, DEFAULT_TERMINATOR_WEATHER_TUNING.dawnMaxGustMps)
+    : finiteNonNeg(tuning.duskMaxGustMps, DEFAULT_TERMINATOR_WEATHER_TUNING.duskMaxGustMps);
+  const rawAlongMag = alongMax * baseStrength * gustPulse;
+  const alongMag = Number.isFinite(rawAlongMag) ? Math.max(0, rawAlongMag) : 0;
   out.gustS = isDawn ? alongMag : -alongMag;
 
   // Rim-wall katabatic drainage flows inward toward the ring centreline (`u = 0`).
   const halfW = spec.widthM * 0.5;
   const uNorm = clamp(u / halfW, -1, 1);
-  const rimWeight = smoothstep(tuning.rimSlopeStartNorm, 1.0, Math.abs(uNorm));
-  const rimMag =
-    tuning.rimDownslopeMaxMps * rimWeight * baseStrength * (isDawn ? 0.45 : 1.0) * gustPulse;
+  const rimStart = clamp01(
+    Number.isFinite(tuning.rimSlopeStartNorm)
+      ? tuning.rimSlopeStartNorm
+      : DEFAULT_TERMINATOR_WEATHER_TUNING.rimSlopeStartNorm,
+  );
+  const rimWeight = smoothstep(rimStart, 1.0, Math.abs(uNorm));
+  const rimDownslopeMaxMps = finiteNonNeg(
+    tuning.rimDownslopeMaxMps,
+    DEFAULT_TERMINATOR_WEATHER_TUNING.rimDownslopeMaxMps,
+  );
+  const rawRimMag =
+    rimDownslopeMaxMps * rimWeight * baseStrength * (isDawn ? 0.45 : 1.0) * gustPulse;
+  const rimMag = Number.isFinite(rawRimMag) ? Math.max(0, rawRimMag) : 0;
   out.gustU = u > 0 ? -rimMag : u < 0 ? rimMag : 0;
 
-  out.gustMps = Math.sqrt(out.gustS * out.gustS + out.gustU * out.gustU);
-  out.audioGustLevel = clamp01(out.gustMps / Math.max(1e-3, tuning.audioGustReferenceMps));
+  const rawGustMps = Math.hypot(out.gustS, out.gustU);
+  out.gustMps = Number.isFinite(rawGustMps) ? rawGustMps : 0;
+  const refGustMps = finiteNonNeg(
+    tuning.audioGustReferenceMps,
+    DEFAULT_TERMINATOR_WEATHER_TUNING.audioGustReferenceMps,
+  );
+  out.audioGustLevel = clamp01(out.gustMps / Math.max(1e-3, refGustMps));
 
   return out;
 }
