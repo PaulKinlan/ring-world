@@ -110,11 +110,25 @@ export function localToRingPos(
   circumferenceM: number,
   out: RingPos = { ts0: 0, s: 0, u: 0, h: 0 },
 ): RingPos {
-  out.ts0 = safeFinite(origin.ts0);
-  out.s = safeFinite(origin.s) + safeFinite(localS);
-  out.u = safeFinite(origin.u) + safeFinite(localU);
-  out.h = safeFinite(origin.h) + safeFinite(localH);
-  return wrapPos(out, circumferenceM);
+  const oTs0 = safeFinite(origin.ts0);
+  const oS = safeFinite(origin.s);
+  const oU = safeFinite(origin.u);
+  const oH = safeFinite(origin.h);
+  const sumS = oS + safeFinite(localS);
+  const sumU = oU + safeFinite(localU);
+  const sumH = oH + safeFinite(localH);
+  out.ts0 = oTs0;
+  out.s = Number.isFinite(sumS) ? sumS : oS;
+  out.u = Number.isFinite(sumU) ? sumU : oU;
+  out.h = Number.isFinite(sumH) ? sumH : oH;
+  wrapPos(out, circumferenceM);
+  if (!isFiniteRingPos(out)) {
+    out.ts0 = 0;
+    out.s = 0;
+    out.u = Number.isFinite(out.u) ? out.u : 0;
+    out.h = Number.isFinite(out.h) ? out.h : 0;
+  }
+  return out;
 }
 
 /** Converts a RingPos into a local offset relative to `origin`, using deltaPosS (21 rule 3). */
@@ -130,11 +144,14 @@ export function ringPosToLocal(
     out[2] = 0;
     return out;
   }
-  out[0] = isValidCircumference(circumferenceM)
+  const ds = isValidCircumference(circumferenceM)
     ? deltaPosS(origin, pos, circumferenceM)
     : (pos.ts0 - origin.ts0) * TILE_BASE_M + (pos.s - origin.s);
-  out[1] = pos.u - origin.u;
-  out[2] = pos.h - origin.h;
+  const du = pos.u - origin.u;
+  const dh = pos.h - origin.h;
+  out[0] = Number.isFinite(ds) ? ds : 0;
+  out[1] = Number.isFinite(du) ? du : 0;
+  out[2] = Number.isFinite(dh) ? dh : 0;
   return out;
 }
 

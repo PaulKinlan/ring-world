@@ -22,12 +22,15 @@ import {
   createFlatGround,
   createHeightFieldGround,
   EYE_HEIGHT_M,
+  localToRingPos,
   RUN_SPEED_MPS,
+  ringPosToLocal,
   WALK_SPEED_MPS,
 } from './capsule.ts';
 import {
   defaultGroundForRing,
   getPlayerState,
+  isFullRingSpec,
   placePlayer,
   system as playerSystem,
   setPlayerGround,
@@ -465,5 +468,78 @@ describe('player system', () => {
     const snapBefore = { ...w.view.pos };
     playerSystem.tick(w, Number.NaN);
     expect(w.view.pos).toEqual(snapBefore);
+  });
+
+  it('guards degenerate RingSpec, resets runtime on ring-detach, and prevents move/capsule float64 overflow (#1790)', () => {
+    const spec = ringSpecFromName('player-guard-1790', presets.small).spec;
+    const badCirc = { ...spec, circumferenceM: 0 };
+    const badWidth = { ...spec, widthM: 0 };
+
+    // 1. Degenerate full RingSpecs never throw in defaultGroundForRing / isFullRingSpec.
+    expect(isFullRingSpec(badCirc)).toBe(false);
+    expect(isFullRingSpec(badWidth)).toBe(false);
+    expect(() => defaultGroundForRing(badCirc)).not.toThrow();
+    expect(() => defaultGroundForRing(badWidth)).not.toThrow();
+    expect(defaultGroundForRing(badCirc).heightAt(0, 10, 0)).toBe(0);
+
+    // 2. Dormant world stays zero-alloc on null ring; active runtime resets velocity & ring tracking on ring->null->ring.
+    const dormant = createWorld();
+    playerSystem.tick(dormant, 1 / 60);
+    expect(getPlayerState(dormant)).toBeNull();
+
+    const w = createWorld();
+    const ground = createFlatGround(spec.circumferenceM, 0);
+    setRing(w, spec, { ts0: 0, s: 10, u: 0, h: EYE_HEIGHT_M }, [0, 0]);
+    setPlayerGround(w, ground);
+    const consumed = { x: 0, y: 0 };
+    stepWorld(w, [playerSystem], input(), consumed); // settle & prime input edge detection
+    stepWorld(w, [playerSystem], input({ moveY: 1, buttons: INPUT_BUTTONS.jump }), consumed);
+    expect(Math.abs(getPlayerState(w)?.velH ?? 0)).toBeGreaterThan(0);
+
+    w.ring = null;
+    playerSystem.tick(w, 1 / 60);
+    expect(getPlayerState(w)?.velS).toBe(0);
+    expect(getPlayerState(w)?.velU).toBe(0);
+    expect(getPlayerState(w)?.velH).toBe(0);
+    expect(getPlayerState(w)?.grounded).toBe(false);
+
+    // Re-attaching the same ring after null resets smoothly at the new view position.
+    setRing(w, spec, { ts0: 2, s: 15, u: 3, h: EYE_HEIGHT_M }, [0, 0]);
+    stepWorld(w, [playerSystem], input(), consumed);
+    expect(w.view.pos.ts0).toBe(2);
+    expect(w.view.pos.s).toBeCloseTo(15, 4);
+    expect(w.view.pos.u).toBeCloseTo(3, 4);
+
+    // 3. Extreme moveX/moveY (1e308) preserves finite movement direction without Infinity*0 = NaN.
+    const beforeS = w.view.pos.s;
+    stepWorld(w, [playerSystem], input({ moveY: 1e308, moveX: -1e308 }), consumed);
+    expect(Number.isFinite(w.view.pos.s)).toBe(true);
+    expect(Number.isFinite(w.view.pos.u)).toBe(true);
+    expect(Number.isFinite(w.view.pos.h)).toBe(true);
+    expect(w.view.pos.s).toBeGreaterThan(beforeS);
+
+    // 4. localToRingPos & ringPosToLocal remain finite on float64 sum/difference overflow.
+    const outPos = localToRingPos(
+      { ts0: 0, s: 1e308, u: 1e308, h: 1e308 },
+      1e308,
+      1e308,
+      1e308,
+      spec.circumferenceM,
+    );
+    expect(Number.isFinite(outPos.ts0)).toBe(true);
+    expect(Number.isFinite(outPos.s)).toBe(true);
+    expect(Number.isFinite(outPos.u)).toBe(true);
+    expect(Number.isFinite(outPos.h)).toBe(true);
+
+    const outLocal: [number, number, number] = [0, 0, 0];
+    ringPosToLocal(
+      { ts0: -1e308, s: 0, u: -1e308, h: -1e308 },
+      { ts0: 1e308, s: 0, u: 1e308, h: 1e308 },
+      0,
+      outLocal,
+    );
+    expect(Number.isFinite(outLocal[0])).toBe(true);
+    expect(Number.isFinite(outLocal[1])).toBe(true);
+    expect(Number.isFinite(outLocal[2])).toBe(true);
   });
 });
