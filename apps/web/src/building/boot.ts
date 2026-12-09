@@ -5,6 +5,7 @@ import { obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
 import type { App, AppRingUpdate } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
+import { type BuildingAudioCreator, createBuildingAudioBridge } from './audio.ts';
 import { type BuildingStore, createBrowserBuildingStore } from './store.ts';
 import {
   BUILDING_ACTION_EVENT,
@@ -42,6 +43,9 @@ export interface AttachBuildingOptions {
   readonly doc?: Document;
   readonly win?: Window;
   readonly store?: BuildingStore;
+  readonly enableAudio?: boolean;
+  readonly createAudio?: BuildingAudioCreator;
+  readonly storage?: Pick<Storage, 'getItem'> | null;
 }
 
 /** Guards `Shift+B` against unshifted `KeyB` (cairns/share), modifiers, inputs, dialogs, and `.aw-clean`. */
@@ -173,6 +177,13 @@ export function attachBuildingBridge(
   const doc = opts.doc ?? (typeof document !== 'undefined' ? document : undefined);
   const win = opts.win ?? (typeof window !== 'undefined' ? window : undefined);
   const store = opts.store ?? createBrowserBuildingStore();
+  const audioBridge = createBuildingAudioBridge({
+    doc,
+    win,
+    enableAudio: opts.enableAudio,
+    createAudio: opts.createAudio,
+    storage: opts.storage,
+  });
 
   let stopped = false;
   let panelOpen = false;
@@ -253,6 +264,15 @@ export function attachBuildingBridge(
     };
   }
 
+  function readLivePosAndYaw(): { pos: RingPos | undefined; yawRad: number } {
+    const view = app.readCurrentView?.() ?? app.readLiveView?.();
+    const rawYaw = view?.look?.[0];
+    return {
+      pos: view?.pos,
+      yawRad: typeof rawYaw === 'number' && Number.isFinite(rawYaw) ? rawYaw : 0,
+    };
+  }
+
   function recomputeAndPublish(emitRender = true): void {
     const C = currentSpec?.circumferenceM ?? 1;
     shelter = computeEnclosedShelter(parts, C);
@@ -264,6 +284,9 @@ export function attachBuildingBridge(
     }
     wasSheltered = shelter.sheltered;
     packNow();
+
+    const { pos } = readLivePosAndYaw();
+    audioBridge.sync(parts, shelter, currentSpec, pos);
 
     const hud = buildHudDetail();
     lastHud = hud;
@@ -278,6 +301,7 @@ export function attachBuildingBridge(
   function loadForRing(spec: RingSpec | undefined): void {
     currentSpec = spec;
     statusMessage = '';
+    audioBridge.onRingSwap(spec);
     if (!spec) {
       currentKey = '';
       parts = [];
@@ -317,6 +341,8 @@ export function attachBuildingBridge(
     store.save({ version: 1, ringKey: currentKey, parts });
     obs.event('building.part.placed', { kind, count: parts.length });
     recomputeAndPublish(true);
+    const { pos, yawRad } = readLivePosAndYaw();
+    audioBridge.onPlace(kind, snapped, shelter, currentSpec, pos, yawRad);
     return true;
   }
 
@@ -346,6 +372,8 @@ export function attachBuildingBridge(
     store.save({ version: 1, ringKey: currentKey, parts });
     obs.event('building.part.removed', { kind: removed.kind, count: parts.length });
     recomputeAndPublish(true);
+    const { pos, yawRad } = readLivePosAndYaw();
+    audioBridge.onRemove(removed.kind, removed.pos, shelter, currentSpec, pos, yawRad);
     return true;
   }
 
@@ -369,6 +397,7 @@ export function attachBuildingBridge(
       statusMessage = '';
       recomputeAndPublish(false);
     } else if (detail.action === 'place-part') {
+      audioBridge.unlock();
       selectedPart = detail.partKind;
       yawDeg = normalizeBuildingYawDeg(detail.yawDeg);
       snapEnabled = detail.snapEnabled;
@@ -381,6 +410,7 @@ export function attachBuildingBridge(
       snapEnabled = detail.snapEnabled;
       recomputeAndPublish(false);
     } else if (detail.action === 'remove-nearest') {
+      audioBridge.unlock();
       const view = app.readCurrentView?.() ?? app.readLiveView?.();
       if (view) removeNearest(view.pos);
     }
@@ -415,6 +445,7 @@ export function attachBuildingBridge(
       if (stopped) return;
       stopped = true;
       offRing?.();
+      audioBridge.stop();
       doc?.removeEventListener(BUILDING_READY_EVENT, onReady as EventListener);
       doc?.removeEventListener(BUILDING_ACTION_EVENT, onAction as EventListener);
       win?.removeEventListener('keydown', onKeyDown as EventListener);

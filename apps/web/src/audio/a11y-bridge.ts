@@ -1,0 +1,149 @@
+// Zero-dependency runtime bridge synchronizing `@arcward/ui`'s Accessibility & Comfort panel
+// (`?flags=a11y-settings`, `arcward.a11y.v1`) into live M2 Web Audio flags (`audio-soundscape`,
+// `audio-ambience`, `audio-stings`) per `docs/design/25-audio.md` & `docs/design/30-accessibility.md`.
+// Keeps `apps/web/src/flags/audio-*.ts` free of eager `@arcward/ui` bundle overhead.
+
+/** Matches `A11Y_SETTINGS_STORAGE_KEY` in `@arcward/ui`. */
+export const AUDIO_A11Y_STORAGE_KEY = 'arcward.a11y.v1';
+
+/** Matches `A11Y_SETTINGS_EVENT` in `@arcward/ui` (initial/replayed panel hydration). */
+export const AUDIO_A11Y_SETTINGS_EVENT = 'arcward:a11y-settings';
+
+/** Matches `A11Y_SETTINGS_CHANGE_EVENT` in `@arcward/ui` (live user slider/toggle updates). */
+export const AUDIO_A11Y_CHANGE_EVENT = 'arcward:a11y-settings-change';
+
+/** Matches `AUDIO_SOUNDSCAPE_CUE_EVENT` in `@arcward/ui` (WCAG directional captions HUD). */
+export const AUDIO_CAPTIONS_CUE_EVENT = 'arcward:audio-soundscape-cue';
+
+export interface AudioA11yPreferences {
+  readonly monoAudio: boolean;
+  readonly ambienceGain: number;
+  readonly effectsGain: number;
+  readonly uiGain: number;
+}
+
+export const DEFAULT_AUDIO_A11Y_PREFERENCES: AudioA11yPreferences = {
+  monoAudio: false,
+  ambienceGain: 1,
+  effectsGain: 1,
+  uiGain: 1,
+};
+
+function clampGain(value: unknown, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.round(Math.max(0, Math.min(1, value)) * 100) / 100;
+}
+
+/** Normalizes partial or untrusted preference payloads into clamped audio accessibility settings. */
+export function normalizeAudioA11yPreferences(
+  raw: unknown,
+  base: AudioA11yPreferences = DEFAULT_AUDIO_A11Y_PREFERENCES,
+): AudioA11yPreferences {
+  if (!raw || typeof raw !== 'object') return base;
+  const r = raw as Record<string, unknown>;
+  return {
+    monoAudio: typeof r.monoAudio === 'boolean' ? r.monoAudio : base.monoAudio,
+    ambienceGain: clampGain(r.ambienceGain, base.ambienceGain),
+    effectsGain: clampGain(r.effectsGain, base.effectsGain),
+    uiGain: clampGain(r.uiGain, base.uiGain),
+  };
+}
+
+/** Returns true when every audio-relevant preference field is identical. */
+export function audioA11yPrefsEqual(a: AudioA11yPreferences, b: AudioA11yPreferences): boolean {
+  return (
+    a.monoAudio === b.monoAudio &&
+    a.ambienceGain === b.ambienceGain &&
+    a.effectsGain === b.effectsGain &&
+    a.uiGain === b.uiGain
+  );
+}
+
+/** Reads persisted audio accessibility settings safely (never throws in SSR or private browsing). */
+export function readStoredAudioA11yPreferences(
+  storage?: Pick<Storage, 'getItem'> | null,
+): AudioA11yPreferences {
+  let target = storage;
+  if (target === undefined) {
+    try {
+      target = typeof window !== 'undefined' ? window.localStorage : null;
+    } catch {
+      target = null;
+    }
+  }
+  if (!target || typeof target.getItem !== 'function') return DEFAULT_AUDIO_A11Y_PREFERENCES;
+  try {
+    const raw = target.getItem(AUDIO_A11Y_STORAGE_KEY);
+    if (!raw) return DEFAULT_AUDIO_A11Y_PREFERENCES;
+    return normalizeAudioA11yPreferences(JSON.parse(raw));
+  } catch {
+    return DEFAULT_AUDIO_A11Y_PREFERENCES;
+  }
+}
+
+export interface AudioA11yEventTarget {
+  addEventListener?(type: string, listener: (ev: Event) => void): void;
+  removeEventListener?(type: string, listener: (ev: Event) => void): void;
+}
+
+export interface SubscribeAudioA11yOptions {
+  readonly doc?: AudioA11yEventTarget | null;
+  readonly storage?: Pick<Storage, 'getItem'> | null;
+}
+
+export interface AudioA11ySubscription {
+  /** Returns the latest normalized audio accessibility preferences. */
+  get(): AudioA11yPreferences;
+  /** Unsubscribes idempotently from document preference events. */
+  stop(): void;
+}
+
+/**
+ * Hydrates initial `arcward.a11y.v1` audio preferences and listens for live changes from
+ * `?flags=a11y-settings` (`arcward:a11y-settings-change` and hydration `arcward:a11y-settings`).
+ * Only invokes `onChange` when an audio-relevant field (`monoAudio`, `ambienceGain`, `effectsGain`,
+ * `uiGain`) actually changes.
+ */
+export function subscribeAudioA11yPreferences(
+  onChange: (prefs: AudioA11yPreferences) => void,
+  opts: SubscribeAudioA11yOptions = {},
+): AudioA11ySubscription {
+  const doc: AudioA11yEventTarget | null =
+    opts.doc !== undefined ? opts.doc : typeof document !== 'undefined' ? document : null;
+
+  let current = readStoredAudioA11yPreferences(opts.storage);
+  let stopped = false;
+
+  const applyRaw = (raw: unknown) => {
+    if (stopped) return;
+    const next = normalizeAudioA11yPreferences(raw, current);
+    if (audioA11yPrefsEqual(current, next)) return;
+    current = next;
+    onChange(current);
+  };
+
+  const onSettingsChange = (ev: Event) => {
+    const detail = (ev as CustomEvent<unknown> | undefined)?.detail;
+    applyRaw(detail);
+  };
+
+  const onSettingsHydrate = (ev: Event) => {
+    const detail = (ev as CustomEvent<{ active?: boolean; preferences?: unknown }> | undefined)
+      ?.detail;
+    if (!detail || typeof detail !== 'object' || !detail.active || !detail.preferences) return;
+    applyRaw(detail.preferences);
+  };
+
+  doc?.addEventListener?.(AUDIO_A11Y_CHANGE_EVENT, onSettingsChange);
+  doc?.addEventListener?.(AUDIO_A11Y_SETTINGS_EVENT, onSettingsHydrate);
+
+  return {
+    get: () => current,
+    stop() {
+      if (stopped) return;
+      stopped = true;
+      doc?.removeEventListener?.(AUDIO_A11Y_CHANGE_EVENT, onSettingsChange);
+      doc?.removeEventListener?.(AUDIO_A11Y_SETTINGS_EVENT, onSettingsHydrate);
+    },
+  };
+}

@@ -188,10 +188,13 @@ export function dropPackSlot(
   if (!Number.isInteger(slotIndex) || slotIndex < 0 || slotIndex >= pack.slots.length) return null;
   const slot = pack.slots[slotIndex];
   if (!slot) return null;
-  const take =
-    count !== undefined && Number.isFinite(count) && Math.trunc(count) > 0
-      ? Math.min(slot.count, Math.trunc(count))
-      : slot.count;
+  let take: number;
+  if (count === undefined) {
+    take = slot.count;
+  } else {
+    if (!Number.isFinite(count) || Math.trunc(count) <= 0) return null;
+    take = Math.min(slot.count, Math.trunc(count));
+  }
   const itemId = slot.itemId;
   slot.count -= take;
   if (slot.count <= 0) {

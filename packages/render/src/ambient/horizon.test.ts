@@ -1,10 +1,11 @@
 // CPU unit tests for 8-direction terrain horizon occlusion matching demos/proof-of-look MAP_DERIVE.
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   bakeHorizonOcclusionCpu,
   HORIZON_DEFAULT_GAIN,
   HORIZON_DIRECTIONS,
   HORIZON_STEPS,
+  HorizonOcclusionBaker,
   sampleHorizonOcclusionAt,
 } from './horizon.ts';
 
@@ -106,5 +107,44 @@ describe('terrain horizon occlusion (MAP_DERIVE 8-direction march)', () => {
       expect(Number.isFinite(baked[i])).toBe(true);
     }
     expect(baked[c * n + c]).toBe(0);
+  });
+
+  it('closes HorizonOcclusionBaker compute pass via try/finally when dispatchWorkgroups throws (#1525)', async () => {
+    vi.stubGlobal('GPUShaderStage', { COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', { UNIFORM: 64, COPY_DST: 8 });
+    try {
+      const device = {
+        createShaderModule: () => ({}),
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createComputePipelineAsync: () => Promise.resolve({}),
+        createBuffer: () => ({ destroy() {} }),
+        createBindGroup: () => ({}),
+        queue: { writeBuffer() {} },
+      } as unknown as GPUDevice;
+
+      const baker = await HorizonOcclusionBaker.create(device);
+      let ends = 0;
+      const encoder = {
+        beginComputePass: () => ({
+          setPipeline() {},
+          setBindGroup() {},
+          dispatchWorkgroups() {
+            throw new Error('simulated horizon dispatch failure');
+          },
+          end() {
+            ends++;
+          },
+        }),
+      } as unknown as GPUCommandEncoder;
+
+      expect(() =>
+        baker.encode(encoder, {} as GPUTextureView, {} as GPUTextureView, 65, 65, 2),
+      ).toThrow(/simulated horizon dispatch failure/);
+      expect(ends).toBe(1);
+      baker.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

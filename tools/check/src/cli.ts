@@ -2,6 +2,7 @@
 import { resolve } from 'node:path';
 import { checkDecisions } from './decisions.ts';
 import { checkDeterminism } from './determinism.ts';
+import { checkExports } from './exports.ts';
 import { checkImports } from './imports.ts';
 import { checkLayers } from './layers.ts';
 import { checkLockfile } from './lockfile.ts';
@@ -23,6 +24,7 @@ export function runAll(root: string): string[] {
     ...checkDecisions(root),
     ...checkModels(root),
     ...checkTestPerfNow(root),
+    ...checkExports(root),
   ];
 }
 
@@ -35,6 +37,6 @@ if (import.meta.main) {
     process.exit(1);
   }
   console.log(
-    'repo checks passed: layers, imports, determinism, task files, wgsl, lockfile, decisions, models, perf-now',
+    'repo checks passed: layers, imports, determinism, task files, wgsl, lockfile, decisions, models, perf-now, exports',
   );
 }

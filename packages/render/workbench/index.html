@@ -1,0 +1,485 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:," />
+    <title>Arcward · Render Workbenches</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #080c12;
+        --surface: #111824;
+        --surface-hover: #182334;
+        --border: rgb(148 184 224 / 0.18);
+        --border-strong: rgb(148 184 224 / 0.42);
+        --text: #eef3fb;
+        --muted: #98abc4;
+        --accent: #6ec4ff;
+        --badge-bg: rgb(110 196 255 / 0.12);
+        font: 14px/1.45 system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        background:
+          radial-gradient(circle at 18% 0%, rgb(38 78 130 / 0.22), transparent 52%),
+          var(--bg);
+        color: var(--text);
+      }
+      main {
+        max-width: 1180px;
+        margin: 0 auto;
+        padding: 32px 24px 64px;
+      }
+      header {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 16px;
+        justify-content: space-between;
+        align-items: flex-end;
+        padding-bottom: 20px;
+        border-bottom: 1px solid var(--border);
+      }
+      h1 {
+        margin: 0 0 6px;
+        font-size: 24px;
+        letter-spacing: -0.02em;
+      }
+      .subtitle {
+        margin: 0;
+        color: var(--muted);
+        font-size: 13px;
+      }
+      .toolbar {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        align-items: center;
+      }
+      .toolbar input[type='search'] {
+        padding: 7px 11px;
+        border-radius: 7px;
+        border: 1px solid var(--border);
+        background: var(--surface);
+        color: var(--text);
+        font: inherit;
+        min-width: 190px;
+      }
+      .toolbar button,
+      .pill {
+        padding: 6px 11px;
+        border-radius: 7px;
+        border: 1px solid var(--border);
+        background: var(--surface);
+        color: var(--text);
+        font: 12px/1.25 ui-monospace, Menlo, monospace;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .toolbar button[aria-pressed='true'] {
+        background: var(--badge-bg);
+        border-color: var(--accent);
+        color: var(--accent);
+      }
+      .toolbar button:hover,
+      .card:hover {
+        background: var(--surface-hover);
+        border-color: var(--border-strong);
+      }
+      .toolbar button:focus-visible,
+      .toolbar input:focus-visible,
+      .card:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+      }
+      .filters {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin: 18px 0 8px;
+      }
+      section {
+        margin-top: 28px;
+      }
+      section[hidden] {
+        display: none;
+      }
+      .section-head {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        margin-bottom: 12px;
+      }
+      h2 {
+        margin: 0;
+        font-size: 15px;
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+        color: var(--accent);
+      }
+      .count {
+        color: var(--muted);
+        font: 12px/1 ui-monospace, Menlo, monospace;
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+        gap: 12px;
+      }
+      .card {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        padding: 14px 15px;
+        border-radius: 10px;
+        border: 1px solid var(--border);
+        background: var(--surface);
+        color: inherit;
+        text-decoration: none;
+        transition: background 120ms ease, border-color 120ms ease;
+      }
+      .card[hidden] {
+        display: none;
+      }
+      .card-top {
+        display: flex;
+        justify-content: space-between;
+        align-items: baseline;
+        gap: 8px;
+      }
+      .card-title {
+        font-weight: 600;
+        font-size: 15px;
+      }
+      .card-flag {
+        padding: 2px 6px;
+        border-radius: 5px;
+        background: var(--badge-bg);
+        color: var(--accent);
+        font: 11px/1.3 ui-monospace, Menlo, monospace;
+        white-space: nowrap;
+      }
+      .card-desc {
+        margin: 0;
+        color: var(--muted);
+        font-size: 13px;
+      }
+      .card-path {
+        margin-top: auto;
+        color: rgb(152 171 196 / 0.72);
+        font: 11px/1.2 ui-monospace, Menlo, monospace;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .card {
+          transition: none;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <div>
+          <h1>@arcward/render · WebGPU Workbenches</h1>
+          <p class="subtitle">
+            Standalone interactive shader and pass harnesses (<code>pnpm wb render</code>). Launch
+            any pass below with optional <code>?quality=high</code> or <code>?hud=0</code>.
+          </p>
+        </div>
+        <div class="toolbar">
+          <input id="search" type="search" placeholder="Filter passes or flags…" aria-label="Filter workbenches" />
+          <label class="pill">
+            <input id="opt-high" type="checkbox" />
+            <span>?quality=high</span>
+          </label>
+          <label class="pill">
+            <input id="opt-clean" type="checkbox" />
+            <span>?hud=0</span>
+          </label>
+        </div>
+      </header>
+
+      <nav class="filters" aria-label="Milestone filter">
+        <button type="button" data-filter="all" aria-pressed="true">All (22)</button>
+        <button type="button" data-filter="m1" aria-pressed="false">M1 Core (4)</button>
+        <button type="button" data-filter="m15" aria-pressed="false">M1.5 Hi-Fi (12)</button>
+        <button type="button" data-filter="m2" aria-pressed="false">M2 Craft &amp; Models (2)</button>
+        <button type="button" data-filter="m34" aria-pressed="false">M3–M4 Living Ring (4)</button>
+      </nav>
+
+      <section data-group="m1">
+        <div class="section-head">
+          <h2>M1 · Core</h2>
+          <span class="count">4 workbenches</span>
+        </div>
+        <div class="grid">
+          <a class="card" href="./core.html" data-tags="core debug grid worker rebase">
+            <div class="card-top">
+              <span class="card-title">Render Core &amp; Rebase</span>
+              <span class="card-flag">debug-grid</span>
+            </div>
+            <p class="card-desc">WebGPU worker device, floating-origin rebases across the s = 0 seam, and frame histograms.</p>
+            <span class="card-path">workbench/core.html</span>
+          </a>
+          <a class="card" href="./sky.html" data-tags="sky star arch ring shadow plates">
+            <div class="card-top">
+              <span class="card-title">Arch &amp; Star Sky</span>
+              <span class="card-flag">render-sky</span>
+            </div>
+            <p class="card-desc">Day-to-dusk sky, star disc, shadow-square eclipses, and overhead ring arch across all 5 ring classes.</p>
+            <span class="card-path">workbench/sky.html</span>
+          </a>
+          <a class="card" href="./terrain.html" data-tags="terrain cdlod synthetic tile">
+            <div class="card-top">
+              <span class="card-title">CDLOD Terrain</span>
+              <span class="card-flag">render-terrain</span>
+            </div>
+            <p class="card-desc">Curved-cylinder heightfield streaming, CDLOD quadtree selection, and surface material blending.</p>
+            <span class="card-path">workbench/terrain.html</span>
+          </a>
+          <a class="card" href="./atmosphere.html" data-tags="atmosphere haze scatter">
+            <div class="card-top">
+              <span class="card-title">Ring Atmosphere</span>
+              <span class="card-flag">render-atmosphere</span>
+            </div>
+            <p class="card-desc">Baseline atmospheric aerial perspective, horizon glow, and rim-wall distance scattering.</p>
+            <span class="card-path">workbench/atmosphere.html</span>
+          </a>
+        </div>
+      </section>
+
+      <section data-group="m15">
+        <div class="section-head">
+          <h2>M1.5 · Hi-Fi Look</h2>
+          <span class="count">12 workbenches</span>
+        </div>
+        <div class="grid">
+          <a class="card" href="./hifi.html" data-tags="hifi integration full stack prepass">
+            <div class="card-top">
+              <span class="card-title">Hi-Fi Full Integration</span>
+              <span class="card-flag">render-hifi</span>
+            </div>
+            <p class="card-desc">Full M1.5 pass graph with depth/normal prepass, coalesced color pass, and GPU timing breakdown.</p>
+            <span class="card-path">workbench/hifi.html</span>
+          </a>
+          <a class="card" href="./atmosphere-hifi.html" data-tags="atmosphere hifi lut rayleigh mie">
+            <div class="card-top">
+              <span class="card-title">Hi-Fi Atmosphere LUT</span>
+              <span class="card-flag">atmo-hifi</span>
+            </div>
+            <p class="card-desc">Multi-scattering transmittance LUT and curved-ring aerial in-scattering apply pass.</p>
+            <span class="card-path">workbench/atmosphere-hifi.html</span>
+          </a>
+          <a class="card" href="./shadows.html" data-tags="shadows csm cascade sun">
+            <div class="card-top">
+              <span class="card-title">Cascaded Shadows</span>
+              <span class="card-flag">shadows</span>
+            </div>
+            <p class="card-desc">4-cascade directional star shadow maps with receiver bias tuning and dusk grazing angles.</p>
+            <span class="card-path">workbench/shadows.html</span>
+          </a>
+          <a class="card" href="./ambient.html" data-tags="ambient gtao occlusion contact">
+            <div class="card-top">
+              <span class="card-title">GTAO Ambient Occlusion</span>
+              <span class="card-flag">ambient</span>
+            </div>
+            <p class="card-desc">Half-resolution horizon-based ambient occlusion and short-range contact shadow pass.</p>
+            <span class="card-path">workbench/ambient.html</span>
+          </a>
+          <a class="card" href="./groundcover.html" data-tags="groundcover grass flowers pebbles">
+            <div class="card-top">
+              <span class="card-title">Ground Cover Scatter</span>
+              <span class="card-flag">groundcover</span>
+            </div>
+            <p class="card-desc">Compute-scattered instanced grass blades, wildflowers, and stones from 0.2 m to 250 m.</p>
+            <span class="card-path">workbench/groundcover.html</span>
+          </a>
+          <a class="card" href="./trees.html" data-tags="trees forest canopy impostors">
+            <div class="card-top">
+              <span class="card-title">Trees &amp; Forest Canopy</span>
+              <span class="card-flag">render-trees</span>
+            </div>
+            <p class="card-desc">3D branch-and-leaf clusters fading smoothly into normal-mapped canopy impostors across 2 km.</p>
+            <span class="card-path">workbench/trees.html</span>
+          </a>
+          <a class="card" href="./water.html" data-tags="water ocean river waves">
+            <div class="card-top">
+              <span class="card-title">Oceans &amp; Rivers</span>
+              <span class="card-flag">render-water</span>
+            </div>
+            <p class="card-desc">Depth absorption, animated wind waves, shoreline foam, and Fresnel/SSR coupling.</p>
+            <span class="card-path">workbench/water.html</span>
+          </a>
+          <a class="card" href="./waterfalls.html" data-tags="waterfalls cascade cataract rim">
+            <div class="card-top">
+              <span class="card-title">Waterfalls &amp; Rim Cascades</span>
+              <span class="card-flag">render-waterfalls</span>
+            </div>
+            <p class="card-desc">10 m cascades, 300 m canyon cataracts, and 5 km rim-wall falls visible from 200 km away.</p>
+            <span class="card-path">workbench/waterfalls.html</span>
+          </a>
+          <a class="card" href="./clouds.html" data-tags="clouds cumulus shadows weather">
+            <div class="card-top">
+              <span class="card-title">Volumetric Clouds</span>
+              <span class="card-flag">render-clouds</span>
+            </div>
+            <p class="card-desc">Ray-marched cumulus decks with moving weather fronts and terrain cloud shadow projection.</p>
+            <span class="card-path">workbench/clouds.html</span>
+          </a>
+          <a class="card" href="./reflections.html" data-tags="reflections ssr probe wet">
+            <div class="card-top">
+              <span class="card-title">SSR &amp; Sky Probes</span>
+              <span class="card-flag">render-reflections</span>
+            </div>
+            <p class="card-desc">Half-res hi-Z screen-space reflections blended cleanly with analytical ring-sky probe fallback.</p>
+            <span class="card-path">workbench/reflections.html</span>
+          </a>
+          <a class="card" href="./resolve.html" data-tags="taa resolve dynres jitter">
+            <div class="card-top">
+              <span class="card-title">TAA &amp; Dynamic Resolution</span>
+              <span class="card-flag">taa</span>
+            </div>
+            <p class="card-desc">Temporal history accumulation, velocity reprojection, and adaptive internal scale targets.</p>
+            <span class="card-path">workbench/resolve.html</span>
+          </a>
+          <a class="card" href="./post.html" data-tags="post tonemap bloom exposure">
+            <div class="card-top">
+              <span class="card-title">Tonemap, Exposure &amp; Bloom</span>
+              <span class="card-flag">render-post</span>
+            </div>
+            <p class="card-desc">Filmic ACES grade, auto-exposure luminance adaptation, star bloom, and blue-noise dither.</p>
+            <span class="card-path">workbench/post.html</span>
+          </a>
+        </div>
+      </section>
+
+      <section data-group="m2">
+        <div class="section-head">
+          <h2>M2 · Craft &amp; Models</h2>
+          <span class="count">2 workbenches</span>
+        </div>
+        <div class="grid">
+          <a class="card" href="./digging.html" data-tags="digging voxel marching cubes carve">
+            <div class="card-top">
+              <span class="card-title">Smooth Digging Mesh</span>
+              <span class="card-flag">digging</span>
+            </div>
+            <p class="card-desc">Editable terrain-volume SDF carving/filling chunks, LOD seams, and foundation rock.</p>
+            <span class="card-path">workbench/digging.html</span>
+          </a>
+          <a class="card" href="./models.html" data-tags="models gltf instancing artifacts cairns">
+            <div class="card-top">
+              <span class="card-title">Procedural &amp; glTF Models</span>
+              <span class="card-flag">models</span>
+            </div>
+            <p class="card-desc">Instanced props, cairns, and glTF asset streaming across provinces and weather patina.</p>
+            <span class="card-path">workbench/models.html</span>
+          </a>
+        </div>
+      </section>
+
+      <section data-group="m34">
+        <div class="section-head">
+          <h2>M3–M4 · Living Ring &amp; Caves</h2>
+          <span class="count">4 workbenches</span>
+        </div>
+        <div class="grid">
+          <a class="card" href="./fauna.html" data-tags="fauna creatures herd glider shoaler burrower construct">
+            <div class="card-top">
+              <span class="card-title">Procedural Fauna</span>
+              <span class="card-flag">fauna</span>
+            </div>
+            <p class="card-desc">Instanced grazers, soaring gliders, shoalers, burrowers, and constructs across undulating hills.</p>
+            <span class="card-path">workbench/fauna.html</span>
+          </a>
+          <a class="card" href="./weather.html" data-tags="weather terminator dawn dusk mist dew">
+            <div class="card-top">
+              <span class="card-title">Terminator Microclimate</span>
+              <span class="card-flag">terminator-weather</span>
+            </div>
+            <p class="card-desc">Great-ring shadow-square dusk/dawn condensation mist, dew glint, and repaired-light mask.</p>
+            <span class="card-path">workbench/weather.html</span>
+          </a>
+          <a class="card" href="./building.html" data-tags="building modular shelter beacon stone timber">
+            <div class="card-top">
+              <span class="card-title">Modular Building</span>
+              <span class="card-flag">building</span>
+            </div>
+            <p class="card-desc">Instanced timber beams, stone walls, roof slates, struts, and shelter beacons across time of day.</p>
+            <span class="card-path">workbench/building.html</span>
+          </a>
+          <a class="card" href="./caves-lighting.html" data-tags="caves lighting sinkhole starwell torch headlamp">
+            <div class="card-top">
+              <span class="card-title">Caves Lighting &amp; Headlamp</span>
+              <span class="card-flag">caves-lighting</span>
+            </div>
+            <p class="card-desc">Sinkhole skylight shafts, flickering cave torches, bounce, and camera-attached suit headlamp.</p>
+            <span class="card-path">workbench/caves-lighting.html</span>
+          </a>
+        </div>
+      </section>
+    </main>
+
+    <script>
+      const searchEl = document.getElementById('search');
+      const highEl = document.getElementById('opt-high');
+      const cleanEl = document.getElementById('opt-clean');
+      const filterBtns = [...document.querySelectorAll('.filters button[data-filter]')];
+      const sections = [...document.querySelectorAll('section[data-group]')];
+      const cards = [...document.querySelectorAll('a.card')];
+      for (const c of cards) {
+        c.dataset.baseHref = c.getAttribute('href') || '';
+      }
+
+      let activeGroup = 'all';
+
+      function syncLinks() {
+        const extra = [];
+        if (highEl.checked) extra.push('quality=high');
+        if (cleanEl.checked) extra.push('hud=0');
+        const suffix = extra.length > 0 ? `?${extra.join('&')}` : '';
+        for (const c of cards) {
+          c.setAttribute('href', `${c.dataset.baseHref}${suffix}`);
+        }
+      }
+
+      function applyFilter() {
+        const q = searchEl.value.trim().toLowerCase();
+        for (const sec of sections) {
+          const groupMatch = activeGroup === 'all' || sec.dataset.group === activeGroup;
+          let visibleCount = 0;
+          for (const card of sec.querySelectorAll('a.card')) {
+            const hay = `${card.textContent || ''} ${card.dataset.tags || ''}`.toLowerCase();
+            const match = groupMatch && (!q || hay.includes(q));
+            card.hidden = !match;
+            if (match) visibleCount++;
+          }
+          sec.hidden = visibleCount === 0;
+          const countEl = sec.querySelector('.count');
+          if (countEl) {
+            countEl.textContent = `${visibleCount} ${visibleCount === 1 ? 'workbench' : 'workbenches'}`;
+          }
+        }
+      }
+
+      for (const btn of filterBtns) {
+        btn.addEventListener('click', () => {
+          activeGroup = btn.dataset.filter || 'all';
+          for (const b of filterBtns) {
+            b.setAttribute('aria-pressed', String(b === btn));
+          }
+          applyFilter();
+        });
+      }
+      searchEl.addEventListener('input', applyFilter);
+      highEl.addEventListener('change', syncLinks);
+      cleanEl.addEventListener('change', syncLinks);
+    </script>
+  </body>
+</html>

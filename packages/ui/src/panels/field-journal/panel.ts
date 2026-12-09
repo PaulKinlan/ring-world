@@ -389,6 +389,11 @@ export const panel: Panel = {
       if (!dialog || dialog.open) return;
       const ae = doc.activeElement;
       returnFocusEl = ae instanceof HTMLElement ? ae : openBtn;
+      if (ctx.api.exitPointerLock) ctx.api.exitPointerLock();
+      else if (doc.pointerLockElement && typeof doc.exitPointerLock === 'function') {
+        doc.exitPointerLock();
+      }
+      ctx.api.releaseGameInput?.();
       if (typeof dialog.showModal === 'function') {
         dialog.showModal();
       } else {

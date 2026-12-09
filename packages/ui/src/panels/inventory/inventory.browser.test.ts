@@ -216,4 +216,33 @@ describe('ui/panels/inventory Chromium (#1350)', () => {
     expect(dormantPerCallMs).toBeLessThan(0.1);
     expect(activePerCallMs).toBeLessThan(1.5);
   });
+
+  it('releases pointer lock and held input on dialog open and includes forced-colors button rules (#1467)', () => {
+    const uiRoot = document.createElement('div');
+    uiRoot.className = 'aw-ui';
+    const host = document.createElement('section');
+    uiRoot.appendChild(host);
+    document.body.appendChild(uiRoot);
+    let exits = 0;
+    let releases = 0;
+    const handle = mountInventoryPanel(host, {
+      exitPointerLock: () => {
+        exits++;
+      },
+      releaseGameInput: () => {
+        releases++;
+      },
+    });
+    cleanups.push(() => {
+      handle.destroy?.();
+      uiRoot.remove();
+    });
+    handle.applySnapshot(sampleInventory({ openDialog: true }));
+    expect(exits).toBe(1);
+    expect(releases).toBe(1);
+    const styleText = document.getElementById('aw-inventory-style')?.textContent ?? '';
+    expect(styleText).toContain('prefers-reduced-motion: reduce');
+    expect(styleText).toContain('.aw-ui button.aw-inv-overflow');
+    expect(styleText).toContain('background: ButtonFace');
+  });
 });

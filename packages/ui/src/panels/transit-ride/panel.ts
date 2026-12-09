@@ -359,14 +359,30 @@ button.aw-transit-repair:hover:not(:disabled) {
   }
 }
 @media (forced-colors: active) {
-  .aw-ui button.aw-transit-open,
-  .aw-ui button.aw-transit-tab[aria-pressed="true"],
-  .aw-ui button.aw-transit-station-btn[aria-pressed="true"],
-  .aw-ui button.aw-transit-board,
   .aw-transit-ride-card,
   dialog.aw-transit-dialog {
     forced-color-adjust: auto;
+    background: Canvas;
+    color: CanvasText;
     border: 2px solid ButtonText;
+  }
+  .aw-ui button.aw-transit-open,
+  .aw-ui button.aw-transit-abort,
+  .aw-ui button.aw-transit-close,
+  .aw-ui button.aw-transit-tab,
+  .aw-ui button.aw-transit-station-btn,
+  .aw-ui button.aw-transit-board,
+  .aw-ui button.aw-transit-repair {
+    forced-color-adjust: auto;
+    background: ButtonFace;
+    color: ButtonText;
+    border: 2px solid ButtonText;
+  }
+  .aw-ui button.aw-transit-tab[aria-pressed="true"],
+  .aw-ui button.aw-transit-station-btn[aria-pressed="true"] {
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
   }
 }
 `;
@@ -383,11 +399,19 @@ export interface TransitRidePanelHandle extends PanelInstance {
   readonly applySnapshot: (detail: TransitRidePanelDetail) => void;
 }
 
+export interface TransitRideMountOptions {
+  readonly exitPointerLock?: () => void;
+  readonly releaseGameInput?: () => void;
+}
+
 /**
  * Mount the dormant Wave M4-A Transit Network & Compressed Ride panel inside `host`.
  * Starts completely hidden with zero DOM children until activated via `TRANSIT_RIDE_EVENT`.
  */
-export function mountTransitRidePanel(host: HTMLElement): TransitRidePanelHandle {
+export function mountTransitRidePanel(
+  host: HTMLElement,
+  opts?: TransitRideMountOptions,
+): TransitRidePanelHandle {
   const doc = host.ownerDocument;
   host.hidden = true;
   host.replaceChildren();
@@ -442,6 +466,11 @@ export function mountTransitRidePanel(host: HTMLElement): TransitRidePanelHandle
     if (!dialog) return;
     if (!dialog.open) {
       returnFocusEl = (doc.activeElement as HTMLElement | null) ?? openBtn;
+      if (opts?.exitPointerLock) opts.exitPointerLock();
+      else if (doc.pointerLockElement && typeof doc.exitPointerLock === 'function') {
+        doc.exitPointerLock();
+      }
+      opts?.releaseGameInput?.();
       if (dialog.isConnected && typeof dialog.showModal === 'function') {
         try {
           dialog.showModal();
@@ -893,8 +922,8 @@ const panel: Panel = {
   id: 'transit-ride',
   area: 'bottom-left',
   order: 72,
-  mount({ el }) {
-    return mountTransitRidePanel(el);
+  mount({ el, api }) {
+    return mountTransitRidePanel(el, api);
   },
 };
 

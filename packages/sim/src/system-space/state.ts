@@ -105,6 +105,8 @@ export interface SystemSpaceRuntime {
   phaseElapsedS: number;
   phaseDurationS: number;
   activePortId: string | null;
+  hasSavedViewMode: boolean;
+  savedViewMode: 'walk' | 'fly';
   launchStartPos: StarVec3;
   launchStartVel: StarVec3;
   returnStartPos: StarVec3;
@@ -193,6 +195,8 @@ export function getOrCreateSystemSpaceRuntime(world: World): SystemSpaceRuntime 
       phaseElapsedS: 0,
       phaseDurationS: 0,
       activePortId: null,
+      hasSavedViewMode: false,
+      savedViewMode: 'walk',
       launchStartPos: { x: 0, y: 0, z: 0 },
       launchStartVel: { x: 0, y: 0, z: 0 },
       returnStartPos: { x: 0, y: 0, z: 0 },
@@ -219,15 +223,63 @@ export function getOrCreateSystemSpaceRuntime(world: World): SystemSpaceRuntime 
   return rt;
 }
 
-export function syncRingMetadata(rt: SystemSpaceRuntime, ring: RingSpec, clockTimeS: number): void {
+export function clearOrbitalControls(rt: SystemSpaceRuntime): void {
+  const c = rt.orbitalControls;
+  c.forward = 0;
+  c.strafe = 0;
+  c.up = 0;
+  c.boost = false;
+  c.brake = false;
+  c.matchRingSpin = false;
+  rt.controlsDirty = false;
+}
+
+function restoreSavedViewMode(rt: SystemSpaceRuntime, world: World): void {
+  if (rt.hasSavedViewMode) {
+    setMode(world, rt.savedViewMode);
+    rt.hasSavedViewMode = false;
+  }
+}
+
+export function resetSystemSpaceToSurface(
+  rt: SystemSpaceRuntime,
+  world: World | null,
+  clearRingHistory = false,
+): void {
+  if (world) {
+    restoreSavedViewMode(rt, world);
+  } else {
+    rt.hasSavedViewMode = false;
+  }
+  rt.phase = 'on-ring';
+  rt.phaseElapsedS = 0;
+  rt.phaseDurationS = 0;
+  rt.activePortId = null;
+  clearOrbitalControls(rt);
+  rt.snapshot.phase = 'on-ring';
+  rt.snapshot.phaseElapsedS = 0;
+  rt.snapshot.phaseDurationS = 0;
+  rt.snapshot.phaseProgress = 0;
+  rt.snapshot.inOrbitalSpace = false;
+  rt.snapshot.trajectoryCount = 0;
+  if (clearRingHistory) {
+    rt.snapshot.active = false;
+    rt.snapshot.lastJumpTarget = null;
+    rt.snapshot.jumpRequestCount = 0;
+    rt.hasTicked = false;
+  }
+}
+
+export function syncRingMetadata(
+  rt: SystemSpaceRuntime,
+  ring: RingSpec,
+  clockTimeS: number,
+  world: World | null = null,
+): void {
   if (rt.lastRing !== ring) {
+    resetSystemSpaceToSurface(rt, world, true);
     rt.lastRing = ring;
     rt.cachedRingKey = typeof ring.seed === 'bigint' ? ringKey(ring) : `${ring.gen}:${ring.name}`;
-    rt.phase = 'on-ring';
-    rt.phaseElapsedS = 0;
-    rt.phaseDurationS = 0;
-    rt.activePortId = null;
-    rt.hasTicked = false;
   }
 
   updateRingStarFrame(ring, clockTimeS, rt.frame);
@@ -270,7 +322,7 @@ export function systemSpaceEnabled(world: World): boolean {
 export function getSystemSpaceState(world: World): Readonly<SystemSpaceSnapshot> | null {
   if (!world.flags.has(SYSTEM_SPACE_FLAG) || !world.ring) return null;
   const rt = runtimes.get(world);
-  return rt?.hasTicked ? rt.snapshot : null;
+  return rt?.hasTicked && rt.lastRing === world.ring ? rt.snapshot : null;
 }
 
 /** Sets external/UI assisted orbital maneuvering controls (cleared smoothly if zeroed). */
@@ -304,6 +356,7 @@ export function beginRimLaunch(world: World, options: BeginLaunchOptions = {}): 
   if (!ring) return { ok: false, reason: 'no-ring' };
 
   const rt = getOrCreateSystemSpaceRuntime(world);
+  syncRingMetadata(rt, ring, world.clock.timeS, world);
   if (rt.phase !== 'on-ring') return { ok: false, reason: 'already-launched' };
 
   let chosen: RimLaunchPort | null = null;
@@ -324,10 +377,11 @@ export function beginRimLaunch(world: World, options: BeginLaunchOptions = {}): 
     return { ok: false, reason: 'out-of-range', portId: chosen.id };
   }
 
-  syncRingMetadata(rt, ring, world.clock.timeS);
   if (options.fastEngage) {
     teleport(world, chosen.pos, [0, 0.15]);
   }
+  rt.savedViewMode = world.view.mode;
+  rt.hasSavedViewMode = true;
   setMode(world, 'fly');
 
   ringPosToStarPosVelInto(ring, rt.frame, chosen.pos, rt.launchStartPos, rt.launchStartVel);
@@ -364,6 +418,7 @@ export function beginReturnEntry(world: World, portId?: string): ReturnOutcome {
   if (!ring) return { ok: false, reason: 'no-ring' };
 
   const rt = getOrCreateSystemSpaceRuntime(world);
+  syncRingMetadata(rt, ring, world.clock.timeS, world);
   if (rt.phase !== 'orbital' && rt.phase !== 'launching') {
     return { ok: false, reason: 'not-in-space' };
   }
@@ -413,7 +468,7 @@ export function requestInterRingJump(world: World, targetRingName: string): Jump
   }
 
   const rt = getOrCreateSystemSpaceRuntime(world);
-  syncRingMetadata(rt, ring, world.clock.timeS);
+  syncRingMetadata(rt, ring, world.clock.timeS, world);
   nearestRimPortInto(ring, world.view.pos, rt.nearestHit);
   const gatePort =
     (rt.activePortId ? findRimPort(ring, rt.activePortId) : null) ??
@@ -426,8 +481,8 @@ export function requestInterRingJump(world: World, targetRingName: string): Jump
   }
   if (
     rt.phase === 'on-ring' &&
-    rt.nearestHit.port?.id !== gatePort.id &&
-    rt.nearestHit.distM > SYSTEM_SPACE_LAUNCH_ENGAGE_RANGE_M
+    (rt.nearestHit.port?.id !== gatePort.id ||
+      rt.nearestHit.distM > SYSTEM_SPACE_LAUNCH_ENGAGE_RANGE_M)
   ) {
     return { ok: false, reason: 'no-gate-in-range' };
   }
@@ -445,14 +500,5 @@ export function requestInterRingJump(world: World, targetRingName: string): Jump
 export function abortSystemSpaceToSurface(world: World): void {
   const rt = runtimes.get(world);
   if (!rt) return;
-  rt.phase = 'on-ring';
-  rt.phaseElapsedS = 0;
-  rt.phaseDurationS = 0;
-  rt.activePortId = null;
-  rt.snapshot.phase = 'on-ring';
-  rt.snapshot.phaseElapsedS = 0;
-  rt.snapshot.phaseDurationS = 0;
-  rt.snapshot.phaseProgress = 0;
-  rt.snapshot.inOrbitalSpace = false;
-  rt.snapshot.trajectoryCount = 0;
+  resetSystemSpaceToSurface(rt, world, false);
 }

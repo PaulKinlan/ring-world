@@ -185,6 +185,38 @@ export {
   toggleFlagInList,
 } from './panels/flag-hub/types.ts';
 export {
+  type GearPanelHandle,
+  type GearPanelOptions,
+  mountGearPanel,
+} from './panels/gear/panel.ts';
+export {
+  formatGearPillLabel,
+  GEAR_ACTION_EVENT,
+  GEAR_ACTIONS,
+  GEAR_FLAG,
+  GEAR_HUD_EVENT,
+  GEAR_READY_EVENT,
+  type GearAction,
+  type GearActionDetail,
+  type GearBeaconRecord,
+  type GearHudDetail,
+  isLightRelayRepaired,
+  MAX_DEPLOYED_BEACONS,
+  MAX_LIGHT_RELAYS,
+  type NormalizedGearHudDetail,
+  nextUnrepairedRelayIndex,
+  normalizeGearHudDetail,
+  SUIT_GEAR_TIERS,
+  SURVEY_LENS_IDS,
+  type SuitGearTier,
+  type SurveyLensId,
+  UI_GEAR_LENSES,
+  UI_GEAR_SUITS,
+  UI_VISIBLE_LIGHT_RELAYS,
+  type UiGearLensMeta,
+  type UiGearSuitMeta,
+} from './panels/gear/types.ts';
+export {
   type InventoryPanelHandle,
   mountInventoryPanel,
 } from './panels/inventory/panel.ts';

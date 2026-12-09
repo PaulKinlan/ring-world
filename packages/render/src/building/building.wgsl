@@ -70,11 +70,23 @@ fn vsBuilding(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
 
   // Transform non-uniformly scaled normal accurately by inverse transpose scale.
   let invScale = vec3<f32>(1.0) / max(inst.scalePitch.xyz, vec3<f32>(0.05));
-  let nScaled = normalize(in.normRough.xyz * invScale);
+  let rawNorm = in.normRough.xyz * invScale;
+  let rawNormLen2 = dot(rawNorm, rawNorm);
+  let nScaled = select(
+    vec3<f32>(0.0, 0.0, 1.0),
+    rawNorm * inverseSqrt(max(rawNormLen2, 1e-8)),
+    rawNormLen2 > 1e-8,
+  );
   let npX = nScaled.x * cp - nScaled.z * sp;
   let npZ = nScaled.x * sp + nScaled.z * cp;
   let nRot = vec3<f32>(npX * cy - nScaled.y * sy, npX * sy + nScaled.y * cy, npZ);
-  let worldNormal = normalize(cylinderRotateNormal(nRot, worldDs, frame.ring.x));
+  let rotWorldN = cylinderRotateNormal(nRot, worldDs, frame.ring.x);
+  let rotWorldNLen2 = dot(rotWorldN, rotWorldN);
+  let worldNormal = select(
+    vec3<f32>(0.0, 0.0, 1.0),
+    rotWorldN * inverseSqrt(max(rotWorldNLen2, 1e-8)),
+    rotWorldNLen2 > 1e-8,
+  );
 
   let kindId = i32(inst.stateMeta.x + 0.5);
   let isBeaconCore = (kindId == 4) && (in.posAccent.w > 0.90);
@@ -101,19 +113,30 @@ fn fsBuilding(in: VOut) -> @location(0) vec4<f32> {
     discard;
   }
 
-  let N = normalize(in.worldNormal);
+  let nLen2 = dot(in.worldNormal, in.worldNormal);
+  let N = select(
+    vec3<f32>(0.0, 0.0, 1.0),
+    in.worldNormal * inverseSqrt(max(nLen2, 1e-8)),
+    nLen2 > 1e-8,
+  );
   let distSq = dot(in.camRelPos, in.camRelPos);
   let invDist = inverseSqrt(max(distSq, 1e-8));
   let distM = distSq * invDist;
   let V = -in.camRelPos * invDist;
 
-  let L = normalize(frame.sunDir.xyz);
+  let sunLen2 = dot(frame.sunDir.xyz, frame.sunDir.xyz);
+  let L = select(
+    vec3<f32>(0.0, 0.0, 1.0),
+    frame.sunDir.xyz * inverseSqrt(max(sunLen2, 1e-8)),
+    sunLen2 > 1e-8,
+  );
   let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
   let sunCol = frame.sunColor.rgb;
 
   var ao = 1.0;
   if (distM < 260.0) {
-    let invSize = select(frame.viewport.zw, frame.internalSize.zw, frame.internalSize.x > 0.0);
+    let hasInternal = frame.internalSize.x > 0.5 && frame.internalSize.y > 0.5;
+    let invSize = select(frame.viewport.zw, frame.internalSize.zw, hasInternal);
     let screenUv = in.clipPos.xy * invSize;
     ao = ambientAt(screenUv, 1.0, distM);
   }
@@ -138,7 +161,9 @@ fn fsBuilding(in: VOut) -> @location(0) vec4<f32> {
   let hemi = mix(groundBounce, skyCol, upFactor);
 
   // Architectural alloy/slate specular glint (stronger on low-roughness alloy struts/collars).
-  let H = normalize(L + V);
+  let hv = L + V;
+  let hvLen2 = dot(hv, hv);
+  let H = select(N, hv * inverseSqrt(max(hvLen2, 1e-8)), hvLen2 > 1e-8);
   let ndoth = max(dot(N, H), 0.0);
   let specPow = mix(6.0, 48.0, 1.0 - in.matMeta.x);
   let specAmt = pow(ndoth, specPow) * (1.0 - in.matMeta.x) * 0.28 * sunVis * sh;

@@ -431,4 +431,144 @@ describe('DiggingPass lifecycle and option guards', () => {
       (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = prevUsage;
     }
   });
+
+  it('compiles pipelines asynchronously with #initToken before allocating VRAM, handles throws/partial targets, and deduplicates prepass->encode when frameSeq is undefined (#1487)', async () => {
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2 });
+    vi.stubGlobal('GPUBufferUsage', {
+      UNIFORM: 0x40,
+      STORAGE: 0x80,
+      COPY_DST: 0x08,
+      VERTEX: 0x20,
+      INDEX: 0x10,
+    });
+    try {
+      // 1. Mid-init destroy() cancels before allocating DigAtlasPool / palette / instance buffers.
+      const gates: Array<() => void> = [];
+      const buffers1: Array<{ label: string; destroyed: boolean }> = [];
+      const deferredDevice = {
+        createBuffer: vi.fn((desc: { label?: string }) => {
+          const rec = { label: desc.label ?? 'buf', destroyed: false };
+          buffers1.push(rec);
+          return {
+            destroy: vi.fn(() => {
+              rec.destroyed = true;
+            }),
+          };
+        }),
+        createBindGroupLayout: vi.fn(() => ({})),
+        createPipelineLayout: vi.fn(() => ({})),
+        createShaderModule: vi.fn(() => ({})),
+        createRenderPipelineAsync: vi.fn(
+          () =>
+            new Promise<GPURenderPipeline>((resolve) => {
+              gates.push(() => resolve({} as GPURenderPipeline));
+            }),
+        ),
+        queue: { writeBuffer: vi.fn() },
+      } as unknown as GPUDevice;
+
+      const pass1 = new DiggingPass({ maxChunks: 8 });
+      const initP = pass1.init(deferredDevice, debugRing());
+      expect(gates).toHaveLength(5); // all 5 pipelines compiled in parallel
+      expect(buffers1).toHaveLength(0); // 12 MiB atlas pool not allocated yet
+      pass1.destroy();
+      for (const g of gates) g();
+      await initP;
+      expect(buffers1).toHaveLength(0);
+
+      // 2. Partial targets fallback, throw-safe beginRenderPass view clearing, and frameSeq===undefined dedup.
+      const writeBufferSpy = vi.fn();
+      const okDevice = {
+        createBuffer: vi.fn(() => ({ destroy: vi.fn() })),
+        createBindGroupLayout: vi.fn(() => ({})),
+        createPipelineLayout: vi.fn(() => ({})),
+        createShaderModule: vi.fn(() => ({})),
+        createRenderPipelineAsync: vi.fn(async () => ({}) as GPURenderPipeline),
+        createBindGroup: vi.fn(() => ({})),
+        queue: { writeBuffer: writeBufferSpy },
+      } as unknown as GPUDevice;
+
+      const pass2 = new DiggingPass({ maxChunks: 8, maxUploadsPerFrame: 1, uploadSliceMs: 0 });
+      await pass2.init(okDevice, debugRing());
+      pass2.enqueueChunk('c1', { ts0: 0, s: 20, u: 0, h: 0 }, fakeMesh());
+      pass2.enqueueChunk('c2', { ts0: 0, s: 25, u: 0, h: 0 }, fakeMesh());
+
+      const sharedEnc = {
+        setViewport: vi.fn(),
+        setScissorRect: vi.fn(),
+        setPipeline: vi.fn(),
+        setBindGroup: vi.fn(),
+        setVertexBuffer: vi.fn(),
+        setIndexBuffer: vi.fn(),
+        drawIndexed: vi.fn(),
+        end: vi.fn(),
+      };
+      const prepassEnc = {
+        setPipeline: vi.fn(),
+        setBindGroup: vi.fn(),
+        setVertexBuffer: vi.fn(),
+        setIndexBuffer: vi.fn(),
+        drawIndexed: vi.fn(),
+      };
+      let capturedDesc: GPURenderPassDescriptor | undefined;
+      const sameFrameEncoder = {
+        beginRenderPass: vi.fn((desc: GPURenderPassDescriptor) => {
+          capturedDesc = desc;
+          throw new Error('beginRenderPass boom');
+        }),
+      } as unknown as GPUCommandEncoder;
+
+      const frameCtx = {
+        device: okDevice,
+        encoder: sameFrameEncoder,
+        frameUniforms: {} as GPUBuffer,
+        colorView: { label: 'c' } as unknown as GPUTextureView,
+        depthView: { label: 'd' } as unknown as GPUTextureView,
+        width: 1920,
+        height: 1080,
+        quality: 'high',
+        timeS: 0,
+        dtS: 1 / 60,
+        frameIndex: 1,
+        frameSeq: undefined,
+        prepassRan: true,
+        targets: { internalWidth: 0, internalHeight: Number.NaN },
+        sharedColorPass: {
+          encoder: sharedEnc as unknown as GPURenderPassEncoder,
+          hasDepth: true,
+        },
+        origin: { absS: 0, ts0: 0, s: 0, u: 0, h: 0 },
+        view: { ts0: 0, s: 0, u: 8, h: 6, yaw: 0, pitch: 0, fovRad: 1.0, timeS: 0 },
+        ring: debugRing(),
+      } as unknown as HifiFrameContext;
+
+      // prepass() drains maxUploadsPerFrame=1 chunk ('c1'); encode() on the SAME encoder with frameSeq=undefined
+      // must NOT drain a 2nd chunk ('c2') in the same frame, and must fall back from invalid internalWidth=0 to 1920x1080.
+      pass2.prepass(frameCtx, prepassEnc as unknown as GPURenderPassEncoder);
+      expect(pass2.stats.totalUploads).toBe(1);
+      pass2.encode(frameCtx);
+      expect(pass2.stats.totalUploads).toBe(1);
+      expect(sharedEnc.setViewport).toHaveBeenCalledWith(0, 0, 1920, 1080, 0, 1);
+      expect(sharedEnc.setScissorRect).toHaveBeenCalledWith(0, 0, 1920, 1080);
+
+      // Standalone beginRenderPass throw must clear attachment views in finally.
+      expect(() =>
+        pass2.encode({ ...frameCtx, sharedColorPass: undefined } as HifiFrameContext),
+      ).toThrow('beginRenderPass boom');
+      expect(Array.from(capturedDesc?.colorAttachments ?? [])[0]?.view).toBeUndefined();
+      expect(capturedDesc?.depthStencilAttachment?.view).toBeUndefined();
+
+      pass2.destroy();
+
+      // 3. WGSL guards zero-length normalizations and falls back from internalSize to viewport.
+      const wgsl = buildDiggingShaderWgsl();
+      expect(wgsl).toContain('rotNLen2 > 1e-8');
+      expect(wgsl).toContain('baseWorldNLen2 > 1e-8');
+      expect(wgsl).toContain('sunLen2 > 1e-8');
+      expect(wgsl).toContain('pertRawLen2 > 1e-8');
+      expect(wgsl).toContain('frame.internalSize.x > 0.5 && frame.internalSize.y > 0.5');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
