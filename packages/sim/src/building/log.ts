@@ -42,6 +42,16 @@ export function snapBuildingGridPos(
   circumferenceM: number,
   out?: RingPos,
 ): RingPos {
+  if (!isPosFinite(pos)) {
+    if (out) {
+      out.ts0 = 0;
+      out.s = 0;
+      out.u = 0;
+      out.h = 0;
+      return out;
+    }
+    return { ts0: 0, s: 0, u: 0, h: 0 };
+  }
   const safeC = Number.isFinite(circumferenceM) && circumferenceM > 0 ? circumferenceM : 64;
   const norm = normalisePos({ ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h }, safeC);
   let res: RingPos;
@@ -75,7 +85,10 @@ export function snapBuildingGridPos(
 export function createBuildingInstanceBuffer(
   capacity = BUILDING_MAX_PARTS,
 ): BuildingPartInstanceBuffer {
-  const cap = Number.isFinite(capacity) && capacity > 0 ? Math.trunc(capacity) : BUILDING_MAX_PARTS;
+  const cap =
+    Number.isFinite(capacity) && Math.trunc(capacity) >= 1
+      ? Math.trunc(capacity)
+      : BUILDING_MAX_PARTS;
   return {
     capacity: cap,
     count: 0,
@@ -94,17 +107,26 @@ export function createBuildingInstanceBuffer(
   };
 }
 
+function safeHeightAt(ground: Ground, ts0: number, s: number, u: number): number {
+  try {
+    const h = ground.heightAt(ts0, s, u);
+    return Number.isFinite(h) ? h : Number.NaN;
+  } catch {
+    return Number.NaN;
+  }
+}
+
 function approxTerrainSlopeRad(
   ground: Ground,
   pos: Readonly<RingPos>,
   circumferenceM: number,
 ): number {
   const eps = 1.0;
-  const hCenter = ground.heightAt(pos.ts0, pos.s, pos.u);
+  const hCenter = safeHeightAt(ground, pos.ts0, pos.s, pos.u);
   if (!Number.isFinite(hCenter)) return 0;
   const pPlusS = normalisePos({ ts0: pos.ts0, s: pos.s + eps, u: pos.u, h: 0 }, circumferenceM);
-  const hPlusS = ground.heightAt(pPlusS.ts0, pPlusS.s, pPlusS.u);
-  const hPlusU = ground.heightAt(pos.ts0, pos.s, pos.u + eps);
+  const hPlusS = safeHeightAt(ground, pPlusS.ts0, pPlusS.s, pPlusS.u);
+  const hPlusU = safeHeightAt(ground, pos.ts0, pos.s, pos.u + eps);
   const dS = Number.isFinite(hPlusS) ? (hPlusS - hCenter) / eps : 0;
   const dU = Number.isFinite(hPlusU) ? (hPlusU - hCenter) / eps : 0;
   return Math.atan(Math.hypot(dS, dU));
@@ -145,11 +167,21 @@ export function evaluateEnclosedShelterInto(
   buf: BuildingPartInstanceBuffer | null,
   out: BuildingShelterEvaluation,
 ): BuildingShelterEvaluation {
-  const count = parts.length;
+  const safeParts = Array.isArray(parts) ? parts : [];
+  const count = safeParts.length;
   for (let i = 0; i < count; i++) {
-    const p = parts[i];
+    const p = safeParts[i];
     if (p) p.enclosed = false;
     if (buf && i < buf.capacity) buf.enclosed[i] = 0;
+  }
+  if (!out) {
+    return {
+      sheltered: false,
+      shelterCenter: null,
+      radiusM: BUILDING_SHELTER_RADIUS_M,
+      wallCount: 0,
+      roofCount: 0,
+    };
   }
   out.sheltered = false;
   out.shelterCenter = null;
@@ -159,7 +191,6 @@ export function evaluateEnclosedShelterInto(
   if (count === 0 || !Number.isFinite(circumferenceM) || circumferenceM <= 0) return out;
 
   const rMax = BUILDING_SHELTER_RADIUS_M;
-  const rMaxSq = rMax * rMax;
 
   // Evaluate all shelter-beacon anchors first, then roof-slate anchors, so an open beacon
   // elsewhere on the ring never masks a fully enclosed shelter (#1522).
@@ -170,14 +201,14 @@ export function evaluateEnclosedShelterInto(
   for (let pass = 0; pass < 2 && !winningAnchor; pass++) {
     const targetKind = pass === 0 ? 'shelter-beacon' : 'roof-slate';
     for (let a = 0; a < count; a++) {
-      const anchor = parts[a];
+      const anchor = safeParts[a];
       if (!anchor || anchor.kind !== targetKind) continue;
 
       let wallCount = 0;
       let roofCount = 0;
       let quadrantMask = 0;
       for (let i = 0; i < count; i++) {
-        const p = parts[i];
+        const p = safeParts[i];
         if (!p) continue;
         const ds = deltaPosS(anchor.pos, p.pos, circumferenceM);
         const du = p.pos.u - anchor.pos.u;
@@ -186,7 +217,7 @@ export function evaluateEnclosedShelterInto(
           !Number.isFinite(ds) ||
           !Number.isFinite(du) ||
           !Number.isFinite(dh) ||
-          ds * ds + du * du > rMaxSq ||
+          Math.hypot(ds, du) > rMax ||
           Math.abs(dh) > 6.5
         ) {
           continue;
@@ -232,7 +263,7 @@ export function evaluateEnclosedShelterInto(
     h: winningAnchor.pos.h,
   };
   for (let i = 0; i < count; i++) {
-    const p = parts[i];
+    const p = safeParts[i];
     if (!p) continue;
     const ds = deltaPosS(winningAnchor.pos, p.pos, circumferenceM);
     const du = p.pos.u - winningAnchor.pos.u;
@@ -241,7 +272,7 @@ export function evaluateEnclosedShelterInto(
       Number.isFinite(ds) &&
       Number.isFinite(du) &&
       Number.isFinite(dh) &&
-      ds * ds + du * du <= rMaxSq &&
+      Math.hypot(ds, du) <= rMax &&
       Math.abs(dh) <= 6.5;
     p.enclosed = inside;
     if (buf && i < buf.capacity) buf.enclosed[i] = inside ? 1 : 0;
@@ -262,7 +293,7 @@ export class RingBuildingLog {
     ground: Ground | null,
     currentTick: number,
   ): BuildingPlaceOutcome {
-    if (!isValidBuildingPartKind(req.kind)) {
+    if (!req || !isValidBuildingPartKind(req.kind)) {
       return { placed: false, reason: 'invalid-part' };
     }
     if (!isPosFinite(req.pos) || !isPosFinite(playerPos)) {
@@ -270,6 +301,9 @@ export class RingBuildingLog {
     }
     if (this.parts.length >= this.maxParts) {
       return { placed: false, reason: 'capacity-full' };
+    }
+    if (!ring) {
+      return { placed: false, reason: 'out-of-bounds' };
     }
 
     const C = ring.circumferenceM;
@@ -306,7 +340,7 @@ export class RingBuildingLog {
     }
 
     // Structural support & slope validation.
-    const groundH = ground ? ground.heightAt(snapped.ts0, snapped.s, snapped.u) : 0;
+    const groundH = ground ? safeHeightAt(ground, snapped.ts0, snapped.s, snapped.u) : 0;
     const finiteGround = Number.isFinite(groundH) ? groundH : 0;
     const onGround = Math.abs(snapped.h - finiteGround) <= 1.25;
     if (onGround && ground) {
@@ -455,7 +489,7 @@ export class RingBuildingLog {
   }
 
   importSnapshot(raw: unknown, circumferenceM: number): boolean {
-    if (!raw || typeof raw !== 'object') return false;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
     if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return false;
     const snap = raw as Partial<BuildingSnapshot>;
     if (snap.v !== BUILDING_SNAPSHOT_VERSION || !Array.isArray(snap.parts)) return false;

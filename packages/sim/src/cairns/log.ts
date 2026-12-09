@@ -149,6 +149,7 @@ export function computeCairnPatina(
   windowS = CAIRN_WEATHERING_WINDOW_S,
 ): number {
   if (
+    !cairn ||
     !Number.isFinite(simTimeS) ||
     !Number.isFinite(cairn.lastVisitedSimS) ||
     !Number.isFinite(windowS) ||
@@ -182,6 +183,7 @@ export function validateCairnPlacement(
   req: PlaceCairnRequest,
   ctx: CairnValidationContext,
 ): CairnRejectReason | null {
+  if (!log || !req || !ctx?.spec) return 'invalid-pos';
   if (!isValidKind(req.kind)) return 'invalid-kind';
   if (!isValidCairnPhrase(req.phrase)) return 'invalid-phrase';
   if (!isFinitePos(req.pos) || !isFinitePos(ctx.playerPos)) return 'invalid-pos';
@@ -203,7 +205,12 @@ export function validateCairnPlacement(
   if (!req.ignoreCooldown) {
     const lastTick = req.kind === 'beacon' ? ctx.lastBeaconTick : ctx.lastTrailTick;
     const cooldown = cairnCooldownTicksForKind(req.kind);
-    if (!Number.isFinite(ctx.tick) || ctx.tick - lastTick < cooldown) return 'cooldown';
+    if (
+      !Number.isFinite(ctx.tick) ||
+      (Number.isFinite(lastTick) && ctx.tick >= lastTick && ctx.tick - lastTick < cooldown)
+    ) {
+      return 'cooldown';
+    }
   }
 
   if (log.countByKind(req.kind) >= cairnCapacityForKind(req.kind)) {
@@ -211,7 +218,12 @@ export function validateCairnPlacement(
   }
 
   if (ctx.water) {
-    const sample = ctx.water.waterAt(normPos.ts0, normPos.s, normPos.u);
+    let sample: ReturnType<Water['waterAt']> | undefined;
+    try {
+      sample = ctx.water.waterAt(normPos.ts0, normPos.s, normPos.u);
+    } catch {
+      sample = undefined;
+    }
     if (
       sample &&
       isSurfaceWater(sample.kind) &&
@@ -221,23 +233,28 @@ export function validateCairnPlacement(
     }
   }
 
-  const protectedSq = PROTECTED_ZONE_RADIUS_M * PROTECTED_ZONE_RADIUS_M;
   if (ctx.spawnAnchor && isFinitePos(ctx.spawnAnchor)) {
     const sDs = deltaPosS(ctx.spawnAnchor, normPos, C);
     const sDu = normPos.u - ctx.spawnAnchor.u;
-    if (sDs * sDs + sDu * sDu < protectedSq) {
+    if (Math.hypot(sDs, sDu) < PROTECTED_ZONE_RADIUS_M) {
       return 'protected-zone';
     }
   }
 
   if (ctx.featureSource) {
-    const nearby = ctx.featureSource.featuresNear(ctx.spec, normPos, PROTECTED_ZONE_RADIUS_M);
+    let nearby: readonly ReturnType<FeatureSource['featuresNear']>[number][] = [];
+    try {
+      const res = ctx.featureSource.featuresNear(ctx.spec, normPos, PROTECTED_ZONE_RADIUS_M);
+      if (Array.isArray(res)) nearby = res;
+    } catch {
+      nearby = [];
+    }
     for (let i = 0; i < nearby.length; i++) {
       const f = nearby[i];
       if (!f || !isFinitePos(f.pos)) continue;
       const fDs = deltaPosS(f.pos, normPos, C);
       const fDu = normPos.u - f.pos.u;
-      if (fDs * fDs + fDu * fDu < protectedSq) {
+      if (Math.hypot(fDs, fDu) < PROTECTED_ZONE_RADIUS_M) {
         return 'protected-zone';
       }
     }
@@ -653,6 +670,7 @@ export function replayCairnOps(
   circumferenceM: number,
 ): RingCairnLog {
   const log = new RingCairnLog(ringKey);
+  if (!Array.isArray(ops)) return log;
   const validOps: CairnOp[] = [];
   for (let i = 0; i < ops.length; i++) {
     const op = ops[i];

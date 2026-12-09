@@ -40,7 +40,7 @@ const runtimes = new WeakMap<World, EchoStonesRuntime>();
 
 /** True when `?flags=echo-stones` is enabled for `world`. */
 export function echoStonesEnabled(world: { flags: ReadonlySet<string> }): boolean {
-  return world.flags.has(ECHO_STONES_FLAG);
+  return Boolean(world?.flags?.has?.(ECHO_STONES_FLAG));
 }
 
 function getOrCreateRuntime(world: World): EchoStonesRuntime {

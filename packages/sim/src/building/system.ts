@@ -78,9 +78,10 @@ function syncRing(world: World, rt: BuildingRuntime): void {
 
 /** True when opt-in modular building is active on `world`. */
 export function buildingEnabled(world: World): boolean {
+  if (!world) return false;
   const rt = runtimes.get(world);
   if (rt && rt.enabledOverride !== undefined) return rt.enabledOverride;
-  return world.flags.has(BUILDING_FLAG);
+  return Boolean(world.flags?.has?.(BUILDING_FLAG));
 }
 
 /** Programmatically overrides building enablement on `world`. */

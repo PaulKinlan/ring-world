@@ -15,7 +15,12 @@ import { discoverSystems } from '../core/systems.ts';
 import { input, testRing } from '../core/test-fixtures.ts';
 import { createWorld, setRing, teleport } from '../core/world.ts';
 import { setWorldWater } from '../water/state.ts';
-import { computeEchoPatina, RingEchoStoneLog, replayEchoStoneOps } from './log.ts';
+import {
+  computeEchoPatina,
+  RingEchoStoneLog,
+  replayEchoStoneOps,
+  validateEchoStonePlacement,
+} from './log.ts';
 import {
   echoStonesEnabled,
   exportWorldEchoStoneSnapshot,
@@ -652,5 +657,51 @@ describe('audio-echo-stones PR 2/3 — auto-discovered system & CPU budgets (#19
       `echo-stones active(24) stepEchoStones: ${(activeMs * 1000).toFixed(3)} us/tick (factor ${activeM.runnerFactor.toFixed(2)}, budget 50 us)`,
     );
     expect(activeMs).toBeLessThan(0.5); // real budget 0.05 ms (10x Rule 9 CI guard)
+  });
+
+  it('guards backward-tick cooldown, nullish inputs, throwing water/feature sources, and non-array replay ops', () => {
+    const ring = testRing(C);
+    const log = new RingEchoStoneLog('ring-echo-guards');
+    const throwingWater: Water = {
+      waterAt() {
+        throw new Error('water boom');
+      },
+    };
+    const throwingSource: FeatureSource = {
+      featuresNear() {
+        throw new Error('source boom');
+      },
+    };
+    expect(
+      validateEchoStonePlacement(
+        log,
+        {
+          pos: { ts0: 0, s: 12, u: 0, h: 1.65 },
+          timbre: 'brass',
+          cadence: 'welcome',
+          phrase: DEFAULT_CAIRN_PHRASE,
+        },
+        {
+          spec: ring,
+          playerPos: { ts0: 0, s: 10, u: 0, h: 1.65 },
+          tick: 5,
+          lastPlaceTick: 100, // backward tick rewind must not lock out placement
+          water: throwingWater,
+          featureSource: throwingSource,
+        },
+      ),
+    ).toBeNull();
+    expect(
+      validateEchoStonePlacement(
+        log,
+        null as unknown as Parameters<typeof validateEchoStonePlacement>[1],
+        null as unknown as Parameters<typeof validateEchoStonePlacement>[2],
+      ),
+    ).toBe('invalid-pos');
+    expect(computeEchoPatina(null as unknown as { createdSimS: number }, 10)).toBe(0);
+    expect(replayEchoStoneOps('ring-echo-guards', null as unknown as [], C).count).toBe(0);
+    expect(echoStonesEnabled(null as unknown as Parameters<typeof echoStonesEnabled>[0])).toBe(
+      false,
+    );
   });
 });

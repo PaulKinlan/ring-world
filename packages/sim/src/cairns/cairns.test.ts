@@ -8,7 +8,7 @@ import { discoverSystems } from '../core/systems.ts';
 import { input, testRing } from '../core/test-fixtures.ts';
 import { createWorld, setRing, teleport } from '../core/world.ts';
 import { setWorldWater } from '../water/state.ts';
-import { computeCairnPatina, RingCairnLog, replayCairnOps } from './log.ts';
+import { computeCairnPatina, RingCairnLog, replayCairnOps, validateCairnPlacement } from './log.ts';
 import {
   CAIRN_DIRECTIONS,
   CAIRN_DISTANCES,
@@ -536,5 +536,51 @@ describe('sim-signal-cairns — placement validation, protected zones, seam wrap
     stepCairns(world);
     world.ring = ring;
     expect(listWorldCairns(world)).toHaveLength(0);
+  });
+
+  it('guards backward-tick cooldown, nullish inputs, throwing water/feature sources, and non-array replay ops', () => {
+    const ring = testRing(16 * CIRC_QUANTUM_M);
+    const log = new RingCairnLog('ring-cairn-guards');
+    const throwingWater: Water = {
+      waterAt() {
+        throw new Error('water boom');
+      },
+    };
+    const throwingSource: FeatureSource = {
+      featuresNear() {
+        throw new Error('source boom');
+      },
+    };
+    expect(
+      validateCairnPlacement(
+        log,
+        {
+          kind: 'trail',
+          pos: { ts0: 0, s: 12, u: 0, h: 1.65 },
+          phrase: DEFAULT_CAIRN_PHRASE,
+        },
+        {
+          spec: ring,
+          playerPos: { ts0: 0, s: 10, u: 0, h: 1.65 },
+          tick: 5,
+          lastTrailTick: 100, // backward tick rewind must not lock out placement
+          lastBeaconTick: 100,
+          water: throwingWater,
+          featureSource: throwingSource,
+        },
+      ),
+    ).toBeNull();
+    expect(
+      validateCairnPlacement(
+        log,
+        null as unknown as Parameters<typeof validateCairnPlacement>[1],
+        null as unknown as Parameters<typeof validateCairnPlacement>[2],
+      ),
+    ).toBe('invalid-pos');
+    expect(computeCairnPatina(null as unknown as { lastVisitedSimS: number }, 10)).toBe(0);
+    expect(
+      replayCairnOps('ring-cairn-guards', null as unknown as [], ring.circumferenceM).count,
+    ).toBe(0);
+    expect(cairnsEnabled(null as unknown as Parameters<typeof cairnsEnabled>[0])).toBe(false);
   });
 });

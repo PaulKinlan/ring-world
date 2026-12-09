@@ -21,7 +21,14 @@ import { input, testRing } from '../core/test-fixtures.ts';
 import { createWorld, setRing, teleport } from '../core/world.ts';
 import { setWorldWater } from '../water/state.ts';
 import { stepRiverBottle } from './advect.ts';
-import { computeArtifactPatina, RingArtifactLog, replayArtifactOps } from './log.ts';
+import {
+  computeArtifactPatina,
+  computeChimeSeed,
+  RingArtifactLog,
+  replayArtifactOps,
+  validateBottlePlacement,
+  validateChimePlacement,
+} from './log.ts';
 import {
   artifactsEnabled,
   exportWorldArtifactSnapshot,
@@ -842,5 +849,75 @@ describe('physical-artifacts — spatial queries, snapshots, replay & CPU budget
     ] as unknown as readonly (typeof snap.ops)[number][];
     const replayed = replayArtifactOps('ring-1691', mixedOps, C);
     expect(replayed.list()).toEqual(log.list());
+  });
+
+  it('guards backward-tick cooldown, nullish inputs, throwing water/feature sources, and non-array replay ops', () => {
+    const ring = testRing(C);
+    const log = new RingArtifactLog('ring-guards');
+    const throwingWater: Water = {
+      waterAt() {
+        throw new Error('water boom');
+      },
+    };
+    const throwingSource: FeatureSource = {
+      featuresNear() {
+        throw new Error('source boom');
+      },
+    };
+    const baseCtx = {
+      spec: ring,
+      playerPos: { ts0: 0, s: 10, u: 0, h: 1.65 },
+      tick: 5,
+      lastPlaceTick: 100, // backward tick jump must NOT lock out placement
+      water: throwingWater,
+      featureSource: throwingSource,
+    };
+    expect(
+      validateChimePlacement(
+        log,
+        { pos: { ts0: 0, s: 12, u: 0, h: 1.65 }, scale: 'pentatonic', material: 'brass' },
+        baseCtx,
+      ),
+    ).toBeNull();
+    expect(
+      validateBottlePlacement(
+        log,
+        { pos: { ts0: 0, s: 12, u: 0, h: 1.65 }, phrase: DEFAULT_CAIRN_PHRASE },
+        baseCtx,
+      ),
+    ).toBe('not-in-water');
+    expect(
+      validateChimePlacement(
+        log,
+        null as unknown as Parameters<typeof validateChimePlacement>[1],
+        baseCtx,
+      ),
+    ).toBe('invalid-pos');
+
+    expect(stepRiverBottle(null as unknown as BottleRecord, ring, throwingWater, TICK_S)).toBe(
+      false,
+    );
+    const drifting: BottleRecord = {
+      id: 'b:throw',
+      kind: 'bottle',
+      originPos: { ts0: 0, s: 10, u: 0, h: 1 },
+      pos: { ts0: 0, s: 10, u: 0, h: 1 },
+      phrase: DEFAULT_CAIRN_PHRASE,
+      state: 'drifting',
+      traveledM: 0,
+      author: ARTIFACT_AUTHOR_LOCAL,
+      createdSimS: 0,
+      lastSimS: 0,
+      seq: 1,
+    };
+    expect(stepRiverBottle(drifting, ring, throwingWater, TICK_S)).toBe(true);
+    expect(drifting.state).toBe('beached');
+
+    expect(
+      computeChimeSeed(null as unknown as Parameters<typeof computeChimeSeed>[0]),
+    ).toBeGreaterThan(0);
+    expect(computeArtifactPatina(null as unknown as BottleRecord, 10)).toBe(0);
+    expect(replayArtifactOps('ring-guards', null as unknown as [], C).list()).toEqual([]);
+    expect(artifactsEnabled(null as unknown as Parameters<typeof artifactsEnabled>[0])).toBe(false);
   });
 });

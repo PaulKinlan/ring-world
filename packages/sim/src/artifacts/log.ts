@@ -153,15 +153,18 @@ function normArtifactPos(pos: RingPos, circumferenceM: number): RingPos {
 /** Deterministic non-zero uint32 chime tuning seed derived from record identity and placement. */
 export function computeChimeSeed(rec: Pick<ChimeRecord, 'id' | 'seq' | 'pos'>): number {
   let h = 2166136261 >>> 0;
-  for (let i = 0; i < rec.id.length; i++) {
-    h ^= rec.id.charCodeAt(i);
+  const id = typeof rec?.id === 'string' ? rec.id : '';
+  for (let i = 0; i < id.length; i++) {
+    h ^= id.charCodeAt(i);
     h = Math.imul(h, 16777619);
   }
-  h ^= rec.seq >>> 0;
+  h ^= (rec && Number.isFinite(rec.seq) ? rec.seq : 0) >>> 0;
   h = Math.imul(h, 16777619);
-  h ^= Math.round(rec.pos.ts0) >>> 0;
+  const ts0 = rec?.pos && Number.isFinite(rec.pos.ts0) ? rec.pos.ts0 : 0;
+  const u = rec?.pos && Number.isFinite(rec.pos.u) ? rec.pos.u : 0;
+  h ^= Math.round(ts0) >>> 0;
   h = Math.imul(h, 16777619);
-  h ^= Math.round(rec.pos.u * 10) | 0;
+  h ^= Math.round(u * 10) | 0;
   h = Math.imul(h, 16777619);
   const out = h >>> 0;
   return out === 0 ? 1 : out;
@@ -174,6 +177,7 @@ export function computeArtifactPatina(
   windowS = ARTIFACT_WEATHERING_WINDOW_S,
 ): number {
   if (
+    !artifact ||
     !Number.isFinite(simTimeS) ||
     !Number.isFinite(artifact.createdSimS) ||
     !Number.isFinite(windowS) ||
@@ -201,7 +205,7 @@ function validateCommonPlacement(
   ignoreCooldown: boolean | undefined,
   ctx: ArtifactValidationContext,
 ): { readonly reason: ArtifactRejectReason | null; readonly normPos: RingPos | null } {
-  if (!isFinitePos(pos) || !isFinitePos(ctx.playerPos)) {
+  if (!ctx?.spec || !isFinitePos(pos) || !isFinitePos(ctx.playerPos)) {
     return { reason: 'invalid-pos', normPos: null };
   }
   const C = ctx.spec.circumferenceM;
@@ -225,30 +229,39 @@ function validateCommonPlacement(
     return { reason: 'out-of-reach', normPos: null };
   }
 
-  if (
-    !ignoreCooldown &&
-    (!Number.isFinite(ctx.tick) || ctx.tick - ctx.lastPlaceTick < ARTIFACT_COOLDOWN_TICKS)
-  ) {
-    return { reason: 'cooldown', normPos: null };
+  if (!ignoreCooldown) {
+    const tick = ctx.tick;
+    const last = ctx.lastPlaceTick;
+    if (
+      !Number.isFinite(tick) ||
+      (Number.isFinite(last) && tick >= last && tick - last < ARTIFACT_COOLDOWN_TICKS)
+    ) {
+      return { reason: 'cooldown', normPos: null };
+    }
   }
 
-  const protectedSq = ARTIFACT_PROTECTED_RADIUS_M * ARTIFACT_PROTECTED_RADIUS_M;
   if (ctx.spawnAnchor && isFinitePos(ctx.spawnAnchor)) {
     const sDs = deltaPosS(ctx.spawnAnchor, normPos, C);
     const sDu = normPos.u - ctx.spawnAnchor.u;
-    if (sDs * sDs + sDu * sDu < protectedSq) {
+    if (Math.hypot(sDs, sDu) < ARTIFACT_PROTECTED_RADIUS_M) {
       return { reason: 'protected-zone', normPos: null };
     }
   }
 
   if (ctx.featureSource) {
-    const nearby = ctx.featureSource.featuresNear(ctx.spec, normPos, ARTIFACT_PROTECTED_RADIUS_M);
+    let nearby: readonly ReturnType<FeatureSource['featuresNear']>[number][] = [];
+    try {
+      const res = ctx.featureSource.featuresNear(ctx.spec, normPos, ARTIFACT_PROTECTED_RADIUS_M);
+      if (Array.isArray(res)) nearby = res;
+    } catch {
+      nearby = [];
+    }
     for (let i = 0; i < nearby.length; i++) {
       const f = nearby[i];
       if (!f || !isFinitePos(f.pos)) continue;
       const fDs = deltaPosS(f.pos, normPos, C);
       const fDu = normPos.u - f.pos.u;
-      if (fDs * fDs + fDu * fDu < protectedSq) {
+      if (Math.hypot(fDs, fDu) < ARTIFACT_PROTECTED_RADIUS_M) {
         return { reason: 'protected-zone', normPos: null };
       }
     }
@@ -263,13 +276,19 @@ export function validateBottlePlacement(
   req: PlaceBottleRequest,
   ctx: ArtifactValidationContext,
 ): ArtifactRejectReason | null {
+  if (!log || !req || !ctx) return 'invalid-pos';
   if (!isValidCairnPhrase(req.phrase)) return 'invalid-phrase';
   const common = validateCommonPlacement(req.pos, req.ignoreCooldown, ctx);
   if (common.reason || !common.normPos) return common.reason ?? 'invalid-pos';
   if (log.bottleCount >= MAX_BOTTLES_PER_RING) return 'capacity';
 
   if (!ctx.water) return 'not-in-water';
-  const sample = ctx.water.waterAt(common.normPos.ts0, common.normPos.s, common.normPos.u);
+  let sample: ReturnType<Water['waterAt']> | undefined;
+  try {
+    sample = ctx.water.waterAt(common.normPos.ts0, common.normPos.s, common.normPos.u);
+  } catch {
+    return 'not-in-water';
+  }
   if (!sample || (sample.kind !== 'river' && sample.kind !== 'stream')) {
     return 'not-in-water';
   }
@@ -285,6 +304,7 @@ export function validateChimePlacement(
   req: PlaceChimeRequest,
   ctx: ArtifactValidationContext,
 ): ArtifactRejectReason | null {
+  if (!log || !req || !ctx) return 'invalid-pos';
   if (!isValidChimeScale(req.scale)) return 'invalid-scale';
   if (!isValidChimeMaterial(req.material)) return 'invalid-material';
   const common = validateCommonPlacement(req.pos, req.ignoreCooldown, ctx);
@@ -292,7 +312,12 @@ export function validateChimePlacement(
   if (log.chimeCount >= MAX_CHIMES_PER_RING) return 'capacity';
 
   if (ctx.water) {
-    const sample = ctx.water.waterAt(common.normPos.ts0, common.normPos.s, common.normPos.u);
+    let sample: ReturnType<Water['waterAt']> | undefined;
+    try {
+      sample = ctx.water.waterAt(common.normPos.ts0, common.normPos.s, common.normPos.u);
+    } catch {
+      sample = undefined;
+    }
     if (
       sample &&
       isSurfaceWater(sample.kind) &&
@@ -902,6 +927,7 @@ export class RingArtifactLog {
     circumferenceM: number,
   ): RingArtifactLog {
     const log = new RingArtifactLog(ringKey);
+    if (!Array.isArray(ops)) return log;
     const ordered: ArtifactOp[] = [];
     for (let i = 0; i < ops.length; i++) {
       const op = ops[i];

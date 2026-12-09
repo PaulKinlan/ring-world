@@ -42,7 +42,7 @@ const runtimes = new WeakMap<World, CairnsRuntime>();
 
 /** True when `?flags=signal-cairns` is enabled for `world`. */
 export function cairnsEnabled(world: { flags: ReadonlySet<string> }): boolean {
-  return world.flags.has(SIGNAL_CAIRNS_FLAG);
+  return Boolean(world?.flags?.has?.(SIGNAL_CAIRNS_FLAG));
 }
 
 function getOrCreateRuntime(world: World): CairnsRuntime {
@@ -179,8 +179,6 @@ export function importWorldCairnSnapshot(world: World, snapshot: unknown): boole
   return log.importSnapshot(snapshot, world.ring.circumferenceM);
 }
 
-const RECHARGE_RADIUS_SQ = CAIRN_RECHARGE_RADIUS_M * CAIRN_RECHARGE_RADIUS_M;
-
 /**
  * Per-tick proximity auto-recharge step (order 215, right after `atlas` at 210).
  * Strictly O(1) zero-allocation when disabled or no cairns are present on the ring.
@@ -224,7 +222,7 @@ export function stepCairns(world: World): void {
     const ds = deltaPosS(pos, rec.pos, C);
     const du = rec.pos.u - pos.u;
     const dh = rec.pos.h - pos.h;
-    if (ds * ds + du * du + dh * dh <= RECHARGE_RADIUS_SQ) {
+    if (Math.hypot(ds, du, dh) <= CAIRN_RECHARGE_RADIUS_M) {
       rt.log.applyRecharge(rec.id, simTimeS);
     }
   }

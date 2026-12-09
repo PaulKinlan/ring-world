@@ -23,7 +23,7 @@ import {
   setBuildingGround,
   snapBuildingGridPos,
 } from './index.ts';
-import { evaluateEnclosedShelterInto } from './log.ts';
+import { createBuildingInstanceBuffer, evaluateEnclosedShelterInto } from './log.ts';
 
 function makeRing() {
   const small = presets.small;
@@ -531,5 +531,57 @@ describe('sim/building (#1370)', () => {
         0,
       ),
     ).toThrow(RangeError);
+
+    // 8. Nullish inputs, fractional buffer capacity, throwing ground, and array snapshot rejection.
+    expect(createBuildingInstanceBuffer(0.5).capacity).toBeGreaterThanOrEqual(1);
+    expect(
+      snapBuildingGridPos(
+        null as unknown as { ts0: number; s: number; u: number; h: number },
+        otherRing.circumferenceM,
+      ),
+    ).toEqual({
+      ts0: 0,
+      s: 0,
+      u: 0,
+      h: 0,
+    });
+    expect(
+      evaluateEnclosedShelterInto(
+        null as unknown as [],
+        otherRing.circumferenceM,
+        null,
+        null as unknown as Parameters<typeof evaluateEnclosedShelterInto>[3],
+      ).sheltered,
+    ).toBe(false);
+    expect(importWorldBuildingSnapshot(w, [])).toBe(false);
+    expect(buildingEnabled(null as unknown as Parameters<typeof buildingEnabled>[0])).toBe(false);
+
+    const guardLog = getBuildingLog(w);
+    guardLog.clear();
+    expect(
+      guardLog.place(
+        null as unknown as Parameters<typeof guardLog.place>[0],
+        otherRing,
+        { ts0: 0, s: 10, u: 0, h: 1.8 },
+        null,
+        0,
+      ).reason,
+    ).toBe('invalid-part');
+    const throwingGround = {
+      heightAt() {
+        throw new Error('ground boom');
+      },
+      sweepCapsule() {
+        throw new Error('sweep boom');
+      },
+    };
+    const placedWithThrowingGround = guardLog.place(
+      { kind: 'stone-wall', pos: { ts0: 0, s: 10, u: 0, h: 0 } },
+      otherRing,
+      { ts0: 0, s: 10, u: 0, h: 1.8 },
+      throwingGround as unknown as ReturnType<typeof createFlatGround>,
+      0,
+    );
+    expect(placedWithThrowingGround.placed).toBe(true);
   });
 });

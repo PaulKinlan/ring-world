@@ -133,10 +133,10 @@ function safeNormPos(pos: RingPos, circumferenceM: number): RingPos | null {
   return clonePos(pos);
 }
 
-function withinRadius2D(a: RingPos, b: RingPos, circumferenceM: number, radiusSq: number): boolean {
+function withinRadius2D(a: RingPos, b: RingPos, circumferenceM: number, radiusM: number): boolean {
   const ds = deltaPosS(a, b, circumferenceM);
   const du = b.u - a.u;
-  return Number.isFinite(ds) && Number.isFinite(du) && ds * ds + du * du < radiusSq;
+  return Number.isFinite(ds) && Number.isFinite(du) && Math.hypot(ds, du) < radiusM;
 }
 
 /**
@@ -149,6 +149,7 @@ export function computeEchoPatina(
   windowS = ECHO_STONE_WEATHERING_WINDOW_S,
 ): number {
   if (
+    !stone ||
     !Number.isFinite(simTimeS) ||
     !Number.isFinite(stone.createdSimS) ||
     !Number.isFinite(windowS) ||
@@ -181,6 +182,7 @@ export function validateEchoStonePlacement(
   req: PlaceEchoStoneRequest,
   ctx: EchoStoneValidationContext,
 ): EchoStoneRejectReason | null {
+  if (!log || !req || !ctx?.spec) return 'invalid-pos';
   if (!isValidEchoTimbre(req.timbre)) return 'invalid-timbre';
   if (!isValidEchoCadence(req.cadence)) return 'invalid-cadence';
   if (!isValidCairnPhrase(req.phrase)) return 'invalid-phrase';
@@ -204,7 +206,12 @@ export function validateEchoStonePlacement(
   }
 
   if (!req.ignoreCooldown) {
-    if (!Number.isFinite(ctx.tick) || ctx.tick - ctx.lastPlaceTick < ECHO_STONE_COOLDOWN_TICKS) {
+    if (
+      !Number.isFinite(ctx.tick) ||
+      (Number.isFinite(ctx.lastPlaceTick) &&
+        ctx.tick >= ctx.lastPlaceTick &&
+        ctx.tick - ctx.lastPlaceTick < ECHO_STONE_COOLDOWN_TICKS)
+    ) {
       return 'cooldown';
     }
   }
@@ -214,7 +221,12 @@ export function validateEchoStonePlacement(
   }
 
   if (ctx.water) {
-    const sample = ctx.water.waterAt(normPos.ts0, normPos.s, normPos.u);
+    let sample: ReturnType<Water['waterAt']> | undefined;
+    try {
+      sample = ctx.water.waterAt(normPos.ts0, normPos.s, normPos.u);
+    } catch {
+      sample = undefined;
+    }
     if (
       sample &&
       isSurfaceWater(sample.kind) &&
@@ -224,21 +236,26 @@ export function validateEchoStonePlacement(
     }
   }
 
-  const protectedSq = ECHO_STONE_PROTECTED_RADIUS_M * ECHO_STONE_PROTECTED_RADIUS_M;
   if (ctx.spawnAnchor && isFinitePos(ctx.spawnAnchor)) {
     const anchor = safeNormPos(ctx.spawnAnchor, C);
-    if (anchor && withinRadius2D(anchor, normPos, C, protectedSq)) {
+    if (anchor && withinRadius2D(anchor, normPos, C, ECHO_STONE_PROTECTED_RADIUS_M)) {
       return 'protected-zone';
     }
   }
 
   if (ctx.featureSource) {
-    const nearby = ctx.featureSource.featuresNear(ctx.spec, normPos, ECHO_STONE_PROTECTED_RADIUS_M);
+    let nearby: readonly ReturnType<FeatureSource['featuresNear']>[number][] = [];
+    try {
+      const res = ctx.featureSource.featuresNear(ctx.spec, normPos, ECHO_STONE_PROTECTED_RADIUS_M);
+      if (Array.isArray(res)) nearby = res;
+    } catch {
+      nearby = [];
+    }
     for (let i = 0; i < nearby.length; i++) {
       const f = nearby[i];
       if (!f || !isFinitePos(f.pos)) continue;
       const featurePos = safeNormPos(f.pos, C);
-      if (featurePos && withinRadius2D(featurePos, normPos, C, protectedSq)) {
+      if (featurePos && withinRadius2D(featurePos, normPos, C, ECHO_STONE_PROTECTED_RADIUS_M)) {
         return 'protected-zone';
       }
     }
@@ -592,6 +609,7 @@ export function replayEchoStoneOps(
   circumferenceM = 0,
 ): RingEchoStoneLog {
   const log = new RingEchoStoneLog(ringKey);
+  if (!Array.isArray(ops)) return log;
   const validOps: EchoStoneOp[] = [];
   for (let i = 0; i < ops.length; i++) {
     const op = ops[i];

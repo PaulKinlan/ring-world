@@ -50,7 +50,7 @@ const runtimes = new WeakMap<World, ArtifactsRuntime>();
 
 /** True when `?flags=physical-artifacts` is enabled for `world`. */
 export function artifactsEnabled(world: { flags: ReadonlySet<string> }): boolean {
-  return world.flags.has(PHYSICAL_ARTIFACTS_FLAG);
+  return Boolean(world?.flags?.has?.(PHYSICAL_ARTIFACTS_FLAG));
 }
 
 function getOrCreateRuntime(world: World): ArtifactsRuntime {

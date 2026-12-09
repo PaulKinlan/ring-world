@@ -120,16 +120,26 @@ const v2Scratch = new Float64Array(2);
  * @returns `true` if the bottle was `'drifting'` and stepped (moved or settled to `'beached'`),
  * `false` if already `'beached'` or skipped due to invalid inputs.
  */
+function safeWaterAt(water: Water, ts0: number, s: number, u: number): WaterSample | undefined {
+  try {
+    return water.waterAt(ts0, s, u) as WaterSample | undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function stepRiverBottle(
   bottle: BottleRecord,
   spec: Pick<RingSpec, 'circumferenceM' | 'widthM'>,
   water: Water,
   dtS: number,
 ): boolean {
+  if (!bottle || typeof bottle !== 'object') return false;
   if (bottle.state !== 'drifting') {
     stallCounts.delete(bottle);
     return false;
   }
+  if (!spec || !water || typeof water.waterAt !== 'function' || !bottle.pos) return false;
   const C = spec.circumferenceM;
   const W = spec.widthM;
   if (
@@ -157,7 +167,7 @@ export function stepRiverBottle(
 
   for (let i = 0; i < substeps; i++) {
     const p0 = bottle.pos;
-    const s0 = water.waterAt(p0.ts0, p0.s, p0.u) as WaterSample | undefined;
+    const s0 = safeWaterAt(water, p0.ts0, p0.s, p0.u);
 
     if (isDryOrShallow(s0) || s0?.kind === 'sea') {
       if (s0 && isSurfaceWater(s0.kind) && Number.isFinite(s0.surfaceM)) {
@@ -202,9 +212,7 @@ export function stepRiverBottle(
       return false;
     }
 
-    const sMid = water.waterAt(midScratch.ts0, midScratch.s, midScratch.u) as
-      | WaterSample
-      | undefined;
+    const sMid = safeWaterAt(water, midScratch.ts0, midScratch.s, midScratch.u);
     let v2S = v1S;
     let v2U = v1U;
     if (sMid && !isDryOrShallow(sMid) && sMid.kind !== 'sea') {
@@ -223,9 +231,7 @@ export function stepRiverBottle(
     const dist = Math.hypot(ds, du);
     addTraveledM(bottle, dist);
 
-    const s1 = water.waterAt(nextScratch.ts0, nextScratch.s, nextScratch.u) as
-      | WaterSample
-      | undefined;
+    const s1 = safeWaterAt(water, nextScratch.ts0, nextScratch.s, nextScratch.u);
     p0.ts0 = nextScratch.ts0;
     p0.s = nextScratch.s;
     p0.u = nextScratch.u;
