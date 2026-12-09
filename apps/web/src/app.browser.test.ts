@@ -1,6 +1,7 @@
 // The page boots with the stand-in workers, in the isolated and the copy-fallback modes.
 // vitest.config.ts runs this cross-origin isolated; vitest.copy.config.ts runs it again
 // without isolation.
+import { PROTOCOL_VERSION } from '@arcward/core';
 import { setTelemetry } from '@arcward/obs';
 import { NoWebGpuError, Renderer } from '@arcward/render';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -38,7 +39,43 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-function env(): Env {
+function makeProtocolWorkers(): WorkerFactory {
+  return (kind) => {
+    const target = new EventTarget();
+    const w = {
+      addEventListener: target.addEventListener.bind(target),
+      removeEventListener: target.removeEventListener.bind(target),
+      dispatchEvent: target.dispatchEvent.bind(target),
+      postMessage(data: unknown) {
+        const m = data as { type?: string };
+        if (m.type === 'init' && (kind === 'render' || kind === 'sim')) {
+          queueMicrotask(() => {
+            target.dispatchEvent(
+              new MessageEvent('message', {
+                data: {
+                  v: PROTOCOL_VERSION,
+                  type: 'ready',
+                  adapter: { vendor: 'test', description: 'stub' },
+                },
+              }),
+            );
+          });
+        }
+        if (m.type === 'setRing' && kind === 'render') {
+          queueMicrotask(() => {
+            target.dispatchEvent(
+              new MessageEvent('message', { data: { v: PROTOCOL_VERSION, type: 'firstFrame' } }),
+            );
+          });
+        }
+      },
+      terminate() {},
+    };
+    return w as unknown as Worker;
+  };
+}
+
+function env(baseFactory: WorkerFactory = defaultWorkers): Env {
   const canvas = document.createElement('canvas');
   canvas.style.cssText = 'width: 320px; height: 200px';
   const message = document.createElement('div');
@@ -47,7 +84,7 @@ function env(): Env {
   const urls: string[] = [];
   const sent: Env['sent'] = [];
   const workers: WorkerFactory = (kind, index) => {
-    const w = defaultWorkers(kind, index);
+    const w = baseFactory(kind, index);
     const post = w.postMessage.bind(w) as (m: unknown, t?: Transferable[]) => void;
     w.postMessage = ((m: unknown, t?: Transferable[]) => {
       sent.push({
@@ -79,7 +116,7 @@ async function until<T>(f: () => T | undefined, ms = 15_000): Promise<T> {
     const v = f();
     if (v !== undefined && v !== false) return v;
     if (Date.now() > end) throw new Error('timed out');
-    await new Promise((r) => setTimeout(r, 25));
+    await new Promise((r) => setTimeout(r, 10));
   }
 }
 
@@ -109,7 +146,10 @@ describe('startApp', () => {
   for (const sharedMemory of [true, false]) {
     it(`boots, draws a first frame and keeps the address bar on the view (sharedMemory option ${sharedMemory})`, async () => {
       const e = env();
-      const a = boot(e, '/r/amber-hollow', '?t=0.25&flags=debug-grid', { sharedMemory });
+      const a = boot(e, '/r/amber-hollow', '?t=0.25&flags=debug-grid', {
+        sharedMemory,
+        quality: 'low',
+      });
       expect(await a.started).toBe(true);
       expect(a.shared).toBe(crossOriginIsolated && sharedMemory);
       // Step 3: the canonical address is written back at once.
@@ -137,7 +177,11 @@ describe('startApp', () => {
   it('shows an error for a bad address and falls back to a random ring', async () => {
     const e = env();
     let n = 0;
-    const a = boot(e, '/r/amber-hollow/not-a-sector', '', { random: () => (n++ * 0.37) % 1 });
+    const a = boot(e, '/r/amber-hollow/not-a-sector', '', {
+      random: () => (n++ * 0.37) % 1,
+      genWorkers: 1,
+      quality: 'low',
+    });
     expect(e.message.hidden).toBe(false);
     expect(e.message.dataset.kind).toBe('warning');
     expect(e.message.textContent).toContain('unknown sector');
@@ -154,7 +198,7 @@ describe('startApp', () => {
 
   it('opens / on a random small ring without an error', async () => {
     const e = env();
-    const a = boot(e, '/', '');
+    const a = boot(e, '/', '', { genWorkers: 1, quality: 'low' });
     expect(e.message.hidden).toBe(true);
     expect(await a.started).toBe(true);
     if (!e.message.hidden) expect(e.message.textContent).toMatch(/^The renderer stopped:/);
@@ -162,22 +206,31 @@ describe('startApp', () => {
   });
 
   it('reloads once when ?telemetry= changes the stored setting, and drops it from the link', async () => {
-    const e = env();
+    const e = env(makeProtocolWorkers());
     let reloads = 0;
     try {
       // Sibling browser tests share the localhost cookie jar and call setTelemetry(false);
       // reset explicitly right before boot so the transition to ?telemetry=off is deterministic (#629).
       setTelemetry(true);
-      const a = boot(e, '/r/amber-hollow', '?telemetry=off', { reload: () => reloads++ });
+      const a = boot(e, '/r/amber-hollow', '?telemetry=off', {
+        reload: () => reloads++,
+        genWorkers: 1,
+        hasWebGPU: true,
+      });
       expect(reloads).toBe(1);
       expect(document.cookie).toContain('arcward_telemetry=off');
       expect(e.urls[0]).toBe('/r/amber-hollow');
       expect(await a.started).toBe(true);
       a.stop();
       // Already stored: no second reload.
-      const e2 = env();
-      boot(e2, '/r/amber-hollow', '?telemetry=off', { reload: () => reloads++ });
+      const e2 = env(makeProtocolWorkers());
+      const a2 = boot(e2, '/r/amber-hollow', '?telemetry=off', {
+        reload: () => reloads++,
+        genWorkers: 1,
+        hasWebGPU: true,
+      });
       expect(reloads).toBe(1);
+      a2.stop();
     } finally {
       setTelemetry(true);
     }
@@ -194,8 +247,12 @@ describe('startApp', () => {
   });
 
   it('honours ?q=low, caps DPR without double-scaling in Renderer.resize, and switches tiers via setQuality', async () => {
-    const e = env();
-    const a = boot(e, '/r/amber-hollow', '?t=0.25&q=low', { dpr: 3 });
+    const e = env(makeProtocolWorkers());
+    const a = boot(e, '/r/amber-hollow', '?t=0.25&q=low', {
+      dpr: 3,
+      genWorkers: 1,
+      hasWebGPU: true,
+    });
     expect(await a.started).toBe(true);
     expect(a.quality).toBe('low');
     expect(e.urls[0]).toBe('/r/amber-hollow?t=0.25&q=low');
@@ -262,8 +319,12 @@ describe('startApp', () => {
   });
 
   it('defaults to high quality, drops invalid ?q=, and persists ?q=low when setQuality switches from default', async () => {
-    const e = env();
-    const a = boot(e, '/r/amber-hollow', '?q=ultra', { dpr: 3 });
+    const e = env(makeProtocolWorkers());
+    const a = boot(e, '/r/amber-hollow', '?q=ultra', {
+      dpr: 3,
+      genWorkers: 1,
+      hasWebGPU: true,
+    });
     expect(await a.started).toBe(true);
     expect(a.quality).toBe('high');
     expect(e.urls[0]).toBe('/r/amber-hollow');
