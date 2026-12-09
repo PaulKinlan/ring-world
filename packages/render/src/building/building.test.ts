@@ -496,4 +496,145 @@ describe('BuildingPass depthReadOnly safety, TAA dynres viewport, re-init, and W
 
     pass.destroy();
   });
+
+  it('specializes 64-slot BLDG_* pipelines lazily, detects scale/pitch/weather/beacon/ambient/ring flags, and guards destroy() races', async () => {
+    stubWebGpuGlobals();
+    const ring = debugRing();
+    const smallRing = { ...ring, radiusM: 50_000 };
+    const greatRing = { ...ring, radiusM: 1.5e7 };
+
+    let holdDeferred = false;
+    const deferred: Array<() => void> = [];
+    const asyncDescs: GPURenderPipelineDescriptor[] = [];
+
+    const { device } = makeMockDevice();
+    (device as unknown as Record<string, unknown>).createRenderPipelineAsync = vi.fn(
+      async (desc: GPURenderPipelineDescriptor) => {
+        asyncDescs.push(desc);
+        if (holdDeferred) {
+          await new Promise<void>((resolve) => deferred.push(resolve));
+        }
+        return {
+          label: desc.label,
+          vertexConstants: desc.vertex.constants,
+          fragmentConstants: desc.fragment?.constants,
+        } as unknown as GPURenderPipeline;
+      },
+    );
+
+    expect(BUILDING_SHADER_WGSL).toContain('override BLDG_HAS_AMBIENT: bool = true;');
+    expect(BUILDING_SHADER_WGSL).toContain('override BLDG_HAS_WEATHERING: bool = true;');
+    expect(BUILDING_SHADER_WGSL).toContain('override BLDG_HAS_BEACON: bool = true;');
+    expect(BUILDING_SHADER_WGSL).toContain('override BLDG_HAS_PITCH: bool = true;');
+    expect(BUILDING_SHADER_WGSL).toContain('override BLDG_UNIFORM_SCALE: bool = false;');
+    expect(BUILDING_SHADER_WGSL).toContain('override BLDG_LARGE_RING: bool = false;');
+    expect(BUILDING_SHADER_WGSL).toContain('approxDistSq');
+
+    const pass = new BuildingPass();
+    await pass.init(device, smallRing);
+    expect(asyncDescs.length).toBe(1);
+
+    const makeCtx = (r = smallRing) => {
+      const rp = makePassEncoder();
+      const encoder = { beginRenderPass: vi.fn(() => rp) } as unknown as GPUCommandEncoder;
+      return {
+        rp,
+        ctx: {
+          encoder,
+          frameUniforms: {} as GPUBuffer,
+          colorView: {} as GPUTextureView,
+          depthView: {} as GPUTextureView,
+          width: 1280,
+          height: 720,
+          quality: 'high',
+          timeS: 0,
+          ring: r,
+          origin: { absS: 0, u: 0, h: 0 },
+          view: { ts0: 0, s: 100, u: 0, h: 2.5, yaw: 0, pitch: 0, fovRad: 1.1 },
+        } as unknown as HifiFrameContext,
+      };
+    };
+
+    const lastPipe = (rp: GPURenderPassEncoder) =>
+      (rp.setPipeline as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[0];
+
+    // 1. Clean stone-wall (ambient=0, weather=0, beacon=0, pitch=0, uniformScale=1, largeRing=0 -> slot 16)
+    pass.setBuildingBatch(
+      buildBuildingBatchFromItems('debug-ring', [
+        { kind: 'stone-wall', ts0: 0, s: 112, u: 0, h: 2.0, yawRad: 0, weathering: 0 },
+      ]),
+    );
+    const f1 = makeCtx();
+    pass.encode(f1.ctx);
+    expect(lastPipe(f1.rp)).toMatchObject({ label: 'building' });
+    // Second frame while warming must deduplicate without extra createRenderPipelineAsync.
+    const f2 = makeCtx();
+    pass.encode(f2.ctx);
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+    expect(asyncDescs.length).toBe(2);
+    expect(asyncDescs[1]?.label).toBe('building-s16');
+    expect(asyncDescs[1]?.vertex.constants).toEqual({
+      BLDG_HAS_BEACON: 0,
+      BLDG_HAS_PITCH: 0,
+      BLDG_UNIFORM_SCALE: 1,
+      BLDG_LARGE_RING: 0,
+    });
+    expect(asyncDescs[1]?.fragment?.constants).toEqual({
+      BLDG_HAS_AMBIENT: 0,
+      BLDG_HAS_WEATHERING: 0,
+      BLDG_HAS_BEACON: 0,
+    });
+
+    const f3 = makeCtx();
+    pass.encode(f3.ctx);
+    expect(lastPipe(f3.rp)).toMatchObject({ label: 'building-s16' });
+
+    // 2. Non-uniform scale + pitch + beacon + weathering + active GTAO + large ring -> slot 47.
+    const aoView = { tag: 'ao' } as unknown as GPUTextureView;
+    AmbientResources.for(device).setPacked(aoView, 0.8);
+    pass.setRing(greatRing);
+    pass.setBuildingBatch({
+      count: 1,
+      ts0: new Float64Array([0]),
+      s: new Float32Array([112]),
+      u: new Float64Array([0]),
+      h: new Float32Array([2.0]),
+      yawRad: new Float32Array([0]),
+      pitchRad: new Float32Array([0.2]),
+      scaleX: new Float32Array([1.5]),
+      scaleY: new Float32Array([0.8]),
+      scaleZ: new Float32Array([1.0]),
+      kindId: new Uint8Array([4]),
+      weathering: new Float32Array([0.4]),
+    });
+
+    holdDeferred = true;
+    const f4 = makeCtx(greatRing);
+    pass.encode(f4.ctx);
+    expect(asyncDescs.length).toBe(3);
+    expect(asyncDescs[2]?.label).toBe('building-s47');
+    expect(asyncDescs[2]?.vertex.constants).toEqual({
+      BLDG_HAS_BEACON: 1,
+      BLDG_HAS_PITCH: 1,
+      BLDG_UNIFORM_SCALE: 0,
+      BLDG_LARGE_RING: 1,
+    });
+    expect(asyncDescs[2]?.fragment?.constants).toEqual({
+      BLDG_HAS_AMBIENT: 1,
+      BLDG_HAS_WEATHERING: 1,
+      BLDG_HAS_BEACON: 1,
+    });
+
+    // 3. Stale deferred resolve across destroy()->init() must NOT pollute the new instance slot.
+    pass.destroy();
+    holdDeferred = false;
+    await pass.init(device, greatRing);
+    AmbientResources.for(device).setPacked(aoView, 0.8);
+    deferred.shift()?.();
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+    const f5 = makeCtx(greatRing);
+    pass.encode(f5.ctx);
+    expect(lastPipe(f5.rp)).toMatchObject({ label: 'building' });
+    pass.destroy();
+  });
 });

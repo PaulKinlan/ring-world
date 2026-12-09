@@ -96,14 +96,21 @@ function ensureStyle(doc: Document): void {
   doc.head.appendChild(style);
 }
 
-/** Parses optional `?cylinder=island-three|rama|open` query override (defaults to `'rama'`). */
+/** Parses optional `?cylinder=` / `?preset=` / `?bands=` query override (defaults to `'rama'`). */
 export function resolveInitialCylinderSelection(search: string | undefined): CylinderSelection {
   if (!search) return 'rama';
   try {
-    const raw = new URLSearchParams(search).get('cylinder')?.trim().toLowerCase();
-    if (raw === 'island-three') return 'island-three';
+    const params = new URLSearchParams(search);
+    const raw = (params.get('cylinder') ?? params.get('preset'))?.trim().toLowerCase();
+    if (raw === 'island-three-banded') return 'island-three-banded';
+    if (raw === 'island-three') {
+      const bands = Number(params.get('bands'));
+      return Number.isFinite(bands) && bands >= 2 ? 'island-three-banded' : 'island-three';
+    }
     if (raw === 'rama') return 'rama';
     if (raw === 'open') return 'open';
+    const bands = Number(params.get('bands'));
+    if (Number.isFinite(bands) && bands >= 2) return 'island-three-banded';
   } catch {
     // Ignore malformed query strings and fall back to Rama.
   }
@@ -113,21 +120,28 @@ export function resolveInitialCylinderSelection(search: string | undefined): Cyl
 function buildSelectionSpec(base: RingSpec, sel: CylinderSelection): RingSpec {
   if (sel === 'open') return base;
   const spec = buildOneillCylinderRingSpec(base, sel, { terrainSafeCircumference: true });
-  // Before PR 2's `oneill-habitat-v1` scales terrain relief to <= 0.15*R, raise ocean fraction on
+  // Before PR 2/4A generators scale terrain relief to <= 0.15*R, raise ocean fraction on
   // compact 3.2 km Island Three so unscaled multi-km Bishop mountains never pierce the spin axis.
-  if (sel === 'island-three') {
+  if (sel === 'island-three' || sel === 'island-three-banded') {
     return { ...spec, oceanFraction: Math.max(base.oceanFraction, 0.85) };
   }
   return spec;
 }
 
 function axialCameraPose(sel: CylinderSelection): {
+  readonly sFrac?: number;
   readonly u: number;
   readonly h: number;
   readonly look: readonly [number, number];
 } {
   if (sel === 'rama') {
     return { u: 0, h: 4_800, look: [Math.PI / 2, 0.06] };
+  }
+  if (sel === 'island-three-banded') {
+    // Center in Land Strip 0 (sNorm = 1/12) looking down the +u axis slightly upward so the
+    // +W/2 end-cap, flanking deep-space window strips, 45° solar mirrors, and overhead land
+    // strips all frame symmetrically.
+    return { sFrac: 1 / 12, u: -2_000, h: 1_400, look: [Math.PI / 2, 0.14] };
   }
   return { u: 0, h: 2_200, look: [Math.PI / 2, 0.06] };
 }
@@ -176,8 +190,14 @@ export function attachOneillCylinder(
       next === 'open' && currentView !== null
         ? { ...currentView.pos }
         : {
-            ts0: currentView?.pos.ts0 ?? 0,
-            s: currentView?.pos.s ?? 0,
+            ts0:
+              pose.sFrac !== undefined
+                ? Math.floor((spec.circumferenceM * pose.sFrac) / 256)
+                : (currentView?.pos.ts0 ?? 0),
+            s:
+              pose.sFrac !== undefined
+                ? (spec.circumferenceM * pose.sFrac) % 256
+                : (currentView?.pos.s ?? 0),
             u: pose.u,
             h: pose.h,
           };
@@ -217,6 +237,11 @@ export function attachOneillCylinder(
     root.appendChild(label);
 
     const choices: ReadonlyArray<readonly [CylinderSelection, string, string]> = [
+      [
+        'island-three-banded',
+        ONEILL_CYLINDER_PRESETS['island-three-banded'].label,
+        ONEILL_CYLINDER_PRESETS['island-three-banded'].summary,
+      ],
       [
         'island-three',
         ONEILL_CYLINDER_PRESETS['island-three'].label,

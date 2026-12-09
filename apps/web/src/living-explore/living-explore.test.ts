@@ -363,11 +363,13 @@ describe('living-explore (?flags=living-explore, Concept Sweep Lens 1 #1)', () =
     expect(dom.dispatchRootKey({ code: 'Escape' })).toBe(false);
     expect(dom.dispatchRootKey({ code: 'KeyL', altKey: true, shiftKey: true })).toBe(false);
 
-    // `#5106` CSS hygiene check
+    // `#5106` CSS hygiene + Share/Saved clearance check
     const styleNode = dom.createdNodes.find((n) => n.tag === 'style');
     expect(styleNode?.textContent).not.toContain('!important');
     expect(styleNode?.textContent).not.toContain('.aw-ui[hidden]');
     expect(styleNode?.textContent).toContain('body:has(.aw-ui.aw-clean)');
+    expect(styleNode?.textContent).toContain('right: 168px;');
+    expect(styleNode?.textContent).not.toContain('right: 12px;');
 
     ctrl.stop();
     expect(dom.isRemoved).toBe(true);

@@ -21,6 +21,10 @@ import {
   sampleTwoPhaseFlow,
   WATER_DETAIL_PERIOD_M,
   WATER_F0,
+  WATER_FLY_ALT_FULL_M,
+  WATER_FLY_ALT_START_M,
+  waterBathymetryScale,
+  waterFlyingAltitudeFactor,
   waterFresnel,
   waveKindScale,
 } from './math.ts';
@@ -175,5 +179,40 @@ describe('Gerstner waves, foam, coarse log depth, and WaterLook packing', () => 
     };
     packWaterLook(nanLook as (typeof looks)[number], buf);
     expect([...buf].every((x) => Number.isFinite(x))).toBe(true);
+  });
+
+  it('keeps flying water altitude factor strictly 0 at eye level and computes shallow-turquoise to deep-cobalt bathymetry', () => {
+    expect(WATER_FLY_ALT_START_M).toBe(40);
+    expect(WATER_FLY_ALT_FULL_M).toBe(320);
+
+    // Eye-level invariance: <= 40 m above water -> flyFactor === 0 and bathymetry === [1, 1, 1].
+    expect(waterFlyingAltitudeFactor(0)).toBe(0);
+    expect(waterFlyingAltitudeFactor(1.7)).toBe(0);
+    expect(waterFlyingAltitudeFactor(40)).toBe(0);
+    expect(waterFlyingAltitudeFactor(-15)).toBe(0);
+    expect(waterFlyingAltitudeFactor(Number.NaN)).toBe(0);
+    expect(waterBathymetryScale(2.5, 0)).toEqual([1, 1, 1]);
+    expect(waterBathymetryScale(40, 0)).toEqual([1, 1, 1]);
+
+    // Smooth monotonic ramp across 40..320 m AGL, saturating at 1.0 for 320..1,500 m AGL.
+    const f120 = waterFlyingAltitudeFactor(120);
+    const f240 = waterFlyingAltitudeFactor(240);
+    expect(f120).toBeGreaterThan(0.1);
+    expect(f240).toBeGreaterThan(f120);
+    expect(f240).toBeLessThan(1);
+    expect(waterFlyingAltitudeFactor(320)).toBe(1);
+    expect(waterFlyingAltitudeFactor(1200)).toBe(1);
+
+    // At full flying altitude: shallow shelf (2.5 m) boosts turquoise (G > 1, B > 1, R < 1)
+    // while deep basin (36 m) absorbs warm channels into rich deep cobalt (B > G > R, darker luma).
+    const shallow = waterBathymetryScale(2.5, 1);
+    const deep = waterBathymetryScale(36, 1);
+    expect(shallow[1]).toBeGreaterThan(1.15);
+    expect(shallow[2]).toBeGreaterThan(1.1);
+    expect(shallow[0]).toBeLessThan(0.8);
+    expect(deep[2]).toBeGreaterThan(deep[1]);
+    expect(deep[1]).toBeGreaterThan(deep[0]);
+    expect(deep[1]).toBeLessThan(shallow[1] * 0.5);
+    expect(deep[2] / deep[1]).toBeGreaterThan(shallow[2] / shallow[1]);
   });
 });

@@ -39,14 +39,19 @@ export {
   type BuildOneillCylinderOptions,
   buildOneillCylinderRingSpec,
   type EndCapHit,
+  type ExternalSolarMirrorHit,
+  encodeOneillWallSentinel,
   intersectEndCaps,
+  intersectExternalSolarMirror,
   isCappedCylinder,
+  isOneillWindowStrip,
   ONEILL_CYLINDER_FLAG,
   ONEILL_CYLINDER_PRESETS,
   type OneillCylinderPreset,
   type OneillCylinderPresetId,
   ringEndsOf,
   SKY_ENDCAP_SENTINEL,
+  windowBandPairCount,
 } from './sky/oneill.ts';
 export type { TileSlot } from './terrain/cache.ts';
 export type { TerrainTileSource } from './terrain/pass.ts';

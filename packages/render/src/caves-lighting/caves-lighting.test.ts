@@ -584,4 +584,206 @@ describe('render-caves-lighting CPU packing and pass lifecycle', () => {
     expect(draw).toHaveBeenCalledTimes(1);
     pass.destroy();
   });
+
+  it('declares compile-time pipeline override constants and upfront bounce normal gating', () => {
+    expect(CAVES_LIGHTING_SHADER_WGSL).toContain('override CL_USE_SPEC: bool = false;');
+    expect(CAVES_LIGHTING_SHADER_WGSL).toContain('override CL_HAS_POINTS: bool = true;');
+    expect(CAVES_LIGHTING_SHADER_WGSL).toContain('override CL_SHAFT_MODE: u32 = 2u;');
+    expect(CAVES_LIGHTING_SHADER_WGSL).toContain('override CL_HAS_BOUNCE: bool = true;');
+    expect(CAVES_LIGHTING_SHADER_WGSL).toContain('override CL_HAS_STARWELL: bool = true;');
+    expect(CAVES_LIGHTING_SHADER_WGSL).toContain('if (CL_USE_SPEC && CL_HAS_BOUNCE)');
+    expect(CAVES_LIGHTING_SHADER_WGSL).toContain('!(CL_USE_SPEC && CL_HAS_BOUNCE)');
+  });
+
+  it('specializes async pipelines lazily per active light/shaft/bounce/starwell combination without blocking', async () => {
+    const basePipeline = { tag: 'base' } as unknown as GPURenderPipeline;
+    const specPipe1 = { tag: 'spec-1' } as unknown as GPURenderPipeline;
+    const specPipe2 = { tag: 'spec-2' } as unknown as GPURenderPipeline;
+    const pendingResolvers = new Map<string, (p: GPURenderPipeline) => void>();
+    const createRenderPipelineAsync = vi.fn((desc: GPURenderPipelineDescriptor) => {
+      if (!desc.fragment?.constants) {
+        return Promise.resolve(basePipeline);
+      }
+      if (desc.label === 'caves-lighting-1-1-1-0' || desc.label === 'caves-lighting-0-2-1-1') {
+        const key = desc.label;
+        return new Promise<GPURenderPipeline>((r) => {
+          pendingResolvers.set(key, r);
+        });
+      }
+      return Promise.resolve({ tag: desc.label } as unknown as GPURenderPipeline);
+    });
+
+    const { device, raw, rpEncoder } = makeMockDevice();
+    (
+      raw as unknown as { createRenderPipelineAsync: typeof createRenderPipelineAsync }
+    ).createRenderPipelineAsync = createRenderPipelineAsync;
+
+    const ring = debugRing(9);
+    const pass = new CavesLightingPass();
+    await pass.init(device, ring);
+
+    pass.setCaveContext(35, 0.8);
+    pass.setShafts([
+      { absS: 20, u: 0, surfaceH: 40, floorH: -40, radiusM: 12, kind: 'sinkhole', intensity: 1 },
+    ]);
+    pass.setSuitHeadlamp({ enabled: true, radiusM: 24, intensity: 1.5 });
+
+    const ctx = {
+      device,
+      timeS: 10,
+      width: 1280,
+      height: 720,
+      quality: 'high',
+      ring,
+      view: { ts0: 0, s: 0, u: 0, h: -20, yaw: 0, pitch: 0, fovRad: 1 },
+      flags: new Set([flag]),
+      encoder: {
+        beginRenderPass: vi.fn(() => rpEncoder),
+      } as unknown as GPUCommandEncoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+    } as unknown as HifiFrameContext;
+
+    // Two frames before async resolves: falls back cleanly to base pipeline and deduplicates compile calls.
+    pass.encode(ctx);
+    pass.encode(ctx);
+    expect(rpEncoder.setPipeline).toHaveBeenNthCalledWith(1, basePipeline);
+    expect(rpEncoder.setPipeline).toHaveBeenNthCalledWith(2, basePipeline);
+    expect(createRenderPipelineAsync).toHaveBeenCalledTimes(2);
+    expect(createRenderPipelineAsync.mock.calls[1]?.[0].fragment?.constants).toEqual({
+      CL_USE_SPEC: 1,
+      CL_HAS_POINTS: 1,
+      CL_SHAFT_MODE: 1,
+      CL_HAS_BOUNCE: 1,
+      CL_HAS_STARWELL: 0,
+    });
+
+    pendingResolvers.get('caves-lighting-1-1-1-0')?.(specPipe1);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    pass.encode(ctx);
+    expect(rpEncoder.setPipeline).toHaveBeenNthCalledWith(3, specPipe1);
+    expect(createRenderPipelineAsync).toHaveBeenCalledTimes(2);
+
+    // Switch to 6 shafts incl. starwell and no point lights -> CL_SHAFT_MODE=2, CL_HAS_STARWELL=1, CL_HAS_POINTS=0.
+    pass.setSuitHeadlamp({ enabled: false });
+    pass.setShafts(
+      Array.from({ length: 6 }, (_, i) => ({
+        absS: 18 + i * 10,
+        u: 0,
+        surfaceH: 40,
+        floorH: -40,
+        radiusM: 12,
+        kind: i === 0 ? ('starwell' as const) : ('sinkhole' as const),
+        intensity: 1,
+      })),
+    );
+    pass.encode(ctx);
+    expect(rpEncoder.setPipeline).toHaveBeenNthCalledWith(4, basePipeline);
+    expect(createRenderPipelineAsync).toHaveBeenCalledTimes(3);
+    expect(createRenderPipelineAsync.mock.calls[2]?.[0].fragment?.constants).toEqual({
+      CL_USE_SPEC: 1,
+      CL_HAS_POINTS: 0,
+      CL_SHAFT_MODE: 2,
+      CL_HAS_BOUNCE: 1,
+      CL_HAS_STARWELL: 1,
+    });
+
+    pendingResolvers.get('caves-lighting-0-2-1-1')?.(specPipe2);
+    await Promise.resolve();
+    await Promise.resolve();
+    pass.encode(ctx);
+    expect(rpEncoder.setPipeline).toHaveBeenNthCalledWith(5, specPipe2);
+    // Destroy discards stale async results safely if a late promise settles afterward.
+    pass.destroy();
+    pass.setShafts([
+      { absS: 18, u: 0, surfaceH: 40, floorH: -40, radiusM: 12, kind: 'sinkhole', intensity: 1 },
+    ]);
+    await pass.init(device, ring);
+    pass.destroy();
+  });
+
+  it('uses sync createRenderPipeline fallback and ignores stale specialization completions across destroy()', async () => {
+    const baseSync = { tag: 'sync-base' } as unknown as GPURenderPipeline;
+    const specSync = { tag: 'sync-spec' } as unknown as GPURenderPipeline;
+    const createRenderPipeline = vi.fn((desc: GPURenderPipelineDescriptor) =>
+      desc.fragment?.constants ? specSync : baseSync,
+    );
+    const { raw, device, rpEncoder } = makeMockDevice();
+    raw.createRenderPipelineAsync = undefined as unknown as typeof raw.createRenderPipelineAsync;
+    (raw as unknown as { createRenderPipeline: typeof createRenderPipeline }).createRenderPipeline =
+      createRenderPipeline;
+
+    const ring = debugRing(11);
+    const pass = new CavesLightingPass();
+    await pass.init(device, ring);
+    pass.setCaveContext(0, 0);
+    pass.setSuitHeadlamp({ enabled: true, radiusM: 20, intensity: 1.5 });
+
+    const ctx = {
+      device,
+      timeS: 4,
+      width: 1280,
+      height: 720,
+      quality: 'high',
+      ring,
+      view: { ts0: 0, s: 0, u: 0, h: 4, yaw: 0, pitch: 0, fovRad: 1 },
+      flags: new Set([flag]),
+      encoder: { beginRenderPass: vi.fn(() => rpEncoder) } as unknown as GPUCommandEncoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+    } as unknown as HifiFrameContext;
+
+    pass.encode(ctx);
+    expect(rpEncoder.setPipeline).toHaveBeenCalledWith(specSync);
+    expect(createRenderPipeline).toHaveBeenCalledTimes(2);
+    expect(createRenderPipeline.mock.calls[1]?.[0].fragment?.constants).toEqual({
+      CL_USE_SPEC: 1,
+      CL_HAS_POINTS: 1,
+      CL_SHAFT_MODE: 0,
+      CL_HAS_BOUNCE: 0,
+      CL_HAS_STARWELL: 0,
+    });
+
+    // Now test stale async resolution across destroy/re-init.
+    const staleResolvers: Array<(p: GPURenderPipeline) => void> = [];
+    const staleSpec = { tag: 'stale-spec' } as unknown as GPURenderPipeline;
+    const asyncDevice = makeMockDevice();
+    const staleAsyncCreate = vi.fn((desc: GPURenderPipelineDescriptor) => {
+      if (!desc.fragment?.constants) {
+        return Promise.resolve(baseSync);
+      }
+      return new Promise<GPURenderPipeline>((r) => {
+        staleResolvers.push(r);
+      });
+    });
+    (
+      asyncDevice.raw as unknown as { createRenderPipelineAsync: typeof staleAsyncCreate }
+    ).createRenderPipelineAsync = staleAsyncCreate;
+
+    const asyncCtx = {
+      ...ctx,
+      device: asyncDevice.device,
+      encoder: {
+        beginRenderPass: vi.fn(() => asyncDevice.rpEncoder),
+      } as unknown as GPUCommandEncoder,
+    } as unknown as HifiFrameContext;
+
+    await pass.init(asyncDevice.device, ring);
+    pass.encode(asyncCtx);
+    expect(staleResolvers).toHaveLength(1);
+    pass.destroy();
+    await pass.init(asyncDevice.device, ring);
+    staleResolvers[0]?.(staleSpec);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    pass.encode(asyncCtx);
+    // After re-init, the second pass instance should still request a fresh specialization rather than using staleSpec.
+    expect(asyncDevice.rpEncoder.setPipeline).toHaveBeenLastCalledWith(baseSync);
+    pass.destroy();
+  });
 });

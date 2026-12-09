@@ -619,4 +619,21 @@ describe('render-fauna (#1304, ?flags=fauna)', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('builds organic lofted silhouettes within tight Metal 3 VRAM budget and includes spine/wing articulation & twilight bioluminescence', () => {
+    const atlas = buildAllFaunaMeshes();
+    const totalVram = atlas.vertices.byteLength + atlas.indices.byteLength;
+    expect(totalVram).toBeLessThan(128 * 1024);
+    for (const r of atlas.ranges) {
+      expect(r.indexCount / 3).toBeGreaterThanOrEqual(120);
+      expect(r.indexCount / 3).toBeLessThanOrEqual(320);
+    }
+
+    expect(FAUNA_SHADER_WGSL).toContain('let spineWave = sin(phase - p.x * 3.4);');
+    expect(FAUNA_SHADER_WGSL).toContain('let wingPhase = phase - span * 0.72;');
+    expect(FAUNA_SHADER_WGSL).toContain(
+      'let twilight = clamp(ff16(1.0) - sunVisH * smoothstep(ff16(-0.02), ff16(0.24), L.z), ff16(0.0), ff16(1.0));',
+    );
+    expect(FAUNA_SHADER_WGSL).toContain('let bioEmissive =');
+  });
 });

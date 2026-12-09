@@ -440,4 +440,87 @@ describe('FaunaPass (WebGPU, #1304, ?flags=fauna)', () => {
       device.destroy();
     }
   });
+
+  it('activates province-tinted organic bioluminescent markings at dusk/night while freezing pulse under reducedMotion', async (t) => {
+    if (!navigator.gpu) return t.skip();
+    const ring = debugRing();
+    const view = new FakeView();
+    view.set({ ts0: 0, s: 0, u: 0, h: 12, yaw: 0, pitch: -0.05, fovRad: 1.0, timeS: 2.0 }, true);
+
+    const faunaPass = createFaunaPass() as FaunaPass;
+    let sunVis = 0;
+    const r = new Renderer({
+      size: { width: 128, height: 72 },
+      flags: new Set([FAUNA_FLAG]),
+      quality: 'high',
+      passes: [
+        { id: 'backdrop', module: { default: () => backdropWithDepthPass() } },
+        { id: 'fauna', module: { default: () => faunaPass, flag } },
+      ],
+      view,
+      input: null,
+    });
+    renderers.push(r);
+    r.uniforms.lightFill = (_ring, _view, sunDir, sunColor, light) => {
+      sunDir[0] = 0.99;
+      sunDir[1] = 0;
+      sunDir[2] = sunVis > 0.5 ? 0.85 : -0.1;
+      sunDir[3] = sunVis;
+      sunColor[0] = 1;
+      sunColor[1] = 0.95;
+      sunColor[2] = 0.88;
+      sunColor[3] = 0.01;
+      light.fill(0);
+    };
+    r.setRing(ring);
+    await r.start();
+    await waitForPassInit(() => r.stats.passes.includes('fauna'));
+
+    const nightBatch = buildFaunaBatchFromItems('night-bio', [
+      {
+        ts0: 0,
+        s: 6,
+        u: 0,
+        h: 10.2,
+        yawRad: Math.PI * 0.5,
+        speedMps: 2,
+        bodyPlan: 'grazer',
+        bodyLengthM: 3.2,
+        baseRgb: [0.05, 0.06, 0.08],
+        accentRgb: [0.15, 0.6, 0.65],
+      },
+    ]);
+    faunaPass.setFaunaBatch(nightBatch);
+
+    // Night (sunVis = 0): province-tinted bioluminescent crests glow noticeably above the dark backdrop.
+    sunVis = 0;
+    const nightLit = (await captureFrame(r)).rgba;
+    // Compare against an unaccented dark creature at night.
+    faunaPass.setFaunaBatch(
+      buildFaunaBatchFromItems('night-dim', [
+        {
+          ts0: 0,
+          s: 6,
+          u: 0,
+          h: 10.2,
+          yawRad: Math.PI * 0.5,
+          speedMps: 2,
+          bodyPlan: 'grazer',
+          bodyLengthM: 3.2,
+          baseRgb: [0.05, 0.06, 0.08],
+          accentRgb: [0.02, 0.02, 0.02],
+        },
+      ]),
+    );
+    const nightDim = (await captureFrame(r)).rgba;
+    expect(diffPixels(nightLit, nightDim)).toBeGreaterThan(20);
+
+    // Under reducedMotion, bioluminescence & animation freeze identically across timestamps.
+    faunaPass.setFaunaBatch(nightBatch);
+    faunaPass.setReducedMotion(true);
+    const rm1 = (await captureFrame(r)).rgba.slice();
+    view.set({ ts0: 0, s: 0, u: 0, h: 12, yaw: 0, pitch: -0.05, fovRad: 1.0, timeS: 3.2 }, true);
+    const rm2 = (await captureFrame(r)).rgba.slice();
+    expect(diffPixels(rm1, rm2)).toBe(0);
+  });
 });

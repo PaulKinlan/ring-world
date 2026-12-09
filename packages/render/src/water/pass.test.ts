@@ -1554,4 +1554,16 @@ describe('WaterPass coalesced underwater overlay, dynres viewport, clamped depth
       vi.unstubAllGlobals();
     }
   });
+
+  it('includes altitude-gated flying multi-scale swells, shallow-turquoise to deep-cobalt bathymetry, Fresnel sparkle, and wind whitecaps', () => {
+    expect(WATER_SHADER_WGSL).toContain('let camAboveWater = max(-camRelPos.z, 0.0);');
+    expect(WATER_SHADER_WGSL).toContain('let flyFactor = smoothstep(40.0, 320.0, camAboveWater);');
+    expect(WATER_SHADER_WGSL).toContain('3.0 * worldCoord.x - 2.0 * worldCoord.y');
+    expect(WATER_SHADER_WGSL).toContain('let shallowShelf = smoothstep(0.25, 2.2, depthM)');
+    expect(WATER_SHADER_WGSL).toContain('deepBasin = smoothstep(5.5, 34.0, depthM);');
+    expect(WATER_SHADER_WGSL).toContain(
+      'let sparkleRough = max(0.032, min(baseRough * 0.65, 0.09));',
+    );
+    expect(WATER_SHADER_WGSL).toContain('let windDrive = smoothstep(2.0, 10.5, windSpeed)');
+  });
 });

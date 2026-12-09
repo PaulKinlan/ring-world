@@ -1,0 +1,504 @@
+// Runtime bridge & WCAG 2.2 AA HUD for `?flags=shared-edits` (Phase-3 Shared World Edits):
+// - Enforces strict `/r/` zero-network silence (only syncs on `/w/<ring>` shared worlds)
+// - Bridges `SHARED_EDITS_OP_EVENT` (`arcward:shared-edits-op`) into `SharedEditsClient`
+// - Dispatches `SHARED_EDITS_STATUS_EVENT` & `SHARED_EDITS_DELTA_EVENT`
+// - Mounts a compact, zero-`innerHTML`, `#5106`-compliant Shared World Edits pill + drawer
+//   toggled via collision-free `Alt+Shift+X` (`Escape` closes, hidden under `.aw-clean`)
+import type { App } from '../app.ts';
+import {
+  createSharedEditsClient,
+  type SharedEditsClient,
+  type SubmitEditClientResult,
+} from './client.ts';
+import {
+  isSharedWorldPathname,
+  SHARED_EDITS_DELTA_EVENT,
+  SHARED_EDITS_OP_EVENT,
+  SHARED_EDITS_STATUS_EVENT,
+  SHARED_EDITS_TOGGLE_KEY,
+  type SharedEditDeltaEventDetail,
+  type SharedEditOpInput,
+  type SharedEditsStatus,
+  shouldToggleSharedEditsHud,
+} from './types.ts';
+
+const STYLE_ATTR = 'data-aw-shared-edits-style';
+
+const HUD_CSS = `
+.aw-se-root {
+  position: fixed;
+  left: 14px;
+  bottom: 60px;
+  z-index: 14;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
+  color: #f1f5f9;
+  pointer-events: auto;
+}
+.aw-clean .aw-se-root,
+body:has(.aw-ui.aw-clean) .aw-se-root {
+  display: none;
+}
+.aw-se-pill {
+  appearance: none;
+  border: 1px solid rgba(148, 163, 184, 0.45);
+  border-radius: 999px;
+  background: rgba(12, 18, 26, 0.9);
+  color: #f8fafc;
+  padding: 6px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+  min-height: 32px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.aw-se-pill:hover {
+  background: rgba(20, 30, 44, 0.96);
+  border-color: rgba(186, 230, 253, 0.65);
+}
+.aw-se-pill:focus-visible,
+.aw-se-btn:focus-visible {
+  outline: 2px solid #38bdf8;
+  outline-offset: 2px;
+}
+.aw-se-drawer {
+  width: 272px;
+  max-width: calc(100vw - 28px);
+  border-radius: 12px;
+  border: 1px solid rgba(148, 163, 184, 0.4);
+  background: rgba(12, 18, 26, 0.94);
+  color: #f1f5f9;
+  padding: 12px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.aw-se-drawer[hidden] {
+  display: none;
+}
+.aw-se-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.aw-se-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: #f8fafc;
+  margin: 0;
+}
+.aw-se-meta {
+  font-size: 12px;
+  color: #cbd5e1;
+  line-height: 1.4;
+}
+.aw-se-counts {
+  font-size: 12px;
+  color: #e2e8f0;
+  font-variant-numeric: tabular-nums;
+}
+.aw-se-notice {
+  font-size: 12px;
+  color: #fde68a;
+  min-height: 16px;
+  line-height: 1.35;
+}
+.aw-se-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.aw-se-btn {
+  appearance: none;
+  border: 1px solid rgba(148, 163, 184, 0.45);
+  border-radius: 8px;
+  background: rgba(30, 41, 59, 0.9);
+  color: #f8fafc;
+  padding: 6px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  min-height: 30px;
+}
+.aw-se-btn:hover {
+  background: rgba(51, 65, 85, 0.95);
+}
+.aw-se-btn[aria-pressed="true"] {
+  background: rgba(14, 116, 144, 0.92);
+  border-color: #7dd3fc;
+}
+@media (prefers-reduced-motion: reduce) {
+  .aw-se-pill,
+  .aw-se-btn {
+    transition: none;
+  }
+}
+@media (forced-colors: active) {
+  .aw-se-pill,
+  .aw-se-drawer,
+  .aw-se-btn {
+    forced-color-adjust: auto;
+    border: 1px solid CanvasText;
+  }
+}
+`;
+
+const styleRefCounts = new WeakMap<Document, { node: HTMLStyleElement; refs: number }>();
+
+function acquireHudStyle(doc: Document): () => void {
+  const existing = styleRefCounts.get(doc);
+  if (existing) {
+    existing.refs += 1;
+    return () => releaseHudStyle(doc);
+  }
+  const style = doc.createElement('style');
+  style.setAttribute(STYLE_ATTR, '1');
+  style.textContent = HUD_CSS;
+  (doc.head ?? doc.documentElement)?.appendChild(style);
+  styleRefCounts.set(doc, { node: style, refs: 1 });
+  return () => releaseHudStyle(doc);
+}
+
+function releaseHudStyle(doc: Document): void {
+  const rec = styleRefCounts.get(doc);
+  if (!rec) return;
+  rec.refs -= 1;
+  if (rec.refs <= 0) {
+    styleRefCounts.delete(doc);
+    try {
+      rec.node.remove();
+    } catch {
+      // Ignore already-detached style nodes.
+    }
+  }
+}
+
+function safeCall(fn: (() => void) | null | undefined): void {
+  if (typeof fn !== 'function') return;
+  try {
+    fn();
+  } catch {
+    // Isolate teardown errors.
+  }
+}
+
+function dispatchDocEvent(doc: Document | null, type: string, detail: unknown): void {
+  if (!doc || typeof doc.dispatchEvent !== 'function') return;
+  try {
+    const Ev = typeof CustomEvent === 'function' ? CustomEvent : null;
+    doc.dispatchEvent(Ev ? new Ev(type, { detail }) : ({ type, detail } as unknown as Event));
+  } catch {
+    // Isolate synthetic document dispatch errors.
+  }
+}
+
+export interface SharedEditsController {
+  readonly client: SharedEditsClient;
+  readonly open: boolean;
+  setOpen(open: boolean): void;
+  toggleOpen(): boolean;
+  submitEdit(input: SharedEditOpInput): SubmitEditClientResult;
+  status(): SharedEditsStatus;
+  stop(): void;
+}
+
+export interface AttachSharedEditsOptions {
+  readonly doc?: Document | null;
+  readonly win?: Window | null;
+  readonly pathname?: string;
+  readonly origin?: string;
+  readonly authorId?: string;
+  readonly fetchFn?: typeof fetch;
+  readonly now?: () => number;
+  readonly pollIntervalMs?: number;
+  readonly mountHud?: boolean;
+}
+
+/**
+ * Attaches the Phase-3 Shared World Edits client & compact WCAG HUD to `app`.
+ * Strictly performs ZERO network calls on `/r/<ring>` untouched worlds.
+ */
+export function attachSharedEdits(
+  app: App,
+  opts: AttachSharedEditsOptions = {},
+): SharedEditsController {
+  const doc = opts.doc !== undefined ? opts.doc : typeof document !== 'undefined' ? document : null;
+  const win = opts.win !== undefined ? opts.win : typeof window !== 'undefined' ? window : null;
+  const pathname =
+    typeof opts.pathname === 'string'
+      ? opts.pathname
+      : typeof win?.location?.pathname === 'string'
+        ? win.location.pathname
+        : '/r/';
+  const sharedMode = isSharedWorldPathname(pathname);
+
+  let stopped = false;
+  let drawerOpen = false;
+
+  let pillBtn: HTMLButtonElement | null = null;
+  let drawerEl: HTMLDivElement | null = null;
+  let modeMetaEl: HTMLDivElement | null = null;
+  let countsEl: HTMLDivElement | null = null;
+  let noticeEl: HTMLDivElement | null = null;
+  let hideAgentsBtn: HTMLButtonElement | null = null;
+  let rootEl: HTMLDivElement | null = null;
+  let releaseStyle: (() => void) | null = null;
+
+  const renderHud = (st: SharedEditsStatus): void => {
+    if (stopped || !pillBtn || !modeMetaEl || !countsEl || !noticeEl || !hideAgentsBtn) return;
+    const badge = !st.sharedMode
+      ? 'Local'
+      : st.pendingCount > 0
+        ? `${st.pendingCount} pending`
+        : `${st.syncedCount} synced`;
+    pillBtn.textContent = `Edits · ${badge} (Alt+Shift+X)`;
+    pillBtn.setAttribute('aria-expanded', String(drawerOpen));
+    const chunkLabel = st.activeChunk
+      ? `chunk (${st.activeChunk.chunkX}, ${st.activeChunk.chunkY}, ${st.activeChunk.chunkZ})`
+      : 'chunk (0, 0, 0)';
+    modeMetaEl.textContent = st.sharedMode
+      ? `Shared /w/ sync (${st.online ? 'online' : 'offline'}) · ${chunkLabel}`
+      : `Untouched /r/ (zero network) · ${chunkLabel}`;
+    countsEl.textContent = `Pending: ${st.pendingCount} · Synced: ${st.syncedCount} · Rolled back: ${st.rolledBackCount}`;
+    noticeEl.textContent = st.lastNotice ?? '';
+    hideAgentsBtn.setAttribute('aria-pressed', String(st.hideAgents));
+    hideAgentsBtn.textContent = st.hideAgents ? 'AI Edits: Hidden' : 'Hide AI Edits';
+  };
+
+  const client = createSharedEditsClient({
+    origin: opts.origin,
+    ringKey: app.spec?.name ?? '',
+    circumferenceM: app.spec?.circumferenceM ?? 262_144,
+    authorId: opts.authorId,
+    sharedMode,
+    fetchFn: opts.fetchFn,
+    now: opts.now,
+    pollIntervalMs: opts.pollIntervalMs,
+    readPos: () => app.readLiveView?.()?.pos,
+    doc,
+    win,
+    onStatusChange: (st) => {
+      renderHud(st);
+      dispatchDocEvent(doc, SHARED_EDITS_STATUS_EVENT, st);
+    },
+    onDelta: (detail: SharedEditDeltaEventDetail) => {
+      dispatchDocEvent(doc, SHARED_EDITS_DELTA_EVENT, detail);
+    },
+  });
+
+  const initialPos = app.readLiveView?.()?.pos;
+  if (initialPos) client.setPosition(initialPos);
+
+  const setOpen = (next: boolean): void => {
+    if (stopped) return;
+    drawerOpen = Boolean(next);
+    if (drawerEl) drawerEl.hidden = !drawerOpen;
+    if (pillBtn) pillBtn.setAttribute('aria-expanded', String(drawerOpen));
+  };
+
+  const toggleOpen = (): boolean => {
+    setOpen(!drawerOpen);
+    return drawerOpen;
+  };
+
+  const onRootKeyDown = (ev: Event): void => {
+    const keyEv = ev as KeyboardEvent;
+    if (keyEv.code === 'Escape') {
+      if (drawerOpen) {
+        setOpen(false);
+        pillBtn?.focus?.();
+      }
+      return;
+    }
+    const isPlainH =
+      keyEv.code === 'KeyH' && !keyEv.altKey && !keyEv.ctrlKey && !keyEv.metaKey && !keyEv.shiftKey;
+    const isToggle =
+      keyEv.code === SHARED_EDITS_TOGGLE_KEY &&
+      Boolean(keyEv.altKey) &&
+      Boolean(keyEv.shiftKey) &&
+      !keyEv.ctrlKey &&
+      !keyEv.metaKey;
+    if (isPlainH || isToggle) return;
+    keyEv.stopPropagation?.();
+  };
+
+  const shouldMountHud =
+    opts.mountHud !== false && doc !== null && typeof doc.createElement === 'function';
+  if (shouldMountHud && doc) {
+    releaseStyle = acquireHudStyle(doc);
+
+    rootEl = doc.createElement('div');
+    rootEl.className = 'aw-se-root';
+    rootEl.setAttribute('data-panel', 'shared-edits');
+
+    drawerEl = doc.createElement('div');
+    drawerEl.className = 'aw-se-drawer';
+    drawerEl.id = 'aw-shared-edits-drawer';
+    drawerEl.hidden = true;
+    drawerEl.setAttribute('role', 'region');
+    drawerEl.setAttribute('aria-label', 'Shared World Edits');
+
+    const head = doc.createElement('div');
+    head.className = 'aw-se-head';
+    const title = doc.createElement('h2');
+    title.className = 'aw-se-title';
+    title.textContent = 'Shared World Edits';
+    const closeBtn = doc.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'aw-se-btn';
+    closeBtn.textContent = 'Close';
+    closeBtn.setAttribute('aria-label', 'Close Shared World Edits drawer');
+    closeBtn.addEventListener('click', () => {
+      setOpen(false);
+      pillBtn?.focus?.();
+    });
+    head.appendChild(title);
+    head.appendChild(closeBtn);
+
+    modeMetaEl = doc.createElement('div');
+    modeMetaEl.className = 'aw-se-meta';
+
+    countsEl = doc.createElement('div');
+    countsEl.className = 'aw-se-counts';
+
+    noticeEl = doc.createElement('div');
+    noticeEl.className = 'aw-se-notice';
+    noticeEl.setAttribute('aria-live', 'polite');
+
+    const actions = doc.createElement('div');
+    actions.className = 'aw-se-actions';
+
+    hideAgentsBtn = doc.createElement('button');
+    hideAgentsBtn.type = 'button';
+    hideAgentsBtn.className = 'aw-se-btn';
+    hideAgentsBtn.setAttribute('aria-pressed', 'false');
+    hideAgentsBtn.textContent = 'Hide AI Edits';
+    hideAgentsBtn.addEventListener('click', () => {
+      client.setHideAgents(!client.status().hideAgents);
+    });
+
+    const undoBtn = doc.createElement('button');
+    undoBtn.type = 'button';
+    undoBtn.className = 'aw-se-btn';
+    undoBtn.textContent = 'Undo Last';
+    undoBtn.addEventListener('click', () => {
+      client.undoLastLocalOp();
+    });
+
+    const rollbackBtn = doc.createElement('button');
+    rollbackBtn.type = 'button';
+    rollbackBtn.className = 'aw-se-btn';
+    rollbackBtn.textContent = 'Rollback My Edits';
+    rollbackBtn.addEventListener('click', () => {
+      void client.rollbackAuthorEdits();
+    });
+
+    actions.appendChild(hideAgentsBtn);
+    actions.appendChild(undoBtn);
+    actions.appendChild(rollbackBtn);
+
+    drawerEl.appendChild(head);
+    drawerEl.appendChild(modeMetaEl);
+    drawerEl.appendChild(countsEl);
+    drawerEl.appendChild(noticeEl);
+    drawerEl.appendChild(actions);
+
+    pillBtn = doc.createElement('button');
+    pillBtn.type = 'button';
+    pillBtn.className = 'aw-se-pill';
+    pillBtn.setAttribute('aria-controls', drawerEl.id);
+    pillBtn.setAttribute('aria-expanded', 'false');
+    pillBtn.addEventListener('click', () => {
+      toggleOpen();
+    });
+
+    rootEl.appendChild(drawerEl);
+    rootEl.appendChild(pillBtn);
+    rootEl.addEventListener('keydown', onRootKeyDown);
+    (doc.body ?? doc.documentElement)?.appendChild(rootEl);
+    renderHud(client.status());
+  }
+
+  const onWindowKeyDown = (ev: Event): void => {
+    if (stopped) return;
+    const keyEv = ev as KeyboardEvent;
+    if (keyEv.code === 'Escape' && drawerOpen) {
+      setOpen(false);
+      pillBtn?.focus?.();
+      return;
+    }
+    if (!shouldToggleSharedEditsHud(keyEv, doc)) return;
+    keyEv.preventDefault?.();
+    toggleOpen();
+  };
+  // Use capture phase so Escape closes the drawer before input capture calls preventDefault().
+  win?.addEventListener?.('keydown', onWindowKeyDown, true);
+
+  const onOpEvent = (ev: Event): void => {
+    if (stopped) return;
+    const detail = (ev as CustomEvent<SharedEditOpInput> | undefined)?.detail;
+    if (!detail || typeof detail !== 'object') return;
+    const res = client.submitEdit(detail);
+    if (res.ok && res.queuedForNetwork) {
+      void client.flushQueue();
+    }
+  };
+  doc?.addEventListener?.(SHARED_EDITS_OP_EVENT, onOpEvent);
+
+  const offRing = app.onRingChange?.((next) => {
+    if (stopped) return;
+    const nextPath =
+      typeof opts.pathname === 'string'
+        ? opts.pathname
+        : typeof win?.location?.pathname === 'string'
+          ? win.location.pathname
+          : '/r/';
+    client.setRing(
+      next.spec?.name ?? '',
+      next.spec?.circumferenceM ?? 262_144,
+      isSharedWorldPathname(nextPath),
+    );
+    if (next.spawn) client.setPosition(next.spawn);
+  });
+
+  client.start();
+
+  return {
+    client,
+    get open(): boolean {
+      return drawerOpen && !stopped;
+    },
+    setOpen,
+    toggleOpen,
+    submitEdit: (input) => client.submitEdit(input),
+    status: () => client.status(),
+    stop(): void {
+      if (stopped) return;
+      stopped = true;
+      drawerOpen = false;
+      safeCall(offRing);
+      safeCall(() => win?.removeEventListener?.('keydown', onWindowKeyDown, true));
+      safeCall(() => doc?.removeEventListener?.(SHARED_EDITS_OP_EVENT, onOpEvent));
+      safeCall(() => rootEl?.removeEventListener?.('keydown', onRootKeyDown));
+      safeCall(() => rootEl?.remove?.());
+      rootEl = null;
+      pillBtn = null;
+      drawerEl = null;
+      modeMetaEl = null;
+      countsEl = null;
+      noticeEl = null;
+      hideAgentsBtn = null;
+      safeCall(releaseStyle);
+      releaseStyle = null;
+      client.stop();
+    },
+  };
+}
