@@ -14,6 +14,7 @@ import {
   lightAtInto,
   timeForDayFraction,
 } from '@arcward/light';
+import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { ringContext } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
@@ -805,7 +806,7 @@ describe('sim-ring-thermals — auto-discovered system (order: 125), isolation, 
     expect(getGliderState(world)?.active).toBe(false);
   });
 
-  it('meets steady-state per-tick CPU budget (< 0.05 ms real budget; 10x CI cap 0.5 ms per AGENTS.md rule 9)', () => {
+  it('meets steady-state per-tick CPU budget (< 0.05 ms real budget; 10x CI cap 0.5 ms per AGENTS.md rule 9)', async () => {
     const { spec } = ringSpecFromName('sys-budget', presets.great);
     const ground = createFlatGround(spec.circumferenceM, 0);
     const sample = createThermalSample();
@@ -843,29 +844,22 @@ describe('sim-ring-thermals — auto-discovered system (order: 125), isolation, 
       pitch: 0,
     };
 
-    // Warm up JIT.
-    for (let i = 0; i < 500; i++) {
-      evaluateThermalField(spec, glider.pos, glider.pos.h, i * TICK_S, cols, 0, sample);
-      stepThermalGlide(glider, spec, ground, null, sample, controls, TICK_S);
-      glider.pos.h = 500;
-      glider.active = true;
-    }
-
-    const iters = 5_000;
-    const t0 = performance.now();
-    for (let i = 0; i < iters; i++) {
-      evaluateThermalField(spec, glider.pos, glider.pos.h, i * TICK_S, cols, 0, sample);
-      stepThermalGlide(glider, spec, ground, null, sample, controls, TICK_S);
-      if (!glider.active) {
-        glider.pos.h = 500;
-        glider.active = true;
+    const iters = 1_000;
+    const m = await measureBudget(() => {
+      for (let i = 0; i < iters; i++) {
+        evaluateThermalField(spec, glider.pos, glider.pos.h, i * TICK_S, cols, 0, sample);
+        stepThermalGlide(glider, spec, ground, null, sample, controls, TICK_S);
+        if (!glider.active) {
+          glider.pos.h = 500;
+          glider.active = true;
+        }
       }
-    }
-    const meanMs = (performance.now() - t0) / iters;
+    });
+    const perTickMs = m.normalisedMs / iters;
     console.log(
-      `[sim-ring-thermals] steady-state evaluateThermalField + stepThermalGlide (${iters} ticks): ${(meanMs * 1000).toFixed(2)} us/tick (real budget 50 us)`,
+      `[sim-ring-thermals] steady-state evaluateThermalField + stepThermalGlide (${iters} ticks/round): ${(perTickMs * 1000).toFixed(2)} us/tick after runner factor ${m.runnerFactor.toFixed(2)} (real budget 50 us)`,
     );
     // Real budget: 0.05 ms (50 us); test fails only at 10x = 0.5 ms per AGENTS.md rule 9.
-    expect(meanMs).toBeLessThan(0.5);
+    expect(perTickMs).toBeLessThan(0.5);
   });
 });
