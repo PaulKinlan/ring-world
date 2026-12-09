@@ -8,12 +8,14 @@ import {
   FAUNA_MAX_CREATURES,
   type FaunaCreatureBuffer,
 } from './types.ts';
+import { getFaunaSteeringWasmKernel } from './wasm/index.ts';
 
 const TWO_PI = 2 * Math.PI;
 const GRID_SIDE = 16;
 const GRID_BUCKETS = GRID_SIDE * GRID_SIDE;
 const GRID_MASK = GRID_SIDE - 1;
 const BUCKET_INV_SIZE = 1 / 50; // 50 m cells -> 800 m toroidal window
+const SKIP_BEHAVIOR_SENTINEL = 255;
 
 // Module-level reusable transient scratch buffers (strictly overwritten within a single call;
 // per-world persistent ground cache lives on FaunaGroundCache inside FaunaRuntime).
@@ -21,6 +23,10 @@ const gridHead = new Int16Array(GRID_BUCKETS);
 const gridNext = new Int16Array(FAUNA_MAX_CREATURES);
 const scratchRelS = new Float32Array(FAUNA_MAX_CREATURES);
 const scratchRelU = new Float32Array(FAUNA_MAX_CREATURES);
+const scratchSteerS = new Float64Array(FAUNA_MAX_CREATURES);
+const scratchSteerU = new Float64Array(FAUNA_MAX_CREATURES);
+const scratchTargetSpd = new Float64Array(FAUNA_MAX_CREATURES);
+const scratchBehavior = new Uint8Array(FAUNA_MAX_CREATURES);
 const tmpPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 const anchorTmpPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 
@@ -89,46 +95,13 @@ export function resetSteeringGroundCache(cache: FaunaGroundCache): void {
  * Uses an O(1)-per-creature spatial hash grid (`16×16` buckets of `50 m`) and staggered
  * terrain-height resampling so full `192`-creature updates finish well below `0.4 ms/tick`.
  */
-export function stepCreaturesInPlace(
-  buf: FaunaCreatureBuffer,
+function advanceHerdsInPlace(
   herds: ActiveHerdBuffer,
   catalog: FaunaCatalog,
-  playerPos: Readonly<RingPos>,
-  playerSpeedMps: number,
-  sunDotUp: number,
-  waterLevelM: number,
   halfWidthM: number,
-  circumferenceM: number,
   tilesAround0: number,
-  tickSeq: number,
   dtS: number,
-  ground: Ground | null,
-  groundCache: FaunaGroundCache,
 ): void {
-  const n = buf.count;
-  if (n <= 0 || dtS <= 0) return;
-
-  gridHead.fill(-1);
-
-  // 1. Project every creature relative to `playerPos` in O(N) & bin into spatial buckets.
-  for (let i = 0; i < n; i++) {
-    tmpPos.ts0 = buf.ts0[i] as number;
-    tmpPos.s = buf.s[i] as number;
-    tmpPos.u = buf.u[i] as number;
-    tmpPos.h = buf.h[i] as number;
-    const ds = deltaPosS(playerPos, tmpPos, circumferenceM);
-    const du = tmpPos.u - playerPos.u;
-    scratchRelS[i] = ds;
-    scratchRelU[i] = du;
-
-    const gx = Math.floor((ds + 400) * BUCKET_INV_SIZE) & GRID_MASK;
-    const gy = Math.floor((du + 400) * BUCKET_INV_SIZE) & GRID_MASK;
-    const bucket = (gy << 4) | gx;
-    gridNext[i] = gridHead[bucket] as number;
-    gridHead[bucket] = i;
-  }
-
-  // Advance resident herd baselines gently along their migration heading.
   const hCount = herds.count;
   for (let hIdx = 0; hIdx < hCount; hIdx++) {
     const timer = herds.fleeTimerS[hIdx] as number;
@@ -157,17 +130,48 @@ export function stepCreaturesInPlace(
       herds.anchorU[hIdx] = nextU;
     }
   }
+}
 
-  const invHalfPI = 1 / TWO_PI;
-  const maxU = Math.max(8, halfWidthM - 4);
+function computeSteeringForcesTs(
+  buf: FaunaCreatureBuffer,
+  herds: ActiveHerdBuffer,
+  catalog: FaunaCatalog,
+  playerPos: Readonly<RingPos>,
+  playerSpeedMps: number,
+  sunDotUp: number,
+  circumferenceM: number,
+  tickSeq: number,
+): void {
+  const n = buf.count;
+  gridHead.fill(-1);
+
+  for (let i = 0; i < n; i++) {
+    tmpPos.ts0 = buf.ts0[i] as number;
+    tmpPos.s = buf.s[i] as number;
+    tmpPos.u = buf.u[i] as number;
+    tmpPos.h = buf.h[i] as number;
+    const ds = deltaPosS(playerPos, tmpPos, circumferenceM);
+    const du = tmpPos.u - playerPos.u;
+    scratchRelS[i] = ds;
+    scratchRelU[i] = du;
+
+    const gx = Math.floor((ds + 400) * BUCKET_INV_SIZE) & GRID_MASK;
+    const gy = Math.floor((du + 400) * BUCKET_INV_SIZE) & GRID_MASK;
+    const bucket = (gy << 4) | gx;
+    gridNext[i] = gridHead[bucket] as number;
+    gridHead[bucket] = i;
+  }
+
   const calmPlayer = playerSpeedMps <= 1.2;
   const fastPlayer = playerSpeedMps > 3.2;
 
-  // 2. Steer & integrate each creature cleanly.
   for (let i = 0; i < n; i++) {
     const spId = buf.speciesId[i] as number;
     const sp = catalog.species[spId] as FaunaSpecies | undefined;
-    if (!sp) continue;
+    if (!sp) {
+      scratchBehavior[i] = SKIP_BEHAVIOR_SENTINEL;
+      continue;
+    }
 
     const herdIdx = buf.herdIndex[i] as number;
     const relS = scratchRelS[i] as number;
@@ -175,7 +179,6 @@ export function stepCreaturesInPlace(
     const distSqPlayer = relS * relS + relU * relU;
     const distPlayer = distSqPlayer > 1e-6 ? Math.sqrt(distSqPlayer) : 0.001;
 
-    // Neighborhood boid forces via 3×3 spatial hash buckets.
     const cgx = Math.floor((relS + 400) * BUCKET_INV_SIZE) & GRID_MASK;
     const cgy = Math.floor((relU + 400) * BUCKET_INV_SIZE) & GRID_MASK;
     const sepRadius = Math.max(2.0, sp.bodyLengthM * 2.4);
@@ -218,7 +221,6 @@ export function stepCreaturesInPlace(
       }
     }
 
-    // Home-herd tether keeps flocks cohesive around their baseline anchor.
     anchorTmpPos.ts0 = herds.anchorTs0[herdIdx] as number;
     anchorTmpPos.s = herds.anchorS[herdIdx] as number;
     anchorTmpPos.u = herds.anchorU[herdIdx] as number;
@@ -236,7 +238,6 @@ export function stepCreaturesInPlace(
       steerU += alignU * invN * 0.35 + cohU * invN * 0.14;
     }
 
-    // Circadian activity & non-combat player interaction.
     let roosting = false;
     if (sp.activityCycle === 'diurnal' && sunDotUp < -0.05) roosting = true;
     else if (sp.activityCycle === 'nocturnal' && sunDotUp > 0.2) roosting = true;
@@ -276,7 +277,6 @@ export function stepCreaturesInPlace(
     } else if (calmPlayer && distPlayer < 30 && distPlayer > 6) {
       desiredBehavior = FAUNA_BEHAVIOR_ID.curious;
       targetSpeed = sp.cruiseSpeedMps * 0.3;
-      // Gently orient/drift toward calm observer while preserving minimum personal space > 6 m.
       steerS -= (relS / distPlayer) * 0.45;
       steerU -= (relU / distPlayer) * 0.45;
     } else if (sp.bodyPlan === 'shoaler') {
@@ -289,38 +289,148 @@ export function stepCreaturesInPlace(
       if (desiredBehavior === FAUNA_BEHAVIOR_ID.graze) targetSpeed *= 0.28;
     }
 
-    // Smooth steering acceleration toward desired velocity.
-    let vS = (buf.velS[i] as number) + steerS * dtS * 2.4;
-    let vU = (buf.velU[i] as number) + steerU * dtS * 2.4;
-    const curSpd = Math.hypot(vS, vU);
-    if (curSpd > 1e-4) {
-      const blendSpd = curSpd + (targetSpeed - curSpd) * Math.min(1, dtS * 3.5);
-      const scale = blendSpd / curSpd;
-      vS *= scale;
-      vU *= scale;
+    scratchSteerS[i] = steerS;
+    scratchSteerU[i] = steerU;
+    scratchTargetSpd[i] = targetSpeed;
+    scratchBehavior[i] = desiredBehavior;
+  }
+}
+
+function stepCreaturesInternal(
+  buf: FaunaCreatureBuffer,
+  herds: ActiveHerdBuffer,
+  catalog: FaunaCatalog,
+  playerPos: Readonly<RingPos>,
+  playerSpeedMps: number,
+  sunDotUp: number,
+  waterLevelM: number,
+  halfWidthM: number,
+  circumferenceM: number,
+  tilesAround0: number,
+  tickSeq: number,
+  dtS: number,
+  ground: Ground | null,
+  groundCache: FaunaGroundCache,
+  useWasm: boolean,
+): void {
+  const n = buf.count;
+  if (n <= 0 || dtS <= 0) return;
+
+  advanceHerdsInPlace(herds, catalog, halfWidthM, tilesAround0, dtS);
+
+  const invHalfPI = 1 / TWO_PI;
+  const maxU = Math.max(8, halfWidthM - 4);
+
+  const kernel = useWasm ? getFaunaSteeringWasmKernel() : null;
+  const usedWasm =
+    kernel?.run(
+      buf,
+      herds,
+      catalog,
+      playerPos.ts0,
+      playerPos.s,
+      playerPos.u,
+      playerSpeedMps,
+      sunDotUp,
+      circumferenceM,
+      tilesAround0,
+      maxU,
+      dtS,
+      tickSeq,
+    ) ?? false;
+
+  if (!usedWasm) {
+    computeSteeringForcesTs(
+      buf,
+      herds,
+      catalog,
+      playerPos,
+      playerSpeedMps,
+      sunDotUp,
+      circumferenceM,
+      tickSeq,
+    );
+  }
+
+  const relSArr = usedWasm && kernel ? kernel.relS : scratchRelS;
+  const relUArr = usedWasm && kernel ? kernel.relU : scratchRelU;
+  const steerSArr = usedWasm && kernel ? kernel.outSteerS : scratchSteerS;
+  const steerUArr = usedWasm && kernel ? kernel.outSteerU : scratchSteerU;
+  const targetSpdArr = usedWasm && kernel ? kernel.outTargetSpd : scratchTargetSpd;
+  const behaviorArr = usedWasm && kernel ? kernel.outBehavior : scratchBehavior;
+  const wTs0 = usedWasm && kernel ? kernel.outTs0 : buf.ts0;
+  const wS = usedWasm && kernel ? kernel.outS : buf.s;
+  const wU = usedWasm && kernel ? kernel.outU : buf.u;
+
+  // Steer & integrate each creature cleanly in place.
+  for (let i = 0; i < n; i++) {
+    const rawBehavior = behaviorArr[i] as number;
+    if (rawBehavior === SKIP_BEHAVIOR_SENTINEL) continue;
+    const sp = catalog.species[buf.speciesId[i] as number] as FaunaSpecies | undefined;
+    if (!sp) continue;
+
+    const desiredBehavior = rawBehavior & 127;
+    const integratedInWasm = usedWasm && (rawBehavior & 128) === 0;
+
+    const herdIdx = buf.herdIndex[i] as number;
+    const relS = relSArr[i] as number;
+    const relU = relUArr[i] as number;
+
+    let vS: number;
+    let vU: number;
+    let nextTs0: number;
+    let nextS: number;
+    let nextU: number;
+    let speedMag: number;
+
+    if (integratedInWasm) {
+      vS = steerSArr[i] as number;
+      vU = steerUArr[i] as number;
+      speedMag = targetSpdArr[i] as number;
+      nextTs0 = wTs0[i] as number;
+      nextS = wS[i] as number;
+      nextU = wU[i] as number;
+      buf.ts0[i] = nextTs0;
+      buf.s[i] = nextS;
     } else {
-      const yaw = buf.yawRad[i] as number;
-      vS = Math.cos(yaw) * targetSpeed;
-      vU = Math.sin(yaw) * targetSpeed;
-    }
+      const steerS = steerSArr[i] as number;
+      const steerU = steerUArr[i] as number;
+      const targetSpeed = targetSpdArr[i] as number;
 
-    // Clamp non-finite velocity safeguard.
-    if (!Number.isFinite(vS) || !Number.isFinite(vU)) {
-      vS = targetSpeed;
-      vU = 0;
-    }
+      // Smooth steering acceleration toward desired velocity.
+      vS = (buf.velS[i] as number) + steerS * dtS * 2.4;
+      vU = (buf.velU[i] as number) + steerU * dtS * 2.4;
+      const curSpd = Math.sqrt(vS * vS + vU * vU);
+      if (curSpd > 1e-4) {
+        const blendSpd = curSpd + (targetSpeed - curSpd) * Math.min(1, dtS * 3.5);
+        const scale = blendSpd / curSpd;
+        vS *= scale;
+        vU *= scale;
+      } else {
+        const yaw = buf.yawRad[i] as number;
+        vS = Math.cos(yaw) * targetSpeed;
+        vU = Math.sin(yaw) * targetSpeed;
+      }
 
-    const rawNextS = (buf.s[i] as number) + vS * dtS;
-    writeNormalizedTileS(buf.ts0, buf.s, i, buf.ts0[i] as number, rawNextS, tilesAround0);
-    const nextTs0 = buf.ts0[i] as number;
-    const nextS = buf.s[i] as number;
-    let nextU = (buf.u[i] as number) + vU * dtS;
-    if (nextU < -maxU) {
-      nextU = -maxU;
-      vU = Math.abs(vU);
-    } else if (nextU > maxU) {
-      nextU = maxU;
-      vU = -Math.abs(vU);
+      // Clamp non-finite velocity safeguard.
+      if (!Number.isFinite(vS) || !Number.isFinite(vU)) {
+        vS = targetSpeed;
+        vU = 0;
+      }
+
+      const rawNextS = (buf.s[i] as number) + vS * dtS;
+      writeNormalizedTileS(buf.ts0, buf.s, i, buf.ts0[i] as number, rawNextS, tilesAround0);
+      nextTs0 = buf.ts0[i] as number;
+      nextS = buf.s[i] as number;
+      nextU = (buf.u[i] as number) + vU * dtS;
+      if (nextU < -maxU) {
+        nextU = -maxU;
+        vU = Math.abs(vU);
+      } else if (nextU > maxU) {
+        nextU = maxU;
+        vU = -Math.abs(vU);
+      }
+      speedMag = Math.sqrt(vS * vS + vU * vU);
     }
 
     // Query terrain ground height (staggered 1-in-3 ticks for calm creatures or when displaced > 1 m).
@@ -385,8 +495,7 @@ export function stepCreaturesInPlace(
     const yaw = Math.atan2(vU, vS);
     const stride = Math.max(0.8, sp.bodyLengthM * 1.2);
     const nextGait = floorMod(
-      (buf.gaitPhase[i] as number) +
-        (Math.hypot(vS, vU) / stride) * TWO_PI * dtS * invHalfPI * 0.45,
+      (buf.gaitPhase[i] as number) + (speedMag / stride) * TWO_PI * dtS * invHalfPI * 0.45,
       TWO_PI,
     );
 
@@ -399,4 +508,80 @@ export function stepCreaturesInPlace(
     buf.gaitPhase[i] = Number.isFinite(nextGait) ? nextGait : 0;
     buf.behaviorId[i] = desiredBehavior;
   }
+}
+
+/**
+ * Steps active creature positions, headings, gait phases, and non-combat behaviors strictly in place.
+ * Uses the synchronous WAT/WASM spatial-hash flocking kernel (falling back cleanly to pure TS)
+ * so full `192`-creature updates finish well below `0.4 ms/tick`.
+ */
+export function stepCreaturesInPlace(
+  buf: FaunaCreatureBuffer,
+  herds: ActiveHerdBuffer,
+  catalog: FaunaCatalog,
+  playerPos: Readonly<RingPos>,
+  playerSpeedMps: number,
+  sunDotUp: number,
+  waterLevelM: number,
+  halfWidthM: number,
+  circumferenceM: number,
+  tilesAround0: number,
+  tickSeq: number,
+  dtS: number,
+  ground: Ground | null,
+  groundCache: FaunaGroundCache,
+): void {
+  stepCreaturesInternal(
+    buf,
+    herds,
+    catalog,
+    playerPos,
+    playerSpeedMps,
+    sunDotUp,
+    waterLevelM,
+    halfWidthM,
+    circumferenceM,
+    tilesAround0,
+    tickSeq,
+    dtS,
+    ground,
+    groundCache,
+    true,
+  );
+}
+
+/** Pure-TS reference path exported exclusively for differential & speedup verification. */
+export function stepCreaturesInPlaceTs(
+  buf: FaunaCreatureBuffer,
+  herds: ActiveHerdBuffer,
+  catalog: FaunaCatalog,
+  playerPos: Readonly<RingPos>,
+  playerSpeedMps: number,
+  sunDotUp: number,
+  waterLevelM: number,
+  halfWidthM: number,
+  circumferenceM: number,
+  tilesAround0: number,
+  tickSeq: number,
+  dtS: number,
+  ground: Ground | null,
+  groundCache: FaunaGroundCache,
+): void {
+  stepCreaturesInternal(
+    buf,
+    herds,
+    catalog,
+    playerPos,
+    playerSpeedMps,
+    sunDotUp,
+    waterLevelM,
+    halfWidthM,
+    circumferenceM,
+    tilesAround0,
+    tickSeq,
+    dtS,
+    ground,
+    groundCache,
+    false,
+  );
 }
