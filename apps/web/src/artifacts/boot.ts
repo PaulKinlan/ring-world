@@ -48,6 +48,7 @@ import {
 import { createWater, featuresNear, type RingContext, ringContext } from '@arcward/worldgen';
 import type { App } from '../app.ts';
 import { subscribeAudioA11yPreferences } from '../audio/a11y-bridge.ts';
+import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { sectorOf } from '../world.ts';
 import {
   buildArtifactPermalink,
@@ -77,41 +78,59 @@ export interface PhysicalArtifactsController {
   stop(): void;
 }
 
-function isEditableTarget(target: EventTarget | null): boolean {
-  const el = target as HTMLElement | null;
-  if (!el?.tagName) return false;
-  if (el.isContentEditable || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') return true;
-  if (el.tagName !== 'INPUT') return false;
-  const type = (el as HTMLInputElement).type;
-  return type !== 'range' && type !== 'button' && type !== 'checkbox' && type !== 'radio';
-}
-
 /**
- * Guards `KeyY` so typing in fields, open modal `<dialog>`s, modified shortcuts,
- * key-repeat, already-prevented events, and `.aw-clean` view never trigger the composer.
+ * Guards `KeyY` so typing in fields (including Shadow DOM targets), IME composition,
+ * open modal `<dialog>`s / `[aria-modal="true"]`, modified shortcuts, key-repeat,
+ * already-prevented events, and `.aw-clean` view never trigger the composer.
  */
 export function shouldIgnoreArtifactHotkey(
   e: Pick<
     KeyboardEvent,
     'defaultPrevented' | 'repeat' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey' | 'target'
-  >,
+  > & {
+    readonly isComposing?: boolean;
+    readonly keyCode?: number;
+    readonly composedPath?: () => unknown[];
+  },
   doc: Pick<Document, 'querySelector'> | undefined,
 ): boolean {
-  if (e.defaultPrevented || e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) {
-    return true;
-  }
   if (
-    isEditableTarget(e.target) ||
-    isEditableTarget((doc as Document | undefined)?.activeElement ?? null)
+    e.defaultPrevented ||
+    e.repeat ||
+    e.isComposing ||
+    e.keyCode === 229 ||
+    e.ctrlKey ||
+    e.metaKey ||
+    e.altKey ||
+    e.shiftKey
   ) {
     return true;
   }
-  if (doc?.querySelector('dialog[open]')) return true;
+  let pathTarget: EventTarget | null | undefined;
+  if (typeof e.composedPath === 'function') {
+    try {
+      pathTarget = e.composedPath()[0] as EventTarget | undefined;
+    } catch {
+      pathTarget = undefined;
+    }
+  }
   if (
-    doc?.querySelector('.aw-ui.aw-clean') ||
-    (doc as Document | undefined)?.documentElement?.classList?.contains('aw-clean')
+    isEditableKeyTarget(pathTarget ?? e.target) ||
+    isEditableKeyTarget((doc as Document | undefined)?.activeElement ?? null)
   ) {
     return true;
+  }
+  if (hasOpenModalDialog(doc)) return true;
+  if ((doc as Document | undefined)?.documentElement?.classList?.contains('aw-clean')) {
+    return true;
+  }
+  if (typeof doc?.querySelector === 'function') {
+    try {
+      if (doc.querySelector('[aria-modal="true"]:not([hidden])') != null) return true;
+      if (doc.querySelector('.aw-ui.aw-clean') != null) return true;
+    } catch {
+      return false;
+    }
   }
   return false;
 }
@@ -827,9 +846,18 @@ export function attachPhysicalArtifacts(
         ownedAudioCtx = null;
       }
       if (ownsStore) {
-        void store.flush().finally(() => store.dispose());
+        void store
+          .flush()
+          .catch(() => {})
+          .finally(() => {
+            try {
+              store.dispose();
+            } catch {
+              // Isolate dispose errors during teardown.
+            }
+          });
       } else {
-        void store.flush();
+        void store.flush().catch(() => {});
       }
       if (doc) {
         doc.dispatchEvent(

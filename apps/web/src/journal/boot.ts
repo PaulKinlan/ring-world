@@ -35,6 +35,7 @@ import {
 } from '@arcward/ui';
 import { provinceBlendAt, type RingContext, ringContext } from '@arcward/worldgen';
 import type { App } from '../app.ts';
+import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { addressFromView, sectorOf } from '../world.ts';
 import { createFieldJournalStore, type FieldJournalStore } from './store.ts';
 
@@ -55,28 +56,6 @@ const PROVINCE_SAMPLE_STEP_M = 25;
 const SURVEY_DEDUP_TIME_S = 4;
 const SURVEY_DEDUP_DIST_M = 20;
 const LANDMARK_DEDUP_DIST_M = 15;
-
-function isEditableTarget(target: EventTarget | null): boolean {
-  if (!target || typeof target !== 'object') return false;
-  const el = target as { tagName?: string; isContentEditable?: boolean; type?: string };
-  if (el.isContentEditable) return true;
-  const tag = el.tagName?.toUpperCase();
-  if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
-  if (tag !== 'INPUT') return false;
-  const type = el.type?.toLowerCase();
-  return (
-    type !== 'range' &&
-    type !== 'button' &&
-    type !== 'checkbox' &&
-    type !== 'radio' &&
-    type !== 'submit' &&
-    type !== 'reset' &&
-    type !== 'file' &&
-    type !== 'image' &&
-    type !== 'color' &&
-    type !== 'hidden'
-  );
-}
 
 function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
   return (
@@ -116,6 +95,7 @@ export function shouldIgnoreJournalHotkey(
     'defaultPrevented' | 'repeat' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey' | 'target'
   > & {
     readonly isComposing?: boolean;
+    readonly keyCode?: number;
     readonly composedPath?: () => unknown[];
   },
   doc: Pick<Document, 'querySelector'> | undefined,
@@ -125,6 +105,7 @@ export function shouldIgnoreJournalHotkey(
     e.defaultPrevented ||
     e.repeat ||
     e.isComposing ||
+    e.keyCode === 229 ||
     e.ctrlKey ||
     e.metaKey ||
     e.altKey ||
@@ -132,21 +113,27 @@ export function shouldIgnoreJournalHotkey(
   ) {
     return true;
   }
-  const pathTarget =
-    typeof e.composedPath === 'function' ? (e.composedPath()[0] as EventTarget | undefined) : null;
-  if (isEditableTarget(pathTarget ?? null) || isEditableTarget(e.target)) return true;
-  if (isEditableTarget((doc as Document | undefined)?.activeElement ?? null)) return true;
+  let pathTarget: EventTarget | null | undefined = null;
+  if (typeof e.composedPath === 'function') {
+    try {
+      pathTarget = (e.composedPath()[0] as EventTarget | undefined) ?? null;
+    } catch {
+      pathTarget = null;
+    }
+  }
+  if (isEditableKeyTarget(pathTarget) || isEditableKeyTarget(e.target)) return true;
+  if (isEditableKeyTarget((doc as Document | undefined)?.activeElement ?? null)) return true;
+  if (hasOpenModalDialog(doc)) return true;
+  if ((doc as Document | undefined)?.documentElement?.classList?.contains('aw-clean')) {
+    return true;
+  }
   if (typeof doc?.querySelector === 'function') {
     try {
-      if (doc.querySelector('dialog[open]')) return true;
       if (doc.querySelector('[aria-modal="true"]:not([hidden])')) return true;
       if (doc.querySelector('.aw-ui.aw-clean')) return true;
     } catch {
       // Ignore querySelector errors on stub documents.
     }
-  }
-  if ((doc as Document | undefined)?.documentElement?.classList?.contains('aw-clean')) {
-    return true;
   }
   return false;
 }
@@ -805,7 +792,10 @@ export function attachFieldJournal(
       if (ownsStore && store) {
         const s = store;
         store = null;
-        void s.flush().finally(() => s.dispose());
+        void s
+          .flush()
+          .catch(() => {})
+          .finally(() => safeCall(() => s.dispose()));
       }
       if (doc) {
         safeCall(() =>
