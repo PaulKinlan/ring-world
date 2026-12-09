@@ -1,0 +1,117 @@
+// Runtime bridge for `?flags=world-lab` (#2219): publishes current geometry & generator state
+// to the dormant `@arcward/ui` `world-lab` panel and navigates cleanly when the player launches
+// a new geometry/generator configuration.
+import { obs } from '@arcward/obs';
+import {
+  parseWorldLabSelectionFromHref,
+  WORLD_LAB_APPLY_EVENT,
+  WORLD_LAB_DEFAULT_GENERATORS,
+  WORLD_LAB_EVENT,
+  WORLD_LAB_READY_EVENT,
+  type WorldLabApplyDetail,
+  type WorldLabDetail,
+  type WorldLabGeneratorOption,
+} from '@arcward/ui';
+import type { App } from '../app.ts';
+
+export interface AttachWorldLabOptions {
+  readonly navigate?: (path: string) => void;
+  readonly generators?: readonly WorldLabGeneratorOption[];
+}
+
+/** Attaches the `?flags=world-lab` bridge once `app.started` resolves. */
+export function attachWorldLab(app: App, opts: AttachWorldLabOptions = {}): () => void {
+  const generators = opts.generators ?? WORLD_LAB_DEFAULT_GENERATORS;
+  let disposed = false;
+  let offRing: (() => void) | undefined;
+
+  const currentHref = (): string =>
+    typeof window !== 'undefined' && window.location?.href
+      ? window.location.href
+      : '/r/amber-hollow?flags=world-lab';
+
+  const publish = (open?: boolean) => {
+    if (disposed || typeof document === 'undefined') return;
+    const href = currentHref();
+    const detail: WorldLabDetail = {
+      active: true,
+      ...(open !== undefined ? { open } : {}),
+      currentHref: href,
+      selection: parseWorldLabSelectionFromHref(href),
+      generators,
+    };
+    document.dispatchEvent(new CustomEvent<WorldLabDetail>(WORLD_LAB_EVENT, { detail }));
+  };
+
+  const onReady = () => {
+    if (!disposed) publish();
+  };
+
+  const onApply = (ev: Event) => {
+    if (disposed) return;
+    const detail = (ev as CustomEvent<WorldLabApplyDetail | undefined>).detail;
+    if (
+      !detail ||
+      typeof detail.url !== 'string' ||
+      !detail.url.startsWith('/') ||
+      detail.url.startsWith('//')
+    ) {
+      return;
+    }
+    obs.event('world_lab.launch', {
+      preset: detail.selection?.preset ?? 'open-ring',
+      ends: detail.selection?.ends ?? 'rim',
+      bands: detail.selection?.bands ?? 1,
+      generator: detail.selection?.generator ?? 'ring-v1',
+    });
+    if (opts.navigate) {
+      opts.navigate(detail.url);
+    } else if (typeof window !== 'undefined') {
+      window.location.assign(detail.url);
+    }
+  };
+
+  void app.started.then(
+    (ok) => {
+      if (!ok || disposed || typeof document === 'undefined') return;
+      document.addEventListener(WORLD_LAB_READY_EVENT, onReady);
+      document.addEventListener(WORLD_LAB_APPLY_EVENT, onApply);
+      offRing = app.onRingChange?.(() => {
+        if (!disposed) publish();
+      });
+      publish();
+    },
+    () => {
+      // Optional World Lab flag; startup errors are handled by the shell.
+    },
+  );
+
+  return () => {
+    if (disposed) return;
+    disposed = true;
+    const stopRing = offRing;
+    offRing = undefined;
+    try {
+      stopRing?.();
+    } catch {
+      // Continue cleanup even if onRingChange disposer throws.
+    }
+    if (typeof document !== 'undefined') {
+      try {
+        document.removeEventListener(WORLD_LAB_READY_EVENT, onReady);
+        document.removeEventListener(WORLD_LAB_APPLY_EVENT, onApply);
+        document.dispatchEvent(
+          new CustomEvent<WorldLabDetail>(WORLD_LAB_EVENT, {
+            detail: {
+              active: false,
+              currentHref: '/r/amber-hollow',
+              selection: { preset: 'open-ring', ends: 'rim', bands: 1, generator: 'ring-v1' },
+            },
+          }),
+        );
+      } catch {
+        // Ignore teardown errors.
+      }
+    }
+  };
+}

@@ -63,7 +63,7 @@ describe('@arcward/ui complete panel & workbench coverage', () => {
 
     expect(M1_PANEL_IDS.length).toBe(16);
     expect(M3_M6_PANEL_IDS.length).toBe(12);
-    expect(EXTENDED_PANELS.length).toBe(12);
+    expect(EXTENDED_PANELS.length).toBe(13);
 
     const uniqueCovered = new Set(WORKBENCH_COVERED_PANEL_IDS);
     expect(uniqueCovered.size).toBe(WORKBENCH_COVERED_PANEL_IDS.length);
@@ -137,6 +137,8 @@ describe('@arcward/ui complete panel & workbench coverage', () => {
 
     expect(payloads.toolDock.active).toBe(true);
     expect(payloads.toolDock.items.length).toBeGreaterThanOrEqual(2);
+    expect(payloads.worldLab.active).toBe(true);
+    expect(payloads.worldLab.selection.preset).toBe('island-three');
     expect(payloads.worldMarkings.counts?.ringCount).toBeGreaterThanOrEqual(1);
     expect(UI_MARKING_STAMP_IDS.length).toBe(16);
     expect(UI_MARKING_PIGMENT_IDS.length).toBe(6);

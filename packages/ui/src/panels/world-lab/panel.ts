@@ -1,0 +1,783 @@
+// Dormant World Lab — Geometry & Generator Switcher panel (`?flags=world-lab`, #2219).
+// Starts hidden (`el.hidden = true`), zero DOM nodes, zero `<style>` injection, and zero
+// per-frame work until activated via `WORLD_LAB_EVENT`. Zero `style.ts` edits; zero `innerHTML`.
+import { h, setAttr, uid } from '../../dom.ts';
+import type { Panel, UiApi } from '../../types.ts';
+import {
+  buildWorldLabUrl,
+  normalizeWorldLabDetail,
+  presetById,
+  WORLD_LAB_APPLY_EVENT,
+  WORLD_LAB_BAND_OPTIONS,
+  WORLD_LAB_DEFAULT_GENERATORS,
+  WORLD_LAB_EVENT,
+  WORLD_LAB_PRESETS,
+  WORLD_LAB_READY_EVENT,
+  type WorldLabApplyDetail,
+  type WorldLabBands,
+  type WorldLabGeneratorOption,
+  type WorldLabPresetId,
+  type WorldLabSelection,
+} from './types.ts';
+
+export const WORLD_LAB_PANEL_ID = 'world-lab';
+export const WORLD_LAB_STYLE_ID = 'aw-world-lab-style';
+
+export const WORLD_LAB_CSS = `
+.aw-panel.aw-p-world-lab {
+  padding: 0;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+.aw-panel.aw-p-world-lab[hidden],
+html.aw-clean .aw-panel.aw-p-world-lab,
+.aw-ui.aw-clean .aw-panel.aw-p-world-lab {
+  display: none;
+}
+.aw-ui button.aw-worldlab-open,
+button.aw-worldlab-open {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45em;
+  min-height: 32px;
+  padding: 0.36em 0.78em;
+  border-radius: 999px;
+  border: 1px solid #ffc872;
+  background: #101726;
+  color: #f4f7fc;
+  font-size: 0.85em;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.45);
+}
+.aw-ui button.aw-worldlab-open:hover:not(:disabled),
+button.aw-worldlab-open:hover:not(:disabled) {
+  background: #1a253a;
+  border-color: #ffe0a8;
+}
+dialog.aw-worldlab-dialog {
+  box-sizing: border-box;
+  width: min(38rem, calc(100vw - 2rem));
+  max-height: calc(100dvh - 2.5rem);
+  margin: auto;
+  padding: 1rem 1.15rem;
+  border-radius: 0.85em;
+  border: 1px solid #d4a656;
+  background: #0d1320;
+  color: #f4f7fc;
+  box-shadow: 0 22px 48px rgb(0 0 0 / 0.72);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  font-size: calc(0.86rem * clamp(0.75, var(--aw-scale, 1), 2));
+}
+dialog.aw-worldlab-dialog::backdrop {
+  background: rgb(6 9 14 / 0.68);
+}
+.aw-worldlab-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 0.45rem;
+}
+.aw-worldlab-title {
+  margin: 0;
+  font-size: 1.08em;
+  font-weight: 700;
+  color: #f4f7fc;
+}
+.aw-worldlab-sub {
+  margin: 0 0 0.8rem;
+  font-size: 0.86em;
+  color: #c2d2e8;
+}
+.aw-worldlab-section {
+  margin-bottom: 0.85rem;
+}
+.aw-worldlab-label {
+  display: block;
+  margin: 0 0 0.38rem;
+  font-size: 0.78em;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #a9bed9;
+}
+.aw-worldlab-presets {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
+  gap: 0.45rem;
+}
+.aw-ui button.aw-worldlab-card,
+button.aw-worldlab-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.2rem;
+  padding: 0.55rem 0.68rem;
+  min-height: 44px;
+  text-align: start;
+  border-radius: 0.55em;
+  border: 1px solid rgb(255 255 255 / 0.16);
+  background: #141c2c;
+  color: #f4f7fc;
+  cursor: pointer;
+}
+.aw-ui button.aw-worldlab-card[aria-pressed="true"],
+button.aw-worldlab-card[aria-pressed="true"] {
+  background: #1e2a42;
+  border-color: #ffc872;
+  box-shadow: inset 0 0 0 1px #ffc872;
+}
+.aw-worldlab-card-name {
+  font-weight: 700;
+  color: #f4f7fc;
+}
+.aw-worldlab-card-dim {
+  font-size: 0.78em;
+  color: #ffc872;
+  font-variant-numeric: tabular-nums;
+}
+.aw-worldlab-card-desc {
+  font-size: 0.78em;
+  color: #c2d2e8;
+  line-height: 1.3;
+}
+.aw-worldlab-bands {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+  gap: 0.45rem;
+}
+.aw-ui button.aw-worldlab-band,
+button.aw-worldlab-band {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.14rem;
+  padding: 0.48rem 0.65rem;
+  min-height: 44px;
+  text-align: start;
+  border-radius: 0.5em;
+  border: 1px solid rgb(255 255 255 / 0.16);
+  background: #141c2c;
+  color: #f4f7fc;
+  cursor: pointer;
+}
+.aw-ui button.aw-worldlab-band[aria-pressed="true"],
+button.aw-worldlab-band[aria-pressed="true"] {
+  background: #1e2a42;
+  border-color: #93e5ff;
+}
+.aw-ui button.aw-worldlab-band:disabled,
+button.aw-worldlab-band:disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
+}
+.aw-worldlab-note {
+  margin: 0.3rem 0 0;
+  font-size: 0.8em;
+  color: #a9bed9;
+}
+.aw-worldlab-select {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 38px;
+  padding: 0.42rem 0.65rem;
+  border-radius: 0.5em;
+  border: 1px solid #486285;
+  background: #090e18;
+  color: #f4f7fc;
+  font-size: 0.92em;
+}
+.aw-worldlab-url {
+  display: block;
+  padding: 0.48rem 0.65rem;
+  border-radius: 0.45em;
+  border: 1px solid #3d5678;
+  background: #090e18;
+  color: #bae6fd;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.8em;
+  word-break: break-all;
+}
+.aw-worldlab-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  margin-top: 0.85rem;
+}
+.aw-ui button.aw-worldlab-primary,
+button.aw-worldlab-primary {
+  min-height: 38px;
+  padding: 0.45rem 1rem;
+  border-radius: 999px;
+  border: 1px solid #ffc872;
+  background: #ffc872;
+  color: #0a0d14;
+  font-weight: 700;
+  cursor: pointer;
+}
+.aw-ui button.aw-worldlab-open:focus-visible,
+.aw-worldlab-dialog button:focus-visible,
+.aw-worldlab-select:focus-visible {
+  outline: 2px solid #9be6ff;
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .aw-p-world-lab,
+  .aw-p-world-lab *,
+  dialog.aw-worldlab-dialog,
+  dialog.aw-worldlab-dialog * {
+    transition: none !important;
+    animation: none !important;
+    scroll-behavior: auto !important;
+  }
+}
+@media (forced-colors: active) {
+  dialog.aw-worldlab-dialog {
+    forced-color-adjust: auto;
+    background: Canvas;
+    color: CanvasText;
+    border: 2px solid CanvasText;
+  }
+  .aw-ui button.aw-worldlab-open,
+  button.aw-worldlab-open,
+  .aw-ui button.aw-worldlab-card,
+  button.aw-worldlab-card,
+  .aw-ui button.aw-worldlab-band,
+  button.aw-worldlab-band,
+  .aw-worldlab-dialog button {
+    forced-color-adjust: auto;
+    background: ButtonFace;
+    color: ButtonText;
+    border: 1px solid ButtonText;
+  }
+  .aw-ui button.aw-worldlab-card[aria-pressed="true"],
+  .aw-ui button.aw-worldlab-band[aria-pressed="true"],
+  .aw-ui button.aw-worldlab-primary {
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+  }
+  .aw-worldlab-select {
+    background: Field;
+    color: FieldText;
+    border: 1px solid FieldText;
+  }
+}
+`;
+
+const styleUsersByDoc = new WeakMap<Document, number>();
+
+function acquireStyle(doc: Document): void {
+  const prev = styleUsersByDoc.get(doc) ?? 0;
+  styleUsersByDoc.set(doc, prev + 1);
+  const host = doc.head ?? doc.documentElement;
+  if (!host || doc.getElementById(WORLD_LAB_STYLE_ID)) return;
+  const style = doc.createElement('style');
+  style.id = WORLD_LAB_STYLE_ID;
+  style.textContent = WORLD_LAB_CSS;
+  host.append(style);
+}
+
+function releaseStyle(doc: Document): void {
+  const prev = styleUsersByDoc.get(doc) ?? 0;
+  const next = Math.max(0, prev - 1);
+  if (next === 0) {
+    styleUsersByDoc.delete(doc);
+    doc.getElementById(WORLD_LAB_STYLE_ID)?.remove();
+    return;
+  }
+  styleUsersByDoc.set(doc, next);
+}
+
+function isEditableTarget(target: EventTarget | null | undefined): boolean {
+  if (!target || typeof target !== 'object') return false;
+  const el = target as {
+    tagName?: string;
+    isContentEditable?: boolean;
+    type?: string;
+    getAttribute?: (name: string) => string | null;
+  };
+  if (el.isContentEditable) return true;
+  const ce = el.getAttribute?.('contenteditable')?.toLowerCase();
+  if (ce === '' || ce === 'true' || ce === 'plaintext-only') return true;
+  const role = el.getAttribute?.('role')?.toLowerCase();
+  if (role === 'textbox' || role === 'searchbox' || role === 'combobox') return true;
+  const tag = el.tagName?.toUpperCase();
+  if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (tag === 'INPUT') {
+    const type = el.type?.toLowerCase();
+    return (
+      type !== 'button' &&
+      type !== 'submit' &&
+      type !== 'reset' &&
+      type !== 'checkbox' &&
+      type !== 'radio' &&
+      type !== 'range' &&
+      type !== 'file' &&
+      type !== 'color' &&
+      type !== 'image'
+    );
+  }
+  return false;
+}
+
+function releaseForDialog(api: UiApi, doc: Document): void {
+  try {
+    if (api.exitPointerLock) api.exitPointerLock();
+    else if (doc.pointerLockElement && typeof doc.exitPointerLock === 'function') {
+      doc.exitPointerLock();
+    }
+  } catch {
+    // Ignore pointer-lock exit errors.
+  }
+  try {
+    api.releaseGameInput?.();
+  } catch {
+    // Ignore releaseGameInput errors.
+  }
+}
+
+const panel: Panel = {
+  id: WORLD_LAB_PANEL_ID,
+  area: 'top-right',
+  order: 6,
+  mount({ api, el, toast }) {
+    el.hidden = true;
+    const doc = el.ownerDocument;
+    let destroyed = false;
+    let active = false;
+    let styleAcquired = false;
+    let currentHref = '/r/amber-hollow';
+    let selection: WorldLabSelection = {
+      preset: 'open-ring',
+      ends: 'rim',
+      bands: 1,
+      generator: 'ring-v1',
+    };
+    let generators: readonly WorldLabGeneratorOption[] = WORLD_LAB_DEFAULT_GENERATORS;
+
+    let openBtn: HTMLButtonElement | null = null;
+    let dialog: HTMLDialogElement | null = null;
+    let closeBtn: HTMLButtonElement | null = null;
+    let presetButtons: Map<WorldLabPresetId, HTMLButtonElement> = new Map();
+    let bandButtons: Map<WorldLabBands, HTMLButtonElement> = new Map();
+    let bandNoteEl: HTMLParagraphElement | null = null;
+    let genSelect: HTMLSelectElement | null = null;
+    let genDescEl: HTMLParagraphElement | null = null;
+    let urlCodeEl: HTMLElement | null = null;
+    let returnFocusEl: HTMLElement | null = null;
+
+    const hasOpenModal = (): boolean =>
+      typeof doc.querySelector === 'function' &&
+      (doc.querySelector('dialog[open]') !== null ||
+        doc.querySelector('[aria-modal="true"]:not([hidden])') !== null);
+
+    const isClean = (): boolean =>
+      Boolean(
+        el.closest?.('.aw-ui.aw-clean') || doc.documentElement?.classList?.contains('aw-clean'),
+      );
+
+    const setStyleActive = (need: boolean) => {
+      if (need === styleAcquired) return;
+      styleAcquired = need;
+      if (need) acquireStyle(doc);
+      else releaseStyle(doc);
+    };
+
+    const syncControls = () => {
+      for (const [id, btn] of presetButtons) {
+        setAttr(btn, 'aria-pressed', String(selection.preset === id));
+      }
+      const isCaps = selection.ends === 'caps';
+      for (const [b, btn] of bandButtons) {
+        btn.disabled = !isCaps;
+        setAttr(btn, 'aria-pressed', String(isCaps && selection.bands === b));
+      }
+      if (bandNoteEl) {
+        bandNoteEl.textContent = isCaps
+          ? 'Switch between continuous landscape (Option A) and alternating land/window bands (Option B).'
+          : 'Select Island Three or Rama (closed end caps) to toggle cylinder window bands.';
+      }
+      if (genSelect) {
+        if (genSelect.value !== selection.generator) {
+          genSelect.value = selection.generator;
+        }
+        const match = generators.find((g) => g.id === selection.generator);
+        if (genDescEl) {
+          genDescEl.textContent = match?.description ?? '';
+        }
+      }
+      if (urlCodeEl) {
+        urlCodeEl.textContent = buildWorldLabUrl(currentHref, selection);
+      }
+    };
+
+    const populateGeneratorOptions = () => {
+      if (!genSelect) return;
+      const frag = doc.createDocumentFragment();
+      let hasSelected = false;
+      for (const g of generators) {
+        if (g.id === selection.generator) hasSelected = true;
+        frag.append(h('option', { value: g.id }, g.label));
+      }
+      if (!hasSelected) {
+        frag.append(h('option', { value: selection.generator }, selection.generator));
+      }
+      genSelect.replaceChildren(frag);
+      genSelect.value = selection.generator;
+    };
+
+    const closeDialog = () => {
+      if (!dialog) return;
+      if (dialog.open) {
+        if (typeof dialog.close === 'function') dialog.close();
+        else dialog.removeAttribute('open');
+      }
+      if (openBtn) setAttr(openBtn, 'aria-expanded', 'false');
+      const target = returnFocusEl?.isConnected ? returnFocusEl : openBtn;
+      returnFocusEl = null;
+      if (!destroyed && target?.isConnected && typeof target.focus === 'function') {
+        target.focus();
+      }
+    };
+
+    const openDialog = () => {
+      if (destroyed || !active || !dialog || dialog.open || isClean()) return;
+      const prev = doc.activeElement as HTMLElement | null;
+      returnFocusEl = prev && prev !== doc.body ? prev : openBtn;
+      releaseForDialog(api, doc);
+      populateGeneratorOptions();
+      syncControls();
+      if (typeof dialog.showModal === 'function') dialog.showModal();
+      else setAttr(dialog, 'open', '');
+      if (openBtn) setAttr(openBtn, 'aria-expanded', 'true');
+      closeBtn?.focus();
+    };
+
+    const ensureDom = () => {
+      if (openBtn && dialog) return;
+      const dialogId = uid('world-lab-dialog');
+      const titleId = uid('world-lab-title');
+      const genSelectId = uid('world-lab-gen');
+
+      openBtn = h(
+        'button',
+        {
+          type: 'button',
+          class: 'aw-worldlab-open',
+          'aria-haspopup': 'dialog',
+          'aria-controls': dialogId,
+          'aria-expanded': 'false',
+          'aria-keyshortcuts': 'Alt+Shift+W',
+          title: 'Open World Lab geometry & generator switcher (Alt+Shift+W)',
+        },
+        'World Lab',
+      ) as HTMLButtonElement;
+      openBtn.addEventListener('click', () => {
+        if (!destroyed) openDialog();
+      });
+
+      closeBtn = h(
+        'button',
+        { type: 'button', 'aria-label': 'Close World Lab' },
+        'Close',
+      ) as HTMLButtonElement;
+      closeBtn.addEventListener('click', () => {
+        if (!destroyed) closeDialog();
+      });
+
+      presetButtons = new Map();
+      const presetGrid = h('div', {
+        class: 'aw-worldlab-presets',
+        role: 'group',
+        'aria-label': 'Geometry preset',
+      });
+      for (const p of WORLD_LAB_PRESETS) {
+        const btn = h(
+          'button',
+          {
+            type: 'button',
+            class: 'aw-worldlab-card',
+            'data-preset': p.id,
+            'aria-pressed': 'false',
+          },
+          h('span', { class: 'aw-worldlab-card-name' }, p.label),
+          h('span', { class: 'aw-worldlab-card-dim' }, p.dimensions),
+          h('span', { class: 'aw-worldlab-card-desc' }, p.description),
+        ) as HTMLButtonElement;
+        btn.addEventListener('click', () => {
+          if (destroyed) return;
+          const nextBands: WorldLabBands = p.ends === 'caps' ? selection.bands : 1;
+          const nextGen =
+            p.ends === 'rim'
+              ? 'ring-v1'
+              : nextBands === 6
+                ? 'oneill-banded-v1'
+                : 'oneill-habitat-v1';
+          selection = { preset: p.id, ends: p.ends, bands: nextBands, generator: nextGen };
+          populateGeneratorOptions();
+          syncControls();
+        });
+        presetButtons.set(p.id, btn);
+        presetGrid.append(btn);
+      }
+
+      bandButtons = new Map();
+      const bandGrid = h('div', {
+        class: 'aw-worldlab-bands',
+        role: 'group',
+        'aria-label': 'Cylinder banding option',
+      });
+      for (const opt of WORLD_LAB_BAND_OPTIONS) {
+        const btn = h(
+          'button',
+          {
+            type: 'button',
+            class: 'aw-worldlab-band',
+            'data-bands': String(opt.bands),
+            'aria-pressed': 'false',
+          },
+          h('span', { class: 'aw-worldlab-card-name' }, opt.label),
+          h('span', { class: 'aw-worldlab-card-desc' }, opt.description),
+        ) as HTMLButtonElement;
+        btn.addEventListener('click', () => {
+          if (destroyed || selection.ends !== 'caps') return;
+          const nextGen = opt.bands === 6 ? 'oneill-banded-v1' : 'oneill-habitat-v1';
+          selection = { ...selection, bands: opt.bands, generator: nextGen };
+          populateGeneratorOptions();
+          syncControls();
+        });
+        bandButtons.set(opt.bands, btn);
+        bandGrid.append(btn);
+      }
+      bandNoteEl = h('p', { class: 'aw-worldlab-note' }) as HTMLParagraphElement;
+
+      genSelect = h('select', {
+        id: genSelectId,
+        class: 'aw-worldlab-select',
+        'aria-label': 'World generator profile',
+      }) as HTMLSelectElement;
+      genSelect.addEventListener('change', () => {
+        if (destroyed || !genSelect) return;
+        const nextId = genSelect.value;
+        const opt = generators.find((g) => g.id === nextId);
+        const nextEnds = opt?.recommendedEnds ?? selection.ends;
+        const nextBands: WorldLabBands =
+          nextEnds === 'caps' ? (opt?.recommendedBands ?? selection.bands) : 1;
+        const nextPreset: WorldLabPresetId =
+          nextEnds === 'rim'
+            ? 'open-ring'
+            : selection.preset === 'open-ring'
+              ? 'island-three'
+              : selection.preset;
+        selection = { preset: nextPreset, ends: nextEnds, bands: nextBands, generator: nextId };
+        syncControls();
+      });
+      genDescEl = h('p', { class: 'aw-worldlab-note' }) as HTMLParagraphElement;
+
+      urlCodeEl = h('code', { class: 'aw-worldlab-url' });
+
+      const copyBtn = h(
+        'button',
+        { type: 'button', 'data-action': 'copy-link' },
+        'Copy link',
+      ) as HTMLButtonElement;
+      copyBtn.addEventListener('click', () => {
+        if (destroyed) return;
+        const targetUrl = buildWorldLabUrl(currentHref, selection);
+        const full = `${api.origin ?? doc.defaultView?.location?.origin ?? 'https://arcward.app'}${targetUrl}`;
+        const writer = api.copyText ?? ((t: string) => navigator.clipboard.writeText(t));
+        void Promise.resolve()
+          .then(() => writer(full))
+          .then(
+            () => toast('Copied World Lab link'),
+            () => toast('Could not copy link'),
+          );
+      });
+
+      const launchBtn = h(
+        'button',
+        { type: 'button', class: 'aw-worldlab-primary', 'data-action': 'launch' },
+        'Launch world',
+      ) as HTMLButtonElement;
+      launchBtn.addEventListener('click', () => {
+        if (destroyed) return;
+        const url = buildWorldLabUrl(currentHref, selection);
+        const sel: WorldLabSelection = { ...selection };
+        const presetLabel = presetById(sel.preset).label;
+        closeDialog();
+        toast(`Launching ${presetLabel} (${sel.generator})`);
+        doc.dispatchEvent(
+          new CustomEvent<WorldLabApplyDetail>(WORLD_LAB_APPLY_EVENT, {
+            detail: { selection: sel, url },
+          }),
+        );
+      });
+
+      const dlg = h(
+        'dialog',
+        {
+          id: dialogId,
+          class: 'aw-worldlab-dialog',
+          'aria-labelledby': titleId,
+        },
+        h(
+          'div',
+          { class: 'aw-worldlab-head' },
+          h('h2', { id: titleId, class: 'aw-worldlab-title' }, 'World Lab · Geometry & Generator'),
+          closeBtn,
+        ),
+        h(
+          'p',
+          { class: 'aw-worldlab-sub' },
+          'Switch between Open Ringworlds, Island Three, Rama O’Neill cylinders, and pluggable worldgen profiles.',
+        ),
+        h(
+          'div',
+          { class: 'aw-worldlab-section' },
+          h('span', { class: 'aw-worldlab-label' }, 'Geometry Preset'),
+          presetGrid,
+        ),
+        h(
+          'div',
+          { class: 'aw-worldlab-section' },
+          h('span', { class: 'aw-worldlab-label' }, 'Cylinder Banding'),
+          bandGrid,
+          bandNoteEl,
+        ),
+        h(
+          'div',
+          { class: 'aw-worldlab-section' },
+          h('label', { class: 'aw-worldlab-label', for: genSelectId }, 'World Generator Profile'),
+          genSelect,
+          genDescEl,
+        ),
+        h(
+          'div',
+          { class: 'aw-worldlab-section' },
+          h('span', { class: 'aw-worldlab-label' }, 'Shareable Link'),
+          urlCodeEl,
+        ),
+        h('div', { class: 'aw-worldlab-footer' }, copyBtn, launchBtn),
+      ) as HTMLDialogElement;
+
+      dialog = dlg;
+      dlg.addEventListener('cancel', (e) => {
+        e.preventDefault();
+        closeDialog();
+      });
+      dlg.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && !e.defaultPrevented) {
+          e.preventDefault();
+          closeDialog();
+        }
+      });
+      dlg.addEventListener('click', (e) => {
+        if (e.target !== dlg) return;
+        const r = dlg.getBoundingClientRect();
+        const inside =
+          e.clientX >= r.left &&
+          e.clientX <= r.right &&
+          e.clientY >= r.top &&
+          e.clientY <= r.bottom;
+        if (!inside) closeDialog();
+      });
+
+      el.replaceChildren(openBtn, dlg);
+      populateGeneratorOptions();
+      syncControls();
+    };
+
+    const teardownDom = () => {
+      closeDialog();
+      openBtn = null;
+      dialog = null;
+      closeBtn = null;
+      presetButtons.clear();
+      bandButtons.clear();
+      bandNoteEl = null;
+      genSelect = null;
+      genDescEl = null;
+      urlCodeEl = null;
+      el.replaceChildren();
+      el.hidden = true;
+      setStyleActive(false);
+    };
+
+    const onLabEvent = (ev: Event) => {
+      if (destroyed) return;
+      const detail = normalizeWorldLabDetail((ev as CustomEvent<unknown>).detail);
+      active = detail.active;
+      currentHref = detail.currentHref;
+      selection = detail.selection;
+      if (detail.generators) generators = detail.generators;
+      if (!active) {
+        teardownDom();
+        return;
+      }
+      setStyleActive(true);
+      ensureDom();
+      el.hidden = false;
+      populateGeneratorOptions();
+      syncControls();
+      if (detail.open === true) openDialog();
+      else if (detail.open === false) closeDialog();
+    };
+
+    const onDocKeyDown = (e: KeyboardEvent) => {
+      if (
+        destroyed ||
+        !active ||
+        e.defaultPrevented ||
+        e.repeat ||
+        e.isComposing ||
+        e.ctrlKey ||
+        e.metaKey ||
+        !e.altKey ||
+        !e.shiftKey
+      ) {
+        return;
+      }
+      if (e.code !== 'KeyW' && e.key !== 'W' && e.key !== 'w') return;
+      const composed = typeof e.composedPath === 'function' ? e.composedPath()[0] : undefined;
+      if (
+        isEditableTarget(e.target) ||
+        isEditableTarget(composed) ||
+        isEditableTarget(doc.activeElement)
+      ) {
+        return;
+      }
+      if (isClean()) return;
+      if (dialog?.open) {
+        e.preventDefault();
+        closeDialog();
+        return;
+      }
+      if (hasOpenModal()) return;
+      e.preventDefault();
+      openDialog();
+    };
+
+    doc.addEventListener(WORLD_LAB_EVENT, onLabEvent);
+    doc.addEventListener('keydown', onDocKeyDown);
+    doc.dispatchEvent(new CustomEvent(WORLD_LAB_READY_EVENT));
+
+    return {
+      destroy() {
+        if (destroyed) return;
+        destroyed = true;
+        doc.removeEventListener(WORLD_LAB_EVENT, onLabEvent);
+        doc.removeEventListener('keydown', onDocKeyDown);
+        teardownDom();
+      },
+    };
+  },
+};
+
+export default panel;

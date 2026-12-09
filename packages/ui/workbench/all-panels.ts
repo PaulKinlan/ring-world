@@ -42,8 +42,11 @@ import {
   type ToolDockDetail,
   type UiArtifactItem,
   type UiCraftState,
+  WORLD_LAB_APPLY_EVENT,
+  WORLD_LAB_EVENT,
   WORLD_MARKINGS_ACTION_EVENT,
   WORLD_MARKINGS_EVENT,
+  type WorldLabDetail,
   type WorldMarkingsPanelDetail,
 } from '../src/index.ts';
 import { fakeApi, fakeState } from '../src/testing.ts';
@@ -102,6 +105,7 @@ export type ExtendedPanelId =
   | 'survey-callouts'
   | 'thermals'
   | 'tool-dock'
+  | 'world-lab'
   | 'world-markings';
 
 export interface ExtendedPanelMeta {
@@ -179,6 +183,12 @@ export const EXTENDED_PANELS: readonly ExtendedPanelMeta[] = [
     eventName: TOOL_DOCK_EVENT,
   },
   {
+    id: 'world-lab',
+    label: 'World Lab',
+    kind: 'modal',
+    eventName: WORLD_LAB_EVENT,
+  },
+  {
     id: 'world-markings',
     label: 'World Markings',
     kind: 'modal',
@@ -209,6 +219,7 @@ export interface ExtendedPanelPayloads {
   readonly surveyCallouts: SurveyCalloutsDetail;
   readonly thermals: RingThermalsHudDetail;
   readonly toolDock: ToolDockDetail;
+  readonly worldLab: WorldLabDetail;
   readonly worldMarkings: WorldMarkingsPanelDetail;
 }
 
@@ -531,6 +542,17 @@ export function createExtendedPanelPayloads(
         },
       ],
     },
+    worldLab: {
+      active: true,
+      open: openModal,
+      currentHref: '/r/brightwater?flags=world-lab',
+      selection: {
+        preset: 'island-three',
+        ends: 'caps',
+        bands: 1,
+        generator: 'oneill-habitat-v1',
+      },
+    },
     worldMarkings: {
       active: true,
       openDialogNonce: openModal ? nonce : 0,
@@ -706,6 +728,7 @@ export function mountAllPanelsWorkbench(doc: Document = document): void {
       'survey-callouts': () => dispatch(SURVEY_CALLOUTS_EVENT, { ...ext.surveyCallouts }),
       thermals: () => dispatch(RING_THERMALS_EVENT, { ...ext.thermals }),
       'tool-dock': () => dispatch(TOOL_DOCK_EVENT, { ...ext.toolDock }),
+      'world-lab': () => dispatch(WORLD_LAB_EVENT, { ...ext.worldLab }),
       'world-markings': () => dispatch(WORLD_MARKINGS_EVENT, { ...ext.worldMarkings }),
     };
 
@@ -741,6 +764,7 @@ export function mountAllPanelsWorkbench(doc: Document = document): void {
     FIELD_JOURNAL_ACTION_EVENT,
     SKY_ARCH_BEACONS_ACTION_EVENT,
     TOOL_DOCK_ACTION_EVENT,
+    WORLD_LAB_APPLY_EVENT,
     WORLD_MARKINGS_ACTION_EVENT,
   ];
   for (const eventName of actionEvents) {
