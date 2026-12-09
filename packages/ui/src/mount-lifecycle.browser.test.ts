@@ -1,5 +1,5 @@
 // Lifecycle, clean-view focus restoration, perf-hud, and time slider edge-case regressions (#580).
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mountUi } from './mount.ts';
 import perfHudPanel from './panels/perf-hud/panel.ts';
 import timePanel from './panels/time/panel.ts';
@@ -53,25 +53,30 @@ describe('mountUi lifecycle & clean-view focus (#580)', () => {
       },
     };
 
-    const { ui } = mountHost(fakeApi({ dev: true }), [spyPanel]);
-    const baseRenders = renders;
-    const baseVisible = visibleCalls;
-    ui.destroy();
-    // Double destroy is a clean no-op.
-    ui.destroy();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] });
+    try {
+      const { ui } = mountHost(fakeApi({ dev: true }), [spyPanel]);
+      const baseRenders = renders;
+      const baseVisible = visibleCalls;
+      ui.destroy();
+      // Double destroy is a clean no-op.
+      ui.destroy();
 
-    ui.update({ mode: 'fly', dayFraction: 0.9 });
-    ui.flush();
-    ui.toggleHud(true);
-    ui.toggleCleanView?.(true);
-    ui.sink.write([{ k: 'error', th: 'main', t: Date.now(), msg: 'late' }]);
-    savedInvalidate?.();
-    savedToast?.('should not schedule');
+      ui.update({ mode: 'fly', dayFraction: 0.9 });
+      ui.flush();
+      ui.toggleHud(true);
+      ui.toggleCleanView?.(true);
+      ui.sink.write([{ k: 'error', th: 'main', t: Date.now(), msg: 'late' }]);
+      savedInvalidate?.();
+      savedToast?.('should not schedule');
 
-    await new Promise((r) => setTimeout(r, 300));
-    expect(renders).toBe(baseRenders);
-    expect(visibleCalls).toBe(baseVisible);
-    expect(recordsCalls).toBe(0);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(renders).toBe(baseRenders);
+      expect(visibleCalls).toBe(baseVisible);
+      expect(recordsCalls).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('restoring from clean view skips controls inside hidden panels/collapsed bodies', () => {
@@ -132,7 +137,7 @@ describe('mountUi lifecycle & clean-view focus (#580)', () => {
     btn.click();
     ui.destroy();
     resolveCopy();
-    await new Promise((r) => setTimeout(r, 20));
+    await new Promise((r) => setTimeout(r, 0));
     expect(btn.textContent).toBe('Copy JSON');
   });
 

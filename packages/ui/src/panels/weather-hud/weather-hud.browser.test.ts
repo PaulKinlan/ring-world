@@ -184,23 +184,26 @@ describe('ui-weather-hud synoptic panel (?flags=weather-precip)', () => {
 
       // Rule-9 telemetry update budget: real <= 0.15 ms/update; 10x CI cap 1.5 ms/update.
       const N = 200;
-      const m = await measureBudget(() => {
-        for (let i = 0; i < N; i++) {
-          sendWeather({
-            active: true,
-            pressureHpa: 970 + (i % 50),
-            pressureTrend: i % 2 === 0 ? 'falling' : 'rising',
-            frontPhase: i % 3 === 0 ? 'squall' : 'clear',
-            precipKind: i % 3 === 0 ? 'rain' : 'none',
-            precipRate: (i % 10) * 0.1,
-            windSpeedMps: 5 + (i % 20),
-            windDirDeg: (i * 15) % 360,
-            stormCellDistM: 3_000 + i * 100,
-            visibilityM: 2_000 + i * 50,
-            tempC: 10 + (i % 12),
-          });
-        }
-      });
+      const m = await measureBudget(
+        () => {
+          for (let i = 0; i < N; i++) {
+            sendWeather({
+              active: true,
+              pressureHpa: 970 + (i % 50),
+              pressureTrend: i % 2 === 0 ? 'falling' : 'rising',
+              frontPhase: i % 3 === 0 ? 'squall' : 'clear',
+              precipKind: i % 3 === 0 ? 'rain' : 'none',
+              precipRate: (i % 10) * 0.1,
+              windSpeedMps: 5 + (i % 20),
+              windDirDeg: (i * 15) % 360,
+              stormCellDistM: 3_000 + i * 100,
+              visibilityM: 2_000 + i * 50,
+              tempC: 10 + (i % 12),
+            });
+          }
+        },
+        { rounds: 5, warmups: 1, pauseMs: 10 },
+      );
       const perUpdateNormMs = m.normalisedMs / N;
       console.info(
         `[ui-weather-hud] update: raw=${(m.ms / N).toFixed(4)} ms norm=${perUpdateNormMs.toFixed(4)} ms/update (factor ${m.runnerFactor.toFixed(2)}, real budget 0.15 ms)`,

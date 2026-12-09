@@ -155,18 +155,21 @@ describe('ring-thermals lift-variometer panel (#173)', () => {
 
     // 10 Hz update cost benchmark: real budget < 0.15 ms; CI 10x guard < 1.5 ms (Rule 9 / #1039).
     const N = 200;
-    const m = await measureBudget(() => {
-      for (let i = 0; i < N; i++) {
-        sendThermal({
-          active: true,
-          liftMps: ((i % 33) - 16) * 0.5,
-          source: i % 2 === 0 ? 'spire' : 'cascade',
-          gliding: true,
-          airspeedMps: 18,
-          effectiveG: 0.99,
-        });
-      }
-    });
+    const m = await measureBudget(
+      () => {
+        for (let i = 0; i < N; i++) {
+          sendThermal({
+            active: true,
+            liftMps: ((i % 33) - 16) * 0.5,
+            source: i % 2 === 0 ? 'spire' : 'cascade',
+            gliding: true,
+            airspeedMps: 18,
+            effectiveG: 0.99,
+          });
+        }
+      },
+      { rounds: 5, warmups: 1, pauseMs: 10 },
+    );
     const perUpdateRawMs = m.ms / N;
     const perUpdateNormMs = m.normalisedMs / N;
     console.info(

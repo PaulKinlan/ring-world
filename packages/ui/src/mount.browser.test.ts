@@ -172,32 +172,37 @@ describe('mountUi', () => {
   });
 
   it('updates the DOM at most 4 times a second, and only after a change', async () => {
-    let renders = 0;
-    const counter: Panel = {
-      id: 'counter',
-      area: 'top-left',
-      order: 0,
-      mount: () => ({ render: () => void renders++ }),
-    };
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] });
     const root = document.createElement('div');
     document.body.append(root);
-    const ui = mountUi(root, fakeApi(), { panels: [counter] });
-    expect(renders).toBe(1); // first render
-    const start = Date.now();
-    while (Date.now() - start < 600) {
-      ui.update({ dayFraction: Math.random() });
-      await new Promise((r) => setTimeout(r, 5));
+    let ui: ReturnType<typeof mountUi> | undefined;
+    try {
+      let renders = 0;
+      const counter: Panel = {
+        id: 'counter',
+        area: 'top-left',
+        order: 0,
+        mount: () => ({ render: () => void renders++ }),
+      };
+      ui = mountUi(root, fakeApi(), { panels: [counter] });
+      expect(renders).toBe(1); // first render
+      for (let i = 0; i < 120; i++) {
+        ui.update({ dayFraction: (i + 1) / 121 });
+        await vi.advanceTimersByTimeAsync(5);
+      }
+      ui.update({ dayFraction: 0.5 });
+      await vi.advanceTimersByTimeAsync(UI_UPDATE_MS + 50);
+      const after = renders;
+      // 600 ms of changes plus the trailing one: at most 4 passes.
+      expect(after - 1).toBeLessThanOrEqual(4);
+      expect(after - 1).toBeGreaterThanOrEqual(1);
+      await vi.advanceTimersByTimeAsync(UI_UPDATE_MS + 50);
+      expect(renders).toBe(after); // no change, no pass
+    } finally {
+      ui?.destroy();
+      root.remove();
+      vi.useRealTimers();
     }
-    ui.update({ dayFraction: 0.5 });
-    await new Promise((r) => setTimeout(r, UI_UPDATE_MS + 50));
-    const after = renders;
-    // 600 ms of changes plus the trailing one: at most 4 passes.
-    expect(after - 1).toBeLessThanOrEqual(4);
-    expect(after - 1).toBeGreaterThanOrEqual(1);
-    await new Promise((r) => setTimeout(r, UI_UPDATE_MS + 50));
-    expect(renders).toBe(after); // no change, no pass
-    ui.destroy();
-    root.remove();
   });
 
   it('every control is reachable by keyboard and has a name', async () => {
@@ -244,7 +249,7 @@ describe('mountUi', () => {
           void document.body.offsetHeight;
         }
       },
-      { rounds: 5, warmups: 1, pauseMs: 25 },
+      { rounds: 5, warmups: 1, pauseMs: 10 },
     );
     const perPass = m.ms / n;
     // A pass runs at most 4 times a second, so per 60 fps frame the cost is perPass / 15.
@@ -266,7 +271,7 @@ describe('mountUi', () => {
         ui.destroy();
         root.remove();
       },
-      { rounds: 5, warmups: 1, pauseMs: 25 },
+      { rounds: 5, warmups: 1, pauseMs: 10 },
     );
     console.info(
       `ui cold mount (dev:true): raw=${cold.ms.toFixed(3)} ms, norm=${cold.normalisedMs.toFixed(3)} ms (runner ${cold.runnerFactor.toFixed(2)}x)`,
@@ -279,7 +284,7 @@ describe('mountUi', () => {
     document.body.append(hudRoot);
     const hudUi = mountUi(hudRoot, fakeApi({ dev: true }), { panels: [perfHud] });
     hudUi.toggleHud(true);
-    await new Promise((r) => setTimeout(r, 60));
+    await new Promise<void>((r) => requestAnimationFrame(() => r()));
     const n = 60;
     const hud = await measureBudget(
       () => {
@@ -333,7 +338,7 @@ describe('mountUi', () => {
           hudUi.flush();
         }
       },
-      { rounds: 5, warmups: 1, pauseMs: 25 },
+      { rounds: 5, warmups: 1, pauseMs: 10 },
     );
     const perPass = hud.ms / n;
     const perFrame = hud.normalisedMs / n / 15;
@@ -366,7 +371,7 @@ describe('mountUi', () => {
         },
         { k: 'error', th: 'sim', t: 1, msg: 'boom' },
       ]);
-      await new Promise((r) => setTimeout(r, 20));
+      await new Promise((r) => setTimeout(r, 0));
       const n = 50;
       const m = await measureBudget(
         () => {
@@ -376,7 +381,7 @@ describe('mountUi', () => {
             void document.body.offsetHeight;
           }
         },
-        { rounds: 3, warmups: 1, pauseMs: 10 },
+        { rounds: 3, warmups: 1, pauseMs: 0 },
       );
       const perFrame = m.normalisedMs / n / 15;
       console.info(

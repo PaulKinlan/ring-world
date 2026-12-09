@@ -176,21 +176,24 @@ describe('ui-caves-hud subterranean HUD (?flags=caves-lighting)', () => {
 
       // Rule-9 telemetry update budget: real <= 0.15 ms/update; 10x CI cap 1.5 ms/update.
       const N = 200;
-      const m = await measureBudget(() => {
-        for (let i = 0; i < N; i++) {
-          sendCaves({
-            active: true,
-            depthBelowM: 10 + (i % 60),
-            enclosure: 0.3 + (i % 7) * 0.1,
-            shaftKind: i % 2 === 0 ? 'sinkhole' : 'starwell',
-            nearestShaftDistM: 100 + i * 5,
-            shaftBearingDeg: (i * 20) % 360,
-            skylightLux: (i % 10) * 0.1,
-            headlampOn: i % 2 === 0,
-            headlampCharge: 0.85,
-          });
-        }
-      });
+      const m = await measureBudget(
+        () => {
+          for (let i = 0; i < N; i++) {
+            sendCaves({
+              active: true,
+              depthBelowM: 10 + (i % 60),
+              enclosure: 0.3 + (i % 7) * 0.1,
+              shaftKind: i % 2 === 0 ? 'sinkhole' : 'starwell',
+              nearestShaftDistM: 100 + i * 5,
+              shaftBearingDeg: (i * 20) % 360,
+              skylightLux: (i % 10) * 0.1,
+              headlampOn: i % 2 === 0,
+              headlampCharge: 0.85,
+            });
+          }
+        },
+        { rounds: 5, warmups: 1, pauseMs: 10 },
+      );
       const perUpdateNormMs = m.normalisedMs / N;
       console.info(
         `[ui-caves-hud] update: raw=${(m.ms / N).toFixed(4)} ms norm=${perUpdateNormMs.toFixed(4)} ms/update (factor ${m.runnerFactor.toFixed(2)}, real budget 0.15 ms)`,

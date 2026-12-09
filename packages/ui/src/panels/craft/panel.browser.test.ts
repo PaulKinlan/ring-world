@@ -160,7 +160,7 @@ describe('craft panel (#331)', () => {
           ui.flush();
         }
       },
-      { rounds: 5, warmups: 1, pauseMs: 25 },
+      { rounds: 5, warmups: 1, pauseMs: 10 },
     );
     const rawMs = m.ms / n;
     const normMs = m.normalisedMs / n;

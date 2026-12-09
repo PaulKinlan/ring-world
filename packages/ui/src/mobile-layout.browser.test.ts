@@ -3,7 +3,7 @@
 // opening the menu hands input to the sheet and closing it gives it back, and the laptop
 // layout is untouched without the flag.
 import { measureBudget } from '@arcward/perfkit';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { inThumbZone, MENU_PANEL_IDS, overlaps, thumbZones } from './mobile-layout.ts';
 import { mountUi } from './mount.ts';
@@ -169,8 +169,13 @@ describe('mobile layout: thumb zones', () => {
     m.root.querySelector<HTMLButtonElement>('[data-action="fly"]')?.click();
     const toast = m.root.querySelector<HTMLElement>('.aw-toast');
     expect(toast?.classList.contains('aw-show')).toBe(true);
-    await new Promise((r) => setTimeout(r, 300));
-    expect(inThumbZone(toast?.getBoundingClientRect() as DOMRect, 740, 360)).toBe(false);
+    await vi.waitFor(
+      () => {
+        expect(getComputedStyle(toast as HTMLElement).opacity).toBe('1');
+        expect(inThumbZone(toast?.getBoundingClientRect() as DOMRect, 740, 360)).toBe(false);
+      },
+      { timeout: 2000, interval: 20 },
+    );
   });
 });
 
@@ -367,7 +372,7 @@ describe('mobile layout: the menu', () => {
           m.ui.flush();
         }
       },
-      { rounds: 5, warmups: 1, pauseMs: 25 },
+      { rounds: 5, warmups: 1, pauseMs: 10 },
     );
     const rawPer = b.ms / n;
     const normPer = b.normalisedMs / n;

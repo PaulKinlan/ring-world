@@ -3,7 +3,7 @@
 // touch target sizes (24x24), contrast over worst-case white & black skies, and scaling.
 import { frameMetric, gpuPassMetric, type ObsRecord, tickMetric } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import { UI_CSS } from './style.ts';
 import { mountFake } from './test-mount.ts';
@@ -336,12 +336,16 @@ describe('WCAG 2.2 AA automated accessibility audit (30-accessibility)', () => {
         // Clicking Share when clipboard copy rejects reveals `.aw-link`, which must stay inside
         // both its panel and the viewport (including at 650px).
         root.querySelector<HTMLButtonElement>('[data-panel="share"] .aw-share-btn')?.click();
-        await new Promise((r) => setTimeout(r, 20));
         const sharePanel = root.querySelector<HTMLElement>('[data-panel="share"]') as HTMLElement;
         const shareLink = sharePanel.querySelector<HTMLInputElement>(
           '.aw-link',
         ) as HTMLInputElement;
-        expect(shareLink.hidden).toBe(false);
+        await vi.waitFor(
+          () => {
+            expect(shareLink.hidden).toBe(false);
+          },
+          { timeout: 1000, interval: 1 },
+        );
         const spRect = sharePanel.getBoundingClientRect();
         const slRect = shareLink.getBoundingClientRect();
         expect(slRect.left, `${tag}: .aw-link overflows share left`).toBeGreaterThanOrEqual(
@@ -517,7 +521,7 @@ describe('WCAG 2.2 AA automated accessibility audit (30-accessibility)', () => {
           ui.flush();
         }
       },
-      { rounds: 5, warmups: 1, pauseMs: 25 },
+      { rounds: 5, warmups: 1, pauseMs: 10 },
     );
     const rawMs = m.ms / n;
     const normMs = m.normalisedMs / n;

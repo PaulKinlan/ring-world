@@ -233,7 +233,7 @@ describe('ui/panels/presence (Chromium)', () => {
           });
         }
       },
-      { rounds: 5, warmups: 1, pauseMs: 25 },
+      { rounds: 5, warmups: 1, pauseMs: 10 },
     );
     const rawMs = m.ms / N;
     const normMs = m.normalisedMs / N;

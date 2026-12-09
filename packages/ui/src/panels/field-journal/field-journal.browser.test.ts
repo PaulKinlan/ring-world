@@ -190,12 +190,15 @@ describe('ui/panels/field-journal (Chromium #1109)', () => {
     cleanups.push(() => mounted.ui.destroy());
 
     const N = 200;
-    const m = await measureBudget(() => {
-      for (let i = 0; i < N; i++) {
-        mounted.ui.update({ dayFraction: (i % 100) / 100 });
-        mounted.ui.flush();
-      }
-    });
+    const m = await measureBudget(
+      () => {
+        for (let i = 0; i < N; i++) {
+          mounted.ui.update({ dayFraction: (i % 100) / 100 });
+          mounted.ui.flush();
+        }
+      },
+      { rounds: 5, warmups: 1, pauseMs: 10 },
+    );
     const perUpdateMs = m.normalisedMs / N;
     console.log(
       `[field-journal/ui] idleUpdate=${perUpdateMs.toFixed(5)} ms (factor=${m.runnerFactor.toFixed(2)}, budget 0.100 ms)`,

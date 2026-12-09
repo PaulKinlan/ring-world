@@ -289,7 +289,7 @@ describe('atlas panel', () => {
         ui.update({ atlas: snap, dayFraction: 0.25 + r * 0.001 });
         ui.flush();
       },
-      { rounds: 5, warmups: 2, pauseMs: 25 },
+      { rounds: 5, warmups: 2, pauseMs: 10 },
     );
     console.log(
       `[ui atlas budget] 10,000 entries + 16 waypoints flush: raw=${m.ms.toFixed(3)} ms, norm=${m.normalisedMs.toFixed(3)} ms (runner ${m.runnerFactor.toFixed(2)}x)`,
