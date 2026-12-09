@@ -2,6 +2,18 @@
 // Public entry point. Other packages may import only from here.
 
 export {
+  applyCavesToDensity,
+  type CaveEntrance,
+  type CaveEntranceKind,
+  type CaveKind,
+  type CaveSample,
+  type CaveTheme,
+  caveEntrancesNear,
+  caveSampleInto,
+  createCaveSample,
+  NATURAL_CAVES_FLAG,
+} from './caves/index.ts';
+export {
   BASE_RAIN_MM,
   type ClimateSample,
   climateAt,
