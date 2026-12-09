@@ -44,6 +44,34 @@ export const BUILDING_SHADER_WGSL = composeWgsl(
 );
 
 const BUILDING_PARAMS_BYTES = 16;
+const SPEC_SLOT_COUNT = 64;
+// WGSL defaults: hasAmbient=1, hasWeathering=2, hasBeacon=4, hasPitch=8, uniformScale=0, largeRing=0.
+const DEFAULT_SPEC_KEY = 15;
+
+const VERTEX_BUFFERS: GPUVertexBufferLayout[] = [
+  {
+    arrayStride: BUILDING_VERTEX_BYTES,
+    stepMode: 'vertex',
+    attributes: [
+      { shaderLocation: 0, offset: 0, format: 'float32x4' },
+      { shaderLocation: 1, offset: 16, format: 'float32x4' },
+    ],
+  },
+];
+
+const COLOR_TARGETS: GPUColorTargetState[] = [{ format: SCENE_COLOR_FORMAT }];
+
+const PRIMITIVE_STATE: GPUPrimitiveState = {
+  topology: 'triangle-list',
+  frontFace: 'cw',
+  cullMode: 'back',
+};
+
+const DEPTH_STENCIL_STATE: GPUDepthStencilState = {
+  format: SCENE_DEPTH_FORMAT,
+  depthWriteEnabled: true,
+  depthCompare: 'greater',
+};
 
 export class BuildingPass implements RenderPass {
   readonly name = 'building';
@@ -61,6 +89,13 @@ export class BuildingPass implements RenderPass {
   #device: GPUDevice | null = null;
   #ring: RingSpec | null = null;
   #pipeline: GPURenderPipeline | null = null;
+  #shaderModule: GPUShaderModule | null = null;
+  #pipeLayout: GPUPipelineLayout | null = null;
+  #specPipes: Array<GPURenderPipeline | null> = new Array<GPURenderPipeline | null>(
+    SPEC_SLOT_COUNT,
+  ).fill(null);
+  #specPending = new Uint8Array(SPEC_SLOT_COUNT);
+  #supportsAsyncPipeline = false;
   #layout: GPUBindGroupLayout | null = null;
   #vertexBuffer: GPUBuffer | null = null;
   #indexBuffer: GPUBuffer | null = null;
@@ -157,41 +192,25 @@ export class BuildingPass implements RenderPass {
         code: BUILDING_SHADER_WGSL,
       });
 
+      const pipeLayout = device.createPipelineLayout({
+        label: 'building',
+        bindGroupLayouts: [layout, shadows.layout, ambient.layout],
+      });
       const pipelineDesc: GPURenderPipelineDescriptor = {
         label: 'building',
-        layout: device.createPipelineLayout({
-          label: 'building',
-          bindGroupLayouts: [layout, shadows.layout, ambient.layout],
-        }),
+        layout: pipeLayout,
         vertex: {
           module: mod,
           entryPoint: 'vsBuilding',
-          buffers: [
-            {
-              arrayStride: BUILDING_VERTEX_BYTES,
-              stepMode: 'vertex',
-              attributes: [
-                { shaderLocation: 0, offset: 0, format: 'float32x4' },
-                { shaderLocation: 1, offset: 16, format: 'float32x4' },
-              ],
-            },
-          ],
+          buffers: VERTEX_BUFFERS,
         },
         fragment: {
           module: mod,
           entryPoint: 'fsBuilding',
-          targets: [{ format: SCENE_COLOR_FORMAT }],
+          targets: COLOR_TARGETS,
         },
-        primitive: {
-          topology: 'triangle-list',
-          frontFace: 'cw',
-          cullMode: 'back',
-        },
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: true,
-          depthCompare: 'greater',
-        },
+        primitive: PRIMITIVE_STATE,
+        depthStencil: DEPTH_STENCIL_STATE,
       };
       const pipeline =
         typeof device.createRenderPipelineAsync === 'function'
@@ -258,7 +277,13 @@ export class BuildingPass implements RenderPass {
 
       this.#device = device;
       this.#layout = layout;
+      this.#shaderModule = mod;
+      this.#pipeLayout = pipeLayout;
       this.#pipeline = pipeline;
+      this.#specPipes.fill(null);
+      this.#specPending.fill(0);
+      this.#specPipes[DEFAULT_SPEC_KEY] = pipeline;
+      this.#supportsAsyncPipeline = typeof device.createRenderPipelineAsync === 'function';
       this.#vertexBuffer = vertexBuffer;
       this.#indexBuffer = indexBuffer;
       this.#instanceBuffer = instanceBuffer;
@@ -394,6 +419,7 @@ export class BuildingPass implements RenderPass {
     }
 
     this.#shadows.flush();
+    const activePipeline = this.#resolvePipeline(visible, this.#pipeline);
 
     const hifi = ctx as HifiFrameContext;
     // BuildingPass writes depth (depthWriteEnabled: true) and does not run in PrepassPass, so
@@ -435,7 +461,7 @@ export class BuildingPass implements RenderPass {
         pass = ctx.encoder.beginRenderPass(this.#passDesc);
       }
 
-      pass.setPipeline(this.#pipeline);
+      pass.setPipeline(activePipeline);
       pass.setBindGroup(0, bg);
       pass.setBindGroup(1, this.#shadows.bindGroup);
       pass.setBindGroup(2, this.#ambient.bindGroup);
@@ -464,6 +490,134 @@ export class BuildingPass implements RenderPass {
 
     this.stats.lastVisibleCount = visible;
     this.stats.lastDrawCalls = drawCalls;
+  }
+
+  #resolvePipeline(visible: number, fallback: GPURenderPipeline): GPURenderPipeline {
+    const batch = this.#batch;
+    const ambient = this.#ambient;
+    const ring = this.#ring;
+    if (!batch || !ambient || !ring) return fallback;
+
+    const hasAmbient = ambient.gtaoStrength > 0;
+    const hasBeacon = (this.#scratch.partCounts[4] ?? 0) > 0;
+    const largeRing = ring.radiusM >= 1e6 && this.#drawDistanceM <= 1000;
+
+    const needsPitchCheck = batch.pitchRad !== undefined;
+    const needsScaleCheck =
+      batch.scaleX !== undefined || batch.scaleY !== undefined || batch.scaleZ !== undefined;
+    const needsWeatherCheck = batch.patina !== undefined || batch.weathering !== undefined;
+
+    let hasPitch = false;
+    let uniformScale = true;
+    let hasWeathering = !needsWeatherCheck;
+
+    if (needsPitchCheck || needsScaleCheck || needsWeatherCheck) {
+      const data = this.#scratch.instanceData;
+      for (let i = 0; i < visible; i++) {
+        const base = i * BUILDING_INSTANCE_FLOATS;
+        if (!hasWeathering && (data[base + 13] ?? 0) > 1e-4) {
+          hasWeathering = true;
+        }
+        if (needsPitchCheck && !hasPitch && Math.abs(data[base + 7] ?? 0) > 1e-6) {
+          hasPitch = true;
+        }
+        if (needsScaleCheck && uniformScale) {
+          const sx = data[base + 4] ?? 1;
+          const sy = data[base + 5] ?? 1;
+          const sz = data[base + 6] ?? 1;
+          if (Math.abs(sx - sy) > 1e-5 || Math.abs(sx - sz) > 1e-5) {
+            uniformScale = false;
+          }
+        }
+        if (
+          hasWeathering &&
+          (!needsPitchCheck || hasPitch) &&
+          (!needsScaleCheck || !uniformScale)
+        ) {
+          break;
+        }
+      }
+    }
+
+    const specKey =
+      (hasAmbient ? 1 : 0) |
+      (hasWeathering ? 2 : 0) |
+      (hasBeacon ? 4 : 0) |
+      (hasPitch ? 8 : 0) |
+      (uniformScale ? 16 : 0) |
+      (largeRing ? 32 : 0);
+
+    const cached = this.#specPipes[specKey];
+    if (cached) return cached;
+    if (this.#supportsAsyncPipeline && this.#specPending[specKey] === 0) {
+      this.#warmSpecPipeline(
+        specKey,
+        hasAmbient,
+        hasWeathering,
+        hasBeacon,
+        hasPitch,
+        uniformScale,
+        largeRing,
+      );
+    }
+    return fallback;
+  }
+
+  #warmSpecPipeline(
+    specKey: number,
+    hasAmbient: boolean,
+    hasWeathering: boolean,
+    hasBeacon: boolean,
+    hasPitch: boolean,
+    uniformScale: boolean,
+    largeRing: boolean,
+  ): void {
+    const device = this.#device;
+    const mod = this.#shaderModule;
+    const pipeLayout = this.#pipeLayout;
+    if (!device || !mod || !pipeLayout || typeof device.createRenderPipelineAsync !== 'function') {
+      return;
+    }
+
+    this.#specPending[specKey] = 1;
+    const token = this.#initToken;
+    const desc: GPURenderPipelineDescriptor = {
+      label: `building-s${specKey}`,
+      layout: pipeLayout,
+      vertex: {
+        module: mod,
+        entryPoint: 'vsBuilding',
+        constants: {
+          BLDG_HAS_BEACON: hasBeacon ? 1 : 0,
+          BLDG_HAS_PITCH: hasPitch ? 1 : 0,
+          BLDG_UNIFORM_SCALE: uniformScale ? 1 : 0,
+          BLDG_LARGE_RING: largeRing ? 1 : 0,
+        },
+        buffers: VERTEX_BUFFERS,
+      },
+      fragment: {
+        module: mod,
+        entryPoint: 'fsBuilding',
+        constants: {
+          BLDG_HAS_AMBIENT: hasAmbient ? 1 : 0,
+          BLDG_HAS_WEATHERING: hasWeathering ? 1 : 0,
+          BLDG_HAS_BEACON: hasBeacon ? 1 : 0,
+        },
+        targets: COLOR_TARGETS,
+      },
+      primitive: PRIMITIVE_STATE,
+      depthStencil: DEPTH_STENCIL_STATE,
+    };
+
+    device
+      .createRenderPipelineAsync(desc)
+      .then((pipe) => {
+        if (this.#destroyed || this.#initToken !== token) return;
+        this.#specPipes[specKey] = pipe;
+      })
+      .catch(() => {
+        // Ignore background specialization failure; base pipeline remains active.
+      });
   }
 
   destroy(): void {
@@ -497,6 +651,11 @@ export class BuildingPass implements RenderPass {
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
     this.#pipeline = null;
+    this.#shaderModule = null;
+    this.#pipeLayout = null;
+    this.#specPipes.fill(null);
+    this.#specPending.fill(0);
+    this.#supportsAsyncPipeline = false;
     this.#layout = null;
     this.#device = null;
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;

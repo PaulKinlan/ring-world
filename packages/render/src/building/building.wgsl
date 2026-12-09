@@ -1,6 +1,13 @@
 // Instanced modular building structures shader (`?flags=building`, #1366).
 // Composed after FRAME_UNIFORMS_WGSL, CYLINDER_MATH_WGSL, shadowAtWgsl(1), and ambientSampleWgsl(2).
 
+override BLDG_HAS_AMBIENT: bool = true;
+override BLDG_HAS_WEATHERING: bool = true;
+override BLDG_HAS_BEACON: bool = true;
+override BLDG_HAS_PITCH: bool = true;
+override BLDG_UNIFORM_SCALE: bool = false;
+override BLDG_LARGE_RING: bool = false;
+
 struct BuildingParams {
   // x: drawDistanceM, y: fadeStartM, z: motionScale, w: reserved
   config: vec4<f32>,
@@ -45,23 +52,38 @@ fn vsBuilding(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let absH = inst.posYaw.z;
   let yaw = inst.posYaw.w;
 
-  let approxDist = length(vec3<f32>(ds0, du0, absH - frame.cameraRing.z));
+  let dhCam = absH - frame.cameraRing.z;
+  let approxDistSq = ds0 * ds0 + du0 * du0 + dhCam * dhCam;
   let drawDist = max(60.0, bParams.config.x);
   let fadeStart = min(max(40.0, bParams.config.y), drawDist - 1.0);
-  let distFade = 1.0 - smoothstep(fadeStart, drawDist, approxDist);
-  if (distFade <= 0.01) {
-    var dead: VOut;
-    dead.clipPos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
-    return dead;
+  var distFade = 1.0;
+  if (approxDistSq >= fadeStart * fadeStart) {
+    if (approxDistSq >= drawDist * drawDist) {
+      var dead: VOut;
+      dead.clipPos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+      return dead;
+    }
+    distFade = 1.0 - smoothstep(fadeStart, drawDist, sqrt(approxDistSq));
+    if (distFade <= 0.01) {
+      var dead: VOut;
+      dead.clipPos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+      return dead;
+    }
   }
 
   let sPos = in.posAccent.xyz * inst.scalePitch.xyz * distFade;
   let pitch = inst.scalePitch.w;
 
-  let cp = cos(pitch);
-  let sp = sin(pitch);
-  let px = sPos.x * cp - sPos.z * sp;
-  let pz = sPos.x * sp + sPos.z * cp;
+  var px = sPos.x;
+  var pz = sPos.z;
+  var cp = 1.0;
+  var sp = 0.0;
+  if (BLDG_HAS_PITCH) {
+    cp = cos(pitch);
+    sp = sin(pitch);
+    px = sPos.x * cp - sPos.z * sp;
+    pz = sPos.x * sp + sPos.z * cp;
+  }
 
   let cy = cos(yaw);
   let sy = sin(yaw);
@@ -75,8 +97,17 @@ fn vsBuilding(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let R = max(1000.0, frame.ring.x);
   let theta = worldDs / R;
   let halfTheta = 0.5 * theta;
-  let s1 = sincSafe(theta);
-  let s2 = sincSafe(halfTheta);
+  var s1 = 1.0;
+  var s2 = 1.0;
+  if (BLDG_LARGE_RING) {
+    let t2 = theta * theta;
+    let ht2 = halfTheta * halfTheta;
+    s1 = 1.0 - t2 * (1.0 / 6.0 - t2 / 120.0);
+    s2 = 1.0 - ht2 * (1.0 / 6.0 - ht2 / 120.0);
+  } else {
+    s1 = sincSafe(theta);
+    s2 = sincSafe(halfTheta);
+  }
   let sinTheta = theta * s1;
   let sinHalf = halfTheta * s2;
   let cosTheta = 1.0 - 2.0 * sinHalf * sinHalf;
@@ -86,33 +117,46 @@ fn vsBuilding(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
     (worldH - frame.cameraRing.z) + worldDs * (s2 * sinHalf) - 2.0 * worldH * (sinHalf * sinHalf),
   );
 
-  // Transform non-uniformly scaled normal accurately by inverse transpose scale.
-  let invScale = vec3<f32>(1.0) / max(inst.scalePitch.xyz, vec3<f32>(0.05));
-  let rawNorm = in.normRough.xyz * invScale;
-  let rawNormLen2 = dot(rawNorm, rawNorm);
-  let nScaled = select(
-    vec3<f32>(0.0, 0.0, 1.0),
-    rawNorm * inverseSqrt(max(rawNormLen2, 1e-8)),
-    rawNormLen2 > 1e-8,
-  );
-  let npX = nScaled.x * cp - nScaled.z * sp;
-  let npZ = nScaled.x * sp + nScaled.z * cp;
+  // Transform non-uniformly scaled normal accurately by inverse transpose scale (skipped when uniform).
+  var nScaled = in.normRough.xyz;
+  if (!BLDG_UNIFORM_SCALE) {
+    let invScale = vec3<f32>(1.0) / max(inst.scalePitch.xyz, vec3<f32>(0.05));
+    let rawNorm = nScaled * invScale;
+    let rawNormLen2 = dot(rawNorm, rawNorm);
+    nScaled = select(
+      vec3<f32>(0.0, 0.0, 1.0),
+      rawNorm * inverseSqrt(max(rawNormLen2, 1e-8)),
+      rawNormLen2 > 1e-8,
+    );
+  }
+  var npX = nScaled.x;
+  var npZ = nScaled.z;
+  if (BLDG_HAS_PITCH) {
+    npX = nScaled.x * cp - nScaled.z * sp;
+    npZ = nScaled.x * sp + nScaled.z * cp;
+  }
   let nRot = vec3<f32>(npX * cy - nScaled.y * sy, npX * sy + nScaled.y * cy, npZ);
   let rotWorldN = vec3<f32>(
     nRot.x * cosTheta - nRot.z * sinTheta,
     nRot.y,
     nRot.x * sinTheta + nRot.z * cosTheta,
   );
-  let nLen2 = dot(rotWorldN, rotWorldN);
-  let worldNormal = select(
-    vec3<f32>(0.0, 0.0, 1.0),
-    rotWorldN * inverseSqrt(max(nLen2, 1e-8)),
-    nLen2 > 1e-8,
-  );
+  var worldNormal = rotWorldN;
+  if (!BLDG_UNIFORM_SCALE) {
+    let nLen2 = dot(rotWorldN, rotWorldN);
+    worldNormal = select(
+      vec3<f32>(0.0, 0.0, 1.0),
+      rotWorldN * inverseSqrt(max(nLen2, 1e-8)),
+      nLen2 > 1e-8,
+    );
+  }
 
   let kindId = i32(inst.stateMeta.x + 0.5);
-  let isBeaconCore = (kindId == 4) && (in.posAccent.w > 0.90);
-  let beaconGlow = select(0.0, select(0.48, 1.0, inst.tintSheltered.w > 0.5), isBeaconCore);
+  var beaconGlow = 0.0;
+  if (BLDG_HAS_BEACON) {
+    let isBeaconCore = (kindId == 4) && (in.posAccent.w > 0.90);
+    beaconGlow = select(0.0, select(0.48, 1.0, inst.tintSheltered.w > 0.5), isBeaconCore);
+  }
   let accentTint = clamp(inst.tintSheltered.rgb * 0.55 + vec3<f32>(0.08, 0.075, 0.07), vec3<f32>(0.02), vec3<f32>(0.65));
 
   var out: VOut;
@@ -132,22 +176,14 @@ fn vsBuilding(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
 fn fsBuilding(in: VOut) -> @location(0) vec4<f32> {
   // All prism/quad normals are flat per-face unit vectors normalized in vsBuilding.
   let N = in.worldNormal;
-  let distSq = dot(in.camRelPos, in.camRelPos);
-  let invDist = inverseSqrt(max(distSq, 1e-8));
-  let distM = distSq * invDist;
-  let V = -in.camRelPos * invDist;
-
-  let sunLen2 = dot(frame.sunDir.xyz, frame.sunDir.xyz);
-  let L = select(
-    vec3<f32>(0.0, 0.0, 1.0),
-    frame.sunDir.xyz * inverseSqrt(max(sunLen2, 1e-8)),
-    sunLen2 > 1e-8,
-  );
+  let camRel = in.camRelPos;
+  let distSq = dot(camRel, camRel);
   let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
   let sunCol = frame.sunColor.rgb;
 
   var ao = 1.0;
-  if (distM < 260.0 && ambientSampleParams.x > 0.0) {
+  if (BLDG_HAS_AMBIENT && distSq < 67600.0 && ambientSampleParams.x > 0.0) {
+    let distM = sqrt(max(distSq, 1e-8));
     let hasInternal = frame.internalSize.x > 0.5 && frame.internalSize.y > 0.5;
     let invSize = select(frame.viewport.zw, frame.internalSize.zw, hasInternal);
     let screenUv = in.clipPos.xy * invSize;
@@ -156,38 +192,65 @@ fn fsBuilding(in: VOut) -> @location(0) vec4<f32> {
 
   // Subtle architectural weathering speckle modulated along structural faces.
   var weatherDarken = 1.0;
-  if (in.matMeta.y > 1e-4) {
-    let wp = floor(in.camRelPos.xy * 6.5);
-    let speckle = fract(sin(dot(wp, vec2<f32>(12.9898, 78.233))) * 43758.5453);
-    weatherDarken = 1.0 - in.matMeta.y * 0.24 * smoothstep(0.55, 0.95, speckle);
+  if (BLDG_HAS_WEATHERING) {
+    if (in.matMeta.y > 1e-4) {
+      let wp = floor(camRel.xy * 6.5);
+      let speckle = fract(sin(dot(wp, vec2<f32>(12.9898, 78.233))) * 43758.5453);
+      weatherDarken = 1.0 - in.matMeta.y * 0.24 * smoothstep(0.55, 0.95, speckle);
+    }
   }
   let albedo = in.albedo * weatherDarken;
 
-  let rawNdotL = dot(N, L);
-  let ndotl = max(rawNdotL, 0.0);
-  // H = normalize(L + V) => dot(N, H) > 0 iff dot(N, L) + dot(N, V) > 0 (or L == -V fallback).
-  let maybeSpec = rawNdotL + dot(N, V) > 0.0 || dot(L + V, L + V) <= 1e-8;
-
   var direct = vec3<f32>(0.0);
   var specAmt = 0.0;
-  if (sunVis > 1e-5 && (ndotl > 0.0 || maybeSpec)) {
-    let sh = shadowAt(in.camRelPos, N);
-    if (sh > 0.0) {
-      let sunLit = sunVis * sh;
-      direct = albedo * sunCol * (ndotl * 1.9 * sunLit);
-      // Architectural alloy/slate specular glint (stronger on low-roughness alloy struts/collars).
-      if (maybeSpec) {
-        let hv = L + V;
-        let hvLen2 = dot(hv, hv);
-        let H = select(N, hv * inverseSqrt(max(hvLen2, 1e-8)), hvLen2 > 1e-8);
-        let ndoth = max(dot(N, H), 0.0);
-        if (ndoth > 1e-6) {
-          let specPow = mix(6.0, 48.0, 1.0 - in.matMeta.x);
-          specAmt =
-            select(0.0, pow(max(ndoth, 1e-6), specPow), ndoth > 1e-6) *
-            (1.0 - in.matMeta.x) *
-            0.28 *
-            sunLit;
+  if (sunVis > 1e-5) {
+    let sunLen2 = dot(frame.sunDir.xyz, frame.sunDir.xyz);
+    let L = select(
+      vec3<f32>(0.0, 0.0, 1.0),
+      frame.sunDir.xyz * inverseSqrt(max(sunLen2, 1e-8)),
+      sunLen2 > 1e-8,
+    );
+    let rawNdotL = dot(N, L);
+    let ndotl = max(rawNdotL, 0.0);
+    var needShadow = ndotl > 0.0;
+    var cachedV = vec3<f32>(0.0);
+    var hasV = false;
+    var maybeSpecCached = false;
+    if (!needShadow) {
+      let invDist = inverseSqrt(max(distSq, 1e-8));
+      cachedV = -camRel * invDist;
+      hasV = true;
+      let hv = L + cachedV;
+      // H = normalize(L + V) => dot(N, H) > 0 iff dot(N, L) + dot(N, V) > 0 (or L == -V fallback).
+      maybeSpecCached = rawNdotL + dot(N, cachedV) > 0.0 || dot(hv, hv) <= 1e-8;
+      needShadow = maybeSpecCached;
+    }
+    if (needShadow) {
+      let sh = shadowAt(camRel, N);
+      if (sh > 0.0) {
+        let sunLit = sunVis * sh;
+        direct = albedo * sunCol * (ndotl * 1.9 * sunLit);
+        if (!hasV) {
+          let invDist = inverseSqrt(max(distSq, 1e-8));
+          cachedV = -camRel * invDist;
+          let hv = L + cachedV;
+          maybeSpecCached = rawNdotL + dot(N, cachedV) > 0.0 || dot(hv, hv) <= 1e-8;
+        }
+        // Architectural alloy/slate specular glint (stronger on low-roughness alloy struts/collars).
+        if (maybeSpecCached) {
+          let hv = L + cachedV;
+          let hvLen2 = dot(hv, hv);
+          let H = select(N, hv * inverseSqrt(max(hvLen2, 1e-8)), hvLen2 > 1e-8);
+          let ndoth = max(dot(N, H), 0.0);
+          if (ndoth > 1e-6) {
+            let oneMinusRough = 1.0 - in.matMeta.x;
+            let specPow = mix(6.0, 48.0, oneMinusRough);
+            specAmt =
+              select(0.0, pow(max(ndoth, 1e-6), specPow), ndoth > 1e-6) *
+              oneMinusRough *
+              0.28 *
+              sunLit;
+          }
         }
       }
     }
@@ -199,7 +262,10 @@ fn fsBuilding(in: VOut) -> @location(0) vec4<f32> {
   let hemi = mix(groundBounce, skyCol, upFactor);
 
   // Steady non-flashing warm hearth/beacon light when enclosed or active.
-  let hearth = vec3<f32>(1.15, 0.72, 0.28) * in.matMeta.z;
+  var hearth = vec3<f32>(0.0);
+  if (BLDG_HAS_BEACON) {
+    hearth = vec3<f32>(1.15, 0.72, 0.28) * in.matMeta.z;
+  }
 
   let color = albedo * hemi * ao + direct + sunCol * specAmt + hearth;
   return vec4<f32>(max(color, vec3<f32>(0.0)), 1.0);
