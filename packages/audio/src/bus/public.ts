@@ -1,0 +1,36 @@
+// Public exports for packages/audio/src/bus (Unified Audio Director & AcousticCue Bus).
+export { AcousticCueBus, createAcousticCueBus } from './cues.ts';
+export {
+  AudioDirector,
+  acquireSharedAudioContext,
+  createAudioDirector,
+  getSharedAudioDirector,
+  resetSharedAudioDirector,
+  resumeSharedAudioContext,
+} from './director.ts';
+export {
+  ACOUSTIC_CUE_KINDS,
+  type AcousticCue,
+  type AcousticCueBusOptions,
+  type AcousticCueInput,
+  type AcousticCueKind,
+  type AcousticCueListener,
+  type ActiveCueQuery,
+  AUDIO_BUS_CATEGORIES,
+  AUDIO_DIRECTOR_FLAG,
+  type AudioBusCategory,
+  type AudioDirectorOptions,
+  type AudioLimiterConfig,
+  type AudioMixState,
+  DEFAULT_AUDIO_LIMITER_CONFIG,
+  DEFAULT_CATEGORY_GAINS,
+  DEFAULT_CUE_HISTORY,
+  DEFAULT_CUE_TTL_MS,
+  DEFAULT_MASTER_VOLUME,
+  isAcousticCueKind,
+  isAudioBusCategory,
+  MAX_BUS_GAIN,
+  MAX_CUE_CAPTION_CHARS,
+  MIN_DUCK_GAIN_SCALE,
+  type SidechainDuckRequest,
+} from './types.ts';
