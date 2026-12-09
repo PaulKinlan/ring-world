@@ -18,6 +18,7 @@ import {
   type WeatherLightHint,
   type WeatherSample,
 } from './types.ts';
+import { tryAcquireWeatherBandSynBuffer, tryEvalWeatherBandWasm } from './wasm/runtime.ts';
 
 const TWO_PI = 2 * Math.PI;
 const INV_TILE_BASE = 1 / TILE_BASE_M;
@@ -452,11 +453,6 @@ export function sampleWeatherBand(
   if (total === 0) return;
 
   const state = getWeatherState(ctx);
-  if (state.bandSyn.length < total) {
-    state.bandSyn = new Float64Array(total);
-  }
-  const bandSyn = state.bandSyn;
-
   const safeTimeS = Number.isFinite(timeS) ? timeS : 0;
   const climate = state.climate;
   const rainGrid = climate.rain;
@@ -479,6 +475,73 @@ export function sampleWeatherBand(
   const dx = synPeriod * invWidth;
   const y0 = height === 1 ? uDrift : -halfAspectU + uDrift;
   const dy = height === 1 ? 0 : (2 * halfAspectU) / (height - 1);
+
+  const wasmSyn = tryAcquireWeatherBandSynBuffer(rainGrid, ns, nu, width, height);
+  if (wasmSyn !== null) {
+    fbm2Tile(state.synopticSeed, x0, y0, dx, dy, width, height, state.synopticOctaves, wasmSyn);
+    if (
+      tryEvalWeatherBandWasm(
+        width,
+        height,
+        ns,
+        nu,
+        ctx.halfWidthM,
+        state.rimEffectM,
+        BASE_RAIN_MM,
+        demandBase,
+        seasonWetDelta,
+        outCloud,
+        outPrecip,
+      )
+    ) {
+      return;
+    }
+  }
+
+  sampleWeatherBandTs(
+    ctx,
+    state,
+    rainGrid,
+    ns,
+    nu,
+    width,
+    height,
+    x0,
+    y0,
+    dx,
+    dy,
+    invWidth,
+    demandBase,
+    seasonWetDelta,
+    total,
+    outCloud,
+    outPrecip,
+  );
+}
+
+function sampleWeatherBandTs(
+  ctx: RingContext,
+  state: WeatherRingState,
+  rainGrid: Float32Array,
+  ns: number,
+  nu: number,
+  width: number,
+  height: number,
+  x0: number,
+  y0: number,
+  dx: number,
+  dy: number,
+  invWidth: number,
+  demandBase: number,
+  seasonWetDelta: number,
+  total: number,
+  outCloud: Uint8Array,
+  outPrecip: Uint8Array,
+): void {
+  if (state.bandSyn.length < total) {
+    state.bandSyn = new Float64Array(total);
+  }
+  const bandSyn = state.bandSyn;
   fbm2Tile(state.synopticSeed, x0, y0, dx, dy, width, height, state.synopticOctaves, bandSyn);
 
   for (let y = 0; y < height; y++) {

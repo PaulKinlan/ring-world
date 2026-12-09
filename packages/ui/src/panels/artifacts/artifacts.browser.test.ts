@@ -415,6 +415,18 @@ describe('ui/panels/artifacts (Chromium #194)', () => {
       host.querySelector<HTMLButtonElement>('.aw-artifact-open-btn')?.click();
       expect(host.querySelector('.aw-artifact-status')?.textContent).toBe('');
       expect(host.querySelector('.aw-artifact-status')?.getAttribute('data-kind')).toBeNull();
+
+      // Regression (#1407): composer kind/cancel buttons and reduced-motion/forced-colors rules
+      // match `.aw-ui button` specificity.
+      const kindBtn = host.querySelector<HTMLButtonElement>('.aw-artifact-kind-btn');
+      const cancelBtn = host.querySelector<HTMLButtonElement>('.aw-artifact-cancel');
+      expect(kindBtn).not.toBeNull();
+      expect(cancelBtn).not.toBeNull();
+      expect(getComputedStyle(kindBtn as HTMLElement).minHeight).toBe('44px');
+      expect(getComputedStyle(cancelBtn as HTMLElement).minHeight).toBe('36px');
+      const styleText = host.querySelector('style')?.textContent ?? '';
+      expect(styleText).toContain('.aw-ui button.aw-artifact-marker[data-audible="true"]');
+      expect(styleText).toContain('.aw-ui button.aw-artifact-kind-btn[aria-pressed="true"]');
     } finally {
       ui.destroy();
     }

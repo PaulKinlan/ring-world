@@ -152,6 +152,39 @@ export {
   type UiJournalSummary,
 } from './panels/field-journal/types.ts';
 export {
+  type FlagHubPanelHandle,
+  type FlagHubPanelOptions,
+  mountFlagHubPanel,
+} from './panels/flag-hub/panel.ts';
+export {
+  applyPresetToFlags,
+  FLAG_HUB_APPLY_EVENT,
+  FLAG_HUB_CATALOG,
+  FLAG_HUB_EVENT,
+  FLAG_HUB_FLAG,
+  FLAG_HUB_MILESTONES,
+  FLAG_HUB_PRESETS,
+  FLAG_HUB_READY_EVENT,
+  type FlagHubApplyDetail,
+  type FlagHubApplySource,
+  type FlagHubDetail,
+  type FlagHubEntry,
+  type FlagHubItem,
+  type FlagHubMilestoneId,
+  type FlagHubMilestoneMeta,
+  type FlagHubPanelDetail,
+  type FlagHubPreset,
+  formatFlagsQuery,
+  matchingPresetId,
+  mergeEntriesWithAvailable,
+  type NormalizedFlagHubDetail,
+  normalizeFlagHubDetail,
+  normalizeFlagList,
+  normalizeFlagToken,
+  parseFlagsQuery,
+  toggleFlagInList,
+} from './panels/flag-hub/types.ts';
+export {
   type GearPanelHandle,
   type GearPanelOptions,
   mountGearPanel,
@@ -319,6 +352,25 @@ export {
   type UiTransitStationKind,
   WCAG_MAX_SHADOW_FLICKER_HZ,
 } from './panels/transit-ride/types.ts';
+export {
+  mountUniverseChartPanel,
+  type UniverseChartPanelHandle,
+} from './panels/universe-chart/panel.ts';
+export { renderUniverseChartSvg } from './panels/universe-chart/svg.ts';
+export {
+  formatDistanceLy,
+  formatStarRangeAu,
+  normalizeUniverseChartDetail,
+  SYSTEM_SPACE_FLAG,
+  UI_UNIVERSE_MODE_LABELS,
+  UNIVERSE_CHART_ACTION_EVENT,
+  UNIVERSE_CHART_EVENT,
+  UNIVERSE_CHART_READY_EVENT,
+  type UniverseChartActionDetail,
+  type UniverseChartPanelDetail,
+  type UniverseFlightMode,
+  type UniverseSystemEntry,
+} from './panels/universe-chart/types.ts';
 export {
   clampUiMarkingRadiusM,
   formatUiMarkingSummary,
