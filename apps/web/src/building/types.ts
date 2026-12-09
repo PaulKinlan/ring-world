@@ -1,0 +1,29 @@
+// Direct workspace re-exports and local web render-sync constant for `?flags=building`
+// (docs/tasks/web-building-flag.md, #1382). Wired directly to `@arcward/sim` (`#1370`) & `@arcward/ui` (`#1383`).
+export {
+  BUILDING_FLAG,
+  BUILDING_GRID_M,
+  BUILDING_MAX_PARTS,
+  BUILDING_PART_KIND_ID,
+  BUILDING_PART_KINDS,
+  BUILDING_SHELTER_RADIUS_M,
+  BUILDING_STEP_H_M,
+  type BuildingPartInstanceBuffer,
+  type BuildingPartKind,
+  type BuildingPartRecord,
+  type BuildingShelterEvaluation,
+  type BuildingShelterEvaluation as EnclosedShelterStatus,
+  type BuildingStateSnapshot,
+  createBuildingInstanceBuffer,
+  snapBuildingGridPos,
+} from '@arcward/sim';
+export {
+  BUILDING_ACTION_EVENT,
+  BUILDING_HUD_EVENT,
+  BUILDING_READY_EVENT,
+  type BuildingActionDetail,
+  type BuildingHudDetail,
+  normalizeBuildingYawDeg,
+} from '@arcward/ui';
+
+export const BUILDING_RENDER_EVENT = 'arcward:building-render';
