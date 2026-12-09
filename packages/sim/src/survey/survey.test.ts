@@ -465,4 +465,52 @@ describe('survey pointer — arch geometry & worldgen raycast', () => {
     ).not.toThrow();
     expect(stubWorld.outbox).toEqual([]);
   });
+
+  it('guards extreme ts0 overflow, non-finite viewDirection angles, and stubbed artificial lights without throwing', () => {
+    const { spec } = ringSpecFromName('survey-wrap-extreme', presets.small);
+    const artSpec = {
+      ...spec,
+      light: {
+        kind: 'artificial' as const,
+        artificial: { kind: 'axis-line' as const, dayLengthS: 86_400, phase: 0, condition: 1 },
+      },
+    };
+    const artCtx = ringContext(artSpec);
+
+    // 1. viewDirection recovers cleanly to +s on non-finite angles.
+    expect(viewDirection(Number.NaN, 0)).toEqual([1, 0, 0]);
+    expect(viewDirection(0, Number.POSITIVE_INFINITY)).toEqual([1, 0, 0]);
+
+    // 2. Astronomically huge ts0 (where ts0 * TILE_BASE_M overflows float64) stays finite in arch & artificial survey.
+    const hugeTs0 = 1e305;
+    const hit = intersectRingArch(artSpec, { ts0: hugeTs0, s: 10, u: 0, h: 10 }, [1, 0, 1]);
+    expect(hit).not.toBeNull();
+    expect(Number.isFinite(hit?.sNorm)).toBe(true);
+    expect(Number.isFinite(hit?.absSM)).toBe(true);
+
+    const artRes = surveyViewWithHit(artCtx, {
+      pos: { ts0: hugeTs0, s: 0, u: 0, h: 500 },
+      yaw: 0,
+      pitch: Math.PI / 2 - 0.01,
+    });
+    expect(artRes.result.kind).toBe('sky');
+    if (artRes.result.distanceM !== undefined) {
+      expect(Number.isFinite(artRes.result.distanceM)).toBe(true);
+    }
+
+    // 3. Stubbed { light: { kind: 'artificial' } } missing `.artificial` does not throw in survey or findRepairableRelayNear.
+    const brokenArtSpec = {
+      ...spec,
+      light: { kind: 'artificial' } as unknown as typeof artSpec.light,
+    };
+    const brokenCtx = { ...artCtx, spec: brokenArtSpec };
+    expect(() =>
+      surveyViewWithHit(brokenCtx, {
+        pos: { ts0: 0, s: 0, u: artSpec.widthM, h: 100 },
+        yaw: 0,
+        pitch: Math.PI / 4,
+      }),
+    ).not.toThrow();
+    expect(findRepairableRelayNear(brokenArtSpec, { ts0: 0, s: 0, u: 0, h: 0 }, 0)).toBeNull();
+  });
 });

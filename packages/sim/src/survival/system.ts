@@ -1,6 +1,13 @@
 // Auto-discovered M5 opt-in Survival system (`order: 230`, strictly dormant unless
 // `?flags=survival` or `setSurvivalEnabled(world, true)`).
-import { absS, deltaPosS, INPUT_BUTTONS, type RingPos, type RingSpec } from '@arcward/core';
+import {
+  deltaPosS,
+  floorMod,
+  INPUT_BUTTONS,
+  type RingPos,
+  type RingSpec,
+  TILE_BASE_M,
+} from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { obs } from '@arcward/obs';
 import type { System, World } from '../core/types.ts';
@@ -111,13 +118,47 @@ export function getSurvivalState(world: World): SurvivalState {
   return rt.state;
 }
 
+function finiteOwnNumber<K extends keyof SurvivalEnvironmentInput>(
+  obj: Partial<SurvivalEnvironmentInput>,
+  key: K,
+): number | undefined {
+  if (!Object.hasOwn(obj, key)) return undefined;
+  const val = obj[key];
+  return typeof val === 'number' && Number.isFinite(val) ? val : undefined;
+}
+
 /** Attaches environmental overrides (biome heat, rain chill, stalled plate, hull breach) or clears them. */
 export function setSurvivalEnvironment(
   world: World,
   env: Partial<SurvivalEnvironmentInput> | null,
 ): void {
   const rt = getOrCreateRuntime(world);
-  rt.envOverride = env ? { ...env } : null;
+  if (!env || typeof env !== 'object') {
+    rt.envOverride = null;
+    return;
+  }
+  const clean: {
+    sunVisible?: number;
+    biomeHeatC?: number;
+    precipCooling?: number;
+    windMps?: number;
+    stalledPlate?: boolean;
+    breachProximity?: number;
+  } = {};
+  const sunVisible = finiteOwnNumber(env, 'sunVisible');
+  if (sunVisible !== undefined) clean.sunVisible = sunVisible;
+  const biomeHeatC = finiteOwnNumber(env, 'biomeHeatC');
+  if (biomeHeatC !== undefined) clean.biomeHeatC = biomeHeatC;
+  const precipCooling = finiteOwnNumber(env, 'precipCooling');
+  if (precipCooling !== undefined) clean.precipCooling = precipCooling;
+  const windMps = finiteOwnNumber(env, 'windMps');
+  if (windMps !== undefined) clean.windMps = windMps;
+  if (Object.hasOwn(env, 'stalledPlate') && typeof env.stalledPlate === 'boolean') {
+    clean.stalledPlate = env.stalledPlate;
+  }
+  const breachProximity = finiteOwnNumber(env, 'breachProximity');
+  if (breachProximity !== undefined) clean.breachProximity = breachProximity;
+  rt.envOverride = clean;
 }
 
 /** Sets or clears the active shelter position & safe warmth/respawn radius in metres. */
@@ -137,6 +178,7 @@ export function setSurvivalShelterPos(
   ) {
     rt.shelterPos = null;
     rt.state.shelterPos = null;
+    rt.shelterRadiusM = DEFAULT_SURVIVAL_TUNING.defaultShelterRadiusM;
     return;
   }
   if (!rt.shelterPos) {
@@ -147,14 +189,42 @@ export function setSurvivalShelterPos(
     rt.shelterPos.u = pos.u;
     rt.shelterPos.h = pos.h;
   }
-  rt.state.shelterPos = rt.shelterPos;
-  if (Number.isFinite(radiusM) && radiusM > 0) {
-    rt.shelterRadiusM = radiusM;
+  // Clone onto `state.shelterPos` so external HUD/caller mutations cannot alter internal respawn pos.
+  if (!rt.state.shelterPos) {
+    rt.state.shelterPos = { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h };
+  } else {
+    rt.state.shelterPos.ts0 = pos.ts0;
+    rt.state.shelterPos.s = pos.s;
+    rt.state.shelterPos.u = pos.u;
+    rt.state.shelterPos.h = pos.h;
   }
+  rt.shelterRadiusM =
+    Number.isFinite(radiusM) && radiusM > 0
+      ? radiusM
+      : DEFAULT_SURVIVAL_TUNING.defaultShelterRadiusM;
+}
+
+function isValidGeometryRing(ring: RingSpec | null | undefined): ring is RingSpec {
+  return (
+    ring != null &&
+    Number.isFinite(ring.circumferenceM) &&
+    ring.circumferenceM > 0 &&
+    Number.isFinite(ring.widthM) &&
+    ring.widthM > 0 &&
+    Number.isFinite(ring.radiusM) &&
+    ring.radiusM > 0
+  );
 }
 
 function isNearShelter(world: World, rt: SurvivalRuntime): boolean {
-  if (!rt.shelterPos || !world.ring) return false;
+  if (
+    !rt.shelterPos ||
+    !isValidGeometryRing(world.ring) ||
+    !isFinitePos(world.view.pos) ||
+    !isFinitePos(rt.shelterPos)
+  ) {
+    return false;
+  }
   const ds = deltaPosS(world.view.pos, rt.shelterPos, world.ring.circumferenceM);
   const du = world.view.pos.u - rt.shelterPos.u;
   const dh = world.view.pos.h - EYE_HEIGHT_M - rt.shelterPos.h;
@@ -320,6 +390,7 @@ export const system: System = {
     const rawPrevViewH = Number.isFinite(world.view.prev.h) ? world.view.prev.h : rawViewH;
     const rawFootH = rawViewH - EYE_HEIGHT_M;
     const altitudeM = Math.max(0, rawFootH);
+    const positiveDt = Number.isFinite(dtS) && dtS > 0;
     const player = getPlayerState(world);
     const craft = getCraftState(world);
     const glider = getGliderState(world);
@@ -336,19 +407,18 @@ export const system: System = {
     const groundedNow = player ? player.grounded : true;
     const velH = player && Number.isFinite(player.velH) ? player.velH : 0;
     let landingSpeedMps = 0;
-    if (!jumped && !activeRt.wasGrounded && groundedNow) {
+    if (positiveDt && !jumped && !activeRt.wasGrounded && groundedNow) {
       const dropVel = activeRt.prevVelH < 0 ? -activeRt.prevVelH : 0;
-      const posVel =
-        activeRt.hasPrevPose && Number.isFinite(dtS) && dtS > 0
-          ? Math.max(0, (activeRt.prevFootH - rawFootH) / dtS)
-          : 0;
+      const posVel = activeRt.hasPrevPose ? Math.max(0, (activeRt.prevFootH - rawFootH) / dtS) : 0;
       landingSpeedMps = Math.max(dropVel, posVel);
     }
-    activeRt.wasGrounded = jumped ? true : groundedNow;
-    activeRt.prevVelH = jumped ? 0 : velH;
-    activeRt.prevFootH = rawFootH;
-    activeRt.prevViewH = rawViewH;
-    activeRt.hasPrevPose = true;
+    if (positiveDt || jumped) {
+      activeRt.wasGrounded = jumped ? true : groundedNow;
+      activeRt.prevVelH = jumped ? 0 : velH;
+      activeRt.prevFootH = rawFootH;
+      activeRt.prevViewH = rawViewH;
+      activeRt.hasPrevPose = true;
+    }
 
     let fallDamping = 1;
     if (craft?.mounted) {
@@ -370,10 +440,16 @@ export const system: System = {
     let sunVisible = 1;
     if (env?.sunVisible !== undefined) {
       sunVisible = env.sunVisible;
-    } else if (Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0) {
-      const rawAbsS = absS(world.view.pos);
+    } else if (isValidGeometryRing(ring)) {
+      const tiles = ring.circumferenceM / TILE_BASE_M;
+      const wrappedTs0 =
+        Number.isFinite(world.view.pos.ts0) && Number.isFinite(tiles) && tiles > 0
+          ? floorMod(world.view.pos.ts0, tiles)
+          : 0;
+      const rawS = Number.isFinite(world.view.pos.s) ? world.view.pos.s : 0;
+      const rawAbsS = floorMod(wrappedTs0 * TILE_BASE_M + rawS, ring.circumferenceM);
       const safeAbsS = Number.isFinite(rawAbsS) ? rawAbsS : 0;
-      const halfW = Number.isFinite(ring.widthM) && ring.widthM > 0 ? ring.widthM * 0.5 : 0;
+      const halfW = ring.widthM * 0.5;
       const rawU = Number.isFinite(world.view.pos.u) ? world.view.pos.u : 0;
       const safeU = halfW > 0 ? Math.max(-halfW, Math.min(halfW, rawU)) : 0;
       const safeTimeS = Number.isFinite(world.clock.timeS) ? world.clock.timeS : 0;

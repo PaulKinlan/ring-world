@@ -25,7 +25,7 @@ import {
   ringPosToLocal,
   WALK_SPEED_MPS,
 } from '../player/capsule.ts';
-import { getWaterState, waterEnabled } from './state.ts';
+import { getWaterState, resetWaterIfPresent, waterEnabled } from './state.ts';
 
 /** Below this depth over the bed the player walks as on land (task spec). */
 export const WADE_DEPTH_M = 0.4;
@@ -104,12 +104,11 @@ export function waterStep(
   move: WaterMove,
   dtS: number,
 ): boolean {
-  if (
-    !waterEnabled(world) ||
-    !isValidCircumference(circumferenceM) ||
-    !Number.isFinite(dtS) ||
-    dtS <= 0
-  ) {
+  if (!waterEnabled(world) || !isValidCircumference(circumferenceM)) {
+    resetWaterIfPresent(world);
+    return false;
+  }
+  if (!Number.isFinite(dtS) || dtS <= 0) {
     return false;
   }
   const state = getWaterState(world);
@@ -232,13 +231,14 @@ export function stepSwim(
   else if (move.rise && !move.dive && footH < surfaceM - RISE_MIN_FEET_DEPTH_M) {
     target = SWIM_VERTICAL_MPS;
   }
-  capsule.velH += (target - capsule.velH) * (1 - Math.exp(-WATER_DRAG_PER_S * dtS));
+  const dt = Math.min(dtS, 60);
+  capsule.velH += (target - capsule.velH) * (1 - Math.exp(-WATER_DRAG_PER_S * dt));
 
   // Sweep and slide (as in `player/capsule.ts`): contact with the bed or a bank removes only
   // the part of the move into it, and the rest of the tick's move carries on along it.
-  let remS = capsule.velS * dtS;
-  let remU = capsule.velU * dtS;
-  let remH = capsule.velH * dtS;
+  let remS = capsule.velS * dt;
+  let remU = capsule.velU * dt;
+  let remH = capsule.velH * dt;
   const o = capsule.origin;
   for (let iter = 0; iter < SWIM_SLIDE_ITERS; iter++) {
     if (remS * remS + remU * remU + remH * remH < 1e-12) break;

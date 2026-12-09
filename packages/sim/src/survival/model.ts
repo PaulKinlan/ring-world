@@ -94,6 +94,13 @@ export function stepSurvivalState(
   const effectiveAirDensity = clamp(rawAirDensity * (1 - breachProx * 0.9), 0, 1);
   state.airDensity = effectiveAirDensity;
 
+  // Recover any externally corrupted non-finite vitals cleanly before hazard escalation.
+  state.hydration = clamp(state.hydration, 0, 100);
+  state.nutrition = clamp(state.nutrition, 0, 100);
+  state.warmth = clamp(state.warmth, 0, 100);
+  state.air = clamp(state.air, 0, 100);
+  state.health = clamp(state.health, 0, 100);
+
   // Wetness saturates in surface water or steady precipitation and dries gradually in air.
   state.wetness = clamp(state.wetness, 0, 1);
   if (inputs.inWater) {
@@ -177,11 +184,19 @@ export function stepSurvivalState(
   const damping = clamp(finiteOr(inputs.fallDampingFactor, 1), 0, 2);
   const dampedFallSpeed = rawFallSpeed * damping;
   state.lastFallSpeedMps = dampedFallSpeed;
-  if (dampedFallSpeed > t.safeFallSpeedMps) {
-    const dmg = (dampedFallSpeed - t.safeFallSpeedMps) * t.fallDamagePerMps;
+  const safeFall = Math.max(
+    0,
+    finiteOr(t.safeFallSpeedMps, DEFAULT_SURVIVAL_TUNING.safeFallSpeedMps),
+  );
+  const dmgRate = Math.max(
+    0,
+    finiteOr(t.fallDamagePerMps, DEFAULT_SURVIVAL_TUNING.fallDamagePerMps),
+  );
+  if (dt > 0 && dampedFallSpeed > safeFall) {
+    const dmg = Math.max(0, finiteOr((dampedFallSpeed - safeFall) * dmgRate, 0));
     state.lastFallDamage = dmg;
     state.health = clamp(state.health - dmg, 0, 100);
-    state.hazards.fallImpact = true;
+    state.hazards.fallImpact = dmg > 0;
   } else {
     state.lastFallDamage = 0;
     state.hazards.fallImpact = false;

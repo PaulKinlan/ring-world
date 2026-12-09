@@ -1,8 +1,6 @@
 // Survey query: cast against full-detail terrain up to the local tile range, falling back
 // to float64 ring-cylinder intersection + coarse world function for the arch overhead (20).
 import {
-  absS,
-  floorMod,
   normalisePos,
   type RingPos,
   type RingSpec,
@@ -20,7 +18,7 @@ import {
 import { wrapPos } from '../core/pos.ts';
 import type { View } from '../core/types.ts';
 import { isFiniteRingPos } from '../player/capsule.ts';
-import { intersectRingArch, sectorNameAt, viewDirection } from './arch.ts';
+import { intersectRingArch, sectorNameAt, sNormAtPos, viewDirection, wrappedAbsS } from './arch.ts';
 
 /** The water a survey ray lands on (`SurveyResult.water`, 35). */
 export type SurveyWater = NonNullable<SurveyResult['water']>;
@@ -131,6 +129,7 @@ export function surveyViewWithHit(
     const hitGround =
       groundHit.hit &&
       Number.isFinite(groundHit.distM) &&
+      groundHit.distM >= 0 &&
       isFiniteRingPos(groundHit.pos) &&
       Math.abs(groundHit.pos.u) <= halfW + 1e-6;
     const groundDistM = hitGround ? tStart + groundHit.distM : tEnd;
@@ -141,7 +140,7 @@ export function surveyViewWithHit(
       return {
         result: {
           kind: 'ground',
-          sector: sectorNameAt(ctx.spec, absS(wet.pos), wet.pos.u),
+          sector: sectorNameAt(ctx.spec, wrappedAbsS(wet.pos, ctx.spec.circumferenceM), wet.pos.u),
           material: ctx.materialIds.water,
           distanceM: wet.t,
           water: { kind: wet.kind, depthM: wet.depthM },
@@ -153,7 +152,11 @@ export function surveyViewWithHit(
     if (hitGround) {
       const result: SurveyResult = {
         kind: 'ground',
-        sector: sectorNameAt(ctx.spec, absS(groundHit.pos), groundHit.pos.u),
+        sector: sectorNameAt(
+          ctx.spec,
+          wrappedAbsS(groundHit.pos, ctx.spec.circumferenceM),
+          groundHit.pos.u,
+        ),
         material: groundHit.material,
         distanceM: groundDistM,
       };
@@ -165,8 +168,12 @@ export function surveyViewWithHit(
   }
 
   const archHit = intersectRingArch(ctx.spec, view.pos, dir);
-  if (ctx.spec.light.kind === 'artificial' && ctx.spec.circumferenceM > 0) {
-    const sNorm = floorMod(absS(view.pos) / ctx.spec.circumferenceM, 1);
+  if (
+    ctx.spec.light?.kind === 'artificial' &&
+    ctx.spec.light.artificial &&
+    ctx.spec.circumferenceM > 0
+  ) {
+    const sNorm = sNormAtPos(view.pos, ctx.spec.circumferenceM);
     const safeTimeS =
       artificial?.timeS !== undefined && Number.isFinite(artificial.timeS) ? artificial.timeS : 0;
     const safeRepairedMask =

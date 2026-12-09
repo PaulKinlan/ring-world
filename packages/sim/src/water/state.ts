@@ -82,6 +82,8 @@ function isFullRingSpec(ring: RingSpec): boolean {
   return (
     typeof ring.seed === 'bigint' &&
     typeof ring.ringClass === 'string' &&
+    Number.isFinite(ring.radiusM) &&
+    ring.radiusM > 0 &&
     Number.isFinite(ring.circumferenceM) &&
     ring.circumferenceM > 0 &&
     Number.isFinite(ring.widthM) &&
@@ -114,7 +116,17 @@ export function resetWaterIfPresent(world: World): void {
   const rt = runtimes.get(world);
   if (!rt) return;
   rt.lastRing = null;
-  if (rt.state.kind !== 'none' || rt.state.mode !== 'dry') dryWaterState(rt.state);
+  if (
+    rt.state.kind !== 'none' ||
+    rt.state.mode !== 'dry' ||
+    rt.state.depthM !== 0 ||
+    rt.state.feetDepthM !== 0 ||
+    rt.state.flowS !== 0 ||
+    rt.state.flowU !== 0 ||
+    !Number.isNaN(rt.state.surfaceM)
+  ) {
+    dryWaterState(rt.state);
+  }
 }
 
 /** Returns the world's water state, resetting stale swim/wade state on ring transitions. */

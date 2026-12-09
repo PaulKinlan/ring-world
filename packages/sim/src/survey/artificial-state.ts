@@ -83,7 +83,8 @@ export function findRepairableRelayNear(
   maxDistM = RELAY_SUBSTATION_RADIUS_M,
 ): number | null {
   if (
-    spec.light.kind !== 'artificial' ||
+    spec.light?.kind !== 'artificial' ||
+    !spec.light.artificial ||
     !Number.isFinite(maxDistM) ||
     !(maxDistM > 0) ||
     !isFiniteRingPos(pos) ||

@@ -23,6 +23,10 @@ export const system: System = {
       !waterEnabled(world) ||
       !world.ring ||
       !isValidCircumference(world.ring.circumferenceM) ||
+      !Number.isFinite(world.ring.widthM) ||
+      world.ring.widthM <= 0 ||
+      !Number.isFinite(world.ring.radiusM) ||
+      world.ring.radiusM <= 0 ||
       world.path ||
       world.view.mode !== 'walk'
     ) {

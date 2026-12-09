@@ -592,4 +592,37 @@ describe('survey reads water', () => {
     stepSwim(corruptCap, flat, C, 2, 0, 0, move, 1 / 60);
     expect(corruptCap.velH).toBe(0);
   });
+
+  it('clears stale swim state when no-sim-water toggles on, clamps extreme dtS spikes, and guards radiusM/widthM <= 0', () => {
+    const bedAt = () => -4;
+    const r = rig({ bedAt, surfaceM: 0, startH: -FLOAT_FEET_DEPTH_M });
+    r.run(10);
+    expect(getWaterState(r.w).mode).toBe('swim');
+
+    // Toggling ?flags=no-sim-water mid-swim resets waterStep state cleanly back to dry.
+    (r.w as { flags: ReadonlySet<string> }).flags = new Set([NO_SIM_WATER_FLAG]);
+    const cap = createCapsuleState({ ts0: TS0, s: 0, u: 0, h: -FLOAT_FEET_DEPTH_M }, C, false);
+    const mv = { moveS: 1, moveU: 0, run: false, rise: false, dive: false };
+    expect(waterStep(r.w, cap, createFlatGround(C, -4), C, mv, 1 / 60)).toBe(false);
+    expect(getWaterState(r.w).mode).toBe('dry');
+    expect(getWaterState(r.w).kind).toBe('none');
+    expect(getWaterState(r.w).feetDepthM).toBe(0);
+
+    // Extreme dtS spike does not overflow swimmer coordinates.
+    stepSwim(cap, createFlatGround(C, -4), C, 0, 1, 0, { ...mv, run: true }, 1e9);
+    expect(Number.isFinite(cap.localS)).toBe(true);
+    expect(Number.isFinite(cap.origin.ts0)).toBe(true);
+    expect(Number.isFinite(cap.origin.s)).toBe(true);
+
+    // Degenerate radiusM / widthM in RingSpec returns null/dry cleanly without throwing.
+    const fullSpec = ringSpecFromName('water-degen', presets.small).spec;
+    expect(defaultWaterForRing({ ...fullSpec, radiusM: 0 })).toBeNull();
+    const badW = createWorld([SIM_WATER_FLAG]);
+    setRing(badW, { ...testRing(C), widthM: 0 }, { ts0: 0, s: 0, u: 0, h: EYE_HEIGHT_M }, [0, 0]);
+    const wsBad = getWaterState(badW);
+    wsBad.depthM = 3;
+    waterSystem.tick(badW, 1 / 60);
+    expect(wsBad.depthM).toBe(0);
+    expect(wsBad.mode).toBe('dry');
+  });
 });

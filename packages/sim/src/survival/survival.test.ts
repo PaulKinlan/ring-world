@@ -498,4 +498,111 @@ describe('sim/survival (#1329)', () => {
     survivalSystem.tick(wBadRing, 1 / 60);
     expect(Number.isFinite(getSurvivalState(wBadRing).ambientTempC)).toBe(true);
   });
+
+  it('recovers NaN health cleanly, protects shelterPos/env from prototype/caller mutation, skips 0-dt fall spikes, and wraps extreme ts0 cleanly', () => {
+    const spec = makeRing();
+
+    // 1. Corrupted NaN health escalates to incapacitated/respawn rather than staying NaN.
+    const nanHealthState = createSurvivalState(true);
+    nanHealthState.health = Number.NaN;
+    nanHealthState.nutrition = Number.NaN;
+    stepSurvivalState(
+      nanHealthState,
+      {
+        altitudeM: 0,
+        exerting: false,
+        inWater: false,
+        inFreshwater: false,
+        sheltered: false,
+        pressurized: false,
+        airDensity: 1,
+        sunVisible: 1,
+        biomeHeatC: 0,
+        precipCooling: 0,
+        windMps: 0,
+        stalledPlate: false,
+        breachProximity: 0,
+        landingSpeedMps: 0,
+        fallDampingFactor: 1,
+        crouchDrink: false,
+      },
+      1,
+    );
+    expect(nanHealthState.health).toBe(0);
+    expect(nanHealthState.nutrition).toBe(0);
+    expect(nanHealthState.needsRespawn).toBe(true);
+    expect(nanHealthState.alert).toBe('critical');
+
+    // Negative/NaN tuning fallDamagePerMps cannot heal or write NaN lastFallDamage.
+    const okState = createSurvivalState(true);
+    stepSurvivalState(
+      okState,
+      {
+        altitudeM: 0,
+        exerting: false,
+        inWater: false,
+        inFreshwater: false,
+        sheltered: false,
+        pressurized: false,
+        airDensity: 1,
+        sunVisible: 1,
+        biomeHeatC: 0,
+        precipCooling: 0,
+        windMps: 0,
+        stalledPlate: false,
+        breachProximity: 0,
+        landingSpeedMps: 30,
+        fallDampingFactor: 1,
+        crouchDrink: false,
+      },
+      1 / 60,
+      { ...DEFAULT_SURVIVAL_TUNING, fallDamagePerMps: -5 },
+    );
+    expect(okState.health).toBe(100);
+    expect(okState.lastFallDamage).toBe(0);
+
+    // 2. Degenerate ring with shelter registered must NOT throw inside deltaPosS / isNearShelter.
+    const w = createWorld([SIM_SURVIVAL_FLAG]);
+    setRing(w, spec, { ts0: 2, s: 5, u: 0, h: 10 }, [0, 0]);
+    setSurvivalShelterPos(w, { ts0: 2, s: 5, u: 0, h: 10 }, 18);
+    // Mutating exposed state.shelterPos must NOT mutate the internal respawn shelter.
+    const s = getSurvivalState(w);
+    if (s.shelterPos) s.shelterPos.s = 9999;
+    expect(respawnAtShelter(w)).toBe(true);
+    expect(w.view.pos.s).toBeCloseTo(5, 6);
+
+    w.ring = { ...spec, circumferenceM: 0, radiusM: -1 };
+    expect(restAtShelter(w)).toBe(false);
+    expect(() => survivalSystem.tick(w, 1 / 60)).not.toThrow();
+
+    // 3. Prototype/poisoned keys in setSurvivalEnvironment are ignored safely, and extreme ts0 wraps without overflow.
+    const wWrap = createWorld([SIM_SURVIVAL_FLAG]);
+    const wrapRing = { ...spec };
+    const tilesAround = wrapRing.circumferenceM / TILE_BASE_M;
+    setRing(wWrap, wrapRing, { ts0: tilesAround * 1e18, s: 0, u: 0, h: 10 }, [0, 0]);
+    const poisoned = JSON.parse('{"__proto__":{"polluted":true},"biomeHeatC":4}') as Record<
+      string,
+      number
+    >;
+    setSurvivalEnvironment(wWrap, poisoned);
+    expect(() => survivalSystem.tick(wWrap, 1 / 60)).not.toThrow();
+    expect(Number.isFinite(getSurvivalState(wWrap).ambientTempC)).toBe(true);
+
+    // 4. Zero-dt tick preserves mid-air velocity and does not apply spurious fall damage.
+    const wFall = createWorld([SIM_SURVIVAL_FLAG]);
+    setPlayerGround(wFall, {
+      heightAt: () => 0,
+      sweepCapsule: (_from, to) =>
+        to.h <= 0 ? { pos: { ...to, h: 0 }, hitNormal: [0, 0, 1] } : { pos: { ...to } },
+    });
+    setRing(wFall, spec, { ts0: 5, s: 0, u: 0, h: 80 }, [0, 0]);
+    const idle = emptyInputState();
+    for (let i = 0; i < 10; i++) {
+      stepWorld(wFall, [playerSystem, survivalSystem], idle, { x: 0, y: 0 }, 1 / 60);
+    }
+    wFall.view.pos.h = 1.65;
+    survivalSystem.tick(wFall, 0);
+    expect(getSurvivalState(wFall).lastFallDamage).toBe(0);
+    expect(getSurvivalState(wFall).health).toBe(100);
+  });
 });

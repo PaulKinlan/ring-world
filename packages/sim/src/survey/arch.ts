@@ -27,10 +27,33 @@ export interface ArchHit {
 /**
  * Unit view direction in the local `(s, u, h)` frame from `(yaw, pitch)` in radians.
  * Convention matches `@arcward/core` and `@arcward/sim`: yaw 0 = +s, +pi/2 = +u; pitch up positive.
+ * Non-finite angles fall back safely to `[1, 0, 0]`.
  */
 export function viewDirection(yaw: number, pitch: number): [number, number, number] {
+  if (!Number.isFinite(yaw) || !Number.isFinite(pitch)) return [1, 0, 0];
   const cp = Math.cos(pitch);
   return [cp * Math.cos(yaw), cp * Math.sin(yaw), Math.sin(pitch)];
+}
+
+/**
+ * Overflow-safe normalised position `[0, 1)` along the ring, reducing `pos.ts0` modulo
+ * `circumferenceM / TILE_BASE_M` before scaling so extreme `ts0` values never overflow float64.
+ */
+export function sNormAtPos(pos: RingPos, circumferenceM: number): number {
+  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  const tiles = circumferenceM / TILE_BASE_M;
+  if (!Number.isFinite(tiles) || tiles <= 0) return 0;
+  const ts0Mod = Number.isFinite(pos.ts0) ? floorMod(pos.ts0, tiles) : 0;
+  const s = Number.isFinite(pos.s) ? pos.s : 0;
+  const raw = floorMod((ts0Mod + s / TILE_BASE_M) / tiles, 1);
+  if (!Number.isFinite(raw)) return 0;
+  return raw >= 1 ? 0 : raw;
+}
+
+/** Overflow-safe wrapped ring coordinate in `[0, circumferenceM)`. */
+export function wrappedAbsS(pos: RingPos, circumferenceM: number): number {
+  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  return sNormAtPos(pos, circumferenceM) * circumferenceM;
 }
 
 /**
@@ -105,8 +128,7 @@ export function intersectRingArch(
   }
 
   const halfW = W * 0.5;
-  const tiles = C / TILE_BASE_M;
-  const sNorm0 = floorMod((pos.ts0 + pos.s / TILE_BASE_M) / tiles, 1);
+  const sNorm0 = sNormAtPos(pos, C);
 
   const tryRoot = (t: number): ArchHit | null => {
     if (!Number.isFinite(t) || t <= minDistM) return null;
