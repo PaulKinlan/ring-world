@@ -209,4 +209,112 @@ describe('mountUi lifecycle & clean-view focus (#580)', () => {
 
     ui.destroy();
   });
+
+  it('isolates panel mount/render/setVisible/records/destroy throws and guards nullish update/options', () => {
+    let healthyRenders = 0;
+    let healthyVisible: boolean[] = [];
+    let healthyRecords = 0;
+    let healthyDestroyed = 0;
+
+    const brokenMountPanel: Panel = {
+      id: 'broken-mount',
+      area: 'top-left',
+      order: 0,
+      mount() {
+        throw new Error('mount boom');
+      },
+    };
+    const throwingPanel: Panel = {
+      id: 'throwing-panel',
+      area: 'top-left',
+      order: 1,
+      toggled: true,
+      mount() {
+        return {
+          render() {
+            throw new Error('render boom');
+          },
+          setVisible() {
+            throw new Error('visible boom');
+          },
+          records() {
+            throw new Error('records boom');
+          },
+          destroy() {
+            throw new Error('destroy boom');
+          },
+        };
+      },
+    };
+    const healthyPanel: Panel = {
+      id: 'healthy-panel',
+      area: 'top-left',
+      order: 2,
+      toggled: true,
+      mount({ el }) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.textContent = 'Focus me';
+        el.append(btn);
+        return {
+          render() {
+            healthyRenders++;
+          },
+          setVisible(v) {
+            healthyVisible.push(v);
+          },
+          records() {
+            healthyRecords++;
+          },
+          destroy() {
+            healthyDestroyed++;
+          },
+        };
+      },
+    };
+
+    const api = fakeApi({
+      dev: true,
+      isPointerLocked: () => {
+        throw new Error('lock probe boom');
+      },
+      exitPointerLock: () => {
+        throw new Error('exit lock boom');
+      },
+    });
+    const { ui, root } = mountHost(api, [brokenMountPanel, throwingPanel, healthyPanel]);
+    // Broken mount panel was detached cleanly while healthy sibling mounted and rendered.
+    expect(root.querySelector('[data-panel="broken-mount"]')).toBeNull();
+    expect(healthyRenders).toBeGreaterThanOrEqual(1);
+    expect(healthyVisible).toContain(true);
+
+    // Nullish update is a clean no-op; valid update still renders healthy sibling despite throwing panel.
+    expect(() => ui.update(null as unknown as Partial<typeof api.initial>)).not.toThrow();
+    const beforeRenders = healthyRenders;
+    ui.update({ mode: 'fly' });
+    expect(() => ui.flush()).not.toThrow();
+    expect(healthyRenders).toBe(beforeRenders + 1);
+
+    expect(() =>
+      ui.sink.write([{ k: 'error', th: 'main', t: Date.now(), msg: 'probe' }]),
+    ).not.toThrow();
+    expect(healthyRecords).toBe(1);
+
+    healthyVisible = [];
+    expect(() => ui.toggleHud(false)).not.toThrow();
+    expect(healthyVisible).toEqual([false]);
+
+    // destroy() must still invoke healthy sibling destroy() and detach host from root.
+    expect(() => ui.destroy()).not.toThrow();
+    expect(healthyDestroyed).toBe(1);
+    expect(root.querySelector('.aw-ui')).toBeNull();
+
+    // Null options object falls back cleanly.
+    const root2 = document.createElement('div');
+    document.body.append(root2);
+    const ui2 = mountUi(root2, fakeApi(), null);
+    live.push({ ui: ui2, root: root2 });
+    expect(root2.querySelector('.aw-ui')).not.toBeNull();
+    ui2.destroy();
+  });
 });
