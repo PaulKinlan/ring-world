@@ -11,9 +11,14 @@ import {
   provinceAssemblage,
 } from '../index.ts';
 import {
+  computeAssemblageAbundances,
   getTreeOfLifeRuntime,
   isTreeOfLifeWasmActive,
   setTreeOfLifeWasmEnabled,
+  tryDeriveLineagesWasm,
+  tryDeriveSingleSpeciesWasm,
+  tryDeriveSpeciesBatchWasm,
+  tryScoreAssemblageWasm,
 } from './runtime.ts';
 
 function makeSpec(seed = 42n, preset = presets.small, over: Partial<RingSpec> = {}): RingSpec {
@@ -232,5 +237,79 @@ describe('worldgen-tree-of-life-wasm', () => {
     console.log(
       `worldgen-tree-of-life-wasm tree: TS=${treeTsMs.toFixed(4)}ms -> WASM=${treeWasmMs.toFixed(4)}ms (${(treeTsMs / treeWasmMs).toFixed(2)}x) | assemblage(${provinceStyles.length} styles): TS=${asmTsMs.toFixed(4)}ms -> WASM=${asmWasmMs.toFixed(4)}ms (${(asmTsMs / asmWasmMs).toFixed(2)}x, factor=${mTreeWasm.runnerFactor.toFixed(2)})`,
     );
+  });
+
+  it('guards oversized scratch strings (no memory overwrite/detachment), non-integer evalCount, OOB slots, and invalid inputs (#1885)', () => {
+    const spec = makeSpec(77n, presets.small);
+    const tree = generateTreeOfLife(spec);
+    const bio = tree.biosphere;
+    const lin0 = tree.lineages[0];
+    const sp0 = tree.species[0];
+    const st0 = provinceStyles[0];
+    if (!lin0 || !sp0 || !st0) throw new Error('expected baseline tree-of-life fixtures');
+
+    // 1. Oversized species ID (> 4096 UTF-8 bytes) falls back cleanly to null without corrupting linear memory or growing asm.mem.
+    const rtBefore = getTreeOfLifeRuntime();
+    const asmBytesBefore = rtBefore?.asm.mem.buffer.byteLength ?? 0;
+    const hugeId = 'x'.repeat(10_000);
+    const hugeSpecies = { ...sp0, id: hugeId };
+    expect(tryScoreAssemblageWasm(bio.seed, st0.id, 1, 2, [sp0, hugeSpecies], 0.5)).toBeNull();
+    expect(rtBefore?.asm.mem.buffer.byteLength).toBe(asmBytesBefore);
+
+    // Full provinceAssemblage with oversized species ID seamlessly matches pure TS bit-for-bit!
+    const treeWithHuge = { ...tree, species: [...tree.species, hugeSpecies] };
+    setTreeOfLifeWasmEnabled(true);
+    const asmWasm = provinceAssemblage(treeWithHuge, st0, 99n);
+    setTreeOfLifeWasmEnabled(false);
+    const asmTs = provinceAssemblage(treeWithHuge, st0, 99n);
+    setTreeOfLifeWasmEnabled(true);
+    expect(serialize(asmWasm)).toBe(serialize(asmTs));
+
+    // Oversized style.id falls back cleanly to null in tryDeriveSingleSpeciesWasm & tryDeriveSpeciesBatchWasm.
+    const hugeStyle: ProvinceStyleData = { ...st0, id: hugeId };
+    expect(tryDeriveSingleSpeciesWasm(bio, lin0, 0, hugeStyle, [st0.id])).toBeNull();
+
+    // 2. Non-integer / NaN evalCount returns null instead of throwing RangeError in new Array(NaN).
+    expect(tryDeriveLineagesWasm(bio, Number.NaN)).toBeNull();
+    expect(tryDeriveLineagesWasm(bio, 1.5)).toBeNull();
+    expect(tryDeriveLineagesWasm(bio, 0)).toBeNull();
+
+    // 3. OOB / negative / fractional lineageSlot & styleSlot return null instead of reading arbitrary WASM memory.
+    expect(
+      tryDeriveSpeciesBatchWasm(
+        bio,
+        [lin0],
+        [st0],
+        [{ lineageSlot: 5, lineage: lin0, variantIndex: 0, styleSlot: 0, style: undefined }],
+        [st0.id],
+        false,
+      ),
+    ).toBeNull();
+    expect(
+      tryDeriveSpeciesBatchWasm(
+        bio,
+        [lin0],
+        [st0],
+        [{ lineageSlot: 0, lineage: lin0, variantIndex: 0, styleSlot: 99, style: st0 }],
+        [st0.id],
+        false,
+      ),
+    ).toBeNull();
+    expect(
+      tryDeriveSpeciesBatchWasm(
+        bio,
+        [lin0],
+        [st0],
+        [{ lineageSlot: -1, lineage: lin0, variantIndex: 0, styleSlot: 0, style: undefined }],
+        [st0.id],
+        false,
+      ),
+    ).toBeNull();
+
+    // 4. Non-finite targetRugged / bad bioSeed / empty & NaN exponents in computeAssemblageAbundances degrade cleanly.
+    expect(tryScoreAssemblageWasm(bio.seed, st0.id, 1, 2, [sp0], Number.NaN)).toBeNull();
+    expect(tryScoreAssemblageWasm(null as unknown as bigint, st0.id, 1, 2, [sp0], 0.5)).toBeNull();
+    expect(computeAssemblageAbundances([], 2, -0.5)).toEqual([]);
+    expect(computeAssemblageAbundances([0.5, 0.3], Number.NaN, -0.5)).toEqual([]);
   });
 });

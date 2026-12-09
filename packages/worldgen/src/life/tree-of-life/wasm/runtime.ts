@@ -153,28 +153,27 @@ function writeUtf8(u8: Uint8Array, ptr: number, s: string): number {
   return n;
 }
 
-function hashKeyUncached(rt: RuntimeState, s: string): readonly [number, number] {
+function hashKeyUncached(rt: RuntimeState, s: string): readonly [number, number] | null {
+  if (typeof s !== 'string') return null;
   if (s.length * 3 <= MAX_SCRATCH_STR_BYTES) {
     const len = writeUtf8(rt.asmV.u8, 0x0100, s);
     rt.asm.elemKeyStr(0x0100, len, 0x0018);
     return [rt.asmV.u32[6] ?? 0, rt.asmV.u32[7] ?? 0];
   }
+  // Never write past 0x0100 + MAX_SCRATCH_STR_BYTES (0x1100 < 0x2000 assemblage tables)
+  // or grow asm.mem (which would detach cached TypedArray views mid-loop).
   const encoded = utf8.encode(s);
-  const needed = 0x0100 + encoded.length;
-  if (needed > rt.asmV.u8.length) {
-    const pages = Math.ceil((needed - rt.asmV.u8.length) / 65536);
-    rt.asm.mem.grow(pages);
-    rt.asmV = makeViews(rt.asm.mem);
-  }
+  if (encoded.length > MAX_SCRATCH_STR_BYTES) return null;
   rt.asmV.u8.set(encoded, 0x0100);
   rt.asm.elemKeyStr(0x0100, encoded.length, 0x0018);
   return [rt.asmV.u32[6] ?? 0, rt.asmV.u32[7] ?? 0];
 }
 
-function elemKeyCached(rt: RuntimeState, s: string): readonly [number, number] {
+function elemKeyCached(rt: RuntimeState, s: string): readonly [number, number] | null {
   const hit = rt.strKeys.get(s);
   if (hit) return hit;
   const pair = hashKeyUncached(rt, s);
+  if (!pair) return null;
   if (rt.strKeys.size >= MAX_STR_CACHE) rt.strKeys.clear();
   rt.strKeys.set(s, pair);
   return pair;
@@ -236,6 +235,10 @@ export function getTreeOfLifeRuntime(): RuntimeState | null {
     const kSp = hashKeyUncached(rt, 'species');
     const kBase = hashKeyUncached(rt, 'base');
     const kAsm = hashKeyUncached(rt, 'assemblage');
+    if (!kLin || !kSp || !kBase || !kAsm) {
+      state = null;
+      return null;
+    }
     rt.keyLinLo = kLin[0];
     rt.keyLinHi = kLin[1];
     rt.keySpLo = kSp[0];
@@ -276,6 +279,8 @@ function writeSeed(u32: Uint32Array, idx32: number, seed: Seed): void {
 
 function canRunBiosphereInWasm(bio: Biosphere): boolean {
   if (
+    !bio ||
+    typeof bio.seed !== 'bigint' ||
     !Number.isInteger(bio.lineageCount) ||
     bio.lineageCount < 1 ||
     bio.lineageCount > MAX_WASM_LINEAGES ||
@@ -377,22 +382,28 @@ function readLineageSlot(v: MemViews, i: number): Lineage {
 export function tryDeriveLineagesWasm(biosphere: Biosphere, evalCount: number): Lineage[] | null {
   const rt = getTreeOfLifeRuntime();
   if (!rt || !canRunBiosphereInWasm(biosphere)) return null;
-  if (evalCount < 1 || evalCount > biosphere.lineageCount) return null;
+  if (!Number.isInteger(evalCount) || evalCount < 1 || evalCount > biosphere.lineageCount) {
+    return null;
+  }
 
   writeBiosphereHeader(rt.linV, rt, biosphere);
-  rt.lin.evalLineagesPass1(evalCount);
+  try {
+    rt.lin.evalLineagesPass1(evalCount);
 
-  const trigLen = evalCount * 2;
-  const angBase = 0x2400 >> 3;
-  const cosBase = 0x2600 >> 3;
-  const sinBase = 0x2800 >> 3;
-  const angSlice = rt.linV.f64.subarray(angBase, angBase + trigLen);
-  const cosSlice = rt.linV.f64.subarray(cosBase, cosBase + trigLen);
-  const sinSlice = rt.linV.f64.subarray(sinBase, sinBase + trigLen);
-  dcosBatch(angSlice, cosSlice);
-  dsinBatch(angSlice, sinSlice);
+    const trigLen = evalCount * 2;
+    const angBase = 0x2400 >> 3;
+    const cosBase = 0x2600 >> 3;
+    const sinBase = 0x2800 >> 3;
+    const angSlice = rt.linV.f64.subarray(angBase, angBase + trigLen);
+    const cosSlice = rt.linV.f64.subarray(cosBase, cosBase + trigLen);
+    const sinSlice = rt.linV.f64.subarray(sinBase, sinBase + trigLen);
+    dcosBatch(angSlice, cosSlice);
+    dsinBatch(angSlice, sinSlice);
 
-  rt.lin.evalLineagesPass2(evalCount);
+    rt.lin.evalLineagesPass2(evalCount);
+  } catch {
+    return null;
+  }
 
   const out: Lineage[] = new Array(evalCount);
   for (let i = 0; i < evalCount; i++) {
@@ -443,7 +454,7 @@ function writeStyleSlot(
   rt: RuntimeState,
   slot: number,
   style: ProvinceStyleData | undefined,
-): void {
+): boolean {
   const b32 = (0x3000 + (slot << 6)) >> 2;
   const b64 = (0x3000 + (slot << 6)) >> 3;
   if (!style) {
@@ -455,11 +466,12 @@ function writeStyleSlot(
     v.f64[b64 + 4] = 0;
     v.f64[b64 + 5] = 0;
     v.f64[b64 + 6] = 0;
-    return;
+    return true;
   }
-  const [kLo, kHi] = elemKeyCached(rt, style.id);
-  v.u32[b32] = kLo;
-  v.u32[b32 + 1] = kHi;
+  const pair = elemKeyCached(rt, style.id);
+  if (!pair) return false;
+  v.u32[b32] = pair[0];
+  v.u32[b32 + 1] = pair[1];
   v.i32[b32 + 2] = 1;
   const rw = finiteOr(style.ridgeWeight, 0);
   const ampRaw = finiteOr(style.heightAmplitudeM, 0);
@@ -476,6 +488,7 @@ function writeStyleSlot(
     v.f64[b64 + 5] = clamp(finiteOr(offset[1], 0), -0.25, 0.25);
     v.f64[b64 + 6] = clamp(finiteOr(offset[2], 0), -0.25, 0.25);
   }
+  return true;
 }
 
 function readSpeciesOutput(
@@ -616,7 +629,12 @@ export function tryDeriveSpeciesBatchWasm(
   lineagesAlreadyInWasmMem: boolean,
 ): Species[] | null {
   const rt = getTreeOfLifeRuntime();
-  if (!rt || lineages.length > MAX_WASM_LINEAGES || styles.length + 1 > MAX_WASM_STYLES) {
+  if (
+    !rt ||
+    !canRunBiosphereInWasm(biosphere) ||
+    lineages.length > MAX_WASM_LINEAGES ||
+    styles.length + 1 > MAX_WASM_STYLES
+  ) {
     return null;
   }
 
@@ -631,9 +649,9 @@ export function tryDeriveSpeciesBatchWasm(
     }
   }
 
-  writeStyleSlot(rt.spV, rt, 0, undefined);
+  if (!writeStyleSlot(rt.spV, rt, 0, undefined)) return null;
   for (let s = 0; s < styles.length; s++) {
-    writeStyleSlot(rt.spV, rt, s + 1, styles[s]);
+    if (!writeStyleSlot(rt.spV, rt, s + 1, styles[s])) return null;
   }
 
   const out: Species[] = new Array(requests.length);
@@ -643,6 +661,12 @@ export function tryDeriveSpeciesBatchWasm(
       const req = requests[offset + j];
       if (
         !req ||
+        !Number.isInteger(req.lineageSlot) ||
+        req.lineageSlot < 0 ||
+        req.lineageSlot >= lineages.length ||
+        !Number.isInteger(req.styleSlot) ||
+        req.styleSlot < 0 ||
+        req.styleSlot > styles.length ||
         !Number.isInteger(req.variantIndex) ||
         req.variantIndex < 0 ||
         req.variantIndex > 0x7fff_ffff
@@ -655,7 +679,11 @@ export function tryDeriveSpeciesBatchWasm(
       rt.spV.i32[q32 + 2] = req.styleSlot;
       rt.spV.i32[q32 + 3] = req.lineage.index;
     }
-    rt.sp.evalSpeciesBatch(n);
+    try {
+      rt.sp.evalSpeciesBatch(n);
+    } catch {
+      return null;
+    }
     for (let j = 0; j < n; j++) {
       const req = requests[offset + j];
       if (!req) return null;
@@ -682,18 +710,29 @@ export function tryDeriveSingleSpeciesWasm(
   defaultStyleIds: readonly string[],
 ): Species | null {
   const rt = getTreeOfLifeRuntime();
-  if (!rt || !Number.isInteger(variantIndex) || variantIndex < 0 || variantIndex > 0x7fff_ffff) {
+  if (
+    !rt ||
+    !canRunBiosphereInWasm(biosphere) ||
+    !lineage ||
+    !Number.isInteger(variantIndex) ||
+    variantIndex < 0 ||
+    variantIndex > 0x7fff_ffff
+  ) {
     return null;
   }
   writeBiosphereHeader(rt.spV, rt, biosphere);
   if (!writeLineageToSpeciesSlot(rt.spV, 0, lineage)) return null;
-  writeStyleSlot(rt.spV, rt, 0, style);
+  if (!writeStyleSlot(rt.spV, rt, 0, style)) return null;
   const q32 = 0x4000 >> 2;
   rt.spV.i32[q32] = 0;
   rt.spV.i32[q32 + 1] = variantIndex;
   rt.spV.i32[q32 + 2] = 0;
   rt.spV.i32[q32 + 3] = lineage.index;
-  rt.sp.evalSpeciesBatch(1);
+  try {
+    rt.sp.evalSpeciesBatch(1);
+  } catch {
+    return null;
+  }
   return readSpeciesOutput(rt.spV, rt, 0, lineage, variantIndex, style, defaultStyleIds);
 }
 
@@ -715,16 +754,36 @@ export function tryScoreAssemblageWasm(
   targetRugged: number,
 ): AssemblageScoreResult | null {
   const rt = getTreeOfLifeRuntime();
-  if (!rt || eligible.length > MAX_WASM_ASSEMBLAGE) return null;
+  if (
+    !rt ||
+    typeof bioSeed !== 'bigint' ||
+    typeof styleId !== 'string' ||
+    !Number.isFinite(targetRugged) ||
+    eligible.length > MAX_WASM_ASSEMBLAGE
+  ) {
+    return null;
+  }
 
   writeSeed(rt.asmV.u32, 2, bioSeed); // 0x0008
   rt.asmV.u32[4] = rt.keyAsmLo; // 0x0010
   rt.asmV.u32[5] = rt.keyAsmHi;
 
-  const styleLen =
-    styleId.length * 3 <= MAX_SCRATCH_STR_BYTES ? writeUtf8(rt.asmV.u8, 0x0100, styleId) : -1;
+  let styleLen = -1;
+  if (styleId.length * 3 <= MAX_SCRATCH_STR_BYTES) {
+    styleLen = writeUtf8(rt.asmV.u8, 0x0100, styleId);
+  } else {
+    const encodedStyle = utf8.encode(styleId);
+    if (encodedStyle.length <= MAX_SCRATCH_STR_BYTES) {
+      rt.asmV.u8.set(encodedStyle, 0x0100);
+      styleLen = encodedStyle.length;
+    }
+  }
   if (styleLen < 0) return null;
-  rt.asm.deriveAssemblageSeed(seedHi >>> 0, seedLo >>> 0, 0x0100, styleLen);
+  try {
+    rt.asm.deriveAssemblageSeed(seedHi >>> 0, seedLo >>> 0, 0x0100, styleLen);
+  } catch {
+    return null;
+  }
   const seed = u32ToSeed(rt.asmV.u32[0] ?? 0, rt.asmV.u32[1] ?? 0);
 
   const keyLoArr = rt.asmV.u32;
@@ -736,17 +795,22 @@ export function tryScoreAssemblageWasm(
 
   for (let i = 0; i < eligible.length; i++) {
     const sp = eligible[i];
-    if (!sp) return null;
-    const [kLo, kHi] = elemKeyCached(rt, sp.id);
-    keyLoArr[baseKeyLoIdx + i] = kLo;
-    keyHiArr[baseKeyHiIdx + i] = kHi;
+    if (!sp?.climateAffinity || !Number.isFinite(sp.climateAffinity.ruggedness)) return null;
+    const pair = elemKeyCached(rt, sp.id);
+    if (!pair) return null;
+    keyLoArr[baseKeyLoIdx + i] = pair[0];
+    keyHiArr[baseKeyHiIdx + i] = pair[1];
     const ruggedFit = 1 - Math.abs(sp.climateAffinity.ruggedness - targetRugged);
     const styleMatch = sp.styleId === styleId ? 0.45 : sp.styleId === null ? 0.2 : 0.25;
     const roleBonus = sp.role === 'producer' ? 0.18 : 0.08;
     baseFitArr[baseFitIdx + i] = ruggedFit * 0.55 + styleMatch + roleBonus;
   }
 
-  rt.asm.evalAssemblageFits(eligible.length);
+  try {
+    rt.asm.evalAssemblageFits(eligible.length);
+  } catch {
+    return null;
+  }
   const outIdx = 0x4000 >> 3;
   return {
     seed,
@@ -762,7 +826,9 @@ export function computeAssemblageAbundances(
 ): number[] {
   const n = chosenFits.length;
   const rt = getTreeOfLifeRuntime();
-  if (!rt || n > 12) return [];
+  if (!rt || n === 0 || n > 12 || !Number.isFinite(fitExp) || !Number.isFinite(rankExp)) {
+    return [];
+  }
 
   const fits = rt.dpowFits.subarray(0, n);
   const fExps = rt.dpowFitExp.subarray(0, n);
