@@ -18,6 +18,7 @@ import {
 } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import { CYLINDER_MATH_WGSL } from '../wgsl/cylinder.ts';
+import { composeWgsl } from '../wgsl/index.ts';
 import {
   type AuroraActivityInput,
   type AuroraCurtainRenderInput,
@@ -39,6 +40,9 @@ const GPU_USAGE_COPY_DST = 0x08;
 const GPU_USAGE_UNIFORM = 0x40;
 const GPU_USAGE_STORAGE = 0x80;
 
+const AU_F32_ALIASES = 'alias auf16 = f32;\nalias auvec4 = vec4<f32>;';
+const AU_F16_ALIASES = 'enable f16;\nalias auf16 = f16;\nalias auvec4 = vec4<f16>;';
+
 function safeDestroy(resource: { destroy(): void } | null | undefined): void {
   try {
     resource?.destroy();
@@ -50,7 +54,17 @@ function safeDestroy(resource: { destroy(): void } | null | undefined): void {
 export const flag = RIM_AURORA_FLAG;
 export { RIM_AURORA_PASS_ORDER };
 
-export const RIM_AURORA_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${CYLINDER_MATH_WGSL}\n${auroraBodyWgsl}`;
+/** Composes WGSL for `RimAuroraPass` (`shader-f16` packed varyings or `f32` fallback). */
+export function buildRimAuroraShaderWgsl(useF16 = false): string {
+  return composeWgsl(
+    useF16 ? AU_F16_ALIASES : AU_F32_ALIASES,
+    FRAME_UNIFORMS_WGSL,
+    CYLINDER_MATH_WGSL,
+    auroraBodyWgsl,
+  );
+}
+
+export const RIM_AURORA_SHADER_WGSL = buildRimAuroraShaderWgsl(false);
 
 export type RimAuroraSkipReason =
   | AuroraPackSkipReason
@@ -95,6 +109,7 @@ export class RimAuroraPass implements RenderPass {
   lastInstanceCount = 0;
   lastCoalesced = false;
   lastActive = false;
+  lastUsedF16 = false;
   lastSkipReason: RimAuroraSkipReason = 'uninitialized';
 
   constructor() {
@@ -142,9 +157,10 @@ export class RimAuroraPass implements RenderPass {
     const token = ++this.#initToken;
     this.#ring = ring;
 
+    const useF16 = device.features?.has('shader-f16') === true;
     const module = device.createShaderModule({
       label: 'rim-aurora',
-      code: RIM_AURORA_SHADER_WGSL,
+      code: buildRimAuroraShaderWgsl(useF16),
     });
     const layout = device.createBindGroupLayout({
       label: 'rim-aurora',
@@ -216,6 +232,7 @@ export class RimAuroraPass implements RenderPass {
     this.#storageBuffer = storageBuffer;
     this.#pipeline = pipes.depthless;
     this.#readOnlyDepthPipeline = pipes.readOnlyDepth;
+    this.lastUsedF16 = useF16;
   }
 
   setRing(ring: RingSpec): void {
@@ -309,7 +326,13 @@ export class RimAuroraPass implements RenderPass {
     const shared = (ctx as HifiFrameContext).sharedColorPass;
     const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
     if (shared && sharedPipe) {
-      applySharedColorViewport(shared.encoder, w, h);
+      applySharedColorViewport(
+        shared.encoder,
+        targets?.internalWidth,
+        targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       shared.encoder.setPipeline(sharedPipe);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(4, packed.instances);
@@ -356,6 +379,7 @@ export class RimAuroraPass implements RenderPass {
     this.lastInstanceCount = 0;
     this.lastCoalesced = false;
     this.lastActive = false;
+    this.lastUsedF16 = false;
     this.lastSkipReason = 'uninitialized';
     safeDestroy(uniformBuffer);
     safeDestroy(storageBuffer);

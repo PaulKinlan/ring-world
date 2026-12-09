@@ -1,6 +1,7 @@
 // Deterministic Ringworld magnetospheric rim-aurora ribbon geometry & zero-alloc GPU
 // data packing (`?flags=rim-aurora`, order 340, Refs #736). Zero GPU API dependencies.
 import { deltaPosS, PASS_ORDER, type RingPos, type RingSpec } from '@arcward/core';
+import { isCappedCylinder } from '../sky/oneill.ts';
 import { cylinderCamRelPos } from '../wgsl/cylinder.ts';
 
 export const RIM_AURORA_FLAG = 'rim-aurora';
@@ -9,6 +10,8 @@ export const MAX_AURORA_CURTAINS = 16;
 export const AURORA_SEGMENTS_PER_CURTAIN = 12;
 export const AURORA_WCAG_MAX_SHIMMER_HZ = 0.3;
 export const AURORA_BRIGHT_NOON_CUTOFF = 0.94;
+export const AURORA_MIN_DENSITY = 0.02;
+export const AURORA_MAX_HDR = 0.3;
 export const RIM_AURORA_UNIFORM_FLOATS = 12; // 48 bytes (info, camMeta, tint)
 export const RIM_AURORA_UNIFORM_BYTES = RIM_AURORA_UNIFORM_FLOATS * 4;
 export const RIM_AURORA_FLOATS_PER_CURTAIN = 8; // 32 bytes (2 x vec4f)
@@ -57,7 +60,14 @@ export function auroraPaletteToId(palette: unknown): number {
   return 0;
 }
 
-export type AuroraPackSkipReason = 'ok' | 'empty' | 'vacuum' | 'bright-noon' | 'invalid';
+export type AuroraPackSkipReason =
+  | 'ok'
+  | 'empty'
+  | 'cylinder-shielded'
+  | 'wrecked'
+  | 'vacuum'
+  | 'bright-noon'
+  | 'invalid';
 
 export interface AuroraPackResult {
   readonly instances: number;
@@ -87,10 +97,17 @@ export function packAuroraCurtainsInto(
     return { instances: 0, reason: 'invalid' };
   }
 
+  if (isCappedCylinder(ring)) {
+    return { instances: 0, reason: 'cylinder-shielded' };
+  }
+  if (ring?.condition === 'wrecked') {
+    return { instances: 0, reason: 'wrecked' };
+  }
+
   const airDensity = Number.isFinite(ring?.atmosphere?.density)
     ? Math.max(0, ring.atmosphere.density)
     : 0;
-  if (airDensity <= 0.005) {
+  if (airDensity <= AURORA_MIN_DENSITY) {
     return { instances: 0, reason: 'vacuum' };
   }
 

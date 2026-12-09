@@ -10,6 +10,7 @@ import {
   RIM_AURORA_UNIFORM_FLOATS,
 } from './aurora.ts';
 import createRimAuroraPass, {
+  buildRimAuroraShaderWgsl,
   flag,
   RIM_AURORA_PASS_ORDER,
   RIM_AURORA_SHADER_WGSL,
@@ -65,6 +66,32 @@ describe('RimAuroraPass (Node unit)', () => {
       false,
     );
     expect(vac).toEqual({ instances: 0, reason: 'vacuum' });
+
+    // Closed O'Neill cylinder (`ends === 'caps'`) skips cleanly (hull shields interior).
+    const oneill = packAuroraCurtainsInto(
+      uniforms,
+      storage,
+      sampleCurtains,
+      { ...ring, ends: 'caps', bands: 3 },
+      { ts0: 0, s: 0, u: 0, h: 50 },
+      { skyLight: 0.15, eclipseBoost: 0.6, activityLevel: 1.0 },
+      10,
+      false,
+    );
+    expect(oneill).toEqual({ instances: 0, reason: 'cylinder-shielded' });
+
+    // Wrecked habitat skips cleanly.
+    const wrecked = packAuroraCurtainsInto(
+      uniforms,
+      storage,
+      sampleCurtains,
+      { ...ring, condition: 'wrecked' },
+      { ts0: 0, s: 0, u: 0, h: 50 },
+      { skyLight: 0.15, eclipseBoost: 0.6, activityLevel: 1.0 },
+      10,
+      false,
+    );
+    expect(wrecked).toEqual({ instances: 0, reason: 'wrecked' });
 
     // Bright midday skips cleanly when eclipseBoost <= 0.15.
     const noon = packAuroraCurtainsInto(
@@ -125,6 +152,14 @@ describe('RimAuroraPass (Node unit)', () => {
     expect(RIM_AURORA_SHADER_WGSL).toContain('cylinderCamRelPos(');
     expect(RIM_AURORA_SHADER_WGSL).toContain('textureLoad(depthTex');
     expect(RIM_AURORA_SHADER_WGSL).toContain('fn fs(');
+    expect(RIM_AURORA_SHADER_WGSL).toContain('AURORA_MAX_HDR_CAP: f32 = 0.30');
+    expect(RIM_AURORA_SHADER_WGSL).not.toMatch(/\bpow\s*\(/);
+    expect(RIM_AURORA_SHADER_WGSL).not.toContain('enable f16;');
+
+    const f16Wgsl = buildRimAuroraShaderWgsl(true);
+    expect(f16Wgsl).toContain('enable f16;');
+    expect(f16Wgsl).toContain('vec4<f16>');
+    expect(f16Wgsl).not.toMatch(/\bpow\s*\(/);
 
     pass.encode({} as never);
     expect(pass.lastInstanceCount).toBe(0);
@@ -159,5 +194,69 @@ describe('RimAuroraPass (Node unit)', () => {
     pass.encode({} as never);
     expect(pass.lastInstanceCount).toBe(0);
     expect(pass.lastSkipReason).toBe('uninitialized');
+  });
+
+  it('coalesces into HiFi-TAA dynamic-resolution sharedColorPass using internalWidth/internalHeight and selects f16 when supported', async () => {
+    const pass = createRimAuroraPass() as RimAuroraPass;
+    const ring = debugRing();
+    const viewports: number[][] = [];
+    const scissors: number[][] = [];
+    const draws: number[][] = [];
+
+    const fakeDevice = {
+      features: new Set(['shader-f16']),
+      createShaderModule: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipelineAsync: async () => ({}),
+      createBuffer: () => ({ destroy: () => {} }),
+      createBindGroup: () => ({}),
+      queue: { writeBuffer: () => {} },
+    } as unknown as GPUDevice;
+
+    await pass.init(fakeDevice, ring);
+    expect(pass.lastUsedF16).toBe(true);
+    pass.setCurtains([
+      {
+        pos: { ts0: 0, s: 800, u: 0, h: 0 },
+        spanS: 2600,
+        ribbonHeightM: 1200,
+        baseAltitudeM: 1600,
+        intensity: 0.9,
+        palette: 'emerald-teal',
+      },
+    ]);
+    pass.setActivity({ skyLight: 0.2, eclipseBoost: 0.4, activityLevel: 0.9 });
+
+    pass.encode({
+      ring,
+      view: { ts0: 0, s: 0, u: 0, h: 50, yaw: 0, pitch: 0.1, fovRad: 1.1, timeS: 10 },
+      width: 1280,
+      height: 720,
+      timeS: 10,
+      frameUniforms: {} as GPUBuffer,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      encoder: {} as GPUCommandEncoder,
+      targets: { internalWidth: 640, internalHeight: 360 },
+      sharedColorPass: {
+        hasDepth: false,
+        encoder: {
+          setViewport: (...args: number[]) => viewports.push(args),
+          setScissorRect: (...args: number[]) => scissors.push(args),
+          setPipeline: () => {},
+          setBindGroup: () => {},
+          draw: (...args: number[]) => draws.push(args),
+        },
+      },
+    } as never);
+
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastInstanceCount).toBe(AURORA_SEGMENTS_PER_CURTAIN);
+    expect(viewports).toEqual([[0, 0, 640, 360, 0, 1]]);
+    expect(scissors).toEqual([[0, 0, 640, 360]]);
+    expect(draws).toEqual([[4, AURORA_SEGMENTS_PER_CURTAIN]]);
+    pass.destroy();
+    expect(pass.lastUsedF16).toBe(false);
   });
 });
