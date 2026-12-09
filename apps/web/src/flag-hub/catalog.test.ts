@@ -14,7 +14,12 @@ import flagHubFlag, { FLAG_HUB_FLAG } from '../flags/flag-hub.ts';
 import { allFlags, flagsOn } from '../skeleton/flags.ts';
 import { resolveSkeletonDefaultFlags, SKELETON_DEFAULT_FLAGS } from '../skeleton/wire.ts';
 import { attachFlagHub } from './boot.ts';
-import { WEB_FLAG_HUB_CONTROLS, WEB_FLAG_HUB_ENTRIES, WEB_FLAG_HUB_PRESETS } from './presets.ts';
+import {
+  buildWebEntries,
+  WEB_FLAG_HUB_CONTROLS,
+  WEB_FLAG_HUB_ENTRIES,
+  WEB_FLAG_HUB_PRESETS,
+} from './presets.ts';
 import { FLAG_HUB_EVENT, type FlagHubDetail } from './types.ts';
 
 function makeStubDocAndWin(search = '?flags=flag-hub,fauna') {
@@ -169,16 +174,46 @@ describe('flag-hub catalog & default-off guard (#1793)', () => {
   });
 
   it('covers all 15 live M2-M6 showcase flags with curated entries, controls, flycycle-flight & tonight-showcase presets', () => {
-    const registeredNames = new Set(allFlags().map((f) => f.name));
-    const entryById = new Map(WEB_FLAG_HUB_ENTRIES.map((e) => [e.id, e]));
+    const registered = allFlags();
+    const registeredNames = new Set(registered.map((f) => f.name));
+    const liveEntries = buildWebEntries(registered);
+    const entryById = new Map(liveEntries.map((e) => [e.id, e]));
     const controlFlags = new Set(WEB_FLAG_HUB_CONTROLS.map((c) => c.flag).filter(Boolean));
 
-    // Every registered web flag has an explicit curated Flag Hub entry.
+    // Every registered web flag has either a curated entry or an auto-synthesized Flag Hub entry
+    // from allFlags(), avoiding a hand-edited central registry (Rule 8).
     for (const name of registeredNames) {
       const entry = entryById.get(name);
       expect(entry, `missing WEB_FLAG_HUB_ENTRIES for ${name}`).toBeDefined();
       expect(entry?.description.trim().length).toBeGreaterThan(0);
     }
+
+    // Curated baseline entries stay intact on WEB_FLAG_HUB_ENTRIES.
+    expect(WEB_FLAG_HUB_ENTRIES.some((e) => e.id === FLAG_HUB_FLAG)).toBe(true);
+
+    // Future auto-discovered flags and uncurated flags synthesize clean fallback entries without
+    // modifying presets.ts, while preserving curated entries.
+    const synthesized = buildWebEntries([
+      {
+        name: 'synthetic-future-flag',
+        task: 'feat-synthetic-future-flag',
+        turnsOn: 'Synthetic future flag panel',
+      },
+      {
+        name: 'craft',
+        task: 'ui-craft',
+        turnsOn: 'Should not clobber curated craft description',
+      },
+    ]);
+    const synthEntry = synthesized.find((e) => e.id === 'synthetic-future-flag');
+    expect(synthEntry).toEqual({
+      id: 'synthetic-future-flag',
+      label: 'Synthetic Future Flag',
+      milestone: 'other',
+      description: 'Synthetic future flag panel',
+    });
+    const curatedCraft = synthesized.find((e) => e.id === 'craft');
+    expect(curatedCraft?.description).not.toBe('Should not clobber curated craft description');
 
     // All existing upstream preset IDs stay preserved alongside the dedicated flycycle-flight bundle.
     const webPresetIds = new Set(WEB_FLAG_HUB_PRESETS.map((p) => p.id));
@@ -194,7 +229,7 @@ describe('flag-hub catalog & default-off guard (#1793)', () => {
       }
       const next = applyPresetToFlags([FLAG_HUB_FLAG], preset, {
         keepHubFlag: true,
-        catalog: WEB_FLAG_HUB_ENTRIES,
+        catalog: liveEntries,
       });
       expect(matchingPresetId(next, WEB_FLAG_HUB_PRESETS)).toBe(preset.id);
     }
