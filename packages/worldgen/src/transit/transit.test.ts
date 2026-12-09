@@ -14,7 +14,7 @@ import {
   TRANSIT_FLAG,
 } from '../index.ts';
 import { FOUNDATION_SHELL_MARGIN_M, foundationHeightAt } from '../volume/foundation.ts';
-import { transitSegmentState } from './lattice.ts';
+import { ringPosFromAbs, transitSegmentState } from './lattice.ts';
 
 function ctxFor(
   seedName: string,
@@ -49,6 +49,64 @@ function slopeAtSurface(ctx: RingContext, absS: number, u: number): { h: number;
 }
 
 describe('@arcward/worldgen transit topology', () => {
+  it('grows the A* binary heap safely on near-power-of-2 wrecked rings without dropping relaxed entries (#1491)', () => {
+    // cellsS = 204, rowCount = 5 -> totalNodes = 1020 (only 4 slots below nextPow2 = 1024).
+    const ctx = ctxFor('heap-overflow-wrecked', 'tuned', {
+      condition: 'wrecked',
+      widthM: 1_048_576,
+      circumferenceM: 204 * 524_288,
+      rimWallHeightM: 150_000,
+      gravityG: 1.0,
+    });
+    const layout = getTransitLayout(ctx);
+    expect(layout.cellsS).toBe(204);
+    expect(layout.rowCount).toBe(5);
+
+    for (let s = 0; s < 5; s++) {
+      const fromId = `st:${s * 17}:-2`;
+      const toId = `st:${(s * 17 + 102) % layout.cellsS}:2`;
+      const route = findTransitRoute(ctx, fromId, toId);
+      expect(route).not.toBeNull();
+      if (!route) continue;
+      expect(route.fromId).toBe(fromId);
+      expect(route.toId).toBe(toId);
+      expect(route.stationIds[0]).toBe(fromId);
+      expect(route.stationIds[route.stationIds.length - 1]).toBe(toId);
+      expect(route.hops.length).toBe(route.stationIds.length - 1);
+      for (let i = 0; i < route.hops.length; i++) {
+        const hop = route.hops[i];
+        expect(hop?.fromId).toBe(route.stationIds[i]);
+        expect(hop?.toId).toBe(route.stationIds[i + 1]);
+        expect(Number.isFinite(hop?.distanceM)).toBe(true);
+        expect((hop?.durationS ?? 0) > 0).toBe(true);
+      }
+    }
+  });
+
+  it('rejects non-canonical/whitespace station IDs and guards non-finite ringPosFromAbs inputs (#1491)', () => {
+    const ctx = ctxFor('canon-id', 'tuned');
+    expect(stationById(ctx, 'st: : ')).toBeNull();
+    expect(stationById(ctx, 'st:0: ')).toBeNull();
+    expect(stationById(ctx, 'st: 0:0')).toBeNull();
+    expect(stationById(ctx, 'st:00:0')).toBeNull();
+    expect(stationById(ctx, 'st:+0:0')).toBeNull();
+    expect(stationById(ctx, 'st:0:+0')).toBeNull();
+    expect(stationById(ctx, 'st:0:-0')).toBeNull();
+    expect(stationById(ctx, 'st:1e1:0')).toBeNull();
+    expect(stationById(ctx, 'st:0:0:extra')).toBeNull();
+    // Valid canonical IDs still resolve cleanly.
+    expect(stationById(ctx, 'st:0:0')?.id).toBe('st:0:0');
+    expect(stationById(ctx, 'st:0:-2')?.id).toBe('st:0:-2');
+
+    const safeNan = ringPosFromAbs(ctx, Number.NaN, Number.POSITIVE_INFINITY, Number.NaN);
+    expect(Number.isFinite(safeNan.ts0)).toBe(true);
+    expect(Number.isFinite(safeNan.s)).toBe(true);
+    expect(safeNan.s).toBeGreaterThanOrEqual(0);
+    expect(safeNan.s).toBeLessThan(TILE_BASE_M);
+    expect(Number.isFinite(safeNan.u)).toBe(true);
+    expect(Number.isFinite(safeNan.h)).toBe(true);
+  });
+
   it('exposes TRANSIT_FLAG and scale-invariant deterministic layouts across all 5 presets', () => {
     expect(TRANSIT_FLAG).toBe('transit');
 

@@ -85,7 +85,8 @@ export function minRimTerminalHeightM(gravityG: number): number {
 /** Normalises continuous `[absS, u, h]` into a canonical wrapped `RingPos`. */
 export function ringPosFromAbs(ctx: RingContext, absS: number, u: number, h: number): RingPos {
   const circ = ctx.spec.circumferenceM;
-  const wrappedS = absS >= 0 && absS < circ ? absS : floorMod(absS, circ);
+  const safeAbsS = Number.isFinite(absS) ? absS : 0;
+  const wrappedS = safeAbsS >= 0 && safeAbsS < circ ? safeAbsS : floorMod(safeAbsS, circ);
   let ts0 = Math.floor(wrappedS * INV_TILE_BASE);
   let s = wrappedS - ts0 * TILE_BASE_M;
   if (s >= TILE_BASE_M) {
@@ -97,8 +98,9 @@ export function ringPosFromAbs(ctx: RingContext, absS: number, u: number, h: num
   if (ts0 < 0 || ts0 >= ctx.tilesAround0) {
     ts0 = floorMod(ts0, ctx.tilesAround0);
   }
-  const safeU = clamp(u, -ctx.halfWidthM, ctx.halfWidthM);
-  return { ts0, s, u: safeU, h };
+  const safeU = Number.isFinite(u) ? clamp(u, -ctx.halfWidthM, ctx.halfWidthM) : 0;
+  const safeH = Number.isFinite(h) ? h : 0;
+  return { ts0, s, u: safeU, h: safeH };
 }
 
 /** Returns the continuous `[0, circumferenceM)` position along `s` for a `RingPos`. */
@@ -391,9 +393,19 @@ export function parseStationId(
   if (!id.startsWith('st:')) return null;
   const second = id.indexOf(':', 3);
   if (second <= 3 || second >= id.length - 1) return null;
-  const col = Number(id.slice(3, second));
-  const cu = Number(id.slice(second + 1));
-  if (!Number.isSafeInteger(col) || col < 0 || col >= layout.cellsS || !Number.isInteger(cu)) {
+  if (id.indexOf(':', second + 1) !== -1) return null;
+  const colStr = id.slice(3, second);
+  const cuStr = id.slice(second + 1);
+  const col = Number(colStr);
+  const cu = Number(cuStr);
+  if (
+    !Number.isSafeInteger(col) ||
+    col < 0 ||
+    col >= layout.cellsS ||
+    !Number.isInteger(cu) ||
+    String(col) !== colStr ||
+    String(cu) !== cuStr
+  ) {
     return null;
   }
   const rowIdx = layout.cellU.indexOf(cu);

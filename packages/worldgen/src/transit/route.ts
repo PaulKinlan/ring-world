@@ -59,6 +59,7 @@ let closedStamp = new Int32Array(0);
 let gScore = new Float64Array(0);
 let parentNode = new Int32Array(0);
 let parentLine = new Int32Array(0);
+let heapCap = 0;
 let heapNode = new Int32Array(0);
 let heapF = new Float64Array(0);
 let heapSize = 0;
@@ -73,9 +74,12 @@ function ensureScratch(totalNodes: number): void {
     gScore = new Float64Array(next);
     parentNode = new Int32Array(next);
     parentLine = new Int32Array(next);
-    heapNode = new Int32Array(next);
-    heapF = new Float64Array(next);
     scratchStamp = 0;
+  }
+  if (heapCap < scratchCap) {
+    heapCap = scratchCap;
+    heapNode = new Int32Array(heapCap);
+    heapF = new Float64Array(heapCap);
   }
   scratchStamp++;
   if (scratchStamp >= 0x7fff_0000) {
@@ -87,6 +91,16 @@ function ensureScratch(totalNodes: number): void {
 }
 
 function heapPush(node: number, f: number): void {
+  if (heapSize >= heapCap) {
+    const nextCap = Math.max(256, heapCap * 2);
+    const nextNode = new Int32Array(nextCap);
+    const nextF = new Float64Array(nextCap);
+    nextNode.set(heapNode);
+    nextF.set(heapF);
+    heapNode = nextNode;
+    heapF = nextF;
+    heapCap = nextCap;
+  }
   let idx = heapSize++;
   while (idx > 0) {
     const parent = (idx - 1) >> 1;
