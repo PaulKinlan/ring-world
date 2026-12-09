@@ -437,14 +437,17 @@ describe('scenic-tour hotkey guards, AG3 /w/ lock, ring hot-swap & lazy flag', (
     ctrl.stop();
   });
 
-  it('Scenic Tour v4 covers all 18 live @arcward/worldgen generators, strict Option B land-strip stops & 0.85*R cap, 3 altitude profiles, leg ETA & Copy Tour Link', async () => {
-    // 1. Every live built-in generator in @arcward/worldgen (18+) has a curated Scenic Tour v4 itinerary.
+  it('Scenic Tour v4 covers all 20 curated @arcward/worldgen generators, falls back cleanly on future generators, and pins Option B land-strip stops, 0.85*R cap, 3 altitude profiles, leg ETA & Copy Tour Link', async () => {
+    // 1. All 20 curated Scenic Tour profiles map to live @arcward/worldgen generators, and every live
+    // generator (including future 22+ additions) builds a valid 5-stop route cleanly.
     const liveIds = listWorldGenerators().map((g) => g.id);
-    expect(liveIds.length).toBeGreaterThanOrEqual(18);
-    expect(SCENIC_TOUR_CURATED_GENERATORS.length).toBeGreaterThanOrEqual(18);
+    expect(liveIds.length).toBeGreaterThanOrEqual(20);
+    expect(SCENIC_TOUR_CURATED_GENERATORS.length).toBeGreaterThanOrEqual(20);
+    for (const curatedId of SCENIC_TOUR_CURATED_GENERATORS) {
+      expect(liveIds).toContain(curatedId);
+    }
     const baseOpen = makeOpenRing(4040);
     for (const id of liveIds) {
-      expect(SCENIC_TOUR_CURATED_GENERATORS).toContain(id);
       const profile = getScenicGeneratorProfile(id);
       expect(profile.generatorId).toBe(id);
       expect(profile.stops).toHaveLength(5);
@@ -455,12 +458,14 @@ describe('scenic-tour hotkey guards, AG3 /w/ lock, ring hot-swap & lazy flag', (
       expect(route.generatorId).toBe(id);
     }
 
-    // Spot-check the 5 newly curated v4 generators.
+    // Spot-check the 7 newly curated v4 generators.
     expect(getScenicGeneratorProfile('fist-of-god-v1').title).toContain('Fist-of-God');
     expect(getScenicGeneratorProfile('mesa-buttes-v1').title).toContain('Mesas');
     expect(getScenicGeneratorProfile('basalt-columns-v1').title).toContain('Basalt Columns');
     expect(getScenicGeneratorProfile('salt-flats-v1').title).toContain('Salt Flats');
     expect(getScenicGeneratorProfile('cloud-forest-v1').title).toContain('Cloud Forest');
+    expect(getScenicGeneratorProfile('badlands-hoodoos-v1').title).toContain('Badlands');
+    expect(getScenicGeneratorProfile('glacial-lagoons-v1').title).toContain('Glacial Lagoons');
 
     // 2. Every single O'Neill Option B stop (1..5) stays on a solid Land Strip (phase in (0, 0.5))
     // and strictly <= 0.85 * R across both even (6) and odd (3) band counts & all 3 altitude profiles.

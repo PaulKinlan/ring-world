@@ -664,6 +664,68 @@ const GENERATOR_TOUR_PROFILES: Readonly<Record<string, ScenicGeneratorTourProfil
       },
     ],
   },
+  'badlands-hoodoos-v1': {
+    generatorId: 'badlands-hoodoos-v1',
+    title: 'Painted Badlands & Hoodoos Sweep',
+    stops: [
+      {
+        label: 'Terracotta Arroyo Glide',
+        subtitle: 'Low curving flight down incised dry sandstone washes and shaded tinaja pools',
+        aglM: 34,
+      },
+      {
+        label: 'Fluted Hoodoo Amphitheatre',
+        subtitle: 'Weaving above ochre-and-sienna stratified sandstone benches and spire clusters',
+        aglM: 62,
+      },
+      {
+        label: 'Painted Rim Escarpment',
+        subtitle: 'Tracing layered red-rock tiers overlooking broad desert amphitheatres',
+        aglM: 54,
+      },
+      {
+        label: 'Hoodoo Silhouette Arch Vista',
+        subtitle: 'Framing glowing terracotta spires beneath the overhead Ringworld arch',
+        aglM: 175,
+      },
+      {
+        label: 'Badlands Horizon Cruise',
+        subtitle: '640 m AGL sweep over stratified sandstone canyons, hoodoos, and red-rock flats',
+        aglM: 640,
+      },
+    ],
+  },
+  'glacial-lagoons-v1': {
+    generatorId: 'glacial-lagoons-v1',
+    title: 'Iceberg Glacial Lagoons Flyover',
+    stops: [
+      {
+        label: 'Proglacial Lagoon Skim',
+        subtitle: 'Low glide above deep blue iceberg lagoons and sculpted black-sand barrier spits',
+        aglM: 32,
+      },
+      {
+        label: 'Calving Glacier Headwall',
+        subtitle: 'Rising beside serrated alpine moraines and towering crevassed ice faces',
+        aglM: 72,
+      },
+      {
+        label: 'Braided Outwash Channel',
+        subtitle: 'Tracing sparkling glacial meltwater streams weaving across dark gravel flats',
+        aglM: 46,
+      },
+      {
+        label: 'Iceberg Horizon Arch Vista',
+        subtitle: 'Framing crystalline glacial lagoons beneath the glowing overhead arch',
+        aglM: 170,
+      },
+      {
+        label: 'Glacial Coast Horizon Cruise',
+        subtitle: '660 m AGL panorama across ice headwalls, calving bays, and coastal spits',
+        aglM: 660,
+      },
+    ],
+  },
   'oneill-habitat-v1': {
     generatorId: 'oneill-habitat-v1',
     title: "O'Neill Continuous Habitat Flythrough",
