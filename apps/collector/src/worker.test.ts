@@ -80,6 +80,17 @@ describe('headers on every response', () => {
       expect(html, path).toContain('property="og:image"');
       expect(res.headers.get('cross-origin-resource-policy'), path).toBe('same-origin');
     }
+
+    for (const method of ['POST', 'PUT', 'DELETE']) {
+      for (const path of ['/r/amber-hollow', '/w/amber-hollow']) {
+        const res = await w.fetch(path, { method });
+        await res.arrayBuffer();
+        expect(res.status, `${method} ${path}`).toBe(405);
+        expect(res.headers.get('allow'), `${method} ${path}`).toBe('GET, HEAD');
+        expect(res.headers.get('cache-control'), `${method} ${path}`).toBe('no-store');
+        for (const h of REQUIRED) expect(res.headers.get(h), `${method} ${path} ${h}`).toBeTruthy();
+      }
+    }
   });
 
   it('returns 404 for public source map and /__sourcemaps__ paths', async () => {
@@ -122,6 +133,38 @@ describe('headers on every response', () => {
     await missing.arrayBuffer();
 
     const postRes = await w.fetch('/assets/surfaces/manifest.json', { method: 'POST' });
+    expect(postRes.status).toBe(405);
+    expect(postRes.headers.get('allow')).toBe('GET, HEAD');
+    await postRes.arrayBuffer();
+  });
+
+  it('serves /assets/models/ manifest and GLBs with MIME + immutable cache headers and 404s missing/docs (#1416)', async () => {
+    const manifest = await w.fetch('/assets/models/manifest.json');
+    expect(manifest.status).toBe(200);
+    expect(manifest.headers.get('content-type')).toMatch(/^application\/json/);
+    expect(manifest.headers.get('cache-control')).toContain('max-age=300');
+    for (const h of REQUIRED) expect(manifest.headers.get(h), h).toBeTruthy();
+    expect(await manifest.json()).toEqual({ version: 1, models: [] });
+
+    const glb = await w.fetch('/assets/models/ruins/plinth-1.deadbeef.glb');
+    expect(glb.status).toBe(200);
+    expect(glb.headers.get('content-type')).toBe('model/gltf-binary');
+    expect(glb.headers.get('cache-control')).toContain('immutable');
+    for (const h of REQUIRED) expect(glb.headers.get(h), h).toBeTruthy();
+    expect(Array.from(new Uint8Array(await glb.arrayBuffer()).slice(0, 4))).toEqual([
+      0x67, 0x6c, 0x54, 0x46,
+    ]);
+
+    // Missing GLB and non-runtime docs must return 404 JSON rather than SPA index.html.
+    for (const bad of ['/assets/models/ruins/missing.12345678.glb', '/assets/models/README.md']) {
+      const res = await w.fetch(bad);
+      expect(res.status, bad).toBe(404);
+      expect(res.headers.get('content-type'), bad).toMatch(/^application\/json/);
+      for (const h of REQUIRED) expect(res.headers.get(h), `${bad} ${h}`).toBeTruthy();
+      await res.arrayBuffer();
+    }
+
+    const postRes = await w.fetch('/assets/models/manifest.json', { method: 'POST' });
     expect(postRes.status).toBe(405);
     expect(postRes.headers.get('allow')).toBe('GET, HEAD');
     await postRes.arrayBuffer();

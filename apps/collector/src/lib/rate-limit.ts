@@ -15,14 +15,17 @@ export class RateLimiter {
   }
 
   take(key: string, now: number): boolean {
+    const validNow = Number.isFinite(now);
     let b = this.#buckets.get(key);
     if (!b) {
-      if (this.#buckets.size >= this.maxKeys) this.#evict(now);
-      b = { tokens: this.capacity, at: now };
+      if (this.#buckets.size >= this.maxKeys) this.#evict(validNow ? now : Date.now());
+      b = { tokens: this.capacity, at: validNow ? now : Date.now() };
       this.#buckets.set(key, b);
     }
-    b.tokens = Math.min(this.capacity, b.tokens + ((now - b.at) / 1000) * this.refillPerSecond);
-    b.at = now;
+    const safeNow = validNow ? now : b.at;
+    const elapsedS = Math.max(0, (safeNow - b.at) / 1000);
+    b.tokens = Math.min(this.capacity, b.tokens + elapsedS * this.refillPerSecond);
+    if (safeNow > b.at) b.at = safeNow;
     if (b.tokens < 1) return false;
     b.tokens -= 1;
     return true;

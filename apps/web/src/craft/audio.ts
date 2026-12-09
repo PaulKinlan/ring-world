@@ -1,0 +1,85 @@
+// Lazy Web Audio bridge for `?flags=craft` (`Refs #1099, Refs #331`, `docs/design/25-audio.md`).
+// Dynamically loaded only when `?flags=craft` is active; waits for the first user gesture
+// (`pointerdown` or `keydown`) before unlocking Web Audio, streams `CraftTelemetry` from the
+// shared craft bridge into `createCraftAudioController`, resets cleanly on ring switch, and
+// tears down idempotently on `stop()`.
+import { type CraftAudioController, createCraftAudioController } from '@arcward/audio';
+import type { App } from '../app.ts';
+import { subscribeCraftTelemetry } from './bridge.ts';
+
+export interface CraftAudioEventTarget {
+  addEventListener(type: string, listener: EventListener, options?: AddEventListenerOptions): void;
+  removeEventListener(type: string, listener: EventListener): void;
+}
+
+export interface AttachCraftAudioOptions {
+  /** Override gesture event target (defaults to `window`). */
+  readonly win?: CraftAudioEventTarget | null;
+  /** Override audio controller factory (defaults to `createCraftAudioController`). */
+  readonly createController?: () => CraftAudioController;
+}
+
+export interface CraftAudioBridgeHandle {
+  /** Permanently detaches gesture/telemetry/ring listeners and disposes audio. Idempotent. */
+  stop(): void;
+}
+
+/**
+ * Connects procedural craft audio to `app`'s `?flags=craft` telemetry stream.
+ * Allocates zero Web Audio nodes until the first user gesture and an active craft tier.
+ */
+export function attachCraftAudio(
+  app: App,
+  opts: AttachCraftAudioOptions = {},
+): CraftAudioBridgeHandle {
+  const win: CraftAudioEventTarget | null =
+    opts.win !== undefined ? opts.win : typeof window !== 'undefined' ? window : null;
+  const ctrl = opts.createController ? opts.createController() : createCraftAudioController();
+
+  let stopped = false;
+  let gestureAttached = false;
+
+  const removeGestureListeners = (): void => {
+    if (!gestureAttached || !win) return;
+    gestureAttached = false;
+    win.removeEventListener('pointerdown', onGesture);
+    win.removeEventListener('keydown', onGesture);
+  };
+
+  const onGesture: EventListener = () => {
+    removeGestureListeners();
+    if (!stopped) ctrl.unlock();
+  };
+
+  if (win) {
+    gestureAttached = true;
+    win.addEventListener('pointerdown', onGesture, { passive: true });
+    win.addEventListener('keydown', onGesture, { passive: true });
+  }
+
+  const offTelemetry = subscribeCraftTelemetry(app, (telemetry) => {
+    if (!stopped) ctrl.updateTelemetry(telemetry);
+  });
+
+  const offRing = app.onRingChange?.(() => {
+    if (!stopped) {
+      ctrl.update({
+        tier: 'none',
+        mounted: false,
+        speedMps: 0,
+        boostActive: false,
+      });
+    }
+  });
+
+  return {
+    stop() {
+      if (stopped) return;
+      stopped = true;
+      removeGestureListeners();
+      offTelemetry();
+      offRing?.();
+      ctrl.dispose();
+    },
+  };
+}

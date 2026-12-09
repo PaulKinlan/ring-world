@@ -24,6 +24,13 @@ import {
   latticeCellM,
   type WaterNetwork,
 } from '../network/tree.ts';
+import {
+  CARVE_WASM_MAX_N,
+  CARVE_WASM_MAX_SEGS,
+  type CarveWasmRuntime,
+  ensureBucketItemsCapacity,
+  getWaterCarveWasmRuntime,
+} from './wasm/index.ts';
 
 /** Segment flag bits. */
 export const SEG_RIVER = 1;
@@ -116,129 +123,215 @@ export function bankPlateauM(halfW: number): number {
   return Math.max(halfW * 0.5, 1);
 }
 
+// Reusable growable SoA scratch for `prepareProvince` (copied to exact-length arrays on return).
+let segCap = 1024;
+let segAx = new Float64Array(segCap);
+let segAy = new Float64Array(segCap);
+let segBx = new Float64Array(segCap);
+let segBy = new Float64Array(segCap);
+let segSa = new Float64Array(segCap);
+let segSb = new Float64Array(segCap);
+let segHa = new Float64Array(segCap);
+let segHb = new Float64Array(segCap);
+let segDa = new Float64Array(segCap);
+let segDb = new Float64Array(segCap);
+let segVa = new Float64Array(segCap);
+let segVb = new Float64Array(segCap);
+let segValley = new Float64Array(segCap);
+let segM1 = new Float64Array(segCap);
+let segM2 = new Float64Array(segCap);
+let segReach = new Float64Array(segCap);
+let segFlags = new Uint8Array(segCap);
+
+function growSegScratch(): void {
+  const nextCap = segCap * 2;
+  const growF64 = (src: Float64Array) => {
+    const dst = new Float64Array(nextCap);
+    dst.set(src);
+    return dst;
+  };
+  segAx = growF64(segAx);
+  segAy = growF64(segAy);
+  segBx = growF64(segBx);
+  segBy = growF64(segBy);
+  segSa = growF64(segSa);
+  segSb = growF64(segSb);
+  segHa = growF64(segHa);
+  segHb = growF64(segHb);
+  segDa = growF64(segDa);
+  segDb = growF64(segDb);
+  segVa = growF64(segVa);
+  segVb = growF64(segVb);
+  segValley = growF64(segValley);
+  segM1 = growF64(segM1);
+  segM2 = growF64(segM2);
+  segReach = growF64(segReach);
+  const nextFlags = new Uint8Array(nextCap);
+  nextFlags.set(segFlags);
+  segFlags = nextFlags;
+  segCap = nextCap;
+}
+
 /** Build the carve data of one province from its network. Pure. */
 export function prepareProvince(ctx: RingContext, net: WaterNetwork): ProvinceCarve {
   const { nx, ny, cellM } = net;
   const n = nx * ny;
   const seed = ringWaterGraph(ctx).netSeed ^ 0x6361_7276; // 'carv'
-  const centre = (idx: number, out: [number, number]): void => {
-    out[0] = ((idx % nx) + 0.5) * cellM;
-    out[1] = (Math.floor(idx / nx) + 0.5) * cellM;
-  };
+  const wasmRt: CarveWasmRuntime | null =
+    n <= CARVE_WASM_MAX_N && n + net.crossings.length <= CARVE_WASM_MAX_SEGS
+      ? getWaterCarveWasmRuntime()
+      : null;
 
-  // The upstream cell carrying the most water into each cell: its segment narrows or
-  // widens into the downstream cell's channel; other tributaries keep their own width.
-  const mainUp = new Int32Array(n).fill(-1);
-  for (let c = 0; c < n; c++) {
-    const d = downIndex(net, c);
-    if (d < 0) continue;
-    const m = mainUp[d] as number;
-    if (
-      m < 0 ||
-      (net.dischargeM3s[c] as number) > (net.dischargeM3s[m] as number) ||
-      ((net.dischargeM3s[c] as number) === (net.dischargeM3s[m] as number) && c < m)
-    ) {
-      mainUp[d] = c;
+  let mainUp: Int32Array;
+  let L: Float64Array;
+
+  if (wasmRt) {
+    wasmRt.netDown.set(net.down.subarray(0, n));
+    wasmRt.netDischarge.set(net.dischargeM3s.subarray(0, n));
+    wasmRt.levelL.set(net.levelM.subarray(0, n));
+    for (const x of net.crossings) {
+      if (x.cell < 0) continue;
+      const h = Math.fround(x.heightM);
+      if (h < (wasmRt.levelL[x.cell] as number)) wasmRt.levelL[x.cell] = h;
+    }
+    wasmRt.exports.prepTopoAndMainUp(n, nx);
+    mainUp = wasmRt.mainUp;
+    L = wasmRt.levelL;
+  } else {
+    // The upstream cell carrying the most water into each cell: its segment narrows or
+    // widens into the downstream cell's channel; other tributaries keep their own width.
+    mainUp = new Int32Array(n).fill(-1);
+    for (let c = 0; c < n; c++) {
+      const d = downIndex(net, c);
+      if (d < 0) continue;
+      const m = mainUp[d] as number;
+      if (
+        m < 0 ||
+        (net.dischargeM3s[c] as number) > (net.dischargeM3s[m] as number) ||
+        ((net.dischargeM3s[c] as number) === (net.dischargeM3s[m] as number) && c < m)
+      ) {
+        mainUp[d] = c;
+      }
+    }
+
+    // Water surface at each cell centre: the network's level, never above anything upstream.
+    // (Levels are stored as float32 and crossing heights as float64, so a capped cell can round
+    // a hair above the crossing that feeds it; this takes the hair off.)
+    L = Float64Array.from(net.levelM);
+    for (const x of net.crossings) {
+      if (x.cell < 0) continue;
+      const h = Math.fround(x.heightM);
+      if (h < (L[x.cell] as number)) L[x.cell] = h;
+    }
+    const indeg = new Int32Array(n);
+    for (let c = 0; c < n; c++) {
+      const d = downIndex(net, c);
+      if (d >= 0) indeg[d] = (indeg[d] as number) + 1;
+    }
+    const queue: number[] = [];
+    for (let c = 0; c < n; c++) if (indeg[c] === 0) queue.push(c);
+    for (let q = 0; q < queue.length; q++) {
+      const c = queue[q] as number;
+      const d = downIndex(net, c);
+      if (d < 0) continue;
+      if ((L[c] as number) < (L[d] as number)) L[d] = L[c] as number;
+      indeg[d] = (indeg[d] as number) - 1;
+      if (indeg[d] === 0) queue.push(d);
     }
   }
 
-  // Water surface at each cell centre: the network's level, never above anything upstream.
-  // (Levels are stored as float32 and crossing heights as float64, so a capped cell can round
-  // a hair above the crossing that feeds it; this takes the hair off.)
-  const L = Float64Array.from(net.levelM);
-  for (const x of net.crossings) {
-    if (x.cell < 0) continue;
-    const h = Math.fround(x.heightM);
-    if (h < (L[x.cell] as number)) L[x.cell] = h;
-  }
-  const indeg = new Int32Array(n);
-  for (let c = 0; c < n; c++) {
-    const d = downIndex(net, c);
-    if (d >= 0) indeg[d] = (indeg[d] as number) + 1;
-  }
-  const queue: number[] = [];
-  for (let c = 0; c < n; c++) if (indeg[c] === 0) queue.push(c);
-  for (let q = 0; q < queue.length; q++) {
-    const c = queue[q] as number;
-    const d = downIndex(net, c);
-    if (d < 0) continue;
-    if ((L[c] as number) < (L[d] as number)) L[d] = L[c] as number;
-    indeg[d] = (indeg[d] as number) - 1;
-    if (indeg[d] === 0) queue.push(d);
-  }
-
-  const segs: number[][] = [];
-  const pa: [number, number] = [0, 0];
-  const pb: [number, number] = [0, 0];
-  const isChannel = (f: number) => (f & (CELL_RIVER | CELL_STREAM)) !== 0;
-  const kindOf = (f: number) =>
-    ((f & CELL_RIVER) !== 0 ? SEG_RIVER : SEG_STREAM) | ((f & CELL_EPHEMERAL) !== 0 ? SEG_DRY : 0);
+  let count = 0;
+  let paX = 0;
+  let paY = 0;
+  let pbX = 0;
+  let pbY = 0;
   const push = (
-    ax: number,
-    ay: number,
-    bx: number,
-    by: number,
-    sa: number,
-    sb: number,
+    ax0: number,
+    ay0: number,
+    bx0: number,
+    by0: number,
+    sa0: number,
+    sb0: number,
     wa: number,
     wb: number,
-    da: number,
-    db: number,
-    va: number,
-    vb: number,
-    flags: number,
+    da0: number,
+    db0: number,
+    va0: number,
+    vb0: number,
+    sFlags: number,
     salt: number,
   ): void => {
+    if (count === segCap) growSegScratch();
+    const idx = count++;
+    if (wasmRt) {
+      wasmRt.segAx[idx] = ax0;
+      wasmRt.segAy[idx] = ay0;
+      wasmRt.segBx[idx] = bx0;
+      wasmRt.segBy[idx] = by0;
+      wasmRt.segWa[idx] = wa;
+      wasmRt.segWb[idx] = wb;
+      wasmRt.segSalt[idx] = salt;
+      segSa[idx] = sa0;
+      segSb[idx] = Math.min(sb0, sa0);
+      segDa[idx] = da0;
+      segDb[idx] = db0;
+      segVa[idx] = va0;
+      segVb[idx] = vb0;
+      segFlags[idx] = sFlags;
+      return;
+    }
     const halfMax = Math.max(wa, wb) * 0.5;
-    const len = Math.sqrt((bx - ax) * (bx - ax) + (by - ay) * (by - ay));
+    const len = Math.sqrt((bx0 - ax0) * (bx0 - ax0) + (by0 - ay0) * (by0 - ay0));
     const amp = MEANDER_SHARE * len;
     const h = hash2(seed, salt, net.provinceId);
-    const m1 = (toUnit(h) * 2 - 1) * amp;
-    const m2 = (toUnit(hash2(seed ^ 0x9e37_79b9, salt, net.provinceId)) * 2 - 1) * amp;
-    const valley = valleyRadius(halfMax, cellM);
+    const m10 = (toUnit(h) * 2 - 1) * amp;
+    const m20 = (toUnit(hash2(seed ^ 0x9e37_79b9, salt, net.provinceId)) * 2 - 1) * amp;
+    const valley0 = valleyRadius(halfMax, cellM);
     const levee = halfMax + bankPlateauM(halfMax) + LEVEE_REACH_M;
-    const reach = Math.max(valley, levee) + Math.abs(m1) + Math.abs(m2);
-    segs.push([
-      ax,
-      ay,
-      bx,
-      by,
-      sa,
-      Math.min(sb, sa),
-      wa * 0.5,
-      wb * 0.5,
-      da,
-      db,
-      va,
-      vb,
-      valley,
-      m1,
-      m2,
-      reach,
-      flags,
-    ]);
+    const reach0 = Math.max(valley0, levee) + Math.abs(m10) + Math.abs(m20);
+    segAx[idx] = ax0;
+    segAy[idx] = ay0;
+    segBx[idx] = bx0;
+    segBy[idx] = by0;
+    segSa[idx] = sa0;
+    segSb[idx] = Math.min(sb0, sa0);
+    segHa[idx] = wa * 0.5;
+    segHb[idx] = wb * 0.5;
+    segDa[idx] = da0;
+    segDb[idx] = db0;
+    segVa[idx] = va0;
+    segVb[idx] = vb0;
+    segValley[idx] = valley0;
+    segM1[idx] = m10;
+    segM2[idx] = m20;
+    segReach[idx] = reach0;
+    segFlags[idx] = sFlags;
   };
 
   for (let c = 0; c < n; c++) {
     const f = net.flags[c] as number;
     if ((f & CELL_IN) === 0) continue;
     const code = net.down[c] as number;
-    if (isChannel(f)) {
-      centre(c, pa);
+    if ((f & (CELL_RIVER | CELL_STREAM)) !== 0) {
+      paX = ((c % nx) + 0.5) * cellM;
+      paY = (Math.floor(c / nx) + 0.5) * cellM;
       const w = net.widthM[c] as number;
       const dep = net.depthM[c] as number;
       const v = net.speedMps[c] as number;
       const lv = L[c] as number;
+      const sFlags =
+        ((f & CELL_RIVER) !== 0 ? SEG_RIVER : SEG_STREAM) |
+        ((f & CELL_EPHEMERAL) !== 0 ? SEG_DRY : 0);
       if (code === DOWN_OUTFLOW) {
         const out = net.crossings.find((x) => x.dir === 1);
         if (!out) continue;
         const C = ctx.spec.circumferenceM;
         let bx = out.sM - net.originS;
-        bx -= Math.round((bx - pa[0]) / C) * C;
+        bx -= Math.round((bx - paX) / C) * C;
         const shape = channelShape(out.dischargeM3s);
         push(
-          pa[0],
-          pa[1],
+          paX,
+          paY,
           bx,
           out.uM - net.originU,
           lv,
@@ -249,22 +342,23 @@ export function prepareProvince(ctx: RingContext, net: WaterNetwork): ProvinceCa
           shape.depthM,
           v,
           shape.speedMps,
-          kindOf(f),
+          sFlags,
           c,
         );
         continue;
       }
       const d = downIndex(net, c);
       if (d < 0) continue;
-      centre(d, pb);
+      pbX = ((d % nx) + 0.5) * cellM;
+      pbY = (Math.floor(d / nx) + 0.5) * cellM;
       const fd = net.flags[d] as number;
       const into = (fd & (CELL_SEA | CELL_LAKE)) !== 0;
-      const main = !into && mainUp[d] === c && isChannel(fd);
+      const main = !into && mainUp[d] === c && (fd & (CELL_RIVER | CELL_STREAM)) !== 0;
       push(
-        pa[0],
-        pa[1],
-        pb[0],
-        pb[1],
+        paX,
+        paY,
+        pbX,
+        pbY,
         lv,
         L[d] as number,
         w,
@@ -273,7 +367,7 @@ export function prepareProvince(ctx: RingContext, net: WaterNetwork): ProvinceCa
         main ? (net.depthM[d] as number) : dep,
         v,
         main ? (net.speedMps[d] as number) : v,
-        kindOf(f) | (into ? SEG_FADE_OUT : 0),
+        sFlags | (into ? SEG_FADE_OUT : 0),
         c,
       );
     } else if ((f & CELL_LAKE) !== 0) {
@@ -281,49 +375,40 @@ export function prepareProvince(ctx: RingContext, net: WaterNetwork): ProvinceCa
       const d = downIndex(net, c);
       if (d < 0) continue;
       const fd = net.flags[d] as number;
-      if ((fd & (CELL_LAKE | CELL_SEA)) !== 0 || !isChannel(fd)) continue;
-      centre(c, pa);
-      centre(d, pb);
+      if ((fd & (CELL_LAKE | CELL_SEA)) !== 0 || (fd & (CELL_RIVER | CELL_STREAM)) === 0) continue;
+      paX = ((c % nx) + 0.5) * cellM;
+      paY = (Math.floor(c / nx) + 0.5) * cellM;
+      pbX = ((d % nx) + 0.5) * cellM;
+      pbY = (Math.floor(d / nx) + 0.5) * cellM;
       const lake = net.lakes[net.lakeIndex[c] as number];
       const top = lake ? lake.levelM : (net.levelM[c] as number);
       const w = net.widthM[d] as number;
       const dep = net.depthM[d] as number;
       const v = net.speedMps[d] as number;
-      push(
-        pa[0],
-        pa[1],
-        pb[0],
-        pb[1],
-        top,
-        L[d] as number,
-        w,
-        w,
-        dep,
-        dep,
-        v,
-        v,
-        kindOf(fd) | SEG_FADE_IN,
-        c,
-      );
+      const dFlags =
+        ((fd & CELL_RIVER) !== 0 ? SEG_RIVER : SEG_STREAM) |
+        ((fd & CELL_EPHEMERAL) !== 0 ? SEG_DRY : 0);
+      push(paX, paY, pbX, pbY, top, L[d] as number, w, w, dep, dep, v, v, dFlags | SEG_FADE_IN, c);
     }
   }
   // Rivers arriving over the border start at the crossing, at its height.
   for (const x of net.crossings) {
     if (x.dir !== 0 || x.cell < 0) continue;
     const fc = net.flags[x.cell] as number;
-    if (!isChannel(fc)) continue;
-    centre(x.cell, pb);
+    if ((fc & (CELL_RIVER | CELL_STREAM)) === 0) continue;
+    pbX = ((x.cell % nx) + 0.5) * cellM;
+    pbY = (Math.floor(x.cell / nx) + 0.5) * cellM;
     const C = ctx.spec.circumferenceM;
     let ax = x.sM - net.originS;
-    ax -= Math.round((ax - pb[0]) / C) * C;
+    ax -= Math.round((ax - pbX) / C) * C;
     const shape = channelShape(x.dischargeM3s);
     const inFlags =
       ((fc & CELL_RIVER) !== 0 ? SEG_RIVER : SEG_STREAM) | (x.ephemeral ? SEG_DRY : 0);
     push(
       ax,
       x.uM - net.originU,
-      pb[0],
-      pb[1],
+      pbX,
+      pbY,
       Math.fround(x.heightM),
       L[x.cell] as number,
       shape.widthM,
@@ -337,60 +422,131 @@ export function prepareProvince(ctx: RingContext, net: WaterNetwork): ProvinceCa
     );
   }
 
-  const count = segs.length;
-  const field = (k: number) => {
-    const a = new Float64Array(count);
-    for (let i = 0; i < count; i++) a[i] = (segs[i] as number[])[k] as number;
-    return a;
-  };
-  const ax = field(0);
-  const ay = field(1);
-  const bx = field(2);
-  const by = field(3);
-  const reach = field(15);
-  const flags = new Uint8Array(count);
-  for (let i = 0; i < count; i++) flags[i] = (segs[i] as number[])[16] as number;
+  let ax: Float64Array;
+  let ay: Float64Array;
+  let bx: Float64Array;
+  let by: Float64Array;
+  let ha: Float64Array;
+  let hb: Float64Array;
+  let valley: Float64Array;
+  let m1: Float64Array;
+  let m2: Float64Array;
+  let reach: Float64Array;
+  const flags = segFlags.slice(0, count);
 
-  // Buckets: every cell a segment's reach-expanded box overlaps.
-  const counts = new Int32Array(n + 1);
-  const cellRange = (i: number, out: number[]): void => {
-    const r = reach[i] as number;
-    const x0 = Math.min(ax[i] as number, bx[i] as number) - r;
-    const x1 = Math.max(ax[i] as number, bx[i] as number) + r;
-    const y0 = Math.min(ay[i] as number, by[i] as number) - r;
-    const y1 = Math.max(ay[i] as number, by[i] as number) + r;
-    out[0] = Math.max(0, Math.floor(x0 / cellM));
-    out[1] = Math.min(nx - 1, Math.floor(x1 / cellM));
-    out[2] = Math.max(0, Math.floor(y0 / cellM));
-    out[3] = Math.min(ny - 1, Math.floor(y1 / cellM));
-  };
-  const rg = [0, 0, 0, 0];
-  for (let i = 0; i < count; i++) {
-    cellRange(i, rg);
-    for (let j = rg[2] as number; j <= (rg[3] as number); j++)
-      for (let k = rg[0] as number; k <= (rg[1] as number); k++) {
-        const at = j * nx + k + 1;
-        counts[at] = (counts[at] as number) + 1;
-      }
-  }
-  for (let k = 0; k < n; k++) counts[k + 1] = (counts[k + 1] as number) + (counts[k] as number);
-  const bucketStart = counts.slice();
-  const fill = counts.slice();
-  const bucketItems = new Int32Array(counts[n] as number);
-  for (let i = 0; i < count; i++) {
-    cellRange(i, rg);
-    for (let j = rg[2] as number; j <= (rg[3] as number); j++)
-      for (let k = rg[0] as number; k <= (rg[1] as number); k++) {
-        const cell = j * nx + k;
-        bucketItems[fill[cell] as number] = i;
-        fill[cell] = (fill[cell] as number) + 1;
-      }
-  }
+  let bucketStart: Int32Array;
+  let bucketItems: Int32Array;
+  let lakeIndex: Uint16Array;
+  let lakeNear: Uint8Array;
 
-  // Lakes.
-  const lakeIndex = new Uint16Array(n).fill(0xffff);
-  for (let c = 0; c < n; c++) {
-    if (((net.flags[c] as number) & CELL_LAKE) !== 0) lakeIndex[c] = net.lakeIndex[c] as number;
+  if (wasmRt) {
+    wasmRt.exports.finalizeSegmentProps(count, seed, net.provinceId, cellM);
+    const totalItems = wasmRt.exports.buildBucketsPhase1(count, nx, ny, 1 / cellM);
+    if (!ensureBucketItemsCapacity(wasmRt, totalItems)) {
+      throw new Error('Failed to expand water-carve Wasm memory for CSR buckets');
+    }
+    wasmRt.exports.buildBucketsPhase2(count, nx, ny, 1 / cellM);
+
+    const lakeIdxWasm = wasmRt.lakeIndex.subarray(0, n);
+    lakeIdxWasm.fill(0xffff);
+    for (let c = 0; c < n; c++) {
+      if (((net.flags[c] as number) & CELL_LAKE) !== 0) lakeIdxWasm[c] = net.lakeIndex[c] as number;
+    }
+    wasmRt.exports.buildLakeNear(nx, ny);
+
+    ax = wasmRt.segAx.slice(0, count);
+    ay = wasmRt.segAy.slice(0, count);
+    bx = wasmRt.segBx.slice(0, count);
+    by = wasmRt.segBy.slice(0, count);
+    ha = wasmRt.segHa.slice(0, count);
+    hb = wasmRt.segHb.slice(0, count);
+    valley = wasmRt.segValley.slice(0, count);
+    m1 = wasmRt.segM1.slice(0, count);
+    m2 = wasmRt.segM2.slice(0, count);
+    reach = wasmRt.segReach.slice(0, count);
+    bucketStart = wasmRt.bucketStart.slice(0, n + 1);
+    bucketItems = wasmRt.bucketItems.slice(0, totalItems);
+    lakeIndex = lakeIdxWasm.slice();
+    lakeNear = wasmRt.lakeNear.slice(0, n);
+  } else {
+    ax = segAx.slice(0, count);
+    ay = segAy.slice(0, count);
+    bx = segBx.slice(0, count);
+    by = segBy.slice(0, count);
+    ha = segHa.slice(0, count);
+    hb = segHb.slice(0, count);
+    valley = segValley.slice(0, count);
+    m1 = segM1.slice(0, count);
+    m2 = segM2.slice(0, count);
+    reach = segReach.slice(0, count);
+
+    // Buckets: every cell a segment's reach-expanded box overlaps.
+    bucketStart = new Int32Array(n + 1);
+    const invCellM = 1 / cellM;
+    for (let i = 0; i < count; i++) {
+      const r = reach[i] as number;
+      const axI = ax[i] as number;
+      const bxI = bx[i] as number;
+      const ayI = ay[i] as number;
+      const byI = by[i] as number;
+      const x0 = Math.max(0, Math.floor((Math.min(axI, bxI) - r) * invCellM));
+      const x1 = Math.min(nx - 1, Math.floor((Math.max(axI, bxI) + r) * invCellM));
+      const y0 = Math.max(0, Math.floor((Math.min(ayI, byI) - r) * invCellM));
+      const y1 = Math.min(ny - 1, Math.floor((Math.max(ayI, byI) + r) * invCellM));
+      for (let j = y0; j <= y1; j++) {
+        const rowOff = j * nx + 1;
+        for (let k = x0; k <= x1; k++) {
+          bucketStart[rowOff + k] = (bucketStart[rowOff + k] as number) + 1;
+        }
+      }
+    }
+    for (let k = 0; k < n; k++) {
+      bucketStart[k + 1] = (bucketStart[k + 1] as number) + (bucketStart[k] as number);
+    }
+    const fill = bucketStart.slice();
+    bucketItems = new Int32Array(bucketStart[n] as number);
+    for (let i = 0; i < count; i++) {
+      const r = reach[i] as number;
+      const axI = ax[i] as number;
+      const bxI = bx[i] as number;
+      const ayI = ay[i] as number;
+      const byI = by[i] as number;
+      const x0 = Math.max(0, Math.floor((Math.min(axI, bxI) - r) * invCellM));
+      const x1 = Math.min(nx - 1, Math.floor((Math.max(axI, bxI) + r) * invCellM));
+      const y0 = Math.max(0, Math.floor((Math.min(ayI, byI) - r) * invCellM));
+      const y1 = Math.min(ny - 1, Math.floor((Math.max(ayI, byI) + r) * invCellM));
+      for (let j = y0; j <= y1; j++) {
+        const rowOff = j * nx;
+        for (let k = x0; k <= x1; k++) {
+          const cell = rowOff + k;
+          bucketItems[fill[cell] as number] = i;
+          fill[cell] = (fill[cell] as number) + 1;
+        }
+      }
+    }
+
+    lakeIndex = new Uint16Array(n).fill(0xffff);
+    for (let c = 0; c < n; c++) {
+      if (((net.flags[c] as number) & CELL_LAKE) !== 0) lakeIndex[c] = net.lakeIndex[c] as number;
+    }
+
+    // lakeNear[c]: the stencil with lower-left corner cell c (c, c+1, c+nx, c+nx+1) has a lake cell.
+    lakeNear = new Uint8Array(n);
+    for (let j = 0; j < ny; j++) {
+      for (let i = 0; i < nx; i++) {
+        let any = false;
+        for (let dj = 0; dj <= 1 && !any; dj++)
+          for (let di = 0; di <= 1; di++) {
+            const ii = i + di;
+            const jj = j + dj;
+            if (ii < nx && jj < ny && lakeIndex[jj * nx + ii] !== 0xffff) {
+              any = true;
+              break;
+            }
+          }
+        lakeNear[j * nx + i] = any ? 1 : 0;
+      }
+    }
   }
   const nl = net.lakes.length;
   const lakeLevel = new Float64Array(nl);
@@ -402,23 +558,6 @@ export function prepareProvince(ctx: RingContext, net: WaterNetwork): ProvinceCa
     lakeLevel[k] = l.levelM;
     lakeDepth[k] = Math.min(LAKE_MAX_CARVE_M, Math.max(LAKE_MIN_CARVE_M, l.maxDepthM));
     lakeDry[k] = (l.flags & LAKE_EPHEMERAL) !== 0 ? 1 : 0;
-  }
-  // lakeNear[c]: the stencil with lower-left corner cell c (c, c+1, c+nx, c+nx+1) has a lake cell.
-  const lakeNear = new Uint8Array(n);
-  for (let j = 0; j < ny; j++) {
-    for (let i = 0; i < nx; i++) {
-      let any = false;
-      for (let dj = 0; dj <= 1 && !any; dj++)
-        for (let di = 0; di <= 1; di++) {
-          const ii = i + di;
-          const jj = j + dj;
-          if (ii < nx && jj < ny && lakeIndex[jj * nx + ii] !== 0xffff) {
-            any = true;
-            break;
-          }
-        }
-      lakeNear[j * nx + i] = any ? 1 : 0;
-    }
   }
 
   // Gullies follow each land cell's flow direction.
@@ -432,11 +571,12 @@ export function prepareProvince(ctx: RingContext, net: WaterNetwork): ProvinceCa
       // Toward the crossing: the nearest of the 8 directions.
       const out = net.crossings.find((x) => x.dir === 1);
       if (!out) continue;
-      centre(c, pa);
+      paX = ((c % nx) + 0.5) * cellM;
+      paY = (Math.floor(c / nx) + 0.5) * cellM;
       const C = ctx.spec.circumferenceM;
-      let dx = out.sM - net.originS - pa[0];
+      let dx = out.sM - net.originS - paX;
       dx -= Math.round(dx / C) * C;
-      const dy = out.uM - net.originU - pa[1];
+      const dy = out.uM - net.originU - paY;
       let best = 0;
       let bestDot = Number.NEGATIVE_INFINITY;
       for (let k = 0; k < 8; k++) {
@@ -463,17 +603,17 @@ export function prepareProvince(ctx: RingContext, net: WaterNetwork): ProvinceCa
     ay,
     bx,
     by,
-    sa: field(4),
-    sb: field(5),
-    ha: field(6),
-    hb: field(7),
-    da: field(8),
-    db: field(9),
-    va: field(10),
-    vb: field(11),
-    valley: field(12),
-    m1: field(13),
-    m2: field(14),
+    sa: segSa.slice(0, count),
+    sb: segSb.slice(0, count),
+    ha,
+    hb,
+    da: segDa.slice(0, count),
+    db: segDb.slice(0, count),
+    va: segVa.slice(0, count),
+    vb: segVb.slice(0, count),
+    valley,
+    m1,
+    m2,
     reach,
     flags,
     bucketStart,

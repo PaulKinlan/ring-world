@@ -1,10 +1,12 @@
-import type {
-  GenBroadcast,
-  GenJob,
-  GenResult,
-  OverviewData,
-  RenderInit,
-  RenderPass,
+import {
+  CRAFT_FLAG,
+  type GenBroadcast,
+  type GenJob,
+  type GenResult,
+  type OverviewData,
+  PROTOCOL_VERSION,
+  type RenderInit,
+  type RenderPass,
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { presets, ringKey, ringSpecFromName } from '@arcward/ringspec';
@@ -15,6 +17,7 @@ import {
   ringContext,
 } from '@arcward/worldgen';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { attachCraftLookaheadRenderBridge } from '../craft/lookahead.ts';
 
 import {
   type GenPool,
@@ -1113,5 +1116,242 @@ describe('linkWorldgen', () => {
     // If TerrainPass is absent, GroundCoverPass receives null (clean fallback) without throwing.
     link.onPasses?.([groundCover], spec);
     expect(receivedSources).toEqual([sharedSource, null]);
+  });
+
+  it('keeps overview-plants inert by default, tints non-destructively when enabled, and falls back on tinter errors (#1181)', async () => {
+    const smallSpec = ringSpecFromName('amber-hollow', presets.small).spec;
+    const f = fakePool();
+    const tintCalls: Array<{
+      reused: boolean;
+      dirtyRows: readonly [number, number] | undefined;
+    }> = [];
+    const clearSpy = vi.fn();
+    let shouldThrow = false;
+    const factory = vi.fn(() => ({
+      tintBand(
+        _s: typeof smallSpec,
+        base: Readonly<OverviewData>,
+        target?: OverviewData,
+        dirtyRows?: readonly [number, number],
+      ) {
+        if (shouldThrow) throw new Error('tinter-boom');
+        const reused = target !== undefined;
+        tintCalls.push({ reused, dirtyRows });
+        const out: OverviewData = reused
+          ? target
+          : {
+              ringKey: base.ringKey,
+              width: base.width,
+              height: base.height,
+              rows: [base.rows[0], base.rows[1]],
+              albedo: base.albedo.slice(),
+              heights: base.heights,
+            };
+        // Mark byte 0 to distinguish tinted mirror from pristine base without mutating base.
+        out.albedo[0] = 77;
+        return { band: out, changed: true };
+      },
+      clear: clearSpy,
+    }));
+
+    const link = linkWorldgen({
+      makePool: () => f.pool,
+      createOverviewPlantsTinter: factory,
+    });
+    expect(link.overviewPlantsEnabled).toBe(false);
+
+    const uploads: OverviewData[] = [];
+    link.onInit?.(init(1));
+    link.onRing?.(smallSpec);
+    link.onPasses?.([sky(uploads)], smallSpec);
+
+    const overviewJob = f.sent.find((s) => s.job.kind === 'genOverview');
+    expect(overviewJob).toBeDefined();
+    if (overviewJob?.job.kind !== 'genOverview') throw new Error('unreachable');
+    const baseResult = band(overviewJob.job);
+    if (baseResult.kind !== 'overview') throw new Error('unreachable');
+    const baseBand = baseResult.data;
+    overviewJob.resolve(baseResult);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Flag off: zero tinter instantiations and base band uploaded verbatim.
+    expect(factory).not.toHaveBeenCalled();
+    expect(uploads).toHaveLength(1);
+    expect(uploads[0]).toBe(baseBand);
+    expect(baseBand.albedo[0]).toBe(0);
+
+    // Enabling overview-plants immediately tints & re-uploads without mutating baseBand.
+    link.setOverviewPlantsEnabled(true);
+    expect(link.overviewPlantsEnabled).toBe(true);
+    expect(factory).toHaveBeenCalledTimes(1);
+    expect(uploads).toHaveLength(2);
+    expect(uploads[1]).not.toBe(baseBand);
+    expect(uploads[1]?.albedo[0]).toBe(77);
+    expect(baseBand.albedo[0]).toBe(0);
+    expect(tintCalls[0]).toEqual({ reused: false, dirtyRows: undefined });
+
+    // Device recovery (onPasses) replays the reused tinted mirror.
+    link.onPasses?.([sky(uploads)], smallSpec);
+    expect(uploads).toHaveLength(3);
+    expect(uploads[2]).toBe(uploads[1]);
+    expect(tintCalls[1]).toEqual({ reused: true, dirtyRows: undefined });
+
+    // Disabling overview-plants clears tinter cache and restores pristine baseBand.
+    link.setOverviewPlantsEnabled(false);
+    expect(link.overviewPlantsEnabled).toBe(false);
+    expect(clearSpy).toHaveBeenCalledTimes(1);
+    expect(uploads).toHaveLength(4);
+    expect(uploads[3]).toBe(baseBand);
+
+    // If tinter throws while enabled, link logs via obs.error and falls back to baseBand cleanly.
+    const errSpy = vi.spyOn(obs, 'error').mockImplementation(() => {});
+    shouldThrow = true;
+    expect(() => link.setOverviewPlantsEnabled(true)).not.toThrow();
+    expect(errSpy).toHaveBeenCalled();
+    expect(uploads).toHaveLength(5);
+    expect(uploads[4]).toBe(baseBand);
+  });
+
+  it('keeps craft look-ahead inert when ?flags=craft is off, and shifts focus + routes wet prefetch when enabled (#1101)', async () => {
+    const smallSpec = ringSpecFromName('amber-hollow', presets.small).spec;
+    const baseCol = overviewStartColumn(smallSpec, 0);
+    // Find first column transition so a 6,000 m predictive lead crosses a province boundary.
+    let edgeS = 0;
+    while (edgeS < smallSpec.circumferenceM && overviewStartColumn(smallSpec, edgeS) === baseCol) {
+      edgeS += 1_000;
+    }
+    const startS = Math.max(0, edgeS - 1_500);
+    const startCol = overviewStartColumn(smallSpec, startS);
+    const fastCol = overviewStartColumn(smallSpec, (startS + 6_000) % smallSpec.circumferenceM);
+    expect(fastCol).not.toBe(startCol);
+
+    const makeTelemetryMsg = (
+      tier: 'flycycle' | 'ship' | 'none',
+      mounted: boolean,
+      velS: number,
+    ) => ({
+      v: PROTOCOL_VERSION,
+      type: 'setCraftState' as const,
+      tier,
+      mounted,
+      speedMps: Math.abs(velS),
+      velS,
+      velU: 0,
+      velH: 0,
+      altAglM: 35,
+      energy: 1,
+      boostActive: true,
+      overWater: false,
+      grounded: false,
+      airDensity: 1,
+      effectiveG: 1,
+      rollRad: 0,
+      reducedMotion: false,
+    });
+
+    // 1. Default flags (craft OFF): zero focus shift, zero prefetch submissions.
+    const fOff = fakePool();
+    const linkOff = linkWorldgen({ makePool: () => fOff.pool, getFocusS: () => startS });
+    const waterfallsPass = {
+      name: 'waterfalls',
+      upsertProvinceFeatures: () => 0,
+    } as unknown as RenderPass;
+    linkOff.onInit?.({ ...init(1), flags: [] } as unknown as RenderInit);
+    linkOff.onRing?.(smallSpec);
+    linkOff.onPasses?.([waterfallsPass], smallSpec);
+    linkOff.setCraftLookaheadTelemetry(makeTelemetryMsg('ship', true, 800));
+    expect(linkOff.craftLookaheadEnabled).toBe(false);
+    expect(
+      fOff.sent
+        .filter((s) => s.job.kind === 'genWaterNetwork')
+        .map((s) => (s.job as Extract<GenJob, { kind: 'genWaterNetwork' }>).provinceId)[0],
+    ).toBe(overviewProvinceAt(smallSpec, startCol, 0));
+    expect(linkOff.syncCraftPrefetch([{ key: { level: 3, ts: 2, tu: 0 }, forwardM: 1000 }])).toBe(
+      0,
+    );
+
+    // 2. ?flags=craft ON: render bridge shifts waterfall focus ahead, dispatches bounded prefetch,
+    //    routes prefetched wet tiles into WaterPass, and cancels on ring switch.
+    const fOn = fakePool();
+    const listeners = new Set<(ev: MessageEvent) => void>();
+    const fakeScope = {
+      addEventListener(_type: 'message', fn: (ev: MessageEvent) => void) {
+        listeners.add(fn);
+      },
+      removeEventListener(_type: 'message', fn: (ev: MessageEvent) => void) {
+        listeners.delete(fn);
+      },
+    };
+    const linkOn = linkWorldgen({ makePool: () => fOn.pool, getFocusS: () => startS });
+    const detach = attachCraftLookaheadRenderBridge(fakeScope, linkOn);
+    const upsertedWet: string[] = [];
+    const waterPass = {
+      name: 'water',
+      upsertTile(tile: { key: { level: number; ts: number; tu: number } }) {
+        upsertedWet.push(`${tile.key.level}/${tile.key.ts}/${tile.key.tu}`);
+        return true;
+      },
+    } as unknown as RenderPass;
+
+    linkOn.onInit?.({ ...init(1), flags: [CRAFT_FLAG] } as unknown as RenderInit);
+    expect(linkOn.craftLookaheadEnabled).toBe(true);
+    linkOn.onRing?.(smallSpec);
+    linkOn.onPasses?.([waterPass, waterfallsPass], smallSpec);
+
+    const beforeWaterNets = fOn.sent.length;
+    for (const fn of listeners) {
+      fn({ data: makeTelemetryMsg('ship', true, 800) } as MessageEvent);
+    }
+    // Resolving one initial waterfall slot frees a worker and pumps from the shifted fastCol queue.
+    const initialNet = fOn.sent.find(
+      (s): s is typeof s & { job: Extract<GenJob, { kind: 'genWaterNetwork' }> } =>
+        s.job.kind === 'genWaterNetwork',
+    );
+    expect(initialNet).toBeDefined();
+    initialNet?.resolve({
+      kind: 'waterNetwork',
+      ringKey: initialNet.job.ringKey,
+      provinceId: initialNet.job.provinceId,
+      data: new ArrayBuffer(0),
+      byteLength: 0,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    const shiftedProvinces = fOn.sent
+      .slice(beforeWaterNets)
+      .filter((s) => s.job.kind === 'genWaterNetwork')
+      .map((s) => (s.job as Extract<GenJob, { kind: 'genWaterNetwork' }>).provinceId);
+    expect(shiftedProvinces[0]).toBe(overviewProvinceAt(smallSpec, fastCol, 0));
+
+    // Prefetch submits genTile, routes wet completion to WaterPass, and skips duplicate syncs.
+    expect(linkOn.syncCraftPrefetch([{ key: { level: 3, ts: 4, tu: 0 }, forwardM: 1200 }])).toBe(1);
+    const tileJob = fOn.sent.find(
+      (s) => s.job.kind === 'genTile' && s.job.key.ts === 4 && s.job.key.level === 3,
+    );
+    expect(tileJob).toBeDefined();
+    tileJob?.resolve({
+      kind: 'tile',
+      data: {
+        key: { level: 3, ts: 4, tu: 0 },
+        ringKey: ringKey(smallSpec),
+        waterSurface: new Float32Array(4),
+      },
+    } as unknown as GenResult);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(upsertedWet).toEqual(['3/4/0']);
+    expect(linkOn.syncCraftPrefetch([{ key: { level: 3, ts: 4, tu: 0 }, forwardM: 1200 }])).toBe(0);
+
+    // Queued pending prefetch cancels cleanly on setRing / ring switch.
+    expect(linkOn.syncCraftPrefetch([{ key: { level: 3, ts: 5, tu: 0 }, forwardM: 2400 }])).toBe(1);
+    expect(linkOn.craftPrefetchStats.inFlight).toBe(1);
+    const cancelsBefore = fOn.cancelled.length;
+    for (const fn of listeners) {
+      fn({ data: { v: PROTOCOL_VERSION, type: 'setRing', spec: spec } } as MessageEvent);
+    }
+    expect(fOn.cancelled.length).toBeGreaterThan(cancelsBefore);
+    expect(linkOn.craftPrefetchStats.inFlight).toBe(0);
+    detach();
   });
 });

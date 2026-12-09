@@ -518,6 +518,10 @@ export class ImpostorAtlas {
       u[o + 9] = viewDir[1];
       u[o + 10] = viewDir[2];
       u[o + 11] = alloc.species;
+      u[o + 12] = alloc.heightM;
+      u[o + 13] = alloc.radiusM;
+      u[o + 14] = 0;
+      u[o + 15] = 0;
     }
     this.#device.queue.writeBuffer(
       this.#uniformBuffer,
@@ -552,29 +556,35 @@ export class ImpostorAtlas {
       this.#colorAtt1.view = nView;
       this.#colorAtt1.loadOp = loadOp;
       const pass = encoder.beginRenderPass(this.#passDesc);
-      pass.setPipeline(this.#pipeline);
-      pass.setVertexBuffer(0, vertexBuffer);
-      pass.setIndexBuffer(indexBuffer, 'uint32');
+      try {
+        pass.setPipeline(this.#pipeline);
+        pass.setVertexBuffer(0, vertexBuffer);
+        pass.setIndexBuffer(indexBuffer, 'uint32');
 
-      // Use LOD 0 when present so impostors capture crisp full-crown silhouettes.
-      const useLod0 = alloc.lod0IndexCount > 0;
-      const firstIndex = useLod0 ? alloc.lod0FirstIndex : alloc.lod1FirstIndex;
-      const indexCount = useLod0 ? alloc.lod0IndexCount : alloc.lod1IndexCount;
+        // Use LOD 0 when present so impostors capture crisp full-crown silhouettes.
+        const useLod0 = alloc.lod0IndexCount > 0;
+        const firstIndex = useLod0 ? alloc.lod0FirstIndex : alloc.lod1FirstIndex;
+        const indexCount = useLod0 ? alloc.lod0IndexCount : alloc.lod1IndexCount;
 
-      for (let j = i; j < end; j++) {
-        const task = tasks[j] as BakeTask;
-        const rect = impostorTilePixelRect(task.azimuthIdx, task.elevationIdx);
-        pass.setViewport(rect.x, rect.y, rect.width, rect.height, 0, 1);
-        pass.setScissorRect(rect.x, rect.y, rect.width, rect.height);
-        this.#dynOffset[0] = j * BAKE_UNIFORM_STRIDE_BYTES;
-        pass.setBindGroup(0, this.#bindGroup, this.#dynOffset);
-        if (indexCount > 0) {
-          pass.drawIndexed(indexCount, 1, firstIndex, alloc.baseVertex, 0);
+        for (let j = i; j < end; j++) {
+          const task = tasks[j] as BakeTask;
+          const rect = impostorTilePixelRect(task.azimuthIdx, task.elevationIdx);
+          pass.setViewport(rect.x, rect.y, rect.width, rect.height, 0, 1);
+          pass.setScissorRect(rect.x, rect.y, rect.width, rect.height);
+          this.#dynOffset[0] = j * BAKE_UNIFORM_STRIDE_BYTES;
+          pass.setBindGroup(0, this.#bindGroup, this.#dynOffset);
+          if (indexCount > 0) {
+            pass.drawIndexed(indexCount, 1, firstIndex, alloc.baseVertex, 0);
+          }
+          baked++;
+          if (task.isLastViewOfVariant) onVariantReady(layer);
         }
-        baked++;
-        if (task.isLastViewOfVariant) onVariantReady(layer);
+      } finally {
+        pass.end();
+        const none = undefined as unknown as GPUTextureView;
+        this.#colorAtt0.view = none;
+        this.#colorAtt1.view = none;
       }
-      pass.end();
       i = end;
     }
     return baked;

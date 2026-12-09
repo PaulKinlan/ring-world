@@ -36,7 +36,11 @@ export async function createGpu(gpu: GPU | undefined = globalThis.navigator?.gpu
   const adapter = await gpu.requestAdapter({ powerPreference: 'high-performance' });
   if (!adapter) throw new NoWebGpuError('no WebGPU adapter');
   const timestamps = adapter.features.has('timestamp-query');
-  const requiredFeatures: GPUFeatureName[] = timestamps ? ['timestamp-query'] : [];
+  const requiredFeatures: GPUFeatureName[] = [];
+  if (timestamps) requiredFeatures.push('timestamp-query');
+  if (adapter.features.has('texture-compression-bc')) {
+    requiredFeatures.push('texture-compression-bc');
+  }
   const device = await adapter.requestDevice({ requiredFeatures, label: 'arcward' });
   const a = adapter.info;
   const info: Record<string, string> = {

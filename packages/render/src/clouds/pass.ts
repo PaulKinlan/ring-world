@@ -260,10 +260,11 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   let fullW = i32(cu.sizes.x);
   let fullH = i32(cu.sizes.y);
-  let x0 = min((i32(gid.x) * fullW) / i32(qW), fullW - 1);
-  let x1 = min(((i32(gid.x) + 1) * fullW - 1) / i32(qW), fullW - 1);
-  let y0 = min((i32(gid.y) * fullH) / i32(qH), fullH - 1);
-  let y1 = min(((i32(gid.y) + 1) * fullH - 1) / i32(qH), fullH - 1);
+  let depthMax = max(vec2<i32>(textureDimensions(depthTex)) - vec2<i32>(1), vec2<i32>(0));
+  let x0 = clamp((i32(gid.x) * fullW) / i32(qW), 0, depthMax.x);
+  let x1 = clamp(((i32(gid.x) + 1) * fullW - 1) / i32(qW), 0, depthMax.x);
+  let y0 = clamp((i32(gid.y) * fullH) / i32(qH), 0, depthMax.y);
+  let y1 = clamp(((i32(gid.y) + 1) * fullH - 1) / i32(qH), 0, depthMax.y);
 
   // Reversed Z: smallest depth across the quarter-res block is the farthest surface, so sky
   // gaps beside near foreground silhouettes still receive valid marched clouds.
@@ -292,14 +293,18 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let t0 = seg.x;
   let t1 = seg.y;
   let segLen = t1 - t0;
-  // Scale base step conservatively with distance so grazing mid-range clouds (15..30 km) do not
-  // under-sample into horizontal pancake slices while empty-space skipping stays fast.
-  let baseStepM = max(160.0, t0 * 0.024);
+  // Scale base step conservatively with distance so grazing mid-range clouds (15..40 km) use
+  // the hero step budget smoothly instead of slicing into horizontal pancakes (#1207).
+  let baseStepM = max(150.0, t0 * 0.016);
   let minSteps = min(CLOUD_STEPS, 20);
   let effectiveSteps = clamp(i32(ceil(segLen / baseStepM)), minSteps, CLOUD_STEPS);
   let dt = segLen / f32(effectiveSteps);
   let jit = select(0.5, cloudStepJitter(gid.xy, cu.temporal.w), cu.controls.z > 0.5);
   let detailAllowed = cu.controls.y > 0.5;
+  // Cap empty-space jump stride physically in metres so distant grazing rays never leap across
+  // an isolated cumulus tower (~1.2-2.2 km) in an un-jittered blind gap (#1207).
+  let maxCloudEmptyStride = clamp(i32(420.0 / max(dt, 1.0)), 1, min(CLOUD_MAX_EMPTY_STRIDE, 2));
+  let maxFastSkipStride = clamp(i32(900.0 / max(dt, 1.0)), 1, CLOUD_MAX_EMPTY_STRIDE);
 
   let sunLen = length(frame.sunDir.xyz);
   let sunDir = select(vec3<f32>(0.0, 0.0, 1.0), frame.sunDir.xyz / sunLen, sunLen > 1e-6);
@@ -370,6 +375,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   var i: i32 = 0;
   var emptyRun: i32 = 0;
   var prevStride: i32 = 1;
+  var skipPhased = false;
   var lastWeatherT: f32 = -1e9;
   var cachedCov: f32 = 0.0;
   var cachedInvEffThick: f32 = 0.0;
@@ -441,11 +447,13 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         i = max(0, i - (prevStride - 1));
         prevStride = 1;
         emptyRun = 0;
+        skipPhased = false;
         lastWeatherT = -1e9;
         continue;
       }
       emptyRun = 0;
       prevStride = 1;
+      skipPhased = false;
       let distFade = 1.0 - smoothstep(CLOUD_MAX_DISTANCE_M * 0.48, CLOUD_MAX_DISTANCE_M * 0.96, t);
       var d = coarseD;
       // Skip 32^3 detail erosion once voxels shrink below quarter-res pixel footprint or deep in opaque cloud.
@@ -528,13 +536,18 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
       i = i + 1;
     } else {
       emptyRun = emptyRun + 1;
-      var stride: i32 = 1;
+      var targetStride: i32 = 1;
       if (fastSkip) {
-        stride = CLOUD_MAX_EMPTY_STRIDE;
-      } else if (emptyRun >= 3) {
-        stride = CLOUD_MAX_EMPTY_STRIDE;
+        targetStride = maxFastSkipStride;
       } else if (emptyRun >= 1) {
-        stride = min(CLOUD_MAX_EMPTY_STRIDE, 2);
+        targetStride = maxCloudEmptyStride;
+      }
+      var stride = targetStride;
+      // Offset the first multi-step skip by per-pixel/frame jitter so every residue class mod
+      // targetStride is covered spatially and temporally with zero blind zones (#1207).
+      if (!skipPhased && targetStride > 1 && cu.controls.z > 0.5) {
+        stride = clamp(1 + i32(jit * f32(targetStride)), 1, targetStride);
+        skipPhased = true;
       }
       prevStride = stride;
       i = i + stride;
@@ -873,7 +886,9 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     return vec4<f32>(0.0, 0.0, 0.0, 1.0);
   }
 
-  let depth = textureLoad(depthTex, vec2<i32>(in.pos.xy), 0);
+  let depthMax = max(vec2<i32>(textureDimensions(depthTex)) - vec2<i32>(1), vec2<i32>(0));
+  let depthPx = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), depthMax);
+  let depth = textureLoad(depthTex, depthPx, 0);
   if (depth <= 0.0) {
     // Single hardware bilinear depth check reuses lin already in register on interior sky (~98%).
     let bd = textureSampleLevel(cloudDepthTex, clampSampler, uv, 0.0);
@@ -1137,6 +1152,10 @@ export class CloudsPass implements FrameHookPass {
   #preparedDetailOffsetV = 0;
   readonly #colorAttachment: GPURenderPassColorAttachment;
   readonly #compPassDesc: GPURenderPassDescriptor;
+  readonly #retireTexPrev: GPUTexture[] = [];
+  readonly #retireTexNow: GPUTexture[] = [];
+  readonly #retireBufPrev: GPUBuffer[] = [];
+  readonly #retireBufNow: GPUBuffer[] = [];
 
   constructor(opts: CloudsPassOptions = {}) {
     this.#opts = opts;
@@ -1495,15 +1514,61 @@ export class CloudsPass implements FrameHookPass {
     this.resetHistory();
   }
 
-  #destroyTargets(): void {
-    this.#rawColor?.destroy();
-    this.#rawDepth?.destroy();
-    this.#histColor?.[0].destroy();
-    this.#histColor?.[1].destroy();
-    this.#histDepth?.[0].destroy();
-    this.#histDepth?.[1].destroy();
-    this.#tileFlagsBuf?.destroy();
-    this.#tileCoordsBuf?.destroy();
+  #flushRetired(): void {
+    for (let i = 0; i < this.#retireTexPrev.length; i++) {
+      this.#retireTexPrev[i]?.destroy();
+    }
+    this.#retireTexPrev.length = 0;
+    for (let i = 0; i < this.#retireTexNow.length; i++) {
+      const tex = this.#retireTexNow[i];
+      if (tex) this.#retireTexPrev.push(tex);
+    }
+    this.#retireTexNow.length = 0;
+
+    for (let i = 0; i < this.#retireBufPrev.length; i++) {
+      this.#retireBufPrev[i]?.destroy();
+    }
+    this.#retireBufPrev.length = 0;
+    for (let i = 0; i < this.#retireBufNow.length; i++) {
+      const buf = this.#retireBufNow[i];
+      if (buf) this.#retireBufPrev.push(buf);
+    }
+    this.#retireBufNow.length = 0;
+  }
+
+  #drainRetired(): void {
+    for (let i = 0; i < this.#retireTexPrev.length; i++) this.#retireTexPrev[i]?.destroy();
+    this.#retireTexPrev.length = 0;
+    for (let i = 0; i < this.#retireTexNow.length; i++) this.#retireTexNow[i]?.destroy();
+    this.#retireTexNow.length = 0;
+    for (let i = 0; i < this.#retireBufPrev.length; i++) this.#retireBufPrev[i]?.destroy();
+    this.#retireBufPrev.length = 0;
+    for (let i = 0; i < this.#retireBufNow.length; i++) this.#retireBufNow[i]?.destroy();
+    this.#retireBufNow.length = 0;
+  }
+
+  #destroyTargets(defer = false): void {
+    if (defer) {
+      if (this.#rawColor) this.#retireTexNow.push(this.#rawColor);
+      if (this.#rawDepth) this.#retireTexNow.push(this.#rawDepth);
+      if (this.#histColor) {
+        this.#retireTexNow.push(this.#histColor[0], this.#histColor[1]);
+      }
+      if (this.#histDepth) {
+        this.#retireTexNow.push(this.#histDepth[0], this.#histDepth[1]);
+      }
+      if (this.#tileFlagsBuf) this.#retireBufNow.push(this.#tileFlagsBuf);
+      if (this.#tileCoordsBuf) this.#retireBufNow.push(this.#tileCoordsBuf);
+    } else {
+      this.#rawColor?.destroy();
+      this.#rawDepth?.destroy();
+      this.#histColor?.[0].destroy();
+      this.#histColor?.[1].destroy();
+      this.#histDepth?.[0].destroy();
+      this.#histDepth?.[1].destroy();
+      this.#tileFlagsBuf?.destroy();
+      this.#tileCoordsBuf?.destroy();
+    }
     this.#rawColor = null;
     this.#rawDepth = null;
     this.#rawColorView = null;
@@ -1592,7 +1657,7 @@ export class CloudsPass implements FrameHookPass {
       throw err;
     }
 
-    this.#destroyTargets();
+    this.#destroyTargets(true);
     this.#fullW = width;
     this.#fullH = height;
     this.#qW = qW;
@@ -2094,6 +2159,7 @@ export class CloudsPass implements FrameHookPass {
     this.#lastPriorShadowCpuMs = priorCpuMs;
     this.#preparedShadowSeq = -1;
     this.#preparedShadowCpuMs = 0;
+    this.#flushRetired();
 
     const active = preRun
       ? this.#preparedActive
@@ -2102,7 +2168,7 @@ export class CloudsPass implements FrameHookPass {
       this.stats.active = false;
       this.stats.usingHifiAtmosphere = false;
       if (this.#rawColor) {
-        this.#destroyTargets();
+        this.#destroyTargets(false);
         this.stats.quarterWidth = 0;
         this.stats.quarterHeight = 0;
       }
@@ -2130,9 +2196,11 @@ export class CloudsPass implements FrameHookPass {
     const detailOffsetU = this.#preparedDetailOffsetU;
     const detailOffsetV = this.#preparedDetailOffsetV;
 
-    // 3. Allocate quarter-res march & ping-pong history targets on resize / scale change.
-    const safeWidth = Number.isFinite(ctx.width) && ctx.width >= 1 ? Math.floor(ctx.width) : 1;
-    const safeHeight = Number.isFinite(ctx.height) && ctx.height >= 1 ? Math.floor(ctx.height) : 1;
+    // 3. Allocate quarter-res march & ping-pong history targets on resize / TAA dynres change.
+    const rawW = ctx.targets?.internalWidth ?? ctx.width;
+    const rawH = ctx.targets?.internalHeight ?? ctx.height;
+    const safeWidth = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 1;
+    const safeHeight = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 1;
     this.#ensureTargets(device, safeWidth, safeHeight, tier.cloudScale);
     this.#ensureBindGroups(device, ctx.frameUniforms, ctx.depthView, shadow.view as GPUTextureView);
 
@@ -2322,12 +2390,15 @@ export class CloudsPass implements FrameHookPass {
       if (!useShared) {
         this.#colorAttachment.view = ctx.colorView;
       }
-      const compPass = useShared ? shared.encoder : ctx.encoder.beginRenderPass(this.#compPassDesc);
+      let compPass: GPURenderPassEncoder | null = null;
       try {
-        if (useShared) {
+        compPass = useShared ? shared.encoder : ctx.encoder.beginRenderPass(this.#compPassDesc);
+        if (useShared && typeof compPass.setViewport === 'function') {
           compPass.setViewport(0, 0, this.#fullW, this.#fullH, 0, 1);
         }
-        compPass.setScissorRect(0, 0, this.#fullW, scissorH);
+        if (typeof compPass.setScissorRect === 'function') {
+          compPass.setScissorRect(0, 0, this.#fullW, scissorH);
+        }
         compPass.setPipeline(compPipe);
         compPass.setBindGroup(0, (this.#compBgs as [GPUBindGroup, GPUBindGroup])[writeIdx]);
         if (useSparse === 1) {
@@ -2339,9 +2410,12 @@ export class CloudsPass implements FrameHookPass {
         }
       } finally {
         if (useShared) {
-          compPass.setScissorRect(0, 0, this.#fullW, this.#fullH);
+          if (compPass && typeof compPass.setScissorRect === 'function') {
+            compPass.setScissorRect(0, 0, this.#fullW, this.#fullH);
+          }
         } else {
-          compPass.end();
+          compPass?.end();
+          this.#colorAttachment.view = undefined as unknown as GPUTextureView;
         }
       }
     }
@@ -2351,7 +2425,8 @@ export class CloudsPass implements FrameHookPass {
 
   destroy(): void {
     this.#initGen++;
-    this.#destroyTargets();
+    this.#destroyTargets(false);
+    this.#drainRetired();
     if (this.#shadows) {
       this.#shadows.setCloudShadow(null);
       this.#shadows.release();

@@ -2,7 +2,13 @@ import { PROTOCOL_VERSION } from '@arcward/core';
 import type { UiCraftState } from '@arcward/ui';
 import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
-import { publishCraftTelemetry, registerCraftBridge, subscribeCraftTelemetry } from './bridge.ts';
+import {
+  clearCraftTelemetry,
+  publishCraftTelemetry,
+  readLatestCraftTelemetry,
+  registerCraftBridge,
+  subscribeCraftTelemetry,
+} from './bridge.ts';
 import { createCraftController } from './controller.ts';
 
 function makeTelemetry(overrides: Partial<UiCraftState> = {}): UiCraftState {
@@ -120,12 +126,72 @@ describe('craft bridge and controller (#1054)', () => {
         ...makeTelemetry({ tier: 'flycycle', mounted: true }),
       } as never);
     }
+    expect(readLatestCraftTelemetry(app)?.tier).toBe('flycycle');
+
+    // Hot-swapping rings clears cached craft telemetry immediately so audio/UI never read stale craft state.
+    for (const cb of ringListeners) {
+      cb({ mode: 'walk' } as unknown as AppRingUpdate);
+    }
+    expect(readLatestCraftTelemetry(app)).toBeUndefined();
+
+    // Re-publish mounted telemetry, then stop controller -> render worker gets reset & cache clears.
+    for (const cb of simListeners.get('craft') ?? []) {
+      cb({
+        v: PROTOCOL_VERSION,
+        type: 'craft',
+        ...makeTelemetry({ tier: 'flycycle', mounted: true }),
+      } as never);
+    }
+    renderSent.length = 0;
+    ctrl.stop();
+    expect(readLatestCraftTelemetry(app)).toBeUndefined();
+    expect(renderSent).toContainEqual(
+      expect.objectContaining({ type: 'setCraftState', tier: 'none', mounted: false }),
+    );
+
+    clearCraftTelemetry(app);
+    unregister();
+  });
+
+  it('resets render craft state on stop() when unmounted suit tier was active (#331)', () => {
+    const renderSent: unknown[] = [];
+    const simListeners = new Map<string, Set<(m: never) => void>>();
+    const app = {
+      sim: {
+        send: vi.fn(),
+        on: (type: string, cb: (m: never) => void) => {
+          let set = simListeners.get(type);
+          if (!set) {
+            set = new Set();
+            simListeners.set(type, set);
+          }
+          set.add(cb);
+          return () => set.delete(cb);
+        },
+      },
+      render: {
+        send: (msg: unknown) => renderSent.push(msg),
+      },
+    } as unknown as App;
+
+    const unregister = registerCraftBridge(app, {
+      setCraftTier: vi.fn(),
+      setCraftReducedMotion: vi.fn(),
+    });
+    const ctrl = createCraftController(app);
+
+    for (const cb of simListeners.get('craft') ?? []) {
+      cb({
+        v: PROTOCOL_VERSION,
+        type: 'craft',
+        ...makeTelemetry({ tier: 'suit', mounted: false, boostActive: true }),
+      } as never);
+    }
     renderSent.length = 0;
     ctrl.stop();
     expect(renderSent).toContainEqual(
       expect.objectContaining({ type: 'setCraftState', tier: 'none', mounted: false }),
     );
-
     unregister();
   });
 });

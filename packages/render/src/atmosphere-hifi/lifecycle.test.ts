@@ -1058,4 +1058,216 @@ describe('render atmosphere / atmosphere-hifi / debug lifecycle & guards (#668)'
     sky.destroy();
     prep.destroy();
   });
+
+  it('uses ctx.view.timeS fallback without NaN in HifiSkyPass, skips sub-datum SkyView rebuilds, and guards dark froxels (#1242)', async () => {
+    const ring = debugRing();
+    const mock = makeMockDevice(false);
+    let lastSkyUniforms: Float32Array | null = null;
+    mock.device.queue.writeBuffer = (
+      buf: GPUBuffer,
+      _offset: number,
+      data: BufferSource,
+      dataOffset?: number,
+      size?: number,
+    ) => {
+      const tracked = buf as unknown as { label?: string };
+      if (tracked.label === 'hifi-sky uniforms' && data instanceof ArrayBuffer) {
+        const byteOff = dataOffset ?? 0;
+        const byteLen = size ?? data.byteLength - byteOff;
+        lastSkyUniforms = new Float32Array(data.slice(byteOff, byteOff + byteLen));
+      }
+    };
+
+    const prep = createAtmosphereHifiPass();
+    const sky = new HifiSkyPass(prep);
+    await prep.init(mock.device, ring);
+    await sky.init(mock.device, ring);
+
+    // 1. Omitted ctx.timeS falls back cleanly to ctx.view.timeS across localSun & fallback light block.
+    const baseCtx = makeFakeFrameCtx(mock.device, ring);
+    const viewTimeOnlyCtx = {
+      ...baseCtx,
+      timeS: undefined as unknown as number,
+      view: { ...baseCtx.view, timeS: 120, u: -12, h: -40 },
+    } as unknown as FrameContext;
+    prep.encode(viewTimeOnlyCtx);
+    sky.encode(viewTimeOnlyCtx);
+
+    expect(lastSkyUniforms).not.toBeNull();
+    const u = lastSkyUniforms as unknown as Float32Array;
+    for (let i = 0; i < u.length; i++) {
+      expect(Number.isFinite(u[i]), `hifi-sky uniform[${i}] should be finite`).toBe(true);
+    }
+    expect(prep.stats.skyViewRebuilds).toBe(1);
+
+    // 2. Further vertical travel below datum inside the basin keeps clamped camH = SKY_BASIN_MIN_H_M,
+    // so SkyViewLUT is NOT rebuilt unnecessarily.
+    const deeperSubDatumCtx = {
+      ...baseCtx,
+      timeS: undefined as unknown as number,
+      view: { ...baseCtx.view, timeS: 120, u: -12, h: -200 },
+    } as unknown as FrameContext;
+    prep.encode(deeperSubDatumCtx);
+    expect(prep.stats.skyViewRebuilds).toBe(1);
+
+    // 3. Ascending well above datum updates clamped camH and triggers SkyView rebuild normally.
+    const airborneCtx = {
+      ...baseCtx,
+      timeS: undefined as unknown as number,
+      view: { ...baseCtx.view, timeS: 120, u: -12, h: 120 },
+    } as unknown as FrameContext;
+    prep.encode(airborneCtx);
+    expect(prep.stats.skyViewRebuilds).toBe(2);
+
+    sky.destroy();
+    prep.destroy();
+  });
+
+  it('coalesces LUT+froxel compute passes into 1 pass with a hoisted descriptor and defers froxel/overview texture retirement (#1284)', async () => {
+    const ring = debugRing();
+    const mock = makeMockDevice(false);
+    const prep = createAtmosphereHifiPass();
+    await prep.init(mock.device, ring);
+
+    let computeBegun = 0;
+    let computeEnded = 0;
+    let dispatchCount = 0;
+    let copyCount = 0;
+    const seenPassDescs = new Set<unknown>();
+    const makeTrackedEncoder = (): GPUCommandEncoder =>
+      ({
+        beginRenderPass: () => ({
+          setPipeline() {},
+          setBindGroup() {},
+          draw() {},
+          end() {},
+        }),
+        beginComputePass(desc?: GPUComputePassDescriptor) {
+          computeBegun++;
+          seenPassDescs.add(desc);
+          return {
+            setPipeline() {},
+            setBindGroup() {},
+            dispatchWorkgroups() {
+              dispatchCount++;
+            },
+            end() {
+              computeEnded++;
+            },
+          } as unknown as GPUComputePassEncoder;
+        },
+        copyBufferToBuffer() {
+          copyCount++;
+        },
+        finish() {
+          return {} as GPUCommandBuffer;
+        },
+      }) as unknown as GPUCommandEncoder;
+
+    // 1. Cold full rebuild (static LUTs + skyview + skylight + froxel) must open 1 coalesced pass.
+    const ctx1 = makeFakeFrameCtx(mock.device, ring);
+    prep.encode({ ...ctx1, encoder: makeTrackedEncoder(), quality: 'high' });
+    expect(computeBegun).toBe(1);
+    expect(computeEnded).toBe(1);
+    expect(dispatchCount).toBe(5);
+    expect(copyCount).toBe(1);
+    expect(seenPassDescs.size).toBe(1);
+
+    // 2. Second rebuild frame reuses the exact same hoisted GPUComputePassDescriptor instance.
+    prep.setRing(ring);
+    prep.encode({ ...ctx1, encoder: makeTrackedEncoder(), quality: 'high' });
+    expect(computeBegun).toBe(2);
+    expect(computeEnded).toBe(2);
+    expect(seenPassDescs.size).toBe(1);
+
+    // 3. Toggling high -> low defers old froxelTex destruction for 2 subsequent frames (#1284).
+    const froxelBeforeToggle = mock.textures.filter((t) => t.label === 'atmo-hifi froxel 3d');
+    expect(froxelBeforeToggle.length).toBe(1);
+    const oldFroxel = froxelBeforeToggle[0];
+    if (!oldFroxel) throw new Error('Expected initial froxel texture');
+    expect(oldFroxel.destroyed).toBe(false);
+
+    // Encode N (toggle): oldFroxel moves into retireNow (must NOT be destroyed mid-encoder).
+    prep.encode({ ...ctx1, encoder: makeTrackedEncoder(), quality: 'low' });
+    expect(oldFroxel.destroyed).toBe(false);
+
+    // Encode N+1: oldFroxel shifts retireNow -> retirePrev (still alive for in-flight command buffer).
+    prep.encode({ ...ctx1, encoder: makeTrackedEncoder(), quality: 'low' });
+    expect(oldFroxel.destroyed).toBe(false);
+
+    // Encode N+2: oldFroxel in retirePrev is retired and destroyed.
+    prep.encode({ ...ctx1, encoder: makeTrackedEncoder(), quality: 'low' });
+    expect(oldFroxel.destroyed).toBe(true);
+
+    // Toggling back low -> high and destroying immediately drains queued retired textures.
+    const lowFroxel = mock.textures.filter(
+      (t) => t.label === 'atmo-hifi froxel 3d' && !t.destroyed,
+    )[0];
+    if (!lowFroxel) throw new Error('Expected low-tier froxel texture');
+    prep.encode({ ...ctx1, encoder: makeTrackedEncoder(), quality: 'high' });
+    expect(lowFroxel.destroyed).toBe(false);
+    prep.destroy();
+    expect(lowFroxel.destroyed).toBe(true);
+
+    // 4. HifiSkyPass defers overview albedo & heights textures across 2 frames on resize,
+    //    and reclaims queued textures immediately on destroy().
+    const skyMock = makeMockDevice(false);
+    const skyPrep = createAtmosphereHifiPass();
+    await skyPrep.init(skyMock.device, ring);
+    const sky = new HifiSkyPass(skyPrep);
+    await sky.init(skyMock.device, ring);
+
+    const oldAlbedo = skyMock.textures.filter((t) => t.label === 'hifi-sky overview albedo')[0];
+    const oldHeights = skyMock.textures.filter((t) => t.label === 'hifi-sky overview heights')[0];
+    if (!oldAlbedo || !oldHeights) throw new Error('Expected initial overview textures');
+    expect(oldAlbedo.destroyed).toBe(false);
+    expect(oldHeights.destroyed).toBe(false);
+
+    // Resize overview dimensions (different width/height): old textures must be deferred, not destroyed.
+    sky.uploadOverview({
+      ringKey: 'resize-512',
+      width: 512,
+      height: 16,
+      rows: [0, 16],
+      albedo: new Uint8Array(512 * 16 * 4),
+      heights: new Float32Array(512 * 16),
+    });
+    expect(oldAlbedo.destroyed).toBe(false);
+    expect(oldHeights.destroyed).toBe(false);
+
+    const skyCtx = makeFakeFrameCtx(skyMock.device, ring);
+    skyPrep.encode(skyCtx);
+    // Encode N (resize active frame): moves Now -> Prev (still alive).
+    sky.encode(skyCtx);
+    expect(oldAlbedo.destroyed).toBe(false);
+    expect(oldHeights.destroyed).toBe(false);
+
+    // Encode N+1: flushes Prev -> destroyed.
+    sky.encode(skyCtx);
+    expect(oldAlbedo.destroyed).toBe(true);
+    expect(oldHeights.destroyed).toBe(true);
+
+    // Resize again and verify destroy() drains pending retired textures immediately.
+    const midAlbedo = skyMock.textures.filter(
+      (t) => t.label === 'hifi-sky overview albedo' && !t.destroyed,
+    )[0];
+    const midHeights = skyMock.textures.filter(
+      (t) => t.label === 'hifi-sky overview heights' && !t.destroyed,
+    )[0];
+    if (!midAlbedo || !midHeights) throw new Error('Expected resized overview textures');
+    sky.uploadOverview({
+      ringKey: 'resize-256',
+      width: 256,
+      height: 8,
+      rows: [0, 8],
+      albedo: new Uint8Array(256 * 8 * 4),
+      heights: new Float32Array(256 * 8),
+    });
+    expect(midAlbedo.destroyed).toBe(false);
+    expect(midHeights.destroyed).toBe(false);
+    sky.destroy();
+    expect(midAlbedo.destroyed).toBe(true);
+    expect(midHeights.destroyed).toBe(true);
+    skyPrep.destroy();
+  });
 });

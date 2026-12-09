@@ -1,0 +1,11 @@
+{
+  "v": 1,
+  "commit": "cfb6d797b2c5",
+  "adapter": "apple · metal-3",
+  "isSoftwareAdapter": false,
+  "resolution": "1920x1080",
+  "timestamp": "2026-12-09T06:39:45.343Z",
+  "taskId": "bench-reference-views",
+  "timestamps": true,
+  "scenes": {}
+}

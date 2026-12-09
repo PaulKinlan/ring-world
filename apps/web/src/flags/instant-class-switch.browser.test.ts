@@ -211,7 +211,7 @@ describe('instant-class-switch integration (#179)', () => {
           location: {
             pathname: '/r/amber-hollow',
             search:
-              '?class=great&look=0,40&t=0.45&flags=render-sky,render-atmosphere,render-terrain,ui-onboarding-and-privacy,instant-class-switch&telemetry=off',
+              '?class=great&look=0,40&t=0.45&flags=no-render-hifi,render-sky,render-atmosphere,render-terrain,ui-onboarding-and-privacy,instant-class-switch&telemetry=off',
             hash: '',
           },
           history: {

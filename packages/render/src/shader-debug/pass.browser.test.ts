@@ -3,13 +3,15 @@
 // - Reconstructs flat datum world normal (0, 0, +1) -> blue-lavender RGB from debug-grid depth.
 // - Visualizes near-to-far depth gradient and distinct sky pixels where depth == 0.
 // - Renders split-screen divider and logarithmic distance contours cleanly.
-import { PASS_ORDER } from '@arcward/core';
+import { FRAME_UNIFORMS_BYTES, type FrameContext, PASS_ORDER } from '@arcward/core';
 import { afterEach, describe, expect, it } from 'vitest';
 import debugGridFactory, { DEBUG_GRID_ORDER, flag as debugGridFlag } from '../debug/pass.ts';
 import { debugRing } from '../debug/ring.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import { Renderer } from '../frame/renderer.ts';
+import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
+import { FrameUniformWriter } from '../frame/uniforms.ts';
 import { SHADER_DEBUG_ORDER, type ShaderDebugMode, ShaderDebugPass } from './pass.ts';
 
 const W = 128;
@@ -234,5 +236,157 @@ describe('ShaderDebugPass (WebGPU)', () => {
       worldPos: null,
       normal: null,
     });
+  }, 30_000);
+
+  it('keeps split divider, unprojected normals, and bottom-right compute probe exact under 2x TAA dynamic resolution (#1256)', async (t) => {
+    const adapter = await navigator.gpu?.requestAdapter();
+    if (!adapter) return t.skip();
+    const device = await adapter.requestDevice();
+    cleanups.push(() => device.destroy());
+
+    const intW = 64;
+    const intH = 36;
+    const outW = intW * 2;
+    const outH = intH * 2;
+    const ring = debugRing();
+
+    const colorTex = device.createTexture({
+      label: 'shader-debug-dynres-color',
+      size: [intW, intH],
+      format: SCENE_COLOR_FORMAT,
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+    });
+    const depthTex = device.createTexture({
+      label: 'shader-debug-dynres-depth',
+      size: [intW, intH],
+      format: SCENE_DEPTH_FORMAT,
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    const frameBuf = device.createBuffer({
+      label: 'shader-debug-dynres-frame',
+      size: FRAME_UNIFORMS_BYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    const bpr = Math.ceil((intW * 8) / 256) * 256;
+    const readback = device.createBuffer({
+      label: 'shader-debug-dynres-readback',
+      size: bpr * intH,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    });
+    cleanups.push(() => {
+      readback.destroy();
+      frameBuf.destroy();
+      depthTex.destroy();
+      colorTex.destroy();
+    });
+
+    const debugPass = debugGridFactory();
+    const shaderDbg = new ShaderDebugPass({ mode: 'split', splitX: 0.5 });
+    await debugPass.init(device, ring);
+    await shaderDbg.init(device, ring);
+    cleanups.push(() => {
+      shaderDbg.destroy();
+      debugPass.destroy();
+    });
+
+    const fakeView = new FakeView();
+    fakeView.set({ ts0: 0, s: 0, u: 0, h: 5, yaw: 0, pitch: -0.25, fovRad: 1.2 }, true);
+    const viewState = fakeView.state;
+    const writer = new FrameUniformWriter();
+    writer.write({
+      view: viewState,
+      ring,
+      toCamera: new Float64Array([0, 0, 5]),
+      width: intW,
+      height: intH,
+      outputWidth: outW,
+      outputHeight: outH,
+      frameIndex: 1,
+      exposure: 1,
+      resetHistory: true,
+    });
+    device.queue.writeBuffer(frameBuf, 0, writer.data);
+
+    const colorView = colorTex.createView();
+    const depthView = depthTex.createView();
+    const ctx: FrameContext = {
+      device,
+      encoder: null as unknown as GPUCommandEncoder,
+      colorView,
+      depthView,
+      frameUniforms: frameBuf,
+      view: viewState,
+      origin: { absS: 0, u: 0, h: 0 },
+      ring,
+      width: intW,
+      height: intH,
+      quality: 'low',
+      timeS: 0,
+    };
+
+    // Queue a compute probe in the bottom-right quadrant (0.75, 0.85), which exceeded
+    // internalSize/viewport (0.5, 0.5) and returned sky (depth = 0) before #1256.
+    const probePromise = shaderDbg.requestProbe(0.75, 0.85);
+
+    const encoder = device.createCommandEncoder();
+    // Clear color + reversed-Z depth to 0 before debug-grid draws the h=0 datum plane.
+    const clearPass = encoder.beginRenderPass({
+      colorAttachments: [
+        { view: colorView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] },
+      ],
+      depthStencilAttachment: {
+        view: depthView,
+        depthLoadOp: 'clear',
+        depthStoreOp: 'store',
+        depthClearValue: 0,
+      },
+    });
+    clearPass.end();
+
+    const frameCtx = { ...ctx, encoder };
+    debugPass.encode(frameCtx);
+    shaderDbg.encode(frameCtx);
+    encoder.copyTextureToBuffer({ texture: colorTex }, { buffer: readback, bytesPerRow: bpr }, [
+      intW,
+      intH,
+    ]);
+    device.queue.submit([encoder.finish()]);
+
+    const probe = await probePromise;
+    expect(probe).not.toBeNull();
+    expect(probe?.depth ?? 0).toBeGreaterThan(0);
+    expect(probe?.worldPos?.[2] ?? 0).toBeCloseTo(-5, 0);
+    expect(probe?.normal?.[2] ?? 0).toBeGreaterThan(0.99);
+    expect(Math.abs(probe?.normal?.[0] ?? 1)).toBeLessThan(0.05);
+    expect(Math.abs(probe?.normal?.[1] ?? 1)).toBeLessThan(0.05);
+
+    await readback.mapAsync(GPUMapMode.READ);
+    const u16 = new Uint16Array(readback.getMappedRange().slice(0));
+    readback.unmap();
+
+    const f16ToF32 = (bits: number): number => {
+      const sign = (bits & 0x8000) !== 0 ? -1 : 1;
+      const exp = (bits >> 10) & 0x1f;
+      const frac = bits & 0x03ff;
+      if (exp === 0) return sign * 2 ** -14 * (frac / 1024);
+      if (exp === 31) return frac === 0 ? sign * Number.POSITIVE_INFINITY : Number.NaN;
+      return sign * 2 ** (exp - 15) * (1 + frac / 1024);
+    };
+    const linearAt = (x: number, y: number): [number, number, number] => {
+      const o = y * (bpr / 2) + x * 4;
+      return [f16ToF32(u16[o] ?? 0), f16ToF32(u16[o + 1] ?? 0), f16ToF32(u16[o + 2] ?? 0)];
+    };
+
+    // 1. Center split divider sits at x = intW / 2 (32), NOT shifted off to output width (64).
+    const divider = linearAt(intW / 2, 30);
+    expect(divider[0]).toBeGreaterThan(1.0);
+    expect(divider[1]).toBeGreaterThan(1.0);
+    expect(divider[2]).toBeGreaterThan(1.0);
+
+    // 2. Right half reconstructs exact flat datum normal (0, 0, +1) -> (0.5, 0.5, 1.0).
+    const rightNormal = linearAt(52, 30);
+    expect(rightNormal[0]).toBeCloseTo(0.5, 1);
+    expect(rightNormal[1]).toBeCloseTo(0.5, 1);
+    expect(rightNormal[2]).toBeCloseTo(1.0, 1);
   }, 30_000);
 });

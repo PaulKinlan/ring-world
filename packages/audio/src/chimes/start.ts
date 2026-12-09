@@ -99,7 +99,7 @@ export function startChimeAudio(
 
   const pStats = playbackStats(ctx);
   let underruns: number | null = pStats ? 0 : null;
-  const baseUnderruns = pStats?.underrunEvents ?? 0;
+  let baseUnderruns = pStats && Number.isFinite(pStats.underrunEvents) ? pStats.underrunEvents : 0;
   let timer: ReturnType<typeof setInterval> | undefined;
   const pollUnderruns = () => {
     if (!pStats) return;
@@ -164,6 +164,7 @@ export function startChimeAudio(
     pending.length = 0;
     workletNode.connect(output);
     if (pStats) {
+      baseUnderruns = Number.isFinite(pStats.underrunEvents) ? pStats.underrunEvents : 0;
       timer = setInterval(pollUnderruns, UNDERRUN_POLL_MS);
     }
     obs.event('audio.chimes.start', {

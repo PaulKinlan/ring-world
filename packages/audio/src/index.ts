@@ -32,6 +32,26 @@ export {
   AmbienceVoice,
 } from './ambience/voice.ts';
 export {
+  type BuildingAudioHandle,
+  type BuildingAudioStats,
+  type StartBuildingAudioOptions,
+  startBuildingAudio,
+} from './building/start.ts';
+export {
+  AUDIO_BUILDING_FLAG,
+  BUDGET_BUILDING_AUDIO_BLOCK_MS,
+  BUILDING_PART_AUDIO_KINDS,
+  type BuildingAudioCueEvent,
+  type BuildingAudioParams,
+  type BuildingAudioTriggerAction,
+  type BuildingPartAudioKind,
+  emptyBuildingAudioParams,
+  formatBuildingCue,
+  mergeBuildingAudioParams,
+  sanitizeBuildingAudioParams,
+} from './building/types.ts';
+export { BuildingVoice } from './building/voice.ts';
+export {
   CHIME_MATERIALS,
   CHIME_MIN_WIND_STRENGTH,
   CHIME_SCALES,
@@ -69,6 +89,31 @@ export {
   startChimeAudio,
 } from './chimes/start.ts';
 export { ChimeVoice } from './chimes/voice.ts';
+export {
+  type CraftAudioController,
+  type CreateCraftAudioControllerOptions,
+  createCraftAudioController,
+} from './craft/player.ts';
+export {
+  CRAFT_AUDIO_FLAG,
+  CRAFT_FLYCYCLE_BOOST_MPS,
+  CRAFT_GROUND_WASH_MAX_ALT_M,
+  CRAFT_PEAK_CEILING,
+  CRAFT_SHIP_BOOST_MPS,
+  CRAFT_SLIPSTREAM_MIN_SPEED_MPS,
+  CRAFT_SUIT_DASH_MPS,
+  type CraftAudioFrame,
+  type CraftAudioParams,
+  computeCraftSlipstreamFactor,
+  craftAudioParamsFromTelemetry,
+  DEFAULT_CRAFT_AUDIO_PARAMS,
+  emptyCraftAudioFrame,
+  emptyCraftAudioParams,
+  isCraftAudioActive,
+  mergeCraftAudioParams,
+  sanitizeCraftAudioParams,
+} from './craft/types.ts';
+export { CraftAudioVoice } from './craft/voice.ts';
 export {
   type CreateEchoStonePlayerOptions,
   createEchoStonePlayer,
@@ -108,6 +153,64 @@ export {
 } from './echo-stones/types.ts';
 export { EchoStoneVoice } from './echo-stones/voice.ts';
 export {
+  type ActivityCycleMirror,
+  AUDIO_FAUNA_CUE_EVENT,
+  type CreateFaunaAudioControllerOptions,
+  computeFaunaActivityWeights,
+  createFaunaAudioController,
+  createFaunaCueTracker,
+  DEFAULT_FAUNA_AUDIO_PARAMS,
+  emptyFaunaActivityWeights,
+  emptyFaunaAudioParams,
+  evaluateFaunaCues,
+  FAUNA_AUDIO_FLAG,
+  FAUNA_CUE_COOLDOWN_MS,
+  FAUNA_PROCESSOR,
+  type FaunaActivityWeights,
+  type FaunaAudioController,
+  type FaunaAudioFrame,
+  type FaunaAudioParams,
+  type FaunaAudioStats,
+  type FaunaBodyPlanMirror,
+  type FaunaCallKind,
+  type FaunaCueEvent,
+  type FaunaCueKind,
+  type FaunaCueTracker,
+  FaunaVoice,
+  type FaunaWorldAudioInput,
+  faunaParamsFromWorldState,
+  isFaunaAudioActive,
+  mergeFaunaAudioParams,
+  sanitizeFaunaAudioParams,
+} from './fauna/index.ts';
+export {
+  type FootstepAudioHandle,
+  type FootstepAudioStats,
+  type StartFootstepOptions,
+  startFootstepAudio,
+} from './footsteps/start.ts';
+export {
+  advanceFootstepCadence,
+  createFootstepCadence,
+  DEFAULT_FOOTSTEP_PARAMS,
+  emptyFootstepParams,
+  FOOTSTEP_LAND_SPEED_MPS,
+  FOOTSTEP_MATERIALS,
+  FOOTSTEP_MIN_SPEED_MPS,
+  FOOTSTEP_STRIDE_PAN,
+  type FootstepCadenceInput,
+  type FootstepCadenceState,
+  type FootstepKind,
+  type FootstepMaterial,
+  type FootstepParams,
+  type FootstepTrigger,
+  isFootstepMaterial,
+  mergeFootstepParams,
+  resolveFootstepMaterialId,
+  sanitizeFootstepParams,
+} from './footsteps/types.ts';
+export { FootstepVoice } from './footsteps/voice.ts';
+export {
   createSoundscapeCueTracker,
   cueDirectionFromPan,
   evaluateSoundscapeCues,
@@ -119,6 +222,7 @@ export {
 } from './soundscape/cues.ts';
 export {
   AUDIO_SOUNDSCAPE_FLAG,
+  computeCraftAirspeedFactor,
   computeHighAltitudeFactor,
   computeRimWallPan,
   computeRimWallProximity,
@@ -161,6 +265,82 @@ export {
   startAudio,
   UNDERRUN_POLL_MS,
 } from './start.ts';
+export {
+  type CreateStingPlayerOptions,
+  createStingPlayer,
+  type StingPlayer,
+} from './stings/player.ts';
+export {
+  emptyStingParams,
+  formatStingCaption,
+  isStingKind,
+  type RingHarmonicPalette,
+  ringPaletteFromSeed,
+  STING_DURATIONS_S,
+  STING_KINDS,
+  type StingCaptionEvent,
+  type StingCategory,
+  type StingKind,
+  type StingParams,
+  type StingTriggerOptions,
+  sanitizeStingParams,
+  stingCategory,
+} from './stings/types.ts';
+export { renderStingToBuffers, StingVoice } from './stings/voice.ts';
+export {
+  AUDIO_SYSTEM_SPACE_CUE_EVENT,
+  type CreateSystemSpaceAudioOptions,
+  computeSystemSpaceMixTargets,
+  createSystemSpaceAudioController,
+  createSystemSpaceCueTracker,
+  DEFAULT_SYSTEM_SPACE_AUDIO_PARAMS,
+  emptySystemSpaceAudioParams,
+  emptySystemSpaceMixTargets,
+  evaluateSystemSpaceCues,
+  formatSystemSpaceEventCue,
+  isSystemSpaceAudioActive,
+  isSystemSpaceAudioPhase,
+  isSystemSpaceEventKind,
+  mergeSystemSpaceAudioParams,
+  SYSTEM_SPACE_AUDIO_FLAG,
+  SYSTEM_SPACE_AUDIO_PHASES,
+  SYSTEM_SPACE_CUE_COOLDOWN_MS,
+  SYSTEM_SPACE_EVENT_KINDS,
+  type SystemSpaceAudioController,
+  type SystemSpaceAudioEventKind,
+  type SystemSpaceAudioFrame,
+  type SystemSpaceAudioParams,
+  type SystemSpaceAudioPhase,
+  type SystemSpaceAudioStats,
+  type SystemSpaceCueEvent,
+  type SystemSpaceCueKind,
+  type SystemSpaceCueTracker,
+  type SystemSpaceMixTargets,
+  type SystemSpaceSnapshotAudioInput,
+  SystemSpaceVoice,
+  sanitizeSystemSpaceAudioParams,
+  systemSpaceParamsFromSnapshot,
+} from './system-space/index.ts';
+export {
+  type StartWeatherOptions,
+  startWeatherAudio,
+  type WeatherAudioHandle,
+  type WeatherAudioStats,
+} from './weather/start.ts';
+export {
+  computeThunderPropagation,
+  DEFAULT_WEATHER_PARAMS,
+  emptyWeatherParams,
+  formatThunderCaption,
+  MAX_THUNDER_DISTANCE_M,
+  mergeWeatherParams,
+  SPEED_OF_SOUND_MPS,
+  sanitizeWeatherParams,
+  type ThunderArrivalEvent,
+  type ThunderPropagation,
+  type WeatherParams,
+} from './weather/types.ts';
+export { WeatherVoice } from './weather/voice.ts';
 export {
   FIXED_STRENGTH,
   windCutoffHz,

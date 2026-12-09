@@ -13,6 +13,7 @@ import {
 } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { obs } from '@arcward/obs';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { SKY_ARTIFICIAL_WGSL } from './artificial/index.ts';
 import { SKY_ATMOS_WGSL, skyVerticalTau } from './atmosphere.ts';
@@ -176,6 +177,27 @@ export class SkyPass implements RenderPass {
     colorAttachments: [this.#color],
     depthStencilAttachment: this.#depth,
   };
+  readonly #retireTexPrev: GPUTexture[] = [];
+  readonly #retireTexNow: GPUTexture[] = [];
+
+  #flushRetired(): void {
+    for (let i = 0; i < this.#retireTexPrev.length; i++) {
+      this.#retireTexPrev[i]?.destroy();
+    }
+    this.#retireTexPrev.length = 0;
+    for (let i = 0; i < this.#retireTexNow.length; i++) {
+      const tex = this.#retireTexNow[i];
+      if (tex) this.#retireTexPrev.push(tex);
+    }
+    this.#retireTexNow.length = 0;
+  }
+
+  #drainRetired(): void {
+    for (let i = 0; i < this.#retireTexPrev.length; i++) this.#retireTexPrev[i]?.destroy();
+    this.#retireTexPrev.length = 0;
+    for (let i = 0; i < this.#retireTexNow.length; i++) this.#retireTexNow[i]?.destroy();
+    this.#retireTexNow.length = 0;
+  }
 
   #pipelineDesc(kind: SkyLightKindIndex): GPURenderPipelineDescriptor {
     const module = this.#shaderModule as GPUShaderModule;
@@ -344,11 +366,12 @@ export class SkyPass implements RenderPass {
       this.#overviewHeight = band.height;
       this.#overviewMaxMip = mips - 1;
       this.#albedoShadow = nextShadow;
-      // Force bind group rebuild next encode.
+      // Force bind group rebuild next encode and defer destruction across 2 frames so an in-flight
+      // encoder referencing the previous overview textures remains valid.
       this.#bindGroup = null;
       this.#boundFrameUniforms = null;
-      prevAlbedo?.destroy();
-      prevHeights?.destroy();
+      if (prevAlbedo) this.#retireTexNow.push(prevAlbedo);
+      if (prevHeights) this.#retireTexNow.push(prevHeights);
     }
 
     const albedoTex = this.#albedoTex;
@@ -408,6 +431,7 @@ export class SkyPass implements RenderPass {
       return;
     }
 
+    this.#flushRetired();
     const ring = ctx.ring;
     const timeS = ctx.timeS ?? ctx.view.timeS;
     if (
@@ -654,15 +678,38 @@ export class SkyPass implements RenderPass {
       pipeline = device.createRenderPipeline(this.#pipelineDesc(kindIdx));
       this.#pipelines[kindIdx] = pipeline;
     }
-    this.#color.view = ctx.colorView;
-    this.#depth.view = ctx.depthView;
-    const pass = ctx.encoder.beginRenderPass(this.#passDesc);
-    try {
-      pass.setPipeline(pipeline);
-      pass.setBindGroup(0, this.#bindGroup);
-      pass.draw(3);
-    } finally {
-      pass.end();
+    // Coalesce into the open depth-attached TBDR pass (e.g. TerrainPass / opaque stack, #1219).
+    const shared = (ctx as HifiFrameContext).sharedColorPass;
+    if (shared?.hasDepth) {
+      const rawW = ctx.targets?.internalWidth ?? ctx.width;
+      const rawH = ctx.targets?.internalHeight ?? ctx.height;
+      const fbW = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
+      const fbH = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
+      if (fbW > 0 && fbH > 0) {
+        if (typeof shared.encoder.setViewport === 'function') {
+          shared.encoder.setViewport(0, 0, fbW, fbH, 0, 1);
+        }
+        if (typeof shared.encoder.setScissorRect === 'function') {
+          shared.encoder.setScissorRect(0, 0, fbW, fbH);
+        }
+      }
+      shared.encoder.setPipeline(pipeline);
+      shared.encoder.setBindGroup(0, this.#bindGroup);
+      shared.encoder.draw(3);
+    } else {
+      this.#color.view = ctx.colorView;
+      this.#depth.view = ctx.depthView;
+      const pass = ctx.encoder.beginRenderPass(this.#passDesc);
+      try {
+        pass.setPipeline(pipeline);
+        pass.setBindGroup(0, this.#bindGroup);
+        pass.draw(3);
+      } finally {
+        pass.end();
+        const none = undefined as unknown as GPUTextureView;
+        this.#color.view = none;
+        this.#depth.view = none;
+      }
     }
 
     if (!this.#firstFrameEmitted) {
@@ -680,6 +727,7 @@ export class SkyPass implements RenderPass {
 
   destroy(): void {
     this.#compileGen++;
+    this.#drainRetired();
     this.#paramsBuffer?.destroy();
     this.#albedoTex?.destroy();
     this.#heightsTex?.destroy();
