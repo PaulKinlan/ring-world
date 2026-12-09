@@ -605,13 +605,36 @@ describe('chord-drive controller (Node)', () => {
     } as unknown as Document;
     expect(shouldIgnoreChordHotkey(plainKey, stubDoc)).toBe(false);
 
-    // Hidden UI (.aw-ui[hidden]) and nullish events must be ignored.
-    const hiddenDoc = {
-      activeElement: null,
-      documentElement: { classList: { contains: () => false } },
-      querySelector: (sel: string) => (sel.includes('.aw-ui[hidden]') ? {} : null),
-    } as unknown as Document;
-    expect(shouldIgnoreChordHotkey(plainKey, hiddenDoc)).toBe(true);
+    // #5106 modal/IME/Shadow DOM checks: visible aria-modal, .aw-ui.aw-clean, IME composing, and
+    // Shadow DOM inputs block hotkeys, while hidden UI containers (.aw-ui[hidden]) do not.
+    const modalDoc = (visibleModal: boolean, cleanUi = false) =>
+      ({
+        activeElement: null,
+        documentElement: { classList: { contains: () => false } },
+        querySelector: (sel: string) => {
+          if (visibleModal && sel.includes('[aria-modal="true"]:not([hidden])')) return {};
+          if (cleanUi && sel.includes('.aw-ui.aw-clean')) return {};
+          return null;
+        },
+      }) as unknown as Document;
+    expect(shouldIgnoreChordHotkey(plainKey, modalDoc(true, false))).toBe(true);
+    expect(shouldIgnoreChordHotkey(plainKey, modalDoc(false, true))).toBe(true);
+    expect(shouldIgnoreChordHotkey(plainKey, modalDoc(false, false))).toBe(false);
+    expect(
+      shouldIgnoreChordHotkey(
+        { ...plainKey, isComposing: true } as unknown as KeyboardEvent,
+        stubDoc,
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnoreChordHotkey(
+        {
+          ...plainKey,
+          composedPath: () => [{ tagName: 'INPUT', type: 'text' } as unknown as EventTarget],
+        } as unknown as KeyboardEvent,
+        stubDoc,
+      ),
+    ).toBe(true);
     expect(shouldIgnoreChordHotkey(null, stubDoc)).toBe(true);
 
     // Nullish plan and degenerate spec must not throw.

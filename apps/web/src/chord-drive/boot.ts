@@ -131,19 +131,26 @@ function safeCall(fn: (() => void) | undefined | null): void {
   }
 }
 
-/** Guards `KeyG`/`KeyH` against modal dialogs, editable controls, modifiers, repeats, and `.aw-clean`. */
+/** Guards `KeyG`/`KeyH` against modal dialogs, IME/Shadow DOM editable controls, modifiers, repeats, and `.aw-clean`. */
 export function shouldIgnoreChordHotkey(
   e: KeyboardEvent | null | undefined,
   doc: Document | null | undefined,
 ): boolean {
-  if (!e || e.defaultPrevented || e.repeat) return true;
+  if (!e || e.isComposing || e.defaultPrevented || e.repeat) return true;
   if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return true;
-  if (isEditableKeyTarget(e.target) || isEditableKeyTarget(doc?.activeElement)) return true;
+  const composedFirst = typeof e.composedPath === 'function' ? e.composedPath()[0] : null;
+  if (
+    isEditableKeyTarget(e.target) ||
+    isEditableKeyTarget(composedFirst) ||
+    isEditableKeyTarget(doc?.activeElement)
+  ) {
+    return true;
+  }
   if (doc && hasOpenModalDialog(doc)) return true;
   if (doc?.documentElement?.classList?.contains?.('aw-clean')) return true;
   if (typeof doc?.querySelector === 'function') {
     try {
-      if (doc.querySelector('.aw-ui.aw-clean, .aw-ui[hidden]') != null) {
+      if (doc.querySelector('.aw-ui.aw-clean, [aria-modal="true"]:not([hidden])') != null) {
         return true;
       }
     } catch {
