@@ -1344,6 +1344,8 @@ describe('WaterPass coalesced underwater overlay, dynres viewport, clamped depth
     expect(WATER_SHADER_WGSL).toContain('override W_HAS_EMISSIVE: bool = true;');
     expect(WATER_SHADER_WGSL).toContain('override W_HAS_SCENE_COPY: bool = true;');
     expect(WATER_SHADER_WGSL).toContain('override W_HAS_REFL: bool = true;');
+    expect(WATER_SHADER_WGSL).toContain('override W_CAN_FLY: bool = true;');
+    expect(WATER_SHADER_WGSL).toContain('override W_HAS_MICRO: bool = true;');
 
     vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
     vi.stubGlobal('GPUBufferUsage', {
@@ -1387,8 +1389,14 @@ describe('WaterPass coalesced underwater overlay, dynres viewport, clamped depth
         W_HAS_EMISSIVE: 0,
         W_HAS_SCENE_COPY: 0,
         W_HAS_REFL: 0,
+        W_CAN_FLY: 1,
+        W_HAS_MICRO: 1,
       });
       expect(syncDescs[1]?.vertex.constants).toEqual({ W_IS_HERO: 1 });
+      expect(syncDescs[1]?.fragment?.constants).toEqual({
+        W_CAN_FLY: 1,
+        W_HAS_MICRO: 1,
+      });
 
       pass.setUnderwaterDepth(0);
       pass.upsertTile(
@@ -1420,9 +1428,20 @@ describe('WaterPass coalesced underwater overlay, dynres viewport, clamped depth
         view: { ts0: 0, s: 0, u: 0, h: 12, yaw: 0, pitch: 0, fovRad: 1.0 },
       } as unknown as WaterFrameContext;
 
-      // Initial low-quality frame hits cached init pipeline with zero extra compilations.
+      // Ground-level low-quality frame compiles the W_CAN_FLY=0 variant once and caches on repeat.
       pass.encode(baseCtx);
-      expect(syncDescs.length).toBe(3);
+      expect(syncDescs.length).toBe(4);
+      expect(syncDescs[3]?.fragment?.constants).toEqual({
+        W_IS_HERO: 0,
+        W_HAS_EMISSIVE: 0,
+        W_HAS_SCENE_COPY: 0,
+        W_HAS_REFL: 0,
+        W_CAN_FLY: 0,
+        W_HAS_MICRO: 1,
+      });
+      pass.encode(baseCtx);
+      expect(syncDescs.length).toBe(4);
+      expect(usedPipelines.at(-1)).toBe(syncPipelines[3]);
 
       // Switching to high + sceneCopy + reflection + emissive compiles once and caches on repeat.
       const baseLook = waterLookFor('default');
@@ -1434,19 +1453,97 @@ describe('WaterPass coalesced underwater overlay, dynres viewport, clamped depth
         reflectionView: { id: 'rf' } as unknown as GPUTextureView,
       } as unknown as WaterFrameContext;
       pass.encode(heroCtx);
-      expect(syncDescs.length).toBe(4);
-      expect(syncDescs[3]?.fragment?.constants).toEqual({
+      expect(syncDescs.length).toBe(5);
+      expect(syncDescs[4]?.fragment?.constants).toEqual({
         W_IS_HERO: 1,
         W_HAS_EMISSIVE: 1,
         W_HAS_SCENE_COPY: 1,
         W_HAS_REFL: 1,
+        W_CAN_FLY: 0,
+        W_HAS_MICRO: 1,
       });
       pass.encode(heroCtx);
-      expect(syncDescs.length).toBe(4);
-      expect(usedPipelines.at(-1)).toBe(syncPipelines[3]);
+      expect(syncDescs.length).toBe(5);
+      expect(usedPipelines.at(-1)).toBe(syncPipelines[4]);
       expect(usedPipelines.at(-1)).toBe(usedPipelines.at(-2));
 
+      // High-altitude flight > 120 m specializes W_CAN_FLY=1, W_HAS_MICRO=0 for both prepass & lit.
+      const flyCtx = {
+        ...heroCtx,
+        frameSeq: 99,
+        origin: { absS: 32, u: 32, h: 600 },
+        view: { ts0: 0, s: 32, u: 32, h: 600, yaw: 0, pitch: -1.4, fovRad: 1.0 },
+      } as unknown as WaterFrameContext;
+      pass.preparePrepass(flyCtx);
+      const prePassEnc = {
+        setPipeline: (p: unknown) => usedPipelines.push(p),
+        setBindGroup: vi.fn(),
+        setVertexBuffer: vi.fn(),
+        setIndexBuffer: vi.fn(),
+        drawIndexed: vi.fn(),
+      } as unknown as GPURenderPassEncoder;
+      pass.prepass(flyCtx, prePassEnc);
+      expect(syncDescs.length).toBe(6);
+      expect(syncDescs[5]?.fragment?.constants).toEqual({ W_CAN_FLY: 1, W_HAS_MICRO: 0 });
+      pass.encode(flyCtx);
+      expect(syncDescs.length).toBe(7);
+      expect(syncDescs[6]?.fragment?.constants).toEqual({
+        W_IS_HERO: 1,
+        W_HAS_EMISSIVE: 1,
+        W_HAS_SCENE_COPY: 1,
+        W_HAS_REFL: 1,
+        W_CAN_FLY: 1,
+        W_HAS_MICRO: 0,
+      });
+
       pass.destroy();
+
+      // Non-blocking createRenderPipelineAsync specialization returns fallback cleanly while
+      // compiling, deduplicates concurrent compiles, swaps cleanly when resolved, and fences destroy().
+      const asyncDescs: GPURenderPipelineDescriptor[] = [];
+      const asyncGates: Array<(p: GPURenderPipeline) => void> = [];
+      const asyncInitPipe = { tag: 'async-init' } as unknown as GPURenderPipeline;
+      const asyncPrePipe = { tag: 'async-pre-init' } as unknown as GPURenderPipeline;
+      const asyncUwPipe = { tag: 'async-uw' } as unknown as GPURenderPipeline;
+      const asyncDev = {
+        ...syncDevice,
+        createRenderPipeline: vi.fn(() => {
+          throw new Error('must not block on sync createRenderPipeline when async exists');
+        }),
+        createRenderPipelineAsync: vi.fn((desc: GPURenderPipelineDescriptor) => {
+          asyncDescs.push(desc);
+          if (asyncDescs.length === 1) return Promise.resolve(asyncInitPipe);
+          if (asyncDescs.length === 2) return Promise.resolve(asyncPrePipe);
+          if (asyncDescs.length === 3) return Promise.resolve(asyncUwPipe);
+          return new Promise<GPURenderPipeline>((resolve) => {
+            asyncGates.push(resolve);
+          });
+        }),
+      } as unknown as GPUDevice;
+
+      const asyncPass = createWaterPass({ initialQuality: 'low', cacheCapacity: 4 });
+      await asyncPass.init(asyncDev, ring);
+      asyncPass.setUnderwaterDepth(0);
+      asyncPass.upsertTile(
+        generateSyntheticWaterTile(ring, 'r:w', { level: 0, ts: 0, tu: 0 }, 'river-bend'),
+      );
+      usedPipelines.length = 0;
+      asyncPass.encode(baseCtx);
+      asyncPass.encode(baseCtx);
+      expect(asyncDescs.length).toBe(4);
+      expect(usedPipelines).toEqual([asyncInitPipe, asyncInitPipe]);
+      const specialized = { tag: 'async-ground-spec' } as unknown as GPURenderPipeline;
+      asyncGates[0]?.(specialized);
+      await Promise.resolve();
+      asyncPass.encode(baseCtx);
+      expect(usedPipelines.at(-1)).toBe(specialized);
+
+      // Late async resolution after destroy() is ignored cleanly without leaving stale state.
+      asyncPass.encode(heroCtx);
+      expect(asyncDescs.length).toBe(5);
+      asyncPass.destroy();
+      asyncGates[1]?.({ tag: 'zombie' } as unknown as GPURenderPipeline);
+      await Promise.resolve();
     } finally {
       vi.unstubAllGlobals();
     }
@@ -1464,10 +1561,12 @@ describe('WaterPass coalesced underwater overlay, dynres viewport, clamped depth
     // 2. Kind-scaled multi-frequency shoreline breakup + bank horizon occlusion eliminate solid
     // 2-px shoreline stripes and 1-px sky-probe contact hairlines on calm inland ponds.
     expect(WATER_SHADER_WGSL).toContain('let shoreKindGain = select(');
-    expect(WATER_SHADER_WGSL).toContain('let shorePatch = textureSampleLevel(');
-    expect(WATER_SHADER_WGSL).toContain('let shoreLace = textureSampleLevel(');
+    expect(WATER_SHADER_WGSL).toContain('let shorePatch = wf16(textureSampleLevel(');
+    expect(WATER_SHADER_WGSL).toContain('let shoreLace = wf16(textureSampleLevel(');
     expect(WATER_SHADER_WGSL).toContain('let innerFade = smoothstep(0.015, 0.12, depthM);');
-    expect(WATER_SHADER_WGSL).toContain('let shoreHorizonOcc = smoothstep(0.02, 0.26, depthM);');
+    expect(WATER_SHADER_WGSL).toContain(
+      'let shoreHorizonOcc = smoothstep(wf16(0.02), wf16(0.26), wf16(min(depthM, 1.0)));',
+    );
     expect(WATER_SHADER_WGSL).not.toContain('foamNoise + shoreBand * wf16(0.44)');
 
     // 3. Soft mip-biased capillary ripples, calm prepass normals, and 4-tap dry-rejecting SSR filter
@@ -1557,10 +1656,12 @@ describe('WaterPass coalesced underwater overlay, dynres viewport, clamped depth
 
   it('includes altitude-gated flying multi-scale swells, shallow-turquoise to deep-cobalt bathymetry, Fresnel sparkle, and wind whitecaps', () => {
     expect(WATER_SHADER_WGSL).toContain('let camAboveWater = max(-camRelPos.z, 0.0);');
-    expect(WATER_SHADER_WGSL).toContain('let flyFactor = smoothstep(40.0, 320.0, camAboveWater);');
+    expect(WATER_SHADER_WGSL).toContain(
+      'let flyFactor = select(0.0, smoothstep(40.0, 320.0, camAboveWater), W_CAN_FLY);',
+    );
     expect(WATER_SHADER_WGSL).toContain('3.0 * worldCoord.x - 2.0 * worldCoord.y');
-    expect(WATER_SHADER_WGSL).toContain('let shallowShelf = smoothstep(0.25, 2.2, depthM)');
-    expect(WATER_SHADER_WGSL).toContain('deepBasin = smoothstep(5.5, 34.0, depthM);');
+    expect(WATER_SHADER_WGSL).toContain('let d16 = wf16(min(depthM, 64.0));');
+    expect(WATER_SHADER_WGSL).toContain('deepBasin = f32(smoothstep(wf16(5.5), wf16(34.0), d16));');
     expect(WATER_SHADER_WGSL).toContain(
       'let sparkleRough = max(0.032, min(baseRough * 0.65, 0.09));',
     );
