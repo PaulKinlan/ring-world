@@ -29,7 +29,7 @@ struct ReefShoalInstance {
 struct VsOut {
   @builtin(position) clipPos: vec4<f32>,
   @location(0) uv: rsvec2,
-  // x: kind, y: hueSeed, z: swimPhase, w: clarity * distFade
+  // x: kind, y: hueSeed, z: bounded phaseRad [0, 2pi], w: clarity * distFade
   @location(1) traits: rsvec4,
 }
 
@@ -94,7 +94,8 @@ fn vsReefShoal(
   let vertPos = cylinderCamRelPos(dsVert, duVert, swimDepth, frame.cameraRing.z, frame.ring.x);
   out.clipPos = frame.viewProj * vec4<f32>(vertPos, 1.0);
   out.uv = rsvec2(quadUv);
-  out.traits = rsvec4(vec4<f32>(kind, hueSeed, t * 2.4 + phase, clarity * farFade * nearFade));
+  // Keep varying bounded in [0, 2pi] for f16 precision; compute t * 2.4 + phase in f32 in fragment.
+  out.traits = rsvec4(vec4<f32>(kind, hueSeed, phase, clarity * farFade * nearFade));
   return out;
 }
 
@@ -104,7 +105,8 @@ fn fsReefShoal(in: VsOut) -> @location(0) vec4<f32> {
   let traits = vec4<f32>(in.traits);
   let kind = traits.x;
   let hueSeed = traits.y;
-  let swimPhase = traits.z;
+  let animT = select(22.4, rsParams.timing.x, rsParams.timing.y > 0.5);
+  let swimPhase = animT * 2.4 + traits.z;
   let vis = traits.w;
 
   if (vis <= 0.005) {
