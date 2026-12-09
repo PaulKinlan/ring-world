@@ -135,4 +135,16 @@ describe('parseBenchArgs', () => {
     expect(() => parseBenchArgs(['--duration', '-5'])).toThrow(/positive number/);
     expect(() => parseBenchArgs(['--compare'])).toThrow(/requires a value/);
   });
+
+  it('guards nullish/non-array argv and non-string tokens', () => {
+    expect(parseBenchArgs(null as never).scenes).toEqual([]);
+    expect(parseBenchArgs(undefined as never).headless).toBe(true);
+    const mixed = parseBenchArgs([null as never, 'great-noon-walk', 42 as never, '--json']);
+    expect(mixed.scenes).toEqual(['great-noon-walk']);
+    expect(mixed.json).toBe(true);
+    const visualMixed = parseBenchArgs(['--visual', null as never, '--hardware']);
+    expect(visualMixed.visual).toBe(true);
+    expect(visualMixed.visualArgs).toEqual(['--hardware']);
+    expect(() => parseBenchArgs(['--out', null as never])).toThrow(/requires a value/);
+  });
 });
