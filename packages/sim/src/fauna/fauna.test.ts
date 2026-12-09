@@ -31,8 +31,18 @@ import {
   stepFauna,
   triggerFaunaScatter,
 } from './state.ts';
-import { writeNormalizedTileS } from './steering.ts';
+import {
+  createFaunaGroundCache,
+  stepCreaturesInPlace,
+  stepCreaturesInPlaceTs,
+  writeNormalizedTileS,
+} from './steering.ts';
 import { system as faunaSystem } from './system.ts';
+import {
+  type ActiveHerdBuffer,
+  FAUNA_MAX_ACTIVE_HERDS,
+  type FaunaCreatureBuffer,
+} from './types.ts';
 
 function stepOnce(world: World, dtS = 1 / 60): void {
   stepWorld(world, [faunaSystem], emptyInputState(), { x: 0, y: 0 }, dtS);
@@ -493,5 +503,153 @@ describe('sim-fauna (?flags=fauna)', () => {
     writeNormalizedTileS(ts0Arr, sArr, 0, 5, 10, 0);
     expect(Number.isFinite(ts0Arr[0])).toBe(true);
     expect(Number.isFinite(sArr[0])).toBe(true);
+  });
+
+  it('survives massive ts0, partial RingLight, out-of-range herdIndex, and 64-trial fuzz across WASM & TS', () => {
+    function makePrng(seed: number): () => number {
+      let state = seed >>> 0;
+      return () => {
+        state = (state + 0x6d2b79f5) >>> 0;
+        let t = Math.imul(state ^ (state >>> 15), 1 | state);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4_294_967_296;
+      };
+    }
+
+    // 1. Massive ts0=1e307 + triggerFaunaScatter stay finite without corrupting state.
+    const spec = makeSpec('small', 'fauna-extreme-ts0');
+    const world = createWorld([SIM_FAUNA_FLAG]);
+    setRing(world, spec, { ts0: 1e307, s: 12, u: 0, h: 15 }, [0, 0]);
+    world.clock.timeS = 43_200;
+    stepOnce(world, 1 / 60);
+    const snapHuge = getFaunaState(world);
+    expect(snapHuge).not.toBeNull();
+    expect(Number.isFinite(snapHuge?.sunDotUp ?? Number.NaN)).toBe(true);
+    expect(() => triggerFaunaScatter(world, { ts0: 1e307, s: 12, u: 0, h: 15 }, 400)).not.toThrow();
+
+    // 2. Partial spec.light (orbital missing .orbit / squares missing .plates) does not crash stepOnce.
+    const wPartial = createWorld([SIM_FAUNA_FLAG]);
+    const missingOrbitSpec: RingSpec = {
+      ...spec,
+      light: { kind: 'orbital' } as unknown as RingSpec['light'],
+    };
+    setRing(wPartial, missingOrbitSpec, { ts0: 4, s: 8, u: 0, h: 15 }, [0, 0]);
+    expect(() => stepOnce(wPartial, 1 / 60)).not.toThrow();
+    expect(getFaunaState(wPartial)).not.toBeNull();
+
+    // 3. Direct stepCreaturesInPlace vs stepCreaturesInPlaceTs with NaN headingRad, out-of-range herdIndex,
+    //    and non-finite waterLevelM / playerSpeedMps / dtS across 64 deterministic fuzz steps.
+    const catalog = snapHuge?.catalog;
+    if (!catalog) throw new Error('expected fauna catalog');
+    const makePair = (): { buf: FaunaCreatureBuffer; herds: ActiveHerdBuffer } => {
+      const cap = FAUNA_MAX_CREATURES;
+      const buf: FaunaCreatureBuffer = {
+        capacity: cap,
+        count: 6,
+        ts0: new Float64Array(cap),
+        s: new Float32Array(cap),
+        u: new Float64Array(cap),
+        h: new Float32Array(cap),
+        velS: new Float32Array(cap),
+        velU: new Float32Array(cap),
+        velH: new Float32Array(cap),
+        yawRad: new Float32Array(cap),
+        gaitPhase: new Float32Array(cap),
+        speciesId: new Uint16Array(cap),
+        behaviorId: new Uint8Array(cap),
+        herdIndex: new Uint16Array(cap),
+        seed: new Uint32Array(cap),
+      };
+      const herds: ActiveHerdBuffer = {
+        count: 2,
+        anchorTs0: new Float64Array(FAUNA_MAX_ACTIVE_HERDS),
+        anchorS: new Float32Array(FAUNA_MAX_ACTIVE_HERDS),
+        anchorU: new Float64Array(FAUNA_MAX_ACTIVE_HERDS),
+        baseH: new Float32Array(FAUNA_MAX_ACTIVE_HERDS),
+        headingRad: new Float32Array(FAUNA_MAX_ACTIVE_HERDS),
+        targetCount: new Uint8Array(FAUNA_MAX_ACTIVE_HERDS),
+        speciesId: new Uint16Array(FAUNA_MAX_ACTIVE_HERDS),
+        seed: new Uint32Array(FAUNA_MAX_ACTIVE_HERDS),
+        materialized: new Uint8Array(FAUNA_MAX_ACTIVE_HERDS),
+        fleeTimerS: new Float32Array(FAUNA_MAX_ACTIVE_HERDS),
+      };
+      for (let i = 0; i < 6; i++) {
+        buf.ts0[i] = 10;
+        buf.s[i] = i * 4;
+        buf.u[i] = (i - 3) * 5;
+        buf.h[i] = 12;
+        buf.herdIndex[i] = i === 5 ? 999 : i % 2; // Deliberate out-of-range herdIndex
+        buf.seed[i] = (i + 1) * 1337;
+      }
+      herds.headingRad[0] = Number.NaN;
+      herds.anchorU[0] = Number.NaN;
+      herds.anchorTs0[1] = 10;
+      herds.anchorS[1] = 12;
+      return { buf, herds };
+    };
+
+    const wasmState = makePair();
+    const tsState = makePair();
+    const cacheWasm = createFaunaGroundCache();
+    const cacheTs = createFaunaGroundCache();
+    const nextRand = makePrng(0xfa001234);
+    const totalTiles = tilesAround(0, spec.circumferenceM);
+
+    for (let trial = 0; trial < 64; trial++) {
+      const pPos: RingPos = {
+        ts0: trial % 8 === 0 ? 1e307 : trial % 11 === 0 ? Number.NaN : 10,
+        s: trial % 9 === 0 ? Number.POSITIVE_INFINITY : nextRand() * 64,
+        u: trial % 7 === 0 ? Number.NaN : (nextRand() - 0.5) * 40,
+        h: 12,
+      };
+      const dtS = trial % 6 === 0 ? 1e308 : trial % 5 === 0 ? Number.NaN : 1 / 60;
+      const waterLevel = trial % 4 === 0 ? Number.NaN : 0;
+      const halfW = trial % 10 === 0 ? Number.NaN : spec.widthM * 0.5;
+      stepCreaturesInPlace(
+        wasmState.buf,
+        wasmState.herds,
+        catalog,
+        pPos,
+        trial % 3 === 0 ? Number.NaN : nextRand() * 10,
+        trial % 4 === 0 ? Number.NaN : nextRand() * 2 - 1,
+        waterLevel,
+        halfW,
+        spec.circumferenceM,
+        totalTiles,
+        trial,
+        dtS,
+        null,
+        cacheWasm,
+      );
+      stepCreaturesInPlaceTs(
+        tsState.buf,
+        tsState.herds,
+        catalog,
+        pPos,
+        trial % 3 === 0 ? Number.NaN : nextRand() * 10,
+        trial % 4 === 0 ? Number.NaN : nextRand() * 2 - 1,
+        waterLevel,
+        halfW,
+        spec.circumferenceM,
+        totalTiles,
+        trial,
+        dtS,
+        null,
+        cacheTs,
+      );
+
+      for (let i = 0; i < wasmState.buf.count; i++) {
+        expect(Number.isFinite(wasmState.buf.ts0[i])).toBe(true);
+        expect(Number.isFinite(wasmState.buf.s[i])).toBe(true);
+        expect(Number.isFinite(wasmState.buf.u[i])).toBe(true);
+        expect(Number.isFinite(wasmState.buf.h[i])).toBe(true);
+        expect(Number.isFinite(tsState.buf.ts0[i])).toBe(true);
+        expect(Number.isFinite(tsState.buf.s[i])).toBe(true);
+        expect(Number.isFinite(tsState.buf.u[i])).toBe(true);
+        expect(Number.isFinite(tsState.buf.h[i])).toBe(true);
+      }
+      expect(Number.isFinite(wasmState.herds.anchorU[0])).toBe(true);
+      expect(Number.isFinite(tsState.herds.anchorU[0])).toBe(true);
+    }
   });
 });

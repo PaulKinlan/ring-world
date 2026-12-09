@@ -98,9 +98,25 @@ const residentCaches = new WeakMap<EcologyGrid, GridResidentCache>();
 let lastSyncedGrid: EcologyGrid | null = null;
 
 function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
-  const bin = atob(b64);
-  const out = new Uint8Array(new ArrayBuffer(bin.length));
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  if (typeof atob === 'function') {
+    const bin = atob(b64);
+    const out = new Uint8Array(new ArrayBuffer(bin.length));
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+  const tbl = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  const clean = b64.replace(/=+$/u, '');
+  const out = new Uint8Array(new ArrayBuffer((clean.length * 3) >> 2));
+  let p = 0;
+  for (let i = 0; i < clean.length; i += 4) {
+    const a = tbl.indexOf(clean[i] ?? 'A');
+    const b = tbl.indexOf(clean[i + 1] ?? 'A');
+    const c = i + 2 < clean.length ? tbl.indexOf(clean[i + 2] ?? 'A') : 0;
+    const d = i + 3 < clean.length ? tbl.indexOf(clean[i + 3] ?? 'A') : 0;
+    out[p++] = (Math.max(0, a) << 2) | (Math.max(0, b) >> 4);
+    if (i + 2 < clean.length) out[p++] = ((Math.max(0, b) & 15) << 4) | (Math.max(0, c) >> 2);
+    if (i + 3 < clean.length) out[p++] = ((Math.max(0, c) & 3) << 6) | Math.max(0, d);
+  }
   return out;
 }
 
@@ -180,8 +196,8 @@ export function createBatchSampleSummaryOutput(
   nQueries: number,
   speciesCount: number,
 ): BatchSampleSummaryOutput {
-  const safeN = Math.max(1, nQueries);
-  const safeSp = Math.max(1, speciesCount);
+  const safeN = Number.isFinite(nQueries) && nQueries > 0 ? Math.trunc(nQueries) : 1;
+  const safeSp = Number.isFinite(speciesCount) && speciesCount > 0 ? Math.trunc(speciesCount) : 1;
   return {
     densities: new Float32Array(safeN * safeSp),
     totalProducer: new Float32Array(safeN),
@@ -200,14 +216,28 @@ export function sampleAndSummarizeBatchTs(
   out: BatchSampleSummaryOutput,
 ): BatchSampleSummaryOutput {
   const { cols, rows, speciesCount } = grid.layout;
-  if (nQueries <= 0 || speciesCount <= 0) return out;
+  const safeQueries = Number.isFinite(nQueries) ? Math.trunc(nQueries) : 0;
+  if (safeQueries <= 0 || cols <= 0 || rows <= 0 || speciesCount <= 0) return out;
+  const maxQ = Math.min(
+    safeQueries,
+    Math.floor(coordsSNormUNorm.length / 2),
+    Math.floor(out.densities.length / speciesCount),
+    out.totalProducer.length,
+    out.totalConsumer.length,
+    out.dominantSlot.length,
+    out.dominantDensity.length,
+    out.damage.length,
+  );
+  if (maxQ <= 0) return out;
   const cur = grid.current;
   const dmg = grid.damageQ16;
   const species = grid.foodWeb.species;
 
-  for (let q = 0; q < nQueries; q++) {
-    const sNorm = coordsSNormUNorm[q * 2] ?? 0;
-    const uNorm = coordsSNormUNorm[q * 2 + 1] ?? 0;
+  for (let q = 0; q < maxQ; q++) {
+    const rawS = coordsSNormUNorm[q * 2] ?? 0;
+    const rawU = coordsSNormUNorm[q * 2 + 1] ?? 0;
+    const sNorm = Number.isFinite(rawS) ? rawS : 0;
+    const uNorm = Number.isFinite(rawU) ? rawU : 0;
     const sFloor = sNorm - Math.floor(sNorm);
     const sWrap = sFloor >= 1 ? 0 : sFloor;
     const uClamp = Math.min(1, Math.max(-1, uNorm));
@@ -340,18 +370,29 @@ export function sampleAndSummarizeBatch(
   out: BatchSampleSummaryOutput,
 ): BatchSampleSummaryOutput {
   const { cols, rows, speciesCount } = grid.layout;
-  if (nQueries <= 0 || speciesCount <= 0) return out;
+  const safeQueries = Number.isFinite(nQueries) ? Math.trunc(nQueries) : 0;
+  if (safeQueries <= 0 || cols <= 0 || rows <= 0 || speciesCount <= 0) return out;
 
   const rt = getRuntime();
-  if (!rt || speciesCount > 64) {
-    return sampleAndSummarizeBatchTs(grid, coordsSNormUNorm, nQueries, out);
+  if (
+    !rt ||
+    speciesCount > 64 ||
+    coordsSNormUNorm.length < safeQueries * 2 ||
+    out.densities.length < safeQueries * speciesCount ||
+    out.totalProducer.length < safeQueries ||
+    out.totalConsumer.length < safeQueries ||
+    out.dominantSlot.length < safeQueries ||
+    out.dominantDensity.length < safeQueries ||
+    out.damage.length < safeQueries
+  ) {
+    return sampleAndSummarizeBatchTs(grid, coordsSNormUNorm, safeQueries, out);
   }
 
   const curBytes = grid.current.byteLength;
   const dmgBytes = grid.damageQ16.byteLength;
-  const queriesBytes = nQueries * 8;
-  const outDensBytes = nQueries * speciesCount * 4;
-  const outSummaryBytes = nQueries * 20;
+  const queriesBytes = safeQueries * 8;
+  const outDensBytes = safeQueries * speciesCount * 4;
+  const outSummaryBytes = safeQueries * 20;
 
   const curPtr = align8(HEADER_BYTES);
   const dmgPtr = align8(curPtr + curBytes);
@@ -359,35 +400,54 @@ export function sampleAndSummarizeBatch(
   const outDensPtr = align8(queriesPtr + queriesBytes);
   const outSummaryPtr = align8(outDensPtr + outDensBytes);
   const totalBytes = outSummaryPtr + outSummaryBytes;
+  if (!Number.isFinite(totalBytes) || totalBytes > 1 << 30) {
+    return sampleAndSummarizeBatchTs(grid, coordsSNormUNorm, safeQueries, out);
+  }
 
-  ensureBytes(rt, totalBytes);
-  ensureGridPrefixSynced(rt, grid, curPtr, dmgPtr, true);
+  try {
+    ensureBytes(rt, totalBytes);
+    ensureGridPrefixSynced(rt, grid, curPtr, dmgPtr, true);
 
-  rt.f32.set(coordsSNormUNorm.subarray(0, nQueries * 2), queriesPtr >>> 2);
+    const qBase = queriesPtr >>> 2;
+    const qSub = coordsSNormUNorm.subarray(0, safeQueries * 2);
+    rt.f32.set(qSub, qBase);
+    for (let i = 0; i < safeQueries * 2; i++) {
+      if (!Number.isFinite(rt.f32[qBase + i])) {
+        rt.f32[qBase + i] = 0;
+      }
+    }
 
-  rt.exports.sampleAndSummarizeBatch(
-    nQueries,
-    cols,
-    rows,
-    speciesCount,
-    curPtr,
-    dmgPtr,
-    queriesPtr,
-    outDensPtr,
-    outSummaryPtr,
-  );
+    rt.exports.sampleAndSummarizeBatch(
+      safeQueries,
+      cols,
+      rows,
+      speciesCount,
+      curPtr,
+      dmgPtr,
+      queriesPtr,
+      outDensPtr,
+      outSummaryPtr,
+    );
 
-  const densBaseF32 = outDensPtr >>> 2;
-  out.densities.set(rt.f32.subarray(densBaseF32, densBaseF32 + nQueries * speciesCount));
+    const densBaseF32 = outDensPtr >>> 2;
+    out.densities.set(rt.f32.subarray(densBaseF32, densBaseF32 + safeQueries * speciesCount));
 
-  const sumBaseWord = outSummaryPtr >>> 2;
-  out.totalProducer.set(rt.f32.subarray(sumBaseWord, sumBaseWord + nQueries));
-  out.totalConsumer.set(rt.f32.subarray(sumBaseWord + nQueries, sumBaseWord + nQueries * 2));
-  out.dominantSlot.set(rt.i32.subarray(sumBaseWord + nQueries * 2, sumBaseWord + nQueries * 3));
-  out.dominantDensity.set(rt.f32.subarray(sumBaseWord + nQueries * 3, sumBaseWord + nQueries * 4));
-  out.damage.set(rt.f32.subarray(sumBaseWord + nQueries * 4, sumBaseWord + nQueries * 5));
-
-  return out;
+    const sumBaseWord = outSummaryPtr >>> 2;
+    out.totalProducer.set(rt.f32.subarray(sumBaseWord, sumBaseWord + safeQueries));
+    out.totalConsumer.set(
+      rt.f32.subarray(sumBaseWord + safeQueries, sumBaseWord + safeQueries * 2),
+    );
+    out.dominantSlot.set(
+      rt.i32.subarray(sumBaseWord + safeQueries * 2, sumBaseWord + safeQueries * 3),
+    );
+    out.dominantDensity.set(
+      rt.f32.subarray(sumBaseWord + safeQueries * 3, sumBaseWord + safeQueries * 4),
+    );
+    out.damage.set(rt.f32.subarray(sumBaseWord + safeQueries * 4, sumBaseWord + safeQueries * 5));
+    return out;
+  } catch {
+    return sampleAndSummarizeBatchTs(grid, coordsSNormUNorm, safeQueries, out);
+  }
 }
 
 /** Pure-TypeScript exact reference for `stepDispersalAndMetrics`. */
@@ -397,7 +457,11 @@ export function stepDispersalAndMetricsTs(
 ): DispersalStepMetrics {
   const { cols, rows, speciesCount } = grid.layout;
   const { startCol, sliceCols, prodBoostQ16, mortDecayQ16, dispersalQ16, recoveryQ16 } = params;
-  if (sliceCols <= 0 || rows <= 0 || speciesCount <= 0) {
+  const safeSliceCols =
+    Number.isFinite(sliceCols) && cols > 0 ? Math.min(cols, Math.trunc(sliceCols)) : 0;
+  const safeStartCol =
+    Number.isFinite(startCol) && cols > 0 ? floorMod(Math.trunc(startCol), cols) : 0;
+  if (safeSliceCols <= 0 || cols <= 0 || rows <= 0 || speciesCount <= 0) {
     return { sumProducerQ16: 0, sumConsumerQ16: 0, sumDamageQ16: 0, usedWasm: false };
   }
 
@@ -414,8 +478,8 @@ export function stepDispersalAndMetricsTs(
   let sumCons = 0;
   let sumDmg = 0;
 
-  for (let k = 0; k < sliceCols; k++) {
-    const col = (startCol + k) % cols;
+  for (let k = 0; k < safeSliceCols; k++) {
+    const col = floorMod(safeStartCol + k, cols);
     const wCol = col === 0 ? cols - 1 : col - 1;
     const eCol = col + 1 >= cols ? 0 : col + 1;
 
@@ -481,13 +545,21 @@ export function stepDispersalAndMetrics(
 ): DispersalStepMetrics {
   const { cols, rows, speciesCount } = grid.layout;
   const { startCol, sliceCols, prodBoostQ16, mortDecayQ16, dispersalQ16, recoveryQ16 } = params;
-  if (sliceCols <= 0 || rows <= 0 || speciesCount <= 0) {
+  const safeSliceCols =
+    Number.isFinite(sliceCols) && cols > 0 ? Math.min(cols, Math.trunc(sliceCols)) : 0;
+  const safeStartCol =
+    Number.isFinite(startCol) && cols > 0 ? floorMod(Math.trunc(startCol), cols) : 0;
+  if (safeSliceCols <= 0 || cols <= 0 || rows <= 0 || speciesCount <= 0) {
     return { sumProducerQ16: 0, sumConsumerQ16: 0, sumDamageQ16: 0, usedWasm: false };
   }
 
   const rt = getRuntime();
   if (!rt || speciesCount > 64) {
-    return stepDispersalAndMetricsTs(grid, params);
+    return stepDispersalAndMetricsTs(grid, {
+      ...params,
+      startCol: safeStartCol,
+      sliceCols: safeSliceCols,
+    });
   }
 
   const curBytes = grid.current.byteLength;
@@ -500,62 +572,77 @@ export function stepDispersalAndMetrics(
   const nextPtr = align8(dmgPtr + dmgBytes);
   const statsPtr = align8(nextPtr + nextBytes);
   const totalBytes = statsPtr + statsBytes;
-
-  ensureBytes(rt, totalBytes);
-  ensureGridPrefixSynced(rt, grid, curPtr, dmgPtr, true);
-
-  rt.exports.stepDispersalAndMetrics(
-    cols,
-    startCol,
-    sliceCols,
-    rows,
-    speciesCount,
-    curPtr,
-    nextPtr,
-    dmgPtr,
-    statsPtr,
-    prodBoostQ16 | 0,
-    mortDecayQ16 | 0,
-    dispersalQ16 | 0,
-    recoveryQ16 | 0,
-  );
-
-  // Copy modified slice(s) cleanly back to caller buffers using 1-2 contiguous block copies.
-  const u16NextBase = nextPtr >>> 1;
-  const u16DmgBase = dmgPtr >>> 1;
-  if (sliceCols >= cols) {
-    grid.next.set(rt.u16.subarray(u16NextBase, u16NextBase + grid.next.length));
-    grid.damageQ16.set(rt.u16.subarray(u16DmgBase, u16DmgBase + grid.damageQ16.length));
-  } else {
-    const startNorm = floorMod(startCol, cols);
-    const firstCols = Math.min(sliceCols, cols - startNorm);
-    const firstCellOff = startNorm * rows;
-    const firstCellLen = firstCols * rows;
-    const firstSlotOff = firstCellOff * speciesCount;
-    const firstSlotLen = firstCellLen * speciesCount;
-    grid.next.set(
-      rt.u16.subarray(u16NextBase + firstSlotOff, u16NextBase + firstSlotOff + firstSlotLen),
-      firstSlotOff,
-    );
-    grid.damageQ16.set(
-      rt.u16.subarray(u16DmgBase + firstCellOff, u16DmgBase + firstCellOff + firstCellLen),
-      firstCellOff,
-    );
-
-    const wrapCols = sliceCols - firstCols;
-    if (wrapCols > 0) {
-      const wrapCellLen = wrapCols * rows;
-      const wrapSlotLen = wrapCellLen * speciesCount;
-      grid.next.set(rt.u16.subarray(u16NextBase, u16NextBase + wrapSlotLen), 0);
-      grid.damageQ16.set(rt.u16.subarray(u16DmgBase, u16DmgBase + wrapCellLen), 0);
-    }
+  if (!Number.isFinite(totalBytes) || totalBytes > 1 << 30) {
+    return stepDispersalAndMetricsTs(grid, {
+      ...params,
+      startCol: safeStartCol,
+      sliceCols: safeSliceCols,
+    });
   }
 
-  const statsF64 = statsPtr >>> 3;
-  return {
-    sumProducerQ16: rt.f64[statsF64] ?? 0,
-    sumConsumerQ16: rt.f64[statsF64 + 1] ?? 0,
-    sumDamageQ16: rt.f64[statsF64 + 2] ?? 0,
-    usedWasm: true,
-  };
+  try {
+    ensureBytes(rt, totalBytes);
+    ensureGridPrefixSynced(rt, grid, curPtr, dmgPtr, true);
+
+    rt.exports.stepDispersalAndMetrics(
+      cols,
+      safeStartCol,
+      safeSliceCols,
+      rows,
+      speciesCount,
+      curPtr,
+      nextPtr,
+      dmgPtr,
+      statsPtr,
+      prodBoostQ16 | 0,
+      mortDecayQ16 | 0,
+      dispersalQ16 | 0,
+      recoveryQ16 | 0,
+    );
+
+    // Copy modified slice(s) cleanly back to caller buffers using 1-2 contiguous block copies.
+    const u16NextBase = nextPtr >>> 1;
+    const u16DmgBase = dmgPtr >>> 1;
+    if (safeSliceCols >= cols) {
+      grid.next.set(rt.u16.subarray(u16NextBase, u16NextBase + grid.next.length));
+      grid.damageQ16.set(rt.u16.subarray(u16DmgBase, u16DmgBase + grid.damageQ16.length));
+    } else {
+      const startNorm = floorMod(safeStartCol, cols);
+      const firstCols = Math.min(safeSliceCols, cols - startNorm);
+      const firstCellOff = startNorm * rows;
+      const firstCellLen = firstCols * rows;
+      const firstSlotOff = firstCellOff * speciesCount;
+      const firstSlotLen = firstCellLen * speciesCount;
+      grid.next.set(
+        rt.u16.subarray(u16NextBase + firstSlotOff, u16NextBase + firstSlotOff + firstSlotLen),
+        firstSlotOff,
+      );
+      grid.damageQ16.set(
+        rt.u16.subarray(u16DmgBase + firstCellOff, u16DmgBase + firstCellOff + firstCellLen),
+        firstCellOff,
+      );
+
+      const wrapCols = safeSliceCols - firstCols;
+      if (wrapCols > 0) {
+        const wrapCellLen = wrapCols * rows;
+        const wrapSlotLen = wrapCellLen * speciesCount;
+        grid.next.set(rt.u16.subarray(u16NextBase, u16NextBase + wrapSlotLen), 0);
+        grid.damageQ16.set(rt.u16.subarray(u16DmgBase, u16DmgBase + wrapCellLen), 0);
+      }
+    }
+
+    const statsF64 = statsPtr >>> 3;
+    return {
+      sumProducerQ16: rt.f64[statsF64] ?? 0,
+      sumConsumerQ16: rt.f64[statsF64 + 1] ?? 0,
+      sumDamageQ16: rt.f64[statsF64 + 2] ?? 0,
+      usedWasm: true,
+    };
+  } catch {
+    return stepDispersalAndMetricsTs(grid, {
+      ...params,
+      startCol: safeStartCol,
+      sliceCols: safeSliceCols,
+    });
+  }
 }

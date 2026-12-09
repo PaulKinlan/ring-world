@@ -63,6 +63,7 @@ function smoothWave(cycles: number): number {
 
 function isValidRingGeom(spec: RingSpec): boolean {
   return (
+    !!spec &&
     Number.isFinite(spec.circumferenceM) &&
     spec.circumferenceM > 0 &&
     Number.isFinite(spec.radiusM) &&
@@ -81,7 +82,16 @@ function seedToU32(seed: RingSpec['seed']): number {
   return 0x811c9dc5;
 }
 
+function hasValidLightConfig(light: RingSpec['light'] | undefined): boolean {
+  if (!light) return false;
+  if (light.kind === 'squares') return light.plates != null;
+  if (light.kind === 'orbital') return light.orbit != null;
+  if (light.kind === 'artificial') return light.artificial != null;
+  return false;
+}
+
 function lightPeriodS(spec: RingSpec): number {
+  if (!hasValidLightConfig(spec.light)) return 0;
   if (spec.light.kind === 'squares') {
     const p = spec.light.plates.periodS;
     if (Number.isFinite(p) && p > 0) return p;
@@ -145,6 +155,7 @@ export function evaluateTerminatorMicroclimateInto(
 
   if (
     !isValidRingGeom(spec) ||
+    !hasValidLightConfig(spec.light) ||
     !Number.isFinite(absS) ||
     !Number.isFinite(u) ||
     !Number.isFinite(heightM) ||
@@ -172,7 +183,7 @@ export function evaluateTerminatorMicroclimateInto(
 
   let schemeScale = 1.0;
   let isDegradedArtificial = false;
-  if (spec.light.kind === 'artificial') {
+  if (spec.light?.kind === 'artificial' && spec.light.artificial) {
     const cond = Number.isFinite(spec.light.artificial.condition)
       ? clamp01(spec.light.artificial.condition)
       : 0;

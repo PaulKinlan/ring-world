@@ -75,6 +75,30 @@ interface FaunaRuntime {
 
 const runtimes = new WeakMap<World, FaunaRuntime>();
 const tmpAnchorPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+const wrappedQueryPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+
+function hasValidLightConfig(light: RingSpec['light'] | undefined): boolean {
+  if (!light) return false;
+  if (light.kind === 'squares') return light.plates != null;
+  if (light.kind === 'orbital') return light.orbit != null;
+  if (light.kind === 'artificial') return light.artificial != null;
+  return false;
+}
+
+function wrapPosModRing(pos: Readonly<RingPos>, circumferenceM: number, out: RingPos): void {
+  const tiles = tilesAround(0, circumferenceM);
+  let ts0 = Number.isFinite(pos.ts0) && tiles > 0 ? floorMod(pos.ts0, tiles) : 0;
+  let s = Number.isFinite(pos.s) ? pos.s : 0;
+  if (s < 0 || s >= TILE_BASE_M) {
+    const carry = Math.floor(s / TILE_BASE_M);
+    s = floorMod(s, TILE_BASE_M);
+    if (Number.isFinite(carry) && tiles > 0) ts0 = floorMod(ts0 + carry, tiles);
+  }
+  out.ts0 = Number.isFinite(ts0) ? ts0 : 0;
+  out.s = Number.isFinite(s) ? s : 0;
+  out.u = Number.isFinite(pos.u) ? pos.u : 0;
+  out.h = Number.isFinite(pos.h) ? pos.h : 0;
+}
 
 function createCreatureBuffer(): FaunaCreatureBuffer {
   return {
@@ -165,10 +189,10 @@ function resetFaunaRuntime(rt: FaunaRuntime): void {
 function seasonPhaseAt(ring: RingSpec, timeS: number): number {
   const safeT = Number.isFinite(timeS) ? timeS : 0;
   let periodS = 604_800;
-  if (ring.light.kind === 'orbital') {
+  if (ring.light?.kind === 'orbital' && ring.light.orbit) {
     const raw = ring.light.orbit.dayLengthS * 12;
     periodS = Number.isFinite(raw) && raw > 86_400 ? raw : 86_400;
-  } else if (ring.light.kind === 'squares') {
+  } else if (ring.light?.kind === 'squares' && ring.light.plates) {
     const raw = ring.light.plates.periodS * 8;
     periodS = Number.isFinite(raw) && raw > 86_400 ? raw : 86_400;
   }
@@ -417,14 +441,15 @@ export function triggerFaunaScatter(
 
   const C = world.ring.circumferenceM;
   if (!Number.isFinite(C) || C <= 0) return 0;
+  wrapPosModRing(originPos, C, wrappedQueryPos);
   const rSq = radiusM * radiusM;
   let startled = 0;
   for (let hIdx = 0; hIdx < rt.herds.count; hIdx++) {
     tmpAnchorPos.ts0 = rt.herds.anchorTs0[hIdx] as number;
     tmpAnchorPos.s = rt.herds.anchorS[hIdx] as number;
     tmpAnchorPos.u = rt.herds.anchorU[hIdx] as number;
-    const ds = deltaPosS(originPos, tmpAnchorPos, C);
-    const du = tmpAnchorPos.u - originPos.u;
+    const ds = deltaPosS(wrappedQueryPos, tmpAnchorPos, C);
+    const du = tmpAnchorPos.u - wrappedQueryPos.u;
     if (Number.isFinite(ds) && Number.isFinite(du) && ds * ds + du * du <= rSq) {
       rt.herds.fleeTimerS[hIdx] = 6.0;
       startled++;
@@ -494,7 +519,8 @@ export function stepFauna(world: World, dtS: number): void {
   }
   if (!rt.ctx) return;
 
-  const pos = world.view.pos;
+  wrapPosModRing(world.view.pos, C, wrappedQueryPos);
+  const pos = wrappedQueryPos;
   const cellS = floorMod(
     Math.floor(pos.ts0 / TILES_PER_FAUNA_CELL),
     Math.max(1, Math.round(rt.ctx.tilesAround0 / TILES_PER_FAUNA_CELL)),
@@ -524,15 +550,19 @@ export function stepFauna(world: World, dtS: number): void {
   rt.hasLastPlayerPos = true;
 
   if (!rt.hasLightSample || (world.tick & 7) === 0) {
-    const rawAbsS = pos.ts0 * TILE_BASE_M + pos.s;
-    const absS = Number.isFinite(rawAbsS) ? floorMod(rawAbsS, C) : 0;
-    const tS = Number.isFinite(world.clock.timeS) ? world.clock.timeS : 0;
-    lightAtInto(ring, absS, pos.u, tS, rt.lightSample, getArtificialRepairedMask(world));
-    const rawDot = rt.lightSample.sunDirLocal[2];
-    const vis = rt.lightSample.sunVisible;
-    if (Number.isFinite(rawDot) && Number.isFinite(vis)) {
-      rt.lastSunDotUp =
-        rawDot < 0 ? rawDot : vis >= 0.05 ? rawDot * vis : rawDot * vis - (1 - vis / 0.05);
+    if (hasValidLightConfig(ring.light)) {
+      const rawAbsS = pos.ts0 * TILE_BASE_M + pos.s;
+      const absS = Number.isFinite(rawAbsS) ? floorMod(rawAbsS, C) : 0;
+      const tS = Number.isFinite(world.clock.timeS) ? world.clock.timeS : 0;
+      lightAtInto(ring, absS, pos.u, tS, rt.lightSample, getArtificialRepairedMask(world));
+      const rawDot = rt.lightSample.sunDirLocal[2];
+      const vis = rt.lightSample.sunVisible;
+      if (Number.isFinite(rawDot) && Number.isFinite(vis)) {
+        rt.lastSunDotUp =
+          rawDot < 0 ? rawDot : vis >= 0.05 ? rawDot * vis : rawDot * vis - (1 - vis / 0.05);
+      } else {
+        rt.lastSunDotUp = 1;
+      }
     } else {
       rt.lastSunDotUp = 1;
     }

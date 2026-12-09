@@ -46,6 +46,8 @@ const scratchControls: GliderControls = {
 };
 
 const scratchSamplePos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+const scratchPrevWrap: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+const scratchEyeWrap: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 
 function safeGroundHeight(ground: Ground, pos: Readonly<RingPos>): number {
   if (!isFiniteRingPos(pos)) return 0;
@@ -67,7 +69,11 @@ function posChangedExternally(
   ) {
     return true;
   }
-  if (Math.abs(deltaPosS(viewPrev, lastEye, circumferenceM)) > 1e-6) return true;
+  copyPos(viewPrev, scratchPrevWrap);
+  copyPos(lastEye, scratchEyeWrap);
+  wrapPos(scratchPrevWrap, circumferenceM);
+  wrapPos(scratchEyeWrap, circumferenceM);
+  if (Math.abs(deltaPosS(scratchPrevWrap, scratchEyeWrap, circumferenceM)) > 1e-6) return true;
   if (Math.abs(viewPrev.u - lastEye.u) > 1e-6) return true;
   if (Math.abs(viewPrev.h - lastEye.h) <= 1e-6) return false;
   // `player/system.ts` clamps `view.prev.h` upward to `groundH + EYE_HEIGHT_M` when

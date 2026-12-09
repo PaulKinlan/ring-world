@@ -32,6 +32,7 @@ import {
   SYSTEM_SPACE_RETURN_DURATION_S,
   SYSTEM_SPACE_TRAJECTORY_SAMPLES,
 } from './types.ts';
+import { setSystemSpaceWasmDisabledForTest } from './wasm/index.ts';
 
 function stepTicks(world: ReturnType<typeof createWorld>, ticks: number, dtS = 1 / 60): void {
   const systems = [clockSystem, systemSpaceSystem];
@@ -385,5 +386,155 @@ describe('sim-system-space (Wave M6-A)', () => {
     const plates = { count: 0, plateRadiusM: 0, angularLength: 0, phaseRad: 0 };
     expect(updateShadowPlatesInto(greatSpec, Number.NaN, plates)).toBe(true);
     expect(Number.isFinite(plates.phaseRad)).toBe(true);
+  });
+
+  it('guards degenerate rings, rejects NaN engagement/jump args, preserves huge ts0, bounds dtS=1e308, and passes 64-trial fuzz', () => {
+    function makePrng(seed: number): () => number {
+      let state = seed >>> 0;
+      return () => {
+        state = (state + 0x6d2b79f5) >>> 0;
+        let t = Math.imul(state ^ (state >>> 15), 1 | state);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4_294_967_296;
+      };
+    }
+
+    const { spec: baseSpec } = ringSpecFromName('solstice-ring', { ringClass: 'small' });
+    const ports = rimPortsForRing(baseSpec);
+    const gatePort = ports.find((p) => p.hasBuildersGate) ?? ports[0];
+    if (!gatePort) throw new Error('expected at least one port');
+
+    // 1. Degenerate RingSpec (circumferenceM = 0 / widthM = 0) never throws fromAbsS RangeError.
+    const degCirc = { ...baseSpec, circumferenceM: 0 };
+    const degWidth = { ...baseSpec, widthM: 0 };
+    expect(rimPortsForRing(degCirc)).toEqual([]);
+    expect(rimPortsForRing(degWidth)).toEqual([]);
+
+    const wDeg = createWorld([SYSTEM_SPACE_FLAG]);
+    setRing(wDeg, degCirc, { ts0: 0, s: 0, u: 0, h: 0 }, [0, 0]);
+    expect(beginRimLaunch(wDeg, { fastEngage: true })).toEqual({ ok: false, reason: 'no-ring' });
+    expect(requestInterRingJump(wDeg, 'other-ring')).toEqual({ ok: false, reason: 'no-ring' });
+    expect(() => stepTicks(wDeg, 2, 1 / 60)).not.toThrow();
+
+    // 2. Corrupt NaN view.pos must be rejected by beginRimLaunch({ portId }) and requestInterRingJump
+    //    (cannot bypass range check via NaN > range === false), and non-string args must fail cleanly.
+    const w = createWorld([SYSTEM_SPACE_FLAG]);
+    setRing(w, baseSpec, { ...gatePort.pos }, [0, 0]);
+    stepTicks(w, 1, 1 / 60);
+    w.view.pos.s = Number.NaN;
+    expect(beginRimLaunch(w, { portId: gatePort.id })).toEqual({
+      ok: false,
+      reason: 'out-of-range',
+      portId: gatePort.id,
+    });
+    expect(requestInterRingJump(w, 'amber-arc')).toEqual({
+      ok: false,
+      reason: 'no-gate-in-range',
+    });
+    expect(requestInterRingJump(w, null as unknown as string)).toEqual({
+      ok: false,
+      reason: 'invalid-target',
+    });
+    expect(beginRimLaunch(w, { portId: 123 as unknown as string })).toEqual({
+      ok: false,
+      reason: 'port-not-found',
+    });
+
+    // 3. Massive ts0=1e307 wraps identically in orbit transforms, nearestRimPortInto, and WASM/TS ticks.
+    const frame = createRingStarFrame();
+    updateRingStarFrame(baseSpec, 100, frame);
+    const wrappedHugeTs0 = floorMod(1e307, baseSpec.circumferenceM / 64);
+    const pHuge = { x: 0, y: 0, z: 0 };
+    const vHuge = { x: 0, y: 0, z: 0 };
+    const pWrap = { x: 0, y: 0, z: 0 };
+    const vWrap = { x: 0, y: 0, z: 0 };
+    ringPosToStarPosVelInto(baseSpec, frame, { ts0: 1e307, s: 12, u: 0, h: 10 }, pHuge, vHuge);
+    ringPosToStarPosVelInto(
+      baseSpec,
+      frame,
+      { ts0: wrappedHugeTs0, s: 12, u: 0, h: 10 },
+      pWrap,
+      vWrap,
+    );
+    expect(Number.isFinite(pHuge.x)).toBe(true);
+    expect(pHuge.x).toBeCloseTo(pWrap.x, 3);
+    expect(pHuge.z).toBeCloseTo(pWrap.z, 3);
+
+    const hitHuge = { port: null as ReturnType<typeof rimPortsForRing>[number] | null, distM: 0 };
+    nearestRimPortInto(
+      baseSpec,
+      { ts0: 1e307, s: gatePort.pos.s, u: gatePort.pos.u, h: gatePort.pos.h },
+      hitHuge,
+    );
+    expect(hitHuge.port).not.toBeNull();
+    expect(Number.isFinite(hitHuge.distM)).toBe(true);
+
+    // 4. Huge dtS=1e308 during orbital flight stays strictly finite and bounded in BOTH WASM and pure TS.
+    for (const wasmDisabled of [false, true]) {
+      setSystemSpaceWasmDisabledForTest(wasmDisabled);
+      try {
+        const wCoast = createWorld([SYSTEM_SPACE_FLAG]);
+        setRing(wCoast, baseSpec, { ...gatePort.pos }, [0, 0]);
+        expect(beginRimLaunch(wCoast, { portId: gatePort.id, fastEngage: true }).ok).toBe(true);
+        stepTicks(wCoast, 1, SYSTEM_SPACE_LAUNCH_DURATION_S + 0.1);
+        setOrbitalControls(wCoast, { forward: 1, boost: true });
+        stepTicks(wCoast, 2, 1e308);
+        const snap = getSystemSpaceState(wCoast);
+        expect(snap?.phase).toBe('orbital');
+        expect(Number.isFinite(snap?.shipStarPos.x ?? Number.NaN)).toBe(true);
+        expect(Number.isFinite(snap?.shipStarVel.x ?? Number.NaN)).toBe(true);
+        expect(Number.isFinite(snap?.shipSpeedMps ?? Number.NaN)).toBe(true);
+        expect(Number.isFinite(snap?.guidance.distanceM ?? Number.NaN)).toBe(true);
+        expect(Number.isFinite(snap?.guidance.etaS ?? Number.NaN)).toBe(true);
+        const trajN = snap?.trajectoryCount ?? 0;
+        expect(trajN).toBeLessThanOrEqual(SYSTEM_SPACE_TRAJECTORY_SAMPLES);
+        for (let i = 0; i < trajN; i++) {
+          const pt = snap?.trajectoryPreview[i];
+          expect(Number.isFinite(pt?.x ?? Number.NaN)).toBe(true);
+        }
+      } finally {
+        setSystemSpaceWasmDisabledForTest(false);
+      }
+    }
+
+    // 5. 64-trial deterministic fuzz alternating WASM & TS across extreme positions, controls, and transitions.
+    const nextRand = makePrng(0x5a001234);
+    const wFuzz = createWorld([SYSTEM_SPACE_FLAG]);
+    setRing(wFuzz, baseSpec, { ...gatePort.pos }, [0, 0]);
+    try {
+      for (let trial = 0; trial < 64; trial++) {
+        setSystemSpaceWasmDisabledForTest(trial % 2 === 1);
+        if (trial % 16 === 0) {
+          teleport(wFuzz, { ...gatePort.pos }, [0, 0]);
+          abortSystemSpaceToSurface(wFuzz);
+          stepTicks(wFuzz, 1, 1 / 60);
+          beginRimLaunch(wFuzz, { portId: gatePort.id, fastEngage: true });
+        } else if (trial % 16 === 9) {
+          beginReturnEntry(wFuzz);
+        } else {
+          setOrbitalControls(wFuzz, {
+            forward: trial % 7 === 0 ? Number.NaN : nextRand() * 2 - 1,
+            strafe: nextRand() * 2 - 1,
+            up: nextRand() * 2 - 1,
+            boost: trial % 3 === 0,
+            brake: trial % 5 === 0,
+            matchRingSpin: trial % 11 === 0,
+          });
+        }
+        if (trial % 13 === 0) {
+          wFuzz.view.pos.ts0 = 1e307;
+        }
+        const dtS = trial % 10 === 0 ? 1e308 : trial % 6 === 0 ? Number.NaN : 0.25;
+        stepTicks(wFuzz, 1, dtS);
+        const snap = getSystemSpaceState(wFuzz);
+        expect(snap).not.toBeNull();
+        expect(Number.isFinite(snap?.shipStarPos.x ?? Number.NaN)).toBe(true);
+        expect(Number.isFinite(snap?.shipStarVel.y ?? Number.NaN)).toBe(true);
+        expect(Number.isFinite(snap?.altitudeAboveFloorM ?? Number.NaN)).toBe(true);
+        expect(Number.isFinite(snap?.distanceFromRingAxisM ?? Number.NaN)).toBe(true);
+      }
+    } finally {
+      setSystemSpaceWasmDisabledForTest(false);
+    }
   });
 });
