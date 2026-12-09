@@ -35,24 +35,34 @@ export async function createGpu(gpu: GPU | undefined = globalThis.navigator?.gpu
   if (!gpu) throw new NoWebGpuError('WebGPU is not available in this worker');
   const adapter = await gpu.requestAdapter({ powerPreference: 'high-performance' });
   if (!adapter) throw new NoWebGpuError('no WebGPU adapter');
-  const timestamps = adapter.features.has('timestamp-query');
+  const timestamps = Boolean(adapter.features?.has('timestamp-query'));
   const requiredFeatures: GPUFeatureName[] = [];
   if (timestamps) requiredFeatures.push('timestamp-query');
-  if (adapter.features.has('texture-compression-bc')) {
+  if (adapter.features?.has('texture-compression-bc')) {
     requiredFeatures.push('texture-compression-bc');
   }
   const device = await adapter.requestDevice({ requiredFeatures, label: 'arcward' });
-  const a = adapter.info;
-  const info: Record<string, string> = {
-    vendor: a.vendor,
-    architecture: a.architecture,
-    device: a.device,
-    description: a.description,
-  };
-  for (const k of RECORDED_LIMITS) info[k] = String(device.limits[k]);
-  const features = [...device.features].map(String).sort();
-  obs.event('gpu', { ...info, features: features.join(','), timestamps });
-  watchDevice(device);
-  const vram = attachVramTracker(device);
-  return { adapter, device, info, features, timestamps, vram };
+  if (!device) throw new NoWebGpuError('no WebGPU device');
+  try {
+    const a = adapter.info;
+    const info: Record<string, string> = {
+      vendor: a?.vendor ?? '',
+      architecture: a?.architecture ?? '',
+      device: a?.device ?? '',
+      description: a?.description ?? '',
+    };
+    for (const k of RECORDED_LIMITS) info[k] = String(device.limits?.[k] ?? '');
+    const features = device.features ? [...device.features].map(String).sort() : [];
+    obs.event('gpu', { ...info, features: features.join(','), timestamps });
+    watchDevice(device);
+    const vram = attachVramTracker(device);
+    return { adapter, device, info, features, timestamps, vram };
+  } catch (err) {
+    try {
+      device.destroy();
+    } catch {
+      // Ignore secondary teardown error so the original failure surfaces.
+    }
+    throw err;
+  }
 }

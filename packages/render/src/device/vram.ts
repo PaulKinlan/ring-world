@@ -135,7 +135,8 @@ const ASTC_BLOCKS: Readonly<Record<string, VramFormatBlock>> = {
 
 /** Returns the texel/block footprint for any standard WebGPU texture format. */
 export function formatBlockLayout(format: GPUTextureFormat | string): VramFormatBlock {
-  const bpp = UNCOMPRESSED_BYTES[format];
+  if (typeof format !== 'string') return BLOCK_1X1_4;
+  const bpp = Object.hasOwn(UNCOMPRESSED_BYTES, format) ? UNCOMPRESSED_BYTES[format] : undefined;
   if (bpp === 1) return BLOCK_1X1_1;
   if (bpp === 2) return BLOCK_1X1_2;
   if (bpp === 4) return BLOCK_1X1_4;
@@ -165,7 +166,7 @@ export function formatBlockLayout(format: GPUTextureFormat | string): VramFormat
     const rest = format.slice(5);
     const dash = rest.indexOf('-');
     const dim = dash > 0 ? rest.slice(0, dash) : rest;
-    return ASTC_BLOCKS[dim] ?? BLOCK_4X4_16;
+    return Object.hasOwn(ASTC_BLOCKS, dim) ? (ASTC_BLOCKS[dim] ?? BLOCK_4X4_16) : BLOCK_4X4_16;
   }
   return BLOCK_1X1_4;
 }
@@ -176,6 +177,9 @@ function positiveInt(raw: unknown, fallback = 1): number {
 }
 
 function readExtent3D(size: GPUExtent3D): [number, number, number] {
+  if (!size || typeof size !== 'object') {
+    return [1, 1, 1];
+  }
   if (Array.isArray(size)) {
     return [positiveInt(size[0]), positiveInt(size[1]), positiveInt(size[2])];
   }
@@ -188,12 +192,20 @@ function readExtent3D(size: GPUExtent3D): [number, number, number] {
 }
 
 function mipExtent(base: number, level: number): number {
-  if (level >= 32) return 1;
-  return Math.max(1, base >>> level);
+  if (level <= 0) return Math.max(1, base);
+  if (base <= 0xffff_ffff) {
+    if (level >= 32) return 1;
+    return Math.max(1, base >>> level);
+  }
+  if (level >= 53) return 1;
+  return Math.max(1, Math.floor(base / 2 ** level));
 }
 
 /** Estimates exact GPU VRAM bytes for a WebGPU texture descriptor (including mips, arrays, and MSAA). */
 export function estimateTextureBytes(desc: GPUTextureDescriptor): number {
+  if (!desc || typeof desc !== 'object' || !desc.size || typeof desc.size !== 'object') {
+    return 0;
+  }
   const [rawW, rawH, rawD] = readExtent3D(desc.size);
   const dim = desc.dimension ?? '2d';
   const is1D = dim === '1d';
@@ -220,13 +232,15 @@ export function estimateTextureBytes(desc: GPUTextureDescriptor): number {
 
 /** Estimates exact GPU VRAM bytes for a WebGPU buffer descriptor (4-byte aligned). */
 export function estimateBufferBytes(desc: GPUBufferDescriptor): number {
+  if (!desc || typeof desc !== 'object') return 0;
   const raw = Number.isFinite(desc.size) && desc.size > 0 ? desc.size : 0;
-  return Math.ceil(raw / 4) * 4;
+  const aligned = Math.ceil(raw / 4) * 4;
+  return Number.isFinite(aligned) ? aligned : 0;
 }
 
 /** Maps a WebGPU resource label to its VRAM accounting subsystem. */
 export function classifyVramSubsystem(label: string | undefined): VramSubsystem {
-  if (!label) return 'other';
+  if (typeof label !== 'string' || !label) return 'other';
   const s = label.toLowerCase();
 
   if (s.includes('shadow') || s.includes('csm')) return 'shadows';
@@ -349,6 +363,9 @@ export class VramTracker {
   #totalDestroys = 0;
   #lastReportMs = Number.NEGATIVE_INFINITY;
   #detached = false;
+  #wrappedCreateTexture = false;
+  #wrappedCreateBuffer = false;
+  #wrappedDestroy = false;
 
   constructor(device: GPUDevice, opts: VramTrackerOptions = {}) {
     this.#device = device;
@@ -372,12 +389,16 @@ export class VramTracker {
       descriptor: GPUTextureDescriptor,
     ): GPUTexture {
       const tex = tracker.#origCreateTexture.call(this, descriptor);
-      tracker.#recordAllocation(
-        tex,
-        estimateTextureBytes(descriptor),
-        classifyVramSubsystem(descriptor.label),
-        true,
-      );
+      try {
+        tracker.#recordAllocation(
+          tex,
+          estimateTextureBytes(descriptor),
+          classifyVramSubsystem(descriptor?.label),
+          true,
+        );
+      } catch {
+        // Telemetry/accounting must never hide a freshly allocated GPU texture.
+      }
       return tex;
     };
 
@@ -386,18 +407,25 @@ export class VramTracker {
       descriptor: GPUBufferDescriptor,
     ): GPUBuffer {
       const buf = tracker.#origCreateBuffer.call(this, descriptor);
-      tracker.#recordAllocation(
-        buf,
-        estimateBufferBytes(descriptor),
-        classifyVramSubsystem(descriptor.label),
-        false,
-      );
+      try {
+        tracker.#recordAllocation(
+          buf,
+          estimateBufferBytes(descriptor),
+          classifyVramSubsystem(descriptor?.label),
+          false,
+        );
+      } catch {
+        // Telemetry/accounting must never hide a freshly allocated GPU buffer.
+      }
       return buf;
     };
 
     const wrappedDestroy = function (this: GPUDevice): undefined {
-      tracker.detach();
-      tracker.#origDestroy.call(this);
+      try {
+        tracker.detach();
+      } finally {
+        tracker.#origDestroy.call(this);
+      }
       return undefined;
     };
 
@@ -407,18 +435,22 @@ export class VramTracker {
         configurable: true,
         writable: true,
       });
+      this.#wrappedCreateTexture = true;
       Object.defineProperty(device, 'createBuffer', {
         value: wrappedCreateBuffer,
         configurable: true,
         writable: true,
       });
+      this.#wrappedCreateBuffer = true;
       Object.defineProperty(device, 'destroy', {
         value: wrappedDestroy,
         configurable: true,
         writable: true,
       });
+      this.#wrappedDestroy = true;
     } catch {
-      // Frozen mock devices remain usable with manual record/release or zero-throw fallback.
+      // Roll back any partial property installs on frozen/non-configurable mock devices.
+      this.#restoreDeviceMethods();
     }
 
     if (device.lost && typeof device.lost.then === 'function') {
@@ -463,6 +495,7 @@ export class VramTracker {
 
   /** Zero-allocation lookup of live bytes currently held by a subsystem. */
   subsystemBytes(subsystem: VramSubsystem): number {
+    if (!Object.hasOwn(SUBSYSTEM_INDEX, subsystem)) return 0;
     return this.#bySubsystem[SUBSYSTEM_INDEX[subsystem]] ?? 0;
   }
 
@@ -492,6 +525,11 @@ export class VramTracker {
    */
   maybeReport(nowMs: number = this.#now()): boolean {
     if (!Number.isFinite(nowMs)) return false;
+    if (nowMs < this.#lastReportMs) {
+      // Non-monotonic clock jump backward: rebase throttle timestamp so reporting does not stall.
+      this.#lastReportMs = nowMs;
+      return false;
+    }
     if (nowMs - this.#lastReportMs < this.#reportIntervalMs) return false;
     this.#lastReportMs = nowMs;
     obs.count(VRAM_METRIC, Math.round(this.#totalBytes));
@@ -514,35 +552,47 @@ export class VramTracker {
     this.#bySubsystem.fill(0);
     this.#liveTextures = 0;
     this.#liveBuffers = 0;
+    this.#restoreDeviceMethods();
+  }
 
+  #restoreDeviceMethods(): void {
     try {
       const dev = this.#device as unknown as Record<string, unknown>;
-      if (this.#hadOwnCreateTexture) {
-        Object.defineProperty(this.#device, 'createTexture', {
-          value: this.#origCreateTexture,
-          configurable: true,
-          writable: true,
-        });
-      } else {
-        delete dev.createTexture;
+      if (this.#wrappedCreateTexture) {
+        this.#wrappedCreateTexture = false;
+        if (this.#hadOwnCreateTexture) {
+          Object.defineProperty(this.#device, 'createTexture', {
+            value: this.#origCreateTexture,
+            configurable: true,
+            writable: true,
+          });
+        } else {
+          delete dev.createTexture;
+        }
       }
-      if (this.#hadOwnCreateBuffer) {
-        Object.defineProperty(this.#device, 'createBuffer', {
-          value: this.#origCreateBuffer,
-          configurable: true,
-          writable: true,
-        });
-      } else {
-        delete dev.createBuffer;
+      if (this.#wrappedCreateBuffer) {
+        this.#wrappedCreateBuffer = false;
+        if (this.#hadOwnCreateBuffer) {
+          Object.defineProperty(this.#device, 'createBuffer', {
+            value: this.#origCreateBuffer,
+            configurable: true,
+            writable: true,
+          });
+        } else {
+          delete dev.createBuffer;
+        }
       }
-      if (this.#hadOwnDestroy) {
-        Object.defineProperty(this.#device, 'destroy', {
-          value: this.#origDestroy,
-          configurable: true,
-          writable: true,
-        });
-      } else {
-        delete dev.destroy;
+      if (this.#wrappedDestroy) {
+        this.#wrappedDestroy = false;
+        if (this.#hadOwnDestroy) {
+          Object.defineProperty(this.#device, 'destroy', {
+            value: this.#origDestroy,
+            configurable: true,
+            writable: true,
+          });
+        } else {
+          delete dev.destroy;
+        }
       }
     } catch {
       // Ignore on frozen mock devices.
@@ -565,16 +615,22 @@ export class VramTracker {
     else this.#liveBuffers++;
     this.#totalAllocations++;
 
-    const origDestroy = resource.destroy;
+    const origDestroy =
+      resource && (typeof resource === 'object' || typeof resource === 'function')
+        ? resource.destroy
+        : undefined;
     let released = false;
     const tracker = this;
     if (typeof origDestroy === 'function') {
       const wrappedDestroy = function (this: GPUTexture | GPUBuffer): void {
-        if (!released) {
-          released = true;
-          tracker.#releaseAllocation(safeBytes, idx, isTexture);
+        try {
+          if (!released) {
+            released = true;
+            tracker.#releaseAllocation(safeBytes, idx, isTexture);
+          }
+        } finally {
+          origDestroy.call(this);
         }
-        origDestroy.call(this);
       };
       try {
         Object.defineProperty(resource, 'destroy', {
@@ -587,7 +643,11 @@ export class VramTracker {
       }
     }
 
-    this.maybeReport();
+    try {
+      this.maybeReport();
+    } catch {
+      // Telemetry failures must not break resource creation.
+    }
   }
 
   #releaseAllocation(bytes: number, idx: number, isTexture: boolean): void {
@@ -597,7 +657,11 @@ export class VramTracker {
     if (isTexture) this.#liveTextures = Math.max(0, this.#liveTextures - 1);
     else this.#liveBuffers = Math.max(0, this.#liveBuffers - 1);
     this.#totalDestroys++;
-    this.maybeReport();
+    try {
+      this.maybeReport();
+    } catch {
+      // Telemetry failures must not break resource destruction.
+    }
   }
 }
 
@@ -620,7 +684,11 @@ export function vramTrackerFor(device: GPUDevice): VramTracker | null {
 /** Resolves the VRAM ceiling (bytes) for either `Quality` (`'low'|'high'`) or `QualityLevel`. */
 export function vramCeilingForQuality(quality: Quality | QualityLevel): number {
   const level: QualityLevel =
-    quality === 'laptop' || quality === 'hero' ? quality : QUALITY_LEVEL_OF[quality];
+    quality === 'laptop' || quality === 'hero'
+      ? quality
+      : Object.hasOwn(QUALITY_LEVEL_OF, quality)
+        ? QUALITY_LEVEL_OF[quality]
+        : 'laptop';
   return level === 'hero' ? VRAM_CEILING_BYTES.high : VRAM_CEILING_BYTES.low;
 }
 
@@ -725,7 +793,8 @@ export class VramGovernor {
   ): Readonly<VramGuidance> {
     this.#quality = quality;
     const ceiling = this.ceilingBytes;
-    const used = this.#tracker.totalBytes;
+    const rawUsed = this.#tracker.totalBytes;
+    const used = Number.isFinite(rawUsed) && rawUsed > 0 ? rawUsed : 0;
     const ratio = ceiling > 0 ? used / ceiling : 0;
 
     const prev = this.#pressure;
@@ -742,7 +811,7 @@ export class VramGovernor {
         (prev === 'high' && ratio < HIGH_DOWN) ||
         (prev === 'elevated' && ratio < ELEVATED_DOWN);
       if (belowRecovery && Number.isFinite(nowMs)) {
-        if (!Number.isFinite(this.#recoverySinceMs)) {
+        if (!Number.isFinite(this.#recoverySinceMs) || nowMs < this.#recoverySinceMs) {
           this.#recoverySinceMs = nowMs;
         }
         if (nowMs - this.#recoverySinceMs >= this.#dwellMs) {
@@ -758,7 +827,8 @@ export class VramGovernor {
     const isLow =
       quality === 'low' ||
       quality === 'laptop' ||
-      (quality !== 'hero' && QUALITY_LEVEL_OF[quality] === 'laptop');
+      (quality !== 'hero' &&
+        (!Object.hasOwn(QUALITY_LEVEL_OF, quality) || QUALITY_LEVEL_OF[quality] === 'laptop'));
 
     const g = this.#guidance;
     g.pressure = next;

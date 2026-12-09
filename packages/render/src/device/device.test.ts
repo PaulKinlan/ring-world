@@ -78,4 +78,46 @@ describe('createGpu feature negotiation', () => {
   it('throws NoWebGpuError when navigator.gpu is missing', async () => {
     await expect(createGpu(undefined)).rejects.toBeInstanceOf(NoWebGpuError);
   });
+
+  it('handles adapters without adapter.info and null requestDevice cleanly (#1913)', async () => {
+    const adapterNoInfo = {
+      features: new Set<string>(),
+      info: undefined,
+      async requestDevice(): Promise<GPUDevice> {
+        return {
+          features: new Set<string>(),
+          limits: { maxTextureDimension2D: 4096 },
+          lost: new Promise<GPUDeviceLostInfo>(() => {}),
+          addEventListener() {},
+          removeEventListener() {},
+          createTexture: () => ({ destroy() {} }),
+          createBuffer: () => ({ destroy() {} }),
+          destroy() {},
+        } as unknown as GPUDevice;
+      },
+    };
+    const res = await createGpu({
+      async requestAdapter() {
+        return adapterNoInfo as unknown as GPUAdapter;
+      },
+    } as unknown as GPU);
+    expect(res.info.vendor).toBe('');
+    expect(res.info.architecture).toBe('');
+    expect(res.info.maxTextureDimension2D).toBe('4096');
+    res.vram.detach();
+
+    const adapterNullDevice = {
+      features: new Set<string>(),
+      async requestDevice() {
+        return null;
+      },
+    };
+    await expect(
+      createGpu({
+        async requestAdapter() {
+          return adapterNullDevice as unknown as GPUAdapter;
+        },
+      } as unknown as GPU),
+    ).rejects.toBeInstanceOf(NoWebGpuError);
+  });
 });
