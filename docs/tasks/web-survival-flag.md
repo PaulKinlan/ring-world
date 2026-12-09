@@ -8,6 +8,7 @@ owns:
   - docs/tasks/web-survival-flag.md
   - apps/web/src/flags/survival.ts
   - apps/web/src/flags/survival.test.ts
+  - apps/web/src/flags/survival.browser.test.ts
   - apps/web/src/survival/**
 depends_on: [app-shell]
 critical_path: false
@@ -33,9 +34,8 @@ and when activated bridges `sim-survival` (`SURVIVAL_HUD_EVENT`, `SURVIVAL_READY
 - `apps/web`: `App`, `FeatureFlag`, `hasOpenModalDialog`, `isEditableKeyTarget`.
 - `@arcward/core`: `deltaPosS`, `floorMod`, `RingPos`, `RingSpec`.
 - `@arcward/light`: `createLightSample`, `lightAtInto`.
-- `@arcward/sim` (`sim-survival`, `sim-inventory`; local Stage-1 mirror in
-  `apps/web/src/survival/mirror.ts` until `#1336` and `#1358` merge).
-- `@arcward/ui` (`ui-survival`, `ui-inventory` DOM event bridges `#1345` / `#1360`).
+- `@arcward/sim` (`sim-survival` `#1336`, `sim-inventory` `#1358`: `createSurvivalState`, `stepSurvivalState`, `computeAlertLevel`, `DEFAULT_SURVIVAL_TUNING`, `createInventoryPack`, `grantPackItem`, `consumePackItem`, `craftPackRecipe`, `dropPackSlot`, `syncRecipeStatusList`, `exportInventorySnapshot`, `importInventorySnapshot`, HUD/action event constants).
+- `@arcward/ui` (`ui-survival` `#1345`, `ui-inventory` `#1360` DOM event bridges).
 
 ## Produces
 

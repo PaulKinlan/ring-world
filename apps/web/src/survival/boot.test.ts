@@ -1,8 +1,5 @@
 import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
-import { describe, expect, it } from 'vitest';
-import type { App, AppRingUpdate } from '../app.ts';
-import { attachSurvivalBridge, SURVIVAL_TOGGLE_KEY, shouldIgnoreSurvivalHotkey } from './boot.ts';
 import {
   INVENTORY_ACTION_EVENT,
   INVENTORY_HUD_EVENT,
@@ -12,7 +9,10 @@ import {
   SURVIVAL_HUD_EVENT,
   SURVIVAL_READY_EVENT,
   type SurvivalHudDetail,
-} from './mirror.ts';
+} from '@arcward/sim';
+import { describe, expect, it } from 'vitest';
+import type { App, AppRingUpdate } from '../app.ts';
+import { attachSurvivalBridge, SURVIVAL_TOGGLE_KEY, shouldIgnoreSurvivalHotkey } from './boot.ts';
 
 class MockDoc extends EventTarget {
   readonly documentElement = { classList: { contains: () => false } };

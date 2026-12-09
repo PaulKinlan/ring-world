@@ -5,39 +5,43 @@ import { deltaPosS, floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
-import type { App } from '../app.ts';
-import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import {
-  computeMirrorAlertLevel,
-  consumeMirrorSlot,
-  craftMirrorRecipe,
-  createInventoryMirrorPack,
-  createSurvivalMirrorState,
-  dropMirrorSlot,
+  computeAlertLevel,
+  consumePackItem,
+  craftPackRecipe,
+  createInventoryPack,
+  createSurvivalState,
+  DEFAULT_SURVIVAL_TUNING,
+  dropPackSlot,
+  exportInventorySnapshot,
+  grantPackItem,
   INVENTORY_ACTION_EVENT,
   INVENTORY_HUD_EVENT,
   INVENTORY_READY_EVENT,
   type InventoryActionDetail,
   type InventoryHudDetail,
+  type InventoryPack,
   type InventoryRecipeStatus,
-  type MirrorInventoryState,
+  importInventorySnapshot,
   SURVIVAL_ACTION_EVENT,
   SURVIVAL_HUD_EVENT,
   SURVIVAL_READY_EVENT,
   type SurvivalActionDetail,
   type SurvivalHudDetail,
-  type SurvivalPollEnv,
-  seedStarterInventoryMirror,
-  stepSurvivalMirror,
-  syncMirrorRecipeStatuses,
-} from './mirror.ts';
+  type SurvivalState,
+  type SurvivalStepInputs,
+  stepSurvivalState,
+  syncRecipeStatusList,
+} from '@arcward/sim';
+import type { App } from '../app.ts';
+import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 
 /** Default HUD & survival poll cadence (2 Hz — calm pacing, < 0.1 ms/poll). */
 export const SURVIVAL_POLL_MS = 500;
 /** Collision-free hotkey toggling both survival vitals and pack HUDs without pausing sim. */
 export const SURVIVAL_TOGGLE_KEY = 'KeyB';
 
-const SHELTER_RADIUS_M = 14;
+const SHELTER_RADIUS_M = DEFAULT_SURVIVAL_TUNING.defaultShelterRadiusM;
 const STORAGE_PREFIX = 'arcward.survival.v1.';
 
 export interface SurvivalBridgeSnapshot {
@@ -97,62 +101,87 @@ function airDensityApprox(spec: RingSpec, hM: number): number {
   return Math.max(0, Math.min(1, base * Math.exp(-alt / scaleH)));
 }
 
-function loadPackFromStorage(specKey: string, pack: MirrorInventoryState): void {
+function seedStarterInventory(pack: InventoryPack): void {
+  if (pack.slots.length > 0) return;
+  grantPackItem(pack, 'freshwater-flask', 1, true);
+  grantPackItem(pack, 'trail-ration', 1, true);
+  grantPackItem(pack, 'native-fruit', 3, true);
+  grantPackItem(pack, 'moss-kelp', 1, true);
+  grantPackItem(pack, 'reed-fibre', 3, true);
+  grantPackItem(pack, 'clay', 2, true);
+  grantPackItem(pack, 'resin-wood', 2, true);
+}
+
+function loadPackFromStorage(specKey: string, pack: InventoryPack): void {
   try {
     const raw = globalThis.localStorage?.getItem(`${STORAGE_PREFIX}${specKey}`);
     if (!raw) {
-      seedStarterInventoryMirror(pack);
+      seedStarterInventory(pack);
       return;
     }
-    const parsed = JSON.parse(raw) as Partial<MirrorInventoryState>;
-    if (!parsed || !Array.isArray(parsed.slots)) {
-      seedStarterInventoryMirror(pack);
-      return;
+    const parsed: unknown = JSON.parse(raw);
+    if (!importInventorySnapshot(pack, parsed)) {
+      seedStarterInventory(pack);
     }
-    pack.slots.length = 0;
-    for (const s of parsed.slots) {
-      if (s && typeof s.itemId === 'string' && Number.isFinite(s.count) && s.count > 0) {
-        pack.slots.push({
-          itemId: s.itemId,
-          label: typeof s.label === 'string' ? s.label : s.itemId,
-          kind: s.kind ?? 'terrain',
-          count: Math.trunc(s.count),
-          maxStack: Number.isFinite(s.maxStack) ? Math.trunc(s.maxStack) : 16,
-          unitWeightKg: Number.isFinite(s.unitWeightKg) ? s.unitWeightKg : 0.5,
-          totalWeightKg: Number.isFinite(s.totalWeightKg) ? s.totalWeightKg : 0.5,
-        });
-      }
-    }
-    pack.weightKg = Number.isFinite(parsed.weightKg) ? (parsed.weightKg as number) : 0;
-    pack.harvestedCount = Number.isFinite(parsed.harvestedCount)
-      ? Math.trunc(parsed.harvestedCount as number)
-      : 0;
-    pack.craftedCount = Number.isFinite(parsed.craftedCount)
-      ? Math.trunc(parsed.craftedCount as number)
-      : 0;
-    pack.salvagedCount = Number.isFinite(parsed.salvagedCount)
-      ? Math.trunc(parsed.salvagedCount as number)
-      : 0;
   } catch {
-    seedStarterInventoryMirror(pack);
+    seedStarterInventory(pack);
   }
 }
 
-function savePackToStorage(specKey: string, pack: Readonly<MirrorInventoryState>): void {
+function savePackToStorage(specKey: string, pack: Readonly<InventoryPack>): void {
   try {
     globalThis.localStorage?.setItem(
       `${STORAGE_PREFIX}${specKey}`,
-      JSON.stringify({
-        slots: pack.slots,
-        weightKg: pack.weightKg,
-        harvestedCount: pack.harvestedCount,
-        craftedCount: pack.craftedCount,
-        salvagedCount: pack.salvagedCount,
-      }),
+      JSON.stringify(exportInventorySnapshot(pack)),
     );
   } catch {
     // Ignore storage quota or private-mode restrictions cleanly.
   }
+}
+
+function syncSurvivalHudDetail(
+  target: {
+    active: boolean;
+    visible?: boolean;
+    hydration: number;
+    nutrition: number;
+    warmth: number;
+    air: number;
+    health: number;
+    ambientTempC: number;
+    airDensity: number;
+    wetness: number;
+    sheltered: boolean;
+    pressurized: boolean;
+    alert: SurvivalHudDetail['alert'];
+    hazards: SurvivalHudDetail['hazards'];
+    needsRespawn: boolean;
+    lastFallSpeedMps: number;
+    lastFallDamage: number;
+    respawnCount: number;
+  },
+  src: Readonly<SurvivalState>,
+  active: boolean,
+  visible: boolean,
+): void {
+  target.active = active;
+  target.visible = visible;
+  target.hydration = src.hydration;
+  target.nutrition = src.nutrition;
+  target.warmth = src.warmth;
+  target.air = src.air;
+  target.health = src.health;
+  target.ambientTempC = src.ambientTempC;
+  target.airDensity = src.airDensity;
+  target.wetness = src.wetness;
+  target.sheltered = src.sheltered;
+  target.pressurized = src.pressurized;
+  target.alert = src.alert;
+  target.hazards = src.hazards;
+  target.needsRespawn = src.needsRespawn;
+  target.lastFallSpeedMps = src.lastFallSpeedMps;
+  target.lastFallDamage = src.lastFallDamage;
+  target.respawnCount = src.respawnCount;
 }
 
 /** Attaches the lazy `?flags=survival` simulation & HUD bridge onto `app`. */
@@ -171,8 +200,8 @@ export function attachSurvivalBridge(
 
   const lightScratch = createLightSample();
   const recipeStatuses: InventoryRecipeStatus[] = [];
-  const survival = createSurvivalMirrorState(true);
-  let pack = createInventoryMirrorPack();
+  const survival: SurvivalState = createSurvivalState(true);
+  let pack: InventoryPack = createInventoryPack();
 
   let curSpec = app.spec;
   let curKey = curSpec ? ringKey(curSpec) : '';
@@ -182,10 +211,12 @@ export function attachSurvivalBridge(
   const resetForRing = (spec: RingSpec | undefined): void => {
     curSpec = spec;
     curKey = spec ? ringKey(spec) : '';
-    const base = createSurvivalMirrorState(true);
+    const base = createSurvivalState(true);
     Object.assign(survival, base);
-    survival.hazards = { ...base.hazards };
-    pack = createInventoryMirrorPack();
+    Object.assign(survival.hazards, base.hazards);
+    survival.sheltered = true;
+    survival.hazards.sheltered = true;
+    pack = createInventoryPack();
     if (spec) loadPackFromStorage(curKey, pack);
     const curView = app.readCurrentView?.();
     shelterPos =
@@ -195,7 +226,43 @@ export function attachSurvivalBridge(
 
   resetForRing(curSpec);
 
-  const invHud: InventoryHudDetail = {
+  const survHud = {
+    active: true,
+    visible: true,
+    hydration: survival.hydration,
+    nutrition: survival.nutrition,
+    warmth: survival.warmth,
+    air: survival.air,
+    health: survival.health,
+    ambientTempC: survival.ambientTempC,
+    airDensity: survival.airDensity,
+    wetness: survival.wetness,
+    sheltered: survival.sheltered,
+    pressurized: survival.pressurized,
+    alert: survival.alert,
+    hazards: survival.hazards,
+    needsRespawn: survival.needsRespawn,
+    lastFallSpeedMps: survival.lastFallSpeedMps,
+    lastFallDamage: survival.lastFallDamage,
+    respawnCount: survival.respawnCount,
+  };
+
+  const invHud: {
+    active: boolean;
+    visible?: boolean;
+    maxSlots: number;
+    usedSlots: number;
+    weightKg: number;
+    maxWeightKg: number;
+    overloaded: boolean;
+    sheltered: boolean;
+    slots: InventoryHudDetail['slots'];
+    recipes: InventoryHudDetail['recipes'];
+    harvestedCount: number;
+    craftedCount: number;
+    salvagedCount: number;
+    dropOnDeathPolicy: 'drop-shelter';
+  } = {
     active: true,
     visible: true,
     maxSlots: pack.maxSlots,
@@ -212,23 +279,30 @@ export function attachSurvivalBridge(
     dropOnDeathPolicy: 'drop-shelter',
   };
 
-  const envScratch: SurvivalPollEnv = {
+  const envScratch: SurvivalStepInputs = {
     altitudeM: 0,
-    airDensity: 1,
-    sunVisible: 1,
+    exerting: false,
     inWater: false,
     inFreshwater: false,
     sheltered: true,
     pressurized: false,
+    airDensity: 1,
+    sunVisible: 1,
+    biomeHeatC: 0,
+    precipCooling: 0,
     windMps: 3,
-    exerting: false,
+    stalledPlate: false,
+    breachProximity: 0,
+    landingSpeedMps: 0,
+    fallDampingFactor: 1,
+    crouchDrink: false,
   };
 
   const emitHud = (): void => {
     if (!doc) return;
     survival.active = active;
-    survival.visible = visible;
-    syncMirrorRecipeStatuses(pack, survival.sheltered, recipeStatuses);
+    syncSurvivalHudDetail(survHud, survival, active, visible);
+    syncRecipeStatusList(pack, survival.sheltered, recipeStatuses);
     invHud.active = active;
     invHud.visible = visible;
     invHud.maxSlots = pack.maxSlots;
@@ -243,8 +317,16 @@ export function attachSurvivalBridge(
     invHud.craftedCount = pack.craftedCount;
     invHud.salvagedCount = pack.salvagedCount;
 
-    doc.dispatchEvent(new CustomEvent(SURVIVAL_HUD_EVENT, { detail: survival }));
+    doc.dispatchEvent(new CustomEvent(SURVIVAL_HUD_EVENT, { detail: survHud }));
     doc.dispatchEvent(new CustomEvent(INVENTORY_HUD_EVENT, { detail: invHud }));
+  };
+
+  const snapshot = (): SurvivalBridgeSnapshot => {
+    syncSurvivalHudDetail(survHud, survival, active, visible);
+    return {
+      survival: { ...survHud, hazards: { ...survival.hazards } },
+      inventory: { ...invHud, slots: [...invHud.slots], recipes: [...invHud.recipes] },
+    };
   };
 
   const sampleNow = (): SurvivalBridgeSnapshot => {
@@ -253,7 +335,7 @@ export function attachSurvivalBridge(
       const view = app.readCurrentView?.();
       if (!view) {
         emitHud();
-        return { survival, inventory: invHud };
+        return snapshot();
       }
       const pos = view.pos;
       const nowTimeS = Number.isFinite(view.timeS) ? view.timeS : (lastClockS ?? 0);
@@ -275,41 +357,32 @@ export function attachSurvivalBridge(
       const inWater = pos.h <= waterLevelM + 0.15;
       const inFresh = inWater && groundH > waterLevelM - 4;
 
-      const env = envScratch as {
-        altitudeM: number;
-        airDensity: number;
-        sunVisible: number;
-        inWater: boolean;
-        inFreshwater: boolean;
-        sheltered: boolean;
-        pressurized: boolean;
-        windMps: number;
-        exerting: boolean;
-      };
-      env.altitudeM = pos.h;
-      env.airDensity = airDensityApprox(spec, pos.h);
-      env.sunVisible = lightScratch.sunVisible;
-      env.inWater = inWater;
-      env.inFreshwater = inFresh;
-      env.sheltered = sheltered;
-      env.pressurized = false;
-      env.windMps = Math.max(0, pos.h * 0.01);
-      env.exerting = false;
+      envScratch.altitudeM = pos.h;
+      envScratch.airDensity = airDensityApprox(spec, pos.h);
+      envScratch.sunVisible = lightScratch.sunVisible;
+      envScratch.inWater = inWater;
+      envScratch.inFreshwater = inFresh;
+      envScratch.sheltered = sheltered;
+      envScratch.pressurized = false;
+      envScratch.windMps = Math.max(0, pos.h * 0.01);
+      envScratch.exerting = false;
 
-      stepSurvivalMirror(survival, env, dtS);
+      stepSurvivalState(survival, envScratch, dtS, DEFAULT_SURVIVAL_TUNING);
     }
     emitHud();
-    return { survival, inventory: invHud };
+    return snapshot();
   };
 
   const applyConsumable = (dH: number, dN: number, dW: number): void => {
     survival.hydration = Math.min(100, survival.hydration + dH);
     survival.nutrition = Math.min(100, survival.nutrition + dN);
     survival.warmth = Math.min(100, survival.warmth + dW);
-    survival.hazards.dehydrated = survival.hydration < 30;
-    survival.hazards.hungry = survival.nutrition < 25;
-    survival.hazards.chilled = survival.warmth < 30;
-    survival.alert = computeMirrorAlertLevel(survival);
+    survival.hazards.dehydrated = survival.hydration <= DEFAULT_SURVIVAL_TUNING.warningThreshold;
+    survival.hazards.hungry = survival.nutrition <= DEFAULT_SURVIVAL_TUNING.warningThreshold;
+    survival.hazards.chilled =
+      survival.warmth <= DEFAULT_SURVIVAL_TUNING.warningThreshold ||
+      survival.ambientTempC < DEFAULT_SURVIVAL_TUNING.coldThresholdC;
+    survival.alert = computeAlertLevel(survival, DEFAULT_SURVIVAL_TUNING);
   };
 
   const onSurvivalAction = (ev: Event): void => {
@@ -321,8 +394,8 @@ export function attachSurvivalBridge(
         (s) => s.itemId === 'freshwater-flask' || s.itemId === 'filter-canteen',
       );
       if (flaskIdx >= 0) {
-        const res = consumeMirrorSlot(pack, flaskIdx);
-        if (res) applyConsumable(res.hydration, res.nutrition, res.warmth);
+        const res = consumePackItem(pack, flaskIdx, true);
+        if (res.consumed) applyConsumable(res.hydrationGain, res.nutritionGain, res.warmthGain);
       } else {
         applyConsumable(survival.sheltered ? 35 : 20, 0, 0);
       }
@@ -332,8 +405,8 @@ export function attachSurvivalBridge(
           s.itemId === 'trail-ration' || s.itemId === 'native-fruit' || s.itemId === 'moss-kelp',
       );
       if (foodIdx >= 0) {
-        const res = consumeMirrorSlot(pack, foodIdx);
-        if (res) applyConsumable(res.hydration, res.nutrition, res.warmth);
+        const res = consumePackItem(pack, foodIdx, true);
+        if (res.consumed) applyConsumable(res.hydrationGain, res.nutritionGain, res.warmthGain);
       } else if (survival.sheltered) {
         applyConsumable(5, 30, 0);
       }
@@ -341,20 +414,21 @@ export function attachSurvivalBridge(
       if (survival.sheltered) {
         survival.warmth = Math.min(100, survival.warmth + 35);
         survival.health = Math.min(100, survival.health + 10);
-        survival.hazards.chilled = survival.warmth < 30;
-        survival.alert = computeMirrorAlertLevel(survival);
+        survival.hazards.chilled = survival.warmth <= DEFAULT_SURVIVAL_TUNING.warningThreshold;
+        survival.alert = computeAlertLevel(survival, DEFAULT_SURVIVAL_TUNING);
       }
     } else if (detail.action === 'respawn') {
-      survival.hydration = 70;
-      survival.nutrition = 70;
-      survival.warmth = 80;
+      survival.hydration = DEFAULT_SURVIVAL_TUNING.respawnHydration;
+      survival.nutrition = DEFAULT_SURVIVAL_TUNING.respawnNutrition;
+      survival.warmth = DEFAULT_SURVIVAL_TUNING.respawnWarmth;
       survival.air = 100;
-      survival.health = 85;
+      survival.health = DEFAULT_SURVIVAL_TUNING.respawnHealth;
       survival.needsRespawn = false;
       survival.respawnCount += 1;
       survival.sheltered = true;
+      survival.hazards.sheltered = true;
       survival.hazards.incapacitated = false;
-      survival.alert = computeMirrorAlertLevel(survival);
+      survival.alert = computeAlertLevel(survival, DEFAULT_SURVIVAL_TUNING);
     }
     if (curSpec) savePackToStorage(curKey, pack);
     emitHud();
@@ -365,15 +439,15 @@ export function attachSurvivalBridge(
     const detail = (ev as CustomEvent<InventoryActionDetail>).detail;
     if (!detail) return;
     if (detail.action === 'craft' && detail.recipeId) {
-      craftMirrorRecipe(pack, detail.recipeId, survival.sheltered);
+      craftPackRecipe(pack, detail.recipeId, survival.sheltered, true);
     } else if (detail.action === 'consume' && typeof detail.slotIndex === 'number') {
-      const res = consumeMirrorSlot(pack, detail.slotIndex);
-      if (res) applyConsumable(res.hydration, res.nutrition, res.warmth);
+      const res = consumePackItem(pack, detail.slotIndex, true);
+      if (res.consumed) applyConsumable(res.hydrationGain, res.nutritionGain, res.warmthGain);
     } else if (detail.action === 'drop-slot' && typeof detail.slotIndex === 'number') {
-      dropMirrorSlot(pack, detail.slotIndex, detail.quantity ?? 1);
+      dropPackSlot(pack, detail.slotIndex, detail.quantity ?? 1);
     } else if (detail.action === 'clear-overflow') {
       while (pack.weightKg > pack.maxWeightKg && pack.slots.length > 0) {
-        dropMirrorSlot(pack, pack.slots.length - 1, 1);
+        dropPackSlot(pack, pack.slots.length - 1, 1);
       }
     }
     if (curSpec) savePackToStorage(curKey, pack);
@@ -428,9 +502,7 @@ export function attachSurvivalBridge(
       if (!stopped) emitHud();
     },
     sampleNow,
-    getSnapshot() {
-      return { survival, inventory: invHud };
-    },
+    getSnapshot: snapshot,
     stop() {
       if (stopped) return;
       stopped = true;
