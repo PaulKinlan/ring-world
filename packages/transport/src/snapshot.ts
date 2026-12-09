@@ -137,10 +137,12 @@ export class SnapshotReader {
   readonly #bytes: Uint8Array;
   #received = 0;
 
-  /** Pass the shared buffer, or null to read copies that arrive by `receive` or `listen`. */
-  constructor(source: SharedArrayBuffer | null, opts: SnapshotReaderOptions) {
-    if (source !== null && !isShared(source)) {
-      throw new RangeError('SnapshotReader: source must be a SharedArrayBuffer or null');
+  /** Pass the shared buffer (or an in-process ArrayBuffer), or null to read copies that arrive by `receive` or `listen`. */
+  constructor(source: SharedArrayBuffer | ArrayBuffer | null, opts: SnapshotReaderOptions) {
+    if (source !== null && !(source instanceof ArrayBuffer) && !isShared(source)) {
+      throw new RangeError(
+        'SnapshotReader: source must be a SharedArrayBuffer, ArrayBuffer, or null',
+      );
     }
     if (
       !opts ||
@@ -151,11 +153,11 @@ export class SnapshotReader {
       throw new RangeError('SnapshotReader: expected options with non-empty name');
     }
     this.#name = opts.name;
-    this.shared = source !== null;
+    this.shared = source !== null && isShared(source);
     const safeBytes = assertSnapshotBytes('SnapshotReader', opts.bytes);
     if (source !== null && source.byteLength !== safeBytes) {
       throw new RangeError(
-        `SnapshotReader: shared buffer length (${source.byteLength}) does not match expected bytes (${safeBytes})`,
+        `SnapshotReader: buffer length (${source.byteLength}) does not match expected bytes (${safeBytes})`,
       );
     }
     const buffer = source ?? new ArrayBuffer(safeBytes);

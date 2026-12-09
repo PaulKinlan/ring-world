@@ -128,7 +128,7 @@ describe('IndexedHeap', () => {
     expect(typeof errorText(throwingToString)).toBe('string');
   });
 
-  it('guards SnapshotWriter and SnapshotReader against malformed inputs and plain ArrayBuffer as shared source (#2110)', () => {
+  it('guards SnapshotWriter and SnapshotReader against malformed inputs and preserves ArrayBuffer non-shared flag (#2110)', () => {
     const buf = new ArrayBuffer(64);
     expect(() => new SnapshotWriter(buf, null as unknown as { name: 'view' })).toThrow(RangeError);
     expect(() => new SnapshotWriter(null as unknown as ArrayBuffer, { name: 'view' })).toThrow(
@@ -137,10 +137,15 @@ describe('IndexedHeap', () => {
     const w = new SnapshotWriter(buf, { name: 'view' });
     expect(() => w.write(null as unknown as () => void, {})).toThrow(RangeError);
 
-    // Plain ArrayBuffer must not be accepted as a SharedArrayBuffer source.
+    // Non-buffer source must throw RangeError; plain ArrayBuffer is accepted for in-process callers with shared === false.
     expect(
-      () => new SnapshotReader(buf as unknown as SharedArrayBuffer, { name: 'view', bytes: 64 }),
+      () => new SnapshotReader({} as unknown as SharedArrayBuffer, { name: 'view', bytes: 64 }),
     ).toThrow(RangeError);
+    expect(
+      () => new SnapshotReader(undefined as unknown as null, { name: 'view', bytes: 64 }),
+    ).toThrow(RangeError);
+    const abReader = new SnapshotReader(buf, { name: 'view', bytes: 64 });
+    expect(abReader.shared).toBe(false);
     expect(() => new SnapshotReader(null, null as unknown as { name: 'view'; bytes: 64 })).toThrow(
       RangeError,
     );
