@@ -3,6 +3,58 @@
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
+const VALID_RING_KEY_RE = /^[a-z0-9][a-z0-9._:-]{0,63}$/i;
+const VISIT_WORLD_FLAGS = 'living-explore,live-presence,shared-edits';
+
+/**
+ * Builds a validated 1-click Visit World launch URL for `/admin#worlds`.
+ * Returns `null` if `ringKey` fails the canonical ring-key pattern.
+ */
+export function buildVisitWorldUrl(ringKey: string): string | null {
+  const k = typeof ringKey === 'string' ? ringKey.trim() : '';
+  if (!VALID_RING_KEY_RE.test(k)) return null;
+  return `https://arcward.app/w/${encodeURIComponent(k)}?flags=${VISIT_WORLD_FLAGS}`;
+}
+
+export interface WorldRowFilterable {
+  readonly ringKey?: string;
+  readonly generator?: string;
+  readonly ends?: string;
+  readonly hasAgentActivity?: boolean;
+}
+
+export interface AgentRowFilterable {
+  readonly authorId?: string;
+}
+
+/** Filters active shared-world rows and AI-agent rows case-insensitively by `query`. */
+export function filterWorldRecords<R extends WorldRowFilterable, A extends AgentRowFilterable>(
+  rings: readonly R[],
+  agents: readonly A[],
+  query: string,
+): { readonly rings: readonly R[]; readonly agents: readonly A[] } {
+  const q = query.trim().toLowerCase();
+  if (!q) return { rings, agents };
+  return {
+    rings: rings.filter((r) => {
+      const hay = [
+        r.ringKey ?? '',
+        r.generator ?? '',
+        r.ends ?? '',
+        r.hasAgentActivity ? 'ai agent' : '',
+      ]
+        .join(' ')
+        .toLowerCase();
+      return hay.includes(q);
+    }),
+    agents: agents.filter((a) =>
+      String(a.authorId ?? '')
+        .toLowerCase()
+        .includes(q),
+    ),
+  };
+}
+
 export function adminPage(who: string, env: string): string {
   return `<!doctype html>
 <html lang="en">
@@ -252,7 +304,7 @@ const views = {
       ['records', 'Records', 'num'], ['events', 'Events', 'num'], ['errors', 'Errors', 'num'], ['reports', 'Reports', 'num'],
       ['build', 'Build'], ['address', 'Where', 'address']], (r) => r.errors ? 'warn' : '');
   },
-  async worlds() {
+  async worlds({ q }) {
     const w = await api('/world/summary');
     const a = w.actorCounts || { humanOps: 0, agentOps: 0, distinctHumans: 0, distinctAgents: 0 };
     const tile = (n, label, cls) => el('div', { class: 'tile' }, el('b', cls ? { class: cls } : {}, fmtNum(n)), el('span', {}, label));
@@ -301,8 +353,14 @@ const views = {
     const ringLink = (r) => {
       const k = String(r.ringKey || '');
       return /^[a-z0-9][a-z0-9._:-]{0,63}$/i.test(k)
-        ? el('a', { href: '/w/' + encodeURIComponent(k), target: '_blank', rel: 'noopener' }, '/w/' + k)
+        ? el('a', { href: '/w/' + encodeURIComponent(k), target: '_blank', rel: 'noopener noreferrer' }, '/w/' + k)
         : k;
+    };
+    const visitLink = (r) => {
+      const k = String(r.ringKey || '');
+      if (!/^[a-z0-9][a-z0-9._:-]{0,63}$/i.test(k)) return '';
+      const href = 'https://arcward.app/w/' + encodeURIComponent(k) + '?flags=living-explore,live-presence,shared-edits';
+      return el('a', { href, target: '_blank', rel: 'noopener noreferrer' }, 'Visit World');
     };
     const fillAction = (r) => el('button', {
       type: 'button',
@@ -311,6 +369,56 @@ const views = {
         authorInput.focus();
       },
     }, 'Select for rollback');
+
+    const allRings = w.topRings || [];
+    const allAgents = w.topAgents || [];
+    const filterInput = el('input', {
+      type: 'search',
+      name: 'worldFilter',
+      value: q || '',
+      placeholder: 'Filter by ring key, agent ID, or generator…',
+      size: '34',
+      'aria-label': 'Filter shared worlds and AI agents',
+    });
+    const filterSummary = el('span', { class: 'note', role: 'status', 'aria-live': 'polite' });
+    const ringsBox = el('div', {});
+    const agentsBox = el('div', {});
+    const renderFiltered = () => {
+      const term = filterInput.value.trim().toLowerCase();
+      const rings = term
+        ? allRings.filter((r) => [r.ringKey || '', r.generator || '', r.ends || '', r.hasAgentActivity ? 'ai agent' : ''].join(' ').toLowerCase().includes(term))
+        : allRings;
+      const agents = term
+        ? allAgents.filter((ag) => String(ag.authorId || '').toLowerCase().includes(term))
+        : allAgents;
+      filterSummary.textContent = term
+        ? 'Showing ' + rings.length + '/' + allRings.length + ' worlds, ' + agents.length + '/' + allAgents.length + ' agents.'
+        : '';
+      ringsBox.replaceChildren(table(rings, [
+        [ringLink, 'World'],
+        ['worldOpCount', 'World ops', 'num'],
+        ['editOpCount', 'Shared edits', 'num'],
+        ['regionCount', 'Regions', 'num'],
+        [(r) => r.hasAgentActivity ? 'yes' : 'no', 'AI activity'],
+        ['lastActivityMs', 'Last activity', 'time'],
+        [visitLink, 'Launch'],
+      ]));
+      agentsBox.replaceChildren(table(agents, [
+        ['authorId', 'Agent ID'],
+        ['worldOps', 'World ops', 'num'],
+        ['sharedEdits', 'Shared edits', 'num'],
+        ['totalOps', 'Total ops', 'num'],
+        ['lastActivityMs', 'Last activity', 'time'],
+        [fillAction, 'Moderation'],
+      ]));
+    };
+    filterInput.oninput = renderFiltered;
+    renderFiltered();
+    const filterBar = el('div', { class: 'card-form' },
+      el('label', {}, 'Filter worlds & agents', filterInput),
+      filterSummary,
+    );
+
     return [
       el('div', { class: 'tiles' },
         tile(w.totalWorldOps, 'world ops'),
@@ -326,24 +434,12 @@ const views = {
       el('h2', {}, '1-Click Author Rollback'),
       form,
       statusLine,
+      el('h2', {}, 'Filter Active Worlds & AI Agents'),
+      filterBar,
       el('h2', {}, 'Top Active Shared Worlds'),
-      table(w.topRings || [], [
-        [ringLink, 'World'],
-        ['worldOpCount', 'World ops', 'num'],
-        ['editOpCount', 'Shared edits', 'num'],
-        ['regionCount', 'Regions', 'num'],
-        [(r) => r.hasAgentActivity ? 'yes' : 'no', 'AI activity'],
-        ['lastActivityMs', 'Last activity', 'time'],
-      ]),
+      ringsBox,
       el('h2', {}, 'Top Active AI Agents'),
-      table(w.topAgents || [], [
-        ['authorId', 'Agent ID'],
-        ['worldOps', 'World ops', 'num'],
-        ['sharedEdits', 'Shared edits', 'num'],
-        ['totalOps', 'Total ops', 'num'],
-        ['lastActivityMs', 'Last activity', 'time'],
-        [fillAction, 'Moderation'],
-      ]),
+      agentsBox,
     ];
   },
   async api() {
