@@ -10,7 +10,7 @@ import { getPlayerGround } from '../player/system.ts';
 import { activeWater, dryWaterState, getWaterState, waterEnabled } from '../water/state.ts';
 import { setCraftControllingView } from './control.ts';
 import { airDensityAt, ringOmegaRadS, rotatingFrameAccel } from './physics.ts';
-import { createCraftState, resetCraftAux, sampleCraftSupport } from './step.ts';
+import { createCraftState, resetCraftAux, sampleCraftSupport, sanitisePos } from './step.ts';
 import { DEFAULT_CRAFT_TUNING } from './tuning.ts';
 import type { CraftAccel, CraftState, CraftTier, MountedCraftTier } from './types.ts';
 
@@ -120,13 +120,17 @@ export function mountCraft(world: World, tier: MountedCraftTier): void {
       : EYE_HEIGHT_M;
 
   const ring = world.ring;
-  const baseH = world.view.pos.h - prevEyeOffset;
+  const C =
+    ring && Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0
+      ? ring.circumferenceM
+      : 64;
   rt.state.pos.ts0 = world.view.pos.ts0;
   rt.state.pos.s = world.view.pos.s;
   rt.state.pos.u = world.view.pos.u;
-  rt.state.pos.h = baseH;
+  rt.state.pos.h = world.view.pos.h - prevEyeOffset;
+  sanitisePos(rt.state.pos);
+  wrapPos(rt.state.pos, C);
   if (ring) {
-    wrapPos(rt.state.pos, ring.circumferenceM);
     const ground = resolveCraftGround(rt, world, ring);
     const water = waterEnabled(world) ? activeWater(world) : null;
     const sup = sampleCraftSupport(rt.state.pos, ground, water);
@@ -177,12 +181,17 @@ export function dismountCraft(world: World): void {
   const prevTier = rt.state.tier;
   const ring = world.ring;
 
+  sanitisePos(rt.state.pos);
   let footH = rt.state.pos.h;
   if (ring) {
+    const C =
+      Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0 ? ring.circumferenceM : 64;
+    wrapPos(rt.state.pos, C);
     const ground = resolveCraftGround(rt, world, ring);
     const water = waterEnabled(world) ? activeWater(world) : null;
     const sup = sampleCraftSupport(rt.state.pos, ground, water);
     footH = Math.max(sup.supportH, footH);
+    rt.state.pos.h = footH;
   }
 
   rt.state.pos.h = footH;
