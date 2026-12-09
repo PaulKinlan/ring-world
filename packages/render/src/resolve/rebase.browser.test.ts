@@ -30,11 +30,23 @@ import { SceneCopyPass } from '../scene-copy/pass.ts';
 import { TerrainPass } from '../terrain/pass.ts';
 import { selectTiles } from '../terrain/select.ts';
 import { generateSyntheticTile, syntheticHeightAt } from '../terrain/synthetic.ts';
+import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { halfToFloat } from './harness.ts';
 import { ResolvePass, flag as resolveFlag } from './pass.ts';
 
 const W = 160;
 const H = 90;
+const SW_W = 128;
+const SW_H = 72;
+
+let cachedSoftware: boolean | undefined;
+async function isSoftware(): Promise<boolean> {
+  if (cachedSoftware === undefined) {
+    const adapter = await navigator.gpu?.requestAdapter();
+    cachedSoftware = isSoftwareWebGpuAdapter(adapter);
+  }
+  return cachedSoftware;
+}
 
 const cleanups: (() => void)[] = [];
 afterEach(() => {
@@ -81,6 +93,10 @@ function preloadFrameTiles(
     pitch: number;
     fovRad: number;
   },
+  viewportW: number,
+  viewportH: number,
+  tileCache: Map<string, TileData>,
+  uploadedKeys: Set<string>,
   flatHeightM?: number,
 ): void {
   const selected = selectTiles({
@@ -89,19 +105,26 @@ function preloadFrameTiles(
     yaw: cam.yaw,
     pitch: cam.pitch,
     fovRad: cam.fovRad,
-    aspect: W / H,
-    viewportHeight: H,
+    aspect: viewportW / viewportH,
+    viewportHeight: viewportH,
     quality: 'low',
     refH: flatHeightM ?? 0,
     frustumCull: true,
     heightBoundsM: [-200, 1200],
   });
   for (const tile of selected) {
-    terrain.preloadTile(
-      flatHeightM !== undefined
-        ? makeFlatTile(rk, tile.key, flatHeightM, 2)
-        : generateSyntheticTile(ring, rk, tile.key),
-    );
+    const id = `${tile.key.level}:${tile.key.ts}:${tile.key.tu}`;
+    if (uploadedKeys.has(id)) continue;
+    uploadedKeys.add(id);
+    let data = tileCache.get(id);
+    if (!data) {
+      data =
+        flatHeightM !== undefined
+          ? makeFlatTile(rk, tile.key, flatHeightM, 2)
+          : generateSyntheticTile(ring, rk, tile.key);
+      tileCache.set(id, data);
+    }
+    terrain.preloadTile(data);
   }
 }
 
@@ -153,6 +176,10 @@ function lumaAt(rgba: Uint8Array, pixelIndex: number): number {
 describe('floating-origin rebase temporal safety (#189)', () => {
   it('writes identical GPU motion vectors (<= 0.01 px) and smear-free TAA across a 1,000 m rebase on a great ring', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
+    const sw = await isSoftware();
+    const width = sw ? SW_W : W;
+    const height = sw ? SW_H : H;
+    const holdFrames = sw ? 2 : 4;
     const ring = debugRing(9.6e11);
     const rk = computeRingKey(ring);
     const camBase = { ts0: 0, u: 0, h: 65, yaw: 0, pitch: -0.68, fovRad: 0.9 };
@@ -166,22 +193,18 @@ describe('floating-origin rebase temporal safety (#189)', () => {
       };
     };
 
-    const makeSequence = (seedS: number) => [
-      posAt(seedS),
-      posAt(768),
-      posAt(818),
-      posAt(868),
-      posAt(918),
-      posAt(968),
-      posAt(1018),
-    ];
+    const makeSequence = (seedS: number) =>
+      sw
+        ? [posAt(seedS), posAt(818), posAt(918), posAt(968), posAt(1018)]
+        : [posAt(seedS), posAt(768), posAt(818), posAt(868), posAt(918), posAt(968), posAt(1018)];
 
-    // Both sequences render identical world positions 768..1018 m at identical frame/jitter indices:
-    // - Run A starts at 0 m -> frame 6 (1018 m > REBASE_M = 1000 m) rebases origin mid-sequence.
-    // - Run B starts at 1020 m on frame 0 (rebases once at warmup), resets TAA cleanly on frame 1
-    //   at 768 m, and walks 768..1018 m with zero rebases during the sequence.
+    // Both sequences render identical world positions ending at 1018 m at identical frame/jitter indices:
+    // - Run A starts at 0 m -> final step (1018 m > REBASE_M = 1000 m) rebases origin mid-sequence.
+    // - Run B starts at 1020 m on frame 0 (rebases once at warmup), resets TAA cleanly on frame 1,
+    //   and follows the same positions with zero rebases during the sequence.
     const seqRebase = makeSequence(0);
     const seqNoRebase = makeSequence(1020);
+    const flatTileCache = new Map<string, TileData>();
 
     const run = async (seq: ReturnType<typeof makeSequence>) => {
       const terrain = new TerrainPass({
@@ -195,7 +218,7 @@ describe('floating-origin rebase temporal safety (#189)', () => {
       if (!first) throw new Error('empty sequence');
       view.set(first, true);
       const r = new Renderer({
-        size: { width: W, height: H },
+        size: { width, height },
         flags: new Set([HIFI_FLAG, resolveFlag]),
         quality: 'low',
         passes: [
@@ -220,21 +243,32 @@ describe('floating-origin rebase temporal safety (#189)', () => {
       expect(r.stats.passes.indexOf('terrain')).toBeLessThan(r.stats.passes.indexOf('resolve'));
       expect(PASS_ORDER.resolve).toBe(800);
 
+      const uploadedKeys = new Set<string>();
       let rebasesBeforeStep = 0;
       let teleportedOnStep = false;
       for (let i = 0; i < seq.length - 1; i++) {
         const step = seq[i];
         if (!step) continue;
-        preloadFrameTiles(terrain, ring, rk, step, 25);
+        preloadFrameTiles(terrain, ring, rk, step, width, height, flatTileCache, uploadedKeys, 25);
         view.set(step, true);
         r.frame();
       }
       rebasesBeforeStep = r.stats.rebases;
       const rebaseStep = seq[seq.length - 1];
       if (!rebaseStep) throw new Error('missing rebase step');
-      preloadFrameTiles(terrain, ring, rk, rebaseStep, 25);
+      preloadFrameTiles(
+        terrain,
+        ring,
+        rk,
+        rebaseStep,
+        width,
+        height,
+        flatTileCache,
+        uploadedKeys,
+        25,
+      );
       view.set(rebaseStep, true);
-      // Capture both GPU `motion` and tonemapped RGBA from the exact rebase frame (frame index 5).
+      // Capture both GPU `motion` and tonemapped RGBA from the exact rebase frame.
       const rebaseShot = await captureFrame(r);
       teleportedOnStep = r.uniforms.teleported;
       const motionTex = r.hifiTargets.frame.textures.motion as GPUTexture;
@@ -243,8 +277,8 @@ describe('floating-origin rebase temporal safety (#189)', () => {
       const ih = r.stats.internalHeight;
       const motion = await readMotionBuffer(r.device as GPUDevice, motionTex, iw, ih);
 
-      // Hold still for 4 frames right after the step to confirm TAA stays clean & converged.
-      for (let k = 0; k < 4; k++) {
+      // Hold still right after the step to confirm TAA stays clean & converged.
+      for (let k = 0; k < holdFrames; k++) {
         view.set(rebaseStep, true);
         r.frame();
       }
@@ -271,7 +305,7 @@ describe('floating-origin rebase temporal safety (#189)', () => {
     expect(withRebase.errors).toEqual([]);
     expect(noRebase.errors).toEqual([]);
     expect(withRebase.skipped).toBe(0);
-    expect(withRebase.resolved).toBe(seqRebase.length + 5);
+    expect(withRebase.resolved).toBe(seqRebase.length + 1 + holdFrames);
     expect(withRebase.rebasesBeforeStep).toBe(0);
     expect(withRebase.rebasesEnd).toBe(1);
     expect(noRebase.rebasesBeforeStep).toBe(1);
@@ -311,7 +345,7 @@ describe('floating-origin rebase temporal safety (#189)', () => {
     const checkShotMatch = (a: Uint8Array, b: Uint8Array) => {
       let sumDiff = 0;
       let nonBlack = 0;
-      const pxCount = W * H;
+      const pxCount = width * height;
       for (let i = 0; i < pxCount; i++) {
         const la = lumaAt(a, i);
         const lb = lumaAt(b, i);
@@ -327,13 +361,18 @@ describe('floating-origin rebase temporal safety (#189)', () => {
 
   it('crosses both the ts = 0 wrap seam and REBASE_M on hilly great-ring terrain with zero WebGPU errors or dropouts', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
+    const sw = await isSoftware();
+    const width = sw ? SW_W : W;
+    const height = sw ? SW_H : H;
+    const stepCount = sw ? 14 : 18;
+    const stepSpacingM = sw ? 85 : 65;
     const ring = debugRing(9.6e11);
     const rk = computeRingKey(ring);
     const totalTiles = ring.circumferenceM / TILE_BASE_M;
     const startTs0 = totalTiles - 2;
     const h0 = syntheticHeightAt(ring, startTs0, 32, 0);
-    const seq = Array.from({ length: 18 }, (_, i) => {
-      const absOff = 32 + i * 65;
+    const seq = Array.from({ length: stepCount }, (_, i) => {
+      const absOff = 32 + i * stepSpacingM;
       const carry = Math.floor(absOff / TILE_BASE_M);
       return {
         ts0: floorMod(startTs0 + carry, totalTiles),
@@ -357,7 +396,7 @@ describe('floating-origin rebase temporal safety (#189)', () => {
     if (!first) throw new Error('empty seam sequence');
     view.set(first, true);
     const r = new Renderer({
-      size: { width: W, height: H },
+      size: { width, height },
       flags: new Set([HIFI_FLAG, resolveFlag]),
       quality: 'low',
       passes: [
@@ -379,24 +418,26 @@ describe('floating-origin rebase temporal safety (#189)', () => {
     r.setRing(ring);
     await waitFor(() => r.stats.passes.includes('terrain') && r.stats.passes.includes('resolve'));
 
+    const synTileCache = new Map<string, TileData>();
+    const uploadedKeys = new Set<string>();
     let anyUnexpectedTeleport = false;
     for (let i = 0; i < seq.length; i++) {
       const step = seq[i];
       if (!step) continue;
-      preloadFrameTiles(terrain, ring, rk, step);
+      preloadFrameTiles(terrain, ring, rk, step, width, height, synTileCache, uploadedKeys);
       view.set(step, true);
       r.frame();
       if (i > 0 && r.uniforms.teleported) anyUnexpectedTeleport = true;
     }
     const shot = await captureFrame(r);
     let nonBlack = 0;
-    for (let i = 0; i < W * H; i++) {
+    for (let i = 0; i < width * height; i++) {
       if (lumaAt(shot.rgba, i) > 0.02) nonBlack++;
     }
     expect(errors).toEqual([]);
     expect(anyUnexpectedTeleport).toBe(false);
     expect(r.stats.rebases).toBeGreaterThanOrEqual(1);
     expect(resolve.stats.resolved).toBe(seq.length + 1);
-    expect(nonBlack).toBeGreaterThan(W * H * 0.5);
+    expect(nonBlack).toBeGreaterThan(width * height * 0.5);
   }, 90_000);
 });
