@@ -353,4 +353,44 @@ describe('terminator-microclimate PR 1/2 — system discovery, flag dormancy & m
     );
     expect(activeMs).toBeLessThan(0.2); // real budget 0.02 ms (10x Rule 9 CI guard)
   });
+
+  it('isolates getTerminatorWeatherState across ring switches, clears invalid-ring state, and resets lastPhase on ring switch / NaN pose (#1564)', () => {
+    const specA = ringSpecFromName('amber-reach', { ringClass: 'small' }).spec;
+    const specB = ringSpecFromName('silver-arch', { ringClass: 'small' }).spec;
+    const dawnA = timeForDayFraction(specA, 1_000, 0.25);
+    const dawnB = timeForDayFraction(specB, 1_000, 0.25);
+
+    const w = createWorld([TERMINATOR_WEATHER_FLAG]);
+    setTerminatorWeatherClimateProvider(w, (_spec, _sNorm, _uNorm, out) => {
+      out.rainMm = 1_600;
+      out.tempC = 11;
+      out.wetness = 0.78;
+    });
+    setRing(w, specA, { ts0: 15, s: 40, u: 0, h: 12 }, [0, 0]);
+    w.clock.timeS = dawnA;
+    stepTerminatorWeather(w);
+    expect(getTerminatorWeatherState(w)?.phase).toBe('dawn');
+
+    // Switching to specB must immediately hide specA's stale sample before the next tick runs.
+    setRing(w, specB, { ts0: 15, s: 40, u: 0, h: 12 }, [0, 0]);
+    expect(getTerminatorWeatherState(w)).toBeNull();
+
+    // Stepping on specB at dawn repopulates cleanly for specB.
+    w.clock.timeS = dawnB;
+    stepTerminatorWeather(w);
+    expect(getTerminatorWeatherState(w)?.phase).toBe('dawn');
+
+    // Non-finite pose resets sample and phase to 'none', then recovers cleanly on finite pose.
+    w.view.pos.s = Number.NaN;
+    stepTerminatorWeather(w);
+    expect(getTerminatorWeatherState(w)?.phase).toBe('none');
+    teleport(w, { ts0: 15, s: 40, u: 0, h: 12 }, [0, 0]);
+    stepTerminatorWeather(w);
+    expect(getTerminatorWeatherState(w)?.phase).toBe('dawn');
+
+    // Invalid ring geometry clears prior runtime sample instead of retaining stale state.
+    w.ring = { ...specB, circumferenceM: 0 };
+    stepTerminatorWeather(w);
+    expect(getTerminatorWeatherState(w)).toBeNull();
+  });
 });
