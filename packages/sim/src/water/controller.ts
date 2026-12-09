@@ -82,6 +82,15 @@ const scratchFrom: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 const scratchTo: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 const scratchLocal: [number, number, number] = [0, 0, 0];
 
+function isFiniteCapsulePos(capsule: CapsuleState): boolean {
+  return (
+    isFiniteRingPos(capsule.origin) &&
+    Number.isFinite(capsule.localS) &&
+    Number.isFinite(capsule.localU) &&
+    Number.isFinite(capsule.localH)
+  );
+}
+
 /**
  * Applies the water at the player to this tick's movement. Returns true when the player
  * swam this tick (the capsule has been moved: do not call `stepCapsule`); otherwise `move`
@@ -108,7 +117,8 @@ export function waterStep(
     state.kind === 'none' ||
     !Number.isFinite(state.surfaceM) ||
     !Number.isFinite(state.depthM) ||
-    state.depthM <= 0
+    state.depthM <= 0 ||
+    !isFiniteCapsulePos(capsule)
   ) {
     state.feetDepthM = 0;
     state.mode = 'dry';
@@ -192,7 +202,8 @@ export function stepSwim(
     !isValidCircumference(circumferenceM) ||
     !Number.isFinite(dtS) ||
     dtS <= 0 ||
-    !Number.isFinite(surfaceM)
+    !Number.isFinite(surfaceM) ||
+    !isFiniteCapsulePos(capsule)
   ) {
     return;
   }
@@ -245,6 +256,13 @@ export function stepSwim(
       break;
     }
     ringPosToLocal(o, hit.pos, circumferenceM, scratchLocal);
+    if (
+      !Number.isFinite(scratchLocal[0]) ||
+      !Number.isFinite(scratchLocal[1]) ||
+      !Number.isFinite(scratchLocal[2])
+    ) {
+      break;
+    }
     remS -= scratchLocal[0] - capsule.localS;
     remU -= scratchLocal[1] - capsule.localU;
     remH -= scratchLocal[2] - capsule.localH;

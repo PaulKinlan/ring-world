@@ -4,11 +4,13 @@
 //
 // Auto-discovered by `packages/sim/src/core/systems.ts` (`import.meta.glob('../*/system.ts')`).
 import type { System } from '../core/types.ts';
+import { isFiniteRingPos, isValidCircumference } from '../player/capsule.ts';
 import {
   activeWater,
   dryWaterState,
-  getWaterState,
   isSurfaceWater,
+  resetWaterIfPresent,
+  syncWaterStateForRing,
   waterEnabled,
 } from './state.ts';
 
@@ -16,14 +18,24 @@ export const system: System = {
   name: 'water',
   order: 50,
   tick(world) {
-    const state = getWaterState(world);
-    // Fly mode and scripted paths ignore water; so does a world without the flag.
-    if (!waterEnabled(world) || !world.ring || world.path || world.view.mode !== 'walk') {
-      if (state.kind !== 'none' || state.mode !== 'dry') dryWaterState(state);
+    // Fly mode and scripted paths ignore water; so does a world without the flag or a valid ring.
+    if (
+      !waterEnabled(world) ||
+      !world.ring ||
+      !isValidCircumference(world.ring.circumferenceM) ||
+      world.path ||
+      world.view.mode !== 'walk'
+    ) {
+      resetWaterIfPresent(world);
+      return;
+    }
+    const state = syncWaterStateForRing(world, world.ring);
+    const pos = world.view.pos;
+    if (!isFiniteRingPos(pos)) {
+      dryWaterState(state);
       return;
     }
     const water = activeWater(world);
-    const pos = world.view.pos;
     const sample = water?.waterAt(pos.ts0, pos.s, pos.u);
     if (
       !sample ||
