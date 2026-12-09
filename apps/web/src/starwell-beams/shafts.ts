@@ -1,0 +1,112 @@
+import { absS, fromAbsS, type RingPos, type RingSpec } from '@arcward/core';
+import { clamp, dcos, dsin, floorMod } from '@arcward/detmath';
+import { createLightSample, lightAtInto } from '@arcward/light';
+
+export type StarwellBeamKind = 'skylight' | 'biovent' | 'uplink';
+
+export interface StarwellBeamSpawnInput {
+  readonly pos: RingPos;
+  readonly radiusM: number;
+  readonly heightM: number;
+  readonly intensity: number;
+  readonly kind: StarwellBeamKind;
+  readonly phaseOffset: number;
+}
+
+export interface StarwellBeamFieldSample {
+  readonly beams: readonly StarwellBeamSpawnInput[];
+  readonly skyLight: number;
+  readonly airDensity: number;
+  readonly modeLabel: 'SKYLIGHT' | 'BIOVENT' | 'VACUUM';
+}
+
+const KINDS: readonly StarwellBeamKind[] = ['skylight', 'biovent', 'uplink'];
+const MAX_FIELD_BEAMS = 8;
+const SECTOR_STRIDE_M = 860;
+const TAU = 2 * Math.PI;
+
+function seedHash01(seed: bigint, slot: number): number {
+  let x = (seed ^ BigInt(slot * 0x9e3779b1 + 31)) & 0xffffffffn;
+  x = ((x >> 16n) ^ x) * 0x45d9f3bn;
+  x = ((x >> 16n) ^ x) * 0x45d9f3bn;
+  x = (x ^ (x >> 16n)) & 0xffffffffn;
+  return Number(x) / 4_294_967_296;
+}
+
+/**
+ * Computes deterministic vertical Starwell skylight & subterranean bioluminescent vent columns
+ * around `viewPos` via `@arcward/light` + `@arcward/detmath` (`0` banned `Math.*`/`Date`/`**`).
+ */
+export function computeStarwellBeamField(
+  spec: RingSpec,
+  viewPos: Readonly<RingPos>,
+  timeS: number,
+  reducedMotion = false,
+): StarwellBeamFieldSample {
+  const airDensity = Number.isFinite(spec?.atmosphere?.density)
+    ? clamp(spec.atmosphere.density, 0, 2)
+    : 0;
+  if (airDensity <= 0.005 || !Number.isFinite(spec?.circumferenceM) || spec.circumferenceM <= 0) {
+    return { beams: [], skyLight: 0, airDensity: 0, modeLabel: 'VACUUM' };
+  }
+
+  const safeTime = Number.isFinite(timeS) ? timeS : 0;
+  const light = createLightSample();
+  const baseS = absS(viewPos);
+  lightAtInto(spec, baseS, viewPos.u, safeTime, light);
+  const skyLight = clamp(light.skyLight, 0, 1.5);
+  const modeLabel = light.sunVisible <= 0.15 ? 'BIOVENT' : 'SKYLIGHT';
+  const seed = typeof spec.seed === 'bigint' ? spec.seed : 736n;
+  const shimmerTime = reducedMotion ? 0 : floorMod(safeTime, 3600);
+
+  const beams: StarwellBeamSpawnInput[] = [];
+  const centerCell = Math.floor(baseS / SECTOR_STRIDE_M);
+
+  for (let idx = 0; idx < MAX_FIELD_BEAMS; idx++) {
+    const cell = centerCell + idx - 3;
+    const h0 = seedHash01(seed, cell * 4 + 1);
+    const h1 = seedHash01(seed, cell * 4 + 2);
+    const h2 = seedHash01(seed, cell * 4 + 3);
+    const h3 = seedHash01(seed, cell * 4 + 4);
+
+    // Subterranean vents stay strongly visible during umbra; skylights peak during sunlit phases.
+    const kind =
+      modeLabel === 'BIOVENT'
+        ? idx % 2 === 0
+          ? 'biovent'
+          : 'uplink'
+        : (KINDS[Math.floor(h2 * KINDS.length) % KINDS.length] ?? 'skylight');
+
+    const absBeamS = (cell + 0.18 + 0.64 * h0) * SECTOR_STRIDE_M;
+    const posRaw = fromAbsS(absBeamS, spec.circumferenceM);
+    const uOffset = (h1 - 0.5) * 420 + 18 * dsin(shimmerTime * 0.12 + h3 * TAU);
+    const baseH = kind === 'biovent' ? -140 + (h2 - 0.5) * 40 : -70 + (h2 - 0.5) * 35;
+
+    const pulseMod = reducedMotion ? 1 : 0.92 + 0.08 * dcos(shimmerTime * 0.18 + h0 * TAU);
+    const baseIntensity =
+      kind === 'biovent'
+        ? clamp(0.85 + 0.3 * (1 - clamp(skyLight, 0, 1)), 0.7, 1.25)
+        : clamp(0.45 + 0.65 * clamp(skyLight, 0, 1), 0.4, 1.25);
+
+    beams.push({
+      pos: {
+        ts0: posRaw.ts0,
+        s: posRaw.s,
+        u: uOffset,
+        h: baseH,
+      },
+      radiusM: 22 + 24 * h2,
+      heightM: 640 + 520 * h3,
+      intensity: clamp(baseIntensity * pulseMod, 0.25, 1.35),
+      kind,
+      phaseOffset: h3,
+    });
+  }
+
+  return {
+    beams,
+    skyLight,
+    airDensity,
+    modeLabel,
+  };
+}
