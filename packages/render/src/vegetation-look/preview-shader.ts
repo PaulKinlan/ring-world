@@ -268,7 +268,12 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
     return vec4<f32>(0.95, 0.95, 0.95, 1.0);
   }
 
-  let ldr = pow(previewAces(col * 0.92), vec3<f32>(1.0 / 2.2));
+  let tm = previewAces(col * 0.92);
+  let ldr = select(
+    vec3<f32>(0.0),
+    pow(max(tm, vec3<f32>(1e-6)), vec3<f32>(1.0 / 2.2)),
+    tm > vec3<f32>(1e-6),
+  );
   return vec4<f32>(ldr, 1.0);
 }
 `,

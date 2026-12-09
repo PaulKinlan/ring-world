@@ -539,6 +539,10 @@ describe('foliage translucency, clump detail, and far-forest continuity (#162)',
     expect(VEGETATION_PREVIEW_WGSL).not.toContain('pow(mu, 6.0)');
     expect(VEGETATION_PREVIEW_WGSL).not.toContain('pow(mu, 48.0)');
     expect(VEGETATION_PREVIEW_WGSL).not.toContain('pow(mu, 4.0)');
+    expect(VEGETATION_PREVIEW_WGSL).not.toContain('pow(previewAces(');
+    expect(VEGETATION_PREVIEW_WGSL).toContain(
+      'pow(max(tm, vec3<f32>(1e-6)), vec3<f32>(1.0 / 2.2))',
+    );
     expect(VEGETATION_PREVIEW_WGSL).toContain('if (a <= 1e-12 || disc <= 0.0)');
   });
 });
