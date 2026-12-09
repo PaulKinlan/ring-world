@@ -292,14 +292,18 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let t0 = seg.x;
   let t1 = seg.y;
   let segLen = t1 - t0;
-  // Scale base step conservatively with distance so grazing mid-range clouds (15..30 km) do not
-  // under-sample into horizontal pancake slices while empty-space skipping stays fast.
-  let baseStepM = max(160.0, t0 * 0.024);
+  // Scale base step conservatively with distance so grazing mid-range clouds (15..40 km) use
+  // the hero step budget smoothly instead of slicing into horizontal pancakes (#1207).
+  let baseStepM = max(150.0, t0 * 0.016);
   let minSteps = min(CLOUD_STEPS, 20);
   let effectiveSteps = clamp(i32(ceil(segLen / baseStepM)), minSteps, CLOUD_STEPS);
   let dt = segLen / f32(effectiveSteps);
   let jit = select(0.5, cloudStepJitter(gid.xy, cu.temporal.w), cu.controls.z > 0.5);
   let detailAllowed = cu.controls.y > 0.5;
+  // Cap empty-space jump stride physically in metres so distant grazing rays never leap across
+  // an isolated cumulus tower (~1.2-2.2 km) in an un-jittered blind gap (#1207).
+  let maxCloudEmptyStride = clamp(i32(420.0 / max(dt, 1.0)), 1, min(CLOUD_MAX_EMPTY_STRIDE, 2));
+  let maxFastSkipStride = clamp(i32(900.0 / max(dt, 1.0)), 1, CLOUD_MAX_EMPTY_STRIDE);
 
   let sunLen = length(frame.sunDir.xyz);
   let sunDir = select(vec3<f32>(0.0, 0.0, 1.0), frame.sunDir.xyz / sunLen, sunLen > 1e-6);
@@ -370,6 +374,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   var i: i32 = 0;
   var emptyRun: i32 = 0;
   var prevStride: i32 = 1;
+  var skipPhased = false;
   var lastWeatherT: f32 = -1e9;
   var cachedCov: f32 = 0.0;
   var cachedInvEffThick: f32 = 0.0;
@@ -441,11 +446,13 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         i = max(0, i - (prevStride - 1));
         prevStride = 1;
         emptyRun = 0;
+        skipPhased = false;
         lastWeatherT = -1e9;
         continue;
       }
       emptyRun = 0;
       prevStride = 1;
+      skipPhased = false;
       let distFade = 1.0 - smoothstep(CLOUD_MAX_DISTANCE_M * 0.48, CLOUD_MAX_DISTANCE_M * 0.96, t);
       var d = coarseD;
       // Skip 32^3 detail erosion once voxels shrink below quarter-res pixel footprint or deep in opaque cloud.
@@ -528,13 +535,18 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
       i = i + 1;
     } else {
       emptyRun = emptyRun + 1;
-      var stride: i32 = 1;
+      var targetStride: i32 = 1;
       if (fastSkip) {
-        stride = CLOUD_MAX_EMPTY_STRIDE;
-      } else if (emptyRun >= 3) {
-        stride = CLOUD_MAX_EMPTY_STRIDE;
+        targetStride = maxFastSkipStride;
       } else if (emptyRun >= 1) {
-        stride = min(CLOUD_MAX_EMPTY_STRIDE, 2);
+        targetStride = maxCloudEmptyStride;
+      }
+      var stride = targetStride;
+      // Offset the first multi-step skip by per-pixel/frame jitter so every residue class mod
+      // targetStride is covered spatially and temporally with zero blind zones (#1207).
+      if (!skipPhased && targetStride > 1 && cu.controls.z > 0.5) {
+        stride = clamp(1 + i32(jit * f32(targetStride)), 1, targetStride);
+        skipPhased = true;
       }
       prevStride = stride;
       i = i + stride;

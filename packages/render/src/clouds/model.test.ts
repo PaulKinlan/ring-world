@@ -4,10 +4,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import {
   aboveLevel,
+  CLOUD_EMPTY_CLOUD_MAX_JUMP_M,
+  CLOUD_EMPTY_FAST_MAX_JUMP_M,
   CLOUD_SHADOW_SAMPLES,
   type CloudLayer,
   clamp01,
   cloudDensity,
+  cloudMarchStepConfig,
   cloudShadowMatrix,
   coverageRemap,
   type DensityField,
@@ -26,7 +29,7 @@ import {
   transformPoint,
 } from './model.ts';
 import { CloudNoise } from './noise.ts';
-import { CloudsPass } from './pass.ts';
+import { CLOUD_MARCH_WGSL, CloudsPass } from './pass.ts';
 import { CloudShadowMap, cloudShadowAtWgsl } from './shadowmap.ts';
 
 /** Radii of a small ring and of the largest great ring the game allows, metres. */
@@ -909,5 +912,55 @@ describe('clouds lifecycle and non-finite guards (#705)', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe('cloudMarchStepConfig & grazing empty-space stride caps (#1207)', () => {
+  it('utilizes the hero step budget on grazing rays and caps empty-space jump distances physically', () => {
+    // Grazing horizon ray (t0 = 25 km, t1 = 65 km, segLen = 40 km) on hero (96 steps, maxStride 4)
+    const grazingHero = cloudMarchStepConfig(25_000, 65_000, 96, 4);
+    expect(grazingHero.effectiveSteps).toBe(96);
+    expect(grazingHero.dtM).toBeCloseTo(40_000 / 96, 3);
+    // Inside cloudy weather: dt ≈ 417 m -> stride 1 (never skips over a cumulus lobe)
+    expect(grazingHero.maxCloudEmptyStride).toBe(1);
+    // Outside weather/height envelope: stride * dt <= 900 m (< 1 weather texel = 1.25 km)
+    expect(grazingHero.maxFastSkipStride * grazingHero.dtM).toBeLessThanOrEqual(
+      CLOUD_EMPTY_FAST_MAX_JUMP_M,
+    );
+
+    // Far grazing ray (t0 = 35 km, t1 = 70 km) on hero & laptop: stride collapses to 1
+    const farHero = cloudMarchStepConfig(35_000, 70_000, 96, 4);
+    expect(farHero.maxCloudEmptyStride).toBe(1);
+    expect(farHero.maxFastSkipStride).toBe(1);
+    const farLaptop = cloudMarchStepConfig(25_000, 65_000, 32, 2);
+    expect(farLaptop.effectiveSteps).toBe(32);
+    expect(farLaptop.maxCloudEmptyStride).toBe(1);
+    expect(farLaptop.maxFastSkipStride).toBe(1);
+
+    // Overhead ray (t0 = 1.5 km, t1 = 4 km): keeps fast empty-sky skipping while respecting metre caps
+    const overheadHero = cloudMarchStepConfig(1_500, 4_000, 96, 4);
+    expect(overheadHero.effectiveSteps).toBe(20);
+    expect(overheadHero.dtM).toBeCloseTo(125, 6);
+    expect(overheadHero.maxCloudEmptyStride).toBe(2);
+    expect(overheadHero.maxCloudEmptyStride * overheadHero.dtM).toBeLessThanOrEqual(
+      CLOUD_EMPTY_CLOUD_MAX_JUMP_M,
+    );
+    expect(overheadHero.maxFastSkipStride).toBe(4);
+    expect(overheadHero.maxFastSkipStride * overheadHero.dtM).toBeLessThanOrEqual(
+      CLOUD_EMPTY_FAST_MAX_JUMP_M,
+    );
+  });
+
+  it('handles degenerate, zero-length, and non-finite inputs safely', () => {
+    expect(cloudMarchStepConfig(10_000, 10_000, 96, 4).effectiveSteps).toBe(0);
+    expect(cloudMarchStepConfig(20_000, 10_000, 96, 4).effectiveSteps).toBe(0);
+    expect(cloudMarchStepConfig(Number.NaN, 10_000, 96, 4).effectiveSteps).toBeGreaterThan(0);
+    expect(cloudMarchStepConfig(1_500, Number.NaN, 96, 4).effectiveSteps).toBe(0);
+  });
+
+  it('keeps CLOUD_MARCH_WGSL empty-space stride caps and phase jitter wired', () => {
+    expect(CLOUD_MARCH_WGSL).toContain('maxCloudEmptyStride');
+    expect(CLOUD_MARCH_WGSL).toContain('maxFastSkipStride');
+    expect(CLOUD_MARCH_WGSL).toContain('var skipPhased = false;');
   });
 });

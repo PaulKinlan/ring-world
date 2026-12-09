@@ -409,6 +409,53 @@ export function henyeyGreenstein(mu: number, g: number): number {
   return (1 - g2) / (4 * Math.PI * Math.max(1 + g2 - 2 * cg * cmu, 1e-4) ** 1.5);
 }
 
+/** Maximum empty-space jump inside cloudy weather (metres) to prevent skipping cumulus lobes. */
+export const CLOUD_EMPTY_CLOUD_MAX_JUMP_M = 420;
+/** Maximum empty-space jump outside weather/height envelope (metres, < 1 weather texel). */
+export const CLOUD_EMPTY_FAST_MAX_JUMP_M = 900;
+
+export interface CloudMarchStepConfig {
+  readonly effectiveSteps: number;
+  readonly dtM: number;
+  readonly maxCloudEmptyStride: number;
+  readonly maxFastSkipStride: number;
+}
+
+/**
+ * Computes effective march steps, step length `dtM`, and physical metre-capped empty-space
+ * strides matching `CLOUD_MARCH_WGSL` line for line (#1207).
+ */
+export function cloudMarchStepConfig(
+  t0M: number,
+  t1M: number,
+  cloudSteps: number,
+  maxEmptyStride: number,
+): CloudMarchStepConfig {
+  const safeSteps = Math.max(1, Math.floor(Number.isFinite(cloudSteps) ? cloudSteps : 1));
+  const safeMaxStride = Math.max(
+    1,
+    Math.floor(Number.isFinite(maxEmptyStride) ? maxEmptyStride : 1),
+  );
+  const safeT0 = Number.isFinite(t0M) ? Math.max(0, t0M) : 0;
+  const segLen = Number.isFinite(t1M) ? Math.max(0, t1M - safeT0) : 0;
+  if (!(segLen > 0)) {
+    return { effectiveSteps: 0, dtM: 0, maxCloudEmptyStride: 1, maxFastSkipStride: 1 };
+  }
+  const baseStepM = Math.max(150, safeT0 * 0.016);
+  const minSteps = Math.min(safeSteps, 20);
+  const effectiveSteps = Math.min(safeSteps, Math.max(minSteps, Math.ceil(segLen / baseStepM)));
+  const dtM = segLen / effectiveSteps;
+  const maxCloudEmptyStride = Math.min(
+    Math.min(safeMaxStride, 2),
+    Math.max(1, Math.trunc(CLOUD_EMPTY_CLOUD_MAX_JUMP_M / Math.max(dtM, 1))),
+  );
+  const maxFastSkipStride = Math.min(
+    safeMaxStride,
+    Math.max(1, Math.trunc(CLOUD_EMPTY_FAST_MAX_JUMP_M / Math.max(dtM, 1))),
+  );
+  return { effectiveSteps, dtM, maxCloudEmptyStride, maxFastSkipStride };
+}
+
 /**
  * Star light reaching the eye from one sample, per unit of star radiance: the two-lobe
  * phase and Beer's law, summed over the multiple-scattering octaves. `opticalDepthToStar`
