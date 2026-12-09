@@ -21,6 +21,8 @@ struct EndcapVeilUniforms {
 @group(0) @binding(1) var<uniform> ev: EndcapVeilUniforms;
 @group(0) @binding(2) var depthTex: texture_depth_2d;
 
+override EV_HW_DEPTH: bool = false;
+
 struct VsOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) ndc: vec2<f32>,
@@ -34,8 +36,10 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
   } else if (vid == 2u) {
     p = vec2<f32>(-1.0, 3.0);
   }
+  let depthDims = textureDimensions(depthTex, 0);
+  let depthTexMissing = (depthDims.x | depthDims.y) == 0u;
   var out: VsOut;
-  out.pos = vec4<f32>(p, 0.0, 1.0);
+  out.pos = vec4<f32>(p, select(0.0, 2.0, depthTexMissing), 1.0);
   out.ndc = p;
   return out;
 }
@@ -132,12 +136,14 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     return vec4<f32>(0.0);
   }
 
-  // Strictly open-sky reversed-Z depth gate: opaque foreground terrain/water (`depth > 1e-6`) gets exact 0 bleed.
-  let dims = vec2<i32>(textureDimensions(depthTex));
-  let coord = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0, 0), max(dims - vec2<i32>(1, 1), vec2<i32>(0, 0)));
-  let sceneDepth = textureLoad(depthTex, coord, 0);
-  if (sceneDepth > 1e-6) {
-    return vec4<f32>(0.0);
+  // Strictly open-sky reversed-Z depth gate: hardware Early-Z handles ro-depth when EV_HW_DEPTH is true.
+  if (!EV_HW_DEPTH) {
+    let dims = vec2<i32>(textureDimensions(depthTex));
+    let coord = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0, 0), max(dims - vec2<i32>(1, 1), vec2<i32>(0, 0)));
+    let sceneDepth = textureLoad(depthTex, coord, 0);
+    if (sceneDepth > 1e-6) {
+      return vec4<f32>(0.0);
+    }
   }
 
   // Soft rim fade so there is zero hard seam where the end-cap meets the cylinder barrel at rNorm = 1.

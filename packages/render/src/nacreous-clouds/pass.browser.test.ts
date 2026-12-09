@@ -195,6 +195,98 @@ describe('NacreousCloudsPass (WebGPU, ?flags=nacreous-clouds)', () => {
     const occFrame = await captureFrame(occRenderer);
     expect(occPass.lastDrawCalls).toBe(1);
     expect(analyzeIridescence(occFrame.rgba).lit).toBe(0);
+
+    // 9. Wide-FOV dual-wing check (`yaw = 0, pitch = 0.25, fovRad = 1.65`) & coalesced hasReadOnlyDepth Early-Z (`NC_HW_DEPTH=1`): 0 leak on occluded terrain
+    view.set({ ts0: 0, s: 0, u: 0, h: 250, yaw: 0, pitch: 0.25, fovRad: 1.65, timeS: 10 }, true);
+    pass.setRing(ring);
+    renderer.setRing(ring);
+    const wideFrame = await captureFrame(renderer);
+    const wideStats = analyzeIridescence(wideFrame.rgba);
+    expect(wideStats.lit).toBeGreaterThan(200);
+    // Both left (x < 96) and right (x >= 96) wing sectors must illuminate cleanly with zero quad clipping.
+    let leftLit = 0;
+    let rightLit = 0;
+    for (let y = 0; y < 128; y++) {
+      for (let x = 0; x < 192; x++) {
+        const idx = (y * 192 + x) * 4;
+        if (
+          (wideFrame.rgba[idx] ?? 0) +
+            (wideFrame.rgba[idx + 1] ?? 0) +
+            (wideFrame.rgba[idx + 2] ?? 0) >
+          6
+        ) {
+          if (x < 96) leftLit++;
+          else rightLit++;
+        }
+      }
+    }
+    expect(leftLit).toBeGreaterThan(40);
+    expect(rightLit).toBeGreaterThan(40);
+
+    const wrapRoDepth = (inner: NacreousCloudsPass): RenderPass => ({
+      name: 'test-ro-host-wrap',
+      order: 354,
+      async init(gpu, rSpec) {
+        await inner.init(gpu, rSpec);
+      },
+      setRing(rSpec) {
+        inner.setRing(rSpec);
+      },
+      encode(ctx) {
+        const rp = ctx.encoder.beginRenderPass({
+          colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
+          depthStencilAttachment: { view: ctx.depthView, depthReadOnly: true },
+        });
+        try {
+          inner.encode({
+            ...ctx,
+            sharedColorPass: { encoder: rp, hasDepth: true, hasReadOnlyDepth: true },
+          } as unknown as typeof ctx);
+        } finally {
+          rp.end();
+        }
+      },
+      destroy() {
+        inner.destroy();
+      },
+    });
+    const roOccPass = createNacreousCloudsPass();
+    roOccPass.setDebugOverride({ sunElevRad: 0.03, sunAzRad: 0, strength: 1.0, timeS: 10 });
+    view.set({ ts0: 0, s: 0, u: 0, h: 250, yaw: 0.42, pitch: 0.28, fovRad: 0.75, timeS: 10 }, true);
+    const roOccRenderer = new Renderer({
+      size: { width: 192, height: 128 },
+      view,
+      flags: new Set([flag]),
+      passes: [
+        { id: 'test-terrain-silhouette', module: { default: () => terrainSilhouettePass() } },
+        { id: 'nacreous-clouds', module: { default: () => wrapRoDepth(roOccPass), flag } },
+      ],
+      quality: 'high',
+    });
+    renderers.push(roOccRenderer);
+    roOccRenderer.setRing(ring);
+    await roOccRenderer.start();
+    const roOccFrame = await captureFrame(roOccRenderer);
+    expect(roOccPass.lastCoalesced).toBe(true);
+    expect(roOccPass.lastDrawCalls).toBe(1);
+    expect(analyzeIridescence(roOccFrame.rgba).lit).toBe(0);
+
+    const roSkyPass = createNacreousCloudsPass();
+    roSkyPass.setDebugOverride({ sunElevRad: 0.03, sunAzRad: 0, strength: 1.0, timeS: 10 });
+    const roSkyRenderer = new Renderer({
+      size: { width: 192, height: 128 },
+      view,
+      flags: new Set([flag]),
+      passes: [{ id: 'nacreous-clouds', module: { default: () => wrapRoDepth(roSkyPass), flag } }],
+      quality: 'high',
+    });
+    renderers.push(roSkyRenderer);
+    roSkyRenderer.setRing(ring);
+    await roSkyRenderer.start();
+    const roSkyFrame = await captureFrame(roSkyRenderer);
+    expect(roSkyPass.lastCoalesced).toBe(true);
+    expect(roSkyPass.lastDrawCalls).toBe(1);
+    expect(analyzeIridescence(roSkyFrame.rgba).lit).toBeGreaterThan(200);
   });
 
   it('meets 1080p high warm CPU encode budget with zero GPU validation errors', async () => {

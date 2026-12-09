@@ -12,11 +12,10 @@ import {
 } from '@arcward/core';
 import {
   applySharedColorViewport,
-  createSharedColorPipelines,
   type HifiFrameContext,
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
-import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import { createNacreousCloudsScratch, packNacreousCloudsInto } from './model.ts';
 import nacreousCloudsBodyWgsl from './nacreous-clouds.wgsl?raw';
@@ -151,42 +150,63 @@ export class NacreousCloudsPass implements RenderPass {
           },
           {
             binding: 1,
-            visibility: SHADER_STAGE_FRAGMENT,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
             buffer: { type: 'uniform' },
           },
           {
             binding: 2,
-            visibility: SHADER_STAGE_FRAGMENT,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
             texture: { sampleType: 'depth' },
           },
         ],
       });
+      const fragmentState: GPUFragmentState = {
+        module,
+        entryPoint: 'fs',
+        targets: [
+          {
+            format: SCENE_COLOR_FORMAT,
+            blend: {
+              color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+            },
+          },
+        ],
+      };
       const baseDesc: GPURenderPipelineDescriptor = {
         label: 'nacreous-clouds',
         layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
         vertex: { module, entryPoint: 'vs' },
-        fragment: {
-          module,
-          entryPoint: 'fs',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-                alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
-              },
-            },
-          ],
-        },
+        fragment: fragmentState,
         primitive: { topology: 'triangle-list', cullMode: 'none' },
       };
 
-      const pipelines = await createSharedColorPipelines(
-        device,
-        baseDesc,
-        () => this.#initToken !== token || this.#destroyed,
-      );
-      if (!pipelines || this.#initToken !== token || this.#destroyed) {
+      const depthless =
+        typeof device.createRenderPipelineAsync === 'function'
+          ? await device.createRenderPipelineAsync(baseDesc)
+          : device.createRenderPipeline(baseDesc);
+      if (this.#initToken !== token || this.#destroyed) {
+        return;
+      }
+
+      const roDesc: GPURenderPipelineDescriptor = {
+        ...baseDesc,
+        label: 'nacreous-clouds (ro-depth)',
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: false,
+          depthCompare: 'greater-equal',
+        },
+        fragment: {
+          ...fragmentState,
+          constants: { NC_HW_DEPTH: 1 },
+        },
+      };
+      const readOnlyDepth =
+        typeof device.createRenderPipelineAsync === 'function'
+          ? await device.createRenderPipelineAsync(roDesc)
+          : device.createRenderPipeline(roDesc);
+      if (this.#initToken !== token || this.#destroyed) {
         return;
       }
 
@@ -198,8 +218,8 @@ export class NacreousCloudsPass implements RenderPass {
 
       this.#device = device;
       this.#layout = layout;
-      this.#pipeline = pipelines.depthless;
-      this.#readOnlyDepthPipeline = pipelines.readOnlyDepth;
+      this.#pipeline = depthless;
+      this.#readOnlyDepthPipeline = readOnlyDepth;
       this.#paramsBuffer = paramsBuffer;
       this.#usingF16 = hasF16;
     } catch (err) {
@@ -300,12 +320,17 @@ export class NacreousCloudsPass implements RenderPass {
     const shared = hifiCtx.sharedColorPass;
     const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
     if (shared && sharedPipe) {
-      applySharedColorViewport(shared.encoder, w, h);
+      applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
       shared.encoder.setPipeline(sharedPipe);
       shared.encoder.setBindGroup(0, this.#bindGroup);
-      shared.encoder.draw(3, 1);
+      shared.encoder.draw(12, 1);
       this.lastDrawCalls = 1;
       this.lastCoalesced = true;
+      return;
+    }
+
+    if (typeof ctx.encoder.beginRenderPass !== 'function') {
+      this.lastSkipReason = 'uninitialized';
       return;
     }
 
@@ -313,9 +338,10 @@ export class NacreousCloudsPass implements RenderPass {
     try {
       this.#colorAttachment.view = ctx.colorView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
+      applySharedColorViewport(rp, targetW, targetH, ctx.width, ctx.height);
       rp.setPipeline(pipeline);
       rp.setBindGroup(0, this.#bindGroup);
-      rp.draw(3, 1);
+      rp.draw(12, 1);
       this.lastDrawCalls = 1;
     } finally {
       try {

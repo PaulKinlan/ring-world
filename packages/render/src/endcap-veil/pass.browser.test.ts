@@ -277,6 +277,71 @@ describe('EndcapVeilPass (WebGPU, ?flags=endcap-veil)', () => {
     const occFrame = await captureFrame(occRenderer);
     expect(occPass.lastDrawCalls).toBe(1);
     expect(sumFrame(occFrame.rgba, 128, 96).total).toBe(0);
+
+    // 8. Coalesced hasReadOnlyDepth: true Early-Z (`EV_HW_DEPTH=1`, `greater-equal`): 0 leak on occluded terrain + sky parity
+    const wrapRoDepth = (inner: EndcapVeilPass): RenderPass => ({
+      name: 'test-ro-host-wrap',
+      order: 375,
+      async init(gpu) {
+        await inner.init(gpu);
+      },
+      setRing(rSpec) {
+        inner.setRing(rSpec);
+      },
+      encode(ctx) {
+        const rp = ctx.encoder.beginRenderPass({
+          colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
+          depthStencilAttachment: { view: ctx.depthView, depthReadOnly: true },
+        });
+        try {
+          inner.encode({
+            ...ctx,
+            sharedColorPass: { encoder: rp, hasDepth: true, hasReadOnlyDepth: true },
+          } as unknown as typeof ctx);
+        } finally {
+          rp.end();
+        }
+      },
+      destroy() {
+        inner.destroy();
+      },
+    });
+    const roOccPass = createEndcapVeilPass();
+    roOccPass.setDebugOverride({ daylight: 0.9, strength: 1.0, timeS: 43_200 });
+    const roOccRenderer = new Renderer({
+      size: { width: 128, height: 96 },
+      view,
+      flags: new Set([flag]),
+      passes: [
+        { id: 'test-near-occluder', module: { default: () => nearDepthOccluderPass() } },
+        { id: 'endcap-veil', module: { default: () => wrapRoDepth(roOccPass), flag } },
+      ],
+      quality: 'high',
+    });
+    renderers.push(roOccRenderer);
+    roOccRenderer.setRing(optA);
+    await roOccRenderer.start();
+    const roOccFrame = await captureFrame(roOccRenderer);
+    expect(roOccPass.lastCoalesced).toBe(true);
+    expect(roOccPass.lastDrawCalls).toBe(1);
+    expect(sumFrame(roOccFrame.rgba, 128, 96).total).toBe(0);
+
+    const roSkyPass = createEndcapVeilPass();
+    roSkyPass.setDebugOverride({ daylight: 0.9, strength: 1.0, timeS: 43_200 });
+    const roSkyRenderer = new Renderer({
+      size: { width: 128, height: 96 },
+      view,
+      flags: new Set([flag]),
+      passes: [{ id: 'endcap-veil', module: { default: () => wrapRoDepth(roSkyPass), flag } }],
+      quality: 'high',
+    });
+    renderers.push(roSkyRenderer);
+    roSkyRenderer.setRing(optA);
+    await roSkyRenderer.start();
+    const roSkyFrame = await captureFrame(roSkyRenderer);
+    expect(roSkyPass.lastCoalesced).toBe(true);
+    expect(roSkyPass.lastDrawCalls).toBe(1);
+    expect(sumFrame(roSkyFrame.rgba, 128, 96).lit).toBeGreaterThan(80);
   });
 
   it('meets 1080p high warm CPU encode budget with zero GPU validation errors', async () => {

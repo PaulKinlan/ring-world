@@ -364,4 +364,102 @@ describe('HaloSundogsPass (?flags=halo-sundogs, order 360)', () => {
     expect(pass2.stats.lastSkipReason).toBe('uninitialized');
     expect(slowDevice.buffers.length).toBe(0);
   });
+
+  it('configures greater-equal ro-depth Early-Z pipeline, VS depthTex visibility, and standalone guards', async () => {
+    for (const wgsl of [HALO_SUNDOGS_SHADER_WGSL, buildHaloSundogsShaderWgsl(true)]) {
+      expect(wgsl).toContain('override HS_HW_DEPTH: bool = false;');
+      expect(wgsl).toContain('textureDimensions(depthTex, 0)');
+      expect(wgsl).toContain('if (!HS_HW_DEPTH)');
+    }
+
+    const pipeDescs: GPURenderPipelineDescriptor[] = [];
+    const bglDescs: GPUBindGroupLayoutDescriptor[] = [];
+    const { device } = makeMockDevice(false);
+    const mockDev = device as unknown as {
+      createBindGroupLayout: ReturnType<typeof vi.fn>;
+      createRenderPipelineAsync: ReturnType<typeof vi.fn>;
+    };
+    mockDev.createBindGroupLayout.mockImplementation((d: GPUBindGroupLayoutDescriptor) => {
+      bglDescs.push(d);
+      return { label: d.label };
+    });
+    mockDev.createRenderPipelineAsync.mockImplementation(async (d: GPURenderPipelineDescriptor) => {
+      pipeDescs.push(d);
+      return { label: d.label ?? 'pipe' };
+    });
+
+    const ring = { ...debugRing(), seed: 506360n };
+    const pass = createHaloSundogsPass();
+    pass.setDebugOverride({ sunDir: [1, 0, 0.25], sunVisible: 1, overcast: 0 });
+    await pass.init(device, ring);
+
+    const depthEntry = [...(bglDescs[0]?.entries ?? [])].find((e) => e.binding === 1);
+    expect(depthEntry?.visibility).toBe(0x3);
+    expect(pipeDescs).toHaveLength(2);
+    expect(pipeDescs[0]?.depthStencil).toBeUndefined();
+    expect(pipeDescs[1]?.depthStencil).toEqual({
+      format: 'depth32float',
+      depthWriteEnabled: false,
+      depthCompare: 'greater-equal',
+    });
+    expect(pipeDescs[1]?.fragment?.constants).toEqual({ HS_HW_DEPTH: 1 });
+
+    const roEnc = makeMockPassEncoder();
+    const baseCtx = {
+      width: 1280,
+      height: 720,
+      timeS: 25,
+      view: baseView(),
+      colorView: { id: 'c' } as unknown as GPUTextureView,
+      depthView: { id: 'd' } as unknown as GPUTextureView,
+      encoder: { beginRenderPass: vi.fn() } as unknown as GPUCommandEncoder,
+      targets: { internalWidth: 640, internalHeight: 360 },
+    };
+    pass.encode({
+      ...baseCtx,
+      sharedColorPass: { encoder: roEnc, hasDepth: true, hasReadOnlyDepth: true },
+    } as unknown as HifiFrameContext);
+    expect((roEnc.setPipeline.mock.calls[0]?.[0] as { label?: string })?.label).toBe(
+      'halo-sundogs.pipeline (ro-depth)',
+    );
+
+    const saEnc = makeMockPassEncoder();
+    pass.encode({
+      ...baseCtx,
+      encoder: { beginRenderPass: vi.fn(() => saEnc) } as unknown as GPUCommandEncoder,
+    } as unknown as HifiFrameContext);
+    expect(pass.stats.lastCoalesced).toBe(false);
+    expect(saEnc.setViewport).toHaveBeenCalledWith(0, 0, 640, 360, 0, 1);
+    expect(saEnc.setScissorRect).toHaveBeenCalledWith(0, 0, 640, 360);
+    expect((saEnc.setPipeline.mock.calls[0]?.[0] as { label?: string })?.label).toBe(
+      'halo-sundogs.pipeline',
+    );
+    expect(saEnc.draw).toHaveBeenCalledWith(HALO_SUNDOGS_VERTEX_COUNT, 1, 0, 0);
+    expect(saEnc.end).toHaveBeenCalledTimes(1);
+
+    pass.encode({
+      ...baseCtx,
+      encoder: {} as unknown as GPUCommandEncoder,
+    } as unknown as HifiFrameContext);
+    expect(pass.stats.drawCalls).toBe(0);
+    expect(pass.stats.lastSkipReason).toBe('uninitialized');
+
+    const throwingEnd = vi.fn();
+    expect(() =>
+      pass.encode({
+        ...baseCtx,
+        encoder: {
+          beginRenderPass: vi.fn(() => ({
+            ...makeMockPassEncoder(),
+            draw: () => {
+              throw new Error('boom');
+            },
+            end: throwingEnd,
+          })),
+        } as unknown as GPUCommandEncoder,
+      } as unknown as HifiFrameContext),
+    ).toThrow('boom');
+    expect(throwingEnd).toHaveBeenCalledTimes(1);
+    pass.destroy();
+  });
 });

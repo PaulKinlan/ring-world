@@ -25,18 +25,114 @@ struct NacreousCloudsUniforms {
 @group(0) @binding(1) var<uniform> nc: NacreousCloudsUniforms;
 @group(0) @binding(2) var depthTex: texture_depth_2d;
 
+override NC_HW_DEPTH: bool = false;
+
 struct VOut {
   @builtin(position) pos: vec4<f32>,
-  @location(0) ndc: vec2<f32>,
+  @location(0) rawDir: vec3<f32>,
+  @location(1) @interpolate(flat) tint: nc_vec3,
+  @location(2) @interpolate(flat) sideSign: f32,
 };
 
 @vertex
 fn vs(@builtin(vertex_index) vid: u32) -> VOut {
-  let p = vec2<f32>(f32((vid << 1u) & 2u), f32(vid & 2u));
-  let ndc = p * 2.0 - 1.0;
+  let depthDims = textureDimensions(depthTex, 0);
+  let depthTexMissing = (depthDims.x | depthDims.y) == 0u;
+  let wingIdx = vid / 6u;
+  let corner = vid % 6u;
+  let signSide = select(1.0, -1.0, wingIdx == 1u);
+
   var out: VOut;
+  let lowSun = 1.0 - smoothstep(-0.04, 0.16, nc.sunBasis.z);
+  out.tint = nc_vec3(
+    nc_f(1.0 + 0.10 * lowSun),
+    nc_f(0.96 + 0.04 * lowSun),
+    nc_f(0.92 - 0.06 * lowSun),
+  );
+  out.sideSign = signSide;
+
+  if (depthTexMissing || nc.sunBasis.w <= 1e-4) {
+    out.pos = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+    out.rawDir = nc.camFwd.xyz;
+    return out;
+  }
+
+  let minAz = (nc.sectorDeg.x - 0.8) * 0.0174532925;
+  let maxAz = (nc.sectorDeg.y + 0.8) * 0.0174532925;
+  let minEl = (nc.sectorDeg.z - 0.8) * 0.0174532925;
+  let maxEl = (nc.sectorDeg.w + 0.8) * 0.0174532925;
+
+  var mnX = 2.0;
+  var mxX = -2.0;
+  var mnY = 2.0;
+  var mxY = -2.0;
+  var anyBehind = false;
+  var allBehind = true;
+  let invTanY = 1.0 / max(1e-4, nc.camFwd.w);
+  let invTanX = 1.0 / max(1e-4, nc.camRight.w);
+
+  for (var i = 0u; i < 4u; i = i + 1u) {
+    let azOff = mix(minAz, maxAz, f32(i) / 3.0) * signSide;
+    let cAz = cos(azOff);
+    let sAz = sin(azOff);
+    let horiz = vec2<f32>(
+      nc.sunBasis.x * cAz - nc.sunBasis.y * sAz,
+      nc.sunBasis.x * sAz + nc.sunBasis.y * cAz,
+    );
+    for (var j = 0u; j < 4u; j = j + 1u) {
+      let el = mix(minEl, maxEl, f32(j) / 3.0);
+      let d = vec3<f32>(horiz * cos(el), sin(el));
+      let f = dot(d, nc.camFwd.xyz);
+      if (f > -0.1) {
+        allBehind = false;
+      }
+      if (f <= 0.12) {
+        anyBehind = true;
+      } else {
+        let xN = (dot(d, nc.camRight.xyz) / f) * invTanX;
+        let yN = (dot(d, nc.camUp.xyz) / f) * invTanY;
+        mnX = min(mnX, xN);
+        mxX = max(mxX, xN);
+        mnY = min(mnY, yN);
+        mxY = max(mxY, yN);
+      }
+    }
+  }
+
+  if (allBehind || (!anyBehind && (mnX > 1.06 || mxX < -1.06 || mnY > 1.06 || mxY < -1.06))) {
+    out.pos = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+    out.rawDir = nc.camFwd.xyz;
+    return out;
+  }
+  if (anyBehind) {
+    mnX = -1.0;
+    mxX = 1.0;
+    mnY = -1.0;
+    mxY = 1.0;
+  } else {
+    mnX = clamp(mnX - 0.06, -1.0, 1.0);
+    mxX = clamp(mxX + 0.06, -1.0, 1.0);
+    mnY = clamp(mnY - 0.06, -1.0, 1.0);
+    mxY = clamp(mxY + 0.06, -1.0, 1.0);
+  }
+  var sx = mnX;
+  var sy = mnY;
+  if (corner == 1u) {
+    sx = mxX;
+    sy = mnY;
+  } else if (corner == 2u || corner == 4u) {
+    sx = mxX;
+    sy = mxY;
+  } else if (corner == 5u) {
+    sx = mnX;
+    sy = mxY;
+  }
+  let ndc = vec2<f32>(sx, sy);
   out.pos = vec4<f32>(ndc, 0.0, 1.0);
-  out.ndc = ndc;
+  out.rawDir =
+    nc.camFwd.xyz +
+    nc.camRight.xyz * (ndc.x * nc.camRight.w) +
+    nc.camUp.xyz * (ndc.y * nc.camFwd.w);
   return out;
 }
 
@@ -85,11 +181,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     return vec4<f32>(0.0);
   }
 
-  // Left-handed Arcward camera ray reconstruction matching frame/camera.ts verbatim.
-  let rawDir =
-    nc.camFwd.xyz +
-    nc.camRight.xyz * (in.ndc.x * nc.camRight.w) +
-    nc.camUp.xyz * (in.ndc.y * nc.camFwd.w);
+  // Camera ray direction linearly interpolated across the conservative wing quad.
+  let rawDir = in.rawDir;
   let dirLen2 = dot(rawDir, rawDir);
   if (dirLen2 <= 1e-12) {
     return vec4<f32>(0.0);
@@ -106,19 +199,24 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     return vec4<f32>(0.0);
   }
   let sideDot = -dir.x * nc.sunBasis.y + dir.y * nc.sunBasis.x;
+  if (sideDot * in.sideSign < 0.0) {
+    return vec4<f32>(0.0);
+  }
   let azDeg = atan2(sideDot, fwdDot) * 57.2957795;
   let absAzDeg = abs(azDeg);
   if (absAzDeg <= nc.sectorDeg.x - 0.5 || absAzDeg >= nc.sectorDeg.y + 0.5) {
     return vec4<f32>(0.0);
   }
 
-  // Strictly open-sky reversed-Z depth gate: terrain peaks & ridges keep exact 0 bleed.
-  let depthDimsI = vec2<i32>(textureDimensions(depthTex, 0));
-  if (depthDimsI.x > 0 && depthDimsI.y > 0) {
-    let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), depthDimsI - vec2<i32>(1));
-    let sceneDepth = textureLoad(depthTex, px, 0);
-    if (sceneDepth > 1e-6) {
-      return vec4<f32>(0.0);
+  // Strictly open-sky reversed-Z depth gate: hardware Early-Z handles ro-depth when NC_HW_DEPTH is true.
+  if (!NC_HW_DEPTH) {
+    let depthDimsI = vec2<i32>(textureDimensions(depthTex, 0));
+    if (depthDimsI.x > 0 && depthDimsI.y > 0) {
+      let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), depthDimsI - vec2<i32>(1));
+      let sceneDepth = textureLoad(depthTex, px, 0);
+      if (sceneDepth > 1e-6) {
+        return vec4<f32>(0.0);
+      }
     }
   }
 
@@ -182,19 +280,17 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   );
 
   let shimmer = wave2 * 0.5 + wave1 * 0.5;
-  let colA = ncIridescence(lensA.y, shimmer) * nc_f(lensA.x * 0.92);
-  let colB = ncIridescence(lensB.y, -shimmer) * nc_f(lensB.x * 0.72);
-  let colC = ncIridescence(lensC.y * 0.92, shimmer * 0.7) * nc_f(lensC.x * 0.64);
-
-  // Warm solar-horizon backlight tint (slightly warmer when sun is just below the horizon).
-  let lowSun = 1.0 - smoothstep(-0.04, 0.16, nc.sunBasis.z);
-  let tint = nc_vec3(
-    nc_f(1.0 + 0.10 * lowSun),
-    nc_f(0.96 + 0.04 * lowSun),
-    nc_f(0.92 - 0.06 * lowSun),
-  );
-
-  let rgb = (colA + colB + colC) * tint;
+  var rgb = nc_vec3(0.0);
+  if (lensA.x > 0.0) {
+    rgb += ncIridescence(lensA.y, shimmer) * nc_f(lensA.x * 0.92);
+  }
+  if (lensB.x > 0.0) {
+    rgb += ncIridescence(lensB.y, -shimmer) * nc_f(lensB.x * 0.72);
+  }
+  if (lensC.x > 0.0) {
+    rgb += ncIridescence(lensC.y * 0.92, shimmer * 0.7) * nc_f(lensC.x * 0.64);
+  }
+  rgb = rgb * in.tint;
   let maxHdr = nc.camUp.w;
   let finalRgb = min(vec3<f32>(rgb) * (strength * sectorMask * 0.24), vec3<f32>(maxHdr));
   return vec4<f32>(finalRgb, 0.0);

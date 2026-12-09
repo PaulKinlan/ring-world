@@ -487,4 +487,110 @@ describe('GalacticRiftPass (Node unit & contract tests)', () => {
     // Real budget: 0.05 ms/frame; CI threshold 10x = 0.5 ms/frame per AGENTS.md rule 9.
     expect(sample.normalisedMs).toBeLessThan(0.5);
   });
+
+  it('configures greater-equal ro-depth Early-Z pipeline, VS depthTex visibility, and standalone guards', async () => {
+    for (const wgsl of [GALACTIC_RIFT_SHADER_WGSL, GALACTIC_RIFT_SHADER_F16_WGSL]) {
+      expect(wgsl).toContain('override GR_HW_DEPTH: bool = false;');
+      expect(wgsl).toContain('textureDimensions(depthTex, 0)');
+      expect(wgsl).toContain('if (!GR_HW_DEPTH)');
+    }
+
+    const pipeDescs: GPURenderPipelineDescriptor[] = [];
+    const bglDescs: GPUBindGroupLayoutDescriptor[] = [];
+    const { device } = makeFakeDevice({ hasF16: false });
+    const mockDev = device as unknown as {
+      createBindGroupLayout: (d: GPUBindGroupLayoutDescriptor) => GPUBindGroupLayout;
+      createRenderPipelineAsync: (d: GPURenderPipelineDescriptor) => Promise<GPURenderPipeline>;
+    };
+    const origBgl = mockDev.createBindGroupLayout;
+    mockDev.createBindGroupLayout = vi.fn((d: GPUBindGroupLayoutDescriptor) => {
+      bglDescs.push(d);
+      return origBgl(d);
+    });
+    const origPipe = mockDev.createRenderPipelineAsync;
+    mockDev.createRenderPipelineAsync = vi.fn(async (d: GPURenderPipelineDescriptor) => {
+      pipeDescs.push(d);
+      return origPipe(d);
+    });
+
+    const pass = createGalacticRiftPass();
+    pass.setRing(islandThreeRing(6));
+    pass.setDebugOverride({ daylight: 0, sunElevRad: -0.4, sunVisible: 0 });
+    await pass.init(device);
+
+    const depthEntry = [...(bglDescs[0]?.entries ?? [])].find((e) => e.binding === 2);
+    expect(depthEntry?.visibility).toBe(0x3);
+    expect(pipeDescs).toHaveLength(2);
+    expect(pipeDescs[0]?.depthStencil).toBeUndefined();
+    expect(pipeDescs[1]?.depthStencil).toEqual({
+      format: 'depth32float',
+      depthWriteEnabled: false,
+      depthCompare: 'greater-equal',
+    });
+    expect(pipeDescs[1]?.fragment?.constants).toEqual({ GR_HW_DEPTH: 1 });
+
+    const sharedSetPipe = vi.fn();
+    const sharedDraw = vi.fn();
+    const sharedEnc = {
+      setViewport: vi.fn(),
+      setScissorRect: vi.fn(),
+      setPipeline: sharedSetPipe,
+      setBindGroup: vi.fn(),
+      draw: sharedDraw,
+    } as unknown as GPURenderPassEncoder;
+    const baseCtx = {
+      width: 1920,
+      height: 1080,
+      timeS: 0,
+      view: baseView(),
+      frameUniforms: {} as GPUBuffer,
+      depthView: {} as GPUTextureView,
+      colorView: {} as GPUTextureView,
+      encoder: { beginRenderPass: vi.fn() } as unknown as GPUCommandEncoder,
+      targets: { internalWidth: 640, internalHeight: 360 },
+    };
+
+    pass.encode({
+      ...baseCtx,
+      sharedColorPass: { encoder: sharedEnc, hasDepth: true, hasReadOnlyDepth: true },
+    } as unknown as FrameContext);
+    expect((sharedSetPipe.mock.calls[0]?.[0] as { label?: string })?.label).toBe(
+      'galactic-rift (ro-depth)',
+    );
+    expect(sharedDraw).toHaveBeenCalledWith(3, 1);
+
+    pass.encode({
+      ...baseCtx,
+      sharedColorPass: { encoder: sharedEnc, hasDepth: false, hasReadOnlyDepth: false },
+    } as unknown as FrameContext);
+    expect((sharedSetPipe.mock.calls[1]?.[0] as { label?: string })?.label).toBe('galactic-rift');
+
+    pass.encode({
+      ...baseCtx,
+      encoder: {} as unknown as GPUCommandEncoder,
+    } as unknown as FrameContext);
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+
+    const throwingEnd = vi.fn();
+    expect(() =>
+      pass.encode({
+        ...baseCtx,
+        encoder: {
+          beginRenderPass: vi.fn(() => ({
+            setViewport: vi.fn(),
+            setScissorRect: vi.fn(),
+            setPipeline: vi.fn(),
+            setBindGroup: vi.fn(),
+            draw: () => {
+              throw new Error('boom');
+            },
+            end: throwingEnd,
+          })),
+        } as unknown as GPUCommandEncoder,
+      } as unknown as FrameContext),
+    ).toThrow('boom');
+    expect(throwingEnd).toHaveBeenCalledTimes(1);
+    pass.destroy();
+  });
 });

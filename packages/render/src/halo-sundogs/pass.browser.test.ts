@@ -266,6 +266,72 @@ describe('HaloSundogsPass (WebGPU, ?flags=halo-sundogs)', () => {
     const occFrame = await captureFrame(rOcc);
     expect(occPass.stats.drawCalls).toBe(1);
     expect(rgbTotals(occFrame.rgba).total).toBe(0);
+
+    // 6. Coalesced hasReadOnlyDepth: true Early-Z (`HS_HW_DEPTH=1`, `greater-equal`): 0 leak on occluded terrain + sky parity
+    const wrapRoDepth = (inner: ReturnType<typeof createHaloSundogsPass>): RenderPass => ({
+      name: 'test-ro-host-wrap',
+      order: HALO_SUNDOGS_PASS_ORDER,
+      async init(gpu, rSpec) {
+        await inner.init(gpu, rSpec);
+      },
+      setRing(rSpec) {
+        inner.setRing(rSpec);
+      },
+      encode(ctx) {
+        const rp = ctx.encoder.beginRenderPass({
+          colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
+          depthStencilAttachment: { view: ctx.depthView, depthReadOnly: true },
+        });
+        try {
+          inner.encode({
+            ...ctx,
+            sharedColorPass: { encoder: rp, hasDepth: true, hasReadOnlyDepth: true },
+          } as unknown as typeof ctx);
+        } finally {
+          rp.end();
+        }
+      },
+      destroy() {
+        inner.destroy();
+      },
+    });
+    const roOccPass = createHaloSundogsPass();
+    roOccPass.setDebugOverride({ sunDir, sunVisible: 1.0, overcast: 0.0 });
+    view.set({ yaw: 0, pitch: sunElev, fovRad: 1.15, timeS: 10.0 }, true);
+    const rRoOcc = new Renderer({
+      size: { width: 128, height: 72 },
+      view,
+      flags: new Set([flag]),
+      passes: [
+        { id: 'test-occluder', module: { default: () => depthOccluderPass(0.25) } },
+        { id: 'halo-sundogs', module: { default: () => wrapRoDepth(roOccPass), flag } },
+      ],
+      quality: 'high',
+    });
+    renderers.push(rRoOcc);
+    rRoOcc.setRing(ring);
+    await rRoOcc.start();
+    const roOccFrame = await captureFrame(rRoOcc);
+    expect(roOccPass.stats.lastCoalesced).toBe(true);
+    expect(roOccPass.stats.drawCalls).toBe(1);
+    expect(rgbTotals(roOccFrame.rgba).total).toBe(0);
+
+    const roSkyPass = createHaloSundogsPass();
+    roSkyPass.setDebugOverride({ sunDir, sunVisible: 1.0, overcast: 0.0 });
+    const rRoSky = new Renderer({
+      size: { width: 128, height: 72 },
+      view,
+      flags: new Set([flag]),
+      passes: [{ id: 'halo-sundogs', module: { default: () => wrapRoDepth(roSkyPass), flag } }],
+      quality: 'high',
+    });
+    renderers.push(rRoSky);
+    rRoSky.setRing(ring);
+    await rRoSky.start();
+    const roSkyFrame = await captureFrame(rRoSky);
+    expect(roSkyPass.stats.lastCoalesced).toBe(true);
+    expect(roSkyPass.stats.drawCalls).toBe(1);
+    expect(rgbTotals(roSkyFrame.rgba).lit).toBeGreaterThan(80);
   });
 
   it('meets GPU timestamp budget at 1080p high on hardware GPUs (with SwiftShader CI guard)', async () => {

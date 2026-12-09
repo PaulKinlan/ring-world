@@ -449,4 +449,115 @@ describe('EndcapVeilPass (Node unit & contract tests)', () => {
     // Real budget: 0.05 ms/frame; CI threshold 10x = 0.5 ms/frame per AGENTS.md rule 9.
     expect(sample.normalisedMs).toBeLessThan(0.5);
   });
+
+  it('configures greater-equal ro-depth Early-Z pipeline, VS depthTex visibility, and standalone guards', async () => {
+    for (const wgsl of [ENDCAP_VEIL_SHADER_WGSL, ENDCAP_VEIL_SHADER_F16_WGSL]) {
+      expect(wgsl).toContain('override EV_HW_DEPTH: bool = false;');
+      expect(wgsl).toContain('textureDimensions(depthTex, 0)');
+      expect(wgsl).toContain('if (!EV_HW_DEPTH)');
+    }
+
+    const pipeDescs: GPURenderPipelineDescriptor[] = [];
+    const bglDescs: GPUBindGroupLayoutDescriptor[] = [];
+    const { device } = makeFakeDevice({ hasF16: false });
+    const mockDev = device as unknown as {
+      createBindGroupLayout: {
+        mockImplementation: (
+          fn: (d: GPUBindGroupLayoutDescriptor) => GPUBindGroupLayout,
+        ) => unknown;
+      };
+      createRenderPipelineAsync: {
+        mockImplementation: (
+          fn: (d: GPURenderPipelineDescriptor) => Promise<GPURenderPipeline>,
+        ) => unknown;
+      };
+    };
+    mockDev.createBindGroupLayout.mockImplementation((d: GPUBindGroupLayoutDescriptor) => {
+      bglDescs.push(d);
+      return {} as unknown as GPUBindGroupLayout;
+    });
+    mockDev.createRenderPipelineAsync.mockImplementation(async (d: GPURenderPipelineDescriptor) => {
+      pipeDescs.push(d);
+      return { label: d.label ?? 'pipe' } as unknown as GPURenderPipeline;
+    });
+
+    const pass = createEndcapVeilPass();
+    pass.setRing(islandThreeRing(6));
+    pass.setDebugOverride({ daylight: 0.9, strength: 1.0, timeS: 43_200 });
+    await pass.init(device);
+
+    const depthEntry = [...(bglDescs[0]?.entries ?? [])].find((e) => e.binding === 2);
+    expect(depthEntry?.visibility).toBe(0x3);
+    expect(pipeDescs).toHaveLength(2);
+    expect(pipeDescs[0]?.depthStencil).toBeUndefined();
+    expect(pipeDescs[1]?.depthStencil).toEqual({
+      format: 'depth32float',
+      depthWriteEnabled: false,
+      depthCompare: 'greater-equal',
+    });
+    expect(pipeDescs[1]?.fragment?.constants).toEqual({ EV_HW_DEPTH: 1 });
+
+    const sharedSetPipe = vi.fn();
+    const sharedEnc = {
+      setViewport: vi.fn(),
+      setScissorRect: vi.fn(),
+      setPipeline: sharedSetPipe,
+      setBindGroup: vi.fn(),
+      draw: vi.fn(),
+    } as unknown as GPURenderPassEncoder;
+    const baseCtx = {
+      width: 1920,
+      height: 1080,
+      timeS: 43_200,
+      view: baseView({ yaw: Math.PI / 2, pitch: 0.08 }),
+      frameUniforms: {} as GPUBuffer,
+      depthView: {} as GPUTextureView,
+      colorView: {} as GPUTextureView,
+      encoder: { beginRenderPass: vi.fn() } as unknown as GPUCommandEncoder,
+      targets: { internalWidth: 640, internalHeight: 360 },
+    };
+
+    pass.encode({
+      ...baseCtx,
+      sharedColorPass: { encoder: sharedEnc, hasDepth: true, hasReadOnlyDepth: true },
+    } as unknown as FrameContext);
+    expect((sharedSetPipe.mock.calls[0]?.[0] as { label?: string })?.label).toBe(
+      'endcap-veil (ro-depth)',
+    );
+
+    pass.encode({
+      ...baseCtx,
+      frameUniforms: undefined,
+    } as unknown as FrameContext);
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+
+    pass.encode({
+      ...baseCtx,
+      encoder: {} as unknown as GPUCommandEncoder,
+    } as unknown as FrameContext);
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+
+    const throwingEnd = vi.fn();
+    expect(() =>
+      pass.encode({
+        ...baseCtx,
+        encoder: {
+          beginRenderPass: vi.fn(() => ({
+            setViewport: vi.fn(),
+            setScissorRect: vi.fn(),
+            setPipeline: vi.fn(),
+            setBindGroup: vi.fn(),
+            draw: () => {
+              throw new Error('boom');
+            },
+            end: throwingEnd,
+          })),
+        } as unknown as GPUCommandEncoder,
+      } as unknown as FrameContext),
+    ).toThrow('boom');
+    expect(throwingEnd).toHaveBeenCalledTimes(1);
+    pass.destroy();
+  });
 });

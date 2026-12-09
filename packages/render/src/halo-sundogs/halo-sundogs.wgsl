@@ -31,6 +31,8 @@ struct VOut {
 @group(0) @binding(0) var<uniform> hs: HaloSundogsUniforms;
 @group(0) @binding(1) var depthTex: texture_depth_2d;
 
+override HS_HW_DEPTH: bool = false;
+
 const HS_HALO_RAD: f32 = 0.3839724354; // 22.0 deg
 const HS_SEGMENTS: u32 = 48u;
 const HS_TWO_PI: f32 = 6.28318530718;
@@ -79,8 +81,15 @@ fn vs(@builtin(vertex_index) vid: u32) -> VOut {
   let vRight = dot(ringDir, hs.camRight.xyz);
   let vUp = dot(ringDir, hs.camUp.xyz);
 
+  let depthDims = textureDimensions(depthTex, 0);
+  let depthTexMissing = (depthDims.x | depthDims.y) == 0u;
   var out: VOut;
-  out.pos = vec4<f32>(vRight * hs.camRight.w, vUp * hs.camFwd.w, 0.0, vFwd);
+  out.pos = vec4<f32>(
+    vRight * hs.camRight.w,
+    vUp * hs.camFwd.w,
+    select(0.0, 2.0 * max(vFwd, 1.0), depthTexMissing),
+    vFwd,
+  );
   out.rayDir = ringDir;
   return out;
 }
@@ -95,15 +104,17 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     discard;
   }
 
-  // Strictly open-sky reversed-Z depth gate: terrain, rim walls, trees & trusses silhouette with 0 bleed.
-  let dims = vec2<i32>(textureDimensions(depthTex, 0));
-  if (dims.x <= 0 || dims.y <= 0) {
-    discard;
-  }
-  let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), dims - vec2<i32>(1));
-  let sceneDepth = textureLoad(depthTex, px, 0);
-  if (sceneDepth > 1e-6) {
-    discard;
+  // Strictly open-sky reversed-Z depth gate: hardware Early-Z handles ro-depth when HS_HW_DEPTH is true.
+  if (!HS_HW_DEPTH) {
+    let dims = vec2<i32>(textureDimensions(depthTex, 0));
+    if (dims.x <= 0 || dims.y <= 0) {
+      discard;
+    }
+    let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), dims - vec2<i32>(1));
+    let sceneDepth = textureLoad(depthTex, px, 0);
+    if (sceneDepth > 1e-6) {
+      discard;
+    }
   }
 
   let theta = acos(cosTheta);

@@ -13,11 +13,10 @@ import {
 } from '@arcward/core';
 import {
   applySharedColorViewport,
-  createSharedColorPipelines,
   type HifiFrameContext,
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
-import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import endcapVeilBodyWgsl from './endcap-veil.wgsl?raw';
 import { createEndcapVeilScratch, packEndcapVeilInto } from './model.ts';
@@ -158,37 +157,58 @@ export class EndcapVeilPass implements RenderPass {
           },
           {
             binding: 2,
-            visibility: SHADER_STAGE_FRAGMENT,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
             texture: { sampleType: 'depth' },
           },
         ],
       });
+      const fragmentState: GPUFragmentState = {
+        module,
+        entryPoint: 'fs_main',
+        targets: [
+          {
+            format: SCENE_COLOR_FORMAT,
+            blend: {
+              color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+            },
+          },
+        ],
+      };
       const baseDesc: GPURenderPipelineDescriptor = {
         label: 'endcap-veil',
         layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
         vertex: { module, entryPoint: 'vs_main' },
-        fragment: {
-          module,
-          entryPoint: 'fs_main',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-                alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
-              },
-            },
-          ],
-        },
+        fragment: fragmentState,
         primitive: { topology: 'triangle-list', cullMode: 'none' },
       };
 
-      const pipelines = await createSharedColorPipelines(
-        device,
-        baseDesc,
-        () => this.#initToken !== token || this.#destroyed,
-      );
-      if (!pipelines || this.#initToken !== token || this.#destroyed) {
+      const depthless =
+        typeof device.createRenderPipelineAsync === 'function'
+          ? await device.createRenderPipelineAsync(baseDesc)
+          : device.createRenderPipeline(baseDesc);
+      if (this.#initToken !== token || this.#destroyed) {
+        return;
+      }
+
+      const roDesc: GPURenderPipelineDescriptor = {
+        ...baseDesc,
+        label: 'endcap-veil (ro-depth)',
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: false,
+          depthCompare: 'greater-equal',
+        },
+        fragment: {
+          ...fragmentState,
+          constants: { EV_HW_DEPTH: 1 },
+        },
+      };
+      const readOnlyDepth =
+        typeof device.createRenderPipelineAsync === 'function'
+          ? await device.createRenderPipelineAsync(roDesc)
+          : device.createRenderPipeline(roDesc);
+      if (this.#initToken !== token || this.#destroyed) {
         return;
       }
 
@@ -200,8 +220,8 @@ export class EndcapVeilPass implements RenderPass {
 
       this.#device = device;
       this.#layout = layout;
-      this.#pipeline = pipelines.depthless;
-      this.#readOnlyDepthPipeline = pipelines.readOnlyDepth;
+      this.#pipeline = depthless;
+      this.#readOnlyDepthPipeline = readOnlyDepth;
       this.#paramsBuffer = paramsBuffer;
       this.#usingF16 = hasF16;
     } catch (err) {
@@ -234,6 +254,7 @@ export class EndcapVeilPass implements RenderPass {
       !paramsBuffer ||
       !ring ||
       !ctx?.view ||
+      !ctx.frameUniforms ||
       !ctx.colorView ||
       !ctx.depthView ||
       !ctx.encoder
@@ -312,6 +333,11 @@ export class EndcapVeilPass implements RenderPass {
       shared.encoder.draw(3, 1);
       this.lastDrawCalls = 1;
       this.lastCoalesced = true;
+      return;
+    }
+
+    if (typeof ctx.encoder.beginRenderPass !== 'function') {
+      this.lastSkipReason = 'uninitialized';
       return;
     }
 

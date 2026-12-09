@@ -139,7 +139,7 @@ export function isAnyEndcapInFrustum(
 
 /**
  * Pure fast-skip classifier + left-handed Arcward camera basis & uniform packer (`out.length >= 32`).
- * - Open Ringworlds (`ends !== 'caps'`), airless vacuum (`density <= 0.02`), `wrecked`, deep night
+ * - Open rings (`ends !== 'caps'`), airless vacuum (`density <= 0.02`), `wrecked`, deep night
  *   (`daylight <= 0.02`), cameras looking strictly away from both end-caps (`away-from-endcap`),
  *   invalid views, zero viewports, and disabled overrides return `active: false` (`0` GPU draws).
  * - Works on BOTH Option A (`bands <= 1`) and Option B (`bands >= 2`, even `6` or odd `3`) cylinders.

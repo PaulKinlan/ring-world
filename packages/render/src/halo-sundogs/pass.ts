@@ -14,11 +14,10 @@ import {
 import { createLightSample, lightAtInto } from '@arcward/light';
 import {
   applySharedColorViewport,
-  createSharedColorPipelines,
   type HifiFrameContext,
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
-import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import haloSundogsBodyWgsl from './halo-sundogs.wgsl?raw';
 import {
@@ -193,7 +192,7 @@ export class HaloSundogsPass implements RenderPass {
           },
           {
             binding: 1,
-            visibility: GPU_STAGE_FRAGMENT,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
             texture: { sampleType: 'depth' },
           },
         ],
@@ -206,36 +205,59 @@ export class HaloSundogsPass implements RenderPass {
         label: 'halo-sundogs.shader',
         code: buildHaloSundogsShaderWgsl(useF16),
       });
+      const fragmentState: GPUFragmentState = {
+        module,
+        entryPoint: 'fs',
+        targets: [
+          {
+            format: SCENE_COLOR_FORMAT,
+            blend: {
+              color: {
+                operation: 'add',
+                srcFactor: 'one',
+                dstFactor: 'one',
+              },
+              alpha: {
+                operation: 'add',
+                srcFactor: 'zero',
+                dstFactor: 'one',
+              },
+            },
+          },
+        ],
+      };
       const desc: GPURenderPipelineDescriptor = {
         label: 'halo-sundogs.pipeline',
         layout: pipelineLayout,
         vertex: { module, entryPoint: 'vs' },
-        fragment: {
-          module,
-          entryPoint: 'fs',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: {
-                  operation: 'add',
-                  srcFactor: 'one',
-                  dstFactor: 'one',
-                },
-                alpha: {
-                  operation: 'add',
-                  srcFactor: 'zero',
-                  dstFactor: 'one',
-                },
-              },
-            },
-          ],
-        },
+        fragment: fragmentState,
         primitive: { topology: 'triangle-list', cullMode: 'none' },
       };
 
-      const pipes = await createSharedColorPipelines(device, desc, () => token !== this.#initToken);
-      if (!pipes) return;
+      const depthless =
+        typeof device.createRenderPipelineAsync === 'function'
+          ? await device.createRenderPipelineAsync(desc)
+          : device.createRenderPipeline(desc);
+      if (token !== this.#initToken) return;
+
+      const roDesc: GPURenderPipelineDescriptor = {
+        ...desc,
+        label: 'halo-sundogs.pipeline (ro-depth)',
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: false,
+          depthCompare: 'greater-equal',
+        },
+        fragment: {
+          ...fragmentState,
+          constants: { HS_HW_DEPTH: 1 },
+        },
+      };
+      const readOnlyDepth =
+        typeof device.createRenderPipelineAsync === 'function'
+          ? await device.createRenderPipelineAsync(roDesc)
+          : device.createRenderPipeline(roDesc);
+      if (token !== this.#initToken) return;
 
       uniformBuffer = device.createBuffer({
         label: 'halo-sundogs.uniforms',
@@ -249,8 +271,8 @@ export class HaloSundogsPass implements RenderPass {
       }
 
       this.#layout = layout;
-      this.#depthlessPipeline = pipes.depthless;
-      this.#readOnlyDepthPipeline = pipes.readOnlyDepth;
+      this.#depthlessPipeline = depthless;
+      this.#readOnlyDepthPipeline = readOnlyDepth;
       this.#uniformBuffer = uniformBuffer;
       this.#usedF16 = useF16;
       this.#stats.usedF16 = useF16;
@@ -388,10 +410,22 @@ export class HaloSundogsPass implements RenderPass {
       return;
     }
 
+    if (typeof ctx.encoder.beginRenderPass !== 'function') {
+      this.#recordSkip('uninitialized');
+      return;
+    }
+
     let pass: GPURenderPassEncoder | null = null;
     try {
       this.#colorAttachment.view = ctx.colorView;
       pass = ctx.encoder.beginRenderPass(this.#passDesc);
+      applySharedColorViewport(
+        pass,
+        ctx.targets?.internalWidth,
+        ctx.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       pass.setPipeline(depthless);
       pass.setBindGroup(0, this.#bindGroup);
       pass.draw(HALO_SUNDOGS_VERTEX_COUNT, 1, 0, 0);

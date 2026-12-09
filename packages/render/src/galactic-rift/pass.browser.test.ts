@@ -278,6 +278,85 @@ describe('GalacticRiftPass (WebGPU, ?flags=galactic-rift)', () => {
     const occFrame = await captureFrame(occRenderer);
     expect(occPass.lastDrawCalls).toBe(1);
     expect(sumFrame(occFrame.rgba).total).toBe(0);
+
+    // 10. Coalesced hasReadOnlyDepth: true Early-Z (`GR_HW_DEPTH=1`, `greater-equal`): 0 leak on occluded terrain + sky parity
+    const wrapRoDepth = (inner: GalacticRiftPass) => ({
+      name: 'test-ro-host-wrap',
+      order: 382,
+      async init(device: GPUDevice) {
+        await inner.init(device);
+      },
+      setRing(r: RingSpec) {
+        inner.setRing(r);
+      },
+      encode(ctx: Parameters<GalacticRiftPass['encode']>[0]) {
+        const rp = ctx.encoder.beginRenderPass({
+          colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
+          depthStencilAttachment: { view: ctx.depthView, depthReadOnly: true },
+        });
+        try {
+          inner.encode({
+            ...ctx,
+            sharedColorPass: { encoder: rp, hasDepth: true, hasReadOnlyDepth: true },
+          } as unknown as Parameters<GalacticRiftPass['encode']>[0]);
+        } finally {
+          rp.end();
+        }
+      },
+      destroy() {
+        inner.destroy();
+      },
+    });
+    const roOccPass = createGalacticRiftPass();
+    roOccPass.setDebugOverride({
+      daylight: 0,
+      sunElevRad: -0.4,
+      sunVisible: 0,
+      nodeAzimuthRad: 0,
+      planeTiltRad: Math.PI / 2,
+      timeS: 10,
+    });
+    const roOccRenderer = new Renderer({
+      size: { width: 128, height: 96 },
+      view,
+      flags: new Set([flag]),
+      passes: [
+        { id: 'test-near-occluder', module: { default: () => nearDepthOccluderPass() } },
+        { id: 'galactic-rift', module: { default: () => wrapRoDepth(roOccPass), flag } },
+      ],
+      quality: 'high',
+    });
+    renderers.push(roOccRenderer);
+    roOccRenderer.setRing(openAirless);
+    await roOccRenderer.start();
+    const roOccFrame = await captureFrame(roOccRenderer);
+    expect(roOccPass.lastCoalesced).toBe(true);
+    expect(roOccPass.lastDrawCalls).toBe(1);
+    expect(sumFrame(roOccFrame.rgba).total).toBe(0);
+
+    const roSkyPass = createGalacticRiftPass();
+    roSkyPass.setDebugOverride({
+      daylight: 0,
+      sunElevRad: -0.4,
+      sunVisible: 0,
+      nodeAzimuthRad: 0,
+      planeTiltRad: Math.PI / 2,
+      timeS: 10,
+    });
+    const roSkyRenderer = new Renderer({
+      size: { width: 128, height: 96 },
+      view,
+      flags: new Set([flag]),
+      passes: [{ id: 'galactic-rift', module: { default: () => wrapRoDepth(roSkyPass), flag } }],
+      quality: 'high',
+    });
+    renderers.push(roSkyRenderer);
+    roSkyRenderer.setRing(openAirless);
+    await roSkyRenderer.start();
+    const roSkyFrame = await captureFrame(roSkyRenderer);
+    expect(roSkyPass.lastCoalesced).toBe(true);
+    expect(roSkyPass.lastDrawCalls).toBe(1);
+    expect(sumFrame(roSkyFrame.rgba).lit).toBeGreaterThan(200);
   });
 
   it('meets 1080p high warm CPU encode budget with zero GPU validation errors', async () => {
