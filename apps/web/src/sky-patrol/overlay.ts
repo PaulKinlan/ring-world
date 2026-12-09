@@ -417,9 +417,17 @@ export function createSkyPatrolOverlay(
       // Isolate cycle callback throws.
     }
   };
+  const onHudKeyDown = (e: KeyboardEvent) => {
+    if (!e) return;
+    const isEscape = e.code === 'Escape' || e.key === 'Escape';
+    const isToggle = e.code === 'KeyY' && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey;
+    if (isEscape || isToggle) return;
+    e.stopPropagation();
+  };
 
   toggleButton.addEventListener('click', onToggleClick);
   cycleButton.addEventListener('click', onCycleClick);
+  hud.addEventListener('keydown', onHudKeyDown);
 
   doc.body.append(svg, hud);
   syncVisibility();
@@ -598,6 +606,7 @@ export function createSkyPatrolOverlay(
     destroy() {
       if (destroyed) return;
       destroyed = true;
+      hud.removeEventListener('keydown', onHudKeyDown);
       toggleButton.removeEventListener('click', onToggleClick);
       cycleButton.removeEventListener('click', onCycleClick);
       svg.remove();

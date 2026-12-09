@@ -65,7 +65,8 @@ function makeStubNode(tagName: string): StubNode {
       node.listeners.get(type)?.delete(fn);
     },
     dispatchEvent(ev) {
-      const set = node.listeners.get('click');
+      const type = (ev as { type?: string })?.type ?? 'click';
+      const set = node.listeners.get(type);
       if (set) {
         for (const fn of set) fn(ev);
       }
@@ -271,6 +272,32 @@ describe('sky-patrol flag registration, HUD lifecycle, and #5106 keyboard guards
     expect(ctrl.getSnapshot()?.ringKey).not.toBe(
       skyEvents[0]?.detail && (skyEvents[0].detail as { ringKey: string }).ringKey,
     );
+
+    // HUD keydown boundary stops Space from bubbling to game jump while passing Escape & Shift+Y.
+    let spaceStopped = false;
+    hud?.dispatchEvent({
+      type: 'keydown',
+      code: 'Space',
+      shiftKey: false,
+      stopPropagation: () => {
+        spaceStopped = true;
+      },
+    } as unknown as KeyboardEvent);
+    expect(spaceStopped).toBe(true);
+
+    let toggleStopped = false;
+    hud?.dispatchEvent({
+      type: 'keydown',
+      code: SKY_PATROL_TOGGLE_KEY,
+      shiftKey: true,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      stopPropagation: () => {
+        toggleStopped = true;
+      },
+    } as unknown as KeyboardEvent);
+    expect(toggleStopped).toBe(false);
 
     // Shift+Y toggles HUD visibility cleanly.
     let prevented = false;
