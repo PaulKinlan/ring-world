@@ -184,6 +184,21 @@ function ensureRingTables(rt: ScalarKernelRuntime, ctx: RingContext): boolean {
   if (
     styleCount === 0 ||
     styleCount > MAX_PROVINCE_STYLES ||
+    ctx.provinceCdf.length < styleCount ||
+    !Number.isInteger(ctx.builderPeriodS) ||
+    ctx.builderPeriodS <= 0 ||
+    !Number.isInteger(ctx.provincePeriodS) ||
+    ctx.provincePeriodS <= 0 ||
+    !Number.isInteger(ctx.localPeriodS) ||
+    ctx.localPeriodS <= 0 ||
+    !Number.isFinite(ctx.invTilesAround0) ||
+    ctx.invTilesAround0 <= 0 ||
+    !Number.isFinite(ctx.invHalfWidthM) ||
+    ctx.invHalfWidthM <= 0 ||
+    !Number.isFinite(ctx.builderSeaOffset) ||
+    !Number.isFinite(ctx.builderSkew) ||
+    !Number.isFinite(ctx.builderBandPhase) ||
+    !Number.isFinite(ctx.builderBandAmp) ||
     ctx.builderOctaves.octaves !== BUILDER_OCTAVE_COUNT ||
     ctx.builderOctaves.gain !== BUILDER_GAIN ||
     ctx.builderOctaves.firstPeriodY !== 0 ||
@@ -194,6 +209,7 @@ function ensureRingTables(rt: ScalarKernelRuntime, ctx: RingContext): boolean {
     return false;
   }
 
+  rt.lastCtx = null;
   for (let i = 0; i < BUILDER_OCTAVE_COUNT; i++) {
     rt.octH0Builder[i] = octaveStartH0(ctx.builderSeed, i);
   }
@@ -259,5 +275,10 @@ export function evalBaseHeightScalarWasm(
   }
   const rt = getRuntime();
   if (rt === null || !ensureRingTables(rt, ctx)) return null;
-  return rt.exports.evalBaseHeight(ts0, s, u, octaveEnd);
+  try {
+    return rt.exports.evalBaseHeight(ts0, s, u, octaveEnd);
+  } catch {
+    rt.lastCtx = null;
+    return null;
+  }
 }

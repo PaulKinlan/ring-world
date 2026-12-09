@@ -122,6 +122,47 @@ describe('terrain scalar WAT/WASM kernel (Node)', () => {
     // Out-of-range coordinates return null from WASM without i64.trunc_f64_s traps.
     expect(evalBaseHeightScalarWasm(ctx, Number.NaN, 0, 0, TERRAIN_OCTAVES)).toBeNull();
     expect(evalBaseHeightScalarWasm(ctx, 0, 0, 1e10, TERRAIN_OCTAVES)).toBeNull();
+
+    // Mid-loop abort in ensureRingTables must NOT leave prior ctx's cached tables corrupted (#1878).
+    const ctxB = ringContext(ringSpecFromName('scalar-guard-b', presets.small).spec);
+    const before = evalBaseHeightScalarWasm(ctx, 12, 34.5, -1200, TERRAIN_OCTAVES);
+    expect(before).toBe(ref);
+    const brokenStyles = [...ctxB.provinceStyles];
+    brokenStyles[1] = undefined as unknown as (typeof brokenStyles)[number];
+    expect(
+      evalBaseHeightScalarWasm(
+        { ...ctxB, provinceStyles: brokenStyles },
+        12,
+        34.5,
+        -1200,
+        TERRAIN_OCTAVES,
+      ),
+    ).toBeNull();
+    const after = evalBaseHeightScalarWasm(ctx, 12, 34.5, -1200, TERRAIN_OCTAVES);
+    expect(after).toBe(ref);
+
+    // Degenerate context fields return null cleanly for TS fallback (#1878).
+    expect(
+      evalBaseHeightScalarWasm({ ...ctx, builderPeriodS: 0 }, 12, 34.5, -1200, TERRAIN_OCTAVES),
+    ).toBeNull();
+    expect(
+      evalBaseHeightScalarWasm(
+        { ...ctx, provinceCdf: new Float64Array(0) },
+        12,
+        34.5,
+        -1200,
+        TERRAIN_OCTAVES,
+      ),
+    ).toBeNull();
+    expect(
+      evalBaseHeightScalarWasm(
+        { ...ctx, invTilesAround0: Number.NaN },
+        12,
+        34.5,
+        -1200,
+        TERRAIN_OCTAVES,
+      ),
+    ).toBeNull();
   });
 
   it('meets Rule-9 10x budgets via measureBudget for heightAt, groundAndWaterAt, sweepCapsule, raycastGround, and modelSitesFor', async () => {

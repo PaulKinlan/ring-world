@@ -1,12 +1,24 @@
 // Bit-exact parity and @arcward/perfkit measureBudget speedup verification for the
 // hand-written WAT terrain tile kernel (issue #1096).
-import { BUDGETS, type TileData, type TileKey, tilesAround } from '@arcward/core';
+import {
+  BUDGETS,
+  TILE_HEIGHT_SAMPLES,
+  TILE_MATERIAL_SAMPLES,
+  type TileData,
+  type TileKey,
+  tilesAround,
+} from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { provinceBlendAt, ringContext } from '../context/ring-context.ts';
 import { generateTile, generateTileTs } from './tile.ts';
-import { getTerrainKernelWasmBytes, isTerrainWasmAvailable } from './wasm/runtime.ts';
+import {
+  classifyTileMaterialsWasm,
+  fillTileBaseHeightsWasm,
+  getTerrainKernelWasmBytes,
+  isTerrainWasmAvailable,
+} from './wasm/runtime.ts';
 
 function assertTilesBitExact(wasm: TileData, ts: TileData, label: string): void {
   expect(wasm.ringKey, `${label}: ringKey`).toBe(ts.ringKey);
@@ -193,5 +205,62 @@ describe('terrain WAT/WASM kernel (Node)', () => {
       // Real budget: BUDGETS.tileGenMs (4 ms); test limit: 10x = 40 ms (AGENTS.md rule 9).
       expect(wasmNormMs).toBeLessThan(BUDGETS.tileGenMs * 10);
     }
+  });
+
+  it('guards ring-table aliasing, buffer lengths, octave/coord bounds, and degenerate contexts (#1878)', () => {
+    const ctxA = ringContext(ringSpecFromName('wasm-guard-a', presets.small).spec);
+    const ctxB = ringContext(ringSpecFromName('wasm-guard-b', presets.tuned).spec);
+    const colTs0 = new Float64Array(TILE_HEIGHT_SAMPLES);
+    const colS = new Float64Array(TILE_HEIGHT_SAMPLES);
+    for (let i = 0; i < TILE_HEIGHT_SAMPLES; i++) colS[i] = i;
+
+    const baseline = fillTileBaseHeightsWasm(ctxA, colTs0, colS, 0, 1, 12);
+    expect(baseline).not.toBeNull();
+    const expectedCopy = new Float64Array(baseline as Float64Array);
+
+    // Mid-loop abort on a malformed context (missing provinceStyles[1]) must NOT leave ctxA's
+    // cached tables corrupted on the next call.
+    const brokenStyles = [...ctxB.provinceStyles];
+    brokenStyles[1] = undefined as unknown as (typeof brokenStyles)[number];
+    const brokenCtx = { ...ctxB, provinceStyles: brokenStyles };
+    expect(fillTileBaseHeightsWasm(brokenCtx, colTs0, colS, 0, 1, 12)).toBeNull();
+
+    const afterAbort = fillTileBaseHeightsWasm(ctxA, colTs0, colS, 0, 1, 12);
+    expect(afterAbort).not.toBeNull();
+    expect(Array.from(afterAbort as Float64Array)).toEqual(Array.from(expectedCopy));
+
+    // Short arrays, invalid octaveEnd, non-finite coords/step, and degenerate contexts return null.
+    expect(fillTileBaseHeightsWasm(ctxA, new Float64Array(4), colS, 0, 1, 12)).toBeNull();
+    expect(fillTileBaseHeightsWasm(ctxA, colTs0, new Float64Array(4), 0, 1, 12)).toBeNull();
+    expect(fillTileBaseHeightsWasm(ctxA, colTs0, colS, 0, 1, -1)).toBeNull();
+    expect(fillTileBaseHeightsWasm(ctxA, colTs0, colS, 0, 1, 1.5)).toBeNull();
+    expect(fillTileBaseHeightsWasm(ctxA, colTs0, colS, 0, 1, 99)).toBeNull();
+    expect(fillTileBaseHeightsWasm(ctxA, colTs0, colS, Number.NaN, 1, 12)).toBeNull();
+    expect(fillTileBaseHeightsWasm(ctxA, colTs0, colS, 0, Number.POSITIVE_INFINITY, 12)).toBeNull();
+    const nanCol = new Float64Array(colS);
+    nanCol[3] = Number.NaN;
+    expect(fillTileBaseHeightsWasm(ctxA, colTs0, nanCol, 0, 1, 12)).toBeNull();
+    expect(
+      fillTileBaseHeightsWasm({ ...ctxA, builderPeriodS: 0 }, colTs0, colS, 0, 1, 12),
+    ).toBeNull();
+
+    // classifyTileMaterialsWasm: oversized/undersized buffers and invalid step must return false (no RangeError).
+    const hCount = TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES;
+    const mCount = TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES;
+    const okH = new Float32Array(hCount);
+    const okW = new Float32Array(mCount);
+    const okOut = new Uint8Array(mCount);
+    expect(classifyTileMaterialsWasm(ctxA, new Float32Array(10), okW, false, 0, 1, okOut)).toBe(
+      false,
+    );
+    expect(
+      classifyTileMaterialsWasm(ctxA, new Float32Array(hCount + 16), okW, false, 0, 1, okOut),
+    ).toBe(true);
+    expect(classifyTileMaterialsWasm(ctxA, okH, new Float32Array(10), true, 0, 1, okOut)).toBe(
+      false,
+    );
+    expect(classifyTileMaterialsWasm(ctxA, okH, okW, false, 0, 1, new Uint8Array(10))).toBe(false);
+    expect(classifyTileMaterialsWasm(ctxA, okH, okW, false, 0, 0, okOut)).toBe(false);
+    expect(classifyTileMaterialsWasm(ctxA, okH, okW, false, Number.NaN, 1, okOut)).toBe(false);
   });
 });
