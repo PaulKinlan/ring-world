@@ -15,7 +15,7 @@ import {
   REDUCED_MOTION_MAX_ROLL_RAD,
   TRAIL_INSTANCE_FLOATS,
 } from './particles.ts';
-import createCraftPass, { CraftPass, flag } from './pass.ts';
+import createCraftPass, { CRAFT_SHADER_WGSL, CraftPass, flag } from './pass.ts';
 
 const ring = {
   radiusM: 1e6,
@@ -656,6 +656,59 @@ describe('CraftPass lifecycle, OOM safety, and sharedColorPass coalescing (#331)
       expect(ownDraw).toHaveBeenCalled();
       expect(ownEnd).toHaveBeenCalledTimes(1);
       expect(pass3.stats.coalesced).toBe(false);
+
+      // 4. TAA dynres coalesced viewport/scissor uses targets.internalWidth/Height and standalone finally clears colorAttachment.view (#1425).
+      expect(CRAFT_SHADER_WGSL).toContain(
+        'let invH = select(frame.viewport.w, frame.internalSize.w, frame.internalSize.y > 0.5);',
+      );
+      const vpMock = sharedPass.setViewport as ReturnType<typeof vi.fn>;
+      const scMock = sharedPass.setScissorRect as ReturnType<typeof vi.fn>;
+      vpMock.mockClear();
+      scMock.mockClear();
+      pass3.encode({
+        ...baseCtx,
+        timeS: 1.048,
+        targets: {
+          internalWidth: 960,
+          internalHeight: 540,
+          outputWidth: 1920,
+          outputHeight: 1080,
+          views: {},
+        },
+      } as unknown as HifiFrameContext);
+      expect(vpMock).toHaveBeenCalledWith(0, 0, 960, 540, 0, 1);
+      expect(scMock).toHaveBeenCalledWith(0, 0, 960, 540);
+
+      let capturedDesc: GPURenderPassDescriptor | undefined;
+      let throwEnds = 0;
+      const throwingEncoder = {
+        beginRenderPass: vi.fn((desc: GPURenderPassDescriptor) => {
+          capturedDesc = desc;
+          return {
+            setPipeline: vi.fn(),
+            setBindGroup: vi.fn(),
+            draw: vi.fn(() => {
+              throw new Error('craft draw boom');
+            }),
+            end: vi.fn(() => {
+              throwEnds++;
+            }),
+          };
+        }),
+      } as unknown as GPUCommandEncoder;
+      expect(() =>
+        pass3.encode({
+          ...baseCtx,
+          encoder: throwingEncoder,
+          timeS: 1.064,
+          sharedColorPass: undefined,
+        } as unknown as HifiFrameContext),
+      ).toThrow('craft draw boom');
+      expect(throwEnds).toBe(1);
+      const att = capturedDesc?.colorAttachments
+        ? Array.from(capturedDesc.colorAttachments)[0]
+        : undefined;
+      expect(att?.view).toBeUndefined();
 
       pass3.destroy();
       expect(ok.buffers.every((b) => b.destroyed)).toBe(true);
