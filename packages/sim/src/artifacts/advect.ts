@@ -19,6 +19,7 @@ import {
   BOTTLE_MIN_FLOW_SPEED_MPS,
   type BottleRecord,
 } from './types.ts';
+import { type AdvectWasmRuntime, encodeWaterKind, getAdvectWasmRuntime } from './wasm/runtime.ts';
 
 // Per-bottle consecutive stagnant-water step counter without polluting serialized records.
 const stallCounts = new WeakMap<BottleRecord, number>();
@@ -113,6 +114,102 @@ const nextScratch: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 const v1Scratch = new Float64Array(2);
 const v2Scratch = new Float64Array(2);
 
+function syncBottleFromWasm(bottle: BottleRecord, stF64: Float64Array): void {
+  bottle.pos.ts0 = stF64[0] ?? bottle.pos.ts0;
+  bottle.pos.s = stF64[1] ?? bottle.pos.s;
+  bottle.pos.u = stF64[2] ?? bottle.pos.u;
+  bottle.pos.h = stF64[3] ?? bottle.pos.h;
+  bottle.traveledM = stF64[6] ?? bottle.traveledM;
+  bottle.lastSimS = stF64[7] ?? bottle.lastSimS;
+}
+
+function stepRiverBottleWasm(
+  rt: AdvectWasmRuntime,
+  bottle: BottleRecord,
+  C: number,
+  W: number,
+  water: Water,
+  dtS: number,
+): boolean {
+  const { exports, stF64, stI32 } = rt;
+  const substeps = exports.initBottleStep(
+    bottle.pos.ts0,
+    bottle.pos.s,
+    bottle.pos.u,
+    bottle.pos.h,
+    bottle.traveledM,
+    bottle.lastSimS,
+    C,
+    W,
+    dtS,
+    stallCounts.get(bottle) ?? 0,
+  );
+  if (substeps <= 0) return false;
+
+  for (let i = 0; i < substeps; i++) {
+    const s0 = water.waterAt(stF64[0] ?? 0, stF64[1] ?? 0, stF64[2] ?? 0) as
+      | WaterSample
+      | undefined;
+    const rc0 = exports.beginSubstep(
+      encodeWaterKind(s0),
+      s0 ? s0.surfaceM : Number.NaN,
+      s0 ? s0.depthM : 0,
+      s0 ? s0.flowS : 0,
+      s0 ? s0.flowU : 0,
+    );
+    if (rc0 === 0) {
+      syncBottleFromWasm(bottle, stF64);
+      bottle.state = 'beached';
+      stallCounts.delete(bottle);
+      return true;
+    }
+    if (rc0 === 1) continue;
+    if (rc0 < 0) {
+      syncBottleFromWasm(bottle, stF64);
+      stallCounts.delete(bottle);
+      return false;
+    }
+
+    const sMid = water.waterAt(stF64[9] ?? 0, stF64[10] ?? 0, stF64[11] ?? 0) as
+      | WaterSample
+      | undefined;
+    const rcMid = exports.midSubstep(
+      encodeWaterKind(sMid),
+      sMid ? sMid.depthM : 0,
+      sMid ? sMid.flowS : 0,
+      sMid ? sMid.flowU : 0,
+    );
+    if (rcMid < 0) {
+      syncBottleFromWasm(bottle, stF64);
+      stallCounts.delete(bottle);
+      return false;
+    }
+
+    const s1 = water.waterAt(stF64[12] ?? 0, stF64[13] ?? 0, stF64[14] ?? 0) as
+      | WaterSample
+      | undefined;
+    const rcEnd = exports.endSubstep(
+      encodeWaterKind(s1),
+      s1 ? s1.surfaceM : Number.NaN,
+      s1 ? s1.depthM : 0,
+      s1 ? s1.flowS : 0,
+      s1 ? s1.flowU : 0,
+    );
+    if (rcEnd === 0) {
+      syncBottleFromWasm(bottle, stF64);
+      bottle.state = 'beached';
+      stallCounts.delete(bottle);
+      return true;
+    }
+  }
+
+  syncBottleFromWasm(bottle, stF64);
+  const finalStall = stI32[0] ?? 0;
+  if (finalStall > 0) stallCounts.set(bottle, finalStall);
+  else stallCounts.delete(bottle);
+  return true;
+}
+
 /**
  * Advances a `'drifting'` river bottle deterministically along `water.waterAt` using sub-stepped
  * RK2 midpoint integration wrapped across `s = 0` via `normalisePos`.
@@ -132,6 +229,10 @@ export function stepRiverBottle(
   }
   const C = spec.circumferenceM;
   const W = spec.widthM;
+  const rt = getAdvectWasmRuntime();
+  if (rt) {
+    return stepRiverBottleWasm(rt, bottle, C, W, water, dtS);
+  }
   if (
     !Number.isFinite(dtS) ||
     dtS <= 0 ||
