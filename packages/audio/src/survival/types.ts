@@ -72,24 +72,26 @@ export function emptySurvivalAudioParams(): SurvivalAudioParams {
 
 /** Validates and clamps `patch` into `out` without allocating a new object if `out` is reused. */
 export function sanitizeSurvivalAudioParams(
-  patch: Readonly<Partial<SurvivalAudioParams>>,
+  patch: Readonly<Partial<SurvivalAudioParams>> | null | undefined,
   out: SurvivalAudioParams = emptySurvivalAudioParams(),
 ): SurvivalAudioParams {
-  out.airDensity = clampFinite(patch.airDensity, 0, 5, 1.2);
-  out.pressurized = Boolean(patch.pressurized);
-  out.shelterEnclosure = clamp01(patch.shelterEnclosure ?? 0);
-  out.warmth = clamp01(patch.warmth ?? 0.75);
-  out.exertion = clamp01(patch.exertion ?? 0);
-  out.oxygen = clamp01(patch.oxygen ?? 1);
-  out.mono = Boolean(patch.mono);
+  const s = patch && typeof patch === 'object' ? patch : {};
+  out.airDensity = clampFinite(s.airDensity, 0, 5, 1.2);
+  out.pressurized = Boolean(s.pressurized);
+  out.shelterEnclosure = clamp01(s.shelterEnclosure ?? 0);
+  out.warmth = clamp01(s.warmth ?? 0.75);
+  out.exertion = clamp01(s.exertion ?? 0);
+  out.oxygen = clamp01(s.oxygen ?? 1);
+  out.mono = Boolean(s.mono);
   return out;
 }
 
 /** Merges defined finite fields from `patch` into `target` cleanly without allocation. */
 export function mergeSurvivalAudioParams(
   target: SurvivalAudioParams,
-  patch: Readonly<Partial<SurvivalAudioParams>>,
+  patch: Readonly<Partial<SurvivalAudioParams>> | null | undefined,
 ): SurvivalAudioParams {
+  if (!patch || typeof patch !== 'object') return target;
   if (patch.airDensity !== undefined) {
     target.airDensity = clampFinite(patch.airDensity, 0, 5, target.airDensity);
   }

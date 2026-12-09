@@ -735,6 +735,22 @@ describe('sim-crash-replay (#181)', () => {
     expect(decoded.ticks).toHaveLength(2);
     expect(() => encodeCrashReplay(null as unknown as CrashReplayTrace)).toThrow(TypeError);
 
+    // 2b. NaN optional RingSpec lighting/atmosphere sub-fields sanitize safely on encode+decode.
+    const nanSpec = {
+      ...anchor.spec,
+      gravityG: Number.NaN,
+      star: { ...anchor.spec.star, luminositySun: Number.NaN },
+      atmosphere: { ...anchor.spec.atmosphere, density: Number.NaN },
+    };
+    const nanEncoded = encodeCrashReplay({
+      anchor: { ...anchor, spec: nanSpec },
+      ticks: [],
+    });
+    const nanDecoded = decodeCrashReplay(nanEncoded);
+    expect(Number.isFinite(nanDecoded.anchor.spec.gravityG)).toBe(true);
+    expect(Number.isFinite(nanDecoded.anchor.spec.star.luminositySun)).toBe(true);
+    expect(Number.isFinite(nanDecoded.anchor.spec.atmosphere.density)).toBe(true);
+
     // 3. replayCrashTrace handles null options & nullish tick entries cleanly.
     const res = replayCrashTrace(
       {

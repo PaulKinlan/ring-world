@@ -780,14 +780,23 @@ export function growTree(
   ringSeed: bigint,
   variant: number,
 ): TreeMesh {
+  if (!species || typeof species !== 'object') {
+    throw new RangeError('growTree: species must be an object');
+  }
   if (species.kind !== 'tree') {
     throw new Error(`growTree expected kind === 'tree', received ${species.kind} (${species.id})`);
+  }
+  if (typeof ringSeed !== 'bigint') {
+    throw new RangeError(`growTree ringSeed must be a bigint, got ${typeof ringSeed}`);
   }
   if (!Number.isInteger(variant) || variant < 0 || variant >= TREE_VARIANTS) {
     throw new RangeError(`growTree variant must be 0..${TREE_VARIANTS - 1}, got ${variant}`);
   }
   if (!Number.isInteger(speciesIndex) || speciesIndex < 0) {
     throw new RangeError(`growTree speciesIndex must be >= 0, got ${speciesIndex}`);
+  }
+  if (!Array.isArray(species.heightM) || species.heightM.length < 2) {
+    throw new RangeError('growTree heightM must be a [min, max] tuple');
   }
 
   const [minH, maxH] = species.heightM;

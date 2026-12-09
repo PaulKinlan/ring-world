@@ -76,7 +76,7 @@ describe('worldgen lore glyphs WAT/WASM kernel', () => {
       () => {
         for (let i = 0; i < ITERS; i++) generateCultureGlyphs(i, 'monolith');
       },
-      { rounds: 4, warmups: 1, pauseMs: 10 },
+      { rounds: 4, warmups: 1, pauseMs: 5 },
     );
 
     setForceLoreGlyphsTsFallback(true);
@@ -84,7 +84,7 @@ describe('worldgen lore glyphs WAT/WASM kernel', () => {
       () => {
         for (let i = 0; i < ITERS; i++) generateCultureGlyphs(i, 'monolith');
       },
-      { rounds: 4, warmups: 1, pauseMs: 10 },
+      { rounds: 4, warmups: 1, pauseMs: 5 },
     );
     setForceLoreGlyphsTsFallback(false);
 

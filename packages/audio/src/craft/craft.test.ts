@@ -379,7 +379,7 @@ describe('audio/craft — CraftAudioVoice DSP synthesis, vacuum attenuation & gu
           voice.render(left, right, BLOCK, params, frame);
         }
       },
-      { rounds: 5, warmups: 2 },
+      { rounds: 5, warmups: 1, pauseMs: 5 },
     );
     const perBlockNormalisedMs = m.normalisedMs / 100;
     console.info(

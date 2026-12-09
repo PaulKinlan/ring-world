@@ -19,9 +19,41 @@ import {
 export const DIG_SNAPSHOT_VERSION = 1;
 /** Default bounded undo history depth. */
 export const DEFAULT_MAX_EDIT_HISTORY = 128;
+/** Default author identifier recorded for single-player / local edits (design 22). */
+export const DIG_AUTHOR_LOCAL = 'local';
+/** Maximum length of a sanitized digging author identifier. */
+export const DIG_MAX_AUTHOR_LEN = 64;
+
+export type DigAuthorKind = 'human' | 'agent';
+
+export interface DigEditAuthorOptions {
+  readonly author?: string;
+  readonly authorKind?: DigAuthorKind;
+}
 
 const CHUNK_EXTENT_M = VOLUME_CHUNK_VOXELS * VOLUME_VOXEL_M;
 const CHUNKS_PER_TILE0 = 64 / CHUNK_EXTENT_M;
+const FORBIDDEN_AUTHORS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function normalizeAuthorString(author: unknown): string | null {
+  if (typeof author !== 'string') return null;
+  let cleaned = '';
+  for (let i = 0; i < author.length; i++) {
+    const code = author.charCodeAt(i);
+    if (code >= 0x20 && code !== 0x7f) cleaned += author[i];
+  }
+  const trimmed = cleaned.trim().slice(0, DIG_MAX_AUTHOR_LEN);
+  if (trimmed.length === 0 || FORBIDDEN_AUTHORS.has(trimmed)) return null;
+  return trimmed;
+}
+
+export function sanitizeDigAuthor(author: unknown): string {
+  return normalizeAuthorString(author) ?? DIG_AUTHOR_LOCAL;
+}
+
+export function sanitizeDigAuthorKind(kind: unknown): DigAuthorKind {
+  return kind === 'agent' ? 'agent' : 'human';
+}
 
 export interface DigEditEntry {
   readonly seq: number;
@@ -30,6 +62,10 @@ export interface DigEditEntry {
   readonly touched: readonly VolumeChunkKey[];
   readonly hitFoundation: boolean;
   readonly clampedVoxels: number;
+  /** Author identifier (`'local'` in single-player, design 22). */
+  readonly author?: string;
+  /** Whether the author is a human player or an AI agent explorer. */
+  readonly authorKind?: DigAuthorKind;
 }
 
 export interface DigSnapshot {
@@ -40,6 +76,18 @@ export interface DigSnapshot {
 export interface DigUndoResult {
   readonly entry: DigEditEntry;
   readonly touched: readonly VolumeChunkKey[];
+}
+
+export interface DigRollbackResult {
+  readonly author: string;
+  readonly removedCount: number;
+  readonly removed: readonly DigEditEntry[];
+  readonly touched: readonly VolumeChunkKey[];
+}
+
+export interface ReplayDigOptions {
+  /** Skip all entries authored by this author during replay (case-sensitive after sanitization). */
+  readonly excludeAuthor?: string;
 }
 
 interface StoredEditRecord {
@@ -218,6 +266,20 @@ export class DigEditLog {
     this.#nextSeq = 1;
   }
 
+  /** Returns all recorded edits attributed to `author` in sequence order. */
+  entriesByAuthor(author: string): readonly DigEditEntry[] {
+    const target = normalizeAuthorString(author);
+    if (!target) return [];
+    const out: DigEditEntry[] = [];
+    for (let i = 0; i < this.#records.length; i++) {
+      const entry = this.#records[i]?.entry;
+      if (entry && (entry.author ?? DIG_AUTHOR_LOCAL) === target) {
+        out.push(entry);
+      }
+    }
+    return out;
+  }
+
   /**
    * Stamps `op` into `store`, capturing exact pre-edit chunk snapshots for every touched chunk
    * so `undoLastEdit` restores the exact prior field (pruning newly created chunks back to 0 B).
@@ -227,6 +289,7 @@ export class DigEditLog {
     store: VolumeStore,
     op: VolumeBrushOp,
     tick: number,
+    opts?: DigEditAuthorOptions,
   ): { readonly entry: DigEditEntry | null; readonly result: VolumeEditResult } {
     const snappedOp = cloneOp(op);
     const candidateBefore = captureAffectedBefore(ctx, store, snappedOp);
@@ -254,6 +317,8 @@ export class DigEditLog {
       touched: touchedCopy,
       hitFoundation: result.hitFoundation,
       clampedVoxels: result.clampedVoxels,
+      author: sanitizeDigAuthor(opts?.author),
+      authorKind: sanitizeDigAuthorKind(opts?.authorKind),
     };
 
     this.#records.push({ entry, before });
@@ -284,15 +349,107 @@ export class DigEditLog {
     touched.sort((a, b) => a.cs - b.cs || a.cu - b.cu || a.ch - b.ch);
     return { entry: rec.entry, touched };
   }
+
+  /**
+   * Removes every edit attributed to `author` in this log, unwinding chunk state back to the
+   * earliest matching edit and deterministically replaying all surviving later edits with
+   * refreshed pre-edit snapshots (design 22 moderator rollback-by-author).
+   */
+  rollbackByAuthor(ctx: RingContext, store: VolumeStore, author: string): DigRollbackResult {
+    const target = normalizeAuthorString(author);
+    if (!target) {
+      return { author: '', removedCount: 0, removed: [], touched: [] };
+    }
+
+    let firstIdx = -1;
+    for (let i = 0; i < this.#records.length; i++) {
+      const entry = this.#records[i]?.entry;
+      if (entry && (entry.author ?? DIG_AUTHOR_LOCAL) === target) {
+        firstIdx = i;
+        break;
+      }
+    }
+    if (firstIdx === -1) {
+      return { author: target, removedCount: 0, removed: [], touched: [] };
+    }
+
+    const touchedMap = new Map<string, VolumeChunkKey>();
+    for (let i = this.#records.length - 1; i >= firstIdx; i--) {
+      const rec = this.#records[i] as StoredEditRecord;
+      for (const [ks, { key, bytes }] of rec.before.entries()) {
+        if (bytes === null) {
+          store.deleteChunk(key);
+        } else {
+          store.unpackChunk(bytes);
+        }
+        touchedMap.set(ks, { cs: key.cs, cu: key.cu, ch: key.ch });
+      }
+    }
+
+    const removed: DigEditEntry[] = [];
+    const survivors: DigEditEntry[] = [];
+    for (let i = firstIdx; i < this.#records.length; i++) {
+      const entry = (this.#records[i] as StoredEditRecord).entry;
+      if ((entry.author ?? DIG_AUTHOR_LOCAL) === target) {
+        removed.push(entry);
+      } else {
+        survivors.push(entry);
+      }
+    }
+    this.#records.length = firstIdx;
+
+    for (let i = 0; i < survivors.length; i++) {
+      const surv = survivors[i] as DigEditEntry;
+      const snappedOp = cloneOp(surv.op);
+      const candidateBefore = captureAffectedBefore(ctx, store, snappedOp);
+      const result = store.applyBrush(snappedOp);
+      if (result.touched.length === 0) continue;
+
+      const before = new Map<string, { key: VolumeChunkKey; bytes: ArrayBuffer | null }>();
+      const touchedCopy: VolumeChunkKey[] = [];
+      for (let j = 0; j < result.touched.length; j++) {
+        const k = result.touched[j] as VolumeChunkKey;
+        const copy: VolumeChunkKey = { cs: k.cs, cu: k.cu, ch: k.ch };
+        touchedCopy.push(copy);
+        const ks = chunkKeyId(copy.cs, copy.cu, copy.ch);
+        const prev = candidateBefore.get(ks);
+        before.set(ks, prev ?? { key: copy, bytes: null });
+        touchedMap.set(ks, copy);
+      }
+
+      const replayedEntry: DigEditEntry = {
+        seq: surv.seq,
+        tick: surv.tick,
+        op: snappedOp,
+        touched: touchedCopy,
+        hitFoundation: result.hitFoundation,
+        clampedVoxels: result.clampedVoxels,
+        author: surv.author ?? DIG_AUTHOR_LOCAL,
+        authorKind: surv.authorKind ?? 'human',
+      };
+      this.#records.push({ entry: replayedEntry, before });
+    }
+
+    const touched = [...touchedMap.values()];
+    touched.sort((a, b) => a.cs - b.cs || a.cu - b.cu || a.ch - b.ch);
+    return { author: target, removedCount: removed.length, removed, touched };
+  }
 }
 
 /** Replays a sequence of recorded `DigEditEntry`s deterministically into a fresh `VolumeStore`. */
-export function replayEdits(ctx: RingContext, entries: readonly DigEditEntry[]): VolumeStore {
+export function replayEdits(
+  ctx: RingContext,
+  entries: readonly DigEditEntry[],
+  opts?: ReplayDigOptions,
+): VolumeStore {
   const store = createVolumeStore(ctx);
   if (!Array.isArray(entries)) return store;
+  const exclude =
+    opts?.excludeAuthor !== undefined ? normalizeAuthorString(opts.excludeAuthor) : null;
   for (let i = 0; i < entries.length; i++) {
     const e = entries[i];
     if (!e || typeof e !== 'object' || !e.op || typeof e.op !== 'object') continue;
+    if (exclude !== null && (e.author ?? DIG_AUTHOR_LOCAL) === exclude) continue;
     store.applyBrush(e.op);
   }
   return store;

@@ -599,7 +599,7 @@ describe('physical-artifacts — spatial queries, snapshots, replay & CPU budget
       () => {
         for (let i = 0; i < idleN; i++) stepWorld(world, systems, input(), consumed);
       },
-      { rounds: 3 },
+      { rounds: 3, pauseMs: 5 },
     );
     const idleMs = idleM.normalisedMs / idleN;
 
@@ -619,7 +619,7 @@ describe('physical-artifacts — spatial queries, snapshots, replay & CPU budget
       () => {
         for (let i = 0; i < activeN; i++) stepArtifacts(activeWorld, TICK_S);
       },
-      { rounds: 3 },
+      { rounds: 3, pauseMs: 5 },
     );
     const activeMs = activeM.normalisedMs / activeN;
 

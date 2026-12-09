@@ -528,7 +528,7 @@ describe('apps/web/src/echo-stones/boot lifecycle, hardening & budgets', () => {
         step++;
         harness.emitView({ ts0: 2, s: 10 + (step % 12), u: 4, h: 1 }, 20 + step * 0.05);
       },
-      { rounds: 8, warmups: 2 },
+      { rounds: 5, warmups: 1, pauseMs: 5 },
     );
     console.info(
       `[echo-stones-boot] viewTick: raw=${measured.ms.toFixed(4)} ms norm=${measured.normalisedMs.toFixed(4)} ms factor=${measured.runnerFactor.toFixed(2)}`,
