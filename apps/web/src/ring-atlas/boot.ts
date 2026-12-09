@@ -1,5 +1,6 @@
-// Runtime HUD & Bookmark Warp Launcher for `?flags=ring-atlas` (v2, #3812):
-// - Interactive Ring & O'Neill Option B 3+3 Window-Strip Map with safe walk/fly teleport
+// Runtime HUD & Bookmark Warp Launcher for `?flags=ring-atlas` (v3, #4173, Refs #2219):
+// - Interactive Ring & O'Neill Option B 3+3 Sector-Annotated Strip Map with safe walk/fly teleport
+// - Landmark Search & Category Filter (`All | Peaks | Coasts | Structures | Strips`) + 1-click Copy Pin Link
 // - Active Generator & Habitat badges + 1-click Recenter on Explorer & Copy Shareable Coord Link
 // - Featured Worlds Gallery (Ringworld, O'Neill Option A & B, Rama, Living Explore, Shared /w/)
 // - Personal Waypoint Bookmarks (`localStorage` `arcward.atlas.v1`, cross-tab sync, Copy URL,
@@ -9,15 +10,21 @@
 import { absS, floorMod, fromAbsS, PROTOCOL_VERSION, type RingSpec } from '@arcward/core';
 import type { App } from '../app.ts';
 import {
+  ATLAS_LANDMARK_FILTERS,
+  type AtlasLandmarkEntry,
+  type AtlasLandmarkFilter,
   type AtlasPathKind,
   type AtlasTeleportResult,
   type BookmarkImportResult,
+  buildAtlasLandmarks,
+  buildAtlasPinShareUrl,
   buildBookmarkShareUrl,
   buildCurrentCoordShareUrl,
   buildFeaturedWorlds,
   describeAtlasStrips,
   detectAtlasPathKind,
   exportBookmarksJson,
+  filterAtlasLandmarks,
   importBookmarksJson,
   isAtlasCoordinateOnWindowStrip,
   isSafeRelativeAtlasUrl,
@@ -69,13 +76,16 @@ body:has(.aw-oneill-pill:not([hidden])) .aw-atlas-trigger,
 body:has(.aw-first-light:not([hidden])) .aw-atlas-trigger {
   top: 108px;
 }
+html.aw-clean .aw-atlas-trigger,
 .aw-clean .aw-atlas-trigger,
 body:has(.aw-ui.aw-clean) .aw-atlas-trigger {
   display: none;
 }
 .aw-atlas-trigger:focus-visible,
 .aw-atlas-btn:focus-visible,
+.aw-atlas-chip:focus-visible,
 .aw-atlas-input:focus-visible,
+.aw-atlas-search-input:focus-visible,
 .aw-atlas-textarea:focus-visible {
   outline: 2px solid #38bdf8;
   outline-offset: 2px;
@@ -165,6 +175,72 @@ body:has(.aw-ui.aw-clean) .aw-atlas-trigger {
 .aw-atlas-swatch--window {
   background: #14365c;
   border: 1px solid #7dd3fc;
+}
+.aw-atlas-sector-summary {
+  font-size: 11.5px;
+  color: #e0f2fe;
+  background: #10253c;
+  border: 1px solid rgba(125, 211, 252, 0.35);
+  border-radius: 7px;
+  padding: 5px 8px;
+}
+.aw-atlas-sector-summary[hidden] {
+  display: none;
+}
+.aw-atlas-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.aw-atlas-chip {
+  appearance: none;
+  border: 1px solid rgba(148, 163, 184, 0.45);
+  border-radius: 999px;
+  background: #182638;
+  color: #f8fafc;
+  padding: 4px 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.aw-atlas-chip:hover {
+  background: #243952;
+}
+.aw-atlas-chip[aria-pressed="true"] {
+  background: #0369a1;
+  border-color: #7dd3fc;
+  color: #f8fafc;
+  font-weight: 700;
+}
+.aw-atlas-search-input {
+  flex: 1 1 180px;
+  min-height: 30px;
+  background: #0f172a;
+  color: #f8fafc;
+  border: 1px solid rgba(148, 163, 184, 0.45);
+  border-radius: 8px;
+  padding: 5px 8px;
+  font-size: 12px;
+  font-family: inherit;
+}
+.aw-atlas-count {
+  font-size: 11.5px;
+  color: #bae6fd;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.aw-atlas-landmark-item {
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.78);
+  padding: 8px 10px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 .aw-atlas-section {
   margin-top: 14px;
@@ -296,7 +372,8 @@ body:has(.aw-ui.aw-clean) .aw-atlas-trigger {
 }
 @media (prefers-reduced-motion: reduce) {
   .aw-atlas-trigger,
-  .aw-atlas-btn {
+  .aw-atlas-btn,
+  .aw-atlas-chip {
     transition: none;
   }
 }
@@ -304,9 +381,17 @@ body:has(.aw-ui.aw-clean) .aw-atlas-trigger {
   .aw-atlas-trigger,
   .aw-atlas-dialog,
   .aw-atlas-card,
-  .aw-atlas-btn {
+  .aw-atlas-landmark-item,
+  .aw-atlas-btn,
+  .aw-atlas-chip {
     forced-color-adjust: auto;
     border: 1px solid CanvasText;
+  }
+  .aw-atlas-chip[aria-pressed="true"],
+  .aw-atlas-btn-primary {
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
   }
 }
 `;
@@ -370,6 +455,15 @@ export interface RingAtlasController {
   teleportToCoord(s: number, u: number): AtlasTeleportResult;
   recenterOnExplorer(): void;
   getCurrentCoordShareUrl(): string;
+  getLandmarks(): AtlasLandmarkEntry[];
+  setLandmarkFilter(filter: AtlasLandmarkFilter): void;
+  setLandmarkQuery(query: string): void;
+  copyPinLink(pin?: {
+    readonly s: number;
+    readonly u: number;
+    readonly h?: number;
+    readonly label?: string;
+  }): Promise<string | null>;
   exportJson(): string;
   importJson(rawJson: string): BookmarkImportResult;
   status(): RingAtlasStatus;
@@ -465,7 +559,9 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
   let pathKind: AtlasPathKind = detectAtlasPathKind(resolvePathname());
   let bookmarks: RingAtlasBookmark[] = readStoredBookmarks(opts.storage);
   let seq = 1;
-  let selectedTarget: { s: number; u: number } | null = null;
+  let selectedTarget: { s: number; u: number; h?: number; label?: string } | null = null;
+  let landmarkFilter: AtlasLandmarkFilter = 'all';
+  let landmarkQuery = '';
 
   let triggerBtn: HTMLButtonElement | null = null;
   let dialogEl: HTMLDialogElement | null = null;
@@ -473,7 +569,12 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
   let habitatBadgeEl: HTMLSpanElement | null = null;
   let mapSvgEl: Element | null = null;
   let mapLegendEl: HTMLDivElement | null = null;
+  let mapSectorSummaryEl: HTMLDivElement | null = null;
   let mapReadoutEl: HTMLSpanElement | null = null;
+  let landmarkFilterBtns = new Map<AtlasLandmarkFilter, HTMLButtonElement>();
+  let landmarkSearchEl: HTMLInputElement | null = null;
+  let landmarkCountEl: HTMLSpanElement | null = null;
+  let landmarkListEl: HTMLDivElement | null = null;
   let featuredGridEl: HTMLDivElement | null = null;
   let bookmarkListEl: HTMLDivElement | null = null;
   let labelInputEl: HTMLInputElement | null = null;
@@ -560,21 +661,35 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
     mapSvgEl.replaceChildren();
 
     const strips = describeAtlasStrips(activeSpec);
+    const pose = readPose();
+    const circ =
+      typeof activeSpec?.circumferenceM === 'number' &&
+      Number.isFinite(activeSpec.circumferenceM) &&
+      activeSpec.circumferenceM > 0
+        ? activeSpec.circumferenceM
+        : 262_144;
+    const explorerStripIdx =
+      strips.length >= 2
+        ? Math.floor((floorMod(pose.s, circ) / circ) * strips.length) % strips.length
+        : -1;
+
     if (strips.length >= 2) {
       for (const seg of strips) {
         const x = seg.startFrac * MAP_W;
         const w = (seg.endFrac - seg.startFrac) * MAP_W;
+        const isCurrentSector = seg.index === explorerStripIdx;
         const rect = createSvgEl('rect', {
           x: x.toFixed(2),
           y: 0,
           width: w.toFixed(2),
           height: MAP_H,
           fill: seg.kind === 'window' ? '#102a48' : '#14332a',
-          stroke: seg.kind === 'window' ? '#38bdf8' : '#34d399',
-          'stroke-opacity': seg.kind === 'window' ? '0.45' : '0.32',
-          'stroke-width': 1,
+          stroke: isCurrentSector ? '#fde68a' : seg.kind === 'window' ? '#38bdf8' : '#34d399',
+          'stroke-opacity': isCurrentSector ? '0.9' : seg.kind === 'window' ? '0.45' : '0.32',
+          'stroke-width': isCurrentSector ? 2 : 1,
           'data-strip-kind': seg.kind,
           'data-strip-label': seg.label,
+          'data-strip-sector': `${seg.kind}-${seg.pairNumber}`,
         });
         mapSvgEl.appendChild(rect);
         if (seg.kind === 'window') {
@@ -587,6 +702,7 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
               stroke: '#7dd3fc',
               'stroke-opacity': '0.28',
               'stroke-width': 1.2,
+              'stroke-dasharray': '4 3',
             }),
           );
         }
@@ -600,6 +716,17 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
         });
         txt.textContent = seg.label;
         mapSvgEl.appendChild(txt);
+
+        const sub = createSvgEl('text', {
+          x: (x + w / 2).toFixed(1),
+          y: MAP_H - 8,
+          'text-anchor': 'middle',
+          fill: seg.kind === 'window' ? '#7dd3fc' : '#6ee7b7',
+          'font-size': 9.5,
+          'font-weight': 600,
+        });
+        sub.textContent = seg.sectorLabel;
+        mapSvgEl.appendChild(sub);
       }
     } else {
       mapSvgEl.appendChild(
@@ -626,7 +753,28 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
       }),
     );
 
-    const pose = readPose();
+    // Filtered landmark pins on the strip map
+    const visibleLandmarks = filterAtlasLandmarks(
+      buildAtlasLandmarks(activeSpec),
+      landmarkFilter,
+      landmarkQuery,
+    );
+    for (const lm of visibleLandmarks) {
+      const pt = coordToSvgXY(lm.s, lm.u);
+      mapSvgEl.appendChild(
+        createSvgEl('circle', {
+          cx: pt.x,
+          cy: pt.y,
+          r: 3.5,
+          fill: lm.category === 'strips' ? '#a7f3d0' : '#f472b6',
+          stroke: '#0c121a',
+          'stroke-width': 1,
+          'data-atlas-marker': 'landmark',
+          'data-landmark-id': lm.id,
+        }),
+      );
+    }
+
     const exp = coordToSvgXY(pose.s, pose.u);
     mapSvgEl.appendChild(
       createSvgEl('circle', {
@@ -665,6 +813,15 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
 
     if (mapLegendEl) {
       mapLegendEl.hidden = strips.length < 2;
+    }
+    if (mapSectorSummaryEl) {
+      if (strips.length >= 2) {
+        const pairs = Math.floor(strips.length / 2);
+        mapSectorSummaryEl.hidden = false;
+        mapSectorSummaryEl.textContent = `O'Neill ${pairs}+${pairs} Sectors: ${pairs} Land Strips (L1–L${pairs}) · ${pairs} Glass Window Strips (W1–W${pairs}) — glass clicks safely nudge onto solid land in walk mode.`;
+      } else {
+        mapSectorSummaryEl.hidden = true;
+      }
     }
     if (mapReadoutEl) {
       const stripNote =
@@ -738,6 +895,120 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
     setNotice(
       `Recentered on explorer at s ${Math.round(pose.s)} m · u ${Math.round(pose.u)} m · h ${Math.round(pose.h)} m${stripLabel}.`,
     );
+  };
+
+  const getLandmarks = (): AtlasLandmarkEntry[] =>
+    filterAtlasLandmarks(buildAtlasLandmarks(activeSpec), landmarkFilter, landmarkQuery);
+
+  const copyPinLink = async (pin?: {
+    readonly s: number;
+    readonly u: number;
+    readonly h?: number;
+    readonly label?: string;
+  }): Promise<string | null> => {
+    if (stopped) return null;
+    const pose = readPose();
+    const target = pin ?? selectedTarget ?? { s: pose.s, u: pose.u, h: pose.h };
+    const url = buildAtlasPinShareUrl(target, ringKey, pathKind, activeSpec, resolveOrigin());
+    const ok = await copyText(url);
+    const labelText = pin?.label ?? selectedTarget?.label;
+    setNotice(
+      ok
+        ? labelText
+          ? `Copied pin link for "${labelText}".`
+          : 'Copied pin link to clipboard.'
+        : url,
+    );
+    return ok ? url : null;
+  };
+
+  const renderLandmarks = (): void => {
+    for (const [id, btn] of landmarkFilterBtns) {
+      btn.setAttribute('aria-pressed', id === landmarkFilter ? 'true' : 'false');
+    }
+    const filtered = getLandmarks();
+    if (landmarkCountEl) {
+      landmarkCountEl.textContent = `${filtered.length} landmark${filtered.length === 1 ? '' : 's'}`;
+    }
+    if (!doc || !landmarkListEl) return;
+    landmarkListEl.replaceChildren();
+    if (filtered.length === 0) {
+      const empty = doc.createElement('div');
+      empty.className = 'aw-atlas-item-meta';
+      empty.textContent = 'No landmarks match this filter or search query.';
+      landmarkListEl.appendChild(empty);
+      return;
+    }
+
+    for (const lm of filtered) {
+      const row = doc.createElement('div');
+      row.className = 'aw-atlas-landmark-item';
+      row.setAttribute('data-landmark-id', lm.id);
+      row.setAttribute('data-landmark-category', lm.category);
+
+      const info = doc.createElement('div');
+      const headLine = doc.createElement('div');
+      headLine.className = 'aw-atlas-row';
+      const title = doc.createElement('span');
+      title.className = 'aw-atlas-card-title';
+      title.textContent = lm.title;
+      const badge = doc.createElement('span');
+      badge.className = 'aw-atlas-badge';
+      badge.textContent = lm.badge;
+      headLine.appendChild(title);
+      headLine.appendChild(badge);
+
+      const meta = doc.createElement('div');
+      meta.className = 'aw-atlas-item-meta';
+      meta.textContent = `${lm.summary} (s ${Math.round(lm.s)} m · u ${Math.round(lm.u)} m)`;
+      info.appendChild(headLine);
+      info.appendChild(meta);
+
+      const btns = doc.createElement('div');
+      btns.className = 'aw-atlas-row';
+
+      const warpBtn = doc.createElement('button');
+      warpBtn.type = 'button';
+      warpBtn.className = 'aw-atlas-btn aw-atlas-btn-primary';
+      warpBtn.setAttribute('data-action', 'warp-landmark');
+      warpBtn.textContent = 'Warp';
+      warpBtn.addEventListener('click', () => {
+        selectedTarget = { s: lm.s, u: lm.u, h: lm.h, label: lm.title };
+        teleportToCoord(lm.s, lm.u);
+      });
+
+      const pinBtn = doc.createElement('button');
+      pinBtn.type = 'button';
+      pinBtn.className = 'aw-atlas-btn';
+      pinBtn.setAttribute('data-action', 'copy-pin-link');
+      pinBtn.textContent = 'Copy Pin Link';
+      pinBtn.addEventListener('click', () => {
+        void copyPinLink({ s: lm.s, u: lm.u, h: lm.h, label: lm.title });
+      });
+
+      btns.appendChild(warpBtn);
+      btns.appendChild(pinBtn);
+      row.appendChild(info);
+      row.appendChild(btns);
+      landmarkListEl.appendChild(row);
+    }
+  };
+
+  const setLandmarkFilter = (next: AtlasLandmarkFilter): void => {
+    if (stopped) return;
+    landmarkFilter = next;
+    renderLandmarks();
+    renderMap();
+  };
+
+  const setLandmarkQuery = (next: string): void => {
+    if (stopped) return;
+    landmarkQuery = typeof next === 'string' ? next : '';
+    if (landmarkSearchEl && landmarkSearchEl.value !== landmarkQuery) {
+      landmarkSearchEl.value = landmarkQuery;
+    }
+    renderLandmarks();
+    renderMap();
   };
 
   const emitStatus = (): void => {
@@ -879,6 +1150,7 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
     if (dialogEl) {
       if (dialogOpen) {
         renderHeaderBadges();
+        renderLandmarks();
         renderMap();
         safeCall(() => app.exitPointerLock?.());
         try {
@@ -1136,14 +1408,88 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
         setNotice(ok ? 'Copied shareable coordinate link.' : shareUrl);
       });
     });
+    const copySelectedPinBtn = doc.createElement('button');
+    copySelectedPinBtn.type = 'button';
+    copySelectedPinBtn.className = 'aw-atlas-btn';
+    copySelectedPinBtn.setAttribute('data-action', 'copy-selected-pin-link');
+    copySelectedPinBtn.textContent = 'Copy Pin Link';
+    copySelectedPinBtn.addEventListener('click', () => {
+      void copyPinLink();
+    });
     mapActions.appendChild(recenterBtn);
     mapActions.appendChild(copyCoordBtn);
+    mapActions.appendChild(copySelectedPinBtn);
+
+    mapSectorSummaryEl = doc.createElement('div');
+    mapSectorSummaryEl.className = 'aw-atlas-sector-summary';
+    mapSectorSummaryEl.setAttribute('data-atlas-sector-summary', 'option-b');
+    mapSectorSummaryEl.hidden = true;
 
     mapWrap.appendChild(mapSvgEl);
+    mapWrap.appendChild(mapSectorSummaryEl);
     mapWrap.appendChild(legendRow);
     mapWrap.appendChild(mapActions);
     mapSec.appendChild(mapTitle);
     mapSec.appendChild(mapWrap);
+
+    // v3 Landmarks Search & Category Filter (`All | Peaks | Coasts | Structures | Strips`)
+    const lmSec = doc.createElement('section');
+    lmSec.className = 'aw-atlas-section';
+    lmSec.setAttribute('data-section', 'atlas-landmarks');
+    const lmTitle = doc.createElement('h3');
+    lmTitle.className = 'aw-atlas-section-title';
+    lmTitle.textContent = 'Landmarks & Option B Sectors';
+
+    const lmFilterBar = doc.createElement('div');
+    lmFilterBar.className = 'aw-atlas-filter-bar';
+    const lmChipsGroup = doc.createElement('div');
+    lmChipsGroup.className = 'aw-atlas-row';
+    lmChipsGroup.setAttribute('role', 'group');
+    lmChipsGroup.setAttribute('aria-label', 'Filter landmarks by category');
+    lmChipsGroup.setAttribute('data-atlas-filter-group', 'landmarks');
+    landmarkFilterBtns = new Map<AtlasLandmarkFilter, HTMLButtonElement>();
+    for (const opt of ATLAS_LANDMARK_FILTERS) {
+      const chip = doc.createElement('button');
+      chip.type = 'button';
+      chip.className = 'aw-atlas-chip';
+      chip.setAttribute('data-landmark-filter', opt.id);
+      chip.setAttribute('aria-pressed', opt.id === 'all' ? 'true' : 'false');
+      chip.textContent = opt.label;
+      chip.addEventListener('click', () => {
+        setLandmarkFilter(opt.id);
+      });
+      landmarkFilterBtns.set(opt.id, chip);
+      lmChipsGroup.appendChild(chip);
+    }
+
+    landmarkSearchEl = doc.createElement('input');
+    landmarkSearchEl.type = 'search';
+    landmarkSearchEl.className = 'aw-atlas-search-input';
+    landmarkSearchEl.setAttribute('role', 'searchbox');
+    landmarkSearchEl.setAttribute('data-atlas-search', 'landmarks');
+    landmarkSearchEl.setAttribute('aria-label', 'Search landmarks');
+    landmarkSearchEl.placeholder = 'Search peaks, coasts, structures, strips…';
+    landmarkSearchEl.addEventListener('input', () => {
+      setLandmarkQuery(landmarkSearchEl?.value ?? '');
+    });
+
+    landmarkCountEl = doc.createElement('span');
+    landmarkCountEl.className = 'aw-atlas-count';
+    landmarkCountEl.setAttribute('data-atlas-landmark-count', 'true');
+    landmarkCountEl.setAttribute('role', 'status');
+    landmarkCountEl.setAttribute('aria-live', 'polite');
+
+    lmFilterBar.appendChild(lmChipsGroup);
+    lmFilterBar.appendChild(landmarkSearchEl);
+    lmFilterBar.appendChild(landmarkCountEl);
+
+    landmarkListEl = doc.createElement('div');
+    landmarkListEl.className = 'aw-atlas-list';
+    landmarkListEl.setAttribute('data-atlas-landmarks-list', 'true');
+
+    lmSec.appendChild(lmTitle);
+    lmSec.appendChild(lmFilterBar);
+    lmSec.appendChild(landmarkListEl);
 
     const featSec = doc.createElement('section');
     featSec.className = 'aw-atlas-section';
@@ -1227,6 +1573,7 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
 
     dialogEl.appendChild(head);
     dialogEl.appendChild(mapSec);
+    dialogEl.appendChild(lmSec);
     dialogEl.appendChild(featSec);
     dialogEl.appendChild(bmSec);
     dialogEl.appendChild(ioSec);
@@ -1241,6 +1588,7 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
     mountTarget?.appendChild(triggerBtn);
     mountTarget?.appendChild(dialogEl);
     renderHeaderBadges();
+    renderLandmarks();
     renderMap();
     renderFeatured();
     renderBookmarks();
@@ -1278,6 +1626,7 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
     pathKind = detectAtlasPathKind(resolvePathname());
     selectedTarget = null;
     renderHeaderBadges();
+    renderLandmarks();
     renderMap();
     renderFeatured();
     emitStatus();
@@ -1297,6 +1646,10 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
     teleportToCoord,
     recenterOnExplorer,
     getCurrentCoordShareUrl,
+    getLandmarks,
+    setLandmarkFilter,
+    setLandmarkQuery,
+    copyPinLink,
     exportJson,
     importJson,
     status: getStatus,
@@ -1327,7 +1680,12 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
       habitatBadgeEl = null;
       mapSvgEl = null;
       mapLegendEl = null;
+      mapSectorSummaryEl = null;
       mapReadoutEl = null;
+      landmarkFilterBtns.clear();
+      landmarkSearchEl = null;
+      landmarkCountEl = null;
+      landmarkListEl = null;
       featuredGridEl = null;
       bookmarkListEl = null;
       labelInputEl = null;

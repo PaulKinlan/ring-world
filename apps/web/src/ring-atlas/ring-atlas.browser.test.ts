@@ -4,6 +4,26 @@ import type { App, LiveViewPose } from '../app.ts';
 import { attachRingAtlas } from './boot.ts';
 import { RING_ATLAS_STORAGE_KEY } from './types.ts';
 
+function parseRgb(color: string): [number, number, number] {
+  const m = color.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+  if (!m) return [0, 0, 0];
+  return [Number(m[1]), Number(m[2]), Number(m[3])];
+}
+
+function relativeLuminance([r, g, b]: [number, number, number]): number {
+  const lin = [r, g, b].map((c) => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * (lin[0] ?? 0) + 0.7152 * (lin[1] ?? 0) + 0.0722 * (lin[2] ?? 0);
+}
+
+function contrastRatio(fg: string, bg: string): number {
+  const l1 = relativeLuminance(parseRgb(fg));
+  const l2 = relativeLuminance(parseRgb(bg));
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
 function makeFakeApp(
   opts: { ends?: 'rim' | 'caps'; bands?: number; generator?: string } = {},
 ): App {
@@ -30,7 +50,7 @@ function makeFakeApp(
 }
 
 describe('ring-atlas v2 HUD (browser)', () => {
-  it('mounts WCAG dialog & pill, renders O’Neill Option B strip map, active generator/habitat badges, safe teleport, Recenter & Copy Coord Link, and cleans up', () => {
+  it('mounts WCAG dialog & pill, renders O’Neill Option B strip map, active generator/habitat badges, safe teleport, Recenter & Copy Coord Link, and cleans up', async () => {
     window.localStorage.removeItem(RING_ATLAS_STORAGE_KEY);
     const navigated: string[] = [];
     const copied: string[] = [];
@@ -69,14 +89,77 @@ describe('ring-atlas v2 HUD (browser)', () => {
       "O'Neill 3+3 Banded",
     );
 
-    // O'Neill Option B 3+3 SVG strip map renders 3 Land Strips + 3 Glass Window Strips + hidden target marker
+    // O'Neill Option B 3+3 SVG strip map renders 3 Land Strips + 3 Glass Window Strips, sector summary & hidden target marker
     const landRects = dialog?.querySelectorAll('[data-strip-kind="land"]') ?? [];
     const winRects = dialog?.querySelectorAll('[data-strip-kind="window"]') ?? [];
     expect(landRects.length).toBe(3);
     expect(winRects.length).toBe(3);
+    expect(dialog?.querySelector('[data-strip-sector="land-1"]')).toBeTruthy();
+    expect(dialog?.querySelector('[data-strip-sector="window-3"]')).toBeTruthy();
+    const sectorSummary = dialog?.querySelector<HTMLElement>(
+      '[data-atlas-sector-summary="option-b"]',
+    );
+    expect(sectorSummary?.hidden).toBe(false);
+    expect(sectorSummary?.textContent).toContain("O'Neill 3+3 Sectors");
     const initialTarget = dialog?.querySelector<SVGCircleElement>('[data-atlas-marker="target"]');
     expect(initialTarget?.getAttribute('display')).toBe('none');
     if (initialTarget) expect(getComputedStyle(initialTarget).display).toBe('none');
+
+    // v3 Landmark Search, Category Filter (`All | Peaks | Coasts | Structures | Strips`) & 1-Click Copy Pin Link
+    const filterGroup = dialog?.querySelector<HTMLElement>('[data-atlas-filter-group="landmarks"]');
+    expect(filterGroup?.getAttribute('role')).toBe('group');
+    const countEl = dialog?.querySelector<HTMLElement>('[data-atlas-landmark-count="true"]');
+    expect(countEl?.getAttribute('aria-live')).toBe('polite');
+    expect(countEl?.textContent).toBe('10 landmarks');
+
+    const stripsChip = dialog?.querySelector<HTMLButtonElement>(
+      'button[data-landmark-filter="strips"]',
+    );
+    stripsChip?.click();
+    expect(stripsChip?.getAttribute('aria-pressed')).toBe('true');
+    expect(countEl?.textContent).toBe('4 landmarks');
+
+    const searchBox = dialog?.querySelector<HTMLInputElement>('[data-atlas-search="landmarks"]');
+    expect(searchBox?.getAttribute('role')).toBe('searchbox');
+    if (searchBox) {
+      searchBox.value = 'Window Strip 1';
+      searchBox.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    expect(countEl?.textContent).toBe('1 landmark');
+
+    // Clicking Copy Pin Link on the filtered landmark copies exact pin URL & announces politely
+    const pinCopyBtn = dialog?.querySelector<HTMLButtonElement>(
+      '[data-landmark-id="strip-window-1"] button[data-action="copy-pin-link"]',
+    );
+    pinCopyBtn?.click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(copied.at(-1)).toContain('https://arcward.app/r/amber-hollow?');
+    expect(copied.at(-1)).toContain('bands=6');
+    expect(dialog?.querySelector('.aw-atlas-status')?.textContent).toContain('Copied pin link');
+
+    // Clicking Warp on the glass window landmark safely nudges onto solid land in walk mode
+    const pinWarpBtn = dialog?.querySelector<HTMLButtonElement>(
+      '[data-landmark-id="strip-window-1"] button[data-action="warp-landmark"]',
+    );
+    pinWarpBtn?.click();
+    expect(teleports.at(-1)?.adjusted).toBe('snapped-to-land');
+
+    // Reset filter to All & verify WCAG 2.2 AA contrast (>= 4.5:1) on v3 chips, searchbox, sector summary & Copy Pin Link
+    const allChip = dialog?.querySelector<HTMLButtonElement>('button[data-landmark-filter="all"]');
+    allChip?.click();
+    if (searchBox) {
+      searchBox.value = '';
+      searchBox.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    const mapPinBtn = dialog?.querySelector<HTMLButtonElement>(
+      'button[data-action="copy-selected-pin-link"]',
+    );
+    for (const el of [allChip, stripsChip, searchBox, sectorSummary, mapPinBtn]) {
+      if (el) {
+        const st = getComputedStyle(el);
+        expect(contrastRatio(st.color, st.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+      }
+    }
 
     // Safe teleport onto a window strip in walk mode snaps onto Land Strip & announces via aria-live="polite"
     const tp = ctrl.teleportToCoord((20_480 * 3) / 12, 0);
