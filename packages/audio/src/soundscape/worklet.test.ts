@@ -1,0 +1,92 @@
+import { emptyViewState, SEQ_INDEX, VIEW_SNAPSHOT_BYTES, writeView } from '@arcward/core';
+import { createSnapshotBuffer, SnapshotWriter } from '@arcward/transport';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { SOUNDSCAPE_PROCESSOR, type SoundscapeOut } from './protocol.ts';
+
+interface WorkletInstance {
+  port: {
+    onmessage: ((ev: MessageEvent) => void) | null;
+    postMessage: ReturnType<typeof vi.fn>;
+  };
+  process(_inputs: Float32Array[][], outputs: Float32Array[][]): boolean;
+}
+
+describe('SoundscapeProcessor snapshot sequence & motion guards (#998)', () => {
+  afterEach(() => {
+    delete (globalThis as Record<string, unknown>).AudioWorkletProcessor;
+    delete (globalThis as Record<string, unknown>).registerProcessor;
+    delete (globalThis as Record<string, unknown>).sampleRate;
+    vi.resetModules();
+  });
+
+  it('continues updating windLevel across wrapped negative signed int32 sequences and ignores non-finite motion', async () => {
+    type WorkletCtor = new (options: AudioWorkletNodeOptions) => WorkletInstance;
+    const registry = new Map<string, WorkletCtor>();
+    class BaseProcessor {
+      port = {
+        onmessage: null as ((ev: MessageEvent) => void) | null,
+        postMessage: vi.fn(),
+      };
+    }
+    (globalThis as Record<string, unknown>).AudioWorkletProcessor = BaseProcessor;
+    (globalThis as Record<string, unknown>).sampleRate = 48_000;
+    (globalThis as Record<string, unknown>).registerProcessor = (
+      name: string,
+      ctor: WorkletCtor,
+    ) => {
+      registry.set(name, ctor);
+    };
+
+    vi.resetModules();
+    await import('./worklet.ts');
+    const Ctor = registry.get(SOUNDSCAPE_PROCESSOR);
+    if (!Ctor) throw new Error('expected SoundscapeProcessor registration');
+
+    const { buffer } = createSnapshotBuffer(VIEW_SNAPSHOT_BYTES);
+    const writer = new SnapshotWriter(buffer, { name: 'view' });
+    writer.write(writeView, {
+      ...emptyViewState(),
+      h: 2000,
+      prevH: 2000,
+      s: 1,
+      prevS: 0,
+    });
+    // Force wrapped negative even sequence (after 0x7ffffffe -> -0x80000000 -> -2).
+    Atomics.store(new Int32Array(buffer), SEQ_INDEX, -2);
+
+    const proc = new Ctor({
+      processorOptions: {
+        view: buffer,
+        paramsBuffer: null,
+        fixedStrength: 0,
+      },
+    } as AudioWorkletNodeOptions);
+
+    const left = new Float32Array(128);
+    const right = new Float32Array(128);
+    for (let i = 0; i < 40; i++) {
+      expect(proc.process([], [[left, right]])).toBe(true);
+    }
+
+    proc.port.onmessage?.({ data: { type: 'stats', id: 1 } } as MessageEvent);
+    const statsA = proc.port.postMessage.mock.calls.at(-1)?.[0] as SoundscapeOut | undefined;
+    expect(statsA?.type).toBe('stats');
+    expect(statsA?.windLevel).toBeGreaterThan(0.08);
+
+    // Non-finite view motion does not clobber valid latched motion.
+    writer.write(writeView, {
+      ...emptyViewState(),
+      h: Number.NaN,
+      prevH: Number.NaN,
+      s: 0,
+      prevS: 0,
+    });
+    Atomics.store(new Int32Array(buffer), SEQ_INDEX, -4);
+    for (let i = 0; i < 8; i++) {
+      expect(proc.process([], [[left, right]])).toBe(true);
+    }
+    proc.port.onmessage?.({ data: { type: 'stats', id: 2 } } as MessageEvent);
+    const statsB = proc.port.postMessage.mock.calls.at(-1)?.[0] as SoundscapeOut | undefined;
+    expect(statsB?.windLevel).toBeGreaterThan(0.08);
+  });
+});

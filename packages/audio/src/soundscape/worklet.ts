@@ -123,7 +123,7 @@ class SoundscapeProcessor extends AudioWorkletProcessor {
         this.#viewReads++;
         const m = this.#motion;
         if (readMotion(this.#viewReader.views, m)) {
-          if (m.seq > 0) {
+          if (m.seq !== 0 && Number.isFinite(m.heightM) && Number.isFinite(m.speedMps)) {
             this.#heightM = m.heightM;
             this.#speedMps = m.speedMps;
             this.#hasLiveMotion = true;
