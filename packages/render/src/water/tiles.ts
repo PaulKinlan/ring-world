@@ -273,7 +273,9 @@ export interface ResidentWaterTile {
 const MAX_DRY_WATER_KEYS = 1024;
 
 export function waterCacheCapacity(quality: Quality, maxArrayLayers: number): number {
-  const desired = quality === 'high' ? 192 : 96;
+  // Match TerrainPass's 256-slot high-quality tile cache so high-altitude archipelago views do
+  // not evict visible wet tiles inside the 4.8 km far-fade radius (#1049).
+  const desired = quality === 'high' ? 256 : 96;
   const maxLayers = Number.isFinite(maxArrayLayers)
     ? Math.max(1, Math.floor(maxArrayLayers))
     : desired;

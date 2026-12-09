@@ -1,6 +1,6 @@
 import type { RingSpec } from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
-import { createWaterPass, type WaterFrameContext } from './pass.ts';
+import { createWaterPass, WATER_SHADER_WGSL, type WaterFrameContext } from './pass.ts';
 import { generateSyntheticWaterTile } from './synthetic.ts';
 
 const ring = {
@@ -448,8 +448,8 @@ describe('WaterPass lifecycle & non-finite guards (#728)', () => {
       } as unknown as WaterFrameContext;
       pass.encode(ctx);
 
-      // Default quality upgrade resized cache 96 -> 192 and destroyed old 96-layer arrays.
-      expect(pass.stats.capacity).toBe(192);
+      // Default quality upgrade resized cache 96 -> 256 and destroyed old 96-layer arrays (#1049).
+      expect(pass.stats.capacity).toBe(256);
       expect(
         textures
           .filter((t) => t.layers === 96 && t.label.startsWith('water.'))
@@ -841,6 +841,115 @@ describe('WaterPass lifecycle & non-finite guards (#728)', () => {
       );
       pass.encode(ctx);
       expect(pass.stats.drawnTiles).toBe(4);
+
+      pass.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('preserves steep-cliff 1-ring shoreline aprons, evaluates macro ocean swells, and keeps L3 mixed shorelines fine (#1049)', async () => {
+    // 1. WGSL contract: dry-vertex collapse checks kindId == 0u (not depthM < -12) so steep
+    // coastal cliffs keep their 1-ring bank apron, while distant water evaluates macro swells.
+    expect(WATER_SHADER_WGSL).toContain('if (cov <= 0.0 && kindId == 0u)');
+    expect(WATER_SHADER_WGSL).not.toContain('if (cov <= 0.0 && depthM < -12.0)');
+    expect(WATER_SHADER_WGSL).toContain('fn evaluateMacroSwell(');
+    expect(WATER_SHADER_WGSL).toContain('let specRough = clamp(');
+    expect(WATER_SHADER_WGSL).toContain('let shoreMaxDepth = select(');
+
+    // 2. Mixed L3 shoreline tile stays on the exact 64x64 fine mesh while fully-wet L3 ocean
+    // switches to the stride-4 16x16 coarse batch.
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', {
+      VERTEX: 32,
+      INDEX: 16,
+      UNIFORM: 64,
+      STORAGE: 128,
+      COPY_DST: 8,
+    });
+    vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 4, COPY_DST: 8 });
+    try {
+      const device = {
+        limits: { maxTextureArrayLayers: 64 },
+        createSampler: vi.fn(() => ({}) as GPUSampler),
+        createBindGroupLayout: vi.fn(() => ({}) as GPUBindGroupLayout),
+        createPipelineLayout: vi.fn(() => ({}) as GPUPipelineLayout),
+        createShaderModule: vi.fn(() => ({}) as GPUShaderModule),
+        createRenderPipelineAsync: vi.fn(async () => ({}) as GPURenderPipeline),
+        createBindGroup: vi.fn(() => ({}) as GPUBindGroup),
+        createTexture: vi.fn(() => ({
+          createView: () => ({}) as GPUTextureView,
+          destroy: vi.fn(),
+        })),
+        createBuffer: vi.fn(() => ({ destroy: vi.fn() }) as unknown as GPUBuffer),
+        queue: { writeBuffer: vi.fn(), writeTexture: vi.fn() },
+      } as unknown as GPUDevice;
+
+      const pass = createWaterPass({ cacheCapacity: 16, farFadeStartM: 4800, farFadeEndM: 5520 });
+      await pass.init(device, ring);
+
+      // L3 mixed sea shoreline (flatSurface = true, half wet, s=1024..1536, ~1 km ahead)
+      // plus L3 fully-wet ocean (ts=3, tu=0).
+      const mixedCoast = generateSyntheticWaterTile(
+        ring,
+        'r:w',
+        { level: 3, ts: 2, tu: 0 },
+        'stormy-sea',
+      );
+      if (mixedCoast.waterKind) {
+        for (let i = 0; i < Math.floor(mixedCoast.waterKind.length / 2); i++) {
+          mixedCoast.waterKind[i] = 0;
+        }
+      }
+      pass.upsertTile(mixedCoast);
+      pass.upsertTile(
+        generateSyntheticWaterTile(ring, 'r:w', { level: 3, ts: 3, tu: 0 }, 'stormy-sea'),
+      );
+
+      const drawCalls: Array<{ indexCount: number; instanceCount: number; firstInstance: number }> =
+        [];
+      const encoder = {
+        beginRenderPass: vi.fn(() => ({
+          setPipeline: vi.fn(),
+          setBindGroup: vi.fn(),
+          setVertexBuffer: vi.fn(),
+          setIndexBuffer: vi.fn(),
+          drawIndexed: vi.fn(
+            (
+              indexCount: number,
+              instanceCount: number,
+              _fi: number,
+              _bv: number,
+              first: number,
+            ) => {
+              drawCalls.push({ indexCount, instanceCount, firstInstance: first });
+            },
+          ),
+          draw: vi.fn(),
+          end: vi.fn(),
+        })),
+      } as unknown as GPUCommandEncoder;
+
+      pass.encode({
+        encoder,
+        frameUniforms: {} as GPUBuffer,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        width: 1280,
+        height: 720,
+        quality: 'high',
+        timeS: 1,
+        ring,
+        origin: { absS: 0, u: 256, h: 120 },
+        view: { ts0: 0, s: 0, u: 256, h: 120, yaw: 0, pitch: -0.1, fovRad: 1.0 },
+      } as unknown as WaterFrameContext);
+
+      expect(pass.stats.drawnTiles).toBe(2);
+      expect(drawCalls).toHaveLength(2);
+      // Batch 0 = fine 64x64 (L3 sea-coast mixed shoreline); Batch 1 = coarse 16x16 (L3 stormy-sea).
+      expect(drawCalls[0]).toMatchObject({ instanceCount: 1, firstInstance: 0 });
+      expect(drawCalls[1]).toMatchObject({ instanceCount: 1, firstInstance: 1 });
+      expect(drawCalls[1]?.indexCount).toBeLessThan(drawCalls[0]?.indexCount ?? 0);
 
       pass.destroy();
     } finally {
