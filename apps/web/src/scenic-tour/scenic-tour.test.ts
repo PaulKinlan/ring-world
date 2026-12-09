@@ -443,8 +443,15 @@ describe('scenic-tour hotkey guards, AG3 /w/ lock, ring hot-swap & lazy flag', (
     expect(liveIds.length).toBeGreaterThanOrEqual(18);
     expect(SCENIC_TOUR_CURATED_GENERATORS.length).toBeGreaterThanOrEqual(18);
     const baseOpen = makeOpenRing(4040);
+    // A generator added without a hand-written itinerary still gets a derived five-stop tour, so
+    // adding one in @arcward/worldgen never turns main red here (AGENTS.md rule 8, #3183).
+    for (const id of SCENIC_TOUR_CURATED_GENERATORS) expect(liveIds).toContain(id);
+    expect(getScenicGeneratorProfile('badlands-hoodoos-v1').title).toContain('Hoodoos');
+    const derived = getScenicGeneratorProfile('not-yet-curated-v1');
+    expect(derived.generatorId).toBe('not-yet-curated-v1');
+    expect(derived.stops).toHaveLength(5);
+    expect(derived.title).toContain('Scenic Flyover');
     for (const id of liveIds) {
-      expect(SCENIC_TOUR_CURATED_GENERATORS).toContain(id);
       const profile = getScenicGeneratorProfile(id);
       expect(profile.generatorId).toBe(id);
       expect(profile.stops).toHaveLength(5);

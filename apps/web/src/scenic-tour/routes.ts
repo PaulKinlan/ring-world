@@ -664,6 +664,37 @@ const GENERATOR_TOUR_PROFILES: Readonly<Record<string, ScenicGeneratorTourProfil
       },
     ],
   },
+  'badlands-hoodoos-v1': {
+    generatorId: 'badlands-hoodoos-v1',
+    title: 'Painted Badlands & Hoodoos Tour',
+    stops: [
+      {
+        label: 'Dry Arroyo Run',
+        subtitle: 'Low pass along an incised wash between banded sandstone benches',
+        aglM: 30,
+      },
+      {
+        label: 'Hoodoo Amphitheatre',
+        subtitle: 'Weaving past fluted stone pillars on the rim of an eroded bowl',
+        aglM: 64,
+      },
+      {
+        label: 'Tinaja Pools',
+        subtitle: 'Rock-basin pools catching light on the red flats',
+        aglM: 48,
+      },
+      {
+        label: 'Striped Bench Arch Vista',
+        subtitle: 'Terracotta and ochre strata stepping away beneath the overhead arch',
+        aglM: 170,
+      },
+      {
+        label: 'Red-Rock Horizon Cruise',
+        subtitle: '600 m AGL panorama over painted benches and sweeping flats',
+        aglM: 600,
+      },
+    ],
+  },
   'oneill-habitat-v1': {
     generatorId: 'oneill-habitat-v1',
     title: "O'Neill Continuous Habitat Flythrough",
@@ -728,7 +759,7 @@ const GENERATOR_TOUR_PROFILES: Readonly<Record<string, ScenicGeneratorTourProfil
   },
 };
 
-/** Returns all 18 curated generator IDs with dedicated Scenic Tour v4 itineraries. */
+/** Generator ids with a hand-written Scenic Tour itinerary. Any other generator gets a derived one. */
 export const SCENIC_TOUR_CURATED_GENERATORS: readonly string[] = Object.freeze(
   Object.keys(GENERATOR_TOUR_PROFILES),
 );
