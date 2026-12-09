@@ -655,7 +655,8 @@ describe('render atmosphere / atmosphere-hifi / debug lifecycle & guards (#668)'
     skyPass.destroy();
     prepForSky.destroy();
 
-    // 4. AtmospherePass.init(): pipeline rejection after LUT texture + buffer creation must destroy all 4 textures and all created buffers.
+    // 4. AtmospherePass.init(): pipeline rejection before VRAM alloc creates 0 textures/buffers,
+    // and texture OOM after pipeline compile destroys all partial textures and created buffers.
     const atmoFail = makeMockDevice(false);
     let rpCalls = 0;
     atmoFail.device.createRenderPipelineAsync = () => {
@@ -665,10 +666,22 @@ describe('render atmosphere / atmosphere-hifi / debug lifecycle & guards (#668)'
     };
     const failAtmo = createAtmospherePass();
     await expect(failAtmo.init(atmoFail.device, ring)).rejects.toThrow('blend pipeline fail');
-    expect(atmoFail.textures.length).toBe(4);
-    expect(atmoFail.buffers.length).toBe(2);
-    expect(atmoFail.textures.every((t) => t.destroyed)).toBe(true);
-    expect(atmoFail.buffers.every((b) => b.destroyed)).toBe(true);
+    expect(atmoFail.textures.length).toBe(0);
+    expect(atmoFail.buffers.length).toBe(0);
+
+    const atmoOom = makeMockDevice(false);
+    let texCalls = 0;
+    const origAtmoCreateTex = atmoOom.device.createTexture.bind(atmoOom.device);
+    atmoOom.device.createTexture = ((desc: GPUTextureDescriptor) => {
+      texCalls++;
+      if (texCalls === 3) throw new Error('lut texture OOM');
+      return origAtmoCreateTex(desc);
+    }) as typeof atmoOom.device.createTexture;
+    const oomAtmo = createAtmospherePass();
+    await expect(oomAtmo.init(atmoOom.device, ring)).rejects.toThrow('lut texture OOM');
+    expect(atmoOom.textures.length).toBe(2);
+    expect(atmoOom.textures.every((t) => t.destroyed)).toBe(true);
+    expect(atmoOom.buffers.every((b) => b.destroyed)).toBe(true);
   });
 
   it('AtmosphereHifiApplyPass specializes inside-air vs general pipelines by camera altitude and rim bounds', async () => {
