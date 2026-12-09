@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import { allFlags } from './flags.ts';
 import {
+  M15_HIFI_VISUAL_FLAGS,
   SKELETON_DEFAULT_FLAGS,
   SKELETON_HINT,
   type Skeleton,
@@ -146,6 +147,8 @@ const modes: { label: string; flags: string[]; shared: boolean }[] = crossOrigin
  */
 const PLUMBING = [
   'debug-grid',
+  // Disables the entire default M1.5 visual stack (including atmo-hifi, micro-life, sky-delighters).
+  'no-render-hifi',
   'no-render-terrain',
   'no-render-atmosphere',
   // The skeleton's own hint and status line are what these tests read.
@@ -422,21 +425,61 @@ describe('defaults', () => {
     expect(await sk.app.started).toBe(true);
     expect(sk.app.flags).not.toContain('debug-grid');
     expect(sk.app.flags).toContain('render-terrain');
+    for (const f of M15_HIFI_VISUAL_FLAGS) {
+      expect(sk.app.flags).toContain(f);
+    }
+    // atmo-hifi replaces legacy M1 sky & atmosphere by default.
+    expect(sk.app.flags).not.toContain('render-sky');
+    expect(sk.app.flags).not.toContain('render-atmosphere');
     expect(urls.some((u) => u.includes('flags='))).toBe(false);
     sk.stop();
     sk = startSkeleton({
       canvas: document.body.appendChild(document.createElement('canvas')),
       message,
-      location: { pathname: `/r/${RING}`, search: '?flags=debug-grid', hash: '' },
+      location: { pathname: `/r/${RING}`, search: '?flags=debug-grid,no-render-hifi', hash: '' },
       history: { state: null, replaceState: () => {} },
       telemetry: false,
       reload: null,
     });
     expect(await sk.app.started).toBe(true);
     expect(sk.app.flags).toContain('debug-grid');
+    expect(sk.app.flags).not.toContain('render-hifi');
+    expect(sk.app.flags).toContain('render-sky');
+    expect(sk.app.flags).toContain('render-atmosphere');
   });
 
-  it('has every M1 feature switched on so far on by default, each with an off switch', async () => {
+  it('has every default feature switched on with working no-<flag> / -<flag> opt-outs and render-hifi umbrella', async () => {
+    const makeNoopWorker = () =>
+      Object.assign(new EventTarget(), {
+        postMessage: () => {},
+        terminate: () => {},
+      }) as unknown as Worker;
+
+    // Single off-switch (`no-render-hifi` and `-render-hifi`) turns off the whole M1.5 bundle
+    // and falls back cleanly to M1 `render-sky` + `render-atmosphere`.
+    for (const off of ['no-render-hifi', '-render-hifi']) {
+      const canvas = document.createElement('canvas');
+      const message = document.createElement('div');
+      document.body.append(canvas, message);
+      sk?.stop();
+      sk = startSkeleton({
+        canvas,
+        message,
+        workers: makeNoopWorker,
+        location: { pathname: `/r/${RING}`, search: `?flags=${off}`, hash: '' },
+        history: { state: null, replaceState: () => {} },
+        telemetry: false,
+        reload: null,
+      });
+      expect(await sk.app.started).toBe(true);
+      for (const f of M15_HIFI_VISUAL_FLAGS) expect(sk.app.flags).not.toContain(f);
+      expect(sk.app.flags).toContain('render-sky');
+      expect(sk.app.flags).toContain('render-atmosphere');
+      expect(sk.app.flags).toContain('render-terrain');
+    }
+
+    // Individual opt-outs work for every default flag.
+    const m1SupersededByAtmoHifi = new Set(['render-sky', 'render-atmosphere']);
     for (const f of SKELETON_DEFAULT_FLAGS) {
       const canvas = document.createElement('canvas');
       const message = document.createElement('div');
@@ -445,6 +488,7 @@ describe('defaults', () => {
       sk = startSkeleton({
         canvas,
         message,
+        workers: makeNoopWorker,
         location: { pathname: `/r/${RING}`, search: `?flags=no-${f}`, hash: '' },
         history: { state: null, replaceState: () => {} },
         telemetry: false,
@@ -452,13 +496,46 @@ describe('defaults', () => {
       });
       expect(await sk.app.started).toBe(true);
       expect(sk.app.flags).not.toContain(f);
-      for (const other of SKELETON_DEFAULT_FLAGS) {
-        if (other !== f) expect(sk.app.flags).toContain(other);
+      if (f === 'render-hifi') {
+        for (const hf of M15_HIFI_VISUAL_FLAGS) expect(sk.app.flags).not.toContain(hf);
+        expect(sk.app.flags).toContain('render-sky');
+        expect(sk.app.flags).toContain('render-atmosphere');
+        continue;
       }
+      const atmoHifiOn = f !== 'atmo-hifi';
+      for (const other of SKELETON_DEFAULT_FLAGS) {
+        if (other === f) continue;
+        if (atmoHifiOn && m1SupersededByAtmoHifi.has(other)) {
+          expect(sk.app.flags).not.toContain(other);
+        } else {
+          expect(sk.app.flags).toContain(other);
+        }
+      }
+    }
+
+    // Explicit ?flags=render-hifi expands the full M1.5 umbrella preset (respecting sub-flag opt-outs).
+    const canvas = document.createElement('canvas');
+    const message = document.createElement('div');
+    document.body.append(canvas, message);
+    sk?.stop();
+    sk = startSkeleton({
+      canvas,
+      message,
+      workers: makeNoopWorker,
+      location: { pathname: `/r/${RING}`, search: '?flags=render-hifi,-render-clouds', hash: '' },
+      history: { state: null, replaceState: () => {} },
+      telemetry: false,
+      reload: null,
+    });
+    expect(await sk.app.started).toBe(true);
+    expect(sk.app.flags).not.toContain('render-clouds');
+    for (const f of M15_HIFI_VISUAL_FLAGS) {
+      if (f !== 'render-clouds') expect(sk.app.flags).toContain(f);
     }
     expect(SKELETON_DEFAULT_FLAGS).toContain('render-sky');
     expect(SKELETON_DEFAULT_FLAGS).toContain('render-atmosphere');
     expect(SKELETON_DEFAULT_FLAGS).toContain('render-terrain');
+    expect(SKELETON_DEFAULT_FLAGS).toContain('render-hifi');
     expect(SKELETON_DEFAULT_FLAGS).toContain('ui-onboarding-and-privacy');
   });
 
