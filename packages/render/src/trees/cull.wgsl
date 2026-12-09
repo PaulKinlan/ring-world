@@ -16,6 +16,7 @@ const BUCKET_COUNT: u32 = 320u;
 const CURSOR_OFFSET: u32 = 320u;
 const BASE_OFFSET: u32 = 640u;
 const IMPOSTOR_ARGS_U32_OFFSET: u32 = 1280u; // 256 * 5 u32s for mesh DrawIndexedIndirectArgs
+const IMPOSTOR_INDEXED_ARGS_U32_OFFSET: u32 = 1536u; // + 64 * 4 u32s of DrawIndirectArgs
 const MAX_INSTANCES_PER_TILE: u32 = 4096u;
 const PLANT_TILE_EDGE_M: f32 = 256.0;
 const MAX_PACKED_SCALE: f32 = 16.0;
@@ -511,6 +512,17 @@ fn csPrefixSum(@builtin(local_invocation_id) localId: vec3<u32>) {
     indirectArgs[impArgBase + 1u] = grantedImp;
     indirectArgs[impArgBase + 2u] = 0u;
     indirectArgs[impArgBase + 3u] = 0u;
+
+    // Indexed 4-corner quad args (6 indices) used by TreePass. Skipped when the bound buffer
+    // only holds the non-indexed block, so smaller test buffers are never written out of range.
+    let impIdxArgBase = IMPOSTOR_INDEXED_ARGS_U32_OFFSET + lid * 5u;
+    if (impIdxArgBase + 4u < arrayLength(&indirectArgs)) {
+      indirectArgs[impIdxArgBase + 0u] = 6u;
+      indirectArgs[impIdxArgBase + 1u] = grantedImp;
+      indirectArgs[impIdxArgBase + 2u] = 0u;
+      indirectArgs[impIdxArgBase + 3u] = 0u;
+      indirectArgs[impIdxArgBase + 4u] = 0u;
+    }
   }
 }
 
