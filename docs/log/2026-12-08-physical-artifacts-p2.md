@@ -1,0 +1,27 @@
+# 2026-12-08: Physical World Artifacts PR 2/2 — Dormant UI, Private OPFS Store, Chime Audio Bridge & `?flags=physical-artifacts` (#194)
+
+- **Tool / Model:** Antigravity (`hydrogen-l-tf-xhigh`)
+- **Issue:** `#194` (`Closes #194`, completes `docs/tasks/physical-artifacts.md` after PR 1/2 `#962`)
+- **Branch:** `antigravity/feat-194-physical-artifacts-ui`
+
+## What changed
+
+1. **`packages/ui/src/panels/artifacts/**`, `packages/ui/src/index.ts`, & `packages/ui/src/mount.browser.test.ts`**:
+   - Added dormant panel `artifacts` (`area: 'bottom-left'`, `order: 55`): starts `el.hidden = true` with zero DOM nodes and zero rAF loop until `PHYSICAL_ARTIFACTS_EVENT` activates it (`0.0002 ms/frame` dormant).
+   - Emits `PHYSICAL_ARTIFACTS_READY_EVENT` synchronously on `document` after attaching its listener so `mountUi()` resolving after `flag.apply(app)` never drops initial hydration.
+   - Renders up to `12` projected markers (`projectRingPosInto`) with distinct river-bottle vs wind-chime styling, weathered patina opacity (`>= 0.68`/`0.72`), audible chime pulse cue (honoring `prefers-reduced-motion` and `forced-colors`), compact detail card (**Track as Waypoint**, **Copy Permalink**, **Remove**), read-only `?artifact=` arrival banner, and accessible `<dialog>` composer (`showModal()`, zero free-text inputs, WCAG 2.2 AA contrast `>= 4.5:1`, `Escape` focus restore).
+   - Additive exports in `packages/ui/src/index.ts` and alphabetical `'artifacts'` entry in `packages/ui/src/mount.browser.test.ts`.
+2. **`apps/web/src/artifacts/{permalink,store,boot}.ts` & `apps/web/src/flags/physical-artifacts.ts`**:
+   - `store.ts`: private per-`RingKey` OPFS store (`arcward-artifacts/<fnv1a-hex>.json`) with automatic IndexedDB -> memory fallback, `5 s` debounce + `pagehide` flush, and atomic `RingArtifactLog.importSnapshot` validation.
+   - `permalink.ts`: exact `@arcward/address` links with strictly validated `?artifact=bottle.<code>` or `?artifact=chime.<scale>.<material>` tokens.
+   - `boot.ts`: wires `RingArtifactLog`, lazy `createWater(ringContext(spec))` only on first bottle drop or active loaded bottles (`0` water setup cost on chime-only sessions), `startChimeAudio()` + `windStrength()` spatial audio bridge + `AUDIO_SOUNDSCAPE_CUE_EVENT` directional captions, `app.onRingChange` hot-swap isolation, and `KeyY` hotkey guarded against `defaultPrevented`, modifiers, `repeat`, editable targets, `dialog[open]`, and `.aw-clean`.
+   - `physical-artifacts.ts`: lazy flag module capturing `initialSearch` in `configure(opts)` before `app.ts` `replaceState` strips `?artifact=` tokens.
+3. **Tests**:
+   - `packages/ui/src/panels/artifacts/artifacts.test.ts` (`3/3` Node), `packages/ui/src/panels/artifacts/artifacts.browser.test.ts` (`4/4` Chromium)
+   - `apps/web/src/artifacts/store.test.ts` (`4/4` Node), `apps/web/src/flags/physical-artifacts.test.ts` (`3/3` Node), `apps/web/src/flags/physical-artifacts.browser.test.ts` (`2/2` Chromium)
+
+## Measurements & verification
+
+- `packages/ui` Chromium (`artifacts.browser.test.ts` + `mount.browser.test.ts`): `2/2` files, `24/24` tests PASS (`4.02 s`), active 12-marker panel update **`0.0008 ms`** (budget `< 0.200 ms`), dormant `ui panel artifacts: 0.0002 ms/frame` (budget `< 0.002 ms`).
+- `apps/web` Chromium (`src/flags/physical-artifacts.browser.test.ts`): `1/1` file, `2/2` tests PASS (`1.40 s`).
+- Running final `biome`, `typecheck`, `@arcward/ui` & `@arcward/web` Node suites, `@arcward/web build`, `tools/check`, and live Cloudflare Preview `?flags=physical-artifacts` verification on the PR branch.

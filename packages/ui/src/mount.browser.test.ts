@@ -19,6 +19,7 @@ describe('mountUi', () => {
   it('finds every panel folder', () => {
     expect(ids().sort()).toEqual(
       [
+        'artifacts',
         'atlas',
         'audio-captions',
         'cairns',
