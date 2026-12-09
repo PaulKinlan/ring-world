@@ -17,6 +17,7 @@ import {
   MAX_VISIBLE_CAIRN_MARKERS,
   SIGNAL_CAIRNS_ACTION_EVENT,
   SIGNAL_CAIRNS_EVENT,
+  SIGNAL_CAIRNS_READY_EVENT,
   type SignalCairnsActionDetail,
   type SignalCairnsPanelDetail,
   type SignalCairnsStatusMessage,
@@ -131,7 +132,7 @@ export function attachSignalCairns(
     opts.search ?? (typeof globalThis.location !== 'undefined' ? globalThis.location.search : '');
   const origin =
     opts.origin ?? (typeof globalThis.location !== 'undefined' ? globalThis.location.origin : '');
-  const arrivalPreview = parseCairnPermalinkParam(search);
+  let arrivalPreview = parseCairnPermalinkParam(search);
 
   let stopped = false;
   let loadGen = 0;
@@ -271,6 +272,7 @@ export function attachSignalCairns(
   const offRingChange = app.onRingChange?.((next) => {
     if (stopped) return;
     void store.flush();
+    arrivalPreview = null;
     spawnAnchor = { ...next.spawn };
     lastViewPos = next.spawn;
     lastSimTimeS = Number.isFinite(next.timeS) ? next.timeS : 0;
@@ -385,7 +387,13 @@ export function attachSignalCairns(
     openComposer();
   };
 
+  const onReady = (): void => {
+    if (stopped) return;
+    publish();
+  };
+
   doc?.addEventListener(SIGNAL_CAIRNS_ACTION_EVENT, onAction);
+  doc?.addEventListener(SIGNAL_CAIRNS_READY_EVENT, onReady);
   win?.addEventListener('keydown', onKeyDown);
 
   const initialView = app.readCurrentView?.();
@@ -419,6 +427,7 @@ export function attachSignalCairns(
       offView?.();
       offRingChange?.();
       doc?.removeEventListener(SIGNAL_CAIRNS_ACTION_EVENT, onAction);
+      doc?.removeEventListener(SIGNAL_CAIRNS_READY_EVENT, onReady);
       win?.removeEventListener('keydown', onKeyDown);
       doc?.dispatchEvent(
         new CustomEvent<SignalCairnsPanelDetail>(SIGNAL_CAIRNS_EVENT, {

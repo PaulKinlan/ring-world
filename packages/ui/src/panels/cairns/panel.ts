@@ -24,6 +24,7 @@ import {
   markerOpacityForPatina,
   SIGNAL_CAIRNS_ACTION_EVENT,
   SIGNAL_CAIRNS_EVENT,
+  SIGNAL_CAIRNS_READY_EVENT,
   type SignalCairnsActionDetail,
   type SignalCairnsCounts,
   type SignalCairnsPanelDetail,
@@ -1071,6 +1072,7 @@ const panel: Panel = {
     };
 
     doc.addEventListener(SIGNAL_CAIRNS_EVENT, onCairnsEvent);
+    doc.dispatchEvent(new CustomEvent(SIGNAL_CAIRNS_READY_EVENT));
 
     return {
       render(changed) {

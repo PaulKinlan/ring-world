@@ -8,12 +8,20 @@ import type { FeatureFlag } from '../skeleton/flags.ts';
 
 export const SIGNAL_CAIRNS_FLAG = 'signal-cairns';
 
+let initialSearch: string | undefined;
+
 const flag: FeatureFlag = {
   name: SIGNAL_CAIRNS_FLAG,
   task: 'sim-signal-cairns',
   turnsOn:
     'Player-placed Trail Cairns and Signal Beacons with Tier 1 phrase wheel, OPFS persistence, and waypoint tracking (KeyB)',
+  configure(opts) {
+    // Capture query string before startApp() URL-sync replaceState strips non-address params like ?cairn=.
+    initialSearch = (opts.location ?? globalThis.location)?.search;
+  },
   apply(app) {
+    const capturedSearch = initialSearch;
+    initialSearch = undefined;
     if (!app.spec) return;
     let stopped = false;
     let controller: SignalCairnsController | undefined;
@@ -21,7 +29,10 @@ const flag: FeatureFlag = {
     void import('../cairns/boot.ts').then(
       ({ attachSignalCairns }) => {
         if (stopped) return;
-        controller = attachSignalCairns(app);
+        controller = attachSignalCairns(
+          app,
+          capturedSearch !== undefined ? { search: capturedSearch } : undefined,
+        );
       },
       () => {
         // Optional feature flag: dynamic load failure never blocks the game.

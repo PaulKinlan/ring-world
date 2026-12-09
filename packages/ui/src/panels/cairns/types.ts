@@ -6,6 +6,9 @@ export const SIGNAL_CAIRNS_EVENT = 'arcward:signal-cairns';
 /** DOM event dispatched on `document` by the cairns UI panel when the player invokes an action. */
 export const SIGNAL_CAIRNS_ACTION_EVENT = 'arcward:signal-cairns-action';
 
+/** DOM event dispatched on `document` once the cairns UI panel mounts and starts listening. */
+export const SIGNAL_CAIRNS_READY_EVENT = 'arcward:signal-cairns-ready';
+
 /** Maximum simultaneously projected cairn/beacon HUD markers (task `sim-signal-cairns`). */
 export const MAX_VISIBLE_CAIRN_MARKERS = 12;
 
