@@ -60,9 +60,11 @@ fn vs(@builtin(vertex_index) vid: u32) -> VOut {
   // Camera invViewProj column 2 is (0, 0, 0, 1/NEAR_M), so clip1.xyz / clip1.w scales
   // linearly across NDC and equals p / depth at any reversed-Z pixel depth.
   let clip1 = frame.invViewProj * vec4<f32>(x, y, 1.0, 1.0);
+  let validW = abs(clip1.w) > 1e-12;
+  let safeW = select(1.0, clip1.w, validW);
   var out: VOut;
   out.pos = vec4<f32>(x, y, 0.0, 1.0);
-  out.ray = clip1.xyz / clip1.w;
+  out.ray = select(vec3<f32>(0.0, 0.0, 1.0), clip1.xyz / safeW, validW);
   return out;
 }
 
@@ -90,7 +92,12 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     return vec4<f32>(0.0, 0.0, 0.0, 1.0);
   }
 
-  let depth = textureLoad(depthTex, vec2<i32>(in.pos.xy), 0);
+  let depthDims = vec2<i32>(textureDimensions(depthTex, 0));
+  if (depthDims.x <= 0 || depthDims.y <= 0) {
+    return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+  }
+  let depthPx = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), depthDims - vec2<i32>(1));
+  let depth = textureLoad(depthTex, depthPx, 0);
   if (ATMOS_SLAB_MODE == 0u && depth <= 0.0) {
     return vec4<f32>(0.0, 0.0, 0.0, 1.0);
   }
@@ -99,7 +106,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let rayLen = length(in.ray);
   let dir = in.ray / max(rayLen, 1e-6);
   let distM = rayLen / max(depth, 1e-30);
-  let invAirThicknessM = 1.0 / airThicknessM;
+  let invAirThicknessM = 1.0 / max(airThicknessM, 1e-6);
 
   let distToPosWall = atmos.slab1.x;
   let distToNegWall = atmos.slab1.y;
@@ -135,7 +142,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   // Clip ray path to the rim wall planes (u = +/-W/2) in metres without dividing non-clipping rays.
   var dClip = distM;
   if (wallDist >= 0.0 && absDy * distM > wallDist) {
-    dClip = wallDist / absDy;
+    dClip = wallDist / max(absDy, 1e-12);
   }
   let a = dir.x * dir.x + dir.z * dir.z;
   let b = rc * dir.z;
@@ -193,7 +200,10 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let light3 = select(atmos.fallbackLight[3], frame.light[3], useFrameLight);
 
     let tHit = distM * invRadiusM;
-    let phiHit = atan2(tHit * dir.x, -(tHit * dir.z - rc));
+    let phiY = tHit * dir.x;
+    let phiX = -(tHit * dir.z - rc);
+    let phiValid = phiX * phiX + phiY * phiY > 1e-24;
+    let phiHit = select(0.0, atan2(phiY, select(1.0, phiX, phiValid)), phiValid);
     let hitSNorm = fract(camSNorm + phiHit * ATMOS_INV_TWO_PI);
     let hitUNorm = clamp(u0Norm + distM * dir.y * invHalfW, -1.0, 1.0);
     let hitLight = lightSampleAtVec4x4(light0, light1, light2, light3, hitSNorm, hitUNorm);

@@ -142,7 +142,11 @@ fn vs(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4<f32> {
 
 @fragment
 fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-  let ij = vec2<i32>(pos.xy);
+  let dims = vec2<i32>(textureDimensions(dayTex, 0));
+  if (dims.x <= 0 || dims.y <= 0) {
+    return vec4<f32>(0.0);
+  }
+  let ij = clamp(vec2<i32>(pos.xy), vec2<i32>(0), dims - vec2<i32>(1));
   return textureLoad(dayTex, ij, 0) + blendParams.x * textureLoad(warmTex, ij, 0);
 }
 `;
@@ -168,20 +172,16 @@ export class AtmospherePass implements RenderPass {
   #device: GPUDevice | null = null;
   #initToken = 0;
   #lutPipeline: GPURenderPipeline | null = null;
-  #lutLayout: GPUBindGroupLayout | null = null;
   #lutBindGroup: GPUBindGroup | null = null;
   #lutParamsBuffer: GPUBuffer | null = null;
   #transmittanceTex: GPUTexture | null = null;
   #dayScatterTex: GPUTexture | null = null;
   #warmDeltaTex: GPUTexture | null = null;
   #blendedScatterTex: GPUTexture | null = null;
-  #transmittanceView: GPUTextureView | null = null;
   #dayScatterView: GPUTextureView | null = null;
-  #warmDeltaView: GPUTextureView | null = null;
   #blendedScatterView: GPUTextureView | null = null;
 
   #blendPipeline: GPURenderPipeline | null = null;
-  #blendLayout: GPUBindGroupLayout | null = null;
   #blendBindGroup: GPUBindGroup | null = null;
   #blendParamsBuffer: GPUBuffer | null = null;
 
@@ -288,85 +288,28 @@ export class AtmospherePass implements RenderPass {
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     this.destroy();
     const token = ++this.#initToken;
-    this.#device = device;
     this.#lutDirty = true;
     this.#blendedDirty = true;
     this.#blendedWarmth = Number.NaN;
     this.#lastLutKey.fill(Number.NaN);
 
-    try {
-      // 1. LUT textures (256x64 rgba16float x 4 = 512 KB VRAM).
-      const lutUsage = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING;
-      const lutSize = { width: ATMOS_LUT_WIDTH, height: ATMOS_LUT_HEIGHT };
-      this.#transmittanceTex = device.createTexture({
-        label: 'atmosphere transmittance lut',
-        size: lutSize,
-        format: LUT_FORMAT,
-        usage: lutUsage,
-      });
-      this.#dayScatterTex = device.createTexture({
-        label: 'atmosphere day-scatter lut',
-        size: lutSize,
-        format: LUT_FORMAT,
-        usage: lutUsage,
-      });
-      this.#warmDeltaTex = device.createTexture({
-        label: 'atmosphere warm-delta lut',
-        size: lutSize,
-        format: LUT_FORMAT,
-        usage: lutUsage,
-      });
-      this.#blendedScatterTex = device.createTexture({
-        label: 'atmosphere blended-scatter lut',
-        size: lutSize,
-        format: LUT_FORMAT,
-        usage: lutUsage,
-      });
-      this.#transmittanceView = this.#transmittanceTex.createView();
-      this.#dayScatterView = this.#dayScatterTex.createView();
-      this.#warmDeltaView = this.#warmDeltaTex.createView();
-      this.#blendedScatterView = this.#blendedScatterTex.createView();
-      this.#lutAttachments[0].view = this.#transmittanceView;
-      this.#lutAttachments[1].view = this.#dayScatterView;
-      this.#lutAttachments[2].view = this.#warmDeltaView;
-      this.#blendAttachment.view = this.#blendedScatterView;
+    let transmittanceTex: GPUTexture | null = null;
+    let dayScatterTex: GPUTexture | null = null;
+    let warmDeltaTex: GPUTexture | null = null;
+    let blendedScatterTex: GPUTexture | null = null;
+    let lutParamsBuffer: GPUBuffer | null = null;
+    let blendParamsBuffer: GPUBuffer | null = null;
+    let paramsBuffer: GPUBuffer | null = null;
 
-      this.#lutLayout = device.createBindGroupLayout({
+    try {
+      // 1. Create bind-group layouts & shader modules and compile ALL 8 render pipelines
+      //    concurrently BEFORE allocating any GPU textures/buffers so stale or cancelled
+      //    initializations never leak VRAM or pay 3 serial pipeline-compile stalls.
+      const lutLayout = device.createBindGroupLayout({
         label: 'atmosphere lut',
         entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } }],
       });
-      this.#lutParamsBuffer = device.createBuffer({
-        label: 'atmosphere lut uniforms',
-        size: LUT_UNIFORM_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-      });
-      this.#lutBindGroup = device.createBindGroup({
-        label: 'atmosphere lut',
-        layout: this.#lutLayout,
-        entries: [{ binding: 0, resource: { buffer: this.#lutParamsBuffer } }],
-      });
-
-      const lutModule = device.createShaderModule({
-        label: 'atmosphere lut',
-        code: ATMOS_LUT_SHADER_WGSL,
-      });
-      const lutPipeline = await device.createRenderPipelineAsync({
-        label: 'atmosphere lut',
-        layout: device.createPipelineLayout({ bindGroupLayouts: [this.#lutLayout] }),
-        vertex: { module: lutModule, entryPoint: 'vs' },
-        fragment: {
-          module: lutModule,
-          entryPoint: 'fs',
-          targets: [{ format: LUT_FORMAT }, { format: LUT_FORMAT }, { format: LUT_FORMAT }],
-        },
-        primitive: { topology: 'triangle-list' },
-      });
-      if (this.#initToken !== token) return;
-      this.#lutPipeline = lutPipeline;
-
-      // Pre-blend twilight scatter pass (runs only when warmth > 1e-4 and changed by > 5e-4)
-      // so the screen shader always performs a single scatter texture fetch with zero warmth branch.
-      this.#blendLayout = device.createBindGroupLayout({
+      const blendLayout = device.createBindGroupLayout({
         label: 'atmosphere scatter blend',
         entries: [
           { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
@@ -374,41 +317,7 @@ export class AtmospherePass implements RenderPass {
           { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
         ],
       });
-      this.#blendParamsBuffer = device.createBuffer({
-        label: 'atmosphere scatter blend uniforms',
-        size: BLEND_UNIFORM_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-      });
-      this.#blendBindGroup = device.createBindGroup({
-        label: 'atmosphere scatter blend',
-        layout: this.#blendLayout,
-        entries: [
-          { binding: 0, resource: { buffer: this.#blendParamsBuffer } },
-          { binding: 1, resource: this.#dayScatterView },
-          { binding: 2, resource: this.#warmDeltaView },
-        ],
-      });
-      const blendModule = device.createShaderModule({
-        label: 'atmosphere scatter blend',
-        code: SCATTER_BLEND_WGSL,
-      });
-      const blendPipeline = await device.createRenderPipelineAsync({
-        label: 'atmosphere scatter blend',
-        layout: device.createPipelineLayout({ bindGroupLayouts: [this.#blendLayout] }),
-        vertex: { module: blendModule, entryPoint: 'vs' },
-        fragment: {
-          module: blendModule,
-          entryPoint: 'fs',
-          targets: [{ format: LUT_FORMAT }],
-        },
-        primitive: { topology: 'triangle-list' },
-      });
-      if (this.#initToken !== token) return;
-      this.#blendPipeline = blendPipeline;
-
-      // 2. Full-screen aerial perspective pipeline (order 300). Attaches depthView read-only for
-      //    hardware early-Z rejection of depth == 0 sky while keeping binding 2 readable as texture_depth_2d.
-      this.#layout = device.createBindGroupLayout({
+      const layout = device.createBindGroupLayout({
         label: 'atmosphere',
         entries: [
           {
@@ -426,12 +335,123 @@ export class AtmospherePass implements RenderPass {
           { binding: 4, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
         ],
       });
-      this.#paramsBuffer = device.createBuffer({
+
+      const lutModule = device.createShaderModule({
+        label: 'atmosphere lut',
+        code: ATMOS_LUT_SHADER_WGSL,
+      });
+      const blendModule = device.createShaderModule({
+        label: 'atmosphere scatter blend',
+        code: SCATTER_BLEND_WGSL,
+      });
+      const module = device.createShaderModule({
+        label: 'atmosphere',
+        code: ATMOS_SHADER_WGSL,
+      });
+
+      const lutPipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [lutLayout] });
+      const blendPipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [blendLayout] });
+      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+
+      const compilePipeline = (desc: GPURenderPipelineDescriptor): Promise<GPURenderPipeline> =>
+        typeof device.createRenderPipelineAsync === 'function'
+          ? device.createRenderPipelineAsync(desc)
+          : Promise.resolve(device.createRenderPipeline(desc));
+
+      const [lutPipeline, blendPipeline, ...compiled] = await Promise.all([
+        compilePipeline({
+          label: 'atmosphere lut',
+          layout: lutPipelineLayout,
+          vertex: { module: lutModule, entryPoint: 'vs' },
+          fragment: {
+            module: lutModule,
+            entryPoint: 'fs',
+            targets: [{ format: LUT_FORMAT }, { format: LUT_FORMAT }, { format: LUT_FORMAT }],
+          },
+          primitive: { topology: 'triangle-list' },
+        }),
+        compilePipeline({
+          label: 'atmosphere scatter blend',
+          layout: blendPipelineLayout,
+          vertex: { module: blendModule, entryPoint: 'vs' },
+          fragment: {
+            module: blendModule,
+            entryPoint: 'fs',
+            targets: [{ format: LUT_FORMAT }],
+          },
+          primitive: { topology: 'triangle-list' },
+        }),
+        ...PRECOMPILED_ATMOS_KEYS.map((key) =>
+          compilePipeline(this.#pipelineDescriptor(module, pipelineLayout, key)),
+        ),
+      ]);
+      if (this.#initToken !== token) return;
+
+      // 2. Allocate LUT textures (256x64 rgba16float x 4 = 512 KB VRAM), uniform buffers,
+      //    sampler, and static bind groups only after #initToken is confirmed live.
+      const lutUsage = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING;
+      const lutSize = { width: ATMOS_LUT_WIDTH, height: ATMOS_LUT_HEIGHT };
+      transmittanceTex = device.createTexture({
+        label: 'atmosphere transmittance lut',
+        size: lutSize,
+        format: LUT_FORMAT,
+        usage: lutUsage,
+      });
+      dayScatterTex = device.createTexture({
+        label: 'atmosphere day-scatter lut',
+        size: lutSize,
+        format: LUT_FORMAT,
+        usage: lutUsage,
+      });
+      warmDeltaTex = device.createTexture({
+        label: 'atmosphere warm-delta lut',
+        size: lutSize,
+        format: LUT_FORMAT,
+        usage: lutUsage,
+      });
+      blendedScatterTex = device.createTexture({
+        label: 'atmosphere blended-scatter lut',
+        size: lutSize,
+        format: LUT_FORMAT,
+        usage: lutUsage,
+      });
+      const transmittanceView = transmittanceTex.createView();
+      const dayScatterView = dayScatterTex.createView();
+      const warmDeltaView = warmDeltaTex.createView();
+      const blendedScatterView = blendedScatterTex.createView();
+
+      lutParamsBuffer = device.createBuffer({
+        label: 'atmosphere lut uniforms',
+        size: LUT_UNIFORM_BYTES,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+      const lutBindGroup = device.createBindGroup({
+        label: 'atmosphere lut',
+        layout: lutLayout,
+        entries: [{ binding: 0, resource: { buffer: lutParamsBuffer } }],
+      });
+
+      blendParamsBuffer = device.createBuffer({
+        label: 'atmosphere scatter blend uniforms',
+        size: BLEND_UNIFORM_BYTES,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+      const blendBindGroup = device.createBindGroup({
+        label: 'atmosphere scatter blend',
+        layout: blendLayout,
+        entries: [
+          { binding: 0, resource: { buffer: blendParamsBuffer } },
+          { binding: 1, resource: dayScatterView },
+          { binding: 2, resource: warmDeltaView },
+        ],
+      });
+
+      paramsBuffer = device.createBuffer({
         label: 'atmosphere uniforms',
         size: ATMOS_UNIFORM_BYTES,
         usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
       });
-      this.#sampler = device.createSampler({
+      const sampler = device.createSampler({
         label: 'atmosphere lut sampler',
         addressModeU: 'clamp-to-edge',
         addressModeV: 'clamp-to-edge',
@@ -439,34 +459,82 @@ export class AtmospherePass implements RenderPass {
         minFilter: 'linear',
       });
 
-      const module = device.createShaderModule({
-        label: 'atmosphere',
-        code: ATMOS_SHADER_WGSL,
-      });
-      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [this.#layout] });
-      this.#pipelinesReady = false;
+      // Commit all resources atomically.
+      this.#device = device;
+      this.#transmittanceTex = transmittanceTex;
+      this.#dayScatterTex = dayScatterTex;
+      this.#warmDeltaTex = warmDeltaTex;
+      this.#blendedScatterTex = blendedScatterTex;
+      this.#dayScatterView = dayScatterView;
+      this.#blendedScatterView = blendedScatterView;
+      this.#lutAttachments[0].view = transmittanceView;
+      this.#lutAttachments[1].view = dayScatterView;
+      this.#lutAttachments[2].view = warmDeltaView;
+      this.#blendAttachment.view = blendedScatterView;
+      this.#lutParamsBuffer = lutParamsBuffer;
+      this.#lutBindGroup = lutBindGroup;
+      this.#lutPipeline = lutPipeline;
+      this.#blendParamsBuffer = blendParamsBuffer;
+      this.#blendBindGroup = blendBindGroup;
+      this.#blendPipeline = blendPipeline;
+      this.#layout = layout;
+      this.#paramsBuffer = paramsBuffer;
+      this.#sampler = sampler;
       this.#pipelines.fill(null);
-
-      // Precompile every reachable specialization concurrently during init so interactive altitude,
-      // day/night, or thin-atmosphere transitions never compile a pipeline synchronously in encode().
-      const compiled = await Promise.all(
-        PRECOMPILED_ATMOS_KEYS.map((key) =>
-          device.createRenderPipelineAsync(this.#pipelineDescriptor(module, pipelineLayout, key)),
-        ),
-      );
-      if (this.#initToken !== token) return;
       for (let i = 0; i < PRECOMPILED_ATMOS_KEYS.length; i++) {
         const key = PRECOMPILED_ATMOS_KEYS[i];
         const pipeline = compiled[i];
         if (key !== undefined && pipeline) this.#pipelines[key] = pipeline;
       }
       this.#pipelinesReady = true;
+      // Ownership transferred to `this`; null local handles so catch doesn't double-destroy.
+      transmittanceTex = null;
+      dayScatterTex = null;
+      warmDeltaTex = null;
+      blendedScatterTex = null;
+      lutParamsBuffer = null;
+      blendParamsBuffer = null;
+      paramsBuffer = null;
 
-      // Pre-build LUTs immediately for the initial ring so the first frame has valid tables.
-      const encoder = device.createCommandEncoder({ label: 'atmosphere init lut' });
-      this.#rebuildLutsIfNeeded(device, encoder, ring);
-      device.queue.submit([encoder.finish()]);
+      // Pre-build LUTs immediately when the initial ring has a valid non-vacuum atmosphere.
+      const initTau = finiteNonNeg(skyVerticalTau(ring));
+      const initAirM = finiteNonNeg(ringAirThicknessM(ring));
+      if (
+        Number.isFinite(ring.radiusM) &&
+        ring.radiusM > 0 &&
+        Number.isFinite(ring.widthM) &&
+        ring.widthM > 0 &&
+        Number.isFinite(ring.circumferenceM) &&
+        ring.circumferenceM > 0 &&
+        Math.fround(initTau) > 0 &&
+        Math.fround(initAirM) > 0
+      ) {
+        const encoder = device.createCommandEncoder({ label: 'atmosphere init lut' });
+        this.#rebuildLutsIfNeeded(device, encoder, ring);
+        device.queue.submit([encoder.finish()]);
+      }
     } catch (err) {
+      try {
+        lutParamsBuffer?.destroy();
+      } catch {}
+      try {
+        blendParamsBuffer?.destroy();
+      } catch {}
+      try {
+        paramsBuffer?.destroy();
+      } catch {}
+      try {
+        transmittanceTex?.destroy();
+      } catch {}
+      try {
+        dayScatterTex?.destroy();
+      } catch {}
+      try {
+        warmDeltaTex?.destroy();
+      } catch {}
+      try {
+        blendedScatterTex?.destroy();
+      } catch {}
       if (this.#initToken === token) this.destroy();
       throw err;
     }
@@ -530,15 +598,6 @@ export class AtmospherePass implements RenderPass {
       k[6] !== s2;
     if (!changed) return;
 
-    k[0] = verticalTau;
-    k[1] = t0;
-    k[2] = t1;
-    k[3] = t2;
-    k[4] = s0;
-    k[5] = s1;
-    k[6] = s2;
-    this.#lutDirty = false;
-
     const ld = this.#lutUniformData;
     ld[0] = verticalTau;
     ld[1] = t0;
@@ -550,14 +609,23 @@ export class AtmospherePass implements RenderPass {
     ld[7] = 0;
     device.queue.writeBuffer(lutParamsBuffer, 0, ld.buffer, ld.byteOffset, LUT_UNIFORM_BYTES);
 
-    const pass = encoder.beginRenderPass(this.#lutPassDesc);
+    let pass: GPURenderPassEncoder | null = null;
     try {
+      pass = encoder.beginRenderPass(this.#lutPassDesc);
       pass.setPipeline(lutPipeline);
       pass.setBindGroup(0, lutBindGroup);
       pass.draw(3);
     } finally {
-      pass.end();
+      pass?.end();
     }
+    k[0] = verticalTau;
+    k[1] = t0;
+    k[2] = t1;
+    k[3] = t2;
+    k[4] = s0;
+    k[5] = s1;
+    k[6] = s2;
+    this.#lutDirty = false;
     this.#lutRebuilds++;
     this.#blendedDirty = true;
     this.#blendedWarmth = Number.NaN;
@@ -594,9 +662,6 @@ export class AtmospherePass implements RenderPass {
       return;
     }
 
-    // Rebuild precomputed Hillaire LUTs only when ring atmosphere or star colour changes.
-    this.#rebuildLutsIfNeeded(device, ctx.encoder, ctx.ring);
-
     const ring = ctx.ring;
     const R = ring.radiusM;
     const widthM = ring.widthM;
@@ -616,6 +681,10 @@ export class AtmospherePass implements RenderPass {
       this.#lastEncodeCpuMs = performance.now() - t0;
       return;
     }
+
+    // Rebuild precomputed Hillaire LUTs only when ring atmosphere or star colour changes
+    // (after confirming the ring has a valid non-vacuum atmosphere).
+    this.#rebuildLutsIfNeeded(device, ctx.encoder, ring);
 
     // Float64 camera & slab ratios on CPU (precision rule 5, zero heap allocations).
     const halfW = 0.5 * widthM;
@@ -658,13 +727,14 @@ export class AtmospherePass implements RenderPass {
           this.#blendUniformData.byteOffset,
           BLEND_UNIFORM_BYTES,
         );
-        const blendPass = ctx.encoder.beginRenderPass(this.#blendPassDesc);
+        let blendPass: GPURenderPassEncoder | null = null;
         try {
+          blendPass = ctx.encoder.beginRenderPass(this.#blendPassDesc);
           blendPass.setPipeline(blendPipeline);
           blendPass.setBindGroup(0, blendBindGroup);
           blendPass.draw(3);
         } finally {
-          blendPass.end();
+          blendPass?.end();
         }
         this.#blendedWarmth = warmth;
         this.#blendedDirty = false;
@@ -786,15 +856,16 @@ export class AtmospherePass implements RenderPass {
 
     device.queue.writeBuffer(paramsBuffer, 0, d.buffer, d.byteOffset, ATMOS_UNIFORM_BYTES);
 
-    this.#color.view = ctx.colorView;
-    this.#depth.view = ctx.depthView;
-    const pass = ctx.encoder.beginRenderPass(this.#passDesc);
+    let pass: GPURenderPassEncoder | null = null;
     try {
+      this.#color.view = ctx.colorView;
+      this.#depth.view = ctx.depthView;
+      pass = ctx.encoder.beginRenderPass(this.#passDesc);
       pass.setPipeline(pipeline);
       pass.setBindGroup(0, this.#bindGroup);
       pass.draw(3);
     } finally {
-      pass.end();
+      pass?.end();
       this.#color.view = undefined as unknown as GPUTextureView;
       this.#depth.view = undefined as unknown as GPUTextureView;
     }
@@ -818,9 +889,7 @@ export class AtmospherePass implements RenderPass {
     this.#dayScatterTex = null;
     this.#warmDeltaTex = null;
     this.#blendedScatterTex = null;
-    this.#transmittanceView = null;
     this.#dayScatterView = null;
-    this.#warmDeltaView = null;
     this.#blendedScatterView = null;
     this.#lutAttachments[0].view = undefined as unknown as GPUTextureView;
     this.#lutAttachments[1].view = undefined as unknown as GPUTextureView;
@@ -829,10 +898,8 @@ export class AtmospherePass implements RenderPass {
     this.#color.view = undefined as unknown as GPUTextureView;
     this.#depth.view = undefined as unknown as GPUTextureView;
     this.#lutPipeline = null;
-    this.#lutLayout = null;
     this.#lutBindGroup = null;
     this.#blendPipeline = null;
-    this.#blendLayout = null;
     this.#blendBindGroup = null;
     this.#pipelinesReady = false;
     this.#pipelines.fill(null);
