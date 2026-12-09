@@ -1,0 +1,356 @@
+// Allocation-free O(1)-neighbor boid steering & terrain/water/air conforming locomotion
+// within `< 400 m` of the player (docs/tasks/sim-fauna.md, design 12).
+import { deltaPosS, floorMod, type Ground, type RingPos, TILE_BASE_M } from '@arcward/core';
+import type { FaunaCatalog, FaunaSpecies } from '@arcward/worldgen';
+import {
+  type ActiveHerdBuffer,
+  FAUNA_BEHAVIOR_ID,
+  FAUNA_MAX_CREATURES,
+  type FaunaCreatureBuffer,
+} from './types.ts';
+
+const TWO_PI = 2 * Math.PI;
+const GRID_SIDE = 16;
+const GRID_BUCKETS = GRID_SIDE * GRID_SIDE;
+const GRID_MASK = GRID_SIDE - 1;
+const BUCKET_INV_SIZE = 1 / 50; // 50 m cells -> 800 m toroidal window
+
+// Module-level reusable scratch buffers (strictly zero allocations inside stepCreaturesInPlace).
+const gridHead = new Int16Array(GRID_BUCKETS);
+const gridNext = new Int16Array(FAUNA_MAX_CREATURES);
+const scratchRelS = new Float32Array(FAUNA_MAX_CREATURES);
+const scratchRelU = new Float32Array(FAUNA_MAX_CREATURES);
+const scratchGroundH = new Float32Array(FAUNA_MAX_CREATURES);
+const scratchLastSampleS = new Float32Array(FAUNA_MAX_CREATURES);
+const scratchLastSampleU = new Float32Array(FAUNA_MAX_CREATURES);
+const scratchHasGround = new Uint8Array(FAUNA_MAX_CREATURES);
+const tmpPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+const anchorTmpPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+
+function wrapAnglePi(a: number): number {
+  let x = a;
+  if (x >= Math.PI) x -= TWO_PI * Math.floor((x + Math.PI) / TWO_PI);
+  else if (x < -Math.PI) x += TWO_PI * Math.ceil((-x - Math.PI) / TWO_PI);
+  return x;
+}
+
+export function resetSteeringGroundCache(): void {
+  scratchHasGround.fill(0);
+}
+
+/**
+ * Steps active creature positions, headings, gait phases, and non-combat behaviors strictly in place.
+ * Uses an O(1)-per-creature spatial hash grid (`16×16` buckets of `50 m`) and staggered
+ * terrain-height resampling so full `192`-creature updates finish well below `0.4 ms/tick`.
+ */
+export function stepCreaturesInPlace(
+  buf: FaunaCreatureBuffer,
+  herds: ActiveHerdBuffer,
+  catalog: FaunaCatalog,
+  playerPos: Readonly<RingPos>,
+  playerSpeedMps: number,
+  sunDotUp: number,
+  waterLevelM: number,
+  halfWidthM: number,
+  circumferenceM: number,
+  tilesAround0: number,
+  tickSeq: number,
+  dtS: number,
+  ground: Ground | null,
+): void {
+  const n = buf.count;
+  if (n <= 0 || dtS <= 0) return;
+
+  gridHead.fill(-1);
+
+  // 1. Project every creature relative to `playerPos` in O(N) & bin into spatial buckets.
+  for (let i = 0; i < n; i++) {
+    tmpPos.ts0 = buf.ts0[i] as number;
+    tmpPos.s = buf.s[i] as number;
+    tmpPos.u = buf.u[i] as number;
+    tmpPos.h = buf.h[i] as number;
+    const ds = deltaPosS(playerPos, tmpPos, circumferenceM);
+    const du = tmpPos.u - playerPos.u;
+    scratchRelS[i] = ds;
+    scratchRelU[i] = du;
+
+    const gx = Math.floor((ds + 400) * BUCKET_INV_SIZE) & GRID_MASK;
+    const gy = Math.floor((du + 400) * BUCKET_INV_SIZE) & GRID_MASK;
+    const bucket = (gy << 4) | gx;
+    gridNext[i] = gridHead[bucket] as number;
+    gridHead[bucket] = i;
+  }
+
+  // Advance resident herd baselines gently along their migration heading.
+  const hCount = herds.count;
+  for (let hIdx = 0; hIdx < hCount; hIdx++) {
+    const timer = herds.fleeTimerS[hIdx] as number;
+    if (timer > 0) {
+      herds.fleeTimerS[hIdx] = Math.max(0, timer - dtS);
+    }
+    const sp = catalog.species[herds.speciesId[hIdx] as number];
+    if (!sp) continue;
+    const driftSpeed = sp.cruiseSpeedMps * 0.12;
+    const hd = herds.headingRad[hIdx] as number;
+    let nextS = (herds.anchorS[hIdx] as number) + Math.cos(hd) * driftSpeed * dtS;
+    if (nextS < 0 || nextS >= TILE_BASE_M) {
+      const carry = Math.floor(nextS / TILE_BASE_M);
+      nextS = floorMod(nextS, TILE_BASE_M);
+      herds.anchorTs0[hIdx] = floorMod((herds.anchorTs0[hIdx] as number) + carry, tilesAround0);
+    }
+    herds.anchorS[hIdx] = nextS;
+    const nextU = (herds.anchorU[hIdx] as number) + Math.sin(hd) * driftSpeed * dtS;
+    const boundU = halfWidthM - 8;
+    if (nextU < -boundU || nextU > boundU) {
+      herds.headingRad[hIdx] = wrapAnglePi(-hd);
+      herds.anchorU[hIdx] = Math.max(-boundU, Math.min(boundU, nextU));
+    } else {
+      herds.anchorU[hIdx] = nextU;
+    }
+  }
+
+  const invHalfPI = 1 / TWO_PI;
+  const maxU = Math.max(8, halfWidthM - 4);
+  const calmPlayer = playerSpeedMps <= 1.2;
+  const fastPlayer = playerSpeedMps > 3.2;
+
+  // 2. Steer & integrate each creature cleanly.
+  for (let i = 0; i < n; i++) {
+    const spId = buf.speciesId[i] as number;
+    const sp = catalog.species[spId] as FaunaSpecies | undefined;
+    if (!sp) continue;
+
+    const herdIdx = buf.herdIndex[i] as number;
+    const relS = scratchRelS[i] as number;
+    const relU = scratchRelU[i] as number;
+    const distSqPlayer = relS * relS + relU * relU;
+    const distPlayer = distSqPlayer > 1e-6 ? Math.sqrt(distSqPlayer) : 0.001;
+
+    // Neighborhood boid forces via 3×3 spatial hash buckets.
+    const cgx = Math.floor((relS + 400) * BUCKET_INV_SIZE) & GRID_MASK;
+    const cgy = Math.floor((relU + 400) * BUCKET_INV_SIZE) & GRID_MASK;
+    const sepRadius = Math.max(2.0, sp.bodyLengthM * 2.4);
+    const sepRadiusSq = sepRadius * sepRadius;
+    const flockRadiusSq = 32 * 32;
+
+    let sepS = 0;
+    let sepU = 0;
+    let alignS = 0;
+    let alignU = 0;
+    let cohS = 0;
+    let cohU = 0;
+    let flockN = 0;
+
+    for (let dy = -1; dy <= 1; dy++) {
+      const by = ((cgy + dy) & GRID_MASK) << 4;
+      for (let dx = -1; dx <= 1; dx++) {
+        let j = gridHead[by | ((cgx + dx) & GRID_MASK)] as number;
+        while (j !== -1) {
+          if (j !== i) {
+            const dsN = (scratchRelS[j] as number) - relS;
+            const duN = (scratchRelU[j] as number) - relU;
+            const d2 = dsN * dsN + duN * duN;
+            if (d2 < sepRadiusSq && d2 > 1e-5) {
+              const invD = 1 / Math.sqrt(d2);
+              const push = (sepRadius * invD - 1) * 2.5;
+              sepS -= dsN * invD * push;
+              sepU -= duN * invD * push;
+            }
+            if (d2 < flockRadiusSq && (buf.speciesId[j] as number) === spId) {
+              alignS += buf.velS[j] as number;
+              alignU += buf.velU[j] as number;
+              cohS += dsN;
+              cohU += duN;
+              flockN++;
+            }
+          }
+          j = gridNext[j] as number;
+        }
+      }
+    }
+
+    // Home-herd tether keeps flocks cohesive around their baseline anchor.
+    anchorTmpPos.ts0 = herds.anchorTs0[herdIdx] as number;
+    anchorTmpPos.s = herds.anchorS[herdIdx] as number;
+    anchorTmpPos.u = herds.anchorU[herdIdx] as number;
+    tmpPos.ts0 = buf.ts0[i] as number;
+    tmpPos.s = buf.s[i] as number;
+    tmpPos.u = buf.u[i] as number;
+    const homeS = deltaPosS(tmpPos, anchorTmpPos, circumferenceM);
+    const homeU = anchorTmpPos.u - tmpPos.u;
+
+    let steerS = sepS * 2.2 + homeS * 0.08;
+    let steerU = sepU * 2.2 + homeU * 0.08;
+    if (flockN > 0) {
+      const invN = 1 / flockN;
+      steerS += alignS * invN * 0.35 + cohS * invN * 0.14;
+      steerU += alignU * invN * 0.35 + cohU * invN * 0.14;
+    }
+
+    // Circadian activity & non-combat player interaction.
+    let roosting = false;
+    if (sp.activityCycle === 'diurnal' && sunDotUp < -0.05) roosting = true;
+    else if (sp.activityCycle === 'nocturnal' && sunDotUp > 0.2) roosting = true;
+
+    const herdAlertTimer = herds.fleeTimerS[herdIdx] as number;
+    const alertRadiusM = fastPlayer ? 55 : 26;
+    const startled =
+      herdAlertTimer > 0 || (distPlayer < alertRadiusM && (fastPlayer || playerSpeedMps > 2.2));
+
+    let desiredBehavior = FAUNA_BEHAVIOR_ID.roam;
+    let targetSpeed = sp.cruiseSpeedMps;
+
+    if (sp.bodyPlan === 'construct') {
+      desiredBehavior =
+        distPlayer < 22 && calmPlayer ? FAUNA_BEHAVIOR_ID.curious : FAUNA_BEHAVIOR_ID.patrol;
+      targetSpeed =
+        sp.cruiseSpeedMps * (desiredBehavior === FAUNA_BEHAVIOR_ID.curious ? 0.35 : 1.0);
+      if (desiredBehavior === FAUNA_BEHAVIOR_ID.curious) {
+        steerS -= (relS / distPlayer) * 0.4;
+        steerU -= (relU / distPlayer) * 0.4;
+      }
+    } else if (startled) {
+      if (sp.bodyPlan === 'burrower') {
+        desiredBehavior = FAUNA_BEHAVIOR_ID.burrow;
+        targetSpeed = sp.cruiseSpeedMps * 0.15;
+      } else {
+        desiredBehavior = FAUNA_BEHAVIOR_ID.flee;
+        targetSpeed = sp.cruiseSpeedMps * 1.48;
+        const fleeDirS = relS / distPlayer;
+        const fleeDirU = relU / distPlayer;
+        steerS += fleeDirS * targetSpeed * 1.8;
+        steerU += fleeDirU * targetSpeed * 1.8;
+      }
+    } else if (roosting) {
+      desiredBehavior = FAUNA_BEHAVIOR_ID.roost;
+      targetSpeed = sp.cruiseSpeedMps * 0.12;
+    } else if (calmPlayer && distPlayer < 30 && distPlayer > 6) {
+      desiredBehavior = FAUNA_BEHAVIOR_ID.curious;
+      targetSpeed = sp.cruiseSpeedMps * 0.3;
+      // Gently orient/drift toward calm observer while preserving minimum personal space > 6 m.
+      steerS -= (relS / distPlayer) * 0.45;
+      steerU -= (relU / distPlayer) * 0.45;
+    } else if (sp.bodyPlan === 'shoaler') {
+      desiredBehavior = FAUNA_BEHAVIOR_ID.swim;
+    } else if (sp.bodyPlan === 'glider') {
+      desiredBehavior = FAUNA_BEHAVIOR_ID.glide;
+    } else if (sp.bodyPlan === 'grazer') {
+      const seedBit = ((buf.seed[i] as number) ^ (tickSeq >> 7)) & 3;
+      desiredBehavior = seedBit === 0 ? FAUNA_BEHAVIOR_ID.graze : FAUNA_BEHAVIOR_ID.roam;
+      if (desiredBehavior === FAUNA_BEHAVIOR_ID.graze) targetSpeed *= 0.28;
+    }
+
+    // Smooth steering acceleration toward desired velocity.
+    let vS = (buf.velS[i] as number) + steerS * dtS * 2.4;
+    let vU = (buf.velU[i] as number) + steerU * dtS * 2.4;
+    const curSpd = Math.hypot(vS, vU);
+    if (curSpd > 1e-4) {
+      const blendSpd = curSpd + (targetSpeed - curSpd) * Math.min(1, dtS * 3.5);
+      const scale = blendSpd / curSpd;
+      vS *= scale;
+      vU *= scale;
+    } else {
+      const yaw = buf.yawRad[i] as number;
+      vS = Math.cos(yaw) * targetSpeed;
+      vU = Math.sin(yaw) * targetSpeed;
+    }
+
+    // Clamp non-finite velocity safeguard.
+    if (!Number.isFinite(vS) || !Number.isFinite(vU)) {
+      vS = targetSpeed;
+      vU = 0;
+    }
+
+    let nextS = (buf.s[i] as number) + vS * dtS;
+    let nextTs0 = buf.ts0[i] as number;
+    if (nextS < 0 || nextS >= TILE_BASE_M) {
+      const carry = Math.floor(nextS / TILE_BASE_M);
+      nextS = floorMod(nextS, TILE_BASE_M);
+      nextTs0 = floorMod(nextTs0 + carry, tilesAround0);
+    }
+    let nextU = (buf.u[i] as number) + vU * dtS;
+    if (nextU < -maxU) {
+      nextU = -maxU;
+      vU = Math.abs(vU);
+    } else if (nextU > maxU) {
+      nextU = maxU;
+      vU = -Math.abs(vU);
+    }
+
+    // Query terrain ground height (staggered 1-in-3 ticks for calm creatures or when displaced > 1 m).
+    let gH = scratchGroundH[i] as number;
+    const needGround =
+      !scratchHasGround[i] ||
+      desiredBehavior === FAUNA_BEHAVIOR_ID.flee ||
+      (i + tickSeq) % 3 === 0 ||
+      Math.abs(relS - (scratchLastSampleS[i] as number)) +
+        Math.abs(relU - (scratchLastSampleU[i] as number)) >
+        1.2;
+
+    if (needGround) {
+      if (ground) {
+        const sampled = ground.heightAt(nextTs0, nextS, nextU);
+        gH = Number.isFinite(sampled) ? sampled : gH;
+      } else {
+        gH = herds.baseH[herdIdx] as number;
+      }
+      scratchGroundH[i] = gH;
+      scratchLastSampleS[i] = relS;
+      scratchLastSampleU[i] = relU;
+      scratchHasGround[i] = 1;
+    }
+
+    // Vertical conformance strictly honoring habitat body-plan invariants.
+    let nextH = buf.h[i] as number;
+    let vH = buf.velH[i] as number;
+    if (sp.bodyPlan === 'grazer' || sp.bodyPlan === 'construct') {
+      const targetH = Math.max(gH, waterLevelM);
+      vH = (targetH - nextH) / Math.max(dtS, 1e-3);
+      nextH = targetH;
+    } else if (sp.bodyPlan === 'burrower') {
+      const duckOffset =
+        desiredBehavior === FAUNA_BEHAVIOR_ID.burrow
+          ? -Math.min(0.45, sp.shoulderHeightM * 0.6)
+          : 0;
+      const targetH = Math.max(gH, waterLevelM) + duckOffset;
+      nextH = nextH + (targetH - nextH) * Math.min(1, dtS * 8);
+      vH = (nextH - (buf.h[i] as number)) / Math.max(dtS, 1e-3);
+    } else if (sp.bodyPlan === 'shoaler') {
+      const seaFloor = gH;
+      const minH = seaFloor + 0.15;
+      const maxWaterH = waterLevelM - 0.1;
+      const bob = Math.sin((buf.gaitPhase[i] as number) * 0.5) * 0.35;
+      const targetH =
+        minH < maxWaterH ? Math.max(minH, Math.min(maxWaterH, minH + 0.8 + bob)) : maxWaterH;
+      nextH = Math.min(waterLevelM - 0.05, nextH + (targetH - nextH) * Math.min(1, dtS * 5));
+      vH = (nextH - (buf.h[i] as number)) / Math.max(dtS, 1e-3);
+    } else {
+      // 'glider': enforce >= 15 m AGL above dry terrain or coastal sea surface.
+      const surfRef = Math.max(gH, waterLevelM);
+      const cruiseAlt = 22 + ((buf.seed[i] as number) & 31);
+      const targetH = surfRef + cruiseAlt + Math.sin((tickSeq + i) * 0.04) * 1.5;
+      nextH = nextH + (targetH - nextH) * Math.min(1, dtS * 2.5);
+      if (nextH - surfRef < 15.05) nextH = surfRef + 15.05;
+      vH = (nextH - (buf.h[i] as number)) / Math.max(dtS, 1e-3);
+    }
+
+    const yaw = Math.atan2(vU, vS);
+    const stride = Math.max(0.8, sp.bodyLengthM * 1.2);
+    const nextGait = floorMod(
+      (buf.gaitPhase[i] as number) +
+        (Math.hypot(vS, vU) / stride) * TWO_PI * dtS * invHalfPI * 0.45,
+      TWO_PI,
+    );
+
+    buf.ts0[i] = nextTs0;
+    buf.s[i] = nextS;
+    buf.u[i] = nextU;
+    buf.h[i] = nextH;
+    buf.velS[i] = vS;
+    buf.velU[i] = vU;
+    buf.velH[i] = Number.isFinite(vH) ? vH : 0;
+    buf.yawRad[i] = Number.isFinite(yaw) ? yaw : 0;
+    buf.gaitPhase[i] = Number.isFinite(nextGait) ? nextGait : 0;
+    buf.behaviorId[i] = desiredBehavior;
+  }
+}
