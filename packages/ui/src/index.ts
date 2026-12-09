@@ -149,6 +149,33 @@ export {
   type UiEchoTimbre,
 } from './panels/echo-stones/types.ts';
 export {
+  type FaunaGuidePanelHandle,
+  type FaunaGuidePanelOptions,
+  mountFaunaGuidePanel,
+} from './panels/fauna-guide/panel.ts';
+export {
+  FAUNA_ACTIVITY_CYCLES,
+  FAUNA_BEHAVIORS,
+  FAUNA_BODY_PLANS,
+  FAUNA_DIETS,
+  FAUNA_GUIDE_ACTION_EVENT,
+  FAUNA_GUIDE_EVENT,
+  FAUNA_GUIDE_FLAG,
+  FAUNA_GUIDE_READY_EVENT,
+  type FaunaGuideActionDetail,
+  type FaunaGuideActivityCycle,
+  type FaunaGuideBehavior,
+  type FaunaGuideBodyPlan,
+  type FaunaGuideDetail,
+  type FaunaGuideDiet,
+  type FaunaGuideSpeciesEntry,
+  formatFaunaGuidePillLabel,
+  type NormalizedFaunaGuideDetail,
+  type NormalizedFaunaGuideSpecies,
+  normalizeFaunaGuideDetail,
+  summarizeScatterStatus,
+} from './panels/fauna-guide/types.ts';
+export {
   FIELD_JOURNAL_ACTION_EVENT,
   FIELD_JOURNAL_EVENT,
   FIELD_JOURNAL_READY_EVENT,
