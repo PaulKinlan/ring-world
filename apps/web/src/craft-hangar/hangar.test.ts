@@ -353,12 +353,16 @@ describe('craft-hangar UI, SVG bars & #5106 compliance (#1844)', () => {
     const css = style?.textContent ?? '';
     expect(css).not.toContain('.aw-ui[hidden]');
     expect(css).not.toContain('!important');
-    expect(css).toContain('html.aw-clean .aw-ui');
-    expect(css).toContain('body:has(.aw-ui.aw-clean) .aw-ui');
+    expect(css).toContain('.aw-craft-hangar[hidden]');
+    expect(css).toContain('html.aw-clean .aw-craft-hangar');
+    expect(css).toContain('body:has(.aw-ui.aw-clean) .aw-craft-hangar');
+    expect(css).not.toContain('html.aw-clean .aw-ui');
     expect(css).toContain(':focus-visible');
     expect(css).toContain('@media (forced-colors: active)');
     expect(css).toContain('Highlight');
     expect(css).toContain('@media (prefers-reduced-motion: reduce)');
+    expect((ui.root as unknown as FakeEl).classList.contains('aw-ui')).toBe(false);
+    expect((ui.root as unknown as FakeEl).dataset.panel).toBe('craft-hangar');
 
     const svgs = (ui.root as unknown as FakeEl).querySelectorAll('svg');
     expect(svgs).toHaveLength(1);

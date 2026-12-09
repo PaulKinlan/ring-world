@@ -13,6 +13,8 @@ const CRAFT_HANGAR_CSS = `
   position: fixed;
   top: 16px;
   left: 16px;
+  right: auto;
+  bottom: auto;
   z-index: 18;
   width: min(390px, calc(100vw - 32px));
   max-height: calc(100vh - 32px);
@@ -29,11 +31,13 @@ const CRAFT_HANGAR_CSS = `
   font-variant-numeric: tabular-nums;
   pointer-events: auto;
 }
+.aw-craft-hangar[hidden],
 .aw-craft-hangar[data-open='false'] {
   display: none;
 }
-html.aw-clean .aw-ui,
-body:has(.aw-ui.aw-clean) .aw-ui {
+html.aw-clean .aw-craft-hangar,
+.aw-clean .aw-craft-hangar,
+body:has(.aw-ui.aw-clean) .aw-craft-hangar {
   display: none;
 }
 .aw-ch-head {
@@ -232,7 +236,8 @@ export function createCraftHangarUi(opts: CraftHangarUiOptions = {}): CraftHanga
     createdStyle = true;
   }
 
-  const root = el(doc, 'aside', 'aw-ui aw-craft-hangar');
+  const root = el(doc, 'aside', 'aw-craft-hangar');
+  root.dataset.panel = 'craft-hangar';
   root.setAttribute('aria-label', 'Ringworld Craft Hangar & Loadout Configurator');
   root.dataset.open = 'false';
   root.hidden = true;
