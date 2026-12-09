@@ -112,6 +112,19 @@ describe('GreenFlashPass (Node unit & contract tests)', () => {
     expect(ok.reason).toBe('active');
     expect(ok.strength).toBeGreaterThan(0.8);
     expect(out[19]).toBeCloseTo(GREEN_FLASH_MAX_HDR, 6);
+    const reused = packGreenFlashInto(
+      ring,
+      view,
+      100,
+      1280,
+      720,
+      false,
+      { sunElevRad: -0.025, sunVisible: 0.8, sunAzimuthRad: 0 },
+      scratch,
+      out,
+    );
+    expect(reused).toBe(ok);
+    expect(reused.reason).toBe('out-of-window');
 
     // Out-of-window skips: below -0.018, above +0.028, or eclipsed (`sunVisible <= 0.05`)
     expect(
@@ -360,6 +373,45 @@ describe('GreenFlashPass (Node unit & contract tests)', () => {
     expect(pass.lastDrawCalls).toBe(0);
     expect(pass.lastSkipReason).toBe('away-from-sun');
     expect(writeBuffer).toHaveBeenCalledTimes(1);
+
+    // Missing frameUniforms skips safely without drawing or rebuilding bind group.
+    const noFuCtx = { ...baseCtx, frameUniforms: undefined } as unknown as FrameContext;
+    pass.encode(noFuCtx);
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    expect(writeBuffer).toHaveBeenCalledTimes(1);
+
+    // Standalone fallback applies 5-arg HiFi-TAA viewport and reuses #passDesc across calls.
+    const saViewport = vi.fn();
+    const saScissor = vi.fn();
+    const saDraw = vi.fn();
+    const saDescs: GPURenderPassDescriptor[] = [];
+    const saCtx = {
+      ...baseCtx,
+      sharedColorPass: undefined,
+      encoder: {
+        beginRenderPass: vi.fn((desc: GPURenderPassDescriptor) => {
+          saDescs.push(desc);
+          return {
+            setViewport: saViewport,
+            setScissorRect: saScissor,
+            setPipeline: vi.fn(),
+            setBindGroup: vi.fn(),
+            draw: saDraw,
+            end: vi.fn(),
+          } as unknown as GPURenderPassEncoder;
+        }),
+      } as unknown as GPUCommandEncoder,
+    } as unknown as FrameContext;
+    pass.encode(saCtx);
+    pass.encode(saCtx);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastCoalesced).toBe(false);
+    expect(saViewport).toHaveBeenCalledWith(0, 0, 960, 540, 0, 1);
+    expect(saScissor).toHaveBeenCalledWith(0, 0, 960, 540);
+    expect(saDraw).toHaveBeenCalledTimes(2);
+    expect(saDescs).toHaveLength(2);
+    expect(saDescs[0]).toBe(saDescs[1]);
 
     // Destroy cleans buffer and prevents further draws
     pass.destroy();
