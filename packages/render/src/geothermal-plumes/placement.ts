@@ -3,9 +3,9 @@
 // s = 0 / C on both Ringworlds and O'Neill Cylinders, strictly excludes Option B window strips
 // (`isOneillWindowStrip`), and fast-skips with 0 draws on airless or wrecked worlds.
 import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
-import { deltaAlong } from '../frame/view.ts';
-import { isOneillWindowStrip } from '../sky/oneill.ts';
+import { windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
+import { GEOTHERMAL_PLUMES_WASM_MAX_PUFFS, getGeothermalPlumesWasmRuntime } from './wasm/index.ts';
 
 export const GEOTHERMAL_PLUMES_FLAG = 'geothermal-plumes';
 /** Runs after atmosphere (300) and valley-mist (302), before waterfalls (305) & clouds (310). */
@@ -84,6 +84,72 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
+function detFmod(a: number, b: number): number {
+  return a - Math.trunc(a / b) * b;
+}
+
+function detFloorMod(a: number, n: number): number {
+  const m = detFmod(a, n);
+  if (m === 0) return 0;
+  if (m < 0) {
+    const w = m + n;
+    return w >= n ? 0 : w;
+  }
+  return m;
+}
+
+function detTrig(x: number, needCos: 0 | 1): number {
+  const qf = Math.floor(x * 0.6366197723675814 + 0.5);
+  let r = x - qf * 1.5707963267341256;
+  r = r - qf * 6.077100506301006e-11;
+  r = r - qf * 2.0222662487959506e-21;
+  const r2 = r * r;
+  const idx = ((qf | 0) + needCos) & 3;
+  const sign = idx >= 2 ? -1.0 : 1.0;
+  if ((idx & 1) !== 0) {
+    let poly = 2.08767569878681e-9;
+    poly = -2.755731922398589e-7 + r2 * poly;
+    poly = 2.48015873015873e-5 + r2 * poly;
+    poly = -0.001388888888888889 + r2 * poly;
+    poly = 0.041666666666666664 + r2 * poly;
+    poly = -0.5 + r2 * poly;
+    return sign * (1.0 + r2 * poly);
+  }
+  let poly = 1.6059043836821613e-10;
+  poly = -2.505210838544172e-8 + r2 * poly;
+  poly = 2.7557319223985893e-6 + r2 * poly;
+  poly = -1.984126984126984e-4 + r2 * poly;
+  poly = 0.008333333333333333 + r2 * poly;
+  poly = -0.16666666666666666 + r2 * poly;
+  return sign * (r + r * (r2 * poly));
+}
+
+function detDeltaAlong(ats0: number, as: number, bts0: number, bs: number, c: number): number {
+  const tiles = c / 64;
+  const halfTiles = tiles * 0.5;
+  let dt = detFmod(bts0 - ats0, tiles);
+  if (dt > halfTiles) dt -= tiles;
+  else if (dt < -halfTiles) dt += tiles;
+  const halfCirc = c * 0.5;
+  let d = detFmod(dt * 64 + (bs - as), c);
+  if (d > halfCirc) d -= c;
+  else if (d <= -halfCirc) d += c;
+  return d;
+}
+
+function isStripWinDet(sNorm: number, pairs: number): boolean {
+  return detFloorMod(detFloorMod(sNorm, 1) * pairs, 1) >= 0.5;
+}
+
+function isWindowDet(worldS: number, c: number, pairs: number, dNorm: number): boolean {
+  const sNorm = detFloorMod(worldS, c) / c;
+  return (
+    isStripWinDet(sNorm, pairs) ||
+    isStripWinDet(sNorm + dNorm, pairs) ||
+    isStripWinDet(sNorm - dNorm, pairs)
+  );
+}
+
 /**
  * Pure fast-skip gate: returns skip reason when geothermal steam plumes should issue `0` draws
  * (airless worlds `atmosphere.density <= 0.02`, or `condition === 'wrecked'`).
@@ -104,27 +170,7 @@ export function geothermalPlumesSkipReason(
   return 'none';
 }
 
-function isWindowStripWithMargin(ring: RingSpec, worldS: number, marginM = 60): boolean {
-  const C = ring.circumferenceM;
-  if (!Number.isFinite(C) || C <= 0) return true;
-  const sNorm = floorMod(worldS, C) / C;
-  if (isOneillWindowStrip(ring, sNorm)) return true;
-  if (marginM > 0 && ring.ends === 'caps' && (ring.bands ?? 1) >= 2) {
-    const dNorm = marginM / C;
-    if (isOneillWindowStrip(ring, sNorm + dNorm) || isOneillWindowStrip(ring, sNorm - dNorm)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-/**
- * Deterministically evaluates & packs up to `GEOTHERMAL_MAX_PUFFS` rising backlit steam puffs
- * venting from volcanic highland shoulders & geothermal basins within `drawDistanceM` (default
- * 4.0 km) around `cam`. Zero heap allocations per call. Pass `plumeTimeS = 0` under
- * `reducedMotion` for exact static freeze.
- */
-export function packGeothermalPlumesInto(
+function packGeothermalPlumesCore(
   ring: RingSpec,
   cam: RingPos,
   camYaw: number,
@@ -132,7 +178,8 @@ export function packGeothermalPlumesInto(
   drawDistanceM: number,
   plumeTimeS: number,
   scratch: GeothermalPackScratch,
-  groundSampler: GeothermalGroundSampler = syntheticHeightAt,
+  groundSampler: GeothermalGroundSampler,
+  allowWasm: boolean,
 ): number {
   const C = ring.circumferenceM;
   const W = ring.widthM;
@@ -162,6 +209,8 @@ export function packGeothermalPlumesInto(
   const maxAllowedH = isCylinder ? Math.max(50, ring.radiusM * 0.38) : Number.POSITIVE_INFINITY;
   const halfSafeW = W * 0.44;
   const safeTime = Number.isFinite(plumeTimeS) ? plumeTimeS : 0;
+  const pairs = windowBandPairCount(ring);
+  const dNorm = pairs > 0 ? 60 / C : 0;
 
   const camAbsS = floorMod(cam.ts0 * TILE_BASE_M + cam.s, C);
   const camCellS = Math.floor(camAbsS / actualCellS);
@@ -177,6 +226,77 @@ export function packGeothermalPlumesInto(
 
   const out = scratch.instances;
   const maxPuffs = Math.floor(out.length / GEOTHERMAL_PUFF_FLOATS);
+  if (maxPuffs <= 0) return 0;
+
+  const rt = allowWasm ? getGeothermalPlumesWasmRuntime() : null;
+  if (
+    rt !== null &&
+    maxPuffs <= GEOTHERMAL_PLUMES_WASM_MAX_PUFFS &&
+    Number.isSafeInteger(cellsAround) &&
+    cellsAround <= 0x7fffffff &&
+    Math.abs(cam.ts0) < 1e14 &&
+    Math.abs(cam.s) < 1e14 &&
+    Math.abs(camCellU) + radiusU < 0x1000000
+  ) {
+    const pF = rt.paramsF64;
+    pF[0] = C;
+    pF[1] = actualCellS;
+    pF[2] = halfSafeW;
+    pF[3] = cam.ts0;
+    pF[4] = cam.s;
+    pF[5] = cam.u;
+    pF[6] = cam.h;
+    pF[7] = maxDist;
+    pF[8] = fadeStart;
+    pF[9] = maxDistSq;
+    pF[10] = fwdS;
+    pF[11] = fwdU;
+    pF[12] = coneCos;
+    pF[13] = safeTime;
+    pF[14] = dNorm;
+
+    const pI = rt.paramsI32;
+    pI[0] = seedU32 | 0;
+    pI[1] = pairs;
+
+    const cand = rt.candF64;
+    let count = 0;
+
+    for (let duCell = -radiusU; duCell <= radiusU && count < maxPuffs; duCell++) {
+      const cu = camCellU + duCell;
+      const cellCenterU = (cu + 0.5) * GEOTHERMAL_CELL_M;
+      if (Math.abs(cellCenterU) > halfSafeW + GEOTHERMAL_CELL_M * 0.5) continue;
+
+      for (let dsCell = -radiusS; dsCell <= radiusS && count < maxPuffs; dsCell++) {
+        if (cellsAround <= radiusS * 2 && dsCell === radiusS && cellsAround % 2 === 0) continue;
+        const cs = detFloorMod(camCellS + dsCell, cellsAround);
+        if (rt.exports.evalVent(cs | 0, cu | 0) === 0) continue;
+
+        const vTs0 = cand[0] as number;
+        const vS = cand[1] as number;
+        const ventU = cand[2] as number;
+        const groundH = groundSampler(ring, vTs0, vS, ventU);
+        if (!Number.isFinite(groundH) || groundH <= 3.5 || groundH > maxAllowedH) continue;
+
+        count = rt.exports.emitPlume(count, maxPuffs, cs | 0, cu | 0, groundH);
+      }
+    }
+
+    const src = rt.outInstances;
+    for (let i = 0; i < count; i++) {
+      const o = i * GEOTHERMAL_PUFF_FLOATS;
+      out[o] = src[o] as number;
+      out[o + 1] = src[o + 1] as number;
+      out[o + 2] = src[o + 2] as number;
+      out[o + 3] = src[o + 3] as number;
+      out[o + 4] = src[o + 4] as number;
+      out[o + 5] = src[o + 5] as number;
+      out[o + 6] = src[o + 6] as number;
+      out[o + 7] = src[o + 7] as number;
+    }
+    return count;
+  }
+
   let count = 0;
 
   for (let duCell = -radiusU; duCell <= radiusU && count < maxPuffs; duCell++) {
@@ -186,7 +306,7 @@ export function packGeothermalPlumesInto(
 
     for (let dsCell = -radiusS; dsCell <= radiusS && count < maxPuffs; dsCell++) {
       if (cellsAround <= radiusS * 2 && dsCell === radiusS && cellsAround % 2 === 0) continue;
-      const cs = floorMod(camCellS + dsCell, cellsAround);
+      const cs = detFloorMod(camCellS + dsCell, cellsAround);
 
       // ~26% of 768 m cells host a volcanic fumarole or hot-spring steam vent.
       const spawnU = hashToUnit(hashVentCell(seedU32, cs, cu, 23));
@@ -194,14 +314,14 @@ export function packGeothermalPlumesInto(
 
       const jx = hashToUnit(hashVentCell(seedU32, cs, cu, 41));
       const jy = hashToUnit(hashVentCell(seedU32, cs, cu, 59));
-      const ventS = floorMod((cs + 0.15 + jx * 0.7) * actualCellS, C);
+      const ventS = detFloorMod((cs + 0.15 + jx * 0.7) * actualCellS, C);
       const ventU = (cu + 0.15 + jy * 0.7) * GEOTHERMAL_CELL_M;
       if (Math.abs(ventU) > halfSafeW) continue;
-      if (isWindowStripWithMargin(ring, ventS, 60)) continue;
+      if (pairs > 0 && isWindowDet(ventS, C, pairs, dNorm)) continue;
 
       const vTs0 = Math.floor(ventS / TILE_BASE_M);
       const vS = ventS - vTs0 * TILE_BASE_M;
-      const vDs = deltaAlong(cam.ts0, cam.s, vTs0, vS, C);
+      const vDs = detDeltaAlong(cam.ts0, cam.s, vTs0, vS, C);
       const vDu = ventU - cam.u;
       const horizSq = vDs * vDs + vDu * vDu;
       if (horizSq > maxDistSq) continue;
@@ -229,8 +349,8 @@ export function packGeothermalPlumesInto(
         (isVolcanic ? 58.0 : 34.0) + hashToUnit(hashVentCell(seedU32, cs, cu, 73)) * 38.0;
       const puffCount = 6 + (hashVentCell(seedU32, cs, cu, 89) % 4); // 6..9 rising billows
       const driftYaw = hashToUnit(hashVentCell(seedU32, cs, cu, 101)) * Math.PI * 2;
-      const driftCos = Math.cos(driftYaw);
-      const driftSin = Math.sin(driftYaw);
+      const driftCos = detTrig(driftYaw, 1);
+      const driftSin = detTrig(driftYaw, 0);
       const riseRate = 0.065 + hashToUnit(hashVentCell(seedU32, cs, cu, 113)) * 0.045;
       const ventPhase = hashToUnit(hashVentCell(seedU32, cs, cu, 131));
 
@@ -242,7 +362,7 @@ export function packGeothermalPlumesInto(
         const driftDist = age * age * (isVolcanic ? 26.0 : 16.0);
         const swirlSeed = hashToUnit(hashVentCell(seedU32, cs, cu, 151 + p * 17));
         const lateralWiggle =
-          Math.sin(age * Math.PI * 2 + swirlSeed * 6.2831853) * (2.5 + age * 4.5);
+          detTrig(age * Math.PI * 2 + swirlSeed * 6.2831853, 0) * (2.5 + age * 4.5);
 
         const puffDs = vDs + driftCos * driftDist - driftSin * lateralWiggle;
         const puffDu = vDu + driftSin * driftDist + driftCos * lateralWiggle;
@@ -272,4 +392,60 @@ export function packGeothermalPlumesInto(
   }
 
   return count;
+}
+
+/**
+ * Pure TypeScript reference implementation of `packGeothermalPlumesInto`, used as automatic
+ * fallback when WebAssembly is disabled or parameters exceed WASM bounds.
+ */
+export function packGeothermalPlumesIntoTs(
+  ring: RingSpec,
+  cam: RingPos,
+  camYaw: number,
+  fovRad: number,
+  drawDistanceM: number,
+  plumeTimeS: number,
+  scratch: GeothermalPackScratch,
+  groundSampler: GeothermalGroundSampler = syntheticHeightAt,
+): number {
+  return packGeothermalPlumesCore(
+    ring,
+    cam,
+    camYaw,
+    fovRad,
+    drawDistanceM,
+    plumeTimeS,
+    scratch,
+    groundSampler,
+    false,
+  );
+}
+
+/**
+ * Deterministically evaluates & packs up to `GEOTHERMAL_MAX_PUFFS` rising backlit steam puffs
+ * venting from volcanic highland shoulders & geothermal basins within `drawDistanceM` (default
+ * 4.0 km) around `cam`. Zero heap allocations per call. Pass `plumeTimeS = 0` under
+ * `reducedMotion` for exact static freeze.
+ */
+export function packGeothermalPlumesInto(
+  ring: RingSpec,
+  cam: RingPos,
+  camYaw: number,
+  fovRad: number,
+  drawDistanceM: number,
+  plumeTimeS: number,
+  scratch: GeothermalPackScratch,
+  groundSampler: GeothermalGroundSampler = syntheticHeightAt,
+): number {
+  return packGeothermalPlumesCore(
+    ring,
+    cam,
+    camYaw,
+    fovRad,
+    drawDistanceM,
+    plumeTimeS,
+    scratch,
+    groundSampler,
+    true,
+  );
 }
