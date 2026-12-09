@@ -1,9 +1,9 @@
 import type { MainToSim, RingPos, RingSpec } from '@arcward/core';
 import { setTelemetry } from '@arcward/obs';
-import { ringSpecFromName } from '@arcward/ringspec';
+import { ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { mountTransitRidePanel, type TransitRidePanelHandle } from '@arcward/ui';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { App, LiveViewPose } from '../app.ts';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { App, AppRingUpdate, LiveViewPose } from '../app.ts';
 import { attachTransitBoot, type TransitBootHandle } from '../transit/boot.ts';
 
 let bootCtrl: TransitBootHandle | null = null;
@@ -109,5 +109,103 @@ describe('flags/transit end-to-end with UI panel (Chromium)', () => {
     // Teardown cleanly returns panel to dormant hidden state.
     bootCtrl.stop();
     expect(host.hidden).toBe(true);
+  });
+
+  it('restores pre-ride mode on mid-ride ring switch/stop, clears old ringKey before swap, and sanitizes intervalMs (#1766)', async () => {
+    const specA = ringSpecFromName('amber-arc').spec;
+    const specB = ringSpecFromName('verdant-halo').spec;
+    const keyA = ringKey(specA);
+    let pos: RingPos = { ts0: 0, s: 0, u: 0, h: 12 };
+    let mode: 'walk' | 'fly' = 'walk';
+    const ringListeners = new Set<(next: AppRingUpdate) => void>();
+
+    const app = {
+      spec: specA,
+      flags: ['transit'],
+      sim: {
+        send(msg: MainToSim) {
+          if (msg.type === 'teleport') pos = { ...msg.pos };
+          if (msg.type === 'setMode') mode = msg.mode;
+        },
+        on: () => () => {},
+      },
+      exitPointerLock: () => {},
+      readLiveView: (): LiveViewPose => ({ tick: 1, pos, look: [0, 0] }),
+      readCurrentView: () => ({ pos, look: [0, 0] as const, timeS: 0, mode }),
+      onRingChange(fn: (next: AppRingUpdate) => void) {
+        ringListeners.add(fn);
+        return () => {
+          ringListeners.delete(fn);
+        };
+      },
+    } as unknown as App;
+
+    const host = document.createElement('div');
+    host.className = 'aw-ui';
+    document.body.appendChild(host);
+    panelHandle = mountTransitRidePanel(host);
+
+    const ch = new MessageChannel();
+    const renderMsgs: Array<{ type?: string; ringKey?: string }> = [];
+    ch.port2.onmessage = (ev) => {
+      renderMsgs.push(ev.data as { type?: string; ringKey?: string });
+    };
+    const intervalSpy = vi.spyOn(window, 'setInterval');
+    try {
+      bootCtrl = attachTransitBoot(app, {
+        intervalMs: Number.NaN,
+        renderPort: ch.port1,
+      });
+      const delay = Number(intervalSpy.mock.calls.at(-1)?.[1]);
+      expect(Number.isFinite(delay)).toBe(true);
+      expect(delay).toBeGreaterThanOrEqual(16);
+
+      // Open selector and board a route from walk mode -> enters fly mode during ride.
+      host.querySelector<HTMLButtonElement>('button.aw-transit-open')?.click();
+      const repairBtn = host.querySelector<HTMLButtonElement>('button.aw-transit-repair');
+      if (repairBtn && !repairBtn.hidden) repairBtn.click();
+      host.querySelector<HTMLButtonElement>('button.aw-transit-board')?.click();
+      expect(bootCtrl.getSnapshot().ride).not.toBeNull();
+      expect(mode).toBe('fly');
+
+      // Mid-ride ring switch must clear old ringKey (specA) telemetry and restore walk mode.
+      for (const fn of ringListeners) {
+        fn({
+          spec: specB,
+          address: {
+            ring: specB.name,
+            overrides: {},
+            flags: ['transit'],
+          } as unknown as AppRingUpdate['address'],
+          spawn: { ts0: 0, s: 0, u: 0, h: 12 },
+          look: [0, 0],
+          timeS: 0,
+          mode: 'walk',
+          fromClass: 'great',
+          toClass: 'great',
+          keepView: false,
+        });
+      }
+      await new Promise((r) => setTimeout(r, 20));
+      expect(mode).toBe('walk');
+      expect(bootCtrl.getSnapshot().ride).toBeNull();
+      const clears = renderMsgs.filter((m) => m.type === 'clear');
+      expect(clears.some((m) => m.ringKey === keyA)).toBe(true);
+
+      // Board again on specB and call stop() mid-ride -> restores walk mode cleanly.
+      host.querySelector<HTMLButtonElement>('button.aw-transit-open')?.click();
+      const repairBtnB = host.querySelector<HTMLButtonElement>('button.aw-transit-repair');
+      if (repairBtnB && !repairBtnB.hidden) repairBtnB.click();
+      host.querySelector<HTMLButtonElement>('button.aw-transit-board')?.click();
+      expect(bootCtrl.getSnapshot().ride).not.toBeNull();
+      expect(mode).toBe('fly');
+
+      bootCtrl.stop();
+      expect(mode).toBe('walk');
+    } finally {
+      intervalSpy.mockRestore();
+      ch.port1.close();
+      ch.port2.close();
+    }
   });
 });
