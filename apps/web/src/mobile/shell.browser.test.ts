@@ -2,6 +2,7 @@
 // screen, wake lock and full screen faked so each can be refused. Real touch gestures on an
 // emulated 844x390 phone are checked by tools in the log (docs/log/2026-12-08-mobile-shell.md).
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { page } from 'vitest/browser';
 import mobileFlag, { wantsMobileShell } from '../flags/mobile-shell.ts';
 import {
   installMobileShell,
@@ -360,6 +361,46 @@ describe('mobile shell', () => {
     await Promise.resolve();
     expect(lateSentinel.released).toBe(true);
     expect(events).toEqual([]);
+  });
+
+  it('keeps portrait rotate hint clear of Menu, fullscreen button, and top column on 390x844 phone (#1154)', async () => {
+    await page.viewport(390, 844);
+    try {
+      const ui = document.createElement('div');
+      ui.className = 'aw-ui aw-phone';
+      const menuBtn = document.createElement('button');
+      menuBtn.className = 'aw-menu-btn';
+      menuBtn.textContent = 'Menu';
+      menuBtn.style.cssText =
+        'position:fixed;top:8px;right:8px;min-width:94px;min-height:48px;padding:0 14px';
+      const topCol = document.createElement('div');
+      topCol.className = 'aw-phone-top';
+      topCol.style.cssText = 'position:fixed;top:68px;left:16px;right:16px;height:80px';
+      ui.append(menuBtn, topCol);
+      document.body.append(ui);
+
+      const phone = fakePhone();
+      phone.vv.set(390, 844);
+      shell = installMobileShell(document, { canvas, win: phone.win, report });
+      const hint = document.querySelector<HTMLElement>('.aw-mobile-hint') as HTMLElement;
+      const fullBtn = document.querySelector<HTMLElement>('.aw-mobile-full') as HTMLElement;
+      fullBtn.hidden = false;
+      expect(hint.hidden).toBe(false);
+
+      const hR = hint.getBoundingClientRect();
+      const mR = menuBtn.getBoundingClientRect();
+      const fR = fullBtn.getBoundingClientRect();
+      const tR = topCol.getBoundingClientRect();
+
+      expect(hR.left).toBeGreaterThanOrEqual(fR.right);
+      expect(hR.right).toBeLessThanOrEqual(mR.left);
+      expect(hR.bottom).toBeLessThanOrEqual(tR.top);
+      expect(hR.top).toBeGreaterThanOrEqual(0);
+      expect(hR.right).toBeLessThanOrEqual(390);
+      ui.remove();
+    } finally {
+      await page.viewport(1280, 720);
+    }
   });
 });
 

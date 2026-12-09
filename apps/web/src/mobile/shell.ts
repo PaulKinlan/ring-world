@@ -99,9 +99,10 @@ html, body {
 }
 .aw-mobile-hint {
   position: fixed; left: 50%; top: max(0.75rem, env(safe-area-inset-top)); z-index: 999;
-  transform: translateX(-50%); padding: 0.4rem 0.8rem; border-radius: 999px;
-  font: 13px/1.3 system-ui, sans-serif; color: #f3f6fb; background: rgb(10 13 20 / 0.78);
-  pointer-events: none; white-space: nowrap;
+  transform: translateX(-50%); max-width: calc(100vw - 24px); padding: 0.4rem 0.8rem;
+  border-radius: 999px; font: 13px/1.3 system-ui, sans-serif; color: #f3f6fb;
+  background: rgb(10 13 20 / 0.78); pointer-events: none; white-space: nowrap;
+  text-align: center;
 }
 .aw-mobile-full {
   position: fixed; z-index: 998; width: 44px; height: 44px; border-radius: 10px;
@@ -115,6 +116,21 @@ html, body {
 body:has(.aw-ui.aw-phone) .aw-mobile-full {
   left: max(0.6rem, env(safe-area-inset-left)); top: max(0.6rem, env(safe-area-inset-top));
   right: auto; transform: none;
+}
+/* In phone layout portrait, keep the rotate hint between the top-left fullscreen button
+   and top-right Menu button, wrapping cleanly above .aw-phone-top (top + 60px) (#1154). */
+body:has(.aw-ui.aw-phone) .aw-mobile-hint {
+  left: max(60px, calc(env(safe-area-inset-left, 0px) + 58px));
+  right: max(112px, calc(env(safe-area-inset-right, 0px) + 108px));
+  top: max(8px, env(safe-area-inset-top, 0px));
+  transform: none;
+  width: fit-content;
+  max-width: calc(100vw - 172px);
+  margin-inline: auto;
+  white-space: normal;
+  border-radius: 14px;
+  padding: 0.32rem 0.65rem;
+  font: 12px/1.25 system-ui, sans-serif;
 }
 `;
 
