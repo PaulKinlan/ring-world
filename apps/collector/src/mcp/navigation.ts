@@ -2,7 +2,7 @@
 // (`plan_route`) for Remote Headless MCP v2 (`apps/collector/src/mcp/navigation.ts`).
 import { deltaPosS, floorMod, type RingPos, TILE_BASE_M } from '@arcward/core';
 import { featuresNear, heightAt } from '@arcward/worldgen';
-import { classifyHabitatStrip, type HabitatStripStatus } from './habitat.ts';
+import { classifyHabitatStrip, type HabitatStripStatus, safeAbsS } from './habitat.ts';
 import type { HeadlessMcpSession } from './world-session.ts';
 
 const RAD_TO_DEG = 180 / Math.PI;
@@ -63,8 +63,15 @@ export interface PlannedRoute {
   readonly maxSlopeDeg: number;
   readonly recommendedMode: 'walk' | 'flycycle' | 'fly';
   readonly clampedToBounds: boolean;
+  readonly reroutedAroundWindowStrip: boolean;
+  readonly detouredWaypointCount: number;
   readonly waypoints: readonly RouteWaypoint[];
   readonly warnings: readonly RouteWarning[];
+}
+
+export interface PlanRouteOptions {
+  /** When true on Option B banded O'Neill cylinders, detours ground waypoints off window strips onto adjacent land strips. */
+  readonly avoidWindowStrips?: boolean;
 }
 
 function normDeg(deg: number): number {
@@ -234,19 +241,57 @@ export type PlanRouteTarget =
   | { readonly kind: 'pos'; readonly pos: RingPos }
   | { readonly kind: 'bearing'; readonly bearingDeg: number; readonly distM: number };
 
+function posFromAbsS(absS: number, u: number, h: number, circumferenceM: number): RingPos {
+  const wrapped = floorMod(absS, circumferenceM);
+  const tilesPerRing = circumferenceM / TILE_BASE_M;
+  const rawTile = Math.floor(wrapped / TILE_BASE_M);
+  const ts0 =
+    Number.isFinite(tilesPerRing) && tilesPerRing > 0 ? floorMod(rawTile, tilesPerRing) : rawTile;
+  return { ts0, s: wrapped - rawTile * TILE_BASE_M, u, h };
+}
+
+function detourOffWindowStrip(
+  spec: HeadlessMcpSession['runtime']['spec'],
+  pos: Readonly<RingPos>,
+): { pos: RingPos; detoured: boolean } {
+  const strip = classifyHabitatStrip(spec, pos);
+  if (strip.stripStatus !== 'window' || strip.windowPairCount <= 0 || spec.circumferenceM <= 0) {
+    return { pos: { ...pos }, detoured: false };
+  }
+  const stripCount = strip.windowPairCount * 2;
+  const stripWidthM = spec.circumferenceM / stripCount;
+  const absS = safeAbsS(pos, spec.circumferenceM);
+  const stripStartM = strip.stripIndex * stripWidthM;
+  const stripEndM = stripStartM + stripWidthM;
+  const insetM = Math.min(32, stripWidthM * 0.08);
+  const distToPrevLand = absS - stripStartM;
+  const distToNextLand = stripEndM - absS;
+  const safeAbs =
+    distToPrevLand <= distToNextLand
+      ? floorMod(stripStartM - insetM, spec.circumferenceM)
+      : floorMod(stripEndM + insetM, spec.circumferenceM);
+  return {
+    pos: posFromAbsS(safeAbs, pos.u, pos.h, spec.circumferenceM),
+    detoured: true,
+  };
+}
+
 /**
  * Computes a deterministic pure-CPU waypoint-by-waypoint route with elevation profile,
- * slope warnings, O'Neill window-strip/end-cap warnings, and recommended locomotion mode.
+ * slope warnings, O'Neill window-strip/end-cap warnings (and optional ground-safe
+ * `avoidWindowStrips` detouring), and recommended locomotion mode.
  */
 export function planRoute(
   session: HeadlessMcpSession,
   target: PlanRouteTarget,
   stepsRequested = 12,
+  opts: PlanRouteOptions = {},
 ): PlannedRoute {
   const spec = session.runtime.spec;
   const C = spec.circumferenceM;
   const origin = session.footPos;
   const isCylinder = spec.ends === 'caps';
+  const avoidWindowStrips = opts.avoidWindowStrips === true;
 
   let dsTotal: number;
   let duTotal: number;
@@ -278,6 +323,8 @@ export function planRoute(
   let maxSlopeDeg = 0;
   let clampedToBounds = false;
   let crossesWindowStrip = false;
+  let reroutedAroundWindowStrip = false;
+  let detouredWaypointCount = 0;
 
   const startStrip = classifyHabitatStrip(spec, prevPos);
   waypoints.push({
@@ -293,11 +340,20 @@ export function planRoute(
   for (let i = 1; i <= steps; i++) {
     const frac = i / steps;
     const stepped = wrapStepPos(origin, dsTotal * frac, duTotal * frac, C, spec.widthM);
-    const h = safeSampleH(session, stepped.pos);
+    let candidatePos = stepped.pos;
+    if (avoidWindowStrips) {
+      const detoured = detourOffWindowStrip(spec, candidatePos);
+      if (detoured.detoured) {
+        candidatePos = detoured.pos;
+        reroutedAroundWindowStrip = true;
+        detouredWaypointCount += 1;
+      }
+    }
+    const h = safeSampleH(session, candidatePos);
     const wpPos: RingPos = {
-      ts0: stepped.pos.ts0,
-      s: stepped.pos.s,
-      u: stepped.pos.u,
+      ts0: candidatePos.ts0,
+      s: candidatePos.s,
+      u: candidatePos.u,
       h: Math.round(h * 10) / 10,
     };
     const segDs = deltaPosS(prevPos, wpPos, C);
@@ -373,6 +429,8 @@ export function planRoute(
     maxSlopeDeg: Math.round(maxSlopeDeg * 10) / 10,
     recommendedMode,
     clampedToBounds,
+    reroutedAroundWindowStrip,
+    detouredWaypointCount,
     waypoints,
     warnings,
   };

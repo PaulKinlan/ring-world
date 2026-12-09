@@ -55,6 +55,7 @@ import {
   emitAgentPresencePose,
   type McpAgentPresenceEvent,
 } from './presence-hook.ts';
+import { buildHabitatProfile, previewWorldGenerator } from './profile.ts';
 import { renderTopoCard, type TopoCardView } from './topo-card.ts';
 import {
   MCP_MAX_MOVE_DURATION_S,
@@ -325,6 +326,11 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
           description: 'Either { kind: "pos", pos } or { kind: "bearing", bearingDeg, distM }.',
         },
         steps: { type: 'integer', minimum: 4, maximum: 24 },
+        avoidWindowStrips: {
+          type: 'boolean',
+          description:
+            "When true on Option B banded O'Neill cylinders, detours ground waypoints off window strips onto adjacent land strips.",
+        },
       },
     },
   },
@@ -387,6 +393,41 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
           type: 'object',
           description: `Dig: { pos, radiusM (${SHARED_EDIT_MIN_DIG_RADIUS_M}..${SHARED_EDIT_MAX_DIG_RADIUS_M}), strength }. Build place: { pos, partKind (${BUILD_PART_KINDS.join('|')}), material (${BUILD_MATERIALS.join('|')}), yawDeg }. Build remove: {}.`,
         },
+      },
+    },
+  },
+  {
+    name: 'preview_world_generator',
+    description:
+      'Dynamically previews any registered @arcward/worldgen generator (optional seed, ends, bands) with a deterministic 64-point elevation/ocean summary, compatibility metadata, and shareable launchUrl.',
+    annotations: { readOnlyHint: true, idempotentHint: true },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['generator'],
+      properties: {
+        generator: { type: 'string', description: 'Registered pluggable world generator id.' },
+        seed: { type: 'string', description: 'Optional ring name or seed key.' },
+        ends: { type: 'string', enum: ['rim', 'caps'] },
+        bands: { type: 'integer', minimum: 1, maximum: 12 },
+      },
+    },
+  },
+  {
+    name: 'get_habitat_profile',
+    description:
+      "Returns physical astrophysics derived from the active ring or O'Neill cylinder spec: radius, circumference, spin period, day length, centrifugal gravity g(h) profile at 0/500/1500/0.9R, Coriolis acceleration, and Option B strip geometry.",
+    annotations: { readOnlyHint: true, idempotentHint: true },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['ringKey'],
+      properties: {
+        ringKey: { type: 'string' },
+        ends: { type: 'string', enum: ['rim', 'caps'] },
+        bands: { type: 'integer', minimum: 1, maximum: 12 },
+        generator: { type: 'string' },
+        pos: RING_POS_SCHEMA,
       },
     },
   },
@@ -807,6 +848,47 @@ export async function executeMcpTool(
     });
   }
 
+  if (toolName === 'preview_world_generator') {
+    const generator = typeof args.generator === 'string' ? args.generator.trim() : '';
+    if (!generator) {
+      return {
+        ok: false,
+        error: { kind: 'invalid_params', message: 'generator must be a non-empty string' },
+      };
+    }
+    let ends: RingEnds | undefined;
+    if (args.ends !== undefined) {
+      if (args.ends !== 'rim' && args.ends !== 'caps') {
+        return {
+          ok: false,
+          error: { kind: 'invalid_params', message: 'ends must be "rim" or "caps"' },
+        };
+      }
+      ends = args.ends;
+    }
+    let bands: number | undefined;
+    if (args.bands !== undefined) {
+      if (
+        typeof args.bands !== 'number' ||
+        !Number.isSafeInteger(args.bands) ||
+        args.bands < 1 ||
+        args.bands > 12
+      ) {
+        return {
+          ok: false,
+          error: { kind: 'invalid_params', message: 'bands must be an integer between 1 and 12' },
+        };
+      }
+      bands = args.bands;
+    }
+    const seed = typeof args.seed === 'string' && args.seed.trim() ? args.seed.trim() : undefined;
+    const outcome = previewWorldGenerator({ generator, seed, ends, bands });
+    if (!outcome.ok) {
+      return { ok: false, error: { kind: 'invalid_params', message: outcome.message } };
+    }
+    return okResult({ ...outcome.preview });
+  }
+
   const worldAccess = classifyWorldAccess(args);
   if (toolName === 'submit_shared_edit' && worldAccess === 'private') {
     return {
@@ -1109,13 +1191,24 @@ export async function executeMcpTool(
         error: { kind: 'invalid_params', message: 'target.kind must be "pos" or "bearing"' },
       };
     }
-    const route = planRoute(session, target, finiteOpt(args.steps) ?? 12);
+    const route = planRoute(session, target, finiteOpt(args.steps) ?? 12, {
+      avoidWindowStrips: args.avoidWindowStrips === true,
+    });
     const habitat = describeHabitatGeometry(session.runtime.spec, session.footPos);
     return okResult({
       ringKey,
       canonicalRingKey: session.canonicalRingKey,
       habitat,
       route,
+    });
+  }
+
+  if (toolName === 'get_habitat_profile') {
+    const profile = buildHabitatProfile(session.runtime.spec, session.footPos);
+    return okResult({
+      ringKey,
+      canonicalRingKey: session.canonicalRingKey,
+      profile,
     });
   }
 
