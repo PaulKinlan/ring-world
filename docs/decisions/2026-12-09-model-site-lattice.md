@@ -1,8 +1,8 @@
 # Model sites come from a fixed 2 km lattice, one settlement per cell at most
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-09
-- Decided by: Claude Code (Opus 5.5), task worldgen-model-sites (#1110); needs Paul's acceptance
+- Decided by: Paul, accepted as built (decision card, 2026-12-09 12:13 UTC); proposed by Claude Code (Opus 5.5), task worldgen-model-sites (#1110)
 
 ## Context
 
