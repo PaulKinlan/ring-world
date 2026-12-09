@@ -5,6 +5,8 @@ import { h, setAttr, uid } from '../../dom.ts';
 import type { Panel, UiApi } from '../../types.ts';
 import {
   buildWorldLabUrl,
+  computeCylinderPhysicsReadout,
+  formatCylinderPhysicsReadout,
   normalizeWorldLabDetail,
   presetById,
   WORLD_LAB_APPLY_EVENT,
@@ -18,6 +20,7 @@ import {
   type WorldLabGeneratorOption,
   type WorldLabPresetId,
   type WorldLabSelection,
+  type WorldLabSpecPhysics,
 } from './types.ts';
 
 export const WORLD_LAB_PANEL_ID = 'world-lab';
@@ -202,6 +205,36 @@ button.aw-worldlab-band:disabled {
   font-size: 0.8em;
   word-break: break-all;
 }
+.aw-worldlab-physics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(7.2rem, 1fr));
+  gap: 0.4rem;
+  padding: 0.55rem 0.65rem;
+  border-radius: 0.5em;
+  border: 1px solid #334866;
+  background: #10192b;
+  color: #f4f7fc;
+}
+.aw-worldlab-physics[hidden] {
+  display: none;
+}
+.aw-worldlab-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+}
+.aw-worldlab-metric-k {
+  font-size: 0.72em;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #a9bed9;
+}
+.aw-worldlab-metric-v {
+  font-size: 0.88em;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: #ffe0a8;
+}
 .aw-worldlab-footer {
   display: flex;
   flex-wrap: wrap;
@@ -361,6 +394,7 @@ const panel: Panel = {
       generator: 'ring-v1',
     };
     let generators: readonly WorldLabGeneratorOption[] = WORLD_LAB_DEFAULT_GENERATORS;
+    let specPhysics: WorldLabSpecPhysics | undefined;
 
     let openBtn: HTMLButtonElement | null = null;
     let dialog: HTMLDialogElement | null = null;
@@ -368,6 +402,12 @@ const panel: Panel = {
     let presetButtons: Map<WorldLabPresetId, HTMLButtonElement> = new Map();
     let bandButtons: Map<WorldLabBands, HTMLButtonElement> = new Map();
     let bandNoteEl: HTMLParagraphElement | null = null;
+    let physicsSectionEl: HTMLDivElement | null = null;
+    let physicsGravityEl: HTMLElement | null = null;
+    let physicsDiameterEl: HTMLElement | null = null;
+    let physicsSpinEl: HTMLElement | null = null;
+    let physicsPeriodEl: HTMLElement | null = null;
+    let physicsZeroGEl: HTMLElement | null = null;
     let genSelect: HTMLSelectElement | null = null;
     let genDescEl: HTMLParagraphElement | null = null;
     let urlCodeEl: HTMLElement | null = null;
@@ -415,6 +455,20 @@ const panel: Panel = {
       }
       if (urlCodeEl) {
         urlCodeEl.textContent = buildWorldLabUrl(currentHref, selection);
+      }
+      if (physicsSectionEl) {
+        const phys = computeCylinderPhysicsReadout(selection, specPhysics);
+        if (!phys) {
+          physicsSectionEl.hidden = true;
+        } else {
+          const fmt = formatCylinderPhysicsReadout(phys);
+          physicsSectionEl.hidden = false;
+          if (physicsGravityEl) physicsGravityEl.textContent = fmt.gravity;
+          if (physicsDiameterEl) physicsDiameterEl.textContent = fmt.diameter;
+          if (physicsSpinEl) physicsSpinEl.textContent = fmt.rimSpin;
+          if (physicsPeriodEl) physicsPeriodEl.textContent = fmt.period;
+          if (physicsZeroGEl) physicsZeroGEl.textContent = fmt.zeroGAltitude;
+        }
       }
     };
 
@@ -513,14 +567,12 @@ const panel: Panel = {
         ) as HTMLButtonElement;
         btn.addEventListener('click', () => {
           if (destroyed) return;
-          const nextBands: WorldLabBands = p.ends === 'caps' ? selection.bands : 1;
-          const nextGen =
-            p.ends === 'rim'
-              ? 'ring-v1'
-              : nextBands === 6
-                ? 'oneill-banded-v1'
-                : 'oneill-habitat-v1';
-          selection = { preset: p.id, ends: p.ends, bands: nextBands, generator: nextGen };
+          selection = {
+            preset: p.id,
+            ends: p.ends,
+            bands: p.defaultBands,
+            generator: p.defaultGenerator,
+          };
           populateGeneratorOptions();
           syncControls();
         });
@@ -549,7 +601,13 @@ const panel: Panel = {
         btn.addEventListener('click', () => {
           if (destroyed || selection.ends !== 'caps') return;
           const nextGen = opt.bands === 6 ? 'oneill-banded-v1' : 'oneill-habitat-v1';
-          selection = { ...selection, bands: opt.bands, generator: nextGen };
+          const nextPreset: WorldLabPresetId =
+            selection.preset === 'rama'
+              ? 'rama'
+              : opt.bands === 6
+                ? 'island-three-banded'
+                : 'island-three';
+          selection = { ...selection, preset: nextPreset, bands: opt.bands, generator: nextGen };
           populateGeneratorOptions();
           syncControls();
         });
@@ -573,13 +631,48 @@ const panel: Panel = {
         const nextPreset: WorldLabPresetId =
           nextEnds === 'rim'
             ? 'open-ring'
-            : selection.preset === 'open-ring'
-              ? 'island-three'
-              : selection.preset;
+            : selection.preset === 'rama'
+              ? 'rama'
+              : nextBands === 6
+                ? 'island-three-banded'
+                : 'island-three';
         selection = { preset: nextPreset, ends: nextEnds, bands: nextBands, generator: nextId };
         syncControls();
       });
       genDescEl = h('p', { class: 'aw-worldlab-note' }) as HTMLParagraphElement;
+
+      physicsGravityEl = h('span', { class: 'aw-worldlab-metric-v', 'data-metric': 'gravity' }, '');
+      physicsDiameterEl = h(
+        'span',
+        { class: 'aw-worldlab-metric-v', 'data-metric': 'diameter' },
+        '',
+      );
+      physicsSpinEl = h('span', { class: 'aw-worldlab-metric-v', 'data-metric': 'spin' }, '');
+      physicsPeriodEl = h('span', { class: 'aw-worldlab-metric-v', 'data-metric': 'period' }, '');
+      physicsZeroGEl = h('span', { class: 'aw-worldlab-metric-v', 'data-metric': 'zero-g' }, '');
+
+      const metric = (label: string, valEl: HTMLElement) =>
+        h(
+          'div',
+          { class: 'aw-worldlab-metric' },
+          h('span', { class: 'aw-worldlab-metric-k' }, label),
+          valEl,
+        );
+
+      physicsSectionEl = h(
+        'div',
+        { class: 'aw-worldlab-section', 'data-section': 'cylinder-physics', hidden: true },
+        h('span', { class: 'aw-worldlab-label' }, 'Cylinder Rotational Physics'),
+        h(
+          'div',
+          { class: 'aw-worldlab-physics' },
+          metric('Rim Gravity g₀', physicsGravityEl),
+          metric('Diameter 2R', physicsDiameterEl),
+          metric('Rim Spin v_rim', physicsSpinEl),
+          metric('Rotation Period T', physicsPeriodEl),
+          metric('0g Axis Altitude', physicsZeroGEl),
+        ),
+      ) as HTMLDivElement;
 
       urlCodeEl = h('code', { class: 'aw-worldlab-url' });
 
@@ -651,6 +744,7 @@ const panel: Panel = {
           bandGrid,
           bandNoteEl,
         ),
+        physicsSectionEl,
         h(
           'div',
           { class: 'aw-worldlab-section' },
@@ -702,6 +796,12 @@ const panel: Panel = {
       presetButtons.clear();
       bandButtons.clear();
       bandNoteEl = null;
+      physicsSectionEl = null;
+      physicsGravityEl = null;
+      physicsDiameterEl = null;
+      physicsSpinEl = null;
+      physicsPeriodEl = null;
+      physicsZeroGEl = null;
       genSelect = null;
       genDescEl = null;
       urlCodeEl = null;
@@ -716,6 +816,7 @@ const panel: Panel = {
       active = detail.active;
       currentHref = detail.currentHref;
       selection = detail.selection;
+      specPhysics = detail.specPhysics;
       if (detail.generators) generators = detail.generators;
       if (!active) {
         teardownDom();
@@ -764,7 +865,17 @@ const panel: Panel = {
       openDialog();
     };
 
+    const onCaptureEscape = (e: KeyboardEvent) => {
+      if (destroyed || !dialog?.open) return;
+      if (e.key === 'Escape' || e.code === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeDialog();
+      }
+    };
+
     doc.addEventListener(WORLD_LAB_EVENT, onLabEvent);
+    doc.addEventListener('keydown', onCaptureEscape, true);
     doc.addEventListener('keydown', onDocKeyDown);
     doc.dispatchEvent(new CustomEvent(WORLD_LAB_READY_EVENT));
 
@@ -773,6 +884,7 @@ const panel: Panel = {
         if (destroyed) return;
         destroyed = true;
         doc.removeEventListener(WORLD_LAB_EVENT, onLabEvent);
+        doc.removeEventListener('keydown', onCaptureEscape, true);
         doc.removeEventListener('keydown', onDocKeyDown);
         teardownDom();
       },

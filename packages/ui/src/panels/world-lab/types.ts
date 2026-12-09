@@ -9,7 +9,7 @@ export const WORLD_LAB_READY_EVENT = 'arcward:world-lab-ready';
 
 export type WorldLabEnds = 'rim' | 'caps';
 export type WorldLabBands = 1 | 6;
-export type WorldLabPresetId = 'open-ring' | 'island-three' | 'rama';
+export type WorldLabPresetId = 'open-ring' | 'island-three' | 'island-three-banded' | 'rama';
 
 export interface WorldLabPreset {
   readonly id: WorldLabPresetId;
@@ -21,6 +21,26 @@ export interface WorldLabPreset {
   readonly defaultGenerator: string;
   readonly radiusM?: number;
   readonly widthM?: number;
+  readonly circumferenceM?: number;
+  readonly gravityG?: number;
+}
+
+export interface WorldLabSpecPhysics {
+  readonly ends?: WorldLabEnds;
+  readonly radiusM: number;
+  readonly widthM: number;
+  readonly gravityG: number;
+  readonly spinMps?: number;
+  readonly rotationS?: number;
+}
+
+export interface WorldLabCylinderPhysics {
+  readonly gravityG: number;
+  readonly radiusM: number;
+  readonly diameterM: number;
+  readonly rimSpinMps: number;
+  readonly rotationS: number;
+  readonly zeroGAltitudeM: number;
 }
 
 export interface WorldLabGeneratorOption {
@@ -44,6 +64,7 @@ export interface WorldLabDetail {
   readonly currentHref: string;
   readonly selection: WorldLabSelection;
   readonly generators?: readonly WorldLabGeneratorOption[];
+  readonly specPhysics?: WorldLabSpecPhysics;
 }
 
 export interface WorldLabApplyDetail {
@@ -63,15 +84,31 @@ export const WORLD_LAB_PRESETS: readonly WorldLabPreset[] = [
   },
   {
     id: 'island-three',
-    label: 'Island Three (O’Neill)',
+    label: 'Island Three · Continuous',
     dimensions: '32 km × 6.4 km',
     description:
-      'Classic closed O’Neill cylinder with hemispherical end caps and tight overhead curve.',
+      'O’Neill Option A closed cylinder with continuous 360° landscape and hemispherical end caps.',
     ends: 'caps',
     defaultBands: 1,
     defaultGenerator: 'oneill-habitat-v1',
     radiusM: 3_200,
     widthM: 32_000,
+    circumferenceM: 20_480,
+    gravityG: 1.0,
+  },
+  {
+    id: 'island-three-banded',
+    label: 'Island Three · Banded',
+    dimensions: '32 km × 6.4 km · 3+3 Windows',
+    description:
+      'O’Neill Option B cylinder with 3 alternating 60° land valleys and 3 sunlit window strips.',
+    ends: 'caps',
+    defaultBands: 6,
+    defaultGenerator: 'oneill-banded-v1',
+    radiusM: 3_200,
+    widthM: 32_000,
+    circumferenceM: 20_480,
+    gravityG: 1.0,
   },
   {
     id: 'rama',
@@ -83,6 +120,8 @@ export const WORLD_LAB_PRESETS: readonly WorldLabPreset[] = [
     defaultGenerator: 'oneill-habitat-v1',
     radiusM: 8_000,
     widthM: 50_000,
+    circumferenceM: 49_152,
+    gravityG: 0.7,
   },
 ];
 
@@ -121,9 +160,25 @@ export const WORLD_LAB_DEFAULT_GENERATORS: readonly WorldLabGeneratorOption[] = 
   {
     id: 'oneill-banded-v1',
     label: 'O’Neill Banded · Option B (oneill-banded-v1)',
-    description: 'Three alternating habitable land strips framed by three window valleys.',
+    description: 'Three alternating habitable land strips framed by three sunlit window valleys.',
     recommendedEnds: 'caps',
     recommendedBands: 6,
+  },
+  {
+    id: 'archipelago-v1',
+    label: 'Volcanic Archipelago (archipelago-v1)',
+    description:
+      'Deep-cobalt global sea (~78% ocean) with crescent coral atolls, turquoise lagoons, and caldera spires.',
+    recommendedEnds: 'rim',
+    recommendedBands: 1,
+  },
+  {
+    id: 'canyon-rift-v1',
+    label: 'Grand Canyon Rift (canyon-rift-v1)',
+    description:
+      'Arid red-rock mesa plateaus carved by sinuous braided chasm rivers, stepped terraces, and escarpments.',
+    recommendedEnds: 'rim',
+    recommendedBands: 1,
   },
 ];
 
@@ -164,7 +219,7 @@ export function parseWorldLabSelectionFromHref(href: string): WorldLabSelection 
       ) {
         preset = 'rama';
       } else {
-        preset = 'island-three';
+        preset = bands === 6 ? 'island-three-banded' : 'island-three';
       }
     }
     const defaultGen =
@@ -236,6 +291,111 @@ export function buildWorldLabUrl(currentHref: string, selection: WorldLabSelecti
   }
 }
 
+const STANDARD_GRAVITY_MPS2 = 9.80665;
+
+/**
+ * Computes cylinder rotational physics (`g_0`, diameter `2R`, rim spin `v_rim`, rotation period
+ * `T`, and `0g` axis altitude `R`) from `specPhysics` when it matches the active cylinder or from
+ * the selected cylinder preset. Returns `null` for open rings (`ends !== 'caps'`).
+ */
+export function computeCylinderPhysicsReadout(
+  selection: WorldLabSelection,
+  specPhysics?: WorldLabSpecPhysics | null,
+): WorldLabCylinderPhysics | null {
+  if (selection.ends !== 'caps') return null;
+  const preset = presetById(selection.preset);
+  const presetRadiusM = preset.radiusM ?? 3_200;
+  const presetGravityG = preset.gravityG ?? 1.0;
+
+  const useSpec =
+    specPhysics != null &&
+    specPhysics.ends === 'caps' &&
+    Number.isFinite(specPhysics.radiusM) &&
+    specPhysics.radiusM > 0 &&
+    Number.isFinite(specPhysics.gravityG) &&
+    specPhysics.gravityG > 0 &&
+    Math.abs(specPhysics.radiusM - presetRadiusM) / presetRadiusM <= 0.15;
+
+  const radiusM = useSpec ? specPhysics.radiusM : presetRadiusM;
+  const gravityG = useSpec ? specPhysics.gravityG : presetGravityG;
+  const rimSpinMps =
+    useSpec &&
+    typeof specPhysics.spinMps === 'number' &&
+    Number.isFinite(specPhysics.spinMps) &&
+    specPhysics.spinMps > 0
+      ? specPhysics.spinMps
+      : Math.sqrt(gravityG * STANDARD_GRAVITY_MPS2 * radiusM);
+  const rotationS =
+    useSpec &&
+    typeof specPhysics.rotationS === 'number' &&
+    Number.isFinite(specPhysics.rotationS) &&
+    specPhysics.rotationS > 0
+      ? specPhysics.rotationS
+      : (2 * Math.PI * radiusM) / rimSpinMps;
+
+  return {
+    gravityG,
+    radiusM,
+    diameterM: radiusM * 2,
+    rimSpinMps,
+    rotationS,
+    zeroGAltitudeM: radiusM,
+  };
+}
+
+export function formatCylinderPhysicsReadout(physics: WorldLabCylinderPhysics): {
+  readonly gravity: string;
+  readonly diameter: string;
+  readonly rimSpin: string;
+  readonly period: string;
+  readonly zeroGAltitude: string;
+} {
+  const periodMin = physics.rotationS / 60;
+  return {
+    gravity: `${physics.gravityG.toFixed(2)} g`,
+    diameter: `${(physics.diameterM / 1_000).toFixed(1)} km`,
+    rimSpin: `${physics.rimSpinMps.toFixed(1)} m/s`,
+    period: `${physics.rotationS.toFixed(1)} s (${periodMin.toFixed(2)} min)`,
+    zeroGAltitude: `${(physics.zeroGAltitudeM / 1_000).toFixed(2)} km`,
+  };
+}
+
+function sanitizeSpecPhysics(raw: unknown): WorldLabSpecPhysics | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const r = raw as Record<string, unknown>;
+  if (
+    typeof r.radiusM !== 'number' ||
+    !Number.isFinite(r.radiusM) ||
+    r.radiusM <= 0 ||
+    typeof r.widthM !== 'number' ||
+    !Number.isFinite(r.widthM) ||
+    r.widthM <= 0 ||
+    typeof r.gravityG !== 'number' ||
+    !Number.isFinite(r.gravityG) ||
+    r.gravityG <= 0
+  ) {
+    return undefined;
+  }
+  const ends: WorldLabEnds | undefined =
+    r.ends === 'caps' ? 'caps' : r.ends === 'rim' ? 'rim' : undefined;
+  const spinMps =
+    typeof r.spinMps === 'number' && Number.isFinite(r.spinMps) && r.spinMps > 0
+      ? r.spinMps
+      : undefined;
+  const rotationS =
+    typeof r.rotationS === 'number' && Number.isFinite(r.rotationS) && r.rotationS > 0
+      ? r.rotationS
+      : undefined;
+  return {
+    ...(ends ? { ends } : {}),
+    radiusM: r.radiusM,
+    widthM: r.widthM,
+    gravityG: r.gravityG,
+    ...(spinMps !== undefined ? { spinMps } : {}),
+    ...(rotationS !== undefined ? { rotationS } : {}),
+  };
+}
+
 export function normalizeWorldLabDetail(raw: unknown): WorldLabDetail {
   const fallbackSelection: WorldLabSelection = {
     preset: 'open-ring',
@@ -294,11 +454,14 @@ export function normalizeWorldLabDetail(raw: unknown): WorldLabDetail {
     if (out.length > 0) generators = out;
   }
 
+  const specPhysics = sanitizeSpecPhysics(obj.specPhysics);
+
   return {
     active,
     ...(open !== undefined ? { open } : {}),
     currentHref,
     selection: { preset, ends, bands, generator },
     ...(generators ? { generators } : {}),
+    ...(specPhysics ? { specPhysics } : {}),
   };
 }

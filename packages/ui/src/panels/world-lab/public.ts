@@ -1,6 +1,8 @@
 export { WORLD_LAB_CSS, WORLD_LAB_PANEL_ID, WORLD_LAB_STYLE_ID } from './panel.ts';
 export {
   buildWorldLabUrl,
+  computeCylinderPhysicsReadout,
+  formatCylinderPhysicsReadout,
   normalizeWorldLabDetail,
   ONEILL_CYLINDER_FLAG,
   parseWorldLabSelectionFromHref,
@@ -15,10 +17,12 @@ export {
   WORLD_LAB_READY_EVENT,
   type WorldLabApplyDetail,
   type WorldLabBands,
+  type WorldLabCylinderPhysics,
   type WorldLabDetail,
   type WorldLabEnds,
   type WorldLabGeneratorOption,
   type WorldLabPreset,
   type WorldLabPresetId,
   type WorldLabSelection,
+  type WorldLabSpecPhysics,
 } from './types.ts';
