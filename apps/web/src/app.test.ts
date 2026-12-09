@@ -1,6 +1,12 @@
 import { obs } from '@arcward/obs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { type AppRingUpdate, genWorkerCount, startApp, type WorkerFactory } from './app.ts';
+import {
+  type AppRingUpdate,
+  DEFAULT_START_DAY_FRACTION,
+  genWorkerCount,
+  startApp,
+  type WorkerFactory,
+} from './app.ts';
 import { buildRing, tAt, timeForT } from './world.ts';
 
 class FakeWorker {
@@ -553,5 +559,85 @@ describe('startApp lifecycle and guards (#693)', () => {
       value: origRemove,
       configurable: true,
     });
+  });
+
+  it('spawns in morning daylight (DEFAULT_START_DAY_FRACTION) when ?t= is omitted (#1158)', async () => {
+    cleanupDom = installNodeDomStubs();
+    const workers: FakeWorker[] = [];
+    const factory: WorkerFactory = (kind, index) => {
+      const w = new FakeWorker(kind, index);
+      workers.push(w);
+      return w as unknown as Worker;
+    };
+
+    const app = startApp({
+      canvas: makeFakeCanvas(),
+      message: makeFakeMessage(),
+      location: { pathname: '/r/kulnon-berosrus/ba-bil', search: '?class=small', hash: '' },
+      history: { state: null, replaceState: () => {} },
+      workers: factory,
+      hasWebGPU: true,
+      sharedMemory: false,
+      genWorkers: 1,
+      telemetry: false,
+      reload: null,
+    });
+    expect(await app.started).toBe(true);
+    expect(app.address.t).toBeUndefined();
+
+    const simW = workers.find((w) => w.kind === 'sim') as FakeWorker;
+    const setRing = simW.sent.find((m) => (m as { type?: string }).type === 'setRing') as {
+      spawn: { ts0: number; s: number; u: number; h: number };
+    };
+    const setTime = simW.sent.find((m) => (m as { type?: string }).type === 'setTime') as
+      | { timeS: number }
+      | undefined;
+    expect(setTime).toBeDefined();
+    expect(app.spec).not.toBeNull();
+    if (app.spec && setTime) {
+      expect(tAt(app.spec, setRing.spawn, setTime.timeS)).toBeCloseTo(
+        DEFAULT_START_DAY_FRACTION,
+        4,
+      );
+    }
+    app.stop();
+  });
+
+  it('preserves explicit ?t= day fraction when provided (#1158)', async () => {
+    cleanupDom = installNodeDomStubs();
+    const workers: FakeWorker[] = [];
+    const factory: WorkerFactory = (kind, index) => {
+      const w = new FakeWorker(kind, index);
+      workers.push(w);
+      return w as unknown as Worker;
+    };
+
+    const app = startApp({
+      canvas: makeFakeCanvas(),
+      message: makeFakeMessage(),
+      location: { pathname: '/r/amber-hollow/basne-gen', search: '?t=0.72', hash: '' },
+      history: { state: null, replaceState: () => {} },
+      workers: factory,
+      hasWebGPU: true,
+      sharedMemory: false,
+      genWorkers: 1,
+      telemetry: false,
+      reload: null,
+    });
+    expect(await app.started).toBe(true);
+    expect(app.address.t).toBe(0.72);
+
+    const simW = workers.find((w) => w.kind === 'sim') as FakeWorker;
+    const setRing = simW.sent.find((m) => (m as { type?: string }).type === 'setRing') as {
+      spawn: { ts0: number; s: number; u: number; h: number };
+    };
+    const setTime = simW.sent.find((m) => (m as { type?: string }).type === 'setTime') as
+      | { timeS: number }
+      | undefined;
+    expect(setTime).toBeDefined();
+    if (app.spec && setTime) {
+      expect(tAt(app.spec, setRing.spawn, setTime.timeS)).toBeCloseTo(0.72, 4);
+    }
+    app.stop();
   });
 });
