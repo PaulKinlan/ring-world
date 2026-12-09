@@ -38,10 +38,11 @@ export const CRAFT_MODEL_IDS: Readonly<Partial<Record<CraftTier, string>>> = {
  * Default camera-relative chase-view placement for mounted 3D craft models.
  *
  * `ModelPass` (`modelToLocal` in `packages/render/src/models/model.wgsl.ts`) maps model
- * `+z -> +s` (forward) and `+x -> +u` (starboard), whereas craft generators
- * (`tools/models/generate/personal-ship.ts`) build nose along `+x` and starboard along `-z`.
- * Rotating by `yawOffsetRad = -Math.PI / 2` aligns the craft nose with camera forward
- * `(cos(yaw), sin(yaw))` and starboard with camera right `(-sin(yaw), cos(yaw))`.
+ * `+z -> +s` (forward) and `+x -> +u` (starboard).
+ * - `tools/models/generate/flycycle.ts` builds nose along `+z` (so `yawOffsetRad = 0` already
+ *   points the flycycle nose forward along `(cos(yaw), sin(yaw))`).
+ * - `tools/models/generate/personal-ship.ts` builds nose along `+x` and starboard along `-z`,
+ *   so `yawOffsetRad = -Math.PI / 2` aligns the ship nose with camera forward.
  *
  * Placing the opaque exterior craft mesh ahead (`+forwardM`) and below (`upM < 0`) the camera
  * keeps the pilot eye outside the closed hull and canopy so the forward horizon and ruins stay
@@ -54,7 +55,7 @@ export interface CraftModelPlacement {
 }
 
 export const CRAFT_MODEL_PLACEMENT: Readonly<Partial<Record<CraftTier, CraftModelPlacement>>> = {
-  flycycle: { forwardM: 5.5, upM: -1.6, yawOffsetRad: -Math.PI / 2 },
+  flycycle: { forwardM: 5.5, upM: -1.6, yawOffsetRad: 0 },
   ship: { forwardM: 11.0, upM: -2.8, yawOffsetRad: -Math.PI / 2 },
 };
 
