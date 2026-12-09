@@ -1198,4 +1198,164 @@ describe('gamepad', () => {
     expect(Number.isFinite(read().wheelAccum)).toBe(true);
     expect(read().wheelAccum).toBe(before);
   });
+
+  it('suppresses and releases gamepad input over open dialogs and hidden tabs without dt jump on resume (#1638)', () => {
+    pad.axes = [0, -1, 1, 0];
+    setButton(pad, PAD.a, true);
+    handle.pollGamepads(1000);
+    handle.pollGamepads(1050);
+    const lookBefore = read().lookAccumX;
+    expect(read().moveY).toBeCloseTo(1);
+    expect(read().buttons & INPUT_BUTTONS.jump).toBeTruthy();
+    expect(lookBefore).toBeGreaterThan(0);
+
+    // Opening a modal <dialog> immediately releases held pad axes/buttons on next poll.
+    const dlg = document.createElement('dialog');
+    dlg.setAttribute('open', '');
+    document.body.append(dlg);
+    try {
+      handle.pollGamepads(1100);
+      expect(read()).toMatchObject({ moveX: 0, moveY: 0, buttons: 0, lookAccumX: lookBefore });
+      handle.pollGamepads(1200);
+      expect(read()).toMatchObject({ moveX: 0, moveY: 0, buttons: 0, lookAccumX: lookBefore });
+    } finally {
+      dlg.remove();
+    }
+
+    // Resuming after dialog closes re-reads sticks/buttons with dt = 0 (no sudden look jump).
+    handle.pollGamepads(2000);
+    expect(read().moveY).toBeCloseTo(1);
+    expect(read().buttons & INPUT_BUTTONS.jump).toBeTruthy();
+    expect(read().lookAccumX).toBe(lookBefore);
+
+    // Hidden document also suppresses & releases held gamepad input.
+    const visSpy = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    try {
+      handle.pollGamepads(2100);
+      expect(read()).toMatchObject({ moveX: 0, moveY: 0, buttons: 0, lookAccumX: lookBefore });
+    } finally {
+      visSpy.mockRestore();
+    }
+  });
+
+  it('blocks pointer/touch/mouse/wheel over open dialogs, wheel in inputs, and in-flight pointer-lock fallback/resolution (#1638)', async () => {
+    handle.stop();
+    handle = startInput(target, buffer, {
+      bindings: { ...defaultBindings, survey: ['Mouse0'] },
+      lockOnClick: false,
+      lookRequiresLock: false,
+      dragLook: {},
+      touch: {},
+      gamepad: false,
+    });
+
+    const dlg = document.createElement('dialog');
+    dlg.setAttribute('open', '');
+    document.body.append(dlg);
+    try {
+      // Mouse drag-look blocked
+      target.dispatchEvent(
+        new PointerEvent('pointerdown', {
+          pointerId: 10,
+          pointerType: 'mouse',
+          isPrimary: true,
+          button: 0,
+          clientX: 50,
+          clientY: 50,
+          bubbles: true,
+        }),
+      );
+      window.dispatchEvent(
+        new PointerEvent('pointermove', {
+          pointerId: 10,
+          pointerType: 'mouse',
+          isPrimary: true,
+          clientX: 100,
+          clientY: 50,
+          bubbles: true,
+        }),
+      );
+      expect(handle.isLooking()).toBe(false);
+      expect(read().lookAccumX).toBe(0);
+
+      // Touch pointerdown neither preventsDefault nor starts stick/look
+      const touchDown = new PointerEvent('pointerdown', {
+        pointerId: 11,
+        pointerType: 'touch',
+        isPrimary: true,
+        clientX: 20,
+        clientY: 20,
+        bubbles: true,
+        cancelable: true,
+      });
+      target.dispatchEvent(touchDown);
+      expect(touchDown.defaultPrevented).toBe(false);
+
+      // Mouse0 action, pointer move, and wheel all blocked
+      target.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true }));
+      move(12, -8);
+      const wheelEv = new WheelEvent('wheel', { deltaY: -100, bubbles: true, cancelable: true });
+      target.dispatchEvent(wheelEv);
+      expect(wheelEv.defaultPrevented).toBe(false);
+      expect(read()).toMatchObject({ buttons: 0, lookAccumX: 0, lookAccumY: 0, wheelAccum: 0 });
+    } finally {
+      dlg.remove();
+    }
+
+    // Wheel inside an editable input inside target is not hijacked.
+    const field = document.createElement('input');
+    target.append(field);
+    const fieldWheel = new WheelEvent('wheel', { deltaY: -100, bubbles: true, cancelable: true });
+    field.dispatchEvent(fieldWheel);
+    expect(fieldWheel.defaultPrevented).toBe(false);
+    expect(read().wheelAccum).toBe(0);
+    field.remove();
+
+    // Pending requestPointerLock must neither invoke fallback nor keep lock if a dialog opens in flight.
+    let rejectFirst!: () => void;
+    const reqSpy = vi.spyOn(target, 'requestPointerLock').mockImplementationOnce(
+      () =>
+        new Promise<void>((_res, rej) => {
+          rejectFirst = () => rej(new Error('unadjusted rejected'));
+        }),
+    );
+    handle.requestPointerLock();
+    const dlg2 = document.createElement('dialog');
+    dlg2.setAttribute('open', '');
+    document.body.append(dlg2);
+    try {
+      rejectFirst();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(reqSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      reqSpy.mockRestore();
+      dlg2.remove();
+    }
+
+    let resolveLock!: () => void;
+    const reqSpy2 = vi.spyOn(target, 'requestPointerLock').mockImplementationOnce(
+      () =>
+        new Promise<void>((res) => {
+          resolveLock = res;
+        }),
+    );
+    const lockElSpy = vi.spyOn(document, 'pointerLockElement', 'get').mockReturnValue(target);
+    const exitSpy = vi.spyOn(document, 'exitPointerLock').mockImplementation(() => {});
+    handle.requestPointerLock();
+    const dlg3 = document.createElement('dialog');
+    dlg3.setAttribute('open', '');
+    document.body.append(dlg3);
+    try {
+      resolveLock();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(exitSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      reqSpy2.mockRestore();
+      lockElSpy.mockRestore();
+      exitSpy.mockRestore();
+      dlg3.remove();
+    }
+  });
 });
