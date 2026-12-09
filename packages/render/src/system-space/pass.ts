@@ -68,7 +68,9 @@ export class SystemSpacePass implements RenderPass {
   }
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
+    this.destroy();
     const token = ++this.#initToken;
+    this.#destroyed = false;
     this.#ring = ring;
 
     let uniformBuffer: GPUBuffer | null = null;
@@ -93,7 +95,7 @@ export class SystemSpacePass implements RenderPass {
         bindGroupLayouts: [layout],
       });
 
-      const pipelineColorOnly = await device.createRenderPipelineAsync({
+      const colorDesc: GPURenderPipelineDescriptor = {
         label: 'system-space-color',
         layout: pipelineLayout,
         vertex: { module: mod, entryPoint: 'vs' },
@@ -103,9 +105,8 @@ export class SystemSpacePass implements RenderPass {
           targets: [{ format: SCENE_COLOR_FORMAT, blend: ALPHA_BLEND }],
         },
         primitive: { topology: 'triangle-list' },
-      });
-
-      const pipelineWithDepth = await device.createRenderPipelineAsync({
+      };
+      const depthDesc: GPURenderPipelineDescriptor = {
         label: 'system-space-depth',
         layout: pipelineLayout,
         vertex: { module: mod, entryPoint: 'vs' },
@@ -120,7 +121,19 @@ export class SystemSpacePass implements RenderPass {
           depthCompare: 'always',
         },
         primitive: { topology: 'triangle-list' },
-      });
+      };
+
+      const [pipelineColorOnly, pipelineWithDepth] =
+        typeof device.createRenderPipelineAsync === 'function'
+          ? await Promise.all([
+              device.createRenderPipelineAsync(colorDesc),
+              device.createRenderPipelineAsync(depthDesc),
+            ])
+          : [device.createRenderPipeline(colorDesc), device.createRenderPipeline(depthDesc)];
+
+      if (this.#initToken !== token || this.#destroyed) {
+        return;
+      }
 
       uniformBuffer = device.createBuffer({
         label: 'system-space-uniforms',
@@ -133,11 +146,6 @@ export class SystemSpacePass implements RenderPass {
         layout,
         entries: [{ binding: 0, resource: { buffer: uniformBuffer } }],
       });
-
-      if (this.#initToken !== token || this.#destroyed) {
-        uniformBuffer.destroy();
-        return;
-      }
 
       this.#device = device;
       this.#pipelineColorOnly = pipelineColorOnly;
@@ -204,40 +212,39 @@ export class SystemSpacePass implements RenderPass {
 
     const hifi = ctx as HifiFrameContext;
     const shared = hifi.sharedColorPass;
-    let pass: GPURenderPassEncoder;
-    let pipeline: GPURenderPipeline;
-    if (shared) {
-      pass = shared.encoder;
-      pipeline = shared.hasDepth ? this.#pipelineWithDepth : this.#pipelineColorOnly;
-      this.stats.lastCoalesced = true;
-    } else {
-      this.#colorAttachment.view = ctx.colorView;
-      pass = ctx.encoder.beginRenderPass(this.#passDesc);
-      pipeline = this.#pipelineColorOnly;
-    }
-
+    let pass: GPURenderPassEncoder | null = null;
     try {
+      let pipeline: GPURenderPipeline;
+      if (shared) {
+        pass = shared.encoder;
+        pipeline = shared.hasDepth ? this.#pipelineWithDepth : this.#pipelineColorOnly;
+        this.stats.lastCoalesced = true;
+      } else {
+        this.#colorAttachment.view = ctx.colorView;
+        pass = ctx.encoder.beginRenderPass(this.#passDesc);
+        pipeline = this.#pipelineColorOnly;
+      }
+
       pass.setPipeline(pipeline);
       pass.setBindGroup(0, this.#bindGroup);
-      if (shared && hifi.targets) {
-        const vpW = hifi.targets.internalWidth;
-        const vpH = hifi.targets.internalHeight;
-        if (
-          Number.isFinite(vpW) &&
-          Number.isFinite(vpH) &&
-          vpW >= 1 &&
-          vpH >= 1 &&
-          typeof pass.setViewport === 'function' &&
-          typeof pass.setScissorRect === 'function'
-        ) {
-          pass.setViewport(0, 0, vpW, vpH, 0, 1);
-          pass.setScissorRect(0, 0, vpW, vpH);
+      if (shared) {
+        const rawW = hifi.targets?.internalWidth ?? ctx.width;
+        const rawH = hifi.targets?.internalHeight ?? ctx.height;
+        const vpW = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
+        const vpH = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
+        if (vpW > 0 && vpH > 0) {
+          if (typeof pass.setViewport === 'function') {
+            pass.setViewport(0, 0, vpW, vpH, 0, 1);
+          }
+          if (typeof pass.setScissorRect === 'function') {
+            pass.setScissorRect(0, 0, vpW, vpH);
+          }
         }
       }
       pass.draw(3);
     } finally {
       if (!shared) {
-        pass.end();
+        pass?.end();
         this.#colorAttachment.view = undefined as unknown as GPUTextureView;
       }
     }
