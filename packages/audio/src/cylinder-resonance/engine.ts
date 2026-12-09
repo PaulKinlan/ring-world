@@ -9,6 +9,61 @@ import {
   mergeCylinderResonanceSample,
   sanitizeCylinderResonanceSample,
 } from './types.ts';
+import {
+  CYLINDER_RESONANCE_WASM_MAX_FRAMES,
+  type CylinderResonanceKernelViews,
+  createCylinderResonanceWasmViews,
+  F64_AX_BAND_L,
+  F64_AX_BAND_R,
+  F64_AX_ENV,
+  F64_AX_LFO_PH,
+  F64_AX_LOW_L,
+  F64_AX_LOW_R,
+  F64_AX_PH_L,
+  F64_AX_PH_R,
+  F64_AXIAL_F,
+  F64_COR_ENV,
+  F64_COR_HZ,
+  F64_COR_LFO_PH,
+  F64_COR_LP_COEFF,
+  F64_COR_LP1_L,
+  F64_COR_LP1_R,
+  F64_COR_LP2_L,
+  F64_COR_LP2_R,
+  F64_GL_BAND_L,
+  F64_GL_BAND_R,
+  F64_GL_LFO_PH,
+  F64_GL_LOW_L,
+  F64_GL_LOW_R,
+  F64_GL_PH1,
+  F64_GL_PH2,
+  F64_GL_PH3,
+  F64_GLASS_F,
+  F64_HULL_FIFTH_PH,
+  F64_HULL_PH_L,
+  F64_HULL_PH_R,
+  F64_INV_SR,
+  F64_LAND_BAND_L,
+  F64_LAND_BAND_R,
+  F64_LAND_ENV,
+  F64_LAND_F,
+  F64_LAND_LOW_L,
+  F64_LAND_LOW_R,
+  F64_MASTER_GAIN,
+  F64_PEAK_ABS,
+  F64_SMOOTH_ALPHA,
+  F64_TGT_AX,
+  F64_TGT_COR,
+  F64_TGT_COR_HZ,
+  F64_TGT_GAIN,
+  F64_TGT_LAND,
+  F64_TGT_WIN,
+  F64_WIN_ENV,
+  I32_CALM,
+  I32_MONO,
+  I32_RNG,
+  isCylinderResonanceTsFallbackForced,
+} from './wasm/runtime.ts';
 
 const TWO_PI = Math.PI * 2;
 const SILENT_EPS = 1e-6;
@@ -41,54 +96,10 @@ export class CylinderResonanceEngine {
   readonly #invSr: number;
   readonly #smoothAlpha: number;
   readonly #sample: CylinderResonanceSample;
+  readonly #v: CylinderResonanceKernelViews;
   #targets: CylinderResonanceTargets;
 
-  #rngState: number;
   #blocks = 0;
-  #peakAbs = 0;
-
-  // Smoothed parameters (45 ms de-zippering).
-  #coriolisEnv = 0;
-  #coriolisHz = 54;
-  #landEnv = 0;
-  #windowEnv = 0;
-  #axialEnv = 0;
-  #masterGain = 0;
-
-  // Oscillator & LFO phases.
-  #hullPhaseL = 0;
-  #hullPhaseR = 0.17;
-  #hullFifthPhase = 0;
-  #coriolisLfoPhase = 0;
-  #glassPhase1 = 0;
-  #glassPhase2 = 0.31;
-  #glassPhase3 = 0.63;
-  #glassShimmerLfo = 0;
-  #axialPhaseL = 0;
-  #axialPhaseR = 0.25;
-  #axialLfoPhase = 0;
-
-  // 2-pole lowpass for Coriolis air circulation flow.
-  #corLp1L = 0;
-  #corLp2L = 0;
-  #corLp1R = 0;
-  #corLp2R = 0;
-
-  // State-variable bandpass filters for Land-Strip warmth, Glass Window air, and Axial Cavern air.
-  #landLowL = 0;
-  #landBandL = 0;
-  #landLowR = 0;
-  #landBandR = 0;
-
-  #glassLowL = 0;
-  #glassBandL = 0;
-  #glassLowR = 0;
-  #glassBandR = 0;
-
-  #axialLowL = 0;
-  #axialBandL = 0;
-  #axialLowR = 0;
-  #axialBandR = 0;
 
   // Precomputed filter coefficients.
   readonly #corLpCoeff: number;
@@ -103,13 +114,22 @@ export class CylinderResonanceEngine {
     this.#smoothAlpha = 1 - Math.exp(-1 / (sr * 0.045));
     this.#sample = sanitizeCylinderResonanceSample(initialSample, emptyCylinderResonanceSample());
     this.#targets = computeCylinderResonanceTargets(this.#sample);
-    this.#coriolisHz = this.#targets.coriolisBaseHz;
-    this.#rngState = this.#sample.seed || 0x3c6e_f372;
 
     this.#corLpCoeff = Math.min(0.6, 1 - Math.exp((-TWO_PI * 115) / sr));
     this.#landF = Math.min(0.45, 2 * Math.sin((Math.PI * 290) / sr));
     this.#glassF = Math.min(0.65, 2 * Math.sin((Math.PI * 1_650) / sr));
     this.#axialF = Math.min(0.55, 2 * Math.sin((Math.PI * 760) / sr));
+
+    this.#v = createCylinderResonanceWasmViews();
+    const v = this.#v;
+    v.scalF64[F64_INV_SR] = this.#invSr;
+    v.scalF64[F64_SMOOTH_ALPHA] = this.#smoothAlpha;
+    v.scalF64[F64_COR_LP_COEFF] = this.#corLpCoeff;
+    v.scalF64[F64_LAND_F] = this.#landF;
+    v.scalF64[F64_GLASS_F] = this.#glassF;
+    v.scalF64[F64_AXIAL_F] = this.#axialF;
+
+    this.reset();
   }
 
   get sampleRate(): number {
@@ -124,74 +144,55 @@ export class CylinderResonanceEngine {
     return this.#targets;
   }
 
+  get usesWasm(): boolean {
+    return !isCylinderResonanceTsFallbackForced() && this.#v.renderBlock !== null;
+  }
+
   setSample(
     patch: Readonly<Partial<CylinderResonanceSample>> | null | undefined,
   ): CylinderResonanceTargets {
     const prevSeed = this.#sample.seed;
     mergeCylinderResonanceSample(this.#sample, patch);
     if (this.#sample.seed !== prevSeed) {
-      this.#rngState = this.#sample.seed || 0x3c6e_f372;
+      this.#v.rngU32[I32_RNG] = (this.#sample.seed || 0x3c6e_f372) >>> 0;
     }
     this.#targets = computeCylinderResonanceTargets(this.#sample);
     return this.#targets;
   }
 
   reset(): void {
-    this.#rngState = this.#sample.seed || 0x3c6e_f372;
+    const v = this.#v;
+    v.scalI32.fill(0);
+    v.scalF64.fill(0, F64_TGT_COR);
+    v.rngU32[I32_RNG] = (this.#sample.seed || 0x3c6e_f372) >>> 0;
     this.#blocks = 0;
-    this.#peakAbs = 0;
-    this.#coriolisEnv = 0;
-    this.#coriolisHz = this.#targets.coriolisBaseHz;
-    this.#landEnv = 0;
-    this.#windowEnv = 0;
-    this.#axialEnv = 0;
-    this.#masterGain = 0;
-    this.#hullPhaseL = 0;
-    this.#hullPhaseR = 0.17;
-    this.#hullFifthPhase = 0;
-    this.#coriolisLfoPhase = 0;
-    this.#glassPhase1 = 0;
-    this.#glassPhase2 = 0.31;
-    this.#glassPhase3 = 0.63;
-    this.#glassShimmerLfo = 0;
-    this.#axialPhaseL = 0;
-    this.#axialPhaseR = 0.25;
-    this.#axialLfoPhase = 0;
-    this.#corLp1L = 0;
-    this.#corLp2L = 0;
-    this.#corLp1R = 0;
-    this.#corLp2R = 0;
-    this.#landLowL = 0;
-    this.#landBandL = 0;
-    this.#landLowR = 0;
-    this.#landBandR = 0;
-    this.#glassLowL = 0;
-    this.#glassBandL = 0;
-    this.#glassLowR = 0;
-    this.#glassBandR = 0;
-    this.#axialLowL = 0;
-    this.#axialBandL = 0;
-    this.#axialLowR = 0;
-    this.#axialBandR = 0;
+
+    v.scalF64[F64_COR_HZ] = this.#targets.coriolisBaseHz;
+    v.scalF64[F64_HULL_PH_R] = 0.17;
+    v.scalF64[F64_GL_PH2] = 0.31;
+    v.scalF64[F64_GL_PH3] = 0.63;
+    v.scalF64[F64_AX_PH_R] = 0.25;
   }
 
   getStats(): CylinderResonanceStats {
+    const v = this.#v;
     return {
       blocks: this.#blocks,
-      coriolisEnv: this.#coriolisEnv,
-      windowEnv: this.#windowEnv,
-      axialEnv: this.#axialEnv,
-      peakAbs: this.#peakAbs,
+      coriolisEnv: v.scalF64[F64_COR_ENV] ?? 0,
+      windowEnv: v.scalF64[F64_WIN_ENV] ?? 0,
+      axialEnv: v.scalF64[F64_AX_ENV] ?? 0,
+      peakAbs: v.scalF64[F64_PEAK_ABS] ?? 0,
     };
   }
 
   #nextWhite(): number {
-    let x = this.#rngState | 0;
+    let x = (this.#v.rngU32[I32_RNG] ?? 0) | 0;
     x ^= x << 13;
     x ^= x >>> 17;
     x ^= x << 5;
-    this.#rngState = x >>> 0 || 1;
-    return this.#rngState / 0x8000_0000 - 1;
+    const next = x >>> 0 || 1;
+    this.#v.rngU32[I32_RNG] = next;
+    return next / 0x8000_0000 - 1;
   }
 
   processBlock(outL: Float32Array, outR: Float32Array): void {
@@ -199,35 +200,29 @@ export class CylinderResonanceEngine {
     this.#blocks++;
     if (n === 0) return;
 
+    const v = this.#v;
     const t = this.#targets;
     const silentTargets = !t.active || t.masterGain <= 0;
     if (
       silentTargets &&
-      this.#coriolisEnv < SILENT_EPS &&
-      this.#landEnv < SILENT_EPS &&
-      this.#windowEnv < SILENT_EPS &&
-      this.#axialEnv < SILENT_EPS &&
-      this.#masterGain < SILENT_EPS
+      (v.scalF64[F64_COR_ENV] ?? 0) < SILENT_EPS &&
+      (v.scalF64[F64_LAND_ENV] ?? 0) < SILENT_EPS &&
+      (v.scalF64[F64_WIN_ENV] ?? 0) < SILENT_EPS &&
+      (v.scalF64[F64_AX_ENV] ?? 0) < SILENT_EPS &&
+      (v.scalF64[F64_MASTER_GAIN] ?? 0) < SILENT_EPS
     ) {
-      this.#coriolisEnv = 0;
-      this.#landEnv = 0;
-      this.#windowEnv = 0;
-      this.#axialEnv = 0;
-      this.#masterGain = 0;
+      v.scalF64[F64_COR_ENV] = 0;
+      v.scalF64[F64_LAND_ENV] = 0;
+      v.scalF64[F64_WIN_ENV] = 0;
+      v.scalF64[F64_AX_ENV] = 0;
+      v.scalF64[F64_MASTER_GAIN] = 0;
       outL.fill(0, 0, n);
       outR.fill(0, 0, n);
       return;
     }
 
-    const a = this.#smoothAlpha;
-    const invSr = this.#invSr;
     const mono = this.#sample.monoAudio;
     const calm = this.#sample.reducedMotion;
-    const corLpC = this.#corLpCoeff;
-    const landF = this.#landF;
-    const glassF = this.#glassF;
-    const axialF = this.#axialF;
-
     const tCor = t.coriolisBed;
     const tCorHz = t.coriolisBaseHz;
     const tLand = t.landDampTone;
@@ -235,46 +230,89 @@ export class CylinderResonanceEngine {
     const tAx = t.axialCavernAir;
     const tGain = t.masterGain;
 
-    let corEnv = this.#coriolisEnv;
-    let corHz = this.#coriolisHz;
-    let landEnv = this.#landEnv;
-    let winEnv = this.#windowEnv;
-    let axEnv = this.#axialEnv;
-    let gain = this.#masterGain;
+    v.scalI32[I32_MONO] = mono ? 1 : 0;
+    v.scalI32[I32_CALM] = calm ? 1 : 0;
+    v.scalF64[F64_TGT_COR] = tCor;
+    v.scalF64[F64_TGT_COR_HZ] = tCorHz;
+    v.scalF64[F64_TGT_LAND] = tLand;
+    v.scalF64[F64_TGT_WIN] = tWin;
+    v.scalF64[F64_TGT_AX] = tAx;
+    v.scalF64[F64_TGT_GAIN] = tGain;
 
-    let hullPhL = this.#hullPhaseL;
-    let hullPhR = this.#hullPhaseR;
-    let hullFifthPh = this.#hullFifthPhase;
-    let corLfoPh = this.#coriolisLfoPhase;
-    let glPh1 = this.#glassPhase1;
-    let glPh2 = this.#glassPhase2;
-    let glPh3 = this.#glassPhase3;
-    let glLfoPh = this.#glassShimmerLfo;
-    let axPhL = this.#axialPhaseL;
-    let axPhR = this.#axialPhaseR;
-    let axLfoPh = this.#axialLfoPhase;
+    if (!isCylinderResonanceTsFallbackForced() && v.renderBlock) {
+      for (let offset = 0; offset < n; offset += CYLINDER_RESONANCE_WASM_MAX_FRAMES) {
+        const chunk = Math.min(CYLINDER_RESONANCE_WASM_MAX_FRAMES, n - offset);
+        v.renderBlock(chunk);
+        v.copyOutputs(outL, outR, offset, chunk);
+      }
+      return;
+    }
 
-    let corLp1L = this.#corLp1L;
-    let corLp2L = this.#corLp2L;
-    let corLp1R = this.#corLp1R;
-    let corLp2R = this.#corLp2R;
+    this.#processBlockTs(outL, outR, n, tCor, tCorHz, tLand, tWin, tAx, tGain, mono, calm);
+  }
 
-    let landLowL = this.#landLowL;
-    let landBandL = this.#landBandL;
-    let landLowR = this.#landLowR;
-    let landBandR = this.#landBandR;
+  /** Pure-TypeScript per-sample fallback used when `WebAssembly` is missing or disallowed. */
+  #processBlockTs(
+    outL: Float32Array,
+    outR: Float32Array,
+    n: number,
+    tCor: number,
+    tCorHz: number,
+    tLand: number,
+    tWin: number,
+    tAx: number,
+    tGain: number,
+    mono: boolean,
+    calm: boolean,
+  ): void {
+    const v = this.#v;
+    const a = this.#smoothAlpha;
+    const invSr = this.#invSr;
+    const corLpC = this.#corLpCoeff;
+    const landF = this.#landF;
+    const glassF = this.#glassF;
+    const axialF = this.#axialF;
 
-    let glLowL = this.#glassLowL;
-    let glBandL = this.#glassBandL;
-    let glLowR = this.#glassLowR;
-    let glBandR = this.#glassBandR;
+    let corEnv = v.scalF64[F64_COR_ENV] ?? 0;
+    let corHz = v.scalF64[F64_COR_HZ] ?? tCorHz;
+    let landEnv = v.scalF64[F64_LAND_ENV] ?? 0;
+    let winEnv = v.scalF64[F64_WIN_ENV] ?? 0;
+    let axEnv = v.scalF64[F64_AX_ENV] ?? 0;
+    let gain = v.scalF64[F64_MASTER_GAIN] ?? 0;
 
-    let axLowL = this.#axialLowL;
-    let axBandL = this.#axialBandL;
-    let axLowR = this.#axialLowR;
-    let axBandR = this.#axialBandR;
+    let hullPhL = v.scalF64[F64_HULL_PH_L] ?? 0;
+    let hullPhR = v.scalF64[F64_HULL_PH_R] ?? 0.17;
+    let hullFifthPh = v.scalF64[F64_HULL_FIFTH_PH] ?? 0;
+    let corLfoPh = v.scalF64[F64_COR_LFO_PH] ?? 0;
+    let glPh1 = v.scalF64[F64_GL_PH1] ?? 0;
+    let glPh2 = v.scalF64[F64_GL_PH2] ?? 0.31;
+    let glPh3 = v.scalF64[F64_GL_PH3] ?? 0.63;
+    let glLfoPh = v.scalF64[F64_GL_LFO_PH] ?? 0;
+    let axPhL = v.scalF64[F64_AX_PH_L] ?? 0;
+    let axPhR = v.scalF64[F64_AX_PH_R] ?? 0.25;
+    let axLfoPh = v.scalF64[F64_AX_LFO_PH] ?? 0;
 
-    let peak = this.#peakAbs;
+    let corLp1L = v.scalF64[F64_COR_LP1_L] ?? 0;
+    let corLp2L = v.scalF64[F64_COR_LP2_L] ?? 0;
+    let corLp1R = v.scalF64[F64_COR_LP1_R] ?? 0;
+    let corLp2R = v.scalF64[F64_COR_LP2_R] ?? 0;
+
+    let landLowL = v.scalF64[F64_LAND_LOW_L] ?? 0;
+    let landBandL = v.scalF64[F64_LAND_BAND_L] ?? 0;
+    let landLowR = v.scalF64[F64_LAND_LOW_R] ?? 0;
+    let landBandR = v.scalF64[F64_LAND_BAND_R] ?? 0;
+
+    let glLowL = v.scalF64[F64_GL_LOW_L] ?? 0;
+    let glBandL = v.scalF64[F64_GL_BAND_L] ?? 0;
+    let glLowR = v.scalF64[F64_GL_LOW_R] ?? 0;
+    let glBandR = v.scalF64[F64_GL_BAND_R] ?? 0;
+
+    let axLowL = v.scalF64[F64_AX_LOW_L] ?? 0;
+    let axBandL = v.scalF64[F64_AX_BAND_L] ?? 0;
+    let axLowR = v.scalF64[F64_AX_LOW_R] ?? 0;
+    let axBandR = v.scalF64[F64_AX_BAND_R] ?? 0;
+
+    let peak = v.scalF64[F64_PEAK_ABS] ?? 0;
 
     for (let i = 0; i < n; i++) {
       corEnv += (tCor - corEnv) * a;
@@ -339,7 +377,6 @@ export class CylinderResonanceEngine {
           if (glLfoPh >= 1) glLfoPh -= 1;
         }
         const shimmerMod = calm ? 1.0 : 0.8 + 0.2 * Math.sin(TWO_PI * glLfoPh);
-        // Harmonic crystalline glass partials (~660 Hz, ~990 Hz, ~1,821 Hz).
         glPh1 += 660 * invSr;
         if (glPh1 >= 1) glPh1 -= 1;
         glPh2 += 990 * invSr;
@@ -368,7 +405,7 @@ export class CylinderResonanceEngine {
         sR += (0.55 * toneR + 0.72 * glBandR) * lvl;
       }
 
-      // 3. Zero-G Axial-Hub Cavern Air (cathedral high-altitude spaciousness).
+      // 3. Zero-G Axial-Hub Cavern Air.
       if (axEnv > SILENT_EPS) {
         if (!calm) {
           axLfoPh += 0.13 * invSr;
@@ -412,45 +449,45 @@ export class CylinderResonanceEngine {
       if (aR > peak) peak = aR;
     }
 
-    this.#coriolisEnv = flushDenormal(corEnv);
-    this.#coriolisHz = corHz;
-    this.#landEnv = flushDenormal(landEnv);
-    this.#windowEnv = flushDenormal(winEnv);
-    this.#axialEnv = flushDenormal(axEnv);
-    this.#masterGain = flushDenormal(gain);
+    v.scalF64[F64_COR_ENV] = flushDenormal(corEnv);
+    v.scalF64[F64_COR_HZ] = corHz;
+    v.scalF64[F64_LAND_ENV] = flushDenormal(landEnv);
+    v.scalF64[F64_WIN_ENV] = flushDenormal(winEnv);
+    v.scalF64[F64_AX_ENV] = flushDenormal(axEnv);
+    v.scalF64[F64_MASTER_GAIN] = flushDenormal(gain);
 
-    this.#hullPhaseL = hullPhL;
-    this.#hullPhaseR = hullPhR;
-    this.#hullFifthPhase = hullFifthPh;
-    this.#coriolisLfoPhase = corLfoPh;
-    this.#glassPhase1 = glPh1;
-    this.#glassPhase2 = glPh2;
-    this.#glassPhase3 = glPh3;
-    this.#glassShimmerLfo = glLfoPh;
-    this.#axialPhaseL = axPhL;
-    this.#axialPhaseR = axPhR;
-    this.#axialLfoPhase = axLfoPh;
+    v.scalF64[F64_HULL_PH_L] = hullPhL;
+    v.scalF64[F64_HULL_PH_R] = hullPhR;
+    v.scalF64[F64_HULL_FIFTH_PH] = hullFifthPh;
+    v.scalF64[F64_COR_LFO_PH] = corLfoPh;
+    v.scalF64[F64_GL_PH1] = glPh1;
+    v.scalF64[F64_GL_PH2] = glPh2;
+    v.scalF64[F64_GL_PH3] = glPh3;
+    v.scalF64[F64_GL_LFO_PH] = glLfoPh;
+    v.scalF64[F64_AX_PH_L] = axPhL;
+    v.scalF64[F64_AX_PH_R] = axPhR;
+    v.scalF64[F64_AX_LFO_PH] = axLfoPh;
 
-    this.#corLp1L = flushDenormal(corLp1L);
-    this.#corLp2L = flushDenormal(corLp2L);
-    this.#corLp1R = flushDenormal(corLp1R);
-    this.#corLp2R = flushDenormal(corLp2R);
+    v.scalF64[F64_COR_LP1_L] = flushDenormal(corLp1L);
+    v.scalF64[F64_COR_LP2_L] = flushDenormal(corLp2L);
+    v.scalF64[F64_COR_LP1_R] = flushDenormal(corLp1R);
+    v.scalF64[F64_COR_LP2_R] = flushDenormal(corLp2R);
 
-    this.#landLowL = flushDenormal(landLowL);
-    this.#landBandL = flushDenormal(landBandL);
-    this.#landLowR = flushDenormal(landLowR);
-    this.#landBandR = flushDenormal(landBandR);
+    v.scalF64[F64_LAND_LOW_L] = flushDenormal(landLowL);
+    v.scalF64[F64_LAND_BAND_L] = flushDenormal(landBandL);
+    v.scalF64[F64_LAND_LOW_R] = flushDenormal(landLowR);
+    v.scalF64[F64_LAND_BAND_R] = flushDenormal(landBandR);
 
-    this.#glassLowL = flushDenormal(glLowL);
-    this.#glassBandL = flushDenormal(glBandL);
-    this.#glassLowR = flushDenormal(glLowR);
-    this.#glassBandR = flushDenormal(glBandR);
+    v.scalF64[F64_GL_LOW_L] = flushDenormal(glLowL);
+    v.scalF64[F64_GL_BAND_L] = flushDenormal(glBandL);
+    v.scalF64[F64_GL_LOW_R] = flushDenormal(glLowR);
+    v.scalF64[F64_GL_BAND_R] = flushDenormal(glBandR);
 
-    this.#axialLowL = flushDenormal(axLowL);
-    this.#axialBandL = flushDenormal(axBandL);
-    this.#axialLowR = flushDenormal(axLowR);
-    this.#axialBandR = flushDenormal(axBandR);
+    v.scalF64[F64_AX_LOW_L] = flushDenormal(axLowL);
+    v.scalF64[F64_AX_BAND_L] = flushDenormal(axBandL);
+    v.scalF64[F64_AX_LOW_R] = flushDenormal(axLowR);
+    v.scalF64[F64_AX_BAND_R] = flushDenormal(axBandR);
 
-    this.#peakAbs = peak;
+    v.scalF64[F64_PEAK_ABS] = peak;
   }
 }
