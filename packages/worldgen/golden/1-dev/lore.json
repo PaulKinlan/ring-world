@@ -1,0 +1,39 @@
+{
+  "presets": {
+    "bishop": {
+      "cultureSeed": 2593458523,
+      "styleFamily": "radial",
+      "historyFingerprint": "a1ab5cf228c71891",
+      "glyphsFingerprint": "c7a8c732c66d95c7",
+      "inscriptionFingerprint": "6acb80d2dc9ae9b1"
+    },
+    "great": {
+      "cultureSeed": 2538446536,
+      "styleFamily": "monolith",
+      "historyFingerprint": "c4199d771bb241e4",
+      "glyphsFingerprint": "25c23d854f1fa6cd",
+      "inscriptionFingerprint": "1a9d8ba713e3735b"
+    },
+    "orbital": {
+      "cultureSeed": 2817777362,
+      "styleFamily": "lattice",
+      "historyFingerprint": "9c850d5a68bbef96",
+      "glyphsFingerprint": "c9cc03dbd16f67a0",
+      "inscriptionFingerprint": "5923b0de3afc1d4a"
+    },
+    "small": {
+      "cultureSeed": 555535676,
+      "styleFamily": "terraced",
+      "historyFingerprint": "5b951942cc6b6bef",
+      "glyphsFingerprint": "812283842b10cc84",
+      "inscriptionFingerprint": "526450bcd2a547a6"
+    },
+    "tuned": {
+      "cultureSeed": 21672601,
+      "styleFamily": "radial",
+      "historyFingerprint": "d410ba020991a3c7",
+      "glyphsFingerprint": "7283de153f76ca74",
+      "inscriptionFingerprint": "22dba946261aa072"
+    }
+  }
+}
