@@ -248,4 +248,30 @@ describe('sim/system-space WAT/WASM kernel (#1556)', () => {
     // Real WASM orbital tick budget: < 1.5 us/tick (full system budget 150 us); 10x CI cap 15.0 us (AGENTS.md Rule 9)
     expect(usW).toBeLessThan(15.0);
   });
+
+  it('guards nullish/unknown light specs and falls back cleanly on extreme clockTimeS/ts0 during WASM tick', () => {
+    const kernel = getSystemSpaceWasmKernel();
+    expect(kernel).not.toBeNull();
+    if (!kernel) return;
+
+    const { spec } = ringSpecFromName('wasm-guard-space', { ringClass: 'small' });
+    const unknownLightSpec = {
+      ...spec,
+      star: undefined as unknown as typeof spec.star,
+      light: { kind: 'custom' } as unknown as typeof spec.light,
+    };
+    expect(() =>
+      ensureRingStarFrameInWasm(kernel, unknownLightSpec, Number.NaN, null as never),
+    ).not.toThrow();
+    expect(() => ensureRingStarFrameInWasm(null as never, spec, 0)).not.toThrow();
+
+    const world = createWorld([SYSTEM_SPACE_FLAG]);
+    setRing(world, spec, { ts0: 1e308, s: 10, u: 0, h: 10 }, [0, 0]);
+    world.clock.timeS = 1e308;
+    expect(() => systemSpaceSystem.tick(world, 1 / 60)).not.toThrow();
+    const snap = getSystemSpaceState(world);
+    expect(snap).not.toBeNull();
+    expect(Number.isFinite(snap?.ringPhaseRad)).toBe(true);
+    expect(Number.isFinite(snap?.shipStarPos.x)).toBe(true);
+  });
 });

@@ -385,5 +385,51 @@ describe('sim-system-space (Wave M6-A)', () => {
     const plates = { count: 0, plateRadiusM: 0, angularLength: 0, phaseRad: 0 };
     expect(updateShadowPlatesInto(greatSpec, Number.NaN, plates)).toBe(true);
     expect(Number.isFinite(plates.phaseRad)).toBe(true);
+
+    // 6. Extreme clockTimeS, luminosity, ts0=1e308, huge port distances, prototype condition, and nullish API calls stay finite.
+    const extremeOrb = {
+      ...specA,
+      condition: 'constructor' as unknown as typeof specA.condition,
+      widthM: Number.NaN,
+      rimWallHeightM: Number.NaN,
+      star: { ...specA.star, luminositySun: 1e308 },
+    };
+    updateRingStarFrame(extremeOrb, 1e308, frame);
+    expect(Number.isFinite(frame.ringPhaseRad)).toBe(true);
+    expect(Number.isFinite(frame.center.x)).toBe(true);
+    expect(Number.isFinite(frame.centerVel.x)).toBe(true);
+    expect(Number.isFinite(frame.starRadiusM)).toBe(true);
+    expect(updateShadowPlatesInto(greatSpec, 1e308, plates)).toBe(true);
+    expect(Number.isFinite(plates.phaseRad)).toBe(true);
+
+    ringPosToStarPosVelInto(specA, frame, { ts0: 1e308, s: 10, u: 0, h: 10 }, outPos, outVel);
+    expect(Number.isFinite(outPos.x)).toBe(true);
+    expect(Number.isFinite(outVel.x)).toBe(true);
+
+    const extremePorts = rimPortsForRing(extremeOrb);
+    expect(extremePorts.length).toBeGreaterThanOrEqual(4);
+    expect(extremePorts[0]?.conditionFactor).toBe(0.9);
+    expect(Number.isFinite(extremePorts[0]?.pos.u)).toBe(true);
+    expect(Number.isFinite(extremePorts[0]?.pos.h)).toBe(true);
+
+    const nearestOut = {
+      port: null as ReturnType<typeof rimPortsForRing>[number] | null,
+      distM: 0,
+    };
+    nearestRimPortInto(specA, { ts0: 0, s: 0, u: 1e200, h: 0 }, nearestOut);
+    expect(nearestOut.port).not.toBeNull();
+    expect(Number.isFinite(nearestOut.distM)).toBe(true);
+
+    expect(rimPortsForRing(null as never)).toEqual([]);
+    expect(getSystemSpaceState(null as never)).toBeNull();
+    expect(() => setOrbitalControls(world, null as never)).not.toThrow();
+    expect(beginRimLaunch(null as never, null as never)).toEqual({ ok: false, reason: 'disabled' });
+    expect(beginRimLaunch(world, null as never).ok).toBe(true);
+    abortSystemSpaceToSurface(world);
+    expect(requestInterRingJump(world, null as unknown as string)).toEqual({
+      ok: false,
+      reason: 'invalid-target',
+    });
+    expect(() => abortSystemSpaceToSurface(null as never)).not.toThrow();
   });
 });

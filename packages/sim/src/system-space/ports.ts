@@ -60,15 +60,23 @@ function portCountForRing(circumferenceM: number): number {
  * scale height (`ring.rimWallHeightM + SYSTEM_SPACE_PORT_ABOVE_RIM_M`), cached per `RingSpec`.
  */
 export function rimPortsForRing(ring: RingSpec): readonly RimLaunchPort[] {
+  if (!ring || typeof ring !== 'object') return [];
   const cached = portsCache.get(ring);
   if (cached) return cached;
 
-  const count = portCountForRing(ring.circumferenceM);
-  const halfWidthM = Math.max(0, ring.widthM * 0.5);
+  const circ =
+    Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0 ? ring.circumferenceM : 1;
+  const count = portCountForRing(circ);
+  const halfWidthM = Number.isFinite(ring.widthM) && ring.widthM > 0 ? ring.widthM * 0.5 : 0;
   const portU = Math.max(0, halfWidthM - Math.min(500, halfWidthM * 0.05));
-  const rimTopH = Math.max(0, ring.rimWallHeightM) + SYSTEM_SPACE_PORT_ABOVE_RIM_M;
+  const rimWallH =
+    Number.isFinite(ring.rimWallHeightM) && ring.rimWallHeightM > 0 ? ring.rimWallHeightM : 0;
+  const rimTopH = rimWallH + SYSTEM_SPACE_PORT_ABOVE_RIM_M;
   const dockH = rimTopH + 400;
-  const condFactor = CONDITION_FACTOR[ring.condition] ?? 0.9;
+  const condFactor = Object.hasOwn(CONDITION_FACTOR, ring.condition)
+    ? CONDITION_FACTOR[ring.condition]
+    : 0.9;
+  const spinSpeedMps = Number.isFinite(ring.spinMps) ? ring.spinMps : 0;
   const ports: RimLaunchPort[] = [];
 
   for (let i = 0; i < count; i++) {
@@ -76,8 +84,8 @@ export function rimPortsForRing(ring: RingSpec): readonly RimLaunchPort[] {
     const jitter = ((u32 & 0xffff) / 0xffff - 0.5) * (0.28 / count);
     const baseSNorm = (i + 0.5) / count;
     const sNorm = (((baseSNorm + jitter) % 1) + 1) % 1;
-    const absS = sNorm * ring.circumferenceM;
-    const ts = fromAbsS(absS, ring.circumferenceM);
+    const absS = sNorm * circ;
+    const ts = fromAbsS(absS, circ);
     const rimSide: 'south' | 'north' = i % 2 === 0 ? 'north' : 'south';
     const u = rimSide === 'north' ? portU : -portU;
     const pos: RingPos = { ts0: ts.ts0, s: ts.s, u, h: rimTopH };
@@ -94,7 +102,7 @@ export function rimPortsForRing(ring: RingSpec): readonly RimLaunchPort[] {
       pos,
       dockPos,
       sNorm,
-      spinSpeedMps: ring.spinMps,
+      spinSpeedMps,
       conditionFactor: condFactor,
     });
   }
@@ -105,6 +113,7 @@ export function rimPortsForRing(ring: RingSpec): readonly RimLaunchPort[] {
 
 /** Looks up a rim launch port by `id` cleanly, or returns `null`. */
 export function findRimPort(ring: RingSpec, portId: string): RimLaunchPort | null {
+  if (!ring || typeof portId !== 'string') return null;
   const ports = rimPortsForRing(ring);
   for (let i = 0; i < ports.length; i++) {
     const port = ports[i];
@@ -127,10 +136,21 @@ export function nearestRimPortInto(
   pos: Readonly<RingPos>,
   out: NearestRimPortOut,
 ): void {
+  if (!out) return;
+  if (!ring || !pos) {
+    out.port = null;
+    out.distM = Number.POSITIVE_INFINITY;
+    return;
+  }
+  const circ = ring.circumferenceM;
+  if (!Number.isFinite(circ) || circ <= 0) {
+    out.port = null;
+    out.distM = Number.POSITIVE_INFINITY;
+    return;
+  }
   const ports = rimPortsForRing(ring);
   let bestPort: RimLaunchPort | null = null;
-  let bestDistSq = Number.POSITIVE_INFINITY;
-  const circ = ring.circumferenceM;
+  let bestDist = Number.POSITIVE_INFINITY;
 
   for (let i = 0; i < ports.length; i++) {
     const port = ports[i];
@@ -138,13 +158,13 @@ export function nearestRimPortInto(
     const ds = deltaPosS(pos, port.pos, circ);
     const du = pos.u - port.pos.u;
     const dh = pos.h - port.pos.h;
-    const dSq = ds * ds + du * du + dh * dh;
-    if (dSq < bestDistSq) {
-      bestDistSq = dSq;
+    const dist = Math.hypot(ds, du, dh);
+    if (dist < bestDist) {
+      bestDist = dist;
       bestPort = port;
     }
   }
 
   out.port = bestPort;
-  out.distM = Number.isFinite(bestDistSq) ? Math.sqrt(bestDistSq) : Number.POSITIVE_INFINITY;
+  out.distM = Number.isFinite(bestDist) ? bestDist : Number.POSITIVE_INFINITY;
 }

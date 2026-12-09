@@ -35,22 +35,29 @@ export function createRingStarFrame(): RingStarFrame {
   };
 }
 
+function safePhaseAngle(basePhase: number, timeS: number, periodS: number): number {
+  const ratio = (timeS / periodS) * TWO_PI;
+  const raw =
+    basePhase + (Number.isFinite(ratio) ? ratio : (floorMod(timeS, periodS) / periodS) * TWO_PI);
+  return Number.isFinite(raw) ? floorMod(raw, TWO_PI) : 0;
+}
+
 /**
  * Computes the star-centered Float64 frame (`center`, orthonormal basis `{ex, axisDir, ez}`,
  * live rotation `ringPhaseRad`, and optional orbital center velocity) strictly from `RingSpec` data.
  */
 export function updateRingStarFrame(ring: RingSpec, clockTimeS: number, out: RingStarFrame): void {
+  if (!ring || !out) return;
   const safeT = Number.isFinite(clockTimeS) ? clockTimeS : 0;
   const safeRadiusM = Number.isFinite(ring.radiusM) && ring.radiusM > 0 ? ring.radiusM : 1;
   const rotS = Number.isFinite(ring.rotationS) && ring.rotationS > 0 ? ring.rotationS : 1;
-  out.ringPhaseRad = floorMod((safeT / rotS) * TWO_PI, TWO_PI);
+  out.ringPhaseRad = safePhaseAngle(0, safeT, rotS);
 
-  const lum =
-    Number.isFinite(ring.star.luminositySun) && ring.star.luminositySun > 0
-      ? ring.star.luminositySun
-      : 1;
+  const rawLum = ring.star?.luminositySun;
+  const lum = Number.isFinite(rawLum) && (rawLum as number) > 0 ? (rawLum as number) : 1;
 
-  if (ring.light.kind === 'squares') {
+  const light = ring.light;
+  if (light?.kind === 'squares') {
     // Star sits inside the ring center `(0, 0, 0)`.
     out.starOrbitDistanceM = safeRadiusM;
     out.center.x = 0;
@@ -70,26 +77,37 @@ export function updateRingStarFrame(ring: RingSpec, clockTimeS: number, out: Rin
     out.ez.z = 1;
   } else {
     // Orbital / artificial rings orbit their star at Earth-insolation distance sqrt(L) AU.
-    const orbitDistM = Math.sqrt(lum) * SYSTEM_SPACE_AU_M;
+    const rawOrbitDistM = Math.sqrt(lum) * SYSTEM_SPACE_AU_M;
+    const orbitDistM = Number.isFinite(rawOrbitDistM) ? rawOrbitDistM : SYSTEM_SPACE_AU_M;
     out.starOrbitDistanceM = orbitDistM;
-    const orbitPeriodS = YEAR_ORBIT_BASE_S * Math.sqrt(lum) * lum ** 0.25;
+    const rawPeriodS = YEAR_ORBIT_BASE_S * Math.sqrt(lum) * lum ** 0.25;
+    const orbitPeriodS = Number.isFinite(rawPeriodS) && rawPeriodS > 0 ? rawPeriodS : 0;
     const orbitOmega = orbitPeriodS > 0 ? TWO_PI / orbitPeriodS : 0;
     const rawBasePhase =
-      ring.light.kind === 'orbital' ? ring.light.orbit.phase : ring.light.artificial.phase;
-    const basePhase = Number.isFinite(rawBasePhase) ? rawBasePhase : 0;
-    const orbitAngle = floorMod(basePhase + safeT * orbitOmega, TWO_PI);
+      light?.kind === 'orbital'
+        ? light.orbit?.phase
+        : light?.kind === 'artificial'
+          ? light.artificial?.phase
+          : 0;
+    const basePhase = Number.isFinite(rawBasePhase) ? (rawBasePhase as number) : 0;
+    const orbitAngle =
+      orbitPeriodS > 0
+        ? safePhaseAngle(basePhase, safeT, orbitPeriodS)
+        : floorMod(basePhase, TWO_PI);
     const ca = Math.cos(orbitAngle);
     const sa = Math.sin(orbitAngle);
 
     out.center.x = orbitDistM * ca;
     out.center.y = 0;
     out.center.z = orbitDistM * sa;
-    out.centerVel.x = -orbitDistM * orbitOmega * sa;
+    const vOrbit = orbitDistM * orbitOmega;
+    const safeVOrbit = Number.isFinite(vOrbit) ? vOrbit : 0;
+    out.centerVel.x = -safeVOrbit * sa;
     out.centerVel.y = 0;
-    out.centerVel.z = orbitDistM * orbitOmega * ca;
+    out.centerVel.z = safeVOrbit * ca;
 
-    const rawTilt = ring.light.kind === 'orbital' ? ring.light.orbit.tiltRad : 0.25;
-    const tiltRad = Number.isFinite(rawTilt) ? rawTilt : 0.25;
+    const rawTilt = light?.kind === 'orbital' ? light.orbit?.tiltRad : 0.25;
+    const tiltRad = Number.isFinite(rawTilt) ? (rawTilt as number) : 0.25;
     const ct = Math.cos(tiltRad);
     const st = Math.sin(tiltRad);
     out.ex.x = 1;
@@ -103,11 +121,13 @@ export function updateRingStarFrame(ring: RingSpec, clockTimeS: number, out: Rin
     out.ez.z = ct;
   }
 
-  const angR = Number.isFinite(ring.star.angularRadiusRad) ? ring.star.angularRadiusRad : 0.00465;
-  out.starRadiusM = Math.max(
-    1_000,
-    Math.sin(Math.min(Math.PI * 0.45, Math.max(1e-5, angR))) * out.starOrbitDistanceM,
-  );
+  const rawAngR = ring.star?.angularRadiusRad;
+  const angR = Number.isFinite(rawAngR) ? (rawAngR as number) : 0.00465;
+  const rawStarR =
+    Math.sin(Math.min(Math.PI * 0.45, Math.max(1e-5, angR))) * out.starOrbitDistanceM;
+  out.starRadiusM = Number.isFinite(rawStarR)
+    ? Math.max(1_000, rawStarR)
+    : SYSTEM_SPACE_SUN_RADIUS_M;
 }
 
 /** Updates `SystemSpaceShadowPlates` in place when `ring.light.kind === 'squares'`. */
@@ -116,15 +136,16 @@ export function updateShadowPlatesInto(
   clockTimeS: number,
   out: SystemSpaceShadowPlates,
 ): boolean {
-  if (ring.light.kind !== 'squares') return false;
+  if (!ring || !out || ring.light?.kind !== 'squares' || !ring.light.plates) return false;
   const p = ring.light.plates;
   const safeT = Number.isFinite(clockTimeS) ? clockTimeS : 0;
   const basePhase = Number.isFinite(p.phase) ? p.phase : 0;
   const periodS = Number.isFinite(p.periodS) && p.periodS > 0 ? p.periodS : 1;
-  out.count = p.count;
-  out.plateRadiusM = p.plateRadiusM;
-  out.angularLength = p.angularLength;
-  out.phaseRad = floorMod(basePhase + (safeT / periodS) * TWO_PI, TWO_PI);
+  out.count = Number.isFinite(p.count) && p.count > 0 ? p.count : 0;
+  out.plateRadiusM = Number.isFinite(p.plateRadiusM) && p.plateRadiusM >= 0 ? p.plateRadiusM : 0;
+  out.angularLength =
+    Number.isFinite(p.angularLength) && p.angularLength >= 0 ? p.angularLength : 0;
+  out.phaseRad = safePhaseAngle(basePhase, safeT, periodS);
   return true;
 }
 
@@ -139,6 +160,7 @@ export function ringPosToStarPosVelInto(
   outPos: StarVec3,
   outVel: StarVec3,
 ): void {
+  if (!ring || !frame || !pos || !outPos || !outVel) return;
   const circ =
     Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0 ? ring.circumferenceM : 1;
   const radiusM = Number.isFinite(ring.radiusM) && ring.radiusM > 0 ? ring.radiusM : 1;
@@ -146,13 +168,27 @@ export function ringPosToStarPosVelInto(
   const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
   const localS = Number.isFinite(pos.s) ? pos.s : 0;
   const h = Number.isFinite(pos.h) ? pos.h : 0;
-  const absS = ts0 * TILE_BASE_M + localS;
-  const theta = frame.ringPhaseRad + (absS / circ) * TWO_PI;
+  const rawAbsS = ts0 * TILE_BASE_M + localS;
+  let angleFrac: number;
+  if (Number.isFinite(rawAbsS)) {
+    const scaled = (rawAbsS / circ) * TWO_PI;
+    angleFrac = Number.isFinite(scaled) ? scaled : (floorMod(rawAbsS, circ) / circ) * TWO_PI;
+  } else {
+    const tiles = circ / TILE_BASE_M;
+    const wrappedAbsS =
+      Number.isFinite(tiles) && tiles > 0
+        ? floorMod(floorMod(ts0, tiles) * TILE_BASE_M + floorMod(localS, circ), circ)
+        : 0;
+    angleFrac = (wrappedAbsS / circ) * TWO_PI;
+  }
+  const ringPhase = Number.isFinite(frame.ringPhaseRad) ? frame.ringPhaseRad : 0;
+  const theta = ringPhase + (Number.isFinite(angleFrac) ? angleFrac : 0);
   const c = Math.cos(theta);
   const s = Math.sin(theta);
 
   // `h` points inward toward the ring axis; outward beyond the floor corresponds to `h < 0`.
-  const rLocal = Math.max(1, radiusM - h);
+  const rawRLocal = radiusM - h;
+  const rLocal = Number.isFinite(rawRLocal) ? Math.max(1, rawRLocal) : radiusM;
   const u = Number.isFinite(pos.u) ? pos.u : 0;
 
   const { center, centerVel, ex, axisDir, ez } = frame;
@@ -164,15 +200,22 @@ export function ringPosToStarPosVelInto(
   const etY = -s * ex.y + c * ez.y;
   const etZ = -s * ex.z + c * ez.z;
 
-  outPos.x = center.x + rLocal * erX + u * axisDir.x;
-  outPos.y = center.y + rLocal * erY + u * axisDir.y;
-  outPos.z = center.z + rLocal * erZ + u * axisDir.z;
+  const px = center.x + rLocal * erX + u * axisDir.x;
+  const py = center.y + rLocal * erY + u * axisDir.y;
+  const pz = center.z + rLocal * erZ + u * axisDir.z;
+  outPos.x = Number.isFinite(px) ? px : center.x;
+  outPos.y = Number.isFinite(py) ? py : center.y;
+  outPos.z = Number.isFinite(pz) ? pz : center.z;
 
   // At rim height or floor, `v_spin = (rLocal / R) * ring.spinMps` along spin tangent `+s`.
-  const speedAtRadius = (rLocal / radiusM) * spinMps;
-  outVel.x = centerVel.x + speedAtRadius * etX;
-  outVel.y = centerVel.y + speedAtRadius * etY;
-  outVel.z = centerVel.z + speedAtRadius * etZ;
+  const rawSpeed = (rLocal / radiusM) * spinMps;
+  const speedAtRadius = Number.isFinite(rawSpeed) ? rawSpeed : 0;
+  const vx = centerVel.x + speedAtRadius * etX;
+  const vy = centerVel.y + speedAtRadius * etY;
+  const vz = centerVel.z + speedAtRadius * etZ;
+  outVel.x = Number.isFinite(vx) ? vx : centerVel.x;
+  outVel.y = Number.isFinite(vy) ? vy : centerVel.y;
+  outVel.z = Number.isFinite(vz) ? vz : centerVel.z;
 }
 
 /**
@@ -185,12 +228,20 @@ export function starPosToRingPosInto(
   starPos: Readonly<StarVec3>,
   outPos: RingPos,
 ): void {
+  if (!ring || !frame || !starPos || !outPos) return;
   const sx = Number.isFinite(starPos.x) ? starPos.x : frame.center.x;
   const sy = Number.isFinite(starPos.y) ? starPos.y : frame.center.y;
   const sz = Number.isFinite(starPos.z) ? starPos.z : frame.center.z;
   const dx = sx - frame.center.x;
   const dy = sy - frame.center.y;
   const dz = sz - frame.center.z;
+  if (!Number.isFinite(dx) || !Number.isFinite(dy) || !Number.isFinite(dz)) {
+    outPos.ts0 = 0;
+    outPos.s = 0;
+    outPos.u = 0;
+    outPos.h = 0;
+    return;
+  }
 
   const { ex, axisDir, ez } = frame;
   const u = dx * axisDir.x + dy * axisDir.y + dz * axisDir.z;
@@ -198,7 +249,8 @@ export function starPosToRingPosInto(
   const pz = dx * ez.x + dy * ez.y + dz * ez.z;
   const rCyl = Math.hypot(px, pz);
   const theta = Math.atan2(pz, px);
-  const relAngle = floorMod(theta - frame.ringPhaseRad, TWO_PI);
+  const ringPhase = Number.isFinite(frame.ringPhaseRad) ? frame.ringPhaseRad : 0;
+  const relAngle = floorMod(theta - ringPhase, TWO_PI);
   const circ =
     Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0 ? ring.circumferenceM : 1;
   const radiusM = Number.isFinite(ring.radiusM) && ring.radiusM > 0 ? ring.radiusM : 1;
@@ -207,8 +259,9 @@ export function starPosToRingPosInto(
 
   outPos.ts0 = ts.ts0;
   outPos.s = ts.s;
-  outPos.u = u;
-  outPos.h = radiusM - rCyl;
+  outPos.u = Number.isFinite(u) ? u : 0;
+  const h = radiusM - rCyl;
+  outPos.h = Number.isFinite(h) ? h : 0;
 }
 
 /** Quintic Hermite step (`0` slope & `0` acceleration at `t = 0` and `t = 1`). */
