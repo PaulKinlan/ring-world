@@ -7,6 +7,7 @@ import { hash2, hash3, seed32, toUnit } from '@arcward/rng';
 import { climateInto, createClimateSample } from '../climate/climate.ts';
 import type { RingContext } from '../context/ring-context.ts';
 import { ECOLOGY_ROLE_ID, type EcologyGrid, sampleEcologyInto } from '../ecology/index.ts';
+import { resolveNonDefaultGenerator } from '../generators/dispatch.ts';
 import { groundAndWaterAt, heightAt } from '../terrain/layers.ts';
 import { carvePoint, type WaterInfo } from '../water/carve/valley.ts';
 import {
@@ -357,7 +358,8 @@ export function placeFaunaCell(
     }
   }
 
-  let wasmRt = candCount > 0 ? acquireFaunaWasmRuntime(ctx) : null;
+  const customGen = resolveNonDefaultGenerator(ctx.spec);
+  let wasmRt = customGen === null && candCount > 0 ? acquireFaunaWasmRuntime(ctx) : null;
   if (wasmRt !== null) {
     for (let c = 0; c < candCount; c++) {
       fillFaunaWasmTriplet(
@@ -405,10 +407,16 @@ export function placeFaunaCell(
     }
     if (!Number.isFinite(groundH)) continue;
 
-    const isDeepSea = groundH <= ctx.waterLevelM - MIN_SEA_DEPTH_M;
+    const isFoundation =
+      customGen !== null &&
+      customGen.materialAt(ctx, ts0Base, localS, worldU, groundH) === ctx.materialIds.foundation;
+    const isDeepSea = !isFoundation && groundH <= ctx.waterLevelM - MIN_SEA_DEPTH_M;
     const isInlandWater =
-      groundH >= ctx.waterLevelM && scratchWater.kind > 0 && groundH < scratchWater.surfaceM;
-    const isDryLand = groundH >= ctx.waterLevelM && !isInlandWater;
+      !isFoundation &&
+      groundH >= ctx.waterLevelM &&
+      scratchWater.kind > 0 &&
+      groundH < scratchWater.surfaceM;
+    const isDryLand = !isFoundation && groundH >= ctx.waterLevelM && !isInlandWater;
 
     let standable = false;
     if (isDryLand) {

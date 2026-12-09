@@ -1,5 +1,6 @@
 // The admin page: one HTML document with no build step that reads /admin/api. Every
 // value from the database is put on the page with textContent, never as HTML.
+export { buildActivityVisitUrl } from './admin-activity.ts';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
@@ -104,6 +105,11 @@ export function adminPage(who: string, env: string): string {
   .card-form label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--mute); }
   .card-form button.danger { border-color: var(--bad); color: var(--bad); font-weight: 600; }
   .status-line { margin: 8px 0 0; font-size: 12px; }
+  .filter-group { display: inline-flex; gap: 4px; align-items: center; }
+  .filter-group button[aria-pressed="true"] { background: var(--fg); color: var(--bg); border-color: var(--fg); font-weight: 600; }
+  .role-badge { display: inline-block; padding: 1px 6px; border-radius: 999px; font-size: 11px; font-weight: 600; border: 1px solid var(--line); }
+  .role-agent { color: var(--accent); border-color: var(--accent); }
+  .role-human { color: var(--ok); border-color: var(--ok); }
 </style>
 <header>
   <h1><span>Arcward</span> admin</h1>
@@ -124,7 +130,7 @@ export function adminPage(who: string, env: string): string {
 const API = '/admin/api';
 const TABS = [
   ['summary', 'Summary'], ['errors', 'Errors'], ['reports', 'Reports and crashes'], ['events', 'Events'],
-  ['perf', 'Perf'], ['sessions', 'Sessions'], ['worlds', 'Shared worlds'], ['api', 'API'],
+  ['perf', 'Perf'], ['sessions', 'Sessions'], ['worlds', 'Shared worlds'], ['activity', 'Activity'], ['api', 'API'],
 ];
 const $ = (id) => document.getElementById(id);
 const main = $('main');
@@ -440,6 +446,116 @@ const views = {
       ringsBox,
       el('h2', {}, 'Top Active AI Agents'),
       agentsBox,
+    ];
+  },
+  async activity({ q }) {
+    let activeAuthor = 'all';
+    const ringFilterInput = el('input', {
+      type: 'search',
+      name: 'activityRing',
+      value: q || '',
+      placeholder: 'Optional ring key (e.g. island-three-banded)',
+      size: '30',
+      'aria-label': 'Filter activity by ring key',
+    });
+    const applyBtn = el('button', { type: 'button' }, 'Apply');
+    const statusLine = el('span', { class: 'note', role: 'status', 'aria-live': 'polite' });
+    const tilesBox = el('div', { class: 'tiles' });
+    const worldsBox = el('div', {});
+    const feedBox = el('div', {});
+
+    const authorButtons = [
+      ['all', 'All'],
+      ['agent', 'AI Agents'],
+      ['human', 'Humans'],
+    ].map(([val, label]) => {
+      const btn = el('button', {
+        type: 'button',
+        'aria-pressed': val === activeAuthor ? 'true' : 'false',
+        onclick: () => {
+          activeAuthor = val;
+          for (const b of authorButtons) {
+            b.setAttribute('aria-pressed', b.dataset.author === activeAuthor ? 'true' : 'false');
+          }
+          loadActivity().catch(show);
+        },
+      }, label);
+      btn.dataset.author = val;
+      return btn;
+    });
+
+    const tile = (n, label, cls) => el('div', { class: 'tile' }, el('b', cls ? { class: cls } : {}, fmtNum(n)), el('span', {}, label));
+    const roleBadge = (r) => el('span', {
+      class: r.authorType === 'agent' ? 'role-badge role-agent' : 'role-badge role-human',
+    }, r.authorType === 'agent' ? 'AI Agent' : 'Human');
+    const activityVisitLink = (r) => {
+      const k = String(r.ringKey || '');
+      if (!/^[a-z0-9][a-z0-9._:-]{0,63}$/i.test(k)) return '';
+      const href = '/?r=' + encodeURIComponent(k) + '&flags=shared-edits';
+      return el('a', { href, target: '_blank', rel: 'noopener noreferrer' }, 'Visit World');
+    };
+
+    const loadActivity = async () => {
+      const ring = ringFilterInput.value.trim();
+      const params = { author: activeAuthor, limit: 50 };
+      if (ring) params.ring = ring;
+      statusLine.textContent = 'Loading live activity…';
+      const data = await api('/activity', params);
+      const s = data.summary || {};
+      tilesBox.replaceChildren(
+        tile(s.totalOps ?? 0, 'total ops'),
+        tile(s.humanOps ?? 0, 'human ops', 'ok'),
+        tile(s.agentOps ?? 0, 'AI agent ops'),
+        tile(s.distinctHumans ?? 0, 'distinct humans'),
+        tile(s.distinctAgents ?? 0, 'distinct AI agents'),
+        tile(s.activeWorldsCount ?? 0, 'active worlds'),
+        tile(s.sharedEditsCount ?? 0, 'shared edits'),
+        tile(s.worldOpsCount ?? 0, 'world ops'),
+      );
+      worldsBox.replaceChildren(table(data.activeWorlds || [], [
+        ['ringKey', 'World'],
+        ['totalOps', 'Total ops', 'num'],
+        ['humanOps', 'Human ops', 'num'],
+        ['agentOps', 'AI agent ops', 'num'],
+        ['sharedEdits', 'Shared edits', 'num'],
+        ['worldOps', 'World ops', 'num'],
+        ['lastActivityMs', 'Last activity', 'time'],
+        [activityVisitLink, 'Launch'],
+      ]));
+      feedBox.replaceChildren(table(data.entries || [], [
+        ['createdAt', 'Time', 'time'],
+        [roleBadge, 'Actor'],
+        ['ringKey', 'World'],
+        ['source', 'Source'],
+        ['summary', 'Action'],
+        ['authorId', 'Author'],
+        [activityVisitLink, 'Launch'],
+      ]));
+      const scopeText = data.ringKey ? 'ring ' + data.ringKey : 'all shared worlds';
+      statusLine.textContent = 'Showing ' + (data.entries?.length ?? 0) + ' entries for ' + scopeText + ' (' + activeAuthor + ').';
+    };
+
+    applyBtn.onclick = () => loadActivity().catch(show);
+    ringFilterInput.onkeydown = (ev) => {
+      if (ev.key === 'Enter') { ev.preventDefault(); loadActivity().catch(show); }
+    };
+    await loadActivity();
+
+    const filterBar = el('div', { class: 'card-form' },
+      el('div', { class: 'filter-group', role: 'group', 'aria-label': 'Filter by actor type' }, ...authorButtons),
+      el('label', {}, 'Ring key (optional)', ringFilterInput),
+      applyBtn,
+      statusLine,
+    );
+
+    return [
+      tilesBox,
+      el('h2', {}, 'Filter Live Multiplayer & AI-Agent Activity'),
+      filterBar,
+      el('h2', {}, 'Active Shared Worlds'),
+      worldsBox,
+      el('h2', {}, 'Recent Shared Activity Feed'),
+      feedBox,
     ];
   },
   async api() {

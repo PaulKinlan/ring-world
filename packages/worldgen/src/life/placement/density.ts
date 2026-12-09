@@ -20,6 +20,8 @@ import {
   TERRACE_STRENGTH,
   TERRAIN_OCTAVES,
 } from '../../context/ring-context.ts';
+import { resolveNonDefaultGenerator } from '../../generators/dispatch.ts';
+import type { WorldGenerator } from '../../generators/types.ts';
 import {
   classifyMaterial,
   evalBaseHeightNormalised,
@@ -533,15 +535,20 @@ function evalTerrainFactors(
   tilePosS: number,
   blend: ProvinceBlend,
 ): number {
-  const h = groundAndWaterAt(ctx, nTs0, nS, u, plantWater);
-  if (h <= ctx.waterLevelM) return 0;
-  const surfaceM = plantWater.surfaceM;
+  const customGen = resolveNonDefaultGenerator(ctx.spec);
+  const h = customGen
+    ? customGen.heightAt(ctx, nTs0, nS, u)
+    : groundAndWaterAt(ctx, nTs0, nS, u, plantWater);
+  if (!Number.isFinite(h) || h <= ctx.waterLevelM) return 0;
+  const surfaceM = customGen ? Number.NaN : plantWater.surfaceM;
 
   const dhds = (heightAt(ctx, nTs0, nS + 1, u) - heightAt(ctx, nTs0, nS - 1, u)) * 0.5;
   const dhdu = (heightAt(ctx, nTs0, nS, u + 1) - heightAt(ctx, nTs0, nS, u - 1)) * 0.5;
   const slope = Math.sqrt(dhds * dhds + dhdu * dhdu);
 
-  const matId = classifyMaterial(ctx, h, slope, uAbs, surfaceM);
+  const matId = customGen
+    ? customGen.materialAt(ctx, nTs0, nS, u, h)
+    : classifyMaterial(ctx, h, slope, uAbs, surfaceM);
   const matFactor = materialCoverFactor(ctx, matId);
   if (matFactor <= 0) return 0;
 
@@ -613,11 +620,12 @@ function evalSpeciesCore(
   slope: number,
   coverNoiseFactor: number,
   surfaceM: number,
+  matIdOverride?: MaterialId,
 ): number {
   if (h <= ctx.waterLevelM || h < sp.altMinM || h > sp.altMaxM) return 0;
   if (slope > sp.slopeMaxRise) return 0;
 
-  const matId = classifyMaterial(ctx, h, slope, uAbs, surfaceM);
+  const matId = matIdOverride ?? classifyMaterial(ctx, h, slope, uAbs, surfaceM);
   if (matId === ctx.materialIds.water || matId === ctx.materialIds.foundation) return 0;
   if (sp.allowedMat[matId] === 0) return 0;
 
@@ -722,9 +730,13 @@ export function speciesDensity(
   normaliseTS(ctx, ts0, s, normBuf);
   const nTs0 = normBuf[0];
   const nS = normBuf[1];
-  const h = groundAndWaterAt(ctx, nTs0, nS, u, plantWater);
-  if (h <= ctx.waterLevelM || h < sp.altMinM || h > sp.altMaxM) return 0;
-  const surfaceM = plantWater.surfaceM;
+  const customGen = resolveNonDefaultGenerator(ctx.spec);
+  const h = customGen
+    ? customGen.heightAt(ctx, nTs0, nS, u)
+    : groundAndWaterAt(ctx, nTs0, nS, u, plantWater);
+  if (!Number.isFinite(h) || h <= ctx.waterLevelM || h < sp.altMinM || h > sp.altMaxM) return 0;
+  const surfaceM = customGen ? Number.NaN : plantWater.surfaceM;
+  const matIdOverride = customGen ? customGen.materialAt(ctx, nTs0, nS, u, h) : undefined;
 
   const dhds = (heightAt(ctx, nTs0, nS + 1, u) - heightAt(ctx, nTs0, nS - 1, u)) * 0.5;
   const dhdu = (heightAt(ctx, nTs0, nS, u + 1) - heightAt(ctx, nTs0, nS, u - 1)) * 0.5;
@@ -751,6 +763,7 @@ export function speciesDensity(
     slope,
     coverNoiseFactor,
     surfaceM,
+    matIdOverride,
   );
 }
 
@@ -1871,6 +1884,92 @@ export function ensureLifePass2RingParams(ctx: RingContext, pass2Kernel: LifePas
  * bit-identical to `groundAndWaterAt` / `heightAt`.
  * Returns terrain `h` on acceptance, or `-1` on rejection.
  */
+function evalCustomGeneratorTerrainProb(
+  ctx: RingContext,
+  customGen: WorldGenerator,
+  sp: CompiledPlantSpecies,
+  nTs0: number,
+  nS: number,
+  u: number,
+  uAccept: number,
+  preWeight: number,
+  preCover: number,
+): number {
+  const h = customGen.heightAt(ctx, nTs0, nS, u);
+  if (!Number.isFinite(h) || h <= ctx.waterLevelM || h < sp.altMinM || h > sp.altMaxM) return -1;
+
+  const ids = ctx.materialIds;
+  const matId = customGen.materialAt(ctx, nTs0, nS, u, h);
+  if (matId === ids.water || matId === ids.foundation || sp.allowedMat[matId] === 0) return -1;
+
+  const matFactor = materialCoverFactor(ctx, matId);
+  if (matFactor <= 0) return -1;
+
+  const coverAltFactor = h <= 1400 ? 1 : 1 - smoothstep(1400, 2100, h);
+  if (coverAltFactor <= 0) return -1;
+  const shoreFactor = h >= 6 ? 1 : 0.55 + 0.45 * smoothstep(0, 6, h);
+
+  let spAltFade = 1;
+  if (sp.altEdgeM > 0) {
+    const lowEnd = sp.altMinM + sp.altEdgeM;
+    const highStart = sp.altMaxM - sp.altEdgeM;
+    if (h < lowEnd || h > highStart) {
+      spAltFade =
+        (h < lowEnd ? smoothstep(sp.altMinM, lowEnd, h) : 1) *
+        (h > highStart ? 1 - smoothstep(highStart, sp.altMaxM, h) : 1);
+    }
+  }
+  const wetness =
+    (h < 60 ? (1 - smoothstep(0, 60, h)) * 0.9 : 0) -
+    (h > 350 ? smoothstep(350, 1400, h) * 0.85 : 0);
+  const affDiff = wetness - sp.data.waterAffinity;
+  const affMatch = clamp(1 - (affDiff < 0 ? -affDiff : affDiff) * 0.5, 0, 1);
+  const affinityFactor = 0.65 + 0.55 * affMatch;
+
+  const baseCovAfterH = preCover * coverAltFactor * shoreFactor;
+  const baseProbAfterH = preWeight * spAltFade * affinityFactor;
+  if (uAccept >= baseProbAfterH * Math.min(1, baseCovAfterH * matFactor)) return -1;
+
+  let tsP = nTs0;
+  let sP = nS + 1;
+  let tsM = nTs0;
+  let sM = nS - 1;
+  if (sP >= TILE_BASE_M) {
+    sP -= TILE_BASE_M;
+    tsP += 1;
+    if (tsP >= ctx.tilesAround0) tsP = 0;
+  }
+  if (sM < 0) {
+    sM += TILE_BASE_M;
+    tsM -= 1;
+    if (tsM < 0) tsM = ctx.tilesAround0 - 1;
+  }
+
+  const hPlusS = customGen.heightAt(ctx, tsP, sP, u);
+  const hMinusS = customGen.heightAt(ctx, tsM, sM, u);
+  const dhds = (hPlusS - hMinusS) * 0.5;
+  const absDhds = dhds < 0 ? -dhds : dhds;
+  if (absDhds > sp.slopeMaxRise) return -1;
+
+  const hPlusU = customGen.heightAt(ctx, nTs0, nS, u + 1);
+  const hMinusU = customGen.heightAt(ctx, nTs0, nS, u - 1);
+  const dhdu = (hPlusU - hMinusU) * 0.5;
+  const slope = Math.sqrt(dhds * dhds + dhdu * dhdu);
+  if (slope > sp.slopeMaxRise) return -1;
+
+  const coverSlopeFactor = slope <= 0.45 ? 1 : 1 - smoothstep(0.45, 1.15, slope);
+  const cover = clamp(baseCovAfterH * matFactor * coverSlopeFactor, 0, 1);
+  if (cover <= 0) return -1;
+
+  const spSlopeFade =
+    slope <= sp.slopeMaxRise * 0.85
+      ? 1
+      : 1 - smoothstep(sp.slopeMaxRise * 0.85, sp.slopeMaxRise, slope);
+  const exactP = baseProbAfterH * cover * spSlopeFade;
+  if (uAccept >= exactP) return -1;
+  return h;
+}
+
 export function evalCellTerrainProb(
   ctx: RingContext,
   sp: CompiledPlantSpecies,
@@ -1887,6 +1986,20 @@ export function evalCellTerrainProb(
   carveFast?: TileCarveFast,
   pass2Kernel: LifePass2Kernel | null = null,
 ): number {
+  const customGen = resolveNonDefaultGenerator(ctx.spec);
+  if (customGen !== null) {
+    return evalCustomGeneratorTerrainProb(
+      ctx,
+      customGen,
+      sp,
+      nTs0,
+      nS,
+      u,
+      uAccept,
+      preWeight,
+      preCover,
+    );
+  }
   const pass2 = pass2Kernel;
   if (pass2) {
     ensureLifePass2RingParams(ctx, pass2);

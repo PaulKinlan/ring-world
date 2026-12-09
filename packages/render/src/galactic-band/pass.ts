@@ -1,7 +1,8 @@
 // Auto-discovered Galactic Dust-Lane, Nebula Wisps & Deep-Space Starfield pass (`?flags=galactic-band`).
 // Runs at order 263 (after SkyPass/HifiSkyPass 260 & ArchOpticsPass 262, before SkyDelightersPass 265),
 // using hardware early-Z `depthCompare: 'equal'` on reversed-Z sky (0.0), coalescing directly into
-// `ctx.sharedColorPass` with additive blending, zero extra textures, and zero per-frame allocations.
+// `ctx.sharedColorPass` with additive blending, conditional `shader-f16`, specialized pipeline constants,
+// zero extra textures, and zero per-frame allocations.
 import {
   absS,
   FRAME_UNIFORMS_WGSL,
@@ -38,8 +39,25 @@ import {
 /** Feature flag gating this pass (`?flags=galactic-band`). */
 export const flag = GALACTIC_BAND_FLAG;
 
-/** Full composed WGSL source for `GalacticBandPass`. */
-export const GALACTIC_BAND_SHADER_WGSL = composeWgsl(FRAME_UNIFORMS_WGSL, galacticBandBodyWgsl);
+const GALACTIC_BAND_F16_PRELUDE = `enable f16;
+alias gbh = f16;
+alias gbh2 = vec2<f16>;
+alias gbh3 = vec3<f16>;`;
+
+const GALACTIC_BAND_F32_PRELUDE = `alias gbh = f32;
+alias gbh2 = vec2<f32>;
+alias gbh3 = vec3<f32>;`;
+
+/** Builds the composed `GalacticBandPass` WGSL shader for `shader-f16` or pure-`f32` fallback. */
+export function buildGalacticBandShaderWgsl(useF16: boolean): string {
+  const prefix = useF16
+    ? `${GALACTIC_BAND_F16_PRELUDE}\n${FRAME_UNIFORMS_WGSL}`
+    : `${GALACTIC_BAND_F32_PRELUDE}\n${FRAME_UNIFORMS_WGSL}`;
+  return composeWgsl(prefix, galacticBandBodyWgsl);
+}
+
+/** Pure-`f32` composed WGSL source for `GalacticBandPass`. */
+export const GALACTIC_BAND_SHADER_WGSL = buildGalacticBandShaderWgsl(false);
 
 export { GALACTIC_BAND_PASS_ORDER };
 
@@ -49,13 +67,23 @@ const SKY_DEPTH_STENCIL: GPUDepthStencilState = {
   depthCompare: 'equal',
 };
 
+const SPEC_KEY_CAPPED = 1;
+const SPEC_KEY_AIR = 2;
+
+function specKeyFor(isCapped: boolean, hasAir: boolean): number {
+  return (isCapped ? SPEC_KEY_CAPPED : 0) | (hasAir ? SPEC_KEY_AIR : 0);
+}
+
 export class GalacticBandPass implements RenderPass {
   readonly name = 'galactic-band';
   readonly order = GALACTIC_BAND_PASS_ORDER;
 
   #initToken = 0;
   #device: GPUDevice | null = null;
-  #pipeline: GPURenderPipeline | null = null;
+  #shaderModule: GPUShaderModule | null = null;
+  #pipelineLayout: GPUPipelineLayout | null = null;
+  readonly #pipelines: Array<GPURenderPipeline | null> = [null, null, null, null];
+  #usedF16 = false;
   #layout: GPUBindGroupLayout | null = null;
   #paramsBuffer: GPUBuffer | null = null;
   #bindGroup: GPUBindGroup | null = null;
@@ -87,7 +115,7 @@ export class GalacticBandPass implements RenderPass {
   lastDrawn = false;
   /** True when the last frame coalesced into `ctx.sharedColorPass`. */
   lastCoalesced = false;
-  /** Last CPU encode duration in milliseconds. */
+  /** Last CPU encode duration in milliseconds (deprecated; zero overhead without clock calls). */
   lastEncodeCpuMs = 0;
 
   constructor(opts: GalacticBandOptions = {}) {
@@ -118,6 +146,11 @@ export class GalacticBandPass implements RenderPass {
     };
   }
 
+  /** True when the active pipeline was compiled with WebGPU `shader-f16`. */
+  get usedF16(): boolean {
+    return this.#usedF16;
+  }
+
   setReducedMotion(enabled: boolean): void {
     this.#reducedMotion = Boolean(enabled);
   }
@@ -135,15 +168,47 @@ export class GalacticBandPass implements RenderPass {
     this.#debugOverride = override;
   }
 
+  #buildPipelineDescriptor(
+    module: GPUShaderModule,
+    pipelineLayout: GPUPipelineLayout,
+    specKey: number,
+  ): GPURenderPipelineDescriptor {
+    return {
+      label: `galactic-band-${specKey}`,
+      layout: pipelineLayout,
+      vertex: { module, entryPoint: 'vs' },
+      fragment: {
+        module,
+        entryPoint: 'fs',
+        constants: {
+          GB_IS_CAPPED: (specKey & SPEC_KEY_CAPPED) !== 0 ? 1 : 0,
+          GB_HAS_AIR: (specKey & SPEC_KEY_AIR) !== 0 ? 1 : 0,
+        },
+        targets: [
+          {
+            format: SCENE_COLOR_FORMAT,
+            blend: {
+              color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+            },
+          },
+        ],
+      },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: SKY_DEPTH_STENCIL,
+    };
+  }
+
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     this.destroy();
     const token = ++this.#initToken;
     this.#ring = ring;
     this.#orientation = galacticBandOrientationFromSeed(ring.seed);
 
+    const useF16 = device.features?.has('shader-f16') ?? false;
     const module = device.createShaderModule({
       label: 'galactic-band',
-      code: GALACTIC_BAND_SHADER_WGSL,
+      code: buildGalacticBandShaderWgsl(useF16),
     });
     const layout = device.createBindGroupLayout({
       label: 'galactic-band',
@@ -160,26 +225,12 @@ export class GalacticBandPass implements RenderPass {
         },
       ],
     });
-    const desc: GPURenderPipelineDescriptor = {
-      label: 'galactic-band',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-      vertex: { module, entryPoint: 'vs' },
-      fragment: {
-        module,
-        entryPoint: 'fs',
-        targets: [
-          {
-            format: SCENE_COLOR_FORMAT,
-            blend: {
-              color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
-            },
-          },
-        ],
-      },
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
-      depthStencil: SKY_DEPTH_STENCIL,
-    };
+    const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+    const initialSpecKey = specKeyFor(
+      isCappedCylinder(ring),
+      Number.isFinite(ring.atmosphere?.density) && ring.atmosphere.density > 0,
+    );
+    const desc = this.#buildPipelineDescriptor(module, pipelineLayout, initialSpecKey);
 
     const pipeline =
       typeof device.createRenderPipelineAsync === 'function'
@@ -194,11 +245,18 @@ export class GalacticBandPass implements RenderPass {
       size: GALACTIC_BAND_UNIFORM_BYTES,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
+    if (token !== this.#initToken) {
+      paramsBuffer.destroy();
+      return;
+    }
 
     this.#device = device;
+    this.#usedF16 = useF16;
+    this.#shaderModule = module;
     this.#layout = layout;
+    this.#pipelineLayout = pipelineLayout;
     this.#paramsBuffer = paramsBuffer;
-    this.#pipeline = pipeline;
+    this.#pipelines[initialSpecKey] = pipeline;
   }
 
   setRing(ring: RingSpec): void {
@@ -206,16 +264,27 @@ export class GalacticBandPass implements RenderPass {
     this.#orientation = galacticBandOrientationFromSeed(ring.seed);
   }
 
+  #resolvePipeline(specKey: number): GPURenderPipeline | null {
+    const cached = this.#pipelines[specKey] ?? null;
+    if (cached) return cached;
+    const device = this.#device;
+    const module = this.#shaderModule;
+    const pipelineLayout = this.#pipelineLayout;
+    if (!device || !module || !pipelineLayout) return null;
+    const compiled = device.createRenderPipeline(
+      this.#buildPipelineDescriptor(module, pipelineLayout, specKey),
+    );
+    this.#pipelines[specKey] = compiled;
+    return compiled;
+  }
+
   encode(ctx: FrameContext): void {
-    const t0 = performance.now();
     this.lastDrawn = false;
     this.lastCoalesced = false;
     const device = this.#device;
-    const pipeline = this.#pipeline;
     const paramsBuffer = this.#paramsBuffer;
     const ring = this.#ring ?? ctx.ring;
-    if (!device || !pipeline || !paramsBuffer || !ring) {
-      this.lastEncodeCpuMs = performance.now() - t0;
+    if (!device || !paramsBuffer || !ring) {
       return;
     }
 
@@ -236,7 +305,6 @@ export class GalacticBandPass implements RenderPass {
     const override = this.#debugOverride;
 
     if (shouldSkipGalacticBand(ring, sunVis, override)) {
-      this.lastEncodeCpuMs = performance.now() - t0;
       return;
     }
 
@@ -245,7 +313,6 @@ export class GalacticBandPass implements RenderPass {
         ? override.visibility
         : computeGalacticBandVisibility(ring, sunVis, skyLight);
     if (visibility <= 1e-4) {
-      this.lastEncodeCpuMs = performance.now() - t0;
       return;
     }
 
@@ -269,6 +336,8 @@ export class GalacticBandPass implements RenderPass {
     const animTimeS = Number.isFinite(rawAnimTimeS) ? rawAnimTimeS : 0;
 
     const uIn = this.#uniformInputScratch;
+    const isCapped = isCappedCylinder(ring);
+    const atmosDensity = Number.isFinite(ring.atmosphere?.density) ? ring.atmosphere.density : 0;
     uIn.orientation = this.#orientation;
     uIn.visibility = visibility;
     uIn.inertialAngleRad = this.#skyCamScratch[15] ?? 0;
@@ -279,20 +348,25 @@ export class GalacticBandPass implements RenderPass {
     uIn.halfWOverR = this.#skyCamScratch[4] ?? 0.01;
     uIn.rOverHalfW = this.#skyCamScratch[5] ?? 100;
     uIn.cCyl = this.#skyCamScratch[3] ?? 0;
-    uIn.isCapped = isCappedCylinder(ring);
+    uIn.isCapped = isCapped;
     uIn.bandPairs = windowBandPairCount(ring);
     uIn.camSNorm = this.#skyCamScratch[0] ?? 0;
     uIn.widthPx = ctx.targets?.internalWidth ?? ctx.width;
     uIn.heightPx = ctx.targets?.internalHeight ?? ctx.height;
     uIn.fovRad = ctx.view.fovRad;
-    uIn.atmosDensity = ring.atmosphere.density;
+    uIn.atmosDensity = atmosDensity;
+
+    const pipeline = this.#resolvePipeline(specKeyFor(isCapped, atmosDensity > 0));
+    if (!pipeline) {
+      return;
+    }
+
     packGalacticBandUniforms(this.#uniforms, uIn);
     device.queue.writeBuffer(paramsBuffer, 0, this.#uniforms);
 
     if (!this.#bindGroup || this.#boundFrameUniforms !== ctx.frameUniforms) {
       const layout = this.#layout;
       if (!layout) {
-        this.lastEncodeCpuMs = performance.now() - t0;
         return;
       }
       this.#bindGroup = device.createBindGroup({
@@ -320,7 +394,6 @@ export class GalacticBandPass implements RenderPass {
       shared.encoder.draw(3, 1);
       this.lastDrawn = true;
       this.lastCoalesced = true;
-      this.lastEncodeCpuMs = performance.now() - t0;
       return;
     }
 
@@ -329,6 +402,13 @@ export class GalacticBandPass implements RenderPass {
       this.#colorAttachment.view = ctx.colorView;
       this.#depthAttachment.view = ctx.depthView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
+      applySharedColorViewport(
+        rp,
+        ctx.targets?.internalWidth,
+        ctx.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       rp.setPipeline(pipeline);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(3, 1);
@@ -338,14 +418,16 @@ export class GalacticBandPass implements RenderPass {
       this.#colorAttachment.view = undefined as unknown as GPUTextureView;
       this.#depthAttachment.view = undefined as unknown as GPUTextureView;
     }
-    this.lastEncodeCpuMs = performance.now() - t0;
   }
 
   destroy(): void {
     ++this.#initToken;
     this.#paramsBuffer?.destroy();
     this.#paramsBuffer = null;
-    this.#pipeline = null;
+    this.#pipelines.fill(null);
+    this.#usedF16 = false;
+    this.#shaderModule = null;
+    this.#pipelineLayout = null;
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;

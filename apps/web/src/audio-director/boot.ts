@@ -11,6 +11,9 @@ import {
   type BiomeAmbienceHandle,
   type BiomeAmbienceSample,
   type BiomeAmbienceTargets,
+  type CylinderResonanceHandle,
+  type CylinderResonanceSample,
+  type CylinderResonanceTargets,
   createAmbientMusicController,
   getSharedAudioDirector,
   type HabitatAcousticProfile,
@@ -22,19 +25,26 @@ import {
   type PrecipitationKind,
   type StartBeaconChimesOptions,
   type StartBiomeAmbienceOptions,
+  type StartCylinderResonanceOptions,
   type StartHabitatAcousticsOptions,
   type StartStormFrontAudioOptions,
   type StartTraversalAudioOptions,
+  type StartWaterAcousticsOptions,
   type StormFrontAudioHandle,
   startBeaconChimes,
   startBiomeAmbience,
+  startCylinderResonance,
   startHabitatAcoustics,
   startStormFrontAudio,
   startTraversalAudio,
+  startWaterAcoustics,
   type TraversalAudioHandle,
   type TraversalAudioParams,
   type TraversalMode,
   type TraversalSurface,
+  type WaterAcousticsHandle,
+  type WaterAcousticsSample,
+  type WaterAcousticsTargets,
   type WeatherAudioParams,
 } from '@arcward/audio';
 import { absS, deltaPosS, type LightSample, type RingPos, type RingSpec } from '@arcward/core';
@@ -57,6 +67,7 @@ import {
 import {
   AUDIO_DIRECTOR_BEACON_BASE_GAIN,
   AUDIO_DIRECTOR_BIOME_BASE_GAIN,
+  AUDIO_DIRECTOR_CYLINDER_BASE_GAIN,
   AUDIO_DIRECTOR_GLOBAL_KEY,
   AUDIO_DIRECTOR_HABITAT_BASE_GAIN,
   AUDIO_DIRECTOR_MUSIC_BASE_GAIN,
@@ -65,12 +76,15 @@ import {
   AUDIO_DIRECTOR_STORM_BASE_GAIN,
   AUDIO_DIRECTOR_THUNDER_COOLDOWN_MS,
   AUDIO_DIRECTOR_TRAVERSAL_BASE_GAIN,
+  AUDIO_DIRECTOR_WATER_BASE_GAIN,
   type AudioDirectorController,
   type AudioDirectorStatus,
   acousticCueToCaptionDetail,
   type BeaconLandmarkCandidate,
   buildBeaconChimeParams,
   buildBiomeAmbienceSample,
+  buildCylinderResonanceSample,
+  buildWaterAcousticsSample,
   clamp01,
   classifyTraversalMode,
   createEclipseTracker,
@@ -80,6 +94,8 @@ import {
   isPoseInOptionBWindow,
   resolveAudioDirectorBeaconStatus,
   resolveAudioDirectorBiomeStatus,
+  resolveAudioDirectorCylinderStatus,
+  resolveAudioDirectorWaterStatus,
   resolveTraversalSurfaceForPose,
   ringSpecToHabitatRing,
   ringSpecToMusicSeed,
@@ -186,6 +202,22 @@ export interface AttachAudioDirectorOptions {
     spec: RingSpec | null | undefined,
     pos: RingPos | null | undefined,
   ) => readonly BeaconLandmarkCandidate[];
+  /** Optional injected `startWaterAcoustics` factory (defaults to `@arcward/audio` `startWaterAcoustics`). */
+  readonly startWater?:
+    | ((
+        ctx: BaseAudioContext,
+        destination: AudioNode | null,
+        options: StartWaterAcousticsOptions,
+      ) => WaterAcousticsHandle)
+    | null;
+  /** Optional injected `startCylinderResonance` factory (defaults to `@arcward/audio` `startCylinderResonance`). */
+  readonly startCylinder?:
+    | ((
+        ctx: BaseAudioContext,
+        destination: AudioNode | null,
+        options: StartCylinderResonanceOptions,
+      ) => CylinderResonanceHandle)
+    | null;
   /** If true, also calls `director.dispose()` on `stop()` (default `false` for shared singleton). */
   readonly disposeDirectorOnStop?: boolean;
   /** Trigger `unlock()` immediately if a user gesture already happened while lazy-loading. */
@@ -314,6 +346,12 @@ export function attachAudioDirector(
   let beaconsHandle: BeaconChimesHandle | null = null;
   let beaconsActive = false;
   let lastBeaconParams: BeaconChimeParams | null = null;
+  let waterHandle: WaterAcousticsHandle | null = null;
+  let waterActive = false;
+  let lastWaterTargets: WaterAcousticsTargets | null = null;
+  let cylinderHandle: CylinderResonanceHandle | null = null;
+  let cylinderActive = false;
+  let lastCylinderTargets: CylinderResonanceTargets | null = null;
   let listenerVelS = 0;
   let listenerVelU = 0;
   let listenerVelH = 0;
@@ -860,6 +898,163 @@ export function attachAudioDirector(
     }
   };
 
+  const computeCurrentWaterSample = (
+    prefs: AudioA11yPreferences = a11ySub.get(),
+  ): WaterAcousticsSample => {
+    const mix = director.getMixState();
+    const effectiveGain = mix.muted
+      ? 0
+      : AUDIO_DIRECTOR_WATER_BASE_GAIN * prefs.ambienceGain * mix.duckFactors.ambience;
+    return buildWaterAcousticsSample({
+      spec: app.spec,
+      pos: lastPos,
+      altitudeM: lastHeightM,
+      groundH: lastGroundH,
+      windIntensity,
+      stormIntensity,
+      gain: effectiveGain,
+      reducedMotion,
+      monoAudio: mix.mono,
+    });
+  };
+
+  const syncWaterParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
+    if (disposed || !waterHandle) return;
+    const sample = computeCurrentWaterSample(prefs);
+    try {
+      lastWaterTargets = waterHandle.setSample(sample);
+    } catch {
+      // Isolate worklet param port errors.
+    }
+  };
+
+  const ensureWaterStarted = (): void => {
+    if (disposed || waterHandle || opts.startWater === null) return;
+    const ctx = director.context;
+    if (!ctx) return;
+    const hasCustomFactory = typeof opts.startWater === 'function';
+    if (
+      !hasCustomFactory &&
+      (!ctx.audioWorklet ||
+        typeof ctx.audioWorklet.addModule !== 'function' ||
+        typeof (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode !== 'function')
+    ) {
+      return;
+    }
+    const factory = opts.startWater ?? startWaterAcoustics;
+    const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
+    const initialSample = computeCurrentWaterSample();
+    try {
+      const created = factory(ctx, dest, { initialSample });
+      waterHandle = created;
+      waterActive = true;
+      lastWaterTargets = created.targets;
+      void Promise.resolve(created.ready)
+        .then(() => {
+          if (disposed) {
+            safeCall(() => created.stop());
+            return;
+          }
+          if (waterHandle === created) {
+            waterActive = true;
+            syncWaterParams();
+            emitStatus();
+          }
+        })
+        .catch(() => {
+          // Graceful fallback when AudioWorklet fails to load.
+          if (waterHandle === created) {
+            waterHandle = null;
+            waterActive = false;
+            lastWaterTargets = null;
+            emitStatus();
+          }
+          safeCall(() => created.stop());
+        });
+    } catch {
+      waterHandle = null;
+      waterActive = false;
+      lastWaterTargets = null;
+    }
+  };
+
+  const computeCurrentCylinderSample = (
+    prefs: AudioA11yPreferences = a11ySub.get(),
+  ): CylinderResonanceSample => {
+    const mix = director.getMixState();
+    const effectiveGain = mix.muted
+      ? 0
+      : AUDIO_DIRECTOR_CYLINDER_BASE_GAIN * prefs.ambienceGain * mix.duckFactors.ambience;
+    return buildCylinderResonanceSample({
+      spec: app.spec,
+      pos: lastPos,
+      altitudeM: lastHeightM,
+      gain: effectiveGain,
+      reducedMotion,
+      monoAudio: mix.mono,
+    });
+  };
+
+  const syncCylinderParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
+    if (disposed || !cylinderHandle) return;
+    const sample = computeCurrentCylinderSample(prefs);
+    try {
+      lastCylinderTargets = cylinderHandle.setSample(sample);
+    } catch {
+      // Isolate worklet param port errors.
+    }
+  };
+
+  const ensureCylinderStarted = (): void => {
+    if (disposed || cylinderHandle || opts.startCylinder === null) return;
+    const ctx = director.context;
+    if (!ctx) return;
+    const hasCustomFactory = typeof opts.startCylinder === 'function';
+    if (
+      !hasCustomFactory &&
+      (!ctx.audioWorklet ||
+        typeof ctx.audioWorklet.addModule !== 'function' ||
+        typeof (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode !== 'function')
+    ) {
+      return;
+    }
+    const factory = opts.startCylinder ?? startCylinderResonance;
+    const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
+    const initialSample = computeCurrentCylinderSample();
+    try {
+      const created = factory(ctx, dest, { initialSample });
+      cylinderHandle = created;
+      cylinderActive = true;
+      lastCylinderTargets = created.targets;
+      void Promise.resolve(created.ready)
+        .then(() => {
+          if (disposed) {
+            safeCall(() => created.stop());
+            return;
+          }
+          if (cylinderHandle === created) {
+            cylinderActive = true;
+            syncCylinderParams();
+            emitStatus();
+          }
+        })
+        .catch(() => {
+          // Graceful fallback when AudioWorklet fails to load.
+          if (cylinderHandle === created) {
+            cylinderHandle = null;
+            cylinderActive = false;
+            lastCylinderTargets = null;
+            emitStatus();
+          }
+          safeCall(() => created.stop());
+        });
+    } catch {
+      cylinderHandle = null;
+      cylinderActive = false;
+      lastCylinderTargets = null;
+    }
+  };
+
   const syncMusicMix = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
     if (disposed) return;
     const mix = director.getMixState();
@@ -880,6 +1075,8 @@ export function attachAudioDirector(
     syncStormParams(prefs);
     syncBiomeParams(prefs);
     syncBeaconParams(prefs);
+    syncWaterParams(prefs);
+    syncCylinderParams(prefs);
   };
 
   const getStatus = (): AudioDirectorStatus => {
@@ -929,6 +1126,16 @@ export function attachAudioDirector(
         beaconsActive && !disposed,
         lastBeaconParams ?? computeCurrentBeaconParams(),
       ),
+      water: resolveAudioDirectorWaterStatus(
+        waterActive && !disposed,
+        computeCurrentWaterSample(),
+        lastWaterTargets,
+      ),
+      cylinder: resolveAudioDirectorCylinderStatus(
+        cylinderActive && !disposed,
+        computeCurrentCylinderSample(),
+        lastCylinderTargets,
+      ),
     };
   };
 
@@ -969,6 +1176,8 @@ export function attachAudioDirector(
     ensureStormStarted();
     ensureBiomeStarted();
     ensureBeaconsStarted();
+    ensureWaterStarted();
+    ensureCylinderStarted();
     syncMusicMix();
     emitStatus();
   };
@@ -1098,6 +1307,7 @@ export function attachAudioDirector(
       music.setParams({ windIntensity, duck: stormDuck });
       syncHabitatParams();
       syncBiomeParams();
+      syncWaterParams();
     }
   };
 
@@ -1143,6 +1353,8 @@ export function attachAudioDirector(
       syncStormParams();
       syncBiomeParams();
       syncBeaconParams();
+      syncWaterParams();
+      syncCylinderParams();
       emitStatus();
     }
   };
@@ -1164,6 +1376,8 @@ export function attachAudioDirector(
       syncStormParams();
       syncBiomeParams();
       syncBeaconParams();
+      syncWaterParams();
+      syncCylinderParams();
       emitStatus();
     }
   };
@@ -1220,6 +1434,7 @@ export function attachAudioDirector(
       listenerYawRad = m.look[0];
     }
     if (m.pos && Number.isFinite(m.pos.h)) {
+      const prevHeightM = lastHeightM;
       lastPos = m.pos;
       lastHeightM = m.pos.h;
       const now = nowMs();
@@ -1255,10 +1470,17 @@ export function attachAudioDirector(
         lastBiomeSubmerged = nextSubmerged;
         syncHabitatParams();
         syncBiomeParams();
+        syncWaterParams();
+        syncCylinderParams();
       } else if (nextOptB !== lastBiomeOptionB || nextSubmerged !== lastBiomeSubmerged) {
         lastBiomeOptionB = nextOptB;
         lastBiomeSubmerged = nextSubmerged;
         syncBiomeParams();
+        syncWaterParams();
+        syncCylinderParams();
+      } else if (Math.abs(m.pos.h - prevHeightM) >= 1) {
+        syncWaterParams();
+        syncCylinderParams();
       }
 
       // 120 Hz-safe (>= 15 ms window) traversal velocity, surface & stride/impact cadence sync.
@@ -1416,6 +1638,9 @@ export function attachAudioDirector(
       syncStormParams();
     }
     lastPos = null;
+    lastAglM = 2;
+    lastGroundH = 12;
+    lastHeightM = 14;
     lastBiomeOptionB = false;
     lastBiomeSubmerged = false;
     listenerVelS = 0;
@@ -1460,6 +1685,24 @@ export function attachAudioDirector(
         // Isolate reset port errors.
       }
       syncBeaconParams();
+    }
+    if (waterHandle) {
+      lastWaterTargets = null;
+      try {
+        waterHandle.reset();
+      } catch {
+        // Isolate reset port errors.
+      }
+      syncWaterParams();
+    }
+    if (cylinderHandle) {
+      lastCylinderTargets = null;
+      try {
+        cylinderHandle.reset();
+      } catch {
+        // Isolate reset port errors.
+      }
+      syncCylinderParams();
     }
     emitStatus();
   });
@@ -1520,6 +1763,8 @@ export function attachAudioDirector(
     syncHabitatParams();
     syncBiomeParams();
     syncBeaconParams();
+    syncWaterParams();
+    syncCylinderParams();
 
     const now = nowMs();
     if (detectEclipseTransition(eclipseTracker, sunVis, skyLit, now)) {
@@ -1589,6 +1834,12 @@ export function attachAudioDirector(
     get beacons(): BeaconChimesHandle | null {
       return disposed ? null : beaconsHandle;
     },
+    get water(): WaterAcousticsHandle | null {
+      return disposed ? null : waterHandle;
+    },
+    get cylinder(): CylinderResonanceHandle | null {
+      return disposed ? null : cylinderHandle;
+    },
     get muted(): boolean {
       return director.getMixState().muted;
     },
@@ -1655,6 +1906,20 @@ export function attachAudioDirector(
         beaconsHandle = null;
         beaconsActive = false;
         lastBeaconParams = null;
+        safeCall(() => toStop.stop());
+      }
+      if (waterHandle) {
+        const toStop = waterHandle;
+        waterHandle = null;
+        waterActive = false;
+        lastWaterTargets = null;
+        safeCall(() => toStop.stop());
+      }
+      if (cylinderHandle) {
+        const toStop = cylinderHandle;
+        cylinderHandle = null;
+        cylinderActive = false;
+        lastCylinderTargets = null;
         safeCall(() => toStop.stop());
       }
       cachedSpec = undefined;

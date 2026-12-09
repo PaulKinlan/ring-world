@@ -14,6 +14,8 @@ export {
   type FlightAutopilotSpec,
   type FlightAutopilotState,
   type FlightAutopilotTarget,
+  type FlightAutopilotWaypoint,
   resetFlightAutopilotState,
+  resolveAutopilotBandPairs,
   stepFlightAutopilot,
 } from './autopilot.ts';

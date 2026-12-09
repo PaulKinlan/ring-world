@@ -1,0 +1,541 @@
+// Auto-discovered tidewater glacier ice-cliff calving mist & brash-ice plumes pass
+// (`?flags=glacier-calving`, unused order 373 = PASS_ORDER.clouds + 63).
+// Coalesces directly into any depth-attached `ctx.sharedColorPass` using HiFi-TAA-safe
+// `applySharedColorViewport(shared.encoder, targets?.internalWidth, targets?.internalHeight, ctx.width, ctx.height)`,
+// `depthWriteEnabled: false`, reversed-Z `depthCompare: 'greater-equal'`, `shader-f16` + `f32` fallback,
+// warm-frame 0-probe per-cell cache, zero per-frame allocations, and strict 0-draw fast-skips.
+import {
+  absS,
+  FRAME_UNIFORMS_WGSL,
+  type FrameContext,
+  type RenderPass,
+  type RenderPassFactory,
+  type RingSpec,
+} from '@arcward/core';
+import { createLightSample, lightAtInto } from '@arcward/light';
+import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import { CYLINDER_MATH_WGSL } from '../wgsl/cylinder.ts';
+import { composeWgsl } from '../wgsl/index.ts';
+import glacierCalvingBodyWgsl from './glacier-calving.wgsl?raw';
+import {
+  defaultGlacierCalvingHeightSampler,
+  GLACIER_CALVING_FLAG,
+  GLACIER_CALVING_HDR_CAP,
+  GLACIER_CALVING_INSTANCE_BYTES,
+  GLACIER_CALVING_INSTANCE_FLOATS,
+  GLACIER_CALVING_LOW_INSTANCES,
+  GLACIER_CALVING_MAX_INSTANCES,
+  GLACIER_CALVING_PASS_ORDER,
+  GLACIER_CALVING_UNIFORM_BYTES,
+  GLACIER_CALVING_UNIFORM_FLOATS,
+  GLACIER_CALVING_VERTS_PER_INSTANCE,
+  GlacierCalvingCellCache,
+  type GlacierCalvingHeightSampler,
+  type GlacierCalvingPassStats,
+  type GlacierCalvingSkipReason,
+  type PackGlacierCalvingOptions,
+  packGlacierCalvingInto,
+} from './placement.ts';
+
+/** Feature flag gating tidewater glacier calving mist & brash-ice plumes (`?flags=glacier-calving`). */
+export const flag = GLACIER_CALVING_FLAG;
+export { GLACIER_CALVING_PASS_ORDER };
+
+const GPU_STAGE_VERTEX = 0x1;
+const GPU_STAGE_FRAGMENT = 0x2;
+const GPU_USAGE_COPY_DST = 0x08;
+const GPU_USAGE_UNIFORM = 0x40;
+const GPU_USAGE_STORAGE = 0x80;
+
+const GC_F32_ALIASES = 'alias gcf16 = f32;\nalias gcvec3 = vec3<f32>;\nalias gcvec4 = vec4<f32>;';
+const GC_F16_ALIASES =
+  'enable f16;\nalias gcf16 = f16;\nalias gcvec3 = vec3<f16>;\nalias gcvec4 = vec4<f16>;';
+
+/** Composes WGSL for `GlacierCalvingPass` (`shader-f16` packed varyings or `f32` fallback). */
+export function buildGlacierCalvingShaderWgsl(useF16 = false): string {
+  return composeWgsl(
+    useF16 ? GC_F16_ALIASES : GC_F32_ALIASES,
+    FRAME_UNIFORMS_WGSL,
+    CYLINDER_MATH_WGSL,
+    glacierCalvingBodyWgsl,
+  );
+}
+
+/** Full composed WGSL source (`f32` fallback exported for unit/static checks). */
+export const GLACIER_CALVING_SHADER_WGSL = buildGlacierCalvingShaderWgsl(false);
+
+function safeDestroy(resource: { destroy(): void } | null | undefined): void {
+  try {
+    resource?.destroy();
+  } catch {
+    // Ignore device-lost / double-destroy errors during teardown.
+  }
+}
+
+function clamp(v: number, lo: number, hi: number): number {
+  return Math.min(hi, Math.max(lo, v));
+}
+
+export interface GlacierCalvingPassOptions {
+  readonly active?: boolean;
+  readonly reducedMotion?: boolean;
+  readonly heightSampler?: GlacierCalvingHeightSampler;
+  readonly packOptions?: PackGlacierCalvingOptions;
+}
+
+export interface GlacierCalvingDebugOverride {
+  readonly sunDir?: readonly [number, number, number] | null;
+  readonly sunVisible?: number | null;
+  readonly skyLight?: number | null;
+}
+
+export class GlacierCalvingPass implements RenderPass {
+  readonly name = 'glacier-calving';
+  readonly order = GLACIER_CALVING_PASS_ORDER;
+
+  #initToken = 0;
+  #device: GPUDevice | null = null;
+  #pipeline: GPURenderPipeline | null = null;
+  #layout: GPUBindGroupLayout | null = null;
+  #uniformBuffer: GPUBuffer | null = null;
+  #instanceBuffer: GPUBuffer | null = null;
+  #bindGroup: GPUBindGroup | null = null;
+  #boundFrameBuffer: GPUBuffer | null = null;
+  #ring: RingSpec | null = null;
+
+  #active: boolean;
+  #reducedMotion: boolean;
+  #heightSampler: GlacierCalvingHeightSampler;
+  readonly #packOptsHigh: PackGlacierCalvingOptions;
+  readonly #packOptsLow: PackGlacierCalvingOptions;
+  #sunDirOverride: readonly [number, number, number] | null = null;
+  #sunVisOverride: number | null = null;
+  #skyLightOverride: number | null = null;
+  #usedF16 = false;
+
+  readonly #cache = new GlacierCalvingCellCache();
+  readonly #lightSample = createLightSample();
+  readonly #uniforms = new Float32Array(GLACIER_CALVING_UNIFORM_FLOATS);
+  readonly #instances = new Float32Array(
+    GLACIER_CALVING_MAX_INSTANCES * GLACIER_CALVING_INSTANCE_FLOATS,
+  );
+  readonly #stats: GlacierCalvingPassStats = {
+    drawCalls: 0,
+    visibleCount: 0,
+    cacheHit: false,
+    probesThisFrame: 0,
+    lastCoalesced: false,
+    lastSkipReason: 'uninitialized',
+    usedF16: false,
+  };
+
+  readonly #colorAttachment: GPURenderPassColorAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    loadOp: 'load',
+    storeOp: 'store',
+  };
+  readonly #depthAttachment: GPURenderPassDepthStencilAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    depthReadOnly: true,
+  };
+  readonly #passDesc: GPURenderPassDescriptor;
+
+  constructor(opts: GlacierCalvingPassOptions = {}) {
+    this.#active = opts.active ?? true;
+    this.#reducedMotion = opts.reducedMotion ?? false;
+    this.#heightSampler = opts.heightSampler ?? defaultGlacierCalvingHeightSampler;
+    const baseOpts = opts.packOptions ?? {};
+    const requestedMax = baseOpts.maxInstances ?? GLACIER_CALVING_MAX_INSTANCES;
+    this.#packOptsHigh = {
+      ...baseOpts,
+      maxInstances: Math.min(requestedMax, GLACIER_CALVING_MAX_INSTANCES),
+    };
+    this.#packOptsLow = {
+      ...baseOpts,
+      maxInstances: Math.min(requestedMax, GLACIER_CALVING_LOW_INSTANCES),
+    };
+    this.#passDesc = {
+      label: 'glacier-calving',
+      colorAttachments: [this.#colorAttachment],
+      depthStencilAttachment: this.#depthAttachment,
+    };
+  }
+
+  get stats(): Readonly<GlacierCalvingPassStats> {
+    return this.#stats;
+  }
+
+  get active(): boolean {
+    return this.#active;
+  }
+
+  setActive(active: boolean): void {
+    this.#active = !!active;
+  }
+
+  get reducedMotion(): boolean {
+    return this.#reducedMotion;
+  }
+
+  setReducedMotion(reduced: boolean): void {
+    this.#reducedMotion = !!reduced;
+  }
+
+  setHeightSampler(sampler: GlacierCalvingHeightSampler): void {
+    this.#heightSampler = sampler;
+    this.#cache.clear();
+  }
+
+  setDebugOverride(override: GlacierCalvingDebugOverride): void {
+    if ('sunDir' in override) {
+      const sd = override.sunDir;
+      if (sd && sd.length === 3 && sd.every((n) => Number.isFinite(n))) {
+        const len = Math.hypot(sd[0], sd[1], sd[2]);
+        this.#sunDirOverride = len > 1e-5 ? [sd[0] / len, sd[1] / len, sd[2] / len] : null;
+      } else {
+        this.#sunDirOverride = null;
+      }
+    }
+    if ('sunVisible' in override) {
+      const sv = override.sunVisible;
+      this.#sunVisOverride =
+        sv !== null && sv !== undefined && Number.isFinite(sv) ? clamp(sv, 0, 1) : null;
+    }
+    if ('skyLight' in override) {
+      const sl = override.skyLight;
+      this.#skyLightOverride =
+        sl !== null && sl !== undefined && Number.isFinite(sl) ? clamp(sl, 0, 1) : null;
+    }
+  }
+
+  async init(device: GPUDevice, ring: RingSpec): Promise<void> {
+    const token = ++this.#initToken;
+    this.#ring = ring;
+    this.#cache.clear();
+    this.#destroyResources();
+    this.#device = device;
+
+    let uniformBuffer: GPUBuffer | null = null;
+    let instanceBuffer: GPUBuffer | null = null;
+    try {
+      const useF16 = device.features?.has('shader-f16') === true;
+      const layout = device.createBindGroupLayout({
+        label: 'glacier-calving.bgl',
+        entries: [
+          {
+            binding: 0,
+            visibility: GPU_STAGE_VERTEX,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 1,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 2,
+            visibility: GPU_STAGE_VERTEX,
+            buffer: { type: 'read-only-storage' },
+          },
+        ],
+      });
+      const pipelineLayout = device.createPipelineLayout({
+        label: 'glacier-calving.layout',
+        bindGroupLayouts: [layout],
+      });
+      const module = device.createShaderModule({
+        label: 'glacier-calving.shader',
+        code: buildGlacierCalvingShaderWgsl(useF16),
+      });
+      const desc: GPURenderPipelineDescriptor = {
+        label: 'glacier-calving.pipeline',
+        layout: pipelineLayout,
+        vertex: { module, entryPoint: 'vs' },
+        fragment: {
+          module,
+          entryPoint: 'fs',
+          targets: [
+            {
+              format: SCENE_COLOR_FORMAT,
+              blend: {
+                color: {
+                  operation: 'add',
+                  srcFactor: 'one',
+                  dstFactor: 'one-minus-src-alpha',
+                },
+                alpha: {
+                  operation: 'add',
+                  srcFactor: 'one',
+                  dstFactor: 'one-minus-src-alpha',
+                },
+              },
+            },
+          ],
+        },
+        primitive: { topology: 'triangle-list', cullMode: 'none' },
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: false,
+          depthCompare: 'greater-equal',
+        },
+      };
+
+      const pipeline =
+        typeof device.createRenderPipelineAsync === 'function'
+          ? await device.createRenderPipelineAsync(desc)
+          : device.createRenderPipeline(desc);
+      if (token !== this.#initToken) return;
+
+      uniformBuffer = device.createBuffer({
+        label: 'glacier-calving.uniforms',
+        size: GLACIER_CALVING_UNIFORM_BYTES,
+        usage: GPU_USAGE_UNIFORM | GPU_USAGE_COPY_DST,
+      });
+      instanceBuffer = device.createBuffer({
+        label: 'glacier-calving.instances',
+        size: GLACIER_CALVING_MAX_INSTANCES * GLACIER_CALVING_INSTANCE_BYTES,
+        usage: GPU_USAGE_STORAGE | GPU_USAGE_COPY_DST,
+      });
+
+      if (token !== this.#initToken) {
+        safeDestroy(uniformBuffer);
+        safeDestroy(instanceBuffer);
+        return;
+      }
+
+      this.#layout = layout;
+      this.#pipeline = pipeline;
+      this.#uniformBuffer = uniformBuffer;
+      this.#instanceBuffer = instanceBuffer;
+      this.#usedF16 = useF16;
+      this.#stats.usedF16 = useF16;
+      this.#stats.lastSkipReason = 'ok';
+    } catch (err) {
+      safeDestroy(uniformBuffer);
+      safeDestroy(instanceBuffer);
+      throw err;
+    }
+  }
+
+  setRing(ring: RingSpec): void {
+    if (this.#ring !== ring) {
+      this.#ring = ring;
+      this.#cache.clear();
+    }
+  }
+
+  encode(baseCtx: FrameContext): void {
+    const ctx = baseCtx as HifiFrameContext;
+    const device = this.#device;
+    const pipeline = this.#pipeline;
+    const uniformBuf = this.#uniformBuffer;
+    const instanceBuf = this.#instanceBuffer;
+    if (
+      !device ||
+      !pipeline ||
+      !uniformBuf ||
+      !instanceBuf ||
+      !this.#layout ||
+      !ctx?.view ||
+      !ctx.colorView ||
+      !ctx.depthView ||
+      !ctx.frameUniforms ||
+      !ctx.encoder
+    ) {
+      this.#recordSkip('uninitialized', false, 0);
+      return;
+    }
+
+    const targets = ctx.targets;
+    const rawW =
+      targets?.internalWidth !== undefined &&
+      Number.isFinite(targets.internalWidth) &&
+      targets.internalWidth >= 1
+        ? targets.internalWidth
+        : ctx.width;
+    const rawH =
+      targets?.internalHeight !== undefined &&
+      Number.isFinite(targets.internalHeight) &&
+      targets.internalHeight >= 1
+        ? targets.internalHeight
+        : ctx.height;
+    if (!(rawW > 0) || !(rawH > 0)) {
+      this.#recordSkip('zero-viewport', false, 0);
+      return;
+    }
+
+    const ring = ctx.ring ?? this.#ring;
+    const camS = absS(ctx.view);
+    const camU = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
+    const camH = Number.isFinite(ctx.view.h) ? ctx.view.h : 0;
+    const isLow = ctx.quality === 'low';
+
+    const packed = packGlacierCalvingInto(
+      ring,
+      camS,
+      camU,
+      camH,
+      this.#active,
+      this.#heightSampler,
+      this.#cache,
+      this.#instances,
+      isLow ? this.#packOptsLow : this.#packOptsHigh,
+    );
+    if (packed.skipReason !== 'ok' || packed.visibleCount <= 0 || !ring) {
+      this.#recordSkip(packed.skipReason, packed.cacheHit, packed.probesThisFrame);
+      return;
+    }
+
+    const safeViewTime = Number.isFinite(ctx.view.timeS) ? ctx.view.timeS : 0;
+    lightAtInto(ring, camS, camU, safeViewTime, this.#lightSample);
+    const sunDir = this.#sunDirOverride ?? this.#lightSample.sunDirLocal;
+    const sunVis =
+      this.#sunVisOverride !== null
+        ? this.#sunVisOverride
+        : clamp(this.#lightSample.sunVisible, 0, 1);
+    const skyLight =
+      this.#skyLightOverride !== null
+        ? this.#skyLightOverride
+        : clamp(this.#lightSample.skyLight, 0, 1);
+
+    const starRgb = ring.star?.colorRGB;
+    const starR = Number.isFinite(starRgb?.[0]) ? clamp(starRgb?.[0] ?? 1, 0.7, 1.3) : 1;
+    const starG = Number.isFinite(starRgb?.[1]) ? clamp(starRgb?.[1] ?? 1, 0.7, 1.3) : 1;
+    const starB = Number.isFinite(starRgb?.[2]) ? clamp(starRgb?.[2] ?? 1, 0.7, 1.3) : 1;
+    const animTimeS = this.#reducedMotion || !Number.isFinite(ctx.timeS) ? 0 : ctx.timeS % 3600;
+
+    // vec4[0]: animTimeS, sunIntensity, skyLight, hdrCap
+    this.#uniforms[0] = animTimeS;
+    this.#uniforms[1] = sunVis;
+    this.#uniforms[2] = skyLight;
+    this.#uniforms[3] = GLACIER_CALVING_HDR_CAP;
+    // vec4[1]: sunlit luminous frost-white mist highlight
+    this.#uniforms[4] = 0.44 * starR;
+    this.#uniforms[5] = 0.48 * starG;
+    this.#uniforms[6] = 0.52 * starB;
+    this.#uniforms[7] = 0;
+    // vec4[2]: deep glacier-cyan mist core & shadow tint (B > G > R)
+    this.#uniforms[8] = 0.16;
+    this.#uniforms[9] = 0.34;
+    this.#uniforms[10] = 0.46;
+    this.#uniforms[11] = 0;
+    // vec4[3]: unit sunDir
+    this.#uniforms[12] = sunDir[0] ?? 1;
+    this.#uniforms[13] = sunDir[1] ?? 0;
+    this.#uniforms[14] = sunDir[2] ?? 0.35;
+    this.#uniforms[15] = 0;
+
+    device.queue.writeBuffer(uniformBuf, 0, this.#uniforms);
+    device.queue.writeBuffer(
+      instanceBuf,
+      0,
+      this.#instances.buffer,
+      this.#instances.byteOffset,
+      packed.visibleCount * GLACIER_CALVING_INSTANCE_BYTES,
+    );
+
+    if (!this.#bindGroup || this.#boundFrameBuffer !== ctx.frameUniforms) {
+      this.#bindGroup = device.createBindGroup({
+        label: 'glacier-calving.bg',
+        layout: this.#layout,
+        entries: [
+          { binding: 0, resource: { buffer: ctx.frameUniforms } },
+          { binding: 1, resource: { buffer: uniformBuf } },
+          { binding: 2, resource: { buffer: instanceBuf } },
+        ],
+      });
+      this.#boundFrameBuffer = ctx.frameUniforms;
+    }
+
+    const shared = ctx.sharedColorPass;
+    if (shared?.encoder && shared.hasDepth) {
+      applySharedColorViewport(
+        shared.encoder,
+        ctx.targets?.internalWidth,
+        ctx.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
+      shared.encoder.setPipeline(pipeline);
+      shared.encoder.setBindGroup(0, this.#bindGroup);
+      shared.encoder.draw(GLACIER_CALVING_VERTS_PER_INSTANCE, packed.visibleCount, 0, 0);
+      this.#stats.drawCalls = 1;
+      this.#stats.visibleCount = packed.visibleCount;
+      this.#stats.cacheHit = packed.cacheHit;
+      this.#stats.probesThisFrame = packed.probesThisFrame;
+      this.#stats.lastCoalesced = true;
+      this.#stats.lastSkipReason = 'ok';
+      this.#stats.usedF16 = this.#usedF16;
+      return;
+    }
+
+    let pass: GPURenderPassEncoder | null = null;
+    try {
+      this.#colorAttachment.view = ctx.colorView;
+      this.#depthAttachment.view = ctx.depthView;
+      pass = ctx.encoder.beginRenderPass(this.#passDesc);
+      pass.setPipeline(pipeline);
+      pass.setBindGroup(0, this.#bindGroup);
+      pass.draw(GLACIER_CALVING_VERTS_PER_INSTANCE, packed.visibleCount, 0, 0);
+    } finally {
+      try {
+        pass?.end();
+      } finally {
+        this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+        this.#depthAttachment.view = undefined as unknown as GPUTextureView;
+      }
+    }
+
+    this.#stats.drawCalls = 1;
+    this.#stats.visibleCount = packed.visibleCount;
+    this.#stats.cacheHit = packed.cacheHit;
+    this.#stats.probesThisFrame = packed.probesThisFrame;
+    this.#stats.lastCoalesced = false;
+    this.#stats.lastSkipReason = 'ok';
+    this.#stats.usedF16 = this.#usedF16;
+  }
+
+  destroy(): void {
+    this.#initToken++;
+    this.#cache.clear();
+    this.#destroyResources();
+    this.#device = null;
+    this.#ring = null;
+    this.#usedF16 = false;
+    this.#stats.drawCalls = 0;
+    this.#stats.visibleCount = 0;
+    this.#stats.cacheHit = false;
+    this.#stats.probesThisFrame = 0;
+    this.#stats.lastCoalesced = false;
+    this.#stats.lastSkipReason = 'uninitialized';
+    this.#stats.usedF16 = false;
+  }
+
+  #recordSkip(reason: GlacierCalvingSkipReason, cacheHit: boolean, probes: number): void {
+    this.#stats.drawCalls = 0;
+    this.#stats.visibleCount = 0;
+    this.#stats.cacheHit = cacheHit;
+    this.#stats.probesThisFrame = probes;
+    this.#stats.lastCoalesced = false;
+    this.#stats.lastSkipReason = reason;
+  }
+
+  #destroyResources(): void {
+    safeDestroy(this.#uniformBuffer);
+    safeDestroy(this.#instanceBuffer);
+    this.#uniformBuffer = null;
+    this.#instanceBuffer = null;
+    this.#bindGroup = null;
+    this.#boundFrameBuffer = null;
+    this.#pipeline = null;
+    this.#layout = null;
+  }
+}
+
+export function createGlacierCalvingPass(opts: GlacierCalvingPassOptions = {}): GlacierCalvingPass {
+  return new GlacierCalvingPass(opts);
+}
+
+const factory: RenderPassFactory = () => createGlacierCalvingPass();
+export default factory;

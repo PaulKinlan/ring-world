@@ -16,6 +16,7 @@ import {
   addFastTravelBookmark,
   applyArrivalProfile,
   buildBookmarkShareUrl,
+  buildGeneratorCuratedDestinations,
   buildOneillLandStripShortcuts,
   computeSwoopPose,
   FAST_TRAVEL_ARRIVAL_PROFILES,
@@ -29,6 +30,8 @@ import {
   guardOneillWarpTarget,
   type HeightSampler,
   loadFastTravelBookmarks,
+  type ParsedWarpImport,
+  parseFastTravelImport,
   pushWarpHistory,
   removeFastTravelBookmark,
   type ScenicDestination,
@@ -50,6 +53,7 @@ export interface FastTravelController {
   readonly swooping: boolean;
   readonly arrivalProfile: ArrivalProfileId;
   readonly destinations: readonly ScenicDestination[];
+  readonly curatedDestinations: readonly ScenicDestination[];
   readonly stripShortcuts: readonly ScenicDestination[];
   readonly history: readonly FastTravelHistoryEntry[];
   readonly bookmarks: readonly FastTravelBookmark[];
@@ -57,6 +61,7 @@ export interface FastTravelController {
   setArrivalProfile(profile: ArrivalProfileId): void;
   refreshDestinations(): Promise<readonly ScenicDestination[]>;
   warpTo(target: FastTravelPose, label?: string, opts?: FastTravelWarpOptions): void;
+  importAndWarp(rawInput: string): ParsedWarpImport | null;
   warpBack(): boolean;
   cancelWarp(): void;
   copyCurrentCoords(): void;
@@ -422,6 +427,7 @@ export function attachFastTravel(
   let swoopRafId: number | null = null;
   let arrivalProfile: ArrivalProfileId = 'walk';
   let destinations: readonly ScenicDestination[] = [];
+  let curatedDestinations: readonly ScenicDestination[] = [];
   let stripShortcuts: readonly ScenicDestination[] = [];
   let history: readonly FastTravelHistoryEntry[] = [];
   let lastArrivalLabel = 'Starting Spot';
@@ -485,7 +491,11 @@ export function attachFastTravel(
   let backBtn: HTMLButtonElement | null = null;
   let stripSectionEl: HTMLDivElement | null = null;
   let stripGrid: HTMLDivElement | null = null;
+  let curatedSectionEl: HTMLDivElement | null = null;
+  let curatedHeadingEl: HTMLHeadingElement | null = null;
+  let curatedGrid: HTMLDivElement | null = null;
   let scenicGrid: HTMLDivElement | null = null;
+  let importInput: HTMLInputElement | null = null;
   let historySectionEl: HTMLDivElement | null = null;
   let historyList: HTMLDivElement | null = null;
   let bookmarkList: HTMLDivElement | null = null;
@@ -566,6 +576,51 @@ export function attachFastTravel(
     syncArrivalButtons();
     const meta = getArrivalProfile(profile);
     setStatus(`Arrival altitude set to ${meta.label}.`);
+  };
+
+  const renderCuratedDestinations = (): void => {
+    if (!curatedSectionEl || !curatedGrid || !doc) return;
+    while (curatedGrid.firstChild) curatedGrid.removeChild(curatedGrid.firstChild);
+    if (curatedDestinations.length === 0) {
+      curatedSectionEl.hidden = true;
+      return;
+    }
+    curatedSectionEl.hidden = false;
+    if (curatedHeadingEl) {
+      const genId = app?.spec?.generator ?? 'ring-v1';
+      curatedHeadingEl.textContent = `Curated Destinations · ${genId}`;
+    }
+    for (const dest of curatedDestinations) {
+      const card = doc.createElement('div');
+      card.className = 'aw-ft-card';
+      card.dataset.kind = dest.kind;
+      card.dataset.curatedId = dest.id;
+
+      const info = doc.createElement('div');
+      const lbl = doc.createElement('div');
+      lbl.className = 'aw-ft-card-label';
+      lbl.textContent = dest.label;
+      const meta = doc.createElement('div');
+      meta.className = 'aw-ft-card-meta';
+      meta.textContent = dest.subtitle;
+      info.append(lbl, meta);
+
+      const actions = doc.createElement('div');
+      actions.className = 'aw-ft-row';
+      const goBtn = doc.createElement('button');
+      goBtn.type = 'button';
+      goBtn.className = 'aw-ft-btn aw-ft-btn-primary';
+      goBtn.textContent = dest.mode === 'fly' ? 'Warp (Fly)' : 'Warp';
+      goBtn.addEventListener('click', () => {
+        warpTo({ pos: dest.pos, look: dest.look, mode: dest.mode }, dest.label, {
+          applyProfile: arrivalProfile !== 'walk',
+        });
+      });
+      actions.appendChild(goBtn);
+
+      card.append(info, actions);
+      curatedGrid.appendChild(card);
+    }
   };
 
   const renderStripShortcuts = (): void => {
@@ -678,7 +733,8 @@ export function attachFastTravel(
     }
 
     const guarded = guardOneillWarpTarget(target, spec, sampler);
-    const shouldApplyProfile = warpOpts.applyProfile === true || arrivalProfile !== 'walk';
+    const shouldApplyProfile =
+      warpOpts.applyProfile === undefined ? arrivalProfile !== 'walk' : warpOpts.applyProfile;
     const finalTarget = shouldApplyProfile
       ? applyArrivalProfile(guarded.pose, arrivalProfile, spec, guarded.groundH, true)
       : guarded.pose;
@@ -730,6 +786,37 @@ export function attachFastTravel(
       swoopRafId = win.requestAnimationFrame(step);
     };
     swoopRafId = win.requestAnimationFrame(step);
+  };
+
+  const importAndWarp = (rawInput: string): ParsedWarpImport | null => {
+    if (stopped || !app?.spec) return null;
+    const sampler = cachedSampler ?? (() => 0);
+    const parsed = parseFastTravelImport(rawInput, app.spec, sampler);
+    if (!parsed.ok) {
+      setStatus(parsed.error);
+      return null;
+    }
+    const { result } = parsed;
+    if (importInput) importInput.value = '';
+    warpTo(result.pose, result.label, {
+      applyProfile: false,
+      recordHistory: true,
+    });
+    const notes: string[] = [];
+    if (result.nudgedFromWindow) {
+      notes.push(
+        `nudged from glass Window Strip onto Land Strip ${result.stripNumber}/${result.totalLandStrips}`,
+      );
+    }
+    if (result.clampedCeiling) {
+      notes.push('clamped to 0.85 R cylinder ceiling');
+    }
+    if (notes.length > 0) {
+      setStatus(
+        `Imported ${result.label} (${result.pose.mode}, ${Math.round(result.pose.pos.h)} m — ${notes.join('; ')}).`,
+      );
+    }
+    return result;
   };
 
   const warpBack = (): boolean => {
@@ -869,11 +956,13 @@ export function attachFastTravel(
     const sampler = await resolveHeightSampler(spec);
     if (stopped) return [];
     destinations = scanScenicDestinations(spec, origin, sampler);
+    curatedDestinations = buildGeneratorCuratedDestinations(spec, origin, sampler);
     stripShortcuts = buildOneillLandStripShortcuts(spec, origin, sampler);
     renderStripShortcuts();
+    renderCuratedDestinations();
     renderDestinations();
     setStatus(
-      `Found ${destinations.length} scenic waypoints (${formatDistanceM(destinations[0]?.distanceM ?? 0)} nearest).`,
+      `Found ${destinations.length} scenic waypoints & ${curatedDestinations.length} curated stops (${formatDistanceM(destinations[0]?.distanceM ?? 0)} nearest).`,
     );
     return destinations;
   };
@@ -1139,11 +1228,48 @@ export function attachFastTravel(
     stripGridEl.className = 'aw-ft-grid';
     stripSection.append(stripHeading, stripGridEl);
 
+    const curatedSection = doc.createElement('div');
+    curatedSection.className = 'aw-ft-section';
+    curatedSection.dataset.ftSection = 'curated';
+    curatedSection.hidden = true;
+    const curatedHeading = doc.createElement('h3');
+    curatedHeading.className = 'aw-ft-section-title';
+    curatedHeading.textContent = 'Curated Generator Destinations';
+    const curatedGridEl = doc.createElement('div');
+    curatedGridEl.className = 'aw-ft-grid';
+    curatedSection.append(curatedHeading, curatedGridEl);
+
     const scenicHeading = doc.createElement('h3');
     scenicHeading.className = 'aw-ft-section-title';
     scenicHeading.textContent = 'Nearby Scenic Destinations';
     const grid = doc.createElement('div');
     grid.className = 'aw-ft-grid';
+
+    const importSection = doc.createElement('div');
+    importSection.className = 'aw-ft-section';
+    importSection.dataset.ftSection = 'import';
+    const importHeading = doc.createElement('h3');
+    importHeading.className = 'aw-ft-section-title';
+    importHeading.textContent = 'Paste & Go Coordinates / Deep Link';
+    const importForm = doc.createElement('form');
+    importForm.className = 'aw-ft-form';
+    const importInputEl = doc.createElement('input');
+    importInputEl.type = 'text';
+    importInputEl.className = 'aw-ft-input';
+    importInputEl.dataset.ftImportInput = 'true';
+    importInputEl.placeholder = 'Paste ?s=12000&u=450&alt=300, s=..., u=..., or /r/... link';
+    importInputEl.setAttribute('aria-label', 'Paste coordinates or deep link');
+    const importBtn = doc.createElement('button');
+    importBtn.type = 'submit';
+    importBtn.className = 'aw-ft-btn aw-ft-btn-primary';
+    importBtn.dataset.action = 'import-warp';
+    importBtn.textContent = 'Go';
+    importForm.append(importInputEl, importBtn);
+    importForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      importAndWarp(importInputEl.value);
+    });
+    importSection.append(importHeading, importForm);
 
     const historySection = doc.createElement('div');
     historySection.className = 'aw-ft-section';
@@ -1192,8 +1318,10 @@ export function attachFastTravel(
       arrivalHeading,
       arrivalRow,
       stripSection,
+      curatedSection,
       scenicHeading,
       grid,
+      importSection,
       historySection,
       bmHeading,
       form,
@@ -1212,7 +1340,11 @@ export function attachFastTravel(
     backBtn = backActionBtn;
     stripSectionEl = stripSection;
     stripGrid = stripGridEl;
+    curatedSectionEl = curatedSection;
+    curatedHeadingEl = curatedHeading;
+    curatedGrid = curatedGridEl;
     scenicGrid = grid;
+    importInput = importInputEl;
     historySectionEl = historySection;
     historyList = historyListEl;
     bookmarkList = list;
@@ -1221,6 +1353,7 @@ export function attachFastTravel(
     progressEl = progress;
     progressTextEl = pText;
     renderStripShortcuts();
+    renderCuratedDestinations();
     renderDestinations();
     renderHistory();
     renderBookmarks();
@@ -1246,10 +1379,12 @@ export function attachFastTravel(
     if (!opts.sampleHeightM) cachedSampler = null;
     bookmarks = loadFastTravelBookmarks(storage, ringBookmarkKey(app?.spec));
     destinations = [];
+    curatedDestinations = [];
     stripShortcuts = [];
     history = [];
     lastArrivalLabel = 'Starting Spot';
     renderStripShortcuts();
+    renderCuratedDestinations();
     renderDestinations();
     renderHistory();
     renderBookmarks();
@@ -1269,6 +1404,9 @@ export function attachFastTravel(
     get destinations() {
       return destinations;
     },
+    get curatedDestinations() {
+      return curatedDestinations;
+    },
     get stripShortcuts() {
       return stripShortcuts;
     },
@@ -1282,6 +1420,7 @@ export function attachFastTravel(
     setArrivalProfile,
     refreshDestinations,
     warpTo,
+    importAndWarp,
     warpBack,
     cancelWarp,
     copyCurrentCoords,
@@ -1318,7 +1457,11 @@ export function attachFastTravel(
       backBtn = null;
       stripSectionEl = null;
       stripGrid = null;
+      curatedSectionEl = null;
+      curatedHeadingEl = null;
+      curatedGrid = null;
       scenicGrid = null;
+      importInput = null;
       historySectionEl = null;
       historyList = null;
       bookmarkList = null;
@@ -1327,6 +1470,7 @@ export function attachFastTravel(
       progressEl = null;
       progressTextEl = null;
       arrivalButtons.clear();
+      curatedDestinations = [];
       stripShortcuts = [];
       history = [];
       if (doc) releaseStyles(doc);

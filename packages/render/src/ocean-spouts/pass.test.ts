@@ -103,9 +103,61 @@ describe('OceanSpoutsPass (Node)', () => {
     const f16Wgsl = buildOceanSpoutsShaderWgsl(true);
     expect(f32Wgsl).not.toContain('enable f16;');
     expect(f16Wgsl).toContain('enable f16;');
+    expect(f16Wgsl).toContain('@location(3) animPhase: f32');
+    expect(f16Wgsl).toContain('let phasePeriod = 31.41592653589793;');
     expect(f32Wgsl).toContain('cylinderCamRelPos(');
     expect(f32Wgsl).not.toMatch(/\bpow\s*\(/);
     expect(f32Wgsl).not.toMatch(/\b(dpdx|dpdy|fwidth)\w*\s*\(/);
+  });
+
+  it('maintains smooth phase progression at high session timeS = 43_200 without f16 quantization freeze', async () => {
+    const ring = debugRing();
+    const mock = makeMockDevice();
+    const writes: Float32Array[] = [];
+    (
+      mock.device.queue as unknown as {
+        writeBuffer: (buf: GPUBuffer, off: number, data: Float32Array) => void;
+      }
+    ).writeBuffer = (_buf, _off, data) => {
+      if (data.length === 12) writes.push(new Float32Array(data));
+    };
+    const pass = new OceanSpoutsPass();
+    pass.setHeightSampler(() => -45.0);
+    pass.setDebugOverride({ sunVisible: 1, sunDirLocal: [0.6, 0.2, 0.72] });
+    await pass.init(mock.device, ring);
+
+    const view = emptyViewState();
+    view.s = 4000;
+    view.u = 0;
+    view.h = 42;
+
+    const encodeAt = (timeS: number) =>
+      pass.encode({
+        device: mock.device,
+        encoder: mock.encoder,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        view,
+        origin: { absS: 4000, u: 0, h: 0 },
+        ring,
+        timeS,
+        quality: 'high',
+        width: 1280,
+        height: 720,
+      });
+
+    encodeAt(43_200);
+    encodeAt(43_200 + 1 / 60);
+    expect(writes.length).toBeGreaterThanOrEqual(2);
+    const t0 = writes[0]?.[0] ?? 0;
+    const t1 = writes[1]?.[0] ?? 0;
+    expect(Number.isFinite(t0)).toBe(true);
+    expect(Number.isFinite(t1)).toBe(true);
+    expect(t0).toBeGreaterThanOrEqual(0);
+    expect(t0).toBeLessThan(3000);
+    expect(Math.abs(t1 - t0)).toBeGreaterThan(0.01);
+    pass.destroy();
   });
 
   it('fast-skips inactive, airless, wrecked, dry-world, and high-altitude (>950 m) states with 0 draws', () => {

@@ -89,11 +89,29 @@ describe('shared-edits HUD (browser)', () => {
     expect(pill).toBeTruthy();
     expect(drawer?.hidden).toBe(true);
 
-    // Docked centered below COMPASS clear of .aw-bottom-left TIME/Walk panels and bottom-right PRIVACY.
+    // Docked centered below COMPASS clear of .aw-bottom-left TIME/Walk panels and bottom-right PRIVACY;
+    // yields below O'Neill / first-light top-center bars when visible.
     const styleEl = document.head.querySelector('style[data-aw-shared-edits-style="1"]');
     expect(styleEl?.textContent).toContain('top: 60px;');
     expect(styleEl?.textContent).toContain('left: 50%;');
     expect(styleEl?.textContent).toContain('transform: translateX(-50%);');
+    expect(getComputedStyle(root as HTMLElement).top).toBe('60px');
+
+    const oneillPill = document.createElement('div');
+    oneillPill.className = 'aw-oneill-pill';
+    document.body.appendChild(oneillPill);
+    expect(getComputedStyle(root as HTMLElement).top).toBe('108px');
+    oneillPill.hidden = true;
+    expect(getComputedStyle(root as HTMLElement).top).toBe('60px');
+    oneillPill.remove();
+
+    const firstLight = document.createElement('div');
+    firstLight.className = 'aw-first-light';
+    document.body.appendChild(firstLight);
+    expect(getComputedStyle(root as HTMLElement).top).toBe('108px');
+    firstLight.hidden = true;
+    expect(getComputedStyle(root as HTMLElement).top).toBe('60px');
+    firstLight.remove();
 
     // Alt+Shift+X opens drawer; bare KeyX is ignored
     window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyX', bubbles: true }));

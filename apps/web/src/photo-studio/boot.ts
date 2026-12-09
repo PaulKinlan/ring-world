@@ -1,5 +1,6 @@
-// Lazy-loaded Cinematic Photo Studio & Postcard Capture controller (`?flags=photo-studio`, v2 #3698).
-// `#5106`-clean: zero `innerHTML`, zero `.aw-ui[hidden]`, zero `!important`, `body:has(.aw-ui.aw-clean)`.
+// Lazy-loaded Cinematic Photo Studio & Postcard Capture controller (`?flags=photo-studio`, v3 #4028).
+// `#5106`-clean: zero `innerHTML`, zero `.aw-ui[hidden]`, zero `!important`, `html.aw-clean` + `body:has(.aw-ui.aw-clean)`.
+import { formatAddress } from '@arcward/address';
 import { PROTOCOL_VERSION } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
@@ -9,11 +10,12 @@ import {
   createWorkerFrameCapture,
   type WorkerFrameCaptureHandle,
 } from '../postcard/worker-capture.ts';
-import { timeForT } from '../world.ts';
+import { addressFromView, timeForT } from '../world.ts';
 import {
   buildPostcardStamp,
   composeStudioPostcardCanvas,
   computeLetterboxCrop,
+  formatShotMetadataCard,
   GOLDEN_SPIRAL_DIVIDERS,
   GOLDEN_SPIRAL_PATH_D,
   GOLDEN_SPIRAL_VIEWBOX,
@@ -279,22 +281,62 @@ const PHOTO_STUDIO_CSS = `
   outline: 2px solid #edf6ff;
   outline-offset: 2px;
 }
+.aw-ps-secondary {
+  appearance: none;
+  padding: 7px 12px;
+  border-radius: 9px;
+  border: 1px solid rgba(180, 224, 255, 0.36);
+  background: #182638;
+  color: #edf6ff;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.aw-ps-secondary:hover,
+.aw-ps-secondary:focus-visible {
+  background: #243952;
+  outline: 2px solid #8cd2ff;
+  outline-offset: 2px;
+}
 .aw-ps-note,
 .aw-ps-status {
   font-size: 11px;
   color: #c4dcf2;
 }
+html.aw-clean .aw-ps-dock,
 body:has(.aw-ui.aw-clean) .aw-ps-dock,
 .aw-clean .aw-ps-dock,
+html.aw-clean .aw-ps-stage,
 body:has(.aw-ui.aw-clean) .aw-ps-stage,
 .aw-clean .aw-ps-stage {
   display: none;
+}
+@media (forced-colors: active) {
+  .aw-ps-trigger,
+  .aw-ps-panel,
+  .aw-ps-btn,
+  .aw-ps-switch,
+  .aw-ps-badge,
+  .aw-ps-primary,
+  .aw-ps-secondary,
+  .aw-ps-close {
+    forced-color-adjust: auto;
+    border: 1px solid ButtonText;
+  }
+  .aw-ps-btn[aria-pressed="true"],
+  .aw-ps-switch[aria-checked="true"] .aw-ps-badge,
+  .aw-ps-primary {
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .aw-ps-trigger,
   .aw-ps-btn,
   .aw-ps-switch,
   .aw-ps-primary,
+  .aw-ps-secondary,
   .aw-ps-close {
     transition: none;
   }
@@ -317,6 +359,7 @@ export interface PhotoStudioController {
   setLighting(presetId: PhotoStudioLightingId): boolean;
   setStampEnabled(enabled: boolean): void;
   capturePostcard(): Promise<PhotoStudioExportResult | null>;
+  copyShotCard(): Promise<string | null>;
   stop(): void;
 }
 
@@ -325,6 +368,7 @@ export interface AttachPhotoStudioOptions {
   readonly win?: Window;
   readonly captureFrame?: () => Promise<CapturedFrame>;
   readonly onExport?: (result: PhotoStudioExportResult) => void;
+  readonly copyText?: (text: string) => Promise<void>;
 }
 
 function safeCall(fn: (() => void) | undefined): void {
@@ -623,6 +667,7 @@ function mountStudioDom(
     onAspect: (a: PhotoStudioAspect) => void;
     onLighting: (l: PhotoStudioLightingId) => void;
     onToggleStamp: () => void;
+    onCopyShotCard: () => void;
     onCapture: () => void;
   },
 ): StudioDom | null {
@@ -697,6 +742,8 @@ function mountStudioDom(
     guideLabel.textContent = 'Composition Guide (excluded from PNG)';
     const guideRow = doc.createElement('div');
     guideRow.className = 'aw-ps-row';
+    guideRow.setAttribute('role', 'group');
+    guideRow.setAttribute('aria-label', 'Composition guide');
     const guideBtns = new Map<PhotoStudioGuide, HTMLButtonElement>();
     for (const g of PHOTO_STUDIO_GUIDES) {
       const btn = doc.createElement('button');
@@ -787,7 +834,7 @@ function mountStudioDom(
     stampBtn.setAttribute('role', 'switch');
     stampBtn.setAttribute('aria-checked', 'false');
     const stampText = doc.createElement('span');
-    stampText.textContent = 'Metadata Stamp';
+    stampText.textContent = 'Stamp world info on PNG';
     const stampBadge = doc.createElement('span');
     stampBadge.className = 'aw-ps-badge';
     stampBadge.textContent = 'OFF';
@@ -795,6 +842,14 @@ function mountStudioDom(
     stampBtn.appendChild(stampBadge);
     stampBtn.addEventListener('click', handlers.onToggleStamp);
     removers.push(() => stampBtn.removeEventListener('click', handlers.onToggleStamp));
+
+    const copyShotBtn = doc.createElement('button');
+    copyShotBtn.type = 'button';
+    copyShotBtn.className = 'aw-ps-secondary';
+    copyShotBtn.dataset.action = 'copy-shot-card';
+    copyShotBtn.textContent = 'Copy Shot Metadata & Link';
+    copyShotBtn.addEventListener('click', handlers.onCopyShotCard);
+    removers.push(() => copyShotBtn.removeEventListener('click', handlers.onCopyShotCard));
 
     const captureBtn = doc.createElement('button');
     captureBtn.type = 'button';
@@ -805,6 +860,7 @@ function mountStudioDom(
     removers.push(() => captureBtn.removeEventListener('click', handlers.onCapture));
 
     actions.appendChild(stampBtn);
+    actions.appendChild(copyShotBtn);
     actions.appendChild(captureBtn);
     panel.appendChild(actions);
 
@@ -922,7 +978,8 @@ export function attachPhotoStudio(
 
   const syncStageLayout = (): void => {
     if (!dom) return;
-    const showStage = !stopped && state.open && (state.guide !== 'off' || state.aspect !== 'full');
+    const showStage =
+      !stopped && !capturing && state.open && (state.guide !== 'off' || state.aspect !== 'full');
     dom.stage.hidden = !showStage;
     if (!showStage) return;
 
@@ -1090,6 +1147,91 @@ export function attachPhotoStudio(
     } finally {
       safeCall(() => frame?.release());
       capturing = false;
+      syncStageLayout();
+    }
+  };
+
+  const buildShotDeepLink = (): string => {
+    const origin =
+      typeof win?.location?.origin === 'string' && win.location.origin !== 'null'
+        ? win.location.origin
+        : 'https://arcward.app';
+    if (app?.spec && app?.address) {
+      try {
+        const live = app.readLiveView?.();
+        const cur = app.readCurrentView?.();
+        const pos = live?.pos ?? cur?.pos ?? { ts0: 0, s: 0, u: 0, h: 0 };
+        const rawLook = live?.look ?? cur?.look;
+        const look: [number, number] =
+          Array.isArray(rawLook) && rawLook.length >= 2 ? [rawLook[0], rawLook[1]] : [0, 0];
+        const timeS = typeof cur?.timeS === 'number' && Number.isFinite(cur.timeS) ? cur.timeS : 0;
+        const addr = addressFromView(app.spec, app.address, { pos, look, timeS });
+        return `${origin}${formatAddress(addr)}`;
+      } catch {
+        // Fall through to current window location.
+      }
+    }
+    const path = typeof win?.location?.pathname === 'string' ? win.location.pathname : '/';
+    const search = typeof win?.location?.search === 'string' ? win.location.search : '';
+    return `${origin}${path}${search}`;
+  };
+
+  const writeClipboardText = async (text: string): Promise<void> => {
+    if (typeof safeOpts.copyText === 'function') {
+      await safeOpts.copyText(text);
+      return;
+    }
+    if (typeof navigator?.clipboard?.writeText === 'function') {
+      await navigator.clipboard.writeText(text);
+      return;
+    }
+    if (
+      doc?.body &&
+      typeof doc.createElement === 'function' &&
+      typeof doc.execCommand === 'function'
+    ) {
+      const ta = doc.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      doc.body.appendChild(ta);
+      try {
+        ta.select();
+        if (!doc.execCommand('copy')) throw new Error('execCommand copy failed');
+      } finally {
+        ta.remove();
+      }
+      return;
+    }
+    throw new Error('clipboard unavailable');
+  };
+
+  const copyShotCard = async (): Promise<string | null> => {
+    if (stopped) return null;
+    const activePreset = state.lighting
+      ? PHOTO_STUDIO_LIGHTING_PRESETS.find((p) => p.id === state.lighting)
+      : undefined;
+    const stamp = buildPostcardStamp(app, state.aspect, activePreset?.dayFraction);
+    const card = formatShotMetadataCard({
+      stamp,
+      aspect: state.aspect,
+      lighting: state.lighting,
+      deepLinkUrl: buildShotDeepLink(),
+    });
+    try {
+      await writeClipboardText(card);
+      update({ status: 'Copied shot metadata & shareable link to clipboard.' });
+      safeCall(() =>
+        obs.event('photo-studio.copy_shot_card', {
+          aspect: state.aspect,
+          lighting: state.lighting ?? 'live',
+        }),
+      );
+      return card;
+    } catch {
+      update({ status: 'Could not copy shot metadata to clipboard.' });
+      return null;
     }
   };
 
@@ -1111,6 +1253,9 @@ export function attachPhotoStudio(
         setLighting(l);
       },
       onToggleStamp: () => setStampEnabled(!state.stampEnabled),
+      onCopyShotCard: () => {
+        void copyShotCard();
+      },
       onCapture: () => {
         void capturePostcard();
       },
@@ -1151,6 +1296,7 @@ export function attachPhotoStudio(
     setLighting,
     setStampEnabled,
     capturePostcard,
+    copyShotCard,
     stop() {
       if (stopped) return;
       stopped = true;

@@ -4,9 +4,11 @@
 import { h, setAttr, uid } from '../../dom.ts';
 import type { Panel, UiApi } from '../../types.ts';
 import {
+  buildShowcaseCardUrl,
   buildWorldLabUrl,
   computeCylinderPhysicsReadout,
   extractWorldSeedFromHref,
+  filterWorldLabShowcaseCards,
   formatCylinderPhysicsReadout,
   normalizeWorldLabDetail,
   presetById,
@@ -19,11 +21,13 @@ import {
   WORLD_LAB_PRESETS,
   WORLD_LAB_READY_EVENT,
   WORLD_LAB_SHOWCASE_CARDS,
+  WORLD_LAB_SHOWCASE_CATEGORIES,
   type WorldLabApplyDetail,
   type WorldLabBands,
   type WorldLabGeneratorOption,
   type WorldLabPresetId,
   type WorldLabSelection,
+  type WorldLabShowcaseCategory,
   type WorldLabSpecPhysics,
 } from './types.ts';
 
@@ -118,10 +122,126 @@ dialog.aw-worldlab-dialog::backdrop {
   grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
   gap: 0.45rem;
 }
+.aw-worldlab-showcase-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.36rem;
+}
+.aw-worldlab-showcase-head .aw-worldlab-label {
+  margin: 0;
+}
+.aw-worldlab-showcase-count {
+  font-size: 0.76em;
+  font-weight: 600;
+  color: #c2d2e8;
+  font-variant-numeric: tabular-nums;
+}
+.aw-worldlab-search-row {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin-bottom: 0.42rem;
+}
+.aw-worldlab-search {
+  box-sizing: border-box;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 32px;
+  padding: 0.28rem 0.62rem;
+  border-radius: 0.48em;
+  border: 1px solid #486285;
+  background: #090e18;
+  color: #f4f7fc;
+  font-size: 0.8em;
+}
+.aw-worldlab-search::placeholder {
+  color: #9db4d2;
+}
+.aw-worldlab-search:focus-visible {
+  outline: 2px solid #9be6ff;
+  outline-offset: 2px;
+}
+.aw-ui button.aw-worldlab-search-clear,
+button.aw-worldlab-search-clear {
+  min-height: 30px;
+  padding: 0.22rem 0.56rem;
+  border-radius: 0.45em;
+  border: 1px solid #486285;
+  background: #141c2c;
+  color: #f4f7fc;
+  font-size: 0.76em;
+  font-weight: 600;
+  cursor: pointer;
+}
+.aw-ui button.aw-worldlab-search-clear[hidden],
+button.aw-worldlab-search-clear[hidden],
+.aw-worldlab-showcase-item[hidden],
+.aw-worldlab-showcase-empty[hidden] {
+  display: none;
+}
+.aw-worldlab-cat-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.32rem;
+  margin-bottom: 0.45rem;
+}
+.aw-ui button.aw-worldlab-cat-filter,
+button.aw-worldlab-cat-filter {
+  min-height: 28px;
+  padding: 0.22rem 0.58rem;
+  border-radius: 999px;
+  border: 1px solid #486285;
+  background: #141c2c;
+  color: #f4f7fc;
+  font-size: 0.76em;
+  font-weight: 600;
+  cursor: pointer;
+}
+.aw-ui button.aw-worldlab-cat-filter[aria-pressed="true"],
+button.aw-worldlab-cat-filter[aria-pressed="true"] {
+  background: #1e3a5f;
+  border-color: #93e5ff;
+  color: #f8fafc;
+}
 .aw-worldlab-showcases {
   display: flex;
   flex-wrap: wrap;
   gap: 0.38rem;
+}
+.aw-worldlab-showcase-item {
+  display: inline-flex;
+  align-items: stretch;
+  gap: 2px;
+}
+.aw-ui button.aw-worldlab-showcase[hidden],
+button.aw-worldlab-showcase[hidden] {
+  display: none;
+}
+.aw-ui button.aw-worldlab-showcase-copy,
+button.aw-worldlab-showcase-copy {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 0.24rem 0.52rem;
+  border-radius: 999px;
+  border: 1px solid #7dd3fc;
+  background: #075985;
+  color: #f8fafc;
+  font-size: 0.72em;
+  font-weight: 700;
+  cursor: pointer;
+}
+.aw-ui button.aw-worldlab-showcase-copy:hover,
+button.aw-worldlab-showcase-copy:hover {
+  background: #0369a1;
+  border-color: #bae6fd;
+}
+.aw-worldlab-showcase-empty {
+  margin: 0.25rem 0 0;
+  font-size: 0.8em;
+  color: #c2d2e8;
 }
 .aw-ui button.aw-worldlab-showcase,
 button.aw-worldlab-showcase {
@@ -427,12 +547,14 @@ button.aw-worldlab-primary {
   .aw-ui button.aw-worldlab-card[aria-pressed="true"],
   .aw-ui button.aw-worldlab-band[aria-pressed="true"],
   .aw-ui button.aw-worldlab-showcase[aria-pressed="true"],
+  .aw-ui button.aw-worldlab-cat-filter[aria-pressed="true"],
   .aw-ui button.aw-worldlab-primary {
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
   }
   .aw-worldlab-select,
+  .aw-worldlab-search,
   .aw-worldlab-seed-input {
     background: Field;
     color: FieldText;
@@ -542,9 +664,18 @@ const panel: Panel = {
 
     let openBtn: HTMLButtonElement | null = null;
     let dialog: HTMLDialogElement | null = null;
+    let subEl: HTMLParagraphElement | null = null;
     let closeBtn: HTMLButtonElement | null = null;
     let presetButtons: Map<WorldLabPresetId, HTMLButtonElement> = new Map();
     let showcaseButtons: Map<string, HTMLButtonElement> = new Map();
+    let showcaseItems: Map<string, HTMLElement> = new Map();
+    let showcaseFilterButtons: Map<WorldLabShowcaseCategory, HTMLButtonElement> = new Map();
+    let showcaseSearchInput: HTMLInputElement | null = null;
+    let showcaseClearBtn: HTMLButtonElement | null = null;
+    let showcaseEmptyEl: HTMLParagraphElement | null = null;
+    let showcaseCountEl: HTMLElement | null = null;
+    let activeShowcaseCategory: WorldLabShowcaseCategory = 'all';
+    let showcaseQuery = '';
     let bandButtons: Map<WorldLabBands, HTMLButtonElement> = new Map();
     let bandNoteEl: HTMLParagraphElement | null = null;
     let physicsSectionEl: HTMLDivElement | null = null;
@@ -605,12 +736,45 @@ const panel: Panel = {
     };
 
     const syncControls = () => {
+      if (subEl) {
+        subEl.textContent = `Switch between Open Ringworlds, Island Three, Rama O’Neill cylinders, and ${generators.length} pluggable worldgen profiles.`;
+      }
       for (const [id, btn] of presetButtons) {
         setAttr(btn, 'aria-pressed', String(selection.preset === id));
       }
+      const visibleShowcases = filterWorldLabShowcaseCards(activeShowcaseCategory, showcaseQuery);
+      const visibleIds = new Set(visibleShowcases.map((c) => c.id));
+      const hasShowcaseFilter = activeShowcaseCategory !== 'all' || showcaseQuery.trim().length > 0;
+      if (showcaseSearchInput && showcaseSearchInput.value !== showcaseQuery) {
+        showcaseSearchInput.value = showcaseQuery;
+      }
+      if (showcaseClearBtn) {
+        showcaseClearBtn.hidden = !hasShowcaseFilter;
+      }
+      if (showcaseEmptyEl) {
+        showcaseEmptyEl.hidden = visibleShowcases.length > 0;
+      }
+      for (const cat of WORLD_LAB_SHOWCASE_CATEGORIES) {
+        const filterBtn = showcaseFilterButtons.get(cat.id);
+        if (filterBtn) {
+          setAttr(filterBtn, 'aria-pressed', String(activeShowcaseCategory === cat.id));
+        }
+      }
+      if (showcaseCountEl) {
+        const catMeta = WORLD_LAB_SHOWCASE_CATEGORIES.find((c) => c.id === activeShowcaseCategory);
+        showcaseCountEl.textContent = !hasShowcaseFilter
+          ? `${visibleShowcases.length} showcases`
+          : activeShowcaseCategory === 'all'
+            ? `${visibleShowcases.length} of ${WORLD_LAB_SHOWCASE_CARDS.length} matching`
+            : `${visibleShowcases.length} of ${WORLD_LAB_SHOWCASE_CARDS.length} · ${catMeta?.label ?? activeShowcaseCategory}`;
+      }
       for (const card of WORLD_LAB_SHOWCASE_CARDS) {
         const btn = showcaseButtons.get(card.id);
+        const itemWrap = showcaseItems.get(card.id);
+        const hidden = !visibleIds.has(card.id);
+        if (itemWrap) itemWrap.hidden = hidden;
         if (!btn) continue;
+        btn.hidden = hidden;
         const matched =
           selection.preset === card.preset &&
           selection.ends === card.ends &&
@@ -770,7 +934,123 @@ const panel: Panel = {
         if (!destroyed) closeDialog();
       });
 
+      const copyUrlToClipboard = (fullUrl: string, okStatus: string, okToast: string) => {
+        const writeFallback = (): Promise<void> => {
+          if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+            return navigator.clipboard.writeText(fullUrl);
+          }
+          if (doc.body && typeof doc.execCommand === 'function') {
+            const ta = doc.createElement('textarea');
+            try {
+              ta.value = fullUrl;
+              ta.setAttribute('readonly', '');
+              ta.setAttribute('aria-hidden', 'true');
+              ta.style.position = 'fixed';
+              ta.style.opacity = '0';
+              ta.style.pointerEvents = 'none';
+              doc.body.appendChild(ta);
+              ta.select();
+              if (doc.execCommand('copy')) return Promise.resolve();
+            } finally {
+              ta.remove();
+            }
+          }
+          return Promise.reject(new Error('Clipboard unavailable'));
+        };
+        const writer = api.copyText ?? writeFallback;
+        void Promise.resolve()
+          .then(() => writer(fullUrl))
+          .then(
+            () => {
+              if (!destroyed && copyStatusEl) copyStatusEl.textContent = okStatus;
+              if (!destroyed) toast(okToast);
+            },
+            () => {
+              if (!destroyed && copyStatusEl) {
+                copyStatusEl.textContent = 'Could not copy shareable link.';
+              }
+              if (!destroyed) toast('Could not copy link');
+            },
+          );
+      };
+
+      showcaseSearchInput = h('input', {
+        type: 'search',
+        role: 'searchbox',
+        class: 'aw-worldlab-search',
+        'aria-label': 'Filter showcase worlds and generators',
+        placeholder: 'Search showcases, generators, or biomes…',
+        autocomplete: 'off',
+      }) as HTMLInputElement;
+      showcaseSearchInput.addEventListener('input', () => {
+        if (destroyed || !showcaseSearchInput) return;
+        showcaseQuery = showcaseSearchInput.value;
+        syncControls();
+      });
+
+      showcaseClearBtn = h(
+        'button',
+        {
+          type: 'button',
+          class: 'aw-worldlab-search-clear',
+          'data-action': 'clear-showcase-search',
+          hidden: true,
+        },
+        'Clear',
+      ) as HTMLButtonElement;
+      showcaseClearBtn.addEventListener('click', () => {
+        if (destroyed) return;
+        showcaseQuery = '';
+        activeShowcaseCategory = 'all';
+        syncControls();
+        showcaseSearchInput?.focus();
+      });
+
+      const showcaseSearchRow = h(
+        'div',
+        { class: 'aw-worldlab-search-row' },
+        showcaseSearchInput,
+        showcaseClearBtn,
+      );
+
+      showcaseFilterButtons = new Map();
+      const showcaseFilterRow = h('div', {
+        class: 'aw-worldlab-cat-filters',
+        role: 'group',
+        'aria-label': 'Filter showcase worlds by category',
+      });
+      for (const cat of WORLD_LAB_SHOWCASE_CATEGORIES) {
+        const btn = h(
+          'button',
+          {
+            type: 'button',
+            class: 'aw-worldlab-cat-filter',
+            'data-showcase-category': cat.id,
+            'aria-pressed': String(cat.id === activeShowcaseCategory),
+          },
+          cat.label,
+        ) as HTMLButtonElement;
+        btn.addEventListener('click', () => {
+          if (destroyed) return;
+          activeShowcaseCategory = cat.id;
+          syncControls();
+        });
+        showcaseFilterButtons.set(cat.id, btn);
+        showcaseFilterRow.append(btn);
+      }
+      showcaseCountEl = h(
+        'span',
+        {
+          class: 'aw-worldlab-showcase-count',
+          'data-showcase-count': '',
+          role: 'status',
+          'aria-live': 'polite',
+        },
+        `${WORLD_LAB_SHOWCASE_CARDS.length} showcases`,
+      );
+
       showcaseButtons = new Map();
+      showcaseItems = new Map();
       const showcaseRow = h('div', {
         class: 'aw-worldlab-showcases',
         role: 'group',
@@ -801,9 +1081,45 @@ const panel: Panel = {
           populateGeneratorOptions();
           syncControls();
         });
+
+        const cardCopyBtn = h(
+          'button',
+          {
+            type: 'button',
+            class: 'aw-worldlab-showcase-copy',
+            'data-action': 'copy-showcase-link',
+            'data-showcase-copy': card.id,
+            'aria-label': `Copy shareable link for ${card.label}`,
+            title: `Copy launch link for ${card.label} (${card.generator})`,
+          },
+          'Copy Link',
+        ) as HTMLButtonElement;
+        cardCopyBtn.addEventListener('click', () => {
+          if (destroyed) return;
+          const relUrl = buildShowcaseCardUrl(currentHref, card, {
+            ...(selection.seed !== undefined ? { seed: selection.seed } : {}),
+            livingExplore: selection.livingExplore !== false,
+          });
+          const full = `${api.origin ?? doc.defaultView?.location?.origin ?? 'https://arcward.app'}${relUrl}`;
+          copyUrlToClipboard(full, `Copied ${card.label} link.`, `Copied ${card.label} link`);
+        });
+
+        const itemWrap = h(
+          'div',
+          { class: 'aw-worldlab-showcase-item', 'data-showcase-item': card.id },
+          btn,
+          cardCopyBtn,
+        );
         showcaseButtons.set(card.id, btn);
-        showcaseRow.append(btn);
+        showcaseItems.set(card.id, itemWrap);
+        showcaseRow.append(itemWrap);
       }
+
+      showcaseEmptyEl = h(
+        'p',
+        { class: 'aw-worldlab-showcase-empty', 'data-showcase-empty': 'true', hidden: true },
+        'No showcase worlds match your search or category filter.',
+      ) as HTMLParagraphElement;
 
       presetButtons = new Map();
       const presetGrid = h('div', {
@@ -1034,19 +1350,7 @@ const panel: Panel = {
         if (destroyed) return;
         const targetUrl = buildWorldLabUrl(currentHref, selection);
         const full = `${api.origin ?? doc.defaultView?.location?.origin ?? 'https://arcward.app'}${targetUrl}`;
-        const writer = api.copyText ?? ((t: string) => navigator.clipboard.writeText(t));
-        void Promise.resolve()
-          .then(() => writer(full))
-          .then(
-            () => {
-              if (copyStatusEl) copyStatusEl.textContent = 'Copied shareable World Lab link.';
-              toast('Copied World Lab link');
-            },
-            () => {
-              if (copyStatusEl) copyStatusEl.textContent = 'Could not copy shareable link.';
-              toast('Could not copy link');
-            },
-          );
+        copyUrlToClipboard(full, 'Copied shareable World Lab link.', 'Copied World Lab link');
       });
 
       const launchBtn = h(
@@ -1068,6 +1372,12 @@ const panel: Panel = {
         );
       });
 
+      subEl = h(
+        'p',
+        { class: 'aw-worldlab-sub' },
+        `Switch between Open Ringworlds, Island Three, Rama O’Neill cylinders, and ${generators.length} pluggable worldgen profiles.`,
+      ) as HTMLParagraphElement;
+
       const dlg = h(
         'dialog',
         {
@@ -1081,16 +1391,20 @@ const panel: Panel = {
           h('h2', { id: titleId, class: 'aw-worldlab-title' }, 'World Lab · Geometry & Generator'),
           closeBtn,
         ),
-        h(
-          'p',
-          { class: 'aw-worldlab-sub' },
-          'Switch between Open Ringworlds, Island Three, Rama O’Neill cylinders, and 11 pluggable worldgen profiles.',
-        ),
+        subEl,
         h(
           'div',
           { class: 'aw-worldlab-section' },
-          h('span', { class: 'aw-worldlab-label' }, '1-Click Showcase Presets'),
+          h(
+            'div',
+            { class: 'aw-worldlab-showcase-head' },
+            h('span', { class: 'aw-worldlab-label' }, '1-Click Showcase Presets'),
+            showcaseCountEl,
+          ),
+          showcaseSearchRow,
+          showcaseFilterRow,
           showcaseRow,
+          showcaseEmptyEl,
         ),
         h(
           'div',
@@ -1173,9 +1487,18 @@ const panel: Panel = {
       closeDialog();
       openBtn = null;
       dialog = null;
+      subEl = null;
       closeBtn = null;
       presetButtons.clear();
       showcaseButtons.clear();
+      showcaseItems.clear();
+      showcaseFilterButtons.clear();
+      showcaseSearchInput = null;
+      showcaseClearBtn = null;
+      showcaseEmptyEl = null;
+      showcaseCountEl = null;
+      activeShowcaseCategory = 'all';
+      showcaseQuery = '';
       bandButtons.clear();
       bandNoteEl = null;
       physicsSectionEl = null;

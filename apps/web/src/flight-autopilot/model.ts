@@ -12,7 +12,6 @@ import {
   CRUISE_AGL_PRESETS_M,
   CRUISE_SPEED_PRESETS_MPS,
   type CruiseAltitudePreset,
-  CYLINDER_MAX_ALTITUDE_FRAC,
   createFlightAutopilotState,
   type FlightAutopilotHeightSampler,
   type FlightAutopilotState,
@@ -27,6 +26,10 @@ export const FLIGHT_AUTOPILOT_HOTKEY_CODE = 'Equal';
 export const FLIGHT_AUTOPILOT_HOTKEY_LABEL = 'Alt+Shift+=';
 /** Pointer drag threshold (CSS px) that immediately disengages autopilot for manual camera control. */
 export const AUTOPILOT_DRAG_YIELD_PX = 8;
+/** Strict closed O'Neill cylinder altitude ceiling fraction (`<= 0.85 * R`). */
+export const FLIGHT_AUTOPILOT_CYLINDER_ALT_CAP_FRAC = 0.85;
+/** Near-axis cruise altitude fraction on closed O'Neill cylinders (`0.72 * R`). */
+export const FLIGHT_AUTOPILOT_AXIS_FRAC = 0.72;
 
 const TWO_PI = 2 * Math.PI;
 const INV_TILE_BASE = 1 / TILE_BASE_M;
@@ -45,6 +48,10 @@ const MANUAL_OVERRIDE_KEY_CODES = new Set([
 
 export type FlightAutopilotPresetId = 'off' | 'low-skim' | 'scenic' | 'horizon' | 'orbit';
 
+export type FlightAutopilotAltitudePresetId = 'low-180' | 'vista-650' | 'high-1600' | 'axis-072r';
+
+export type FlightAutopilotHeadingSnapId = 'spinward' | 'rim-plus' | 'anti-spin' | 'rim-minus';
+
 export type FlightAutopilotYieldReason =
   | 'manual-mode'
   | 'manual-key'
@@ -52,6 +59,106 @@ export type FlightAutopilotYieldReason =
   | 'escape'
   | 'ring-change'
   | 'stop';
+
+export interface FlightAutopilotAltitudePresetMeta {
+  readonly id: FlightAutopilotAltitudePresetId;
+  readonly label: string;
+  readonly shortLabel: string;
+  readonly description: string;
+  readonly baseAglM: number | null;
+  readonly cylinderFrac?: number;
+  readonly cylinderOnly?: boolean;
+}
+
+export const FLIGHT_AUTOPILOT_ALTITUDE_PRESETS: readonly FlightAutopilotAltitudePresetMeta[] =
+  Object.freeze([
+    {
+      id: 'low-180',
+      label: 'Low 180 m',
+      shortLabel: 'Low 180 m',
+      description: 'Low scenic glide over valleys, rivers & coastlines',
+      baseAglM: 180,
+    },
+    {
+      id: 'vista-650',
+      label: 'Vista 650 m',
+      shortLabel: 'Vista 650 m',
+      description: 'Mid-high panoramic altitude across regions & biomes',
+      baseAglM: 650,
+    },
+    {
+      id: 'high-1600',
+      label: 'High 1,600 m',
+      shortLabel: 'High 1,600 m',
+      description: 'High-altitude horizon vista (clamped <= 0.85 R on cylinders)',
+      baseAglM: 1600,
+    },
+    {
+      id: 'axis-072r',
+      label: 'Axis 0.72 R',
+      shortLabel: 'Axis 0.72 R',
+      description: 'Low-G near-axis cruise inside closed O’Neill cylinders',
+      baseAglM: null,
+      cylinderFrac: FLIGHT_AUTOPILOT_AXIS_FRAC,
+      cylinderOnly: true,
+    },
+  ]);
+
+export interface FlightAutopilotHeadingSnapMeta {
+  readonly id: FlightAutopilotHeadingSnapId;
+  readonly label: string;
+  readonly shortLabel: string;
+  readonly headingDeg: number;
+  readonly headingRad: number;
+  readonly description: string;
+}
+
+export const FLIGHT_AUTOPILOT_HEADING_SNAPS: readonly FlightAutopilotHeadingSnapMeta[] =
+  Object.freeze([
+    {
+      id: 'spinward',
+      label: 'Spinward 0°',
+      shortLabel: 'Spinward 0°',
+      headingDeg: 0,
+      headingRad: 0,
+      description: 'Cruise spinward (+s) along the ring circumference',
+    },
+    {
+      id: 'rim-plus',
+      label: '+Rim 90°',
+      shortLabel: '+Rim 90°',
+      headingDeg: 90,
+      headingRad: Math.PI * 0.5,
+      description: 'Cruise cross-ring toward +Rim (+u)',
+    },
+    {
+      id: 'anti-spin',
+      label: 'Anti-Spin 180°',
+      shortLabel: 'Anti-Spin 180°',
+      headingDeg: 180,
+      headingRad: Math.PI,
+      description: 'Cruise anti-spinward (-s) along the ring circumference',
+    },
+    {
+      id: 'rim-minus',
+      label: '-Rim 270°',
+      shortLabel: '-Rim 270°',
+      headingDeg: 270,
+      headingRad: -Math.PI * 0.5,
+      description: 'Cruise cross-ring toward -Rim (-u)',
+    },
+  ]);
+
+export interface FlightAutopilotOneillCorridorStatus {
+  readonly supported: boolean;
+  readonly bandPairs: number;
+  readonly stripKind: 'land' | 'window' | 'open';
+  readonly stripIndex: number;
+  readonly stripLabel: string;
+  readonly layoutLabel: string;
+  readonly guardStatus: 'steering' | 'armed' | 'off' | 'n/a';
+  readonly guardLabel: string;
+}
 
 export interface FlightAutopilotPresetMeta {
   readonly id: FlightAutopilotPresetId;
@@ -130,12 +237,16 @@ export interface FlightAutopilotTelemetry {
   readonly active: boolean;
   readonly altitudeM: number;
   readonly aglM: number;
+  readonly targetAglM: number;
+  readonly altitudePresetId: FlightAutopilotAltitudePresetId | null;
   readonly speedMps: number;
   readonly headingDeg: number;
+  readonly headingSnapId: FlightAutopilotHeadingSnapId | null;
   readonly bankDeg: number;
   readonly activeGuards: readonly string[];
   readonly stayOnLandStrip: boolean;
   readonly supportsLandStrip: boolean;
+  readonly corridor: FlightAutopilotOneillCorridorStatus;
 }
 
 export interface FlightAutopilotSession {
@@ -146,6 +257,9 @@ export interface FlightAutopilotSession {
   speedMps: number;
   verticalSpeedMps: number;
   desiredHeadingRad: number;
+  altitudePresetId: FlightAutopilotAltitudePresetId | null;
+  targetAglOverrideM: number | null;
+  headingSnapId: FlightAutopilotHeadingSnapId | null;
   orbitTarget: FlightAutopilotTarget | null;
   stayOnLandStrip: boolean;
   guidance: FlightAutopilotState;
@@ -172,14 +286,185 @@ export function getFlightAutopilotPreset(id: FlightAutopilotPresetId): FlightAut
 }
 
 /**
+ * Normalizes O'Neill Option B cylinder band pairs so both even (`bands: 6` = 6 total strips) and
+ * odd (`bands: 3` = 3 land+window pairs) resolve consistently to `3` pairs (`3L+3W`).
+ */
+export function resolveOneillBandPairs(
+  spec: Pick<RingSpec, 'ends' | 'bands'> | null | undefined,
+): number {
+  if (spec?.ends !== 'caps') return 0;
+  const raw = spec.bands;
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 2) return 0;
+  const n = Math.floor(raw);
+  return n % 2 === 0 ? Math.min(12, Math.floor(n / 2)) : Math.min(12, n);
+}
+
+/**
  * True when the active habitat is a closed O'Neill Option B banded cylinder (`ends === 'caps'` and
  * `bands >= 2`), where the "Stay on Land Strip" corridor guard is meaningful.
  */
 export function supportsLandStripGuard(
   spec: Pick<RingSpec, 'ends' | 'bands'> | null | undefined,
 ): boolean {
-  if (spec?.ends !== 'caps') return false;
-  return typeof spec.bands === 'number' && Number.isFinite(spec.bands) && spec.bands >= 2;
+  return resolveOneillBandPairs(spec) > 0;
+}
+
+/**
+ * Computes the live O'Neill Option B strip corridor readout (Land vs Glass Window strip, 1-based
+ * strip index, normalized `NL+NW` layout, and corridor-guard status) matching `@arcward/sim`.
+ */
+export function resolveOneillStripCorridor(
+  spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands'> | null | undefined,
+  pos: RingPos,
+  stayOnLandStrip: boolean,
+  guardActive: boolean,
+): FlightAutopilotOneillCorridorStatus {
+  const bandPairs = resolveOneillBandPairs(spec);
+  if (bandPairs <= 0 || !spec) {
+    return {
+      supported: false,
+      bandPairs: 0,
+      stripKind: 'open',
+      stripIndex: 0,
+      stripLabel: 'Open Ring',
+      layoutLabel: 'Open',
+      guardStatus: 'n/a',
+      guardLabel: 'Open habitat',
+    };
+  }
+  const C =
+    Number.isFinite(spec.circumferenceM) && spec.circumferenceM > TILE_BASE_M
+      ? spec.circumferenceM
+      : 20_480;
+  const f = floorMod(absS(pos), C) / C;
+  const pairFloat = f * bandPairs;
+  const pairIdx = Math.floor(pairFloat) % bandPairs;
+  const phase = pairFloat - Math.floor(pairFloat);
+  const stripKind: 'land' | 'window' = phase < 0.5 ? 'land' : 'window';
+  const stripIndex = pairIdx + 1;
+  const layoutLabel = `${bandPairs}L+${bandPairs}W`;
+  const stripLabel =
+    stripKind === 'land'
+      ? `Land Strip ${stripIndex}/${bandPairs}`
+      : `Glass Window Strip ${stripIndex}/${bandPairs}`;
+
+  let guardStatus: 'steering' | 'armed' | 'off';
+  let guardLabel: string;
+  if (!stayOnLandStrip) {
+    guardStatus = 'off';
+    guardLabel = 'Corridor guard off (free window flight)';
+  } else if (guardActive) {
+    guardStatus = 'steering';
+    guardLabel = 'Corridor guard steering back to Land Strip';
+  } else if (stripKind === 'window') {
+    guardStatus = 'armed';
+    guardLabel = 'Corridor guard armed (will steer into Land Strip)';
+  } else {
+    guardStatus = 'armed';
+    guardLabel = 'Corridor guard armed (inside habitable Land Strip)';
+  }
+
+  return {
+    supported: true,
+    bandPairs,
+    stripKind,
+    stripIndex,
+    stripLabel,
+    layoutLabel,
+    guardStatus,
+    guardLabel,
+  };
+}
+
+/** Looks up metadata for a 1-click altitude preset ID. */
+export function getFlightAutopilotAltitudePreset(
+  id: FlightAutopilotAltitudePresetId,
+): FlightAutopilotAltitudePresetMeta {
+  for (const preset of FLIGHT_AUTOPILOT_ALTITUDE_PRESETS) {
+    if (preset.id === id) return preset;
+  }
+  return FLIGHT_AUTOPILOT_ALTITUDE_PRESETS[0] as FlightAutopilotAltitudePresetMeta;
+}
+
+/** Looks up metadata for a cardinal heading snap ID. */
+export function getFlightAutopilotHeadingSnap(
+  id: FlightAutopilotHeadingSnapId,
+): FlightAutopilotHeadingSnapMeta {
+  for (const snap of FLIGHT_AUTOPILOT_HEADING_SNAPS) {
+    if (snap.id === id) return snap;
+  }
+  return FLIGHT_AUTOPILOT_HEADING_SNAPS[0] as FlightAutopilotHeadingSnapMeta;
+}
+
+/** Clamps a target autopilot altitude safely (`<= 0.85 * R` on closed O'Neill cylinders). */
+export function clampAutopilotAltitudeM(
+  targetM: number,
+  spec: Pick<RingSpec, 'ends' | 'radiusM'> | null | undefined,
+): number {
+  const safeTarget = Number.isFinite(targetM) ? Math.max(10, targetM) : 180;
+  if (spec?.ends === 'caps' && Number.isFinite(spec.radiusM) && spec.radiusM > 0) {
+    const maxCylinderM = Math.max(
+      10,
+      Math.floor(spec.radiusM * FLIGHT_AUTOPILOT_CYLINDER_ALT_CAP_FRAC),
+    );
+    return Math.min(safeTarget, maxCylinderM);
+  }
+  return safeTarget;
+}
+
+/** Resolves a 1-click altitude preset to target meters, clamped strictly `<= 0.85 * R` on cylinders. */
+export function resolveAutopilotAltitudePresetM(
+  id: FlightAutopilotAltitudePresetId,
+  spec: Pick<RingSpec, 'ends' | 'radiusM'> | null | undefined,
+): number {
+  const meta = getFlightAutopilotAltitudePreset(id);
+  if (meta.cylinderFrac !== undefined) {
+    if (spec?.ends === 'caps' && Number.isFinite(spec.radiusM) && spec.radiusM > 0) {
+      return clampAutopilotAltitudeM(Math.round(spec.radiusM * meta.cylinderFrac), spec);
+    }
+    return clampAutopilotAltitudeM(1600, spec);
+  }
+  return clampAutopilotAltitudeM(meta.baseAglM ?? 180, spec);
+}
+
+/** Returns the altitude presets visible for the active habitat (`Axis 0.72 R` on closed cylinders only). */
+export function getVisibleAltitudePresets(
+  spec: Pick<RingSpec, 'ends'> | null | undefined,
+): readonly FlightAutopilotAltitudePresetMeta[] {
+  const isCylinder = spec?.ends === 'caps';
+  return FLIGHT_AUTOPILOT_ALTITUDE_PRESETS.filter((p) => !p.cylinderOnly || isCylinder);
+}
+
+/** Applies a 1-click altitude preset to an autopilot session, returning the clamped target meters. */
+export function applyAutopilotAltitudePreset(
+  session: FlightAutopilotSession,
+  id: FlightAutopilotAltitudePresetId,
+  spec: Pick<RingSpec, 'ends' | 'radiusM'> | null | undefined,
+): number {
+  const targetM = resolveAutopilotAltitudePresetM(id, spec);
+  session.altitudePresetId = id;
+  session.targetAglOverrideM = targetM;
+  if (session.orbitTarget) {
+    session.orbitTarget = {
+      ...session.orbitTarget,
+      pos: {
+        ...session.orbitTarget.pos,
+        h: targetM,
+      },
+    };
+  }
+  return targetM;
+}
+
+/** Snaps an autopilot session's desired cruise heading to a cardinal ring direction (`0°/90°/180°/270°`). */
+export function applyAutopilotHeadingSnap(
+  session: FlightAutopilotSession,
+  id: FlightAutopilotHeadingSnapId,
+): FlightAutopilotHeadingSnapMeta {
+  const snap = getFlightAutopilotHeadingSnap(id);
+  session.headingSnapId = snap.id;
+  session.desiredHeadingRad = snap.headingRad;
+  return snap;
 }
 
 /**
@@ -229,6 +514,9 @@ export function createFlightAutopilotSession(
     speedMps: 0,
     verticalSpeedMps: 0,
     desiredHeadingRad: yawRad,
+    altitudePresetId: null,
+    targetAglOverrideM: null,
+    headingSnapId: null,
     orbitTarget: null,
     stayOnLandStrip,
     guidance: createFlightAutopilotState('cruise'),
@@ -254,6 +542,9 @@ export function engageAutopilotPreset(
     1.2,
   );
   session.desiredHeadingRad = session.yawRad;
+  session.altitudePresetId = null;
+  session.targetAglOverrideM = null;
+  session.headingSnapId = null;
   session.preset = preset;
   session.verticalSpeedMps = 0;
 
@@ -312,6 +603,10 @@ export function stepAutopilotSession(
   const safeDt = clamp(Number.isFinite(dtS) ? dtS : 1 / 60, 0.001, 0.2);
   const meta = getFlightAutopilotPreset(session.preset);
   const targetSpeed = meta.targetSpeedMps * (reducedMotion ? 0.65 : 1);
+  const effectiveTargetAglM = clampAutopilotAltitudeM(
+    session.targetAglOverrideM ?? meta.targetAglM,
+    spec,
+  );
   const mode = session.preset === 'orbit' ? 'orbit' : 'cruise';
   const stripGuard = session.stayOnLandStrip && supportsLandStripGuard(spec);
 
@@ -324,8 +619,8 @@ export function stepAutopilotSession(
       speedMps: Math.max(12, session.speedMps),
       verticalSpeedMps: session.verticalSpeedMps,
       mode,
-      altitudePreset: meta.altitudePreset,
-      targetAglM: meta.targetAglM,
+      altitudePreset: session.targetAglOverrideM === null ? meta.altitudePreset : undefined,
+      targetAglM: effectiveTargetAglM,
       targetSpeedMps: targetSpeed,
       desiredHeadingRad: session.desiredHeadingRad,
       target: session.orbitTarget,
@@ -353,6 +648,7 @@ export function stepAutopilotSession(
   // the new safe heading so we don't oscillate straight back into the cap/window.
   if (guidance.cylinderCapGuardActive || guidance.landStripGuardActive) {
     session.desiredHeadingRad = session.yawRad;
+    session.headingSnapId = null;
   }
 
   // Integrate horizontal (s, u) wrap-safely around circumference C.
@@ -377,7 +673,7 @@ export function stepAutopilotSession(
   const minFloorH = Math.max(0, safeGroundH) + 6;
   if (nextH < minFloorH) nextH = minFloorH;
   if (spec.ends === 'caps' && Number.isFinite(spec.radiusM) && spec.radiusM > 0) {
-    const maxCylinderH = spec.radiusM * (CYLINDER_MAX_ALTITUDE_FRAC + 0.02);
+    const maxCylinderH = spec.radiusM * FLIGHT_AUTOPILOT_CYLINDER_ALT_CAP_FRAC;
     if (nextH > maxCylinderH) nextH = maxCylinderH;
   }
 
@@ -397,7 +693,7 @@ export function stepAutopilotSession(
 /** Builds a clean, display-ready telemetry snapshot for the autopilot HUD and dialog. */
 export function buildAutopilotTelemetry(
   session: FlightAutopilotSession,
-  spec: Pick<RingSpec, 'ends' | 'bands'> | null | undefined,
+  spec: Pick<RingSpec, 'circumferenceM' | 'radiusM' | 'ends' | 'bands'> | null | undefined,
 ): FlightAutopilotTelemetry {
   const active = session.preset !== 'off';
   const activeGuards: string[] = [];
@@ -410,17 +706,31 @@ export function buildAutopilotTelemetry(
   const headingDeg = Math.round(floorMod(session.yawRad * RAD_TO_DEG, 360));
   const bankDeg = Math.round(session.guidance.commandedBankRad * RAD_TO_DEG);
   const aglM = Math.max(0, session.pos.h - Math.max(0, session.lastGroundH));
+  const meta = getFlightAutopilotPreset(session.preset);
+  const targetAglM = active
+    ? Math.round(clampAutopilotAltitudeM(session.targetAglOverrideM ?? meta.targetAglM, spec))
+    : 0;
+  const corridor = resolveOneillStripCorridor(
+    spec,
+    session.pos,
+    session.stayOnLandStrip,
+    active && session.guidance.landStripGuardActive,
+  );
 
   return {
     preset: session.preset,
     active,
     altitudeM: Math.round(session.pos.h),
     aglM: Math.round(aglM),
+    targetAglM,
+    altitudePresetId: session.altitudePresetId,
     speedMps: Math.round(active ? session.speedMps : 0),
     headingDeg,
+    headingSnapId: session.headingSnapId,
     bankDeg,
     activeGuards,
     stayOnLandStrip: session.stayOnLandStrip,
-    supportsLandStrip: supportsLandStripGuard(spec),
+    supportsLandStrip: corridor.supported,
+    corridor,
   };
 }

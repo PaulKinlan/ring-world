@@ -49,8 +49,25 @@ function contrastRatio(fgCss: string, bgCss: string): number {
 describe('sound-mixer (Chromium)', () => {
   it('mounts WCAG AA mixer, toggles via Alt+Shift+4, updates sliders/mono/mute, closes via capture-phase Escape, and cleans up on stop()', () => {
     localStorage.removeItem(SOUND_MIXER_STORAGE_KEY);
-    const spec = ringSpecFromName('island-three', cylinderPresets.islandThree).spec;
-    const app = { spec } as unknown as App;
+    const baseSpec = ringSpecFromName('island-three', cylinderPresets.islandThree).spec;
+    const circM = 20_480;
+    const stripLen = circM / 6;
+    const spec = { ...baseSpec, ends: 'caps' as const, bands: 3, circumferenceM: circM };
+    const viewListeners = new Set<
+      (m: { pos: { ts0: number; s: number; u: number; h: number } }) => void
+    >();
+    const app = {
+      spec,
+      sim: {
+        on(
+          type: string,
+          fn: (m: { pos: { ts0: number; s: number; u: number; h: number } }) => void,
+        ) {
+          if (type === 'view') viewListeners.add(fn);
+          return () => viewListeners.delete(fn);
+        },
+      },
+    } as unknown as App;
     const a11yPatches: Array<Record<string, unknown>> = [];
     const onPatch = (ev: Event) => {
       a11yPatches.push((ev as CustomEvent<Record<string, unknown>>).detail);
@@ -101,22 +118,57 @@ describe('sound-mixer (Chromium)', () => {
       expect(ctrl.getState().mono).toBe(true);
       expect(a11yPatches.some((p) => p.monoAudio === true)).toBe(true);
 
+      // Live Habitat & Option B Acoustic Status Strip (Atmospheric + Land Strip 1/3 -> Glass Window Strip 1/3)
+      const atmoPill = panel?.querySelector('.aw-sm-atmo-pill') as HTMLElement | null;
+      const stripPill = panel?.querySelector('.aw-sm-strip-pill') as HTMLElement | null;
+      expect(atmoPill?.textContent).toBe('Atmospheric');
+      expect(stripPill?.hidden).toBe(false);
+      expect(stripPill?.textContent).toBe('Land Strip 1/3');
+      const atmoStyle = getComputedStyle(atmoPill as HTMLElement);
+      const stripStyle = getComputedStyle(stripPill as HTMLElement);
+      expect(contrastRatio(atmoStyle.color, atmoStyle.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+      expect(contrastRatio(stripStyle.color, stripStyle.backgroundColor)).toBeGreaterThanOrEqual(
+        4.5,
+      );
+      for (const fn of viewListeners) {
+        fn({ pos: { ts0: 0, s: stripLen * 1.5, u: 0, h: 4 } });
+      }
+      expect(stripPill?.textContent).toBe('Glass Window Strip 1/3');
+      expect(stripPill?.dataset.strip).toBe('window-strip');
+      const winStripStyle = getComputedStyle(stripPill as HTMLElement);
+      expect(
+        contrastRatio(winStripStyle.color, winStripStyle.backgroundColor),
+      ).toBeGreaterThanOrEqual(4.5);
+
       // 5 acoustic preset buttons with WCAG AA contrast + aria-live announcement
       const presetButtons = panel?.querySelectorAll('.aw-sm-preset-btn') ?? [];
       expect(presetButtons.length).toBe(5);
-      const stormBtn = panel?.querySelector(
-        '.aw-sm-preset-btn[data-preset="storm"]',
+      const natureBtn = panel?.querySelector(
+        '.aw-sm-preset-btn[data-preset="nature"]',
       ) as HTMLButtonElement | null;
-      expect(stormBtn).not.toBeNull();
-      stormBtn?.click();
-      expect(stormBtn?.getAttribute('aria-pressed')).toBe('true');
-      expect(ctrl.getState().preset).toBe('storm');
+      expect(natureBtn).not.toBeNull();
+      natureBtn?.click();
+      expect(natureBtn?.getAttribute('aria-pressed')).toBe('true');
+      expect(ctrl.getState().preset).toBe('nature');
       const liveRegion = panel?.querySelector('.aw-sm-live[aria-live="polite"]');
-      expect(liveRegion?.textContent).toContain('Storm Immersion');
-      const stormStyle = getComputedStyle(stormBtn as HTMLElement);
-      expect(contrastRatio(stormStyle.color, panelStyle.backgroundColor)).toBeGreaterThanOrEqual(
+      expect(liveRegion?.textContent).toContain('Nature Focus');
+      const natureStyle = getComputedStyle(natureBtn as HTMLElement);
+      expect(contrastRatio(natureStyle.color, panelStyle.backgroundColor)).toBeGreaterThanOrEqual(
         4.5,
       );
+      const silentBtn = panel?.querySelector(
+        '.aw-sm-preset-btn[data-preset="silent"]',
+      ) as HTMLButtonElement | null;
+      silentBtn?.click();
+      expect(ctrl.getState().preset).toBe('silent');
+      expect(ctrl.getState().muted).toBe(true);
+      expect(liveRegion?.textContent).toContain('Silent');
+      const balancedBtn = panel?.querySelector(
+        '.aw-sm-preset-btn[data-preset="balanced"]',
+      ) as HTMLButtonElement | null;
+      balancedBtn?.click();
+      expect(ctrl.getState().preset).toBe('balanced');
+      expect(ctrl.getState().muted).toBe(false);
 
       // Live engine telemetry chips update on audio-director status event
       document.dispatchEvent(
@@ -148,11 +200,32 @@ describe('sound-mixer (Chromium)', () => {
       expect(ctrl.expanded).toBe(true);
       document.documentElement.classList.remove('aw-clean');
 
-      // Docked at bottom: 14px; right: 372px — clears .aw-lock-hint, PERFORMANCE, PRIVACY, and bottom-center toasts/captions
+      // Docked at bottom: 14px; right: 372px — clears .aw-lock-hint, PERFORMANCE, PRIVACY, and yields above visible .aw-toast.aw-show
       const rootStyle = getComputedStyle(root as HTMLElement);
       expect(rootStyle.bottom).toBe('14px');
       expect(rootStyle.right).toBe('372px');
       expect(rootStyle.flexDirection).toBe('column-reverse');
+
+      const toast = document.createElement('div');
+      toast.className = 'aw-toast aw-show';
+      document.body.appendChild(toast);
+      expect(getComputedStyle(root as HTMLElement).bottom).toBe('68px');
+
+      const captions = document.createElement('div');
+      captions.className = 'aw-p-audio-captions';
+      document.body.appendChild(captions);
+      // Empty captions container does not shift above the toast
+      expect(getComputedStyle(root as HTMLElement).bottom).toBe('68px');
+
+      captions.textContent = 'Wind gust';
+      expect(getComputedStyle(root as HTMLElement).bottom).toBe('108px');
+
+      toast.classList.remove('aw-show');
+      expect(getComputedStyle(root as HTMLElement).bottom).toBe('108px');
+      captions.hidden = true;
+      expect(getComputedStyle(root as HTMLElement).bottom).toBe('14px');
+      captions.remove();
+      toast.remove();
 
       // Capture-phase Escape yields to [aria-modal="true"], then closes cleanly when clear
       const modal = document.createElement('div');

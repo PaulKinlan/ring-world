@@ -336,6 +336,66 @@ export interface WebMcpNavigateHabitatResponse {
   readonly clampedAltitude: boolean;
 }
 
+export interface WebMcpCompareGeneratorsItem {
+  readonly id: string;
+  readonly label: string;
+  readonly summary: string;
+  readonly ends: RingEnds;
+  readonly bands: number;
+  readonly supportsEnds: readonly RingEnds[];
+  readonly sampleCount: number;
+  readonly minH: number;
+  readonly maxH: number;
+  readonly meanH: number;
+  readonly reliefM: number;
+  readonly landFraction: number;
+  readonly waterFraction: number;
+  readonly safePos: RingPos;
+  readonly stripStatus: WebMcpHabitatStripStatus;
+  readonly optionBSafe: boolean;
+  readonly launchUrl: string;
+}
+
+export interface WebMcpCompareGeneratorsResponse {
+  readonly ringKey: string;
+  readonly requestedEnds: RingEnds | null;
+  readonly requestedBands: number | null;
+  readonly count: number;
+  readonly comparisons: readonly WebMcpCompareGeneratorsItem[];
+}
+
+export interface WebMcpExpeditionBriefLandStrip {
+  readonly stripNumber: number;
+  readonly landStripIndex: number;
+  readonly pos: RingPos;
+}
+
+export interface WebMcpExpeditionBriefResponse {
+  readonly ring: string;
+  readonly habitatClass: WebMcpHabitatClass;
+  readonly ends: RingEnds;
+  readonly bands: number;
+  readonly normalizedStripCount: number;
+  readonly landStripCount: number;
+  readonly windowStripCount: number;
+  readonly generator: {
+    readonly id: string;
+    readonly label: string;
+    readonly summary: string;
+  };
+  readonly currentPos: RingPos;
+  readonly currentAbsSM: number;
+  readonly currentStripStatus: WebMcpHabitatStripStatus;
+  readonly currentStripIndex: number;
+  readonly avoidWindowStripsRecommended: boolean;
+  readonly landStrips: readonly WebMcpExpeditionBriefLandStrip[];
+  readonly suggestedCalls: readonly {
+    readonly tool: string;
+    readonly args: Record<string, unknown>;
+  }[];
+  readonly briefMarkdown: string;
+}
+
 export interface WebMcpToolOutcomeMap {
   arcward_observe_surroundings: WebMcpObserveSurroundingsResponse;
   arcward_sample_local_grid: AgentLocalGrid;
@@ -350,6 +410,8 @@ export interface WebMcpToolOutcomeMap {
   arcward_preview_world_generator: WebMcpPreviewWorldGeneratorResponse;
   arcward_get_world_catalog: WebMcpWorldCatalogResponse;
   arcward_navigate_habitat: WebMcpNavigateHabitatResponse;
+  arcward_compare_generators: WebMcpCompareGeneratorsResponse;
+  arcward_get_expedition_brief: WebMcpExpeditionBriefResponse;
 }
 
 export type WebMcpToolName = keyof WebMcpToolOutcomeMap;

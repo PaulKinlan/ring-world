@@ -2,16 +2,19 @@
 // - Compact WCAG 2.2 AA (`>= 4.5:1`), zero-`innerHTML`, `#5106`-compliant pill + expandable
 //   telemetry strip positioned cleanly at `top: 64px; left: 50%; transform: translateX(-50%)`
 //   (0 px overlap with RING, COMPASS, Share/PERFORMANCE, Walk/Fly, PRIVACY, and Captions).
-// - v2: active world generator & habitat mode badge, live Option B Land/Window strip sensor,
-//   live `tAt()` local solar clock (`HH:MM LT` + phase), `arcward:weather` wind/precip/storm
-//   telemetry row, and 1-click "Copy Physics Card" Markdown action with `aria-live="polite"`.
+// - v2: active generator/habitat badge, live `tAt()` local solar clock (`HH:MM LT` + phase),
+//   live `arcward:weather` wind/precip/storm telemetry row, and 1-click "Copy Physics Card" Markdown action with `aria-live="polite"`.
+// - v3 (#4132, Refs #2219): World Generator & Atmosphere Profile row (`g0 -> g(h)` + Breathable/Thin/Airless Vacuum),
+//   Option B Strip Seam Proximity (`m`/`km`, hidden on Open Rings), and 1-click "Copy Telemetry Snapshot".
 // - Collision-free `Alt+Shift+Y` toggle, capture-phase `Escape` close, Clean View safe,
 //   `prefers-reduced-motion`, `forced-colors`, ref-counted `<style>`, and idempotent `stop()`.
 import { deltaPosS, floorMod, type RingPos } from '@arcward/core';
 import type { App } from '../app.ts';
+import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { tAt } from '../world.ts';
 import {
   buildAstrophysicsMarkdownCard,
+  buildTelemetrySnapshotText,
   computeHabitatTelemetry,
   extractHabitatWeather,
   formatDistanceM,
@@ -45,6 +48,7 @@ body:has(.aw-oneill-pill:not([hidden])) .aw-ht-root,
 body:has(.aw-first-light:not([hidden])) .aw-ht-root {
   top: 108px;
 }
+html.aw-clean .aw-ht-root,
 .aw-clean .aw-ht-root,
 body:has(.aw-ui.aw-clean) .aw-ht-root {
   display: none;
@@ -147,12 +151,26 @@ body:has(.aw-ui.aw-clean) .aw-ht-root {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px 10px;
 }
-.aw-ht-env-row {
+.aw-ht-env-row,
+.aw-ht-profile-row {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px 10px;
   padding-top: 6px;
   border-top: 1px solid rgba(148, 163, 184, 0.22);
+}
+.aw-ht-seam-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: #132235;
+  border: 1px solid rgba(125, 211, 252, 0.3);
+}
+.aw-ht-seam-row[hidden] {
+  display: none;
 }
 .aw-ht-cell {
   display: flex;
@@ -190,11 +208,18 @@ body:has(.aw-ui.aw-clean) .aw-ht-root {
 }
 .aw-ht-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px 8px;
   padding-top: 6px;
   border-top: 1px solid rgba(148, 163, 184, 0.22);
+}
+.aw-ht-copy-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
 }
 .aw-ht-copy {
   appearance: none;
@@ -210,6 +235,14 @@ body:has(.aw-ui.aw-clean) .aw-ht-root {
 }
 .aw-ht-copy:hover {
   background: #0284c7;
+}
+.aw-ht-copy--secondary {
+  background: #182638;
+  border-color: rgba(148, 163, 184, 0.5);
+  color: #f8fafc;
+}
+.aw-ht-copy--secondary:hover {
+  background: #233852;
 }
 .aw-ht-status {
   font-size: 11px;
@@ -327,7 +360,50 @@ export interface HabitatTelemetryController {
   sampleNow(): HabitatTelemetrySnapshot;
   getSnapshot(): HabitatTelemetrySnapshot;
   getPhysicsCardMarkdown(): string;
+  getTelemetrySnapshotText(): string;
+  copyTelemetrySnapshot(): Promise<boolean>;
   stop(): void;
+}
+
+function isHtCleanViewActive(doc: Document | null | undefined): boolean {
+  if (!doc) return false;
+  try {
+    if (doc.documentElement?.classList?.contains('aw-clean')) return true;
+  } catch {
+    // Ignore minimal stub errors.
+  }
+  if (typeof doc.querySelector === 'function') {
+    try {
+      if (doc.querySelector('.aw-ui.aw-clean') !== null) return true;
+    } catch {
+      // Ignore minimal stub errors.
+    }
+  }
+  return false;
+}
+
+function shouldHandleHtEscape(ev: KeyboardEvent, doc: Document | null | undefined): boolean {
+  if (ev?.code !== 'Escape') return false;
+  if (ev.defaultPrevented || ev.repeat || ev.isComposing || ev.keyCode === 229) return false;
+  if (ev.altKey || ev.shiftKey || ev.ctrlKey || ev.metaKey) return false;
+  try {
+    const rawTarget =
+      typeof ev.composedPath === 'function' ? (ev.composedPath()[0] ?? ev.target) : ev.target;
+    if (isEditableKeyTarget(rawTarget as EventTarget | null | undefined)) return false;
+    if (doc && isEditableKeyTarget(doc.activeElement)) return false;
+    if (doc && hasOpenModalDialog(doc)) return false;
+    if (
+      doc &&
+      typeof doc.querySelector === 'function' &&
+      doc.querySelector('dialog[open], [aria-modal="true"]:not([hidden])') !== null
+    ) {
+      return false;
+    }
+    if (isHtCleanViewActive(doc)) return false;
+  } catch {
+    // Ignore synthetic stub errors.
+  }
+  return true;
 }
 
 export interface AttachHabitatTelemetryOptions {
@@ -377,6 +453,10 @@ export function attachHabitatTelemetry(
   let cellVals: HTMLSpanElement[] = [];
   let solarValEl: HTMLSpanElement | null = null;
   let weatherValEl: HTMLSpanElement | null = null;
+  let genProfileValEl: HTMLSpanElement | null = null;
+  let atmoValEl: HTMLSpanElement | null = null;
+  let seamRowEl: HTMLDivElement | null = null;
+  let seamValEl: HTMLSpanElement | null = null;
   let meterWrapEl: HTMLDivElement | null = null;
   let meterLabelEl: HTMLSpanElement | null = null;
   let meterTrackEl: HTMLDivElement | null = null;
@@ -437,6 +517,20 @@ export function attachHabitatTelemetry(
       weatherValEl.textContent = snap.weather
         ? snap.weather.summaryLabel
         : 'Standby (?flags=weather)';
+    }
+    if (genProfileValEl) {
+      genProfileValEl.textContent = `${snap.generatorLabel} · ${snap.surfaceGravityG.toFixed(2)}g₀ → ${snap.effectiveGravityG.toFixed(2)}g`;
+    }
+    if (atmoValEl) {
+      atmoValEl.textContent = `${snap.atmosphereState} (${snap.atmosphereDensity.toFixed(2)} atm)`;
+    }
+    if (seamRowEl && seamValEl) {
+      if (snap.stripSeamProximityM !== null) {
+        seamRowEl.hidden = false;
+        seamValEl.textContent = `${formatDistanceM(snap.stripSeamProximityM)} to Land/Window seam`;
+      } else {
+        seamRowEl.hidden = true;
+      }
     }
 
     if (snap.isCylinder) {
@@ -542,6 +636,8 @@ export function attachHabitatTelemetry(
 
   const getPhysicsCardMarkdown = (): string => buildAstrophysicsMarkdownCard(latest);
 
+  const getTelemetrySnapshotText = (): string => buildTelemetrySnapshotText(latest);
+
   const handleCopyCard = async (): Promise<void> => {
     if (stopped) return;
     const text = getPhysicsCardMarkdown();
@@ -553,6 +649,21 @@ export function attachHabitatTelemetry(
     statusEl.textContent = ok
       ? `Copied physics card for ${latest.ringName}.`
       : 'Clipboard unavailable — select and copy manually.';
+  };
+
+  const copyTelemetrySnapshot = async (): Promise<boolean> => {
+    if (stopped) return false;
+    const text = getTelemetrySnapshotText();
+    const ok =
+      typeof opts.copyText === 'function'
+        ? await Promise.resolve(opts.copyText(text))
+        : await defaultCopyText(text, win, doc);
+    if (!stopped && statusEl) {
+      statusEl.textContent = ok
+        ? `Copied telemetry snapshot for ${latest.ringName}.`
+        : 'Clipboard unavailable — select and copy manually.';
+    }
+    return Boolean(ok);
   };
 
   const onRootKeyDown = (ev: Event): void => {
@@ -685,6 +796,50 @@ export function attachHabitatTelemetry(
     envRow.appendChild(solarCell);
     envRow.appendChild(weatherCell);
 
+    // v3 World Generator & Atmosphere Profile row (`g0 -> g(h)` + Breathable/Thin/Airless Vacuum)
+    const profileRow = doc.createElement('div');
+    profileRow.className = 'aw-ht-profile-row';
+    profileRow.setAttribute('data-ht-row', 'profile');
+
+    const genProfileCell = doc.createElement('div');
+    genProfileCell.className = 'aw-ht-cell';
+    const genProfileLbl = doc.createElement('span');
+    genProfileLbl.className = 'aw-ht-label';
+    genProfileLbl.textContent = 'Generator & g₀ → g(h)';
+    genProfileValEl = doc.createElement('span');
+    genProfileValEl.className = 'aw-ht-val';
+    genProfileValEl.setAttribute('data-ht-val', 'generator-profile');
+    genProfileCell.appendChild(genProfileLbl);
+    genProfileCell.appendChild(genProfileValEl);
+
+    const atmoCell = doc.createElement('div');
+    atmoCell.className = 'aw-ht-cell';
+    const atmoLbl = doc.createElement('span');
+    atmoLbl.className = 'aw-ht-label';
+    atmoLbl.textContent = 'Atmosphere';
+    atmoValEl = doc.createElement('span');
+    atmoValEl.className = 'aw-ht-val';
+    atmoValEl.setAttribute('data-ht-val', 'atmosphere');
+    atmoCell.appendChild(atmoLbl);
+    atmoCell.appendChild(atmoValEl);
+
+    profileRow.appendChild(genProfileCell);
+    profileRow.appendChild(atmoCell);
+
+    // v3 Option B Strip Seam Proximity row (cleanly hidden on Open Rings & Option A)
+    seamRowEl = doc.createElement('div');
+    seamRowEl.className = 'aw-ht-seam-row';
+    seamRowEl.setAttribute('data-ht-row', 'seam');
+    seamRowEl.hidden = true;
+    const seamLbl = doc.createElement('span');
+    seamLbl.className = 'aw-ht-label';
+    seamLbl.textContent = 'Option B Seam Proximity';
+    seamValEl = doc.createElement('span');
+    seamValEl.className = 'aw-ht-val';
+    seamValEl.setAttribute('data-ht-val', 'seam-proximity');
+    seamRowEl.appendChild(seamLbl);
+    seamRowEl.appendChild(seamValEl);
+
     meterWrapEl = doc.createElement('div');
     meterWrapEl.className = 'aw-ht-meter-wrap';
     meterLabelEl = doc.createElement('span');
@@ -704,6 +859,9 @@ export function attachHabitatTelemetry(
 
     const actionsRow = doc.createElement('div');
     actionsRow.className = 'aw-ht-actions';
+    const copyGroup = doc.createElement('div');
+    copyGroup.className = 'aw-ht-copy-group';
+
     const copyBtn = doc.createElement('button');
     copyBtn.type = 'button';
     copyBtn.className = 'aw-ht-copy';
@@ -712,16 +870,31 @@ export function attachHabitatTelemetry(
     copyBtn.addEventListener('click', () => {
       void handleCopyCard();
     });
+
+    const copySnapshotBtn = doc.createElement('button');
+    copySnapshotBtn.type = 'button';
+    copySnapshotBtn.className = 'aw-ht-copy aw-ht-copy--secondary';
+    copySnapshotBtn.setAttribute('data-action', 'copy-snapshot');
+    copySnapshotBtn.textContent = 'Copy Telemetry Snapshot';
+    copySnapshotBtn.addEventListener('click', () => {
+      void copyTelemetrySnapshot();
+    });
+
+    copyGroup.appendChild(copyBtn);
+    copyGroup.appendChild(copySnapshotBtn);
+
     statusEl = doc.createElement('span');
     statusEl.className = 'aw-ht-status';
     statusEl.setAttribute('role', 'status');
     statusEl.setAttribute('aria-live', 'polite');
-    actionsRow.appendChild(copyBtn);
+    actionsRow.appendChild(copyGroup);
     actionsRow.appendChild(statusEl);
 
     stripEl.appendChild(head);
     stripEl.appendChild(badges);
     stripEl.appendChild(grid);
+    stripEl.appendChild(profileRow);
+    stripEl.appendChild(seamRowEl);
     stripEl.appendChild(envRow);
     stripEl.appendChild(meterWrapEl);
     stripEl.appendChild(actionsRow);
@@ -735,9 +908,10 @@ export function attachHabitatTelemetry(
   const onWindowKeyDown = (ev: Event): void => {
     if (stopped) return;
     const keyEv = ev as KeyboardEvent;
-    if (keyEv.code === 'Escape' && expanded) {
+    if (expanded && shouldHandleHtEscape(keyEv, doc)) {
+      keyEv.preventDefault?.();
       setExpanded(false);
-      pillBtn?.focus?.();
+      if (!isHtCleanViewActive(doc)) pillBtn?.focus?.();
       return;
     }
     if (!shouldToggleHabitatTelemetry(keyEv, doc)) return;
@@ -779,6 +953,8 @@ export function attachHabitatTelemetry(
     sampleNow,
     getSnapshot: () => latest,
     getPhysicsCardMarkdown,
+    getTelemetrySnapshotText,
+    copyTelemetrySnapshot,
     stop(): void {
       if (stopped) return;
       stopped = true;
@@ -804,6 +980,10 @@ export function attachHabitatTelemetry(
       cellVals = [];
       solarValEl = null;
       weatherValEl = null;
+      genProfileValEl = null;
+      atmoValEl = null;
+      seamRowEl = null;
+      seamValEl = null;
       meterWrapEl = null;
       meterLabelEl = null;
       meterTrackEl = null;

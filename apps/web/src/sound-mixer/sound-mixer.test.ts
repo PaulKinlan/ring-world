@@ -15,11 +15,13 @@ import {
   type AudioDirectorBridgeLike,
   applySoundMixerPreset,
   classifyAcousticEnvironment,
+  classifySoundMixerHabitatStatus,
   DEFAULT_SOUND_MIXER_STATE,
   detectSoundMixerPreset,
   extractDirectorTelemetry,
   loadSoundMixerState,
   normalizeSoundMixerState,
+  resolveSoundMixerBandPairs,
   SOUND_MIXER_PRESETS,
   SOUND_MIXER_STORAGE_KEY,
   type StorageLike,
@@ -452,8 +454,12 @@ describe('sound-mixer (?flags=sound-mixer)', () => {
     // Style clears .aw-lock-hint (`top: 64px`), PERFORMANCE (`right: 14px`), and bottom-center toasts/captions (`left: 50%`).
     const styleEl = created.find((n) => n.tag === 'style');
     expect(styleEl?.textContent).toContain('bottom: 14px;');
+    expect(styleEl?.textContent).toContain('bottom: 68px;');
+    expect(styleEl?.textContent).toContain('bottom: 108px;');
     expect(styleEl?.textContent).toContain('right: 372px;');
     expect(styleEl?.textContent).toContain('flex-direction: column-reverse;');
+    expect(styleEl?.textContent).toContain('@media (forced-colors: active)');
+    expect(styleEl?.textContent).toContain('@media (prefers-reduced-motion: reduce)');
     expect(styleEl?.textContent).not.toContain('top: 60px;');
     expect(styleEl?.textContent).not.toContain('top: 112px;');
     expect(styleEl?.textContent).not.toContain('left: 50%;');
@@ -523,18 +529,61 @@ describe('sound-mixer (?flags=sound-mixer)', () => {
     ctrl.stop();
   });
 
-  it('supports all 5 curated 1-click acoustic presets, custom detection, persistence, and live audio-director engine telemetry', () => {
+  it('supports all 5 v3 acoustic mix presets, Silent mute/unmute round-trip, live Option B even/odd habitat status, and director telemetry', () => {
     expect(SOUND_MIXER_PRESETS.map((p) => p.id)).toEqual([
       'balanced',
+      'nature',
+      'calm',
       'flight',
-      'storm',
-      'oneill',
-      'study',
+      'silent',
+    ]);
+    expect(SOUND_MIXER_PRESETS.map((p) => p.label)).toEqual([
+      'Explorer Balanced',
+      'Nature Focus',
+      'Calm Ambient',
+      'Cinematic Flight',
+      'Silent',
     ]);
     expect(detectSoundMixerPreset(DEFAULT_SOUND_MIXER_STATE)).toBe('balanced');
-    expect(applySoundMixerPreset({ ...DEFAULT_SOUND_MIXER_STATE, mono: true }, 'storm').mono).toBe(
+    expect(applySoundMixerPreset({ ...DEFAULT_SOUND_MIXER_STATE, mono: true }, 'nature').mono).toBe(
       true,
     );
+
+    // O'Neill Option B even (6) and odd (3) band counts both normalize identically to 3L+3W.
+    const circM = 20_480;
+    const stripLen = circM / 6;
+    const bandedEven: RingSpec = {
+      ...ringSpecFromName('island-three', cylinderPresets.islandThree).spec,
+      ends: 'caps',
+      bands: 6,
+      circumferenceM: circM,
+    };
+    const bandedOdd: RingSpec = { ...bandedEven, bands: 3 };
+    expect(resolveSoundMixerBandPairs(bandedEven)).toBe(3);
+    expect(resolveSoundMixerBandPairs(bandedOdd)).toBe(3);
+
+    const evenLand = classifySoundMixerHabitatStatus(bandedEven, { ts0: 0, s: stripLen * 0.5 });
+    const oddLand = classifySoundMixerHabitatStatus(bandedOdd, { ts0: 0, s: stripLen * 0.5 });
+    expect(evenLand.atmosphereLabel).toBe('Atmospheric');
+    expect(evenLand.stripLabel).toBe('Land Strip 1/3');
+    expect(evenLand.inOptionBWindow).toBe(false);
+    expect(oddLand.stripLabel).toBe('Land Strip 1/3');
+
+    const evenWin = classifySoundMixerHabitatStatus(bandedEven, { ts0: 0, s: stripLen * 1.5 });
+    const oddWin = classifySoundMixerHabitatStatus(bandedOdd, { ts0: 0, s: stripLen * 1.5 });
+    expect(evenWin.stripLabel).toBe('Glass Window Strip 1/3');
+    expect(evenWin.inOptionBWindow).toBe(true);
+    expect(oddWin.stripLabel).toBe('Glass Window Strip 1/3');
+    expect(oddWin.inOptionBWindow).toBe(true);
+
+    const airlessBanded: RingSpec = {
+      ...bandedOdd,
+      atmosphere: { ...bandedOdd.atmosphere, density: 0.01 },
+    };
+    const vacStatus = classifySoundMixerHabitatStatus(airlessBanded, { ts0: 0, s: stripLen * 0.5 });
+    expect(vacStatus.atmosphereMode).toBe('vacuum');
+    expect(vacStatus.atmosphereLabel).toBe('Airless Vacuum — Silent');
+    expect(classifyAcousticEnvironment(airlessBanded).label).toBe('Airless Vacuum — Silent');
 
     const storage = makeMemoryStorage();
     const listeners = new Map<string, Set<(ev: Event) => void>>();
@@ -558,9 +607,16 @@ describe('sound-mixer (?flags=sound-mixer)', () => {
 
     const categories = new Map<string, number>();
     let masterVol = -1;
+    let directorMuted = false;
     const bridge: AudioDirectorBridgeLike = {
+      get muted() {
+        return directorMuted;
+      },
+      setMuted(m) {
+        directorMuted = m;
+      },
       getStatus: () => ({
-        muted: false,
+        muted: directorMuted,
         habitat: { active: true, isEnclosedCylinder: true, rt60S: 2.4 },
         traversal: { active: true, mode: 'glider' },
         storm: { active: false, precipitation: 'rain', intensity: 0 },
@@ -576,14 +632,37 @@ describe('sound-mixer (?flags=sound-mixer)', () => {
       },
     };
 
-    const spec = ringSpecFromName('island-three', cylinderPresets.islandThree).spec;
-    const ctrl = attachSoundMixer({ spec } as unknown as App, {
+    const viewListeners = new Set<
+      (m: { pos: { ts0: number; s: number; u: number; h: number } }) => void
+    >();
+    const app = {
+      spec: bandedOdd,
+      sim: {
+        on(
+          type: string,
+          fn: (m: { pos: { ts0: number; s: number; u: number; h: number } }) => void,
+        ) {
+          if (type === 'view') viewListeners.add(fn);
+          return () => viewListeners.delete(fn);
+        },
+      },
+    } as unknown as App;
+
+    const ctrl = attachSoundMixer(app, {
       doc,
       win: null,
       storage,
       resolveDirector: () => bridge,
       mountHud: false,
     });
+
+    // Live sim view updates Option B habitat status seamlessly
+    expect(ctrl.getHabitatStatus().stripLabel).toBe('Land Strip 1/3');
+    for (const fn of viewListeners) {
+      fn({ pos: { ts0: 0, s: stripLen * 1.5, u: 0, h: 4 } });
+    }
+    expect(ctrl.getHabitatStatus().stripLabel).toBe('Glass Window Strip 1/3');
+    expect(ctrl.getHabitatStatus().inOptionBWindow).toBe(true);
 
     // Initial telemetry read from bridge.getStatus()
     const initChips = ctrl.getTelemetry();
@@ -592,13 +671,27 @@ describe('sound-mixer (?flags=sound-mixer)', () => {
     expect(initChips.find((c) => c.id === 'traversal')?.detail).toBe('glider');
     expect(initChips.find((c) => c.id === 'storm')?.active).toBe(false);
 
-    // Apply Storm Immersion preset -> updates Weather & Ambience buses and persists to storage
-    const stormState = ctrl.applyPreset('storm');
-    expect(stormState.preset).toBe('storm');
-    expect(stormState.weather).toBe(1);
-    expect(masterVol).toBe(0.92);
-    expect(categories.get('weather')).toBe(1);
-    expect(loadSoundMixerState(storage).preset).toBe('storm');
+    // Apply Nature Focus preset -> boosts habitat & weather buses and persists to storage
+    const natureState = ctrl.applyPreset('nature');
+    expect(natureState.preset).toBe('nature');
+    expect(natureState.habitat).toBe(1);
+    expect(natureState.weather).toBe(0.95);
+    expect(masterVol).toBe(0.9);
+    expect(categories.get('soundscape')).toBe(1);
+    expect(loadSoundMixerState(storage).preset).toBe('nature');
+
+    // Apply Silent preset -> zeroes gains and mutes; applying Cinematic Flight restores audio cleanly
+    const silentState = ctrl.applyPreset('silent');
+    expect(silentState.preset).toBe('silent');
+    expect(silentState.master).toBe(0);
+    expect(silentState.muted).toBe(true);
+    expect(directorMuted).toBe(true);
+
+    const flightState = ctrl.applyPreset('flight');
+    expect(flightState.preset).toBe('flight');
+    expect(flightState.muted).toBe(false);
+    expect(flightState.master).toBe(0.9);
+    expect(directorMuted).toBe(false);
 
     // Manual slider edit transitions preset cleanly to 'custom'
     ctrl.setChannel('weather', 0.63);
@@ -621,5 +714,6 @@ describe('sound-mixer (?flags=sound-mixer)', () => {
     expect(extractDirectorTelemetry(null, false).every((c) => !c.active)).toBe(true);
 
     ctrl.stop();
+    expect(viewListeners.size).toBe(0);
   });
 });

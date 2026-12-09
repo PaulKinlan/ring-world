@@ -87,6 +87,44 @@ describe('soaring-hud (Chromium)', () => {
         4.5,
       );
 
+      // O'Neill Cylinder Flight Envelope readout (g(h), 0.85 R ceiling headroom, Option B strip banner)
+      const envelope = panel?.querySelector('[data-sh-envelope="oneill"]') as HTMLElement | null;
+      expect(envelope?.hidden).toBe(false);
+      expect(panel?.querySelector('[data-sh-gravity="true"]')?.textContent).toContain('0.50 g');
+      expect(panel?.querySelector('[data-sh-headroom="true"]')?.textContent).toContain('cap');
+      const stripBanner = panel?.querySelector('[data-sh-strip="banner"]') as HTMLElement | null;
+      if (stripBanner && !stripBanner.hidden) {
+        const stripStyle = getComputedStyle(stripBanner);
+        expect(contrastRatio(stripStyle.color, stripStyle.backgroundColor)).toBeGreaterThanOrEqual(
+          4.5,
+        );
+      }
+
+      // Flight-regime badge (aria-live="polite", WCAG AA) + Speed units toggle (m/s | km/h)
+      const regimeBadge = panel?.querySelector(
+        '[data-sh-flight-regime="true"]',
+      ) as HTMLElement | null;
+      expect(regimeBadge?.getAttribute('aria-live')).toBe('polite');
+      expect(regimeBadge?.textContent).toBe('Cruising');
+      const regimeStyle = getComputedStyle(regimeBadge as HTMLElement);
+      expect(contrastRatio(regimeStyle.color, regimeStyle.backgroundColor)).toBeGreaterThanOrEqual(
+        4.5,
+      );
+
+      const mpsBtn = panel?.querySelector('button[data-sh-unit="mps"]') as HTMLButtonElement | null;
+      const kmhBtn = panel?.querySelector('button[data-sh-unit="kmh"]') as HTMLButtonElement | null;
+      expect(mpsBtn?.getAttribute('aria-pressed')).toBe('true');
+      expect(kmhBtn?.getAttribute('aria-pressed')).toBe('false');
+      expect(ctrl.speedUnit).toBe('mps');
+
+      kmhBtn?.click();
+      expect(ctrl.speedUnit).toBe('kmh');
+      expect(kmhBtn?.getAttribute('aria-pressed')).toBe('true');
+      expect(mpsBtn?.getAttribute('aria-pressed')).toBe('false');
+      expect(panel?.textContent).toContain('km/h');
+      const kmhStyle = getComputedStyle(kmhBtn as HTMLElement);
+      expect(contrastRatio(kmhStyle.color, kmhStyle.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+
       // Clean View hides the HUD
       document.documentElement.classList.add('aw-clean');
       expect(getComputedStyle(root as HTMLElement).display).toBe('none');
@@ -102,5 +140,55 @@ describe('soaring-hud (Chromium)', () => {
 
     expect(document.querySelector('.aw-sh-root')).toBeNull();
     expect(document.getElementById('aw-soaring-hud-style')).toBeNull();
+  });
+
+  it('shows Glass Window Strip & Zero-G Axis on odd bands=3 O’Neill cylinders and hides envelope on open rings', () => {
+    const island = ringSpecFromName('island-three', cylinderPresets.islandThree).spec;
+    let currentSpec = { ...island, bands: 3 };
+    const winS = currentSpec.circumferenceM * (1.75 / 3);
+    const ringListeners = new Set<(u: { spec: typeof currentSpec }) => void>();
+    const app = {
+      get spec() {
+        return currentSpec;
+      },
+      readLiveView: () => ({
+        tick: 1,
+        pos: { ts0: Math.floor(winS / 64), s: winS % 64, u: 0, h: currentSpec.radiusM * 0.82 },
+        look: [0, 0] as [number, number],
+      }),
+      onRingChange: (fn: (u: { spec: typeof currentSpec }) => void) => {
+        ringListeners.add(fn);
+        return () => ringListeners.delete(fn);
+      },
+    } as unknown as App;
+
+    const ctrl = attachSoaringHud(app, { sampleMs: 0 });
+    try {
+      ctrl.setExpanded(true);
+      const panel = document.querySelector('.aw-sh-panel') as HTMLElement | null;
+      const regimeBadge = panel?.querySelector('[data-sh-flight-regime="true"]') as HTMLElement;
+      expect(regimeBadge.textContent).toBe('Zero-G Axis');
+      expect(regimeBadge.dataset.flightRegime).toBe('zero-g-axis');
+
+      const stripBanner = panel?.querySelector('[data-sh-strip="banner"]') as HTMLElement;
+      expect(stripBanner.hidden).toBe(false);
+      expect(stripBanner.dataset.stripKind).toBe('window');
+      expect(panel?.querySelector('[data-sh-strip-text="true"]')?.textContent).toBe(
+        'Glass Window Strip 2/3',
+      );
+      expect(panel?.querySelector('[data-sh-strip-layout="true"]')?.textContent).toBe('3L+3W');
+      const bannerStyle = getComputedStyle(stripBanner);
+      expect(contrastRatio(bannerStyle.color, bannerStyle.backgroundColor)).toBeGreaterThanOrEqual(
+        4.5,
+      );
+
+      // Switch to open ring -> hides O'Neill envelope cleanly
+      currentSpec = ringSpecFromName('amber-hollow', { ringClass: 'tuned' })
+        .spec as typeof currentSpec;
+      for (const fn of ringListeners) fn({ spec: currentSpec });
+      expect(panel?.querySelector<HTMLElement>('[data-sh-envelope="oneill"]')?.hidden).toBe(true);
+    } finally {
+      ctrl.stop();
+    }
   });
 });

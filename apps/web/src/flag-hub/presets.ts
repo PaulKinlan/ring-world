@@ -46,7 +46,7 @@ const SHOWCASE_TONIGHT_FLAGS: readonly string[] = [
   'system-space',
 ];
 
-/** Four curated 1-click Wave 500+ Experience Bundles placed at the top of the Flag Hub modal. */
+/** Curated 1-click Wave 500–600+ Experience Bundles placed at the top of the Flag Hub modal. */
 export const EXPERIENCE_BUNDLE_PRESETS: readonly FlagHubPreset[] = [
   {
     id: 'living-world',
@@ -74,7 +74,7 @@ export const EXPERIENCE_BUNDLE_PRESETS: readonly FlagHubPreset[] = [
     id: 'oneill-habitat',
     label: "O'Neill Habitat",
     summary:
-      'Closed O’Neill cylinder end-caps & 3+3 windows, 7-generator World Lab switcher & live microgravity g(h) telemetry.',
+      'Closed O’Neill cylinder end-caps & 3+3 windows, 11-generator World Lab switcher & live microgravity g(h) telemetry.',
     flags: ['oneill-cylinder', 'world-lab', 'habitat-telemetry'],
   },
   {
@@ -90,6 +90,29 @@ export const EXPERIENCE_BUNDLE_PRESETS: readonly FlagHubPreset[] = [
       'live-presence',
       'shared-edits',
     ],
+  },
+  {
+    id: 'oneill-showcase',
+    label: "O'Neill Showcase",
+    summary:
+      'Complete O’Neill Island Three living-cylinder expedition: 3+3 windows, Living Explore spectacles, interior Scenic Tour, autopilot, World Lab, Field Guide & mini-map.',
+    flags: [
+      'oneill-cylinder',
+      'living-explore',
+      'world-lab',
+      'habitat-telemetry',
+      'scenic-tour',
+      'flight-autopilot',
+      'field-guide',
+      'ring-minimap',
+    ],
+  },
+  {
+    id: 'ai-agent-multiplayer',
+    label: 'AI Agent & Multiplayer',
+    summary:
+      'Core AI & multiplayer suite: WebMCP v3 in-browser tools, MCP Connect v2 snippets, autonomous AI companions, live /w/ presence & collaborative shared edits.',
+    flags: ['webmcp', 'mcp-connect', 'agent-explorer', 'live-presence', 'shared-edits'],
   },
 ];
 
@@ -116,51 +139,74 @@ const ENTRY_DESCRIPTION_OVERRIDES: Readonly<Record<string, string>> = {
   digging:
     'Smooth Surface Nets terrain excavation, core sampling & OPFS edit persistence (Q carve/apply, Shift+Q HUD).',
   'living-explore':
-    'Flagship Living Explore v3 bundle: optical spectacles, living weather, Audio Director, Controls Guide & 4 Preset Packs (Alt+Shift+L).',
+    'Flagship Living Explore v4 bundle: 14 zero-HUD optical & living-world spectacles, living weather, Audio Director, Controls Guide & 4 Preset Packs (Alt+Shift+L).',
   'world-lab':
-    'World Lab switcher for Open Ringworlds, Island Three, Rama O’Neill cylinders & pluggable world generators (Alt+Shift+0).',
+    'World Lab v5 switcher for Open Ringworlds, Island Three, Rama O’Neill cylinders, all 11 pluggable world generators, 9 showcase cards & seed roller (Alt+Shift+0).',
   'oneill-cylinder':
     'Closed O’Neill habitat cylinder end-caps, Option B 3+3 window bands, axial microgravity & mirrored solar vistas.',
   'habitat-telemetry':
-    'Live effective gravity g(h), axis microgravity zone, end-cap distance & Option B strip telemetry pill (Alt+Shift+Y).',
+    'Habitat Telemetry v2: active generator badge, Option B strip sensor, live tAt() solar clock, weather row & Copy Physics Card (Alt+Shift+Y).',
   'soaring-hud':
-    'Glider Total-Energy variometer, thermal-core turn cues, cross-country glide reach & acoustic lift tones.',
+    'Glider Total-Energy variometer, thermal-core turn cues, cross-country glide reach & acoustic lift tones (Alt+Shift+6).',
   'ring-minimap':
     'Live SVG Ringworld orbital terminator map & O’Neill 3+3 cross-section with radial 0g altitude dot (Alt+Shift+5).',
   'sound-mixer':
-    'Interactive audio category mixer for ambience, weather, fauna, music & UI spatial balance.',
+    'Interactive audio category mixer with curated acoustic presets & live engine telemetry (Alt+Shift+4).',
   'audio-compass':
-    'Directional spatial audio compass & WCAG acoustic cue indicator for surrounding world soundscapes.',
+    'Directional spatial audio compass & WCAG acoustic cue indicator for surrounding world soundscapes (Alt+Shift+8).',
   'shared-directory':
-    'Browse active public /w/ shared worlds with live human & AI explorer counts and 1-click warp.',
+    'Browse active public /w/ shared worlds with live human & AI explorer counts and 1-click warp (Alt+Shift+7).',
   'photo-studio':
-    'Rule-of-Thirds & Golden Spiral SVG guides, solo lighting presets, aspect letterbox framing & stamped PNG export (Alt+Shift+9).',
+    'Photo Studio v2: 4-mode composition grids incl. Horizon Crosshair, 5 solar lighting presets & optional rich metadata stamp PNG export (Alt+Shift+9).',
   'scenic-tour':
-    'World-aware 5-stop spline scenic flyover tour with instant player take-over (Alt+Shift+U).',
+    'Scenic Tour v2: O’Neill cylinder interior flythrough & pluggable world-generator spline tours with instant player take-over (Alt+Shift+U).',
   'ring-atlas':
     'Visual Ring Atlas & bookmark warp launcher across landmarks and saved coordinates (Alt+Shift+Z).',
   'offline-cache':
     'Bounded 32 MiB static asset pre-warm cache & instant last-spot session resume (Alt+Shift+Q).',
   'agent-explorer':
-    'Autonomous in-world AI explorer companions with live 17×17 terrain perception lens & reasoning log (Alt+Shift+G).',
+    'Autonomous AI Explorer v2 with O’Neill Option B safe pathing, smooth Follow Agent & live 17×17 terrain perception log (Alt+Shift+G).',
   'mcp-connect':
-    'Invite an AI Agent: 1-click Copy mcpServers JSON, Explorer Prompt & live WebMCP tool status (Alt+Shift+N).',
+    'MCP Connect v2: WebMCP v3 (11 tools) & Remote MCP v4 (14 tools) directories, habitat-aware tools/mcp-explorer CLI snippets & 1-click Copy (Alt+Shift+N).',
   'controls-guide':
-    'Adaptive quick-reference controls overlay for Trackpad/Keyboard, Touch, Gamepad & one-handed presets (?).',
+    'Controls Guide v2: 4 categorized hotkey sections (Alt+Shift+0..9 + Alt+Shift+N) & live search filter (?).',
   'contextual-hud':
     'Quietly fades idle HUD chrome during exploration; hover edges or press Alt+Shift+K to reveal.',
   'weather-coupled':
     'World-coupled living rainstorms, gusts, shifting cloud decks & localized downpours.',
   'audio-director':
-    'Adaptive soundscape director mixing biome, altitude, habitat acoustics & WCAG directional captions (Alt+Shift+D).',
+    'Adaptive soundscape director mixing biome, altitude, storm & habitat acoustics with WCAG captions (Alt+Shift+D).',
   'thermal-plumes':
     'Diegetic sunlit mist & pollen rising thermal updraft ribbons for soaring flight.',
   'shared-edits':
     'Phase-3 collaborative synced digging & building on /w/ shared worlds with optimistic rollback (Alt+Shift+X).',
   'live-presence':
-    'Real-time multiplayer presence beacons on /w/ shared worlds with stealth default & AI filter (Alt+Shift+P).',
+    'Real-time multiplayer presence beacons on /w/ shared worlds with link health, stealth default & AI filter (Alt+Shift+P).',
   'perf-profiler':
     'Live 300-frame sparkline, p50/p95/p99 frame times, GPU pass bars & JSON snapshot copy (Alt+Shift+O).',
+  'expedition-journal':
+    'Personal Expedition Journal logging discovered biomes, habitats, landmarks & session progress (Alt+Shift+1).',
+  'fast-travel':
+    'Scenic Waypoint Warp launcher for 1-click leaps across ring sectors & curated overlooks (Alt+Shift+2).',
+  'field-guide':
+    'Live Naturalist & Astrophysics Field Guide with contextual habitat physics cards & auto-discovery milestones (Alt+Shift+3).',
+  'flight-autopilot':
+    'Autonomous Ringworld & O’Neill flight autopilot with altitude hold, heading cruise & Option B glass-window avoidance.',
+  'explorer-avatars':
+    'Visible 3D explorer & badged AI companion avatars moving live across /w/ shared worlds.',
+  'rim-aurora':
+    'Nocturnal orbital rim aurora curtains & geomagnetic glow across high-latitude night skies.',
+  'starwell-beams':
+    'Volumetric sunlit starwell crepuscular rays shining across distant orbital arches.',
+  'arch-sunbeams':
+    'High-altitude orbital arch sunbeams piercing cloud layers along the spinward horizon.',
+  'landing-beacons':
+    'Illuminated ground & harbour landing beacons guiding dusk and night flight approaches.',
+  'craft-boost-gates':
+    'Aerial slipstream boost gates & luminous flight rings along high-speed soaring corridors.',
+  'craft-slipstream':
+    'Aerodynamic wingtip & fuselage slipstream ribbons trailing high-speed flight craft.',
+  'flight-trials': 'Timed aerial checkpoint courses & precision glider/flycycle soaring trials.',
 };
 
 const EXTRA_WEB_CONTROLS: readonly FlagHubControlItem[] = [
@@ -199,8 +245,29 @@ const EXTRA_WEB_CONTROLS: readonly FlagHubControlItem[] = [
     id: 'flag-world-lab',
     keys: 'Alt+Shift+0',
     action: 'World Lab',
-    summary: 'Open World Lab geometry & 7-generator switcher.',
+    summary: 'Open World Lab geometry, 11-generator & seed roller switcher.',
     flag: 'world-lab',
+  },
+  {
+    id: 'flag-expedition-journal',
+    keys: 'Alt+Shift+1',
+    action: 'Expedition Journal',
+    summary: 'Open personal Expedition Journal logbook & biome/landmark milestones.',
+    flag: 'expedition-journal',
+  },
+  {
+    id: 'flag-fast-travel',
+    keys: 'Alt+Shift+2',
+    action: 'Fast Travel',
+    summary: 'Open Scenic Waypoint Warp launcher for instant leaps across the habitat.',
+    flag: 'fast-travel',
+  },
+  {
+    id: 'flag-field-guide',
+    keys: 'Alt+Shift+3',
+    action: 'Field Guide',
+    summary: 'Open Naturalist & Astrophysics Field Guide with live habitat cards.',
+    flag: 'field-guide',
   },
   {
     id: 'flag-ring-minimap',
@@ -213,8 +280,15 @@ const EXTRA_WEB_CONTROLS: readonly FlagHubControlItem[] = [
     id: 'flag-photo-studio',
     keys: 'Alt+Shift+9',
     action: 'Photo Studio',
-    summary: 'Open composition guides, solo lighting presets & stamped PNG postcard studio.',
+    summary: 'Open composition guides, 5 lighting presets & stamped PNG postcard studio.',
     flag: 'photo-studio',
+  },
+  {
+    id: 'flag-mcp-connect',
+    keys: 'Alt+Shift+N',
+    action: 'MCP Connect',
+    summary: 'Open AI Agent MCP / WebMCP directories & habitat-aware CLI snippets.',
+    flag: 'mcp-connect',
   },
 ];
 

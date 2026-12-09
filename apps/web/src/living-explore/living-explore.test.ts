@@ -1,4 +1,4 @@
-// Deterministic unit & composition tests for `?flags=living-explore` (Living Explore v4, #3656).
+// Deterministic unit & composition tests for `?flags=living-explore` (Living Explore v5, #3976).
 import { parseFlags } from '@arcward/core';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
@@ -16,10 +16,12 @@ import {
 import {
   applyLivingExploreConfigure,
   buildToggledLivingExploreFlags,
+  buildToggledSpectacleGroupFlags,
   DEBUG_NOTABLE_FEATURES_FLAG,
   EXPLORE_MODE_CATEGORIES,
   EXPLORE_MODE_PRESETS,
   EXPLORE_PRESET_PACKS,
+  filterExploreCategoriesByGroup,
   flagByName,
   isExploreModuleActive,
   LIVING_EXPLORE_DEFAULT_SPECTACLES,
@@ -28,6 +30,7 @@ import {
   resolveLivingExplorePlan,
   resolvePresetFlags,
   resolveVisibleExploreCategories,
+  SPECTACLE_GROUP_FILTERS,
 } from './compose.ts';
 
 function makeStubFlag(
@@ -106,7 +109,7 @@ function makeStubDom(search = '?q=high&flags=living-explore') {
         return child;
       },
       focus() {
-        if (tag === 'button' && !this.dataset.preset && !this.dataset.flag) {
+        if (this.className.includes('__trigger')) {
           triggerFocused = true;
         }
       },
@@ -116,7 +119,11 @@ function makeStubDom(search = '?q=high&flags=living-explore') {
             ? `preset:${this.dataset.preset}`
             : this.dataset.flag
               ? `flag:${this.dataset.flag}`
-              : 'trigger';
+              : this.dataset.spectacleGroup
+                ? `group:${this.dataset.spectacleGroup}`
+                : this.dataset.action
+                  ? `action:${this.dataset.action}`
+                  : 'trigger';
           clickHandlers.set(key, fn as () => void);
         } else if (tag === 'div' && type === 'keydown') {
           rootKeydownHandler = fn;
@@ -128,7 +135,11 @@ function makeStubDom(search = '?q=high&flags=living-explore') {
             ? `preset:${this.dataset.preset}`
             : this.dataset.flag
               ? `flag:${this.dataset.flag}`
-              : 'trigger';
+              : this.dataset.spectacleGroup
+                ? `group:${this.dataset.spectacleGroup}`
+                : this.dataset.action
+                  ? `action:${this.dataset.action}`
+                  : 'trigger';
           if (clickHandlers.get(key) === fn) clickHandlers.delete(key);
         } else if (tag === 'div' && type === 'keydown' && rootKeydownHandler === fn) {
           rootKeydownHandler = null;
@@ -252,12 +263,12 @@ function makeStubDom(search = '?q=high&flags=living-explore') {
   };
 }
 
-describe('living-explore v4 (?flags=living-explore, #3656)', () => {
-  it('stays opt-in, excludes debug notable-features & extra HUD clutter by default, and includes all 14 zero-HUD world-life & atmospheric spectacles', () => {
+describe('living-explore v5 (?flags=living-explore, #3976)', () => {
+  it('stays opt-in, excludes debug notable-features & extra HUD clutter by default, and includes all 30 zero-HUD world-life & atmospheric spectacles', () => {
     expect(SKELETON_DEFAULT_FLAGS).not.toContain(LIVING_EXPLORE_FLAG);
     expect(livingExploreFlag.name).toBe(LIVING_EXPLORE_FLAG);
     expect(allFlags().some((f) => f.name === LIVING_EXPLORE_FLAG)).toBe(true);
-    expect(LIVING_EXPLORE_FLAGS.length).toBe(32);
+    expect(LIVING_EXPLORE_FLAGS.length).toBe(48);
     expect(new Set(LIVING_EXPLORE_FLAGS).size).toBe(LIVING_EXPLORE_FLAGS.length);
 
     // #3119 Catch #3: debug cyan notable-features banner remains OFF by default.
@@ -282,7 +293,7 @@ describe('living-explore v4 (?flags=living-explore, #3656)', () => {
       expect(LIVING_EXPLORE_FLAGS).not.toContain(optInHud);
     }
 
-    // 14 lightweight always-safe zero-HUD world-life & atmospheric spectacles active by default in v4
+    // 30 lightweight always-safe zero-HUD world-life & atmospheric spectacles active by default in v5
     // (auto-discovered directly by packages/render/src/frame/passes.ts via opts.workerFlags).
     expect(LIVING_EXPLORE_DEFAULT_SPECTACLES).toEqual([
       'arch-optics',
@@ -299,6 +310,22 @@ describe('living-explore v4 (?flags=living-explore, #3656)', () => {
       'galactic-band',
       'noctilucent',
       'cloud-glory',
+      'sky-rainbow',
+      'cloud-virga',
+      'reef-shoals',
+      'airglow-limb',
+      'wingtip-trails',
+      'water-caustics',
+      'sand-devils',
+      'nacreous-clouds',
+      'iceberg-drift',
+      'lenticular-caps',
+      'cylinder-cityglow',
+      'ocean-spouts',
+      'kelp-forest',
+      'sun-glitter',
+      'fog-bow',
+      'canopy-mist',
     ]);
     for (const spectacle of LIVING_EXPLORE_DEFAULT_SPECTACLES) {
       expect(LIVING_EXPLORE_FLAGS).toContain(spectacle);
@@ -312,7 +339,7 @@ describe('living-explore v4 (?flags=living-explore, #3656)', () => {
     expect(flagByName('nonexistent-future-flag', allFlags())).toBeUndefined();
   });
 
-  it('composes all 32 curated flags, skips unregistered flags safely, honors no-/* and -/* opt-outs, and never duplicates', () => {
+  it('composes all 48 curated flags, skips unregistered flags safely, honors no-/* and -/* opt-outs, and never duplicates', () => {
     const fullCatalog = LIVING_EXPLORE_FLAGS.map((name) => makeStubFlag(name));
     const fullPlan = resolveLivingExplorePlan(parseFlags('?flags=living-explore'), fullCatalog, [
       'render-terrain',
@@ -355,10 +382,10 @@ describe('living-explore v4 (?flags=living-explore, #3656)', () => {
     expect(optOutPlan.addedWorkerFlags).not.toContain('a11y-settings');
     expect(new Set(optOutPlan.addedWorkerFlags).size).toBe(optOutPlan.addedWorkerFlags.length);
 
-    // Live catalog activates all 32 flags on origin/main cleanly with zero missing flags.
+    // Live catalog activates all 48 flags on origin/main cleanly with zero missing flags.
     const livePlan = resolveLivingExplorePlan(parseFlags('?flags=living-explore'), allFlags());
     expect(livePlan.missingNames).toEqual([]);
-    expect(livePlan.activeNames.length).toBe(32);
+    expect(livePlan.activeNames.length).toBe(48);
     expect(livePlan.activeNames).not.toContain(DEBUG_NOTABLE_FEATURES_FLAG);
     for (const workerOnly of LIVING_EXPLORE_WORKER_FLAGS) {
       expect(livePlan.activeNames).toContain(workerOnly);
@@ -407,6 +434,11 @@ describe('living-explore v4 (?flags=living-explore, #3656)', () => {
         'valley-mist',
         'noctilucent',
         'cloud-glory',
+        'sky-rainbow',
+        'sun-glitter',
+        'fog-bow',
+        'lenticular-caps',
+        'canopy-mist',
       ]);
       const full = resolvePresetFlags(
         photoTourPack,
@@ -456,6 +488,34 @@ describe('living-explore v4 (?flags=living-explore, #3656)', () => {
       'living-explore',
       'photo-studio',
     ]);
+
+    // v5 spectacle quick-group filtering & batch group toggle.
+    expect(SPECTACLE_GROUP_FILTERS.map((g) => g.id)).toEqual([
+      'all',
+      'sky-optics',
+      'ocean-coast',
+      'terrain-flora',
+      'habitat',
+    ]);
+    const oceanFiltered = filterExploreCategoriesByGroup(
+      resolveVisibleExploreCategories(allFlags()),
+      'ocean-coast',
+    );
+    expect(oceanFiltered.length).toBe(1);
+    expect(oceanFiltered[0]?.items.map((i) => i.flag)).toContain('reef-shoals');
+    expect(oceanFiltered[0]?.items.map((i) => i.flag)).toContain('ocean-spouts');
+    expect(oceanFiltered[0]?.items.map((i) => i.flag)).toContain('kelp-forest');
+    expect(oceanFiltered[0]?.items.map((i) => i.flag)).toContain('sun-glitter');
+    expect(
+      buildToggledSpectacleGroupFlags(['living-explore'], ['reef-shoals', 'kelp-forest'], false),
+    ).toEqual(['living-explore', 'no-reef-shoals', 'no-kelp-forest']);
+    expect(
+      buildToggledSpectacleGroupFlags(
+        ['living-explore', 'no-reef-shoals', 'no-kelp-forest'],
+        ['reef-shoals', 'kelp-forest'],
+        true,
+      ),
+    ).toEqual(['living-explore']);
   });
 
   it('delegates configure() to composed web flags with zero duplicates and reverse-order teardown', () => {
@@ -505,6 +565,22 @@ describe('living-explore v4 (?flags=living-explore, #3656)', () => {
     expect(opts.workerFlags).toContain('galactic-band');
     expect(opts.workerFlags).toContain('noctilucent');
     expect(opts.workerFlags).toContain('cloud-glory');
+    expect(opts.workerFlags).toContain('sky-rainbow');
+    expect(opts.workerFlags).toContain('cloud-virga');
+    expect(opts.workerFlags).toContain('reef-shoals');
+    expect(opts.workerFlags).toContain('airglow-limb');
+    expect(opts.workerFlags).toContain('wingtip-trails');
+    expect(opts.workerFlags).toContain('water-caustics');
+    expect(opts.workerFlags).toContain('sand-devils');
+    expect(opts.workerFlags).toContain('nacreous-clouds');
+    expect(opts.workerFlags).toContain('iceberg-drift');
+    expect(opts.workerFlags).toContain('lenticular-caps');
+    expect(opts.workerFlags).toContain('cylinder-cityglow');
+    expect(opts.workerFlags).toContain('ocean-spouts');
+    expect(opts.workerFlags).toContain('kelp-forest');
+    expect(opts.workerFlags).toContain('sun-glitter');
+    expect(opts.workerFlags).toContain('fog-bow');
+    expect(opts.workerFlags).toContain('canopy-mist');
     expect(new Set(opts.workerFlags).size).toBe(opts.workerFlags?.length);
 
     stop();
@@ -610,6 +686,17 @@ describe('living-explore v4 (?flags=living-explore, #3656)', () => {
     expect(bareUrl).toContain('q=high');
     expect(navigated.length).toBe(2);
 
+    // v5 quick-group filter pills switch active group & 1-click Mute Group emits no-<flag> opt-outs.
+    expect(ctrl.activeGroup).toBe('all');
+    ctrl.setActiveGroup('ocean-coast');
+    expect(ctrl.activeGroup).toBe('ocean-coast');
+    const mutedOceanUrl = ctrl.toggleActiveGroup();
+    expect(mutedOceanUrl).toContain('no-reef-shoals');
+    expect(mutedOceanUrl).toContain('no-kelp-forest');
+    expect(mutedOceanUrl).toContain('no-sun-glitter');
+    ctrl.setActiveGroup('all');
+    expect(ctrl.activeGroup).toBe('all');
+
     // Hotkey guard, capture-Escape guard & root keydown isolation checks.
     const mkKey = (over: Record<string, unknown> = {}): KeyboardEvent =>
       ({
@@ -664,6 +751,7 @@ describe('living-explore v4 (?flags=living-explore, #3656)', () => {
     expect(styleNode?.textContent).not.toContain('.aw-ui[hidden]');
     expect(styleNode?.textContent).toContain('html.aw-clean .aw-explore-modes');
     expect(styleNode?.textContent).toContain('body:has(.aw-ui.aw-clean)');
+    expect(styleNode?.textContent).toContain('forced-colors: active');
     expect(styleNode?.textContent).toContain('top: 12px;');
     expect(styleNode?.textContent).toContain('right: 168px;');
     expect(styleNode?.textContent).not.toContain('right: 12px;');

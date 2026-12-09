@@ -29,6 +29,11 @@ import {
   createWorkerFrameCapture,
   type WorkerFrameCaptureHandle,
 } from '../postcard/worker-capture.ts';
+import {
+  buildWebMcpExpeditionBrief,
+  compareWebMcpGenerators,
+  WEBMCP_MAX_COMPARE_GENERATORS,
+} from './compare-brief.ts';
 import { buildWebMcpWorldCatalog, describeWebMcpHabitat } from './habitat.ts';
 import { buildWebMcpDetailedWorldCatalog, planWebMcpHabitatNavigation } from './navigation-v4.ts';
 import { planWebMcpRoute, type WebMcpPlanRouteTarget } from './route-planner.ts';
@@ -916,6 +921,99 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
             look: [curLook[0], curLook[1]],
           });
           return okResult(planned.result);
+        }),
+    },
+    {
+      name: 'arcward_compare_generators',
+      title: 'Compare Multiple World Generators Side-by-Side',
+      description:
+        'Compares up to 6 live @arcward/worldgen generators in one read-only call: returns deterministic elevation range (minH, maxH, reliefM), landFraction/waterFraction, Option B ground-safe safePos, and canonical launchUrl for each biome.',
+      annotations: { readOnlyHint: true, idempotentHint: true },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          generators: {
+            type: 'array',
+            minItems: 1,
+            maxItems: WEBMCP_MAX_COMPARE_GENERATORS,
+            items: { type: 'string' },
+          },
+          ringKey: { type: 'string' },
+          ends: { type: 'string', enum: ['rim', 'caps'] },
+          bands: { type: 'integer', minimum: 1, maximum: 12 },
+        },
+        additionalProperties: false,
+      },
+      execute: (args) =>
+        runTool('arcward_compare_generators', () => {
+          const limited = guardObserveRate('arcward_compare_generators');
+          if (limited) return limited;
+          const safeArgs = args && typeof args === 'object' ? args : {};
+          let generators: string[] | undefined;
+          if (safeArgs.generators !== undefined) {
+            if (
+              !Array.isArray(safeArgs.generators) ||
+              safeArgs.generators.length === 0 ||
+              safeArgs.generators.length > WEBMCP_MAX_COMPARE_GENERATORS ||
+              safeArgs.generators.some((g) => typeof g !== 'string' || g.trim().length === 0)
+            ) {
+              return errResult(
+                `generators must be an array of 1..${WEBMCP_MAX_COMPARE_GENERATORS} non-empty generator IDs.`,
+              );
+            }
+            generators = safeArgs.generators as string[];
+          }
+          const rawEnds = safeArgs.ends;
+          if (rawEnds !== undefined && rawEnds !== 'rim' && rawEnds !== 'caps') {
+            return errResult(`Unsupported ends "${String(rawEnds)}". Expected "rim" or "caps".`);
+          }
+          const bands = readFiniteNumber(safeArgs, 'bands');
+          if (bands !== undefined && (!Number.isSafeInteger(bands) || bands < 1 || bands > 12)) {
+            return errResult('bands must be an integer between 1 and 12.');
+          }
+          const ringKey =
+            typeof safeArgs.ringKey === 'string' && safeArgs.ringKey.trim()
+              ? safeArgs.ringKey.trim()
+              : undefined;
+          const compared = compareWebMcpGenerators(
+            {
+              ...(generators ? { generators } : {}),
+              ...(ringKey ? { ringKey } : {}),
+              ...(rawEnds ? { ends: rawEnds } : {}),
+              ...(bands !== undefined ? { bands } : {}),
+            },
+            rt.app?.spec,
+            rt.app?.address?.ring,
+          );
+          if (!compared.ok) return errResult(compared.error);
+          return okResult(compared.result);
+        }),
+    },
+    {
+      name: 'arcward_get_expedition_brief',
+      title: 'Get Active World Expedition Field Briefing',
+      description:
+        'Synthesizes a concise structured JSON + 1-page Markdown field briefing of the live active world: habitat class (Ringworld / Island Three / Rama), active generator, live coordinates, normalized even/odd Option B Land Strip status & coordinates, and suggested next WebMCP exploration calls.',
+      annotations: { readOnlyHint: true, idempotentHint: true },
+      inputSchema: {
+        type: 'object',
+        properties: {},
+        additionalProperties: false,
+      },
+      execute: () =>
+        runTool('arcward_get_expedition_brief', () => {
+          const limited = guardObserveRate('arcward_get_expedition_brief');
+          if (limited) return limited;
+          if (!rt.app?.spec) return errResult('Ringworld is not initialized yet.');
+          const synced = rt.shadow.sync(rt.app);
+          const brief = buildWebMcpExpeditionBrief(
+            rt.app.spec,
+            rt.app,
+            synced
+              ? (ts0, localS, targetU) => heightAt(synced.ctx, ts0, localS, targetU)
+              : undefined,
+          );
+          return okResult(brief);
         }),
     },
   ];

@@ -100,6 +100,16 @@ function hashU32(a: number, b: number, c: number): number {
   return h >>> 0;
 }
 
+function mixHashU32(h: number, salt: number): number {
+  let x = (h ^ Math.imul(salt | 0, 0x9e3779b1)) >>> 0;
+  x ^= x >>> 16;
+  x = Math.imul(x, 0x85ebca6b) >>> 0;
+  x ^= x >>> 13;
+  x = Math.imul(x, 0xc2b2ae35) >>> 0;
+  x ^= x >>> 16;
+  return x >>> 0;
+}
+
 function hashUnit(h: number): number {
   return (h & 0x00ffffff) * (1 / 16_777_216);
 }
@@ -309,8 +319,8 @@ export function packCanopyMistInto(
           const h1 = hashU32(seed ^ 0x3c6ef372, cS * 19 + 3, cU * 37 + 9);
           const h2 = hashU32(seed ^ 0x510e527f, cS * 29 + 7, cU * 17 + 13);
 
-          const jitterS = (0.14 + 0.72 * hashUnit(h0 >>> 8)) * cellS;
-          const jitterU = (0.14 + 0.72 * hashUnit(h0 >>> 16)) * cellU;
+          const jitterS = (0.14 + 0.72 * hashUnit(mixHashU32(h0, 101))) * cellS;
+          const jitterU = (0.14 + 0.72 * hashUnit(mixHashU32(h0, 211))) * cellU;
           const worldAbsS = floorMod(cS * cellS + jitterS, circM);
           const worldU = cU * cellU + jitterU;
 
@@ -325,10 +335,10 @@ export function packCanopyMistInto(
             continue;
           }
 
-          const hoverOffsetM = 6 + hashUnit(h1 >>> 8) * 14; // starts 6..20 m above woodland floor
-          const riseHeightM = 16 + hashUnit(h1 >>> 16) * 22; // rises to 22..42 m above canopy
+          const hoverOffsetM = 6 + hashUnit(mixHashU32(h1, 307)) * 14; // starts 6..20 m above woodland floor
+          const riseHeightM = 16 + hashUnit(mixHashU32(h1, 409)) * 22; // rises to 22..42 m above canopy
           const windDriftS = 10 + hashUnit(h2) * 18;
-          const windDriftU = (hashUnit(h2 >>> 8) - 0.5) * 16;
+          const windDriftU = (hashUnit(mixHashU32(h2, 503)) - 0.5) * 16;
 
           // Also verify downwind tip stays outside Option B window strips.
           if (isCanopyMistInOneillWindow(ring, worldAbsS + windDriftS, halfWidthM)) continue;
@@ -343,9 +353,9 @@ export function packCanopyMistInto(
           slot.windDriftS = windDriftS;
           slot.windDriftU = windDriftU;
           slot.density =
-            (0.52 + 0.48 * hashUnit(h2 >>> 16)) * Math.min(1.15, 0.55 + airDensity * 0.5);
-          slot.phase01 = hashUnit(h0 >>> 4);
-          slot.curlFreq = 1.8 + hashUnit(h1 >>> 4) * 2.2;
+            (0.52 + 0.48 * hashUnit(mixHashU32(h2, 601))) * Math.min(1.15, 0.55 + airDensity * 0.5);
+          slot.phase01 = hashUnit(mixHashU32(h0, 709));
+          slot.curlFreq = 1.8 + hashUnit(mixHashU32(h1, 811)) * 2.2;
           count++;
         }
       }

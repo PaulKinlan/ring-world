@@ -108,17 +108,32 @@ describe('fast-travel browser DOM, zero-overlap dock, Alt+Shift+2 & Escape (#331
     expect(activeCtrl.arrivalProfile).toBe('low-cruise');
     expect(cruiseBtn?.getAttribute('aria-pressed')).toBe('true');
 
-    // Warping populates Session Warp History and enables Back button
-    const backBtn = dialog?.querySelector<HTMLButtonElement>('button[data-action="warp-back"]');
-    expect(backBtn?.disabled).toBe(true);
-    activeCtrl.warpTo(
-      { pos: { ts0: 20, s: 0, u: 400, h: 40 }, look: [0, 0], mode: 'walk' },
-      'Overlook',
-    );
-    expect(activeCtrl.history).toHaveLength(1);
-    expect(backBtn?.disabled).toBe(false);
+    // Curated generator destinations render inside the dialog
+    await activeCtrl.refreshDestinations();
+    expect(activeCtrl.curatedDestinations).toHaveLength(3);
+    const curatedSection = dialog?.querySelector<HTMLElement>('[data-ft-section="curated"]');
+    expect(curatedSection?.hidden).toBe(false);
+    expect(curatedSection?.querySelectorAll('.aw-ft-card').length).toBe(3);
 
-    // Re-open dialog and verify Escape closes cleanly
+    // Paste & Go Coordinate / Deep-Link Importer handles invalid feedback & valid warp cleanly
+    const importInput = dialog?.querySelector<HTMLInputElement>('[data-ft-import-input="true"]');
+    const importBtn = dialog?.querySelector<HTMLButtonElement>('button[data-action="import-warp"]');
+    const statusEl = dialog?.querySelector<HTMLElement>('.aw-ft-status');
+    expect(importInput).not.toBeNull();
+    expect(importBtn).not.toBeNull();
+    expect(statusEl?.getAttribute('aria-live')).toBe('polite');
+
+    if (importInput) importInput.value = 'not-a-coord';
+    importBtn?.click();
+    expect(statusEl?.textContent).toContain('Unrecognized format');
+    expect(activeCtrl.open).toBe(true);
+
+    if (importInput) importInput.value = '?s=12000&u=350&alt=260';
+    importBtn?.click();
+    expect(activeCtrl.history.length).toBeGreaterThanOrEqual(1);
+    expect(statusEl?.textContent).toContain('Arrived at Imported Link');
+
+    // Re-open dialog via Alt+Shift+2 and verify Back button enabled from history
     window.dispatchEvent(
       new KeyboardEvent('keydown', {
         code: 'Digit2',
@@ -128,6 +143,8 @@ describe('fast-travel browser DOM, zero-overlap dock, Alt+Shift+2 & Escape (#331
       }),
     );
     expect(activeCtrl.open).toBe(true);
+    const backBtn = dialog?.querySelector<HTMLButtonElement>('button[data-action="warp-back"]');
+    expect(backBtn?.disabled).toBe(false);
 
     // Capture-phase Escape closes dialog cleanly
     window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', bubbles: true }));

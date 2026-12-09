@@ -14,6 +14,21 @@ import {
   subscribeAudioA11yPreferences,
 } from '../audio/a11y-bridge.ts';
 import {
+  AUDIO_COMPASS_CUE_CATEGORIES,
+  type AudioCompassCueCategory,
+  type AudioCompassHabitatStatus,
+  type AudioCompassWeatherSnapshot,
+  buildSpatialCueRadar,
+  EMPTY_AUDIO_COMPASS_WEATHER,
+  filterSpatialCueRadar,
+  formatRadarDistance,
+  formatSpatialRadarSummary,
+  isAudioCompassCueCategory,
+  parseAudioCompassWeatherDetail,
+  resolveAudioCompassHabitatStatus,
+  type SpatialRadarCue,
+} from './radar.ts';
+import {
   createSpatialAudioCompassSynth,
   describeRelativeDirection,
   detectCardinalCrossing,
@@ -25,6 +40,17 @@ import {
   type VariometerCueState,
   yawRadToBearingDeg,
 } from './synth.ts';
+
+/** Matches `WEATHER_HUD_EVENT` & `WEATHER_COUPLED_EVENT` without cross-feature imports. */
+const WEATHER_EVENT_NAME = 'arcward:weather';
+const WEATHER_COUPLED_EVENT_NAME = 'arcward:weather-coupled';
+
+const FILTER_LABELS: Readonly<Record<AudioCompassCueCategory, string>> = {
+  all: 'All',
+  navigation: 'Navigation',
+  nature: 'Nature',
+  weather: 'Weather',
+};
 
 /** Collision-free hotkey (`Alt+Shift+8`) toggling the Spatial Audio Compass drawer. */
 export const AUDIO_COMPASS_HOTKEY_CODE = 'Digit8';
@@ -61,6 +87,9 @@ export interface AudioCompassStatus {
   readonly mono: boolean;
   readonly reducedMotion: boolean;
   readonly lastAnnouncement: string;
+  readonly habitat: AudioCompassHabitatStatus;
+  readonly categoryFilter: AudioCompassCueCategory;
+  readonly visibleCueCount: number;
 }
 
 export interface AudioCompassController {
@@ -70,6 +99,9 @@ export interface AudioCompassController {
   toggleOpen(): boolean;
   setCompassEnabled(enabled: boolean): void;
   setVarioEnabled(enabled: boolean): void;
+  getCategoryFilter(): AudioCompassCueCategory;
+  setCategoryFilter(category: AudioCompassCueCategory): AudioCompassCueCategory;
+  getVisibleCues(): readonly SpatialRadarCue[];
   pingNearestLandmark(): {
     target: LandmarkTarget;
     pan: number;
@@ -252,7 +284,24 @@ function acquireStyle(doc: Document): void {
     '.aw-ac-title{font-weight:700;font-size:13px;color:#ffffff;margin:0;}',
     '.aw-ac-sub{color:#c7d8f7;font-size:11px;margin:0;}',
     '.aw-ac-actions{display:flex;flex-wrap:wrap;gap:6px;}',
+    '.aw-ac-habitat{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:6px 8px;border-radius:8px;background:rgba(20,30,48,0.92);border:1px solid rgba(158,197,254,0.32);}',
+    '.aw-ac-badge{display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;background:#164e63;color:#f0f9ff;border:1px solid rgba(125,211,252,0.45);}',
+    '.aw-ac-badge--vacuum{background:#451a03;color:#fef3c7;border-color:#fbbf24;}',
+    '.aw-ac-badge--window{background:#1e3a8a;color:#eff6ff;border-color:#93c5fd;}',
+    '.aw-ac-badge--land{background:#064e3b;color:#ecfdf5;border-color:#6ee7b7;}',
+    '.aw-ac-filter{display:flex;flex-wrap:wrap;gap:4px;}',
+    '.aw-ac-filter-btn{pointer-events:auto;appearance:none;border:1px solid rgba(158,197,254,0.38);background:rgba(15,23,42,0.94);color:#e2e8f0;border-radius:999px;min-height:28px;padding:3px 9px;font-size:11px;font-weight:600;cursor:pointer;}',
+    '.aw-ac-filter-btn:hover{background:rgba(30,41,59,0.98);border-color:#93c5fd;}',
+    '.aw-ac-filter-btn:focus-visible{outline:2px solid #93c5fd;outline-offset:2px;}',
+    '.aw-ac-filter-btn[aria-pressed="true"]{background:#1d4ed8;color:#ffffff;border-color:#bfdbfe;}',
+    '.aw-ac-radar{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:5px;}',
+    '.aw-ac-cue{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:5px 8px;border-radius:8px;background:rgba(15,23,42,0.88);border:1px solid rgba(148,163,184,0.28);font-size:11px;color:#f1f5f9;}',
+    '.aw-ac-cue-cat{font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.04em;color:#93c5fd;}',
+    '.aw-ac-cue-dir{font-weight:600;color:#cbd5e1;white-space:nowrap;}',
+    '.aw-ac-cue-empty{font-size:11px;color:#cbd5e1;padding:4px 2px;}',
     '.aw-ac-live{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;}',
+    '@media (prefers-reduced-motion: reduce){.aw-ac-pill,.aw-ac-btn,.aw-ac-filter-btn{transition:none;}}',
+    '@media (forced-colors: active){.aw-ac-pill,.aw-ac-btn,.aw-ac-filter-btn,.aw-ac-drawer,.aw-ac-habitat,.aw-ac-badge,.aw-ac-cue{background:Canvas;color:CanvasText;border-color:ButtonBorder;}.aw-ac-filter-btn[aria-pressed="true"],.aw-ac-btn-primary{background:Highlight;color:HighlightText;border-color:Highlight;}}',
   ].join('\n');
   (doc.head ?? doc.documentElement)?.appendChild?.(style);
 }
@@ -331,7 +380,10 @@ export function attachAudioCompass(
   let drawerOpen = false;
   let compassEnabled = true;
   let varioEnabled = true;
+  let categoryFilter: AudioCompassCueCategory = 'all';
   let lastAnnouncement = '';
+  let lastWeather: AudioCompassWeatherSnapshot = { ...EMPTY_AUDIO_COMPASS_WEATHER };
+  let lastHandledWeatherEv: Event | null = null;
 
   const initLive = app.readLiveView?.() ?? app.readCurrentView?.();
   let lastYawRad =
@@ -369,8 +421,40 @@ export function attachAudioCompass(
   let landmarkLineEl: HTMLParagraphElement | null = null;
   let compassToggleBtn: HTMLButtonElement | null = null;
   let varioToggleBtn: HTMLButtonElement | null = null;
+  let habitatStripEl: HTMLDivElement | null = null;
+  let habitatModeBadgeEl: HTMLSpanElement | null = null;
+  let habitatDetailBadgeEl: HTMLSpanElement | null = null;
+  let radarListEl: HTMLUListElement | null = null;
+  const filterButtons = new Map<AudioCompassCueCategory, HTMLButtonElement>();
   let liveRegionEl: HTMLDivElement | null = null;
   let styleAcquired = false;
+
+  const getCurrentHabitat = (): AudioCompassHabitatStatus =>
+    resolveAudioCompassHabitatStatus(app.spec, lastPos);
+
+  const getCurrentCues = (): {
+    readonly habitat: AudioCompassHabitatStatus;
+    readonly visible: SpatialRadarCue[];
+  } => {
+    const habitat = getCurrentHabitat();
+    const landmark =
+      typeof opts.resolveNearestLandmark === 'function'
+        ? opts.resolveNearestLandmark()
+        : findNearestRingLandmark(app.spec, lastPos);
+    const all = buildSpatialCueRadar({
+      spec: app.spec,
+      pos: lastPos,
+      yawRad: lastYawRad,
+      mono: a11ySub.get().monoAudio,
+      habitat,
+      weather: lastWeather,
+      landmark,
+    });
+    return {
+      habitat,
+      visible: filterSpatialCueRadar(all, categoryFilter),
+    };
+  };
 
   const announce = (msg: string): void => {
     lastAnnouncement = msg;
@@ -382,6 +466,7 @@ export function attachAudioCompass(
     const deg = yawRadToBearingDeg(lastYawRad);
     const card = nearestCardinalForYaw(lastYawRad);
     const degStr = String(deg).padStart(3, '0');
+    const { habitat, visible } = getCurrentCues();
 
     if (pillBtn) {
       pillBtn.textContent = `Compass ${degStr}° · Alt+Shift+8`;
@@ -389,6 +474,63 @@ export function attachAudioCompass(
     }
     if (drawerEl) {
       drawerEl.hidden = !drawerOpen;
+    }
+    if (habitatModeBadgeEl) {
+      habitatModeBadgeEl.textContent = habitat.modeLabel;
+      habitatModeBadgeEl.className = habitat.isAirless
+        ? 'aw-ac-badge aw-ac-badge--vacuum'
+        : 'aw-ac-badge';
+    }
+    if (habitatDetailBadgeEl) {
+      habitatDetailBadgeEl.textContent = habitat.detailLabel;
+      habitatDetailBadgeEl.className =
+        habitat.stripKind === 'window'
+          ? 'aw-ac-badge aw-ac-badge--window'
+          : habitat.stripKind === 'land'
+            ? 'aw-ac-badge aw-ac-badge--land'
+            : 'aw-ac-badge';
+    }
+    for (const [cat, btn] of filterButtons) {
+      btn.setAttribute('aria-pressed', cat === categoryFilter ? 'true' : 'false');
+    }
+    if (radarListEl && doc && typeof doc.createElement === 'function') {
+      radarListEl.textContent = '';
+      if (visible.length === 0) {
+        const empty = doc.createElement('li');
+        empty.className = 'aw-ac-cue-empty';
+        empty.textContent = habitat.isAirless
+          ? 'Silent vacuum — no atmospheric cues in this category.'
+          : 'No active cues in this category.';
+        radarListEl.appendChild(empty);
+      } else {
+        for (const cue of visible) {
+          const item = doc.createElement('li');
+          item.className = 'aw-ac-cue';
+          item.setAttribute('data-ac-cue', cue.id);
+          item.setAttribute('data-ac-category', cue.category);
+
+          const leftWrap = doc.createElement('span');
+          const catSpan = doc.createElement('span');
+          catSpan.className = 'aw-ac-cue-cat';
+          catSpan.textContent = `${FILTER_LABELS[cue.category]} · `;
+          const labelSpan = doc.createElement('span');
+          labelSpan.textContent = cue.label;
+          leftWrap.appendChild(catSpan);
+          leftWrap.appendChild(labelSpan);
+
+          const rightSpan = doc.createElement('span');
+          rightSpan.className = 'aw-ac-cue-dir';
+          const parts: string[] = [];
+          if (cue.distanceM !== null) parts.push(formatRadarDistance(cue.distanceM));
+          if (cue.bearingDeg !== null) parts.push(`${String(cue.bearingDeg).padStart(3, '0')}°`);
+          parts.push(cue.relativePhrase);
+          rightSpan.textContent = parts.join(' · ');
+
+          item.appendChild(leftWrap);
+          item.appendChild(rightSpan);
+          radarListEl.appendChild(item);
+        }
+      }
     }
     if (headingEl) {
       const modeTag = a11ySub.get().monoAudio ? ' · Mono' : ' · Stereo';
@@ -449,6 +591,16 @@ export function attachAudioCompass(
     lastVarioState = synth.updateVariometer(lastAglM, climbMps, varioEnabled, getSynthParams());
     announce(varioEnabled ? 'Airborne variometer on.' : 'Airborne variometer off.');
     renderUi();
+  };
+
+  const setCategoryFilter = (category: AudioCompassCueCategory): AudioCompassCueCategory => {
+    if (stopped) return categoryFilter;
+    const next: AudioCompassCueCategory = isAudioCompassCueCategory(category) ? category : 'all';
+    categoryFilter = next;
+    const { habitat, visible } = getCurrentCues();
+    announce(formatSpatialRadarSummary(visible, categoryFilter, habitat));
+    renderUi();
+    return categoryFilter;
   };
 
   const pingNearestLandmark = () => {
@@ -556,6 +708,44 @@ export function attachAudioCompass(
     headingEl.className = 'aw-ac-sub';
     drawerEl.appendChild(headingEl);
 
+    habitatStripEl = doc.createElement('div');
+    habitatStripEl.className = 'aw-ac-habitat';
+    habitatStripEl.setAttribute('data-ac-habitat', 'status');
+    habitatModeBadgeEl = doc.createElement('span');
+    habitatModeBadgeEl.className = 'aw-ac-badge';
+    habitatModeBadgeEl.setAttribute('data-ac-habitat-mode', 'true');
+    habitatStripEl.appendChild(habitatModeBadgeEl);
+    habitatDetailBadgeEl = doc.createElement('span');
+    habitatDetailBadgeEl.className = 'aw-ac-badge';
+    habitatDetailBadgeEl.setAttribute('data-ac-habitat-detail', 'true');
+    habitatStripEl.appendChild(habitatDetailBadgeEl);
+    drawerEl.appendChild(habitatStripEl);
+
+    const filterGroup = doc.createElement('div');
+    filterGroup.className = 'aw-ac-filter';
+    filterGroup.setAttribute('role', 'group');
+    filterGroup.setAttribute('aria-label', 'Filter spatial audio cues');
+    for (const cat of AUDIO_COMPASS_CUE_CATEGORIES) {
+      const fBtn = doc.createElement('button');
+      fBtn.type = 'button';
+      fBtn.className = 'aw-ac-filter-btn';
+      fBtn.setAttribute('data-ac-filter', cat);
+      fBtn.setAttribute('aria-pressed', cat === categoryFilter ? 'true' : 'false');
+      fBtn.textContent = FILTER_LABELS[cat];
+      fBtn.addEventListener('click', () => {
+        setCategoryFilter(cat);
+      });
+      filterButtons.set(cat, fBtn);
+      filterGroup.appendChild(fBtn);
+    }
+    drawerEl.appendChild(filterGroup);
+
+    radarListEl = doc.createElement('ul');
+    radarListEl.className = 'aw-ac-radar';
+    radarListEl.setAttribute('data-ac-radar', 'list');
+    radarListEl.setAttribute('aria-label', 'Spatial audio cue radar');
+    drawerEl.appendChild(radarListEl);
+
     varioLineEl = doc.createElement('p');
     varioLineEl.className = 'aw-ac-sub';
     drawerEl.appendChild(varioLineEl);
@@ -627,6 +817,20 @@ export function attachAudioCompass(
 
   win?.addEventListener?.('keydown', onEscapeCapture, true);
   win?.addEventListener?.('keydown', onKeyDown);
+
+  const onWeather = (ev: Event): void => {
+    if (stopped || ev === lastHandledWeatherEv) return;
+    lastHandledWeatherEv = ev;
+    const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
+    lastWeather = parseAudioCompassWeatherDetail(detail);
+    renderUi();
+  };
+  win?.addEventListener?.(WEATHER_EVENT_NAME, onWeather);
+  win?.addEventListener?.(WEATHER_COUPLED_EVENT_NAME, onWeather);
+  if ((doc as unknown) !== (win as unknown)) {
+    doc?.addEventListener?.(WEATHER_EVENT_NAME, onWeather);
+    doc?.addEventListener?.(WEATHER_COUPLED_EVENT_NAME, onWeather);
+  }
 
   const onA11yReducedMotion = (ev: Event): void => {
     if (stopped) return;
@@ -717,6 +921,7 @@ export function attachAudioCompass(
     lastVarioSampleH = next.spawn.h;
     lastVarioSampleMs = nowMs();
     climbMps = 0;
+    lastWeather = { ...EMPTY_AUDIO_COMPASS_WEATHER };
     lastVarioState = synth.updateVariometer(lastAglM, 0, varioEnabled, getSynthParams());
     renderUi();
   });
@@ -729,6 +934,7 @@ export function attachAudioCompass(
     },
     getStatus(): AudioCompassStatus {
       const card = nearestCardinalForYaw(lastYawRad);
+      const { habitat, visible } = getCurrentCues();
       return {
         open: drawerOpen && !stopped,
         compassEnabled,
@@ -741,12 +947,22 @@ export function attachAudioCompass(
         mono: a11ySub.get().monoAudio,
         reducedMotion,
         lastAnnouncement,
+        habitat,
+        categoryFilter,
+        visibleCueCount: visible.length,
       };
     },
     setOpen,
     toggleOpen,
     setCompassEnabled,
     setVarioEnabled,
+    getCategoryFilter(): AudioCompassCueCategory {
+      return categoryFilter;
+    },
+    setCategoryFilter,
+    getVisibleCues(): readonly SpatialRadarCue[] {
+      return getCurrentCues().visible;
+    },
     pingNearestLandmark,
     stop(): void {
       if (stopped) return;
@@ -757,14 +973,25 @@ export function attachAudioCompass(
       safeCall(() => win?.removeEventListener?.('pointerdown', onGestureUnlock));
       safeCall(() => win?.removeEventListener?.('keydown', onEscapeCapture, true));
       safeCall(() => win?.removeEventListener?.('keydown', onKeyDown));
+      safeCall(() => win?.removeEventListener?.(WEATHER_EVENT_NAME, onWeather));
+      safeCall(() => win?.removeEventListener?.(WEATHER_COUPLED_EVENT_NAME, onWeather));
+      if ((doc as unknown) !== (win as unknown)) {
+        safeCall(() => doc?.removeEventListener?.(WEATHER_EVENT_NAME, onWeather));
+        safeCall(() => doc?.removeEventListener?.(WEATHER_COUPLED_EVENT_NAME, onWeather));
+      }
       safeCall(() => doc?.removeEventListener?.(AUDIO_A11Y_SETTINGS_EVENT, onA11yReducedMotion));
       safeCall(() => doc?.removeEventListener?.(AUDIO_A11Y_CHANGE_EVENT, onA11yReducedMotion));
       safeCall(() => reducedMotionMql?.removeEventListener?.('change', onReducedMotionMedia));
       safeCall(() => host?.removeEventListener?.('keydown', onHostKeyDown));
       safeCall(() => host?.remove?.());
+      filterButtons.clear();
       host = null;
       pillBtn = null;
       drawerEl = null;
+      habitatStripEl = null;
+      habitatModeBadgeEl = null;
+      habitatDetailBadgeEl = null;
+      radarListEl = null;
       synth.stop();
       if (styleAcquired) {
         styleAcquired = false;

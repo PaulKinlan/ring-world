@@ -1,12 +1,18 @@
 // Pure deterministic IEEE-754 Total-Energy variometer, thermal-core centering, O'Neill low-g
 // glide-ratio boost, cross-country distance tracking, and hotkey guards for `?flags=soaring-hud`.
-import { deltaPosS, type RingPos, type RingSpec } from '@arcward/core';
+import { absS, deltaPosS, floorMod, type RingPos, type RingSpec } from '@arcward/core';
 
 /** CustomEvent name emitted on `document` whenever the soaring HUD updates. */
 export const SOARING_HUD_EVENT = 'arcward:soaring-hud';
 
 /** Full-scale symmetric variometer range in m/s (`-6..+6 m/s`). */
 export const SOARING_VARIO_RANGE_MPS = 6;
+/** Conversion factor from meters per second to kilometers per hour. */
+export const SOARING_MPS_TO_KMH = 3.6;
+/** Closed O'Neill cylinder safe flight ceiling fraction (`<= 0.85 * R`). */
+export const SOARING_CYLINDER_CEILING_FRAC = 0.85;
+/** Effective-gravity threshold (in g) below which O'Neill flight enters the Zero-G Axis regime. */
+export const SOARING_ZERO_G_AXIS_THRESHOLD_G = 0.25;
 /** Nominal MV2 glider L/D glide ratio at 1.0 g surface gravity. */
 export const SOARING_NOMINAL_LD = 10;
 /** Maximum effective L/D glide ratio cap inside axial microgravity. */
@@ -22,6 +28,27 @@ export const SOARING_G0_MPS2 = 9.80665;
 
 export type SoaringVarioRegime = 'climb' | 'neutral' | 'sink';
 export type ThermalCenteringHint = 'left' | 'centered' | 'right' | 'search';
+export type SoaringSpeedUnit = 'mps' | 'kmh';
+export type SoaringFlightRegime = 'cruising' | 'climbing' | 'gliding' | 'zero-g-axis';
+
+export interface SoaringOneillStripInfo {
+  readonly supported: boolean;
+  readonly bandPairs: number;
+  readonly stripKind: 'land' | 'window' | 'open';
+  readonly stripIndex: number;
+  readonly stripLabel: string;
+  readonly layoutLabel: string;
+}
+
+export interface SoaringOneillEnvelope {
+  readonly supported: boolean;
+  readonly effectiveGravityG: number;
+  readonly effectiveGravityMps2: number;
+  readonly ceilingM: number;
+  readonly ceilingHeadroomM: number;
+  readonly nearCeiling: boolean;
+  readonly strip: SoaringOneillStripInfo;
+}
 
 export interface SoaringSnapshot {
   readonly ringName: string;
@@ -35,10 +62,14 @@ export interface SoaringSnapshot {
   /** Normalized bar deflection in `[-1, +1]` across `[-6, +6] m/s`. */
   readonly varioNorm: number;
   readonly regime: SoaringVarioRegime;
+  readonly flightRegime: SoaringFlightRegime;
+  readonly flightRegimeLabel: string;
   readonly centering: ThermalCenteringHint;
   readonly centeringLabel: string;
   readonly effectiveLD: number;
   readonly lowGBoostFactor: number;
+  readonly effectiveGravityG: number;
+  readonly oneill: SoaringOneillEnvelope;
   readonly currentXcDistM: number;
   readonly bestXcDistM: number;
   readonly maxAltitudeM: number;
@@ -144,6 +175,152 @@ export function classifyVarioRegime(teClimbMps: number): SoaringVarioRegime {
   if (teClimbMps >= 0.35) return 'climb';
   if (teClimbMps <= -0.35) return 'sink';
   return 'neutral';
+}
+
+/**
+ * Classifies active flight into `Zero-G Axis`, `Climbing`, `Gliding`, or `Cruising` for the
+ * Soaring HUD live flight-regime badge.
+ */
+export function classifyFlightRegime(
+  isCylinder: boolean,
+  effectiveGravityG: number,
+  teClimbMps: number,
+  verticalSpeedMps: number,
+): SoaringFlightRegime {
+  if (
+    isCylinder &&
+    Number.isFinite(effectiveGravityG) &&
+    effectiveGravityG <= SOARING_ZERO_G_AXIS_THRESHOLD_G
+  ) {
+    return 'zero-g-axis';
+  }
+  if (teClimbMps >= 0.35 || verticalSpeedMps >= 0.5) return 'climbing';
+  if (teClimbMps <= -0.35 || verticalSpeedMps <= -0.5) return 'gliding';
+  return 'cruising';
+}
+
+export function formatFlightRegimeLabel(regime: SoaringFlightRegime): string {
+  switch (regime) {
+    case 'zero-g-axis':
+      return 'Zero-G Axis';
+    case 'climbing':
+      return 'Climbing';
+    case 'gliding':
+      return 'Gliding';
+    case 'cruising':
+      return 'Cruising';
+  }
+}
+
+/** Formats horizontal airspeed in `m/s` or `km/h`. */
+export function formatSoaringSpeed(speedMps: number, unit: SoaringSpeedUnit = 'mps'): string {
+  const safe = Number.isFinite(speedMps) ? Math.max(0, speedMps) : 0;
+  if (unit === 'kmh') {
+    return `${(safe * SOARING_MPS_TO_KMH).toFixed(1)} km/h`;
+  }
+  return `${safe.toFixed(1)} m/s`;
+}
+
+/** Formats signed Total-Energy variometer rate in `m/s` or `km/h`. */
+export function formatSoaringVario(teClimbMps: number, unit: SoaringSpeedUnit = 'mps'): string {
+  const safe = Number.isFinite(teClimbMps) ? teClimbMps : 0;
+  const scaled = unit === 'kmh' ? safe * SOARING_MPS_TO_KMH : safe;
+  const sign = scaled > 0.005 ? '+' : '';
+  const suffix = unit === 'kmh' ? 'km/h' : 'm/s';
+  return `${sign}${scaled.toFixed(1)} ${suffix}`;
+}
+
+/**
+ * Normalizes O'Neill Option B cylinder band pairs so both even (`bands: 6`) and odd (`bands: 3`)
+ * configurations map identically to `3` pairs (`3L+3W`), capped at 12.
+ */
+export function resolveSoaringOneillBandPairs(
+  spec: Pick<RingSpec, 'ends' | 'bands'> | null | undefined,
+): number {
+  if (spec?.ends !== 'caps') return 0;
+  const raw = spec.bands;
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 2) return 0;
+  const n = Math.floor(raw);
+  return n % 2 === 0 ? Math.min(12, Math.floor(n / 2)) : Math.min(12, n);
+}
+
+/**
+ * Computes the O'Neill Option B strip banner (`Land Strip k/N` vs `Glass Window Strip k/N`,
+ * `3L+3W` normalized for even `6` and odd `3` bands) at the given wrap-safe `RingPos`.
+ */
+export function resolveSoaringOneillStrip(
+  spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands'> | null | undefined,
+  pos: Readonly<RingPos>,
+): SoaringOneillStripInfo {
+  const bandPairs = resolveSoaringOneillBandPairs(spec);
+  if (bandPairs <= 0 || !spec) {
+    return {
+      supported: false,
+      bandPairs: 0,
+      stripKind: 'open',
+      stripIndex: 0,
+      stripLabel: 'Open Ring',
+      layoutLabel: 'Open',
+    };
+  }
+  const C =
+    Number.isFinite(spec.circumferenceM) && spec.circumferenceM > 64 ? spec.circumferenceM : 20_480;
+  const f = floorMod(absS(pos), C) / C;
+  const pairFloat = f * bandPairs;
+  const pairIdx = Math.floor(pairFloat) % bandPairs;
+  const phase = pairFloat - Math.floor(pairFloat);
+  const stripKind: 'land' | 'window' = phase < 0.5 ? 'land' : 'window';
+  const stripIndex = pairIdx + 1;
+  return {
+    supported: true,
+    bandPairs,
+    stripKind,
+    stripIndex,
+    stripLabel:
+      stripKind === 'land'
+        ? `Land Strip ${stripIndex}/${bandPairs}`
+        : `Glass Window Strip ${stripIndex}/${bandPairs}`,
+    layoutLabel: `${bandPairs}L+${bandPairs}W`,
+  };
+}
+
+/**
+ * Computes the closed O'Neill cylinder flight envelope: effective spin gravity `g(h)`,
+ * axial-ceiling headroom (`<= 0.85 * R`), and Option B strip banner.
+ */
+export function computeOneillFlightEnvelope(
+  spec:
+    | Pick<RingSpec, 'circumferenceM' | 'radiusM' | 'gravityG' | 'ends' | 'bands'>
+    | null
+    | undefined,
+  pos: Readonly<RingPos>,
+): SoaringOneillEnvelope {
+  const safeH = Number.isFinite(pos.h) ? Math.max(0, pos.h) : 0;
+  const gEff = computeEffectiveGravityMps2(spec, safeH);
+  const gEffG = round2(gEff / SOARING_G0_MPS2);
+  const isCylinder = spec?.ends === 'caps' && Number.isFinite(spec.radiusM) && spec.radiusM > 0;
+  if (!isCylinder || !spec) {
+    return {
+      supported: false,
+      effectiveGravityG: gEffG,
+      effectiveGravityMps2: round2(gEff),
+      ceilingM: 0,
+      ceilingHeadroomM: 0,
+      nearCeiling: false,
+      strip: resolveSoaringOneillStrip(null, pos),
+    };
+  }
+  const ceilingM = Math.floor(spec.radiusM * SOARING_CYLINDER_CEILING_FRAC);
+  const ceilingHeadroomM = Math.round(ceilingM - safeH);
+  return {
+    supported: true,
+    effectiveGravityG: gEffG,
+    effectiveGravityMps2: round2(gEff),
+    ceilingM,
+    ceilingHeadroomM,
+    nearCeiling: ceilingHeadroomM <= Math.max(120, Math.round(spec.radiusM * 0.06)),
+    strip: resolveSoaringOneillStrip(spec, pos),
+  };
 }
 
 /** Computes a compact sailplane thermal-core centering cue from TE climb trend & turn direction. */
@@ -310,12 +487,20 @@ export function stepSoaringTracker(
 
   const te = round2(state.smoothedTeClimbMps);
   const { effectiveLD, lowGBoostFactor } = computeEffectiveGlideRatio(spec, safeH);
+  const oneill = computeOneillFlightEnvelope(spec, pos);
+  const isCylinder = spec?.ends === 'caps';
+  const flightRegime = classifyFlightRegime(
+    isCylinder,
+    oneill.effectiveGravityG,
+    te,
+    state.lastVel.vh,
+  );
   const ringName =
     spec && typeof spec.name === 'string' && spec.name.trim().length > 0 ? spec.name : 'Ringworld';
 
   return {
     ringName,
-    isCylinder: spec?.ends === 'caps',
+    isCylinder,
     altitudeM: round1(safeH),
     aglM: round1(aglM),
     airborne,
@@ -324,10 +509,14 @@ export function stepSoaringTracker(
     teClimbMps: te,
     varioNorm: round2(clamp(te / SOARING_VARIO_RANGE_MPS, -1, 1)),
     regime: classifyVarioRegime(te),
+    flightRegime,
+    flightRegimeLabel: formatFlightRegimeLabel(flightRegime),
     centering: state.lastCentering,
     centeringLabel: formatCenteringLabel(state.lastCentering),
     effectiveLD,
     lowGBoostFactor,
+    effectiveGravityG: oneill.effectiveGravityG,
+    oneill,
     currentXcDistM: round1(state.currentXcDistM),
     bestXcDistM: round1(state.bestXcDistM),
     maxAltitudeM: round1(state.maxAltitudeM),

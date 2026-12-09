@@ -56,9 +56,49 @@ node tools/mcp-explorer/src/cli.ts prompts --url https://arcward.app/mcp
 node tools/mcp-explorer/src/cli.ts prompts --url https://arcward.app/mcp --get explore-ringworld --ring amber-hollow --goal overlook
 node tools/mcp-explorer/src/cli.ts prompts --url https://arcward.app/mcp --get survey-oneill-cylinder --ring island-three-banded --bands 6
 node tools/mcp-explorer/src/cli.ts prompts --url https://arcward.app/mcp --get compare-world-biomes --ends caps --json
+node tools/mcp-explorer/src/cli.ts prompts --url https://arcward.app/mcp --get join-live-expedition --ring island-three-banded
 ```
 
-### 6. Run an autonomous multi-step expedition journal
+### 6. Inspect live Human & AI Agent shared-world activity (`activity`)
+
+Query Remote MCP v5 `list_world_activity` across all shared `/w/<ring>` worlds or a specific ring, filtering by `all | agent | human` and printing Option B ground-safe coordinates (`safePos`):
+
+```bash
+node tools/mcp-explorer/src/cli.ts activity --url https://arcward.app/mcp
+node tools/mcp-explorer/src/cli.ts activity --url https://arcward.app/mcp --ring island-three-banded --author human --limit 10
+node tools/mcp-explorer/src/cli.ts activity --url https://arcward.app/mcp --author agent --json
+```
+
+### 7. Plan a collaborative expedition toward active explorers (`join`)
+
+Automatically discover the busiest shared world (or target `--ring`), fetch the `join-live-expedition` prompt + `list_world_activity` + `get_habitat_profile`, and call `plan_route` toward the newest community landmark's Option B `safePos`:
+
+```bash
+node tools/mcp-explorer/src/cli.ts join --url https://arcward.app/mcp
+node tools/mcp-explorer/src/cli.ts join --url https://arcward.app/mcp --ring island-three-banded --goal ridge-survey --avoid-windows
+node tools/mcp-explorer/src/cli.ts join --url https://arcward.app/mcp --ring amber-hollow --json
+```
+
+### 8. Fetch 1-page LLM-ready expedition field briefing (`brief`)
+
+Read the Remote MCP v6 `arcward://world/{ringKey}/expedition-brief` resource template directly (Markdown or `--json`):
+
+```bash
+node tools/mcp-explorer/src/cli.ts brief --url https://arcward.app/mcp --ring island-three-banded
+node tools/mcp-explorer/src/cli.ts brief --url https://arcward.app/mcp --ring amber-hollow --json
+```
+
+### 9. Compare up to 6 biomes in ONE round-trip (`compare-live`)
+
+Invoke Remote MCP v6's 16th tool `compare_world_generators` to inspect relief, land/water fractions, Option B `safePos`, and launch URLs in a single call:
+
+```bash
+node tools/mcp-explorer/src/cli.ts compare-live --url https://arcward.app/mcp --ends rim
+node tools/mcp-explorer/src/cli.ts compare-live --url https://arcward.app/mcp --generators oneill-banded-v1,alpine-fjord-v1,mesa-buttes-v1 --ring island-three-banded --ends caps --bands 6
+node tools/mcp-explorer/src/cli.ts compare-live --url https://arcward.app/mcp --generators ring-v1,basalt-columns-v1 --json
+```
+
+### 10. Run an autonomous multi-step expedition journal
 
 Explore an O'Neill Island Three banded cylinder (`3+3` land/window strips) with Option B ground-safe window-strip detouring (`--avoid-windows`) and print a Markdown Expedition Journal with elevation profile, biomes visited, landmarks reached, and an ASCII topographic mini-map:
 
@@ -105,5 +145,5 @@ node tools/mcp-explorer/src/cli.ts explore \
 ## Running Tests
 
 ```bash
-node --test tools/mcp-explorer/src/client.test.ts tools/mcp-explorer/src/expedition.test.ts tools/mcp-explorer/src/v4.test.ts tools/mcp-explorer/src/resources-prompts.test.ts
+node --test tools/mcp-explorer/src/client.test.ts tools/mcp-explorer/src/expedition.test.ts tools/mcp-explorer/src/v4.test.ts tools/mcp-explorer/src/resources-prompts.test.ts tools/mcp-explorer/src/activity.test.ts tools/mcp-explorer/src/v6.test.ts
 ```

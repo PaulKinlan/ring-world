@@ -2,7 +2,7 @@
 // data packing (`?flags=rim-aurora`, order 340, Refs #736). Zero GPU API dependencies.
 import { deltaPosS, PASS_ORDER, type RingPos, type RingSpec } from '@arcward/core';
 import { isCappedCylinder } from '../sky/oneill.ts';
-import { cylinderCamRelPos } from '../wgsl/cylinder.ts';
+import { sincSafe } from '../wgsl/cylinder.ts';
 
 export const RIM_AURORA_FLAG = 'rim-aurora';
 export const RIM_AURORA_PASS_ORDER = PASS_ORDER.clouds + 30; // 340, < PASS_ORDER.resolve (800)
@@ -74,9 +74,44 @@ export interface AuroraPackResult {
   readonly reason: AuroraPackSkipReason;
 }
 
+export interface AuroraPackScratch {
+  readonly result: {
+    instances: number;
+    reason: AuroraPackSkipReason;
+  };
+}
+
+export function createAuroraPackScratch(): AuroraPackScratch {
+  return {
+    result: {
+      instances: 0,
+      reason: 'empty',
+    },
+  };
+}
+
+function cylinderCamRelDist(
+  ds: number,
+  du: number,
+  h: number,
+  camH: number,
+  radiusM: number,
+): number {
+  const R = Math.max(1000, radiusM);
+  const theta = ds / R;
+  const halfTheta = 0.5 * theta;
+  const s1 = sincSafe(theta);
+  const s2 = sincSafe(halfTheta);
+  const sinTheta = theta * s1;
+  const sinHalf = halfTheta * s2;
+  const rx = ds * s1 - h * sinTheta;
+  const rz = h - camH + ds * (s2 * sinHalf) - 2 * h * (sinHalf * sinHalf);
+  return Math.hypot(rx, du, rz);
+}
+
 /**
  * Wraps and packs up to `MAX_AURORA_CURTAINS` high-altitude aurora ribbons using `deltaPosS`
- * and `cylinderCamRelPos` distance culling without per-frame heap allocations.
+ * and cancellation-free cylindrical distance culling without per-frame heap allocations.
  */
 export function packAuroraCurtainsInto(
   uniformOut: Float32Array,
@@ -87,39 +122,49 @@ export function packAuroraCurtainsInto(
   activity: Readonly<AuroraActivityInput>,
   timeS: number,
   reducedMotion: boolean,
+  resultOut?: { instances: number; reason: AuroraPackSkipReason },
 ): AuroraPackResult {
+  const setRes = (instances: number, reason: AuroraPackSkipReason): AuroraPackResult => {
+    if (resultOut) {
+      resultOut.instances = instances;
+      resultOut.reason = reason;
+      return resultOut;
+    }
+    return { instances, reason };
+  };
+
   if (
     !uniformOut ||
     uniformOut.length < RIM_AURORA_UNIFORM_FLOATS ||
     !storageOut ||
     storageOut.length < RIM_AURORA_STORAGE_FLOATS
   ) {
-    return { instances: 0, reason: 'invalid' };
+    return setRes(0, 'invalid');
   }
 
   if (isCappedCylinder(ring)) {
-    return { instances: 0, reason: 'cylinder-shielded' };
+    return setRes(0, 'cylinder-shielded');
   }
   if (ring?.condition === 'wrecked') {
-    return { instances: 0, reason: 'wrecked' };
+    return setRes(0, 'wrecked');
   }
 
   const airDensity = Number.isFinite(ring?.atmosphere?.density)
     ? Math.max(0, ring.atmosphere.density)
     : 0;
   if (airDensity <= AURORA_MIN_DENSITY) {
-    return { instances: 0, reason: 'vacuum' };
+    return setRes(0, 'vacuum');
   }
 
   const skyLight = clamp(activity?.skyLight ?? 0.35, 0, 1);
   const eclipseBoost = clamp(activity?.eclipseBoost ?? 0, 0, 1);
-  const activityLevel = clamp(activity?.activityLevel ?? 0.5, 0, 1.5);
   if (skyLight > AURORA_BRIGHT_NOON_CUTOFF && eclipseBoost <= 0.15) {
-    return { instances: 0, reason: 'bright-noon' };
+    return setRes(0, 'bright-noon');
   }
+  const activityLevel = clamp(activity?.activityLevel ?? 0.5, 0, 1.5);
 
   if (!Array.isArray(curtains) || curtains.length === 0) {
-    return { instances: 0, reason: 'empty' };
+    return setRes(0, 'empty');
   }
 
   const circM =
@@ -134,7 +179,7 @@ export function packAuroraCurtainsInto(
     !Number.isFinite(viewPos.u) ||
     !Number.isFinite(viewPos.h)
   ) {
-    return { instances: 0, reason: 'invalid' };
+    return setRes(0, 'invalid');
   }
 
   const camH = cleanFinite(viewPos.h, 0);
@@ -164,8 +209,7 @@ export function packAuroraCurtainsInto(
     const intensity = clamp(item.intensity, 0, 1.5);
     if (intensity <= 0.02) continue;
 
-    const rel = cylinderCamRelPos(ds, du, baseAltitudeM, camH, radiusM);
-    const dist = Math.hypot(rel[0], rel[1], rel[2]);
+    const dist = cylinderCamRelDist(ds, du, baseAltitudeM, camH, radiusM);
     if (!Number.isFinite(dist) || dist > maxViewDistM + spanS) continue;
 
     const paletteId = auroraPaletteToId(item.palette);
@@ -184,7 +228,7 @@ export function packAuroraCurtainsInto(
   }
 
   if (count === 0) {
-    return { instances: 0, reason: 'empty' };
+    return setRes(0, 'empty');
   }
 
   const safeTime = cleanFinite(timeS, 0);
@@ -193,9 +237,12 @@ export function packAuroraCurtainsInto(
   const starG = Number.isFinite(starRgb?.[1]) ? clamp(starRgb?.[1] ?? 1, 0.2, 2) : 1;
   const starB = Number.isFinite(starRgb?.[2]) ? clamp(starRgb?.[2] ?? 1, 0.2, 2) : 1;
 
+  // Positive-wrapped time modulo 3600 (exact 0.30 Hz shimmer cycle = 10/3 s, 3600 = 1080 full cycles!).
+  const wrappedTime = reducedMotion ? 0 : ((safeTime % 3600) + 3600) % 3600;
+
   // vec4[0]: info (count, timeS, reducedMotion, shimmerHz <= 0.30 Hz)
   uniformOut[0] = count;
-  uniformOut[1] = safeTime;
+  uniformOut[1] = wrappedTime;
   uniformOut[2] = reducedMotion ? 1 : 0;
   uniformOut[3] = reducedMotion ? 0 : AURORA_WCAG_MAX_SHIMMER_HZ;
 
@@ -211,5 +258,5 @@ export function packAuroraCurtainsInto(
   uniformOut[10] = starB;
   uniformOut[11] = clamp(1 - skyLight * 0.75 + eclipseBoost * 0.5, 0.15, 1.35);
 
-  return { instances: count * AURORA_SEGMENTS_PER_CURTAIN, reason: 'ok' };
+  return setRes(count * AURORA_SEGMENTS_PER_CURTAIN, 'ok');
 }

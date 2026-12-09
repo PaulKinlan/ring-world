@@ -9,6 +9,19 @@ export const DEFAULT_DIRECTORY_LIMIT = 20;
 export const MAX_DIRECTORY_LIMIT = 50;
 export const JOIN_WORLD_FLAGS = 'live-presence,explorer-avatars,shared-edits';
 
+export type SharedDirectoryHabitatClass = 'Ringworld' | 'Island Three' | 'Rama';
+export type SharedDirectoryFilterId = 'all' | 'open-rings' | 'oneill-cylinders' | 'with-activity';
+
+export const SHARED_DIRECTORY_FILTERS: readonly {
+  readonly id: SharedDirectoryFilterId;
+  readonly label: string;
+}[] = [
+  { id: 'all', label: 'All' },
+  { id: 'open-rings', label: 'Open Rings' },
+  { id: 'oneill-cylinders', label: "O'Neill Cylinders" },
+  { id: 'with-activity', label: 'With Activity' },
+];
+
 export interface SharedDirectoryEntry {
   readonly ringKey: string;
   readonly worldOpCount: number;
@@ -16,6 +29,182 @@ export interface SharedDirectoryEntry {
   readonly regionCount: number;
   readonly lastActivityMs: number;
   readonly hasAgentActivity: boolean;
+  readonly agentOpCount: number;
+  readonly habitatClass: SharedDirectoryHabitatClass;
+  readonly generatorId: string;
+  readonly generatorLabel: string;
+  readonly isCylinder: boolean;
+}
+
+const GENERATOR_LABELS: Readonly<Record<string, string>> = {
+  'ring-v1': 'Classic Ringworld',
+  'oneill-habitat-v1': "O'Neill Habitat",
+  'oneill-banded-v1': "O'Neill Island Three",
+  'archipelago-v1': 'Archipelago',
+  'canyon-rift-v1': 'Canyon Rift',
+  'alpine-fjord-v1': 'Alpine Fjord',
+  'terraced-garden-v1': 'Terraced Garden',
+  'volcanic-caldera-v1': 'Volcanic Caldera',
+  'coral-atoll-v1': 'Coral Atoll',
+  'desert-dunes-v1': 'Desert Dunes',
+  'glacial-icecap-v1': 'Glacial Icecap',
+  'karst-towers-v1': 'Karst Towers',
+  'braided-delta-v1': 'Braided Delta',
+  'mesa-buttes-v1': 'Mesa Buttes',
+  'basalt-columns-v1': 'Basalt Columns',
+};
+
+const GENERATOR_SLUGS: readonly { readonly token: string; readonly id: string }[] = [
+  { token: 'oneill-banded', id: 'oneill-banded-v1' },
+  { token: 'island-three-banded', id: 'oneill-banded-v1' },
+  { token: 'oneill-habitat', id: 'oneill-habitat-v1' },
+  { token: 'karst', id: 'karst-towers-v1' },
+  { token: 'delta', id: 'braided-delta-v1' },
+  { token: 'fjord', id: 'alpine-fjord-v1' },
+  { token: 'canyon', id: 'canyon-rift-v1' },
+  { token: 'atoll', id: 'coral-atoll-v1' },
+  { token: 'caldera', id: 'volcanic-caldera-v1' },
+  { token: 'dune', id: 'desert-dunes-v1' },
+  { token: 'glacial', id: 'glacial-icecap-v1' },
+  { token: 'icecap', id: 'glacial-icecap-v1' },
+  { token: 'terrace', id: 'terraced-garden-v1' },
+  { token: 'archipelago', id: 'archipelago-v1' },
+  { token: 'mesa', id: 'mesa-buttes-v1' },
+  { token: 'basalt', id: 'basalt-columns-v1' },
+];
+
+export function resolveDirectoryGeneratorLabel(rawId?: string | null): string {
+  const clean = typeof rawId === 'string' && rawId.trim() ? rawId.trim().toLowerCase() : 'ring-v1';
+  const known = GENERATOR_LABELS[clean];
+  if (known) return known;
+  const readable = clean
+    .replace(/-v\d+$/i, '')
+    .split('-')
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(' ');
+  return readable || clean;
+}
+
+function inferHabitatAndGenerator(
+  slug: string,
+  rec: Record<string, unknown>,
+): {
+  readonly habitatClass: SharedDirectoryHabitatClass;
+  readonly generatorId: string;
+  readonly generatorLabel: string;
+  readonly isCylinder: boolean;
+} {
+  const rawGen = rec.generator ?? rec.generatorId ?? rec.generator_id;
+  const explicitGen =
+    typeof rawGen === 'string' && /^[a-z0-9][a-z0-9-]{0,47}$/i.test(rawGen.trim())
+      ? rawGen.trim().toLowerCase()
+      : null;
+
+  const rawEnds = typeof rec.ends === 'string' ? rec.ends.trim().toLowerCase() : null;
+  const rawBands =
+    typeof rec.bands === 'number' && Number.isFinite(rec.bands) ? Math.floor(rec.bands) : null;
+  const rawRadius =
+    typeof rec.radiusM === 'number' && Number.isFinite(rec.radiusM)
+      ? rec.radiusM
+      : typeof rec.radius_m === 'number' && Number.isFinite(rec.radius_m)
+        ? rec.radius_m
+        : null;
+  const rawHab = rec.habitatClass ?? rec.habitat_class;
+  const explicitHab =
+    rawHab === 'Ringworld' || rawHab === 'Island Three' || rawHab === 'Rama' ? rawHab : null;
+
+  let isCylinder =
+    rawEnds === 'caps' ||
+    explicitHab === 'Island Three' ||
+    explicitHab === 'Rama' ||
+    explicitGen === 'oneill-habitat-v1' ||
+    explicitGen === 'oneill-banded-v1';
+
+  let inferredGen = explicitGen;
+  if (!inferredGen) {
+    if (/(?:^|-)rama(?:-|$)/.test(slug)) {
+      isCylinder = true;
+      inferredGen = 'oneill-habitat-v1';
+    } else if (/(?:^|-)(?:island-three-banded|oneill-banded)(?:-|$)/.test(slug)) {
+      isCylinder = true;
+      inferredGen = 'oneill-banded-v1';
+    } else if (/(?:^|-)(?:island-three|oneill|cylinder)(?:-|$)/.test(slug)) {
+      isCylinder = true;
+      inferredGen = slug.includes('banded') ? 'oneill-banded-v1' : 'oneill-habitat-v1';
+    } else {
+      const tokenHit = GENERATOR_SLUGS.find((t) => slug.includes(t.token));
+      inferredGen = tokenHit ? tokenHit.id : 'ring-v1';
+    }
+  }
+
+  let habitatClass: SharedDirectoryHabitatClass;
+  if (explicitHab) {
+    habitatClass = explicitHab;
+  } else if (!isCylinder) {
+    habitatClass = 'Ringworld';
+  } else if (
+    (rawBands !== null && rawBands > 1) ||
+    inferredGen === 'oneill-banded-v1' ||
+    slug.includes('island-three')
+  ) {
+    habitatClass = 'Island Three';
+  } else if ((rawRadius !== null && rawRadius >= 6_000) || /(?:^|-)rama(?:-|$)/.test(slug)) {
+    habitatClass = 'Rama';
+  } else {
+    habitatClass = 'Island Three';
+  }
+
+  return {
+    habitatClass,
+    generatorId: inferredGen,
+    generatorLabel: resolveDirectoryGeneratorLabel(inferredGen),
+    isCylinder: habitatClass !== 'Ringworld',
+  };
+}
+
+/** Filters directory entries by category chip and case-insensitive search query. */
+export function filterSharedDirectoryEntries(
+  entries: readonly SharedDirectoryEntry[],
+  opts: {
+    readonly filter?: SharedDirectoryFilterId;
+    readonly query?: string;
+  } = {},
+): SharedDirectoryEntry[] {
+  const filter = opts.filter ?? 'all';
+  const q = (opts.query ?? '').trim().toLowerCase();
+  return entries.filter((entry) => {
+    if (filter === 'open-rings' && entry.isCylinder) return false;
+    if (filter === 'oneill-cylinders' && !entry.isCylinder) return false;
+    if (filter === 'with-activity') {
+      if (!entry.hasAgentActivity && entry.worldOpCount + entry.editOpCount <= 0) return false;
+    }
+    if (!q) return true;
+    const haystack = [
+      entry.ringKey,
+      entry.habitatClass,
+      entry.generatorId,
+      entry.generatorLabel,
+      entry.hasAgentActivity ? 'ai agent explorers' : '',
+    ]
+      .join(' ')
+      .toLowerCase();
+    return haystack.includes(q);
+  });
+}
+
+/** Builds a safe 1-click `tools/mcp-explorer` CLI join command for a shared world. */
+export function buildMcpJoinCliCommand(
+  rawRingKey: unknown,
+  rawOrigin?: string | null,
+): string | null {
+  const slug = sanitizeRingSlug(rawRingKey);
+  if (!slug) return null;
+  const trimmedOrigin = typeof rawOrigin === 'string' ? rawOrigin.trim().replace(/\/+$/, '') : '';
+  const safeOrigin = /^https?:\/\/[a-z0-9.-]+(?::\d{1,5})?$/i.test(trimmedOrigin)
+    ? trimmedOrigin
+    : 'https://arcward.app';
+  return `node tools/mcp-explorer/src/cli.ts explore --url ${safeOrigin}/mcp --ring ${slug} --world-mode shared`;
 }
 
 export type SharedDirectoryFetchResult =
@@ -90,13 +279,20 @@ export function parseDirectoryResponse(payload: unknown): SharedDirectoryEntry[]
       if (Number.isFinite(parsed) && parsed > 0) lastActivityMs = Math.floor(parsed);
     }
 
+    const hab = inferHabitatAndGenerator(slug, rec);
+    const agentOpCount = toNonNegInt(rec.agentOpCount ?? rec.agent_op_count);
     const entry: SharedDirectoryEntry = {
       ringKey: slug,
       worldOpCount: toNonNegInt(rec.worldOpCount ?? rec.world_op_count),
       editOpCount: toNonNegInt(rec.editOpCount ?? rec.edit_op_count),
       regionCount: toNonNegInt(rec.regionCount ?? rec.region_count),
       lastActivityMs,
-      hasAgentActivity: Boolean(rec.hasAgentActivity ?? rec.has_agent_activity),
+      hasAgentActivity: Boolean(rec.hasAgentActivity ?? rec.has_agent_activity) || agentOpCount > 0,
+      agentOpCount,
+      habitatClass: hab.habitatClass,
+      generatorId: hab.generatorId,
+      generatorLabel: hab.generatorLabel,
+      isCylinder: hab.isCylinder,
     };
 
     const existing = byKey.get(slug);

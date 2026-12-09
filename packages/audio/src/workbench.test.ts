@@ -21,6 +21,7 @@ const NON_ENGINE_DIRS = new Set([
   'storm-audio',
   'traversal-audio',
   'unified-worklet',
+  'volcanic-geothermal',
   'water-acoustics',
   'worklet',
   '__tests__',

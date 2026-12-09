@@ -10,14 +10,17 @@ import {
   addFastTravelBookmark,
   applyArrivalProfile,
   buildBookmarkShareUrl,
+  buildGeneratorCuratedDestinations,
   buildOneillLandStripShortcuts,
   computeSwoopPose,
   FAST_TRAVEL_ARRIVAL_PROFILES,
   FAST_TRAVEL_MAX_HISTORY,
   FAST_TRAVEL_STORAGE_KEY,
+  GENERATOR_CURATED_SPOTS,
   guardOneillWarpTarget,
   isWindowStripAt,
   loadFastTravelBookmarks,
+  parseFastTravelImport,
   pushWarpHistory,
   removeFastTravelBookmark,
   resolveOptionBStripCount,
@@ -875,6 +878,186 @@ describe('fast-travel model: scenic scanner, O’Neill window safety, swoop-warp
     expect(copied.length).toBe(1);
     expect(copied[0]).toContain('/r/island-three-banded/');
 
+    ctrl.stop();
+  });
+
+  it('builds 3 generator-curated destinations across all 18 generators with Option B land-strip snapping & 0.85 R cap', () => {
+    const allGenerators = [
+      'ring-v1',
+      'oneill-habitat-v1',
+      'oneill-banded-v1',
+      'archipelago-v1',
+      'canyon-rift-v1',
+      'alpine-fjord-v1',
+      'terraced-garden-v1',
+      'volcanic-caldera-v1',
+      'coral-atoll-v1',
+      'desert-dunes-v1',
+      'glacial-icecap-v1',
+      'fist-of-god-v1',
+      'karst-towers-v1',
+      'braided-delta-v1',
+      'mesa-buttes-v1',
+      'basalt-columns-v1',
+      'salt-flats-v1',
+      'cloud-forest-v1',
+    ] as const;
+
+    const origin = { ts0: 2, s: 10, u: 0, h: 40 };
+    for (const gen of allGenerators) {
+      expect(GENERATOR_CURATED_SPOTS[gen]).toHaveLength(3);
+      const spec = makeSpec({ generator: gen });
+      const curated = buildGeneratorCuratedDestinations(spec, origin, () => 25);
+      expect(curated).toHaveLength(3);
+      expect(curated.every((d) => d.kind === 'curated')).toBe(true);
+    }
+
+    // Unknown generator falls back cleanly to ring-v1 curated spots
+    const fallback = buildGeneratorCuratedDestinations(
+      makeSpec({ generator: 'custom-future-v99' as RingSpec['generator'] }),
+      origin,
+      () => 25,
+    );
+    expect(fallback).toHaveLength(3);
+
+    // Closed O'Neill Option B cylinder (both even bands=6 and odd bands=3):
+    // every curated stop snaps cleanly off glass window strips & clamps strictly <= 0.85 * R
+    const oneillEven = makeSpec({
+      name: 'island-three-banded',
+      ends: 'caps',
+      bands: 6,
+      radiusM: 1_200,
+      widthM: 32_000,
+      circumferenceM: 20_480,
+      generator: 'mesa-buttes-v1',
+    });
+    const oneillOdd = makeSpec({ ...oneillEven, bands: 3 });
+
+    for (const cylSpec of [oneillEven, oneillOdd]) {
+      const curated = buildGeneratorCuratedDestinations(cylSpec, origin, () => 20);
+      expect(curated).toHaveLength(3);
+      for (const dest of curated) {
+        expect(isWindowStripAt(cylSpec, absS(dest.pos))).toBe(false);
+        expect(dest.pos.h).toBeLessThanOrEqual(cylSpec.radiusM * 0.85);
+      }
+    }
+  });
+
+  it('parses pasted ?s=&u=&alt= URLs, s=..., u=... coords, and /r/ share links with Option B guard & 0.85 R clamp', async () => {
+    const openSpec = makeSpec({ generator: 'salt-flats-v1' });
+    const oneillOdd = makeSpec({
+      name: 'island-three-banded',
+      ends: 'caps',
+      bands: 3,
+      radiusM: 1_200,
+      widthM: 32_000,
+      circumferenceM: 20_480,
+      generator: 'oneill-banded-v1',
+    });
+
+    // 1. Query URL (?s=12000&u=-450&alt=320)
+    const q = parseFastTravelImport(
+      'https://arcward.app/?s=12000&u=-450&alt=320',
+      openSpec,
+      () => 20,
+    );
+    expect(q.ok).toBe(true);
+    if (q.ok) {
+      expect(q.result.source).toBe('query');
+      expect(absS(q.result.pose.pos)).toBeCloseTo(12_000, 1);
+      expect(q.result.pose.pos.u).toBe(-450);
+      expect(q.result.pose.pos.h).toBe(320);
+      expect(q.result.pose.mode).toBe('fly');
+    }
+
+    // 2. Named coordinates with km/m units (`s=12.5km, u=600m, alt=250m`)
+    const named = parseFastTravelImport('s=12.5km, u=600m, alt=250m', openSpec, () => 15);
+    expect(named.ok).toBe(true);
+    if (named.ok) {
+      expect(named.result.source).toBe('coords');
+      expect(absS(named.result.pose.pos)).toBeCloseTo(12_500, 1);
+      expect(named.result.pose.pos.u).toBe(600);
+      expect(named.result.pose.pos.h).toBe(250);
+    }
+
+    // 3. Positional coordinates (`4800, -300`)
+    const posOnly = parseFastTravelImport('4800, -300', openSpec, () => 22);
+    expect(posOnly.ok).toBe(true);
+    if (posOnly.ok) {
+      expect(absS(posOnly.result.pose.pos)).toBeCloseTo(4_800, 1);
+      expect(posOnly.result.pose.pos.u).toBe(-300);
+      expect(posOnly.result.pose.mode).toBe('walk');
+    }
+
+    // 4. Canonical `/r/...` share link round-trip from buildBookmarkShareUrl
+    const shareUrl = buildBookmarkShareUrl(
+      '/r/amber-hollow',
+      openSpec.name,
+      { pos: { ts0: 100, s: 16, u: 500, h: 420 }, mode: 'fly', look: [0.5, -0.1] },
+      openSpec,
+    );
+    const addrParsed = parseFastTravelImport(shareUrl, openSpec, () => 18);
+    expect(addrParsed.ok).toBe(true);
+    if (addrParsed.ok) {
+      expect(addrParsed.result.source).toBe('address');
+      expect(addrParsed.result.pose.mode).toBe('fly');
+    }
+
+    // 5. Option B glass window-strip nudge + 0.85 * R cylinder ceiling clamp on odd bands=3
+    const windowS = Math.round(oneillOdd.circumferenceM * (0.75 / 3));
+    const cylImport = parseFastTravelImport(`?s=${windowS}&u=200&alt=5000`, oneillOdd, () => 15);
+    expect(cylImport.ok).toBe(true);
+    if (cylImport.ok) {
+      expect(cylImport.result.nudgedFromWindow).toBe(true);
+      expect(cylImport.result.totalLandStrips).toBe(3);
+      expect(cylImport.result.clampedCeiling).toBe(true);
+      expect(isWindowStripAt(oneillOdd, absS(cylImport.result.pose.pos))).toBe(false);
+      expect(cylImport.result.pose.pos.h).toBeLessThanOrEqual(oneillOdd.radiusM * 0.85);
+    }
+
+    // 6. Invalid input returns clear error
+    expect(parseFastTravelImport('', openSpec, () => 10).ok).toBe(false);
+    expect(parseFastTravelImport('hello world', openSpec, () => 10).ok).toBe(false);
+
+    // 7. Controller importAndWarp integration preserves imported altitude even if arrivalProfile is set
+    const simSent: Array<Record<string, unknown>> = [];
+    const app = {
+      spec: oneillOdd,
+      address: { ring: oneillOdd.name, overrides: {}, flags: [FAST_TRAVEL_FLAG] },
+      flags: [FAST_TRAVEL_FLAG],
+      sim: {
+        send: (msg: Record<string, unknown>) => simSent.push(msg),
+        on: () => () => {},
+      },
+      readCurrentView: () => ({
+        pos: { ts0: 26, s: 44, u: 0, h: 32 },
+        look: [0, 0] as const,
+        timeS: 0,
+        mode: 'walk' as const,
+      }),
+      onRingChange: () => () => {},
+    } as unknown as App;
+
+    const ctrl = attachFastTravel(app, {
+      doc: undefined,
+      win: undefined,
+      storage: makeMemoryStorage(),
+      reducedMotion: true,
+      sampleHeightM: () => 20,
+    });
+    await ctrl.refreshDestinations();
+    expect(ctrl.curatedDestinations).toHaveLength(3);
+
+    ctrl.setArrivalProfile('high-soar');
+    const imported = ctrl.importAndWarp(`?s=${windowS}&u=150&alt=5000`);
+    expect(imported).not.toBeNull();
+    expect(imported?.nudgedFromWindow).toBe(true);
+    expect(imported?.clampedCeiling).toBe(true);
+    const lastTeleport = [...simSent].reverse().find((m) => m.type === 'teleport');
+    const landedPos = lastTeleport?.pos as { ts0: number; s: number; u: number; h: number };
+    expect(landedPos.h).toBe(Math.floor(oneillOdd.radiusM * 0.85));
+    expect(isWindowStripAt(oneillOdd, absS(landedPos))).toBe(false);
+    expect(ctrl.importAndWarp('not-valid')).toBeNull();
     ctrl.stop();
   });
 });

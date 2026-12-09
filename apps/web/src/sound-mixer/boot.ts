@@ -14,6 +14,7 @@ import {
   applyMixerToDirector,
   applySoundMixerPreset,
   classifyAcousticEnvironment,
+  classifySoundMixerHabitatStatus,
   DEFAULT_SOUND_MIXER_STATE,
   extractDirectorTelemetry,
   getSoundMixerPreset,
@@ -25,6 +26,8 @@ import {
   type SoundMixerChannelId,
   type SoundMixerEngineChip,
   type SoundMixerEngineChipId,
+  type SoundMixerHabitatStatus,
+  type SoundMixerPoseLike,
   type SoundMixerPresetId,
   type SoundMixerState,
   type StorageLike,
@@ -49,6 +52,13 @@ const SOUND_MIXER_CSS = `
   pointer-events: none;
   font: 500 12px/1.35 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   color: #f0f6ff;
+}
+body:has(.aw-toast.aw-show) .aw-sm-root {
+  bottom: 68px;
+}
+body:has(.aw-p-audio-captions:not([hidden]):not(:empty)) .aw-sm-root,
+body:has(.aw-p-audio-captions:not([hidden]):not(:empty)):has(.aw-toast.aw-show) .aw-sm-root {
+  bottom: 108px;
 }
 .aw-sm-pill {
   pointer-events: auto;
@@ -146,6 +156,43 @@ const SOUND_MIXER_CSS = `
 .aw-sm-badge-detail {
   font-size: 11px;
   color: #c8def5;
+}
+.aw-sm-habitat-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin-top: 3px;
+}
+.aw-sm-atmo-pill,
+.aw-sm-strip-pill {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid rgba(176, 222, 255, 0.34);
+  border-radius: 999px;
+  background: rgba(12, 34, 56, 0.92);
+  color: #e2f2ff;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 7px;
+}
+.aw-sm-atmo-pill[data-atmosphere="vacuum"] {
+  border-color: rgba(252, 211, 77, 0.68);
+  background: rgba(92, 52, 6, 0.92);
+  color: #fef3c7;
+}
+.aw-sm-strip-pill[data-strip="land-strip"] {
+  border-color: rgba(134, 239, 172, 0.58);
+  background: rgba(10, 56, 32, 0.92);
+  color: #dcfce7;
+}
+.aw-sm-strip-pill[data-strip="window-strip"] {
+  border-color: rgba(147, 197, 253, 0.65);
+  background: rgba(15, 42, 84, 0.94);
+  color: #dbeafe;
+}
+.aw-sm-strip-pill[hidden] {
+  display: none;
 }
 .aw-sm-section-label {
   font-size: 10px;
@@ -251,6 +298,34 @@ body:has(.aw-ui.aw-clean) .aw-sm-root,
 .aw-clean .aw-sm-root {
   display: none;
 }
+@media (prefers-reduced-motion: reduce) {
+  .aw-sm-pill,
+  .aw-sm-btn,
+  .aw-sm-preset-btn {
+    transition: none;
+  }
+}
+@media (forced-colors: active) {
+  .aw-sm-pill,
+  .aw-sm-panel,
+  .aw-sm-btn,
+  .aw-sm-preset-btn,
+  .aw-sm-badge,
+  .aw-sm-chip,
+  .aw-sm-atmo-pill,
+  .aw-sm-strip-pill {
+    background: Canvas;
+    color: CanvasText;
+    border-color: CanvasText;
+  }
+  .aw-sm-btn[aria-pressed="true"],
+  .aw-sm-btn[aria-checked="true"],
+  .aw-sm-preset-btn[aria-pressed="true"] {
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+  }
+}
 `;
 
 export interface AttachSoundMixerOptions {
@@ -265,6 +340,7 @@ export interface SoundMixerController {
   readonly expanded: boolean;
   getState(): SoundMixerState;
   getEnvironment(): AcousticEnvironmentBadge;
+  getHabitatStatus(): SoundMixerHabitatStatus;
   getTelemetry(): readonly SoundMixerEngineChip[];
   setChannel(id: SoundMixerChannelId, value: number): SoundMixerState;
   applyPreset(id: SoundMixerPresetId): SoundMixerState;
@@ -362,8 +438,16 @@ export function attachSoundMixer(
   let expanded = false;
   let syncingDirector = false;
   let emittingA11y = false;
+  let lastPose: SoundMixerPoseLike | null = (() => {
+    try {
+      return app.readLiveView?.()?.pos ?? app.readCurrentView?.()?.pos ?? null;
+    } catch {
+      return null;
+    }
+  })();
   let state: SoundMixerState = loadSoundMixerState(storage);
-  let env: AcousticEnvironmentBadge = classifyAcousticEnvironment(app.spec);
+  let habitatStatus: SoundMixerHabitatStatus = classifySoundMixerHabitatStatus(app.spec, lastPose);
+  let env: AcousticEnvironmentBadge = classifyAcousticEnvironment(app.spec, lastPose);
   let lastDirectorStatus: Record<string, unknown> | null = (() => {
     try {
       const s = resolveDirector()?.getStatus?.();
@@ -381,6 +465,9 @@ export function attachSoundMixer(
   let badgeEl: HTMLDivElement | null = null;
   let badgeTitleEl: HTMLSpanElement | null = null;
   let badgeDetailEl: HTMLSpanElement | null = null;
+  let habitatStripEl: HTMLDivElement | null = null;
+  let atmoPillEl: HTMLSpanElement | null = null;
+  let stripPillEl: HTMLSpanElement | null = null;
   let liveStatusEl: HTMLDivElement | null = null;
   let muteBtn: HTMLButtonElement | null = null;
   let monoBtn: HTMLButtonElement | null = null;
@@ -414,6 +501,16 @@ export function attachSoundMixer(
       badgeEl.dataset.kind = env.kind;
       badgeTitleEl.textContent = env.label;
       badgeDetailEl.textContent = env.detail;
+    }
+    if (habitatStripEl && atmoPillEl && stripPillEl) {
+      habitatStripEl.dataset.atmosphere = habitatStatus.atmosphereMode;
+      habitatStripEl.dataset.strip = habitatStatus.stripKind;
+      atmoPillEl.dataset.atmosphere = habitatStatus.atmosphereMode;
+      atmoPillEl.textContent = habitatStatus.atmosphereLabel;
+      const showStrip = habitatStatus.stripKind !== 'open-ring';
+      stripPillEl.hidden = !showStrip;
+      stripPillEl.dataset.strip = habitatStatus.stripKind;
+      stripPillEl.textContent = showStrip ? habitatStatus.stripLabel : '';
     }
     for (const chip of readTelemetry()) {
       const el = chipEls.get(chip.id);
@@ -471,7 +568,12 @@ export function attachSoundMixer(
       }
     }
     render();
-    dispatchDocEvent(doc, SOUND_MIXER_EVENT, { expanded, state, environment: env });
+    dispatchDocEvent(doc, SOUND_MIXER_EVENT, {
+      expanded,
+      state,
+      environment: env,
+      habitatStatus,
+    });
     return state;
   };
 
@@ -488,7 +590,12 @@ export function attachSoundMixer(
     expanded = Boolean(next);
     if (panelEl) panelEl.hidden = !expanded;
     if (pillBtn) pillBtn.setAttribute('aria-expanded', String(expanded));
-    dispatchDocEvent(doc, SOUND_MIXER_EVENT, { expanded, state, environment: env });
+    dispatchDocEvent(doc, SOUND_MIXER_EVENT, {
+      expanded,
+      state,
+      environment: env,
+      habitatStatus,
+    });
   };
 
   const toggleExpanded = (): boolean => {
@@ -546,8 +653,22 @@ export function attachSoundMixer(
     badgeTitleEl.className = 'aw-sm-badge-title';
     badgeDetailEl = doc.createElement('span');
     badgeDetailEl.className = 'aw-sm-badge-detail';
+    habitatStripEl = doc.createElement('div');
+    habitatStripEl.className = 'aw-sm-habitat-strip';
+    habitatStripEl.dataset.atmosphere = habitatStatus.atmosphereMode;
+    habitatStripEl.dataset.strip = habitatStatus.stripKind;
+    habitatStripEl.setAttribute('aria-label', 'Habitat acoustic status');
+    atmoPillEl = doc.createElement('span');
+    atmoPillEl.className = 'aw-sm-atmo-pill';
+    atmoPillEl.dataset.atmosphere = habitatStatus.atmosphereMode;
+    stripPillEl = doc.createElement('span');
+    stripPillEl.className = 'aw-sm-strip-pill';
+    stripPillEl.dataset.strip = habitatStatus.stripKind;
+    habitatStripEl.appendChild(atmoPillEl);
+    habitatStripEl.appendChild(stripPillEl);
     badgeEl.appendChild(badgeTitleEl);
     badgeEl.appendChild(badgeDetailEl);
+    badgeEl.appendChild(habitatStripEl);
 
     const telemetryRow = doc.createElement('div');
     telemetryRow.className = 'aw-sm-telemetry';
@@ -641,7 +762,7 @@ export function attachSoundMixer(
     resetBtn.className = 'aw-sm-btn';
     resetBtn.textContent = 'Reset';
     resetBtn.addEventListener('click', () => {
-      liveAnnouncement = 'Reset to Balanced Explorer preset';
+      liveAnnouncement = 'Reset to Explorer Balanced preset';
       commitState({ ...DEFAULT_SOUND_MIXER_STATE }, true);
     });
     actions.appendChild(muteBtn);
@@ -711,17 +832,63 @@ export function attachSoundMixer(
   };
   doc?.addEventListener?.(AUDIO_DIRECTOR_STATUS_EVENT_NAME, onDirectorStatus);
 
+  const refreshHabitatStatus = (emitOnChange: boolean): void => {
+    const nextStatus = classifySoundMixerHabitatStatus(app.spec, lastPose);
+    const nextEnv = classifyAcousticEnvironment(app.spec, lastPose);
+    const changed =
+      nextStatus.atmosphereMode !== habitatStatus.atmosphereMode ||
+      nextStatus.stripKind !== habitatStatus.stripKind ||
+      nextStatus.stripLabel !== habitatStatus.stripLabel ||
+      nextEnv.kind !== env.kind ||
+      nextEnv.detail !== env.detail;
+    habitatStatus = nextStatus;
+    env = nextEnv;
+    if (changed) {
+      render();
+      if (emitOnChange) {
+        dispatchDocEvent(doc, SOUND_MIXER_EVENT, {
+          expanded,
+          state,
+          environment: env,
+          habitatStatus,
+        });
+      }
+    }
+  };
+
+  const offView = app.sim?.on('view', (m) => {
+    if (stopped || !m?.pos) return;
+    lastPose = m.pos;
+    refreshHabitatStatus(true);
+  });
+
   const offRing = app.onRingChange?.(() => {
     if (stopped) return;
-    env = classifyAcousticEnvironment(app.spec);
+    try {
+      lastPose = app.readLiveView?.()?.pos ?? app.readCurrentView?.()?.pos ?? null;
+    } catch {
+      lastPose = null;
+    }
+    habitatStatus = classifySoundMixerHabitatStatus(app.spec, lastPose);
+    env = classifyAcousticEnvironment(app.spec, lastPose);
     render();
-    dispatchDocEvent(doc, SOUND_MIXER_EVENT, { expanded, state, environment: env });
+    dispatchDocEvent(doc, SOUND_MIXER_EVENT, {
+      expanded,
+      state,
+      environment: env,
+      habitatStatus,
+    });
   });
 
   // Initial sync & render.
   applyToDirector(true);
   render();
-  dispatchDocEvent(doc, SOUND_MIXER_EVENT, { expanded, state, environment: env });
+  dispatchDocEvent(doc, SOUND_MIXER_EVENT, {
+    expanded,
+    state,
+    environment: env,
+    habitatStatus,
+  });
 
   return {
     get expanded(): boolean {
@@ -729,6 +896,7 @@ export function attachSoundMixer(
     },
     getState: () => state,
     getEnvironment: () => env,
+    getHabitatStatus: () => habitatStatus,
     getTelemetry: () => readTelemetry(),
     setChannel(id: SoundMixerChannelId, value: number) {
       return commitState({ ...state, [id]: value });
@@ -749,6 +917,7 @@ export function attachSoundMixer(
       if (stopped) return;
       stopped = true;
       expanded = false;
+      safeCall(offView);
       safeCall(offRing);
       safeCall(() => win?.removeEventListener?.('keydown', onWindowKeyDown, true));
       safeCall(() => doc?.removeEventListener?.(A11Y_SETTINGS_EVENT_NAME, onA11ySettings));
@@ -761,6 +930,12 @@ export function attachSoundMixer(
       rootEl = null;
       pillBtn = null;
       panelEl = null;
+      badgeEl = null;
+      badgeTitleEl = null;
+      badgeDetailEl = null;
+      habitatStripEl = null;
+      atmoPillEl = null;
+      stripPillEl = null;
       liveStatusEl = null;
       presetBtns.clear();
       chipEls.clear();

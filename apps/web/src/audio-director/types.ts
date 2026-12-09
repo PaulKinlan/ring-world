@@ -15,7 +15,13 @@ import {
   type BiomeAmbienceHandle,
   type BiomeAmbienceSample,
   type BiomeAmbienceTargets,
+  CYLINDER_RESONANCE_VACUUM_DENSITY,
+  type CylinderResonanceHandle,
+  type CylinderResonanceSample,
+  type CylinderResonanceTargets,
   computeBiomeAmbienceTargets,
+  computeCylinderResonanceTargets,
+  computeWaterAcousticsTargets,
   type HabitatAcousticsHandle,
   type HabitatBiomeKind,
   type HabitatRingInput,
@@ -27,6 +33,11 @@ import {
   type TraversalAudioHandle,
   type TraversalMode,
   type TraversalSurface,
+  WATER_ACOUSTICS_SUBMERGED_ALT_M,
+  WATER_ACOUSTICS_VACUUM_DENSITY,
+  type WaterAcousticsHandle,
+  type WaterAcousticsSample,
+  type WaterAcousticsTargets,
 } from '@arcward/audio';
 import { absS, type Condition, deltaPosS, type RingPos, type RingSpec } from '@arcward/core';
 
@@ -65,6 +76,12 @@ export const AUDIO_DIRECTOR_BEACON_BASE_GAIN = 0.52;
 
 /** Nominal wrap-aligned cell spacing (metres) for deterministic nearby beacon landmarks. */
 export const AUDIO_DIRECTOR_BEACON_CELL_M = 600;
+
+/** Default base gain for `water-acoustics` (submerged hydrophone, wave-lap & cascade bed). */
+export const AUDIO_DIRECTOR_WATER_BASE_GAIN = 0.72;
+
+/** Default base gain for `cylinder-resonance` (O'Neill Coriolis hull bed, Option B glass shimmer & axial cavern air). */
+export const AUDIO_DIRECTOR_CYLINDER_BASE_GAIN = 0.68;
 
 /** Minimum cooldown (ms) between automatic coupled-storm thunder claps. */
 export const AUDIO_DIRECTOR_THUNDER_COOLDOWN_MS = 12_000;
@@ -141,6 +158,30 @@ export interface AudioDirectorBeaconStatus {
   readonly baseRootHz: number;
 }
 
+/** Live status snapshot for the `water-acoustics` AudioWorklet bridge. */
+export interface AudioDirectorWaterStatus {
+  readonly active: boolean;
+  readonly submerged: boolean;
+  readonly hydrophoneRumble: number;
+  readonly waveLap: number;
+  readonly cascadeHiss: number;
+  readonly inOptionBWindow: boolean;
+  readonly airDensity: number;
+}
+
+/** Live status snapshot for the `cylinder-resonance` AudioWorklet bridge. */
+export interface AudioDirectorCylinderStatus {
+  readonly active: boolean;
+  readonly coriolisBed: number;
+  readonly coriolisBaseHz: number;
+  readonly landDampTone: number;
+  readonly windowShimmer: number;
+  readonly axialCavernAir: number;
+  readonly inOptionBWindow: boolean;
+  readonly axialRatio: number;
+  readonly airDensity: number;
+}
+
 /** Read-only status snapshot exposed on `AudioDirectorController.getStatus()` and status events. */
 export interface AudioDirectorStatus {
   readonly active: boolean;
@@ -159,6 +200,8 @@ export interface AudioDirectorStatus {
   readonly storm: AudioDirectorStormStatus;
   readonly biome: AudioDirectorBiomeStatus;
   readonly beacons: AudioDirectorBeaconStatus;
+  readonly water: AudioDirectorWaterStatus;
+  readonly cylinder: AudioDirectorCylinderStatus;
 }
 
 /** Public handle returned by `attachAudioDirector()` and registered on `window.__arcwardAudioDirector`. */
@@ -170,6 +213,8 @@ export interface AudioDirectorController {
   readonly storm: StormFrontAudioHandle | null;
   readonly biome: BiomeAmbienceHandle | null;
   readonly beacons: BeaconChimesHandle | null;
+  readonly water: WaterAcousticsHandle | null;
+  readonly cylinder: CylinderResonanceHandle | null;
   readonly muted: boolean;
   readonly unlocked: boolean;
   getStatus(): AudioDirectorStatus;
@@ -705,6 +750,232 @@ export function resolveAudioDirectorBeaconStatus(
       params.airDensity > BEACON_CHIMES_VACUUM_DENSITY && nearest ? nearest.category : null,
     airDensity: params.airDensity,
     baseRootHz: params.baseRootHz,
+  };
+}
+
+/** Water-prominence profile per pluggable world generator for `water-acoustics`. */
+export interface GeneratorWaterProfile {
+  readonly shoreBoost: number;
+  readonly cascadeBoost: number;
+  readonly minOcean: number;
+}
+
+const GENERATOR_WATER_PROFILES: Readonly<Record<string, GeneratorWaterProfile>> = {
+  'braided-delta-v1': { shoreBoost: 1.0, cascadeBoost: 0.78, minOcean: 0.35 },
+  'coral-atoll-v1': { shoreBoost: 1.0, cascadeBoost: 0.15, minOcean: 0.6 },
+  'archipelago-v1': { shoreBoost: 0.95, cascadeBoost: 0.2, minOcean: 0.55 },
+  'alpine-fjord-v1': { shoreBoost: 0.8, cascadeBoost: 0.85, minOcean: 0.28 },
+  'karst-towers-v1': { shoreBoost: 0.75, cascadeBoost: 0.85, minOcean: 0.25 },
+  'canyon-rift-v1': { shoreBoost: 0.5, cascadeBoost: 0.75, minOcean: 0.15 },
+  'terraced-garden-v1': { shoreBoost: 0.7, cascadeBoost: 0.8, minOcean: 0.25 },
+  'basalt-columns-v1': { shoreBoost: 0.95, cascadeBoost: 0.45, minOcean: 0.45 },
+  'glacial-icecap-v1': { shoreBoost: 0.35, cascadeBoost: 0.1, minOcean: 0.2 },
+  'desert-dunes-v1': { shoreBoost: 0.08, cascadeBoost: 0, minOcean: 0 },
+  'mesa-buttes-v1': { shoreBoost: 0.1, cascadeBoost: 0, minOcean: 0 },
+};
+
+const DEFAULT_GENERATOR_WATER_PROFILE: Readonly<GeneratorWaterProfile> = {
+  shoreBoost: 0.75,
+  cascadeBoost: 0.32,
+  minOcean: 0,
+};
+
+/** Resolves shoreline & waterfall-cascade prominence for a pluggable world generator ID. */
+export function resolveGeneratorWaterProfile(
+  generatorId: string | null | undefined,
+): GeneratorWaterProfile {
+  if (typeof generatorId === 'string' && Object.hasOwn(GENERATOR_WATER_PROFILES, generatorId)) {
+    return GENERATOR_WATER_PROFILES[generatorId] as GeneratorWaterProfile;
+  }
+  return DEFAULT_GENERATOR_WATER_PROFILE;
+}
+
+export interface BuildWaterAcousticsInput {
+  readonly spec: RingSpec | null | undefined;
+  readonly pos: RingPos | null | undefined;
+  readonly altitudeM: number;
+  readonly groundH: number;
+  readonly windIntensity: number;
+  readonly stormIntensity: number;
+  readonly gain: number;
+  readonly reducedMotion: boolean;
+  readonly monoAudio: boolean;
+}
+
+/**
+ * Maps live RingSpec, pluggable generator water profile, pose, terrain elevation, altitude,
+ * wind/storm energy, Option B strip state, and a11y mix into a `WaterAcousticsSample`.
+ */
+export function buildWaterAcousticsSample(input: BuildWaterAcousticsInput): WaterAcousticsSample {
+  const spec = input.spec;
+  const altitudeM = Number.isFinite(input.altitudeM) ? input.altitudeM : 12;
+  const groundH = Number.isFinite(input.groundH) ? input.groundH : 10;
+  const aglM = Math.max(0, altitudeM - groundH);
+  const rawDensity = spec?.atmosphere?.density;
+  const airDensity =
+    typeof rawDensity === 'number' && Number.isFinite(rawDensity)
+      ? Math.max(0, Math.min(4, rawDensity))
+      : 1;
+  const safeAirDensity = airDensity <= WATER_ACOUSTICS_VACUUM_DENSITY ? 0 : airDensity;
+  const inOptionBWindow = isPoseInOptionBWindow(spec, input.pos);
+  const wrecked = spec?.condition === 'wrecked';
+  const genId =
+    typeof (spec as { generator?: unknown } | null | undefined)?.generator === 'string'
+      ? ((spec as { generator?: string }).generator as string)
+      : undefined;
+  const profile = resolveGeneratorWaterProfile(genId);
+
+  const rawOcean =
+    typeof spec?.oceanFraction === 'number' && Number.isFinite(spec.oceanFraction)
+      ? clamp01(spec.oceanFraction)
+      : 0.4;
+  // Dry arid generators (`desert-dunes-v1`, `mesa-buttes-v1`) honor explicit low oceanFraction cleanly.
+  const oceanFraction =
+    safeAirDensity <= 0 ? 0 : Math.max(rawOcean, wrecked ? 0 : profile.minOcean);
+
+  const submerged =
+    safeAirDensity > 0 &&
+    !inOptionBWindow &&
+    oceanFraction > 0.02 &&
+    altitudeM < WATER_ACOUSTICS_SUBMERGED_ALT_M;
+
+  // Altitude attenuation: both shore wave-lap and river/waterfall cascade fade smoothly aloft.
+  const aglFade = clamp01(1 - aglM / 180);
+  const nearWaterDatum = groundH <= 18 ? clamp01(1 - Math.max(0, groundH - 1) / 17) : 0;
+  const shoreProximity =
+    safeAirDensity <= 0 || inOptionBWindow || submerged || oceanFraction <= 0.02
+      ? 0
+      : clamp01(nearWaterDatum * aglFade * profile.shoreBoost);
+
+  // River/waterfall cascade proximity peaks along gorges/deltas/fjords below 140 m ground & 160 m AGL.
+  const cascadeZone =
+    groundH >= -8 && groundH <= 140 ? clamp01(1 - Math.max(0, groundH - 25) / 115) : 0;
+  const cascadeProximity =
+    safeAirDensity <= 0 || inOptionBWindow || submerged || profile.cascadeBoost <= 0
+      ? 0
+      : clamp01(cascadeZone * clamp01(1 - aglM / 160) * profile.cascadeBoost);
+
+  const waveEnergy = clamp01(
+    0.28 + 0.55 * clamp01(input.windIntensity) + 0.35 * clamp01(input.stormIntensity),
+  );
+
+  return {
+    altitudeM,
+    submerged,
+    oceanFraction,
+    cascadeProximity,
+    shoreProximity,
+    waveEnergy,
+    airDensity: safeAirDensity,
+    inOptionBWindow,
+    wrecked,
+    gain: Number.isFinite(input.gain) ? Math.max(0, Math.min(2, input.gain)) : 0,
+    reducedMotion: Boolean(input.reducedMotion),
+    monoAudio: Boolean(input.monoAudio),
+    seed: ringSpecSeedUint32(spec, 0x517c_c1b7),
+  };
+}
+
+/** Resolves live `AudioDirectorWaterStatus` from a `WaterAcousticsSample` and active flag. */
+export function resolveAudioDirectorWaterStatus(
+  active: boolean,
+  sample: Readonly<WaterAcousticsSample>,
+  precomputed?: Readonly<WaterAcousticsTargets> | null,
+): AudioDirectorWaterStatus {
+  const t = precomputed ?? computeWaterAcousticsTargets(sample);
+  return {
+    active,
+    submerged: t.submerged,
+    hydrophoneRumble: t.hydrophoneRumble,
+    waveLap: t.waveLap,
+    cascadeHiss: t.cascadeHiss,
+    inOptionBWindow: sample.inOptionBWindow,
+    airDensity: sample.airDensity,
+  };
+}
+
+export interface BuildCylinderResonanceInput {
+  readonly spec: RingSpec | null | undefined;
+  readonly pos: RingPos | null | undefined;
+  readonly altitudeM: number;
+  readonly gain: number;
+  readonly reducedMotion: boolean;
+  readonly monoAudio: boolean;
+}
+
+/**
+ * Maps live RingSpec, wrap-safe circumferential `sNorm`, Option B strip state (even `6` & odd `3`
+ * bands normalized to `3L+3W`), altitude, atmosphere density, and a11y mix into a
+ * `CylinderResonanceSample` (exact silent skip on open `'rim'` rings, airless vacuum, or wrecked hulks).
+ */
+export function buildCylinderResonanceSample(
+  input: BuildCylinderResonanceInput,
+): CylinderResonanceSample {
+  const spec = input.spec;
+  const ends: 'rim' | 'caps' = spec?.ends === 'caps' ? 'caps' : 'rim';
+  const radiusM =
+    typeof spec?.radiusM === 'number' && Number.isFinite(spec.radiusM) && spec.radiusM > 0
+      ? spec.radiusM
+      : 3_200;
+  const gravityG =
+    typeof spec?.gravityG === 'number' && Number.isFinite(spec.gravityG) && spec.gravityG >= 0
+      ? Math.min(4, spec.gravityG)
+      : 1;
+  const bands =
+    typeof spec?.bands === 'number' && Number.isFinite(spec.bands) && spec.bands >= 0
+      ? Math.min(24, Math.floor(spec.bands))
+      : 0;
+  const circ =
+    typeof spec?.circumferenceM === 'number' &&
+    Number.isFinite(spec.circumferenceM) &&
+    spec.circumferenceM > 0
+      ? spec.circumferenceM
+      : 0;
+  const rawS = input.pos ? absS(input.pos) : 0;
+  const sNorm = circ > 0 && Number.isFinite(rawS) ? (((rawS % circ) + circ) % circ) / circ : 0;
+  const rawDensity = spec?.atmosphere?.density;
+  const airDensity =
+    typeof rawDensity === 'number' && Number.isFinite(rawDensity)
+      ? Math.max(0, Math.min(4, rawDensity))
+      : 1;
+  const safeAirDensity = airDensity <= CYLINDER_RESONANCE_VACUUM_DENSITY ? 0 : airDensity;
+  const inOptionBWindow = isPoseInOptionBWindow(spec, input.pos);
+  const altitudeM = Number.isFinite(input.altitudeM) ? Math.max(0, input.altitudeM) : 2;
+
+  return {
+    ends,
+    radiusM,
+    gravityG,
+    bands,
+    sNorm,
+    inOptionBWindow,
+    altitudeM,
+    airDensity: safeAirDensity,
+    wrecked: spec?.condition === 'wrecked',
+    gain: Number.isFinite(input.gain) ? Math.max(0, Math.min(2, input.gain)) : 0,
+    reducedMotion: Boolean(input.reducedMotion),
+    monoAudio: Boolean(input.monoAudio),
+    seed: ringSpecSeedUint32(spec, 0x3c6e_f372),
+  };
+}
+
+/** Resolves live `AudioDirectorCylinderStatus` from a `CylinderResonanceSample` and active flag. */
+export function resolveAudioDirectorCylinderStatus(
+  active: boolean,
+  sample: Readonly<CylinderResonanceSample>,
+  precomputed?: Readonly<CylinderResonanceTargets> | null,
+): AudioDirectorCylinderStatus {
+  const t = precomputed ?? computeCylinderResonanceTargets(sample);
+  return {
+    active,
+    coriolisBed: t.coriolisBed,
+    coriolisBaseHz: t.coriolisBaseHz,
+    landDampTone: t.landDampTone,
+    windowShimmer: t.windowShimmer,
+    axialCavernAir: t.axialCavernAir,
+    inOptionBWindow: t.inOptionBWindow,
+    axialRatio: t.axialRatio,
+    airDensity: sample.airDensity,
   };
 }
 

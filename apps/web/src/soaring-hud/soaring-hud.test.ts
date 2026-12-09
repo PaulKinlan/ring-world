@@ -9,11 +9,19 @@ import { allFlags } from '../skeleton/flags.ts';
 import { SKELETON_DEFAULT_FLAGS } from '../skeleton/wire.ts';
 import { attachSoaringHud } from './boot.ts';
 import {
+  classifyFlightRegime,
   computeEffectiveGlideRatio,
+  computeOneillFlightEnvelope,
   computeThermalCenteringHint,
   computeTotalEnergyClimbMps,
   formatCenteringLabel,
+  formatFlightRegimeLabel,
+  formatSoaringSpeed,
+  formatSoaringVario,
   formatXcDistanceKm,
+  resolveSoaringOneillBandPairs,
+  resolveSoaringOneillStrip,
+  SOARING_CYLINDER_CEILING_FRAC,
   shouldHandleSoaringHudEscape,
   shouldToggleSoaringHud,
 } from './model.ts';
@@ -252,5 +260,83 @@ describe('soaring-hud (?flags=soaring-hud)', () => {
     keyListeners[0]?.({ code: 'Escape' } as unknown as Event);
     expect(ctrl.expanded).toBe(false);
     ctrl.stop();
+  });
+
+  it("computes O'Neill flight envelope (g(h), 0.85 R ceiling headroom, even 6 & odd 3 Option B strip parity), speed units & flight regimes", () => {
+    const openRing = ringSpecFromName('amber-hollow', { ringClass: 'tuned' }).spec;
+    const islandBase = ringSpecFromName('island-three', cylinderPresets.islandThree).spec;
+    const even6: RingSpec = { ...islandBase, bands: 6 };
+    const odd3: RingSpec = { ...islandBase, bands: 3 };
+    const optionA: RingSpec = { ...islandBase, bands: undefined };
+
+    // Open ring hides O'Neill envelope & strip banner
+    const openEnv = computeOneillFlightEnvelope(openRing, { ts0: 0, s: 100, u: 0, h: 400 });
+    expect(openEnv.supported).toBe(false);
+    expect(openEnv.strip.supported).toBe(false);
+    expect(resolveSoaringOneillBandPairs(openRing)).toBe(0);
+
+    // Even (6) & odd (3) Option B cylinders normalize identically to 3L+3W
+    expect(resolveSoaringOneillBandPairs(even6)).toBe(3);
+    expect(resolveSoaringOneillBandPairs(odd3)).toBe(3);
+    expect(resolveSoaringOneillBandPairs(optionA)).toBe(0);
+
+    // Land Strip 1/3 at h = 0.5 R -> g(h) = 0.50 g, headroom = 0.85 R - 0.5 R > 0
+    const landS = even6.circumferenceM * (0.25 / 3);
+    const landPos: RingPos = {
+      ts0: Math.floor(landS / 64),
+      s: landS % 64,
+      u: 0,
+      h: even6.radiusM * 0.5,
+    };
+    const envEven = computeOneillFlightEnvelope(even6, landPos);
+    const envOdd = computeOneillFlightEnvelope(odd3, landPos);
+    expect(envEven).toEqual(envOdd);
+    expect(envEven.supported).toBe(true);
+    expect(envEven.effectiveGravityG).toBeCloseTo(0.5, 2);
+    expect(envEven.ceilingM).toBe(Math.floor(even6.radiusM * SOARING_CYLINDER_CEILING_FRAC));
+    expect(envEven.ceilingHeadroomM).toBeGreaterThan(0);
+    expect(envEven.nearCeiling).toBe(false);
+    expect(envEven.strip.supported).toBe(true);
+    expect(envEven.strip.stripKind).toBe('land');
+    expect(envEven.strip.stripIndex).toBe(1);
+    expect(envEven.strip.stripLabel).toBe('Land Strip 1/3');
+    expect(envEven.strip.layoutLabel).toBe('3L+3W');
+
+    // Glass Window Strip 3/3 near axial ceiling (h = 0.84 R -> nearCeiling = true, Zero-G Axis!)
+    const winS = even6.circumferenceM * (2.75 / 3);
+    const winPos: RingPos = {
+      ts0: Math.floor(winS / 64),
+      s: winS % 64,
+      u: 0,
+      h: even6.radiusM * 0.84,
+    };
+    const winStripEven = resolveSoaringOneillStrip(even6, winPos);
+    const winStripOdd = resolveSoaringOneillStrip(odd3, winPos);
+    expect(winStripEven).toEqual(winStripOdd);
+    expect(winStripEven.stripKind).toBe('window');
+    expect(winStripEven.stripIndex).toBe(3);
+    expect(winStripEven.stripLabel).toBe('Glass Window Strip 3/3');
+
+    const highEnv = computeOneillFlightEnvelope(even6, winPos);
+    expect(highEnv.nearCeiling).toBe(true);
+    expect(highEnv.effectiveGravityG).toBeLessThan(0.2);
+
+    // Option A cylinder shows g(h) + ceiling envelope, hides Option B strip banner
+    const optAEnv = computeOneillFlightEnvelope(optionA, landPos);
+    expect(optAEnv.supported).toBe(true);
+    expect(optAEnv.strip.supported).toBe(false);
+
+    // Speed & vario unit formatting (m/s | km/h)
+    expect(formatSoaringSpeed(25, 'mps')).toBe('25.0 m/s');
+    expect(formatSoaringSpeed(25, 'kmh')).toBe('90.0 km/h');
+    expect(formatSoaringVario(2.5, 'mps')).toBe('+2.5 m/s');
+    expect(formatSoaringVario(2.5, 'kmh')).toBe('+9.0 km/h');
+    expect(formatSoaringVario(-1.0, 'kmh')).toBe('-3.6 km/h');
+
+    // Flight regime classification across all 4 regimes
+    expect(formatFlightRegimeLabel(classifyFlightRegime(true, 0.16, 0, 0))).toBe('Zero-G Axis');
+    expect(formatFlightRegimeLabel(classifyFlightRegime(false, 1.0, 1.4, 1.4))).toBe('Climbing');
+    expect(formatFlightRegimeLabel(classifyFlightRegime(false, 1.0, -1.2, -1.2))).toBe('Gliding');
+    expect(formatFlightRegimeLabel(classifyFlightRegime(false, 1.0, 0.1, 0.0))).toBe('Cruising');
   });
 });

@@ -6,6 +6,7 @@ import {
   type MaterialId,
   TILE_BASE_M,
   TILE_LEVELS,
+  WATER_KIND_IDS,
 } from '@arcward/core';
 import { clamp, dhypot, dsin, smoothstep } from '@arcward/detmath';
 import { fbm2, ridged2 } from '@arcward/noise';
@@ -385,6 +386,28 @@ export function groundAndWaterAt(
   u: number,
   info: WaterInfo,
 ): number {
+  const custom = ctx && typeof ctx === 'object' ? resolveNonDefaultGenerator(ctx.spec) : null;
+  if (custom) {
+    const h = custom.heightAt(ctx, ts0, s, u);
+    if (info) {
+      // Recessed structural glass strips (e.g. O'Neill Option B at -8 m) sit below waterLevelM
+      // with materialIds.foundation and must remain dry (no phantom sea / swim physics).
+      if (
+        Number.isFinite(h) &&
+        h < ctx.waterLevelM &&
+        custom.materialAt(ctx, ts0, s, u, h) !== ctx.materialIds.foundation
+      ) {
+        info.kind = WATER_KIND_IDS.sea;
+        info.surfaceM = ctx.waterLevelM;
+      } else {
+        info.kind = WATER_KIND_IDS.none;
+        info.surfaceM = Number.NaN;
+      }
+      info.flowS = 0;
+      info.flowU = 0;
+    }
+    return h;
+  }
   normaliseTsS(ctx, ts0, s);
   const uSafe = Number.isFinite(u) ? u : 0;
   const base = evalBaseHeightNormalised(ctx, normCoord.ts0, normCoord.s, uSafe, TERRAIN_OCTAVES);

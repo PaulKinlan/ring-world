@@ -1,4 +1,4 @@
-// Deterministic Node unit tests for `?flags=photo-studio` (Photo Studio v2, #3698).
+// Deterministic Node unit tests for `?flags=photo-studio` (Photo Studio v3, #4028).
 import { ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import type { App } from '../app.ts';
@@ -14,6 +14,7 @@ import {
   formatGeneratorLabel,
   formatLocalSolarTime,
   formatOneillGravityLabel,
+  formatShotMetadataCard,
   GOLDEN_SPIRAL_DIVIDERS,
   GOLDEN_SPIRAL_PATH_D,
   HORIZON_CROSSHAIR_LINES,
@@ -23,6 +24,9 @@ import {
   PHOTO_STUDIO_GUIDES,
   PHOTO_STUDIO_LIGHTING_PRESETS,
   RULE_OF_THIRDS_LINES,
+  resolvePhotoStudioBandPairs,
+  resolvePhotoStudioHabitatClass,
+  resolvePhotoStudioStripLabel,
   shouldIgnorePhotoStudioHotkey,
 } from './model.ts';
 
@@ -497,6 +501,148 @@ describe('photo-studio capture-phase Escape guards (#2654)', () => {
     expect(ctrl.state.open).toBe(false);
     expect(dom.triggerFocused).toBe(true);
 
+    ctrl.stop();
+  });
+});
+
+describe('photo-studio v3 O’Neill strip stamp, guide role=group, capture auto-hide & shot-card export (#4028)', () => {
+  it('normalizes Option B even (6) & odd (3) bands, classifies Ringworld / Island Three / Rama & formats strip labels', () => {
+    const { spec: baseSpec } = ringSpecFromName('amber-hollow', { ringClass: 'tuned' });
+    const openRing = { ...baseSpec, ends: 'rim' as const, bands: 0 };
+    const bandedEven = { ...baseSpec, ends: 'caps' as const, bands: 6, circumferenceM: 12_000 };
+    const bandedOdd = { ...baseSpec, ends: 'caps' as const, bands: 3, circumferenceM: 12_000 };
+    const continuous = {
+      ...baseSpec,
+      ends: 'caps' as const,
+      bands: 1,
+      radiusM: 3200,
+      circumferenceM: Math.round(2 * Math.PI * 3200),
+    };
+    const rama = {
+      ...baseSpec,
+      ends: 'caps' as const,
+      bands: 0,
+      generator: 'rama-sea-v1',
+      radiusM: 8000,
+      circumferenceM: Math.round(2 * Math.PI * 8000),
+    };
+
+    expect(resolvePhotoStudioBandPairs(openRing)).toBe(0);
+    expect(resolvePhotoStudioBandPairs(bandedEven)).toBe(3);
+    expect(resolvePhotoStudioBandPairs(bandedOdd)).toBe(3);
+    expect(resolvePhotoStudioBandPairs(continuous)).toBe(0);
+
+    expect(resolvePhotoStudioHabitatClass(openRing)).toBe('Ringworld');
+    expect(resolvePhotoStudioHabitatClass(bandedEven)).toBe('Island Three');
+    expect(resolvePhotoStudioHabitatClass(continuous)).toBe('Island Three');
+    expect(resolvePhotoStudioHabitatClass(rama)).toBe('Rama');
+
+    expect(describeHabitatPreset(bandedOdd)).toBe("O'Neill Cylinder · 3+3 Windows");
+
+    expect(resolvePhotoStudioStripLabel(openRing, { ts0: 0, s: 500, u: 0, h: 10 })).toBeNull();
+    expect(resolvePhotoStudioStripLabel(continuous, { ts0: 0, s: 500, u: 0, h: 10 })).toBe(
+      'Continuous Land',
+    );
+    // 6 strips across 12,000 m -> 2,000 m each: [0..2000) Land 1/3, [2000..4000) Window 1/3, [4000..6000) Land 2/3, ...
+    expect(resolvePhotoStudioStripLabel(bandedEven, { ts0: 0, s: 500, u: 0, h: 10 })).toBe(
+      'Land Strip 1/3',
+    );
+    expect(resolvePhotoStudioStripLabel(bandedOdd, { ts0: 0, s: 2500, u: 0, h: 10 })).toBe(
+      'Window Strip 1/3',
+    );
+    expect(resolvePhotoStudioStripLabel(bandedEven, { ts0: 0, s: 10500, u: 0, h: 10 })).toBe(
+      'Window Strip 3/3',
+    );
+
+    // Wave 500-600 generator labels resolve cleanly.
+    expect(formatGeneratorLabel('karst-towers-v1')).toBe('Karst Towers');
+    expect(formatGeneratorLabel('braided-delta-v1')).toBe('Braided Delta');
+    expect(formatGeneratorLabel('mesa-buttes-v1')).toBe('Mesa Buttes');
+    expect(formatGeneratorLabel('basalt-columns-v1')).toBe('Basalt Columns');
+    expect(formatGeneratorLabel('oneill-banded-v1')).toBe("O'Neill Banded 3+3");
+  });
+
+  it('stamps Option B strip into caption, formats 1-click Shot Metadata & Link card, exposes guide role=group & forced-colors CSS', async () => {
+    const { app } = makeFakeApp({
+      ends: 'caps',
+      bands: 3,
+      h: 420,
+      generator: 'karst-towers-v1',
+    });
+    const dom = makeStubDom('/r/amber-hollow');
+    const copied: string[] = [];
+
+    const ctrl = attachPhotoStudio(app, {
+      doc: dom.doc as unknown as Document,
+      win: dom.win as unknown as Window,
+      copyText: async (text) => {
+        copied.push(text);
+      },
+    });
+
+    // Guide row carries semantic role="group" + aria-label; CSS carries forced-colors & html.aw-clean.
+    const guideRow = dom.createdNodes.find(
+      (n) => n.attrs.role === 'group' && n.attrs['aria-label'] === 'Composition guide',
+    );
+    expect(guideRow).toBeDefined();
+    const copyBtn = dom.createdNodes.find((n) => n.dataset.action === 'copy-shot-card');
+    expect(copyBtn?.textContent).toBe('Copy Shot Metadata & Link');
+
+    const styleNode = dom.createdNodes.find((n) => n.tag === 'style');
+    expect(styleNode?.textContent).toContain('@media (forced-colors: active)');
+    expect(styleNode?.textContent).toContain('html.aw-clean .aw-ps-dock');
+    expect(styleNode?.textContent).not.toContain('!important');
+    expect(styleNode?.textContent).not.toContain('.aw-ui[hidden]');
+
+    // Copy Shot Metadata & Link formats exact world/strip/pose/aspect/lighting/deep-link card.
+    ctrl.setOpen(true);
+    ctrl.setAspect('21:9');
+    ctrl.setLighting('golden-dawn');
+    const card = await ctrl.copyShotCard();
+    expect(card).not.toBeNull();
+    expect(copied.length).toBe(1);
+    expect(card).toContain('Arcward Shot Card — Amber Hollow (amber-hollow)');
+    expect(card).toContain('karst-towers-v1 (Karst Towers) · Island Three · Land Strip 1/3');
+    expect(card).toContain('420 m AGL');
+    expect(card).toContain('Frame: 21:9 Cinema · Lighting: Dawn');
+    expect(card).toContain('Link: https://arcward.app/r/amber-hollow');
+    expect(ctrl.state.status).toBe('Copied shot metadata & shareable link to clipboard.');
+
+    // Direct formatShotMetadataCard helper omits optional strip/gravity cleanly on Open Ring.
+    const { app: ringApp } = makeFakeApp({ ends: 'rim', h: 90, generator: 'braided-delta-v1' });
+    const ringStamp = buildPostcardStamp(ringApp, '16:9', 0.5);
+    const ringCard = formatShotMetadataCard({
+      stamp: ringStamp,
+      aspect: '16:9',
+      lighting: null,
+      deepLinkUrl: 'https://arcward.app/r/amber-hollow',
+    });
+    expect(ringCard).toContain('braided-delta-v1 (Braided Delta) · Ringworld\n');
+    expect(ringCard).toContain('Frame: 16:9 · Lighting: Live Solar');
+
+    // Stage auto-hides while capturePostcard() is awaiting frame capture, then restores cleanly.
+    ctrl.setGuide('thirds');
+    const stageNode = dom.createdNodes.find((n) => n.className === 'aw-ps-stage');
+    expect(stageNode?.hidden).toBe(false);
+    let stageHiddenDuringCapture: boolean | null = null;
+    const ctrl2 = attachPhotoStudio(app, {
+      doc: dom.doc as unknown as Document,
+      win: dom.win as unknown as Window,
+      captureFrame: async () => {
+        const stages = dom.createdNodes.filter((n) => n.className === 'aw-ps-stage');
+        stageHiddenDuringCapture = stages[stages.length - 1]?.hidden ?? null;
+        throw new Error('stub abort after checking hidden state');
+      },
+    });
+    ctrl2.setOpen(true);
+    ctrl2.setGuide('thirds');
+    const stage2 = dom.createdNodes.filter((n) => n.className === 'aw-ps-stage').at(-1);
+    expect(stage2?.hidden).toBe(false);
+    await ctrl2.capturePostcard();
+    expect(stageHiddenDuringCapture).toBe(true);
+    expect(stage2?.hidden).toBe(false);
+
+    ctrl2.stop();
     ctrl.stop();
   });
 });

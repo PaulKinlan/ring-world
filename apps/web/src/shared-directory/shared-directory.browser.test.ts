@@ -7,6 +7,38 @@ import { JOIN_WORLD_FLAGS, SHARED_DIRECTORY_FLAG, SHARED_DIRECTORY_HOTKEY_CODE }
 
 const active: SharedDirectoryController[] = [];
 
+function parseRgba(raw: string): [number, number, number, number] {
+  const m = raw.match(/rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:[,\s/]+([\d.]+))?\s*\)/i);
+  if (!m) return [0, 0, 0, 1];
+  return [Number(m[1]), Number(m[2]), Number(m[3]), m[4] === undefined ? 1 : Number(m[4])];
+}
+
+function relLuminance([r, g, b]: [number, number, number]): number {
+  const ch = (c: number) => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b);
+}
+
+function contrastRatio(fgCss: string, bgCss: string): number {
+  const [br, bg, bb, ba] = parseRgba(bgCss);
+  const bgRgb: [number, number, number] = [
+    br * ba + 10 * (1 - ba),
+    bg * ba + 16 * (1 - ba),
+    bb * ba + 28 * (1 - ba),
+  ];
+  const [fr, fg, fb, fa] = parseRgba(fgCss);
+  const fgRgb: [number, number, number] = [
+    fr * fa + bgRgb[0] * (1 - fa),
+    fg * fa + bgRgb[1] * (1 - fa),
+    fb * fa + bgRgb[2] * (1 - fa),
+  ];
+  const l1 = relLuminance(fgRgb);
+  const l2 = relLuminance(bgRgb);
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
 afterEach(() => {
   while (active.length > 0) active.pop()?.stop();
   document.querySelectorAll('.aw-ui').forEach((el) => {
@@ -41,6 +73,17 @@ describe('shared-directory Chromium modal, privacy consent & teardown (?flags=sh
               lastActivityMs: 1_700_000_000_000,
               hasAgentActivity: true,
             },
+            {
+              ringKey: 'island-three-banded',
+              ends: 'caps',
+              bands: 6,
+              generator: 'oneill-banded-v1',
+              worldOpCount: 11,
+              editOpCount: 4,
+              regionCount: 2,
+              lastActivityMs: 1_699_999_000_000,
+              hasAgentActivity: false,
+            },
           ],
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
@@ -48,6 +91,7 @@ describe('shared-directory Chromium modal, privacy consent & teardown (?flags=sh
     }) as unknown as typeof fetch;
 
     const navigated: string[] = [];
+    const copied: string[] = [];
     const ctrl = attachSharedDirectory(makeApp(), {
       doc: document,
       win: window,
@@ -55,6 +99,9 @@ describe('shared-directory Chromium modal, privacy consent & teardown (?flags=sh
       fetchFn,
       nowMs: () => 1_700_000_120_000,
       navigate: (url) => navigated.push(url),
+      copyText: async (text) => {
+        copied.push(text);
+      },
     });
     active.push(ctrl);
 
@@ -84,17 +131,68 @@ describe('shared-directory Chromium modal, privacy consent & teardown (?flags=sh
     browseBtn?.click();
     await vi.waitFor(() => expect(ctrl.loadState).toBe('error'));
 
-    // Click Retry -> succeeds and renders card with AI Explorers Active badge & safe Join World href.
+    // Click Retry -> succeeds and renders cards with habitat/generator/AI badges, filter chips & Copy MCP Join CLI.
     const retryBtn = Array.from(host.querySelectorAll<HTMLButtonElement>('button')).find(
       (b) => b.textContent === 'Retry',
     );
     retryBtn?.click();
     await vi.waitFor(() => expect(ctrl.loadState).toBe('loaded'));
     expect(host.querySelector('.aw-sd-agent-badge')?.textContent).toBe('AI Explorers Active');
+    expect(host.querySelectorAll('.aw-sd-card')).toHaveLength(2);
+    expect(host.querySelector('[data-habitat="Island Three"]')?.textContent).toBe('Island Three');
+    expect(host.querySelector('[data-generator="oneill-banded-v1"]')?.textContent).toBe(
+      "O'Neill Island Three",
+    );
+
     const joinLink = host.querySelector<HTMLAnchorElement>('.aw-sd-join');
     expect(joinLink?.getAttribute('href')).toBe(`/w/solstice-bay?flags=${JOIN_WORLD_FLAGS}`);
     joinLink?.click();
     expect(navigated).toEqual([`/w/solstice-bay?flags=${JOIN_WORLD_FLAGS}`]);
+
+    // Filter chips (`O'Neill Cylinders`) + live aria-live result count + WCAG AA contrast.
+    const oneillFilter = host.querySelector<HTMLButtonElement>(
+      'button[data-sd-filter="oneill-cylinders"]',
+    );
+    const allFilter = host.querySelector<HTMLButtonElement>('button[data-sd-filter="all"]');
+    const resultCount = host.querySelector<HTMLElement>('[data-sd-result-count]');
+    expect(resultCount?.getAttribute('aria-live')).toBe('polite');
+    oneillFilter?.click();
+    expect(oneillFilter?.getAttribute('aria-pressed')).toBe('true');
+    expect(host.querySelectorAll('.aw-sd-card')).toHaveLength(1);
+    expect(resultCount?.textContent).toBe('1 of 2 worlds');
+    if (oneillFilter) {
+      const fCs = getComputedStyle(oneillFilter);
+      expect(contrastRatio(fCs.color, fCs.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+    }
+
+    // 1-click Copy MCP Join CLI button copies safe command & meets WCAG AA contrast.
+    const copyMcpBtn = host.querySelector<HTMLButtonElement>(
+      'button[data-action="copy-mcp-join"][data-ring="island-three-banded"]',
+    );
+    const copyStatus = host.querySelector<HTMLElement>('[data-sd-copy-status]');
+    expect(copyMcpBtn).not.toBeNull();
+    if (copyMcpBtn) {
+      const cCs = getComputedStyle(copyMcpBtn);
+      expect(contrastRatio(cCs.color, cCs.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+    }
+    copyMcpBtn?.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(copied).toHaveLength(1);
+    expect(copied[0]).toContain('node tools/mcp-explorer/src/cli.ts explore --url ');
+    expect(copied[0]).toContain('--ring island-three-banded --world-mode shared');
+    expect(copyStatus?.textContent).toContain('island-three-banded');
+
+    // Search filter with zero matches shows Reset Filters button; clicking restores full list.
+    const searchEl = host.querySelector<HTMLInputElement>('.aw-sd-search-input');
+    if (searchEl) {
+      searchEl.value = 'no-such-world-zzz';
+      searchEl.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    expect(host.querySelectorAll('.aw-sd-card')).toHaveLength(0);
+    host.querySelector<HTMLButtonElement>('button[data-action="reset-filters"]')?.click();
+    expect(allFilter?.getAttribute('aria-pressed')).toBe('true');
+    expect(host.querySelectorAll('.aw-sd-card')).toHaveLength(2);
 
     // Start a New Shared World form validates and navigates cleanly.
     const input = host.querySelector<HTMLInputElement>('.aw-sd-input');

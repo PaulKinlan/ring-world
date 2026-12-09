@@ -151,7 +151,7 @@ describe('mcp-connect Chromium', () => {
     expect(copied[1]).toContain('amber-reach');
     expect(copied[1]).toContain('s = 106 m, u = -15 m');
 
-    // Remote MCP v5 (15 tools), WebMCP v4 (13 tools) & native MCP 2025-03-26 resources/prompts directories are rendered in full.
+    // Remote MCP v6 (16 tools), WebMCP v5 (15 tools) & native MCP 2025-03-26 resources (5) / prompts (4) directories are rendered in full.
     const remoteChips = dialog?.querySelectorAll('[data-tool-dir="remote-mcp"] .aw-mcpc-tool');
     const webMcpChips = dialog?.querySelectorAll('[data-tool-dir="webmcp"] .aw-mcpc-tool');
     const resCards = dialog?.querySelectorAll('[data-mcp-dir="resources"] .aw-mcpc-rp-card');
@@ -161,8 +161,12 @@ describe('mcp-connect Chromium', () => {
     expect(resCards?.length).toBe(MCP_RESOURCE_DIRECTORY.length);
     expect(promptCards?.length).toBe(MCP_PROMPT_DIRECTORY.length);
     expect(dialog?.textContent).toContain('list_world_activity');
+    expect(dialog?.textContent).toContain('compare_world_generators');
     expect(dialog?.textContent).toContain('arcward_navigate_habitat');
+    expect(dialog?.textContent).toContain('arcward_compare_generators');
+    expect(dialog?.textContent).toContain('arcward_get_expedition_brief');
     expect(dialog?.textContent).toContain('arcward://world/{ringKey}/activity');
+    expect(dialog?.textContent).toContain('arcward://world/{ringKey}/expedition-brief');
     expect(dialog?.textContent).toContain('join-live-expedition');
 
     // WCAG 2.2 AA contrast on Resources & Prompts directory card URI & text.
@@ -220,6 +224,23 @@ describe('mcp-connect Chromium', () => {
     expect(copied[5]).toContain('prompts --url');
     expect(copied[5]).toContain('survey-oneill-cylinder');
     expect(copied[5]).toContain('--bands 6');
+
+    dialog?.querySelector<HTMLButtonElement>('button[data-action="copy-brief-uri"]')?.click();
+    await Promise.resolve();
+    expect(copied[6]).toBe('arcward://world/amber-reach/expedition-brief');
+    expect(dialog?.querySelector('.aw-mcpc-status')?.textContent).toContain('Expedition Brief URI');
+
+    dialog?.querySelector<HTMLButtonElement>('button[data-action="copy-cli-brief"]')?.click();
+    await Promise.resolve();
+    expect(copied[7]).toContain('cli.ts brief --url');
+    expect(copied[7]).toContain('--ring amber-reach');
+
+    dialog
+      ?.querySelector<HTMLButtonElement>('button[data-action="copy-cli-compare-live"]')
+      ?.click();
+    await Promise.resolve();
+    expect(copied[8]).toContain('cli.ts compare-live --url');
+    expect(copied[8]).toContain('--ends caps --bands 6');
 
     // Switch to shared world button emits safe /w/ URL with WebMCP suite.
     dialog?.querySelector<HTMLButtonElement>('button[data-action="switch-shared"]')?.click();

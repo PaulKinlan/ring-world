@@ -1,0 +1,292 @@
+// Main-thread <-> Render-worker MessagePort bridge for `?flags=warp-streaks` (Refs #736).
+// Auto-discovered by `apps/web/src/workers/render-bridges.ts` (`attachRenderBridge`).
+import type { RenderPass, RingKey, RingSpec, WorkerScope } from '@arcward/core';
+import { obs } from '@arcward/obs';
+import type { RenderWorkerHooks } from '@arcward/render';
+import { ringKey } from '@arcward/ringspec';
+
+export const WARP_STREAKS_PORT_KEY = '__arcwardWarpStreaksPort';
+export const WARP_STREAKS_MAX_SPEED_MPS = 50_000;
+export const WARP_STREAKS_MAX_BOOST = 1.5;
+
+export type WarpStreaksMoveMode = 'walk' | 'glide' | 'flycycle' | 'ship' | 'swim';
+
+export interface WarpStreaksMotionInput {
+  readonly speedMps: number;
+  readonly boost: number;
+  readonly underground?: boolean;
+  readonly mode?: WarpStreaksMoveMode;
+  readonly focusOffsetX?: number;
+  readonly focusOffsetY?: number;
+}
+
+const VALID_MODES: ReadonlySet<string> = new Set(['walk', 'glide', 'flycycle', 'ship', 'swim']);
+
+export interface WarpStreaksPortMessage {
+  readonly __arcwardWarpStreaksPort: true;
+  readonly port: MessagePort;
+}
+
+export type WarpStreaksPortPayload =
+  | {
+      readonly type: 'setWarpMotion';
+      readonly ringKey: RingKey;
+      readonly motion: WarpStreaksMotionInput;
+      readonly enabled?: boolean;
+      readonly reducedMotion?: boolean;
+    }
+  | {
+      readonly type: 'setReducedMotion';
+      readonly reducedMotion: boolean;
+    }
+  | {
+      readonly type: 'clear';
+      readonly ringKey?: RingKey;
+    };
+
+export interface WarpStreaksPassTaker extends RenderPass {
+  setEnabled(enabled: boolean): void;
+  setReducedMotion?(reduced: boolean): void;
+  setMotionState(state: Readonly<WarpStreaksMotionInput> | null | undefined): void;
+}
+
+export interface WarpStreaksSender {
+  send(
+    key: RingKey,
+    motion: WarpStreaksMotionInput,
+    opts?: { readonly enabled?: boolean; readonly reducedMotion?: boolean },
+  ): void;
+  setReducedMotion(reducedMotion: boolean): void;
+  clear(key?: RingKey): void;
+  close(): void;
+}
+
+function takesWarpStreaks(pass: RenderPass): pass is WarpStreaksPassTaker {
+  const candidate = pass as Partial<WarpStreaksPassTaker> | null | undefined;
+  return (
+    !!candidate &&
+    candidate.name === 'warp-streaks' &&
+    typeof candidate.setMotionState === 'function'
+  );
+}
+
+function clampFinite(value: unknown, lo: number, hi: number, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  const clamped = Math.min(Math.max(value, lo), hi);
+  return clamped === 0 ? 0 : clamped;
+}
+
+function safeRingKey(spec: RingSpec | null | undefined): RingKey | null {
+  if (!spec || typeof spec !== 'object') return null;
+  try {
+    return ringKey(spec);
+  } catch {
+    return null;
+  }
+}
+
+/** Sanitizes incoming motion telemetry before passing to `WarpStreaksPass.setMotionState`. */
+export function sanitizeWarpStreaksMotion(raw: unknown): WarpStreaksMotionInput {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { speedMps: 0, boost: 0, underground: false };
+  }
+  const m = raw as Partial<WarpStreaksMotionInput>;
+  const mode: WarpStreaksMoveMode | undefined =
+    typeof m.mode === 'string' && VALID_MODES.has(m.mode)
+      ? (m.mode as WarpStreaksMoveMode)
+      : undefined;
+  return {
+    speedMps: clampFinite(m.speedMps, 0, WARP_STREAKS_MAX_SPEED_MPS, 0),
+    boost: clampFinite(m.boost, 0, WARP_STREAKS_MAX_BOOST, 0),
+    underground: Boolean(m.underground),
+    ...(mode ? { mode } : {}),
+    ...(m.focusOffsetX !== undefined
+      ? { focusOffsetX: clampFinite(m.focusOffsetX, -0.12, 0.12, 0) }
+      : {}),
+    ...(m.focusOffsetY !== undefined
+      ? { focusOffsetY: clampFinite(m.focusOffsetY, -0.12, 0.12, 0) }
+      : {}),
+  };
+}
+
+export function createWarpStreaksSender(port: MessagePort): WarpStreaksSender {
+  let closed = false;
+  const post = (payload: WarpStreaksPortPayload): void => {
+    if (closed) return;
+    try {
+      port.postMessage(payload);
+    } catch {
+      // Ignore send errors on closed or torn-down ports.
+    }
+  };
+  return {
+    send(key, motion, opts) {
+      if (typeof key !== 'string' || key.length === 0) return;
+      post({
+        type: 'setWarpMotion',
+        ringKey: key,
+        motion: sanitizeWarpStreaksMotion(motion),
+        ...(opts?.enabled !== undefined ? { enabled: opts.enabled } : {}),
+        ...(opts?.reducedMotion !== undefined ? { reducedMotion: opts.reducedMotion } : {}),
+      });
+    },
+    setReducedMotion(reducedMotion) {
+      post({ type: 'setReducedMotion', reducedMotion: Boolean(reducedMotion) });
+    },
+    clear(key) {
+      post({ type: 'clear', ...(key ? { ringKey: key } : {}) });
+    },
+    close() {
+      if (closed) return;
+      closed = true;
+      try {
+        port.close();
+      } catch {
+        // Ignore already-closed ports.
+      }
+    },
+  };
+}
+
+function isWarpStreaksPortMessage(raw: unknown): raw is WarpStreaksPortMessage {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const candidate = raw as Partial<WarpStreaksPortMessage>;
+  return (
+    Object.hasOwn(candidate, WARP_STREAKS_PORT_KEY) &&
+    candidate.__arcwardWarpStreaksPort === true &&
+    Boolean(candidate.port) &&
+    typeof (candidate.port as MessagePort).addEventListener === 'function'
+  );
+}
+
+/**
+ * Installs a dedicated MessagePort listener in the render worker for `?flags=warp-streaks`,
+ * forwarding sanitized flight/craft velocity telemetry into `WarpStreaksPass`.
+ */
+export function attachWarpStreaksRenderBridge(
+  scope: Pick<WorkerScope, 'addEventListener'>,
+  baseHooks: RenderWorkerHooks = {},
+): RenderWorkerHooks {
+  let takers: WarpStreaksPassTaker[] = [];
+  let activeRingKey: RingKey | null = null;
+  let lastRingKey: RingKey | null = null;
+  let lastMotion: WarpStreaksMotionInput = { speedMps: 0, boost: 0, underground: false };
+  let lastEnabled = true;
+  let lastReducedMotion = false;
+  let attachedPort: MessagePort | null = null;
+
+  const pushToPass = (): void => {
+    for (let i = 0; i < takers.length; i++) {
+      const taker = takers[i];
+      if (!taker) continue;
+      try {
+        taker.setReducedMotion?.(lastReducedMotion);
+        if (!lastRingKey || (activeRingKey !== null && lastRingKey !== activeRingKey)) {
+          taker.setEnabled(false);
+          taker.setMotionState({ speedMps: 0, boost: 0, underground: false });
+        } else {
+          taker.setEnabled(lastEnabled);
+          taker.setMotionState(lastMotion);
+        }
+      } catch (err) {
+        obs.error(err, { kind: 'render.warp_streaks.set' });
+      }
+    }
+  };
+
+  const onPortMessage = (ev: MessageEvent): void => {
+    const raw = ev?.data as Partial<WarpStreaksPortPayload> | null | undefined;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+    if (raw.type === 'clear') {
+      if (typeof raw.ringKey === 'string' && lastRingKey && raw.ringKey !== lastRingKey) return;
+      lastMotion = { speedMps: 0, boost: 0, underground: false };
+      lastRingKey = null;
+      lastEnabled = false;
+      pushToPass();
+      return;
+    }
+    if (raw.type === 'setReducedMotion') {
+      if (typeof raw.reducedMotion === 'boolean') {
+        lastReducedMotion = raw.reducedMotion;
+        for (const taker of takers) {
+          try {
+            taker.setReducedMotion?.(lastReducedMotion);
+          } catch {
+            // Isolate failing taker updates.
+          }
+        }
+      }
+      return;
+    }
+    if (raw.type !== 'setWarpMotion') return;
+    if (typeof raw.ringKey !== 'string' || raw.ringKey.length === 0) return;
+    if (activeRingKey !== null && raw.ringKey !== activeRingKey) return;
+    lastRingKey = raw.ringKey;
+    lastMotion = sanitizeWarpStreaksMotion(raw.motion);
+    if (typeof raw.enabled === 'boolean') lastEnabled = raw.enabled;
+    else lastEnabled = true;
+    if (typeof raw.reducedMotion === 'boolean') lastReducedMotion = raw.reducedMotion;
+    pushToPass();
+  };
+
+  const bindPort = (port: MessagePort): void => {
+    if (attachedPort === port) return;
+    if (attachedPort) {
+      try {
+        attachedPort.removeEventListener('message', onPortMessage);
+        attachedPort.close?.();
+      } catch {
+        // Ignore teardown errors.
+      }
+    }
+    attachedPort = port;
+    try {
+      port.addEventListener('message', onPortMessage);
+      port.start?.();
+    } catch {
+      // Ignore closed/stubbed ports.
+    }
+  };
+
+  scope.addEventListener('message', (ev: MessageEvent) => {
+    if (isWarpStreaksPortMessage(ev?.data)) {
+      bindPort(ev.data.port);
+    }
+  });
+
+  const baseOnInit = baseHooks.onInit;
+  const baseOnRing = baseHooks.onRing;
+  const baseOnPasses = baseHooks.onPasses;
+
+  return {
+    ...baseHooks,
+    ...(baseOnInit ? { onInit: (init) => baseOnInit(init) } : {}),
+    onRing(spec: RingSpec) {
+      activeRingKey = safeRingKey(spec);
+      for (const taker of takers) {
+        try {
+          taker.setRing?.(spec);
+        } catch {
+          // Isolate ring propagation errors.
+        }
+      }
+      pushToPass();
+      baseOnRing?.(spec);
+    },
+    onPasses(passes: readonly RenderPass[], spec: RingSpec) {
+      activeRingKey = safeRingKey(spec);
+      takers = Array.isArray(passes) ? passes.filter(takesWarpStreaks) : [];
+      for (const taker of takers) {
+        try {
+          taker.setRing?.(spec);
+        } catch {
+          // Isolate ring propagation errors.
+        }
+      }
+      pushToPass();
+      baseOnPasses?.(passes, spec);
+    },
+  };
+}
+
+export const attachRenderBridge = attachWarpStreaksRenderBridge;

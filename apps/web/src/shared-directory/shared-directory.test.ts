@@ -6,7 +6,9 @@ import sharedDirectoryFlag, { SHARED_DIRECTORY_FLAG } from '../flags/shared-dire
 import { attachSharedDirectory } from './boot.ts';
 import {
   buildJoinSharedWorldUrl,
+  buildMcpJoinCliCommand,
   fetchSharedDirectory,
+  filterSharedDirectoryEntries,
   formatRelativeActivity,
   hasBlockingModalDialog,
   isCleanViewActive,
@@ -14,6 +16,8 @@ import {
   isSharedWorldPath,
   JOIN_WORLD_FLAGS,
   parseDirectoryResponse,
+  resolveDirectoryGeneratorLabel,
+  SHARED_DIRECTORY_FILTERS,
   SHARED_DIRECTORY_HOTKEY_CODE,
   sanitizeRingSlug,
   shouldHandleSharedDirectoryEscape,
@@ -384,6 +388,157 @@ describe('shared-directory privacy discipline, Alt+Shift+7 guards & lazy flag', 
     expect(ctrl.open).toBe(false);
     expect(preventOk).toHaveBeenCalledTimes(1);
     expect(pillFocusCount).toBe(1);
+    ctrl.stop();
+  });
+
+  it('supports habitat/generator badges, all 4 filter chips + search query, and safe 1-click MCP Join CLI copy (v2)', async () => {
+    expect(SHARED_DIRECTORY_FILTERS.map((f) => f.id)).toEqual([
+      'all',
+      'open-rings',
+      'oneill-cylinders',
+      'with-activity',
+    ]);
+    expect(resolveDirectoryGeneratorLabel('karst-towers-v1')).toBe('Karst Towers');
+    expect(resolveDirectoryGeneratorLabel('braided-delta-v1')).toBe('Braided Delta');
+    expect(resolveDirectoryGeneratorLabel('custom-exo-arch-v2')).toBe('Custom Exo Arch');
+
+    // Safe MCP Join CLI builder validates ringKey & origin strictly.
+    expect(buildMcpJoinCliCommand('Island-Three-Banded', 'https://arcward.app/')).toBe(
+      'node tools/mcp-explorer/src/cli.ts explore --url https://arcward.app/mcp --ring island-three-banded --world-mode shared',
+    );
+    expect(buildMcpJoinCliCommand('solstice-bay', 'http://localhost:8787')).toBe(
+      'node tools/mcp-explorer/src/cli.ts explore --url http://localhost:8787/mcp --ring solstice-bay --world-mode shared',
+    );
+    expect(buildMcpJoinCliCommand('solstice-bay', 'javascript:evil;rm -rf /')).toBe(
+      'node tools/mcp-explorer/src/cli.ts explore --url https://arcward.app/mcp --ring solstice-bay --world-mode shared',
+    );
+    expect(buildMcpJoinCliCommand('   ')).toBeNull();
+
+    // Parses both minimal legacy payloads and rich habitat/generator collector payloads cleanly.
+    const entries = parseDirectoryResponse({
+      worlds: [
+        {
+          ringKey: 'solstice-bay',
+          worldOpCount: 12,
+          editOpCount: 3,
+          regionCount: 2,
+          lastActivityMs: 1_700_005_000_000,
+          hasAgentActivity: true,
+        },
+        {
+          ringKey: 'island-three-banded',
+          ends: 'caps',
+          bands: 6,
+          generator: 'oneill-banded-v1',
+          worldOpCount: 5,
+          editOpCount: 2,
+          regionCount: 1,
+          lastActivityMs: 1_700_004_000_000,
+          agentOpCount: 4,
+        },
+        {
+          ringKey: 'rama-quiet',
+          ends: 'caps',
+          bands: 1,
+          radiusM: 8_000,
+          generator: 'oneill-habitat-v1',
+          worldOpCount: 0,
+          editOpCount: 0,
+          regionCount: 0,
+          lastActivityMs: 1_700_001_000_000,
+          hasAgentActivity: false,
+        },
+        {
+          ringKey: 'karst-mist-valley',
+          worldOpCount: 0,
+          editOpCount: 0,
+          regionCount: 0,
+          lastActivityMs: 1_700_000_000_000,
+          hasAgentActivity: false,
+        },
+      ],
+    });
+
+    expect(entries.map((e) => [e.ringKey, e.habitatClass, e.generatorId, e.isCylinder])).toEqual([
+      ['solstice-bay', 'Ringworld', 'ring-v1', false],
+      ['island-three-banded', 'Island Three', 'oneill-banded-v1', true],
+      ['rama-quiet', 'Rama', 'oneill-habitat-v1', true],
+      ['karst-mist-valley', 'Ringworld', 'karst-towers-v1', false],
+    ]);
+    expect(entries[1]?.hasAgentActivity).toBe(true);
+
+    expect(
+      filterSharedDirectoryEntries(entries, { filter: 'open-rings' }).map((e) => e.ringKey),
+    ).toEqual(['solstice-bay', 'karst-mist-valley']);
+    expect(
+      filterSharedDirectoryEntries(entries, { filter: 'oneill-cylinders' }).map((e) => e.ringKey),
+    ).toEqual(['island-three-banded', 'rama-quiet']);
+    expect(
+      filterSharedDirectoryEntries(entries, { filter: 'with-activity' }).map((e) => e.ringKey),
+    ).toEqual(['solstice-bay', 'island-three-banded']);
+    expect(
+      filterSharedDirectoryEntries(entries, { filter: 'all', query: 'karst' }).map(
+        (e) => e.ringKey,
+      ),
+    ).toEqual(['karst-mist-valley']);
+    expect(
+      filterSharedDirectoryEntries(entries, { filter: 'oneill-cylinders', query: 'rama' }).map(
+        (e) => e.ringKey,
+      ),
+    ).toEqual(['rama-quiet']);
+
+    // Controller filtering & 1-click Copy MCP Join CLI test seam.
+    const copied: string[] = [];
+    const fetchFn = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            worlds: [
+              {
+                ringKey: 'solstice-bay',
+                worldOpCount: 8,
+                editOpCount: 2,
+                regionCount: 2,
+                lastActivityMs: 1_700_005_000_000,
+                hasAgentActivity: true,
+              },
+              {
+                ringKey: 'island-three-banded',
+                ends: 'caps',
+                bands: 6,
+                generator: 'oneill-banded-v1',
+                worldOpCount: 4,
+                editOpCount: 1,
+                regionCount: 1,
+                lastActivityMs: 1_700_004_000_000,
+                hasAgentActivity: false,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+    ) as unknown as typeof fetch;
+
+    const ctrl = attachSharedDirectory(makeFakeApp(), {
+      pathname: '/w/solstice-bay',
+      fetchFn,
+      copyText: async (text) => {
+        copied.push(text);
+      },
+    });
+    await ctrl.refresh();
+    expect(ctrl.filteredEntries).toHaveLength(2);
+    ctrl.setFilter('oneill-cylinders');
+    expect(ctrl.filter).toBe('oneill-cylinders');
+    expect(ctrl.filteredEntries.map((e) => e.ringKey)).toEqual(['island-three-banded']);
+    ctrl.setSearchQuery('banded');
+    expect(ctrl.searchQuery).toBe('banded');
+    expect(ctrl.filteredEntries).toHaveLength(1);
+
+    expect(await ctrl.copyMcpJoinCommand('island-three-banded')).toBe(true);
+    expect(copied).toEqual([
+      'node tools/mcp-explorer/src/cli.ts explore --url https://arcward.app/mcp --ring island-three-banded --world-mode shared',
+    ]);
     ctrl.stop();
   });
 });

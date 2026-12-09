@@ -1,7 +1,9 @@
 export { WORLD_LAB_CSS, WORLD_LAB_PANEL_ID, WORLD_LAB_STYLE_ID } from './panel.ts';
 export {
+  buildShowcaseCardUrl,
   buildWorldLabUrl,
   computeCylinderPhysicsReadout,
+  filterWorldLabShowcaseCards,
   formatCylinderPhysicsReadout,
   normalizeWorldLabDetail,
   ONEILL_CYLINDER_FLAG,
@@ -16,6 +18,8 @@ export {
   WORLD_LAB_LIVING_EXPLORE_FLAG,
   WORLD_LAB_PRESETS,
   WORLD_LAB_READY_EVENT,
+  WORLD_LAB_SHOWCASE_CARDS,
+  WORLD_LAB_SHOWCASE_CATEGORIES,
   type WorldLabApplyDetail,
   type WorldLabBands,
   type WorldLabCylinderPhysics,
@@ -26,5 +30,7 @@ export {
   type WorldLabPreset,
   type WorldLabPresetId,
   type WorldLabSelection,
+  type WorldLabShowcaseCard,
+  type WorldLabShowcaseCategory,
   type WorldLabSpecPhysics,
 } from './types.ts';
