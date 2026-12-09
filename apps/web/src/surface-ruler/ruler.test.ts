@@ -320,7 +320,11 @@ describe('surface-ruler UI, hotkey guards, and lifecycle', () => {
       storage,
     });
 
-    expect(doc.getElementById(SURFACE_RULER_STYLE_ID)).not.toBeNull();
+    const styleNode = doc.getElementById(SURFACE_RULER_STYLE_ID) as unknown as StubElement | null;
+    expect(styleNode).not.toBeNull();
+    expect(styleNode?.textContent).toContain('.aw-sr-hud[hidden]');
+    expect(styleNode?.textContent).toContain('html.aw-clean .aw-sr-hud');
+    expect(styleNode?.textContent).not.toContain('html.aw-clean .aw-ui');
     ctrl.dropPinA('Start');
     livePos = fromAbsS(100_000, spec.circumferenceM, 0, 12);
     ctrl.dropPinB('End');
@@ -336,6 +340,8 @@ describe('surface-ruler UI, hotkey guards, and lifecycle', () => {
     // root keydown stops WASD/Space propagation while letting Escape, KeyH, and Alt+Shift+D bubble.
     const hud = doc.body.childNodes[0];
     if (!hud) throw new Error('expected hud root node');
+    expect(hud.className.split(/\s+/)).not.toContain('aw-ui');
+    expect(hud.dataset.panel).toBe('surface-ruler');
     let escaped = 0;
     let passedToggle = 0;
     let leakedW = 0;

@@ -35,6 +35,8 @@ function ensureStyles(doc: Document): void {
   position: fixed;
   top: 72px;
   right: 16px;
+  left: auto;
+  bottom: auto;
   z-index: 10;
   width: 320px;
   max-width: calc(100vw - 32px);
@@ -101,7 +103,9 @@ function ensureStyles(doc: Document): void {
   font-size: 11px;
   color: #93c5fd;
 }
+.aw-sr-hud[hidden],
 html.aw-clean .aw-sr-hud,
+.aw-clean .aw-sr-hud,
 body:has(.aw-ui.aw-clean) .aw-sr-hud {
   display: none;
 }
@@ -243,7 +247,8 @@ export function createSurfaceRulerUi(
   ensureStyles(doc);
 
   const root = doc.createElement('section');
-  root.className = 'aw-sr-hud aw-ui';
+  root.className = 'aw-sr-hud';
+  root.dataset.panel = 'surface-ruler';
   root.setAttribute('aria-label', 'Ringworld Surface Ruler');
 
   const header = doc.createElement('div');
