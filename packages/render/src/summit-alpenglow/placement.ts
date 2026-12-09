@@ -24,6 +24,35 @@ import {
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
+import {
+  createSummitAlpenglowWasmViews,
+  isSummitAlpenglowTsFallbackForced,
+  SA_F64_CAM_S,
+  SA_F64_CAM_U,
+  SA_F64_CELL_M,
+  SA_F64_CIRC_M,
+  SA_F64_HALF_WIDTH_LIMIT,
+  SA_F64_MAX_RANGE2,
+  SA_F64_MIN_ELEV_M,
+  SA_F64_MIN_RANGE2,
+  SA_F64_SNAP_STEP,
+  SA_I32_CAM_CELL_S,
+  SA_I32_CAM_CELL_U,
+  SA_I32_CELLS_AROUND,
+  SA_I32_MAX_SUMMITS,
+  SA_I32_PAIRS,
+  SA_I32_SEED_LO,
+  SA_PROP_CRIMSON_BIAS,
+  SA_PROP_HALF_HEIGHT_M,
+  SA_PROP_HALF_WIDTH_M,
+  SA_PROP_PHASE_01,
+  SA_PROP_PROMINENCE_01,
+  SA_PROP_SUMMIT_H,
+  SUMMIT_ALPENGLOW_WASM_MAX_CANDIDATES,
+  SUMMIT_ALPENGLOW_WASM_MAX_SUMMITS,
+  SUMMIT_ALPENGLOW_WASM_PROP_F64S,
+  type SummitAlpenglowWasmViews,
+} from './wasm/runtime.ts';
 
 /** Feature flag gating high-peak rose-coral alpenglow halos (`?flags=summit-alpenglow`). */
 export const SUMMIT_ALPENGLOW_FLAG = 'summit-alpenglow';
@@ -113,6 +142,7 @@ export interface SummitAlpenglowScratch {
   readonly light: ReturnType<typeof createLightSample>;
   readonly summits: CachedAlpenglowSummit[];
   readonly dist2: Float64Array;
+  readonly wasmViews: SummitAlpenglowWasmViews;
   summitCount: number;
   cachedRing: Readonly<RingSpec> | null;
   cachedRingSeed: bigint;
@@ -213,8 +243,271 @@ function probeAt(
   return Number.isFinite(h) ? h : 0;
 }
 
+function isWindowStripByPairs(
+  circM: number,
+  pairs: number,
+  worldS: number,
+  halfWidthM: number,
+): boolean {
+  if (pairs <= 0 || !Number.isFinite(circM) || circM <= 0) return false;
+  const sNorm = floorMod(worldS / circM, 1);
+  const lateralNorm = Math.max(0, halfWidthM) / circM;
+  const marginNorm = lateralNorm + 0.015 / (2 * pairs);
+  const checkStrip = (sn: number): boolean => {
+    const f = floorMod(sn, 1);
+    const p = floorMod(f * pairs, 1);
+    return p >= 0.5;
+  };
+  return checkStrip(sNorm) || checkStrip(sNorm - marginNorm) || checkStrip(sNorm + marginNorm);
+}
+
+function prepSummitCellsTs(v: SummitAlpenglowWasmViews): number {
+  const iv = v.cfgI32;
+  const fv = v.cfgF64;
+  const cellsAround = iv[SA_I32_CELLS_AROUND] ?? 0;
+  const camCellS = iv[SA_I32_CAM_CELL_S] ?? 0;
+  const camCellU = iv[SA_I32_CAM_CELL_U] ?? 0;
+  const seedLo = iv[SA_I32_SEED_LO] ?? 0;
+  const pairs = iv[SA_I32_PAIRS] ?? 0;
+
+  const cellM = fv[SA_F64_CELL_M] ?? 0;
+  const circM = fv[SA_F64_CIRC_M] ?? 0;
+  const halfWidthLimit = fv[SA_F64_HALF_WIDTH_LIMIT] ?? 0;
+  const camS = fv[SA_F64_CAM_S] ?? 0;
+  const camU = fv[SA_F64_CAM_U] ?? 0;
+  const minRange2 = fv[SA_F64_MIN_RANGE2] ?? 0;
+  const maxRange2 = fv[SA_F64_MAX_RANGE2] ?? 0;
+
+  if (
+    cellsAround <= 0 ||
+    !Number.isFinite(cellM) ||
+    cellM <= 0 ||
+    !Number.isFinite(circM) ||
+    circM <= 0 ||
+    !Number.isFinite(camS) ||
+    !Number.isFinite(camU)
+  ) {
+    return 0;
+  }
+
+  let candCount = 0;
+  for (let shell = 1; shell <= SUMMIT_ALPENGLOW_GRID_RADIUS; shell++) {
+    for (let duIdx = -shell; duIdx <= shell; duIdx++) {
+      for (let dsIdx = -shell; dsIdx <= shell; dsIdx++) {
+        if (Math.abs(dsIdx) !== shell && Math.abs(duIdx) !== shell) continue;
+        if (candCount >= SUMMIT_ALPENGLOW_WASM_MAX_CANDIDATES) continue;
+
+        const gS = floorMod(camCellS + dsIdx, cellsAround);
+        const gU = camCellU + duIdx;
+
+        const h0 = hashU32(gS, gU, seedLo ^ 0x414c5045);
+        const jitterS = (hashUnit(mixHashU32(h0, 17)) - 0.5) * 0.4 * cellM;
+        const jitterU = (hashUnit(mixHashU32(h0, 31)) - 0.5) * 0.4 * cellM;
+
+        const baseS = floorMod((gS + 0.5) * cellM + jitterS, circM);
+        const baseU = (gU + 0.5) * cellM + jitterU;
+
+        if (Math.abs(baseU) > halfWidthLimit) continue;
+
+        const ds0 = wrapDeltaS(baseS, camS, circM);
+        const du0 = baseU - camU;
+        const d20 = ds0 * ds0 + du0 * du0;
+        if (d20 < minRange2 || d20 > maxRange2) continue;
+
+        const haloHalfW = 105 + hashUnit(mixHashU32(h0, 53)) * 115;
+        if (isWindowStripByPairs(circM, pairs, baseS, haloHalfW)) continue;
+
+        v.candBaseS[candCount] = baseS;
+        v.candBaseU[candCount] = baseU;
+        v.candHalfW[candCount] = haloHalfW;
+        v.candH0[candCount] = h0;
+        candCount++;
+      }
+    }
+  }
+  return candCount;
+}
+
+function evalSummitCellTs(
+  v: SummitAlpenglowWasmViews,
+  candIdx: number,
+  hC: number,
+  hSp: number,
+  hSm: number,
+  hUp: number,
+  hUm: number,
+  count: number,
+): number {
+  const iv = v.cfgI32;
+  const fv = v.cfgF64;
+  let maxSummits = iv[SA_I32_MAX_SUMMITS] ?? 0;
+  if (maxSummits <= 0) return 0;
+  if (maxSummits > SUMMIT_ALPENGLOW_WASM_MAX_SUMMITS) {
+    maxSummits = SUMMIT_ALPENGLOW_WASM_MAX_SUMMITS;
+  }
+  let curCount = count < 0 ? 0 : Math.min(count, maxSummits);
+  if (candIdx < 0 || candIdx >= SUMMIT_ALPENGLOW_WASM_MAX_CANDIDATES) return curCount;
+
+  const pairs = iv[SA_I32_PAIRS] ?? 0;
+  const circM = fv[SA_F64_CIRC_M] ?? 0;
+  const camS = fv[SA_F64_CAM_S] ?? 0;
+  const camU = fv[SA_F64_CAM_U] ?? 0;
+  const minRange2 = fv[SA_F64_MIN_RANGE2] ?? 0;
+  const maxRange2 = fv[SA_F64_MAX_RANGE2] ?? 0;
+  const snapStep = fv[SA_F64_SNAP_STEP] ?? 45;
+  const minElevM = fv[SA_F64_MIN_ELEV_M] ?? SUMMIT_ALPENGLOW_MIN_ELEV_M;
+
+  if (!Number.isFinite(circM) || circM <= 0 || !Number.isFinite(camS) || !Number.isFinite(camU)) {
+    return curCount;
+  }
+
+  const sHC = Number.isFinite(hC) ? hC : 0;
+  const sHSp = Number.isFinite(hSp) ? hSp : 0;
+  const sHSm = Number.isFinite(hSm) ? hSm : 0;
+  const sHUp = Number.isFinite(hUp) ? hUp : 0;
+  const sHUm = Number.isFinite(hUm) ? hUm : 0;
+
+  const baseS = v.candBaseS[candIdx] ?? 0;
+  const baseU = v.candBaseU[candIdx] ?? 0;
+  const haloHalfW = v.candHalfW[candIdx] ?? 0;
+  const h0 = v.candH0[candIdx] ?? 0;
+
+  let bestH = sHC;
+  let bestS = baseS;
+  let bestU = baseU;
+  if (sHSp > bestH) {
+    bestH = sHSp;
+    bestS = floorMod(baseS + snapStep, circM);
+    bestU = baseU;
+  }
+  if (sHSm > bestH) {
+    bestH = sHSm;
+    bestS = floorMod(baseS - snapStep, circM);
+    bestU = baseU;
+  }
+  if (sHUp > bestH) {
+    bestH = sHUp;
+    bestS = baseS;
+    bestU = baseU + snapStep;
+  }
+  if (sHUm > bestH) {
+    bestH = sHUm;
+    bestS = baseS;
+    bestU = baseU - snapStep;
+  }
+
+  if (bestH < minElevM) return curCount;
+  const minN = Math.min(sHC, sHSp, sHSm, sHUp, sHUm);
+  const prominence = bestH - minN;
+  if (prominence < 10) return curCount;
+
+  if (isWindowStripByPairs(circM, pairs, bestS, haloHalfW)) return curCount;
+
+  const ds = wrapDeltaS(bestS, camS, circM);
+  const du = bestU - camU;
+  const dist2 = ds * ds + du * du;
+  if (dist2 < minRange2 || dist2 > maxRange2) return curCount;
+
+  const prominence01 = clamp01((prominence - 10) / 140 + (bestH - 340) / 900);
+  const halfHeightM = clamp(65 + prominence * 0.45 + hashUnit(mixHashU32(h0, 79)) * 55, 65, 195);
+  const phase01 = hashUnit(mixHashU32(h0, 107));
+  const crimsonBias = clamp01(0.25 + hashUnit(mixHashU32(h0, 139)) * 0.65);
+
+  let slot = curCount;
+  if (curCount < maxSummits) {
+    curCount++;
+  } else {
+    let worstIdx = -1;
+    let worstD2 = dist2;
+    for (let i = 0; i < maxSummits; i++) {
+      const d2i = v.dist2[i] ?? 0;
+      if (d2i > worstD2) {
+        worstD2 = d2i;
+        worstIdx = i;
+      }
+    }
+    if (worstIdx < 0) return curCount;
+    slot = worstIdx;
+  }
+
+  v.sumWorldS[slot] = bestS;
+  v.sumWorldU[slot] = bestU;
+  v.dist2[slot] = dist2;
+  const pOff = slot * SUMMIT_ALPENGLOW_WASM_PROP_F64S;
+  v.sumProps[pOff + SA_PROP_SUMMIT_H] = bestH;
+  v.sumProps[pOff + SA_PROP_HALF_HEIGHT_M] = halfHeightM;
+  v.sumProps[pOff + SA_PROP_HALF_WIDTH_M] = haloHalfW;
+  v.sumProps[pOff + SA_PROP_PROMINENCE_01] = prominence01;
+  v.sumProps[pOff + SA_PROP_PHASE_01] = phase01;
+  v.sumProps[pOff + SA_PROP_CRIMSON_BIAS] = crimsonBias;
+  return curCount;
+}
+
+function packSummitHalosTs(
+  v: SummitAlpenglowWasmViews,
+  summitCount: number,
+  camS: number,
+  camU: number,
+  circM: number,
+  maxRangeM: number,
+): number {
+  const count = Math.min(Math.max(0, summitCount), SUMMIT_ALPENGLOW_WASM_MAX_SUMMITS);
+  const inst = v.instances;
+  const sumProps = v.sumProps;
+  for (let i = 0; i < count; i++) {
+    const worldS = v.sumWorldS[i] ?? 0;
+    const worldU = v.sumWorldU[i] ?? 0;
+    const ds = wrapDeltaS(worldS, camS, circM);
+    const du = worldU - camU;
+    const distM = Math.hypot(ds, du);
+    const nearFade = smoothstep(80, 210, distM);
+    const farFade = 1.0 - smoothstep(maxRangeM * 0.72, maxRangeM, distM);
+    const distFade = clamp01(nearFade * Math.max(farFade, 0.14));
+
+    const pOff = i * SUMMIT_ALPENGLOW_WASM_PROP_F64S;
+    const off = i * SUMMIT_ALPENGLOW_INSTANCE_FLOATS;
+    inst[off] = ds;
+    inst[off + 1] = du;
+    inst[off + 2] = sumProps[pOff + SA_PROP_SUMMIT_H] ?? 0;
+    inst[off + 3] = sumProps[pOff + SA_PROP_HALF_HEIGHT_M] ?? 0;
+    inst[off + 4] = sumProps[pOff + SA_PROP_HALF_WIDTH_M] ?? 0;
+    inst[off + 5] = sumProps[pOff + SA_PROP_PROMINENCE_01] ?? 0;
+    inst[off + 6] = sumProps[pOff + SA_PROP_PHASE_01] ?? 0;
+    inst[off + 7] = distFade;
+    inst[off + 8] = sumProps[pOff + SA_PROP_CRIMSON_BIAS] ?? 0;
+    inst[off + 9] = 0;
+    inst[off + 10] = 0;
+    inst[off + 11] = 0;
+  }
+  return count;
+}
+
+function syncSummitsPool(
+  summits: CachedAlpenglowSummit[],
+  v: SummitAlpenglowWasmViews,
+  count: number,
+): void {
+  const sumWorldS = v.sumWorldS;
+  const sumWorldU = v.sumWorldU;
+  const sumProps = v.sumProps;
+  for (let i = 0; i < count; i++) {
+    const dst = summits[i];
+    if (!dst) break;
+    const pOff = i * SUMMIT_ALPENGLOW_WASM_PROP_F64S;
+    dst.worldS = sumWorldS[i] ?? 0;
+    dst.worldU = sumWorldU[i] ?? 0;
+    dst.summitH = sumProps[pOff + SA_PROP_SUMMIT_H] ?? 0;
+    dst.halfHeightM = sumProps[pOff + SA_PROP_HALF_HEIGHT_M] ?? 0;
+    dst.halfWidthM = sumProps[pOff + SA_PROP_HALF_WIDTH_M] ?? 0;
+    dst.prominence01 = sumProps[pOff + SA_PROP_PROMINENCE_01] ?? 0;
+    dst.phase01 = sumProps[pOff + SA_PROP_PHASE_01] ?? 0;
+    dst.crimsonBias = sumProps[pOff + SA_PROP_CRIMSON_BIAS] ?? 0;
+  }
+}
+
 /** Allocates reusable zero-allocation scratch buffers for `SummitAlpenglowPass`. */
 export function createSummitAlpenglowScratch(): SummitAlpenglowScratch {
+  const wasmViews = createSummitAlpenglowWasmViews();
   const summits: CachedAlpenglowSummit[] = [];
   for (let i = 0; i < SUMMIT_ALPENGLOW_MAX_SUMMITS; i++) {
     summits.push({
@@ -229,11 +522,12 @@ export function createSummitAlpenglowScratch(): SummitAlpenglowScratch {
     });
   }
   return {
-    uniforms: new Float32Array(SUMMIT_ALPENGLOW_UNIFORM_FLOATS),
-    instances: new Float32Array(SUMMIT_ALPENGLOW_STORAGE_FLOATS),
+    uniforms: wasmViews.uniforms,
+    instances: wasmViews.instances,
     light: createLightSample(),
     summits,
-    dist2: new Float64Array(SUMMIT_ALPENGLOW_MAX_SUMMITS),
+    dist2: wasmViews.dist2,
+    wasmViews,
     summitCount: 0,
     cachedRing: null,
     cachedRingSeed: 0n,
@@ -401,6 +695,8 @@ export function packSummitAlpenglowInto(
     scratch.cachedCellU === camCellU &&
     scratch.cachedMaxSummits === maxSummits;
 
+  const v = scratch.wasmViews;
+  const useWasm = !isSummitAlpenglowTsFallbackForced();
   let probes = 0;
 
   if (!cacheHit) {
@@ -411,131 +707,55 @@ export function packSummitAlpenglowInto(
     const minRange2 = 85 * 85;
     const snapStep = 45;
 
+    const iv = v.cfgI32;
+    const fv = v.cfgF64;
+    iv[SA_I32_CELLS_AROUND] = cellsAround;
+    iv[SA_I32_CAM_CELL_S] = camCellS;
+    iv[SA_I32_CAM_CELL_U] = camCellU;
+    iv[SA_I32_SEED_LO] = seedLo | 0;
+    iv[SA_I32_MAX_SUMMITS] = maxSummits;
+    iv[SA_I32_PAIRS] = ringBands;
+
+    fv[SA_F64_CELL_M] = SUMMIT_ALPENGLOW_CELL_M;
+    fv[SA_F64_CIRC_M] = circM;
+    fv[SA_F64_HALF_WIDTH_LIMIT] = halfWidthLimit;
+    fv[SA_F64_CAM_S] = camS;
+    fv[SA_F64_CAM_U] = camU;
+    fv[SA_F64_MIN_RANGE2] = minRange2;
+    fv[SA_F64_MAX_RANGE2] = maxRange2;
+    fv[SA_F64_SNAP_STEP] = snapStep;
+    fv[SA_F64_MIN_ELEV_M] = SUMMIT_ALPENGLOW_MIN_ELEV_M;
+
+    const prepWasm = useWasm ? v.prepSummitCells : null;
+    const evalWasm = useWasm ? v.evalSummitCell : null;
+    const candCount = prepWasm !== null ? prepWasm() : prepSummitCellsTs(v);
+    const candBaseS = v.candBaseS;
+    const candBaseU = v.candBaseU;
+
     let count = 0;
+    for (let k = 0; k < candCount; k++) {
+      const baseS = candBaseS[k] ?? 0;
+      const baseU = candBaseU[k] ?? 0;
 
-    // Concentric outward shells so nearest high summits around the camera always fill first.
-    for (let shell = 1; shell <= SUMMIT_ALPENGLOW_GRID_RADIUS; shell++) {
-      for (let duIdx = -shell; duIdx <= shell; duIdx++) {
-        for (let dsIdx = -shell; dsIdx <= shell; dsIdx++) {
-          if (Math.abs(dsIdx) !== shell && Math.abs(duIdx) !== shell) continue;
+      // Quick center probe first to skip low valleys/oceans in 1 probe!
+      const hC = probeAt(heightFn, ring, baseS, baseU);
+      probes++;
+      if (hC < SUMMIT_ALPENGLOW_MIN_ELEV_M - 35) continue;
 
-          const gS = floorMod(camCellS + dsIdx, cellsAround);
-          const gU = camCellU + duIdx;
+      // 4-neighbor cross check to snap cleanly onto high summit crest and measure prominence.
+      const hSp = probeAt(heightFn, ring, baseS + snapStep, baseU);
+      const hSm = probeAt(heightFn, ring, baseS - snapStep, baseU);
+      const hUp = probeAt(heightFn, ring, baseS, baseU + snapStep);
+      const hUm = probeAt(heightFn, ring, baseS, baseU - snapStep);
+      probes += 4;
 
-          const h0 = hashU32(gS, gU, seedLo ^ 0x414c5045);
-          const jitterS = (hashUnit(mixHashU32(h0, 17)) - 0.5) * 0.4 * SUMMIT_ALPENGLOW_CELL_M;
-          const jitterU = (hashUnit(mixHashU32(h0, 31)) - 0.5) * 0.4 * SUMMIT_ALPENGLOW_CELL_M;
-
-          const baseS = floorMod((gS + 0.5) * SUMMIT_ALPENGLOW_CELL_M + jitterS, circM);
-          const baseU = (gU + 0.5) * SUMMIT_ALPENGLOW_CELL_M + jitterU;
-
-          if (Math.abs(baseU) > halfWidthLimit) continue;
-
-          const ds0 = wrapDeltaS(baseS, camS, circM);
-          const du0 = baseU - camU;
-          const d20 = ds0 * ds0 + du0 * du0;
-          if (d20 < minRange2 || d20 > maxRange2) continue;
-
-          const haloHalfW = 105 + hashUnit(mixHashU32(h0, 53)) * 115; // 105..220 m soft alpine halo width
-
-          // Strict O'Neill Option B glass window-strip exclusion BEFORE probing terrain.
-          if (isSummitAlpenglowInOneillWindow(ring, baseS, haloHalfW)) {
-            continue;
-          }
-
-          // Quick center probe first to skip low valleys/oceans in 1 probe!
-          const hC = probeAt(heightFn, ring, baseS, baseU);
-          probes++;
-          if (hC < SUMMIT_ALPENGLOW_MIN_ELEV_M - 35) continue;
-
-          // 4-neighbor cross check to snap cleanly onto high summit crest and measure prominence.
-          const hSp = probeAt(heightFn, ring, baseS + snapStep, baseU);
-          const hSm = probeAt(heightFn, ring, baseS - snapStep, baseU);
-          const hUp = probeAt(heightFn, ring, baseS, baseU + snapStep);
-          const hUm = probeAt(heightFn, ring, baseS, baseU - snapStep);
-          probes += 4;
-
-          let bestH = hC;
-          let bestS = baseS;
-          let bestU = baseU;
-          if (hSp > bestH) {
-            bestH = hSp;
-            bestS = floorMod(baseS + snapStep, circM);
-            bestU = baseU;
-          }
-          if (hSm > bestH) {
-            bestH = hSm;
-            bestS = floorMod(baseS - snapStep, circM);
-            bestU = baseU;
-          }
-          if (hUp > bestH) {
-            bestH = hUp;
-            bestS = baseS;
-            bestU = baseU + snapStep;
-          }
-          if (hUm > bestH) {
-            bestH = hUm;
-            bestS = baseS;
-            bestU = baseU - snapStep;
-          }
-
-          if (bestH < SUMMIT_ALPENGLOW_MIN_ELEV_M) continue;
-
-          const minN = Math.min(hC, hSp, hSm, hUp, hUm);
-          const prominence = bestH - minN;
-          if (prominence < 10) continue;
-
-          // Re-verify snapped crest against O'Neill Option B glass window strip.
-          if (isSummitAlpenglowInOneillWindow(ring, bestS, haloHalfW)) {
-            continue;
-          }
-
-          const ds = wrapDeltaS(bestS, camS, circM);
-          const du = bestU - camU;
-          const dist2 = ds * ds + du * du;
-          if (dist2 < minRange2 || dist2 > maxRange2) continue;
-
-          const prominence01 = clamp01((prominence - 10) / 140 + (bestH - 340) / 900);
-          const halfHeightM = clamp(
-            65 + prominence * 0.45 + hashUnit(mixHashU32(h0, 79)) * 55,
-            65,
-            195,
-          );
-          const phase01 = hashUnit(mixHashU32(h0, 107));
-          const crimsonBias = clamp01(0.25 + hashUnit(mixHashU32(h0, 139)) * 0.65);
-
-          let slot = count;
-          if (count < maxSummits) {
-            count++;
-          } else {
-            let worstIdx = -1;
-            let worstD2 = dist2;
-            for (let i = 0; i < maxSummits; i++) {
-              const d2i = scratch.dist2[i] ?? 0;
-              if (d2i > worstD2) {
-                worstD2 = d2i;
-                worstIdx = i;
-              }
-            }
-            if (worstIdx < 0) continue;
-            slot = worstIdx;
-          }
-
-          const dst = scratch.summits[slot];
-          if (!dst) continue;
-          dst.worldS = bestS;
-          dst.worldU = bestU;
-          dst.summitH = bestH;
-          dst.halfWidthM = haloHalfW;
-          dst.halfHeightM = halfHeightM;
-          dst.prominence01 = prominence01;
-          dst.phase01 = phase01;
-          dst.crimsonBias = crimsonBias;
-          scratch.dist2[slot] = dist2;
-        }
-      }
+      count =
+        evalWasm !== null
+          ? evalWasm(k, hC, hSp, hSm, hUp, hUm, count)
+          : evalSummitCellTs(v, k, hC, hSp, hSm, hUp, hUm, count);
     }
 
+    syncSummitsPool(scratch.summits, v, count);
     scratch.summitCount = count;
     scratch.cachedRing = ring;
     scratch.cachedRingSeed = ringSeed;
@@ -595,34 +815,11 @@ export function packSummitAlpenglowInto(
   u[15] = 0.0;
 
   // Pack summit halo instances relative to live camera position (zero heap allocations).
-  const inst = scratch.instances;
-  for (let i = 0; i < summitCount; i++) {
-    const s = scratch.summits[i];
-    if (!s) continue;
-    const ds = wrapDeltaS(s.worldS, camS, circM);
-    const du = s.worldU - camU;
-    const distM = Math.hypot(ds, du);
-    const nearFade = smoothstep(80, 210, distM);
-    const farFade =
-      1.0 - smoothstep(SUMMIT_ALPENGLOW_MAX_RANGE_M * 0.72, SUMMIT_ALPENGLOW_MAX_RANGE_M, distM);
-    const distFade = clamp01(nearFade * Math.max(farFade, 0.14));
-
-    const off = i * SUMMIT_ALPENGLOW_INSTANCE_FLOATS;
-    // anchorAndElev: (ds, du, summitH, halfHeightM)
-    inst[off] = ds;
-    inst[off + 1] = du;
-    inst[off + 2] = s.summitH;
-    inst[off + 3] = s.halfHeightM;
-    // shapeAndGlow: (halfWidthM, prominence01, phase01, distFade)
-    inst[off + 4] = s.halfWidthM;
-    inst[off + 5] = s.prominence01;
-    inst[off + 6] = s.phase01;
-    inst[off + 7] = distFade;
-    // metaColor: (crimsonBias, 0, 0, 0)
-    inst[off + 8] = s.crimsonBias;
-    inst[off + 9] = 0;
-    inst[off + 10] = 0;
-    inst[off + 11] = 0;
+  const packWasm = useWasm ? v.packSummitHalos : null;
+  if (packWasm !== null) {
+    packWasm(summitCount, camS, camU, circM, SUMMIT_ALPENGLOW_MAX_RANGE_M);
+  } else {
+    packSummitHalosTs(v, summitCount, camS, camU, circM, SUMMIT_ALPENGLOW_MAX_RANGE_M);
   }
 
   out.skip = false;
