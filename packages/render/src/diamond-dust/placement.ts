@@ -1,6 +1,6 @@
 // Deterministic wrap-safe near-camera alpine frigid-air volume & zero-allocation crystal
 // packing for Sunlit Frigid-Air Alpine Diamond-Dust Ice Crystal Sparkle (`?flags=diamond-dust`,
-// order 386). Works across any pluggable world generator via injectable `DiamondDustHeightSampler`,
+// order 414). Works across any pluggable world generator via injectable `DiamondDustHeightSampler`,
 // strictly excludes warm lowlands, oceans, high altitudes (> 180 m AGL), and O'Neill Option B
 // glass window strips (`bands >= 2`), and fast-skips airless, wrecked, or night frames with 0 GPU work.
 import {
@@ -16,7 +16,7 @@ import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../s
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
 
 export const DIAMOND_DUST_FLAG = 'diamond-dust';
-export const DIAMOND_DUST_PASS_ORDER = PASS_ORDER.clouds + 76; // 386: strictly after fog-bow/twilight/hoops passes, before resolve/post
+export const DIAMOND_DUST_PASS_ORDER = PASS_ORDER.clouds + 104; // 414: strictly after fog-bow/twilight/hoops passes, before resolve/post
 
 export const DIAMOND_DUST_CELL_M = 16;
 export const DIAMOND_DUST_GRID_RADIUS = 3; // 7x7 cells => +-48 m near-camera alpine volume
