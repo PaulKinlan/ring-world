@@ -22,6 +22,9 @@ export function decodeVlqValue(
   input: string,
   index: number,
 ): { value: number; next: number } | null {
+  if (typeof input !== 'string' || !Number.isInteger(index) || index < 0 || index >= input.length) {
+    return null;
+  }
   let result = 0;
   let shift = 0;
   let i = index;
@@ -47,6 +50,7 @@ export function decodeVlqValue(
  * by generated column. Malformed segments are skipped rather than throwing.
  */
 export function decodeMappings(mappings: string): MappingSegment[][] {
+  if (typeof mappings !== 'string') return [[]];
   const lines: MappingSegment[][] = [];
   let line: MappingSegment[] = [];
   let genCol = 0;
