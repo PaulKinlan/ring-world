@@ -7,6 +7,7 @@
 import { floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
+import { packMeadowFirefliesWasm } from './wasm/runtime.ts';
 
 /** Feature flag gating twilight fireflies & daytime sunlit meadow butterflies/pollen. */
 export const MEADOW_FIREFLIES_FLAG = 'meadow-fireflies';
@@ -261,7 +262,7 @@ export function packMeadowFirefliesInto(
 ): number {
   const C =
     Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0 ? ring.circumferenceM : 0;
-  if (C <= 0) {
+  if (C <= 0 || !Number.isFinite(camAbsS) || !Number.isFinite(camU)) {
     scratch.lastCacheHit = false;
     scratch.lastProbeCount = 0;
     return 0;
@@ -287,6 +288,13 @@ export function packMeadowFirefliesInto(
 
   scratch.lastCacheHit = cacheHit;
 
+  const bandPairs = windowBandPairCount(ring);
+  const margin = bandPairs > 0 ? ONEILL_WINDOW_MARGIN_FRAC / bandPairs : 0;
+  const snowlineM = computeMeadowSnowlineM(ring);
+  const fireflyGain = computeFireflyGain(daylight);
+  const dayFloraGain = computeDayFloraGain(daylight);
+  const maxR2 = MEADOW_FIREFLIES_MAX_RADIUS_M * MEADOW_FIREFLIES_MAX_RADIUS_M;
+
   if (!cacheHit) {
     scratch.cachedRing = ring;
     scratch.cachedSeed = ring.seed;
@@ -296,9 +304,33 @@ export function packMeadowFirefliesInto(
     scratch.cachedSampler = sampler;
     scratch.cachedCellS = centerCellS;
     scratch.cachedCellU = centerCellU;
+  }
 
+  const wasmVisible = packMeadowFirefliesWasm(
+    ring,
+    wrappedCamS,
+    camU,
+    C,
+    totalCellsS,
+    cellStepS,
+    centerCellS,
+    centerCellU,
+    bandPairs,
+    margin,
+    snowlineM,
+    fireflyGain,
+    dayFloraGain,
+    maxR2,
+    cacheHit,
+    sampler,
+    scratch,
+  );
+  if (wasmVisible !== null) {
+    return wasmVisible;
+  }
+
+  if (!cacheHit) {
     const halfW = Number.isFinite(ring.widthM) && ring.widthM > 0 ? ring.widthM * 0.5 : 0;
-    const snowlineM = computeMeadowSnowlineM(ring);
     const seed = ring.seed;
     const R = MEADOW_FIREFLIES_CELL_RADIUS;
     const cap = scratch.capacity;
@@ -402,9 +434,6 @@ export function packMeadowFirefliesInto(
     scratch.lastProbeCount = 0;
   }
 
-  const fireflyGain = computeFireflyGain(daylight);
-  const dayFloraGain = computeDayFloraGain(daylight);
-  const maxR2 = MEADOW_FIREFLIES_MAX_RADIUS_M * MEADOW_FIREFLIES_MAX_RADIUS_M;
   const out = scratch.instances;
   let visible = 0;
 
