@@ -371,22 +371,25 @@ fn evaluateTerrainSurfaceFar(
       }
     }
 
-    if (d < 8500.0) {
-      let geoVis = 1.0 - smoothstep(3200.0, 8500.0, d);
+    if (d < 24000.0) {
+      let geoVis = 1.0 - smoothstep(10000.0, 24000.0, d);
       if (geoVis > 0.005) {
         let gMid = surfaceNoiseGrad(detailPosM.xy * 0.03125, 127);
         let gFar = surfaceNoiseGrad(
           vec2<f32>(detailPosM.x * 0.0078125 + detailPosM.z * 0.015625, detailPosM.y * 0.0078125 - detailPosM.z * 0.011),
           31,
         );
+        let gMassif = surfaceNoiseGrad(detailPosM.xy * 0.00390625, 15);
         let rockness = clamp(baseW.z + baseW.y * 0.55 + smoothstep(0.06, 0.24, slope) * 0.45, 0.0, 1.0);
-        let tonalDelta = (gMid.x - 0.5) * 0.32 + (gFar.x - 0.5) * 0.40;
-        let tonalAmp = mix(0.45, 1.0, rockness) * geoVis;
+        let tonalDelta = (gMid.x - 0.5) * 0.28 + (gFar.x - 0.5) * 0.36 + (gMassif.x - 0.5) * 0.26;
+        let tonalAmp = mix(0.48, 1.0, rockness) * geoVis;
         albedo = clamp(albedo * (1.0 + tonalDelta * tonalAmp), vec3<f32>(0.0), vec3<f32>(1.5));
-        if (d < 5000.0) {
+        if (d < 16000.0) {
           let cragSlope =
-            (gMid.yz * 0.15 + gFar.yz * 0.12) *
-            (mix(0.35, 1.0, rockness) * geoVis * (1.0 - smoothstep(1400.0, 5000.0, d)));
+            (gMid.yz * 0.14 * (1.0 - smoothstep(1600.0, 6000.0, d)) +
+              gFar.yz * 0.13 +
+              gMassif.yz * 0.09) *
+            (mix(0.38, 1.0, rockness) * geoVis * (1.0 - smoothstep(3500.0, 16000.0, d)));
           localN = surfaceSafeNormalize(
             vec3<f32>(localN.x - cragSlope.x, localN.y - cragSlope.y, localN.z),
             macroN,
@@ -394,6 +397,22 @@ fn evaluateTerrainSurfaceFar(
         }
       }
     }
+
+    // Province-canopy-matched macro forest continuity (> 260 m, matching evaluateTerrainSurfaceGrad).
+    let canopyRes = applyFarForestCanopy(
+      detailPosM,
+      macroN,
+      albedo,
+      roughness,
+      localN,
+      slope,
+      materialId,
+      snowMask,
+      d,
+    );
+    albedo = canopyRes.albedo;
+    roughness = canopyRes.roughness;
+    localN = canopyRes.localNormal;
   }
 
   if (snowMask > 0.005) {

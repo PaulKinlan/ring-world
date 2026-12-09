@@ -314,6 +314,16 @@ describe('surface manifest, KTX 2.0 BC5 decoder, and province packing (#161)', (
     expect(u32[26]).toBe(SURFACE_INDEX['rock-layered']);
     expect(f32[44 + SURFACE_INDEX['rock-layered'] * 4 + 3]).toBe(1);
     expect(f32[44 + SURFACE_INDEX.moss * 4 + 3]).toBe(0);
+
+    // Province-matched far-forest canopy uniforms packed at vec4 27..28 (words 108..115).
+    const bloomBuf = packSurfaceUniforms({ enabled: true, quality: 'high', province: bloom });
+    const bloomF32 = new Float32Array(bloomBuf);
+    expect(bloom.canopyStrength).toBeGreaterThan(0.7);
+    expect(bloom.canopyColorA?.[0]).toBeGreaterThan(bloom.canopyColorA?.[1] ?? 1);
+    expect(bloomF32[108]).toBeCloseTo(bloom.canopyColorA?.[0] ?? 0, 5);
+    expect(bloomF32[111]).toBeCloseTo(bloom.canopyStrength ?? 0, 5);
+    expect(bloomF32[115]).toBeGreaterThanOrEqual(220);
+    expect(bloom.canopyColorA).not.toEqual(blue.canopyColorA);
   });
 
   it('rebinds terrain-material.wgsl across bind groups 0..3 and rejects invalid groups', () => {

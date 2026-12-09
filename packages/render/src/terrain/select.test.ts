@@ -420,6 +420,29 @@ describe('terrain CDLOD selectTiles', () => {
 
   it('guards non-finite LOD, morph, draw distance, and camera inputs without NaN tiles (#710)', () => {
     expect(Number.isFinite(computeLodMultiplier('high', Number.NaN, Number.NaN))).toBe(true);
+    expect(Number.isFinite(computeLodMultiplier('high', 1080, 1.2, Number.NaN))).toBe(true);
+    // Ground walking (<= 25 m AGL) is bit-identical; flying altitude smoothly extends LOD reach within cap.
+    const groundC = computeLodMultiplier('high', 1080, 1.2, 0);
+    expect(computeLodMultiplier('high', 1080, 1.2, 20)).toBe(groundC);
+    const flyMidC = computeLodMultiplier('high', 1080, 1.2, 160);
+    const flyHighC = computeLodMultiplier('high', 1080, 1.2, 500);
+    expect(flyMidC).toBeGreaterThan(groundC);
+    expect(flyHighC).toBeGreaterThan(flyMidC);
+    expect(flyHighC).toBeLessThanOrEqual(5.8);
+    expect(computeLodMultiplier('low', 1080, 1.2, 500)).toBeLessThanOrEqual(4.95);
+    // Flying altitude selection preserves 2:1 balance and strict maxTiles cap.
+    const flyingTiles = selectTiles(
+      makeParams({
+        cam: { ts0: 0, s: 10, u: 0, h: 400 },
+        refH: 0,
+        pitch: -0.25,
+        quality: 'high',
+        maxTiles: 256,
+      }),
+    );
+    expect(flyingTiles.length).toBeGreaterThan(0);
+    expect(flyingTiles.length).toBeLessThanOrEqual(256);
+    assertNeighbourDeltaAtMostOne(flyingTiles, makeParams().ring.circumferenceM);
     expect(Number.isFinite(computeMorphStartRatio(Number.NaN))).toBe(true);
     expect(Number.isFinite(computeMorphStartRatio(0))).toBe(true);
     expect(defaultMaxDrawDist('high', Number.NaN, 1_000_000)).toBeGreaterThan(0);

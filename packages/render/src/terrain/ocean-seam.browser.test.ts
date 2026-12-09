@@ -281,4 +281,113 @@ describe('TerrainPass distant ocean seam & grazing reflection (#1319)', () => {
       expect(img.rgba[idx] ?? 0).toBeGreaterThanOrEqual(img.rgba[idx + 2] ?? 255);
     }
   }, 90_000);
+
+  it('gives mid-distance shallow bays grazing depth clearance and tints far forested terrain with province canopy continuity', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const ring = debugRing(2 * Math.PI * 1e10);
+    const rk = computeRingKey(ring);
+
+    // 1. Shallow bay (-0.05 m) viewed at mid-far range (~2,800 m) with WaterPass suppression:
+    //    `bayClearanceM` sinks submerged corners cleanly below h = 0 (~ -1.4 m) to prevent grazing
+    //    striping, with >4x margin above SwiftShader's f32 depth-interpolation rounding (~0.25 m).
+    {
+      const pass = new TerrainPass({
+        initialQuality: 'high',
+        detail: false,
+        frustumCull: false,
+        suppressFlatWaterBeforeM: 14_000,
+      });
+      const probe = new DepthProbePass();
+      const view = new FakeView();
+      const r = new Renderer({
+        size: { width: W, height: H },
+        flags: new Set([terrainFlag]),
+        quality: 'high',
+        passes: [
+          { id: 'terrain', module: { default: () => pass, flag: terrainFlag } },
+          { id: 'depth-probe', module: { default: () => probe } },
+        ],
+        view,
+        input: null,
+      });
+      cleanups.push(() => r.destroy());
+      await r.start();
+      r.setRing(ring);
+      await waitFor(
+        () => r.stats.passes.includes('terrain') && r.stats.passes.includes('depth-probe'),
+      );
+      for (let ts = 0; ts < 5; ts++) {
+        for (let tu = -1; tu <= 1; tu++) {
+          pass.preloadTile(makeSeaTile(rk, 4, ts, tu, -0.05));
+        }
+      }
+      view.set({ ts0: 0, s: 10, u: 0, h: 40, yaw: 0, pitch: -0.01, fovRad: 0.5 }, true);
+      const cx = Math.floor(W / 2);
+      const cy = Math.floor(H / 2);
+      const pPromise = probe.samplePixels([[cx, cy]]);
+      await captureFrame(r);
+      const [sample] = await pPromise;
+      expect(sample?.hit).toBe(true);
+      expect(sample?.ds ?? 0).toBeGreaterThan(1500);
+      expect(sample?.drawnH ?? 0).toBeLessThanOrEqual(-0.8);
+    }
+
+    // 2. Distant bloom-downs forested terrain (~1,200 m, materialId=2, h=60 m) blends
+    //    crimson-dome/orchid-spire canopy continuity while close-up (< 200 m) stays green turf.
+    {
+      const makeGrassTile = (level: number, ts: number, tu: number): TileData => {
+        const heights = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES);
+        heights.fill(60);
+        const material = new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES);
+        material.fill(2); // grass / forest floor
+        return { ringKey: rk, key: { level, ts, tu }, heights, material, minH: 60, maxH: 60 };
+      };
+      const pass = new TerrainPass({
+        initialQuality: 'high',
+        surfaces: true,
+        surfaceAutoStream: false,
+        surfaceOptions: { province: 'bloom-downs' },
+        frustumCull: false,
+      });
+      const view = new FakeView();
+      const r = new Renderer({
+        size: { width: W, height: H },
+        flags: new Set([terrainFlag]),
+        quality: 'high',
+        passes: [{ id: 'terrain', module: { default: () => pass, flag: terrainFlag } }],
+        view,
+        input: null,
+      });
+      cleanups.push(() => r.destroy());
+      await r.start();
+      r.setRing(ring);
+      await waitFor(() => r.stats.passes.includes('terrain'));
+      for (let ts = 0; ts < 4; ts++) {
+        for (let tu = -2; tu <= 2; tu++) {
+          pass.preloadTile(makeGrassTile(4, ts, tu));
+        }
+      }
+      // Close-up downward view (~70 m distance): canopy blanket inactive -> green turf dominates.
+      view.set({ ts0: 0, s: 100, u: 100, h: 120, yaw: 0, pitch: -1.1, fovRad: 1.0 }, true);
+      const nearImg = await captureFrame(r);
+      // Flying view looking ~1,300 m ahead across the forested plain: crimson-plum canopy shifts R/G ratio upward.
+      view.set({ ts0: 0, s: 100, u: 100, h: 220, yaw: 0, pitch: -0.14, fovRad: 1.0 }, true);
+      const farImg = await captureFrame(r);
+
+      const sampleRatio = (rgba: Uint8Array, yFrac: number): number => {
+        let sumR = 0;
+        let sumG = 0;
+        const y = Math.floor(H * yFrac);
+        for (let x = Math.floor(W * 0.25); x < Math.floor(W * 0.75); x += 4) {
+          const i = (y * W + x) * 4;
+          sumR += rgba[i] ?? 0;
+          sumG += rgba[i + 1] ?? 0;
+        }
+        return sumR / Math.max(1, sumG);
+      };
+      const nearRG = sampleRatio(nearImg.rgba, 0.55);
+      const farRG = sampleRatio(farImg.rgba, 0.54);
+      expect(farRG).toBeGreaterThan(nearRG + 0.18);
+    }
+  }, 90_000);
 });
