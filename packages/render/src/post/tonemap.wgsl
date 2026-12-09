@@ -107,6 +107,14 @@ fn grainHash(p: vec2<f32>) -> f32 {
   return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
 }
 
+// Exact IEC 61966-2-1 sRGB EOTF matching frame/tonemap.ts and hardware -srgb swapchains (#1073).
+fn linearToSrgb(c: vec3<f32>) -> vec3<f32> {
+  let x = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+  let lo = x * 12.92;
+  let hi = 1.055 * pow(x, vec3<f32>(1.0 / 2.4)) - 0.055;
+  return select(hi, lo, x <= vec3<f32>(0.0031308));
+}
+
 @fragment
 fn fsTonemap(in: VertexOut) -> @location(0) vec4<f32> {
   var hdrRaw: vec3<f32>;
@@ -147,7 +155,7 @@ fn fsTonemap(in: VertexOut) -> @location(0) vec4<f32> {
   c *= clamp(1.0 - dot(q, q) * params.whiteBalanceVignette.w, 0.0, 1.0);
 
   if (GAMMA_ENCODE) {
-    c = pow(max(c, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
+    c = linearToSrgb(c);
   }
 
   let grainAmp = in.shadowGradeGrain.w;

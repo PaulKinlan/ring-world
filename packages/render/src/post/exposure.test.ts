@@ -99,6 +99,15 @@ describe('exposure histogram binning and per-ring range', () => {
     );
     expect(failing.maxExposure).toBeGreaterThan(healthy.maxExposure);
     expect(failing.maxExposure).toBeLessThanOrEqual(4.5);
+
+    // Daylight meadow slopes (~0.16 linear) stay grounded instead of auto-boosting >2.2x (#1073).
+    const meadowRange = exposureRangeForRing(makeRing('small'));
+    const meadowTarget = computeHistogramTarget(
+      buildLuminanceHistogram([{ luminance: 0.16 }], meadowRange),
+      { ...DEFAULT_EXPOSURE_CONFIG, ...meadowRange },
+    );
+    expect(DEFAULT_EXPOSURE_CONFIG.keyValue).toBeLessThanOrEqual(0.36);
+    expect(meadowTarget.targetExposure).toBeLessThanOrEqual(2.2);
   });
 
   it('maps luminances monotonically into [0, 63] and rejects non-positive / non-finite samples', () => {

@@ -69,7 +69,9 @@ describe('ACES-fitted filmic tone map', () => {
       [0.05, 0.95],
     ];
     let maxDiff = 0;
+    let maxMidtoneDiff = 0;
     for (const hdr of hdrSamples) {
+      const isMidOrBright = hdr[0] >= 0.08;
       for (const uv of uvs) {
         const fragPos: readonly [number, number] = [uv[0] * 1280, uv[1] * 720];
         const expected = demoPostReference({
@@ -93,11 +95,51 @@ describe('ACES-fitted filmic tone map', () => {
           gammaEncode: true,
         });
         for (let c = 0; c < 3; c++) {
-          maxDiff = Math.max(maxDiff, Math.abs((actual[c] ?? 0) - (expected[c] ?? 0)));
+          const diff = Math.abs((actual[c] ?? 0) - (expected[c] ?? 0));
+          maxDiff = Math.max(maxDiff, diff);
+          if (isMidOrBright) maxMidtoneDiff = Math.max(maxMidtoneDiff, diff);
         }
       }
     }
-    expect(maxDiff).toBeLessThan(0.02);
+    // Midtones & highlights stay within 2% of proof-of-look; deep shadows sit ~0.02–0.034 deeper
+    // under exact IEC 61966-2-1 sRGB EOTF instead of lifted pow(1/2.2) (#1073).
+    expect(maxMidtoneDiff).toBeLessThan(0.02);
+    expect(maxDiff).toBeLessThan(0.036);
+  });
+
+  it('keeps GAMMA_ENCODE=true exact IEC 61966-2-1 sRGB parity with -srgb linear output (#1073)', () => {
+    const noGrain = { ...DEFAULT_POST_DIALS, grain: 0 };
+    const samples: readonly Rgb[] = [
+      [0.0, 0.0, 0.0],
+      [0.004, 0.006, 0.009],
+      [0.02, 0.03, 0.015],
+      [0.18, 0.24, 0.12],
+      [1.2, 0.85, 0.5],
+      [8.0, 6.0, 4.0],
+    ];
+    for (const hdr of samples) {
+      const encoded = evaluateTonemapCpu({
+        hdr,
+        bloom: hdr,
+        exposure: 1.0,
+        dials: noGrain,
+        uv: [0.5, 0.5],
+        gammaEncode: true,
+      });
+      const linear = evaluateTonemapCpu({
+        hdr,
+        bloom: hdr,
+        exposure: 1.0,
+        dials: noGrain,
+        uv: [0.5, 0.5],
+        gammaEncode: false,
+      });
+      for (let c = 0; c < 3; c++) {
+        const x = linear[c] ?? 0;
+        const expectedSrgb = x <= 0.0031308 ? x * 12.92 : 1.055 * x ** (1 / 2.4) - 0.055;
+        expect(encoded[c]).toBeCloseTo(expectedSrgb, 6);
+      }
+    }
   });
 
   it('keeps the full default tonemap curve monotonic in exposure-scaled luminance', () => {
