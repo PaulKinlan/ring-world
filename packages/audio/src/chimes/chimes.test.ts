@@ -20,6 +20,7 @@ import {
   startChimeAudio,
   writeChimeParams,
 } from '../index.ts';
+import { type ChimeParams, fillScaleFrequenciesHz, mergeChimeParams } from './params.ts';
 
 describe('audio/chimes — params, closed scales, and harmonic bounds (#194)', () => {
   it('generates deterministic 5-tube frequencies inside [330, 1480] Hz across all scales and seeds', () => {
@@ -651,6 +652,76 @@ describe('audio/chimes — startChimeAudio teardown lifecycle (#194)', () => {
     // Detached port must reject stats() immediately instead of leaking an unresolved promise.
     throwOnPost = true;
     await expect(handle.stats()).rejects.toThrow(/port closed/);
+    handle.stop();
+  });
+
+  it('guards nullish params/buffers/port messages and readonly gain.value fallback (#2115)', async () => {
+    expect(sanitizeChimeParams(null as unknown as ChimeParams, emptyChimeParams()).seed).toBe(1);
+    expect(mergeChimeParams(emptyChimeParams(), null as unknown as ChimeParams).seed).toBe(1);
+    expect(computeChimeTargets(null as unknown as ChimeParams, emptyChimeTargets()).gain).toBe(0);
+    expect(() =>
+      fillScaleFrequenciesHz('pentatonic', 1, null as unknown as Float64Array),
+    ).not.toThrow();
+    expect(() => fillScaleFrequenciesHz('pentatonic', 1, new Float64Array(2))).not.toThrow();
+
+    const voice = new ChimeVoice(48_000);
+    expect(() =>
+      voice.render(null as unknown as Float32Array, null, 128, null as unknown as ChimeParams),
+    ).not.toThrow();
+
+    const original = globalThis.AudioWorkletNode;
+    let lastNode: { port: { onmessage: ((ev: MessageEvent) => void) | null } } | null = null;
+    class MinimalNode {
+      readonly port = {
+        onmessage: null as ((ev: MessageEvent) => void) | null,
+        postMessage: vi.fn(),
+        close: vi.fn(),
+      };
+      onprocessorerror: ((ev: Event) => void) | null = null;
+      connect = vi.fn();
+      disconnect = vi.fn();
+      constructor() {
+        lastNode = this;
+      }
+    }
+    (globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode = MinimalNode;
+    restoreWorklet = () => {
+      (globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode = original;
+    };
+
+    let failGainSet = false;
+    let gainVal = 0.7;
+    const output = {
+      gain: {
+        setTargetAtTime: () => {
+          throw new Error('immutable');
+        },
+        get value() {
+          return gainVal;
+        },
+        set value(v: number) {
+          if (failGainSet) throw new Error('readonly');
+          gainVal = v;
+        },
+      },
+      connect: vi.fn(),
+      disconnect: vi.fn(),
+    };
+    const ctx = {
+      sampleRate: 48_000,
+      currentTime: 0,
+      destination: {},
+      createGain: () => output,
+      audioWorklet: { addModule: vi.fn(() => Promise.resolve()) },
+    } as unknown as BaseAudioContext;
+
+    const handle = startChimeAudio(ctx, null as unknown as Parameters<typeof startChimeAudio>[1]);
+    await handle.ready;
+    failGainSet = true;
+    expect(() => handle.setVolume(0.3)).not.toThrow();
+    expect(() => handle.setParams(null as unknown as Partial<ChimeParams>)).not.toThrow();
+    expect(() => lastNode?.port.onmessage?.(null as unknown as MessageEvent)).not.toThrow();
+    expect(() => lastNode?.port.onmessage?.({ data: null } as MessageEvent)).not.toThrow();
     handle.stop();
   });
 });
