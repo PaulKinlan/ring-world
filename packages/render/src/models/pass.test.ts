@@ -411,7 +411,8 @@ describe('ModelPass coalescing, TAA dynres viewport, deferred retirement & lifec
 
     let fetchCount = 0;
     const gpu = makeMockGpu();
-    const pass = new ModelPass();
+    // Disable cross-fade banding so drawsLit === 1 regardless of which model sorts to manifest.models[0].
+    const pass = new ModelPass({ lodBandOctaves: 0 });
     await pass.init(gpu.device, RING);
     pass.setManifest(manifest, {
       fetchBytes: async (file) => {
