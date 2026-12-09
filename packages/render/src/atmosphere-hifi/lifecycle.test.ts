@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { createAtmospherePass } from '../atmosphere/pass.ts';
 import debugGridFactory from '../debug/pass.ts';
 import { debugRing } from '../debug/ring.ts';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SKY_BASIN_MIN_H_M } from '../sky/geometry.ts';
 import { AtmosphereHifiApplyPass } from './apply-pass.ts';
 import { computeHifiSkyStarCover, HifiSkyPass } from './hifi-sky-pass.ts';
@@ -724,6 +725,84 @@ describe('render atmosphere / atmosphere-hifi / debug lifecycle & guards (#668)'
       'atmo-hifi apply',
       'atmo-hifi apply',
     ]);
+
+    apply.destroy();
+    prep.destroy();
+  });
+
+  it('coalesces AtmosphereHifiApplyPass into depthless sharedColorPass and omits depthStencilAttachment (#736)', async () => {
+    const ring = debugRing();
+    const mock = makeMockDevice(false);
+    const prep = createAtmosphereHifiPass();
+    await prep.init(mock.device, ring);
+    const apply = new AtmosphereHifiApplyPass(prep);
+    await apply.init(mock.device, ring);
+
+    const prepCtx = makeFakeFrameCtx(mock.device, ring);
+    prep.encode(prepCtx);
+
+    const beginDescs: GPURenderPassDescriptor[] = [];
+    let standaloneDraws = 0;
+    let standaloneEnds = 0;
+    const applyEnc = {
+      beginRenderPass(desc: GPURenderPassDescriptor) {
+        beginDescs.push(desc);
+        return {
+          setPipeline() {},
+          setBindGroup() {},
+          draw(v: number) {
+            standaloneDraws += v;
+          },
+          end() {
+            standaloneEnds++;
+          },
+        } as unknown as GPURenderPassEncoder;
+      },
+    } as unknown as GPUCommandEncoder;
+
+    let sharedViewports = 0;
+    let sharedScissors = 0;
+    let sharedDraws = 0;
+    const sharedEncoder = {
+      setViewport() {
+        sharedViewports++;
+      },
+      setScissorRect() {
+        sharedScissors++;
+      },
+      setPipeline() {},
+      setBindGroup() {},
+      draw(v: number) {
+        sharedDraws += v;
+      },
+    } as unknown as GPURenderPassEncoder;
+
+    const baseCtx: HifiFrameContext = {
+      ...(prepCtx as HifiFrameContext),
+      encoder: applyEnc,
+    };
+
+    // 1. Depthless sharedColorPass: draws into shared.encoder without opening a new pass.
+    apply.encode({
+      ...baseCtx,
+      sharedColorPass: { encoder: sharedEncoder, hasDepth: false },
+    } as HifiFrameContext);
+    expect(beginDescs.length).toBe(0);
+    expect(sharedViewports).toBe(1);
+    expect(sharedScissors).toBe(1);
+    expect(sharedDraws).toBe(3);
+
+    // 2. Depth-attached sharedColorPass or absent sharedColorPass: opens depthless standalone pass.
+    apply.encode({
+      ...baseCtx,
+      sharedColorPass: { encoder: sharedEncoder, hasDepth: true },
+    } as HifiFrameContext);
+    apply.encode(baseCtx);
+    expect(beginDescs.length).toBe(2);
+    expect(beginDescs[0]?.depthStencilAttachment).toBeUndefined();
+    expect(beginDescs[1]?.depthStencilAttachment).toBeUndefined();
+    expect(standaloneDraws).toBe(6);
+    expect(standaloneEnds).toBe(2);
 
     apply.destroy();
     prep.destroy();

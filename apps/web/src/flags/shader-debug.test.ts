@@ -53,6 +53,23 @@ describe('shader-debug flag & formatting helpers', () => {
       worldPos: '(10.00, 5.00, -5.00) m',
       normal: '(0.000, 0.000, 1.000)',
     });
+
+    expect(
+      formatProbeReadout({
+        normX: Number.NaN,
+        normY: Number.POSITIVE_INFINITY,
+        depth: 0.01,
+        distanceM: Number.NaN,
+        worldPos: [Number.NaN, 1, 2],
+        normal: [0, Number.POSITIVE_INFINITY, 1],
+      }),
+    ).toEqual({
+      pixel: '—, —',
+      depth: '0.010000',
+      distance: 'sky (inf)',
+      worldPos: '—',
+      normal: 'degenerate',
+    });
   });
 
   it('orders core GPU passes and classifies ok/warn/over budget rows', () => {

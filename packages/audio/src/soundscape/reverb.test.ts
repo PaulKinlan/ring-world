@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { TptSvf } from './dsp.ts';
 import { CAVE_REVERB_MAX_BYTES, CAVE_REVERB_MAX_DELAY_S, CaveReverb } from './reverb.ts';
 
 const RATE = 48_000;
@@ -84,5 +85,32 @@ describe('CaveReverb', () => {
       expect(left[i]).toBe(right[i]);
     }
     expect(rms(left, 100)).toBeGreaterThan(0.003);
+  });
+
+  it('handles low/edge sample rates without hanging or allocating empty delay lines and guards TptSvf against NaN (#940)', () => {
+    for (const rate of [1, 10, 375, 400, 8_000]) {
+      const rev = new CaveReverb(rate);
+      expect(rev.memoryBytes).toBeGreaterThan(0);
+      expect(rev.memoryBytes).toBeLessThan(CAVE_REVERB_MAX_BYTES);
+      for (const d of rev.delaySamples) {
+        expect(d).toBeGreaterThanOrEqual(1);
+      }
+      const l = new Float32Array([0.5, 0, 0, 0]);
+      const r = new Float32Array([-0.5, 0, 0, 0]);
+      rev.processBlock(l, r, 4, 0.8, 0.5, false);
+      for (let i = 0; i < 4; i++) {
+        expect(Number.isFinite(l[i])).toBe(true);
+        expect(Number.isFinite(r[i])).toBe(true);
+      }
+    }
+
+    const svf = new TptSvf();
+    svf.set(Number.NaN, Number.NaN, 10);
+    expect(Number.isFinite(svf.a1)).toBe(true);
+    expect(Number.isFinite(svf.a2)).toBe(true);
+    expect(Number.isFinite(svf.a3)).toBe(true);
+    expect(Number.isFinite(svf.stepBand(Number.NaN))).toBe(true);
+    expect(Number.isFinite(svf.stepLow(Number.POSITIVE_INFINITY))).toBe(true);
+    expect(Number.isFinite(svf.stepBand(0.25))).toBe(true);
   });
 });

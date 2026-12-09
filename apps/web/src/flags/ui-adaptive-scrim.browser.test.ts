@@ -138,4 +138,65 @@ describe('ui-adaptive-scrim (#166)', () => {
     sk = undefined;
     expect(document.documentElement.dataset[SCENE_LUMINANCE_DATASET_KEY]).toBeUndefined();
   });
+
+  it('resets stale repairedMask and updates scene luminance immediately on app.onRingChange (#954)', async () => {
+    const simListeners = new Map<string, Set<(m: unknown) => void>>();
+    const ringListeners = new Set<(u: unknown) => void>();
+    const brokenArtificial = buildRing('broken-art', {
+      ringClass: 'small',
+      light: 'artificial',
+    }).spec;
+    const noonOrbital = buildRing('noon-orb', { ringClass: 'bishop', light: 'orbital' }).spec;
+
+    let activeSpec = brokenArtificial;
+    const mockApp = {
+      spec: activeSpec,
+      sim: {
+        on(type: string, fn: (m: unknown) => void) {
+          let set = simListeners.get(type);
+          if (!set) {
+            set = new Set();
+            simListeners.set(type, set);
+          }
+          set.add(fn);
+          return () => set?.delete(fn);
+        },
+      },
+      onRingChange(fn: (u: unknown) => void) {
+        ringListeners.add(fn);
+        return () => ringListeners.delete(fn);
+      },
+    } as unknown as Parameters<NonNullable<typeof scrimFlag.apply>>[0];
+
+    const stop = scrimFlag.apply?.(mockApp);
+    expect(typeof stop).toBe('function');
+
+    // Wait for dynamic imports to warm and apply initial view + repair mask.
+    const nightT = timeForDayFraction(brokenArtificial, 0, 0.0);
+    for (const fn of simListeners.get('view') ?? []) {
+      fn({ pos: { ts0: 0, s: 0, u: 0, h: 2 }, timeS: nightT });
+    }
+    for (const fn of simListeners.get('artificialRepairs') ?? []) {
+      fn({ repairedMask: 0x00ffffff });
+    }
+    await vi.waitFor(() => {
+      expect(document.documentElement.dataset[SCENE_LUMINANCE_DATASET_KEY]).toBeDefined();
+    });
+    const beforeDataset = Number(document.documentElement.dataset[SCENE_LUMINANCE_DATASET_KEY]);
+
+    // Hot-swap to a bright orbital noon ring; onRingChange must reset repairedMask and recompute.
+    activeSpec = noonOrbital;
+    (mockApp as { spec: typeof activeSpec }).spec = noonOrbital;
+    const noonT = timeForDayFraction(noonOrbital, 0, 0.5);
+    for (const fn of ringListeners) {
+      fn({ spec: noonOrbital, spawn: { ts0: 0, s: 0, u: 0, h: 2 }, timeS: noonT });
+    }
+    const afterDataset = Number(document.documentElement.dataset[SCENE_LUMINANCE_DATASET_KEY]);
+    expect(afterDataset).toBeGreaterThan(beforeDataset);
+    expect(afterDataset).toBeGreaterThanOrEqual(0.6);
+
+    stop?.();
+    expect(ringListeners.size).toBe(0);
+    expect(document.documentElement.dataset[SCENE_LUMINANCE_DATASET_KEY]).toBeUndefined();
+  });
 });

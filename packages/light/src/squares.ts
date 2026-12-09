@@ -15,12 +15,15 @@ import {
 import {
   safeAlphaRad,
   safeDayFrac,
+  safeF32Ratio,
   safeFinite,
   safeFract,
   safeHalfWidthOverR,
   safeNonNeg,
   safePositive,
   safeRadiusM,
+  safeRatio,
+  writeLocalSunDir,
 } from './sanitize.ts';
 
 /** Length of one local day-night cycle in seconds: one plate passes per day. */
@@ -33,7 +36,7 @@ export function squaresDayLengthS(plates: ShadowPlates): number {
   ) {
     return 0;
   }
-  return plates.periodS / plates.count;
+  return safeRatio(plates.periodS, plates.count, 0);
 }
 
 /** Local day fraction in [0, 1): 0 = midnight (plate centre overhead), 0.5 = noon. */
@@ -99,7 +102,7 @@ export function squaresDuskDurationS(spec: RingSpec, plates: ShadowPlates): numb
       ? Math.max(0, datan2(ratio, dsqrt(Math.max(0, 1 - ratio * ratio))) - alpha)
       : Math.max(0, HALF_PI - alpha);
   const omegaP = TWO_PI / periodS;
-  return (2 * phiEdge) / omegaP;
+  return omegaP > 0 ? safeRatio(2 * phiEdge, omegaP, 0) : 0;
 }
 
 /** Evaluates shadow-squares light into `out` without allocating. */
@@ -132,11 +135,7 @@ export function squaresLightInto(
   const twVisible = clamp(1 - twCovered, 0, 1);
   const skyLight = NIGHT_SKY_FLOOR + (1 - NIGHT_SKY_FLOOR) * (0.7 * sunVisible + 0.3 * twVisible);
 
-  const uOverR = safeFinite(u, 0) / radiusM;
-  const invLen = 1 / dsqrt(1 + uOverR * uOverR);
-  out.sunDirLocal[0] = 0;
-  out.sunDirLocal[1] = -uOverR * invLen + 0;
-  out.sunDirLocal[2] = invLen;
+  writeLocalSunDir(0, u, radiusM, 1, out.sunDirLocal);
   out.sunVisible = sunVisible;
   out.skyLight = skyLight;
   return out;
@@ -171,7 +170,7 @@ export function squaresPackUniforms(
 
   // light[1]: primary squares parameters
   out[4] = count;
-  out[5] = safeNonNeg(plates.plateRadiusM) / radiusM;
+  out[5] = safeF32Ratio(safeNonNeg(plates.plateRadiusM), radiusM, 0);
   out[6] = 0.5 * safeNonNeg(plates.angularLength);
   out[7] = slotPhase0;
 

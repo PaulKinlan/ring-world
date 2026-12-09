@@ -2,7 +2,7 @@
 // before survey 200). Strictly inactive unless `?flags=craft` is in `world.flags`.
 //
 // Auto-discovered by `packages/sim/src/core/systems.ts` (`import.meta.glob('../*/system.ts')`).
-import { deltaPosS, INPUT_BUTTONS, type RingPos, type Water } from '@arcward/core';
+import { deltaPosS, type Ground, INPUT_BUTTONS, type RingPos, type Water } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { discretePressCount } from '../core/input.ts';
 import { wrapPos } from '../core/pos.ts';
@@ -21,7 +21,7 @@ import {
 import { setCraftControllingView } from './control.ts';
 import { airDensityAt, ringOmegaRadS, rotatingFrameAccel } from './physics.ts';
 import { type CraftRuntime, peekCraftRuntime, resolveCraftGround } from './state.ts';
-import { resetCraftAux, sampleCraftSupport, stepCraft } from './step.ts';
+import { isFinitePos, resetCraftAux, sampleCraftSupport, sanitisePos, stepCraft } from './step.ts';
 import { DEFAULT_CRAFT_TUNING } from './tuning.ts';
 import { CRAFT_FLAG, type CraftAccel, type CraftControls } from './types.ts';
 
@@ -39,12 +39,26 @@ const scratchControls: CraftControls = {
 
 const scratchRot: CraftAccel = { aS: 0, aU: 0, aH: 0 };
 
+function safeGroundHeight(ground: Ground, pos: Readonly<RingPos>): number {
+  if (!isFinitePos(pos)) return 0;
+  const h = ground.heightAt(pos.ts0, pos.s, pos.u);
+  return Number.isFinite(h) ? h : 0;
+}
+
 function posChangedExternally(
   viewPrev: RingPos,
   lastEye: RingPos,
   circumferenceM: number,
   groundH: number,
 ): boolean {
+  if (
+    !isFinitePos(viewPrev) ||
+    !isFinitePos(lastEye) ||
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0
+  ) {
+    return true;
+  }
   if (Math.abs(deltaPosS(viewPrev, lastEye, circumferenceM)) > 1e-6) return true;
   if (Math.abs(viewPrev.u - lastEye.u) > 1e-6) return true;
   if (Math.abs(viewPrev.h - lastEye.h) <= 1e-6) return false;
@@ -147,12 +161,7 @@ export const system: System = {
         const teleported =
           !ringChanged &&
           (!rt.hasLastEye ||
-            posChangedExternally(
-              view.prev,
-              rt.lastEyePos,
-              C,
-              ground.heightAt(view.prev.ts0, view.prev.s, view.prev.u),
-            ));
+            posChangedExternally(view.prev, rt.lastEyePos, C, safeGroundHeight(ground, view.prev)));
         if (ringChanged || teleported) {
           endSuitDash(rt, world);
           rt.lastRing = ring;
@@ -230,10 +239,11 @@ export const system: System = {
         state.pos.s = view.pos.s;
         state.pos.u = view.pos.u;
         state.pos.h = view.pos.h - EYE_HEIGHT_M;
+        sanitisePos(state.pos);
         wrapPos(state.pos, C);
-        state.velS = playerState.velS;
-        state.velU = playerState.velU;
-        state.velH = playerState.velH;
+        state.velS = Number.isFinite(playerState.velS) ? playerState.velS : 0;
+        state.velU = Number.isFinite(playerState.velU) ? playerState.velU : 0;
+        state.velH = Number.isFinite(playerState.velH) ? playerState.velH : 0;
         state.grounded = false;
 
         scratchControls.forward = cur.moveY;
@@ -271,9 +281,11 @@ export const system: System = {
       state.pos.s = view.pos.s;
       state.pos.u = view.pos.u;
       state.pos.h = view.pos.h - EYE_HEIGHT_M;
-      state.velS = playerState?.velS ?? 0;
-      state.velU = playerState?.velU ?? 0;
-      state.velH = playerState?.velH ?? 0;
+      sanitisePos(state.pos);
+      wrapPos(state.pos, C);
+      state.velS = playerState && Number.isFinite(playerState.velS) ? playerState.velS : 0;
+      state.velU = playerState && Number.isFinite(playerState.velU) ? playerState.velU : 0;
+      state.velH = playerState && Number.isFinite(playerState.velH) ? playerState.velH : 0;
       state.grounded = grounded;
       state.boostActive = false;
       state.rollRad = 0;
@@ -306,12 +318,7 @@ export const system: System = {
     const teleported =
       !ringChanged &&
       (!rt.hasLastEye ||
-        posChangedExternally(
-          view.prev,
-          rt.lastEyePos,
-          C,
-          ground.heightAt(view.prev.ts0, view.prev.s, view.prev.u),
-        ));
+        posChangedExternally(view.prev, rt.lastEyePos, C, safeGroundHeight(ground, view.prev)));
     let forcedDiscontinuity = false;
 
     if (ringChanged || teleported) {
@@ -320,6 +327,7 @@ export const system: System = {
       state.pos.s = view.prev.s;
       state.pos.u = view.prev.u;
       state.pos.h = view.prev.h - params.eyeOffsetM;
+      sanitisePos(state.pos);
       wrapPos(state.pos, C);
       state.velS = 0;
       state.velU = 0;
@@ -346,6 +354,8 @@ export const system: System = {
 
     stepCraft(state, ring, ground, water, scratchControls, dtS);
     if (forcedDiscontinuity) state.discontinuity = true;
+    sanitisePos(state.pos);
+    wrapPos(state.pos, C);
 
     if (state.boostActive && !rt.prevBoostActive) {
       obs.event('craft.boost.start', { tier: state.tier, energy: state.energy });
