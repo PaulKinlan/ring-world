@@ -224,7 +224,7 @@ function mountPill(doc: Document, onTogglePause: () => void): PillDom | null {
 
 /**
  * Attaches the `?flags=webmcp` controller to `app`:
- * - Registers Arcward's 7 bounded tools with `navigator.modelContext` (when available).
+ * - Registers Arcward's 9 bounded tools with `navigator.modelContext` (when available).
  * - Mounts the Human Sovereignty Pause / Take Over status pill (`Alt+Shift+M`).
  * - Cleans up every tool registration, DOM node, listener, and worker capture handle on `stop()`.
  */
