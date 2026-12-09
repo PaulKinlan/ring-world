@@ -1,6 +1,7 @@
 // Real Chromium layout & zero-overlap verification for `?flags=ringworld-flight` (#3050).
 import { ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, describe, expect, it } from 'vitest';
+import { page } from 'vitest/browser';
 import type { App } from '../app.ts';
 import { attachRingworldFlight } from './boot.ts';
 import { RINGWORLD_FLIGHT_FLAG } from './compose.ts';
@@ -58,6 +59,7 @@ describe('?flags=ringworld-flight HUD layout & zero-overlap verification (#3050)
   });
 
   it('keeps 0 pairwise HUD overlaps across bare corners, Autopilot, Soaring HUD, captions, and toast', async () => {
+    await page.viewport(1440, 900);
     // Mirror exact bare `/` + flight-autopilot + soaring-hud fixed coordinates.
     const fixtureStyle = document.createElement('style');
     fixtureStyle.id = 'aw-rf-test-fixture-style';
