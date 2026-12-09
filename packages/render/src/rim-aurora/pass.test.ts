@@ -1,9 +1,11 @@
 import { PASS_ORDER } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import {
   AURORA_SEGMENTS_PER_CURTAIN,
+  createAuroraPackScratch,
   MAX_AURORA_CURTAINS,
   packAuroraCurtainsInto,
   RIM_AURORA_STORAGE_FLOATS,
@@ -151,6 +153,8 @@ describe('RimAuroraPass (Node unit)', () => {
     const pass = createRimAuroraPass() as RimAuroraPass;
     expect(RIM_AURORA_SHADER_WGSL).toContain('cylinderCamRelPos(');
     expect(RIM_AURORA_SHADER_WGSL).toContain('textureLoad(depthTex');
+    expect(RIM_AURORA_SHADER_WGSL).toContain('AU_USE_HW_EARLY_Z');
+    expect(RIM_AURORA_SHADER_WGSL).toContain('auSinT2(');
     expect(RIM_AURORA_SHADER_WGSL).toContain('fn fs(');
     expect(RIM_AURORA_SHADER_WGSL).toContain('AURORA_MAX_HDR_CAP: f32 = 0.30');
     expect(RIM_AURORA_SHADER_WGSL).not.toMatch(/\bpow\s*\(/);
@@ -159,6 +163,7 @@ describe('RimAuroraPass (Node unit)', () => {
     const f16Wgsl = buildRimAuroraShaderWgsl(true);
     expect(f16Wgsl).toContain('enable f16;');
     expect(f16Wgsl).toContain('vec4<f16>');
+    expect(f16Wgsl).toContain('vec3<f16>');
     expect(f16Wgsl).not.toMatch(/\bpow\s*\(/);
 
     pass.encode({} as never);
@@ -175,40 +180,41 @@ describe('RimAuroraPass (Node unit)', () => {
     pass.destroy();
 
     const ring = debugRing();
-    let triggerResolve: () => void = () => {};
+    const pendingResolves: Array<() => void> = [];
     const fakeDevice = {
       createShaderModule: () => ({}),
       createBindGroupLayout: () => ({}),
       createPipelineLayout: () => ({}),
       createRenderPipelineAsync: () =>
         new Promise<Record<string, unknown>>((resolve) => {
-          triggerResolve = () => resolve({});
+          pendingResolves.push(() => resolve({}));
         }),
       createBuffer: () => ({ destroy: () => {} }),
     } as unknown as GPUDevice;
 
     const initPromise = pass.init(fakeDevice, ring);
     pass.destroy();
-    triggerResolve();
+    while (pendingResolves.length > 0) pendingResolves.pop()?.();
     await initPromise;
     pass.encode({} as never);
     expect(pass.lastInstanceCount).toBe(0);
     expect(pass.lastSkipReason).toBe('uninitialized');
   });
 
-  it('coalesces into HiFi-TAA dynamic-resolution sharedColorPass using internalWidth/internalHeight and selects f16 when supported', async () => {
+  it('coalesces depthless/ro-depth pipelines cleanly, packs zero-alloc via scratch, and selects f16 when supported', async () => {
     const pass = createRimAuroraPass() as RimAuroraPass;
     const ring = debugRing();
     const viewports: number[][] = [];
     const scissors: number[][] = [];
     const draws: number[][] = [];
+    const selectedLabels: string[] = [];
 
     const fakeDevice = {
       features: new Set(['shader-f16']),
       createShaderModule: () => ({}),
       createBindGroupLayout: () => ({}),
       createPipelineLayout: () => ({}),
-      createRenderPipelineAsync: async () => ({}),
+      createRenderPipelineAsync: async (desc: { label?: string }) => ({ label: desc?.label }),
       createBuffer: () => ({ destroy: () => {} }),
       createBindGroup: () => ({}),
       queue: { writeBuffer: () => {} },
@@ -244,7 +250,7 @@ describe('RimAuroraPass (Node unit)', () => {
         encoder: {
           setViewport: (...args: number[]) => viewports.push(args),
           setScissorRect: (...args: number[]) => scissors.push(args),
-          setPipeline: () => {},
+          setPipeline: (p: { label?: string }) => selectedLabels.push(p?.label ?? ''),
           setBindGroup: () => {},
           draw: (...args: number[]) => draws.push(args),
         },
@@ -253,9 +259,83 @@ describe('RimAuroraPass (Node unit)', () => {
 
     expect(pass.lastCoalesced).toBe(true);
     expect(pass.lastInstanceCount).toBe(AURORA_SEGMENTS_PER_CURTAIN);
+    expect(selectedLabels).toEqual(['rim-aurora (depthless)']);
     expect(viewports).toEqual([[0, 0, 640, 360, 0, 1]]);
     expect(scissors).toEqual([[0, 0, 640, 360]]);
     expect(draws).toEqual([[4, AURORA_SEGMENTS_PER_CURTAIN]]);
+
+    // Coalesced read-only depth selects early-z pipeline (`AU_USE_HW_EARLY_Z = 1`).
+    selectedLabels.length = 0;
+    pass.encode({
+      ring,
+      view: { ts0: 0, s: 0, u: 0, h: 50, yaw: 0, pitch: 0.1, fovRad: 1.1, timeS: 10 },
+      width: 1280,
+      height: 720,
+      timeS: 10,
+      frameUniforms: {} as GPUBuffer,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      encoder: {} as GPUCommandEncoder,
+      targets: { internalWidth: 640, internalHeight: 360 },
+      sharedColorPass: {
+        hasDepth: true,
+        hasReadOnlyDepth: true,
+        encoder: {
+          setViewport: () => {},
+          setScissorRect: () => {},
+          setPipeline: (p: { label?: string }) => selectedLabels.push(p?.label ?? ''),
+          setBindGroup: () => {},
+          draw: () => {},
+        },
+      },
+    } as never);
+    expect(selectedLabels).toEqual(['rim-aurora (early-z)']);
+
+    // Zero-alloc scratch pack check + Rule-9 CPU budget.
+    const u = new Float32Array(RIM_AURORA_UNIFORM_FLOATS);
+    const s = new Float32Array(RIM_AURORA_STORAGE_FLOATS);
+    const scratch = createAuroraPackScratch();
+    const res = packAuroraCurtainsInto(
+      u,
+      s,
+      [
+        {
+          pos: { ts0: 0, s: 800, u: 0, h: 0 },
+          spanS: 2600,
+          ribbonHeightM: 1200,
+          baseAltitudeM: 1600,
+          intensity: 0.9,
+          palette: 'emerald-teal',
+        },
+      ],
+      ring,
+      { ts0: 0, s: 0, u: 0, h: 50 },
+      { skyLight: 0.2, eclipseBoost: 0.4, activityLevel: 0.9 },
+      10,
+      false,
+      scratch.result,
+    );
+    expect(res).toBe(scratch.result);
+    const packBudget = await measureBudget(
+      () => {
+        packAuroraCurtainsInto(
+          u,
+          s,
+          [],
+          ring,
+          { ts0: 0, s: 0, u: 0, h: 50 },
+          { skyLight: 0.2, eclipseBoost: 0.4, activityLevel: 0.9 },
+          10,
+          false,
+          scratch.result,
+        );
+      },
+      { rounds: 6, warmups: 2, pauseMs: 1 },
+    );
+    console.info(`[rim-aurora pack node] normalised=${packBudget.normalisedMs.toFixed(4)} ms`);
+    // Real budget < 0.05 ms; Rule-9 10x cap = 0.5 ms
+    expect(packBudget.normalisedMs).toBeLessThan(0.5);
+
     pass.destroy();
     expect(pass.lastUsedF16).toBe(false);
   });
