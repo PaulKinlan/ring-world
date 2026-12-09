@@ -478,7 +478,7 @@ export class RingEchoStoneLog {
       typeof snap.nextSeq !== 'number' ||
       !Number.isSafeInteger(snap.nextSeq) ||
       snap.nextSeq < 1 ||
-      snap.nextSeq > Number.MAX_SAFE_INTEGER
+      snap.nextSeq >= Number.MAX_SAFE_INTEGER
     ) {
       return reject('invalid-seq');
     }
@@ -595,7 +595,15 @@ export function replayEchoStoneOps(
   const validOps: EchoStoneOp[] = [];
   for (let i = 0; i < ops.length; i++) {
     const op = ops[i];
-    if (!op || !isValidId(op.id) || !isValidSeq(op.seq) || !Number.isFinite(op.simTimeS)) continue;
+    if (
+      !op ||
+      typeof op !== 'object' ||
+      !isValidId(op.id) ||
+      !isValidSeq(op.seq) ||
+      !Number.isFinite(op.simTimeS)
+    ) {
+      continue;
+    }
     if (op.kind === 'place') {
       if (
         !isFinitePos(op.pos) ||
@@ -621,6 +629,7 @@ export function replayEchoStoneOps(
   for (let i = 0; i < validOps.length; i++) {
     const op = validOps[i] as EchoStoneOp;
     if (op.kind === 'place') {
+      if (log.count >= MAX_ECHO_STONES_PER_RING && !log.get(op.id)) continue;
       log.applyPlace(
         op.pos,
         op.timbre,

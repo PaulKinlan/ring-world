@@ -531,6 +531,67 @@ describe('audio-echo-stones PR 2/3 — weathering patina, spatial query, replay 
     expect(snap.ops).toHaveLength(ECHO_STONE_MAX_OP_HISTORY);
     expect(log.count).toBe(0);
   });
+
+  it('rejects MAX_SAFE_INTEGER nextSeq in importSnapshot, enforces 24-stone cap in replayEchoStoneOps & resets state on null ring/flag disable (#1719)', () => {
+    const { world, ring } = makeWorld();
+    const placed = placeWorldEchoStone(world, {
+      pos: { ts0: 0, s: 12, u: 0, h: 1.65 },
+      timbre: 'crystal',
+      cadence: 'beacon',
+      phrase: DEFAULT_CAIRN_PHRASE,
+    });
+    expect(placed.ok).toBe(true);
+    const snap = exportWorldEchoStoneSnapshot(world);
+    if (!snap) throw new Error('expected snapshot');
+
+    // 1. importSnapshot rejects nextSeq === Number.MAX_SAFE_INTEGER so subsequent applyPlace cannot throw RangeError.
+    const log = new RingEchoStoneLog(snap.ringKey);
+    expect(
+      log.importSnapshot({ ...snap, nextSeq: Number.MAX_SAFE_INTEGER }, ring.circumferenceM),
+    ).toBe(false);
+
+    // 2. replayEchoStoneOps enforces MAX_ECHO_STONES_PER_RING (24) & skips non-object ops, yielding an importable snapshot.
+    const overCapOps = [
+      null,
+      123,
+      'bad',
+      ...Array.from({ length: MAX_ECHO_STONES_PER_RING + 6 }, (_, i) => ({
+        kind: 'place' as const,
+        seq: i + 1,
+        author: ECHO_STONE_AUTHOR_LOCAL,
+        simTimeS: i,
+        id: `es:cap-${i + 1}`,
+        pos: { ts0: 0, s: 10 + (i % 5), u: 0, h: 1.65 },
+        timbre: 'crystal' as const,
+        cadence: 'beacon' as const,
+        phrase: DEFAULT_CAIRN_PHRASE,
+      })),
+    ] as unknown as readonly (typeof snap.ops)[number][];
+    const replayed = replayEchoStoneOps(snap.ringKey, overCapOps, ring.circumferenceM);
+    expect(replayed.count).toBe(MAX_ECHO_STONES_PER_RING);
+    expect(log.importSnapshot(replayed.exportSnapshot(), ring.circumferenceM)).toBe(true);
+
+    // 3. Clearing world.ring (ring -> null -> ring) resets stale stones, spawn anchor, and cooldowns.
+    setWorldEchoStoneSpawnAnchor(world, { ts0: 0, s: 12, u: 0, h: 1.65 });
+    world.ring = null;
+    stepEchoStones(world);
+    setRing(world, ring, { ts0: 0, s: 10, u: 0, h: 1.65 }, [0, 0]);
+    expect(listWorldEchoStones(world)).toEqual([]);
+    expect(
+      placeWorldEchoStone(world, {
+        pos: { ts0: 0, s: 12, u: 0, h: 1.65 },
+        timbre: 'brass',
+        cadence: 'welcome',
+        phrase: DEFAULT_CAIRN_PHRASE,
+      }).ok,
+    ).toBe(true);
+
+    // Disabling ?flags=echo-stones also clears stale stones on stepEchoStones.
+    (world.flags as Set<string>).delete(ECHO_STONES_FLAG);
+    stepEchoStones(world);
+    (world.flags as Set<string>).add(ECHO_STONES_FLAG);
+    expect(listWorldEchoStones(world)).toEqual([]);
+  });
 });
 
 describe('audio-echo-stones PR 2/3 — auto-discovered system & CPU budgets (#193)', () => {

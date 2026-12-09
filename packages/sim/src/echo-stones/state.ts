@@ -183,7 +183,16 @@ export function importWorldEchoStoneSnapshot(world: World, snapshot: unknown): b
  * `markings`). Strictly O(1) zero-allocation no-op when disabled, empty, or on the same ring.
  */
 export function stepEchoStones(world: World): void {
-  if (!echoStonesEnabled(world) || !world.ring) return;
+  if (!echoStonesEnabled(world) || !world.ring) {
+    const rt = runtimes.get(world);
+    if (rt && (rt.log || rt.lastRing || rt.spawnAnchor)) {
+      rt.log = null;
+      rt.lastRing = null;
+      rt.spawnAnchor = null;
+      rt.lastPlaceTick = Number.NEGATIVE_INFINITY;
+    }
+    return;
+  }
   const rt = runtimes.get(world);
   if (!rt?.log) return;
   if (rt.lastRing !== world.ring) {
