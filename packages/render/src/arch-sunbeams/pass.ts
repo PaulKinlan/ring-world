@@ -12,14 +12,14 @@ import {
 } from '@arcward/core';
 import {
   applySharedColorViewport,
-  createSharedColorPipelines,
   type HifiFrameContext,
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
-import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { CYLINDER_MATH_WGSL } from '../wgsl/cylinder.ts';
 import {
   ARCH_SUNBEAMS_FLAG,
+  ARCH_SUNBEAMS_FLOATS_PER_SHAFT,
   ARCH_SUNBEAMS_PASS_ORDER,
   ARCH_SUNBEAMS_STORAGE_BYTES,
   ARCH_SUNBEAMS_STORAGE_FLOATS,
@@ -169,32 +169,55 @@ export class ArchSunbeamsPass implements RenderPass {
         },
       ],
     });
-    const pipelineDesc: GPURenderPipelineDescriptor = {
+    const colorTargets: GPUColorTargetState[] = [
+      {
+        format: SCENE_COLOR_FORMAT,
+        blend: {
+          color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+          alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+        },
+      },
+    ];
+    const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+    const depthlessDesc: GPURenderPipelineDescriptor = {
       label: 'arch-sunbeams',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
+      layout: pipelineLayout,
       vertex: { module, entryPoint: 'vs' },
       fragment: {
         module,
         entryPoint: 'fs',
-        targets: [
-          {
-            format: SCENE_COLOR_FORMAT,
-            blend: {
-              color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
-            },
-          },
-        ],
+        constants: { SB_HW_DEPTH: 0 },
+        targets: colorTargets,
       },
       primitive: { topology: 'triangle-strip', cullMode: 'none' },
     };
+    const readOnlyDepthDesc: GPURenderPipelineDescriptor = {
+      label: 'arch-sunbeams (ro-depth-hwz)',
+      layout: pipelineLayout,
+      vertex: { module, entryPoint: 'vs' },
+      fragment: {
+        module,
+        entryPoint: 'fs',
+        constants: { SB_HW_DEPTH: 1 },
+        targets: colorTargets,
+      },
+      primitive: { topology: 'triangle-strip', cullMode: 'none' },
+      depthStencil: {
+        format: SCENE_DEPTH_FORMAT,
+        depthWriteEnabled: false,
+        depthCompare: 'greater-equal',
+      },
+    };
 
-    const pipes = await createSharedColorPipelines(
-      device,
-      pipelineDesc,
-      () => this.#initToken !== token,
-    );
-    if (!pipes) return;
+    const compilePipe = (desc: GPURenderPipelineDescriptor): Promise<GPURenderPipeline> =>
+      typeof device.createRenderPipelineAsync === 'function'
+        ? device.createRenderPipelineAsync(desc)
+        : Promise.resolve(device.createRenderPipeline(desc));
+
+    const depthlessPipe = await compilePipe(depthlessDesc);
+    if (this.#initToken !== token) return;
+    const readOnlyDepthPipe = await compilePipe(readOnlyDepthDesc);
+    if (this.#initToken !== token) return;
 
     let uniformBuffer: GPUBuffer | null = null;
     let storageBuffer: GPUBuffer | null = null;
@@ -220,8 +243,8 @@ export class ArchSunbeamsPass implements RenderPass {
     this.#layout = layout;
     this.#uniformBuffer = uniformBuffer;
     this.#storageBuffer = storageBuffer;
-    this.#pipeline = pipes.depthless;
-    this.#readOnlyDepthPipeline = pipes.readOnlyDepth;
+    this.#pipeline = depthlessPipe;
+    this.#readOnlyDepthPipeline = readOnlyDepthPipe;
   }
 
   setRing(ring: RingSpec): void {
@@ -289,7 +312,13 @@ export class ArchSunbeamsPass implements RenderPass {
     }
 
     device.queue.writeBuffer(uniformBuffer, 0, this.#uniforms);
-    device.queue.writeBuffer(storageBuffer, 0, this.#storage);
+    device.queue.writeBuffer(
+      storageBuffer,
+      0,
+      this.#storage.buffer,
+      this.#storage.byteOffset,
+      packed.instances * ARCH_SUNBEAMS_FLOATS_PER_SHAFT * 4,
+    );
 
     if (
       !this.#bindGroup ||
@@ -315,7 +344,7 @@ export class ArchSunbeamsPass implements RenderPass {
     const shared = (ctx as HifiFrameContext).sharedColorPass;
     const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
     if (shared && sharedPipe) {
-      applySharedColorViewport(shared.encoder, w, h);
+      applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
       shared.encoder.setPipeline(sharedPipe);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(4, packed.instances);
@@ -330,6 +359,7 @@ export class ArchSunbeamsPass implements RenderPass {
     try {
       this.#colorAttachment.view = ctx.colorView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
+      applySharedColorViewport(rp, targetW, targetH, ctx.width, ctx.height);
       rp.setPipeline(pipeline);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(4, packed.instances);

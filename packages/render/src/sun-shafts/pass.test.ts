@@ -448,6 +448,32 @@ describe('SunShaftsPass model, fast-skips, WGSL invariants, and lifecycle (?flag
     passF16.encode(gpuF16.makeCtx({ yaw: -0.92, useShared: true, sharedHasDepth: false }));
     expect(passF16.lastSunInBounds).toBe(false);
     expect((gpuF16.boundPipelines.at(-1) as unknown as { label: string }).label).toBe('sun-shafts');
+
+    // Missing frameUniforms skips cleanly and standalone fallback applies HiFi-TAA dynres viewport.
+    const missingUniformCtx = gpuF16.makeCtx({ yaw: 0, useShared: false });
+    (missingUniformCtx as unknown as { frameUniforms: unknown }).frameUniforms = undefined;
+    passF16.encode(missingUniformCtx);
+    expect(passF16.lastDrawCalls).toBe(0);
+    expect(passF16.lastSkipReason).toBe('uninitialized');
+
+    let capturedRp: GPURenderPassEncoder | null = null;
+    const standaloneCtx = gpuF16.makeCtx({ yaw: 0, useShared: false });
+    const origBegin = standaloneCtx.encoder.beginRenderPass;
+    standaloneCtx.encoder.beginRenderPass = vi.fn((desc: GPURenderPassDescriptor) => {
+      capturedRp = origBegin(desc);
+      return capturedRp;
+    });
+    (
+      standaloneCtx as unknown as { targets: { internalWidth: number; internalHeight: number } }
+    ).targets = { internalWidth: 960, internalHeight: 540 };
+    passF16.encode(standaloneCtx);
+    expect(passF16.lastDrawCalls).toBe(1);
+    expect(
+      (capturedRp as unknown as { setViewport: ReturnType<typeof vi.fn> })?.setViewport,
+    ).toHaveBeenCalledWith(0, 0, 960, 540, 0, 1);
+    expect(
+      (capturedRp as unknown as { setScissorRect: ReturnType<typeof vi.fn> })?.setScissorRect,
+    ).toHaveBeenCalledWith(0, 0, 960, 540);
     passF16.destroy();
   });
 });

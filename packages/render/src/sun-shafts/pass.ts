@@ -239,6 +239,7 @@ export class SunShaftsPass implements RenderPass {
       !paramsBuffer ||
       !ring ||
       !ctx?.view ||
+      !ctx.frameUniforms ||
       !ctx.colorView ||
       !ctx.depthView ||
       !ctx.encoder
@@ -348,7 +349,7 @@ export class SunShaftsPass implements RenderPass {
       activeReadOnlyDepthPipeline,
     );
     if (shared && sharedPipe) {
-      applySharedColorViewport(shared.encoder, w, h);
+      applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
       shared.encoder.setPipeline(sharedPipe);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(3);
@@ -362,6 +363,7 @@ export class SunShaftsPass implements RenderPass {
     try {
       this.#colorAttachment.view = ctx.colorView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
+      applySharedColorViewport(rp, targetW, targetH, ctx.width, ctx.height);
       rp.setPipeline(activePipeline);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(3);

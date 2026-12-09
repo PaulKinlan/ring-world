@@ -28,16 +28,114 @@ struct SunPillarsUniforms {
 
 struct VOut {
   @builtin(position) pos: vec4<f32>,
-  @location(0) ndc: vec2<f32>,
+  @location(0) ray: vec3<f32>,
 };
 
 @vertex
 fn vs(@builtin(vertex_index) vid: u32) -> VOut {
-  let p = vec2<f32>(f32((vid << 1u) & 2u), f32(vid & 2u));
-  let ndc = p * 2.0 - 1.0;
   var out: VOut;
+  let pillarW = sp.weights0.x;
+  let czaW = sp.weights0.y;
+  let subsunW = sp.weights0.z;
+  if (pillarW <= 1e-4 && czaW <= 1e-4 && subsunW <= 1e-4) {
+    out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
+    out.ray = vec3<f32>(0.0, 0.0, 1.0);
+    return out;
+  }
+
+  let sunX = sp.sun0.x;
+  let sunY = sp.sun0.y;
+  let sunElev = sp.sun0.z;
+  let czaElev = sp.sun0.w;
+  let invTanX = 1.0 / max(sp.camRight.w, 1e-4);
+  let invTanY = 1.0 / max(sp.camFwd.w, 1e-4);
+
+  var minX: f32 = 2.0;
+  var maxX: f32 = -2.0;
+  var minY: f32 = 2.0;
+  var maxY: f32 = -2.0;
+  var fallbackFull = false;
+
+  // Conservative 5x5 spherical patch projection for each active optical feature (6 verts/frame).
+  for (var feat: u32 = 0u; feat < 3u; feat++) {
+    var featOn = false;
+    var azHalf: f32 = 0.0;
+    var elLo: f32 = 0.0;
+    var elHi: f32 = 0.0;
+    if (feat == 0u && pillarW > 1e-4) {
+      featOn = true;
+      azHalf = 0.52;
+      elLo = max(-0.04, sunElev - 0.44);
+      elHi = min(1.56, sunElev + 0.44);
+    } else if (feat == 1u && czaW > 1e-4) {
+      featOn = true;
+      azHalf = 1.16;
+      elLo = max(0.86, czaElev - 0.10);
+      elHi = min(1.57, czaElev + 0.10);
+    } else if (feat == 2u && subsunW > 1e-4) {
+      featOn = true;
+      azHalf = 0.56;
+      elLo = max(-1.56, -sunElev - 0.26);
+      elHi = min(0.01, -sunElev + 0.26);
+    }
+    if (!featOn || elLo > elHi) {
+      continue;
+    }
+    for (var ia: u32 = 0u; ia < 5u; ia++) {
+      let aFrac = f32(ia) * 0.5 - 1.0;
+      let dAz = aFrac * azHalf;
+      let cA = cos(dAz);
+      let sA = sin(dAz);
+      let hx = sunX * cA - sunY * sA;
+      let hy = sunX * sA + sunY * cA;
+      for (var ie: u32 = 0u; ie < 5u; ie++) {
+        let el = mix(elLo, elHi, f32(ie) * 0.25);
+        let cE = cos(el);
+        let d = vec3<f32>(hx * cE, hy * cE, sin(el));
+        let z = dot(d, sp.camFwd.xyz);
+        if (z <= 0.08) {
+          if (z > -0.5) {
+            fallbackFull = true;
+          }
+          continue;
+        }
+        let nx = (dot(d, sp.camRight.xyz) / z) * invTanX;
+        let ny = (dot(d, sp.camUp.xyz) / z) * invTanY;
+        minX = min(minX, nx);
+        maxX = max(maxX, nx);
+        minY = min(minY, ny);
+        maxY = max(maxY, ny);
+      }
+    }
+  }
+
+  var qMin = vec2<f32>(-1.0, -1.0);
+  var qMax = vec2<f32>(1.0, 1.0);
+  if (!fallbackFull) {
+    qMin = clamp(vec2<f32>(minX - 0.12, minY - 0.12), vec2<f32>(-1.0), vec2<f32>(1.0));
+    qMax = clamp(vec2<f32>(maxX + 0.12, maxY + 0.12), vec2<f32>(-1.0), vec2<f32>(1.0));
+    if (qMin.x >= qMax.x || qMin.y >= qMax.y) {
+      out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
+      out.ray = vec3<f32>(0.0, 0.0, 1.0);
+      return out;
+    }
+  }
+
+  var corners = array<vec2<f32>, 6>(
+    vec2<f32>(qMin.x, qMin.y),
+    vec2<f32>(qMax.x, qMin.y),
+    vec2<f32>(qMin.x, qMax.y),
+    vec2<f32>(qMin.x, qMax.y),
+    vec2<f32>(qMax.x, qMin.y),
+    vec2<f32>(qMax.x, qMax.y),
+  );
+  let ndc = corners[min(vid, 5u)];
   out.pos = vec4<f32>(ndc, 0.0, 1.0);
-  out.ndc = ndc;
+  // Left-handed Arcward camera ray reconstruction matching frame/camera.ts verbatim.
+  out.ray =
+    sp.camFwd.xyz +
+    sp.camRight.xyz * (ndc.x * sp.camRight.w) +
+    sp.camUp.xyz * (ndc.y * sp.camFwd.w);
   return out;
 }
 
@@ -50,27 +148,42 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     return vec4<f32>(0.0);
   }
 
-  // Left-handed Arcward camera ray reconstruction matching frame/camera.ts verbatim.
-  let rawDir =
-    sp.camFwd.xyz +
-    sp.camRight.xyz * (in.ndc.x * sp.camRight.w) +
-    sp.camUp.xyz * (in.ndc.y * sp.camFwd.w);
-  let dirLen2 = dot(rawDir, rawDir);
-  if (dirLen2 <= 1e-12) {
+  let rawDir = in.ray;
+  let rawH2 = rawDir.x * rawDir.x + rawDir.y * rawDir.y;
+  let dotSun = rawDir.x * sp.sun0.x + rawDir.y * sp.sun0.y;
+
+  // Reject outside the tightest active azimuth cone before inverseSqrt, atan2, and depthTex load.
+  let minCos2 = select(0.1764, 0.7396, czaW <= 1e-4);
+  if (rawH2 > 1e-8 && (dotSun <= 0.0 || dotSun * dotSun <= minCos2 * rawH2)) {
     return vec4<f32>(0.0);
   }
-  let dir = rawDir * inverseSqrt(dirLen2);
 
-  let horizLen2 = dir.x * dir.x + dir.y * dir.y;
-  let horizLen = sqrt(max(horizLen2, 0.0));
-  let horizDir = select(
-    sp.sun0.xy,
-    vec2<f32>(dir.x, dir.y) * inverseSqrt(max(horizLen2, 1e-10)),
-    horizLen2 > 1e-8,
-  );
-  let cosAz = clamp(dot(horizDir, sp.sun0.xy), -1.0, 1.0);
-  // Early-out before reading depthTex when looking > ~75 deg away from solar azimuth.
-  if (cosAz < 0.25) {
+  let invRawH = inverseSqrt(max(rawH2, 1e-10));
+  let cosAz = select(1.0, clamp(dotSun * invRawH, -1.0, 1.0), rawH2 > 1e-8);
+  let rawH = select(0.0, rawH2 * invRawH, rawH2 > 1e-8);
+
+  // Fast linear tan(elev) pre-check before atan2 and depthTex textureLoad.
+  let mayPillar = pillarW > 1e-4 && cosAz > 0.88 && rawDir.z > -0.02001 * rawH;
+  let mayCza = czaW > 1e-4 && cosAz > 0.42 && rawDir.z > 1.2096 * rawH;
+  let maySub = subsunW > 1e-4 && cosAz > 0.86 && rawDir.z < -0.00999 * rawH;
+  if (!mayPillar && !mayCza && !maySub) {
+    return vec4<f32>(0.0);
+  }
+
+  // Exact elevation & narrow window test before reading depthTex.
+  let viewElev = atan2(rawDir.z, max(rawH, 1e-6));
+  let sunElev = sp.sun0.z;
+  let dElev = viewElev - sunElev;
+  let absDE = abs(dElev);
+  let hitPillar = mayPillar && viewElev > -0.02 && absDE < 0.42;
+
+  let dCza = viewElev - sp.sun0.w;
+  let hitCza = mayCza && viewElev > 0.88 && abs(dCza) < 0.085;
+
+  let dSub = viewElev + sunElev;
+  let hitSub = maySub && viewElev < -0.01 && abs(dSub) < 0.24;
+
+  if (!hitPillar && !hitCza && !hitSub) {
     return vec4<f32>(0.0);
   }
 
@@ -82,64 +195,51 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   }
   let isOpenSky = sceneDepth <= 1e-6;
   // Reject near foreground objects (reversed-Z depth > 0.02 => < ~7.5 m) for all features.
-  if (!isOpenSky && (subsunW <= 1e-4 || sceneDepth > 0.02)) {
+  if (!isOpenSky && (!hitSub || sceneDepth > 0.02)) {
     return vec4<f32>(0.0);
   }
 
-  let viewElev = atan2(dir.z, max(horizLen, 1e-6));
-  let sunElev = sp.sun0.z;
   let azDiff2 = 2.0 * max(1.0 - cosAz, 0.0);
   let animT = sp.pillarCol.a;
   var rgb = sp_vec3(0.0);
 
   // 1. Vertical Sun Pillar (strictly open-sky depth-gated, +-20 deg around solar azimuth).
-  if (isOpenSky && pillarW > 1e-4 && cosAz > 0.88 && viewElev > -0.02) {
-    let dElev = viewElev - sunElev;
-    let absDE = abs(dElev);
-    if (absDE < 0.42) {
-      let sigmaAz = 0.022 + 0.032 * absDE;
-      let azGauss = exp(-azDiff2 / max(2.0 * sigmaAz * sigmaAz, 1e-5));
-      let vertEnv =
-        exp(-dElev * dElev * 15.0) *
-        smoothstep(-0.015, 0.02, viewElev) *
-        (1.0 - smoothstep(0.28, 0.40, absDE));
-      let shimmer = 0.94 + 0.06 * sin(viewElev * 48.0 - animT * 0.45);
-      rgb += sp_vec3(sp.pillarCol.rgb) * sp_f(azGauss * vertEnv * shimmer * pillarW * 1.15);
-    }
+  if (isOpenSky && hitPillar) {
+    let sigmaAz = 0.022 + 0.032 * absDE;
+    let azGauss = exp(-azDiff2 / max(2.0 * sigmaAz * sigmaAz, 1e-5));
+    let vertEnv =
+      exp(-dElev * dElev * 15.0) *
+      smoothstep(-0.015, 0.02, viewElev) *
+      (1.0 - smoothstep(0.28, 0.40, absDE));
+    let shimmer = 0.94 + 0.06 * sin(viewElev * 48.0 - animT * 0.45);
+    rgb += sp_vec3(sp.pillarCol.rgb) * sp_f(azGauss * vertEnv * shimmer * pillarW * 1.15);
   }
 
   // 2. Circumzenithal Arc ("Sky Smile": strictly open-sky, inverted spectral red-bottom -> violet-top).
-  if (isOpenSky && czaW > 1e-4 && viewElev > 0.88 && cosAz > 0.42) {
-    let czaElev = sp.sun0.w;
-    let dCza = viewElev - czaElev;
-    if (abs(dCza) < 0.085) {
-      let azFade = smoothstep(0.45, 0.88, cosAz);
-      // Inverted dispersion: red at lower elevation (dCza = -0.022), green center (0), blue-violet top (+0.022).
-      let rD = dCza + 0.022;
-      let gD = dCza;
-      let bD = dCza - 0.022;
-      let rBand = exp(-rD * rD * 4200.0);
-      let gBand = exp(-gD * gD * 4600.0);
-      let bBand = exp(-bD * bD * 4200.0);
-      let specCol = sp_vec3(vec3<f32>(
-        rBand * 0.30 + bBand * 0.09,
-        gBand * 0.25 + rBand * 0.05,
-        bBand * 0.32 + gBand * 0.04,
-      ));
-      rgb += specCol * sp_f(azFade * czaW * 0.95);
-    }
+  if (isOpenSky && hitCza) {
+    let azFade = smoothstep(0.45, 0.88, cosAz);
+    // Inverted dispersion: red at lower elevation (dCza = -0.022), green center (0), blue-violet top (+0.022).
+    let rD = dCza + 0.022;
+    let gD = dCza;
+    let bD = dCza - 0.022;
+    let rBand = exp(-rD * rD * 4200.0);
+    let gBand = exp(-gD * gD * 4600.0);
+    let bBand = exp(-bD * bD * 4200.0);
+    let specCol = sp_vec3(vec3<f32>(
+      rBand * 0.30 + bBand * 0.09,
+      gBand * 0.25 + rBand * 0.05,
+      bBand * 0.32 + gBand * 0.04,
+    ));
+    rgb += specCol * sp_f(azFade * czaW * 0.95);
   }
 
   // 3. Aviation Subsun Glint (flying elevated AGL > 180 m, glancing down toward specular -sunElev).
-  if (subsunW > 1e-4 && viewElev < -0.01 && cosAz > 0.86 && sceneDepth <= 0.02) {
-    let dSub = viewElev + sunElev;
-    if (abs(dSub) < 0.24) {
-      let azGauss = exp(-azDiff2 / (2.0 * 0.024 * 0.024));
-      let elevGauss = exp(-dSub * dSub / (2.0 * 0.068 * 0.068));
-      let horizonCut = 1.0 - smoothstep(-0.05, -0.01, viewElev);
-      let glintSparkle = 0.92 + 0.08 * sin(dSub * 62.0 + animT * 0.55);
-      rgb += sp_vec3(sp.subsunCol.rgb) * sp_f(azGauss * elevGauss * horizonCut * glintSparkle * subsunW);
-    }
+  if (hitSub && sceneDepth <= 0.02) {
+    let azGauss = exp(-azDiff2 / (2.0 * 0.024 * 0.024));
+    let elevGauss = exp(-dSub * dSub / (2.0 * 0.068 * 0.068));
+    let horizonCut = 1.0 - smoothstep(-0.05, -0.01, viewElev);
+    let glintSparkle = 0.92 + 0.08 * sin(dSub * 62.0 + animT * 0.55);
+    rgb += sp_vec3(sp.subsunCol.rgb) * sp_f(azGauss * elevGauss * horizonCut * glintSparkle * subsunW);
   }
 
   let maxHdr = sp.camUp.w;
