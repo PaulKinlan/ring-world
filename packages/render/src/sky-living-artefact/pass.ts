@@ -510,26 +510,25 @@ export class SkyLivingArtefactPass implements RenderPass {
     }
 
     const shared = hifiCtx.sharedColorPass;
-    let pass: GPURenderPassEncoder;
-    let ownPass = false;
-    if (shared?.hasDepth) {
-      pass = shared.encoder;
-    } else {
-      this.#color.view = ctx.colorView;
-      this.#depth.view = ctx.depthView;
-      pass = ctx.encoder.beginRenderPass(this.#passDesc);
-      ownPass = true;
-    }
-    const clipScissor = (scW < fbW || scH < fbH) && typeof pass.setScissorRect === 'function';
+    const useShared = Boolean(shared?.hasDepth);
+    let pass: GPURenderPassEncoder | undefined;
     let scissorApplied = false;
     try {
-      if (!ownPass && typeof pass.setViewport === 'function') {
+      if (useShared && shared) {
+        pass = shared.encoder;
+      } else {
+        this.#color.view = ctx.colorView;
+        this.#depth.view = ctx.depthView;
+        pass = ctx.encoder.beginRenderPass(this.#passDesc);
+      }
+      const clipScissor = (scW < fbW || scH < fbH) && typeof pass.setScissorRect === 'function';
+      if (useShared && typeof pass.setViewport === 'function') {
         pass.setViewport(0, 0, fbW, fbH, 0, 1);
       }
       if (clipScissor) {
         pass.setScissorRect(scX, scY, scW, scH);
         scissorApplied = true;
-      } else if (!ownPass && typeof pass.setScissorRect === 'function') {
+      } else if (useShared && typeof pass.setScissorRect === 'function') {
         pass.setScissorRect(0, 0, fbW, fbH);
       }
       pass.setPipeline(pipeline);
@@ -537,11 +536,15 @@ export class SkyLivingArtefactPass implements RenderPass {
       pass.draw(6, quadCount);
       this.lastDrawCalls = 1;
     } finally {
-      if (scissorApplied) pass.setScissorRect(0, 0, fbW, fbH);
-      if (ownPass) {
-        pass.end();
-        this.#color.view = undefined as unknown as GPUTextureView;
-        this.#depth.view = undefined as unknown as GPUTextureView;
+      if (useShared) {
+        if (scissorApplied && pass) pass.setScissorRect(0, 0, fbW, fbH);
+      } else {
+        try {
+          pass?.end();
+        } finally {
+          this.#color.view = undefined as unknown as GPUTextureView;
+          this.#depth.view = undefined as unknown as GPUTextureView;
+        }
       }
     }
   }

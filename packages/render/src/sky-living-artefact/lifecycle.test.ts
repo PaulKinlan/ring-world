@@ -2,12 +2,14 @@ import type { Condition, RingSpec } from '@arcward/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { SkyLivingArtefactPass } from './pass.ts';
+import { SKY_LIVING_ARTEFACT_SHADER_WGSL, SkyLivingArtefactPass } from './pass.ts';
 
 const MOCK_GPU_SHADER_STAGE = { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
 const MOCK_GPU_BUFFER_USAGE = { UNIFORM: 64, COPY_DST: 8 };
 
-function makeMockGpu(options: { failPipeline?: boolean; failDraw?: boolean } = {}) {
+function makeMockGpu(
+  options: { failPipeline?: boolean; failDraw?: boolean; failBeginPass?: boolean } = {},
+) {
   const destroyed: string[] = [];
   const draws: Array<{ vertexCount: number; instanceCount?: number }> = [];
   const viewports: Array<[number, number, number, number, number, number]> = [];
@@ -79,6 +81,7 @@ function makeMockGpu(options: { failPipeline?: boolean; failDraw?: boolean } = {
     const encoder = {
       beginRenderPass: vi.fn((desc: GPURenderPassDescriptor) => {
         passDescs.push(desc);
+        if (options.failBeginPass) throw new Error('mock beginRenderPass failure');
         passBegins++;
         return makePassEncoder(false);
       }),
@@ -340,5 +343,30 @@ describe('SkyLivingArtefactPass lifecycle, fast-skip, scissor, and sharedColorPa
     expect(colors[0]?.view).toBeUndefined();
     expect(desc?.depthStencilAttachment?.view).toBeUndefined();
     pass.destroy();
+  });
+
+  it('clears #color.view and #depth.view when standalone beginRenderPass throws and guards signals.wgsl bounds/nearP.w/u32', async () => {
+    const gpu = makeMockGpu({ failBeginPass: true });
+    const pass = new SkyLivingArtefactPass();
+    const wrecked = makeSquaresRing('wrecked');
+    const initP = pass.init(gpu.device, wrecked);
+    gpu.finishAsyncPipeline();
+    await initP;
+
+    expect(() =>
+      pass.encode(gpu.makeCtx({ ring: wrecked, pitch: 0.45, useShared: false }).ctx),
+    ).toThrow('mock beginRenderPass failure');
+    expect(gpu.getPassCounts()).toEqual({ passBegins: 0, passEnds: 0, sharedEnds: 0 });
+    const desc = gpu.passDescs.at(-1);
+    const colors = Array.from(desc?.colorAttachments ?? []);
+    expect(colors[0]?.view).toBeUndefined();
+    expect(desc?.depthStencilAttachment?.view).toBeUndefined();
+    pass.destroy();
+
+    expect(SKY_LIVING_ARTEFACT_SHADER_WGSL).toContain('let quadIdx = min(inst, 15u);');
+    expect(SKY_LIVING_ARTEFACT_SHADER_WGSL).toContain('let validW = abs(nearP.w) > 1e-6;');
+    expect(SKY_LIVING_ARTEFACT_SHADER_WGSL).toContain('let safeW = select(1.0, nearP.w, validW);');
+    expect(SKY_LIVING_ARTEFACT_SHADER_WGSL).toContain('let q = u.quads[min(in.quadIdx, 15u)];');
+    expect(SKY_LIVING_ARTEFACT_SHADER_WGSL).toContain('let kind = u32(max(q.d.x + 0.5, 0.0));');
   });
 });
