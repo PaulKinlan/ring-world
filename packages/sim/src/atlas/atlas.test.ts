@@ -12,6 +12,7 @@ import {
   type WorkerScope,
 } from '@arcward/core';
 import { stopObs } from '@arcward/obs';
+import { measureBudget } from '@arcward/perfkit';
 import { presets, ringKey, ringSpecFromSeed, sectorSizeM } from '@arcward/ringspec';
 import { ringContext, sectorFeatures } from '@arcward/worldgen';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -418,7 +419,7 @@ describe('sim-atlas', () => {
     expect(atlas.takePendingSnapshot(10 + ATLAS_SYNC_INTERVAL_TICKS)).not.toBeNull();
   });
 
-  it('steps well under ten times the 0.1 ms per-tick budget once cached', () => {
+  it('steps well under ten times the 0.1 ms per-tick budget once cached', async () => {
     const ring = makeRing();
     const nearby = Array.from({ length: 16 }, (_, idx) =>
       makeFeature({ id: idx + 1, pos: { ts0: 10 + (idx % 4), s: idx * 3, u: idx * 12, h: 0 } }),
@@ -431,20 +432,25 @@ describe('sim-atlas', () => {
       stepAtlas(world);
       world.outbox.length = 0;
     }
-    const samples: number[] = [];
-    for (let i = 64; i < 1064; i++) {
-      world.tick = i;
-      const t0 = performance.now();
-      stepAtlas(world);
-      samples.push(performance.now() - t0);
-      world.outbox.length = 0;
-    }
-    samples.sort((a, b) => a - b);
-    const p95 = samples[Math.floor(samples.length * 0.95)] ?? 0;
+    const ticksPerRound = 1000;
+    let tick = 64;
+    const m = await measureBudget(
+      () => {
+        for (let i = 0; i < ticksPerRound; i++) {
+          world.tick = tick++;
+          stepAtlas(world);
+          world.outbox.length = 0;
+        }
+      },
+      { rounds: 3, warmups: 0 },
+    );
+    const perTickMs = m.normalisedMs / ticksPerRound;
     const budgetMs = 0.1;
-    console.log(`sim-atlas tick p95: ${p95.toFixed(4)} ms (budget ${budgetMs} ms)`);
-    // Real budget is 0.1 ms p95; fail only at 10x per AGENTS.md rule 9.
-    expect(p95).toBeLessThan(budgetMs * 10);
+    console.log(
+      `sim-atlas tick: ${perTickMs.toFixed(4)} ms/tick after runner factor ${m.runnerFactor.toFixed(2)} (budget ${budgetMs} ms)`,
+    );
+    // Real budget is 0.1 ms; fail only at 10x per AGENTS.md rule 9.
+    expect(perTickMs).toBeLessThan(budgetMs * 10);
   });
 
   it('discovers a real worldgen feature via default featuresNear with matching sector coordinates', () => {

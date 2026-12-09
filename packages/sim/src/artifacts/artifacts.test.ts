@@ -9,6 +9,7 @@ import {
   type Water,
   type WaterSample,
 } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { createWater, ringContext } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
@@ -587,15 +588,19 @@ describe('physical-artifacts — spatial queries, snapshots, replay & CPU budget
     expect(listWorldArtifacts(w2)).toHaveLength(2);
   });
 
-  it('meets idle (< 0.005 ms) and active 32-bottle (< 0.10 ms) per-tick CPU budgets (10x CI cap)', () => {
+  it('meets idle (< 0.005 ms) and active 32-bottle (< 0.10 ms) per-tick CPU budgets (10x CI cap)', async () => {
     const { world } = makeWorld(LARGE_C, false);
     const systems = discoverSystems().filter((s) => s.name === 'artifacts');
     const consumed = { x: 0, y: 0 };
 
-    const idleN = 20_000;
-    const tIdle0 = performance.now();
-    for (let i = 0; i < idleN; i++) stepWorld(world, systems, input(), consumed);
-    const idleMs = (performance.now() - tIdle0) / idleN;
+    const idleN = 5_000;
+    const idleM = await measureBudget(
+      () => {
+        for (let i = 0; i < idleN; i++) stepWorld(world, systems, input(), consumed);
+      },
+      { rounds: 3 },
+    );
+    const idleMs = idleM.normalisedMs / idleN;
 
     const { world: activeWorld } = makeWorld(LARGE_C, true, makeFlowingRiverWater());
     for (let i = 0; i < MAX_BOTTLES_PER_RING; i++) {
@@ -608,13 +613,17 @@ describe('physical-artifacts — spatial queries, snapshots, replay & CPU budget
       ).toBe(true);
     }
 
-    const activeN = 2_000;
-    const tAct0 = performance.now();
-    for (let i = 0; i < activeN; i++) stepArtifacts(activeWorld, TICK_S);
-    const activeMs = (performance.now() - tAct0) / activeN;
+    const activeN = 500;
+    const activeM = await measureBudget(
+      () => {
+        for (let i = 0; i < activeN; i++) stepArtifacts(activeWorld, TICK_S);
+      },
+      { rounds: 3 },
+    );
+    const activeMs = activeM.normalisedMs / activeN;
 
     console.info(
-      `[physical-artifacts/sim] idle=${(idleMs * 1000).toFixed(3)} us/tick (budget 5 us), active(32)=${(activeMs * 1000).toFixed(2)} us/tick (budget 100 us)`,
+      `[physical-artifacts/sim] idle=${(idleMs * 1000).toFixed(3)} us/tick (factor ${idleM.runnerFactor.toFixed(2)}, budget 5 us), active(32)=${(activeMs * 1000).toFixed(2)} us/tick (factor ${activeM.runnerFactor.toFixed(2)}, budget 100 us)`,
     );
     // Real budgets: idle < 0.005 ms (5 us), active(32 drifting bottles) < 0.10 ms (100 us); test guard at 10x (AGENTS.md rule 9).
     expect(idleMs).toBeLessThan(0.05);

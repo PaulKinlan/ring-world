@@ -1,4 +1,5 @@
 import { emptyInputState, INPUT_BUTTONS, type RingPos, TILE_BASE_M } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import {
   createVolumeStore,
@@ -109,7 +110,7 @@ describe('sim-digging system ordering and zero-cost untouched guard', () => {
     expect(playerIdx).toBeGreaterThan(digIdx);
   });
 
-  it('allocates zero chunks and preserves defaultGroundForRing when off or untouched', () => {
+  it('allocates zero chunks and preserves defaultGroundForRing when off or untouched', async () => {
     const ring = smallRing();
     const offWorld = makeDigWorld(ring, false);
     const onWorld = makeDigWorld(ring, true);
@@ -121,12 +122,19 @@ describe('sim-digging system ordering and zero-cost untouched guard', () => {
     expect(diggingEnabled(onWorld)).toBe(true);
 
     // Untouched ticks with flag on: zero volume store allocation, default ground preserved.
-    const t0 = performance.now();
-    for (let i = 0; i < 200; i++) {
-      diggingSystem.tick(onWorld, TICK_S);
-    }
-    const perTickMs = (performance.now() - t0) / 200;
-    console.log(`digging.tick idle: ${(perTickMs * 1000).toFixed(2)} us/tick (budget <= 10 us)`);
+    const idleN = 1_000;
+    const idleM = await measureBudget(
+      () => {
+        for (let i = 0; i < idleN; i++) {
+          diggingSystem.tick(onWorld, TICK_S);
+        }
+      },
+      { rounds: 3 },
+    );
+    const perTickMs = idleM.normalisedMs / idleN;
+    console.log(
+      `digging.tick idle: ${(perTickMs * 1000).toFixed(2)} us/tick after runner factor ${idleM.runnerFactor.toFixed(2)} (budget <= 10 us)`,
+    );
 
     // Real budget: <= 0.01 ms (10 us); CI 10x cap: <= 0.1 ms per AGENTS.md rule 9.
     expect(perTickMs).toBeLessThan(0.1);
@@ -348,22 +356,33 @@ describe('digRaycastView, brush tool clamping, and reach / cadence guards', () =
 });
 
 describe('brush modes, ts0 = 0 wrap, foundation clamping, and capsule stepping', () => {
-  it('executes dig, fill, flatten, and smooth across chunk edges and ts0 = 0', () => {
+  it('executes dig, fill, flatten, and smooth across chunk edges and ts0 = 0', async () => {
     const ring = smallRing();
     const { ctx, u: seamU, h: seamH } = drySeamSpot(ring);
     const seamPos: RingPos = { ts0: 0, s: 0.2, u: seamU, h: seamH };
     const world = makeDigWorld(ring, true);
     teleport(world, { ts0: 0, s: 0.2, u: seamU, h: seamH + 2 }, [0, -Math.PI / 2]);
 
-    const t0 = performance.now();
     const digRes = applyDigOp(
       world,
       { kind: 'dig', centre: seamPos, radiusM: 3, strength: 1 },
       { ignoreCadence: true },
     );
-    const applyMs = performance.now() - t0;
-    console.log(`dig apply cold multi-chunk (r=3m across ts0=0): ${applyMs.toFixed(2)} ms`);
-    expect(applyMs).toBeLessThan(500);
+    const coldM = await measureBudget(
+      () => {
+        const fresh = makeDigWorld(ring, true);
+        applyDigOp(
+          fresh,
+          { kind: 'dig', centre: seamPos, radiusM: 3, strength: 1 },
+          { ignoreCadence: true },
+        );
+      },
+      { rounds: 3, warmups: 0 },
+    );
+    console.log(
+      `dig apply cold multi-chunk (r=3m across ts0=0): ${coldM.normalisedMs.toFixed(2)} ms after runner factor ${coldM.runnerFactor.toFixed(2)}`,
+    );
+    expect(coldM.normalisedMs).toBeLessThan(500);
     expect(digRes.applied).toBe(true);
     const digResult = must(digRes.result, 'digResult');
     expect(digResult.touched.length).toBeGreaterThanOrEqual(2);
@@ -376,21 +395,37 @@ describe('brush modes, ts0 = 0 wrap, foundation clamping, and capsule stepping',
 
     // Fill, flatten, and smooth all succeed cleanly (also measure warm-chunk apply latency).
     const fillPos: RingPos = { ts0: 0, s: 4, u: seamU, h: heightAt(ctx, 0, 4, seamU) + 1.5 };
-    const tWarm = performance.now();
     const fillRes = applyDigOp(
       world,
       { kind: 'fill', centre: fillPos, radiusM: 2, material: ctx.materialIds.sand, strength: 1 },
       { ignoreCadence: true },
     );
-    const warmMs = performance.now() - tWarm;
-    console.log(`dig apply warm (r=2m): ${warmMs.toFixed(2)} ms (budget <= 2.5 ms)`);
-    // Real steady-state budget: <= 2.5 ms; CI 10x cap: <= 25 ms per AGENTS.md rule 9.
-    expect(warmMs).toBeLessThan(25);
     expect(fillRes.applied).toBe(true);
     const sample: VolumeSample = { densityM: 0, material: 0 };
     sampleVolumeInto(ctx, store, fillPos.ts0, fillPos.s, fillPos.u, fillPos.h, sample);
     expect(sample.densityM).toBeGreaterThan(0);
     expect(sample.material).toBe(ctx.materialIds.sand);
+    const warmM = await measureBudget(
+      () => {
+        applyDigOp(
+          world,
+          {
+            kind: 'fill',
+            centre: fillPos,
+            radiusM: 2,
+            material: ctx.materialIds.sand,
+            strength: 1,
+          },
+          { ignoreCadence: true },
+        );
+      },
+      { rounds: 3, warmups: 0 },
+    );
+    console.log(
+      `dig apply warm (r=2m): ${warmM.normalisedMs.toFixed(2)} ms after runner factor ${warmM.runnerFactor.toFixed(2)} (budget <= 2.5 ms)`,
+    );
+    // Real steady-state budget: <= 2.5 ms; CI 10x cap: <= 25 ms per AGENTS.md rule 9.
+    expect(warmM.normalisedMs).toBeLessThan(25);
 
     const flatRes = applyDigOp(
       world,

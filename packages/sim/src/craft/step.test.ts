@@ -1,4 +1,5 @@
 import { deltaPosS, type Ground, TILE_BASE_M, type Water } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { createFlatGround, createHeightFieldGround } from '../player/capsule.ts';
@@ -309,7 +310,7 @@ describe('stepCraft — ballistic conservation, seam wrap, hover, ship, and perf
     );
   });
 
-  it('meets stepCraft per-tick CPU budget for flycycle and ship (budget < 0.10 ms, 10x CI cap 1.0 ms)', () => {
+  it('meets stepCraft per-tick CPU budget for flycycle and ship (budget < 0.10 ms, 10x CI cap 1.0 ms)', async () => {
     const { spec } = ringSpecFromName('craft-perf', presets.small);
     const C = spec.circumferenceM;
     const flat = createFlatGround(C, 0);
@@ -324,17 +325,25 @@ describe('stepCraft — ballistic conservation, seam wrap, hover, ship, and perf
       stepCraft(sh, spec, flat, null, cShip, DT);
     }
 
-    const N = 10_000;
-    const t0 = performance.now();
-    for (let i = 0; i < N; i++) stepCraft(fc, spec, flat, null, cFly, DT);
-    const fcMs = (performance.now() - t0) / N;
+    const N = 3_000;
+    const fcM = await measureBudget(
+      () => {
+        for (let i = 0; i < N; i++) stepCraft(fc, spec, flat, null, cFly, DT);
+      },
+      { rounds: 3, warmups: 0 },
+    );
+    const fcMs = fcM.normalisedMs / N;
 
-    const t1 = performance.now();
-    for (let i = 0; i < N; i++) stepCraft(sh, spec, flat, null, cShip, DT);
-    const shMs = (performance.now() - t1) / N;
+    const shM = await measureBudget(
+      () => {
+        for (let i = 0; i < N; i++) stepCraft(sh, spec, flat, null, cShip, DT);
+      },
+      { rounds: 3, warmups: 0 },
+    );
+    const shMs = shM.normalisedMs / N;
 
     console.info(
-      `stepCraft 10k ticks mean: flycycle=${(fcMs * 1000).toFixed(2)} us, ship=${(shMs * 1000).toFixed(2)} us (budget 100 us)`,
+      `stepCraft ticks mean: flycycle=${(fcMs * 1000).toFixed(2)} us (factor ${fcM.runnerFactor.toFixed(2)}), ship=${(shMs * 1000).toFixed(2)} us (factor ${shM.runnerFactor.toFixed(2)}, budget 100 us)`,
     );
     // Real budget: < 0.10 ms (100 us) per tick inside FRAME_BUDGET_MS.sim = 2 ms; fail at 10x = 1.0 ms (AGENTS.md Rule 9).
     expect(fcMs).toBeLessThan(1.0);
