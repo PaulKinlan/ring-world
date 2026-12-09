@@ -789,8 +789,10 @@ export class DiggingPass implements FrameHookPass {
 
     const shared = ctx.sharedColorPass;
     if (useEqual && shared?.hasDepth) {
-      const fbW = Number.isFinite(ctx.width) ? Math.floor(ctx.width) : 0;
-      const fbH = Number.isFinite(ctx.height) ? Math.floor(ctx.height) : 0;
+      const rawW = ctx.targets?.internalWidth ?? ctx.width;
+      const rawH = ctx.targets?.internalHeight ?? ctx.height;
+      const fbW = Number.isFinite(rawW) ? Math.floor(rawW) : 0;
+      const fbH = Number.isFinite(rawH) ? Math.floor(rawH) : 0;
       if (fbW > 0 && fbH > 0) {
         if (typeof shared.encoder.setViewport === 'function') {
           shared.encoder.setViewport(0, 0, fbW, fbH, 0, 1);

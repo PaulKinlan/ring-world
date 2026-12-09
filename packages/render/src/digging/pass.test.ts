@@ -371,6 +371,26 @@ describe('DiggingPass lifecycle and option guards', () => {
       expect(sharedEnc.drawIndexed).toHaveBeenCalledTimes(1);
       expect(sharedEnc.end).not.toHaveBeenCalled();
 
+      // 1b. Under M1.5 TAA dynamic resolution, viewport/scissor use targets.internalWidth/Height.
+      const dynEnc = makePassStub();
+      pass.encode(
+        makeCtx({
+          prepassRan: true,
+          width: 1920,
+          height: 1080,
+          targets: { internalWidth: 1280, internalHeight: 720 } as HifiFrameContext['targets'],
+          sharedColorPass: {
+            encoder: dynEnc as unknown as GPURenderPassEncoder,
+            hasDepth: true,
+          },
+        }),
+      );
+      expect(beginRenderPassCalls).toBe(0);
+      expect(dynEnc.setViewport).toHaveBeenCalledWith(0, 0, 1280, 720, 0, 1);
+      expect(dynEnc.setScissorRect).toHaveBeenCalledWith(0, 0, 1280, 720);
+      expect(dynEnc.drawIndexed).toHaveBeenCalledTimes(1);
+      expect(dynEnc.end).not.toHaveBeenCalled();
+
       // 2. Fallback when sharedColorPass is depthless (!hasDepth).
       pass.encode(
         makeCtx({
