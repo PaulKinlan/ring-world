@@ -11,12 +11,15 @@ import {
   type SubmitEditClientResult,
 } from './client.ts';
 import {
+  classifySharedEditAuthor,
+  filterSharedEditEntries,
   isSharedEditsCleanViewActive,
   isSharedWorldPathname,
   SHARED_EDITS_DELTA_EVENT,
   SHARED_EDITS_OP_EVENT,
   SHARED_EDITS_STATUS_EVENT,
   SHARED_EDITS_TOGGLE_KEY,
+  type SharedEditActivityFilter,
   type SharedEditDeltaEventDetail,
   type SharedEditOpInput,
   type SharedEditsStatus,
@@ -25,8 +28,9 @@ import {
 } from './types.ts';
 
 const STYLE_ATTR = 'data-aw-shared-edits-style';
+const MAX_FEED_ITEMS = 6;
 
-const HUD_CSS = `
+export const SHARED_EDITS_HUD_CSS = `
 .aw-se-root {
   position: fixed;
   top: 60px;
@@ -71,7 +75,7 @@ body:has(.aw-ui.aw-clean) .aw-se-root {
   outline-offset: 2px;
 }
 .aw-se-drawer {
-  width: 272px;
+  width: 304px;
   max-width: calc(100vw - 28px);
   border-radius: 12px;
   border: 1px solid rgba(148, 163, 184, 0.4);
@@ -138,16 +142,97 @@ body:has(.aw-ui.aw-clean) .aw-se-root {
   background: rgba(14, 116, 144, 0.92);
   border-color: #7dd3fc;
 }
+.aw-se-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.aw-se-filter-btn {
+  appearance: none;
+  border: 1px solid rgba(148, 163, 184, 0.42);
+  border-radius: 999px;
+  background: #172033;
+  color: #f1f5f9;
+  padding: 3px 9px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  min-height: 26px;
+}
+.aw-se-filter-btn:focus-visible {
+  outline: 2px solid #38bdf8;
+  outline-offset: 2px;
+}
+.aw-se-filter-btn[aria-pressed="true"] {
+  background: #0369a1;
+  border-color: #7dd3fc;
+  color: #f8fafc;
+}
+.aw-se-filter-count {
+  font-size: 11px;
+  color: #bae6fd;
+  line-height: 1.35;
+}
+.aw-se-feed {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 148px;
+  overflow-y: auto;
+  padding-top: 4px;
+  border-top: 1px solid rgba(148, 163, 184, 0.22);
+}
+.aw-se-feed-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  font-size: 11px;
+}
+.aw-se-feed-text {
+  color: #e2e8f0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1 1 auto;
+}
+.aw-se-author-badge {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  padding: 1px 7px;
+  font-size: 10px;
+  font-weight: 700;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+.aw-se-author-badge--agent {
+  background: #0f2942;
+  border: 1px solid rgba(56, 189, 248, 0.6);
+  color: #e0f2fe;
+}
+.aw-se-author-badge--human {
+  background: #133126;
+  border: 1px solid rgba(74, 222, 128, 0.55);
+  color: #dcfce7;
+}
 @media (prefers-reduced-motion: reduce) {
   .aw-se-pill,
-  .aw-se-btn {
+  .aw-se-btn,
+  .aw-se-filter-btn {
     transition: none;
   }
 }
 @media (forced-colors: active) {
   .aw-se-pill,
   .aw-se-drawer,
-  .aw-se-btn {
+  .aw-se-btn,
+  .aw-se-filter-btn,
+  .aw-se-author-badge {
     forced-color-adjust: auto;
     border: 1px solid CanvasText;
   }
@@ -164,7 +249,7 @@ function acquireHudStyle(doc: Document): () => void {
   }
   const style = doc.createElement('style');
   style.setAttribute(STYLE_ATTR, '1');
-  style.textContent = HUD_CSS;
+  style.textContent = SHARED_EDITS_HUD_CSS;
   (doc.head ?? doc.documentElement)?.appendChild(style);
   styleRefCounts.set(doc, { node: style, refs: 1 });
   return () => releaseHudStyle(doc);
@@ -208,6 +293,8 @@ export interface SharedEditsController {
   readonly open: boolean;
   setOpen(open: boolean): void;
   toggleOpen(): boolean;
+  getFilter(): SharedEditActivityFilter;
+  setFilter(filter: SharedEditActivityFilter): void;
   submitEdit(input: SharedEditOpInput): SubmitEditClientResult;
   status(): SharedEditsStatus;
   stop(): void;
@@ -245,15 +332,81 @@ export function attachSharedEdits(
 
   let stopped = false;
   let drawerOpen = false;
+  let activeFilter: SharedEditActivityFilter = 'all';
 
   let pillBtn: HTMLButtonElement | null = null;
   let drawerEl: HTMLDivElement | null = null;
   let modeMetaEl: HTMLDivElement | null = null;
   let countsEl: HTMLDivElement | null = null;
   let noticeEl: HTMLDivElement | null = null;
+  let filterCountEl: HTMLDivElement | null = null;
+  let feedEl: HTMLDivElement | null = null;
+  let filterButtons: Map<SharedEditActivityFilter, HTMLButtonElement> = new Map();
   let hideAgentsBtn: HTMLButtonElement | null = null;
   let rootEl: HTMLDivElement | null = null;
   let releaseStyle: (() => void) | null = null;
+
+  const clearElementChildren = (node: HTMLDivElement): void => {
+    if (typeof node.replaceChildren === 'function') {
+      node.replaceChildren();
+      return;
+    }
+    const raw = node as unknown as {
+      firstChild?: Node | null;
+      removeChild?: (c: Node) => void;
+      children?: unknown[];
+    };
+    if (typeof raw.removeChild === 'function') {
+      while (raw.firstChild) raw.removeChild(raw.firstChild);
+    } else if (Array.isArray(raw.children)) {
+      raw.children.length = 0;
+    }
+  };
+
+  const renderActivityFeed = (): void => {
+    if (stopped || !filterCountEl || !feedEl || !doc) return;
+    for (const [key, btn] of filterButtons) {
+      btn.setAttribute('aria-pressed', String(activeFilter === key));
+    }
+    const allOps = client.activeOps();
+    let agentTotal = 0;
+    let humanTotal = 0;
+    for (const op of allOps) {
+      if (classifySharedEditAuthor(op.authorId, op.authorKind).kind === 'agent') agentTotal += 1;
+      else humanTotal += 1;
+    }
+    const visible = filterSharedEditEntries(allOps, activeFilter);
+    const filterTag =
+      activeFilter === 'agent' ? 'AI Agents' : activeFilter === 'human' ? 'Humans' : 'All';
+    filterCountEl.textContent =
+      visible.length > 0
+        ? `Showing ${visible.length} (${filterTag}) · ${agentTotal} AI · ${humanTotal} Explorer`
+        : `No matching ${filterTag.toLowerCase()} edits (${agentTotal} AI · ${humanTotal} Explorer)`;
+
+    clearElementChildren(feedEl);
+    const slice = visible.slice(0, MAX_FEED_ITEMS);
+    for (const op of slice) {
+      const attr = classifySharedEditAuthor(op.authorId, op.authorKind);
+      const row = doc.createElement('div');
+      row.className = 'aw-se-feed-item';
+      row.setAttribute('data-author-kind', attr.kind);
+
+      const badge = doc.createElement('span');
+      badge.className =
+        attr.kind === 'agent'
+          ? 'aw-se-author-badge aw-se-author-badge--agent'
+          : 'aw-se-author-badge aw-se-author-badge--human';
+      badge.textContent = attr.badgeLabel;
+
+      const text = doc.createElement('span');
+      text.className = 'aw-se-feed-text';
+      text.textContent = `${op.kind}:${op.action} · ${op.entityId} · ${attr.displayAuthor}`;
+
+      row.appendChild(badge);
+      row.appendChild(text);
+      feedEl.appendChild(row);
+    }
+  };
 
   const renderHud = (st: SharedEditsStatus): void => {
     if (stopped || !pillBtn || !modeMetaEl || !countsEl || !noticeEl || !hideAgentsBtn) return;
@@ -274,12 +427,15 @@ export function attachSharedEdits(
     noticeEl.textContent = st.lastNotice ?? '';
     hideAgentsBtn.setAttribute('aria-pressed', String(st.hideAgents));
     hideAgentsBtn.textContent = st.hideAgents ? 'AI Edits: Hidden' : 'Hide AI Edits';
+    renderActivityFeed();
   };
 
   const client = createSharedEditsClient({
     origin: opts.origin,
     ringKey: app.spec?.name ?? '',
     circumferenceM: app.spec?.circumferenceM ?? 262_144,
+    ends: app.spec?.ends,
+    bands: app.spec?.bands,
     authorId: opts.authorId,
     sharedMode,
     fetchFn: opts.fetchFn,
@@ -293,6 +449,7 @@ export function attachSharedEdits(
       dispatchDocEvent(doc, SHARED_EDITS_STATUS_EVENT, st);
     },
     onDelta: (detail: SharedEditDeltaEventDetail) => {
+      renderActivityFeed();
       dispatchDocEvent(doc, SHARED_EDITS_DELTA_EVENT, detail);
     },
   });
@@ -310,6 +467,12 @@ export function attachSharedEdits(
   const toggleOpen = (): boolean => {
     setOpen(!drawerOpen);
     return drawerOpen;
+  };
+
+  const setFilter = (next: SharedEditActivityFilter): void => {
+    if (stopped) return;
+    activeFilter = next === 'agent' || next === 'human' ? next : 'all';
+    renderActivityFeed();
   };
 
   const focusPillButton = (): void => {
@@ -414,11 +577,49 @@ export function attachSharedEdits(
     actions.appendChild(undoBtn);
     actions.appendChild(rollbackBtn);
 
+    const filters = doc.createElement('div');
+    filters.className = 'aw-se-filters';
+    filters.setAttribute('role', 'group');
+    filters.setAttribute('aria-label', 'Filter edits by author');
+    filterButtons = new Map();
+    const filterDefs: readonly { readonly id: SharedEditActivityFilter; readonly label: string }[] =
+      [
+        { id: 'all', label: 'All' },
+        { id: 'agent', label: 'AI Agents' },
+        { id: 'human', label: 'Humans' },
+      ];
+    for (const def of filterDefs) {
+      const btn = doc.createElement('button');
+      btn.type = 'button';
+      btn.className = 'aw-se-filter-btn';
+      btn.setAttribute('data-filter', def.id);
+      btn.setAttribute('aria-pressed', String(activeFilter === def.id));
+      btn.textContent = def.label;
+      btn.addEventListener('click', () => {
+        setFilter(def.id);
+      });
+      filterButtons.set(def.id, btn);
+      filters.appendChild(btn);
+    }
+
+    filterCountEl = doc.createElement('div');
+    filterCountEl.className = 'aw-se-filter-count';
+    filterCountEl.setAttribute('role', 'status');
+    filterCountEl.setAttribute('aria-live', 'polite');
+    filterCountEl.setAttribute('data-se-filter-count', '1');
+
+    feedEl = doc.createElement('div');
+    feedEl.className = 'aw-se-feed';
+    feedEl.setAttribute('data-se-feed', '1');
+
     drawerEl.appendChild(head);
     drawerEl.appendChild(modeMetaEl);
     drawerEl.appendChild(countsEl);
     drawerEl.appendChild(noticeEl);
     drawerEl.appendChild(actions);
+    drawerEl.appendChild(filters);
+    drawerEl.appendChild(filterCountEl);
+    drawerEl.appendChild(feedEl);
 
     pillBtn = doc.createElement('button');
     pillBtn.type = 'button';
@@ -476,6 +677,7 @@ export function attachSharedEdits(
       next.spec?.name ?? '',
       next.spec?.circumferenceM ?? 262_144,
       isSharedWorldPathname(nextPath),
+      { ends: next.spec?.ends, bands: next.spec?.bands },
     );
     if (next.spawn) client.setPosition(next.spawn);
   });
@@ -489,6 +691,8 @@ export function attachSharedEdits(
     },
     setOpen,
     toggleOpen,
+    getFilter: () => activeFilter,
+    setFilter,
     submitEdit: (input) => client.submitEdit(input),
     status: () => client.status(),
     stop(): void {
@@ -506,6 +710,9 @@ export function attachSharedEdits(
       modeMetaEl = null;
       countsEl = null;
       noticeEl = null;
+      filterCountEl = null;
+      feedEl = null;
+      filterButtons.clear();
       hideAgentsBtn = null;
       safeCall(releaseStyle);
       releaseStyle = null;

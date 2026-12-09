@@ -4,6 +4,26 @@ import type { App, LiveViewPose } from '../app.ts';
 import { attachSharedEdits } from './boot.ts';
 import { SHARED_EDITS_OP_EVENT } from './types.ts';
 
+function parseRgb(color: string): [number, number, number] {
+  const m = color.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+  if (!m) return [0, 0, 0];
+  return [Number(m[1]), Number(m[2]), Number(m[3])];
+}
+
+function relativeLuminance([r, g, b]: [number, number, number]): number {
+  const lin = [r, g, b].map((c) => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * (lin[0] ?? 0) + 0.7152 * (lin[1] ?? 0) + 0.0722 * (lin[2] ?? 0);
+}
+
+function contrastRatio(fg: string, bg: string): number {
+  const l1 = relativeLuminance(parseRgb(fg));
+  const l2 = relativeLuminance(parseRgb(bg));
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
 function makeFakeApp(): App {
   const live: LiveViewPose = {
     tick: 1,
@@ -113,9 +133,94 @@ describe('shared-edits HUD (browser)', () => {
     const notice = root?.querySelector('.aw-se-notice')?.textContent ?? '';
     expect(notice).toContain('protected 35 m');
 
+    // v2 Attribution filter bar (All / AI Agents / Humans) + badges + WCAG 2.2 AA contrast
+    ctrl.setOpen(true);
+    ctrl.submitEdit({
+      kind: 'build',
+      action: 'place',
+      entityId: 'agent-cairn',
+      authorId: 'agent:claude:scout',
+      authorKind: 'agent',
+      payload: {
+        pos: { ts0: 0, s: 120, u: 10, h: 8 },
+        partKind: 'beacon-mount',
+        material: 'stone',
+        yawDeg: 0,
+      },
+    });
+    ctrl.submitEdit({
+      kind: 'build',
+      action: 'place',
+      entityId: 'human-wall',
+      authorId: 'explorer-paul',
+      authorKind: 'human',
+      payload: {
+        pos: { ts0: 0, s: 140, u: 10, h: 8 },
+        partKind: 'wall',
+        material: 'timber',
+        yawDeg: 0,
+      },
+    });
+    const filterAll = drawer?.querySelector<HTMLButtonElement>('button[data-filter="all"]');
+    const filterAgent = drawer?.querySelector<HTMLButtonElement>('button[data-filter="agent"]');
+    const filterHuman = drawer?.querySelector<HTMLButtonElement>('button[data-filter="human"]');
+    const filterCount = drawer?.querySelector<HTMLElement>('[data-se-filter-count]');
+    expect(filterAll?.getAttribute('aria-pressed')).toBe('true');
+    expect(drawer?.querySelectorAll('.aw-se-feed-item').length).toBe(2);
+    expect(filterCount?.textContent).toContain('1 AI · 1 Explorer');
+
+    filterAgent?.click();
+    expect(ctrl.getFilter()).toBe('agent');
+    expect(drawer?.querySelectorAll('.aw-se-feed-item').length).toBe(1);
+    const agentBadge = drawer?.querySelector<HTMLElement>('.aw-se-author-badge--agent');
+    expect(agentBadge?.textContent).toBe('AI Agent');
+    if (agentBadge) {
+      const st = getComputedStyle(agentBadge);
+      expect(contrastRatio(st.color, st.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+    }
+
+    filterHuman?.click();
+    expect(ctrl.getFilter()).toBe('human');
+    expect(drawer?.querySelectorAll('.aw-se-feed-item').length).toBe(1);
+    const humanBadge = drawer?.querySelector<HTMLElement>('.aw-se-author-badge--human');
+    expect(humanBadge?.textContent).toBe('Explorer');
+    if (humanBadge) {
+      const st = getComputedStyle(humanBadge);
+      expect(contrastRatio(st.color, st.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+    }
+    if (filterHuman) {
+      const st = getComputedStyle(filterHuman);
+      expect(contrastRatio(st.color, st.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+    }
+
     // Clean teardown removes root & ref-counted <style>
     ctrl.stop();
     expect(document.querySelector('[data-panel="shared-edits"]')).toBeNull();
     expect(document.querySelector('style[data-aw-shared-edits-style]')).toBeNull();
+
+    // O'Neill Option B cylinder blocks placement on glass Window Strip and announces via aria-live
+    const cylApp = makeFakeApp();
+    (cylApp.spec as { ends?: 'caps'; bands?: number; circumferenceM: number }).ends = 'caps';
+    (cylApp.spec as { ends?: 'caps'; bands?: number; circumferenceM: number }).bands = 6;
+    (cylApp.spec as { ends?: 'caps'; bands?: number; circumferenceM: number }).circumferenceM =
+      20_480;
+    const cylCtrl = attachSharedEdits(cylApp, {
+      pathname: '/r/island-three',
+      pollIntervalMs: 0,
+    });
+    const winBlock = cylCtrl.submitEdit({
+      kind: 'build',
+      action: 'place',
+      entityId: 'blocked-cairn',
+      payload: {
+        pos: { ts0: 0, s: 4_500, u: 0, h: 5 },
+        partKind: 'beacon-mount',
+        material: 'stone',
+        yawDeg: 0,
+      },
+    });
+    expect(winBlock.ok).toBe(false);
+    expect(document.querySelector('.aw-se-notice')?.textContent).toContain('Window Strip 1/3');
+    cylCtrl.stop();
   });
 });

@@ -45,6 +45,25 @@ export type BuildEditAction = (typeof BUILD_EDIT_ACTIONS)[number];
 
 export type SharedEditAction = DigEditAction | BuildEditAction;
 export type SharedEditAuthorKind = 'human' | 'agent';
+export type SharedEditActivityFilter = 'all' | 'agent' | 'human';
+
+export interface SharedEditAttribution {
+  readonly kind: SharedEditAuthorKind;
+  readonly badgeLabel: 'AI Agent' | 'Explorer';
+  readonly displayAuthor: string;
+}
+
+export interface SharedEditHabitatGuardSpec {
+  readonly ends?: 'rim' | 'caps';
+  readonly bands?: number;
+  readonly circumferenceM: number;
+}
+
+export interface OptionBStripCheck {
+  readonly onWindow: boolean;
+  readonly stripIndex: number;
+  readonly pairCount: number;
+}
 
 export const BUILD_PART_KINDS = [
   'floor',
@@ -165,6 +184,86 @@ export type SharedEditValidationResult =
 export function isSharedWorldPathname(pathname: string | null | undefined): boolean {
   if (typeof pathname !== 'string') return false;
   return pathname === '/w' || pathname.startsWith('/w/');
+}
+
+/**
+ * Classifies an edit author into `AI Agent` (`agent:` prefix or `authorKind === 'agent'`)
+ * versus `Explorer` (human), producing a clean display label.
+ */
+export function classifySharedEditAuthor(
+  authorId: string | null | undefined,
+  authorKind?: SharedEditAuthorKind,
+): SharedEditAttribution {
+  const clean = typeof authorId === 'string' ? authorId.trim() : '';
+  const isAgent = authorKind === 'agent' || clean.toLowerCase().startsWith('agent:');
+  if (isAgent) {
+    const parts = clean.split(':').filter(Boolean);
+    const displayAuthor =
+      parts.length >= 3 ? `${parts[1]}/${parts.slice(2).join(':')}` : clean || 'agent';
+    return { kind: 'agent', badgeLabel: 'AI Agent', displayAuthor };
+  }
+  return { kind: 'human', badgeLabel: 'Explorer', displayAuthor: clean || 'explorer' };
+}
+
+/** Filters & sorts shared-edit entries newest-first by author kind (`all` | `agent` | `human`). */
+export function filterSharedEditEntries(
+  entries: readonly SharedEditOverlayEntry[],
+  filter: SharedEditActivityFilter,
+): SharedEditOverlayEntry[] {
+  const filtered = entries.filter((entry) => {
+    if (filter === 'all') return true;
+    const attr = classifySharedEditAuthor(entry.authorId, entry.authorKind);
+    return attr.kind === filter;
+  });
+  filtered.sort((a, b) => {
+    if (b.createdAt !== a.createdAt) return b.createdAt - a.createdAt;
+    return (b.seq ?? -1) - (a.seq ?? -1);
+  });
+  return filtered;
+}
+
+/**
+ * Resolves total alternating Land + Window strip count for O'Neill Option B cylinders,
+ * handling both even (`bands: 6` -> 6 strips = 3L+3W) and odd (`bands: 3` -> 6 strips = 3L+3W)
+ * conventions cleanly. Returns `0` for Open Rings and Option A continuous cylinders.
+ */
+export function resolveOptionBStripCount(
+  spec: Pick<SharedEditHabitatGuardSpec, 'ends' | 'bands'> | null | undefined,
+): number {
+  if (spec?.ends !== 'caps') return 0;
+  const raw = spec.bands;
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 2) return 0;
+  const n = Math.floor(raw);
+  const pairs = n % 2 === 0 ? Math.min(12, n / 2) : Math.min(12, n);
+  return pairs * 2;
+}
+
+/**
+ * Checks whether a world coordinate `pos` falls on an O'Neill Option B glass window strip
+ * (`ends === 'caps' && bands >= 2`) using exact wrap-safe `s = 0 / C` math.
+ */
+export function isPosOnOneillWindowStrip(
+  pos: Readonly<RingPos>,
+  spec: SharedEditHabitatGuardSpec | null | undefined,
+): OptionBStripCheck {
+  const stripCount = resolveOptionBStripCount(spec);
+  const circ = spec?.circumferenceM ?? 0;
+  if (stripCount <= 0 || !Number.isFinite(circ) || circ <= 0) {
+    return { onWindow: false, stripIndex: 0, pairCount: 0 };
+  }
+  const tilesPerRing = circ / TILE_BASE_M;
+  const wrappedTs0 =
+    Number.isFinite(tilesPerRing) && tilesPerRing > 0 ? floorMod(pos.ts0, tilesPerRing) : 0;
+  const rawS = wrappedTs0 * TILE_BASE_M + (Number.isFinite(pos.s) ? pos.s : 0);
+  const wrappedS = Number.isFinite(rawS) ? floorMod(rawS, circ) : 0;
+  const stripIdx = floorMod(Math.floor((wrappedS / circ) * stripCount), stripCount);
+  const pairCount = stripCount / 2;
+  const stripIndex = Math.floor(stripIdx / 2) + 1;
+  return {
+    onWindow: stripIdx % 2 === 1,
+    stripIndex,
+    pairCount,
+  };
 }
 
 /** Stable string key for a 32 m volume chunk coordinate. */
