@@ -265,7 +265,9 @@ fn resolvePrepare(
   if (onScreen && params.mode.x < 0.5) {
     var h = vec4<f32>(0.0);
     if (distPx < 0.01) {
-      h = textureLoad(historyTex, outCoord, 0);
+      let histDim = max(vec2<i32>(textureDimensions(historyTex)), vec2<i32>(1));
+      let histCoord = clamp(outCoord, vec2<i32>(0), histDim - vec2<i32>(1));
+      h = textureLoad(historyTex, histCoord, 0);
     } else {
       let spread = hi - lo;
       let flatCutoff = max(0.025, 0.02 * centre.x);
@@ -384,7 +386,9 @@ fn resolveSurfaceMotion(
   reproj: mat4x4<f32>,
 ) -> vec3<f32> {
   if (params.mode.y <= 0.5) {
-    let m = textureLoad(motionTex, nearTexel, 0).xy;
+    let mDim = max(vec2<i32>(textureDimensions(motionTex)), vec2<i32>(1));
+    let mCoord = clamp(nearTexel, vec2<i32>(0), mDim - vec2<i32>(1));
+    let m = textureLoad(motionTex, mCoord, 0).xy;
     if (abs(m.x) < MOTION_UNWRITTEN_MIN) {
       return vec3<f32>(m, 1.0);
     }
@@ -398,7 +402,7 @@ fn resolveSurfaceMotion(
 fn fsResolve(v: VsOut) -> @location(0) vec4<f32> {
   let outSize = params.outSize.xy;
   let invOutSize = params.outSize.zw;
-  let inDim = vec2<i32>(textureDimensions(sceneColor));
+  let inDim = max(vec2<i32>(textureDimensions(sceneColor)), vec2<i32>(1));
   let inSize = vec2<f32>(inDim);
   let invInSize = 1.0 / inSize;
   let uv = v.pos.xy * invOutSize;
@@ -475,7 +479,7 @@ fn fsResolve(v: VsOut) -> @location(0) vec4<f32> {
 // accumulated", so switching anti-aliasing on later starts from a clean history.
 @fragment
 fn fsUpscale(v: VsOut) -> @location(0) vec4<f32> {
-  let inSize = vec2<f32>(textureDimensions(sceneColor));
+  let inSize = max(vec2<f32>(textureDimensions(sceneColor)), vec2<f32>(1.0));
   let uv = v.pos.xy * params.outSize.zw;
   // The frame loop sends no jitter when anti-aliasing is off; if it does, undo it.
   let jitterPx = vec2<f32>(frame.jitter.x, -frame.jitter.y) * 0.5 * inSize;

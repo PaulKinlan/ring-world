@@ -591,4 +591,108 @@ describe('frame hooks', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('retries #written after writeBuffer failure, floors output size, clears #color.view on beginRenderPass throw, and clamps WGSL texture bounds (#1528)', async () => {
+    expect(RESOLVE_WGSL).toContain(
+      'let histDim = max(vec2<i32>(textureDimensions(historyTex)), vec2<i32>(1));',
+    );
+    expect(RESOLVE_WGSL).toContain(
+      'let mDim = max(vec2<i32>(textureDimensions(motionTex)), vec2<i32>(1));',
+    );
+    expect(RESOLVE_COMPUTE_WGSL).toContain(
+      'let storageDim = vec2<i32>(textureDimensions(historyOut));',
+    );
+
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', { UNIFORM: 64, COPY_DST: 8 });
+    vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 4, COPY_DST: 2 });
+
+    try {
+      let failFirstWrite = true;
+      let writeCalls = 0;
+      let lastWrittenFloats: number[] = [];
+
+      const device = {
+        createBindGroupLayout: () => ({}) as GPUBindGroupLayout,
+        createShaderModule: () => ({}) as GPUShaderModule,
+        createPipelineLayout: () => ({}) as GPUPipelineLayout,
+        createRenderPipelineAsync: () => Promise.resolve({} as GPURenderPipeline),
+        createComputePipelineAsync: () => Promise.resolve({} as GPUComputePipeline),
+        createSampler: () => ({}) as GPUSampler,
+        createBuffer: () => ({ destroy: vi.fn() }) as unknown as GPUBuffer,
+        createTexture: () =>
+          ({
+            createView: () => ({ id: 'blank-view' }) as unknown as GPUTextureView,
+            destroy: vi.fn(),
+          }) as unknown as GPUTexture,
+        createBindGroup: () => ({}) as GPUBindGroup,
+        queue: {
+          writeTexture: vi.fn(),
+          writeBuffer: (_buf: GPUBuffer, _off: number, data: ArrayBufferLike) => {
+            writeCalls++;
+            lastWrittenFloats = Array.from(new Float32Array(data));
+            if (failFirstWrite) {
+              failFirstWrite = false;
+              throw new Error('transient writeBuffer error');
+            }
+          },
+        },
+      } as unknown as GPUDevice;
+
+      const pass = new ResolvePass();
+      await pass.init(device, {} as RingSpec);
+
+      let lastDesc: GPURenderPassDescriptor | null = null;
+      const outView = { id: 'history-write' } as unknown as GPUTextureView;
+      const makeCtx = (throwOnBegin: boolean) =>
+        ({
+          device,
+          encoder: {
+            beginRenderPass: (desc: GPURenderPassDescriptor) => {
+              lastDesc = desc;
+              if (throwOnBegin) throw new Error('simulated beginRenderPass throw');
+              return {
+                setPipeline: vi.fn(),
+                setBindGroup: vi.fn(),
+                draw: vi.fn(),
+                end: vi.fn(),
+              } as unknown as GPURenderPassEncoder;
+            },
+          } as unknown as GPUCommandEncoder,
+          colorView: { id: 'c' } as unknown as GPUTextureView,
+          depthView: { id: 'd' } as unknown as GPUTextureView,
+          frameUniforms: { id: 'fu' } as unknown as GPUBuffer,
+          quality: 'high',
+          width: 1280,
+          height: 720,
+          targets: {
+            historyWrite: outView,
+            views: { history: { id: 'h' } as unknown as GPUTextureView },
+            internalWidth: 1280,
+            internalHeight: 720,
+            outputWidth: 1280.7,
+            outputHeight: 720.9,
+          },
+        }) as unknown as FrameContext;
+
+      // 1. First encode throws in writeBuffer -> #written must NOT be poisoned, so retry uploads.
+      expect(() => pass.encode(makeCtx(false))).toThrow('transient writeBuffer error');
+      expect(writeCalls).toBe(1);
+      pass.encode(makeCtx(false));
+      expect(writeCalls).toBe(2);
+      expect(lastWrittenFloats[8]).toBe(1280);
+      expect(lastWrittenFloats[9]).toBe(720);
+
+      // 2. Throwing in beginRenderPass must still clear #color.view in finally.
+      expect(() => pass.encode(makeCtx(true))).toThrow('simulated beginRenderPass throw');
+      const colorAtt = [
+        ...((lastDesc as GPURenderPassDescriptor | null)?.colorAttachments ?? []),
+      ][0];
+      expect(colorAtt?.view).toBeUndefined();
+
+      pass.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

@@ -434,8 +434,10 @@ export class ResolvePass implements RenderPass {
     p[6] = this.#falloff;
     // A moving pixel never keeps a longer history than a still one.
     p[7] = Math.min(this.#historyMoving, this.#historyFrames);
-    const outW = Number.isFinite(t.outputWidth) && t.outputWidth >= 1 ? t.outputWidth : 1;
-    const outH = Number.isFinite(t.outputHeight) && t.outputHeight >= 1 ? t.outputHeight : 1;
+    const outW =
+      Number.isFinite(t.outputWidth) && t.outputWidth >= 1 ? Math.floor(t.outputWidth) : 1;
+    const outH =
+      Number.isFinite(t.outputHeight) && t.outputHeight >= 1 ? Math.floor(t.outputHeight) : 1;
     p[8] = outW;
     p[9] = outH;
     p[10] = 1 / outW;
@@ -444,11 +446,14 @@ export class ResolvePass implements RenderPass {
     let dirty = false;
     for (let i = 0; i < PARAM_FLOATS; i++) {
       if (w[i] !== p[i]) {
-        w[i] = p[i] as number;
         dirty = true;
+        break;
       }
     }
-    if (dirty) device.queue.writeBuffer(paramsBuffer, 0, p.buffer, p.byteOffset, p.byteLength);
+    if (dirty) {
+      device.queue.writeBuffer(paramsBuffer, 0, p.buffer, p.byteOffset, p.byteLength);
+      for (let i = 0; i < PARAM_FLOATS; i++) w[i] = p[i] as number;
+    }
     if (taa) this.#reset = false;
 
     const writeTex = (t as { historyWriteTexture?: GPUTexture }).historyWriteTexture;
@@ -477,24 +482,26 @@ export class ResolvePass implements RenderPass {
 
     if (useCompute) {
       const group = this.#computeGroupFor(device, ctx, t.views.motion, history, writeTex);
-      const pass = ctx.encoder.beginComputePass(this.#csDesc);
+      let pass: GPUComputePassEncoder | null = null;
       try {
+        pass = ctx.encoder.beginComputePass(this.#csDesc);
         pass.setPipeline(taa ? csResolve : csUpscale);
         pass.setBindGroup(0, group);
         pass.dispatchWorkgroups(Math.ceil(outW / WG_SIZE_X), Math.ceil(outH / WG_SIZE_Y));
       } finally {
-        pass.end();
+        pass?.end();
       }
     } else {
       const group = this.#groupFor(device, ctx, t.views.motion, history);
-      this.#color.view = out;
-      const pass = ctx.encoder.beginRenderPass(this.#desc);
+      let pass: GPURenderPassEncoder | null = null;
       try {
+        this.#color.view = out;
+        pass = ctx.encoder.beginRenderPass(this.#desc);
         pass.setPipeline(taa ? resolve : upscale);
         pass.setBindGroup(0, group);
         pass.draw(3);
       } finally {
-        pass.end();
+        pass?.end();
         this.#color.view = undefined as unknown as GPUTextureView;
       }
     }

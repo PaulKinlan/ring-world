@@ -7,7 +7,11 @@
 
 @compute @workgroup_size(8, 4, 1)
 fn csResolve(@builtin(global_invocation_id) gid: vec3<u32>) {
-  let outDim = vec2<i32>(i32(params.outSize.x + 0.5), i32(params.outSize.y + 0.5));
+  let storageDim = vec2<i32>(textureDimensions(historyOut));
+  let outDim = min(
+    vec2<i32>(i32(params.outSize.x + 0.5), i32(params.outSize.y + 0.5)),
+    storageDim,
+  );
   let outCoord = vec2<i32>(gid.xy);
   if (outCoord.x >= outDim.x || outCoord.y >= outDim.y) {
     return;
@@ -61,7 +65,9 @@ fn csResolve(@builtin(global_invocation_id) gid: vec3<u32>) {
   var motion = vec2<f32>(0.0);
   var hasMotion = false;
   if (params.mode.y <= 0.5) {
-    motion = textureLoad(motionTex, nearTexel, 0).xy;
+    let mDim = max(vec2<i32>(textureDimensions(motionTex)), vec2<i32>(1));
+    let mCoord = clamp(nearTexel, vec2<i32>(0), mDim - vec2<i32>(1));
+    motion = textureLoad(motionTex, mCoord, 0).xy;
     hasMotion = abs(motion.x) < MOTION_UNWRITTEN_MIN;
   }
   var inFront = true;
@@ -97,7 +103,11 @@ fn csResolve(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 @compute @workgroup_size(8, 4, 1)
 fn csUpscale(@builtin(global_invocation_id) gid: vec3<u32>) {
-  let outDim = vec2<i32>(i32(params.outSize.x + 0.5), i32(params.outSize.y + 0.5));
+  let storageDim = vec2<i32>(textureDimensions(historyOut));
+  let outDim = min(
+    vec2<i32>(i32(params.outSize.x + 0.5), i32(params.outSize.y + 0.5)),
+    storageDim,
+  );
   let outCoord = vec2<i32>(gid.xy);
   if (outCoord.x >= outDim.x || outCoord.y >= outDim.y) {
     return;
