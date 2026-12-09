@@ -9,6 +9,7 @@ import { floorMod, type RingSpec } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { evalFarAtmosphere, evalNearAtmosphere, skyVerticalTau } from '../sky/atmosphere.ts';
 import { ringAirThicknessM, type SkyCameraSetup } from '../sky/geometry.ts';
+import { tryBuildAtmosLutsWasm } from './wasm/index.ts';
 
 /** Texel width of the precomputed transmittance and in-scatter LUTs (airmass axis). */
 export const ATMOS_LUT_WIDTH = 256;
@@ -278,11 +279,10 @@ export interface AtmosLutTables {
 }
 
 /**
- * Pure TypeScript mirror of `lut.wgsl`: builds the Hillaire-style flat-slab transmittance,
- * daytime in-scatter, and twilight warmth-delta LUTs using `evalNearAtmosphere` from
- * `packages/render/src/sky/atmosphere.ts`.
+ * Pure TypeScript reference of `lut.wgsl` exported for parity tests and environments without
+ * synchronous WASM compilation (`workerd`).
  */
-export function buildAtmosLutsCpu(
+export function buildAtmosLutsCpuTs(
   ring: RingSpec,
   starColorOverride?: readonly [number, number, number],
 ): AtmosLutTables {
@@ -329,6 +329,29 @@ export function buildAtmosLutsCpu(
   }
 
   return { width, height, verticalTau, tintRGB, starColor, transmittance, dayScatter, warmDelta };
+}
+
+/**
+ * Pure CPU mirror of `lut.wgsl`: builds the Hillaire-style flat-slab transmittance,
+ * daytime in-scatter, and twilight warmth-delta LUTs using the zero-import synchronous WASM
+ * kernel when available and falling back cleanly to pure TS.
+ */
+export function buildAtmosLutsCpu(
+  ring: RingSpec,
+  starColorOverride?: readonly [number, number, number],
+): AtmosLutTables {
+  const verticalTau = skyVerticalTau(ring);
+  const tintRGB = ring.atmosphere.tintRGB;
+  const starColor = starColorOverride ?? ring.star.colorRGB;
+  const wasm = tryBuildAtmosLutsWasm(
+    ATMOS_LUT_WIDTH,
+    ATMOS_LUT_HEIGHT,
+    verticalTau,
+    tintRGB,
+    starColor,
+  );
+  if (wasm) return wasm;
+  return buildAtmosLutsCpuTs(ring, starColorOverride);
 }
 
 function sampleBilinearRgba(
