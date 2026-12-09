@@ -32,6 +32,7 @@ import { SKY_PASS_ORDER } from '../sky/pass.ts';
 import commonWgsl from './common.wgsl?raw';
 import hifiSkyBodyWgsl from './hifi-sky.wgsl?raw';
 import { type HifiAtmosphereSource, HifiPrepareResolver } from './prepare-lookup.ts';
+import { DeferredTextureRetirer } from './retire.ts';
 
 export const HIFI_SKY_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${SKY_LIGHT_WGSL}\n${SKY_ATMOS_WGSL}\n${SKY_ARTIFICIAL_WGSL}\n${commonWgsl}\n${hifiSkyBodyWgsl}`;
 
@@ -121,6 +122,7 @@ export class HifiSkyPass implements RenderPass {
   #heightsTex: GPUTexture | null = null;
   #albedoView: GPUTextureView | null = null;
   #heightsView: GPUTextureView | null = null;
+  readonly #retireTex = new DeferredTextureRetirer();
   #overviewW = 1024;
   #overviewH = 32;
   #overviewMaxMip = 0;
@@ -311,8 +313,8 @@ export class HifiSkyPass implements RenderPass {
         nextHeights?.destroy();
         throw err;
       }
-      this.#albedoTex?.destroy();
-      this.#heightsTex?.destroy();
+      this.#retireTex.retire(this.#albedoTex);
+      this.#retireTex.retire(this.#heightsTex);
       this.#albedoTex = nextAlbedo;
       this.#heightsTex = nextHeights;
       this.#albedoView = nextAlbedoView;
@@ -365,6 +367,7 @@ export class HifiSkyPass implements RenderPass {
   }
 
   encode(ctx: FrameContext): void {
+    this.#retireTex.flushFrame();
     const device = this.#device;
     const layout = this.#layout;
     const paramsBuffer = this.#paramsBuffer;
@@ -605,6 +608,7 @@ export class HifiSkyPass implements RenderPass {
 
   destroy(): void {
     this.#initToken++;
+    this.#retireTex.drain();
     this.#prepare.reset();
     this.#pipelines.fill(null);
     this.#shaderModule = null;
