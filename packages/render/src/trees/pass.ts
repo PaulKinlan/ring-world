@@ -1460,8 +1460,10 @@ export class TreePass implements RenderPass {
     // `ctx.encoder` during `encode`), coalesce directly into `ctx.sharedColorPass` (#1170).
     const shared = ctx.sharedColorPass;
     if (reused && useEqual && shared?.hasDepth) {
-      const fbW = Number.isFinite(ctx.width) ? Math.floor(ctx.width) : 0;
-      const fbH = Number.isFinite(ctx.height) ? Math.floor(ctx.height) : 0;
+      const rawW = ctx.targets?.internalWidth ?? ctx.width;
+      const rawH = ctx.targets?.internalHeight ?? ctx.height;
+      const fbW = Number.isFinite(rawW) ? Math.floor(rawW) : 0;
+      const fbH = Number.isFinite(rawH) ? Math.floor(rawH) : 0;
       if (fbW > 0 && fbH > 0) {
         if (typeof shared.encoder.setViewport === 'function') {
           shared.encoder.setViewport(0, 0, fbW, fbH, 0, 1);
@@ -1732,16 +1734,19 @@ export class TreePass implements RenderPass {
 
     // 1. GPU frustum + band + rank-prefix compaction.
     const cpass = ctx.encoder.beginComputePass(this.#computeDesc);
-    cpass.setBindGroup(0, this.#cullBindGroup);
-    cpass.setPipeline(this.#clearPipeline);
-    cpass.dispatchWorkgroups(Math.ceil(BUCKET_COUNT / WORKGROUP_SIZE));
-    cpass.setPipeline(this.#countPipeline);
-    cpass.dispatchWorkgroups(chunkCount);
-    cpass.setPipeline(this.#prefixPipeline);
-    cpass.dispatchWorkgroups(1);
-    cpass.setPipeline(this.#scatterPipeline);
-    cpass.dispatchWorkgroups(chunkCount);
-    cpass.end();
+    try {
+      cpass.setBindGroup(0, this.#cullBindGroup);
+      cpass.setPipeline(this.#clearPipeline);
+      cpass.dispatchWorkgroups(Math.ceil(BUCKET_COUNT / WORKGROUP_SIZE));
+      cpass.setPipeline(this.#countPipeline);
+      cpass.dispatchWorkgroups(chunkCount);
+      cpass.setPipeline(this.#prefixPipeline);
+      cpass.dispatchWorkgroups(1);
+      cpass.setPipeline(this.#scatterPipeline);
+      cpass.dispatchWorkgroups(chunkCount);
+    } finally {
+      cpass.end();
+    }
 
     this.#preparedBandMask = frameBandMask;
     this.#preparedVariantCount = variantCount;
