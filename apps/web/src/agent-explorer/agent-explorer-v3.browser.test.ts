@@ -204,8 +204,10 @@ describe('agent-explorer v3 (Chromium)', () => {
         toastEl.remove();
         expect(getComputedStyle(root as HTMLElement).bottom).toBe('14px');
 
-        capWrap.appendChild(cap1);
         document.body.appendChild(capWrap);
+        expect(getComputedStyle(root as HTMLElement).bottom).toBe('64px');
+
+        capWrap.appendChild(cap1);
         expect(getComputedStyle(root as HTMLElement).bottom).toBe('116px');
         expect((root as HTMLElement).getBoundingClientRect().bottom).toBeLessThanOrEqual(
           capWrap.getBoundingClientRect().top,
