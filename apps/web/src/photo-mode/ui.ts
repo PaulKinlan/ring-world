@@ -58,16 +58,28 @@ const STYLE_CSS = `
 }
 .aw-photo-drawer {
   position: absolute;
-  right: 1rem;
+  left: 50%;
   bottom: 1rem;
-  width: min(24rem, calc(100vw - 2rem));
+  transform: translateX(-50%);
+  width: min(22rem, calc(100vw - 2rem));
   padding: 0.85rem 1rem;
   border-radius: 10px;
   border: 1px solid rgba(255, 255, 255, 0.16);
-  background: rgba(14, 18, 24, 0.88);
+  background: rgba(14, 18, 24, 0.92);
   pointer-events: auto;
   display: grid;
   gap: 0.65rem;
+  box-sizing: border-box;
+  font: 13px/1.35 system-ui, -apple-system, sans-serif;
+  color: #f4f6f8;
+}
+.aw-photo-drawer[hidden] {
+  display: none;
+}
+html.aw-photo-hide-hud .aw-ui .aw-area > :not(.aw-photo-drawer),
+html.aw-photo-hide-hud .aw-ui .aw-lock-hint,
+html.aw-photo-hide-hud .aw-ui .aw-restore {
+  display: none;
 }
 .aw-photo-header {
   display: flex;
@@ -95,22 +107,25 @@ const STYLE_CSS = `
   width: 100%;
   accent-color: #f2b33d;
 }
+.aw-ui button.aw-photo-btn,
 .aw-photo-btn {
   appearance: none;
   border: 1px solid rgba(255, 255, 255, 0.24);
   border-radius: 6px;
   background: rgba(255, 255, 255, 0.08);
-  color: inherit;
+  color: #f4f6f8;
   font: inherit;
   padding: 0.3rem 0.55rem;
   cursor: pointer;
 }
+.aw-ui button.aw-photo-btn[aria-pressed='true'],
 .aw-photo-btn[aria-pressed='true'] {
   background: #f2b33d;
   color: #101418;
   border-color: #f2b33d;
   font-weight: 600;
 }
+.aw-ui button.aw-photo-btn-primary,
 .aw-photo-btn-primary {
   background: #f2b33d;
   color: #101418;
@@ -263,8 +278,10 @@ export function createPhotoModeUi(doc: Document, cb: PhotoModeUiCallbacks): Phot
   const drawer = makeEl(doc, 'section', {
     class: 'aw-photo-drawer',
     role: 'region',
+    'data-panel': 'photo-mode',
     'aria-label': 'Photo and Ring-Day Timelapse controls',
   });
+  drawer.hidden = true;
 
   const header = makeEl(doc, 'div', { class: 'aw-photo-header' });
   const title = makeEl(doc, 'h2', { class: 'aw-photo-title' }, 'Photo & Timelapse');
@@ -357,6 +374,8 @@ export function createPhotoModeUi(doc: Document, cb: PhotoModeUiCallbacks): Phot
   overlay.append(guides.root, drawer);
   doc.body?.appendChild(overlay);
 
+  let disposed = false;
+
   const onDrawerKeyDown = (e: KeyboardEvent): void => {
     const isEsc = e.code === 'Escape' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey;
     const isToggle = e.code === 'KeyP' && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey;
@@ -366,12 +385,12 @@ export function createPhotoModeUi(doc: Document, cb: PhotoModeUiCallbacks): Phot
   };
   drawer.addEventListener('keydown', onDrawerKeyDown);
 
-  let disposed = false;
-
   return {
     sync(state: PhotoModeState): void {
       if (disposed) return;
       overlay.hidden = !state.active;
+      drawer.hidden = !state.active;
+      doc.documentElement?.classList?.toggle('aw-photo-hide-hud', state.active && state.hideHud);
       latestHideHud = state.hideHud;
       hudBtn.setAttribute('aria-pressed', state.hideHud ? 'true' : 'false');
       clockEl.textContent = formatPostcardClock(state.dayFraction) || '00:00';
@@ -391,6 +410,7 @@ export function createPhotoModeUi(doc: Document, cb: PhotoModeUiCallbacks): Phot
     dispose(): void {
       if (disposed) return;
       disposed = true;
+      doc.documentElement?.classList?.remove('aw-photo-hide-hud');
       drawer.removeEventListener('keydown', onDrawerKeyDown);
       try {
         overlay.remove();
