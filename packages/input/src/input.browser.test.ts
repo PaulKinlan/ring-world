@@ -1166,4 +1166,40 @@ describe('gamepad', () => {
       lockHandle.stop();
     }
   });
+
+  it('ignores defaultPrevented and modal dialog[open] keys, refuses pointer lock over open dialogs, and guards adjustSpeed overflow (#1040)', () => {
+    // 1. defaultPrevented keydown must not trigger game input.
+    const preHandled = new KeyboardEvent('keydown', {
+      code: 'KeyW',
+      bubbles: true,
+      cancelable: true,
+    });
+    preHandled.preventDefault();
+    window.dispatchEvent(preHandled);
+    expect(read().moveY).toBe(0);
+
+    // 2. Open modal <dialog> blocks game keydown and pointer lock requests.
+    const dlg = document.createElement('dialog');
+    dlg.setAttribute('open', '');
+    document.body.append(dlg);
+    const reqSpy = vi.spyOn(target, 'requestPointerLock').mockResolvedValue(undefined);
+    try {
+      const wEv = key('keydown', 'KeyW');
+      expect(wEv).toBe(true);
+      expect(read().moveY).toBe(0);
+
+      handle.requestPointerLock();
+      expect(reqSpy).not.toHaveBeenCalled();
+    } finally {
+      reqSpy.mockRestore();
+      dlg.remove();
+    }
+
+    // 3. Overflowing adjustSpeed(notches) must never poison wheelAccum to Infinity.
+    handle.adjustSpeed(2);
+    const before = read().wheelAccum;
+    handle.adjustSpeed(1e307);
+    expect(Number.isFinite(read().wheelAccum)).toBe(true);
+    expect(read().wheelAccum).toBe(before);
+  });
 });

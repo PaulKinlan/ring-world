@@ -250,4 +250,21 @@ describe('craft panel (#331)', () => {
     expect(tlShip.bottom).toBeLessThan(blShip.top - 12);
     expect(trShip.bottom).toBeLessThan(brShip.top - 12);
   });
+
+  it('includes forced-colors boost meter styling and ignores clicks after destroy (#1040)', () => {
+    const tierCalls: string[] = [];
+    const { panel, ui } = mountFake({
+      initial: fakeState({ craft: craftSample() }),
+      setCraftTier: (t) => tierCalls.push(t),
+    });
+    const section = panel('craft');
+    const styleText = section.querySelector('style')?.textContent ?? '';
+    expect(styleText).toContain('forced-colors: active');
+    expect(styleText).toContain('.aw-craft-fill');
+
+    const shipBtn = section.querySelector<HTMLButtonElement>('button[data-craft-tier="ship"]');
+    ui.destroy();
+    shipBtn?.click();
+    expect(tierCalls).toEqual([]);
+  });
 });

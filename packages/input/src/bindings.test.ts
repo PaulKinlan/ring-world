@@ -58,4 +58,13 @@ describe('bindings', () => {
       expect.arrayContaining(['AltLeft', 'AltRight']),
     );
   });
+
+  it('ignores empty or non-string binding codes (#1040)', () => {
+    const m = compileBindings({
+      ...defaultBindings,
+      jump: ['', 'Space', undefined as unknown as string],
+    });
+    expect(m.has('')).toBe(false);
+    expect(m.get('Space')).toEqual([ACTIONS.indexOf('jump')]);
+  });
 });

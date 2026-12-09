@@ -132,6 +132,11 @@ const IDX = {
   lookRight: ACTIONS.indexOf('lookRight'),
 };
 const clamp1 = (v: number): number => Math.min(1, Math.max(-1, v));
+const addFinite = (base: number, delta: number): number => {
+  if (!Number.isFinite(delta)) return base;
+  const sum = base + delta;
+  return Number.isFinite(sum) ? sum : base;
+};
 const nonNegFiniteOr = (v: number | undefined, fallback: number): number =>
   v !== undefined && Number.isFinite(v) && v >= 0 ? v : fallback;
 const positiveFiniteOr = (v: number | undefined, fallback: number): number =>
@@ -250,6 +255,7 @@ export function startInput(
   let keyLookLastMs = -1;
 
   const down = (i: number): boolean => (counts[i] ?? 0) > 0;
+  const hasOpenDialog = (): boolean => doc.querySelector('dialog[open]') !== null;
 
   function isLookingNow(): boolean {
     return locked || dragging || rightId !== -1;
@@ -285,8 +291,8 @@ export function startInput(
       const x = (down(IDX.lookRight) ? 1 : 0) - (down(IDX.lookLeft) ? 1 : 0);
       const y = (down(IDX.lookDown) ? 1 : 0) - (down(IDX.lookUp) ? 1 : 0);
       if (x !== 0 || y !== 0) {
-        state.lookAccumX += x * keyLookSpeed * dt;
-        state.lookAccumY += y * keyLookSpeed * dt;
+        state.lookAccumX = addFinite(state.lookAccumX, x * keyLookSpeed * dt);
+        state.lookAccumY = addFinite(state.lookAccumY, y * keyLookSpeed * dt);
         publish(performance.now());
       }
     }
@@ -378,6 +384,15 @@ export function startInput(
     let dx = x - stick.originX;
     let dy = y - stick.originY;
     const d = Math.hypot(dx, dy);
+    if (!Number.isFinite(dx) || !Number.isFinite(dy) || !Number.isFinite(d)) {
+      stick.originX = x;
+      stick.originY = y;
+      stick.x = x;
+      stick.y = y;
+      touchMoveX = 0;
+      touchMoveY = 0;
+      return;
+    }
     if (d > stickRadius) {
       // The stick follows a thumb that runs past its edge, so turning back answers at once.
       const k = (d - stickRadius) / d;
@@ -464,7 +479,15 @@ export function startInput(
         if (next === 0 && releasedByAlt) {
           releasedByAlt = false;
           handled = true;
-          if (!stopped && !locked && lockOnClick && !isEditable(doc.activeElement)) requestLock();
+          if (
+            !stopped &&
+            !locked &&
+            lockOnClick &&
+            !isEditable(doc.activeElement) &&
+            !hasOpenDialog()
+          ) {
+            requestLock();
+          }
         }
       } else if (a === IDX.toggleLock) {
         if (locked || canTabRelock) handled = true;
@@ -568,8 +591,8 @@ export function startInput(
     }
     shapeStick(clamp1(rx), clamp1(ry), deadZone, lookCurve, stickOut);
     if (dt > 0 && (stickOut.x !== 0 || stickOut.y !== 0)) {
-      state.lookAccumX += stickOut.x * lookSpeed * dt;
-      state.lookAccumY += stickOut.y * lookSpeed * dt;
+      state.lookAccumX = addFinite(state.lookAccumX, stickOut.x * lookSpeed * dt);
+      state.lookAccumY = addFinite(state.lookAccumY, stickOut.y * lookSpeed * dt);
       changed = true;
     }
     const diff = mask ^ padMask;
@@ -619,7 +642,7 @@ export function startInput(
       releaseKeyboardKeys(e.timeStamp);
       return;
     }
-    if (isEditable(e.target)) return;
+    if (e.defaultPrevented || isEditable(e.target) || hasOpenDialog()) return;
     const suppressToggle = e.ctrlKey || e.altKey || e.shiftKey;
     if (e.repeat) {
       const actions = map.get(e.code);
@@ -691,8 +714,8 @@ export function startInput(
       dragLastX = e.clientX;
       dragLastY = e.clientY;
       if (totalX !== 0 || totalY !== 0) {
-        state.lookAccumX += totalX * dragSensitivity;
-        state.lookAccumY += totalY * dragSensitivity;
+        state.lookAccumX = addFinite(state.lookAccumX, totalX * dragSensitivity);
+        state.lookAccumY = addFinite(state.lookAccumY, totalY * dragSensitivity);
         publish(e.timeStamp);
       }
       return;
@@ -702,8 +725,8 @@ export function startInput(
     if (dx === 0 && dy === 0) return;
     dragLastX = e.clientX;
     dragLastY = e.clientY;
-    state.lookAccumX += dx * dragSensitivity;
-    state.lookAccumY += dy * dragSensitivity;
+    state.lookAccumX = addFinite(state.lookAccumX, dx * dragSensitivity);
+    state.lookAccumY = addFinite(state.lookAccumY, dy * dragSensitivity);
     publish(e.timeStamp);
   };
   const onDragUp = (e: PointerEvent): void => {
@@ -767,8 +790,8 @@ export function startInput(
       rightLastX = e.clientX;
       rightLastY = e.clientY;
       if (dx === 0 && dy === 0) return;
-      state.lookAccumX += dx * touchLookScale;
-      state.lookAccumY += dy * touchLookScale;
+      state.lookAccumX = addFinite(state.lookAccumX, dx * touchLookScale);
+      state.lookAccumY = addFinite(state.lookAccumY, dy * touchLookScale);
       publish(e.timeStamp);
     }
   };
@@ -797,8 +820,8 @@ export function startInput(
     const dx = e.movementX;
     const dy = e.movementY;
     if (!Number.isFinite(dx) || !Number.isFinite(dy) || (dx === 0 && dy === 0)) return;
-    state.lookAccumX += dx;
-    state.lookAccumY += dy;
+    state.lookAccumX = addFinite(state.lookAccumX, dx);
+    state.lookAccumY = addFinite(state.lookAccumY, dy);
     publish(e.timeStamp);
   };
   const onWheel = (e: WheelEvent): void => {
@@ -833,7 +856,7 @@ export function startInput(
   };
 
   function requestLock(): void {
-    if (stopped || typeof target.requestPointerLock !== 'function') return;
+    if (stopped || hasOpenDialog() || typeof target.requestPointerLock !== 'function') return;
     // unadjustedMovement gives raw mouse input (no OS acceleration) where supported (26).
     // Some platforms reject it; fall back to a plain lock, unless stopped meanwhile.
     let p: Promise<void> | undefined;
@@ -893,7 +916,10 @@ export function startInput(
     pollGamepads,
     adjustSpeed(notches: number): void {
       if (stopped || !Number.isFinite(notches) || notches === 0) return;
-      state.wheelAccum += notches * SPEED_STEP;
+      const delta = notches * SPEED_STEP;
+      const next = state.wheelAccum + delta;
+      if (!Number.isFinite(delta) || !Number.isFinite(next)) return;
+      state.wheelAccum = next;
       publish(performance.now());
     },
     requestPointerLock(): void {

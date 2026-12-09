@@ -83,6 +83,17 @@ const CSS = `
 @media (prefers-reduced-motion: reduce) {
   .aw-p-craft .aw-craft-fill { transition: none; }
 }
+@media (forced-colors: active) {
+  .aw-p-craft .aw-craft-track {
+    border-color: CanvasText;
+    background: Canvas;
+    forced-color-adjust: none;
+  }
+  .aw-p-craft .aw-craft-fill {
+    background: Highlight;
+    forced-color-adjust: none;
+  }
+}
 `;
 
 const WATCHED_KEYS: readonly (keyof UiState)[] = ['craft', 'mode'];
@@ -106,6 +117,7 @@ const panel: Panel = {
       return {};
     }
 
+    let destroyed = false;
     const styleEl = h('style', {}, CSS);
     const tierButtons = new Map<CraftTier, HTMLButtonElement>();
     const tierRow = h(
@@ -123,6 +135,7 @@ const panel: Panel = {
           opt.label,
         );
         btn.addEventListener('click', () => {
+          if (destroyed) return;
           btn.blur();
           const cur = state.craft ?? defaultCraftTelemetry('none', false);
           if (cur.tier === opt.id) return;
@@ -194,6 +207,7 @@ const panel: Panel = {
       'Calm roll',
     );
     calmBtn.addEventListener('click', () => {
+      if (destroyed) return;
       calmBtn.blur();
       const cur = state.craft ?? defaultCraftTelemetry('none', false);
       const nextReduced = !cur.reducedMotion;
@@ -224,7 +238,7 @@ const panel: Panel = {
     let lastScaleX = '';
     return {
       render(changed) {
-        if (!isRelevant(changed)) return;
+        if (destroyed || !isRelevant(changed)) return;
         const craft = state.craft ?? defaultCraftTelemetry('none', false);
         for (const [id, btn] of tierButtons) {
           setAttr(btn, 'aria-pressed', String(craft.tier === id));
@@ -258,6 +272,9 @@ const panel: Panel = {
         setText(hintEl, craftTierHint(craft.tier));
         flyWarn.hidden = !(state.mode === 'fly' && craft.tier !== 'none');
         setText(header.summary, `${craftTierLabel(craft.tier)} · ${speedStr} · ${energy.pct}%`);
+      },
+      destroy() {
+        destroyed = true;
       },
     };
   },
