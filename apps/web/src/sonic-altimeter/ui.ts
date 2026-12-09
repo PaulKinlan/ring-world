@@ -8,6 +8,8 @@ const ALTIMETER_CSS = `
   position: fixed;
   right: 16px;
   bottom: 16px;
+  top: auto;
+  left: auto;
   z-index: 18;
   width: min(296px, calc(100vw - 32px));
   box-sizing: border-box;
@@ -22,11 +24,13 @@ const ALTIMETER_CSS = `
   font-variant-numeric: tabular-nums;
   pointer-events: auto;
 }
+.aw-sonic-altimeter[hidden],
 .aw-sonic-altimeter[data-open='false'] {
   display: none;
 }
-html.aw-clean .aw-ui,
-body:has(.aw-ui.aw-clean) .aw-ui {
+html.aw-clean .aw-sonic-altimeter,
+.aw-clean .aw-sonic-altimeter,
+body:has(.aw-ui.aw-clean) .aw-sonic-altimeter {
   display: none;
 }
 .aw-sa-head {
@@ -212,7 +216,8 @@ export function createSonicAltimeterUi(opts: SonicAltimeterUiOptions = {}): Soni
     createdStyle = true;
   }
 
-  const root = el(doc, 'aside', 'aw-ui aw-sonic-altimeter');
+  const root = el(doc, 'aside', 'aw-sonic-altimeter');
+  root.dataset.panel = 'sonic-altimeter';
   root.setAttribute('aria-label', 'Sonic Terrain & Rimwall Altimeter');
   root.dataset.open = 'false';
   root.hidden = true;
