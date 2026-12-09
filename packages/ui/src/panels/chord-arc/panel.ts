@@ -202,6 +202,25 @@ html.aw-clean .aw-panel.aw-p-chord-arc,
     color: HighlightText;
     border-color: Highlight;
   }
+  .aw-p-chord-arc .aw-ca-bar,
+  .aw-p-chord-arc .aw-ca-arc {
+    border: 1px solid CanvasText;
+  }
+  .aw-ui .aw-p-chord-arc button.aw-ca-btn,
+  .aw-p-chord-arc button.aw-ca-btn {
+    background: ButtonFace;
+    color: ButtonText;
+    border-color: ButtonText;
+  }
+  .aw-ui .aw-p-chord-arc button.aw-ca-btn:hover,
+  .aw-ui .aw-p-chord-arc button.aw-ca-btn:focus-visible,
+  .aw-p-chord-arc button.aw-ca-btn:hover,
+  .aw-p-chord-arc button.aw-ca-btn:focus-visible {
+    background: ButtonFace;
+    color: ButtonText;
+    border-color: Highlight;
+    outline: 2px solid Highlight;
+  }
 }
 `;
 
@@ -245,15 +264,19 @@ export function mountChordArcPanel(host: HTMLElement): ChordArcPanelHandle {
 
   const dispatchAction = (action: ChordDriveAction): void => {
     if (destroyed) return;
-    doc.dispatchEvent(
-      new CustomEvent<ChordDriveActionDetail>(CHORD_DRIVE_ACTION_EVENT, {
-        detail: { action },
-      }),
-    );
+    try {
+      doc.dispatchEvent(
+        new CustomEvent<ChordDriveActionDetail>(CHORD_DRIVE_ACTION_EVENT, {
+          detail: { action },
+        }),
+      );
+    } catch {
+      // A throwing listener in the host app must not break the panel.
+    }
   };
 
   const ensureDom = (): void => {
-    if (built) return;
+    if (built || destroyed) return;
     built = true;
 
     styleEl = h('style', {}, CSS);
@@ -318,8 +341,12 @@ export function mountChordArcPanel(host: HTMLElement): ChordArcPanelHandle {
     host.append(styleEl, head, readinessEl, arcSvgEl, gridEl, barEl, actionsEl, liveEl);
   };
 
-  const applySnapshot = (detail: ChordDriveHudDetail): void => {
+  const applySnapshot = (raw: ChordDriveHudDetail): void => {
     if (destroyed) return;
+    // Direct callers get the same validation as the document event (null, arrays,
+    // NaN/Infinity, prototype keys); normalizing a normalized detail is a no-op.
+    const detail = normalizeChordDriveDetail(raw);
+    if (!detail) return;
     if (!detail.active || detail.visible === false) {
       host.hidden = true;
       return;
@@ -433,14 +460,16 @@ export function mountChordArcPanel(host: HTMLElement): ChordArcPanelHandle {
   };
 
   const onChordEvent = (ev: Event): void => {
-    if (destroyed) return;
-    const detail = normalizeChordDriveDetail((ev as CustomEvent<unknown>).detail);
-    if (!detail) return;
-    applySnapshot(detail);
+    if (destroyed || !ev || typeof ev !== 'object') return;
+    applySnapshot((ev as CustomEvent<ChordDriveHudDetail>).detail);
   };
 
   doc.addEventListener(CHORD_DRIVE_EVENT, onChordEvent);
-  doc.dispatchEvent(new CustomEvent(CHORD_DRIVE_READY_EVENT));
+  try {
+    doc.dispatchEvent(new CustomEvent(CHORD_DRIVE_READY_EVENT));
+  } catch {
+    // The replay request is best-effort; a throwing host listener must not abort mount.
+  }
 
   return {
     applySnapshot,
@@ -450,6 +479,11 @@ export function mountChordArcPanel(host: HTMLElement): ChordArcPanelHandle {
     destroy() {
       if (destroyed) return;
       destroyed = true;
+      built = false;
+      lastPathD = '';
+      lastProgressTransform = '';
+      lastAnnouncedKey = '';
+      primaryAction = 'target';
       doc.removeEventListener(CHORD_DRIVE_EVENT, onChordEvent);
       host.replaceChildren();
       host.hidden = true;

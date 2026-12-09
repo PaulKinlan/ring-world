@@ -224,12 +224,18 @@ export function solveBallisticChord(
   const velU = deltaUM / flightTimeS;
 
   // Closest radial approach to the spin axis along P(tau) = P0 + tau * D for tau in [0, 1].
-  // Scale by hypot(dx, dy) so huge Great Ring displacements cannot overflow dx^2 + dy^2.
-  const dNorm = Math.hypot(dx, dy);
-  const tauStar =
-    dNorm > 0 && Number.isFinite(dNorm)
-      ? Math.min(1, Math.max(0, -(r0 * (dx / dNorm)) / dNorm))
-      : 0;
+  // Bit-exact with chord-kernel.wat:328-333 whenever d2 is finite; scales by max(|dx|, |dy|) only on overflow.
+  const d2 = dx * dx + dy * dy;
+  let tauStar = 0;
+  if (Number.isFinite(d2) && d2 > 0) {
+    tauStar = Math.min(1, Math.max(0, -(r0 * dx) / d2));
+  } else if (Number.isFinite(dx) && Number.isFinite(dy) && (dx !== 0 || dy !== 0)) {
+    const scale = Math.max(Math.abs(dx), Math.abs(dy));
+    const sx = dx / scale;
+    const sy = dy / scale;
+    const s2 = sx * sx + sy * sy;
+    tauStar = s2 > 0 ? Math.min(1, Math.max(0, -((r0 / scale) * sx) / s2)) : 0;
+  }
   const xStar = r0 + tauStar * dx;
   const yStar = tauStar * dy;
   const rMin = Math.hypot(xStar, yStar);
@@ -601,9 +607,18 @@ export function planChordHop(
 
   // Analytical endpoint minimum for effectiveG (r is maximised at endpoints of a chord).
   const rMax = Math.max(r0, r1);
-  const vThetaMax = rMax > 0 ? angMom / rMax : 0;
-  const analyticalMinG =
-    isZeroGPhi || !(rMax > 0) ? 0 : (vThetaMax * vThetaMax) / (rMax * STANDARD_GRAVITY_MPS2);
+  let analyticalMinG = 0;
+  if (!isZeroGPhi && rMax > 0) {
+    const angMomSq = angMom * angMom;
+    const rMaxSq = rMax * rMax;
+    const denomG = rMaxSq * (rMax * STANDARD_GRAVITY_MPS2);
+    if (Number.isFinite(angMomSq) && angMomSq > 0 && Number.isFinite(denomG) && denomG > 0) {
+      analyticalMinG = angMomSq / denomG;
+    } else {
+      const vThetaMax = angMom / rMax;
+      analyticalMinG = (vThetaMax * vThetaMax) / (rMax * STANDARD_GRAVITY_MPS2);
+    }
+  }
   if (Number.isFinite(analyticalMinG) && analyticalMinG < minEffectiveG) {
     minEffectiveG = analyticalMinG;
   }

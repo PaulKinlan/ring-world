@@ -621,4 +621,107 @@ describe('PostPass contract and hook ordering', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('whitelists setDials/setExposureConfig keys, handles nullish ring/hooks/prototype quality, and isolates throwing destroy()', async () => {
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', {
+      UNIFORM: 64,
+      COPY_DST: 8,
+      COPY_SRC: 4,
+      STORAGE: 128,
+      INDIRECT: 256,
+    });
+    vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 4, STORAGE_BINDING: 8 });
+    try {
+      const destroyed: string[] = [];
+      const device = {
+        createSampler: () => ({}),
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createShaderModule: () => ({}),
+        createComputePipeline: () => ({}),
+        createRenderPipeline: () => ({}),
+        createBindGroup: () => ({}),
+        createTexture: (desc?: { label?: string }) => ({
+          createView: () => ({}),
+          destroy() {
+            destroyed.push(desc?.label ?? 'tex');
+            throw new Error('lost device tex destroy');
+          },
+        }),
+        createBuffer: (desc?: { label?: string }) => ({
+          destroy() {
+            destroyed.push(desc?.label ?? 'buf');
+            throw new Error('lost device buf destroy');
+          },
+        }),
+        queue: { writeBuffer() {} },
+      } as unknown as GPUDevice;
+
+      const pass = createPostPass();
+      await pass.init(device, skyPresetById('tuned').spec);
+
+      // Unknown / prototype keys must not pollute dials or exposure config.
+      pass.setDials(null as never);
+      pass.setDials(JSON.parse('{"__proto__":{"polluted":1},"bogus":99,"bloom":0.5}'));
+      expect((pass.dials as unknown as Record<string, unknown>).bogus).toBeUndefined();
+      expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+      expect(pass.dials.bloom).toBe(0.5);
+
+      pass.setExposureConfig(null as never);
+      pass.setExposureConfig(JSON.parse('{"__proto__":{"polluted2":1},"bogus":99,"keyValue":0.4}'));
+      expect(({} as Record<string, unknown>).polluted2).toBeUndefined();
+
+      expect(() => pass.setRing(null as never)).not.toThrow();
+      expect(() =>
+        runPostToneMapHooks(
+          null as never,
+          [null as never],
+          {} as GPUCommandEncoder,
+          {} as GPUTextureView,
+          {} as GPUTexture,
+        ),
+      ).not.toThrow();
+
+      // Prototype quality key must not throw during encodePost.
+      const enc = {
+        beginComputePass: () => ({
+          setPipeline() {},
+          setBindGroup() {},
+          dispatchWorkgroups() {},
+          dispatchWorkgroupsIndirect() {},
+          end() {},
+        }),
+        beginRenderPass: () => ({
+          setPipeline() {},
+          setBindGroup() {},
+          draw() {},
+          end() {},
+        }),
+      } as unknown as GPUCommandEncoder;
+      expect(
+        pass.encodePost({
+          encoder: enc,
+          frameUniforms: {} as GPUBuffer,
+          sourceView: {} as GPUTextureView,
+          sourceWidth: 64,
+          sourceHeight: 32,
+          outputView: {} as GPUTextureView,
+          outputTexture: { width: 64, height: 32 } as unknown as GPUTexture,
+          outputFormat: 'rgba8unorm',
+          quality: 'constructor' as never,
+          frameIndex: 0,
+        }),
+      ).toBe(true);
+
+      // Throwing buffer/texture destroy() must still tear down every stage (exposure, bloom, tonemap).
+      expect(() => pass.destroy()).not.toThrow();
+      expect(destroyed).toContain('post.exposure.params');
+      expect(destroyed).toContain('post.exposure.state');
+      expect(destroyed).toContain('post.bloom.gate.base');
+      expect(destroyed).toContain('post.tonemap.params');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

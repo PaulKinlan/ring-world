@@ -228,20 +228,106 @@ describe('render-system-space (#1394, ?flags=system-space)', () => {
       );
       expect(Array.from(capturedDesc?.colorAttachments ?? [])[0]?.view).toBeUndefined();
 
-      // 5. WGSL guards pow(0, 0.55) limb UB, normalize(), zenith aCyl false-hit, vertex-hoisted constants,
-      //    single front-to-back compositing loop, and pre-divide rayPointGlow cone rejection.
+      // 5. WGSL guards pow(0, 0.55) limb UB, normalize(), zenith aCyl false-hit, safeAtan2/duty/rSh,
+      //    vertex-hoisted constants, single front-to-back compositing loop, and pre-divide rayPointGlow.
       expect(SYSTEM_SPACE_SHADER_WGSL).toContain('fn safeNormalize2(');
       expect(SYSTEM_SPACE_SHADER_WGSL).toContain('fn safeNormalize3(');
+      expect(SYSTEM_SPACE_SHADER_WGSL).toContain('fn safeAtan2(');
+      expect(SYSTEM_SPACE_SHADER_WGSL).toContain('atan2(y, select(1.0, x, ok))');
+      expect(SYSTEM_SPACE_SHADER_WGSL).toContain('clamp(sys.shadowRing.z, 0.04, 0.96)');
+      expect(SYSTEM_SPACE_SHADER_WGSL).toContain('max(sys.shadowRing.x, 1e-4)');
       expect(SYSTEM_SPACE_SHADER_WGSL).toContain('pow(max(mu, 1e-6), 0.55)');
       expect(SYSTEM_SPACE_SHADER_WGSL).toContain('if (aCylRaw > 1e-8)');
       expect(SYSTEM_SPACE_SHADER_WGSL).toContain('@interpolate(flat) roConsts: vec4<f32>');
       expect(SYSTEM_SPACE_SHADER_WGSL).toContain('let tHits = array<f32, 4>(tM0, tS0, tS1, tM1);');
       expect(SYSTEM_SPACE_SHADER_WGSL).toContain('if (perpScaled >= projSq)');
 
+      // 6. 0/NaN targets fall back to ctx.width/ctx.height, and throwing pass.end() clears #colorAttachment.view.
+      pass.encode({
+        ...baseCtx,
+        targets: {
+          internalWidth: 0,
+          internalHeight: Number.NaN,
+        } as unknown as HifiFrameContext['targets'],
+        sharedColorPass: { encoder: sharedEncoder, hasDepth: false },
+      } as HifiFrameContext);
+      expect(viewports.at(-1)).toEqual([0, 0, 1440, 900]);
+      expect(scissors.at(-1)).toEqual([0, 0, 1440, 900]);
+
+      let endThrowDesc: GPURenderPassDescriptor | undefined;
+      const endThrowEncoder = {
+        beginRenderPass(desc: GPURenderPassDescriptor) {
+          endThrowDesc = desc;
+          return {
+            setPipeline() {},
+            setBindGroup() {},
+            draw() {},
+            end() {
+              throw new Error('simulated system-space end throw');
+            },
+          };
+        },
+      } as unknown as GPUCommandEncoder;
+      expect(() => pass.encode({ ...baseCtx, encoder: endThrowEncoder })).toThrow(
+        /simulated system-space end throw/,
+      );
+      expect(Array.from(endThrowDesc?.colorAttachments ?? [])[0]?.view).toBeUndefined();
+
       pass.destroy();
       expect(createdBuffers[1]?.destroyed).toBe(true);
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('guards NaN radiusM, extreme ts0, non-bigint seed, unknown condition, and non-finite shadow/star fields in buildSystemSpaceUniformsInto', () => {
+    const base = debugRing();
+    const malformedRing = {
+      ...base,
+      radiusM: Number.NaN,
+      circumferenceM: Number.NaN,
+      seed: 42 as unknown as bigint,
+      condition: 'unknown-condition' as unknown as typeof base.condition,
+      light: {
+        kind: 'squares' as const,
+        plates: {
+          count: Number.NaN,
+          plateRadiusM: Number.NaN,
+          angularLength: Number.NaN,
+          phase: Number.NaN,
+          periodS: Number.NaN,
+        },
+      },
+      star: {
+        ...base.star,
+        colorRGB: undefined as unknown as [number, number, number],
+        luminositySun: Number.NaN,
+      },
+    };
+    const out = new Float32Array(SYSTEM_SPACE_UNIFORM_FLOATS);
+    const view = emptyViewState();
+    view.ts0 = 1e308;
+    view.s = 50;
+    view.h = Number.NaN;
+    view.u = Number.POSITIVE_INFINITY;
+
+    const ok = buildSystemSpaceUniformsInto(
+      malformedRing,
+      view,
+      Number.POSITIVE_INFINITY,
+      Number.POSITIVE_INFINITY,
+      {
+        active: true,
+        shadowPhaseRad: Number.NaN,
+      },
+      false,
+      out,
+    );
+    expect(ok).toBe(true);
+    for (let i = 0; i < out.length; i++) {
+      expect(Number.isFinite(out[i]), `out[${i}]`).toBe(true);
+    }
+    expect(out[22]).toBe(0);
+    expect(out[25]).toBe(0);
   });
 });

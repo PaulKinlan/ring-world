@@ -99,8 +99,7 @@ export function shouldIgnoreFaunaGuideHotkey(
   if (isEditableKeyTarget(e.target) || isEditableKeyTarget(doc.activeElement)) return true;
   if (
     doc.documentElement?.classList?.contains?.('aw-clean') ||
-    (typeof doc.querySelector === 'function' &&
-      (doc.querySelector('.aw-ui.aw-clean') != null || doc.querySelector('.aw-ui[hidden]') != null))
+    (typeof doc.querySelector === 'function' && doc.querySelector('.aw-ui.aw-clean') != null)
   ) {
     return true;
   }

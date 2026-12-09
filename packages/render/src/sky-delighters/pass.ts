@@ -118,6 +118,7 @@ export class SkyDelightersPass implements RenderPass {
   // Pre-allocated CPU scratch (zero per-frame heap allocations).
   readonly #skyCamScratch = new Float32Array(16);
   readonly #uniforms = new Float32Array(UNIFORM_FLOATS);
+  readonly #meteorRectTmp = new Float32Array(4);
   readonly #frustum = createCameraFrustumBasis();
   readonly #lightSample = createLightSample();
   readonly #meteors = createMeteorPool();
@@ -150,6 +151,7 @@ export class SkyDelightersPass implements RenderPass {
     this.destroy();
     const token = ++this.#initToken;
     this.#destroyed = false;
+    if (!ring || typeof ring !== 'object') return;
     this.#ring = ring;
     this.#sisters = computeSisterRings(ring.seed);
 
@@ -231,12 +233,18 @@ export class SkyDelightersPass implements RenderPass {
   }
 
   setRing(ring: RingSpec): void {
+    if (!ring || typeof ring !== 'object') {
+      this.#ring = null;
+      this.#sisters = [];
+      return;
+    }
     this.#ring = ring;
     this.#sisters = computeSisterRings(ring.seed);
   }
 
   encode(ctx: FrameContext): void {
     this.lastDrawCalls = 0;
+    if (!ctx?.view) return;
     const device = this.#device;
     const pipeline = this.#pipeline;
     const paramsBuffer = this.#paramsBuffer;
@@ -293,7 +301,9 @@ export class SkyDelightersPass implements RenderPass {
     const sample = this.#lightSample;
     lightAtInto(ring, absS(ctx.view), camUClamped, timeS, sample);
     const ov = this.#override;
-    if (ov?.sunVisible !== undefined) sample.sunVisible = ov.sunVisible;
+    if (typeof ov?.sunVisible === 'number' && Number.isFinite(ov.sunVisible)) {
+      sample.sunVisible = ov.sunVisible;
+    }
 
     const rawNightGain =
       ov?.nightGain !== undefined ? ov.nightGain : computeNightGain(sample.skyLight);
@@ -408,22 +418,70 @@ export class SkyDelightersPass implements RenderPass {
       }
     }
 
-    // 2. Oblique grazing meteoroids (arc midpoint sphere bound culled per slot).
+    // 2. Oblique grazing meteoroids (3-sphere capsule bound culled per slot).
     if (activeMeteors > 0 && nightGain > 0.001) {
+      const tmp = this.#meteorRectTmp;
       for (let i = 0; i < this.#meteors.length && quadCount < MAX_QUADS; i++) {
         const m = this.#meteors[i];
         if (!m?.active || Math.max(m.r, m.g, m.b) <= 0.001) continue;
         const tailStart = Math.max(0, m.uHead - Math.max(m.tailFrac, 0.05));
-        const sMid = 0.5 * (tailStart + m.uHead) * m.arcLenRad;
-        const cMid = Math.cos(sMid);
-        const sSin = Math.sin(sMid);
-        const mx = m.startX * cMid + m.tanX * sSin;
-        const my = m.startY * cMid + m.tanY * sSin;
-        const mz = m.startZ * cMid + m.tanZ * sSin;
-        const halfSpan = 0.5 * (m.uHead - tailStart) * m.arcLenRad + 0.08 * m.arcLenRad + 0.03;
+        const s0 = (tailStart - 0.08) * m.arcLenRad;
+        const s2 = (m.uHead + 0.08) * m.arcLenRad;
+        const sMid = 0.5 * (s0 + s2);
+        const halfArc = 0.5 * (s2 - s0);
+        const rCap = 0.032 + 0.125 * halfArc * halfArc;
 
         const qOff = 8 + quadCount * QUAD_FLOATS;
-        if (!projectConeNdcBounds(this.#frustum, mx, my, mz, halfSpan, d, qOff)) continue;
+        let x0 = 1;
+        let y0 = 1;
+        let x1 = -1;
+        let y1 = -1;
+        let fullFallback = false;
+        for (let k = 0; k < 3; k++) {
+          const ang = k === 0 ? s0 : k === 1 ? sMid : s2;
+          const ca = Math.cos(ang);
+          const sa = Math.sin(ang);
+          if (
+            !projectConeNdcBounds(
+              this.#frustum,
+              m.startX * ca + m.tanX * sa,
+              m.startY * ca + m.tanY * sa,
+              m.startZ * ca + m.tanZ * sa,
+              rCap,
+              tmp,
+              0,
+            )
+          ) {
+            fullFallback = true;
+            break;
+          }
+          const tx0 = tmp[0] ?? -1;
+          const ty0 = tmp[1] ?? -1;
+          const tx1 = tmp[2] ?? 1;
+          const ty1 = tmp[3] ?? 1;
+          if (tx0 === -1 && ty0 === -1 && tx1 === 1 && ty1 === 1) {
+            fullFallback = true;
+            break;
+          }
+          if (tx0 < x0) x0 = tx0;
+          if (ty0 < y0) y0 = ty0;
+          if (tx1 > x1) x1 = tx1;
+          if (ty1 > y1) y1 = ty1;
+        }
+        if (!fullFallback && x0 < x1 && y0 < y1) {
+          d[qOff] = x0;
+          d[qOff + 1] = y0;
+          d[qOff + 2] = x1;
+          d[qOff + 3] = y1;
+        } else {
+          const cMid = Math.cos(sMid);
+          const sSin = Math.sin(sMid);
+          const mx = m.startX * cMid + m.tanX * sSin;
+          const my = m.startY * cMid + m.tanY * sSin;
+          const mz = m.startZ * cMid + m.tanZ * sSin;
+          const halfSpan = halfArc + 0.03;
+          if (!projectConeNdcBounds(this.#frustum, mx, my, mz, halfSpan, d, qOff)) continue;
+        }
 
         const headAng = m.uHead * m.arcLenRad;
         const ch = Math.cos(headAng);

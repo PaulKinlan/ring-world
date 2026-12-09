@@ -44,4 +44,33 @@ describe('flags/weather (#1369)', () => {
     cleanup?.();
     cleanup?.();
   });
+
+  it('transfers a dedicated weather MessagePort to the render worker in configure(boot)', () => {
+    const sent: Array<{ msg: unknown; transfer: unknown }> = [];
+    const boot: { workers: (kind: string, index: number) => Worker } = {
+      workers: () =>
+        ({
+          postMessage(msg: unknown, transfer?: unknown) {
+            sent.push({ msg, transfer });
+          },
+        }) as unknown as Worker,
+    };
+    const cleanup = weatherFlag.configure?.(
+      boot as unknown as Parameters<NonNullable<typeof weatherFlag.configure>>[0],
+    );
+    expect(typeof cleanup).toBe('function');
+
+    boot.workers('sim', 0);
+    expect(sent).toHaveLength(0);
+
+    boot.workers('render', 0);
+    expect(sent).toHaveLength(1);
+    const first = sent[0]?.msg as { __arcwardWeatherPort?: unknown; port?: unknown };
+    expect(first?.__arcwardWeatherPort).toBe(true);
+    expect(first?.port).toBeDefined();
+
+    cleanup?.();
+    const applyCleanup = weatherFlag.apply?.({ spec: undefined } as unknown as App);
+    expect(applyCleanup).toBeUndefined();
+  });
 });
