@@ -232,7 +232,7 @@ describe('survey-readout', () => {
 
     const copyBtn = el.querySelector<HTMLButtonElement>('.aw-copy-point-btn');
     copyBtn?.click();
-    await vi.waitFor(() => expect(copyText).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(copyText).toHaveBeenCalledTimes(1), { interval: 5 });
     expect(copyText).toHaveBeenCalledWith(`https://arcward.app/r/amber-hollow/${sector}/1.3,2`);
 
     // Pin 2: 300 m spinward, pitched +45°? Use exact 500 m along +u at +90° rimward, elevated +40 m.
@@ -274,7 +274,7 @@ describe('survey-readout', () => {
     copyText.mockRejectedValueOnce(new Error('denied'));
     copyBtn?.click();
     const field = el.querySelector<HTMLInputElement>('.aw-survey-link');
-    await vi.waitFor(() => expect(field?.hidden).toBe(false));
+    await vi.waitFor(() => expect(field?.hidden).toBe(false), { interval: 5 });
     expect(field?.value).toContain(`https://arcward.app/r/amber-hollow/${sector}`);
 
     // Switching rings clears pin history and hides the copy fallback input.
@@ -350,7 +350,7 @@ describe('survey-readout', () => {
     });
     ui.flush();
     el.querySelector<HTMLButtonElement>('.aw-copy-point-btn')?.click();
-    await vi.waitFor(() => expect(copyText).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(copyText).toHaveBeenCalledTimes(1), { interval: 5 });
     expect(copyText).toHaveBeenCalledWith(`https://arcward.app/r/amber-hollow/${sector}/1.3,2`);
 
     ui.update({

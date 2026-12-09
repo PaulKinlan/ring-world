@@ -27,7 +27,7 @@ async function waitForMeasuredGraph(
       expect(el.textContent).toMatch(SUMMARY_RE);
       expect(canvas.width).toBeGreaterThan(0);
     },
-    { timeout: MEASURED_TIMEOUT_MS, interval: 25 },
+    { timeout: MEASURED_TIMEOUT_MS, interval: 5 },
   );
 }
 
@@ -274,9 +274,12 @@ describe('perf-hud', () => {
     const el = panel('perf-hud');
     const copyBtn = el.querySelector<HTMLButtonElement>('button.aw-hud-copy') as HTMLButtonElement;
     copyBtn.click();
-    await vi.waitFor(() => {
-      expect(copied.length).toBe(1);
-    });
+    await vi.waitFor(
+      () => {
+        expect(copied.length).toBe(1);
+      },
+      { interval: 5 },
+    );
 
     const parsed = JSON.parse(copied[0] ?? '{}') as {
       url: string;
@@ -302,9 +305,12 @@ describe('perf-hud', () => {
 
     shouldFail = true;
     copyBtn.click();
-    await vi.waitFor(() => {
-      expect(copyBox.hidden).toBe(false);
-    });
+    await vi.waitFor(
+      () => {
+        expect(copyBox.hidden).toBe(false);
+      },
+      { interval: 5 },
+    );
     expect(copyBox.value).toContain('"gpu.sky"');
   });
 
