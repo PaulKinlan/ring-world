@@ -1,5 +1,5 @@
-// Lazy-loaded Categorized Explore Modes drawer for `?flags=living-explore` (Living Explore v2, #3255).
-// `#5106`-clean: zero `innerHTML`, zero `.aw-ui[hidden]`, zero `!important`, `body:has(.aw-ui.aw-clean)`.
+// Lazy-loaded Categorized Explore Modes & Spectacle Mixer drawer for `?flags=living-explore` (Living Explore v5, #3976).
+// `#5106`-clean: zero `innerHTML`, zero `.aw-ui[hidden]`, zero `!important`, `html.aw-clean` + `body:has(.aw-ui.aw-clean)`.
 import { parseFlags } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
@@ -9,16 +9,20 @@ import type { FeatureFlag } from '../skeleton/flags.ts';
 import {
   BARE_MINIMAL_PRESET,
   buildToggledLivingExploreFlags,
+  buildToggledSpectacleGroupFlags,
   discoverSiblingFlags,
   EXPLORE_MODE_PRESETS,
   EXPLORE_PRESET_PACKS,
   type ExploreModeCategory,
   type ExploreModePreset,
   isExploreModuleActive,
+  LIVING_EXPLORE_DEFAULT_SPECTACLES,
   LIVING_EXPLORE_FLAGS,
   type LivingExplorePlan,
   resolvePresetFlags,
   resolveVisibleExploreCategories,
+  SPECTACLE_GROUP_FILTERS,
+  type SpectacleGroupId,
 } from './compose.ts';
 
 export const LIVING_EXPLORE_EVENT = 'arcward:living-explore';
@@ -87,10 +91,77 @@ const EXPLORE_MODES_CSS = `
   color: #c4dcf2;
   padding: 0 2px;
 }
+.${WRAP_CLASS}__filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 2px 0;
+}
+.${WRAP_CLASS}__filter-pill {
+  appearance: none;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(180, 224, 255, 0.3);
+  background: #162435;
+  color: #d8e6f5;
+  font: inherit;
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.${WRAP_CLASS}__filter-pill:hover,
+.${WRAP_CLASS}__filter-pill:focus-visible {
+  background: #223750;
+  outline: 2px solid #8cd2ff;
+  outline-offset: 1px;
+}
+.${WRAP_CLASS}__filter-pill[aria-pressed="true"] {
+  border-color: #7be0c3;
+  background: #7be0c3;
+  color: #071620;
+  font-weight: 700;
+}
+.${WRAP_CLASS}__filter-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10px;
+  color: #c4dcf2;
+  padding: 0 2px;
+}
+.${WRAP_CLASS}__group-toggle {
+  appearance: none;
+  flex: none;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(180, 224, 255, 0.36);
+  background: #18283c;
+  color: #edf6ff;
+  font: inherit;
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.${WRAP_CLASS}__group-toggle:hover,
+.${WRAP_CLASS}__group-toggle:focus-visible {
+  background: #253d59;
+  outline: 2px solid #8cd2ff;
+  outline-offset: 1px;
+}
+.${WRAP_CLASS}__group-toggle[hidden] {
+  display: none;
+}
 .${WRAP_CLASS}__section {
   display: flex;
   flex-direction: column;
   gap: 5px;
+}
+.${WRAP_CLASS}__section[hidden] {
+  display: none;
+}
+.${WRAP_CLASS}__item[hidden] {
+  display: none;
 }
 .${WRAP_CLASS}__section-title {
   margin: 2px 2px 0;
@@ -167,9 +238,28 @@ body:has(.aw-ui.aw-clean) .${WRAP_CLASS},
 .aw-clean .${WRAP_CLASS} {
   display: none;
 }
+@media (forced-colors: active) {
+  .${WRAP_CLASS}__trigger,
+  .${WRAP_CLASS}__drawer,
+  .${WRAP_CLASS}__item,
+  .${WRAP_CLASS}__badge,
+  .${WRAP_CLASS}__filter-pill,
+  .${WRAP_CLASS}__group-toggle {
+    forced-color-adjust: auto;
+    border: 1px solid ButtonText;
+  }
+  .${WRAP_CLASS}__filter-pill[aria-pressed="true"],
+  .${WRAP_CLASS}__badge--on {
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .${WRAP_CLASS}__trigger,
-  .${WRAP_CLASS}__item {
+  .${WRAP_CLASS}__item,
+  .${WRAP_CLASS}__filter-pill,
+  .${WRAP_CLASS}__group-toggle {
     transition: none;
   }
 }
@@ -187,10 +277,13 @@ export interface LivingExploreStatusDetail {
 
 export interface LivingExploreController {
   readonly open: boolean;
+  readonly activeGroup: SpectacleGroupId;
   readonly plan: LivingExplorePlan;
   setOpen(open: boolean): void;
+  setActiveGroup(group: SpectacleGroupId): void;
   selectPreset(presetId: string): string | null;
   toggleFlag(flagName: string): string | null;
+  toggleActiveGroup(): string | null;
   stop(): void;
 }
 
@@ -362,6 +455,7 @@ interface DrawerDom {
   readonly root: HTMLElement;
   readonly trigger: HTMLButtonElement;
   readonly drawer: HTMLElement;
+  readonly applyGroupFilter: (group: SpectacleGroupId) => void;
   readonly remove: () => void;
 }
 
@@ -376,6 +470,8 @@ function mountDrawer(
   onToggle: () => void,
   onSelectPreset: (presetId: string) => void,
   onToggleFlag: (flagName: string) => void,
+  onSelectGroup: (group: SpectacleGroupId) => void,
+  onToggleGroup: () => void,
 ): DrawerDom | null {
   if (!doc?.body || typeof doc.createElement !== 'function') return null;
   try {
@@ -402,13 +498,56 @@ function mountDrawer(
 
     const meta = doc.createElement('div');
     meta.className = `${WRAP_CLASS}__meta`;
-    meta.textContent = `Living Explore (${activeCount}/${totalCount} active · Shift+F for all flags)`;
+    meta.textContent = `Living Explore (${activeCount}/${totalCount} active · ${LIVING_EXPLORE_DEFAULT_SPECTACLES.length} spectacles · Shift+F for all flags)`;
     drawer.appendChild(meta);
 
     const removers: Array<() => void> = [];
 
+    const filterBar = doc.createElement('div');
+    filterBar.className = `${WRAP_CLASS}__filter-bar`;
+    filterBar.dataset.section = 'spectacle-filter';
+    filterBar.setAttribute('role', 'group');
+    filterBar.setAttribute('aria-label', 'Filter spectacles by category');
+
+    const groupButtons = new Map<SpectacleGroupId, HTMLButtonElement>();
+    for (const groupDef of SPECTACLE_GROUP_FILTERS) {
+      const pill = doc.createElement('button') as HTMLButtonElement;
+      pill.type = 'button';
+      pill.className = `${WRAP_CLASS}__filter-pill`;
+      pill.dataset.spectacleGroup = groupDef.id;
+      pill.setAttribute('aria-pressed', groupDef.id === 'all' ? 'true' : 'false');
+      pill.textContent = groupDef.label;
+      const onClick = () => onSelectGroup(groupDef.id);
+      pill.addEventListener('click', onClick);
+      removers.push(() => pill.removeEventListener('click', onClick));
+      groupButtons.set(groupDef.id, pill);
+      filterBar.appendChild(pill);
+    }
+    drawer.appendChild(filterBar);
+
+    const filterMeta = doc.createElement('div');
+    filterMeta.className = `${WRAP_CLASS}__filter-meta`;
+    const filterStatus = doc.createElement('span');
+    filterStatus.dataset.spectacleStatus = 'true';
+    filterStatus.setAttribute('role', 'status');
+    filterStatus.setAttribute('aria-live', 'polite');
+    filterStatus.textContent = `All categories · ${LIVING_EXPLORE_DEFAULT_SPECTACLES.length} spectacles`;
+    const groupToggleBtn = doc.createElement('button') as HTMLButtonElement;
+    groupToggleBtn.type = 'button';
+    groupToggleBtn.className = `${WRAP_CLASS}__group-toggle`;
+    groupToggleBtn.dataset.action = 'toggle-group';
+    groupToggleBtn.hidden = true;
+    groupToggleBtn.textContent = 'Toggle Group';
+    const onGroupToggleClick = () => onToggleGroup();
+    groupToggleBtn.addEventListener('click', onGroupToggleClick);
+    removers.push(() => groupToggleBtn.removeEventListener('click', onGroupToggleClick));
+    filterMeta.appendChild(filterStatus);
+    filterMeta.appendChild(groupToggleBtn);
+    drawer.appendChild(filterMeta);
+
+    let packSection: HTMLElement | null = null;
     if (presetPacks.length > 0) {
-      const packSection = doc.createElement('section');
+      packSection = doc.createElement('section');
       packSection.className = `${WRAP_CLASS}__section`;
       packSection.dataset.section = 'preset-packs';
 
@@ -443,6 +582,16 @@ function mountDrawer(
       drawer.appendChild(packSection);
     }
 
+    const sectionRecords: Array<{
+      readonly section: HTMLElement;
+      readonly items: ReadonlyArray<{
+        readonly btn: HTMLElement;
+        readonly flag: string;
+        readonly group?: Exclude<SpectacleGroupId, 'all'>;
+        readonly active: boolean;
+      }>;
+    }> = [];
+
     for (const category of categories) {
       const section = doc.createElement('section');
       section.className = `${WRAP_CLASS}__section`;
@@ -453,6 +602,13 @@ function mountDrawer(
       heading.textContent = category.label;
       section.appendChild(heading);
 
+      const catItems: Array<{
+        readonly btn: HTMLElement;
+        readonly flag: string;
+        readonly group?: Exclude<SpectacleGroupId, 'all'>;
+        readonly active: boolean;
+      }> = [];
+
       for (const item of category.items) {
         const isActive = isExploreModuleActive(item.flag, plan, requested);
         const btn = doc.createElement('button');
@@ -461,6 +617,9 @@ function mountDrawer(
         btn.setAttribute('role', 'switch');
         btn.setAttribute('aria-checked', isActive ? 'true' : 'false');
         btn.dataset.flag = item.flag;
+        if (item.spectacleGroup) {
+          btn.dataset.spectacleGroupItem = item.spectacleGroup;
+        }
 
         const row = doc.createElement('span');
         row.className = `${WRAP_CLASS}__item-row`;
@@ -489,16 +648,19 @@ function mountDrawer(
         btn.addEventListener('click', onClick);
         removers.push(() => btn.removeEventListener('click', onClick));
         section.appendChild(btn);
+        catItems.push({ btn, flag: item.flag, group: item.spectacleGroup, active: isActive });
       }
 
+      sectionRecords.push({ section, items: catItems });
       drawer.appendChild(section);
     }
 
+    let footerBtn: HTMLButtonElement | null = null;
     if (footerPreset) {
-      const btn = doc.createElement('button');
-      btn.type = 'button';
-      btn.className = `${WRAP_CLASS}__item ${WRAP_CLASS}__item--footer`;
-      btn.dataset.preset = footerPreset.id;
+      footerBtn = doc.createElement('button') as HTMLButtonElement;
+      footerBtn.type = 'button';
+      footerBtn.className = `${WRAP_CLASS}__item ${WRAP_CLASS}__item--footer`;
+      footerBtn.dataset.preset = footerPreset.id;
 
       const title = doc.createElement('span');
       title.className = `${WRAP_CLASS}__item-title`;
@@ -508,14 +670,48 @@ function mountDrawer(
       desc.className = `${WRAP_CLASS}__item-desc`;
       desc.textContent = footerPreset.summary;
 
-      btn.appendChild(title);
-      btn.appendChild(desc);
+      footerBtn.appendChild(title);
+      footerBtn.appendChild(desc);
 
       const onClick = () => onSelectPreset(footerPreset.id);
-      btn.addEventListener('click', onClick);
-      removers.push(() => btn.removeEventListener('click', onClick));
-      drawer.appendChild(btn);
+      footerBtn.addEventListener('click', onClick);
+      removers.push(() => footerBtn?.removeEventListener('click', onClick));
+      drawer.appendChild(footerBtn);
     }
+
+    const applyGroupFilter = (group: SpectacleGroupId): void => {
+      for (const [id, pill] of groupButtons.entries()) {
+        pill.setAttribute('aria-pressed', id === group ? 'true' : 'false');
+      }
+      if (packSection) packSection.hidden = group !== 'all';
+      if (footerBtn) footerBtn.hidden = group !== 'all';
+
+      let matched = 0;
+      let matchedActive = 0;
+      for (const rec of sectionRecords) {
+        let visibleInSection = 0;
+        for (const entry of rec.items) {
+          const show = group === 'all' || entry.group === group;
+          entry.btn.hidden = !show;
+          if (show) {
+            visibleInSection += 1;
+            matched += 1;
+            if (entry.active) matchedActive += 1;
+          }
+        }
+        rec.section.hidden = visibleInSection === 0;
+      }
+
+      if (group === 'all') {
+        filterStatus.textContent = `All categories · ${LIVING_EXPLORE_DEFAULT_SPECTACLES.length} spectacles`;
+        groupToggleBtn.hidden = true;
+      } else {
+        const label = SPECTACLE_GROUP_FILTERS.find((g) => g.id === group)?.label ?? group;
+        filterStatus.textContent = `${label}: ${matchedActive}/${matched} ON`;
+        groupToggleBtn.hidden = matched === 0;
+        groupToggleBtn.textContent = matchedActive === matched ? 'Mute Group' : 'Enable Group';
+      }
+    };
 
     const onTriggerClick = () => onToggle();
     const onKeyStop = (ev: Event) => {
@@ -540,10 +736,12 @@ function mountDrawer(
       root,
       trigger,
       drawer,
+      applyGroupFilter,
       remove() {
         safeCall(() => trigger.removeEventListener('click', onTriggerClick));
         safeCall(() => root.removeEventListener('keydown', onKeyStop));
         for (const fn of removers) safeCall(fn);
+        groupButtons.clear();
         safeCall(() => root.remove());
         safeCall(releaseStyle);
       },
@@ -574,6 +772,7 @@ export function attachLivingExploreDrawer(
 
   let stopped = false;
   let open = false;
+  let activeGroup: SpectacleGroupId = 'all';
   let dom: DrawerDom | null = null;
 
   function broadcast(): void {
@@ -598,6 +797,13 @@ export function attachLivingExploreDrawer(
     if (stopped) return;
     open = Boolean(next);
     broadcast();
+  }
+
+  function setActiveGroup(group: SpectacleGroupId): void {
+    if (stopped) return;
+    if (!SPECTACLE_GROUP_FILTERS.some((g) => g.id === group)) return;
+    activeGroup = group;
+    dom?.applyGroupFilter(group);
   }
 
   function navigateToFlags(nextFlags: readonly string[]): string {
@@ -643,6 +849,24 @@ export function attachLivingExploreDrawer(
     return navigateToFlags(nextFlags);
   }
 
+  function toggleActiveGroup(): string | null {
+    if (stopped || activeGroup === 'all') return null;
+    const groupItems = categories.flatMap((cat) =>
+      cat.items.filter((item) => item.spectacleGroup === activeGroup),
+    );
+    if (groupItems.length === 0) return null;
+    const allOn = groupItems.every((item) => isExploreModuleActive(item.flag, plan, requested));
+    const nextFlags = buildToggledSpectacleGroupFlags(
+      requested,
+      groupItems.map((item) => item.flag),
+      !allOn,
+    );
+    safeCall(() =>
+      obs.event('living-explore.group_toggle', { group: activeGroup, enabled: !allOn }),
+    );
+    return navigateToFlags(nextFlags);
+  }
+
   if (doc) {
     dom = mountDrawer(
       doc,
@@ -659,7 +883,14 @@ export function attachLivingExploreDrawer(
       (flagName) => {
         toggleFlag(flagName);
       },
+      (group) => {
+        setActiveGroup(group);
+      },
+      () => {
+        toggleActiveGroup();
+      },
     );
+    dom?.applyGroupFilter(activeGroup);
   }
 
   const onKeyDown = (ev: KeyboardEvent): void => {
@@ -690,10 +921,15 @@ export function attachLivingExploreDrawer(
     get open() {
       return open;
     },
+    get activeGroup() {
+      return activeGroup;
+    },
     plan,
     setOpen,
+    setActiveGroup,
     selectPreset,
     toggleFlag,
+    toggleActiveGroup,
     stop() {
       if (stopped) return;
       stopped = true;
