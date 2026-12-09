@@ -23,6 +23,7 @@ import {
   HIFI_TRANS_SHADER_WGSL,
 } from './lut-shaders.ts';
 import { buildMultiScatterLutCpu, buildSkyViewLutCpu, buildTransmittanceLutCpu } from './luts.ts';
+import { DeferredTextureRetirer } from './retire.ts';
 import { effectiveSkyVis, HIFI_SKYLIGHT_WGSL, integrateSkyLightCpu } from './skylight.ts';
 import skylightBodyWgsl from './skylight.wgsl?raw';
 import {
@@ -83,6 +84,8 @@ export class AtmosphereHifiPass implements RenderPass {
   #froxelTex: GPUTexture | null = null;
   #froxelView: GPUTextureView | null = null;
   #froxelSlicesAllocated = 0;
+  readonly #retireTex = new DeferredTextureRetirer();
+  readonly #computePassDesc: GPUComputePassDescriptor = { label: 'atmo-hifi compute' };
 
   #transPipe: GPUComputePipeline | null = null;
   #transBG: GPUBindGroup | null = null;
@@ -493,7 +496,7 @@ export class AtmosphereHifiPass implements RenderPass {
       nextTex?.destroy();
       throw err;
     }
-    this.#froxelTex?.destroy();
+    this.#retireTex.retire(this.#froxelTex);
     this.#froxelTex = nextTex;
     this.#froxelView = nextView;
     this.#froxelSlicesAllocated = cfg.froxelSlices;
@@ -509,6 +512,7 @@ export class AtmosphereHifiPass implements RenderPass {
 
   encode(ctx: FrameContext): void {
     const t0 = performance.now();
+    this.#retireTex.flushFrame();
     if (!this.#enabled) {
       this.#lastEncodeCpuMs = performance.now() - t0;
       return;
@@ -646,9 +650,10 @@ export class AtmosphereHifiPass implements RenderPass {
       sk[9] !== p.starRadiance[2] ||
       sk[10] !== cfg.transmittanceSteps;
 
-    if (staticChanged) {
-      const cp = ctx.encoder.beginComputePass({ label: 'atmo-hifi static luts' });
-      try {
+    let copySkyLight = false;
+    const cp = ctx.encoder.beginComputePass(this.#computePassDesc);
+    try {
+      if (staticChanged) {
         cp.setPipeline(transPipe);
         cp.setBindGroup(0, transBG);
         cp.dispatchWorkgroups(Math.ceil(cfg.transmittanceW / 8), Math.ceil(cfg.transmittanceH / 8));
@@ -656,161 +661,148 @@ export class AtmosphereHifiPass implements RenderPass {
         cp.setPipeline(msPipe);
         cp.setBindGroup(0, msBG);
         cp.dispatchWorkgroups(Math.ceil(cfg.msSize / 8), Math.ceil(cfg.msSize / 8));
-      } finally {
-        cp.end();
+
+        sk[0] = p.airThicknessM;
+        sk[1] = p.density;
+        sk[2] = p.haze;
+        sk[3] = p.hazeScale;
+        sk[4] = p.tintRGB[0];
+        sk[5] = p.tintRGB[1];
+        sk[6] = p.tintRGB[2];
+        sk[7] = p.starRadiance[0];
+        sk[8] = p.starRadiance[1];
+        sk[9] = p.starRadiance[2];
+        sk[10] = cfg.transmittanceSteps;
+        this.#lutDirty = false;
+        this.#skyViewDirty = true;
+        this.#skyLightDirty = true;
+        this.#lutRebuilds++;
       }
 
-      sk[0] = p.airThicknessM;
-      sk[1] = p.density;
-      sk[2] = p.haze;
-      sk[3] = p.hazeScale;
-      sk[4] = p.tintRGB[0];
-      sk[5] = p.tintRGB[1];
-      sk[6] = p.tintRGB[2];
-      sk[7] = p.starRadiance[0];
-      sk[8] = p.starRadiance[1];
-      sk[9] = p.starRadiance[2];
-      sk[10] = cfg.transmittanceSteps;
-      this.#lutDirty = false;
-      this.#skyViewDirty = true;
-      this.#skyLightDirty = true;
-      this.#lutRebuilds++;
-    }
+      const svk = this.#lastSkyViewKey;
+      // Compare against the clamped height written to HifiAtmosUniforms.cam0.w so sub-datum moves
+      // inside habitable basins don't trigger redundant SkyView LUT rebuilds (#1242).
+      const effCamH = this.#uniformData[27] ?? ctx.view.h;
+      const svFinite =
+        Number.isFinite(packed.sunDir[0]) &&
+        Number.isFinite(packed.sunDir[1]) &&
+        Number.isFinite(packed.sunDir[2]) &&
+        Number.isFinite(packed.sunVisible) &&
+        Number.isFinite(effCamH);
+      const skyViewChanged =
+        svFinite &&
+        (this.#skyViewDirty ||
+          !Number.isFinite(svk[0]) ||
+          !Number.isFinite(svk[4]) ||
+          Math.abs((svk[0] ?? 0) - packed.sunDir[0]) > 5e-4 ||
+          Math.abs((svk[1] ?? 0) - packed.sunDir[1]) > 5e-4 ||
+          Math.abs((svk[2] ?? 0) - packed.sunDir[2]) > 5e-4 ||
+          Math.abs((svk[3] ?? 0) - packed.sunVisible) > 5e-4 ||
+          Math.abs((svk[4] ?? 0) - effCamH) > 25);
 
-    const svk = this.#lastSkyViewKey;
-    // Compare against the clamped height written to HifiAtmosUniforms.cam0.w so sub-datum moves
-    // inside habitable basins don't trigger redundant SkyView LUT rebuilds (#1242).
-    const effCamH = this.#uniformData[27] ?? ctx.view.h;
-    const svFinite =
-      Number.isFinite(packed.sunDir[0]) &&
-      Number.isFinite(packed.sunDir[1]) &&
-      Number.isFinite(packed.sunDir[2]) &&
-      Number.isFinite(packed.sunVisible) &&
-      Number.isFinite(effCamH);
-    const skyViewChanged =
-      svFinite &&
-      (this.#skyViewDirty ||
-        !Number.isFinite(svk[0]) ||
-        !Number.isFinite(svk[4]) ||
-        Math.abs((svk[0] ?? 0) - packed.sunDir[0]) > 5e-4 ||
-        Math.abs((svk[1] ?? 0) - packed.sunDir[1]) > 5e-4 ||
-        Math.abs((svk[2] ?? 0) - packed.sunDir[2]) > 5e-4 ||
-        Math.abs((svk[3] ?? 0) - packed.sunVisible) > 5e-4 ||
-        Math.abs((svk[4] ?? 0) - effCamH) > 25);
-
-    if (skyViewChanged) {
-      const cp = ctx.encoder.beginComputePass({ label: 'atmo-hifi skyview' });
-      try {
+      if (skyViewChanged) {
         cp.setPipeline(svPipe);
         cp.setBindGroup(0, svBG);
         cp.dispatchWorkgroups(Math.ceil(cfg.skyViewW / 8), Math.ceil(cfg.skyViewH / 8));
-      } finally {
-        cp.end();
+
+        svk[0] = packed.sunDir[0];
+        svk[1] = packed.sunDir[1];
+        svk[2] = packed.sunDir[2];
+        svk[3] = packed.sunVisible;
+        svk[4] = effCamH;
+        this.#skyViewDirty = false;
+        this.#skyLightDirty = true;
+        this.#skyViewRebuilds++;
       }
 
-      svk[0] = packed.sunDir[0];
-      svk[1] = packed.sunDir[1];
-      svk[2] = packed.sunDir[2];
-      svk[3] = packed.sunVisible;
-      svk[4] = effCamH;
-      this.#skyViewDirty = false;
-      this.#skyLightDirty = true;
-      this.#skyViewRebuilds++;
-    }
+      const slk = this.#lastSkyLightKey;
+      const slFinite =
+        svFinite &&
+        Number.isFinite(p.archBrightness) &&
+        Number.isFinite(packed.camSNorm) &&
+        Number.isFinite(ctx.view.u) &&
+        Number.isFinite(timeS);
+      const skyLightChanged =
+        slFinite &&
+        (this.#skyLightDirty ||
+          !Number.isFinite(slk[0]) ||
+          !Number.isFinite(slk[7]) ||
+          Math.abs((slk[0] ?? 0) - packed.sunDir[0]) > 5e-4 ||
+          Math.abs((slk[1] ?? 0) - packed.sunDir[1]) > 5e-4 ||
+          Math.abs((slk[2] ?? 0) - packed.sunDir[2]) > 5e-4 ||
+          Math.abs((slk[3] ?? 0) - packed.sunVisible) > 5e-4 ||
+          Math.abs((slk[4] ?? 0) - p.archBrightness) > 5e-4 ||
+          Math.abs((slk[5] ?? 0) - packed.camSNorm) > 2e-3 ||
+          Math.abs((slk[6] ?? 0) - ctx.view.u) > 200 ||
+          Math.abs((slk[7] ?? 0) - timeS) > 1.0);
 
-    const slk = this.#lastSkyLightKey;
-    const slFinite =
-      svFinite &&
-      Number.isFinite(p.archBrightness) &&
-      Number.isFinite(packed.camSNorm) &&
-      Number.isFinite(ctx.view.u) &&
-      Number.isFinite(timeS);
-    const skyLightChanged =
-      slFinite &&
-      (this.#skyLightDirty ||
-        !Number.isFinite(slk[0]) ||
-        !Number.isFinite(slk[7]) ||
-        Math.abs((slk[0] ?? 0) - packed.sunDir[0]) > 5e-4 ||
-        Math.abs((slk[1] ?? 0) - packed.sunDir[1]) > 5e-4 ||
-        Math.abs((slk[2] ?? 0) - packed.sunDir[2]) > 5e-4 ||
-        Math.abs((slk[3] ?? 0) - packed.sunVisible) > 5e-4 ||
-        Math.abs((slk[4] ?? 0) - p.archBrightness) > 5e-4 ||
-        Math.abs((slk[5] ?? 0) - packed.camSNorm) > 2e-3 ||
-        Math.abs((slk[6] ?? 0) - ctx.view.u) > 200 ||
-        Math.abs((slk[7] ?? 0) - timeS) > 1.0);
-
-    if (skyLightChanged) {
-      const cp = ctx.encoder.beginComputePass({ label: 'atmo-hifi skylight' });
-      try {
+      if (skyLightChanged) {
         cp.setPipeline(slPipe);
         cp.setBindGroup(0, this.#skyLightBG);
         cp.dispatchWorkgroups(1);
-      } finally {
-        cp.end();
+
+        slk[0] = packed.sunDir[0];
+        slk[1] = packed.sunDir[1];
+        slk[2] = packed.sunDir[2];
+        slk[3] = packed.sunVisible;
+        slk[4] = p.archBrightness;
+        slk[5] = packed.camSNorm;
+        slk[6] = ctx.view.u;
+        slk[7] = timeS;
+        this.#skyLightDirty = false;
+        copySkyLight = Boolean(this.#skyLightStaging && !this.#readbackPending);
       }
 
-      slk[0] = packed.sunDir[0];
-      slk[1] = packed.sunDir[1];
-      slk[2] = packed.sunDir[2];
-      slk[3] = packed.sunVisible;
-      slk[4] = p.archBrightness;
-      slk[5] = packed.camSNorm;
-      slk[6] = ctx.view.u;
-      slk[7] = timeS;
-      this.#skyLightDirty = false;
-
-      const staging = this.#skyLightStaging;
-      if (staging && !this.#readbackPending) {
-        this.#readbackPending = true;
-        ctx.encoder.copyBufferToBuffer(skyLightBuffer, 0, staging, 0, SKYLIGHT_BUFFER_BYTES);
-        queueMicrotask(() => {
-          void device.queue
-            .onSubmittedWorkDone()
-            .then(() => {
-              if (this.#device !== device || this.#skyLightStaging !== staging) return;
-              return staging.mapAsync(GPUMapMode.READ);
-            })
-            .then(() => {
-              if (this.#device !== device || this.#skyLightStaging !== staging) return;
-              try {
-                const f32 = new Float32Array(staging.getMappedRange());
-                this.#skyLightSample = {
-                  up: [f32[0] ?? 0, f32[1] ?? 0, f32[2] ?? 0],
-                  side: [f32[4] ?? 0, f32[5] ?? 0, f32[6] ?? 0],
-                  down: [f32[8] ?? 0, f32[9] ?? 0, f32[10] ?? 0],
-                  sunAtCam: [f32[12] ?? 0, f32[13] ?? 0, f32[14] ?? 0],
-                };
-              } finally {
-                try {
-                  staging.unmap();
-                } catch {
-                  // Buffer may already be destroyed or unmapped on device loss.
-                }
-              }
-            })
-            .catch(() => {})
-            .finally(() => {
-              if (this.#skyLightStaging === staging) this.#readbackPending = false;
-            });
-        });
-      }
-    }
-
-    const froxPass = ctx.encoder.beginComputePass({ label: 'atmo-hifi froxel' });
-    try {
-      froxPass.setPipeline(froxPipe);
-      froxPass.setBindGroup(0, this.#froxelBG);
-      froxPass.dispatchWorkgroups(Math.ceil(cfg.froxelW / 8), Math.ceil(cfg.froxelH / 8));
+      cp.setPipeline(froxPipe);
+      cp.setBindGroup(0, this.#froxelBG);
+      cp.dispatchWorkgroups(Math.ceil(cfg.froxelW / 8), Math.ceil(cfg.froxelH / 8));
     } finally {
-      froxPass.end();
+      cp.end();
     }
     this.#froxelUpdates++;
+
+    const staging = this.#skyLightStaging;
+    if (copySkyLight && staging && !this.#readbackPending) {
+      this.#readbackPending = true;
+      ctx.encoder.copyBufferToBuffer(skyLightBuffer, 0, staging, 0, SKYLIGHT_BUFFER_BYTES);
+      queueMicrotask(() => {
+        void device.queue
+          .onSubmittedWorkDone()
+          .then(() => {
+            if (this.#device !== device || this.#skyLightStaging !== staging) return;
+            return staging.mapAsync(GPUMapMode.READ);
+          })
+          .then(() => {
+            if (this.#device !== device || this.#skyLightStaging !== staging) return;
+            try {
+              const f32 = new Float32Array(staging.getMappedRange());
+              this.#skyLightSample = {
+                up: [f32[0] ?? 0, f32[1] ?? 0, f32[2] ?? 0],
+                side: [f32[4] ?? 0, f32[5] ?? 0, f32[6] ?? 0],
+                down: [f32[8] ?? 0, f32[9] ?? 0, f32[10] ?? 0],
+                sunAtCam: [f32[12] ?? 0, f32[13] ?? 0, f32[14] ?? 0],
+              };
+            } finally {
+              try {
+                staging.unmap();
+              } catch {
+                // Buffer may already be destroyed or unmapped on device loss.
+              }
+            }
+          })
+          .catch(() => {})
+          .finally(() => {
+            if (this.#skyLightStaging === staging) this.#readbackPending = false;
+          });
+      });
+    }
 
     this.#lastEncodeCpuMs = performance.now() - t0;
   }
 
   destroy(): void {
     this.#initToken++;
+    this.#retireTex.drain();
     this.#paramsBuffer?.destroy();
     this.#skyLightBuffer?.destroy();
     this.#skyLightStaging?.destroy();
