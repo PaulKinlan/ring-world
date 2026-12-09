@@ -1,6 +1,6 @@
 // Deterministic wrap-safe mesoscale thunderhead cell placement & zero-allocation packing for
 // Distant Thunderhead Intra-Cloud Sheet Glow & Soft Anvil Illumination (`?flags=cloud-lightning`,
-// order 363 = PASS_ORDER.clouds + 53).
+// order 426 = PASS_ORDER.clouds + 116).
 //
 // WCAG 2.3.1 safety guarantees:
 // - Strictly slow, soft breathing/swelling modulation (`<= 0.35 Hz`, NEVER rapid strobe flashes).
@@ -18,10 +18,10 @@ import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../s
 export const CLOUD_LIGHTNING_FLAG = 'cloud-lightning';
 
 /**
- * Unused pass order: `PASS_ORDER.clouds + 53` (`363`), strictly after `zodiacal-band` (`362`)
+ * Unused pass order: `PASS_ORDER.clouds + 116` (`426`), after `clouds` / `flycycle-slalom-gates` (`422`)
  * and well before `PASS_ORDER.resolve` (`800`).
  */
-export const CLOUD_LIGHTNING_PASS_ORDER = PASS_ORDER.clouds + 53; // 363
+export const CLOUD_LIGHTNING_PASS_ORDER = PASS_ORDER.clouds + 116; // 426
 
 /** WCAG 2.3.1 strict upper bound on intra-cloud breathing/swell frequency (Hz, << 3 Hz flash limit). */
 export const CLOUD_LIGHTNING_MAX_FREQ_HZ = 0.35;
@@ -164,6 +164,14 @@ function hashU32(a: number, b: number, c: number): number {
   h = Math.imul(h, 0x846ca68b) >>> 0;
   h ^= h >>> 16;
   return h >>> 0;
+}
+
+function mixHashU32(h: number, salt: number): number {
+  let x = Math.imul((h ^ salt) >>> 0, 0x7feb352d) >>> 0;
+  x ^= x >>> 15;
+  x = Math.imul(x, 0x846ca68b) >>> 0;
+  x ^= x >>> 16;
+  return x >>> 0;
 }
 
 function hashUnit(h: number): number {
@@ -490,8 +498,8 @@ export function packCloudLightningInto(
           const h1 = hashU32(gS ^ 0x13579bdf, gU + 17, seedLo ^ 0x2468ace0);
           const h2 = hashU32(gS + 31, gU ^ 0x55aa55aa, seedLo ^ 0x9e3779b1);
 
-          const jitterS = (hashUnit(h1) - 0.5) * 0.72 * cellM;
-          const jitterU = (hashUnit(h1 >>> 8) - 0.5) * 0.72 * cellM;
+          const jitterS = (hashUnit(mixHashU32(h1, 101)) - 0.5) * 0.72 * cellM;
+          const jitterU = (hashUnit(mixHashU32(h1, 211)) - 0.5) * 0.72 * cellM;
 
           const worldS = floorMod((gS + 0.5) * cellM + jitterS, circM);
           const worldU = (gU + 0.5) * cellM + jitterU;
@@ -504,7 +512,7 @@ export function packCloudLightningInto(
           if (dist2 < minDist2 || dist2 > maxDist2) continue;
 
           // Anvil width scales neatly with habitat size.
-          const widthScale = 0.75 + hashUnit(h2) * 0.65;
+          const widthScale = 0.75 + hashUnit(mixHashU32(h2, 307)) * 0.65;
           const halfWidthM = capped
             ? clamp(cellM * 0.42 * widthScale, 280, radiusM * 0.34)
             : clamp(1350 * widthScale, 950, 2350);
@@ -518,25 +526,29 @@ export function packCloudLightningInto(
           let centerAltM: number;
           let halfHeightM: number;
           if (capped) {
-            const topAlt = Math.min(ceilingAltM, radiusM * (0.42 + hashUnit(h2 >>> 8) * 0.11));
-            const baseAlt = Math.max(320, topAlt * (0.46 + hashUnit(h2 >>> 16) * 0.14));
+            const topAlt = Math.min(
+              ceilingAltM,
+              radiusM * (0.42 + hashUnit(mixHashU32(h2, 409)) * 0.11),
+            );
+            const baseAlt = Math.max(320, topAlt * (0.46 + hashUnit(mixHashU32(h2, 503)) * 0.14));
             halfHeightM = Math.max(140, (topAlt - baseAlt) * 0.5);
             centerAltM = Math.min(ceilingAltM - halfHeightM, baseAlt + halfHeightM);
           } else {
-            const baseAlt = 1550 + hashUnit(h2 >>> 8) * 620;
-            const anvilHeight = 1250 + hashUnit(h2 >>> 16) * 780;
+            const baseAlt = 1550 + hashUnit(mixHashU32(h2, 607)) * 620;
+            const anvilHeight = 1250 + hashUnit(mixHashU32(h2, 709)) * 780;
             halfHeightM = anvilHeight * 0.5;
             centerAltM = Math.min(ceilingAltM - halfHeightM, baseAlt + halfHeightM);
           }
 
           // WCAG 2.3.1 safe slow swell frequency strictly in [0.10, 0.28] Hz (<= 0.35 Hz).
           const freqHz =
-            CLOUD_LIGHTNING_MIN_FREQ_HZ + hashUnit(h0 >>> 8) * (0.28 - CLOUD_LIGHTNING_MIN_FREQ_HZ);
-          const phaseRad = hashUnit(h0 >>> 16) * TWO_PI;
-          const warmMix = clamp01(0.18 + hashUnit(h1 >>> 16) * 0.68);
-          const intensity = 0.55 + hashUnit(h2 >>> 4) * 0.45;
-          const anvilBias = 0.35 + hashUnit(h1 >>> 4) * 0.55;
-          const lobeSkew = (hashUnit(h0 >>> 4) - 0.5) * 2.0;
+            CLOUD_LIGHTNING_MIN_FREQ_HZ +
+            hashUnit(mixHashU32(h0, 809)) * (0.28 - CLOUD_LIGHTNING_MIN_FREQ_HZ);
+          const phaseRad = hashUnit(mixHashU32(h0, 907)) * TWO_PI;
+          const warmMix = clamp01(0.18 + hashUnit(mixHashU32(h1, 1009)) * 0.68);
+          const intensity = 0.55 + hashUnit(mixHashU32(h2, 1103)) * 0.45;
+          const anvilBias = 0.35 + hashUnit(mixHashU32(h1, 1201)) * 0.55;
+          const lobeSkew = (hashUnit(mixHashU32(h0, 1307)) - 0.5) * 2.0;
 
           let slot = count;
           if (count < maxCells) {

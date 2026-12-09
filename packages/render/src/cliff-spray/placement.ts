@@ -166,9 +166,15 @@ interface CachedCliffSprayAnchor {
   variant: number;
 }
 
+export interface PackCliffSprayResult {
+  readonly visibleCount: number;
+  readonly cacheHit: boolean;
+}
+
 export interface CliffSprayScratch {
   readonly packed: Float32Array;
   readonly anchors: CachedCliffSprayAnchor[];
+  readonly result: { visibleCount: number; cacheHit: boolean };
   anchorCount: number;
   cacheValid: boolean;
   cacheRingSeed: bigint;
@@ -201,6 +207,7 @@ export function createCliffSprayScratch(): CliffSprayScratch {
   return {
     packed: new Float32Array(CLIFF_SPRAY_MAX_INSTANCES * CLIFF_SPRAY_INSTANCE_FLOATS),
     anchors,
+    result: { visibleCount: 0, cacheHit: false },
     anchorCount: 0,
     cacheValid: false,
     cacheRingSeed: 0n,
@@ -213,11 +220,6 @@ export function createCliffSprayScratch(): CliffSprayScratch {
     cacheSampler: null,
     cacheMaxInstances: 0,
   };
-}
-
-export interface PackCliffSprayResult {
-  readonly visibleCount: number;
-  readonly cacheHit: boolean;
 }
 
 function rebuildCliffSprayCache(
@@ -373,7 +375,9 @@ export function packCliffSprayInto(
 ): PackCliffSprayResult {
   const C = ring.circumferenceM;
   if (!Number.isFinite(C) || C <= 0) {
-    return { visibleCount: 0, cacheHit: false };
+    scratch.result.visibleCount = 0;
+    scratch.result.cacheHit = false;
+    return scratch.result;
   }
 
   const totalCellsS = Math.max(1, Math.floor(C / CLIFF_SPRAY_CELL_M));
@@ -449,5 +453,7 @@ export function packCliffSprayInto(
     visible++;
   }
 
-  return { visibleCount: visible, cacheHit };
+  scratch.result.visibleCount = visible;
+  scratch.result.cacheHit = cacheHit;
+  return scratch.result;
 }

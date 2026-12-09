@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { type FrameContext, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
@@ -145,6 +146,7 @@ function makeFakeContext(opts: {
   const sharedDraws: [number, number][] = [];
   const sharedViewports: [number, number, number, number][] = [];
   const standaloneDraws: [number, number][] = [];
+  const standaloneViewports: [number, number, number, number][] = [];
 
   const sharedEncoder = {
     setViewport: vi.fn((x: number, y: number, w: number, h: number) => {
@@ -159,7 +161,9 @@ function makeFakeContext(opts: {
   };
 
   const standalonePass = {
-    setViewport: vi.fn(),
+    setViewport: vi.fn((x: number, y: number, w: number, h: number) => {
+      standaloneViewports.push([x, y, w, h]);
+    }),
     setScissorRect: vi.fn(),
     setPipeline: vi.fn(),
     setBindGroup: vi.fn(),
@@ -218,15 +222,21 @@ function makeFakeContext(opts: {
         : undefined,
   } as HifiFrameContext;
 
-  return { ctx: ctx as FrameContext, sharedDraws, sharedViewports, standaloneDraws };
+  return {
+    ctx: ctx as FrameContext,
+    sharedDraws,
+    sharedViewports,
+    standaloneDraws,
+    standaloneViewports,
+  };
 }
 
 describe('CloudLightningPass', () => {
-  it('auto-discovers behind ?flags=cloud-lightning at unused order 363 (PASS_ORDER.clouds + 53)', () => {
+  it('auto-discovers behind ?flags=cloud-lightning at unused order 426 (PASS_ORDER.clouds + 116)', () => {
     expect(flag).toBe(CLOUD_LIGHTNING_FLAG);
-    expect(CLOUD_LIGHTNING_PASS_ORDER).toBe(PASS_ORDER.clouds + 53);
-    expect(CLOUD_LIGHTNING_PASS_ORDER).toBe(363);
-    expect(CLOUD_LIGHTNING_PASS_ORDER).toBeGreaterThan(PASS_ORDER.clouds + 52);
+    expect(CLOUD_LIGHTNING_PASS_ORDER).toBe(PASS_ORDER.clouds + 116);
+    expect(CLOUD_LIGHTNING_PASS_ORDER).toBe(426);
+    expect(CLOUD_LIGHTNING_PASS_ORDER).toBeGreaterThan(PASS_ORDER.clouds + 115);
     expect(CLOUD_LIGHTNING_PASS_ORDER).toBeLessThan(PASS_ORDER.resolve);
 
     const all = discoverPasses();
@@ -609,6 +619,7 @@ describe('CloudLightningPass', () => {
     pass.encode(standalone.ctx);
     expect(pass.lastCoalesced).toBe(false);
     expect(pass.lastDrawCalls).toBe(1);
+    expect(standalone.standaloneViewports).toEqual([[0, 0, 1280, 720]]);
     expect(standalone.standaloneDraws).toEqual([[6, pass.lastCellCount]]);
 
     // Stale async init cancellation: destroy while pipeline creation is pending.
@@ -618,5 +629,59 @@ describe('CloudLightningPass', () => {
     await pending;
     expect(pass.lastSkipReason).toBe('uninitialized');
     expect(destroyedBuffers.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('mixes cell attributes independently across full [0, 1) spread without right-shift bit collapse', () => {
+    const placementSrc = readFileSync(new URL('./placement.ts', import.meta.url), 'utf8');
+    expect(placementSrc).not.toMatch(/hashUnit\([^)]*>>>/);
+    expect(placementSrc).toContain('mixHashU32(');
+
+    const scratch = createCloudLightningScratch();
+    const out = makePackOut();
+    packCloudLightningInto(
+      scratch,
+      makeRing(),
+      makeView(),
+      8.0,
+      1920,
+      1080,
+      true,
+      false,
+      'high',
+      { skyLight: 0.08, sunVisible: 0.0, stormActivity: 0.95 },
+      out,
+    );
+    expect(out.cellCount).toBeGreaterThanOrEqual(8);
+
+    let minFreq = Number.POSITIVE_INFINITY;
+    let maxFreq = Number.NEGATIVE_INFINITY;
+    let minPhase = Number.POSITIVE_INFINITY;
+    let maxPhase = Number.NEGATIVE_INFINITY;
+    let minWarm = Number.POSITIVE_INFINITY;
+    let maxWarm = Number.NEGATIVE_INFINITY;
+    let minSkew = Number.POSITIVE_INFINITY;
+    let maxSkew = Number.NEGATIVE_INFINITY;
+
+    for (let i = 0; i < out.cellCount; i++) {
+      const off = i * CLOUD_LIGHTNING_INSTANCE_FLOATS;
+      const warmMix = scratch.instances[off + 5] ?? 0;
+      const freqHz = scratch.instances[off + 6] ?? 0;
+      const phaseRad = scratch.instances[off + 7] ?? 0;
+      const lobeSkew = scratch.instances[off + 10] ?? 0;
+      minWarm = Math.min(minWarm, warmMix);
+      maxWarm = Math.max(maxWarm, warmMix);
+      minFreq = Math.min(minFreq, freqHz);
+      maxFreq = Math.max(maxFreq, freqHz);
+      minPhase = Math.min(minPhase, phaseRad);
+      maxPhase = Math.max(maxPhase, phaseRad);
+      minSkew = Math.min(minSkew, lobeSkew);
+      maxSkew = Math.max(maxSkew, lobeSkew);
+    }
+
+    expect(maxFreq - minFreq).toBeGreaterThan(0.08);
+    expect(maxPhase - minPhase).toBeGreaterThan(Math.PI);
+    expect(maxWarm - minWarm).toBeGreaterThan(0.25);
+    expect(maxSkew).toBeGreaterThan(0.2);
+    expect(minSkew).toBeLessThan(-0.2);
   });
 });
