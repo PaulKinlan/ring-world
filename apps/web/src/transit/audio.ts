@@ -1,8 +1,19 @@
 // Lazy gesture-gated AudioWorklet & WCAG directional caption bridge for `?flags=transit`
-// (feeds `@arcward/audio` `audio-transit` #1607 once merged into `apps/web/src/transit/boot.ts`).
+// (consumes `@arcward/audio` `audio-transit` #1607 inside `apps/web/src/transit/boot.ts`).
 // Zero AudioContext/AudioWorkletNode allocations on bare `/` or while dormant above ground,
 // smooth vacuum attenuation at orbital rim altitude, live `arcward.a11y.v1` sync, and clean disposal.
-import { airDensityScale, DEFAULT_AIR_THICKNESS_M } from '@arcward/audio';
+import {
+  airDensityScale,
+  DEFAULT_AIR_THICKNESS_M,
+  type StartTransitAudioOptions,
+  startTransitAudio,
+  TRANSIT_AUDIO_CUE_EVENT,
+  type TransitAudioCueEvent,
+  type TransitAudioCueKind,
+  type TransitAudioHandle,
+  type TransitSnapshotAudioInput,
+  type TransitStationAudioKind,
+} from '@arcward/audio';
 import type { RingPos, RingSpec } from '@arcward/core';
 import type { TransitStation } from '@arcward/worldgen';
 import {
@@ -13,64 +24,15 @@ import {
 } from '../audio/a11y-bridge.ts';
 import type { UiTransitDirection } from './contract.ts';
 
-// Temporary interface mirror matching `packages/audio/src/transit/{index,types,start}.ts` (PR #1607);
-// swapped directly to `@arcward/audio` imports as soon as #1607 merges onto `origin/main`.
-export const TRANSIT_AUDIO_CUE_EVENT = 'arcward:audio-transit-cue';
-
-export type TransitAudioCueKind =
-  | 'departure-chime'
-  | 'arrival-chime'
-  | 'tunnel-entry'
-  | 'rim-express'
-  | 'station-beacon';
-
-export type TransitStationAudioKind = 'surface-halt' | 'undercroft-vault' | 'rim-wall-terminal';
-
-export interface TransitAudioCueEvent {
-  readonly kind: TransitAudioCueKind;
-  readonly pan: number;
-  readonly intensity: number;
-  readonly direction: 'left' | 'center' | 'right';
-  readonly stationKind?: TransitStationAudioKind;
-  readonly caption: string;
-}
-
-export interface TransitSnapshotAudioInput {
-  enabled?: boolean;
-  nearestDistanceM?: number;
-  nearestStation?: { kind?: string } | null;
-  airDensity?: number;
-  mono?: boolean;
-  ride?: {
-    phase?: 'idle' | 'riding' | string;
-    direction?: 'spinward' | 'anti-spinward' | 'cross-ring' | string;
-    isRimExpress?: boolean;
-    physicalSpeedMps?: number;
-    visualSpeedMps?: number;
-    altitudeM?: number;
-  } | null;
-}
-
-export interface StartTransitAudioOptions {
-  volume?: number;
-  seed?: bigint | number;
-  active?: boolean;
-  onCue?: (cue: TransitAudioCueEvent) => void;
-}
-
-export interface TransitAudioHandle {
-  readonly active: boolean;
-  setActive(active: boolean): void;
-  setVolume(v: number): void;
-  applySnapshot(snapshot: Readonly<TransitSnapshotAudioInput>): void;
-  triggerCue(
-    kind: TransitAudioCueKind,
-    pan?: number,
-    gain?: number,
-    stationKind?: TransitStationAudioKind,
-  ): void;
-  stop(): void;
-}
+export {
+  type StartTransitAudioOptions,
+  TRANSIT_AUDIO_CUE_EVENT,
+  type TransitAudioCueEvent,
+  type TransitAudioCueKind,
+  type TransitAudioHandle,
+  type TransitSnapshotAudioInput,
+  type TransitStationAudioKind,
+};
 
 export type TransitAudioCreator = (
   ctx: BaseAudioContext,
@@ -256,8 +218,7 @@ export function createTransitAudioBridge(
   const ensureHandle = (): TransitAudioHandle | null => {
     if (stopped || !enabled || !unlocked) return null;
     if (handle) return handle;
-    const creator = opts.createAudioHandle;
-    if (!creator) return null;
+    const creator = opts.createAudioHandle ?? startTransitAudio;
     if (!ownedCtx) {
       ownedCtx = createCtxFn();
       if (!ownedCtx) return null;
@@ -295,12 +256,7 @@ export function createTransitAudioBridge(
     // Resume or initialize synchronously inside the user activation turn when audio is enabled,
     // staying dormant (`active: false`) with zero AudioWorkletNode until riding or triggering a chime.
     if (ownedCtx) resumeContextQuietly(ownedCtx);
-    if (enabled && !handle && opts.createAudioHandle) {
-      ensureHandle();
-    } else if (enabled && !ownedCtx) {
-      ownedCtx = createCtxFn();
-      if (ownedCtx) resumeContextQuietly(ownedCtx);
-    }
+    if (enabled && !handle) ensureHandle();
   };
 
   win?.addEventListener('pointerdown', onGesture, { passive: true });

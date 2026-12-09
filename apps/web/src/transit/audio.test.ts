@@ -105,6 +105,9 @@ describe('transit audio bridge & WCAG directional captions (#1664)', () => {
         activeFlag = Boolean(opts.active);
         capturedOnCue = opts.onCue;
         return {
+          ready: Promise.resolve(),
+          output: null,
+          underruns: null,
           get active() {
             return activeFlag;
           },
@@ -114,6 +117,8 @@ describe('transit audio bridge & WCAG directional captions (#1664)', () => {
           setVolume(v) {
             volumes.push(v);
           },
+          setParams() {},
+          stats: async () => ({ blocks: 0, activeTriggers: 0, totalTriggers: 0, underruns: null }),
           applySnapshot(s) {
             snapshots.push({
               enabled: s.enabled,

@@ -530,9 +530,14 @@ describe('transit/boot end-to-end controller (#1355)', () => {
       createAudioHandle: (_c, opts) => {
         audioCalls.creates += 1;
         return {
+          ready: Promise.resolve(),
+          output: null,
+          underruns: null,
           active: false,
           setActive() {},
           setVolume() {},
+          setParams() {},
+          stats: async () => ({ blocks: 0, activeTriggers: 0, totalTriggers: 0, underruns: null }),
           applySnapshot(snap) {
             if (snap.ride?.phase === 'riding') audioCalls.updates += 1;
           },
