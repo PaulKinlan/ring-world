@@ -1,0 +1,543 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <link rel="icon" href="data:," />
+    <title>Arcward · Natural Caves, Undercroft &amp; Starwell SDF Workbench</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0c1015;
+        --panel: #141a23;
+        --border: #283244;
+        --text: #e2e8f0;
+        --muted: #94a3b8;
+        --accent: #38bdf8;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font: 13px/1.45 system-ui, -apple-system, sans-serif;
+      }
+      main {
+        display: grid;
+        grid-template-columns: 320px 1fr;
+        gap: 16px;
+        min-height: 100vh;
+        padding: 16px;
+      }
+      form {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        align-self: start;
+      }
+      fieldset {
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 10px 12px;
+        margin: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      legend {
+        padding: 0 6px;
+        color: var(--accent);
+        font-weight: 600;
+        font-size: 11px;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+      }
+      label {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        color: var(--muted);
+        font-size: 12px;
+      }
+      label.row {
+        flex-direction: row;
+        align-items: center;
+        justify-content: space-between;
+      }
+      input[type='text'],
+      select {
+        background: #090c11;
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 4px;
+        padding: 5px 8px;
+        font: inherit;
+      }
+      input[type='range'] {
+        width: 100%;
+      }
+      output {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        color: var(--accent);
+      }
+      .btn-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+      button {
+        background: #1b2432;
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 4px;
+        padding: 5px 9px;
+        font: inherit;
+        cursor: pointer;
+      }
+      button:hover {
+        border-color: var(--accent);
+      }
+      button.primary {
+        background: #0f3a5c;
+        border-color: var(--accent);
+      }
+      .stage {
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+      }
+      .card {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 14px;
+      }
+      .card h2 {
+        margin: 0 0 10px;
+        font-size: 14px;
+        font-weight: 600;
+      }
+      .metrics {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+        gap: 8px;
+      }
+      .metric {
+        background: #0b0e14;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 8px 10px;
+      }
+      .metric .k {
+        font-size: 11px;
+        color: var(--muted);
+      }
+      .metric .v {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 14px;
+        font-weight: 600;
+        margin-top: 2px;
+      }
+      canvas.slice {
+        width: 100%;
+        height: 240px;
+        image-rendering: pixelated;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        background: #070a0f;
+      }
+      .legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px;
+        margin-top: 8px;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .swatch {
+        display: inline-block;
+        width: 11px;
+        height: 11px;
+        border-radius: 2px;
+        vertical-align: middle;
+        margin-right: 5px;
+      }
+      .table-wrap {
+        overflow-x: auto;
+        max-height: 220px;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 12px;
+      }
+      th,
+      td {
+        padding: 6px 8px;
+        border-bottom: 1px solid var(--border);
+        text-align: left;
+        white-space: nowrap;
+      }
+      th {
+        color: var(--muted);
+        font-weight: 600;
+      }
+      tr.clickable {
+        cursor: pointer;
+      }
+      tr.clickable:hover {
+        background: rgba(56, 189, 248, 0.1);
+      }
+      td.num {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        text-align: right;
+      }
+      @media (max-width: 920px) {
+        main {
+          grid-template-columns: 1fr;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <form id="controls">
+        <fieldset>
+          <legend>Ring Seed</legend>
+          <label>
+            Ring name
+            <input id="ringName" type="text" value="amber-hollow" />
+          </label>
+          <div class="btn-row">
+            <button type="button" data-preset="amber-hollow">amber-hollow</button>
+            <button type="button" data-preset="frost-arch">frost-arch</button>
+            <button type="button" data-preset="cinder-rim">cinder-rim</button>
+            <button type="button" data-preset="verdant-halo">verdant-halo</button>
+          </div>
+          <label>
+            Ring class
+            <select id="ringClass">
+              <option value="small">small</option>
+              <option value="great">great</option>
+              <option value="bishop">bishop</option>
+              <option value="orbital">orbital</option>
+              <option value="tuned">tuned</option>
+            </select>
+          </label>
+        </fieldset>
+
+        <fieldset>
+          <legend>Vertical Slice Window</legend>
+          <label class="row">
+            <span>Center sNorm</span>
+            <output id="sNormOut">0.1000</output>
+          </label>
+          <input id="sNorm" type="range" min="0" max="0.98" step="0.005" value="0.10" />
+          <label class="row">
+            <span>Center uNorm</span>
+            <output id="uNormOut">0.00</output>
+          </label>
+          <input id="uNorm" type="range" min="-0.85" max="0.85" step="0.05" value="0.00" />
+          <label class="row">
+            <span>Slice width (m)</span>
+            <output id="spanOut">320 m</output>
+          </label>
+          <input id="spanRange" type="range" min="160" max="640" step="40" value="320" />
+          <button type="button" id="snapEntranceBtn" class="primary">Center Nearest Entrance</button>
+        </fieldset>
+      </form>
+
+      <section class="stage">
+        <div class="card">
+          <h2>Cave Profile &amp; Entrances Summary</h2>
+          <div class="metrics" id="metrics"></div>
+        </div>
+
+        <div class="card">
+          <h2>2D Cross-Section SDF Slice (s × h: Solid Rock vs Cave Voids)</h2>
+          <canvas id="sliceCanvas" class="slice" width="240" height="96"></canvas>
+          <div class="legend">
+            <span><i class="swatch" style="background:#34d399"></i>Tunnel</span>
+            <span><i class="swatch" style="background:#38bdf8"></i>Cavern</span>
+            <span><i class="swatch" style="background:#fbbf24"></i>Sinkhole / Mouth</span>
+            <span><i class="swatch" style="background:#f472b6"></i>Undercroft / Starwell</span>
+            <span><i class="swatch" style="background:#1d4ed8"></i>Flooded Air</span>
+            <span><i class="swatch" style="background:#475569"></i>Foundation Slab</span>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Nearby Cave Entrances &amp; Starwells (Click row to slice)</h2>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>Kind</th>
+                  <th>Theme</th>
+                  <th>Radius (m)</th>
+                  <th>Top (m)</th>
+                  <th>Bottom (m)</th>
+                  <th>Depth (m)</th>
+                </tr>
+              </thead>
+              <tbody id="entBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <script type="module">
+      import { ringSpecFromName } from '@arcward/ringspec';
+      import {
+        caveEntrancesNear,
+        caveSampleInto,
+        createCaveSample,
+        foundationHeightAt,
+        heightAt,
+        ringContext,
+      } from '../src/index.ts';
+
+      const KIND_RGB = {
+        tunnel: [52, 211, 153],
+        cavern: [56, 189, 248],
+        sinkhole: [251, 191, 36],
+        undercroft: [244, 114, 182],
+        starwell: [232, 121, 249],
+      };
+
+      const el = (id) => document.getElementById(id);
+      const ringNameInput = el('ringName');
+      const ringClassSelect = el('ringClass');
+      const sNormInput = el('sNorm');
+      const sNormOut = el('sNormOut');
+      const uNormInput = el('uNorm');
+      const uNormOut = el('uNormOut');
+      const spanRange = el('spanRange');
+      const spanOut = el('spanOut');
+      const metricsEl = el('metrics');
+      const sliceCanvas = el('sliceCanvas');
+      const sliceCtx = sliceCanvas.getContext('2d');
+      const entBody = el('entBody');
+
+      const W = sliceCanvas.width;
+      const H = sliceCanvas.height;
+      const img = sliceCtx.createImageData(W, H);
+      const sample = createCaveSample();
+
+      let currentCtx = null;
+      let currentKey = '';
+      let nearbyEntrances = [];
+      let exactAnchor = null;
+
+      function getCtx() {
+        const name = ringNameInput.value.trim() || 'amber-hollow';
+        const cls = ringClassSelect.value;
+        const key = `${name}|${cls}`;
+        if (currentCtx && key === currentKey) return currentCtx;
+        currentKey = key;
+        currentCtx = ringContext(ringSpecFromName(name, { ringClass: cls }).spec);
+        exactAnchor = null;
+        return currentCtx;
+      }
+
+      function addMetric(parent, label, value) {
+        const box = document.createElement('div');
+        box.className = 'metric';
+        const k = document.createElement('div');
+        k.className = 'k';
+        k.textContent = label;
+        const v = document.createElement('div');
+        v.className = 'v';
+        v.textContent = value;
+        box.append(k, v);
+        parent.appendChild(box);
+      }
+
+      function render() {
+        const ctx = getCtx();
+        const sNorm = exactAnchor ? exactAnchor.absS / ctx.spec.circumferenceM : Number(sNormInput.value);
+        const uNorm = exactAnchor ? exactAnchor.u / ctx.halfWidthM : Number(uNormInput.value);
+        const spanM = Number(spanRange.value);
+        sNormOut.textContent = sNorm.toFixed(4);
+        uNormOut.textContent = uNorm.toFixed(2);
+        spanOut.textContent = `${spanM} m`;
+
+        const centerAbsS = exactAnchor ? exactAnchor.absS : sNorm * ctx.spec.circumferenceM;
+        const centerU = exactAnchor ? exactAnchor.u : uNorm * ctx.halfWidthM;
+        const centerTs0 = Math.floor(centerAbsS / 64);
+        const centerLocalS = centerAbsS - centerTs0 * 64;
+
+        nearbyEntrances = caveEntrancesNear(
+          ctx,
+          { ts0: centerTs0, s: centerLocalS, u: centerU, h: 0 },
+          12_000,
+        );
+
+        const surfVals = new Float64Array(W);
+        const foundVals = new Float64Array(W);
+        let minH = Infinity;
+        let maxH = -Infinity;
+        for (let x = 0; x < W; x++) {
+          const offsetS = ((x + 0.5) / W - 0.5) * spanM;
+          const absS = centerAbsS + offsetS;
+          const ts0 = Math.floor(absS / 64);
+          const ls = absS - ts0 * 64;
+          const sh = heightAt(ctx, ts0, ls, centerU);
+          const fh = foundationHeightAt(ctx, ts0, ls, centerU);
+          surfVals[x] = sh;
+          foundVals[x] = fh;
+          if (fh - 8 < minH) minH = fh - 8;
+          if (sh + 12 > maxH) maxH = sh + 12;
+        }
+
+        let voidCells = 0;
+        let maxSkylight = 0;
+        let activeTheme = 'root-hall';
+        const kindCounts = {};
+
+        for (let x = 0; x < W; x++) {
+          const offsetS = ((x + 0.5) / W - 0.5) * spanM;
+          const absS = centerAbsS + offsetS;
+          const ts0 = Math.floor(absS / 64);
+          const ls = absS - ts0 * 64;
+          const sh = surfVals[x];
+          const fh = foundVals[x];
+
+          for (let y = 0; y < H; y++) {
+            const fracY = 1 - (y + 0.5) / H;
+            const h = minH + fracY * (maxH - minH);
+            const idx = (y * W + x) * 4;
+
+            if (h > sh) {
+              // Sky or water above terrain.
+              if (h <= ctx.waterLevelM) {
+                img.data[idx] = 18;
+                img.data[idx + 1] = 66;
+                img.data[idx + 2] = 112;
+              } else {
+                img.data[idx] = 8;
+                img.data[idx + 1] = 12;
+                img.data[idx + 2] = 18;
+              }
+              img.data[idx + 3] = 255;
+              continue;
+            }
+
+            if (h < fh) {
+              // Builder foundation hull.
+              img.data[idx] = 60;
+              img.data[idx + 1] = 72;
+              img.data[idx + 2] = 88;
+              img.data[idx + 3] = 255;
+              continue;
+            }
+
+            caveSampleInto(ctx, ts0, ls, centerU, h, sh, fh, sample);
+            if (sample.carveM > 0) {
+              voidCells++;
+              activeTheme = sample.theme;
+              if (sample.skylightFactor > maxSkylight) maxSkylight = sample.skylightFactor;
+              kindCounts[sample.kind] = (kindCounts[sample.kind] || 0) + 1;
+              const rgb = sample.flooded ? [29, 78, 216] : KIND_RGB[sample.kind] || [148, 163, 184];
+              const boost = 0.65 + 0.35 * sample.skylightFactor;
+              img.data[idx] = Math.min(255, Math.round(rgb[0] * boost));
+              img.data[idx + 1] = Math.min(255, Math.round(rgb[1] * boost));
+              img.data[idx + 2] = Math.min(255, Math.round(rgb[2] * boost));
+            } else {
+              // Solid subsurface rock gradient.
+              img.data[idx] = 36;
+              img.data[idx + 1] = 32;
+              img.data[idx + 2] = 30;
+            }
+            img.data[idx + 3] = 255;
+          }
+        }
+        sliceCtx.putImageData(img, 0, 0);
+
+        const topKind = Object.entries(kindCounts).sort((a, b) => b[1] - a[1])[0]?.[0] || 'solid';
+        metricsEl.replaceChildren();
+        addMetric(metricsEl, 'Province Theme', activeTheme);
+        addMetric(metricsEl, 'Dominant Void', topKind);
+        addMetric(metricsEl, 'Carved Void Cells', `${voidCells}`);
+        addMetric(metricsEl, 'Max Skylight', maxSkylight.toFixed(2));
+        addMetric(metricsEl, 'Entrances (<12km)', `${nearbyEntrances.length}`);
+        addMetric(metricsEl, 'Slice Height', `${minH.toFixed(0)}..${maxH.toFixed(0)} m`);
+
+        const rows = [];
+        for (const ent of nearbyEntrances.slice(0, 40)) {
+          const tr = document.createElement('tr');
+          tr.className = 'clickable';
+          const c0 = document.createElement('td');
+          c0.className = 'num';
+          c0.textContent = `${ent.id}`;
+          const c1 = document.createElement('td');
+          c1.textContent = ent.kind;
+          const c2 = document.createElement('td');
+          c2.textContent = ent.theme;
+          const c3 = document.createElement('td');
+          c3.className = 'num';
+          c3.textContent = ent.radiusM.toFixed(1);
+          const c4 = document.createElement('td');
+          c4.className = 'num';
+          c4.textContent = ent.topHM.toFixed(1);
+          const c5 = document.createElement('td');
+          c5.className = 'num';
+          c5.textContent = ent.bottomHM.toFixed(1);
+          const c6 = document.createElement('td');
+          c6.className = 'num';
+          c6.textContent = ent.depthM.toFixed(1);
+          tr.append(c0, c1, c2, c3, c4, c5, c6);
+          tr.addEventListener('click', () => {
+            const absS = ent.pos.ts0 * 64 + ent.pos.s;
+            exactAnchor = { absS, u: ent.pos.u };
+            sNormInput.value = (absS / ctx.spec.circumferenceM).toFixed(4);
+            uNormInput.value = Math.max(-0.85, Math.min(0.85, ent.pos.u / ctx.halfWidthM)).toFixed(2);
+            render();
+          });
+          rows.push(tr);
+        }
+        entBody.replaceChildren(...rows);
+      }
+
+      el('snapEntranceBtn').addEventListener('click', () => {
+        if (nearbyEntrances.length === 0) return;
+        const ctx = getCtx();
+        const ent = nearbyEntrances[0];
+        const absS = ent.pos.ts0 * 64 + ent.pos.s;
+        exactAnchor = { absS, u: ent.pos.u };
+        sNormInput.value = (absS / ctx.spec.circumferenceM).toFixed(4);
+        uNormInput.value = Math.max(-0.85, Math.min(0.85, ent.pos.u / ctx.halfWidthM)).toFixed(2);
+        render();
+      });
+
+      for (const btn of document.querySelectorAll('[data-preset]')) {
+        btn.addEventListener('click', () => {
+          ringNameInput.value = btn.getAttribute('data-preset') || 'amber-hollow';
+          exactAnchor = null;
+          render();
+        });
+      }
+      for (const ctrl of [ringNameInput, ringClassSelect, sNormInput, uNormInput]) {
+        ctrl.addEventListener('input', () => {
+          exactAnchor = null;
+          render();
+        });
+        ctrl.addEventListener('change', () => {
+          exactAnchor = null;
+          render();
+        });
+      }
+      spanRange.addEventListener('input', render);
+      spanRange.addEventListener('change', render);
+
+      render();
+    </script>
+  </body>
+</html>
