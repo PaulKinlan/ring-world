@@ -186,7 +186,7 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
   let chiselLen2 = dot(chiselRaw, chiselRaw);
   let chiselN = select(
     d.normalPackedGlyphs.xyz,
-    chiselRaw * inverseSqrt(chiselLen2),
+    chiselRaw * inverseSqrt(max(chiselLen2, 1e-8)),
     chiselLen2 > 1e-8,
   );
 
@@ -204,7 +204,7 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
   let sunLen2 = dot(frame.sunDir.xyz, frame.sunDir.xyz);
   let L = select(
     vec3<f32>(0.0, 0.0, 1.0),
-    frame.sunDir.xyz * inverseSqrt(sunLen2),
+    frame.sunDir.xyz * inverseSqrt(max(sunLen2, 1e-8)),
     sunLen2 > 1e-8,
   );
   let sunVis = clamp(frame.sunDir.w * in.ringLight.x, 0.0, 1.0);

@@ -185,6 +185,8 @@ describe('render-inscriptions (#1347, ?flags=lore-decoder)', () => {
   it('guards depth/normalRough dimensions and chisel/sun normalize lengths in WGSL (#1476)', () => {
     expect(INSCRIPTIONS_SHADER_WGSL).toContain('if (dims.x <= 0 || dims.y <= 0)');
     expect(INSCRIPTIONS_SHADER_WGSL).toContain('if (nrDims.x > 0 && nrDims.y > 0)');
+    expect(INSCRIPTIONS_SHADER_WGSL).toContain('inverseSqrt(max(chiselLen2, 1e-8))');
+    expect(INSCRIPTIONS_SHADER_WGSL).toContain('inverseSqrt(max(sunLen2, 1e-8))');
     expect(INSCRIPTIONS_SHADER_WGSL).toContain('chiselLen2 > 1e-8');
     expect(INSCRIPTIONS_SHADER_WGSL).toContain('sunLen2 > 1e-8');
   });
