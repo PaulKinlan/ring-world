@@ -57,4 +57,11 @@ describe('padCode', () => {
     expect(padCode(0)).toBe('Pad0');
     expect(padCode(16)).toBe('Pad16');
   });
+
+  it('returns empty string for negative, non-integer, or non-finite button indexes', () => {
+    expect(padCode(-1)).toBe('');
+    expect(padCode(1.25)).toBe('');
+    expect(padCode(Number.NaN)).toBe('');
+    expect(padCode(Number.POSITIVE_INFINITY)).toBe('');
+  });
 });

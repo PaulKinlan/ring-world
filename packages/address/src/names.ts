@@ -27,6 +27,7 @@ export function normaliseRingName(input: string): string {
 }
 
 function unitRand(rand: () => number): number {
+  if (typeof rand !== 'function') return 0;
   const v = rand();
   if (!Number.isFinite(v) || v <= 0) return 0;
   return v >= 1 ? 1 - Number.EPSILON : v;

@@ -147,14 +147,56 @@ const deadZoneOr = (v: number | undefined, fallback: number): number =>
   v !== undefined && Number.isFinite(v) && v >= 0 && v < 1 ? v : fallback;
 const BITS = ACTIONS.map((a) => ACTION_BUTTON_BITS[a]);
 
-function isEditable(t: EventTarget | null): boolean {
-  if (!(t instanceof HTMLElement)) return false;
-  return (
-    t.isContentEditable ||
-    t instanceof HTMLInputElement ||
-    t instanceof HTMLTextAreaElement ||
-    t instanceof HTMLSelectElement
-  );
+interface EditableTargetLike {
+  isContentEditable?: unknown;
+  tagName?: unknown;
+  getAttribute?(name: string): unknown;
+}
+
+const EDITABLE_TAGS = new Set(['INPUT', 'TEXTAREA', 'SELECT']);
+const EDITABLE_ROLES = new Set(['textbox', 'searchbox', 'combobox']);
+
+function isEditable(t: EventTarget | null | undefined): boolean {
+  if (!t || typeof t !== 'object') return false;
+  const el = t as EditableTargetLike;
+  if (el.isContentEditable === true) return true;
+  const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
+  if (EDITABLE_TAGS.has(tag)) return true;
+  if (typeof el.getAttribute === 'function') {
+    const ce = el.getAttribute('contenteditable');
+    if (typeof ce === 'string') {
+      const norm = ce.trim().toLowerCase();
+      if (norm === '' || norm === 'true' || norm === 'plaintext-only') return true;
+    }
+    const role = el.getAttribute('role');
+    if (typeof role === 'string' && EDITABLE_ROLES.has(role.trim().toLowerCase())) return true;
+  }
+  return false;
+}
+
+function eventTarget(e: Event): EventTarget | null {
+  if (typeof e.composedPath === 'function') {
+    const path = e.composedPath();
+    if (Array.isArray(path) && path.length > 0) return path[0] ?? e.target ?? null;
+  }
+  return e.target ?? null;
+}
+
+function targetContains(target: HTMLElement, rawTarget: EventTarget | null): boolean {
+  if (rawTarget === target) return true;
+  if (typeof target.contains !== 'function' || !rawTarget) return false;
+  if (typeof Node !== 'undefined') {
+    return rawTarget instanceof Node && target.contains(rawTarget);
+  }
+  return typeof rawTarget === 'object' && target.contains(rawTarget as Node);
+}
+
+function safeCall(fn: () => void): void {
+  try {
+    fn();
+  } catch {
+    // Isolate teardown or external callback errors so remaining cleanup finishes.
+  }
 }
 
 export function startInput(
@@ -177,14 +219,15 @@ export function startInput(
   const dragThresholdPx = nonNegFiniteOr(dragOpt?.thresholdPx, 4);
   const dragSensitivity = nonNegFiniteOr(dragOpt?.sensitivity, 1);
   const doc = target.ownerDocument;
-  const win = doc.defaultView ?? window;
+  const win = doc?.defaultView ?? window;
+  const isTargetLocked = (): boolean => Boolean(doc && doc.pointerLockElement === target);
 
   let map = compileBindings(opts.bindings);
   /** Codes currently down. A code counts once however many times keydown repeats. */
   const held = new Set<string>();
   /** How many held codes drive each action. */
   const counts = new Int32Array(ACTIONS.length);
-  let locked = doc.pointerLockElement === target;
+  let locked = isTargetLocked();
   /** True after programmatic release via Tab or exitPointerLock(), so the next Tab re-locks. */
   let canTabRelock = false;
   /** True while holdReleasePointer (Alt) is temporarily suspending pointer lock. */
@@ -244,8 +287,8 @@ export function startInput(
     radiusPx: stickRadius,
   };
   const stickListeners = new Set<(s: Readonly<TouchStickState>) => void>();
-  const prevTouchAction = target.style.touchAction;
-  if (touchOn) target.style.touchAction = 'none';
+  const prevTouchAction = target.style?.touchAction ?? '';
+  if (touchOn && target.style) target.style.touchAction = 'none';
 
   // Looking state, for the reticle.
   let lookingNow = locked;
@@ -257,7 +300,9 @@ export function startInput(
   let keyLookLastMs = -1;
 
   const down = (i: number): boolean => (counts[i] ?? 0) > 0;
-  const hasOpenDialog = (): boolean => doc.querySelector('dialog[open]') !== null;
+  const hasOpenDialog = (): boolean =>
+    typeof doc?.querySelector === 'function' &&
+    doc.querySelector('dialog[open], [aria-modal="true"]:not([hidden])') !== null;
 
   function isLookingNow(): boolean {
     return locked || dragging || rightId !== -1;
@@ -267,11 +312,15 @@ export function startInput(
     const now = isLookingNow();
     if (now === lookingNow) return;
     lookingNow = now;
-    for (const fn of lookingListeners) fn(now);
+    for (const fn of [...lookingListeners]) {
+      safeCall(() => fn(now));
+    }
   }
 
   function emitStick(): void {
-    for (const fn of stickListeners) fn(stick);
+    for (const fn of [...stickListeners]) {
+      safeCall(() => fn(stick));
+    }
   }
 
   const anyKeyLook = (): boolean =>
@@ -327,7 +376,7 @@ export function startInput(
   }
 
   function exitLock(): void {
-    if (typeof doc.exitPointerLock !== 'function') return;
+    if (typeof doc?.exitPointerLock !== 'function') return;
     try {
       void Promise.resolve(doc.exitPointerLock()).catch(() => {});
     } catch {
@@ -488,7 +537,7 @@ export function startInput(
             !stopped &&
             !locked &&
             lockOnClick &&
-            !isEditable(doc.activeElement) &&
+            !isEditable(doc?.activeElement) &&
             !hasOpenDialog()
           ) {
             requestLock();
@@ -549,7 +598,7 @@ export function startInput(
 
   function pollGamepads(timeMs = performance.now()): void {
     if (!pad || stopped) return;
-    if (hasOpenDialog() || doc.visibilityState === 'hidden') {
+    if (hasOpenDialog() || doc?.visibilityState === 'hidden') {
       let changed = false;
       if (padMoveX !== 0 || padMoveY !== 0) {
         padMoveX = 0;
@@ -661,13 +710,19 @@ export function startInput(
     e.key === 'Meta' || e.code === 'MetaLeft' || e.code === 'MetaRight';
 
   const onKeyDown = (e: KeyboardEvent): void => {
+    if (stopped) return;
     // Let OS/browser Meta (Cmd) shortcuts pass through, and clear held keyboard keys on Meta
     // transitions because macOS suppresses keyup events for keys released while Cmd is held.
     if (e.metaKey || isMetaEvent(e)) {
       releaseKeyboardKeys(e.timeStamp);
       return;
     }
-    if (e.defaultPrevented || isEditable(e.target) || hasOpenDialog()) return;
+    if (e.isComposing || e.defaultPrevented || isEditable(eventTarget(e))) return;
+    if (hasOpenDialog()) {
+      releaseKeyboardKeys(e.timeStamp);
+      clearDrag();
+      return;
+    }
     const suppressToggle = e.ctrlKey || e.altKey || e.shiftKey;
     if (e.repeat) {
       const actions = map.get(e.code);
@@ -702,18 +757,19 @@ export function startInput(
     if (press(e.code, e.timeStamp, true, suppressToggle)) e.preventDefault();
   };
   const onKeyUp = (e: KeyboardEvent): void => {
+    if (stopped) return;
     if (isMetaEvent(e)) {
       releaseKeyboardKeys(e.timeStamp);
       return;
     }
     // Key-ups are honoured even in text fields, so a key pressed before focus moved is not stuck.
-    if (release(e.code, e.timeStamp) && !isEditable(e.target)) e.preventDefault();
+    if (release(e.code, e.timeStamp) && !isEditable(eventTarget(e))) e.preventDefault();
   };
   const onDragDown = (e: PointerEvent): void => {
-    if (!dragLookEnabled || locked || dragPointerId !== -1 || hasOpenDialog()) return;
+    if (stopped || !dragLookEnabled || locked || dragPointerId !== -1 || hasOpenDialog()) return;
     if (!e.isPrimary || e.button !== 0) return;
     if (e.pointerType !== 'mouse' && e.pointerType !== 'pen') return;
-    if (isEditable(e.target)) return;
+    if (isEditable(eventTarget(e))) return;
     if (!Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) return;
     dragPointerId = e.pointerId;
     dragStartX = e.clientX;
@@ -723,7 +779,7 @@ export function startInput(
     dragging = false;
   };
   const onDragMove = (e: PointerEvent): void => {
-    if (e.pointerId !== dragPointerId || locked) return;
+    if (stopped || e.pointerId !== dragPointerId || locked) return;
     if (!Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) return;
     if (!dragging) {
       const totalX = e.clientX - dragStartX;
@@ -757,7 +813,7 @@ export function startInput(
     publish(e.timeStamp);
   };
   const onDragUp = (e: PointerEvent): void => {
-    if (e.pointerId !== dragPointerId) return;
+    if (stopped || e.pointerId !== dragPointerId) return;
     const wasDragging = dragging;
     clearDrag(e.pointerId);
     if (
@@ -765,25 +821,29 @@ export function startInput(
       lockOnClick &&
       !locked &&
       !stopped &&
-      e.target instanceof Node &&
-      target.contains(e.target)
+      !hasOpenDialog() &&
+      targetContains(target, eventTarget(e))
     ) {
       requestLock();
     }
   };
   const onDragCancel = (e: PointerEvent): void => {
-    if (e.pointerId === dragPointerId) clearDrag(e.pointerId);
+    if (!stopped && e.pointerId === dragPointerId) clearDrag(e.pointerId);
   };
   const onLostCapture = (e: PointerEvent): void => {
-    if (e.pointerId === dragPointerId) clearDrag();
+    if (!stopped && e.pointerId === dragPointerId) clearDrag();
   };
   const onTouchDown = (e: PointerEvent): void => {
-    if (e.pointerType !== 'touch' || isEditable(e.target) || hasOpenDialog()) return;
+    if (stopped || e.pointerType !== 'touch' || isEditable(eventTarget(e)) || hasOpenDialog()) {
+      return;
+    }
     if (!Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) return;
     // No compatibility mouse events: a tap must not ask for pointer lock or press Mouse0.
     e.preventDefault();
     const rect = target.getBoundingClientRect();
-    const left = e.clientX - rect.left < rect.width * 0.5;
+    const rectLeft = Number.isFinite(rect?.left) ? rect.left : 0;
+    const rectWidth = Number.isFinite(rect?.width) ? rect.width : 0;
+    const left = e.clientX - rectLeft < rectWidth * 0.5;
     if (left && leftId === -1) {
       leftId = e.pointerId;
       stick.active = true;
@@ -804,6 +864,7 @@ export function startInput(
     }
   };
   const onTouchMove = (e: PointerEvent): void => {
+    if (stopped) return;
     const id = e.pointerId;
     if (id !== leftId && id !== rightId) return;
     if (!Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) return;
@@ -823,6 +884,7 @@ export function startInput(
     }
   };
   const onTouchEnd = (e: PointerEvent): void => {
+    if (stopped) return;
     const id = e.pointerId;
     if (id === leftId) {
       endLeft();
@@ -830,20 +892,24 @@ export function startInput(
     } else if (id === rightId) endRight();
   };
   const onMouseDown = (e: MouseEvent): void => {
-    if (isEditable(e.target) || hasOpenDialog()) return;
+    if (stopped || isEditable(eventTarget(e)) || hasOpenDialog()) return;
     // The click that takes the lock is only for that: it must not also fire, say, survey.
     // When unlocked drag-to-look is on, pointerup takes the lock only if the press did not drag.
     if (lockOnClick && !locked) {
       if (!dragLookEnabled) requestLock();
       return;
     }
-    press(mouseCode(e.button), e.timeStamp);
+    const code = mouseCode(e.button);
+    if (code !== '') press(code, e.timeStamp);
   };
   const onMouseUp = (e: MouseEvent): void => {
-    release(mouseCode(e.button), e.timeStamp);
+    if (stopped) return;
+    const code = mouseCode(e.button);
+    if (code !== '') release(code, e.timeStamp);
   };
   const onMove = (e: PointerEvent): void => {
     if (
+      stopped ||
       e.pointerType === 'touch' ||
       dragPointerId !== -1 ||
       (lookRequiresLock && !locked) ||
@@ -859,7 +925,7 @@ export function startInput(
     publish(e.timeStamp);
   };
   const onWheel = (e: WheelEvent): void => {
-    if (isEditable(e.target) || hasOpenDialog()) return;
+    if (stopped || isEditable(eventTarget(e)) || hasOpenDialog()) return;
     // Allow fly-speed wheel steps over the canvas even when unlocked (e.g. after clicking Fly).
     e.preventDefault();
     const delta = wheel.apply(e.deltaY, e.deltaMode, e.timeStamp);
@@ -868,10 +934,11 @@ export function startInput(
     publish(e.timeStamp);
   };
   const onContextMenu = (e: Event): void => {
-    if (locked) e.preventDefault();
+    if (!stopped && locked) e.preventDefault();
   };
   const onLockChange = (): void => {
-    locked = doc.pointerLockElement === target;
+    if (stopped) return;
+    locked = isTargetLocked();
     if (locked) {
       canTabRelock = false;
       releasedByAlt = false;
@@ -880,14 +947,16 @@ export function startInput(
     publish(performance.now());
     syncLooking();
   };
-  const onBlur = (): void => releaseAll(performance.now());
+  const onBlur = (): void => {
+    if (!stopped) releaseAll(performance.now());
+  };
   const onVisibility = (): void => {
-    if (doc.visibilityState === 'hidden') releaseAll(performance.now());
+    if (!stopped && doc?.visibilityState === 'hidden') releaseAll(performance.now());
   };
 
   /** A lock request can still be pending when stopped or a dialog opens; if it lands afterwards, give it back. */
   const dropIfBlocked = (): void => {
-    if ((stopped || hasOpenDialog()) && doc.pointerLockElement === target) exitLock();
+    if ((stopped || hasOpenDialog()) && isTargetLocked()) exitLock();
   };
 
   function requestLock(): void {
@@ -935,9 +1004,9 @@ export function startInput(
   target.addEventListener(moveEvent, onMove as EventListener);
   target.addEventListener('wheel', onWheel, { passive: false });
   target.addEventListener('contextmenu', onContextMenu);
-  doc.addEventListener('pointerlockchange', onLockChange);
+  doc?.addEventListener('pointerlockchange', onLockChange);
   win.addEventListener('blur', onBlur);
-  doc.addEventListener('visibilitychange', onVisibility);
+  doc?.addEventListener('visibilitychange', onVisibility);
   if (pad) {
     win.addEventListener('gamepadconnected', onPadChange);
     win.addEventListener('gamepaddisconnected', onPadChange);
@@ -962,7 +1031,7 @@ export function startInput(
     },
     exitPointerLock(): void {
       if (stopped) return;
-      if (locked || doc.pointerLockElement === target) {
+      if (locked || isTargetLocked()) {
         canTabRelock = true;
         releasedByAlt = false;
         exitLock();
@@ -1002,38 +1071,48 @@ export function startInput(
     stop(): void {
       if (stopped) return;
       stopped = true;
-      win.removeEventListener('keydown', onKeyDown);
-      win.removeEventListener('keyup', onKeyUp);
+      const off = (
+        src: EventTarget | null | undefined,
+        ev: string,
+        fn: EventListenerOrEventListenerObject,
+      ): void => safeCall(() => src?.removeEventListener(ev, fn));
+      off(win, 'keydown', onKeyDown as EventListener);
+      off(win, 'keyup', onKeyUp as EventListener);
       if (dragLookEnabled) {
-        target.removeEventListener('pointerdown', onDragDown);
-        win.removeEventListener('pointermove', onDragMove);
-        win.removeEventListener('pointerup', onDragUp);
-        win.removeEventListener('pointercancel', onDragCancel);
-        target.removeEventListener('lostpointercapture', onLostCapture);
+        off(target, 'pointerdown', onDragDown as EventListener);
+        off(win, 'pointermove', onDragMove as EventListener);
+        off(win, 'pointerup', onDragUp as EventListener);
+        off(win, 'pointercancel', onDragCancel as EventListener);
+        off(target, 'lostpointercapture', onLostCapture as EventListener);
       }
       if (touchOn) {
-        target.removeEventListener('pointerdown', onTouchDown);
-        win.removeEventListener('pointermove', onTouchMove);
-        win.removeEventListener('pointerup', onTouchEnd);
-        win.removeEventListener('pointercancel', onTouchEnd);
-        target.removeEventListener('lostpointercapture', onTouchEnd);
-        target.style.touchAction = prevTouchAction;
+        off(target, 'pointerdown', onTouchDown as EventListener);
+        off(win, 'pointermove', onTouchMove as EventListener);
+        off(win, 'pointerup', onTouchEnd as EventListener);
+        off(win, 'pointercancel', onTouchEnd as EventListener);
+        off(target, 'lostpointercapture', onTouchEnd as EventListener);
+        safeCall(() => {
+          if (target.style) target.style.touchAction = prevTouchAction;
+        });
       }
-      target.removeEventListener('mousedown', onMouseDown);
-      win.removeEventListener('mouseup', onMouseUp);
-      target.removeEventListener(moveEvent, onMove as EventListener);
-      target.removeEventListener('wheel', onWheel);
-      target.removeEventListener('contextmenu', onContextMenu);
-      doc.removeEventListener('pointerlockchange', onLockChange);
-      win.removeEventListener('blur', onBlur);
-      doc.removeEventListener('visibilitychange', onVisibility);
-      win.removeEventListener('gamepadconnected', onPadChange);
-      win.removeEventListener('gamepaddisconnected', onPadChange);
-      if (rafId !== 0) win.cancelAnimationFrame(rafId);
-      rafId = 0;
-      if (doc.pointerLockElement === target) exitLock();
+      off(target, 'mousedown', onMouseDown as EventListener);
+      off(win, 'mouseup', onMouseUp as EventListener);
+      off(target, moveEvent, onMove as EventListener);
+      off(target, 'wheel', onWheel as EventListener);
+      off(target, 'contextmenu', onContextMenu);
+      off(doc, 'pointerlockchange', onLockChange);
+      off(win, 'blur', onBlur);
+      off(doc, 'visibilitychange', onVisibility);
+      off(win, 'gamepadconnected', onPadChange);
+      off(win, 'gamepaddisconnected', onPadChange);
+      if (rafId !== 0) {
+        const id = rafId;
+        rafId = 0;
+        safeCall(() => win.cancelAnimationFrame(id));
+      }
+      if (isTargetLocked()) exitLock();
       locked = false;
-      releaseAll(performance.now());
+      safeCall(() => releaseAll(performance.now()));
       syncLooking();
       lookingListeners.clear();
       stickListeners.clear();

@@ -113,7 +113,8 @@ function looksLikeSectorAddress(rawPair: string | null, rendered: string): boole
  * Never produces a word pair (or rendered two-word form) accepted by `decodeSector`.
  */
 export function featureName(kind: string, nameSeed: number): string {
-  const forms = Object.hasOwn(KIND_FORMS, kind) ? KIND_FORMS[kind] : undefined;
+  const forms =
+    typeof kind === 'string' && Object.hasOwn(KIND_FORMS, kind) ? KIND_FORMS[kind] : undefined;
   let state = initState(nameSeed);
   state = stepState(state);
   const format = forms ? forms[pickIndex(state, forms.length)] : undefined;

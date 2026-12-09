@@ -6,6 +6,7 @@ import {
   compileBindings,
   defaultBindings,
   keyboardLookBindings,
+  mouseCode,
   VIRTUAL_CODES,
 } from './bindings.ts';
 
@@ -66,5 +67,21 @@ describe('bindings', () => {
     });
     expect(m.has('')).toBe(false);
     expect(m.get('Space')).toEqual([ACTIONS.indexOf('jump')]);
+  });
+
+  it('guards invalid mouseCode buttons and malformed bindings objects', () => {
+    expect(mouseCode(0)).toBe('Mouse0');
+    expect(mouseCode(-1)).toBe('');
+    expect(mouseCode(1.5)).toBe('');
+    expect(mouseCode(Number.NaN)).toBe('');
+
+    const fromNull = compileBindings(null as unknown as typeof defaultBindings);
+    expect(fromNull.get(VIRTUAL_CODES.jump)).toEqual([ACTIONS.indexOf('jump')]);
+
+    const fromBadAction = compileBindings({
+      ...defaultBindings,
+      jump: 'Space' as unknown as string[],
+    });
+    expect(fromBadAction.get(VIRTUAL_CODES.jump)).toEqual([ACTIONS.indexOf('jump')]);
   });
 });

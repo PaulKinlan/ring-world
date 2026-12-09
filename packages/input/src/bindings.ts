@@ -112,6 +112,7 @@ export const ACTION_BUTTON_BITS: Readonly<Record<Action, number>> = {
 
 /** The code for a mouse button, as used in bindings. */
 export function mouseCode(button: number): string {
+  if (typeof button !== 'number' || !Number.isInteger(button) || button < 0) return '';
   return `Mouse${button}`;
 }
 
@@ -121,9 +122,12 @@ export function mouseCode(button: number): string {
  */
 export function compileBindings(b: Bindings): Map<string, number[]> {
   const out = new Map<string, number[]>();
+  const src = b && typeof b === 'object' ? b : ({} as Bindings);
   ACTIONS.forEach((action, i) => {
     const virtual = (VIRTUAL_CODES as Partial<Record<Action, string>>)[action];
-    const codes = virtual ? [...(b[action] ?? []), virtual] : (b[action] ?? []);
+    const raw = src[action];
+    const bound = Array.isArray(raw) ? raw : [];
+    const codes = virtual ? [...bound, virtual] : bound;
     for (const code of codes) {
       if (typeof code !== 'string' || code.length === 0) continue;
       const list = out.get(code);
