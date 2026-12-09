@@ -158,6 +158,92 @@
       <button id="sting-dawn" type="button">Dawn</button>
       <button id="sting-arch" type="button">Arch reveal</button>
     </fieldset>
+    <fieldset>
+      <legend>M3 Wildlife Fauna (?flags=fauna, #1309)</legend>
+      <label>Fauna density: <output id="fauna-density-out">0.00</output>
+        <input id="fauna-density" type="range" min="0" max="1" step="0.05" value="0" />
+      </label>
+      <label>Ecology health: <output id="fauna-ecology-out">0.65</output>
+        <input id="fauna-ecology" type="range" min="0" max="1" step="0.05" value="0.65" />
+      </label>
+      <label>Birds: <output id="fauna-birds-out">0.50</output>
+        <input id="fauna-birds" type="range" min="0" max="1" step="0.05" value="0.5" />
+      </label>
+      <label>Insects: <output id="fauna-insects-out">0.40</output>
+        <input id="fauna-insects" type="range" min="0" max="1" step="0.05" value="0.4" />
+      </label>
+      <label>Gliders: <output id="fauna-gliders-out">0.30</output>
+        <input id="fauna-gliders" type="range" min="0" max="1" step="0.05" value="0.3" />
+      </label>
+      <label>Herds: <output id="fauna-herds-out">0.35</output>
+        <input id="fauna-herds" type="range" min="0" max="1" step="0.05" value="0.35" />
+      </label>
+      <label>Dawn/dusk chorus: <output id="fauna-dawn-out">0.25</output>
+        <input id="fauna-dawn" type="range" min="0" max="1" step="0.05" value="0.25" />
+      </label>
+      <label>Fauna gain: <output id="fauna-gain-out">1.00</output>
+        <input id="fauna-gain" type="range" min="0" max="2" step="0.05" value="1" />
+      </label>
+      <button id="fauna-bird" type="button">Bird call (L)</button>
+      <button id="fauna-glider" type="button">Glider call (R)</button>
+      <button id="fauna-herd" type="button">Herd call (C)</button>
+      <button id="fauna-chorus-preset" type="button">Preset: Dawn chorus</button>
+    </fieldset>
+    <fieldset>
+      <legend>M4 Modular Building (?flags=building, #1453)</legend>
+      <label><input id="bld-active" type="checkbox" /> Active shelter acoustics</label>
+      <label>Part kind:
+        <select id="bld-part">
+          <option value="timber-beam">timber-beam</option>
+          <option value="stone-wall">stone-wall</option>
+          <option value="roof-slate">roof-slate</option>
+          <option value="alloy-strut">alloy-strut</option>
+          <option value="shelter-beacon">shelter-beacon</option>
+        </select>
+      </label>
+      <label>Exterior wind: <output id="bld-wind-out">0.40</output>
+        <input id="bld-wind" type="range" min="0" max="1" step="0.05" value="0.4" />
+      </label>
+      <label>Shelter enclosure: <output id="bld-enclosure-out">0.00</output>
+        <input id="bld-enclosure" type="range" min="0" max="1" step="0.05" value="0" />
+      </label>
+      <label>Beacon warmth: <output id="bld-beacon-out">0.00</output>
+        <input id="bld-beacon" type="range" min="0" max="1" step="0.05" value="0" />
+      </label>
+      <button id="bld-place" type="button">Place part</button>
+      <button id="bld-remove" type="button">Remove part</button>
+      <button id="bld-sanctuary" type="button">Preset: Enclosed shelter</button>
+    </fieldset>
+    <fieldset>
+      <legend>M6 System-Space (?flags=system-space, #1441)</legend>
+      <label><input id="sys-active" type="checkbox" /> Active system-space controller</label>
+      <label>Phase:
+        <select id="sys-phase">
+          <option value="on-ring">on-ring</option>
+          <option value="launching">launching</option>
+          <option value="orbital">orbital</option>
+          <option value="returning">returning</option>
+        </select>
+      </label>
+      <label><input id="sys-pressurized" type="checkbox" checked /> Pressurized cabin</label>
+      <label>Cabin level: <output id="sys-cabin-out">0.72</output>
+        <input id="sys-cabin" type="range" min="0" max="1" step="0.02" value="0.72" />
+      </label>
+      <label>Rim-launch drive: <output id="sys-launch-out">0.00</output>
+        <input id="sys-launch" type="range" min="0" max="1" step="0.05" value="0" />
+      </label>
+      <label>Launch speed factor: <output id="sys-speed-out">0.00</output>
+        <input id="sys-speed" type="range" min="0" max="1" step="0.05" value="0" />
+      </label>
+      <label>Return plasma roar: <output id="sys-plasma-out">0.00</output>
+        <input id="sys-plasma" type="range" min="0" max="1" step="0.05" value="0" />
+      </label>
+      <button id="sys-rim-launch" type="button">Rim launch</button>
+      <button id="sys-plasma-entry" type="button">Plasma entry</button>
+      <button id="sys-gate-jump" type="button">Builders' Gate jump</button>
+      <button id="sys-dock-seal" type="button">Dock seal</button>
+      <button id="sys-vacuum" type="button">Preset: Exterior vacuum</button>
+    </fieldset>
     <pre id="stats">Not started.</pre>
     <script type="module" src="./main.ts"></script>
   </body>

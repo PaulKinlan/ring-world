@@ -5,10 +5,20 @@ import {
   type AmbienceAudioHandle,
   type AmbienceParams,
   type AudioHandle,
+  type BuildingAudioCueEvent,
+  type BuildingAudioHandle,
+  type BuildingAudioParams,
+  type BuildingPartAudioKind,
+  createFaunaAudioController,
   createSoundscapeCueTracker,
   createStingPlayer,
+  createSystemSpaceAudioController,
   DEFAULT_AIR_THICKNESS_M,
   evaluateSoundscapeCues,
+  type FaunaAudioController,
+  type FaunaAudioParams,
+  type FaunaCallKind,
+  type FaunaCueEvent,
   type FootstepAudioHandle,
   type FootstepMaterial,
   ringPaletteFromSeed,
@@ -18,8 +28,14 @@ import {
   type StingCaptionEvent,
   type StingKind,
   type StingPlayer,
+  type SystemSpaceAudioController,
+  type SystemSpaceAudioEventKind,
+  type SystemSpaceAudioParams,
+  type SystemSpaceAudioPhase,
+  type SystemSpaceCueEvent,
   startAmbienceAudio,
   startAudio,
+  startBuildingAudio,
   startFootstepAudio,
   startSoundscapeAudio,
   startWeatherAudio,
@@ -65,6 +81,26 @@ const rain = $<HTMLInputElement>('rain');
 const stingSeed = $<HTMLInputElement>('sting-seed');
 const uiGain = $<HTMLInputElement>('ui-gain');
 const musicGain = $<HTMLInputElement>('music-gain');
+const faunaDensity = $<HTMLInputElement>('fauna-density');
+const faunaEcology = $<HTMLInputElement>('fauna-ecology');
+const faunaBirds = $<HTMLInputElement>('fauna-birds');
+const faunaInsects = $<HTMLInputElement>('fauna-insects');
+const faunaGliders = $<HTMLInputElement>('fauna-gliders');
+const faunaHerds = $<HTMLInputElement>('fauna-herds');
+const faunaDawn = $<HTMLInputElement>('fauna-dawn');
+const faunaGain = $<HTMLInputElement>('fauna-gain');
+const bldActive = $<HTMLInputElement>('bld-active');
+const bldPart = $<HTMLSelectElement>('bld-part');
+const bldWind = $<HTMLInputElement>('bld-wind');
+const bldEnclosure = $<HTMLInputElement>('bld-enclosure');
+const bldBeacon = $<HTMLInputElement>('bld-beacon');
+const sysActive = $<HTMLInputElement>('sys-active');
+const sysPhase = $<HTMLSelectElement>('sys-phase');
+const sysPressurized = $<HTMLInputElement>('sys-pressurized');
+const sysCabin = $<HTMLInputElement>('sys-cabin');
+const sysLaunch = $<HTMLInputElement>('sys-launch');
+const sysSpeed = $<HTMLInputElement>('sys-speed');
+const sysPlasma = $<HTMLInputElement>('sys-plasma');
 const statsEl = $<HTMLPreElement>('stats');
 
 const { shared, buffer } = createSnapshotBuffer(VIEW_SNAPSHOT_BYTES);
@@ -74,6 +110,9 @@ const cueTracker = createSoundscapeCueTracker();
 let lastCue: SoundscapeCueEvent | null = null;
 let lastThunder: ThunderArrivalEvent | null = null;
 let lastStingCaption: StingCaptionEvent | null = null;
+let lastFaunaCue: FaunaCueEvent | null = null;
+let lastBuildingCue: BuildingAudioCueEvent | null = null;
+let lastSystemSpaceCue: SystemSpaceCueEvent | null = null;
 let stepFoot: -1 | 1 = -1;
 let ctx: AudioContext | null = null;
 let audio: AudioHandle | null = null;
@@ -82,6 +121,9 @@ let soundscape: SoundscapeAudioHandle | null = null;
 let footsteps: FootstepAudioHandle | null = null;
 let weather: WeatherAudioHandle | null = null;
 let stings: StingPlayer | null = null;
+let fauna: FaunaAudioController | null = null;
+let building: BuildingAudioHandle | null = null;
+let systemSpace: SystemSpaceAudioController | null = null;
 let pollTimer: ReturnType<typeof setInterval> | undefined;
 let transitionSeq = 0;
 let pendingClose: Promise<void> = Promise.resolve();
@@ -140,6 +182,57 @@ function readWeatherSliders(): WeatherParams {
   };
 }
 
+function readFaunaSliders(): FaunaAudioParams {
+  const airDensity = Number(dens.value);
+  return {
+    faunaDensity: Number(faunaDensity.value),
+    ecologyHealth: Number(faunaEcology.value),
+    birdActivity: Number(faunaBirds.value),
+    insectActivity: Number(faunaInsects.value),
+    gliderActivity: Number(faunaGliders.value),
+    gliderPan: 0.25,
+    herdProximity: Number(faunaHerds.value),
+    herdPan: -0.2,
+    daylight: Number(daylight.value),
+    dawnDuskFactor: Number(faunaDawn.value),
+    shelter: Number(shelter.value),
+    submerged: Number(sub.value),
+    airDensity,
+    airThicknessM: airDensity > 0 ? DEFAULT_AIR_THICKNESS_M : 0,
+    heightM: Number(h.value),
+    faunaGain: Number(faunaGain.value),
+    mono: mono.checked,
+  };
+}
+
+function readBuildingSliders(): BuildingAudioParams {
+  return {
+    windStrength: Number(bldWind.value),
+    shelterEnclosure: Number(bldEnclosure.value),
+    beaconWarmth: Number(bldBeacon.value),
+    airDensity: Number(dens.value),
+    mono: mono.checked,
+  };
+}
+
+function readSystemSpaceSliders(): SystemSpaceAudioParams {
+  const phase = sysPhase.value as SystemSpaceAudioPhase;
+  return {
+    active: sysActive.checked,
+    phase,
+    phaseProgress: phase === 'launching' || phase === 'returning' ? 0.5 : 0,
+    cabinPressurized: sysPressurized.checked,
+    cabinLevel: Number(sysCabin.value),
+    launchDrive: Number(sysLaunch.value),
+    launchSpeedFactor: Number(sysSpeed.value),
+    returnPlasma: Number(sysPlasma.value),
+    airDensity: Number(dens.value),
+    dockPan: 0,
+    masterGain: 0.75,
+    mono: mono.checked,
+  };
+}
+
 function write(): void {
   const height = Number(h.value);
   const speed = Number(v.value);
@@ -181,6 +274,24 @@ function write(): void {
     `${palette.modeName} (${palette.rootHz.toFixed(1)} Hz)`;
   $<HTMLOutputElement>('ui-gain-out').value = Number(uiGain.value).toFixed(2);
   $<HTMLOutputElement>('music-gain-out').value = Number(musicGain.value).toFixed(2);
+  const faunaParams = readFaunaSliders();
+  $<HTMLOutputElement>('fauna-density-out').value = faunaParams.faunaDensity.toFixed(2);
+  $<HTMLOutputElement>('fauna-ecology-out').value = faunaParams.ecologyHealth.toFixed(2);
+  $<HTMLOutputElement>('fauna-birds-out').value = faunaParams.birdActivity.toFixed(2);
+  $<HTMLOutputElement>('fauna-insects-out').value = faunaParams.insectActivity.toFixed(2);
+  $<HTMLOutputElement>('fauna-gliders-out').value = faunaParams.gliderActivity.toFixed(2);
+  $<HTMLOutputElement>('fauna-herds-out').value = faunaParams.herdProximity.toFixed(2);
+  $<HTMLOutputElement>('fauna-dawn-out').value = faunaParams.dawnDuskFactor.toFixed(2);
+  $<HTMLOutputElement>('fauna-gain-out').value = faunaParams.faunaGain.toFixed(2);
+  const bldParams = readBuildingSliders();
+  $<HTMLOutputElement>('bld-wind-out').value = bldParams.windStrength.toFixed(2);
+  $<HTMLOutputElement>('bld-enclosure-out').value = bldParams.shelterEnclosure.toFixed(2);
+  $<HTMLOutputElement>('bld-beacon-out').value = bldParams.beaconWarmth.toFixed(2);
+  const sysParams = readSystemSpaceSliders();
+  $<HTMLOutputElement>('sys-cabin-out').value = sysParams.cabinLevel.toFixed(2);
+  $<HTMLOutputElement>('sys-launch-out').value = sysParams.launchDrive.toFixed(2);
+  $<HTMLOutputElement>('sys-speed-out').value = sysParams.launchSpeedFactor.toFixed(2);
+  $<HTMLOutputElement>('sys-plasma-out').value = sysParams.returnPlasma.toFixed(2);
 
   state.tick++;
   state.h = height;
@@ -209,7 +320,17 @@ function write(): void {
     stings.setMusicGain(Number(musicGain.value));
     stings.setMono(mono.checked);
   }
-  const emitted = evaluateSoundscapeCues(cueTracker, params, performance.now());
+  const nowMs = performance.now();
+  fauna?.update(faunaParams, nowMs);
+  if (building) {
+    building.setActive(bldActive.checked);
+    building.setParams(bldParams);
+  }
+  if (systemSpace) {
+    systemSpace.setSeed(seedVal);
+    systemSpace.update(sysParams, nowMs);
+  }
+  const emitted = evaluateSoundscapeCues(cueTracker, params, nowMs);
   if (emitted.length > 0) lastCue = emitted[emitted.length - 1] ?? lastCue;
 }
 
@@ -230,6 +351,12 @@ function teardownActive(): Promise<void> {
   weather = null;
   const prevStings = stings;
   stings = null;
+  const prevFauna = fauna;
+  fauna = null;
+  const prevBuilding = building;
+  building = null;
+  const prevSystemSpace = systemSpace;
+  systemSpace = null;
   const closing = ctx;
   ctx = null;
   prevAudio?.stop();
@@ -238,6 +365,9 @@ function teardownActive(): Promise<void> {
   prevFootsteps?.stop();
   prevWeather?.stop();
   prevStings?.dispose();
+  prevFauna?.dispose();
+  prevBuilding?.stop();
+  prevSystemSpace?.dispose();
   if (closing) {
     pendingClose = pendingClose.then(() => closing.close().catch(() => {}));
   }
@@ -317,6 +447,43 @@ async function launchMode(mode: 'wind' | 'ambience' | 'soundscape'): Promise<voi
   });
   stings = activeStings;
 
+  const activeFauna = createFaunaAudioController(localCtx, {
+    volume,
+    seed: Number(stingSeed.value) || 0,
+    onCue: (cue) => {
+      lastFaunaCue = cue;
+    },
+  });
+  activeFauna.unlock();
+  fauna = activeFauna;
+
+  const activeBuilding = startBuildingAudio(localCtx, {
+    volume,
+    seed: Number(stingSeed.value) || 0,
+    active: bldActive.checked,
+    initialParams: readBuildingSliders(),
+    onCue: (cue) => {
+      lastBuildingCue = cue;
+    },
+  });
+  building = activeBuilding;
+  void activeBuilding.ready.catch(() => {
+    if (building === activeBuilding) {
+      building = null;
+      activeBuilding.stop();
+    }
+  });
+
+  const activeSystemSpace = createSystemSpaceAudioController(localCtx, {
+    volume,
+    seed: Number(stingSeed.value) || 0,
+    onCue: (cue) => {
+      lastSystemSpaceCue = cue;
+    },
+  });
+  activeSystemSpace.unlock();
+  systemSpace = activeSystemSpace;
+
   try {
     await active.ready;
   } catch (err: unknown) {
@@ -328,6 +495,9 @@ async function launchMode(mode: 'wind' | 'ambience' | 'soundscape'): Promise<voi
       activeSteps.stop();
       activeWeather.stop();
       activeStings.dispose();
+      activeFauna.dispose();
+      activeBuilding.stop();
+      activeSystemSpace.dispose();
       pendingClose = pendingClose.then(() => localCtx.close().catch(() => {}));
     }
     return;
@@ -338,6 +508,9 @@ async function launchMode(mode: 'wind' | 'ambience' | 'soundscape'): Promise<voi
     activeSteps.stop();
     activeWeather.stop();
     activeStings.dispose();
+    activeFauna.dispose();
+    activeBuilding.stop();
+    activeSystemSpace.dispose();
     pendingClose = pendingClose.then(() => localCtx.close().catch(() => {}));
     return;
   }
@@ -349,7 +522,17 @@ async function launchMode(mode: 'wind' | 'ambience' | 'soundscape'): Promise<voi
       const s = await active.stats();
       if (seq === transitionSeq) {
         statsEl.textContent = JSON.stringify(
-          { mode, ...s, isolated: shared, lastCue, lastThunder, lastStingCaption },
+          {
+            mode,
+            ...s,
+            isolated: shared,
+            lastCue,
+            lastThunder,
+            lastStingCaption,
+            lastFaunaCue,
+            lastBuildingCue,
+            lastSystemSpaceCue,
+          },
           null,
           2,
         );
@@ -393,10 +576,27 @@ for (const el of [
   stingSeed,
   uiGain,
   musicGain,
+  faunaDensity,
+  faunaEcology,
+  faunaBirds,
+  faunaInsects,
+  faunaGliders,
+  faunaHerds,
+  faunaDawn,
+  faunaGain,
+  bldWind,
+  bldEnclosure,
+  bldBeacon,
+  sysCabin,
+  sysLaunch,
+  sysSpeed,
+  sysPlasma,
 ]) {
   el.oninput = write;
 }
-mono.onchange = write;
+for (const toggle of [mono, bldActive, sysActive, sysPressurized, sysPhase]) {
+  toggle.onchange = write;
+}
 vol.oninput = () => {
   const level = Number(vol.value);
   $<HTMLOutputElement>('vol-out').value = level.toFixed(2);
@@ -405,6 +605,9 @@ vol.oninput = () => {
   soundscape?.setVolume(level);
   footsteps?.setVolume(level);
   weather?.setVolume(level);
+  fauna?.setVolume(level);
+  building?.setVolume(level);
+  systemSpace?.setVolume(level);
 };
 write();
 
@@ -450,3 +653,165 @@ $<HTMLButtonElement>('sting-wp').onclick = () => playSting('waypoint-lock');
 $<HTMLButtonElement>('sting-disc').onclick = () => playSting('discovery');
 $<HTMLButtonElement>('sting-dawn').onclick = () => playSting('dawn');
 $<HTMLButtonElement>('sting-arch').onclick = () => playSting('arch-reveal');
+
+function renderStatsSnapshot(tag: string): void {
+  statsEl.textContent = JSON.stringify(
+    {
+      action: tag,
+      lastCue,
+      lastThunder,
+      lastStingCaption,
+      lastFaunaCue,
+      lastBuildingCue,
+      lastSystemSpaceCue,
+    },
+    null,
+    2,
+  );
+}
+
+function ensureStandaloneControllers(): void {
+  if (!ctx && typeof AudioContext === 'function') {
+    try {
+      ctx = new AudioContext();
+    } catch {
+      ctx = null;
+    }
+  }
+  if (!fauna) {
+    fauna = createFaunaAudioController(ctx, {
+      volume: Number(vol.value),
+      seed: Number(stingSeed.value) || 0,
+      onCue: (cue) => {
+        lastFaunaCue = cue;
+      },
+    });
+  }
+  fauna.unlock();
+  fauna.update(readFaunaSliders(), performance.now());
+
+  if (!building && ctx) {
+    const activeBuilding = startBuildingAudio(ctx, {
+      volume: Number(vol.value),
+      seed: Number(stingSeed.value) || 0,
+      active: bldActive.checked,
+      initialParams: readBuildingSliders(),
+      onCue: (cue) => {
+        lastBuildingCue = cue;
+      },
+    });
+    building = activeBuilding;
+    void activeBuilding.ready.catch(() => {
+      if (building === activeBuilding) {
+        building = null;
+        activeBuilding.stop();
+      }
+    });
+  }
+
+  if (!systemSpace) {
+    systemSpace = createSystemSpaceAudioController(ctx, {
+      volume: Number(vol.value),
+      seed: Number(stingSeed.value) || 0,
+      onCue: (cue) => {
+        lastSystemSpaceCue = cue;
+      },
+    });
+  }
+  systemSpace.unlock();
+  systemSpace.update(readSystemSpaceSliders(), performance.now());
+}
+
+function triggerFaunaCall(kind: FaunaCallKind, pan: number): void {
+  ensureStandaloneControllers();
+  fauna?.triggerCall(kind, pan, 0.9);
+  renderStatsSnapshot(`fauna:${kind}`);
+}
+
+$<HTMLButtonElement>('fauna-bird').onclick = () => triggerFaunaCall('bird', -0.45);
+$<HTMLButtonElement>('fauna-glider').onclick = () => triggerFaunaCall('glider', 0.45);
+$<HTMLButtonElement>('fauna-herd').onclick = () => triggerFaunaCall('herd', 0);
+$<HTMLButtonElement>('fauna-chorus-preset').onclick = () => {
+  faunaDensity.value = '0.85';
+  faunaBirds.value = '0.8';
+  faunaInsects.value = '0.65';
+  faunaGliders.value = '0.45';
+  faunaHerds.value = '0.5';
+  faunaDawn.value = '0.9';
+  dens.value = '1';
+  daylight.value = '0.4';
+  ensureStandaloneControllers();
+  write();
+  renderStatsSnapshot('fauna:dawn-chorus');
+};
+
+$<HTMLButtonElement>('bld-place').onclick = () => {
+  bldActive.checked = true;
+  ensureStandaloneControllers();
+  const kind = bldPart.value as BuildingPartAudioKind;
+  const enclosed = Number(bldEnclosure.value) >= 0.5;
+  building?.setActive(true);
+  building?.triggerPlacement(kind, 0.15, enclosed, 0.9);
+  renderStatsSnapshot(`building:place:${kind}`);
+};
+$<HTMLButtonElement>('bld-remove').onclick = () => {
+  bldActive.checked = true;
+  ensureStandaloneControllers();
+  const kind = bldPart.value as BuildingPartAudioKind;
+  building?.setActive(true);
+  building?.triggerRemoval(kind, -0.15, 0.85);
+  renderStatsSnapshot(`building:remove:${kind}`);
+};
+$<HTMLButtonElement>('bld-sanctuary').onclick = () => {
+  bldActive.checked = true;
+  bldPart.value = 'shelter-beacon';
+  bldEnclosure.value = '1';
+  bldBeacon.value = '0.85';
+  bldWind.value = '0.65';
+  ensureStandaloneControllers();
+  write();
+  renderStatsSnapshot('building:sanctuary');
+};
+
+function triggerSystemSpaceEvent(kind: SystemSpaceAudioEventKind, pan: number): void {
+  sysActive.checked = true;
+  ensureStandaloneControllers();
+  systemSpace?.triggerEvent(kind, pan, 0.95, performance.now());
+  renderStatsSnapshot(`system-space:${kind}`);
+}
+
+$<HTMLButtonElement>('sys-rim-launch').onclick = () => {
+  sysPhase.value = 'launching';
+  sysPressurized.checked = true;
+  sysLaunch.value = '0.85';
+  sysSpeed.value = '0.65';
+  triggerSystemSpaceEvent('rim-launch', -0.25);
+};
+$<HTMLButtonElement>('sys-plasma-entry').onclick = () => {
+  sysPhase.value = 'returning';
+  sysPressurized.checked = true;
+  dens.value = '0.4';
+  sysPlasma.value = '0.9';
+  triggerSystemSpaceEvent('plasma-entry', 0);
+};
+$<HTMLButtonElement>('sys-gate-jump').onclick = () => {
+  sysPhase.value = 'orbital';
+  sysPressurized.checked = true;
+  triggerSystemSpaceEvent('gate-jump', 0);
+};
+$<HTMLButtonElement>('sys-dock-seal').onclick = () => {
+  sysPhase.value = 'on-ring';
+  sysPressurized.checked = true;
+  triggerSystemSpaceEvent('dock-seal', 0.25);
+};
+$<HTMLButtonElement>('sys-vacuum').onclick = () => {
+  sysActive.checked = true;
+  sysPhase.value = 'orbital';
+  sysPressurized.checked = false;
+  dens.value = '0';
+  sysLaunch.value = '0';
+  sysPlasma.value = '0';
+  ensureStandaloneControllers();
+  write();
+  renderStatsSnapshot('system-space:vacuum-eva');
+};
