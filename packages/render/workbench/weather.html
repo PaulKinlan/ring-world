@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:," />
+    <title>Arcward · weather-terminator workbench</title>
+    <style>
+      #stats[hidden],
+      #hud[hidden] {
+        display: none;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #000;
+        overflow: hidden;
+        color: #eef3fb;
+        font: 12px/1.35 ui-monospace, Menlo, monospace;
+      }
+      canvas {
+        display: block;
+        width: 100vw;
+        height: 100vh;
+      }
+      #stats {
+        position: fixed;
+        top: 10px;
+        left: 10px;
+        margin: 0;
+        padding: 9px 12px;
+        background: rgb(8 12 18 / 0.74);
+        border: 1px solid rgb(160 190 230 / 0.22);
+        border-radius: 8px;
+        pointer-events: none;
+        white-space: pre;
+      }
+      #hud {
+        position: fixed;
+        top: 10px;
+        right: 10px;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        max-width: 600px;
+        justify-content: flex-end;
+      }
+      #hud button,
+      #hud select {
+        padding: 6px 9px;
+        border: 1px solid rgb(255 255 255 / 0.25);
+        border-radius: 6px;
+        background: rgb(10 14 22 / 0.8);
+        color: #eef3fb;
+        font: inherit;
+        cursor: pointer;
+      }
+      #hud button:hover,
+      #hud select:hover {
+        background: rgb(32 45 64 / 0.9);
+      }
+    </style>
+  </head>
+  <body>
+    <canvas></canvas>
+    <pre id="stats">starting…</pre>
+    <div id="hud">
+      <select id="sel-phase" title="Terminator microclimate phase">
+        <option value="live">Live Terminator</option>
+        <option value="dawn" selected>Override: Dawn</option>
+        <option value="dusk">Override: Dusk</option>
+        <option value="noon">Override: Noon (Skip)</option>
+      </select>
+      <select id="sel-strength" title="Mist & gust intensity">
+        <option value="balanced" selected>Mist: Balanced</option>
+        <option value="heavy">Mist: Heavy Dew</option>
+        <option value="gale">Mist: Crisp Gale</option>
+      </select>
+      <select id="sel-mask" title="Repaired artificial light mask">
+        <option value="0" selected>Repaired: None</option>
+        <option value="1">Repaired: Seg 0</option>
+        <option value="65535">Repaired: All</option>
+      </select>
+      <select id="sel-time" title="Ring time fraction">
+        <option value="0.23">Dawn (0.23)</option>
+        <option value="0.26" selected>Dawn Edge (0.26)</option>
+        <option value="0.50">Noon (0.50)</option>
+        <option value="0.73">Dusk Edge (0.73)</option>
+        <option value="0.76">Deep Dusk (0.76)</option>
+      </select>
+      <button id="btn-quality" type="button">Quality: low</button>
+      <button id="btn-play" type="button">Animating</button>
+    </div>
+    <script type="module" src="./weather.ts"></script>
+  </body>
+</html>
