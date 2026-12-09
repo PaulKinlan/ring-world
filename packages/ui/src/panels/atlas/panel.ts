@@ -102,13 +102,13 @@ const CSS = `
   flex-wrap: wrap;
   gap: 0.3em;
 }
-.aw-atlas-filter {
+.aw-ui button.aw-atlas-filter {
   min-height: max(26px, 1.9em);
   min-width: 26px;
   padding: 0.18em 0.54em;
   font-size: 0.82em;
 }
-.aw-atlas-filter[aria-pressed="true"] {
+.aw-ui button.aw-atlas-filter[aria-pressed="true"] {
   background: var(--aw-accent-bg);
   border-color: var(--aw-accent);
   color: var(--aw-text);
@@ -135,7 +135,7 @@ const CSS = `
   top: 0;
   padding: 0.18em 0.25em;
 }
-.aw-atlas-row {
+.aw-ui button.aw-atlas-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -150,7 +150,7 @@ const CSS = `
   border-radius: var(--aw-control-radius);
   color: var(--aw-text);
 }
-.aw-atlas-row:hover {
+.aw-ui button.aw-atlas-row:hover:not(:disabled) {
   background: var(--aw-control-hover);
   border-color: var(--aw-control-line);
 }
@@ -229,7 +229,7 @@ const CSS = `
   white-space: nowrap;
   color: var(--aw-text);
 }
-.aw-atlas-wp-rm {
+.aw-ui button.aw-atlas-wp-rm {
   flex: 0 0 auto;
   min-height: max(24px, 1.75em);
   font-size: 0.84em;
@@ -239,7 +239,14 @@ const CSS = `
 }
 @media (forced-colors: active) {
   .aw-panel.aw-p-atlas.aw-atlas-open { background: Canvas; color: CanvasText; }
-  .aw-atlas-filter[aria-pressed="true"] {
+  .aw-ui button.aw-atlas-row,
+  .aw-ui button.aw-atlas-filter,
+  .aw-ui button.aw-atlas-wp-rm {
+    background: ButtonFace;
+    color: ButtonText;
+    border-color: ButtonText;
+  }
+  .aw-ui button.aw-atlas-filter[aria-pressed="true"] {
     background: Highlight;
     color: HighlightText;
     border-color: HighlightText;

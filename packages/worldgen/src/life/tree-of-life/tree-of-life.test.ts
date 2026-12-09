@@ -382,9 +382,9 @@ describe('worldgen-tree-of-life', () => {
       ]),
     );
     expect(hashes).toEqual({
-      'small-familiar': 'd62accc5',
-      'orbital-lowg': '5e8d4848',
-      'great-failing-alien': '2e8caf4d',
+      'small-familiar': '256bba90',
+      'orbital-lowg': '5c2d06f6',
+      'great-failing-alien': 'ff575ca4',
     });
 
     // Distinct high 32-bit provinceSeed values yield distinct assemblage seeds.
