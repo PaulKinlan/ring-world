@@ -27,6 +27,7 @@
 // Everything is written into arrays the caller owns: nothing here allocates per call.
 import type { QualityLevel } from '@arcward/core';
 import { MAX_CASCADES, SHADOW_UNIFORM_OFFSETS } from './layout.ts';
+import { tryComputeCascadesWasm } from './wasm/runtime.ts';
 
 /** How far from the camera cascade shadows reach, metres. Beyond it only the height field shades. */
 export const SHADOW_DISTANCE_M: Readonly<Record<QualityLevel, number>> = {
@@ -233,6 +234,25 @@ function mod(x: number, m: number): number {
  * carries the map size.
  */
 export function computeCascades(
+  input: CascadeInput,
+  uniforms: Float32Array,
+  frame?: CascadeFrame,
+): number {
+  const O = SHADOW_UNIFORM_OFFSETS;
+  const wasmCount = tryComputeCascadesWasm(
+    input,
+    uniforms,
+    O.cascadeViewProj,
+    O.cascadeFar,
+    O.cascadeInfo,
+    frame,
+  );
+  if (wasmCount >= 0) return wasmCount;
+  return computeCascadesTs(input, uniforms, frame);
+}
+
+/** Pure TypeScript reference implementation of `computeCascades` (fallback when Wasm is inactive). */
+export function computeCascadesTs(
   input: CascadeInput,
   uniforms: Float32Array,
   frame?: CascadeFrame,
