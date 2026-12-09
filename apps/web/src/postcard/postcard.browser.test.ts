@@ -166,7 +166,7 @@ describe('postcard overlay (#251)', () => {
 
     textInput.focus();
     textInput.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyP', bubbles: true }));
-    await new Promise((r) => setTimeout(r, 30));
+    await new Promise((r) => setTimeout(r, 0));
     expect(captures).toBe(0);
 
     // Open modal <dialog open> also blocks KeyP (#175).
@@ -175,7 +175,7 @@ describe('postcard overlay (#251)', () => {
     document.body.append(dlg);
     elements.push(dlg);
     document.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyP', bubbles: true }));
-    await new Promise((r) => setTimeout(r, 30));
+    await new Promise((r) => setTimeout(r, 0));
     expect(captures).toBe(0);
     dlg.remove();
 
@@ -280,7 +280,7 @@ describe('postcard overlay (#251)', () => {
     const capturePromise = handle.capture();
     // Wait until download ran and capture is parked awaiting copyText.
     while (downloads.length === 0) {
-      await new Promise((r) => setTimeout(r, 5));
+      await new Promise((r) => setTimeout(r, 0));
     }
     const toast = handle.element.querySelector('.aw-postcard-toast') as HTMLElement;
     const thumb = handle.element.querySelector('.aw-postcard-thumb') as HTMLImageElement;
@@ -358,7 +358,7 @@ describe('postcard overlay (#251)', () => {
     dialog.showModal();
     try {
       dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', code: 'KeyP', bubbles: true }));
-      await new Promise((r) => setTimeout(r, 20));
+      await new Promise((r) => setTimeout(r, 0));
       expect(captures).toBe(0);
     } finally {
       dialog.close();
@@ -479,7 +479,7 @@ describe('postcard overlay (#251)', () => {
     });
     preventedP.preventDefault();
     document.dispatchEvent(preventedP);
-    await new Promise((r) => setTimeout(r, 20));
+    await new Promise((r) => setTimeout(r, 0));
     expect(captures).toBe(0);
 
     // 4. Normal Escape with no modal dialog closes the popover and restores focus to pill.

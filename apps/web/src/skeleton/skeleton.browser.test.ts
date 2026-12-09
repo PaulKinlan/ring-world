@@ -43,7 +43,7 @@ async function until<T>(
     const v = f();
     if (v !== undefined && v !== false) return v;
     if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
-    await new Promise((r) => setTimeout(r, 20));
+    await new Promise((r) => setTimeout(r, 5));
   }
 }
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -138,11 +138,6 @@ async function nextView(p: Page): Promise<View> {
 function key(type: 'keydown' | 'keyup', code: string): void {
   window.dispatchEvent(new KeyboardEvent(type, { code, bubbles: true, cancelable: true }));
 }
-async function tap(code: string, ms = 120): Promise<void> {
-  key('keydown', code);
-  await sleep(ms);
-  key('keyup', code);
-}
 
 const distance = (a: View, b: View) => Math.hypot(a.pos.s - b.pos.s, a.pos.u - b.pos.u);
 
@@ -230,8 +225,9 @@ describe.each(modes)('walking skeleton ($label)', ({ flags, shared }) => {
     }
 
     // F switches to fly (walking needs the player controller, which is not here yet).
-    await tap('KeyF');
+    key('keydown', 'KeyF');
     const flying = await until(() => p.latest().mode === 'fly' && p.latest(), 20_000, 'fly mode');
+    key('keyup', 'KeyF');
     // The status line says so, so F visibly does something on a grid that looks the same.
     const status = () => document.getElementById('skeleton-status')?.textContent ?? '';
     await until(() => status().startsWith('Flying'), 20_000, 'the status line to say Flying');
@@ -258,13 +254,25 @@ describe.each(modes)('walking skeleton ($label)', ({ flags, shared }) => {
     await until(() => document.pointerLockElement === p.canvas, 10_000, 'pointer lock');
     const unturned = p.latest() ?? (await nextView(p));
     const move = 'onpointerrawupdate' in window ? 'pointerrawupdate' : 'pointermove';
-    for (let i = 0; i < 10; i++) {
-      p.canvas.dispatchEvent(
-        new PointerEvent(move, { movementX: 20, movementY: 5, bubbles: true }),
-      );
-    }
+    // Keep feeding look deltas inside the poll so slow pointerlockchange or dropped bursts on CI cannot stall.
+    let reRequestedLock = false;
     const turned = await until(
-      () => p.latest().look[0] !== unturned.look[0] && p.latest(),
+      () => {
+        if (document.pointerLockElement !== p.canvas) {
+          if (!reRequestedLock) {
+            reRequestedLock = true;
+            p.canvas.requestPointerLock?.();
+          }
+        } else {
+          reRequestedLock = false;
+          for (let i = 0; i < 4; i++) {
+            p.canvas.dispatchEvent(
+              new PointerEvent(move, { movementX: 20, movementY: 5, bubbles: true }),
+            );
+          }
+        }
+        return p.latest().look[0] !== unturned.look[0] && p.latest();
+      },
       20_000,
       'the view to turn',
     );
@@ -273,10 +281,10 @@ describe.each(modes)('walking skeleton ($label)', ({ flags, shared }) => {
 
     if (present) {
       // The view reached render through the snapshot (shared or copied): the picture moved.
-      await sleep(50);
-      let afterShot = await shot();
-      if (afterShot === before) {
-        await sleep(150);
+      let afterShot = before;
+      const deadline = Date.now() + 2_000;
+      while (afterShot === before && Date.now() < deadline) {
+        await new Promise<void>((r) => requestAnimationFrame(() => r()));
         afterShot = await shot();
       }
       expect(afterShot).not.toBe(before);

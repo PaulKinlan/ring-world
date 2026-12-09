@@ -387,7 +387,7 @@ describe('quick-jump interactive overlay (#169)', () => {
     document.body.append(ui);
     cleanups.push(() => ui.remove());
 
-    await new Promise((r) => setTimeout(r, 20));
+    await new Promise((r) => setTimeout(r, 0));
     expect(btn?.parentElement).toBe(area);
     expect(btn?.nextElementSibling).toBe(privacy);
     expect(btn?.style.position).not.toBe('fixed');

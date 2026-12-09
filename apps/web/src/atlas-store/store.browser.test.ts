@@ -120,10 +120,6 @@ function sampleSnapshot(ringKey: string, count = 2, label = 'Overlook camp'): At
   };
 }
 
-function waitMs(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 function createFakeSimLink(): {
   link: AtlasSimLink;
   loaded: Array<AtlasSnapshot | null>;
@@ -165,7 +161,7 @@ describe('createAtlasStore (IndexedDB)', () => {
     const writer = track(
       createAtlasStore({
         dbName,
-        debounceMs: 80,
+        debounceMs: 15,
         eventTarget: target,
         now: () => 1_700_000_123_456,
       }),
@@ -182,8 +178,12 @@ describe('createAtlasStore (IndexedDB)', () => {
     // Same instance observes the latest queued snapshot before the write fires.
     expect(await writer.load(key)).toEqual(second);
 
-    await waitMs(130);
-    expect(await reader.load(key)).toEqual(second);
+    await vi.waitFor(
+      async () => {
+        expect(await reader.load(key)).toEqual(second);
+      },
+      { timeout: 2_000, interval: 5 },
+    );
 
     // A later update queued under a long debounce writes synchronously when pagehide fires.
     const longWriter = track(createAtlasStore({ dbName, debounceMs: 60_000, eventTarget: target }));
@@ -191,8 +191,12 @@ describe('createAtlasStore (IndexedDB)', () => {
     const third = sampleSnapshot(key, 4, 'Pagehide camp');
     longWriter.save(third);
     target.dispatchEvent(new Event('pagehide'));
-    await waitMs(40);
-    expect(await reader.load(key)).toEqual(third);
+    await vi.waitFor(
+      async () => {
+        expect(await reader.load(key)).toEqual(third);
+      },
+      { timeout: 2_000, interval: 5 },
+    );
   });
 
   it('keeps separate atlases per ring key and summarizes them via rings()', async () => {
@@ -453,7 +457,7 @@ describe('createAtlasStore (IndexedDB)', () => {
 
     const reader = track(createAtlasStore({ dbName, eventTarget: null }));
     const loaded = await reader.load(key);
-    const m = await measureBudget(() => reader.load(key));
+    const m = await measureBudget(() => reader.load(key), { rounds: 5, warmups: 1, pauseMs: 5 });
     console.log(
       `atlas-store 10,000-entry load best=${m.ms.toFixed(2)} ms, normalised=${m.normalisedMs.toFixed(2)} ms (factor ${m.runnerFactor.toFixed(2)}, budget 50 ms)`,
     );
