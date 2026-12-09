@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Arcward · Flight &amp; Sky Exploration Showcase</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #080d16;
+      --surface: rgb(14 21 34 / 0.90);
+      --surface-alt: rgb(22 31 48 / 0.85);
+      --border: rgb(166 204 240 / 0.22);
+      --text: #eef4fc;
+      --muted: #b5c6dc;
+      --accent: #ffc872;
+      --sky: #84d6ff;
+      --mint: #7ee7c4;
+      font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+      font-variant-numeric: tabular-nums;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      min-height: 100%;
+      background: radial-gradient(circle at 50% 0%, #16243a 0%, var(--bg) 58%);
+      color: var(--text);
+    }
+    a { color: inherit; }
+    .shell {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 20px 18px 42px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 18px;
+      border-radius: 16px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+    }
+    .topbar h1 {
+      margin: 0 0 2px;
+      font-size: 20px;
+      letter-spacing: -0.01em;
+      color: var(--accent);
+    }
+    .topbar p {
+      margin: 0;
+      color: var(--muted);
+      font-size: 13px;
+    }
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+    }
+    .field {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    select, button, .launch-link {
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      color: var(--text);
+      font: 500 12.5px/1.25 inherit;
+      padding: 6px 12px;
+      min-height: 32px;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+    }
+    .launch-link.primary,
+    button[aria-pressed="true"] {
+      border-color: rgb(255 200 114 / 0.72);
+      background: rgb(255 200 114 / 0.20);
+      color: #fff6e5;
+    }
+    select:focus-visible,
+    input:focus-visible,
+    button:focus-visible,
+    a:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+    .preview-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.5fr) minmax(260px, 1fr);
+      gap: 16px;
+    }
+    .card {
+      border-radius: 16px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .preview-canvas {
+      width: 100%;
+      height: 320px;
+      border-radius: 12px;
+      border: 1px solid rgb(255 255 255 / 0.14);
+      background: #050911;
+      display: block;
+    }
+    .controls-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .range-row {
+      display: grid;
+      grid-template-columns: 112px 1fr 48px;
+      align-items: center;
+      gap: 8px;
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+    input[type="range"] {
+      width: 100%;
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
+    .telemetry-line {
+      font-size: 12.5px;
+      color: var(--mint);
+      min-height: 1.4em;
+    }
+    .filters {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .filter-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .cards-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+      gap: 12px;
+    }
+    .flag-card {
+      border-radius: 14px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .flag-card[hidden] {
+      display: none;
+    }
+    .flag-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .flag-title {
+      margin: 0;
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--sky);
+    }
+    .hotkey-badge {
+      border-radius: 6px;
+      border: 1px solid rgb(255 200 114 / 0.45);
+      background: rgb(255 200 114 / 0.14);
+      color: #ffe8bd;
+      padding: 2px 6px;
+      font-size: 11px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .flag-desc {
+      margin: 4px 0 0;
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+    .flag-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+    .code-tag {
+      font-family: ui-monospace, Menlo, monospace;
+      color: #dce9f9;
+    }
+    @media (max-width: 820px) {
+      .preview-grid { grid-template-columns: 1fr; }
+      .preview-canvas { height: 240px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        transition: none;
+        animation: none;
+      }
+    }
+    @media (forced-colors: active) {
+      html, body { background: Canvas; color: CanvasText; }
+      .topbar, .card, .flag-card {
+        background: Canvas;
+        color: CanvasText;
+        border-color: ButtonBorder;
+      }
+      .topbar p, .field, .range-row, .flag-desc, .flag-actions {
+        color: CanvasText;
+      }
+      .topbar h1, .flag-title, .telemetry-line, .code-tag {
+        color: CanvasText;
+      }
+      select, button, .launch-link, .hotkey-badge {
+        background: ButtonFace;
+        color: ButtonText;
+        border-color: ButtonBorder;
+      }
+      .launch-link.primary,
+      button[aria-pressed="true"] {
+        background: Highlight;
+        color: HighlightText;
+        border-color: Highlight;
+      }
+      select:focus-visible,
+      input:focus-visible,
+      button:focus-visible,
+      a:focus-visible {
+        outline-color: Highlight;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <div>
+        <h1>Arcward · Flight &amp; Ring-Sky Showcase</h1>
+        <p>Interactive thermal-arch preview &amp; one-click launcher for flight, soaring sky fauna, telemetry, photography &amp; soundscape flags.</p>
+      </div>
+      <div class="toolbar">
+        <label class="field">Target
+          <select id="target-origin">
+            <option value="https://arcward.app">arcward.app (prod)</option>
+            <option value="http://localhost:5173">localhost:5173 (dev)</option>
+          </select>
+        </label>
+        <label class="field">Ring
+          <select id="ring-name">
+            <option value="amber-reach">amber-reach</option>
+            <option value="amber-hollow">amber-hollow</option>
+            <option value="velvet-ridge">velvet-ridge</option>
+            <option value="cinder-band">cinder-band</option>
+          </select>
+        </label>
+        <a id="launch-hub" class="launch-link primary" href="https://arcward.app/r/amber-reach?flags=flag-hub" target="_blank" rel="noopener">Open Flag Hub (⇧F)</a>
+      </div>
+    </header>
+
+    <section class="preview-grid" aria-label="Interactive flight and thermal simulation preview">
+      <div class="card">
+        <canvas id="ring-preview" class="preview-canvas" width="760" height="320" aria-label="Canvas 2D preview of Ringworld arch, thermal plumes, boost gates, and soaring sky patrol"></canvas>
+        <div id="telemetry-status" class="telemetry-line" aria-live="polite">Initializing flight &amp; thermal preview…</div>
+      </div>
+
+      <aside class="card controls-stack" aria-label="Preview controls and curated flight bundles">
+        <div class="toolbar">
+          <button id="play-toggle" type="button" aria-pressed="true">Pause Preview</button>
+          <button id="gates-toggle" type="button" aria-pressed="true">Boost Gates</button>
+          <button id="patrol-toggle" type="button" aria-pressed="true">Sky Patrol</button>
+        </div>
+
+        <label class="range-row">Day Fraction
+          <input id="day-slider" type="range" min="0" max="1" step="0.01" value="0.38">
+          <span id="day-value">0.38</span>
+        </label>
+
+        <label class="range-row">Thermal Lift
+          <input id="lift-slider" type="range" min="0.5" max="2" step="0.1" value="1">
+          <span id="lift-value">1.0×</span>
+        </label>
+
+        <div id="bundle-links" class="controls-stack"></div>
+      </aside>
+    </section>
+
+    <section aria-label="Curated showcase flags">
+      <div class="filters">
+        <div id="category-filters" class="filter-pills" role="group" aria-label="Filter showcase flags by category"></div>
+        <span id="flag-count" class="field">13 opt-in flags · 0 idle cost on bare /</span>
+      </div>
+      <div id="cards-grid" class="cards-grid"></div>
+    </section>
+  </main>
+  <script type="module" src="./main.ts"></script>
+</body>
+</html>
