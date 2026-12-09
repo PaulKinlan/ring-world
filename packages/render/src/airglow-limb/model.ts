@@ -1,0 +1,198 @@
+// Pure CPU fast-skip gates, left-handed Arcward camera basis, and uniform packing for `?flags=airglow-limb`.
+import { absS, floorMod, type RingSpec, type ViewState } from '@arcward/core';
+import { createLightSample, lightAtInto } from '@arcward/light';
+import { isCappedCylinder } from '../sky/oneill.ts';
+import {
+  AIRGLOW_LIMB_MAX_HDR,
+  AIRGLOW_LIMB_MAX_SUN_ELEV_RAD,
+  AIRGLOW_LIMB_UNIFORM_FLOATS,
+  AIRGLOW_LIMB_VACUUM_DENSITY,
+  type AirglowLimbDebugOverride,
+  type AirglowLimbSkipReason,
+} from './types.ts';
+
+export interface AirglowLimbScratch {
+  readonly light: ReturnType<typeof createLightSample>;
+}
+
+export function createAirglowLimbScratch(): AirglowLimbScratch {
+  return { light: createLightSample() };
+}
+
+export interface AirglowLimbPackResult {
+  readonly active: boolean;
+  readonly reason: AirglowLimbSkipReason;
+  readonly sunElevRad: number;
+  readonly strength: number;
+}
+
+function finiteOr(v: number | undefined, fallback: number): number {
+  return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+}
+
+function clamp01(v: number): number {
+  return Math.max(0, Math.min(1, v));
+}
+
+function smoothstepAL(lo: number, hi: number, x: number): number {
+  if (lo === hi) return x >= hi ? 1 : 0;
+  const t = clamp01((x - lo) / (hi - lo));
+  return t * t * (3 - 2 * t);
+}
+
+function isWreckedRing(ring: RingSpec): boolean {
+  const cond = (ring as RingSpec & { condition?: unknown }).condition;
+  return cond === 'wrecked';
+}
+
+function mixSeedPhase(seed: bigint): number {
+  const mixed = BigInt.asUintN(64, (seed ^ 0x9e3779b97f4a7c15n) * 0xbf58476d1ce4e5b9n);
+  return (Number(mixed & 0xffffffn) / 0x1000000) * Math.PI * 2;
+}
+
+/**
+ * Pure fast-skip classifier + left-handed Arcward camera basis & uniform packer (`out.length >= 24`).
+ * - Closed O'Neill cylinders (`ends === 'caps'`), airless (`density <= 0.02`), `wrecked`, and
+ *   daylight (`sunElev > 0.04 rad`) return `active: false` (`0` GPU draws).
+ * - Matches `packages/render/src/frame/camera.ts` left-handed basis (`camRight = (-sin(yaw), cos(yaw), 0)`).
+ */
+export function packAirglowLimbInto(
+  ring: RingSpec | null | undefined,
+  view: Readonly<ViewState>,
+  timeS: number,
+  widthPx: number,
+  heightPx: number,
+  reducedMotion: boolean,
+  override: AirglowLimbDebugOverride | null,
+  scratch: AirglowLimbScratch,
+  out: Float32Array,
+): AirglowLimbPackResult {
+  if (!ring || typeof ring !== 'object') {
+    return { active: false, reason: 'uninitialized', sunElevRad: 0, strength: 0 };
+  }
+  if (isCappedCylinder(ring)) {
+    return { active: false, reason: 'cylinder', sunElevRad: 0, strength: 0 };
+  }
+  if (isWreckedRing(ring)) {
+    return { active: false, reason: 'wrecked', sunElevRad: 0, strength: 0 };
+  }
+  const density = finiteOr(ring.atmosphere?.density, 0);
+  if (density <= AIRGLOW_LIMB_VACUUM_DENSITY) {
+    return { active: false, reason: 'vacuum', sunElevRad: 0, strength: 0 };
+  }
+  if (
+    !Number.isFinite(ring.radiusM) ||
+    !(ring.radiusM > 0) ||
+    !Number.isFinite(ring.circumferenceM) ||
+    !(ring.circumferenceM > 0) ||
+    !Number.isFinite(view.ts0) ||
+    !Number.isFinite(view.s) ||
+    !Number.isFinite(view.u) ||
+    !Number.isFinite(view.h) ||
+    !Number.isFinite(view.yaw) ||
+    !Number.isFinite(view.pitch) ||
+    !Number.isFinite(view.fovRad) ||
+    !(view.fovRad > 0) ||
+    !Number.isFinite(timeS)
+  ) {
+    return { active: false, reason: 'invalid-view', sunElevRad: 0, strength: 0 };
+  }
+  if (!Number.isFinite(widthPx) || widthPx < 1 || !Number.isFinite(heightPx) || heightPx < 1) {
+    return { active: false, reason: 'zero-viewport', sunElevRad: 0, strength: 0 };
+  }
+
+  const rawAbsS = absS(view);
+  const camAbsS = Number.isFinite(rawAbsS) ? floorMod(rawAbsS, ring.circumferenceM) : 0;
+  lightAtInto(ring, camAbsS, view.u, timeS, scratch.light);
+  const sdx = finiteOr(scratch.light.sunDirLocal[0], 0);
+  const sdy = finiteOr(scratch.light.sunDirLocal[1], 0);
+  const sdz = finiteOr(scratch.light.sunDirLocal[2], 1);
+  const sLen = Math.hypot(sdx, sdy, sdz);
+  const nsdz = sLen > 1e-6 ? Math.max(-1, Math.min(1, sdz / sLen)) : 1;
+  const sunVis = clamp01(finiteOr(scratch.light.sunVisible, 1));
+
+  // On shadow-square rings (`sunVisible == 0` during eclipse totality even when star is overhead),
+  // treat eclipse totality cleanly as nocturnal airglow (`sunElevEff = -0.25 rad`).
+  const rawSunElev = Math.asin(nsdz);
+  const computedSunElev = sunVis <= 0.05 && rawSunElev > 0 ? -0.25 : rawSunElev;
+  const sunElevRad =
+    override?.sunElevRad !== undefined && Number.isFinite(override.sunElevRad)
+      ? Math.max(-Math.PI * 0.5, Math.min(Math.PI * 0.5, override.sunElevRad))
+      : computedSunElev;
+
+  if (sunElevRad > AIRGLOW_LIMB_MAX_SUN_ELEV_RAD) {
+    return { active: false, reason: 'daylight', sunElevRad, strength: 0 };
+  }
+
+  const airFactor = clamp01((density - AIRGLOW_LIMB_VACUUM_DENSITY) / 0.85);
+  const darkGate = 1 - smoothstepAL(-0.12, AIRGLOW_LIMB_MAX_SUN_ELEV_RAD, sunElevRad);
+  const altBoost = 1 + 0.35 * smoothstepAL(500, 12_000, Math.max(0, view.h));
+  const strengthScale =
+    override?.strength !== undefined && Number.isFinite(override.strength)
+      ? clamp01(override.strength)
+      : 1;
+  const strength = clamp01(darkGate * (0.55 + 0.45 * airFactor) * altBoost * strengthScale);
+
+  if (strength <= 1e-4) {
+    return { active: false, reason: 'disabled', sunElevRad, strength: 0 };
+  }
+
+  // Left-handed Arcward camera basis matching packages/render/src/frame/camera.ts verbatim:
+  const cy = Math.cos(view.yaw);
+  const sy = Math.sin(view.yaw);
+  const cp = Math.cos(view.pitch);
+  const sp = Math.sin(view.pitch);
+  const fx = cp * cy;
+  const fy = cp * sy;
+  const fz = sp;
+  const rx = -sy;
+  const ry = cy;
+  const rz = 0;
+  const ux = -sp * cy;
+  const uy = -sp * sy;
+  const uz = cp;
+
+  const safeFov = Math.max(0.2, Math.min(2.6, view.fovRad));
+  const tanHalfY = Math.tan(safeFov * 0.5);
+  const tanHalfX = tanHalfY * (widthPx / heightPx);
+
+  const rawAnimTimeS =
+    override?.timeS !== undefined && Number.isFinite(override.timeS) ? override.timeS : timeS;
+  const animTimeS = reducedMotion ? 0 : floorMod(rawAnimTimeS, 3_600);
+  const seedPhase = mixSeedPhase(ring.seed);
+
+  if (out.length >= AIRGLOW_LIMB_UNIFORM_FLOATS) {
+    // camFwd: xyz, tanHalfY
+    out[0] = fx;
+    out[1] = fy;
+    out[2] = fz;
+    out[3] = tanHalfY;
+    // camRight: xyz, tanHalfX
+    out[4] = rx;
+    out[5] = ry;
+    out[6] = rz;
+    out[7] = tanHalfX;
+    // camUp: xyz, maxHdr (0.16)
+    out[8] = ux;
+    out[9] = uy;
+    out[10] = uz;
+    out[11] = AIRGLOW_LIMB_MAX_HDR;
+    // params0: strength, animTimeS (0 when reducedMotion), seedPhase, reducedMotionFlag
+    out[12] = strength;
+    out[13] = animTimeS;
+    out[14] = seedPhase;
+    out[15] = reducedMotion ? 1 : 0;
+    // greenCol: 557.7 nm O(1S) emerald-green RGB, greenCenterDeg (3.4)
+    out[16] = 0.055;
+    out[17] = 0.215;
+    out[18] = 0.105;
+    out[19] = 3.4;
+    // amberCol: 589.3 nm Na/OH amber-gold upper fringe RGB, amberCenterDeg (6.6)
+    out[20] = 0.22;
+    out[21] = 0.145;
+    out[22] = 0.042;
+    out[23] = 6.6;
+  }
+
+  return { active: true, reason: 'active', sunElevRad, strength };
+}
