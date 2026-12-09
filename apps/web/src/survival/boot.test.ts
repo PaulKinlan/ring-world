@@ -285,13 +285,18 @@ describe('survival/boot (#1379)', () => {
 
     // Stub document lacking querySelector must NOT silence KeyB (previously undefined !== null -> true).
     expect(shouldIgnoreSurvivalHotkey(keyEvent, {} as unknown as Document)).toBe(false);
-    // Nullish event must be ignored; .aw-ui[hidden] must be respected as Clean View.
+    // Nullish event must be ignored; .aw-ui.aw-clean respects Clean View while .aw-ui[hidden] alone does not.
     expect(
       shouldIgnoreSurvivalHotkey(null as unknown as KeyboardEvent, {} as unknown as Document),
     ).toBe(true);
     expect(
       shouldIgnoreSurvivalHotkey(keyEvent, {
-        querySelector: (sel: string) => (sel.includes('[hidden]') ? {} : null),
+        querySelector: (sel: string) => (sel.includes('.aw-ui[hidden]') ? {} : null),
+      } as unknown as Document),
+    ).toBe(false);
+    expect(
+      shouldIgnoreSurvivalHotkey(keyEvent, {
+        querySelector: (sel: string) => (sel.includes('.aw-ui.aw-clean') ? {} : null),
       } as unknown as Document),
     ).toBe(true);
 

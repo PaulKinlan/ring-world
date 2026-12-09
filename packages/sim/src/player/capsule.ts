@@ -46,6 +46,7 @@ const GROUND_SNAP_EXTRA_M = 0.05;
 const EPS_SQ = 1e-12;
 const WALL_NORMAL_MIN_H = -0.01;
 const MIN_STEP_SQ = 1e-14;
+const MAX_SWEEP_STEPS = 4096;
 
 /** Mutable kinematic capsule state in its local physics frame. */
 export interface CapsuleState {
@@ -75,8 +76,10 @@ export function isValidCircumference(circumferenceM: number): boolean {
 }
 
 /** True when every RingPos coordinate (`ts0`, `s`, `u`, `h`) is finite. */
-export function isFiniteRingPos(pos: RingPos): boolean {
+export function isFiniteRingPos(pos: RingPos | null | undefined): boolean {
   return (
+    pos != null &&
+    typeof pos === 'object' &&
     Number.isFinite(pos.ts0) &&
     Number.isFinite(pos.s) &&
     Number.isFinite(pos.u) &&
@@ -88,7 +91,8 @@ function safeFinite(v: number, fallback = 0): number {
   return Number.isFinite(v) ? v : fallback;
 }
 
-function sanitiseRingPos(pos: RingPos): RingPos {
+function sanitiseRingPos(pos: RingPos | null | undefined): RingPos {
+  if (!pos || typeof pos !== 'object') return { ts0: 0, s: 0, u: 0, h: 0 };
   return {
     ts0: safeFinite(pos.ts0),
     s: safeFinite(pos.s),
@@ -238,9 +242,10 @@ export function resetCapsule(
 const scratchNormal: [number, number, number] = [0, 0, 1];
 
 function normaliseUnitNormal(
-  normal: readonly [number, number, number],
+  normal: readonly [number, number, number] | null | undefined,
   out: [number, number, number],
 ): boolean {
+  if (!normal || normal.length < 3) return false;
   const len = Math.hypot(normal[0], normal[1], normal[2]);
   if (!Number.isFinite(len) || len <= 1e-9) return false;
   out[0] = normal[0] / len;
@@ -251,9 +256,9 @@ function normaliseUnitNormal(
 
 function trySetWalkableGround(
   state: CapsuleState,
-  hit: CapsuleHit,
+  hit: CapsuleHit | null | undefined,
 ): hit is CapsuleHit & { hitNormal: readonly [number, number, number] } {
-  if (!hit.hitNormal || !isFiniteRingPos(hit.pos) || !isWalkableNormal(hit.hitNormal)) {
+  if (!hit?.hitNormal || !isFiniteRingPos(hit.pos) || !isWalkableNormal(hit.hitNormal)) {
     return false;
   }
   state.groundNormal[0] = scratchNormal[0];
@@ -298,7 +303,17 @@ export function stepCapsule(
   jumpPressed: boolean,
   dtS: number,
 ): void {
-  if (!isValidCircumference(circumferenceM) || !Number.isFinite(dtS) || dtS <= 0) return;
+  if (
+    !state ||
+    !ground ||
+    !state.origin ||
+    !Array.isArray(state.groundNormal) ||
+    !isValidCircumference(circumferenceM) ||
+    !Number.isFinite(dtS) ||
+    dtS <= 0
+  ) {
+    return;
+  }
   const origin = state.origin;
   if (
     !isFiniteRingPos(origin) ||
@@ -309,65 +324,70 @@ export function stepCapsule(
     return;
   }
 
-  const rt = getCapsuleWasmRuntime();
-  const flatMeta = flatGroundMeta.get(ground);
-  if (rt && flatMeta && flatMeta.sweepFn === ground.sweepCapsule) {
-    const f = rt.stF64;
-    const i32 = rt.stI32;
-    f[0] = origin.ts0;
-    f[1] = origin.s;
-    f[2] = origin.u;
-    f[3] = origin.h;
-    f[4] = state.localS;
-    f[5] = state.localU;
-    f[6] = state.localH;
-    f[7] = state.velS;
-    f[8] = state.velU;
-    f[9] = state.velH;
-    f[10] = state.groundNormal[0];
-    f[11] = state.groundNormal[1];
-    f[12] = state.groundNormal[2];
-    i32[0] = state.grounded ? 1 : 0;
-    i32[1] = state.onSteepSlope ? 1 : 0;
-    i32[2] = state.rebaseCount;
-    if (
-      rt.exports.stepCapsuleFlatBatch(
-        1,
-        flatMeta.heightM,
-        circumferenceM,
-        gravityG,
-        moveS,
-        moveU,
-        jumpPressed ? 1 : 0,
-        dtS,
-      )
-    ) {
-      origin.ts0 = f[0] ?? origin.ts0;
-      origin.s = f[1] ?? origin.s;
-      origin.u = f[2] ?? origin.u;
-      origin.h = f[3] ?? origin.h;
-      state.localS = f[4] ?? state.localS;
-      state.localU = f[5] ?? state.localU;
-      state.localH = f[6] ?? state.localH;
-      state.velS = f[7] ?? 0;
-      state.velU = f[8] ?? 0;
-      state.velH = f[9] ?? 0;
-      state.groundNormal[0] = f[10] ?? 0;
-      state.groundNormal[1] = f[11] ?? 0;
-      state.groundNormal[2] = f[12] ?? 1;
-      state.grounded = i32[0] !== 0;
-      state.onSteepSlope = i32[1] !== 0;
-      state.rebaseCount = i32[2] ?? state.rebaseCount;
-      return;
-    }
-  }
-
   if (!Number.isFinite(state.velS)) state.velS = 0;
   if (!Number.isFinite(state.velU)) state.velU = 0;
   if (!Number.isFinite(state.velH)) state.velH = 0;
   const wishS = Number.isFinite(moveS) ? moveS : 0;
   const wishU = Number.isFinite(moveU) ? moveU : 0;
-  const g = (Number.isFinite(gravityG) && gravityG > 0 ? gravityG : 1) * STANDARD_GRAVITY_MPS2;
+  const safeGravityG = Number.isFinite(gravityG) && gravityG > 0 ? gravityG : 1;
+  const g = safeGravityG * STANDARD_GRAVITY_MPS2;
+
+  const rt = getCapsuleWasmRuntime();
+  const flatMeta = flatGroundMeta.get(ground);
+  if (rt && flatMeta && flatMeta.sweepFn === ground.sweepCapsule) {
+    try {
+      const f = rt.stF64;
+      const i32 = rt.stI32;
+      f[0] = origin.ts0;
+      f[1] = origin.s;
+      f[2] = origin.u;
+      f[3] = origin.h;
+      f[4] = state.localS;
+      f[5] = state.localU;
+      f[6] = state.localH;
+      f[7] = state.velS;
+      f[8] = state.velU;
+      f[9] = state.velH;
+      f[10] = Number.isFinite(state.groundNormal[0]) ? state.groundNormal[0] : 0;
+      f[11] = Number.isFinite(state.groundNormal[1]) ? state.groundNormal[1] : 0;
+      f[12] = Number.isFinite(state.groundNormal[2]) ? state.groundNormal[2] : 1;
+      i32[0] = state.grounded ? 1 : 0;
+      i32[1] = state.onSteepSlope ? 1 : 0;
+      i32[2] = Number.isFinite(state.rebaseCount) ? state.rebaseCount | 0 : 0;
+      if (
+        rt.exports.stepCapsuleFlatBatch(
+          1,
+          flatMeta.heightM,
+          circumferenceM,
+          safeGravityG,
+          wishS,
+          wishU,
+          jumpPressed ? 1 : 0,
+          dtS,
+        )
+      ) {
+        origin.ts0 = f[0] ?? origin.ts0;
+        origin.s = f[1] ?? origin.s;
+        origin.u = f[2] ?? origin.u;
+        origin.h = f[3] ?? origin.h;
+        state.localS = f[4] ?? state.localS;
+        state.localU = f[5] ?? state.localU;
+        state.localH = f[6] ?? state.localH;
+        state.velS = f[7] ?? 0;
+        state.velU = f[8] ?? 0;
+        state.velH = f[9] ?? 0;
+        state.groundNormal[0] = f[10] ?? 0;
+        state.groundNormal[1] = f[11] ?? 0;
+        state.groundNormal[2] = f[12] ?? 1;
+        state.grounded = i32[0] !== 0;
+        state.onSteepSlope = i32[1] !== 0;
+        state.rebaseCount = i32[2] ?? state.rebaseCount;
+        return;
+      }
+    } catch {
+      // Fall through to pure TS path on WASM trap.
+    }
+  }
 
   // Grounded and standing still: verify support straight down without applying gravity slide.
   if (state.grounded && !jumpPressed && wishS === 0 && wishU === 0) {
@@ -443,7 +463,7 @@ export function stepCapsule(
       localToRingPos(origin, curS, curU, curH, circumferenceM, scratchFrom);
       localToRingPos(origin, curS + remS, curU + remU, curH + remH, circumferenceM, scratchTo);
       const hit = ground.sweepCapsule(scratchFrom, scratchTo, CAPSULE_RADIUS_M, CAPSULE_HEIGHT_M);
-      if (!isFiniteRingPos(hit.pos)) break;
+      if (!hit || !isFiniteRingPos(hit.pos)) break;
       ringPosToLocal(origin, hit.pos, circumferenceM, scratchHitLocal);
       const hitS = scratchHitLocal[0];
       const hitU = scratchHitLocal[1];
@@ -535,7 +555,7 @@ export function stepCapsule(
       localToRingPos(origin, curS, curU, curH, circumferenceM, scratchFrom);
       localToRingPos(origin, curS + remS, curU + remU, curH + remH, circumferenceM, scratchTo);
       const hit = ground.sweepCapsule(scratchFrom, scratchTo, CAPSULE_RADIUS_M, CAPSULE_HEIGHT_M);
-      if (!isFiniteRingPos(hit.pos)) break;
+      if (!hit || !isFiniteRingPos(hit.pos)) break;
       ringPosToLocal(origin, hit.pos, circumferenceM, scratchHitLocal);
       const hitS = scratchHitLocal[0];
       const hitU = scratchHitLocal[1];
@@ -696,9 +716,9 @@ export function stepCapsule(
 
 function maybeRebase(state: CapsuleState, circumferenceM: number): void {
   if (
-    Math.abs(state.localS) > REBASE_DISTANCE_M ||
-    Math.abs(state.localU) > REBASE_DISTANCE_M ||
-    Math.abs(state.localH) > REBASE_DISTANCE_M
+    !(Math.abs(state.localS) <= REBASE_DISTANCE_M) ||
+    !(Math.abs(state.localU) <= REBASE_DISTANCE_M) ||
+    !(Math.abs(state.localH) <= REBASE_DISTANCE_M)
   ) {
     rebaseOrigin(state, circumferenceM);
   }
@@ -834,11 +854,18 @@ export function createHeightFieldGround(heightFn: HeightFn, circumferenceM: numb
     if (s >= 0 && s < TILE_BASE_M) return safeFinite(heightFn(ts0, s, u), 0);
     const carry = Math.floor(s / TILE_BASE_M);
     let ns = s - carry * TILE_BASE_M;
-    let nt = hasRing ? (ts0 + carry) % tiles : ts0 + carry;
-    if (hasRing && nt < 0) nt += tiles;
+    const validTiles = hasRing && Number.isFinite(tiles) && tiles > 0;
+    const sumTs = ts0 + carry;
+    let nt = validTiles
+      ? Number.isFinite(sumTs)
+        ? sumTs % tiles
+        : ((ts0 % tiles) + (carry % tiles)) % tiles
+      : sumTs;
+    if (!Number.isFinite(nt) || !Number.isFinite(ns)) return 0;
+    if (validTiles && nt < 0) nt += tiles;
     if (ns >= TILE_BASE_M) {
       ns = 0;
-      nt = hasRing ? (nt + 1) % tiles : nt + 1;
+      nt = validTiles ? (nt + 1) % tiles : nt + 1;
     } else if (ns < 0) {
       ns = 0;
     }
@@ -1045,7 +1072,7 @@ export function createHeightFieldGround(heightFn: HeightFn, circumferenceM: numb
       const dh = to.h - from.h;
       const dist = Math.hypot(ds, du, dh);
 
-      if (dist * dist < MIN_STEP_SQ) {
+      if (!Number.isFinite(dist) || dist * dist < MIN_STEP_SQ) {
         const copy: RingPos = { ts0: to.ts0, s: to.s, u: to.u, h: to.h };
         return { pos: hasRing ? wrapPos(copy, circumferenceM) : copy };
       }
@@ -1083,9 +1110,14 @@ export function createHeightFieldGround(heightFn: HeightFn, circumferenceM: numb
         }
       }
 
-      // March along the sweep in steps at most half the capsule radius so fast motion never tunnels.
+      // March along the sweep in steps at most half the capsule radius so fast motion never tunnels,
+      // capped at MAX_SWEEP_STEPS so pathological giant sweeps cannot hang the worker thread.
       const maxStep = Math.max(0.15, radiusM * 0.5);
-      const steps = Math.max(1, Math.ceil(dist / maxStep));
+      const rawSteps = Math.ceil(dist / maxStep);
+      const steps =
+        Number.isFinite(rawSteps) && rawSteps > 0
+          ? Math.min(MAX_SWEEP_STEPS, rawSteps)
+          : MAX_SWEEP_STEPS;
       let prevT = 0;
 
       for (let i = 1; i <= steps; i++) {

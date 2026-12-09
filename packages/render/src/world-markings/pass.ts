@@ -14,7 +14,7 @@ import {
 } from '@arcward/core';
 import { AMBIENT_BIND_GROUP, AmbientResources, ambientSampleWgsl } from '../ambient/resources.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { ShadowResources } from '../shadows/resources.ts';
 import { shadowAtWgsl } from '../shadows/shadow-at.ts';
 import { SKY_LIGHT_WGSL } from '../sky/light-compat.ts';
@@ -281,9 +281,14 @@ export class WorldMarkingsPass implements RenderPass {
     loadOp: 'load',
     storeOp: 'store',
   };
+  readonly #depthAttachment: GPURenderPassDepthStencilAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    depthReadOnly: true,
+  };
   readonly #passDesc: GPURenderPassDescriptor = {
     label: 'world-markings',
     colorAttachments: [this.#colorAttachment],
+    depthStencilAttachment: this.#depthAttachment,
   };
 
   /** Diagnostics exposed for tests and benchmarks. */
@@ -395,6 +400,11 @@ export class WorldMarkingsPass implements RenderPass {
           topology: 'triangle-list',
           frontFace: 'ccw',
           cullMode: 'front',
+        },
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: false,
+          depthCompare: 'less-equal',
         },
       };
 
@@ -635,6 +645,7 @@ export class WorldMarkingsPass implements RenderPass {
     let pass: GPURenderPassEncoder | null = null;
     try {
       this.#colorAttachment.view = ctx.colorView;
+      this.#depthAttachment.view = ctx.depthView;
       pass = ctx.encoder.beginRenderPass(this.#passDesc);
       pass.setPipeline(this.#pipeline);
       pass.setBindGroup(0, this.#bindGroup);
@@ -646,6 +657,7 @@ export class WorldMarkingsPass implements RenderPass {
         pass?.end();
       } finally {
         this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+        this.#depthAttachment.view = undefined as unknown as GPUTextureView;
       }
     }
 
@@ -692,6 +704,7 @@ export class WorldMarkingsPass implements RenderPass {
     this.#device = null;
     this.#lastHasNr = -1;
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    this.#depthAttachment.view = undefined as unknown as GPUTextureView;
   }
 }
 

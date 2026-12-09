@@ -8,10 +8,13 @@ import { createCraftState } from '../step.ts';
 import { MIN_AXIS_CLEARANCE_M, RIM_MARGIN_M } from '../tuning.ts';
 import type { CraftControls } from '../types.ts';
 import {
+  type BallisticLaunchVel,
   createChordArcSamples,
   createChordHopPlan,
   maxChordSpeedMps,
+  offsetPosSInPlace,
   planChordHop,
+  solveBallisticChord,
 } from './solver.ts';
 import {
   abortChordDrive,
@@ -26,6 +29,7 @@ import {
   CHORD_REENTRY_HANDOFF_AGL_M,
   type ChordDriveState,
 } from './types.ts';
+import { setChordWasmDisabledForTest } from './wasm/index.ts';
 
 function idleControls(): CraftControls {
   return {
@@ -467,5 +471,130 @@ describe('sim-suborbital-chord-drive — rotating-frame ballistic chord solver &
 
     // Sanity check gravity reference matches STANDARD_GRAVITY_MPS2.
     expect(STANDARD_GRAVITY_MPS2).toBeCloseTo(9.80665, 5);
+  });
+
+  it('guards nullish/degenerate inputs, extreme ts0/d2 overflow, and throwing ground samplers', () => {
+    const outPos: RingPos = { ts0: 1, s: 2, u: 3, h: 4 };
+    offsetPosSInPlace(null as unknown as RingPos, 10, 5, 6, 6400, outPos);
+    expect(outPos).toEqual({ ts0: 0, s: 0, u: 5, h: 6 });
+
+    // Subnormal circumferenceM (`tilesAround <= 0`) and extreme `ts0`/`deltaSM` stay finite.
+    offsetPosSInPlace({ ts0: 1, s: 2, u: 0, h: 0 }, 10, 1, 2, 1e-323, outPos);
+    expect(Number.isFinite(outPos.ts0) && Number.isFinite(outPos.s)).toBe(true);
+    offsetPosSInPlace({ ts0: 1e307, s: 10, u: 0, h: 0 }, 1e307, 1, 2, 64_000, outPos);
+    expect(Number.isFinite(outPos.ts0) && Number.isFinite(outPos.s)).toBe(true);
+
+    expect(maxChordSpeedMps(null)).toBeGreaterThan(0);
+    expect(createChordArcSamples(Number.NaN)).toEqual([]);
+    expect(createChordArcSamples(-4)).toEqual([]);
+    expect(createChordArcSamples(Number.POSITIVE_INFINITY)).toEqual([]);
+
+    const velOut: BallisticLaunchVel = {
+      velS: 1,
+      velU: 1,
+      velH: 1,
+      phi: 1,
+      dx: 1,
+      dy: 1,
+      rMin: 1,
+      apexAltM: 1,
+    };
+    solveBallisticChord(1e6, 1e-4, 50_000, 0, 100, 100, 0, velOut);
+    expect(velOut.velS).toBe(0);
+    expect(velOut.apexAltM).toBe(0);
+
+    // Huge displacement must not overflow `dx^2 + dy^2` when solving `tauStar`.
+    solveBallisticChord(1e160, 0, 1e159, 0, 0, 0, 100, velOut);
+    expect(Number.isFinite(velOut.rMin)).toBe(true);
+    expect(Number.isFinite(velOut.apexAltM)).toBe(true);
+
+    const ring = makePresetSpec('great');
+    const subnormalRing = { ...ring, circumferenceM: 1e-323 };
+    const badPlan = planChordHop(
+      subnormalRing,
+      { ts0: 0, s: 0, u: 0, h: 10 },
+      { ts0: 100, s: 0, u: 0, h: 10 },
+      null as unknown as undefined,
+    );
+    expect(badPlan.valid).toBe(false);
+    expect(badPlan.rejectReason).toBe('invalid-ring');
+
+    const idle = createChordDriveState(null as unknown as RingPos, 1e-323, Number.NaN);
+    expect(Number.isFinite(idle.pos.ts0) && Number.isFinite(idle.pos.s)).toBe(true);
+    expect(() => engageChordDrive(ring, null as unknown as ChordDriveState, badPlan)).not.toThrow();
+    expect(() => abortChordDrive(null as unknown as ChordDriveState)).not.toThrow();
+    expect(() =>
+      applyChordDriveToCraft(
+        null as unknown as ChordDriveState,
+        createCraftState(idle.pos, ring.circumferenceM, 'ship'),
+        ring,
+      ),
+    ).not.toThrow();
+    expect(() =>
+      stepChordDrive(ring, null as unknown as ChordDriveState, idleControls(), 1 / 60),
+    ).not.toThrow();
+
+    // Throwing ground sampler stays isolated during active step.
+    const start: RingPos = { ts0: 0, s: 0, u: 0, h: craftAirThicknessM(ring) + 500 };
+    const target = fromAbsS(200_000, ring.circumferenceM);
+    const plan = planChordHop(ring, start, { ts0: target.ts0, s: target.s, u: 0, h: 100 });
+    expect(plan.valid).toBe(true);
+    const active = createChordDriveState(start, ring.circumferenceM, 100);
+    engageChordDrive(ring, active, plan, 100);
+    const throwingGround = {
+      heightAt() {
+        throw new Error('ground offline');
+      },
+      normalAt() {
+        return [0, 0, 1] as const;
+      },
+    };
+    const next = stepChordDrive(
+      ring,
+      active,
+      idleControls(),
+      1 / 60,
+      active,
+      throwingGround as never,
+    );
+    expect(Number.isFinite(next.pos.h)).toBe(true);
+    expect(Number.isFinite(next.altAglM)).toBe(true);
+  });
+
+  it('matches chord-kernel.wat analyticalMinG & tauStar closely on finite inputs while guarding R=1e160 overflow', () => {
+    const { spec: great } = ringSpecFromName('chord-parity-great', presets.great);
+    const { spec: bishop } = ringSpecFromName('chord-parity-bishop', presets.bishop);
+    for (const ring of [great, bishop]) {
+      const start = fromAbsS(0, ring.circumferenceM, 0, craftAirThicknessM(ring) + 1_000);
+      const target = fromAbsS(ring.circumferenceM * 0.2, ring.circumferenceM, 15_000, 200);
+      try {
+        setChordWasmDisabledForTest(false);
+        const wPlan = planChordHop(ring, start, target);
+        setChordWasmDisabledForTest(true);
+        const tPlan = planChordHop(ring, start, target);
+        expect(wPlan.valid).toBe(true);
+        expect(tPlan.valid).toBe(true);
+        expect(Math.abs(wPlan.minEffectiveG - tPlan.minEffectiveG)).toBeLessThan(1e-13);
+        expect(Math.abs(wPlan.apexAltM - tPlan.apexAltM)).toBeLessThan(1e-6);
+      } finally {
+        setChordWasmDisabledForTest(false);
+      }
+    }
+
+    // Overflow fallback for huge R = 1e160 where d2 overflows float64.
+    const hugeOut: BallisticLaunchVel = {
+      velS: 0,
+      velU: 0,
+      velH: 0,
+      phi: 0,
+      dx: 0,
+      dy: 0,
+      rMin: 0,
+      apexAltM: 0,
+    };
+    solveBallisticChord(1e160, 0, 1e159, 0, 0, 0, 100, hugeOut);
+    expect(Number.isFinite(hugeOut.rMin)).toBe(true);
+    expect(Number.isFinite(hugeOut.apexAltM)).toBe(true);
+    expect(hugeOut.apexAltM).toBeGreaterThanOrEqual(0);
   });
 });

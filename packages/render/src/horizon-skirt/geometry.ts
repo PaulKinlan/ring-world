@@ -13,8 +13,12 @@ export const SKIRT_PASS_ORDER = 210;
 export const SKIRT_ANGULAR_SEGS = 160;
 /** Exponential radial rings from `innerM` out to `outerM` (160 * 32 * 2 = 10,240 triangles). */
 export const SKIRT_RADIAL_RINGS = 32;
-/** Total procedural vertex invocations issued by the single bufferless draw call. */
+/** Total procedural triangle index count across the exponential polar skirt grid (`160 * 32 * 6 = 30,720`). */
 export const SKIRT_VERTEX_COUNT = SKIRT_ANGULAR_SEGS * SKIRT_RADIAL_RINGS * 6;
+/** Index count matching the indexed draw call (`SKIRT_ANGULAR_SEGS * SKIRT_RADIAL_RINGS * 6 = 30,720`). */
+export const SKIRT_INDEX_COUNT = SKIRT_VERTEX_COUNT;
+/** Unique vertices in the shared `(ANGULAR_SEGS + 1) x (RADIAL_RINGS + 1)` polar grid (`5,313`). */
+export const SKIRT_UNIQUE_VERTEX_COUNT = (SKIRT_ANGULAR_SEGS + 1) * (SKIRT_RADIAL_RINGS + 1);
 /** Uniform buffer layout size in float32 lanes (5 × vec4<f32> = 80 bytes). */
 export const SKIRT_UNIFORM_FLOATS = 20;
 export const SKIRT_UNIFORM_BYTES = SKIRT_UNIFORM_FLOATS * 4;
@@ -42,7 +46,11 @@ function finiteOr(v: number | undefined, fallback: number): number {
 /** Computes safe inner/outer radial bounds (metres) scaled to `ring.circumferenceM`. */
 export function computeSkirtRange(ring: RingSpec): SkirtRange {
   const rawCirc =
-    Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0 ? ring.circumferenceM : 2_000;
+    typeof ring?.circumferenceM === 'number' &&
+    Number.isFinite(ring.circumferenceM) &&
+    ring.circumferenceM > 0
+      ? ring.circumferenceM
+      : 2_000;
   const circ = Math.max(2_000, rawCirc);
   const outerM = Math.min(SKIRT_OUTER_MAX_M, circ * 0.25);
   const innerM = Math.min(SKIRT_INNER_MIN_M, outerM * 0.125);
@@ -65,22 +73,34 @@ export function packSkirtUniforms(
 ): void {
   const circ = Math.max(
     1,
-    Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0 ? ring.circumferenceM : 1,
+    typeof ring?.circumferenceM === 'number' &&
+      Number.isFinite(ring.circumferenceM) &&
+      ring.circumferenceM > 0
+      ? ring.circumferenceM
+      : 1,
   );
   const halfW = Math.max(
     1,
-    Number.isFinite(ring.widthM) && ring.widthM > 0 ? 0.5 * ring.widthM : 1,
+    typeof ring?.widthM === 'number' && Number.isFinite(ring.widthM) && ring.widthM > 0
+      ? 0.5 * ring.widthM
+      : 1,
   );
-  const ts0 = finiteOr(camPos.ts0, 0);
-  const s = finiteOr(camPos.s, 0);
-  const camSNorm = ringFraction(ts0, s, circ);
-  const camU = finiteOr(camPos.u, 0);
-  const camH = finiteOr(camPos.h, 0);
+  const ts0 = finiteOr(camPos?.ts0, 0);
+  const s = finiteOr(camPos?.s, 0);
+  const rawSNorm = ringFraction(ts0, s, circ);
+  const camSNorm = Number.isFinite(rawSNorm) && rawSNorm >= 0 && rawSNorm < 1 ? rawSNorm : 0;
+  const camU = finiteOr(camPos?.u, 0);
+  const camH = finiteOr(camPos?.h, 0);
   const range = computeSkirtRange(ring);
   const biasBaseM = finiteOr(options?.biasBaseM, SKIRT_BIAS_BASE_M);
   const biasSlope = finiteOr(options?.biasSlope, SKIRT_BIAS_SLOPE);
-  const tint = ring.atmosphere.tintRGB;
-  const hasAir = Number.isFinite(ring.atmosphere.density) && ring.atmosphere.density > 0 ? 1 : 0;
+  const tint = ring?.atmosphere?.tintRGB;
+  const hasAir =
+    typeof ring?.atmosphere?.density === 'number' &&
+    Number.isFinite(ring.atmosphere.density) &&
+    ring.atmosphere.density > 0
+      ? 1
+      : 0;
   const ow = Number.isFinite(overviewWidth) && overviewWidth > 0 ? overviewWidth : 1;
   const oh = Number.isFinite(overviewHeight) && overviewHeight > 0 ? overviewHeight : 1;
 
@@ -105,8 +125,33 @@ export function packSkirtUniforms(
   out[14] = Math.max(0, finiteOr(maxMip, 0));
   out[15] = hasAir;
   // tint: xyz = linear atmosphere tint, w = 1 / (outerM) for mip/relief selection
-  out[16] = finiteOr(tint[0], 0);
-  out[17] = finiteOr(tint[1], 0);
-  out[18] = finiteOr(tint[2], 0);
+  out[16] = Math.max(0, finiteOr(tint?.[0], 0));
+  out[17] = Math.max(0, finiteOr(tint?.[1], 0));
+  out[18] = Math.max(0, finiteOr(tint?.[2], 0));
   out[19] = 1 / range.outerM;
+}
+
+/**
+ * Builds the static `uint16` triangle index buffer sharing polar-grid corner vertices across
+ * adjacent quads (`30,720` indices referencing `5,313` unique vertices instead of `30,720` VS runs).
+ */
+export function buildSkirtIndices(): Uint16Array {
+  const indices = new Uint16Array(SKIRT_INDEX_COUNT);
+  const stride = SKIRT_ANGULAR_SEGS + 1;
+  let ptr = 0;
+  for (let ri = 0; ri < SKIRT_RADIAL_RINGS; ri++) {
+    for (let ai = 0; ai < SKIRT_ANGULAR_SEGS; ai++) {
+      const v00 = ri * stride + ai;
+      const v10 = (ri + 1) * stride + ai;
+      const v11 = (ri + 1) * stride + (ai + 1);
+      const v01 = ri * stride + (ai + 1);
+      indices[ptr++] = v00;
+      indices[ptr++] = v10;
+      indices[ptr++] = v11;
+      indices[ptr++] = v00;
+      indices[ptr++] = v11;
+      indices[ptr++] = v01;
+    }
+  }
+  return indices;
 }

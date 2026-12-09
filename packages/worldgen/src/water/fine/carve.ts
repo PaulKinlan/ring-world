@@ -5,7 +5,7 @@
 // fields, gully directions) as `carve/prepare.ts`, so `carveInSet` carves 1–2 km fine rivers
 // and lakes with identical valley, bank, meander and shoreline math.
 import { floorMod } from '@arcward/core';
-import { clamp } from '@arcward/detmath';
+import { clamp, dhypot, dsqrt } from '@arcward/detmath';
 import { hash2, toUnit } from '@arcward/rng';
 import type { RingContext } from '../../context/ring-context.ts';
 import {
@@ -63,6 +63,7 @@ const EMPTY_U8 = new Uint8Array(0);
 const EMPTY_I32 = new Int32Array(0);
 
 function valleyRadius(halfW: number, cellM: number): number {
+  if (!Number.isFinite(halfW) || halfW < 0 || !Number.isFinite(cellM) || cellM <= 0) return 0;
   const r = halfW + VALLEY_BASE_M + VALLEY_PER_WIDTH * 2 * halfW;
   const cap = VALLEY_MAX_CELL_SHARE * cellM;
   return Math.min(r, cap);
@@ -83,6 +84,19 @@ function clampCrossingEndpoint(
   margin: number,
   out: [number, number],
 ): void {
+  if (
+    !Number.isFinite(px) ||
+    !Number.isFinite(py) ||
+    !Number.isFinite(qx) ||
+    !Number.isFinite(qy) ||
+    !Number.isFinite(spanS) ||
+    !Number.isFinite(spanU) ||
+    !Number.isFinite(margin)
+  ) {
+    out[0] = Number.isFinite(px) ? px : 0;
+    out[1] = Number.isFinite(py) ? py : 0;
+    return;
+  }
   const minX = -margin;
   const maxX = spanS + margin;
   const minY = -margin;
@@ -99,7 +113,7 @@ function clampCrossingEndpoint(
   else if (dx > 0 && qx > maxX) t = Math.min(t, (maxX - px) / dx);
   if (dy < 0 && qy < minY) t = Math.min(t, (minY - py) / dy);
   else if (dy > 0 && qy > maxY) t = Math.min(t, (maxY - py) / dy);
-  t = clamp(t, 0, 1);
+  t = Number.isFinite(t) ? clamp(t, 0, 1) : 0;
   out[0] = px + dx * t;
   out[1] = py + dy * t;
 }
@@ -116,8 +130,53 @@ export function prepareSubLatticeTs(ctx: RingContext, sub: SubLattice): Province
 }
 
 function prepareSubLatticeImpl(ctx: RingContext, sub: SubLattice, useWasm: boolean): ProvinceCarve {
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    !ctx.spec ||
+    typeof ctx.spec !== 'object' ||
+    !Number.isFinite(ctx.spec.circumferenceM) ||
+    ctx.spec.circumferenceM <= 0
+  ) {
+    throw new RangeError('prepareSubLattice: invalid RingContext');
+  }
+  if (
+    !sub ||
+    typeof sub !== 'object' ||
+    !Number.isInteger(sub.nx) ||
+    sub.nx <= 0 ||
+    !Number.isInteger(sub.ny) ||
+    sub.ny <= 0 ||
+    !Number.isFinite(sub.cellM) ||
+    sub.cellM <= 0 ||
+    !Array.isArray(sub.crossings) ||
+    !Array.isArray(sub.lakes)
+  ) {
+    throw new RangeError('prepareSubLattice: invalid SubLattice');
+  }
   const { nx, ny, cellM } = sub;
   const n = nx * ny;
+  if (
+    !Number.isSafeInteger(n) ||
+    !sub.flags ||
+    sub.flags.length < n ||
+    !sub.down ||
+    sub.down.length < n ||
+    !sub.levelM ||
+    sub.levelM.length < n ||
+    !sub.dischargeM3s ||
+    sub.dischargeM3s.length < n ||
+    !sub.widthM ||
+    sub.widthM.length < n ||
+    !sub.depthM ||
+    sub.depthM.length < n ||
+    !sub.speedMps ||
+    sub.speedMps.length < n ||
+    !sub.lakeIndex ||
+    sub.lakeIndex.length < n
+  ) {
+    throw new RangeError('prepareSubLattice: SubLattice buffers shorter than nx * ny');
+  }
   const blockSalt = hash2(
     ringWaterGraph(ctx).netSeed ^ 0x6669_6e65,
     Math.floor(sub.originS / cellM) | 0,
@@ -145,9 +204,17 @@ function prepareSubLatticeImpl(ctx: RingContext, sub: SubLattice, useWasm: boole
   }
 
   // Monotonic surface heights at sub-cell centres (float64 copy capped at inflows).
-  const L = Float64Array.from(sub.levelM);
+  const L = Float64Array.from(sub.levelM.subarray(0, n));
   for (const x of sub.crossings) {
-    if (x.cell < 0) continue;
+    if (
+      !x ||
+      !Number.isInteger(x.cell) ||
+      x.cell < 0 ||
+      x.cell >= n ||
+      !Number.isFinite(x.heightM)
+    ) {
+      continue;
+    }
     const h = Math.fround(x.heightM);
     if (h < (L[x.cell] as number)) L[x.cell] = h;
   }
@@ -194,9 +261,28 @@ function prepareSubLatticeImpl(ctx: RingContext, sub: SubLattice, useWasm: boole
     flags: number,
     salt: number,
   ): void => {
+    if (
+      !Number.isFinite(ax) ||
+      !Number.isFinite(ay) ||
+      !Number.isFinite(bx) ||
+      !Number.isFinite(by) ||
+      !Number.isFinite(sa) ||
+      !Number.isFinite(sb) ||
+      !Number.isFinite(wa) ||
+      !Number.isFinite(wb) ||
+      !Number.isFinite(da) ||
+      !Number.isFinite(db) ||
+      !Number.isFinite(va) ||
+      !Number.isFinite(vb)
+    ) {
+      return;
+    }
     const halfMax = Math.max(wa, wb) * 0.5;
-    const len = Math.sqrt((bx - ax) * (bx - ax) + (by - ay) * (by - ay));
-    if (len <= 0) return;
+    const dx = bx - ax;
+    const dy = by - ay;
+    const d2 = dx * dx + dy * dy;
+    const len = Number.isFinite(d2) ? dsqrt(d2) : dhypot(dx, dy);
+    if (!(len > 0) || !Number.isFinite(len)) return;
     const amp = MEANDER_SHARE * len;
     const h = hash2(seed, salt, sub.provinceId);
     const m1 = (toUnit(h) * 2 - 1) * amp;
@@ -326,7 +412,7 @@ function prepareSubLatticeImpl(ctx: RingContext, sub: SubLattice, useWasm: boole
   // Inflow crossing segments start at the exact boundary crossing point & height.
   for (let xi = 0; xi < sub.crossings.length; xi++) {
     const x = sub.crossings[xi];
-    if (x?.dir !== 0 || x.cell < 0) continue;
+    if (x?.dir !== 0 || !Number.isInteger(x.cell) || x.cell < 0 || x.cell >= n) continue;
     const fc = sub.flags[x.cell] as number;
     if (!isChannel(fc)) continue;
     centre(x.cell, pb);
@@ -416,6 +502,18 @@ function prepareSubLatticeImpl(ctx: RingContext, sub: SubLattice, useWasm: boole
         const x1 = Math.max(ax[i] as number, bx[i] as number) + r;
         const y0 = Math.min(ay[i] as number, by[i] as number) - r;
         const y1 = Math.max(ay[i] as number, by[i] as number) + r;
+        if (
+          !Number.isFinite(x0) ||
+          !Number.isFinite(x1) ||
+          !Number.isFinite(y0) ||
+          !Number.isFinite(y1)
+        ) {
+          rg[0] = 1;
+          rg[1] = 0;
+          rg[2] = 1;
+          rg[3] = 0;
+          return;
+        }
         rg[0] = Math.max(-FINE_BUCKET_PAD, Math.floor(x0 / cellM));
         rg[1] = Math.min(nx - 1 + FINE_BUCKET_PAD, Math.floor(x1 / cellM));
         rg[2] = Math.max(-FINE_BUCKET_PAD, Math.floor(y0 / cellM));
@@ -562,11 +660,19 @@ export function fineBlockCacheKey(bi: number, bj: number): number | string {
 
 /** Leaf block edge length in metres (parent cell size of the finest leaf sub-lattice). */
 export function fineBlockEdgeM(ctx: RingContext): number {
+  if (!ctx || typeof ctx !== 'object' || !ctx.spec || typeof ctx.spec !== 'object') {
+    throw new RangeError('fineBlockEdgeM: invalid RingContext');
+  }
   let c = latticeCellM(ctx);
+  if (!Number.isFinite(c) || c <= 0) {
+    throw new RangeError(`fineBlockEdgeM: invalid cellM ${c}`);
+  }
   let prev = c;
   while (c > MAX_FINE_CELL_M) {
+    const d = subDivForCellM(c);
+    if (d <= 1) break;
     prev = c;
-    c /= subDivForCellM(c);
+    c /= d;
   }
   return prev;
 }
@@ -609,7 +715,9 @@ export function fineCarveBlockAt(ctx: RingContext, sAbs: number, u: number): Pro
   while (cur.cellM > MAX_FINE_CELL_M) {
     const idx = cellIndexAt(ctx, cur, sw, uIn);
     if (idx < 0 || ((cur.flags[idx] as number) & CELL_IN) === 0) return null;
-    cur = cachedSubLattice(ctx, cur, idx);
+    const next = cachedSubLattice(ctx, cur, idx);
+    if (!(next.cellM < cur.cellM)) break;
+    cur = next;
   }
 
   const carved = prepareSubLattice(ctx, cur);
@@ -672,15 +780,16 @@ export function gatherFineCarves(
   out: ProvinceCarve[],
   gridOut?: FineCarveGrid,
 ): void {
-  out.length = 0;
+  if (out) out.length = 0;
   if (gridOut) {
     gridOut.cols = 0;
     gridOut.rows = 0;
     gridOut.hasSegments = false;
     gridOut.hasLakes = false;
-    gridOut.blocks.length = 0;
+    if (gridOut.blocks) gridOut.blocks.length = 0;
   }
   if (
+    !out ||
     !needsFineLattice(ctx) ||
     !Number.isFinite(sMid) ||
     !Number.isFinite(halfS) ||
@@ -757,5 +866,6 @@ export function gatherFineCarves(
 
 /** Clear fine carve caches for `ctx` (tests). */
 export function clearFineCarveCache(ctx: RingContext): void {
+  if (!ctx || typeof ctx !== 'object') return;
   fineCarveCache.delete(ctx);
 }

@@ -27,22 +27,23 @@ struct VIn {
 struct VOut {
   @invariant @builtin(position) pos: vec4<f32>,
   @location(0) camRelPos: vec3<f32>,
-  @location(1) worldNormal: vec3<f32>,
-  @location(2) localNormal: vec3<f32>,
-  @location(3) triCoord: vec3<f32>,
+  // xyz: worldNormal, w: foundationWeight
+  @location(1) worldNormalAndFound: vec4<f32>,
+  // xyz: localNormal, w: cos(ds / R)
+  @location(2) localNormalAndCos: vec4<f32>,
+  // xyz: triCoord, w: sin(ds / R)
+  @location(3) triCoordAndSin: vec4<f32>,
   @location(4) albedoRough: vec4<f32>,
-  @location(5) foundationWeight: f32,
-  @location(6) relS: f32,
 };
 
 struct PrepassVOut {
   @invariant @builtin(position) pos: vec4<f32>,
-  @location(0) worldNormal: vec3<f32>,
-  @location(1) localNormal: vec3<f32>,
+  // xyz: worldNormal, w: baseRough
+  @location(0) worldNormalAndRough: vec4<f32>,
+  // xyz: localNormal, w: foundationWeight
+  @location(1) localNormalAndFound: vec4<f32>,
   @location(2) triCoord: vec3<f32>,
   @location(3) prevClip: vec4<f32>,
-  @location(4) baseRough: f32,
-  @location(5) foundationWeight: f32,
 };
 
 struct DigVertBase {
@@ -53,7 +54,7 @@ struct DigVertBase {
   triCoord: vec3<f32>,
   albedoRough: vec4<f32>,
   foundationWeight: f32,
-  relS: f32,
+  rotCS: vec2<f32>,
 };
 
 // Shared vertex position & normal helper guarantees bit-exact @invariant clip depth
@@ -70,7 +71,17 @@ fn computeDigVert(in: VIn, instanceIndex: u32) -> DigVertBase {
     localLen2 > 1e-10,
   );
   let camRelPos = cylinderCamRelPos(ds, du, h, frame.cameraRing.z, frame.ring.x);
-  let rotN = cylinderRotateNormal(localN, ds, frame.ring.x);
+  let safeR = max(1000.0, frame.ring.x);
+  let theta = ds / safeR;
+  let halfTheta = 0.5 * theta;
+  let sinTheta = theta * sincSafe(theta);
+  let sinHalf = halfTheta * sincSafe(halfTheta);
+  let cosTheta = 1.0 - 2.0 * sinHalf * sinHalf;
+  let rotN = vec3<f32>(
+    localN.x * cosTheta - localN.z * sinTheta,
+    localN.y,
+    localN.x * sinTheta + localN.z * cosTheta,
+  );
   let rotNLen2 = dot(rotN, rotN);
   let worldN = select(
     vec3<f32>(0.0, 0.0, 1.0),
@@ -90,7 +101,7 @@ fn computeDigVert(in: VIn, instanceIndex: u32) -> DigVertBase {
   base.triCoord = inst.worldMod.xyz + in.localPos;
   base.albedoRough = palette[matId];
   base.foundationWeight = isFoundation;
-  base.relS = ds;
+  base.rotCS = vec2<f32>(cosTheta, sinTheta);
   return base;
 }
 
@@ -100,12 +111,10 @@ fn vs(in: VIn, @builtin(instance_index) instanceIndex: u32) -> VOut {
   var out: VOut;
   out.pos = b.clipPos;
   out.camRelPos = b.camRelPos;
-  out.worldNormal = b.worldNormal;
-  out.localNormal = b.localNormal;
-  out.triCoord = b.triCoord;
+  out.worldNormalAndFound = vec4<f32>(b.worldNormal, b.foundationWeight);
+  out.localNormalAndCos = vec4<f32>(b.localNormal, b.rotCS.x);
+  out.triCoordAndSin = vec4<f32>(b.triCoord, b.rotCS.y);
   out.albedoRough = b.albedoRough;
-  out.foundationWeight = b.foundationWeight;
-  out.relS = b.relS;
   return out;
 }
 
@@ -114,62 +123,72 @@ fn vsPrepass(in: VIn, @builtin(instance_index) instanceIndex: u32) -> PrepassVOu
   let b = computeDigVert(in, instanceIndex);
   var out: PrepassVOut;
   out.pos = b.clipPos;
-  out.worldNormal = b.worldNormal;
-  out.localNormal = b.localNormal;
+  out.worldNormalAndRough = vec4<f32>(b.worldNormal, b.albedoRough.a);
+  out.localNormalAndFound = vec4<f32>(b.localNormal, b.foundationWeight);
   out.triCoord = b.triCoord;
   out.prevClip = frame.prevViewProj * vec4<f32>(b.camRelPos, 1.0);
-  out.baseRough = b.albedoRough.a;
-  out.foundationWeight = b.foundationWeight;
   return out;
 }
 
-// Fast 64-periodic 1D hash & C2 quintic value noise returning (value in [0,1], dValue/dx).
-fn digHash11(i: f32) -> f32 {
-  let w = i - floor(i * (1.0 / 64.0)) * 64.0;
-  var p = fract(w * 0.1031);
-  p *= p + 33.33;
-  p *= p + p;
-  return fract(p);
-}
-
+// Fast 64-periodic 2-tap vectorized 1D C1 cubic value noise returning (value in [0,1], dValue/dx).
 fn digNoise1Grad(x: f32) -> vec2<f32> {
   let i = floor(x);
   let f = fract(x);
   let u = f * f * (3.0 - 2.0 * f);
   let du = 6.0 * f * (1.0 - f);
-  let a = digHash11(i);
-  let b = digHash11(i + 1.0);
-  return vec2<f32>(a + (b - a) * u, (b - a) * du);
+  let w0 = i - floor(i * (1.0 / 64.0)) * 64.0;
+  let w1 = select(w0 + 1.0, 0.0, w0 >= 63.0);
+  var p = fract(vec2<f32>(w0, w1) * 0.1031);
+  p *= p + 33.33;
+  p *= p + p;
+  let h = fract(p);
+  return vec2<f32>(h.x + (h.y - h.x) * u, (h.y - h.x) * du);
 }
 
-// Fast 64-periodic integer hash for seamless 256 m great-ring triplanar coordinates.
-fn digHash21(i: vec2<f32>) -> f32 {
-  let w = i - floor(i * (1.0 / 64.0)) * 64.0;
-  var p3 = fract(vec3<f32>(w.x, w.y, w.x) * 0.1031);
-  p3 += vec3<f32>(dot(p3, p3.yzx + vec3<f32>(33.33)));
-  return fract((p3.x + p3.y) * p3.z);
+// Vectorized 4-corner 64-periodic hash matching scalar digHash21 across all 4 cell corners.
+fn digHash24(i: vec2<f32>) -> vec4<f32> {
+  let w0 = i - floor(i * (1.0 / 64.0)) * 64.0;
+  let wx1 = select(w0.x + 1.0, 0.0, w0.x >= 63.0);
+  let wy1 = select(w0.y + 1.0, 0.0, w0.y >= 63.0);
+  let rx01 = fract(vec2<f32>(w0.x, wx1) * 0.1031);
+  let ry01 = fract(vec2<f32>(w0.y, wy1) * 0.1031);
+  let rx = rx01.xyxy;
+  let ry = ry01.xxyy;
+  let hDot = rx * (ry + 33.33) + ry * (rx + 33.33) + rx * (rx + 33.33);
+  let qx = rx + hDot;
+  let qy = ry + hDot;
+  return fract((qx + qy) * qx);
 }
 
-// C1 cubic 2D value noise returning (value in [0,1], dValue/dx, dValue/dy) in one pass.
+// Vectorized 4-corner 64-periodic C1 cubic 2D value noise returning (value, d/dx, d/dy) in one SIMD pass.
 fn digNoise2Grad(p: vec2<f32>) -> vec3<f32> {
   let i = floor(p);
   let f = fract(p);
   let u = f * f * (vec2<f32>(3.0) - 2.0 * f);
   let du = 6.0 * f * (vec2<f32>(1.0) - f);
+  let h = digHash24(i);
 
-  let a = digHash21(i);
-  let b = digHash21(i + vec2<f32>(1.0, 0.0));
-  let c = digHash21(i + vec2<f32>(0.0, 1.0));
-  let d = digHash21(i + vec2<f32>(1.0, 1.0));
-
-  let k1 = b - a;
-  let k2 = c - a;
-  let k3 = a - b - c + d;
+  let k1 = h.y - h.x;
+  let k2 = h.z - h.x;
+  let k3 = h.x - h.y - h.z + h.w;
   return vec3<f32>(
-    a + k1 * u.x + k2 * u.y + k3 * u.x * u.y,
+    h.x + k1 * u.x + k2 * u.y + k3 * u.x * u.y,
     du.x * (k1 + k3 * u.y),
     du.y * (k2 + k3 * u.x),
   );
+}
+
+// Value-only 4-corner 64-periodic C1 cubic 2D noise (avoids derivative ALU in prepass / alloy grain).
+fn digNoise2Val(p: vec2<f32>) -> f32 {
+  let i = floor(p);
+  let f = fract(p);
+  let u = f * f * (vec2<f32>(3.0) - 2.0 * f);
+  let h = digHash24(i);
+
+  let k1 = h.y - h.x;
+  let k2 = h.z - h.x;
+  let k3 = h.x - h.y - h.z + h.w;
+  return h.x + k1 * u.x + k2 * u.y + k3 * u.x * u.y;
 }
 
 // 2-octave organic plane noise + analytic gradient; integer-scaled Pythagorean rotation
@@ -306,17 +325,20 @@ fn digFoundationDetail(coord: vec3<f32>, fwXY: vec2<f32>, microFade: f32) -> Fou
   let groove4 = smoothstep(0.492 - grooveW4, 0.498 + fw4 * 0.4, edgeDist4);
   let bevel4 = smoothstep(0.468 - grooveW4, 0.490, edgeDist4) * (1.0 - groove4);
 
-  // Subtle 1 m sub-panel inspection seams.
-  let c1 = fract(coord.xy) - vec2<f32>(0.5);
-  let a1 = abs(c1);
-  let fw1 = max(fwXY.x, fwXY.y);
-  let edgeDist1 = max(a1.x, a1.y);
-  let groove1 = smoothstep(0.492 - max(0.008, fw1 * 1.2), 0.499 + fw1 * 0.3, edgeDist1) * 0.45 * microFade;
+  // Subtle 1 m sub-panel inspection seams (zero beyond 44 m).
+  var groove1 = 0.0;
+  if (microFade > 0.0) {
+    let c1 = fract(coord.xy) - vec2<f32>(0.5);
+    let a1 = abs(c1);
+    let fw1 = max(fwXY.x, fwXY.y);
+    let edgeDist1 = max(a1.x, a1.y);
+    groove1 = smoothstep(0.492 - max(0.008, fw1 * 1.2), 0.499 + fw1 * 0.3, edgeDist1) * 0.45 * microFade;
+  }
 
   // Brushed dark-scrith alloy micro-grain.
   var brush = 0.5;
   if (microFade > 0.01) {
-    brush = digNoise2Grad(vec2<f32>(coord.x * 4.0, coord.y * 0.5)).x;
+    brush = digNoise2Val(vec2<f32>(coord.x * 4.0, coord.y * 0.5));
   }
   let plateTint = mix(vec3<f32>(0.034, 0.041, 0.054), vec3<f32>(0.050, 0.060, 0.076), brush);
   let grooveCol = vec3<f32>(0.014, 0.018, 0.024);
@@ -353,25 +375,28 @@ fn digSurfaceRoughness(baseRough: f32, foundationWeight: f32, triCoord: vec3<f32
   } else {
     domP = triCoord.xz;
   }
-  let g = digNoise2Grad(domP * 0.5).x;
+  let g = digNoise2Val(domP * 0.5);
   let terrainRough = clamp(baseRough + (0.5 - g) * 0.16, 0.34, 0.98);
   return mix(terrainRough, 0.28, foundationMask);
 }
 
 fn shadeDigFragment(in: VOut) -> vec3<f32> {
+  let triCoord = in.triCoordAndSin.xyz;
   // Compute derivatives strictly in uniform control flow before any material branch.
-  let fwXY = max(fwidth(in.triCoord.xy), vec2<f32>(1e-4));
+  let fwXY = max(fwidth(triCoord.xy), vec2<f32>(1e-4));
 
-  let baseWorldNLen2 = dot(in.worldNormal, in.worldNormal);
+  let rawWorldN = in.worldNormalAndFound.xyz;
+  let baseWorldNLen2 = dot(rawWorldN, rawWorldN);
   let baseWorldN = select(
     vec3<f32>(0.0, 0.0, 1.0),
-    in.worldNormal * inverseSqrt(max(baseWorldNLen2, 1e-12)),
+    rawWorldN * inverseSqrt(max(baseWorldNLen2, 1e-12)),
     baseWorldNLen2 > 1e-8,
   );
-  let baseLocalNLen2 = dot(in.localNormal, in.localNormal);
+  let rawLocalN = in.localNormalAndCos.xyz;
+  let baseLocalNLen2 = dot(rawLocalN, rawLocalN);
   let baseLocalN = select(
     vec3<f32>(0.0, 0.0, 1.0),
-    in.localNormal * inverseSqrt(max(baseLocalNLen2, 1e-12)),
+    rawLocalN * inverseSqrt(max(baseLocalNLen2, 1e-12)),
     baseLocalNLen2 > 1e-8,
   );
   let distSq = dot(in.camRelPos, in.camRelPos);
@@ -385,9 +410,7 @@ fn shadeDigFragment(in: VOut) -> vec3<f32> {
   );
 
   let microFade = 1.0 - smoothstep(14.0, 44.0, distM);
-  let oct1Fade = 1.0 - smoothstep(24.0, 68.0, distM);
-  let reliefFade = 1.0 - smoothstep(28.0, 110.0, distM);
-  let foundationMask = smoothstep(0.35, 0.65, in.foundationWeight);
+  let foundationMask = smoothstep(0.35, 0.65, in.worldNormalAndFound.w);
 
   var albedo: vec3<f32>;
   var roughness: f32;
@@ -396,13 +419,15 @@ fn shadeDigFragment(in: VOut) -> vec3<f32> {
   var localGrad = vec3<f32>(0.0);
 
   if (foundationMask >= 0.999) {
-    let fnd = digFoundationDetail(in.triCoord, fwXY, microFade);
+    let fnd = digFoundationDetail(triCoord, fwXY, microFade);
     albedo = fnd.albedo;
     roughness = fnd.roughness;
     f0 = fnd.f0;
     localGrad = fnd.localGrad;
   } else {
-    let det = digTriplanarDetail(in.triCoord, baseLocalN, oct1Fade, microFade);
+    let oct1Fade = 1.0 - smoothstep(24.0, 68.0, distM);
+    let reliefFade = 1.0 - smoothstep(28.0, 110.0, distM);
+    let det = digTriplanarDetail(triCoord, baseLocalN, oct1Fade, microFade);
     let wallFactor = clamp(1.0 - baseLocalN.z * baseLocalN.z, 0.0, 1.0);
     // Warm-cool sedimentary mineral shift on sculpted rock walls; organic mottling on top turf.
     let mineralShift = vec3<f32>(
@@ -416,7 +441,7 @@ fn shadeDigFragment(in: VOut) -> vec3<f32> {
     let bumpScale = mix(0.26, 0.62, wallFactor) * reliefFade;
 
     if (foundationMask > 0.001) {
-      let fnd = digFoundationDetail(in.triCoord, fwXY, microFade);
+      let fnd = digFoundationDetail(triCoord, fwXY, microFade);
       albedo = mix(terrainAlbedo, fnd.albedo, foundationMask);
       roughness = mix(terrainRough, fnd.roughness, foundationMask);
       f0 = mix(0.028, fnd.f0, foundationMask);
@@ -431,23 +456,26 @@ fn shadeDigFragment(in: VOut) -> vec3<f32> {
     }
   }
 
-  // Project procedural gradient onto tangent plane and rotate into world frame.
+  // Project procedural gradient onto tangent plane and apply vertex-hoisted cylinder rotation.
   let tangGrad = localGrad - baseLocalN * dot(localGrad, baseLocalN);
-  let pertRaw = baseLocalN - tangGrad;
-  let pertRawLen2 = dot(pertRaw, pertRaw);
-  let pertLocalN = select(
-    baseLocalN,
-    pertRaw * inverseSqrt(max(pertRawLen2, 1e-12)),
-    pertRawLen2 > 1e-8,
-  );
-  let pertWorldRaw = cylinderRotateNormal(pertLocalN, in.relS, frame.ring.x);
-  let pertWorldLen2 = dot(pertWorldRaw, pertWorldRaw);
-  let pertWorldN = select(
-    baseWorldN,
-    pertWorldRaw * inverseSqrt(max(pertWorldLen2, 1e-12)),
-    pertWorldLen2 > 1e-8,
-  );
-  let N = select(baseWorldN, pertWorldN, dot(tangGrad, tangGrad) > 1e-8);
+  var N = baseWorldN;
+  if (dot(tangGrad, tangGrad) > 1e-8) {
+    let pertRaw = baseLocalN - tangGrad;
+    let pertRawLen2 = dot(pertRaw, pertRaw);
+    let pertLocalN = select(
+      baseLocalN,
+      pertRaw * inverseSqrt(max(pertRawLen2, 1e-12)),
+      pertRawLen2 > 1e-8,
+    );
+    let rawCS = vec2<f32>(in.localNormalAndCos.w, in.triCoordAndSin.w);
+    let csLen2 = dot(rawCS, rawCS);
+    let cs = select(vec2<f32>(1.0, 0.0), rawCS * inverseSqrt(max(csLen2, 1e-12)), csLen2 > 1e-8);
+    N = vec3<f32>(
+      pertLocalN.x * cs.x - pertLocalN.z * cs.y,
+      pertLocalN.y,
+      pertLocalN.x * cs.y + pertLocalN.z * cs.x,
+    );
+  }
 
   let ndl = max(dot(N, L), 0.0);
   let sunRad = frame.sunColor.rgb * frame.sunDir.w;
@@ -489,11 +517,12 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 
 @fragment
 fn fsDebug(in: VOut) -> @location(0) vec4<f32> {
+  let triCoord = in.triCoordAndSin.xyz;
+  let fw1 = max(fwidth(triCoord), vec3<f32>(1e-4));
   var color = shadeDigFragment(in);
-  let fw1 = max(fwidth(in.triCoord), vec3<f32>(1e-4));
-  let g1 = abs(fract(in.triCoord - 0.5) - 0.5);
+  let g1 = abs(fract(triCoord - 0.5) - 0.5);
   let vLine = 1.0 - min(min(min(g1.x / fw1.x, g1.y / fw1.y), g1.z / fw1.z), 1.0);
-  let g16 = abs(fract(in.triCoord.xy * (1.0 / 16.0) - 0.5) - 0.5);
+  let g16 = abs(fract(triCoord.xy * (1.0 / 16.0) - 0.5) - 0.5);
   let fw16 = fw1.xy * (1.0 / 16.0);
   let cLine = 1.0 - min(min(g16.x / fw16.x, g16.y / fw16.y), 1.0);
   color = mix(color, vec3<f32>(0.25, 0.78, 0.92), vLine * 0.45);
@@ -508,13 +537,19 @@ struct PrepassOut {
 
 @fragment
 fn fsPrepass(in: PrepassVOut) -> PrepassOut {
-  let nLen2 = dot(in.worldNormal, in.worldNormal);
+  let rawWorldN = in.worldNormalAndRough.xyz;
+  let nLen2 = dot(rawWorldN, rawWorldN);
   let N = select(
     vec3<f32>(0.0, 0.0, 1.0),
-    in.worldNormal * inverseSqrt(max(nLen2, 1e-12)),
+    rawWorldN * inverseSqrt(max(nLen2, 1e-12)),
     nLen2 > 1e-8,
   );
-  let roughness = digSurfaceRoughness(in.baseRough, in.foundationWeight, in.triCoord, in.localNormal);
+  let roughness = digSurfaceRoughness(
+    in.worldNormalAndRough.w,
+    in.localNormalAndFound.w,
+    in.triCoord,
+    in.localNormalAndFound.xyz,
+  );
 
   // Unjittered static motion vector using vertex-hoisted `prevClip` (matches `terrain.wgsl`).
   let hasInternal = frame.internalSize.x > 0.5 && frame.internalSize.y > 0.5;

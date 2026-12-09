@@ -52,8 +52,9 @@ function mix32(x: number): number {
 
 /** Deterministic 32-bit hash derived once from a 64-bit RingSpec seed. */
 export function seedHash32(seed: Seed): number {
-  const lo = Number(seed & 0xffff_ffffn) >>> 0;
-  const hi = Number((seed >> 32n) & 0xffff_ffffn) >>> 0;
+  const s = typeof seed === 'bigint' ? seed : 0n;
+  const lo = Number(s & 0xffff_ffffn) >>> 0;
+  const hi = Number((s >> 32n) & 0xffff_ffffn) >>> 0;
   return mix32(lo ^ mix32(hi ^ 0x9e3779b9));
 }
 
@@ -442,10 +443,12 @@ export function artificialPackUniforms(
   out: Float32Array,
   repairedMask = 0,
 ): void {
-  if (out.length < LIGHT_BLOCK_FLOATS) {
-    throw new RangeError(`out must have length >= ${LIGHT_BLOCK_FLOATS}, got ${out.length}`);
+  if (!out || out.length < LIGHT_BLOCK_FLOATS) {
+    throw new RangeError(
+      `out must have length >= ${LIGHT_BLOCK_FLOATS}, got ${out ? out.length : 0}`,
+    );
   }
-  const alpha = safeAlphaRad(spec.star.angularRadiusRad);
+  const alpha = safeAlphaRad(spec?.star?.angularRadiusRad ?? 0);
   const dayPhase = safeDayFrac(timeS, art.dayLengthS, art.phase);
   const cond = Number.isFinite(art.condition) ? clamp(art.condition, 0, 1) : 0;
   const s32 = seedHash32(spec.seed);

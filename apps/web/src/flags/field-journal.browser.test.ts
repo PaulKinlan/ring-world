@@ -147,7 +147,7 @@ describe('field-journal Chromium integration (#1109)', () => {
     });
     cleanups.push(() => ctrl1.stop());
 
-    await vi.waitFor(() => expect(host.hidden).toBe(false));
+    await vi.waitFor(() => expect(host.hidden).toBe(false), { interval: 5 });
 
     // KeyJ guards: Ctrl+J ignored, bare KeyJ opens dialog with zero free-text inputs.
     window.dispatchEvent(
@@ -212,7 +212,7 @@ describe('field-journal Chromium integration (#1109)', () => {
 
     const copyBtn = host.querySelector<HTMLButtonElement>('button[data-action="copy-link"]');
     copyBtn?.click();
-    await vi.waitFor(() => expect(copied).toHaveLength(1));
+    await vi.waitFor(() => expect(copied).toHaveLength(1), { interval: 5 });
     expect(copied[0]).toContain('https://arcward.app/');
 
     // Ring switch isolates ring B from ring A's entries (re-open dialog since Jump closed it).
@@ -230,10 +230,13 @@ describe('field-journal Chromium integration (#1109)', () => {
       });
     }
     window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyJ', bubbles: true }));
-    await vi.waitFor(() => {
-      const sub = host.querySelector('.aw-journal-sub')?.textContent ?? '';
-      expect(sub).toContain(specB.name);
-    });
+    await vi.waitFor(
+      () => {
+        const sub = host.querySelector('.aw-journal-sub')?.textContent ?? '';
+        expect(sub).toContain(specB.name);
+      },
+      { interval: 5 },
+    );
     expect(Number(host.querySelector('.aw-journal-count')?.textContent ?? '99')).toBeLessThan(4);
 
     // Reload back on ring A using a fresh store reading the persisted IDB record.
@@ -251,10 +254,13 @@ describe('field-journal Chromium integration (#1109)', () => {
     });
     cleanups.push(() => ctrl2.stop());
 
-    await vi.waitFor(() => {
-      const countText = host.querySelector('.aw-journal-count')?.textContent ?? '0';
-      expect(Number(countText)).toBeGreaterThanOrEqual(4);
-    });
+    await vi.waitFor(
+      () => {
+        const countText = host.querySelector('.aw-journal-count')?.textContent ?? '0';
+        expect(Number(countText)).toBeGreaterThanOrEqual(4);
+      },
+      { interval: 5 },
+    );
     expect(fieldJournalFlag.name).toBe('field-journal');
   });
 });

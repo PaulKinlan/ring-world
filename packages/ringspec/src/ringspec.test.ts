@@ -361,5 +361,62 @@ describe('boundary and non-finite guards (#865)', () => {
     expect(
       specProblems({ ...spec, atmosphere: null as unknown as RingSpec['atmosphere'] }).length,
     ).toBeGreaterThan(0);
+
+    // Rejects arrays, cyclic objects, -0 oceanFraction, and missing light sub-blocks safely.
+    expect(() => ringKey([] as unknown as RingSpec)).toThrow(RangeError);
+    expect(() => canonicalSpec([] as unknown as RingSpec)).toThrow(RangeError);
+    expect(() => sectorSizeM(null as unknown as RingSpec)).toThrow(RangeError);
+    expect(() => sectorSizeM([] as unknown as RingSpec)).toThrow(RangeError);
+    const cyclicSpec: Record<string, unknown> = { ...spec };
+    cyclicSpec.self = cyclicSpec;
+    expect(() => canonicalSpec(cyclicSpec as unknown as RingSpec)).toThrow(RangeError);
+    expect(specProblems(cyclicSpec as unknown as RingSpec).some((m) => /cyclic/i.test(m))).toBe(
+      true,
+    );
+    expect(() => weighted(null as unknown as readonly number[], (x) => x, 0.5)).toThrow(RangeError);
+    expect(Number.isFinite(quantiseCircumference(1e6, null as never))).toBe(true);
+
+    const negZeroOcean = ringSpecFromName('amber-hollow', { oceanFraction: -0 });
+    expect(Object.is(negZeroOcean.spec.oceanFraction, 0)).toBe(true);
+    expect(Object.is(negZeroOcean.corrected.oceanFraction, 0)).toBe(true);
+    expect(ringSpecFromName('amber-hollow', [] as unknown as RingOverrides).spec).toEqual(spec);
+
+    expect(specProblems([] as unknown as RingSpec)).toEqual(['spec must be an object']);
+    const { spec: sqSpec } = ringSpecFromName('amber-hollow', {
+      ringClass: 'great',
+      light: 'squares',
+    });
+    expect(
+      specProblems({
+        ...sqSpec,
+        light: { kind: 'squares', plates: null as never },
+      }),
+    ).toContain('missing plates');
+    const { spec: orbSpec } = ringSpecFromName('amber-hollow', {
+      ringClass: 'orbital',
+      light: 'orbital',
+    });
+    expect(
+      specProblems({
+        ...orbSpec,
+        light: { kind: 'orbital', orbit: null as never },
+      }),
+    ).toContain('missing orbit');
+    const { spec: artSpec } = ringSpecFromName('amber-hollow', {
+      ringClass: 'tuned',
+      light: 'artificial',
+    });
+    expect(
+      specProblems({
+        ...artSpec,
+        light: { kind: 'artificial', artificial: null as never },
+      }),
+    ).toContain('missing artificial light');
+    expect(
+      specProblems({
+        ...spec,
+        atmosphere: { ...spec.atmosphere, tintRGB: null as never },
+      }),
+    ).toContain('missing atmosphere tintRGB');
   });
 });

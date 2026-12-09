@@ -5,6 +5,7 @@ import {
   isValidUiMarkingPigmentId,
   isValidUiMarkingStampId,
   normalizeUiMarkingRollDeg,
+  normalizeWorldMarkingsDetail,
   UI_MARKING_DEFAULT_RADIUS_M,
   UI_MARKING_MAX_RADIUS_M,
   UI_MARKING_MIN_RADIUS_M,
@@ -79,5 +80,41 @@ describe('ui/panels/world-markings helpers', () => {
     expect(formatUiMarkingSummary('handprint', 'ochre', 0.55, -45)).toBe(
       'Handprint · Ochre (Matte earth) · 0.55 m · -45°',
     );
+  });
+
+  it('normalizes untrusted world-markings details against arrays, -0, and non-finite metrics', () => {
+    expect(Object.is(normalizeUiMarkingRollDeg(-0), 0)).toBe(true);
+    expect(normalizeWorldMarkingsDetail(null)).toBeNull();
+    expect(normalizeWorldMarkingsDetail([])).toBeNull();
+
+    const clean = normalizeWorldMarkingsDetail({
+      active: 1,
+      toggleDialogNonce: Number.NaN,
+      openDialogNonce: -0,
+      counts: {
+        ringCount: Number.NaN,
+        maxRing: -0,
+        cellCount: -0,
+        maxCell: Number.POSITIVE_INFINITY,
+        nearbyCount: -4,
+      },
+      canEraseNearest: 'yes',
+      nearestLabel: 42,
+      statusMessage: { kind: '__proto__', text: 'Placed', nonce: Number.NaN },
+    });
+
+    expect(clean?.active).toBe(true);
+    expect(clean?.toggleDialogNonce).toBeUndefined();
+    expect(Object.is(clean?.openDialogNonce, 0)).toBe(true);
+    expect(clean?.counts).toEqual({
+      ringCount: 0,
+      maxRing: 1,
+      cellCount: 0,
+      maxCell: 32,
+      nearbyCount: 0,
+    });
+    expect(clean?.canEraseNearest).toBeUndefined();
+    expect(clean?.nearestLabel).toBeUndefined();
+    expect(clean?.statusMessage).toEqual({ kind: 'info', text: 'Placed', nonce: undefined });
   });
 });

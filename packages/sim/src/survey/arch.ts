@@ -29,6 +29,7 @@ export interface ArchHit {
  * Convention matches `@arcward/core` and `@arcward/sim`: yaw 0 = +s, +pi/2 = +u; pitch up positive.
  */
 export function viewDirection(yaw: number, pitch: number): [number, number, number] {
+  if (!Number.isFinite(yaw) || !Number.isFinite(pitch)) return [1, 0, 0];
   const cp = Math.cos(pitch);
   return [cp * Math.cos(yaw), cp * Math.sin(yaw), Math.sin(pitch)];
 }
@@ -47,6 +48,9 @@ export function intersectRingArch(
   dir: readonly [number, number, number],
   minDistM = 1e-3,
 ): ArchHit | null {
+  if (!spec || typeof spec !== 'object' || !pos || typeof pos !== 'object' || !dir) {
+    return null;
+  }
   const R = spec.radiusM;
   const W = spec.widthM;
   const C = spec.circumferenceM;
@@ -88,7 +92,7 @@ export function intersectRingArch(
   const q = rc * dz;
   const c = h * (h - 2 * R);
   const disc = q * q - a * c;
-  if (disc < 0) return null;
+  if (!Number.isFinite(disc) || disc < 0) return null;
 
   const s = Math.sqrt(disc);
   // Cancellation-free quadratic roots ordered tNear <= tFar.
@@ -106,7 +110,12 @@ export function intersectRingArch(
 
   const halfW = W * 0.5;
   const tiles = C / TILE_BASE_M;
-  const sNorm0 = floorMod((pos.ts0 + pos.s / TILE_BASE_M) / tiles, 1);
+  if (!Number.isFinite(tiles) || tiles <= 0) return null;
+  const rawNorm0 = (pos.ts0 + pos.s / TILE_BASE_M) / tiles;
+  const sNorm0 = Number.isFinite(rawNorm0)
+    ? floorMod(rawNorm0, 1)
+    : floorMod((floorMod(pos.ts0, tiles) + floorMod(pos.s, C) / TILE_BASE_M) / tiles, 1);
+  if (!Number.isFinite(sNorm0)) return null;
 
   const tryRoot = (t: number): ArchHit | null => {
     if (!Number.isFinite(t) || t <= minDistM) return null;
@@ -141,6 +150,8 @@ export function sectorCoordsAt(
   uM: number,
 ): { i: number; j: number } {
   if (
+    !spec ||
+    typeof spec !== 'object' ||
     !Number.isFinite(spec.circumferenceM) ||
     spec.circumferenceM <= 0 ||
     !Number.isFinite(spec.widthM) ||
@@ -150,7 +161,7 @@ export function sectorCoordsAt(
   }
   const size = sectorSizeM(spec);
   if (!Number.isFinite(size) || size <= 0) return { i: 0, j: 0 };
-  const alongCount = Math.min(Math.ceil(spec.circumferenceM / size), SECTOR_I_LIMIT);
+  const alongCount = Math.max(1, Math.min(Math.ceil(spec.circumferenceM / size), SECTOR_I_LIMIT));
   const maxAbsJ = Math.min(
     Math.max(0, Math.ceil(spec.widthM / (2 * size) + 0.5) - 1),
     SECTOR_J_LIMIT - 1,
@@ -159,7 +170,7 @@ export function sectorCoordsAt(
   const safeU = Number.isFinite(uM) ? uM : 0;
   const along = floorMod(safeAbsS, spec.circumferenceM);
   const u = Math.min(Math.max(safeU, -spec.widthM * 0.5), spec.widthM * 0.5);
-  const i = Math.min(Math.floor(along / size), alongCount - 1);
+  const i = Math.max(0, Math.min(Math.floor(along / size), alongCount - 1));
   const j = Math.min(Math.max(Math.floor(u / size + 0.5), -maxAbsJ), maxAbsJ);
   return { i: i === 0 ? 0 : i, j: j === 0 ? 0 : j };
 }

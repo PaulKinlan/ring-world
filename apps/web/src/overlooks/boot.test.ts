@@ -96,8 +96,40 @@ describe('shouldIgnoreOverlookHotkey (#1974)', () => {
     ).toBe(true);
     expect(shouldIgnoreOverlookHotkey(baseEv(), fakeDoc({ dialogOpen: true }))).toBe(true);
     expect(shouldIgnoreOverlookHotkey(baseEv(), fakeDoc({ cleanUi: true }))).toBe(true);
-    expect(shouldIgnoreOverlookHotkey(baseEv(), fakeDoc({ hiddenUi: true }))).toBe(true);
+    expect(shouldIgnoreOverlookHotkey(baseEv(), fakeDoc({ hiddenUi: true }))).toBe(false);
     expect(shouldIgnoreOverlookHotkey(baseEv(), fakeDoc({ rootClean: true }))).toBe(true);
+  });
+
+  it('guards IME composition, Shadow DOM composedPath inputs, contenteditable, and [aria-modal="true"]', () => {
+    expect(shouldIgnoreOverlookHotkey({ ...baseEv(), isComposing: true }, fakeDoc())).toBe(true);
+    expect(
+      shouldIgnoreOverlookHotkey(
+        {
+          ...baseEv(),
+          target: { tagName: 'CUSTOM-SEARCH' } as unknown as EventTarget,
+          composedPath: () => [{ tagName: 'INPUT', type: 'search' } as unknown as EventTarget],
+        },
+        fakeDoc(),
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnoreOverlookHotkey(
+        baseEv({
+          target: {
+            tagName: 'DIV',
+            getAttribute: (n: string) => (n === 'contenteditable' ? 'true' : null),
+          } as unknown as EventTarget,
+        }),
+        fakeDoc(),
+      ),
+    ).toBe(true);
+    const modalDoc = {
+      activeElement: null,
+      documentElement: { classList: { contains: () => false } },
+      querySelector: (sel: string) =>
+        sel === '[aria-modal="true"]:not([hidden])' ? ({} as Element) : null,
+    };
+    expect(shouldIgnoreOverlookHotkey(baseEv(), modalDoc)).toBe(true);
   });
 });
 
@@ -276,6 +308,31 @@ describe('attachNextOverlook lifecycle & race guards (#1974)', () => {
       expect(tp.pos.s).toBe(300);
       expect(tp.look).toEqual([0, 0]);
     }
+    detach();
+
+    // Clicking or pressing key after detach must be a complete no-op.
+    const countAfterDetach = sent.length;
+    btn.click();
+    expect(sent).toHaveLength(countAfterDetach);
+  });
+
+  it('ignores hops cleanly when app.spec has degenerate dimensions', async () => {
+    const { winTarget } = installMinimalDom();
+    const spec = ringSpecFromName('amber-hollow', { ringClass: 'small' }).spec;
+    const collect = vi.fn(async () => [vista(200)]);
+    const app = {
+      spec: { ...spec, radiusM: 0, widthM: -1 },
+      started: Promise.resolve(true),
+      sim: { send: vi.fn(), on: () => () => {} },
+      readLiveView: () => null,
+    } as unknown as App;
+
+    const detach = attachNextOverlook(app, { collect });
+    await app.started;
+    await Promise.resolve();
+    winTarget.dispatchEvent(Object.assign(new Event('keydown'), { key: 'g' }));
+    await Promise.resolve();
+    expect(collect).not.toHaveBeenCalled();
     detach();
   });
 });

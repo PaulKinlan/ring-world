@@ -92,7 +92,12 @@ function sanitizeNameSeed(seed: unknown): number {
 
 function sanitizeLabel(label: unknown): string {
   if (typeof label === 'string') return label;
-  return label === undefined || label === null ? '' : String(label);
+  if (label === undefined || label === null) return '';
+  try {
+    return String(label);
+  } catch {
+    return '';
+  }
 }
 
 /** True when a player's feet at `footH` are close enough vertically to arrive at `feature`. */
@@ -100,7 +105,9 @@ export function withinArrivalHeight(
   footH: number,
   feature: Pick<Feature, 'pos' | 'sizeM'>,
 ): boolean {
-  const maxVertM = Math.min(MAX_ARRIVAL_ALTITUDE_M, Math.max(8, feature.sizeM));
+  if (!Number.isFinite(footH) || !feature || !isValidPos(feature.pos)) return false;
+  const safeSize = Number.isFinite(feature.sizeM) && feature.sizeM > 0 ? feature.sizeM : 0;
+  const maxVertM = Math.min(MAX_ARRIVAL_ALTITUDE_M, Math.max(8, safeSize));
   return Math.abs(footH - feature.pos.h) <= maxVertM;
 }
 
@@ -366,6 +373,10 @@ export class RingAtlas {
 
   /** Returns a snapshot when forced (`loadAtlas`) or dirty past the 1-second tick throttle. */
   takePendingSnapshot(tick: number): AtlasSnapshot | null {
+    if (!Number.isFinite(tick)) return null;
+    if (Number.isFinite(this.#lastSyncTick) && tick < this.#lastSyncTick) {
+      this.#lastSyncTick = tick - ATLAS_SYNC_INTERVAL_TICKS;
+    }
     if (
       !this.#forceSync &&
       (!this.#dirty || tick - this.#lastSyncTick < ATLAS_SYNC_INTERVAL_TICKS)

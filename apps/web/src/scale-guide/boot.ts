@@ -16,7 +16,18 @@ function isEditableTarget(target: EventTarget | null): boolean {
   if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
   if (tag === 'INPUT') {
     const type = el.type?.toLowerCase();
-    return type !== 'button' && type !== 'checkbox' && type !== 'radio' && type !== 'range';
+    return (
+      type !== 'button' &&
+      type !== 'checkbox' &&
+      type !== 'radio' &&
+      type !== 'range' &&
+      type !== 'submit' &&
+      type !== 'reset' &&
+      type !== 'file' &&
+      type !== 'image' &&
+      type !== 'color' &&
+      type !== 'hidden'
+    );
   }
   return false;
 }
@@ -34,13 +45,25 @@ export function shouldIgnoreScaleGuideHotkey(
   e: KeyboardEvent,
   doc: Document | null | undefined,
 ): boolean {
-  if (!e || e.defaultPrevented || e.repeat) return true;
+  if (!e || e.defaultPrevented || e.repeat || e.isComposing) return true;
   if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return true;
-  if (isEditableTarget(e.target) || isEditableTarget(doc?.activeElement ?? null)) return true;
+  const pathTarget =
+    typeof e.composedPath === 'function' ? (e.composedPath()[0] as EventTarget | undefined) : null;
+  if (
+    isEditableTarget(pathTarget ?? null) ||
+    isEditableTarget(e.target) ||
+    isEditableTarget(doc?.activeElement ?? null)
+  ) {
+    return true;
+  }
   if (typeof doc?.querySelector === 'function') {
-    if (doc.querySelector('dialog[open]') !== null) return true;
-    if (doc.querySelector('.aw-ui.aw-clean') !== null) return true;
-    if (doc.querySelector('.aw-ui[hidden]') !== null) return true;
+    try {
+      if (doc.querySelector('dialog[open]') !== null) return true;
+      if (doc.querySelector('[aria-modal="true"]:not([hidden])') !== null) return true;
+      if (doc.querySelector('.aw-ui.aw-clean') !== null) return true;
+    } catch {
+      // Ignore querySelector errors on stub documents.
+    }
   }
   if (doc?.documentElement?.classList?.contains('aw-clean')) return true;
   return false;
@@ -48,7 +71,11 @@ export function shouldIgnoreScaleGuideHotkey(
 
 export function isBenchShotSearch(search: string | undefined): boolean {
   if (typeof search !== 'string' || !search) return false;
-  return new URLSearchParams(search).get('benchShot') === '1';
+  try {
+    return new URLSearchParams(search).get('benchShot') === '1';
+  } catch {
+    return false;
+  }
 }
 
 export function attachScaleGuide(app: App, doc: Document = document): () => void {
@@ -77,7 +104,12 @@ export function attachScaleGuide(app: App, doc: Document = document): () => void
 
   const paint = () => {
     if (disposed || !overlay) return;
-    const live = app.readLiveView();
+    let live: ReturnType<App['readLiveView']> = null;
+    try {
+      live = app.readLiveView?.() ?? null;
+    } catch {
+      live = null;
+    }
     const yawRad =
       live && Array.isArray(live.look) && Number.isFinite(live.look[0])
         ? live.look[0]
@@ -87,11 +119,15 @@ export function attachScaleGuide(app: App, doc: Document = document): () => void
         ? live.look[1]
         : fallbackPitchRad;
     const uM = live?.pos && Number.isFinite(live.pos.u) ? live.pos.u : fallbackUM;
-    overlay.update(
-      { yawRad, pitchRad, uM },
-      win.innerWidth || doc.documentElement?.clientWidth || 0,
-      win.innerHeight || doc.documentElement?.clientHeight || 0,
-    );
+    const w =
+      Number.isFinite(win?.innerWidth) && win.innerWidth > 0
+        ? win.innerWidth
+        : doc.documentElement?.clientWidth || 0;
+    const h =
+      Number.isFinite(win?.innerHeight) && win.innerHeight > 0
+        ? win.innerHeight
+        : doc.documentElement?.clientHeight || 0;
+    overlay.update({ yawRad, pitchRad, uM }, w, h);
   };
 
   const mountForSpec = (spec: RingSpec, visible: boolean) => {
@@ -107,7 +143,9 @@ export function attachScaleGuide(app: App, doc: Document = document): () => void
   const loop = () => {
     if (disposed) return;
     paint();
-    rafId = win.requestAnimationFrame(loop);
+    if (typeof win?.requestAnimationFrame === 'function') {
+      rafId = win.requestAnimationFrame(loop);
+    }
   };
 
   void app.started
@@ -129,8 +167,12 @@ export function attachScaleGuide(app: App, doc: Document = document): () => void
         const wasVisible = overlay ? overlay.isVisible() : true;
         mountForSpec(next.spec, wasVisible);
       });
-      win.addEventListener('keydown', onKeyDown);
-      rafId = win.requestAnimationFrame(loop);
+      if (typeof win?.addEventListener === 'function') {
+        win.addEventListener('keydown', onKeyDown);
+      }
+      if (typeof win?.requestAnimationFrame === 'function') {
+        rafId = win.requestAnimationFrame(loop);
+      }
     })
     .catch(() => {
       // Startup failure: stay detached cleanly without unhandled rejection.
@@ -141,8 +183,12 @@ export function attachScaleGuide(app: App, doc: Document = document): () => void
     disposed = true;
     const activeRaf = rafId;
     rafId = 0;
-    if (activeRaf) safeCall(() => win.cancelAnimationFrame(activeRaf));
-    safeCall(() => win.removeEventListener('keydown', onKeyDown));
+    if (activeRaf && typeof win?.cancelAnimationFrame === 'function') {
+      safeCall(() => win.cancelAnimationFrame(activeRaf));
+    }
+    if (typeof win?.removeEventListener === 'function') {
+      safeCall(() => win.removeEventListener('keydown', onKeyDown));
+    }
     const offRing = unsubscribeRing;
     unsubscribeRing = undefined;
     safeCall(offRing);

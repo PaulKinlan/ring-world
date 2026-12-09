@@ -711,7 +711,7 @@ describe('m2-digging-volume', () => {
           radiusM: 4,
         });
       },
-      { rounds: 5, warmups: 1 },
+      { rounds: 5, warmups: 1, pauseMs: 5 },
     );
 
     const key = chunkKeyAt(ctx, pt.ts0, digS, digU, digH);
@@ -722,7 +722,7 @@ describe('m2-digging-volume', () => {
       () => {
         fillPaddedChunk(ctx, store, key, buf);
       },
-      { rounds: 5, warmups: 1 },
+      { rounds: 5, warmups: 1, pauseMs: 5 },
     );
 
     console.log(

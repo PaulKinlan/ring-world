@@ -74,6 +74,7 @@ const AGENT_TAG_RE = /\[([^\]]{1,80})\]/;
 
 /** Extracts issue numbers referenced via Closes/Fixes/Resolves/Refs #N in PR title or body. */
 export function extractLinkedIssues(text: string): number[] {
+  if (typeof text !== 'string' || text.length === 0) return [];
   const found = new Set<number>();
   LINKED_ISSUE_RE.lastIndex = 0;
   for (const m of text.matchAll(LINKED_ISSUE_RE)) {
@@ -83,11 +84,20 @@ export function extractLinkedIssues(text: string): number[] {
   return [...found].sort((a, b) => a - b);
 }
 
+function safeTimestampMs(raw: string | null | undefined): number {
+  if (typeof raw !== 'string') return 0;
+  const parsed = Date.parse(raw);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
 /** Finds the latest active claim comment on an issue (ignoring claims superseded by an explicit release). */
 export function parseLatestClaim(
   comments: readonly IssueCommentInfo[],
 ): { claimant: string | null; claimedAt: string } | null {
-  const ordered = [...comments].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+  if (!Array.isArray(comments) || comments.length === 0) return null;
+  const ordered = comments
+    .filter((c): c is IssueCommentInfo => Boolean(c && typeof c.body === 'string'))
+    .sort((a, b) => safeTimestampMs(a.createdAt) - safeTimestampMs(b.createdAt));
   let active: { claimant: string | null; claimedAt: string } | null = null;
   for (const c of ordered) {
     if (RELEASE_COMMENT_RE.test(c.body) && !CLAIM_COMMENT_RE.test(c.body)) {
@@ -96,15 +106,16 @@ export function parseLatestClaim(
     }
     if (CLAIM_COMMENT_RE.test(c.body)) {
       const tag = AGENT_TAG_RE.exec(c.body)?.[1]?.trim() ?? null;
-      active = { claimant: tag, claimedAt: c.createdAt };
+      active = { claimant: tag, claimedAt: typeof c.createdAt === 'string' ? c.createdAt : '' };
     }
   }
   return active;
 }
 
-/** Normalizes a repo-relative path or owns pattern (strips leading ./ and trailing /). */
+/** Normalizes a repo-relative path or owns pattern (normalizes separators, strips leading ./ and trailing /). */
 function normalizePattern(raw: string): string {
-  return raw.trim().replace(/^\.\//, '').replace(/\/+$/, '');
+  if (typeof raw !== 'string') return '';
+  return raw.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
 }
 
 /**
@@ -150,8 +161,10 @@ export function pathMatchesPattern(filePath: string, rawPattern: string): boolea
 
 /** Finds files modified by more than one open pull request. */
 export function findFileOverlaps(prs: readonly OpenPrInfo[]): FileOverlap[] {
+  if (!Array.isArray(prs)) return [];
   const byFile = new Map<string, number[]>();
   for (const pr of prs) {
+    if (!pr || !Array.isArray(pr.files)) continue;
     for (const rawFile of pr.files) {
       const file = normalizePattern(rawFile);
       if (!file) continue;
@@ -177,11 +190,16 @@ export function checkPathsAgainstPrs(
   patterns: readonly string[],
   prs: readonly OpenPrInfo[],
 ): PathConflict[] {
+  if (!Array.isArray(patterns) || !Array.isArray(prs)) return [];
+  const safePatterns: readonly string[] = patterns;
+  const safePrs: readonly OpenPrInfo[] = prs;
   const conflicts: PathConflict[] = [];
-  for (const rawPattern of patterns) {
+  for (const rawPattern of safePatterns) {
+    if (typeof rawPattern !== 'string') continue;
     const pattern = rawPattern.trim();
     if (!pattern) continue;
-    for (const pr of prs) {
+    for (const pr of safePrs) {
+      if (!pr || !Array.isArray(pr.files)) continue;
       const matchedFiles = pr.files.filter((f) => pathMatchesPattern(f, pattern)).sort();
       if (matchedFiles.length > 0) {
         conflicts.push({

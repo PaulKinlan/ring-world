@@ -177,7 +177,20 @@ export function batchOffsetsAndChordsWasm(
   outPhiRad: Float64Array,
   outChordM: Float64Array,
 ): boolean {
-  if (n <= 0) return false;
+  if (
+    !Number.isSafeInteger(n) ||
+    n <= 0 ||
+    !(sNorms instanceof Float64Array) ||
+    !(uNorms instanceof Float64Array) ||
+    !(outPhiRad instanceof Float64Array) ||
+    !(outChordM instanceof Float64Array) ||
+    n > sNorms.length ||
+    n > uNorms.length ||
+    n > outPhiRad.length ||
+    n > outChordM.length
+  ) {
+    return false;
+  }
   const rt = getRuntime();
   if (!rt) {
     return batchOffsetsAndChordsTs(
@@ -199,25 +212,40 @@ export function batchOffsetsAndChordsWasm(
   const outChordPtr = align8(outPhiPtr + n * 8);
   const totalBytes = outChordPtr + n * 8;
 
-  ensureBytes(rt, totalBytes);
-  rt.f64.set(sNorms.subarray(0, n), sNormPtr >>> 3);
-  rt.f64.set(uNorms.subarray(0, n), uNormPtr >>> 3);
+  try {
+    ensureBytes(rt, totalBytes);
+    rt.f64.set(sNorms.subarray(0, n), sNormPtr >>> 3);
+    rt.f64.set(uNorms.subarray(0, n), uNormPtr >>> 3);
 
-  rt.exports.batchOffsetsAndChords(
-    n,
-    twoR,
-    halfW,
-    viewerSNorm,
-    viewerUM,
-    sNormPtr,
-    uNormPtr,
-    outPhiPtr,
-    outChordPtr,
-  );
+    rt.exports.batchOffsetsAndChords(
+      n,
+      twoR,
+      halfW,
+      viewerSNorm,
+      viewerUM,
+      sNormPtr,
+      uNormPtr,
+      outPhiPtr,
+      outChordPtr,
+    );
 
-  outPhiRad.set(rt.f64.subarray(outPhiPtr >>> 3, (outPhiPtr >>> 3) + n));
-  outChordM.set(rt.f64.subarray(outChordPtr >>> 3, (outChordPtr >>> 3) + n));
-  return true;
+    refreshViews(rt);
+    outPhiRad.set(rt.f64.subarray(outPhiPtr >>> 3, (outPhiPtr >>> 3) + n));
+    outChordM.set(rt.f64.subarray(outChordPtr >>> 3, (outChordPtr >>> 3) + n));
+    return true;
+  } catch {
+    return batchOffsetsAndChordsTs(
+      n,
+      twoR,
+      halfW,
+      viewerSNorm,
+      viewerUM,
+      sNorms,
+      uNorms,
+      outPhiRad,
+      outChordM,
+    );
+  }
 }
 
 export interface PresenceProjectionResult {
@@ -303,7 +331,26 @@ export function projectAndPartitionGroupsWasm(
   combArr: Int32Array,
   hasExactPos = true,
 ): PresenceProjectionResult {
-  if (groupCount <= 0) return { archCount: 0, nearCount: 0, usedWasm: false };
+  if (
+    !Number.isSafeInteger(groupCount) ||
+    groupCount <= 0 ||
+    !(sNorms instanceof Float64Array) ||
+    !(uNorms instanceof Float64Array) ||
+    !(flags instanceof Uint8Array) ||
+    !(phis instanceof Float64Array) ||
+    !(chords instanceof Float64Array) ||
+    !(archArr instanceof Int32Array) ||
+    !(combArr instanceof Int32Array) ||
+    groupCount > sNorms.length ||
+    groupCount > uNorms.length ||
+    groupCount > flags.length ||
+    groupCount > phis.length ||
+    groupCount > chords.length ||
+    groupCount > archArr.length ||
+    groupCount > combArr.length
+  ) {
+    return { archCount: 0, nearCount: 0, usedWasm: false };
+  }
   const rt = getRuntime();
   if (!rt) {
     return projectAndPartitionGroupsTs(
@@ -336,47 +383,71 @@ export function projectAndPartitionGroupsWasm(
   const outCountsPtr = align8(combArrPtr + groupCount * 4);
   const totalBytes = outCountsPtr + 16;
 
-  ensureBytes(rt, totalBytes);
-  rt.f64.set(sNorms.subarray(0, groupCount), sNormPtr >>> 3);
-  rt.f64.set(uNorms.subarray(0, groupCount), uNormPtr >>> 3);
-  rt.u8.set(flags.subarray(0, groupCount), flagsPtr);
-  if (hasExactPos) {
-    rt.f64.set(phis.subarray(0, groupCount), phiPtr >>> 3);
-    rt.f64.set(chords.subarray(0, groupCount), chordPtr >>> 3);
-  }
+  try {
+    ensureBytes(rt, totalBytes);
+    rt.f64.set(sNorms.subarray(0, groupCount), sNormPtr >>> 3);
+    rt.f64.set(uNorms.subarray(0, groupCount), uNormPtr >>> 3);
+    rt.u8.set(flags.subarray(0, groupCount), flagsPtr);
+    if (hasExactPos) {
+      rt.f64.set(phis.subarray(0, groupCount), phiPtr >>> 3);
+      rt.f64.set(chords.subarray(0, groupCount), chordPtr >>> 3);
+    }
 
-  rt.exports.projectAndPartitionGroups(
-    groupCount,
-    twoR,
-    halfW,
-    viewerSNorm,
-    viewerUM,
-    archMinPhiRad,
-    regionalMaxM,
-    onlyArch ? 1 : 0,
-    onlyRegional ? 1 : 0,
-    sNormPtr,
-    uNormPtr,
-    flagsPtr,
-    phiPtr,
-    chordPtr,
-    archArrPtr,
-    combArrPtr,
-    outCountsPtr,
-  );
+    rt.exports.projectAndPartitionGroups(
+      groupCount,
+      twoR,
+      halfW,
+      viewerSNorm,
+      viewerUM,
+      archMinPhiRad,
+      regionalMaxM,
+      onlyArch ? 1 : 0,
+      onlyRegional ? 1 : 0,
+      sNormPtr,
+      uNormPtr,
+      flagsPtr,
+      phiPtr,
+      chordPtr,
+      archArrPtr,
+      combArrPtr,
+      outCountsPtr,
+    );
 
-  flags.set(rt.u8.subarray(flagsPtr, flagsPtr + groupCount));
-  phis.set(rt.f64.subarray(phiPtr >>> 3, (phiPtr >>> 3) + groupCount));
-  chords.set(rt.f64.subarray(chordPtr >>> 3, (chordPtr >>> 3) + groupCount));
+    refreshViews(rt);
+    flags.set(rt.u8.subarray(flagsPtr, flagsPtr + groupCount));
+    phis.set(rt.f64.subarray(phiPtr >>> 3, (phiPtr >>> 3) + groupCount));
+    chords.set(rt.f64.subarray(chordPtr >>> 3, (chordPtr >>> 3) + groupCount));
 
-  const countsBase = outCountsPtr >>> 2;
-  const archCount = rt.i32[countsBase] ?? 0;
-  const nearCount = rt.i32[countsBase + 1] ?? 0;
-  if (archCount > 0) {
-    archArr.set(rt.i32.subarray(archArrPtr >>> 2, (archArrPtr >>> 2) + archCount));
+    const countsBase = outCountsPtr >>> 2;
+    const rawArchCount = rt.i32[countsBase] ?? 0;
+    const rawNearCount = rt.i32[countsBase + 1] ?? 0;
+    const archCount = Math.max(0, Math.min(groupCount, rawArchCount));
+    const nearCount = Math.max(0, Math.min(groupCount, rawNearCount));
+    if (archCount > 0) {
+      archArr.set(rt.i32.subarray(archArrPtr >>> 2, (archArrPtr >>> 2) + archCount));
+    }
+    if (nearCount > 0) {
+      combArr.set(rt.i32.subarray(combArrPtr >>> 2, (combArrPtr >>> 2) + nearCount));
+    }
+    return { archCount, nearCount, usedWasm: true };
+  } catch {
+    return projectAndPartitionGroupsTs(
+      groupCount,
+      twoR,
+      halfW,
+      viewerSNorm,
+      viewerUM,
+      archMinPhiRad,
+      regionalMaxM,
+      onlyArch,
+      onlyRegional,
+      sNorms,
+      uNorms,
+      flags,
+      phis,
+      chords,
+      archArr,
+      combArr,
+    );
   }
-  if (nearCount > 0) {
-    combArr.set(rt.i32.subarray(combArrPtr >>> 2, (combArrPtr >>> 2) + nearCount));
-  }
-  return { archCount, nearCount, usedWasm: true };
 }

@@ -120,7 +120,7 @@ function valleyRadius(halfW: number, cellM: number): number {
 
 /** Plateau beside the channel before the levee falls away, metres. */
 export function bankPlateauM(halfW: number): number {
-  return Math.max(halfW * 0.5, 1);
+  return Number.isFinite(halfW) ? Math.max(halfW * 0.5, 1) : 1;
 }
 
 // Reusable growable SoA scratch for `prepareProvince` (copied to exact-length arrays on return).
@@ -174,6 +174,28 @@ function growSegScratch(): void {
 
 /** Build the carve data of one province from its network. Pure. */
 export function prepareProvince(ctx: RingContext, net: WaterNetwork): ProvinceCarve {
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    !ctx.spec ||
+    !Number.isFinite(ctx.spec.circumferenceM) ||
+    ctx.spec.circumferenceM <= 0
+  ) {
+    throw new RangeError('prepareProvince: invalid or degenerate RingContext');
+  }
+  if (
+    !net ||
+    typeof net !== 'object' ||
+    !Number.isInteger(net.nx) ||
+    !Number.isInteger(net.ny) ||
+    net.nx <= 0 ||
+    net.ny <= 0 ||
+    !Number.isSafeInteger(net.nx * net.ny) ||
+    !Number.isFinite(net.cellM) ||
+    net.cellM <= 0
+  ) {
+    throw new RangeError('prepareProvince: invalid or degenerate WaterNetwork');
+  }
   const { nx, ny, cellM } = net;
   const n = nx * ny;
   const seed = ringWaterGraph(ctx).netSeed ^ 0x6361_7276; // 'carv'
@@ -190,7 +212,7 @@ export function prepareProvince(ctx: RingContext, net: WaterNetwork): ProvinceCa
     wasmRt.netDischarge.set(net.dischargeM3s.subarray(0, n));
     wasmRt.levelL.set(net.levelM.subarray(0, n));
     for (const x of net.crossings) {
-      if (x.cell < 0) continue;
+      if (x.cell < 0 || x.cell >= n) continue;
       const h = Math.fround(x.heightM);
       if (h < (wasmRt.levelL[x.cell] as number)) wasmRt.levelL[x.cell] = h;
     }
@@ -219,7 +241,7 @@ export function prepareProvince(ctx: RingContext, net: WaterNetwork): ProvinceCa
     // a hair above the crossing that feeds it; this takes the hair off.)
     L = Float64Array.from(net.levelM);
     for (const x of net.crossings) {
-      if (x.cell < 0) continue;
+      if (x.cell < 0 || x.cell >= n) continue;
       const h = Math.fround(x.heightM);
       if (h < (L[x.cell] as number)) L[x.cell] = h;
     }
@@ -393,7 +415,7 @@ export function prepareProvince(ctx: RingContext, net: WaterNetwork): ProvinceCa
   }
   // Rivers arriving over the border start at the crossing, at its height.
   for (const x of net.crossings) {
-    if (x.dir !== 0 || x.cell < 0) continue;
+    if (x.dir !== 0 || x.cell < 0 || x.cell >= n) continue;
     const fc = net.flags[x.cell] as number;
     if ((fc & (CELL_RIVER | CELL_STREAM)) === 0) continue;
     pbX = ((x.cell % nx) + 0.5) * cellM;
@@ -637,6 +659,12 @@ const prepared = new WeakMap<RingContext, Map<number, ProvinceCarve>>();
  * Building grows the province's network from the uncarved ground, so it never recurses.
  */
 export function provinceCarve(ctx: RingContext, provinceId: number): ProvinceCarve {
+  if (!ctx || typeof ctx !== 'object') {
+    throw new RangeError('provinceCarve: invalid RingContext');
+  }
+  if (!Number.isSafeInteger(provinceId)) {
+    throw new RangeError(`provinceCarve: invalid provinceId ${provinceId}`);
+  }
   let m = prepared.get(ctx);
   if (!m) {
     m = new Map();
@@ -659,10 +687,13 @@ export function provinceCarve(ctx: RingContext, provinceId: number): ProvinceCar
 
 /** Forget every prepared province (tests). */
 export function clearProvinceCarveCache(ctx: RingContext): void {
-  prepared.delete(ctx);
+  if (ctx && typeof ctx === 'object') prepared.delete(ctx);
 }
 
 /** How far any province's water can change the ground beyond its own region, metres. */
 export function gatherRadiusM(ctx: RingContext): number {
+  if (!ctx || typeof ctx !== 'object') {
+    throw new RangeError('gatherRadiusM: invalid RingContext');
+  }
   return latticeCellM(ctx);
 }

@@ -7,6 +7,7 @@ import type {
   SurvivalStepInputs,
   SurvivalTuning,
 } from './types.ts';
+import { runSurvivalHorizonWasm } from './wasm/index.ts';
 
 function clamp(v: number, lo: number, hi: number): number {
   if (!Number.isFinite(v)) return lo;
@@ -55,17 +56,20 @@ export function computeAlertLevel(
   s: Readonly<SurvivalState>,
   t: Readonly<SurvivalTuning> = DEFAULT_SURVIVAL_TUNING,
 ): SurvivalAlertLevel {
+  if (!s || typeof s !== 'object') return 'critical';
+  const tuning = t && typeof t === 'object' ? t : DEFAULT_SURVIVAL_TUNING;
+  const hazards = s.hazards;
   const health = clamp(s.health, 0, 100);
-  if (s.needsRespawn || health <= t.criticalThreshold) return 'critical';
+  if (s.needsRespawn || health <= tuning.criticalThreshold) return 'critical';
   const minNeed = Math.min(
     clamp(s.hydration, 0, 100),
     clamp(s.nutrition, 0, 100),
     clamp(s.warmth, 0, 100),
     clamp(s.air, 0, 100),
   );
-  if (minNeed <= t.criticalThreshold || health <= t.warningThreshold) return 'critical';
-  if (minNeed <= t.warningThreshold || s.hazards.hypoxia) return 'warning';
-  if (minNeed <= t.advisoryThreshold || s.hazards.chilled || s.hazards.overheated) {
+  if (minNeed <= tuning.criticalThreshold || health <= tuning.warningThreshold) return 'critical';
+  if (minNeed <= tuning.warningThreshold || hazards?.hypoxia) return 'warning';
+  if (minNeed <= tuning.advisoryThreshold || hazards?.chilled || hazards?.overheated) {
     return 'advisory';
   }
   return 'nominal';
@@ -81,7 +85,9 @@ export function stepSurvivalState(
   dtS: number,
   t: Readonly<SurvivalTuning> = DEFAULT_SURVIVAL_TUNING,
 ): void {
-  if (!state.active) return;
+  if (!state || typeof state !== 'object' || !state.active) return;
+  if (!inputs || typeof inputs !== 'object' || !state.hazards) return;
+  const tuning = t && typeof t === 'object' ? t : DEFAULT_SURVIVAL_TUNING;
   const dt = Number.isFinite(dtS) && dtS > 0 ? Math.min(300, dtS) : 0;
 
   const altM = finiteOr(inputs.altitudeM, 0);
@@ -110,18 +116,24 @@ export function stepSurvivalState(
 
   // Ambient temperature from comfort baseline, biome anomaly, shadow-square night, altitude
   // lapse rate, precipitation, and wind-wet chill.
-  const shadowChill = (1 - sunVis) * t.shadowNightDropC;
-  const stalledChill = inputs.stalledPlate ? t.stalledPlateExtraDropC * (1 - sunVis * 0.5) : 0;
-  const lapseChill = Math.max(0, altM) * t.lapseRateCPerM;
-  const precipDrop = precipCool * t.precipChillDropC;
-  const wetDrop = state.wetness * t.wetChillDropC * (1 + Math.min(1, windMps * 0.08));
+  const shadowChill = (1 - sunVis) * tuning.shadowNightDropC;
+  const stalledChill = inputs.stalledPlate ? tuning.stalledPlateExtraDropC * (1 - sunVis * 0.5) : 0;
+  const lapseChill = Math.max(0, altM) * tuning.lapseRateCPerM;
+  const precipDrop = precipCool * tuning.precipChillDropC;
+  const wetDrop = state.wetness * tuning.wetChillDropC * (1 + Math.min(1, windMps * 0.08));
   const rawTempC =
-    t.comfortTempC + biomeHeatC - shadowChill - stalledChill - lapseChill - precipDrop - wetDrop;
+    tuning.comfortTempC +
+    biomeHeatC -
+    shadowChill -
+    stalledChill -
+    lapseChill -
+    precipDrop -
+    wetDrop;
   state.ambientTempC = clamp(rawTempC, -200, 120);
 
-  state.sheltered = inputs.sheltered;
-  state.pressurized = inputs.pressurized;
-  state.hazards.sheltered = inputs.sheltered;
+  state.sheltered = Boolean(inputs.sheltered);
+  state.pressurized = Boolean(inputs.pressurized);
+  state.hazards.sheltered = state.sheltered;
 
   if (state.needsRespawn || state.health <= 0) {
     state.health = 0;
@@ -132,14 +144,19 @@ export function stepSurvivalState(
   }
 
   // Hydration & Nutrition gently pace expeditions (~1 meal + ~3.5 drinks per ring day).
-  const exertFactor = inputs.exerting ? t.exertionMultiplier : 1;
-  const heatFactor = state.ambientTempC > t.desertHeatThresholdC ? t.desertHydrationMultiplier : 1;
+  const exertFactor = inputs.exerting ? tuning.exertionMultiplier : 1;
+  const heatFactor =
+    state.ambientTempC > tuning.desertHeatThresholdC ? tuning.desertHydrationMultiplier : 1;
   state.hydration = clamp(
-    state.hydration - t.hydrationBaseRatePerS * exertFactor * heatFactor * dt,
+    state.hydration - tuning.hydrationBaseRatePerS * exertFactor * heatFactor * dt,
     0,
     100,
   );
-  state.nutrition = clamp(state.nutrition - t.nutritionBaseRatePerS * exertFactor * dt, 0, 100);
+  state.nutrition = clamp(
+    state.nutrition - tuning.nutritionBaseRatePerS * exertFactor * dt,
+    0,
+    100,
+  );
 
   // Freshwater crouch-drink inside shallow rivers/streams/lakes.
   if (inputs.inFreshwater && inputs.crouchDrink && dt > 0) {
@@ -147,38 +164,42 @@ export function stepSurvivalState(
   }
 
   // Thermal warmth drifts up inside shelter/pressurized ship or mild days; drains in freezing air.
-  if (inputs.sheltered || inputs.pressurized) {
-    state.warmth = clamp(state.warmth + t.warmthShelterRecoveryPerS * dt, 0, 100);
-  } else if (state.ambientTempC < t.coldThresholdC) {
-    const coldDeficit = t.coldThresholdC - state.ambientTempC;
+  if (state.sheltered || state.pressurized) {
+    state.warmth = clamp(state.warmth + tuning.warmthShelterRecoveryPerS * dt, 0, 100);
+  } else if (state.ambientTempC < tuning.coldThresholdC) {
+    const coldDeficit = tuning.coldThresholdC - state.ambientTempC;
     const coldDrain = Math.min(4.5, 0.08 * coldDeficit);
     state.warmth = clamp(state.warmth - coldDrain * dt, 0, 100);
   } else {
-    const warmRate = Math.min(3.5, 0.25 + (state.ambientTempC - t.coldThresholdC) * 0.12);
+    const warmRate = Math.min(3.5, 0.25 + (state.ambientTempC - tuning.coldThresholdC) * 0.12);
     state.warmth = clamp(state.warmth + warmRate * dt, 0, 100);
   }
 
   // Thin-air hypoxia above high plateaus/rims or hull breaches unless sheltered or inside ship.
+  const hypoThreshold =
+    Number.isFinite(tuning.hypoxiaDensityThreshold) && tuning.hypoxiaDensityThreshold > 0
+      ? tuning.hypoxiaDensityThreshold
+      : 0;
   const thinAirHazard =
-    effectiveAirDensity < t.hypoxiaDensityThreshold && !inputs.sheltered && !inputs.pressurized;
+    hypoThreshold > 0 &&
+    effectiveAirDensity < hypoThreshold &&
+    !state.sheltered &&
+    !state.pressurized;
   if (thinAirHazard) {
-    const deficit = clamp(
-      (t.hypoxiaDensityThreshold - effectiveAirDensity) / t.hypoxiaDensityThreshold,
-      0,
-      1,
-    );
-    state.air = clamp(state.air - deficit * t.airDrainMaxRatePerS * dt, 0, 100);
+    const deficit = clamp((hypoThreshold - effectiveAirDensity) / hypoThreshold, 0, 1);
+    state.air = clamp(state.air - deficit * tuning.airDrainMaxRatePerS * dt, 0, 100);
   } else {
-    state.air = clamp(state.air + t.airRecoveryRatePerS * dt, 0, 100);
+    state.air = clamp(state.air + tuning.airRecoveryRatePerS * dt, 0, 100);
   }
 
   // Fall impact damage with craft/glider attenuation.
-  const rawFallSpeed = Math.max(0, finiteOr(inputs.landingSpeedMps, 0));
+  const rawFallSpeed = Math.min(1e6, Math.max(0, finiteOr(inputs.landingSpeedMps, 0)));
   const damping = clamp(finiteOr(inputs.fallDampingFactor, 1), 0, 2);
   const dampedFallSpeed = rawFallSpeed * damping;
   state.lastFallSpeedMps = dampedFallSpeed;
-  if (dampedFallSpeed > t.safeFallSpeedMps) {
-    const dmg = (dampedFallSpeed - t.safeFallSpeedMps) * t.fallDamagePerMps;
+  if (dampedFallSpeed > tuning.safeFallSpeedMps) {
+    const rawDmg = (dampedFallSpeed - tuning.safeFallSpeedMps) * tuning.fallDamagePerMps;
+    const dmg = Number.isFinite(rawDmg) ? Math.max(0, rawDmg) : 100;
     state.lastFallDamage = dmg;
     state.health = clamp(state.health - dmg, 0, 100);
     state.hazards.fallImpact = true;
@@ -194,26 +215,52 @@ export function stepSurvivalState(
   if (state.warmth <= 0) depletedCount++;
   if (state.air <= 0) depletedCount += 2;
   if (depletedCount > 0) {
-    state.health = clamp(state.health - depletedCount * t.criticalHealthDrainPerS * dt, 0, 100);
+    state.health = clamp(
+      state.health - depletedCount * tuning.criticalHealthDrainPerS * dt,
+      0,
+      100,
+    );
   } else if (
-    (inputs.sheltered || inputs.pressurized) &&
-    state.hydration > t.warningThreshold &&
-    state.nutrition > t.warningThreshold &&
-    state.warmth > t.warningThreshold
+    (state.sheltered || state.pressurized) &&
+    state.hydration > tuning.warningThreshold &&
+    state.nutrition > tuning.warningThreshold &&
+    state.warmth > tuning.warningThreshold
   ) {
     state.health = clamp(state.health + 1.5 * dt, 0, 100);
   }
 
-  state.hazards.dehydrated = state.hydration <= t.warningThreshold;
-  state.hazards.hungry = state.nutrition <= t.warningThreshold;
+  state.hazards.dehydrated = state.hydration <= tuning.warningThreshold;
+  state.hazards.hungry = state.nutrition <= tuning.warningThreshold;
   state.hazards.chilled =
-    state.warmth <= t.warningThreshold || state.ambientTempC < t.coldThresholdC;
-  state.hazards.hypoxia = thinAirHazard || state.air <= t.warningThreshold;
-  state.hazards.overheated = state.ambientTempC >= t.hotThresholdC;
+    state.warmth <= tuning.warningThreshold || state.ambientTempC < tuning.coldThresholdC;
+  state.hazards.hypoxia = thinAirHazard || state.air <= tuning.warningThreshold;
+  state.hazards.overheated = state.ambientTempC >= tuning.hotThresholdC;
   state.hazards.incapacitated = state.health <= 0;
 
   if (state.health <= 0) {
     state.needsRespawn = true;
   }
-  state.alert = computeAlertLevel(state, t);
+  state.alert = computeAlertLevel(state, tuning);
+}
+
+/**
+ * Advances `state` across `ticks` fixed `dtS` simulation steps via WAT/WASM when active,
+ * falling back cleanly to looping `stepSurvivalState` in pure TypeScript.
+ */
+export function stepSurvivalHorizon(
+  state: SurvivalState,
+  inputs: Readonly<SurvivalStepInputs>,
+  dtS: number,
+  ticks: number,
+  t: Readonly<SurvivalTuning> = DEFAULT_SURVIVAL_TUNING,
+): void {
+  if (!Number.isFinite(ticks) || ticks <= 0) return;
+  const n = Math.floor(ticks);
+  if (n <= 0) return;
+  if (n >= 2 && runSurvivalHorizonWasm(state, inputs, dtS, n, t)) {
+    return;
+  }
+  for (let i = 0; i < n; i++) {
+    stepSurvivalState(state, inputs, dtS, t);
+  }
 }

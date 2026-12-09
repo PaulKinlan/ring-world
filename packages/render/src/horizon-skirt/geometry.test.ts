@@ -1,19 +1,22 @@
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import {
+  buildSkirtIndices,
   computeSkirtRange,
   packSkirtUniforms,
   SKIRT_ANGULAR_SEGS,
   SKIRT_BIAS_BASE_M,
   SKIRT_BIAS_SLOPE,
+  SKIRT_INDEX_COUNT,
   SKIRT_OUTER_MAX_M,
   SKIRT_RADIAL_RINGS,
   SKIRT_UNIFORM_FLOATS,
+  SKIRT_UNIQUE_VERTEX_COUNT,
   SKIRT_VERTEX_COUNT,
 } from './geometry.ts';
 
 describe('horizon-skirt geometry', () => {
-  it('computes bounded exponential radial spans across ring presets', () => {
+  it('computes bounded exponential radial spans across ring presets and indexed grid topology', () => {
     for (const preset of [
       presets.small,
       presets.bishop,
@@ -30,6 +33,27 @@ describe('horizon-skirt geometry', () => {
       expect(range.logRatio).toBeCloseTo(Math.log(range.outerM / range.innerM), 10);
     }
     expect(SKIRT_VERTEX_COUNT).toBe(SKIRT_ANGULAR_SEGS * SKIRT_RADIAL_RINGS * 6);
+    expect(SKIRT_INDEX_COUNT).toBe(SKIRT_VERTEX_COUNT);
+    expect(SKIRT_UNIQUE_VERTEX_COUNT).toBe((SKIRT_ANGULAR_SEGS + 1) * (SKIRT_RADIAL_RINGS + 1));
+
+    const indices = buildSkirtIndices();
+    expect(indices).toBeInstanceOf(Uint16Array);
+    expect(indices.length).toBe(SKIRT_INDEX_COUNT);
+    let minIdx = Number.POSITIVE_INFINITY;
+    let maxIdx = -1;
+    const seen = new Uint8Array(SKIRT_UNIQUE_VERTEX_COUNT);
+    for (let i = 0; i < indices.length; i++) {
+      const idx = indices[i] as number;
+      if (idx < minIdx) minIdx = idx;
+      if (idx > maxIdx) maxIdx = idx;
+      seen[idx] = 1;
+    }
+    expect(minIdx).toBe(0);
+    expect(maxIdx).toBe(SKIRT_UNIQUE_VERTEX_COUNT - 1);
+    expect(seen.every((v) => v === 1)).toBe(true);
+    // Quad 0: (ri=0, ai=0)-(1,0)-(1,1) and (0,0)-(1,1)-(0,1).
+    const stride = SKIRT_ANGULAR_SEGS + 1;
+    expect(Array.from(indices.subarray(0, 6))).toEqual([0, stride, stride + 1, 0, stride + 1, 1]);
   });
 
   it('reduces camSNorm in float64 across the ts0 = 0 seam and clamps rim offsets on presets.great', () => {
@@ -95,5 +119,27 @@ describe('horizon-skirt geometry', () => {
       expect(Number.isFinite(out[i])).toBe(true);
     }
     expect(out[15]).toBe(0);
+  });
+
+  it('guards nullish ring, camPos, atmosphere, and negative tintRGB without throwing', () => {
+    const range = computeSkirtRange(null as never);
+    expect(Number.isFinite(range.innerM)).toBe(true);
+    expect(Number.isFinite(range.outerM)).toBe(true);
+
+    const out = new Float32Array(SKIRT_UNIFORM_FLOATS);
+    packSkirtUniforms(null as never, null as never, 64, 16, 4, out);
+    expect(out.every(Number.isFinite)).toBe(true);
+    expect(out[0]).toBeGreaterThanOrEqual(0);
+    expect(out[0]).toBeLessThan(1);
+
+    const base = ringSpecFromName('amber-hollow', presets.small).spec;
+    const negTintRing = {
+      ...base,
+      atmosphere: { ...base.atmosphere, tintRGB: [-1, -2, 0.5] as [number, number, number] },
+    };
+    packSkirtUniforms(negTintRing, { ts0: 0, s: 0, u: 0, h: 10 }, 64, 16, 4, out);
+    expect(out[16]).toBe(0);
+    expect(out[17]).toBe(0);
+    expect(out[18]).toBe(0.5);
   });
 });

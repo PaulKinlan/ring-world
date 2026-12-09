@@ -1101,4 +1101,160 @@ describe('sim-ring-thermals — auto-discovered system (order: 125), isolation, 
     expect(Number.isFinite(glider.pos.h)).toBe(true);
     expect(Number.isFinite(glider.effectiveG)).toBe(true);
   });
+
+  it('wraps collectThermalColumns rim cascades at ts0=1e308, guards partial light/tuning/ground holes, and passes 64-trial fuzz', () => {
+    function makePrng(seed: number): () => number {
+      let state = seed >>> 0;
+      return () => {
+        state = (state + 0x6d2b79f5) >>> 0;
+        let t = Math.imul(state ^ (state >>> 15), 1 | state);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4_294_967_296;
+      };
+    }
+
+    // 1. collectThermalColumns must preserve rim cascades even at pos.ts0 = 1e308.
+    const oceanSpec: RingSpec = {
+      ...ringSpecFromName('amber-reach', presets.small).spec,
+      oceanFraction: 0.9,
+    };
+    const rimU = oceanSpec.widthM * 0.49;
+    const hugeTs0 = 1e308;
+    const tilesPerRing = oceanSpec.circumferenceM / TILE_BASE_M;
+    const wrappedTs0 = ((hugeTs0 % tilesPerRing) + tilesPerRing) % tilesPerRing;
+    const colsHuge = collectThermalColumns(
+      oceanSpec,
+      null,
+      { ts0: hugeTs0, s: 12, u: rimU, h: 120 },
+      12_000,
+    );
+    const colsWrap = collectThermalColumns(
+      oceanSpec,
+      null,
+      { ts0: wrappedTs0, s: 12, u: rimU, h: 120 },
+      12_000,
+    );
+    expect(colsHuge.length).toBeGreaterThan(0);
+    expect(colsHuge.length).toBe(colsWrap.length);
+    for (const c of colsHuge) {
+      expect(Number.isFinite(c.pos.ts0)).toBe(true);
+      expect(Number.isFinite(c.peakLiftMps)).toBe(true);
+    }
+
+    // 2. Partial spec.light, null feature holes, NaN tuning, and undefined sweepCapsule return do not throw/NaN.
+    const brokenSpec: RingSpec = {
+      ...oceanSpec,
+      light: { kind: 'artificial' } as unknown as RingSpec['light'],
+    };
+    const nanTuning = {
+      ...DEFAULT_THERMAL_TUNING,
+      spireRadiusScale: Number.NaN,
+      gliderCruiseSpeedMps: Number.NaN,
+      gliderNominalLD: 0,
+      minTotalLiftMps: Number.NaN,
+      maxTotalLiftMps: Number.NaN,
+      gliderMaxComfortRollRad: Number.NaN,
+    };
+    const outSample = createThermalSample();
+    evaluateThermalField(
+      brokenSpec,
+      { ts0: 5, s: 10, u: 0, h: 100 },
+      50,
+      1000,
+      [undefined as unknown as ThermalColumn],
+      0,
+      outSample,
+      nanTuning,
+    );
+    expect(Number.isFinite(outSample.liftMps)).toBe(true);
+    expect(Number.isFinite(outSample.airDensity)).toBe(true);
+
+    const flatBase = createFlatGround(oceanSpec.circumferenceM, 0);
+    const undefGround: typeof flatBase = {
+      ...flatBase,
+      sweepCapsule: (() => undefined) as unknown as typeof flatBase.sweepCapsule,
+    };
+    const gState = createGliderState({ ts0: 10, s: 0, u: 0, h: 300 }, oceanSpec.circumferenceM);
+    gState.active = true;
+    gState.velS = 18;
+    stepThermalGlide(
+      gState,
+      brokenSpec,
+      undefGround,
+      null,
+      outSample,
+      { forward: 0.4, strafe: -0.2, flare: false, dive: false, yaw: 0, pitch: 0 },
+      TICK_S,
+      nanTuning,
+    );
+    expect(Number.isFinite(gState.pos.s)).toBe(true);
+    expect(Number.isFinite(gState.rollRad)).toBe(true);
+    expect(Number.isFinite(gState.effectiveG)).toBe(true);
+
+    // 3. Matching wrapped view.prev (extreme ts0) vs view.pos must not false-abort active glider.
+    const w = createWorld([RING_THERMALS_FLAG, 'no-sim-water']);
+    const flat = createFlatGround(oceanSpec.circumferenceM, 0);
+    setRing(w, oceanSpec, { ts0: 10, s: 0, u: 0, h: 80 + EYE_HEIGHT_M }, [0, 0]);
+    setPlayerGround(w, flat);
+    setThermalsGround(w, flat);
+    const systems = discoverSystems();
+    const consumed = { x: 0, y: 0 };
+    stepWorld(w, systems, input({ jumpPresses: 0 }), consumed, TICK_S);
+    stepWorld(w, systems, input({ buttons: INPUT_BUTTONS.jump, jumpPresses: 1 }), consumed, TICK_S);
+    expect(getGliderState(w)?.active).toBe(true);
+    // Simulate wrapped equality even if prev.ts0 had an unwrapped huge integer alias.
+    w.view.prev.ts0 = w.view.pos.ts0 + tilesPerRing;
+    stepWorld(w, systems, input({ jumpPresses: 0 }), consumed, TICK_S);
+    expect(getGliderState(w)?.active).toBe(true);
+
+    // 4. 64-trial deterministic fuzz of field & glider across extreme positions, dtS, and null/partial tuning.
+    const nextRand = makePrng(0x7e401234);
+    for (let trial = 0; trial < 64; trial++) {
+      const fPos: RingPos = {
+        ts0: trial % 7 === 0 ? 1e308 : trial % 9 === 0 ? Number.NaN : nextRand() * 1000,
+        s: nextRand() * 64,
+        u: (nextRand() - 0.5) * oceanSpec.widthM * 1.4,
+        h: trial % 5 === 0 ? Number.POSITIVE_INFINITY : nextRand() * 4000,
+      };
+      const cols = collectThermalColumns(oceanSpec, null, fPos, 4_000, []);
+      evaluateThermalField(
+        trial % 3 === 0 ? brokenSpec : oceanSpec,
+        fPos,
+        nextRand() * 400,
+        nextRand() * 86_400,
+        cols,
+        nextRand() * 30 - 10,
+        outSample,
+        trial % 4 === 0 ? nanTuning : DEFAULT_THERMAL_TUNING,
+      );
+      expect(Number.isFinite(outSample.liftMps)).toBe(true);
+      expect(Number.isFinite(outSample.effectiveG)).toBe(true);
+      expect(Number.isFinite(outSample.surgeS)).toBe(true);
+      expect(Number.isFinite(outSample.surgeU)).toBe(true);
+
+      gState.active = true;
+      gState.velS = 22;
+      gState.pos.ts0 = trial % 11 === 0 ? 1e308 : gState.pos.ts0;
+      stepThermalGlide(
+        gState,
+        oceanSpec,
+        flat,
+        null,
+        outSample,
+        {
+          forward: nextRand() * 2 - 1,
+          strafe: nextRand() * 2 - 1,
+          flare: trial % 13 === 0,
+          dive: trial % 17 === 0,
+          yaw: nextRand() * 6.28,
+          pitch: nextRand() - 0.5,
+        },
+        trial % 10 === 0 ? 1e308 : trial % 6 === 0 ? Number.NaN : 1 / 60,
+      );
+      expect(Number.isFinite(gState.pos.ts0)).toBe(true);
+      expect(Number.isFinite(gState.pos.s)).toBe(true);
+      expect(Number.isFinite(gState.pos.u)).toBe(true);
+      expect(Number.isFinite(gState.pos.h)).toBe(true);
+    }
+  });
 });

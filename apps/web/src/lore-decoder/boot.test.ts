@@ -458,7 +458,7 @@ describe('lore-decoder/boot (#1353)', () => {
     expect(mqlHandlers).toHaveLength(0);
   });
 
-  it('guards stub docs, .aw-ui[hidden], extreme ts0, throwing store/teardown, and null storage (#2096)', () => {
+  it('guards stub docs, .aw-ui.aw-clean (not .aw-ui[hidden]), extreme ts0, throwing store/teardown, and null storage (#2096)', () => {
     // Stub document without querySelector must NOT disable Shift+L!
     const stubDocNoQs = {
       activeElement: null,
@@ -481,7 +481,12 @@ describe('lore-decoder/boot (#1353)', () => {
       activeElement: null,
       querySelector: (sel: string) => (sel === '.aw-ui[hidden]' ? {} : null),
     } as unknown as Document;
-    expect(shouldIgnoreLoreHotkey(keyEv, hiddenUiDoc)).toBe(true);
+    expect(shouldIgnoreLoreHotkey(keyEv, hiddenUiDoc)).toBe(false);
+    const cleanUiDoc = {
+      activeElement: null,
+      querySelector: (sel: string) => (sel === '.aw-ui.aw-clean' ? {} : null),
+    } as unknown as Document;
+    expect(shouldIgnoreLoreHotkey(keyEv, cleanUiDoc)).toBe(true);
 
     // sanitizeLoreProgress rejects array sightings & non-string ringKey; createBrowserLoreStore(null) stays memory-only.
     const sanitized = sanitizeLoreProgress(
@@ -561,5 +566,96 @@ describe('lore-decoder/boot (#1353)', () => {
     const lastEv = env.events.at(-1);
     expect(lastEv?.type).toBe(LORE_INSCRIPTIONS_EVENT);
     expect((lastEv?.detail as { active?: boolean })?.active).toBe(false);
+  });
+
+  it('guards Shift+L against IME composition, Shadow DOM inputs, and visible aria-modal dialogs, and rejects arrays in lore store', () => {
+    expect(sanitizeLoreProgress([], 'r')).toEqual({
+      version: 1,
+      ringKey: 'r',
+      sightings: {},
+      decoded: [],
+      studiedSites: [],
+    });
+
+    const memBacked: Record<string, string> = {};
+    const store = createBrowserLoreStore({
+      getItem: (k: string) => memBacked[k] ?? null,
+      setItem: (k: string, v: string) => {
+        memBacked[k] = v;
+      },
+    } as Storage);
+    store.save([] as unknown as ReturnType<typeof sanitizeLoreProgress>);
+    expect(Object.keys(memBacked)).toHaveLength(0);
+
+    const env = makeStubEnv(false);
+    const makeModalDoc = (visible: boolean) =>
+      ({
+        ...env.doc,
+        querySelector: (sel: string) =>
+          sel === '[aria-modal="true"]:not([hidden])' && visible ? {} : null,
+      }) as unknown as Document;
+
+    expect(
+      shouldIgnoreLoreHotkey(
+        {
+          code: 'KeyL',
+          shiftKey: true,
+          ctrlKey: false,
+          metaKey: false,
+          altKey: false,
+          repeat: false,
+          defaultPrevented: false,
+          isComposing: true,
+          target: null,
+        } as KeyboardEvent,
+        makeModalDoc(false),
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnoreLoreHotkey(
+        {
+          code: 'KeyL',
+          shiftKey: true,
+          ctrlKey: false,
+          metaKey: false,
+          altKey: false,
+          repeat: false,
+          defaultPrevented: false,
+          composedPath: () => [{ tagName: 'TEXTAREA' } as unknown as EventTarget],
+          target: { tagName: 'CUSTOM-HOST' } as unknown as EventTarget,
+        } as unknown as KeyboardEvent,
+        makeModalDoc(false),
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnoreLoreHotkey(
+        {
+          code: 'KeyL',
+          shiftKey: true,
+          ctrlKey: false,
+          metaKey: false,
+          altKey: false,
+          repeat: false,
+          defaultPrevented: false,
+          target: null,
+        } as KeyboardEvent,
+        makeModalDoc(true),
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnoreLoreHotkey(
+        {
+          code: 'KeyL',
+          shiftKey: true,
+          ctrlKey: false,
+          metaKey: false,
+          altKey: false,
+          repeat: false,
+          defaultPrevented: false,
+          target: null,
+        } as KeyboardEvent,
+        makeModalDoc(false),
+      ),
+    ).toBe(false);
   });
 });

@@ -19,9 +19,11 @@ import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { buildAlbedoMipLevels, overviewMipCount, prepareOverviewBand } from '../sky/overview.ts';
 import { OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
 import {
+  buildSkirtIndices,
   packSkirtUniforms,
   SKIRT_ANGULAR_SEGS,
   SKIRT_FLAG,
+  SKIRT_INDEX_COUNT,
   SKIRT_PASS_ORDER,
   SKIRT_RADIAL_RINGS,
   SKIRT_UNIFORM_BYTES,
@@ -55,6 +57,7 @@ export class OverviewSkirtPass implements FrameHookPass {
   #prepassPipeline: GPURenderPipeline | null = null;
   #layout: GPUBindGroupLayout | null = null;
   #uniformBuffer: GPUBuffer | null = null;
+  #indexBuffer: GPUBuffer | null = null;
   #sampler: GPUSampler | null = null;
   #albedoTex: GPUTexture | null = null;
   #heightsTex: GPUTexture | null = null;
@@ -235,6 +238,25 @@ export class OverviewSkirtPass implements FrameHookPass {
         minFilter: 'linear',
         mipmapFilter: 'linear',
       });
+      if (typeof GPUBufferUsage !== 'undefined' && typeof GPUBufferUsage.INDEX === 'number') {
+        const indices = buildSkirtIndices();
+        const indexBuffer = device.createBuffer({
+          label: 'horizon-skirt indices',
+          size: indices.byteLength,
+          usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+          mappedAtCreation: true,
+        });
+        if (
+          typeof indexBuffer.getMappedRange === 'function' &&
+          typeof indexBuffer.unmap === 'function'
+        ) {
+          new Uint16Array(indexBuffer.getMappedRange()).set(indices);
+          indexBuffer.unmap();
+        } else {
+          device.queue.writeBuffer(indexBuffer, 0, indices as Uint16Array<ArrayBuffer>);
+        }
+        this.#indexBuffer = indexBuffer;
+      }
     } catch (err) {
       this.destroy();
       throw err;
@@ -255,8 +277,8 @@ export class OverviewSkirtPass implements FrameHookPass {
   /** Receives a whole `OverviewData` map or a streamed row band from `linkWorldgen`. */
   uploadOverview(data: OverviewData): void {
     const device = this.#device;
-    if (!device || this.#destroyed) return;
-    const band = prepareOverviewBand(data, device.limits.maxTextureDimension2D);
+    if (!device || this.#destroyed || !data) return;
+    const band = prepareOverviewBand(data, device.limits?.maxTextureDimension2D ?? 8192);
     if (band.rowCount <= 0) return;
 
     if (this.#ringKey !== null && this.#ringKey !== data.ringKey) {
@@ -390,7 +412,8 @@ export class OverviewSkirtPass implements FrameHookPass {
     const sampler = this.#sampler;
     const albedoView = this.#albedoView;
     const heightsView = this.#heightsView;
-    const ring = ctx.ring;
+    const ring = ctx?.ring;
+    const view = ctx?.view;
     if (
       this.#destroyed ||
       !this.#hasCompleteOverview ||
@@ -402,14 +425,15 @@ export class OverviewSkirtPass implements FrameHookPass {
       !albedoView ||
       !heightsView ||
       !ring ||
+      !view ||
       !(ring.circumferenceM > 0) ||
       !Number.isFinite(ring.circumferenceM) ||
       !(ring.widthM > 0) ||
       !Number.isFinite(ring.widthM) ||
-      !Number.isFinite(ctx.view.ts0) ||
-      !Number.isFinite(ctx.view.s) ||
-      !Number.isFinite(ctx.view.u) ||
-      !Number.isFinite(ctx.view.h)
+      !Number.isFinite(view.ts0) ||
+      !Number.isFinite(view.s) ||
+      !Number.isFinite(view.u) ||
+      !Number.isFinite(view.h)
     ) {
       return false;
     }
@@ -443,15 +467,34 @@ export class OverviewSkirtPass implements FrameHookPass {
   }
 
   preparePrepass(ctx: FrameContext): void {
+    if (!ctx) {
+      this.#preparedReady = false;
+      this.#preparedFrameSeq = -1;
+      return;
+    }
     const seq = (ctx as HifiFrameContext).frameSeq;
     const ok = this.#prepassPipeline !== null && this.#prepareFrame(ctx);
     this.#preparedReady = ok;
     this.#preparedFrameSeq = ok ? (seq !== undefined ? seq : -2) : -1;
   }
 
+  #drawSkirt(pass: GPURenderPassEncoder): void {
+    const indexBuffer = this.#indexBuffer;
+    if (
+      indexBuffer &&
+      typeof pass.setIndexBuffer === 'function' &&
+      typeof pass.drawIndexed === 'function'
+    ) {
+      pass.setIndexBuffer(indexBuffer, 'uint16');
+      pass.drawIndexed(SKIRT_INDEX_COUNT);
+      return;
+    }
+    pass.draw(SKIRT_VERTEX_COUNT);
+  }
+
   prepass(ctx: FrameContext, pass: GPURenderPassEncoder): void {
     const prepassPipeline = this.#prepassPipeline;
-    if (!prepassPipeline) return;
+    if (!prepassPipeline || !ctx || !pass) return;
     const seq = (ctx as HifiFrameContext).frameSeq;
     const reused =
       this.#preparedReady &&
@@ -469,12 +512,12 @@ export class OverviewSkirtPass implements FrameHookPass {
     if (!this.#bindGroup) return;
     pass.setPipeline(prepassPipeline);
     pass.setBindGroup(0, this.#bindGroup);
-    pass.draw(SKIRT_VERTEX_COUNT);
+    this.#drawSkirt(pass);
   }
 
   encode(ctx: FrameContext): void {
     const pipeline = this.#pipeline;
-    if (!pipeline) return;
+    if (!pipeline || !ctx) return;
     const hifiCtx = ctx as HifiFrameContext;
     const seq = hifiCtx.frameSeq;
     const reusedPrepass =
@@ -519,7 +562,7 @@ export class OverviewSkirtPass implements FrameHookPass {
       }
       shared.encoder.setPipeline(activePipeline);
       shared.encoder.setBindGroup(0, this.#bindGroup);
-      shared.encoder.draw(SKIRT_VERTEX_COUNT);
+      this.#drawSkirt(shared.encoder);
       return;
     }
 
@@ -535,7 +578,7 @@ export class OverviewSkirtPass implements FrameHookPass {
       pass = ctx.encoder.beginRenderPass(desc);
       pass.setPipeline(activePipeline);
       pass.setBindGroup(0, this.#bindGroup);
-      pass.draw(SKIRT_VERTEX_COUNT);
+      this.#drawSkirt(pass);
     } finally {
       try {
         pass?.end();
@@ -559,9 +602,11 @@ export class OverviewSkirtPass implements FrameHookPass {
     this.#overviewHeight = 0;
     this.#overviewMaxMip = 0;
     const uniformBuffer = this.#uniformBuffer;
+    const indexBuffer = this.#indexBuffer;
     const albedoTex = this.#albedoTex;
     const heightsTex = this.#heightsTex;
     this.#uniformBuffer = null;
+    this.#indexBuffer = null;
     this.#albedoTex = null;
     this.#heightsTex = null;
     this.#albedoView = null;
@@ -582,6 +627,11 @@ export class OverviewSkirtPass implements FrameHookPass {
     this.#device = null;
     try {
       uniformBuffer?.destroy();
+    } catch {
+      // Ignore lost-device destroy errors during teardown.
+    }
+    try {
+      indexBuffer?.destroy();
     } catch {
       // Ignore lost-device destroy errors during teardown.
     }

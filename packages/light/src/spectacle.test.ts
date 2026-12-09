@@ -145,5 +145,44 @@ describe('nextSpectacle almanac (#176)', () => {
     const infEv = nextSpectacle(infDay, 0, 100);
     expect(Number.isFinite(infEv.waitS)).toBe(true);
     expect(Number.isFinite(infEv.timeS)).toBe(true);
+
+    // Subnormal plates.count (slotAngle = Infinity), nullish spec/star, and unknown light.kind stay finite (#2108).
+    if (SQUARES.light.kind !== 'squares') throw new Error('expected squares');
+    const subnormalPlates: RingSpec = {
+      ...SQUARES,
+      light: {
+        kind: 'squares',
+        plates: {
+          ...SQUARES.light.plates,
+          count: 1e-308,
+        },
+      },
+    };
+    for (const kind of ['dawn', 'dusk', 'eclipse'] as const) {
+      const f = spectacleDayFraction(subnormalPlates, kind);
+      expect(Number.isFinite(f)).toBe(true);
+      expect(f).toBeGreaterThanOrEqual(0);
+      expect(f).toBeLessThan(1);
+    }
+    const subEv = nextSpectacle(subnormalPlates, 0, 100);
+    expect(Number.isFinite(subEv.timeS)).toBe(true);
+    expect(Number.isFinite(subEv.waitS)).toBe(true);
+
+    const nullSpec = null as unknown as RingSpec;
+    const unknownSpec = {
+      ...SQUARES,
+      star: undefined as unknown as RingSpec['star'],
+      light: { kind: 'custom' } as unknown as RingSpec['light'],
+    };
+    for (const badSpec of [nullSpec, unknownSpec]) {
+      const specs = ringSpectacles(badSpec);
+      expect(specs).toHaveLength(3);
+      expect(specs[2]?.label).toBe('Nightfall');
+      const ev = nextSpectacle(badSpec, 0, 100);
+      expect(Number.isFinite(ev.timeS)).toBe(true);
+      expect(Number.isFinite(ev.waitS)).toBe(true);
+      expect(ev.dayFraction).toBeGreaterThanOrEqual(0);
+      expect(ev.dayFraction).toBeLessThan(1);
+    }
   });
 });

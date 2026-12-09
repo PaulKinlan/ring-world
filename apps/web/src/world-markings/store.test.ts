@@ -7,7 +7,7 @@ import {
 } from '@arcward/ui';
 import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
-import { attachWorldMarkings } from './boot.ts';
+import { attachWorldMarkings, shouldIgnoreMarkingsHotkey } from './boot.ts';
 import {
   createWorldMarkingStore,
   markingFileNameForRingKey,
@@ -447,5 +447,89 @@ describe('apps/web/world-markings/store', () => {
     expect(events.at(-1)?.statusMessage?.text).toBe('Choose a mineral pigment from the palette.');
 
     ctrl.stop();
+  });
+
+  it('guards non-string keys, array snapshots, IME composition, Shadow DOM inputs, and visible aria-modal hotkeys', async () => {
+    expect(markingFileNameForRingKey(null as unknown as string)).toMatch(/^[0-9a-f]{16}\.json$/);
+    const store = createWorldMarkingStore({
+      getOpfsRoot: null,
+      indexedDB: null,
+      eventTarget: null,
+    });
+    expect(await store.load(null as unknown as string, 1000)).toBeNull();
+    store.save([] as unknown as WorldMarkingSnapshot);
+    await store.flush();
+    store.dispose();
+
+    const makeModalDoc = (visible: boolean) =>
+      ({
+        activeElement: null,
+        documentElement: { classList: { contains: () => false } },
+        querySelector: (sel: string) =>
+          sel === '[aria-modal="true"]:not([hidden])' && visible ? {} : null,
+      }) as unknown as Document;
+
+    expect(
+      shouldIgnoreMarkingsHotkey(
+        {
+          code: 'KeyX',
+          ctrlKey: false,
+          metaKey: false,
+          altKey: false,
+          shiftKey: false,
+          repeat: false,
+          defaultPrevented: false,
+          isComposing: true,
+          target: null,
+        } as KeyboardEvent,
+        makeModalDoc(false),
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnoreMarkingsHotkey(
+        {
+          code: 'KeyX',
+          ctrlKey: false,
+          metaKey: false,
+          altKey: false,
+          shiftKey: false,
+          repeat: false,
+          defaultPrevented: false,
+          composedPath: () => [{ tagName: 'INPUT', type: 'text' } as unknown as EventTarget],
+          target: { tagName: 'SHADOW-HOST' } as unknown as EventTarget,
+        } as unknown as KeyboardEvent,
+        makeModalDoc(false),
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnoreMarkingsHotkey(
+        {
+          code: 'KeyX',
+          ctrlKey: false,
+          metaKey: false,
+          altKey: false,
+          shiftKey: false,
+          repeat: false,
+          defaultPrevented: false,
+          target: null,
+        } as KeyboardEvent,
+        makeModalDoc(true),
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnoreMarkingsHotkey(
+        {
+          code: 'KeyX',
+          ctrlKey: false,
+          metaKey: false,
+          altKey: false,
+          shiftKey: false,
+          repeat: false,
+          defaultPrevented: false,
+          target: null,
+        } as KeyboardEvent,
+        makeModalDoc(false),
+      ),
+    ).toBe(false);
   });
 });

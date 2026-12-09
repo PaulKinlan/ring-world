@@ -1,7 +1,7 @@
 import { OBS_MAX_BATCH_BYTES, type ObsBatch } from '@arcward/core';
 import type { Env } from '../env.ts';
 import { hasOptedOut } from '../headers.ts';
-import { json, noContent, readLimited, TooLarge } from '../lib/body.ts';
+import { json, methodNotAllowed, noContent, readLimited, TooLarge } from '../lib/body.ts';
 import { fingerprint } from '../lib/fingerprint.ts';
 import { scrubAddress, scrubFreeText, scrubJsonValue, shortHash } from '../lib/privacy.ts';
 import { RateLimiter } from '../lib/rate-limit.ts';
@@ -143,10 +143,14 @@ export async function planBatch(
         let resolvedStack: string | null = null;
         let fingerprintStack = r.stack;
         if (r.stack !== undefined && mapStore) {
-          const resolved = await resolveStack(r.stack, mapStore);
-          if (resolved.resolvedCount > 0) {
-            resolvedStack = await scrubFreeText(resolved.resolved, MAX_STACK);
-            fingerprintStack = resolved.fingerprintStack;
+          try {
+            const resolved = await resolveStack(r.stack, mapStore);
+            if (resolved.resolvedCount > 0) {
+              resolvedStack = await scrubFreeText(resolved.resolved, MAX_STACK);
+              fingerprintStack = resolved.fingerprintStack;
+            }
+          } catch {
+            // Source-map resolution is best-effort and must never drop an error telemetry batch.
           }
         }
         rows.push({
@@ -177,19 +181,27 @@ export async function planBatch(
 
 /** JSON of `value`, or a valid marker object when it is longer than `max`. */
 function boundedJson(value: unknown, max: number): string {
-  const text = JSON.stringify(value);
+  let text: string | undefined;
+  try {
+    text = JSON.stringify(value);
+  } catch {
+    return JSON.stringify({ truncated: true, unserializable: true });
+  }
+  if (text === undefined) return 'null';
   return text.length > max ? JSON.stringify({ truncated: true, length: text.length }) : text;
 }
 
 /** Analytics Engine indexes are at most 96 bytes: long names are replaced by a hash. */
 const MAX_INDEX_BYTES = 96;
 export async function analyticsIndex(name: string): Promise<string> {
-  if (new TextEncoder().encode(name).byteLength <= MAX_INDEX_BYTES) return name;
-  return `#${await shortHash(name, 32)}`;
+  const safe = typeof name === 'string' ? name : '';
+  if (new TextEncoder().encode(safe).byteLength <= MAX_INDEX_BYTES) return safe;
+  return `#${await shortHash(safe, 32)}`;
 }
 
 /** GPU description reduced to vendor-level class for Analytics Engine blobs. */
 export function gpuClass(gpu: string): string {
+  if (typeof gpu !== 'string') return 'unknown';
   return (
     gpu
       .split(/[\s/:]/)[0]
@@ -204,12 +216,27 @@ export function gpuClass(gpu: string): string {
  * if present and is otherwise empty.
  */
 export function ringClass(address: string): string {
+  if (typeof address !== 'string') return '';
   const m = /[?&;]class=([a-z0-9-]{1,32})/i.exec(address);
   return m?.[1] ?? '';
 }
 
+const ALLOWED_TABLES = new Set<string>(['errors', 'events', 'spans', 'hists', 'counts']);
+const IDENTIFIER_RE = /^[a-z_][a-z0-9_]*$/;
+
 export function insertStatement(db: D1Database, row: Row): D1PreparedStatement {
-  const cols = Object.keys(row.values);
+  if (!row || typeof row !== 'object' || !ALLOWED_TABLES.has(row.table)) {
+    throw new RangeError(`insertStatement: unknown table "${String(row?.table)}"`);
+  }
+  const cols = row.values && typeof row.values === 'object' ? Object.keys(row.values) : [];
+  if (cols.length === 0) {
+    throw new RangeError(`insertStatement: row for "${row.table}" has no columns`);
+  }
+  for (const col of cols) {
+    if (!IDENTIFIER_RE.test(col)) {
+      throw new RangeError(`insertStatement: invalid column "${col}"`);
+    }
+  }
   const marks = cols.map(() => '?').join(', ');
   let sql = `INSERT INTO ${row.table} (${cols.join(', ')}) VALUES (${marks})`;
   if (row.table === 'errors') {
@@ -233,7 +260,7 @@ export function devLog(rows: Row[]): void {
 }
 
 export async function handleObs(request: Request, env: Env): Promise<Response> {
-  if (request.method !== 'POST') return json({ error: 'method not allowed' }, 405);
+  if (request.method !== 'POST') return methodNotAllowed('POST');
   if (hasOptedOut(request)) return noContent();
   let text: string;
   try {
@@ -261,7 +288,13 @@ export async function handleObs(request: Request, env: Env): Promise<Response> {
   if (plan.rows.length > 0) {
     await env.OBS_DB.batch(plan.rows.map((row) => insertStatement(env.OBS_DB, row)));
   }
-  for (const point of plan.analytics) env.OBS_AE?.writeDataPoint(point);
+  for (const point of plan.analytics) {
+    try {
+      env.OBS_AE?.writeDataPoint(point);
+    } catch {
+      // Analytics Engine writes are best-effort once the batch has been validated/persisted.
+    }
+  }
   if (env.ENV === 'dev') devLog(plan.rows);
   return noContent();
 }
