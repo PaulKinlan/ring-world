@@ -135,5 +135,22 @@ describe('scale-guide geometry & formulas (01-physics-and-scale, #167)', () => {
     expect(Number.isFinite(summary.habitableEarths)).toBe(true);
     expect(Number.isFinite(summary.zenithDistanceM)).toBe(true);
     expect(summary.headline.includes('NaN')).toBe(false);
+
+    // Negative zero never formats as "-0.0 km", nullish spec ticks return [], and nullish out does not throw.
+    expect(formatMetricDistance(-0)).toBe('0.0 km');
+    expect(formatMetricDistance(0)).toBe('0.0 km');
+    expect(buildScaleGuideTicks(null as unknown as typeof badSpec)).toEqual([]);
+    const nullOutRes = projectLocalDir(
+      1,
+      0,
+      0,
+      0,
+      0,
+      DEFAULT_FOV_Y_RAD,
+      1280,
+      720,
+      null as unknown as ProjectedPoint,
+    );
+    expect(nullOutRes.visible).toBe(false);
   });
 });

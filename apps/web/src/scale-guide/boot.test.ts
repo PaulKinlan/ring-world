@@ -86,4 +86,51 @@ describe('apps/web/scale-guide/boot (#2022)', () => {
     expect(() => detach()).not.toThrow();
     expect(() => detach()).not.toThrow();
   });
+
+  it('guards isComposing, Shadow DOM composedPath, visible vs hidden aria-modal, and throwing querySelector', () => {
+    const plainDoc = {
+      activeElement: null,
+      querySelector: () => null,
+      documentElement: { classList: { contains: () => false } },
+    } as unknown as Document;
+
+    expect(shouldIgnoreScaleGuideHotkey(makeKeyEvent({ isComposing: true }), plainDoc)).toBe(true);
+    expect(
+      shouldIgnoreScaleGuideHotkey(
+        makeKeyEvent({
+          composedPath: () => [{ tagName: 'INPUT', type: 'text', isContentEditable: false }],
+        } as unknown as Partial<KeyboardEvent>),
+        plainDoc,
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnoreScaleGuideHotkey(
+        makeKeyEvent({
+          target: {
+            tagName: 'INPUT',
+            type: 'submit',
+            isContentEditable: false,
+          } as unknown as EventTarget,
+        }),
+        plainDoc,
+      ),
+    ).toBe(false);
+
+    const modalVisibleDoc = {
+      activeElement: null,
+      querySelector: (sel: string) =>
+        sel.includes('[aria-modal="true"]:not([hidden])') ? ({} as Element) : null,
+      documentElement: { classList: { contains: () => false } },
+    } as unknown as Document;
+    expect(shouldIgnoreScaleGuideHotkey(makeKeyEvent(), modalVisibleDoc)).toBe(true);
+
+    const throwingQueryDoc = {
+      activeElement: null,
+      querySelector: () => {
+        throw new Error('bad selector');
+      },
+      documentElement: { classList: { contains: () => false } },
+    } as unknown as Document;
+    expect(shouldIgnoreScaleGuideHotkey(makeKeyEvent(), throwingQueryDoc)).toBe(false);
+  });
 });

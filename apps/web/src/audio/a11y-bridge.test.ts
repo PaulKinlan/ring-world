@@ -182,5 +182,17 @@ describe('audio a11y-bridge (#1537)', () => {
     expect(() => sub.stop()).not.toThrow();
     expect(removeCalls).toBe(2);
     expect(doc.listenerCount(AUDIO_A11Y_SETTINGS_EVENT)).toBe(0);
+
+    // Negative zero normalizes to +0 and array hydrate details are ignored cleanly.
+    const normalized = normalizeAudioA11yPreferences({ ambienceGain: -0 });
+    expect(Object.is(normalized.ambienceGain, 0)).toBe(true);
+    const sub2 = subscribeAudioA11yPreferences(() => {}, { doc: fakeDoc(), storage: null });
+    const d2 = fakeDoc();
+    const sub3 = subscribeAudioA11yPreferences(() => {}, { doc: d2, storage: null });
+    d2.dispatch(AUDIO_A11Y_SETTINGS_EVENT, []);
+    d2.dispatch(AUDIO_A11Y_SETTINGS_EVENT, { active: true, preferences: [] });
+    expect(sub3.get()).toEqual(DEFAULT_AUDIO_A11Y_PREFERENCES);
+    sub2.stop();
+    sub3.stop();
   });
 });
