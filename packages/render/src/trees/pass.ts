@@ -1623,13 +1623,14 @@ export class TreePass implements RenderPass {
     cam.u = ctx.view.u;
     cam.h = ctx.view.h;
 
+    const safeCamH = Number.isFinite(cam.h) ? cam.h : 0;
     const rawAglM =
       this.#hasNearbyGround && Number.isFinite(this.#lastLocalGroundH)
-        ? Math.max(0, cam.h - this.#lastLocalGroundH)
+        ? Math.max(0, safeCamH - this.#lastLocalGroundH)
         : ctx.view.mode === VIEW_MODE.fly
           ? Math.max(
               0,
-              cam.h - (Number.isFinite(this.#lastLocalGroundH) ? this.#lastLocalGroundH : 0),
+              safeCamH - (Number.isFinite(this.#lastLocalGroundH) ? this.#lastLocalGroundH : 0),
             )
           : 0;
     if (!this.#hasSmoothedAgl || Math.abs(rawAglM - this.#smoothedAglM) > 150) {
