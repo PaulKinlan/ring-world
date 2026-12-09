@@ -453,8 +453,17 @@ describe('agent-explorer HUD boot, hotkeys, AG3 /w/ guard & lazy flag', () => {
 
     expect(ctrl.jumpToAgent(snap.id)).toBe(true);
     expect(fake.sentSim).toHaveLength(1);
-    expect((fake.sentSim[0] as { v: number; type: string }).v).toBe(1);
-    expect((fake.sentSim[0] as { type: string }).type).toBe('teleport');
+    const teleportMsg = fake.sentSim[0] as { v: number; type: string; pos: RingPos };
+    expect(teleportMsg.v).toBe(1);
+    expect(teleportMsg.type).toBe('teleport');
+    expect(teleportMsg.pos.s).toBeGreaterThanOrEqual(0);
+    expect(teleportMsg.pos.s).toBeLessThan(64);
+    expect(teleportMsg.pos.ts0).toBeGreaterThanOrEqual(0);
+
+    // Style uses centered bottom placement clear of .aw-bottom-left (mode/time) & top-right panels.
+    const styleEl = dom.head.children.find((c) => c.id === 'aw-agent-explorer-styles');
+    expect(styleEl?.textContent).toContain('left: 50%');
+    expect(styleEl?.textContent).toContain('transform: translateX(-50%)');
 
     expect(ctrl.setRideAlong(snap.id)).toBe(true);
     ctrl.step(0.1);

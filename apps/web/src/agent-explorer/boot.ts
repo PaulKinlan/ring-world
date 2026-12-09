@@ -4,7 +4,7 @@
 // (`arcward:explorer-avatars`), renders a live pure-CPU 17×17 Perception Lens `<canvas>`,
 // displays the last 3 deterministic reasoning ticks, and offers solo-only Jump-to-Agent &
 // Ride-Along Camera (strictly disabled on `/w/` shared worlds per AG3).
-import type { RingPos, RingSpec } from '@arcward/core';
+import { normalisePos, type RingPos, type RingSpec } from '@arcward/core';
 import { ringKey as computeRingKey } from '@arcward/ringspec';
 import type { App, AppRingUpdate } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
@@ -106,12 +106,13 @@ function ensureStyles(doc: Document): void {
   style.textContent = `
 .aw-ae-root {
   position: fixed;
-  left: 14px;
+  left: 50%;
   bottom: 14px;
+  transform: translateX(-50%);
   z-index: 24;
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
+  align-items: center;
   gap: 8px;
   font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   color: #f0f6fc;
@@ -370,12 +371,13 @@ export function attachAgentExplorer(
     if (sharedWorld || !app.sim) return false;
     const behindM = snap.form === 'ship' ? 28 : snap.form === 'flycycle' ? 14 : 6;
     const elevOffsetM = snap.form === 'explorer' ? 2.2 : 5.0;
-    const camPos: RingPos = {
+    const rawPos: RingPos = {
       ts0: snap.pos.ts0,
       s: snap.pos.s - Math.cos(snap.yawRad) * behindM,
       u: snap.pos.u - Math.sin(snap.yawRad) * behindM,
       h: snap.pos.h + elevOffsetM,
     };
+    const camPos: RingPos = activeSpec ? normalisePos(rawPos, activeSpec.circumferenceM) : rawPos;
     const lookPitch = snap.form === 'explorer' ? -0.14 : -0.18;
     app.sim.send({ v: 1, type: 'teleport', pos: camPos, look: [snap.yawRad, lookPitch] });
     return true;
