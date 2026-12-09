@@ -30,7 +30,14 @@ export const SOUND_MIXER_CHANNELS: readonly SoundMixerChannelDef[] = Object.free
   { id: 'weather', label: 'Storms & Wind', categories: ['weather'] },
 ]);
 
-export type SoundMixerPresetId = 'balanced' | 'nature' | 'calm' | 'flight' | 'silent';
+export type SoundMixerPresetId =
+  | 'balanced'
+  | 'nature'
+  | 'calm'
+  | 'flight'
+  | 'volcanic'
+  | 'glacial'
+  | 'silent';
 
 export type SoundMixerPresetSelection = SoundMixerPresetId | 'custom';
 
@@ -97,6 +104,32 @@ export const SOUND_MIXER_PRESETS: readonly SoundMixerPresetDef[] = Object.freeze
     }),
   },
   {
+    id: 'volcanic',
+    label: 'Volcanic Caldera',
+    shortLabel: 'Volcanic',
+    description: 'Deep geothermal sub-tremor, fumarole steam hiss, and dynamic weather',
+    gains: Object.freeze({
+      master: 0.92,
+      music: 0.42,
+      habitat: 1.0,
+      movement: 0.65,
+      weather: 0.88,
+    }),
+  },
+  {
+    id: 'glacial',
+    label: 'Glacial Sanctuary',
+    shortLabel: 'Glacial',
+    description: 'Crystalline spindrift wind, resonant ice-shelf creaks, and serene music',
+    gains: Object.freeze({
+      master: 0.82,
+      music: 0.7,
+      habitat: 0.92,
+      movement: 0.45,
+      weather: 0.78,
+    }),
+  },
+  {
     id: 'silent',
     label: 'Silent',
     shortLabel: 'Silent',
@@ -134,9 +167,9 @@ export const DEFAULT_SOUND_MIXER_STATE: Readonly<SoundMixerState> = Object.freez
   preset: 'balanced',
 });
 
-export type AcousticEnvironmentKind = 'open-ring' | 'oneill-hall' | 'vacuum';
+export type AcousticEnvironmentKind = 'open-ring' | 'oneill-hall' | 'vacuum' | 'wrecked';
 
-export type SoundMixerAtmosphereMode = 'atmospheric' | 'vacuum';
+export type SoundMixerAtmosphereMode = 'atmospheric' | 'vacuum' | 'wrecked';
 
 export type SoundMixerStripKind = 'open-ring' | 'continuous-land' | 'land-strip' | 'window-strip';
 
@@ -150,12 +183,30 @@ export interface SoundMixerPoseLike {
 export interface SoundMixerHabitatStatus {
   readonly atmosphereMode: SoundMixerAtmosphereMode;
   readonly atmosphereLabel: string;
+  readonly isSilent: boolean;
+  readonly isWrecked: boolean;
   readonly stripKind: SoundMixerStripKind;
   readonly stripLabel: string;
+  readonly zoneStatusLabel: string;
   readonly inOptionBWindow: boolean;
   readonly bandPairs: number;
   readonly stripNumber: number;
   readonly environmentKind: AcousticEnvironmentKind;
+}
+
+export interface SoundMixerGeneratorSoundscape {
+  readonly generatorId: string;
+  readonly profileLabel: string;
+  readonly layers: readonly string[];
+  readonly mutedReason: string | null;
+}
+
+export interface SoundMixerSnapshotInput {
+  readonly state: SoundMixerState;
+  readonly environment: AcousticEnvironmentBadge;
+  readonly habitatStatus: SoundMixerHabitatStatus;
+  readonly soundscape: SoundMixerGeneratorSoundscape;
+  readonly telemetry: readonly SoundMixerEngineChip[];
 }
 
 export interface AcousticEnvironmentBadge {
@@ -366,33 +417,51 @@ export function resolveSoundMixerBandPairs(
 }
 
 /**
- * Resolves live atmospheric status (`Atmospheric` vs `Airless Vacuum — Silent`) and O'Neill
- * Option B strip status (`Land Strip k/N` vs `Glass Window Strip k/N`, normalizing even `6` &
- * odd `3` bands) for the Sound Mixer v3 Habitat Acoustic Status Badge.
+ * Resolves live atmospheric status (`Atmospheric`, `Airless Vacuum — Silent`, or
+ * `Wrecked Hulk — Silent`) and O'Neill Option B strip status (`Land Strip k/N` vs
+ * `Glass Window Strip k/N`, normalizing even `6` & odd `3` bands) for Sound Mixer v4.
  */
 export function classifySoundMixerHabitatStatus(
   spec:
-    | Pick<RingSpec, 'ends' | 'bands' | 'circumferenceM' | 'atmosphere' | 'name'>
+    | (Pick<RingSpec, 'ends' | 'bands' | 'circumferenceM' | 'atmosphere' | 'name'> & {
+        readonly condition?: RingSpec['condition'];
+        readonly generator?: string;
+      })
     | null
     | undefined,
   pos?: SoundMixerPoseLike | null,
 ): SoundMixerHabitatStatus {
   const density = spec?.atmosphere?.density;
   const isVacuum = typeof density === 'number' && Number.isFinite(density) && density <= 0.02;
-  const atmosphereMode: SoundMixerAtmosphereMode = isVacuum ? 'vacuum' : 'atmospheric';
-  const atmosphereLabel = isVacuum ? 'Airless Vacuum — Silent' : 'Atmospheric';
+  const isWrecked = !isVacuum && spec?.condition === 'wrecked';
+  const isSilent = isVacuum || isWrecked;
+  const atmosphereMode: SoundMixerAtmosphereMode = isVacuum
+    ? 'vacuum'
+    : isWrecked
+      ? 'wrecked'
+      : 'atmospheric';
+  const atmosphereLabel = isVacuum
+    ? 'Airless Vacuum — Silent'
+    : isWrecked
+      ? 'Wrecked Hulk — Silent'
+      : 'Atmospheric';
   const environmentKind: AcousticEnvironmentKind = isVacuum
     ? 'vacuum'
-    : spec?.ends === 'caps'
-      ? 'oneill-hall'
-      : 'open-ring';
+    : isWrecked
+      ? 'wrecked'
+      : spec?.ends === 'caps'
+        ? 'oneill-hall'
+        : 'open-ring';
 
   if (spec?.ends !== 'caps') {
     return {
       atmosphereMode,
       atmosphereLabel,
+      isSilent,
+      isWrecked,
       stripKind: 'open-ring',
       stripLabel: 'Open Ring',
+      zoneStatusLabel: 'Open Ring',
       inOptionBWindow: false,
       bandPairs: 0,
       stripNumber: 0,
@@ -405,8 +474,11 @@ export function classifySoundMixerHabitatStatus(
     return {
       atmosphereMode,
       atmosphereLabel,
+      isSilent,
+      isWrecked,
       stripKind: 'continuous-land',
       stripLabel: 'Continuous Land',
+      zoneStatusLabel: 'Continuous Land',
       inOptionBWindow: false,
       bandPairs: 0,
       stripNumber: 0,
@@ -433,14 +505,18 @@ export function classifySoundMixerHabitatStatus(
   const stripIndex = circ > 0 ? Math.floor((wrappedS / circ) * stripCount) % stripCount : 0;
   const inOptionBWindow = stripIndex % 2 === 1;
   const stripNumber = Math.floor(stripIndex / 2) + 1;
+  const stripLabel = inOptionBWindow
+    ? `Glass Window Strip ${stripNumber}/${bandPairs}`
+    : `Land Strip ${stripNumber}/${bandPairs}`;
 
   return {
     atmosphereMode,
     atmosphereLabel,
+    isSilent,
+    isWrecked,
     stripKind: inOptionBWindow ? 'window-strip' : 'land-strip',
-    stripLabel: inOptionBWindow
-      ? `Glass Window Strip ${stripNumber}/${bandPairs}`
-      : `Land Strip ${stripNumber}/${bandPairs}`,
+    stripLabel,
+    zoneStatusLabel: inOptionBWindow ? 'Glass Window · Muted' : stripLabel,
     inOptionBWindow,
     bandPairs,
     stripNumber,
@@ -448,10 +524,180 @@ export function classifySoundMixerHabitatStatus(
   };
 }
 
+/** Procedural soundscape layer inventory across all 18 live built-in world generators. */
+const GENERATOR_SOUNDSCAPE_PROFILES: Readonly<
+  Record<string, { readonly label: string; readonly layers: readonly string[] }>
+> = {
+  'ring-v1': {
+    label: 'Ringworld Temperate',
+    layers: ['biome-bed', 'water-acoustics', 'weather', 'fauna', 'beacons'],
+  },
+  'oneill-habitat-v1': {
+    label: "O'Neill Interior FDN",
+    layers: ['cylinder-resonance', 'biome-bed', 'water-acoustics', 'fauna', 'beacons'],
+  },
+  'oneill-banded-v1': {
+    label: "O'Neill Banded Interior",
+    layers: ['cylinder-resonance', 'biome-bed', 'water-acoustics', 'weather', 'fauna', 'beacons'],
+  },
+  'volcanic-caldera-v1': {
+    label: 'Volcanic Geothermal',
+    layers: ['volcanic-geothermal', 'biome-bed', 'weather', 'beacons'],
+  },
+  'glacial-icecap-v1': {
+    label: 'Glacial Icecap',
+    layers: ['alpine-glacier', 'biome-bed', 'weather', 'beacons'],
+  },
+  'alpine-fjord-v1': {
+    label: 'Alpine Fjord & Calving',
+    layers: ['alpine-glacier', 'water-acoustics', 'biome-bed', 'weather', 'fauna'],
+  },
+  'braided-delta-v1': {
+    label: 'Braided Delta Rapids',
+    layers: ['water-acoustics', 'biome-bed', 'weather', 'fauna', 'beacons'],
+  },
+  'coral-atoll-v1': {
+    label: 'Coral Atoll Surf',
+    layers: ['water-acoustics', 'biome-bed', 'weather', 'fauna'],
+  },
+  'archipelago-v1': {
+    label: 'Archipelago Surf',
+    layers: ['water-acoustics', 'biome-bed', 'weather', 'fauna', 'beacons'],
+  },
+  'karst-towers-v1': {
+    label: 'Karst Falls & Echoes',
+    layers: ['water-acoustics', 'biome-bed', 'weather', 'fauna', 'beacons'],
+  },
+  'canyon-rift-v1': {
+    label: 'Canyon Rift Reverb',
+    layers: ['biome-bed', 'weather', 'fauna', 'beacons'],
+  },
+  'cloud-forest-v1': {
+    label: 'Tepui Cloud Forest',
+    layers: ['water-acoustics', 'biome-bed', 'weather', 'fauna', 'beacons'],
+  },
+  'salt-flats-v1': {
+    label: 'Salar Salt-Flat Stillness',
+    layers: ['biome-bed', 'weather', 'beacons'],
+  },
+  'desert-dunes-v1': {
+    label: 'Desert Dune Wind',
+    layers: ['biome-bed', 'weather', 'beacons'],
+  },
+  'mesa-buttes-v1': {
+    label: 'Mesa Canyon Wind',
+    layers: ['biome-bed', 'weather', 'fauna', 'beacons'],
+  },
+  'basalt-columns-v1': {
+    label: 'Basalt Sea-Stack Surf',
+    layers: ['water-acoustics', 'biome-bed', 'weather', 'fauna'],
+  },
+  'terraced-garden-v1': {
+    label: 'Terraced Garden Breeze',
+    layers: ['water-acoustics', 'biome-bed', 'weather', 'fauna', 'beacons'],
+  },
+  'fist-of-god-v1': {
+    label: 'High-Peak Alpine Wind',
+    layers: ['alpine-glacier', 'biome-bed', 'weather', 'beacons'],
+  },
+};
+
+/**
+ * Resolves the active procedural audio layers for any of the 18 built-in world generators,
+ * honoring airless vacuum, wrecked-hulk silence, and O'Neill Option B glass window muting.
+ */
+export function resolveSoundMixerGeneratorSoundscape(
+  spec:
+    | (Pick<RingSpec, 'ends' | 'bands' | 'circumferenceM' | 'atmosphere' | 'name'> & {
+        readonly condition?: RingSpec['condition'];
+        readonly generator?: string;
+      })
+    | null
+    | undefined,
+  habitatStatus?: SoundMixerHabitatStatus | null,
+): SoundMixerGeneratorSoundscape {
+  const status = habitatStatus ?? classifySoundMixerHabitatStatus(spec);
+  const rawGen = typeof spec?.generator === 'string' && spec.generator.trim() ? spec.generator : '';
+  const fallbackId =
+    spec?.ends === 'caps'
+      ? resolveSoundMixerBandPairs(spec) >= 1
+        ? 'oneill-banded-v1'
+        : 'oneill-habitat-v1'
+      : 'ring-v1';
+  const generatorId = rawGen || fallbackId;
+  const entry = Object.hasOwn(GENERATOR_SOUNDSCAPE_PROFILES, generatorId)
+    ? (GENERATOR_SOUNDSCAPE_PROFILES[generatorId] as {
+        readonly label: string;
+        readonly layers: readonly string[];
+      })
+    : (GENERATOR_SOUNDSCAPE_PROFILES[fallbackId] as {
+        readonly label: string;
+        readonly layers: readonly string[];
+      });
+
+  if (status.isSilent) {
+    return {
+      generatorId,
+      profileLabel: entry.label,
+      layers: [],
+      mutedReason: status.atmosphereLabel,
+    };
+  }
+
+  let layers = [...entry.layers];
+  if (spec?.ends === 'caps' && !layers.includes('cylinder-resonance')) {
+    layers = ['cylinder-resonance', ...layers];
+  }
+  if (status.inOptionBWindow) {
+    const windowLayers = layers.filter(
+      (l) => l === 'cylinder-resonance' || l === 'weather' || l === 'beacons',
+    );
+    return {
+      generatorId,
+      profileLabel: entry.label,
+      layers: windowLayers.length > 0 ? windowLayers : ['cylinder-resonance', 'beacons'],
+      mutedReason: 'Glass Window · Muted',
+    };
+  }
+  return {
+    generatorId,
+    profileLabel: entry.label,
+    layers,
+    mutedReason: null,
+  };
+}
+
+/** Formats a shareable multi-line Mix Preset & Live Soundscape Snapshot for 1-click clipboard copy. */
+export function formatSoundMixerSnapshotText(input: SoundMixerSnapshotInput): string {
+  const presetDef = getSoundMixerPreset(input.state.preset);
+  const presetLabel = presetDef ? presetDef.label : 'Custom';
+  const pct = (v: number) => `${Math.round(v * 100)}%`;
+  const layersText =
+    input.soundscape.layers.length > 0
+      ? input.soundscape.layers.join(', ')
+      : `None (${input.soundscape.mutedReason ?? 'Silent'})`;
+  const lines = [
+    `Arcward Sound Mixer Snapshot — ${input.soundscape.profileLabel} (${input.soundscape.generatorId})`,
+    `Preset: ${presetLabel} | Mix: ${input.state.mono ? 'Mono' : 'Stereo'} | Mute: ${input.state.muted ? 'Muted' : 'Live'}`,
+    `Buses: Master ${pct(input.state.master)} | Music ${pct(input.state.music)} | Habitat ${pct(input.state.habitat)} | Movement ${pct(input.state.movement)} | Weather ${pct(input.state.weather)}`,
+    `Environment: ${input.environment.label} | Atmosphere: ${input.habitatStatus.atmosphereLabel} | Zone: ${input.habitatStatus.zoneStatusLabel}`,
+    `Procedural Layers: ${layersText}${input.soundscape.mutedReason && input.soundscape.layers.length > 0 ? ` (${input.soundscape.mutedReason})` : ''}`,
+  ];
+  if (input.telemetry.length > 0) {
+    lines.push(
+      `Director Telemetry: ${input.telemetry.map((c) => `${c.label}=${c.detail}`).join(' | ')}`,
+    );
+  }
+  return lines.join('\n');
+}
+
 /** Classifies the active world's acoustic environment for the live mixer badge. */
 export function classifyAcousticEnvironment(
   spec:
-    | Pick<RingSpec, 'ends' | 'bands' | 'circumferenceM' | 'atmosphere' | 'name'>
+    | (Pick<RingSpec, 'ends' | 'bands' | 'circumferenceM' | 'atmosphere' | 'name'> & {
+        readonly condition?: RingSpec['condition'];
+        readonly generator?: string;
+      })
     | null
     | undefined,
   pos?: SoundMixerPoseLike | null,
@@ -463,6 +709,14 @@ export function classifyAcousticEnvironment(
       label: 'Airless Vacuum — Silent',
       shortLabel: 'Vacuum',
       detail: 'Airless world · atmospheric acoustics muted',
+    };
+  }
+  if (status.atmosphereMode === 'wrecked') {
+    return {
+      kind: 'wrecked',
+      label: 'Wrecked Hulk — Silent',
+      shortLabel: 'Wrecked',
+      detail: 'Derelict hull · atmospheric acoustics muted',
     };
   }
   if (status.environmentKind === 'oneill-hall') {

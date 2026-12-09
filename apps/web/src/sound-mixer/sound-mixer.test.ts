@@ -7,7 +7,7 @@ import type { App, AppRingUpdate } from '../app.ts';
 import flag, { SOUND_MIXER_FLAG } from '../flags/sound-mixer.ts';
 import { allFlags } from '../skeleton/flags.ts';
 import { SKELETON_DEFAULT_FLAGS } from '../skeleton/wire.ts';
-import { attachSoundMixer } from './boot.ts';
+import { attachSoundMixer, SOUND_MIXER_CSS } from './boot.ts';
 import {
   A11Y_SETTINGS_CHANGE_EVENT_NAME,
   A11Y_SETTINGS_EVENT_NAME,
@@ -19,9 +19,11 @@ import {
   DEFAULT_SOUND_MIXER_STATE,
   detectSoundMixerPreset,
   extractDirectorTelemetry,
+  formatSoundMixerSnapshotText,
   loadSoundMixerState,
   normalizeSoundMixerState,
   resolveSoundMixerBandPairs,
+  resolveSoundMixerGeneratorSoundscape,
   SOUND_MIXER_PRESETS,
   SOUND_MIXER_STORAGE_KEY,
   type StorageLike,
@@ -451,11 +453,20 @@ describe('sound-mixer (?flags=sound-mixer)', () => {
     const ctrl = attachSoundMixer({ spec } as unknown as App, { doc, win, storage });
     ctrl.setExpanded(true);
 
-    // Style clears .aw-lock-hint (`top: 64px`), PERFORMANCE (`right: 14px`), and bottom-center toasts/captions (`left: 50%`).
+    // Style clears .aw-lock-hint (`top: 64px`), PERFORMANCE (`right: 14px`), and progressive #3053 bottom-center captions/toasts.
     const styleEl = created.find((n) => n.tag === 'style');
+    expect(styleEl?.textContent).toBe(SOUND_MIXER_CSS);
     expect(styleEl?.textContent).toContain('bottom: 14px;');
+    expect(styleEl?.textContent).toContain('bottom: 64px;');
     expect(styleEl?.textContent).toContain('bottom: 68px;');
-    expect(styleEl?.textContent).toContain('bottom: 108px;');
+    expect(styleEl?.textContent).toContain('bottom: 112px;');
+    expect(styleEl?.textContent).toContain('bottom: 116px;');
+    expect(styleEl?.textContent).toContain('bottom: 152px;');
+    expect(styleEl?.textContent).toContain('bottom: 162px;');
+    expect(styleEl?.textContent).toContain('bottom: 198px;');
+    expect(styleEl?.textContent).toContain(
+      'body:where(:has(.aw-p-audio-captions:not([hidden]):not(:empty))) .aw-sm-root',
+    );
     expect(styleEl?.textContent).toContain('right: 372px;');
     expect(styleEl?.textContent).toContain('flex-direction: column-reverse;');
     expect(styleEl?.textContent).toContain('@media (forced-colors: active)');
@@ -529,12 +540,14 @@ describe('sound-mixer (?flags=sound-mixer)', () => {
     ctrl.stop();
   });
 
-  it('supports all 5 v3 acoustic mix presets, Silent mute/unmute round-trip, live Option B even/odd habitat status, and director telemetry', () => {
+  it('supports all 7 v4 acoustic mix presets, Silent mute/unmute round-trip, live Option B even/odd habitat status, and director telemetry', () => {
     expect(SOUND_MIXER_PRESETS.map((p) => p.id)).toEqual([
       'balanced',
       'nature',
       'calm',
       'flight',
+      'volcanic',
+      'glacial',
       'silent',
     ]);
     expect(SOUND_MIXER_PRESETS.map((p) => p.label)).toEqual([
@@ -542,6 +555,8 @@ describe('sound-mixer (?flags=sound-mixer)', () => {
       'Nature Focus',
       'Calm Ambient',
       'Cinematic Flight',
+      'Volcanic Caldera',
+      'Glacial Sanctuary',
       'Silent',
     ]);
     expect(detectSoundMixerPreset(DEFAULT_SOUND_MIXER_STATE)).toBe('balanced');
@@ -715,5 +730,107 @@ describe('sound-mixer (?flags=sound-mixer)', () => {
 
     ctrl.stop();
     expect(viewListeners.size).toBe(0);
+  });
+
+  it('inspects procedural audio layers across all 18 built-in generators, handles Wrecked Hulk & Option B window muting, and copies mix snapshots', async () => {
+    const baseOpen = ringSpecFromName('amber-hollow', { ringClass: 'tuned' }).spec;
+    const all18: ReadonlyArray<readonly [string, string]> = [
+      ['ring-v1', 'biome-bed'],
+      ['oneill-habitat-v1', 'cylinder-resonance'],
+      ['oneill-banded-v1', 'cylinder-resonance'],
+      ['volcanic-caldera-v1', 'volcanic-geothermal'],
+      ['glacial-icecap-v1', 'alpine-glacier'],
+      ['alpine-fjord-v1', 'alpine-glacier'],
+      ['braided-delta-v1', 'water-acoustics'],
+      ['coral-atoll-v1', 'water-acoustics'],
+      ['archipelago-v1', 'water-acoustics'],
+      ['karst-towers-v1', 'water-acoustics'],
+      ['canyon-rift-v1', 'biome-bed'],
+      ['cloud-forest-v1', 'water-acoustics'],
+      ['salt-flats-v1', 'biome-bed'],
+      ['desert-dunes-v1', 'biome-bed'],
+      ['mesa-buttes-v1', 'biome-bed'],
+      ['basalt-columns-v1', 'water-acoustics'],
+      ['terraced-garden-v1', 'water-acoustics'],
+      ['fist-of-god-v1', 'alpine-glacier'],
+    ];
+    for (const [gen, expectedLayer] of all18) {
+      const sc = resolveSoundMixerGeneratorSoundscape({ ...baseOpen, generator: gen });
+      expect(sc.generatorId).toBe(gen);
+      expect(sc.layers).toContain(expectedLayer);
+      expect(sc.mutedReason).toBeNull();
+    }
+
+    // Wrecked Hulk silences all layers cleanly.
+    const wreckedSpec = {
+      ...baseOpen,
+      condition: 'wrecked' as const,
+      generator: 'volcanic-caldera-v1',
+    };
+    const wreckedStatus = classifySoundMixerHabitatStatus(wreckedSpec);
+    expect(wreckedStatus.isWrecked).toBe(true);
+    expect(wreckedStatus.isSilent).toBe(true);
+    expect(wreckedStatus.atmosphereLabel).toBe('Wrecked Hulk — Silent');
+    expect(classifyAcousticEnvironment(wreckedSpec).kind).toBe('wrecked');
+    const wreckedSoundscape = resolveSoundMixerGeneratorSoundscape(wreckedSpec, wreckedStatus);
+    expect(wreckedSoundscape.layers).toEqual([]);
+    expect(wreckedSoundscape.mutedReason).toBe('Wrecked Hulk — Silent');
+
+    // O'Neill Option B glass window strip reports Glass Window · Muted and suppresses surface layers.
+    const circM = 20_480;
+    const stripLen = circM / 6;
+    const bandedSpec = {
+      ...ringSpecFromName('island-three', cylinderPresets.islandThree).spec,
+      ends: 'caps' as const,
+      bands: 3,
+      circumferenceM: circM,
+      generator: 'oneill-banded-v1',
+    };
+    const winStatus = classifySoundMixerHabitatStatus(bandedSpec, { ts0: 0, s: stripLen * 1.5 });
+    expect(winStatus.zoneStatusLabel).toBe('Glass Window · Muted');
+    const winSoundscape = resolveSoundMixerGeneratorSoundscape(bandedSpec, winStatus);
+    expect(winSoundscape.mutedReason).toBe('Glass Window · Muted');
+    expect(winSoundscape.layers).toContain('cylinder-resonance');
+    expect(winSoundscape.layers).not.toContain('fauna');
+
+    // Volcanic Caldera & Glacial Sanctuary presets apply cleanly and round-trip via detectSoundMixerPreset.
+    const storage = makeMemoryStorage();
+    const copied: string[] = [];
+    const volcSpec = { ...baseOpen, generator: 'volcanic-caldera-v1' };
+    const ctrl = attachSoundMixer({ spec: volcSpec } as unknown as App, {
+      doc: null,
+      win: null,
+      storage,
+      mountHud: false,
+      copyText: async (text) => {
+        copied.push(text);
+      },
+    });
+    expect(ctrl.getGeneratorSoundscape().layers).toContain('volcanic-geothermal');
+    const volcState = ctrl.applyPreset('volcanic');
+    expect(volcState.preset).toBe('volcanic');
+    expect(detectSoundMixerPreset(volcState)).toBe('volcanic');
+    const glacialState = ctrl.applyPreset('glacial');
+    expect(glacialState.preset).toBe('glacial');
+    expect(detectSoundMixerPreset(glacialState)).toBe('glacial');
+
+    const snap = formatSoundMixerSnapshotText({
+      state: glacialState,
+      environment: ctrl.getEnvironment(),
+      habitatStatus: ctrl.getHabitatStatus(),
+      soundscape: ctrl.getGeneratorSoundscape(),
+      telemetry: ctrl.getTelemetry(),
+    });
+    expect(snap).toContain(
+      'Arcward Sound Mixer Snapshot — Volcanic Geothermal (volcanic-caldera-v1)',
+    );
+    expect(snap).toContain('Preset: Glacial Sanctuary');
+    expect(snap).toContain('volcanic-geothermal');
+
+    const ok = await ctrl.copyMixSnapshot();
+    expect(ok).toBe(true);
+    expect(copied).toHaveLength(1);
+    expect(copied[0]).toBe(ctrl.getMixSnapshotText());
+    ctrl.stop();
   });
 });
