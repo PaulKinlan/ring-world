@@ -1140,6 +1140,80 @@ describe('WaterPass coalesced underwater overlay, dynres viewport, clamped depth
         : undefined;
       expect(uwAtt?.view).toBeUndefined();
 
+      // Partial targets with invalid internalWidth/internalHeight fall back to ctx.width/ctx.height (#1554).
+      viewports.length = 0;
+      scissors.length = 0;
+      pass.encode({
+        ...baseCtx,
+        targets: {
+          internalWidth: 0,
+          internalHeight: Number.NaN,
+          outputWidth: 1920,
+          outputHeight: 1080,
+          views: {},
+        },
+      } as unknown as WaterFrameContext);
+      expect(viewports.length).toBeGreaterThanOrEqual(2);
+      for (const vp of viewports) expect(vp).toEqual([0, 0, 1920, 1080, 0, 1]);
+      for (const sc of scissors) expect(sc).toEqual([0, 0, 1920, 1080]);
+
+      // beginRenderPass throw clears both #colorAttachment.view and #uwColorAttachment.view (#1554).
+      const beginThrowDescs: GPURenderPassDescriptor[] = [];
+      const throwingBeginWaterEnc = {
+        beginRenderPass: vi.fn((desc: GPURenderPassDescriptor) => {
+          beginThrowDescs.push(desc);
+          throw new Error('water beginRenderPass boom');
+        }),
+      } as unknown as GPUCommandEncoder;
+      expect(() =>
+        pass.encode({
+          ...baseCtx,
+          encoder: throwingBeginWaterEnc,
+          sharedColorPass: undefined,
+        } as unknown as WaterFrameContext),
+      ).toThrow('water beginRenderPass boom');
+      const waterBeginAtt = beginThrowDescs[0]?.colorAttachments
+        ? Array.from(beginThrowDescs[0].colorAttachments)[0]
+        : undefined;
+      expect(waterBeginAtt?.view).toBeUndefined();
+
+      let beginCallCount = 0;
+      const throwingBeginUwEnc = {
+        beginRenderPass: vi.fn((desc: GPURenderPassDescriptor) => {
+          beginThrowDescs.push(desc);
+          beginCallCount++;
+          if (beginCallCount === 2) throw new Error('underwater beginRenderPass boom');
+          return {
+            setPipeline: vi.fn(),
+            setBindGroup: vi.fn(),
+            setVertexBuffer: vi.fn(),
+            setIndexBuffer: vi.fn(),
+            drawIndexed: vi.fn(),
+            draw: vi.fn(),
+            end: vi.fn(),
+          };
+        }),
+      } as unknown as GPUCommandEncoder;
+      expect(() =>
+        pass.encode({
+          ...baseCtx,
+          encoder: throwingBeginUwEnc,
+          sharedColorPass: undefined,
+        } as unknown as WaterFrameContext),
+      ).toThrow('underwater beginRenderPass boom');
+      const uwBeginAtt = beginThrowDescs.at(-1)?.colorAttachments
+        ? Array.from(beginThrowDescs.at(-1)?.colorAttachments ?? [])[0]
+        : undefined;
+      expect(uwBeginAtt?.view).toBeUndefined();
+
+      // WGSL eager-select inverseSqrt(0) & internalSize.y guards (#1554).
+      expect(WATER_SHADER_WGSL).toContain('fn safeNormalizeWater');
+      expect(WATER_SHADER_WGSL).toContain('inverseSqrt(max(len2, 1e-8))');
+      expect(WATER_SHADER_WGSL).not.toContain('inverseSqrt(sunLen2)');
+      expect(WATER_SHADER_WGSL).toContain(
+        'frame.internalSize.x > 0.5 && frame.internalSize.y > 0.5',
+      );
+
       pass.destroy();
     } finally {
       vi.unstubAllGlobals();
