@@ -4,7 +4,10 @@ import { describe, expect, it } from 'vitest';
 import {
   createProvinceBlend,
   evalBuilderRaw,
+  evalBuilderRowTerms,
   provinceBlendAt,
+  provincePeriodSOf,
+  type RingContext,
   ringContext,
   SEA_LEVEL_M,
   sampleProvinceInto,
@@ -139,5 +142,118 @@ describe('ringContext & provinces', () => {
     expect(() => ringContext({ ...spec, oceanFraction: Number.POSITIVE_INFINITY })).toThrow(
       RangeError,
     );
+    expect(() => ringContext(null as unknown as typeof spec)).toThrow(RangeError);
+    expect(() => ringContext({ ...spec, seed: 42 as unknown as bigint })).toThrow(RangeError);
+    expect(() => ringContext({ ...spec, gen: '' })).toThrow(RangeError);
+    expect(() => ringContext({ ...spec, circumferenceM: Number.MAX_VALUE })).toThrow(RangeError);
+    expect(() => ringContext({ ...spec, widthM: 1e-320 })).toThrow(RangeError);
+  });
+
+  it('guards provincePeriodSOf, builder evaluation, sampleProvinceInto, and provinceBlendAt against extreme/degenerate inputs', () => {
+    const { spec } = ringSpecFromName('guard-ring', presets.small);
+    const ctx = ringContext(spec);
+
+    // provincePeriodSOf never emits NaN on malformed or overflowing specs.
+    expect(provincePeriodSOf(null as unknown as typeof spec)).toBe(8);
+    expect(provincePeriodSOf({ circumferenceM: Number.NaN, widthM: 1000 })).toBe(8);
+    expect(provincePeriodSOf({ circumferenceM: 0, widthM: 0 })).toBe(8);
+    expect(provincePeriodSOf({ circumferenceM: spec.circumferenceM, widthM: 1e-320 })).toBe(8192);
+
+    // Builder evaluation stays finite on non-finite and extreme finite coordinates.
+    const rowOut = { yB: 99, bands: 99 };
+    evalBuilderRowTerms(
+      ctx.builderSkew,
+      ctx.builderBandPhase,
+      ctx.builderBandAmp,
+      Number.NaN,
+      rowOut,
+    );
+    expect(rowOut).toEqual({ yB: 0, bands: 0 });
+    evalBuilderRowTerms(ctx.builderSkew, ctx.builderBandPhase, ctx.builderBandAmp, 1e200, rowOut);
+    expect(Number.isFinite(rowOut.yB)).toBe(true);
+    expect(Number.isFinite(rowOut.bands)).toBe(true);
+    evalBuilderRowTerms(ctx.builderSkew, ctx.builderBandPhase, ctx.builderBandAmp, 1e308, rowOut);
+    expect(Number.isFinite(rowOut.yB)).toBe(true);
+    expect(Number.isFinite(rowOut.bands)).toBe(true);
+
+    for (const [sNorm, uNorm] of [
+      [Number.NaN, 0],
+      [0, Number.POSITIVE_INFINITY],
+      [1e308, 1e200],
+      [-1e308, -1e308],
+    ] as const) {
+      const v = evalBuilderRaw(
+        ctx.builderSeed,
+        ctx.builderPeriodS,
+        ctx.builderSkew,
+        ctx.builderBandPhase,
+        ctx.builderBandAmp,
+        ctx.builderOctaves,
+        sNorm,
+        uNorm,
+      );
+      expect(Number.isFinite(v)).toBe(true);
+    }
+
+    // sampleProvinceInto stays finite & normalized under non-finite and extreme uNorm/sNorm.
+    const blend = createProvinceBlend();
+    for (const [sNorm, uNorm] of [
+      [Number.NaN, Number.NaN],
+      [Number.POSITIVE_INFINITY, -1e308],
+      [1e308, 1e200],
+      [-1e308, 1e308],
+    ] as const) {
+      sampleProvinceInto(ctx, sNorm, uNorm, blend);
+      expect(blend.count).toBeGreaterThanOrEqual(1);
+      expect(Number.isFinite(blend.heightAmplitudeM)).toBe(true);
+      expect(Number.isFinite(blend.ridgeWeight)).toBe(true);
+      let sumW = 0;
+      for (let i = 0; i < blend.count; i++) sumW += blend.weights[i] as number;
+      expect(sumW).toBeCloseTo(1, 12);
+    }
+
+    // Degenerate contexts clear stale scratch fields cleanly instead of throwing or emitting NaN.
+    const badContexts: RingContext[] = [
+      { ...ctx, provincePeriodS: 0 },
+      { ...ctx, provincePeriodS: Number.NaN },
+      { ...ctx, provinceStyles: [] },
+      { ...ctx, provinceCdf: new Float64Array(0) },
+    ];
+    for (const bad of badContexts) {
+      sampleProvinceInto(ctx, 0.25, 0.1, blend);
+      expect(blend.count).toBeGreaterThan(0);
+      sampleProvinceInto(bad, 0.25, 0.1, blend);
+      expect(blend.count).toBe(0);
+      expect(blend.heightAmplitudeM).toBe(0);
+      expect(blend.ridgeWeight).toBe(0);
+      expect(blend.weights[0]).toBe(0);
+    }
+
+    // Mismatched cdf longer than provinceStyles clamps style indices instead of throwing.
+    const longCdfCtx: RingContext = {
+      ...ctx,
+      provinceStyles: ctx.provinceStyles.slice(0, 1),
+    };
+    sampleProvinceInto(longCdfCtx, 0.25, 0.1, blend);
+    expect(blend.count).toBeGreaterThanOrEqual(1);
+    expect(blend.dominantIndex).toBe(0);
+
+    // provinceBlendAt survives extreme ts0 + s carry overflow and degenerate contexts.
+    const extreme = provinceBlendAt(ctx, 1e308, 1e308, 1e308);
+    expect(extreme.count).toBeGreaterThanOrEqual(1);
+    expect(Number.isFinite(extreme.heightAmplitudeM)).toBe(true);
+    expect(Number.isFinite(extreme.ridgeWeight)).toBe(true);
+
+    const nanBlend = provinceBlendAt(ctx, Number.NaN, Number.POSITIVE_INFINITY, Number.NaN);
+    expect(nanBlend.count).toBeGreaterThanOrEqual(1);
+    expect(Number.isFinite(nanBlend.heightAmplitudeM)).toBe(true);
+
+    const badTileBlend = provinceBlendAt(
+      { ...ctx, tilesAround0: 0, invTilesAround0: Number.POSITIVE_INFINITY },
+      1,
+      2,
+      3,
+    );
+    expect(badTileBlend.count).toBe(0);
   });
 });
