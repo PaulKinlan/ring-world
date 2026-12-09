@@ -137,4 +137,77 @@ describe('building render-bridge (#1717)', () => {
     sender.close();
     channel.port2.close();
   });
+
+  it('deduplicates re-bound ports, clamps short snapshot part slices, and guards nullish hooks/passes/ringKey', async () => {
+    const channel = new MessageChannel();
+    const sender = createBuildingRenderSender(channel.port1);
+    const received: unknown[] = [];
+    channel.port2.addEventListener('message', (ev) => {
+      received.push(ev.data);
+    });
+    channel.port2.start();
+
+    // Snapshot claiming count=5 with empty backing arrays clears instead of throwing RangeError.
+    const emptyParts = {
+      count: 5,
+      ts0: new Int32Array(0),
+      s: new Float64Array(0),
+      u: new Float64Array(0),
+      h: new Float32Array(0),
+      yawRad: new Float32Array(0),
+      partKindId: new Uint8Array(0),
+      scaleX: new Float32Array(0),
+      scaleY: new Float32Array(0),
+      scaleZ: new Float32Array(0),
+      enclosed: new Uint8Array(0),
+      patina: new Float32Array(0),
+      seed: new Uint32Array(0),
+    };
+    sender.send(
+      {
+        active: true,
+        ringKey: 'rk-short',
+        count: 5,
+        parts: emptyParts,
+        shelter: { sheltered: false, wallCount: 0, roofCount: 0, hasBeacon: false },
+      } as unknown as Parameters<typeof sender.send>[0],
+      false,
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    expect((received.at(-1) as { type?: string } | undefined)?.type).toBe('clear');
+
+    // Re-binding the exact same port does not attach duplicate message listeners.
+    let addCalls = 0;
+    const fakePort = {
+      addEventListener: () => {
+        addCalls++;
+      },
+      removeEventListener: () => {},
+      start: () => {},
+      close: () => {},
+    } as unknown as MessagePort;
+    const scopeListeners: Array<(ev: MessageEvent) => void> = [];
+    const hooks = attachBuildingRenderBridge(
+      {
+        addEventListener: ((_t: string, fn: (ev: MessageEvent) => void) => {
+          scopeListeners.push(fn);
+        }) as Parameters<typeof attachBuildingRenderBridge>[0]['addEventListener'],
+      },
+      null as unknown as Parameters<typeof attachBuildingRenderBridge>[1],
+    );
+    scopeListeners[0]?.({
+      data: { __arcwardBuildingRenderPort: true, port: fakePort },
+    } as MessageEvent);
+    scopeListeners[0]?.({
+      data: { __arcwardBuildingRenderPort: true, port: fakePort },
+    } as MessageEvent);
+    expect(addCalls).toBe(1);
+
+    // Nullish spec/passes do not throw.
+    expect(() => hooks.onRing?.(null as never)).not.toThrow();
+    expect(() => hooks.onPasses?.(null as never, null as never)).not.toThrow();
+
+    sender.close();
+    channel.port2.close();
+  });
 });

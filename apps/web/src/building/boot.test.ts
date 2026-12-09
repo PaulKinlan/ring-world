@@ -11,9 +11,17 @@ import { ringSpecFromName } from '@arcward/ringspec';
 import { A11Y_SETTINGS_CHANGE_EVENT, AUDIO_SOUNDSCAPE_CUE_EVENT } from '@arcward/ui';
 import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
-import { computeBuildingAcoustics, computeBuildingPartPan } from './audio.ts';
+import {
+  computeBuildingAcoustics,
+  computeBuildingPartPan,
+  createBuildingAudioBridge,
+} from './audio.ts';
 import { attachBuildingBridge, shouldIgnoreBuildingHotkey, snapBuildingPos } from './boot.ts';
-import { createMemoryBuildingStore, sanitizeBuildingRecord } from './store.ts';
+import {
+  createBrowserBuildingStore,
+  createMemoryBuildingStore,
+  sanitizeBuildingRecord,
+} from './store.ts';
 import {
   BUILDING_ACTION_EVENT,
   BUILDING_AUDIO_CUE_EVENT,
@@ -674,5 +682,69 @@ describe('building/boot (#1382)', () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(received.at(-1)).toBeNull();
     channel.port2.close();
+  });
+
+  it('recovers from throwing createAudio, guards nullish audio/store inputs, and honors explicit null storage in createBrowserBuildingStore', () => {
+    const spec = ringSpecFromName('amber-reach').spec;
+    const env = makeStubEnv();
+
+    // 1. Throwing createAudio resets audioStarted so a subsequent sync/unlock recovers cleanly.
+    let attempts = 0;
+    const bridge = createBuildingAudioBridge({
+      doc: env.doc as unknown as Document,
+      win: env.win as unknown as Window,
+      storage: null,
+      createAudio: () => {
+        attempts++;
+        if (attempts === 1) throw new Error('worklet boot fault');
+        return {
+          active: true,
+          ready: Promise.resolve(),
+          output: null,
+          underruns: 0,
+          stats: async () => ({ frames: 0, underruns: 0 }),
+          setActive() {},
+          setParams() {},
+          setVolume() {},
+          triggerPlacement() {},
+          triggerRemoval() {},
+          stop() {},
+        } as unknown as BuildingAudioHandle;
+      },
+    });
+    bridge.sync(
+      [],
+      { sheltered: false, wallCount: 0, roofCount: 0, shelterCenter: null, radiusM: 0 },
+      spec,
+      {
+        ts0: 0,
+        s: 0,
+        u: 0,
+        h: 0,
+      },
+    );
+    expect(() => bridge.unlock()).not.toThrow();
+    expect(bridge.isStarted()).toBe(false);
+    expect(() => bridge.unlock()).not.toThrow();
+    expect(bridge.isStarted()).toBe(true);
+    expect(attempts).toBe(2);
+    bridge.stop();
+
+    // 2. Nullish inputs to computeBuildingPartPan / computeBuildingAcoustics / createBuildingAudioBridge.
+    expect(computeBuildingPartPan(null as never, { ts0: 0, s: 0, u: 0, h: 0 }, 0, 1000)).toBe(0);
+    expect(
+      computeBuildingPartPan({ ts0: 0, s: 10, u: 5, h: 0 }, { ts0: 0, s: 0, u: 0, h: 0 }, 0, 0),
+    ).toBe(0);
+    const ac = computeBuildingAcoustics(null as never, null as never, undefined, undefined, false);
+    expect(ac.shelterEnclosure).toBe(0);
+    expect(ac.beaconWarmth).toBe(0);
+
+    // 3. Array record rejected cleanly; memory & browser store tolerate nullish save records.
+    expect(sanitizeBuildingRecord([], 'r-1').parts).toEqual([]);
+    const mem = createMemoryBuildingStore();
+    expect(() => mem.save(null as never)).not.toThrow();
+    const browserNull = createBrowserBuildingStore(null);
+    expect(() => browserNull.save(null as never)).not.toThrow();
+    expect(browserNull.load('r-1').parts).toEqual([]);
   });
 });

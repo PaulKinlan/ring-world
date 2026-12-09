@@ -70,9 +70,10 @@ function sanitizePart(raw: unknown): BuildingPartRecord | null {
 }
 
 export function sanitizeBuildingRecord(raw: unknown, ringKey: string): BuildingRingSave {
-  if (!raw || typeof raw !== 'object') return emptyBuildingSave(ringKey);
+  const safeKey = typeof ringKey === 'string' ? ringKey : '';
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return emptyBuildingSave(safeKey);
   const rec = raw as Record<string, unknown>;
-  if (rec.version !== 1 || !Array.isArray(rec.parts)) return emptyBuildingSave(ringKey);
+  if (rec.version !== 1 || !Array.isArray(rec.parts)) return emptyBuildingSave(safeKey);
 
   const parts: BuildingPartRecord[] = [];
   const usedIds = new Set<number>();
@@ -88,7 +89,7 @@ export function sanitizeBuildingRecord(raw: unknown, ringKey: string): BuildingR
     usedIds.add(id);
     parts.push(id === clean.id ? clean : { ...clean, id });
   }
-  return { version: 1, ringKey, parts };
+  return { version: 1, ringKey: safeKey, parts };
 }
 
 /** Deterministic in-memory building store for unit tests and non-storage environments. */
@@ -96,14 +97,19 @@ export function createMemoryBuildingStore(): BuildingStore {
   const map = new Map<string, BuildingRingSave>();
   return {
     load(ringKey) {
-      const hit = map.get(ringKey);
-      return hit ? { version: 1, ringKey, parts: [...hit.parts] } : emptyBuildingSave(ringKey);
+      const safeKey = typeof ringKey === 'string' ? ringKey : '';
+      const hit = map.get(safeKey);
+      return hit
+        ? { version: 1, ringKey: safeKey, parts: [...hit.parts] }
+        : emptyBuildingSave(safeKey);
     },
     save(record) {
+      if (!record || typeof record !== 'object' || typeof record.ringKey !== 'string') return;
+      const parts = Array.isArray(record.parts) ? record.parts.slice(0, BUILDING_MAX_PARTS) : [];
       map.set(record.ringKey, {
         version: 1,
         ringKey: record.ringKey,
-        parts: record.parts.slice(0, BUILDING_MAX_PARTS),
+        parts,
       });
     },
   };
@@ -113,7 +119,7 @@ export function createMemoryBuildingStore(): BuildingStore {
 export function createBrowserBuildingStore(storage?: Storage | null): BuildingStore {
   const mem = createMemoryBuildingStore();
   let backing: Storage | null = storage ?? null;
-  if (!backing && typeof window !== 'undefined') {
+  if (storage === undefined && typeof window !== 'undefined') {
     try {
       backing = window.localStorage;
     } catch {
@@ -124,15 +130,17 @@ export function createBrowserBuildingStore(storage?: Storage | null): BuildingSt
 
   return {
     load(ringKey) {
+      const safeKey = typeof ringKey === 'string' ? ringKey : '';
       try {
-        const raw = backing?.getItem(`${STORAGE_PREFIX}${ringKey}`);
-        if (!raw) return mem.load(ringKey);
-        return sanitizeBuildingRecord(JSON.parse(raw), ringKey);
+        const raw = backing?.getItem(`${STORAGE_PREFIX}${safeKey}`);
+        if (!raw) return mem.load(safeKey);
+        return sanitizeBuildingRecord(JSON.parse(raw), safeKey);
       } catch {
-        return mem.load(ringKey);
+        return mem.load(safeKey);
       }
     },
     save(record) {
+      if (!record || typeof record !== 'object' || typeof record.ringKey !== 'string') return;
       mem.save(record);
       try {
         backing?.setItem(`${STORAGE_PREFIX}${record.ringKey}`, JSON.stringify(record));
