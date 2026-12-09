@@ -1,6 +1,7 @@
 import { emptyViewState, type FrameContext } from '@arcward/core';
 import { presets, ringSpecFromSeed } from '@arcward/ringspec';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import {
   aboveLevel,
   CLOUD_SHADOW_SAMPLES,
@@ -609,5 +610,125 @@ describe('clouds lifecycle and non-finite guards (#705)', () => {
     const sm = new CloudShadowMap(device, { extentM: 0, size: Number.NaN });
     expect(sm.extentM).toBeGreaterThan(0);
     sm.destroy();
+  });
+
+  it('preparePreComposite runs march/reproject once per frameSeq and coalesces composite onto sharedColorPass (#736)', async () => {
+    vi.stubGlobal('GPUShaderStage', { COMPUTE: 4, FRAGMENT: 2, VERTEX: 1 });
+    vi.stubGlobal('GPUBufferUsage', { UNIFORM: 64, COPY_DST: 8 });
+    vi.stubGlobal('GPUTextureUsage', {
+      STORAGE_BINDING: 8,
+      TEXTURE_BINDING: 4,
+      COPY_SRC: 1,
+      COPY_DST: 2,
+    });
+    try {
+      let computePasses = 0;
+      let renderPasses = 0;
+      let sharedViewportCalls = 0;
+      let sharedScissorCalls = 0;
+      let sharedDrawIndirectCalls = 0;
+      const enc = {
+        clearBuffer() {},
+        beginComputePass() {
+          computePasses++;
+          return {
+            setPipeline() {},
+            setBindGroup() {},
+            dispatchWorkgroups() {},
+            end() {},
+          };
+        },
+        beginRenderPass() {
+          renderPasses++;
+          return {
+            setScissorRect() {},
+            setVertexBuffer() {},
+            setPipeline() {},
+            setBindGroup() {},
+            draw() {},
+            drawIndirect() {},
+            end() {},
+          };
+        },
+        finish: () => ({}),
+      } as unknown as GPUCommandEncoder;
+      const sharedEncoder = {
+        setViewport() {
+          sharedViewportCalls++;
+        },
+        setScissorRect() {
+          sharedScissorCalls++;
+        },
+        setVertexBuffer() {},
+        setPipeline() {},
+        setBindGroup() {},
+        draw() {},
+        drawIndirect() {
+          sharedDrawIndirectCalls++;
+        },
+      } as unknown as GPURenderPassEncoder;
+
+      const device = {
+        createSampler: () => ({}),
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createShaderModule: () => ({}),
+        createComputePipeline: () => ({}),
+        createComputePipelineAsync: async () => ({}),
+        createRenderPipelineAsync: async () => ({}),
+        createBindGroup: () => ({}),
+        createCommandEncoder: () => enc,
+        createBuffer: () => ({ destroyed: false, destroy() {} }),
+        createTexture: () => ({ destroyed: false, destroy() {}, createView: () => ({}) }),
+        queue: { writeBuffer() {}, writeTexture() {}, submit() {} },
+      } as unknown as GPUDevice;
+
+      const ring = ringSpecFromSeed(1n, 'clouds-precomp', presets.orbital).spec;
+      const pass = new CloudsPass({ noise: { shapeSize: 4, detailSize: 4, weatherSize: 8 } });
+      await pass.init(device, ring);
+
+      const fakeView = {} as GPUTextureView;
+      const baseCtx: HifiFrameContext = {
+        device,
+        encoder: enc,
+        colorView: fakeView,
+        depthView: fakeView,
+        frameUniforms: {} as GPUBuffer,
+        width: 64,
+        height: 64,
+        quality: 'high',
+        ring,
+        view: { ...emptyViewState(), h: 10 },
+        origin: { absS: 0, u: 0, h: 10 },
+        timeS: 0,
+      };
+
+      const preCtx: HifiFrameContext = { ...baseCtx, frameSeq: 1 };
+      pass.preparePreComposite(preCtx);
+      const computeAfterPre = computePasses;
+      expect(computeAfterPre).toBeGreaterThanOrEqual(2);
+      expect(renderPasses).toBe(0);
+
+      // Matching frameSeq + depthless sharedColorPass skips compute and draws into sharedEncoder.
+      pass.encode({
+        ...preCtx,
+        sharedColorPass: { encoder: sharedEncoder, hasDepth: false },
+      } as HifiFrameContext);
+      expect(computePasses).toBe(computeAfterPre);
+      expect(renderPasses).toBe(0);
+      expect(sharedViewportCalls).toBe(1);
+      expect(sharedScissorCalls).toBe(2);
+      expect(sharedDrawIndirectCalls).toBe(1);
+
+      // Un-prepared frameSeq without sharedColorPass falls back to running compute + standalone pass.
+      const fallbackCtx: HifiFrameContext = { ...baseCtx, frameSeq: 2 };
+      pass.encode(fallbackCtx);
+      expect(computePasses).toBeGreaterThan(computeAfterPre);
+      expect(renderPasses).toBe(1);
+
+      pass.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

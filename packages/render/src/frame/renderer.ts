@@ -664,8 +664,28 @@ export class Renderer {
         }
         const postIdx = this.#postPassIndex;
         let hidUnpopulatedMotion = false;
+        let ranPreComposite = false;
         for (let i = 0; i < passes.length; i++) {
           const p = passes[i] as RenderPass;
+          if (!ranPreComposite && p.order >= PASS_ORDER.water) {
+            ranPreComposite = true;
+            coalescer.flush();
+            coalescer.setEligible(false);
+            ctx.sharedColorPass = undefined;
+            for (let j = i; j < passes.length; j++) {
+              const cp = passes[j] as FrameHookPass;
+              if (!cp.preparePreComposite) continue;
+              timer.beginSegment(j);
+              try {
+                cp.preparePreComposite(ctx);
+              } catch (e) {
+                coalescer.abandon();
+                timer.abort();
+                this.#dropPass(cp, e, 'preparePreComposite');
+                return;
+              }
+            }
+          }
           // If no prepass populated `motion` this frame (e.g. standalone ?flags=taa without
           // ?flags=render-hifi), hide the zero-initialized view so temporal consumers fall back
           // to depth reprojection instead of treating zeros as stationary motion.
