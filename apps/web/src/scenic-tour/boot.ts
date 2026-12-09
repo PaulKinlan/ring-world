@@ -2,7 +2,7 @@
 // Drives a 5-stop world-aware scenic flyover for Open Ringworlds & O'Neill Cylinders with
 // smooth Catmull-Rom spline camera motion, instant player take-over on WASD/drag/tap,
 // discrete reduced-motion viewpoint stepping, strict `/w/` AG3 read-only guard,
-// collision-free `Alt+Shift+O` hotkey, and capture-phase `Escape` close.
+// collision-free `Alt+Shift+U` hotkey, and capture-phase `Escape` close.
 import type { RingPos, RingSpec } from '@arcward/core';
 import type { App, AppRingUpdate } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
@@ -407,14 +407,14 @@ export function attachScenicTour(
 
     bar.append(prevBtn, playBtn, labelEl, nextBtn, closeBtn);
 
-    pill = createButton(doc, 'Scenic Tour · Alt+Shift+O', 'aw-st-pill');
+    pill = createButton(doc, 'Scenic Tour · Alt+Shift+U', 'aw-st-pill');
     pill.addEventListener('click', () => controller.setOpen(true));
 
     root.append(subEl, bar, pill);
     doc.body.appendChild(root);
   }
 
-  // Capture-phase keyboard handler: handles Escape close, Alt+Shift+O toggle, and instant WASD take-over.
+  // Capture-phase keyboard handler: handles Escape close, Alt+Shift+U toggle, and instant WASD take-over.
   const onKeyDown = (e: KeyboardEvent): void => {
     if (stopped) return;
     if (e.key === 'Escape' && open) {

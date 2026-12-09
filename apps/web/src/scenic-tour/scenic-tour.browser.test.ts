@@ -37,7 +37,7 @@ function makeApp() {
 }
 
 describe('scenic-tour Chromium HUD, takeover & teardown (?flags=scenic-tour)', () => {
-  it('mounts bottom-center bar, handles Play/WASD/pointer takeover, Escape/Alt+Shift+O, .aw-clean, /w/ AG3 lock, and stop()', () => {
+  it('mounts bottom-center bar, handles Play/WASD/pointer takeover, Escape/Alt+Shift+U, .aw-clean, /w/ AG3 lock, and stop()', () => {
     const { app, spec, sentSim } = makeApp();
     const ctrl = attachScenicTour(app, {
       doc: document,
@@ -75,7 +75,7 @@ describe('scenic-tour Chromium HUD, takeover & teardown (?flags=scenic-tour)', (
     document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
     expect(ctrl.playing).toBe(false);
 
-    // Capture-phase Escape hides bar and collapses to pill; Alt+Shift+O re-opens it.
+    // Capture-phase Escape hides bar and collapses to pill; Alt+Shift+U re-opens it.
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     expect(ctrl.open).toBe(false);
     expect(bar?.hidden).toBe(true);

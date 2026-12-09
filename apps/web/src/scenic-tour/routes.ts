@@ -5,7 +5,7 @@ import { type Ground, normalisePos, type RingPos, type RingSpec } from '@arcward
 import { groundFor, ringContext } from '@arcward/worldgen';
 
 export const SCENIC_TOUR_FLAG = 'scenic-tour';
-export const SCENIC_TOUR_HOTKEY_CODE = 'KeyO';
+export const SCENIC_TOUR_HOTKEY_CODE = 'KeyU';
 
 const RIM_MARGIN_M = 160;
 

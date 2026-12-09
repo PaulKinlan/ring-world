@@ -10,7 +10,7 @@ const flag: FeatureFlag = {
   name: SCENIC_TOUR_FLAG,
   task: 'scenic-tour-flyover',
   turnsOn:
-    'Cinematic 5-stop guided scenic flyover for Ringworlds & O’Neill Cylinders with instant player take-over (Alt+Shift+O)',
+    'Cinematic 5-stop guided scenic flyover for Ringworlds & O’Neill Cylinders with instant player take-over (Alt+Shift+U)',
   apply(app) {
     if (!app.spec) return undefined;
 

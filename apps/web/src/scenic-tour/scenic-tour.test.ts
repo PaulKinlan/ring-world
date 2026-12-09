@@ -153,7 +153,7 @@ describe('scenic-tour routes & wrap-safe Catmull-Rom director (?flags=scenic-tou
 });
 
 describe('scenic-tour hotkey guards, AG3 /w/ lock, ring hot-swap & lazy flag', () => {
-  it('enforces collision-free Alt+Shift+O, takeover key guards, AG3 /w/ read-only lock, and ring swaps', () => {
+  it('enforces collision-free Alt+Shift+U, takeover key guards, AG3 /w/ read-only lock, and ring swaps', () => {
     expect(isSharedWorldPath('/w/habitat')).toBe(true);
     expect(isSharedWorldPath('/r/solo')).toBe(false);
 
@@ -170,11 +170,23 @@ describe('scenic-tour hotkey guards, AG3 /w/ lock, ring hot-swap & lazy flag', (
       } as unknown as KeyboardEvent),
     ).toBe(true);
 
-    // Bare KeyO belongs to arch-sightlines — must NOT toggle scenic-tour.
+    // Bare KeyU (sky-arch-beacons) and Shift+U (system-space) must NOT toggle scenic-tour.
     expect(
       shouldToggleScenicTourKey({
         altKey: false,
         shiftKey: false,
+        ctrlKey: false,
+        metaKey: false,
+        repeat: false,
+        isComposing: false,
+        code: SCENIC_TOUR_HOTKEY_CODE,
+        target: {},
+      } as unknown as KeyboardEvent),
+    ).toBe(false);
+    expect(
+      shouldToggleScenicTourKey({
+        altKey: false,
+        shiftKey: true,
         ctrlKey: false,
         metaKey: false,
         repeat: false,
