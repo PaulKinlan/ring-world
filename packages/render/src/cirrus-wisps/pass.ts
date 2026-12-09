@@ -1,6 +1,6 @@
 // Auto-discovered High-Altitude Cirrus Mare's-Tail Ice-Crystal Wisps pass
 // (`?flags=cirrus-wisps`, unused order 390 = PASS_ORDER.clouds + 80).
-// Dual habitat support: Open Ringworld sky dome AND O'Neill Option B 60-deg glass window strips.
+// Dual habitat support: Open rings sky dome AND O'Neill Option B 60-deg glass window strips.
 // Coalesces cleanly into depthless & `hasReadOnlyDepth` `ctx.sharedColorPass` via
 // `createSharedColorPipelines`/`resolveSharedColorPipeline`, with dynres-safe `internalWidth`/`internalHeight`,
 // automatic `shader-f16` + `f32` fallback, fast elevation/habitat early-outs before depth load,
@@ -108,7 +108,6 @@ export class CirrusWispsPass implements RenderPass {
   lastMode: CirrusWispsMode | null = null;
   lastBandPairs = 0;
   lastTwilightFactor = 0;
-  lastEncodeCpuMs = 0;
 
   constructor(opts: CirrusWispsOptions = {}) {
     this.#reducedMotion = opts.reducedMotion === true;
@@ -221,7 +220,6 @@ export class CirrusWispsPass implements RenderPass {
   }
 
   encode(ctx: FrameContext): void {
-    const t0 = performance.now();
     this.lastDrawCalls = 0;
     this.lastCoalesced = false;
     this.lastMode = null;
@@ -241,10 +239,10 @@ export class CirrusWispsPass implements RenderPass {
       !ctx?.view ||
       !ctx.colorView ||
       !ctx.depthView ||
+      !ctx.frameUniforms ||
       !ctx.encoder
     ) {
       this.lastSkipReason = 'uninitialized';
-      this.lastEncodeCpuMs = performance.now() - t0;
       return;
     }
 
@@ -273,7 +271,6 @@ export class CirrusWispsPass implements RenderPass {
     this.lastTwilightFactor = packed.twilightFactor;
     if (!packed.active) {
       this.lastSkipReason = packed.reason;
-      this.lastEncodeCpuMs = performance.now() - t0;
       return;
     }
 
@@ -295,7 +292,6 @@ export class CirrusWispsPass implements RenderPass {
       this.#boundDepthView !== ctx.depthView
     ) {
       if (!this.#layout) {
-        this.lastEncodeCpuMs = performance.now() - t0;
         return;
       }
       this.#bindGroup = device.createBindGroup({
@@ -314,13 +310,18 @@ export class CirrusWispsPass implements RenderPass {
     const shared = hifiCtx.sharedColorPass;
     const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
     if (shared && sharedPipe) {
-      applySharedColorViewport(shared.encoder, w, h);
+      applySharedColorViewport(
+        shared.encoder,
+        hifiCtx.targets?.internalWidth,
+        hifiCtx.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       shared.encoder.setPipeline(sharedPipe);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(3, 1);
       this.lastDrawCalls = 1;
       this.lastCoalesced = true;
-      this.lastEncodeCpuMs = performance.now() - t0;
       return;
     }
 
@@ -328,15 +329,24 @@ export class CirrusWispsPass implements RenderPass {
     try {
       this.#colorAttachment.view = ctx.colorView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
+      applySharedColorViewport(
+        rp,
+        hifiCtx.targets?.internalWidth,
+        hifiCtx.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       rp.setPipeline(pipeline);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(3, 1);
       this.lastDrawCalls = 1;
     } finally {
-      rp?.end();
-      this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      try {
+        rp?.end();
+      } finally {
+        this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      }
     }
-    this.lastEncodeCpuMs = performance.now() - t0;
   }
 
   destroy(): void {

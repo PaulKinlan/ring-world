@@ -144,6 +144,7 @@ describe('BannerCloudsPass (Node unit & contract tests)', () => {
     expect(cold.skipReason).toBe('ok');
     expect(cold.visibleCount).toBeGreaterThanOrEqual(1);
     expect(cold.probesThisFrame).toBeGreaterThan(0);
+    const coldVisible = cold.visibleCount;
 
     // Warm frame hits cache with exact 0 terrain probes
     const warm = packBannerCloudsInto(
@@ -161,10 +162,11 @@ describe('BannerCloudsPass (Node unit & contract tests)', () => {
       cache,
       out,
     );
+    expect(warm).toBe(cache.result);
     expect(warm.skipReason).toBe('ok');
     expect(warm.cacheHit).toBe(true);
     expect(warm.probesThisFrame).toBe(0);
-    expect(warm.visibleCount).toBe(cold.visibleCount);
+    expect(warm.visibleCount).toBe(coldVisible);
 
     // Flat 450 m plateau lacks prominence -> strict 0-draw 'no-summits' skip
     const flatCache = new BannerCloudsCellCache();
@@ -318,12 +320,36 @@ describe('BannerCloudsPass (Node unit & contract tests)', () => {
     expect(draw).toHaveBeenCalledTimes(1);
     expect(writeBuffer).toHaveBeenCalledTimes(2);
 
+    // Standalone fallback path also configures dynres viewport/scissor cleanly
+    const standaloneViewport = vi.fn();
+    const standaloneScissor = vi.fn();
+    const standaloneDraw = vi.fn();
+    pass.encode({
+      ...baseCtx,
+      sharedColorPass: undefined,
+      encoder: {
+        beginRenderPass: vi.fn(() => ({
+          setViewport: standaloneViewport,
+          setScissorRect: standaloneScissor,
+          setPipeline: vi.fn(),
+          setBindGroup: vi.fn(),
+          draw: standaloneDraw,
+          end: vi.fn(),
+        })),
+      } as unknown as GPUCommandEncoder,
+    } as unknown as FrameContext);
+    expect(pass.lastStats.drawCalls).toBe(1);
+    expect(pass.lastStats.lastCoalesced).toBe(false);
+    expect(standaloneViewport).toHaveBeenCalledWith(0, 0, 960, 540, 0, 1);
+    expect(standaloneScissor).toHaveBeenCalledWith(0, 0, 960, 540);
+    expect(standaloneDraw).toHaveBeenCalledTimes(1);
+
     // Calm wind skips with exact 0 draws and 0 extra writeBuffers
     pass.setDebugOverride({ windSpeedMps: 0.5, windDirRad: 0 });
     pass.encode(baseCtx as unknown as FrameContext);
     expect(pass.lastStats.drawCalls).toBe(0);
     expect(pass.lastStats.lastSkipReason).toBe('calm-wind');
-    expect(writeBuffer).toHaveBeenCalledTimes(2);
+    expect(writeBuffer).toHaveBeenCalledTimes(4);
 
     // Destroy cleans both uniform & instance buffers and blocks subsequent encodes
     pass.destroy();

@@ -146,6 +146,10 @@ function createFakeGpu() {
       frameUniforms: {} as GPUBuffer,
       encoder: {
         beginRenderPass: () => ({
+          setViewport: (_x: number, _y: number, w: number, h: number) => {
+            viewports.push({ w, h });
+          },
+          setScissorRect: () => {},
           setPipeline: () => {},
           setBindGroup: () => {},
           draw: (vertexCount: number, instanceCount = 1) => {
@@ -362,12 +366,15 @@ describe('lunar-moonbow pass & model', () => {
     expect(w0.data[31]).toBe(0); // motionScale === 0
 
     // Option B (6 bands -> 3 pairs) with standalone fallback when shared pass has writable depth.
+    gpu.viewports.length = 0;
     pass.setRing(optB);
     pass.setReducedMotion(false);
     pass.encode(
       gpu.makeCtx(optB, view, {
-        width: 1280,
-        height: 720,
+        width: 1920,
+        height: 1080,
+        internalWidth: 960,
+        internalHeight: 540,
         shared: 'writable-depth',
         timeS: 42,
       }),
@@ -376,6 +383,7 @@ describe('lunar-moonbow pass & model', () => {
     expect(pass.lastHabitatMode).toBe('oneill-option-b');
     expect(pass.lastBandPairs).toBe(3);
     expect(pass.lastCoalesced).toBe(false);
+    expect(gpu.viewports).toEqual([{ w: 960, h: 540 }]);
     const w2 = gpu.writeBuffers[2];
     expect(w2).toBeDefined();
     if (!w2) return;

@@ -2,7 +2,7 @@
 // camera basis, and uniform packing for `?flags=cirrus-wisps`.
 import { absS, floorMod, type RingSpec, type ViewState } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
-import { clampSkyBasinHeightM, makeSkyCameraSetup } from '../sky/geometry.ts';
+import { clampSkyBasinHeightM } from '../sky/geometry.ts';
 import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
 import {
   CIRRUS_WISPS_MAX_HDR,
@@ -14,22 +14,54 @@ import {
   type CirrusWispsSkipReason,
 } from './types.ts';
 
+export interface CirrusWispsPackResult {
+  active: boolean;
+  reason: CirrusWispsSkipReason;
+  mode: CirrusWispsMode | null;
+  bandPairs: number;
+  sunElevRad: number;
+  twilightFactor: number;
+  strength: number;
+}
+
 export interface CirrusWispsScratch {
   readonly light: ReturnType<typeof createLightSample>;
+  readonly result: CirrusWispsPackResult;
 }
 
 export function createCirrusWispsScratch(): CirrusWispsScratch {
-  return { light: createLightSample() };
+  return {
+    light: createLightSample(),
+    result: {
+      active: false,
+      reason: 'uninitialized',
+      mode: null,
+      bandPairs: 0,
+      sunElevRad: 0,
+      twilightFactor: 0,
+      strength: 0,
+    },
+  };
 }
 
-export interface CirrusWispsPackResult {
-  readonly active: boolean;
-  readonly reason: CirrusWispsSkipReason;
-  readonly mode: CirrusWispsMode | null;
-  readonly bandPairs: number;
-  readonly sunElevRad: number;
-  readonly twilightFactor: number;
-  readonly strength: number;
+function writeCirrusWispsResult(
+  out: CirrusWispsPackResult,
+  active: boolean,
+  reason: CirrusWispsSkipReason,
+  mode: CirrusWispsMode | null,
+  bandPairs: number,
+  sunElevRad: number,
+  twilightFactor: number,
+  strength: number,
+): CirrusWispsPackResult {
+  out.active = active;
+  out.reason = reason;
+  out.mode = mode;
+  out.bandPairs = bandPairs;
+  out.sunElevRad = sunElevRad;
+  out.twilightFactor = twilightFactor;
+  out.strength = strength;
+  return out;
 }
 
 function finiteOr(v: number | undefined, fallback: number): number {
@@ -86,54 +118,22 @@ export function packCirrusWispsInto(
   out: Float32Array,
 ): CirrusWispsPackResult {
   if (!ring || typeof ring !== 'object') {
-    return {
-      active: false,
-      reason: 'uninitialized',
-      mode: null,
-      bandPairs: 0,
-      sunElevRad: 0,
-      twilightFactor: 0,
-      strength: 0,
-    };
+    return writeCirrusWispsResult(scratch.result, false, 'uninitialized', null, 0, 0, 0, 0);
   }
   if (isWreckedRing(ring)) {
-    return {
-      active: false,
-      reason: 'wrecked',
-      mode: null,
-      bandPairs: 0,
-      sunElevRad: 0,
-      twilightFactor: 0,
-      strength: 0,
-    };
+    return writeCirrusWispsResult(scratch.result, false, 'wrecked', null, 0, 0, 0, 0);
   }
 
   const capped = isCappedCylinder(ring);
   const bandPairs = capped ? windowBandPairCount(ring) : 0;
   if (capped && bandPairs < 1) {
-    return {
-      active: false,
-      reason: 'option-a',
-      mode: null,
-      bandPairs: 0,
-      sunElevRad: 0,
-      twilightFactor: 0,
-      strength: 0,
-    };
+    return writeCirrusWispsResult(scratch.result, false, 'option-a', null, 0, 0, 0, 0);
   }
   const mode: CirrusWispsMode = capped ? 'oneill-option-b' : 'open-ring';
 
   const density = finiteOr(ring.atmosphere?.density, 1);
   if (density <= CIRRUS_WISPS_VACUUM_DENSITY) {
-    return {
-      active: false,
-      reason: 'vacuum',
-      mode,
-      bandPairs,
-      sunElevRad: 0,
-      twilightFactor: 0,
-      strength: 0,
-    };
+    return writeCirrusWispsResult(scratch.result, false, 'vacuum', mode, bandPairs, 0, 0, 0);
   }
   if (
     !(widthPx > 0) ||
@@ -141,15 +141,7 @@ export function packCirrusWispsInto(
     !Number.isFinite(widthPx) ||
     !Number.isFinite(heightPx)
   ) {
-    return {
-      active: false,
-      reason: 'zero-viewport',
-      mode,
-      bandPairs,
-      sunElevRad: 0,
-      twilightFactor: 0,
-      strength: 0,
-    };
+    return writeCirrusWispsResult(scratch.result, false, 'zero-viewport', mode, bandPairs, 0, 0, 0);
   }
   if (
     !Number.isFinite(view.s) ||
@@ -162,15 +154,7 @@ export function packCirrusWispsInto(
     !(ring.widthM > 0) ||
     !(ring.circumferenceM > 0)
   ) {
-    return {
-      active: false,
-      reason: 'invalid-view',
-      mode,
-      bandPairs,
-      sunElevRad: 0,
-      twilightFactor: 0,
-      strength: 0,
-    };
+    return writeCirrusWispsResult(scratch.result, false, 'invalid-view', mode, bandPairs, 0, 0, 0);
   }
 
   const rawAbsS = absS(view);
@@ -195,15 +179,16 @@ export function packCirrusWispsInto(
       : computedDaylight;
 
   if (sunElevRad < CIRRUS_WISPS_MIN_SUN_ELEV_RAD && daylight < 0.03) {
-    return {
-      active: false,
-      reason: 'deep-night',
+    return writeCirrusWispsResult(
+      scratch.result,
+      false,
+      'deep-night',
       mode,
       bandPairs,
       sunElevRad,
-      twilightFactor: 0,
-      strength: 0,
-    };
+      0,
+      0,
+    );
   }
 
   const strengthScale =
@@ -216,15 +201,16 @@ export function packCirrusWispsInto(
   const strength = clamp01(lightGain * (0.45 + 0.55 * airFactor) * strengthScale);
 
   if (strength <= 1e-4) {
-    return {
-      active: false,
-      reason: 'disabled',
+    return writeCirrusWispsResult(
+      scratch.result,
+      false,
+      'disabled',
       mode,
       bandPairs,
       sunElevRad,
-      twilightFactor: 0,
-      strength: 0,
-    };
+      0,
+      0,
+    );
   }
 
   // Smooth twilight gold-apricot-rose afterglow factor (`1` when sun is grazing/below horizon, `0` at bright high noon).
@@ -274,12 +260,12 @@ export function packCirrusWispsInto(
   let camSNorm = 0;
   if (capped) {
     const safeH = clampSkyBasinHeightM(ring, view.u, view.h);
-    const setup = makeSkyCameraSetup(ring, view.ts0, view.s, view.u, safeH, lightTimeS);
-    rc = setup.rc;
-    cCyl = setup.cCyl;
-    u0OverR = setup.u0OverR;
-    halfWOverR = setup.halfWOverR;
-    camSNorm = setup.camSNorm;
+    const eh = safeH / ring.radiusM;
+    rc = 1 - eh;
+    cCyl = eh * (2 - eh);
+    u0OverR = view.u / ring.radiusM;
+    halfWOverR = (0.5 * ring.widthM) / ring.radiusM;
+    camSNorm = camAbsS / ring.circumferenceM;
   }
 
   if (out.length >= CIRRUS_WISPS_UNIFORM_FLOATS) {
@@ -330,13 +316,14 @@ export function packCirrusWispsInto(
     out[35] = 0;
   }
 
-  return {
-    active: true,
-    reason: 'active',
+  return writeCirrusWispsResult(
+    scratch.result,
+    true,
+    'active',
     mode,
     bandPairs,
     sunElevRad,
     twilightFactor,
     strength,
-  };
+  );
 }

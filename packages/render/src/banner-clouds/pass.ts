@@ -141,8 +141,6 @@ export class BannerCloudsPass implements RenderPass {
     usedF16: false,
   };
 
-  lastEncodeCpuMs = 0;
-
   constructor(opts: BannerCloudsPassOptions = {}) {
     this.#active = opts.active ?? true;
     this.#reducedMotion = opts.reducedMotion === true;
@@ -293,7 +291,6 @@ export class BannerCloudsPass implements RenderPass {
   }
 
   encode(ctx: FrameContext): void {
-    const t0 = performance.now();
     const device = this.#device;
     const pipeline = this.#pipeline;
     const uniformBuf = this.#uniformBuffer;
@@ -311,10 +308,10 @@ export class BannerCloudsPass implements RenderPass {
       !ctx?.view ||
       !ctx.colorView ||
       !ctx.depthView ||
+      !ctx.frameUniforms ||
       !ctx.encoder
     ) {
       this.#recordSkip('uninitialized', false, 0);
-      this.lastEncodeCpuMs = performance.now() - t0;
       return;
     }
 
@@ -355,7 +352,6 @@ export class BannerCloudsPass implements RenderPass {
 
     if (packed.skipReason !== 'ok' || packed.visibleCount <= 0) {
       this.#recordSkip(packed.skipReason, packed.cacheHit, packed.probesThisFrame);
-      this.lastEncodeCpuMs = performance.now() - t0;
       return;
     }
 
@@ -438,7 +434,13 @@ export class BannerCloudsPass implements RenderPass {
 
     const shared = hifiCtx.sharedColorPass;
     if (shared?.encoder && shared.hasDepth) {
-      applySharedColorViewport(shared.encoder, w, h);
+      applySharedColorViewport(
+        shared.encoder,
+        hifiCtx.targets?.internalWidth,
+        hifiCtx.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       shared.encoder.setPipeline(pipeline);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(BANNER_CLOUDS_VERTS_PER_INSTANCE, packed.visibleCount, 0, 0);
@@ -449,7 +451,6 @@ export class BannerCloudsPass implements RenderPass {
       this.#stats.lastCoalesced = true;
       this.#stats.lastSkipReason = 'ok';
       this.#stats.usedF16 = this.#usedF16;
-      this.lastEncodeCpuMs = performance.now() - t0;
       return;
     }
 
@@ -458,6 +459,13 @@ export class BannerCloudsPass implements RenderPass {
       this.#colorAttachment.view = ctx.colorView;
       this.#depthAttachment.view = ctx.depthView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
+      applySharedColorViewport(
+        rp,
+        hifiCtx.targets?.internalWidth,
+        hifiCtx.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       rp.setPipeline(pipeline);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(BANNER_CLOUDS_VERTS_PER_INSTANCE, packed.visibleCount, 0, 0);
@@ -477,12 +485,13 @@ export class BannerCloudsPass implements RenderPass {
     this.#stats.lastCoalesced = false;
     this.#stats.lastSkipReason = 'ok';
     this.#stats.usedF16 = this.#usedF16;
-    this.lastEncodeCpuMs = performance.now() - t0;
   }
 
   destroy(): void {
     this.#initToken++;
     this.#destroyed = true;
+    this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    this.#depthAttachment.view = undefined as unknown as GPUTextureView;
     this.#cache.clear();
     this.#destroyResources();
     this.#device = null;

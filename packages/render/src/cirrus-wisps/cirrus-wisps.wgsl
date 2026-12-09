@@ -1,6 +1,6 @@
 // High-Altitude Cirrus Mare's-Tail Ice-Crystal Wisps
 // (`?flags=cirrus-wisps`, unused order 390 = PASS_ORDER.clouds + 80).
-// Dual habitat support: Open Ringworld upper sky dome AND O'Neill Option B 60-deg glass window strips
+// Dual habitat support: Open rings upper sky dome AND O'Neill Option B 60-deg glass window strips
 // (analytic O(1) cylinder-barrel mask emitting exact 0 on end-caps & land strips BEFORE reading depthTex).
 // Fast elevation early-out (`ray.z <= 0.02` on open rings) BEFORE reading depthTex.
 // Strictly open-sky reversed-Z depth gate (`sceneDepth > 1e-6 -> 0` zero foreground terrain bleed).

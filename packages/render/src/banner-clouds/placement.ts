@@ -49,15 +49,16 @@ function hashCell01(seedLo: number, ci: number, cj: number, salt: number): numbe
 }
 
 export interface BannerWindVector {
-  readonly speedMps: number;
-  readonly dirS: number;
-  readonly dirU: number;
-  readonly dirRad: number;
+  speedMps: number;
+  dirS: number;
+  dirU: number;
+  dirRad: number;
 }
 
-/** Deterministic high-altitude rim/orographic wind vector derived from RingSpec (with optional debug override). */
-export function resolveBannerWind(
+/** Writes deterministic high-altitude wind vector into `out` with zero allocations. */
+export function resolveBannerWindInto(
   ring: RingSpec,
+  out: BannerWindVector,
   overrideSpeedMps?: number,
   overrideDirRad?: number,
 ): BannerWindVector {
@@ -72,12 +73,25 @@ export function resolveBannerWind(
     overrideSpeedMps !== undefined && Number.isFinite(overrideSpeedMps)
       ? Math.max(0, overrideSpeedMps)
       : defaultSpeedMps;
-  return {
-    speedMps,
-    dirS: Math.cos(baseDirRad),
-    dirU: Math.sin(baseDirRad),
-    dirRad: baseDirRad,
-  };
+  out.speedMps = speedMps;
+  out.dirS = Math.cos(baseDirRad);
+  out.dirU = Math.sin(baseDirRad);
+  out.dirRad = baseDirRad;
+  return out;
+}
+
+/** Deterministic high-altitude rim/orographic wind vector derived from RingSpec (with optional debug override). */
+export function resolveBannerWind(
+  ring: RingSpec,
+  overrideSpeedMps?: number,
+  overrideDirRad?: number,
+): BannerWindVector {
+  return resolveBannerWindInto(
+    ring,
+    { speedMps: 0, dirS: 1, dirU: 0, dirRad: 0 },
+    overrideSpeedMps,
+    overrideDirRad,
+  );
 }
 
 /**
@@ -168,17 +182,114 @@ function buildConcentricOffsets(radius: number): Int16Array {
 
 const DEFAULT_OFFSETS = buildConcentricOffsets(BANNER_CLOUDS_GRID_RADIUS);
 
+export interface PackBannerCloudsResult {
+  skipReason: BannerCloudsSkipReason;
+  visibleCount: number;
+  cacheHit: boolean;
+  probesThisFrame: number;
+  windSpeedMps: number;
+  windDirS: number;
+  windDirU: number;
+}
+
+function writeBannerCloudsResult(
+  out: PackBannerCloudsResult,
+  skipReason: BannerCloudsSkipReason,
+  visibleCount: number,
+  cacheHit: boolean,
+  probesThisFrame: number,
+  windSpeedMps: number,
+  windDirS: number,
+  windDirU: number,
+): PackBannerCloudsResult {
+  out.skipReason = skipReason;
+  out.visibleCount = visibleCount;
+  out.cacheHit = cacheHit;
+  out.probesThisFrame = probesThisFrame;
+  out.windSpeedMps = windSpeedMps;
+  out.windDirS = windDirS;
+  out.windDirU = windDirU;
+  return out;
+}
+
 /** Bounded LRU-free warm-frame 0-probe summit cell cache keyed by wrapped cell coordinates. */
 export class BannerCloudsCellCache {
   readonly #map = new Map<number, CachedSummitPlume>();
   #ringIdentity = '';
+  #hasScalarContext = false;
+  #seed = 0n;
+  #generator = '';
+  #ends = 'rim';
+  #bands = 0;
+  #cellSize = 0;
+  #minSummit = 0;
+  #minProm = 0;
+  #windBucket = 0;
+  #customOffsetsRadius = -1;
+  #customOffsets: Int16Array | null = null;
   #maxEntries = 2048;
+
+  readonly wind: BannerWindVector = { speedMps: 0, dirS: 1, dirU: 0, dirRad: 0 };
+  readonly result: PackBannerCloudsResult = {
+    skipReason: 'uninitialized',
+    visibleCount: 0,
+    cacheHit: false,
+    probesThisFrame: 0,
+    windSpeedMps: 0,
+    windDirS: 1,
+    windDirU: 0,
+  };
 
   syncContext(ringKey: string): void {
     if (this.#ringIdentity !== ringKey) {
       this.#ringIdentity = ringKey;
+      this.#hasScalarContext = false;
       this.#map.clear();
     }
+  }
+
+  syncParams(
+    seed: bigint,
+    generator: string,
+    ends: string,
+    bands: number,
+    cellSize: number,
+    minSummitM: number,
+    minProminenceM: number,
+    windBucket: number,
+  ): void {
+    if (
+      !this.#hasScalarContext ||
+      this.#seed !== seed ||
+      this.#generator !== generator ||
+      this.#ends !== ends ||
+      this.#bands !== bands ||
+      this.#cellSize !== cellSize ||
+      this.#minSummit !== minSummitM ||
+      this.#minProm !== minProminenceM ||
+      this.#windBucket !== windBucket
+    ) {
+      this.#hasScalarContext = true;
+      this.#seed = seed;
+      this.#generator = generator;
+      this.#ends = ends;
+      this.#bands = bands;
+      this.#cellSize = cellSize;
+      this.#minSummit = minSummitM;
+      this.#minProm = minProminenceM;
+      this.#windBucket = windBucket;
+      this.#ringIdentity = '';
+      this.#map.clear();
+    }
+  }
+
+  getOffsets(gridRadius: number): Int16Array {
+    if (gridRadius === BANNER_CLOUDS_GRID_RADIUS) return DEFAULT_OFFSETS;
+    if (this.#customOffsetsRadius !== gridRadius || !this.#customOffsets) {
+      this.#customOffsetsRadius = gridRadius;
+      this.#customOffsets = buildConcentricOffsets(gridRadius);
+    }
+    return this.#customOffsets;
   }
 
   get(key: number): CachedSummitPlume | undefined {
@@ -195,21 +306,12 @@ export class BannerCloudsCellCache {
   clear(): void {
     this.#map.clear();
     this.#ringIdentity = '';
+    this.#hasScalarContext = false;
   }
 
   get size(): number {
     return this.#map.size;
   }
-}
-
-export interface PackBannerCloudsResult {
-  readonly skipReason: BannerCloudsSkipReason;
-  readonly visibleCount: number;
-  readonly cacheHit: boolean;
-  readonly probesThisFrame: number;
-  readonly windSpeedMps: number;
-  readonly windDirS: number;
-  readonly windDirU: number;
 }
 
 /**
@@ -236,49 +338,17 @@ export function packBannerCloudsInto(
   opts: BannerCloudsPackOptions = {},
 ): PackBannerCloudsResult {
   if (!ring || typeof ring !== 'object') {
-    return {
-      skipReason: 'uninitialized',
-      visibleCount: 0,
-      cacheHit: false,
-      probesThisFrame: 0,
-      windSpeedMps: 0,
-      windDirS: 1,
-      windDirU: 0,
-    };
+    return writeBannerCloudsResult(cache.result, 'uninitialized', 0, false, 0, 0, 1, 0);
   }
   if (!active || !(strength > 1e-4)) {
-    return {
-      skipReason: 'disabled',
-      visibleCount: 0,
-      cacheHit: false,
-      probesThisFrame: 0,
-      windSpeedMps: 0,
-      windDirS: 1,
-      windDirU: 0,
-    };
+    return writeBannerCloudsResult(cache.result, 'disabled', 0, false, 0, 0, 1, 0);
   }
   if (isWreckedRing(ring)) {
-    return {
-      skipReason: 'wrecked',
-      visibleCount: 0,
-      cacheHit: false,
-      probesThisFrame: 0,
-      windSpeedMps: 0,
-      windDirS: 1,
-      windDirU: 0,
-    };
+    return writeBannerCloudsResult(cache.result, 'wrecked', 0, false, 0, 0, 1, 0);
   }
   const density = finiteOr(ring.atmosphere?.density, 1);
   if (density <= BANNER_CLOUDS_VACUUM_DENSITY) {
-    return {
-      skipReason: 'vacuum',
-      visibleCount: 0,
-      cacheHit: false,
-      probesThisFrame: 0,
-      windSpeedMps: 0,
-      windDirS: 1,
-      windDirU: 0,
-    };
+    return writeBannerCloudsResult(cache.result, 'vacuum', 0, false, 0, 0, 1, 0);
   }
   if (
     !(widthPx > 0) ||
@@ -286,15 +356,7 @@ export function packBannerCloudsInto(
     !Number.isFinite(widthPx) ||
     !Number.isFinite(heightPx)
   ) {
-    return {
-      skipReason: 'zero-viewport',
-      visibleCount: 0,
-      cacheHit: false,
-      probesThisFrame: 0,
-      windSpeedMps: 0,
-      windDirS: 1,
-      windDirU: 0,
-    };
+    return writeBannerCloudsResult(cache.result, 'zero-viewport', 0, false, 0, 0, 1, 0);
   }
   if (
     !Number.isFinite(camAbsS) ||
@@ -304,28 +366,21 @@ export function packBannerCloudsInto(
     !(ring.widthM > 0) ||
     !(ring.radiusM > 0)
   ) {
-    return {
-      skipReason: 'invalid-view',
-      visibleCount: 0,
-      cacheHit: false,
-      probesThisFrame: 0,
-      windSpeedMps: 0,
-      windDirS: 1,
-      windDirU: 0,
-    };
+    return writeBannerCloudsResult(cache.result, 'invalid-view', 0, false, 0, 0, 1, 0);
   }
 
-  const wind = resolveBannerWind(ring, overrideWindSpeedMps, overrideWindDirRad);
+  const wind = resolveBannerWindInto(ring, cache.wind, overrideWindSpeedMps, overrideWindDirRad);
   if (wind.speedMps < BANNER_CLOUDS_MIN_WIND_MPS) {
-    return {
-      skipReason: 'calm-wind',
-      visibleCount: 0,
-      cacheHit: false,
-      probesThisFrame: 0,
-      windSpeedMps: wind.speedMps,
-      windDirS: wind.dirS,
-      windDirU: wind.dirU,
-    };
+    return writeBannerCloudsResult(
+      cache.result,
+      'calm-wind',
+      0,
+      false,
+      0,
+      wind.speedMps,
+      wind.dirS,
+      wind.dirU,
+    );
   }
 
   const cellSize = opts.cellSizeM ?? BANNER_CLOUDS_CELL_SIZE_M;
@@ -337,16 +392,23 @@ export function packBannerCloudsInto(
   const probeStep = opts.probeStepM ?? Math.max(24, cellSize * 0.34);
   const minSummitM = opts.minSummitM ?? BANNER_CLOUDS_MIN_SUMMIT_M;
   const minProminenceM = opts.minProminenceM ?? BANNER_CLOUDS_MIN_PROMINENCE_M;
-  const offsets =
-    gridRadius === BANNER_CLOUDS_GRID_RADIUS ? DEFAULT_OFFSETS : buildConcentricOffsets(gridRadius);
+  const offsets = cache.getOffsets(gridRadius);
 
   const circM = ring.circumferenceM;
   const halfW = ring.widthM * 0.5;
   const circCells = Math.max(1, Math.round(circM / cellSize));
   const seedLo = Number(BigInt.asUintN(32, ring.seed));
   const windBucket = Math.round(wind.dirRad * 100);
-  const ringKey = `${ring.seed}:${ring.generator ?? ''}:${ring.ends ?? 'rim'}:${ring.bands ?? 0}:${cellSize}:${minSummitM}:${minProminenceM}:${windBucket}`;
-  cache.syncContext(ringKey);
+  cache.syncParams(
+    ring.seed,
+    ring.generator ?? '',
+    ring.ends ?? 'rim',
+    ring.bands ?? 0,
+    cellSize,
+    minSummitM,
+    minProminenceM,
+    windBucket,
+  );
 
   const camCellI = Math.floor(floorMod(camAbsS, circM) / cellSize);
   const camCellJ = Math.floor(camU / cellSize);
@@ -491,13 +553,14 @@ export function packBannerCloudsInto(
     visibleCount++;
   }
 
-  return {
-    skipReason: visibleCount > 0 ? 'ok' : 'no-summits',
+  return writeBannerCloudsResult(
+    cache.result,
+    visibleCount > 0 ? 'ok' : 'no-summits',
     visibleCount,
-    cacheHit: allHits && probesThisFrame === 0,
+    allHits && probesThisFrame === 0,
     probesThisFrame,
-    windSpeedMps: wind.speedMps,
-    windDirS: wind.dirS,
-    windDirU: wind.dirU,
-  };
+    wind.speedMps,
+    wind.dirS,
+    wind.dirU,
+  );
 }
