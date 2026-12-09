@@ -73,9 +73,11 @@ const flag: FeatureFlag = {
         return;
       }
       if (!audioMod) {
-        void lazyModules.then(() => {
-          if (!disposed) triggerMoment(kind);
-        });
+        void lazyModules
+          .then(() => {
+            if (!disposed && audioMod) triggerMoment(kind);
+          })
+          .catch(() => {});
         return;
       }
       // Keep WCAG captions active even before user gesture unlocks Web Audio playback.
@@ -183,27 +185,24 @@ const flag: FeatureFlag = {
       if (moment) triggerMoment(moment);
     };
 
-    const lazyModules = Promise.all([import('@arcward/audio'), import('@arcward/light')]).then(
-      ([a, l]) => {
-        if (disposed) return;
-        audioMod = a;
-        lightMod = l;
-        lightScratch = l.createLightSample();
-        pollMoments();
-        if (timer === undefined) {
-          timer = setInterval(pollMoments, POLL_MS);
-        }
-      },
-    );
+    const lazyModules = Promise.all([
+      import('@arcward/audio'),
+      import('@arcward/light'),
+      import('@arcward/worldgen').catch(() => undefined),
+    ]).then(([a, l, w]) => {
+      if (disposed) return;
+      audioMod = a;
+      lightMod = l;
+      worldgenMod = w;
+      lightScratch = l.createLightSample();
+      pollMoments();
+      if (timer === undefined) {
+        timer = setInterval(pollMoments, POLL_MS);
+      }
+    });
     lazyModules.catch((err: unknown) => {
       if (!disposed) obs.error(err, { where: 'flag.audio-stings.init' });
     });
-
-    void import('@arcward/worldgen')
-      .then((w) => {
-        if (!disposed) worldgenMod = w;
-      })
-      .catch(() => {});
 
     const onGesture = () => {
       if (disposed || unlocked || typeof AudioContext === 'undefined') return;
