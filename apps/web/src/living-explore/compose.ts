@@ -1,7 +1,7 @@
-// Curated `?flags=living-explore` umbrella preset composition (Living Explore v3, #3455).
-// Pure, deterministic flag planner: composes the verified exploration core stack + lightweight
-// optical spectacles, strictly honors `no-<flag>` / `-<flag>` opt-outs, deduplicates against
-// explicit & default flags, and safely skips any flag not yet registered on `main` via `flagByName()`.
+// Curated `?flags=living-explore` umbrella preset composition (Living Explore v4, #3656).
+// Pure, deterministic flag planner: composes the verified exploration core stack + 14 lightweight
+// zero-HUD world-life & atmospheric spectacles, strictly honors `no-<flag>` / `-<flag>` opt-outs,
+// deduplicates against explicit & default flags, and safely skips any unregistered flag via `flagByName()`.
 import { parseFlags } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { AppOptions } from '../app.ts';
@@ -66,23 +66,45 @@ export function flagByName(
 }
 
 /**
- * Default always-safe optical spectacles wired into default `?flags=living-explore`.
- * Kept empty until dedicated `apps/web/src/flags/*.ts` wrappers wire each render pass
- * (`arch-optics`, `sun-shafts`, `shore-glow`, `hero-landmarks`) so the drawer never displays
- * placebo ON toggles (#2707).
+ * Lightweight, always-safe zero-HUD world-life & atmospheric spectacles included directly in
+ * default `?flags=living-explore`. Every flag maps to a live auto-discovered
+ * `packages/render/src/<name>/pass.ts` pass activated directly via
+ * `opts.workerFlags -> app.ts -> render.send({ type: 'init', flags }) -> enabledPasses()`
+ * (zero extra HUD widgets, zero layout overlap, coalesced Metal 3 render passes with strict
+ * 0-draw fast-skips outside their active time/biome/altitude).
  */
-export const LIVING_EXPLORE_DEFAULT_SPECTACLES: readonly string[] = [];
+export const LIVING_EXPLORE_DEFAULT_SPECTACLES: readonly string[] = [
+  'arch-optics',
+  'sun-shafts',
+  'shore-glow',
+  'hero-landmarks',
+  'sky-flocks',
+  'sea-traffic',
+  'coastal-surf',
+  'habitat-lights',
+  'geothermal-plumes',
+  'valley-mist',
+  'ice-halo',
+  'galactic-band',
+  'noctilucent',
+  'cloud-glory',
+];
 
 /**
- * Curated 18-flag "Living Explore v3" core game bundle:
+ * Curated 32-flag "Living Explore v4" core game bundle:
  * ergonomic interaction, brisk traversal, adaptive controls guide, contextual auto-HUD,
  * accessibility settings, adaptive contrast scrim, Tool Dock, Flag Hub, coupled living weather,
- * adaptive Audio Director + soundscape/ambience/stings, First Light, Photo Mode, Atlas & Survey.
+ * adaptive Audio Director + soundscape/ambience/stings, First Light, Photo Mode, Atlas & Survey,
+ * plus 14 lightweight always-safe zero-HUD world-life & atmospheric spectacles (`arch-optics`,
+ * `sun-shafts`, `shore-glow`, `hero-landmarks`, `sky-flocks`, `sea-traffic`, `coastal-surf`,
+ * `habitat-lights`, `geothermal-plumes`, `valley-mist`, `ice-halo`, `galactic-band`,
+ * `noctilucent`, `cloud-glory`).
  *
  * `worldgen-notable-features` remains excluded by default (opt-in Debug toggle) so the debug cyan
  * banner never collides with `Captions: On`, and HUD tools (`ring-atlas`, `scenic-tour`,
- * `photo-studio`, `ring-minimap`, `agent-explorer`, `mcp-connect`) stay cleanly toggleable in the
- * categorized drawer so the default screen remains 100% uncluttered.
+ * `photo-studio`, `ring-minimap`, `field-guide`, `soaring-hud`, `sound-mixer`, `audio-compass`,
+ * `agent-explorer`, `mcp-connect`) stay cleanly toggleable in the categorized drawer so the
+ * default screen remains 100% uncluttered.
  */
 export const LIVING_EXPLORE_FLAGS: readonly string[] = [
   'interaction-v2',
@@ -110,9 +132,13 @@ const LIVING_EXPLORE_BUNDLE_SET: ReadonlySet<string> = new Set(LIVING_EXPLORE_FL
 
 /**
  * Confirmed merged flags that take effect directly in `@arcward/sim` / `@arcward/render` workers
- * without requiring a dedicated `apps/web/src/flags/<name>.ts` wrapper.
+ * via auto-discovered `packages/render/src/<name>/pass.ts` without requiring a dedicated
+ * `apps/web/src/flags/<name>.ts` wrapper.
  */
-export const LIVING_EXPLORE_WORKER_FLAGS: ReadonlySet<string> = new Set(['traversal-feel']);
+export const LIVING_EXPLORE_WORKER_FLAGS: ReadonlySet<string> = new Set([
+  'traversal-feel',
+  ...LIVING_EXPLORE_DEFAULT_SPECTACLES,
+]);
 
 export interface ExploreModePreset {
   readonly id: string;
@@ -121,13 +147,13 @@ export interface ExploreModePreset {
   readonly flags: readonly string[];
 }
 
-/** Four curated one-click Preset Packs displayed at the top of the Living Explore v3 drawer. */
+/** Four curated one-click Preset Packs displayed at the top of the Living Explore v4 drawer. */
 export const EXPLORE_PRESET_PACKS: readonly ExploreModePreset[] = [
   {
     id: 'cinematic-explore',
     label: 'Cinematic Explore',
     summary:
-      'Living Explore + arch optics, sun-shafts, shore glow, hero landmarks, living weather & thermal plumes.',
+      'Living Explore + HiFi optics, living sky/sea/shore fauna, thermal plumes & twilight atmospheric spectacles.',
     flags: [
       LIVING_EXPLORE_FLAG,
       'render-hifi',
@@ -144,6 +170,10 @@ export const EXPLORE_PRESET_PACKS: readonly ExploreModePreset[] = [
       'valley-mist',
       'galactic-band',
       'ice-halo',
+      'noctilucent',
+      'cloud-glory',
+      'coastal-surf',
+      'geothermal-plumes',
       'sky-flocks',
       'sea-traffic',
     ],
@@ -152,14 +182,16 @@ export const EXPLORE_PRESET_PACKS: readonly ExploreModePreset[] = [
     id: 'oneill-habitat-lab',
     label: "O'Neill Habitat Lab",
     summary:
-      'Living Explore + World Lab, O’Neill optics, microgravity telemetry, mini-map, 3D craft & thermals.',
+      'Living Explore + World Lab, O’Neill optics, microgravity telemetry, soaring HUD, mini-map, 3D craft & thermals.',
     flags: [
       LIVING_EXPLORE_FLAG,
       'world-lab',
       'oneill-cylinder',
       'habitat-telemetry',
+      'soaring-hud',
       'ring-minimap',
       'habitat-lights',
+      'geothermal-plumes',
       'models',
       'craft',
       'ring-thermals',
@@ -185,18 +217,22 @@ export const EXPLORE_PRESET_PACKS: readonly ExploreModePreset[] = [
     id: 'photography-tour',
     label: 'Photography & Tour',
     summary:
-      'Living Explore + Photo Studio, Scenic Flyover Tour, Ring Atlas, mini-map & golden-hour spectacles.',
+      'Living Explore + Photo Studio, Scenic Flyover Tour, Field Guide, Ring Atlas, mini-map & golden-hour optics.',
     flags: [
       LIVING_EXPLORE_FLAG,
       'photo-studio',
       'photo-mode',
       'scenic-tour',
+      'field-guide',
       'ring-atlas',
       'ring-minimap',
       'arch-optics',
       'sun-shafts',
       'shore-glow',
       'hero-landmarks',
+      'valley-mist',
+      'noctilucent',
+      'cloud-glory',
     ],
   },
 ];
@@ -286,6 +322,12 @@ export const EXPLORE_MODE_CATEGORIES: readonly ExploreModeCategory[] = [
         defaultInBundle: true,
       },
       {
+        flag: 'soaring-hud',
+        label: 'Soaring Flight HUD',
+        summary: 'Vertical variometer, thermal lift indicator & glide-ratio readout.',
+        defaultInBundle: false,
+      },
+      {
         flag: 'offline-cache',
         label: 'Offline Cache & Resume',
         summary: 'Pre-warm static assets & quick-resume your last exploration spot.',
@@ -322,6 +364,66 @@ export const EXPLORE_MODE_CATEGORIES: readonly ExploreModeCategory[] = [
         defaultInBundle: true,
       },
       {
+        flag: 'sky-flocks',
+        label: 'Soaring Sky Flocks',
+        summary: 'Ambient coastal & valley bird flocks gliding on ridge thermals.',
+        defaultInBundle: true,
+      },
+      {
+        flag: 'sea-traffic',
+        label: 'Coastal Sea Craft',
+        summary: 'Distant ring-sea skiffs & wake ribbons across sunlit straits.',
+        defaultInBundle: true,
+      },
+      {
+        flag: 'coastal-surf',
+        label: 'Coastal Breaking Surf',
+        summary: 'Procedural shoreline foaming surf crests & sunlit sea-spray mist.',
+        defaultInBundle: true,
+      },
+      {
+        flag: 'habitat-lights',
+        label: 'Habitat Night Lights',
+        summary: 'Nocturnal settlement & shoreline illumination across darkside horizons.',
+        defaultInBundle: true,
+      },
+      {
+        flag: 'geothermal-plumes',
+        label: 'Geothermal Steam Plumes',
+        summary: 'Volcanic fumarole steam columns & alpine hot-spring vents.',
+        defaultInBundle: true,
+      },
+      {
+        flag: 'valley-mist',
+        label: 'Valley Ground Mist',
+        summary: 'Low-lying dawn/dusk river-basin fog beneath sunlit ridges.',
+        defaultInBundle: true,
+      },
+      {
+        flag: 'ice-halo',
+        label: '22° Solar Ice Halo',
+        summary: 'High-altitude cirrus sundogs & crystalline ice-halo arcs.',
+        defaultInBundle: true,
+      },
+      {
+        flag: 'galactic-band',
+        label: 'Galactic Star Band',
+        summary: 'Luminous Milky Way nebula ribbon arcing across night skies.',
+        defaultInBundle: true,
+      },
+      {
+        flag: 'noctilucent',
+        label: 'Noctilucent Twilight Clouds',
+        summary: 'Electric-blue polar mesospheric ice ripples glowing at deep twilight.',
+        defaultInBundle: true,
+      },
+      {
+        flag: 'cloud-glory',
+        label: 'Aviation Cloud Glory',
+        summary: 'Anti-solar concentric diffraction corona ring over cloud decks.',
+        defaultInBundle: true,
+      },
+      {
         flag: 'weather-coupled',
         label: 'Living Weather',
         summary: 'World-coupled rainstorms, gusts & shifting cloud decks.',
@@ -334,45 +436,21 @@ export const EXPLORE_MODE_CATEGORIES: readonly ExploreModeCategory[] = [
         defaultInBundle: true,
       },
       {
+        flag: 'sound-mixer',
+        label: 'Soundscape Mixer',
+        summary: 'Live per-channel audio faders for ambience, weather, craft & stings.',
+        defaultInBundle: false,
+      },
+      {
+        flag: 'audio-compass',
+        label: '3D Audio Compass',
+        summary: 'Spatialized landmark & horizon chimes for eyes-free orientation.',
+        defaultInBundle: false,
+      },
+      {
         flag: 'thermal-plumes',
         label: 'Rising Thermal Plumes',
         summary: 'Sunlit mist & pollen updraft ribbons for soaring flight.',
-        defaultInBundle: false,
-      },
-      {
-        flag: 'valley-mist',
-        label: 'Valley Ground Mist',
-        summary: 'Low-lying dawn/dusk river-basin fog beneath sunlit ridges.',
-        defaultInBundle: false,
-      },
-      {
-        flag: 'galactic-band',
-        label: 'Galactic Star Band',
-        summary: 'Luminous Milky Way nebula ribbon arcing across night skies.',
-        defaultInBundle: false,
-      },
-      {
-        flag: 'ice-halo',
-        label: '22° Solar Ice Halo',
-        summary: 'High-altitude cirrus sundogs & crystalline ice-halo arcs.',
-        defaultInBundle: false,
-      },
-      {
-        flag: 'habitat-lights',
-        label: 'Habitat Night Lights',
-        summary: 'Nocturnal settlement & window-rib illumination inside O’Neill cylinders.',
-        defaultInBundle: false,
-      },
-      {
-        flag: 'sky-flocks',
-        label: 'Soaring Sky Flocks',
-        summary: 'Ambient coastal & valley bird flocks gliding on ridge thermals.',
-        defaultInBundle: false,
-      },
-      {
-        flag: 'sea-traffic',
-        label: 'Coastal Sea Craft',
-        summary: 'Distant ring-sea skiffs & wake ribbons across sunlit straits.',
         defaultInBundle: false,
       },
       {
@@ -403,6 +481,12 @@ export const EXPLORE_MODE_CATEGORIES: readonly ExploreModeCategory[] = [
         flag: 'scenic-tour',
         label: 'Guided Scenic Flyover',
         summary: 'World-aware 5-stop spline tour with instant player take-over.',
+        defaultInBundle: false,
+      },
+      {
+        flag: 'field-guide',
+        label: 'Naturalist Field Guide',
+        summary: 'Live biome, atmosphere, Coriolis & O’Neill astrophysics field cards.',
         defaultInBundle: false,
       },
       {
@@ -438,7 +522,7 @@ export const EXPLORE_MODE_CATEGORIES: readonly ExploreModeCategory[] = [
       {
         flag: 'world-lab',
         label: 'World Lab',
-        summary: 'Switch Ringworld, O’Neill Banded, Rama & 5 world generators.',
+        summary: 'Switch Ringworld, O’Neill Banded, Rama & 7 world generators.',
         defaultInBundle: false,
       },
       {
