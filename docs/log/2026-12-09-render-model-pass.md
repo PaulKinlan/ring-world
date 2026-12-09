@@ -84,3 +84,26 @@ change; CI decides).
 - Meshes are kept until the pass is destroyed; the store may want an evict call later.
 - Environment note: Playwright here expected chromium_headless_shell-1255 but 1243 is
   installed; I linked 1255 to 1243 locally to run browser tests.
+
+## 2026-12-09 12:55 UTC: per-model material names in the pass (#2320)
+
+Paul chose per-model material names (card, 12:14 UTC; decision
+`2026-12-09-per-model-material-names`). The pass now reads each model's role word
+(material/names.ts, PR #2322):
+
+- `ModelPass.setModelMaterials(models)` turns `materials` lists into role words; `setManifest`
+  calls it with `manifest.models`. Callers of `setModelSource` call it themselves.
+- Binding 2 of the models group: `modelRoles: array<u32>`, 257 words, slot 0 the identity and
+  slot m + 1 model m's. Uploaded only when it changes.
+- The model index reaches the shader in the integer part of the packed tint seed (slot 6):
+  after packing (JS and WASM paths alike) `#tagRoles` adds m + 1 to the copies of every model
+  whose word is not the identity, so models in the base order cost nothing and the WASM kernel
+  is unchanged. The vertex shader splits seed and slot, reads the word once per vertex and
+  passes it as a flat varying; `s.roles` is set for `modelSurface`, and the distant
+  `modelSurfaceMacro` / `modelRoughnessMacro` now use `modelMaterialRole` instead of the raw id.
+  Seeds keep 2^-14 resolution at most (enough for tint drift).
+- Test: a cube whose faces name materials in another order renders within 1e-3 of its
+  base-order twin, near (full surface) and past 100 m (macro path); with names cleared it
+  differs, so the test can fail.
+- GPU cost: one storage read per vertex and one flat varying; the `modelsGpuMs` (0.8 ms)
+  check still needs a real GPU (`needs-gpu-check`).

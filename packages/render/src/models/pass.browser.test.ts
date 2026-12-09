@@ -7,7 +7,8 @@
 // - the prepass writes depth, normal and motion, and the lit pass at depth 'equal' then
 //   draws the same pixels;
 // - the cube casts a shadow into the cascades (sampled the way shadowAt samples them);
-// - steady-state frames create no GPU objects.
+// - steady-state frames create no GPU objects;
+// - a model listing its material names in another order renders as its base-order twin.
 import {
   type DecodedModel,
   emptyViewState,
@@ -28,6 +29,7 @@ import { SHADOW_BINDING, SHADOW_UNIFORMS_WGSL } from '../shadows/layout.ts';
 import { ShadowResources } from '../shadows/resources.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { octEncode } from '../wgsl/octahedral.ts';
+import { MODEL_MATERIAL_SLOTS } from './material/palette.ts';
 import { MODEL_CASTER_WGSL, MODEL_SHADER_WGSL } from './model.wgsl.ts';
 import { MODELS_PASS_ORDER, ModelPass, flag as modelsFlag } from './pass.ts';
 
@@ -52,7 +54,8 @@ function normalize3(v: [number, number, number]): [number, number, number] {
 }
 
 /** A unit cube, base centred on the origin, in the model file's space (+y up, CCW out). */
-function cubeModel(): DecodedModel {
+/** A 1 m cube; `faceIds` (6, one per face) are the material ids in its masks, default all 0. */
+function cubeModel(faceIds: readonly number[] = [0, 0, 0, 0, 0, 0]): DecodedModel {
   type V = [number, number, number];
   // Normal n with tangents a, b where a x b = n, so (-a-b, a-b, a+b, -a+b) is CCW seen from outside.
   const faces: [V, V, V][] = [
@@ -98,7 +101,7 @@ function cubeModel(): DecodedModel {
     [1, 1],
     [-1, 1],
   ];
-  for (const [n, a, b] of faces) {
+  for (const [f, [n, a, b]] of faces.entries()) {
     const base = positions.length / 3;
     const [ex, ey] = octEncode(n[0], n[1], n[2]);
     for (const [ka, kb] of corners) {
@@ -109,7 +112,7 @@ function cubeModel(): DecodedModel {
       );
       normals.push(Math.round((ex * 2 - 1) * 32767), Math.round((ey * 2 - 1) * 32767));
       uvs.push(ka > 0 ? 65535 : 0, kb > 0 ? 65535 : 0);
-      masks.push(0, 255, 0, 0);
+      masks.push(faceIds[f] ?? 0, 255, 0, 0);
     }
     indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
   }
@@ -609,6 +612,55 @@ describe('ModelPass one frame (WebGPU)', () => {
         Math.abs((pristine[i + 2] as number) - (wrecked[i + 2] as number));
     }
     expect(delta).toBeGreaterThan(5);
+    expect(await r.settled()).toEqual([]);
+  });
+});
+
+describe('ModelPass per-model material names (WebGPU, #2320)', () => {
+  it('renders a model whose ids are in another order the same as its base-order twin', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const r = await rig();
+    // Base model: one base material per face, names in the base order (the identity).
+    const faceBase = [0, 1, 2, 3, 5, 6];
+    const base = cubeModel(faceBase);
+    // Twin: the same faces, but its own local ids name the materials in another order.
+    const twinNames = ['stone', 'marking', 'primary', 'accent', 'metal', 'secondary'];
+    const twin = cubeModel(
+      faceBase.map((b) => twinNames.indexOf(MODEL_MATERIAL_SLOTS[b] as string)),
+    );
+    r.pass.setModelSource((m) => (m === 0 ? base : m === 1 ? twin : null));
+    r.pass.setMaterial({ province: 'highland' });
+    r.pass.setRing({ ...r.ring, condition: 'weathered', seed: 7n });
+
+    async function draw(model: number, x: number, scale: number): Promise<Float32Array> {
+      const one = instances([x, 0, GROUND_Z, 0.4, scale, 1]);
+      one[5] = model;
+      r.pass.setInstances(one, 1);
+      r.litFrame();
+      return r.readColor();
+    }
+    function maxDiff(a: Float32Array, b: Float32Array): number {
+      let d = 0;
+      for (let i = 0; i < a.length; i++) {
+        d = Math.max(d, Math.abs((a[i] as number) - (b[i] as number)));
+      }
+      return d;
+    }
+
+    // Near (full surface) and far (past 100 m: the macro surface and roughness).
+    for (const [x, scale] of [
+      [CUBE_X, 2],
+      [130, 32],
+    ] as const) {
+      r.pass.setModelMaterials([{ materials: MODEL_MATERIAL_SLOTS }, { materials: twinNames }]);
+      const a = await draw(0, x, scale);
+      const b = await draw(1, x, scale);
+      expect(maxDiff(a, b)).toBeLessThan(1e-3);
+      // Without its names the twin's raw ids pick other materials: the check can fail.
+      r.pass.setModelMaterials(null);
+      const raw = await draw(1, x, scale);
+      expect(maxDiff(a, raw)).toBeGreaterThan(0.01);
+    }
     expect(await r.settled()).toEqual([]);
   });
 });

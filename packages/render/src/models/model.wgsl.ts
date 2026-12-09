@@ -50,6 +50,9 @@ struct ModelInstance {
 };
 @group(${group}) @binding(0) var<uniform> frame: FrameUniforms;
 @group(${group}) @binding(1) var<storage, read> modelInstances: array<ModelInstance>;
+// Material role words (material/names.ts), slot 0 the identity, slot m + 1 model m's. An
+// instance's tint seed carries its slot in the integer part (pass.ts #tagRoles).
+@group(${group}) @binding(2) var<storage, read> modelRoles: array<u32>;
 `;
 }
 
@@ -155,6 +158,8 @@ struct ModelSurfaceInput {
   masks: vec4<f32>,
   // 0..1 per instance (MODEL_INSTANCE_FIELD.tintSeed).
   tintSeed: f32,
+  // The model's material role word; 0 keeps local ids as base materials (unused here).
+  roles: u32,
 }
 
 struct ModelSurface {
@@ -192,6 +197,7 @@ struct ModelVOut {
   @location(4) modelPos: vec3<f32>,
   @location(5) @interpolate(flat) inst: vec3<f32>, // keepLo, keepHi, tintSeed
   @location(6) @interpolate(flat) up: vec3<f32>, // the ring's local up at the instance
+  @location(7) @interpolate(flat) roles: u32, // the model's material role word
 };
 
 @vertex
@@ -204,7 +210,9 @@ fn vs(v: ModelVertexIn) -> ModelVOut {
   out.normal = placed.normal;
   out.masks = v.masks;
   out.modelPos = v.position;
-  out.inst = vec3<f32>(inst.keepLo, inst.keepHi, inst.tintSeed);
+  let roleSlot = u32(max(floor(inst.tintSeed), 0.0));
+  out.inst = vec3<f32>(inst.keepLo, inst.keepHi, inst.tintSeed - f32(roleSlot));
+  out.roles = modelRoles[min(roleSlot, arrayLength(&modelRoles) - 1u)];
   out.up = placed.up;
   return out;
 }
@@ -236,7 +244,7 @@ const MODEL_MACRO_SURFACE_HELPERS_WGSL = /* wgsl */ `
 // Distant macro mirror of modelSurface() replacing high-frequency 3D mmFbm/mmNoise (88 hashes)
 // with analytical mean 0.5 while preserving palette, instance tint drift, edge wear, grime, dust and cover.
 fn modelSurfaceMacro(i: ModelSurfaceInput) -> ModelSurface {
-  let id = min(u32(round(i.masks.x * 255.0)), 7u);
+  let id = modelMaterialRole(u32(round(i.masks.x * 255.0)), i.roles);
   let ao = clamp(i.masks.y, 0.0, 1.0);
   let edge = clamp(i.masks.z, 0.0, 1.0);
   let seed = fract(i.tintSeed);
@@ -315,7 +323,7 @@ fn modelSurfaceMacro(i: ModelSurfaceInput) -> ModelSurface {
 }
 
 fn modelRoughnessMacro(i: ModelSurfaceInput) -> f32 {
-  let id = min(u32(round(i.masks.x * 255.0)), 7u);
+  let id = modelMaterialRole(u32(round(i.masks.x * 255.0)), i.roles);
   let ao = clamp(i.masks.y, 0.0, 1.0);
   let edge = clamp(i.masks.z, 0.0, 1.0);
   let seed = fract(i.tintSeed);
@@ -381,6 +389,7 @@ fn modelShadingOfDist(in: ModelVOut, frontFacing: bool, dist2: f32) -> ModelShad
   s.up = in.up;
   s.masks = in.masks;
   s.tintSeed = in.inst.z;
+  s.roles = in.roles;
 ${evalSurf}
   var out: ModelShading;
   out.surf = surf;
@@ -399,6 +408,7 @@ fn modelPrepassRoughness(in: ModelVOut, n: vec3<f32>, dist2: f32) -> f32 {
   s.up = in.up;
   s.masks = in.masks;
   s.tintSeed = in.inst.z;
+  s.roles = in.roles;
 ${evalPrepassRough}
 }
 `;
