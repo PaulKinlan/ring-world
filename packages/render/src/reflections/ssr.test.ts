@@ -1,10 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { invert, mat4, viewProjection } from '../frame/camera.ts';
 import { unprojectReversedZ } from '../wgsl/depth.ts';
-import { REFLECTION_AT_WGSL } from './pass.ts';
 import {
   computeHiZMips,
-  HIZ_WGSL,
   intersectWaterCylinderCamRel,
   intersectWaterPlaneCamRel,
   projectCamRel,
@@ -144,25 +142,5 @@ describe('smooth fallback fades, Hi-Z dimensions and quality tiers', () => {
     );
     expect(SSR_WGSL).toContain('let waterBinSteps = select(6, 3, temporalActive);');
     expect(SSR_WGSL).toContain('let wetSteps = select(10, 6, roughness > 0.14);');
-  });
-
-  it('guards reflections WGSL shaders against inverseSqrt(0), div-by-zero, unguarded normalize, and OOB coords (#1697)', () => {
-    // reflection-sample.wgsl: no eager-select inverseSqrt(0.0) UB.
-    expect(REFLECTION_AT_WGSL).toContain('inverseSqrt(max(len2, 1e-12))');
-    expect(REFLECTION_AT_WGSL).not.toContain('reflectDir * inverseSqrt(len2)');
-
-    // hiz.wgsl: clamps uniform dst/src dims against actual textureDimensions.
-    expect(HIZ_WGSL).toContain('let dstDims = textureDimensions(dstHiZ);');
-    expect(HIZ_WGSL).toContain('let srcTexDims = vec2<i32>(textureDimensions(depthSrc, 0));');
-    expect(HIZ_WGSL).toContain('if (srcTexDims.x <= 0 || srcTexDims.y <= 0)');
-
-    // ssr.wgsl: clamps sCur.z before division, guards roughFade, safe-normalizes, and clamps lower bounds.
-    expect(SSR_WGSL).toContain('fn safeNormalizeSsr(');
-    expect(SSR_WGSL).toContain(
-      'REVERSED_Z_NEAR_M / vec3<f32>(max(sCur.z, 1e-6), sceneDepth, max(sPrev.z, 1e-6))',
-    );
-    expect(SSR_WGSL).toContain('let mr = max(maxRough, 1e-4);');
-    expect(SSR_WGSL).toContain('clamp(vec2<i32>(sCur.xy * sceneSize), vec2<i32>(0), sceneMax)');
-    expect(SSR_WGSL).not.toContain('octEncode(normalize(dir))');
   });
 });

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { skyPresetById } from '../sky/presets.ts';
 import { octDecode, octEncode } from '../wgsl/octahedral.ts';
+import { REFLECTION_AT_WGSL } from './pass.ts';
 import {
   buildProbeUniformData,
   DEFAULT_ARCH_BRIGHTNESS,
@@ -103,7 +104,9 @@ describe('octahedral sky-and-arch reflection probe helpers', () => {
     expect(out[28]).toBe(1); // Hillaire SkyViewLUT (#154) toggle
   });
 
-  it('guards probe.wgsl against pow(0), atan2(0,0), zero-length normalize, and unclamped dstMip size (#1697)', () => {
+  it('guards probe.wgsl and reflection-sample.wgsl against inverseSqrt(0), pow(0), atan2(0,0), zero-length normalize, and unclamped dstMip size (#1697)', () => {
+    expect(REFLECTION_AT_WGSL).toContain('inverseSqrt(max(len2, 1e-12))');
+    expect(REFLECTION_AT_WGSL).not.toContain('reflectDir * inverseSqrt(len2)');
     expect(PROBE_WGSL).toContain(
       'let sunCorona = select(0.0, pow(max(mu, 1e-6), 180.0), mu > 1e-6);',
     );
