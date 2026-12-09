@@ -33,7 +33,9 @@ export const WORLD_LAB_CSS = `
 }
 .aw-panel.aw-p-world-lab[hidden],
 html.aw-clean .aw-panel.aw-p-world-lab,
-.aw-ui.aw-clean .aw-panel.aw-p-world-lab {
+.aw-ui.aw-clean .aw-panel.aw-p-world-lab,
+body:has(.aw-ui.aw-clean) .aw-panel.aw-p-world-lab,
+body:has(.aw-ui.aw-clean) dialog.aw-worldlab-dialog {
   display: none;
 }
 .aw-ui button.aw-worldlab-open,
@@ -232,9 +234,9 @@ button.aw-worldlab-primary {
   .aw-p-world-lab *,
   dialog.aw-worldlab-dialog,
   dialog.aw-worldlab-dialog * {
-    transition: none !important;
-    animation: none !important;
-    scroll-behavior: auto !important;
+    transition: none;
+    animation: none;
+    scroll-behavior: auto;
   }
 }
 @media (forced-colors: active) {
@@ -372,16 +374,31 @@ const panel: Panel = {
     let genDescEl: HTMLParagraphElement | null = null;
     let urlCodeEl: HTMLElement | null = null;
     let returnFocusEl: HTMLElement | null = null;
+    let syncedClosed = true;
 
-    const hasOpenModal = (): boolean =>
-      typeof doc.querySelector === 'function' &&
-      (doc.querySelector('dialog[open]') !== null ||
-        doc.querySelector('[aria-modal="true"]:not([hidden])') !== null);
+    const hasOpenModal = (): boolean => {
+      if (typeof doc.querySelector !== 'function') return false;
+      try {
+        return (
+          doc.querySelector('dialog[open]') !== null ||
+          doc.querySelector('[aria-modal="true"]:not([hidden])') !== null
+        );
+      } catch {
+        return false;
+      }
+    };
 
-    const isClean = (): boolean =>
-      Boolean(
-        el.closest?.('.aw-ui.aw-clean') || doc.documentElement?.classList?.contains('aw-clean'),
-      );
+    const isClean = (): boolean => {
+      try {
+        return Boolean(
+          el.closest?.('.aw-ui.aw-clean') ||
+            doc.documentElement?.classList?.contains('aw-clean') ||
+            doc.querySelector?.('.aw-ui.aw-clean'),
+        );
+      } catch {
+        return false;
+      }
+    };
 
     const setStyleActive = (need: boolean) => {
       if (need === styleAcquired) return;
@@ -433,13 +450,10 @@ const panel: Panel = {
       genSelect.value = selection.generator;
     };
 
-    const closeDialog = () => {
-      if (!dialog) return;
-      if (dialog.open) {
-        if (typeof dialog.close === 'function') dialog.close();
-        else dialog.removeAttribute('open');
-      }
+    const syncClosedState = () => {
       if (openBtn) setAttr(openBtn, 'aria-expanded', 'false');
+      if (syncedClosed) return;
+      syncedClosed = true;
       const target = returnFocusEl?.isConnected ? returnFocusEl : openBtn;
       returnFocusEl = null;
       if (!destroyed && target?.isConnected && typeof target.focus === 'function') {
@@ -447,10 +461,20 @@ const panel: Panel = {
       }
     };
 
+    const closeDialog = () => {
+      if (!dialog) return;
+      if (dialog.open) {
+        if (typeof dialog.close === 'function') dialog.close();
+        else dialog.removeAttribute('open');
+      }
+      syncClosedState();
+    };
+
     const openDialog = () => {
       if (destroyed || !active || !dialog || dialog.open || isClean()) return;
       const prev = doc.activeElement as HTMLElement | null;
       returnFocusEl = prev && prev !== doc.body ? prev : openBtn;
+      syncedClosed = false;
       releaseForDialog(api, doc);
       populateGeneratorOptions();
       syncControls();
@@ -474,8 +498,8 @@ const panel: Panel = {
           'aria-haspopup': 'dialog',
           'aria-controls': dialogId,
           'aria-expanded': 'false',
-          'aria-keyshortcuts': 'Alt+Shift+W',
-          title: 'Open World Lab geometry & generator switcher (Alt+Shift+W)',
+          'aria-keyshortcuts': 'Alt+Shift+0',
+          title: 'Open World Lab geometry & generator switcher (Alt+Shift+0)',
         },
         'World Lab',
       ) as HTMLButtonElement;
@@ -672,6 +696,9 @@ const panel: Panel = {
         e.preventDefault();
         closeDialog();
       });
+      dlg.addEventListener('close', () => {
+        syncClosedState();
+      });
       dlg.addEventListener('keydown', (e) => {
         if (e.key === 'Escape' && !e.defaultPrevented) {
           e.preventDefault();
@@ -737,6 +764,7 @@ const panel: Panel = {
         e.defaultPrevented ||
         e.repeat ||
         e.isComposing ||
+        e.keyCode === 229 ||
         e.ctrlKey ||
         e.metaKey ||
         !e.altKey ||
@@ -744,13 +772,20 @@ const panel: Panel = {
       ) {
         return;
       }
-      if (e.code !== 'KeyW' && e.key !== 'W' && e.key !== 'w') return;
-      const composed = typeof e.composedPath === 'function' ? e.composedPath()[0] : undefined;
-      if (
-        isEditableTarget(e.target) ||
-        isEditableTarget(composed) ||
-        isEditableTarget(doc.activeElement)
-      ) {
+      if (e.code !== 'Digit0' && !(e.code === '' && e.key === '0')) return;
+      let composed: EventTarget | undefined;
+      try {
+        composed = typeof e.composedPath === 'function' ? e.composedPath()[0] : undefined;
+      } catch {
+        composed = undefined;
+      }
+      let activeEl: Element | null = null;
+      try {
+        activeEl = doc.activeElement;
+      } catch {
+        activeEl = null;
+      }
+      if (isEditableTarget(e.target) || isEditableTarget(composed) || isEditableTarget(activeEl)) {
         return;
       }
       if (isClean()) return;

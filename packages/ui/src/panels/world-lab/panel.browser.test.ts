@@ -23,7 +23,7 @@ function contrastRatio(fg: string, bg: string): number {
 }
 
 describe('world-lab panel', () => {
-  it('stays dormant until activated, opens on Alt+Shift+W with guards, switches presets/bands/generators, and launches', () => {
+  it('stays dormant until activated, opens on Alt+Shift+0 with guards, switches presets/bands/generators, and launches', async () => {
     const exitPointerLock = vi.fn();
     const releaseGameInput = vi.fn();
     const { panel, ui } = mountFake({ exitPointerLock, releaseGameInput });
@@ -47,17 +47,18 @@ describe('world-lab panel', () => {
       'dialog.aw-worldlab-dialog',
     ) as HTMLDialogElement;
     expect(openBtn).not.toBeNull();
+    expect(openBtn.getAttribute('aria-keyshortcuts')).toBe('Alt+Shift+0');
     expect(dialog.open).toBe(false);
 
     const openCs = getComputedStyle(openBtn);
     expect(contrastRatio(openCs.color, openCs.backgroundColor)).toBeGreaterThanOrEqual(4.5);
 
-    // Clean View blocks Alt+Shift+W.
+    // Clean View blocks Alt+Shift+0.
     ui.toggleCleanView?.(true);
     document.dispatchEvent(
       new KeyboardEvent('keydown', {
-        code: 'KeyW',
-        key: 'W',
+        code: 'Digit0',
+        key: '0',
         altKey: true,
         shiftKey: true,
         bubbles: true,
@@ -67,8 +68,7 @@ describe('world-lab panel', () => {
     expect(dialog.open).toBe(false);
     ui.toggleCleanView?.(false);
 
-    // Alt+Shift+W opens modal dialog, exits pointer lock, and releases input.
-    openBtn.focus();
+    // Legacy Alt+Shift+W does NOT collide with Starwell Beams; ignored here.
     document.dispatchEvent(
       new KeyboardEvent('keydown', {
         code: 'KeyW',
@@ -79,9 +79,63 @@ describe('world-lab panel', () => {
         cancelable: true,
       }),
     );
+    expect(dialog.open).toBe(false);
+
+    // Visible [aria-modal="true"] blocks Alt+Shift+0.
+    const modal = document.createElement('div');
+    modal.setAttribute('aria-modal', 'true');
+    document.body.append(modal);
+    document.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        code: 'Digit0',
+        key: '0',
+        altKey: true,
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    expect(dialog.open).toBe(false);
+    modal.remove();
+
+    // Alt+Shift+0 opens modal dialog, exits pointer lock, and releases input.
+    openBtn.focus();
+    document.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        code: 'Digit0',
+        key: '0',
+        altKey: true,
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
     expect(dialog.open).toBe(true);
     expect(exitPointerLock).toHaveBeenCalledTimes(1);
     expect(releaseGameInput).toHaveBeenCalledTimes(1);
+
+    // Native dialog.close() fires 'close' asynchronously -> syncs aria-expanded="false" and restores focus.
+    const closed = new Promise<void>((resolve) => {
+      dialog.addEventListener('close', () => resolve(), { once: true });
+    });
+    dialog.close();
+    await closed;
+    expect(dialog.open).toBe(false);
+    expect(openBtn.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(openBtn);
+
+    // Re-open with Alt+Shift+0 for interactive preset/band switching.
+    document.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        code: 'Digit0',
+        key: '0',
+        altKey: true,
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    expect(dialog.open).toBe(true);
 
     // Open Ring disables cylinder band buttons initially.
     const band6Btn = dialog.querySelector<HTMLButtonElement>(
