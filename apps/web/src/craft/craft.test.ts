@@ -194,4 +194,110 @@ describe('craft bridge and controller (#1054)', () => {
     );
     unregister();
   });
+
+  it('resets render state on mid-flight ring switch, rejects invalid tier, isolates throwing render/disposers, and sanitizes NaN telemetry (#1911)', () => {
+    const simListeners = new Map<string, Set<(m: never) => void>>();
+    const ringListeners = new Set<(next: { mode?: 'walk' | 'fly' }) => void>();
+    const simSent: unknown[] = [];
+    const renderSent: unknown[] = [];
+    let throwRender = false;
+    const app = {
+      sim: {
+        send: (msg: unknown) => simSent.push(msg),
+        on: (type: string, cb: (m: never) => void) => {
+          let set = simListeners.get(type);
+          if (!set) {
+            set = new Set();
+            simListeners.set(type, set);
+          }
+          set.add(cb);
+          return () => {
+            set.delete(cb);
+            if (type === 'view') throw new Error('disposer failed');
+          };
+        },
+      },
+      render: {
+        send: (msg: unknown) => {
+          if (throwRender) throw new Error('render port detached');
+          renderSent.push(msg);
+        },
+      },
+      onRingChange: (cb: (next: { mode?: 'walk' | 'fly' }) => void) => {
+        ringListeners.add(cb);
+        return () => ringListeners.delete(cb);
+      },
+    } as unknown as App;
+
+    const unregister = registerCraftBridge(app, {
+      setCraftTier: vi.fn(),
+      setCraftReducedMotion: vi.fn(),
+    });
+    const ctrl = createCraftController(app);
+    const seenSub: UiCraftState[] = [];
+    const unsub = subscribeCraftTelemetry(app, (t) => seenSub.push(t));
+
+    // 1. Invalid runtime tier must not exit fly mode or send setCraftTier.
+    for (const cb of simListeners.get('view') ?? []) cb({ mode: 'fly' } as never);
+    ctrl.setCraftTier('invalid-tier' as unknown as 'ship');
+    expect(simSent).toEqual([]);
+
+    // 2. Non-finite telemetry fields are sanitized when forwarding to render worker.
+    for (const cb of simListeners.get('craft') ?? []) {
+      cb({
+        v: PROTOCOL_VERSION,
+        type: 'craft',
+        ...makeTelemetry({
+          tier: 'ship',
+          mounted: true,
+          speedMps: Number.NaN,
+          airDensity: Number.NaN,
+          effectiveG: Number.POSITIVE_INFINITY,
+          rollRad: Number.NaN,
+        }),
+      } as never);
+    }
+    expect(renderSent[renderSent.length - 1]).toEqual(
+      expect.objectContaining({
+        type: 'setCraftState',
+        tier: 'ship',
+        speedMps: 0,
+        airDensity: 1,
+        effectiveG: 1,
+        rollRad: 0,
+      }),
+    );
+
+    // 3. Throwing render.send() must not block sibling telemetry subscribers.
+    throwRender = true;
+    const prevCount = seenSub.length;
+    publishCraftTelemetry(app, makeTelemetry({ tier: 'flycycle', mounted: true }));
+    expect(seenSub.length).toBe(prevCount + 1);
+    throwRender = false;
+
+    // 4. Mid-flight onRingChange resets CraftPass render state immediately.
+    renderSent.length = 0;
+    for (const cb of ringListeners) cb({ mode: undefined });
+    expect(renderSent).toContainEqual(
+      expect.objectContaining({ type: 'setCraftState', tier: 'none', mounted: false }),
+    );
+    expect(readLatestCraftTelemetry(app)).toBeUndefined();
+
+    // 5. Throwing disposer during stop() still completes resetCraftRenderState cleanly.
+    for (const cb of simListeners.get('craft') ?? []) {
+      cb({
+        v: PROTOCOL_VERSION,
+        type: 'craft',
+        ...makeTelemetry({ tier: 'flycycle', mounted: true }),
+      } as never);
+    }
+    renderSent.length = 0;
+    expect(() => ctrl.stop()).not.toThrow();
+    expect(renderSent).toContainEqual(
+      expect.objectContaining({ type: 'setCraftState', tier: 'none', mounted: false }),
+    );
+
+    unsub();
+    unregister();
+  });
 });

@@ -60,7 +60,7 @@ export function computePredictiveFocusS(
   }
   const velS = Number.isFinite(telemetry.velS) ? telemetry.velS : 0;
   const velU = Number.isFinite(telemetry.velU) ? telemetry.velU : 0;
-  const speed = Math.sqrt(velS * velS + velU * velU);
+  const speed = Math.hypot(velS, velU);
   if (!Number.isFinite(speed) || speed < WEB_CRAFT_LOOKAHEAD_MIN_SPEED_MPS) {
     return currentS;
   }
@@ -68,8 +68,13 @@ export function computePredictiveFocusS(
   const horizonS = telemetry.tier === 'ship' ? 6.0 : telemetry.tier === 'flycycle' ? 3.5 : 1.5;
   const maxLeadM = Math.min(24_000, circumferenceM * 0.25);
   const rawLead = velS * horizonS * (telemetry.boostActive ? 1.25 : 1.0);
-  const clampedLead = Math.max(-maxLeadM, Math.min(maxLeadM, rawLead));
-  return floorMod(currentS + clampedLead, circumferenceM);
+  const clampedLead = Number.isFinite(rawLead)
+    ? Math.max(-maxLeadM, Math.min(maxLeadM, rawLead))
+    : velS >= 0
+      ? maxLeadM
+      : -maxLeadM;
+  const baseS = floorMod(currentS, circumferenceM);
+  return floorMod(baseS + clampedLead, circumferenceM);
 }
 
 interface PendingPrefetch {
@@ -105,7 +110,11 @@ export class CraftPrefetchController {
   reset(pool: CraftPrefetchPool | null): void {
     for (const req of this.#inFlight.values()) {
       req.cancelled = true;
-      pool?.cancel(req.id);
+      try {
+        pool?.cancel(req.id);
+      } catch {
+        // Isolate throwing cancel() implementations so all remaining jobs and maps still clear.
+      }
       this.#cancelled++;
     }
     this.#inFlight.clear();
@@ -116,6 +125,7 @@ export class CraftPrefetchController {
   /** Marks a tile as already resident (e.g. uploaded by TerrainPass) so prefetch skips it. */
   markResident(ringKey: RingKey, key: TileKey): void {
     if (this.#ringKey !== ringKey) return;
+    if (this.#completed.size >= 512) this.#completed.clear();
     this.#completed.add(tileKeyString(key));
   }
 
@@ -130,7 +140,13 @@ export class CraftPrefetchController {
     enabled: boolean,
     onComplete?: (result: GenResult) => void,
   ): number {
-    if (!enabled || !pool || requests.length === 0) {
+    if (!enabled || !pool) {
+      if (this.#inFlight.size > 0 || this.#completed.size > 0 || this.#ringKey !== null) {
+        this.reset(pool);
+      }
+      return 0;
+    }
+    if (requests.length === 0) {
       if (this.#inFlight.size > 0) this.reset(pool);
       return 0;
     }
@@ -180,11 +196,17 @@ export class CraftPrefetchController {
       void submitted.result.then(
         (res) => {
           if (entry.cancelled || this.#ringKey !== entry.ringKey) return;
-          this.#inFlight.delete(k);
+          if (this.#inFlight.get(k) === entry) {
+            this.#inFlight.delete(k);
+          }
           if (this.#completed.size >= 512) this.#completed.clear();
           this.#completed.add(k);
           this.#completedCount++;
-          onComplete?.(res);
+          try {
+            onComplete?.(res);
+          } catch {
+            // Isolate listener errors so prefetched tile completions never trigger unhandled rejections.
+          }
         },
         () => {
           if (this.#inFlight.get(k) === entry) {
