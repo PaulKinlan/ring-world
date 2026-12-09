@@ -7,6 +7,12 @@ import { buildTree, finishTree, type WaterNetwork } from './tree.ts';
 
 /** Build the network of one province. Pure: the same ring and id give the same network. */
 export function generateWaterNetwork(ctx: RingContext, provinceId: number): WaterNetwork {
+  if (!ctx?.spec) {
+    throw new RangeError('water network: invalid ring context');
+  }
+  if (!Number.isInteger(provinceId) || provinceId < 0 || provinceId > 0xffff_ffff) {
+    throw new RangeError(`water network: invalid provinceId (${provinceId})`);
+  }
   const { build: b, crossings, cascadeCell, terminal } = buildTree(ctx, provinceId);
   const finished = finishTree(b);
   const features = findFeatures(b, crossings, cascadeCell);
@@ -44,6 +50,12 @@ const cache = new Map<string, ArrayBuffer>();
  * key and province id). The returned buffer is the cache's own: copy it before transferring.
  */
 export function packedWaterNetwork(ctx: RingContext, provinceId: number): ArrayBuffer {
+  if (!ctx?.spec) {
+    throw new RangeError('water network: invalid ring context');
+  }
+  if (!Number.isInteger(provinceId) || provinceId < 0 || provinceId > 0xffff_ffff) {
+    throw new RangeError(`water network: invalid provinceId (${provinceId})`);
+  }
   const key = `${ctx.ringKey}#${provinceId}`;
   const hit = cache.get(key);
   if (hit) {

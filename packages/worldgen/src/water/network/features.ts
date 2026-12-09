@@ -34,6 +34,10 @@ export function findFeatures(
   crossings: readonly NetworkCrossing[],
   cascadeCell: number,
 ): Feature[] {
+  if (!b || !Number.isSafeInteger(b.n) || b.n <= 0 || !Number.isInteger(b.nx) || b.nx <= 0) {
+    return [];
+  }
+  if (!Number.isFinite(b.cellM) || b.cellM <= 0) return [];
   const found: (Feature & { score: number })[] = [];
   const centreS = (idx: number) => ((idx % b.nx) + 0.5) * b.cellM;
   const centreU = (idx: number) => (Math.floor(idx / b.nx) + 0.5) * b.cellM;
@@ -59,7 +63,8 @@ export function findFeatures(
     const kind = kindOf[c] as number;
     if (kind === 0) continue;
     const d = downIndex(b, c);
-    if (d >= 0 && kindOf[d] === kind) continue; // not the foot of its run
+    if (d < 0 || d >= b.n) continue;
+    if (kindOf[d] === kind) continue; // not the foot of its run
     let top = c;
     let guard = b.n;
     for (;;) {
@@ -69,6 +74,7 @@ export function findFeatures(
     }
     const drop = (b.level[top] as number) - (b.level[d] as number);
     const q = b.q[c] as number;
+    if (!Number.isFinite(drop) || !Number.isFinite(q)) continue;
     found.push({
       kind,
       cell: c,
@@ -81,18 +87,19 @@ export function findFeatures(
   }
 
   // A river entering below its crossing falls at the border.
-  for (const x of crossings) {
-    if (x.dir !== 0 || x.cell < 0) continue;
+  for (const x of crossings ?? []) {
+    if (x.dir !== 0 || !Number.isInteger(x.cell) || x.cell < 0 || x.cell >= b.n) continue;
     const drop = x.heightM - (b.level[x.cell] as number);
-    if (drop < WATERFALL_DROP_M) continue;
+    if (!Number.isFinite(drop) || drop < WATERFALL_DROP_M) continue;
+    const q = Number.isFinite(x.dischargeM3s) ? x.dischargeM3s : 0;
     found.push({
       kind: FEATURE_KIND.waterfall,
       cell: x.cell,
       sRelM: centreS(x.cell),
       uRelM: centreU(x.cell),
       dropM: drop,
-      dischargeM3s: x.dischargeM3s,
-      score: drop * x.dischargeM3s,
+      dischargeM3s: q,
+      score: drop * q,
     });
   }
 
@@ -109,7 +116,13 @@ export function findFeatures(
     }));
 
   const node = b.node;
-  if (node.cascade !== 0 && cascadeCell >= 0) {
+  if (
+    node &&
+    node.cascade !== 0 &&
+    Number.isInteger(cascadeCell) &&
+    cascadeCell >= 0 &&
+    cascadeCell < b.n
+  ) {
     kept.push({
       kind: node.cascade === 1 ? FEATURE_KIND.rimCascade : FEATURE_KIND.dryCascade,
       cell: cascadeCell,

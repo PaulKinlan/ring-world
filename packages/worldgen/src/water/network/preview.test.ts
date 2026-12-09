@@ -101,4 +101,47 @@ describe('water network preview', () => {
       );
     }
   }, 120_000);
+
+  it('guards empty dimensions, non-finite maxSide/cellM, zero discharge, invalid flow codes, and OOB crossings', () => {
+    expect(renderNetwork(null as never)).toEqual({ width: 0, height: 0, rgba: new Uint8Array(0) });
+    const net = showcaseProvince('preview-guards', 'small');
+    expect(renderNetwork({ ...net, nx: 0, ny: 0 })).toEqual({
+      width: 0,
+      height: 0,
+      rgba: new Uint8Array(0),
+    });
+
+    const zeroQ = new Float32Array(net.dischargeM3s.length);
+    const badGround = Float32Array.from(net.groundM);
+    badGround[0] = Number.NaN;
+    const badDown = Uint8Array.from(net.down);
+    badDown[0] = 255;
+    const pic = renderNetwork(
+      {
+        ...net,
+        cellM: 0,
+        groundM: badGround,
+        dischargeM3s: zeroQ,
+        down: badDown,
+        crossings: [
+          ...net.crossings,
+          {
+            dir: 0,
+            from: 0,
+            to: 1,
+            cell: net.nx * net.ny + 99,
+            sM: 0,
+            uM: 0,
+            heightM: 10,
+            dischargeM3s: 1,
+            ephemeral: false,
+          },
+        ],
+      },
+      Number.NaN,
+    );
+    expect(pic.width).toBeGreaterThan(0);
+    expect(pic.height).toBeGreaterThan(0);
+    expect(pic.rgba.length).toBe(pic.width * pic.height * 4);
+  });
 });

@@ -44,6 +44,11 @@ export interface Crossing {
  * drain into `to`. Symmetric: `crossingBetween(ctx, a, b)` equals `crossingBetween(ctx, b, a)`.
  */
 export function crossingBetween(ctx: RingContext, idA: number, idB: number): Crossing | null {
+  if (!ctx?.spec || !Number.isInteger(idA) || idA < 0 || !Number.isInteger(idB) || idB < 0) {
+    return null;
+  }
+  const circ = ctx.spec.circumferenceM;
+  if (!Number.isFinite(circ) || circ <= 0) return null;
   const a = provinceNode(ctx, idA);
   const b = provinceNode(ctx, idB);
   let from: number;
@@ -63,11 +68,15 @@ export function crossingBetween(ctx: RingContext, idA: number, idB: number): Cro
   if (!p) return null;
   // The ground at the border (builder layout and rim, no local terrain), kept inside the
   // pair's height interval.
-  const lo =
-    (dn.sea ? SEA_LEVEL_M : dn.repM) + CROSSING_MARGIN * (up.repM - Math.max(dn.repM, SEA_LEVEL_M));
-  const hi = up.repM - CROSSING_MARGIN * (up.repM - Math.max(dn.repM, SEA_LEVEL_M));
-  const heightM = clamp(coarseHeightAtUnits(ctx, p.x, p.y), lo, hi);
-  const sM = floorMod(p.x * unitS(ctx), ctx.spec.circumferenceM);
+  const dnFloor = Math.max(dn.repM, SEA_LEVEL_M);
+  const step = Math.max(0, up.repM - dnFloor);
+  const lo = (dn.sea ? SEA_LEVEL_M : dn.repM) + CROSSING_MARGIN * step;
+  const hi = up.repM - CROSSING_MARGIN * step;
+  const minH = Math.min(lo, hi);
+  const maxH = Math.max(lo, hi);
+  const rawH = coarseHeightAtUnits(ctx, p.x, p.y);
+  const heightM = Number.isFinite(rawH) ? clamp(rawH, minH, maxH) : minH;
+  const sM = floorMod(p.x * unitS(ctx), circ);
   return {
     from,
     to,
@@ -84,6 +93,9 @@ export function provinceCrossings(
   ctx: RingContext,
   id: number,
 ): { inflows: Crossing[]; outflow: Crossing | null } {
+  if (!ctx?.spec || !Number.isInteger(id) || id < 0) {
+    return { inflows: [], outflow: null };
+  }
   const node = provinceNode(ctx, id);
   const inflows: Crossing[] = [];
   for (const nb of node.neighbours) {

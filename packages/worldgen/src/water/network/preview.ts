@@ -34,7 +34,7 @@ function landColour(h: number): Rgb {
     [2200, [190, 186, 180]],
     [3200, [245, 245, 245]],
   ];
-  if (h <= 0) return stops[0]?.[1] as Rgb;
+  if (!Number.isFinite(h) || h <= 0) return stops[0]?.[1] as Rgb;
   for (let i = 1; i < stops.length; i++) {
     const [h1, c1] = stops[i] as [number, Rgb];
     const [h0, c0] = stops[i - 1] as [number, Rgb];
@@ -52,7 +52,17 @@ function landColour(h: number): Rgb {
 
 /** Draw the network: ground shaded by height, sea, lakes, channels by discharge, features. */
 export function renderNetwork(net: WaterNetwork, maxSide = 900): Picture {
-  const px = Math.max(2, Math.floor(maxSide / Math.max(net.nx, net.ny)));
+  if (
+    !net ||
+    !Number.isInteger(net.nx) ||
+    net.nx <= 0 ||
+    !Number.isInteger(net.ny) ||
+    net.ny <= 0
+  ) {
+    return { width: 0, height: 0, rgba: new Uint8Array(0) };
+  }
+  const safeMaxSide = Number.isFinite(maxSide) && maxSide > 0 ? maxSide : 900;
+  const px = Math.max(2, Math.floor(safeMaxSide / Math.max(net.nx, net.ny)));
   const width = net.nx * px;
   const height = net.ny * px;
   const rgba = new Uint8Array(width * height * 4);
@@ -102,24 +112,29 @@ export function renderNetwork(net: WaterNetwork, maxSide = 900): Picture {
   // relative to the largest in the province.
   let qMax = 0;
   let qMin = Number.POSITIVE_INFINITY;
-  for (let k = 0; k < net.nx * net.ny; k++) {
+  const n = net.nx * net.ny;
+  for (let k = 0; k < n; k++) {
     if ((net.flags[k] as number) & (CELL_RIVER | CELL_STREAM)) {
-      qMax = Math.max(qMax, net.dischargeM3s[k] as number);
-      qMin = Math.min(qMin, net.dischargeM3s[k] as number);
+      const qk = net.dischargeM3s[k] as number;
+      if (Number.isFinite(qk) && qk > 0) {
+        qMax = Math.max(qMax, qk);
+        qMin = Math.min(qMin, qk);
+      }
     }
   }
-  const logSpan = dlog(qMax / qMin + 1) || 1;
+  const safeQMin = Number.isFinite(qMin) && qMin > 0 ? qMin : 1;
+  const rawSpan = dlog(qMax / safeQMin + 1);
+  const logSpan = Number.isFinite(rawSpan) && rawSpan > 0 ? rawSpan : 1;
   for (let j = 0; j < net.ny; j++) {
     for (let i = 0; i < net.nx; i++) {
       const idx = j * net.nx + i;
       const f = net.flags[idx] as number;
       if ((f & (CELL_RIVER | CELL_STREAM)) === 0) continue;
       const code = net.down[idx] as number;
-      const q = net.dischargeM3s[idx] as number;
-      const r = Math.max(
-        0.5,
-        px * 0.55 * ((dlog(q / qMin + 1) / logSpan) * (dlog(q / qMin + 1) / logSpan)),
-      );
+      const rawQ = net.dischargeM3s[idx] as number;
+      const q = Number.isFinite(rawQ) && rawQ > 0 ? rawQ : 0;
+      const norm = dlog(q / safeQMin + 1) / logSpan;
+      const r = Math.max(0.5, px * 0.55 * (norm * norm));
       const colour: Rgb =
         f & CELL_EPHEMERAL
           ? [196, 160, 110]
@@ -130,8 +145,9 @@ export function renderNetwork(net: WaterNetwork, maxSide = 900): Picture {
               : [50, 110, 220];
       const x0 = (i + 0.5) * px;
       const y0 = (j + 0.5) * px;
-      const x1 = code < 8 ? (i + 0.5 + (DOWN_DI[code] as number)) * px : x0;
-      const y1 = code < 8 ? (j + 0.5 + (DOWN_DJ[code] as number)) * px : y0;
+      const hasDown = Number.isInteger(code) && code >= 0 && code < 8;
+      const x1 = hasDown ? (i + 0.5 + (DOWN_DI[code] as number)) * px : x0;
+      const y1 = hasDown ? (j + 0.5 + (DOWN_DJ[code] as number)) * px : y0;
       const steps = Math.ceil(dhypot(x1 - x0, y1 - y0)) + 1;
       for (let t = 0; t <= steps; t++) {
         disc(x0 + ((x1 - x0) * t) / steps, y0 + ((y1 - y0) * t) / steps, r, colour);
@@ -139,22 +155,25 @@ export function renderNetwork(net: WaterNetwork, maxSide = 900): Picture {
     }
   }
 
-  const toPx = (sRel: number, uRel: number) =>
-    [(sRel / net.cellM) * px, (uRel / net.cellM) * px] as const;
-  for (const f of net.features) {
-    const [x, y] = toPx(f.sRelM, f.uRelM);
-    const c: Rgb =
-      f.kind === FEATURE_KIND.waterfall
-        ? [230, 40, 40]
-        : f.kind === FEATURE_KIND.rapids
-          ? [250, 150, 30]
-          : f.kind === FEATURE_KIND.rimCascade
-            ? [230, 60, 230]
-            : [120, 60, 120];
-    disc(x, y, Math.max(2, px * (f.kind >= 3 ? 1.6 : 0.8)), c);
+  if (Number.isFinite(net.cellM) && net.cellM > 0) {
+    const toPx = (sRel: number, uRel: number) =>
+      [(sRel / net.cellM) * px, (uRel / net.cellM) * px] as const;
+    for (const f of net.features) {
+      if (!Number.isFinite(f.sRelM) || !Number.isFinite(f.uRelM)) continue;
+      const [x, y] = toPx(f.sRelM, f.uRelM);
+      const c: Rgb =
+        f.kind === FEATURE_KIND.waterfall
+          ? [230, 40, 40]
+          : f.kind === FEATURE_KIND.rapids
+            ? [250, 150, 30]
+            : f.kind === FEATURE_KIND.rimCascade
+              ? [230, 60, 230]
+              : [120, 60, 120];
+      disc(x, y, Math.max(2, px * (f.kind >= 3 ? 1.6 : 0.8)), c);
+    }
   }
   for (const c of net.crossings) {
-    if (c.cell < 0) continue;
+    if (!Number.isInteger(c.cell) || c.cell < 0 || c.cell >= n) continue;
     const i = c.cell % net.nx;
     const j = Math.floor(c.cell / net.nx);
     disc(
