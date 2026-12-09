@@ -139,12 +139,25 @@ function toRenderItem(v: VisibleWorldMarking): WorldMarkingRenderItem {
   };
 }
 
+function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
+  return (
+    pos !== null &&
+    pos !== undefined &&
+    Number.isFinite(pos.ts0) &&
+    Number.isFinite(pos.s) &&
+    Number.isFinite(pos.u) &&
+    Number.isFinite(pos.h)
+  );
+}
+
 function movedEnough(spec: RingSpec, a: RingPos | null, b: RingPos): boolean {
   if (!a) return true;
+  if (!Number.isFinite(spec.circumferenceM) || spec.circumferenceM <= 0) return true;
   const ds = deltaPosS(a, b, spec.circumferenceM);
   const du = b.u - a.u;
   const dh = b.h - a.h;
-  return ds * ds + du * du + dh * dh >= RENDER_RESYNC_DIST_M * RENDER_RESYNC_DIST_M;
+  const d2 = ds * ds + du * du + dh * dh;
+  return !Number.isFinite(d2) || d2 >= RENDER_RESYNC_DIST_M * RENDER_RESYNC_DIST_M;
 }
 
 /**
@@ -176,6 +189,7 @@ export function attachWorldMarkings(
 
   let stopped = false;
   let loadGen = 0;
+  let ringDirty = false;
   let toggleNonce = 0;
   let statusNonce = 0;
   let activeSpec: RingSpec | undefined = app.spec;
@@ -219,11 +233,21 @@ export function attachWorldMarkings(
     readonly pitch: number;
   } | null => {
     const live = app.readLiveView();
-    if (live) {
+    if (
+      live &&
+      isFinitePos(live.pos) &&
+      Number.isFinite(live.look[0]) &&
+      Number.isFinite(live.look[1])
+    ) {
       return { pos: live.pos, yaw: live.look[0], pitch: live.look[1] };
     }
     const snap = app.readCurrentView?.();
-    if (snap) {
+    if (
+      snap &&
+      isFinitePos(snap.pos) &&
+      Number.isFinite(snap.look[0]) &&
+      Number.isFinite(snap.look[1])
+    ) {
       return { pos: snap.pos, yaw: snap.look[0], pitch: snap.look[1] };
     }
     if (lastViewPos) {
@@ -301,6 +325,11 @@ export function attachWorldMarkings(
 
   const loadRing = async (spec: RingSpec): Promise<void> => {
     const gen = ++loadGen;
+    const prevRingKey = activeRingKey;
+    if (prevRingKey) {
+      renderSender?.clear(prevRingKey);
+    }
+    ringDirty = false;
     activeSpec = spec;
     activeRingKey = ringKey(spec);
     log = new RingMarkingLog(activeRingKey);
@@ -308,13 +337,42 @@ export function attachWorldMarkings(
     lastStatus = null;
     lastSyncedPos = null;
     lastSyncedSimS = Number.NEGATIVE_INFINITY;
-    renderSender?.clear(activeRingKey);
+    if (activeRingKey !== prevRingKey) {
+      renderSender?.clear(activeRingKey);
+    }
     publish();
 
-    const snap = await store.load(activeRingKey, spec.circumferenceM, spec.widthM * 0.5);
+    let snap: Awaited<ReturnType<WorldMarkingStore['load']>> = null;
+    try {
+      snap = await store.load(activeRingKey, spec.circumferenceM, spec.widthM * 0.5);
+    } catch {
+      snap = null;
+    }
     if (stopped || gen !== loadGen || !log) return;
     if (snap) {
-      log.importSnapshot(snap, spec.circumferenceM, spec.widthM * 0.5);
+      if (ringDirty) {
+        const merged = new RingMarkingLog(activeRingKey);
+        if (merged.importSnapshot(snap, spec.circumferenceM, spec.widthM * 0.5)) {
+          for (const m of log.valuesUnsafe()) {
+            merged.applyStamp(
+              m.pos,
+              m.normal,
+              m.tangent,
+              m.radiusM,
+              m.stampId,
+              m.pigment,
+              m.sheltered,
+              m.createdSimS,
+              spec.circumferenceM,
+              m.author,
+            );
+          }
+          log = merged;
+          store.save(log.exportSnapshot());
+        }
+      } else {
+        log.importSnapshot(snap, spec.circumferenceM, spec.widthM * 0.5);
+      }
     }
     pushRenderDecals(true);
     publish();
@@ -349,11 +407,28 @@ export function attachWorldMarkings(
   const offRingChange = app.onRingChange?.((next) => {
     if (stopped) return;
     void store.flush();
-    spawnAnchor = { ...next.spawn };
-    lastViewPos = next.spawn;
-    lastLook = [next.look[0], next.look[1]];
+    spawnAnchor = isFinitePos(next.spawn) ? { ...next.spawn } : null;
+    lastViewPos = isFinitePos(next.spawn) ? next.spawn : null;
+    lastLook =
+      Array.isArray(next.look) &&
+      next.look.length >= 2 &&
+      Number.isFinite(next.look[0]) &&
+      Number.isFinite(next.look[1])
+        ? [next.look[0], next.look[1]]
+        : [0, 0];
     lastSimTimeS = Number.isFinite(next.timeS) ? next.timeS : 0;
     lastSimTick = Math.floor(lastSimTimeS * TICK_HZ);
+    if (!next.spec) {
+      loadGen++;
+      ringDirty = false;
+      if (activeRingKey) renderSender?.clear(activeRingKey);
+      activeSpec = undefined;
+      activeRingKey = '';
+      log = null;
+      lastStatus = null;
+      publish();
+      return;
+    }
     void loadRing(next.spec);
   });
 
@@ -371,12 +446,15 @@ export function attachWorldMarkings(
     if (!activeSpec || !log) return;
 
     if (detail.type === 'stamp') {
-      if (!isValidUiMarkingStampId(detail.stampId) || !isValidUiMarkingPigmentId(detail.pigment)) {
+      const validStamp = isValidUiMarkingStampId(detail.stampId);
+      const validPigment = isValidUiMarkingPigmentId(detail.pigment);
+      if (!validStamp || !validPigment) {
+        const reason: MarkingRejectReason = validStamp ? 'invalid-pigment' : 'invalid-stamp';
         obs.count('markings.rejected', 1);
-        obs.event('markings.rejected', { reason: 'invalid-catalog' });
+        obs.event('markings.rejected', { reason });
         lastStatus = {
           kind: 'error',
-          text: REJECT_MESSAGES['invalid-stamp'],
+          text: REJECT_MESSAGES[reason],
           nonce: ++statusNonce,
         };
         publish();
@@ -483,6 +561,7 @@ export function attachWorldMarkings(
         activeSpec.circumferenceM,
         MARKING_AUTHOR_LOCAL,
       );
+      ringDirty = true;
       lastPlaceTick = tick;
       obs.count('markings.place', 1);
       obs.event('markings.place', {
@@ -524,6 +603,7 @@ export function attachWorldMarkings(
       }
       const erased = log.applyErase(nearest.record.id, lastSimTimeS, MARKING_AUTHOR_LOCAL);
       if (!erased) return;
+      ringDirty = true;
       obs.count('markings.remove', 1);
       obs.event('markings.remove', { id: nearest.record.id });
       store.save(log.exportSnapshot());
@@ -556,9 +636,13 @@ export function attachWorldMarkings(
 
   const initialView = app.readCurrentView?.();
   if (initialView) {
-    lastViewPos = initialView.pos;
-    lastLook = [initialView.look[0], initialView.look[1]];
-    if (spawnAnchor === null) spawnAnchor = { ...initialView.pos };
+    if (isFinitePos(initialView.pos)) {
+      lastViewPos = initialView.pos;
+      if (spawnAnchor === null) spawnAnchor = { ...initialView.pos };
+    }
+    if (Number.isFinite(initialView.look[0]) && Number.isFinite(initialView.look[1])) {
+      lastLook = [initialView.look[0], initialView.look[1]];
+    }
     if (Number.isFinite(initialView.timeS)) {
       lastSimTimeS = initialView.timeS;
       lastSimTick = Math.floor(initialView.timeS * TICK_HZ);
@@ -566,10 +650,16 @@ export function attachWorldMarkings(
   } else {
     const live = app.readLiveView();
     if (live) {
-      lastViewPos = live.pos;
-      lastLook = [live.look[0], live.look[1]];
-      if (spawnAnchor === null) spawnAnchor = { ...live.pos };
-      lastSimTick = live.tick;
+      if (isFinitePos(live.pos)) {
+        lastViewPos = live.pos;
+        if (spawnAnchor === null) spawnAnchor = { ...live.pos };
+      }
+      if (Number.isFinite(live.look[0]) && Number.isFinite(live.look[1])) {
+        lastLook = [live.look[0], live.look[1]];
+      }
+      if (Number.isFinite(live.tick)) {
+        lastSimTick = live.tick;
+      }
     }
   }
 
@@ -584,21 +674,55 @@ export function attachWorldMarkings(
       if (stopped) return;
       stopped = true;
       loadGen++;
-      offView?.();
-      offRingChange?.();
-      doc?.removeEventListener(WORLD_MARKINGS_ACTION_EVENT, onAction);
-      win?.removeEventListener('keydown', onKeyDown);
-      renderSender?.clear();
-      if (ownsSender) {
-        renderSender?.close();
+      try {
+        offView?.();
+      } catch {
+        // Isolate teardown errors so subsequent cleanup always runs.
       }
-      doc?.dispatchEvent(
-        new CustomEvent<WorldMarkingsPanelDetail>(WORLD_MARKINGS_EVENT, {
-          detail: { active: false },
-        }),
-      );
+      try {
+        offRingChange?.();
+      } catch {
+        // Isolate teardown errors so subsequent cleanup always runs.
+      }
+      try {
+        doc?.removeEventListener(WORLD_MARKINGS_ACTION_EVENT, onAction);
+      } catch {
+        // Isolate teardown errors so subsequent cleanup always runs.
+      }
+      try {
+        win?.removeEventListener('keydown', onKeyDown);
+      } catch {
+        // Isolate teardown errors so subsequent cleanup always runs.
+      }
+      try {
+        renderSender?.clear();
+      } catch {
+        // Isolate teardown errors so subsequent cleanup always runs.
+      }
+      if (ownsSender) {
+        try {
+          renderSender?.close();
+        } catch {
+          // Isolate teardown errors so subsequent cleanup always runs.
+        }
+      }
+      try {
+        doc?.dispatchEvent(
+          new CustomEvent<WorldMarkingsPanelDetail>(WORLD_MARKINGS_EVENT, {
+            detail: { active: false },
+          }),
+        );
+      } catch {
+        // Isolate teardown errors so subsequent cleanup always runs.
+      }
       if (ownsStore) {
-        void store.flush().finally(() => store.dispose());
+        void store.flush().finally(() => {
+          try {
+            store.dispose();
+          } catch {
+            // Isolate dispose errors on teardown.
+          }
+        });
       } else {
         void store.flush();
       }

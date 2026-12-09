@@ -145,7 +145,8 @@ export function attachWorldMarkingsRenderBridge(
   };
 
   const bindPort = (port: MessagePort): void => {
-    if (activePort && activePort !== port) {
+    if (activePort === port) return;
+    if (activePort) {
       activePort.removeEventListener('message', onPortMessage);
       try {
         activePort.close();
@@ -158,6 +159,15 @@ export function attachWorldMarkingsRenderBridge(
     port.start?.();
   };
 
+  const safeRingKey = (spec: RingSpec | null | undefined): RingKey | null => {
+    if (!spec) return null;
+    try {
+      return ringKey(spec);
+    } catch {
+      return null;
+    }
+  };
+
   scope.addEventListener('message', (ev: MessageEvent) => {
     if (!isWorldMarkingsPortMessage(ev.data)) return;
     bindPort(ev.data.port);
@@ -168,7 +178,7 @@ export function attachWorldMarkingsRenderBridge(
       baseHooks.onInit?.(init);
     },
     onRing(spec: RingSpec) {
-      const nextKey = ringKey(spec);
+      const nextKey = safeRingKey(spec);
       const changed = activeRingKey !== nextKey;
       activeRingKey = nextKey;
       if (changed) {
@@ -177,7 +187,7 @@ export function attachWorldMarkingsRenderBridge(
       baseHooks.onRing?.(spec);
     },
     onPasses(passes: readonly RenderPass[], ring: RingSpec) {
-      activeRingKey = ringKey(ring);
+      activeRingKey = safeRingKey(ring);
       takers = passes.filter(takesMarkings);
       replayActive();
       baseHooks.onPasses?.(passes, ring);

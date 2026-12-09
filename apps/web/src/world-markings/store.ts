@@ -34,6 +34,7 @@ export interface WorldMarkingStore {
 export interface OpfsWritableLike {
   write(data: string): Promise<void>;
   close(): Promise<void>;
+  abort?(): Promise<void>;
 }
 
 export interface OpfsFileHandleLike {
@@ -121,7 +122,13 @@ function reportRejected(
 ): void {
   obs.count('markings.store.rejected', 1);
   obs.event('markings.store.rejected', { reason: info.reason });
-  cb?.(ringKey, info);
+  if (cb) {
+    try {
+      cb(ringKey, info);
+    } catch {
+      // Never allow observer errors to break snapshot load fallback.
+    }
+  }
 }
 
 /**
@@ -146,7 +153,9 @@ export function createWorldMarkingStore(opts: WorldMarkingStoreOptions = {}): Wo
 
   const memoryFallback = new Map<RingKey, WorldMarkingSnapshot>();
   const pending = new Map<RingKey, WorldMarkingSnapshot>();
+  const inFlightSnapshots = new Map<RingKey, WorldMarkingSnapshot>();
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let inFlightFlush: Promise<void> | null = null;
   let disposed = false;
 
   let activeBackend: WorldMarkingStorageBackend =
@@ -254,8 +263,14 @@ export function createWorldMarkingStore(opts: WorldMarkingStoreOptions = {}): Wo
         const writable = await fh.createWritable();
         try {
           await writable.write(JSON.stringify(snap));
-        } finally {
           await writable.close();
+        } catch (writeErr) {
+          try {
+            await writable.abort?.();
+          } catch {
+            // Ignore abort failures on already-aborted/closed streams.
+          }
+          throw writeErr;
         }
       }
       return true;
@@ -297,34 +312,55 @@ export function createWorldMarkingStore(opts: WorldMarkingStoreOptions = {}): Wo
     return batch;
   };
 
+  const flushOnce = async (): Promise<void> => {
+    while (pending.size > 0) {
+      const batch = drainPending();
+      for (const snap of batch) {
+        memoryFallback.set(snap.ringKey, snap);
+        inFlightSnapshots.set(snap.ringKey, snap);
+      }
+      try {
+        if (!opfsFailed) {
+          const ok = await writeOpfsBatch(batch);
+          if (ok) continue;
+        }
+        if (!idbFailed) {
+          if (openDb !== null) {
+            const ok = await writeIdbBatchSync(openDb, batch);
+            if (ok) continue;
+          } else {
+            const db = await ensureIdb();
+            if (db !== null) {
+              const ok = await writeIdbBatchSync(db, batch);
+              if (ok) continue;
+            }
+          }
+        }
+        activeBackend = 'memory';
+      } finally {
+        for (const snap of batch) {
+          if (inFlightSnapshots.get(snap.ringKey) === snap) {
+            inFlightSnapshots.delete(snap.ringKey);
+          }
+        }
+      }
+    }
+  };
+
   const flush = async (): Promise<void> => {
     if (timer !== undefined) {
       clearTimeout(timer);
       timer = undefined;
     }
+    while (inFlightFlush !== null) {
+      await inFlightFlush;
+    }
     if (pending.size === 0) return;
-    const batch = drainPending();
-    for (const snap of batch) {
-      memoryFallback.set(snap.ringKey, snap);
-    }
-
-    if (!opfsFailed) {
-      const ok = await writeOpfsBatch(batch);
-      if (ok) return;
-    }
-    if (!idbFailed) {
-      if (openDb !== null) {
-        const ok = await writeIdbBatchSync(openDb, batch);
-        if (ok) return;
-      } else {
-        const db = await ensureIdb();
-        if (db !== null) {
-          const ok = await writeIdbBatchSync(db, batch);
-          if (ok) return;
-        }
-      }
-    }
-    activeBackend = 'memory';
+    const run = flushOnce().finally(() => {
+      if (inFlightFlush === run) inFlightFlush = null;
+    });
+    inFlightFlush = run;
+    await run;
   };
 
   const onPageHide = (): void => {
@@ -338,8 +374,15 @@ export function createWorldMarkingStore(opts: WorldMarkingStoreOptions = {}): Wo
       circumferenceM: number,
       halfWidthM?: number,
     ): Promise<WorldMarkingSnapshot | null> {
-      if (disposed || ringKey.length === 0) return null;
-      const queued = pending.get(ringKey);
+      if (
+        disposed ||
+        ringKey.length === 0 ||
+        !Number.isFinite(circumferenceM) ||
+        circumferenceM <= 0
+      ) {
+        return null;
+      }
+      const queued = pending.get(ringKey) ?? inFlightSnapshots.get(ringKey);
       if (queued !== undefined) return queued;
 
       if (!opfsFailed) {
@@ -450,8 +493,13 @@ export function createWorldMarkingStore(opts: WorldMarkingStoreOptions = {}): Wo
         timer = undefined;
       }
       pending.clear();
+      inFlightSnapshots.clear();
       if (openDb !== null) {
-        openDb.close();
+        try {
+          openDb.close();
+        } catch {
+          // Ignore already-closed IndexedDB handles.
+        }
         openDb = null;
       }
       openDbPromise = null;
