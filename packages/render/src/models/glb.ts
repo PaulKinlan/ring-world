@@ -9,6 +9,12 @@ import {
   MODEL_VERTEX_LAYOUT,
   type ModelLodRange,
 } from '@arcward/core';
+import {
+  type GlbVertexBounds,
+  scanTightGlbPositionBounds,
+  unpackInterleavedGlbVertices,
+  verifyGlbIndicesRange,
+} from './glb-wasm.ts';
 
 const GLB_MAGIC = 0x46546c67; // 'glTF'
 const GLB_VERSION = 2;
@@ -397,6 +403,7 @@ export function readModelGlbWithLayout(bytes: ArrayBuffer): DecodedModelWithLayo
   let uvs: Uint16Array;
   let masks: Uint8Array;
   let interleavedVertexBytes: Uint8Array<ArrayBuffer> | null = null;
+  let boundsM: GlbVertexBounds;
 
   if (isTight) {
     // Zero-copy views directly into the input ArrayBuffer.
@@ -404,6 +411,7 @@ export function readModelGlbWithLayout(bytes: ArrayBuffer): DecodedModelWithLayo
     normalsOct = new Int16Array(bytes, nrmSpan.absOffset, vertexCount * 2);
     uvs = new Uint16Array(bytes, uvSpan.absOffset, vertexCount * 2);
     masks = new Uint8Array(bytes, maskSpan.absOffset, vertexCount * 4);
+    boundsM = scanTightGlbPositionBounds(positions);
   } else {
     const stride = MODEL_VERTEX_LAYOUT.strideBytes;
     const sameInterleavedBv =
@@ -421,50 +429,20 @@ export function readModelGlbWithLayout(bytes: ArrayBuffer): DecodedModelWithLayo
       );
     }
     interleavedVertexBytes = new Uint8Array(bytes, posSpan.absOffset, vertexCount * stride);
-    positions = new Float32Array(vertexCount * 3);
-    normalsOct = new Int16Array(vertexCount * 2);
-    uvs = new Uint16Array(vertexCount * 2);
-    masks = new Uint8Array(vertexCount * 4);
-    const srcU8 = new Uint8Array(bytes);
-    for (let i = 0; i < vertexCount; i++) {
-      const base = posSpan.absOffset + i * stride;
-      positions[i * 3] = dv.getFloat32(base, true);
-      positions[i * 3 + 1] = dv.getFloat32(base + 4, true);
-      positions[i * 3 + 2] = dv.getFloat32(base + 8, true);
-      normalsOct[i * 2] = dv.getInt16(base + 12, true);
-      normalsOct[i * 2 + 1] = dv.getInt16(base + 14, true);
-      uvs[i * 2] = dv.getUint16(base + 16, true);
-      uvs[i * 2 + 1] = dv.getUint16(base + 18, true);
-      masks[i * 4] = srcU8[base + 20] as number;
-      masks[i * 4 + 1] = srcU8[base + 21] as number;
-      masks[i * 4 + 2] = srcU8[base + 22] as number;
-      masks[i * 4 + 3] = srcU8[base + 23] as number;
-    }
-  }
-
-  // Validate finite vertex coordinates and compute tight bounds + origin-centred bounding radius.
-  let minX = Number.POSITIVE_INFINITY;
-  let minY = Number.POSITIVE_INFINITY;
-  let minZ = Number.POSITIVE_INFINITY;
-  let maxX = Number.NEGATIVE_INFINITY;
-  let maxY = Number.NEGATIVE_INFINITY;
-  let maxZ = Number.NEGATIVE_INFINITY;
-  let maxR2 = 0;
-  for (let i = 0; i < vertexCount; i++) {
-    const x = positions[i * 3] as number;
-    const y = positions[i * 3 + 1] as number;
-    const z = positions[i * 3 + 2] as number;
-    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
-      throw new Error(`model glb: non-finite vertex position at vertex ${i}`);
-    }
-    if (x < minX) minX = x;
-    if (y < minY) minY = y;
-    if (z < minZ) minZ = z;
-    if (x > maxX) maxX = x;
-    if (y > maxY) maxY = y;
-    if (z > maxZ) maxZ = z;
-    const r2 = x * x + y * y + z * z;
-    if (r2 > maxR2) maxR2 = r2;
+    const planarBuf = new ArrayBuffer(vertexCount * stride);
+    positions = new Float32Array(planarBuf, 0, vertexCount * 3);
+    normalsOct = new Int16Array(planarBuf, vertexCount * 12, vertexCount * 2);
+    uvs = new Uint16Array(planarBuf, vertexCount * 16, vertexCount * 2);
+    masks = new Uint8Array(planarBuf, vertexCount * 20, vertexCount * 4);
+    boundsM = unpackInterleavedGlbVertices(
+      bytes,
+      posSpan.absOffset,
+      vertexCount,
+      positions,
+      normalsOct,
+      uvs,
+      masks,
+    );
   }
 
   // Decode index buffer + LOD ranges (zero-copy view into `bytes`).
@@ -615,13 +593,7 @@ export function readModelGlbWithLayout(bytes: ArrayBuffer): DecodedModelWithLayo
     }));
   }
 
-  for (let i = 0; i < indices.length; i++) {
-    if ((indices[i] as number) >= vertexCount) {
-      throw new Error(
-        `model glb: vertex index ${indices[i]} out of range (vertexCount=${vertexCount})`,
-      );
-    }
-  }
+  verifyGlbIndicesRange(indices, vertexCount);
 
   return {
     model: {
@@ -631,11 +603,7 @@ export function readModelGlbWithLayout(bytes: ArrayBuffer): DecodedModelWithLayo
       masks,
       indices,
       lods,
-      boundsM: {
-        min: [minX, minY, minZ],
-        max: [maxX, maxY, maxZ],
-        radius: Math.sqrt(maxR2),
-      },
+      boundsM,
     },
     interleavedVertexBytes,
   };
