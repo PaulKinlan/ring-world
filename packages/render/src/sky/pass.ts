@@ -13,6 +13,7 @@ import {
 } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { obs } from '@arcward/obs';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { SKY_ARTIFICIAL_WGSL } from './artificial/index.ts';
 import { SKY_ATMOS_WGSL, skyVerticalTau } from './atmosphere.ts';
@@ -654,15 +655,36 @@ export class SkyPass implements RenderPass {
       pipeline = device.createRenderPipeline(this.#pipelineDesc(kindIdx));
       this.#pipelines[kindIdx] = pipeline;
     }
-    this.#color.view = ctx.colorView;
-    this.#depth.view = ctx.depthView;
-    const pass = ctx.encoder.beginRenderPass(this.#passDesc);
-    try {
-      pass.setPipeline(pipeline);
-      pass.setBindGroup(0, this.#bindGroup);
-      pass.draw(3);
-    } finally {
-      pass.end();
+    // Coalesce into the open depth-attached TBDR pass (e.g. TerrainPass / opaque stack, #1219).
+    const shared = (ctx as HifiFrameContext).sharedColorPass;
+    if (shared?.hasDepth) {
+      const fbW = Number.isFinite(ctx.width) ? Math.floor(ctx.width) : 0;
+      const fbH = Number.isFinite(ctx.height) ? Math.floor(ctx.height) : 0;
+      if (fbW > 0 && fbH > 0) {
+        if (typeof shared.encoder.setViewport === 'function') {
+          shared.encoder.setViewport(0, 0, fbW, fbH, 0, 1);
+        }
+        if (typeof shared.encoder.setScissorRect === 'function') {
+          shared.encoder.setScissorRect(0, 0, fbW, fbH);
+        }
+      }
+      shared.encoder.setPipeline(pipeline);
+      shared.encoder.setBindGroup(0, this.#bindGroup);
+      shared.encoder.draw(3);
+    } else {
+      this.#color.view = ctx.colorView;
+      this.#depth.view = ctx.depthView;
+      const pass = ctx.encoder.beginRenderPass(this.#passDesc);
+      try {
+        pass.setPipeline(pipeline);
+        pass.setBindGroup(0, this.#bindGroup);
+        pass.draw(3);
+      } finally {
+        pass.end();
+        const none = undefined as unknown as GPUTextureView;
+        this.#color.view = none;
+        this.#depth.view = none;
+      }
     }
 
     if (!this.#firstFrameEmitted) {

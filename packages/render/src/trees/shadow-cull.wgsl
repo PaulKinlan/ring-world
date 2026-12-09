@@ -16,14 +16,16 @@ const SHADOW_INV_65535: f32 = 1.0 / 65535.0;
 const SHADOW_INV_4096: f32 = 1.0 / 4096.0;
 
 struct ShadowCullConfig {
-  // xyz: unit direction towards the star (camera-relative local frame), w: casterReachM
+  // xyz: unit direction towards the star (camera-relative local frame), w: treeShadowReachM
   sunAndReach: vec4<f32>,
   // Per cascade (0..3): xyz = camera-relative sphere center (m), w = sphere radius (m)
   spheres: array<vec4<f32>, 4>,
-  // x: variantCount, y: chunkCount, z: maxVisible, w: cascadeCount (1..4)
+  // x: variantCount, y: chunkCount, z: maxVisible, w: cascadeCount (1..3)
   countsAndCaps: vec4<u32>,
-  // x: farCascadeMaxRank (in (0, 1] for cascade 3 thinning), yzw: reserved
+  // Per-cascade max normalized rank in [0, 1] (0 disables cascade)
   limits: vec4<f32>,
+  // Per-cascade maximum emitted shadow instances (#1198)
+  cascadeCaps: vec4<u32>,
 };
 
 struct ShadowVariantInfo {
@@ -111,9 +113,10 @@ fn evaluateShadowPacked(tile: ShadowCullTile, raw: vec4<u32>, needAngles: bool) 
     if ((tileMask & bit) == 0u) {
       continue;
     }
-    // On the furthest cascade (index 3, ~1.2 km), skip sub-texel saplings so major canopy trees
-    // keep crisp shadows without saturating the shared instance budget.
-    if (c == 3u && rankNorm > cfg.limits.x) {
+    // Per-cascade rank thinning keeps near cascades full while skipping sub-texel saplings
+    // on mid/far cascades (#1198).
+    let maxRank = cfg.limits[c];
+    if (maxRank <= 0.0 || rankNorm > maxRank) {
       continue;
     }
     let sph = cfg.spheres[c];
@@ -201,19 +204,23 @@ fn csShadowPrefix() {
   let cCount = min(cfg.countsAndCaps.w, SHADOW_MAX_CASCADES);
   var running: u32 = 0u;
   for (var c = 0u; c < cCount; c++) {
+    let cascadeLimit = cfg.cascadeCaps[c];
+    var cascadeUsed: u32 = 0u;
     for (var v = 0u; v < SHADOW_MAX_VARIANTS; v++) {
       let b = c * SHADOW_MAX_VARIANTS + v;
       let rawCount = atomicLoad(&counters[b]);
-      let avail = select(0u, maxVis - running, running < maxVis);
-      let capped = min(rawCount, avail);
+      let availGlobal = select(0u, maxVis - running, running < maxVis);
+      let availCascade = select(0u, cascadeLimit - cascadeUsed, cascadeUsed < cascadeLimit);
+      let capped = min(rawCount, min(availGlobal, availCascade));
       atomicStore(&counters[SHADOW_BASE_OFFSET + b], running);
       atomicStore(&counters[b], capped);
       running += capped;
+      cascadeUsed += capped;
 
       let vInfo = variants.entries[v];
-      // Use full LOD 0 mesh on Cascade 0 (near camera) for crisp frond/branch silhouettes,
-      // and simplified LOD 1 on Cascades 1..3 for fast distant shadow rasterization.
-      let useLod1 = c > 0u && vInfo.lods.w > 0u;
+      // Use simplified LOD 1 across all active shadow cascades (falling back to LOD 0 only when
+      // lod1IndexCount == 0) to keep PCF-filtered tree shadows crisp at 3-4x lower vertex cost (#1198).
+      let useLod1 = vInfo.lods.w > 0u;
       let idxCount = select(vInfo.lods.y, vInfo.lods.w, useLod1);
       let firstIdx = select(vInfo.lods.x, vInfo.lods.z, useLod1);
       let ao = b * 5u;

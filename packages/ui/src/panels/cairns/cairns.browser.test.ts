@@ -504,4 +504,30 @@ describe('ui/panels/cairns (Chromium)', () => {
     expect(reads).toBe(readsAfterStop);
     expect(btn?.hidden).toBe(true);
   });
+
+  it('preserves opaque WCAG pill styling on .aw-cairn-marker and hides pooled [hidden] markers over .aw-ui button (#1254)', () => {
+    const { root } = mountTestUi({ ts0: 0, s: 10, u: 0, h: 2, yaw: 0, pitch: 0 });
+    dispatchCairns({
+      active: true,
+      cairns: [makeCairnItem('wcag-cairn', { pos: { ts0: 1, s: 20, u: 0, h: 2 } })],
+      counts: { trail: 1, maxTrail: 64, beacon: 0, maxBeacon: 16 },
+    });
+
+    const markers = [...root.querySelectorAll<HTMLButtonElement>('.aw-cairn-marker')];
+    expect(markers.length).toBe(MAX_VISIBLE_CAIRN_MARKERS);
+
+    const visible = markers.find((m) => !m.hidden);
+    expect(visible).toBeDefined();
+    if (!visible) return;
+    const visStyle = getComputedStyle(visible);
+    expect(parseRgba(visStyle.backgroundColor)[3]).toBeGreaterThanOrEqual(0.9);
+    expect(contrastRatio(visStyle.color, visStyle.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+    expect(visStyle.borderRadius).toBe('999px');
+
+    const hiddenMarkers = markers.filter((m) => m.hidden);
+    expect(hiddenMarkers.length).toBe(MAX_VISIBLE_CAIRN_MARKERS - 1);
+    for (const hm of hiddenMarkers) {
+      expect(getComputedStyle(hm).display).toBe('none');
+    }
+  });
 });
