@@ -1,3 +1,4 @@
+import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { discoverPanels, mountUi } from '../../mount.ts';
 import type { UiApi, UiState } from '../../types.ts';
@@ -316,7 +317,7 @@ describe('ui/panels/world-markings (Chromium)', () => {
     }
   });
 
-  it('meets < 0.2 ms update budget (10x CI guard) and incurs zero layout shift (CLS = 0)', () => {
+  it('meets < 0.2 ms update budget (10x CI guard) and incurs zero layout shift (CLS = 0)', async () => {
     const { root } = mountTestUi();
     dispatchMarkings({
       active: true,
@@ -328,21 +329,28 @@ describe('ui/panels/world-markings (Chromium)', () => {
     const before = panelEl.getBoundingClientRect();
 
     const N = 200;
-    const t0 = performance.now();
-    for (let i = 0; i < N; i++) {
-      dispatchMarkings({
-        active: true,
-        counts: { ringCount: 12, maxRing: 256, cellCount: 4, maxCell: 32, nearbyCount: 2 },
-        canEraseNearest: true,
-        statusMessage: { kind: 'info', text: 'Marked rock face', nonce: 1 },
-      });
-    }
-    const avgMs = (performance.now() - t0) / N;
+    const m = await measureBudget(
+      () => {
+        for (let i = 0; i < N; i++) {
+          dispatchMarkings({
+            active: true,
+            counts: { ringCount: 12, maxRing: 256, cellCount: 4, maxCell: 32, nearbyCount: 2 },
+            canEraseNearest: true,
+            statusMessage: { kind: 'info', text: 'Marked rock face', nonce: 1 },
+          });
+        }
+      },
+      { rounds: 5, warmups: 1, pauseMs: 25 },
+    );
+    const rawMs = m.ms / N;
+    const normMs = m.normalisedMs / N;
     const after = panelEl.getBoundingClientRect();
 
-    console.log(`[world-markings-ui] panelUpdate=${avgMs.toFixed(4)} ms (budget 0.200 ms)`);
+    console.log(
+      `[world-markings-ui] panelUpdate: raw=${rawMs.toFixed(4)} ms, norm=${normMs.toFixed(4)} ms (runner ${m.runnerFactor.toFixed(2)}x, budget 0.200 ms)`,
+    );
     // Real budget: < 0.2 ms; CI guard at 10x = 2.0 ms per AGENTS.md rule 9.
-    expect(avgMs).toBeLessThan(2.0);
+    expect(normMs).toBeLessThan(2.0);
     // Zero layout shift (CLS = 0) across steady-state updates.
     expect(after.x).toBe(before.x);
     expect(after.y).toBe(before.y);

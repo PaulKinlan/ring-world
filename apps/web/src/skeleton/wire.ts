@@ -11,20 +11,48 @@ import { addressFromView } from '../world.ts';
 import { allFlags, type FeatureFlag, flagsOn } from './flags.ts';
 
 /**
- * Flags every worker gets by default; `?flags=no-<flag>` turns one off, and none of them
- * is written into the link. m1-integration (issue #40) switched the M1 features on here,
- * one per pull request: `render-sky` (the sky, star and arch with the real overview),
- * `render-atmosphere` (aerial perspective over everything drawn) and `render-terrain`
- * (the ground, from the worldgen workers), and the page overlay
- * `ui-onboarding-and-privacy` (ring panel and presets, time, share link, survey readout,
- * onboarding hints and the telemetry notice), which replaces the skeleton's hint and
- * status line. Page flags here are applied like a flag in the link. The debug grid, the skeleton's stand-in for
- * the ground, is no longer a default: `?flags=debug-grid` still draws it.
+ * The verified 16-pass M1.5 visual stack (decision `2026-12-08-default-m15-visual-stack`).
+ * Enabled by default on the game page AND expanded whenever `?flags=render-hifi` is requested.
+ * Passing `?flags=no-render-hifi` (or `?flags=-render-hifi`) turns the whole bundle off at once
+ * and falls back cleanly to legacy M1 `render-sky` + `render-atmosphere`; any individual pass
+ * can also be disabled with `?flags=no-<flag>` or `?flags=-<flag>`.
+ */
+export const M15_HIFI_VISUAL_FLAGS: readonly string[] = [
+  'render-hifi',
+  'atmo-hifi',
+  'surfaces',
+  'render-shadows',
+  'render-water',
+  'render-reflections',
+  'render-trees',
+  'render-ground-cover',
+  'render-clouds',
+  'render-ambient',
+  'micro-life',
+  'render-waterfalls',
+  'overview-skirt',
+  'sky-delighters',
+  'taa',
+  'render-post',
+];
+
+const M15_HIFI_VISUAL_SET = new Set<string>(M15_HIFI_VISUAL_FLAGS);
+
+/**
+ * Flags every worker gets by default; `?flags=no-<flag>` or `?flags=-<flag>` turns one off,
+ * and none of them is written into the link. `render-sky` and `render-atmosphere` stay in
+ * the list as automatic M1 fallbacks whenever `atmo-hifi` or `render-hifi` is turned off
+ * (`atmo-hifi`'s `configure()` strips them when Hillaire atmosphere is active).
+ * Desktop (`high`) gets the full M1.5 stack; mobile and `?q=low` scale down gracefully via
+ * each pass's built-in `low`-tier caps and `mobile-quality-tier`'s resolution governor.
+ * The debug grid, the skeleton's stand-in for the ground, is not a default:
+ * `?flags=debug-grid` still draws it.
  */
 export const SKELETON_DEFAULT_FLAGS: readonly string[] = [
   'render-sky',
   'render-atmosphere',
   'render-terrain',
+  ...M15_HIFI_VISUAL_FLAGS,
   'ui-onboarding-and-privacy',
   // Phone mode (task mobile-shell, #378): installs only on coarse-pointer devices.
   'mobile-shell',
@@ -36,6 +64,46 @@ export const SKELETON_DEFAULT_FLAGS: readonly string[] = [
   'input-touch-and-drag-look',
   'ui-mobile-layout',
 ];
+
+/** True when `requested` explicitly opts out of `flag` via `no-<flag>` or `-<flag>`. */
+export function isFlagDisabled(requested: ReadonlySet<string>, flag: string): boolean {
+  return requested.has(`no-${flag}`) || requested.has(`-${flag}`);
+}
+
+/**
+ * Resolves the default + umbrella-expanded flags for `startSkeleton`:
+ * - Starts from `SKELETON_DEFAULT_FLAGS` (with the verified M1.5 visual stack on by default).
+ * - `?flags=no-render-hifi` / `-render-hifi` suppresses all `M15_HIFI_VISUAL_FLAGS` at once
+ *   (unless `render-hifi` itself is also requested), letting M1 `render-sky` + `render-atmosphere`
+ *   step back in cleanly.
+ * - `?flags=render-hifi` expands every non-disabled entry in `M15_HIFI_VISUAL_FLAGS` as a true
+ *   umbrella preset.
+ * - Individual default flags can be disabled via `no-<flag>` or `-<flag>`.
+ */
+export function resolveSkeletonDefaultFlags(requested: ReadonlySet<string>): string[] {
+  const hifiRequested = requested.has('render-hifi');
+  const hifiDisabled = !hifiRequested && isFlagDisabled(requested, 'render-hifi');
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (f: string) => {
+    if (!seen.has(f)) {
+      seen.add(f);
+      out.push(f);
+    }
+  };
+  for (const f of SKELETON_DEFAULT_FLAGS) {
+    if (hifiDisabled && M15_HIFI_VISUAL_SET.has(f)) continue;
+    if (isFlagDisabled(requested, f)) continue;
+    add(f);
+  }
+  if (hifiRequested) {
+    for (const f of M15_HIFI_VISUAL_FLAGS) {
+      if (isFlagDisabled(requested, f)) continue;
+      add(f);
+    }
+  }
+  return out;
+}
 
 /** Shown once the first frame is drawn, until the player presses something. */
 export const SKELETON_HINT =
@@ -70,7 +138,7 @@ export function startSkeleton(
 ): Skeleton {
   const loc = opts.location ?? globalThis.location;
   const requested = parseFlags(loc.search);
-  const defaults = SKELETON_DEFAULT_FLAGS.filter((f) => !requested.has(`no-${f}`));
+  const defaults = resolveSkeletonDefaultFlags(requested);
   const on = flagsOn([...requested, ...defaults], flags);
   const boot: AppOptions = {
     ...opts,
