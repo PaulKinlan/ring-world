@@ -91,9 +91,25 @@ describe('craft-ghost recorder, champion synthesis & render-bridge', () => {
     }
   });
 
-  it('caps MAX_GHOST_SAMPLES safely, isolates localStorage, and sanitizes MessagePort payloads', () => {
+  it('caps MAX_GHOST_SAMPLES safely, isolates localStorage (including throwing getter), normalizes -0/+pi, and awaits MessagePort delivery', async () => {
     const rec = new GhostRecorder('test', 100_000);
-    for (let i = 0; i < MAX_GHOST_SAMPLES + 50; i++) {
+    rec.record(
+      0,
+      { ts0: 0, s: 0, u: -0, h: -0 },
+      { yaw: -Math.PI, pitch: -0, roll: -0, speed: -0, boostActive: false },
+    );
+    const first = rec.finish().samples[0];
+    expect(first).toBeTruthy();
+    if (first) {
+      expect(Object.is(first.uM, 0)).toBe(true);
+      expect(Object.is(first.hM, 0)).toBe(true);
+      expect(Object.is(first.pitch, 0)).toBe(true);
+      expect(Object.is(first.roll, 0)).toBe(true);
+      expect(Object.is(first.speed, 0)).toBe(true);
+      expect(first.yaw).toBeCloseTo(Math.PI, 4);
+    }
+
+    for (let i = 1; i < MAX_GHOST_SAMPLES + 50; i++) {
       rec.record(
         i * 100,
         { ts0: 0, s: i, u: 0, h: 20 },
@@ -119,6 +135,25 @@ describe('craft-ghost recorder, champion synthesis & render-bridge', () => {
     expect(loadPbGhost('amber', badStorage)).toBeNull();
     expect(savePbGhost(rec.finish(), badStorage)).toBe(false);
 
+    // Sandboxed iframe throwing globalThis.localStorage getter must not throw uncaught.
+    const prevStorageDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      get() {
+        throw new Error('SecurityError');
+      },
+    });
+    try {
+      expect(loadPbGhost('amber')).toBeNull();
+      expect(savePbGhost(rec.finish())).toBe(false);
+    } finally {
+      if (prevStorageDesc) {
+        Object.defineProperty(globalThis, 'localStorage', prevStorageDesc);
+      } else {
+        delete (globalThis as { localStorage?: unknown }).localStorage;
+      }
+    }
+
     const mem = new Map<string, string>();
     const okStorage = {
       getItem: (k: string) => mem.get(k) ?? null,
@@ -139,7 +174,7 @@ describe('craft-ghost recorder, champion synthesis & render-bridge', () => {
     });
     expect(capped?.trail?.length).toBe(CRAFT_GHOST_MAX_TRAIL_ITEMS);
 
-    // Bridge replay & close safety.
+    // Bridge async MessageChannel delivery + setReducedMotion verification.
     const ch = new MessageChannel();
     try {
       const listeners = new Map<string, Set<(ev: MessageEvent) => void>>();
@@ -154,6 +189,7 @@ describe('craft-ghost recorder, champion synthesis & render-bridge', () => {
         },
       };
       const setGhostPose = vi.fn();
+      const setReducedMotion = vi.fn();
       const hooks = attachCraftGhostRenderBridge(
         scope as unknown as Pick<WorkerScope, 'addEventListener'>,
       );
@@ -167,6 +203,7 @@ describe('craft-ghost recorder, champion synthesis & render-bridge', () => {
             encode: () => {},
             destroy: () => {},
             setGhostPose,
+            setReducedMotion,
           } as never,
         ],
         spec,
@@ -174,10 +211,26 @@ describe('craft-ghost recorder, champion synthesis & render-bridge', () => {
       for (const fn of listeners.get('message') ?? []) {
         fn({ data: { __arcwardCraftGhostPort: true, port: ch.port2 } } as MessageEvent);
       }
+      setGhostPose.mockClear();
+      setReducedMotion.mockClear();
+
       const sender = createCraftGhostSender(ch.port1);
       sender.setReducedMotion(true);
+      const { ringKey } = await import('@arcward/ringspec');
+      sender.send(
+        ringKey(spec),
+        { pos: { ts0: 0, s: 12, u: 0, h: 25 }, mode: 'champion' },
+        { active: true, reducedMotion: true },
+      );
+
+      await vi.waitFor(
+        () => {
+          expect(setReducedMotion).toHaveBeenCalledWith(true);
+          expect(setGhostPose).toHaveBeenCalledTimes(1);
+        },
+        { interval: 5 },
+      );
       sender.close();
-      expect(setGhostPose).toHaveBeenCalled();
     } finally {
       ch.port1.close();
       ch.port2.close();

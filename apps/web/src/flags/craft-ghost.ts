@@ -2,6 +2,7 @@
 // Enables Flycycle / Ship 10 Hz flight trajectory recording, Personal-Best / Ring-Champion
 // ghost replay, live +/- split-delta pill, and holographic CraftGhostPass rendering behind a
 // lazy import so default bare `/` boots incur zero bundle cost and zero GPU overhead.
+import { obs } from '@arcward/obs';
 import { defaultWorkers } from '../app.ts';
 import type { CraftGhostController } from '../craft-ghost/boot.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
@@ -83,7 +84,12 @@ const flag: FeatureFlag = {
         }
         controller = attachCraftGhost(app, ...(renderPort ? [{ renderPort }] : []));
       })
-      .catch(() => {
+      .catch((err) => {
+        try {
+          obs.error(err, { kind: 'craft_ghost.load' });
+        } catch {
+          // Isolate telemetry errors during flag load failure.
+        }
         closePortQuietly(renderPort);
       });
 

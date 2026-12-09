@@ -30,8 +30,9 @@ export interface CraftGhostController {
 
 const STYLE_ID = 'aw-craft-ghost-styles';
 
-function ensureStyles(doc: Document): void {
-  if (doc.getElementById(STYLE_ID)) return;
+function ensureStyles(doc: Document): HTMLStyleElement | null {
+  const existing = doc.getElementById(STYLE_ID);
+  if (existing) return existing as HTMLStyleElement;
   const style = doc.createElement('style');
   style.id = STYLE_ID;
   style.textContent = `
@@ -40,7 +41,7 @@ function ensureStyles(doc: Document): void {
   top: 98px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 40;
+  z-index: 15;
   display: inline-flex;
   align-items: center;
   gap: 10px;
@@ -93,6 +94,7 @@ body:has(.aw-ui.aw-clean) .aw-cg-pill {
 }
 `;
   (doc.head ?? doc.documentElement)?.appendChild(style);
+  return style;
 }
 
 export function isCleanViewActive(doc: Document | null | undefined): boolean {
@@ -159,13 +161,22 @@ export function attachCraftGhost(
   let reducedMotion = false;
   let lastHudMs = -1000;
 
-  ensureStyles(doc);
+  const styleEl = ensureStyles(doc);
   const host = doc.createElement('div');
   host.className = 'aw-cg-pill';
-  host.setAttribute('role', 'status');
-  host.setAttribute('aria-live', 'polite');
+
+  const onHostKeyDown = (e: KeyboardEvent): void => {
+    const isEsc = e.code === 'Escape' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey;
+    const isToggle = e.code === 'KeyR' && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey;
+    if (!isEsc && !isToggle) {
+      e.stopPropagation();
+    }
+  };
+  host.addEventListener('keydown', onHostKeyDown);
 
   const labelSpan = doc.createElement('span');
+  labelSpan.setAttribute('role', 'status');
+  labelSpan.setAttribute('aria-live', 'polite');
   const modeBtn = doc.createElement('button');
   modeBtn.type = 'button';
   modeBtn.className = 'aw-cg-btn';
@@ -224,6 +235,7 @@ export function attachCraftGhost(
   };
 
   const cycleMode = (): CraftGhostMode => {
+    if (stopped) return mode;
     if (mode === 'champion') {
       mode = 'record';
       playbackAnchorMs = null;
@@ -257,9 +269,10 @@ export function attachCraftGhost(
     return mode;
   };
 
-  modeBtn.addEventListener('click', () => {
+  const onModeClick = (): void => {
     cycleMode();
-  });
+  };
+  modeBtn.addEventListener('click', onModeClick);
 
   const onKeyDown = (e: KeyboardEvent): void => {
     if (stopped || e.defaultPrevented || e.repeat) return;
@@ -367,10 +380,17 @@ export function attachCraftGhost(
       unsubRing?.();
       win?.removeEventListener('keydown', onKeyDown);
       mql?.removeEventListener?.('change', onReducedMotionChange);
+      try {
+        host.removeEventListener('keydown', onHostKeyDown);
+        modeBtn.removeEventListener('click', onModeClick);
+      } catch {
+        // Ignore teardown listener removal errors on partial stubs.
+      }
       sender?.clear(activeKey || undefined);
       sender?.close();
       try {
         host.remove();
+        styleEl?.remove();
       } catch {
         // Ignore detached DOM errors.
       }

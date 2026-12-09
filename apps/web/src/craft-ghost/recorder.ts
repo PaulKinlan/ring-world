@@ -44,20 +44,23 @@ export interface SampledGhostPose {
 
 function quantize(v: number, decimals: number): number {
   const scale = 10 ** decimals;
-  return Math.round(v * scale) / scale;
+  const q = Math.round(v * scale) / scale;
+  return q === 0 ? 0 : q;
 }
 
 function clampFinite(v: unknown, lo: number, hi: number, fallback: number): number {
   if (typeof v !== 'number' || !Number.isFinite(v)) return fallback;
-  return Math.max(lo, Math.min(hi, v));
+  const c = Math.max(lo, Math.min(hi, v));
+  return c === 0 ? 0 : c;
 }
 
 function wrapAngleRad(a: number): number {
   if (!Number.isFinite(a)) return 0;
-  if (a > -Math.PI && a <= Math.PI) return a;
+  if (a > -Math.PI && a <= Math.PI) return a === 0 ? 0 : a;
   let r = (a + Math.PI) % TWO_PI;
-  if (r < 0) r += TWO_PI;
-  return r - Math.PI;
+  if (r <= 0) r += TWO_PI;
+  const out = r - Math.PI;
+  return out === 0 ? 0 : out;
 }
 
 function lerpAngleRad(a: number, b: number, t: number): number {
@@ -411,11 +414,13 @@ export function importGhostJson(json: string): GhostRecording | null {
 
 export function loadPbGhost(
   ringKeyStr: string,
-  storage: Pick<Storage, 'getItem'> | null | undefined = globalThis.localStorage,
+  storage?: Pick<Storage, 'getItem'> | null,
 ): GhostRecording | null {
-  if (!storage || typeof storage.getItem !== 'function' || !ringKeyStr) return null;
+  if (!ringKeyStr) return null;
   try {
-    const raw = storage.getItem(`${GHOST_PB_STORAGE_PREFIX}${ringKeyStr}`);
+    const store = storage === undefined ? globalThis.localStorage : storage;
+    if (!store || typeof store.getItem !== 'function') return null;
+    const raw = store.getItem(`${GHOST_PB_STORAGE_PREFIX}${ringKeyStr}`);
     if (!raw) return null;
     const loaded = importGhostJson(raw);
     return loaded && loaded.ringKey === ringKeyStr ? loaded : null;
@@ -426,11 +431,13 @@ export function loadPbGhost(
 
 export function savePbGhost(
   recording: Readonly<GhostRecording>,
-  storage: Pick<Storage, 'setItem'> | null | undefined = globalThis.localStorage,
+  storage?: Pick<Storage, 'setItem'> | null,
 ): boolean {
-  if (!storage || typeof storage.setItem !== 'function' || !recording.ringKey) return false;
+  if (!recording.ringKey) return false;
   try {
-    storage.setItem(`${GHOST_PB_STORAGE_PREFIX}${recording.ringKey}`, exportGhostJson(recording));
+    const store = storage === undefined ? globalThis.localStorage : storage;
+    if (!store || typeof store.setItem !== 'function') return false;
+    store.setItem(`${GHOST_PB_STORAGE_PREFIX}${recording.ringKey}`, exportGhostJson(recording));
     return true;
   } catch {
     return false;

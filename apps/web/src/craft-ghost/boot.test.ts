@@ -21,6 +21,8 @@ interface StubNode {
   getAttribute(k: string): string | null;
   appendChild(child: StubNode): StubNode;
   addEventListener(type: string, fn: (ev: unknown) => void): void;
+  removeListener?: (type: string, fn: (ev: unknown) => void) => void;
+  removeEventListener(type: string, fn: (ev: unknown) => void): void;
   click(): void;
   remove(): void;
   contains(node: unknown): boolean;
@@ -66,6 +68,9 @@ function makeNode(tagName: string): StubNode {
       }
       set.add(fn);
     },
+    removeEventListener(type: string, fn: (ev: unknown) => void) {
+      node.listeners.get(type)?.delete(fn);
+    },
     click() {
       for (const fn of node.listeners.get('click') ?? []) fn({});
     },
@@ -89,7 +94,12 @@ function createFakeDomEnv() {
   const body = makeNode('body');
   head.appendChild = (child: StubNode) => {
     head.children.push(child);
-    if (child.id) styles.set(child.id, child);
+    if (child.id) {
+      styles.set(child.id, child);
+      child.remove = () => {
+        styles.delete(child.id);
+      };
+    }
     return child;
   };
 
@@ -300,8 +310,53 @@ describe('craft-ghost boot guards, lifecycle, flag wiring & bridge hardening', (
 
     const styleEl = env.styles.get('aw-craft-ghost-styles');
     expect(styleEl?.textContent).toContain('body:has(.aw-ui.aw-clean) .aw-cg-pill');
+    expect(styleEl?.textContent).toContain('z-index: 15');
     expect(styleEl?.textContent).not.toContain('.aw-ui[hidden]');
     expect(ctrl.mode).toBe('champion');
+
+    // role="status" / aria-live="polite" sits on discrete labelSpan, NOT wrapping modeBtn.
+    const hostNode = env.body.children[0];
+    const labelSpan = hostNode?.children[0];
+    const modeBtn = hostNode?.children[1];
+    expect(hostNode?.getAttribute('aria-live')).toBeNull();
+    expect(labelSpan?.getAttribute('role')).toBe('status');
+    expect(labelSpan?.getAttribute('aria-live')).toBe('polite');
+
+    // Space/WASD inside pill stop propagation while Shift+R and Escape bubble.
+    let stoppedCount = 0;
+    for (const fn of hostNode?.listeners.get('keydown') ?? []) {
+      fn({
+        code: 'Space',
+        shiftKey: false,
+        ctrlKey: false,
+        metaKey: false,
+        altKey: false,
+        stopPropagation: () => {
+          stoppedCount++;
+        },
+      });
+      fn({
+        code: 'Escape',
+        shiftKey: false,
+        ctrlKey: false,
+        metaKey: false,
+        altKey: false,
+        stopPropagation: () => {
+          stoppedCount++;
+        },
+      });
+      fn({
+        code: 'KeyR',
+        shiftKey: true,
+        ctrlKey: false,
+        metaKey: false,
+        altKey: false,
+        stopPropagation: () => {
+          stoppedCount++;
+        },
+      });
+    }
+    expect(stoppedCount).toBe(1);
 
     // Colliding/guarded keys must NOT trigger.
     expect(env.win.dispatchKey({ shiftKey: false })).toBe(false); // KeyR (ring-picker)
@@ -314,7 +369,7 @@ describe('craft-ghost boot guards, lifecycle, flag wiring & bridge hardening', (
     env.setUiClean(false);
     expect(ctrl.mode).toBe('champion');
 
-    // Valid Shift+R enters record mode, records 2 frames, then cycles to pb and off.
+    // Valid Shift+R enters record mode, records 2 frames, then modeBtn.click() cycles to pb and off.
     expect(env.win.dispatchKey({ shiftKey: true })).toBe(true);
     expect(ctrl.mode).toBe('record');
     expect(clear).toHaveBeenCalledWith(ringKey(spec));
@@ -323,7 +378,7 @@ describe('craft-ghost boot guards, lifecycle, flag wiring & bridge hardening', (
     posS = 20;
     env.win.stepFrame(250);
 
-    expect(env.win.dispatchKey({ shiftKey: true })).toBe(true);
+    modeBtn?.click();
     expect(ctrl.mode).toBe('pb');
 
     expect(env.win.dispatchKey({ shiftKey: true })).toBe(true);
@@ -333,9 +388,12 @@ describe('craft-ghost boot guards, lifecycle, flag wiring & bridge hardening', (
     expect(unsubSpy).toHaveBeenCalledTimes(1);
     expect(close).toHaveBeenCalledTimes(1);
     expect(env.cancelledRafs.length).toBeGreaterThan(0);
+    expect(env.styles.has('aw-craft-ghost-styles')).toBe(false);
+    expect(hostNode?.listeners.get('keydown')?.size ?? 0).toBe(0);
 
-    // Hotkey after stop() is ignored.
+    // Hotkey AND cycleMode() after stop() are no-ops.
     expect(env.win.dispatchKey({ shiftKey: true })).toBe(false);
+    expect(ctrl.cycleMode()).toBe('off');
     expect(ctrl.mode).toBe('off');
   });
 
