@@ -27,8 +27,13 @@ struct SsrParams {
   wetSize: vec4<f32>,
 };
 
-// Pipeline-overridable compile-time constant for 1:1 scene/reflection resolution specialization.
+// Pipeline-overridable compile-time constants for resolution and pass-mode specialization.
 override SSR_SAME_RES: bool = false;
+override SSR_USE_SPEC: bool = false;
+override SSR_HIZ_ENABLED: bool = false;
+override SSR_TEMPORAL: bool = true;
+override SSR_PROBE_ONLY: bool = false;
+override SSR_USE_WATER_DEPTH: bool = false;
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(0) @binding(1) var<uniform> sp: SsrParams;
@@ -58,7 +63,7 @@ fn ignNoise(px: vec2<f32>, frameIdx: f32) -> f32 {
 }
 
 fn sampleProbe(dir: vec3<f32>, roughness: f32) -> vec3<f32> {
-  let uv = octEncode(normalize(dir));
+  let uv = octEncode(dir);
   let lod = clamp(roughness, 0.0, 1.0) * sp.hiz.z;
   return textureSampleLevel(probeTex, probeSampler, uv, lod).rgb;
 }
@@ -124,7 +129,7 @@ fn traceSsr(
   let roughFade = calcRoughFade(roughness, sp.trace.z);
   let facingFade = 1.0 - smoothstep(0.65, 0.95, max(dot(-viewRay, reflDir), 0.0));
   let baseWeight = roughFade * facingFade;
-  if (sp.flags.y > 0.5 || baseWeight <= 0.002) {
+  if ((SSR_USE_SPEC && SSR_PROBE_ONLY) || sp.flags.y > 0.5 || baseWeight <= 0.002) {
     return vec4<f32>(0.0);
   }
 
@@ -186,7 +191,7 @@ fn traceSsr(
 
   var sPrev = s0;
   var sCur = s0 + sStep * jit;
-  let useHiZ = sp.hiz.w > 0.5;
+  let useHiZ = select(sp.hiz.w > 0.5, SSR_HIZ_ENABLED, SSR_USE_SPEC);
   let hizSize = sp.hiz.xy;
   let hizMax = vec2<i32>(i32(hizSize.x) - 1, i32(hizSize.y) - 1);
   let sceneSize = sp.sceneSize.xy;
@@ -263,7 +268,7 @@ fn evalWaterSsrSample(
   var originPos = vec3<f32>(0.0);
   var originDist = -1.0;
   var viewRay = vec3<f32>(0.0, 0.0, -1.0);
-  if (sp.flags.x > 0.5) {
+  if (select(sp.flags.x > 0.5, SSR_USE_WATER_DEPTH, SSR_USE_SPEC)) {
     let wd = textureLoad(waterDepthTex, scenePx, 0).r;
     if (wd > 1e-6) {
       originPos = unprojectReversedZ(ndc, wd, frame.invViewProj);
@@ -294,7 +299,7 @@ fn evalWaterSsrSample(
     return;
   }
 
-  let temporalActive = sp.flags.z > 0.01;
+  let temporalActive = select(sp.flags.z > 0.01, SSR_TEMPORAL, SSR_USE_SPEC);
   // Keep enough march resolution under temporal resolve to catch coastal mountains, islands,
   // and shoreline forests cleanly while Hi-Z mip1 still skips empty sky rays (#1082).
   let waterMaxSteps = select(32, select(16, 10, roughness > 0.15), temporalActive);
@@ -564,7 +569,11 @@ fn csWetOpaqueSsr(
           let roughFade = calcRoughFade(roughness, sp.trace.z);
           let facingFade = 1.0 - smoothstep(0.65, 0.95, max(dot(-viewRay, reflDir), 0.0));
           var reflCol: vec3<f32>;
-          if (sp.flags.y > 0.5 || scale * roughFade * facingFade <= 0.025) {
+          if (
+            (SSR_USE_SPEC && SSR_PROBE_ONLY)
+            || sp.flags.y > 0.5
+            || scale * roughFade * facingFade <= 0.025
+          ) {
             reflCol = sampleProbe(reflDir, roughness);
           } else {
             // Bias ray origin slightly off wet opaque surface to clear its own 4x4 Hi-Z cell and avoid self-hits.

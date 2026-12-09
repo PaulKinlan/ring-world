@@ -43,6 +43,110 @@ export const SSR_WGSL = composeWgsl(
   ssrBodyWgsl,
 );
 
+function replaceExactOnce(src: string, target: string, replacement: string): string {
+  const idx = src.indexOf(target);
+  if (idx < 0) {
+    throw new Error(`buildSsrWgsl missing expected WGSL slice: ${target.slice(0, 64)}`);
+  }
+  return `${src.slice(0, idx)}${replacement}${src.slice(idx + target.length)}`;
+}
+
+/**
+ * Returns the SSR compute WGSL module, optionally enabling half-precision (`shader-f16`) on
+ * HDR probe/color blending while keeping ray marching, depth, and fade math in `f32`.
+ */
+export function buildSsrWgsl(useShaderF16: boolean): string {
+  if (!useShaderF16) return SSR_WGSL;
+  let code = `enable f16;\n${SSR_WGSL}`;
+  code = replaceExactOnce(
+    code,
+    `fn sampleProbe(dir: vec3<f32>, roughness: f32) -> vec3<f32> {
+  let uv = octEncode(dir);
+  let lod = clamp(roughness, 0.0, 1.0) * sp.hiz.z;
+  return textureSampleLevel(probeTex, probeSampler, uv, lod).rgb;
+}`,
+    `fn sampleProbe(dir: vec3<f32>, roughness: f32) -> vec3<f16> {
+  let uv = octEncode(dir);
+  let lod = clamp(roughness, 0.0, 1.0) * sp.hiz.z;
+  return vec3<f16>(textureSampleLevel(probeTex, probeSampler, uv, lod).rgb);
+}`,
+  );
+  code = replaceExactOnce(
+    code,
+    `  if (originDist < 0.0) {
+    let probeCol = sampleProbe(reflDir, roughness);
+    textureStore(rawOut, outPx, vec4<f32>(probeCol, 0.0));
+    return;
+  }`,
+    `  if (originDist < 0.0) {
+    let probeCol = sampleProbe(reflDir, roughness);
+    textureStore(rawOut, outPx, vec4<f32>(vec3<f32>(probeCol), 0.0));
+    return;
+  }`,
+  );
+  code = replaceExactOnce(
+    code,
+    `  var outCol: vec3<f32>;
+  if (hit.w > 0.5 && hit.z >= 0.999) {
+    outCol = max(textureSampleLevel(sceneCopy, linSampler, hit.xy, 0.0).rgb, vec3<f32>(0.0));
+  } else if (hit.w > 0.5 && hit.z > 0.0) {
+    let probeCol = sampleProbe(reflDir, roughness);
+    let hitCol = max(textureSampleLevel(sceneCopy, linSampler, hit.xy, 0.0).rgb, vec3<f32>(0.0));
+    outCol = mix(probeCol, hitCol, hit.z);
+  } else {
+    outCol = sampleProbe(reflDir, roughness);
+  }
+  textureStore(rawOut, outPx, vec4<f32>(outCol, hit.z));`,
+    `  var outCol: vec3<f16>;
+  if (hit.w > 0.5 && hit.z >= 0.999) {
+    outCol = max(vec3<f16>(textureSampleLevel(sceneCopy, linSampler, hit.xy, 0.0).rgb), vec3<f16>(0.0h));
+  } else if (hit.w > 0.5 && hit.z > 0.0) {
+    let probeCol = sampleProbe(reflDir, roughness);
+    let hitCol = max(vec3<f16>(textureSampleLevel(sceneCopy, linSampler, hit.xy, 0.0).rgb), vec3<f16>(0.0h));
+    outCol = mix(probeCol, hitCol, f16(hit.z));
+  } else {
+    outCol = sampleProbe(reflDir, roughness);
+  }
+  textureStore(rawOut, outPx, vec4<f32>(vec3<f32>(outCol), hit.z));`,
+  );
+  code = replaceExactOnce(code, 'var reflCol: vec3<f32>;', 'var reflCol: vec3<f16>;');
+  code = replaceExactOnce(
+    code,
+    `            if (hit.w > 0.5 && hit.z >= 0.999) {
+              reflCol = max(textureSampleLevel(sceneCopy, linSampler, hit.xy, 0.0).rgb, vec3<f32>(0.0));
+            } else {
+              let probeCol = sampleProbe(reflDir, roughness);
+              if (hit.w > 0.5 && hit.z > 0.0) {
+                let hitCol = max(textureSampleLevel(sceneCopy, linSampler, hit.xy, 0.0).rgb, vec3<f32>(0.0));
+                reflCol = mix(probeCol, hitCol, hit.z);
+              } else {
+                reflCol = probeCol;
+              }
+            }`,
+    `            if (hit.w > 0.5 && hit.z >= 0.999) {
+              reflCol = max(vec3<f16>(textureSampleLevel(sceneCopy, linSampler, hit.xy, 0.0).rgb), vec3<f16>(0.0h));
+            } else {
+              let probeCol = sampleProbe(reflDir, roughness);
+              if (hit.w > 0.5 && hit.z > 0.0) {
+                let hitCol = max(vec3<f16>(textureSampleLevel(sceneCopy, linSampler, hit.xy, 0.0).rgb), vec3<f16>(0.0h));
+                reflCol = mix(probeCol, hitCol, f16(hit.z));
+              } else {
+                reflCol = probeCol;
+              }
+            }`,
+  );
+  code = replaceExactOnce(
+    code,
+    `          let col = reflCol * scale;
+          textureStore(rawOut, outPx, vec4<f32>(col, 1.0));
+          if (col.x + col.y + col.z > 1e-5) {`,
+    `          let col = reflCol * f16(scale);
+          textureStore(rawOut, outPx, vec4<f32>(vec3<f32>(col), 1.0));
+          if (col.x + col.y + col.z > 1e-5h) {`,
+  );
+  return code;
+}
+
 /** Tile classifier building compact 16x16 active & transition-clear lists for indirect dispatch. */
 export const SSR_CLASSIFY_WGSL = /* wgsl */ `
 struct SsrClassifyParams {
@@ -896,12 +1000,12 @@ export class SsrEngine {
   readonly #ssrMod: GPUShaderModule;
   readonly #ssrPipeLayout: GPUPipelineLayout;
   readonly #ssrSpecPipes = new Map<number, GPUComputePipeline>();
+  readonly #ssrSpecPending = new Set<number>();
   readonly #waterPipe: GPUComputePipeline;
   readonly #waterQuarterPipe: GPUComputePipeline;
   readonly #waterCheckerPipe: GPUComputePipeline;
   readonly #clearWaterPipe: GPUComputePipeline;
   readonly #opaquePipe: GPUComputePipeline;
-  readonly #opaqueNoHizPipe: GPUComputePipeline;
   readonly #clearWetPipe: GPUComputePipeline;
   readonly #resolveLayout: GPUBindGroupLayout;
   readonly #resolvePipe: GPUComputePipeline;
@@ -978,6 +1082,10 @@ export class SsrEngine {
   #wetGen = 0;
 
   #runHiZ = false;
+  #ssrHizEnabled = false;
+  #ssrTemporal = true;
+  #ssrProbeOnly = false;
+  #ssrUseWaterDepth = false;
   #runResolve = false;
   #runQuarterTrace = false;
   #runCheckerTrace = false;
@@ -1098,6 +1206,11 @@ export class SsrEngine {
             visibility: GPUShaderStage.COMPUTE,
             storageTexture: { access: 'write-only', format: 'r32float' },
           },
+          {
+            binding: 3,
+            visibility: GPUShaderStage.COMPUTE,
+            sampler: { type: 'non-filtering' },
+          },
         ],
       });
       this.#hizInitPipe = device.createComputePipeline({
@@ -1135,7 +1248,12 @@ export class SsrEngine {
         compute: { module: classifyMod, entryPoint: 'csClassifyTiles' },
       });
 
-      const ssrMod = device.createShaderModule({ label: 'reflections.ssr', code: SSR_WGSL });
+      const hasShaderF16 =
+        typeof device.features?.has === 'function' && device.features.has('shader-f16');
+      const ssrMod = device.createShaderModule({
+        label: 'reflections.ssr',
+        code: buildSsrWgsl(hasShaderF16),
+      });
       this.#ssrMod = ssrMod;
       this.#ssrLayout = device.createBindGroupLayout({
         label: 'reflections.ssr',
@@ -1208,9 +1326,9 @@ export class SsrEngine {
           constants: { SSR_SAME_RES: 1 },
         },
       });
-      this.#ssrSpecPipes.set(0 | 1, this.#waterPipe);
-      this.#ssrSpecPipes.set((1 << 3) | 0, this.#waterQuarterPipe);
-      this.#ssrSpecPipes.set((2 << 3) | 1, this.#waterCheckerPipe);
+      this.#ssrSpecPipes.set((0 << 6) | 1, this.#waterPipe);
+      this.#ssrSpecPipes.set((1 << 6) | 0, this.#waterQuarterPipe);
+      this.#ssrSpecPipes.set((2 << 6) | 1, this.#waterCheckerPipe);
       this.#clearWaterPipe = device.createComputePipeline({
         label: 'reflections.clearWater',
         layout: ssrPipeLayout,
@@ -1224,7 +1342,7 @@ export class SsrEngine {
           entryPoint: 'csWetOpaqueSsr',
         },
       });
-      this.#opaqueNoHizPipe = this.#opaquePipe;
+      this.#ssrSpecPipes.set(3 << 6, this.#opaquePipe);
       this.#clearWetPipe = device.createComputePipeline({
         label: 'reflections.clearWet',
         layout: ssrPipeLayout,
@@ -1686,6 +1804,10 @@ export class SsrEngine {
     p[29] = this.#wetH;
     p[30] = 1 / this.#wetW;
     p[31] = 1 / this.#wetH;
+    this.#ssrUseWaterDepth = p[16] > 0.5;
+    this.#ssrProbeOnly = p[17] > 0.5;
+    this.#ssrTemporal = p[18] > 0.01;
+    this.#ssrHizEnabled = p[23] > 0.5;
     this.#device.queue.writeBuffer(this.#ssrParamsBuf, 0, p.buffer, p.byteOffset, SSR_PARAMS_BYTES);
 
     this.#resolveParamsU32[0] = reflW;
@@ -1706,6 +1828,7 @@ export class SsrEngine {
           { binding: 0, resource: { buffer: this.#hizUniform } },
           { binding: 1, resource: opts.depthView },
           { binding: 2, resource: this.#hizView },
+          { binding: 3, resource: this.#nearestSampler },
         ],
       });
       this.#hizBoundDepth = opts.depthView;
@@ -1890,18 +2013,18 @@ export class SsrEngine {
     pass.dispatchWorkgroups(this.#tilesX, this.#tilesY, 1);
   }
 
-  #getWaterPipe(mode: 0 | 1 | 2, sameRes: boolean): GPUComputePipeline {
-    const key = (mode << 3) | (sameRes ? 1 : 0);
+  #baselineWaterPipe(mode: 0 | 1 | 2, sameRes: boolean): GPUComputePipeline {
+    const key = (mode << 6) | (sameRes ? 1 : 0);
     let pipe = this.#ssrSpecPipes.get(key);
     if (!pipe) {
       const entryPoint =
         mode === 2 ? 'csWaterSsrChecker' : mode === 1 ? 'csWaterSsrQuarter' : 'csWaterSsr';
       const label =
         mode === 2
-          ? 'reflections.waterChecker.spec'
+          ? 'reflections.waterChecker'
           : mode === 1
-            ? 'reflections.waterQuarter.spec'
-            : 'reflections.water.spec';
+            ? 'reflections.waterQuarter'
+            : 'reflections.water';
       pipe = this.#device.createComputePipeline({
         label,
         layout: this.#ssrPipeLayout,
@@ -1916,6 +2039,86 @@ export class SsrEngine {
       this.#ssrSpecPipes.set(key, pipe);
     }
     return pipe;
+  }
+
+  #requestSpecPipe(
+    specKey: number,
+    fallback: GPUComputePipeline,
+    label: string,
+    entryPoint: string,
+    constants: Record<string, number>,
+  ): GPUComputePipeline {
+    const cached = this.#ssrSpecPipes.get(specKey);
+    if (cached) return cached;
+    if (
+      typeof this.#device.createComputePipelineAsync === 'function' &&
+      !this.#ssrSpecPending.has(specKey)
+    ) {
+      this.#ssrSpecPending.add(specKey);
+      void this.#device
+        .createComputePipelineAsync({
+          label,
+          layout: this.#ssrPipeLayout,
+          compute: {
+            module: this.#ssrMod,
+            entryPoint,
+            constants,
+          },
+        })
+        .then(
+          (pipe) => {
+            this.#ssrSpecPending.delete(specKey);
+            if (!this.#destroyed) {
+              this.#ssrSpecPipes.set(specKey, pipe);
+            }
+          },
+          () => {
+            this.#ssrSpecPending.delete(specKey);
+          },
+        );
+    }
+    return fallback;
+  }
+
+  #getWaterPipe(mode: 0 | 1 | 2, sameRes: boolean): GPUComputePipeline {
+    const baseline = this.#baselineWaterPipe(mode, sameRes);
+    // Only specialize full-res water SSR (`csWaterSsr`): quarter/checker temporal shaders run fast
+    // (~0.10-0.48 ms) and specializing dead Hi-Z paths increases unrolling/register pressure on Metal 3.
+    if (mode !== 0) return baseline;
+    const sameBit = sameRes ? 1 : 0;
+    const hizBit = this.#ssrHizEnabled ? 1 : 0;
+    const tempBit = this.#ssrTemporal ? 1 : 0;
+    const wdBit = this.#ssrUseWaterDepth ? 1 : 0;
+    const probeBit = this.#ssrProbeOnly ? 1 : 0;
+    const specKey =
+      (probeBit << 5) | (wdBit << 4) | (tempBit << 3) | (hizBit << 2) | (1 << 1) | sameBit;
+    return this.#requestSpecPipe(specKey, baseline, 'reflections.water', 'csWaterSsr', {
+      SSR_SAME_RES: sameBit,
+      SSR_USE_SPEC: 1,
+      SSR_HIZ_ENABLED: hizBit,
+      SSR_TEMPORAL: tempBit,
+      SSR_USE_WATER_DEPTH: wdBit,
+      SSR_PROBE_ONLY: probeBit,
+    });
+  }
+
+  #getWetOpaquePipe(): GPUComputePipeline {
+    const hizBit = this.#ssrHizEnabled ? 1 : 0;
+    const probeBit = this.#ssrProbeOnly ? 1 : 0;
+    const specKey = (3 << 6) | (probeBit << 5) | (hizBit << 2) | (1 << 1);
+    return this.#requestSpecPipe(
+      specKey,
+      this.#opaquePipe,
+      'reflections.wetOpaque',
+      'csWetOpaqueSsr',
+      {
+        SSR_USE_SPEC: 1,
+        SSR_HIZ_ENABLED: hizBit,
+        SSR_TEMPORAL: 0,
+        SSR_USE_WATER_DEPTH: 0,
+        SSR_PROBE_ONLY: probeBit,
+      },
+    );
   }
 
   /** Encodes indirect Hi-Z, active-tile water SSR, resolve and hero wet-opaque SSR (Pass 2). */
@@ -1965,7 +2168,7 @@ export class SsrEngine {
       pass.setBindGroup(1, this.#tileReadBg);
       pass.dispatchWorkgroupsIndirect(ind, 80);
 
-      pass.setPipeline(this.#runHiZ ? this.#opaquePipe : this.#opaqueNoHizPipe);
+      pass.setPipeline(this.#getWetOpaquePipe());
       pass.setBindGroup(0, this.#opaqueBg);
       pass.setBindGroup(1, this.#tileReadBg);
       pass.dispatchWorkgroupsIndirect(ind, 64);
@@ -2125,6 +2328,7 @@ export class SsrEngine {
     this.#indirectBuf.destroy();
     this.#indirectInitBuf.destroy();
     this.#ssrSpecPipes.clear();
+    this.#ssrSpecPending.clear();
     this.#compositePipes.clear();
     this.#compositeFullPipes.clear();
     this.#compAttachment.view = undefined as unknown as GPUTextureView;
