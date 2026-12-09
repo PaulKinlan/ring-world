@@ -126,6 +126,10 @@ function ensureStyle(doc: Document): HTMLStyleElement | null {
     '  backdrop-filter: blur(8px); font: 12px/1.4 system-ui, -apple-system, sans-serif;',
     '  pointer-events: auto; user-select: none;',
     '}',
+    '.aw-area .aw-eco-pill {',
+    '  position: static; left: auto; bottom: auto; z-index: auto;',
+    '  width: 100%; max-width: none; box-sizing: border-box; flex: 0 0 auto;',
+    '}',
     '.aw-eco-pill[hidden], .aw-clean .aw-eco-pill, body:has(.aw-ui.aw-clean) .aw-eco-pill { display: none !important; }',
     '.aw-eco-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; }',
     '.aw-eco-title { font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: #34d399; }',
@@ -133,13 +137,13 @@ function ensureStyle(doc: Document): HTMLStyleElement | null {
     '.aw-eco-line { display: flex; justify-content: space-between; gap: 8px; font-size: 11px; margin: 2px 0; }',
     '.aw-eco-val { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: #f8fafc; }',
     '.aw-eco-actions { display: flex; gap: 6px; margin-top: 8px; }',
-    '.aw-eco-btn {',
+    '.aw-eco-btn, .aw-ui button.aw-eco-btn {',
     '  flex: 1; background: rgba(30,41,59,0.85); color: #e2e8f0;',
     '  border: 1px solid rgba(148,163,184,0.3); border-radius: 5px;',
     '  padding: 3px 6px; font: 11px system-ui, sans-serif; cursor: pointer;',
     '}',
-    '.aw-eco-btn:hover { border-color: #34d399; }',
-    '.aw-eco-btn:focus-visible { outline: 2px solid #34d399; outline-offset: 2px; }',
+    '.aw-eco-btn:hover, .aw-ui button.aw-eco-btn:hover:not(:disabled) { border-color: #34d399; }',
+    '.aw-eco-btn:focus-visible, .aw-ui button.aw-eco-btn:focus-visible { outline: 2px solid #34d399; outline-offset: 2px; }',
   ].join('\n');
   doc.head.append(style);
   return style;
@@ -175,6 +179,7 @@ export function attachEcologyHud(
   const seasonScratch = createSeasonForcing();
 
   let rootEl: HTMLElement | null = null;
+  let shellObserver: MutationObserver | null = null;
   let metaEl: HTMLElement | null = null;
   let seasonValEl: HTMLElement | null = null;
   let domValEl: HTMLElement | null = null;
@@ -404,7 +409,47 @@ export function attachEcologyHud(
     actions.append(disturbBtn, healBtn);
     pill.append(actions);
 
-    doc.body.append(pill);
+    const mountInBottomLeft = (): boolean => {
+      const bottomLeft =
+        typeof doc.querySelector === 'function'
+          ? doc.querySelector<HTMLElement>('.aw-area.aw-bottom-left')
+          : null;
+      if (!bottomLeft) return false;
+      if (pill.parentElement !== bottomLeft) {
+        bottomLeft.append(pill);
+      }
+      shellObserver?.disconnect();
+      shellObserver = null;
+      return true;
+    };
+
+    if (!mountInBottomLeft()) {
+      doc.body.append(pill);
+      if (typeof app.started?.then === 'function') {
+        void app.started.then(
+          () => {
+            if (!stopped && rootEl === pill) mountInBottomLeft();
+          },
+          () => {
+            // Startup errors are handled by the shell.
+          },
+        );
+      }
+      // The UI shell (`ui-onboarding-and-privacy`) mounts `.aw-area.aw-bottom-left`
+      // asynchronously via dynamic import, which can land after `app.started` resolves.
+      // Watch `doc.body` with a one-shot observer and disconnect the instant it mounts.
+      if (typeof MutationObserver !== 'undefined') {
+        shellObserver = new MutationObserver(() => {
+          if (stopped || rootEl !== pill) {
+            shellObserver?.disconnect();
+            shellObserver = null;
+            return;
+          }
+          mountInBottomLeft();
+        });
+        shellObserver.observe(doc.body, { childList: true, subtree: true });
+      }
+    }
     rootEl = pill;
   }
 
@@ -446,6 +491,8 @@ export function attachEcologyHud(
       if (timer !== null) clearInterval(timer);
       win?.removeEventListener('keydown', onKeyDown);
       unsubRing?.();
+      shellObserver?.disconnect();
+      shellObserver = null;
       rootEl?.remove();
       rootEl = null;
       grid = null;
