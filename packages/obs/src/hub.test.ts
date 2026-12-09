@@ -340,4 +340,59 @@ describe('hub context', () => {
       errSpy.mockRestore();
     }
   });
+
+  it('snapshots sinks during write/close and blocks delivery to already-closed sinks in stop() (#1659)', () => {
+    initObs({ thread: 'main', dev: false });
+    hub = startHub({
+      endpoint: '/_/obs',
+      ctx,
+      ports: [],
+      flushMs: 60000,
+      telemetry: false,
+      observePage: false,
+    });
+    const order: string[] = [];
+    let closedSinkWritesAfterClose = 0;
+    let firstClosed = false;
+
+    const firstSink = {
+      name: 'first',
+      write() {
+        order.push('first:write');
+        if (firstClosed) closedSinkWritesAfterClose++;
+        hub?.removeSink(firstSink);
+      },
+      close() {
+        firstClosed = true;
+        order.push('first:close');
+        // Emitting during sink close must not deliver into already-closed sinks.
+        obs.event('late-during-close');
+        hub?.flush();
+      },
+    };
+    const secondSink = {
+      name: 'second',
+      write() {
+        order.push('second:write');
+      },
+      close() {
+        order.push('second:close');
+      },
+    };
+    hub.addSink(firstSink);
+    hub.addSink(secondSink);
+
+    obs.event('trigger');
+    hub.flush();
+    // Removing firstSink inside its own write() must not skip secondSink.
+    expect(order).toEqual(['first:write', 'second:write']);
+
+    // Re-add firstSink and stop(): both close() hooks run and late emits never write to closed sinks.
+    order.length = 0;
+    hub.addSink(firstSink);
+    hub.stop();
+    expect(order).toContain('first:close');
+    expect(order).toContain('second:close');
+    expect(closedSinkWritesAfterClose).toBe(0);
+  });
 });

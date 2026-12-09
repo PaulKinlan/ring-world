@@ -126,18 +126,32 @@ export function featureRefFor(spec: RingSpec, feature: Pick<Feature, 'id' | 'pos
   return { i, j, id: feature.id };
 }
 
+function clearAtlasCache(rt: AtlasRuntime, clearRing: boolean): void {
+  if (clearRing) {
+    rt.lastRing = null;
+    rt.atlas = null;
+  }
+  rt.hasCell = false;
+  rt.hasWalkSector = false;
+  rt.cellFeatures.length = 0;
+}
+
 function activeAtlas(rt: AtlasRuntime, ring: RingSpec): RingAtlas {
   const key = ringKeyForSpec(ring);
   if (!rt.atlas || rt.lastRing !== ring || rt.atlas.ringKey !== key) {
-    const size = sectorSizeM(ring);
+    const rawSize = sectorSizeM(ring);
+    const size = Number.isFinite(rawSize) && rawSize > 0 ? rawSize : 1;
+    const circ =
+      Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0 ? ring.circumferenceM : 0;
+    const width = Number.isFinite(ring.widthM) && ring.widthM > 0 ? ring.widthM : 0;
     rt.atlas = new RingAtlas(key, rt.waypointIds);
     rt.lastRing = ring;
     rt.sectorSize = size;
-    rt.alongCount = Math.min(Math.ceil(ring.circumferenceM / size), SECTOR_I_LIMIT);
-    rt.maxAbsJ = Math.min(
-      Math.max(0, Math.ceil(ring.widthM / (2 * size) + 0.5) - 1),
-      SECTOR_J_LIMIT - 1,
-    );
+    rt.alongCount = circ > 0 ? Math.min(Math.max(1, Math.ceil(circ / size)), SECTOR_I_LIMIT) : 1;
+    rt.maxAbsJ =
+      width > 0
+        ? Math.min(Math.max(0, Math.ceil(width / (2 * size) + 0.5) - 1), SECTOR_J_LIMIT - 1)
+        : 0;
     rt.hasCell = false;
     rt.hasWalkSector = false;
     rt.cellFeatures.length = 0;
@@ -168,7 +182,11 @@ export function setAtlasClock(world: World, nowMs: (() => number) | null): void 
 
 /** Returns the active `RingAtlas` for `world`, or `null` until `world.ring` is assigned. */
 export function getWorldAtlas(world: World): RingAtlas | null {
-  if (!world.ring) return null;
+  if (!world.ring) {
+    const existing = runtimes.get(world);
+    if (existing) clearAtlasCache(existing, true);
+    return null;
+  }
   return activeAtlas(runtime(world), world.ring);
 }
 
@@ -336,21 +354,31 @@ export function attachSurveyFeature(
 
 /** Advances arrival detection, visited-sector tracking and throttled `atlas` sync by one tick. */
 export function stepAtlas(world: World): void {
-  if (!atlasEnabled(world) || !world.ring) return;
+  if (!atlasEnabled(world) || !world.ring) {
+    const existing = runtimes.get(world);
+    if (existing) {
+      clearAtlasCache(existing, !world.ring);
+    }
+    return;
+  }
   const pos = world.view.pos;
-  if (!isValidPos(pos)) return;
   const ring = world.ring;
+  const C = ring.circumferenceM;
+  const W = ring.widthM;
+  if (!isValidPos(pos) || !Number.isFinite(C) || !(C > 0) || !Number.isFinite(W) || !(W > 0)) {
+    return;
+  }
   const rt = runtime(world);
   const atlas = activeAtlas(rt, ring);
 
-  const tilesAround0 = Math.max(1, Math.round(ring.circumferenceM / TILE_BASE_M));
+  const tilesAround0 = Math.max(1, Math.round(C / TILE_BASE_M));
   const cellS = floorMod(pos.ts0, tilesAround0);
   const cellU = Math.floor(pos.u / TILE_BASE_M);
   const cellChanged = !rt.hasCell || rt.cellS !== cellS || rt.cellU !== cellU;
 
   if (isStandingOnGround(world)) {
-    const halfW = ring.widthM * 0.5;
-    const along = floorMod(absS(pos), ring.circumferenceM);
+    const halfW = W * 0.5;
+    const along = floorMod(absS(pos), C);
     const u = Math.min(Math.max(pos.u, -halfW), halfW);
     const i = Math.min(Math.floor(along / rt.sectorSize), rt.alongCount - 1);
     const j = Math.min(Math.max(Math.floor(u / rt.sectorSize + 0.5), -rt.maxAbsJ), rt.maxAbsJ);
@@ -376,7 +404,6 @@ export function stepAtlas(world: World): void {
   }
 
   const footH = pos.h - EYE_HEIGHT_M;
-  const C = ring.circumferenceM;
   for (let k = 0; k < rt.cellFeatures.length; k++) {
     const item = rt.cellFeatures[k] as CachedFeatureEntry;
     const f = item.feature;

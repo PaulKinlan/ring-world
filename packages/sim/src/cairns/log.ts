@@ -40,6 +40,19 @@ function isValidKind(kind: unknown): kind is CairnKind {
   return kind === 'trail' || kind === 'beacon';
 }
 
+function isValidId(id: unknown): id is string {
+  return typeof id === 'string' && id.length > 0 && id.length <= 64;
+}
+
+function isValidSeq(seq: unknown): seq is number {
+  return (
+    typeof seq === 'number' &&
+    Number.isSafeInteger(seq) &&
+    seq >= 1 &&
+    seq < Number.MAX_SAFE_INTEGER
+  );
+}
+
 function isFinitePos(pos: RingPos | undefined | null): pos is RingPos {
   return (
     !!pos &&
@@ -190,7 +203,7 @@ export function validateCairnPlacement(
   if (!req.ignoreCooldown) {
     const lastTick = req.kind === 'beacon' ? ctx.lastBeaconTick : ctx.lastTrailTick;
     const cooldown = cairnCooldownTicksForKind(req.kind);
-    if (ctx.tick - lastTick < cooldown) return 'cooldown';
+    if (!Number.isFinite(ctx.tick) || ctx.tick - lastTick < cooldown) return 'cooldown';
   }
 
   if (log.countByKind(req.kind) >= cairnCapacityForKind(req.kind)) {
@@ -202,8 +215,7 @@ export function validateCairnPlacement(
     if (
       sample &&
       isSurfaceWater(sample.kind) &&
-      Number.isFinite(sample.depthM) &&
-      sample.depthM > CAIRN_MAX_WATER_DEPTH_M
+      (!Number.isFinite(sample.depthM) || sample.depthM > CAIRN_MAX_WATER_DEPTH_M)
     ) {
       return 'in-water';
     }
@@ -310,13 +322,14 @@ export class RingCairnLog {
     author = CAIRN_AUTHOR_LOCAL,
     explicitId?: string,
     explicitSeq?: number,
+    emitObs = true,
   ): { readonly cairn: CairnRecord; readonly op: CairnOp } {
     const seq =
-      explicitSeq !== undefined && Number.isSafeInteger(explicitSeq) && explicitSeq >= this.#nextSeq
+      explicitSeq !== undefined && isValidSeq(explicitSeq) && explicitSeq >= this.#nextSeq
         ? explicitSeq
         : this.#nextSeq;
     this.#nextSeq = seq + 1;
-    const id = explicitId && explicitId.length > 0 ? explicitId : `c:${seq}`;
+    const id = isValidId(explicitId) ? explicitId : `c:${seq}`;
     const safeSimS = Number.isFinite(simTimeS) ? simTimeS : 0;
     const safeAuthor = sanitizeAuthor(author);
     const normPos = normCairnPos(pos, circumferenceM);
@@ -354,8 +367,10 @@ export class RingCairnLog {
     };
     this.#pushOp(op);
     this.#dirty = true;
-    obs.count('cairns.place', 1);
-    obs.event('cairns.place', { id, kind, seq });
+    if (emitObs) {
+      obs.count('cairns.place', 1);
+      obs.event('cairns.place', { id, kind, seq });
+    }
     return { cairn: cloneRecord(record), op: cloneOp(op) };
   }
 
@@ -365,6 +380,7 @@ export class RingCairnLog {
     simTimeS: number,
     author = CAIRN_AUTHOR_LOCAL,
     explicitSeq?: number,
+    emitObs = true,
   ): CairnOp | null {
     const existing = this.#cairns.get(id);
     if (!existing) return null;
@@ -373,7 +389,7 @@ export class RingCairnLog {
     else this.#trailCount--;
 
     const seq =
-      explicitSeq !== undefined && Number.isSafeInteger(explicitSeq) && explicitSeq >= this.#nextSeq
+      explicitSeq !== undefined && isValidSeq(explicitSeq) && explicitSeq >= this.#nextSeq
         ? explicitSeq
         : this.#nextSeq;
     this.#nextSeq = seq + 1;
@@ -387,8 +403,10 @@ export class RingCairnLog {
     };
     this.#pushOp(op);
     this.#dirty = true;
-    obs.count('cairns.remove', 1);
-    obs.event('cairns.remove', { id, seq });
+    if (emitObs) {
+      obs.count('cairns.remove', 1);
+      obs.event('cairns.remove', { id, seq });
+    }
     return cloneOp(op);
   }
 
@@ -398,6 +416,7 @@ export class RingCairnLog {
     simTimeS: number,
     author = CAIRN_AUTHOR_LOCAL,
     explicitSeq?: number,
+    emitObs = true,
   ): CairnOp | null {
     const existing = this.#cairns.get(id);
     if (!existing) return null;
@@ -405,7 +424,7 @@ export class RingCairnLog {
     existing.lastVisitedSimS = Math.max(existing.lastVisitedSimS, safeSimS);
 
     const seq =
-      explicitSeq !== undefined && Number.isSafeInteger(explicitSeq) && explicitSeq >= this.#nextSeq
+      explicitSeq !== undefined && isValidSeq(explicitSeq) && explicitSeq >= this.#nextSeq
         ? explicitSeq
         : this.#nextSeq;
     this.#nextSeq = seq + 1;
@@ -418,7 +437,9 @@ export class RingCairnLog {
     };
     this.#pushOp(op);
     this.#dirty = true;
-    obs.count('cairns.recharge', 1);
+    if (emitObs) {
+      obs.count('cairns.recharge', 1);
+    }
     return cloneOp(op);
   }
 
@@ -492,6 +513,10 @@ export class RingCairnLog {
       obs.event('cairns.store.rejected', { reason: 'not-object' });
       return false;
     }
+    if (circumferenceM !== 0 && (!Number.isFinite(circumferenceM) || circumferenceM < 0)) {
+      obs.event('cairns.store.rejected', { reason: 'invalid-circumference' });
+      return false;
+    }
     const snap = raw as Partial<CairnSnapshot>;
     if (snap.version !== CAIRN_SNAPSHOT_VERSION) {
       obs.event('cairns.store.rejected', { reason: 'version', version: snap.version });
@@ -509,7 +534,7 @@ export class RingCairnLog {
       obs.event('cairns.store.rejected', { reason: 'invalid-arrays' });
       return false;
     }
-    if (!Number.isSafeInteger(snap.nextSeq) || (snap.nextSeq as number) < 1) {
+    if (!isValidSeq(snap.nextSeq)) {
       obs.event('cairns.store.rejected', { reason: 'invalid-seq' });
       return false;
     }
@@ -517,22 +542,20 @@ export class RingCairnLog {
     const nextMap = new Map<string, CairnRecord>();
     let nextTrail = 0;
     let nextBeacon = 0;
-    let maxSeq = (snap.nextSeq as number) - 1;
+    let maxSeq = snap.nextSeq - 1;
 
     for (let i = 0; i < snap.cairns.length; i++) {
       const c = snap.cairns[i] as Partial<CairnRecord> | undefined;
       if (
         !c ||
-        typeof c.id !== 'string' ||
-        c.id.length === 0 ||
-        c.id.length > 64 ||
+        !isValidId(c.id) ||
         !isValidKind(c.kind) ||
         !isFinitePos(c.pos) ||
         !isValidCairnPhrase(c.phrase) ||
+        (c.author !== undefined && typeof c.author !== 'string') ||
         !Number.isFinite(c.createdSimS) ||
         !Number.isFinite(c.lastVisitedSimS) ||
-        !Number.isSafeInteger(c.seq) ||
-        (c.seq as number) < 1
+        !isValidSeq(c.seq)
       ) {
         obs.event('cairns.store.rejected', { reason: 'invalid-cairn', index: i });
         return false;
@@ -547,7 +570,7 @@ export class RingCairnLog {
         obs.event('cairns.store.rejected', { reason: 'capacity-exceeded' });
         return false;
       }
-      if ((c.seq as number) > maxSeq) maxSeq = c.seq as number;
+      if (c.seq > maxSeq) maxSeq = c.seq;
       nextMap.set(c.id, {
         id: c.id,
         kind: c.kind,
@@ -556,35 +579,33 @@ export class RingCairnLog {
         author: sanitizeAuthor(c.author),
         createdSimS: c.createdSimS as number,
         lastVisitedSimS: Math.max(c.createdSimS as number, c.lastVisitedSimS as number),
-        seq: c.seq as number,
+        seq: c.seq,
       });
     }
 
-    const nextOps: CairnOp[] = [];
-    const opStart = Math.max(0, snap.ops.length - CAIRN_MAX_OP_HISTORY);
-    for (let i = opStart; i < snap.ops.length; i++) {
+    const parsedOps: CairnOp[] = [];
+    for (let i = 0; i < snap.ops.length; i++) {
       const op = snap.ops[i] as Partial<CairnOp> | undefined;
       if (
         !op ||
-        typeof op.id !== 'string' ||
-        op.id.length === 0 ||
-        op.id.length > 64 ||
-        !Number.isSafeInteger(op.seq) ||
-        (op.seq as number) < 1 ||
+        typeof op !== 'object' ||
+        !isValidId(op.id) ||
+        !isValidSeq(op.seq) ||
+        (op.author !== undefined && typeof op.author !== 'string') ||
         !Number.isFinite(op.simTimeS)
       ) {
         obs.event('cairns.store.rejected', { reason: 'invalid-op', index: i });
         return false;
       }
-      if ((op.seq as number) > maxSeq) maxSeq = op.seq as number;
+      if (op.seq > maxSeq) maxSeq = op.seq;
       if (op.kind === 'place') {
         if (!isValidKind(op.cairnKind) || !isFinitePos(op.pos) || !isValidCairnPhrase(op.phrase)) {
           obs.event('cairns.store.rejected', { reason: 'invalid-place-op', index: i });
           return false;
         }
-        nextOps.push({
+        parsedOps.push({
           kind: 'place',
-          seq: op.seq as number,
+          seq: op.seq,
           author: sanitizeAuthor(op.author),
           simTimeS: op.simTimeS as number,
           id: op.id,
@@ -593,9 +614,9 @@ export class RingCairnLog {
           phrase: clonePhrase(op.phrase),
         });
       } else if (op.kind === 'remove' || op.kind === 'recharge') {
-        nextOps.push({
+        parsedOps.push({
           kind: op.kind,
-          seq: op.seq as number,
+          seq: op.seq,
           author: sanitizeAuthor(op.author),
           simTimeS: op.simTimeS as number,
           id: op.id,
@@ -606,16 +627,23 @@ export class RingCairnLog {
       }
     }
 
+    const retainedStart = Math.max(0, parsedOps.length - CAIRN_MAX_OP_HISTORY);
     this.#cairns.clear();
     for (const [id, rec] of nextMap) this.#cairns.set(id, rec);
     this.#ops.length = 0;
-    for (let i = 0; i < nextOps.length; i++) this.#ops.push(nextOps[i] as CairnOp);
+    for (let i = retainedStart; i < parsedOps.length; i++) {
+      this.#ops.push(parsedOps[i] as CairnOp);
+    }
     this.#trailCount = nextTrail;
     this.#beaconCount = nextBeacon;
     this.#nextSeq = maxSeq + 1;
     this.#dirty = false;
     return true;
   }
+}
+
+function cairnOpKindRank(kind: CairnOp['kind']): number {
+  return kind === 'place' ? 0 : kind === 'recharge' ? 1 : 2;
 }
 
 /** Replays a sequence of `CairnOp`s deterministically into a fresh `RingCairnLog`. */
@@ -625,9 +653,26 @@ export function replayCairnOps(
   circumferenceM: number,
 ): RingCairnLog {
   const log = new RingCairnLog(ringKey);
-  const ordered = [...ops].sort((a, b) => a.seq - b.seq);
-  for (let i = 0; i < ordered.length; i++) {
-    const op = ordered[i] as CairnOp;
+  const validOps: CairnOp[] = [];
+  for (let i = 0; i < ops.length; i++) {
+    const op = ops[i];
+    if (!op || !isValidId(op.id) || !isValidSeq(op.seq) || !Number.isFinite(op.simTimeS)) continue;
+    if (op.kind === 'place') {
+      if (!isValidKind(op.cairnKind) || !isFinitePos(op.pos) || !isValidCairnPhrase(op.phrase)) {
+        continue;
+      }
+    } else if (op.kind !== 'remove' && op.kind !== 'recharge') {
+      continue;
+    }
+    validOps.push(op);
+  }
+  validOps.sort((a, b) => {
+    if (a.seq !== b.seq) return a.seq < b.seq ? -1 : 1;
+    if (a.id !== b.id) return a.id < b.id ? -1 : 1;
+    return cairnOpKindRank(a.kind) - cairnOpKindRank(b.kind);
+  });
+  for (let i = 0; i < validOps.length; i++) {
+    const op = validOps[i] as CairnOp;
     if (op.kind === 'place') {
       log.applyPlace(
         op.pos,
@@ -638,11 +683,12 @@ export function replayCairnOps(
         op.author,
         op.id,
         op.seq,
+        false,
       );
     } else if (op.kind === 'remove') {
-      log.applyRemove(op.id, op.simTimeS, op.author, op.seq);
+      log.applyRemove(op.id, op.simTimeS, op.author, op.seq, false);
     } else if (op.kind === 'recharge') {
-      log.applyRecharge(op.id, op.simTimeS, op.author, op.seq);
+      log.applyRecharge(op.id, op.simTimeS, op.author, op.seq, false);
     }
   }
   return log;

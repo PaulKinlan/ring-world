@@ -11,7 +11,7 @@ import { EYE_HEIGHT_M } from '../player/capsule.ts';
 import { getPlayerState } from '../player/system.ts';
 import { getGliderState } from '../thermals/state.ts';
 import { activeWater, getWaterState } from '../water/state.ts';
-import { createSurvivalState, stepSurvivalState } from './model.ts';
+import { computeAlertLevel, createSurvivalState, stepSurvivalState } from './model.ts';
 import { DEFAULT_SURVIVAL_TUNING } from './tuning.ts';
 import {
   SIM_SURVIVAL_FLAG,
@@ -167,22 +167,36 @@ function isFreshwaterKind(kind: string): boolean {
   return kind === 'river' || kind === 'stream' || kind === 'lake';
 }
 
+function isFinitePos(pos: Readonly<RingPos> | null | undefined): pos is Readonly<RingPos> {
+  return (
+    pos != null &&
+    Number.isFinite(pos.ts0) &&
+    Number.isFinite(pos.s) &&
+    Number.isFinite(pos.u) &&
+    Number.isFinite(pos.h)
+  );
+}
+
 /** Replenishes hydration when standing near/in freshwater (or explicitly from a flask). */
 export function drinkFreshwater(world: World, amount = 35, allowCanteen = false): boolean {
   const rt = getOrCreateRuntime(world);
+  syncRingState(rt, world);
   if (!survivalEnabled(world) || rt.state.needsRespawn) return false;
   const waterState = getWaterState(world);
   let canDrink = allowCanteen || isFreshwaterKind(waterState.kind);
-  if (!canDrink && world.ring) {
+  if (!canDrink && world.ring && isFinitePos(world.view.pos)) {
     const src = activeWater(world);
     const sample = src?.waterAt(world.view.pos.ts0, world.view.pos.s, world.view.pos.u);
-    if (sample && sample.depthM > 0) {
+    if (sample && Number.isFinite(sample.depthM) && sample.depthM > 0) {
       canDrink = isFreshwaterKind(sample.kind);
     }
   }
   if (!canDrink) return false;
   const gain = Number.isFinite(amount) && amount > 0 ? amount : 0;
-  rt.state.hydration = Math.max(0, Math.min(100, rt.state.hydration + gain));
+  const curHydration = Number.isFinite(rt.state.hydration) ? rt.state.hydration : 0;
+  rt.state.hydration = Math.max(0, Math.min(100, curHydration + gain));
+  rt.state.hazards.dehydrated = rt.state.hydration <= DEFAULT_SURVIVAL_TUNING.warningThreshold;
+  rt.state.alert = computeAlertLevel(rt.state, DEFAULT_SURVIVAL_TUNING);
   obs.event('survival.drink', { hydration: Math.round(rt.state.hydration) });
   return true;
 }
@@ -190,11 +204,17 @@ export function drinkFreshwater(world: World, amount = 35, allowCanteen = false)
 /** Consumes native forage/food items to replenish nutrition and optional moisture. */
 export function consumeNativeFood(world: World, nutritionGain = 40, hydrationGain = 0): boolean {
   const rt = getOrCreateRuntime(world);
+  syncRingState(rt, world);
   if (!survivalEnabled(world) || rt.state.needsRespawn) return false;
   const nGain = Number.isFinite(nutritionGain) && nutritionGain > 0 ? nutritionGain : 0;
   const hGain = Number.isFinite(hydrationGain) && hydrationGain > 0 ? hydrationGain : 0;
-  rt.state.nutrition = Math.max(0, Math.min(100, rt.state.nutrition + nGain));
-  rt.state.hydration = Math.max(0, Math.min(100, rt.state.hydration + hGain));
+  const curNutrition = Number.isFinite(rt.state.nutrition) ? rt.state.nutrition : 0;
+  const curHydration = Number.isFinite(rt.state.hydration) ? rt.state.hydration : 0;
+  rt.state.nutrition = Math.max(0, Math.min(100, curNutrition + nGain));
+  rt.state.hydration = Math.max(0, Math.min(100, curHydration + hGain));
+  rt.state.hazards.hungry = rt.state.nutrition <= DEFAULT_SURVIVAL_TUNING.warningThreshold;
+  rt.state.hazards.dehydrated = rt.state.hydration <= DEFAULT_SURVIVAL_TUNING.warningThreshold;
+  rt.state.alert = computeAlertLevel(rt.state, DEFAULT_SURVIVAL_TUNING);
   obs.event('survival.eat', { nutrition: Math.round(rt.state.nutrition) });
   return true;
 }
@@ -206,8 +226,14 @@ export function restAtShelter(world: World): boolean {
   if (!survivalEnabled(world) || rt.state.needsRespawn || !isNearShelter(world, rt)) return false;
   rt.state.sheltered = true;
   rt.state.hazards.sheltered = true;
-  rt.state.warmth = Math.min(100, rt.state.warmth + 25);
-  rt.state.health = Math.min(100, rt.state.health + 10);
+  const curWarmth = Number.isFinite(rt.state.warmth) ? rt.state.warmth : 0;
+  const curHealth = Number.isFinite(rt.state.health) ? rt.state.health : 0;
+  rt.state.warmth = Math.max(0, Math.min(100, curWarmth + 25));
+  rt.state.health = Math.max(0, Math.min(100, curHealth + 10));
+  rt.state.hazards.chilled =
+    rt.state.warmth <= DEFAULT_SURVIVAL_TUNING.warningThreshold ||
+    rt.state.ambientTempC < DEFAULT_SURVIVAL_TUNING.coldThresholdC;
+  rt.state.alert = computeAlertLevel(rt.state, DEFAULT_SURVIVAL_TUNING);
   obs.event('survival.rest', { warmth: Math.round(rt.state.warmth) });
   return true;
 }
@@ -228,12 +254,16 @@ export function respawnAtShelter(world: World): boolean {
         h: rt.shelterPos.h + EYE_HEIGHT_M,
       }
     : {
-        ts0: world.view.pos.ts0,
-        s: world.view.pos.s,
-        u: world.view.pos.u,
-        h: Math.max(EYE_HEIGHT_M, world.view.pos.h),
+        ts0: Number.isFinite(world.view.pos.ts0) ? world.view.pos.ts0 : 0,
+        s: Number.isFinite(world.view.pos.s) ? world.view.pos.s : 0,
+        u: Number.isFinite(world.view.pos.u) ? world.view.pos.u : 0,
+        h: Number.isFinite(world.view.pos.h)
+          ? Math.max(EYE_HEIGHT_M, world.view.pos.h)
+          : EYE_HEIGHT_M,
       };
-  teleport(world, target, [world.view.yaw, world.view.pitch]);
+  const safeYaw = Number.isFinite(world.view.yaw) ? world.view.yaw : 0;
+  const safePitch = Number.isFinite(world.view.pitch) ? world.view.pitch : 0;
+  teleport(world, target, [safeYaw, safePitch]);
   rt.state.health = DEFAULT_SURVIVAL_TUNING.respawnHealth;
   rt.state.hydration = DEFAULT_SURVIVAL_TUNING.respawnHydration;
   rt.state.nutrition = DEFAULT_SURVIVAL_TUNING.respawnNutrition;
@@ -243,8 +273,14 @@ export function respawnAtShelter(world: World): boolean {
   rt.state.needsRespawn = false;
   rt.state.lastFallDamage = 0;
   rt.state.lastFallSpeedMps = 0;
+  rt.state.hazards.dehydrated = false;
+  rt.state.hazards.hungry = false;
+  rt.state.hazards.chilled = false;
+  rt.state.hazards.hypoxia = false;
+  rt.state.hazards.overheated = false;
   rt.state.hazards.incapacitated = false;
   rt.state.hazards.fallImpact = false;
+  rt.state.alert = computeAlertLevel(rt.state, DEFAULT_SURVIVAL_TUNING);
   rt.state.respawnCount++;
   rt.wasGrounded = true;
   rt.prevVelH = 0;
@@ -264,7 +300,13 @@ export const system: System = {
         ? rt.enabledOverride
         : world.flags.has(SIM_SURVIVAL_FLAG);
     if (!enabled) {
-      if (rt) rt.state.active = false;
+      if (rt) {
+        syncRingState(rt, world);
+        rt.state.active = false;
+        rt.wasGrounded = true;
+        rt.prevVelH = 0;
+        rt.hasPrevPose = false;
+      }
       return;
     }
 
@@ -297,7 +339,9 @@ export const system: System = {
     if (!jumped && !activeRt.wasGrounded && groundedNow) {
       const dropVel = activeRt.prevVelH < 0 ? -activeRt.prevVelH : 0;
       const posVel =
-        activeRt.hasPrevPose && dtS > 0 ? Math.max(0, (activeRt.prevFootH - rawFootH) / dtS) : 0;
+        activeRt.hasPrevPose && Number.isFinite(dtS) && dtS > 0
+          ? Math.max(0, (activeRt.prevFootH - rawFootH) / dtS)
+          : 0;
       landingSpeedMps = Math.max(dropVel, posVel);
     }
     activeRt.wasGrounded = jumped ? true : groundedNow;
@@ -326,7 +370,7 @@ export const system: System = {
     let sunVisible = 1;
     if (env?.sunVisible !== undefined) {
       sunVisible = env.sunVisible;
-    } else {
+    } else if (Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0) {
       const rawAbsS = absS(world.view.pos);
       const safeAbsS = Number.isFinite(rawAbsS) ? rawAbsS : 0;
       const halfW = Number.isFinite(ring.widthM) && ring.widthM > 0 ? ring.widthM * 0.5 : 0;

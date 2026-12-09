@@ -97,13 +97,21 @@ class GliderBank {
   }
 
   trigger(rng: XorShift32, pan: number, intensity: number, mono: boolean): void {
-    let slot = 0;
+    let slot = -1;
+    let oldest = 0;
+    let maxTime = -1;
     for (let i = 0; i < GLIDER_SLOTS; i++) {
       if (this.active[i] === 0) {
         slot = i;
         break;
       }
+      const t = this.timeS[i] ?? 0;
+      if (t > maxTime) {
+        maxTime = t;
+        oldest = i;
+      }
     }
+    if (slot < 0) slot = oldest;
     const baseHz = 960 + rng.nextUnit() * 480;
     this.active[slot] = 1;
     this.phase[slot] = 0;
@@ -137,13 +145,21 @@ class HerdBank {
   }
 
   trigger(rng: XorShift32, pan: number, intensity: number, mono: boolean): void {
-    let slot = 0;
+    let slot = -1;
+    let oldest = 0;
+    let maxTime = -1;
     for (let i = 0; i < HERD_SLOTS; i++) {
       if (this.active[i] === 0) {
         slot = i;
         break;
       }
+      const t = this.timeS[i] ?? 0;
+      if (t > maxTime) {
+        maxTime = t;
+        oldest = i;
+      }
     }
+    if (slot < 0) slot = oldest;
     this.active[slot] = 1;
     this.phase[slot] = 0;
     this.freqHz[slot] = 115 + rng.nextUnit() * 65;
@@ -175,6 +191,8 @@ export class FaunaVoice {
 
   #insectPulsePhase = 0;
   #insectSubPhase = 0;
+  #insectsWereActive = false;
+  #wasMono = false;
   #smoothEnv = 0;
   #lastCutoffHz = -1;
   #totalCalls = 0;
@@ -237,12 +255,18 @@ export class FaunaVoice {
     frames: number,
     params: Readonly<FaunaAudioParams>,
   ): void {
+    if (!Number.isFinite(frames) || frames <= 0) return;
+    const n = Math.min(Math.floor(frames), left.length, right ? right.length : left.length);
+    if (n <= 0) return;
+
     mergeFaunaAudioParams(this.#params, params);
     const w = computeFaunaActivityWeights(this.#params, this.#weights);
-    const blockDt = frames * this.#invSr;
+    const blockDt = n * this.#invSr;
 
     if (w.envScale <= 0) {
       this.#smoothEnv = 0;
+      this.#insectsWereActive = false;
+      this.#wasMono = false;
       this.#chirps.reset();
       this.#gliders.reset();
       this.#herds.reset();
@@ -250,7 +274,7 @@ export class FaunaVoice {
       this.#insectBpB.reset();
       this.#shelterLpL.reset();
       this.#shelterLpR.reset();
-      for (let i = 0; i < frames; i++) {
+      for (let i = 0; i < n; i++) {
         left[i] = 0;
         if (right) right[i] = 0;
       }
@@ -305,9 +329,21 @@ export class FaunaVoice {
     const gainScale = this.#smoothEnv;
 
     const insectGain = w.insectMix * 0.11;
-    const mono = this.#params.mono;
+    if (insectGain > 0.001) {
+      this.#insectsWereActive = true;
+    } else if (this.#insectsWereActive) {
+      this.#insectBpA.reset();
+      this.#insectBpB.reset();
+      this.#insectsWereActive = false;
+    }
 
-    for (let i = 0; i < frames; i++) {
+    const mono = this.#params.mono;
+    if (mono && !this.#wasMono) {
+      this.#shelterLpR.reset();
+    }
+    this.#wasMono = mono;
+
+    for (let i = 0; i < n; i++) {
       let sumL = 0;
       let sumR = 0;
 
@@ -405,6 +441,13 @@ export class FaunaVoice {
         sumR += insR;
       }
 
+      // Downmix both channels before filtering in mono mode so right-panned calls are preserved.
+      if (mono) {
+        const mid = (sumL + sumR) * 0.5;
+        sumL = mid;
+        sumR = mid;
+      }
+
       // Apply shelter/air filtering, master gain scaling, and soft ceiling limiter.
       const outL = Math.tanh(this.#shelterLpL.stepLow(sumL * gainScale) * 1.1) * PEAK_CEILING;
       if (right) {
@@ -414,8 +457,10 @@ export class FaunaVoice {
         left[i] = Number.isFinite(outL) ? outL : 0;
         right[i] = Number.isFinite(outR) ? outR : 0;
       } else {
-        const monoSum =
-          (outL + Math.tanh(this.#shelterLpR.stepLow(sumR * gainScale) * 1.1) * PEAK_CEILING) * 0.5;
+        const monoSum = mono
+          ? outL
+          : (outL + Math.tanh(this.#shelterLpR.stepLow(sumR * gainScale) * 1.1) * PEAK_CEILING) *
+            0.5;
         left[i] = Number.isFinite(monoSum) ? monoSum : 0;
       }
     }

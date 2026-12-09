@@ -710,6 +710,43 @@ describe('CraftPass lifecycle, OOM safety, and sharedColorPass coalescing (#331)
         : undefined;
       expect(att?.view).toBeUndefined();
 
+      // 5. Partial/invalid targets dimensions fall back to ctx.width/height, sync pipeline fallback works, and WGSL guards pow(0)/normalize (#1612).
+      vpMock.mockClear();
+      scMock.mockClear();
+      pass3.encode({
+        ...baseCtx,
+        timeS: 1.08,
+        targets: {
+          internalWidth: Number.NaN,
+          internalHeight: 0,
+          outputWidth: 1920,
+          outputHeight: 1080,
+          views: {},
+        },
+      } as unknown as HifiFrameContext);
+      expect(vpMock).toHaveBeenCalledWith(0, 0, 1920, 1080, 0, 1);
+      expect(scMock).toHaveBeenCalledWith(0, 0, 1920, 1080);
+
+      const syncPipelines = vi.fn(() => ({}) as GPURenderPipeline);
+      const syncDevice = {
+        ...ok.device,
+        createRenderPipelineAsync: undefined,
+        createRenderPipeline: syncPipelines,
+      } as unknown as GPUDevice;
+      const passSync = new CraftPass();
+      await passSync.init(syncDevice, ring);
+      expect(syncPipelines).toHaveBeenCalledTimes(2);
+      passSync.destroy();
+
+      expect(CRAFT_SHADER_WGSL).toContain('fn safeNormalizeCraft');
+      expect(CRAFT_SHADER_WGSL).toContain('inverseSqrt(max(len2, 1e-8))');
+      expect(CRAFT_SHADER_WGSL).toContain('select(0.0, pow(max(omv, 1e-6), 2.6), omv > 1e-6)');
+      expect(CRAFT_SHADER_WGSL).toContain('if (ndoth > 1e-6)');
+      expect(CRAFT_SHADER_WGSL).not.toContain('pow(1.0 - ndotv, 4.0)');
+      expect(CRAFT_SHADER_WGSL).not.toContain('pow(1.0 - min(yNorm / 0.24, 1.0), 2.0)');
+      expect(CRAFT_SHADER_WGSL).not.toContain('pow(max((yNorm - 0.80) / 0.20, 0.0), 2.0)');
+      expect(CRAFT_SHADER_WGSL).not.toContain('let n = normalize(normal)');
+
       pass3.destroy();
       expect(ok.buffers.every((b) => b.destroyed)).toBe(true);
     } finally {

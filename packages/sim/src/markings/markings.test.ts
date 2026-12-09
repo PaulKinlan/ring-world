@@ -651,4 +651,258 @@ describe('world-markings RingMarkingLog, validation, weathering, and atomic snap
       ),
     ).toBe('cooldown');
   });
+
+  it('guards MAX_SAFE_INTEGER seq saturation, null/malformed replay ops, ring-detach/disable teardown, and degenerate surface circumference (#1700)', () => {
+    const ring = makeRing('markings-1700');
+    const C = ring.circumferenceM;
+    const log = new RingMarkingLog('ring-1700');
+
+    // 1. importSnapshot rejects MAX_SAFE_INTEGER in nextSeq, markings[].seq, and ops[].seq.
+    const baseSnap = log.exportSnapshot();
+    expect(
+      log.importSnapshot({ ...baseSnap, nextSeq: Number.MAX_SAFE_INTEGER }, C, ring.widthM * 0.5),
+    ).toBe(false);
+    expect(
+      log.importSnapshot(
+        {
+          ...baseSnap,
+          nextSeq: 2,
+          markings: [
+            {
+              id: 'm-max',
+              pos: { ts0: 0, s: 10, u: 0, h: 0 },
+              normal: [0, 0, 1],
+              tangent: [1, 0, 0],
+              radiusM: 0.5,
+              stampId: 'handprint',
+              pigment: 'ochre',
+              sheltered: false,
+              author: 'local',
+              createdSimS: 0,
+              seq: Number.MAX_SAFE_INTEGER,
+            },
+          ],
+        },
+        C,
+        ring.widthM * 0.5,
+      ),
+    ).toBe(false);
+    expect(
+      log.importSnapshot(
+        {
+          ...baseSnap,
+          nextSeq: 2,
+          ops: [
+            {
+              kind: 'erase',
+              seq: Number.MAX_SAFE_INTEGER,
+              author: 'local',
+              simTimeS: 0,
+              id: 'm-1',
+            },
+          ],
+        },
+        C,
+        ring.widthM * 0.5,
+      ),
+    ).toBe(false);
+
+    // Loading nextSeq = MAX_SAFE_INTEGER - 1 allows one allocation, then throws RangeError on exhaustion.
+    expect(
+      log.importSnapshot(
+        { ...baseSnap, nextSeq: Number.MAX_SAFE_INTEGER - 1 },
+        C,
+        ring.widthM * 0.5,
+      ),
+    ).toBe(true);
+    const lastValid = log.applyStamp(
+      { ts0: 0, s: 10, u: 0, h: 0 },
+      [0, 0, 1],
+      [1, 0, 0],
+      0.5,
+      'handprint',
+      'ochre',
+      false,
+      10,
+      C,
+    );
+    expect(lastValid.marking.seq).toBe(Number.MAX_SAFE_INTEGER - 1);
+    expect(() =>
+      log.applyStamp(
+        { ts0: 0, s: 12, u: 0, h: 0 },
+        [0, 0, 1],
+        [1, 0, 0],
+        0.5,
+        'arrow',
+        'chalk',
+        false,
+        11,
+        C,
+      ),
+    ).toThrow(RangeError);
+    expect(() => log.applyErase(lastValid.marking.id, 12)).toThrow(RangeError);
+
+    // Overlong explicitId (> 64 chars) rejected cleanly so snapshot round-trips stay valid.
+    const freshLog = new RingMarkingLog('ring-id-len');
+    expect(() =>
+      freshLog.applyStamp(
+        { ts0: 0, s: 10, u: 0, h: 0 },
+        [0, 0, 1],
+        [1, 0, 0],
+        0.5,
+        'handprint',
+        'ochre',
+        false,
+        0,
+        C,
+        'local',
+        'x'.repeat(65),
+      ),
+    ).toThrow(RangeError);
+
+    // 2. replayMarkingOps handles null/undefined/malformed ops, deterministic tie-breaking, and bad circumferenceM.
+    const stampOp = {
+      kind: 'stamp' as const,
+      seq: 5,
+      author: 'local',
+      simTimeS: 10,
+      id: 'm-tie',
+      pos: { ts0: 0, s: 15, u: 0, h: 0 },
+      normal: [0, 0, 1] as [number, number, number],
+      tangent: [1, 0, 0] as [number, number, number],
+      radiusM: 0.5,
+      stampId: 'handprint' as const,
+      pigment: 'ochre' as const,
+      sheltered: false,
+    };
+    const eraseOp = {
+      kind: 'erase' as const,
+      seq: 5,
+      author: 'local',
+      simTimeS: 10,
+      id: 'm-tie',
+    };
+    const keepOp = {
+      ...stampOp,
+      seq: 2,
+      id: 'm-keep',
+    };
+    const badFrameOp = {
+      ...stampOp,
+      seq: 3,
+      id: 'm-bad',
+      normal: [0, 0, 0] as [number, number, number],
+    };
+    const replayedA = replayMarkingOps(
+      'ring-replay',
+      [
+        null as never,
+        undefined as never,
+        { kind: 'bogus' } as never,
+        eraseOp,
+        badFrameOp,
+        stampOp,
+        keepOp,
+      ],
+      C,
+    );
+    const replayedB = replayMarkingOps('ring-replay', [keepOp, stampOp, eraseOp], C);
+    // At equal seq=5, stamp runs before erase deterministically regardless of input order.
+    expect(replayedA.list().map((m) => m.id)).toEqual(['m-keep']);
+    expect(replayedB.list().map((m) => m.id)).toEqual(['m-keep']);
+    expect(replayMarkingOps('ring-bad-c', [keepOp], 0).count).toBe(0);
+    expect(replayMarkingOps('ring-bad-c', [keepOp], Number.NaN).count).toBe(0);
+
+    // Non-finite featureSource pos does not falsely reject placement.
+    expect(
+      validateMarkingPlacement(
+        freshLog,
+        {
+          pos: { ts0: 0, s: 10, u: 0, h: 0 },
+          normal: [0, 0, 1],
+          tangent: [1, 0, 0],
+          stampId: 'handprint',
+          pigment: 'ochre',
+          sheltered: false,
+        },
+        {
+          spec: ring,
+          playerPos: { ts0: 0, s: 10, u: 0, h: 0 },
+          tick: 100,
+          lastPlaceTick: Number.NEGATIVE_INFINITY,
+          featureSource: {
+            featuresNear: () => [
+              {
+                kind: 'landmark',
+                id: 'bad',
+                pos: { ts0: Number.NaN, s: 0, u: 0, h: 0 },
+                radiusM: 20,
+              } as never,
+            ],
+          },
+          spawnAnchor: null,
+        },
+      ),
+    ).toBeNull();
+
+    // 3. Ring detach (ring -> null -> same ring) and flag disable clear stale markings, anchor & cooldown.
+    const world = makeWorld(true, ring);
+    world.view.pos = { ts0: 0, s: 200, u: 0, h: 10 };
+    world.tick = 50;
+    setWorldMarkingSpawnAnchor(world, { ts0: 0, s: 10, u: 0, h: 10 });
+    expect(
+      stampWorldMarking(world, {
+        pos: { ts0: 0, s: 201, u: 0, h: 10 },
+        normal: [0, 0, 1],
+        tangent: [1, 0, 0],
+        stampId: 'handprint',
+        pigment: 'ochre',
+        sheltered: false,
+      }).ok,
+    ).toBe(true);
+    expect(listWorldMarkings(world).length).toBe(1);
+
+    // Detach ring -> tick -> re-attach SAME RingSpec object.
+    world.ring = null;
+    stepMarkings(world);
+    world.ring = ring;
+    expect(listWorldMarkings(world).length).toBe(0);
+    // Cooldown & spawn anchor were cleared, so stamping at spawn pos on same tick succeeds.
+    world.view.pos = { ts0: 0, s: 10, u: 0, h: 10 };
+    expect(
+      stampWorldMarking(world, {
+        pos: { ts0: 0, s: 11, u: 0, h: 10 },
+        normal: [0, 0, 1],
+        tangent: [1, 0, 0],
+        stampId: 'arrow',
+        pigment: 'chalk',
+        sheltered: false,
+      }).ok,
+    ).toBe(true);
+    expect(listWorldMarkings(world).length).toBe(1);
+
+    // Disable flag -> tick -> re-enable flag clears stale state.
+    world.flags = new Set();
+    stepMarkings(world);
+    world.flags = new Set([WORLD_MARKINGS_FLAG]);
+    expect(listWorldMarkings(world).length).toBe(0);
+
+    // Degenerate ring widthM rejects importWorldMarkingSnapshot instead of bypassing halfWidthM.
+    const snapBefore = exportWorldMarkingSnapshot(world);
+    expect(snapBefore).not.toBeNull();
+    const badWidthRing = { ...ring, widthM: Number.NaN };
+    world.ring = badWidthRing;
+    expect(importWorldMarkingSnapshot(world, snapBefore)).toBe(false);
+
+    // 4. sampleMarkingSurface rejects degenerate ctx.spec.circumferenceM cleanly.
+    const validCtx = ringContext(ring);
+    const badCtx = { ...validCtx, spec: { ...validCtx.spec, circumferenceM: 0 } };
+    expect(
+      sampleMarkingSurface(badCtx, null, {
+        pos: { ts0: 0, s: 10, u: 0, h: 50 },
+        yaw: 0,
+        pitch: -Math.PI * 0.48,
+      }).hit,
+    ).toBe(false);
+  });
 });

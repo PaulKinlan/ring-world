@@ -8,7 +8,7 @@ import { absS, deltaPosS, parseFlags, type RingPos } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { type App, type AppOptions, startApp } from '../app.ts';
 import { addressFromView } from '../world.ts';
-import { allFlags, type FeatureFlag, flagsOn } from './flags.ts';
+import { allFlags, applyFlagsStaggered, type FeatureFlag, flagsOn } from './flags.ts';
 
 /**
  * The verified 16-pass M1.5 visual stack (decision `2026-12-08-default-m15-visual-stack`).
@@ -164,16 +164,13 @@ export function startSkeleton(
     if (!hideSkeletonHud) {
       stops.push(statusLine(app, opts.statusParent ?? opts.canvas.parentElement ?? document.body));
     }
-    for (const f of on) {
-      try {
-        const off = f.apply?.(app);
-        if (typeof off === 'function') stops.push(off);
-      } catch (e) {
-        // One broken flag must not take the page down with it.
-        obs.error(e, { kind: 'flag.apply', flag: f.name });
-      }
-    }
-    return true;
+    return applyFlagsStaggered(on, app, {
+      immediateNames: new Set(defaults),
+      isStopped: () => stopped,
+      onStop: (off) => stops.push(off),
+      // One broken flag must not take the page down with it.
+      onError: (e, f) => obs.error(e, { kind: 'flag.apply', flag: f.name }),
+    });
   });
 
   const skeleton: Skeleton = {

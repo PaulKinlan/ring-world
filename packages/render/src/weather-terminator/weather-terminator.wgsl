@@ -61,6 +61,9 @@ fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
   }
 
   let dims = vec2<i32>(textureDimensions(depthTex));
+  if (dims.x <= 0 || dims.y <= 0) {
+    return vec4<f32>(0.0);
+  }
   let safeDims = max(dims, vec2<i32>(1));
   let coord = clamp(vec2<i32>(fragPos.xy), vec2<i32>(0), safeDims - vec2<i32>(1));
   let depth = textureLoad(depthTex, coord, 0);
@@ -82,7 +85,7 @@ fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
   let t = tw.env.y;
   let phaseSign = tw.env.z;
   let hazeScale = max(0.0, frame.artDials.x);
-  let seedSalt = u32(tw.mistColor.w * 65535.0) + 17u;
+  let seedSalt = u32(max(tw.mistColor.w, 0.0) * 65535.0) + 17u;
 
   // Approximate ground datum beneath the camera so elevated plateaus still collect valley mist.
   let camAgl = max(0.0, frame.originToCamera.w);
@@ -124,7 +127,9 @@ fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
     tw.sunAndGust.xyz * inverseSqrt(max(sLen2, 1e-8)),
     sLen2 > 1e-8,
   );
-  let forwardPhase = pow(max(0.0, dot(rayDir, sunDir)), 4.0);
+  let fwd = max(0.0, dot(rayDir, sunDir));
+  let fwd2 = fwd * fwd;
+  let forwardPhase = fwd2 * fwd2;
   let mistRgb = tw.mistColor.rgb * (0.72 + 0.55 * forwardPhase);
 
   // Grazing specular dewdrop micro-glint on damp near/mid ground (strongest at dawn).
@@ -138,11 +143,15 @@ fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
       hRaw * inverseSqrt(max(hLen2, 1e-8)),
       hLen2 > 1e-8,
     );
-    let grazingSpec = pow(max(0.0, halfVec.z), 20.0);
+    let hz = max(0.0, halfVec.z);
+    let hz2 = hz * hz;
+    let hz4 = hz2 * hz2;
+    let hz8 = hz4 * hz4;
+    let grazingSpec = hz8 * hz8 * hz4;
     let cell = vec2<i32>(floor(worldXY * 2.8));
     let sparkleHash = twHash21(cell, seedSalt + 313u);
     let sparkle = smoothstep(0.92, 0.995, sparkleHash);
-    let dewDistFade = smoothstep(110.0, 14.0, dist) * smoothstep(0.5, 3.0, dist);
+    let dewDistFade = (1.0 - smoothstep(14.0, 110.0, dist)) * smoothstep(0.5, 3.0, dist);
     let dewAltFade = exp(-z1 / 42.0);
     let glintIntensity =
       dewGlint * sparkle * (0.35 + 0.65 * grazingSpec) * dewDistFade * dewAltFade * 1.15;

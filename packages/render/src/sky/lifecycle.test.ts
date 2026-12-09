@@ -7,6 +7,7 @@ import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { OverviewSkirtPass } from '../horizon-skirt/pass.ts';
 import { SkyDelightersPass } from '../sky-delighters/pass.ts';
 import { createSkyPass } from './pass.ts';
+import skyWgsl from './sky.wgsl?raw';
 
 interface TrackedResource {
   readonly label: string;
@@ -467,6 +468,35 @@ describe('sky, sky-delighters, and horizon-skirt lifecycle & NaN guards (#707)',
     });
     expect(() => pass.encode(throwCtx)).toThrow(/simulated sky draw throw/);
     expect(ended).toBe(1);
+
+    // 4. Guards nearP.w division in sky.wgsl, falls back partial targets viewport, and clears
+    //    views cleanly even if beginRenderPass itself throws (#1594).
+    expect(skyWgsl).toMatch(/abs\(nearP\.w\)\s*>\s*1e-6/);
+    sharedCalls.length = 0;
+    const partialTargetsCtx = {
+      ...makeFrameContext(h, ring),
+      targets: {
+        internalWidth: 0,
+        internalHeight: Number.NaN,
+      },
+      sharedColorPass: { encoder: sharedEncoder, hasDepth: true },
+    } as unknown as HifiFrameContext;
+    pass.encode(partialTargetsCtx);
+    expect(sharedCalls).toEqual(['vp:0,0,1280,720', 'sc:0,0,1280,720', 'pipe', 'bg', 'draw:3']);
+
+    let capturedDesc: GPURenderPassDescriptor | undefined;
+    const beginThrowCtx = makeFrameContext(h, ring, {
+      encoder: {
+        beginRenderPass(desc: GPURenderPassDescriptor) {
+          capturedDesc = desc;
+          throw new Error('simulated beginRenderPass throw');
+        },
+      } as unknown as GPUCommandEncoder,
+    });
+    expect(() => pass.encode(beginThrowCtx)).toThrow(/simulated beginRenderPass throw/);
+    const colorAtt = Array.from(capturedDesc?.colorAttachments ?? [])[0];
+    expect(colorAtt?.view).toBeUndefined();
+    expect(capturedDesc?.depthStencilAttachment?.view).toBeUndefined();
 
     pass.destroy();
   });
