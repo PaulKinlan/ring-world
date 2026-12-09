@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { page } from 'vitest/browser';
 import { inThumbZone, MENU_PANEL_IDS, overlaps, thumbZones } from './mobile-layout.ts';
 import { mountUi } from './mount.ts';
+import { defaultCraftTelemetry } from './panels/craft/format.ts';
 import { type FakeApi, fakeApi } from './testing.ts';
 import type { UiApi, UiHandle, UiVirtualAction } from './types.ts';
 
@@ -189,6 +190,42 @@ describe('mobile layout: the menu', () => {
     expect(sheet.querySelectorAll('[data-panel="mode"] button').length).toBeGreaterThan(1);
     expect(sheet.querySelector('[data-panel="share"] button')).not.toBeNull();
     expect(sheet.querySelector('[data-panel="telemetry-notice"] button')).not.toBeNull();
+  });
+
+  it('dynamically folds active M2-M6 panels into the phone sheet with zero thumb-zone intrusion and restores them on desktop resize', async () => {
+    await page.viewport(844, 390);
+    const m = mountPhone({
+      explore: true,
+      initial: {
+        ...fakeApi().initial,
+        craft: defaultCraftTelemetry('suit', false),
+      },
+    });
+    m.ui.flush();
+    const sheet = m.sheet();
+    expect(sheet.querySelector('[data-panel="atlas"]')).not.toBeNull();
+    expect(sheet.querySelector('[data-panel="craft"]')).not.toBeNull();
+    expect(sheet.querySelector('[data-panel="tool-dock"]')).not.toBeNull();
+    // Touch controls and top-bar HUD overlays remain outside the sheet.
+    expect(sheet.querySelector('[data-panel="touch-controls"]')).toBeNull();
+    expect(sheet.querySelector('[data-panel="compass"]')).toBeNull();
+    expect(sheet.querySelector('[data-panel="reticle"]')).toBeNull();
+    // Zero thumb-zone intrusion across all active M1-M6 panels.
+    expect(offenders(m.root)).toEqual([]);
+
+    // Growing back to desktop restores M2-M6 panels into their original corner areas.
+    await page.viewport(1280, 800);
+    window.dispatchEvent(new Event('resize'));
+    expect(
+      m.root
+        .querySelector('[data-panel="atlas"]')
+        ?.parentElement?.classList.contains('aw-bottom-right'),
+    ).toBe(true);
+    expect(
+      m.root
+        .querySelector('[data-panel="tool-dock"]')
+        ?.parentElement?.classList.contains('aw-top-right'),
+    ).toBe(true);
   });
 
   it('opens as a labelled modal dialog, and Escape and Close shut it', async () => {
