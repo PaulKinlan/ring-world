@@ -50,21 +50,38 @@ export function offsetPosSInPlace(
   circumferenceM: number,
   out: RingPos,
 ): RingPos {
-  const tilesAround = circumferenceM / TILE_BASE_M;
-  const rawS = base.s + deltaSM;
+  if (!out) return out;
+  const safeU = Number.isFinite(u) ? u : 0;
+  const safeH = Number.isFinite(h) ? h : 0;
+  const tilesAround =
+    Number.isFinite(circumferenceM) && circumferenceM > 0 ? circumferenceM / TILE_BASE_M : 0;
+  if (!base || !Number.isFinite(tilesAround) || tilesAround <= 0) {
+    out.ts0 = 0;
+    out.s = 0;
+    out.u = safeU === 0 ? 0 : safeU;
+    out.h = safeH === 0 ? 0 : safeH;
+    return out;
+  }
+  const baseTs0 = Number.isFinite(base.ts0) ? base.ts0 : 0;
+  const baseS = Number.isFinite(base.s) ? base.s : 0;
+  const safeDelta = Number.isFinite(deltaSM) ? deltaSM : 0;
+  const wrappedTs0 = Math.abs(baseTs0) >= 1e12 ? floorMod(baseTs0, tilesAround) : baseTs0;
+  const wrappedDelta =
+    Math.abs(safeDelta) >= 1e12 ? floorMod(safeDelta, circumferenceM) : safeDelta;
+  const rawS = baseS + wrappedDelta;
   const carry = Math.floor(rawS / TILE_BASE_M);
   let s = rawS - carry * TILE_BASE_M;
-  let ts0 = floorMod(base.ts0 + carry, tilesAround);
+  let ts0 = floorMod(wrappedTs0 + carry, tilesAround);
   if (s >= TILE_BASE_M || s < 0) {
     s = 0;
     if (rawS < 0) {
       ts0 = floorMod(ts0 + 1, tilesAround);
     }
   }
-  out.ts0 = ts0 === 0 ? 0 : ts0;
-  out.s = s === 0 ? 0 : s;
-  out.u = u === 0 ? 0 : u;
-  out.h = h === 0 ? 0 : h;
+  out.ts0 = !Number.isFinite(ts0) || ts0 === 0 ? 0 : ts0;
+  out.s = !Number.isFinite(s) || s === 0 ? 0 : s;
+  out.u = safeU === 0 ? 0 : safeU;
+  out.h = safeH === 0 ? 0 : safeH;
   return out;
 }
 
@@ -83,7 +100,13 @@ export function isFiniteRingPos(pos: Readonly<RingPos> | null | undefined): pos 
 export function isValidChordRing(ring: RingSpec | null | undefined): ring is RingSpec {
   if (!ring) return false;
   if (!Number.isFinite(ring.radiusM) || ring.radiusM <= MIN_AXIS_CLEARANCE_M) return false;
-  if (!Number.isFinite(ring.circumferenceM) || ring.circumferenceM <= 0) return false;
+  if (
+    !Number.isFinite(ring.circumferenceM) ||
+    ring.circumferenceM <= 0 ||
+    !(ring.circumferenceM / TILE_BASE_M > 0)
+  ) {
+    return false;
+  }
   if (!Number.isFinite(ring.widthM) || ring.widthM <= 0) return false;
   const omega = ringOmegaRadS(ring);
   return Number.isFinite(omega) && omega >= 0;
@@ -94,16 +117,21 @@ export function isValidChordRing(ring: RingSpec | null | undefined): ring is Rin
  * Guarantees `50–2,000 km` regional hops finish inside `15–90 s` on every ring class while
  * scaling naturally with spin speed on orbital (`135 km/s`) and great (`1,225 km/s`) rings.
  */
-export function maxChordSpeedMps(ring: Pick<RingSpec, 'radiusM' | 'gravityG' | 'spinMps'>): number {
+export function maxChordSpeedMps(
+  ring: Pick<RingSpec, 'radiusM' | 'gravityG' | 'spinMps'> | null | undefined,
+): number {
+  if (!ring) return CHORD_MIN_SPEED_CAP_MPS;
   const omega = ringOmegaRadS(ring);
   const vSpin = Number.isFinite(ring.radiusM) && ring.radiusM > 0 ? omega * ring.radiusM : 0;
+  if (!Number.isFinite(vSpin)) return CHORD_MIN_SPEED_CAP_MPS;
   return Math.max(CHORD_MIN_SPEED_CAP_MPS, CHORD_SPIN_SPEED_CAP_FACTOR * vSpin);
 }
 
 /** Allocates a reusable 32-element `ChordArcSample` scratch buffer for zero-alloc previews. */
 export function createChordArcSamples(count = CHORD_ARC_SAMPLES): ChordArcSample[] {
-  const samples: ChordArcSample[] = new Array(count);
-  for (let i = 0; i < count; i++) {
+  const safeCount = Number.isFinite(count) && count > 0 ? Math.trunc(count) : 0;
+  const samples: ChordArcSample[] = new Array(safeCount);
+  for (let i = 0; i < safeCount; i++) {
     samples[i] = {
       tNorm: 0,
       timeS: 0,
@@ -155,6 +183,29 @@ export function solveBallisticChord(
   flightTimeS: number,
   out: BallisticLaunchVel,
 ): BallisticLaunchVel {
+  if (!out) return out;
+  if (
+    !Number.isFinite(R) ||
+    R <= 0 ||
+    !Number.isFinite(omega) ||
+    !Number.isFinite(deltaSM) ||
+    !Number.isFinite(deltaUM) ||
+    !Number.isFinite(h0) ||
+    !Number.isFinite(h1) ||
+    !Number.isFinite(flightTimeS) ||
+    flightTimeS <= 0
+  ) {
+    out.velS = 0;
+    out.velU = 0;
+    out.velH = 0;
+    out.phi = 0;
+    out.dx = 0;
+    out.dy = 0;
+    out.rMin = 0;
+    out.apexAltM = 0;
+    return out;
+  }
+
   const r0 = R - h0;
   const r1 = R - h1;
   const phi = deltaSM / R + omega * flightTimeS;
@@ -173,22 +224,27 @@ export function solveBallisticChord(
   const velU = deltaUM / flightTimeS;
 
   // Closest radial approach to the spin axis along P(tau) = P0 + tau * D for tau in [0, 1].
-  const d2 = dx * dx + dy * dy;
-  const tauStar = d2 > 0 ? Math.min(1, Math.max(0, -(r0 * dx) / d2)) : 0;
+  // Scale by hypot(dx, dy) so huge Great Ring displacements cannot overflow dx^2 + dy^2.
+  const dNorm = Math.hypot(dx, dy);
+  const tauStar =
+    dNorm > 0 && Number.isFinite(dNorm)
+      ? Math.min(1, Math.max(0, -(r0 * (dx / dNorm)) / dNorm))
+      : 0;
   const xStar = r0 + tauStar * dx;
   const yStar = tauStar * dy;
   const rMin = Math.hypot(xStar, yStar);
   const hTilde = h0 - tauStar * dx;
-  const apexAltM = (2 * R * hTilde - hTilde * hTilde - yStar * yStar) / (R + rMin);
+  const denom = R + rMin;
+  const apexAltM = denom > 0 ? (2 * R * hTilde - hTilde * hTilde - yStar * yStar) / denom : 0;
 
-  out.velS = velS === 0 ? 0 : velS;
-  out.velU = velU === 0 ? 0 : velU;
-  out.velH = velH === 0 ? 0 : velH;
-  out.phi = phi;
-  out.dx = dx;
-  out.dy = dy;
-  out.rMin = rMin;
-  out.apexAltM = apexAltM === 0 ? 0 : apexAltM;
+  out.velS = !Number.isFinite(velS) || velS === 0 ? 0 : velS;
+  out.velU = !Number.isFinite(velU) || velU === 0 ? 0 : velU;
+  out.velH = !Number.isFinite(velH) || velH === 0 ? 0 : velH;
+  out.phi = Number.isFinite(phi) ? phi : 0;
+  out.dx = Number.isFinite(dx) ? dx : 0;
+  out.dy = Number.isFinite(dy) ? dy : 0;
+  out.rMin = Number.isFinite(rMin) ? rMin : 0;
+  out.apexAltM = !Number.isFinite(apexAltM) || apexAltM === 0 ? 0 : apexAltM;
   return out;
 }
 
@@ -366,62 +422,89 @@ export function planChordHop(
 
   const kernel = getChordWasmKernel();
   if (kernel && CHORD_ARC_SAMPLES === 32) {
-    const f = kernel.memF64;
-    f[0] = R;
-    f[1] = C;
-    f[2] = omega;
-    f[3] = h0;
-    f[4] = h1;
-    f[5] = maxSafeAltM;
-    f[6] = axisCeilingM;
-    f[7] = deltaSM;
-    f[8] = deltaUM;
-    f[9] = plan.launchPos.ts0;
-    f[10] = plan.launchPos.s;
-    f[11] = plan.launchPos.u;
-    f[12] = plan.targetPos.ts0;
-    f[13] = plan.targetPos.s;
-    f[14] = plan.targetPos.u;
-    f[15] = flightTimeS;
-    f[16] = opts?.flightTimeS === undefined ? 1 : 0;
-    f[17] = C / TILE_BASE_M;
+    try {
+      const f = kernel.memF64;
+      f[0] = R;
+      f[1] = C;
+      f[2] = omega;
+      f[3] = h0;
+      f[4] = h1;
+      f[5] = maxSafeAltM;
+      f[6] = axisCeilingM;
+      f[7] = deltaSM;
+      f[8] = deltaUM;
+      f[9] = plan.launchPos.ts0;
+      f[10] = plan.launchPos.s;
+      f[11] = plan.launchPos.u;
+      f[12] = plan.targetPos.ts0;
+      f[13] = plan.targetPos.s;
+      f[14] = plan.targetPos.u;
+      f[15] = flightTimeS;
+      f[16] = opts?.flightTimeS === undefined ? 1 : 0;
+      f[17] = C / TILE_BASE_M;
 
-    if (kernel.planChord() === 0) {
-      return clearInvalidPlan(plan, samples, 'axis-clearance', f[39] as number);
+      const ok = kernel.planChord();
+      if (ok === 0) {
+        const clampedApex = f[39] as number;
+        return clearInvalidPlan(
+          plan,
+          samples,
+          'axis-clearance',
+          Number.isFinite(clampedApex) ? clampedApex : 0,
+        );
+      }
+
+      const finalTimeS = f[40] as number;
+      const apexAltM = f[39] as number;
+      const launchVelS = f[32] as number;
+      const launchVelU = f[33] as number;
+      const launchVelH = f[34] as number;
+      const peakSpeed = f[41] as number;
+      const minG = f[42] as number;
+      if (
+        Number.isFinite(finalTimeS) &&
+        finalTimeS > 0 &&
+        Number.isFinite(apexAltM) &&
+        Number.isFinite(launchVelS) &&
+        Number.isFinite(launchVelU) &&
+        Number.isFinite(launchVelH) &&
+        Number.isFinite(peakSpeed) &&
+        Number.isFinite(minG)
+      ) {
+        const invLast = 1 / (CHORD_ARC_SAMPLES - 1);
+        for (let i = 0; i < CHORD_ARC_SAMPLES; i++) {
+          const s = samples[i];
+          if (!s) continue;
+          const base = 64 + (i << 3);
+          const tNorm = i * invLast;
+          s.tNorm = tNorm;
+          s.timeS = tNorm * finalTimeS;
+          s.pos.ts0 = f[base] as number;
+          s.pos.s = f[base + 1] as number;
+          s.pos.u = f[base + 2] as number;
+          s.pos.h = f[base + 3] as number;
+          s.velS = f[base + 4] as number;
+          s.velU = f[base + 5] as number;
+          s.velH = f[base + 6] as number;
+          s.effectiveG = f[base + 7] as number;
+        }
+
+        plan.valid = true;
+        plan.rejectReason = undefined;
+        plan.deltaS_m = deltaSM === 0 ? 0 : deltaSM;
+        plan.deltaU_m = deltaUM === 0 ? 0 : deltaUM;
+        plan.apexAltM = Math.min(apexAltM, maxSafeAltM);
+        plan.flightTimeS = finalTimeS;
+        plan.launchVelS = launchVelS;
+        plan.launchVelU = launchVelU;
+        plan.launchVelH = launchVelH;
+        plan.peakMachApprox = peakSpeed / CHORD_SPEED_OF_SOUND_MPS;
+        plan.minEffectiveG = minG === 0 ? 0 : minG;
+        return plan;
+      }
+    } catch {
+      // Fall through cleanly to pure-TS ballistic chord planner.
     }
-
-    const finalTimeS = f[40] as number;
-    const invLast = 1 / (CHORD_ARC_SAMPLES - 1);
-    for (let i = 0; i < CHORD_ARC_SAMPLES; i++) {
-      const s = samples[i];
-      if (!s) continue;
-      const base = 64 + (i << 3);
-      const tNorm = i * invLast;
-      s.tNorm = tNorm;
-      s.timeS = tNorm * finalTimeS;
-      s.pos.ts0 = f[base] as number;
-      s.pos.s = f[base + 1] as number;
-      s.pos.u = f[base + 2] as number;
-      s.pos.h = f[base + 3] as number;
-      s.velS = f[base + 4] as number;
-      s.velU = f[base + 5] as number;
-      s.velH = f[base + 6] as number;
-      s.effectiveG = f[base + 7] as number;
-    }
-
-    plan.valid = true;
-    plan.rejectReason = undefined;
-    plan.deltaS_m = deltaSM === 0 ? 0 : deltaSM;
-    plan.deltaU_m = deltaUM === 0 ? 0 : deltaUM;
-    plan.apexAltM = Math.min(f[39] as number, maxSafeAltM);
-    plan.flightTimeS = finalTimeS;
-    plan.launchVelS = f[32] as number;
-    plan.launchVelU = f[33] as number;
-    plan.launchVelH = f[34] as number;
-    plan.peakMachApprox = (f[41] as number) / CHORD_SPEED_OF_SOUND_MPS;
-    const minG = f[42] as number;
-    plan.minEffectiveG = minG === 0 ? 0 : minG;
-    return plan;
   }
 
   solveBallisticChord(R, omega, deltaSM, deltaUM, h0, h1, flightTimeS, scratchLaunch);
@@ -518,10 +601,12 @@ export function planChordHop(
 
   // Analytical endpoint minimum for effectiveG (r is maximised at endpoints of a chord).
   const rMax = Math.max(r0, r1);
-  const analyticalMinG = isZeroGPhi
-    ? 0
-    : (angMom * angMom) / (rMax * rMax * rMax * STANDARD_GRAVITY_MPS2);
-  if (analyticalMinG < minEffectiveG) minEffectiveG = analyticalMinG;
+  const vThetaMax = rMax > 0 ? angMom / rMax : 0;
+  const analyticalMinG =
+    isZeroGPhi || !(rMax > 0) ? 0 : (vThetaMax * vThetaMax) / (rMax * STANDARD_GRAVITY_MPS2);
+  if (Number.isFinite(analyticalMinG) && analyticalMinG < minEffectiveG) {
+    minEffectiveG = analyticalMinG;
+  }
 
   plan.valid = true;
   plan.rejectReason = undefined;
