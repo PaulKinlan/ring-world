@@ -668,4 +668,61 @@ describe('atlas panel', () => {
     expect(setWaypoint).not.toHaveBeenCalled();
     expect(clearWaypoint).not.toHaveBeenCalled();
   });
+
+  it('toggles cleanly via KeyJ and ignores Tab while pointer lock is active', () => {
+    let locked = true;
+    const exitPointerLock = vi.fn(() => {
+      locked = false;
+    });
+    const { panel } = mountFake({
+      explore: true,
+      isPointerLocked: () => locked,
+      exitPointerLock,
+    });
+    const el = panel('atlas');
+    const sheet = must(el.querySelector<HTMLElement>('.aw-atlas-sheet'), 'atlas sheet');
+    expect(sheet.hidden).toBe(true);
+
+    // While pointer-locked, Tab belongs to cursor release and must NOT pop open Atlas.
+    const lockedTab = new KeyboardEvent('keydown', {
+      code: 'Tab',
+      bubbles: true,
+      cancelable: true,
+    });
+    document.dispatchEvent(lockedTab);
+    expect(lockedTab.defaultPrevented).toBe(false);
+    expect(sheet.hidden).toBe(true);
+    expect(exitPointerLock).not.toHaveBeenCalled();
+
+    // KeyJ opens Atlas directly and releases pointer lock cleanly.
+    const openJ = new KeyboardEvent('keydown', {
+      code: 'KeyJ',
+      bubbles: true,
+      cancelable: true,
+    });
+    document.dispatchEvent(openJ);
+    expect(openJ.defaultPrevented).toBe(true);
+    expect(sheet.hidden).toBe(false);
+    expect(exitPointerLock).toHaveBeenCalledTimes(1);
+
+    // KeyJ inside Atlas toggles it closed again.
+    const closeJ = new KeyboardEvent('keydown', {
+      code: 'KeyJ',
+      bubbles: true,
+      cancelable: true,
+    });
+    el.dispatchEvent(closeJ);
+    expect(closeJ.defaultPrevented).toBe(true);
+    expect(sheet.hidden).toBe(true);
+
+    // Once pointer lock is free, Tab outside overlay still toggles Atlas as before.
+    const unlockedTab = new KeyboardEvent('keydown', {
+      code: 'Tab',
+      bubbles: true,
+      cancelable: true,
+    });
+    document.dispatchEvent(unlockedTab);
+    expect(unlockedTab.defaultPrevented).toBe(true);
+    expect(sheet.hidden).toBe(false);
+  });
 });

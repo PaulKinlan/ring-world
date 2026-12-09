@@ -877,4 +877,12 @@ describe('mountUi', () => {
       privacyCard.remove();
     }
   });
+
+  it('focuses the Time panel on Shift+T so it stays reachable alongside quick-jump', () => {
+    const { panel } = mountFake();
+    const timePanel = panel('time');
+    const ev = dispatchKey({ code: 'KeyT', shiftKey: true });
+    expect(ev.defaultPrevented).toBe(true);
+    expect(timePanel.contains(document.activeElement)).toBe(true);
+  });
 });

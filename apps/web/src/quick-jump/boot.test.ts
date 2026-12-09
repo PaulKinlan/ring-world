@@ -44,6 +44,10 @@ describe('resolveQuickJumpKeyAction', () => {
 
   it('guards IME composition, Shadow DOM inputs, contenteditable, modals, and Clean View', () => {
     expect(resolveQuickJumpKeyAction(baseEv(), false, makeDoc())).toBe('toggle');
+    expect(resolveQuickJumpKeyAction(baseEv({ key: 'y', code: 'KeyY' }), false, makeDoc())).toBe(
+      'toggle',
+    );
+    expect(resolveQuickJumpKeyAction(baseEv({ shiftKey: true }), false, makeDoc())).toBe('ignore');
     expect(resolveQuickJumpKeyAction(baseEv({ isComposing: true }), false, makeDoc())).toBe(
       'ignore',
     );

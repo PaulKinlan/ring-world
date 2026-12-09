@@ -868,6 +868,57 @@ describe('gamepad', () => {
     expect(read().lookAccumX).toBeCloseTo(120);
   });
 
+  it('toggles latched sprint on L3 click with 300 ms neutral-stick auto-release and supports analog R2/L2 triggers', () => {
+    // Move stick forward and click L3 -> latches sprint even after releasing L3.
+    pad.axes = [0, -1, 0, 0];
+    pad.buttons[10] = { pressed: true, value: 1 };
+    handle.pollGamepads(100);
+    expect(read().buttons & INPUT_BUTTONS.run).toBe(INPUT_BUTTONS.run);
+
+    pad.buttons[10] = { pressed: false, value: 0 };
+    handle.pollGamepads(150);
+    expect(read().buttons & INPUT_BUTTONS.run).toBe(INPUT_BUTTONS.run);
+
+    // Stopping movement (neutral stick) holds sprint briefly, then auto-releases after 300 ms.
+    pad.axes = [0, 0, 0, 0];
+    handle.pollGamepads(200);
+    expect(read().buttons & INPUT_BUTTONS.run).toBe(INPUT_BUTTONS.run);
+    handle.pollGamepads(450);
+    expect(read().buttons & INPUT_BUTTONS.run).toBe(INPUT_BUTTONS.run);
+    handle.pollGamepads(520);
+    expect(read().buttons & INPUT_BUTTONS.run).toBe(0);
+
+    // Second L3 click toggles sprint off immediately while still moving.
+    pad.axes = [0, -1, 0, 0];
+    pad.buttons[10] = { pressed: true, value: 1 };
+    handle.pollGamepads(600);
+    expect(read().buttons & INPUT_BUTTONS.run).toBe(INPUT_BUTTONS.run);
+    pad.buttons[10] = { pressed: false, value: 0 };
+    handle.pollGamepads(650);
+    pad.buttons[10] = { pressed: true, value: 1 };
+    handle.pollGamepads(700);
+    expect(read().buttons & INPUT_BUTTONS.run).toBe(0);
+    pad.buttons[10] = { pressed: false, value: 0 };
+    handle.pollGamepads(750);
+
+    // Analog R2 (7) and L2 (6) triggers fire at value >= 0.35 even when pressed === false.
+    pad.buttons[7] = { pressed: false, value: 0.2 };
+    pad.buttons[6] = { pressed: false, value: 0.2 };
+    handle.pollGamepads(800);
+    expect(read().buttons & (INPUT_BUTTONS.run | INPUT_BUTTONS.crouch)).toBe(0);
+
+    pad.buttons[7] = { pressed: false, value: 0.5 };
+    pad.buttons[6] = { pressed: false, value: 0.6 };
+    handle.pollGamepads(850);
+    expect(read().buttons & INPUT_BUTTONS.run).toBe(INPUT_BUTTONS.run);
+    expect(read().buttons & INPUT_BUTTONS.crouch).toBe(INPUT_BUTTONS.crouch);
+
+    pad.buttons[7] = { pressed: false, value: 0 };
+    pad.buttons[6] = { pressed: false, value: 0 };
+    handle.pollGamepads(900);
+    expect(read().buttons & (INPUT_BUTTONS.run | INPUT_BUTTONS.crouch)).toBe(0);
+  });
+
   it('presses and releases bound buttons, with one publish per poll', () => {
     setButton(pad, PAD.a, true);
     setButton(pad, PAD.x, true);

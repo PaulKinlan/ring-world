@@ -84,6 +84,9 @@ describe('shouldIgnoreOverlookHotkey (#1974)', () => {
   it('guards defaultPrevented, activeElement, Clean View, dialogs, and modifiers', () => {
     expect(shouldIgnoreOverlookHotkey(baseEv(), fakeDoc())).toBe(false);
     expect(shouldIgnoreOverlookHotkey(baseEv({ key: 'G' }), fakeDoc())).toBe(false);
+    expect(shouldIgnoreOverlookHotkey(baseEv({ key: 'n' }), fakeDoc())).toBe(false);
+    expect(shouldIgnoreOverlookHotkey(baseEv({ key: 'N' }), fakeDoc())).toBe(false);
+    expect(shouldIgnoreOverlookHotkey(baseEv({ key: 'n', shiftKey: true }), fakeDoc())).toBe(true);
     expect(shouldIgnoreOverlookHotkey(baseEv({ key: 'x' }), fakeDoc())).toBe(true);
     expect(shouldIgnoreOverlookHotkey(baseEv({ defaultPrevented: true }), fakeDoc())).toBe(true);
     expect(shouldIgnoreOverlookHotkey(baseEv({ repeat: true }), fakeDoc())).toBe(true);

@@ -295,4 +295,84 @@ describe('touch-controls', () => {
     stick({ active: true, originX: -1e308, originY: 0, x: 1e308, y: 0, radiusPx: 56 });
     expect(knob.style.transform).not.toContain('NaN');
   });
+
+  it('highlights the stick halo while sprinting and shows the fly speed scrub slider in Fly mode', () => {
+    const speeds: number[] = [];
+    let stickFn: ((s: UiTouchStick) => void) | undefined;
+    const m = mountFake({
+      setVirtualAction: () => {},
+      setFlySpeedLog10: (v) => speeds.push(v),
+      subscribeTouchStick: (fn) => {
+        stickFn = fn;
+        return () => {
+          stickFn = undefined;
+        };
+      },
+    });
+    touchSeen();
+    const el = m.panel('touch-controls');
+    const stickEl = el.querySelector<HTMLElement>('.aw-touch-stick') as HTMLElement;
+    const speedWrap = el.querySelector<HTMLElement>('.aw-touch-speed') as HTMLElement;
+    const speedInput = el.querySelector<HTMLInputElement>(
+      'input[data-action="fly-speed"]',
+    ) as HTMLInputElement;
+    const speedVal = el.querySelector<HTMLElement>('.aw-touch-speed-val') as HTMLElement;
+
+    // Sprint halo toggles with stick.sprinting and clears when stick hides.
+    stickFn?.({
+      active: true,
+      originX: 100,
+      originY: 200,
+      x: 100,
+      y: 170,
+      radiusPx: 56,
+      sprinting: false,
+    });
+    expect(stickEl.classList.contains('aw-sprinting')).toBe(false);
+    stickFn?.({
+      active: true,
+      originX: 100,
+      originY: 200,
+      x: 100,
+      y: 145,
+      radiusPx: 56,
+      sprinting: true,
+    });
+    expect(stickEl.classList.contains('aw-sprinting')).toBe(true);
+    stickFn?.({
+      active: false,
+      originX: 0,
+      originY: 0,
+      x: 0,
+      y: 0,
+      radiusPx: 56,
+      sprinting: false,
+    });
+    expect(stickEl.classList.contains('aw-sprinting')).toBe(false);
+
+    // Fly speed slider stays hidden in Walk mode and shows in Fly mode when setFlySpeedLog10 is wired.
+    expect(speedWrap.hidden).toBe(true);
+    const flyBtn = el.querySelector<HTMLButtonElement>('[data-action="fly"]') as HTMLButtonElement;
+    flyBtn.click();
+    m.ui.flush();
+    expect(speedWrap.hidden).toBe(false);
+    expect(el.querySelectorAll('button').length).toBe(4);
+    expect(speedVal.textContent).toBe('10 m/s');
+
+    speedInput.value = '3';
+    speedInput.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(speeds).toEqual([3]);
+    expect(speedVal.textContent).toBe('1.0 km/s');
+
+    // External state update refreshes the slider readout cleanly.
+    m.ui.update({ flySpeedLog10: 4 });
+    m.ui.flush();
+    expect(speedInput.value).toBe('4');
+    expect(speedVal.textContent).toBe('10 km/s');
+
+    // Switching back to Walk hides the slider again.
+    flyBtn.click();
+    m.ui.flush();
+    expect(speedWrap.hidden).toBe(true);
+  });
 });

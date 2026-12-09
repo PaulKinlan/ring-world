@@ -186,7 +186,15 @@ export function resolveQuickJumpKeyAction(
   ) {
     return 'ignore';
   }
-  if (!ev.shiftKey && (ev.code === 'KeyT' || ev.key === 't' || ev.key === 'T')) {
+  if (
+    !ev.shiftKey &&
+    (ev.code === 'KeyT' ||
+      ev.key === 't' ||
+      ev.key === 'T' ||
+      ev.code === 'KeyY' ||
+      ev.key === 'y' ||
+      ev.key === 'Y')
+  ) {
     if (!active && (hasOpenModalDialog(d) || isCleanViewActive(d))) return 'ignore';
     return 'toggle';
   }
@@ -536,7 +544,11 @@ export function attachQuickJump(app: App, opts: AttachQuickJumpOptions = {}): ()
       btn.dataset.flag = 'quick-jump';
       btn.textContent = 'Quick-jump (T)';
       btn.setAttribute('aria-pressed', 'false');
-      btn.setAttribute('aria-label', 'Toggle point-and-click quick-jump targeting (shortcut T)');
+      btn.setAttribute('aria-keyshortcuts', 'y t');
+      btn.setAttribute(
+        'aria-label',
+        'Toggle point-and-click quick-jump targeting (shortcuts Y or T)',
+      );
       applyBtnPlacement(false);
       btn.addEventListener('click', () => {
         if (disposed) return;

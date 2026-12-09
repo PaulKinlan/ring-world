@@ -294,12 +294,12 @@ const panel: Panel = {
         class: 'aw-atlas-toggle',
         'aria-expanded': 'false',
         'aria-controls': sheetId,
-        'aria-keyshortcuts': 'Tab',
-        title: 'Toggle atlas panel (Tab, pad View)',
+        'aria-keyshortcuts': 'j Tab',
+        title: 'Toggle atlas panel (J, Tab when cursor is free, pad View)',
       },
       'Atlas',
       toggleCount,
-      h('kbd', { 'aria-hidden': 'true' }, 'Tab'),
+      h('kbd', { 'aria-hidden': 'true' }, 'J'),
     );
     const closeBtn = h(
       'button',
@@ -695,11 +695,36 @@ const panel: Panel = {
     const flagsFor = (): readonly string[] =>
       Array.isArray(state.address?.flags) ? state.address.flags : [];
 
+    const isPointerLocked = (): boolean => {
+      try {
+        return api.isPointerLocked
+          ? Boolean(api.isPointerLocked())
+          : doc.pointerLockElement != null;
+      } catch {
+        return doc.pointerLockElement != null;
+      }
+    };
+
     const onElKeyDown = (e: KeyboardEvent) => {
       if (destroyed || e.isComposing || e.defaultPrevented) return;
       if (e.code === 'Escape' && open && !hasOpenModal()) {
         e.preventDefault();
         setOpen(false, true);
+      } else if (
+        e.code === 'KeyJ' &&
+        !e.repeat &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        !e.shiftKey &&
+        isExploreEnabled(api.explore, flagsFor()) &&
+        !hasOpenModal() &&
+        !isCleanView()
+      ) {
+        const rawTarget = atlasEventTarget(e);
+        if (isEditableTarget(rawTarget) || isEditableTarget(doc.activeElement)) return;
+        e.preventDefault();
+        setOpen(!open, true);
       }
     };
     el.addEventListener('keydown', onElKeyDown);
@@ -726,22 +751,27 @@ const panel: Panel = {
         return;
       }
       if (!isExploreEnabled(api.explore, flagsFor())) return;
-      if (e.code === 'Tab') {
+      if (e.code === 'KeyJ' || e.code === 'Tab') {
         const rawTarget = atlasEventTarget(e);
         if (isEditableTarget(rawTarget) || isEditableTarget(doc.activeElement)) return;
         if (hasOpenModal() || isCleanView()) return;
-        // Preserve normal WCAG keyboard Tab traversal while focus is inside the overlay (including shadow roots).
-        const host = el.closest?.('.aw-ui');
-        const targetInHost = (node: EventTarget | null | undefined): boolean =>
-          Boolean(
-            host &&
-              node &&
-              (typeof Node === 'undefined'
-                ? typeof node === 'object' && host.contains(node as Node)
-                : node instanceof Node && host.contains(node)),
-          );
-        if (targetInHost(rawTarget) || targetInHost(e.target)) {
-          return;
+        if (e.code === 'Tab') {
+          // While pointer-locked, Tab belongs to `@arcward/input` `togglePointerLock` so freeing
+          // the cursor never unexpectedly pops open the Atlas sheet.
+          if (isPointerLocked()) return;
+          // Preserve normal WCAG keyboard Tab traversal while focus is inside the overlay (including shadow roots).
+          const host = el.closest?.('.aw-ui');
+          const targetInHost = (node: EventTarget | null | undefined): boolean =>
+            Boolean(
+              host &&
+                node &&
+                (typeof Node === 'undefined'
+                  ? typeof node === 'object' && host.contains(node as Node)
+                  : node instanceof Node && host.contains(node)),
+            );
+          if (targetInHost(rawTarget) || targetInHost(e.target)) {
+            return;
+          }
         }
         e.preventDefault();
         setOpen(!open, true);

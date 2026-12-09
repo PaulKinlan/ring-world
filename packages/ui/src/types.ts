@@ -200,7 +200,7 @@ export interface UiQualityInfo {
 }
 
 /** Buttons the on-screen touch controls press (the same names as `@arcward/input`'s). */
-export type UiVirtualAction = 'survey' | 'jump' | 'flyToggle' | 'crouch';
+export type UiVirtualAction = 'survey' | 'jump' | 'flyToggle' | 'crouch' | 'run';
 
 /** The floating move stick, in viewport CSS px. */
 export interface UiTouchStick {
@@ -210,6 +210,8 @@ export interface UiTouchStick {
   readonly x: number;
   readonly y: number;
   readonly radiusPx: number;
+  /** True while the thumb is pushed past the outer auto-sprint threshold. */
+  readonly sprinting?: boolean;
 }
 
 export interface UiHandle {

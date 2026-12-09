@@ -109,8 +109,9 @@ function isEditableTarget(target: EventTarget | null | undefined): boolean {
 }
 
 /**
- * Guards `G` so already-prevented/IME-composing events, repeat/modified shortcuts, editable targets
- * (including Shadow DOM `composedPath()` and `activeElement`), open modals, and Clean View never hop.
+ * Guards `N` / `G` so already-prevented/IME-composing events, repeat/modified shortcuts, editable
+ * targets (including Shadow DOM `composedPath()` and `activeElement`), open modals, and Clean View
+ * never hop. `N` is a collision-free shortcut when `?flags=craft` owns `G`.
  */
 export function shouldIgnoreOverlookHotkey(
   ev: Pick<
@@ -135,7 +136,7 @@ export function shouldIgnoreOverlookHotkey(
   ) {
     return true;
   }
-  if (ev.key !== 'g' && ev.key !== 'G') return true;
+  if (ev.key !== 'g' && ev.key !== 'G' && ev.key !== 'n' && ev.key !== 'N') return true;
   const composedTarget = typeof ev.composedPath === 'function' ? ev.composedPath()[0] : undefined;
   if (
     isEditableTarget(ev.target) ||
@@ -344,7 +345,8 @@ export function attachNextOverlook(app: App, opts: AttachNextOverlookOptions = {
       btn.type = 'button';
       btn.dataset.flag = 'next-overlook';
       btn.textContent = 'Next overlook (G)';
-      btn.setAttribute('aria-label', 'Jump to next scenic overlook (shortcut G)');
+      btn.setAttribute('aria-keyshortcuts', 'n g');
+      btn.setAttribute('aria-label', 'Jump to next scenic overlook (shortcuts N or G)');
       applyBtnPlacement(false);
       btn.addEventListener('click', () => {
         if (disposed) return;

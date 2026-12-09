@@ -522,7 +522,7 @@ describe('virtual actions', () => {
 
     expect(read().moveY).toBeGreaterThan(0.5);
     expect(handle?.isLooking()).toBe(true);
-    expect(read().buttons).toBe(INPUT_BUTTONS.jump | INPUT_BUTTONS.flyToggle);
+    expect(read().buttons).toBe(INPUT_BUTTONS.run | INPUT_BUTTONS.jump | INPUT_BUTTONS.flyToggle);
 
     handle?.releaseAll();
     expect(read().moveX).toBe(0);
@@ -538,6 +538,48 @@ describe('virtual actions', () => {
     // Subsequent touch and virtual inputs still work after releaseAll().
     handle?.setVirtualAction('survey', true);
     expect(read().buttons & INPUT_BUTTONS.survey).toBe(INPUT_BUTTONS.survey);
+  });
+
+  it('engages auto-sprint past the touch stick outer ring (> 0.85) and clears cleanly without dropping Shift', () => {
+    start({ touch: { stickRadiusPx: 50, deadZone: 0.1 } });
+    const sticks: TouchStickState[] = [];
+    handle?.onTouchStick((s) => sticks.push({ ...s }));
+
+    ptr('pointerdown', 1, 100, 150);
+    expect(sticks.at(-1)?.sprinting).toBe(false);
+    expect(read().buttons & INPUT_BUTTONS.run).toBe(0);
+
+    // 70% radius: walking pace, no auto-sprint.
+    ptr('pointermove', 1, 100, 115);
+    expect(sticks.at(-1)?.sprinting).toBe(false);
+    expect(read().buttons & INPUT_BUTTONS.run).toBe(0);
+
+    // 96% radius (> 0.85): auto-sprint engages and sets sprinting flag + INPUT_BUTTONS.run.
+    ptr('pointermove', 1, 100, 102);
+    expect(sticks.at(-1)?.sprinting).toBe(true);
+    expect(read().buttons & INPUT_BUTTONS.run).toBe(INPUT_BUTTONS.run);
+
+    // Pulling back inside 85% clears touch auto-sprint while leaving keyboard Shift intact if held.
+    key('keydown', 'ShiftLeft');
+    ptr('pointermove', 1, 100, 125);
+    expect(sticks.at(-1)?.sprinting).toBe(false);
+    expect(read().buttons & INPUT_BUTTONS.run).toBe(INPUT_BUTTONS.run);
+    key('keyup', 'ShiftLeft');
+    expect(read().buttons & INPUT_BUTTONS.run).toBe(0);
+
+    // Re-entering outer ring then lifting finger clears both sprinting and run bit.
+    ptr('pointermove', 1, 100, 95);
+    expect(sticks.at(-1)?.sprinting).toBe(true);
+    expect(read().buttons & INPUT_BUTTONS.run).toBe(INPUT_BUTTONS.run);
+    ptr('pointerup', 1, 100, 95);
+    expect(sticks.at(-1)?.sprinting).toBe(false);
+    expect(read().buttons & INPUT_BUTTONS.run).toBe(0);
+
+    // Virtual 'run' action also drives INPUT_BUTTONS.run directly.
+    handle?.setVirtualAction('run', true);
+    expect(read().buttons & INPUT_BUTTONS.run).toBe(INPUT_BUTTONS.run);
+    handle?.setVirtualAction('run', false);
+    expect(read().buttons & INPUT_BUTTONS.run).toBe(0);
   });
 });
 

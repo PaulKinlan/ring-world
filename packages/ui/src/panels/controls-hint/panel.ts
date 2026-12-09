@@ -18,7 +18,7 @@ const FRESH_HINTS: readonly Hint[] = [
   },
   {
     id: 'move',
-    text: 'Move with W A S D · press F to fly (Space up, C down · Scroll / [ ] speed · Shift 10x) · H hides UI.',
+    text: 'Move with W A S D (Shift sprints) · press F to fly (Space up, C down · Scroll / [ ] speed · Shift 10x) · H hides UI.',
   },
   {
     id: 'survey',
@@ -29,7 +29,7 @@ const FRESH_HINTS: readonly Hint[] = [
 const SHARED_HINTS: readonly Hint[] = [
   {
     id: 'shared-controls',
-    text: 'Click to look · W A S D move · F fly (Scroll / [ ] speed · Shift 10x) · aim to survey · H hides UI.',
+    text: 'Click to look · W A S D move (Shift sprints) · F fly (Scroll / [ ] speed · Shift 10x) · aim to survey · H hides UI.',
   },
 ];
 
@@ -41,7 +41,7 @@ const TOUCH_FRESH_HINTS: readonly Hint[] = [
   },
   {
     id: 'touch-move',
-    text: 'Left thumb moves. Fly takes off, Up and Down climb. Menu has time, ring and share.',
+    text: 'Left thumb moves (push edge to sprint). Fly takes off, Up/Down climb, slider scrubs speed. Menu has time, ring and share.',
   },
   {
     id: 'touch-survey',
@@ -52,7 +52,7 @@ const TOUCH_FRESH_HINTS: readonly Hint[] = [
 const TOUCH_SHARED_HINTS: readonly Hint[] = [
   {
     id: 'touch-shared-controls',
-    text: 'Left thumb moves, right thumb looks. Fly takes off, Survey reads what you aim at, Menu has the rest.',
+    text: 'Left thumb moves (push edge to sprint), right thumb looks. Fly takes off (slider scrubs speed), Survey reads aim, Menu has the rest.',
   },
 ];
 
