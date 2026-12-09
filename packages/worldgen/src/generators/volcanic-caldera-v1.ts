@@ -30,6 +30,7 @@ import {
 import { overviewTexelCoords } from '../overview/overview.ts';
 import { assertTileLevel, octavesForLevel } from '../terrain/layers.ts';
 import type { WorldGenerator } from './types.ts';
+import { evalVolcanicCalderaTileWasm } from './volcanic-caldera-wasm/runtime.ts';
 
 const INV_TILE_BASE = 1 / TILE_BASE_M;
 const INV_LOCAL_CELL0 = 1 / LOCAL_CELL0_M;
@@ -339,13 +340,24 @@ function calderaGenerateTile(ctx: RingContext, key: TileKey): TileData {
   const octaves = octavesForLevel(level);
   const safeOct = Math.max(0, Math.min(TERRAIN_OCTAVES, Math.floor(octaves)));
   const wrappedTs = ctx.tilesAround0 % step === 0 ? floorMod(ts, ctx.tilesAround0 / step) : ts;
+  const amp = calderaAmplitudeM(ctx);
+  const cellsS = calderaCellCountS(ctx);
+  const wasmTile = evalVolcanicCalderaTileWasm(ctx, step, wrappedTs, tu, safeOct, amp, cellsS);
+  if (wasmTile !== null) {
+    return {
+      key,
+      ringKey: ctx.ringKey,
+      heights: wasmTile.heights,
+      material: wasmTile.material,
+      minH: wasmTile.minH,
+      maxH: wasmTile.maxH,
+    };
+  }
   const baseSM = wrappedTs * step * TILE_BASE_M;
   const baseUM = tu * step * TILE_BASE_M;
 
   const c = ctx.spec.circumferenceM;
   const invC = 1 / c;
-  const amp = calderaAmplitudeM(ctx);
-  const cellsS = calderaCellCountS(ctx);
   const riftWaterBias = (0.35 - clamp(ctx.spec.oceanFraction, 0, 1)) * amp * 0.25;
   const lakeSurfaceH = amp * 0.06;
 
