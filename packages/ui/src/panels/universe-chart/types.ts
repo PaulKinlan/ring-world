@@ -66,39 +66,41 @@ function finiteNonNeg(raw: unknown, fallback = 0): number {
 }
 
 export function formatStarRangeAu(au: number): string {
-  if (!Number.isFinite(au) || au <= 0) return '0.00 AU';
+  if (typeof au !== 'number' || !Number.isFinite(au) || au <= 0) return '0.00 AU';
   return `${au.toFixed(2)} AU`;
 }
 
 export function formatDistanceLy(ly: number): string {
-  if (!Number.isFinite(ly) || ly <= 0) return 'Local System';
+  if (typeof ly !== 'number' || !Number.isFinite(ly) || ly <= 0) return 'Local System';
   return `${ly.toFixed(1)} ly`;
 }
 
 function sanitizeSystem(raw: unknown): UniverseSystemEntry | null {
-  if (!raw || typeof raw !== 'object') return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const s = raw as Record<string, unknown>;
-  if (typeof s.id !== 'string' || !s.id) return null;
+  if (typeof s.id !== 'string' || !s.id.trim()) return null;
+  const id = s.id.trim();
   const xNorm =
     typeof s.xNorm === 'number' && Number.isFinite(s.xNorm) ? clamp(s.xNorm, 0, 1) : 0.5;
   const yNorm =
     typeof s.yNorm === 'number' && Number.isFinite(s.yNorm) ? clamp(s.yNorm, 0, 1) : 0.5;
   return {
-    id: s.id,
-    name: typeof s.name === 'string' && s.name ? s.name : s.id,
-    starClass: typeof s.starClass === 'string' && s.starClass ? s.starClass : 'G2V',
-    ringClass: typeof s.ringClass === 'string' && s.ringClass ? s.ringClass : 'ringlet',
+    id,
+    name: typeof s.name === 'string' && s.name.trim() ? s.name.trim() : id,
+    starClass: typeof s.starClass === 'string' && s.starClass.trim() ? s.starClass.trim() : 'G2V',
+    ringClass:
+      typeof s.ringClass === 'string' && s.ringClass.trim() ? s.ringClass.trim() : 'ringlet',
     xNorm,
     yNorm,
     distanceLy: finiteNonNeg(s.distanceLy, 0),
     gateLinked: Boolean(s.gateLinked),
     discovered: Boolean(s.discovered),
-    address: typeof s.address === 'string' && s.address ? s.address : `/r/${s.id}`,
+    address: typeof s.address === 'string' && s.address.trim() ? s.address.trim() : `/r/${id}`,
   };
 }
 
 export function normalizeUniverseChartDetail(raw: unknown): UniverseChartPanelDetail | null {
-  if (!raw || typeof raw !== 'object') return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const d = raw as Record<string, unknown>;
   const mode: UniverseFlightMode =
     typeof d.mode === 'string' && VALID_MODES.has(d.mode)
@@ -118,10 +120,12 @@ export function normalizeUniverseChartDetail(raw: unknown): UniverseChartPanelDe
     starRangeAu: finiteNonNeg(d.starRangeAu, 1),
     rimSpinKms: finiteNonNeg(d.rimSpinKms, 7),
     currentSystemId:
-      typeof d.currentSystemId === 'string' && d.currentSystemId ? d.currentSystemId : 'sys-0',
+      typeof d.currentSystemId === 'string' && d.currentSystemId.trim()
+        ? d.currentSystemId.trim()
+        : 'sys-0',
     currentSystemName:
-      typeof d.currentSystemName === 'string' && d.currentSystemName
-        ? d.currentSystemName
+      typeof d.currentSystemName === 'string' && d.currentSystemName.trim()
+        ? d.currentSystemName.trim()
         : 'Current Ring',
     hasJumpDrive: Boolean(d.hasJumpDrive),
     gateNearby: Boolean(d.gateNearby),

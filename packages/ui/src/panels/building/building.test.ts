@@ -53,4 +53,26 @@ describe('ui/panels/building pure helpers', () => {
     expect(clean?.enclosedShelter.wallCount).toBe(4);
     expect(clean?.count).toBe(14);
   });
+
+  it('rejects array payloads, trims blank placementReason, dedupes unlockedKinds, and guards -0 yaw', () => {
+    expect(normalizeBuildingHudDetail([])).toBeNull();
+    expect(Object.is(normalizeBuildingYawDeg(-0), 0)).toBe(true);
+    expect(normalizeBuildingYawDeg('90' as unknown as number)).toBe(0);
+
+    const clean = normalizeBuildingHudDetail({
+      active: true,
+      placementReason: '   ',
+      enclosedShelter: [{ sheltered: true }],
+      unlockedKinds: ['timber-beam', 'stone-wall', 'timber-beam', 'bogus'],
+    });
+    expect(clean).not.toBeNull();
+    expect(clean?.placementReason).toBe('Ready on snap grid');
+    expect(clean?.enclosedShelter).toEqual({
+      sheltered: false,
+      wallCount: 0,
+      roofCount: 0,
+      radiusM: 0,
+    });
+    expect(clean?.unlockedKinds).toEqual(['timber-beam', 'stone-wall']);
+  });
 });

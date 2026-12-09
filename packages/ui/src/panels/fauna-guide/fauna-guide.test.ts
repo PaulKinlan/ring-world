@@ -79,4 +79,45 @@ describe('ui-fauna-guide types & normalization helpers', () => {
     expect(formatFaunaGuidePillLabel(normalized)).toBe('Fauna 1/2 · ! 1 scatter');
     expect(summarizeScatterStatus(normalized)).toBe('1 herd scatter alert');
   });
+
+  it('guards array payloads, non-finite explicit counts, and nullish/NaN formatting inputs', () => {
+    const fromArray = normalizeFaunaGuideDetail([{ active: true }]);
+    expect(fromArray.active).toBe(false);
+    expect(fromArray.species).toEqual([]);
+
+    const derivedOnNaN = normalizeFaunaGuideDetail({
+      active: true,
+      activeHerdCount: Number.NaN,
+      creatureCount: null,
+      scatterCount: Number.POSITIVE_INFINITY,
+      species: [
+        [],
+        {
+          id: 1,
+          name: 'Canyon Glider',
+          herdCount: 3,
+          creatureCount: 9,
+          scattered: true,
+          discovered: true,
+        },
+      ],
+    });
+    expect(derivedOnNaN.species).toHaveLength(1);
+    expect(derivedOnNaN.activeHerdCount).toBe(3);
+    expect(derivedOnNaN.creatureCount).toBe(9);
+    expect(derivedOnNaN.scatterCount).toBe(1);
+
+    const nullNorm = null as unknown as ReturnType<typeof normalizeFaunaGuideDetail>;
+    expect(formatFaunaGuidePillLabel(nullNorm)).toBe('Fauna Guide');
+    expect(summarizeScatterStatus(nullNorm)).toBe('Herds calm');
+
+    const nanNorm = {
+      ...fromArray,
+      discoveredCount: Number.NaN,
+      totalSpeciesCount: 2,
+      scatterCount: Number.NaN,
+    };
+    expect(formatFaunaGuidePillLabel(nanNorm)).toBe('Fauna 0/2');
+    expect(summarizeScatterStatus(nanNorm)).toBe('Herds calm');
+  });
 });

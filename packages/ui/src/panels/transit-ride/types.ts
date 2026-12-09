@@ -150,14 +150,17 @@ function clamp(v: number, lo: number, hi: number): number {
  * flash threshold (`<= 2.5 Hz`), returning `0` when `prefers-reduced-motion` is active.
  */
 export function clampShadowFlickerHz(hz: number, reducedMotion: boolean): number {
-  if (reducedMotion || !Number.isFinite(hz)) return 0;
-  return clamp(hz, 0, WCAG_MAX_SHADOW_FLICKER_HZ);
+  if (reducedMotion || typeof hz !== 'number' || !Number.isFinite(hz)) return 0;
+  const clamped = clamp(hz, 0, WCAG_MAX_SHADOW_FLICKER_HZ);
+  return clamped === 0 ? 0 : clamped;
 }
 
 /** Format transit arc distance in `m` below 1 km or grouped `km` cleanly. */
 export function formatTransitDistanceKm(distanceKm: number): string {
-  if (!Number.isFinite(distanceKm) || distanceKm < 0) return '0 km';
-  if (distanceKm < 1 && distanceKm > 0) {
+  if (typeof distanceKm !== 'number' || !Number.isFinite(distanceKm) || distanceKm <= 0) {
+    return '0 km';
+  }
+  if (distanceKm < 1) {
     return `${Math.round(distanceKm * 1000).toLocaleString('en-US')} m`;
   }
   return `${Math.round(distanceKm).toLocaleString('en-US')} km`;
@@ -165,14 +168,14 @@ export function formatTransitDistanceKm(distanceKm: number): string {
 
 /** Format compressed ride duration in whole seconds cleanly. */
 export function formatTransitDurationS(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds <= 0) return '0 s';
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds <= 0) return '0 s';
   return `${Math.max(1, Math.round(seconds))} s`;
 }
 
 function sanitizeStation(raw: unknown): UiTransitStation | null {
-  if (!raw || typeof raw !== 'object') return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const s = raw as Record<string, unknown>;
-  if (typeof s.id !== 'string' || !s.id) return null;
+  if (typeof s.id !== 'string' || !s.id.trim()) return null;
   if (typeof s.kind !== 'string' || !VALID_KINDS.has(s.kind)) return null;
   const seg =
     typeof s.segmentState === 'string' && VALID_SEGMENTS.has(s.segmentState)
@@ -182,9 +185,10 @@ function sanitizeStation(raw: unknown): UiTransitStation | null {
   const lineIds = Array.isArray(s.lineIds)
     ? s.lineIds.filter((n): n is number => typeof n === 'number' && Number.isFinite(n))
     : [];
+  const id = s.id.trim();
   return {
-    id: s.id,
-    name: typeof s.name === 'string' && s.name ? s.name : s.id,
+    id,
+    name: typeof s.name === 'string' && s.name.trim() ? s.name.trim() : id,
     kind: s.kind as UiTransitStationKind,
     lineIds,
     unlocked: Boolean(s.unlocked),
@@ -207,9 +211,14 @@ function sanitizeStation(raw: unknown): UiTransitStation | null {
 }
 
 function sanitizeRoutePreview(raw: unknown): UiTransitRoutePreview | null {
-  if (!raw || typeof raw !== 'object') return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const r = raw as Record<string, unknown>;
-  if (typeof r.fromId !== 'string' || !r.fromId || typeof r.toId !== 'string' || !r.toId) {
+  if (
+    typeof r.fromId !== 'string' ||
+    !r.fromId.trim() ||
+    typeof r.toId !== 'string' ||
+    !r.toId.trim()
+  ) {
     return null;
   }
   const rawStates = Array.isArray(r.segmentStates) ? r.segmentStates : [];
@@ -217,8 +226,8 @@ function sanitizeRoutePreview(raw: unknown): UiTransitRoutePreview | null {
     (st): st is UiTransitSegmentState => typeof st === 'string' && VALID_SEGMENTS.has(st),
   );
   return {
-    fromId: r.fromId,
-    toId: r.toId,
+    fromId: r.fromId.trim(),
+    toId: r.toId.trim(),
     direction: r.direction === 'antispin' ? 'antispin' : 'spinward',
     distanceKm:
       typeof r.distanceKm === 'number' && Number.isFinite(r.distanceKm)
@@ -238,7 +247,7 @@ function sanitizeRoutePreview(raw: unknown): UiTransitRoutePreview | null {
 }
 
 function sanitizeActiveRide(raw: unknown, reducedMotion: boolean): UiTransitActiveRide | null {
-  if (!raw || typeof raw !== 'object') return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const r = raw as Record<string, unknown>;
   const phase =
     typeof r.phase === 'string' && VALID_PHASES.has(r.phase)
@@ -251,8 +260,8 @@ function sanitizeActiveRide(raw: unknown, reducedMotion: boolean): UiTransitActi
       : 1;
   return {
     phase,
-    fromName: typeof r.fromName === 'string' && r.fromName ? r.fromName : 'Origin',
-    toName: typeof r.toName === 'string' && r.toName ? r.toName : 'Destination',
+    fromName: typeof r.fromName === 'string' && r.fromName.trim() ? r.fromName.trim() : 'Origin',
+    toName: typeof r.toName === 'string' && r.toName.trim() ? r.toName.trim() : 'Destination',
     direction: r.direction === 'antispin' ? 'antispin' : 'spinward',
     progress:
       typeof r.progress === 'number' && Number.isFinite(r.progress) ? clamp(r.progress, 0, 1) : 0,
@@ -285,7 +294,7 @@ function sanitizeActiveRide(raw: unknown, reducedMotion: boolean): UiTransitActi
 
 /** Validate and normalize an incoming `TRANSIT_RIDE_EVENT` payload cleanly. */
 export function normalizeTransitRideDetail(raw: unknown): TransitRidePanelDetail | null {
-  if (!raw || typeof raw !== 'object') return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const d = raw as Record<string, unknown>;
   const reducedMotion = Boolean(d.reducedMotion);
   const rawStations = Array.isArray(d.stations) ? d.stations : [];

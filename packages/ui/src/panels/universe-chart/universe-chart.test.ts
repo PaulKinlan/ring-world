@@ -69,4 +69,36 @@ describe('ui/panels/universe-chart pure helpers (#1393)', () => {
     expect(clean?.systems[1]?.xNorm).toBe(1);
     expect(clean?.systems[1]?.yNorm).toBe(0);
   });
+
+  it('rejects array payloads/system entries, whitespace-only IDs, and non-number format inputs', () => {
+    expect(normalizeUniverseChartDetail([])).toBeNull();
+    expect(formatStarRangeAu('1.2' as unknown as number)).toBe('0.00 AU');
+    expect(formatDistanceLy('12' as unknown as number)).toBe('Local System');
+
+    const clean = normalizeUniverseChartDetail({
+      active: true,
+      currentSystemId: '   ',
+      currentSystemName: '   ',
+      systems: [
+        [],
+        { id: '   ', name: 'Blank' },
+        {
+          id: ' sys-9 ',
+          name: '   ',
+          starClass: ' ',
+          ringClass: ' ',
+          address: ' ',
+        },
+      ],
+    });
+    expect(clean).not.toBeNull();
+    expect(clean?.currentSystemId).toBe('sys-0');
+    expect(clean?.currentSystemName).toBe('Current Ring');
+    expect(clean?.systems).toHaveLength(1);
+    expect(clean?.systems[0]?.id).toBe('sys-9');
+    expect(clean?.systems[0]?.name).toBe('sys-9');
+    expect(clean?.systems[0]?.starClass).toBe('G2V');
+    expect(clean?.systems[0]?.ringClass).toBe('ringlet');
+    expect(clean?.systems[0]?.address).toBe('/r/sys-9');
+  });
 });

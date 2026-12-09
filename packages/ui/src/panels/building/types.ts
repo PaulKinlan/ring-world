@@ -99,9 +99,9 @@ const VALID_KINDS = new Set<string>(BUILDING_PART_KINDS);
 
 /** Normalize snapped yaw angle into `[0, 360)` degrees. */
 export function normalizeBuildingYawDeg(deg: number): number {
-  if (!Number.isFinite(deg)) return 0;
+  if (typeof deg !== 'number' || !Number.isFinite(deg)) return 0;
   const wrapped = ((Math.round(deg) % 360) + 360) % 360;
-  return wrapped;
+  return wrapped === 0 ? 0 : wrapped;
 }
 
 function finiteNonNeg(raw: unknown, fallback = 0): number {
@@ -110,20 +110,30 @@ function finiteNonNeg(raw: unknown, fallback = 0): number {
 }
 
 export function normalizeBuildingHudDetail(raw: unknown): BuildingHudDetail | null {
-  if (!raw || typeof raw !== 'object') return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const d = raw as Record<string, unknown>;
   const selectedPart: BuildingPartKind =
     typeof d.selectedPart === 'string' && VALID_KINDS.has(d.selectedPart)
       ? (d.selectedPart as BuildingPartKind)
       : 'stone-wall';
   const encRaw =
-    d.enclosedShelter && typeof d.enclosedShelter === 'object'
+    d.enclosedShelter && typeof d.enclosedShelter === 'object' && !Array.isArray(d.enclosedShelter)
       ? (d.enclosedShelter as Record<string, unknown>)
       : {};
-  const unlockedRaw = Array.isArray(d.unlockedKinds) ? d.unlockedKinds : undefined;
-  const unlockedKinds = unlockedRaw?.filter(
-    (k): k is BuildingPartKind => typeof k === 'string' && VALID_KINDS.has(k),
-  );
+  let unlockedKinds: BuildingPartKind[] | undefined;
+  if (Array.isArray(d.unlockedKinds)) {
+    const seen = new Set<BuildingPartKind>();
+    unlockedKinds = [];
+    for (const k of d.unlockedKinds) {
+      if (typeof k === 'string' && VALID_KINDS.has(k)) {
+        const kind = k as BuildingPartKind;
+        if (!seen.has(kind)) {
+          seen.add(kind);
+          unlockedKinds.push(kind);
+        }
+      }
+    }
+  }
   return {
     active: Boolean(d.active),
     visible: typeof d.visible === 'boolean' ? d.visible : true,
@@ -134,8 +144,8 @@ export function normalizeBuildingHudDetail(raw: unknown): BuildingHudDetail | nu
     maxParts: Math.max(1, Math.round(finiteNonNeg(d.maxParts, BUILDING_MAX_PARTS))),
     validPlacement: Boolean(d.validPlacement),
     placementReason:
-      typeof d.placementReason === 'string' && d.placementReason
-        ? d.placementReason
+      typeof d.placementReason === 'string' && d.placementReason.trim()
+        ? d.placementReason.trim()
         : 'Ready on snap grid',
     enclosedShelter: {
       sheltered: Boolean(encRaw.sheltered),

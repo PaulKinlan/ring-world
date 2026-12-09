@@ -73,4 +73,43 @@ describe('ui-caves-hud sanitization, hazard derivation & formatting', () => {
     if (!litDeep) return;
     expect(deriveCaveHazard(litDeep)).toBe('deep');
   });
+
+  it('guards array/nullish payloads, negative bearings, prototype shaftKind keys, and non-finite direct inputs', () => {
+    expect(normalizeCavesHudDetail([])).toBeNull();
+    const zeroBearing = normalizeCavesHudDetail({ active: true, shaftBearingDeg: -1e-17 });
+    expect(zeroBearing?.shaftBearingDeg).toBe(0);
+    expect(Object.is(zeroBearing?.shaftBearingDeg, 0)).toBe(true);
+
+    const nullDetail = null as unknown as NonNullable<ReturnType<typeof normalizeCavesHudDetail>>;
+    expect(deriveCaveHazard(nullDetail)).toBe('safe');
+    expect(formatCaveDepthReadout(nullDetail)).toBe('Surface · 0 m');
+    expect(formatShaftDistance(nullDetail)).toBe('Sealed Rock · 0% enclosed');
+    expect(formatChamberSummary(nullDetail)).toBe('Sky 0% · Lamp Off');
+
+    const rawBad = {
+      active: true,
+      visible: true,
+      depthBelowM: Number.NaN,
+      enclosure: Number.NaN,
+      flooded: false,
+      waterDepthM: Number.NaN,
+      shaftKind: 'toString' as unknown as 'none',
+      nearestShaftDistM: 120,
+      shaftBearingDeg: -45,
+      skylightLux: Number.NaN,
+      headlampOn: true,
+      headlampCharge: Number.NaN,
+    };
+    expect(formatCaveDepthReadout(rawBad)).toBe('Surface · 0 m');
+    expect(formatShaftDistance(rawBad)).toBe('Sealed Rock · 0% enclosed');
+    expect(formatChamberSummary(rawBad)).toBe('Sky 0% · Lamp 0%');
+
+    const negBearing = {
+      ...rawBad,
+      shaftKind: 'sinkhole' as const,
+      shaftBearingDeg: -45,
+      nearestShaftDistM: 250,
+    };
+    expect(formatShaftDistance(negBearing)).toBe('Sinkhole Shaft 250 m NW');
+  });
 });

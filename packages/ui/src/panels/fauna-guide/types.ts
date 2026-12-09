@@ -121,7 +121,7 @@ function clamp01(value: unknown): number {
 }
 
 function normalizeSpeciesEntry(raw: unknown): NormalizedFaunaGuideSpecies | null {
-  if (!raw || typeof raw !== 'object') return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const src = raw as Record<string, unknown>;
   const id = typeof src.id === 'number' && Number.isFinite(src.id) ? Math.floor(src.id) : -1;
   if (id < 0) return null;
@@ -179,7 +179,8 @@ function normalizeSpeciesEntry(raw: unknown): NormalizedFaunaGuideSpecies | null
 }
 
 export function normalizeFaunaGuideDetail(raw: unknown): NormalizedFaunaGuideDetail {
-  const src = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const src =
+    raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
   const active =
     typeof src.active === 'boolean'
       ? src.active
@@ -209,11 +210,17 @@ export function normalizeFaunaGuideDetail(raw: unknown): NormalizedFaunaGuideDet
   const derivedScatter = species.reduce((acc, s) => acc + (s.scattered ? 1 : 0), 0);
 
   const activeHerdCount =
-    src.activeHerdCount !== undefined ? nonNegInt(src.activeHerdCount) : derivedHerds;
+    typeof src.activeHerdCount === 'number' && Number.isFinite(src.activeHerdCount)
+      ? nonNegInt(src.activeHerdCount)
+      : derivedHerds;
   const creatureCount =
-    src.creatureCount !== undefined ? nonNegInt(src.creatureCount) : derivedCreatures;
+    typeof src.creatureCount === 'number' && Number.isFinite(src.creatureCount)
+      ? nonNegInt(src.creatureCount)
+      : derivedCreatures;
   const scatterCount =
-    src.scatterCount !== undefined ? nonNegInt(src.scatterCount) : derivedScatter;
+    typeof src.scatterCount === 'number' && Number.isFinite(src.scatterCount)
+      ? nonNegInt(src.scatterCount)
+      : derivedScatter;
 
   const discoveredCount = species.reduce((acc, s) => acc + (s.discovered ? 1 : 0), 0);
   const selectedIdRaw =
@@ -248,16 +255,18 @@ export function normalizeFaunaGuideDetail(raw: unknown): NormalizedFaunaGuideDet
 }
 
 export function formatFaunaGuidePillLabel(norm: NormalizedFaunaGuideDetail): string {
+  if (!norm || typeof norm !== 'object' || Array.isArray(norm)) return 'Fauna Guide';
+  const totalSpeciesCount = nonNegInt(norm.totalSpeciesCount);
+  const discoveredCount = nonNegInt(norm.discoveredCount);
+  const scatterCount = nonNegInt(norm.scatterCount);
   const base =
-    norm.totalSpeciesCount > 0
-      ? `Fauna ${norm.discoveredCount}/${norm.totalSpeciesCount}`
-      : 'Fauna Guide';
-  return norm.scatterCount > 0 ? `${base} · ! ${norm.scatterCount} scatter` : base;
+    totalSpeciesCount > 0 ? `Fauna ${discoveredCount}/${totalSpeciesCount}` : 'Fauna Guide';
+  return scatterCount > 0 ? `${base} · ! ${scatterCount} scatter` : base;
 }
 
 export function summarizeScatterStatus(norm: NormalizedFaunaGuideDetail): string {
-  if (norm.scatterCount <= 0) return 'Herds calm';
-  return norm.scatterCount === 1
-    ? '1 herd scatter alert'
-    : `${norm.scatterCount} herd scatter alerts`;
+  if (!norm || typeof norm !== 'object' || Array.isArray(norm)) return 'Herds calm';
+  const scatterCount = nonNegInt(norm.scatterCount);
+  if (scatterCount <= 0) return 'Herds calm';
+  return scatterCount === 1 ? '1 herd scatter alert' : `${scatterCount} herd scatter alerts`;
 }

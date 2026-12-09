@@ -86,4 +86,39 @@ describe('ui/panels/transit-ride pure helpers (#1322)', () => {
     expect(formatTransitDistanceKm(18420.5)).toBe('18,421 km');
     expect(formatTransitDurationS(14.2)).toBe('14 s');
   });
+
+  it('rejects array payloads/sub-objects, blank IDs, and -0/non-number formatting inputs', () => {
+    expect(normalizeTransitRideDetail([])).toBeNull();
+    expect(formatTransitDistanceKm(-0)).toBe('0 km');
+    expect(formatTransitDistanceKm('5' as unknown as number)).toBe('0 km');
+    expect(formatTransitDurationS('5' as unknown as number)).toBe('0 s');
+    expect(Object.is(clampShadowFlickerHz(-0, false), 0)).toBe(true);
+    expect(clampShadowFlickerHz('1.5' as unknown as number, false)).toBe(0);
+
+    const detail = normalizeTransitRideDetail({
+      active: true,
+      stations: [
+        [],
+        { id: '   ', kind: 'surface-hub' },
+        { id: ' hub-2 ', name: '   ', kind: 'surface-hub' },
+      ],
+      routePreview: [],
+      ride: [],
+    });
+    expect(detail).not.toBeNull();
+    expect(detail?.stations).toHaveLength(1);
+    expect(detail?.stations?.[0]?.id).toBe('hub-2');
+    expect(detail?.stations?.[0]?.name).toBe('hub-2');
+    expect(detail?.routePreview).toBeNull();
+    expect(detail?.ride).toBeNull();
+
+    const blankRoute = normalizeTransitRideDetail({
+      active: true,
+      routePreview: { fromId: '   ', toId: 'hub-2' },
+      ride: { phase: 'tube-cruise', fromName: '  ', toName: '  ' },
+    });
+    expect(blankRoute?.routePreview).toBeNull();
+    expect(blankRoute?.ride?.fromName).toBe('Origin');
+    expect(blankRoute?.ride?.toName).toBe('Destination');
+  });
 });
