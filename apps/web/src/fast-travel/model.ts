@@ -1,6 +1,6 @@
 // Pure deterministic Scenic Waypoint Scanner, Swoop-Warp Animator & Bookmark Store
 // for `?flags=fast-travel` (#331, #2219). Zero DOM or worker side effects.
-import { formatAddress } from '@arcward/address';
+import { formatAddress, parseAddress } from '@arcward/address';
 import {
   absS,
   deltaPosS,
@@ -13,7 +13,7 @@ import {
   type WorldAddress,
 } from '@arcward/core';
 import { clamp, dcos, dhypot, dsin } from '@arcward/detmath';
-import { sectorOf } from '../world.ts';
+import { placeFromAddress, sectorOf } from '../world.ts';
 
 export const FAST_TRAVEL_STORAGE_KEY = 'arcward.fasttravel.v1';
 export const FAST_TRAVEL_SWOOP_DURATION_MS = 1_200;
@@ -72,7 +72,34 @@ export type ScenicDestinationKind =
   | 'axial-core'
   | 'opposite-strip'
   | 'land-strip'
+  | 'curated'
   | 'bookmark';
+
+export interface GeneratorCuratedSpot {
+  readonly id: string;
+  readonly label: string;
+  readonly tagline: string;
+  readonly sFrac: number;
+  readonly uFrac: number;
+  readonly preferredAglM: number;
+  readonly look: readonly [number, number];
+  readonly preferFly?: boolean;
+}
+
+export interface ParsedWarpImport {
+  readonly pose: FastTravelPose;
+  readonly label: string;
+  readonly source: 'query' | 'address' | 'coords';
+  readonly nudgedFromWindow: boolean;
+  readonly stripNumber: number;
+  readonly totalLandStrips: number;
+  readonly clampedCeiling: boolean;
+  readonly groundH: number;
+}
+
+export type ParseFastTravelImportResult =
+  | { readonly ok: true; readonly result: ParsedWarpImport }
+  | { readonly ok: false; readonly error: string };
 
 export interface FastTravelPose {
   readonly pos: RingPos;
@@ -900,4 +927,902 @@ export function buildBookmarkShareUrl(
   }
 
   return formatAddress(addr);
+}
+
+const DEG_TO_RAD = Math.PI / 180;
+
+/** Curated 3-spot generator destinations covering all 18 built-in Arcward world generators. */
+export const GENERATOR_CURATED_SPOTS: Readonly<Record<string, readonly GeneratorCuratedSpot[]>> =
+  Object.freeze({
+    'ring-v1': [
+      {
+        id: 'ring-arch-overlook',
+        label: 'Archway Highland Overlook',
+        tagline: 'Elevated ridge framing the soaring opposite ring arch',
+        sFrac: 0.08,
+        uFrac: 0.24,
+        preferredAglM: 180,
+        look: [0, -0.06],
+        preferFly: true,
+      },
+      {
+        id: 'ring-sunlit-coast',
+        label: 'Sunlit Meridian Coast',
+        tagline: 'Gentle coastal shelf along the central ring sea',
+        sFrac: 0.36,
+        uFrac: -0.18,
+        preferredAglM: WALK_EYE_CLEARANCE_M,
+        look: [0.6, -0.04],
+      },
+      {
+        id: 'ring-rim-vista',
+        label: 'Rim-Wall Horizon Vista',
+        tagline: 'Panoramic cruise approaching the colossal rim wall',
+        sFrac: 0.68,
+        uFrac: 0.62,
+        preferredAglM: 520,
+        look: [Math.PI * 0.5, -0.08],
+        preferFly: true,
+      },
+    ],
+    'oneill-habitat-v1': [
+      {
+        id: 'habitat-parkland',
+        label: 'Cylindrical Valley Parkland',
+        tagline: 'Lush interior river valley curving gently overhead',
+        sFrac: 0.12,
+        uFrac: 0.08,
+        preferredAglM: WALK_EYE_CLEARANCE_M,
+        look: [Math.PI * 0.5, 0.04],
+      },
+      {
+        id: 'habitat-endcap-overlook',
+        label: 'End-Cap Horizon Ridge',
+        tagline: 'Elevated ridge looking toward the axial docking hemisphere',
+        sFrac: 0.44,
+        uFrac: 0.42,
+        preferredAglM: 220,
+        look: [Math.PI * 0.5, -0.05],
+        preferFly: true,
+      },
+      {
+        id: 'habitat-lowg-axis',
+        label: 'Low-G Axial Promenade',
+        tagline: 'High-altitude glide beneath the central spin axis',
+        sFrac: 0.76,
+        uFrac: -0.14,
+        preferredAglM: 1_200,
+        look: [0, -0.12],
+        preferFly: true,
+      },
+    ],
+    'oneill-banded-v1': [
+      {
+        id: 'banded-strip-one',
+        label: 'Strip 1 Agricultural Valley',
+        tagline: 'Habitable land strip flanked by twin solarium windows',
+        sFrac: 0.25 / 3,
+        uFrac: 0.12,
+        preferredAglM: WALK_EYE_CLEARANCE_M,
+        look: [Math.PI * 0.5, 0.02],
+      },
+      {
+        id: 'banded-strip-two',
+        label: 'Strip 2 Highland Promenade',
+        tagline: 'Elevated land strip framing opposite strips overhead',
+        sFrac: 1.25 / 3,
+        uFrac: -0.22,
+        preferredAglM: 260,
+        look: [-Math.PI * 0.5, -0.06],
+        preferFly: true,
+      },
+      {
+        id: 'banded-strip-three',
+        label: 'Strip 3 Axial Mirror Vista',
+        tagline: 'High soar above Land Strip 3 toward the 45° solar mirrors',
+        sFrac: 2.25 / 3,
+        uFrac: 0.28,
+        preferredAglM: 900,
+        look: [Math.PI * 0.5, -0.1],
+        preferFly: true,
+      },
+    ],
+    'archipelago-v1': [
+      {
+        id: 'arch-volcanic-isle',
+        label: 'Emerald Volcanic Isle',
+        tagline: 'Sheltered turquoise bay beneath an island summit',
+        sFrac: 0.11,
+        uFrac: 0.14,
+        preferredAglM: 140,
+        look: [0.3, -0.08],
+        preferFly: true,
+      },
+      {
+        id: 'arch-shoal-crossing',
+        label: 'Coral Shelf Crossing',
+        tagline: 'Low skim above glowing shallow reef lagoons',
+        sFrac: 0.42,
+        uFrac: -0.26,
+        preferredAglM: 90,
+        look: [1.1, -0.07],
+        preferFly: true,
+      },
+      {
+        id: 'arch-chain-vista',
+        label: 'Island Chain Panorama',
+        tagline: 'High vista surveying a sweeping archipelago arc',
+        sFrac: 0.74,
+        uFrac: 0.32,
+        preferredAglM: 640,
+        look: [0, -0.12],
+        preferFly: true,
+      },
+    ],
+    'canyon-rift-v1': [
+      {
+        id: 'canyon-chasm-floor',
+        label: 'Rift River Floor',
+        tagline: 'Deep sandstone gorge winding between towering strata',
+        sFrac: 0.14,
+        uFrac: 0.04,
+        preferredAglM: 90,
+        look: [0, -0.04],
+        preferFly: true,
+      },
+      {
+        id: 'canyon-rim-overlook',
+        label: 'Stratified Rim Overlook',
+        tagline: 'High plateau brink peering down into the central chasm',
+        sFrac: 0.46,
+        uFrac: 0.38,
+        preferredAglM: 220,
+        look: [-Math.PI * 0.5, -0.14],
+        preferFly: true,
+      },
+      {
+        id: 'canyon-tributary-bend',
+        label: 'Red-Wall Tributary Bend',
+        tagline: 'Dramatic cliff intersection carved by ancient floods',
+        sFrac: 0.79,
+        uFrac: -0.28,
+        preferredAglM: 340,
+        look: [0.4, -0.1],
+        preferFly: true,
+      },
+    ],
+    'alpine-fjord-v1': [
+      {
+        id: 'fjord-sea-inlet',
+        label: 'Glacial Sea-Inlet',
+        tagline: 'Deep U-shaped fjord mirroring towering snow peaks',
+        sFrac: 0.1,
+        uFrac: 0.06,
+        preferredAglM: 120,
+        look: [0.2, -0.06],
+        preferFly: true,
+      },
+      {
+        id: 'fjord-hanging-tarn',
+        label: 'Hanging Cirque Tarn',
+        tagline: 'Alpine basin perched high above the fjord waters',
+        sFrac: 0.43,
+        uFrac: 0.44,
+        preferredAglM: 260,
+        look: [-1.2, -0.1],
+        preferFly: true,
+      },
+      {
+        id: 'fjord-summit-pass',
+        label: 'Snowline Summit Pass',
+        tagline: 'High soaring corridor across glaciated ridges',
+        sFrac: 0.77,
+        uFrac: -0.36,
+        preferredAglM: 680,
+        look: [0, -0.12],
+        preferFly: true,
+      },
+    ],
+    'terraced-garden-v1': [
+      {
+        id: 'garden-stepped-valley',
+        label: 'Stepped Terrace Valley',
+        tagline: 'Contoured emerald agricultural terraces and canals',
+        sFrac: 0.12,
+        uFrac: 0.12,
+        preferredAglM: 140,
+        look: [0.4, -0.08],
+        preferFly: true,
+      },
+      {
+        id: 'garden-canal-promenade',
+        label: 'Grand Irrigation Canal',
+        tagline: 'Geometric reflective waterways cutting across the ring',
+        sFrac: 0.45,
+        uFrac: -0.16,
+        preferredAglM: WALK_EYE_CLEARANCE_M,
+        look: [0, -0.03],
+      },
+      {
+        id: 'garden-amphitheatre',
+        label: 'Upper Terrace Amphitheatre',
+        tagline: 'High panorama over concentric cultivated hillsides',
+        sFrac: 0.78,
+        uFrac: 0.48,
+        preferredAglM: 420,
+        look: [-Math.PI * 0.5, -0.1],
+        preferFly: true,
+      },
+    ],
+    'volcanic-caldera-v1': [
+      {
+        id: 'caldera-crater-lake',
+        label: 'Turquoise Crater Lake',
+        tagline: 'Sunlit sunken caldera lagoon ringed by dark basalt cliffs',
+        sFrac: 0.13,
+        uFrac: 0.06,
+        preferredAglM: 160,
+        look: [0.5, -0.1],
+        preferFly: true,
+      },
+      {
+        id: 'caldera-basalt-rim',
+        label: 'Basalt Rim Crest',
+        tagline: 'High volcanic ridge overlooking twin caldera basins',
+        sFrac: 0.47,
+        uFrac: 0.34,
+        preferredAglM: 320,
+        look: [-1.1, -0.12],
+        preferFly: true,
+      },
+      {
+        id: 'caldera-geothermal-plain',
+        label: 'Obsidian Outflow Plain',
+        tagline: 'Sweeping lava aprons sloping toward coastal coves',
+        sFrac: 0.81,
+        uFrac: -0.32,
+        preferredAglM: 480,
+        look: [0, -0.09],
+        preferFly: true,
+      },
+    ],
+    'coral-atoll-v1': [
+      {
+        id: 'atoll-turquoise-lagoon',
+        label: 'Turquoise Ring Lagoon',
+        tagline: 'Crystal-shallow lagoon framed by white-sand cays',
+        sFrac: 0.09,
+        uFrac: 0.08,
+        preferredAglM: 95,
+        look: [0.3, -0.09],
+        preferFly: true,
+      },
+      {
+        id: 'atoll-barrier-reef',
+        label: 'Sunlit Barrier Reef',
+        tagline: 'Bright coral crescent bordering the deep cobalt drop-off',
+        sFrac: 0.41,
+        uFrac: -0.24,
+        preferredAglM: 140,
+        look: [1.3, -0.1],
+        preferFly: true,
+      },
+      {
+        id: 'atoll-cobalt-arc',
+        label: 'Atoll Chain Panorama',
+        tagline: 'High aerial view across nested turquoise reef rings',
+        sFrac: 0.75,
+        uFrac: 0.28,
+        preferredAglM: 620,
+        look: [0, -0.14],
+        preferFly: true,
+      },
+    ],
+    'desert-dunes-v1': [
+      {
+        id: 'dunes-star-erg',
+        label: 'Golden Erg Crestline',
+        tagline: 'Wind-sculpted asymmetric barchan dunes stretching to the horizon',
+        sFrac: 0.11,
+        uFrac: 0.14,
+        preferredAglM: 110,
+        look: [0.2, -0.07],
+        preferFly: true,
+      },
+      {
+        id: 'dunes-emerald-oasis',
+        label: 'Sunken Emerald Oasis',
+        tagline: 'Sheltered spring pool nestled among wind-carved sand basins',
+        sFrac: 0.44,
+        uFrac: -0.08,
+        preferredAglM: WALK_EYE_CLEARANCE_M,
+        look: [0, -0.02],
+      },
+      {
+        id: 'dunes-yardang-ridge',
+        label: 'Yardang Sandstone Ridge',
+        tagline: 'Elevated desert mesa catching golden-hour sand streamers',
+        sFrac: 0.76,
+        uFrac: 0.44,
+        preferredAglM: 380,
+        look: [-1.0, -0.1],
+        preferFly: true,
+      },
+    ],
+    'glacial-icecap-v1': [
+      {
+        id: 'icecap-nunatak-ridge',
+        label: 'Granite Nunatak Overlook',
+        tagline: 'Dark granite peaks piercing the luminous polar ice dome',
+        sFrac: 0.12,
+        uFrac: 0.26,
+        preferredAglM: 240,
+        look: [0.3, -0.08],
+        preferFly: true,
+      },
+      {
+        id: 'icecap-outlet-bay',
+        label: 'Meltwater Outlet Fjord',
+        tagline: 'Glacier tongue meeting icy coastal bay waters',
+        sFrac: 0.46,
+        uFrac: -0.34,
+        preferredAglM: 140,
+        look: [1.1, -0.09],
+        preferFly: true,
+      },
+      {
+        id: 'icecap-polar-dome',
+        label: 'High Polar Ice Dome',
+        tagline: 'Expansive glacial plateau ideal for diamond dust & halo arcs',
+        sFrac: 0.8,
+        uFrac: 0.1,
+        preferredAglM: 580,
+        look: [0, -0.1],
+        preferFly: true,
+      },
+    ],
+    'fist-of-god-v1': [
+      {
+        id: 'fog-spire-approach',
+        label: 'Impact Spire Approach',
+        tagline: 'Dramatic low cruise approaching the towering central mountain',
+        sFrac: 0.08,
+        uFrac: 0.16,
+        preferredAglM: 260,
+        look: [0, -0.05],
+        preferFly: true,
+      },
+      {
+        id: 'fog-ejecta-apron',
+        label: 'Radial Ejecta Ridge',
+        tagline: 'Sweeping highland apron radiating from the impact peak',
+        sFrac: 0.42,
+        uFrac: -0.28,
+        preferredAglM: 420,
+        look: [0.8, -0.09],
+        preferFly: true,
+      },
+      {
+        id: 'fog-summit-soar',
+        label: 'High Stratospheric Vista',
+        tagline: 'Soaring overview framing the colossal Fist-of-God silhouette',
+        sFrac: 0.75,
+        uFrac: 0.24,
+        preferredAglM: 1_100,
+        look: [-0.6, -0.14],
+        preferFly: true,
+      },
+    ],
+    'karst-towers-v1': [
+      {
+        id: 'karst-spire-corridor',
+        label: 'Guilin Spire Corridor',
+        tagline: 'Emerald limestone towers mirrored in winding valley rivers',
+        sFrac: 0.11,
+        uFrac: 0.08,
+        preferredAglM: 150,
+        look: [0.25, -0.06],
+        preferFly: true,
+      },
+      {
+        id: 'karst-sinkhole-basin',
+        label: 'Jade Sinkhole Basin',
+        tagline: 'Sheltered cenote pool framed by sheer karst silhouettes',
+        sFrac: 0.45,
+        uFrac: -0.22,
+        preferredAglM: 180,
+        look: [1.0, -0.08],
+        preferFly: true,
+      },
+      {
+        id: 'karst-mist-panorama',
+        label: 'Tower Forest Panorama',
+        tagline: 'High glide over misty limestone clusters and river bends',
+        sFrac: 0.78,
+        uFrac: 0.34,
+        preferredAglM: 540,
+        look: [-0.5, -0.12],
+        preferFly: true,
+      },
+    ],
+    'braided-delta-v1': [
+      {
+        id: 'delta-alluvial-channels',
+        label: 'Sunlit Braided Channels',
+        tagline: 'Interweaving shallow river threads and bright sand shoals',
+        sFrac: 0.1,
+        uFrac: 0.04,
+        preferredAglM: 120,
+        look: [0.15, -0.09],
+        preferFly: true,
+      },
+      {
+        id: 'delta-oxbow-lagoon',
+        label: 'Oxbow Crescent Lagoon',
+        tagline: 'Calm alluvial island flanked by curved emerald oxbows',
+        sFrac: 0.43,
+        uFrac: -0.26,
+        preferredAglM: 140,
+        look: [0.9, -0.08],
+        preferFly: true,
+      },
+      {
+        id: 'delta-estuary-vista',
+        label: 'Wide Delta Panorama',
+        tagline: 'High soar showcasing the entire braided watershed network',
+        sFrac: 0.77,
+        uFrac: 0.32,
+        preferredAglM: 560,
+        look: [0, -0.14],
+        preferFly: true,
+      },
+    ],
+    'mesa-buttes-v1': [
+      {
+        id: 'mesa-monument-valley',
+        label: 'Monument Butte Valley',
+        tagline: 'Iconic stratified red-rock mesas rising over crimson sands',
+        sFrac: 0.12,
+        uFrac: 0.1,
+        preferredAglM: 170,
+        look: [0.2, -0.06],
+        preferFly: true,
+      },
+      {
+        id: 'mesa-arroyo-oasis',
+        label: 'Red-Sand Arroyo Oasis',
+        tagline: 'Winding dry wash hiding an emerald desert spring pool',
+        sFrac: 0.46,
+        uFrac: -0.18,
+        preferredAglM: WALK_EYE_CLEARANCE_M,
+        look: [0.5, -0.03],
+      },
+      {
+        id: 'mesa-caprock-soar',
+        label: 'Caprock Tableland Vista',
+        tagline: 'High cruise surveying flat-topped sandstone monoliths',
+        sFrac: 0.79,
+        uFrac: 0.36,
+        preferredAglM: 580,
+        look: [-0.7, -0.11],
+        preferFly: true,
+      },
+    ],
+    'basalt-columns-v1': [
+      {
+        id: 'basalt-causeway-headland',
+        label: 'Causeway Basalt Headland',
+        tagline: 'Stepped dark columnar cliffs above crashing emerald surf',
+        sFrac: 0.11,
+        uFrac: 0.18,
+        preferredAglM: 140,
+        look: [0.35, -0.08],
+        preferFly: true,
+      },
+      {
+        id: 'basalt-sea-stacks',
+        label: 'Offshore Sea-Stack Channel',
+        tagline: 'Dramatic basalt spires jutting from sheltered coastal coves',
+        sFrac: 0.44,
+        uFrac: -0.24,
+        preferredAglM: 160,
+        look: [1.1, -0.09],
+        preferFly: true,
+      },
+      {
+        id: 'basalt-coastal-vista',
+        label: 'Columnar Coast Panorama',
+        tagline: 'High flight along terraced headlands and ocean coves',
+        sFrac: 0.77,
+        uFrac: 0.38,
+        preferredAglM: 520,
+        look: [-0.8, -0.11],
+        preferFly: true,
+      },
+    ],
+    'salt-flats-v1': [
+      {
+        id: 'salar-mirror-pan',
+        label: 'Uyuni Mirror Brine Pan',
+        tagline: 'Glass-calm shallow turquoise salt pan reflecting the ring arch',
+        sFrac: 0.12,
+        uFrac: 0.04,
+        preferredAglM: 90,
+        look: [0, -0.05],
+        preferFly: true,
+      },
+      {
+        id: 'salar-crystalline-plain',
+        label: 'Crystalline Salt Expanse',
+        tagline: 'Vast luminous white mineral plain stretching to the horizon',
+        sFrac: 0.45,
+        uFrac: -0.16,
+        preferredAglM: WALK_EYE_CLEARANCE_M,
+        look: [0.4, -0.02],
+      },
+      {
+        id: 'salar-cordillera-rim',
+        label: 'Highland Cordillera Overlook',
+        tagline: 'Snow-dusted border ridge framing the glowing salt basin below',
+        sFrac: 0.78,
+        uFrac: 0.64,
+        preferredAglM: 460,
+        look: [-Math.PI * 0.5, -0.12],
+        preferFly: true,
+      },
+    ],
+    'cloud-forest-v1': [
+      {
+        id: 'tepui-emerald-summit',
+        label: 'Roraima Emerald Tabletop',
+        tagline: 'Towering flat-topped tepui plateau floating above valley mist',
+        sFrac: 0.13,
+        uFrac: 0.16,
+        preferredAglM: 220,
+        look: [0.25, -0.07],
+        preferFly: true,
+      },
+      {
+        id: 'tepui-plunge-basin',
+        label: 'Jungle Waterfall Basin',
+        tagline: 'Misty rainforest river winding past sheer sandstone walls',
+        sFrac: 0.46,
+        uFrac: -0.14,
+        preferredAglM: 120,
+        look: [0.8, -0.06],
+        preferFly: true,
+      },
+      {
+        id: 'tepui-cloud-canopy',
+        label: 'Cloud-Forest Panorama',
+        tagline: 'High soaring corridor across emerald plateaus and gorges',
+        sFrac: 0.79,
+        uFrac: 0.34,
+        preferredAglM: 640,
+        look: [-0.6, -0.12],
+        preferFly: true,
+      },
+    ],
+  });
+
+/**
+ * Builds 3 generator-curated quick destinations matching `spec.generator`, automatically snapping
+ * circumferential positions onto habitable Land Strips on O'Neill Option B cylinders (`bands: 6`
+ * & `bands: 3`) and clamping altitudes strictly `<= 0.85 * R` on closed cylinders.
+ */
+export function buildGeneratorCuratedDestinations(
+  spec: RingSpec,
+  origin: RingPos,
+  sampleHeightM: HeightSampler,
+): readonly ScenicDestination[] {
+  const C = Math.max(
+    TILE_BASE_M,
+    Number.isFinite(spec.circumferenceM) ? spec.circumferenceM : 262_144,
+  );
+  const halfW = Math.max(64, (Number.isFinite(spec.widthM) ? spec.widthM : 64_000) * 0.5);
+  const normOrigin = normalisePos(origin, C);
+  const genId =
+    typeof spec.generator === 'string' && spec.generator.trim() ? spec.generator.trim() : 'ring-v1';
+  const spots = GENERATOR_CURATED_SPOTS[genId] ?? GENERATOR_CURATED_SPOTS['ring-v1'] ?? [];
+  const bandPairs = resolveOneillBandPairs(spec);
+  const isCylinder = spec.ends === 'caps' && Number.isFinite(spec.radiusM) && spec.radiusM > 0;
+  const cylCapM = isCylinder
+    ? Math.max(36, Math.floor(spec.radiusM * CYLINDER_ARRIVAL_MAX_ALT_FRAC))
+    : Number.POSITIVE_INFINITY;
+
+  return spots.map((spot) => {
+    const rawS = floorMod(spot.sFrac * C, C);
+    const safeS = bandPairs > 0 ? snapToSafeLandStripS(spec, rawS) : rawS;
+    const safeU = clampUInsideRing(spec, spot.uFrac * halfW);
+    const basePos = posFromAbsS(safeS, safeU, 0, C);
+    const groundH = safeSampleH(sampleHeightM, basePos);
+    const overWater = groundH <= 0.25;
+    const mode: FastTravelMode = spot.preferFly || overWater ? 'fly' : 'walk';
+    let targetH =
+      mode === 'fly'
+        ? Math.max(
+            overWater ? FLY_WATER_CLEARANCE_M : 24,
+            Math.max(0, groundH) + spot.preferredAglM,
+          )
+        : groundH + WALK_EYE_CLEARANCE_M;
+    if (isCylinder && targetH > cylCapM) {
+      targetH = cylCapM;
+    }
+    const dist = dhypot(deltaPosS(normOrigin, basePos, C), basePos.u - normOrigin.u);
+    return {
+      id: `curated-${spot.id}`,
+      kind: 'curated',
+      label: spot.label,
+      subtitle: `${spot.tagline} · ${formatDistanceM(dist)} away`,
+      pos: { ...basePos, h: targetH },
+      look: [spot.look[0], clamp(spot.look[1], -1.45, 1.45)],
+      mode,
+      groundH,
+      distanceM: dist,
+    };
+  });
+}
+
+function parseDistanceToken(raw: string): number {
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed) return Number.NaN;
+  const kmMatch = trimmed.match(/^([+-]?(?:\d+\.?\d*|\.\d+))\s*km$/);
+  if (kmMatch?.[1]) return Number(kmMatch[1]) * 1_000;
+  const mMatch = trimmed.match(/^([+-]?(?:\d+\.?\d*|\.\d+))\s*m?$/);
+  if (mMatch?.[1]) return Number(mMatch[1]);
+  return Number.NaN;
+}
+
+/**
+ * Parses a pasted deep link (`?s=...&u=...&alt=...`, full URL, or canonical `/r/<ring>/<sector>/<x>,<y>`)
+ * or coordinate string (`s=12000, u=-400, alt=300` or `12000, -400, 300`), applying O'Neill Option B
+ * window-strip guard (`bands: 6` & `bands: 3` -> `3L+3W`) and closed-cylinder `<= 0.85 * R` altitude clamp.
+ */
+export function parseFastTravelImport(
+  rawInput: string,
+  spec: RingSpec,
+  sampleHeightM: HeightSampler,
+): ParseFastTravelImportResult {
+  const input = typeof rawInput === 'string' ? rawInput.trim() : '';
+  if (!input) {
+    return { ok: false, error: 'Paste coordinates (e.g. s=12000, u=450, alt=300) or a deep link.' };
+  }
+
+  const C = Math.max(
+    TILE_BASE_M,
+    Number.isFinite(spec.circumferenceM) ? spec.circumferenceM : 262_144,
+  );
+  let sAbsM = Number.NaN;
+  let uM = 0;
+  let explicitAltM: number | null = null;
+  let lookYawRad = 0;
+  let lookPitchRad = -0.06;
+  let requestedMode: FastTravelMode | null = null;
+  let source: 'query' | 'address' | 'coords' = 'coords';
+  let label = 'Imported Coordinates';
+
+  // 1. Try URL / query-string form first (`https://.../?s=...&u=...` or `?s=...&u=...` or `/r/...`)
+  let pathnamePart = '';
+  let searchPart = '';
+  if (/^https?:\/\//i.test(input)) {
+    try {
+      const parsedUrl = new URL(input);
+      pathnamePart = parsedUrl.pathname;
+      searchPart = parsedUrl.search;
+    } catch {
+      return { ok: false, error: 'Could not parse pasted URL. Check syntax and try again.' };
+    }
+  } else if (input.startsWith('/r/') || input.startsWith('/w/')) {
+    const qIdx = input.indexOf('?');
+    pathnamePart = qIdx >= 0 ? input.slice(0, qIdx) : input;
+    searchPart = qIdx >= 0 ? input.slice(qIdx) : '';
+  } else if (input.startsWith('?') || (input.includes('=') && input.includes('&'))) {
+    searchPart = input.startsWith('?') ? input : `?${input}`;
+  }
+
+  // 1a. Canonical Arcward `/r/<ring>/<sector>/<x>,<y>` or `/w/...` share link
+  if (pathnamePart.startsWith('/r/') || pathnamePart.startsWith('/w/')) {
+    try {
+      const addr = parseAddress(`${pathnamePart}${searchPart}`);
+      if (
+        addr &&
+        !('error' in addr) &&
+        (addr.sector !== undefined || addr.x !== undefined || addr.y !== undefined)
+      ) {
+        const placed = placeFromAddress(spec, addr);
+        if (placed) {
+          sAbsM = absS(placed.pos);
+          uM = placed.pos.u;
+          explicitAltM =
+            typeof placed.altM === 'number' && Number.isFinite(placed.altM) ? placed.altM : null;
+          lookYawRad = placed.look[0];
+          lookPitchRad = placed.look[1];
+          source = 'address';
+          label = addr.sector ? `Link ${addr.sector}` : 'Imported Link';
+        }
+      }
+    } catch {
+      // Fall through to query-param parser if pathname wasn't a valid sector address.
+    }
+  }
+
+  // 1b. Query-string parameters (`?s=...&u=...&alt=...`, `?ts0=...&s=...&u=...&h=...`)
+  if (!Number.isFinite(sAbsM) && searchPart) {
+    const params = new URLSearchParams(
+      searchPart.startsWith('?') ? searchPart.slice(1) : searchPart,
+    );
+    const sRaw = params.get('s');
+    const ts0Raw = params.get('ts0');
+    const uRaw = params.get('u');
+    const altRaw = params.get('alt') ?? params.get('h');
+    const yawRaw = params.get('yaw');
+    const pitchRaw = params.get('pitch');
+    const modeRaw = params.get('mode')?.toLowerCase();
+
+    if (sRaw !== null || ts0Raw !== null) {
+      const sVal = sRaw !== null ? parseDistanceToken(sRaw) : 0;
+      const ts0Val = ts0Raw !== null ? Number(ts0Raw) : 0;
+      if (!Number.isFinite(sVal) || !Number.isFinite(ts0Val)) {
+        return { ok: false, error: 'Invalid s or ts0 coordinate in pasted link.' };
+      }
+      sAbsM = ts0Raw !== null ? ts0Val * TILE_BASE_M + sVal : sVal;
+      if (uRaw !== null) {
+        const parsedU = parseDistanceToken(uRaw);
+        if (!Number.isFinite(parsedU)) {
+          return { ok: false, error: 'Invalid u coordinate in pasted link.' };
+        }
+        uM = parsedU;
+      }
+      if (altRaw !== null) {
+        const parsedAlt = parseDistanceToken(altRaw);
+        if (!Number.isFinite(parsedAlt) || parsedAlt < 0) {
+          return { ok: false, error: 'Invalid alt/h altitude in pasted link.' };
+        }
+        explicitAltM = parsedAlt;
+      }
+      if (yawRaw !== null && Number.isFinite(Number(yawRaw))) {
+        lookYawRad = Number(yawRaw) * DEG_TO_RAD;
+      }
+      if (pitchRaw !== null && Number.isFinite(Number(pitchRaw))) {
+        lookPitchRad = clamp(Number(pitchRaw) * DEG_TO_RAD, -1.45, 1.45);
+      }
+      if (modeRaw === 'walk' || modeRaw === 'fly') {
+        requestedMode = modeRaw;
+      }
+      source = 'query';
+      label = 'Imported Link';
+    }
+  }
+
+  // 2. Named coordinate text (`s=12000, u=-400, alt=300` or `s: 12km u: 450m`)
+  if (!Number.isFinite(sAbsM)) {
+    const namedMatches = [
+      ...input.matchAll(
+        /\b(ts0|s|u|alt|h|yaw|pitch)\s*[:=]\s*([+-]?(?:\d+\.?\d*|\.\d+)\s*(?:km|m)?)/gi,
+      ),
+    ];
+    if (namedMatches.length > 0) {
+      const kv = new Map<string, string>();
+      for (const m of namedMatches) {
+        if (m[1] && m[2]) kv.set(m[1].toLowerCase(), m[2]);
+      }
+      const sToken = kv.get('s');
+      const ts0Token = kv.get('ts0');
+      if (sToken !== undefined || ts0Token !== undefined) {
+        const sVal = sToken !== undefined ? parseDistanceToken(sToken) : 0;
+        const ts0Val = ts0Token !== undefined ? Number(ts0Token) : 0;
+        if (Number.isFinite(sVal) && Number.isFinite(ts0Val)) {
+          sAbsM = ts0Token !== undefined ? ts0Val * TILE_BASE_M + sVal : sVal;
+          const uToken = kv.get('u');
+          if (uToken !== undefined) {
+            const parsedU = parseDistanceToken(uToken);
+            if (!Number.isFinite(parsedU)) {
+              return { ok: false, error: 'Invalid u value in pasted coordinates.' };
+            }
+            uM = parsedU;
+          }
+          const altToken = kv.get('alt') ?? kv.get('h');
+          if (altToken !== undefined) {
+            const parsedAlt = parseDistanceToken(altToken);
+            if (!Number.isFinite(parsedAlt) || parsedAlt < 0) {
+              return { ok: false, error: 'Invalid alt/h value in pasted coordinates.' };
+            }
+            explicitAltM = parsedAlt;
+          }
+          const yawToken = kv.get('yaw');
+          if (yawToken !== undefined && Number.isFinite(Number(yawToken))) {
+            lookYawRad = Number(yawToken) * DEG_TO_RAD;
+          }
+          const pitchToken = kv.get('pitch');
+          if (pitchToken !== undefined && Number.isFinite(Number(pitchToken))) {
+            lookPitchRad = clamp(Number(pitchToken) * DEG_TO_RAD, -1.45, 1.45);
+          }
+          source = 'coords';
+          label = 'Imported Coords';
+        }
+      }
+    }
+  }
+
+  // 3. Positional numeric coordinates (`12000, -400` or `12000, -400, 300`)
+  if (!Number.isFinite(sAbsM)) {
+    const parts = input.split(/[,\s]+/).filter(Boolean);
+    if (parts.length >= 2 && parts.length <= 3) {
+      const p0 = parseDistanceToken(parts[0] as string);
+      const p1 = parseDistanceToken(parts[1] as string);
+      const p2 = parts[2] !== undefined ? parseDistanceToken(parts[2]) : null;
+      if (
+        Number.isFinite(p0) &&
+        Number.isFinite(p1) &&
+        (p2 === null || (Number.isFinite(p2) && p2 >= 0))
+      ) {
+        sAbsM = p0;
+        uM = p1;
+        explicitAltM = p2;
+        source = 'coords';
+        label = 'Imported Coords';
+      }
+    }
+  }
+
+  if (!Number.isFinite(sAbsM)) {
+    return {
+      ok: false,
+      error:
+        'Unrecognized format. Try "?s=12000&u=450&alt=300", "s=12000, u=-400", or a /r/ share link.',
+    };
+  }
+
+  const safeU = clampUInsideRing(spec, uM);
+  const rawPos = posFromAbsS(sAbsM, safeU, explicitAltM ?? 0, C);
+  const guarded = guardOneillWarpTarget(
+    { pos: rawPos, look: [lookYawRad, lookPitchRad], mode: requestedMode ?? 'walk' },
+    spec,
+    sampleHeightM,
+  );
+  const groundH = guarded.groundH;
+  const overWater = groundH <= 0.25;
+
+  let finalMode: FastTravelMode = requestedMode ?? (overWater ? 'fly' : 'walk');
+  let targetH: number;
+  if (explicitAltM !== null) {
+    if (source === 'address') {
+      // Address `?alt=` is AGL above terrain; keep at least ground clearance.
+      targetH = Math.max(groundH + WALK_EYE_CLEARANCE_M, Math.max(0, groundH) + explicitAltM);
+    } else {
+      targetH = Math.max(groundH + WALK_EYE_CLEARANCE_M, explicitAltM);
+    }
+    if (explicitAltM > 12 || targetH > groundH + 12 || overWater) {
+      finalMode = 'fly';
+    }
+  } else {
+    targetH = overWater ? FLY_WATER_CLEARANCE_M : groundH + WALK_EYE_CLEARANCE_M;
+  }
+
+  let clampedCeiling = false;
+  if (spec.ends === 'caps' && Number.isFinite(spec.radiusM) && spec.radiusM > 0) {
+    const maxCylinderM = Math.max(36, Math.floor(spec.radiusM * CYLINDER_ARRIVAL_MAX_ALT_FRAC));
+    if (targetH > maxCylinderM) {
+      targetH = maxCylinderM;
+      clampedCeiling = true;
+    }
+  }
+
+  return {
+    ok: true,
+    result: {
+      pose: {
+        pos: { ...guarded.pose.pos, h: targetH },
+        look: guarded.pose.look,
+        mode: finalMode,
+      },
+      label,
+      source,
+      nudgedFromWindow: guarded.nudgedFromWindow,
+      stripNumber: guarded.stripNumber,
+      totalLandStrips: guarded.totalLandStrips,
+      clampedCeiling,
+      groundH,
+    },
+  };
 }
