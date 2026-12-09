@@ -2,8 +2,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   bakeHorizonOcclusionCpu,
+  HORIZON_ANGLE_OFFSET_RAD,
+  HORIZON_ANGLE_STEP_RAD,
   HORIZON_DEFAULT_GAIN,
   HORIZON_DIRECTIONS,
+  HORIZON_OCCLUSION_WGSL,
   HORIZON_STEPS,
   HorizonOcclusionBaker,
   sampleHorizonOcclusionAt,
@@ -145,6 +148,29 @@ describe('terrain horizon occlusion (MAP_DERIVE 8-direction march)', () => {
       baker.destroy();
     } finally {
       vi.unstubAllGlobals();
+    }
+  });
+
+  it('matches HORIZON_OFFSETS LUT entries exactly to rounded direction vectors (#736)', () => {
+    const lutMatch = HORIZON_OCCLUSION_WGSL.match(
+      /const HORIZON_OFFSETS = array<vec2<i32>, 56>\(([\s\S]*?)\);/,
+    );
+    expect(lutMatch?.[1]).toBeDefined();
+    const pairs = Array.from(
+      (lutMatch?.[1] ?? '').matchAll(/vec2<i32>\((-?\d+),\s*(-?\d+)\)/g),
+    ).map((m) => [Number(m[1]), Number(m[2])] as const);
+    expect(pairs.length).toBe(HORIZON_DIRECTIONS * HORIZON_STEPS);
+    for (let k = 0; k < HORIZON_DIRECTIONS; k++) {
+      const a = k * HORIZON_ANGLE_STEP_RAD + HORIZON_ANGLE_OFFSET_RAD;
+      const cs = Math.cos(a);
+      const sn = Math.sin(a);
+      for (let s = 0; s < HORIZON_STEPS; s++) {
+        const r = 1 << s;
+        expect(pairs[k * HORIZON_STEPS + s]).toEqual([
+          Math.round(cs * r) || 0,
+          Math.round(sn * r) || 0,
+        ]);
+      }
     }
   });
 });

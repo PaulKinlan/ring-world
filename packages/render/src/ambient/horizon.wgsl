@@ -14,6 +14,18 @@ const HORIZON_DIRS = array<vec2<f32>, 8>(
   vec2<f32>(0.2955202067, -0.9553364891),
   vec2<f32>(0.8844871500, -0.4665645526),
 );
+// Exact pre-rounded integer step offsets for the default 8 directions x 7 radii (1..64).
+const HORIZON_LUT_STEPS: u32 = 7u;
+const HORIZON_OFFSETS = array<vec2<i32>, 56>(
+  vec2<i32>(1, 0), vec2<i32>(2, 1), vec2<i32>(4, 1), vec2<i32>(8, 2), vec2<i32>(15, 5), vec2<i32>(31, 9), vec2<i32>(61, 19),
+  vec2<i32>(0, 1), vec2<i32>(1, 2), vec2<i32>(2, 4), vec2<i32>(4, 7), vec2<i32>(7, 14), vec2<i32>(15, 28), vec2<i32>(30, 57),
+  vec2<i32>(0, 1), vec2<i32>(-1, 2), vec2<i32>(-1, 4), vec2<i32>(-2, 8), vec2<i32>(-5, 15), vec2<i32>(-9, 31), vec2<i32>(-19, 61),
+  vec2<i32>(-1, 0), vec2<i32>(-2, 1), vec2<i32>(-4, 2), vec2<i32>(-7, 4), vec2<i32>(-14, 7), vec2<i32>(-28, 15), vec2<i32>(-57, 30),
+  vec2<i32>(-1, 0), vec2<i32>(-2, -1), vec2<i32>(-4, -1), vec2<i32>(-8, -2), vec2<i32>(-15, -5), vec2<i32>(-31, -9), vec2<i32>(-61, -19),
+  vec2<i32>(0, -1), vec2<i32>(-1, -2), vec2<i32>(-2, -4), vec2<i32>(-4, -7), vec2<i32>(-7, -14), vec2<i32>(-15, -28), vec2<i32>(-30, -57),
+  vec2<i32>(0, -1), vec2<i32>(1, -2), vec2<i32>(1, -4), vec2<i32>(2, -8), vec2<i32>(5, -15), vec2<i32>(9, -31), vec2<i32>(19, -61),
+  vec2<i32>(1, 0), vec2<i32>(2, -1), vec2<i32>(4, -2), vec2<i32>(7, -4), vec2<i32>(14, -7), vec2<i32>(28, -15), vec2<i32>(57, -30),
+);
 
 struct HorizonParams {
   texelSizeM: f32,
@@ -40,15 +52,21 @@ fn csHorizon(@builtin(global_invocation_id) gid: vec3<u32>) {
   let center = vec2<i32>(gid.xy) + vec2<i32>(i32(params.border));
   let h0 = loadHeight(center, maxCoord);
   let invTexel = 1.0 / max(1e-4, params.texelSizeM);
+  let useLut = params.steps <= HORIZON_LUT_STEPS;
 
   var occ: f32 = 0.0;
   for (var k: u32 = 0u; k < HORIZON_DIRECTIONS; k = k + 1u) {
     let dir = HORIZON_DIRS[k];
+    let lutBase = k * HORIZON_LUT_STEPS;
     var maxSlope: f32 = 0.0;
     var r: f32 = 1.0;
     var invDist: f32 = invTexel;
     for (var s: u32 = 0u; s < params.steps; s = s + 1u) {
-      let stepOffset = vec2<i32>(round(dir * r));
+      let stepOffset = select(
+        vec2<i32>(round(dir * r)),
+        HORIZON_OFFSETS[min(lutBase + s, 55u)],
+        useLut,
+      );
       let dh = loadHeight(center + stepOffset, maxCoord) - h0;
       maxSlope = max(maxSlope, dh * invDist);
       r = r * 2.0;
