@@ -1,5 +1,5 @@
 // Auto-discovered No Man's Sky high-altitude supersonic jetstream slipstream ribbons pass
-// (`?flags=slipstream-tunnels`, order 374 = PASS_ORDER.clouds + 64).
+// (`?flags=slipstream-tunnels`, order 388 = PASS_ORDER.clouds + 78).
 // Coalesces directly into any depth-attached `ctx.sharedColorPass` using HiFi-TAA-safe
 // `applySharedColorViewport(...)`, `depthWriteEnabled: false`, reversed-Z `depthCompare: 'greater-equal'`,
 // conditional `shader-f16` with `f32` fallback, zero per-frame allocations, and strict 0-draw fast-skips

@@ -1,5 +1,5 @@
 // No Man's Sky high-altitude supersonic jetstream slipstream ribbons & boost-draft tubes
-// (`?flags=slipstream-tunnels`, order 374).
+// (`?flags=slipstream-tunnels`, order 388).
 // Composed with f16/f32 aliases + FRAME_UNIFORMS_WGSL + CYLINDER_MATH_WGSL in pass.ts.
 // Single instanced draw call (`draw(168, visible)` = 2 braided rails x 14 segments x 6 verts),
 // premultiplied alpha blending, depthWriteEnabled: false, reversed-Z depthCompare: 'greater-equal',

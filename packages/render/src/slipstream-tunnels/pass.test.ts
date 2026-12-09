@@ -96,10 +96,10 @@ function makeFakeDevice(opts: { f16?: boolean; blockPipeline?: boolean } = {}) {
 }
 
 describe('slipstream-tunnels pass & placement (node)', () => {
-  it('registers ?flags=slipstream-tunnels cleanly at PASS_ORDER.clouds + 64 (374)', () => {
+  it('registers ?flags=slipstream-tunnels cleanly at PASS_ORDER.clouds + 78 (388)', () => {
     expect(flag).toBe('slipstream-tunnels');
-    expect(SLIPSTREAM_TUNNELS_PASS_ORDER).toBe(PASS_ORDER.clouds + 64);
-    expect(SLIPSTREAM_TUNNELS_PASS_ORDER).toBe(374);
+    expect(SLIPSTREAM_TUNNELS_PASS_ORDER).toBe(PASS_ORDER.clouds + 78);
+    expect(SLIPSTREAM_TUNNELS_PASS_ORDER).toBe(388);
     const entry = discoverPasses().find((e) => e.module.flag === 'slipstream-tunnels');
     expect(entry).toBeDefined();
     expect(entry?.id).toBe('slipstream-tunnels');
