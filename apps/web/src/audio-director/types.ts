@@ -1,0 +1,279 @@
+// Pure types, constants, and deterministic helpers for `?flags=audio-director`
+// (`apps/web/src/audio-director/`, Concept Sweep Lens 3 #1c).
+import type {
+  AcousticCue,
+  AmbientMusicController,
+  AudioDirector,
+  AudioMixState,
+  MusicBloomKind,
+  RingMusicProfile,
+  RingMusicSeedInput,
+} from '@arcward/audio';
+import type { Condition, RingSpec } from '@arcward/core';
+
+/** Canonical query flag name matching `AUDIO_DIRECTOR_FLAG` in `@arcward/audio`. */
+export const AUDIO_DIRECTOR_WEB_FLAG = 'audio-director';
+
+/** DOM CustomEvent dispatched on `document` whenever director status (mute, unlock, ring, mix) changes. */
+export const AUDIO_DIRECTOR_STATUS_EVENT = 'arcward:audio-director-status';
+
+/** Global window hook key exposing read-only status & mute controls for tools/console/WebMCP. */
+export const AUDIO_DIRECTOR_GLOBAL_KEY = '__arcwardAudioDirector';
+
+/** Collision-free keyboard shortcut (`Alt+Shift+D`) toggling master audio mute. */
+export const AUDIO_DIRECTOR_MUTE_HOTKEY_CODE = 'KeyD';
+
+/** Default light/world poll cadence in milliseconds (2 Hz, zero per-frame rAF cost). */
+export const AUDIO_DIRECTOR_POLL_MS = 500;
+
+/** Default base gain for the generative ambient music layer (scaled by `a11y.ambienceGain`). */
+export const AUDIO_DIRECTOR_MUSIC_BASE_GAIN = 0.55;
+
+/** Reference wind speed (m/s) mapping to normalized `windIntensity = 1`. */
+export const WIND_INTENSITY_FULL_MPS = 24;
+
+/** Thresholds for detecting a shadow-square eclipse onset bloom (`'eclipse'`). */
+export const ECLIPSE_SUNLIT_MIN = 0.55;
+export const ECLIPSE_ONSET_SUN_MAX = 0.18;
+export const ECLIPSE_SKY_MIN = 0.08;
+export const ECLIPSE_BLOOM_COOLDOWN_MS = 120_000;
+
+/** Directional caption payload matching `@arcward/ui`'s `AudioCaptionCue` contract. */
+export interface AudioCaptionDetail {
+  readonly kind: string;
+  readonly label: string;
+  readonly direction: 'left' | 'center' | 'right';
+  readonly pan: number;
+  readonly intensity: number;
+  readonly tsMs: number;
+}
+
+/** Read-only status snapshot exposed on `AudioDirectorController.getStatus()` and status events. */
+export interface AudioDirectorStatus {
+  readonly active: boolean;
+  readonly unlocked: boolean;
+  readonly muted: boolean;
+  readonly mono: boolean;
+  readonly mix: AudioMixState;
+  readonly musicProfile: RingMusicProfile;
+  readonly lastBloom: MusicBloomKind | null;
+  readonly windIntensity: number;
+  readonly enclosure: number;
+  readonly daylight: number;
+  readonly eclipse: number;
+}
+
+/** Public handle returned by `attachAudioDirector()` and registered on `window.__arcwardAudioDirector`. */
+export interface AudioDirectorController {
+  readonly director: AudioDirector;
+  readonly music: AmbientMusicController;
+  readonly muted: boolean;
+  readonly unlocked: boolean;
+  getStatus(): AudioDirectorStatus;
+  setMuted(muted: boolean): void;
+  toggleMute(): boolean;
+  triggerBloom(kind: MusicBloomKind): boolean;
+  sampleNow(): void;
+  unlock(): void;
+  stop(): void;
+}
+
+/** Deterministic tracker for detecting sunlit -> shadow-square eclipse onset transitions. */
+export interface EclipseTracker {
+  wasSunlit: boolean;
+  inEclipse: boolean;
+  lastEclipseBloomMs: number;
+}
+
+export function createEclipseTracker(): EclipseTracker {
+  return {
+    wasSunlit: false,
+    inEclipse: false,
+    lastEclipseBloomMs: Number.NEGATIVE_INFINITY,
+  };
+}
+
+export function clamp01(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return Math.min(value, 1);
+}
+
+const CONDITION_AGE: Readonly<Record<Condition, number>> = {
+  pristine: 0.15,
+  weathered: 0.45,
+  failing: 0.75,
+  wrecked: 0.95,
+};
+
+/** Extracts `@arcward/audio` `RingMusicSeedInput` from a live `RingSpec` (mapping nested `star.starClass` & `condition` patina). */
+export function ringSpecToMusicSeed(spec: RingSpec | null | undefined): RingMusicSeedInput | null {
+  if (!spec || typeof spec !== 'object') return null;
+  const age =
+    typeof spec.condition === 'string' && Object.hasOwn(CONDITION_AGE, spec.condition)
+      ? CONDITION_AGE[spec.condition]
+      : undefined;
+  return {
+    seed: spec.seed,
+    starClass: spec.star?.starClass,
+    ringClass: spec.ringClass,
+    radiusM: spec.radiusM,
+    age,
+  };
+}
+
+/** Maps live wind speed (m/s) to normalized `[0, 1]` ambient music wind intensity. */
+export function windSpeedToIntensity(windSpeedMps: number): number {
+  if (!Number.isFinite(windSpeedMps) || windSpeedMps <= 0) return 0;
+  return clamp01(windSpeedMps / WIND_INTENSITY_FULL_MPS);
+}
+
+/**
+ * Detects an earned shadow-square eclipse transition: the listener was previously in daylight
+ * (`sunVisible >= 0.55`) and enters an eclipse (`sunVisible <= 0.18` while twilight/arch sky light
+ * remains above `0.08`), guarded by a 2-minute cooldown.
+ */
+export function detectEclipseTransition(
+  tracker: EclipseTracker,
+  sunVisible: number,
+  skyLight: number,
+  nowMs: number,
+): boolean {
+  if (!tracker || typeof tracker !== 'object') return false;
+  const sun = clamp01(sunVisible);
+  const sky = clamp01(skyLight);
+  const now = Number.isFinite(nowMs) ? nowMs : 0;
+
+  if (Number.isFinite(tracker.lastEclipseBloomMs) && now < tracker.lastEclipseBloomMs) {
+    tracker.lastEclipseBloomMs = now - ECLIPSE_BLOOM_COOLDOWN_MS;
+  }
+
+  if (sun >= ECLIPSE_SUNLIT_MIN) {
+    tracker.wasSunlit = true;
+    tracker.inEclipse = false;
+    return false;
+  }
+
+  if (
+    tracker.wasSunlit &&
+    !tracker.inEclipse &&
+    sun <= ECLIPSE_ONSET_SUN_MAX &&
+    sky >= ECLIPSE_SKY_MIN
+  ) {
+    tracker.inEclipse = true;
+    if (now - tracker.lastEclipseBloomMs >= ECLIPSE_BLOOM_COOLDOWN_MS) {
+      tracker.lastEclipseBloomMs = now;
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Projects an `AcousticCue` into `@arcward/ui`'s `AUDIO_SOUNDSCAPE_CUE_EVENT` directional caption
+ * format (`left` / `center` / `right`) relative to the listener's live camera yaw (`0 = +s`, `+90° = +u`).
+ */
+export function acousticCueToCaptionDetail(
+  cue: AcousticCue,
+  listenerYawRad = 0,
+): AudioCaptionDetail {
+  let pan = 0;
+  if (typeof cue.bearingDeg === 'number' && Number.isFinite(cue.bearingDeg)) {
+    const bearingRad = (cue.bearingDeg * Math.PI) / 180;
+    const yaw = Number.isFinite(listenerYawRad) ? listenerYawRad : 0;
+    // Camera right axis in ring-local (s, u) matches `projectDirectionPan`: (-sin(yaw), cos(yaw)).
+    const ds = Math.cos(bearingRad);
+    const du = Math.sin(bearingRad);
+    const rawPan = -Math.sin(yaw) * ds + Math.cos(yaw) * du;
+    if (Number.isFinite(rawPan)) {
+      const clamped = Math.max(-1, Math.min(1, rawPan));
+      pan = Math.abs(clamped) < 1e-4 ? 0 : Math.round(clamped * 100) / 100;
+    }
+  }
+
+  const direction: 'left' | 'center' | 'right' =
+    pan <= -0.25 ? 'left' : pan >= 0.25 ? 'right' : 'center';
+
+  return {
+    kind: `director-${cue.kind}`,
+    label: cue.caption,
+    direction,
+    pan,
+    intensity: clamp01(cue.intensity),
+    tsMs: Number.isFinite(cue.timestampMs) ? cue.timestampMs : 0,
+  };
+}
+
+interface KeyLikeEvent {
+  readonly code?: string;
+  readonly altKey?: boolean;
+  readonly shiftKey?: boolean;
+  readonly ctrlKey?: boolean;
+  readonly metaKey?: boolean;
+  readonly repeat?: boolean;
+  readonly isComposing?: boolean;
+  readonly keyCode?: number;
+  readonly defaultPrevented?: boolean;
+  readonly target?: unknown;
+  composedPath?: () => unknown[];
+}
+
+function isEditableElement(node: unknown): boolean {
+  if (!node || typeof node !== 'object') return false;
+  const el = node as {
+    tagName?: string;
+    isContentEditable?: boolean;
+    getAttribute?: (name: string) => string | null;
+  };
+  if (el.isContentEditable) return true;
+  const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (typeof el.getAttribute === 'function') {
+    const role = el.getAttribute('role');
+    if (role === 'textbox' || role === 'searchbox' || role === 'combobox') return true;
+    const ce = el.getAttribute('contenteditable');
+    if (ce !== null && ce !== 'false') return true;
+  }
+  return false;
+}
+
+function hasBlockingUiState(doc: Pick<Document, 'querySelector'> | null | undefined): boolean {
+  if (!doc || typeof doc.querySelector !== 'function') return false;
+  try {
+    if (doc.querySelector('.aw-ui.aw-clean') !== null) return true;
+    if (doc.querySelector('dialog[open], [aria-modal="true"]:not([hidden])') !== null) return true;
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+/**
+ * Guards collision-free `Alt+Shift+D` master mute toggle against IME composition, key repeat,
+ * Ctrl/Meta combos, editable controls (including Shadow DOM `composedPath()`), open modals,
+ * and Clean View (`.aw-ui.aw-clean`).
+ */
+export function shouldToggleAudioDirectorMute(
+  ev: KeyLikeEvent,
+  doc?: Pick<Document, 'querySelector'> | null,
+): boolean {
+  if (!ev || ev.defaultPrevented || ev.repeat || ev.isComposing || ev.keyCode === 229) {
+    return false;
+  }
+  if (ev.code !== AUDIO_DIRECTOR_MUTE_HOTKEY_CODE) return false;
+  if (!ev.altKey || !ev.shiftKey || ev.ctrlKey || ev.metaKey) return false;
+
+  if (isEditableElement(ev.target)) return false;
+  if (typeof ev.composedPath === 'function') {
+    try {
+      const path = ev.composedPath();
+      for (let i = 0; i < path.length; i++) {
+        if (isEditableElement(path[i])) return false;
+      }
+    } catch {
+      // Ignore synthetic event path failures.
+    }
+  }
+  if (hasBlockingUiState(doc)) return false;
+  return true;
+}
