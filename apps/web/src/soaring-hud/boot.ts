@@ -1,0 +1,589 @@
+// Sailplane Total-Energy Variometer & Cross-Country Soaring HUD (`?flags=soaring-hud`).
+// Zero `innerHTML`, WCAG 2.2 AA (>= 4.5:1), `#5106`-clean CSS, right-side zero-overlap dock,
+// collision-free `Alt+Shift+6` (`Digit6`), capture-phase `Escape`, and idempotent `stop()`.
+import type { RingPos } from '@arcward/core';
+import type { App } from '../app.ts';
+import { hasOpenModalDialog } from '../keyboard-guards.ts';
+import {
+  createSoaringTracker,
+  formatXcDistanceKm,
+  resetSoaringTracker,
+  SOARING_HUD_EVENT,
+  SOARING_VARIO_RANGE_MPS,
+  type SoaringSnapshot,
+  shouldToggleSoaringHud,
+  stepSoaringTracker,
+} from './model.ts';
+
+const STYLE_ID = 'aw-soaring-hud-style';
+const DEFAULT_SAMPLE_MS = 250;
+
+const styleRefCounts = new WeakMap<Document, number>();
+
+const SOARING_HUD_CSS = `
+.aw-sh-root {
+  position: fixed;
+  right: 14px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 36;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  pointer-events: none;
+  font: 500 12px/1.35 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color: #f0f6ff;
+}
+.aw-sh-pill {
+  pointer-events: auto;
+  appearance: none;
+  border: 1px solid rgba(176, 222, 255, 0.36);
+  border-radius: 999px;
+  background: rgba(10, 16, 26, 0.88);
+  color: #f0f6ff;
+  font: inherit;
+  padding: 6px 12px;
+  cursor: pointer;
+  white-space: nowrap;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.32);
+  backdrop-filter: blur(8px);
+}
+.aw-sh-pill:hover,
+.aw-sh-pill:focus-visible {
+  background: rgba(18, 28, 44, 0.94);
+  outline: 2px solid #93d5ff;
+  outline-offset: 2px;
+}
+.aw-sh-panel {
+  pointer-events: auto;
+  width: 248px;
+  max-width: calc(100vw - 28px);
+  border: 1px solid rgba(176, 222, 255, 0.34);
+  border-radius: 12px;
+  background: rgba(10, 16, 26, 0.92);
+  color: #f0f6ff;
+  padding: 10px 12px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
+  backdrop-filter: blur(10px);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.aw-sh-panel[hidden] {
+  display: none;
+}
+.aw-sh-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.aw-sh-title {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: #f4f9ff;
+}
+.aw-sh-close,
+.aw-sh-reset {
+  appearance: none;
+  border: 1px solid rgba(190, 224, 255, 0.36);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #f0f6ff;
+  font: inherit;
+  font-size: 11px;
+  padding: 2px 7px;
+  cursor: pointer;
+}
+.aw-sh-close:hover,
+.aw-sh-close:focus-visible,
+.aw-sh-reset:hover,
+.aw-sh-reset:focus-visible {
+  background: rgba(255, 255, 255, 0.18);
+  outline: 2px solid #93d5ff;
+  outline-offset: 1px;
+}
+.aw-sh-vario-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.aw-sh-vario-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  font-size: 11px;
+  color: #c8def5;
+}
+.aw-sh-vario-val {
+  font-size: 14px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: #f4f9ff;
+}
+.aw-sh-vario-val[data-regime="climb"] {
+  color: #6ee7b7;
+}
+.aw-sh-vario-val[data-regime="sink"] {
+  color: #fcd34d;
+}
+.aw-sh-bar-track {
+  position: relative;
+  height: 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+}
+.aw-sh-bar-zero {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  transform: translateX(-50%);
+  background: rgba(240, 248, 255, 0.6);
+}
+.aw-sh-bar-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 0%;
+  background: #6ee7b7;
+  transition: width 120ms linear, left 120ms linear;
+}
+.aw-sh-bar-fill[data-regime="sink"] {
+  background: #fbbf24;
+}
+.aw-sh-bar-fill[data-regime="neutral"] {
+  background: #93c5fd;
+}
+.aw-sh-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+.aw-sh-cell {
+  border: 1px solid rgba(176, 222, 255, 0.22);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.05);
+  padding: 5px 7px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.aw-sh-label {
+  font-size: 10px;
+  color: #b8d4f0;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.aw-sh-val {
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: #f4f9ff;
+}
+.aw-sh-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+  color: #c8def5;
+}
+@media (prefers-reduced-motion: reduce) {
+  .aw-sh-bar-fill {
+    transition: none;
+  }
+}
+html.aw-clean .aw-sh-root,
+body:has(.aw-ui.aw-clean) .aw-sh-root,
+.aw-clean .aw-sh-root {
+  display: none;
+}
+`;
+
+export interface AttachSoaringHudOptions {
+  readonly doc?: Document | null;
+  readonly win?: Window | null;
+  readonly sampleMs?: number;
+  readonly nowMs?: () => number;
+  readonly readGroundH?: (pos: Readonly<RingPos>) => number | undefined;
+  readonly mountHud?: boolean;
+}
+
+export interface SoaringHudController {
+  readonly expanded: boolean;
+  setExpanded(next: boolean): void;
+  toggleExpanded(): boolean;
+  sampleNow(): SoaringSnapshot;
+  resetBest(): SoaringSnapshot;
+  getSnapshot(): SoaringSnapshot;
+  stop(): void;
+}
+
+function safeCall(fn: (() => void) | undefined | null): void {
+  if (typeof fn !== 'function') return;
+  try {
+    fn();
+  } catch {
+    // Isolate teardown errors.
+  }
+}
+
+function acquireStyle(doc: Document): () => void {
+  const prev = styleRefCounts.get(doc) ?? 0;
+  styleRefCounts.set(doc, prev + 1);
+  if (prev === 0 && doc.head && typeof doc.createElement === 'function') {
+    try {
+      if (!doc.getElementById(STYLE_ID)) {
+        const style = doc.createElement('style');
+        style.id = STYLE_ID;
+        style.textContent = SOARING_HUD_CSS;
+        doc.head.appendChild(style);
+      }
+    } catch {
+      // Tolerate stub documents.
+    }
+  }
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const cur = styleRefCounts.get(doc) ?? 0;
+    if (cur <= 1) {
+      styleRefCounts.delete(doc);
+      try {
+        doc.getElementById(STYLE_ID)?.remove();
+      } catch {
+        // Ignore cleanup errors.
+      }
+    } else {
+      styleRefCounts.set(doc, cur - 1);
+    }
+  };
+}
+
+function dispatchDocEvent(
+  doc: Document | null | undefined,
+  name: string,
+  detail: { readonly expanded: boolean; readonly snapshot: SoaringSnapshot },
+): void {
+  if (!doc || typeof doc.dispatchEvent !== 'function') return;
+  try {
+    if (typeof CustomEvent === 'function') {
+      doc.dispatchEvent(new CustomEvent(name, { detail }));
+    } else {
+      doc.dispatchEvent({ type: name, detail } as unknown as Event);
+    }
+  } catch {
+    // Isolate listener exceptions.
+  }
+}
+
+function formatSignedRate(v: number): string {
+  const sign = v > 0.005 ? '+' : '';
+  return `${sign}${v.toFixed(1)} m/s`;
+}
+
+/**
+ * Attaches the `?flags=soaring-hud` sailplane Total-Energy variometer & cross-country HUD.
+ */
+export function attachSoaringHud(
+  app: App,
+  opts: AttachSoaringHudOptions = {},
+): SoaringHudController {
+  const doc = opts.doc !== undefined ? opts.doc : typeof document !== 'undefined' ? document : null;
+  const win = opts.win !== undefined ? opts.win : typeof window !== 'undefined' ? window : null;
+  const nowMs = opts.nowMs ?? (() => performance.now());
+  const sampleMs =
+    typeof opts.sampleMs === 'number' && Number.isFinite(opts.sampleMs) && opts.sampleMs >= 0
+      ? opts.sampleMs
+      : DEFAULT_SAMPLE_MS;
+  const shouldMount = opts.mountHud !== false && doc != null;
+
+  const tracker = createSoaringTracker();
+  let stopped = false;
+  let expanded = false;
+  let timer: ReturnType<typeof setInterval> | undefined;
+  let releaseStyle: (() => void) | null = null;
+
+  let rootEl: HTMLDivElement | null = null;
+  let pillBtn: HTMLButtonElement | null = null;
+  let panelEl: HTMLDivElement | null = null;
+  let titleEl: HTMLHeadingElement | null = null;
+  let varioValEl: HTMLSpanElement | null = null;
+  let barTrackEl: HTMLDivElement | null = null;
+  let barFillEl: HTMLDivElement | null = null;
+  let centeringValEl: HTMLSpanElement | null = null;
+  let ldValEl: HTMLSpanElement | null = null;
+  let bestValEl: HTMLSpanElement | null = null;
+  let legValEl: HTMLSpanElement | null = null;
+  let footMetaEl: HTMLSpanElement | null = null;
+
+  let latest: SoaringSnapshot = stepSoaringTracker(
+    tracker,
+    app.spec,
+    app.readLiveView?.()?.pos ?? { ts0: 0, s: 0, u: 0, h: 0 },
+    app.readLiveView?.()?.look?.[0] ?? 0,
+    nowMs(),
+  );
+
+  const renderSnapshot = (snap: SoaringSnapshot): void => {
+    if (stopped || !pillBtn) return;
+    pillBtn.setAttribute('aria-expanded', String(expanded));
+    const teText = formatSignedRate(snap.teClimbMps);
+    pillBtn.textContent = `${teText} · ${snap.centeringLabel} · L/D ${snap.effectiveLD.toFixed(0)}:1 (Alt+Shift+6)`;
+
+    if (titleEl) {
+      titleEl.textContent = snap.isCylinder
+        ? `O'Neill Soaring · ${snap.ringName}`
+        : `Soaring Vario · ${snap.ringName}`;
+    }
+    if (varioValEl) {
+      varioValEl.textContent = teText;
+      varioValEl.dataset.regime = snap.regime;
+    }
+    if (barTrackEl && barFillEl) {
+      barTrackEl.setAttribute('aria-valuenow', snap.teClimbMps.toFixed(2));
+      barFillEl.dataset.regime = snap.regime;
+      const pct = Math.min(50, Math.abs(snap.varioNorm) * 50);
+      if (snap.varioNorm >= 0) {
+        barFillEl.style.left = '50%';
+        barFillEl.style.width = `${pct.toFixed(1)}%`;
+      } else {
+        barFillEl.style.left = `${(50 - pct).toFixed(1)}%`;
+        barFillEl.style.width = `${pct.toFixed(1)}%`;
+      }
+    }
+    if (centeringValEl) centeringValEl.textContent = snap.centeringLabel;
+    if (ldValEl) {
+      ldValEl.textContent =
+        snap.isCylinder && snap.lowGBoostFactor > 1.05
+          ? `${snap.effectiveLD.toFixed(1)}:1 (${snap.lowGBoostFactor.toFixed(1)}× 0g)`
+          : `${snap.effectiveLD.toFixed(1)}:1`;
+    }
+    if (bestValEl) bestValEl.textContent = formatXcDistanceKm(snap.bestXcDistM);
+    if (legValEl) legValEl.textContent = formatXcDistanceKm(snap.currentXcDistM);
+    if (footMetaEl) {
+      footMetaEl.textContent = `AGL ${Math.round(snap.aglM)} m · ${snap.speedMps.toFixed(1)} m/s`;
+    }
+  };
+
+  const sampleNow = (): SoaringSnapshot => {
+    if (stopped) return latest;
+    const live = app.readLiveView?.();
+    const pos: RingPos = live?.pos ?? { ts0: 0, s: 0, u: 0, h: 0 };
+    const yawRad = live?.look?.[0] ?? 0;
+    let groundH: number | undefined;
+    if (typeof opts.readGroundH === 'function') {
+      try {
+        groundH = opts.readGroundH(pos);
+      } catch {
+        groundH = undefined;
+      }
+    }
+    latest = stepSoaringTracker(tracker, app.spec, pos, yawRad, nowMs(), groundH);
+    renderSnapshot(latest);
+    dispatchDocEvent(doc, SOARING_HUD_EVENT, { expanded, snapshot: latest });
+    return latest;
+  };
+
+  const setExpanded = (next: boolean): void => {
+    if (stopped) return;
+    expanded = Boolean(next);
+    if (panelEl) panelEl.hidden = !expanded;
+    if (pillBtn) pillBtn.setAttribute('aria-expanded', String(expanded));
+    dispatchDocEvent(doc, SOARING_HUD_EVENT, { expanded, snapshot: latest });
+  };
+
+  const toggleExpanded = (): boolean => {
+    setExpanded(!expanded);
+    return expanded;
+  };
+
+  const resetBest = (): SoaringSnapshot => {
+    if (stopped) return latest;
+    resetSoaringTracker(tracker, true);
+    return sampleNow();
+  };
+
+  const onRootKeyDown = (ev: Event): void => {
+    const keyEv = ev as KeyboardEvent;
+    if (keyEv.code !== 'Escape' && !shouldToggleSoaringHud(keyEv, doc)) {
+      ev.stopPropagation();
+    }
+  };
+
+  if (shouldMount && doc && typeof doc.createElement === 'function') {
+    releaseStyle = acquireStyle(doc);
+    rootEl = doc.createElement('div');
+    rootEl.className = 'aw-sh-root';
+    rootEl.setAttribute('role', 'region');
+    rootEl.setAttribute('aria-label', 'Sailplane soaring variometer');
+
+    pillBtn = doc.createElement('button');
+    pillBtn.type = 'button';
+    pillBtn.className = 'aw-sh-pill';
+    pillBtn.setAttribute('aria-expanded', 'false');
+    pillBtn.addEventListener('click', () => toggleExpanded());
+
+    panelEl = doc.createElement('div');
+    panelEl.className = 'aw-sh-panel';
+    panelEl.hidden = true;
+
+    const head = doc.createElement('div');
+    head.className = 'aw-sh-head';
+    titleEl = doc.createElement('h2');
+    titleEl.className = 'aw-sh-title';
+    const closeBtn = doc.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'aw-sh-close';
+    closeBtn.textContent = 'Close';
+    closeBtn.addEventListener('click', () => {
+      setExpanded(false);
+      pillBtn?.focus?.();
+    });
+    head.appendChild(titleEl);
+    head.appendChild(closeBtn);
+
+    const varioBox = doc.createElement('div');
+    varioBox.className = 'aw-sh-vario-box';
+    const varioHead = doc.createElement('div');
+    varioHead.className = 'aw-sh-vario-head';
+    const varioCap = doc.createElement('span');
+    varioCap.textContent = 'Total-Energy Vario (-6..+6)';
+    varioValEl = doc.createElement('span');
+    varioValEl.className = 'aw-sh-vario-val';
+    varioValEl.dataset.regime = 'neutral';
+    varioHead.appendChild(varioCap);
+    varioHead.appendChild(varioValEl);
+
+    barTrackEl = doc.createElement('div');
+    barTrackEl.className = 'aw-sh-bar-track';
+    barTrackEl.setAttribute('role', 'meter');
+    barTrackEl.setAttribute('aria-label', 'Total-Energy variometer climb rate');
+    barTrackEl.setAttribute('aria-valuemin', String(-SOARING_VARIO_RANGE_MPS));
+    barTrackEl.setAttribute('aria-valuemax', String(SOARING_VARIO_RANGE_MPS));
+    barTrackEl.setAttribute('aria-valuenow', '0');
+    const zeroMark = doc.createElement('div');
+    zeroMark.className = 'aw-sh-bar-zero';
+    zeroMark.setAttribute('aria-hidden', 'true');
+    barFillEl = doc.createElement('div');
+    barFillEl.className = 'aw-sh-bar-fill';
+    barFillEl.dataset.regime = 'neutral';
+    barTrackEl.appendChild(zeroMark);
+    barTrackEl.appendChild(barFillEl);
+    varioBox.appendChild(varioHead);
+    varioBox.appendChild(barTrackEl);
+
+    const grid = doc.createElement('div');
+    grid.className = 'aw-sh-grid';
+    const makeCell = (labelText: string): HTMLSpanElement => {
+      const cell = doc.createElement('div');
+      cell.className = 'aw-sh-cell';
+      const lbl = doc.createElement('span');
+      lbl.className = 'aw-sh-label';
+      lbl.textContent = labelText;
+      const val = doc.createElement('span');
+      val.className = 'aw-sh-val';
+      cell.appendChild(lbl);
+      cell.appendChild(val);
+      grid.appendChild(cell);
+      return val;
+    };
+    centeringValEl = makeCell('Thermal Core');
+    ldValEl = makeCell('Effective L/D');
+    bestValEl = makeCell('XC Best');
+    legValEl = makeCell('Current Leg');
+
+    const foot = doc.createElement('div');
+    foot.className = 'aw-sh-foot';
+    footMetaEl = doc.createElement('span');
+    const resetBtn = doc.createElement('button');
+    resetBtn.type = 'button';
+    resetBtn.className = 'aw-sh-reset';
+    resetBtn.textContent = 'Reset XC';
+    resetBtn.addEventListener('click', () => {
+      resetBest();
+    });
+    foot.appendChild(footMetaEl);
+    foot.appendChild(resetBtn);
+
+    panelEl.appendChild(head);
+    panelEl.appendChild(varioBox);
+    panelEl.appendChild(grid);
+    panelEl.appendChild(foot);
+
+    rootEl.appendChild(pillBtn);
+    rootEl.appendChild(panelEl);
+    rootEl.addEventListener('keydown', onRootKeyDown);
+    (doc.body ?? doc.documentElement)?.appendChild(rootEl);
+  }
+
+  const onWindowKeyDown = (ev: Event): void => {
+    if (stopped) return;
+    const keyEv = ev as KeyboardEvent;
+    if (keyEv.code === 'Escape' && expanded && !hasOpenModalDialog(doc ?? undefined)) {
+      setExpanded(false);
+      pillBtn?.focus?.();
+      return;
+    }
+    if (!shouldToggleSoaringHud(keyEv, doc)) return;
+    keyEv.preventDefault?.();
+    toggleExpanded();
+  };
+  // Capture phase ensures Escape closes the HUD before packages/input/capture.ts intercepts it.
+  win?.addEventListener?.('keydown', onWindowKeyDown, true);
+
+  const offView = app.sim?.on('view', () => {
+    if (!stopped) sampleNow();
+  });
+
+  const offRing = app.onRingChange?.(() => {
+    if (stopped) return;
+    resetSoaringTracker(tracker, true);
+    sampleNow();
+  });
+
+  renderSnapshot(latest);
+  dispatchDocEvent(doc, SOARING_HUD_EVENT, { expanded, snapshot: latest });
+  if (sampleMs > 0) {
+    timer = setInterval(() => {
+      if (!stopped) sampleNow();
+    }, sampleMs);
+  }
+
+  return {
+    get expanded(): boolean {
+      return expanded && !stopped;
+    },
+    setExpanded,
+    toggleExpanded,
+    sampleNow,
+    resetBest,
+    getSnapshot: () => latest,
+    stop(): void {
+      if (stopped) return;
+      stopped = true;
+      expanded = false;
+      if (timer !== undefined) {
+        clearInterval(timer);
+        timer = undefined;
+      }
+      safeCall(offView);
+      safeCall(offRing);
+      safeCall(() => win?.removeEventListener?.('keydown', onWindowKeyDown, true));
+      safeCall(() => rootEl?.removeEventListener?.('keydown', onRootKeyDown));
+      safeCall(() => rootEl?.remove?.());
+      rootEl = null;
+      pillBtn = null;
+      panelEl = null;
+      safeCall(releaseStyle);
+      releaseStyle = null;
+    },
+  };
+}
