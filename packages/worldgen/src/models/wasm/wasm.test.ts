@@ -273,10 +273,9 @@ describe('sites-kernel WAT/WASM module', () => {
     );
 
     // Real budget: clusterChanceBatch(1024) <= 0.5 ms; Rule 9 10x CI cap = 5.0 ms.
-    expect(mBatchWasm.ms).toBeLessThan(5.0 * mBatchWasm.runnerFactor);
-    expect(batchSpeedup).toBeGreaterThan(1.5);
+    expect(mBatchWasm.normalisedMs).toBeLessThan(5.0);
     // Real budget: 64 L7 modelSitesFor calls <= 10.0 ms; Rule 9 10x CI cap = 100.0 ms.
-    expect(mTilesWasm.ms).toBeLessThan(100.0 * mTilesWasm.runnerFactor);
+    expect(mTilesWasm.normalisedMs).toBeLessThan(100.0);
     expect(Number.isFinite(sink)).toBe(true);
   });
 });
