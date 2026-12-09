@@ -75,7 +75,15 @@ function ensureStyles(doc: Document): void {
   font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   color: #f0f6fc;
 }
+body:has(.aw-oneill-pill:not([hidden])) .aw-sd-host,
+body:has(.aw-first-light:not([hidden])) .aw-sd-host {
+  top: 108px;
+}
+body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])) .aw-sd-host {
+  top: 152px;
+}
 html.aw-clean .aw-sd-host,
+.aw-clean .aw-sd-host,
 body:has(.aw-ui.aw-clean) .aw-sd-host {
   display: none;
 }

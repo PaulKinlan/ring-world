@@ -132,10 +132,120 @@ describe('agent-explorer v3 (Chromium)', () => {
       expect(copied[0]).toContain('arcward_navigate_habitat');
       expect(copyStatus?.textContent).toBe('Copied MCP mission prompt');
 
+      // Launch 4-Stop Scenic Circuit & verify live leg progress + 1-click Copy Agent Log (v4)
+      const circuitBtn = document.querySelector(
+        'button[data-action="scenic-circuit"]',
+      ) as HTMLButtonElement | null;
+      const circuitBar = document.querySelector('[data-ae-circuit="bar"]') as HTMLElement | null;
+      const circuitStatus = document.querySelector('[data-ae-circuit-status]');
+      expect(circuitBtn).not.toBeNull();
+      circuitBtn?.click();
+      expect(circuitBtn?.getAttribute('aria-pressed')).toBe('true');
+      expect(circuitBar?.hidden).toBe(false);
+      expect(circuitStatus?.textContent).toContain('Stop 1/4');
+      expect(circuitStatus?.textContent).toContain('Brg');
+
+      const copyLogBtn = document.querySelector(
+        'button[data-action="copy-agent-log"]',
+      ) as HTMLButtonElement | null;
+      expect(copyLogBtn).not.toBeNull();
+      if (copyLogBtn) {
+        const logBtnStyle = getComputedStyle(copyLogBtn);
+        expect(
+          contrastRatio(logBtnStyle.color, logBtnStyle.backgroundColor),
+        ).toBeGreaterThanOrEqual(4.5);
+        copyLogBtn.click();
+      }
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(copied).toHaveLength(2);
+      expect(copied[1]).toContain('# Arcward Agent Explorer Log');
+      expect(copied[1]).toContain('Scenic Circuit: Stop 1/4');
+      expect(copyStatus?.textContent).toBe('Copied agent log');
+
       // Capture-phase Escape closes drawer
       window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', bubbles: true }));
       expect(ctrl.open).toBe(false);
       expect(drawer?.hidden).toBe(true);
+
+      // Bottom HUD yield regression test (v4): lifts cleanly above .aw-toast.aw-show and 1/2-line .aw-p-audio-captions
+      expect(getComputedStyle(root as HTMLElement).bottom).toBe('14px');
+
+      const toastEl = document.createElement('div');
+      toastEl.className = 'aw-toast aw-show';
+      toastEl.style.position = 'fixed';
+      toastEl.style.left = '50%';
+      toastEl.style.bottom = '64px';
+      toastEl.style.transform = 'translateX(-50%)';
+      toastEl.style.width = '220px';
+      toastEl.style.height = '32px';
+
+      const capWrap = document.createElement('div');
+      capWrap.className = 'aw-p-audio-captions';
+      capWrap.style.position = 'fixed';
+      capWrap.style.left = '50%';
+      capWrap.style.bottom = '14px';
+      capWrap.style.transform = 'translateX(-50%)';
+      const cap1 = document.createElement('div');
+      cap1.className = 'aw-cap-pill';
+      cap1.style.width = '220px';
+      cap1.style.height = '32px';
+      const cap2 = document.createElement('div');
+      cap2.className = 'aw-cap-pill';
+      cap2.style.width = '220px';
+      cap2.style.height = '32px';
+
+      try {
+        document.body.appendChild(toastEl);
+        expect(getComputedStyle(root as HTMLElement).bottom).toBe('108px');
+        expect((root as HTMLElement).getBoundingClientRect().bottom).toBeLessThanOrEqual(
+          toastEl.getBoundingClientRect().top,
+        );
+        toastEl.remove();
+        expect(getComputedStyle(root as HTMLElement).bottom).toBe('14px');
+
+        // Empty dormant `.aw-p-audio-captions` must keep `.aw-ae-root` at `bottom: 14px`.
+        document.body.appendChild(capWrap);
+        expect(getComputedStyle(root as HTMLElement).bottom).toBe('14px');
+
+        // Active bare captions toggle lifts `.aw-ae-root` to `64px` (and `112px` when paired with `.aw-toast.aw-show`).
+        const capToggle = document.createElement('button');
+        capToggle.className = 'aw-cap-toggle';
+        capToggle.textContent = 'Captions: On';
+        capWrap.appendChild(capToggle);
+        expect(getComputedStyle(root as HTMLElement).bottom).toBe('64px');
+
+        document.body.appendChild(toastEl);
+        expect(getComputedStyle(root as HTMLElement).bottom).toBe('112px');
+        toastEl.remove();
+        expect(getComputedStyle(root as HTMLElement).bottom).toBe('64px');
+
+        capWrap.appendChild(cap1);
+        expect(getComputedStyle(root as HTMLElement).bottom).toBe('116px');
+        expect((root as HTMLElement).getBoundingClientRect().bottom).toBeLessThanOrEqual(
+          capWrap.getBoundingClientRect().top,
+        );
+
+        capWrap.appendChild(cap2);
+        expect(getComputedStyle(root as HTMLElement).bottom).toBe('152px');
+        expect((root as HTMLElement).getBoundingClientRect().bottom).toBeLessThanOrEqual(
+          capWrap.getBoundingClientRect().top,
+        );
+
+        toastEl.style.bottom = '152px';
+        document.body.appendChild(toastEl);
+        expect(getComputedStyle(root as HTMLElement).bottom).toBe('196px');
+        expect((root as HTMLElement).getBoundingClientRect().bottom).toBeLessThanOrEqual(
+          toastEl.getBoundingClientRect().top,
+        );
+
+        toastEl.remove();
+        capWrap.remove();
+        expect(getComputedStyle(root as HTMLElement).bottom).toBe('14px');
+      } finally {
+        toastEl.remove();
+        capWrap.remove();
+      }
 
       // Clean View hides root cleanly
       document.documentElement.classList.add('aw-clean');
