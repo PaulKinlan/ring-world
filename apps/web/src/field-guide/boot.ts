@@ -8,13 +8,16 @@ import { hasOpenModalDialog } from '../keyboard-guards.ts';
 import { tAt } from '../world.ts';
 import {
   evaluateFieldGuideContext,
+  FIELD_GUIDE_BIOME_PROFILES,
   FIELD_GUIDE_ENTRIES,
   FIELD_GUIDE_EVENT,
   FIELD_GUIDE_MILESTONES,
   FIELD_GUIDE_STORAGE_KEY,
   FIELD_GUIDE_WEATHER_EVENT,
+  type FieldGuideBiomeProfile,
   type FieldGuideContext,
   type FieldGuideMilestoneId,
+  type FieldGuideTabId,
   loadDiscoveredMilestones,
   normalizeDiscoveredMilestones,
   type StorageLike,
@@ -26,7 +29,7 @@ const STYLE_ID = 'aw-field-guide-style';
 const DEFAULT_SAMPLE_MS = 500;
 const styleRefCounts = new WeakMap<Document, number>();
 
-const FIELD_GUIDE_CSS = `
+export const FIELD_GUIDE_CSS = `
 .aw-fg-host {
   position: fixed;
   top: 12px;
@@ -199,10 +202,114 @@ const FIELD_GUIDE_CSS = `
   font-size: 11px;
   color: #b8d4f0;
 }
+.aw-fg-banner {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  margin-bottom: 10px;
+}
+.aw-fg-badge {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid rgba(176, 222, 255, 0.4);
+  background: #132238;
+  color: #e2f1ff;
+}
+.aw-fg-badge--land {
+  background: #133126;
+  border-color: rgba(74, 222, 128, 0.55);
+  color: #dcfce7;
+}
+.aw-fg-badge--window {
+  background: #0f2942;
+  border-color: rgba(56, 189, 248, 0.6);
+  color: #e0f2fe;
+}
+.aw-fg-tabs {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid rgba(176, 222, 255, 0.24);
+  padding-bottom: 8px;
+}
+.aw-fg-tab {
+  appearance: none;
+  border: 1px solid rgba(176, 222, 255, 0.36);
+  border-radius: 999px;
+  background: #132033;
+  color: #e2f1ff;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 12px;
+  cursor: pointer;
+}
+.aw-fg-tab:focus-visible {
+  outline: 2px solid #93d5ff;
+  outline-offset: 2px;
+}
+.aw-fg-tab[aria-selected="true"] {
+  background: #0369a1;
+  border-color: #7dd3fc;
+  color: #f8fafc;
+}
+.aw-fg-tabpanel[hidden] {
+  display: none;
+}
+.aw-fg-kv-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.aw-fg-kv {
+  border: 1px solid rgba(176, 222, 255, 0.24);
+  border-radius: 8px;
+  background: rgba(15, 25, 42, 0.85);
+  padding: 7px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.aw-fg-kv-k {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #b8d4f0;
+}
+.aw-fg-kv-v {
+  font-size: 13px;
+  font-weight: 700;
+  color: #f4f9ff;
+  font-variant-numeric: tabular-nums;
+}
 @media (prefers-reduced-motion: reduce) {
   .aw-fg-dialog,
-  .aw-fg-pill {
+  .aw-fg-pill,
+  .aw-fg-tab {
     transition: none;
+  }
+}
+@media (forced-colors: active) {
+  .aw-fg-pill,
+  .aw-fg-dialog,
+  .aw-fg-btn,
+  .aw-fg-tab,
+  .aw-fg-badge,
+  .aw-fg-card,
+  .aw-fg-kv {
+    forced-color-adjust: auto;
+    border: 1px solid CanvasText;
+  }
+  .aw-fg-tab[aria-selected="true"] {
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
   }
 }
 html.aw-clean .aw-fg-host,
@@ -226,6 +333,8 @@ export interface FieldGuideController {
   readonly open: boolean;
   setOpen(next: boolean): void;
   toggleOpen(): boolean;
+  getTab(): FieldGuideTabId;
+  setTab(tab: FieldGuideTabId): void;
   sampleNow(): FieldGuideContext;
   getContext(): FieldGuideContext;
   getDiscovered(): readonly FieldGuideMilestoneId[];
@@ -343,6 +452,7 @@ export function attachFieldGuide(
 
   let stopped = false;
   let open = false;
+  let activeTab: FieldGuideTabId = 'here';
   let stormSeverity = 'calm';
   let timer: ReturnType<typeof setInterval> | undefined;
   let releaseStyle: (() => void) | null = null;
@@ -352,10 +462,19 @@ export function attachFieldGuide(
   let pillBtn: HTMLButtonElement | null = null;
   let dialogEl: HTMLDialogElement | null = null;
   let subEl: HTMLParagraphElement | null = null;
+  let bannerClassEl: HTMLSpanElement | null = null;
+  let bannerGenEl: HTMLSpanElement | null = null;
+  let bannerStripEl: HTMLSpanElement | null = null;
+  let tabButtons: Map<FieldGuideTabId, HTMLButtonElement> = new Map();
+  let tabPanels: Map<FieldGuideTabId, HTMLDivElement> = new Map();
   let liveListEl: HTMLDivElement | null = null;
   let allListEl: HTMLDivElement | null = null;
   let checklistTitleEl: HTMLHeadingElement | null = null;
   let milestonesEl: HTMLDivElement | null = null;
+  let biomesActiveEl: HTMLDivElement | null = null;
+  let biomesAllEl: HTMLDivElement | null = null;
+  let habitatMetricsEl: HTMLDivElement | null = null;
+  let habitatRefsEl: HTMLDivElement | null = null;
 
   const readCurrentContext = (): FieldGuideContext => {
     const live = app.readLiveView?.();
@@ -452,6 +571,73 @@ export function attachFieldGuide(
     container.appendChild(card);
   };
 
+  const renderBiomeCard = (
+    container: HTMLDivElement,
+    profile: FieldGuideBiomeProfile,
+    isActive: boolean,
+  ): void => {
+    if (!doc) return;
+    const card = doc.createElement('article');
+    card.className = 'aw-fg-card';
+    card.dataset.live = String(isActive);
+    if (isActive) card.setAttribute('data-fg-active-biome', 'true');
+    card.setAttribute('data-biome-id', profile.id);
+
+    const top = doc.createElement('div');
+    top.className = 'aw-fg-card-top';
+    const name = doc.createElement('span');
+    name.className = 'aw-fg-card-name';
+    name.textContent = profile.name;
+    const chip = doc.createElement('span');
+    chip.className = 'aw-fg-chip';
+    chip.textContent = isActive ? `Active · ${profile.id}` : profile.id;
+    top.appendChild(name);
+    top.appendChild(chip);
+
+    const geo = doc.createElement('p');
+    geo.className = 'aw-fg-body';
+    geo.textContent = `Geology: ${profile.geology}`;
+
+    const flora = doc.createElement('p');
+    flora.className = 'aw-fg-body';
+    flora.textContent = `Flora & Phenomena: ${profile.floraAndPhenomena}`;
+
+    const zones = doc.createElement('div');
+    zones.className = 'aw-fg-formula';
+    zones.textContent = profile.elevationZones;
+
+    card.appendChild(top);
+    card.appendChild(geo);
+    card.appendChild(flora);
+    card.appendChild(zones);
+    container.appendChild(card);
+  };
+
+  const formatMetricKm = (m: number): string => {
+    if (!Number.isFinite(m) || m <= 0) return '—';
+    if (m >= 1_000_000_000) return `${(m / 1_000_000_000).toFixed(2)} Gm`;
+    if (m >= 10_000) return `${(m / 1_000).toFixed(1)} km`;
+    if (m >= 1_000) return `${(m / 1_000).toFixed(2)} km`;
+    return `${Math.round(m)} m`;
+  };
+
+  const syncTabs = (): void => {
+    for (const [id, btn] of tabButtons) {
+      const selected = activeTab === id;
+      btn.setAttribute('aria-selected', String(selected));
+      btn.tabIndex = selected ? 0 : -1;
+    }
+    for (const [id, panel] of tabPanels) {
+      panel.hidden = activeTab !== id;
+    }
+  };
+
+  const setTab = (next: FieldGuideTabId): void => {
+    if (stopped) return;
+    activeTab = next === 'biomes' || next === 'habitat' ? next : 'here';
+    syncTabs();
+  };
+
   const render = (): void => {
     if (stopped || !pillBtn) return;
     pillBtn.setAttribute('aria-expanded', String(open));
@@ -468,9 +654,27 @@ export function attachFieldGuide(
     ) {
       return;
     }
+    syncTabs();
+
     subEl.textContent = latest.isCylinder
-      ? `${latest.ringName} · O'Neill Cylinder (${latest.effectiveGravityG.toFixed(2)} g · ${latest.stripLabel})`
-      : `${latest.ringName} · Open Ringworld (AGL ${Math.round(latest.aglM)} m)`;
+      ? `${latest.ringName} · ${latest.habitatClass} (${latest.effectiveGravityG.toFixed(2)} g · ${latest.stripLabel})`
+      : `${latest.ringName} · Open ${latest.habitatClass} (AGL ${Math.round(latest.aglM)} m)`;
+
+    if (bannerClassEl) {
+      bannerClassEl.textContent = latest.habitatClass;
+    }
+    if (bannerGenEl) {
+      bannerGenEl.textContent = `${latest.biomeProfile.name} (${latest.generatorId})`;
+    }
+    if (bannerStripEl) {
+      bannerStripEl.textContent = latest.stripInfo.label;
+      bannerStripEl.className =
+        latest.stripInfo.kind === 'land'
+          ? 'aw-fg-badge aw-fg-badge--land'
+          : latest.stripInfo.kind === 'window'
+            ? 'aw-fg-badge aw-fg-badge--window'
+            : 'aw-fg-badge';
+    }
 
     clearNode(liveListEl);
     const activeSet = new Set(latest.activeEntryIds);
@@ -501,6 +705,48 @@ export function attachFieldGuide(
     for (const entry of FIELD_GUIDE_ENTRIES) {
       if (!activeSet.has(entry.id)) {
         renderCard(allListEl, entry.id, false);
+      }
+    }
+
+    if (biomesActiveEl && biomesAllEl) {
+      clearNode(biomesActiveEl);
+      renderBiomeCard(biomesActiveEl, latest.biomeProfile, true);
+      clearNode(biomesAllEl);
+      for (const profile of FIELD_GUIDE_BIOME_PROFILES) {
+        if (profile.id !== latest.biomeProfile.id) {
+          renderBiomeCard(biomesAllEl, profile, false);
+        }
+      }
+    }
+
+    if (habitatMetricsEl && habitatRefsEl) {
+      clearNode(habitatMetricsEl);
+      const kvItems: readonly [string, string][] = [
+        ['Habitat Class', latest.habitatClass],
+        ['Strip Sensor', latest.stripInfo.label],
+        ['Local Gravity g(h)', `${latest.effectiveGravityG.toFixed(2)} g`],
+        ['Radius R', formatMetricKm(latest.radiusM)],
+        ['Circumference C', formatMetricKm(latest.circumferenceM)],
+        ['Width / Length', formatMetricKm(latest.widthM)],
+      ];
+      for (const [k, v] of kvItems) {
+        const box = doc.createElement('div');
+        box.className = 'aw-fg-kv';
+        const kEl = doc.createElement('span');
+        kEl.className = 'aw-fg-kv-k';
+        kEl.textContent = k;
+        const vEl = doc.createElement('span');
+        vEl.className = 'aw-fg-kv-v';
+        vEl.textContent = v;
+        box.appendChild(kEl);
+        box.appendChild(vEl);
+        habitatMetricsEl.appendChild(box);
+      }
+      clearNode(habitatRefsEl);
+      for (const entry of FIELD_GUIDE_ENTRIES) {
+        if (entry.category === 'Astrophysics' || entry.category === 'Habitat') {
+          renderCard(habitatRefsEl, entry.id, activeSet.has(entry.id));
+        }
       }
     }
   };
@@ -609,6 +855,68 @@ export function attachFieldGuide(
     head.appendChild(titleWrap);
     head.appendChild(closeBtn);
 
+    const banner = doc.createElement('div');
+    banner.className = 'aw-fg-banner';
+    banner.setAttribute('data-fg-banner', '1');
+    bannerClassEl = doc.createElement('span');
+    bannerClassEl.className = 'aw-fg-badge';
+    bannerClassEl.setAttribute('data-fg-habitat-class', '1');
+    bannerGenEl = doc.createElement('span');
+    bannerGenEl.className = 'aw-fg-badge';
+    bannerGenEl.setAttribute('data-fg-generator', '1');
+    bannerStripEl = doc.createElement('span');
+    bannerStripEl.className = 'aw-fg-badge';
+    bannerStripEl.setAttribute('data-fg-strip-badge', '1');
+    banner.appendChild(bannerClassEl);
+    banner.appendChild(bannerGenEl);
+    banner.appendChild(bannerStripEl);
+
+    const tabOrder: readonly { readonly id: FieldGuideTabId; readonly label: string }[] = [
+      { id: 'here', label: 'Here' },
+      { id: 'biomes', label: 'Biomes' },
+      { id: 'habitat', label: 'Habitat' },
+    ];
+    const tabList = doc.createElement('div');
+    tabList.className = 'aw-fg-tabs';
+    tabList.setAttribute('role', 'tablist');
+    tabList.setAttribute('aria-label', 'Field Guide sections');
+    tabButtons = new Map();
+    tabPanels = new Map();
+    for (let i = 0; i < tabOrder.length; i++) {
+      const def = tabOrder[i] as { readonly id: FieldGuideTabId; readonly label: string };
+      const btn = doc.createElement('button');
+      btn.type = 'button';
+      btn.className = 'aw-fg-tab';
+      btn.id = `aw-fg-tab-${def.id}`;
+      btn.setAttribute('role', 'tab');
+      btn.setAttribute('data-tab', def.id);
+      btn.setAttribute('aria-controls', `aw-fg-panel-${def.id}`);
+      btn.setAttribute('aria-selected', String(activeTab === def.id));
+      btn.tabIndex = activeTab === def.id ? 0 : -1;
+      btn.textContent = def.label;
+      btn.addEventListener('click', () => setTab(def.id));
+      btn.addEventListener('keydown', (ev) => {
+        const ke = ev as KeyboardEvent;
+        if (ke.code !== 'ArrowRight' && ke.code !== 'ArrowLeft') return;
+        ke.preventDefault();
+        const delta = ke.code === 'ArrowRight' ? 1 : -1;
+        const nextIdx = (i + delta + tabOrder.length) % tabOrder.length;
+        const nextDef = tabOrder[nextIdx];
+        if (!nextDef) return;
+        setTab(nextDef.id);
+        tabButtons.get(nextDef.id)?.focus?.();
+      });
+      tabButtons.set(def.id, btn);
+      tabList.appendChild(btn);
+    }
+
+    const herePanel = doc.createElement('div');
+    herePanel.className = 'aw-fg-tabpanel';
+    herePanel.id = 'aw-fg-panel-here';
+    herePanel.setAttribute('role', 'tabpanel');
+    herePanel.setAttribute('aria-labelledby', 'aw-fg-tab-here');
+    herePanel.setAttribute('data-tabpanel', 'here');
+
     const liveSecTitle = doc.createElement('h3');
     liveSecTitle.className = 'aw-fg-sec-title';
     liveSecTitle.textContent = 'Live Around You';
@@ -635,13 +943,66 @@ export function attachFieldGuide(
     allListEl = doc.createElement('div');
     allListEl.className = 'aw-fg-list';
 
+    herePanel.appendChild(liveSecTitle);
+    herePanel.appendChild(liveListEl);
+    herePanel.appendChild(checkHead);
+    herePanel.appendChild(milestonesEl);
+    herePanel.appendChild(refTitle);
+    herePanel.appendChild(allListEl);
+    tabPanels.set('here', herePanel);
+
+    const biomesPanel = doc.createElement('div');
+    biomesPanel.className = 'aw-fg-tabpanel';
+    biomesPanel.id = 'aw-fg-panel-biomes';
+    biomesPanel.setAttribute('role', 'tabpanel');
+    biomesPanel.setAttribute('aria-labelledby', 'aw-fg-tab-biomes');
+    biomesPanel.setAttribute('data-tabpanel', 'biomes');
+    biomesPanel.hidden = true;
+    const activeBiomeTitle = doc.createElement('h3');
+    activeBiomeTitle.className = 'aw-fg-sec-title';
+    activeBiomeTitle.textContent = 'Active World-Generator Ecology';
+    biomesActiveEl = doc.createElement('div');
+    biomesActiveEl.className = 'aw-fg-list';
+    const allBiomesTitle = doc.createElement('h3');
+    allBiomesTitle.className = 'aw-fg-sec-title';
+    allBiomesTitle.textContent = 'All Pluggable World Generators';
+    biomesAllEl = doc.createElement('div');
+    biomesAllEl.className = 'aw-fg-list';
+    biomesPanel.appendChild(activeBiomeTitle);
+    biomesPanel.appendChild(biomesActiveEl);
+    biomesPanel.appendChild(allBiomesTitle);
+    biomesPanel.appendChild(biomesAllEl);
+    tabPanels.set('biomes', biomesPanel);
+
+    const habitatPanel = doc.createElement('div');
+    habitatPanel.className = 'aw-fg-tabpanel';
+    habitatPanel.id = 'aw-fg-panel-habitat';
+    habitatPanel.setAttribute('role', 'tabpanel');
+    habitatPanel.setAttribute('aria-labelledby', 'aw-fg-tab-habitat');
+    habitatPanel.setAttribute('data-tabpanel', 'habitat');
+    habitatPanel.hidden = true;
+    const habGeomTitle = doc.createElement('h3');
+    habGeomTitle.className = 'aw-fg-sec-title';
+    habGeomTitle.textContent = 'Active Habitat Geometry & Strip Sensor';
+    habitatMetricsEl = doc.createElement('div');
+    habitatMetricsEl.className = 'aw-fg-kv-grid';
+    const habRefTitle = doc.createElement('h3');
+    habRefTitle.className = 'aw-fg-sec-title';
+    habRefTitle.textContent = 'Habitat & Astrophysics Notes';
+    habitatRefsEl = doc.createElement('div');
+    habitatRefsEl.className = 'aw-fg-list';
+    habitatPanel.appendChild(habGeomTitle);
+    habitatPanel.appendChild(habitatMetricsEl);
+    habitatPanel.appendChild(habRefTitle);
+    habitatPanel.appendChild(habitatRefsEl);
+    tabPanels.set('habitat', habitatPanel);
+
     dialogEl.appendChild(head);
-    dialogEl.appendChild(liveSecTitle);
-    dialogEl.appendChild(liveListEl);
-    dialogEl.appendChild(checkHead);
-    dialogEl.appendChild(milestonesEl);
-    dialogEl.appendChild(refTitle);
-    dialogEl.appendChild(allListEl);
+    dialogEl.appendChild(banner);
+    dialogEl.appendChild(tabList);
+    dialogEl.appendChild(herePanel);
+    dialogEl.appendChild(biomesPanel);
+    dialogEl.appendChild(habitatPanel);
 
     const parent = doc.body ?? doc.documentElement;
     parent?.appendChild(hostEl);
@@ -712,6 +1073,8 @@ export function attachFieldGuide(
     },
     setOpen,
     toggleOpen,
+    getTab: () => activeTab,
+    setTab,
     sampleNow,
     getContext: () => latest,
     getDiscovered: () => [...discovered],
@@ -739,6 +1102,20 @@ export function attachFieldGuide(
       dialogEl = null;
       hostEl = null;
       pillBtn = null;
+      subEl = null;
+      bannerClassEl = null;
+      bannerGenEl = null;
+      bannerStripEl = null;
+      tabButtons.clear();
+      tabPanels.clear();
+      liveListEl = null;
+      allListEl = null;
+      checklistTitleEl = null;
+      milestonesEl = null;
+      biomesActiveEl = null;
+      biomesAllEl = null;
+      habitatMetricsEl = null;
+      habitatRefsEl = null;
       safeCall(releaseStyle);
       releaseStyle = null;
     },
