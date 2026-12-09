@@ -200,4 +200,41 @@ describe('sim/replay WASM binary RLE/delta-varint & base64url encoder', () => {
     const m = await measureBudget(() => encodeCrashReplay(trace));
     expect(m.normalisedMs).toBeLessThan(10);
   });
+
+  it('matches pure TS byte-for-byte on null/sparse ticks and non-finite dtS/flySpeed streaks', () => {
+    const base = makeAnchor();
+    const spec = {
+      ...base.spec,
+      star: { ...base.spec.star, luminositySun: Number.NaN },
+      atmosphere: { ...base.spec.atmosphere, density: Number.NaN },
+    };
+    const neutral: CrashReplayTick = {
+      buttons: 0,
+      moveX: 0,
+      moveY: 0,
+      dLookX: 0,
+      dLookY: 0,
+      dWheel: 0,
+      dJumpPresses: 0,
+      dFlyTogglePresses: 0,
+      dSurveyPresses: 0,
+    };
+    const trace: CrashReplayTrace = {
+      anchor: { ...base, spec },
+      ticks: [
+        null as unknown as CrashReplayTick,
+        null as unknown as CrashReplayTick,
+        { ...neutral, dtS: Number.NaN, flySpeed: Number.POSITIVE_INFINITY },
+        { ...neutral, dtS: 0, flySpeed: Number.NaN },
+        { ...neutral, buttons: 3, dtS: 0.02, flySpeed: 12 },
+      ],
+    };
+    const encoded = encodeCrashReplay(trace);
+    const tsEncoded = encodeCrashReplayTs(trace);
+    expect(encoded).toBe(tsEncoded);
+    const decoded = decodeCrashReplay(encoded);
+    expect(decoded.ticks).toHaveLength(5);
+    expect(Number.isFinite(decoded.anchor.spec.star.luminositySun)).toBe(true);
+    expect(Number.isFinite(decoded.anchor.spec.atmosphere.density)).toBe(true);
+  });
 });

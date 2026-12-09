@@ -335,53 +335,53 @@ function writeRingSpec(w: ByteWriter, spec: RingSpec): void {
   w.f64(spec.radiusM);
   w.f64(spec.widthM);
   w.f64(spec.circumferenceM);
-  w.f64(spec.gravityG);
-  w.f64(spec.spinMps);
-  w.f64(spec.rotationS);
+  w.f64(safeFinite(spec.gravityG, 1));
+  w.f64(safeFinite(spec.spinMps));
+  w.f64(safeFinite(spec.rotationS));
 
   const star = spec.star;
   const starRgb = star?.colorRGB;
   w.str(safeStr(star?.starClass));
-  w.f64(star?.luminositySun ?? 0);
-  w.f64(starRgb?.[0] ?? 1);
-  w.f64(starRgb?.[1] ?? 1);
-  w.f64(starRgb?.[2] ?? 1);
-  w.f64(star?.angularRadiusRad ?? 0);
+  w.f64(safeFinite(star?.luminositySun));
+  w.f64(safeFinite(starRgb?.[0], 1));
+  w.f64(safeFinite(starRgb?.[1], 1));
+  w.f64(safeFinite(starRgb?.[2], 1));
+  w.f64(safeFinite(star?.angularRadiusRad));
 
   const light = spec.light;
   if (light?.kind === 'squares' && light.plates) {
     w.u8(0);
-    w.f64(light.plates.count);
-    w.f64(light.plates.plateRadiusM);
-    w.f64(light.plates.angularLength);
-    w.f64(light.plates.periodS);
-    w.f64(light.plates.phase);
+    w.f64(safeFinite(light.plates.count));
+    w.f64(safeFinite(light.plates.plateRadiusM));
+    w.f64(safeFinite(light.plates.angularLength));
+    w.f64(safeFinite(light.plates.periodS));
+    w.f64(safeFinite(light.plates.phase));
   } else if (light?.kind === 'orbital' && light.orbit) {
     w.u8(1);
-    w.f64(light.orbit.tiltRad);
-    w.f64(light.orbit.dayLengthS);
-    w.f64(light.orbit.phase);
+    w.f64(safeFinite(light.orbit.tiltRad));
+    w.f64(safeFinite(light.orbit.dayLengthS));
+    w.f64(safeFinite(light.orbit.phase));
   } else {
     const art = light?.kind === 'artificial' ? light.artificial : undefined;
     w.u8(2);
     w.u8(art?.kind === 'track-sun' ? 1 : 0);
-    w.f64(art?.dayLengthS ?? 0);
-    w.f64(art?.phase ?? 0);
-    w.f64(art?.condition ?? 0);
+    w.f64(safeFinite(art?.dayLengthS));
+    w.f64(safeFinite(art?.phase));
+    w.f64(safeFinite(art?.condition));
   }
 
   const atm = spec.atmosphere;
   const atmRgb = atm?.tintRGB;
-  w.f64(spec.oceanFraction);
-  w.f64(atm?.density ?? 0);
-  w.f64(atmRgb?.[0] ?? 0);
-  w.f64(atmRgb?.[1] ?? 0);
-  w.f64(atmRgb?.[2] ?? 0);
-  w.f64(atm?.haze ?? 0);
+  w.f64(safeFinite(spec.oceanFraction));
+  w.f64(safeFinite(atm?.density));
+  w.f64(safeFinite(atmRgb?.[0]));
+  w.f64(safeFinite(atmRgb?.[1]));
+  w.f64(safeFinite(atmRgb?.[2]));
+  w.f64(safeFinite(atm?.haze));
 
   const condIdx = CONDITIONS.indexOf(spec.condition);
   w.u8(Math.max(condIdx, 0));
-  w.f64(spec.rimWallHeightM);
+  w.f64(safeFinite(spec.rimWallHeightM));
 }
 
 function readRingSpec(r: ByteReader): RingSpec {
@@ -595,6 +595,9 @@ function isSteadyRepeat(
   const buttons = Number.isFinite(t.buttons) ? (t.buttons >>> 0) & 0xffff : 0;
   const moveX = Math.max(-128, Math.min(127, Number.isFinite(t.moveX) ? Math.trunc(t.moveX) : 0));
   const moveY = Math.max(-128, Math.min(127, Number.isFinite(t.moveY) ? Math.trunc(t.moveY) : 0));
+  const hasDt =
+    t.dtS !== undefined && Number.isFinite(Math.fround(t.dtS)) && Math.fround(t.dtS) > 0;
+  const hasFlySpeed = t.flySpeed !== undefined && Number.isFinite(Math.fround(t.flySpeed));
   return (
     buttons === prevButtons &&
     moveX === prevMoveX &&
@@ -605,9 +608,9 @@ function isSteadyRepeat(
     clampU8Codec(t.dJumpPresses) === 0 &&
     clampU8Codec(t.dFlyTogglePresses) === 0 &&
     clampU8Codec(t.dSurveyPresses) === 0 &&
-    t.dtS === undefined &&
+    !hasDt &&
     t.mode === undefined &&
-    t.flySpeed === undefined
+    !hasFlySpeed
   );
 }
 

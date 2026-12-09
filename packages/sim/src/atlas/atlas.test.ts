@@ -910,6 +910,9 @@ describe('sim-atlas worker message wiring', () => {
         [f],
       ),
     ).toBeNull();
+    expect(
+      snapFeatureOnRay(ring, { ts0: 0, s: 0, u: 0, h: 0 }, [-1, 0, 0], [f], undefined, -0.1),
+    ).toBeNull();
 
     // 4. stepAtlas & featureRefFor survive extreme ts0 = 1e308 and throwing featureSource / clock.
     const world = createWorld([SIM_ATLAS_FLAG]);
