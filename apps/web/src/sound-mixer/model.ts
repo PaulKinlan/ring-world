@@ -30,7 +30,7 @@ export const SOUND_MIXER_CHANNELS: readonly SoundMixerChannelDef[] = Object.free
   { id: 'weather', label: 'Storms & Wind', categories: ['weather'] },
 ]);
 
-export type SoundMixerPresetId = 'balanced' | 'flight' | 'storm' | 'oneill' | 'study';
+export type SoundMixerPresetId = 'balanced' | 'nature' | 'calm' | 'flight' | 'silent';
 
 export type SoundMixerPresetSelection = SoundMixerPresetId | 'custom';
 
@@ -39,13 +39,14 @@ export interface SoundMixerPresetDef {
   readonly label: string;
   readonly shortLabel: string;
   readonly description: string;
+  readonly muted?: boolean;
   readonly gains: Readonly<Record<SoundMixerChannelId, number>>;
 }
 
 export const SOUND_MIXER_PRESETS: readonly SoundMixerPresetDef[] = Object.freeze([
   {
     id: 'balanced',
-    label: 'Balanced Explorer',
+    label: 'Explorer Balanced',
     shortLabel: 'Balanced',
     description: 'Reference mix across music, habitat, traversal, and weather',
     gains: Object.freeze({
@@ -57,49 +58,56 @@ export const SOUND_MIXER_PRESETS: readonly SoundMixerPresetDef[] = Object.freeze
     }),
   },
   {
-    id: 'flight',
-    label: 'Scenic Flight Focus',
-    shortLabel: 'Flight',
-    description: 'Crisp airflow and wide horizon ambience with softened footsteps',
+    id: 'nature',
+    label: 'Nature Focus',
+    shortLabel: 'Nature',
+    description: 'Rich habitat, birds, water, and living weather with softer music',
     gains: Object.freeze({
-      master: 0.88,
-      music: 0.65,
-      habitat: 0.72,
+      master: 0.9,
+      music: 0.45,
+      habitat: 1.0,
       movement: 0.55,
-      weather: 0.88,
+      weather: 0.95,
     }),
   },
   {
-    id: 'storm',
-    label: 'Storm Immersion',
-    shortLabel: 'Storm',
-    description: 'Boosted Weather and Ambience buses for living storms and thunder',
+    id: 'calm',
+    label: 'Calm Ambient',
+    shortLabel: 'Calm',
+    description: 'Gentle reduced-volume ambience and music for quiet exploration',
     gains: Object.freeze({
-      master: 0.92,
-      music: 0.55,
-      habitat: 0.92,
-      movement: 0.75,
-      weather: 1.0,
-    }),
-  },
-  {
-    id: 'oneill',
-    label: "O'Neill Interior Acoustics",
-    shortLabel: "O'Neill",
-    description: 'Emphasized enclosed-cylinder reverb and interior resonance',
-    gains: Object.freeze({ master: 0.88, music: 0.7, habitat: 1.0, movement: 0.8, weather: 0.55 }),
-  },
-  {
-    id: 'study',
-    label: 'Quiet Night Study',
-    shortLabel: 'Night Study',
-    description: 'Gentle reduced-volume calm ambience for focused listening',
-    gains: Object.freeze({
-      master: 0.45,
-      music: 0.65,
-      habitat: 0.55,
-      movement: 0.35,
+      master: 0.5,
+      music: 0.72,
+      habitat: 0.62,
+      movement: 0.3,
       weather: 0.4,
+    }),
+  },
+  {
+    id: 'flight',
+    label: 'Cinematic Flight',
+    shortLabel: 'Flight',
+    description: 'Sweeping airflow, horizon music, and wide atmospheric presence',
+    gains: Object.freeze({
+      master: 0.9,
+      music: 0.78,
+      habitat: 0.75,
+      movement: 0.62,
+      weather: 0.92,
+    }),
+  },
+  {
+    id: 'silent',
+    label: 'Silent',
+    shortLabel: 'Silent',
+    description: 'Mutes all acoustic buses cleanly with one click',
+    muted: true,
+    gains: Object.freeze({
+      master: 0,
+      music: 0,
+      habitat: 0,
+      movement: 0,
+      weather: 0,
     }),
   },
 ]);
@@ -127,6 +135,28 @@ export const DEFAULT_SOUND_MIXER_STATE: Readonly<SoundMixerState> = Object.freez
 });
 
 export type AcousticEnvironmentKind = 'open-ring' | 'oneill-hall' | 'vacuum';
+
+export type SoundMixerAtmosphereMode = 'atmospheric' | 'vacuum';
+
+export type SoundMixerStripKind = 'open-ring' | 'continuous-land' | 'land-strip' | 'window-strip';
+
+export interface SoundMixerPoseLike {
+  readonly ts0?: number;
+  readonly s?: number;
+  readonly u?: number;
+  readonly h?: number;
+}
+
+export interface SoundMixerHabitatStatus {
+  readonly atmosphereMode: SoundMixerAtmosphereMode;
+  readonly atmosphereLabel: string;
+  readonly stripKind: SoundMixerStripKind;
+  readonly stripLabel: string;
+  readonly inOptionBWindow: boolean;
+  readonly bandPairs: number;
+  readonly stripNumber: number;
+  readonly environmentKind: AcousticEnvironmentKind;
+}
 
 export interface AcousticEnvironmentBadge {
   readonly kind: AcousticEnvironmentKind;
@@ -194,7 +224,7 @@ export function getSoundMixerPreset(id: string): SoundMixerPresetDef | null {
   return null;
 }
 
-/** Applies one of the 5 curated 1-click acoustic presets while preserving mono and mute toggles. */
+/** Applies one of the 5 curated 1-click acoustic presets while preserving mono and syncing mute cleanly. */
 export function applySoundMixerPreset(
   current: SoundMixerState,
   presetId: SoundMixerPresetId,
@@ -208,7 +238,7 @@ export function applySoundMixerPreset(
     movement: def.gains.movement,
     weather: def.gains.weather,
     mono: current.mono,
-    muted: current.muted,
+    muted: def.muted === true,
     preset: def.id,
   };
 }
@@ -321,25 +351,132 @@ export function saveSoundMixerState(
   }
 }
 
+/**
+ * Normalizes O'Neill Option B band count so both even (`bands: 6`) and odd (`bands: 3`)
+ * specs resolve identically to `3` Land + `3` Window pairs (`6` alternating strips).
+ */
+export function resolveSoundMixerBandPairs(
+  spec: Pick<RingSpec, 'ends' | 'bands'> | null | undefined,
+): number {
+  if (spec?.ends !== 'caps') return 0;
+  const raw = spec.bands;
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 2) return 0;
+  const n = Math.floor(raw);
+  return n % 2 === 0 ? n / 2 : n;
+}
+
+/**
+ * Resolves live atmospheric status (`Atmospheric` vs `Airless Vacuum — Silent`) and O'Neill
+ * Option B strip status (`Land Strip k/N` vs `Glass Window Strip k/N`, normalizing even `6` &
+ * odd `3` bands) for the Sound Mixer v3 Habitat Acoustic Status Badge.
+ */
+export function classifySoundMixerHabitatStatus(
+  spec:
+    | Pick<RingSpec, 'ends' | 'bands' | 'circumferenceM' | 'atmosphere' | 'name'>
+    | null
+    | undefined,
+  pos?: SoundMixerPoseLike | null,
+): SoundMixerHabitatStatus {
+  const density = spec?.atmosphere?.density;
+  const isVacuum = typeof density === 'number' && Number.isFinite(density) && density <= 0.02;
+  const atmosphereMode: SoundMixerAtmosphereMode = isVacuum ? 'vacuum' : 'atmospheric';
+  const atmosphereLabel = isVacuum ? 'Airless Vacuum — Silent' : 'Atmospheric';
+  const environmentKind: AcousticEnvironmentKind = isVacuum
+    ? 'vacuum'
+    : spec?.ends === 'caps'
+      ? 'oneill-hall'
+      : 'open-ring';
+
+  if (spec?.ends !== 'caps') {
+    return {
+      atmosphereMode,
+      atmosphereLabel,
+      stripKind: 'open-ring',
+      stripLabel: 'Open Ring',
+      inOptionBWindow: false,
+      bandPairs: 0,
+      stripNumber: 0,
+      environmentKind,
+    };
+  }
+
+  const bandPairs = resolveSoundMixerBandPairs(spec);
+  if (bandPairs < 1) {
+    return {
+      atmosphereMode,
+      atmosphereLabel,
+      stripKind: 'continuous-land',
+      stripLabel: 'Continuous Land',
+      inOptionBWindow: false,
+      bandPairs: 0,
+      stripNumber: 0,
+      environmentKind,
+    };
+  }
+
+  const circ =
+    typeof spec.circumferenceM === 'number' &&
+    Number.isFinite(spec.circumferenceM) &&
+    spec.circumferenceM > 0
+      ? spec.circumferenceM
+      : 0;
+  const rawS =
+    pos &&
+    typeof pos.ts0 === 'number' &&
+    Number.isFinite(pos.ts0) &&
+    typeof pos.s === 'number' &&
+    Number.isFinite(pos.s)
+      ? pos.ts0 * 64 + pos.s
+      : 0;
+  const wrappedS = circ > 0 ? ((rawS % circ) + circ) % circ : 0;
+  const stripCount = bandPairs * 2;
+  const stripIndex = circ > 0 ? Math.floor((wrappedS / circ) * stripCount) % stripCount : 0;
+  const inOptionBWindow = stripIndex % 2 === 1;
+  const stripNumber = Math.floor(stripIndex / 2) + 1;
+
+  return {
+    atmosphereMode,
+    atmosphereLabel,
+    stripKind: inOptionBWindow ? 'window-strip' : 'land-strip',
+    stripLabel: inOptionBWindow
+      ? `Glass Window Strip ${stripNumber}/${bandPairs}`
+      : `Land Strip ${stripNumber}/${bandPairs}`,
+    inOptionBWindow,
+    bandPairs,
+    stripNumber,
+    environmentKind,
+  };
+}
+
 /** Classifies the active world's acoustic environment for the live mixer badge. */
 export function classifyAcousticEnvironment(
-  spec: Pick<RingSpec, 'ends' | 'atmosphere' | 'name'> | null | undefined,
+  spec:
+    | Pick<RingSpec, 'ends' | 'bands' | 'circumferenceM' | 'atmosphere' | 'name'>
+    | null
+    | undefined,
+  pos?: SoundMixerPoseLike | null,
 ): AcousticEnvironmentBadge {
-  const density = spec?.atmosphere?.density;
-  if (typeof density === 'number' && Number.isFinite(density) && density <= 0.02) {
+  const status = classifySoundMixerHabitatStatus(spec, pos);
+  if (status.atmosphereMode === 'vacuum') {
     return {
       kind: 'vacuum',
-      label: 'Vacuum Silence',
+      label: 'Airless Vacuum — Silent',
       shortLabel: 'Vacuum',
       detail: 'Airless world · atmospheric acoustics muted',
     };
   }
-  if (spec?.ends === 'caps') {
+  if (status.environmentKind === 'oneill-hall') {
+    const detail =
+      status.stripKind === 'window-strip'
+        ? `${status.stripLabel} · glazing reflection · surface ambience suppressed`
+        : status.stripKind === 'land-strip'
+          ? `${status.stripLabel} · resonant interior reflections`
+          : 'Closed rotating cylinder · resonant interior reflections';
     return {
       kind: 'oneill-hall',
       label: "O'Neill Enclosed FDN Hall",
       shortLabel: "O'Neill FDN",
-      detail: 'Closed rotating cylinder · resonant interior reflections',
+      detail,
     };
   }
   return {
