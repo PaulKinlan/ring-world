@@ -33,16 +33,22 @@ struct ProbeOut {
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let idx = gid.x;
   if (idx >= req.count.x) { return; }
-  let px = i32(req.coords[idx].x);
-  let py = i32(req.coords[idx].y);
+  let dims = max(vec2<i32>(textureDimensions(depthTex, 0)), vec2<i32>(1, 1));
+  let px = clamp(i32(req.coords[idx].x), 0, dims.x - 1);
+  let py = clamp(i32(req.coords[idx].y), 0, dims.y - 1);
   let d = textureLoad(depthTex, vec2<i32>(px, py), 0);
   if (d <= 0.0) {
     outBuf.hits[idx] = vec4<f32>(0.0, 0.0, 0.0, 0.0);
     return;
   }
-  let ndcX = ((f32(px) + 0.5) * frame.viewport.z) * 2.0 - 1.0;
-  let ndcY = 1.0 - ((f32(py) + 0.5) * frame.viewport.w) * 2.0;
+  let invDims = 1.0 / vec2<f32>(dims);
+  let ndcX = ((f32(px) + 0.5) * invDims.x) * 2.0 - 1.0;
+  let ndcY = 1.0 - ((f32(py) + 0.5) * invDims.y) * 2.0;
   let unproj = frame.invViewProj * vec4<f32>(ndcX, ndcY, d, 1.0);
+  if (abs(unproj.w) <= 1e-6) {
+    outBuf.hits[idx] = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+    return;
+  }
   let pos = unproj.xyz / unproj.w;
   outBuf.hits[idx] = vec4<f32>(pos, d);
 }
@@ -103,6 +109,7 @@ export class DepthProbePass implements RenderPass {
   #readGen = 0;
   readonly #reqData = new Float32Array(17 * 4);
   readonly #reqU32 = new Uint32Array(this.#reqData.buffer);
+  readonly #passDesc: GPUComputePassDescriptor = { label: 'depth-probe' };
 
   #destroyGpuResources(): void {
     this.#reqBuf?.destroy();
@@ -137,24 +144,37 @@ export class DepthProbePass implements RenderPass {
       compute: { module, entryPoint: 'main' },
     });
     if (token !== this.#initToken) return;
+    let reqBuf: GPUBuffer | null = null;
+    let outBuf: GPUBuffer | null = null;
+    let readBuf: GPUBuffer | null = null;
+    try {
+      reqBuf = device.createBuffer({
+        label: 'depth-probe req',
+        size: this.#reqData.byteLength,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+      outBuf = device.createBuffer({
+        label: 'depth-probe out',
+        size: 16 * 16,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+      });
+      readBuf = device.createBuffer({
+        label: 'depth-probe readback',
+        size: 16 * 16,
+        usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+      });
+    } catch (err) {
+      readBuf?.destroy();
+      outBuf?.destroy();
+      reqBuf?.destroy();
+      throw err;
+    }
     this.#device = device;
     this.#layout = layout;
     this.#pipeline = pipeline;
-    this.#reqBuf = device.createBuffer({
-      label: 'depth-probe req',
-      size: this.#reqData.byteLength,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
-    this.#outBuf = device.createBuffer({
-      label: 'depth-probe out',
-      size: 16 * 16,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
-    });
-    this.#readBuf = device.createBuffer({
-      label: 'depth-probe readback',
-      size: 16 * 16,
-      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
-    });
+    this.#reqBuf = reqBuf;
+    this.#outBuf = outBuf;
+    this.#readBuf = readBuf;
   }
 
   setRing(_ring: RingSpec): void {}
@@ -180,7 +200,25 @@ export class DepthProbePass implements RenderPass {
     const outBuf = this.#outBuf;
     const readBuf = this.#readBuf;
     if (!device || !pipeline || !layout || !reqBuf || !outBuf || !readBuf) return;
-    if (ctx.width < 1 || ctx.height < 1) return;
+    const hifi = ctx as {
+      targets?: {
+        internalWidth?: number;
+        internalHeight?: number;
+        outputWidth?: number;
+        outputHeight?: number;
+      };
+    };
+    const rawW = hifi.targets?.internalWidth ?? ctx.width;
+    const rawH = hifi.targets?.internalHeight ?? ctx.height;
+    if (!Number.isFinite(rawW) || !Number.isFinite(rawH) || rawW < 1 || rawH < 1) return;
+    const width = Math.floor(rawW);
+    const height = Math.floor(rawH);
+    const rawOutW = hifi.targets?.outputWidth ?? ctx.width;
+    const rawOutH = hifi.targets?.outputHeight ?? ctx.height;
+    const outW = Number.isFinite(rawOutW) && rawOutW >= 1 ? Math.floor(rawOutW) : width;
+    const outH = Number.isFinite(rawOutH) && rawOutH >= 1 ? Math.floor(rawOutH) : height;
+    const scaleX = outW > 0 ? width / outW : 1;
+    const scaleY = outH > 0 ? height / outH : 1;
 
     this.#pending = null;
     this.#reading = true;
@@ -192,29 +230,37 @@ export class DepthProbePass implements RenderPass {
       const pair = req.coords[i] as readonly [number, number];
       const px = Number.isFinite(pair[0]) ? pair[0] : 0;
       const py = Number.isFinite(pair[1]) ? pair[1] : 0;
-      this.#reqData[i * 4] = Math.max(0, Math.min(ctx.width - 1, Math.floor(px)));
-      this.#reqData[i * 4 + 1] = Math.max(0, Math.min(ctx.height - 1, Math.floor(py)));
+      this.#reqData[i * 4] = Math.max(0, Math.min(width - 1, Math.floor(px * scaleX)));
+      this.#reqData[i * 4 + 1] = Math.max(0, Math.min(height - 1, Math.floor(py * scaleY)));
     }
     this.#reqU32[16 * 4] = n >>> 0;
-    device.queue.writeBuffer(reqBuf, 0, this.#reqData);
 
-    const bg = device.createBindGroup({
-      label: 'depth-probe',
-      layout,
-      entries: [
-        { binding: 0, resource: { buffer: ctx.frameUniforms } },
-        { binding: 1, resource: { buffer: reqBuf } },
-        { binding: 2, resource: ctx.depthView },
-        { binding: 3, resource: { buffer: outBuf } },
-      ],
-    });
-
-    const pass = ctx.encoder.beginComputePass({ label: 'depth-probe' });
-    pass.setPipeline(pipeline);
-    pass.setBindGroup(0, bg);
-    pass.dispatchWorkgroups(1);
-    pass.end();
-    ctx.encoder.copyBufferToBuffer(outBuf, 0, readBuf, 0, 16 * 16);
+    let pass: GPUComputePassEncoder | null = null;
+    try {
+      device.queue.writeBuffer(reqBuf, 0, this.#reqData);
+      const bg = device.createBindGroup({
+        label: 'depth-probe',
+        layout,
+        entries: [
+          { binding: 0, resource: { buffer: ctx.frameUniforms } },
+          { binding: 1, resource: { buffer: reqBuf } },
+          { binding: 2, resource: ctx.depthView },
+          { binding: 3, resource: { buffer: outBuf } },
+        ],
+      });
+      pass = ctx.encoder.beginComputePass(this.#passDesc);
+      pass.setPipeline(pipeline);
+      pass.setBindGroup(0, bg);
+      pass.dispatchWorkgroups(1);
+      pass.end();
+      pass = null;
+      ctx.encoder.copyBufferToBuffer(outBuf, 0, readBuf, 0, 16 * 16);
+    } catch (err) {
+      pass?.end();
+      if (readGen === this.#readGen) this.#reading = false;
+      req.reject(err);
+      throw err;
+    }
 
     const camTs0 = ctx.view.ts0;
     const camS = ctx.view.s;

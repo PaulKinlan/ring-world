@@ -18,12 +18,14 @@ describe('AtmospherePass non-finite guards and render-pass cleanup (#995)', () =
     let throwOnDrawLabel: string | null = null;
     let passStarts = 0;
     let passEnds = 0;
+    let lastAtmoDesc: GPURenderPassDescriptor | undefined;
 
     const makeEncoder = () =>
       ({
-        beginRenderPass: (desc: { label?: string }) => {
+        beginRenderPass: (desc: GPURenderPassDescriptor) => {
           passStarts++;
           const label = desc.label ?? '';
+          if (label === 'atmosphere') lastAtmoDesc = desc;
           return {
             setPipeline() {},
             setBindGroup() {},
@@ -149,6 +151,9 @@ describe('AtmospherePass non-finite guards and render-pass cleanup (#995)', () =
     throwOnDrawLabel = 'atmosphere';
     expect(() => pass.encode(makeCtx(baseRing))).toThrow(/simulated draw error on atmosphere/);
     expect(passEnds).toBe(passStarts);
+    const atmoColor = Array.from(lastAtmoDesc?.colorAttachments ?? [])[0];
+    expect(atmoColor?.view).toBeUndefined();
+    expect(lastAtmoDesc?.depthStencilAttachment?.view).toBeUndefined();
 
     pass.destroy();
   });
