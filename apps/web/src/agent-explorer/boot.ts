@@ -207,25 +207,25 @@ export const AGENT_EXPLORER_CSS = `
   color: #f0f6fc;
   pointer-events: none;
 }
-body:has(.aw-p-audio-captions:not([hidden])) .aw-ae-root {
+:where(body:has(.aw-p-audio-captions:not([hidden]):not(:empty))) .aw-ae-root {
   bottom: 64px;
 }
-body:has(.aw-toast.aw-show) .aw-ae-root {
+:where(body:has(.aw-toast.aw-show)) .aw-ae-root {
   bottom: 108px;
 }
-body:has(.aw-toast.aw-show):has(.aw-p-audio-captions:not([hidden])) .aw-ae-root {
+:where(body:has(.aw-toast.aw-show):has(.aw-p-audio-captions:not([hidden]):not(:empty))) .aw-ae-root {
   bottom: 112px;
 }
-body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden])) .aw-ae-root {
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-ae-root {
   bottom: 116px;
 }
-body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])) .aw-ae-root {
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) .aw-ae-root {
   bottom: 152px;
 }
-body:has(.aw-toast.aw-show):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden])) .aw-ae-root {
+:where(body:has(.aw-toast.aw-show):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-ae-root {
   bottom: 160px;
 }
-body:has(.aw-toast.aw-show):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])) .aw-ae-root {
+:where(body:has(.aw-toast.aw-show):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) .aw-ae-root {
   bottom: 196px;
 }
 html.aw-clean .aw-ae-root,

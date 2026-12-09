@@ -204,7 +204,20 @@ describe('agent-explorer v3 (Chromium)', () => {
         toastEl.remove();
         expect(getComputedStyle(root as HTMLElement).bottom).toBe('14px');
 
+        // Empty dormant `.aw-p-audio-captions` must keep `.aw-ae-root` at `bottom: 14px`.
         document.body.appendChild(capWrap);
+        expect(getComputedStyle(root as HTMLElement).bottom).toBe('14px');
+
+        // Active bare captions toggle lifts `.aw-ae-root` to `64px` (and `112px` when paired with `.aw-toast.aw-show`).
+        const capToggle = document.createElement('button');
+        capToggle.className = 'aw-cap-toggle';
+        capToggle.textContent = 'Captions: On';
+        capWrap.appendChild(capToggle);
+        expect(getComputedStyle(root as HTMLElement).bottom).toBe('64px');
+
+        document.body.appendChild(toastEl);
+        expect(getComputedStyle(root as HTMLElement).bottom).toBe('112px');
+        toastEl.remove();
         expect(getComputedStyle(root as HTMLElement).bottom).toBe('64px');
 
         capWrap.appendChild(cap1);

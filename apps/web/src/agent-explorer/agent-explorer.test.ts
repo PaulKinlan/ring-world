@@ -1051,10 +1051,13 @@ describe('agent-explorer HUD boot, hotkeys, AG3 /w/ guard & lazy flag', () => {
       expect(standbyLog).toContain('Cloud Forest (cloud-forest-v1)');
       expect(standbyLog).toContain('Standby');
 
-      // 4. Bottom HUD yield CSS rules (#5106-clean, zero !important)
-      expect(AGENT_EXPLORER_CSS).toContain('body:has(.aw-toast.aw-show) .aw-ae-root');
+      // 4. Bottom HUD yield CSS rules (#5106-clean, zero !important, :where() + :not(:empty))
       expect(AGENT_EXPLORER_CSS).toContain(
-        'body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden])) .aw-ae-root',
+        ':where(body:has(.aw-p-audio-captions:not([hidden]):not(:empty))) .aw-ae-root',
+      );
+      expect(AGENT_EXPLORER_CSS).toContain(':where(body:has(.aw-toast.aw-show)) .aw-ae-root');
+      expect(AGENT_EXPLORER_CSS).toContain(
+        ':where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-ae-root',
       );
       expect(AGENT_EXPLORER_CSS).toContain('bottom: 196px;');
       expect(AGENT_EXPLORER_CSS).not.toContain('!important');
