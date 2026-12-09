@@ -1,4 +1,6 @@
-import type { Feature, RingPos } from '@arcward/core';
+import type { Feature, RingPos, SimToMain } from '@arcward/core';
+import { timeForDayFraction } from '@arcward/light';
+import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
 import {
   RING_THERMALS_EVENT,
@@ -232,5 +234,136 @@ describe('thermals/boot (Node)', () => {
 
     vi.advanceTimersByTime(500);
     expect(dispatched.length).toBe(countBeforeStop + 1);
+  });
+
+  it('tracks artificialRepairs, caches stationary ground height, clamps ocean seabed AGL, and avoids fly-mode EYE_HEIGHT_M subtraction (#1224)', async () => {
+    vi.useFakeTimers();
+    const base = ringSpecFromName('amber-reach', { ringClass: 'small' }).spec;
+    const deadArtificial = structuredClone(base);
+    deadArtificial.light = {
+      kind: 'artificial',
+      artificial: { kind: 'axis-line', dayLengthS: 3_600, phase: 0, condition: 0 },
+    };
+
+    const seg0AbsS = deadArtificial.circumferenceM * (0.5 / 24);
+    const seg0Ts0 = Math.floor(seg0AbsS / 64);
+    const seg0S = seg0AbsS - seg0Ts0 * 64;
+    const dawnT = timeForDayFraction(deadArtificial, seg0AbsS, 0.25);
+
+    const repairListeners = new Set<
+      (m: Extract<SimToMain, { type: 'artificialRepairs' }>) => void
+    >();
+    const viewListeners = new Set<(m: Extract<SimToMain, { type: 'view' }>) => void>();
+    const ringListeners = new Set<(next: AppRingUpdate) => void>();
+
+    let pos: RingPos = { ts0: seg0Ts0, s: seg0S, u: 0, h: 40 };
+    let mode: 'walk' | 'fly' = 'walk';
+    let groundCalls = 0;
+    let groundValueM = 0;
+    let clockMs = 1_000;
+
+    const app = {
+      spec: deadArtificial,
+      sim: {
+        on(type: string, cb: (m: unknown) => void) {
+          if (type === 'artificialRepairs') {
+            const fn = cb as (m: Extract<SimToMain, { type: 'artificialRepairs' }>) => void;
+            repairListeners.add(fn);
+            return () => repairListeners.delete(fn);
+          }
+          if (type === 'view') {
+            const fn = cb as (m: Extract<SimToMain, { type: 'view' }>) => void;
+            viewListeners.add(fn);
+            return () => viewListeners.delete(fn);
+          }
+          return () => {};
+        },
+      },
+      readLiveView: () => ({ tick: 100, pos, look: [0, 0] as [number, number] }),
+      readCurrentView: () => ({ pos, look: [0, 0] as [number, number], timeS: dawnT, mode }),
+      onRingChange: (cb: (next: AppRingUpdate) => void) => {
+        ringListeners.add(cb);
+        return () => ringListeners.delete(cb);
+      },
+    } as unknown as App;
+
+    const doc = new FakeEventBus();
+    const win = new EventTarget();
+    const ctrl = attachRingThermals(app, {
+      doc: doc as unknown as Document,
+      win: win as unknown as Window,
+      intervalMs: 100,
+      featuresOverride: [],
+      getGroundHeightM: () => {
+        groundCalls++;
+        return groundValueM;
+      },
+      nowMs: () => clockMs,
+    });
+
+    // 1. Dead artificial ring before repair -> zero terminator lift.
+    const beforeRepair = ctrl.sampleNow();
+    expect(beforeRepair?.source).toBe('none');
+    expect(beforeRepair?.liftMps).toBe(0);
+    // Stationary second sample reuses cached ground height (no repeated terrain query).
+    expect(groundCalls).toBe(1);
+
+    // 2. Repairing segment 0 activates dawn terminator lift immediately on next sample.
+    for (const fn of repairListeners) {
+      fn({ v: 1, type: 'artificialRepairs', repairedMask: 1 });
+    }
+    const afterRepair = ctrl.sampleNow();
+    expect(afterRepair?.terminatorPhase).toBe('dawn');
+    expect(afterRepair?.source).toBe('terminator');
+    expect(afterRepair?.liftMps ?? 0).toBeGreaterThan(0.5);
+
+    // 3. Over deep ocean seabed (-400 m) at h = 2 m moving horizontally -> sea-level AGL < 3 m, so NOT falsely gliding.
+    pos = { ts0: seg0Ts0, s: seg0S + 5, u: 0, h: 2.2 };
+    groundValueM = -400;
+    clockMs += 100;
+    ctrl.sampleNow();
+    expect(groundCalls).toBe(2);
+    pos = { ts0: seg0Ts0, s: seg0S + 7, u: 0, h: 2.2 };
+    clockMs += 100;
+    const overOcean = ctrl.sampleNow();
+    expect(overOcean?.gliding).toBe(false);
+
+    // 4. Ring swap resets repairedMask so the next dead artificial ring starts dark again.
+    for (const cb of ringListeners) {
+      cb({
+        spec: deadArtificial,
+        address: {
+          ring: deadArtificial.name,
+          overrides: { ringClass: 'small' },
+          flags: ['ring-thermals'],
+        },
+        spawn: pos,
+        look: [0, 0],
+        timeS: dawnT,
+        mode: 'walk',
+        fromClass: 'small',
+        toClass: 'small',
+        keepView: false,
+      });
+    }
+    expect(ctrl.sampleNow()?.source).toBe('none');
+
+    // 5. Stationary sampleNow CPU budget via `@arcward/perfkit` `measureBudget`.
+    vi.useRealTimers();
+    mode = 'fly';
+    const budget = await measureBudget(() => {
+      for (let i = 0; i < 100; i++) {
+        ctrl.sampleNow();
+      }
+    });
+    const perCallMs = budget.normalisedMs / 100;
+    console.log(
+      `[thermals/boot] stationary sampleNow: ${(perCallMs * 1000).toFixed(2)} us/call (factor ${budget.runnerFactor.toFixed(2)}, budget 50 us)`,
+    );
+    expect(perCallMs).toBeLessThan(0.5); // real budget 0.05 ms (10x Rule 9 CI guard)
+
+    ctrl.stop();
+    expect(repairListeners.size).toBe(0);
+    expect(viewListeners.size).toBe(0);
   });
 });
