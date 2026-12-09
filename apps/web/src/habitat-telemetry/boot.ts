@@ -41,6 +41,10 @@ export const HABITAT_TELEMETRY_CSS = `
   color: #f1f5f9;
   pointer-events: auto;
 }
+body:has(.aw-oneill-pill:not([hidden])) .aw-ht-root,
+body:has(.aw-first-light:not([hidden])) .aw-ht-root {
+  top: 108px;
+}
 .aw-clean .aw-ht-root,
 body:has(.aw-ui.aw-clean) .aw-ht-root {
   display: none;

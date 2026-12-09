@@ -150,6 +150,23 @@ describe('habitat-telemetry HUD (browser)', () => {
     expect(ctrl.expanded).toBe(false);
     expect(strip?.hidden).toBe(true);
 
+    // Default standalone placement (`top: 64px`) shifts cleanly to `top: 108px` when `.aw-oneill-pill`
+    // or `.aw-first-light` occupies the `64..102px` top-center lane.
+    if (root) {
+      expect(getComputedStyle(root).top).toBe('64px');
+      const oneillPill = document.createElement('div');
+      oneillPill.className = 'aw-oneill-pill';
+      document.body.appendChild(oneillPill);
+      expect(getComputedStyle(root).top).toBe('108px');
+      oneillPill.remove();
+
+      const firstLight = document.createElement('div');
+      firstLight.className = 'aw-first-light';
+      document.body.appendChild(firstLight);
+      expect(getComputedStyle(root).top).toBe('108px');
+      firstLight.remove();
+    }
+
     // Idempotent teardown removes DOM & ref-counted <style>
     ctrl.stop();
     ctrl.stop();
