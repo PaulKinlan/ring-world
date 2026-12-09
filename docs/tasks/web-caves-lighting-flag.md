@@ -8,11 +8,13 @@ owns:
   - docs/tasks/web-caves-lighting-flag.md
   - apps/web/src/caves-lighting/**
   - apps/web/src/flags/caves-lighting.ts
-  - apps/web/src/workers/render.ts          # minimal attachCavesLightingRenderBridge hook (after #1378)
+  - apps/web/src/flags/caves-lighting.test.ts
+  - apps/web/src/workers/render.ts          # minimal attachCavesLightingRenderBridge hook
   - docs/log/2026-12-09-web-caves-lighting-flag.md
 depends_on:
   - app-shell
   - worldgen-caves
+  - render-caves-lighting
 critical_path: false
 size: M
 design:
@@ -43,8 +45,8 @@ Complete Wave M3-D (`?flags=caves-lighting`) end-to-end in `@arcward/web` by con
 
 ## Steps
 
-1. Stage `apps/web/src/caves-lighting/{render-bridge,boot,boot.test}.ts` + task/log on a Draft PR without modifying `flags/caves-lighting.ts` or `workers/render.ts` while `PR #1325` and `PR #1378` finish review/CI.
-2. Once `PR #1325` (`render-caves-lighting`) and `PR #1378` (`web-transit-flag`) merge onto `main`, add `configure`/`apply` lazy loader in `apps/web/src/flags/caves-lighting.ts` and `attachCavesLightingRenderBridge` in `apps/web/src/workers/render.ts`, verify live bundle/tests, and flip Ready.
+1. Implement `apps/web/src/caves-lighting/render-bridge.ts`, `boot.ts`, and `boot.test.ts` consuming live `@arcward/worldgen` `heightAt`, `caveEntrancesNear`, and `caveSampleInto`.
+2. Wire lazy `configure`/`apply` in `apps/web/src/flags/caves-lighting.ts`, `flags/caves-lighting.test.ts`, and `attachCavesLightingRenderBridge` in `apps/web/src/workers/render.ts` against merged `render-caves-lighting` (`#1325`).
 
 ## Definition of done
 
