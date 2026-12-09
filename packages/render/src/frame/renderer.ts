@@ -381,9 +381,12 @@ export class Renderer {
 
   /** Sets the drawing buffer size from CSS pixels and device pixel ratio. */
   resize(width: number, height: number, dpr: number): void {
+    const safeDpr = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
+    const safeW = Number.isFinite(width) && width > 0 ? Math.round(width * safeDpr) : 1;
+    const safeH = Number.isFinite(height) && height > 0 ? Math.round(height * safeDpr) : 1;
     const max = this.#gpu?.device.limits.maxTextureDimension2D ?? 8192;
-    this.#width = Math.max(1, Math.min(max, Math.round(width * dpr)));
-    this.#height = Math.max(1, Math.min(max, Math.round(height * dpr)));
+    this.#width = Math.max(1, Math.min(max, safeW));
+    this.#height = Math.max(1, Math.min(max, safeH));
     this.#out?.resize(this.#width, this.#height);
   }
 
@@ -828,44 +831,56 @@ export class Renderer {
     device.lost.then((info) => this.#onLost(device, info));
     const navGpu = this.#opts.gpu ?? globalThis.navigator.gpu;
     const canvas = this.#opts.canvas;
-    let out: Output;
-    if (canvas) {
-      try {
-        out = new CanvasOutput(
-          canvas,
-          device,
-          navGpu.getPreferredCanvasFormat(),
-          !!this.#opts.readable,
-        );
-      } catch (e) {
-        throw new NoWebGpuError(e instanceof Error ? e.message : String(e));
+    try {
+      let out: Output;
+      if (canvas) {
+        try {
+          out = new CanvasOutput(
+            canvas,
+            device,
+            navGpu.getPreferredCanvasFormat(),
+            !!this.#opts.readable,
+          );
+        } catch (e) {
+          throw new NoWebGpuError(e instanceof Error ? e.message : String(e));
+        }
+        if (this.#width > 0) out.resize(this.#width, this.#height);
+      } else {
+        out = new TextureOutput(device, this.#width, this.#height);
       }
-      if (this.#width > 0) out.resize(this.#width, this.#height);
-    } else {
-      out = new TextureOutput(device, this.#width, this.#height);
+      this.#format = out.format;
+      this.#out = out;
+      this.#uniformBuffer = device.createBuffer({
+        label: 'frame uniforms',
+        size: FRAME_UNIFORMS_BYTES,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+      this.#toneMap = gpuErrorScope(
+        device,
+        'tonemap',
+        () => new ToneMap(device, this.#format, this.#uniformBuffer as GPUBuffer),
+      );
+      this.#timer = new GpuTimer(device, gpu.timestamps, (totalMs) => {
+        this.#latestGpuTotalMs = totalMs;
+      });
+      this.#timer.setSegments(['tonemap']);
+      this.#latestGpuTotalMs = -1;
+      this.#gpu = gpu;
+      this.uniforms.resetHistory();
+      this.#opts.onDevice?.(gpu);
+      if (this.#ring) await this.#initPasses(gen);
+      if (this.#destroyed) {
+        throw new Error('renderer destroyed during start');
+      }
+      return gpu;
+    } catch (err) {
+      if (!this.#destroyed || this.#gpu === gpu) {
+        this.#teardown();
+        device.destroy();
+      }
+      if (this.#gpu === gpu) this.#gpu = null;
+      throw err;
     }
-    this.#format = out.format;
-    this.#uniformBuffer = device.createBuffer({
-      label: 'frame uniforms',
-      size: FRAME_UNIFORMS_BYTES,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
-    this.#toneMap = gpuErrorScope(
-      device,
-      'tonemap',
-      () => new ToneMap(device, this.#format, this.#uniformBuffer as GPUBuffer),
-    );
-    this.#timer = new GpuTimer(device, gpu.timestamps, (totalMs) => {
-      this.#latestGpuTotalMs = totalMs;
-    });
-    this.#timer.setSegments(['tonemap']);
-    this.#latestGpuTotalMs = -1;
-    this.#out = out;
-    this.#gpu = gpu;
-    this.uniforms.resetHistory();
-    this.#opts.onDevice?.(gpu);
-    if (this.#ring) await this.#initPasses(gen);
-    return gpu;
   }
 
   async #initPasses(gen: number): Promise<void> {
