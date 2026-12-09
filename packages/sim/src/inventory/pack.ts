@@ -48,6 +48,10 @@ function roundKg(kg: number): number {
   return Math.round(kg * 1000) / 1000;
 }
 
+function clampSafeCount(count: number): number {
+  return Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.trunc(count)));
+}
+
 export function recomputePackWeight(pack: InventoryPack): number {
   let sum = 0;
   for (let i = 0; i < pack.slots.length; i++) {
@@ -80,13 +84,13 @@ export function grantPackItem(
   active = true,
 ): InventoryGrantResult {
   if (!active) {
-    const req = Number.isFinite(count) && count > 0 ? Math.trunc(count) : 0;
+    const req = Number.isFinite(count) && count > 0 ? clampSafeCount(count) : 0;
     return { granted: 0, remainder: req, reason: 'inactive' };
   }
   if (!Number.isFinite(count) || Math.trunc(count) <= 0) {
     return { granted: 0, remainder: 0, reason: 'invalid-count' };
   }
-  const requested = Math.trunc(count);
+  const requested = clampSafeCount(count);
   const def = getInventoryItemDef(itemId);
   if (!def) {
     return { granted: 0, remainder: requested, reason: 'unknown-item' };
@@ -218,6 +222,7 @@ export function craftPackRecipe(
     return { crafted: false, reason: 'requires-shelter' };
   }
 
+  recomputePackWeight(pack);
   let consumedWeight = 0;
   let freedSlots = 0;
 
@@ -241,9 +246,8 @@ export function craftPackRecipe(
 
   const outDef = getInventoryItemDef(recipe.outputItemId);
   if (!outDef) return { crafted: false, reason: 'unknown-recipe' };
-  const projectedWeight = roundKg(
-    pack.weightKg - consumedWeight + outDef.unitWeightKg * recipe.outputCount,
-  );
+  const postConsumeWeight = roundKg(Math.max(0, pack.weightKg - consumedWeight));
+  const projectedWeight = postConsumeWeight + outDef.unitWeightKg * recipe.outputCount;
   if (projectedWeight > pack.maxWeightKg + 1e-6) {
     return { crafted: false, reason: 'weight-limit' };
   }
@@ -390,15 +394,16 @@ export function importInventorySnapshot(pack: InventoryPack, raw: unknown): bool
   }
   pack.harvestedCount =
     typeof s.harvestedCount === 'number' && Number.isFinite(s.harvestedCount)
-      ? Math.max(0, Math.trunc(s.harvestedCount))
+      ? clampSafeCount(s.harvestedCount)
       : 0;
   pack.craftedCount =
     typeof s.craftedCount === 'number' && Number.isFinite(s.craftedCount)
-      ? Math.max(0, Math.trunc(s.craftedCount))
+      ? clampSafeCount(s.craftedCount)
       : 0;
   pack.salvagedCount =
     typeof s.salvagedCount === 'number' && Number.isFinite(s.salvagedCount)
-      ? Math.max(0, Math.trunc(s.salvagedCount))
+      ? clampSafeCount(s.salvagedCount)
       : 0;
+  recomputePackWeight(pack);
   return true;
 }

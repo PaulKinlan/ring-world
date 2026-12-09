@@ -117,6 +117,7 @@ export function getInventoryItemDef(id: string): InventoryItemDef | undefined {
  * Unbreakable scrith foundation explicitly yields `null` (`27-survival.md`).
  */
 export function resolveDugMaterialItemId(materialName: string): string | null {
+  if (typeof materialName !== 'string') return null;
   const norm = materialName.trim().toLowerCase();
   switch (norm) {
     case 'foundation':
