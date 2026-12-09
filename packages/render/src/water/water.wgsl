@@ -10,6 +10,13 @@
 //   depth fade (no refraction fetch), probe-only reflection via `sampleReflectionProbe(...)`,
 //   foam, Fresnel glint, emissive glow, and far-distance fade.
 
+// Pipeline-specialized boolean overrides allow Metal / Dawn to statically fold dead quality,
+// emissive, sceneCopy refraction, and SSR branches while preserving uniform defaults for raw WGSL tests.
+override W_IS_HERO: bool = true;
+override W_HAS_EMISSIVE: bool = true;
+override W_HAS_SCENE_COPY: bool = true;
+override W_HAS_REFL: bool = true;
+
 struct WaterParams {
   // xyz: absorptionPerM (R, G, B), w: base roughness
   absorptionAndRoughness: vec4<f32>,
@@ -222,7 +229,7 @@ fn computeWaterVert(in: VIn, instIdx: u32, computeFoam: bool) -> VOut {
       let waveDistFade = 1.0 - smoothstep(110.0, 260.0, sqrt(vsDistSq));
       let effAmpScale = ampScale * waveDistFade;
       if (effAmpScale > 1e-4) {
-        let isHero = water.tuning.z > 0.5;
+        let isHero = W_IS_HERO && (water.tuning.z > 0.5);
         let waveCountF = select(2.0, 5.0, isHero);
         let invN = 1.0 / waveCountF;
         let g = max(0.5, frame.ring.w * 9.80665);
@@ -346,7 +353,7 @@ fn evaluateSurfaceDetail(in: VOut, distM: f32) -> vec4<f32> {
 
   if (distM < 110.0) {
     let distFade = 1.0 - smoothstep(28.0, 110.0, distM);
-    let isHero = water.tuning.z > 0.5;
+    let isHero = W_IS_HERO && (water.tuning.z > 0.5);
     let cycleS = max(0.5, water.flowAndDepth.x);
     let strengthM = water.flowAndDepth.y;
     let mip = clamp(log2(max(1.0, distM * 0.04)), 0.0, 6.0);
@@ -516,8 +523,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let invDistM = inverseSqrt(max(distSq, 1e-8));
   let distM = distSq * invDistM;
 
-  let isHero = water.tuning.z > 0.5;
-  let hasSceneCopy = water.tuning.w > 0.5;
+  let isHero = W_IS_HERO && (water.tuning.z > 0.5);
+  let hasSceneCopy = W_HAS_SCENE_COPY && (water.tuning.w > 0.5);
   let detail = evaluateSurfaceDetail(in, distM);
   let N = detail.xyz;
   let foamNoise = detail.w;
@@ -641,7 +648,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   if (foam < 0.995) {
     // Reflections: hero with live SSR reads reflectionAt (SSR + probe); otherwise sample probe directly.
     let reflUv = clamp(screenUv + N.xy * 0.018, vec2<f32>(0.0), vec2<f32>(1.0));
-    let hasReflection = water.flowAndDepth.w > 0.5;
+    let hasReflection = W_HAS_REFL && (water.flowAndDepth.w > 0.5);
     var reflCol: vec3<f32>;
     if (isHero && hasReflection) {
       reflCol = reflectionAt(reflUv, R, baseRough);
@@ -687,7 +694,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let foamLit = foamRgb * (sunCol * (ndotl * sunVis * 1.35) + skyAmbient * 1.8) * water.rapids.w;
     color = mix(surfaceCol, foamLit, foam);
   }
-  if (dot(emissive, emissive) > 1e-8) {
+  if (W_HAS_EMISSIVE && dot(emissive, emissive) > 1e-8) {
     let glowDepth = 0.45 + 0.55 * (1.0 - exp(-depthM * 1.2)) + foam * 0.4;
     color += emissive * glowDepth;
   }

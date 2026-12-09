@@ -66,6 +66,8 @@ fn buildMultiScatter(@builtin(global_invocation_id) id: vec3<u32>) {
 
   let steps = max(i32(u.tier.y), 8);
   let dirCount = 64;
+  let transDim = vec2<f32>(textureDimensions(transTexIn, 0));
+  let sunTransU = hifiTexelUv(hifiTransCosToU(sunCosZ), transDim.x);
   var l2 = vec3<f32>(0.0);
   var fMs = vec3<f32>(0.0);
 
@@ -82,7 +84,7 @@ fn buildMultiScatter(@builtin(global_invocation_id) id: vec3<u32>) {
       let tMid = (f32(s) + 0.5) * dt;
       let y = clamp(hMetres + z * tMid, 0.0, u.slab0.x);
       let med = hifiSampleMedium(u, y);
-      let sunT = hifiSampleTrans(transTexIn, lutSampler, u, y, sunCosZ);
+      let sunT = hifiSampleTransPreU(transTexIn, lutSampler, u, y, sunCosZ, sunTransU, transDim.y);
 
       let stepT = exp(-med.totalExt * dt);
       let safeExt = max(med.totalExt, vec3<f32>(1e-12));
@@ -151,6 +153,10 @@ fn buildSkyView(@builtin(global_invocation_id) id: vec3<u32>) {
   let sunHorizonVis = u.star.w;
 
   let steps = max(i32(u.tier.z), 8);
+  let transDim = vec2<f32>(textureDimensions(transTexIn, 0));
+  let msDim = vec2<f32>(textureDimensions(msTexIn, 0));
+  let sunTransU = hifiTexelUv(hifiTransCosToU(sunDir.z), transDim.x);
+  let sunMsU = hifiTexelUv(clamp(sunDir.z * 0.5 + 0.5, 0.0, 1.0), msDim.x);
   var accT = vec3<f32>(1.0);
   var accL = vec3<f32>(0.0);
   var tPrev: f32 = 0.0;
@@ -165,8 +171,8 @@ fn buildSkyView(@builtin(global_invocation_id) id: vec3<u32>) {
 
     let y = clamp(camH + dir.z * tMid, 0.0, u.slab0.x);
     let med = hifiSampleMedium(u, y);
-    let sunT = hifiSampleTrans(transTexIn, lutSampler, u, y, sunDir.z);
-    let ms = hifiSampleMs(msTexIn, lutSampler, u, y, sunDir.z);
+    let sunT = hifiSampleTransPreU(transTexIn, lutSampler, u, y, sunDir.z, sunTransU, transDim.y);
+    let ms = hifiSampleMsPreU(msTexIn, lutSampler, u, y, sunMsU, msDim.y);
 
     let stepT = exp(-med.totalExt * dt);
     let safeExt = max(med.totalExt, vec3<f32>(1e-12));

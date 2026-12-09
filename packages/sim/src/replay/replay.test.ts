@@ -684,4 +684,69 @@ describe('sim-crash-replay (#181)', () => {
     expect(Number.isFinite(replayRes.finalLook[0])).toBe(true);
     expect(Number.isFinite(replayRes.finalLook[1])).toBe(true);
   });
+
+  it('guards nullish dtOrMarkers/options/ticks and sanitizes non-finite anchor fields in codec', () => {
+    const spec = makeFullRingSpec();
+    const world = createWorld(['fly']);
+    setRing(world, spec, { ts0: 0, s: 10, u: 0, h: 5 }, [0, 0]);
+    const consumed: LookConsumed = { x: 0, y: 0 };
+    const anchor = captureCrashReplayAnchor(world, consumed, 0);
+
+    // 1. InputRingBuffer.record tolerates dtOrMarkers = null and nullish world/input safely.
+    const buf = new InputRingBuffer(16);
+    buf.reset(anchor);
+    const input = emptyInputState();
+    expect(() => buf.record(world, input, 0, 0, 0, null as unknown as number)).not.toThrow();
+    expect(() => buf.record(null as unknown as typeof world, input, 0, 0, 0)).not.toThrow();
+    expect(buf.length).toBe(1);
+    expect(() => buf.reset(null as unknown as typeof anchor)).toThrow(TypeError);
+    expect(() => captureCrashReplayAnchor(world, null as unknown as LookConsumed, 0)).not.toThrow();
+
+    // 2. encodeCrashReplay sanitizes non-finite anchor fields & nullish tick holes so decode succeeds.
+    const encoded = encodeCrashReplay({
+      anchor: {
+        ...anchor,
+        spawn: { ts0: Number.NaN, s: Number.POSITIVE_INFINITY, u: 0, h: 5 },
+        look: [Number.NaN, Number.NEGATIVE_INFINITY],
+        timeS: Number.NaN,
+        timeScale: Number.NaN,
+        flySpeed: Number.NaN,
+        consumedX: Number.NaN,
+        consumedY: Number.NaN,
+      },
+      ticks: [
+        null as unknown as CrashReplayTick,
+        {
+          buttons: 1,
+          moveX: 0,
+          moveY: 0,
+          dLookX: 0,
+          dLookY: 0,
+          dWheel: 0,
+          dJumpPresses: 0,
+          dFlyTogglePresses: 0,
+          dSurveyPresses: 0,
+        },
+      ],
+    });
+    const decoded = decodeCrashReplay(encoded);
+    expect(decoded.anchor.spawn.ts0).toBe(0);
+    expect(decoded.anchor.timeScale).toBe(1);
+    expect(decoded.ticks).toHaveLength(2);
+    expect(() => encodeCrashReplay(null as unknown as CrashReplayTrace)).toThrow(TypeError);
+
+    // 3. replayCrashTrace handles null options & nullish tick entries cleanly.
+    const res = replayCrashTrace(
+      {
+        anchor,
+        ticks: [null as unknown as CrashReplayTick, decoded.ticks[1] as CrashReplayTick],
+      },
+      () => [clockSystem, flySystem],
+      null as unknown as Parameters<typeof replayCrashTrace>[2],
+    );
+    expect(res.ticksReplayed).toBe(1);
+    expect(() => replayCrashTrace(null as unknown as CrashReplayTrace, () => [])).toThrow(
+      TypeError,
+    );
+  });
 });

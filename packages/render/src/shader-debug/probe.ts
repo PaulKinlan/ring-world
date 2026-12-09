@@ -21,16 +21,26 @@ export function clampProbeCoord(value: number): number {
   return Math.max(0, Math.min(1, value));
 }
 
+function safeDestroy(resource: { destroy(): void } | null | undefined): void {
+  try {
+    resource?.destroy();
+  } catch {
+    // Ignore device-lost / double-destroy errors during teardown.
+  }
+}
+
 /** Decodes the 8-float GPU compute probe output buffer into a typed `ShaderDebugProbe`. */
 export function decodeProbeReadback(
   normX: number,
   normY: number,
   data: Float32Array,
 ): ShaderDebugProbe {
-  const depth = data[3] ?? 0;
-  const wx = data[0] ?? 0;
-  const wy = data[1] ?? 0;
-  const wz = data[2] ?? 0;
+  const safeNormX = clampProbeCoord(normX);
+  const safeNormY = clampProbeCoord(normY);
+  const depth = data?.[3] ?? 0;
+  const wx = data?.[0] ?? 0;
+  const wy = data?.[1] ?? 0;
+  const wz = data?.[2] ?? 0;
   const dist = Math.hypot(wx, wy, wz);
   if (
     !Number.isFinite(depth) ||
@@ -41,22 +51,22 @@ export function decodeProbeReadback(
     !Number.isFinite(dist)
   ) {
     return {
-      normX,
-      normY,
+      normX: safeNormX,
+      normY: safeNormY,
       depth: 0,
       distanceM: Number.POSITIVE_INFINITY,
       worldPos: null,
       normal: null,
     };
   }
-  const nx = data[4] ?? 0;
-  const ny = data[5] ?? 0;
-  const nz = data[6] ?? 0;
+  const nx = data?.[4] ?? 0;
+  const ny = data?.[5] ?? 0;
+  const nz = data?.[6] ?? 0;
   const validNormal =
-    (data[7] ?? 0) > 0.5 && Number.isFinite(nx) && Number.isFinite(ny) && Number.isFinite(nz);
+    (data?.[7] ?? 0) > 0.5 && Number.isFinite(nx) && Number.isFinite(ny) && Number.isFinite(nz);
   return {
-    normX,
-    normY,
+    normX: safeNormX,
+    normY: safeNormY,
     depth,
     distanceM: dist,
     worldPos: [wx, wy, wz],
@@ -215,11 +225,17 @@ export class ShaderDebugProbeSampler {
         finishRead(null);
         return;
       }
-      void device.queue
-        .onSubmittedWorkDone()
+      let workDone: Promise<unknown>;
+      try {
+        workDone = Promise.resolve(device.queue.onSubmittedWorkDone());
+      } catch {
+        finishRead(null);
+        return;
+      }
+      void workDone
         .then(() => {
           if (this.#destroyed || gen !== this.#gen || this.#readBuf !== readBuf) return false;
-          return readBuf.mapAsync(GPUMapMode.READ).then(() => true);
+          return Promise.resolve(readBuf.mapAsync(GPUMapMode.READ)).then(() => true);
         })
         .then((mapped) => {
           if (!mapped || this.#destroyed || gen !== this.#gen || this.#readBuf !== readBuf) {
@@ -323,9 +339,9 @@ export class ShaderDebugProbeSampler {
   }
 
   #releaseGpuResources(): void {
-    this.#reqBuf?.destroy();
-    this.#outBuf?.destroy();
-    this.#readBuf?.destroy();
+    const reqBuf = this.#reqBuf;
+    const outBuf = this.#outBuf;
+    const readBuf = this.#readBuf;
     this.#reqBuf = null;
     this.#outBuf = null;
     this.#readBuf = null;
@@ -335,5 +351,8 @@ export class ShaderDebugProbeSampler {
     this.#boundUniforms = null;
     this.#boundDepthView = null;
     this.#device = null;
+    safeDestroy(reqBuf);
+    safeDestroy(outBuf);
+    safeDestroy(readBuf);
   }
 }

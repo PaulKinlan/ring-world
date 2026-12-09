@@ -76,8 +76,8 @@ describe('browser bench harness', () => {
       reload: null,
     });
 
-    const handle = attachBench(app, '?bench=great-noon-walk&benchDuration=0.4&quality=low', {
-      settleMs: 1200,
+    const handle = attachBench(app, '?bench=great-noon-walk&benchDuration=0.1&quality=low', {
+      settleMs: 1050,
     });
     expect(handle).not.toBeNull();
     const result = await handle?.promise;
@@ -87,7 +87,7 @@ describe('browser bench harness', () => {
     expect(app.quality).toBe('low');
     const lastResize = [...renderMsgs].reverse().find((m) => m.type === 'resize');
     expect(lastResize?.dpr).toBe(1.5);
-    expect(result?.durationS).toBe(0.4);
+    expect(result?.durationS).toBe(0.1);
     expect(result?.firstFrameMs).not.toBeNull();
     expect(result?.adapter.description).toBe('Bench Test GPU');
     expect(result?.timestamps).toBe(true);

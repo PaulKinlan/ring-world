@@ -81,6 +81,28 @@ fn shadowHfLevel(ringPos: vec3<f32>, level: i32) -> vec2<f32> {
   return vec2<f32>(shadowHfSampleLevel(ringPos.z, d, safeLevel), edge);
 }
 
+// One step of `shadowHeightfieldAt` for level `i` (pass a constant). Skips a level that
+// is not resident or does not cover the point, checking coverage BEFORE sampling
+// `shadowHf` so distant pixels skip wasted fetches. Returns true once the weight left
+// for coarser levels is negligible.
+fn shadowHfStep(i: i32, ringPos: vec3<f32>, acc: ptr<function, vec2<f32>>) -> bool {
+  let lv = shadowU.hfLevel[i];
+  if (lv.w < 0.5 || lv.z <= 1e-3) {
+    return false;
+  }
+  let d = (ringPos.xy - lv.xy) / lv.z;
+  let edge = max(abs(d.x), abs(d.y));
+  if (edge >= SHADOW_HF_USABLE) {
+    return false;
+  }
+  let vis = shadowHfSampleLevel(ringPos.z, d, i);
+  // This level takes all the weight that is left, less what it hands on near its edge.
+  let keep = 1.0 - smoothstep(SHADOW_HF_BLEND_FROM, SHADOW_HF_USABLE, edge);
+  (*acc).x = (*acc).x - (*acc).y * keep * (1.0 - vis);
+  (*acc).y = (*acc).y * (1.0 - keep);
+  return (*acc).y <= 0.001;
+}
+
 // The height-field terrain shadow: the finest level that covers the point, blended
 // into the next one towards its edge so there is no line where levels meet.
 fn shadowHeightfieldAt(worldPos: vec3<f32>) -> f32 {
@@ -89,29 +111,20 @@ fn shadowHeightfieldAt(worldPos: vec3<f32>) -> f32 {
     return 1.0;
   }
   let ringPos = shadowRingPos(worldPos);
-  var result = 1.0;
-  var weight = 1.0;
-  for (var i = 0; i < count; i++) {
-    let lv = shadowU.hfLevel[i];
-    if (lv.w < 0.5 || lv.z <= 1e-3) {
-      continue;
-    }
-    // Check level coverage BEFORE sampling `shadowHf` so distant pixels skip wasted fetches.
-    let d = (ringPos.xy - lv.xy) / lv.z;
-    let edge = max(abs(d.x), abs(d.y));
-    if (edge >= SHADOW_HF_USABLE) {
-      continue;
-    }
-    let vis = shadowHfSampleLevel(ringPos.z, d, i);
-    // This level takes all the weight that is left, less what it hands on near its edge.
-    let keep = 1.0 - smoothstep(SHADOW_HF_BLEND_FROM, SHADOW_HF_USABLE, edge);
-    result = result - weight * keep * (1.0 - vis);
-    weight = weight * (1.0 - keep);
-    if (weight <= 0.001) {
-      break;
-    }
-  }
-  return clamp(result, 0.0, 1.0);
+  // acc.x is the visibility so far, acc.y the weight still unclaimed. The levels are
+  // unrolled with constant indices: a loop over a dynamic `hfLevel[i]` cost about a fifth
+  // more on Apple Metal 3 (docs/log/2026-12-09-perf-736-shadows-metal3.md), for the same result.
+  var acc = vec2<f32>(1.0, 1.0);
+  var done = false;
+  if (count > 0) { done = shadowHfStep(0, ringPos, &acc); }
+  if (!done && count > 1) { done = shadowHfStep(1, ringPos, &acc); }
+  if (!done && count > 2) { done = shadowHfStep(2, ringPos, &acc); }
+  if (!done && count > 3) { done = shadowHfStep(3, ringPos, &acc); }
+  if (!done && count > 4) { done = shadowHfStep(4, ringPos, &acc); }
+  if (!done && count > 5) { done = shadowHfStep(5, ringPos, &acc); }
+  if (!done && count > 6) { done = shadowHfStep(6, ringPos, &acc); }
+  if (!done && count > 7) { done = shadowHfStep(7, ringPos, &acc); }
+  return clamp(acc.x, 0.0, 1.0);
 }
 
 // One cascade, filtered over 3 x 3 texels. `clip` is the point in that cascade's clip space.
@@ -162,25 +175,37 @@ fn shadowCascadesAt(worldPos: vec3<f32>, normal: vec3<f32>) -> f32 {
     return 1.0;
   }
   let dist = sqrt(dist2);
-  for (var i = 0; i < count; i++) {
-    let end = shadowU.cascadeFar[i];
-    if (dist >= end) {
-      continue;
-    }
-    let v = shadowCascadeOne(worldPos, normal, i);
-    if (i == count - 1) {
-      let fadeSpan = shadowU.cascadeInfo.w;
-      let fade = select(0.0, smoothstep(end - max(fadeSpan, 1e-4), end, dist), fadeSpan > 1e-4);
-      return mix(v, 1.0, fade);
-    }
-    let blendFrom = end * (1.0 - SHADOW_CASCADE_BLEND);
-    if (dist > blendFrom) {
-      let next = shadowCascadeOne(worldPos, normal, i + 1);
-      return mix(v, next, clamp((dist - blendFrom) / max(end - blendFrom, 1e-5), 0.0, 1.0));
-    }
-    return v;
+  // The first cascade whose far distance is beyond the point, picked without a loop
+  // (cheaper on Apple Metal 3; same choice as scanning i = 0..count-1).
+  var i = count;
+  if (dist < shadowU.cascadeFar[count - 1]) {
+    i = count - 1;
   }
-  return 1.0;
+  if (count > 3 && dist < shadowU.cascadeFar.z) {
+    i = 2;
+  }
+  if (count > 2 && dist < shadowU.cascadeFar.y) {
+    i = 1;
+  }
+  if (count > 1 && dist < shadowU.cascadeFar.x) {
+    i = 0;
+  }
+  if (i >= count) {
+    return 1.0;
+  }
+  let end = shadowU.cascadeFar[i];
+  let v = shadowCascadeOne(worldPos, normal, i);
+  if (i == count - 1) {
+    let fadeSpan = shadowU.cascadeInfo.w;
+    let fade = select(0.0, smoothstep(end - max(fadeSpan, 1e-4), end, dist), fadeSpan > 1e-4);
+    return mix(v, 1.0, fade);
+  }
+  let blendFrom = end * (1.0 - SHADOW_CASCADE_BLEND);
+  if (dist > blendFrom) {
+    let next = shadowCascadeOne(worldPos, normal, i + 1);
+    return mix(v, next, clamp((dist - blendFrom) / max(end - blendFrom, 1e-5), 0.0, 1.0));
+  }
+  return v;
 }
 
 // The cloud shadow map: `frame.cloudShadow` takes a camera-relative point to its uv.

@@ -24,13 +24,17 @@ export function utf8Length(s: string): number {
 /** A record too big for any batch on its own loses its bulk rather than being lost. */
 function shrink(r: ObsRecord): ObsRecord {
   if (r.k === 'error') {
-    const out: ObsRecord = { k: 'error', th: r.th, t: r.t, msg: r.msg.slice(0, 500) };
-    if (r.stack) out.stack = r.stack.slice(0, 4000);
-    if (r.src) out.src = r.src;
+    const msg = typeof r.msg === 'string' ? r.msg.slice(0, 500) : String(r.msg ?? '').slice(0, 500);
+    const out: ObsRecord = { k: 'error', th: r.th, t: r.t, msg };
+    if (typeof r.stack === 'string' && r.stack.length > 0) out.stack = r.stack.slice(0, 4000);
+    if (typeof r.src === 'string' && r.src.length > 0) out.src = r.src.slice(0, 500);
     out.d = { truncated: true };
     return out;
   }
-  if (r.k === 'event') return { k: 'event', n: r.n, th: r.th, t: r.t, d: { truncated: true } };
+  if (r.k === 'event') {
+    const n = typeof r.n === 'string' ? r.n.slice(0, 200) : String(r.n ?? '').slice(0, 200);
+    return { k: 'event', n, th: r.th, t: r.t, d: { truncated: true } };
+  }
   return r;
 }
 
@@ -137,6 +141,10 @@ export function splitBatches(
   let lastCut = 0;
   for (const rec of records) {
     consumed++;
+    if (!rec || typeof rec !== 'object') {
+      dropped++;
+      continue;
+    }
     const fitted = fitRecord(rec, base, maxBytes);
     if (!fitted) {
       dropped++;

@@ -590,4 +590,71 @@ describe('Seasons, migration drift, impulses, sampling, and codec', () => {
       expect(Number.isFinite(sp.optimalWetnessQ16)).toBe(true);
     }
   });
+
+  it('guards nullish inputs, prototype keys, short buffers, and detached ArrayBuffers in layout, food-web, and codec', () => {
+    const spec = makeSpec('small', 'ecology-guard-edge');
+    const ctx = ringContext(spec);
+    const tree = generateTreeOfLife(spec);
+
+    // layout.ts: explicit null options falls back to defaults.
+    const layout = computeEcologyLayout(spec.circumferenceM, spec.widthM, 8, null as never);
+    expect(layout.cols).toBeGreaterThanOrEqual(4);
+    expect(layout.rows).toBeGreaterThanOrEqual(2);
+
+    // food-web.ts: nullish tree rejects with RangeError; null opts defaults cleanly;
+    // null species holes, missing climateAffinity, and prototype role/habitat keys are guarded.
+    expect(() => buildFoodWeb(null as never)).toThrow(RangeError);
+    expect(buildFoodWeb(tree, null as never).species.length).toBeGreaterThan(0);
+
+    const firstSp = tree.species[0];
+    if (!firstSp) throw new Error('expected at least one species');
+    const malformedTree = {
+      ...tree,
+      species: [
+        null as never,
+        {
+          ...firstSp,
+          id: 'proto-role',
+          role: 'constructor' as never,
+          habitat: 'land' as const,
+        },
+        {
+          ...firstSp,
+          id: 'proto-habitat',
+          role: 'producer' as const,
+          habitat: 'toString' as never,
+          climateAffinity: null as never,
+        },
+      ],
+    };
+    const safeFw = buildFoodWeb(malformedTree);
+    expect(safeFw.species.map((s) => s.id)).toEqual(['proto-habitat']);
+    expect(safeFw.species[0]?.habitat).toBe('land');
+    expect(safeFw.habitatIds[0]).toBe(0);
+    expect(Number.isFinite(safeFw.species[0]?.optimalTempC)).toBe(true);
+
+    // codec.ts: nullish grids, non-bigint configHash, short buffers, and detached bytes reject cleanly.
+    const grid = createEcologyGrid(ctx, tree, { maxCells: 64, maxSpecies: 4, warmupSteps: 0 });
+    expect(() => computeEcologyConfigHash(null as never)).toThrow(RangeError);
+    expect(() => encodeEcologyState(null as never)).toThrow(RangeError);
+    expect(() => encodeEcologyState({ ...grid, configHash: 123 as never })).toThrow(RangeError);
+    expect(() => encodeEcologyState({ ...grid, current: new Uint16Array(1) })).toThrow(RangeError);
+    expect(() => encodeEcologyState({ ...grid, damageQ16: new Uint16Array(1) })).toThrow(
+      RangeError,
+    );
+
+    const encoded = encodeEcologyState(grid);
+    expect(() => decodeEcologyStateInto(encoded, null as never)).toThrow(RangeError);
+    const shortTarget = { ...grid, current: new Uint16Array(1) };
+    expect(() => decodeEcologyStateInto(encoded, shortTarget)).toThrow(RangeError);
+
+    // Detached ArrayBuffer must throw cleanly without leaving target mutated.
+    const detBuf = new ArrayBuffer(encoded.byteLength);
+    const detView = new Uint8Array(detBuf);
+    detView.set(encoded);
+    structuredClone(detBuf, { transfer: [detBuf] });
+    const prevStep = grid.stepIndex;
+    expect(() => decodeEcologyStateInto(detView, grid)).toThrow();
+    expect(grid.stepIndex).toBe(prevStep);
+  });
 });
