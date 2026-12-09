@@ -1,6 +1,6 @@
 // Unit tests for ?flags=oneill-cylinder habitat switcher & flag wiring (#2219).
-import { absS, CIRC_QUANTUM_M, type RingSpec } from '@arcward/core';
-import { isCappedCylinder, ONEILL_CYLINDER_FLAG } from '@arcward/render';
+import { absS, type RingSpec } from '@arcward/core';
+import { isCappedCylinder, ONEILL_CYLINDER_FLAG, ONEILL_CYLINDER_PRESETS } from '@arcward/render';
 import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import oneillFlag from '../flags/oneill-cylinder.ts';
@@ -92,7 +92,8 @@ describe('web oneill-cylinder flag & boot (#2219)', () => {
     expect(isCappedCylinder(first.spec)).toBe(true);
     expect(first.spec.radiusM).toBe(8_000);
     expect(first.spec.widthM).toBe(50_000);
-    expect(first.spec.circumferenceM).toBe(CIRC_QUANTUM_M);
+    expect(first.spec.circumferenceM).toBe(ONEILL_CYLINDER_PRESETS.rama.circumferenceM);
+    expect(first.spec.circumferenceM).toBe(49_152);
     expect(first.spec.rimWallHeightM).toBe(0);
     expect(first.altM).toBe(4_800);
     expect(first.look[0]).toBeCloseTo(Math.PI / 2, 5);
@@ -104,6 +105,10 @@ describe('web oneill-cylinder flag & boot (#2219)', () => {
     expect(isCappedCylinder(second.spec)).toBe(true);
     expect(second.spec.radiusM).toBe(3_200);
     expect(second.spec.widthM).toBe(32_000);
+    expect(second.spec.circumferenceM).toBe(
+      ONEILL_CYLINDER_PRESETS['island-three-banded'].circumferenceM,
+    );
+    expect(second.spec.circumferenceM).toBe(20_480);
     expect(second.spec.bands).toBe(6);
     expect(second.spec.generator).toBe('oneill-banded-v1');
     expect(second.spec.oceanFraction).toBe(baseSpec.oceanFraction);
