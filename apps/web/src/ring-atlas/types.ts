@@ -1,5 +1,5 @@
 // Pure data model, Featured Worlds Gallery, personal bookmark storage (`arcward.atlas.v1`),
-// JSON import/export validation, and collision-free `Alt+Shift+N` guards for `?flags=ring-atlas`.
+// JSON import/export validation, and collision-free `Alt+Shift+Z` guards for `?flags=ring-atlas`.
 
 /** Canonical query flag enabling the Arcward World Atlas & Bookmark Warp Launcher. */
 export const RING_ATLAS_FLAG = 'ring-atlas';
@@ -10,8 +10,8 @@ export const RING_ATLAS_STORAGE_KEY = 'arcward.atlas.v1';
 /** Maximum number of retained personal waypoint bookmarks. */
 export const RING_ATLAS_MAX_BOOKMARKS = 50;
 
-/** Collision-free keyboard shortcut (`Alt+Shift+N`) toggling the World Atlas dialog. */
-export const RING_ATLAS_TOGGLE_KEY = 'KeyN';
+/** Collision-free keyboard shortcut (`Alt+Shift+Z`) toggling the World Atlas dialog. */
+export const RING_ATLAS_TOGGLE_KEY = 'KeyZ';
 
 /** CustomEvent dispatched on `document` whenever Atlas open state or bookmark count changes. */
 export const RING_ATLAS_STATUS_EVENT = 'arcward:ring-atlas-status';
@@ -353,7 +353,7 @@ function isEditableNode(node: unknown): boolean {
 }
 
 /**
- * Guards collision-free `Alt+Shift+N` toggle against bare `KeyN` (`echo-stones`),
+ * Guards collision-free `Alt+Shift+Z` toggle against bare `KeyZ` (`transit`),
  * Ctrl/Meta combos, IME composition, key repeat, editable controls (including Shadow DOM),
  * foreign open modal dialogs, and Clean View (`.aw-ui.aw-clean`).
  */

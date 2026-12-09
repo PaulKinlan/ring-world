@@ -1,7 +1,7 @@
 // ?flags=ring-atlas (Arcward World Atlas & Bookmark Warp Launcher):
 // Lazy-loaded Featured Worlds gallery (Ringworld, O'Neill Option A & B, Rama, Living Explore,
 // Shared /w/) + personal waypoint bookmarks (`arcward.atlas.v1`, max 50, JSON export/import)
-// behind a WCAG 2.2 AA zero-`innerHTML` `<dialog>` (`Alt+Shift+N`).
+// behind a WCAG 2.2 AA zero-`innerHTML` `<dialog>` (`Alt+Shift+Z`).
 // Strictly zero eager `@arcward/{audio,light,worldgen,ui,sim,render,terrain}` imports on bare `/`.
 import { obs } from '@arcward/obs';
 import type { RingAtlasController } from '../ring-atlas/boot.ts';
@@ -14,7 +14,7 @@ const flag: FeatureFlag = {
   name: RING_ATLAS_FLAG,
   task: 'feat-web-ring-atlas',
   turnsOn:
-    "Arcward World Atlas Featured Worlds launcher (Ringworld, O'Neill Option A/B, Rama, Shared /w/) & personal waypoint bookmarks (Alt+Shift+N)",
+    "Arcward World Atlas Featured Worlds launcher (Ringworld, O'Neill Option A/B, Rama, Shared /w/) & personal waypoint bookmarks (Alt+Shift+Z)",
   apply(app) {
     let stopped = false;
     let ctrl: RingAtlasController | null = null;

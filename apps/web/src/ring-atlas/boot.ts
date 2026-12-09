@@ -3,7 +3,7 @@
 // - Personal Waypoint Bookmarks (`localStorage` `arcward.atlas.v1`, cross-tab sync, Copy URL,
 //   Delete, validated JSON Export/Import, bounded to 50 entries)
 // - Accessible WCAG 2.2 AA (`>= 4.5:1`), zero-`innerHTML`, `#5106`-compliant `<dialog>` toggled
-//   via collision-free `Alt+Shift+N`, capture-phase `Escape`, Clean View safe, idempotent `stop()`.
+//   via collision-free `Alt+Shift+Z`, capture-phase `Escape`, Clean View safe, idempotent `stop()`.
 import { absS } from '@arcward/core';
 import type { App } from '../app.ts';
 import {
@@ -455,7 +455,7 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
 
   const renderBookmarks = (): void => {
     if (triggerBtn) {
-      triggerBtn.textContent = `Atlas · ${bookmarks.length} (Alt+Shift+N)`;
+      triggerBtn.textContent = `Atlas · ${bookmarks.length} (Alt+Shift+Z)`;
     }
     if (!doc || !bookmarkListEl) return;
     bookmarkListEl.replaceChildren();

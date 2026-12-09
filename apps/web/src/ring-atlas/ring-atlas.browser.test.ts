@@ -18,7 +18,7 @@ function makeFakeApp(): App {
 }
 
 describe('ring-atlas HUD (browser)', () => {
-  it('mounts WCAG dialog & pill, toggles via Alt+Shift+N & capture Escape, launches Featured Worlds, saves/deletes bookmarks, syncs cross-tab, and cleans up', () => {
+  it('mounts WCAG dialog & pill, toggles via Alt+Shift+Z & capture Escape, launches Featured Worlds, saves/deletes bookmarks, syncs cross-tab, and cleans up', () => {
     window.localStorage.removeItem(RING_ATLAS_STORAGE_KEY);
     const navigated: string[] = [];
     const copied: string[] = [];
@@ -38,11 +38,11 @@ describe('ring-atlas HUD (browser)', () => {
     expect(dialog).toBeTruthy();
     expect(ctrl.open).toBe(false);
 
-    // Bare KeyN does NOT open; Alt+Shift+N opens dialog
-    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyN', bubbles: true }));
+    // Bare KeyZ does NOT open; Alt+Shift+Z opens dialog
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyZ', bubbles: true }));
     expect(ctrl.open).toBe(false);
     window.dispatchEvent(
-      new KeyboardEvent('keydown', { code: 'KeyN', altKey: true, shiftKey: true, bubbles: true }),
+      new KeyboardEvent('keydown', { code: 'KeyZ', altKey: true, shiftKey: true, bubbles: true }),
     );
     expect(ctrl.open).toBe(true);
     expect(dialog?.open).toBe(true);

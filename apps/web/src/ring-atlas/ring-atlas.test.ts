@@ -137,25 +137,25 @@ describe('apps/web/src/ring-atlas', () => {
     ctrl.stop();
   });
 
-  it('guards collision-free Alt+Shift+N against bare KeyN, modifiers, IME, inputs, foreign modals & Clean View', () => {
+  it('guards collision-free Alt+Shift+Z against bare KeyZ, modifiers, IME, inputs, foreign modals & Clean View', () => {
     expect(RING_ATLAS_FLAG).toBe('ring-atlas');
     expect(flag.name).toBe('ring-atlas');
 
-    // Bare KeyN (echo-stones) must NOT trigger ring-atlas
-    expect(shouldToggleRingAtlas({ code: 'KeyN' })).toBe(false);
-    expect(shouldToggleRingAtlas({ code: 'KeyN', altKey: true, shiftKey: true })).toBe(true);
+    // Bare KeyZ (transit) must NOT trigger ring-atlas
+    expect(shouldToggleRingAtlas({ code: 'KeyZ' })).toBe(false);
+    expect(shouldToggleRingAtlas({ code: 'KeyZ', altKey: true, shiftKey: true })).toBe(true);
     expect(
-      shouldToggleRingAtlas({ code: 'KeyN', altKey: true, shiftKey: true, ctrlKey: true }),
+      shouldToggleRingAtlas({ code: 'KeyZ', altKey: true, shiftKey: true, ctrlKey: true }),
     ).toBe(false);
     expect(
-      shouldToggleRingAtlas({ code: 'KeyN', altKey: true, shiftKey: true, isComposing: true }),
+      shouldToggleRingAtlas({ code: 'KeyZ', altKey: true, shiftKey: true, isComposing: true }),
     ).toBe(false);
     expect(
-      shouldToggleRingAtlas({ code: 'KeyN', altKey: true, shiftKey: true, repeat: true }),
+      shouldToggleRingAtlas({ code: 'KeyZ', altKey: true, shiftKey: true, repeat: true }),
     ).toBe(false);
     expect(
       shouldToggleRingAtlas({
-        code: 'KeyN',
+        code: 'KeyZ',
         altKey: true,
         shiftKey: true,
         composedPath: () => [{ tagName: 'TEXTAREA' }],
@@ -163,23 +163,23 @@ describe('apps/web/src/ring-atlas', () => {
     ).toBe(false);
     expect(
       shouldToggleRingAtlas(
-        { code: 'KeyN', altKey: true, shiftKey: true },
+        { code: 'KeyZ', altKey: true, shiftKey: true },
         { querySelector: (sel: string) => (sel === '.aw-ui.aw-clean' ? ({} as Element) : null) },
       ),
     ).toBe(false);
-    // Foreign open dialog blocks, while own dialog allows closing via Alt+Shift+N
+    // Foreign open dialog blocks, while own dialog allows closing via Alt+Shift+Z
     const ownDialog = {} as Element;
     const otherDialog = {} as Element;
     expect(
       shouldToggleRingAtlas(
-        { code: 'KeyN', altKey: true, shiftKey: true },
+        { code: 'KeyZ', altKey: true, shiftKey: true },
         { querySelector: (sel: string) => (sel.includes('dialog') ? otherDialog : null) },
         ownDialog,
       ),
     ).toBe(false);
     expect(
       shouldToggleRingAtlas(
-        { code: 'KeyN', altKey: true, shiftKey: true },
+        { code: 'KeyZ', altKey: true, shiftKey: true },
         { querySelector: (sel: string) => (sel.includes('dialog') ? ownDialog : null) },
         ownDialog,
       ),
