@@ -203,7 +203,8 @@ struct PrepassVOut {
   @invariant @builtin(position) pos: vec4<f32>,
   @location(0) camRelPos: vec3<f32>,
   @location(1) nrm: vec3<f32>,
-  @location(2) prevClip: vec4<f32>,
+  // Previous frame UV*w with jitter bias pre-folded so fsPrepass only does 1 divide + sub.
+  @location(2) prevUvW: vec3<f32>,
 };
 
 // Prepass vertex shader sharing invariant clip position with \`vs\`, skipping albedo/AO/bloom
@@ -305,8 +306,8 @@ fn vsPrepass(in: VIn, @builtin(instance_index) instIdx: u32) -> PrepassVOut {
   let wpH = groundH + slopeLift + localH + sharedWind.z;
 
   let camH = frame.cameraRing.z;
-  let R = max(1000.0, frame.ring.x);
-  let theta = dsCam / R;
+  let invR = 1.0 / max(1000.0, frame.ring.x);
+  let theta = dsCam * invR;
   let halfTheta = 0.5 * theta;
   let s1 = sincSafe(theta);
   let s2 = sincSafe(halfTheta);
@@ -322,7 +323,7 @@ fn vsPrepass(in: VIn, @builtin(instance_index) instIdx: u32) -> PrepassVOut {
 
   var prevCamRelPos = camRelPos;
   if (evalPrevWind && lv > 0.0) {
-    let dDsR = ((facing.x * pWindDisp + pSharedWind.x) - (facing.x * windDisp + sharedWind.x)) * (1.0 - wpH / R);
+    let dDsR = ((facing.x * pWindDisp + pSharedWind.x) - (facing.x * windDisp + sharedWind.x)) * (1.0 - wpH * invR);
     let dDu = (facing.y * pWindDisp + pSharedWind.y) - (facing.y * windDisp + sharedWind.y);
     let dH = pSharedWind.z - sharedWind.z;
     prevCamRelPos = camRelPos + vec3<f32>(
@@ -347,11 +348,18 @@ fn vsPrepass(in: VIn, @builtin(instance_index) instIdx: u32) -> PrepassVOut {
     blendedLocalN.x * sinTheta + blendedLocalN.z * cosTheta,
   );
 
+  let pClip = frame.prevViewProj * vec4<f32>(prevCamRelPos, 1.0);
+  let pBias = vec2<f32>(0.5 + frame.jitter.x * 0.5, 0.5 - frame.jitter.y * 0.5);
+
   var out: PrepassVOut;
   out.pos = frame.viewProj * vec4<f32>(camRelPos, 1.0);
   out.camRelPos = camRelPos;
   out.nrm = worldN;
-  out.prevClip = frame.prevViewProj * vec4<f32>(prevCamRelPos, 1.0);
+  out.prevUvW = vec3<f32>(
+    pClip.x * 0.5 + pClip.w * pBias.x,
+    -pClip.y * 0.5 + pClip.w * pBias.y,
+    pClip.w,
+  );
   return out;
 }
 
@@ -362,30 +370,34 @@ struct PrepassOut {
 
 @fragment
 fn fsPrepass(in: PrepassVOut) -> PrepassOut {
-  var N = in.nrm * inverseSqrt(max(dot(in.nrm, in.nrm), 1e-8));
+  // octEncode is scale-invariant and worldN is unit at all 3 vertices; defer inverseSqrt to
+  // back-facing flips only (N.z >= 0.28 guarantees the n.z < 0 fold branch never triggers).
+  var N = in.nrm;
   let v = -in.camRelPos;
   let nDotV = dot(N, v);
   if (nDotV < 0.0) {
-    let invVLen2 = 1.0 / max(dot(v, v), 1e-8);
-    N = N - (1.4 * nDotV * invVLen2) * v;
+    let nLen2 = dot(N, N);
+    if (nLen2 > 1e-8) {
+      N = N * inverseSqrt(nLen2);
+      let nDotVNorm = dot(N, v);
+      let invVLen2 = 1.0 / max(dot(v, v), 1e-8);
+      N = N - (1.4 * nDotVNorm * invVLen2) * v;
+      N = N * inverseSqrt(max(dot(N, N), 1e-8));
+    }
   }
-  if (N.z < 0.28 || nDotV < 0.0) {
-    N.z = max(N.z, 0.28);
-    N = N * inverseSqrt(max(dot(N, N), 1e-8));
+  if (N.z < 0.28) {
+    N.z = 0.28;
   }
+  let octP = N.xy * (0.5 / max(abs(N.x) + abs(N.y) + N.z, 1e-12)) + 0.5;
 
-  let curUv =
-    in.pos.xy * frame.internalSize.zw - vec2<f32>(frame.jitter.x * 0.5, -frame.jitter.y * 0.5);
   var motionUv = vec2<f32>(2.0, 2.0);
-  if (in.prevClip.w > 1e-6) {
-    let prevNdc = in.prevClip.xy / in.prevClip.w;
-    let prevUv = vec2<f32>(prevNdc.x * 0.5 + 0.5, 0.5 - prevNdc.y * 0.5);
-    motionUv = curUv - prevUv;
+  if (in.prevUvW.z > 1e-6) {
+    motionUv = in.pos.xy * frame.internalSize.zw - in.prevUvW.xy / in.prevUvW.z;
   }
 
   // Flag byte 3 = opaque procedural groundcover foliage.
   var out: PrepassOut;
-  out.normalRoughness = vec4<f32>(octEncode(N), 0.62, 3.0 / 255.0);
+  out.normalRoughness = vec4<f32>(octP, 0.62, 3.0 / 255.0);
   out.motion = motionUv;
   return out;
 }

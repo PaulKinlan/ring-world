@@ -19,7 +19,10 @@
   },
   "dependencies": {
     "@arcward/address": "workspace:*",
-    "@arcward/core": "workspace:*"
+    "@arcward/core": "workspace:*",
+    "@arcward/ringspec": "workspace:*",
+    "@arcward/sim": "workspace:*",
+    "@arcward/worldgen": "workspace:*"
   },
   "devDependencies": {
     "@arcward/perfkit": "workspace:*"

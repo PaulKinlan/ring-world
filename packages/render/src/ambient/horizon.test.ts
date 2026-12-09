@@ -173,4 +173,9 @@ describe('terrain horizon occlusion (MAP_DERIVE 8-direction march)', () => {
       }
     }
   });
+
+  it('branches cleanly on useLut instead of eagerly evaluating fallback offset math (#736)', () => {
+    expect(HORIZON_OCCLUSION_WGSL).toContain('if (useLut) {');
+    expect(HORIZON_OCCLUSION_WGSL).not.toContain('select(\n      vec2<i32>(round(dir * r))');
+  });
 });

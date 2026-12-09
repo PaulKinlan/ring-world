@@ -1,0 +1,68 @@
+// Composable world-generator registry (design 36, #2219).
+// Works identically in Node, browsers, and Cloudflare workerd (no import.meta.glob).
+import { DEFAULT_WORLD_GENERATOR, type RingSpec, type WorldGeneratorId } from '@arcward/core';
+import { oneillHabitatV1Generator } from './oneill-habitat-v1.ts';
+import { ringV1Generator } from './ring-v1.ts';
+import type { WorldGenerator } from './types.ts';
+
+const registry = new Map<string, WorldGenerator>([
+  [ringV1Generator.id, ringV1Generator],
+  [oneillHabitatV1Generator.id, oneillHabitatV1Generator],
+]);
+
+/** Registers a pluggable `WorldGenerator` (rejects empty ids or missing required methods). */
+export function registerWorldGenerator(gen: WorldGenerator): void {
+  if (!gen || typeof gen !== 'object') {
+    throw new RangeError('registerWorldGenerator: generator must be an object');
+  }
+  if (typeof gen.id !== 'string' || gen.id.trim().length === 0) {
+    throw new RangeError('registerWorldGenerator: generator id must be a non-empty string');
+  }
+  if (
+    typeof gen.heightAt !== 'function' ||
+    typeof gen.materialAt !== 'function' ||
+    typeof gen.sampleCoarse !== 'function' ||
+    typeof gen.generateTile !== 'function' ||
+    typeof gen.generateOverview !== 'function' ||
+    typeof gen.groundFor !== 'function'
+  ) {
+    throw new RangeError(
+      `registerWorldGenerator: generator "${gen.id}" is missing required methods`,
+    );
+  }
+  registry.set(gen.id.trim(), gen);
+}
+
+/** Unregisters a custom generator id (the built-in default `'ring-v1'` cannot be removed). */
+export function unregisterWorldGenerator(id: string): boolean {
+  if (typeof id !== 'string') return false;
+  const key = id.trim();
+  if (key === DEFAULT_WORLD_GENERATOR) return false;
+  return registry.delete(key);
+}
+
+/** True when a world generator is registered under `id`. */
+export function hasWorldGenerator(id: string): boolean {
+  return typeof id === 'string' && registry.has(id.trim());
+}
+
+/** Returns the registered `WorldGenerator` for `id`, falling back cleanly to `'ring-v1'`. */
+export function getWorldGenerator(id?: WorldGeneratorId | null): WorldGenerator {
+  if (typeof id === 'string') {
+    const found = registry.get(id.trim());
+    if (found) return found;
+  }
+  return ringV1Generator;
+}
+
+/** Resolves the active `WorldGenerator` for a `RingSpec` (defaults to `'ring-v1'`). */
+export function generatorForSpec(
+  spec: Pick<RingSpec, 'generator'> | null | undefined,
+): WorldGenerator {
+  return getWorldGenerator(spec?.generator);
+}
+
+/** Lists all registered world generators in deterministic sorted id order. */
+export function listWorldGenerators(): readonly WorldGenerator[] {
+  return [...registry.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}

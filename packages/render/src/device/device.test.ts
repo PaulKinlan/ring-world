@@ -120,4 +120,55 @@ describe('createGpu feature negotiation', () => {
       } as unknown as GPU),
     ).rejects.toBeInstanceOf(NoWebGpuError);
   });
+
+  it('requests shader-f16 optionally when supported and falls back cleanly if requestDevice rejects it', async () => {
+    const withF16 = makeMockGpu(['timestamp-query', 'texture-compression-bc', 'shader-f16']);
+    const f16Res = await createGpu(withF16.gpu);
+    expect(withF16.requested).toEqual([
+      ['timestamp-query', 'texture-compression-bc', 'shader-f16'],
+    ]);
+    expect(f16Res.features).toEqual(['shader-f16', 'texture-compression-bc', 'timestamp-query']);
+    f16Res.vram.detach();
+
+    const withoutF16 = makeMockGpu(['timestamp-query']);
+    const noF16Res = await createGpu(withoutF16.gpu);
+    expect(withoutF16.requested).toEqual([['timestamp-query']]);
+    expect(noF16Res.features).toEqual(['timestamp-query']);
+    noF16Res.vram.detach();
+
+    const fallbackCalls: GPUFeatureName[][] = [];
+    const fallbackAdapter = {
+      features: new Set(['timestamp-query', 'texture-compression-bc', 'shader-f16']),
+      info: { vendor: 'test', architecture: 'test', device: 'test', description: 'test' },
+      async requestDevice(desc?: GPUDeviceDescriptor): Promise<GPUDevice> {
+        const req = [...(desc?.requiredFeatures ?? [])];
+        fallbackCalls.push(req);
+        if (req.includes('shader-f16')) {
+          throw new TypeError('shader-f16 rejected');
+        }
+        return {
+          features: new Set(req),
+          limits: { maxTextureDimension2D: 8192 },
+          lost: new Promise<GPUDeviceLostInfo>(() => {}),
+          addEventListener() {},
+          removeEventListener() {},
+          createTexture: () => ({ destroy() {} }),
+          createBuffer: () => ({ destroy() {} }),
+          destroy() {},
+        } as unknown as GPUDevice;
+      },
+    };
+    const fbRes = await createGpu({
+      async requestAdapter() {
+        return fallbackAdapter as unknown as GPUAdapter;
+      },
+    } as unknown as GPU);
+    expect(fallbackCalls).toEqual([
+      ['timestamp-query', 'texture-compression-bc', 'shader-f16'],
+      ['timestamp-query', 'texture-compression-bc'],
+    ]);
+    expect(fbRes.timestamps).toBe(true);
+    expect(fbRes.features).toEqual(['texture-compression-bc', 'timestamp-query']);
+    fbRes.vram.detach();
+  });
 });

@@ -37,6 +37,9 @@ import {
   type SkyArchBeaconsPanelDetail,
   SURVEY_CALLOUTS_EVENT,
   type SurveyCalloutsDetail,
+  TOOL_DOCK_ACTION_EVENT,
+  TOOL_DOCK_EVENT,
+  type ToolDockDetail,
   type UiArtifactItem,
   type UiCraftState,
   WORLD_LAB_APPLY_EVENT,
@@ -101,6 +104,7 @@ export type ExtendedPanelId =
   | 'presence'
   | 'survey-callouts'
   | 'thermals'
+  | 'tool-dock'
   | 'world-lab'
   | 'world-markings';
 
@@ -173,6 +177,12 @@ export const EXTENDED_PANELS: readonly ExtendedPanelMeta[] = [
     eventName: RING_THERMALS_EVENT,
   },
   {
+    id: 'tool-dock',
+    label: 'Tool Dock',
+    kind: 'modal',
+    eventName: TOOL_DOCK_EVENT,
+  },
+  {
     id: 'world-lab',
     label: 'World Lab',
     kind: 'modal',
@@ -208,6 +218,7 @@ export interface ExtendedPanelPayloads {
   readonly presence: SkyArchBeaconsPanelDetail;
   readonly surveyCallouts: SurveyCalloutsDetail;
   readonly thermals: RingThermalsHudDetail;
+  readonly toolDock: ToolDockDetail;
   readonly worldLab: WorldLabDetail;
   readonly worldMarkings: WorldMarkingsPanelDetail;
 }
@@ -508,6 +519,29 @@ export function createExtendedPanelPayloads(
       effectiveG: 0.99,
       airDensity: 0.92,
     },
+    toolDock: {
+      active: true,
+      open: openModal,
+      items: [
+        {
+          id: 'atlas',
+          label: 'Ring Atlas',
+          description: 'Explore visited sectors and saved overlooks',
+          category: 'explore',
+          shortcut: 'J',
+          active: true,
+        },
+        {
+          id: 'world-markings',
+          label: 'World Markings',
+          description: 'Stamp mineral pigment motifs on rock and sand',
+          category: 'build',
+          shortcut: 'X',
+          flag: 'world-markings',
+          active: false,
+        },
+      ],
+    },
     worldLab: {
       active: true,
       open: openModal,
@@ -693,6 +727,7 @@ export function mountAllPanelsWorkbench(doc: Document = document): void {
       presence: () => dispatch(SKY_ARCH_BEACONS_EVENT, { ...ext.presence }),
       'survey-callouts': () => dispatch(SURVEY_CALLOUTS_EVENT, { ...ext.surveyCallouts }),
       thermals: () => dispatch(RING_THERMALS_EVENT, { ...ext.thermals }),
+      'tool-dock': () => dispatch(TOOL_DOCK_EVENT, { ...ext.toolDock }),
       'world-lab': () => dispatch(WORLD_LAB_EVENT, { ...ext.worldLab }),
       'world-markings': () => dispatch(WORLD_MARKINGS_EVENT, { ...ext.worldMarkings }),
     };
@@ -728,6 +763,7 @@ export function mountAllPanelsWorkbench(doc: Document = document): void {
     ECHO_STONES_ACTION_EVENT,
     FIELD_JOURNAL_ACTION_EVENT,
     SKY_ARCH_BEACONS_ACTION_EVENT,
+    TOOL_DOCK_ACTION_EVENT,
     WORLD_LAB_APPLY_EVENT,
     WORLD_MARKINGS_ACTION_EVENT,
   ];

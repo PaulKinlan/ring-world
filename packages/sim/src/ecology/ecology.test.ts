@@ -303,7 +303,7 @@ describe('sim/ecology frame-sliced driver (#1222)', () => {
           stepEcologySim(world);
         }
       },
-      { rounds: 3, warmups: 1 },
+      { rounds: 3, warmups: 1, pauseMs: 5 },
     );
     const perTickMs = m.normalisedMs / ticks;
     console.log(
