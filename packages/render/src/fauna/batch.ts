@@ -13,6 +13,7 @@ import {
   type FaunaSpeciesRenderSpec,
   MAX_VISIBLE_FAUNA,
 } from './types.ts';
+import { packFaunaBatchIntoWasm } from './wasm.ts';
 
 /** Reusable scratch buffers for allocation-free per-frame GPU instance packing. */
 export interface FaunaPackScratch {
@@ -53,7 +54,8 @@ function clampPositive(v: number, fallback: number): number {
 /**
  * Culls `batch` in float64 around `cam` (`ts0`, `s`, `u`, `h`), buckets survivors by `bodyPlan`
  * (`0..4`), and packs tightly contiguous 64-byte GPU instances into `scratch.outInstances`.
- * Performs zero heap allocations in steady state.
+ * Dispatches synchronously to the `<= 4,096 B` WAT/WASM kernel with transparent TS fallback
+ * (`packFaunaBatchIntoTs`). Performs zero heap allocations in steady state.
  */
 export function packFaunaBatchInto(
   batch: FaunaRenderBatch | null | undefined,
@@ -63,6 +65,32 @@ export function packFaunaBatchInto(
   scratch: FaunaPackScratch,
   maxDistM = FAUNA_DRAW_DISTANCE_M,
   maxVisible = MAX_VISIBLE_FAUNA,
+): number {
+  return packFaunaBatchCore(batch, cam, yawRad, ring, scratch, maxDistM, maxVisible, true);
+}
+
+/** Pure TypeScript reference implementation / fallback (`workerd` / CSP-safe). */
+export function packFaunaBatchIntoTs(
+  batch: FaunaRenderBatch | null | undefined,
+  cam: Pick<RingPos, 'ts0' | 's' | 'u' | 'h'>,
+  yawRad: number,
+  ring: Pick<RingSpec, 'circumferenceM'>,
+  scratch: FaunaPackScratch,
+  maxDistM = FAUNA_DRAW_DISTANCE_M,
+  maxVisible = MAX_VISIBLE_FAUNA,
+): number {
+  return packFaunaBatchCore(batch, cam, yawRad, ring, scratch, maxDistM, maxVisible, false);
+}
+
+function packFaunaBatchCore(
+  batch: FaunaRenderBatch | null | undefined,
+  cam: Pick<RingPos, 'ts0' | 's' | 'u' | 'h'>,
+  yawRad: number,
+  ring: Pick<RingSpec, 'circumferenceM'>,
+  scratch: FaunaPackScratch,
+  maxDistM: number,
+  maxVisible: number,
+  useWasm: boolean,
 ): number {
   scratch.totalPacked = 0;
   scratch.bucketLens.fill(0);
@@ -82,17 +110,11 @@ export function packFaunaBatchInto(
   }
 
   const safeMaxDist = Number.isFinite(maxDistM) && maxDistM > 0 ? maxDistM : FAUNA_DRAW_DISTANCE_M;
-  const maxDistSq = safeMaxDist * safeMaxDist;
   const cap = Math.min(
     Math.max(0, Math.floor(maxVisible)),
     Math.floor(scratch.outInstances.length / FAUNA_INSTANCE_FLOATS),
   );
   if (cap <= 0) return 0;
-
-  const speedArr = batch.speedMps;
-  const velSArr = batch.velS;
-  const velUArr = batch.velU;
-  const phaseArr = batch.phaseOffset ?? batch.gaitPhase;
 
   const limit = Math.min(
     batch.count,
@@ -103,6 +125,39 @@ export function packFaunaBatchInto(
     batch.speciesId.length,
   );
   if (limit <= 0) return 0;
+
+  if (useWasm) {
+    const wasmPacked = packFaunaBatchIntoWasm(
+      batch,
+      cam,
+      yawRad,
+      circ,
+      safeMaxDist,
+      cap,
+      limit,
+      scratch,
+    );
+    if (wasmPacked >= 0) return wasmPacked;
+  }
+
+  return packFaunaBatchIntoValidatedTs(batch, cam, yawRad, circ, safeMaxDist, cap, limit, scratch);
+}
+
+function packFaunaBatchIntoValidatedTs(
+  batch: FaunaRenderBatch,
+  cam: Pick<RingPos, 'ts0' | 's' | 'u' | 'h'>,
+  yawRad: number,
+  circ: number,
+  safeMaxDist: number,
+  cap: number,
+  limit: number,
+  scratch: FaunaPackScratch,
+): number {
+  const maxDistSq = safeMaxDist * safeMaxDist;
+  const speedArr = batch.speedMps;
+  const velSArr = batch.velS;
+  const velUArr = batch.velU;
+  const phaseArr = batch.phaseOffset ?? batch.gaitPhase;
 
   // Forward direction in ring tangent space (+s when yaw=0, +u when yaw=+pi/2).
   const safeYaw = Number.isFinite(yawRad) ? yawRad : 0;

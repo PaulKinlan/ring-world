@@ -1,0 +1,187 @@
+// Synchronous zero-import WAT/WASM parity, edge-case, workerd-fallback, and budget tests
+// for `packages/render/src/fauna/` (0 raw performance.now() calls).
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { measureBudget } from '@arcward/perfkit';
+import { presets, ringSpecFromName } from '@arcward/ringspec';
+import { describe, expect, it } from 'vitest';
+import {
+  buildFaunaBatchFromItems,
+  createFaunaPackScratch,
+  generateProceduralFaunaBatch,
+  packFaunaBatchInto,
+  packFaunaBatchIntoTs,
+} from './batch.ts';
+import { FAUNA_INSTANCE_FLOATS, FAUNA_PLAN_COUNT, type FaunaRenderBatch } from './types.ts';
+import { resolveWat2Wasm } from './wasm/build.ts';
+import { FAUNA_BATCH_KERNEL_WASM_B64, FAUNA_BATCH_KERNEL_WASM_BYTES } from './wasm/bytes.ts';
+import {
+  getFaunaBatchWasmModule,
+  isFaunaWasmSupported,
+  setFaunaWasmEnabledForTests,
+} from './wasm.ts';
+
+function assertScratchParity(
+  actual: ReturnType<typeof createFaunaPackScratch>,
+  expected: ReturnType<typeof createFaunaPackScratch>,
+  eps = 1e-5,
+): void {
+  expect(actual.totalPacked).toBe(expected.totalPacked);
+  for (let p = 0; p < FAUNA_PLAN_COUNT; p++) {
+    expect(actual.bucketLens[p]).toBe(expected.bucketLens[p]);
+    expect(actual.bucketOffsets[p]).toBe(expected.bucketOffsets[p]);
+  }
+  const nFloats = expected.totalPacked * FAUNA_INSTANCE_FLOATS;
+  for (let i = 0; i < nFloats; i++) {
+    const a = actual.outInstances[i] ?? 0;
+    const b = expected.outInstances[i] ?? 0;
+    expect(Math.abs(a - b)).toBeLessThanOrEqual(eps);
+  }
+}
+
+describe('packages/render/fauna WASM kernel', () => {
+  it('validates compiled <= 4,096 B zero-import WASM module parity with committed bytes', () => {
+    expect(FAUNA_BATCH_KERNEL_WASM_BYTES).toBeGreaterThan(0);
+    expect(FAUNA_BATCH_KERNEL_WASM_BYTES).toBeLessThanOrEqual(4096);
+
+    const decoded = Buffer.from(FAUNA_BATCH_KERNEL_WASM_B64, 'base64');
+    expect(decoded.byteLength).toBe(FAUNA_BATCH_KERNEL_WASM_BYTES);
+    expect(decoded[0]).toBe(0x00);
+    expect(decoded[1]).toBe(0x61);
+    expect(decoded[2]).toBe(0x73);
+    expect(decoded[3]).toBe(0x6d);
+
+    const dir = dirname(fileURLToPath(import.meta.url));
+    const committed = readFileSync(join(dir, 'wasm', 'batch-kernel.wasm'));
+    expect(Buffer.compare(decoded, committed)).toBe(0);
+    expect(WebAssembly.validate(decoded)).toBe(true);
+
+    const mod = getFaunaBatchWasmModule();
+    expect(mod).not.toBeNull();
+    if (mod) {
+      expect(WebAssembly.Module.imports(mod)).toHaveLength(0);
+    }
+    expect(isFaunaWasmSupported()).toBe(true);
+    expect(typeof resolveWat2Wasm).toBe('function');
+  });
+
+  it('matches TS reference across seam wrap, arbitrary yaw, multi-scale batches, and cap limits', () => {
+    const great = ringSpecFromName('amber-hollow', presets.great).spec;
+    const ringlet = ringSpecFromName('amber-reach', presets.ringlet).spec;
+    const camTs0 = Math.round(great.circumferenceM / 64) - 2;
+    const camGreat = { ts0: camTs0, s: 48.5, u: -12.3, h: 11.4 };
+
+    const b1024 = generateProceduralFaunaBatch(great, 'great-1024', camGreat, 1024, 380);
+    for (const yaw of [0, 0.85, 2.35, -1.7]) {
+      const wasmScratch = createFaunaPackScratch(2048);
+      const tsScratch = createFaunaPackScratch(2048);
+      const nWasm = packFaunaBatchInto(b1024, camGreat, yaw, great, wasmScratch, 420, 2048);
+      const nTs = packFaunaBatchIntoTs(b1024, camGreat, yaw, great, tsScratch, 420, 2048);
+      expect(nWasm).toBe(nTs);
+      expect(nWasm).toBeGreaterThan(200);
+      assertScratchParity(wasmScratch, tsScratch);
+    }
+
+    // Large batch capped below total visible (`4096` items -> `maxVisible = 200`).
+    const camRinglet = { ts0: 2, s: 10, u: 5, h: 4 };
+    const b4096 = generateProceduralFaunaBatch(ringlet, 'ringlet-4096', camRinglet, 4096, 300);
+    const sW = createFaunaPackScratch(256);
+    const sT = createFaunaPackScratch(256);
+    expect(packFaunaBatchInto(b4096, camRinglet, 1.2, ringlet, sW, 420, 200)).toBe(
+      packFaunaBatchIntoTs(b4096, camRinglet, 1.2, ringlet, sT, 420, 200),
+    );
+    expect(sW.totalPacked).toBe(200);
+    assertScratchParity(sW, sT);
+  });
+
+  it('handles NaN/Infinity fields, partial sim typed arrays, invalid species, and edge cases identically', () => {
+    const small = ringSpecFromName('amber-hollow', presets.small).spec;
+    const cam = { ts0: 5, s: 20, u: 0, h: 10 };
+    const baseBatch = buildFaunaBatchFromItems('edge-cases', [
+      { ts0: 5, s: 35, u: 2, h: 10, yawRad: 0.4, speedMps: 5, bodyPlan: 'grazer' },
+      { ts0: 5, s: 40, u: -3, h: 12, yawRad: Number.NaN, speedMps: 3, bodyPlan: 'glider' },
+      { ts0: Number.NaN, s: 30, u: 0, h: 10, yawRad: 0, speedMps: 2, bodyPlan: 'shoaler' },
+      {
+        ts0: 5,
+        s: Number.POSITIVE_INFINITY,
+        u: 0,
+        h: 10,
+        yawRad: 0,
+        speedMps: 2,
+        bodyPlan: 'burrower',
+      },
+      {
+        ts0: 5,
+        s: 32,
+        u: 0,
+        h: Number.NEGATIVE_INFINITY,
+        yawRad: 0,
+        speedMps: 2,
+        bodyPlan: 'construct',
+      },
+    ]);
+    // Corrupt some optional arrays and add out-of-range speciesId
+    const customBatch: FaunaRenderBatch = {
+      ...baseBatch,
+      ts0: new Int32Array([5, 5, 5, 5, 5]),
+      s: new Float32Array([35, 40, 30, Number.POSITIVE_INFINITY, 32]),
+      pitchRad: new Float32Array([0.1, Number.NaN, 0, 0, 0]),
+      speedMps: new Float32Array([5]), // shorter than limit=5 -> items >= 1 fall through
+      velS: new Float32Array([0, 6, 0, 0, 3]),
+      velU: new Float32Array([0, 8, 0, 0, 4]),
+      gaitPhase: new Float32Array([1.1, Number.NaN]),
+      speciesId: new Uint16Array([0, 1, 99, 3, 4]), // idx 2 out of bounds species
+    };
+
+    const sW = createFaunaPackScratch(16);
+    const sT = createFaunaPackScratch(16);
+    expect(packFaunaBatchInto(customBatch, cam, 0, small, sW, 420, 16)).toBe(
+      packFaunaBatchIntoTs(customBatch, cam, 0, small, sT, 420, 16),
+    );
+    assertScratchParity(sW, sT);
+
+    // Invalid camera / ring inputs fast-zero identically.
+    expect(
+      packFaunaBatchInto(customBatch, { ts0: Number.NaN, s: 0, u: 0, h: 0 }, 0, small, sW),
+    ).toBe(0);
+    expect(packFaunaBatchInto(null, cam, 0, small, sW)).toBe(0);
+    expect(packFaunaBatchInto(customBatch, cam, 0, { circumferenceM: 0 }, sW)).toBe(0);
+  });
+
+  it('falls back seamlessly to TS reference when WASM is unavailable (workerd CSP safety)', () => {
+    const small = ringSpecFromName('amber-hollow', presets.small).spec;
+    const cam = { ts0: 4, s: 10, u: 0, h: 8 };
+    const batch = generateProceduralFaunaBatch(small, 'fallback-test', cam, 256, 300);
+    const sWasm = createFaunaPackScratch(256);
+    const sFallback = createFaunaPackScratch(256);
+
+    const nWasm = packFaunaBatchInto(batch, cam, 0.25, small, sWasm, 420, 256);
+    try {
+      setFaunaWasmEnabledForTests(false);
+      const nFallback = packFaunaBatchInto(batch, cam, 0.25, small, sFallback, 420, 256);
+      expect(nFallback).toBe(nWasm);
+      assertScratchParity(sFallback, sWasm);
+    } finally {
+      setFaunaWasmEnabledForTests(true);
+    }
+  });
+
+  it('meets normalized CPU packing budget for 2,048 creatures via measureBudget', async () => {
+    const tuned = ringSpecFromName('amber-hollow', presets.tuned).spec;
+    const cam = { ts0: 15, s: 12, u: 0, h: 8 };
+    const batch = generateProceduralFaunaBatch(tuned, 'fauna-wasm-budget', cam, 2048, 360);
+    const scratch = createFaunaPackScratch(2048);
+
+    const m = await measureBudget(() => {
+      packFaunaBatchInto(batch, cam, 0.3, tuned, scratch, 420, 2048);
+    });
+
+    console.log(
+      `[render-fauna-wasm] pack 2048 fauna: raw=${m.ms.toFixed(4)} ms norm=${m.normalisedMs.toFixed(4)} ms (factor=${m.runnerFactor.toFixed(2)}, packed=${scratch.totalPacked}, budget=0.35 ms, 10x=3.5 ms)`,
+    );
+    expect(scratch.totalPacked).toBeGreaterThan(500);
+    // AGENTS.md Rule 9: CI asserts 10x real 0.35 ms budget only.
+    expect(m.normalisedMs).toBeLessThan(3.5);
+  });
+});
