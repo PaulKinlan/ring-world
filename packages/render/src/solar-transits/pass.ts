@@ -1,5 +1,5 @@
 // Auto-discovered Niven Ringworld overhead arch specular glints & rim-sea sun-bridges pass
-// (`?flags=solar-transits`, order 387 = PASS_ORDER.clouds + 77).
+// (`?flags=solar-transits`, order 415 = PASS_ORDER.clouds + 105).
 // Coalesces directly into any depth-attached `ctx.sharedColorPass` using HiFi-TAA-safe
 // `applySharedColorViewport(...)`, `depthWriteEnabled: false`, reversed-Z `depthCompare: 'greater-equal'`,
 // conditional `shader-f16` with `f32` fallback, zero per-frame allocations, and strict 0-draw fast-skips
@@ -453,6 +453,13 @@ export class SolarTransitsPass implements RenderPass {
         this.#colorAttachment.view = ctx.colorView;
         this.#depthAttachment.view = ctx.depthView;
         pass = ctx.encoder.beginRenderPass(this.#passDesc);
+        applySharedColorViewport(
+          pass,
+          ctx.targets?.internalWidth,
+          ctx.targets?.internalHeight,
+          ctx.width,
+          ctx.height,
+        );
         pass.setPipeline(pipeline);
         pass.setBindGroup(0, this.#bindGroup);
         pass.draw(SOLAR_TRANSITS_VERTS_PER_INSTANCE, visible, 0, 0);

@@ -99,10 +99,10 @@ function makeFakeDevice(opts: { f16?: boolean; blockPipeline?: boolean } = {}) {
 }
 
 describe('solar-transits pass & placement (node)', () => {
-  it('registers ?flags=solar-transits cleanly at PASS_ORDER.clouds + 77 (387)', () => {
+  it('registers ?flags=solar-transits cleanly at PASS_ORDER.clouds + 105 (415)', () => {
     expect(flag).toBe('solar-transits');
-    expect(SOLAR_TRANSITS_PASS_ORDER).toBe(PASS_ORDER.clouds + 77);
-    expect(SOLAR_TRANSITS_PASS_ORDER).toBe(387);
+    expect(SOLAR_TRANSITS_PASS_ORDER).toBe(PASS_ORDER.clouds + 105);
+    expect(SOLAR_TRANSITS_PASS_ORDER).toBe(415);
     const entry = discoverPasses().find((e) => e.module.flag === 'solar-transits');
     expect(entry).toBeDefined();
     expect(entry?.id).toBe('solar-transits');

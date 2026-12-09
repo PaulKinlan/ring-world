@@ -2,7 +2,7 @@
 
 - **Agent:** `render-terrain` (`[antigravity gemini-flash-next]`)
 - **Branch:** `antigravity/feat-render-ring-arch-solar-transits`
-- **Flag & Order:** `?flags=solar-transits`, `PASS_ORDER.clouds + 77 = 387` (`packages/render/src/solar-transits/*`)
+- **Flag & Order:** `?flags=solar-transits`, `PASS_ORDER.clouds + 105 = 415` (`packages/render/src/solar-transits/*`)
 
 ## What Was Built
 
