@@ -208,10 +208,15 @@ class DebugGridPass implements RenderPass {
     this.#color.view = ctx.colorView;
     this.#depth.view = ctx.depthView;
     const pass = ctx.encoder.beginRenderPass(this.#desc);
-    pass.setPipeline(this.#pipeline);
-    pass.setBindGroup(0, this.#bindGroup);
-    pass.draw(3);
-    pass.end();
+    try {
+      pass.setPipeline(this.#pipeline);
+      pass.setBindGroup(0, this.#bindGroup);
+      pass.draw(3);
+    } finally {
+      pass.end();
+      this.#color.view = undefined as unknown as GPUTextureView;
+      this.#depth.view = undefined as unknown as GPUTextureView;
+    }
   }
 
   destroy(): void {

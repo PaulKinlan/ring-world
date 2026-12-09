@@ -145,6 +145,38 @@ describe('DebugGridPass ordering (#455)', () => {
       expect(Array.from(writes[1] ?? []).every((v) => Number.isFinite(v))).toBe(true);
       expect(writes[1]?.[1]).toBe(0);
 
+      // 6. Throwing during draw() closes the render pass and clears color/depth attachment views (#1333).
+      let throwEnds = 0;
+      let capturedDesc: GPURenderPassDescriptor | undefined;
+      expect(() =>
+        pass.encode({
+          ring: { circumferenceM: 1000 } as RingSpec,
+          origin: { absS: 10, u: 0, h: 5 },
+          frameUniforms: {} as GPUBuffer,
+          colorView: { tag: 'color' } as unknown as GPUTextureView,
+          depthView: { tag: 'depth' } as unknown as GPUTextureView,
+          encoder: {
+            beginRenderPass(desc: GPURenderPassDescriptor) {
+              capturedDesc = desc;
+              return {
+                setPipeline() {},
+                setBindGroup() {},
+                draw() {
+                  throw new Error('simulated debug grid draw error');
+                },
+                end() {
+                  throwEnds++;
+                },
+              } as unknown as GPURenderPassEncoder;
+            },
+          } as unknown as GPUCommandEncoder,
+        } as unknown as FrameContext),
+      ).toThrow(/simulated debug grid draw error/);
+      expect(throwEnds).toBe(1);
+      const colorAtt = Array.from(capturedDesc?.colorAttachments ?? [])[0];
+      expect(colorAtt?.view).toBeUndefined();
+      expect(capturedDesc?.depthStencilAttachment?.view).toBeUndefined();
+
       pass.destroy();
       expect(createdBuffers.every((b) => b.destroyed)).toBe(true);
     } finally {

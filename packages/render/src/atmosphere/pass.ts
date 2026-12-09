@@ -795,6 +795,8 @@ export class AtmospherePass implements RenderPass {
       pass.draw(3);
     } finally {
       pass.end();
+      this.#color.view = undefined as unknown as GPUTextureView;
+      this.#depth.view = undefined as unknown as GPUTextureView;
     }
 
     this.#lastEncodeCpuMs = performance.now() - t0;
