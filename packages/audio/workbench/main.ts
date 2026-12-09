@@ -6,13 +6,18 @@ import {
   type AmbienceParams,
   type AudioHandle,
   createSoundscapeCueTracker,
+  createStingPlayer,
   DEFAULT_AIR_THICKNESS_M,
   evaluateSoundscapeCues,
   type FootstepAudioHandle,
   type FootstepMaterial,
+  ringPaletteFromSeed,
   type SoundscapeAudioHandle,
   type SoundscapeCueEvent,
   type SoundscapeParams,
+  type StingCaptionEvent,
+  type StingKind,
+  type StingPlayer,
   startAmbienceAudio,
   startAudio,
   startFootstepAudio,
@@ -56,6 +61,9 @@ const mono = $<HTMLInputElement>('mono');
 const stepMat = $<HTMLSelectElement>('step-mat');
 const stepInt = $<HTMLInputElement>('step-int');
 const rain = $<HTMLInputElement>('rain');
+const stingSeed = $<HTMLInputElement>('sting-seed');
+const uiGain = $<HTMLInputElement>('ui-gain');
+const musicGain = $<HTMLInputElement>('music-gain');
 const statsEl = $<HTMLPreElement>('stats');
 
 const { shared, buffer } = createSnapshotBuffer(VIEW_SNAPSHOT_BYTES);
@@ -64,6 +72,7 @@ const state = emptyViewState();
 const cueTracker = createSoundscapeCueTracker();
 let lastCue: SoundscapeCueEvent | null = null;
 let lastThunder: ThunderArrivalEvent | null = null;
+let lastStingCaption: StingCaptionEvent | null = null;
 let stepFoot: -1 | 1 = -1;
 let ctx: AudioContext | null = null;
 let audio: AudioHandle | null = null;
@@ -71,6 +80,7 @@ let ambience: AmbienceAudioHandle | null = null;
 let soundscape: SoundscapeAudioHandle | null = null;
 let footsteps: FootstepAudioHandle | null = null;
 let weather: WeatherAudioHandle | null = null;
+let stings: StingPlayer | null = null;
 let pollTimer: ReturnType<typeof setInterval> | undefined;
 let transitionSeq = 0;
 let pendingClose: Promise<void> = Promise.resolve();
@@ -162,6 +172,12 @@ function write(): void {
   $<HTMLOutputElement>('biomegain-out').value = params.biomeGain.toFixed(2);
   $<HTMLOutputElement>('step-int-out').value = Number(stepInt.value).toFixed(2);
   $<HTMLOutputElement>('rain-out').value = weatherParams.rainIntensity.toFixed(2);
+  const seedVal = Number(stingSeed.value) || 0;
+  const palette = ringPaletteFromSeed(seedVal);
+  $<HTMLOutputElement>('sting-palette').value =
+    `${palette.modeName} (${palette.rootHz.toFixed(1)} Hz)`;
+  $<HTMLOutputElement>('ui-gain-out').value = Number(uiGain.value).toFixed(2);
+  $<HTMLOutputElement>('music-gain-out').value = Number(musicGain.value).toFixed(2);
 
   state.tick++;
   state.h = height;
@@ -184,6 +200,12 @@ function write(): void {
     mono: params.mono,
   });
   weather?.setParams(weatherParams);
+  if (stings) {
+    stings.setSeed(seedVal);
+    stings.setUiGain(Number(uiGain.value));
+    stings.setMusicGain(Number(musicGain.value));
+    stings.setMono(mono.checked);
+  }
   const emitted = evaluateSoundscapeCues(cueTracker, params, performance.now());
   if (emitted.length > 0) lastCue = emitted[emitted.length - 1] ?? lastCue;
 }
@@ -203,6 +225,8 @@ function teardownActive(): Promise<void> {
   footsteps = null;
   const prevWeather = weather;
   weather = null;
+  const prevStings = stings;
+  stings = null;
   const closing = ctx;
   ctx = null;
   prevAudio?.stop();
@@ -210,6 +234,7 @@ function teardownActive(): Promise<void> {
   prevSoundscape?.stop();
   prevFootsteps?.stop();
   prevWeather?.stop();
+  prevStings?.dispose();
   if (closing) {
     pendingClose = pendingClose.then(() => closing.close().catch(() => {}));
   }
@@ -276,6 +301,19 @@ async function launchMode(mode: 'wind' | 'ambience' | 'soundscape'): Promise<voi
     }
   });
 
+  const activeStings = createStingPlayer(localCtx, {
+    seed: Number(stingSeed.value) || 0,
+    initialParams: {
+      uiGain: Number(uiGain.value),
+      musicGain: Number(musicGain.value),
+      mono: mono.checked,
+    },
+    onCaption: (ev) => {
+      lastStingCaption = ev;
+    },
+  });
+  stings = activeStings;
+
   try {
     await active.ready;
   } catch (err: unknown) {
@@ -286,6 +324,7 @@ async function launchMode(mode: 'wind' | 'ambience' | 'soundscape'): Promise<voi
       active.stop();
       activeSteps.stop();
       activeWeather.stop();
+      activeStings.dispose();
       pendingClose = pendingClose.then(() => localCtx.close().catch(() => {}));
     }
     return;
@@ -295,6 +334,7 @@ async function launchMode(mode: 'wind' | 'ambience' | 'soundscape'): Promise<voi
     active.stop();
     activeSteps.stop();
     activeWeather.stop();
+    activeStings.dispose();
     pendingClose = pendingClose.then(() => localCtx.close().catch(() => {}));
     return;
   }
@@ -306,7 +346,7 @@ async function launchMode(mode: 'wind' | 'ambience' | 'soundscape'): Promise<voi
       const s = await active.stats();
       if (seq === transitionSeq) {
         statsEl.textContent = JSON.stringify(
-          { mode, ...s, isolated: shared, lastCue, lastThunder },
+          { mode, ...s, isolated: shared, lastCue, lastThunder, lastStingCaption },
           null,
           2,
         );
@@ -346,6 +386,9 @@ for (const el of [
   biomegain,
   stepInt,
   rain,
+  stingSeed,
+  uiGain,
+  musicGain,
 ]) {
   el.oninput = write;
 }
@@ -378,3 +421,28 @@ $<HTMLButtonElement>('step-land').onclick = () => {
 $<HTMLButtonElement>('thunder-near').onclick = () => weather?.scheduleThunder(500, -0.35, 0.95);
 $<HTMLButtonElement>('thunder-mid').onclick = () => weather?.scheduleThunder(3_000, 0.5, 0.85);
 $<HTMLButtonElement>('thunder-far').onclick = () => weather?.scheduleThunder(10_000, -0.6, 0.9);
+
+function playSting(kind: StingKind): void {
+  if (!stings) {
+    // Allow standalone auditioning of stings even before starting wind/ambience/soundscape.
+    stings = createStingPlayer(ctx, {
+      seed: Number(stingSeed.value) || 0,
+      initialParams: {
+        uiGain: Number(uiGain.value),
+        musicGain: Number(musicGain.value),
+        mono: mono.checked,
+      },
+      onCaption: (ev) => {
+        lastStingCaption = ev;
+      },
+    });
+  }
+  stings.play(kind);
+}
+
+$<HTMLButtonElement>('sting-click').onclick = () => playSting('ui-click');
+$<HTMLButtonElement>('sting-tick').onclick = () => playSting('survey-tick');
+$<HTMLButtonElement>('sting-wp').onclick = () => playSting('waypoint-lock');
+$<HTMLButtonElement>('sting-disc').onclick = () => playSting('discovery');
+$<HTMLButtonElement>('sting-dawn').onclick = () => playSting('dawn');
+$<HTMLButtonElement>('sting-arch').onclick = () => playSting('arch-reveal');

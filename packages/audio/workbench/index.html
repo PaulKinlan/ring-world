@@ -137,6 +137,24 @@
       <button id="thunder-mid" type="button">Thunder 3 km (8.7 s)</button>
       <button id="thunder-far" type="button">Thunder 10 km (29.2 s)</button>
     </fieldset>
+    <fieldset>
+      <legend>M2 UI &amp; Ring-Seeded Earned Stings (#1263)</legend>
+      <label>Ring seed: <output id="sting-palette">lydian 261.6 Hz</output>
+        <input id="sting-seed" type="number" min="0" step="1" value="42" />
+      </label>
+      <label>UI cue gain: <output id="ui-gain-out">0.70</output>
+        <input id="ui-gain" type="range" min="0" max="2" step="0.05" value="0.7" />
+      </label>
+      <label>Earned music gain: <output id="music-gain-out">0.65</output>
+        <input id="music-gain" type="range" min="0" max="2" step="0.05" value="0.65" />
+      </label>
+      <button id="sting-click" type="button">UI click</button>
+      <button id="sting-tick" type="button">Survey tick</button>
+      <button id="sting-wp" type="button">Waypoint lock</button>
+      <button id="sting-disc" type="button">Discovery</button>
+      <button id="sting-dawn" type="button">Dawn</button>
+      <button id="sting-arch" type="button">Arch reveal</button>
+    </fieldset>
     <pre id="stats">Not started.</pre>
     <script type="module" src="./main.ts"></script>
   </body>
