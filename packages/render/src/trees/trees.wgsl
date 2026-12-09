@@ -147,13 +147,22 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let camRelPos = g.camRelPos;
   let worldNormal = g.worldNormal;
 
-  // Precompute palette lookup, distance calming, brightTrim, and backlit scatter per vertex
-  // (isLeaf is 0 or 1 per triangle).
+  // Precompute palette lookup, organic canopy/bark depth, distance calming, brightTrim, and
+  // backlit scatter per vertex (isLeaf is 0 or 1 per triangle).
   let spIdx = min(bucket.ids.y, 63u);
   let colors = palette.entries[spIdx];
   let isLeaf = clamp(in.attrs.x, 0.0, 1.0);
-  let leafCol = mix(colors.leafA.rgb, colors.leafB.rgb, clamp(inst.yawTintFadePhase.y, 0.0, 1.0));
-  let albedo = mix(colors.bark.rgb, leafCol, isLeaf);
+  let albedo = shadeTreeVertexAlbedo(
+    in.position,
+    in.normal.y,
+    bucket.dims.x,
+    bucket.dims.y,
+    isLeaf,
+    clamp(inst.yawTintFadePhase.y, 0.0, 1.0),
+    colors.bark.rgb,
+    colors.leafA.rgb,
+    colors.leafB.rgb,
+  );
   let rawLuma = dot(albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
   let distM = length(camRelPos);
   let distCalm = clamp((distM - 500.0) * (1.0 / 3500.0), 0.0, 0.22);

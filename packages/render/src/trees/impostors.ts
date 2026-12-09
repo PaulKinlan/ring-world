@@ -518,6 +518,10 @@ export class ImpostorAtlas {
       u[o + 9] = viewDir[1];
       u[o + 10] = viewDir[2];
       u[o + 11] = alloc.species;
+      u[o + 12] = alloc.heightM;
+      u[o + 13] = alloc.radiusM;
+      u[o + 14] = 0;
+      u[o + 15] = 0;
     }
     this.#device.queue.writeBuffer(
       this.#uniformBuffer,

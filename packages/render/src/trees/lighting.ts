@@ -2,7 +2,58 @@
 // and far impostor billboards. Lighting matches terrain.wgsl (same sunDir/sunVis plate shadow
 // dimming, sunColor radiance, hemisphere sky/ground fill, and > 500 m chroma calming).
 
-export const TREE_LIGHTING_WGSL = /* wgsl */ `
+export const TREE_SURFACE_VARIATION_WGSL = /* wgsl */ `
+// Deterministic per-vertex organic canopy self-AO, sunlit crown-tip gradient, lobe foliage
+// variation, root-collar darkening, and vertical bark furrow modulation in model Y-up space.
+fn shadeTreeVertexAlbedo(
+  modelPos: vec3<f32>,
+  modelNormalY: f32,
+  heightM: f32,
+  radiusM: f32,
+  isLeaf: f32,
+  instTint: f32,
+  bark: vec3<f32>,
+  leafA: vec3<f32>,
+  leafB: vec3<f32>,
+) -> vec3<f32> {
+  let safeH = max(heightM, 0.1);
+  let safeR = max(radiusM, 0.1);
+  let hNorm = clamp(modelPos.y / safeH, 0.0, 1.0);
+  let rSq = modelPos.x * modelPos.x + modelPos.z * modelPos.z;
+  let rNorm = clamp(sqrt(rSq) / safeR, 0.0, 1.0);
+  let upN = clamp(modelNormalY, -1.0, 1.0);
+
+  // Subtle deterministic per-lobe leafA/leafB variation (+/- 0.16) around the tree's instance tint.
+  let lobeWave = sin(modelPos.x * 1.35 + modelPos.y * 0.95 - modelPos.z * 1.15) *
+    cos(modelPos.z * 1.25 - modelPos.x * 0.85 + modelPos.y * 0.65);
+  let leafMix = clamp(instTint + lobeWave * 0.16, 0.0, 1.0);
+  let leafCol = mix(leafA, leafB, leafMix);
+
+  // Canopy internal self-AO & sunlit outer crown-tip gradient (~0.64x interior -> ~1.12x tips).
+  let crownExposure = clamp(
+    0.36 * hNorm + 0.34 * rNorm + 0.30 * (0.5 + 0.5 * upN),
+    0.0,
+    1.0,
+  );
+  let leafShade = mix(0.64, 1.12, crownExposure);
+
+  // Trunk & limb depth: root-collar occlusion (< 0.14 hNorm -> ~0.72x), soft under-canopy shade
+  // (0.45..0.85 hNorm), and azimuth-modulated vertical bark furrow contrast (0.88..1.08x).
+  let rootCollar = mix(0.72, 1.0, smoothstep(0.0, 0.14, hNorm));
+  let underCanopy = 1.0 - 0.18 * smoothstep(0.45, 0.85, hNorm) * (1.0 - 0.5 * rNorm);
+  let angle = select(0.0, atan2(modelPos.z, modelPos.x), rSq > 1e-8);
+  let furrow = sin(angle * 7.0 + modelPos.y * 0.45) * 0.65 +
+    cos(angle * 13.0 - modelPos.y * 0.9) * 0.35;
+  let barkFurrow = 0.98 + 0.10 * furrow;
+  let barkShade = rootCollar * underCanopy * barkFurrow;
+
+  let baseCol = mix(bark, leafCol, isLeaf);
+  let shadeFactor = mix(barkShade, leafShade, isLeaf);
+  return clamp(baseCol * shadeFactor, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+`;
+
+export const TREE_LIGHTING_WGSL = /* wgsl */ `${TREE_SURFACE_VARIATION_WGSL}
 // Interleaved Gradient Noise (Jimenez 2014) in [0, 1).
 fn treeDitherNoise(fragXY: vec2<f32>) -> f32 {
   let magic = vec3<f32>(0.06711056, 0.00583715, 52.9829189);

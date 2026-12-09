@@ -1,5 +1,6 @@
 // CPU unit tests for the 8 azimuth x 2 elevation (128 px tile) impostor atlas layout and bake scheduler.
 import { describe, expect, it } from 'vitest';
+import impostorBakeWgsl from './impostor-bake.wgsl?raw';
 import {
   IMPOSTOR_ATLAS_HEIGHT,
   IMPOSTOR_ATLAS_WIDTH,
@@ -17,6 +18,8 @@ import {
   impostorViewIndex,
   selectImpostorView,
 } from './impostors.ts';
+import { TREE_LIGHTING_WGSL, TREE_SURFACE_VARIATION_WGSL } from './lighting.ts';
+import treesWgsl from './trees.wgsl?raw';
 
 describe('impostor atlas layout math', () => {
   it('packs 8 x 2 disjoint 128 px tiles seamlessly into 1024 x 256', () => {
@@ -194,5 +197,67 @@ describe('impostor atlas layout math', () => {
     expect(q.isReady(2)).toBe(true);
     q.unmarkReady(2);
     expect(q.isReady(2)).toBe(false);
+  });
+
+  it('wires matching organic canopy/bark shading across Band 0/1 meshes and standalone Band 2 impostor bakes (#1180)', () => {
+    expect(TREE_LIGHTING_WGSL).toContain('fn shadeTreeVertexAlbedo(');
+    expect(TREE_SURFACE_VARIATION_WGSL).toContain(
+      'select(0.0, atan2(modelPos.z, modelPos.x), rSq > 1e-8)',
+    );
+    expect(treesWgsl).toContain('shadeTreeVertexAlbedo(');
+    // impostor-bake.wgsl must stay standalone-compilable without TREE_LIGHTING_WGSL prepended.
+    expect(impostorBakeWgsl).toContain('dims: vec4<f32>,');
+    expect(impostorBakeWgsl).toContain('fn shadeBakeAlbedo(');
+    expect(impostorBakeWgsl).toContain('select(0.0, atan2(modelPos.z, modelPos.x), rSq > 1e-8)');
+    expect(impostorBakeWgsl).toContain('bake.dims.x,');
+    expect(impostorBakeWgsl).toContain('bake.dims.y,');
+    expect(impostorBakeWgsl).not.toContain('shadeTreeVertexAlbedo(');
+
+    // Verify the exact WGSL formula produces organic contrast and stays finite at origin (0,0,0).
+    const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+    const mix = (a: number, b: number, t: number) => a + (b - a) * t;
+    const smoothstep = (e0: number, e1: number, x: number) => {
+      const t = clamp((x - e0) / (e1 - e0), 0, 1);
+      return t * t * (3 - 2 * t);
+    };
+    const evalShadeFactor = (
+      x: number,
+      y: number,
+      z: number,
+      normalY: number,
+      heightM: number,
+      radiusM: number,
+      isLeaf: number,
+    ): number => {
+      const safeH = Math.max(heightM, 0.1);
+      const safeR = Math.max(radiusM, 0.1);
+      const hNorm = clamp(y / safeH, 0, 1);
+      const rSq = x * x + z * z;
+      const rNorm = clamp(Math.sqrt(rSq) / safeR, 0, 1);
+      const upN = clamp(normalY, -1, 1);
+      const crownExposure = clamp(0.36 * hNorm + 0.34 * rNorm + 0.3 * (0.5 + 0.5 * upN), 0, 1);
+      const leafShade = mix(0.64, 1.12, crownExposure);
+      const rootCollar = mix(0.72, 1.0, smoothstep(0, 0.14, hNorm));
+      const underCanopy = 1.0 - 0.18 * smoothstep(0.45, 0.85, hNorm) * (1.0 - 0.5 * rNorm);
+      const angle = rSq > 1e-8 ? Math.atan2(z, x) : 0;
+      const furrow = Math.sin(angle * 7 + y * 0.45) * 0.65 + Math.cos(angle * 13 - y * 0.9) * 0.35;
+      const barkShade = rootCollar * underCanopy * (0.98 + 0.1 * furrow);
+      return mix(barkShade, leafShade, isLeaf);
+    };
+
+    const innerLeaf = evalShadeFactor(0.2, 4, 0.1, -0.9, 20, 6, 1);
+    const outerTipLeaf = evalShadeFactor(5.8, 19.5, 0.5, 0.9, 20, 6, 1);
+    expect(innerLeaf).toBeGreaterThanOrEqual(0.64);
+    expect(innerLeaf).toBeLessThan(0.74);
+    expect(outerTipLeaf).toBeGreaterThan(1.06);
+    expect(outerTipLeaf).toBeLessThanOrEqual(1.12);
+
+    const rootBark = evalShadeFactor(0, 0, 0, 0, 20, 6, 0);
+    const midBark = evalShadeFactor(0.4, 5, 0, 0, 20, 6, 0);
+    const underCrownBark = evalShadeFactor(0.3, 15, 0, 0, 20, 6, 0);
+    expect(Number.isFinite(rootBark)).toBe(true);
+    expect(rootBark).toBeLessThan(0.8);
+    expect(midBark).toBeGreaterThan(rootBark);
+    expect(underCrownBark).toBeLessThan(midBark);
   });
 });
