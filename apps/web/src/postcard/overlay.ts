@@ -17,7 +17,7 @@ const CSS = `
 .aw-postcard-host {
   position: fixed;
   top: 12px;
-  right: 112px;
+  right: 184px;
   z-index: 15;
   display: flex;
   flex-direction: column;
@@ -379,6 +379,35 @@ export function mountPostcardOverlay(options: PostcardOverlayOptions): PostcardO
     }
   };
 
+  const win = doc.defaultView;
+  let shareResizeObserver: ResizeObserver | undefined;
+  let observedShare: HTMLElement | undefined;
+
+  const syncPosition = () => {
+    if (!win || win.innerWidth <= 600) {
+      host.style.right = '';
+      return;
+    }
+    const shareEl = doc.querySelector<HTMLElement>('#arcward-ui .aw-p-share');
+    if (shareEl && shareEl !== observedShare) {
+      shareResizeObserver?.disconnect();
+      observedShare = shareEl;
+      if (typeof ResizeObserver !== 'undefined') {
+        shareResizeObserver = new ResizeObserver(syncPosition);
+        shareResizeObserver.observe(shareEl);
+      }
+    }
+    if (shareEl && !shareEl.hidden) {
+      const rect = shareEl.getBoundingClientRect();
+      if (rect.width > 0) {
+        const rightPx = Math.max(12, Math.ceil(win.innerWidth - rect.left + 8));
+        host.style.right = `${rightPx}px`;
+        return;
+      }
+    }
+    host.style.right = '';
+  };
+
   const syncVisibility = () => {
     const uiRoot = doc.querySelector('#arcward-ui .aw-ui');
     const clean = uiRoot?.classList.contains('aw-clean') ?? false;
@@ -386,6 +415,7 @@ export function mountPostcardOverlay(options: PostcardOverlayOptions): PostcardO
       (uiRoot?.classList.contains('aw-locked') ?? false) || doc.pointerLockElement != null;
     host.hidden = clean || locked;
     if (host.hidden && open) setOpen(false);
+    else if (!host.hidden) syncPosition();
   };
 
   let uiObserver: MutationObserver | undefined;
@@ -534,6 +564,7 @@ export function mountPostcardOverlay(options: PostcardOverlayOptions): PostcardO
   doc.addEventListener('pointerdown', onDocPointerDown);
   doc.addEventListener('keydown', onKeyDown);
   doc.addEventListener('pointerlockchange', syncVisibility);
+  win?.addEventListener('resize', syncPosition);
   syncVisibility();
 
   return {
@@ -545,6 +576,9 @@ export function mountPostcardOverlay(options: PostcardOverlayOptions): PostcardO
       clearTimeout(toastTimer);
       toastTimer = undefined;
       revokeThumb();
+      shareResizeObserver?.disconnect();
+      shareResizeObserver = undefined;
+      observedShare = undefined;
       uiObserver?.disconnect();
       uiObserver = undefined;
       bodyObserver?.disconnect();
@@ -555,6 +589,7 @@ export function mountPostcardOverlay(options: PostcardOverlayOptions): PostcardO
       doc.removeEventListener('pointerdown', onDocPointerDown);
       doc.removeEventListener('keydown', onKeyDown);
       doc.removeEventListener('pointerlockchange', syncVisibility);
+      win?.removeEventListener('resize', syncPosition);
       host.remove();
       if (ownedStyle && styleEl) styleEl.remove();
     },

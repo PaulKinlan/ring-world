@@ -298,6 +298,7 @@ export const UI_CSS = `
   transition: opacity 0.2s ease, transform 0.2s ease;
 }
 .aw-toast.aw-show { opacity: 1; transform: translate(-50%, 0); }
+:where(.aw-ui:has(.aw-p-audio-captions:not([hidden]):not(:empty))) .aw-toast { bottom: 64px; }
 .aw-ui.aw-locked .aw-panel {
   pointer-events: none;
   opacity: 0.78;
@@ -321,7 +322,25 @@ export const UI_CSS = `
   transition: opacity 0.2s ease, transform 0.2s ease;
 }
 .aw-lock-hint.aw-show { opacity: 1; transform: translate(-50%, 0); }
+:where(.aw-ui:has(.aw-p-compass:not([hidden]):not(:empty))) .aw-lock-hint { top: 64px; }
 .aw-lock-hint[hidden] { display: none; }
+.aw-panel.aw-p-perf-hud {
+  max-height: calc(100dvh - 120px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.aw-ui:has(.aw-p-craft:not([hidden])) .aw-panel.aw-p-perf-hud {
+  max-height: max(180px, calc(100dvh - 210px));
+}
+.aw-ui:has(.aw-p-craft:not([hidden]) .aw-craft-instruments:not([hidden])) .aw-panel.aw-p-perf-hud {
+  max-height: max(180px, calc(100dvh - 388px));
+}
+.aw-ui:has(.aw-privacy-card:not([hidden])) .aw-panel.aw-p-perf-hud {
+  max-height: max(140px, calc(100dvh - 340px));
+}
+.aw-ui:has(.aw-privacy-card:not([hidden])):has(.aw-p-craft:not([hidden]) .aw-craft-instruments:not([hidden])) .aw-panel.aw-p-perf-hud {
+  max-height: max(116px, calc(100dvh - 596px));
+}
 .aw-hud { width: min(26.5em, calc(100dvw - 24px)); font-size: 0.92em; }
 .aw-hud-head {
   display: flex;
