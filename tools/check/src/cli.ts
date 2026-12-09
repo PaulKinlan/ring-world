@@ -1,5 +1,6 @@
 // Runs every repository check. Exit code 1 on any problem. Used by `pnpm check` and CI.
 import { resolve } from 'node:path';
+import { checkContentManifest } from './content-manifest.ts';
 import { checkDecisions } from './decisions.ts';
 import { checkDeterminism } from './determinism.ts';
 import { checkExports } from './exports.ts';
@@ -31,6 +32,7 @@ export function runAll(root: string): string[] {
     ...checkWasmBudget(root),
     ...checkNoInnerHtml(root),
     ...checkNoAwUiHidden(root),
+    ...checkContentManifest(root),
   ];
 }
 
@@ -43,6 +45,6 @@ if (import.meta.main) {
     process.exit(1);
   }
   console.log(
-    'repo checks passed: layers, imports, determinism, task files, wgsl, lockfile, decisions, models, perf-now, exports, wasm-budget, no-innerhtml, no-aw-ui-hidden',
+    'repo checks passed: layers, imports, determinism, task files, wgsl, lockfile, decisions, models, perf-now, exports, wasm-budget, no-innerhtml, no-aw-ui-hidden, content-manifest',
   );
 }

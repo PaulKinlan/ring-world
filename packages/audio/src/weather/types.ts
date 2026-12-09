@@ -73,39 +73,37 @@ export function emptyWeatherParams(): WeatherParams {
 }
 
 export function sanitizeWeatherParams(
-  input: Readonly<Partial<WeatherParams>>,
+  input: Readonly<Partial<WeatherParams>> | null | undefined,
   out: WeatherParams,
 ): WeatherParams {
-  out.rainIntensity = clampFinite(input.rainIntensity, 0, 1, DEFAULT_WEATHER_PARAMS.rainIntensity);
-  out.shelter = clampFinite(input.shelter, 0, 1, DEFAULT_WEATHER_PARAMS.shelter);
-  out.submerged = clampFinite(input.submerged, 0, 1, DEFAULT_WEATHER_PARAMS.submerged);
-  out.airDensity = clampFinite(input.airDensity, 0, 4, DEFAULT_WEATHER_PARAMS.airDensity);
-  out.airThicknessM = clampFinite(
-    input.airThicknessM,
-    0,
-    1e7,
-    DEFAULT_WEATHER_PARAMS.airThicknessM,
-  );
-  out.heightM = clampFinite(input.heightM, -1e6, 1e7, DEFAULT_WEATHER_PARAMS.heightM);
-  out.rainGain = clampFinite(input.rainGain, 0, 2, DEFAULT_WEATHER_PARAMS.rainGain);
-  out.thunderGain = clampFinite(input.thunderGain, 0, 2, DEFAULT_WEATHER_PARAMS.thunderGain);
-  out.mono = Boolean(input.mono ?? DEFAULT_WEATHER_PARAMS.mono);
+  const src = input && typeof input === 'object' ? input : DEFAULT_WEATHER_PARAMS;
+  out.rainIntensity = clampFinite(src.rainIntensity, 0, 1, DEFAULT_WEATHER_PARAMS.rainIntensity);
+  out.shelter = clampFinite(src.shelter, 0, 1, DEFAULT_WEATHER_PARAMS.shelter);
+  out.submerged = clampFinite(src.submerged, 0, 1, DEFAULT_WEATHER_PARAMS.submerged);
+  out.airDensity = clampFinite(src.airDensity, 0, 4, DEFAULT_WEATHER_PARAMS.airDensity);
+  out.airThicknessM = clampFinite(src.airThicknessM, 0, 1e7, DEFAULT_WEATHER_PARAMS.airThicknessM);
+  out.heightM = clampFinite(src.heightM, -1e6, 1e7, DEFAULT_WEATHER_PARAMS.heightM);
+  out.rainGain = clampFinite(src.rainGain, 0, 2, DEFAULT_WEATHER_PARAMS.rainGain);
+  out.thunderGain = clampFinite(src.thunderGain, 0, 2, DEFAULT_WEATHER_PARAMS.thunderGain);
+  out.mono = Boolean(src.mono ?? DEFAULT_WEATHER_PARAMS.mono);
   return out;
 }
 
 export function mergeWeatherParams(
   target: WeatherParams,
-  patch: Readonly<Partial<WeatherParams>>,
+  patch: Readonly<Partial<WeatherParams>> | null | undefined,
 ): WeatherParams {
-  if (patch.rainIntensity !== undefined) target.rainIntensity = patch.rainIntensity;
-  if (patch.shelter !== undefined) target.shelter = patch.shelter;
-  if (patch.submerged !== undefined) target.submerged = patch.submerged;
-  if (patch.airDensity !== undefined) target.airDensity = patch.airDensity;
-  if (patch.airThicknessM !== undefined) target.airThicknessM = patch.airThicknessM;
-  if (patch.heightM !== undefined) target.heightM = patch.heightM;
-  if (patch.rainGain !== undefined) target.rainGain = patch.rainGain;
-  if (patch.thunderGain !== undefined) target.thunderGain = patch.thunderGain;
-  if (patch.mono !== undefined) target.mono = patch.mono;
+  if (patch && typeof patch === 'object') {
+    if (patch.rainIntensity !== undefined) target.rainIntensity = patch.rainIntensity;
+    if (patch.shelter !== undefined) target.shelter = patch.shelter;
+    if (patch.submerged !== undefined) target.submerged = patch.submerged;
+    if (patch.airDensity !== undefined) target.airDensity = patch.airDensity;
+    if (patch.airThicknessM !== undefined) target.airThicknessM = patch.airThicknessM;
+    if (patch.heightM !== undefined) target.heightM = patch.heightM;
+    if (patch.rainGain !== undefined) target.rainGain = patch.rainGain;
+    if (patch.thunderGain !== undefined) target.thunderGain = patch.thunderGain;
+    if (patch.mono !== undefined) target.mono = patch.mono;
+  }
   return sanitizeWeatherParams(target, target);
 }
 

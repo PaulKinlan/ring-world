@@ -66,11 +66,24 @@ export class SnapshotWriter {
   readonly #buffer: SharedArrayBuffer | ArrayBuffer;
 
   constructor(buffer: SharedArrayBuffer | ArrayBuffer, opts: SnapshotWriterOptions) {
+    if (!(buffer instanceof ArrayBuffer) && !isShared(buffer)) {
+      throw new RangeError('SnapshotWriter: expected ArrayBuffer or SharedArrayBuffer');
+    }
+    if (
+      !opts ||
+      typeof opts !== 'object' ||
+      typeof opts.name !== 'string' ||
+      opts.name.length === 0
+    ) {
+      throw new RangeError('SnapshotWriter: expected options with non-empty name');
+    }
     this.#buffer = buffer;
     this.views = snapshotViews(buffer);
     this.shared = isShared(buffer);
     this.#name = opts.name;
-    this.#ports = opts.ports ? opts.ports.slice() : [];
+    this.#ports = Array.isArray(opts.ports)
+      ? opts.ports.filter((p): p is PortLike => p != null && typeof p.postMessage === 'function')
+      : [];
   }
 
   /**
@@ -79,6 +92,9 @@ export class SnapshotWriter {
    * shared mode.
    */
   write<S>(fn: (v: SnapshotViews, s: S) => void, state: S): void {
+    if (typeof fn !== 'function') {
+      throw new RangeError('SnapshotWriter.write: expected writer function');
+    }
     fn(this.views, state);
     if (!this.shared) this.publish();
   }
@@ -121,14 +137,27 @@ export class SnapshotReader {
   readonly #bytes: Uint8Array;
   #received = 0;
 
-  /** Pass the shared buffer, or null to read copies that arrive by `receive` or `listen`. */
-  constructor(source: SharedArrayBuffer | null, opts: SnapshotReaderOptions) {
+  /** Pass the shared buffer (or an in-process ArrayBuffer), or null to read copies that arrive by `receive` or `listen`. */
+  constructor(source: SharedArrayBuffer | ArrayBuffer | null, opts: SnapshotReaderOptions) {
+    if (source !== null && !(source instanceof ArrayBuffer) && !isShared(source)) {
+      throw new RangeError(
+        'SnapshotReader: source must be a SharedArrayBuffer, ArrayBuffer, or null',
+      );
+    }
+    if (
+      !opts ||
+      typeof opts !== 'object' ||
+      typeof opts.name !== 'string' ||
+      opts.name.length === 0
+    ) {
+      throw new RangeError('SnapshotReader: expected options with non-empty name');
+    }
     this.#name = opts.name;
-    this.shared = source !== null;
+    this.shared = source !== null && isShared(source);
     const safeBytes = assertSnapshotBytes('SnapshotReader', opts.bytes);
     if (source !== null && source.byteLength !== safeBytes) {
       throw new RangeError(
-        `SnapshotReader: shared buffer length (${source.byteLength}) does not match expected bytes (${safeBytes})`,
+        `SnapshotReader: buffer length (${source.byteLength}) does not match expected bytes (${safeBytes})`,
       );
     }
     const buffer = source ?? new ArrayBuffer(safeBytes);
@@ -138,6 +167,9 @@ export class SnapshotReader {
 
   /** Runs a layout's read function (for example core's `readView`). False if no consistent read. */
   read<S>(fn: (v: SnapshotViews, out: S) => boolean, out: S): boolean {
+    if (typeof fn !== 'function') {
+      throw new RangeError('SnapshotReader.read: expected reader function');
+    }
     return fn(this.views, out);
   }
 
@@ -154,8 +186,8 @@ export class SnapshotReader {
   /** Takes a copy message meant for this snapshot. Returns false if it was for another one. */
   receive(msg: SnapshotCopy): boolean {
     if (typeof msg !== 'object' || msg === null || msg.name !== this.#name) return false;
-    if (import.meta.env.DEV && msg.v !== PROTOCOL_VERSION) {
-      console.error('[transport] snapshot copy without v: 1', msg);
+    if (msg.v !== PROTOCOL_VERSION) {
+      if (import.meta.env.DEV) console.error('[transport] snapshot copy without v: 1', msg);
       return false;
     }
     // Shared mode: the owner writes the buffer directly; a copy here would make this
@@ -177,8 +209,8 @@ export class SnapshotReader {
    */
   listen(port: PortLike): () => void {
     return listen(port, (ev) => {
-      const m = ev.data as SnapshotCopy | null;
-      if (m && m.type === 'snapshot') this.receive(m);
+      const m = ev?.data as SnapshotCopy | null;
+      if (m && typeof m === 'object' && m.type === 'snapshot') this.receive(m);
     });
   }
 }

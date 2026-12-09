@@ -173,6 +173,7 @@ export class ReflectionsPass implements FrameHookPass {
     resetHistory: boolean;
     frameIndex: number;
     enableWetOpaque: boolean;
+    hasWaterSurface: boolean;
   } = {
     frameUniforms: undefined as unknown as GPUBuffer,
     sceneCopyView: undefined as unknown as GPUTextureView,
@@ -195,6 +196,7 @@ export class ReflectionsPass implements FrameHookPass {
     resetHistory: false,
     frameIndex: 0,
     enableWetOpaque: true,
+    hasWaterSurface: true,
   };
   readonly #copySrc: GPUTexelCopyTextureInfo = { texture: undefined as unknown as GPUTexture };
   readonly #copyDst: GPUTexelCopyTextureInfo = { texture: undefined as unknown as GPUTexture };
@@ -492,6 +494,31 @@ export class ReflectionsPass implements FrameHookPass {
       this.#frameCounter++;
       return;
     }
+    if (
+      opts.hasWaterSurface === false &&
+      ssr.canSkipDryFrame(
+        false,
+        opts.sceneWidth,
+        opts.sceneHeight,
+        opts.quality,
+        this.#tuning.enableWetOpaque && opts.colorViewForWetAdd != null,
+        opts.normalRoughnessView ?? null,
+        opts.resetHistory ?? false,
+        opts.frameIndex,
+      )
+    ) {
+      ssr.drainRetired();
+      if (probe.pendingDispatch) {
+        const pass = opts.encoder.beginComputePass(this.#classifyPassDesc);
+        try {
+          probe.encodeIntoPass(pass);
+        } finally {
+          pass.end();
+        }
+      }
+      this.#frameCounter++;
+      return;
+    }
 
     const so = this.#ssrOpts;
     so.frameUniforms = opts.frameUniforms;
@@ -515,6 +542,7 @@ export class ReflectionsPass implements FrameHookPass {
     so.resetHistory = opts.resetHistory ?? false;
     so.frameIndex = opts.frameIndex;
     so.enableWetOpaque = this.#tuning.enableWetOpaque && opts.colorViewForWetAdd != null;
+    so.hasWaterSurface = opts.hasWaterSurface !== false;
     try {
       ssr.prepare(so as SsrPrepareOptions);
     } finally {

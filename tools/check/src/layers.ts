@@ -1,6 +1,26 @@
 // Packages may depend only on packages of a strictly lower layer (plan section 2).
 import type { Pkg } from './workspace.ts';
 
+const ALLOWED_EXPORT_CONDITIONS = new Set(['default', 'workerd']);
+
+function hasValidExports(p: Pkg): boolean {
+  if (p.exportsEntry !== './src/index.ts' || p.exportKeys.length !== 1 || p.exportKeys[0] !== '.') {
+    return false;
+  }
+  if (p.exportConditions === undefined) return true;
+  const keys = Object.keys(p.exportConditions);
+  if (keys.length === 0) return false;
+  for (const key of keys) {
+    if (!ALLOWED_EXPORT_CONDITIONS.has(key)) return false;
+    if (typeof p.exportConditions[key] !== 'string') return false;
+  }
+  if (p.exportConditions.default !== './src/index.ts') return false;
+  if ('workerd' in p.exportConditions && p.exportConditions.workerd !== './src/workerd.ts') {
+    return false;
+  }
+  return true;
+}
+
 export function checkLayers(pkgs: Pkg[]): string[] {
   const errors: string[] = [];
   const byName = new Map(pkgs.map((p) => [p.name, p]));
@@ -11,8 +31,10 @@ export function checkLayers(pkgs: Pkg[]): string[] {
       errors.push(`${p.name}: missing "arcward": { "layer": N } in package.json`);
       continue;
     }
-    if (p.exportsEntry !== './src/index.ts' || p.exportKeys.length !== 1) {
-      errors.push(`${p.name}: "exports" must map "." to "./src/index.ts" and nothing else`);
+    if (!hasValidExports(p)) {
+      errors.push(
+        `${p.name}: "exports" must map "." to "./src/index.ts" (optionally with a "workerd": "./src/workerd.ts" condition) and nothing else`,
+      );
     }
     for (const d of p.deps) {
       const dep = byName.get(d);

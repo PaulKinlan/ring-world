@@ -170,7 +170,12 @@ export class CraftAudioVoice {
     params: Readonly<Partial<CraftAudioParams>>,
     outFrame?: CraftAudioFrame,
   ): Readonly<CraftAudioFrame> {
-    if (!left || !Number.isFinite(n) || n <= 0) {
+    if (
+      !(left instanceof Float32Array) ||
+      (right !== null && !(right instanceof Float32Array)) ||
+      !Number.isFinite(n) ||
+      n <= 0
+    ) {
       return this.#writeFrame(
         this.#frame.engineLevel,
         this.#frame.slipstreamLevel,

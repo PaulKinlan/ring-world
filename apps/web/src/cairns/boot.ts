@@ -30,6 +30,7 @@ import {
 } from '@arcward/ui';
 import { heightAt, type RingContext } from '@arcward/worldgen';
 import type { App } from '../app.ts';
+import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
 import { buildCairnPermalink, parseCairnPermalinkParam } from './permalink.ts';
 import {
@@ -89,51 +90,42 @@ function safeCall(fn: (() => void) | null | undefined): void {
   }
 }
 
-function isEditableTarget(target: EventTarget | null | undefined): boolean {
-  const el = target as HTMLElement | null | undefined;
-  if (!el) return false;
-  if (el.isContentEditable) return true;
-  const tag = el.tagName;
-  if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
-  if (tag === 'INPUT') {
-    const type = (el as HTMLInputElement).type;
-    return type !== 'range' && type !== 'button' && type !== 'checkbox' && type !== 'radio';
-  }
-  return false;
-}
-
 /**
  * Returns true when `KeyB` must be ignored because IME composition is active, a modal dialog is
  * open, an editable input has focus (including Shadow DOM targets), modifier/repeat keys are held,
  * or clean-view mode (`.aw-clean`) is active.
  */
 export function shouldIgnoreCairnHotkey(e: KeyboardEvent, doc: Document): boolean {
-  if (e.defaultPrevented || e.repeat || e.isComposing) return true;
+  if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return true;
   if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return true;
-  const rawTarget =
-    typeof e.composedPath === 'function' ? (e.composedPath()[0] ?? undefined) : undefined;
+  let rawTarget: EventTarget | undefined;
+  if (typeof e.composedPath === 'function') {
+    try {
+      rawTarget = e.composedPath()[0] ?? undefined;
+    } catch {
+      rawTarget = undefined;
+    }
+  }
   if (
-    isEditableTarget(rawTarget) ||
-    isEditableTarget(e.target) ||
-    isEditableTarget(doc?.activeElement)
+    isEditableKeyTarget(rawTarget) ||
+    isEditableKeyTarget(e.target) ||
+    isEditableKeyTarget(doc?.activeElement)
   ) {
     return true;
   }
-  try {
-    if (
-      doc.querySelector('dialog[open]') !== null ||
-      doc.querySelector('[aria-modal="true"]:not([hidden])') !== null
-    ) {
-      return true;
+  if (hasOpenModalDialog(doc)) return true;
+  if (doc?.documentElement?.classList?.contains('aw-clean')) return true;
+  if (typeof doc?.querySelector === 'function') {
+    try {
+      if (
+        doc.querySelector('[aria-modal="true"]:not([hidden])') !== null ||
+        doc.querySelector('.aw-ui.aw-clean') !== null
+      ) {
+        return true;
+      }
+    } catch {
+      return false;
     }
-    if (
-      doc.documentElement?.classList?.contains('aw-clean') ||
-      doc.querySelector('.aw-ui.aw-clean') !== null
-    ) {
-      return true;
-    }
-  } catch {
-    return false;
   }
   return false;
 }

@@ -8,6 +8,8 @@ export interface Pkg {
   layer: number | undefined;
   deps: string[]; // workspace package names this one declares
   exportsEntry: string | undefined;
+  /** Conditional map under exports['.'] when '.' is a condition object (e.g. `{ workerd, default }`). */
+  exportConditions?: Record<string, unknown> | undefined;
   /** Every key of the export map ('.' for a plain string). */
   exportKeys: string[];
 }
@@ -28,10 +30,21 @@ export function readWorkspace(root: string): Pkg[] {
         arcward?: { layer?: number };
         dependencies?: Record<string, string>;
         devDependencies?: Record<string, string>;
-        exports?: Record<string, string> | string;
+        exports?: Record<string, unknown> | string;
       };
       const all = { ...json.dependencies, ...json.devDependencies };
       const exp = json.exports;
+      const dot = typeof exp === 'string' ? exp : exp?.['.'];
+      const exportConditions =
+        dot !== null && typeof dot === 'object' && !Array.isArray(dot)
+          ? (dot as Record<string, unknown>)
+          : undefined;
+      const exportsEntry =
+        typeof dot === 'string'
+          ? dot
+          : exportConditions && typeof exportConditions.default === 'string'
+            ? exportConditions.default
+            : undefined;
       pkgs.push({
         name: json.name,
         dir: `${group}/${entry.name}`,
@@ -39,7 +52,8 @@ export function readWorkspace(root: string): Pkg[] {
         deps: Object.keys(all)
           .filter((d) => d.startsWith('@arcward/'))
           .sort(),
-        exportsEntry: typeof exp === 'string' ? exp : exp?.['.'],
+        exportsEntry,
+        exportConditions,
         exportKeys: typeof exp === 'string' ? ['.'] : Object.keys(exp ?? {}),
       });
     }
