@@ -163,6 +163,18 @@ function clampI32Codec(v: number): number {
   return Math.trunc(v) | 0;
 }
 
+const EMPTY_WASM_TICK: CrashReplayTick = {
+  buttons: 0,
+  moveX: 0,
+  moveY: 0,
+  dLookX: 0,
+  dLookY: 0,
+  dWheel: 0,
+  dJumpPresses: 0,
+  dFlyTogglePresses: 0,
+  dSurveyPresses: 0,
+};
+
 /**
  * Encodes `ticks` (prefix-trimmed via binary search inside WASM to fit `tickBudget`) after
  * `anchorBytes` and returns the base64url ASCII string, OR returns `null` if WASM is disabled
@@ -188,7 +200,8 @@ export function tryEncodeCrashReplayWasm(
   const ticksI32 = kernel.ticksI32;
   const ticksF32 = kernel.ticksF32;
   for (let i = 0; i < ticks.length; i++) {
-    const t = ticks[i] as CrashReplayTick;
+    const raw = ticks[i] as CrashReplayTick | null | undefined;
+    const t = raw && typeof raw === 'object' ? raw : EMPTY_WASM_TICK;
     const buttons = Number.isFinite(t.buttons) ? (t.buttons >>> 0) & 0xffff : 0;
     const moveX = Math.max(-128, Math.min(127, Number.isFinite(t.moveX) ? Math.trunc(t.moveX) : 0));
     const moveY = Math.max(-128, Math.min(127, Number.isFinite(t.moveY) ? Math.trunc(t.moveY) : 0));

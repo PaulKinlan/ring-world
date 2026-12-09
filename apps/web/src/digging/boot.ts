@@ -128,16 +128,33 @@ export interface AttachDiggingOptions extends DiggingStoreOptions {
  * controls, open modal `<dialog>`s, and `.aw-clean` screenshot/presentation mode.
  */
 export function shouldIgnoreDiggingHotkey(e: KeyboardEvent, doc: Document): boolean {
-  if (e.defaultPrevented || e.repeat) return true;
+  if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return true;
   if (e.ctrlKey || e.metaKey || e.altKey) return true;
   if (e.code !== DIG_HOTKEY_CODE) return true;
-  if (isEditableKeyTarget(e.target) || isEditableKeyTarget(doc.activeElement)) return true;
-  if (hasOpenModalDialog(doc)) return true;
-  if (
-    doc.documentElement?.classList?.contains('aw-clean') ||
-    doc.querySelector?.('.aw-ui.aw-clean') !== null
-  ) {
+  let pathTarget: EventTarget | undefined;
+  if (typeof e.composedPath === 'function') {
+    try {
+      pathTarget = e.composedPath()[0] ?? undefined;
+    } catch {
+      pathTarget = undefined;
+    }
+  }
+  if (isEditableKeyTarget(pathTarget ?? e.target) || isEditableKeyTarget(doc?.activeElement)) {
     return true;
+  }
+  if (hasOpenModalDialog(doc)) return true;
+  if (doc?.documentElement?.classList?.contains('aw-clean')) return true;
+  if (typeof doc?.querySelector === 'function') {
+    try {
+      if (
+        doc.querySelector('[aria-modal="true"]:not([hidden])') !== null ||
+        doc.querySelector('.aw-ui.aw-clean') !== null
+      ) {
+        return true;
+      }
+    } catch {
+      return false;
+    }
   }
   return false;
 }
@@ -815,7 +832,7 @@ export function attachDiggingBridge(
     if (stopped) return;
     if (activeRingKey.length > 0 && dirtyPersistence) {
       persistCurrentRing();
-      void store.flush();
+      void store.flush().catch(() => {});
     }
     const prevKey = activeRingKey;
     activeSpec = next.spec;
@@ -884,11 +901,18 @@ export function attachDiggingBridge(
       if (ownsSender) {
         renderSender?.close();
       }
-      void store.flush().finally(() => {
-        if (ownsStore) {
-          store.dispose();
-        }
-      });
+      void store
+        .flush()
+        .catch(() => {})
+        .finally(() => {
+          if (ownsStore) {
+            try {
+              store.dispose();
+            } catch {
+              // Isolate dispose errors during teardown.
+            }
+          }
+        });
     },
   };
 }

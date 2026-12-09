@@ -19,7 +19,7 @@ import {
   VIRTUAL_CODES,
   type VirtualAction,
 } from './bindings.ts';
-import { type GamepadOptions, PAD_CODES, shapeStick } from './gamepad.ts';
+import { type GamepadOptions, PAD, PAD_CODES, shapeStick } from './gamepad.ts';
 import { createWheelLimiter } from './wheel.ts';
 
 export interface DragLookOptions {
@@ -40,6 +40,11 @@ export interface TouchOptions {
   deadZone?: number;
   /** Multiplier applied to right-zone touch drag deltas into lookAccum. Default: 1.4. */
   lookScale?: number;
+  /**
+   * Normalized left-stick deflection threshold (`0..1`) beyond which touch movement
+   * automatically engages sprint (`INPUT_BUTTONS.run`). Default: `0.85`. Set `0` or `>= 1` to disable.
+   */
+  autoSprintThreshold?: number;
 }
 
 /** Where the floating move stick is, for drawing it: viewport CSS px (clientX/clientY). */
@@ -52,6 +57,8 @@ export interface TouchStickState {
   x: number;
   y: number;
   radiusPx: number;
+  /** True while the thumb is pushed into the outer auto-sprint ring (`> autoSprintThreshold`). */
+  sprinting?: boolean;
 }
 
 export interface InputOptions {
@@ -121,6 +128,7 @@ const IDX = {
   back: ACTIONS.indexOf('moveBack'),
   left: ACTIONS.indexOf('moveLeft'),
   right: ACTIONS.indexOf('moveRight'),
+  run: ACTIONS.indexOf('run'),
   flyToggle: ACTIONS.indexOf('flyToggle'),
   survey: ACTIONS.indexOf('survey'),
   release: ACTIONS.indexOf('releasePointer'),
@@ -243,6 +251,15 @@ export function startInput(
   const deadZone = deadZoneOr(pad?.deadZone, 0.15);
   const lookSpeed = nonNegFiniteOr(pad?.lookSpeed, 1200);
   const lookCurve = positiveFiniteOr(pad?.lookCurve, 2);
+  const padSprintToggle = pad?.sprintToggle ?? true;
+  const padTriggerThreshold =
+    pad?.triggerThreshold !== undefined &&
+    Number.isFinite(pad.triggerThreshold) &&
+    pad.triggerThreshold > 0 &&
+    pad.triggerThreshold <= 1
+      ? pad.triggerThreshold
+      : 0.35;
+  const PAD_SPRINT_NEUTRAL_RELEASE_MS = 300;
   const nav = win.navigator;
   const getGamepads =
     pad?.getGamepads ?? (() => (nav.getGamepads ? nav.getGamepads() : ([] as Gamepad[])));
@@ -258,6 +275,8 @@ export function startInput(
   let padMoveY = 0;
   /** Pad buttons down at the last poll, one bit per standard index. */
   let padMask = 0;
+  let padSprintLatched = false;
+  let padNeutralSinceMs = -1;
   let lastPollMs = -1;
   const stickOut = { x: 0, y: 0 };
   const wheel = createWheelLimiter();
@@ -272,12 +291,17 @@ export function startInput(
       : 56;
   const touchDeadZone = deadZoneOr(touch?.deadZone, 0.15);
   const touchLookScale = nonNegFiniteOr(touch?.lookScale, 1.4);
+  const touchAutoSprintThreshold =
+    touch?.autoSprintThreshold !== undefined && Number.isFinite(touch.autoSprintThreshold)
+      ? touch.autoSprintThreshold
+      : 0.85;
   let leftId = -1;
   let rightId = -1;
   let rightLastX = 0;
   let rightLastY = 0;
   let touchMoveX = 0;
   let touchMoveY = 0;
+  let touchAutoSprinting = false;
   const stick: TouchStickState = {
     active: false,
     originX: 0,
@@ -285,6 +309,7 @@ export function startInput(
     x: 0,
     y: 0,
     radiusPx: stickRadius,
+    sprinting: false,
   };
   const stickListeners = new Set<(s: Readonly<TouchStickState>) => void>();
   const prevTouchAction = target.style?.touchAction ?? '';
@@ -363,6 +388,7 @@ export function startInput(
   function publish(timeMs: number): void {
     let buttons = locked ? INPUT_BUTTONS.pointerLocked : 0;
     for (let i = 0; i < BITS.length; i++) if (down(i)) buttons |= BITS[i] ?? 0;
+    if (touchAutoSprinting || padSprintLatched) buttons |= INPUT_BUTTONS.run;
     state.buttons = buttons;
     state.moveX = clamp1(
       (down(IDX.right) ? 1 : 0) - (down(IDX.left) ? 1 : 0) + padMoveX + touchMoveX,
@@ -417,7 +443,9 @@ export function startInput(
     leftId = -1;
     touchMoveX = 0;
     touchMoveY = 0;
+    touchAutoSprinting = false;
     stick.active = false;
+    stick.sprinting = false;
     releaseCapture(id);
     emitStick();
   }
@@ -442,8 +470,16 @@ export function startInput(
       stick.y = y;
       touchMoveX = 0;
       touchMoveY = 0;
+      touchAutoSprinting = false;
+      stick.sprinting = false;
       return;
     }
+    const rawNorm = d / stickRadius;
+    touchAutoSprinting =
+      touchAutoSprintThreshold > 0 &&
+      touchAutoSprintThreshold < 1 &&
+      rawNorm > touchAutoSprintThreshold;
+    stick.sprinting = touchAutoSprinting;
     if (d > stickRadius) {
       // The stick follows a thumb that runs past its edge, so turning back answers at once.
       const k = (d - stickRadius) / d;
@@ -589,7 +625,11 @@ export function startInput(
     padMask = 0;
     padMoveX = 0;
     padMoveY = 0;
+    padSprintLatched = false;
+    padNeutralSinceMs = -1;
     lastPollMs = -1;
+    touchAutoSprinting = false;
+    stick.sprinting = false;
     endLeft();
     endRight();
     wheel.reset();
@@ -614,6 +654,11 @@ export function startInput(
         padMask = 0;
         changed = true;
       }
+      if (padSprintLatched) {
+        padSprintLatched = false;
+        changed = true;
+      }
+      padNeutralSinceMs = -1;
       lastPollMs = -1;
       if (changed) publish(Number.isFinite(timeMs) ? timeMs : performance.now());
       return;
@@ -632,7 +677,16 @@ export function startInput(
       any = true;
       const b = p.buttons;
       if (b) {
-        for (let j = 0; j < b.length && j < 32; j++) if (b[j]?.pressed) mask |= 1 << j;
+        for (let j = 0; j < b.length && j < 32; j++) {
+          const btn = b[j];
+          if (!btn) continue;
+          const analogTrigger =
+            (j === PAD.lt || j === PAD.rt) &&
+            typeof btn.value === 'number' &&
+            Number.isFinite(btn.value) &&
+            btn.value >= padTriggerThreshold;
+          if (btn.pressed || analogTrigger) mask |= 1 << j;
+        }
       }
       // Several pads add up, so a second pad or a handheld's built-in one both work.
       const a = p.axes;
@@ -669,19 +723,46 @@ export function startInput(
       state.lookAccumY = addFinite(state.lookAccumY, stickOut.y * lookSpeed * dt);
       changed = true;
     }
+    const nowT = validTime ? timeMs : performance.now();
     const diff = mask ^ padMask;
+    const l3Actions = map.get(PAD_CODES[PAD.leftStick] ?? '');
+    const l3IsRunToggle = padSprintToggle && l3Actions?.length === 1 && l3Actions[0] === IDX.run;
     if (diff !== 0) {
       for (let j = 0; j < 32; j++) {
         const bit = 1 << j;
         if (!(diff & bit)) continue;
+        if (j === PAD.leftStick && l3IsRunToggle) {
+          if (mask & bit) {
+            padSprintLatched = !padSprintLatched;
+            padNeutralSinceMs = padSprintLatched && padMoveX === 0 && padMoveY === 0 ? nowT : -1;
+            changed = true;
+          }
+          continue;
+        }
         const code = PAD_CODES[j] ?? '';
-        if (mask & bit) press(code, validTime ? timeMs : performance.now(), false);
-        else release(code, validTime ? timeMs : performance.now(), false);
+        if (mask & bit) press(code, nowT, false);
+        else release(code, nowT, false);
       }
       padMask = mask;
       changed = true;
     }
-    if (changed) publish(validTime ? timeMs : performance.now());
+    if (!any && padSprintLatched) {
+      padSprintLatched = false;
+      padNeutralSinceMs = -1;
+      changed = true;
+    } else if (padSprintLatched) {
+      if (padMoveX === 0 && padMoveY === 0) {
+        if (padNeutralSinceMs < 0 || nowT < padNeutralSinceMs) padNeutralSinceMs = nowT;
+        else if (nowT - padNeutralSinceMs >= PAD_SPRINT_NEUTRAL_RELEASE_MS) {
+          padSprintLatched = false;
+          padNeutralSinceMs = -1;
+          changed = true;
+        }
+      } else {
+        padNeutralSinceMs = -1;
+      }
+    }
+    if (changed) publish(nowT);
   }
 
   // Poll on animation frames only while a pad is connected, so a page with no pad does
@@ -851,8 +932,10 @@ export function startInput(
       stick.originY = e.clientY;
       stick.x = e.clientX;
       stick.y = e.clientY;
+      stick.sprinting = false;
       touchMoveX = 0;
       touchMoveY = 0;
+      touchAutoSprinting = false;
       capture(e.pointerId);
       emitStick();
     } else if (!left && rightId === -1) {

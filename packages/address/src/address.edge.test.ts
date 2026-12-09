@@ -1,6 +1,13 @@
 import type { WorldAddress } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
-import { formatAddress, parseAddress } from './address.ts';
+import {
+  formatAddress,
+  isSharedAddress,
+  parseAddress,
+  toggleSharedAddress,
+  toSharedAddress,
+  toUntouchedAddress,
+} from './address.ts';
 import { featureName } from './feature-names.ts';
 import { normaliseRingName, randomRingName } from './names.ts';
 import { decodeSector } from './sector.ts';
@@ -226,5 +233,41 @@ describe('review edge cases', () => {
 
     expect(randomRingName(null as unknown as () => number)).toBe('baba-baba');
     expect(typeof featureName(123 as unknown as string, 7)).toBe('string');
+  });
+
+  it('guards /w/ empty segments, control chars, non-boolean shared values, and invalid helper inputs', () => {
+    expect(parseAddress('/w//tavu-mirel')).toEqual({ error: 'empty path segment' });
+    expect(parseAddress('/w/x//tavu-mirel')).toEqual({ error: 'empty path segment' });
+    expect(parseAddress('/w/amber\x00hollow')).toHaveProperty('error');
+    expect(ok('/w/x/tavu-mirel/')).toEqual({
+      ring: 'x',
+      shared: true,
+      sector: 'tavu-mirel',
+      overrides: {},
+      flags: [],
+    });
+
+    // Non-boolean truthy shared values do not accidentally emit /w/ links.
+    expect(
+      formatAddress({
+        ring: 'amber-hollow',
+        shared: 'yes' as unknown as boolean,
+        overrides: {},
+        flags: [],
+      }),
+    ).toBe('/r/amber-hollow');
+    expect(isSharedAddress(null)).toBe(false);
+    expect(isSharedAddress(undefined)).toBe(false);
+    expect(
+      isSharedAddress({
+        ring: 'amber-hollow',
+        shared: 1 as unknown as boolean,
+        overrides: {},
+        flags: [],
+      }),
+    ).toBe(false);
+    expect(() => toSharedAddress(null as unknown as WorldAddress)).toThrow(RangeError);
+    expect(() => toUntouchedAddress(null as unknown as WorldAddress)).toThrow(RangeError);
+    expect(() => toggleSharedAddress(null as unknown as WorldAddress)).toThrow(RangeError);
   });
 });

@@ -41,11 +41,11 @@ export const defaultBindings: Bindings = {
   moveBack: ['KeyS', 'ArrowDown'],
   moveLeft: ['KeyA', 'ArrowLeft'],
   moveRight: ['KeyD', 'ArrowRight'],
-  run: ['ShiftLeft', 'ShiftRight', padCode(PAD.leftStick)],
+  run: ['ShiftLeft', 'ShiftRight', padCode(PAD.leftStick), padCode(PAD.rt)],
   jump: ['Space', padCode(PAD.a)],
   flyToggle: ['KeyF', padCode(PAD.y)],
   survey: ['KeyE', padCode(PAD.x)],
-  crouch: ['ControlLeft', 'KeyC', padCode(PAD.b)],
+  crouch: ['ControlLeft', 'KeyC', padCode(PAD.b), padCode(PAD.lt)],
   releasePointer: ['Escape'],
   speedUp: ['BracketRight', 'Equal', padCode(PAD.up)],
   speedDown: ['BracketLeft', 'Minus', padCode(PAD.down)],
@@ -75,7 +75,7 @@ export const keyboardLookBindings: Bindings = {
 };
 
 /** Buttons that on-screen controls can press, through `InputHandle.setVirtualAction`. */
-export type VirtualAction = 'survey' | 'jump' | 'flyToggle' | 'crouch';
+export type VirtualAction = 'survey' | 'jump' | 'flyToggle' | 'crouch' | 'run';
 
 /** The code each virtual action is pressed under, so it never cancels a held physical key. */
 export const VIRTUAL_CODES: Readonly<Record<VirtualAction, string>> = {
@@ -83,6 +83,7 @@ export const VIRTUAL_CODES: Readonly<Record<VirtualAction, string>> = {
   jump: 'VirtualJump',
   flyToggle: 'VirtualFlyToggle',
   crouch: 'VirtualCrouch',
+  run: 'VirtualRun',
 };
 
 /** How far one speedUp/speedDown press moves wheelAccum: one ordinary wheel notch. */

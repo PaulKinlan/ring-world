@@ -9,7 +9,7 @@ import { fromAbsS, TILE_BASE_M } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { A11Y_SETTINGS_CHANGE_EVENT, AUDIO_SOUNDSCAPE_CUE_EVENT } from '@arcward/ui';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import { AUDIO_A11Y_SETTINGS_EVENT, AUDIO_CAPTIONS_CUE_EVENT } from '../audio/a11y-bridge.ts';
 import {
@@ -322,7 +322,7 @@ describe('building/boot (#1382)', () => {
       () => {
         for (let i = 0; i < 40; i++) ctrl.packNow();
       },
-      { rounds: 5, warmups: 1, pauseMs: 10 },
+      { rounds: 5, warmups: 1, pauseMs: 5 },
     );
     const perPackMs = m.normalisedMs / 40;
     console.info(
@@ -540,7 +540,7 @@ describe('building/boot (#1382)', () => {
         for (let i = 0; i < 40; i++)
           computeBuildingAcoustics(parts512, shelter, spec, viewPos, false);
       },
-      { rounds: 5, warmups: 1, pauseMs: 10 },
+      { rounds: 5, warmups: 1, pauseMs: 5 },
     );
     const perCallMs = m.normalisedMs / 40;
     console.info(
@@ -672,12 +672,10 @@ describe('building/boot (#1382)', () => {
 
     ctrl.placePartAt('stone-wall', { ts0: 0, s: 10, u: 0, h: 10 }, 0);
     ctrl.placePartAt('roof-slate', { ts0: 0, s: 12, u: 0, h: 12 }, 90);
-    await new Promise((r) => setTimeout(r, 20));
-    expect(received.at(-1)?.count).toBe(2);
+    await vi.waitFor(() => expect(received.at(-1)?.count).toBe(2), { interval: 1 });
 
     ctrl.stop();
-    await new Promise((r) => setTimeout(r, 20));
-    expect(received.at(-1)).toBeNull();
+    await vi.waitFor(() => expect(received.at(-1)).toBeNull(), { interval: 1 });
     channel.port2.close();
   });
 

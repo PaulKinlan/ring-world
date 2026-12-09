@@ -1,14 +1,22 @@
 // Public exports for packages/sim/src/digging (#1495, #2049).
 export {
   DEFAULT_MAX_EDIT_HISTORY,
+  DIG_AUTHOR_LOCAL,
+  DIG_MAX_AUTHOR_LEN,
   DIG_SNAPSHOT_VERSION,
+  type DigAuthorKind,
+  type DigEditAuthorOptions,
   type DigEditEntry,
   DigEditLog,
+  type DigRollbackResult,
   type DigSnapshot,
   type DigUndoResult,
   exportDigSnapshot,
   importDigSnapshot,
+  type ReplayDigOptions,
   replayEdits,
+  sanitizeDigAuthor,
+  sanitizeDigAuthorKind,
 } from './edit-log.ts';
 export {
   DIG_ANCHOR_OFFSET_M,
@@ -43,5 +51,6 @@ export {
   applyDigOp,
   exportWorldDigSnapshot,
   importWorldDigSnapshot,
+  rollbackWorldDigByAuthor,
   undoWorldDig,
 } from './system.ts';

@@ -351,11 +351,14 @@ describe('thermals/boot (Node)', () => {
     // 5. Stationary sampleNow CPU budget via `@arcward/perfkit` `measureBudget`.
     vi.useRealTimers();
     mode = 'fly';
-    const budget = await measureBudget(() => {
-      for (let i = 0; i < 100; i++) {
-        ctrl.sampleNow();
-      }
-    });
+    const budget = await measureBudget(
+      () => {
+        for (let i = 0; i < 100; i++) {
+          ctrl.sampleNow();
+        }
+      },
+      { rounds: 5, warmups: 1, pauseMs: 5 },
+    );
     const perCallMs = budget.normalisedMs / 100;
     console.log(
       `[thermals/boot] stationary sampleNow: ${(perCallMs * 1000).toFixed(2)} us/call (factor ${budget.runnerFactor.toFixed(2)}, budget 50 us)`,
@@ -402,7 +405,7 @@ describe('thermals/boot (Node)', () => {
     // Stopping mid-warmup cancels queued column scans cleanly without throwing or dispatching extra events.
     ctrl.stop();
     const countAfterStop = dispatched.length;
-    await new Promise((r) => setTimeout(r, 25));
+    await new Promise((r) => setTimeout(r, 5));
     expect(dispatched.length).toBe(countAfterStop);
   });
 

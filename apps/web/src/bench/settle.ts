@@ -5,6 +5,15 @@ import { type ObsRecord, tilesMetric } from '@arcward/core';
 import { isSoftwareAdapterInfo } from './collect.ts';
 import type { BenchAdapterInfo } from './types.ts';
 
+/** Default first-frame timeout for hardware shot captures (ms). */
+export const SHOT_FIRST_FRAME_BASE_MS = 30_000;
+/** Generous first-frame timeout for CPU-bound software WebGPU adapters under parallel CI (ms, #2310). */
+export const SHOT_FIRST_FRAME_SOFTWARE_MS = 90_000;
+/** Minimum allowed explicit `?firstFrameTimeoutMs=` override (ms). */
+export const SHOT_FIRST_FRAME_MIN_MS = 1_000;
+/** Hard ceiling for explicit `?firstFrameTimeoutMs=` override (ms). */
+export const SHOT_FIRST_FRAME_MAX_MS = 240_000;
+
 /** Default base settle timeout for comparison captures (ms). */
 export const SHOT_SETTLE_BASE_MS = 120_000;
 /** Base settle timeout when `?fullSettle=1` requests 100% upload drain (ms). */
@@ -61,6 +70,41 @@ const UPLOADED_METRIC = tilesMetric('uploaded');
 
 function positiveOr(value: number | undefined, fallback: number): number {
   return value !== undefined && Number.isFinite(value) && value > 0 ? value : fallback;
+}
+
+function hasAdapterMetadata(adapter: BenchAdapterInfo | undefined): adapter is BenchAdapterInfo {
+  if (!adapter || typeof adapter !== 'object') return false;
+  return Boolean(
+    adapter.vendor?.trim() ||
+      adapter.architecture?.trim() ||
+      adapter.description?.trim() ||
+      adapter.device?.trim(),
+  );
+}
+
+/**
+ * Resolves the shot-only `firstFrame` wait deadline (`apps/web/src/bench/entry.ts`, #2310).
+ * Honors an explicit finite `?firstFrameTimeoutMs=` query override (clamped to `[1 s, 240 s]`),
+ * otherwise grants `90 s` on known software WebGPU adapters (SwiftShader/llvmpipe under parallel
+ * CI pipeline compilation) and `30 s` on hardware adapters.
+ */
+export function resolveShotFirstFrameTimeoutMs(
+  rawParam: string | null | undefined,
+  adapter?: BenchAdapterInfo,
+): number {
+  if (typeof rawParam === 'string' && rawParam.trim().length > 0) {
+    const parsed = Number(rawParam);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return Math.max(
+        SHOT_FIRST_FRAME_MIN_MS,
+        Math.min(SHOT_FIRST_FRAME_MAX_MS, Math.round(parsed)),
+      );
+    }
+  }
+  if (hasAdapterMetadata(adapter) && isSoftwareAdapterInfo(adapter)) {
+    return SHOT_FIRST_FRAME_SOFTWARE_MS;
+  }
+  return SHOT_FIRST_FRAME_BASE_MS;
 }
 
 /** Creates a deterministic terrain-tile settle tracker for `apps/web/src/bench/entry.ts`. */

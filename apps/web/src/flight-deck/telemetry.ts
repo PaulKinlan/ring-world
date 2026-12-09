@@ -218,8 +218,15 @@ export function computeFlightDeckTelemetry(input: FlightDeckInput): FlightDeckTe
     atmoBaseDensity <= 0
       ? 0
       : clamp(atmoBaseDensity * dexp(-Math.max(0, altMslM) / Math.max(1, scaleHeightM)), 0, 4);
+  const hasLiveCraftAir =
+    input.craft != null &&
+    (input.craft.mounted === true ||
+      input.craft.tier !== 'none' ||
+      (typeof input.craft.airDensity === 'number' && input.craft.airDensity > 0));
   const airDensity = normZero(
-    input.craft ? clamp(finiteOr(input.craft.airDensity, computedDensity), 0, 4) : computedDensity,
+    hasLiveCraftAir
+      ? clamp(finiteOr(input.craft?.airDensity, computedDensity), 0, 4)
+      : computedDensity,
   );
 
   const tropoFrac = clamp(Math.max(0, altMslM) / STRATO_ALT_M, 0, 1);

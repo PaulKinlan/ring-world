@@ -9,7 +9,12 @@ import { seedWorkerDetmath } from '../integration/detmath-seed.ts';
 import { startSkeleton } from '../skeleton/wire.ts';
 import { isSoftwareAdapterInfo } from './collect.ts';
 import { attachBench } from './harness.ts';
-import { createShotSettleTracker, SHOT_SETTLE_BASE_MS, SHOT_SETTLE_FULL_MS } from './settle.ts';
+import {
+  createShotSettleTracker,
+  resolveShotFirstFrameTimeoutMs,
+  SHOT_SETTLE_BASE_MS,
+  SHOT_SETTLE_FULL_MS,
+} from './settle.ts';
 import type { BenchAdapterInfo } from './types.ts';
 
 const benchWorkers: WorkerFactory = (kind, index) => {
@@ -138,11 +143,28 @@ if (params.has('bench')) {
       const ok = await app.started;
       if (!ok) throw new Error('app failed to start');
       app.setQuality(quality);
+      const firstFrameTimeoutMs = resolveShotFirstFrameTimeoutMs(
+        params.get('firstFrameTimeoutMs'),
+        adapter,
+      );
+      let firstFrameTimer: ReturnType<typeof setTimeout> | null = null;
       const firstFrameMs = await Promise.race([
         app.firstFrame,
-        new Promise<null>((r) => setTimeout(() => r(null), 30_000)),
-      ]);
-      await new Promise((r) => setTimeout(r, settleMs));
+        new Promise<null>((r) => {
+          firstFrameTimer = setTimeout(() => {
+            firstFrameTimer = null;
+            r(null);
+          }, firstFrameTimeoutMs);
+        }),
+      ]).finally(() => {
+        if (firstFrameTimer !== null) {
+          clearTimeout(firstFrameTimer);
+          firstFrameTimer = null;
+        }
+      });
+      if (firstFrameMs !== null) {
+        await new Promise((r) => setTimeout(r, settleMs));
+      }
       const beforeWait = tracker.snapshot();
       if (
         firstFrameMs !== null &&

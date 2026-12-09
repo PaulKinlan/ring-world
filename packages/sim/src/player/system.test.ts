@@ -270,7 +270,7 @@ describe('player system', () => {
           stepWorld(w, systems, acc, consumed);
         }
       },
-      { rounds: 3, warmups: 0 },
+      { rounds: 3, warmups: 0, pauseMs: 5 },
     );
     const perTickMs = m.normalisedMs / n;
     console.log(
