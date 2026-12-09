@@ -25,7 +25,7 @@ struct BloomStepParams {
 @group(0) @binding(4) var baseTex: texture_2d<f32>;
 
 fn sanitizeHdr(c: vec3<f32>) -> vec3<f32> {
-  return clamp(max(c, vec3<f32>(0.0)), vec3<f32>(0.0), MAX_FP16);
+  return min(max(c, vec3<f32>(0.0)), MAX_FP16);
 }
 
 fn karisWeight(c: vec3<f32>, baseWeight: f32, strength: f32) -> f32 {
