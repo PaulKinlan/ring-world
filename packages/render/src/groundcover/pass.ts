@@ -87,9 +87,6 @@ const GC_PARAMS_WIND_HOOKED =
   '  wind: vec4<f32>,\n  prevWind: vec4<f32>,\n  windOrigin: vec4<f32>,';
 const GC_POS_ANCHOR = '  @builtin(position) pos: vec4<f32>,';
 const GC_POS_INVARIANT = '  @invariant @builtin(position) pos: vec4<f32>,';
-const GC_VOUT_ANCHOR = '  @location(3) shading: vec4<f32>,';
-const GC_VOUT_HOOKED =
-  '  @location(3) shading: vec4<f32>,\n  @location(4) prevCamRelPos: vec3<f32>,';
 const GC_WIND_ANCHOR = [
   '  let wpS = bladeS + localS;',
   '  let wpU = bladeU + localU;',
@@ -101,34 +98,7 @@ const GC_WIND_HOOKED = [
   '  let wpS = bladeS + localS + sharedWind.x;',
   '  let wpU = bladeU + localU + sharedWind.y;',
   '  let wpH = groundH + slopeLift + localH + sharedWind.z;',
-  '  let pWindStr = params.prevWind.w;',
-  '  let pWindArg = params.prevWind.xyz + bladeS * WIND_KS + bladeU * WIND_KU;',
-  '  let pGust = sin(pWindArg.x);',
-  '  let pWave = sin(pWindArg.y + pGust * 1.35);',
-  '  let pFlutter = cos(pWindArg.z) * 0.2;',
-  '  let pWindDisp = (0.24 + 0.22 * br0 + (pWave * 0.22 + pFlutter * 0.08) * pWindStr) * lv * lv * bladeHeight;',
-  '  let pFrameWind = vec4<f32>(frame.wind.xy, frame.wind.z, frame.wind.w - params.worldParams.w);',
-  '  let pSharedWind = windBladeDisplacement(windWorldSU, bladeHeight, lv, 1.0, angleU, pFrameWind);',
-  '  let pWpS = bladeS + across.x * side * w + facing.x * pWindDisp + pSharedWind.x;',
-  '  let pWpU = bladeU + across.y * side * w + facing.y * pWindDisp + pSharedWind.y;',
-  '  let pWpH = groundH + slopeLift + localH + pSharedWind.z;',
-  '  let pDsCam = pWpS - frame.originToCamera.x;',
-  '  let pDuCam = pWpU - frame.originToCamera.y;',
-  '  let pR = max(1000.0, frame.ring.x);',
-  '  let pTheta = pDsCam / pR;',
-  '  let pHalfTheta = 0.5 * pTheta;',
-  '  let pS1 = sincSafe(pTheta);',
-  '  let pS2 = sincSafe(pHalfTheta);',
-  '  let pSinTheta = pTheta * pS1;',
-  '  let pSinHalf = pHalfTheta * pS2;',
-  '  let prevCamRelPos = vec3<f32>(',
-  '    pDsCam * pS1 - pWpH * pSinTheta,',
-  '    pDuCam,',
-  '    (pWpH - frame.cameraRing.z) + pDsCam * (pS2 * pSinHalf) - 2.0 * pWpH * (pSinHalf * pSinHalf),',
-  '  );',
 ].join('\n');
-const GC_OUT_ANCHOR = '  out.camRelPos = camRelPos;';
-const GC_OUT_HOOKED = '  out.camRelPos = camRelPos;\n  out.prevCamRelPos = prevCamRelPos;';
 const GC_LIT_ANCHOR = '  let color = (alb * hemi + diffuse + translucent + spec) * ao;';
 const GC_LIT_HOOKED = [
   '  let screenUv = in.pos.xy * frame.internalSize.zw;',
@@ -139,13 +109,150 @@ const GC_LIT_HOOKED = [
 ].join('\n');
 
 const GC_PREPASS_WGSL = /* wgsl */ `
+struct PrepassVOut {
+  @invariant @builtin(position) pos: vec4<f32>,
+  @location(0) camRelPos: vec3<f32>,
+  @location(1) nrm: vec3<f32>,
+  @location(2) prevClip: vec4<f32>,
+};
+
+// Prepass vertex shader sharing invariant clip position with \`vs\`, skipping albedo/AO/bloom
+// interpolators, reusing one \`windAt\` lookup across current/previous wind, and projecting
+// \`prevClip\` once per vertex.
+@vertex
+fn vsPrepass(in: VIn, @builtin(instance_index) instIdx: u32) -> PrepassVOut {
+  let inst = clumps[instIdx];
+  let rootDs = inst.rootAndHeight.x;
+  let rootDu = inst.rootAndHeight.y;
+  let groundH = inst.rootAndHeight.z;
+  let cellHeightM = inst.rootAndHeight.w;
+
+  let slope = inst.slopeFadeWidth.xy;
+  let baseWidthM = inst.slopeFadeWidth.w;
+
+  let cellSeed = inst.packed.z;
+  let angleU = f32(inst.packed.w & 0xffffu) * (1.0 / 65535.0);
+
+  let bladeIdx = in.bladeVert.x;
+  let lv = in.bladeVert.y;
+  let side = in.bladeVert.z;
+  let radialScale = in.bladeVert.w;
+
+  let bHash = hashU32(cellSeed ^ (u32(bladeIdx) * 0x9e3779b1u + 0x85ebca77u));
+  let br0 = hashToUnit(bHash);
+  let br1 = hashToUnit(hashU32(bHash ^ 0xc2b2ae3du));
+
+  let bAngle = angleU * TAU + bladeIdx * 2.3999632 + (br0 - 0.5) * 0.65;
+  let facing = vec2<f32>(cos(bAngle), sin(bAngle));
+  let across = vec2<f32>(-facing.y, facing.x);
+
+  let spreadR = radialScale * (0.04 + 0.09 * br1);
+  const COS_09: f32 = 0.62160997;
+  const SIN_09: f32 = 0.78332691;
+  let rootOffset = vec2<f32>(
+    facing.x * COS_09 - facing.y * SIN_09,
+    facing.y * COS_09 + facing.x * SIN_09,
+  ) * spreadR;
+  let bladeS = rootDs + rootOffset.x;
+  let bladeU = rootDu + rootOffset.y;
+
+  let bladeHeight = cellHeightM * mix(0.68, 1.16, br1);
+  let w = baseWidthM * (1.0 - lv * 0.88);
+  let baseLocalS = across.x * side * w;
+  let baseLocalU = across.y * side * w;
+  let lv2 = lv * lv;
+  let localH = -0.02 + lv * bladeHeight * (1.0 - 0.24 * lv2 * (0.55 + 0.55 * br0));
+  let slopeLift = dot(slope, rootOffset);
+
+  var windDisp: f32 = 0.0;
+  var sharedWind = vec3<f32>(0.0);
+  var pWindDisp: f32 = 0.0;
+  var pSharedWind = vec3<f32>(0.0);
+  if (lv > 0.0) {
+    let windStr = params.worldParams.y;
+    let windArg = params.wind.xyz + bladeS * WIND_KS + bladeU * WIND_KU;
+    let gust = sin(windArg.x);
+    let wave = sin(windArg.y + gust * 1.35);
+    let flutter = cos(windArg.z) * 0.2;
+    windDisp = (0.24 + 0.22 * br0 + (wave * 0.22 + flutter * 0.08) * windStr) * lv2 * bladeHeight;
+
+    let pWindStr = params.prevWind.w;
+    let pWindArg = params.prevWind.xyz + bladeS * WIND_KS + bladeU * WIND_KU;
+    let pGust = sin(pWindArg.x);
+    let pWave = sin(pWindArg.y + pGust * 1.35);
+    let pFlutter = cos(pWindArg.z) * 0.2;
+    pWindDisp = (0.24 + 0.22 * br0 + (pWave * 0.22 + pFlutter * 0.08) * pWindStr) * lv2 * bladeHeight;
+
+    if (bladeHeight > 0.0) {
+      let windWorldSU = params.windOrigin.xy + vec2<f32>(bladeS, bladeU);
+      let gcWindSample = windAt(windWorldSU, frame.wind);
+      sharedWind = windBladeDisplacementFromSample(windWorldSU, bladeHeight, lv, 1.0, angleU, frame.wind, gcWindSample);
+      let pFrameWind = vec4<f32>(frame.wind.xy, frame.wind.z, frame.wind.w - params.worldParams.w);
+      pSharedWind = windBladeDisplacementFromSample(windWorldSU, bladeHeight, lv, 1.0, angleU, pFrameWind, gcWindSample);
+    }
+  }
+
+  let localS = baseLocalS + facing.x * windDisp;
+  let localU = baseLocalU + facing.y * windDisp;
+  let wpS = bladeS + localS + sharedWind.x;
+  let wpU = bladeU + localU + sharedWind.y;
+  let wpH = groundH + slopeLift + localH + sharedWind.z;
+
+  let dsCam = wpS - frame.originToCamera.x;
+  let duCam = wpU - frame.originToCamera.y;
+  let camH = frame.cameraRing.z;
+  let R = max(1000.0, frame.ring.x);
+  let theta = dsCam / R;
+  let halfTheta = 0.5 * theta;
+  let s1 = sincSafe(theta);
+  let s2 = sincSafe(halfTheta);
+  let sinTheta = theta * s1;
+  let sinHalf = halfTheta * s2;
+  let cosTheta = 1.0 - 2.0 * sinHalf * sinHalf;
+
+  let camRelPos = vec3<f32>(
+    dsCam * s1 - wpH * sinTheta,
+    duCam,
+    (wpH - camH) + dsCam * (s2 * sinHalf) - 2.0 * wpH * (sinHalf * sinHalf),
+  );
+
+  let dDsR = ((facing.x * pWindDisp + pSharedWind.x) - (facing.x * windDisp + sharedWind.x)) * (1.0 - wpH / R);
+  let dDu = (facing.y * pWindDisp + pSharedWind.y) - (facing.y * windDisp + sharedWind.y);
+  let dH = pSharedWind.z - sharedWind.z;
+  let prevCamRelPos = camRelPos + vec3<f32>(
+    dDsR * cosTheta - dH * sinTheta,
+    dDu,
+    dDsR * sinTheta + dH * cosTheta,
+  );
+
+  let bladeLocalN = vec3<f32>(
+    -facing.x * 0.35 + across.x * side * 0.25,
+    -facing.y * 0.35 + across.y * side * 0.25,
+    0.88,
+  ) * inverseSqrt(0.8969 + 0.0625 * side * side);
+  let terrainLocalN = normalize(vec3<f32>(-slope.x, -slope.y, 1.0));
+  let blendedLocalN = normalize(mix(bladeLocalN, terrainLocalN, 0.55));
+  let worldN = vec3<f32>(
+    blendedLocalN.x * cosTheta - blendedLocalN.z * sinTheta,
+    blendedLocalN.y,
+    blendedLocalN.x * sinTheta + blendedLocalN.z * cosTheta,
+  );
+
+  var out: PrepassVOut;
+  out.pos = frame.viewProj * vec4<f32>(camRelPos, 1.0);
+  out.camRelPos = camRelPos;
+  out.nrm = worldN;
+  out.prevClip = frame.prevViewProj * vec4<f32>(prevCamRelPos, 1.0);
+  return out;
+}
+
 struct PrepassOut {
   @location(0) normalRoughness: vec4<f32>,
   @location(1) motion: vec2<f32>,
 };
 
 @fragment
-fn fsPrepass(in: VOut) -> PrepassOut {
+fn fsPrepass(in: PrepassVOut) -> PrepassOut {
   var N = normalize(in.nrm);
   let nDotV = dot(N, -in.camRelPos);
   if (nDotV < 0.0) {
@@ -159,10 +266,9 @@ fn fsPrepass(in: VOut) -> PrepassOut {
 
   let curUv =
     in.pos.xy * frame.internalSize.zw - vec2<f32>(frame.jitter.x * 0.5, -frame.jitter.y * 0.5);
-  let prevClip = frame.prevViewProj * vec4<f32>(in.prevCamRelPos, 1.0);
   var motionUv = vec2<f32>(2.0, 2.0);
-  if (prevClip.w > 1e-6) {
-    let prevNdc = prevClip.xy / prevClip.w;
+  if (in.prevClip.w > 1e-6) {
+    let prevNdc = in.prevClip.xy / in.prevClip.w;
     let prevUv = vec2<f32>(prevNdc.x * 0.5 + 0.5, 0.5 - prevNdc.y * 0.5);
     motionUv = curUv - prevUv;
   }
@@ -180,9 +286,7 @@ export function buildGroundCoverShaderWgsl(): string {
   for (const [label, anchor] of [
     ['params wind', GC_PARAMS_WIND_ANCHOR],
     ['position output', GC_POS_ANCHOR],
-    ['VOut', GC_VOUT_ANCHOR],
     ['wind hook', GC_WIND_ANCHOR],
-    ['output assign', GC_OUT_ANCHOR],
     ['lighting hook', GC_LIT_ANCHOR],
   ] as const) {
     if (!groundcoverWgsl.includes(anchor)) {
@@ -192,9 +296,7 @@ export function buildGroundCoverShaderWgsl(): string {
   const hooked = groundcoverWgsl
     .replace(GC_PARAMS_WIND_ANCHOR, GC_PARAMS_WIND_HOOKED)
     .replace(GC_POS_ANCHOR, GC_POS_INVARIANT)
-    .replace(GC_VOUT_ANCHOR, GC_VOUT_HOOKED)
     .replace(GC_WIND_ANCHOR, GC_WIND_HOOKED)
-    .replace(GC_OUT_ANCHOR, GC_OUT_HOOKED)
     .replace(GC_LIT_ANCHOR, GC_LIT_HOOKED);
   return composeWgsl(
     FRAME_UNIFORMS_WGSL,
@@ -641,7 +743,7 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
           device.createRenderPipelineAsync({
             label: 'groundcover.prepass',
             layout: renderLayout,
-            vertex: vertexState,
+            vertex: { ...vertexState, entryPoint: 'vsPrepass' },
             fragment: {
               module: renderModule,
               entryPoint: 'fsPrepass',

@@ -182,6 +182,37 @@ fn windTreeDisplacement(
   return baseDisp + flutter;
 }
 
+// Specialized helper for ground-cover blades moving in phase with overhead canopy gusts,
+// reusing an existing `windAt` sample so prepass shaders avoid sampling wind noise twice.
+fn windBladeDisplacementFromSample(
+  worldSU: vec2<f32>,
+  bladeHeightM: f32,
+  verticalFrac: f32,
+  flexibility: f32,
+  phase: f32,
+  wind: vec4<f32>,
+  sample: vec3<f32>,
+) -> vec3<f32> {
+  let lv = clamp(verticalFrac, 0.0, 1.0);
+  let flex = clamp(flexibility, 0.0, 1.0) * lv * lv;
+  if (flex <= 0.0 || bladeHeightM <= 0.0) {
+    return vec3<f32>(0.0);
+  }
+  let raw = windOffsetFromSample(
+    vec3<f32>(worldSU.x, worldSU.y, lv * bladeHeightM),
+    flex,
+    phase,
+    wind,
+    sample,
+  );
+  let r2 = raw.x * raw.x + raw.y * raw.y;
+  if (r2 <= 0.0) {
+    return vec3<f32>(0.0);
+  }
+  let scaleH = min(bladeHeightM * 0.85, 1.4);
+  return vec3<f32>(raw.x * scaleH, raw.y * scaleH, -min(r2 * scaleH * 0.32, lv * bladeHeightM * 0.38));
+}
+
 // Specialized helper for ground-cover blades moving in phase with overhead canopy gusts.
 // Keeps blade root (`verticalFrac <= 0.0`) strictly pinned at `(0.0, 0.0, 0.0)`.
 fn windBladeDisplacement(
@@ -197,11 +228,13 @@ fn windBladeDisplacement(
   if (flex <= 0.0 || bladeHeightM <= 0.0) {
     return vec3<f32>(0.0);
   }
-  let raw = windOffset(vec3<f32>(worldSU.x, worldSU.y, lv * bladeHeightM), 1.0 - flex, phase, wind);
-  let r2 = raw.x * raw.x + raw.y * raw.y;
-  if (r2 <= 0.0) {
-    return vec3<f32>(0.0);
-  }
-  let scaleH = min(bladeHeightM * 0.85, 1.4);
-  return vec3<f32>(raw.x * scaleH, raw.y * scaleH, -min(r2 * scaleH * 0.32, lv * bladeHeightM * 0.38));
+  return windBladeDisplacementFromSample(
+    worldSU,
+    bladeHeightM,
+    lv,
+    flexibility,
+    phase,
+    wind,
+    windAt(worldSU, wind),
+  );
 }
