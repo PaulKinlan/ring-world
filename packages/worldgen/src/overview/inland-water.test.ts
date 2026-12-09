@@ -1,4 +1,4 @@
-import type { OverviewData } from '@arcward/core';
+import { floorMod, type OverviewData } from '@arcward/core';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { ringContext } from '../context/ring-context.ts';
@@ -17,6 +17,7 @@ import {
   overviewStartColumn,
 } from './inland-water.ts';
 import { generateOverview, overviewSize } from './overview.ts';
+import { setInlandWaterWasmFallbackForTest } from './preview/wasm/index.ts';
 
 const ctx = ringContext(ringSpecFromName('amber-reach', presets.small).spec);
 const W = 64;
@@ -436,5 +437,61 @@ describe('inland water on the overview', () => {
     expect(() =>
       addNetworkToOverview(null as unknown as typeof ctx, w, null as unknown as WaterNetwork),
     ).toThrow(RangeError);
+  });
+
+  it('preserves exact floorMod(sM / C, 1) * P column indexing and TS/WASM +-Infinity parity', () => {
+    // 1. C = 3.7e7, P = 1234: unwrapped sM must match Math.floor(floorMod(sM / C, 1) * P) exactly.
+    const circM = 3.7e7;
+    const periodS = 1234;
+    const widthM = (circM / periodS) * 4;
+    const wideSpec = { circumferenceM: circM, widthM };
+    expect(overviewProvinceCount(wideSpec)).toBe(periodS * 6);
+    for (let k = 0; k < periodS; k += 17) {
+      for (const wrap of [-2, -1, 0, 1, 5]) {
+        const sM = wrap * circM + (k / periodS) * circM;
+        const expected = Math.min(
+          periodS - 1,
+          Math.max(0, Math.floor(floorMod(sM / circM, 1) * periodS)),
+        );
+        expect(overviewStartColumn(wideSpec, sM)).toBe(expected);
+      }
+    }
+
+    // 2. applyInlandWater TS fallback matches WASM f64.ge / f32.lt semantics on +-Infinity & NaN.
+    const wTs = createOverviewInlandWater(ctx, W, H);
+    const wWasm = createOverviewInlandWater(ctx, W, H);
+    for (const w of [wTs, wWasm]) {
+      // texel 0: +Infinity cover, -Infinity level (must stamp AND lower to -Infinity)
+      w.coverM2[0] = Number.POSITIVE_INFINITY;
+      w.levelM[0] = Number.NEGATIVE_INFINITY;
+      // texel 1: +Infinity cover, NaN level (must stamp, heights untouched)
+      w.coverM2[1] = Number.POSITIVE_INFINITY;
+      w.levelM[1] = Number.NaN;
+      // texel 2: NaN cover, -25 level (must NOT stamp)
+      w.coverM2[2] = Number.NaN;
+      w.levelM[2] = -25;
+    }
+
+    const bandTs = land();
+    const bandWasm = land();
+    try {
+      setInlandWaterWasmFallbackForTest(true);
+      const changedTs = applyInlandWater(wTs, bandTs);
+      setInlandWaterWasmFallbackForTest(false);
+      const changedWasm = applyInlandWater(wWasm, bandWasm);
+
+      expect(changedTs).toBe(true);
+      expect(changedTs).toBe(changedWasm);
+      expect(bandTs.albedo).toEqual(bandWasm.albedo);
+      expect(bandTs.heights).toEqual(bandWasm.heights);
+      expect(wTs.stamped).toEqual(wWasm.stamped);
+      expect(bandTs.albedo[3]).toBe(255);
+      expect(bandTs.heights[0]).toBe(Number.NEGATIVE_INFINITY);
+      expect(bandTs.albedo[7]).toBe(255);
+      expect(bandTs.heights[1]).toBe(100);
+      expect(bandTs.albedo[11]).toBe(0);
+    } finally {
+      setInlandWaterWasmFallbackForTest(false);
+    }
   });
 });
