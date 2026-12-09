@@ -2,9 +2,13 @@
 // 2026-12-08-hybrid-surface-textures); each vertex carries a material id 0..7 and the shader
 // looks it up here. The meaning of each id is a slot convention shared with the asset tasks
 // (proposed decision 2026-12-09-model-material-slots).
-import type { Rgb } from '@arcward/core';
-import { MODEL_MAX_MATERIALS } from './contract-mirror.ts';
+import { MODEL_KINDS, MODEL_LIMITS, type Rgb } from '@arcward/core';
 import { seededStream, seedToU32 } from './hash.ts';
+
+/** Most material ids in one model, over every kind (8 today; the palette has one colour each). */
+export const MODEL_MAX_MATERIALS = Math.max(
+  ...MODEL_KINDS.map((k) => MODEL_LIMITS[k].maxMaterials),
+);
 
 /** What each material id means. Asset generators write these ids into `masks.materialId`. */
 export const MODEL_MATERIAL_SLOTS = [

@@ -1,10 +1,10 @@
 // Colour-free model material (render-model-weathering, #1103).
-export { MODEL_MASK, MODEL_MASK_BYTES, MODEL_MAX_MATERIALS } from './contract-mirror.ts';
 export { MODEL_MATERIAL_HELPERS_WGSL, modelMaterialWgsl } from './material.wgsl.ts';
 export {
   culturePalette,
   hsvToLinear,
   MODEL_MATERIAL_SLOTS,
+  MODEL_MAX_MATERIALS,
   MODEL_SLOT_FINISH,
   type ModelMaterialSlot,
   type SlotFinish,

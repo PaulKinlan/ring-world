@@ -27,8 +27,8 @@ WebGPU/WGSL only:
   descriptor and `createModelMaterialBindGroupLayout()`. The pass picks the group index.
 - `preview.ts`: a test harness that raymarches a sphere or a small tower and shades it with
   `modelSurface()`, using made-up masks; its light is a harness stand-in, not the game's.
-- `contract-mirror.ts`: local copy of `MODEL_MASK` etc. until `contract-models` (#1095,
-  PR 1089) merges; then delete it and import from `@arcward/core`.
+- Reads `MODEL_LIMITS` from `@arcward/core` (contract-models #1095, merged); the temporary
+  local mirror is gone.
 
 ## Checks
 
@@ -51,5 +51,5 @@ texture reads. Not yet measured on a real GPU; the model pass (#1102) owns the t
 ## Left to do
 
 - Swap the placeholder `modelSurface()` in `render-model-pass` (#1102) once it merges (step 3).
-- Delete the contract mirror when #1095 merges.
+
 - Visual sign-off is Paul's.

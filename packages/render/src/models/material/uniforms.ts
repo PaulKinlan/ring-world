@@ -4,8 +4,7 @@
 import type { ProvinceStyleData } from '@arcward/content';
 import type { Condition, Rgb } from '@arcward/core';
 import type { ProvinceSurfaceSet } from '../../terrain/materials/index.ts';
-import { MODEL_MAX_MATERIALS } from './contract-mirror.ts';
-import { culturePalette, MODEL_SLOT_FINISH } from './palette.ts';
+import { culturePalette, MODEL_MAX_MATERIALS, MODEL_SLOT_FINISH } from './palette.ts';
 import { COVER_KIND, coverRampFor, type ModelProvinceLook, modelProvinceLook } from './province.ts';
 import { weatherAmount } from './weathering.ts';
 
