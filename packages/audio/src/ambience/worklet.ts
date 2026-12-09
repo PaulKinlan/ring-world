@@ -118,7 +118,8 @@ class AmbienceProcessor extends AudioWorkletProcessor {
         this.#viewReads++;
         const m = this.#motion;
         if (readMotion(this.#viewReader.views, m)) {
-          if (m.seq > 0) {
+          // Sequence 0 means no snapshot has been committed yet; signed int32 wraps into negative even values.
+          if (m.seq !== 0) {
             this.#heightM = m.heightM;
             this.#speedMps = m.speedMps;
             this.#hasLiveMotion = true;

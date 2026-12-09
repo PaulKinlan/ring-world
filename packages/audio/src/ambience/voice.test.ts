@@ -214,4 +214,18 @@ describe('AmbienceVoice', () => {
     }
     expect(l[8]).toBe(0);
   });
+
+  it('keeps filter cutoffs inside Nyquist and outputs finite samples at very low sample rates (#930)', () => {
+    const p = emptyAmbienceParams();
+    p.shelter = 1;
+    p.waterProximity = 0.8;
+    const lowRateVoice = new AmbienceVoice(30, 0x1234, p);
+    const { left, right } = renderBlocks(lowRateVoice, 12, 200, 15, p);
+    for (let i = 0; i < left.length; i++) {
+      const lv = left[i] ?? Number.NaN;
+      const rv = right[i] ?? Number.NaN;
+      expect(Number.isFinite(lv) && lv >= -1 && lv <= 1).toBe(true);
+      expect(Number.isFinite(rv) && rv >= -1 && rv <= 1).toBe(true);
+    }
+  });
 });

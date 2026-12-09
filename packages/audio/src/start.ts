@@ -1,6 +1,7 @@
 // startAudio: the main-thread side of the sound path (docs/design/14). Called by the app
 // shell on the first user gesture, behind `?flags=audio` until Paul has heard it.
 import { obs } from '@arcward/obs';
+import { nextUnderrunDelta, safeTeardownWorklet } from './lifecycle.ts';
 import { FIXED_STRENGTH } from './wind-params.ts';
 import {
   WIND_PROCESSOR,
@@ -98,12 +99,11 @@ export function startAudio(
   // Underruns: Chrome counts them for the whole context; report the change each second.
   const stats = playbackStats(ctx);
   let underruns: number | null = stats ? 0 : null;
-  let base = stats?.underrunEvents ?? 0;
+  let base = stats && Number.isFinite(stats.underrunEvents) ? stats.underrunEvents : 0;
   let timer: ReturnType<typeof setInterval> | undefined;
   const pollUnderruns = () => {
     if (!stats) return;
-    const total = stats.underrunEvents - base;
-    const delta = total - (underruns ?? 0);
+    const { total, delta } = nextUnderrunDelta(stats.underrunEvents, base, underruns ?? 0);
     if (delta > 0) {
       obs.count('audio.underruns', delta);
       obs.event('audio.underrun', { events: delta, total });
@@ -117,19 +117,11 @@ export function startAudio(
       timer = undefined;
     }
     pending.length = 0;
-    if (node) {
-      const current = node;
-      node = null;
-      if (sendStop) current.port.postMessage({ type: 'stop' } satisfies WindIn);
-      current.port.onmessage = null;
-      current.onprocessorerror = null;
-      current.port.close();
-      current.disconnect();
-    }
-    if (outputConnected) {
-      outputConnected = false;
-      output.disconnect();
-    }
+    const current = node;
+    node = null;
+    const disconnectOutput = outputConnected;
+    outputConnected = false;
+    safeTeardownWorklet(current, output, disconnectOutput, sendStop);
   };
 
   const ready = (async () => {
@@ -162,7 +154,7 @@ export function startAudio(
     pending.length = 0;
     node.connect(output);
     if (stats) {
-      base = stats.underrunEvents;
+      base = Number.isFinite(stats.underrunEvents) ? stats.underrunEvents : 0;
       timer = setInterval(pollUnderruns, UNDERRUN_POLL_MS);
     }
     obs.event('audio.start', {
