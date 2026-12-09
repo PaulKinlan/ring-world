@@ -4,7 +4,8 @@
 // O'Neill cylinders with h <= 0.42 * R and strict Option B window-strip exclusion).
 // Zero GPU API dependencies and zero per-frame heap allocations.
 import { absS, floorMod, PASS_ORDER, type RingSpec, type ViewState } from '@arcward/core';
-import { isCappedCylinder, isOneillWindowStrip } from '../sky/oneill.ts';
+import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
+import { getCloudVirgaWasmKernel } from './wasm/index.ts';
 
 /** Feature flag gating distant rain-curtain virga & cloudburst shafts (`?flags=cloud-virga`). */
 export const CLOUD_VIRGA_FLAG = 'cloud-virga';
@@ -80,8 +81,44 @@ function seedLow32(ring: RingSpec): number {
   return 0x517cc1b7;
 }
 
+function roundPos(x: number): number {
+  const f = Math.floor(x);
+  return x - f >= 0.5 ? f + 1 : f;
+}
+
+function detRem(a: number, n: number): number {
+  return a - Math.trunc(a / n) * n;
+}
+
+function detFloorMod(a: number, n: number): number {
+  if (a >= 0 && a < n) return a;
+  let r = detRem(a, n);
+  if (r === 0) return 0;
+  if (r < 0) {
+    r += n;
+    return r >= n ? 0 : r;
+  }
+  return r >= n ? 0 : r;
+}
+
+function detIsOneillWindowStrip(pairs: number, sNorm: number): boolean {
+  if (pairs <= 0 || !Number.isFinite(sNorm)) return false;
+  const f = detFloorMod(sNorm, 1);
+  const p = detFloorMod(f * pairs, 1);
+  return p >= 0.5;
+}
+
+function detIsVirgaInWindow(pairs: number, circM: number, absSCoord: number): boolean {
+  if (pairs <= 0) return false;
+  const sNorm = detFloorMod(absSCoord, circM) / circM;
+  const margin = 0.015;
+  if (detIsOneillWindowStrip(pairs, sNorm)) return true;
+  if (detIsOneillWindowStrip(pairs, sNorm - margin)) return true;
+  return detIsOneillWindowStrip(pairs, sNorm + margin);
+}
+
 function wrapDeltaS(targetS: number, originS: number, circM: number): number {
-  let d = floorMod(targetS - originS, circM);
+  let d = detFloorMod(targetS - originS, circM);
   if (d > circM * 0.5) d -= circM;
   return d;
 }
@@ -130,19 +167,12 @@ export interface PackCloudVirgaOptions {
   readonly spawnChance?: number;
 }
 
-/**
- * Deterministically packs up to `CLOUD_VIRGA_MAX_SHAFTS` distant rain-curtain virga & sunlit
- * cloudburst squall shafts around `view` into `out` (zero heap allocations).
- *
- * - Seamless wrap across `s = 0 / circumferenceM`.
- * - Strictly excludes O'Neill Option B window strips (checked at both top anchor & downwind tail).
- * - Scales cloud-deck top altitude strictly below `0.42 * R` inside closed O'Neill cylinders.
- */
-export function packCloudVirgaInto(
+function packCloudVirgaImpl(
   ring: RingSpec,
   view: Readonly<ViewState>,
   out: Float32Array,
-  opts: PackCloudVirgaOptions = {},
+  opts: PackCloudVirgaOptions,
+  useWasm: boolean,
 ): number {
   const maxOut = Math.min(
     CLOUD_VIRGA_MAX_SHAFTS,
@@ -166,18 +196,8 @@ export function packCloudVirgaInto(
   }
 
   const capped = isCappedCylinder(ring);
-  const halfW = widthM * 0.5;
-  const uLimit = capped ? halfW * 0.84 : halfW * 0.94;
-  const camAbsS = floorMod(absS(view), circM);
+  const camAbsS = detFloorMod(absS(view), circM);
   const camU = Number.isFinite(view.u) ? view.u : 0;
-
-  // Scale mesoscale cell spacing & horizon range cleanly for closed O'Neill cylinders vs open rings.
-  const nominalCell = capped
-    ? Math.min(CLOUD_VIRGA_CELL_M, Math.max(960, radiusM * 0.42))
-    : CLOUD_VIRGA_CELL_M;
-  const cellsAround = Math.max(4, Math.round(circM / nominalCell));
-  const cellS = circM / cellsAround;
-  const cellU = nominalCell;
 
   const defaultMinDist = capped
     ? Math.min(CLOUD_VIRGA_MIN_DIST_M, radiusM * 0.28)
@@ -187,8 +207,6 @@ export function packCloudVirgaInto(
     : CLOUD_VIRGA_MAX_DIST_M;
   const minDistM = clamp(opts.minDistM ?? defaultMinDist, 120, 40_000);
   const maxDistM = clamp(opts.maxDistM ?? defaultMaxDist, minDistM + 200, 50_000);
-  const minDistSq = minDistM * minDistM;
-  const maxDistSq = maxDistM * maxDistM;
 
   const airDensity = clamp(ring.atmosphere?.density ?? 1, 0, 2);
   const baseSpawnChance = clamp(
@@ -196,8 +214,49 @@ export function packCloudVirgaInto(
     0.05,
     0.95,
   );
-
   const seed = seedLow32(ring);
+  const bandPairs = windowBandPairCount(ring);
+
+  const kernel = useWasm ? getCloudVirgaWasmKernel() : null;
+  if (kernel) {
+    const count = kernel.packCloudVirga(
+      circM,
+      widthM,
+      radiusM,
+      camAbsS,
+      camU,
+      minDistM,
+      maxDistM,
+      baseSpawnChance,
+      airDensity,
+      seed,
+      capped ? 1 : 0,
+      bandPairs,
+      maxOut,
+    );
+    const { outF32 } = kernel;
+    const nFloats = count * CLOUD_VIRGA_INSTANCE_FLOATS;
+    for (let i = 0; i < nFloats; i++) {
+      out[i] = outF32[i] ?? 0;
+    }
+    return count;
+  }
+
+  const halfW = widthM * 0.5;
+  const uLimit = capped ? halfW * 0.84 : halfW * 0.94;
+
+  // Scale mesoscale cell spacing & horizon range cleanly for closed O'Neill cylinders vs open rings.
+  const nominalCell = capped
+    ? Math.min(CLOUD_VIRGA_CELL_M, Math.max(960, radiusM * 0.42))
+    : CLOUD_VIRGA_CELL_M;
+  const cellsAround = Math.max(4, roundPos(circM / nominalCell));
+  const cellS = circM / cellsAround;
+  const cellU = nominalCell;
+
+  const minDistSq = minDistM * minDistM;
+  const maxDistSq = maxDistM * maxDistM;
+  const densScale = Math.min(1.15, 0.55 + airDensity * 0.5);
+
   const camCellS = Math.floor(camAbsS / cellS);
   const camCellU = Math.floor(camU / cellU);
   const radiusCellsS = Math.min(Math.floor(cellsAround * 0.5), Math.ceil(maxDistM / cellS) + 1);
@@ -218,7 +277,7 @@ export function packCloudVirgaInto(
           continue;
         }
 
-        const cS = floorMod(camCellS + dsCell, cellsAround);
+        const cS = detFloorMod(camCellS + dsCell, cellsAround);
         const cU = camCellU + duCell;
         const h0 = hashU32(seed ^ 0x2c1b3c6d, cS, cU);
         if (hashUnit(h0) > baseSpawnChance) continue;
@@ -228,7 +287,7 @@ export function packCloudVirgaInto(
 
         const jitterS = (0.15 + 0.7 * hashUnit(h0 >>> 8)) * cellS;
         const jitterU = (0.15 + 0.7 * hashUnit(h0 >>> 16)) * cellU;
-        const worldAbsS = floorMod(cS * cellS + jitterS, circM);
+        const worldAbsS = detFloorMod(cS * cellS + jitterS, circM);
         const worldU = cU * cellU + jitterU;
 
         if (Math.abs(worldU) > uLimit) continue;
@@ -244,8 +303,8 @@ export function packCloudVirgaInto(
 
         // Strictly exclude O'Neill Option B glass window strips at BOTH cloud-base anchor and slanted tail.
         if (
-          isVirgaInOneillWindow(ring, worldAbsS) ||
-          isVirgaInOneillWindow(ring, worldAbsS + slantS)
+          detIsVirgaInWindow(bandPairs, circM, worldAbsS) ||
+          detIsVirgaInWindow(bandPairs, circM, worldAbsS + slantS)
         ) {
           continue;
         }
@@ -257,8 +316,7 @@ export function packCloudVirgaInto(
           ? radiusM * (0.14 + 0.12 * hashUnit(h2)) // hangs down gracefully inside cavity
           : 1250 + hashUnit(h2) * 1000; // 1.25..2.25 km virga descent curtain
         const halfWidthM = capped ? 200 + hashUnit(h2 >>> 8) * 260 : 380 + hashUnit(h2 >>> 8) * 520;
-        const density =
-          (0.48 + 0.52 * hashUnit(h2 >>> 16)) * Math.min(1.15, 0.55 + airDensity * 0.5);
+        const density = (0.48 + 0.52 * hashUnit(h2 >>> 16)) * densScale;
         const phase01 = hashUnit(h0 >>> 4);
         const streakFreq = 10.0 + hashUnit(h1 >>> 4) * 12.0;
         // Heavier squall cores reach further downward before evaporating.
@@ -286,4 +344,34 @@ export function packCloudVirgaInto(
   }
 
   return count;
+}
+
+/**
+ * Pure TypeScript reference and fallback implementation of `packCloudVirgaInto` used when
+ * WebAssembly is unavailable and for direct 0-ULP parity testing against the WAT kernel.
+ */
+export function packCloudVirgaIntoTs(
+  ring: RingSpec,
+  view: Readonly<ViewState>,
+  out: Float32Array,
+  opts: PackCloudVirgaOptions = {},
+): number {
+  return packCloudVirgaImpl(ring, view, out, opts, false);
+}
+
+/**
+ * Deterministically packs up to `CLOUD_VIRGA_MAX_SHAFTS` distant rain-curtain virga & sunlit
+ * cloudburst squall shafts around `view` into `out` (zero heap allocations).
+ *
+ * - Seamless wrap across `s = 0 / circumferenceM`.
+ * - Strictly excludes O'Neill Option B window strips (checked at both top anchor & downwind tail).
+ * - Scales cloud-deck top altitude strictly below `0.42 * R` inside closed O'Neill cylinders.
+ */
+export function packCloudVirgaInto(
+  ring: RingSpec,
+  view: Readonly<ViewState>,
+  out: Float32Array,
+  opts: PackCloudVirgaOptions = {},
+): number {
+  return packCloudVirgaImpl(ring, view, out, opts, true);
 }
