@@ -5,6 +5,7 @@ import {
   attachWeatherRenderBridge,
   createWeatherRenderSender,
   isWeatherPortMessage,
+  LIGHTNING_FLASH_MAX_INTENSITY,
   sanitizeWeatherSample,
   WEATHER_PORT_FLAG,
   type WeatherRenderSample,
@@ -219,5 +220,72 @@ describe('apps/web/weather/render-bridge', () => {
 
     sender.close();
     ch.port2.close();
+  });
+
+  it('drives WCAG-bounded WeatherPass lightning flashes on triggerFlash, decays to null, and cancels on ring swap/clear', async () => {
+    vi.useFakeTimers();
+    try {
+      const scope = new EventTarget();
+      const hooks = attachWeatherRenderBridge(scope as unknown as WorkerScope, {});
+      const specA = ringSpecFromName('amber-reach', { ringClass: 'ringlet' }).spec;
+      const specB = ringSpecFromName('cobalt-arch', { ringClass: 'ringlet' }).spec;
+      const keyA = ringKey(specA);
+
+      const overrides: Array<{ readonly lightningFlash?: number } | null> = [];
+      const pass: RenderPass & {
+        setWeatherSample(sample: WeatherRenderSample | null): void;
+        setDebugOverride(override: { readonly lightningFlash?: number } | null): void;
+      } = {
+        name: 'weather',
+        order: 330,
+        async init() {},
+        setRing() {},
+        encode() {},
+        destroy() {},
+        setWeatherSample() {},
+        setDebugOverride(override) {
+          overrides.push(override);
+        },
+      };
+
+      const ch = new MessageChannel();
+      const sender = createWeatherRenderSender(ch.port1);
+      scope.dispatchEvent(
+        new MessageEvent('message', {
+          data: { [WEATHER_PORT_FLAG]: true, port: ch.port2 },
+        }),
+      );
+      hooks.onRing?.(specA);
+      hooks.onPasses?.([pass], specA);
+
+      // Deliver triggerFlash even in clear sky (no rain sample required).
+      sender.triggerFlash?.(keyA, 1.5);
+      await vi.advanceTimersByTimeAsync(20);
+      expect(overrides.length).toBeGreaterThanOrEqual(1);
+      expect(overrides[0]?.lightningFlash).toBeCloseTo(LIGHTNING_FLASH_MAX_INTENSITY, 5);
+
+      // Immediate second strike inside WCAG 1200 ms rate-limit window is ignored.
+      const countAfterFirst = overrides.length;
+      sender.triggerFlash?.(keyA, 1.0);
+      await vi.advanceTimersByTimeAsync(20);
+      expect(overrides.length).toBe(countAfterFirst);
+
+      // Smooth decay steps end by clearing override cleanly back to null.
+      await vi.advanceTimersByTimeAsync(350);
+      expect(overrides.at(-1)).toBeNull();
+
+      // After rate-limit window clears, ring switch cancels an in-flight flash cleanly.
+      await vi.advanceTimersByTimeAsync(1_000);
+      sender.triggerFlash?.(keyA, 0.8);
+      await vi.advanceTimersByTimeAsync(20);
+      expect((overrides.at(-1)?.lightningFlash ?? 0) > 0).toBe(true);
+      hooks.onRing?.(specB);
+      expect(overrides.at(-1)).toBeNull();
+
+      sender.close();
+      ch.port2.close();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
