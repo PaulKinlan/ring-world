@@ -10,12 +10,14 @@ import { SKELETON_DEFAULT_FLAGS } from '../skeleton/wire.ts';
 import { timeForT } from '../world.ts';
 import { attachFieldGuide, FIELD_GUIDE_CSS } from './boot.ts';
 import {
+  buildFieldGuideNoteText,
   evaluateFieldGuideContext,
   FIELD_GUIDE_BIOME_PROFILES,
   FIELD_GUIDE_ENTRIES,
   FIELD_GUIDE_MILESTONES,
   FIELD_GUIDE_STORAGE_KEY,
   FIELD_GUIDE_WEATHER_EVENT,
+  filterFieldGuideBiomeProfiles,
   loadDiscoveredMilestones,
   resolveFieldGuideStrip,
   resolveGeneratorEcologyProfile,
@@ -235,7 +237,7 @@ describe('field-guide (?flags=field-guide)', () => {
     expect(winListeners.get(FIELD_GUIDE_WEATHER_EVENT)?.size ?? 0).toBe(0);
   });
 
-  it('resolves all 11+ pluggable generator ecology profiles, habitat geometry classes, even/odd Option B strips, and #5106/forced-colors CSS', () => {
+  it('resolves all 18 pluggable generator ecology profiles, search filter, field note builder, habitat geometry classes, even/odd Option B strips, and #5106/forced-colors CSS', async () => {
     const requiredIds = [
       'ring-v1',
       'oneill-habitat-v1',
@@ -250,8 +252,13 @@ describe('field-guide (?flags=field-guide)', () => {
       'glacial-icecap-v1',
       'karst-towers-v1',
       'braided-delta-v1',
+      'fist-of-god-v1',
+      'mesa-buttes-v1',
+      'basalt-columns-v1',
+      'salt-flats-v1',
+      'cloud-forest-v1',
     ];
-    expect(FIELD_GUIDE_BIOME_PROFILES.length).toBeGreaterThanOrEqual(13);
+    expect(FIELD_GUIDE_BIOME_PROFILES).toHaveLength(18);
     for (const id of requiredIds) {
       const profile = resolveGeneratorEcologyProfile(id);
       expect(profile.id).toBe(id);
@@ -259,6 +266,19 @@ describe('field-guide (?flags=field-guide)', () => {
       expect(profile.floraAndPhenomena.length).toBeGreaterThan(10);
       expect(profile.elevationZones.length).toBeGreaterThan(10);
     }
+
+    // Case-insensitive search across id, name, geology, flora & zones
+    expect(filterFieldGuideBiomeProfiles(FIELD_GUIDE_BIOME_PROFILES, '')).toHaveLength(18);
+    expect(
+      filterFieldGuideBiomeProfiles(FIELD_GUIDE_BIOME_PROFILES, 'TEPUI').map((p) => p.id),
+    ).toEqual(['cloud-forest-v1']);
+    expect(
+      filterFieldGuideBiomeProfiles(FIELD_GUIDE_BIOME_PROFILES, 'halite').map((p) => p.id),
+    ).toEqual(['salt-flats-v1']);
+    expect(
+      filterFieldGuideBiomeProfiles(FIELD_GUIDE_BIOME_PROFILES, 'fist-of-god-v1').map((p) => p.id),
+    ).toEqual(['fist-of-god-v1']);
+    expect(filterFieldGuideBiomeProfiles(FIELD_GUIDE_BIOME_PROFILES, 'zzz-none')).toHaveLength(0);
 
     // Graceful fallback for unknown future generators
     const custom = resolveGeneratorEcologyProfile('basalt-arch-v2');
@@ -301,12 +321,49 @@ describe('field-guide (?flags=field-guide)', () => {
 
     // Context exposes generatorId, biomeProfile, habitatClass, and stripInfo cleanly
     const ctx = evaluateFieldGuideContext({
-      spec: { ...open, generator: 'desert-dunes-v1' } as RingSpec,
+      spec: { ...open, generator: 'salt-flats-v1' } as RingSpec,
       pos: { ts0: 0, s: 50, u: 0, h: 45 },
     });
-    expect(ctx.generatorId).toBe('desert-dunes-v1');
-    expect(ctx.biomeProfile.name).toBe('Desert Dunes & Oasis');
+    expect(ctx.generatorId).toBe('salt-flats-v1');
+    expect(ctx.biomeProfile.name).toBe('Mirror Salt Flats');
     expect(ctx.habitatClass).toBe('Ringworld');
+
+    // Field Note builder exports ecology summary, Option B strip readout & discovery count
+    const cylCtx = evaluateFieldGuideContext({
+      spec: island3,
+      pos: { ts0: 0, s: 1_000, u: 0, h: 10 },
+    });
+    const note = buildFieldGuideNoteText(cylCtx, ['oneill-visit']);
+    expect(note).toContain('# Arcward Field Note — island-three-banded');
+    expect(note).toContain('Habitat: Island Three');
+    expect(note).toContain("O'Neill Banded · Option B (oneill-banded-v1)");
+    expect(note).toContain('Strip Sensor: Land Strip 1/3');
+    expect(note).toContain('Discoveries: 1/7 milestones');
+
+    // Controller copyFieldNote uses copyText seam cleanly
+    let copied = '';
+    const app = {
+      spec: island3,
+      readLiveView: () => ({
+        tick: 1,
+        pos: { ts0: 0, s: 1_000, u: 0, h: 10 },
+        look: [0, 0] as [number, number],
+      }),
+    } as unknown as App;
+    const ctrl = attachFieldGuide(app, {
+      doc: null,
+      win: null,
+      storage: makeMemoryStorage(),
+      sampleMs: 0,
+      mountHud: false,
+      copyText: async (text: string) => {
+        copied = text;
+      },
+    });
+    expect(await ctrl.copyFieldNote()).toBe(true);
+    expect(copied).toContain('Strip Sensor: Land Strip 1/3');
+    expect(ctrl.getFieldNoteText()).toBe(copied);
+    ctrl.stop();
 
     // Exact anchor placement preserved byte-for-byte + #5106 + forced-colors compliance
     expect(FIELD_GUIDE_CSS).toContain('top: 12px;');

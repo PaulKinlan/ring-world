@@ -3,7 +3,7 @@
 // Alt+Shift+3 dialog toggle, live O'Neill entries + discovery checklist, capture-phase Escape,
 // Clean View hiding, and idempotent stop() cleanup.
 import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import { attachFieldGuide } from './boot.ts';
 import { FIELD_GUIDE_STORAGE_KEY } from './entries.ts';
@@ -44,9 +44,10 @@ function contrastRatio(fgCss: string, bgCss: string): number {
 }
 
 describe('field-guide (Chromium)', () => {
-  it('renders WCAG AA pill & modal dialog, toggles via Alt+Shift+3, closes via capture-phase Escape, and cleans up on stop()', () => {
+  it('renders WCAG AA pill & modal dialog, toggles via Alt+Shift+3, filters all 18 biome profiles, copies field note, closes via capture-phase Escape, and cleans up on stop()', async () => {
     localStorage.removeItem(FIELD_GUIDE_STORAGE_KEY);
     const spec = ringSpecFromName('island-three-banded', cylinderPresets.islandThreeBanded).spec;
+    const copyText = vi.fn().mockResolvedValue(undefined);
     const app = {
       spec,
       readLiveView: () => ({
@@ -56,7 +57,7 @@ describe('field-guide (Chromium)', () => {
       }),
     } as unknown as App;
 
-    const ctrl = attachFieldGuide(app, { sampleMs: 0, readGroundH: () => 0 });
+    const ctrl = attachFieldGuide(app, { sampleMs: 0, readGroundH: () => 0, copyText });
     try {
       const host = document.querySelector('.aw-fg-host') as HTMLElement | null;
       const pill = document.querySelector('.aw-fg-pill') as HTMLButtonElement | null;
@@ -102,18 +103,76 @@ describe('field-guide (Chromium)', () => {
       expect(herePanel?.hidden).toBe(false);
       expect(biomesPanel?.hidden).toBe(true);
 
-      // Switch to Biomes tab -> shows active generator ecology & all 13 profiles
+      // Switch to Biomes tab -> shows active generator ecology, all 18 profiles & searchbox
       biomesTab?.click();
       expect(ctrl.getTab()).toBe('biomes');
       expect(biomesTab?.getAttribute('aria-selected')).toBe('true');
       expect(biomesPanel?.hidden).toBe(false);
       expect(herePanel?.hidden).toBe(true);
       expect(biomesPanel?.querySelector('[data-fg-active-biome="true"]')).not.toBeNull();
-      expect(biomesPanel?.querySelectorAll('[data-biome-id]').length).toBeGreaterThanOrEqual(13);
+      expect(biomesPanel?.querySelectorAll('[data-biome-id]').length).toBe(18);
       if (biomesTab) {
         const st = getComputedStyle(biomesTab);
         expect(contrastRatio(st.color, st.backgroundColor)).toBeGreaterThanOrEqual(4.5);
       }
+
+      const biomeSearch = biomesPanel?.querySelector<HTMLInputElement>('input.aw-fg-search');
+      const biomeClear = biomesPanel?.querySelector<HTMLButtonElement>(
+        'button[data-action="clear-biome-search"]',
+      );
+      const biomeCount = biomesPanel?.querySelector<HTMLElement>('[data-fg-biome-count]');
+      const biomeEmpty = biomesPanel?.querySelector<HTMLElement>('[data-fg-biome-empty="true"]');
+      expect(biomeSearch?.getAttribute('role')).toBe('searchbox');
+      expect(biomeCount?.getAttribute('aria-live')).toBe('polite');
+      expect(biomeCount?.textContent).toBe('18 biome profiles');
+      expect(biomeClear?.hidden).toBe(true);
+      expect(biomeEmpty?.hidden).toBe(true);
+      if (biomeSearch) {
+        const sCs = getComputedStyle(biomeSearch);
+        expect(contrastRatio(sCs.color, sCs.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+        biomeSearch.value = 'tepui';
+        biomeSearch.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      expect(biomeClear?.hidden).toBe(false);
+      expect(biomeCount?.textContent).toBe('1 of 18 matching');
+      expect(
+        [...(biomesPanel?.querySelectorAll<HTMLElement>('[data-biome-id]') ?? [])].map((n) =>
+          n.getAttribute('data-biome-id'),
+        ),
+      ).toEqual(['cloud-forest-v1']);
+
+      if (biomeSearch) {
+        biomeSearch.value = 'zzz-no-biome';
+        biomeSearch.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      expect(biomeEmpty?.hidden).toBe(false);
+      expect(biomeCount?.textContent).toBe('0 of 18 matching');
+
+      biomeClear?.click();
+      expect(biomeSearch?.value).toBe('');
+      expect(biomeClear?.hidden).toBe(true);
+      expect(biomeEmpty?.hidden).toBe(true);
+      expect(biomeCount?.textContent).toBe('18 biome profiles');
+      expect(biomesPanel?.querySelectorAll('[data-biome-id]').length).toBe(18);
+
+      // 1-Click Copy Field Note button meets WCAG AA contrast and copies ecology + Option B strip summary
+      const copyBtn = dialog?.querySelector<HTMLButtonElement>(
+        'button[data-action="copy-field-note"]',
+      );
+      const copyStatus = dialog?.querySelector<HTMLElement>('[data-fg-copy-status]');
+      expect(copyBtn).not.toBeNull();
+      expect(copyStatus?.getAttribute('aria-live')).toBe('polite');
+      if (copyBtn) {
+        const cCs = getComputedStyle(copyBtn);
+        expect(contrastRatio(cCs.color, cCs.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+        copyBtn.click();
+      }
+      await vi.waitFor(() => {
+        expect(copyText).toHaveBeenCalledTimes(1);
+        expect(copyStatus?.textContent).toContain('Copied field note');
+      });
+      expect(copyText.mock.calls[0]?.[0]).toContain('Habitat: Island Three');
+      expect(copyText.mock.calls[0]?.[0]).toContain('Strip Sensor: Land Strip 1/3');
 
       // Keyboard ArrowRight from Biomes switches to Habitat tab cleanly
       biomesTab?.dispatchEvent(

@@ -7,6 +7,7 @@ import type { App } from '../app.ts';
 import { hasOpenModalDialog } from '../keyboard-guards.ts';
 import { tAt } from '../world.ts';
 import {
+  buildFieldGuideNoteText,
   evaluateFieldGuideContext,
   FIELD_GUIDE_BIOME_PROFILES,
   FIELD_GUIDE_ENTRIES,
@@ -18,6 +19,7 @@ import {
   type FieldGuideContext,
   type FieldGuideMilestoneId,
   type FieldGuideTabId,
+  filterFieldGuideBiomeProfiles,
   loadDiscoveredMilestones,
   normalizeDiscoveredMilestones,
   type StorageLike,
@@ -80,7 +82,13 @@ export const FIELD_GUIDE_CSS = `
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  margin-bottom: 12px;
+  margin-bottom: 10px;
+}
+.aw-fg-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 .aw-fg-title {
   margin: 0;
@@ -109,6 +117,65 @@ export const FIELD_GUIDE_CSS = `
   background: rgba(255, 255, 255, 0.2);
   outline: 2px solid #93d5ff;
   outline-offset: 1px;
+}
+.aw-fg-copy-btn {
+  background: #075985;
+  border-color: #7dd3fc;
+  color: #f8fafc;
+  font-weight: 600;
+}
+.aw-fg-copy-btn:hover,
+.aw-fg-copy-btn:focus-visible {
+  background: #0369a1;
+  border-color: #bae6fd;
+}
+.aw-fg-copy-status {
+  margin: 0 0 8px;
+  min-height: 16px;
+  font-size: 11px;
+  color: #bae6fd;
+}
+.aw-fg-search-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.aw-fg-search {
+  box-sizing: border-box;
+  flex: 1 1 180px;
+  min-width: 0;
+  min-height: 32px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  border: 1px solid rgba(176, 222, 255, 0.4);
+  background: #0b1424;
+  color: #f0f6ff;
+  font: inherit;
+  font-size: 12px;
+}
+.aw-fg-search::placeholder {
+  color: #a8c4e0;
+}
+.aw-fg-search:focus-visible {
+  outline: 2px solid #93d5ff;
+  outline-offset: 2px;
+}
+.aw-fg-search-count {
+  font-size: 11px;
+  color: #b8d4f0;
+  white-space: nowrap;
+}
+.aw-fg-empty {
+  margin: 8px 0;
+  font-size: 12px;
+  color: #c8def5;
+}
+.aw-fg-search-clear[hidden],
+.aw-fg-empty[hidden],
+.aw-fg-sec-title[hidden] {
+  display: none;
 }
 .aw-fg-sec-title {
   margin: 12px 0 6px;
@@ -291,7 +358,8 @@ export const FIELD_GUIDE_CSS = `
 @media (prefers-reduced-motion: reduce) {
   .aw-fg-dialog,
   .aw-fg-pill,
-  .aw-fg-tab {
+  .aw-fg-tab,
+  .aw-fg-btn {
     transition: none;
   }
 }
@@ -299,12 +367,19 @@ export const FIELD_GUIDE_CSS = `
   .aw-fg-pill,
   .aw-fg-dialog,
   .aw-fg-btn,
+  .aw-fg-copy-btn,
   .aw-fg-tab,
   .aw-fg-badge,
   .aw-fg-card,
   .aw-fg-kv {
     forced-color-adjust: auto;
     border: 1px solid CanvasText;
+  }
+  .aw-fg-search {
+    forced-color-adjust: auto;
+    background: Field;
+    color: FieldText;
+    border: 1px solid FieldText;
   }
   .aw-fg-tab[aria-selected="true"] {
     background: Highlight;
@@ -326,6 +401,7 @@ export interface AttachFieldGuideOptions {
   readonly sampleMs?: number;
   readonly readGroundH?: (pos: Readonly<RingPos>) => number | undefined;
   readonly readDaylight?: () => number | undefined;
+  readonly copyText?: (text: string) => Promise<void> | void;
   readonly mountHud?: boolean;
 }
 
@@ -335,6 +411,10 @@ export interface FieldGuideController {
   toggleOpen(): boolean;
   getTab(): FieldGuideTabId;
   setTab(tab: FieldGuideTabId): void;
+  getBiomeSearch(): string;
+  setBiomeSearch(query: string): void;
+  getFieldNoteText(): string;
+  copyFieldNote(): Promise<boolean>;
   sampleNow(): FieldGuideContext;
   getContext(): FieldGuideContext;
   getDiscovered(): readonly FieldGuideMilestoneId[];
@@ -453,6 +533,7 @@ export function attachFieldGuide(
   let stopped = false;
   let open = false;
   let activeTab: FieldGuideTabId = 'here';
+  let biomeQuery = '';
   let stormSeverity = 'calm';
   let timer: ReturnType<typeof setInterval> | undefined;
   let releaseStyle: (() => void) | null = null;
@@ -462,6 +543,7 @@ export function attachFieldGuide(
   let pillBtn: HTMLButtonElement | null = null;
   let dialogEl: HTMLDialogElement | null = null;
   let subEl: HTMLParagraphElement | null = null;
+  let copyStatusEl: HTMLParagraphElement | null = null;
   let bannerClassEl: HTMLSpanElement | null = null;
   let bannerGenEl: HTMLSpanElement | null = null;
   let bannerStripEl: HTMLSpanElement | null = null;
@@ -471,6 +553,12 @@ export function attachFieldGuide(
   let allListEl: HTMLDivElement | null = null;
   let checklistTitleEl: HTMLHeadingElement | null = null;
   let milestonesEl: HTMLDivElement | null = null;
+  let biomeSearchInput: HTMLInputElement | null = null;
+  let biomeClearBtn: HTMLButtonElement | null = null;
+  let biomeCountEl: HTMLSpanElement | null = null;
+  let biomeEmptyEl: HTMLParagraphElement | null = null;
+  let activeBiomeTitleEl: HTMLHeadingElement | null = null;
+  let allBiomesTitleEl: HTMLHeadingElement | null = null;
   let biomesActiveEl: HTMLDivElement | null = null;
   let biomesAllEl: HTMLDivElement | null = null;
   let habitatMetricsEl: HTMLDivElement | null = null;
@@ -638,6 +726,100 @@ export function attachFieldGuide(
     syncTabs();
   };
 
+  const getFieldNoteText = (): string => buildFieldGuideNoteText(latest, discovered);
+
+  const copyFieldNote = async (): Promise<boolean> => {
+    if (stopped) return false;
+    const text = getFieldNoteText();
+    const setStatus = (msg: string) => {
+      if (!stopped && copyStatusEl) copyStatusEl.textContent = msg;
+    };
+    if (typeof opts.copyText === 'function') {
+      try {
+        await opts.copyText(text);
+        setStatus(`Copied field note for ${latest.ringName}.`);
+        return true;
+      } catch {
+        setStatus('Could not copy field note.');
+        return false;
+      }
+    }
+    const nav = win?.navigator ?? (typeof navigator !== 'undefined' ? navigator : undefined);
+    if (nav?.clipboard && typeof nav.clipboard.writeText === 'function') {
+      try {
+        await nav.clipboard.writeText(text);
+        setStatus(`Copied field note for ${latest.ringName}.`);
+        return true;
+      } catch {
+        // Fall through to execCommand fallback.
+      }
+    }
+    if (doc && typeof doc.createElement === 'function' && typeof doc.execCommand === 'function') {
+      const ta = doc.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', 'true');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      (doc.body ?? doc.documentElement)?.appendChild(ta);
+      try {
+        ta.select();
+        const ok = doc.execCommand('copy');
+        setStatus(ok ? `Copied field note for ${latest.ringName}.` : 'Could not copy field note.');
+        return ok;
+      } catch {
+        setStatus('Could not copy field note.');
+        return false;
+      } finally {
+        ta.remove();
+      }
+    }
+    setStatus('Clipboard unavailable.');
+    return false;
+  };
+
+  const renderBiomes = (): void => {
+    if (!biomesActiveEl || !biomesAllEl) return;
+    const hasCustomActive = !FIELD_GUIDE_BIOME_PROFILES.some(
+      (p) => p.id === latest.biomeProfile.id,
+    );
+    const allCatalog = hasCustomActive
+      ? [latest.biomeProfile, ...FIELD_GUIDE_BIOME_PROFILES]
+      : FIELD_GUIDE_BIOME_PROFILES;
+    const trimmed = biomeQuery.trim();
+    const filtered = filterFieldGuideBiomeProfiles(allCatalog, biomeQuery);
+    const activeMatched = filtered.some((p) => p.id === latest.biomeProfile.id);
+    const otherMatches = filtered.filter((p) => p.id !== latest.biomeProfile.id);
+
+    if (biomeSearchInput && doc?.activeElement !== biomeSearchInput) {
+      if (biomeSearchInput.value !== biomeQuery) biomeSearchInput.value = biomeQuery;
+    }
+    if (biomeClearBtn) biomeClearBtn.hidden = trimmed.length === 0;
+    if (biomeCountEl) {
+      biomeCountEl.textContent =
+        trimmed.length === 0
+          ? `${allCatalog.length} biome profiles`
+          : `${filtered.length} of ${allCatalog.length} matching`;
+    }
+    if (biomeEmptyEl) biomeEmptyEl.hidden = filtered.length > 0;
+    if (activeBiomeTitleEl) activeBiomeTitleEl.hidden = !activeMatched;
+    if (allBiomesTitleEl) allBiomesTitleEl.hidden = otherMatches.length === 0;
+
+    clearNode(biomesActiveEl);
+    if (activeMatched) {
+      renderBiomeCard(biomesActiveEl, latest.biomeProfile, true);
+    }
+    clearNode(biomesAllEl);
+    for (const profile of otherMatches) {
+      renderBiomeCard(biomesAllEl, profile, false);
+    }
+  };
+
+  const setBiomeSearch = (query: string): void => {
+    if (stopped) return;
+    biomeQuery = typeof query === 'string' ? query : '';
+    renderBiomes();
+  };
+
   const render = (): void => {
     if (stopped || !pillBtn) return;
     pillBtn.setAttribute('aria-expanded', String(open));
@@ -708,16 +890,7 @@ export function attachFieldGuide(
       }
     }
 
-    if (biomesActiveEl && biomesAllEl) {
-      clearNode(biomesActiveEl);
-      renderBiomeCard(biomesActiveEl, latest.biomeProfile, true);
-      clearNode(biomesAllEl);
-      for (const profile of FIELD_GUIDE_BIOME_PROFILES) {
-        if (profile.id !== latest.biomeProfile.id) {
-          renderBiomeCard(biomesAllEl, profile, false);
-        }
-      }
-    }
+    renderBiomes();
 
     if (habitatMetricsEl && habitatRefsEl) {
       clearNode(habitatMetricsEl);
@@ -847,13 +1020,31 @@ export function attachFieldGuide(
     titleWrap.appendChild(title);
     titleWrap.appendChild(subEl);
 
+    const headActions = doc.createElement('div');
+    headActions.className = 'aw-fg-head-actions';
+    const copyNoteBtn = doc.createElement('button');
+    copyNoteBtn.type = 'button';
+    copyNoteBtn.className = 'aw-fg-btn aw-fg-copy-btn';
+    copyNoteBtn.setAttribute('data-action', 'copy-field-note');
+    copyNoteBtn.textContent = 'Copy Field Note';
+    copyNoteBtn.addEventListener('click', () => {
+      void copyFieldNote();
+    });
     const closeBtn = doc.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'aw-fg-btn';
     closeBtn.textContent = 'Close';
     closeBtn.addEventListener('click', () => setOpen(false));
+    headActions.appendChild(copyNoteBtn);
+    headActions.appendChild(closeBtn);
     head.appendChild(titleWrap);
-    head.appendChild(closeBtn);
+    head.appendChild(headActions);
+
+    copyStatusEl = doc.createElement('p');
+    copyStatusEl.className = 'aw-fg-copy-status';
+    copyStatusEl.setAttribute('role', 'status');
+    copyStatusEl.setAttribute('aria-live', 'polite');
+    copyStatusEl.setAttribute('data-fg-copy-status', '1');
 
     const banner = doc.createElement('div');
     banner.className = 'aw-fg-banner';
@@ -958,19 +1149,57 @@ export function attachFieldGuide(
     biomesPanel.setAttribute('aria-labelledby', 'aw-fg-tab-biomes');
     biomesPanel.setAttribute('data-tabpanel', 'biomes');
     biomesPanel.hidden = true;
-    const activeBiomeTitle = doc.createElement('h3');
-    activeBiomeTitle.className = 'aw-fg-sec-title';
-    activeBiomeTitle.textContent = 'Active World-Generator Ecology';
+
+    const searchRow = doc.createElement('div');
+    searchRow.className = 'aw-fg-search-row';
+    biomeSearchInput = doc.createElement('input');
+    biomeSearchInput.type = 'search';
+    biomeSearchInput.className = 'aw-fg-search';
+    biomeSearchInput.setAttribute('role', 'searchbox');
+    biomeSearchInput.setAttribute('aria-label', 'Search biome ecology profiles');
+    biomeSearchInput.placeholder = 'Search 18 biome profiles (e.g. salt, tepui, basalt, spire)…';
+    biomeSearchInput.addEventListener('input', () => {
+      setBiomeSearch(biomeSearchInput?.value ?? '');
+    });
+    biomeClearBtn = doc.createElement('button');
+    biomeClearBtn.type = 'button';
+    biomeClearBtn.className = 'aw-fg-btn aw-fg-search-clear';
+    biomeClearBtn.setAttribute('data-action', 'clear-biome-search');
+    biomeClearBtn.textContent = 'Clear';
+    biomeClearBtn.hidden = true;
+    biomeClearBtn.addEventListener('click', () => {
+      setBiomeSearch('');
+      biomeSearchInput?.focus?.();
+    });
+    biomeCountEl = doc.createElement('span');
+    biomeCountEl.className = 'aw-fg-search-count';
+    biomeCountEl.setAttribute('aria-live', 'polite');
+    biomeCountEl.setAttribute('data-fg-biome-count', '1');
+    searchRow.appendChild(biomeSearchInput);
+    searchRow.appendChild(biomeClearBtn);
+    searchRow.appendChild(biomeCountEl);
+
+    biomeEmptyEl = doc.createElement('p');
+    biomeEmptyEl.className = 'aw-fg-empty';
+    biomeEmptyEl.setAttribute('data-fg-biome-empty', 'true');
+    biomeEmptyEl.textContent = 'No biome ecology profiles match your search.';
+    biomeEmptyEl.hidden = true;
+
+    activeBiomeTitleEl = doc.createElement('h3');
+    activeBiomeTitleEl.className = 'aw-fg-sec-title';
+    activeBiomeTitleEl.textContent = 'Active World-Generator Ecology';
     biomesActiveEl = doc.createElement('div');
     biomesActiveEl.className = 'aw-fg-list';
-    const allBiomesTitle = doc.createElement('h3');
-    allBiomesTitle.className = 'aw-fg-sec-title';
-    allBiomesTitle.textContent = 'All Pluggable World Generators';
+    allBiomesTitleEl = doc.createElement('h3');
+    allBiomesTitleEl.className = 'aw-fg-sec-title';
+    allBiomesTitleEl.textContent = 'All Pluggable World Generators';
     biomesAllEl = doc.createElement('div');
     biomesAllEl.className = 'aw-fg-list';
-    biomesPanel.appendChild(activeBiomeTitle);
+    biomesPanel.appendChild(searchRow);
+    biomesPanel.appendChild(biomeEmptyEl);
+    biomesPanel.appendChild(activeBiomeTitleEl);
     biomesPanel.appendChild(biomesActiveEl);
-    biomesPanel.appendChild(allBiomesTitle);
+    biomesPanel.appendChild(allBiomesTitleEl);
     biomesPanel.appendChild(biomesAllEl);
     tabPanels.set('biomes', biomesPanel);
 
@@ -998,6 +1227,7 @@ export function attachFieldGuide(
     tabPanels.set('habitat', habitatPanel);
 
     dialogEl.appendChild(head);
+    dialogEl.appendChild(copyStatusEl);
     dialogEl.appendChild(banner);
     dialogEl.appendChild(tabList);
     dialogEl.appendChild(herePanel);
@@ -1013,6 +1243,7 @@ export function attachFieldGuide(
     if (stopped) return;
     const keyEv = ev as KeyboardEvent;
     if (keyEv.code === 'Escape' && open) {
+      if (keyEv.defaultPrevented || keyEv.repeat || keyEv.isComposing) return;
       // Yield if another modal dialog sits above ours.
       const otherModal =
         typeof doc?.querySelectorAll === 'function'
@@ -1075,6 +1306,10 @@ export function attachFieldGuide(
     toggleOpen,
     getTab: () => activeTab,
     setTab,
+    getBiomeSearch: () => biomeQuery,
+    setBiomeSearch,
+    getFieldNoteText,
+    copyFieldNote,
     sampleNow,
     getContext: () => latest,
     getDiscovered: () => [...discovered],
@@ -1083,6 +1318,7 @@ export function attachFieldGuide(
       if (stopped) return;
       stopped = true;
       open = false;
+      biomeQuery = '';
       if (timer !== undefined) {
         clearInterval(timer);
         timer = undefined;
@@ -1103,6 +1339,7 @@ export function attachFieldGuide(
       hostEl = null;
       pillBtn = null;
       subEl = null;
+      copyStatusEl = null;
       bannerClassEl = null;
       bannerGenEl = null;
       bannerStripEl = null;
@@ -1112,6 +1349,12 @@ export function attachFieldGuide(
       allListEl = null;
       checklistTitleEl = null;
       milestonesEl = null;
+      biomeSearchInput = null;
+      biomeClearBtn = null;
+      biomeCountEl = null;
+      biomeEmptyEl = null;
+      activeBiomeTitleEl = null;
+      allBiomesTitleEl = null;
       biomesActiveEl = null;
       biomesAllEl = null;
       habitatMetricsEl = null;
