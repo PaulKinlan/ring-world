@@ -7,6 +7,7 @@ import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '
 import { deltaAlong } from '../frame/view.ts';
 import { isOneillWindowStrip } from '../sky/oneill.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
+import { packSkyFlocksWasm } from './wasm/runtime.ts';
 
 export const SKY_FLOCKS_FLAG = 'sky-flocks';
 /** Runs after hero-landmarks (234), before groundcover (240) & sceneCopy (270). */
@@ -123,11 +124,10 @@ const PLUMAGE_PALETTES: readonly (readonly [number, number, number])[] = [
 ];
 
 /**
- * Deterministically evaluates & packs up to `SKY_FLOCK_MAX_BIRDS` circling thermal birds
- * within `drawDistanceM` (default 2.0 km) around `cam`. Zero heap allocations per call.
- * Pass `orbitTimeS = 0` when `reducedMotion` is enabled to freeze flock positions cleanly.
+ * Pure-TS reference implementation of `packSkyFlocksInto` (also used as automatic fallback when
+ * `WebAssembly` is unavailable or inputs exceed the exact WASM Cody-Waite / coordinate domain).
  */
-export function packSkyFlocksInto(
+export function packSkyFlocksIntoTs(
   ring: RingSpec,
   cam: RingPos,
   camYaw: number,
@@ -162,7 +162,10 @@ export function packSkyFlocksInto(
   const actualCellS = C / cellsAround;
   const seedU32 = ringSeedToU32(ring.seed);
   const isCylinder = ring.ends === 'caps';
-  const maxFlockAltM = isCylinder ? Math.min(700, Math.max(90, ring.radiusM * 0.42)) : 700;
+  const maxFlockAltM =
+    isCylinder && Number.isFinite(ring.radiusM)
+      ? Math.min(700, Math.max(90, ring.radiusM * 0.42))
+      : 700;
   const halfSafeW = W * 0.44;
   const safeTime = Number.isFinite(orbitTimeS) ? orbitTimeS : 0;
 
@@ -292,4 +295,43 @@ export function packSkyFlocksInto(
   }
 
   return count;
+}
+
+/**
+ * Deterministically evaluates & packs up to `SKY_FLOCK_MAX_BIRDS` circling thermal birds
+ * within `drawDistanceM` (default 2.0 km) around `cam`. Zero heap allocations per call.
+ * Pass `orbitTimeS = 0` when `reducedMotion` is enabled to freeze flock positions cleanly.
+ */
+export function packSkyFlocksInto(
+  ring: RingSpec,
+  cam: RingPos,
+  camYaw: number,
+  fovRad: number,
+  drawDistanceM: number,
+  orbitTimeS: number,
+  scratch: SkyFlocksPackScratch,
+  groundSampler: SkyFlockGroundSampler = syntheticHeightAt,
+): number {
+  const wasmCount = packSkyFlocksWasm(
+    ring,
+    ringSeedToU32(ring.seed),
+    cam,
+    camYaw,
+    fovRad,
+    drawDistanceM,
+    orbitTimeS,
+    scratch.instances,
+    groundSampler,
+  );
+  if (wasmCount !== null) return wasmCount;
+  return packSkyFlocksIntoTs(
+    ring,
+    cam,
+    camYaw,
+    fovRad,
+    drawDistanceM,
+    orbitTimeS,
+    scratch,
+    groundSampler,
+  );
 }
