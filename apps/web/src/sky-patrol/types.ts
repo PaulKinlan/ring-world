@@ -16,7 +16,7 @@ export const SKY_PATROL_DEFAULT_STEP_MS = 50;
 /** Maximum atmospheric horizontal horizon for soaring sky traffic (metres). */
 export const SKY_PATROL_HORIZON_M = 9_200;
 
-/** Fixed maximum pre-allocated flyers tracked simultaneously (flocks + patrol flights). */
+/** Fixed maximum flyers tracked simultaneously (flocks + patrol flights). */
 export const SKY_PATROL_MAX_FLYERS = 36;
 
 export type SkyPatrolTrafficKind = 'flock' | 'patrol';
@@ -62,7 +62,7 @@ export interface SkyPatrolFlyerSample {
   readonly distanceM: number;
   readonly bearingDeg: number;
   readonly elevationDeg: number;
-  readonly isFocused: boolean;
+  isFocused: boolean;
 }
 
 export interface SkyPatrolTelemetry {

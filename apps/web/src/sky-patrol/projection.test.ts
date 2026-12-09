@@ -99,6 +99,43 @@ describe('sky-patrol projection & formatting', () => {
     expect(formatSkyDistance(-5)).toBe('0 m');
 
     expect(formatSkyAltitude(1_420.2)).toBe('1,420 m');
+    expect(formatSkyAltitude(-0.1)).toBe('0 m');
     expect(formatSkyAltitude(Number.POSITIVE_INFINITY)).toBe('0 m');
+  });
+
+  it('guards NaN wingSpanM/distanceM/glintStrength and clears stale trailVisible on invalid input', () => {
+    const { spec } = ringSpecFromName('amber-reach');
+    const observer: SkyPatrolObserverPose = {
+      pos: { ts0: 0, s: 0, u: 0, h: 10 },
+      yawRad: 0,
+      pitchRad: 0.2,
+      fovYRad: DEFAULT_SKY_FOV_Y_RAD,
+    };
+    const out = createProjectedSkyFlyer();
+    projectSkyPatrolFlyer(
+      makeFlyer({
+        pos: { ts0: 15, s: 0, u: 0, h: 200 },
+        wingSpanM: Number.NaN,
+        distanceM: Number.NaN,
+        glintStrength: Number.NaN,
+        bankRad: Number.NaN,
+      }),
+      observer,
+      spec,
+      1280,
+      720,
+      out,
+    );
+    expect(out.visible).toBe(true);
+    expect(Number.isFinite(out.wingSpanPx)).toBe(true);
+    expect(Number.isFinite(out.opacity)).toBe(true);
+    expect(Number.isFinite(out.rollRad)).toBe(true);
+    expect(Number.isFinite(out.glintRadiusPx)).toBe(true);
+    expect(out.trailVisible).toBe(true);
+
+    // Invalid spec must clear BOTH visible and trailVisible on reused `out`.
+    projectSkyPatrolFlyer(makeFlyer(), observer, null as never, 1280, 720, out);
+    expect(out.visible).toBe(false);
+    expect(out.trailVisible).toBe(false);
   });
 });

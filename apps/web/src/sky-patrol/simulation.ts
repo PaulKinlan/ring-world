@@ -52,6 +52,14 @@ const DEFAULT_PATROL_CALLSIGNS = [
 ] as const;
 const DEFAULT_FLOCK_NAMES = ['Ring-Kite', 'Arch-Mantle', 'Sky-Leviathan'] as const;
 
+export interface GliderTraitsScratch {
+  archetype: SkyPatrolWingArchetype;
+  label: string;
+  speciesKey: string;
+  wingSpanM: number;
+  cruiseSpeedMps: number;
+}
+
 export interface SkyPatrolSimState {
   readonly lightSample: LightSample;
   readonly thermalSample: ThermalSample;
@@ -59,6 +67,9 @@ export interface SkyPatrolSimState {
   readonly simThermalColumns: ThermalColumn[];
   readonly scratchColumns: ThermalColumn[];
   readonly flyers: SkyPatrolFlyerSample[];
+  readonly seenSectors: Set<number>;
+  readonly scratchTraits: GliderTraitsScratch;
+  cachedGliders: FaunaSpecies[];
   cachedRingKey: RingKey | null;
   cachedCatalog: FaunaCatalog | null;
   catalogAttempted: boolean;
@@ -158,8 +169,15 @@ function ensureCatalog(state: SkyPatrolSimState, spec: RingSpec, rk: RingKey): F
   }
   state.cachedRingKey = rk;
   state.catalogAttempted = true;
+  state.cachedGliders.length = 0;
   try {
     state.cachedCatalog = generateFaunaCatalog(spec);
+    for (const id of state.cachedCatalog.airIds) {
+      const sp = state.cachedCatalog.species[id];
+      if (sp && sp.bodyPlan === 'glider') {
+        state.cachedGliders.push(sp);
+      }
+    }
   } catch {
     state.cachedCatalog = null;
   }
@@ -167,58 +185,41 @@ function ensureCatalog(state: SkyPatrolSimState, spec: RingSpec, rk: RingKey): F
 }
 
 function pickGliderTraits(
-  catalog: FaunaCatalog | null,
+  gliders: readonly FaunaSpecies[],
   slotSeed: number,
   sectorIdx: number,
-): {
-  archetype: SkyPatrolWingArchetype;
-  label: string;
-  speciesKey: string;
-  wingSpanM: number;
-  cruiseSpeedMps: number;
-} {
-  const gliders: FaunaSpecies[] = [];
-  if (catalog) {
-    for (const id of catalog.airIds) {
-      const sp = catalog.species[id];
-      if (sp && sp.bodyPlan === 'glider') {
-        gliders.push(sp);
-      }
-    }
-  }
+  out: GliderTraitsScratch,
+): GliderTraitsScratch {
   const roll = unitFloat(slotSeed, sectorIdx, 11, 3);
   if (roll > 0.86) {
     const matched = gliders.find((g) => g.bodyLengthM >= 4.0) ?? gliders[0];
-    return {
-      archetype: 'sky-leviathan',
-      label: DEFAULT_FLOCK_NAMES[2],
-      speciesKey: matched?.speciesKey ?? 'sky-leviathan',
-      wingSpanM: 24 + unitFloat(slotSeed, sectorIdx, 12, 1) * 8,
-      cruiseSpeedMps: 18 + unitFloat(slotSeed, sectorIdx, 12, 2) * 5,
-    };
+    out.archetype = 'sky-leviathan';
+    out.label = DEFAULT_FLOCK_NAMES[2];
+    out.speciesKey = matched?.speciesKey ?? 'sky-leviathan';
+    out.wingSpanM = 24 + unitFloat(slotSeed, sectorIdx, 12, 1) * 8;
+    out.cruiseSpeedMps = 18 + unitFloat(slotSeed, sectorIdx, 12, 2) * 5;
+    return out;
   }
   if (roll > 0.45) {
     const matched = gliders[Math.floor(roll * gliders.length) % Math.max(1, gliders.length)];
-    return {
-      archetype: 'arch-mantle',
-      label: DEFAULT_FLOCK_NAMES[1],
-      speciesKey: matched?.speciesKey ?? 'arch-mantle',
-      wingSpanM: 9.5 + unitFloat(slotSeed, sectorIdx, 13, 1) * 4.5,
-      cruiseSpeedMps: matched
-        ? Math.max(14, Math.min(28, matched.cruiseSpeedMps * 1.15))
-        : 16 + unitFloat(slotSeed, sectorIdx, 13, 2) * 6,
-    };
+    out.archetype = 'arch-mantle';
+    out.label = DEFAULT_FLOCK_NAMES[1];
+    out.speciesKey = matched?.speciesKey ?? 'arch-mantle';
+    out.wingSpanM = 9.5 + unitFloat(slotSeed, sectorIdx, 13, 1) * 4.5;
+    out.cruiseSpeedMps = matched
+      ? Math.max(14, Math.min(28, matched.cruiseSpeedMps * 1.15))
+      : 16 + unitFloat(slotSeed, sectorIdx, 13, 2) * 6;
+    return out;
   }
   const matched = gliders[0];
-  return {
-    archetype: 'ring-kite',
-    label: DEFAULT_FLOCK_NAMES[0],
-    speciesKey: matched?.speciesKey ?? 'ring-kite',
-    wingSpanM: 4.2 + unitFloat(slotSeed, sectorIdx, 14, 1) * 2.8,
-    cruiseSpeedMps: matched
-      ? Math.max(12, Math.min(24, matched.cruiseSpeedMps))
-      : 14 + unitFloat(slotSeed, sectorIdx, 14, 2) * 5,
-  };
+  out.archetype = 'ring-kite';
+  out.label = DEFAULT_FLOCK_NAMES[0];
+  out.speciesKey = matched?.speciesKey ?? 'ring-kite';
+  out.wingSpanM = 4.2 + unitFloat(slotSeed, sectorIdx, 14, 1) * 2.8;
+  out.cruiseSpeedMps = matched
+    ? Math.max(12, Math.min(24, matched.cruiseSpeedMps))
+    : 14 + unitFloat(slotSeed, sectorIdx, 14, 2) * 5;
+  return out;
 }
 
 /**
@@ -293,7 +294,7 @@ export function bearingFromDelta(ds: number, du: number): number {
   return mod < 0 ? mod + 360 : mod === 0 ? 0 : mod;
 }
 
-/** Allocates reusable scratch state for zero-allocation 20 Hz simulation ticks. */
+/** Allocates reusable scratch pools (`thermals`, `flyers`, `seenSectors`, `scratchTraits`, `cachedGliders`) for 20 Hz simulation ticks. */
 export function createSkyPatrolSimState(): SkyPatrolSimState {
   return {
     lightSample: createLightSample(),
@@ -302,6 +303,15 @@ export function createSkyPatrolSimState(): SkyPatrolSimState {
     simThermalColumns: [],
     scratchColumns: [],
     flyers: [],
+    seenSectors: new Set<number>(),
+    scratchTraits: {
+      archetype: 'ring-kite',
+      label: DEFAULT_FLOCK_NAMES[0],
+      speciesKey: 'ring-kite',
+      wingSpanM: 5,
+      cruiseSpeedMps: 16,
+    },
+    cachedGliders: [],
     cachedRingKey: null,
     cachedCatalog: null,
     catalogAttempted: false,
@@ -379,11 +389,12 @@ export function stepSkyPatrol(
     }
   }
 
-  const catalog = ensureCatalog(state, spec, rk);
+  ensureCatalog(state, spec, rk);
 
   // Sample 5 sliding along-ring sky sectors centered on the observer (`-2..+2`, ~10.2 km span).
   const sectorRadius = Math.min(2, Math.floor((sectorCount - 1) / 2));
-  const seenSectors = new Set<number>();
+  const seenSectors = state.seenSectors;
+  seenSectors.clear();
 
   for (let dc = -sectorRadius; dc <= sectorRadius; dc++) {
     const wrappedSec = floorMod(obsSector + dc, sectorCount);
@@ -439,7 +450,7 @@ export function stepSkyPatrol(
     if (!thermal) continue;
 
     const thermalSeed = mix32(seedU32 ^ Math.imul(tIdx + 1, 0x27d4eb2d));
-    const traits = pickGliderTraits(catalog, thermalSeed, tIdx);
+    const traits = pickGliderTraits(state.cachedGliders, thermalSeed, tIdx, state.scratchTraits);
     const memberCount = traits.archetype === 'sky-leviathan' ? 1 : 3 + (thermalSeed % 3);
     const baseOrbitRadiusM = Math.max(140, thermal.radiusM * 0.65);
     const climbDir = thermalSeed % 2 === 0 ? 1 : -1;
@@ -652,7 +663,7 @@ export function stepSkyPatrol(
     const focused = state.flyers[focusedIdx];
     if (focused) {
       state.focusedId = focused.id;
-      state.flyers[focusedIdx] = { ...focused, isFocused: true };
+      focused.isFocused = true;
     }
   } else {
     state.focusedIndex = 0;

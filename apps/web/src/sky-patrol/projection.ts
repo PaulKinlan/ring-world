@@ -40,6 +40,17 @@ export function createProjectedSkyFlyer(): ProjectedSkyFlyer {
   };
 }
 
+interface ProjectedPointScratch {
+  visible: boolean;
+  x: number;
+  y: number;
+  wClip: number;
+}
+
+const SCRATCH_CENTER: ProjectedPointScratch = { visible: false, x: 0, y: 0, wClip: 0 };
+const SCRATCH_TIP: ProjectedPointScratch = { visible: false, x: 0, y: 0, wClip: 0 };
+const SCRATCH_WAKE: ProjectedPointScratch = { visible: false, x: 0, y: 0, wClip: 0 };
+
 function projectPoint(
   dx: number,
   dy: number,
@@ -49,7 +60,8 @@ function projectPoint(
   fovYRad: number,
   widthPx: number,
   heightPx: number,
-): { visible: boolean; x: number; y: number; wClip: number } {
+  out: ProjectedPointScratch,
+): ProjectedPointScratch {
   if (
     !Number.isFinite(dx) ||
     !Number.isFinite(dy) ||
@@ -63,7 +75,11 @@ function projectPoint(
     !(widthPx > 0) ||
     !(heightPx > 0)
   ) {
-    return { visible: false, x: 0, y: 0, wClip: 0 };
+    out.visible = false;
+    out.x = 0;
+    out.y = 0;
+    out.wClip = 0;
+    return out;
   }
 
   const cy = Math.cos(yawRad);
@@ -73,12 +89,20 @@ function projectPoint(
 
   const wClip = dx * (cp * cy) + dy * (cp * sy) + dz * sp;
   if (!Number.isFinite(wClip) || wClip <= 1.0) {
-    return { visible: false, x: 0, y: 0, wClip: 0 };
+    out.visible = false;
+    out.x = 0;
+    out.y = 0;
+    out.wClip = 0;
+    return out;
   }
 
   const tanHalf = Math.tan(0.5 * fovYRad);
   if (!Number.isFinite(tanHalf) || tanHalf <= 0) {
-    return { visible: false, x: 0, y: 0, wClip: 0 };
+    out.visible = false;
+    out.x = 0;
+    out.y = 0;
+    out.wClip = 0;
+    return out;
   }
   const f = 1 / tanHalf;
   const aspect = widthPx / heightPx;
@@ -93,11 +117,18 @@ function projectPoint(
   const x = (ndcX * 0.5 + 0.5) * widthPx;
   const y = (0.5 - ndcY * 0.5) * heightPx;
   if (!Number.isFinite(x) || !Number.isFinite(y)) {
-    return { visible: false, x: 0, y: 0, wClip: 0 };
+    out.visible = false;
+    out.x = 0;
+    out.y = 0;
+    out.wClip = 0;
+    return out;
   }
 
-  const visible = x >= -64 && x <= widthPx + 64 && y >= -64 && y <= heightPx + 64;
-  return { visible, x, y, wClip };
+  out.visible = x >= -64 && x <= widthPx + 64 && y >= -64 && y <= heightPx + 64;
+  out.x = x;
+  out.y = y;
+  out.wClip = wClip;
+  return out;
 }
 
 /**
@@ -120,6 +151,7 @@ export function projectSkyPatrolFlyer(
     !(spec.circumferenceM > 0)
   ) {
     out.visible = false;
+    out.trailVisible = false;
     return out;
   }
 
@@ -144,6 +176,7 @@ export function projectSkyPatrolFlyer(
     fovY,
     widthPx,
     heightPx,
+    SCRATCH_CENTER,
   );
   if (!center.visible) {
     out.visible = false;
@@ -151,12 +184,23 @@ export function projectSkyPatrolFlyer(
     return out;
   }
 
+  const wingSpanM = Number.isFinite(flyer.wingSpanM) && flyer.wingSpanM > 0 ? flyer.wingSpanM : 6;
+  const bankRad = Number.isFinite(flyer.bankRad) ? flyer.bankRad : 0;
+  const yawRad = Number.isFinite(flyer.yawRad) ? flyer.yawRad : 0;
+  const distanceM =
+    Number.isFinite(flyer.distanceM) && flyer.distanceM >= 0
+      ? flyer.distanceM
+      : SKY_PATROL_HORIZON_M;
+  const glintStrength = Number.isFinite(flyer.glintStrength)
+    ? Math.max(0, Math.min(1, flyer.glintStrength))
+    : 0;
+
   // Project right-wingtip to orient the banked silhouette naturally in 2D screen space.
-  const halfSpan = Math.max(1, flyer.wingSpanM * 0.5);
-  const cb = Math.cos(flyer.bankRad);
-  const sb = Math.sin(flyer.bankRad);
-  const rightS = -Math.sin(flyer.yawRad);
-  const rightU = Math.cos(flyer.yawRad);
+  const halfSpan = Math.max(1, wingSpanM * 0.5);
+  const cb = Math.cos(bankRad);
+  const sb = Math.sin(bankRad);
+  const rightS = -Math.sin(yawRad);
+  const rightU = Math.cos(yawRad);
   const tipDs = ds + rightS * halfSpan * cb;
   const tipDu = du + rightU * halfSpan * cb;
   const tipDh = dh - halfSpan * sb;
@@ -169,12 +213,13 @@ export function projectSkyPatrolFlyer(
     fovY,
     widthPx,
     heightPx,
+    SCRATCH_TIP,
   );
 
-  let rollRad = flyer.bankRad * 0.65;
+  let rollRad = bankRad * 0.65;
   let wingSpanPx = Math.max(
     4.5,
-    Math.min(26, (flyer.wingSpanM / Math.max(80, center.wClip)) * heightPx * 0.9),
+    Math.min(26, (wingSpanM / Math.max(80, center.wClip)) * heightPx * 0.9),
   );
   if (tip.visible) {
     const dxPx = tip.x - center.x;
@@ -197,23 +242,25 @@ export function projectSkyPatrolFlyer(
     fovY,
     widthPx,
     heightPx,
+    SCRATCH_WAKE,
   );
 
-  const hazeRatio = Math.max(0, Math.min(1, 1 - flyer.distanceM / SKY_PATROL_HORIZON_M));
+  const hazeRatio = Math.max(0, Math.min(1, 1 - distanceM / SKY_PATROL_HORIZON_M));
   const baseOpacity = 0.34 + 0.62 * hazeRatio;
-  const glintBoost = flyer.glintStrength * 0.28;
+  const glintBoost = glintStrength * 0.28;
+  const rawOpacity = baseOpacity + glintBoost;
 
   out.visible = true;
   out.x = center.x;
   out.y = center.y;
-  out.trailVisible = wake.visible && (flyer.glintStrength >= 0.22 || flyer.kind === 'patrol');
+  out.trailVisible = wake.visible && (glintStrength >= 0.22 || flyer.kind === 'patrol');
   out.trailX = wake.x;
   out.trailY = wake.y;
-  out.wingSpanPx = wingSpanPx;
+  out.wingSpanPx = Number.isFinite(wingSpanPx) ? wingSpanPx : 6;
   out.rollRad = Number.isFinite(rollRad) ? rollRad : 0;
-  out.opacity = Math.max(0.2, Math.min(0.98, baseOpacity + glintBoost));
+  out.opacity = Number.isFinite(rawOpacity) ? Math.max(0.2, Math.min(0.98, rawOpacity)) : 0.34;
   out.glintRadiusPx =
-    flyer.glintStrength >= 0.28 ? 2.2 + flyer.glintStrength * (flyer.isFocused ? 5.2 : 3.8) : 0;
+    glintStrength >= 0.28 ? 2.2 + glintStrength * (flyer.isFocused ? 5.2 : 3.8) : 0;
   return out;
 }
 
@@ -236,5 +283,6 @@ export function formatSkyDistance(distanceM: number): string {
 /** Formats altitude in metres above datum cleanly (`1,240 m`). */
 export function formatSkyAltitude(altM: number): string {
   if (!Number.isFinite(altM)) return '0 m';
-  return `${Math.round(altM).toLocaleString('en-US')} m`;
+  const rounded = Math.round(altM) || 0;
+  return `${rounded.toLocaleString('en-US')} m`;
 }
