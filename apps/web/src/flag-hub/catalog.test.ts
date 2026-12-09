@@ -261,23 +261,27 @@ describe('flag-hub catalog & default-off guard (#1793)', () => {
     }
   });
 
-  it('ships 4 curated Experience Bundles, updated Wave 500+ catalog descriptions & instant search filtering (#3598)', () => {
+  it('ships 6 curated Experience Bundles (incl. O’Neill Showcase & AI Agent & Multiplayer), synced Wave 600+ catalog descriptions, Copy Flags URL & instant search filtering (#3598, #3924)', () => {
     const registered = allFlags();
     const registeredNames = new Set(registered.map((f) => f.name));
     const liveEntries = buildWebEntries(registered);
 
-    // 4 curated 1-click Experience Bundles appear at the top of WEB_FLAG_HUB_PRESETS.
+    // 6 curated 1-click Experience Bundles appear at the top of WEB_FLAG_HUB_PRESETS.
     expect(EXPERIENCE_BUNDLE_PRESETS.map((p) => p.id)).toEqual([
       'living-world',
       'scenic-flight',
       'oneill-habitat',
       'ai-agents-multiplayer',
+      'oneill-showcase',
+      'ai-agent-multiplayer',
     ]);
-    expect(WEB_FLAG_HUB_PRESETS.slice(0, 4).map((p) => p.id)).toEqual([
+    expect(WEB_FLAG_HUB_PRESETS.slice(0, 6).map((p) => p.id)).toEqual([
       'living-world',
       'scenic-flight',
       'oneill-habitat',
       'ai-agents-multiplayer',
+      'oneill-showcase',
+      'ai-agent-multiplayer',
     ]);
     for (const bundle of EXPERIENCE_BUNDLE_PRESETS) {
       for (const f of bundle.flags) {
@@ -288,7 +292,7 @@ describe('flag-hub catalog & default-off guard (#1793)', () => {
       }
     }
 
-    // Updated Wave 500+ descriptions are surfaced cleanly.
+    // Updated Wave 500–600+ descriptions are surfaced cleanly.
     const byId = new Map(liveEntries.map((e) => [e.id, e]));
     for (const key of [
       'living-explore',
@@ -299,9 +303,32 @@ describe('flag-hub catalog & default-off guard (#1793)', () => {
       'shared-directory',
       'photo-studio',
       'habitat-telemetry',
+      'expedition-journal',
+      'fast-travel',
+      'field-guide',
+      'flight-autopilot',
+      'explorer-avatars',
+      'rim-aurora',
+      'starwell-beams',
+      'arch-sunbeams',
+      'landing-beacons',
     ]) {
-      expect(byId.get(key)?.description.length).toBeGreaterThan(20);
+      expect(byId.get(key)?.description.length, `missing curated desc for ${key}`).toBeGreaterThan(
+        20,
+      );
     }
+
+    // Controller exposes exact shareable flags URL for 1-click Copy Flags URL.
+    const { doc, win } = makeStubDocAndWin('?flags=flag-hub,oneill-cylinder,world-lab');
+    const ctrl = attachFlagHub(makeFakeApp([FLAG_HUB_FLAG, 'oneill-cylinder', 'world-lab']), {
+      doc: doc as unknown as Document,
+      win: win as unknown as Window,
+      availableFlags: registered.map((f) => ({ name: f.name, task: f.task, turnsOn: f.turnsOn })),
+    });
+    const shareUrl = ctrl.getActiveFlagsUrl();
+    expect(shareUrl).toContain('oneill-cylinder');
+    expect(shareUrl).toContain('world-lab');
+    ctrl.stop();
 
     // Pure live search filter matches flag id, label, milestone category & description.
     expect(filterFlagHubEntries(liveEntries, '').length).toBe(liveEntries.length);
@@ -312,14 +339,18 @@ describe('flag-hub catalog & default-off guard (#1793)', () => {
       filterFlagHubEntries(liveEntries, 'variometer').some((e) => e.id === 'soaring-hud'),
     ).toBe(true);
     expect(
+      filterFlagHubEntries(liveEntries, 'autopilot').some((e) => e.id === 'flight-autopilot'),
+    ).toBe(true);
+    expect(
       filterFlagHubEntries(liveEntries, 'm2').every((e) =>
         `${e.id} ${e.label} ${e.milestone} ${e.description}`.toLowerCase().includes('m2'),
       ),
     ).toBe(true);
     expect(filterFlagHubEntries(liveEntries, 'zzz-no-such-flag-xyz')).toEqual([]);
 
-    // `#5106` CSS hygiene on search enhancer stylesheet.
+    // `#5106` CSS hygiene & forced-colors compliance on search enhancer stylesheet.
     expect(FLAG_HUB_SEARCH_CSS).not.toContain('!important');
     expect(FLAG_HUB_SEARCH_CSS).not.toContain('.aw-ui[hidden]');
+    expect(FLAG_HUB_SEARCH_CSS).toContain('@media (forced-colors: active)');
   });
 });

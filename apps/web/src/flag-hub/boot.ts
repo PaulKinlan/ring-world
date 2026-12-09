@@ -32,6 +32,7 @@ export interface FlagHubController {
   setOpen(open: boolean): void;
   refresh(): FlagHubDetail;
   applyFlags(flags: readonly string[], keepHub?: boolean): string;
+  getActiveFlagsUrl(): string;
   stop(): void;
 }
 
@@ -42,6 +43,7 @@ export interface AttachFlagHubOptions {
   readonly entries?: FlagHubDetail['entries'];
   readonly presets?: FlagHubDetail['presets'];
   readonly controls?: FlagHubDetail['controls'];
+  readonly copyText?: (text: string) => boolean | Promise<boolean>;
   readonly navigate?: (url: string) => void;
 }
 
@@ -128,7 +130,25 @@ export function attachFlagHub(app: App, opts: AttachFlagHubOptions = {}): FlagHu
   let stopped = false;
   let open = false;
   let latestEntries = safeOpts.entries ?? WEB_FLAG_HUB_ENTRIES;
-  const searchEnhancer = attachFlagHubSearchEnhancer(doc, () => latestEntries ?? []);
+  let latestActiveCount = 0;
+  let latestUrlPreview = '';
+
+  const buildShareableFlagsUrl = (): string => {
+    const rel = latestUrlPreview || '/';
+    const rawOrigin = win?.location?.origin;
+    const origin =
+      typeof rawOrigin === 'string' && /^https?:\/\/[a-z0-9.-]+(?::\d+)?$/i.test(rawOrigin.trim())
+        ? rawOrigin.trim().replace(/\/+$/, '')
+        : '';
+    return origin && rel.startsWith('/') ? `${origin}${rel}` : rel;
+  };
+
+  const searchEnhancer = attachFlagHubSearchEnhancer(doc, () => latestEntries ?? [], {
+    getActiveCount: () => latestActiveCount,
+    getShareUrl: buildShareableFlagsUrl,
+    copyText: safeOpts.copyText,
+    win,
+  });
 
   if (safeOpts.availableFlags === undefined) {
     void import('../skeleton/flags.ts').then(
@@ -187,6 +207,8 @@ export function attachFlagHub(app: App, opts: AttachFlagHubOptions = {}): FlagHu
     const entries =
       safeOpts.entries ?? (catalog.length > 0 ? buildWebEntries(catalog) : WEB_FLAG_HUB_ENTRIES);
     latestEntries = entries;
+    latestActiveCount = activeFlags.length;
+    latestUrlPreview = urlPreview;
     return {
       active: true,
       visible: open,
@@ -294,6 +316,7 @@ export function attachFlagHub(app: App, opts: AttachFlagHubOptions = {}): FlagHu
     setOpen,
     refresh,
     applyFlags,
+    getActiveFlagsUrl: buildShareableFlagsUrl,
     stop() {
       if (stopped) return;
       stopped = true;
