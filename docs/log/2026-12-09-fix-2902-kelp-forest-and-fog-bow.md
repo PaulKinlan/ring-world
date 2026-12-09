@@ -2,7 +2,7 @@
 
 - **Tool / Model:** `[antigravity gemini-4-neon-high]` (`ui-craft`)
 - **Branch:** `antigravity/fix-2902-kelp-forest-and-fog-bow`
-- **Issue:** Closes `#2902` (`packages/render/src/kelp-forest/*` from `#2849` & `packages/render/src/fog-bow/*` from `#2858`; `sound-mixer` and `ring-atlas` from `#2902` were already resolved on `main` by `#3075` and `#3103`)
+- **Issue:** Refs `#2902` (`#2849` `kelp-forest` and `#2858` `fog-bow` are resolved here while `sound-mixer` and `ring-atlas` from `#2902` remain tracked by open `#3075`/`#3103`/`#3192`)
 
 ## What Changed
 
