@@ -133,6 +133,33 @@ export {
 } from './echo-stones/types.ts';
 export { EchoStoneVoice } from './echo-stones/voice.ts';
 export {
+  type FootstepAudioHandle,
+  type FootstepAudioStats,
+  type StartFootstepOptions,
+  startFootstepAudio,
+} from './footsteps/start.ts';
+export {
+  advanceFootstepCadence,
+  createFootstepCadence,
+  DEFAULT_FOOTSTEP_PARAMS,
+  emptyFootstepParams,
+  FOOTSTEP_LAND_SPEED_MPS,
+  FOOTSTEP_MATERIALS,
+  FOOTSTEP_MIN_SPEED_MPS,
+  FOOTSTEP_STRIDE_PAN,
+  type FootstepCadenceInput,
+  type FootstepCadenceState,
+  type FootstepKind,
+  type FootstepMaterial,
+  type FootstepParams,
+  type FootstepTrigger,
+  isFootstepMaterial,
+  mergeFootstepParams,
+  resolveFootstepMaterialId,
+  sanitizeFootstepParams,
+} from './footsteps/types.ts';
+export { FootstepVoice } from './footsteps/voice.ts';
+export {
   createSoundscapeCueTracker,
   cueDirectionFromPan,
   evaluateSoundscapeCues,
