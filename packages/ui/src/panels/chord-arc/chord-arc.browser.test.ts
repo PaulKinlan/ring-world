@@ -168,36 +168,42 @@ describe('ui/panels/chord-arc Chromium (#331)', () => {
     cleanups.push(() => handle.destroy());
 
     const N = 300;
-    const dormant = await measureBudget(() => {
-      for (let i = 0; i < N; i++) {
-        handle.render?.(new Set());
-      }
-    });
+    const dormant = await measureBudget(
+      () => {
+        for (let i = 0; i < N; i++) {
+          handle.render?.(new Set());
+        }
+      },
+      { rounds: 5, warmups: 1, pauseMs: 10 },
+    );
     const dormantPerCallMs = dormant.normalisedMs / N;
 
     const pts = Array.from({ length: 32 }, (_, i) => ({
       x: i / 31,
       y: Math.sin((i / 31) * Math.PI),
     }));
-    const active = await measureBudget(() => {
-      for (let i = 0; i < N; i++) {
-        handle.applySnapshot({
-          active: true,
-          phase: 'coast',
-          aboveAirSlab: true,
-          altitudeM: 120_000 + i * 100,
-          airSlabTopM: 30_000,
-          targetSector: 'basne-gen',
-          bearingDeg: 270,
-          distanceM: 480_000,
-          apexAltM: 500_000,
-          etaS: Math.max(1, 90 - (i % 90)),
-          effectiveG: 0.0,
-          progress: (i % 100) / 100,
-          previewPoints: pts,
-        });
-      }
-    });
+    const active = await measureBudget(
+      () => {
+        for (let i = 0; i < N; i++) {
+          handle.applySnapshot({
+            active: true,
+            phase: 'coast',
+            aboveAirSlab: true,
+            altitudeM: 120_000 + i * 100,
+            airSlabTopM: 30_000,
+            targetSector: 'basne-gen',
+            bearingDeg: 270,
+            distanceM: 480_000,
+            apexAltM: 500_000,
+            etaS: Math.max(1, 90 - (i % 90)),
+            effectiveG: 0.0,
+            progress: (i % 100) / 100,
+            previewPoints: pts,
+          });
+        }
+      },
+      { rounds: 5, warmups: 1, pauseMs: 10 },
+    );
     const activePerCallMs = active.normalisedMs / N;
 
     console.log(

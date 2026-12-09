@@ -193,21 +193,27 @@ describe('ui/panels/inventory Chromium (#1350)', () => {
   it('meets < 0.01 ms dormant and < 0.15 ms active update budgets via measureBudget', async () => {
     const { host, handle } = setup();
     const N = 300;
-    const dormant = await measureBudget(() => {
-      for (let i = 0; i < N; i++) {
-        handle.render?.(new Set());
-        if (!host.hidden) throw new Error('expected dormant hidden');
-      }
-    });
+    const dormant = await measureBudget(
+      () => {
+        for (let i = 0; i < N; i++) {
+          handle.render?.(new Set());
+          if (!host.hidden) throw new Error('expected dormant hidden');
+        }
+      },
+      { rounds: 5, warmups: 1, pauseMs: 10 },
+    );
     const dormantPerCallMs = dormant.normalisedMs / N;
 
     const a = sampleInventory({ weightKg: 14.2 });
     const b = sampleInventory({ weightKg: 30.0 });
-    const active = await measureBudget(() => {
-      for (let i = 0; i < N; i++) {
-        handle.applySnapshot((i & 1) === 0 ? a : b);
-      }
-    });
+    const active = await measureBudget(
+      () => {
+        for (let i = 0; i < N; i++) {
+          handle.applySnapshot((i & 1) === 0 ? a : b);
+        }
+      },
+      { rounds: 5, warmups: 1, pauseMs: 10 },
+    );
     const activePerCallMs = active.normalisedMs / N;
     console.info(
       `[inventory/ui] dormant=${dormantPerCallMs.toFixed(5)} ms (budget 0.010 ms), ` +

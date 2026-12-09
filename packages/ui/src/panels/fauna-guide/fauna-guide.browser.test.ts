@@ -211,28 +211,34 @@ describe('ui/panels/fauna-guide Chromium', () => {
     expect(panelHost?.childElementCount).toBe(0);
 
     const N = 200;
-    const dormant = await measureBudget(() => {
-      for (let i = 0; i < N; i++) {
-        document.dispatchEvent(new CustomEvent(FAUNA_GUIDE_EVENT, { detail: { active: false } }));
-        if (!panelHost?.hidden) throw new Error('expected dormant hidden');
-      }
-    });
+    const dormant = await measureBudget(
+      () => {
+        for (let i = 0; i < N; i++) {
+          document.dispatchEvent(new CustomEvent(FAUNA_GUIDE_EVENT, { detail: { active: false } }));
+          if (!panelHost?.hidden) throw new Error('expected dormant hidden');
+        }
+      },
+      { rounds: 5, warmups: 1, pauseMs: 10 },
+    );
     const dormantPerCallMs = dormant.normalisedMs / N;
     // Real budget <= 0.02 ms; Rule-9 10x CI limit = 0.20 ms.
     expect(dormantPerCallMs).toBeLessThanOrEqual(0.2);
 
-    const active = await measureBudget(() => {
-      for (let i = 0; i < N; i++) {
-        document.dispatchEvent(
-          new CustomEvent(FAUNA_GUIDE_EVENT, {
-            detail: {
-              ...SAMPLE_GUIDE,
-              quietObserve: (i & 1) === 1,
-            },
-          }),
-        );
-      }
-    });
+    const active = await measureBudget(
+      () => {
+        for (let i = 0; i < N; i++) {
+          document.dispatchEvent(
+            new CustomEvent(FAUNA_GUIDE_EVENT, {
+              detail: {
+                ...SAMPLE_GUIDE,
+                quietObserve: (i & 1) === 1,
+              },
+            }),
+          );
+        }
+      },
+      { rounds: 5, warmups: 1, pauseMs: 10 },
+    );
     const activePerCallMs = active.normalisedMs / N;
     console.info(
       `[fauna-guide/ui] dormant=${dormantPerCallMs.toFixed(5)} ms (budget 0.020 ms), ` +

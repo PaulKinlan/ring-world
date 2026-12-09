@@ -203,31 +203,37 @@ describe('ui/panels/gear Chromium', () => {
     expect(panelHost?.childElementCount).toBe(0);
 
     const N = 200;
-    const dormant = await measureBudget(() => {
-      for (let i = 0; i < N; i++) {
-        document.dispatchEvent(
-          new CustomEvent(GEAR_HUD_EVENT, { detail: { ...SAMPLE_ACTIVE_HUD, active: false } }),
-        );
-        if (!panelHost?.hidden) throw new Error('expected dormant hidden');
-      }
-    });
+    const dormant = await measureBudget(
+      () => {
+        for (let i = 0; i < N; i++) {
+          document.dispatchEvent(
+            new CustomEvent(GEAR_HUD_EVENT, { detail: { ...SAMPLE_ACTIVE_HUD, active: false } }),
+          );
+          if (!panelHost?.hidden) throw new Error('expected dormant hidden');
+        }
+      },
+      { rounds: 5, warmups: 1, pauseMs: 10 },
+    );
     const dormantPerCallMs = dormant.normalisedMs / N;
     // Real budget <= 0.02 ms; Rule-9 10x CI limit = 0.20 ms.
     expect(dormantPerCallMs).toBeLessThanOrEqual(0.2);
 
-    const active = await measureBudget(() => {
-      for (let i = 0; i < N; i++) {
-        document.dispatchEvent(
-          new CustomEvent(GEAR_HUD_EVENT, {
-            detail: {
-              ...SAMPLE_ACTIVE_HUD,
-              repairedLightMask: (i & 1) === 0 ? 1 : 3,
-              repairedLightCount: (i & 1) === 0 ? 1 : 2,
-            },
-          }),
-        );
-      }
-    });
+    const active = await measureBudget(
+      () => {
+        for (let i = 0; i < N; i++) {
+          document.dispatchEvent(
+            new CustomEvent(GEAR_HUD_EVENT, {
+              detail: {
+                ...SAMPLE_ACTIVE_HUD,
+                repairedLightMask: (i & 1) === 0 ? 1 : 3,
+                repairedLightCount: (i & 1) === 0 ? 1 : 2,
+              },
+            }),
+          );
+        }
+      },
+      { rounds: 5, warmups: 1, pauseMs: 10 },
+    );
     const activePerCallMs = active.normalisedMs / N;
     console.info(
       `[gear/ui] dormant=${dormantPerCallMs.toFixed(5)} ms (budget 0.020 ms), ` +

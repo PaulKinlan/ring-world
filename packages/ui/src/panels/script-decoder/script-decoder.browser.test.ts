@@ -189,25 +189,31 @@ describe('ui/panels/script-decoder Chromium (#1297)', () => {
     cleanups.push(() => handle.destroy());
 
     const N = 250;
-    const dormant = await measureBudget(() => {
-      for (let i = 0; i < N; i++) {
-        handle.render?.(new Set());
-      }
-    });
+    const dormant = await measureBudget(
+      () => {
+        for (let i = 0; i < N; i++) {
+          handle.render?.(new Set());
+        }
+      },
+      { rounds: 5, warmups: 1, pauseMs: 10 },
+    );
     const dormantPerCallMs = dormant.normalisedMs / N;
 
     const glyphs = makeSampleGlyphs(12);
-    const active = await measureBudget(() => {
-      for (let i = 0; i < N; i++) {
-        handle.applySnapshot({
-          active: true,
-          ringLabel: 'amber-reach',
-          styleFamily: 'lattice',
-          ageBillionsY: 1.85,
-          glyphs,
-        });
-      }
-    });
+    const active = await measureBudget(
+      () => {
+        for (let i = 0; i < N; i++) {
+          handle.applySnapshot({
+            active: true,
+            ringLabel: 'amber-reach',
+            styleFamily: 'lattice',
+            ageBillionsY: 1.85,
+            glyphs,
+          });
+        }
+      },
+      { rounds: 5, warmups: 1, pauseMs: 10 },
+    );
     const activePerCallMs = active.normalisedMs / N;
 
     console.log(

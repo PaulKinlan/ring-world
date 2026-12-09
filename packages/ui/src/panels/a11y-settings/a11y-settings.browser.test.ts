@@ -136,32 +136,38 @@ describe('ui/panels/a11y-settings Chromium', () => {
   it('meets < 0.01 ms dormant and < 0.15 ms active update budgets via measureBudget', async () => {
     const { host, handle } = setup();
     const N = 300;
-    const dormant = await measureBudget(() => {
-      for (let i = 0; i < N; i++) {
-        handle.render?.(new Set());
-        if (!host.hidden) throw new Error('expected dormant hidden');
-      }
-    });
+    const dormant = await measureBudget(
+      () => {
+        for (let i = 0; i < N; i++) {
+          handle.render?.(new Set());
+          if (!host.hidden) throw new Error('expected dormant hidden');
+        }
+      },
+      { rounds: 5, warmups: 1, pauseMs: 10 },
+    );
     const dormantPerCallMs = dormant.normalisedMs / N;
 
-    const active = await measureBudget(() => {
-      for (let i = 0; i < N; i++) {
-        handle.applySnapshot({
-          active: true,
-          preferences: {
-            uiScale: (i & 1) === 0 ? 1.25 : 1.0,
-            highContrast: (i & 1) === 0,
-            reducedMotion: false,
-            softenFlashes: true,
-            captionScale: 1.15,
-            monoAudio: false,
-            ambienceGain: 0.9,
-            effectsGain: 1,
-            uiGain: 0.85,
-          },
-        });
-      }
-    });
+    const active = await measureBudget(
+      () => {
+        for (let i = 0; i < N; i++) {
+          handle.applySnapshot({
+            active: true,
+            preferences: {
+              uiScale: (i & 1) === 0 ? 1.25 : 1.0,
+              highContrast: (i & 1) === 0,
+              reducedMotion: false,
+              softenFlashes: true,
+              captionScale: 1.15,
+              monoAudio: false,
+              ambienceGain: 0.9,
+              effectsGain: 1,
+              uiGain: 0.85,
+            },
+          });
+        }
+      },
+      { rounds: 5, warmups: 1, pauseMs: 10 },
+    );
     const activePerCallMs = active.normalisedMs / N;
     console.info(
       `[a11y-settings/ui] dormant=${dormantPerCallMs.toFixed(5)} ms (budget 0.010 ms), ` +

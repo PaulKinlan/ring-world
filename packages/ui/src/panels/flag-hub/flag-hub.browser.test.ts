@@ -280,29 +280,35 @@ describe('ui/panels/flag-hub Chromium', () => {
     expect(panelHost?.childElementCount).toBe(0);
 
     const N = 200;
-    const dormant = await measureBudget(() => {
-      for (let i = 0; i < N; i++) {
-        document.dispatchEvent(new CustomEvent(FLAG_HUB_EVENT, { detail: { visible: false } }));
-        if (!panelHost?.hidden) throw new Error('expected dormant hidden');
-      }
-    });
+    const dormant = await measureBudget(
+      () => {
+        for (let i = 0; i < N; i++) {
+          document.dispatchEvent(new CustomEvent(FLAG_HUB_EVENT, { detail: { visible: false } }));
+          if (!panelHost?.hidden) throw new Error('expected dormant hidden');
+        }
+      },
+      { rounds: 5, warmups: 1, pauseMs: 10 },
+    );
     const dormantPerCallMs = dormant.normalisedMs / N;
     // Real budget <= 0.02 ms; Rule-9 10x CI limit = 0.20 ms.
     expect(dormantPerCallMs).toBeLessThanOrEqual(0.2);
 
-    const active = await measureBudget(() => {
-      for (let i = 0; i < N; i++) {
-        document.dispatchEvent(
-          new CustomEvent(FLAG_HUB_EVENT, {
-            detail: {
-              visible: true,
-              open: false,
-              activeFlags: (i & 1) === 0 ? [FLAG_HUB_FLAG, 'fauna'] : [FLAG_HUB_FLAG, 'weather'],
-            },
-          }),
-        );
-      }
-    });
+    const active = await measureBudget(
+      () => {
+        for (let i = 0; i < N; i++) {
+          document.dispatchEvent(
+            new CustomEvent(FLAG_HUB_EVENT, {
+              detail: {
+                visible: true,
+                open: false,
+                activeFlags: (i & 1) === 0 ? [FLAG_HUB_FLAG, 'fauna'] : [FLAG_HUB_FLAG, 'weather'],
+              },
+            }),
+          );
+        }
+      },
+      { rounds: 5, warmups: 1, pauseMs: 10 },
+    );
     const activePerCallMs = active.normalisedMs / N;
     console.info(
       `[flag-hub/ui] dormant=${dormantPerCallMs.toFixed(5)} ms (budget 0.020 ms), ` +

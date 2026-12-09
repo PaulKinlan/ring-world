@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { mountFake } from '../../test-mount.ts';
 import type { UiTouchStick, UiVirtualAction } from '../../types.ts';
 
@@ -92,11 +92,15 @@ describe('touch-controls', () => {
     const { btn, sent } = wired();
     btn('jump').click();
     expect(sent).toEqual([['jump', true]]);
-    await new Promise((r) => setTimeout(r, 100));
-    expect(sent).toEqual([
-      ['jump', true],
-      ['jump', false],
-    ]);
+    await vi.waitFor(
+      () => {
+        expect(sent).toEqual([
+          ['jump', true],
+          ['jump', false],
+        ]);
+      },
+      { timeout: 2000, interval: 10 },
+    );
   });
 
   it('Fly switches mode, and flying shows Up and Down', () => {
@@ -206,22 +210,12 @@ describe('touch-controls', () => {
       ['jump', true],
       ['jump', false],
     ]);
-    await new Promise((r) => setTimeout(r, 100));
-    expect(a.sent).toEqual([
-      ['jump', true],
-      ['jump', false],
-    ]);
 
     // 2. Window blur releases an in-flight keyboard tap immediately and cancels its timer.
     const b = wired();
     b.btn('survey').click();
     expect(b.sent).toEqual([['survey', true]]);
     window.dispatchEvent(new Event('blur'));
-    expect(b.sent).toEqual([
-      ['survey', true],
-      ['survey', false],
-    ]);
-    await new Promise((r) => setTimeout(r, 100));
     expect(b.sent).toEqual([
       ['survey', true],
       ['survey', false],
@@ -234,7 +228,18 @@ describe('touch-controls', () => {
     jump.dispatchEvent(
       new PointerEvent('pointerdown', { pointerId: 11, pointerType: 'touch', bubbles: true }),
     );
-    await new Promise((r) => setTimeout(r, 100));
+
+    // Wait past TAP_MS (60 ms) once across all 3 independent mounts rather than 3x sequentially.
+    await new Promise((r) => setTimeout(r, 85));
+
+    expect(a.sent).toEqual([
+      ['jump', true],
+      ['jump', false],
+    ]);
+    expect(b.sent).toEqual([
+      ['survey', true],
+      ['survey', false],
+    ]);
     expect(jump.dataset.down).toBe('true');
     expect(c.sent.every(([, down]) => down)).toBe(true);
     jump.dispatchEvent(new PointerEvent('pointerup', { pointerId: 11, pointerType: 'touch' }));

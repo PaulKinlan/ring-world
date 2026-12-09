@@ -1,6 +1,6 @@
 import { emptyViewState, VIEW_SNAPSHOT_BYTES, type ViewState, writeView } from '@arcward/core';
 import { createSnapshotBuffer, SnapshotWriter } from '@arcward/transport';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
 import { startAudio } from './index.ts';
 
@@ -27,8 +27,6 @@ async function renderRms(view: SharedArrayBuffer | null, seconds = 3): Promise<n
   for (let i = l.length - RATE; i < l.length; i++) sum += (l[i] as number) ** 2;
   return Math.sqrt(sum / RATE);
 }
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** A real context starts only after a user gesture, as in the game. */
 async function liveContext(): Promise<AudioContext> {
@@ -64,11 +62,23 @@ describe('startAudio', () => {
     const audio = startAudio(ctx, null, { fixedStrength: 0.3 });
     await audio.ready;
     audio.override(1);
-    await sleep(800);
-    const forced = (await audio.stats()).strength;
+    let forced = 0;
+    await vi.waitFor(
+      async () => {
+        forced = (await audio.stats()).strength;
+        expect(forced).toBeGreaterThan(0.8);
+      },
+      { timeout: 5000, interval: 40 },
+    );
     audio.override(null);
-    await sleep(1500);
-    const back = (await audio.stats()).strength;
+    let back = 1;
+    await vi.waitFor(
+      async () => {
+        back = (await audio.stats()).strength;
+        expect(back).toBeLessThan(0.4);
+      },
+      { timeout: 5000, interval: 40 },
+    );
     audio.stop();
     await ctx.close();
     expect(forced).toBeGreaterThan(0.8);
@@ -111,15 +121,23 @@ describe('startAudio', () => {
     const w = new SnapshotWriter(view, { name: 'view' });
     // 2000 m up, 1 m per tick (60 m/s): full strength.
     w.write(writeView, { ...emptyViewState(), h: 2000, prevH: 2000, s: 1, prevS: 0 });
-    await sleep(1500);
-    const s = await audio.stats();
+    let s = await audio.stats();
+    await vi.waitFor(
+      async () => {
+        s = await audio.stats();
+        expect(s.blocks).toBeGreaterThan(0);
+        expect(s.reads).toBeGreaterThan(0);
+        expect(s.strength).toBeGreaterThan(0.8);
+      },
+      { timeout: 5000, interval: 40 },
+    );
     audio.stop();
     await ctx.close();
     expect(s.shared).toBe(true);
     expect(s.blocks).toBeGreaterThan(0);
     expect(s.reads).toBeGreaterThan(0);
     expect(s.failedReads).toBe(0);
-    console.info('[audio] stats after 1.5 s', JSON.stringify(s));
+    console.info('[audio] stats after ramp', JSON.stringify(s));
     expect(s.strength).toBeGreaterThan(0.8);
   });
 });
