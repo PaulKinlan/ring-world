@@ -29,6 +29,7 @@ import {
   type BuildingSnapshot,
   MAX_BUILDING_PLACE_REACH_M,
 } from './types.ts';
+import { evaluateEnclosedShelterWasm } from './wasm/index.ts';
 
 function wrapRad(rad: number): number {
   const twoPi = Math.PI * 2;
@@ -188,6 +189,14 @@ export function evaluateEnclosedShelterInto(
   out: BuildingShelterEvaluation,
 ): BuildingShelterEvaluation {
   const count = parts.length;
+  if (
+    count > 0 &&
+    Number.isFinite(circumferenceM) &&
+    circumferenceM > 0 &&
+    evaluateEnclosedShelterWasm(parts, circumferenceM, buf, out)
+  ) {
+    return out;
+  }
   for (let i = 0; i < count; i++) {
     const p = parts[i];
     if (p) p.enclosed = false;
