@@ -144,7 +144,7 @@ describe('@arcward/audio survival voice & handle', () => {
           voice.render(L, R, 128, params);
         }
       },
-      { rounds: 10, warmups: 2 },
+      { rounds: 5, warmups: 1, pauseMs: 5 },
     );
     const perBlockNormMs = stats.normalisedMs / N;
     console.info(

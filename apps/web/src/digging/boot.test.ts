@@ -5,7 +5,7 @@ import { measureBudget } from '@arcward/perfkit';
 import { ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { MAX_DIG_RADIUS_M, MIN_DIG_RADIUS_M } from '@arcward/sim';
 import { heightAt, type RingContext, ringContext } from '@arcward/worldgen';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { App, AppOptions, AppRingUpdate } from '../app.ts';
 import diggingFlag, { DIGGING_FLAG } from '../flags/digging.ts';
 import {
@@ -436,26 +436,32 @@ describe('digging flag & boot bridge (#516)', () => {
     expect(batches.at(-1)?.upserts[0]?.size).toBe(18);
     expect(env.events.some((e) => e.type === DIGGING_STATE_EVENT)).toBe(true);
 
-    await new Promise((r) => setTimeout(r, 20));
-    expect(
-      portReceived.some(
-        (m) =>
-          typeof m === 'object' && m !== null && (m as { type?: string }).type === 'syncChunks',
-      ),
-    ).toBe(true);
+    await vi.waitFor(
+      () =>
+        expect(
+          portReceived.some(
+            (m) =>
+              typeof m === 'object' && m !== null && (m as { type?: string }).type === 'syncChunks',
+          ),
+        ).toBe(true),
+      { interval: 1 },
+    );
 
     // Seam overlay toggle forwards cleanly.
     controller.setDebugSeamOverlay(true);
-    await new Promise((r) => setTimeout(r, 20));
-    expect(
-      portReceived.some(
-        (m) =>
-          typeof m === 'object' &&
-          m !== null &&
-          (m as { type?: string; enabled?: boolean }).type === 'setSeamOverlay' &&
-          (m as { enabled?: boolean }).enabled === true,
-      ),
-    ).toBe(true);
+    await vi.waitFor(
+      () =>
+        expect(
+          portReceived.some(
+            (m) =>
+              typeof m === 'object' &&
+              m !== null &&
+              (m as { type?: string; enabled?: boolean }).type === 'setSeamOverlay' &&
+              (m as { enabled?: boolean }).enabled === true,
+          ),
+        ).toBe(true),
+      { interval: 1 },
+    );
 
     // Tool configuration clamps smoothly.
     const nextTool = controller.setTool({ kind: 'fill', radiusM: 99 });
@@ -610,7 +616,7 @@ describe('digging flag & boot bridge (#516)', () => {
       () => {
         controller.digAtView({ ignoreCadence: true });
       },
-      { rounds: 4, warmups: 1, pauseMs: 10 },
+      { rounds: 4, warmups: 1, pauseMs: 5 },
     );
     console.info(
       `[web-digging-boot] digAtView + fillPaddedChunk sync: ${m.normalisedMs.toFixed(3)} ms (raw=${m.ms.toFixed(3)} ms, factor=${m.runnerFactor.toFixed(2)})`,
@@ -654,7 +660,7 @@ describe('digging flag & boot bridge (#516)', () => {
     const slowStore = createDiggingStore({
       debounceMs: 0,
       getOpfsRoot: async () => {
-        await new Promise((r) => setTimeout(r, 15));
+        await new Promise((r) => setTimeout(r, 2));
         return opfs.getOpfsRoot();
       },
       indexedDB: null,

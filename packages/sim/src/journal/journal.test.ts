@@ -309,15 +309,21 @@ describe('packages/sim/src/journal (#1109)', () => {
     }
 
     const N = 2_000;
-    const idle = await measureBudget(() => {
-      for (let i = 0; i < N; i++) stepFieldJournal(worldOff);
-    });
-    const active = await measureBudget(() => {
-      for (let i = 0; i < N; i++) {
-        worldOn.view.pos.s = (i % 60) + 0.5;
-        stepFieldJournal(worldOn);
-      }
-    });
+    const idle = await measureBudget(
+      () => {
+        for (let i = 0; i < N; i++) stepFieldJournal(worldOff);
+      },
+      { rounds: 5, warmups: 1, pauseMs: 5 },
+    );
+    const active = await measureBudget(
+      () => {
+        for (let i = 0; i < N; i++) {
+          worldOn.view.pos.s = (i % 60) + 0.5;
+          stepFieldJournal(worldOn);
+        }
+      },
+      { rounds: 5, warmups: 1, pauseMs: 5 },
+    );
 
     const idlePerTickMs = idle.normalisedMs / N;
     const activePerTickMs = active.normalisedMs / N;

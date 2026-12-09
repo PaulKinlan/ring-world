@@ -349,7 +349,11 @@ describe('web/echo-stones/render-bridge', () => {
       expect(ringBKey).not.toBe(ringAKey);
 
       // Rule-9 normalised CPU budget for converting 24 panel stones (real < 0.2 ms, 10x CI = 2 ms).
-      const m = await measureBudget(() => echoStonesDetailToRenderItems(detail));
+      const m = await measureBudget(() => echoStonesDetailToRenderItems(detail), {
+        rounds: 5,
+        warmups: 1,
+        pauseMs: 5,
+      });
       expect(m.normalisedMs).toBeLessThan(2);
     } finally {
       postSpy.mockRestore();

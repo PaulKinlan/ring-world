@@ -203,7 +203,7 @@ describe('packages/light/workbench completeness & DOM bindings', () => {
           computeIrradianceBreakdown(spec, out, 0, 0, t);
         }
       },
-      { rounds: 5, warmups: 1 },
+      { rounds: 5, warmups: 1, pauseMs: 5 },
     );
     expect(m.normalisedMs).toBeLessThan(2.0);
   });

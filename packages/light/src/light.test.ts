@@ -561,12 +561,15 @@ describe('preset metrics and performance', () => {
     const out = createLightSample();
     const buf = new Float32Array(LIGHT_BLOCK_FLOATS);
     const iters = 20_000;
-    const m = await measureBudget(() => {
-      for (let i = 0; i < iters; i++) {
-        lightAtInto(great, i * 1000, 0, i * 10, out);
-        lightUniforms(great, i * 10, buf);
-      }
-    });
+    const m = await measureBudget(
+      () => {
+        for (let i = 0; i < iters; i++) {
+          lightAtInto(great, i * 1000, 0, i * 10, out);
+          lightUniforms(great, i * 10, buf);
+        }
+      },
+      { rounds: 5, warmups: 1, pauseMs: 5 },
+    );
     const usPerCall = (m.ms * 1000) / iters;
     const normalisedUsPerCall = (m.normalisedMs * 1000) / iters;
     console.info(

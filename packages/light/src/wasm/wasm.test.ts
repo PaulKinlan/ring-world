@@ -214,35 +214,35 @@ describe('light WAT/WASM kernel (#1599)', () => {
     setForceLightTsFallback(false);
     const mBatchSqWasm = await measureBudget(
       () => lightAtBatchInto(great, absS, uArr, 1234.5, dx, dy, dz, vis, sky, N),
-      { rounds: 3 },
+      { rounds: 3, warmups: 1, pauseMs: 5 },
     );
     const mBatchArtWasm = await measureBudget(
       () => lightAtBatchInto(track, absS, uArr, 1234.5, dx, dy, dz, vis, sky, N, 0b101),
-      { rounds: 3 },
+      { rounds: 3, warmups: 1, pauseMs: 5 },
     );
     const mScalarArtWasm = await measureBudget(
       () => {
         for (let i = 0; i < N; i++)
           lightAtInto(track, absS[i] as number, uArr[i] as number, 1234.5, out, 0b101);
       },
-      { rounds: 3 },
+      { rounds: 3, warmups: 1, pauseMs: 5 },
     );
 
     setForceLightTsFallback(true);
     const mBatchSqTs = await measureBudget(
       () => lightAtBatchInto(great, absS, uArr, 1234.5, dx, dy, dz, vis, sky, N),
-      { rounds: 3 },
+      { rounds: 3, warmups: 1, pauseMs: 5 },
     );
     const mBatchArtTs = await measureBudget(
       () => lightAtBatchInto(track, absS, uArr, 1234.5, dx, dy, dz, vis, sky, N, 0b101),
-      { rounds: 3 },
+      { rounds: 3, warmups: 1, pauseMs: 5 },
     );
     const mScalarArtTs = await measureBudget(
       () => {
         for (let i = 0; i < N; i++)
           lightAtInto(track, absS[i] as number, uArr[i] as number, 1234.5, out, 0b101);
       },
-      { rounds: 3 },
+      { rounds: 3, warmups: 1, pauseMs: 5 },
     );
 
     const ratioBatchSq = mBatchSqTs.normalisedMs / Math.max(mBatchSqWasm.normalisedMs, 1e-6);

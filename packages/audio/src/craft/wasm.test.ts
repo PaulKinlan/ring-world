@@ -357,7 +357,7 @@ describe('audio/craft WAT/WASM DSP kernel (#736)', () => {
           voice.render(left, right, BLOCK, params, frame);
         }
       },
-      { rounds: 5, warmups: 2 },
+      { rounds: 5, warmups: 1, pauseMs: 5 },
     );
     const perBlockNormalisedMs = m.normalisedMs / 200;
     console.info(

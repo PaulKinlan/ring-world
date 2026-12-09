@@ -158,18 +158,21 @@ describe('ecology/render-bridge (#1807)', () => {
       },
       true,
     );
-    await new Promise((r) => setTimeout(r, 25));
-
-    expect(fakeA.actives.at(-1)).toBe(true);
-    expect(fakeA.reducedMotions.at(-1)).toBe(true);
-    expect(fakeA.states.at(-1)).toEqual({
-      totalProducer: 0.84,
-      totalConsumer: 0.32,
-      damage: 0.15,
-      growthScale: 1.1,
-      wetnessScale: 0.9,
-      seasonPhaseDeg: 72,
-    });
+    await vi.waitFor(
+      () => {
+        expect(fakeA.actives.at(-1)).toBe(true);
+        expect(fakeA.reducedMotions.at(-1)).toBe(true);
+        expect(fakeA.states.at(-1)).toEqual({
+          totalProducer: 0.84,
+          totalConsumer: 0.32,
+          damage: 0.15,
+          growthScale: 1.1,
+          wetnessScale: 0.9,
+          seasonPhaseDeg: 72,
+        });
+      },
+      { interval: 1 },
+    );
 
     // Simulate WebGPU device loss / pass recreation -> replays active ring A state & reducedMotion.
     const fakeRecovered = makeFakePass();
@@ -193,14 +196,22 @@ describe('ecology/render-bridge (#1807)', () => {
 
     // Send state for specB, then deactivate cleanly on stop/clear.
     sender.send(keyB, { totalProducer: 0.5, damage: 0.4 }, false);
-    await new Promise((r) => setTimeout(r, 25));
-    expect(fakeRecovered.reducedMotions.at(-1)).toBe(false);
-    expect(fakeRecovered.states.at(-1)).toEqual({ totalProducer: 0.5, damage: 0.4 });
+    await vi.waitFor(
+      () => {
+        expect(fakeRecovered.reducedMotions.at(-1)).toBe(false);
+        expect(fakeRecovered.states.at(-1)).toEqual({ totalProducer: 0.5, damage: 0.4 });
+      },
+      { interval: 1 },
+    );
 
     sender.clear(undefined, true);
-    await new Promise((r) => setTimeout(r, 25));
-    expect(fakeRecovered.actives.at(-1)).toBe(false);
-    expect(fakeRecovered.states.at(-1)).toBeNull();
+    await vi.waitFor(
+      () => {
+        expect(fakeRecovered.actives.at(-1)).toBe(false);
+        expect(fakeRecovered.states.at(-1)).toBeNull();
+      },
+      { interval: 1 },
+    );
 
     // Swapping ring back while deactivated keeps pass deactivated until fresh state resumes.
     hooks.onRing?.(specA);
@@ -239,7 +250,7 @@ describe('ecology/render-bridge (#1807)', () => {
     };
     expect(() => hooks.onPasses?.([brokenPass], specA)).not.toThrow();
     sender.send(keyA, { totalProducer: 0.5 });
-    await new Promise((r) => setTimeout(r, 20));
+    await new Promise((r) => setTimeout(r, 5));
 
     sender.close();
   });
@@ -279,8 +290,7 @@ describe('ecology/render-bridge (#1807)', () => {
     setCalls = 0;
 
     sender.send(key, { totalProducer: 0.42 });
-    await new Promise((r) => setTimeout(r, 25));
-    expect(setCalls).toBe(1);
+    await vi.waitFor(() => expect(setCalls).toBe(1), { interval: 1 });
 
     expect(() => hooks.onRing?.(null as unknown as typeof spec)).not.toThrow();
     expect(() =>

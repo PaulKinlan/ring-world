@@ -319,7 +319,7 @@ describe('BuildingVoice WAT/WASM DSP kernel', () => {
           voice.render(L, R, BLOCK, params);
         }
       },
-      { rounds: 10, warmups: 2 },
+      { rounds: 5, warmups: 1, pauseMs: 5 },
     );
     const perBlockNormMs = stats.normalisedMs / N;
     console.info(

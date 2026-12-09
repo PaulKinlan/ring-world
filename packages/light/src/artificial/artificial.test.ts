@@ -419,12 +419,15 @@ describe('CPU vs WGSL mirror agreement (dead segments + 1,000+ sample points)', 
     const out = createLightSample();
     const buf = new Float32Array(LIGHT_BLOCK_FLOATS);
     const iters = 20_000;
-    const m = await measureBudget(() => {
-      for (let i = 0; i < iters; i++) {
-        artificialLightInto(spec, art, (i % 1000) / 1000, 0, i * 0.5, out);
-        artificialPackUniforms(spec, art, i * 0.5, buf);
-      }
-    });
+    const m = await measureBudget(
+      () => {
+        for (let i = 0; i < iters; i++) {
+          artificialLightInto(spec, art, (i % 1000) / 1000, 0, i * 0.5, out);
+          artificialPackUniforms(spec, art, i * 0.5, buf);
+        }
+      },
+      { rounds: 5, warmups: 1, pauseMs: 5 },
+    );
     const usPerCall = (m.ms * 1000) / iters;
     const normalisedUsPerCall = (m.normalisedMs * 1000) / iters;
     console.info(

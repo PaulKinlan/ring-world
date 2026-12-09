@@ -618,7 +618,7 @@ describe('audio-echo-stones PR 2/3 — auto-discovered system & CPU budgets (#19
           stepEchoStones(idleWorld);
         }
       },
-      { rounds: 3 },
+      { rounds: 3, pauseMs: 5 },
     );
     const idleMs = idleM.normalisedMs / idleIters;
     console.info(
@@ -645,7 +645,7 @@ describe('audio-echo-stones PR 2/3 — auto-discovered system & CPU budgets (#19
           stepEchoStones(activeWorld);
         }
       },
-      { rounds: 3 },
+      { rounds: 3, pauseMs: 5 },
     );
     const activeMs = activeM.normalisedMs / activeIters;
     console.info(
