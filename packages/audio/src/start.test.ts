@@ -246,4 +246,68 @@ describe('audio loader lifecycle teardown & sanitization (#820)', () => {
       expect(h2.underruns).toBe(0);
     }
   });
+
+  it('coalesces pending wind overrides during addModule startup, preserves stats, and rejects detached-port stats', async () => {
+    const mock = installMockWorkletNode();
+    restoreWorklet = mock.restore;
+    const resolvers: Array<() => void> = [];
+    const output = {
+      gain: { value: 1, setTargetAtTime: vi.fn() },
+      connect: vi.fn(),
+      disconnect: vi.fn(),
+    };
+    const ctx = {
+      sampleRate: 48_000,
+      currentTime: 0,
+      destination: {},
+      createGain: () => output,
+      audioWorklet: {
+        addModule: vi.fn(
+          () =>
+            new Promise<void>((resolve) => {
+              resolvers.push(resolve);
+            }),
+        ),
+      },
+    } as unknown as BaseAudioContext;
+
+    const handle = startAudio(ctx, null);
+    for (let i = 0; i < 10; i++) {
+      handle.override(i / 10);
+    }
+    const statsPromise = handle.stats();
+
+    resolvers[0]?.();
+    await handle.ready;
+
+    const node = mock.created.at(-1);
+    if (!node) throw new Error('expected worklet node');
+    const sent = node.port.postMessage.mock.calls.map(
+      (c) => c[0] as { type: string; id?: number; strength?: number | null },
+    );
+    const overrides = sent.filter((m) => m.type === 'override');
+    expect(overrides).toHaveLength(1);
+    expect(overrides[0]?.strength).toBeCloseTo(0.9);
+    const statsMsg = sent.find((m) => m.type === 'stats');
+    expect(statsMsg).toBeDefined();
+
+    node.port.onmessage?.({
+      data: {
+        type: 'stats',
+        id: statsMsg?.id,
+        blocks: 2,
+        reads: 1,
+        failedReads: 0,
+        strength: 0.9,
+        shared: false,
+      },
+    } as MessageEvent);
+    await expect(statsPromise).resolves.toMatchObject({ blocks: 2, strength: 0.9 });
+
+    node.port.postMessage.mockImplementation(() => {
+      throw new Error('port detached');
+    });
+    await expect(handle.stats()).rejects.toThrow('audio port closed');
+    handle.stop();
+  });
 });
