@@ -1,0 +1,22 @@
+// Public exports for packages/sim/src/replay (#1495, #2049).
+export {
+  CRASH_REPLAY_FLAG,
+  CRASH_REPLAY_FORMAT_VERSION,
+  CRASH_REPLAY_MAX_ENCODED_BYTES,
+  CRASH_REPLAY_TICKS,
+  type CrashReplayAnchor,
+  type CrashReplayResult,
+  type CrashReplayTick,
+  type CrashReplayTickMarkers,
+  type CrashReplayTrace,
+  captureCrashReplayAnchor,
+  decodeCrashReplay,
+  encodeCrashReplay,
+  InputRingBuffer,
+  REPLAY_LOOK_QUANT,
+  REPLAY_MOVE_QUANT,
+  REPLAY_WHEEL_QUANT,
+  type ReplayCrashTraceOptions,
+  replayCrashTrace,
+  type SystemsFactory,
+} from './index.ts';

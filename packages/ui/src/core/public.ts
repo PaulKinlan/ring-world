@@ -1,0 +1,35 @@
+// Public exports for packages/ui/src/core (#1495, #2049).
+export {
+  discoverPanels,
+  type MountOptions,
+  mountUi,
+  UI_UPDATE_MS,
+} from '../mount.ts';
+export {
+  formatScrimAlpha,
+  parseDatasetLuminance,
+  SCENE_LUMINANCE_DATASET_KEY,
+  SCENE_LUMINANCE_EVENT,
+  SCRIM_ALPHA_DEFAULT,
+  SCRIM_ALPHA_MAX,
+  SCRIM_ALPHA_MIN,
+  scrimAlphaForLuminance,
+} from '../scrim.ts';
+export type {
+  CraftTier,
+  DebugHopKind,
+  Panel,
+  PanelArea,
+  PanelContext,
+  PanelInstance,
+  UiApi,
+  UiCraftState,
+  UiHandle,
+  UiPreset,
+  UiQualityInfo,
+  UiRing,
+  UiSpectacle,
+  UiState,
+  UiTouchStick,
+  UiVirtualAction,
+} from '../types.ts';

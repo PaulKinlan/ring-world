@@ -1,0 +1,44 @@
+// Public exports for packages/sim/src/core (#1495, #2049).
+
+export {
+  CRAFT_TELEMETRY_EVERY,
+  type SimWorkerHandle,
+  startSimWorker,
+  VIEW_MESSAGE_EVERY,
+} from '../worker.ts';
+export {
+  applyLook,
+  clampPitch,
+  wrapAngle,
+} from './look.ts';
+export {
+  type LoopStep,
+  MAX_CATCH_UP,
+  TickLoop,
+} from './loop.ts';
+export { startPath, stepPath } from './path.ts';
+export {
+  type LookConsumed,
+  stepWorld,
+  TICK_HZ,
+  TICK_S,
+} from './sim.ts';
+export { discoverSystems, orderSystems } from './systems.ts';
+export type {
+  Clock,
+  FlyState,
+  PathState,
+  SimOutMessage,
+  System,
+  TickInput,
+  View,
+  ViewMode,
+  World,
+} from './types.ts';
+export {
+  createWorld,
+  DEFAULT_FOV_RAD,
+  setMode,
+  setRing,
+  teleport,
+} from './world.ts';
