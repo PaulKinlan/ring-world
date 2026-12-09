@@ -1,34 +1,47 @@
-// Local plain-data contract and kinematics helpers for `?flags=transit` (`#1355`),
-// matching `worldgen-transit` (#1262), `sim-transit` (#1303 / PR #1327), and
-// `ui-transit-overlay` (#1322 / PR #1328). Temporary mirrors of the `#1327`/`#1328`
-// constants/types will be swapped to direct workspace imports once those PRs land.
+// Transit kinematics helpers and UI bridge re-exports for `?flags=transit` (`#1355`),
+// consuming live `@arcward/worldgen` (#1287) and `@arcward/ui` (#1328). Temporary sim
+// mirrors stay local until `sim-transit` (`PR #1327`) lands on `main`.
 import { deltaPosS, fromAbsS, type RingPos, type RingSpec } from '@arcward/core';
-import type { TransitRoute, TransitSegmentState, TransitStation } from '@arcward/worldgen';
+import {
+  clampShadowFlickerHz,
+  TRANSIT_RIDE_ACTION_EVENT,
+  TRANSIT_RIDE_EVENT,
+  TRANSIT_RIDE_READY_EVENT,
+  TRANSIT_UI_FLAG,
+  type TransitRideActionDetail,
+  type TransitRidePanelDetail,
+  type UiTransitActiveRide,
+  type UiTransitDirection,
+  type UiTransitRidePhase,
+  type UiTransitRoutePreview,
+  type UiTransitSegmentState,
+  type UiTransitStation,
+  type UiTransitStationKind,
+  WCAG_MAX_SHADOW_FLICKER_HZ,
+} from '@arcward/ui';
+import type { TransitRoute, TransitStation } from '@arcward/worldgen';
+
+export {
+  clampShadowFlickerHz,
+  TRANSIT_RIDE_ACTION_EVENT,
+  TRANSIT_RIDE_EVENT,
+  TRANSIT_RIDE_READY_EVENT,
+  TRANSIT_UI_FLAG,
+  type TransitRideActionDetail,
+  type TransitRidePanelDetail,
+  type UiTransitActiveRide,
+  type UiTransitDirection,
+  type UiTransitRidePhase,
+  type UiTransitRoutePreview,
+  type UiTransitSegmentState,
+  type UiTransitStation,
+  type UiTransitStationKind,
+  WCAG_MAX_SHADOW_FLICKER_HZ,
+};
 
 function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
 }
-
-/** Feature flag gating visible fast-travel selector, ride telemetry, and speed-line pass. */
-export const TRANSIT_UI_FLAG = 'transit';
-
-/** Dispatched on `document` by the web runtime to hydrate/update transit HUD state. */
-export const TRANSIT_RIDE_EVENT = 'arcward:transit-ride';
-
-/** Dispatched synchronously on `document` by the panel on mount for late-mount replay. */
-export const TRANSIT_RIDE_READY_EVENT = 'arcward:transit-ride-ready';
-
-/** Dispatched on `document` when the player inspects, boards, repairs, or aborts transit. */
-export const TRANSIT_RIDE_ACTION_EVENT = 'arcward:transit-ride-action';
-
-/**
- * Maximum shadow-square band pulse rate rendered in UI gauges (strictly below the
- * WCAG 2.2 AA 3 Hz photosensitive flash threshold, `docs/design/30-accessibility.md`).
- */
-export const WCAG_MAX_SHADOW_FLICKER_HZ = 2.5;
-
-/** Smoothed flicker cap when `prefers-reduced-motion` is enabled, Hz. */
-export const REDUCED_MOTION_FLICKER_HZ = 1.5;
 
 /** Compressed ride duration clamp bounds matching `docs/design/13-fast-travel.md`, seconds. */
 export const MIN_COMPRESSED_RIDE_S = 8;
@@ -42,95 +55,9 @@ export const RIM_DISCOVER_RADIUS_M = 180;
 /** Default landing eye height above station ground on arrival, metres. */
 export const TRANSIT_DEFAULT_EYE_HEIGHT_M = 1.7;
 
-export type UiTransitStationKind = 'surface-hub' | 'buried-undercroft' | 'rim-terminal';
-export type UiTransitSegmentState = TransitSegmentState;
-export type UiTransitDirection = 'spinward' | 'antispin';
-export type UiTransitRidePhase =
-  | 'idle'
-  | 'boarding'
-  | 'tube-cruise'
-  | 'rim-ascend'
-  | 'rim-cruise'
-  | 'arriving';
-
-export interface UiTransitStation {
-  readonly id: string;
-  readonly name: string;
-  readonly kind: UiTransitStationKind;
-  readonly lineIds: readonly number[];
-  readonly unlocked: boolean;
-  readonly accessibleFromSurface: boolean;
-  readonly distanceKm: number;
-  readonly direction: UiTransitDirection;
-  readonly segmentState: UiTransitSegmentState;
-  readonly estimatedRideS: number;
-  readonly brokenHops: number;
-}
-
-export interface UiTransitRoutePreview {
-  readonly fromId: string;
-  readonly toId: string;
-  readonly direction: UiTransitDirection;
-  readonly distanceKm: number;
-  readonly compressedRideS: number;
-  readonly brokenHops: number;
-  readonly rimTerminal: boolean;
-  readonly segmentStates: readonly UiTransitSegmentState[];
-}
-
-export interface UiTransitActiveRide {
-  readonly phase: UiTransitRidePhase;
-  readonly fromName: string;
-  readonly toName: string;
-  readonly direction: UiTransitDirection;
-  readonly progress: number;
-  readonly remainingS: number;
-  readonly totalDurationS: number;
-  readonly speedKms: number;
-  readonly effectiveG: number;
-  readonly rimWeightless: boolean;
-  readonly shadowBandCount: number;
-  readonly shadowFlickerPhase: number;
-  readonly shadowFlickerHz: number;
-}
-
-export interface TransitRidePanelDetail {
-  readonly active: boolean;
-  readonly openDialog?: boolean;
-  readonly reducedMotion?: boolean;
-  readonly currentStationId?: string;
-  readonly currentStationName?: string;
-  readonly stations?: readonly UiTransitStation[];
-  readonly routePreview?: UiTransitRoutePreview | null;
-  readonly ride?: UiTransitActiveRide | null;
-  readonly statusMessage?: string;
-}
-
-export type TransitRideActionDetail =
-  | { readonly action: 'select-station'; readonly stationId: string }
-  | {
-      readonly action: 'board-route';
-      readonly fromId: string;
-      readonly toId: string;
-      readonly direction: UiTransitDirection;
-    }
-  | { readonly action: 'abort-ride' }
-  | { readonly action: 'repair-segment'; readonly fromId: string; readonly toId: string }
-  | { readonly action: 'open-selector' }
-  | { readonly action: 'close-selector' };
-
 /** Canonical undirected key identifying one segment between two stations. */
 export function transitSegmentKey(fromId: string, toId: string): string {
   return fromId <= toId ? `${fromId}->${toId}` : `${toId}->${fromId}`;
-}
-
-/**
- * Clamp shadow-square band pulse rate strictly below the WCAG 2.2 AA `3 Hz` flash
- * threshold (`<= 2.5 Hz`), returning `0` when `prefers-reduced-motion` is enabled.
- */
-export function clampShadowFlickerHz(hz: number, reducedMotion: boolean): number {
-  if (reducedMotion || !Number.isFinite(hz) || hz <= 0) return 0;
-  return clamp(hz, 0, WCAG_MAX_SHADOW_FLICKER_HZ);
 }
 
 /** Formats a deterministic human-readable name for a ring transit station. */
