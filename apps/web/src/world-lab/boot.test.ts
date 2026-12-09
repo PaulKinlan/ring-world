@@ -61,6 +61,9 @@ describe('attachWorldLab lifecycle & navigation', () => {
     expect(published[0]?.active).toBe(true);
     expect(published[0]?.generators?.map((g) => g.id)).toContain('karst-towers-v1');
     expect(published[0]?.generators?.map((g) => g.id)).toContain('braided-delta-v1');
+    expect(published[0]?.generators?.map((g) => g.id)).toContain('fist-of-god-v1');
+    expect(published[0]?.generators?.map((g) => g.id)).toContain('mesa-buttes-v1');
+    expect(published[0]?.generators?.map((g) => g.id)).toContain('basalt-columns-v1');
     expect(published[0]?.generators?.length).toBeGreaterThanOrEqual(listWorldGenerators().length);
     expect(resolveLiveWorldLabGenerators().map((g) => g.id)).toEqual(
       expect.arrayContaining(listWorldGenerators().map((g) => g.id)),

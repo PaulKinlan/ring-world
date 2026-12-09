@@ -1,5 +1,6 @@
 export { WORLD_LAB_CSS, WORLD_LAB_PANEL_ID, WORLD_LAB_STYLE_ID } from './panel.ts';
 export {
+  buildShowcaseCardUrl,
   buildWorldLabUrl,
   computeCylinderPhysicsReadout,
   filterWorldLabShowcaseCards,
