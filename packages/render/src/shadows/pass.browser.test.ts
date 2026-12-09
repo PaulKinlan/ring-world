@@ -12,8 +12,9 @@ import { invert, mat4, viewProjection } from '../frame/camera.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import type { TerrainTileSource } from '../terrain/pass.ts';
+import { CONTACT_SHADOWS_PASS_ORDER, ContactShadowsRenderPass } from './contact-pass.ts';
 import { FunctionTerrainSource } from './function-source.ts';
-import { SHADOW_UNIFORM_FLOATS } from './layout.ts';
+import { SHADOW_UNIFORM_FLOATS, SHADOW_UNIFORM_OFFSETS } from './layout.ts';
 import { ShadowsPass, flag as shadowsFlag } from './pass.ts';
 import { shadowAtWgsl } from './shadow-at.ts';
 
@@ -40,6 +41,19 @@ describe('ShadowsPass (discovery & composition)', () => {
     const pass = entry?.module.default();
     expect(pass?.name).toBe('shadows');
     expect(pass?.order).toBe(PASS_ORDER.shadows);
+
+    const contactEntry = all.find((e) => e.id === 'contact-shadows');
+    expect(contactEntry).toBeDefined();
+    expect(contactEntry?.module.flag).toBe('render-shadows');
+    expect(enabledPasses(all, new Set()).some((e) => e.id === 'contact-shadows')).toBe(false);
+    expect(
+      enabledPasses(all, new Set(['render-shadows'])).some((e) => e.id === 'contact-shadows'),
+    ).toBe(true);
+    const contactPass = contactEntry?.module.default();
+    expect(contactPass?.name).toBe('contact-shadows');
+    expect(contactPass?.order).toBe(CONTACT_SHADOWS_PASS_ORDER);
+    expect(contactPass?.order).toBeGreaterThan(PASS_ORDER.prepass);
+    expect(contactPass?.order).toBeLessThan(PASS_ORDER.ambient);
   });
 
   it('compiles shadowAtWgsl at group 1 and runs init -> setRing -> encode -> destroy cleanly', async (t) => {
@@ -220,6 +234,322 @@ fn main() {
       tex.destroy();
       readBuf.destroy();
       outBuf.destroy();
+      fBuf.destroy();
+      expect(gpuErrors).toEqual([]);
+      device.destroy();
+    });
+  });
+
+  it('runs ContactShadowsRenderPass after prepass and softens translucent foliage occluders (#1056)', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const gpu = await createGpu();
+    const { device } = gpu;
+    const gpuErrors: string[] = [];
+    device.addEventListener('uncapturederror', (e) => {
+      gpuErrors.push((e as GPUUncapturedErrorEvent).error.message);
+    });
+
+    const W = 128;
+    const H = 72;
+    const camH = 1.7;
+    const vp = mat4();
+    const invVp = mat4();
+    viewProjection(0, -0.35, 1.1, W / H, vp);
+    invert(vp, invVp);
+    const elev = 0.42;
+    const ring = debugRing();
+
+    const fData = new Float32Array(FRAME_UNIFORM_FLOATS);
+    writeFrameUniforms(
+      {
+        viewProj: vp,
+        invViewProj: invVp,
+        originToCamera: [0, 0, 0, camH],
+        ring: [ring.radiusM, ring.widthM, ring.rimWallHeightM, ring.gravityG],
+        cameraRing: [0, 0, camH, 0],
+        sunDir: [Math.cos(elev), 0, Math.sin(elev), 1],
+        sunColor: [1, 1, 1, 0.005],
+        light: new Float32Array(16),
+        viewport: [W, H, 1 / W, 1 / H],
+        time: [0, 0.5, 0, 1],
+      },
+      fData,
+    );
+    const fBuf = device.createBuffer({
+      size: fData.byteLength,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    device.queue.writeBuffer(fBuf, 0, fData);
+
+    // Ground plane + small caster box at s in [4.2, 4.5], u in [-0.25, 0.25], height 0.30 m.
+    const groundVerts = new Float32Array([
+      0.5,
+      -15,
+      -camH,
+      20,
+      -15,
+      -camH,
+      20,
+      15,
+      -camH,
+      0.5,
+      -15,
+      -camH,
+      20,
+      15,
+      -camH,
+      0.5,
+      15,
+      -camH,
+    ]);
+    const boxVerts = new Float32Array([
+      // Front face (s = 4.2) facing camera
+      4.2,
+      -0.25,
+      -camH,
+      4.2,
+      0.25,
+      -camH,
+      4.2,
+      0.25,
+      -camH + 0.3,
+      4.2,
+      -0.25,
+      -camH,
+      4.2,
+      0.25,
+      -camH + 0.3,
+      4.2,
+      -0.25,
+      -camH + 0.3,
+      // Top face
+      4.2,
+      -0.25,
+      -camH + 0.3,
+      4.5,
+      -0.25,
+      -camH + 0.3,
+      4.5,
+      0.25,
+      -camH + 0.3,
+      4.2,
+      -0.25,
+      -camH + 0.3,
+      4.5,
+      0.25,
+      -camH + 0.3,
+      4.2,
+      0.25,
+      -camH + 0.3,
+    ]);
+    const gBuf = device.createBuffer({
+      size: groundVerts.byteLength,
+      usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+    });
+    const bBuf = device.createBuffer({
+      size: boxVerts.byteLength,
+      usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+    });
+    device.queue.writeBuffer(gBuf, 0, groundVerts);
+    device.queue.writeBuffer(bBuf, 0, boxVerts);
+
+    const depthTex = device.createTexture({
+      size: { width: W, height: H },
+      format: 'depth32float',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    const nrTex = device.createTexture({
+      size: { width: W, height: H },
+      format: 'rgba8unorm',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    const depthView = depthTex.createView();
+    const nrView = nrTex.createView();
+
+    const preMod = device.createShaderModule({
+      code: /* wgsl */ `
+${FRAME_UNIFORMS_WGSL}
+@group(0) @binding(0) var<uniform> frame: FrameUniforms;
+@group(0) @binding(1) var<uniform> flagVal: vec4<f32>;
+@vertex fn vs(@location(0) pos: vec3<f32>) -> @builtin(position) vec4<f32> {
+  return frame.viewProj * vec4<f32>(pos, 1.0);
+}
+@fragment fn fs() -> @location(0) vec4<f32> {
+  return vec4<f32>(0.5, 0.5, 0.6, flagVal.x);
+}`,
+    });
+    const preLayout = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+      ],
+    });
+    const prePipe = device.createRenderPipeline({
+      layout: device.createPipelineLayout({ bindGroupLayouts: [preLayout] }),
+      vertex: {
+        module: preMod,
+        entryPoint: 'vs',
+        buffers: [
+          { arrayStride: 12, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }] },
+        ],
+      },
+      fragment: { module: preMod, entryPoint: 'fs', targets: [{ format: 'rgba8unorm' }] },
+      depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'greater' },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+    });
+    const opaqueFlagBuf = device.createBuffer({
+      size: 16,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    const foliageFlagBuf = device.createBuffer({
+      size: 16,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    device.queue.writeBuffer(opaqueFlagBuf, 0, new Float32Array([1 / 255, 0, 0, 0]));
+    device.queue.writeBuffer(foliageFlagBuf, 0, new Float32Array([3 / 255, 0, 0, 0]));
+    const bgOpaque = device.createBindGroup({
+      layout: preLayout,
+      entries: [
+        { binding: 0, resource: { buffer: fBuf } },
+        { binding: 1, resource: { buffer: opaqueFlagBuf } },
+      ],
+    });
+    const bgFoliage = device.createBindGroup({
+      layout: preLayout,
+      entries: [
+        { binding: 0, resource: { buffer: fBuf } },
+        { binding: 1, resource: { buffer: foliageFlagBuf } },
+      ],
+    });
+
+    const contactPass = new ContactShadowsRenderPass();
+    await contactPass.init(device, ring);
+    const resources = contactPass.resources;
+    expect(resources).not.toBeNull();
+    if (!resources) throw new Error('ContactShadowsRenderPass.resources missing');
+
+    const evalMod = device.createShaderModule({
+      code: /* wgsl */ `
+${FRAME_UNIFORMS_WGSL}
+@group(0) @binding(0) var<uniform> frame: FrameUniforms;
+${shadowAtWgsl(1)}
+@group(0) @binding(1) var<storage, read_write> outVis: array<f32>;
+@compute @workgroup_size(1)
+fn main() {
+  outVis[0] = shadowAt(vec3<f32>(3.95, 0.0, -1.7), vec3<f32>(0.0, 0.0, 1.0));
+}`,
+    });
+    const evalIoLayout = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      ],
+    });
+    const evalPipe = device.createComputePipeline({
+      layout: device.createPipelineLayout({ bindGroupLayouts: [evalIoLayout, resources.layout] }),
+      compute: { module: evalMod, entryPoint: 'main' },
+    });
+    const outBuf = device.createBuffer({
+      size: 4,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+    });
+    const readBuf = device.createBuffer({
+      size: 4,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    });
+
+    const runCase = async (groundBg: GPUBindGroup, boxBg: GPUBindGroup): Promise<number> => {
+      const enc = device.createCommandEncoder();
+      const rp = enc.beginRenderPass({
+        colorAttachments: [
+          {
+            view: nrView,
+            clearValue: { r: 0.5, g: 0.5, b: 1, a: 0 },
+            loadOp: 'clear',
+            storeOp: 'store',
+          },
+        ],
+        depthStencilAttachment: {
+          view: depthView,
+          depthClearValue: 0,
+          depthLoadOp: 'clear',
+          depthStoreOp: 'store',
+        },
+      });
+      rp.setPipeline(prePipe);
+      rp.setBindGroup(0, groundBg);
+      rp.setVertexBuffer(0, gBuf);
+      rp.draw(groundVerts.length / 3);
+      rp.setBindGroup(0, boxBg);
+      rp.setVertexBuffer(0, bBuf);
+      rp.draw(boxVerts.length / 3);
+      rp.end();
+
+      contactPass.encode({
+        device,
+        encoder: enc,
+        colorView: nrView,
+        depthView,
+        frameUniforms: fBuf,
+        view: emptyViewState(),
+        origin: { absS: 0, u: 0, h: camH },
+        ring,
+        timeS: 0,
+        quality: 'high',
+        width: W,
+        height: H,
+        prepassRan: true,
+        targets: {
+          internalWidth: W,
+          internalHeight: H,
+          views: { normalRoughness: nrView },
+        },
+      } as unknown as HifiFrameContext);
+
+      expect(resources.uniformData[SHADOW_UNIFORM_OFFSETS.contactInfo]).toBe(1);
+      const cp = enc.beginComputePass();
+      cp.setPipeline(evalPipe);
+      cp.setBindGroup(
+        0,
+        device.createBindGroup({
+          layout: evalIoLayout,
+          entries: [
+            { binding: 0, resource: { buffer: fBuf } },
+            { binding: 1, resource: { buffer: outBuf } },
+          ],
+        }),
+      );
+      cp.setBindGroup(1, resources.bindGroup);
+      cp.dispatchWorkgroups(1);
+      cp.end();
+      enc.copyBufferToBuffer(outBuf, 0, readBuf, 0, 4);
+      device.queue.submit([enc.finish()]);
+      await readBuf.mapAsync(GPUMapMode.READ);
+      const v = new Float32Array(readBuf.getMappedRange())[0] as number;
+      readBuf.unmap();
+      return v;
+    };
+
+    const solidVis = await runCase(bgOpaque, bgOpaque);
+    const foliageOnGroundVis = await runCase(bgOpaque, bgFoliage);
+    const foliageOnFoliageVis = await runCase(bgFoliage, bgFoliage);
+
+    expect(solidVis).toBeLessThan(0.25);
+    expect(foliageOnGroundVis).toBeGreaterThan(0.35);
+    expect(foliageOnGroundVis).toBeLessThan(0.65);
+    expect(foliageOnFoliageVis).toBeGreaterThan(0.6);
+    expect(foliageOnFoliageVis).toBeLessThan(0.85);
+
+    cleanups.push(() => {
+      contactPass.destroy();
+      readBuf.destroy();
+      outBuf.destroy();
+      opaqueFlagBuf.destroy();
+      foliageFlagBuf.destroy();
+      nrTex.destroy();
+      depthTex.destroy();
+      bBuf.destroy();
+      gBuf.destroy();
       fBuf.destroy();
       expect(gpuErrors).toEqual([]);
       device.destroy();

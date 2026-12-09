@@ -1,0 +1,97 @@
+// Live render-pass wrapper running `ContactShadowPass` after `PrepassPass` (150) and before
+// `AmbientPass` (160) / lit passes (200..240) so `shadowAt(...)` includes near-field screen-space
+// contact shadows under grass, rocks, pebbles, and terrain micro-relief on the hero tier (#1056).
+import type { FrameContext, RenderPass, RingSpec } from '@arcward/core';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { ContactShadowPass } from './contact.ts';
+import { ShadowResources } from './resources.ts';
+
+/** Runs strictly after `PASS_ORDER.prepass` (150) and before `PASS_ORDER.ambient` (160). */
+export const CONTACT_SHADOWS_PASS_ORDER = 155;
+
+export class ContactShadowsRenderPass implements RenderPass {
+  readonly name = 'contact-shadows';
+  readonly order = CONTACT_SHADOWS_PASS_ORDER;
+
+  #resources: ShadowResources | null = null;
+  #contact: ContactShadowPass | null = null;
+
+  /** Shared shadow resources bound for this device, or null before `init` / after `destroy`. */
+  get resources(): ShadowResources | null {
+    return this.#resources;
+  }
+
+  /** Underlying compute stage, or null before `init` / after `destroy`. */
+  get contact(): ContactShadowPass | null {
+    return this.#contact;
+  }
+
+  async init(device: GPUDevice, _ring: RingSpec): Promise<void> {
+    const prevResources = this.#resources;
+    const prevContact = this.#contact;
+    this.#resources = null;
+    this.#contact = null;
+    prevContact?.destroy();
+    if (prevResources) {
+      prevResources.setContactShadow(null);
+      prevResources.release();
+      if (!prevResources.destroyed) prevResources.flush();
+    }
+
+    const resources = ShadowResources.acquire(device);
+    let contact: ContactShadowPass;
+    try {
+      contact = new ContactShadowPass(device);
+    } catch (err) {
+      resources.release();
+      throw err;
+    }
+    this.#resources = resources;
+    this.#contact = contact;
+  }
+
+  setRing(_ring: RingSpec): void {}
+
+  encode(baseCtx: FrameContext): void {
+    const resources = this.#resources;
+    const contact = this.#contact;
+    if (!resources || !contact) return;
+
+    const ctx = baseCtx as HifiFrameContext;
+    const targets = ctx.targets;
+    if (!ctx.prepassRan || !targets) {
+      contact.releaseTarget();
+      resources.setContactShadow(null);
+      resources.flush();
+      return;
+    }
+
+    contact.encode(
+      ctx.encoder,
+      resources,
+      ctx.frameUniforms,
+      ctx.depthView,
+      targets.internalWidth,
+      targets.internalHeight,
+      ctx.quality,
+      targets.views.normalRoughness,
+    );
+  }
+
+  destroy(): void {
+    const contact = this.#contact;
+    const resources = this.#resources;
+    this.#contact = null;
+    this.#resources = null;
+    contact?.destroy();
+    if (resources) {
+      resources.setContactShadow(null);
+      resources.release();
+      if (!resources.destroyed) resources.flush();
+    }
+  }
+}
+
+export function createContactShadowsRenderPass(): ContactShadowsRenderPass {
+  return new ContactShadowsRenderPass();
+}

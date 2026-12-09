@@ -18,6 +18,7 @@ export class ContactShadowPass {
   readonly #pipeline: GPUComputePipeline;
   readonly #fallbackNr: GPUTexture;
   readonly #fallbackNrView: GPUTextureView;
+  readonly #passDesc: GPUComputePassDescriptor = { label: 'contact shadows' };
   #tex: GPUTexture | null = null;
   #view: GPUTextureView | null = null;
   #width = 0;
@@ -170,7 +171,7 @@ export class ContactShadowPass {
       });
     }
 
-    const pass = encoder.beginComputePass({ label: 'contact shadows' });
+    const pass = encoder.beginComputePass(this.#passDesc);
     pass.setPipeline(this.#pipeline);
     pass.setBindGroup(0, this.#bindGroup);
     pass.dispatchWorkgroups(Math.ceil(w / 8), Math.ceil(h / 8));
@@ -178,6 +179,11 @@ export class ContactShadowPass {
 
     resources.setContactShadow(this.#view, CONTACT_FADE_START_M, CONTACT_FADE_END_M);
     resources.flush();
+  }
+
+  /** Releases the screen-space contact shadow texture while keeping pipelines alive. */
+  releaseTarget(): void {
+    this.#releaseTarget();
   }
 
   destroy(): void {

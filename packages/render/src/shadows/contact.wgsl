@@ -32,11 +32,16 @@ fn octDecodeContact(e: vec2<f32>) -> vec3<f32> {
   return normalize(v);
 }
 
+const CONTACT_FOLIAGE_CASTER_WEIGHT: f32 = 0.55;
+const CONTACT_FOLIAGE_SELF_WEIGHT: f32 = 0.30;
+
 fn traceContactShadow(
   uv: vec2<f32>,
   depth: f32,
   normal: vec3<f32>,
   depthDims: vec2<i32>,
+  nrDims: vec2<i32>,
+  receiverIsFoliage: bool,
   jitter: f32,
 ) -> f32 {
   let sun = frame.sunDir.xyz;
@@ -97,7 +102,16 @@ fn traceContactShadow(
       let rayFade = 1.0 - smoothstep(0.85, 1.0, tFrac);
       let edge = max(abs(suv.x - 0.5), abs(suv.y - 0.5)) * 2.0;
       let edgeFade = 1.0 - smoothstep(0.85, 1.0, edge);
-      occ = max(occ, rayFade * edgeFade * distFade);
+      var casterWeight = 1.0;
+      if (nrDims.x > 1 && nrDims.y > 1) {
+        let hitNrCoord = clamp(vec2<i32>(floor(suv * vec2<f32>(nrDims))), vec2<i32>(0), nrDims - vec2<i32>(1));
+        let hitFlags = u32(round(textureLoad(normalRoughnessTex, hitNrCoord, 0).a * 255.0));
+        if ((hitFlags & 2u) != 0u) {
+          // Thin grass blades and leaves transmit diffuse light; soften umbra and self-shadowing.
+          casterWeight = select(CONTACT_FOLIAGE_CASTER_WEIGHT, CONTACT_FOLIAGE_SELF_WEIGHT, receiverIsFoliage);
+        }
+      }
+      occ = max(occ, rayFade * edgeFade * distFade * casterWeight);
       if (occ >= 0.999) {
         break;
       }
@@ -128,12 +142,14 @@ fn csContact(@builtin(global_invocation_id) id: vec3<u32>) {
   }
   let nrDims = vec2<i32>(textureDimensions(normalRoughnessTex));
   var normal = vec3<f32>(0.0, 0.0, 1.0);
+  var receiverIsFoliage = false;
   if (nrDims.x > 1 && nrDims.y > 1) {
     let nrCoord = clamp(vec2<i32>(floor(uv * vec2<f32>(nrDims))), vec2<i32>(0), nrDims - vec2<i32>(1));
     let nr = textureLoad(normalRoughnessTex, nrCoord, 0);
     normal = octDecodeContact(nr.rg * 2.0 - 1.0);
+    receiverIsFoliage = (u32(round(nr.a * 255.0)) & 2u) != 0u;
   }
   let jitter = clamp(contactIgn(vec2<f32>(id.xy), frame.time.z), 0.02, 0.98);
-  let vis = traceContactShadow(uv, depth, normal, depthDims, jitter);
+  let vis = traceContactShadow(uv, depth, normal, depthDims, nrDims, receiverIsFoliage, jitter);
   textureStore(outContact, vec2<i32>(id.xy), vec4<f32>(vis, 0.0, 0.0, 1.0));
 }
