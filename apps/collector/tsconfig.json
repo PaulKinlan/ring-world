@@ -1,9 +1,9 @@
 {
   "extends": "../../tsconfig.base.json",
-  "include": ["src/**/*.ts", "workbench/**/*.ts", "*.config.ts"],
+  "include": ["src/**/*.ts", "src/**/*.d.ts", "workbench/**/*.ts", "*.config.ts"],
   "compilerOptions": {
-    "lib": ["ES2023"],
+    "lib": ["ES2023", "DOM"],
     "customConditions": ["workerd"],
-    "types": ["@cloudflare/workers-types", "@webgpu/types", "node"]
+    "types": ["node", "@webgpu/types", "vite/client"]
   }
 }
