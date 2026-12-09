@@ -181,13 +181,24 @@ export function createEclipseWatchUi(opts: CreateEclipseWatchUiOptions): Eclipse
   let lastPlateSignature = '';
   let lastAlertKey = '';
 
-  ensureStyle(doc);
+  const styleEl = ensureStyle(doc);
 
   const root = doc.createElement('aside');
   root.className = 'aw-eclipse-watch';
   root.setAttribute('data-panel', 'eclipse-watch');
   root.setAttribute('aria-label', 'Shadow-Square Eclipse and Solar-Day Predictor');
   root.hidden = !currentVisible;
+
+  // Keep Space/Enter/WASD inside the widget from bubbling to game jump/movement while letting
+  // Escape and Shift+I pass through cleanly.
+  const onRootKeyDown = (e: KeyboardEvent): void => {
+    const isEsc = e.code === 'Escape' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey;
+    const isToggle = e.code === 'KeyI' && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey;
+    if (!isEsc && !isToggle) {
+      e.stopPropagation();
+    }
+  };
+  root.addEventListener('keydown', onRootKeyDown);
 
   const head = doc.createElement('div');
   head.className = 'aw-eclipse-head';
@@ -479,8 +490,10 @@ export function createEclipseWatchUi(opts: CreateEclipseWatchUiOptions): Eclipse
       destroyed = true;
       mountObserver?.disconnect();
       mountObserver = null;
+      root.removeEventListener('keydown', onRootKeyDown);
       toggleBtn.removeEventListener('click', onToggle);
       root.remove();
+      styleEl?.remove();
     },
   };
 }

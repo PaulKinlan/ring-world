@@ -459,15 +459,54 @@ describe('eclipse-watch #5106 UI, hotkeys, and lazy flag', () => {
     expect(alertNode?.attrs['aria-live']).toBe('polite');
     expect(alertNode?.textContent).toContain('Penumbra approaching');
 
-    // Button click calls toggle callback.
-    const head = (ui.root as unknown as FakeNode).children[0];
+    // Button click calls toggle callback, and Space inside root stops propagation while Escape/Shift+I bubble.
+    const rootNode = ui.root as unknown as FakeNode;
+    const keyHandlers = [...(rootNode.listeners.get('keydown') ?? [])];
+    expect(keyHandlers.length).toBe(1);
+    let stoppedCount = 0;
+    for (const fn of keyHandlers) {
+      fn({
+        code: 'Space',
+        shiftKey: false,
+        ctrlKey: false,
+        metaKey: false,
+        altKey: false,
+        stopPropagation: () => {
+          stoppedCount++;
+        },
+      });
+      fn({
+        code: 'Escape',
+        shiftKey: false,
+        ctrlKey: false,
+        metaKey: false,
+        altKey: false,
+        stopPropagation: () => {
+          stoppedCount++;
+        },
+      });
+      fn({
+        code: 'KeyI',
+        shiftKey: true,
+        ctrlKey: false,
+        metaKey: false,
+        altKey: false,
+        stopPropagation: () => {
+          stoppedCount++;
+        },
+      });
+    }
+    expect(stoppedCount).toBe(1);
+
+    const head = rootNode.children[0];
     const btn = head?.children[1];
     expect(btn).toBeTruthy();
     btn?.click();
     expect(toggles).toBe(1);
 
     ui.destroy();
-    expect(bottomRight.children.includes(ui.root as unknown as FakeNode)).toBe(false);
+    expect(rootNode.listeners.get('keydown')?.size ?? 0).toBe(0);
+    expect(bottomRight.children.includes(rootNode)).toBe(false);
     expect(fake.innerHtmlAssignments).toBe(0);
     expect(formatCountdownS(75)).toBe('T-01:15');
     expect(formatCountdownS(3665)).toBe('T-1:01:05');
