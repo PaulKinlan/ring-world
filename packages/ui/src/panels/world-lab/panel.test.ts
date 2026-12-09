@@ -273,5 +273,27 @@ describe('world-lab URL builder, parser, and a11y CSS', () => {
     expect(WORLD_LAB_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-panel.aw-p-world-lab');
     expect(WORLD_LAB_CSS).toContain('.aw-ui.aw-clean .aw-panel.aw-p-world-lab');
     expect(WORLD_LAB_CSS).toContain('forced-color-adjust: auto');
+
+    // Regression (#2744): `@media (forced-colors: active)` must use system colors only —
+    // zero stray dark hex/rgb rules and zero duplicated layout blocks (.aw-worldlab-gen-head).
+    const fcStart = WORLD_LAB_CSS.indexOf('@media (forced-colors: active)');
+    expect(fcStart).toBeGreaterThan(-1);
+    const beforeFc = WORLD_LAB_CSS.slice(0, fcStart);
+    const fcBlock = WORLD_LAB_CSS.slice(fcStart);
+    expect(beforeFc).toContain('.aw-worldlab-gen-head');
+    expect(beforeFc).toContain('.aw-worldlab-cat-badge');
+    expect(fcBlock).not.toContain('.aw-worldlab-gen-head');
+    expect(fcBlock).not.toMatch(/#[0-9a-f]{3,8}\b/i);
+    expect(fcBlock).not.toMatch(/\brgba?\s*\(/i);
+    expect(fcBlock).toContain('.aw-worldlab-cat-badge');
+    expect(fcBlock).toContain('.aw-worldlab-seed-input');
+    expect(fcBlock).toContain('.aw-worldlab-secondary');
+    expect(fcBlock).toContain('.aw-worldlab-switch-badge');
+    expect(fcBlock).toContain('.aw-worldlab-showcase-tag');
+    expect(fcBlock).toContain('.aw-ui button.aw-worldlab-showcase,');
+    expect(fcBlock).toContain('button.aw-worldlab-showcase,');
+    expect(fcBlock).toContain('CanvasText');
+    expect(fcBlock).toContain('.aw-worldlab-select');
+    expect(fcBlock).toContain('FieldText');
   });
 });

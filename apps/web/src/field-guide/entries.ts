@@ -1,6 +1,13 @@
 // Pure naturalist & astrophysics field guide catalog, live contextual evaluator,
 // auto-discovery milestone checklist persistence, and Alt+Shift+3 hotkey guards.
 import { floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import {
+  hasOpenModalDialog,
+  isCleanViewActive,
+  isEditableKeyTarget,
+  type KeyboardEventLike,
+  type KeyboardGuardDocumentLike,
+} from '../keyboard-guards.ts';
 
 /** LocalStorage key persisting discovered milestones across sessions & tabs. */
 export const FIELD_GUIDE_STORAGE_KEY = 'arcward.fieldguide.v1';
@@ -320,7 +327,9 @@ export function saveDiscoveredMilestones(
 }
 
 interface GuardKeyLike {
+  readonly key?: string;
   readonly code?: string;
+  readonly keyCode?: number;
   readonly altKey?: boolean;
   readonly shiftKey?: boolean;
   readonly ctrlKey?: boolean;
@@ -334,44 +343,32 @@ interface GuardKeyLike {
 
 interface GuardDocLike {
   readonly activeElement?: unknown;
-  readonly documentElement?: { readonly classList?: { contains(c: string): boolean } };
+  readonly documentElement?: {
+    readonly classList?: { contains?(c: string): boolean } | null;
+  } | null;
   readonly querySelector?: (selector: string) => unknown;
-}
-
-function isEditableTarget(el: unknown): boolean {
-  if (!el || typeof el !== 'object') return false;
-  const node = el as { tagName?: string; isContentEditable?: boolean };
-  if (node.isContentEditable) return true;
-  const tag = typeof node.tagName === 'string' ? node.tagName.toUpperCase() : '';
-  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
 }
 
 /**
  * Guards collision-free `Alt+Shift+3` (`Digit3`) against bare `Digit3` (ring class switch),
- * `Shift+3`, other modifiers, IME, repeat, editable inputs, open modals, and Clean View.
+ * `Shift+3`, other modifiers, IME (`isComposing || keyCode === 229`), repeat, editable inputs
+ * (including ARIA roles, `contentEditable`, `composedPath`, and `activeElement`), open modals,
+ * and Clean View.
  */
-export function shouldToggleFieldGuide(ev: GuardKeyLike, doc?: GuardDocLike | null): boolean {
-  if (!ev || ev.defaultPrevented || ev.repeat || ev.isComposing) return false;
+export function shouldToggleFieldGuide(
+  ev: GuardKeyLike | null | undefined,
+  doc?: GuardDocLike | null,
+): boolean {
+  if (!ev || typeof ev !== 'object') return false;
+  if (ev.defaultPrevented || ev.repeat || ev.isComposing || ev.keyCode === 229) {
+    return false;
+  }
   if (!ev.altKey || !ev.shiftKey || ev.ctrlKey || ev.metaKey) return false;
   if (ev.code !== 'Digit3') return false;
 
-  const target =
-    typeof ev.composedPath === 'function' ? (ev.composedPath()[0] ?? ev.target) : ev.target;
-  if (isEditableTarget(target) || isEditableTarget(doc?.activeElement)) return false;
-
-  if (doc?.documentElement?.classList?.contains('aw-clean')) return false;
-  if (typeof doc?.querySelector === 'function') {
-    try {
-      if (
-        doc.querySelector('dialog[open]') != null ||
-        doc.querySelector('[aria-modal="true"]:not([hidden])') != null ||
-        doc.querySelector('.aw-ui.aw-clean') != null
-      ) {
-        return false;
-      }
-    } catch {
-      // Tolerate stub documents.
-    }
-  }
+  const guardDoc = (doc ?? null) as KeyboardGuardDocumentLike | null;
+  if (isEditableKeyTarget(ev as KeyboardEventLike, guardDoc)) return false;
+  if (isCleanViewActive(guardDoc)) return false;
+  if (hasOpenModalDialog(guardDoc)) return false;
   return true;
 }

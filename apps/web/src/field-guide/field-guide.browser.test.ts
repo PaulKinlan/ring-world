@@ -1,7 +1,7 @@
 // Real Chromium browser test for `?flags=field-guide`.
-// Verifies WCAG 2.2 AA contrast (>= 4.5:1), top-left zero-overlap pill (`left: 388px`),
-// Alt+Shift+3 dialog toggle, live O'Neill entries + discovery checklist, capture-phase Escape,
-// Clean View hiding, and idempotent stop() cleanup.
+// Verifies WCAG 2.2 AA contrast (>= 4.5:1), bottom-center zero-overlap pill (`bottom: 14px; left: 50%`),
+// accessible dialog ARIA wiring, Alt+Shift+3 dialog toggle, live O'Neill entries + discovery checklist,
+// capture-phase Escape, native `<dialog>` `close` state sync, Clean View hiding, and idempotent stop().
 import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import type { App } from '../app.ts';
@@ -44,7 +44,7 @@ function contrastRatio(fgCss: string, bgCss: string): number {
 }
 
 describe('field-guide (Chromium)', () => {
-  it('renders WCAG AA pill & modal dialog, toggles via Alt+Shift+3, closes via capture-phase Escape, and cleans up on stop()', () => {
+  it('renders WCAG AA pill & modal dialog, toggles via Alt+Shift+3, closes via capture-phase Escape, and cleans up on stop()', async () => {
     localStorage.removeItem(FIELD_GUIDE_STORAGE_KEY);
     const spec = ringSpecFromName('island-three-banded', cylinderPresets.islandThreeBanded).spec;
     const app = {
@@ -65,6 +65,14 @@ describe('field-guide (Chromium)', () => {
       expect(pill).not.toBeNull();
       expect(dialog).not.toBeNull();
       expect(dialog?.open).toBe(false);
+      expect(dialog?.getAttribute('aria-modal')).toBeNull();
+      expect(dialog?.getAttribute('aria-labelledby')).toBe('aw-field-guide-title');
+      expect(dialog?.getAttribute('aria-describedby')).toBe('aw-field-guide-sub');
+      expect(pill?.getAttribute('aria-controls')).toBe('aw-field-guide-dialog');
+
+      // Pill docks bottom-center well clear of top-center COMPASS (`top: 12px`, bottom ~46px).
+      const pillRect = (pill as HTMLElement).getBoundingClientRect();
+      expect(pillRect.top).toBeGreaterThan(120);
 
       const pillStyle = getComputedStyle(pill as HTMLElement);
       expect(contrastRatio(pillStyle.color, pillStyle.backgroundColor)).toBeGreaterThanOrEqual(4.5);
@@ -81,16 +89,30 @@ describe('field-guide (Chromium)', () => {
       );
       expect(ctrl.open).toBe(true);
       expect(dialog?.open).toBe(true);
+      expect(dialog?.getAttribute('aria-modal')).toBe('true');
       expect(dialog?.textContent).toContain("O'Neill Centrifugal Gravity");
       expect(dialog?.textContent).toContain('Land Strip 1/3');
 
       const dlgStyle = getComputedStyle(dialog as HTMLElement);
       expect(contrastRatio(dlgStyle.color, dlgStyle.backgroundColor)).toBeGreaterThanOrEqual(4.5);
 
-      // Capture-phase Escape closes dialog
+      // Capture-phase Escape closes dialog and clears aria-modal
       window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', bubbles: true }));
       expect(ctrl.open).toBe(false);
       expect(dialog?.open).toBe(false);
+      expect(dialog?.getAttribute('aria-modal')).toBeNull();
+
+      // Native/external `dialog.close()` queues a `close` event that syncs controller open state & aria-expanded
+      ctrl.setOpen(true);
+      expect(ctrl.open).toBe(true);
+      const closedPromise = new Promise<void>((resolve) => {
+        dialog?.addEventListener('close', () => resolve(), { once: true });
+      });
+      dialog?.close();
+      await closedPromise;
+      expect(ctrl.open).toBe(false);
+      expect(pill?.getAttribute('aria-expanded')).toBe('false');
+      expect(dialog?.getAttribute('aria-modal')).toBeNull();
 
       // Clean View hides the trigger pill
       document.documentElement.classList.add('aw-clean');

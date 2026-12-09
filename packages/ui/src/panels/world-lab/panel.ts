@@ -418,6 +418,12 @@ button.aw-worldlab-primary {
   button.aw-worldlab-card,
   .aw-ui button.aw-worldlab-band,
   button.aw-worldlab-band,
+  .aw-ui button.aw-worldlab-showcase,
+  button.aw-worldlab-showcase,
+  .aw-ui button.aw-worldlab-switch,
+  button.aw-worldlab-switch,
+  .aw-ui button.aw-worldlab-secondary,
+  button.aw-worldlab-secondary,
   .aw-worldlab-dialog button {
     forced-color-adjust: auto;
     background: ButtonFace;
@@ -427,16 +433,37 @@ button.aw-worldlab-primary {
   .aw-ui button.aw-worldlab-card[aria-pressed="true"],
   .aw-ui button.aw-worldlab-band[aria-pressed="true"],
   .aw-ui button.aw-worldlab-showcase[aria-pressed="true"],
-  .aw-ui button.aw-worldlab-primary {
+  button.aw-worldlab-showcase[aria-pressed="true"],
+  .aw-ui button.aw-worldlab-switch[aria-checked="true"],
+  button.aw-worldlab-switch[aria-checked="true"],
+  .aw-ui button.aw-worldlab-primary,
+  button.aw-worldlab-primary {
+    forced-color-adjust: auto;
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
   }
+  .aw-worldlab-cat-badge,
+  .aw-worldlab-switch-badge,
+  .aw-worldlab-showcase-tag {
+    forced-color-adjust: auto;
+    background: Canvas;
+    color: CanvasText;
+    border: 1px solid CanvasText;
+  }
   .aw-worldlab-select,
   .aw-worldlab-seed-input {
+    forced-color-adjust: auto;
     background: Field;
     color: FieldText;
     border: 1px solid FieldText;
+  }
+  .aw-ui button.aw-worldlab-open:focus-visible,
+  .aw-worldlab-dialog button:focus-visible,
+  .aw-worldlab-select:focus-visible,
+  .aw-worldlab-seed-input:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
 }
 `;

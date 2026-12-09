@@ -1,10 +1,16 @@
 // Live Naturalist & Astrophysics Field Guide (`?flags=field-guide`).
-// Zero `innerHTML`, WCAG 2.2 AA (>= 4.5:1), `#5106`-clean CSS, top-left zero-overlap pill
-// (`top: 12px; left: 388px;`), centered `<dialog>`, collision-free `Alt+Shift+3` (`Digit3`),
-// capture-phase `Escape`, cross-tab `localStorage` sync, and full idempotent `stop()`.
+// Zero `innerHTML`, WCAG 2.2 AA (>= 4.5:1), `#5106`-clean CSS, bottom-center zero-overlap pill
+// (`bottom: 14px; left: 50%; transform: translateX(-50%)` — clear of COMPASS, `.aw-lock-hint`,
+// and corner HUDs on <= 1280px viewports), centered accessible `<dialog>`, collision-free
+// `Alt+Shift+3` (`Digit3`), capture-phase `Escape` via shared `keyboard-guards.ts`, native
+// `<dialog>` `close` sync, cross-tab `localStorage` sync, and full idempotent `stop()`.
 import { floorMod, type RingPos } from '@arcward/core';
 import type { App } from '../app.ts';
-import { hasOpenModalDialog } from '../keyboard-guards.ts';
+import {
+  isCleanViewActive,
+  type KeyboardGuardDocumentLike,
+  shouldHandlePanelEscape,
+} from '../keyboard-guards.ts';
 import { tAt } from '../world.ts';
 import {
   evaluateFieldGuideContext,
@@ -23,15 +29,20 @@ import {
 } from './entries.ts';
 
 const STYLE_ID = 'aw-field-guide-style';
+const DIALOG_ID = 'aw-field-guide-dialog';
+const TITLE_ID = 'aw-field-guide-title';
+const SUB_ID = 'aw-field-guide-sub';
 const DEFAULT_SAMPLE_MS = 500;
 const styleRefCounts = new WeakMap<Document, number>();
 
-const FIELD_GUIDE_CSS = `
+export const FIELD_GUIDE_CSS = `
 .aw-fg-host {
   position: fixed;
-  top: 12px;
-  left: 388px;
+  bottom: 14px;
+  left: 50%;
+  transform: translateX(-50%);
   z-index: 36;
+  max-width: calc(100vw - 24px);
   pointer-events: none;
   font: 500 12px/1.35 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   color: #f0f6ff;
@@ -39,6 +50,9 @@ const FIELD_GUIDE_CSS = `
 .aw-fg-pill {
   pointer-events: auto;
   appearance: none;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   border: 1px solid rgba(176, 222, 255, 0.36);
   border-radius: 999px;
   background: rgba(10, 16, 26, 0.88);
@@ -205,6 +219,29 @@ const FIELD_GUIDE_CSS = `
     transition: none;
   }
 }
+@media (forced-colors: active) {
+  .aw-fg-dialog {
+    forced-color-adjust: auto;
+    background: Canvas;
+    color: CanvasText;
+    border: 2px solid CanvasText;
+  }
+  .aw-fg-pill,
+  .aw-fg-btn {
+    forced-color-adjust: auto;
+    background: ButtonFace;
+    color: ButtonText;
+    border: 1px solid ButtonText;
+  }
+  .aw-fg-card,
+  .aw-fg-ms,
+  .aw-fg-chip {
+    forced-color-adjust: auto;
+    background: Canvas;
+    color: CanvasText;
+    border: 1px solid CanvasText;
+  }
+}
 html.aw-clean .aw-fg-host,
 body:has(.aw-ui.aw-clean) .aw-fg-host,
 .aw-clean .aw-fg-host {
@@ -245,13 +282,16 @@ function safeCall(fn: (() => void) | undefined | null): void {
 function acquireStyle(doc: Document): () => void {
   const prev = styleRefCounts.get(doc) ?? 0;
   styleRefCounts.set(doc, prev + 1);
-  if (prev === 0 && doc.head && typeof doc.createElement === 'function') {
+  if (prev === 0 && typeof doc.createElement === 'function') {
     try {
-      if (!doc.getElementById(STYLE_ID)) {
+      const host = doc.head ?? doc.documentElement;
+      const existing =
+        typeof doc.getElementById === 'function' ? doc.getElementById(STYLE_ID) : null;
+      if (host && typeof host.appendChild === 'function' && !existing) {
         const style = doc.createElement('style');
         style.id = STYLE_ID;
         style.textContent = FIELD_GUIDE_CSS;
-        doc.head.appendChild(style);
+        host.appendChild(style);
       }
     } catch {
       // Tolerate stub documents.
@@ -265,7 +305,7 @@ function acquireStyle(doc: Document): () => void {
     if (cur <= 1) {
       styleRefCounts.delete(doc);
       try {
-        doc.getElementById(STYLE_ID)?.remove();
+        doc.getElementById?.(STYLE_ID)?.remove?.();
       } catch {
         // Ignore cleanup errors.
       }
@@ -322,7 +362,69 @@ function defaultStorage(win: Window | null): StorageLike | null {
 }
 
 function clearNode(el: HTMLElement): void {
+  if (!el || typeof el.removeChild !== 'function') return;
   while (el.firstChild) el.removeChild(el.firstChild);
+}
+
+function queryOtherModal(
+  doc: Document,
+  ownDialog: HTMLDialogElement | null,
+  selector: string,
+): unknown {
+  try {
+    if (typeof doc.querySelectorAll === 'function') {
+      const nodes = doc.querySelectorAll(selector);
+      for (let i = 0; i < nodes.length; i++) {
+        const node = nodes[i];
+        if (node && node !== ownDialog) return node;
+      }
+      return null;
+    }
+  } catch {
+    // Fall through to querySelector when querySelectorAll throws on a stub.
+  }
+  try {
+    if (typeof doc.querySelector === 'function') {
+      const found = doc.querySelector(selector);
+      return found && found !== ownDialog ? found : null;
+    }
+  } catch {
+    // Tolerate throwing document.querySelector stubs.
+  }
+  return null;
+}
+
+function makeModalGuardDoc(
+  doc: Document | null,
+  getOwnDialog: () => HTMLDialogElement | null,
+): KeyboardGuardDocumentLike | null {
+  if (!doc) return null;
+  return {
+    get activeElement(): Element | null {
+      try {
+        return doc.activeElement ?? null;
+      } catch {
+        return null;
+      }
+    },
+    get documentElement() {
+      try {
+        return doc.documentElement ?? null;
+      } catch {
+        return null;
+      }
+    },
+    querySelector(selector: string): unknown {
+      if (selector === 'dialog[open]' || selector === '[aria-modal="true"]:not([hidden])') {
+        return queryOtherModal(doc, getOwnDialog(), selector);
+      }
+      try {
+        return typeof doc.querySelector === 'function' ? doc.querySelector(selector) : null;
+      } catch {
+        return null;
+      }
+    },
+  };
 }
 
 /**
@@ -358,7 +460,12 @@ export function attachFieldGuide(
   let milestonesEl: HTMLDivElement | null = null;
 
   const readCurrentContext = (): FieldGuideContext => {
-    const live = app.readLiveView?.();
+    let live: ReturnType<NonNullable<App['readLiveView']>> | undefined;
+    try {
+      live = app.readLiveView?.();
+    } catch {
+      live = undefined;
+    }
     const pos: RingPos = live?.pos ?? { ts0: 0, s: 0, u: 0, h: 0 };
     let groundH: number | undefined;
     if (typeof opts.readGroundH === 'function') {
@@ -418,7 +525,7 @@ export function attachFieldGuide(
     if (!entry) return;
     const card = doc.createElement('article');
     card.className = 'aw-fg-card';
-    card.dataset.live = String(isLive);
+    card.setAttribute?.('data-live', String(isLive));
 
     const top = doc.createElement('div');
     top.className = 'aw-fg-card-top';
@@ -485,7 +592,7 @@ export function attachFieldGuide(
       const done = doneSet.has(ms.id);
       const item = doc.createElement('div');
       item.className = 'aw-fg-ms';
-      item.dataset.done = String(done);
+      item.setAttribute?.('data-done', String(done));
       const t = doc.createElement('span');
       t.className = 'aw-fg-ms-title';
       t.textContent = `${done ? '✓' : '○'} ${ms.label}`;
@@ -514,6 +621,15 @@ export function attachFieldGuide(
     return latest;
   };
 
+  const restorePillFocus = (): void => {
+    if (isCleanViewActive(doc)) return;
+    try {
+      pillBtn?.focus?.();
+    } catch {
+      // Ignore focus errors on detached or stub buttons.
+    }
+  };
+
   const setOpen = (next: boolean): void => {
     if (stopped) return;
     const target = Boolean(next);
@@ -521,26 +637,28 @@ export function attachFieldGuide(
     open = target;
     if (dialogEl) {
       if (open) {
+        safeCall(() => dialogEl?.setAttribute?.('aria-modal', 'true'));
         try {
           if (typeof dialogEl.showModal === 'function') {
             if (!dialogEl.open) dialogEl.showModal();
           } else {
-            dialogEl.setAttribute('open', '');
+            dialogEl.setAttribute?.('open', '');
           }
         } catch {
-          dialogEl.setAttribute('open', '');
+          safeCall(() => dialogEl?.setAttribute?.('open', ''));
         }
       } else {
         try {
           if (typeof dialogEl.close === 'function' && dialogEl.open) {
             dialogEl.close();
           } else {
-            dialogEl.removeAttribute('open');
+            dialogEl.removeAttribute?.('open');
           }
         } catch {
-          dialogEl.removeAttribute('open');
+          safeCall(() => dialogEl?.removeAttribute?.('open'));
         }
-        pillBtn?.focus?.();
+        safeCall(() => dialogEl?.removeAttribute?.('aria-modal'));
+        restorePillFocus();
       }
     }
     render();
@@ -561,135 +679,179 @@ export function attachFieldGuide(
   };
 
   const onDialogClick = (ev: Event): void => {
-    if (ev.target === dialogEl) {
-      setOpen(false);
+    if (!ev || ev.target !== dialogEl || !dialogEl) return;
+    const mouseEv = ev as MouseEvent;
+    if (
+      typeof dialogEl.getBoundingClientRect === 'function' &&
+      typeof mouseEv.clientX === 'number' &&
+      typeof mouseEv.clientY === 'number' &&
+      mouseEv.detail !== 0
+    ) {
+      try {
+        const rect = dialogEl.getBoundingClientRect();
+        if (rect && rect.width > 0 && rect.height > 0) {
+          const inside =
+            mouseEv.clientX >= rect.left &&
+            mouseEv.clientX <= rect.right &&
+            mouseEv.clientY >= rect.top &&
+            mouseEv.clientY <= rect.bottom;
+          if (inside) return;
+        }
+      } catch {
+        // Fall through to backdrop close if getBoundingClientRect throws on a stub.
+      }
     }
-  };
-
-  const onDialogCancel = (ev: Event): void => {
-    ev.preventDefault();
     setOpen(false);
   };
 
+  const onDialogCancel = (ev: Event): void => {
+    ev?.preventDefault?.();
+    setOpen(false);
+  };
+
+  const onDialogClose = (): void => {
+    if (stopped) return;
+    if (dialogEl?.open) return;
+    safeCall(() => dialogEl?.removeAttribute?.('aria-modal'));
+    if (!open) return;
+    open = false;
+    restorePillFocus();
+    render();
+    dispatchDocEvent(doc, FIELD_GUIDE_EVENT, { open, context: latest, discovered });
+  };
+
   if (shouldMount && doc && typeof doc.createElement === 'function') {
-    releaseStyle = acquireStyle(doc);
-    hostEl = doc.createElement('div');
-    hostEl.className = 'aw-fg-host';
+    let parent: Node | null = null;
+    try {
+      parent = doc.body ?? doc.documentElement ?? null;
+    } catch {
+      parent = null;
+    }
+    if (parent && typeof parent.appendChild === 'function') {
+      releaseStyle = acquireStyle(doc);
+      hostEl = doc.createElement('div');
+      hostEl.className = 'aw-fg-host';
+      hostEl.setAttribute?.('data-panel', 'field-guide');
 
-    pillBtn = doc.createElement('button');
-    pillBtn.type = 'button';
-    pillBtn.className = 'aw-fg-pill';
-    pillBtn.setAttribute('aria-expanded', 'false');
-    pillBtn.setAttribute('aria-haspopup', 'dialog');
-    pillBtn.addEventListener('click', () => toggleOpen());
-    hostEl.appendChild(pillBtn);
+      pillBtn = doc.createElement('button');
+      pillBtn.type = 'button';
+      pillBtn.className = 'aw-fg-pill';
+      pillBtn.setAttribute?.('aria-expanded', 'false');
+      pillBtn.setAttribute?.('aria-haspopup', 'dialog');
+      pillBtn.setAttribute?.('aria-controls', DIALOG_ID);
+      pillBtn.addEventListener?.('click', () => toggleOpen());
+      hostEl.appendChild(pillBtn);
 
-    dialogEl = doc.createElement('dialog');
-    dialogEl.className = 'aw-fg-dialog';
-    dialogEl.setAttribute('aria-label', 'Naturalist and Astrophysics Field Guide');
-    dialogEl.addEventListener('click', onDialogClick);
-    dialogEl.addEventListener('cancel', onDialogCancel);
+      dialogEl = doc.createElement('dialog');
+      dialogEl.id = DIALOG_ID;
+      dialogEl.className = 'aw-fg-dialog';
+      dialogEl.setAttribute?.('aria-labelledby', TITLE_ID);
+      dialogEl.setAttribute?.('aria-describedby', SUB_ID);
+      dialogEl.addEventListener?.('click', onDialogClick);
+      dialogEl.addEventListener?.('cancel', onDialogCancel);
+      dialogEl.addEventListener?.('close', onDialogClose);
 
-    const head = doc.createElement('div');
-    head.className = 'aw-fg-head';
-    const titleWrap = doc.createElement('div');
-    const title = doc.createElement('h2');
-    title.className = 'aw-fg-title';
-    title.textContent = 'Naturalist & Astrophysics Field Guide';
-    subEl = doc.createElement('p');
-    subEl.className = 'aw-fg-sub';
-    titleWrap.appendChild(title);
-    titleWrap.appendChild(subEl);
+      const head = doc.createElement('div');
+      head.className = 'aw-fg-head';
+      const titleWrap = doc.createElement('div');
+      const title = doc.createElement('h2');
+      title.id = TITLE_ID;
+      title.className = 'aw-fg-title';
+      title.textContent = 'Naturalist & Astrophysics Field Guide';
+      subEl = doc.createElement('p');
+      subEl.id = SUB_ID;
+      subEl.className = 'aw-fg-sub';
+      titleWrap.appendChild(title);
+      titleWrap.appendChild(subEl);
 
-    const closeBtn = doc.createElement('button');
-    closeBtn.type = 'button';
-    closeBtn.className = 'aw-fg-btn';
-    closeBtn.textContent = 'Close';
-    closeBtn.addEventListener('click', () => setOpen(false));
-    head.appendChild(titleWrap);
-    head.appendChild(closeBtn);
+      const closeBtn = doc.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'aw-fg-btn';
+      closeBtn.setAttribute?.('aria-label', 'Close Field Guide');
+      closeBtn.textContent = 'Close';
+      closeBtn.addEventListener?.('click', () => setOpen(false));
+      head.appendChild(titleWrap);
+      head.appendChild(closeBtn);
 
-    const liveSecTitle = doc.createElement('h3');
-    liveSecTitle.className = 'aw-fg-sec-title';
-    liveSecTitle.textContent = 'Live Around You';
-    liveListEl = doc.createElement('div');
-    liveListEl.className = 'aw-fg-list';
+      const liveSecTitle = doc.createElement('h3');
+      liveSecTitle.className = 'aw-fg-sec-title';
+      liveSecTitle.textContent = 'Live Around You';
+      liveListEl = doc.createElement('div');
+      liveListEl.className = 'aw-fg-list';
 
-    const checkHead = doc.createElement('div');
-    checkHead.className = 'aw-fg-check-head';
-    checklistTitleEl = doc.createElement('h3');
-    checklistTitleEl.className = 'aw-fg-sec-title';
-    const resetBtn = doc.createElement('button');
-    resetBtn.type = 'button';
-    resetBtn.className = 'aw-fg-btn';
-    resetBtn.textContent = 'Reset';
-    resetBtn.addEventListener('click', () => resetDiscoveries());
-    checkHead.appendChild(checklistTitleEl);
-    checkHead.appendChild(resetBtn);
-    milestonesEl = doc.createElement('div');
-    milestonesEl.className = 'aw-fg-milestones';
+      const checkHead = doc.createElement('div');
+      checkHead.className = 'aw-fg-check-head';
+      checklistTitleEl = doc.createElement('h3');
+      checklistTitleEl.className = 'aw-fg-sec-title';
+      const resetBtn = doc.createElement('button');
+      resetBtn.type = 'button';
+      resetBtn.className = 'aw-fg-btn';
+      resetBtn.setAttribute?.('aria-label', 'Reset discovered milestones');
+      resetBtn.textContent = 'Reset';
+      resetBtn.addEventListener?.('click', () => resetDiscoveries());
+      checkHead.appendChild(checklistTitleEl);
+      checkHead.appendChild(resetBtn);
+      milestonesEl = doc.createElement('div');
+      milestonesEl.className = 'aw-fg-milestones';
 
-    const refTitle = doc.createElement('h3');
-    refTitle.className = 'aw-fg-sec-title';
-    refTitle.textContent = 'Field Reference';
-    allListEl = doc.createElement('div');
-    allListEl.className = 'aw-fg-list';
+      const refTitle = doc.createElement('h3');
+      refTitle.className = 'aw-fg-sec-title';
+      refTitle.textContent = 'Field Reference';
+      allListEl = doc.createElement('div');
+      allListEl.className = 'aw-fg-list';
 
-    dialogEl.appendChild(head);
-    dialogEl.appendChild(liveSecTitle);
-    dialogEl.appendChild(liveListEl);
-    dialogEl.appendChild(checkHead);
-    dialogEl.appendChild(milestonesEl);
-    dialogEl.appendChild(refTitle);
-    dialogEl.appendChild(allListEl);
+      dialogEl.appendChild(head);
+      dialogEl.appendChild(liveSecTitle);
+      dialogEl.appendChild(liveListEl);
+      dialogEl.appendChild(checkHead);
+      dialogEl.appendChild(milestonesEl);
+      dialogEl.appendChild(refTitle);
+      dialogEl.appendChild(allListEl);
 
-    const parent = doc.body ?? doc.documentElement;
-    parent?.appendChild(hostEl);
-    parent?.appendChild(dialogEl);
+      parent.appendChild(hostEl);
+      parent.appendChild(dialogEl);
+    }
   }
 
+  const modalGuardDoc = makeModalGuardDoc(doc, () => dialogEl);
+
   const onWindowKeyDown = (ev: Event): void => {
-    if (stopped) return;
+    if (stopped || !ev || typeof ev !== 'object') return;
     const keyEv = ev as KeyboardEvent;
-    if (keyEv.code === 'Escape' && open) {
-      // Yield if another modal dialog sits above ours.
-      const otherModal =
-        typeof doc?.querySelectorAll === 'function'
-          ? Array.from(doc.querySelectorAll('dialog[open]')).some((d) => d !== dialogEl)
-          : false;
-      if (!otherModal) {
+    if (open && (keyEv.code === 'Escape' || keyEv.key === 'Escape')) {
+      if (shouldHandlePanelEscape(keyEv, modalGuardDoc)) {
         keyEv.preventDefault?.();
+        keyEv.stopPropagation?.();
         setOpen(false);
       }
       return;
     }
-    if (!shouldToggleFieldGuide(keyEv, doc)) return;
-    if (hasOpenModalDialog(doc ?? undefined)) return;
+    if (!shouldToggleFieldGuide(keyEv, modalGuardDoc)) return;
     keyEv.preventDefault?.();
     toggleOpen();
   };
-  win?.addEventListener?.('keydown', onWindowKeyDown, true);
+  safeCall(() => win?.addEventListener?.('keydown', onWindowKeyDown, true));
 
   const onWeather = (ev: Event): void => {
-    if (stopped) return;
+    if (stopped || !ev || typeof ev !== 'object') return;
     const nextSeverity = resolveWeatherSeverity((ev as CustomEvent<unknown>).detail);
     if (nextSeverity !== null) {
       stormSeverity = nextSeverity;
       sampleNow();
     }
   };
-  win?.addEventListener?.(FIELD_GUIDE_WEATHER_EVENT, onWeather);
-  doc?.addEventListener?.(FIELD_GUIDE_WEATHER_EVENT, onWeather);
+  safeCall(() => win?.addEventListener?.(FIELD_GUIDE_WEATHER_EVENT, onWeather));
+  safeCall(() => doc?.addEventListener?.(FIELD_GUIDE_WEATHER_EVENT, onWeather));
 
   const onStorage = (ev: Event): void => {
-    if (stopped) return;
+    if (stopped || !ev || typeof ev !== 'object') return;
     const storageEv = ev as StorageEvent;
     if (storageEv.key !== null && storageEv.key !== FIELD_GUIDE_STORAGE_KEY) return;
     discovered = loadDiscoveredMilestones(storage);
     render();
     dispatchDocEvent(doc, FIELD_GUIDE_EVENT, { open, context: latest, discovered });
   };
-  win?.addEventListener?.('storage', onStorage);
+  safeCall(() => win?.addEventListener?.('storage', onStorage));
 
   const offRing = app.onRingChange?.(() => {
     if (!stopped) sampleNow();
@@ -731,6 +893,8 @@ export function attachFieldGuide(
       safeCall(() => doc?.removeEventListener?.(FIELD_GUIDE_WEATHER_EVENT, onWeather));
       safeCall(() => dialogEl?.removeEventListener?.('click', onDialogClick));
       safeCall(() => dialogEl?.removeEventListener?.('cancel', onDialogCancel));
+      safeCall(() => dialogEl?.removeEventListener?.('close', onDialogClose));
+      safeCall(() => dialogEl?.removeAttribute?.('aria-modal'));
       safeCall(() => {
         if (dialogEl?.open && typeof dialogEl.close === 'function') dialogEl.close();
       });
@@ -739,6 +903,11 @@ export function attachFieldGuide(
       dialogEl = null;
       hostEl = null;
       pillBtn = null;
+      subEl = null;
+      liveListEl = null;
+      allListEl = null;
+      checklistTitleEl = null;
+      milestonesEl = null;
       safeCall(releaseStyle);
       releaseStyle = null;
     },
