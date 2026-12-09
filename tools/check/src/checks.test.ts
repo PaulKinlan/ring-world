@@ -7,6 +7,7 @@ import { checkDeterminism, stripNonCode } from './determinism.ts';
 import { checkImports, stripNonImportCode } from './imports.ts';
 import { checkLayers } from './layers.ts';
 import { checkLockfile } from './lockfile.ts';
+import { checkTestPerfNow } from './perf-now.ts';
 import { formatBoard, readTasks } from './tasks.ts';
 import { readWorkspace } from './workspace.ts';
 
@@ -177,6 +178,69 @@ describe('task files', () => {
   });
   it('accepts the real task files in this repository', () => {
     expect(readTasks(repo).errors).toEqual([]);
+  });
+});
+
+describe('perf-now in tests (#1114)', () => {
+  it('rejects raw performance.now in *.test.ts outside packages/perfkit, while allowing comments, strings, prod files, and perfkit', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'arcward-check-perf-now-'));
+    try {
+      mkdirSync(join(tmp, 'packages/perfkit/src'), { recursive: true });
+      mkdirSync(join(tmp, 'packages/sim/src'), { recursive: true });
+      mkdirSync(join(tmp, 'apps/web/src'), { recursive: true });
+      mkdirSync(join(tmp, 'tools/check/src'), { recursive: true });
+
+      // Allowed: packages/perfkit tests may exercise performance.now directly.
+      writeFileSync(
+        join(tmp, 'packages/perfkit/src/budget.test.ts'),
+        'const t0 = performance.now();\nexport const dt = performance.now() - t0;\n',
+      );
+      // Allowed: non-test production source files.
+      writeFileSync(
+        join(tmp, 'packages/sim/src/runtime.ts'),
+        'export const now = () => performance.now();\n',
+      );
+      // Allowed: comments, string literals, regexes, and Date.now()/measureBudget in tests.
+      writeFileSync(
+        join(tmp, 'packages/sim/src/clean.test.ts'),
+        [
+          '// Do not use performance.now() here',
+          "const msg = 'avoid performance.now() in tests';",
+          'const re = /performance\\.now/;',
+          'const deadline = Date.now() + 500;',
+          'export { msg, re, deadline };',
+        ].join('\n'),
+      );
+      // Rejected: direct, globalThis/window, and multi-line calls in *.test.ts and *.browser.test.ts.
+      writeFileSync(
+        join(tmp, 'packages/sim/src/bad.test.ts'),
+        [
+          'const a = performance.now();',
+          'const b = globalThis.performance.now();',
+          'const c = performance',
+          '  .now();',
+          'export { a, b, c };',
+        ].join('\n'),
+      );
+      writeFileSync(
+        join(tmp, 'apps/web/src/ui.browser.test.ts'),
+        'const t = window.performance.now();\nexport { t };\n',
+      );
+      writeFileSync(
+        join(tmp, 'tools/check/src/sample.test.ts'),
+        'const fn = performance.now;\nexport { fn };\n',
+      );
+
+      const errors = checkTestPerfNow(tmp);
+      expect(errors).toHaveLength(5);
+      expect(errors[0]).toContain('apps/web/src/ui.browser.test.ts:1:');
+      expect(errors[1]).toContain('packages/sim/src/bad.test.ts:1:');
+      expect(errors[2]).toContain('packages/sim/src/bad.test.ts:2:');
+      expect(errors[3]).toContain('packages/sim/src/bad.test.ts:3:');
+      expect(errors[4]).toContain('tools/check/src/sample.test.ts:1:');
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });
 

@@ -560,16 +560,19 @@ export class TreeShadowCaster implements ShadowCaster {
     q.writeBuffer(this.#chunksBuffer, 0, chunks.buffer, chunks.byteOffset, chunkCount * 4);
 
     const cpass = ctx.encoder.beginComputePass(this.#computeDesc);
-    cpass.setBindGroup(0, this.#cullBindGroup);
-    cpass.setPipeline(this.#clearPipeline);
-    cpass.dispatchWorkgroups(Math.ceil(SHADOW_BUCKET_COUNT / WORKGROUP_SIZE));
-    cpass.setPipeline(this.#countPipeline);
-    cpass.dispatchWorkgroups(chunkCount);
-    cpass.setPipeline(this.#prefixPipeline);
-    cpass.dispatchWorkgroups(1);
-    cpass.setPipeline(this.#scatterPipeline);
-    cpass.dispatchWorkgroups(chunkCount);
-    cpass.end();
+    try {
+      cpass.setBindGroup(0, this.#cullBindGroup);
+      cpass.setPipeline(this.#clearPipeline);
+      cpass.dispatchWorkgroups(Math.ceil(SHADOW_BUCKET_COUNT / WORKGROUP_SIZE));
+      cpass.setPipeline(this.#countPipeline);
+      cpass.dispatchWorkgroups(chunkCount);
+      cpass.setPipeline(this.#prefixPipeline);
+      cpass.dispatchWorkgroups(1);
+      cpass.setPipeline(this.#scatterPipeline);
+      cpass.dispatchWorkgroups(chunkCount);
+    } finally {
+      cpass.end();
+    }
 
     this.#active = true;
     this.activeCascadeMask = activeMask;

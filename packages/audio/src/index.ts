@@ -32,6 +32,26 @@ export {
   AmbienceVoice,
 } from './ambience/voice.ts';
 export {
+  type BuildingAudioHandle,
+  type BuildingAudioStats,
+  type StartBuildingAudioOptions,
+  startBuildingAudio,
+} from './building/start.ts';
+export {
+  AUDIO_BUILDING_FLAG,
+  BUDGET_BUILDING_AUDIO_BLOCK_MS,
+  BUILDING_PART_AUDIO_KINDS,
+  type BuildingAudioCueEvent,
+  type BuildingAudioParams,
+  type BuildingAudioTriggerAction,
+  type BuildingPartAudioKind,
+  emptyBuildingAudioParams,
+  formatBuildingCue,
+  mergeBuildingAudioParams,
+  sanitizeBuildingAudioParams,
+} from './building/types.ts';
+export { BuildingVoice } from './building/voice.ts';
+export {
   CHIME_MATERIALS,
   CHIME_MIN_WIND_STRENGTH,
   CHIME_SCALES,
@@ -267,6 +287,40 @@ export {
   stingCategory,
 } from './stings/types.ts';
 export { renderStingToBuffers, StingVoice } from './stings/voice.ts';
+export {
+  AUDIO_SYSTEM_SPACE_CUE_EVENT,
+  type CreateSystemSpaceAudioOptions,
+  computeSystemSpaceMixTargets,
+  createSystemSpaceAudioController,
+  createSystemSpaceCueTracker,
+  DEFAULT_SYSTEM_SPACE_AUDIO_PARAMS,
+  emptySystemSpaceAudioParams,
+  emptySystemSpaceMixTargets,
+  evaluateSystemSpaceCues,
+  formatSystemSpaceEventCue,
+  isSystemSpaceAudioActive,
+  isSystemSpaceAudioPhase,
+  isSystemSpaceEventKind,
+  mergeSystemSpaceAudioParams,
+  SYSTEM_SPACE_AUDIO_FLAG,
+  SYSTEM_SPACE_AUDIO_PHASES,
+  SYSTEM_SPACE_CUE_COOLDOWN_MS,
+  SYSTEM_SPACE_EVENT_KINDS,
+  type SystemSpaceAudioController,
+  type SystemSpaceAudioEventKind,
+  type SystemSpaceAudioFrame,
+  type SystemSpaceAudioParams,
+  type SystemSpaceAudioPhase,
+  type SystemSpaceAudioStats,
+  type SystemSpaceCueEvent,
+  type SystemSpaceCueKind,
+  type SystemSpaceCueTracker,
+  type SystemSpaceMixTargets,
+  type SystemSpaceSnapshotAudioInput,
+  SystemSpaceVoice,
+  sanitizeSystemSpaceAudioParams,
+  systemSpaceParamsFromSnapshot,
+} from './system-space/index.ts';
 export {
   type StartWeatherOptions,
   startWeatherAudio,

@@ -11,7 +11,12 @@ import {
   LIGHTNING_MAX_INTENSITY,
   packWeatherUniforms,
 } from './model.ts';
-import createWeatherPass, { flag, WEATHER_PASS_ORDER, type WeatherPass } from './pass.ts';
+import createWeatherPass, {
+  flag,
+  WEATHER_PASS_ORDER,
+  WEATHER_SHADER_WGSL,
+  type WeatherPass,
+} from './pass.ts';
 import { WEATHER_PRECIP_FLAG, WEATHER_UNIFORM_FLOATS, type WeatherRenderSample } from './types.ts';
 
 function makeSpec(seed = 1234567n): RingSpec {
@@ -269,13 +274,137 @@ describe('WeatherPass lifecycle & encode safety (Node mock GPU)', () => {
       expect(drawCalls).toBe(1);
       expect(passEnded).toBe(1);
 
-      // Exception inside draw still executes rp.end() via finally.
+      // Exception inside draw still executes rp.end() via finally and clears colorAttachment.view.
       rpThrow = true;
       expect(() => pass.encode(ctx)).toThrow('boom');
       expect(passEnded).toBe(2);
 
       pass.destroy();
       expect(destroyed.length).toBeGreaterThanOrEqual(1);
+    } finally {
+      if (prevStage === undefined) delete g.GPUShaderStage;
+      else g.GPUShaderStage = prevStage;
+      if (prevBuf === undefined) delete g.GPUBufferUsage;
+      else g.GPUBufferUsage = prevBuf;
+    }
+  });
+
+  it('uses Z-up wet-surface grazing/ripples, prefers createRenderPipelineAsync with stale #initToken cancellation, and clears colorAttachment.view (#1460)', async () => {
+    expect(WEATHER_SHADER_WGSL).toContain('1.0 - abs(viewDir.z)');
+    expect(WEATHER_SHADER_WGSL).toContain('rel.x * 1.3 + rel.y * 1.1');
+    expect(WEATHER_SHADER_WGSL).toContain('max(dims - vec2<i32>(1), vec2<i32>(0))');
+
+    const g = globalThis as Record<string, unknown>;
+    const prevStage = g.GPUShaderStage;
+    const prevBuf = g.GPUBufferUsage;
+    g.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
+    g.GPUBufferUsage = { UNIFORM: 64, COPY_DST: 8 };
+
+    try {
+      let createBufCalls = 0;
+      let asyncCalls = 0;
+      const pending: Array<() => void> = [];
+      let lastDesc: GPURenderPassDescriptor | null = null;
+      const asyncDevice = {
+        createShaderModule: () => ({}) as GPUShaderModule,
+        createBindGroupLayout: () => ({}) as GPUBindGroupLayout,
+        createPipelineLayout: () => ({}) as GPUPipelineLayout,
+        createBuffer: () => {
+          createBufCalls++;
+          return { destroy: () => {} } as unknown as GPUBuffer;
+        },
+        createRenderPipelineAsync: () => {
+          asyncCalls++;
+          return new Promise<GPURenderPipeline>((resolve) => {
+            pending.push(() => resolve({} as GPURenderPipeline));
+          });
+        },
+        createBindGroup: () => ({}) as GPUBindGroup,
+        queue: { writeBuffer: () => {} },
+      } as unknown as GPUDevice;
+
+      const pass = createWeatherPass() as WeatherPass;
+      const ring = debugRing();
+
+      // Cancel mid-async compile: must not allocate paramsBuffer when stale promise resolves.
+      const init1 = pass.init(asyncDevice, ring);
+      pass.destroy();
+      pending.shift()?.();
+      await init1;
+      expect(asyncCalls).toBe(1);
+      expect(createBufCalls).toBe(0);
+
+      // Normal async init allocates paramsBuffer once and clears colorAttachment.view after encode.
+      const init2 = pass.init(asyncDevice, ring);
+      pending.shift()?.();
+      await init2;
+      expect(createBufCalls).toBe(1);
+
+      pass.setDebugOverride({
+        precipKind: 'rain',
+        precipRate: 0.7,
+        wetSurface: 0.5,
+      });
+      const encoder = {
+        beginRenderPass: (desc: GPURenderPassDescriptor) => {
+          lastDesc = desc;
+          return {
+            setPipeline: () => {},
+            setBindGroup: () => {},
+            draw: () => {},
+            end: () => {},
+          };
+        },
+      } as unknown as GPUCommandEncoder;
+      pass.encode({
+        device: asyncDevice,
+        encoder,
+        colorView: { label: 'scene.color' } as unknown as GPUTextureView,
+        depthView: { label: 'scene.depth' } as unknown as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        view: new FakeView() as unknown as FrameContext['view'],
+        origin: { absS: 0, u: 0, h: 10 },
+        ring,
+        timeS: 1,
+        quality: 'high',
+        width: 1280,
+        height: 720,
+      });
+      const colorAtt = [
+        ...((lastDesc as GPURenderPassDescriptor | null)?.colorAttachments ?? []),
+      ][0];
+      expect(colorAtt?.view).toBeUndefined();
+
+      // Minimal coalesced sharedColorPass encoder without setViewport/setScissorRect must not throw.
+      let sharedDraws = 0;
+      pass.encode({
+        device: asyncDevice,
+        encoder,
+        colorView: { label: 'scene.color' } as unknown as GPUTextureView,
+        depthView: { label: 'scene.depth' } as unknown as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        view: new FakeView() as unknown as FrameContext['view'],
+        origin: { absS: 0, u: 0, h: 10 },
+        ring,
+        timeS: 2,
+        quality: 'high',
+        width: 1280,
+        height: 720,
+        sharedColorPass: {
+          hasDepth: false,
+          encoder: {
+            setPipeline: () => {},
+            setBindGroup: () => {},
+            draw: () => {
+              sharedDraws++;
+            },
+          } as unknown as GPURenderPassEncoder,
+        },
+      } as unknown as FrameContext);
+      expect(sharedDraws).toBe(1);
+      expect(pass.lastCoalesced).toBe(true);
+
+      pass.destroy();
     } finally {
       if (prevStage === undefined) delete g.GPUShaderStage;
       else g.GPUShaderStage = prevStage;
