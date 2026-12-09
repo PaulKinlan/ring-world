@@ -2,6 +2,7 @@
 // data packing (`?flags=rim-aurora`, order 340, Refs #736). Zero GPU API dependencies.
 import { deltaPosS, PASS_ORDER, type RingPos, type RingSpec } from '@arcward/core';
 import { cylinderCamRelPos } from '../wgsl/cylinder.ts';
+import { packAuroraCurtainsWasm } from './wasm/runtime.ts';
 
 export const RIM_AURORA_FLAG = 'rim-aurora';
 export const RIM_AURORA_PASS_ORDER = PASS_ORDER.clouds + 30; // 340, < PASS_ORDER.resolve (800)
@@ -69,6 +70,41 @@ export interface AuroraPackResult {
  * and `cylinderCamRelPos` distance culling without per-frame heap allocations.
  */
 export function packAuroraCurtainsInto(
+  uniformOut: Float32Array,
+  storageOut: Float32Array,
+  curtains: readonly AuroraCurtainRenderInput[],
+  ring: Readonly<RingSpec>,
+  viewPos: Readonly<RingPos>,
+  activity: Readonly<AuroraActivityInput>,
+  timeS: number,
+  reducedMotion: boolean,
+): AuroraPackResult {
+  const wasm = packAuroraCurtainsWasm(
+    uniformOut,
+    storageOut,
+    curtains,
+    ring,
+    viewPos,
+    activity,
+    timeS,
+    reducedMotion,
+    auroraPaletteToId,
+  );
+  if (wasm !== null) return wasm;
+  return packAuroraCurtainsIntoTs(
+    uniformOut,
+    storageOut,
+    curtains,
+    ring,
+    viewPos,
+    activity,
+    timeS,
+    reducedMotion,
+  );
+}
+
+/** Pure-TS fallback for `packAuroraCurtainsInto`. */
+export function packAuroraCurtainsIntoTs(
   uniformOut: Float32Array,
   storageOut: Float32Array,
   curtains: readonly AuroraCurtainRenderInput[],
