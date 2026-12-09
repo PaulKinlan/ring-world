@@ -5,19 +5,20 @@ import {
   type ViewState,
   type WorkerScope,
 } from '@arcward/core';
-import { ringSpecFromName } from '@arcward/ringspec';
-import { DEFAULT_FOV_RAD } from '@arcward/sim';
+import { ringKey, ringSpecFromName } from '@arcward/ringspec';
+import { type CairnSnapshot, DEFAULT_FOV_RAD, RingCairnLog } from '@arcward/sim';
 import {
   SIGNAL_CAIRNS_ACTION_EVENT,
   SIGNAL_CAIRNS_EVENT,
   SIGNAL_CAIRNS_READY_EVENT,
+  type SignalCairnsPanelDetail,
 } from '@arcward/ui';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import signalCairnsFlag from '../flags/signal-cairns.ts';
 import { attachSignalCairns } from './boot.ts';
 import { attachSignalCairnsRenderBridge, type SignalCairnRenderInput } from './render-bridge.ts';
-import { createCairnStore } from './store.ts';
+import { type CairnStore, createCairnStore } from './store.ts';
 
 class FakeDoc extends EventTarget {
   querySelector(): null {
@@ -143,6 +144,84 @@ describe('cairns boot integration (#959)', () => {
     } finally {
       stop?.();
     }
+  });
+
+  it('merges pre-load cairn placements instead of clobbering them when async store.load resolves and guards NaN live.tick (#1898)', async () => {
+    const doc = new FakeDoc();
+    const win = new FakeWin('?flags=signal-cairns');
+    const spec = ringSpecFromName('amber-hollow', { ringClass: 'small' }).spec;
+    const key = ringKey(spec);
+
+    const persistedLog = new RingCairnLog(key);
+    persistedLog.applyPlace(
+      { ts0: 2, s: 10, u: 0, h: 10 },
+      'beacon',
+      { direction: 'spinward', subject: 'water', distance: '200m', glyph: 'wave' },
+      100,
+      spec.circumferenceM,
+      'local',
+    );
+    const persistedSnap = persistedLog.exportSnapshot();
+
+    let resolveLoad!: (snap: CairnSnapshot | null) => void;
+    const savedSnaps: CairnSnapshot[] = [];
+    const slowStore: CairnStore = {
+      load: () =>
+        new Promise<CairnSnapshot | null>((r) => {
+          resolveLoad = r;
+        }),
+      save: (snap) => savedSnaps.push(snap),
+      flush: async () => {},
+      backend: () => 'memory',
+      dispose: () => {},
+    };
+
+    const events: SignalCairnsPanelDetail[] = [];
+    doc.addEventListener(SIGNAL_CAIRNS_EVENT, (ev) => {
+      events.push((ev as CustomEvent<SignalCairnsPanelDetail>).detail);
+    });
+
+    const app = {
+      spec,
+      address: { ring: spec.name, overrides: {}, flags: ['signal-cairns'] },
+      // Non-finite live.tick must not poison lastSimTick / cooldown validation.
+      readLiveView: () => ({
+        tick: Number.NaN,
+        pos: { ts0: 5, s: 20, u: 0, h: 10 },
+        look: [0, 0] as const,
+      }),
+      readCurrentView: () => null,
+      onRingChange: () => () => {},
+      exitPointerLock: () => {},
+      sim: { on: () => () => {}, send: () => {} },
+    } as unknown as App;
+
+    const ctrl = attachSignalCairns(app, {
+      doc: doc as unknown as Document,
+      win: win as unknown as Window,
+      store: slowStore,
+      initialSpawnAnchor: { ts0: 0, s: 0, u: 0, h: 10 },
+    });
+
+    // Place a cairn BEFORE slowStore.load() resolves.
+    doc.dispatchEvent(
+      new CustomEvent(SIGNAL_CAIRNS_ACTION_EVENT, {
+        detail: {
+          type: 'place',
+          kind: 'trail',
+          phrase: { direction: 'spinward', subject: 'cascade', distance: '1km', glyph: 'arch' },
+        },
+      }),
+    );
+    expect(events.at(-1)?.counts?.trail).toBe(1);
+
+    // Now async persisted load completes — BOTH persisted beacon and newly placed trail cairn survive!
+    resolveLoad(persistedSnap);
+    await ctrl.ready;
+    expect(events.at(-1)?.counts?.beacon).toBe(1);
+    expect(events.at(-1)?.counts?.trail).toBe(1);
+    expect(savedSnaps.at(-1)?.cairns).toHaveLength(2);
+    ctrl.stop();
   });
 
   it('streams placed/removed/recharged cairns over MessagePort with terrain grounding, ring isolation, and reduced-motion sync (#1868)', async () => {
