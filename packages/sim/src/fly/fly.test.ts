@@ -143,4 +143,27 @@ describe('fly camera', () => {
     expect(Number.isFinite(w.view.pos.s)).toBe(true);
     expect(w.view.pos.s).toBeGreaterThan(5);
   });
+
+  it('preserves direction on extreme finite axes, guards pos sum overflow, and recovers NaN speedLog10 in applyWheel (#1812)', () => {
+    const f = { speedLog10: Number.NaN };
+    applyWheel(f, WHEEL_PX_PER_NOTCH * NOTCHES_PER_DECADE);
+    expect(f.speedLog10).toBeCloseTo(1, 9);
+    applyWheel(f, Number.POSITIVE_INFINITY);
+    expect(f.speedLog10).toBeCloseTo(1, 9);
+
+    const w = flyWorld(10, 5);
+    const c = { x: 0, y: 0 };
+    stepWorld(w, [fly], input({ moveY: 1e308, moveX: 1e308 }), c);
+    expect(Number.isFinite(w.view.pos.s)).toBe(true);
+    expect(Number.isFinite(w.view.pos.u)).toBe(true);
+    expect(deltaPosS({ ts0: 10, s: 5, u: 0, h: 10 }, w.view.pos, C)).toBeGreaterThan(0);
+    expect(w.view.pos.u).toBeGreaterThan(0);
+
+    // Position already near MAX_VALUE must not overflow into Infinity on fly step.
+    w.view.pos.h = 1e308;
+    w.fly.speedLog10 = MAX_SPEED_LOG10;
+    stepWorld(w, [fly], input({ buttons: INPUT_BUTTONS.jump }), c, 1e304);
+    expect(Number.isFinite(w.view.pos.h)).toBe(true);
+    expect(w.view.pos.h).toBe(1e308);
+  });
 });

@@ -28,8 +28,16 @@ export function setFlySpeed(fly: FlyState, speedLog10: number): void {
 
 /** Positive wheel (rolled away from the player) flies faster. */
 export function applyWheel(fly: FlyState, wheelDeltaPx: number): void {
-  if (wheelDeltaPx === 0) return;
-  setFlySpeed(fly, fly.speedLog10 + wheelDeltaPx / WHEEL_PX_PER_NOTCH / NOTCHES_PER_DECADE);
+  if (!Number.isFinite(wheelDeltaPx) || wheelDeltaPx === 0) return;
+  const base = Number.isFinite(fly.speedLog10)
+    ? Math.min(MAX_SPEED_LOG10, Math.max(MIN_SPEED_LOG10, fly.speedLog10))
+    : MIN_SPEED_LOG10;
+  const delta = wheelDeltaPx / WHEEL_PX_PER_NOTCH / NOTCHES_PER_DECADE;
+  if (!Number.isFinite(delta)) {
+    fly.speedLog10 = wheelDeltaPx > 0 ? MAX_SPEED_LOG10 : MIN_SPEED_LOG10;
+    return;
+  }
+  setFlySpeed(fly, base + delta);
 }
 
 /**
@@ -55,12 +63,19 @@ export function flyStep(
     return;
   }
   const cur = input.cur;
-  const fwd = Number.isFinite(cur.moveY) ? cur.moveY : 0;
-  const side = Number.isFinite(cur.moveX) ? cur.moveX : 0;
-  const up =
+  let fwd = Number.isFinite(cur.moveY) ? cur.moveY : 0;
+  let side = Number.isFinite(cur.moveX) ? cur.moveX : 0;
+  let up =
     ((cur.buttons & INPUT_BUTTONS.jump) !== 0 ? 1 : 0) -
     ((cur.buttons & INPUT_BUTTONS.crouch) !== 0 ? 1 : 0);
   if (fwd === 0 && side === 0 && up === 0) return;
+  const maxAxis = Math.max(Math.abs(fwd), Math.abs(side), Math.abs(up));
+  if (maxAxis > 1e100) {
+    const invMax = 1 / maxAxis;
+    fwd *= invMax;
+    side *= invMax;
+    up *= invMax;
+  }
   const run = (cur.buttons & INPUT_BUTTONS.run) !== 0 ? RUN_FACTOR : 1;
 
   const cy = Math.cos(view.yaw);
@@ -82,8 +97,12 @@ export function flyStep(
   if (!Number.isFinite(dS) || !Number.isFinite(dU) || !Number.isFinite(dH)) return;
 
   const pos = view.pos;
-  pos.s += dS;
-  pos.u += dU;
-  pos.h += dH;
+  const nextS = pos.s + dS;
+  const nextU = pos.u + dU;
+  const nextH = pos.h + dH;
+  if (!Number.isFinite(nextS) || !Number.isFinite(nextU) || !Number.isFinite(nextH)) return;
+  pos.s = nextS;
+  pos.u = nextU;
+  pos.h = nextH;
   wrapPos(pos, circumferenceM);
 }

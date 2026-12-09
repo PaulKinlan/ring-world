@@ -965,4 +965,57 @@ describe('sim worker telemetry metrics', () => {
       vi.useRealTimers();
     }
   });
+
+  it('ignores malformed setRing/teleport/followPath/setMode messages and overflowing debugHop offsets (#1812)', () => {
+    const { scope, deliver } = fakeScope();
+    const obsCh = new MessageChannel();
+    const snapCh = new MessageChannel();
+    ports.push(obsCh.port1, obsCh.port2, snapCh.port1, snapCh.port2);
+
+    handle = startSimWorker(scope);
+    deliver({
+      v: 1,
+      type: 'init',
+      flags: [],
+      snapshots: {
+        input: new SharedArrayBuffer(INPUT_SNAPSHOT_BYTES),
+        view: new SharedArrayBuffer(VIEW_SNAPSHOT_BYTES),
+      },
+      snapshotPort: snapCh.port2,
+      obs: obsCh.port2,
+    });
+    const world = handle.world;
+    expect(world).not.toBeNull();
+    if (!world) return;
+
+    const ring = ringSpecFromName('worker-guards-1812', presets.small).spec;
+    deliver({
+      v: 1,
+      type: 'setRing',
+      spec: ring,
+      spawn: { ts0: 2, s: 10, u: 5, h: 1e308 },
+      look: [0.3, -0.1],
+      altM: 1e308,
+    });
+    const prevMode = world.view.mode;
+    const prevPos = { ...world.view.pos };
+
+    // Malformed payloads must not throw or corrupt world state.
+    deliver({ v: 1, type: 'setRing', spec: null, spawn: null, look: null } as never);
+    deliver({ v: 1, type: 'teleport', pos: null, look: null } as never);
+    deliver({ v: 1, type: 'followPath', keyframes: null } as never);
+    deliver({ v: 1, type: 'setMode', mode: 'teleport-invalid' } as never);
+    expect(world.view.mode).toBe(prevMode);
+    expect(world.view.pos).toEqual(prevPos);
+
+    // debugHop offset whose sum overflows float64 must not mutate mode or water state.
+    world.view.mode = 'walk';
+    const water = getWaterState(world);
+    water.mode = 'swim';
+    water.kind = 'river';
+    deliver({ v: 1, type: 'debugHop', kind: 'offset', dh: 1e308 });
+    expect(world.view.mode).toBe('walk');
+    expect(water.mode).toBe('swim');
+    expect(world.view.pos).toEqual(prevPos);
+  });
 });
