@@ -1,0 +1,196 @@
+// Unit tests for procedural fauna meshes, float64 ring-wrap culling & packing,
+// flag gating, and normalised CPU budget (#1304, ?flags=fauna).
+import { measureBudget } from '@arcward/perfkit';
+import { presets, ringSpecFromName } from '@arcward/ringspec';
+import { describe, expect, it } from 'vitest';
+import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import {
+  buildFaunaBatchFromItems,
+  createFaunaPackScratch,
+  generateProceduralFaunaBatch,
+  packFaunaBatchInto,
+} from './batch.ts';
+import { buildAllFaunaMeshes } from './meshes.ts';
+import { flag } from './pass.ts';
+import {
+  FAUNA_BODY_PLANS,
+  FAUNA_FLAG,
+  FAUNA_INSTANCE_FLOATS,
+  FAUNA_PASS_ORDER,
+  FAUNA_PLAN_COUNT,
+  FAUNA_VERTEX_FLOATS,
+} from './types.ts';
+
+describe('render-fauna (#1304, ?flags=fauna)', () => {
+  it('auto-discovers FaunaPass strictly behind ?flags=fauna before sceneCopy (order 250)', () => {
+    expect(flag).toBe(FAUNA_FLAG);
+    const all = discoverPasses();
+    const entry = all.find((e) => e.id === 'fauna');
+    expect(entry).toBeDefined();
+    expect(entry?.module.flag).toBe(FAUNA_FLAG);
+    expect(FAUNA_PASS_ORDER).toBe(250);
+
+    expect(enabledPasses(all, new Set()).some((e) => e.id === 'fauna')).toBe(false);
+    expect(enabledPasses(all, new Set([FAUNA_FLAG])).some((e) => e.id === 'fauna')).toBe(true);
+  });
+
+  it('builds closed, finite, unit-normal, outward-CW procedural meshes for all 5 body plans', () => {
+    const atlas = buildAllFaunaMeshes();
+    expect(atlas.ranges).toHaveLength(FAUNA_BODY_PLANS.length);
+
+    let totalTris = 0;
+    for (let p = 0; p < atlas.ranges.length; p++) {
+      const r = atlas.ranges[p];
+      if (!r) throw new Error(`missing range ${p}`);
+      expect(r.planId).toBe(p);
+      expect(r.indexCount).toBeGreaterThan(24);
+      expect(r.indexCount % 3).toBe(0);
+      totalTris += r.indexCount / 3;
+
+      for (let t = 0; t < r.indexCount; t += 3) {
+        const i0 = (atlas.indices[r.firstIndex + t] ?? 0) + r.baseVertex;
+        const i1 = (atlas.indices[r.firstIndex + t + 1] ?? 0) + r.baseVertex;
+        const i2 = (atlas.indices[r.firstIndex + t + 2] ?? 0) + r.baseVertex;
+        const b0 = i0 * FAUNA_VERTEX_FLOATS;
+        const b1 = i1 * FAUNA_VERTEX_FLOATS;
+        const b2 = i2 * FAUNA_VERTEX_FLOATS;
+
+        for (let k = 0; k < FAUNA_VERTEX_FLOATS; k++) {
+          expect(Number.isFinite(atlas.vertices[b0 + k])).toBe(true);
+          expect(Number.isFinite(atlas.vertices[b1 + k])).toBe(true);
+          expect(Number.isFinite(atlas.vertices[b2 + k])).toBe(true);
+        }
+
+        const v0x = atlas.vertices[b0] ?? 0;
+        const v0y = atlas.vertices[b0 + 1] ?? 0;
+        const v0z = atlas.vertices[b0 + 2] ?? 0;
+        const v1x = atlas.vertices[b1] ?? 0;
+        const v1y = atlas.vertices[b1 + 1] ?? 0;
+        const v1z = atlas.vertices[b1 + 2] ?? 0;
+        const v2x = atlas.vertices[b2] ?? 0;
+        const v2y = atlas.vertices[b2 + 1] ?? 0;
+        const v2z = atlas.vertices[b2 + 2] ?? 0;
+
+        const n0x = atlas.vertices[b0 + 4] ?? 0;
+        const n0y = atlas.vertices[b0 + 5] ?? 0;
+        const n0z = atlas.vertices[b0 + 6] ?? 0;
+        expect(Math.hypot(n0x, n0y, n0z)).toBeCloseTo(1, 4);
+
+        // Verify outward CW winding invariant matching frontFace: 'cw'.
+        const e1x = v1x - v0x;
+        const e1y = v1y - v0y;
+        const e1z = v1z - v0z;
+        const e2x = v2x - v0x;
+        const e2y = v2y - v0y;
+        const e2z = v2z - v0z;
+        const cx = e1y * e2z - e1z * e2y;
+        const cy = e1z * e2x - e1x * e2z;
+        const cz = e1x * e2y - e1y * e2x;
+        const dot = cx * n0x + cy * n0y + cz * n0z;
+        expect(dot).toBeGreaterThan(0);
+      }
+    }
+    expect(totalTris).toBeGreaterThan(150);
+  });
+
+  it('wraps s = 0 on Great Ring float64, culls far/behind, buckets by bodyPlan, and clamps PBR albedos', () => {
+    const great = ringSpecFromName('amber-hollow', presets.great).spec;
+    const camTs0 = Math.round(great.circumferenceM / 64) - 1;
+    const cam = { ts0: camTs0, s: 58, u: 0, h: 10 };
+
+    const batch = buildFaunaBatchFromItems('great-test', [
+      // Ahead across the s = 0 seam (`ts0 = 0`, 18 m ahead of camera).
+      {
+        ts0: 0,
+        s: 12,
+        u: 4,
+        h: 10,
+        yawRad: 0.2,
+        speedMps: 4,
+        bodyPlan: 'grazer',
+        baseRgb: [1.5, 0.0, 0.5], // clamped into [0.02, 0.65]
+      },
+      // Close ahead glider + construct.
+      { ts0: camTs0, s: 80, u: -10, h: 25, yawRad: 0, speedMps: 10, bodyPlan: 'glider' },
+      { ts0: camTs0, s: 75, u: 8, h: 10, yawRad: 1.1, speedMps: 2, bodyPlan: 'construct' },
+      // Far behind camera (must be culled).
+      { ts0: camTs0, s: 10, u: 0, h: 10, yawRad: 0, speedMps: 3, bodyPlan: 'burrower' },
+      // Out of max draw range (must be culled).
+      { ts0: camTs0 + 20, s: 0, u: 0, h: 10, yawRad: 0, speedMps: 3, bodyPlan: 'shoaler' },
+    ]);
+
+    const scratch = createFaunaPackScratch(64);
+    const packed = packFaunaBatchInto(batch, cam, 0, great, scratch, 420, 64);
+    expect(packed).toBe(3);
+    expect(scratch.bucketLens[0]).toBe(1); // grazer
+    expect(scratch.bucketLens[1]).toBe(1); // glider
+    expect(scratch.bucketLens[2]).toBe(0); // shoaler culled
+    expect(scratch.bucketLens[3]).toBe(0); // burrower behind culled
+    expect(scratch.bucketLens[4]).toBe(1); // construct
+
+    // Verify s = 0 seam delta (`+18 m`) and clamped linear PBR channels [0.02, 0.65].
+    const grazerBase = (scratch.bucketOffsets[0] ?? 0) * FAUNA_INSTANCE_FLOATS;
+    expect(scratch.outInstances[grazerBase + 0]).toBeCloseTo(18, 2);
+    expect(scratch.outInstances[grazerBase + 1]).toBeCloseTo(4, 2);
+    expect(scratch.outInstances[grazerBase + 8]).toBeCloseTo(0.65, 4);
+    expect(scratch.outInstances[grazerBase + 9]).toBeCloseTo(0.02, 4);
+    expect(scratch.outInstances[grazerBase + 10]).toBeCloseTo(0.5, 4);
+  });
+
+  it('accepts zero-copy sim-fauna typed-array layout (Float64 ts0, Float32 s, velS/velU, gaitPhase)', () => {
+    const small = ringSpecFromName('amber-hollow', presets.small).spec;
+    const scratch = createFaunaPackScratch(16);
+    const batch = {
+      ringKey: 'sim-layout',
+      count: 1,
+      ts0: new Float64Array([10]),
+      s: new Float32Array([12]),
+      u: new Float64Array([-4]),
+      h: new Float32Array([6]),
+      yawRad: new Float32Array([0.5]),
+      velS: new Float32Array([6]),
+      velU: new Float32Array([8]),
+      gaitPhase: new Float32Array([1.25]),
+      speciesId: new Uint16Array([0]),
+      species: [
+        {
+          id: 0,
+          bodyPlan: 'shoaler' as const,
+          bodyLengthM: 2.0,
+          shoulderHeightM: 1.0,
+          cruiseSpeedMps: 5,
+          baseRgb: [0.2, 0.3, 0.4] as const,
+          accentRgb: [0.4, 0.5, 0.6] as const,
+        },
+      ],
+    };
+
+    const packed = packFaunaBatchInto(batch, { ts0: 10, s: 0, u: 0, h: 6 }, 0, small, scratch);
+    expect(packed).toBe(1);
+    const off = (scratch.bucketOffsets[2] ?? 0) * FAUNA_INSTANCE_FLOATS;
+    expect(scratch.outInstances[off + 0]).toBeCloseTo(12, 3);
+    expect(scratch.outInstances[off + 6]).toBeCloseTo(2.0, 3); // speed = hypot(6,8)=10 / 5
+    expect(scratch.outInstances[off + 7]).toBeCloseTo(1.25, 3);
+  });
+
+  it('packs 1,024 mixed fauna well within CPU frame budget via measureBudget', async () => {
+    const tuned = ringSpecFromName('amber-hollow', presets.tuned).spec;
+    const cam = { ts0: 20, s: 16, u: 0, h: 10 };
+    const batch = generateProceduralFaunaBatch(tuned, 'tuned-bench', cam, 1024, 280);
+    const scratch = createFaunaPackScratch();
+
+    const m = await measureBudget(() => {
+      packFaunaBatchInto(batch, cam, 0, tuned, scratch);
+    });
+
+    console.log(
+      `[render-fauna #1304] pack 1024 fauna: ${m.ms.toFixed(4)} ms normalised=${m.normalisedMs.toFixed(4)} ms (factor=${m.runnerFactor.toFixed(2)}, real budget=0.250 ms)`,
+    );
+    expect(scratch.totalPacked).toBeGreaterThan(200);
+    let bucketSum = 0;
+    for (let p = 0; p < FAUNA_PLAN_COUNT; p++) bucketSum += scratch.bucketLens[p] ?? 0;
+    expect(bucketSum).toBe(scratch.totalPacked);
+    // AGENTS.md Rule 9: CI asserts at most 10x real 0.25 ms budget.
+    expect(m.normalisedMs).toBeLessThan(2.5);
+  });
+});
