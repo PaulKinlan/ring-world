@@ -513,4 +513,93 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
 
     pass.destroy();
   });
+
+  it('routes >=530 m tiles cleanly to terrain.surfaces.far(.equal) without @group(3) texture fetches or ambientAt', async () => {
+    const mock = makeMockDevice();
+    const ring = debugRing();
+    const pass = new TerrainPass({
+      ringKey: 'debug',
+      initialQuality: 'high',
+      surfaces: true,
+      frustumCull: false,
+      surfaceAutoStream: false,
+    });
+    await pass.init(mock.device, ring);
+
+    // Seed near (<226 m: ts=0), mid (226..530 m: ts=4 -> 256..320 m), and far (>=530 m: level-6 coarse).
+    for (const ts of [0, 4]) {
+      expect(pass.preloadTile(generateSyntheticTile(ring, 'debug', { level: 0, ts, tu: 0 }))).toBe(
+        true,
+      );
+    }
+    expect(pass.preloadTile(generateSyntheticTile(ring, 'debug', { level: 6, ts: 1, tu: 0 }))).toBe(
+      true,
+    );
+
+    const drawLog: Array<{ pipeline: string; firstInstance: number; instanceCount: number }> = [];
+    let currentPipeline = '';
+    const enc = {
+      setPipeline(p: GPURenderPipeline) {
+        currentPipeline = (p as unknown as { label: string }).label;
+      },
+      setBindGroup() {},
+      setVertexBuffer() {},
+      setIndexBuffer() {},
+      drawIndexed(_ic: number, instanceCount = 1, _fi = 0, _bv = 0, firstInstance = 0) {
+        drawLog.push({ pipeline: currentPipeline, firstInstance, instanceCount });
+      },
+      end() {},
+    } as unknown as GPURenderPassEncoder;
+
+    const frameCtx = {
+      device: mock.device,
+      encoder: {
+        beginRenderPass() {
+          return enc;
+        },
+        copyTextureToTexture() {},
+      },
+      colorView: { tag: 'color' },
+      depthView: { tag: 'depth' },
+      frameUniforms: {},
+      view: { ...emptyViewState(), ts0: 0, s: 16, u: 16, h: 12, yaw: 0, pitch: -0.2, fovRad: 1.2 },
+      origin: { absS: 16, u: 16, h: 12 },
+      ring,
+      timeS: 1,
+      quality: 'high',
+      width: 1920,
+      height: 1080,
+      frameSeq: 7,
+      prepassRan: true,
+    } as unknown as FrameContext;
+
+    pass.prepass(frameCtx, enc);
+    expect(drawLog.some((d) => d.pipeline === 'terrain.prepass')).toBe(true);
+    expect(drawLog.some((d) => d.pipeline === 'terrain.prepass.far')).toBe(true);
+
+    drawLog.length = 0;
+    pass.encode(frameCtx);
+    expect(drawLog.some((d) => d.pipeline === 'terrain.surfaces.equal')).toBe(true);
+    expect(drawLog.some((d) => d.pipeline === 'terrain.surfaces.far.equal')).toBe(true);
+
+    const wgsl = buildTerrainShaderWgsl();
+    expect(wgsl).toContain('fn evaluateTerrainSurfaceFar(');
+    expect(wgsl).toContain('if (dxSq > FOOTPRINT_MIN_SQ)');
+    expect(wgsl).toContain('if (dySq > FOOTPRINT_MIN_SQ)');
+    const fsStart = wgsl.indexOf('fn fs(');
+    const fsM1Start = wgsl.indexOf('fn fsM1(');
+    const fsBody = wgsl.slice(fsStart, fsM1Start);
+    expect(fsBody).toContain('let detailQuality = 0.0;');
+
+    const farStart = wgsl.indexOf('fn fsSurfacesFar(');
+    const prepassStart = wgsl.indexOf('struct PrepassVOut');
+    const farBody = wgsl.slice(farStart, prepassStart);
+    expect(farBody).toContain('evaluateTerrainSurfaceFar(');
+    expect(farBody).toContain('let detailQuality = 0.0;');
+    expect(farBody).not.toContain('evaluateTerrainSurfaceGrad(');
+    expect(farBody).not.toContain('ambientAt(');
+    expect(farBody).not.toContain('dpdx(surfDetailPos)');
+
+    pass.destroy();
+  });
 });
