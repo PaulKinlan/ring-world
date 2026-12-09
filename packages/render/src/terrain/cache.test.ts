@@ -4,6 +4,7 @@ import {
   type TileData,
   type TileKey,
 } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import {
   bakeTerrainLayer,
@@ -634,7 +635,7 @@ describe('terrain water surface baking (bakeTerrainLayer)', () => {
     expect(outMix[13 * TILE_HEIGHT_SAMPLES + 13]).toBeCloseTo(18.0, 5);
   });
 
-  it('matches full-grid dry blending, clamps extreme half slopes finite, and keeps corner fallback symmetric (#341)', () => {
+  it('matches full-grid dry blending, clamps extreme half slopes finite, and keeps corner fallback symmetric (#341)', async () => {
     const n = TILE_MATERIAL_SAMPLES;
     // Extreme cliff height step (> 65504 slope) must clamp to finite IEEE-754 half max (0x7bff / 0xfbff).
     const cliffH = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES).fill(0);
@@ -765,8 +766,8 @@ describe('terrain water surface baking (bakeTerrainLayer)', () => {
     }
 
     // Timing sanity (AGENTS.md rule 9: real budget <= 1.0 ms per mixed coastal tile bake so
-    // steady-state uploads fit inside the 3.0 ms render.frame CPU budget; test takes best of 12
-    // warm calls and fails only at 10x budget = 10 ms to avoid 2-core CI scheduling flakes).
+    // steady-state uploads fit inside the 3.0 ms render.frame CPU budget; measureBudget corrects
+    // for busy CI runners and fails at 10x budget = 10 ms per #1035 / #1039).
     const coastM = new Uint8Array(n * n);
     const coastH = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES);
     for (let iy = 0; iy < n; iy++) {
@@ -788,43 +789,25 @@ describe('terrain water surface baking (bakeTerrainLayer)', () => {
       maxH: 84,
     };
     const tBufs = makeBuffers();
-    // Warm up JIT.
-    for (let i = 0; i < 4; i++) {
-      bakeTerrainLayer(
-        coastTile,
-        0,
-        linearPalette,
-        paletteBytes,
-        paletteU32,
-        tBufs.heightScratch,
-        tBufs.slopeScratch,
-        tBufs.materialScratch,
-        tBufs.materialScratchU32,
-      );
-    }
-    const samplesMs: number[] = [];
-    for (let i = 0; i < 12; i++) {
-      const t0 = performance.now();
-      bakeTerrainLayer(
-        coastTile,
-        0,
-        linearPalette,
-        paletteBytes,
-        paletteU32,
-        tBufs.heightScratch,
-        tBufs.slopeScratch,
-        tBufs.materialScratch,
-        tBufs.materialScratchU32,
-      );
-      samplesMs.push(performance.now() - t0);
-    }
-    samplesMs.sort((a, b) => a - b);
-    const bestMs = samplesMs[0] as number;
-    const medianMs = samplesMs[samplesMs.length >> 1] as number;
-    console.log(
-      `[cache.test] mixed coastal tile bake: best=${bestMs.toFixed(3)} ms, median=${medianMs.toFixed(3)} ms (real budget 1.0 ms)`,
+    const m = await measureBudget(
+      () =>
+        bakeTerrainLayer(
+          coastTile,
+          0,
+          linearPalette,
+          paletteBytes,
+          paletteU32,
+          tBufs.heightScratch,
+          tBufs.slopeScratch,
+          tBufs.materialScratch,
+          tBufs.materialScratchU32,
+        ),
+      { warmups: 2 },
     );
-    expect(bestMs).toBeLessThan(10);
+    console.log(
+      `[cache.test] mixed coastal tile bake: best=${m.ms.toFixed(3)} ms, ${m.normalisedMs.toFixed(3)} ms after runner factor ${m.runnerFactor.toFixed(2)} (real budget 1.0 ms)`,
+    );
+    expect(m.normalisedMs).toBeLessThan(10);
   });
 
   it('guards UploadBudget, TileLayerPool, GpuTileCache, and slope baking against non-finite inputs (#691)', () => {
