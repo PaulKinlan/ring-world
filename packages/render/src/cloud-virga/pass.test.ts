@@ -12,6 +12,7 @@ import {
   flag,
 } from './pass.ts';
 import {
+  CLOUD_VIRGA_CELL_M,
   CLOUD_VIRGA_INSTANCE_FLOATS,
   CLOUD_VIRGA_MAX_SHAFTS,
   CLOUD_VIRGA_ONEILL_MAX_ALT_FRAC,
@@ -80,7 +81,36 @@ describe('CloudVirgaPass (Node unit, ?flags=cloud-virga)', () => {
       warmups: 5,
       pauseMs: 2,
     });
+    console.log(
+      `packCloudVirgaInto: ${m.normalisedMs.toFixed(4)} ms after runner factor ${m.runnerFactor.toFixed(2)} (real budget 0.15 ms)`,
+    );
     expect(m.normalisedMs).toBeLessThan(10);
+
+    // Regression (#2818): full PRNG range spread for jitterU, topAltM, and density (no 256x >>> 16 collapse).
+    const fullCount = packCloudVirgaInto(ring, viewSeamNeg, outA, { spawnChance: 0.9 });
+    expect(fullCount).toBeGreaterThanOrEqual(16);
+    let minTopAlt = Number.POSITIVE_INFINITY;
+    let maxTopAlt = Number.NEGATIVE_INFINITY;
+    let minDensity = Number.POSITIVE_INFINITY;
+    let maxDensity = Number.NEGATIVE_INFINITY;
+    let minJitterUFrac = Number.POSITIVE_INFINITY;
+    let maxJitterUFrac = Number.NEGATIVE_INFINITY;
+    for (let i = 0; i < fullCount; i++) {
+      const o = i * CLOUD_VIRGA_INSTANCE_FLOATS;
+      const du = outA[o + 1] ?? 0;
+      const topAlt = outA[o + 2] ?? 0;
+      const dens = outA[o + 7] ?? 0;
+      const uFrac = floorMod(du, CLOUD_VIRGA_CELL_M) / CLOUD_VIRGA_CELL_M;
+      if (topAlt < minTopAlt) minTopAlt = topAlt;
+      if (topAlt > maxTopAlt) maxTopAlt = topAlt;
+      if (dens < minDensity) minDensity = dens;
+      if (dens > maxDensity) maxDensity = dens;
+      if (uFrac < minJitterUFrac) minJitterUFrac = uFrac;
+      if (uFrac > maxJitterUFrac) maxJitterUFrac = uFrac;
+    }
+    expect(maxTopAlt - minTopAlt).toBeGreaterThan(500);
+    expect(maxDensity - minDensity).toBeGreaterThan(0.25);
+    expect(maxJitterUFrac - minJitterUFrac).toBeGreaterThan(0.35);
   });
 
   it('scales cloud-deck altitude <= 0.42 * R on closed O’Neill cylinders and strictly excludes Option B window strips', () => {
