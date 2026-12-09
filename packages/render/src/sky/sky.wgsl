@@ -69,7 +69,9 @@ fn vs(@builtin(vertex_index) i: u32) -> VOut {
   let nearP = frame.invViewProj * vec4<f32>(ndc, 1.0, 1.0);
   var out: VOut;
   out.pos = vec4<f32>(ndc, 0.0, 1.0);
-  out.ray = nearP.xyz / nearP.w;
+  let validW = abs(nearP.w) > 1e-6;
+  let safeW = select(1.0, nearP.w, validW);
+  out.ray = select(vec3<f32>(0.0, 0.0, 1.0), nearP.xyz / safeW, validW);
   return out;
 }
 
