@@ -46,7 +46,15 @@ describe('adminPage Shared Worlds & AI Agents dashboard section', () => {
     expect(html).toContain('data-activity-copy-cmd');
     expect(html).toContain('activitySearch');
     expect(html).toContain('Recent Shared Activity Feed');
-    expect(html).toContain("'/?r=' + encodeURIComponent(k) + '&flags=shared-edits'");
+    expect(html).toContain("'/w/' + encodeURIComponent(k) + '?flags=shared-edits'");
+    expect(html).toContain('@media (forced-colors: active)');
+    expect(html).toContain(
+      'nav a[aria-current], nav a[aria-current]:hover, nav a[aria-current]:focus-visible',
+    );
+    expect(html).toContain('.card-form button.danger:disabled');
+    expect(html).toContain('.filter-group button[aria-pressed="true"]:focus-visible');
+    expect(html).toContain('ButtonFace');
+    expect(html).toContain('outline: 2px solid Highlight');
 
     // Strictly zero innerHTML / outerHTML / insertAdjacentHTML / document.write
     expect(html).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|document\.write/);
@@ -70,9 +78,9 @@ describe('adminPage Shared Worlds & AI Agents dashboard section', () => {
   });
 
   it('builds safe Activity Visit World deep links and rejects invalid ring keys', () => {
-    expect(buildActivityVisitUrl('amber-hollow')).toBe('/?r=amber-hollow&flags=shared-edits');
+    expect(buildActivityVisitUrl('amber-hollow')).toBe('/w/amber-hollow?flags=shared-edits');
     expect(buildActivityVisitUrl('island-three-banded')).toBe(
-      '/?r=island-three-banded&flags=shared-edits',
+      '/w/island-three-banded?flags=shared-edits',
     );
     expect(buildActivityVisitUrl('javascript:alert(1)')).toBeNull();
     expect(buildActivityVisitUrl('../etc/passwd')).toBeNull();
@@ -137,7 +145,7 @@ describe('adminPage Shared Worlds & AI Agents dashboard section', () => {
         ringKey: 'caldera-ridge',
         generator: 'volcanic-caldera-v1',
         habitatType: 'open',
-        habitatLabel: 'Open Ringworld',
+        habitatLabel: 'Open Ring',
       },
     ];
     const entries = [

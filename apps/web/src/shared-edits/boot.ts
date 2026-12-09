@@ -289,25 +289,66 @@ body:has(.aw-ui.aw-clean) .aw-se-root {
   }
 }
 @media (forced-colors: active) {
-  .aw-se-pill,
   .aw-se-drawer,
-  .aw-se-btn,
-  .aw-se-copy-btn,
-  .aw-se-filter-btn,
-  .aw-se-author-badge {
+  .aw-se-author-badge,
+  .aw-se-author-badge--agent,
+  .aw-se-author-badge--human {
     forced-color-adjust: auto;
+    background: Canvas;
+    color: CanvasText;
     border: 1px solid CanvasText;
   }
-  .aw-se-search {
+  .aw-se-title,
+  .aw-se-meta,
+  .aw-se-counts,
+  .aw-se-notice,
+  .aw-se-copy-status,
+  .aw-se-empty {
+    color: CanvasText;
+  }
+  .aw-se-pill,
+  .aw-se-pill:hover,
+  .aw-se-pill:focus-visible,
+  .aw-se-btn,
+  .aw-se-btn:hover,
+  .aw-se-btn:focus-visible,
+  .aw-se-copy-btn,
+  .aw-se-copy-btn:hover,
+  .aw-se-copy-btn:focus-visible,
+  .aw-se-filter-btn,
+  .aw-se-filter-btn:hover,
+  .aw-se-filter-btn:focus-visible {
+    forced-color-adjust: auto;
+    background: ButtonFace;
+    color: ButtonText;
+    border: 1px solid ButtonText;
+  }
+  .aw-se-search,
+  .aw-se-search:focus-visible {
     forced-color-adjust: auto;
     background: Field;
     color: FieldText;
     border: 1px solid FieldText;
   }
-  .aw-se-filter-btn[aria-pressed="true"] {
+  .aw-se-search::placeholder {
+    color: GrayText;
+    opacity: 1;
+  }
+  .aw-se-btn[aria-pressed="true"],
+  .aw-se-btn[aria-pressed="true"]:hover,
+  .aw-se-filter-btn[aria-pressed="true"],
+  .aw-se-filter-btn[aria-pressed="true"]:hover {
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
+  }
+  .aw-se-pill:focus-visible,
+  .aw-se-btn:focus-visible,
+  .aw-se-copy-btn:focus-visible,
+  .aw-se-filter-btn:focus-visible,
+  .aw-se-search:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
 }
 `;
@@ -663,9 +704,10 @@ export function attachSharedEdits(
 
   const onRootKeyDown = (ev: Event): void => {
     const keyEv = ev as KeyboardEvent;
-    if (keyEv.code === 'Escape') {
+    if (keyEv.code === 'Escape' || keyEv.key === 'Escape') {
       if (drawerOpen && shouldHandleSharedEditsEscape(keyEv, doc)) {
         keyEv.preventDefault?.();
+        keyEv.stopPropagation?.();
         setOpen(false);
         focusPillButton();
       }
@@ -898,6 +940,7 @@ export function attachSharedEdits(
     const keyEv = ev as KeyboardEvent;
     if (drawerOpen && shouldHandleSharedEditsEscape(keyEv, doc)) {
       keyEv.preventDefault?.();
+      keyEv.stopPropagation?.();
       setOpen(false);
       focusPillButton();
       return;

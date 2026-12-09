@@ -73,6 +73,21 @@ describe('first-light top-center HUD clearance (Chromium, #3088)', () => {
       document.documentElement.classList.add('aw-clean');
       expect(getComputedStyle(fl as HTMLElement).display).toBe('none');
       document.documentElement.classList.remove('aw-clean');
+
+      // Forced Colors Mode CSSOM covers (0,2,0) :hover/:focus-visible, ButtonFace/ButtonText, and Highlight outline.
+      const styleEl = document.getElementById('aw-first-light-style') as HTMLStyleElement | null;
+      expect(styleEl?.sheet).not.toBeNull();
+      const fcRule = Array.from(styleEl?.sheet?.cssRules ?? []).find(
+        (r): r is CSSMediaRule =>
+          r instanceof CSSMediaRule && r.conditionText.includes('forced-colors: active'),
+      );
+      expect(fcRule).toBeDefined();
+      const fcCss = (fcRule?.cssText ?? '').toLowerCase();
+      expect(fcCss).toContain('.aw-fl-dismiss:hover');
+      expect(fcCss).toContain('.aw-fl-dismiss:focus-visible');
+      expect(fcCss).toContain('buttonface');
+      expect(fcCss).toContain('buttontext');
+      expect(fcCss).toContain('highlight');
     } finally {
       oneillPill.remove();
       ctrl.stop();
