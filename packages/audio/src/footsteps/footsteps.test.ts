@@ -268,6 +268,7 @@ describe('FootstepVoice & stride cadence (#1172)', () => {
       const ctx2 = { ...ctx, createGain: () => out2 } as unknown as BaseAudioContext;
       const h2 = startFootstepAudio(ctx2);
       await expect(h2.ready).rejects.toThrow('connect failed');
+      expect(created[1]?.port.postMessage).toHaveBeenCalledWith({ type: 'stop' });
       expect(out2.disconnect).toHaveBeenCalledTimes(1);
     } finally {
       (globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode = original;

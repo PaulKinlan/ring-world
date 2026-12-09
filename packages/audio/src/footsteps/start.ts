@@ -166,7 +166,7 @@ export function startFootstepAudio(
   ready.catch((err: unknown) => {
     if (!failed && !stopped) {
       failed = true;
-      teardown(false);
+      teardown(node !== null);
       obs.error(err, { where: 'audio.footsteps.start' });
       rejectWaiting('footstep audio failed to start');
     }
@@ -180,7 +180,13 @@ export function startFootstepAudio(
     },
     setVolume(v: number) {
       if (stopped || failed) return;
-      output.gain.setTargetAtTime(clampFinite(v, 0, 2, 0), ctx.currentTime, 0.03);
+      const safe = clampFinite(v, 0, 2, 0);
+      const t = Number.isFinite(ctx.currentTime) ? ctx.currentTime : 0;
+      try {
+        output.gain.setTargetAtTime(safe, t, 0.03);
+      } catch {
+        // Ignore InvalidStateError if the AudioContext closed concurrently.
+      }
     },
     setParams(patch: Readonly<Partial<FootstepParams>>) {
       if (stopped || failed) return;
