@@ -256,7 +256,9 @@ function resolvePreviewRingSpec(name: string, overrides: RingOverrides): Preview
       ? overrides.gravityG
       : base.gravityG;
   const starClass = (overrides.starClass as KnownStarClass | undefined) ?? base.starClass;
-  const starColorRGB = STAR_COLORS[starClass] ?? STAR_COLORS[base.starClass];
+  const starColorRGB = Object.hasOwn(STAR_COLORS, starClass)
+    ? STAR_COLORS[starClass]
+    : STAR_COLORS[base.starClass];
   const oceanFraction =
     typeof overrides.oceanFraction === 'number' && Number.isFinite(overrides.oceanFraction)
       ? Math.max(0, Math.min(1, overrides.oceanFraction))

@@ -90,6 +90,11 @@ describe('OG ring name moderation & metadata (#175)', () => {
     expect(bogusClass.title).toBe('amber-hollow — Tuned Ring · Arcward');
     expect(bogusClass.description).toContain('Tuned Ring');
     expect(bogusClass.imageUrl).toContain('c=tuned');
+
+    for (const star of ['__proto__', 'toString', 'constructor']) {
+      const protoStar = buildOgMeta(new URL(`https://arcward.app/r/amber-hollow?star=${star}`));
+      expect(protoStar.imageUrl).toMatch(/star=[0-9a-f]{6}/);
+    }
   });
 
   it('prevents String.prototype.replace $ pattern injection, strips static ETag, and preserves null-body HEAD (#932)', async () => {

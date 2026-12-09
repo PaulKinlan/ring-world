@@ -80,6 +80,17 @@ describe('headers on every response', () => {
       expect(html, path).toContain('property="og:image"');
       expect(res.headers.get('cross-origin-resource-policy'), path).toBe('same-origin');
     }
+
+    for (const method of ['POST', 'PUT', 'DELETE']) {
+      for (const path of ['/r/amber-hollow', '/w/amber-hollow']) {
+        const res = await w.fetch(path, { method });
+        await res.arrayBuffer();
+        expect(res.status, `${method} ${path}`).toBe(405);
+        expect(res.headers.get('allow'), `${method} ${path}`).toBe('GET, HEAD');
+        expect(res.headers.get('cache-control'), `${method} ${path}`).toBe('no-store');
+        for (const h of REQUIRED) expect(res.headers.get(h), `${method} ${path} ${h}`).toBeTruthy();
+      }
+    }
   });
 
   it('returns 404 for public source map and /__sourcemaps__ paths', async () => {
