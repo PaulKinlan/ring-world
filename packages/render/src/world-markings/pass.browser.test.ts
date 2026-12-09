@@ -472,6 +472,18 @@ describe('WorldMarkingsPass WebGPU projection (#172)', () => {
       darkAoTex.destroy();
     }
 
+    // 9. Specialization key transitions & horizon distance fade (WM_HAS_DIST_FADE guard):
+    // near chalk at 3 m -> specKey=1 (nr=1, em=0, distFade=0); far chalk at 144 m -> specKey=5 (distFade=1) attenuates smoothly.
+    await renderScenario({ markings: [freshChalk], useNr: true });
+    expect(pass.lastSpecKey).toBe(1);
+    const horizonChalk = await renderScenario({
+      markings: [{ ...freshChalk, pos: { ts0: 0, s: 148, u: 0, h: 2.0 }, radiusM: 4.0 }],
+      useNr: true,
+      wallCenterS: 148,
+    });
+    expect(pass.lastSpecKey).toBe(5);
+    expect(horizonChalk[0]).toBeLessThan(hifiChalk[0]);
+
     pass.destroy();
     colorTex.destroy();
     depthTex.destroy();

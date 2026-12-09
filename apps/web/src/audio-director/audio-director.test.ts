@@ -1,0 +1,459 @@
+import {
+  AUDIO_DIRECTOR_FLAG as CORE_AUDIO_DIRECTOR_FLAG,
+  createAudioDirector,
+} from '@arcward/audio';
+import type { LightSample, RingPos, RingSpec, StarClass } from '@arcward/core';
+import { describe, expect, it } from 'vitest';
+import type { App, AppRingUpdate, LiveViewPose } from '../app.ts';
+import { AUDIO_A11Y_CHANGE_EVENT, AUDIO_CAPTIONS_CUE_EVENT } from '../audio/a11y-bridge.ts';
+import flag, { AUDIO_DIRECTOR_FLAG } from '../flags/audio-director.ts';
+import { attachAudioDirector, type LightModuleLike } from './boot.ts';
+import {
+  AUDIO_DIRECTOR_GLOBAL_KEY,
+  AUDIO_DIRECTOR_MUSIC_BASE_GAIN,
+  AUDIO_DIRECTOR_STATUS_EVENT,
+  type AudioCaptionDetail,
+  type AudioDirectorStatus,
+  acousticCueToCaptionDetail,
+  createEclipseTracker,
+  detectEclipseTransition,
+  ringSpecToMusicSeed,
+  shouldToggleAudioDirectorMute,
+  windSpeedToIntensity,
+} from './types.ts';
+
+type Listener = (ev: Event) => void;
+
+class FakeEventTarget {
+  readonly listeners = new Map<string, Set<Listener>>();
+  readonly dispatched: Array<{ type: string; detail: unknown }> = [];
+  queryMatch: Record<string, object | null> = {};
+
+  addEventListener(type: string, fn: Listener): void {
+    let set = this.listeners.get(type);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(type, set);
+    }
+    set.add(fn);
+  }
+
+  removeEventListener(type: string, fn: Listener): void {
+    this.listeners.get(type)?.delete(fn);
+  }
+
+  dispatchEvent(ev: Event): boolean {
+    const detail = (ev as CustomEvent<unknown>).detail;
+    this.dispatched.push({ type: ev.type, detail });
+    const set = this.listeners.get(ev.type);
+    if (set) {
+      for (const fn of Array.from(set)) fn(ev);
+    }
+    return true;
+  }
+
+  emit(type: string, detail?: unknown): void {
+    this.dispatchEvent({ type, detail } as unknown as Event);
+  }
+
+  querySelector(selector: string): object | null {
+    return this.queryMatch[selector] ?? null;
+  }
+}
+
+function makeSpec(overrides: Partial<RingSpec> & { starClass?: StarClass } = {}): RingSpec {
+  const { starClass = 'yellow', ...rest } = overrides;
+  return {
+    gen: '1',
+    name: 'amber-arch',
+    seed: 0x1234_5678n,
+    ringClass: 'orbital',
+    radiusM: 3e9,
+    widthM: 1_600_000,
+    circumferenceM: 18_849_555_921,
+    rimWallHeightM: 1_600_000,
+    gravityG: 1,
+    spinMps: 171_500,
+    rotationS: 109_900,
+    star: {
+      starClass,
+      luminositySun: 1,
+      colorRGB: [1, 0.96, 0.9],
+      angularRadiusRad: 0.0046,
+    },
+    light: {
+      kind: 'squares',
+      plates: {
+        count: 12,
+        plateRadiusM: 1.5e9,
+        angularLength: 0.25,
+        periodS: 86_400,
+        phase: 0,
+      },
+    },
+    oceanFraction: 0.4,
+    atmosphere: { density: 1, tintRGB: [0.6, 0.8, 1], haze: 0.2 },
+    condition: 'pristine',
+    ...rest,
+  };
+}
+
+function createFakeApp(initialSpec: RingSpec = makeSpec()) {
+  const simHandlers = new Map<string, Set<(msg: unknown) => void>>();
+  const ringHandlers = new Set<(next: AppRingUpdate) => void>();
+
+  let currentSpec = initialSpec;
+  let liveView: LiveViewPose = {
+    tick: 1,
+    pos: { ts0: 0, s: 100, u: 0, h: 10 },
+    look: [0, 0],
+  };
+
+  const app = {
+    get spec() {
+      return currentSpec;
+    },
+    readLiveView: () => liveView,
+    readCurrentView: () => ({
+      pos: liveView.pos,
+      look: liveView.look,
+      timeS: 42,
+      mode: 'walk' as const,
+    }),
+    sim: {
+      on(type: string, fn: (msg: unknown) => void) {
+        let set = simHandlers.get(type);
+        if (!set) {
+          set = new Set();
+          simHandlers.set(type, set);
+        }
+        set.add(fn);
+        return () => {
+          simHandlers.get(type)?.delete(fn);
+        };
+      },
+    },
+    onRingChange(fn: (next: AppRingUpdate) => void) {
+      ringHandlers.add(fn);
+      return () => {
+        ringHandlers.delete(fn);
+      };
+    },
+  } as unknown as App;
+
+  return {
+    app,
+    setLivePose(pos: RingPos, look: readonly [number, number] = [0, 0]) {
+      liveView = { tick: liveView.tick + 1, pos, look };
+    },
+    emitSim(type: string, msg: unknown) {
+      const set = simHandlers.get(type);
+      if (!set) return;
+      for (const fn of Array.from(set)) fn(msg);
+    },
+    swapRing(nextSpec: RingSpec) {
+      currentSpec = nextSpec;
+      const update = {
+        spec: nextSpec,
+        timeS: 0,
+      } as unknown as AppRingUpdate;
+      for (const fn of Array.from(ringHandlers)) fn(update);
+    },
+  };
+}
+
+describe('apps/web/src/audio-director', () => {
+  it('connects ring-seeded music to RingSpec, updates on onRingChange, and syncs a11y + weather + caves', () => {
+    const now = 10_000;
+    const winTarget = new FakeEventTarget() as unknown as Window & Record<string, unknown>;
+    const docTarget = new FakeEventTarget();
+    const fake = createFakeApp(
+      makeSpec({ seed: 11n, starClass: 'red', ringClass: 'bishop', radiusM: 1e6 }),
+    );
+    const director = createAudioDirector({ context: null, nowMs: () => now });
+
+    const ctrl = attachAudioDirector(fake.app, {
+      director,
+      win: winTarget,
+      doc: docTarget as unknown as Document,
+      storage: null,
+      nowMs: () => now,
+      pollMs: 0,
+      lightMod: null,
+    });
+
+    // Initial red-star bishop profile -> dorian mode
+    expect(ctrl.music.profile.starClass).toBe('red');
+    expect(ctrl.music.profile.modeName).toBe('dorian');
+    expect(winTarget[AUDIO_DIRECTOR_GLOBAL_KEY]).toBe(ctrl);
+
+    // Hot-swap to white-star great ring -> open-fifth mode & longer dissolve tail
+    const prevTail = ctrl.music.profile.dissolveTailS;
+    fake.swapRing(makeSpec({ seed: 99n, starClass: 'white', ringClass: 'great', radiusM: 1.5e11 }));
+    expect(ctrl.music.profile.starClass).toBe('white');
+    expect(ctrl.music.profile.modeName).toBe('open-fifth');
+    expect(ctrl.music.profile.dissolveTailS).toBeGreaterThan(prevTail);
+
+    // Weather event modulates windIntensity & StormSeverity ('warning' | 'watch' | 'calm') ducking
+    docTarget.emit('arcward:weather', { windSpeedMps: 18, severity: 'warning' });
+    expect(ctrl.music.params.windIntensity).toBeCloseTo(0.75, 2);
+    expect(ctrl.music.params.duck).toBeCloseTo(0.35, 2);
+
+    docTarget.emit('arcward:weather', { windSpeedMps: 12, severity: 'watch' });
+    expect(ctrl.music.params.windIntensity).toBeCloseTo(0.5, 2);
+    expect(ctrl.music.params.duck).toBeCloseTo(0.2, 2);
+
+    docTarget.emit('arcward:weather', { windSpeedMps: 6, severity: 'calm' });
+    expect(ctrl.music.params.windIntensity).toBeCloseTo(0.25, 2);
+    expect(ctrl.music.params.duck).toBe(0);
+
+    // Underground caves event modulates enclosure
+    docTarget.emit('arcward:underground-cave-acoustics', { enclosure: 0.82 });
+    expect(ctrl.music.params.enclosure).toBeCloseTo(0.82, 2);
+
+    // a11y-settings updates sync mono & per-category gains into BOTH director and music
+    docTarget.emit(AUDIO_A11Y_CHANGE_EVENT, {
+      monoAudio: true,
+      ambienceGain: 0.5,
+      effectsGain: 0.4,
+      uiGain: 0.25,
+    });
+    const mix = director.getMixState();
+    expect(mix.mono).toBe(true);
+    expect(mix.categories.ambience).toBeCloseTo(0.5, 2);
+    expect(mix.categories.weather).toBeCloseTo(0.5, 2);
+    expect(mix.categories.stings).toBeCloseTo(0.4, 2);
+    expect(mix.categories.ui).toBeCloseTo(0.25, 2);
+    expect(ctrl.music.params.mono).toBe(true);
+    expect(ctrl.music.params.gain).toBeCloseTo(AUDIO_DIRECTOR_MUSIC_BASE_GAIN * 0.5, 3);
+
+    ctrl.stop();
+    expect(winTarget[AUDIO_DIRECTOR_GLOBAL_KEY]).toBeUndefined();
+    expect(ctrl.getStatus().active).toBe(false);
+    director.dispose();
+  });
+
+  it('triggers earned blooms for discovery, survey, eclipse, dawn, and arch-rise and bridges cues to WCAG captions', () => {
+    let now = 5_000;
+    let sunVisible = 1;
+    let skyLight = 1;
+    const lightMod: LightModuleLike = {
+      createLightSample: () => ({ sunVisible: 1, skyLight: 1 }) as unknown as LightSample,
+      lightAtInto: (_spec, _s, _u, _t, out) => {
+        (out as { sunVisible: number; skyLight: number }).sunVisible = sunVisible;
+        (out as { sunVisible: number; skyLight: number }).skyLight = skyLight;
+      },
+    };
+
+    const winTarget = new FakeEventTarget() as unknown as Window & Record<string, unknown>;
+    const docTarget = new FakeEventTarget();
+    const fake = createFakeApp();
+    const director = createAudioDirector({ context: null, nowMs: () => now });
+
+    const ctrl = attachAudioDirector(fake.app, {
+      director,
+      win: winTarget,
+      doc: docTarget as unknown as Document,
+      storage: null,
+      nowMs: () => now,
+      pollMs: 0,
+      lightMod,
+      worldgenMod: null,
+    });
+
+    const captions = (): AudioCaptionDetail[] =>
+      docTarget.dispatched
+        .filter((e) => e.type === AUDIO_CAPTIONS_CUE_EVENT)
+        .map((e) => e.detail as AudioCaptionDetail);
+
+    // 1. Discovery -> 'overlook' bloom + WCAG caption
+    fake.emitSim('discovery', { entry: { id: 'ridge-1' } });
+    expect(ctrl.getStatus().lastBloom).toBe('overlook');
+    expect(captions().some((c) => c.label === 'Overlook discovery motif')).toBe(true);
+
+    // 2. Survey after cooldown -> 'horizon' bloom
+    now += 10_000;
+    fake.emitSim('survey', { distanceM: 500 });
+    expect(ctrl.getStatus().lastBloom).toBe('horizon');
+    expect(captions().some((c) => c.label === 'Distant horizon motif')).toBe(true);
+
+    // 3. Sunlit -> shadow-square eclipse drop -> 'eclipse' bloom
+    now += 10_000;
+    sunVisible = 0.08;
+    skyLight = 0.35;
+    ctrl.sampleNow();
+    expect(ctrl.getStatus().lastBloom).toBe('eclipse');
+    expect(ctrl.music.params.eclipse).toBeCloseTo(0.92, 2);
+    expect(captions().some((c) => c.label === 'Eclipse hushed resonance')).toBe(true);
+
+    // 4. Sustained deep night (>= 12 s) -> sunlit dawn -> 'dawn' bloom
+    sunVisible = 0;
+    skyLight = 0.02;
+    for (let i = 0; i < 4; i++) {
+      now += 4_000;
+      ctrl.sampleNow();
+    }
+    now += 4_000;
+    sunVisible = 0.95;
+    skyLight = 0.9;
+    ctrl.sampleNow();
+    expect(ctrl.getStatus().lastBloom).toBe('dawn');
+    expect(captions().some((c) => c.label === 'Dawn ambient harmony rising')).toBe(true);
+
+    // 5. High-ground upward arch gaze -> 'arch-rise' bloom
+    now += 10_000;
+    fake.setLivePose({ ts0: 0, s: 100, u: 0, h: 180 }, [0, 0.32]);
+    ctrl.sampleNow();
+    expect(ctrl.getStatus().lastBloom).toBe('arch-rise');
+    expect(captions().some((c) => c.label === 'Arch horizon chord swelling')).toBe(true);
+
+    // 6. Arbitrary AcousticCue emitted on director.cues projects bearing relative to listener yaw
+    fake.setLivePose({ ts0: 0, s: 100, u: 0, h: 180 }, [0, 0]); // facing +s; right = +u (bearing 90°)
+    director.emitCue({
+      kind: 'waterfall',
+      caption: 'Roaring cascade ahead-right',
+      intensity: 0.8,
+      bearingDeg: 90,
+    });
+    const lastCap = captions().at(-1);
+    expect(lastCap?.kind).toBe('director-waterfall');
+    expect(lastCap?.direction).toBe('right');
+    expect(lastCap?.pan).toBe(1);
+
+    ctrl.stop();
+    director.dispose();
+  });
+
+  it('handles gesture unlock, Alt+Shift+D mute guards, status events, and idempotent stop()', () => {
+    const winTarget = new FakeEventTarget();
+    const docTarget = new FakeEventTarget();
+    const fake = createFakeApp();
+    const director = createAudioDirector({ context: null });
+
+    const ctrl = attachAudioDirector(fake.app, {
+      director,
+      win: winTarget as unknown as Window & Record<string, unknown>,
+      doc: docTarget as unknown as Document,
+      storage: null,
+      pollMs: 0,
+      lightMod: null,
+    });
+
+    expect(ctrl.unlocked).toBe(false);
+    expect(ctrl.muted).toBe(false);
+
+    // First pointerdown unlocks audio
+    winTarget.emit('pointerdown');
+    expect(ctrl.unlocked).toBe(true);
+
+    // Plain KeyD, Ctrl+Alt+Shift+D, IME, repeat, inputs, modals, and Clean View are ignored
+    expect(shouldToggleAudioDirectorMute({ code: 'KeyD' })).toBe(false);
+    expect(
+      shouldToggleAudioDirectorMute({ code: 'KeyD', altKey: true, shiftKey: true, ctrlKey: true }),
+    ).toBe(false);
+    expect(
+      shouldToggleAudioDirectorMute({
+        code: 'KeyD',
+        altKey: true,
+        shiftKey: true,
+        isComposing: true,
+      }),
+    ).toBe(false);
+    expect(
+      shouldToggleAudioDirectorMute({ code: 'KeyD', altKey: true, shiftKey: true, repeat: true }),
+    ).toBe(false);
+    expect(
+      shouldToggleAudioDirectorMute({
+        code: 'KeyD',
+        altKey: true,
+        shiftKey: true,
+        composedPath: () => [{ tagName: 'INPUT' }],
+      }),
+    ).toBe(false);
+
+    docTarget.queryMatch['.aw-ui.aw-clean'] = {};
+    expect(
+      shouldToggleAudioDirectorMute(
+        { code: 'KeyD', altKey: true, shiftKey: true },
+        docTarget as unknown as Document,
+      ),
+    ).toBe(false);
+    delete docTarget.queryMatch['.aw-ui.aw-clean'];
+
+    // Valid Alt+Shift+D mutes both director & music and emits status event + caption
+    let prevented = false;
+    winTarget.dispatchEvent({
+      type: 'keydown',
+      code: 'KeyD',
+      altKey: true,
+      shiftKey: true,
+      preventDefault: () => {
+        prevented = true;
+      },
+    } as unknown as Event);
+    expect(prevented).toBe(true);
+    expect(ctrl.muted).toBe(true);
+    expect(director.getMixState().muted).toBe(true);
+    expect(ctrl.music.params.gain).toBe(0);
+
+    const statusEvents = docTarget.dispatched
+      .filter((e) => e.type === AUDIO_DIRECTOR_STATUS_EVENT)
+      .map((e) => e.detail as AudioDirectorStatus);
+    expect(statusEvents.at(-1)?.muted).toBe(true);
+
+    // Toggle back unmuted
+    expect(ctrl.toggleMute()).toBe(false);
+    expect(ctrl.muted).toBe(false);
+    expect(ctrl.music.params.gain).toBeCloseTo(AUDIO_DIRECTOR_MUSIC_BASE_GAIN, 3);
+
+    // Idempotent stop removes all listeners and ignores post-stop cues/keys
+    ctrl.stop();
+    ctrl.stop();
+    const countAfterStop = docTarget.dispatched.length;
+    director.emitCue({ kind: 'wind', caption: 'Post-stop wind', intensity: 0.5 });
+    expect(docTarget.dispatched.length).toBe(countAfterStop);
+    expect(winTarget.listeners.get('keydown')?.size ?? 0).toBe(0);
+    expect(docTarget.listeners.get('arcward:weather')?.size ?? 0).toBe(0);
+    director.dispose();
+  });
+
+  it('validates pure helper edge cases and flag cold-boot bundle hygiene', () => {
+    expect(windSpeedToIntensity(-5)).toBe(0);
+    expect(windSpeedToIntensity(Number.NaN)).toBe(0);
+    expect(windSpeedToIntensity(48)).toBe(1);
+
+    const tracker = createEclipseTracker();
+    expect(detectEclipseTransition(tracker, 0.1, 0.3, 1_000)).toBe(false); // never sunlit yet
+    expect(detectEclipseTransition(tracker, 0.8, 0.9, 2_000)).toBe(false); // sunlit
+    expect(detectEclipseTransition(tracker, 0.1, 0.3, 3_000)).toBe(true); // eclipse onset!
+    expect(detectEclipseTransition(tracker, 0.1, 0.3, 4_000)).toBe(false); // already in eclipse
+
+    const leftCue = acousticCueToCaptionDetail(
+      {
+        id: 'c1',
+        seq: 1,
+        kind: 'thunder',
+        caption: 'Distant thunder',
+        intensity: 0.9,
+        bearingDeg: 270, // -u => left when facing +s (yaw = 0)
+        distM: 1200,
+        pos: null,
+        timestampMs: 500,
+        expiresAtMs: 4000,
+      },
+      0,
+    );
+    expect(leftCue.direction).toBe('left');
+    expect(leftCue.pan).toBe(-1);
+
+    // Flag name parity & ringSpecToMusicSeed condition patina mapping
+    expect(AUDIO_DIRECTOR_FLAG).toBe(CORE_AUDIO_DIRECTOR_FLAG);
+    expect(flag.name).toBe('audio-director');
+    const wreckedSeed = ringSpecToMusicSeed(
+      makeSpec({ starClass: 'orange', condition: 'wrecked', radiusM: 6.4e6 }),
+    );
+    expect(wreckedSeed?.starClass).toBe('orange');
+    expect(wreckedSeed?.age).toBe(0.95);
+    expect(ringSpecToMusicSeed(null)).toBeNull();
+  });
+});

@@ -9,6 +9,7 @@ import {
   type TileKey,
 } from '@arcward/core';
 import { timeForDayFraction } from '@arcward/light';
+import { obs } from '@arcward/obs';
 import { ringKey as computeRingKey } from '@arcward/ringspec';
 import { afterEach, describe, expect, it } from 'vitest';
 import { commands } from 'vitest/browser';
@@ -700,6 +701,232 @@ describe('GroundCoverPass (WebGPU)', () => {
     const hifiShot = (await captureFrame(rHifi)).rgba;
     expect(diffPixels(standaloneShot, hifiShot)).toBeLessThanOrEqual(4);
   }, 90_000);
+
+  it('adds biome-aware near-field (< 25 m) shoreline reeds/pebbles, mossy forest litter/stones, and reducedMotion-safe sunlit pollen within GPU budget', async (t) => {
+    const adapter = await navigator.gpu?.requestAdapter();
+    if (!adapter) return t.skip();
+    const isSoft = isSoftwareWebGpuAdapter(adapter);
+    const quality: Quality = isSoft ? 'low' : 'high';
+    const ring = debugRing();
+    const rk = computeRingKey(ring);
+    const dayS = timeForDayFraction(ring, 1 * 64 + 32, 0.5);
+
+    // 1. Wet/sand shoreline bank (materialId = 1, h = 0.7 m): near-field reeds + shoreline pebbles + sunlit pollen.
+    const shoreTiles: TileData[] = [];
+    for (let tu = -1; tu <= 1; tu++) {
+      for (let ts = 0; ts <= 2; ts++) {
+        shoreTiles.push(makeFlatTile(rk, { level: 0, ts, tu }, 0.7, 1));
+      }
+    }
+
+    const bareShore = createHarness(quality, false);
+    await bareShore.r.start();
+    bareShore.r.setRing(ring);
+    await waitFor(() => bareShore.r.stats.passes.includes('terrain'));
+    for (const tile of shoreTiles) bareShore.terrain.preloadTile(tile);
+    bareShore.view.set(
+      { ts0: 1, s: 32, u: 32, h: 2.5, yaw: 0.12, pitch: -0.28, fovRad: 1.2, timeS: dayS },
+      true,
+    );
+    const bareShoreShot = (await captureFrame(bareShore.r)).rgba;
+    bareShore.r.destroy();
+
+    const withShore = createHarness(quality, true);
+    await withShore.r.start();
+    withShore.r.setRing(ring);
+    await waitFor(() => withShore.r.stats.passes.includes('groundcover'));
+    preloadNeighborhood(withShore.terrain, withShore.groundCover, shoreTiles);
+    withShore.view.set(
+      { ts0: 1, s: 32, u: 32, h: 2.5, yaw: 0.12, pitch: -0.28, fovRad: 1.2, timeS: dayS },
+      true,
+    );
+    const shoreShot = (await captureFrame(withShore.r)).rgba;
+    const shoreClumps = await withShore.groundCover.readClumpCount();
+    const shoreRocks = await withShore.groundCover.readRockCount();
+    console.log(
+      `[groundcover-micro] shoreline (${quality}) clumps=${shoreClumps} pebbles=${shoreRocks} diffPx=${diffPixels(bareShoreShot, shoreShot)}`,
+    );
+    expect(shoreClumps).toBeGreaterThan(25);
+    expect(shoreRocks).toBeGreaterThan(15);
+    expect(diffPixels(bareShoreShot, shoreShot)).toBeGreaterThan(60);
+    expect(withShore.fatalErrors).toEqual([]);
+
+    // Prepass depthCompare: 'equal' parity for shoreline reeds + pebbles + pollen.
+    const viewShoreHifi = new FakeView();
+    const terrainShoreHifi = new TerrainPass({ initialQuality: quality, detail: false });
+    const coverShoreHifi = new GroundCoverPass({ initialQuality: quality });
+    const rShoreHifi = new Renderer({
+      size: { width: W, height: H },
+      flags: new Set([HIFI_FLAG, groundCoverFlag]),
+      quality,
+      passes: [
+        { id: 'terrain', module: { default: () => terrainShoreHifi } },
+        { id: 'groundcover', module: { default: () => coverShoreHifi } },
+        { id: 'prepass', module: { default: () => new PrepassPass() } },
+        { id: 'scene-copy', module: { default: () => new SceneCopyPass() } },
+      ],
+      view: viewShoreHifi,
+      input: null,
+    });
+    rShoreHifi.uniforms.lightFill = skyLightFill;
+    made.push(rShoreHifi);
+    await rShoreHifi.start();
+    rShoreHifi.setRing(ring);
+    await waitFor(() => rShoreHifi.stats.passes.includes('groundcover'));
+    preloadNeighborhood(terrainShoreHifi, coverShoreHifi, shoreTiles);
+    viewShoreHifi.set(
+      { ts0: 1, s: 32, u: 32, h: 2.5, yaw: 0.12, pitch: -0.28, fovRad: 1.2, timeS: dayS },
+      true,
+    );
+    const shoreHifiShot = (await captureFrame(rShoreHifi)).rgba;
+    expect(diffPixels(shoreShot, shoreHifiShot)).toBeLessThanOrEqual(4);
+    rShoreHifi.destroy();
+    withShore.r.destroy();
+
+    // 2. Forest floor (grass materialId = 2, h = 25 m) with base grass suppressed (densityPerHa = 0)
+    //    isolating fallen botanical litter, mossy forest stones, and floating sunlit pollen + reducedMotion freeze.
+    const grassTiles = makeFlatGrassGrid(rk);
+    const emptyGrassSpecies = resolveGroundCoverSpecies('bloom-downs').map((sp) => ({
+      ...sp,
+      densityPerHa: 0,
+    }));
+
+    const bareForest = createHarness(quality, false);
+    await bareForest.r.start();
+    bareForest.r.setRing(ring);
+    await waitFor(() => bareForest.r.stats.passes.includes('terrain'));
+    for (const tile of grassTiles) bareForest.terrain.preloadTile(tile);
+    bareForest.view.set(
+      { ts0: 1, s: 32, u: 32, h: 26.7, yaw: 0.15, pitch: -0.32, fovRad: 1.2, timeS: dayS },
+      true,
+    );
+    const bareForestShot = (await captureFrame(bareForest.r)).rgba;
+    bareForest.r.destroy();
+
+    const forestView = new FakeView();
+    const forestTerrain = new TerrainPass({ initialQuality: quality, detail: false });
+    const forestCover = new GroundCoverPass({
+      initialQuality: quality,
+      species: emptyGrassSpecies,
+      windStrength: 1.0,
+    });
+    const forestErrors: string[] = [];
+    const rForest = new Renderer({
+      size: { width: W, height: H },
+      flags: new Set([groundCoverFlag]),
+      quality,
+      passes: [
+        { id: 'terrain', module: { default: () => forestTerrain } },
+        { id: 'groundcover', module: { default: () => forestCover } },
+      ],
+      view: forestView,
+      input: null,
+      onFatal: (reason) => forestErrors.push(reason),
+    });
+    const forestWind: { current: readonly [number, number, number, number] } = {
+      current: [10, 4, 0.8, 1.5],
+    };
+    attachUniformWind(rForest, forestWind);
+    rForest.uniforms.lightFill = skyLightFill;
+    made.push(rForest);
+    await rForest.start();
+    rForest.setRing(ring);
+    await waitFor(() => rForest.stats.passes.includes('groundcover'));
+    preloadNeighborhood(forestTerrain, forestCover, grassTiles);
+    forestView.set(
+      { ts0: 1, s: 32, u: 32, h: 26.7, yaw: 0.15, pitch: -0.32, fovRad: 1.2, timeS: dayS },
+      true,
+    );
+    const forestShotT0 = (await captureFrame(rForest)).rgba;
+    const forestClumps = await forestCover.readClumpCount();
+    const forestRocks = await forestCover.readRockCount();
+    console.log(
+      `[groundcover-micro] forest-floor (${quality}) litter+pollen=${forestClumps} mossyStones=${forestRocks} diffPx=${diffPixels(bareForestShot, forestShotT0)}`,
+    );
+    expect(forestClumps).toBeGreaterThan(20);
+    expect(forestRocks).toBeGreaterThan(10);
+    expect(diffPixels(bareForestShot, forestShotT0)).toBeGreaterThan(30);
+
+    // reducedMotion = true freezes pollen drift & wind sway to 0 pixels across time & wind changes.
+    forestCover.setReducedMotion(true);
+    forestView.set(
+      { ts0: 1, s: 32, u: 32, h: 26.7, yaw: 0.15, pitch: -0.32, fovRad: 1.2, timeS: dayS },
+      true,
+    );
+    const frozenT0 = (await captureFrame(rForest)).rgba;
+    forestWind.current = [18, -9, 1.0, 9.2];
+    forestView.set(
+      { ts0: 1, s: 32, u: 32, h: 26.7, yaw: 0.15, pitch: -0.32, fovRad: 1.2, timeS: dayS + 6.5 },
+      true,
+    );
+    const frozenT1 = (await captureFrame(rForest)).rgba;
+    expect(diffPixels(frozenT0, frozenT1)).toBe(0);
+    expect(forestErrors).toEqual([]);
+    rForest.destroy();
+
+    // 3. Hardware GPU timing check on lush 1080p high-quality terrain (real budget < 0.35 ms on Metal 3).
+    if (!isSoft) {
+      obs.hist('gpu.groundcover').reset();
+      const benchView = new FakeView();
+      const benchTerrain = new TerrainPass({ initialQuality: 'high', detail: false });
+      const benchCover = new GroundCoverPass({
+        initialQuality: 'high',
+        provinceStyleId: 'bloom-downs',
+      });
+      const benchErrors: string[] = [];
+      let timestampsSupported = false;
+      const benchR = new Renderer({
+        size: { width: 1920, height: 1080 },
+        flags: new Set([groundCoverFlag]),
+        quality: 'high',
+        passes: [
+          { id: 'terrain', module: { default: () => benchTerrain } },
+          { id: 'groundcover', module: { default: () => benchCover } },
+        ],
+        view: benchView,
+        input: null,
+        onFatal: (reason) => benchErrors.push(reason),
+        onDevice: (gpu) => {
+          timestampsSupported = gpu.timestamps;
+        },
+      });
+      benchR.uniforms.lightFill = skyLightFill;
+      made.push(benchR);
+      await benchR.start();
+      benchR.setRing(ring);
+      await waitFor(() => benchR.stats.passes.includes('groundcover'));
+      preloadNeighborhood(benchTerrain, benchCover, grassTiles);
+      benchView.set(
+        { ts0: 1, s: 32, u: 32, h: 26.8, yaw: 0.12, pitch: -0.25, fovRad: 1.2, timeS: dayS },
+        true,
+      );
+      // Warmup + sample real GPU timestamps via Renderer's GpuTimer.
+      for (let i = 0; i < 4; i++) {
+        benchR.frame();
+        await new Promise((res) => setTimeout(res, 4));
+      }
+      obs.hist('gpu.groundcover').reset();
+      for (let i = 0; i < 16; i++) {
+        benchR.frame();
+        await new Promise((res) => setTimeout(res, 6));
+      }
+      if (timestampsSupported) {
+        await waitFor(() => obs.hist('gpu.groundcover').count >= 6, 5_000).catch(() => {});
+        const hist = obs.hist('gpu.groundcover');
+        if (hist.count > 0) {
+          const p50 = hist.percentile(0.5);
+          const p95 = hist.percentile(0.95);
+          console.log(
+            `[groundcover-micro] Metal 3 1080p high gpu.groundcover (n=${hist.count}): p50=${p50.toFixed(4)} ms p95=${p95.toFixed(4)} ms`,
+          );
+          // Real budget is 0.35 ms; CI wall/GPU assertion uses 10x headroom (AGENTS.md Rule 9).
+          expect(p50).toBeLessThan(3.5);
+        }
+      }
+      expect(benchErrors).toEqual([]);
+      benchR.destroy();
+    }
+  }, 120_000);
 });
 
 function makeFlatGrassGrid(ringKey: string): TileData[] {

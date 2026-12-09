@@ -75,15 +75,17 @@ fn sincSafe(x: f32) -> f32 {
   return sin(x) / x;
 }
 
-// Flat-water suppression state `(suppressWater, farFloorBlend)` in [0, 1]^2 at a clamped
+// Flat-water suppression state `(suppressWater, farFloorBlend, bayClearanceM)` at a clamped
 // camera-relative tangent position `(ds, du)` and vertical offset `dz = waterLevel - camH`.
 // Beyond 1600 m (ramping to 3600 m 3D distance), suppressed seabed height clamps at -10 m below
 // sea level so WaterPass never depth-clips while HorizonSkirtPass (-46..-146 m) can never poke
 // through during the 14..16.1 km WaterPass fade-out or under high-altitude Level 7 ocean tiles
-// (#1319). Inside 1600 m, `farFloorBlend == 0` preserves near refraction, diving, and #413 verbatim.
-fn suppressWaterStateAt(ds: f32, du: f32, dz: f32, suppressBefore: f32) -> vec2<f32> {
+// (#1319). Beyond 180 m, `bayClearanceM` gives shallow submerged bay vertices a smooth grazing
+// depth margin (0.65..2.5 m) so coarse flying-altitude terrain quads never Z-fight or stripe
+// through WaterPass's h = 0 plane, while inside 180 m near refraction and diving stay untouched.
+fn suppressWaterStateAt(ds: f32, du: f32, dz: f32, suppressBefore: f32) -> vec3<f32> {
   if (suppressBefore <= 0.0) {
-    return vec2<f32>(0.0, 0.0);
+    return vec3<f32>(0.0, 0.0, 0.0);
   }
   let d2 = ds * ds + du * du;
   var suppressWater: f32 = 0.0;
@@ -96,12 +98,18 @@ fn suppressWaterStateAt(ds: f32, du: f32, dz: f32, suppressBefore: f32) -> vec2<
     }
   }
   let dist3d2 = d2 + dz * dz;
+  let dist3d = select(0.0, sqrt(dist3d2), dist3d2 > 180.0 * 180.0);
   let farFloorBlend = select(
     0.0,
-    smoothstep(1600.0, 3600.0, sqrt(dist3d2)),
-    dist3d2 > 1600.0 * 1600.0,
+    smoothstep(1600.0, 3600.0, dist3d),
+    dist3d > 1600.0,
   );
-  return vec2<f32>(suppressWater, farFloorBlend);
+  let bayClearanceM = select(
+    0.0,
+    smoothstep(180.0, 1200.0, dist3d) * 0.65 + smoothstep(1200.0, 5000.0, dist3d) * 1.85,
+    dist3d > 180.0,
+  );
+  return vec3<f32>(suppressWater, farFloorBlend, bayClearanceM);
 }
 
 fn suppressWaterAtCorner(
@@ -112,9 +120,9 @@ fn suppressWaterAtCorner(
   gy: i32,
   waterLevel: f32,
   suppressBefore: f32,
-) -> vec2<f32> {
+) -> vec3<f32> {
   if (suppressBefore <= 0.0) {
-    return vec2<f32>(0.0, 0.0);
+    return vec3<f32>(0.0, 0.0, 0.0);
   }
   let cds = (originS + f32(gx) * stepM) - frame.originToCamera.x;
   let cdu = clamp((originU + f32(gy) * stepM) - frame.originToCamera.y, terrain.world.x, terrain.world.y);
@@ -123,11 +131,13 @@ fn suppressWaterAtCorner(
 
 // Maps a raw height sample to (surfaceHeightM, waterMask, rawHeightM). When `suppressWater == 0.0` (default),
 // matches M1 flat-ocean clamping bit-for-bit on geometry while preserving rawHeightM for smooth
-// sub-quad coastline contouring; when `suppressWater == 1.0` inside 1600 m (`farFloorBlend == 0.0`),
+// sub-quad coastline contouring; when `suppressWater == 1.0` inside 180 m (`bayClearanceM == 0.0`),
 // preserves submerged carved seabeds and drops M1 water mask so WaterPass (#323) wave troughs never
-// clip terrain; beyond 1600..3600 m (`farFloorBlend -> 1.0`), keeps a -10 m seabed floor and water
-// mask so WaterPass crossfades cleanly onto TerrainPass ocean without exposing HorizonSkirtPass (#1319).
-fn resolveWaterSample(r: f32, waterLevel: f32, sw: vec2<f32>) -> vec3<f32> {
+// clip terrain; across 180..5000 m, `bayClearanceM` guarantees shallow submerged vertices stay
+// cleanly beneath WaterPass's surface without grazing Z-fighting stripes; beyond 1600..3600 m
+// (`farFloorBlend -> 1.0`), keeps a -10 m seabed floor and water mask so WaterPass crossfades
+// cleanly onto TerrainPass ocean without exposing HorizonSkirtPass (#1319).
+fn resolveWaterSample(r: f32, waterLevel: f32, sw: vec3<f32>) -> vec3<f32> {
   let isWater = select(0.0, 1.0, r < waterLevel);
   let clamped = max(r, waterLevel);
   let suppressWater = sw.x;
@@ -135,7 +145,8 @@ fn resolveWaterSample(r: f32, waterLevel: f32, sw: vec2<f32>) -> vec3<f32> {
     return vec3<f32>(clamped, isWater, r);
   }
   let farFloorBlend = sw.y;
-  let floorH = mix(r, max(r, waterLevel - 10.0), farFloorBlend);
+  let safeSubmerged = min(r, waterLevel - sw.z);
+  let floorH = mix(safeSubmerged, max(safeSubmerged, waterLevel - 10.0), farFloorBlend);
   let effMask = isWater * mix(1.0 - suppressWater, 1.0, farFloorBlend);
   return vec3<f32>(mix(clamped, floorH, suppressWater), effMask, r);
 }

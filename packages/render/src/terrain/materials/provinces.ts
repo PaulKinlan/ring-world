@@ -3,7 +3,9 @@
 // material albedos plus each province style's `paletteOffsets`.
 import {
   materials as contentMaterials,
+  plantSpecies as contentPlantSpecies,
   provinceStyles as contentProvinceStyles,
+  type PlantSpecies,
   type ProvinceStyleData,
 } from '@arcward/content';
 import type { Quality, Rgb } from '@arcward/core';
@@ -18,11 +20,11 @@ import {
   surfaceMaxLayersForQuality,
 } from './manifest.ts';
 
-/** Byte length of `SurfaceMaterialUniforms` in `terrain-material.wgsl` (27 x vec4 = 432 bytes). */
-export const SURFACE_UNIFORMS_BYTES = 27 * 16;
+/** Byte length of `SurfaceMaterialUniforms` in `terrain-material.wgsl` (29 x vec4 = 464 bytes). */
+export const SURFACE_UNIFORMS_BYTES = 29 * 16;
 
 /** Float/uint32 lane count of `SurfaceMaterialUniforms`. */
-export const SURFACE_UNIFORMS_WORDS = 27 * 4;
+export const SURFACE_UNIFORMS_WORDS = 29 * 4;
 
 /** Byte offset of the 16-entry `surfaceMeta` table inside `SurfaceMaterialUniforms`. */
 export const SURFACE_META_BYTE_OFFSET = 11 * 16;
@@ -51,6 +53,14 @@ export interface ProvinceSurfaceSet {
   readonly heightContrast: number;
   /** Nominal elevation (m) where frost/snow cap influence begins. */
   readonly snowLineM: number;
+  /** Primary far-forest macro canopy linear RGB matched to the province's tree species. */
+  readonly canopyColorA?: Rgb;
+  /** Secondary far-forest grove/crown accent linear RGB matched to the province's tree species. */
+  readonly canopyColorB?: Rgb;
+  /** Macro canopy coverage strength in [0, 1] on far vegetated terrain (> 260 m). */
+  readonly canopyStrength?: number;
+  /** Upper treeline elevation (m) above which far-forest canopy tapers smoothly out. */
+  readonly canopyMaxAltM?: number;
 }
 
 const BASE_MAT_BY_KEY = new Map(contentMaterials.map((m) => [m.key, m]));
@@ -79,16 +89,136 @@ function scaleRgb(c: Rgb, r: number, g: number, b: number): Rgb {
   return [clamp01(c[0] * r), clamp01(c[1] * g), clamp01(c[2] * b)];
 }
 
+interface ProvinceCanopyPalette {
+  readonly canopyColorA: Rgb;
+  readonly canopyColorB: Rgb;
+  readonly canopyStrength: number;
+  readonly canopyMaxAltM: number;
+}
+
+const DEFAULT_CANOPY_STRENGTH_BY_STYLE: Readonly<Record<string, number>> = {
+  'bloom-downs': 0.82,
+  redwold: 0.84,
+  'needle-sea': 0.72,
+  'banded-reach': 0.48,
+  'blue-shelf': 0.44,
+  'stillwater-pans': 0.34,
+};
+
+const ALL_TREE_SPECIES: readonly PlantSpecies[] = contentPlantSpecies().filter(
+  (sp) => sp.kind === 'tree',
+);
+
+/**
+ * Derives province-matched macro forest canopy colours directly from `@arcward/content` tree
+ * species so far vegetated terrain (> 260 m) continues the exact crimson/violet/emerald canopy
+ * tapestry of the 3D/impostor forest instead of dropping to dark bare ground when flying.
+ */
+function deriveProvinceCanopy(
+  styleId: string,
+  grass: Rgb,
+  snowLineM: number,
+): ProvinceCanopyPalette {
+  const matching = ALL_TREE_SPECIES.filter((sp) => sp.provinceStyles.includes(styleId));
+  const strength = DEFAULT_CANOPY_STRENGTH_BY_STYLE[styleId] ?? (matching.length > 0 ? 0.72 : 0.0);
+  if (matching.length === 0 || strength <= 0) {
+    return {
+      canopyColorA: scaleRgb(grass, 0.9, 0.95, 0.9),
+      canopyColorB: scaleRgb(grass, 1.1, 1.12, 1.02),
+      canopyStrength: 0,
+      canopyMaxAltM: Math.min(snowLineM, 750),
+    };
+  }
+
+  // Weight species by density * projected crown footprint (height^2) so broad tall canopies like
+  // Crimson Dome dominate the aerial carpet alongside denser spires and secondary crowns.
+  const ranked = matching
+    .map((sp) => {
+      const avgH = 0.5 * (sp.heightM[0] + sp.heightM[1]);
+      const crown = sp.shape?.crown;
+      const crownMul =
+        crown === 'round' || crown === 'umbrella' ? 1.55 : crown === 'column' ? 0.55 : 0.9;
+      const weight = Math.max(1, sp.densityPerHa * avgH * crownMul);
+      const midLeaf = mixRgb(sp.leafColours[0], sp.leafColours[1], 0.45);
+      // Calibrate to self-shadowed volumetric crown mass (~0.48x raw leaf albedo + subtle bark depth).
+      const crownTone = mixRgb(scaleRgb(midLeaf, 0.5, 0.5, 0.5), sp.barkColour, 0.14);
+      const sunlitTone = scaleRgb(
+        mixRgb(sp.leafColours[0], sp.leafColours[1], 0.65),
+        0.54,
+        0.54,
+        0.54,
+      );
+      return { sp, weight, crownTone, sunlitTone };
+    })
+    .sort((a, b) => b.weight - a.weight);
+
+  const primary = ranked[0];
+  if (!primary) {
+    return {
+      canopyColorA: scaleRgb(grass, 0.9, 0.95, 0.9),
+      canopyColorB: scaleRgb(grass, 1.1, 1.12, 1.02),
+      canopyStrength: 0,
+      canopyMaxAltM: Math.min(snowLineM, 750),
+    };
+  }
+  // Blend top species into canopyColorA (dominant aerial mass) and contrast with the strongest
+  // hue-distinct secondary species into canopyColorB so mottled groves preserve multi-species colour.
+  let sumW = 0;
+  let avgR = 0;
+  let avgG = 0;
+  let avgB = 0;
+  let maxAlt = 0;
+  for (const r of ranked) {
+    sumW += r.weight;
+    avgR += r.crownTone[0] * r.weight;
+    avgG += r.crownTone[1] * r.weight;
+    avgB += r.crownTone[2] * r.weight;
+    maxAlt = Math.max(maxAlt, r.sp.altitudeM[1]);
+  }
+  const weightedAvg: Rgb = [clamp01(avgR / sumW), clamp01(avgG / sumW), clamp01(avgB / sumW)];
+  const canopyColorA = mixRgb(primary.crownTone, weightedAvg, 0.35);
+
+  let accent = ranked[1] ?? primary;
+  let bestHueDist = -1;
+  for (let i = 1; i < ranked.length; i++) {
+    const cand = ranked[i];
+    if (!cand) continue;
+    const dr = cand.sunlitTone[0] - canopyColorA[0];
+    const dg = cand.sunlitTone[1] - canopyColorA[1];
+    const db = cand.sunlitTone[2] - canopyColorA[2];
+    const dist2 = dr * dr + dg * dg + db * db;
+    if (dist2 > bestHueDist) {
+      bestHueDist = dist2;
+      accent = cand;
+    }
+  }
+  const canopyColorB =
+    accent !== primary
+      ? mixRgb(accent.sunlitTone, weightedAvg, 0.18)
+      : mixRgb(primary.sunlitTone, grass, 0.25);
+
+  return {
+    canopyColorA,
+    canopyColorB,
+    canopyStrength: strength,
+    canopyMaxAltM: Math.max(220, Math.min(snowLineM - 40, maxAlt)),
+  };
+}
+
 /** Builds a colour-free surface layer assignment tinted directly from a `ProvinceStyleData`. */
 export function buildProvinceSurfaceSet(style: ProvinceStyleData): ProvinceSurfaceSet {
   const sand = tintedMaterialRgb(style, 'sand', [0.55, 0.45, 0.3]);
   const grass = tintedMaterialRgb(style, 'grass', [0.1, 0.28, 0.06]);
   const rock = tintedMaterialRgb(style, 'rock', [0.22, 0.2, 0.19]);
   const snow = tintedMaterialRgb(style, 'snow', [0.85, 0.88, 0.92]);
+  const withCanopy = (set: ProvinceSurfaceSet): ProvinceSurfaceSet => ({
+    ...set,
+    ...deriveProvinceCanopy(style.id, grass, set.snowLineM),
+  });
 
   switch (style.id) {
     case 'banded-reach':
-      return {
+      return withCanopy({
         id: style.id,
         layers: ['sand', 'scree', 'rock-layered', 'pebbles'],
         snowLayer: 'salt-crust',
@@ -103,9 +233,9 @@ export function buildProvinceSurfaceSet(style: ProvinceStyleData): ProvinceSurfa
         strataColorB: scaleRgb(rock, 0.58, 0.42, 0.38),
         heightContrast: 0.16,
         snowLineM: 1450,
-      };
+      });
     case 'redwold':
-      return {
+      return withCanopy({
         id: style.id,
         layers: ['moss', 'dry-soil', 'rock-broken', 'wet-mud'],
         snowLayer: 'ice',
@@ -120,9 +250,9 @@ export function buildProvinceSurfaceSet(style: ProvinceStyleData): ProvinceSurfa
         strataColorB: [1, 1, 1],
         heightContrast: 0.19,
         snowLineM: 760,
-      };
+      });
     case 'blue-shelf':
-      return {
+      return withCanopy({
         id: style.id,
         layers: ['ice', 'scree', 'rock-smooth', 'wet-mud'],
         snowLayer: 'ice',
@@ -142,9 +272,9 @@ export function buildProvinceSurfaceSet(style: ProvinceStyleData): ProvinceSurfa
         strataColorB: scaleRgb(rock, 0.55, 0.65, 0.82),
         heightContrast: 0.17,
         snowLineM: 420,
-      };
+      });
     case 'needle-sea':
-      return {
+      return withCanopy({
         id: style.id,
         layers: ['sand', 'rock-broken', 'rock-layered', 'pebbles'],
         snowLayer: 'ice',
@@ -164,9 +294,9 @@ export function buildProvinceSurfaceSet(style: ProvinceStyleData): ProvinceSurfa
         strataColorB: scaleRgb(rock, 0.62, 0.64, 0.68),
         heightContrast: 0.16,
         snowLineM: 980,
-      };
+      });
     case 'stillwater-pans':
-      return {
+      return withCanopy({
         id: style.id,
         layers: ['salt-crust', 'sand', 'rock-smooth', 'wet-mud'],
         snowLayer: 'salt-crust',
@@ -186,12 +316,12 @@ export function buildProvinceSurfaceSet(style: ProvinceStyleData): ProvinceSurfa
         strataColorB: [1, 1, 1],
         heightContrast: 0.22,
         snowLineM: 1800,
-      };
+      });
     default: {
       // Covers `bloom-downs` and any future province JSON style generically from its offsets.
       const strataStepM = style.terraceStepM > 0 ? style.terraceStepM : 48;
       const loamTalus = mixRgb(rock, mixRgb(grass, sand, 0.28), 0.42);
-      return {
+      return withCanopy({
         id: style.id,
         layers: ['moss', 'dry-soil', 'rock-broken', 'wet-mud'],
         snowLayer: 'ice',
@@ -211,7 +341,7 @@ export function buildProvinceSurfaceSet(style: ProvinceStyleData): ProvinceSurfa
         strataColorB: scaleRgb(rock, 0.48, 0.46, 0.44),
         heightContrast: 0.15,
         snowLineM: 1450,
-      };
+      });
     }
   }
 }
@@ -361,5 +491,23 @@ export function packSurfaceUniforms(
       f32[base + 3] = 0.0;
     }
   }
+
+  // vec4 27: canopyColorA (rgb: primary canopy tone, a: canopyStrength in [0, 1])
+  const canopyA = p.canopyColorA ?? p.tints[0];
+  const canopyB = p.canopyColorB ?? p.tints[1];
+  const canopyStrength = clamp01(p.canopyStrength ?? 0);
+  const canopyMaxAltM = Number.isFinite(p.canopyMaxAltM)
+    ? Math.max(0, p.canopyMaxAltM as number)
+    : Math.min(p.snowLineM, 800);
+  f32[108] = canopyA[0];
+  f32[109] = canopyA[1];
+  f32[110] = canopyA[2];
+  f32[111] = canopyStrength;
+
+  // vec4 28: canopyColorB (rgb: secondary grove/crown tone, a: canopyMaxAltM)
+  f32[112] = canopyB[0];
+  f32[113] = canopyB[1];
+  f32[114] = canopyB[2];
+  f32[115] = canopyMaxAltM;
   return out;
 }

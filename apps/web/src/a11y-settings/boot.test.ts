@@ -234,10 +234,16 @@ describe('a11y-settings/boot (#1364, #1890)', () => {
     activateDetail.preferences.highContrast = false;
     expect(ctrl.getPreferences().highContrast).toBe(true);
 
-    // Partial update preserves existing uiScale/highContrast/reducedMotion/captionScale.
+    // Partial update preserves existing uiScale/highContrast/reducedMotion/captionScale and applies motor settings.
     env.doc.dispatchEvent(
       new CustomEvent(A11Y_SETTINGS_CHANGE_EVENT, {
-        detail: { monoAudio: true, effectsGain: 0.4 },
+        detail: {
+          monoAudio: true,
+          effectsGain: 0.4,
+          holdToToggleInput: true,
+          surveyAimAssist: 'gentle',
+          oneHandedPreset: 'right-hand',
+        },
       }),
     );
     expect(ctrl.getPreferences()).toEqual({
@@ -248,7 +254,13 @@ describe('a11y-settings/boot (#1364, #1890)', () => {
       captionScale: 1.4,
       monoAudio: true,
       effectsGain: 0.4,
+      holdToToggleInput: true,
+      surveyAimAssist: 'gentle',
+      oneHandedPreset: 'right-hand',
     });
+    expect(env.attrs.get('data-aw-hold-toggle')).toBe('true');
+    expect(env.attrs.get('data-aw-survey-assist')).toBe('gentle');
+    expect(env.attrs.get('data-aw-one-handed')).toBe('right-hand');
 
     // Malformed payloads (array / null / primitive) are ignored safely.
     env.doc.dispatchEvent(
@@ -289,11 +301,24 @@ describe('a11y-settings/boot (#1364, #1890)', () => {
 
     env.win.dispatchStorage({
       key: A11Y_SETTINGS_STORAGE_KEY,
-      newValue: JSON.stringify({ uiScale: 1.75, captionScale: 1.6, monoAudio: true }),
+      newValue: JSON.stringify({
+        uiScale: 1.75,
+        captionScale: 1.6,
+        monoAudio: true,
+        holdToToggleInput: true,
+        surveyAimAssist: 'wide',
+        oneHandedPreset: 'left-hand',
+      }),
     });
     expect(ctrl.getPreferences().uiScale).toBe(1.75);
     expect(ctrl.getPreferences().monoAudio).toBe(true);
     expect(ctrl.getPreferences().reducedMotion).toBe(true);
+    expect(ctrl.getPreferences().holdToToggleInput).toBe(true);
+    expect(ctrl.getPreferences().surveyAimAssist).toBe('wide');
+    expect(ctrl.getPreferences().oneHandedPreset).toBe('left-hand');
+    expect(env.attrs.get('data-aw-hold-toggle')).toBe('true');
+    expect(env.attrs.get('data-aw-survey-assist')).toBe('wide');
+    expect(env.attrs.get('data-aw-one-handed')).toBe('left-hand');
     expect(env.props.get('--aw-caption-scale')).toBe('1.6');
     expect(env.dispatched.filter((d) => d.type === A11Y_SETTINGS_EVENT)).toHaveLength(3);
 
@@ -303,6 +328,9 @@ describe('a11y-settings/boot (#1364, #1890)', () => {
       ...DEFAULT_A11Y_PREFERENCES,
       reducedMotion: true,
     });
+    expect(env.attrs.has('data-aw-hold-toggle')).toBe(false);
+    expect(env.attrs.has('data-aw-survey-assist')).toBe(false);
+    expect(env.attrs.has('data-aw-one-handed')).toBe(false);
     expect(env.dispatched.filter((d) => d.type === A11Y_SETTINGS_EVENT)).toHaveLength(4);
 
     // Late-mount READY replays latest active preferences.
@@ -320,6 +348,9 @@ describe('a11y-settings/boot (#1364, #1890)', () => {
     expect(stub.ringListeners.size).toBe(0);
     expect(env.attrs.has('data-aw-reduced-motion')).toBe(false);
     expect(env.attrs.has('data-aw-soften-flashes')).toBe(false);
+    expect(env.attrs.has('data-aw-hold-toggle')).toBe(false);
+    expect(env.attrs.has('data-aw-survey-assist')).toBe(false);
+    expect(env.attrs.has('data-aw-one-handed')).toBe(false);
     expect(env.props.has('--aw-caption-scale')).toBe(false);
 
     stub.emitRing('verdant-halo');

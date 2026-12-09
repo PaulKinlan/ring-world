@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  classifyPhonePanel,
   inThumbZone,
   isPortrait,
   overlaps,
   PHONE_SHORT_SIDE_MAX_PX,
+  PHONE_STAY_PANEL_IDS,
   phoneLayoutApplies,
   thumbZones,
 } from './mobile-layout.ts';
@@ -83,5 +85,30 @@ describe('mobile-layout geometry & viewport guards', () => {
         matchMedia: () => ({ matches: true }) as MediaQueryList,
       } as unknown as Window),
     ).toBe(false);
+  });
+
+  it('classifies M2-M6 and unknown panels into the phone sheet while keeping HUD/touch controls in place', () => {
+    expect(classifyPhonePanel('survey-readout')).toBe('top-centre');
+    expect(classifyPhonePanel('controls-hint')).toBe('bottom-centre');
+    for (const id of PHONE_STAY_PANEL_IDS) {
+      expect(classifyPhonePanel(id), id).toBe('stay');
+    }
+    for (const id of [
+      'ring-picker',
+      'time',
+      'atlas',
+      'craft',
+      'weather-hud',
+      'cairns',
+      'echo-stones',
+      'world-markings',
+      'flag-hub',
+      'tool-dock',
+      'future-m7-panel',
+    ]) {
+      expect(classifyPhonePanel(id), id).toBe('sheet');
+    }
+    expect(classifyPhonePanel('')).toBe('stay');
+    expect(classifyPhonePanel(null)).toBe('stay');
   });
 });

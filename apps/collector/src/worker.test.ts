@@ -588,5 +588,58 @@ describe('Remote Headless MCP Server (/mcp Streamable HTTP inside workerd + D1)'
     };
     expect(cardBody.result.structuredContent.mimeType).toBe('image/svg+xml');
     expect(cardBody.result.structuredContent.svg).toContain('<svg ');
+
+    // MCP v2: O'Neill habitat inspection + plan_route + get_shared_world_activity inside real workerd!
+    const route = await w.fetch('/mcp', {
+      method: 'POST',
+      headers: agentHeaders,
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'tools/call',
+        params: {
+          name: 'plan_route',
+          arguments: {
+            ringKey: 'island-three-banded',
+            pos: { ts0: 45, s: 0, u: 0, h: 10 },
+            target: { kind: 'bearing', bearingDeg: 0, distM: 2_000 },
+            steps: 6,
+          },
+        },
+      }),
+    });
+    expect(route.status).toBe(200);
+    const routeBody = (await route.json()) as {
+      result: {
+        structuredContent: {
+          habitat: { isCylinder: boolean; bands: number };
+          route: { warnings: { code: string }[] };
+        };
+      };
+    };
+    expect(routeBody.result.structuredContent.habitat.isCylinder).toBe(true);
+    expect(routeBody.result.structuredContent.habitat.bands).toBe(6);
+    expect(
+      routeBody.result.structuredContent.route.warnings.some((x) => x.code === 'window_strip'),
+    ).toBe(true);
+
+    const activity = await w.fetch('/mcp', {
+      method: 'POST',
+      headers: agentHeaders,
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 5,
+        method: 'tools/call',
+        params: {
+          name: 'get_shared_world_activity',
+          arguments: { ringKey: 'amber-hollow' },
+        },
+      }),
+    });
+    expect(activity.status).toBe(200);
+    const activityBody = (await activity.json()) as {
+      result: { structuredContent: { counts: { total: number } } };
+    };
+    expect(activityBody.result.structuredContent.counts.total).toBeGreaterThanOrEqual(1);
   });
 });

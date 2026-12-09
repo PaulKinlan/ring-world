@@ -151,6 +151,9 @@ describe('Remote Headless MCP Server (POST /mcp Streamable HTTP JSON-RPC 2.0)', 
         'place_cairn',
         'place_echo_stone',
         'render_topo_card',
+        'list_nearby_landmarks',
+        'plan_route',
+        'get_shared_world_activity',
       ]);
 
       const badMethod = await handleMcp(
@@ -626,6 +629,284 @@ describe('Remote Headless MCP Server (POST /mcp Streamable HTTP JSON-RPC 2.0)', 
       expect(r2.status).toBe(429);
       const errBody = (await r2.json()) as { error: { code: number } };
       expect(errBody.error.code).toBe(-32029);
+    } finally {
+      close();
+    }
+  });
+
+  it("reports O'Neill Cylinder habitat geometry, end-cap distance, land-vs-window strips (bands=6), and SVG habitat badge", async () => {
+    const { db, close } = createSqliteD1();
+    try {
+      const env = makeEnv(db);
+      const opts = { readLimiter: new RateLimiter(30, 30) };
+      const headers = { 'X-Arcward-Agent-Id': 'agent:mcp:oneill-scout' };
+
+      // Island Three Banded (C = 20,480 m, W = 32,000 m, ends = 'caps', bands = 6 -> 3 land + 3 window strips).
+      // f = 0.05 -> floor(0.05 * 6) = 0 -> 'land'; f = 0.25 -> floor(0.25 * 6) = 1 -> 'window'!
+      const landRes = await handleMcp(
+        postMcp(
+          {
+            jsonrpc: '2.0',
+            id: 30,
+            method: 'tools/call',
+            params: {
+              name: 'observe_surroundings',
+              arguments: {
+                ringKey: 'island-three-banded',
+                pos: { ts0: 16, s: 0, u: 12_000, h: 50 }, // s = 1024 m -> f = 0.05 (land), dist to starboard end cap = 4000 m
+              },
+            },
+          },
+          headers,
+        ),
+        env,
+        opts,
+      );
+      expect(landRes.status).toBe(200);
+      const landBody = (await landRes.json()) as {
+        result: {
+          structuredContent: {
+            habitat: {
+              ends: string;
+              bands: number;
+              isCylinder: boolean;
+              interiorDiameterM: number;
+              nearestEndCapDistM: number;
+              endCapSide: string;
+              stripStatus: string;
+              windowPairCount: number;
+            };
+          };
+        };
+      };
+      const habLand = landBody.result.structuredContent.habitat;
+      expect(habLand.ends).toBe('caps');
+      expect(habLand.bands).toBe(6);
+      expect(habLand.isCylinder).toBe(true);
+      expect(habLand.interiorDiameterM).toBeGreaterThan(6_000);
+      expect(habLand.nearestEndCapDistM).toBe(4_000);
+      expect(habLand.endCapSide).toBe('starboard');
+      expect(habLand.stripStatus).toBe('land');
+      expect(habLand.windowPairCount).toBe(3);
+
+      // Stand inside window strip #1 (s = 5,120 m = ts0 80 -> f = 0.25 -> floor(1.5) = 1 -> 'window')
+      const winCardRes = await handleMcp(
+        postMcp(
+          {
+            jsonrpc: '2.0',
+            id: 31,
+            method: 'tools/call',
+            params: {
+              name: 'render_topo_card',
+              arguments: {
+                ringKey: 'island-three-banded',
+                pos: { ts0: 80, s: 0, u: -10_000, h: 50 },
+                view: 'topdown',
+              },
+            },
+          },
+          headers,
+        ),
+        env,
+        opts,
+      );
+      expect(winCardRes.status).toBe(200);
+      const winCard = (await winCardRes.json()) as {
+        result: {
+          structuredContent: {
+            habitat: { stripStatus: string; endCapSide: string; nearestEndCapDistM: number };
+            svg: string;
+          };
+        };
+      };
+      expect(winCard.result.structuredContent.habitat.stripStatus).toBe('window');
+      expect(winCard.result.structuredContent.habitat.endCapSide).toBe('port');
+      expect(winCard.result.structuredContent.habitat.nearestEndCapDistM).toBe(6_000);
+      expect(winCard.result.structuredContent.svg).toContain('CAPS Ø');
+      expect(winCard.result.structuredContent.svg).toContain('WINDOW');
+    } finally {
+      close();
+    }
+  });
+
+  it('runs list_nearby_landmarks, plan_route (incl. window-strip & elevation profile), and get_shared_world_activity', async () => {
+    const { db, close } = createSqliteD1();
+    try {
+      const env = makeEnv(db);
+      const opts = {
+        readLimiter: new RateLimiter(30, 30),
+        writeLimiter: new RateLimiter(10, 10),
+        now: () => 1_700_000_000_000,
+      };
+      const headers = { 'X-Arcward-Agent-Id': 'agent:mcp:navigator-1' };
+
+      // 1. list_nearby_landmarks within 5 km on amber-hollow.
+      const lmRes = await handleMcp(
+        postMcp(
+          {
+            jsonrpc: '2.0',
+            id: 40,
+            method: 'tools/call',
+            params: {
+              name: 'list_nearby_landmarks',
+              arguments: { ringKey: 'amber-hollow', radiusM: 5_000, maxItems: 12 },
+            },
+          },
+          headers,
+        ),
+        env,
+        opts,
+      );
+      expect(lmRes.status).toBe(200);
+      const lmBody = (await lmRes.json()) as {
+        result: {
+          structuredContent: {
+            habitat: { ends: string };
+            landmarks: { id: string; distM: number; bearingDeg: number }[];
+          };
+        };
+      };
+      expect(lmBody.result.structuredContent.habitat.ends).toBe('rim');
+      expect(Array.isArray(lmBody.result.structuredContent.landmarks)).toBe(true);
+      for (const item of lmBody.result.structuredContent.landmarks) {
+        expect(item.distM).toBeLessThanOrEqual(5_000);
+      }
+
+      // 2. plan_route across an O'Neill banded land -> window strip flags window_strip warning & recommends 'fly'!
+      const routeRes = await handleMcp(
+        postMcp(
+          {
+            jsonrpc: '2.0',
+            id: 41,
+            method: 'tools/call',
+            params: {
+              name: 'plan_route',
+              arguments: {
+                ringKey: 'island-three-banded',
+                pos: { ts0: 45, s: 0, u: 0, h: 10 }, // s = 2,880 m (land strip #0, border at 3,413 m)
+                target: { kind: 'bearing', bearingDeg: 0, distM: 2_000 }, // ends at s = 4,880 m (window strip #1!)
+                steps: 8,
+              },
+            },
+          },
+          headers,
+        ),
+        env,
+        opts,
+      );
+      expect(routeRes.status).toBe(200);
+      const routeBody = (await routeRes.json()) as {
+        result: {
+          structuredContent: {
+            route: {
+              totalDistanceM: number;
+              recommendedMode: string;
+              waypoints: { index: number; stripStatus: string }[];
+              warnings: { code: string }[];
+            };
+          };
+        };
+      };
+      expect(routeBody.result.structuredContent.route.waypoints).toHaveLength(9);
+      expect(routeBody.result.structuredContent.route.totalDistanceM).toBeCloseTo(2_000, 0);
+      expect(
+        routeBody.result.structuredContent.route.warnings.some((w) => w.code === 'window_strip'),
+      ).toBe(true);
+      expect(routeBody.result.structuredContent.route.recommendedMode).toBe('fly');
+
+      // 3. get_shared_world_activity returns empty gracefully on unvisited ring, then reads persisted D1 ops & honors hideAgents.
+      const emptyAct = await handleMcp(
+        postMcp(
+          {
+            jsonrpc: '2.0',
+            id: 42,
+            method: 'tools/call',
+            params: {
+              name: 'get_shared_world_activity',
+              arguments: { ringKey: 'untouched-quiet-ring' },
+            },
+          },
+          headers,
+        ),
+        env,
+        opts,
+      );
+      expect(emptyAct.status).toBe(200);
+      const emptyActBody = (await emptyAct.json()) as {
+        result: { structuredContent: { counts: { total: number }; recentOps: unknown[] } };
+      };
+      expect(emptyActBody.result.structuredContent.counts.total).toBe(0);
+
+      // Place an agent cairn via MCP, then read activity both with hideAgents=false and hideAgents=true.
+      const place = await handleMcp(
+        postMcp(
+          {
+            jsonrpc: '2.0',
+            id: 43,
+            method: 'tools/call',
+            params: {
+              name: 'place_cairn',
+              arguments: {
+                ringKey: 'amber-hollow',
+                pos: { ts0: 0, s: 20, u: 10, h: 80 },
+                cairnKind: 'trail',
+                phrase: { direction: 'here', subject: 'overlook', distance: 'near', glyph: 'arch' },
+                entityId: 'act-cairn-1',
+                clientOpId: 'act-op-1',
+                simTimeS: 55,
+              },
+            },
+          },
+          headers,
+        ),
+        env,
+        opts,
+      );
+      expect(place.status).toBe(200);
+
+      const actAll = await handleMcp(
+        postMcp(
+          {
+            jsonrpc: '2.0',
+            id: 44,
+            method: 'tools/call',
+            params: {
+              name: 'get_shared_world_activity',
+              arguments: { ringKey: 'amber-hollow', hideAgents: false },
+            },
+          },
+          headers,
+        ),
+        env,
+        opts,
+      );
+      const actAllBody = (await actAll.json()) as {
+        result: { structuredContent: { counts: { total: number; agents: number } } };
+      };
+      expect(actAllBody.result.structuredContent.counts.total).toBe(1);
+      expect(actAllBody.result.structuredContent.counts.agents).toBe(1);
+
+      const actHuman = await handleMcp(
+        postMcp(
+          {
+            jsonrpc: '2.0',
+            id: 45,
+            method: 'tools/call',
+            params: {
+              name: 'get_shared_world_activity',
+              arguments: { ringKey: 'amber-hollow', hideAgents: true },
+            },
+          },
+          headers,
+        ),
+        env,
+        opts,
+      );
+      const actHumanBody = (await actHuman.json()) as {
+        result: { structuredContent: { counts: { total: number; agents: number } } };
+      };
+      expect(actHumanBody.result.structuredContent.counts.total).toBe(0);
+      expect(actHumanBody.result.structuredContent.counts.agents).toBe(0);
     } finally {
       close();
     }

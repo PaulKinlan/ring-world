@@ -129,10 +129,11 @@ describe('SkyDelightersPass (WebGPU, #192)', () => {
     expect(pass.lastDrawCalls).toBe(0);
     expect(sumRgb(dayFrame.rgba)).toBe(0);
 
-    // 2. Night shooting star + sister ring frame draws cleanly onto open sky.
+    // 2. Night shooting star + sister ring frame draws cleanly onto open sky (1 draw per active kind once specialized).
     pass.setDebugOverride({ nightGain: 1, sunVisible: 0 });
     const nightFrame = await captureFrame(r);
-    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastDrawCalls).toBeGreaterThanOrEqual(1);
+    expect(pass.lastDrawCalls).toBeLessThanOrEqual(4);
     expect(sumRgb(nightFrame.rgba)).toBeGreaterThan(50);
 
     // 3. Partial eclipse corona aimed straight at the overhead star (+z).
@@ -151,7 +152,8 @@ describe('SkyDelightersPass (WebGPU, #192)', () => {
     );
     pass.setDebugOverride({ nightGain: 0.5, sunVisible: 0.2 });
     const eclipseFrame = await captureFrame(r);
-    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastDrawCalls).toBeGreaterThanOrEqual(1);
+    expect(pass.lastDrawCalls).toBeLessThanOrEqual(4);
     expect(sumRgb(eclipseFrame.rgba)).toBeGreaterThan(200);
 
     // 4. Warm CPU encode stays well under 0.5 ms (10x rule-9 guard < 5 ms).
@@ -269,5 +271,90 @@ describe('SkyDelightersPass (WebGPU, #192)', () => {
       if (lum > 15) litQuadrants++;
     }
     expect(litQuadrants).toBe(4);
+  });
+
+  it('renders burnt-orange diamond-ring diffraction flare at ingress/egress limbs and decays smoothly off-contact', async () => {
+    const base = squaresRing();
+    const ring: RingSpec = {
+      ...base,
+      star: { ...base.star, angularRadiusRad: 0.025 },
+    };
+    const view = new FakeView();
+    view.set(
+      {
+        ts0: 0,
+        s: 0,
+        u: 0,
+        h: 2,
+        yaw: 0,
+        pitch: Math.PI / 2 - 0.001,
+        fovRad: 1.0,
+        timeS: 10,
+      },
+      true,
+    );
+
+    const pass = createSkyDelighters() as SkyDelightersPass;
+    const r = new Renderer({
+      size: { width: 160, height: 90 },
+      view,
+      flags: new Set([flag]),
+      passes: [{ id: 'sky-delighters', module: { default: () => pass, flag } }],
+      quality: 'high',
+    });
+    renderers.push(r);
+    r.setRing(ring);
+    await r.start();
+
+    const sampleSide = (rgba: Uint8Array, w: number, h: number, upperHalf: boolean) => {
+      let sumR = 0;
+      let sumG = 0;
+      let sumB = 0;
+      const yStart = upperHalf ? 0 : Math.floor(h / 2);
+      const yEnd = upperHalf ? Math.floor(h / 2) : h;
+      for (let y = yStart; y < yEnd; y++) {
+        for (let x = 0; x < w; x++) {
+          const i = (y * w + x) * 4;
+          sumR += rgba[i] ?? 0;
+          sumG += rgba[i + 1] ?? 0;
+          sumB += rgba[i + 2] ?? 0;
+        }
+      }
+      return { r: sumR, g: sumG, b: sumB, total: sumR + sumG + sumB };
+    };
+
+    // 1. Dusk ingress (+1) peak diamond-ring contact (sunVisible = 0.12):
+    //    burnt-orange signature (R > G > B) concentrated on the grazing limb.
+    pass.setDebugOverride({ nightGain: 0, sunVisible: 0.12, eclipseEdgeSign: 1 });
+    const ingressFrame = await captureFrame(r);
+    expect(pass.lastDrawCalls).toBe(1);
+    const inTop = sampleSide(ingressFrame.rgba, ingressFrame.width, ingressFrame.height, true);
+    const inBot = sampleSide(ingressFrame.rgba, ingressFrame.width, ingressFrame.height, false);
+    const inBright = inTop.total >= inBot.total ? inTop : inBot;
+    const inDim = inTop.total >= inBot.total ? inBot : inTop;
+    expect(inBright.r).toBeGreaterThan(inBright.g);
+    expect(inBright.g).toBeGreaterThan(inBright.b);
+    expect(inBright.r).toBeGreaterThan(inBright.b * 1.6);
+    expect(inBright.total).toBeGreaterThan(inDim.total * 1.25);
+    expect(inBright.r - inBright.b).toBeGreaterThan((inDim.r - inDim.b) * 1.25);
+
+    // 2. Dawn egress (-1) mirrors the burnt-orange diamond flare to the opposite half of the star.
+    pass.setDebugOverride({ nightGain: 0, sunVisible: 0.12, eclipseEdgeSign: -1 });
+    const egressFrame = await captureFrame(r);
+    const egTop = sampleSide(egressFrame.rgba, egressFrame.width, egressFrame.height, true);
+    const egBot = sampleSide(egressFrame.rgba, egressFrame.width, egressFrame.height, false);
+    if (inTop.total >= inBot.total) {
+      expect(egBot.total).toBeGreaterThan(egTop.total * 1.25);
+    } else {
+      expect(egTop.total).toBeGreaterThan(egBot.total * 1.25);
+    }
+
+    // 3. Wider partial phase (sunVisible = 0.65) stays lit with calmer penumbra (lower total energy).
+    pass.setDebugOverride({ nightGain: 0, sunVisible: 0.65, eclipseEdgeSign: 1 });
+    const wideFrame = await captureFrame(r);
+    expect(pass.lastDrawCalls).toBe(1);
+    const wideEnergy = sumRgb(wideFrame.rgba);
+    expect(wideEnergy).toBeGreaterThan(40);
+    expect(wideEnergy).toBeLessThan(sumRgb(ingressFrame.rgba) * 0.7);
   });
 });

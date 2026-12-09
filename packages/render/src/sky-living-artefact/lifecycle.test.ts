@@ -363,6 +363,9 @@ describe('SkyLivingArtefactPass lifecycle, fast-skip, scissor, and sharedColorPa
     expect(desc?.depthStencilAttachment?.view).toBeUndefined();
     pass.destroy();
 
+    expect(SKY_LIVING_ARTEFACT_SHADER_WGSL).toContain('override SIG_KIND_MASK: u32 = 15u;');
+    expect(SKY_LIVING_ARTEFACT_SHADER_WGSL).toContain('@interpolate(flat) pixAng: f32,');
+    expect(SKY_LIVING_ARTEFACT_SHADER_WGSL).toContain('coreArg >= 16.0');
     expect(SKY_LIVING_ARTEFACT_SHADER_WGSL).toContain('let quadIdx = min(inst, 15u);');
     expect(SKY_LIVING_ARTEFACT_SHADER_WGSL).toContain('let validW = abs(nearP.w) > 1e-6;');
     expect(SKY_LIVING_ARTEFACT_SHADER_WGSL).toContain('let safeW = select(1.0, nearP.w, validW);');
@@ -391,5 +394,120 @@ describe('SkyLivingArtefactPass lifecycle, fast-skip, scissor, and sharedColorPa
     expect(() => pass.destroy()).not.toThrow();
     expect(() => pass.encode(gpu.makeCtx({ ring: makeSquaresRing('wrecked') }).ctx)).not.toThrow();
     expect(pass.lastDrawCalls).toBe(0);
+  });
+
+  it('specializes pipelines by active SIG_KIND_MASK with async dedupe, retry, cancel, and sync fallback', async () => {
+    const pipeCalls: Array<{
+      desc: GPURenderPipelineDescriptor;
+      resolve: (p: GPURenderPipeline) => void;
+      reject: (e: unknown) => void;
+    }> = [];
+    const basePipeline = { label: 'base-15' } as unknown as GPURenderPipeline;
+    const boundPipelines: GPURenderPipeline[] = [];
+    let failNextSpec = false;
+
+    const device = {
+      createShaderModule: vi.fn(() => ({}) as GPUShaderModule),
+      createBindGroupLayout: vi.fn(() => ({}) as GPUBindGroupLayout),
+      createPipelineLayout: vi.fn(() => ({}) as GPUPipelineLayout),
+      createRenderPipeline: vi.fn((desc: GPURenderPipelineDescriptor) => ({
+        label: `sync:${desc.label ?? 'unnamed'}`,
+      })),
+      createRenderPipelineAsync: vi.fn((desc: GPURenderPipelineDescriptor) => {
+        if (pipeCalls.length === 0) {
+          return Promise.resolve(basePipeline);
+        }
+        return new Promise<GPURenderPipeline>((resolve, reject) => {
+          pipeCalls.push({ desc, resolve, reject });
+        });
+      }),
+      createBindGroup: vi.fn(() => ({}) as GPUBindGroup),
+      createBuffer: vi.fn(() => ({ destroy: vi.fn() })),
+      queue: { writeBuffer: vi.fn() },
+    } as unknown as GPUDevice;
+    // Track initial init() call separately so pipeCalls captures specialization requests cleanly.
+    const createAsyncMock = device.createRenderPipelineAsync as ReturnType<typeof vi.fn>;
+    createAsyncMock.mockImplementation((desc: GPURenderPipelineDescriptor) => {
+      if (desc.label === 'sky-living-artefact') {
+        return Promise.resolve(basePipeline);
+      }
+      if (failNextSpec) {
+        failNextSpec = false;
+        return Promise.reject(new Error('transient spec compile error'));
+      }
+      return new Promise<GPURenderPipeline>((resolve, reject) => {
+        pipeCalls.push({ desc, resolve, reject });
+      });
+    });
+
+    const gpu = makeMockGpu();
+    const makeCtxWithSpy = (ring: RingSpec, pitch = 0.45) => {
+      const { ctx, sharedEncoder } = gpu.makeCtx({ ring, pitch, useShared: true });
+      const origSetPipeline = sharedEncoder.setPipeline as ReturnType<typeof vi.fn>;
+      origSetPipeline.mockImplementation((p: GPURenderPipeline) => {
+        boundPipelines.push(p);
+      });
+      return ctx;
+    };
+
+    // Beacon-only ring (`rimWallHeightM: 0`, orbital sun): `SIG_KIND_MASK = 4`
+    const beaconOnlyRing: RingSpec = {
+      ...debugRing(),
+      seed: 5659365706050884342n,
+      condition: 'wrecked',
+      rimWallHeightM: 0,
+      light: { kind: 'orbital', orbit: { tiltRad: 0.1, dayLengthS: 86_400, phase: 0 } },
+    };
+    const squaresRing = makeSquaresRing('wrecked'); // `1 | 2 | 4 = 7`
+
+    const pass = new SkyLivingArtefactPass();
+    await pass.init(device, squaresRing);
+
+    // 1. Transient rejection resets pending state so a later frame retries, still drawing with fallback.
+    failNextSpec = true;
+    pass.encode(makeCtxWithSpy(squaresRing));
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(boundPipelines.at(-1)).toBe(basePipeline);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // 2. Subsequent frame queues exactly one async specialization for mask 6 (vents + beacons at t=10s) despite repeated encodes.
+    pass.encode(makeCtxWithSpy(squaresRing));
+    pass.encode(makeCtxWithSpy(squaresRing));
+    expect(pipeCalls.length).toBe(1);
+    expect(pipeCalls[0]?.desc.fragment?.constants).toEqual({ SIG_KIND_MASK: 6 });
+    expect(boundPipelines.at(-1)).toBe(basePipeline);
+
+    const spec6 = { label: 'spec-6' } as unknown as GPURenderPipeline;
+    pipeCalls[0]?.resolve(spec6);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    pass.encode(makeCtxWithSpy(squaresRing));
+    expect(boundPipelines.at(-1)).toBe(spec6);
+
+    // 3. Stale async specialization completing after destroy() is ignored cleanly.
+    pass.setRing(beaconOnlyRing);
+    pass.encode(makeCtxWithSpy(beaconOnlyRing));
+    expect(pipeCalls.length).toBe(2);
+    expect(pipeCalls[1]?.desc.fragment?.constants).toEqual({ SIG_KIND_MASK: 4 });
+    pass.destroy();
+    const staleSpec4 = { label: 'stale-4' } as unknown as GPURenderPipeline;
+    pipeCalls[1]?.resolve(staleSpec4);
+    await Promise.resolve();
+
+    // 4. Sync fallback device (no `createRenderPipelineAsync`) binds specialized mask on frame 0.
+    const syncDevice = {
+      ...device,
+      createRenderPipelineAsync: undefined,
+    } as unknown as GPUDevice;
+    await pass.init(syncDevice, beaconOnlyRing);
+    boundPipelines.length = 0;
+    pass.encode(makeCtxWithSpy(beaconOnlyRing));
+    expect(pass.lastDrawCalls).toBe(1);
+    expect((boundPipelines.at(-1) as unknown as { label?: string })?.label).toBe(
+      'sync:sky-living-artefact-spec-4',
+    );
+    pass.destroy();
   });
 });

@@ -115,14 +115,17 @@ export function createSelectScratch(initialCapacity = 512): SelectScratch {
 }
 
 /**
- * Computes the CDLOD split multiplier C (so range(L) = C * edge(L)) from screen-space error
- * and quality. Clamped to C >= 3.5 so 2:1 balance (C > 2*sqrt(2)) and clean morph bands hold
- * unconditionally across all viewport sizes and fields of view.
+ * Computes the CDLOD split multiplier C (so range(L) = C * edge(L)) from screen-space error,
+ * quality, and optional camera altitude above ground (`aglM`). Clamped to C >= 3.5 so 2:1 balance
+ * (C > 2*sqrt(2)) and clean morph bands hold unconditionally across all viewport sizes and FOVs.
+ * When flying (`aglM > 25 m`), smoothly extends C by up to +18% (high) / +12% (low) so mid/far
+ * terrain tiles retain crisp silhouette and coastline detail without breaking cache capacity caps.
  */
 export function computeLodMultiplier(
   quality: Quality,
   viewportHeight: number,
   fovRad: number,
+  aglM = 0,
 ): number {
   const safeFov = Math.max(0.2, Math.min(2.8, Number.isFinite(fovRad) ? fovRad : 1.2));
   const safeHeight = Number.isFinite(viewportHeight) ? Math.max(1, viewportHeight) : 1;
@@ -132,10 +135,15 @@ export function computeLodMultiplier(
   // Since quadSize(L) = edge(L) / TILE_QUADS, range(L) / edge(L) = focalPx / (targetQuadPx * TILE_QUADS) * margin.
   // Multiply by 2.5 so geometric error stays around ~1-2 px for typical slopes.
   const sseC = (focalPx * 2.5) / (targetQuadPx * TILE_QUADS);
+  const safeAgl = Number.isFinite(aglM) ? Math.max(0, aglM) : 0;
+  const rawFlyT = safeAgl > 25 ? Math.min(1, (safeAgl - 25) / 325) : 0;
+  const flyT = rawFlyT * rawFlyT * (3 - 2 * rawFlyT);
   if (quality === 'high') {
-    return Math.max(3.85, Math.min(5.2, sseC));
+    const base = Math.max(3.85, Math.min(5.2, sseC));
+    return Math.min(5.8, base * (1 + 0.18 * flyT));
   }
-  return Math.max(MIN_LOD_MULTIPLIER, Math.min(4.5, sseC));
+  const base = Math.max(MIN_LOD_MULTIPLIER, Math.min(4.5, sseC));
+  return Math.min(4.95, base * (1 + 0.12 * flyT));
 }
 
 /**
@@ -379,9 +387,9 @@ export function selectTilesInto(params: SelectParams, scratch: SelectScratch): n
   const explicitBounds = params.heightBoundsM;
   const tileHeightBounds = params.tileHeightBounds;
 
-  const baseLodC = computeLodMultiplier(quality, viewportHeight, fovRad);
-  const focalPx = Math.max(1, viewportHeight) / (2 * Math.tan(Math.max(0.1, fovRad) * 0.5));
   const dz = cam.h - refH;
+  const baseLodC = computeLodMultiplier(quality, viewportHeight, fovRad, dz);
+  const focalPx = Math.max(1, viewportHeight) / (2 * Math.tan(Math.max(0.1, fovRad) * 0.5));
   const minPhysH = -Math.min(R * 0.1, 20_000);
   const maxPhysH = Math.min(R * 0.9, Math.max(ring.rimWallHeightM + 20_000, 50_000));
   const planes = scratch.planes;

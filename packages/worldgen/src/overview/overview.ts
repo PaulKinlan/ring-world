@@ -3,7 +3,8 @@
 import type { OverviewData, RingSpec } from '@arcward/core';
 import { clamp } from '@arcward/detmath';
 import type { RingContext } from '../context/ring-context.ts';
-import { sampleCoarse } from '../terrain/layers.ts';
+import { resolveNonDefaultGenerator } from '../generators/dispatch.ts';
+import { ringV1SampleCoarse } from '../terrain/layers.ts';
 import { fillOverviewBandWasm } from './wasm/runtime.ts';
 
 /**
@@ -80,9 +81,19 @@ export function splitOverviewRows(height: number, bands: number): [number, numbe
   return out;
 }
 
+/** Non-dispatching canonical `ring-v1` overview generator (used by `ringV1Generator`). */
+export function generateRingV1Overview(
+  ctx: RingContext,
+  width: number,
+  height: number,
+  rows?: readonly [number, number],
+): OverviewData {
+  return generateOverviewImpl(ctx, width, height, rows, true);
+}
+
 /**
  * Generate the whole-ring overview map (or a contiguous band of rows `[start, end)` for
- * splitting across a worker pool).
+ * splitting across a worker pool). Dispatches to the active pluggable `WorldGenerator`.
  *
  * - `albedo`: RGBA8 linear RGB bytes (`Math.round(clamp(c, 0, 1) * 255)`), `A = 255` water / `0` land.
  * - `heights`: Float32 metres above sea level datum.
@@ -94,6 +105,11 @@ export function generateOverview(
   height: number,
   rows?: readonly [number, number],
 ): OverviewData {
+  if (!ctx || typeof ctx !== 'object' || typeof ctx.ringKey !== 'string') {
+    throw new RangeError('generateOverview: ctx must be a valid RingContext');
+  }
+  const custom = resolveNonDefaultGenerator(ctx.spec);
+  if (custom) return custom.generateOverview(ctx, width, height, rows);
   return generateOverviewImpl(ctx, width, height, rows, true);
 }
 
@@ -154,7 +170,7 @@ function generateOverviewImpl(
       const uNorm = ((y + 0.5) / height) * 2 - 1;
       for (let x = 0; x < width; x++) {
         const sNorm = (x + 0.5) / width;
-        const sample = sampleCoarse(ctx, sNorm, uNorm);
+        const sample = ringV1SampleCoarse(ctx, sNorm, uNorm);
         heights[idx] = Math.fround(sample.heightM);
         const aOff = idx * 4;
         albedo[aOff] = Math.round(clamp(sample.albedo[0], 0, 1) * 255);

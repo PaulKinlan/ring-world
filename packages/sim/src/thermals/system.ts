@@ -8,10 +8,20 @@ import { obs } from '@arcward/obs';
 import { discretePressCount } from '../core/input.ts';
 import { wrapPos } from '../core/pos.ts';
 import type { System, World } from '../core/types.ts';
-import { copyPos } from '../core/world.ts';
-import { isCraftControllingView } from '../craft/control.ts';
+import { copyPos, DEFAULT_FOV_RAD } from '../core/world.ts';
+import {
+  consumeSuitGlideHandoff,
+  isCraftControllingView,
+  type SuitGlideHandoff,
+  setGliderControllingView,
+} from '../craft/control.ts';
 import { EYE_HEIGHT_M, isFiniteRingPos } from '../player/capsule.ts';
 import { getPlayerState, isFullRingSpec } from '../player/system.ts';
+import {
+  isTraversalFeelEnabled,
+  isTraversalFeelReducedMotion,
+  stepDynamicFov,
+} from '../player/traversal-feel.ts';
 import { getArtificialRepairedMask } from '../survey/artificial-state.ts';
 import { SWIM_DEPTH_M } from '../water/controller.ts';
 import {
@@ -34,6 +44,10 @@ import { DEFAULT_THERMAL_TUNING } from './tuning.ts';
 import { type GliderControls, RING_THERMALS_FLAG } from './types.ts';
 
 const DEEP_WATER_HANDOFF_DEPTH_M = 0.5;
+/** Lowered glider deploy AGL threshold (metres) under `?flags=traversal-feel` for flat-ground & Suit-hop launches. */
+const TRAVERSAL_FEEL_GLIDER_DEPLOY_AGL_M = 1.1;
+
+const scratchHandoff: SuitGlideHandoff = { velS: 0, velU: 0, velH: 0, aglM: 0 };
 
 const scratchControls: GliderControls = {
   forward: 0,
@@ -244,6 +258,7 @@ export const system: System = {
     if (!world.flags?.has(RING_THERMALS_FLAG) || !world.ring || !world.view?.pos) {
       const existing = peekThermalRuntime(world);
       if (existing) resetRuntimeState(existing, world.ring ?? null);
+      setGliderControllingView(world, false);
       return;
     }
 
@@ -285,6 +300,7 @@ export const system: System = {
 
     if (rt.glider.active && (yieldToOther || gliderTeleported)) {
       endGlide(rt, yieldToOther ? 'yield' : 'teleport');
+      setGliderControllingView(world, false);
     }
 
     if (rt.glider.active) {
@@ -323,11 +339,16 @@ export const system: System = {
       rt.wasAirborne = false;
       rt.hasLastEye = false;
       rt.lastRing = ring;
+      setGliderControllingView(world, false);
       mirrorReadOnlyGlider(rt, scratchSamplePos, aglM);
       return;
     }
 
     const cur = input.cur;
+    const feelEnabled = isTraversalFeelEnabled(world);
+    const feelReducedMotion = feelEnabled
+      ? rt.reducedMotion || isTraversalFeelReducedMotion(world)
+      : false;
 
     // Active MV2 gliding: step from `rt.glider` (immune to intermediate `player/system.ts` gravity).
     if (rt.glider.active) {
@@ -354,27 +375,38 @@ export const system: System = {
       view.pos.s = rt.glider.pos.s;
       view.pos.u = rt.glider.pos.u;
       view.pos.h = rt.glider.pos.h + EYE_HEIGHT_M;
+      if (feelEnabled) {
+        const speedMps = Math.hypot(rt.glider.velS, rt.glider.velU, rt.glider.velH);
+        stepDynamicFov(view, speedMps, dtS, feelReducedMotion);
+      }
       copyPos(view.pos, rt.lastEyePos);
       rt.hasLastEye = rt.glider.active;
+      setGliderControllingView(world, rt.glider.active);
       rt.lastRing = ring;
       return;
     }
 
-    // Not currently gliding: deploy on airborne jump press when AGL >= 3 m and airDensity > 0.
+    // Not currently gliding: deploy on airborne jump press (or same-tick Suit boost-hop handoff
+    // under `?flags=traversal-feel`) when AGL >= threshold and airDensity > 0.
     const playerState = getPlayerState(world);
     const waterState = waterEnabled(world) ? getWaterState(world) : null;
     const inSwimWater = waterState?.mode === 'swim';
+    const hasSuitHandoff = feelEnabled && consumeSuitGlideHandoff(world, scratchHandoff);
+    const effectiveAglM = hasSuitHandoff ? Math.max(aglM, scratchHandoff.aglM) : aglM;
+    const minDeployAglM = feelEnabled
+      ? TRAVERSAL_FEEL_GLIDER_DEPLOY_AGL_M
+      : DEFAULT_THERMAL_TUNING.gliderMinDeployAglM;
     const airborneNow =
-      !inSwimWater && (playerState !== null ? !playerState.grounded : aglM > 0.25);
+      !inSwimWater &&
+      (hasSuitHandoff || (playerState !== null ? !playerState.grounded : effectiveAglM > 0.25));
     const jumpPressed = discretePressCount(input, INPUT_BUTTONS.jump, 'jumpPresses') > 0;
+    const deployTriggered = hasSuitHandoff || (rt.wasAirborne && airborneNow && jumpPressed);
 
     if (
       !ringChanged &&
       !inSwimWater &&
-      rt.wasAirborne &&
-      airborneNow &&
-      jumpPressed &&
-      aglM >= DEFAULT_THERMAL_TUNING.gliderMinDeployAglM &&
+      deployTriggered &&
+      effectiveAglM >= minDeployAglM &&
       rt.sample.airDensity > 0
     ) {
       if (waterState) dryWaterState(waterState);
@@ -382,9 +414,21 @@ export const system: System = {
       const yaw = Number.isFinite(view.yaw) ? view.yaw : 0;
       const cy = Math.cos(yaw);
       const sy = Math.sin(yaw);
-      const pVelS = playerState && Number.isFinite(playerState.velS) ? playerState.velS : 0;
-      const pVelU = playerState && Number.isFinite(playerState.velU) ? playerState.velU : 0;
-      const pVelH = playerState && Number.isFinite(playerState.velH) ? playerState.velH : 0;
+      const pVelS = hasSuitHandoff
+        ? scratchHandoff.velS
+        : playerState && Number.isFinite(playerState.velS)
+          ? playerState.velS
+          : 0;
+      const pVelU = hasSuitHandoff
+        ? scratchHandoff.velU
+        : playerState && Number.isFinite(playerState.velU)
+          ? playerState.velU
+          : 0;
+      const pVelH = hasSuitHandoff
+        ? scratchHandoff.velH
+        : playerState && Number.isFinite(playerState.velH)
+          ? playerState.velH
+          : 0;
       const maxLaunchV = DEFAULT_THERMAL_TUNING.gliderMaxSpeedMps * 4;
       const clampedVelS = Math.max(-maxLaunchV, Math.min(maxLaunchV, pVelS));
       const clampedVelU = Math.max(-maxLaunchV, Math.min(maxLaunchV, pVelU));
@@ -412,11 +456,19 @@ export const system: System = {
       view.pos.s = rt.glider.pos.s;
       view.pos.u = rt.glider.pos.u;
       view.pos.h = rt.glider.pos.h + EYE_HEIGHT_M;
+      if (feelEnabled) {
+        const speedMps = Math.hypot(rt.glider.velS, rt.glider.velU, rt.glider.velH);
+        stepDynamicFov(view, speedMps, dtS, feelReducedMotion);
+      }
       copyPos(view.pos, rt.lastEyePos);
       rt.hasLastEye = rt.glider.active;
+      setGliderControllingView(world, rt.glider.active);
       rt.lastRing = ring;
 
-      safeObsEvent('thermals.glide.start', { source: rt.sample.dominantSource });
+      safeObsEvent('thermals.glide.start', {
+        source: rt.sample.dominantSource,
+        handoff: hasSuitHandoff ? 'suit' : 'jump',
+      });
       if (!rt.glider.active) {
         const reason = touchedDeepWater(rt.glider.pos, water) ? 'water' : 'touchdown';
         rt.wasAirborne = false;
@@ -424,6 +476,11 @@ export const system: System = {
       }
       return;
     }
+
+    if (feelEnabled && ringChanged) {
+      view.fovRad = DEFAULT_FOV_RAD;
+    }
+    setGliderControllingView(world, false);
 
     rt.wasAirborne = airborneNow;
     rt.hasLastEye = false;

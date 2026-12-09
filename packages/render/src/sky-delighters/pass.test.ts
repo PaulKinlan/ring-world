@@ -693,4 +693,182 @@ describe('SkyDelightersPass unit lifecycle, culling, scissor, and sharedColorPas
     meteorPass.destroy();
     guardPass.destroy();
   });
+
+  it('packs live eclipse diamondFlare and flips ingress/egress limb from dayFractionAt', async () => {
+    expect(SKY_DELIGHTERS_SHADER_WGSL).toContain('penumbraRim');
+    expect(SKY_DELIGHTERS_SHADER_WGSL).toContain('burntBloom');
+    expect(SKY_DELIGHTERS_SHADER_WGSL).toContain('diffraction');
+
+    const gpu = makeMockGpu();
+    const ring = squaresRing(); // dayLengthS = 86_400 / 20 = 4320 s
+    const pass = new SkyDelightersPass();
+    await pass.init(gpu.device, ring);
+
+    // Dusk ingress (t = 3240 s -> dayFrac = 0.75 >= 0.5 -> +s limb) at peak diamond-ring contact.
+    pass.setDebugOverride({ nightGain: 0, sunVisible: 0.12 });
+    const duskCtx = gpu.makeCtx().ctx;
+    duskCtx.timeS = 3240;
+    duskCtx.view.timeS = 3240;
+    pass.encode(duskCtx);
+    const duskBuf = gpu.writes.at(-1);
+    expect(duskBuf).toBeDefined();
+
+    // Dawn egress (t = 1080 s -> dayFrac = 0.25 < 0.5 -> -s limb) at peak diamond-ring contact.
+    const dawnCtx = gpu.makeCtx().ctx;
+    dawnCtx.timeS = 1080;
+    dawnCtx.view.timeS = 1080;
+    pass.encode(dawnCtx);
+    const dawnBuf = gpu.writes.at(-1);
+    expect(dawnBuf).toBeDefined();
+
+    if (duskBuf && dawnBuf) {
+      // Corona quad sits at q = 0 (offset 8): c.xyz = diamondDir (12..14), c.w = diamondFlare (15).
+      expect(Math.round(duskBuf[8 + 16] ?? -1)).toBe(3);
+      expect(Math.round(dawnBuf[8 + 16] ?? -1)).toBe(3);
+      expect(duskBuf[8 + 15]).toBeCloseTo(1, 4);
+      expect(dawnBuf[8 + 15]).toBeCloseTo(1, 4);
+      const dotLimbs =
+        (duskBuf[8 + 12] ?? 0) * (dawnBuf[8 + 12] ?? 0) +
+        (duskBuf[8 + 13] ?? 0) * (dawnBuf[8 + 13] ?? 0) +
+        (duskBuf[8 + 14] ?? 0) * (dawnBuf[8 + 14] ?? 0);
+      expect(dotLimbs).toBeCloseTo(-1, 4);
+    }
+
+    // Wider partial eclipse keeps penumbra corona active while packing diamondFlare = 0.
+    pass.setDebugOverride({ nightGain: 0, sunVisible: 0.65 });
+    pass.encode(duskCtx);
+    const wideBuf = gpu.writes.at(-1);
+    expect(wideBuf).toBeDefined();
+    expect(wideBuf?.[8 + 15]).toBe(0);
+
+    // Non-eclipse daylight emits zero draws and zero GPU uploads.
+    const writesBeforeDay = gpu.writes.length;
+    pass.setDebugOverride({ nightGain: 0, sunVisible: 1 });
+    pass.encode(duskCtx);
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(gpu.writes.length).toBe(writesBeforeDay);
+    pass.destroy();
+  });
+
+  it('specializes per-kind SD_KIND / SD_ARCH_INSIDE pipelines lazily, groups kind draws, and cancels stale compiles on destroy (#736)', async () => {
+    expect(SKY_DELIGHTERS_SHADER_WGSL).toContain('override SD_KIND: u32 = 4u;');
+    expect(SKY_DELIGHTERS_SHADER_WGSL).toContain('override SD_ARCH_INSIDE: bool = false;');
+    expect(SKY_DELIGHTERS_SHADER_WGSL).toContain('flatA: vec4<f32>');
+    expect(SKY_DELIGHTERS_SHADER_WGSL).toContain('flatB: vec4<f32>');
+    expect(SKY_DELIGHTERS_SHADER_WGSL).toContain('xGlow >= 6.9077553');
+    expect(SKY_DELIGHTERS_SHADER_WGSL).toContain('let offPlane = dot(dir, flatA.xyz);');
+    expect(SKY_DELIGHTERS_SHADER_WGSL).toContain('cosThetaDiff');
+    expect(SKY_DELIGHTERS_SHADER_WGSL).toContain('if (rNorm > 0.82)');
+
+    const gpu = makeMockGpu();
+    const specCalls: Array<{
+      label: string;
+      vConst?: Record<string, number>;
+      fConst?: Record<string, number>;
+    }> = [];
+    const basePipe = { tag: 'base' } as unknown as GPURenderPipeline;
+    const specPipes: GPURenderPipeline[] = [];
+    (
+      gpu.device as unknown as {
+        createRenderPipelineAsync: (
+          desc: GPURenderPipelineDescriptor,
+        ) => Promise<GPURenderPipeline>;
+      }
+    ).createRenderPipelineAsync = vi.fn((desc: GPURenderPipelineDescriptor) => {
+      if (!desc.fragment?.constants) {
+        return Promise.resolve(basePipe);
+      }
+      const p = { tag: desc.label } as unknown as GPURenderPipeline;
+      specCalls.push({
+        label: desc.label ?? '',
+        vConst: desc.vertex.constants as Record<string, number>,
+        fConst: desc.fragment.constants as Record<string, number>,
+      });
+      specPipes.push(p);
+      return Promise.resolve(p);
+    });
+
+    let ringWithSisters = squaresRing();
+    for (let s = 1n; s < 50n; s++) {
+      if (computeSisterRings(s).length > 0) {
+        ringWithSisters = { ...ringWithSisters, seed: s };
+        break;
+      }
+    }
+    const pass = new SkyDelightersPass();
+    await pass.init(gpu.device, ringWithSisters);
+    expect(specCalls.length).toBe(0);
+
+    // Find a view showing corona (+z) with archInside=true (h = 10 -> cCyl > 0).
+    pass.setDebugOverride({ nightGain: 0, sunVisible: 0.2 });
+    const f1 = gpu.makeCtx({ useShared: true, sharedHasDepth: true }).ctx;
+    pass.encode(f1);
+    // Frame 1 uses base fallback while async corona specialization warms.
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(specCalls.length).toBe(1);
+    expect(specCalls[0]?.vConst).toEqual({ SD_KIND: 3 });
+    expect(specCalls[0]?.fConst).toEqual({ SD_KIND: 3 });
+
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Subsequent encode reuses cached corona pipeline (no duplicate compile).
+    const f2 = gpu.makeCtx({ useShared: true, sharedHasDepth: true }).ctx;
+    const setPipeSpy = vi.spyOn(f2.sharedColorPass?.encoder as GPURenderPassEncoder, 'setPipeline');
+    pass.encode(f2);
+    expect(specCalls.length).toBe(1);
+    expect(setPipeSpy).toHaveBeenCalledWith(specPipes[0]);
+
+    // Trigger sister ring specialization (cCyl >= 0 -> SD_ARCH_INSIDE: 1), then exterior h < -ring.radiusM*2 -> SD_ARCH_INSIDE: 0.
+    pass.setDebugOverride({ nightGain: 1, sunVisible: 0 });
+    for (const pitch of [0.65, -0.65]) {
+      for (let yi = 0; yi < 6; yi++) {
+        pass.encode(gpu.makeCtx({ yaw: -Math.PI + yi * (Math.PI / 3), pitch }).ctx);
+      }
+    }
+    const sisterInside = specCalls.find((c) => c.fConst?.SD_KIND === 0);
+    expect(sisterInside).toBeDefined();
+    expect(sisterInside?.vConst).toEqual({ SD_KIND: 0 });
+    expect(sisterInside?.fConst).toEqual({ SD_KIND: 0, SD_ARCH_INSIDE: 1 });
+
+    // Test exterior camera (h = -2R -> cCyl < 0) triggers SD_ARCH_INSIDE: 0 for sister/storm without error.
+    specCalls.length = 0;
+    const extPass = new SkyDelightersPass();
+    await extPass.init(gpu.device, ringWithSisters);
+    extPass.setDebugOverride({ nightGain: 1, sunVisible: 0 });
+    for (const pitch of [0.65, -0.65]) {
+      for (let yi = 0; yi < 6; yi++) {
+        const ext = gpu.makeCtx({ yaw: -Math.PI + yi * (Math.PI / 3), pitch }).ctx;
+        ext.view.h = -ringWithSisters.radiusM * 2;
+        extPass.encode(ext);
+      }
+    }
+    const sisterOutside = specCalls.find((c) => c.fConst?.SD_KIND === 0);
+    expect(sisterOutside?.fConst).toEqual({ SD_KIND: 0, SD_ARCH_INSIDE: 0 });
+
+    // Stale specialization promise resolved after destroy() must not throw or re-register.
+    const lateResolvers: Array<(p: GPURenderPipeline) => void> = [];
+    (
+      gpu.device as unknown as {
+        createRenderPipelineAsync: (
+          desc: GPURenderPipelineDescriptor,
+        ) => Promise<GPURenderPipeline>;
+      }
+    ).createRenderPipelineAsync = vi.fn((desc: GPURenderPipelineDescriptor) => {
+      if (!desc.fragment?.constants) return Promise.resolve(basePipe);
+      return new Promise<GPURenderPipeline>((res) => {
+        lateResolvers.push(res);
+      });
+    });
+    const stalePass = new SkyDelightersPass();
+    await stalePass.init(gpu.device, ringWithSisters);
+    stalePass.setDebugOverride({ nightGain: 0, sunVisible: 0.2 });
+    stalePass.encode(gpu.makeCtx().ctx);
+    stalePass.destroy();
+    lateResolvers[0]?.({ tag: 'stale' } as unknown as GPURenderPipeline);
+    await Promise.resolve();
+
+    extPass.destroy();
+    pass.destroy();
+  });
 });

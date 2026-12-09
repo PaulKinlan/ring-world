@@ -509,7 +509,8 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
     expect(wgsl).toContain('fn surfaceSamplePlanarTap(');
     expect(wgsl).toContain('if (materialId != 4u && heightM <= snowLineM - 90.0)');
     expect(wgsl).toContain('if (rockExposure > 0.001)');
-    expect(wgsl).toContain('if (d > 70.0 && d < 8500.0)');
+    expect(wgsl).toContain('if (d > 70.0 && d < 24000.0)');
+    expect(wgsl).toContain('fn applyFarForestCanopy(');
 
     pass.destroy();
   });

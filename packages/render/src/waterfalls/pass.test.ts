@@ -683,5 +683,89 @@ describe('WaterfallsPass lifecycle & guards (#746)', () => {
     expect(waterfallsBodyWgsl).toContain('let accumLight = mistBaseCol * accumWeight;');
     expect(waterfallsBodyWgsl).toContain('localAndDrift: vec4<f32>');
     expect(waterfallsBodyWgsl).toContain('let cXY = dot(roLocal.xy, roLocal.xy) - 0.8836;');
+    expect(waterfallsBodyWgsl).toContain('fn evalMistRainbow(');
+    expect(waterfallsBodyWgsl).toContain('fn evalWarmMistRim(');
+    expect(waterfallsBodyWgsl).toContain('let accelStretch = 1.0 / (1.0 + 0.52 * vDown);');
+    expect(waterfallsBodyWgsl).toContain('let ledgeBurst =');
+    expect(waterfallsBodyWgsl).toContain('let plumeCurl =');
+    // Preserve #2439 shader-f16 snippet replacement cleanly.
+    expect(buildWaterfallsShaderWgsl(true)).toContain('enable f16;');
+    expect(buildWaterfallsShaderWgsl(true)).toContain('let ndotl16 = max(dot(vec3<f16>(pertN)');
+  });
+
+  it('freezes animation time and packs reducedMotion flag into camForward.w without altering lighting', async () => {
+    const fake = makeFakeDevice();
+    const feat = buildWaterfallPreset('cataract-300m', ring).features[0];
+    if (!feat) throw new Error('missing cataract feature');
+    const pass = createWaterfallsPass({ initialFeatures: [feat], reducedMotion: true });
+    expect(pass.reducedMotion).toBe(true);
+    await pass.init(fake.device, ring);
+
+    const writeMock = fake.device.queue.writeBuffer as unknown as ReturnType<typeof vi.fn>;
+    const sharedEncoder = {
+      setViewport: () => {},
+      setScissorRect: () => {},
+      setPipeline: () => {},
+      setBindGroup: () => {},
+      setVertexBuffer: () => {},
+      setIndexBuffer: () => {},
+      drawIndexed: () => {},
+    };
+    const ctx = {
+      device: fake.device,
+      encoder: {} as GPUCommandEncoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      ring,
+      timeS: 123.4,
+      quality: 'high',
+      width: 1280,
+      height: 720,
+      view: {
+        ts0: feat.ts0,
+        s: feat.s - 250,
+        u: feat.u,
+        h: feat.lipH + 20,
+        yaw: 0,
+        pitch: -0.05,
+        fovRad: 1.0,
+        timeS: 123.4,
+      },
+      origin: { absS: feat.ts0 * 64 + feat.s - 250, u: feat.u, h: 0 },
+      sharedColorPass: {
+        encoder: sharedEncoder as unknown as GPURenderPassEncoder,
+        hasDepth: false,
+      },
+    } as unknown as FrameContext & HifiFrameContext;
+
+    pass.encode(ctx);
+    const paramsCallFrozen = writeMock.mock.calls.find(
+      (c) => (c[0] as FakeBuffer).label === 'waterfalls.params',
+    );
+    expect(paramsCallFrozen).toBeDefined();
+    const frozenFloats = new Float32Array(
+      paramsCallFrozen?.[2] as ArrayBuffer,
+      paramsCallFrozen?.[3] as number,
+      (paramsCallFrozen?.[4] as number) / 4,
+    );
+    expect(frozenFloats[15]).toBe(0); // slab1.w animTimeS frozen
+    expect(frozenFloats[51]).toBe(1); // camForward.w reducedMotion active
+
+    writeMock.mockClear();
+    pass.setReducedMotion(false);
+    expect(pass.reducedMotion).toBe(false);
+    pass.encode(ctx);
+    const paramsCallLive = writeMock.mock.calls.find(
+      (c) => (c[0] as FakeBuffer).label === 'waterfalls.params',
+    );
+    const liveFloats = new Float32Array(
+      paramsCallLive?.[2] as ArrayBuffer,
+      paramsCallLive?.[3] as number,
+      (paramsCallLive?.[4] as number) / 4,
+    );
+    expect(liveFloats[15]).toBeCloseTo(123.4, 3);
+    expect(liveFloats[51]).toBe(0);
+    pass.destroy();
   });
 });

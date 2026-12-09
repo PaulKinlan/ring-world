@@ -21,8 +21,9 @@ const PILL_CLASS = 'aw-webmcp-pill';
 const WEBMCP_CSS = `
 .${PILL_CLASS} {
   position: fixed;
-  top: 12px;
-  right: 12px;
+  top: 60px;
+  left: 50%;
+  transform: translateX(-50%);
   z-index: 42;
   display: inline-flex;
   align-items: center;

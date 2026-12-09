@@ -26,6 +26,11 @@ let sk: Skeleton | undefined;
 let restorePads: (() => void) | undefined;
 beforeEach(() => setTelemetry(false));
 afterEach(() => {
+  try {
+    if (document.pointerLockElement) document.exitPointerLock?.();
+  } catch {
+    // Ignore if browser already exited pointer lock.
+  }
   sk?.stop();
   sk = undefined;
   restorePads?.();
@@ -249,27 +254,33 @@ describe.each(modes)('walking skeleton ($label)', ({ flags, shared }) => {
     }
     expect(distance(moved, flying)).toBeGreaterThan(1);
 
-    // Mouse look needs pointer lock, which a click asks for.
+    // Mouse look needs pointer lock, which a click asks for. Wait for both browser pointerLockElement
+    // AND capture.ts's pointerlockchange handler (`input.isLooking()`) before sending look deltas (#2311).
     await userEvent.click(p.canvas);
-    await until(() => document.pointerLockElement === p.canvas, 10_000, 'pointer lock');
+    await until(
+      () => document.pointerLockElement === p.canvas && (p.sk.app.input?.isLooking() ?? true),
+      10_000,
+      'pointer lock',
+    );
     const unturned = p.latest() ?? (await nextView(p));
     const move = 'onpointerrawupdate' in window ? 'pointerrawupdate' : 'pointermove';
-    // Keep feeding look deltas inside the poll so slow pointerlockchange or dropped bursts on CI cannot stall.
-    let reRequestedLock = false;
+    // Feed look deltas at ~60 Hz (not every 5 ms poll) so slow CI or dropped bursts cannot stall
+    // without flooding copy-snapshots workers with structured-clone transfers (#2311).
+    let lastSendMs = -Infinity;
+    let lastLockReqMs = -Infinity;
     const turned = await until(
       () => {
-        if (document.pointerLockElement !== p.canvas) {
-          if (!reRequestedLock) {
-            reRequestedLock = true;
-            p.canvas.requestPointerLock?.();
+        const now = Date.now();
+        if (document.pointerLockElement !== p.canvas || !(p.sk.app.input?.isLooking() ?? true)) {
+          if (now - lastLockReqMs >= 250) {
+            lastLockReqMs = now;
+            p.sk.app.input?.requestPointerLock();
           }
-        } else {
-          reRequestedLock = false;
-          for (let i = 0; i < 4; i++) {
-            p.canvas.dispatchEvent(
-              new PointerEvent(move, { movementX: 20, movementY: 5, bubbles: true }),
-            );
-          }
+        } else if (now - lastSendMs >= 16) {
+          lastSendMs = now;
+          p.canvas.dispatchEvent(
+            new PointerEvent(move, { movementX: 24, movementY: 6, bubbles: true }),
+          );
         }
         return p.latest().look[0] !== unturned.look[0] && p.latest();
       },

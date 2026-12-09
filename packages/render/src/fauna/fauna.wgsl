@@ -1,6 +1,7 @@
-// Instanced procedural fauna vertex-animation & lit PBR pass (`#1304`, `?flags=fauna`).
-// Prepended by `pass.ts` with FRAME_UNIFORMS_WGSL, CYLINDER_MATH_WGSL, shadowAtWgsl(1),
-// and ambientSampleWgsl(2).
+// Instanced procedural organic fauna vertex-animation, lit PBR, and dusk/night province-tinted
+// bioluminescence pass (`#1304`, Concept Sweep Lens 2 #5, `?flags=fauna`).
+// Prepended by `pass.ts` with f16/f32 type aliases (`ff16`, `fvec2..fvec4`), FRAME_UNIFORMS_WGSL,
+// CYLINDER_MATH_WGSL, shadowAtWgsl(1), and ambientSampleWgsl(2).
 
 struct FaunaParams {
   // x: animTimeS, y: motionScale (0 when reducedMotion), z: drawDistanceM, w: reserved
@@ -23,7 +24,7 @@ struct FaunaInstance {
 @group(0) @binding(2) var<storage, read> faunaInstances: array<FaunaInstance>;
 
 struct VIn {
-  // xyz: local position (normalized to bodyLength = 1.0), w: accent mix [0..1]
+  // xyz: local position (normalized to bodyLength = 1.0), w: accent/biolum mix [0..1]
   @location(0) posTone: vec4<f32>,
   // xyz: local outward normal, w: part code (0 torso, 1..4 limbs/wings, 5 tail)
   @location(1) normPart: vec4<f32>,
@@ -31,11 +32,13 @@ struct VIn {
 
 struct VOut {
   @builtin(position) clipPos: vec4<f32>,
-  @location(0) worldNormal: vec3<f32>,
+  // xyz: worldNormal, w: roughness
+  @location(0) normRough: fvec4,
   @location(1) camRelPos: vec3<f32>,
-  @location(2) albedo: vec3<f32>,
-  // x: construct emissive glow [0..1], y: roughness
-  @location(3) matMeta: vec2<f32>,
+  // rgb: linear albedo, w: construct emissive glow [0..1]
+  @location(2) albedoGlow: fvec4,
+  // rgb: pre-pulsed province-tinted dusk/night bioluminescence radiance (scaled by twilight in FS)
+  @location(3) bioEmit: fvec3,
 };
 
 fn animateLocalPos(
@@ -49,56 +52,65 @@ fn animateLocalPos(
   let amp = min(1.0, 0.25 + 0.75 * speedNorm);
 
   if (planId == 0) {
-    // Grazer: diagonal quadruped gait pivoted around hip/shoulder (z ~ 0.54) + gentle torso bob.
+    // Grazer: organic traveling spine undulation + neck stride bob + 2-joint quadruped gait + tail whip.
     let stride = 0.26 * amp;
     if (partId == 0) {
-      p.z += 0.022 * amp * cos(phase * 2.0);
+      let spineWave = sin(phase - p.x * 3.4);
+      let neckFlex = smoothstep(0.18, 0.56, p.x);
+      p.y += spineWave * 0.026 * amp;
+      p.z += cos(phase * 2.0 - p.x * 2.2) * 0.024 * amp + sin(phase) * 0.022 * neckFlex * amp;
     } else if (partId >= 1 && partId <= 4) {
       let signFlip = select(1.0, -1.0, partId == 2 || partId == 3);
       let lever = max(0.0, 0.54 - p.z);
-      p.x += (sin(phase) * signFlip) * stride * lever * 1.9;
-      p.z += max(0.0, cos(phase) * signFlip) * 0.09 * amp * lever;
+      let kneeBend = sin(phase + 0.45) * signFlip * 0.032 * amp * sin(clamp(lever / 0.54, 0.0, 1.0) * 3.14159);
+      p.x += (sin(phase) * signFlip) * stride * lever * 1.9 + kneeBend;
+      p.z += max(0.0, cos(phase) * signFlip) * 0.095 * amp * lever;
     } else if (partId == 5) {
-      let tailFlex = max(0.0, -0.34 - p.x) * 4.5;
-      p.y += sin(phase * 1.15) * 0.08 * tailFlex;
-      p.z += cos(phase * 2.0) * 0.03 * tailFlex * amp;
+      let tailFlex = max(0.0, -0.34 - p.x) * 4.2;
+      p.y += sin(phase * 1.15 - p.x * 4.5) * 0.09 * tailFlex;
+      p.z += cos(phase * 2.0) * 0.032 * tailFlex * amp;
     }
   } else if (planId == 1) {
-    // Glider: cambered spanwise wingbeat + slight glide soar roll & tail balance.
+    // Glider: multi-stage phase-lagged dihedral wing-flap articulation + soar counter-lift & tail pitch.
     if (partId == 1 || partId == 2) {
       let span = abs(p.y);
-      let beat = sin(phase) * (0.28 + 0.14 * speedNorm);
-      let sweep = span * span;
-      p.z += beat * sweep * 0.55;
-      p.x -= abs(beat) * sweep * 0.08;
+      let wingPhase = phase - span * 0.72;
+      let beat = sin(wingPhase) * (0.3 + 0.16 * speedNorm);
+      let innerFlex = span * span;
+      let tipLag = smoothstep(0.35, 1.04, span);
+      p.z += beat * innerFlex * 0.58 + cos(wingPhase) * tipLag * 0.055 * amp;
+      p.x -= abs(beat) * innerFlex * 0.09;
     } else if (partId == 0) {
-      p.z -= sin(phase) * 0.035 * (0.5 + 0.5 * amp);
+      p.z -= sin(phase) * 0.038 * (0.5 + 0.5 * amp);
+      p.y += sin(phase * 0.5 - p.x * 2.4) * 0.012 * amp;
     } else if (partId == 5) {
-      p.z += sin(phase - 0.8) * 0.05;
+      p.z += sin(phase - 0.85) * 0.06;
     }
   } else if (planId == 2) {
-    // Shoaler: continuous traveling axial S-wave intensifying from head (+0.48) to tail (-0.56).
-    let tailProx = clamp(0.5 - p.x, 0.0, 1.1);
-    let wave = sin(phase - p.x * 6.2) * (0.04 + 0.15 * amp) * (tailProx * tailProx);
+    // Shoaler: fluid carangiform traveling axial S-wave intensifying from snout (+0.50) to fluke (-0.62).
+    let tailProx = clamp(0.52 - p.x, 0.0, 1.15);
+    let wave = sin(phase - p.x * 6.8) * (0.045 + 0.16 * amp) * (tailProx * tailProx);
     p.y += wave;
     if (partId == 1 || partId == 2) {
-      p.z += sin(phase * 1.5) * select(1.0, -1.0, partId == 2) * 0.025;
+      p.z += sin(phase * 1.5 - abs(p.y) * 2.5) * select(1.0, -1.0, partId == 2) * 0.03;
     }
   } else if (planId == 3) {
-    // Burrower: rapid alternating tripod scuttle + forward digging-claw sweep.
+    // Burrower: organic segmented carapace spine pitch/roll + rapid alternating tripod scuttle + claw dig.
     let scuttle = phase * 1.8;
     if (partId >= 1 && partId <= 4) {
-      let lever = max(0.0, 0.22 - p.z);
+      let lever = max(0.0, 0.23 - p.z);
       let signFlip = select(1.0, -1.0, partId == 2 || partId == 3);
       p.x += (sin(scuttle) * signFlip) * 0.18 * amp * lever * 4.5;
-      p.z += max(0.0, cos(scuttle) * signFlip) * 0.07 * amp * lever * 4.5;
+      p.z += max(0.0, cos(scuttle) * signFlip) * 0.075 * amp * lever * 4.5;
     } else if (partId == 0) {
-      p.z += 0.015 * amp * sin(scuttle * 2.0);
+      p.z += 0.016 * amp * sin(scuttle * 2.0 - p.x * 3.0);
+      p.y += 0.012 * amp * sin(scuttle - p.x * 3.2);
     } else if (partId == 5) {
-      p.z += 0.02 * sin(scuttle);
+      p.z += 0.024 * sin(scuttle - p.x * 4.0);
+      p.y += 0.018 * amp * cos(scuttle);
     }
   } else {
-    // Construct: calm harmonic hover levitation + slow rotating upper sensor crown.
+    // Construct: calm harmonic hover levitation + slow counter-rotating hexagonal crown + pylon articulation.
     p.z += sin(phase * 0.75) * 0.04;
     if (partId == 1) {
       let rot = phase * 0.35;
@@ -109,7 +121,7 @@ fn animateLocalPos(
       p.x = rx;
       p.y = ry;
     } else if (partId == 2 || partId == 3) {
-      p.z += cos(phase * 1.2 + select(0.0, 1.5, partId == 3)) * 0.025;
+      p.z += cos(phase * 1.2 + select(0.0, 1.5, partId == 3)) * 0.028;
     }
   }
 
@@ -124,9 +136,16 @@ fn vsFauna(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let absH = inst.posScale.z;
 
   // Smooth horizon scale taper in outer 12% of draw distance; cull collapsed instances in VS so FS has no discard.
-  let approxDist = length(vec3<f32>(ds0, du0, absH - frame.cameraRing.z));
+  let dz0 = absH - frame.cameraRing.z;
+  let approxDistSq = ds0 * ds0 + du0 * du0 + dz0 * dz0;
   let drawDist = max(50.0, faunaParams.config.z);
-  let distFade = 1.0 - smoothstep(drawDist * 0.88, drawDist, approxDist);
+  let fadeStart = drawDist * 0.88;
+  var distFade = 1.0;
+  if (approxDistSq >= drawDist * drawDist) {
+    distFade = 0.0;
+  } else if (approxDistSq > fadeStart * fadeStart) {
+    distFade = 1.0 - smoothstep(fadeStart, drawDist, sqrt(approxDistSq));
+  }
 
   var out: VOut;
   if (distFade <= 0.01) {
@@ -142,8 +161,9 @@ fn vsFauna(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
 
   let planId = i32(inst.accentPlan.w + 0.5);
   let partId = i32(in.normPart.w + 0.5);
+  let motionScale = faunaParams.config.y;
   let rateHz = select(5.2, 7.0, planId == 2 || planId == 3);
-  let animPhase = phaseOffset + faunaParams.config.x * rateHz * (0.4 + 0.6 * speedNorm) * faunaParams.config.y;
+  let animPhase = phaseOffset + faunaParams.config.x * rateHz * (0.4 + 0.6 * speedNorm) * motionScale;
 
   let animPos = animateLocalPos(in.posTone.xyz, partId, planId, animPhase, speedNorm);
   let heightRatio = inst.baseAspect.w;
@@ -168,8 +188,8 @@ fn vsFauna(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let worldH = absH + pz;
 
   // Combine camera-relative cylinder transform and normal tangent rotation into one trig evaluation.
-  let R = max(1000.0, frame.ring.x);
-  let theta = worldDs / R;
+  let invR = 1.0 / max(1000.0, frame.ring.x);
+  let theta = worldDs * invR;
   let halfTheta = 0.5 * theta;
   let s1 = sincSafe(theta);
   let s2 = sincSafe(halfTheta);
@@ -193,39 +213,54 @@ fn vsFauna(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
     nRot.x * sinTheta + nRot.z * cosTheta,
   );
   let nLenSq = dot(rotNorm, rotNorm);
-  let nLen = sqrt(nLenSq);
   let worldNormal = select(
     vec3<f32>(0.0, 0.0, 1.0),
     rotNorm * inverseSqrt(max(nLenSq, 1e-12)),
-    nLen > 1e-6,
+    nLenSq > 1e-12,
   );
 
+  let tone = clamp(in.posTone.w, 0.0, 1.0);
+  let constructGlow = select(0.0, clamp((tone - 0.82) * 5.5, 0.0, 1.0), planId == 4);
+  let rough = select(0.58, 0.32, planId == 2 || planId == 4);
+  // High-accent dorsal crests, wingtip filaments, shoaler flanks, and carapace ridges glow softly at dusk/night.
+  let bioMask = select(smoothstep(0.68, 0.96, tone), 0.0, planId == 4);
+  // Calm 0.25 Hz breathing pulse (WCAG 2.2 SC 2.3.1 safe, frozen when motionScale == 0).
+  let bioPulse = select(
+    0.86,
+    0.74 + 0.26 * sin(faunaParams.config.x * 1.5707963 * motionScale + phaseOffset * 1.7),
+    motionScale > 0.01,
+  );
+  let bioTint = mix(inst.accentPlan.rgb * 1.85 + vec3<f32>(0.06, 0.20, 0.26), vec3<f32>(0.24, 0.92, 0.98), 0.28);
+
   out.clipPos = frame.viewProj * vec4<f32>(camRelPos, 1.0);
-  out.worldNormal = worldNormal;
+  out.normRough = fvec4(fvec3(worldNormal), ff16(rough));
   out.camRelPos = camRelPos;
-  out.albedo = mix(inst.baseAspect.rgb, inst.accentPlan.rgb, clamp(in.posTone.w, 0.0, 1.0));
-  let constructGlow = select(0.0, clamp((in.posTone.w - 0.82) * 5.5, 0.0, 1.0), planId == 4);
-  let rough = select(0.62, 0.34, planId == 2 || planId == 4);
-  out.matMeta = vec2<f32>(constructGlow, rough);
+  out.albedoGlow = fvec4(
+    fvec3(mix(inst.baseAspect.rgb, inst.accentPlan.rgb, tone)),
+    ff16(constructGlow),
+  );
+  out.bioEmit = fvec3(bioTint * (bioMask * bioPulse * 1.25));
   return out;
 }
 
 @fragment
 fn fsFauna(in: VOut) -> @location(0) vec4<f32> {
-  // All creature geometry quads are flat per-face unit normals normalized in vsFauna.
-  let N = in.worldNormal;
+  // All creature geometry facets carry outward unit normals normalized in vsFauna.
+  let N = in.normRough.xyz;
+  let albedo = in.albedoGlow.rgb;
+  let glow = in.albedoGlow.w;
+  let rough = in.normRough.w;
   let distSq = dot(in.camRelPos, in.camRelPos);
   let invDist = inverseSqrt(max(distSq, 1e-8));
   let distM = distSq * invDist;
-  let V = -in.camRelPos * invDist;
+  let V = fvec3(-in.camRelPos * invDist);
 
   let sunLenSq = dot(frame.sunDir.xyz, frame.sunDir.xyz);
-  let sunLen = sqrt(sunLenSq);
-  let L = select(
+  let L = fvec3(select(
     vec3<f32>(0.0, 0.0, 1.0),
     frame.sunDir.xyz * inverseSqrt(max(sunLenSq, 1e-12)),
-    sunLen > 1e-6,
-  );
+    sunLenSq > 1e-12,
+  ));
   let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
   let sunCol = frame.sunColor.rgb;
 
@@ -237,29 +272,33 @@ fn fsFauna(in: VOut) -> @location(0) vec4<f32> {
     ao = ambientAt(screenUv, 1.0, distM);
   }
 
-  let rawNdotL = dot(N, L);
+  let rawNdotL = f32(dot(N, L));
   var direct = vec3<f32>(0.0);
   if (sunVis > 1e-5 && rawNdotL > -0.35) {
-    let sh = shadowAt(in.camRelPos, N);
+    let sh = shadowAt(in.camRelPos, vec3<f32>(N));
     if (sh > 0.0) {
       let ndotl = max(rawNdotL, 0.0);
       // Subtle wrap + fresnel scatter so curved carapace/fur silhouettes remain legible in shade.
       let wrap = max(0.0, (rawNdotL + 0.35) * (1.0 / 1.35));
-      direct = in.albedo * sunCol * ((ndotl * 1.85 + wrap * 0.25) * sunVis * sh);
+      direct = vec3<f32>(albedo) * sunCol * ((ndotl * 1.85 + wrap * 0.25) * sunVis * sh);
     }
   }
 
-  let upFactor = 0.5 + 0.5 * N.z;
-  let skyCol = max(sunCol * (0.28 * sunVis), vec3<f32>(0.035, 0.048, 0.072));
-  let groundBounce = vec3<f32>(0.06, 0.055, 0.045) * (0.3 + 0.7 * sunVis);
+  let sunVisH = ff16(sunVis);
+  let upFactor = ff16(0.5) + ff16(0.5) * N.z;
+  let skyCol = max(fvec3(sunCol) * (ff16(0.28) * sunVisH), fvec3(ff16(0.035), ff16(0.048), ff16(0.072)));
+  let groundBounce = fvec3(ff16(0.06), ff16(0.055), ff16(0.045)) * (ff16(0.3) + ff16(0.7) * sunVisH);
   let hemi = mix(groundBounce, skyCol, upFactor);
 
   // Subtle view-dependent rim sheen scaled by roughness (sleeker for shoaler/construct).
-  let omv = clamp(1.0 - max(dot(N, V), 0.0), 0.0, 1.0);
+  let omv = clamp(ff16(1.0) - max(dot(N, V), ff16(0.0)), ff16(0.0), ff16(1.0));
   let fresnel = omv * omv * omv;
-  let rimAmt = (1.0 - in.matMeta.y) * 0.22 * fresnel;
-  let emissive = select(vec3<f32>(0.0), in.albedo * (in.matMeta.x * 1.45), in.matMeta.x > 0.01);
+  let rimAmt = (ff16(1.0) - rough) * ff16(0.22) * fresnel;
+  let emissive = select(fvec3(ff16(0.0)), albedo * (glow * ff16(1.45)), glow > ff16(0.01));
+  // Dusk/night province-tinted bioluminescent markings: 0 in midday sun, blooms softly in twilight/eclipse/night.
+  let twilight = clamp(ff16(1.0) - sunVisH * smoothstep(ff16(-0.02), ff16(0.24), L.z), ff16(0.0), ff16(1.0));
+  let bioEmissive = in.bioEmit * twilight;
 
-  let color = in.albedo * hemi * ao + direct + skyCol * rimAmt + emissive;
+  let color = vec3<f32>(albedo * hemi * ff16(ao) + skyCol * rimAmt + emissive + bioEmissive) + direct;
   return vec4<f32>(max(color, vec3<f32>(0.0)), 1.0);
 }
