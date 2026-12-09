@@ -1,0 +1,52 @@
+import { ringSpecFromName } from '@arcward/ringspec';
+import { describe, expect, it } from 'vitest';
+import type { App } from '../app.ts';
+import { allFlags, flagsOn } from '../skeleton/flags.ts';
+import { resolveSkeletonDefaultFlags, SKELETON_DEFAULT_FLAGS } from '../skeleton/wire.ts';
+import firstLightFlag, { FIRST_LIGHT_FLAG } from './first-light.ts';
+
+describe('?flags=first-light (docs/design/31-onboarding.md)', () => {
+  it('registers uniquely in allFlags() and stays strictly off bare `/` defaults', () => {
+    expect(FIRST_LIGHT_FLAG).toBe('first-light');
+    expect(firstLightFlag.name).toBe(FIRST_LIGHT_FLAG);
+    expect(firstLightFlag.task).toBe('first-light');
+    expect(firstLightFlag.configure).toBeUndefined();
+
+    const registered = allFlags();
+    const matches = registered.filter((f) => f.name === FIRST_LIGHT_FLAG);
+    expect(matches).toHaveLength(1);
+    expect(matches[0]?.turnsOn).toMatch(/arrival|dawn|eclipse/i);
+
+    expect(SKELETON_DEFAULT_FLAGS).not.toContain(FIRST_LIGHT_FLAG);
+    const resolvedDefaults = resolveSkeletonDefaultFlags(new Set());
+    expect(resolvedDefaults).not.toContain(FIRST_LIGHT_FLAG);
+    expect(flagsOn(resolvedDefaults, registered).some((f) => f.name === FIRST_LIGHT_FLAG)).toBe(
+      false,
+    );
+  });
+
+  it('is a no-op when app.spec is missing and handles immediate or deferred teardown cleanly', async () => {
+    expect(firstLightFlag.apply?.({ spec: undefined } as unknown as App)).toBeUndefined();
+
+    const app = {
+      spec: ringSpecFromName('amber-reach').spec,
+      address: { ring: 'amber-reach', overrides: {}, flags: [FIRST_LIGHT_FLAG] },
+      flags: [FIRST_LIGHT_FLAG],
+      readLiveView: () => ({
+        tick: 1,
+        pos: { ts0: 0, s: 0, u: 0, h: 12 },
+        look: [0, 0] as const,
+      }),
+    } as unknown as App;
+
+    const immediateStop = firstLightFlag.apply?.(app);
+    expect(typeof immediateStop).toBe('function');
+    immediateStop?.();
+
+    const settledStop = firstLightFlag.apply?.(app);
+    expect(typeof settledStop).toBe('function');
+    await new Promise((r) => setTimeout(r, 40));
+    settledStop?.();
+    settledStop?.();
+  });
+});
