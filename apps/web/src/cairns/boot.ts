@@ -132,7 +132,7 @@ export function attachSignalCairns(
     opts.search ?? (typeof globalThis.location !== 'undefined' ? globalThis.location.search : '');
   const origin =
     opts.origin ?? (typeof globalThis.location !== 'undefined' ? globalThis.location.origin : '');
-  const arrivalPreview = parseCairnPermalinkParam(search);
+  let arrivalPreview = parseCairnPermalinkParam(search);
 
   let stopped = false;
   let loadGen = 0;
@@ -272,6 +272,7 @@ export function attachSignalCairns(
   const offRingChange = app.onRingChange?.((next) => {
     if (stopped) return;
     void store.flush();
+    arrivalPreview = null;
     spawnAnchor = { ...next.spawn };
     lastViewPos = next.spawn;
     lastSimTimeS = Number.isFinite(next.timeS) ? next.timeS : 0;
