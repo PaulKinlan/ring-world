@@ -1,6 +1,7 @@
 // Deterministic thermal updraft plume data packing, wrap-safe seeded ambient column placement,
 // & coordinate math (`?flags=thermal-plumes`, Refs #331, #736). Zero GPU API dependencies.
 import { absS, deltaPosS, PASS_ORDER, type RingPos, type RingSpec } from '@arcward/core';
+import { getPlumesWasmRuntime, PLUMES_WASM_MAX_TRIG_ARG } from './wasm/runtime.js';
 
 export const THERMAL_PLUMES_FLAG = 'thermal-plumes';
 export const THERMAL_PLUMES_PASS_ORDER = PASS_ORDER.clouds + 28; // 338, < PASS_ORDER.resolve (800)
@@ -52,6 +53,8 @@ const KIND_ID_MAP: Readonly<Record<ThermalPlumeKind, number>> = {
   cascade: 2,
   terminator: 3,
 };
+
+const ID_TO_KIND: readonly ThermalPlumeKind[] = ['spire', 'waterfall', 'cascade', 'terminator'];
 
 const SEEDED_GRID_RADIUS = 4; // 9x9 cells of 450 m covers +-1,800 m cleanly.
 const SEEDED_CELL_SPAWN_PROB = 0.42;
@@ -141,6 +144,9 @@ export function createSeededThermalPool(
 }
 
 const seededDistScratch = new Float64Array(MAX_THERMAL_PLUMES);
+let cachedSeed: bigint | undefined;
+let cachedSeedLo = 0;
+let cachedSeedHi = 0;
 
 /**
  * Deterministically populates `outPool` with up to `outPool.length` wrap-safe sunlit ambient
@@ -166,10 +172,48 @@ export function generateSeededThermalPlumesInto(
     return 0;
   }
 
+  const cap = Math.min(outPool.length, THERMAL_PLUMES_SEEDED_MAX_COUNT, MAX_THERMAL_PLUMES);
+  const rt = getPlumesWasmRuntime();
+  if (rt) {
+    const seed = typeof ring.seed === 'bigint' ? ring.seed : 0n;
+    if (seed !== cachedSeed) {
+      cachedSeed = seed;
+      cachedSeedLo = Number(seed & 0xffffffffn) | 0;
+      cachedSeedHi = Number((seed >> 32n) & 0xffffffffn) | 0;
+    }
+    const count = rt.exports.generateSeededPlumes(
+      cachedSeedLo,
+      cachedSeedHi,
+      C,
+      typeof ring.widthM === 'number' ? ring.widthM : Number.NaN,
+      typeof ring.radiusM === 'number' ? ring.radiusM : Number.NaN,
+      ring.ends === 'caps' ? 1 : 0,
+      viewPos.ts0,
+      viewPos.s,
+      viewPos.u,
+      cap,
+    );
+    const genOut = rt.genOut;
+    for (let i = 0; i < count; i++) {
+      const slot = outPool[i];
+      if (!slot) continue;
+      const b = i << 3;
+      slot.pos.ts0 = 0;
+      slot.pos.s = genOut[b] ?? 0;
+      slot.pos.u = genOut[b + 1] ?? 0;
+      slot.pos.h = genOut[b + 2] ?? 0;
+      slot.radiusM = genOut[b + 3] ?? 0;
+      slot.heightM = genOut[b + 4] ?? 0;
+      slot.peakLiftMps = genOut[b + 5] ?? 0;
+      slot.phaseOffset = genOut[b + 6] ?? 0;
+      slot.kind = ID_TO_KIND[genOut[b + 7] ?? 0] ?? 'spire';
+    }
+    return count;
+  }
+
   const wrappedCamS = floorMod(absS(viewPos), C);
   if (!Number.isFinite(wrappedCamS)) return 0;
 
-  const cap = Math.min(outPool.length, THERMAL_PLUMES_SEEDED_MAX_COUNT, MAX_THERMAL_PLUMES);
   const cellCountS = Math.max(1, Math.round(C / THERMAL_PLUMES_SEEDED_CELL_M));
   const cellSizeS = C / cellCountS;
   const cellSizeU = THERMAL_PLUMES_SEEDED_CELL_M;
@@ -320,6 +364,73 @@ export function packThermalPlumesInto(
     MAX_THERMAL_PLUMES,
   );
   const limit = Math.min(plumes.length, maxAllowed);
+  if (limit <= 0) return 0;
+
+  const safeYaw = cleanFinite(yaw, 0);
+  const safePitch = cleanFinite(pitch, 0);
+  // Freeze timeS in uniform packing as well as WGSL so reducedMotion is exact 0-byte identical.
+  const safeTime = reducedMotion ? 0 : cleanFinite(timeS, 0);
+
+  const rt = getPlumesWasmRuntime();
+  if (
+    rt &&
+    circumferenceM >= 1e-100 &&
+    Math.abs(safeYaw) < PLUMES_WASM_MAX_TRIG_ARG &&
+    Math.abs(safePitch) < PLUMES_WASM_MAX_TRIG_ARG
+  ) {
+    const inBuf = rt.inBuf;
+    let inCount = 0;
+    let b = 0;
+    for (let i = 0; i < limit; i++) {
+      const item = plumes[i];
+      if (!item?.pos) continue;
+      const p = item.pos;
+      inBuf[b] = p.ts0 ?? Number.NaN;
+      inBuf[b + 1] = p.s ?? Number.NaN;
+      inBuf[b + 2] = p.u ?? Number.NaN;
+      inBuf[b + 3] = p.h ?? Number.NaN;
+      inBuf[b + 4] = item.radiusM ?? Number.NaN;
+      inBuf[b + 5] = item.heightM ?? Number.NaN;
+      inBuf[b + 6] = item.peakLiftMps ?? Number.NaN;
+      inBuf[b + 7] = item.phaseOffset ?? (i * 0.6180339887) % 1;
+      inBuf[b + 8] =
+        item.kind === 'spire'
+          ? 0
+          : item.kind === 'waterfall'
+            ? 1
+            : item.kind === 'cascade'
+              ? 2
+              : item.kind === 'terminator'
+                ? 3
+                : 0;
+      b += 9;
+      inCount++;
+    }
+    if (inCount === 0) return 0;
+    const instances = rt.exports.packThermalPlumes(
+      inCount,
+      viewPos.ts0,
+      viewPos.s,
+      viewPos.u,
+      viewPos.h,
+      circumferenceM,
+      safeDensity,
+      safeTime,
+      safeYaw,
+      safePitch,
+      reducedMotion ? 1 : 0,
+      sunVisScale,
+      nearFadeStartM,
+      farFadeEndM,
+      seededAmbient ? 1 : 0,
+    );
+    if (instances <= 0) return 0;
+    uniformOut.set(rt.outUniforms);
+    const outView = rt.outStorageViews[instances >> 4];
+    if (outView) storageOut.set(outView);
+    return instances;
+  }
+
   const maxDistCull = Math.max(farFadeEndM + 300, 2100);
   const maxDistCull2 = maxDistCull * maxDistCull;
 
@@ -364,11 +475,6 @@ export function packThermalPlumesInto(
   }
 
   if (count === 0) return 0;
-
-  const safeYaw = cleanFinite(yaw, 0);
-  const safePitch = cleanFinite(pitch, 0);
-  // Freeze timeS in uniform packing as well as WGSL so reducedMotion is exact 0-byte identical.
-  const safeTime = reducedMotion ? 0 : cleanFinite(timeS, 0);
 
   const cy = Math.cos(safeYaw);
   const sy = Math.sin(safeYaw);
