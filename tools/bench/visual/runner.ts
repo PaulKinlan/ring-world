@@ -32,6 +32,8 @@ export interface VisualRunOptions {
   maxDiffRatio?: number;
   /** Milliseconds to wait after first frame before capturing. */
   settleMs?: number;
+  /** Milliseconds to wait for the renderer's first frame (`software` defaults to `90_000`; `hardware` defaults to `30_000`). */
+  firstFrameTimeoutMs?: number;
   /** Repo root override for server/discovery. */
   repoRoot?: string;
   /** Return skippedReason instead of failing when headless Chromium lacks a WebGPU adapter. Default: false. */
@@ -55,6 +57,12 @@ const DEFAULT_CHANNEL_THRESHOLD = 16;
 const DEFAULT_MAX_DIFF_RATIO = 0.025;
 /** Generous navigation timeout covering Vite/SwiftShader warmup under concurrent CI. */
 export const VISUAL_GOTO_TIMEOUT_MS = 90_000;
+/** Generous first-frame timeout covering SwiftShader cold shader compilation under 2-way parallel CI (#2310). */
+export const VISUAL_SOFTWARE_FIRST_FRAME_TIMEOUT_MS = 90_000;
+/** Default first-frame timeout for hardware GPU visual captures (#2310). */
+export const VISUAL_HARDWARE_FIRST_FRAME_TIMEOUT_MS = 30_000;
+/** Single isolated retry allowed when a software visual capture hits a transient first-frame timeout (#2310). */
+export const VISUAL_SOFTWARE_FIRST_FRAME_RETRIES = 1;
 /** Generous frame readback timeout covering SwiftShader screenshot capture under concurrent CI (#594). */
 export const VISUAL_SCREENSHOT_TIMEOUT_MS = 120_000;
 /** Playwright screenshot options shared by every visual scene capture (#594). */
@@ -221,12 +229,44 @@ export function filterRunnableReferenceScenes(
   return runnable;
 }
 
+/**
+ * Resolves the first-frame wait timeout passed to `runner.html` (`?firstFrameTimeoutMs=...`, #2310):
+ * software WebGPU runs grant `90 s` for parallel SwiftShader shader compilation, while hardware
+ * runs keep `30 s`. Explicit positive overrides are clamped to `[1 s, 240 s]`.
+ */
+export function resolveVisualFirstFrameTimeoutMs(mode: VisualMode, requested?: number): number {
+  if (requested !== undefined && Number.isFinite(requested) && requested > 0) {
+    return Math.max(1_000, Math.min(240_000, Math.round(requested)));
+  }
+  return mode === 'software'
+    ? VISUAL_SOFTWARE_FIRST_FRAME_TIMEOUT_MS
+    : VISUAL_HARDWARE_FIRST_FRAME_TIMEOUT_MS;
+}
+
+/**
+ * Returns true when a failed visual capture should be retried once on a clean page:
+ * restricted strictly to software-mode first-frame timeout flakes (#2310), never hardware
+ * runs, page errors, or pixel-diff regressions.
+ */
+export function shouldRetryVisualCapture(
+  mode: VisualMode,
+  attempt: number,
+  errorMessage: string,
+  maxRetries: number = VISUAL_SOFTWARE_FIRST_FRAME_RETRIES,
+): boolean {
+  if (mode !== 'software') return false;
+  const safeMax = Number.isFinite(maxRetries) && maxRetries > 0 ? Math.floor(maxRetries) : 0;
+  if (!Number.isFinite(attempt) || attempt < 0 || attempt >= safeMax) return false;
+  return errorMessage.includes('renderer timed out waiting for first frame');
+}
+
 export function buildShotUrl(
   baseUrl: string,
   scene: BenchScene,
   quality: BenchQuality,
   settleMs: number,
   fullSettle = false,
+  firstFrameTimeoutMs?: number,
 ): string {
   const u = new URL('/src/bench/runner.html', baseUrl);
   u.searchParams.set('benchShot', '1');
@@ -235,6 +275,13 @@ export function buildShotUrl(
   u.searchParams.set('settleMs', String(settleMs));
   if (fullSettle) {
     u.searchParams.set('fullSettle', '1');
+  }
+  if (
+    firstFrameTimeoutMs !== undefined &&
+    Number.isFinite(firstFrameTimeoutMs) &&
+    firstFrameTimeoutMs > 0
+  ) {
+    u.searchParams.set('firstFrameTimeoutMs', String(Math.round(firstFrameTimeoutMs)));
   }
   if (scene.flags && scene.flags.length > 0) {
     u.searchParams.set('flags', [...new Set(scene.flags)].filter(Boolean).join(','));
@@ -412,6 +459,7 @@ interface SceneCaptureParams {
   readonly quality: BenchQuality;
   readonly viewport: { width: number; height: number };
   readonly settleMs: number;
+  readonly firstFrameTimeoutMs: number;
   readonly requireHardwareGpu: boolean;
   readonly updateBaselines: boolean;
   readonly allowHardwareForSoftware: boolean;
@@ -439,12 +487,24 @@ async function captureSceneOnPage(
   let wroteCurrent = false;
 
   try {
-    const targetUrl = buildShotUrl(p.serverUrl, p.scene, p.quality, p.settleMs, p.updateBaselines);
+    const targetUrl = buildShotUrl(
+      p.serverUrl,
+      p.scene,
+      p.quality,
+      p.settleMs,
+      p.updateBaselines,
+      p.firstFrameTimeoutMs,
+    );
     p.log(`capturing ${p.scene.id} (${p.mode}, ${p.viewport.width}x${p.viewport.height}) ...`);
     await page.goto(targetUrl, {
       waitUntil: 'domcontentloaded',
       timeout: VISUAL_GOTO_TIMEOUT_MS,
     });
+    await page.waitForFunction(
+      () => Boolean((globalThis as { __arcwardShotReady?: unknown }).__arcwardShotReady),
+      undefined,
+      { timeout: VISUAL_GOTO_TIMEOUT_MS },
+    );
     const ready = await page.evaluate(
       () => (globalThis as { __arcwardShotReady?: Promise<ShotReadyResult> }).__arcwardShotReady,
     );
@@ -590,6 +650,31 @@ async function captureSceneOnPage(
   }
 }
 
+async function captureSceneWithRetry(
+  page: Page,
+  p: SceneCaptureParams,
+): Promise<{ view: VisualViewReport; updatedIsSoftware?: boolean }> {
+  let attempt = 0;
+  for (;;) {
+    const result = await captureSceneOnPage(page, p);
+    if (
+      result.view.status === 'fail' &&
+      result.view.error !== undefined &&
+      shouldRetryVisualCapture(p.mode, attempt, result.view.error)
+    ) {
+      attempt++;
+      p.log(
+        `  RETRY ${p.scene.id}: transient software first-frame timeout; resetting page for attempt ${attempt + 1}/${VISUAL_SOFTWARE_FIRST_FRAME_RETRIES + 1}`,
+      );
+      await page
+        .goto('about:blank', { waitUntil: 'domcontentloaded', timeout: 10_000 })
+        .catch(() => {});
+      continue;
+    }
+    return result;
+  }
+}
+
 export function formatSceneErrorLog(sceneId: string, error: string, captureMs: number): string {
   return `  FAIL ${sceneId}: ${error} (${captureMs.toFixed(0)} ms)`;
 }
@@ -599,6 +684,7 @@ export async function runVisualSuite(options: VisualRunOptions = {}): Promise<Vi
   const mode: VisualMode = options.mode ?? 'software';
   const cfg = modeSettings(mode);
   let settleMs = resolveVisualSettleMs(mode, options.settleMs, undefined);
+  const firstFrameTimeoutMs = resolveVisualFirstFrameTimeoutMs(mode, options.firstFrameTimeoutMs);
   const channelThreshold =
     options.channelThreshold !== undefined &&
     Number.isFinite(options.channelThreshold) &&
@@ -701,6 +787,7 @@ export async function runVisualSuite(options: VisualRunOptions = {}): Promise<Vi
           quality: cfg.quality,
           viewport: cfg.viewport,
           settleMs,
+          firstFrameTimeoutMs,
           requireHardwareGpu: cfg.requireHardwareGpu,
           updateBaselines: Boolean(options.updateBaselines),
           allowHardwareForSoftware: Boolean(options.allowHardwareForSoftware),
@@ -719,7 +806,7 @@ export async function runVisualSuite(options: VisualRunOptions = {}): Promise<Vi
               const idx = nextSceneIndex++;
               const scene = scenes[idx];
               if (!scene) continue;
-              const result = await captureSceneOnPage(page, { ...sharedParams, scene });
+              const result = await captureSceneWithRetry(page, { ...sharedParams, scene });
               orderedViews[idx] = result.view;
               if (result.updatedIsSoftware !== undefined) {
                 lastUpdatedIsSoftware = result.updatedIsSoftware;

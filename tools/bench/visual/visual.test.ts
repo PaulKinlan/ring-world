@@ -14,12 +14,17 @@ import {
   formatSceneErrorLog,
   modeSettings,
   resolveVisualConcurrency,
+  resolveVisualFirstFrameTimeoutMs,
   resolveVisualSettleMs,
   runVisualSuite,
+  shouldRetryVisualCapture,
   softwareBaselineSkipReason,
   VISUAL_GOTO_TIMEOUT_MS,
+  VISUAL_HARDWARE_FIRST_FRAME_TIMEOUT_MS,
   VISUAL_SCREENSHOT_OPTIONS,
   VISUAL_SCREENSHOT_TIMEOUT_MS,
+  VISUAL_SOFTWARE_FIRST_FRAME_RETRIES,
+  VISUAL_SOFTWARE_FIRST_FRAME_TIMEOUT_MS,
 } from './runner.ts';
 import { resolveVisualModelAsset, startVisualServer } from './server.ts';
 
@@ -335,6 +340,49 @@ describe('bench visual unit helpers', () => {
     expect(resolveVisualSettleMs('software', undefined, false)).toBe(1200);
     expect(resolveVisualSettleMs('software', 500, true)).toBe(500);
     expect(resolveVisualSettleMs('hardware', undefined, false)).toBe(3000);
+  });
+
+  it('grants 90 s SwiftShader first-frame timeout and single retry only on transient software timeouts (#2310)', () => {
+    expect(VISUAL_SOFTWARE_FIRST_FRAME_TIMEOUT_MS).toBeGreaterThanOrEqual(90_000);
+    expect(VISUAL_HARDWARE_FIRST_FRAME_TIMEOUT_MS).toBe(30_000);
+    expect(VISUAL_SOFTWARE_FIRST_FRAME_RETRIES).toBe(1);
+
+    expect(resolveVisualFirstFrameTimeoutMs('software')).toBe(
+      VISUAL_SOFTWARE_FIRST_FRAME_TIMEOUT_MS,
+    );
+    expect(resolveVisualFirstFrameTimeoutMs('hardware')).toBe(
+      VISUAL_HARDWARE_FIRST_FRAME_TIMEOUT_MS,
+    );
+    expect(resolveVisualFirstFrameTimeoutMs('software', 75_000)).toBe(75_000);
+    expect(resolveVisualFirstFrameTimeoutMs('software', 500)).toBe(1_000);
+    expect(resolveVisualFirstFrameTimeoutMs('software', 999_999)).toBe(240_000);
+    expect(resolveVisualFirstFrameTimeoutMs('software', Number.NaN)).toBe(
+      VISUAL_SOFTWARE_FIRST_FRAME_TIMEOUT_MS,
+    );
+
+    const shotUrl = buildShotUrl(
+      'http://localhost:5173',
+      {
+        id: 'ref-into-the-star',
+        description: 'ref-into-the-star',
+        address: '/r/amber-hollow?class=tuned&t=0.5',
+        quality: 'low',
+        durationS: 5,
+        keyframes: [{ atS: 0, pos: { ts0: 0, s: 0, u: 0, h: 10 }, look: [0, 0] }],
+      },
+      'low',
+      200,
+      false,
+      VISUAL_SOFTWARE_FIRST_FRAME_TIMEOUT_MS,
+    );
+    expect(shotUrl).toContain(`firstFrameTimeoutMs=${VISUAL_SOFTWARE_FIRST_FRAME_TIMEOUT_MS}`);
+
+    const timeoutMsg = 'renderer timed out waiting for first frame on ref-into-the-star';
+    expect(shouldRetryVisualCapture('software', 0, timeoutMsg)).toBe(true);
+    expect(shouldRetryVisualCapture('software', 1, timeoutMsg)).toBe(false);
+    expect(shouldRetryVisualCapture('hardware', 0, timeoutMsg)).toBe(false);
+    expect(shouldRetryVisualCapture('software', 0, 'WebGPU device lost')).toBe(false);
+    expect(shouldRetryVisualCapture('software', -1, timeoutMsg)).toBe(false);
   });
 
   it('pre-bundles runner.html once and serves immutable assets, surfaces, and models with isolation headers (#2048)', async () => {
