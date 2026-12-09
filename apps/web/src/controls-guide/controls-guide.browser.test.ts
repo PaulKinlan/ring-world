@@ -1,0 +1,159 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { App } from '../app.ts';
+import { CONTROLS_A11Y_CHANGE_EVENT, CONTROLS_A11Y_STORAGE_KEY } from './bindings.ts';
+import {
+  attachControlsGuide,
+  CONTROLS_GUIDE_DIALOG_CLASS,
+  CONTROLS_GUIDE_STYLE_ID,
+  CONTROLS_GUIDE_TRIGGER_CLASS,
+  type ControlsGuideHandle,
+} from './boot.ts';
+
+function parseRgb(color: string): [number, number, number] {
+  const m = color.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+  if (!m) return [0, 0, 0];
+  return [Number(m[1]), Number(m[2]), Number(m[3])];
+}
+
+function relativeLuminance([r, g, b]: [number, number, number]): number {
+  const lin = [r, g, b].map((c) => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * (lin[0] ?? 0) + 0.7152 * (lin[1] ?? 0) + 0.0722 * (lin[2] ?? 0);
+}
+
+function contrastRatio(fg: string, bg: string): number {
+  const l1 = relativeLuminance(parseRgb(fg));
+  const l2 = relativeLuminance(parseRgb(bg));
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
+describe('controls-guide Chromium', () => {
+  let activeHandle: ControlsGuideHandle | null = null;
+  const extras: HTMLElement[] = [];
+
+  afterEach(() => {
+    activeHandle?.stop();
+    activeHandle = null;
+    while (extras.length > 0) extras.pop()?.remove();
+    document.documentElement.classList.remove('aw-clean');
+    try {
+      window.localStorage.removeItem(CONTROLS_A11Y_STORAGE_KEY);
+    } catch {
+      // Ignore storage guard.
+    }
+  });
+
+  it('opens on ? (Shift+/), ignores typing inside inputs, adapts live to one-handed presets & modes, passes WCAG AA, closes on Escape/backdrop, and cleans up on stop', () => {
+    const exitPointerLock = vi.fn();
+    const app = { exitPointerLock } as unknown as App;
+    activeHandle = attachControlsGuide(app, { initialMode: 'keyboard' });
+
+    const trigger = document.querySelector<HTMLButtonElement>(
+      `button.${CONTROLS_GUIDE_TRIGGER_CLASS}`,
+    );
+    const dialog = document.querySelector<HTMLDialogElement>(
+      `dialog.${CONTROLS_GUIDE_DIALOG_CLASS}`,
+    );
+    expect(trigger).toBeTruthy();
+    expect(dialog).toBeTruthy();
+    expect(dialog?.open).toBe(false);
+
+    // WCAG 2.2 AA contrast on trigger pill.
+    if (trigger) {
+      const st = getComputedStyle(trigger);
+      expect(contrastRatio(st.color, st.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+    }
+
+    // Typing ? while focused inside an <input> must NOT open the guide.
+    const input = document.createElement('input');
+    input.type = 'text';
+    document.body.appendChild(input);
+    extras.push(input);
+    input.focus();
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: '?',
+        code: 'Slash',
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    expect(dialog?.open).toBe(false);
+    input.blur();
+
+    // Pressing ? outside inputs opens the modal dialog and exits pointer lock.
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: '?',
+        code: 'Slash',
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    expect(dialog?.open).toBe(true);
+    expect(exitPointerLock).toHaveBeenCalledOnce();
+
+    // WCAG 2.2 AA contrast on active mode button & keycap inside the open dialog.
+    const activeModeBtn = dialog?.querySelector<HTMLButtonElement>(
+      'button.aw-cg-mode-btn[aria-pressed="true"]',
+    );
+    expect(activeModeBtn).toBeTruthy();
+    if (activeModeBtn) {
+      const st = getComputedStyle(activeModeBtn);
+      expect(contrastRatio(st.color, st.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+    }
+    const kbd = dialog?.querySelector<HTMLElement>('kbd.aw-cg-kbd');
+    expect(kbd).toBeTruthy();
+    if (kbd) {
+      const st = getComputedStyle(kbd);
+      expect(contrastRatio(st.color, st.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+    }
+
+    // Live a11y-settings-change adapts bindings to Left-Hand + Toggle Sprint/Survey immediately.
+    document.dispatchEvent(
+      new CustomEvent(CONTROLS_A11Y_CHANGE_EVENT, {
+        detail: { oneHandedPreset: 'left-hand', holdToToggleInput: true },
+      }),
+    );
+    expect(dialog?.textContent).toContain('Preset: Left-Hand · Sprint/Survey: Toggle');
+    expect(dialog?.textContent).toContain('Q / E Turn');
+    expect(dialog?.textContent).toContain('Toggle Shift');
+
+    // Switching mode tab to Gamepad updates bindings live.
+    const gamepadBtn = dialog?.querySelector<HTMLButtonElement>(
+      'button.aw-cg-mode-btn[data-mode="gamepad"]',
+    );
+    gamepadBtn?.click();
+    expect(gamepadBtn?.getAttribute('aria-pressed')).toBe('true');
+    expect(dialog?.textContent).toContain('L3 Click (Toggle)');
+    expect(dialog?.textContent).toContain('R2 / L2');
+
+    // Native Escape cancel event closes dialog cleanly.
+    dialog?.dispatchEvent(new Event('cancel', { cancelable: true }));
+    expect(dialog?.open).toBe(false);
+
+    // Trigger click opens and backdrop click closes cleanly.
+    trigger?.click();
+    expect(dialog?.open).toBe(true);
+    dialog?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(dialog?.open).toBe(false);
+
+    // Clean View hides trigger pill cleanly.
+    document.documentElement.classList.add('aw-clean');
+    if (trigger) {
+      expect(getComputedStyle(trigger).display).toBe('none');
+    }
+    document.documentElement.classList.remove('aw-clean');
+
+    // stop() removes trigger, dialog, and style completely.
+    activeHandle.stop();
+    activeHandle = null;
+    expect(document.querySelector(`button.${CONTROLS_GUIDE_TRIGGER_CLASS}`)).toBeNull();
+    expect(document.querySelector(`dialog.${CONTROLS_GUIDE_DIALOG_CLASS}`)).toBeNull();
+    expect(document.getElementById(CONTROLS_GUIDE_STYLE_ID)).toBeNull();
+  });
+});
