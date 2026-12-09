@@ -11,7 +11,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import {
   BC4_HR_RDO,
   BC4_NORMAL_RDO,
@@ -168,17 +168,18 @@ function round2(n: number): number {
 
 /** Compute mean and population standard deviation in `[0, 1]` over uint8 samples. */
 export function computeChannelStats(data: Uint8Array): { mean: number; std: number } {
+  if (!(data instanceof Uint8Array) || data.length === 0) return { mean: 0, std: 0 };
   let sum = 0;
   for (let i = 0; i < data.length; i++) {
     sum += (data[i] ?? 0) / 255;
   }
-  const mean = data.length > 0 ? sum / data.length : 0;
+  const mean = sum / data.length;
   let sq = 0;
   for (let i = 0; i < data.length; i++) {
     const d = (data[i] ?? 0) / 255 - mean;
     sq += d * d;
   }
-  const std = data.length > 0 ? Math.sqrt(sq / data.length) : 0;
+  const std = Math.sqrt(sq / data.length);
   return { mean: round4(mean), std: round4(std) };
 }
 
@@ -223,9 +224,28 @@ export function packSurfacePlanes(
   normalRdo: Bc4RdoOptions = BC4_NORMAL_RDO,
   hrRdo: Bc4RdoOptions = BC4_HR_RDO,
 ): PackSurfaceResult {
+  if (typeof id !== 'string' || id.length === 0 || id.includes('\0')) {
+    throw new RangeError('packSurfacePlanes: id must be a non-empty string without NUL bytes');
+  }
+  if (!planes || typeof planes !== 'object') {
+    throw new TypeError(`packSurfacePlanes(${id}): planes must be an object`);
+  }
   const { size } = planes;
-  if (size < 8 || (size & (size - 1)) !== 0) {
+  if (!Number.isSafeInteger(size) || size < 8 || size > 65_536 || (size & (size - 1)) !== 0) {
     throw new RangeError(`packSurfacePlanes(${id}): size (${size}) must be a power of two >= 8`);
+  }
+  const expectedPixels = size * size;
+  for (const [label, buf] of [
+    ['height', planes.height],
+    ['roughness', planes.roughness],
+    ['normalX', planes.normalX],
+    ['normalY', planes.normalY],
+  ] as const) {
+    if (!(buf instanceof Uint8Array) || buf.byteLength < expectedPixels) {
+      throw new RangeError(
+        `packSurfacePlanes(${id}): ${label} plane needs >= ${expectedPixels} bytes`,
+      );
+    }
   }
 
   const hStats = computeChannelStats(planes.height);
@@ -737,14 +757,37 @@ export async function packLibrary(opts: {
   return manifest;
 }
 
+function resolveContainedPath(rootDir: string, relPath: unknown): string | null {
+  if (typeof relPath !== 'string' || relPath.length === 0 || relPath.includes('\0')) return null;
+  if (isAbsolute(relPath)) return null;
+  const resolvedRoot = resolve(rootDir);
+  const full = resolve(resolvedRoot, relPath);
+  const rel = relative(resolvedRoot, full);
+  if (!rel || rel.startsWith('..') || isAbsolute(rel)) return null;
+  return full;
+}
+
 /** Verify every committed output file referenced by `manifest.json` on disk. */
 export function verifyPackedLibrary(outDir: string): string[] {
+  if (typeof outDir !== 'string' || outDir.trim() === '') {
+    return ['Invalid output directory'];
+  }
   const errors: string[] = [];
   const manifestPath = join(outDir, 'manifest.json');
   if (!existsSync(manifestPath)) {
     return [`Missing manifest: ${manifestPath}`];
   }
-  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as SurfaceManifest;
+  let manifest: SurfaceManifest;
+  try {
+    manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as SurfaceManifest;
+  } catch (err) {
+    return [
+      `Invalid manifest JSON (${manifestPath}): ${err instanceof Error ? err.message : String(err)}`,
+    ];
+  }
+  if (!manifest || typeof manifest !== 'object' || !Array.isArray(manifest.surfaces)) {
+    return [`Invalid manifest structure (${manifestPath}): missing surfaces array`];
+  }
   const expectedIds = new Set(SURFACE_CATALOG.map((c) => c.id));
   const seenIds = new Set<string>();
   if (manifest.surfaces.length !== SURFACE_CATALOG.length) {
@@ -759,20 +802,32 @@ export function verifyPackedLibrary(outDir: string): string[] {
   let fb2kSum = 0;
 
   for (const s of manifest.surfaces) {
+    if (!s || typeof s !== 'object' || typeof s.id !== 'string') {
+      errors.push('Invalid surface entry in manifest');
+      continue;
+    }
     if (seenIds.has(s.id)) errors.push(`Duplicate surface id in manifest: ${s.id}`);
     seenIds.add(s.id);
     if (!expectedIds.has(s.id)) errors.push(`Unexpected surface id in manifest: ${s.id}`);
     if (s.licence !== 'CC0-1.0') {
       errors.push(`${s.id}: non-CC0 licence ${s.licence}`);
     }
-    const bcRefs: readonly [PackedFileRef, '1k' | '2k'][] = [
-      [s.tiers['1k'].bc.normal, '1k'],
-      [s.tiers['1k'].bc.hr, '1k'],
-      [s.tiers['2k'].bc.normal, '2k'],
-      [s.tiers['2k'].bc.hr, '2k'],
+    const bcRefs: readonly [PackedFileRef | undefined, '1k' | '2k', string][] = [
+      [s.tiers?.['1k']?.bc?.normal, '1k', '1k.bc.normal'],
+      [s.tiers?.['1k']?.bc?.hr, '1k', '1k.bc.hr'],
+      [s.tiers?.['2k']?.bc?.normal, '2k', '2k.bc.normal'],
+      [s.tiers?.['2k']?.bc?.hr, '2k', '2k.bc.hr'],
     ];
-    for (const [ref, tier] of bcRefs) {
-      const full = join(outDir, ref.path);
+    for (const [ref, tier, slot] of bcRefs) {
+      if (!ref || typeof ref !== 'object') {
+        errors.push(`${s.id}: missing manifest ref ${slot}`);
+        continue;
+      }
+      const full = resolveContainedPath(outDir, ref.path);
+      if (!full) {
+        errors.push(`${s.id}: unsafe or invalid path for ${slot}: ${String(ref.path)}`);
+        continue;
+      }
       if (!existsSync(full)) {
         errors.push(`Missing file: ${ref.path}`);
         continue;
@@ -785,7 +840,15 @@ export function verifyPackedLibrary(outDir: string): string[] {
       if (hash !== ref.sha256) {
         errors.push(`${ref.path}: sha256 mismatch`);
       }
-      const parsed = parseKtx2(bytes);
+      let parsed: ReturnType<typeof parseKtx2>;
+      try {
+        parsed = parseKtx2(bytes);
+      } catch (err) {
+        errors.push(
+          `${ref.path}: invalid KTX2 (${err instanceof Error ? err.message : String(err)})`,
+        );
+        continue;
+      }
       if (parsed.vkFormat !== VK_FORMAT_BC5_UNORM_BLOCK) {
         errors.push(`${ref.path}: vkFormat ${parsed.vkFormat} != BC5`);
       }
@@ -808,14 +871,22 @@ export function verifyPackedLibrary(outDir: string): string[] {
       else bc2kSum += bytes.byteLength;
     }
 
-    const fbRefs: readonly [PackedFileRef, '1k' | '2k'][] = [
-      [s.tiers['1k'].fallback.normal, '1k'],
-      [s.tiers['1k'].fallback.hr, '1k'],
-      [s.tiers['2k'].fallback.normal, '2k'],
-      [s.tiers['2k'].fallback.hr, '2k'],
+    const fbRefs: readonly [PackedFileRef | undefined, '1k' | '2k', string][] = [
+      [s.tiers?.['1k']?.fallback?.normal, '1k', '1k.fallback.normal'],
+      [s.tiers?.['1k']?.fallback?.hr, '1k', '1k.fallback.hr'],
+      [s.tiers?.['2k']?.fallback?.normal, '2k', '2k.fallback.normal'],
+      [s.tiers?.['2k']?.fallback?.hr, '2k', '2k.fallback.hr'],
     ];
-    for (const [ref, tier] of fbRefs) {
-      const full = join(outDir, ref.path);
+    for (const [ref, tier, slot] of fbRefs) {
+      if (!ref || typeof ref !== 'object') {
+        errors.push(`${s.id}: missing manifest ref ${slot}`);
+        continue;
+      }
+      const full = resolveContainedPath(outDir, ref.path);
+      if (!full) {
+        errors.push(`${s.id}: unsafe or invalid path for ${slot}: ${String(ref.path)}`);
+        continue;
+      }
       if (!existsSync(full)) {
         errors.push(`Missing file: ${ref.path}`);
         continue;
@@ -828,7 +899,15 @@ export function verifyPackedLibrary(outDir: string): string[] {
       if (hash !== ref.sha256) {
         errors.push(`${ref.path}: sha256 mismatch`);
       }
-      const hdr = verifyPng(bytes);
+      let hdr: ReturnType<typeof verifyPng>;
+      try {
+        hdr = verifyPng(bytes);
+      } catch (err) {
+        errors.push(
+          `${ref.path}: invalid PNG (${err instanceof Error ? err.message : String(err)})`,
+        );
+        continue;
+      }
       if (hdr.width !== ref.width || hdr.height !== ref.height || hdr.colorType !== 2) {
         errors.push(
           `${ref.path}: PNG header mismatch (${hdr.width}x${hdr.height}, ct=${hdr.colorType})`,
@@ -839,10 +918,14 @@ export function verifyPackedLibrary(outDir: string): string[] {
     }
   }
 
-  if (bc1kSum !== manifest.totals.bc1kBytes) errors.push('totals.bc1kBytes mismatch');
-  if (bc2kSum !== manifest.totals.bc2kBytes) errors.push('totals.bc2kBytes mismatch');
-  if (fb1kSum !== manifest.totals.fallback1kBytes) errors.push('totals.fallback1kBytes mismatch');
-  if (fb2kSum !== manifest.totals.fallback2kBytes) errors.push('totals.fallback2kBytes mismatch');
+  if (!manifest.totals || typeof manifest.totals !== 'object') {
+    errors.push('Invalid manifest: missing totals');
+  } else {
+    if (bc1kSum !== manifest.totals.bc1kBytes) errors.push('totals.bc1kBytes mismatch');
+    if (bc2kSum !== manifest.totals.bc2kBytes) errors.push('totals.bc2kBytes mismatch');
+    if (fb1kSum !== manifest.totals.fallback1kBytes) errors.push('totals.fallback1kBytes mismatch');
+    if (fb2kSum !== manifest.totals.fallback2kBytes) errors.push('totals.fallback2kBytes mismatch');
+  }
 
   if (bc1kSum >= BUDGET_1K_MAX_BYTES) {
     errors.push(`1K BC total ${bc1kSum} bytes exceeds 12 MB budget (${BUDGET_1K_MAX_BYTES})`);
