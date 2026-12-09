@@ -6,6 +6,7 @@ import { checkImports } from './imports.ts';
 import { checkLayers } from './layers.ts';
 import { checkLockfile } from './lockfile.ts';
 import { checkModels } from './models.ts';
+import { checkTestPerfNow } from './perf-now.ts';
 import { readTasks } from './tasks.ts';
 import { checkWgsl } from './wgsl.ts';
 import { readWorkspace } from './workspace.ts';
@@ -21,6 +22,7 @@ export function runAll(root: string): string[] {
     ...checkLockfile(root),
     ...checkDecisions(root),
     ...checkModels(root),
+    ...checkTestPerfNow(root),
   ];
 }
 
@@ -33,6 +35,6 @@ if (import.meta.main) {
     process.exit(1);
   }
   console.log(
-    'repo checks passed: layers, imports, determinism, task files, wgsl, lockfile, decisions, models',
+    'repo checks passed: layers, imports, determinism, task files, wgsl, lockfile, decisions, models, perf-now',
   );
 }
