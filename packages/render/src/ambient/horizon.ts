@@ -246,10 +246,13 @@ export class HorizonOcclusionBaker {
       ],
     });
     const cpass = encoder.beginComputePass({ label: 'ambient horizon bake' });
-    cpass.setPipeline(this.#pipeline);
-    cpass.setBindGroup(0, bg);
-    cpass.dispatchWorkgroups(Math.ceil(w / 8), Math.ceil(h / 8));
-    cpass.end();
+    try {
+      cpass.setPipeline(this.#pipeline);
+      cpass.setBindGroup(0, bg);
+      cpass.dispatchWorkgroups(Math.ceil(w / 8), Math.ceil(h / 8));
+    } finally {
+      cpass.end();
+    }
   }
 
   destroy(): void {

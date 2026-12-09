@@ -51,13 +51,18 @@ fn packAoDepth(ao: f32, linZ: f32) -> u32 {
   return pack2x16float(vec2<f32>(clamp(ao, 0.0, 1.0), clamp(linZ, 0.0, MAX_PACKED_DEPTH_M)));
 }
 
+fn safeNormalize3(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
+  let l2 = dot(v, v);
+  return select(fallback, v * inverseSqrt(max(l2, 1e-12)), l2 > 1e-10);
+}
+
 @compute @workgroup_size(8, 8)
 fn csGtao(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (gid.x >= cfg.dims.x || gid.y >= cfg.dims.y) {
     return;
   }
   let fullSizeI = vec2<i32>(i32(cfg.dims.z), i32(cfg.dims.w));
-  let maxFull = fullSizeI - vec2<i32>(1);
+  let maxFull = max(fullSizeI - vec2<i32>(1), vec2<i32>(0));
   // Checkerboard-free texel center inside the 2x2 internal footprint.
   let centerFull = min(vec2<i32>(gid.xy * 2u), maxFull);
   let centerDepth = textureLoad(depthTex, centerFull, 0);
@@ -75,7 +80,10 @@ fn csGtao(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 
   // Hoist unprojection affine transform once per thread (saves ~72 ALU ops across 9 taps).
-  let invFull = vec2<f32>(1.0 / f32(cfg.dims.z), 1.0 / f32(cfg.dims.w));
+  let invFull = vec2<f32>(
+    1.0 / max(1.0, f32(cfg.dims.z)),
+    1.0 / max(1.0, f32(cfg.dims.w)),
+  );
   let invFa = cfg.camRightAndInvFa.w;
   let invF = cfg.camUpAndInvF.w;
   let scaleX = 2.0 * invFull.x * invFa;
@@ -89,14 +97,17 @@ fn csGtao(@builtin(global_invocation_id) gid: vec3<u32>) {
     (centerFullF.y * scaleY + biasY) * linZ,
     linZ,
   );
-  let V = normalize(-P);
+  let V = safeNormalize3(-P, vec3<f32>(0.0, 0.0, -1.0));
   let nr = textureLoad(normalRoughTex, centerFull, 0);
   let nWorld = octDecode(nr.rg);
-  let N = normalize(vec3<f32>(
-    dot(nWorld, cfg.camRightAndInvFa.xyz),
-    dot(nWorld, cfg.camUpAndInvF.xyz),
-    dot(nWorld, cfg.camFwdAndF.xyz),
-  ));
+  let N = safeNormalize3(
+    vec3<f32>(
+      dot(nWorld, cfg.camRightAndInvFa.xyz),
+      dot(nWorld, cfg.camUpAndInvF.xyz),
+      dot(nWorld, cfg.camFwdAndF.xyz),
+    ),
+    vec3<f32>(0.0, 0.0, -1.0),
+  );
 
   let radiusM = cfg.radiusParams.x;
   let radiusM2 = radiusM * radiusM;
@@ -130,8 +141,18 @@ fn csGtao(@builtin(global_invocation_id) gid: vec3<u32>) {
     let dirStepFull = vec2<f32>(omega.x, -omega.y);
 
     let dirVec = vec3<f32>(omega.x, omega.y, 0.0);
-    let orthoDir = normalize(dirVec - dot(dirVec, V) * V);
-    let sliceAxis = normalize(cross(orthoDir, V));
+    let orthoRaw = dirVec - dot(dirVec, V) * V;
+    let orthoLen2 = dot(orthoRaw, orthoRaw);
+    if (orthoLen2 <= 1e-10) {
+      continue;
+    }
+    let orthoDir = orthoRaw * inverseSqrt(max(orthoLen2, 1e-12));
+    let sliceAxisRaw = cross(orthoDir, V);
+    let sliceAxisLen2 = dot(sliceAxisRaw, sliceAxisRaw);
+    if (sliceAxisLen2 <= 1e-10) {
+      continue;
+    }
+    let sliceAxis = sliceAxisRaw * inverseSqrt(max(sliceAxisLen2, 1e-12));
     let projN = N - sliceAxis * dot(N, sliceAxis);
     let projNLen = length(projN);
     if (projNLen <= 1e-4) {
@@ -238,7 +259,12 @@ fn csGtao(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   let rawAo = select(1.0, clamp(visSum / weightSum, 0.0, 1.0), weightSum > 1e-4);
   let distFade = smoothstep(fadeStart, fadeEnd, linZ);
-  let gradedAo = select(pow(rawAo, cfg.grading.x), rawAo, abs(cfg.grading.x - 1.0) < 1e-3);
+  let powAo = select(
+    0.0,
+    pow(max(rawAo, 1e-6), max(cfg.grading.x, 0.01)),
+    rawAo > 1e-6,
+  );
+  let gradedAo = select(powAo, rawAo, abs(cfg.grading.x - 1.0) < 1e-3);
   let ao = mix(gradedAo, 1.0, distFade);
   textureStore(packedOut, vec2<i32>(gid.xy), vec4<u32>(packAoDepth(ao, linZ), 0u, 0u, 0u));
 }
@@ -255,7 +281,7 @@ fn csTemporalBilateral(
   @builtin(workgroup_id) wid: vec3<u32>,
 ) {
   let halfSizeI = vec2<i32>(i32(cfg.dims.x), i32(cfg.dims.y));
-  let maxHalf = halfSizeI - vec2<i32>(1);
+  let maxHalf = max(halfSizeI - vec2<i32>(1), vec2<i32>(0));
   let tileOrigin = vec2<i32>(wid.xy * 8u) - vec2<i32>(1);
 
   // Uniform cooperative load + unpack of all 100 texels before barrier (no divergent early exit).
@@ -310,15 +336,17 @@ fn csTemporalBilateral(
   var finalAo = spatialAo;
 
   if ((cfg.controls.w & 1u) != 0u) {
-    let maxFull = vec2<i32>(i32(cfg.dims.z) - 1, i32(cfg.dims.w) - 1);
+    let maxFull = max(vec2<i32>(i32(cfg.dims.z) - 1, i32(cfg.dims.w) - 1), vec2<i32>(0));
     let fullCoord = min(coord * 2, maxFull);
     let motion = textureLoad(motionTex, fullCoord, 0).rg;
-    let halfSizeF = vec2<f32>(halfSizeI);
+    let halfSizeF = max(vec2<f32>(halfSizeI), vec2<f32>(1.0));
     let uv = (vec2<f32>(coord) + vec2<f32>(0.5)) / halfSizeF;
     var prevUv = uv - motion;
     // Compatibility with render-taa MOTION_CLEAR_VALUE = (2, 2): fall back to static depth reprojection.
     if (abs(motion.x) >= 1.5 || abs(motion.y) >= 1.5) {
-      let fullUv = (vec2<f32>(fullCoord) + vec2<f32>(0.5)) / vec2<f32>(f32(cfg.dims.z), f32(cfg.dims.w));
+      let fullUv =
+        (vec2<f32>(fullCoord) + vec2<f32>(0.5)) /
+        max(vec2<f32>(f32(cfg.dims.z), f32(cfg.dims.w)), vec2<f32>(1.0));
       let ndcX = fullUv.x * 2.0 - 1.0 - frame.jitter.x;
       let ndcY = 1.0 - fullUv.y * 2.0 - frame.jitter.y;
       let camRel =

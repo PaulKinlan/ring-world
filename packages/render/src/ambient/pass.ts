@@ -594,13 +594,14 @@ export class AmbientPass implements RenderPass {
       const ambientOut = externalAmbient ?? this.#fallbackAmbientView;
       if (!this.#skipR8Blit && ambientOut) {
         this.#blitAttachment.view = ambientOut;
-        const rpass = ctx.encoder.beginRenderPass(this.#blitPassDesc);
+        let rpass: GPURenderPassEncoder | null = null;
         try {
+          rpass = ctx.encoder.beginRenderPass(this.#blitPassDesc);
           rpass.setPipeline(this.#blitPipeline);
           rpass.setBindGroup(0, blitBgs[curr]);
           rpass.draw(3);
         } finally {
-          rpass.end();
+          rpass?.end();
           this.#blitAttachment.view = undefined as unknown as GPUTextureView;
         }
       }
