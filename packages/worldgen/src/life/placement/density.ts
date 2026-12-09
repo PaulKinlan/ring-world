@@ -31,6 +31,11 @@ import {
 import type { ProvinceCarve } from '../../water/carve/prepare.ts';
 import { gullyDepth } from '../../water/carve/streams.ts';
 import { type CarveSet, carveInSet, carvePoint, emptyWaterInfo } from '../../water/carve/valley.ts';
+import {
+  getLifePass2Kernel,
+  type LifePass2Kernel,
+  MAX_LIFE_HABITAT_BATCH,
+} from '../wasm/runtime.ts';
 import type { PlacementNoiseKernel } from './wasm/runtime.ts';
 
 /**
@@ -300,6 +305,8 @@ export interface CompiledPlantSpecies {
   readonly attrSeed: number;
   /** Non-zero if MaterialId is listed in `data.materials` (indexed by MaterialId). */
   readonly allowedMat: Uint8Array;
+  /** Bitmask for fast Pass-2 WASM material filtering (`1=snow, 2=rock, 4=sand, 8=grass`). */
+  readonly allowedMatMask: number;
   /** Non-zero if province style `i` in `ctx.provinceStyles` is listed in `data.provinceStyles`. */
   readonly allowedProv: Uint8Array;
   /** Upper bound on `speciesDensity * PLANT_CELL_AREA_M2` for fast rejection sampling. */
@@ -408,6 +415,13 @@ export function getPlantContext(ctx: RingContext): PlantContext {
       ? densityPerM2 * maxMatCover * MAX_AFFINITY_GAIN * maxClumpGain * PLANT_CELL_AREA_M2
       : 0;
 
+    const ids = ctx.materialIds;
+    const allowedMatMask =
+      (allowedMat[ids.snow] ? 1 : 0) |
+      (allowedMat[ids.rock] ? 2 : 0) |
+      (allowedMat[ids.sand] ? 4 : 0) |
+      (allowedMat[ids.grass] ? 8 : 0);
+
     compiled.push({
       index: i,
       isTree,
@@ -421,6 +435,7 @@ export function getPlantContext(ctx: RingContext): PlantContext {
       cellSeed: seed32(deriveSeed(plantSeed64, 'cell', sp.id)),
       attrSeed: seed32(deriveSeed(plantSeed64, 'attr', sp.id)),
       allowedMat,
+      allowedMatMask,
       allowedProv,
       maxCellProb,
       maxMatCover,
@@ -1660,10 +1675,23 @@ function isOutsideSingleCellGullyBand(
   sAbs: number,
   u: number,
   bandHalfM: number,
+  pass2Kernel?: LifePass2Kernel | null,
 ): boolean {
   const p = fast.block as ProvinceCarve;
   const lx = sAbs - p.originS + fast.sShift - fast.cellOriginX;
   const ly = u - p.originU - fast.cellOriginY;
+  if (pass2Kernel) {
+    return (
+      pass2Kernel.isOutsideGullyBand(
+        lx,
+        ly,
+        fast.gullyNegEy,
+        fast.gullyEx,
+        fast.gullySeed,
+        bandHalfM,
+      ) !== 0
+    );
+  }
   const c = lx * fast.gullyNegEy + ly * fast.gullyEx;
   const line = Math.floor(c * INV_GULLY_SPACING_M);
   const jitter = ((hash2(fast.gullySeed, line, 7) >>> 0) * INV_2_32 - 0.5) * 0.4;
@@ -1716,6 +1744,126 @@ function evalCarveFast(fast: TileCarveFast, sAbs: number, u: number, base: numbe
 }
 
 /**
+ * Batch evaluate expected tree density (`trees/m^2`) for `speciesIndex` over `count` terrain
+ * samples `(h, slope, uAbs, provWeight, provCover, coverNoiseFactor, clumpFactor, surfaceM)`
+ * packed at stride `8` in `inputs`. Uses `life-pass2-kernel` WASM when available (`0`-ULP parity
+ * with `speciesDensity`), falling back cleanly to pure TypeScript.
+ */
+export function evalSpeciesHabitatBatch(
+  ctx: RingContext,
+  speciesIndex: number,
+  inputs: Float64Array,
+  count: number,
+  out: Float64Array,
+): void {
+  const pctx = getPlantContext(ctx);
+  if (!Number.isInteger(speciesIndex) || speciesIndex < 0 || speciesIndex >= pctx.species.length) {
+    throw new RangeError(
+      `evalSpeciesHabitatBatch: speciesIndex ${speciesIndex} out of range [0, ${pctx.species.length})`,
+    );
+  }
+  const n = Math.max(0, Math.min(count | 0, Math.floor(inputs.length / 8), out.length));
+  if (n === 0) return;
+  const sp = pctx.species[speciesIndex] as CompiledPlantSpecies;
+  if (!sp.isTree) {
+    out.fill(0, 0, n);
+    return;
+  }
+
+  const pass2 = getLifePass2Kernel();
+  if (pass2) {
+    ensureLifePass2RingParams(ctx, pass2);
+    pass2.ensureSpeciesParams(
+      ctx.ringKey,
+      sp.index,
+      sp.altMinM,
+      sp.altMaxM,
+      sp.altEdgeM,
+      sp.data.waterAffinity,
+      sp.slopeMaxRise,
+      sp.allowedMatMask,
+    );
+    let offset = 0;
+    while (offset < n) {
+      const chunk = Math.min(MAX_LIFE_HABITAT_BATCH, n - offset);
+      pass2.batchInF64.set(inputs.subarray(offset * 8, (offset + chunk) * 8));
+      pass2.evalSpeciesHabitatBatch(chunk, sp.densityPerM2);
+      out.set(pass2.batchOutF64.subarray(0, chunk), offset);
+      offset += chunk;
+    }
+    return;
+  }
+
+  const ids = ctx.materialIds;
+  const slope085 = sp.slopeMaxRise * 0.85;
+  for (let i = 0; i < n; i++) {
+    const base = i * 8;
+    const h = inputs[base] as number;
+    const slope = inputs[base + 1] as number;
+    if (h <= ctx.waterLevelM || h < sp.altMinM || h > sp.altMaxM || slope > sp.slopeMaxRise) {
+      out[i] = 0;
+      continue;
+    }
+    const provWeight = inputs[base + 3] as number;
+    const provCover = inputs[base + 4] as number;
+    if (provWeight <= 0 || provCover <= 0) {
+      out[i] = 0;
+      continue;
+    }
+    const uAbs = inputs[base + 2] as number;
+    const surfaceM = inputs[base + 7] as number;
+    const matId = classifyMaterial(ctx, h, slope, uAbs, surfaceM);
+    if (matId === ids.water || matId === ids.foundation || sp.allowedMat[matId] === 0) {
+      out[i] = 0;
+      continue;
+    }
+    const matFactor = materialCoverFactor(ctx, matId);
+    const coverSlopeFactor = 1 - smoothstep(0.45, 1.15, slope);
+    const coverAltFactor = 1 - smoothstep(1400, 2100, h);
+    const shoreFactor = 0.55 + 0.45 * smoothstep(0, 6, h);
+    const coverNoiseFactor = inputs[base + 5] as number;
+    const cover = clamp(
+      provCover * matFactor * coverSlopeFactor * coverAltFactor * shoreFactor * coverNoiseFactor,
+      0,
+      1,
+    );
+    if (cover <= 0) {
+      out[i] = 0;
+      continue;
+    }
+    const spSlopeFade = 1 - smoothstep(slope085, sp.slopeMaxRise, slope);
+    let spAltFade = 1;
+    if (sp.altEdgeM > 0) {
+      spAltFade =
+        smoothstep(sp.altMinM, sp.altMinM + sp.altEdgeM, h) *
+        (1 - smoothstep(sp.altMaxM - sp.altEdgeM, sp.altMaxM, h));
+    }
+    const wetness = (1 - smoothstep(0, 60, h)) * 0.9 - smoothstep(350, 1400, h) * 0.85;
+    const affDiff = wetness - sp.data.waterAffinity;
+    const affMatch = clamp(1 - (affDiff < 0 ? -affDiff : affDiff) * 0.5, 0, 1);
+    const affinityFactor = 0.65 + 0.55 * affMatch;
+    const altAff = spAltFade * affinityFactor;
+    const clumpFactor = inputs[base + 6] as number;
+    out[i] = sp.densityPerM2 * provWeight * cover * spSlopeFade * altAff * clumpFactor;
+  }
+}
+
+/** Populate `LifePass2Kernel` ring-invariant material cover & water constants cleanly. */
+export function ensureLifePass2RingParams(ctx: RingContext, pass2Kernel: LifePass2Kernel): void {
+  const ids = ctx.materialIds;
+  pass2Kernel.ensureRingParams(
+    ctx.ringKey,
+    ctx.builderSeaOffset,
+    ctx.waterLevelM,
+    ctx.foundationBandM,
+    materialCoverFactor(ctx, ids.snow),
+    materialCoverFactor(ctx, ids.rock),
+    materialCoverFactor(ctx, ids.sand),
+    materialCoverFactor(ctx, ids.grass),
+  );
+}
+
+/**
  * Pass 2 terrain evaluation: evaluates center ground/water first, then `dhds` before `dhdu`,
  * rejecting early on height, submerged river/lake surface, altitude, best material, and `dhds`
  * slope bounds before computing `dhdu`. Uses a hoisted tile `CarveSet`, active-site Voronoi
@@ -1737,7 +1885,22 @@ export function evalCellTerrainProb(
   bounds?: TileProvinceBounds,
   kernel?: PlacementNoiseKernel | null,
   carveFast?: TileCarveFast,
+  pass2Kernel: LifePass2Kernel | null = null,
 ): number {
+  const pass2 = pass2Kernel;
+  if (pass2) {
+    ensureLifePass2RingParams(ctx, pass2);
+    pass2.ensureSpeciesParams(
+      ctx.ringKey,
+      sp.index,
+      sp.altMinM,
+      sp.altMaxM,
+      sp.altEdgeM,
+      sp.data.waterAffinity,
+      sp.slopeMaxRise,
+      sp.allowedMatMask,
+    );
+  }
   const interiorS = nS >= 1 && nS < TILE_BASE_M - 1;
   const sAbs = nTs0 * TILE_BASE_M + nS;
   let singleStyle = bounds ? bounds.singleStyle : -1;
@@ -1882,7 +2045,7 @@ export function evalCellTerrainProb(
       stencilNoGully = true;
     } else if (
       carveFast.mode === 2 &&
-      isOutsideSingleCellGullyBand(carveFast, sAbs, u, GULLY_STENCIL_BAND_HALF_M)
+      isOutsideSingleCellGullyBand(carveFast, sAbs, u, GULLY_STENCIL_BAND_HALF_M, pass2)
     ) {
       h = baseCenter;
       stencilNoGully = true;
@@ -1900,56 +2063,66 @@ export function evalCellTerrainProb(
     if (h < surfaceM) return -1;
   }
 
-  const coverAltFactor = h <= 1400 ? 1 : 1 - smoothstep(1400, 2100, h);
-  if (coverAltFactor <= 0) return -1;
-  const shoreFactor = h >= 6 ? 1 : 0.55 + 0.45 * smoothstep(0, 6, h);
+  let coverAltFactor = 0;
+  let shoreFactor = 0;
   let spAltFade = 1;
-  if (sp.altEdgeM > 0) {
-    const lowEnd = sp.altMinM + sp.altEdgeM;
-    const highStart = sp.altMaxM - sp.altEdgeM;
-    if (h < lowEnd || h > highStart) {
-      spAltFade =
-        (h < lowEnd ? smoothstep(sp.altMinM, lowEnd, h) : 1) *
-        (h > highStart ? 1 - smoothstep(highStart, sp.altMaxM, h) : 1);
-    }
-  }
-  const wetness =
-    (h < 60 ? (1 - smoothstep(0, 60, h)) * 0.9 : 0) -
-    (h > 350 ? smoothstep(350, 1400, h) * 0.85 : 0);
-  const affDiff = wetness - sp.data.waterAffinity;
-  const affMatch = clamp(1 - (affDiff < 0 ? -affDiff : affDiff) * 0.5, 0, 1);
-  const affinityFactor = 0.65 + 0.55 * affMatch;
-
+  let affinityFactor = 0;
   let snowLineM = 1100;
-  if (h >= 650 && uAbs > 0.75) {
-    snowLineM = 1100 - 450 * smoothstep(0.75, 1.0, uAbs);
-  }
   let bestMatForH = 0;
+  let baseCovAfterH = 0;
+  let baseProbAfterH = 0;
   const ids = ctx.materialIds;
-  if (h >= snowLineM && sp.allowedMat[ids.snow] !== 0) {
-    const c = materialCoverFactor(ctx, ids.snow);
-    if (c > bestMatForH) bestMatForH = c;
-  }
-  if (sp.allowedMat[ids.rock] !== 0) {
-    const c = materialCoverFactor(ctx, ids.rock);
-    if (c > bestMatForH) bestMatForH = c;
-  }
-  if (h < 700) {
-    if (h <= 18 && sp.allowedMat[ids.sand] !== 0) {
-      const c = materialCoverFactor(ctx, ids.sand);
-      if (c > bestMatForH) bestMatForH = c;
-    }
-    if (sp.allowedMat[ids.grass] !== 0) {
-      const c = materialCoverFactor(ctx, ids.grass);
-      if (c > bestMatForH) bestMatForH = c;
-    }
-  }
-  if (bestMatForH <= 0) return -1;
 
-  const baseCovAfterH = preCover * coverAltFactor * shoreFactor;
-  const baseProbAfterH = preWeight * spAltFade * affinityFactor;
-  const upperAfterH = baseProbAfterH * Math.min(1, baseCovAfterH * bestMatForH);
-  if (uAccept >= upperAfterH) return -1;
+  if (pass2) {
+    if (pass2.evalPostH(h, uAbs, uAccept, preWeight, preCover) === 0) return -1;
+  } else {
+    coverAltFactor = h <= 1400 ? 1 : 1 - smoothstep(1400, 2100, h);
+    if (coverAltFactor <= 0) return -1;
+    shoreFactor = h >= 6 ? 1 : 0.55 + 0.45 * smoothstep(0, 6, h);
+    if (sp.altEdgeM > 0) {
+      const lowEnd = sp.altMinM + sp.altEdgeM;
+      const highStart = sp.altMaxM - sp.altEdgeM;
+      if (h < lowEnd || h > highStart) {
+        spAltFade =
+          (h < lowEnd ? smoothstep(sp.altMinM, lowEnd, h) : 1) *
+          (h > highStart ? 1 - smoothstep(highStart, sp.altMaxM, h) : 1);
+      }
+    }
+    const wetness =
+      (h < 60 ? (1 - smoothstep(0, 60, h)) * 0.9 : 0) -
+      (h > 350 ? smoothstep(350, 1400, h) * 0.85 : 0);
+    const affDiff = wetness - sp.data.waterAffinity;
+    const affMatch = clamp(1 - (affDiff < 0 ? -affDiff : affDiff) * 0.5, 0, 1);
+    affinityFactor = 0.65 + 0.55 * affMatch;
+
+    if (h >= 650 && uAbs > 0.75) {
+      snowLineM = 1100 - 450 * smoothstep(0.75, 1.0, uAbs);
+    }
+    if (h >= snowLineM && sp.allowedMat[ids.snow] !== 0) {
+      const c = materialCoverFactor(ctx, ids.snow);
+      if (c > bestMatForH) bestMatForH = c;
+    }
+    if (sp.allowedMat[ids.rock] !== 0) {
+      const c = materialCoverFactor(ctx, ids.rock);
+      if (c > bestMatForH) bestMatForH = c;
+    }
+    if (h < 700) {
+      if (h <= 18 && sp.allowedMat[ids.sand] !== 0) {
+        const c = materialCoverFactor(ctx, ids.sand);
+        if (c > bestMatForH) bestMatForH = c;
+      }
+      if (sp.allowedMat[ids.grass] !== 0) {
+        const c = materialCoverFactor(ctx, ids.grass);
+        if (c > bestMatForH) bestMatForH = c;
+      }
+    }
+    if (bestMatForH <= 0) return -1;
+
+    baseCovAfterH = preCover * coverAltFactor * shoreFactor;
+    baseProbAfterH = preWeight * spAltFade * affinityFactor;
+    const upperAfterH = baseProbAfterH * Math.min(1, baseCovAfterH * bestMatForH);
+    if (uAccept >= upperAfterH) return -1;
+  }
 
   // Evaluate dhds first: since slope >= |dhds|, we can reject steep cliffs or low-slope-cover cells
   // before evaluating dhdu.
@@ -2131,37 +2304,42 @@ export function evalCellTerrainProb(
       : carveSet
         ? carveInSet(carveSet, sAbsM, u, bM, true, null)
         : carvePoint(ctx, tsM, sM, u, bM, true, null);
-  const dhds = (hPlusS - hMinusS) * 0.5;
-  const absDhds = dhds < 0 ? -dhds : dhds;
-  if (absDhds > sp.slopeMaxRise) return -1;
+  let dhds = 0;
+  if (pass2) {
+    if (pass2.evalDhdsUpper(hPlusS, hMinusS, h, uAccept) === 0) return -1;
+  } else {
+    dhds = (hPlusS - hMinusS) * 0.5;
+    const absDhds = dhds < 0 ? -dhds : dhds;
+    if (absDhds > sp.slopeMaxRise) return -1;
 
-  if (absDhds > 0.35 || sp.slopeMaxRise > 0) {
-    const covSlopeUB = absDhds <= 0.45 ? 1 : 1 - smoothstep(0.45, 1.15, absDhds);
-    const spSlopeUB =
-      absDhds <= sp.slopeMaxRise * 0.85
-        ? 1
-        : 1 - smoothstep(sp.slopeMaxRise * 0.85, sp.slopeMaxRise, absDhds);
-    let matUB = bestMatForH;
-    if (absDhds >= 0.55) {
-      matUB = 0;
-      if (h >= snowLineM && sp.allowedMat[ids.snow] !== 0) {
-        const c = materialCoverFactor(ctx, ids.snow);
-        if (c > matUB) matUB = c;
+    if (absDhds > 0.35 || sp.slopeMaxRise > 0) {
+      const covSlopeUB = absDhds <= 0.45 ? 1 : 1 - smoothstep(0.45, 1.15, absDhds);
+      const spSlopeUB =
+        absDhds <= sp.slopeMaxRise * 0.85
+          ? 1
+          : 1 - smoothstep(sp.slopeMaxRise * 0.85, sp.slopeMaxRise, absDhds);
+      let matUB = bestMatForH;
+      if (absDhds >= 0.55) {
+        matUB = 0;
+        if (h >= snowLineM && sp.allowedMat[ids.snow] !== 0) {
+          const c = materialCoverFactor(ctx, ids.snow);
+          if (c > matUB) matUB = c;
+        }
+        if (sp.allowedMat[ids.rock] !== 0) {
+          const c = materialCoverFactor(ctx, ids.rock);
+          if (c > matUB) matUB = c;
+        }
+      } else if (absDhds >= 0.35 && h <= 18 && bestMatForH === materialCoverFactor(ctx, ids.sand)) {
+        matUB = sp.allowedMat[ids.rock] !== 0 ? materialCoverFactor(ctx, ids.rock) : 0;
+        if (sp.allowedMat[ids.grass] !== 0) {
+          const gc = materialCoverFactor(ctx, ids.grass);
+          if (gc > matUB) matUB = gc;
+        }
       }
-      if (sp.allowedMat[ids.rock] !== 0) {
-        const c = materialCoverFactor(ctx, ids.rock);
-        if (c > matUB) matUB = c;
-      }
-    } else if (absDhds >= 0.35 && h <= 18 && bestMatForH === materialCoverFactor(ctx, ids.sand)) {
-      matUB = sp.allowedMat[ids.rock] !== 0 ? materialCoverFactor(ctx, ids.rock) : 0;
-      if (sp.allowedMat[ids.grass] !== 0) {
-        const gc = materialCoverFactor(ctx, ids.grass);
-        if (gc > matUB) matUB = gc;
-      }
+      const upperAfterDhds =
+        baseProbAfterH * Math.min(1, baseCovAfterH * matUB * covSlopeUB) * spSlopeUB;
+      if (uAccept >= upperAfterDhds) return -1;
     }
-    const upperAfterDhds =
-      baseProbAfterH * Math.min(1, baseCovAfterH * matUB * covSlopeUB) * spSlopeUB;
-    if (uAccept >= upperAfterDhds) return -1;
   }
 
   const uP = u + 1;
@@ -2290,6 +2468,9 @@ export function evalCellTerrainProb(
       : carveSet
         ? carveInSet(carveSet, sAbs, uM, bMU, true, null)
         : carvePoint(ctx, nTs0, nS, uM, bMU, true, null);
+  if (pass2) {
+    return pass2.evalFinalAccept(hPlusU, hMinusU, h, uAbs, uAccept, surfaceM);
+  }
   const dhdu = (hPlusU - hMinusU) * 0.5;
   const slope = Math.sqrt(dhds * dhds + dhdu * dhdu);
   if (slope > sp.slopeMaxRise) return -1;
