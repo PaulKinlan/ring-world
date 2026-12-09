@@ -423,4 +423,75 @@ describe('sim-fauna (?flags=fauna)', () => {
       expect(ts0Val).toBeLessThan(ringTiles);
     }
   });
+
+  it('resets runtime on flag-disable/degenerate ring, avoids NaN seasonPhaseAt reload thrash, and guards triggerFaunaScatter & narrow-ring steering (#1751)', () => {
+    const spec = makeSpec('small', 'fauna-1751');
+    const world = createWorld([SIM_FAUNA_FLAG]);
+    setFaunaGroundProvider(world, makeFlatLandGround(20));
+    setRing(world, spec, { ts0: 20, s: 16, u: 0, h: 22 }, [0, 0]);
+    world.clock.timeS = 43_200;
+    stepOnce(world, 1 / 60);
+
+    const beforeDisable = getFaunaState(world);
+    expect(beforeDisable).not.toBeNull();
+    expect(triggerFaunaScatter(world, world.view.pos, 400)).toBeGreaterThan(0);
+    expect(getFaunaState(world)?.scatterCount).toBeGreaterThan(0);
+
+    // 1. Disabling ?flags=fauna and ticking clears stale runtime (scatterCount, creatures, lastPlayerPos).
+    world.flags = new Set();
+    stepFauna(world, 1 / 60);
+    world.flags = new Set([SIM_FAUNA_FLAG]);
+    // Before next tick, runtime should already be cleared (not exposing stale pre-disable state).
+    expect(getFaunaState(world)).toBeNull();
+    stepOnce(world, 1 / 60);
+    expect(getFaunaState(world)?.scatterCount).toBe(0);
+
+    // 2. Degenerate ring clears prior runtime and triggerFaunaScatter returns 0 instead of throwing RangeError.
+    const badRing = { ...spec, circumferenceM: 0 };
+    world.ring = badRing;
+    expect(() => triggerFaunaScatter(world, world.view.pos, 80)).not.toThrow();
+    expect(triggerFaunaScatter(world, world.view.pos, 80)).toBe(0);
+    stepFauna(world, 1 / 60);
+    world.ring = spec;
+    expect(getFaunaState(world)).toBeNull();
+
+    // 3. Non-finite dayLengthS must not produce NaN seasonBucket causing every-tick 9-cell reload thrash.
+    if (spec.light.kind === 'orbital') {
+      const nanLightSpec: RingSpec = {
+        ...spec,
+        light: {
+          ...spec.light,
+          orbit: { ...spec.light.orbit, dayLengthS: Number.NaN },
+        },
+      };
+      const wNan = createWorld([SIM_FAUNA_FLAG]);
+      setFaunaGroundProvider(wNan, makeFlatLandGround(20));
+      setRing(wNan, nanLightSpec, { ts0: 20, s: 16, u: 0, h: 22 }, [0, 0]);
+      wNan.clock.timeS = 1000;
+      stepOnce(wNan, 1 / 60);
+      const startled = triggerFaunaScatter(wNan, wNan.view.pos, 400);
+      expect(startled).toBeGreaterThan(0);
+      const countBefore = getFaunaState(wNan)?.creatureCount ?? 0;
+      expect(countBefore).toBeGreaterThan(0);
+      // Record creature 0's s before ticking; if reloadLocalHerds thrashes on NaN seasonBucket,
+      // scatter/flee state is wiped and creatures respawn at initial positions every tick.
+      const snapA = getFaunaState(wNan);
+      const c0Before = snapA ? (snapA.creatures.s[0] as number) : 0;
+      stepOnce(wNan, 1 / 60);
+      const snapB = getFaunaState(wNan);
+      expect(snapB).not.toBeNull();
+      // With valid finite seasonBucket, creature 0 steps forward instead of resetting to spawn pos.
+      expect(snapB?.creatures.s[0]).not.toBe(c0Before);
+    }
+
+    // 4. writeNormalizedTileS guards non-finite ts0/rawS and tilesAround0 <= 0 cleanly.
+    const ts0Arr = new Float64Array(1);
+    const sArr = new Float32Array(1);
+    writeNormalizedTileS(ts0Arr, sArr, 0, Number.NaN, Number.POSITIVE_INFINITY, 1024);
+    expect(Number.isFinite(ts0Arr[0])).toBe(true);
+    expect(Number.isFinite(sArr[0])).toBe(true);
+    writeNormalizedTileS(ts0Arr, sArr, 0, 5, 10, 0);
+    expect(Number.isFinite(ts0Arr[0])).toBe(true);
+    expect(Number.isFinite(sArr[0])).toBe(true);
+  });
 });

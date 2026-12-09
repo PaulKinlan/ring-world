@@ -68,8 +68,13 @@ export function writeNormalizedTileS(
   rawS: number,
   tilesAround0: number,
 ): void {
-  let nextTs0 = ts0;
-  let nextS = rawS;
+  if (!Number.isFinite(tilesAround0) || tilesAround0 <= 0) {
+    ts0Arr[idx] = 0;
+    sArr[idx] = 0;
+    return;
+  }
+  let nextTs0 = Number.isFinite(ts0) ? floorMod(ts0, tilesAround0) : 0;
+  let nextS = Number.isFinite(rawS) ? rawS : 0;
   if (nextS < 0 || nextS >= TILE_BASE_M) {
     const carry = Math.floor(nextS / TILE_BASE_M);
     nextS = floorMod(nextS, TILE_BASE_M);
@@ -82,7 +87,7 @@ export function writeNormalizedTileS(
   } else if (f32S < 0 || !Number.isFinite(f32S)) {
     f32S = 0;
   }
-  ts0Arr[idx] = nextTs0;
+  ts0Arr[idx] = Number.isFinite(nextTs0) ? nextTs0 : 0;
   sArr[idx] = f32S;
 }
 
@@ -122,7 +127,7 @@ function advanceHerdsInPlace(
       tilesAround0,
     );
     const nextU = (herds.anchorU[hIdx] as number) + Math.sin(hd) * driftSpeed * dtS;
-    const boundU = halfWidthM - 8;
+    const boundU = Math.max(0, halfWidthM - 8);
     if (nextU < -boundU || nextU > boundU) {
       herds.headingRad[hIdx] = wrapAnglePi(-hd);
       herds.anchorU[hIdx] = Math.max(-boundU, Math.min(boundU, nextU));
@@ -314,7 +319,17 @@ function stepCreaturesInternal(
   useWasm: boolean,
 ): void {
   const n = buf.count;
-  if (n <= 0 || dtS <= 0) return;
+  if (
+    n <= 0 ||
+    !Number.isFinite(dtS) ||
+    dtS <= 0 ||
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0 ||
+    !Number.isFinite(tilesAround0) ||
+    tilesAround0 <= 0
+  ) {
+    return;
+  }
 
   advanceHerdsInPlace(herds, catalog, halfWidthM, tilesAround0, dtS);
 
