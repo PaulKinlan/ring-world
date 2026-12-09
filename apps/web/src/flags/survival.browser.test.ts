@@ -1,5 +1,7 @@
-import type { emptyViewState, RingPos, WorldAddress } from '@arcward/core';
+import { type emptyViewState, type RingPos, TILE_BASE_M, type WorldAddress } from '@arcward/core';
+import { createLightSample, lightAtInto } from '@arcward/light';
 import { ringKey, ringSpecFromName } from '@arcward/ringspec';
+import { SURVIVAL_ACTION_EVENT } from '@arcward/sim';
 import { discoverPanels, mountUi } from '@arcward/ui';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
@@ -255,5 +257,98 @@ describe('web-survival-flag Chromium integration (#1379)', () => {
     ctrl.stop();
     expect(survHost.hidden).toBe(true);
     expect(invHost.hidden).toBe(true);
+  });
+
+  it('passes absS metres to lightAtInto, guards non-finite pos/intervalMs, and clears all hazard flags on respawn (#1682)', () => {
+    const spec = ringSpecFromName('verdant-halo', { ringClass: 'ringlet' }).spec;
+    const key = ringKey(spec);
+    globalThis.localStorage?.removeItem(`arcward.survival.v1.${key}`);
+    cleanups.push(() => globalThis.localStorage?.removeItem(`arcward.survival.v1.${key}`));
+
+    // Find a daylight longitude and a shadow-night longitude on this ring at t=0.
+    const light = createLightSample();
+    let dayS = -1;
+    let nightS = -1;
+    for (let i = 0; i < 64; i++) {
+      const candS = (spec.circumferenceM * i) / 64;
+      lightAtInto(spec, candS, 0, 0, light);
+      if (dayS < 0 && light.sunVisible > 0.7) dayS = candS;
+      if (nightS < 0 && light.sunVisible < 0.1) nightS = candS;
+      if (dayS >= 0 && nightS >= 0) break;
+    }
+    expect(dayS).toBeGreaterThanOrEqual(0);
+    expect(nightS).toBeGreaterThanOrEqual(0);
+
+    let pos: RingPos = { ts0: Math.floor(dayS / TILE_BASE_M), s: dayS % TILE_BASE_M, u: 0, h: 15 };
+    let timeS = 0;
+    const fakeApp = {
+      spec,
+      flags: ['survival'],
+      readLiveView: () => ({ tick: 1, pos: { ...pos }, look: [0, 0] as const }),
+      readCurrentView: () => ({
+        pos: { ...pos },
+        look: [0, 0] as const,
+        timeS,
+        mode: 'walk' as const,
+      }),
+      onRingChange: () => () => {},
+    } as unknown as App;
+
+    const intervalSpy = vi.spyOn(globalThis, 'setInterval');
+    try {
+      const ctrl = attachSurvivalBridge(fakeApp, {
+        intervalMs: Number.NaN,
+        getGroundHeightM: () => 12,
+      });
+      cleanups.push(() => ctrl.stop());
+
+      // Non-finite intervalMs falls back to safe positive default (>= 50 ms).
+      const delay = Number(intervalSpy.mock.calls.at(-1)?.[1]);
+      expect(Number.isFinite(delay)).toBe(true);
+      expect(delay).toBeGreaterThanOrEqual(50);
+
+      // Day longitude is warmer than night longitude (would be identical if sNorm was double-divided).
+      timeS = 10;
+      const daySnap = ctrl.sampleNow();
+      pos = { ts0: Math.floor(nightS / TILE_BASE_M), s: nightS % TILE_BASE_M, u: 0, h: 15 };
+      timeS = 20;
+      const nightSnap = ctrl.sampleNow();
+      expect(daySnap.survival.ambientTempC).toBeGreaterThan(nightSnap.survival.ambientTempC);
+
+      // Non-finite pos must not poison survival telemetry.
+      pos = { ts0: Number.NaN, s: 0, u: 0, h: Number.NaN };
+      timeS = 30;
+      const badSnap = ctrl.sampleNow();
+      expect(Number.isFinite(badSnap.survival.ambientTempC)).toBe(true);
+      expect(Number.isFinite(badSnap.survival.hydration)).toBe(true);
+
+      // Drain heavily into dehydrated/hungry/chilled hazards, then trigger respawn -> all hazards clear.
+      pos = { ts0: Math.floor(nightS / TILE_BASE_M), s: nightS % TILE_BASE_M, u: 250, h: 2500 };
+      for (let step = 0; step < 30; step++) {
+        timeS += 300;
+        ctrl.sampleNow();
+      }
+      const beforeRespawn = ctrl.getSnapshot().survival;
+      expect(
+        beforeRespawn.hazards.dehydrated ||
+          beforeRespawn.hazards.hungry ||
+          beforeRespawn.hazards.chilled,
+      ).toBe(true);
+
+      document.dispatchEvent(
+        new CustomEvent(SURVIVAL_ACTION_EVENT, { detail: { action: 'respawn' } }),
+      );
+      const afterRespawn = ctrl.getSnapshot().survival;
+      expect(afterRespawn.hazards.dehydrated).toBe(false);
+      expect(afterRespawn.hazards.hungry).toBe(false);
+      expect(afterRespawn.hazards.chilled).toBe(false);
+      expect(afterRespawn.hazards.hypoxia).toBe(false);
+      expect(afterRespawn.hazards.overheated).toBe(false);
+      expect(afterRespawn.hazards.fallImpact).toBe(false);
+      expect(afterRespawn.hazards.incapacitated).toBe(false);
+      expect(afterRespawn.alert).toBe('nominal');
+    } finally {
+      intervalSpy.mockRestore();
+    }
   });
 });

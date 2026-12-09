@@ -1,7 +1,7 @@
 // Lazy-loaded `?flags=survival` M5 Survival & Inventory HUD bridge
 // (`docs/tasks/web-survival-flag.md`, `#1379`, `27-survival.md`).
 // Keeps Explore mode (`?flags=survival` off) at zero runtime cost and zero bundle overhead.
-import { deltaPosS, floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { absS, deltaPosS, type RingPos, type RingSpec } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
@@ -191,7 +191,13 @@ export function attachSurvivalBridge(
 ): SurvivalBridgeController {
   const doc = opts.doc ?? globalThis.document;
   const win = opts.win ?? globalThis.window;
-  const intervalMs = opts.intervalMs ?? SURVIVAL_POLL_MS;
+  const rawInterval = opts.intervalMs ?? SURVIVAL_POLL_MS;
+  const intervalMs =
+    rawInterval === 0
+      ? 0
+      : Number.isFinite(rawInterval) && rawInterval > 0
+        ? Math.min(2_147_483_647, Math.max(50, rawInterval))
+        : SURVIVAL_POLL_MS;
   const waterLevelM = opts.waterLevelM ?? 0;
 
   let active = true;
@@ -338,22 +344,25 @@ export function attachSurvivalBridge(
         return snapshot();
       }
       const pos = view.pos;
+      if (!isFinitePos(pos) || !Number.isFinite(spec.circumferenceM) || spec.circumferenceM <= 0) {
+        emitHud();
+        return snapshot();
+      }
       const nowTimeS = Number.isFinite(view.timeS) ? view.timeS : (lastClockS ?? 0);
       const dtS = lastClockS !== null ? Math.max(0, nowTimeS - lastClockS) : 0;
       lastClockS = nowTimeS;
 
-      const sNorm =
-        floorMod(pos.ts0 * TILE_BASE_M + pos.s, spec.circumferenceM) / spec.circumferenceM;
-      lightAtInto(spec, sNorm, pos.u, nowTimeS, lightScratch);
+      lightAtInto(spec, absS(pos), pos.u, nowTimeS, lightScratch);
 
       let sheltered = false;
-      if (shelterPos && isFinitePos(pos)) {
+      if (shelterPos) {
         const ds = deltaPosS(pos, shelterPos, spec.circumferenceM);
         const du = pos.u - shelterPos.u;
         sheltered = ds * ds + du * du <= SHELTER_RADIUS_M * SHELTER_RADIUS_M;
       }
 
-      const groundH = opts.getGroundHeightM ? opts.getGroundHeightM(spec, pos) : pos.h;
+      const rawGroundH = opts.getGroundHeightM ? opts.getGroundHeightM(spec, pos) : pos.h;
+      const groundH = Number.isFinite(rawGroundH) ? rawGroundH : pos.h;
       const inWater = pos.h <= waterLevelM + 0.15;
       const inFresh = inWater && groundH > waterLevelM - 4;
 
@@ -427,6 +436,12 @@ export function attachSurvivalBridge(
       survival.respawnCount += 1;
       survival.sheltered = true;
       survival.hazards.sheltered = true;
+      survival.hazards.dehydrated = false;
+      survival.hazards.hungry = false;
+      survival.hazards.chilled = false;
+      survival.hazards.hypoxia = false;
+      survival.hazards.overheated = false;
+      survival.hazards.fallImpact = false;
       survival.hazards.incapacitated = false;
       survival.alert = computeAlertLevel(survival, DEFAULT_SURVIVAL_TUNING);
     }
@@ -446,8 +461,9 @@ export function attachSurvivalBridge(
     } else if (detail.action === 'drop-slot' && typeof detail.slotIndex === 'number') {
       dropPackSlot(pack, detail.slotIndex, detail.quantity ?? 1);
     } else if (detail.action === 'clear-overflow') {
-      while (pack.weightKg > pack.maxWeightKg && pack.slots.length > 0) {
-        dropPackSlot(pack, pack.slots.length - 1, 1);
+      let steps = 0;
+      while (pack.weightKg > pack.maxWeightKg && pack.slots.length > 0 && steps++ < 4096) {
+        if (!dropPackSlot(pack, pack.slots.length - 1, 1)) break;
       }
     }
     if (curSpec) savePackToStorage(curKey, pack);
