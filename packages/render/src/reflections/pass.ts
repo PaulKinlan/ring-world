@@ -442,7 +442,11 @@ export class ReflectionsPass implements FrameHookPass {
     o.skyViewRevision = atmoRev;
     o.frameIndex = this.#frameCounter;
     o.resetHistory = ctx.resetHistory ?? false;
-    this.encodeReflections(o);
+    try {
+      this.encodeReflections(o);
+    } finally {
+      this.#clearStandaloneOptRefs();
+    }
   }
 
   /** Zero-allocation reflection pipeline entry point shared with the workbench and tests. */
@@ -479,8 +483,11 @@ export class ReflectionsPass implements FrameHookPass {
       ssr.resetHistory();
       if (probe.pendingDispatch) {
         const pass = opts.encoder.beginComputePass(this.#classifyPassDesc);
-        probe.encodeIntoPass(pass);
-        pass.end();
+        try {
+          probe.encodeIntoPass(pass);
+        } finally {
+          pass.end();
+        }
       }
       this.#frameCounter++;
       return;
@@ -508,26 +515,45 @@ export class ReflectionsPass implements FrameHookPass {
     so.resetHistory = opts.resetHistory ?? false;
     so.frameIndex = opts.frameIndex;
     so.enableWetOpaque = this.#tuning.enableWetOpaque && opts.colorViewForWetAdd != null;
-    ssr.prepare(so as SsrPrepareOptions);
+    try {
+      ssr.prepare(so as SsrPrepareOptions);
+    } finally {
+      this.#clearSsrOptRefs();
+    }
     ssr.clearWetFlag(opts.encoder);
 
     const classifyPass = opts.encoder.beginComputePass(this.#classifyPassDesc);
-    probe.encodeIntoPass(classifyPass);
-    ssr.encodeClassifyIntoPass(classifyPass);
-    classifyPass.end();
+    try {
+      probe.encodeIntoPass(classifyPass);
+      ssr.encodeClassifyIntoPass(classifyPass);
+    } finally {
+      classifyPass.end();
+    }
 
     const pass = opts.encoder.beginComputePass(this.#computePassDesc);
-    ssr.encodeIntoPass(pass);
-    pass.end();
+    try {
+      ssr.encodeIntoPass(pass);
+    } finally {
+      pass.end();
+    }
 
     const srcTex = ssr.reflectionTexture;
     const dstTex = opts.copyToReflectionTexture;
     if (srcTex && dstTex) {
-      this.#copySrc.texture = srcTex;
-      this.#copyDst.texture = dstTex;
-      this.#copySize.width = Math.min(srcTex.width, dstTex.width);
-      this.#copySize.height = Math.min(srcTex.height, dstTex.height);
-      opts.encoder.copyTextureToTexture(this.#copySrc, this.#copyDst, this.#copySize);
+      const copyW = Math.min(srcTex.width, dstTex.width);
+      const copyH = Math.min(srcTex.height, dstTex.height);
+      if (Number.isFinite(copyW) && Number.isFinite(copyH) && copyW >= 1 && copyH >= 1) {
+        this.#copySrc.texture = srcTex;
+        this.#copyDst.texture = dstTex;
+        this.#copySize.width = Math.floor(copyW);
+        this.#copySize.height = Math.floor(copyH);
+        try {
+          opts.encoder.copyTextureToTexture(this.#copySrc, this.#copyDst, this.#copySize);
+        } finally {
+          this.#copySrc.texture = undefined as unknown as GPUTexture;
+          this.#copyDst.texture = undefined as unknown as GPUTexture;
+        }
+      }
     }
 
     ssr.readbackWetFlag(opts.encoder);
@@ -535,6 +561,35 @@ export class ReflectionsPass implements FrameHookPass {
       ssr.encodeWetComposite(opts.encoder, opts.colorViewForWetAdd, opts.colorFormat);
     }
     this.#frameCounter++;
+  }
+
+  #clearSsrOptRefs(): void {
+    const so = this.#ssrOpts;
+    so.frameUniforms = undefined as unknown as GPUBuffer;
+    so.sceneCopyView = undefined as unknown as GPUTextureView;
+    so.depthView = undefined as unknown as GPUTextureView;
+    so.waterSurfaceView = undefined as unknown as GPUTextureView;
+    so.waterDepthView = null;
+    so.normalRoughnessView = null;
+    so.motionView = null;
+    so.probeView = undefined as unknown as GPUTextureView;
+    so.probeSampler = undefined as unknown as GPUSampler;
+  }
+
+  #clearStandaloneOptRefs(): void {
+    const o = this.#standaloneOpts;
+    o.encoder = undefined as unknown as GPUCommandEncoder;
+    o.frameUniforms = undefined as unknown as GPUBuffer;
+    o.sceneCopyView = undefined as unknown as GPUTextureView;
+    o.depthView = undefined as unknown as GPUTextureView;
+    o.waterSurfaceView = undefined as unknown as GPUTextureView;
+    o.waterDepthView = null;
+    o.normalRoughnessView = null;
+    o.motionView = null;
+    o.colorViewForWetAdd = null;
+    o.copyToReflectionTexture = null;
+    o.skyView = null;
+    o.skyViewSampler = null;
   }
 
   destroy(): void {
@@ -546,6 +601,10 @@ export class ReflectionsPass implements FrameHookPass {
     this.#explicitAtmo = null;
     this.#explicitAtmoRevision = 0;
     this.#frameCounter = 0;
+    this.#copySrc.texture = undefined as unknown as GPUTexture;
+    this.#copyDst.texture = undefined as unknown as GPUTexture;
+    this.#clearSsrOptRefs();
+    this.#clearStandaloneOptRefs();
   }
 }
 

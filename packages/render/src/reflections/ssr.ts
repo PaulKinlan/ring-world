@@ -1792,20 +1792,10 @@ export class SsrEngine {
     }
   }
 
-  /** Additively blends hero-tier wet opaque reflections onto `colorView` (no STORAGE_BINDING needed). */
-  encodeWetComposite(
-    encoder: GPUCommandEncoder,
-    colorView: GPUTextureView,
-    format: GPUTextureFormat = REFLECTION_FORMAT,
-  ): void {
-    if (this.#destroyed || !this.#runWetOpaque || !this.#wetCompositeBg) return;
-    if (this.#wetDryStreak >= 2) return;
-    this.#compAttachment.view = colorView;
-    const pass = encoder.beginRenderPass(this.#compPassDesc);
-    const canIndirect =
-      typeof pass.drawIndirect === 'function' &&
-      typeof pass.setVertexBuffer === 'function' &&
-      this.#wetTilesBuf !== null;
+  #wetCompositePipeline(format: GPUTextureFormat, indirect: boolean): GPURenderPipeline {
+    const cache = indirect ? this.#compositePipes : this.#compositeFullPipes;
+    let pipe = cache.get(format);
+    if (pipe) return pipe;
     const targets: [GPUColorTargetState] = [
       {
         format,
@@ -1815,10 +1805,8 @@ export class SsrEngine {
         },
       },
     ];
-    if (canIndirect) {
-      let pipe = this.#compositePipes.get(format);
-      if (!pipe) {
-        pipe = this.#device.createRenderPipeline({
+    pipe = indirect
+      ? this.#device.createRenderPipeline({
           label: `reflections.wetComposite.${format}`,
           layout: this.#compositePipeLayout,
           vertex: {
@@ -1834,30 +1822,53 @@ export class SsrEngine {
           },
           fragment: { module: this.#compositeMod, entryPoint: 'fsAdd', targets },
           primitive: { topology: 'triangle-list' },
-        });
-        this.#compositePipes.set(format, pipe);
-      }
-      pass.setPipeline(pipe);
-      pass.setBindGroup(0, this.#wetCompositeBg);
-      pass.setVertexBuffer(0, this.#wetTilesBuf as GPUBuffer);
-      pass.drawIndirect(this.#indirectBuf, WET_DRAW_INDIRECT_OFFSET);
-    } else {
-      let pipe = this.#compositeFullPipes.get(format);
-      if (!pipe) {
-        pipe = this.#device.createRenderPipeline({
+        })
+      : this.#device.createRenderPipeline({
           label: `reflections.wetComposite.full.${format}`,
           layout: this.#compositePipeLayout,
           vertex: { module: this.#compositeMod, entryPoint: 'vsFull' },
           fragment: { module: this.#compositeMod, entryPoint: 'fsAdd', targets },
           primitive: { topology: 'triangle-list' },
         });
-        this.#compositeFullPipes.set(format, pipe);
+    cache.set(format, pipe);
+    return pipe;
+  }
+
+  /** Additively blends hero-tier wet opaque reflections onto `colorView` (no STORAGE_BINDING needed). */
+  encodeWetComposite(
+    encoder: GPUCommandEncoder,
+    colorView: GPUTextureView,
+    format: GPUTextureFormat = REFLECTION_FORMAT,
+  ): void {
+    if (this.#destroyed || !this.#runWetOpaque || !this.#wetCompositeBg) return;
+    if (this.#wetDryStreak >= 2) return;
+    // Resolve the expected pipeline before opening the render pass so pipeline compilation
+    // errors never leave an active GPURenderPassEncoder open or #compAttachment.view pinned.
+    const wantIndirect = this.#wetTilesBuf !== null;
+    const preferredPipe = this.#wetCompositePipeline(format, wantIndirect);
+    let pass: GPURenderPassEncoder | null = null;
+    try {
+      this.#compAttachment.view = colorView;
+      pass = encoder.beginRenderPass(this.#compPassDesc);
+      const canIndirect =
+        wantIndirect &&
+        typeof pass.drawIndirect === 'function' &&
+        typeof pass.setVertexBuffer === 'function';
+      if (canIndirect) {
+        pass.setPipeline(preferredPipe);
+        pass.setBindGroup(0, this.#wetCompositeBg);
+        pass.setVertexBuffer(0, this.#wetTilesBuf as GPUBuffer);
+        pass.drawIndirect(this.#indirectBuf, WET_DRAW_INDIRECT_OFFSET);
+      } else {
+        const fullPipe = wantIndirect ? this.#wetCompositePipeline(format, false) : preferredPipe;
+        pass.setPipeline(fullPipe);
+        pass.setBindGroup(0, this.#wetCompositeBg);
+        pass.draw(3);
       }
-      pass.setPipeline(pipe);
-      pass.setBindGroup(0, this.#wetCompositeBg);
-      pass.draw(3);
+    } finally {
+      if (pass) pass.end();
+      this.#compAttachment.view = undefined as unknown as GPUTextureView;
     }
-    pass.end();
   }
 
   #releaseTargets(retireOnly: boolean): void {
@@ -1935,5 +1946,6 @@ export class SsrEngine {
     this.#indirectInitBuf.destroy();
     this.#compositePipes.clear();
     this.#compositeFullPipes.clear();
+    this.#compAttachment.view = undefined as unknown as GPUTextureView;
   }
 }

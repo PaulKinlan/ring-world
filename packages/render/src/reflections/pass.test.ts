@@ -825,4 +825,359 @@ describe('ReflectionsPass contract', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('closes compute/render passes in finally, clears copy/attachment refs, guards copy extents, and resolves wetComposite pipe before beginRenderPass (#1477)', async () => {
+    vi.stubGlobal('GPUShaderStage', { COMPUTE: 4, FRAGMENT: 2, VERTEX: 1 });
+    vi.stubGlobal('GPUBufferUsage', {
+      MAP_READ: 1,
+      COPY_SRC: 4,
+      COPY_DST: 8,
+      UNIFORM: 64,
+      STORAGE: 128,
+    });
+    vi.stubGlobal('GPUMapMode', { READ: 1 });
+    vi.stubGlobal('GPUTextureUsage', {
+      STORAGE_BINDING: 8,
+      TEXTURE_BINDING: 4,
+      COPY_SRC: 1,
+      COPY_DST: 2,
+    });
+
+    try {
+      let failRenderPipe = false;
+      const device = {
+        createSampler: () => ({}),
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createShaderModule: () => ({}),
+        createComputePipeline: () => ({}),
+        createRenderPipeline: () => {
+          if (failRenderPipe) throw new Error('injected render pipeline failure');
+          return {};
+        },
+        createBindGroup: () => ({}),
+        createTexture: (desc?: { size?: { width?: number; height?: number } }) => ({
+          width: desc?.size?.width ?? 64,
+          height: desc?.size?.height ?? 64,
+          destroy() {},
+          createView: () => ({}),
+        }),
+        createBuffer: () => ({ destroy() {} }),
+        queue: { writeTexture() {}, writeBuffer() {} },
+      } as unknown as GPUDevice;
+
+      const ring = ringSpecFromSeed(7n, 'refl-finally', presets.orbital).spec;
+      const pass = new ReflectionsPass();
+      await pass.init(device, ring);
+      const fakeView = { id: 'view' } as unknown as GPUTextureView;
+      const fakeBuf = {} as GPUBuffer;
+
+      // 1) Dry early-exit probe compute pass still closes in finally when dispatch throws.
+      let probeComputeEnds = 0;
+      const probeThrowEncoder = {
+        beginComputePass: () => ({
+          setPipeline() {},
+          setBindGroup() {},
+          dispatchWorkgroups() {
+            throw new Error('probe dispatch failure');
+          },
+          end() {
+            probeComputeEnds++;
+          },
+        }),
+      } as unknown as GPUCommandEncoder;
+
+      expect(() =>
+        pass.encodeReflections({
+          encoder: probeThrowEncoder,
+          frameUniforms: fakeBuf,
+          sceneCopyView: fakeView,
+          depthView: fakeView,
+          waterSurfaceView: fakeView,
+          colorViewForWetAdd: null,
+          copyToReflectionTexture: null,
+          sceneWidth: 64,
+          sceneHeight: 64,
+          quality: 'low',
+          camUM: 0,
+          camHM: 10,
+          waterHeightCamRelM: -10,
+          sunDir: [0, 0, 1],
+          skyLight: 1,
+          warmth: 0.2,
+          hasWaterSurface: false,
+          frameIndex: 0,
+        }),
+      ).toThrow('probe dispatch failure');
+      expect(probeComputeEnds).toBe(1);
+
+      // 2) Main classifyPass & computePass close in finally when dispatch throws.
+      let classifyEnds = 0;
+      const classifyThrowEncoder = {
+        clearBuffer() {},
+        copyBufferToBuffer() {},
+        beginComputePass: () => ({
+          setPipeline() {},
+          setBindGroup() {},
+          dispatchWorkgroups() {
+            throw new Error('classify dispatch failure');
+          },
+          end() {
+            classifyEnds++;
+          },
+        }),
+      } as unknown as GPUCommandEncoder;
+      expect(() =>
+        pass.encodeReflections({
+          encoder: classifyThrowEncoder,
+          frameUniforms: fakeBuf,
+          sceneCopyView: fakeView,
+          depthView: fakeView,
+          waterSurfaceView: fakeView,
+          colorViewForWetAdd: null,
+          copyToReflectionTexture: null,
+          sceneWidth: 64,
+          sceneHeight: 64,
+          quality: 'high',
+          camUM: 0,
+          camHM: 10,
+          waterHeightCamRelM: -10,
+          sunDir: [0, 0, 1],
+          skyLight: 1,
+          warmth: 0.2,
+          hasWaterSurface: true,
+          frameIndex: 1,
+        }),
+      ).toThrow('classify dispatch failure');
+      expect(classifyEnds).toBe(1);
+
+      let computeEnds = 0;
+      const computeThrowEncoder = {
+        clearBuffer() {},
+        copyBufferToBuffer() {},
+        beginComputePass: () => ({
+          setPipeline() {},
+          setBindGroup() {},
+          dispatchWorkgroups() {},
+          dispatchWorkgroupsIndirect() {
+            throw new Error('ssr indirect failure');
+          },
+          end() {
+            computeEnds++;
+          },
+        }),
+      } as unknown as GPUCommandEncoder;
+      expect(() =>
+        pass.encodeReflections({
+          encoder: computeThrowEncoder,
+          frameUniforms: fakeBuf,
+          sceneCopyView: fakeView,
+          depthView: fakeView,
+          waterSurfaceView: fakeView,
+          colorViewForWetAdd: null,
+          copyToReflectionTexture: null,
+          sceneWidth: 64,
+          sceneHeight: 64,
+          quality: 'high',
+          camUM: 0,
+          camHM: 10,
+          waterHeightCamRelM: -10,
+          sunDir: [0, 0, 1],
+          skyLight: 1,
+          warmth: 0.2,
+          hasWaterSurface: true,
+          frameIndex: 2,
+        }),
+      ).toThrow('ssr indirect failure');
+      expect(computeEnds).toBe(2); // classifyPass + computePass both ended!
+
+      // 3) copyTextureToTexture skips zero/NaN extents and clears #copySrc/#copyDst refs in finally.
+      let capturedCopySrc: GPUTexelCopyTextureInfo | null = null;
+      let capturedCopyDst: GPUTexelCopyTextureInfo | null = null;
+      let copyCalls = 0;
+      const makeCopyEncoder = (throwOnCopy: boolean): GPUCommandEncoder =>
+        ({
+          clearBuffer() {},
+          copyBufferToBuffer() {},
+          beginComputePass: () => ({
+            setPipeline() {},
+            setBindGroup() {},
+            dispatchWorkgroups() {},
+            dispatchWorkgroupsIndirect() {},
+            end() {},
+          }),
+          copyTextureToTexture(src: GPUTexelCopyTextureInfo, dst: GPUTexelCopyTextureInfo) {
+            copyCalls++;
+            capturedCopySrc = src;
+            capturedCopyDst = dst;
+            if (throwOnCopy) throw new Error('injected copy failure');
+          },
+        }) as unknown as GPUCommandEncoder;
+
+      // Zero-width target must skip copyTextureToTexture.
+      pass.encodeReflections({
+        encoder: makeCopyEncoder(false),
+        frameUniforms: fakeBuf,
+        sceneCopyView: fakeView,
+        depthView: fakeView,
+        waterSurfaceView: fakeView,
+        colorViewForWetAdd: null,
+        copyToReflectionTexture: { width: 0, height: 32 } as unknown as GPUTexture,
+        sceneWidth: 64,
+        sceneHeight: 64,
+        quality: 'high',
+        camUM: 0,
+        camHM: 10,
+        waterHeightCamRelM: -10,
+        sunDir: [0, 0, 1],
+        skyLight: 1,
+        warmth: 0.2,
+        hasWaterSurface: true,
+        frameIndex: 3,
+      });
+      expect(copyCalls).toBe(0);
+
+      // Valid copy clears #copySrc.texture / #copyDst.texture in finally (even on throw).
+      expect(() =>
+        pass.encodeReflections({
+          encoder: makeCopyEncoder(true),
+          frameUniforms: fakeBuf,
+          sceneCopyView: fakeView,
+          depthView: fakeView,
+          waterSurfaceView: fakeView,
+          colorViewForWetAdd: null,
+          copyToReflectionTexture: { width: 32, height: 32 } as unknown as GPUTexture,
+          sceneWidth: 64,
+          sceneHeight: 64,
+          quality: 'high',
+          camUM: 0,
+          camHM: 10,
+          waterHeightCamRelM: -10,
+          sunDir: [0, 0, 1],
+          skyLight: 1,
+          warmth: 0.2,
+          hasWaterSurface: true,
+          frameIndex: 4,
+        }),
+      ).toThrow('injected copy failure');
+      expect(copyCalls).toBe(1);
+      const assertCopyCleared = (
+        src: GPUTexelCopyTextureInfo | null,
+        dst: GPUTexelCopyTextureInfo | null,
+      ): void => {
+        if (!src || !dst) throw new Error('expected copyTextureToTexture descriptors');
+        expect(src.texture).toBeUndefined();
+        expect(dst.texture).toBeUndefined();
+      };
+      assertCopyCleared(capturedCopySrc, capturedCopyDst);
+
+      // 4) SsrEngine.encodeWetComposite creates pipeline BEFORE beginRenderPass and clears view in finally.
+      const ssr = new SsrEngine(device);
+      const probe = new ReflectionProbe(device);
+      ssr.prepare({
+        frameUniforms: fakeBuf,
+        sceneCopyView: fakeView,
+        depthView: fakeView,
+        waterSurfaceView: fakeView,
+        waterDepthView: null,
+        normalRoughnessView: fakeView,
+        motionView: null,
+        probeView: probe.view,
+        probeSampler: probe.sampler,
+        sceneWidth: 64,
+        sceneHeight: 64,
+        quality: 'high',
+        waterHeightCamRelM: -10,
+        ringRadiusM: ring.radiusM,
+        waterRoughness: 0.02,
+        maxTraceDistM: 250,
+        probeOnly: false,
+        temporalAlpha: 0.1,
+        resetHistory: false,
+        frameIndex: 0,
+        enableWetOpaque: true,
+      });
+
+      let renderBegins = 0;
+      let renderEnds = 0;
+      let capturedCompDesc: GPURenderPassDescriptor | null = null;
+      const assertCompViewCleared = (desc: GPURenderPassDescriptor | null): void => {
+        if (!desc) throw new Error('expected wetComposite descriptor');
+        expect(Array.from(desc.colorAttachments)[0]?.view).toBeUndefined();
+      };
+
+      // Pipeline creation failure happens BEFORE beginRenderPass -> 0 render passes opened!
+      failRenderPipe = true;
+      expect(() =>
+        ssr.encodeWetComposite(
+          {
+            beginRenderPass: () => {
+              renderBegins++;
+              return {} as GPURenderPassEncoder;
+            },
+          } as unknown as GPUCommandEncoder,
+          fakeView,
+        ),
+      ).toThrow('injected render pipeline failure');
+      expect(renderBegins).toBe(0);
+      failRenderPipe = false;
+
+      // Draw throw still ends render pass and clears #compAttachment.view.
+      expect(() =>
+        ssr.encodeWetComposite(
+          {
+            beginRenderPass: (desc: GPURenderPassDescriptor) => {
+              renderBegins++;
+              capturedCompDesc = desc;
+              expect(Array.from(desc.colorAttachments)[0]?.view).toBe(fakeView);
+              return {
+                setPipeline() {},
+                setBindGroup() {},
+                setVertexBuffer() {},
+                drawIndirect() {
+                  throw new Error('wet composite draw failure');
+                },
+                end() {
+                  renderEnds++;
+                },
+              } as unknown as GPURenderPassEncoder;
+            },
+          } as unknown as GPUCommandEncoder,
+          fakeView,
+        ),
+      ).toThrow('wet composite draw failure');
+      expect(renderBegins).toBe(1);
+      expect(renderEnds).toBe(1);
+      assertCompViewCleared(capturedCompDesc);
+
+      // Normal exit clears #compAttachment.view too.
+      ssr.encodeWetComposite(
+        {
+          beginRenderPass: (desc: GPURenderPassDescriptor) => {
+            renderBegins++;
+            capturedCompDesc = desc;
+            return {
+              setPipeline() {},
+              setBindGroup() {},
+              setVertexBuffer() {},
+              drawIndirect() {},
+              end() {
+                renderEnds++;
+              },
+            } as unknown as GPURenderPassEncoder;
+          },
+        } as unknown as GPUCommandEncoder,
+        fakeView,
+      );
+      expect(renderBegins).toBe(2);
+      expect(renderEnds).toBe(2);
+      assertCompViewCleared(capturedCompDesc);
+
+      probe.destroy();
+      ssr.destroy();
+      pass.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
