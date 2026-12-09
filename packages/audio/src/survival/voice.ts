@@ -152,8 +152,9 @@ export class SurvivalVoice {
     this.#breathBp.set(620, 1.4, this.#sr);
     this.#shelterLp.set(240, Math.SQRT1_2, this.#sr);
     this.#cueNoiseBp.set(1600, 1.1, this.#sr);
-    if (initialParams) {
-      this.#smoothedAir = initialParams.airDensity > SURVIVAL_VACUUM_DENSITY ? 1 : 0;
+    if (initialParams && typeof initialParams === 'object') {
+      this.#smoothedAir =
+        clampFinite(initialParams.airDensity, 0, 5, 0) > SURVIVAL_VACUUM_DENSITY ? 1 : 0;
       this.#smoothedPressurized = initialParams.pressurized ? 1 : 0;
       this.#smoothedShelter = clamp01(initialParams.shelterEnclosure);
     }
@@ -226,13 +227,26 @@ export class SurvivalVoice {
   /** Renders `frames` samples into stereo `(left, right)` strictly allocation-free. */
   render(
     left: Float32Array,
-    right: Float32Array,
+    right: Float32Array | null,
     frames: number,
     params: Readonly<SurvivalAudioParams>,
   ): void {
-    const requested = Number.isFinite(frames) ? Math.floor(frames) : 0;
-    const n = Math.max(0, Math.min(requested, left.length, right.length));
+    if (
+      !(left instanceof Float32Array) ||
+      (right !== null && !(right instanceof Float32Array)) ||
+      !Number.isFinite(frames) ||
+      frames <= 0
+    ) {
+      return;
+    }
+    const requested = Math.floor(frames);
+    const n = Math.max(0, Math.min(requested, left.length, right ? right.length : left.length));
     if (n <= 0) return;
+    if (!params || typeof params !== 'object') {
+      left.fill(0, 0, n);
+      if (right) right.fill(0, 0, n);
+      return;
+    }
 
     const dt = 1 / this.#sr;
     const airDensity = clampFinite(params.airDensity, 0, 5, 0);
@@ -289,7 +303,7 @@ export class SurvivalVoice {
       this.#cueNoiseBp.reset();
       for (let i = 0; i < n; i++) {
         left[i] = 0;
-        right[i] = 0;
+        if (right) right[i] = 0;
       }
       return;
     }
@@ -316,7 +330,7 @@ export class SurvivalVoice {
     const hearthHzA = 98 + 18 * warmth;
     const hearthHzB = hearthHzA * 1.498;
 
-    const mono = Boolean(params.mono);
+    const mono = Boolean(params.mono) || right === null;
     const rt = getSurvivalWasmRuntime();
     if (rt !== null) {
       this.#renderWasm(
@@ -357,7 +371,7 @@ export class SurvivalVoice {
   #renderWasm(
     rt: SurvivalWasmRuntime,
     left: Float32Array,
-    right: Float32Array,
+    right: Float32Array | null,
     n: number,
     dt: number,
     breathHz: number,
@@ -422,7 +436,7 @@ export class SurvivalVoice {
     if (n === 128) {
       rt.exports.renderBlock(128);
       left.set(rt.outL128, 0);
-      right.set(rt.outR128, 0);
+      if (right) right.set(rt.outR128, 0);
     } else {
       let offset = 0;
       while (offset < n) {
@@ -432,7 +446,7 @@ export class SurvivalVoice {
         const outR = rt.outR;
         for (let k = 0; k < chunk; k++) {
           left[offset + k] = outL[k] ?? 0;
-          right[offset + k] = outR[k] ?? 0;
+          if (right) right[offset + k] = outR[k] ?? 0;
         }
         offset += chunk;
       }
@@ -461,7 +475,7 @@ export class SurvivalVoice {
 
   #renderTs(
     left: Float32Array,
-    right: Float32Array,
+    right: Float32Array | null,
     n: number,
     dt: number,
     breathHz: number,
@@ -562,12 +576,12 @@ export class SurvivalVoice {
       }
 
       if (mono) {
-        const m = 0.5 * (l + r);
-        left[i] = flushDenormal(m);
-        right[i] = flushDenormal(m);
+        const m = flushDenormal(0.5 * (l + r));
+        left[i] = m;
+        if (right) right[i] = m;
       } else {
         left[i] = flushDenormal(l);
-        right[i] = flushDenormal(r);
+        if (right) right[i] = flushDenormal(r);
       }
     }
 

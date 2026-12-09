@@ -210,7 +210,14 @@ export class SystemSpaceVoice {
     frames: number,
     patch?: Readonly<Partial<SystemSpaceAudioParams>>,
   ): void {
-    if (!Number.isFinite(frames) || frames <= 0) return;
+    if (
+      !(left instanceof Float32Array) ||
+      (right !== null && !(right instanceof Float32Array)) ||
+      !Number.isFinite(frames) ||
+      frames <= 0
+    ) {
+      return;
+    }
     const n = Math.min(Math.floor(frames), left.length, right ? right.length : left.length);
     if (n <= 0) return;
 

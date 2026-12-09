@@ -105,9 +105,10 @@ export function emptySystemSpaceMixTargets(): SystemSpaceMixTargets {
 }
 
 export function sanitizeSystemSpaceAudioParams(
-  patch: Readonly<Partial<SystemSpaceAudioParams>>,
+  patch: Readonly<Partial<SystemSpaceAudioParams>> | null | undefined,
   out: SystemSpaceAudioParams = emptySystemSpaceAudioParams(),
 ): SystemSpaceAudioParams {
+  if (!patch || typeof patch !== 'object') return out;
   if (typeof patch.active === 'boolean') out.active = patch.active;
   if (isSystemSpaceAudioPhase(patch.phase)) out.phase = patch.phase;
   out.phaseProgress = clampFinite(patch.phaseProgress, 0, 1, out.phaseProgress);

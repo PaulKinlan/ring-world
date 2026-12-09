@@ -124,7 +124,7 @@ export class BuildingVoice {
   constructor(sampleRate: number, seed = 0x517c_c1b7, initialParams?: BuildingAudioParams) {
     this.#sr = safeSampleRate(sampleRate);
     this.#rng = new XorShift32(seed);
-    if (initialParams) {
+    if (initialParams && typeof initialParams === 'object') {
       this.#smoothedEnclosure = clamp01(initialParams.shelterEnclosure);
       this.#smoothedWind = clamp01(initialParams.windStrength);
       this.#smoothedBeacon = clamp01(initialParams.beaconWarmth);
@@ -191,7 +191,14 @@ export class BuildingVoice {
     frames: number,
     params: Readonly<BuildingAudioParams>,
   ): void {
-    if (!Number.isFinite(frames) || frames <= 0) return;
+    if (
+      !(left instanceof Float32Array) ||
+      (right !== null && !(right instanceof Float32Array)) ||
+      !Number.isFinite(frames) ||
+      frames <= 0
+    ) {
+      return;
+    }
     const n = Math.min(Math.floor(frames), left.length, right ? right.length : left.length);
     if (n <= 0) return;
     if (!params || typeof params !== 'object') {

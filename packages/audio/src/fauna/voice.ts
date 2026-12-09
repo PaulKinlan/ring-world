@@ -15,6 +15,7 @@ import type { FaunaCallKind } from './protocol.ts';
 import {
   computeFaunaActivityWeights,
   emptyFaunaActivityWeights,
+  emptyFaunaAudioParams,
   type FaunaAudioParams,
   mergeFaunaAudioParams,
 } from './types.ts';
@@ -206,7 +207,7 @@ export class FaunaVoice {
     this.#sr = safeSampleRate(sampleRate);
     this.#invSr = 1 / this.#sr;
     this.#rng = new XorShift32(ringSeedToAudioSeed(seed));
-    this.#params = mergeFaunaAudioParams({ ...initialParams }, initialParams);
+    this.#params = mergeFaunaAudioParams(emptyFaunaAudioParams(), initialParams);
     this.#insectBpA.set(4200, 3.8, this.#sr);
     this.#insectBpB.set(5950, 4.4, this.#sr);
     this.#shelterLpL.set(14000, Math.SQRT1_2, this.#sr);
@@ -256,7 +257,14 @@ export class FaunaVoice {
     frames: number,
     params: Readonly<FaunaAudioParams>,
   ): void {
-    if (!Number.isFinite(frames) || frames <= 0) return;
+    if (
+      !(left instanceof Float32Array) ||
+      (right !== null && !(right instanceof Float32Array)) ||
+      !Number.isFinite(frames) ||
+      frames <= 0
+    ) {
+      return;
+    }
     const n = Math.min(Math.floor(frames), left.length, right ? right.length : left.length);
     if (n <= 0) return;
 

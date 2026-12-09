@@ -486,7 +486,12 @@ export class EchoStoneVoice {
     params: Readonly<Partial<EchoStonePlaybackParams>>,
     outFrame?: EchoStoneRenderFrame,
   ): Readonly<EchoStoneRenderFrame> {
-    if (!left || !Number.isFinite(n) || n <= 0) {
+    if (
+      !(left instanceof Float32Array) ||
+      (right !== null && !(right instanceof Float32Array)) ||
+      !Number.isFinite(n) ||
+      n <= 0
+    ) {
       return this.#writeFrame(this.#frame.direction, outFrame);
     }
     const count = Math.min(Math.floor(n), left.length, right ? right.length : left.length);

@@ -540,7 +540,14 @@ export class WeatherVoice {
     n: number,
     params: Readonly<Partial<WeatherParams>> = DEFAULT_WEATHER_PARAMS,
   ): void {
-    if (!Number.isFinite(n) || n <= 0) return;
+    if (
+      !(left instanceof Float32Array) ||
+      (right !== null && !(right instanceof Float32Array)) ||
+      !Number.isFinite(n) ||
+      n <= 0
+    ) {
+      return;
+    }
     const count = Math.min(Math.floor(n), left.length, right ? right.length : left.length);
     if (count <= 0) return;
 

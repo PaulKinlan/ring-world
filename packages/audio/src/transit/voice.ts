@@ -259,9 +259,24 @@ export class TransitVoice {
     frames: number,
     params: Readonly<TransitAudioParams>,
   ): void {
-    const requested = Number.isFinite(frames) ? Math.floor(frames) : 0;
-    const count = Math.max(0, Math.min(requested, left.length, right ? right.length : left.length));
+    if (
+      !(left instanceof Float32Array) ||
+      (right !== null && !(right instanceof Float32Array)) ||
+      !Number.isFinite(frames) ||
+      frames <= 0
+    ) {
+      return;
+    }
+    const count = Math.max(
+      0,
+      Math.min(Math.floor(frames), left.length, right ? right.length : left.length),
+    );
     if (count === 0) return;
+    if (!params || typeof params !== 'object') {
+      left.fill(0, 0, count);
+      if (right) right.fill(0, 0, count);
+      return;
+    }
 
     const dt = 1 / this.sampleRate;
     const slew = 1 - Math.exp(-dt / 0.018);

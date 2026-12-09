@@ -64,12 +64,16 @@ const B64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz012345
 
 function decodeBase64(b64: string): Uint8Array {
   if (typeof globalThis.atob === 'function') {
-    const bin = globalThis.atob(b64);
-    const out = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) {
-      out[i] = bin.charCodeAt(i);
+    try {
+      const bin = globalThis.atob(b64);
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) {
+        out[i] = bin.charCodeAt(i);
+      }
+      return out;
+    } catch {
+      // Fall through to pure-JS decoder if `atob` rejects or is blocked.
     }
-    return out;
   }
   const clean = b64.replace(/=+$/u, '');
   const bytes = new Uint8Array((clean.length * 3) >> 2);
