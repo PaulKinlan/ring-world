@@ -262,8 +262,67 @@ describe('perf-profiler — flag discovery, #5106 Alt+Shift+O guards, Escape clo
     expect(shouldIgnorePerfProfilerHotkey({ ...validKey, altKey: false }, doc)).toBe(true);
     expect(shouldIgnorePerfProfilerHotkey({ ...validKey, repeat: true }, doc)).toBe(true);
     expect(shouldIgnorePerfProfilerHotkey({ ...validKey, isComposing: true }, doc)).toBe(true);
+    expect(shouldIgnorePerfProfilerHotkey({ ...validKey, keyCode: 229 }, doc)).toBe(true);
     expect(shouldIgnorePerfProfilerHotkey(validKey, cleanDoc)).toBe(true);
     expect(shouldIgnorePerfProfilerHotkey(validKey, modalDoc)).toBe(true);
+
+    // Shadow DOM composedPath(), doc.activeElement, role="textbox"/"searchbox"/"combobox", html.aw-clean, [aria-modal="true"], and throwing DOM hooks (#2555).
+    expect(
+      shouldIgnorePerfProfilerHotkey(
+        {
+          ...validKey,
+          target: { tagName: 'DIV' },
+          composedPath: () => [{ tagName: 'INPUT', type: 'text' }],
+        } as unknown as KeyboardEvent,
+        doc,
+      ),
+    ).toBe(true);
+    for (const role of ['textbox', 'searchbox', 'combobox']) {
+      expect(
+        shouldIgnorePerfProfilerHotkey(
+          {
+            ...validKey,
+            target: { tagName: 'DIV', getAttribute: (n: string) => (n === 'role' ? role : null) },
+          } as unknown as KeyboardEvent,
+          doc,
+        ),
+      ).toBe(true);
+    }
+    expect(
+      shouldIgnorePerfProfilerHotkey(validKey, {
+        ...doc,
+        activeElement: { tagName: 'TEXTAREA' },
+      } as unknown as Document),
+    ).toBe(true);
+    expect(
+      shouldIgnorePerfProfilerHotkey(validKey, {
+        ...doc,
+        documentElement: { classList: { contains: (c: string) => c === 'aw-clean' } },
+      } as unknown as Document),
+    ).toBe(true);
+    expect(
+      shouldIgnorePerfProfilerHotkey(validKey, {
+        querySelector: (s: string) => (s.includes('aria-modal') ? ({} as Element) : null),
+      } as unknown as Document),
+    ).toBe(true);
+    expect(
+      shouldIgnorePerfProfilerHotkey(
+        {
+          ...validKey,
+          composedPath: () => {
+            throw new Error('detached');
+          },
+        } as unknown as KeyboardEvent,
+        {
+          querySelector: () => {
+            throw new Error('boom');
+          },
+          get activeElement() {
+            throw new Error('boom');
+          },
+        } as unknown as Document,
+      ),
+    ).toBe(false);
 
     const sinks = new Set<Sink>();
     let copied = '';
@@ -337,9 +396,35 @@ describe('perf-profiler — flag discovery, #5106 Alt+Shift+O guards, Escape clo
     const g = globalThis as { __arcwardPerfProfiler?: { snapshot(): { hitchCount: number } } };
     expect(g.__arcwardPerfProfiler?.snapshot().hitchCount).toBe(1);
 
-    // Escape closes card cleanly.
+    // Escape respects defaultPrevented and does not steal Escape from open modals (#2555).
+    const preventedEsc = win.dispatchKey({ code: 'Escape', defaultPrevented: true });
+    expect(preventedEsc.preventDefault).not.toHaveBeenCalled();
+    expect(card.hidden).toBe(false);
+
+    // Reopen & verify Escape closes card cleanly when no modal / defaultPrevented is active.
     win.dispatchKey({ code: 'Escape' });
     expect(card.hidden).toBe(true);
+
+    // Modal [aria-modal="true"] blocks capture-phase Escape even when card is open.
+    let modalActive = false;
+    const modalAware = makeFakeDom();
+    (modalAware.doc as unknown as { querySelector: (s: string) => Element | null }).querySelector =
+      (s: string) => (modalActive && s.includes('aria-modal') ? ({} as Element) : null);
+    const modalCtrl = attachPerfProfiler(app, {
+      doc: modalAware.doc,
+      win: modalAware.win as unknown as Window,
+    });
+    const modalRoot = modalAware.body.children[0];
+    const modalCard = modalRoot?.findByClass('aw-pp-card');
+    expect(modalCard).not.toBeNull();
+    if (!modalCard) return;
+    modalAware.win.dispatchKey({ code: PERF_PROFILER_HOTKEY_CODE, altKey: true, shiftKey: true });
+    expect(modalCard.hidden).toBe(false);
+    modalActive = true;
+    const escUnderModal = modalAware.win.dispatchKey({ code: 'Escape' });
+    expect(escUnderModal.preventDefault).not.toHaveBeenCalled();
+    expect(modalCard.hidden).toBe(false);
+    modalCtrl.stop();
 
     // stop() removes DOM, <style>, obs sink, window listener, and global helper.
     ctrl.stop();

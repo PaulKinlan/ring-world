@@ -51,24 +51,19 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
+const BIOME_WEIGHTS: Record<HabitatBiomeKind, readonly [number, number, number, number]> = {
+  forest: [1.0, 1.0, 0.85, 0.15],
+  meadow: [0.85, 0.45, 1.0, 0.1],
+  wetland: [0.75, 0.65, 1.15, 0.45],
+  coast: [0.45, 0.25, 0.4, 1.0],
+  alpine: [0.3, 0.2, 0.15, 0.05],
+  tundra: [0.15, 0.1, 0.05, 0.1],
+  arid: [0.18, 0.08, 0.55, 0.05],
+};
+
 /** Biome-specific baseline multipliers for birdsong, canopy rustle, dusk chorus, and coast. */
 function biomeWeights(biome: HabitatBiomeKind): readonly [number, number, number, number] {
-  switch (biome) {
-    case 'forest':
-      return [1.0, 1.0, 0.85, 0.15];
-    case 'meadow':
-      return [0.85, 0.45, 1.0, 0.1];
-    case 'wetland':
-      return [0.75, 0.65, 1.15, 0.45];
-    case 'coast':
-      return [0.45, 0.25, 0.4, 1.0];
-    case 'alpine':
-      return [0.3, 0.2, 0.15, 0.05];
-    case 'tundra':
-      return [0.15, 0.1, 0.05, 0.1];
-    case 'arid':
-      return [0.18, 0.08, 0.55, 0.05];
-  }
+  return BIOME_WEIGHTS[biome] ?? BIOME_WEIGHTS.forest;
 }
 
 export interface HabitatAcousticsEngineOptions {
@@ -352,7 +347,9 @@ export class HabitatAcousticsEngine {
     const invSr = this.#invSr;
     const p = this.#params;
     const prof = this.#profile;
-    const [bBird, , , bCoast] = biomeWeights(p.biome);
+    const weights = biomeWeights(p.biome);
+    const bBird = weights[0];
+    const bCoast = weights[3];
 
     const targetAir = this.#targetAirScale();
     const targetStormDuck = 1 - 0.85 * p.stormIntensity;
@@ -700,7 +697,7 @@ export class HabitatAcousticsEngine {
   }
 
   #targetCanopyLevel(): number {
-    const [, bCanopy] = biomeWeights(this.#params.biome);
+    const bCanopy = biomeWeights(this.#params.biome)[1];
     const lowAlt = 1 - smoothstep(180, 700, this.#params.aglM);
     return clamp01(this.#params.forestCanopy * bCanopy * lowAlt);
   }
@@ -716,7 +713,7 @@ export class HabitatAcousticsEngine {
   }
 
   #targetChorusLevel(): number {
-    const [, , bChorus] = biomeWeights(this.#params.biome);
+    const bChorus = biomeWeights(this.#params.biome)[2];
     const lowAlt = 1 - smoothstep(220, 800, this.#params.aglM);
     // Peaks during twilight (daylight 0.06..0.48), silent at harsh noon (> 0.62) and deep blackout (< 0.02).
     const rise = smoothstep(0.02, 0.14, this.#params.daylight);

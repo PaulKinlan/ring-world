@@ -31,7 +31,7 @@ interface HabitatProcessorOptions {
 
 class HabitatAcousticsProcessor extends AudioWorkletProcessor {
   readonly #engine: HabitatAcousticsEngine;
-  readonly #monoScratch = new Float32Array(128);
+  #monoScratch = new Float32Array(128);
   #blocks = 0;
   #stopped = false;
 
@@ -96,12 +96,15 @@ class HabitatAcousticsProcessor extends AudioWorkletProcessor {
     if (!outL || outL.length === 0) return true;
     const n = outL.length;
 
-    const outR =
-      out.length >= 2 && out[1]
-        ? out[1]
-        : n <= this.#monoScratch.length
-          ? this.#monoScratch
-          : new Float32Array(n);
+    let outR: Float32Array;
+    if (out.length >= 2 && out[1]) {
+      outR = out[1];
+    } else {
+      if (n > this.#monoScratch.length) {
+        this.#monoScratch = new Float32Array(n);
+      }
+      outR = this.#monoScratch;
+    }
     this.#engine.processBlock(outL, outR, n);
 
     if (out.length === 1) {

@@ -186,7 +186,31 @@ function acquireStyle(doc: Document): () => void {
 
 function isCleanViewActive(doc: Document): boolean {
   try {
-    return doc.querySelector('.aw-ui.aw-clean') !== null;
+    return Boolean(
+      doc.querySelector('.aw-ui.aw-clean') || doc.documentElement?.classList?.contains('aw-clean'),
+    );
+  } catch {
+    return false;
+  }
+}
+
+function hasActiveModal(doc: Document): boolean {
+  try {
+    if (hasOpenModalDialog(doc)) return true;
+    if (typeof doc.querySelector !== 'function') return false;
+    return doc.querySelector('[aria-modal="true"]:not([hidden])') !== null;
+  } catch {
+    return false;
+  }
+}
+
+function isEditableOrRoleTarget(target: EventTarget | null | undefined): boolean {
+  if (!target || typeof target !== 'object') return false;
+  try {
+    if (isEditableKeyTarget(target)) return true;
+    const el = target as { getAttribute?: (name: string) => string | null };
+    const role = el.getAttribute?.('role')?.trim().toLowerCase();
+    return role === 'textbox' || role === 'searchbox' || role === 'combobox';
   } catch {
     return false;
   }
@@ -194,10 +218,29 @@ function isCleanViewActive(doc: Document): boolean {
 
 /** Guards `Alt+Shift+O` against IME, repeats, wrong modifiers, editable targets, modals, and Clean View. */
 export function shouldIgnorePerfProfilerHotkey(ev: KeyboardEvent, doc: Document): boolean {
-  if (!ev || ev.defaultPrevented || ev.repeat || ev.isComposing) return true;
+  if (!ev || ev.defaultPrevented || ev.repeat || ev.isComposing || ev.keyCode === 229) return true;
   if (!ev.altKey || !ev.shiftKey || ev.ctrlKey || ev.metaKey) return true;
   if (ev.code !== PERF_PROFILER_HOTKEY_CODE) return true;
-  if (hasOpenModalDialog(doc) || isEditableKeyTarget(ev.target)) return true;
+  let composed: EventTarget | undefined;
+  try {
+    composed = typeof ev.composedPath === 'function' ? ev.composedPath()[0] : undefined;
+  } catch {
+    composed = undefined;
+  }
+  let activeEl: EventTarget | null = null;
+  try {
+    activeEl = (doc?.activeElement as EventTarget | null) ?? null;
+  } catch {
+    activeEl = null;
+  }
+  if (
+    hasActiveModal(doc) ||
+    isEditableOrRoleTarget(ev.target) ||
+    isEditableOrRoleTarget(composed) ||
+    isEditableOrRoleTarget(activeEl)
+  ) {
+    return true;
+  }
   if (isCleanViewActive(doc)) return true;
   return false;
 }
@@ -462,11 +505,15 @@ export function attachPerfProfiler(
   };
   root.addEventListener('keydown', onRootKeyDown);
 
-  // Capture-phase keydown handler so Escape closes cleanly even if input capture calls preventDefault().
+  // Capture-phase keydown handler so Escape closes cleanly even if input capture calls preventDefault(),
+  // without stealing Escape from open modal dialogs or already-prevented events.
   const onWinKeyDown = (ev: Event) => {
     if (stopped) return;
     const ke = ev as KeyboardEvent;
     if (ke.code === 'Escape' && open) {
+      if (ke.defaultPrevented || ke.isComposing || ke.keyCode === 229 || hasActiveModal(doc)) {
+        return;
+      }
       ke.preventDefault?.();
       setOpen(false);
       pill.focus?.();

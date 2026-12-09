@@ -43,6 +43,23 @@ describe('web weather-coupled flag & living storms runtime', () => {
     expect(optedOut.workerFlags).not.toContain('weather-precip');
     expect(optedOut.workerFlags).toContain('weather-coupled');
     undoOut?.();
+
+    // Regression (#2541): resolveSkeletonDefaultFlags strips opt-outs before boot.workerFlags is
+    // passed to configure(), so no-weather-precip / -weather-precip in location.search must still suppress weather-precip.
+    for (const optOutToken of ['no-weather-precip', '-weather-precip']) {
+      const strippedOptOut = {
+        location: {
+          pathname: '/',
+          search: `?flags=weather-coupled,${optOutToken}`,
+          hash: '',
+        },
+        workerFlags: [],
+      } as unknown as AppOptions;
+      const undoStripped = weatherCoupledFlag.configure?.(strippedOptOut);
+      expect(strippedOptOut.workerFlags).not.toContain('weather-precip');
+      expect(strippedOptOut.workerFlags).toContain('weather-coupled');
+      undoStripped?.();
+    }
   });
 
   it('parses ?storm= preview modes safely and computes finite storm-front azimuth from worldgen', () => {

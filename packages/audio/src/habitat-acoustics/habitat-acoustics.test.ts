@@ -363,4 +363,87 @@ describe('habitat-acoustics — AudioDirector-compatible worklet host lifecycle'
     expect(disconnect).toHaveBeenCalledOnce();
     expect(posted.some((m) => (m as { type?: string }).type === 'stop')).toBe(true);
   });
+
+  it('allocates zero arrays/typed-arrays inside processBlock across all biomes and in mono AudioWorklet steady state (#2555)', async () => {
+    const engine = new HabitatAcousticsEngine({
+      sampleRate: 48_000,
+      ring: { seed: 7n, ends: 'caps', bands: 6, radiusM: 3_259, atmosphere: { density: 1 } },
+    });
+    const outL = new Float32Array(128);
+    const outR = new Float32Array(128);
+    const biomes = ['forest', 'meadow', 'wetland', 'coast', 'alpine', 'tundra', 'arid'] as const;
+
+    // Static BIOME_WEIGHTS table returns cached tuple identity for all biomes.
+    const OrigArray = globalThis.Array;
+    let arrayCtorCalls = 0;
+    const CountingArray = new Proxy(OrigArray, {
+      construct(target, args, newTarget) {
+        arrayCtorCalls++;
+        return Reflect.construct(target, args, newTarget);
+      },
+      apply(target, thisArg, args) {
+        arrayCtorCalls++;
+        return Reflect.apply(target, thisArg, args);
+      },
+    });
+    for (const biome of biomes) {
+      engine.setParams({ biome, daylight: 0.35, forestCanopy: 0.8, meadowOpenness: 0.6 });
+      vi.stubGlobal('Array', CountingArray);
+      try {
+        engine.processBlock(outL, outR, 128);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    }
+    expect(arrayCtorCalls).toBe(0);
+
+    // Worklet process(): mono 128-frame and steady-state >128-frame buffers perform zero Float32Array allocs.
+    type WorkletProcCtor = new () => {
+      process(inputs: Float32Array[][], outputs: Float32Array[][]): boolean;
+    };
+    const captured: WorkletProcCtor[] = [];
+    vi.stubGlobal(
+      'AudioWorkletProcessor',
+      class {
+        readonly port = { onmessage: null, postMessage() {} };
+      },
+    );
+    vi.stubGlobal('sampleRate', 48_000);
+    vi.stubGlobal('registerProcessor', (_name: string, ctor: WorkletProcCtor) => {
+      captured.push(ctor);
+    });
+    try {
+      await import('./worklet.ts');
+      const Ctor = captured[0];
+      expect(Ctor).toBeDefined();
+      if (!Ctor) return;
+      const proc = new Ctor();
+      const mono128 = new Float32Array(128);
+      const mono256 = new Float32Array(256);
+
+      const OrigF32 = globalThis.Float32Array;
+      let f32Allocs = 0;
+      const SpyF32 = new Proxy(OrigF32, {
+        construct(target, args, newTarget) {
+          f32Allocs++;
+          return Reflect.construct(target, args, newTarget);
+        },
+      });
+
+      // Standard 128-frame mono quantum uses preallocated #monoScratch (0 allocs).
+      vi.stubGlobal('Float32Array', SpyF32);
+      proc.process([], [[mono128]]);
+      expect(f32Allocs).toBe(0);
+
+      // Oversized 256-frame mono quantum resizes #monoScratch once, then allocates 0 thereafter.
+      proc.process([], [[mono256]]);
+      const afterFirst256 = f32Allocs;
+      expect(afterFirst256).toBe(1);
+      proc.process([], [[mono256]]);
+      proc.process([], [[mono256]]);
+      expect(f32Allocs).toBe(afterFirst256);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

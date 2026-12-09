@@ -3,6 +3,7 @@
 // sheet lightning around the live storm bearing, atmospheric storm-front horizon darkening,
 // and wet-basin specular sheen modulation in `WeatherPass`.
 // Zero static value imports from heavy packages (cold-boot bundle diet safe).
+import { parseFlags } from '@arcward/core';
 import { defaultWorkers } from '../app.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 import type { WeatherCoupledController } from '../weather-coupled/boot.ts';
@@ -40,9 +41,12 @@ const flag: FeatureFlag = {
   configure(boot) {
     capturedInitialSearch = boot.location?.search ?? globalThis.location?.search ?? '';
     const existing = boot.workerFlags ?? [];
+    const requested = parseFlags(capturedInitialSearch);
     const hasOptOut =
       existing.includes(`no-${WEATHER_PRECIP_FLAG}`) ||
-      existing.includes(`-${WEATHER_PRECIP_FLAG}`);
+      existing.includes(`-${WEATHER_PRECIP_FLAG}`) ||
+      requested.has(`no-${WEATHER_PRECIP_FLAG}`) ||
+      requested.has(`-${WEATHER_PRECIP_FLAG}`);
     const nextWorkerFlags = [...existing];
     if (!hasOptOut && !nextWorkerFlags.includes(WEATHER_PRECIP_FLAG)) {
       nextWorkerFlags.push(WEATHER_PRECIP_FLAG);
