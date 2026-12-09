@@ -131,6 +131,15 @@ const BUCKETS_PER_MODEL = MODEL_LOD_COUNT * CLASSES;
 
 const INSTANCE_BYTES = MODEL_INSTANCE_STRIDE * 4;
 const MIN_ENTRY_CAPACITY = 256;
+const SPEC_ALL_MASK = 31;
+
+interface ModelSpecPipelines {
+  readonly pPrepass: GPURenderPipeline;
+  readonly pPrepassFade: GPURenderPipeline;
+  readonly pLit: GPURenderPipeline;
+  readonly pLitFade: GPURenderPipeline;
+  readonly pLitEqual: GPURenderPipeline;
+}
 
 interface GpuMesh {
   vertexBuffer: GPUBuffer;
@@ -213,6 +222,17 @@ export class ModelPass implements FrameHookPass {
   #pLitEqual: GPURenderPipeline | null = null;
   #pShadow: GPURenderPipeline | null = null;
   #pShadowFade: GPURenderPipeline | null = null;
+  #shaderModule: GPUShaderModule | null = null;
+  #pipelineLayout: GPUPipelineLayout | null = null;
+  #specVertex: GPUVertexState | null = null;
+  #specPrimitive: GPUPrimitiveState | null = null;
+  readonly #specPipes = new Map<number, ModelSpecPipelines>();
+  readonly #specPending = new Set<number>();
+  #materialSpecMask = SPEC_ALL_MASK;
+  readonly #drawState = {
+    vb: null as GPUBuffer | null,
+    ib: null as GPUBuffer | null,
+  };
 
   // Instances as given.
   #instances = new Float32Array(0);
@@ -545,6 +565,10 @@ export class ModelPass implements FrameHookPass {
       this.#pLitEqual = pLitEqual;
       this.#pShadow = pShadow;
       this.#pShadowFade = pShadowFade;
+      this.#shaderModule = module;
+      this.#pipelineLayout = layout;
+      this.#specVertex = vertex;
+      this.#specPrimitive = primitive;
       this.#uploadMaterial();
       this.#rebuildStore();
       this.#unregisterCaster = registerShadowCaster(device, this.#caster);
@@ -582,6 +606,122 @@ export class ModelPass implements FrameHookPass {
       this.#materialData.byteOffset,
       this.#materialData.byteLength,
     );
+    const wx = this.#materialData[40] as number;
+    const dustW = this.#materialData[47] as number;
+    const coverPeak = this.#materialData[54] as number;
+    const hasWeather = wx >= 0.001;
+    const mask =
+      (hasWeather ? 1 : 0) |
+      (hasWeather && wx + 0.08 > 0.25 ? 2 : 0) |
+      (hasWeather && wx + 0.08 > 0.7 ? 4 : 0) |
+      (dustW !== 0 ? 8 : 0) |
+      (coverPeak > 0 ? 16 : 0);
+    this.#materialSpecMask = mask;
+    this.#ensureSpec(mask);
+  }
+
+  #ensureSpec(mask: number): void {
+    if (mask === SPEC_ALL_MASK) return;
+    if (this.#specPipes.has(mask) || this.#specPending.has(mask)) return;
+    const device = this.#device;
+    const module = this.#shaderModule;
+    const layout = this.#pipelineLayout;
+    const vertex = this.#specVertex;
+    const primitive = this.#specPrimitive;
+    if (
+      !device ||
+      !module ||
+      !layout ||
+      !vertex ||
+      !primitive ||
+      typeof device.createRenderPipelineAsync !== 'function'
+    ) {
+      return;
+    }
+    const gen = this.#initGen;
+    this.#specPending.add(mask);
+    const constants: Record<string, number> = {
+      MM_HAS_STAIN: mask & 1 ? 1 : 0,
+      MM_HAS_RUST: mask & 2 ? 1 : 0,
+      MM_HAS_HEAVY: mask & 4 ? 1 : 0,
+      MM_HAS_DUST: mask & 8 ? 1 : 0,
+      MM_HAS_COVER: mask & 16 ? 1 : 0,
+    };
+    const writeDepth: GPUDepthStencilState = {
+      format: 'depth32float',
+      depthWriteEnabled: true,
+      depthCompare: 'greater',
+    };
+    const prepassTargets: GPUColorTargetState[] = [
+      { format: RENDER_TARGETS.normalRoughness.format },
+      { format: RENDER_TARGETS.motion.format },
+    ];
+    const litTargets: GPUColorTargetState[] = [{ format: 'rgba16float' }];
+    try {
+      void Promise.all([
+        device.createRenderPipelineAsync({
+          label: `models.prepass.${mask}`,
+          layout,
+          vertex,
+          fragment: { module, entryPoint: 'fsPrepass', constants, targets: prepassTargets },
+          primitive,
+          depthStencil: writeDepth,
+        }),
+        device.createRenderPipelineAsync({
+          label: `models.prepass.fade.${mask}`,
+          layout,
+          vertex,
+          fragment: { module, entryPoint: 'fsPrepassFade', constants, targets: prepassTargets },
+          primitive,
+          depthStencil: writeDepth,
+        }),
+        device.createRenderPipelineAsync({
+          label: `models.lit.${mask}`,
+          layout,
+          vertex,
+          fragment: { module, entryPoint: 'fs', constants, targets: litTargets },
+          primitive,
+          depthStencil: writeDepth,
+        }),
+        device.createRenderPipelineAsync({
+          label: `models.lit.fade.${mask}`,
+          layout,
+          vertex,
+          fragment: { module, entryPoint: 'fsFade', constants, targets: litTargets },
+          primitive,
+          depthStencil: writeDepth,
+        }),
+        device.createRenderPipelineAsync({
+          label: `models.lit.equal.${mask}`,
+          layout,
+          vertex,
+          fragment: { module, entryPoint: 'fs', constants, targets: litTargets },
+          primitive,
+          depthStencil: {
+            format: 'depth32float',
+            depthWriteEnabled: false,
+            depthCompare: 'equal',
+          },
+        }),
+      ]).then(
+        ([pPrepass, pPrepassFade, pLit, pLitFade, pLitEqual]) => {
+          this.#specPending.delete(mask);
+          if (this.#initGen !== gen || this.#device !== device) return;
+          this.#specPipes.set(mask, {
+            pPrepass,
+            pPrepassFade,
+            pLit,
+            pLitFade,
+            pLitEqual,
+          });
+        },
+        () => {
+          this.#specPending.delete(mask);
+        },
+      );
+    } catch {
+      this.#specPending.delete(mask);
+    }
   }
 
   #rebuildStore(): void {
@@ -617,7 +757,10 @@ export class ModelPass implements FrameHookPass {
 
   prepass(ctx: FrameContext, pass: GPURenderPassEncoder): void {
     this.#prepare(ctx);
-    if (this.#visibleEntries === 0 || !this.#pPrepass || !this.#pPrepassFade) return;
+    const spec = this.#specPipes.get(this.#materialSpecMask);
+    const pPrepass = spec?.pPrepass ?? this.#pPrepass;
+    const pPrepassFade = spec?.pPrepassFade ?? this.#pPrepassFade;
+    if (this.#visibleEntries === 0 || !pPrepass || !pPrepassFade) return;
     const shadows = this.#shadows;
     const ambient = this.#ambient;
     const materialBindGroup = this.#materialBindGroup;
@@ -628,7 +771,7 @@ export class ModelPass implements FrameHookPass {
     // The prepass runs before the ambient pass: bind the permanent fallback (as terrain).
     pass.setBindGroup(MODEL_AMBIENT_GROUP, ambient.fallbackBindGroup);
     pass.setBindGroup(MODEL_MATERIAL_GROUP, materialBindGroup);
-    this.#drawScreen(pass, this.#pPrepass, this.#pPrepassFade);
+    this.#drawScreen(pass, pPrepass, pPrepassFade);
   }
 
   encode(baseCtx: FrameContext): void {
@@ -640,10 +783,13 @@ export class ModelPass implements FrameHookPass {
     const bindGroup = this.#bindGroup;
     const materialBindGroup = this.#materialBindGroup;
     if (!shadows || !ambient || !bindGroup || !materialBindGroup) return;
+    const spec = this.#specPipes.get(this.#materialSpecMask);
     const useEqual = ctx.prepassRan === true;
-    const solid = useEqual ? this.#pLitEqual : this.#pLit;
+    const solid = useEqual ? (spec?.pLitEqual ?? this.#pLitEqual) : (spec?.pLit ?? this.#pLit);
     // After the prepass dithered the depth, 'equal' keeps exactly its pixels: no discard.
-    const fade = useEqual ? this.#pLitEqual : this.#pLitFade;
+    const fade = useEqual
+      ? (spec?.pLitEqual ?? this.#pLitEqual)
+      : (spec?.pLitFade ?? this.#pLitFade);
     if (!solid || !fade) return;
 
     shadows.flush();
@@ -751,6 +897,15 @@ export class ModelPass implements FrameHookPass {
     this.#pLitEqual = null;
     this.#pShadow = null;
     this.#pShadowFade = null;
+    this.#shaderModule = null;
+    this.#pipelineLayout = null;
+    this.#specVertex = null;
+    this.#specPrimitive = null;
+    this.#specPipes.clear();
+    this.#specPending.clear();
+    this.#materialSpecMask = SPEC_ALL_MASK;
+    this.#drawState.vb = null;
+    this.#drawState.ib = null;
     this.#device = null;
     this.#ring = null;
     this.#preparedFor = null;
@@ -1272,6 +1427,8 @@ export class ModelPass implements FrameHookPass {
     solid: GPURenderPipeline,
     fade: GPURenderPipeline,
   ): number {
+    this.#drawState.vb = null;
+    this.#drawState.ib = null;
     let draws = 0;
     pass.setPipeline(solid);
     if (fade === solid) {
@@ -1282,6 +1439,8 @@ export class ModelPass implements FrameHookPass {
           draws += this.#drawRange(pass, m, lod, C_SOLID_VISIBLE, C_FADE_OTHER_VISIBLE);
         }
       }
+      this.#drawState.vb = null;
+      this.#drawState.ib = null;
       return draws;
     }
     for (let m = 0; m <= this.#maxModel; m++) {
@@ -1295,11 +1454,15 @@ export class ModelPass implements FrameHookPass {
         draws += this.#drawRange(pass, m, lod, C_FADE_DOM_VISIBLE, C_FADE_OTHER_VISIBLE);
       }
     }
+    this.#drawState.vb = null;
+    this.#drawState.ib = null;
     return draws;
   }
 
   #drawShadow(pass: GPURenderPassEncoder): void {
     if (this.#entries === 0 || !this.#pShadow || !this.#pShadowFade || !this.#bindGroup) return;
+    this.#drawState.vb = null;
+    this.#drawState.ib = null;
     let draws = 0;
     pass.setBindGroup(1, this.#bindGroup);
     pass.setPipeline(this.#pShadow);
@@ -1315,6 +1478,8 @@ export class ModelPass implements FrameHookPass {
         draws += this.#drawRange(pass, m, lod, C_FADE_DOM_VISIBLE, C_FADE_DOM_VISIBLE);
       }
     }
+    this.#drawState.vb = null;
+    this.#drawState.ib = null;
     this.#stats.drawsShadow += draws;
   }
 
@@ -1335,15 +1500,27 @@ export class ModelPass implements FrameHookPass {
       if (!mesh) return 0;
       const range = resolveLodRange(mesh.model, lod);
       if (!range) return 0;
-      pass.setVertexBuffer(0, mesh.vertexBuffer);
-      pass.setIndexBuffer(mesh.indexBuffer, mesh.indexFormat);
+      if (this.#drawState.vb !== mesh.vertexBuffer) {
+        pass.setVertexBuffer(0, mesh.vertexBuffer);
+        this.#drawState.vb = mesh.vertexBuffer;
+      }
+      if (this.#drawState.ib !== mesh.indexBuffer) {
+        pass.setIndexBuffer(mesh.indexBuffer, mesh.indexFormat);
+        this.#drawState.ib = mesh.indexBuffer;
+      }
       pass.drawIndexed(range.indexCount, end - first, range.firstIndex, 0, first);
       return 1;
     }
     const buf = this.#storeBuffersFor(m, lod);
     if (!buf || buf.indexCount <= 0) return 0;
-    pass.setVertexBuffer(0, buf.vertexBuffer);
-    pass.setIndexBuffer(buf.indexBuffer, buf.indexFormat);
+    if (this.#drawState.vb !== buf.vertexBuffer) {
+      pass.setVertexBuffer(0, buf.vertexBuffer);
+      this.#drawState.vb = buf.vertexBuffer;
+    }
+    if (this.#drawState.ib !== buf.indexBuffer) {
+      pass.setIndexBuffer(buf.indexBuffer, buf.indexFormat);
+      this.#drawState.ib = buf.indexBuffer;
+    }
     pass.drawIndexed(buf.indexCount, end - first, buf.firstIndex, 0, first);
     return 1;
   }
