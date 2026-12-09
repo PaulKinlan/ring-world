@@ -402,6 +402,24 @@ describe('WaterfallsPass lifecycle & guards (#746)', () => {
     expect(sharedCalls).toContain('draw');
     expect(sharedCalls).not.toContain('end');
 
+    // 1b. Under 2x TAA dynres (1440x900 output / 720x450 internal) -> viewport/scissor use internal targets (#1354).
+    sharedCalls.length = 0;
+    const dynresCtx: HifiFrameContext = {
+      ...baseCtx,
+      targets: {
+        internalWidth: 720,
+        internalHeight: 450,
+        outputWidth: 1440,
+        outputHeight: 900,
+        views: {},
+      } as unknown as HifiFrameContext['targets'],
+      sharedColorPass: { encoder: sharedEncoder, hasDepth: false },
+    };
+    pass.encode(dynresCtx);
+    expect(beginRenderPass).toHaveBeenCalledTimes(0);
+    expect(sharedCalls[0]).toBe('vp:0,0,720,450');
+    expect(sharedCalls[1]).toBe('sc:0,0,720,450');
+
     // 2. Depth-attached sharedColorPass falls back to a standalone depthless pass.
     const withDepthCtx: HifiFrameContext = {
       ...baseCtx,

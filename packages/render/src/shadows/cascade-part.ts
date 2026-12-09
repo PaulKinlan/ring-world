@@ -75,6 +75,8 @@ export class CascadeShadowPart implements ShadowPart {
   #texture: GPUTexture | null = null;
   #arrayView: GPUTextureView | null = null;
   #passes: GPURenderPassDescriptor[] = [];
+  #retirePrev: GPUTexture[] = [];
+  #retireNow: GPUTexture[] = [];
   #layers = 0;
   #size = 0;
   /** Bitmask (bit `i` = layer `i`) of layers known to hold clear depth 1 (nothing drawn since clear). */
@@ -144,6 +146,7 @@ export class CascadeShadowPart implements ShadowPart {
     const device = this.#device;
     const casterBuffer = this.#casterBuffer;
     if (!device || !casterBuffer) return;
+    this.#flushRetired();
     const level = QUALITY_LEVEL_OF[ctx.quality];
     const tier = QUALITY_TIERS[level];
     if (tier.shadowCascades !== this.#layers || tier.shadowMapSize !== this.#size) {
@@ -245,19 +248,22 @@ export class CascadeShadowPart implements ShadowPart {
         continue;
       }
       const pass = ctx.encoder.beginRenderPass(this.#passes[i] as GPURenderPassDescriptor);
-      pass.setBindGroup(SHADOW_CASTER_GROUP, this.#casterGroups[i] as GPUBindGroup);
-      for (let j = 0; j < casters.length; j++) {
-        const caster = casters[j] as ShadowCaster;
-        const m = caster.activeCascadeMask;
-        if (m !== undefined && (m & bit) === 0) continue;
-        try {
-          caster.drawShadow(pass, i, ctx);
-        } catch (e) {
-          this.#drop(device, caster, e, 'drawShadow');
-          j--;
+      try {
+        pass.setBindGroup(SHADOW_CASTER_GROUP, this.#casterGroups[i] as GPUBindGroup);
+        for (let j = 0; j < casters.length; j++) {
+          const caster = casters[j] as ShadowCaster;
+          const m = caster.activeCascadeMask;
+          if (m !== undefined && (m & bit) === 0) continue;
+          try {
+            caster.drawShadow(pass, i, ctx);
+          } catch (e) {
+            this.#drop(device, caster, e, 'drawShadow');
+            j--;
+          }
         }
+      } finally {
+        pass.end();
       }
-      pass.end();
       this.#clearMask &= ~bit;
       stats.passes++;
     }
@@ -268,6 +274,14 @@ export class CascadeShadowPart implements ShadowPart {
     this.#resources = null;
     this.#texture?.destroy();
     this.#texture = null;
+    for (let i = 0; i < this.#retireNow.length; i++) {
+      this.#retireNow[i]?.destroy();
+    }
+    this.#retireNow.length = 0;
+    for (let i = 0; i < this.#retirePrev.length; i++) {
+      this.#retirePrev[i]?.destroy();
+    }
+    this.#retirePrev.length = 0;
     this.#arrayView = null;
     this.#passes = [];
     this.#layers = 0;
@@ -341,6 +355,19 @@ export class CascadeShadowPart implements ShadowPart {
     // A new texture holds 0, which reads as "everything in shadow": it must be cleared
     // or drawn before `shadowAt` may sample it.
     this.#clearMask = 0;
-    prevTexture?.destroy();
+    // Defer destruction until after this frame's CommandEncoder has been submitted (#1277).
+    if (prevTexture) this.#retireNow.push(prevTexture);
+  }
+
+  #flushRetired(): void {
+    for (let i = 0; i < this.#retirePrev.length; i++) {
+      this.#retirePrev[i]?.destroy();
+    }
+    this.#retirePrev.length = 0;
+    if (this.#retireNow.length > 0) {
+      const tmp = this.#retirePrev;
+      this.#retirePrev = this.#retireNow;
+      this.#retireNow = tmp;
+    }
   }
 }
