@@ -257,14 +257,15 @@ export function uiMarkingPigmentMeta(id: UiMarkingPigmentId): UiMarkingPigmentMe
 
 /** Clamps a marking radius to `[0.2, 1.5] m` quantized to `0.05 m`, falling back to `0.55 m`. */
 export function clampUiMarkingRadiusM(raw: number): number {
-  if (!Number.isFinite(raw)) return UI_MARKING_DEFAULT_RADIUS_M;
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return UI_MARKING_DEFAULT_RADIUS_M;
   const clamped = Math.min(UI_MARKING_MAX_RADIUS_M, Math.max(UI_MARKING_MIN_RADIUS_M, raw));
-  return Math.round(clamped * 20) / 20;
+  const quantized = Math.round(clamped * 20) / 20;
+  return quantized === 0 ? 0 : quantized;
 }
 
 /** Normalises any rotation input to one of the closed `-45 | 0 | 45` presets. */
 export function normalizeUiMarkingRollDeg(raw: number): UiMarkingRollDeg {
-  if (raw === -45 || raw === 0 || raw === 45) return raw;
+  if (raw === -45 || raw === 45) return raw;
   return 0;
 }
 
@@ -322,3 +323,70 @@ export type WorldMarkingsActionDetail =
   | {
       readonly type: 'eraseNearest';
     };
+
+function finiteIntNonNeg(raw: unknown, fallback = 0): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return fallback;
+  const clamped = Math.max(0, Math.round(raw));
+  return clamped === 0 ? 0 : clamped;
+}
+
+export function normalizeWorldMarkingsDetail(raw: unknown): WorldMarkingsPanelDetail | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const d = raw as Record<string, unknown>;
+
+  let counts: WorldMarkingsCounts | undefined;
+  if (d.counts && typeof d.counts === 'object' && !Array.isArray(d.counts)) {
+    const c = d.counts as Record<string, unknown>;
+    counts = {
+      ringCount: finiteIntNonNeg(c.ringCount, 0),
+      maxRing: Math.max(1, finiteIntNonNeg(c.maxRing, 256)),
+      cellCount: finiteIntNonNeg(c.cellCount, 0),
+      maxCell: Math.max(1, finiteIntNonNeg(c.maxCell, 32)),
+      nearbyCount: c.nearbyCount !== undefined ? finiteIntNonNeg(c.nearbyCount, 0) : undefined,
+    };
+  }
+
+  let statusMessage: WorldMarkingsStatusMessage | null | undefined;
+  if ('statusMessage' in d && d.statusMessage !== undefined) {
+    if (d.statusMessage === null) {
+      statusMessage = null;
+    } else if (typeof d.statusMessage === 'object' && !Array.isArray(d.statusMessage)) {
+      const s = d.statusMessage as Record<string, unknown>;
+      if (typeof s.text === 'string') {
+        statusMessage = {
+          kind: s.kind === 'error' ? 'error' : 'info',
+          text: s.text,
+          nonce: typeof s.nonce === 'number' && Number.isFinite(s.nonce) ? s.nonce : undefined,
+        };
+      }
+    }
+  }
+
+  const toggleDialogNonce =
+    typeof d.toggleDialogNonce === 'number' && Number.isFinite(d.toggleDialogNonce)
+      ? d.toggleDialogNonce === 0
+        ? 0
+        : d.toggleDialogNonce
+      : undefined;
+  const openDialogNonce =
+    typeof d.openDialogNonce === 'number' && Number.isFinite(d.openDialogNonce)
+      ? d.openDialogNonce === 0
+        ? 0
+        : d.openDialogNonce
+      : undefined;
+
+  return {
+    active: Boolean(d.active),
+    toggleDialogNonce,
+    openDialogNonce,
+    counts,
+    canEraseNearest: typeof d.canEraseNearest === 'boolean' ? d.canEraseNearest : undefined,
+    nearestLabel:
+      d.nearestLabel === null
+        ? null
+        : typeof d.nearestLabel === 'string'
+          ? d.nearestLabel
+          : undefined,
+    statusMessage,
+  };
+}
