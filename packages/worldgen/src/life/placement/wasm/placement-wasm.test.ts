@@ -332,4 +332,167 @@ describe('plant placement WAT/WASM kernels (#1087)', () => {
       setPlacementWasmDisabledForTest(false);
     }
   });
+
+  it('guards OOB scanSpeciesPass1 and non-finite/degenerate evalCenter/Dx/Dy inputs without WASM traps (#1897)', () => {
+    const kernel = getPlacementNoiseKernel();
+    expect(kernel).not.toBeNull();
+    if (!kernel) return;
+
+    const { spec } = ringSpecFromName('wasm-guard-bounds', presets.small);
+    const ctx = ringContext(spec);
+    kernel.ensureRingSeeds(
+      ctx.builderSeed,
+      ctx.fbmSeed,
+      ctx.ridgedSeed,
+      ctx.localPeriodS,
+      ctx.builderPeriodS,
+    );
+
+    // OOB activeCount (> 16), OOB cyStart/cyEnd, non-positive periods, and non-finite args return 0 safely.
+    expect(
+      kernel.scanSpeciesPass1(
+        0,
+        1,
+        2,
+        0,
+        0,
+        0,
+        64,
+        0xffffffff,
+        0,
+        0,
+        1e-4,
+        1e-4,
+        8,
+        8,
+        8,
+        0.5,
+        0.01,
+        1,
+        0,
+        1,
+        99,
+      ),
+    ).toBe(0);
+    expect(
+      kernel.scanSpeciesPass1(
+        0,
+        1,
+        2,
+        0,
+        0,
+        -1,
+        64,
+        0xffffffff,
+        0,
+        0,
+        1e-4,
+        1e-4,
+        8,
+        8,
+        8,
+        0.5,
+        0.01,
+        1,
+        0,
+        1,
+        0,
+      ),
+    ).toBe(0);
+    expect(
+      kernel.scanSpeciesPass1(
+        0,
+        1,
+        2,
+        0,
+        0,
+        0,
+        128,
+        0xffffffff,
+        0,
+        0,
+        1e-4,
+        1e-4,
+        8,
+        8,
+        8,
+        0.5,
+        0.01,
+        1,
+        0,
+        1,
+        0,
+      ),
+    ).toBe(0);
+    expect(
+      kernel.scanSpeciesPass1(
+        0,
+        1,
+        2,
+        0,
+        0,
+        0,
+        64,
+        0xffffffff,
+        0,
+        0,
+        1e-4,
+        1e-4,
+        8,
+        0,
+        8,
+        0.5,
+        0.01,
+        1,
+        0,
+        1,
+        0,
+      ),
+    ).toBe(0);
+    expect(
+      kernel.scanSpeciesPass1(
+        0,
+        1,
+        2,
+        0,
+        0,
+        0,
+        64,
+        0xffffffff,
+        Number.NaN,
+        0,
+        1e-4,
+        1e-4,
+        8,
+        8,
+        8,
+        0.5,
+        0.01,
+        1,
+        0,
+        1,
+        0,
+      ),
+    ).toBe(0);
+
+    // Non-finite coords / non-positive periods zero out cleanly without trapping WASM i32.trunc_f64_s.
+    kernel.evalCenter(Number.NaN, 0, 0, 0, ctx.localPeriodS, ctx.builderPeriodS, 1, 0);
+    expect(kernel.out[0]).toBe(0);
+    expect(kernel.out[1]).toBe(0);
+    kernel.evalCenter(0.1, 0.1, 0.1, 0.1, 0, ctx.builderPeriodS, 1, 0);
+    expect(kernel.out[0]).toBe(0);
+    kernel.evalDxPair(
+      Number.POSITIVE_INFINITY,
+      0,
+      0,
+      0,
+      ctx.localPeriodS,
+      ctx.builderPeriodS,
+      1,
+      0,
+    );
+    expect(kernel.out[0]).toBe(0);
+    kernel.evalDyPair(Number.NaN, 0, 0, 0, 1, 0);
+    expect(kernel.out[0]).toBe(0);
+  });
 });

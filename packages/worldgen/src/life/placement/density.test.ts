@@ -4,7 +4,13 @@ import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { provinceBlendAt, ringContext } from '../../context/ring-context.ts';
 import { heightAt, materialAt } from '../../terrain/layers.ts';
-import { plantCover, speciesDensity } from './density.ts';
+import {
+  evalClumpCached,
+  evalCoverCached,
+  normaliseTS,
+  plantCover,
+  speciesDensity,
+} from './density.ts';
 
 describe('plant cover and species density', () => {
   it('returns 0 in water, on foundation, outside rim walls, and on steep cliffs', () => {
@@ -174,5 +180,33 @@ describe('plant cover and species density', () => {
     const d = speciesDensity(ctx, treeIdx, 1.79e308, 1.79e308, 0);
     expect(Number.isFinite(d)).toBe(true);
     expect(d).toBeGreaterThanOrEqual(0);
+  });
+
+  it('guards non-finite cover/clump inputs and degenerate RingContext without NaN (#1897)', () => {
+    expect(evalCoverCached(1, Number.NaN, 0, 16)).toBe(0);
+    expect(evalCoverCached(1, 0, Number.POSITIVE_INFINITY, 16)).toBe(0);
+    expect(evalCoverCached(1, 0.5, 0.5, Number.NaN)).toBe(0);
+    expect(evalCoverCached(1, 0.5, 0.5, -4)).toBe(0);
+    expect(evalClumpCached(1, Number.NaN, 0, 16)).toBe(0);
+    expect(evalClumpCached(1, 0, Number.NEGATIVE_INFINITY, 16)).toBe(0);
+    expect(evalClumpCached(1, 0.5, 0.5, Number.NaN)).toBe(0);
+    expect(evalClumpCached(1, 0.5, 0.5, -2)).toBe(0);
+
+    const { spec } = ringSpecFromName('density-degen', presets.small);
+    const ctx = ringContext(spec);
+    const treeIdx = plantSpecies().findIndex((s) => s.kind === 'tree');
+    const degenCtx = {
+      ...ctx,
+      tilesAround0: 0,
+      invTilesAround0: Number.POSITIVE_INFINITY,
+      halfWidthM: 0,
+      invHalfWidthM: Number.POSITIVE_INFINITY,
+      spec: { ...ctx.spec, circumferenceM: 0, widthM: 0 },
+    };
+    const out: [number, number] = [9, 9];
+    normaliseTS(degenCtx, 5, 10, out);
+    expect(out).toEqual([0, 0]);
+    expect(plantCover(degenCtx, 0, 0, 0)).toBe(0);
+    expect(speciesDensity(degenCtx, treeIdx, 0, 0, 0)).toBe(0);
   });
 });

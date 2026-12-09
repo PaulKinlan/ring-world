@@ -215,6 +215,19 @@ describe('placePlants', () => {
     expect(() =>
       placePlants(ctx, { level: PLANT_TILE_LEVEL, ts: 0, tu: Number.POSITIVE_INFINITY }),
     ).toThrow(RangeError);
+    expect(() => placePlants(ctx, null as unknown as TileKey)).toThrow(RangeError);
+
+    const degenCtx = {
+      ...ctx,
+      tilesAround0: 0,
+      halfWidthM: 0,
+      invHalfWidthM: Number.POSITIVE_INFINITY,
+      spec: { ...ctx.spec, circumferenceM: 0, widthM: 0 },
+    };
+    const empty = placePlants(degenCtx, { level: PLANT_TILE_LEVEL, ts: 0, tu: 0 });
+    expect(empty.count).toBe(0);
+    expect(empty.instances.length).toBe(0);
+    expect(Number.isFinite(empty.key.ts)).toBe(true);
   });
 
   it('agrees within 10% between measured placed count and integrated speciesDensity over a 1 km square', () => {

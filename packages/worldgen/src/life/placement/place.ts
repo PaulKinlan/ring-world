@@ -239,6 +239,9 @@ function isBlockedInCell(idx: number, ds: number, du: number): boolean {
  * sorted by per-plant rank hash and capped at `PLANT_TILE_CAP` (4,096).
  */
 export function placePlants(ctx: RingContext, key: TileKey): PlantTile {
+  if (!key || typeof key !== 'object') {
+    throw new RangeError('placePlants: tile key must be an object');
+  }
   if (key.level !== PLANT_TILE_LEVEL) {
     throw new RangeError(
       `placePlants: tile level must be ${PLANT_TILE_LEVEL} (256 m), got ${key.level}`,
@@ -249,7 +252,32 @@ export function placePlants(ctx: RingContext, key: TileKey): PlantTile {
       `placePlants: tile coordinates (${key.ts}, ${key.tu}) must be safe integers`,
     );
   }
+  if (
+    !Number.isFinite(ctx.spec.circumferenceM) ||
+    ctx.spec.circumferenceM <= 0 ||
+    !Number.isFinite(ctx.tilesAround0) ||
+    ctx.tilesAround0 <= 0 ||
+    !Number.isFinite(ctx.halfWidthM) ||
+    ctx.halfWidthM <= 0 ||
+    !Number.isFinite(ctx.invHalfWidthM) ||
+    ctx.invHalfWidthM <= 0
+  ) {
+    return {
+      key: { level: PLANT_TILE_LEVEL, ts: 0, tu: key.tu },
+      ringKey: ctx.ringKey,
+      count: 0,
+      instances: new Float32Array(0),
+    };
+  }
   const tilesAround2 = tilesAround(PLANT_TILE_LEVEL, ctx.spec.circumferenceM);
+  if (!Number.isFinite(tilesAround2) || tilesAround2 <= 0) {
+    return {
+      key: { level: PLANT_TILE_LEVEL, ts: 0, tu: key.tu },
+      ringKey: ctx.ringKey,
+      count: 0,
+      instances: new Float32Array(0),
+    };
+  }
   const wrappedTs = floorMod(key.ts, tilesAround2);
   const canonicalKey: TileKey = { level: PLANT_TILE_LEVEL, ts: wrappedTs, tu: key.tu };
 
@@ -319,6 +347,14 @@ export function placePlants(ctx: RingContext, key: TileKey): PlantTile {
     if (uOrigin + PLANT_CELL_SIZE_M < -halfW || uOrigin > halfW) continue;
     if (cy < cyStart) cyStart = cy;
     cyEnd = cy + 1;
+  }
+  if (cyStart >= cyEnd) {
+    return {
+      key: canonicalKey,
+      ringKey: ctx.ringKey,
+      count: 0,
+      instances: new Float32Array(0),
+    };
   }
 
   ensureScratch(CELL_COUNT * Math.max(1, pctx.treeIndices.length));
