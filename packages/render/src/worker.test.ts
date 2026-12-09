@@ -210,4 +210,54 @@ describe('startRenderWorker lifecycle and double-init guards (#724)', () => {
       obsCh.port2.close();
     }
   });
+
+  it('closes transferred snapshotPort if hooks.onInit calls stop() synchronously (#926)', async () => {
+    const scope = makeFakeScope();
+    let portClosed = false;
+    let listened = false;
+    const fakeSnapPort = {
+      addEventListener() {
+        listened = true;
+      },
+      removeEventListener() {},
+      start() {},
+      close() {
+        portClosed = true;
+      },
+    } as unknown as MessagePort;
+    const obsCh = new MessageChannel();
+
+    try {
+      let handle!: ReturnType<typeof startRenderWorker>;
+      handle = startRenderWorker(scope as unknown as WorkerScope, {
+        onInit() {
+          handle.stop();
+        },
+      });
+      scope.dispatch('message', {
+        data: {
+          v: PROTOCOL_VERSION,
+          type: 'init',
+          canvas: {} as OffscreenCanvas,
+          quality: 'low',
+          flags: [],
+          dpr: 1,
+          snapshots: { input: null, view: null },
+          worldgen: [],
+          snapshotPort: fakeSnapPort,
+          obs: obsCh.port2,
+        },
+      });
+
+      await new Promise((r) => setTimeout(r, 20));
+
+      expect(listened).toBe(false);
+      expect(portClosed).toBe(true);
+      expect(scope.listenerCount('message')).toBe(0);
+      expect(scope.posted).toEqual([]);
+    } finally {
+      obsCh.port1.close();
+      obsCh.port2.close();
+    }
+  });
 });

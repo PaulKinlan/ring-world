@@ -203,6 +203,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
   const init = async (m: RenderInit): Promise<void> => {
     let r: Renderer | null = null;
     try {
+      snapshotPort = m.snapshotPort ?? null;
       initObs({ thread: 'render', port: m.obs, dev: import.meta.env.DEV });
       installWorkerErrorHooks(scope);
       try {
@@ -214,7 +215,6 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
         releaseInitResources();
         return;
       }
-      snapshotPort = m.snapshotPort ?? null;
       const flags = new Set(m.flags);
       const view = new SnapshotReader(asShared(m.snapshots.view), {
         name: 'view',
