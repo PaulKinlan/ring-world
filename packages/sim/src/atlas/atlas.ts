@@ -16,6 +16,7 @@ import {
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { TICK_HZ } from '../core/sim.ts';
+import { ATLAS_WASM_MAX_BATCH, getAtlasWasmRuntime } from './wasm/runtime.ts';
 
 /** Feature flag enabling the sim atlas system (`?flags=sim-atlas`). */
 export const SIM_ATLAS_FLAG = 'sim-atlas';
@@ -100,8 +101,8 @@ function sanitizeLabel(label: unknown): string {
   }
 }
 
-/** True when a player's feet at `footH` are close enough vertically to arrive at `feature`. */
-export function withinArrivalHeight(
+/** Pure-TS reference for `withinArrivalHeight`. */
+export function withinArrivalHeightTs(
   footH: number,
   feature: Pick<Feature, 'pos' | 'sizeM'>,
 ): boolean {
@@ -109,6 +110,66 @@ export function withinArrivalHeight(
   const safeSize = Number.isFinite(feature.sizeM) && feature.sizeM > 0 ? feature.sizeM : 0;
   const maxVertM = Math.min(MAX_ARRIVAL_ALTITUDE_M, Math.max(8, safeSize));
   return Math.abs(footH - feature.pos.h) <= maxVertM;
+}
+
+/** True when a player's feet at `footH` are close enough vertically to arrive at `feature`. */
+export function withinArrivalHeight(
+  footH: number,
+  feature: Pick<Feature, 'pos' | 'sizeM'>,
+): boolean {
+  if (!feature || !isValidPos(feature.pos)) return false;
+  const rt = getAtlasWasmRuntime();
+  if (rt) {
+    return rt.exports.withinArrivalHeight(footH, feature.pos.h, feature.sizeM) === 1;
+  }
+  return withinArrivalHeightTs(footH, feature);
+}
+
+/**
+ * Evaluates arrival altitude acceptance for `count` `(featH, sizeM)` feature pairs against `footH`,
+ * writing `0 | 1` into `outMask` and returning the accepted count.
+ */
+export function withinArrivalHeightBatch(
+  footH: number,
+  featH: ArrayLike<number>,
+  sizeM: ArrayLike<number>,
+  count: number,
+  outMask: Uint8Array,
+): number {
+  const n = Math.min(Math.max(0, count | 0), featH.length, sizeM.length);
+  if (n <= 0) return 0;
+  const rt = getAtlasWasmRuntime();
+  if (rt) {
+    const { exports, in1, in2, outMask: wasmMask } = rt;
+    let total = 0;
+    for (let base = 0; base < n; base += ATLAS_WASM_MAX_BATCH) {
+      const chunk = Math.min(ATLAS_WASM_MAX_BATCH, n - base);
+      for (let i = 0; i < chunk; i++) {
+        in1[i] = featH[base + i] ?? Number.NaN;
+        in2[i] = sizeM[base + i] ?? 0;
+      }
+      total += exports.withinArrivalHeightBatch(chunk, footH);
+      outMask.set(wasmMask.subarray(0, chunk), base);
+    }
+    return total;
+  }
+
+  let total = 0;
+  const validFoot = Number.isFinite(footH);
+  for (let i = 0; i < n; i++) {
+    const fh = featH[i] ?? Number.NaN;
+    const sz = sizeM[i] ?? 0;
+    if (!validFoot || !Number.isFinite(fh)) {
+      outMask[i] = 0;
+      continue;
+    }
+    const safeSize = Number.isFinite(sz) && sz > 0 ? sz : 0;
+    const maxVertM = Math.min(MAX_ARRIVAL_ALTITUDE_M, Math.max(8, safeSize));
+    const ok = Math.abs(footH - fh) <= maxVertM ? 1 : 0;
+    outMask[i] = ok;
+    total += ok;
+  }
+  return total;
 }
 
 /** Per-ring atlas owned by sim. Shares a session-wide `waypointIds` counter so ids never repeat. */
