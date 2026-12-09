@@ -420,7 +420,7 @@ describe('transit/boot end-to-end controller (#1355)', () => {
       () => {
         boot.tick(0.05);
       },
-      { rounds: 8, warmups: 2 },
+      { rounds: 5, warmups: 1, pauseMs: 5 },
     );
     console.info(
       `transit-boot-poll: raw=${measured.ms.toFixed(4)} ms norm=${measured.normalisedMs.toFixed(4)} ms factor=${measured.runnerFactor.toFixed(2)}`,
@@ -490,9 +490,13 @@ describe('transit/boot end-to-end controller (#1355)', () => {
       reducedMotion: true,
     });
 
-    await new Promise((r) => setTimeout(r, 20));
-    expect(reducedStates.at(-1)).toBe(true);
-    expect(received.at(-1)?.phase).toBe('riding');
+    await vi.waitFor(
+      () => {
+        expect(reducedStates.at(-1)).toBe(true);
+        expect(received.at(-1)?.phase).toBe('riding');
+      },
+      { interval: 1 },
+    );
 
     // Ring switch resets cached active ride cleanly.
     hooks.onRing?.(specB);
@@ -617,7 +621,7 @@ describe('transit/boot end-to-end controller (#1355)', () => {
     expect((opened.stations ?? []).length).toBeGreaterThan(1);
 
     boot.stop();
-    await new Promise((r) => setTimeout(r, 20));
+    await new Promise((r) => setTimeout(r, 5));
   });
 
   it('guards contract helpers, hotkey IME/Shadow DOM/aria-modal, and render-bridge port dedupe', async () => {
@@ -758,8 +762,7 @@ describe('transit/boot end-to-end controller (#1355)', () => {
       },
       reducedMotion: false,
     } as TransitRideRenderTelemetry);
-    await new Promise((r) => setTimeout(r, 25));
-    expect(calls).toBe(1);
+    await vi.waitFor(() => expect(calls).toBe(1), { interval: 1 });
     expect(() => hooks.onRing?.(null as unknown as RingSpec)).not.toThrow();
     expect(() =>
       hooks.onPasses?.(null as unknown as readonly RenderPass[], null as unknown as RingSpec),

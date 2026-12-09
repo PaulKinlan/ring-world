@@ -384,7 +384,7 @@ describe('sim-signal-cairns — placement validation, protected zones, seam wrap
       () => {
         for (let i = 0; i < idleN; i++) stepWorld(world, systems, input(), consumed);
       },
-      { rounds: 3 },
+      { rounds: 3, pauseMs: 5 },
     );
     const idleMs = idleM.normalisedMs / idleN;
 
@@ -414,7 +414,7 @@ describe('sim-signal-cairns — placement validation, protected zones, seam wrap
       () => {
         for (let i = 0; i < activeN; i++) stepCairns(activeWorld);
       },
-      { rounds: 3 },
+      { rounds: 3, pauseMs: 5 },
     );
     const activeMs = activeM.normalisedMs / activeN;
 

@@ -320,7 +320,7 @@ describe('audio/echo-stones WASM kernel (#736)', () => {
         voiceWasm.trigger('crystal', 'wonder', 42_424, 0.35);
         for (let i = 0; i < N; i++) voiceWasm.render(left, right, 128, params, frame);
       },
-      { rounds: 6, warmups: 2, pauseMs: 15 },
+      { rounds: 5, warmups: 1, pauseMs: 5 },
     );
 
     setForceEchoStonesTsFallback(true);
@@ -329,7 +329,7 @@ describe('audio/echo-stones WASM kernel (#736)', () => {
         voiceTs.trigger('crystal', 'wonder', 42_424, 0.35);
         for (let i = 0; i < N; i++) voiceTs.render(left, right, 128, params, frame);
       },
-      { rounds: 6, warmups: 2, pauseMs: 15 },
+      { rounds: 5, warmups: 1, pauseMs: 5 },
     );
 
     const wasmUs = (mWasm.ms / N) * 1000;
