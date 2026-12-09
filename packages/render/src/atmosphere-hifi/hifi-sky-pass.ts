@@ -574,10 +574,23 @@ export class HifiSkyPass implements RenderPass {
 
     device.queue.writeBuffer(paramsBuffer, 0, d.buffer, d.byteOffset, HIFI_SKY_UNIFORM_BYTES);
 
-    const shared = (ctx as HifiFrameContext).sharedColorPass;
+    const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx.sharedColorPass;
     if (shared?.hasDepth) {
-      const fbW = Number.isFinite(ctx.width) ? Math.floor(ctx.width) : 0;
-      const fbH = Number.isFinite(ctx.height) ? Math.floor(ctx.height) : 0;
+      const rawW =
+        hifiCtx.targets &&
+        Number.isFinite(hifiCtx.targets.internalWidth) &&
+        hifiCtx.targets.internalWidth >= 1
+          ? hifiCtx.targets.internalWidth
+          : ctx.width;
+      const rawH =
+        hifiCtx.targets &&
+        Number.isFinite(hifiCtx.targets.internalHeight) &&
+        hifiCtx.targets.internalHeight >= 1
+          ? hifiCtx.targets.internalHeight
+          : ctx.height;
+      const fbW = Number.isFinite(rawW) ? Math.floor(rawW) : 0;
+      const fbH = Number.isFinite(rawH) ? Math.floor(rawH) : 0;
       if (fbW > 0 && fbH > 0) {
         if (typeof shared.encoder.setViewport === 'function') {
           shared.encoder.setViewport(0, 0, fbW, fbH, 0, 1);
@@ -592,15 +605,16 @@ export class HifiSkyPass implements RenderPass {
       return;
     }
 
-    this.#colorAttachment.view = ctx.colorView;
-    this.#depthAttachment.view = ctx.depthView;
-    const pass = ctx.encoder.beginRenderPass(this.#passDesc);
+    let pass: GPURenderPassEncoder | null = null;
     try {
+      this.#colorAttachment.view = ctx.colorView;
+      this.#depthAttachment.view = ctx.depthView;
+      pass = ctx.encoder.beginRenderPass(this.#passDesc);
       pass.setPipeline(pipeline);
       pass.setBindGroup(0, this.#bindGroup);
       pass.draw(3);
     } finally {
-      pass.end();
+      pass?.end();
       this.#colorAttachment.view = undefined as unknown as GPUTextureView;
       this.#depthAttachment.view = undefined as unknown as GPUTextureView;
     }

@@ -72,21 +72,33 @@ struct HskyStarEval {
   glare: vec3<f32>,
 };
 
+fn hskySafeUnproj(p: vec4<f32>) -> vec3<f32> {
+  if (abs(p.w) <= 1e-12) {
+    return vec3<f32>(0.0, 0.0, 1.0);
+  }
+  return p.xyz / p.w;
+}
+
+fn hskySafeNormalize(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
+  let len2 = dot(v, v);
+  return select(fallback, v * inverseSqrt(max(len2, 1e-12)), len2 > 1e-12);
+}
+
 @vertex
 fn vs(@builtin(vertex_index) vid: u32) -> VOut {
   let p = vec2<f32>(f32((vid << 1u) & 2u), f32(vid & 2u));
   let ndc = p * 2.0 - 1.0;
   let nearP = frame.invViewProj * vec4<f32>(ndc, 1.0, 1.0);
   let p0 = frame.invViewProj * vec4<f32>(0.0, 0.0, 1.0, 1.0);
-  let r0 = p0.xyz / p0.w;
+  let r0 = hskySafeUnproj(p0);
   let px = frame.invViewProj * vec4<f32>(2.0 * frame.viewport.z, 0.0, 1.0, 1.0);
   let py = frame.invViewProj * vec4<f32>(0.0, -2.0 * frame.viewport.w, 1.0, 1.0);
-  let rdx = (px.xyz / px.w) - r0;
-  let rdy = (py.xyz / py.w) - r0;
+  let rdx = hskySafeUnproj(px) - r0;
+  let rdy = hskySafeUnproj(py) - r0;
   let R = frame.ring.x;
   var out: VOut;
   out.pos = vec4<f32>(ndc, 0.0, 1.0);
-  out.ray = nearP.xyz / nearP.w;
+  out.ray = hskySafeUnproj(nearP);
   out.ringScale = vec2<f32>(R, 1.0 / max(R, 1.0));
   out.rayDxLen = vec4<f32>(rdx, dot(rdx, rdx));
   out.rayDyLen = vec4<f32>(rdy, dot(rdy, rdy));
@@ -306,7 +318,7 @@ fn hskyShadeInnerArch(
   let waterMask = ov.a;
   let farArchMix = smoothstep(0.05, 0.25, tRing);
 
-  let cylN = normalize(vec3<f32>(-qx, 0.0, -qz));
+  let cylN = hskySafeNormalize(vec3<f32>(-qx, 0.0, -qz), vec3<f32>(0.0, 0.0, 1.0));
   let ndvRaw = dot(cylN, -dir);
   let archViewCos = max(0.02, ndvRaw);
 
@@ -322,8 +334,11 @@ fn hskyShadeInnerArch(
 
   var spec: f32 = 0.0;
   if (waterMask > 0.001 && hitLight.sunVisible > 0.001 && sL.z > 0.0) {
-    let sunCam = normalize(vec3<f32>(-qz * sL.x - qx * sL.z, sL.y, qx * sL.x - qz * sL.z));
-    let halfVec = normalize(sunCam - dir);
+    let sunCam = hskySafeNormalize(
+      vec3<f32>(-qz * sL.x - qx * sL.z, sL.y, qx * sL.x - qz * sL.z),
+      vec3<f32>(0.0, 0.0, 1.0),
+    );
+    let halfVec = hskySafeNormalize(sunCam - dir, vec3<f32>(0.0));
     let ndv = max(ndvRaw, 0.0);
     let ndh = max(dot(cylN, halfVec), 0.0);
     let omv = 1.0 - ndv;
@@ -483,7 +498,7 @@ fn hskyFsGeneral(dir: vec3<f32>, pixAng: f32, ringScale: vec2<f32>) -> vec4<f32>
   if (HSKY_INSIDE_AIR) {
     if (a > 1e-12) {
       let sq = sqrt(max(disc, 0.0));
-      let t = select(cCyl / max(sq - b, 1e-30), (b + sq) / a, b >= 0.0);
+      let t = select(cCyl / max(sq - b, 1e-30), (b + sq) / max(a, 1e-12), b >= 0.0);
       let uN = u0Norm + t * dir.y * rOverHalfW;
       let duFoot = max(t * pixAng * rOverHalfW, 1e-6);
       let cov = clamp((min(1.0, uN + 0.5 * duFoot) - max(-1.0, uN - 0.5 * duFoot)) / duFoot, 0.0, 1.0);
@@ -495,7 +510,7 @@ fn hskyFsGeneral(dir: vec3<f32>, pixAng: f32, ringScale: vec2<f32>) -> vec4<f32>
     }
   } else if (cCyl > 0.0 && a > 1e-12) {
     let sq = sqrt(max(disc, 0.0));
-    let t = select(cCyl / max(sq - b, 1e-30), (b + sq) / a, b >= 0.0);
+    let t = select(cCyl / max(sq - b, 1e-30), (b + sq) / max(a, 1e-12), b >= 0.0);
     let uN = u0Norm + t * dir.y * rOverHalfW;
     let duFoot = max(t * pixAng * rOverHalfW, 1e-6);
     let cov = clamp((min(1.0, uN + 0.5 * duFoot) - max(-1.0, uN - 0.5 * duFoot)) / duFoot, 0.0, 1.0);
@@ -605,7 +620,7 @@ fn hskyFsGeneral(dir: vec3<f32>, pixAng: f32, ringScale: vec2<f32>) -> vec4<f32>
       if (b <= 0.0 || discAir <= 0.0 || a <= 1e-12) {
         tSlabNear = min(tEnd, tWallPlane);
         if (hitInnerOrWall) {
-          let tHigh = select(0.0, b / a, b > 0.0 && a > 1e-12);
+          let tHigh = select(0.0, b / max(a, 1e-12), b > 0.0 && a > 1e-12);
           let tNear = hifiNearCoveredDist(camHM, dir.z, sky.hifi.y) * invSafeRingR;
           m2 = max(0.0, tEnd - max(tHigh, tNear)) * invSafeAirOverR;
         }
@@ -668,7 +683,7 @@ fn hskyFsGeneral(dir: vec3<f32>, pixAng: f32, ringScale: vec2<f32>) -> vec4<f32>
     } else if (!HSKY_INSIDE_AIR && hitOuter) {
       let qx = tRing * dir.x;
       let qz = tRing * dir.z - rc;
-      let outerN = normalize(vec3<f32>(qx, 0.0, qz));
+      let outerN = hskySafeNormalize(vec3<f32>(qx, 0.0, qz), vec3<f32>(0.0, 0.0, -1.0));
       let ndl = max(dot(outerN, sky.localSun.xyz), 0.0);
       shaded = vec3<f32>(0.11, 0.12, 0.14) * (sky.starInfo.xyz * (0.04 + 0.55 * ndl) + vec3<f32>(0.008, 0.01, 0.015));
     } else {

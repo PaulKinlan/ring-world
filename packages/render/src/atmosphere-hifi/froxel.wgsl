@@ -79,7 +79,12 @@ fn buildFroxel(@builtin(global_invocation_id) id: vec3<u32>) {
   );
   let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
   let clip1 = frame.invViewProj * vec4<f32>(ndc, 1.0, 1.0);
-  let dir = normalize(clip1.xyz / clip1.w);
+  var rawDir = vec3<f32>(0.0, 0.0, 1.0);
+  if (abs(clip1.w) > 1e-12) {
+    rawDir = clip1.xyz / clip1.w;
+  }
+  let dirLen2 = dot(rawDir, rawDir);
+  let dir = select(vec3<f32>(0.0, 0.0, 1.0), rawDir * inverseSqrt(max(dirLen2, 1e-12)), dirLen2 > 1e-12);
 
   let dSlab = hifiRaySlabDist(dir);
   let maxDist = min(u.slab1.w, dSlab);

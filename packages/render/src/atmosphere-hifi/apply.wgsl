@@ -56,7 +56,11 @@ fn vs(@builtin(vertex_index) vid: u32) -> VOut {
   }
   var out: VOut;
   out.pos = vec4<f32>(x, y, 0.0, 1.0);
-  out.ray = clip1.xyz / clip1.w;
+  var ray = vec3<f32>(0.0, 0.0, 1.0);
+  if (abs(clip1.w) > 1e-12) {
+    ray = clip1.xyz / clip1.w;
+  }
+  out.ray = ray;
   out.uv = vec2<f32>(x * 0.5 + 0.5, 0.5 - y * 0.5);
   out.nearParams = vec4<f32>(minExit, 1.0 / maxDist, (slices - 1.0) / slices, 0.5 / slices);
   out.fastCaps = vec4<f32>(
@@ -111,7 +115,9 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     return vec4<f32>(0.0, 0.0, 0.0, 1.0);
   }
 
-  let depth = textureLoad(depthTex, vec2<i32>(in.pos.xy), 0);
+  let depthDims = vec2<i32>(textureDimensions(depthTex, 0));
+  let depthPx = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), max(depthDims - vec2<i32>(1), vec2<i32>(0)));
+  let depth = textureLoad(depthTex, depthPx, 0);
   if (depth <= 0.0) {
     return vec4<f32>(0.0, 0.0, 0.0, 1.0);
   }
@@ -170,7 +176,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       dNearM = max(dClip, 0.0);
       // Same rule as hifi-sky.wgsl section 3, so terrain and the far arch agree: past the
       // ray's highest point and past what the near lookup covers, the rest is far haze.
-      let dHigh = select(0.0, (b / a) * R, b > 0.0 && a > 1e-12);
+      let dHigh = select(0.0, (b / max(a, 1e-12)) * R, b > 0.0 && a > 1e-12);
       let dCovered = hifiNearCoveredDist(u.cam0.w, dir.z, airThicknessM);
       m2 = max(0.0, dClip - max(dHigh, dCovered)) * invAirM;
     } else {

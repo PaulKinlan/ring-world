@@ -8,9 +8,9 @@ import debugGridFactory from '../debug/pass.ts';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SKY_BASIN_MIN_H_M } from '../sky/geometry.ts';
-import { AtmosphereHifiApplyPass } from './apply-pass.ts';
+import { AtmosphereHifiApplyPass, HIFI_APPLY_SHADER_WGSL } from './apply-pass.ts';
 import { computeHifiSkyStarCover, HIFI_SKY_SHADER_WGSL, HifiSkyPass } from './hifi-sky-pass.ts';
-import { createAtmosphereHifiPass } from './pass.ts';
+import { createAtmosphereHifiPass, HIFI_FROXEL_SHADER_WGSL } from './pass.ts';
 import { DEFAULT_HIFI_ART_DIALS, HIFI_ATMOS_QUALITY_SETTINGS } from './tiers.ts';
 import { HIFI_ATMOS_UNIFORM_FLOATS, packHifiAtmosUniforms } from './uniforms.ts';
 
@@ -1269,5 +1269,140 @@ describe('render atmosphere / atmosphere-hifi / debug lifecycle & guards (#668)'
     expect(midAlbedo.destroyed).toBe(true);
     expect(midHeights.destroyed).toBe(true);
     skyPrep.destroy();
+  });
+
+  it('uses targets internal dimensions for coalesced viewports, clears standalone views on throw, and guards WGSL math (#1565)', async () => {
+    const ring = debugRing();
+    const mock = makeMockDevice(false);
+    const prep = createAtmosphereHifiPass();
+    await prep.init(mock.device, ring);
+    const apply = new AtmosphereHifiApplyPass(prep);
+    await apply.init(mock.device, ring);
+    const sky = new HifiSkyPass(prep);
+    await sky.init(mock.device, ring);
+
+    const baseCtx = makeFakeFrameCtx(mock.device, ring);
+    prep.encode(baseCtx);
+
+    // 1. Coalesced TAA dynres viewport/scissor uses targets.internalWidth/Height over ctx.width/height.
+    const applyViewports: Array<number[]> = [];
+    const applyScissors: Array<number[]> = [];
+    apply.encode({
+      ...baseCtx,
+      width: 1280,
+      height: 720,
+      targets: { internalWidth: 853.9, internalHeight: 480.7 } as HifiFrameContext['targets'],
+      sharedColorPass: {
+        hasDepth: false,
+        encoder: {
+          setViewport: (...args: number[]) => applyViewports.push(args),
+          setScissorRect: (...args: number[]) => applyScissors.push(args),
+          setPipeline() {},
+          setBindGroup() {},
+          draw() {},
+        } as unknown as GPURenderPassEncoder,
+      },
+    } as HifiFrameContext);
+    expect(applyViewports).toEqual([[0, 0, 853, 480, 0, 1]]);
+    expect(applyScissors).toEqual([[0, 0, 853, 480]]);
+
+    // Coalesced apply tolerates minimal mock encoders without setViewport/setScissorRect.
+    let applyMinimalDraws = 0;
+    apply.encode({
+      ...baseCtx,
+      targets: { internalWidth: Number.NaN, internalHeight: 0 } as HifiFrameContext['targets'],
+      sharedColorPass: {
+        hasDepth: false,
+        encoder: {
+          setPipeline() {},
+          setBindGroup() {},
+          draw() {
+            applyMinimalDraws++;
+          },
+        } as unknown as GPURenderPassEncoder,
+      },
+    } as HifiFrameContext);
+    expect(applyMinimalDraws).toBe(1);
+
+    const skyViewports: Array<number[]> = [];
+    const skyScissors: Array<number[]> = [];
+    sky.encode({
+      ...baseCtx,
+      width: 1280,
+      height: 720,
+      targets: { internalWidth: 960.4, internalHeight: 540.9 } as HifiFrameContext['targets'],
+      sharedColorPass: {
+        hasDepth: true,
+        encoder: {
+          setViewport: (...args: number[]) => skyViewports.push(args),
+          setScissorRect: (...args: number[]) => skyScissors.push(args),
+          setPipeline() {},
+          setBindGroup() {},
+          draw() {},
+        } as unknown as GPURenderPassEncoder,
+      },
+    } as HifiFrameContext);
+    expect(skyViewports).toEqual([[0, 0, 960, 540, 0, 1]]);
+    expect(skyScissors).toEqual([[0, 0, 960, 540]]);
+
+    // 2. Standalone beginRenderPass throw clears reusable attachment views in finally.
+    let capturedApplyDesc: GPURenderPassDescriptor | null = null;
+    expect(() =>
+      apply.encode({
+        ...baseCtx,
+        encoder: {
+          beginRenderPass(desc: GPURenderPassDescriptor) {
+            capturedApplyDesc = desc;
+            throw new Error('simulated apply beginRenderPass failure');
+          },
+        } as unknown as GPUCommandEncoder,
+      }),
+    ).toThrow('simulated apply beginRenderPass failure');
+    const applyAtts = Array.from(
+      (capturedApplyDesc as GPURenderPassDescriptor | null)?.colorAttachments ?? [],
+    );
+    expect(applyAtts[0]?.view).toBeUndefined();
+
+    let capturedSkyDesc: GPURenderPassDescriptor | null = null;
+    expect(() =>
+      sky.encode({
+        ...baseCtx,
+        encoder: {
+          beginRenderPass(desc: GPURenderPassDescriptor) {
+            capturedSkyDesc = desc;
+            throw new Error('simulated sky beginRenderPass failure');
+          },
+        } as unknown as GPUCommandEncoder,
+      }),
+    ).toThrow('simulated sky beginRenderPass failure');
+    const skyAtts = Array.from(
+      (capturedSkyDesc as GPURenderPassDescriptor | null)?.colorAttachments ?? [],
+    );
+    expect(skyAtts[0]?.view).toBeUndefined();
+    expect(
+      (capturedSkyDesc as GPURenderPassDescriptor | null)?.depthStencilAttachment?.view,
+    ).toBeUndefined();
+
+    // 3. WGSL guards cover singular clip.w, zero-length/solar-opposition normalize, eager select div, and depthTex clamping.
+    expect(HIFI_APPLY_SHADER_WGSL).toContain('if (abs(clip1.w) > 1e-12)');
+    expect(HIFI_APPLY_SHADER_WGSL).toContain('textureDimensions(depthTex, 0)');
+    expect(HIFI_APPLY_SHADER_WGSL).toContain('b / max(a, 1e-12)');
+    expect(HIFI_APPLY_SHADER_WGSL).not.toContain('(b / a)');
+
+    expect(HIFI_FROXEL_SHADER_WGSL).toContain('if (abs(clip1.w) > 1e-12)');
+    expect(HIFI_FROXEL_SHADER_WGSL).toContain('inverseSqrt(max(dirLen2, 1e-12))');
+    expect(HIFI_FROXEL_SHADER_WGSL).not.toContain('normalize(clip1.xyz / clip1.w)');
+
+    expect(HIFI_SKY_SHADER_WGSL).toContain('fn hskySafeUnproj');
+    expect(HIFI_SKY_SHADER_WGSL).toContain('fn hskySafeNormalize');
+    expect(HIFI_SKY_SHADER_WGSL).toContain('inverseSqrt(max(len2, 1e-12))');
+    expect(HIFI_SKY_SHADER_WGSL).toContain('hskySafeNormalize(sunCam - dir, vec3<f32>(0.0))');
+    expect(HIFI_SKY_SHADER_WGSL).toContain('(b + sq) / max(a, 1e-12)');
+    expect(HIFI_SKY_SHADER_WGSL).toContain('b / max(a, 1e-12)');
+    expect(HIFI_SKY_SHADER_WGSL).not.toContain('normalize(sunCam - dir)');
+
+    apply.destroy();
+    sky.destroy();
+    prep.destroy();
   });
 });
