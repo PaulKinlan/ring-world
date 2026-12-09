@@ -113,6 +113,8 @@ function makeFakeContext(opts: {
   const sharedDraws: number[] = [];
   const sharedViewports: [number, number, number, number][] = [];
   const standaloneDraws: number[] = [];
+  const standaloneViewports: [number, number, number, number][] = [];
+  const standaloneScissorRects: [number, number, number, number][] = [];
 
   const sharedEncoder = {
     setViewport: vi.fn((x: number, y: number, w: number, h: number) => {
@@ -127,6 +129,12 @@ function makeFakeContext(opts: {
   };
 
   const standalonePass = {
+    setViewport: vi.fn((x: number, y: number, w: number, h: number) => {
+      standaloneViewports.push([x, y, w, h]);
+    }),
+    setScissorRect: vi.fn((x: number, y: number, w: number, h: number) => {
+      standaloneScissorRects.push([x, y, w, h]);
+    }),
     setPipeline: vi.fn(),
     setBindGroup: vi.fn(),
     draw: vi.fn((verts: number) => {
@@ -185,7 +193,14 @@ function makeFakeContext(opts: {
         : undefined,
   } as HifiFrameContext;
 
-  return { ctx: ctx as FrameContext, sharedDraws, sharedViewports, standaloneDraws };
+  return {
+    ctx: ctx as FrameContext,
+    sharedDraws,
+    sharedViewports,
+    standaloneDraws,
+    standaloneViewports,
+    standaloneScissorRects,
+  };
 }
 
 describe('SolarCoronaPass', () => {
@@ -447,16 +462,21 @@ describe('SolarCoronaPass', () => {
     expect(pass.lastDrawCalls).toBe(1);
     expect(roDepth.sharedDraws).toEqual([6]);
 
-    // 3. Writable depth falls back to standalone color-only pass (cannot sample writable depthTex).
+    // 3. Writable depth falls back to standalone color-only pass (cannot sample writable depthTex)
+    // and applies HiFi-TAA dynres viewport/scissor on the standalone render pass encoder.
     const writable = makeFakeContext({
       width: 1280,
       height: 720,
+      internalWidth: 640,
+      internalHeight: 360,
       sharedMode: 'writable-depth',
     });
     pass.encode(writable.ctx);
     expect(pass.lastCoalesced).toBe(false);
     expect(pass.lastDrawCalls).toBe(1);
     expect(writable.standaloneDraws).toEqual([6]);
+    expect(writable.standaloneViewports).toEqual([[0, 0, 640, 360]]);
+    expect(writable.standaloneScissorRects).toEqual([[0, 0, 640, 360]]);
 
     // 4. Stale async init cancellation.
     const slow = makeFakeDevice({ delayMs: 25 });

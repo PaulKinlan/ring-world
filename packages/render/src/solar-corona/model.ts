@@ -62,8 +62,14 @@ export interface SolarCoronaDebugOverride {
   readonly discRadiusRad?: number | null;
 }
 
+export interface SolarCoronaWeights {
+  totality: number;
+  diamond: number;
+}
+
 export interface SolarCoronaPackScratch {
   readonly light: ReturnType<typeof createLightSample>;
+  readonly weights: SolarCoronaWeights;
 }
 
 export interface SolarCoronaPackResult {
@@ -112,7 +118,38 @@ function seedUnit(ring: RingSpec): number {
 export function createSolarCoronaPackScratch(): SolarCoronaPackScratch {
   return {
     light: createLightSample(),
+    weights: { totality: 0, diamond: 0 },
   };
+}
+
+/**
+ * Writes eclipse corona totality intensity (`[0, 1]`) and diamond-ring chromospheric contact
+ * intensity (`[0, 1]`) into `out` with zero heap allocations.
+ */
+export function writeSolarCoronaWeightsInto(
+  sunVisible: number,
+  airDensity: number,
+  out: SolarCoronaWeights,
+): SolarCoronaWeights {
+  if (!Number.isFinite(sunVisible) || sunVisible > SOLAR_CORONA_MAX_SUN_VISIBLE) {
+    out.totality = 0;
+    out.diamond = 0;
+    return out;
+  }
+  const vis = clamp01(sunVisible);
+  // Smoothly rises from 0 at sunVisible = 0.38 to full pearl-ivory corona at totality (0.0).
+  const totalityBase = 1.0 - smoothstep(0.02, SOLAR_CORONA_MAX_SUN_VISIBLE, vis);
+  // Subtle vacuum clarity boost (corona is crispest in airless space, still vivid in atmosphere).
+  const density = Number.isFinite(airDensity) ? Math.max(0, airDensity) : 1.0;
+  const airClarity = 1.08 - 0.14 * clamp01(density);
+  out.totality = clamp(totalityBase * airClarity, 0, 1.15);
+
+  // Grazing 2nd/3rd contact diamond-ring bead peaks around sunVisible ~ 0.10..0.18.
+  const rise = smoothstep(0.005, 0.11, vis);
+  const fall = 1.0 - smoothstep(0.14, SOLAR_CORONA_MAX_SUN_VISIBLE, vis);
+  out.diamond = clamp01(rise * fall * 1.35);
+
+  return out;
 }
 
 /**
@@ -122,24 +159,8 @@ export function createSolarCoronaPackScratch(): SolarCoronaPackScratch {
 export function computeSolarCoronaWeights(
   sunVisible: number,
   airDensity: number,
-): { totality: number; diamond: number } {
-  if (!Number.isFinite(sunVisible) || sunVisible > SOLAR_CORONA_MAX_SUN_VISIBLE) {
-    return { totality: 0, diamond: 0 };
-  }
-  const vis = clamp01(sunVisible);
-  // Smoothly rises from 0 at sunVisible = 0.38 to full pearl-ivory corona at totality (0.0).
-  const totalityBase = 1.0 - smoothstep(0.02, SOLAR_CORONA_MAX_SUN_VISIBLE, vis);
-  // Subtle vacuum clarity boost (corona is crispest in airless space, still vivid in atmosphere).
-  const density = Number.isFinite(airDensity) ? Math.max(0, airDensity) : 1.0;
-  const airClarity = 1.08 - 0.14 * clamp01(density);
-  const totality = clamp(totalityBase * airClarity, 0, 1.15);
-
-  // Grazing 2nd/3rd contact diamond-ring bead peaks around sunVisible ~ 0.10..0.18.
-  const rise = smoothstep(0.005, 0.11, vis);
-  const fall = 1.0 - smoothstep(0.14, SOLAR_CORONA_MAX_SUN_VISIBLE, vis);
-  const diamond = clamp01(rise * fall * 1.35);
-
-  return { totality, diamond };
+): SolarCoronaWeights {
+  return writeSolarCoronaWeightsInto(sunVisible, airDensity, { totality: 0, diamond: 0 });
 }
 
 /**
@@ -274,7 +295,8 @@ export function packSolarCoronaUniformsInto(
     return resultOut;
   }
 
-  const { totality, diamond } = computeSolarCoronaWeights(sunVis, ring.atmosphere?.density ?? 1.0);
+  writeSolarCoronaWeightsInto(sunVis, ring.atmosphere?.density ?? 1.0, scratch.weights);
+  const { totality, diamond } = scratch.weights;
   if (totality <= 0.002 && diamond <= 0.002) {
     resultOut.reason = 'un-eclipsed';
     return resultOut;
