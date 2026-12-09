@@ -225,7 +225,16 @@ export function importWorldArtifactSnapshot(world: World, snapshot: unknown): bo
  * Strictly O(1) zero-allocation when disabled or zero drifting bottles exist.
  */
 export function stepArtifacts(world: World, dtS = TICK_S): void {
-  if (!artifactsEnabled(world) || !world.ring) return;
+  if (!artifactsEnabled(world) || !world.ring) {
+    const rt = runtimes.get(world);
+    if (rt && (rt.log || rt.lastRing || rt.spawnAnchor)) {
+      rt.log = null;
+      rt.lastRing = null;
+      rt.spawnAnchor = null;
+      rt.lastPlaceTick = Number.NEGATIVE_INFINITY;
+    }
+    return;
+  }
   const rt = runtimes.get(world);
   if (!rt?.log) return;
   const ring = world.ring;
@@ -234,8 +243,8 @@ export function stepArtifacts(world: World, dtS = TICK_S): void {
     return;
   }
   if (rt.log.driftingCount === 0) return;
+  if (!Number.isFinite(dtS) || dtS <= 0) return;
   const water = activeWater(world);
   if (!water) return;
-  const simDtS = Number.isFinite(dtS) && dtS > 0 ? dtS : TICK_S;
-  rt.log.stepDrifting(ring, water, simDtS);
+  rt.log.stepDrifting(ring, water, dtS);
 }

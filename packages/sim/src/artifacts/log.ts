@@ -225,7 +225,10 @@ function validateCommonPlacement(
     return { reason: 'out-of-reach', normPos: null };
   }
 
-  if (!ignoreCooldown && ctx.tick - ctx.lastPlaceTick < ARTIFACT_COOLDOWN_TICKS) {
+  if (
+    !ignoreCooldown &&
+    (!Number.isFinite(ctx.tick) || ctx.tick - ctx.lastPlaceTick < ARTIFACT_COOLDOWN_TICKS)
+  ) {
     return { reason: 'cooldown', normPos: null };
   }
 
@@ -360,7 +363,10 @@ export class RingArtifactLog {
 
   #allocSeq(explicitSeq?: number): number {
     const seq =
-      explicitSeq !== undefined && Number.isSafeInteger(explicitSeq) && explicitSeq >= this.#nextSeq
+      explicitSeq !== undefined &&
+      Number.isSafeInteger(explicitSeq) &&
+      explicitSeq >= this.#nextSeq &&
+      explicitSeq < Number.MAX_SAFE_INTEGER
         ? explicitSeq
         : this.#nextSeq;
     this.#nextSeq = seq + 1;
@@ -669,6 +675,10 @@ export class RingArtifactLog {
       obs.event('artifacts.store.rejected', { reason: 'not-object' });
       return false;
     }
+    if (circumferenceM !== 0 && (!Number.isFinite(circumferenceM) || circumferenceM < 0)) {
+      obs.event('artifacts.store.rejected', { reason: 'invalid-circumference' });
+      return false;
+    }
     const snap = raw as Partial<ArtifactSnapshot>;
     if (snap.version !== ARTIFACT_SNAPSHOT_VERSION) {
       obs.event('artifacts.store.rejected', { reason: 'version', version: snap.version });
@@ -892,16 +902,12 @@ export class RingArtifactLog {
     circumferenceM: number,
   ): RingArtifactLog {
     const log = new RingArtifactLog(ringKey);
-    const ordered = [...ops].sort((a, b) => {
-      if (a.seq !== b.seq) return a.seq - b.seq;
-      if (a.id !== b.id) return a.id < b.id ? -1 : 1;
-      return a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : 0;
-    });
-
-    for (let i = 0; i < ordered.length; i++) {
-      const op = ordered[i];
+    const ordered: ArtifactOp[] = [];
+    for (let i = 0; i < ops.length; i++) {
+      const op = ops[i];
       if (
         !op ||
+        typeof op !== 'object' ||
         typeof op.id !== 'string' ||
         op.id.length === 0 ||
         op.id.length > 64 ||
@@ -912,6 +918,16 @@ export class RingArtifactLog {
       ) {
         continue;
       }
+      ordered.push(op);
+    }
+    ordered.sort((a, b) => {
+      if (a.seq !== b.seq) return a.seq < b.seq ? -1 : 1;
+      if (a.id !== b.id) return a.id < b.id ? -1 : 1;
+      return a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : 0;
+    });
+
+    for (let i = 0; i < ordered.length; i++) {
+      const op = ordered[i] as ArtifactOp;
       if (op.seq >= log.#nextSeq) {
         log.#nextSeq = op.seq + 1;
       }
