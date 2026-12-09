@@ -26,8 +26,8 @@ zero per-tick work) unless `?flags=survival` or explicit activation is enabled.
 
 ## Contract (`packages/sim/src/inventory/**`, exported via `@arcward/sim`)
 
-- Flag & UI bridge constants (`packages/sim/src/inventory/types.ts`):
-  - `SIM_SURVIVAL_FLAG = 'survival'`
+- Flag & UI bridge constants (`packages/sim/src/inventory/types.ts`, root barrel exports `INVENTORY_FLAG`):
+  - `INVENTORY_FLAG = 'survival'` (`SIM_SURVIVAL_FLAG = 'survival'`)
   - `INVENTORY_HUD_EVENT = 'arcward:inventory'`
   - `INVENTORY_READY_EVENT = 'arcward:inventory-ready'`
   - `INVENTORY_ACTION_EVENT = 'arcward:inventory-action'`
