@@ -60,6 +60,8 @@ export interface WorldLabSelection {
   readonly ends: WorldLabEnds;
   readonly bands: WorldLabBands;
   readonly generator: string;
+  /** Optional Ringworld / Habitat seed slug (`/r/<seed>` or `/w/<seed>`). */
+  readonly seed?: string;
   /** When `true`, appends `living-explore` automatically to the launched & shared URL. */
   readonly livingExplore?: boolean;
 }
@@ -225,6 +227,24 @@ export const WORLD_LAB_DEFAULT_GENERATORS: readonly WorldLabGeneratorOption[] = 
     recommendedEnds: 'rim',
     recommendedBands: 1,
   },
+  {
+    id: 'desert-dunes-v1',
+    label: 'Desert Dunes & Oasis (desert-dunes-v1)',
+    description:
+      'Sweeping wind-sculpted barchan & star sand-dune ergs, sandstone yardangs & emerald desert oases.',
+    category: 'Biomes',
+    recommendedEnds: 'rim',
+    recommendedBands: 1,
+  },
+  {
+    id: 'glacial-icecap-v1',
+    label: 'Glacial Icecap & Nunataks (glacial-icecap-v1)',
+    description:
+      'Continental polar ice domes, jagged granite nunataks & fractured coastal ice-shelf bays.',
+    category: 'Biomes',
+    recommendedEnds: 'rim',
+    recommendedBands: 1,
+  },
 ];
 
 export interface WorldLabShowcaseCard {
@@ -301,7 +321,108 @@ export const WORLD_LAB_SHOWCASE_CARDS: readonly WorldLabShowcaseCard[] = [
     bands: 1,
     generator: 'terraced-garden-v1',
   },
+  {
+    id: 'golden-dune-ergs',
+    label: 'Golden Dune Ergs',
+    tag: 'Biomes',
+    preset: 'open-ring',
+    ends: 'rim',
+    bands: 1,
+    generator: 'desert-dunes-v1',
+  },
+  {
+    id: 'polar-icecap',
+    label: 'Polar Icecap',
+    tag: 'Biomes',
+    preset: 'open-ring',
+    ends: 'rim',
+    bands: 1,
+    generator: 'glacial-icecap-v1',
+  },
 ];
+
+export const WORLD_LAB_SEED_PREFIXES = [
+  'solaris',
+  'amber',
+  'boreal',
+  'zephyr',
+  'cinder',
+  'cobalt',
+  'halcyon',
+  'velvet',
+  'glacier',
+  'auric',
+  'sable',
+  'verdigris',
+] as const;
+
+export const WORLD_LAB_SEED_SUFFIXES = [
+  'dune',
+  'spire',
+  'arch',
+  'reach',
+  'caldera',
+  'fjord',
+  'atoll',
+  'hollow',
+  'basin',
+  'ridge',
+  'haven',
+  'crown',
+] as const;
+
+/** Sanitizes a user-typed or rolled world seed into a safe URL ring slug (`[a-z0-9-]`). */
+export function sanitizeWorldSeedSlug(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const clean = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_]+/g, '-')
+    .replace(/[^a-z0-9-]/g, '')
+    .replace(/-+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48);
+  return clean.length > 0 ? clean : undefined;
+}
+
+/** Extracts the active ring seed slug from a `/r/<ring>` or `/w/<ring>` URL. */
+export function extractWorldSeedFromHref(href: string): string {
+  try {
+    const url = new URL(href || '/r/amber-hollow', 'https://arcward.app');
+    const match = /^\/[rw]\/([^/]+)/.exec(url.pathname);
+    return sanitizeWorldSeedSlug(match?.[1]) ?? 'amber-hollow';
+  } catch {
+    return 'amber-hollow';
+  }
+}
+
+/**
+ * Pure deterministic Ringworld / Habitat seed roller (zero `Math.random` / wall-clock calls).
+ * Always returns a clean pronounceable slug distinct from `currentSeed`.
+ */
+export function rollWorldLabSeed(currentSeed: string, step: number): string {
+  const cur = sanitizeWorldSeedSlug(currentSeed) ?? 'amber-hollow';
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < cur.length; i++) {
+    h ^= cur.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  const s = Number.isFinite(step) ? Math.abs(Math.floor(step)) + 1 : 1;
+  h ^= Math.imul(s, 0x9e3779b1) >>> 0;
+  h = Math.imul(h ^ (h >>> 16), 0x85ebca6b) >>> 0;
+  h ^= h >>> 13;
+
+  const pCount = WORLD_LAB_SEED_PREFIXES.length;
+  const sCount = WORLD_LAB_SEED_SUFFIXES.length;
+  const pIdx = h % pCount;
+  let sIdx = Math.floor(h / pCount) % sCount;
+  let candidate = `${WORLD_LAB_SEED_PREFIXES[pIdx]}-${WORLD_LAB_SEED_SUFFIXES[sIdx]}`;
+  if (candidate === cur) {
+    sIdx = (sIdx + 1) % sCount;
+    candidate = `${WORLD_LAB_SEED_PREFIXES[pIdx]}-${WORLD_LAB_SEED_SUFFIXES[sIdx]}`;
+  }
+  return candidate;
+}
 
 const PRESET_MAP = new Map<WorldLabPresetId, WorldLabPreset>(
   WORLD_LAB_PRESETS.map((p) => [p.id, p]),
@@ -365,14 +486,18 @@ export function buildWorldLabUrl(currentHref: string, selection: WorldLabSelecti
     const bands: WorldLabBands = ends === 'caps' && selection.bands === 6 ? 6 : 1;
     const generator = sanitizeGeneratorId(selection.generator, preset.defaultGenerator);
 
-    // Preserve /r/<ring> or /w/<ring> root ring path, dropping stale sector coords when
-    // switching between incompatible geometries (e.g. open ring -> closed cylinder).
+    // Preserve /r/<ring> or /w/<ring> root ring path, applying any explicit seed override and
+    // dropping stale sector coords when switching seeds or incompatible geometries.
     const prevEnds = url.searchParams.get('ends')?.trim().toLowerCase() === 'caps' ? 'caps' : 'rim';
-    if (prevEnds !== ends) {
-      const match = /^\/([rw])\/([^/]+)/.exec(url.pathname);
-      if (match) {
-        url.pathname = `/${match[1]}/${match[2]}`;
+    const nextSeed = sanitizeWorldSeedSlug(selection.seed);
+    const pathMatch = /^\/([rw])\/([^/]+)/.exec(url.pathname);
+    if (nextSeed) {
+      const mode = pathMatch?.[1] ?? 'r';
+      if (pathMatch?.[2] !== nextSeed || prevEnds !== ends) {
+        url.pathname = `/${mode}/${nextSeed}`;
       }
+    } else if (prevEnds !== ends && pathMatch) {
+      url.pathname = `/${pathMatch[1]}/${pathMatch[2]}`;
     }
 
     if (ends === 'caps') {

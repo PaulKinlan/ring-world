@@ -151,7 +151,7 @@ describe('world-lab panel', () => {
     expect(band6Btn.disabled).toBe(true);
     expect(physicsSection.hidden).toBe(true);
 
-    // All 9 pluggable world generators are selectable in the grouped <select> with style badges.
+    // All 11 pluggable world generators are selectable in the grouped <select> with style badges.
     const genOptions = [
       ...dialog.querySelectorAll<HTMLOptionElement>('.aw-worldlab-select option'),
     ].map((o) => o.value);
@@ -165,13 +165,38 @@ describe('world-lab panel', () => {
       'terraced-garden-v1',
       'volcanic-caldera-v1',
       'coral-atoll-v1',
+      'desert-dunes-v1',
+      'glacial-icecap-v1',
     ]);
     const optGroupLabels = [
       ...dialog.querySelectorAll<HTMLOptGroupElement>('.aw-worldlab-select optgroup'),
     ].map((g) => g.label);
     expect(optGroupLabels).toEqual(['Classic', "O'Neill Habitat", 'Biomes']);
+    expect(dialog.querySelectorAll('button.aw-worldlab-showcase')).toHaveLength(9);
 
-    // 1-Click Showcase Presets pre-fill generator/geometry/bands cleanly with WCAG 2.2 AA contrast.
+    // 1-Click Showcase Presets (incl. Golden Dune Ergs & Polar Icecap) pre-fill cleanly with WCAG 2.2 AA contrast.
+    const dunesShowcase = dialog.querySelector<HTMLButtonElement>(
+      'button[data-showcase="golden-dune-ergs"]',
+    ) as HTMLButtonElement;
+    const icecapShowcase = dialog.querySelector<HTMLButtonElement>(
+      'button[data-showcase="polar-icecap"]',
+    ) as HTMLButtonElement;
+    expect(dunesShowcase).not.toBeNull();
+    expect(icecapShowcase).not.toBeNull();
+    dunesShowcase.click();
+    expect(dunesShowcase.getAttribute('aria-pressed')).toBe('true');
+    const genSelect = dialog.querySelector<HTMLSelectElement>(
+      '.aw-worldlab-select',
+    ) as HTMLSelectElement;
+    const catBadge = dialog.querySelector<HTMLElement>('.aw-worldlab-cat-badge') as HTMLElement;
+    expect(genSelect.value).toBe('desert-dunes-v1');
+    expect(catBadge.textContent).toBe('Biomes');
+
+    icecapShowcase.click();
+    expect(icecapShowcase.getAttribute('aria-pressed')).toBe('true');
+    expect(dunesShowcase.getAttribute('aria-pressed')).toBe('false');
+    expect(genSelect.value).toBe('glacial-icecap-v1');
+
     const atollShowcase = dialog.querySelector<HTMLButtonElement>(
       'button[data-showcase="emerald-coral-atolls"]',
     ) as HTMLButtonElement;
@@ -180,10 +205,6 @@ describe('world-lab panel', () => {
     expect(contrastRatio(scCs.color, scCs.backgroundColor)).toBeGreaterThanOrEqual(4.5);
     atollShowcase.click();
     expect(atollShowcase.getAttribute('aria-pressed')).toBe('true');
-    const genSelect = dialog.querySelector<HTMLSelectElement>(
-      '.aw-worldlab-select',
-    ) as HTMLSelectElement;
-    const catBadge = dialog.querySelector<HTMLElement>('.aw-worldlab-cat-badge') as HTMLElement;
     expect(genSelect.value).toBe('coral-atoll-v1');
     expect(catBadge.textContent).toBe('Biomes');
 
@@ -261,6 +282,33 @@ describe('world-lab panel', () => {
     livingSwitch.click();
     expect(livingSwitch.getAttribute('aria-checked')).toBe('true');
     expect(urlPreview.textContent).toContain('living-explore');
+
+    // Seed input + 1-click "Randomize Seed" button roll a fresh slug, announce via aria-live, and respect WCAG AA.
+    const seedInput = dialog.querySelector<HTMLInputElement>(
+      '.aw-worldlab-seed-input',
+    ) as HTMLInputElement;
+    const rollBtn = dialog.querySelector<HTMLButtonElement>(
+      'button[data-action="randomize-seed"]',
+    ) as HTMLButtonElement;
+    expect(seedInput.value).toBe('brightwater');
+    expect(
+      contrastRatio(getComputedStyle(seedInput).color, getComputedStyle(seedInput).backgroundColor),
+    ).toBeGreaterThanOrEqual(4.5);
+    expect(
+      contrastRatio(getComputedStyle(rollBtn).color, getComputedStyle(rollBtn).backgroundColor),
+    ).toBeGreaterThanOrEqual(4.5);
+
+    rollBtn.click();
+    const rolledSeed = seedInput.value;
+    expect(rolledSeed).toMatch(/^[a-z]+-[a-z]+$/);
+    expect(rolledSeed).not.toBe('brightwater');
+    expect(urlPreview.textContent).toContain(`/w/${rolledSeed}?`);
+    expect(copyStatus.textContent).toContain(rolledSeed);
+
+    // Resetting seed input back to active ring restores clean base URL for downstream launch test.
+    seedInput.value = 'brightwater';
+    seedInput.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(urlPreview.textContent).toContain('/w/brightwater?');
 
     // Capture-phase Escape inside <select class="aw-worldlab-select"> must NOT close the dialog.
     genSelect.focus();

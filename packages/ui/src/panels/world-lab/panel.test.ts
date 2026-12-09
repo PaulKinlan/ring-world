@@ -3,9 +3,12 @@ import { WORLD_LAB_CSS } from './panel.ts';
 import {
   buildWorldLabUrl,
   computeCylinderPhysicsReadout,
+  extractWorldSeedFromHref,
   formatCylinderPhysicsReadout,
   normalizeWorldLabDetail,
   parseWorldLabSelectionFromHref,
+  rollWorldLabSeed,
+  sanitizeWorldSeedSlug,
   WORLD_LAB_DEFAULT_GENERATORS,
   WORLD_LAB_PRESETS,
   WORLD_LAB_SHOWCASE_CARDS,
@@ -70,7 +73,7 @@ describe('world-lab URL builder, parser, and a11y CSS', () => {
       generator: 'ring-v1',
     });
 
-    // Island Three Banded (3+3 windows) round-trip + all 4 presets, 7 showcase cards & 9 generators with categories
+    // Island Three Banded (3+3 windows) round-trip + all 4 presets, 9 showcase cards & 11 generators with categories
     expect(WORLD_LAB_PRESETS.map((p) => p.id)).toEqual([
       'open-ring',
       'island-three',
@@ -87,6 +90,8 @@ describe('world-lab URL builder, parser, and a11y CSS', () => {
       'terraced-garden-v1',
       'volcanic-caldera-v1',
       'coral-atoll-v1',
+      'desert-dunes-v1',
+      'glacial-icecap-v1',
     ]);
     expect(WORLD_LAB_DEFAULT_GENERATORS.map((g) => g.category)).toEqual([
       'Classic',
@@ -98,10 +103,36 @@ describe('world-lab URL builder, parser, and a11y CSS', () => {
       'Biomes',
       'Biomes',
       'Biomes',
+      'Biomes',
+      'Biomes',
     ]);
-    expect(WORLD_LAB_SHOWCASE_CARDS).toHaveLength(7);
+    expect(WORLD_LAB_SHOWCASE_CARDS).toHaveLength(9);
     expect(WORLD_LAB_SHOWCASE_CARDS.map((c) => c.generator)).toContain('volcanic-caldera-v1');
     expect(WORLD_LAB_SHOWCASE_CARDS.map((c) => c.generator)).toContain('coral-atoll-v1');
+    expect(WORLD_LAB_SHOWCASE_CARDS.map((c) => c.generator)).toContain('desert-dunes-v1');
+    expect(WORLD_LAB_SHOWCASE_CARDS.map((c) => c.generator)).toContain('glacial-icecap-v1');
+
+    // Seed sanitizer, extractor, deterministic roller & URL rewriting preserving /r/ vs /w/
+    expect(sanitizeWorldSeedSlug('  Solaris_Dune!!  ')).toBe('solaris-dune');
+    expect(sanitizeWorldSeedSlug('!!!')).toBeUndefined();
+    expect(
+      extractWorldSeedFromHref('https://arcward.app/w/brightwater/ko-ra?flags=world-lab'),
+    ).toBe('brightwater');
+    const r1 = rollWorldLabSeed('amber-hollow', 1);
+    const r2 = rollWorldLabSeed(r1, 2);
+    expect(r1).toMatch(/^[a-z]+-[a-z]+$/);
+    expect(r1).not.toBe('amber-hollow');
+    expect(r2).not.toBe(r1);
+    expect(
+      buildWorldLabUrl('https://arcward.app/w/brightwater/ko-ra?flags=world-lab', {
+        preset: 'open-ring',
+        ends: 'rim',
+        bands: 1,
+        generator: 'desert-dunes-v1',
+        seed: 'solaris-dune',
+        livingExplore: true,
+      }),
+    ).toBe('/w/solaris-dune?gen=desert-dunes-v1&flags=world-lab%2Cliving-explore');
 
     // Launch with Living Explore appends `living-explore` alongside `world-lab` & `oneill-cylinder`
     const livingBandedUrl = buildWorldLabUrl('https://arcward.app/r/amber?flags=world-lab', {

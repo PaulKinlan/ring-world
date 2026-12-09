@@ -6,9 +6,12 @@ import type { Panel, UiApi } from '../../types.ts';
 import {
   buildWorldLabUrl,
   computeCylinderPhysicsReadout,
+  extractWorldSeedFromHref,
   formatCylinderPhysicsReadout,
   normalizeWorldLabDetail,
   presetById,
+  rollWorldLabSeed,
+  sanitizeWorldSeedSlug,
   WORLD_LAB_APPLY_EVENT,
   WORLD_LAB_BAND_OPTIONS,
   WORLD_LAB_DEFAULT_GENERATORS,
@@ -250,6 +253,30 @@ button.aw-worldlab-band:disabled {
   color: #f4f7fc;
   font-size: 0.92em;
 }
+.aw-worldlab-seed-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+}
+.aw-worldlab-seed-input {
+  box-sizing: border-box;
+  flex: 1 1 12rem;
+  min-height: 38px;
+  padding: 0.42rem 0.65rem;
+  border-radius: 0.5em;
+  border: 1px solid #486285;
+  background: #090e18;
+  color: #f4f7fc;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.88em;
+}
+.aw-ui button.aw-worldlab-seed-roll,
+button.aw-worldlab-seed-roll {
+  flex: 0 0 auto;
+  min-height: 38px;
+  padding: 0.42rem 0.82rem;
+}
 .aw-worldlab-url {
   display: block;
   padding: 0.48rem 0.65rem;
@@ -363,7 +390,8 @@ button.aw-worldlab-primary {
 }
 .aw-ui button.aw-worldlab-open:focus-visible,
 .aw-worldlab-dialog button:focus-visible,
-.aw-worldlab-select:focus-visible {
+.aw-worldlab-select:focus-visible,
+.aw-worldlab-seed-input:focus-visible {
   outline: 2px solid #9be6ff;
   outline-offset: 2px;
 }
@@ -404,7 +432,8 @@ button.aw-worldlab-primary {
     color: HighlightText;
     border-color: Highlight;
   }
-  .aw-worldlab-select {
+  .aw-worldlab-select,
+  .aw-worldlab-seed-input {
     background: Field;
     color: FieldText;
     border: 1px solid FieldText;
@@ -527,6 +556,8 @@ const panel: Panel = {
     let genSelect: HTMLSelectElement | null = null;
     let genCategoryEl: HTMLElement | null = null;
     let genDescEl: HTMLParagraphElement | null = null;
+    let seedInput: HTMLInputElement | null = null;
+    let seedRollCounter = 0;
     let urlCodeEl: HTMLElement | null = null;
     let livingSwitchBtn: HTMLButtonElement | null = null;
     let livingSwitchBadge: HTMLElement | null = null;
@@ -615,6 +646,12 @@ const panel: Panel = {
         const enabled = selection.livingExplore !== false;
         setAttr(livingSwitchBtn, 'aria-checked', String(enabled));
         livingSwitchBadge.textContent = enabled ? 'ON' : 'OFF';
+      }
+      if (seedInput) {
+        const displaySeed = selection.seed ?? extractWorldSeedFromHref(currentHref);
+        if (doc.activeElement !== seedInput && seedInput.value !== displaySeed) {
+          seedInput.value = displaySeed;
+        }
       }
       if (urlCodeEl) {
         urlCodeEl.textContent = buildWorldLabUrl(currentHref, selection);
@@ -705,6 +742,7 @@ const panel: Panel = {
       const dialogId = uid('world-lab-dialog');
       const titleId = uid('world-lab-title');
       const genSelectId = uid('world-lab-gen');
+      const seedInputId = uid('world-lab-seed');
 
       openBtn = h(
         'button',
@@ -757,6 +795,7 @@ const panel: Panel = {
             ends: card.ends,
             bands: card.bands,
             generator: card.generator,
+            ...(selection.seed !== undefined ? { seed: selection.seed } : {}),
             livingExplore: selection.livingExplore !== false,
           };
           populateGeneratorOptions();
@@ -792,6 +831,7 @@ const panel: Panel = {
             ends: p.ends,
             bands: p.defaultBands,
             generator: p.defaultGenerator,
+            ...(selection.seed !== undefined ? { seed: selection.seed } : {}),
             livingExplore: selection.livingExplore !== false,
           };
           populateGeneratorOptions();
@@ -862,6 +902,7 @@ const panel: Panel = {
           ends: nextEnds,
           bands: nextBands,
           generator: nextId,
+          ...(selection.seed !== undefined ? { seed: selection.seed } : {}),
           livingExplore: selection.livingExplore !== false,
         };
         syncControls();
@@ -872,6 +913,52 @@ const panel: Panel = {
         'Classic',
       );
       genDescEl = h('p', { class: 'aw-worldlab-note' }) as HTMLParagraphElement;
+
+      seedInput = h('input', {
+        id: seedInputId,
+        type: 'text',
+        class: 'aw-worldlab-seed-input',
+        maxlength: '48',
+        autocomplete: 'off',
+        spellcheck: 'false',
+        'aria-label': 'World seed or ring name',
+        value: extractWorldSeedFromHref(currentHref),
+      }) as HTMLInputElement;
+      seedInput.addEventListener('input', () => {
+        if (destroyed || !seedInput) return;
+        const clean = sanitizeWorldSeedSlug(seedInput.value);
+        const baseSeed = extractWorldSeedFromHref(currentHref);
+        if (clean && clean !== baseSeed) {
+          selection = { ...selection, seed: clean };
+        } else {
+          const { seed: _removed, ...rest } = selection;
+          selection = rest;
+        }
+        syncControls();
+      });
+
+      const seedRollBtn = h(
+        'button',
+        {
+          type: 'button',
+          class: 'aw-worldlab-secondary aw-worldlab-seed-roll',
+          'data-action': 'randomize-seed',
+        },
+        'Randomize Seed',
+      ) as HTMLButtonElement;
+      seedRollBtn.addEventListener('click', () => {
+        if (destroyed) return;
+        seedRollCounter += 1;
+        const curSeed =
+          selection.seed ??
+          sanitizeWorldSeedSlug(seedInput?.value) ??
+          extractWorldSeedFromHref(currentHref);
+        const nextSeed = rollWorldLabSeed(curSeed, seedRollCounter);
+        selection = { ...selection, seed: nextSeed };
+        if (seedInput) seedInput.value = nextSeed;
+        syncControls();
+        if (copyStatusEl) copyStatusEl.textContent = `Rolled seed: ${nextSeed}.`;
+      });
 
       physicsGravityEl = h('span', { class: 'aw-worldlab-metric-v', 'data-metric': 'gravity' }, '');
       physicsDiameterEl = h(
@@ -997,7 +1084,7 @@ const panel: Panel = {
         h(
           'p',
           { class: 'aw-worldlab-sub' },
-          'Switch between Open Ringworlds, Island Three, Rama O’Neill cylinders, and 9 pluggable worldgen profiles.',
+          'Switch between Open Ringworlds, Island Three, Rama O’Neill cylinders, and 11 pluggable worldgen profiles.',
         ),
         h(
           'div',
@@ -1030,6 +1117,12 @@ const panel: Panel = {
           ),
           genSelect,
           genDescEl,
+        ),
+        h(
+          'div',
+          { class: 'aw-worldlab-section' },
+          h('label', { class: 'aw-worldlab-label', for: seedInputId }, 'World Seed / Ring Name'),
+          h('div', { class: 'aw-worldlab-seed-row' }, seedInput, seedRollBtn),
         ),
         h(
           'div',
@@ -1082,6 +1175,7 @@ const panel: Panel = {
       dialog = null;
       closeBtn = null;
       presetButtons.clear();
+      showcaseButtons.clear();
       bandButtons.clear();
       bandNoteEl = null;
       physicsSectionEl = null;
@@ -1093,6 +1187,8 @@ const panel: Panel = {
       genSelect = null;
       genCategoryEl = null;
       genDescEl = null;
+      seedInput = null;
+      seedRollCounter = 0;
       urlCodeEl = null;
       livingSwitchBtn = null;
       livingSwitchBadge = null;
