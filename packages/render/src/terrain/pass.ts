@@ -149,39 +149,47 @@ const TERRAIN_NORMAL_HOOKED = [
   '  let surfDx = dpdx(surfDetailPos);',
   '  let surfDy = dpdy(surfDetailPos);',
   '  var N: vec3<f32>;',
-  '  if (surfaceMat.flags.x > 0.0 && shoreWater <= 0.5) {',
-  '    // Classify and shade from pre-wet-rim `mat.rgb`/`mat.a` so wet beaches are never',
-  '    // misclassified as low-roughness ice (`5u`), then apply the darkened wet-sand swash rim.',
-  '    let surfMatId = classifyTerrainSurfaceId(shoreWater, mat.rgb, mat.a, localN.z);',
-  '    let surfMoisture = terrainSurfaceMoisture(in.waterState.x, localN.z);',
-  '    let surfRes = evaluateTerrainSurfaceGrad(',
-  '      surfDetailPos,',
-  '      surfDx,',
-  '      surfDy,',
-  '      localN,',
-  '      mat.rgb,',
-  '      mat.a,',
-  '      surfMoisture,',
-  '      surfMatId,',
-  '      distM,',
-  '      vec2<f32>(cosTheta, sinTheta),',
-  '    );',
-  '    albedo = surfRes.albedo;',
-  '    roughness = surfRes.roughness;',
-  '    localN = surfRes.localNormal;',
-  '    N = surfRes.normal;',
-  '    if (landClearanceM > -0.08 && landClearanceM < 2.25) {',
-  '      let shoreNoise = surfaceNoiseGrad(surfDetailPos.xy * 0.125, 511).x;',
-  '      let wetCrestM = 1.65 + shoreNoise * 0.55;',
-  '      let wetRamp = 1.0 - smoothstep(0.0, wetCrestM, max(landClearanceM, 0.0));',
-  '      let surfWetShore =',
-  '        (1.0 - shoreWater) *',
-  '        pow(max(wetRamp, 0.0), 0.75) *',
-  '        smoothstep(-0.08, 0.0, landClearanceM) *',
-  '        (1.0 - smoothstep(0.18, 0.48, 1.0 - localN.z)) *',
-  '        clamp(surfaceMat.flags.x, 0.0, 1.0);',
-  '      albedo *= mix(1.0, 0.46, surfWetShore);',
-  '      roughness = mix(roughness, 0.16, surfWetShore * 0.90);',
+  '  if (TER_SURFACES_ACTIVE) {',
+  '    if (surfaceMat.flags.x > 0.0 && shoreWater <= 0.5) {',
+  '      // Classify and shade from pre-wet-rim `mat.rgb`/`mat.a` so wet beaches are never',
+  '      // misclassified as low-roughness ice (`5u`), then apply the darkened wet-sand swash rim.',
+  '      let surfMatId = classifyTerrainSurfaceId(shoreWater, mat.rgb, mat.a, localN.z);',
+  '      let surfMoisture = terrainSurfaceMoisture(in.waterState.x, localN.z);',
+  '      let surfRes = evaluateTerrainSurfaceGrad(',
+  '        surfDetailPos,',
+  '        surfDx,',
+  '        surfDy,',
+  '        localN,',
+  '        mat.rgb,',
+  '        mat.a,',
+  '        surfMoisture,',
+  '        surfMatId,',
+  '        distM,',
+  '        vec2<f32>(cosTheta, sinTheta),',
+  '      );',
+  '      albedo = tv3(surfRes.albedo);',
+  '      roughness = tf(surfRes.roughness);',
+  '      localN = surfRes.localNormal;',
+  '      N = surfRes.normal;',
+  '      if (landClearanceM > -0.08 && landClearanceM < 2.25) {',
+  '        let shoreNoise = surfaceNoiseValH(surfDetailPos.xy * 0.125, 511);',
+  '        let wetCrestM = 1.65 + f32(shoreNoise) * 0.55;',
+  '        let wetRamp = 1.0 - smoothstep(0.0, wetCrestM, max(landClearanceM, 0.0));',
+  '        let surfWetShore = tf(',
+  '          (1.0 - shoreWater) *',
+  '          pow(max(wetRamp, 0.0), 0.75) *',
+  '          smoothstep(-0.08, 0.0, landClearanceM) *',
+  '          (1.0 - smoothstep(0.18, 0.48, 1.0 - localN.z)) *',
+  '          clamp(surfaceMat.flags.x, 0.0, 1.0));',
+  '        albedo *= mix(tf(1.0), tf(0.46), surfWetShore);',
+  '        roughness = mix(roughness, tf(0.16), surfWetShore * tf(0.90));',
+  '      }',
+  '    } else {',
+  '      N = vec3<f32>(',
+  '        localN.x * cosTheta - localN.z * sinTheta,',
+  '        localN.y,',
+  '        localN.x * sinTheta + localN.z * cosTheta,',
+  '      );',
   '    }',
   '  } else {',
   '    N = vec3<f32>(',
@@ -197,33 +205,41 @@ const TERRAIN_NORMAL_SURFACES_FAR_HOOKED = [
   '  let sinTheta = in.cylAndMorph.y;',
   '  let surfDetailPos = vec3<f32>(in.detailCoord, in.waterState.x);',
   '  var N: vec3<f32>;',
-  '  if (surfaceMat.flags.x > 0.0 && shoreWater <= 0.5) {',
-  '    let surfMatId = classifyTerrainSurfaceId(shoreWater, mat.rgb, mat.a, localN.z);',
-  '    let surfMoisture = terrainSurfaceMoisture(in.waterState.x, localN.z);',
-  '    let surfRes = evaluateTerrainSurfaceFar(',
-  '      surfDetailPos,',
-  '      localN,',
-  '      mat.rgb,',
-  '      mat.a,',
-  '      surfMoisture,',
-  '      surfMatId,',
-  '      distM,',
-  '      vec2<f32>(cosTheta, sinTheta),',
-  '    );',
-  '    albedo = surfRes.albedo;',
-  '    roughness = surfRes.roughness;',
-  '    localN = surfRes.localNormal;',
-  '    N = surfRes.normal;',
-  '    if (landClearanceM > -0.08 && landClearanceM < 1.95) {',
-  '      let wetRamp = 1.0 - smoothstep(0.0, 1.925, max(landClearanceM, 0.0));',
-  '      let surfWetShore =',
-  '        (1.0 - shoreWater) *',
-  '        pow(max(wetRamp, 0.0), 0.75) *',
-  '        smoothstep(-0.08, 0.0, landClearanceM) *',
-  '        (1.0 - smoothstep(0.18, 0.48, 1.0 - localN.z)) *',
-  '        clamp(surfaceMat.flags.x, 0.0, 1.0);',
-  '      albedo *= mix(1.0, 0.46, surfWetShore);',
-  '      roughness = mix(roughness, 0.16, surfWetShore * 0.90);',
+  '  if (TER_SURFACES_ACTIVE) {',
+  '    if (surfaceMat.flags.x > 0.0 && shoreWater <= 0.5) {',
+  '      let surfMatId = classifyTerrainSurfaceId(shoreWater, mat.rgb, mat.a, localN.z);',
+  '      let surfMoisture = terrainSurfaceMoisture(in.waterState.x, localN.z);',
+  '      let surfRes = evaluateTerrainSurfaceFar(',
+  '        surfDetailPos,',
+  '        localN,',
+  '        mat.rgb,',
+  '        mat.a,',
+  '        surfMoisture,',
+  '        surfMatId,',
+  '        distM,',
+  '        vec2<f32>(cosTheta, sinTheta),',
+  '      );',
+  '      albedo = tv3(surfRes.albedo);',
+  '      roughness = tf(surfRes.roughness);',
+  '      localN = surfRes.localNormal;',
+  '      N = surfRes.normal;',
+  '      if (landClearanceM > -0.08 && landClearanceM < 1.95) {',
+  '        let wetRamp = 1.0 - smoothstep(0.0, 1.925, max(landClearanceM, 0.0));',
+  '        let surfWetShore = tf(',
+  '          (1.0 - shoreWater) *',
+  '          pow(max(wetRamp, 0.0), 0.75) *',
+  '          smoothstep(-0.08, 0.0, landClearanceM) *',
+  '          (1.0 - smoothstep(0.18, 0.48, 1.0 - localN.z)) *',
+  '          clamp(surfaceMat.flags.x, 0.0, 1.0));',
+  '        albedo *= mix(tf(1.0), tf(0.46), surfWetShore);',
+  '        roughness = mix(roughness, tf(0.16), surfWetShore * tf(0.90));',
+  '      }',
+  '    } else {',
+  '      N = vec3<f32>(',
+  '        localN.x * cosTheta - localN.z * sinTheta,',
+  '        localN.y,',
+  '        localN.x * sinTheta + localN.z * cosTheta,',
+  '      );',
   '    }',
   '  } else {',
   '    N = vec3<f32>(',
@@ -235,26 +251,31 @@ const TERRAIN_NORMAL_SURFACES_FAR_HOOKED = [
 ].join('\n');
 const TERRAIN_LIT_COLOR_ANCHOR = '  let color = shadedAlbedo * hemi + diffuse + spec;';
 const TERRAIN_LIT_COLOR_HOOKED = [
-  '  var ao: f32 = 1.0;',
-  '  if (distM < 240.0) {',
-  '    let screenUv = in.pos.xy * frame.internalSize.zw;',
-  '    ao = ambientAt(screenUv, 1.0, distM);',
+  '  var ao: tf = tf(1.0);',
+  '  if (TER_HAS_AO) {',
+  '    if (distM < 240.0) {',
+  '      let screenUv = in.pos.xy * frame.internalSize.zw;',
+  '      ao = tf(ambientAt(screenUv, 1.0, distM));',
+  '    }',
   '  }',
-  '  var shadow: f32 = 1.0;',
+  '  var shadow: tf = tf(1.0);',
   '  if (ndotl > 0.0 && sunVis > 1e-5) {',
-  '    shadow = shadowAt(in.camRelPos, N);',
+  '    shadow = tf(shadowAt(in.camRelPos, N));',
   '  }',
   '  let color = shadedAlbedo * hemi * ao + (diffuse + spec) * shadow;',
 ].join('\n');
 const TERRAIN_LIT_COLOR_FAR_HOOKED = [
-  '  var shadow: f32 = 1.0;',
+  '  var shadow: tf = tf(1.0);',
   '  if (ndotl > 0.0 && sunVis > 1e-5) {',
-  '    shadow = shadowAt(in.camRelPos, N);',
+  '    shadow = tf(shadowAt(in.camRelPos, N));',
   '  }',
   '  let color = shadedAlbedo * hemi + (diffuse + spec) * shadow;',
 ].join('\n');
 
 const TERRAIN_SURFACE_HELPERS_WGSL = /* wgsl */ `
+override TER_HAS_AO: bool = true;
+override TER_SURFACES_ACTIVE: bool = true;
+
 fn classifyTerrainSurfaceId(
   shoreWater: f32,
   albedo: vec3<f32>,
@@ -332,32 +353,37 @@ fn evaluateTerrainSurfaceFar(
   let slope = clamp(1.0 - clamp(macroN.z, 0.0, 1.0), 0.0, 1.0);
   let maxLayers = surfaceMat.flags.y;
   let d = max(distM, 0.0);
-  let tintBlend = clamp(surfaceMat.strataColorB.a, 0.0, 1.0);
-  let safeBase = max(baseAlbedo, vec3<f32>(0.0));
+  let tintBlend = sm_f(clamp(surfaceMat.strataColorB.a, 0.0, 1.0));
+  let safeBase = max(sm_v3(baseAlbedo), sm_v3(0.0));
   let sandOverride = materialId == 1u && surfaceMat.layerIds.x != 4u && surfaceMat.layerIds.x != 9u;
-  let flatTintBlend = select(tintBlend, tintBlend * 0.12, sandOverride);
+  let flatTintBlend = select(tintBlend, tintBlend * sm_f(0.12), sandOverride);
 
-  let snowMask = surfaceSnowFactor(detailPosM.z, slope, materialId, surfaceMat.strata.w);
-  let snowFull = snowMask >= 0.995;
+  let snowMask = select(
+    0.0,
+    surfaceSnowFactor(detailPosM.z, slope, materialId, surfaceMat.strata.w),
+    TER_HAS_SNOW,
+  );
+  let snowFull = TER_HAS_SNOW && snowMask >= 0.995;
   var albedo = safeBase;
-  var roughness = clamp(baseRoughness, 0.04, 1.0);
-  var localN = macroN;
+  var roughness = sm_f(clamp(baseRoughness, 0.04, 1.0));
+  let macroH = sm_v3(macroN);
+  var localN = macroH;
 
   if (!snowFull) {
-    let baseW = surfaceLayerWeights(slope, detailPosM.z, moisture, materialId, maxLayers);
-    let col0 = mix(safeBase, surfaceMat.layerTint0.rgb, flatTintBlend);
-    let col1 = mix(safeBase, surfaceMat.layerTint1.rgb, tintBlend);
-    let col2 = mix(safeBase, surfaceMat.layerTint2.rgb, tintBlend);
-    let col3 = mix(safeBase, surfaceMat.layerTint3.rgb, tintBlend);
+    let baseW = sm_v4(surfaceLayerWeights(slope, detailPosM.z, moisture, materialId, maxLayers));
+    let col0 = mix(safeBase, sm_v3(surfaceMat.layerTint0.rgb), flatTintBlend);
+    let col1 = mix(safeBase, sm_v3(surfaceMat.layerTint1.rgb), tintBlend);
+    let col2 = mix(safeBase, sm_v3(surfaceMat.layerTint2.rgb), tintBlend);
+    let col3 = mix(safeBase, sm_v3(surfaceMat.layerTint3.rgb), tintBlend);
     albedo = col0 * baseW.x + col1 * baseW.y + col2 * baseW.z + col3 * baseW.w;
-    let r0 = clamp(select(surfaceMat.layerTint0.a, 0.90, sandOverride), 0.06, 0.98);
-    let r1 = clamp(surfaceMat.layerTint1.a, 0.06, 0.98);
-    let r2 = clamp(surfaceMat.layerTint2.a, 0.06, 0.98);
-    let r3 = clamp(surfaceMat.layerTint3.a, 0.06, 0.98);
+    let r0 = sm_f(clamp(select(surfaceMat.layerTint0.a, 0.90, sandOverride), 0.06, 0.98));
+    let r1 = sm_f(clamp(surfaceMat.layerTint1.a, 0.06, 0.98));
+    let r2 = sm_f(clamp(surfaceMat.layerTint2.a, 0.06, 0.98));
+    let r3 = sm_f(clamp(surfaceMat.layerTint3.a, 0.06, 0.98));
     roughness = r0 * baseW.x + r1 * baseW.y + r2 * baseW.z + r3 * baseW.w;
 
-    if (surfaceMat.strata.x > 0.0 && surfaceMat.strata.y > 0.0) {
-      let rockExposure = clamp(baseW.z + baseW.y * 0.45 + 0.15 * smoothstep(0.05, 0.25, slope), 0.0, 1.0);
+    if (TER_HAS_STRATA && surfaceMat.strata.x > 0.0 && surfaceMat.strata.y > 0.0) {
+      let rockExposure = clamp(f32(baseW.z) + f32(baseW.y) * 0.45 + 0.15 * smoothstep(0.05, 0.25, slope), 0.0, 1.0);
       if (rockExposure > 0.001) {
         let strataFade = 1.0 - smoothstep(1800.0, 6000.0, d) * 0.45;
         let strataMod = surfaceStrataTint(
@@ -368,33 +394,46 @@ fn evaluateTerrainSurfaceFar(
           surfaceMat.strataColorA.rgb,
           surfaceMat.strataColorB.rgb,
         );
-        albedo = clamp(albedo * strataMod, vec3<f32>(0.0), vec3<f32>(1.5));
+        albedo = clamp(albedo * strataMod, sm_v3(0.0), sm_v3(1.5));
       }
     }
 
     if (d < 24000.0) {
       let geoVis = 1.0 - smoothstep(10000.0, 24000.0, d);
       if (geoVis > 0.005) {
-        let gMid = surfaceNoiseGrad(detailPosM.xy * 0.03125, 127);
-        let gFar = surfaceNoiseGrad(
-          vec2<f32>(detailPosM.x * 0.0078125 + detailPosM.z * 0.015625, detailPosM.y * 0.0078125 - detailPosM.z * 0.011),
-          31,
+        let rockness = clamp(f32(baseW.z) + f32(baseW.y) * 0.55 + smoothstep(0.06, 0.24, slope) * 0.45, 0.0, 1.0);
+        let tonalAmp = sm_f(mix(0.48, 1.0, rockness) * geoVis);
+        let farNoiseUv = vec2<f32>(
+          detailPosM.x * 0.0078125 + detailPosM.z * 0.015625,
+          detailPosM.y * 0.0078125 - detailPosM.z * 0.011,
         );
-        let gMassif = surfaceNoiseGrad(detailPosM.xy * 0.00390625, 15);
-        let rockness = clamp(baseW.z + baseW.y * 0.55 + smoothstep(0.06, 0.24, slope) * 0.45, 0.0, 1.0);
-        let tonalDelta = (gMid.x - 0.5) * 0.28 + (gFar.x - 0.5) * 0.36 + (gMassif.x - 0.5) * 0.26;
-        let tonalAmp = mix(0.48, 1.0, rockness) * geoVis;
-        albedo = clamp(albedo * (1.0 + tonalDelta * tonalAmp), vec3<f32>(0.0), vec3<f32>(1.5));
         if (d < 16000.0) {
+          let gMid = surfaceNoiseGradH(detailPosM.xy * 0.03125, 127);
+          let gFar = surfaceNoiseGradH(farNoiseUv, 31);
+          let gMassif = surfaceNoiseGradH(detailPosM.xy * 0.00390625, 15);
+          let tonalDelta =
+            (gMid.x - sm_f(0.5)) * sm_f(0.28) +
+            (gFar.x - sm_f(0.5)) * sm_f(0.36) +
+            (gMassif.x - sm_f(0.5)) * sm_f(0.26);
+          albedo = clamp(albedo * (sm_f(1.0) + tonalDelta * tonalAmp), sm_v3(0.0), sm_v3(1.5));
           let cragSlope =
-            (gMid.yz * 0.14 * (1.0 - smoothstep(1600.0, 6000.0, d)) +
-              gFar.yz * 0.13 +
-              gMassif.yz * 0.09) *
-            (mix(0.38, 1.0, rockness) * geoVis * (1.0 - smoothstep(3500.0, 16000.0, d)));
-          localN = surfaceSafeNormalize(
-            vec3<f32>(localN.x - cragSlope.x, localN.y - cragSlope.y, localN.z),
-            macroN,
+            (gMid.yz * sm_f(0.14 * (1.0 - smoothstep(1600.0, 6000.0, d))) +
+              gFar.yz * sm_f(0.13) +
+              gMassif.yz * sm_f(0.09)) *
+            sm_f(mix(0.38, 1.0, rockness) * geoVis * (1.0 - smoothstep(3500.0, 16000.0, d)));
+          localN = surfaceSafeNormalizeH(
+            sm_v3(localN.x - cragSlope.x, localN.y - cragSlope.y, localN.z),
+            macroH,
           );
+        } else {
+          let gMidX = surfaceNoiseValH(detailPosM.xy * 0.03125, 127);
+          let gFarX = surfaceNoiseValH(farNoiseUv, 31);
+          let gMassifX = surfaceNoiseValH(detailPosM.xy * 0.00390625, 15);
+          let tonalDelta =
+            (gMidX - sm_f(0.5)) * sm_f(0.28) +
+            (gFarX - sm_f(0.5)) * sm_f(0.36) +
+            (gMassifX - sm_f(0.5)) * sm_f(0.26);
+          albedo = clamp(albedo * (sm_f(1.0) + tonalDelta * tonalAmp), sm_v3(0.0), sm_v3(1.5));
         }
       }
     }
@@ -445,35 +484,37 @@ fn evaluateTerrainSurfaceFar(
     localN = canopyRes.localNormal;
   }
 
-  if (snowMask > 0.005) {
-    let rawSnowAlb = mix(safeBase, surfaceMat.snowColor.rgb, tintBlend);
-    let rawSnowR = clamp(surfaceMat.strataColorA.a, 0.08, 0.96);
+  if (TER_HAS_SNOW && snowMask > 0.005) {
+    let rawSnowAlb = mix(safeBase, sm_v3(surfaceMat.snowColor.rgb), tintBlend);
+    let rawSnowR = sm_f(clamp(surfaceMat.strataColorA.a, 0.08, 0.96));
     let sastrugi = applyAlpineSnowSastrugi(
       detailPosM,
       macroN,
       rawSnowAlb,
       rawSnowR,
-      macroN,
+      macroH,
       slope,
       d,
     );
     let snowAlb = sastrugi.albedo;
     let snowR = sastrugi.roughness;
     let snowN = sastrugi.localNormal;
+    let snowH = sm_f(snowMask);
     if (snowFull) {
       albedo = snowAlb;
       roughness = snowR;
       localN = snowN;
     } else {
-      albedo = mix(albedo, snowAlb, snowMask);
-      roughness = mix(roughness, snowR, snowMask);
-      localN = surfaceSafeNormalize(mix(localN, snowN, snowMask), macroN);
+      albedo = mix(albedo, snowAlb, snowH);
+      roughness = mix(roughness, snowR, snowH);
+      localN = surfaceSafeNormalizeH(mix(localN, snowN, snowH), macroH);
     }
   }
 
-  let finalAlbedo = mix(safeBase, albedo, enabledMix);
-  let finalRough = clamp(mix(baseRoughness, roughness, enabledMix), 0.04, 1.0);
-  let finalLocalN = surfaceSafeNormalize(mix(macroN, localN, enabledMix), macroN);
+  let enabledH = sm_f(enabledMix);
+  let finalAlbedo = vec3<f32>(mix(safeBase, albedo, enabledH));
+  let finalRough = clamp(mix(baseRoughness, f32(roughness), enabledMix), 0.04, 1.0);
+  let finalLocalN = surfaceSafeNormalize(mix(macroN, vec3<f32>(localN), enabledMix), macroN);
   let worldN = vec3<f32>(
     finalLocalN.x * cylCosSin.x - finalLocalN.z * cylCosSin.y,
     finalLocalN.y,
@@ -568,7 +609,7 @@ fn fsPrepassFar(in: PrepassFarVOut) -> PrepassOut {
 
 @fragment
 fn fsPrepass(in: PrepassVOut) -> PrepassOut {
-  let surfacesOn = surfaceMat.flags.x > 0.0;
+  let surfacesOn = TER_SURFACES_ACTIVE && surfaceMat.flags.x > 0.0;
   // Derivatives must be evaluated in uniform control flow before non-uniform distance early-out or discard.
   var surfDx = vec2<f32>(0.0);
   var surfDy = vec2<f32>(0.0);
@@ -697,8 +738,105 @@ const TERRAIN_NORMAL_M1_ROTATED = [
   '  );',
 ].join('\n');
 
+const F16_MATERIAL_ALIASES = [
+  'alias sm_f = f32;',
+  'alias sm_v2 = vec2<f32>;',
+  'alias sm_v3 = vec3<f32>;',
+  'alias sm_v4 = vec4<f32>;',
+].join('\n');
+
+const F16_MATERIAL_ALIASES_ENABLED = [
+  'alias sm_f = f16;',
+  'alias sm_v2 = vec2<f16>;',
+  'alias sm_v3 = vec3<f16>;',
+  'alias sm_v4 = vec4<f16>;',
+].join('\n');
+
+const F16_TERRAIN_ALIASES = [
+  'alias tf = f32;',
+  'alias tv2 = vec2<f32>;',
+  'alias tv3 = vec3<f32>;',
+  'alias tv4 = vec4<f32>;',
+].join('\n');
+
+const F16_TERRAIN_ALIASES_ENABLED = [
+  'alias tf = f16;',
+  'alias tv2 = vec2<f16>;',
+  'alias tv3 = vec3<f16>;',
+  'alias tv4 = vec4<f16>;',
+].join('\n');
+
+type PipelineConstantsTable = readonly Record<string, number>[];
+
+const M1_SPEC_COUNT = 8;
+const M1_SPEC_CONSTANTS: PipelineConstantsTable = Array.from({ length: M1_SPEC_COUNT }, (_, k) =>
+  Object.freeze({
+    TER_HAS_AO: (k & 1) !== 0 ? 1 : 0,
+    TER_HAS_DETAIL: (k & 2) !== 0 ? 1 : 0,
+    TER_HAS_SUPPRESS: (k & 4) !== 0 ? 1 : 0,
+  }),
+);
+const M1_DEFAULT_KEY = 7;
+
+const SURF_SPEC_COUNT = 16;
+const SURF_SPEC_CONSTANTS: PipelineConstantsTable = Array.from(
+  { length: SURF_SPEC_COUNT },
+  (_, k) =>
+    Object.freeze({
+      TER_HAS_AO: (k & 1) !== 0 ? 1 : 0,
+      TER_HAS_DETAIL: 0,
+      TER_HAS_SUPPRESS: (k & 2) !== 0 ? 1 : 0,
+      TER_HAS_STRATA: (k & 4) !== 0 ? 1 : 0,
+      TER_HAS_CANOPY: (k & 8) !== 0 ? 1 : 0,
+      TER_SURFACES_ACTIVE: 1,
+    }),
+);
+const SURF_DEFAULT_KEY = 15;
+
+const SURF_FAR_SPEC_COUNT = 8;
+const SURF_FAR_SPEC_CONSTANTS: PipelineConstantsTable = Array.from(
+  { length: SURF_FAR_SPEC_COUNT },
+  (_, k) =>
+    Object.freeze({
+      TER_HAS_AO: 0,
+      TER_HAS_DETAIL: 0,
+      TER_HAS_SUPPRESS: (k & 1) !== 0 ? 1 : 0,
+      TER_HAS_STRATA: (k & 2) !== 0 ? 1 : 0,
+      TER_HAS_CANOPY: (k & 4) !== 0 ? 1 : 0,
+      TER_SURFACES_ACTIVE: 1,
+    }),
+);
+const SURF_FAR_DEFAULT_KEY = 7;
+
+const PREPASS_SPEC_COUNT = 2;
+const PREPASS_SPEC_CONSTANTS: PipelineConstantsTable = [
+  Object.freeze({ TER_SURFACES_ACTIVE: 0 }),
+  Object.freeze({ TER_SURFACES_ACTIVE: 1 }),
+];
+
+const TERRAIN_COLOR_TARGETS: GPUColorTargetState[] = [{ format: 'rgba16float' }];
+const TERRAIN_PREPASS_TARGETS: GPUColorTargetState[] = [
+  { format: RENDER_TARGETS.normalRoughness.format },
+  { format: RENDER_TARGETS.motion.format },
+];
+const TERRAIN_PRIMITIVE_STATE: GPUPrimitiveState = {
+  topology: 'triangle-list',
+  cullMode: 'back',
+  frontFace: 'cw',
+};
+const TERRAIN_DEPTH_GREATER: GPUDepthStencilState = {
+  format: 'depth32float',
+  depthWriteEnabled: true,
+  depthCompare: 'greater',
+};
+const TERRAIN_DEPTH_EQUAL: GPUDepthStencilState = {
+  format: 'depth32float',
+  depthWriteEnabled: false,
+  depthCompare: 'equal',
+};
+
 /** Composes terrain.wgsl with invariant clip position, ambientAt/shadowAt/surfaceMat hooks, M1 fsM1 and far surfaces specializations, and opaque prepass. */
-export function buildTerrainShaderWgsl(): string {
+export function buildTerrainShaderWgsl(useShaderF16 = false): string {
   if (!terrainWgsl.includes(TERRAIN_POS_ANCHOR)) {
     throw new Error('terrain.wgsl position output anchor not found');
   }
@@ -733,7 +871,7 @@ export function buildTerrainShaderWgsl(): string {
     .replace(TERRAIN_DETAIL_ANCHOR, TERRAIN_DETAIL_ZERO)
     .replace(TERRAIN_NORMAL_ANCHOR, TERRAIN_NORMAL_SURFACES_FAR_HOOKED)
     .replace(TERRAIN_LIT_COLOR_ANCHOR, TERRAIN_LIT_COLOR_FAR_HOOKED);
-  return composeWgsl(
+  let composed = composeWgsl(
     FRAME_UNIFORMS_WGSL,
     OCTAHEDRAL_WGSL,
     ambientSampleWgsl(AMBIENT_BIND_GROUP),
@@ -745,6 +883,15 @@ export function buildTerrainShaderWgsl(): string {
     hookedSurfacesFarFs,
     TERRAIN_PREPASS_WGSL,
   );
+  if (useShaderF16) {
+    if (!composed.includes(F16_MATERIAL_ALIASES) || !composed.includes(F16_TERRAIN_ALIASES)) {
+      throw new Error('terrain shader f16 precision aliases not found');
+    }
+    composed = `enable f16;\n${composed
+      .replace(F16_MATERIAL_ALIASES, F16_MATERIAL_ALIASES_ENABLED)
+      .replace(F16_TERRAIN_ALIASES, F16_TERRAIN_ALIASES_ENABLED)}`;
+  }
+  return composed;
 }
 
 const MAX_SUPPRESS_FLAT_WATER_M = 1e20;
@@ -896,6 +1043,11 @@ export class TerrainPass implements RenderPass {
 
   #device: GPUDevice | null = null;
   #initToken = 0;
+  #useShaderF16 = false;
+  #shaderModule: GPUShaderModule | null = null;
+  #pipelineLayout: GPUPipelineLayout | null = null;
+  #vertexState: GPUVertexState | null = null;
+  #prepassVertexState: GPUVertexState | null = null;
   #pipeline: GPURenderPipeline | null = null;
   #pipelineEqual: GPURenderPipeline | null = null;
   #pipelineSurfaces: GPURenderPipeline | null = null;
@@ -904,6 +1056,22 @@ export class TerrainPass implements RenderPass {
   #pipelineSurfacesFarEqual: GPURenderPipeline | null = null;
   #prepassPipeline: GPURenderPipeline | null = null;
   #prepassFarPipeline: GPURenderPipeline | null = null;
+  readonly #specM1: (GPURenderPipeline | null)[] = new Array<GPURenderPipeline | null>(
+    M1_SPEC_COUNT * 2,
+  ).fill(null);
+  readonly #specM1Pending = new Uint8Array(M1_SPEC_COUNT * 2);
+  readonly #specSurf: (GPURenderPipeline | null)[] = new Array<GPURenderPipeline | null>(
+    SURF_SPEC_COUNT * 2,
+  ).fill(null);
+  readonly #specSurfPending = new Uint8Array(SURF_SPEC_COUNT * 2);
+  readonly #specSurfFar: (GPURenderPipeline | null)[] = new Array<GPURenderPipeline | null>(
+    SURF_FAR_SPEC_COUNT * 2,
+  ).fill(null);
+  readonly #specSurfFarPending = new Uint8Array(SURF_FAR_SPEC_COUNT * 2);
+  readonly #specPrepass: (GPURenderPipeline | null)[] = new Array<GPURenderPipeline | null>(
+    PREPASS_SPEC_COUNT,
+  ).fill(null);
+  readonly #specPrepassPending = new Uint8Array(PREPASS_SPEC_COUNT);
   #preparedFrameSeq = -1;
   #preparedFineCount = 0;
   #preparedCoarseCount = 0;
@@ -1019,6 +1187,10 @@ export class TerrainPass implements RenderPass {
     if (!slot) return false;
     cache.uploadLayer(slot.layer, data);
     return true;
+  }
+
+  get shaderF16Enabled(): boolean {
+    return this.#useShaderF16;
   }
 
   get suppressFlatWaterBeforeM(): number {
@@ -1207,9 +1379,11 @@ export class TerrainPass implements RenderPass {
         ],
       });
 
+      const useF16 = Boolean(device.features?.has('shader-f16'));
+      this.#useShaderF16 = useF16;
       const module = device.createShaderModule({
         label: 'terrain',
-        code: buildTerrainShaderWgsl(),
+        code: buildTerrainShaderWgsl(useF16),
       });
       const prevShadows = this.#shadows;
       const shadows = ShadowResources.acquire(device);
@@ -1247,11 +1421,8 @@ export class TerrainPass implements RenderPass {
           },
         ],
       };
-      const primitiveState: GPUPrimitiveState = {
-        topology: 'triangle-list',
-        cullMode: 'back',
-        frontFace: 'cw',
-      };
+      const prepassVertexState: GPUVertexState = { ...vertexState, entryPoint: 'vsPrepass' };
+      const primitiveState = TERRAIN_PRIMITIVE_STATE;
 
       const [
         pipeline,
@@ -1270,14 +1441,10 @@ export class TerrainPass implements RenderPass {
           fragment: {
             module,
             entryPoint: 'fsM1',
-            targets: [{ format: 'rgba16float' }],
+            targets: TERRAIN_COLOR_TARGETS,
           },
           primitive: primitiveState,
-          depthStencil: {
-            format: 'depth32float',
-            depthWriteEnabled: true,
-            depthCompare: 'greater',
-          },
+          depthStencil: TERRAIN_DEPTH_GREATER,
         }),
         device.createRenderPipelineAsync({
           label: 'terrain.equal',
@@ -1286,14 +1453,10 @@ export class TerrainPass implements RenderPass {
           fragment: {
             module,
             entryPoint: 'fsM1',
-            targets: [{ format: 'rgba16float' }],
+            targets: TERRAIN_COLOR_TARGETS,
           },
           primitive: primitiveState,
-          depthStencil: {
-            format: 'depth32float',
-            depthWriteEnabled: false,
-            depthCompare: 'equal',
-          },
+          depthStencil: TERRAIN_DEPTH_EQUAL,
         }),
         device.createRenderPipelineAsync({
           label: 'terrain.surfaces',
@@ -1302,14 +1465,10 @@ export class TerrainPass implements RenderPass {
           fragment: {
             module,
             entryPoint: 'fs',
-            targets: [{ format: 'rgba16float' }],
+            targets: TERRAIN_COLOR_TARGETS,
           },
           primitive: primitiveState,
-          depthStencil: {
-            format: 'depth32float',
-            depthWriteEnabled: true,
-            depthCompare: 'greater',
-          },
+          depthStencil: TERRAIN_DEPTH_GREATER,
         }),
         device.createRenderPipelineAsync({
           label: 'terrain.surfaces.equal',
@@ -1318,14 +1477,10 @@ export class TerrainPass implements RenderPass {
           fragment: {
             module,
             entryPoint: 'fs',
-            targets: [{ format: 'rgba16float' }],
+            targets: TERRAIN_COLOR_TARGETS,
           },
           primitive: primitiveState,
-          depthStencil: {
-            format: 'depth32float',
-            depthWriteEnabled: false,
-            depthCompare: 'equal',
-          },
+          depthStencil: TERRAIN_DEPTH_EQUAL,
         }),
         device.createRenderPipelineAsync({
           label: 'terrain.surfaces.far',
@@ -1334,14 +1489,10 @@ export class TerrainPass implements RenderPass {
           fragment: {
             module,
             entryPoint: 'fsSurfacesFar',
-            targets: [{ format: 'rgba16float' }],
+            targets: TERRAIN_COLOR_TARGETS,
           },
           primitive: primitiveState,
-          depthStencil: {
-            format: 'depth32float',
-            depthWriteEnabled: true,
-            depthCompare: 'greater',
-          },
+          depthStencil: TERRAIN_DEPTH_GREATER,
         }),
         device.createRenderPipelineAsync({
           label: 'terrain.surfaces.far.equal',
@@ -1350,33 +1501,22 @@ export class TerrainPass implements RenderPass {
           fragment: {
             module,
             entryPoint: 'fsSurfacesFar',
-            targets: [{ format: 'rgba16float' }],
+            targets: TERRAIN_COLOR_TARGETS,
           },
           primitive: primitiveState,
-          depthStencil: {
-            format: 'depth32float',
-            depthWriteEnabled: false,
-            depthCompare: 'equal',
-          },
+          depthStencil: TERRAIN_DEPTH_EQUAL,
         }),
         device.createRenderPipelineAsync({
           label: 'terrain.prepass',
           layout: pipelineLayout,
-          vertex: { ...vertexState, entryPoint: 'vsPrepass' },
+          vertex: prepassVertexState,
           fragment: {
             module,
             entryPoint: 'fsPrepass',
-            targets: [
-              { format: RENDER_TARGETS.normalRoughness.format },
-              { format: RENDER_TARGETS.motion.format },
-            ],
+            targets: TERRAIN_PREPASS_TARGETS,
           },
           primitive: primitiveState,
-          depthStencil: {
-            format: 'depth32float',
-            depthWriteEnabled: true,
-            depthCompare: 'greater',
-          },
+          depthStencil: TERRAIN_DEPTH_GREATER,
         }),
         device.createRenderPipelineAsync({
           label: 'terrain.prepass.far',
@@ -1385,20 +1525,17 @@ export class TerrainPass implements RenderPass {
           fragment: {
             module,
             entryPoint: 'fsPrepassFar',
-            targets: [
-              { format: RENDER_TARGETS.normalRoughness.format },
-              { format: RENDER_TARGETS.motion.format },
-            ],
+            targets: TERRAIN_PREPASS_TARGETS,
           },
           primitive: primitiveState,
-          depthStencil: {
-            format: 'depth32float',
-            depthWriteEnabled: true,
-            depthCompare: 'greater',
-          },
+          depthStencil: TERRAIN_DEPTH_GREATER,
         }),
       ]);
       if (token !== this.#initToken) return;
+      this.#shaderModule = module;
+      this.#pipelineLayout = pipelineLayout;
+      this.#vertexState = vertexState;
+      this.#prepassVertexState = prepassVertexState;
       this.#pipeline = pipeline;
       this.#pipelineEqual = pipelineEqual;
       this.#pipelineSurfaces = pipelineSurfaces;
@@ -1407,6 +1544,13 @@ export class TerrainPass implements RenderPass {
       this.#pipelineSurfacesFarEqual = pipelineSurfacesFarEqual;
       this.#prepassPipeline = prepassPipeline;
       this.#prepassFarPipeline = prepassFarPipeline;
+      this.#specM1[M1_DEFAULT_KEY] = pipeline;
+      this.#specM1[M1_SPEC_COUNT + M1_DEFAULT_KEY] = pipelineEqual;
+      this.#specSurf[SURF_DEFAULT_KEY] = pipelineSurfaces;
+      this.#specSurf[SURF_SPEC_COUNT + SURF_DEFAULT_KEY] = pipelineSurfacesEqual;
+      this.#specSurfFar[SURF_FAR_DEFAULT_KEY] = pipelineSurfacesFar;
+      this.#specSurfFar[SURF_FAR_SPEC_COUNT + SURF_FAR_DEFAULT_KEY] = pipelineSurfacesFarEqual;
+      this.#specPrepass[1] = prepassPipeline;
     } catch (err) {
       if (token === this.#initToken) this.destroy();
       throw err;
@@ -1442,7 +1586,20 @@ export class TerrainPass implements RenderPass {
     const seq = (ctx as HifiFrameContext).frameSeq;
     this.#preparedFrameSeq = seq !== undefined ? seq : -2;
     if (hasDraws) {
-      this.#drawGeometry(pass, prepassPipeline, vertexBuffer, indexBuffer, true);
+      const prepassKey = this.#surfacesEnabled ? 1 : 0;
+      const activePrepass = this.#resolveSpecializedPipeline(
+        this.#specPrepass,
+        this.#specPrepassPending,
+        prepassKey,
+        prepassPipeline,
+        'terrain.prepass',
+        'fsPrepass',
+        TERRAIN_PREPASS_TARGETS,
+        this.#prepassVertexState,
+        TERRAIN_DEPTH_GREATER,
+        PREPASS_SPEC_CONSTANTS[prepassKey] as Record<string, number>,
+      );
+      this.#drawGeometry(pass, activePrepass, vertexBuffer, indexBuffer, true);
     }
     this.#lastEncodeCpuMs = performance.now() - t0;
   }
@@ -1473,18 +1630,70 @@ export class TerrainPass implements RenderPass {
     }
 
     const useEqual = !!hifiCtx.prepassRan && this.#pipelineEqual !== null;
-    const activePipeline = this.#surfacesEnabled
-      ? useEqual
+    const depthState = useEqual ? TERRAIN_DEPTH_EQUAL : TERRAIN_DEPTH_GREATER;
+    const hasAo = (this.#ambient?.gtaoStrength ?? 0) > 0;
+    const hasDetail = this.#detailEnabled;
+    const hasSuppress = this.#suppressFlatWaterBeforeM > 0;
+    const prov = this.#surfaces?.province;
+    const hasStrata = prov ? prov.strataStepM > 0 && prov.strataStrength > 0 : true;
+    const hasCanopy = prov ? (prov.canopyStrength ?? 0) > 0.001 : true;
+
+    let activePipeline: GPURenderPipeline;
+    let farColorPipeline: GPURenderPipeline | null = null;
+    if (this.#surfacesEnabled) {
+      const surfFallback = useEqual
         ? (this.#pipelineSurfacesEqual ?? (this.#pipelineEqual as GPURenderPipeline))
-        : (this.#pipelineSurfaces ?? pipeline)
-      : useEqual
-        ? (this.#pipelineEqual as GPURenderPipeline)
-        : pipeline;
-    const farColorPipeline = this.#surfacesEnabled
-      ? useEqual
+        : (this.#pipelineSurfaces ?? pipeline);
+      const surfKey =
+        (hasAo ? 1 : 0) | (hasSuppress ? 2 : 0) | (hasStrata ? 4 : 0) | (hasCanopy ? 8 : 0);
+      const surfSlot = (useEqual ? SURF_SPEC_COUNT : 0) + surfKey;
+      activePipeline = this.#resolveSpecializedPipeline(
+        this.#specSurf,
+        this.#specSurfPending,
+        surfSlot,
+        surfFallback,
+        useEqual ? 'terrain.surfaces.equal' : 'terrain.surfaces',
+        'fs',
+        TERRAIN_COLOR_TARGETS,
+        this.#vertexState,
+        depthState,
+        SURF_SPEC_CONSTANTS[surfKey] as Record<string, number>,
+      );
+
+      const farFallback = useEqual
         ? (this.#pipelineSurfacesFarEqual ?? activePipeline)
-        : (this.#pipelineSurfacesFar ?? activePipeline)
-      : null;
+        : (this.#pipelineSurfacesFar ?? activePipeline);
+      const farKey = (hasSuppress ? 1 : 0) | (hasStrata ? 2 : 0) | (hasCanopy ? 4 : 0);
+      const farSlot = (useEqual ? SURF_FAR_SPEC_COUNT : 0) + farKey;
+      farColorPipeline = this.#resolveSpecializedPipeline(
+        this.#specSurfFar,
+        this.#specSurfFarPending,
+        farSlot,
+        farFallback,
+        useEqual ? 'terrain.surfaces.far.equal' : 'terrain.surfaces.far',
+        'fsSurfacesFar',
+        TERRAIN_COLOR_TARGETS,
+        this.#vertexState,
+        depthState,
+        SURF_FAR_SPEC_CONSTANTS[farKey] as Record<string, number>,
+      );
+    } else {
+      const m1Fallback = useEqual ? (this.#pipelineEqual as GPURenderPipeline) : pipeline;
+      const m1Key = (hasAo ? 1 : 0) | (hasDetail ? 2 : 0) | (hasSuppress ? 4 : 0);
+      const m1Slot = (useEqual ? M1_SPEC_COUNT : 0) + m1Key;
+      activePipeline = this.#resolveSpecializedPipeline(
+        this.#specM1,
+        this.#specM1Pending,
+        m1Slot,
+        m1Fallback,
+        useEqual ? 'terrain.equal' : 'terrain',
+        'fsM1',
+        TERRAIN_COLOR_TARGETS,
+        this.#vertexState,
+        depthState,
+        M1_SPEC_CONSTANTS[m1Key] as Record<string, number>,
+      );
+    }
     this.#color.view = ctx.colorView;
     const desc = useEqual ? this.#passDescEqual : this.#passDesc;
     if (useEqual) {
@@ -1975,6 +2184,19 @@ export class TerrainPass implements RenderPass {
     this.#pipelineSurfacesFarEqual = null;
     this.#prepassPipeline = null;
     this.#prepassFarPipeline = null;
+    this.#useShaderF16 = false;
+    this.#shaderModule = null;
+    this.#pipelineLayout = null;
+    this.#vertexState = null;
+    this.#prepassVertexState = null;
+    this.#specM1.fill(null);
+    this.#specM1Pending.fill(0);
+    this.#specSurf.fill(null);
+    this.#specSurfPending.fill(0);
+    this.#specSurfFar.fill(null);
+    this.#specSurfFarPending.fill(0);
+    this.#specPrepass.fill(null);
+    this.#specPrepassPending.fill(0);
     this.#preparedFrameSeq = -1;
     this.#preparedFineCount = 0;
     this.#preparedCoarseCount = 0;
@@ -1996,6 +2218,61 @@ export class TerrainPass implements RenderPass {
     this.#boundUniforms = null;
     this.#boundCacheGen = -1;
     this.#device = null;
+  }
+
+  #resolveSpecializedPipeline(
+    cache: (GPURenderPipeline | null)[],
+    pending: Uint8Array,
+    slotIndex: number,
+    fallback: GPURenderPipeline,
+    label: string,
+    entryPoint: string,
+    targets: GPUColorTargetState[],
+    vertexState: GPUVertexState | null,
+    depthStencil: GPUDepthStencilState,
+    constants: Record<string, number>,
+  ): GPURenderPipeline {
+    const cached = cache[slotIndex];
+    if (cached) return cached;
+    const device = this.#device;
+    const module = this.#shaderModule;
+    const layout = this.#pipelineLayout;
+    if (
+      pending[slotIndex] === 0 &&
+      device &&
+      module &&
+      layout &&
+      vertexState &&
+      typeof device.createRenderPipelineAsync === 'function'
+    ) {
+      pending[slotIndex] = 1;
+      const token = this.#initToken;
+      void device
+        .createRenderPipelineAsync({
+          label,
+          layout,
+          vertex: vertexState,
+          fragment: {
+            module,
+            entryPoint,
+            targets,
+            constants,
+          },
+          primitive: TERRAIN_PRIMITIVE_STATE,
+          depthStencil,
+        })
+        .then(
+          (compiled) => {
+            if (token === this.#initToken) {
+              cache[slotIndex] = compiled;
+            }
+          },
+          () => {
+            // Keep baseline pipeline if specialized async compilation fails.
+          },
+        );
+    }
+    return fallback;
   }
 
   #createTileSource(cache: GpuTileCache): TerrainTileSource {
