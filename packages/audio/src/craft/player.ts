@@ -115,6 +115,7 @@ export function createCraftAudioController(
   let disposed = false;
 
   const pending: CraftWorkletIn[] = [];
+  let pendingParamsIndex = -1;
   const current = emptyCraftAudioParams();
   const lastSent = emptyCraftAudioParams();
   let hasSent = false;
@@ -154,6 +155,7 @@ export function createCraftAudioController(
   const teardownWorklet = (sendStop: boolean): void => {
     startGen++;
     pending.length = 0;
+    pendingParamsIndex = -1;
     hasSent = false;
     const cur = node;
     node = null;
@@ -196,7 +198,20 @@ export function createCraftAudioController(
       return;
     }
     if (workletLoading) {
-      if (pending.length >= MAX_PENDING_MESSAGES) pending.shift();
+      if (msg.type === 'params') {
+        if (pendingParamsIndex >= 0 && pendingParamsIndex < pending.length) {
+          pending[pendingParamsIndex] = msg;
+          return;
+        }
+        if (pending.length >= MAX_PENDING_MESSAGES) pending.shift();
+        pendingParamsIndex = pending.length;
+        pending.push(msg);
+        return;
+      }
+      if (pending.length >= MAX_PENDING_MESSAGES) {
+        pending.shift();
+        if (pendingParamsIndex >= 0) pendingParamsIndex--;
+      }
       pending.push(msg);
     }
   };
@@ -256,7 +271,10 @@ export function createCraftAudioController(
         obs.error(new Error('craft audio processor error'));
       };
 
+      // `initialParams` already carries the latest `current`, so drop superseded pre-boot `params`
+      // messages instead of replaying stale tier/boost transitions over the fresh processor.
       for (const m of pending) {
+        if (m.type === 'params') continue;
         try {
           workletNode.port.postMessage(m);
         } catch {
@@ -264,6 +282,7 @@ export function createCraftAudioController(
         }
       }
       pending.length = 0;
+      pendingParamsIndex = -1;
       workletNode.connect(out);
       obs.event('audio.craft.start', {
         sampleRate: c.sampleRate,
@@ -285,7 +304,7 @@ export function createCraftAudioController(
     const resumable = c as { resume?: () => Promise<void> };
     if (typeof resumable.resume !== 'function') return;
     try {
-      void resumable.resume().catch(() => {
+      void Promise.resolve(resumable.resume()).catch(() => {
         // Ignore autoplay/gesture rejection cleanly.
       });
     } catch {
@@ -296,7 +315,12 @@ export function createCraftAudioController(
   const tryCreateContext = (): void => {
     if (audioCtx || contextAttempted) return;
     contextAttempted = true;
-    const created = createCtxFn();
+    let created: BaseAudioContext | null = null;
+    try {
+      created = createCtxFn();
+    } catch {
+      created = null;
+    }
     if (created) {
       audioCtx = created;
       ownsContext = true;
@@ -366,7 +390,11 @@ export function createCraftAudioController(
         try {
           output.gain.setTargetAtTime(masterVolume, t, 0.05);
         } catch {
-          output.gain.value = masterVolume;
+          try {
+            output.gain.value = masterVolume;
+          } catch {
+            // Ignore readonly/detached AudioParam fallback errors.
+          }
         }
       }
     },
@@ -384,7 +412,7 @@ export function createCraftAudioController(
         const closable = audioCtx as { close?: () => Promise<void> };
         if (typeof closable.close === 'function') {
           try {
-            void closable.close().catch(() => {
+            void Promise.resolve(closable.close()).catch(() => {
               // Ignore close rejections on already-closed contexts.
             });
           } catch {

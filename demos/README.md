@@ -6,6 +6,11 @@
 - [`proof-of-look`](proof-of-look/README.md): the visual target for M1.5.
 - [`mobile-first-slice`](mobile-first-slice/README.md): touch controls and phone layout on
   arcward.app (decision `2026-12-08-mobile-first-slice`).
+- [`models`](models/README.md): instanced 3D procedural ruins, stations, and craft (`?flags=models`
+  and `?flags=models,craft`, M2–M6 model pipeline metrics and links).
+- [`m2-m6-showcase`](m2-m6-showcase/README.md): unified M2–M6 interactive feature showcase with
+  curated `?flags=*` bundles, Apple Metal 3 & WAT/WASM verified numbers, runtime hotkeys, and
+  all 6 package `/wb/` workbenches.
 
 Each demo lives in its own folder, runs by itself, and has a README with:
 the question it answers, how to run it, and what we learned.

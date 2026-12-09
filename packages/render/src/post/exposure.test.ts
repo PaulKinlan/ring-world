@@ -346,7 +346,7 @@ describe('exposure adaptation speed (1 s up / 3 s down)', () => {
     expect(Number.isFinite(nullRange.minLog2Lum)).toBe(true);
     expect(nullRange.maxExposure).toBeGreaterThanOrEqual(nullRange.minExposure);
 
-    expect(histogramStrideForQuality('toString' as never, 1920, 1080)).toBe(8);
+    expect(histogramStrideForQuality('toString' as never, 1920, 1080)).toBe(32);
     expect(isInsideStarDisc(null as never, [0, 0, 1], 1, 0.05)).toBe(false);
     expect(isInsideStarDisc([0, 0, 1], null as never, 1, 0.05)).toBe(false);
 

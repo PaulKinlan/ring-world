@@ -895,4 +895,97 @@ describe('audio/echo-stones — createEchoStonePlayer lazy lifecycle & ducking (
 
     p.dispose();
   });
+
+  it('prevents pre-boot fadeStop/params replay race, isolates throwing createContext/nowMs, and guards nullish inputs (#2103)', async () => {
+    // 1. Pre-boot play(A) -> updateSpatial(old) -> stop() -> play(B) -> updateSpatial(new) must NOT replay stale fadeStop or old params.
+    let resolveAddModule!: () => void;
+    const posted: unknown[] = [];
+    let capturedOpts: Record<string, unknown> | undefined;
+    const original = globalThis.AudioWorkletNode;
+    class RecordingWorkletNode {
+      readonly port = {
+        onmessage: null,
+        postMessage: vi.fn((m: unknown) => posted.push(m)),
+        close: vi.fn(),
+      };
+      onprocessorerror = null;
+      connect = vi.fn();
+      disconnect = vi.fn();
+      constructor(
+        _ctx: unknown,
+        _name: string,
+        opts?: { processorOptions?: Record<string, unknown> },
+      ) {
+        capturedOpts = opts?.processorOptions;
+      }
+    }
+    (globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode =
+      RecordingWorkletNode;
+    restoreWorklet = () => {
+      (globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode = original;
+    };
+
+    const output = {
+      gain: { value: 1, setTargetAtTime: vi.fn() },
+      connect: vi.fn(),
+      disconnect: vi.fn(),
+    };
+    const ctx = {
+      state: 'suspended',
+      sampleRate: SR,
+      currentTime: 0,
+      destination: {},
+      resume: vi.fn(() => undefined as unknown as Promise<void>),
+      close: vi.fn(() => undefined as unknown as Promise<void>),
+      createGain: vi.fn(() => output),
+      audioWorklet: {
+        addModule: vi.fn(
+          () =>
+            new Promise<void>((r) => {
+              resolveAddModule = r;
+            }),
+        ),
+      },
+    } as unknown as BaseAudioContext;
+
+    const p = createEchoStonePlayer(ctx);
+    p.play('crystal', 'beacon', 11, 0.1);
+    p.updateSpatial({ distanceM: 40, pan: -0.8 });
+    p.stop();
+    p.play('basalt', 'wonder', 22, 0.7);
+    p.updateSpatial({ distanceM: 5, pan: 0.6 });
+
+    resolveAddModule();
+    await p.ready;
+    expect((capturedOpts?.initialTrigger as { timbre?: string } | undefined)?.timbre).toBe(
+      'basalt',
+    );
+    expect((capturedOpts?.initialParams as { distanceM?: number } | undefined)?.distanceM).toBe(5);
+    expect(posted).toEqual([]);
+    p.dispose();
+
+    // 2. Throwing createContext / nowMs and nullish inputs never throw.
+    const bad = createEchoStonePlayer(null, {
+      createContext: () => {
+        throw new Error('blocked');
+      },
+      nowMs: () => {
+        throw new Error('clock boom');
+      },
+    });
+    expect(() => bad.play('crystal', 'beacon', 3, 0)).not.toThrow();
+    expect(() => bad.updateSpatial(null as unknown as Record<string, never>)).not.toThrow();
+    expect(bad.getFrame().duckGain).toBeGreaterThanOrEqual(0.42);
+    bad.dispose();
+
+    const voice = new EchoStoneVoice(SR);
+    expect(() =>
+      voice.render(
+        null as unknown as Float32Array,
+        null,
+        BLOCK,
+        null as unknown as Record<string, never>,
+      ),
+    ).not.toThrow();
+  });
 });

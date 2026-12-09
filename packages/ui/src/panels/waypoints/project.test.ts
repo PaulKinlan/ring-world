@@ -260,5 +260,32 @@ describe('waypoint cylindrical ring projection', () => {
       ),
     ).toBeNull();
     expect(estimateSurveyHitPos(pose(), 100, Number.NaN)).toBeNull();
+    expect(estimateSurveyHitPos(null as unknown as ViewPose, 100, SMALL_R, SMALL_C)).toBeNull();
+    expect(
+      estimateSurveyHitPos(
+        { pos: null as unknown as ViewPose['pos'], yaw: 0, pitch: 0 },
+        100,
+        SMALL_R,
+        SMALL_C,
+      ),
+    ).toBeNull();
+    expect(
+      estimateSurveyHitPos(
+        { pos: { ts0: 0, s: 0, u: 1e308, h: 0 }, yaw: Math.PI / 2, pitch: 0 },
+        1e308,
+        SMALL_R,
+        SMALL_C,
+      ),
+    ).toBeNull();
+    const nullView = projectRingPos(
+      null as unknown as ViewPose,
+      { ts0: 0, s: 0, u: 0, h: 0 },
+      SMALL_R,
+      W,
+      H,
+      SMALL_C,
+    );
+    expect(Number.isNaN(nullView.distanceM)).toBe(true);
+    expect(nullView.offScreen).toBe(true);
   });
 });

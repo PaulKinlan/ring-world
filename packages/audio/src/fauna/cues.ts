@@ -117,6 +117,9 @@ export function evaluateFaunaCues(
 ): FaunaCueEvent[] {
   const events = out ?? [];
   events.length = 0;
+  if (!tracker || typeof tracker !== 'object' || !params || typeof params !== 'object') {
+    return events;
+  }
   const safeNow = Number.isFinite(nowMs) ? nowMs : 0;
   const hasAir =
     Number.isFinite(params.airDensity) &&
@@ -139,7 +142,7 @@ export function evaluateFaunaCues(
 
     if (intensity >= rule.enterThreshold) {
       const elapsed = safeNow - tracker.lastEmittedMs[rule.kind];
-      if (elapsed >= FAUNA_CUE_COOLDOWN_MS) {
+      if (elapsed < 0 || elapsed >= FAUNA_CUE_COOLDOWN_MS) {
         tracker.active[rule.kind] = true;
         tracker.lastEmittedMs[rule.kind] = safeNow;
         const pan = params.mono ? 0 : rule.pan(params);

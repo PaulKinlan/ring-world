@@ -166,8 +166,10 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
     -facing.y * 0.35 + across.y * side * 0.25,
     0.88,
   ) * inverseSqrt(0.8969 + 0.0625 * side * side);
-  let terrainLocalN = normalize(vec3<f32>(-slope.x, -slope.y, 1.0));
-  let blendedLocalN = normalize(mix(bladeLocalN, terrainLocalN, 0.55));
+  let tLen2 = 1.0 + dot(slope, slope);
+  let terrainLocalN = vec3<f32>(-slope.x, -slope.y, 1.0) * inverseSqrt(tLen2);
+  let rawBlendedN = mix(bladeLocalN, terrainLocalN, 0.55);
+  let blendedLocalN = rawBlendedN * inverseSqrt(max(dot(rawBlendedN, rawBlendedN), 1e-8));
   let worldN = vec3<f32>(
     blendedLocalN.x * cosTheta - blendedLocalN.z * sinTheta,
     blendedLocalN.y,
@@ -189,7 +191,9 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
   let vLen2 = dot(in.camRelPos, in.camRelPos);
-  let V = select(vec3<f32>(0.0, 0.0, 1.0), -in.camRelPos * inverseSqrt(max(vLen2, 1e-8)), vLen2 > 1e-8);
+  let invVLen = inverseSqrt(max(vLen2, 1e-8));
+  let V = select(vec3<f32>(0.0, 0.0, 1.0), -in.camRelPos * invVLen, vLen2 > 1e-8);
+  let distM = select(0.0, vLen2 * invVLen, vLen2 > 1e-8);
   let nLen2 = dot(in.nrm, in.nrm);
   var N = select(vec3<f32>(0.0, 0.0, 1.0), in.nrm * inverseSqrt(max(nLen2, 1e-8)), nLen2 > 1e-8);
   // Two-sided foliage normal orientation without ever flipping N.z underground.
@@ -201,7 +205,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   }
   if (N.z < 0.28) {
     N.z = 0.28;
-    N = normalize(N);
+    N = N * inverseSqrt(max(dot(N, N), 1e-8));
   }
 
   let sunLen2 = dot(frame.sunDir.xyz, frame.sunDir.xyz);
@@ -219,16 +223,20 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   var spec = vec3<f32>(0.0);
   var translucent = vec3<f32>(0.0);
   if (sunVis > 1e-4 && lv > 1e-4) {
-    let hv = L + V;
-    let hvLen2 = dot(hv, hv);
-    if (hvLen2 > 1e-8) {
-      let H = hv * inverseSqrt(hvLen2);
-      let ndoth = max(dot(N, H), 0.0);
-      let h2 = ndoth * ndoth;
-      let h4 = h2 * h2;
-      let h8 = h4 * h4;
-      let h16 = h8 * h8;
-      spec = sunCol * (h16 * 0.06 * sunVis * lv);
+    if (vLen2 < 1225.0) {
+      let hv = L + V;
+      let hvLen2 = dot(hv, hv);
+      if (hvLen2 > 1e-8) {
+        let H = hv * inverseSqrt(hvLen2);
+        let ndoth = max(dot(N, H), 0.0);
+        if (ndoth > 0.35) {
+          let h2 = ndoth * ndoth;
+          let h4 = h2 * h2;
+          let h8 = h4 * h4;
+          let h16 = h8 * h8;
+          spec = sunCol * (h16 * 0.06 * sunVis * lv);
+        }
+      }
     }
 
     let backDot = max(dot(-V, L), 0.0);

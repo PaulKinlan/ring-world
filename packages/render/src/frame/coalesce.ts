@@ -43,10 +43,16 @@ export class ColorPassCoalescer {
   #activePass: GPURenderPassEncoder | null = null;
   #activeEnded = false;
   #activeHasDepth = false;
+  #activeReadOnlyDepth = false;
   #debugGroupDepth = 0;
-  readonly #sharedSlot: { encoder: GPURenderPassEncoder; hasDepth: boolean } = {
+  readonly #sharedSlot: {
+    encoder: GPURenderPassEncoder;
+    hasDepth: boolean;
+    hasReadOnlyDepth: boolean;
+  } = {
     encoder: undefined as unknown as GPURenderPassEncoder,
     hasDepth: false,
+    hasReadOnlyDepth: false,
   };
   readonly #passProxy: GPURenderPassEncoder;
   readonly #encoderWrapper: GPUCommandEncoder;
@@ -216,6 +222,7 @@ export class ColorPassCoalescer {
           this.#activePass = pass;
           this.#activeEnded = false;
           this.#activeHasDepth = descriptor.depthStencilAttachment != null;
+          this.#activeReadOnlyDepth = descriptor.depthStencilAttachment?.depthReadOnly === true;
           this.#debugGroupDepth = 0;
           return this.#passProxy;
         }
@@ -314,9 +321,11 @@ export class ColorPassCoalescer {
     this.#activePass = null;
     this.#activeEnded = false;
     this.#activeHasDepth = false;
+    this.#activeReadOnlyDepth = false;
     this.#debugGroupDepth = 0;
     this.#sharedSlot.encoder = undefined as unknown as GPURenderPassEncoder;
     this.#sharedSlot.hasDepth = false;
+    this.#sharedSlot.hasReadOnlyDepth = false;
     return this.#encoderWrapper;
   }
 
@@ -338,6 +347,7 @@ export class ColorPassCoalescer {
     }
     this.#sharedSlot.encoder = this.#activePass;
     this.#sharedSlot.hasDepth = this.#activeHasDepth;
+    this.#sharedSlot.hasReadOnlyDepth = this.#activeReadOnlyDepth;
     return this.#sharedSlot;
   }
 
@@ -347,9 +357,11 @@ export class ColorPassCoalescer {
     this.#activePass = null;
     this.#activeEnded = false;
     this.#activeHasDepth = false;
+    this.#activeReadOnlyDepth = false;
     this.#debugGroupDepth = 0;
     this.#sharedSlot.encoder = undefined as unknown as GPURenderPassEncoder;
     this.#sharedSlot.hasDepth = false;
+    this.#sharedSlot.hasReadOnlyDepth = false;
     if (!p) return;
     p.end();
   }
@@ -359,6 +371,7 @@ export class ColorPassCoalescer {
     this.#activePass = null;
     this.#activeEnded = false;
     this.#activeHasDepth = false;
+    this.#activeReadOnlyDepth = false;
     this.#debugGroupDepth = 0;
     this.#deferEligible = false;
     this.#rawEncoder = null;
@@ -366,5 +379,6 @@ export class ColorPassCoalescer {
     this.#depthView = null;
     this.#sharedSlot.encoder = undefined as unknown as GPURenderPassEncoder;
     this.#sharedSlot.hasDepth = false;
+    this.#sharedSlot.hasReadOnlyDepth = false;
   }
 }

@@ -1,7 +1,7 @@
 // Lazy-loaded `?flags=survival` M5 Survival & Inventory HUD bridge
 // (`docs/tasks/web-survival-flag.md`, `#1379`, `27-survival.md`).
 // Keeps Explore mode (`?flags=survival` off) at zero runtime cost and zero bundle overhead.
-import { absS, deltaPosS, type RingPos, type RingSpec } from '@arcward/core';
+import { absS, deltaPosS, floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
@@ -87,27 +87,67 @@ function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
   );
 }
 
+function safeCall(fn: (() => void) | undefined): void {
+  if (!fn) return;
+  try {
+    fn();
+  } catch {
+    // Isolate teardown / event-seam errors so remaining cleanup continues.
+  }
+}
+
+function safeRingKey(spec: RingSpec | undefined): string {
+  if (!spec) return '';
+  try {
+    return ringKey(spec);
+  } catch {
+    return '';
+  }
+}
+
+function safeAbsS(pos: RingPos, circumferenceM: number): number {
+  const raw = absS(pos);
+  if (Number.isFinite(raw)) return raw;
+  const tiles = circumferenceM / TILE_BASE_M;
+  if (!(tiles > 0) || !Number.isFinite(tiles)) return 0;
+  const wrapped = floorMod(
+    floorMod(pos.ts0, tiles) * TILE_BASE_M + floorMod(pos.s, circumferenceM),
+    circumferenceM,
+  );
+  return Number.isFinite(wrapped) ? wrapped : 0;
+}
+
 /** Guards `KeyB` against editable controls, modifiers, open modals, and Clean View. */
 export function shouldIgnoreSurvivalHotkey(e: KeyboardEvent, doc: Document): boolean {
+  if (!e || typeof e !== 'object') return true;
   if (e.defaultPrevented || e.repeat) return true;
   if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return true;
-  if (isEditableKeyTarget(e.target) || isEditableKeyTarget(doc.activeElement)) return true;
+  if (isEditableKeyTarget(e.target) || isEditableKeyTarget(doc?.activeElement)) return true;
   if (hasOpenModalDialog(doc)) return true;
-  if (
-    doc.documentElement?.classList?.contains('aw-clean') ||
-    doc.querySelector?.('.aw-ui.aw-clean') !== null
-  ) {
-    return true;
+  if (doc?.documentElement?.classList?.contains?.('aw-clean')) return true;
+  if (typeof doc?.querySelector === 'function') {
+    try {
+      if (doc.querySelector('.aw-ui.aw-clean, .aw-ui[hidden]') != null) return true;
+    } catch {
+      // Ignore querySelector failures on stub documents.
+    }
   }
   return false;
 }
 
 function airDensityApprox(spec: RingSpec, hM: number): number {
-  const base = Math.max(0, Math.min(1.5, spec.atmosphere.density));
+  const rawDensity = spec?.atmosphere?.density;
+  const base =
+    typeof rawDensity === 'number' && Number.isFinite(rawDensity)
+      ? Math.max(0, Math.min(1.5, rawDensity))
+      : 0;
   if (base <= 0) return 0;
-  const scaleH = 8500 / Math.max(0.25, spec.gravityG);
-  const alt = Math.max(0, hM);
-  return Math.max(0, Math.min(1, base * Math.exp(-alt / scaleH)));
+  const rawG = spec.gravityG;
+  const g = typeof rawG === 'number' && Number.isFinite(rawG) ? rawG : 1;
+  const scaleH = 8500 / Math.max(0.25, g);
+  const alt = Number.isFinite(hM) ? Math.max(0, hM) : 0;
+  const density = base * Math.exp(-alt / scaleH);
+  return Number.isFinite(density) ? Math.max(0, Math.min(1, density)) : 0;
 }
 
 function seedStarterInventory(pack: InventoryPack): void {
@@ -207,7 +247,10 @@ export function attachSurvivalBridge(
       : Number.isFinite(rawInterval) && rawInterval > 0
         ? Math.min(2_147_483_647, Math.max(50, rawInterval))
         : SURVIVAL_POLL_MS;
-  const waterLevelM = opts.waterLevelM ?? 0;
+  const waterLevelM =
+    typeof opts.waterLevelM === 'number' && Number.isFinite(opts.waterLevelM)
+      ? opts.waterLevelM
+      : 0;
 
   let active = true;
   let visible = true;
@@ -219,7 +262,7 @@ export function attachSurvivalBridge(
   let pack: InventoryPack = createInventoryPack();
 
   let curSpec = app.spec;
-  let curKey = curSpec ? ringKey(curSpec) : '';
+  let curKey = safeRingKey(curSpec);
   let shelterPos: RingPos | null = null;
   let prevPos: RingPos | null = null;
   let craftPressurized = false;
@@ -232,7 +275,7 @@ export function attachSurvivalBridge(
 
   const resetForRing = (spec: RingSpec | undefined): void => {
     curSpec = spec;
-    curKey = spec ? ringKey(spec) : '';
+    curKey = safeRingKey(spec);
     const base = createSurvivalState(true);
     Object.assign(survival, base);
     Object.assign(survival.hazards, base.hazards);
@@ -341,8 +384,17 @@ export function attachSurvivalBridge(
     invHud.craftedCount = pack.craftedCount;
     invHud.salvagedCount = pack.salvagedCount;
 
-    doc.dispatchEvent(new CustomEvent(SURVIVAL_HUD_EVENT, { detail: survHud }));
-    doc.dispatchEvent(new CustomEvent(INVENTORY_HUD_EVENT, { detail: invHud }));
+    const dispatchHud = (type: string, detail: unknown): void => {
+      safeCall(() => {
+        if (typeof CustomEvent === 'function') {
+          doc.dispatchEvent(new CustomEvent(type, { detail }));
+        } else {
+          doc.dispatchEvent({ type, detail } as unknown as Event);
+        }
+      });
+    };
+    dispatchHud(SURVIVAL_HUD_EVENT, survHud);
+    dispatchHud(INVENTORY_HUD_EVENT, invHud);
   };
 
   const snapshot = (): SurvivalBridgeSnapshot => {
@@ -370,16 +422,27 @@ export function attachSurvivalBridge(
       const dtS = lastClockS !== null ? Math.max(0, nowTimeS - lastClockS) : 0;
       lastClockS = nowTimeS;
 
-      lightAtInto(spec, absS(pos), pos.u, nowTimeS, lightScratch);
+      const alongM = safeAbsS(pos, spec.circumferenceM);
+      safeCall(() => {
+        lightAtInto(spec, alongM, pos.u, nowTimeS, lightScratch);
+      });
 
       let sheltered = false;
       if (shelterPos) {
         const ds = deltaPosS(pos, shelterPos, spec.circumferenceM);
         const du = pos.u - shelterPos.u;
-        sheltered = ds * ds + du * du <= SHELTER_RADIUS_M * SHELTER_RADIUS_M;
+        const shelterDist = Math.hypot(ds, du);
+        sheltered = Number.isFinite(shelterDist) && shelterDist <= SHELTER_RADIUS_M;
       }
 
-      const rawGroundH = opts.getGroundHeightM ? opts.getGroundHeightM(spec, pos) : pos.h;
+      let rawGroundH = pos.h;
+      if (opts.getGroundHeightM) {
+        try {
+          rawGroundH = opts.getGroundHeightM(spec, pos);
+        } catch {
+          rawGroundH = pos.h;
+        }
+      }
       const groundH = Number.isFinite(rawGroundH) ? rawGroundH : pos.h;
       const inWater = pos.h <= waterLevelM + 0.15;
       const inFresh = inWater && groundH > waterLevelM - 4;
@@ -409,16 +472,18 @@ export function attachSurvivalBridge(
 
       stepSurvivalState(survival, envScratch, dtS, DEFAULT_SURVIVAL_TUNING);
 
-      audioBridge?.sync({
-        airDensity: survival.airDensity,
-        pressurized: survival.pressurized,
-        sheltered: survival.sheltered,
-        warmth: survival.warmth,
-        oxygen: survival.air,
-        exertion: Math.max(exertionNorm, survival.hazards.hypoxia ? 0.65 : 0),
-        chilled: survival.hazards.chilled,
-        hypoxic: survival.hazards.hypoxia,
-        active,
+      safeCall(() => {
+        audioBridge?.sync({
+          airDensity: survival.airDensity,
+          pressurized: survival.pressurized,
+          sheltered: survival.sheltered,
+          warmth: survival.warmth,
+          oxygen: survival.air,
+          exertion: Math.max(exertionNorm, survival.hazards.hypoxia ? 0.65 : 0),
+          chilled: survival.hazards.chilled,
+          hypoxic: survival.hazards.hypoxia,
+          active,
+        });
       });
     }
     emitHud();
@@ -565,10 +630,10 @@ export function attachSurvivalBridge(
   });
 
   const unsubRing = app.onRingChange?.((next) => {
-    if (stopped) return;
+    if (stopped || !next || typeof next !== 'object') return;
     if (curSpec) savePackToStorage(curKey, pack);
     resetForRing(next.spec);
-    audioBridge?.onRingSwap(next.spec);
+    safeCall(() => audioBridge?.onRingSwap(next.spec));
     emitHud();
   });
 
@@ -601,18 +666,18 @@ export function attachSurvivalBridge(
       stopped = true;
       active = false;
       visible = false;
-      if (timer !== undefined) globalThis.clearInterval(timer);
-      offSim?.();
-      unsubRing?.();
-      audioBridge?.stop();
-      doc?.removeEventListener(SURVIVAL_READY_EVENT, onReady);
-      doc?.removeEventListener(INVENTORY_READY_EVENT, onReady);
-      doc?.removeEventListener(SURVIVAL_ACTION_EVENT, onSurvivalAction);
-      doc?.removeEventListener(INVENTORY_ACTION_EVENT, onInventoryAction);
-      win?.removeEventListener('keydown', onKeyDown as EventListener);
+      if (timer !== undefined) safeCall(() => globalThis.clearInterval(timer));
+      safeCall(offSim);
+      safeCall(unsubRing);
+      safeCall(() => audioBridge?.stop());
+      safeCall(() => doc?.removeEventListener(SURVIVAL_READY_EVENT, onReady));
+      safeCall(() => doc?.removeEventListener(INVENTORY_READY_EVENT, onReady));
+      safeCall(() => doc?.removeEventListener(SURVIVAL_ACTION_EVENT, onSurvivalAction));
+      safeCall(() => doc?.removeEventListener(INVENTORY_ACTION_EVENT, onInventoryAction));
+      safeCall(() => win?.removeEventListener('keydown', onKeyDown as EventListener));
       if (curSpec) savePackToStorage(curKey, pack);
       emitHud();
-      obs.event('survival.stop', {});
+      safeCall(() => obs.event('survival.stop', {}));
     },
   };
 }

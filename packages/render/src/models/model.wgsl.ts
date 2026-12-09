@@ -65,33 +65,64 @@ struct ModelVertexIn {
 struct ModelPlaced {
   camRelPos: vec3<f32>,
   normal: vec3<f32>,
+  up: vec3<f32>,
 };
 
-// Model space (right-handed, +y up) to the local frame, by the instance's yaw.
+// Model space (right-handed, +y up) to the local frame using precomputed (cos(yaw), sin(yaw)).
+fn modelToLocalBasis(v: vec3<f32>, c: f32, sn: f32) -> vec3<f32> {
+  return vec3<f32>(v.z * c - v.x * sn, v.z * sn + v.x * c, v.y);
+}
+
 fn modelToLocal(v: vec3<f32>, yaw: f32) -> vec3<f32> {
-  let s = v.z;
-  let u = v.x;
-  let c = cos(yaw);
-  let sn = sin(yaw);
-  return vec3<f32>(s * c - u * sn, s * sn + u * c, v.y);
+  return modelToLocalBasis(v, cos(yaw), sin(yaw));
+}
+
+// Evaluates (cos(theta), sin(theta)) once per vertex for arc ds / R (matching cylinderRotateNormal).
+fn modelRingBasis(ds: f32, radiusM: f32) -> vec2<f32> {
+  let R = max(1000.0, radiusM);
+  let theta = ds / R;
+  let halfTheta = 0.5 * theta;
+  let sinTheta = theta * sincSafe(theta);
+  let sinHalf = halfTheta * sincSafe(halfTheta);
+  let cosTheta = 1.0 - 2.0 * sinHalf * sinHalf;
+  return vec2<f32>(cosTheta, sinTheta);
+}
+
+fn modelRotateRing(localV: vec3<f32>, cs: vec2<f32>) -> vec3<f32> {
+  return vec3<f32>(
+    localV.x * cs.x - localV.z * cs.y,
+    localV.y,
+    localV.x * cs.y + localV.z * cs.x,
+  );
 }
 
 fn modelDecodeNormal(e: vec2<f32>) -> vec3<f32> {
   return octDecode(e * 0.5 + 0.5);
 }
 
-fn modelPlace(inst: ModelInstance, position: vec3<f32>, normalOct: vec2<f32>) -> ModelPlaced {
+fn modelPlacePos(inst: ModelInstance, position: vec3<f32>) -> vec3<f32> {
   let local = modelToLocal(position, inst.yaw) * inst.scale;
-  let localN = modelToLocal(modelDecodeNormal(normalOct), inst.yaw);
+  let ringCs = modelRingBasis(inst.pos.x, frame.ring.x);
+  return modelRotateRing(local, ringCs) + inst.pos;
+}
+
+fn modelPlace(inst: ModelInstance, position: vec3<f32>, normalOct: vec2<f32>) -> ModelPlaced {
+  let cy = cos(inst.yaw);
+  let sy = sin(inst.yaw);
+  let local = modelToLocalBasis(position, cy, sy) * inst.scale;
+  let localN = modelToLocalBasis(modelDecodeNormal(normalOct), cy, sy);
+  let ringCs = modelRingBasis(inst.pos.x, frame.ring.x);
   var out: ModelPlaced;
-  out.camRelPos = cylinderRotateNormal(local, inst.pos.x, frame.ring.x) + inst.pos;
-  let rotN = cylinderRotateNormal(localN, inst.pos.x, frame.ring.x);
+  out.camRelPos = modelRotateRing(local, ringCs) + inst.pos;
+  let rotN = modelRotateRing(localN, ringCs);
   let rotLen2 = dot(rotN, rotN);
   out.normal = select(
     vec3<f32>(0.0, 0.0, 1.0),
     rotN * inverseSqrt(max(rotLen2, 1e-8)),
     rotLen2 > 1e-8,
   );
+  // Exact equivalent of cylinderRotateNormal(vec3(0, 0, 1), inst.pos.x, frame.ring.x).
+  out.up = vec3<f32>(-ringCs.y, 0.0, ringCs.x);
   return out;
 }
 
@@ -176,7 +207,7 @@ fn vs(v: ModelVertexIn) -> ModelVOut {
   out.masks = v.masks;
   out.modelPos = v.position;
   out.inst = vec3<f32>(inst.keepLo, inst.keepHi, inst.tintSeed);
-  out.up = cylinderRotateNormal(vec3<f32>(0.0, 0.0, 1.0), inst.pos.x, frame.ring.x);
+  out.up = placed.up;
   return out;
 }
 
@@ -185,7 +216,11 @@ struct ModelShading {
   normal: vec3<f32>,
 };
 
-fn modelShadingOf(in: ModelVOut, frontFacing: bool) -> ModelShading {
+const MODEL_DISTANT_MAT_DIST2: f32 = 10000.0; // 100 m: 3D surface noise is sub-pixel past 100 m
+const MODEL_PREPASS_MAT_DIST2: f32 = 3600.0; // 60 m: prepass only outputs normal + macro roughness
+const MODEL_SPEC_MAX_DIST2: f32 = 40000.0; // 200 m: micro-specular glints drop below threshold
+
+fn modelNormalizedN(in: ModelVOut, frontFacing: bool) -> vec3<f32> {
   let nLen2 = dot(in.normal, in.normal);
   var n = select(
     vec3<f32>(0.0, 0.0, 1.0),
@@ -195,18 +230,181 @@ fn modelShadingOf(in: ModelVOut, frontFacing: bool) -> ModelShading {
   if (!frontFacing) {
     n = -n;
   }
+  return n;
+}
+`;
+
+const MODEL_MACRO_SURFACE_HELPERS_WGSL = /* wgsl */ `
+// Distant macro mirror of modelSurface() replacing high-frequency 3D mmFbm/mmNoise (88 hashes)
+// with analytical mean 0.5 while preserving palette, instance tint drift, edge wear, grime, dust and cover.
+fn modelSurfaceMacro(i: ModelSurfaceInput) -> ModelSurface {
+  let id = min(u32(round(i.masks.x * 255.0)), 7u);
+  let ao = clamp(i.masks.y, 0.0, 1.0);
+  let edge = clamp(i.masks.z, 0.0, 1.0);
+  let seed = fract(i.tintSeed);
+  let isGlass = id == 7u;
+
+  var albedo = modelMaterial.palette[id].rgb;
+  var rough = modelMaterial.palette[id].w;
+  var metal = modelMaterial.metallic[id / 4u][id % 4u];
+  let undercoat = modelMaterial.palette[3].rgb;
+
+  let seedI = i32(seed * 65536.0);
+  let jit = vec3<f32>(
+    mmHash3(vec3<i32>(seedI, 1, 7)),
+    mmHash3(vec3<i32>(seedI, 2, 7)),
+    mmHash3(vec3<i32>(seedI, 3, 7)),
+  ) * 2.0 - 1.0;
+  albedo = albedo * (1.0 + 0.08 * jit.x) * (vec3<f32>(1.0) + 0.04 * jit.yzx);
+
+  let amount = clamp(modelMaterial.weather.x + (seed - 0.5) * 0.16 * step(0.001, modelMaterial.weather.x), 0.0, 1.0);
+  let st = modelWeatherStages(amount);
+  let upLen2 = dot(i.up, i.up);
+  let upN = select(vec3<f32>(0.0, 0.0, 1.0), i.up * inverseSqrt(max(upLen2, 1e-8)), upLen2 > 1e-8);
+  let upFacing = dot(i.normal, upN);
+
+  let edgeStrength = modelMaterial.weather.y + (1.0 - modelMaterial.weather.y) * amount;
+  let wear = select(smoothstep(0.35, 0.85, edge) * edgeStrength, 0.0, isGlass);
+  albedo = mix(albedo, undercoat * 1.15, wear);
+  metal = mix(metal, 1.0, wear * 0.9);
+  rough = mix(rough, 0.32, wear);
+
+  let streak = 0.02563477 * st.x;
+  let crevice = (1.0 - ao) * st.x;
+  let grime = modelMaterial.dust.rgb * 0.35;
+  albedo = mix(albedo, albedo * grime * 2.2, clamp(streak * 0.7 + crevice * 0.5, 0.0, 1.0));
+  rough = min(rough + 0.18 * streak + 0.1 * crevice, 1.0);
+
+  let rustN = 0.5 + 0.3 * (1.0 - ao) + 0.15 * edge;
+  let rustMask = smoothstep(0.82 - 0.42 * st.y, 0.95 - 0.3 * st.y, rustN) * st.y;
+  let warmMetal = undercoat.r > undercoat.b * 1.35;
+  let rustCol = select(vec3<f32>(0.26, 0.085, 0.03), vec3<f32>(0.1, 0.32, 0.24), warmMetal);
+  let metalW = clamp(metal, 0.0, 1.0);
+  let chalk = vec3<f32>(mmLuma(albedo)) * 0.95 + 0.02;
+  let paintFade = mix(albedo, mix(chalk, albedo, 0.4), rustMask * 0.6);
+  albedo = select(mix(paintFade, rustCol, rustMask * metalW), albedo, isGlass);
+  metal = mix(metal, 0.0, rustMask * metalW);
+  rough = mix(rough, 0.88, rustMask);
+
+  let heavyMask = 0.5 * st.z;
+  let caked = mix(rustCol * 0.7, modelMaterial.dust.rgb * 0.3, 0.55);
+  albedo = mix(albedo, caked, heavyMask * 0.8);
+  metal = mix(metal, 0.0, heavyMask);
+  rough = mix(rough, 0.95, heavyMask);
+
+  let dustW = modelMaterial.dust.w * (0.2 + 0.8 * amount)
+    * clamp(0.45 * (1.0 - ao) + 0.55 * max(upFacing, 0.0), 0.0, 1.0) * 0.775;
+  albedo = mix(albedo, modelMaterial.dust.rgb, dustW);
+  rough = mix(rough, 0.92, dustW);
+  metal = mix(metal, 0.0, dustW);
+
+  let kind = u32(round(modelMaterial.coverRamp.w));
+  var c = modelAccumulation(modelMaterial.coverRamp, upFacing);
+  if (kind == 2u) {
+    c *= (0.15 + 0.85 * amount) * (0.55 + 0.45 * (1.0 - ao));
+  }
+  c = clamp(c, 0.0, 1.0);
+  albedo = mix(albedo, modelMaterial.cover.rgb, c);
+  rough = mix(rough, modelMaterial.cover.w, c);
+  metal = mix(metal, 0.0, c);
+
+  var s: ModelSurface;
+  s.albedo = clamp(albedo, vec3<f32>(0.0), vec3<f32>(1.0));
+  s.roughness = clamp(rough, 0.04, 1.0);
+  s.metallic = clamp(metal, 0.0, 1.0);
+  s.occlusion = ao * (1.0 - 0.3 * heavyMask);
+  return s;
+}
+
+fn modelRoughnessMacro(i: ModelSurfaceInput) -> f32 {
+  let id = min(u32(round(i.masks.x * 255.0)), 7u);
+  let ao = clamp(i.masks.y, 0.0, 1.0);
+  let edge = clamp(i.masks.z, 0.0, 1.0);
+  let seed = fract(i.tintSeed);
+  let isGlass = id == 7u;
+
+  var rough = modelMaterial.palette[id].w;
+  let amount = clamp(modelMaterial.weather.x + (seed - 0.5) * 0.16 * step(0.001, modelMaterial.weather.x), 0.0, 1.0);
+  let st = modelWeatherStages(amount);
+  let upLen2 = dot(i.up, i.up);
+  let upN = select(vec3<f32>(0.0, 0.0, 1.0), i.up * inverseSqrt(max(upLen2, 1e-8)), upLen2 > 1e-8);
+  let upFacing = dot(i.normal, upN);
+
+  let edgeStrength = modelMaterial.weather.y + (1.0 - modelMaterial.weather.y) * amount;
+  let wear = select(smoothstep(0.35, 0.85, edge) * edgeStrength, 0.0, isGlass);
+  rough = mix(rough, 0.32, wear);
+  rough = min(rough + 0.18 * (0.02563477 * st.x) + 0.1 * ((1.0 - ao) * st.x), 1.0);
+
+  let rustN = 0.5 + 0.3 * (1.0 - ao) + 0.15 * edge;
+  let rustMask = smoothstep(0.82 - 0.42 * st.y, 0.95 - 0.3 * st.y, rustN) * st.y;
+  rough = mix(rough, 0.88, rustMask);
+  rough = mix(rough, 0.95, 0.5 * st.z);
+
+  let dustW = modelMaterial.dust.w * (0.2 + 0.8 * amount)
+    * clamp(0.45 * (1.0 - ao) + 0.55 * max(upFacing, 0.0), 0.0, 1.0) * 0.775;
+  rough = mix(rough, 0.92, dustW);
+
+  let kind = u32(round(modelMaterial.coverRamp.w));
+  var c = modelAccumulation(modelMaterial.coverRamp, upFacing);
+  if (kind == 2u) {
+    c *= (0.15 + 0.85 * amount) * (0.55 + 0.45 * (1.0 - ao));
+  }
+  c = clamp(c, 0.0, 1.0);
+  rough = mix(rough, modelMaterial.cover.w, c);
+  return clamp(rough, 0.04, 1.0);
+}
+`;
+
+function buildShadingLookupWgsl(hasModelMaterial: boolean): string {
+  const macroHelpers = hasModelMaterial ? MODEL_MACRO_SURFACE_HELPERS_WGSL : '';
+  const evalSurf = hasModelMaterial
+    ? /* wgsl */ `
+  var surf: ModelSurface;
+  if (dist2 >= MODEL_DISTANT_MAT_DIST2) {
+    surf = modelSurfaceMacro(s);
+  } else {
+    surf = modelSurface(s);
+  }`
+    : '  let surf = modelSurface(s);';
+  const evalPrepassRough = hasModelMaterial
+    ? /* wgsl */ `
+  if (dist2 >= MODEL_PREPASS_MAT_DIST2) {
+    return modelRoughnessMacro(s);
+  }
+  return modelSurface(s).roughness;`
+    : '  return modelSurface(s).roughness;';
+  return /* wgsl */ `
+${macroHelpers}
+fn modelShadingOfDist(in: ModelVOut, frontFacing: bool, dist2: f32) -> ModelShading {
+  let n = modelNormalizedN(in, frontFacing);
   var s: ModelSurfaceInput;
   s.objPos = in.modelPos;
   s.normal = n;
   s.up = in.up;
   s.masks = in.masks;
   s.tintSeed = in.inst.z;
+${evalSurf}
   var out: ModelShading;
-  out.surf = modelSurface(s);
+  out.surf = surf;
   out.normal = n;
   return out;
 }
+
+fn modelShadingOf(in: ModelVOut, frontFacing: bool) -> ModelShading {
+  return modelShadingOfDist(in, frontFacing, dot(in.camRelPos, in.camRelPos));
+}
+
+fn modelPrepassRoughness(in: ModelVOut, n: vec3<f32>, dist2: f32) -> f32 {
+  var s: ModelSurfaceInput;
+  s.objPos = in.modelPos;
+  s.normal = n;
+  s.up = in.up;
+  s.masks = in.masks;
+  s.tintSeed = in.inst.z;
+${evalPrepassRough}
+}
 `;
+}
 
 const PREPASS_WGSL = /* wgsl */ `
 struct ModelPrepassOut {
@@ -215,7 +413,9 @@ struct ModelPrepassOut {
 };
 
 fn modelPrepassOut(in: ModelVOut, frontFacing: bool) -> ModelPrepassOut {
-  let sh = modelShadingOf(in, frontFacing);
+  let n = modelNormalizedN(in, frontFacing);
+  let dist2 = dot(in.camRelPos, in.camRelPos);
+  let roughness = modelPrepassRoughness(in, n, dist2);
   // Unjittered screen uv now and last frame (as terrain): models do not move yet, so the
   // motion is the camera's.
   let invSize = select(
@@ -234,7 +434,7 @@ fn modelPrepassOut(in: ModelVOut, frontFacing: bool) -> ModelPrepassOut {
   }
   var out: ModelPrepassOut;
   out.normalRoughness =
-    vec4<f32>(octEncode(sh.normal), sh.surf.roughness, ${MODEL_MATERIAL_FLAG}.0 / 255.0);
+    vec4<f32>(octEncode(n), roughness, ${MODEL_MATERIAL_FLAG}.0 / 255.0);
   out.motion = motionUv;
   return out;
 }
@@ -259,10 +459,10 @@ const LIT_WGSL = /* wgsl */ `
 // and screen-space ambient occlusion through ambientAt. Aerial perspective is added later
 // by the atmosphere pass from depth, as for every opaque surface.
 fn modelLit(in: ModelVOut, frontFacing: bool) -> vec4<f32> {
-  let sh = modelShadingOf(in, frontFacing);
+  let dist2 = dot(in.camRelPos, in.camRelPos);
+  let sh = modelShadingOfDist(in, frontFacing, dist2);
   let surf = sh.surf;
   let N = sh.normal;
-  let dist2 = dot(in.camRelPos, in.camRelPos);
   let invDist = inverseSqrt(max(dist2, 1e-8));
   let distM = dist2 * invDist;
 
@@ -277,7 +477,7 @@ fn modelLit(in: ModelVOut, frontFacing: bool) -> vec4<f32> {
   let ndotl = max(dot(N, L), 0.0);
 
   var spec = vec3<f32>(0.0);
-  if (ndotl > 1e-4 && sunVis > 1e-4) {
+  if (ndotl > 1e-4 && sunVis > 1e-4 && dist2 < MODEL_SPEC_MAX_DIST2) {
     let V = -in.camRelPos * invDist;
     let hv = L + V;
     let hvLen2 = dot(hv, hv);
@@ -285,10 +485,12 @@ fn modelLit(in: ModelVOut, frontFacing: bool) -> vec4<f32> {
       let H = hv * inverseSqrt(hvLen2);
       let ndoth = max(dot(N, H), 0.0);
       let shininess = mix(96.0, 4.0, surf.roughness * surf.roughness);
-      // Metals reflect in their own colour and have no diffuse.
-      let specWeight = mix(mix(0.32, 0.02, surf.roughness), 1.0, surf.metallic * (1.0 - surf.roughness));
-      let specTint = mix(vec3<f32>(1.0), surf.albedo, surf.metallic);
-      spec = sunCol * specTint * (pow(ndoth, shininess) * specWeight * sunVis);
+      if (ndoth > 1e-3 && (ndoth > 0.30 || shininess < 20.0)) {
+        // Metals reflect in their own colour and have no diffuse.
+        let specWeight = mix(mix(0.32, 0.02, surf.roughness), 1.0, surf.metallic * (1.0 - surf.roughness));
+        let specTint = mix(vec3<f32>(1.0), surf.albedo, surf.metallic);
+        spec = sunCol * specTint * (pow(ndoth, shininess) * specWeight * sunVis);
+      }
     }
   }
 
@@ -337,9 +539,9 @@ struct ModelCasterOut {
 @vertex
 fn vsShadow(v: ModelVertexIn) -> ModelCasterOut {
   let inst = modelInstances[v.instance];
-  let placed = modelPlace(inst, v.position, v.normalOct);
+  let camRelPos = modelPlacePos(inst, v.position);
   var out: ModelCasterOut;
-  out.pos = shadowCasterClip(placed.camRelPos);
+  out.pos = shadowCasterClip(camRelPos);
   // Only the dominant copy of an instance casts; its draw-distance fade is the share of
   // its keep range above keepLo (lod.ts ditherKeepRange).
   out.fade = (inst.keepHi - inst.keepLo) / max(1.0 - inst.keepLo, 1e-6);
@@ -358,6 +560,7 @@ fn fsShadowFade(in: ModelCasterOut) {
 export function buildModelShaderWgsl(
   surface: string = modelMaterialWgsl(MODEL_MATERIAL_GROUP),
 ): string {
+  const hasModelMaterial = surface.includes('var<uniform> modelMaterial: ModelMaterial');
   return composeWgsl(
     FRAME_UNIFORMS_WGSL,
     bindingsWgsl(MODEL_GROUP),
@@ -368,6 +571,7 @@ export function buildModelShaderWgsl(
     PLACE_WGSL,
     surface,
     VARYINGS_WGSL,
+    buildShadingLookupWgsl(hasModelMaterial),
     PREPASS_WGSL,
     LIT_WGSL,
   );

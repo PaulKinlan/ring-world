@@ -31,13 +31,14 @@ class SystemSpaceProcessor extends AudioWorkletProcessor {
 
   constructor(options: AudioWorkletNodeOptions) {
     super(options);
-    const opts = (options.processorOptions ?? {}) as Partial<SystemSpaceWorkletOptions>;
+    const opts = (options?.processorOptions ?? {}) as Partial<SystemSpaceWorkletOptions>;
     if (opts.initialParams) sanitizeSystemSpaceAudioParams(opts.initialParams, this.#params);
     this.#voice = new SystemSpaceVoice(sampleRate, opts.seed ?? 0x9e37_79b9, this.#params);
-    this.port.onmessage = (ev: MessageEvent<SystemSpaceWorkletIn>) => this.#onMessage(ev.data);
+    this.port.onmessage = (ev: MessageEvent<SystemSpaceWorkletIn>) => this.#onMessage(ev?.data);
   }
 
-  #onMessage(m: SystemSpaceWorkletIn): void {
+  #onMessage(m: SystemSpaceWorkletIn | null | undefined): void {
+    if (!m || typeof m !== 'object') return;
     switch (m.type) {
       case 'params':
         mergeSystemSpaceAudioParams(this.#params, m.params);
@@ -56,7 +57,11 @@ class SystemSpaceProcessor extends AudioWorkletProcessor {
           activeVoices: this.#voice.activeVoices,
           totalEvents: this.#voice.totalEvents,
         };
-        this.port.postMessage(out);
+        try {
+          this.port.postMessage(out);
+        } catch {
+          // Ignore closed-port errors if main thread tore down mid-reply.
+        }
         break;
       }
       case 'stop':

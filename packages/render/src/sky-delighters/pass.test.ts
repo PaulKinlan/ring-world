@@ -420,6 +420,36 @@ describe('SkyDelightersPass unit lifecycle, culling, scissor, and sharedColorPas
     pass.destroy();
   });
 
+  it('tightens corona/sister/storm bounds and preserves algebraic Chebyshev corona without atan2 (#794)', async () => {
+    expect(SKY_DELIGHTERS_SHADER_WGSL).toContain('cos5Shifted');
+    expect(SKY_DELIGHTERS_SHADER_WGSL).toContain('if (hairline + starCore <= 0.0005)');
+    expect(SKY_DELIGHTERS_SHADER_WGSL).toContain('if (glow <= 0.001)');
+
+    const gpu = makeMockGpu();
+    const base = squaresRing();
+    const ring: RingSpec = {
+      ...base,
+      star: { ...base.star, angularRadiusRad: 0.0046 },
+    };
+    const pass = new SkyDelightersPass();
+    await pass.init(gpu.device, ring);
+    pass.setDebugOverride({ nightGain: 0, sunVisible: 0.2 });
+    pass.encode(gpu.makeCtx().ctx);
+    expect(gpu.writes.length).toBe(1);
+    const buf = gpu.writes[0];
+    expect(buf).toBeDefined();
+    if (buf) {
+      const xMin = buf[8] ?? -1;
+      const yMin = buf[9] ?? -1;
+      const xMax = buf[10] ?? 1;
+      const yMax = buf[11] ?? 1;
+      // Tight corona rect for 0.0046 rad star covers well under half screen width/height.
+      expect(xMax - xMin).toBeLessThan(0.5);
+      expect(yMax - yMin).toBeLessThan(0.5);
+    }
+    pass.destroy();
+  });
+
   it('guards WGSL quad index & u32 casts, skips redundant standalone scissor restore, isolates end()/destroy() throws, and sanitizes schedule overflow/NaN (#1789)', async () => {
     // 1. WGSL guards on array<DelighterQuad, 9> indexing and float-to-u32 cast.
     expect(SKY_DELIGHTERS_SHADER_WGSL).toContain('let quadIdx = min(inst, 8u);');

@@ -10,7 +10,6 @@
 import {
   ART_DIAL,
   PASS_ORDER,
-  QUALITY_LEVEL_OF,
   type Quality,
   type RenderPassFactory,
   type Rgb,
@@ -454,11 +453,7 @@ export class PostPass implements FrameHookPass {
       const bloomActive = (this.#tonemapParams[0] ?? 0) > 0;
       let bloomView: GPUTextureView;
       if (bloomActive) {
-        const tier =
-          typeof opts.quality === 'string' && Object.hasOwn(QUALITY_LEVEL_OF, opts.quality)
-            ? QUALITY_LEVEL_OF[opts.quality]
-            : undefined;
-        const maxQuarterLevels = tier === 'laptop' ? 3 : undefined;
+        const maxQuarterLevels = 2;
         bloomView = bloom.prepare(
           opts.sourceView,
           opts.sourceWidth,

@@ -97,4 +97,43 @@ describe('scale-guide geometry & formulas (01-physics-and-scale, #167)', () => {
     expect(apparentBandWidthRad(100, 0)).toBe(0);
     expect(earthAngularDiameterRad(0)).toBe(0);
   });
+
+  it('guards non-finite inputs, invalid FOV boundaries, and float64 overflow (#2022)', () => {
+    expect(archDistanceM(Number.NaN, 1)).toBe(0);
+    expect(archDistanceM(1000, Number.POSITIVE_INFINITY)).toBe(0);
+    expect(apparentBandWidthRad(Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY)).toBe(0);
+    expect(earthAngularDiameterRad(Number.NaN)).toBe(0);
+
+    // Invalid FOV (>= pi, <= 0, NaN) must return 0 / visible=false without NaN or negative px
+    expect(angularRadiusToPx(0.01, Math.PI, 720)).toBe(0);
+    expect(angularRadiusToPx(0.01, Math.PI * 1.5, 720)).toBe(0);
+    expect(angularRadiusToPx(0.01, Number.NaN, 720)).toBe(0);
+
+    const out: ProjectedPoint = { x: 123, y: 456, visible: true };
+    projectLocalDir(1, 0, 0, 0, 0, Math.PI, 1280, 720, out);
+    expect(out.visible).toBe(false);
+    expect(out.x).toBe(0);
+    expect(out.y).toBe(0);
+
+    // Extreme dx = 1e308 overflow in wClip must cull cleanly without NaN
+    projectLocalDir(1e308, 1e308, 1e308, 0, 0, DEFAULT_FOV_Y_RAD, 1280, 720, out);
+    expect(out.visible).toBe(false);
+    expect(Number.isFinite(out.x)).toBe(true);
+    expect(Number.isFinite(out.y)).toBe(true);
+
+    // Non-finite archPointVector & degenerate RingSpec summary stay finite
+    const vec = archPointVector(Number.NaN, Number.POSITIVE_INFINITY, 1, Number.NaN);
+    expect(vec).toEqual([0, 0, 0]);
+
+    const badSpec = {
+      ...presetSpec('small'),
+      circumferenceM: Number.NaN,
+      widthM: Number.POSITIVE_INFINITY,
+      radiusM: -100,
+    };
+    const summary = ringScaleSummary(badSpec);
+    expect(Number.isFinite(summary.habitableEarths)).toBe(true);
+    expect(Number.isFinite(summary.zenithDistanceM)).toBe(true);
+    expect(summary.headline.includes('NaN')).toBe(false);
+  });
 });

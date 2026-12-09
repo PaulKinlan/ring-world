@@ -49,6 +49,19 @@ const CONDITION_SCORE: Record<RingSpec['condition'], number> = {
   wrecked: 0.2,
 };
 
+function safeDestroy(resource: { destroy(): void } | null | undefined): void {
+  if (!resource) return;
+  try {
+    resource.destroy();
+  } catch {
+    // Ignore secondary GPU teardown errors (e.g., lost device).
+  }
+}
+
+function finiteNonNeg(v: number | undefined, fallback = 0): number {
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : fallback;
+}
+
 function clamp(x: number, lo: number, hi: number): number {
   if (!Number.isFinite(x)) return lo;
   return Math.min(hi, Math.max(lo, x));
@@ -179,11 +192,15 @@ export class HifiSkyPass implements RenderPass {
     const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
     const initKind: 0 | 1 | 2 =
       ring.light.kind === 'squares' ? 0 : ring.light.kind === 'orbital' ? 1 : 2;
+    const compile = (desc: GPURenderPipelineDescriptor): Promise<GPURenderPipeline> =>
+      typeof device.createRenderPipelineAsync === 'function'
+        ? device.createRenderPipelineAsync(desc)
+        : Promise.resolve(device.createRenderPipeline(desc));
     const [gen, s0, s1, s2] = await Promise.all([
-      device.createRenderPipelineAsync(this.#pipelineDesc(mod, pipelineLayout, initKind, 2, false)),
-      device.createRenderPipelineAsync(this.#pipelineDesc(mod, pipelineLayout, initKind, 0, true)),
-      device.createRenderPipelineAsync(this.#pipelineDesc(mod, pipelineLayout, initKind, 1, true)),
-      device.createRenderPipelineAsync(this.#pipelineDesc(mod, pipelineLayout, initKind, 2, true)),
+      compile(this.#pipelineDesc(mod, pipelineLayout, initKind, 2, false)),
+      compile(this.#pipelineDesc(mod, pipelineLayout, initKind, 0, true)),
+      compile(this.#pipelineDesc(mod, pipelineLayout, initKind, 1, true)),
+      compile(this.#pipelineDesc(mod, pipelineLayout, initKind, 2, true)),
     ]);
     if (this.#initToken !== token) return;
 
@@ -309,8 +326,8 @@ export class HifiSkyPass implements RenderPass {
         nextHeightsView = nextHeights.createView();
         nextShadow = new Uint8Array(width * height * 4);
       } catch (err) {
-        nextAlbedo?.destroy();
-        nextHeights?.destroy();
+        safeDestroy(nextAlbedo);
+        safeDestroy(nextHeights);
         throw err;
       }
       this.#retireTex.retire(this.#albedoTex);
@@ -460,7 +477,7 @@ export class HifiSkyPass implements RenderPass {
     d[16] = this.#overviewW;
     d[17] = this.#overviewH;
     d[18] = this.#overviewMaxMip;
-    d[19] = CONDITION_SCORE[ring.condition] ?? 0.5;
+    d[19] = Object.hasOwn(CONDITION_SCORE, ring.condition) ? CONDITION_SCORE[ring.condition] : 0.5;
     d[20] = Math.cos(inertialAngleRad);
     d[21] = Math.sin(inertialAngleRad);
     d[22] = 1 / Math.max(1, this.#overviewW);
@@ -476,10 +493,10 @@ export class HifiSkyPass implements RenderPass {
     d[31] = starAlpha;
 
     const starRgb = ring.star.colorRGB;
-    const starLum = Math.max(0.05, ring.star.luminositySun);
-    const sr = Math.max(0, starRgb[0] * starLum);
-    const sg = Math.max(0, starRgb[1] * starLum);
-    const sb = Math.max(0, starRgb[2] * starLum);
+    const starLum = Math.max(0.05, finiteNonNeg(ring.star.luminositySun, 1));
+    const sr = finiteNonNeg(starRgb[0], 1) * starLum;
+    const sg = finiteNonNeg(starRgb[1], 0.92) * starLum;
+    const sb = finiteNonNeg(starRgb[2], 0.85) * starLum;
     let sx = 0;
     let sy = 0;
     let sz = 1;
@@ -614,22 +631,24 @@ export class HifiSkyPass implements RenderPass {
       pass.setBindGroup(0, this.#bindGroup);
       pass.draw(3);
     } finally {
-      pass?.end();
-      this.#colorAttachment.view = undefined as unknown as GPUTextureView;
-      this.#depthAttachment.view = undefined as unknown as GPUTextureView;
+      try {
+        pass?.end();
+      } finally {
+        this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+        this.#depthAttachment.view = undefined as unknown as GPUTextureView;
+      }
     }
   }
 
   destroy(): void {
     this.#initToken++;
-    this.#retireTex.drain();
+    const paramsBuffer = this.#paramsBuffer;
+    const albedoTex = this.#albedoTex;
+    const heightsTex = this.#heightsTex;
     this.#prepare.reset();
     this.#pipelines.fill(null);
     this.#shaderModule = null;
     this.#pipelineLayout = null;
-    this.#paramsBuffer?.destroy();
-    this.#albedoTex?.destroy();
-    this.#heightsTex?.destroy();
     this.#paramsBuffer = null;
     this.#albedoTex = null;
     this.#heightsTex = null;
@@ -648,5 +667,9 @@ export class HifiSkyPass implements RenderPass {
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     this.#depthAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
+    this.#retireTex.drain();
+    safeDestroy(paramsBuffer);
+    safeDestroy(albedoTex);
+    safeDestroy(heightsTex);
   }
 }

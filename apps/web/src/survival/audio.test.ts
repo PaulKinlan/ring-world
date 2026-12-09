@@ -267,4 +267,114 @@ describe('survival/audio (#1819)', () => {
 
     bridge.stop();
   });
+
+  it('recovers from throwing createAudio, backward clock jumps, nullish sync inputs, and throwing teardown (#2113)', () => {
+    const doc = new EventTarget() as unknown as Document;
+    const win = new EventTarget() as unknown as Window;
+    const { created, createAudio } = makeMockAudioHandle();
+    const spec = ringSpecFromName('amber-arc').spec;
+
+    let failRemaining = 2;
+    const captions: Array<Record<string, unknown>> = [];
+    doc.addEventListener(AUDIO_CAPTIONS_CUE_EVENT, (ev) => {
+      captions.push((ev as CustomEvent<Record<string, unknown>>).detail);
+    });
+
+    const bridge = createSurvivalAudioBridge({
+      spec,
+      doc,
+      win,
+      enableAudio: true,
+      storage: null,
+      createAudio: (s, opts) => {
+        if (failRemaining > 0) {
+          failRemaining--;
+          throw new Error('AudioWorklet init transient error');
+        }
+        return createAudio(s, opts);
+      },
+    });
+
+    bridge.unlock();
+    // Baseline sync with nullish input must not throw.
+    expect(() => bridge.sync(null as unknown as Parameters<typeof bridge.sync>[0])).not.toThrow();
+
+    // First active transition triggers throwing createAudio -> must reset audioStarted so next attempt recovers.
+    bridge.sync({
+      airDensity: 1.2,
+      pressurized: false,
+      sheltered: false,
+      warmth: 85,
+      oxygen: 100,
+      exertion: 0,
+      nowMs: 10_000,
+    });
+    bridge.sync({
+      airDensity: 1.2,
+      pressurized: true,
+      sheltered: false,
+      warmth: 85,
+      oxygen: 100,
+      exertion: 0,
+      nowMs: 20_000,
+    });
+    expect(created).toHaveLength(0);
+    expect(bridge.isStarted()).toBe(false);
+
+    // Next sync recovers cleanly and creates the audio handle.
+    bridge.sync({
+      airDensity: 1.2,
+      pressurized: false,
+      sheltered: false,
+      warmth: 85,
+      oxygen: 100,
+      exertion: 0,
+      nowMs: 25_000,
+    });
+    // Backward clock jump (nowMs < prevAt = 20_000) must NOT lock out 'pressurize' cue!
+    bridge.sync({
+      airDensity: 1.2,
+      pressurized: true,
+      sheltered: false,
+      warmth: 85,
+      oxygen: 100,
+      exertion: 0,
+      nowMs: 5_000,
+    });
+    expect(created).toHaveLength(1);
+    expect(created[0]?.cues.filter((c) => c.kind === 'pressurize')).toHaveLength(1);
+    expect(captions.filter((c) => c.kind === 'pressurize').length).toBeGreaterThanOrEqual(2);
+
+    // Throwing win.removeEventListener during stop() must not skip audio handle teardown.
+    const throwingWin = {
+      addEventListener() {},
+      removeEventListener() {
+        throw new Error('removeEventListener failed');
+      },
+    } as unknown as Window;
+    const { created: created2, createAudio: createAudio2 } = makeMockAudioHandle();
+    const bridge2 = createSurvivalAudioBridge({
+      spec,
+      doc,
+      win: throwingWin,
+      enableAudio: true,
+      storage: null,
+      createAudio: createAudio2,
+    });
+    bridge2.unlock();
+    bridge2.sync({
+      airDensity: 1.2,
+      pressurized: true,
+      sheltered: false,
+      warmth: 80,
+      oxygen: 100,
+      exertion: 0,
+      nowMs: 1_000,
+    });
+    expect(created2).toHaveLength(1);
+    expect(() => bridge2.stop()).not.toThrow();
+    expect(created2[0]?.stopped).toBe(true);
+
+    bridge.stop();
+  });
 });
