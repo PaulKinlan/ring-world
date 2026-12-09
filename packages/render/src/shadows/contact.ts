@@ -179,10 +179,13 @@ export class ContactShadowPass {
     }
 
     const pass = encoder.beginComputePass(this.#passDesc);
-    pass.setPipeline(this.#pipeline);
-    pass.setBindGroup(0, this.#bindGroup);
-    pass.dispatchWorkgroups(Math.ceil(w / 8), Math.ceil(h / 8));
-    pass.end();
+    try {
+      pass.setPipeline(this.#pipeline);
+      pass.setBindGroup(0, this.#bindGroup);
+      pass.dispatchWorkgroups(Math.ceil(w / 8), Math.ceil(h / 8));
+    } finally {
+      pass.end();
+    }
 
     resources.setContactShadow(this.#view, CONTACT_FADE_START_M, CONTACT_FADE_END_M);
     resources.flush();
