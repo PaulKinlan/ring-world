@@ -170,8 +170,10 @@ export class ChimeVoice {
 
     sanitizeChimeParams(params, this.#sanitized);
     const t = computeChimeTargets(this.#sanitized, this.#targets);
+    const hasRight = right !== null;
+    const mono = t.mono || !hasRight;
     this.#configureModes(t);
-    this.#configurePanning(t.pan, t.mono);
+    this.#configurePanning(t.pan, mono);
 
     if (t.strikeDrive > 0 && this.#nextStrikeSamples < 0) {
       this.#nextStrikeSamples = 0;
@@ -213,8 +215,6 @@ export class ChimeVoice {
 
     const alpha = this.#gainAlpha;
     const targetGain = t.gain;
-    const hasRight = right !== null;
-    const mono = t.mono;
     const a1Arr = this.#a1;
     const a2Arr = this.#a2;
     const oa1Arr = this.#oa1;

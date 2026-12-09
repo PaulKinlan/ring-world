@@ -85,16 +85,28 @@ export function startChimeAudio(
     waiting.clear();
   };
   const pending: ChimeIn[] = [];
-  const send = (m: ChimeIn) => {
+  let pendingParamsIndex = -1;
+  const send = (m: ChimeIn): boolean => {
     if (node) {
       try {
         node.port.postMessage(m);
+        return true;
       } catch {
         // Port already closed or worklet terminated.
+        return false;
       }
-    } else {
-      pending.push(m);
     }
+    if (m.type === 'params') {
+      if (pendingParamsIndex >= 0) {
+        pending[pendingParamsIndex] = m;
+      } else {
+        pendingParamsIndex = pending.length;
+        pending.push(m);
+      }
+      return true;
+    }
+    pending.push(m);
+    return true;
   };
 
   const pStats = playbackStats(ctx);
@@ -121,6 +133,7 @@ export function startChimeAudio(
       timer = undefined;
     }
     pending.length = 0;
+    pendingParamsIndex = -1;
     const current = node;
     node = null;
     const wasConnected = outputConnected;
@@ -160,8 +173,21 @@ export function startChimeAudio(
       obs.error(new Error('chimes audio processor error'));
       rejectWaiting('audio processor error');
     };
-    for (const m of pending) workletNode.port.postMessage(m);
-    pending.length = 0;
+    const queued = pending.splice(0, pending.length);
+    pendingParamsIndex = -1;
+    for (const m of queued) {
+      try {
+        workletNode.port.postMessage(m);
+      } catch {
+        if (m.type === 'stats') {
+          const w = waiting.get(m.id);
+          if (w) {
+            waiting.delete(m.id);
+            w.reject(new Error('chimes audio port closed'));
+          }
+        }
+      }
+    }
     workletNode.connect(output);
     if (pStats) {
       baseUnderruns = Number.isFinite(pStats.underrunEvents) ? pStats.underrunEvents : 0;
@@ -195,7 +221,7 @@ export function startChimeAudio(
       try {
         output.gain.setTargetAtTime(safe, t, 0.05);
       } catch {
-        // Context closed or parameter unavailable.
+        output.gain.value = safe;
       }
     },
     setParams(patch: Readonly<Partial<ChimeParams>>) {
@@ -218,7 +244,10 @@ export function startChimeAudio(
           },
           reject,
         });
-        send({ type: 'stats', id });
+        if (!send({ type: 'stats', id })) {
+          waiting.delete(id);
+          reject(new Error('chimes audio port closed'));
+        }
       });
     },
     stop() {
