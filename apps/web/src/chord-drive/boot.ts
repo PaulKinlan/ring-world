@@ -1,0 +1,890 @@
+// Lazy Tier 4 Sub-Orbital Pulse / Chord Drive controller (`?flags=chord-drive`,
+// docs/tasks/sim-suborbital-chord-drive.md, Refs #331).
+import {
+  type CraftTier,
+  deltaPosS,
+  floorMod,
+  normalisePos,
+  PROTOCOL_VERSION,
+  type RingPos,
+  type RingSpec,
+  TILE_BASE_M,
+} from '@arcward/core';
+import { obs } from '@arcward/obs';
+import {
+  abortChordDrive,
+  CHORD_ARC_SAMPLES,
+  CHORD_DRIVE_FLAG,
+  type ChordArcSample,
+  type ChordDriveState,
+  type ChordHopPlan,
+  type CraftControls,
+  craftAirThicknessM,
+  createChordArcSamples,
+  createChordDriveState,
+  createChordHopPlan,
+  DEFAULT_CRAFT_TUNING,
+  DEFAULT_FOV_RAD,
+  engageChordDrive,
+  maxChordSpeedMps,
+  offsetPosSInPlace,
+  planChordHop,
+  RIM_MARGIN_M,
+  stepChordDrive,
+} from '@arcward/sim';
+import {
+  CHORD_DRIVE_ACTION_EVENT,
+  CHORD_DRIVE_EVENT,
+  CHORD_DRIVE_READY_EVENT,
+  type ChordArcPreviewPoint,
+  type ChordDriveActionDetail,
+  type ChordDriveHudDetail,
+  type ChordDrivePhase,
+} from '@arcward/ui';
+import { type RingContext, ringContext, sampleCoarse } from '@arcward/worldgen';
+import type { App, AppRingUpdate } from '../app.ts';
+import { subscribeCraftTelemetry } from '../craft/bridge.ts';
+import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
+import { intersectArchCylinder, pointerRayDir } from '../quick-jump/target.ts';
+import { sectorOf } from '../world.ts';
+
+/** Collision-free hotkey locking/clearing a ballistic chord target when above the air slab. */
+export const CHORD_DRIVE_TARGET_KEY = 'KeyG';
+/** Collision-free hotkey engaging pulse climb / aborting active chord flight. */
+export const CHORD_DRIVE_LAUNCH_KEY = 'KeyH';
+/** Default idle telemetry cadence when waiting on standby/locked status (10 Hz). */
+export const CHORD_DRIVE_POLL_MS = 100;
+/** Fixed physics integration substep matching `@arcward/sim`'s 60 Hz tick. */
+export const CHORD_DRIVE_STEP_S = 1 / 60;
+/** Minimum horizontal chord lock distance when aiming via raycast, metres. */
+const MIN_AIM_TARGET_DIST_M = 25_000;
+/** Default forward projection distance when aiming toward open sky/horizon, metres. */
+const DEFAULT_FALLBACK_RANGE_M = 250_000;
+
+export { CHORD_DRIVE_FLAG };
+
+export interface ResolvedChordTarget {
+  readonly pos: RingPos;
+  readonly sector: string;
+  readonly groundH: number;
+  readonly bearingDeg: number;
+  readonly distanceM: number;
+}
+
+export interface AttachChordDriveOptions {
+  readonly doc?: Document;
+  readonly win?: Window;
+  readonly pollMs?: number;
+  /** Maximum auto-aim chord distance, metres (defaults to `min(0.45 * C, max(2_000 km, 0.25 * R))`). */
+  readonly maxTargetRangeM?: number;
+  /** Test seam overriding ground height queries (avoids full RingContext allocations in tests). */
+  readonly getGroundHeightM?: (spec: RingSpec, pos: RingPos) => number;
+  /** Test seam overriding sector string lookup. */
+  readonly getSectorName?: (spec: RingSpec, pos: RingPos) => string;
+  /** Test seam overriding monotonic clock in ms for frame deltas. */
+  readonly nowMs?: () => number;
+}
+
+export interface ChordDriveController {
+  readonly phase: ChordDrivePhase;
+  sampleNow(): ChordDriveHudDetail | null;
+  lockTarget(): ChordHopPlan | null;
+  clearTarget(): void;
+  engage(): boolean;
+  abort(): boolean;
+  stepFrame(dtS: number): ChordDriveHudDetail | null;
+  stop(): void;
+}
+
+const IDLE_CONTROLS: CraftControls = {
+  forward: 0,
+  strafe: 0,
+  ascend: false,
+  descend: false,
+  boost: false,
+  boostPressed: false,
+  yaw: 0,
+  pitch: 0,
+};
+
+function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
+  return (
+    !!pos &&
+    Number.isFinite(pos.ts0) &&
+    Number.isFinite(pos.s) &&
+    Number.isFinite(pos.u) &&
+    Number.isFinite(pos.h)
+  );
+}
+
+/** Guards `KeyG`/`KeyH` against modal dialogs, editable controls, modifiers, repeats, and `.aw-clean`. */
+export function shouldIgnoreChordHotkey(e: KeyboardEvent, doc: Document): boolean {
+  if (e.defaultPrevented || e.repeat) return true;
+  if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return true;
+  if (isEditableKeyTarget(e.target) || isEditableKeyTarget(doc.activeElement)) return true;
+  if (hasOpenModalDialog(doc)) return true;
+  if (
+    doc.documentElement?.classList?.contains('aw-clean') ||
+    doc.querySelector?.('.aw-ui.aw-clean') !== null
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function clampU(spec: RingSpec, u: number): number {
+  const maxU = Math.max(0, spec.widthM * 0.5 - RIM_MARGIN_M);
+  return Math.max(-maxU, Math.min(maxU, Number.isFinite(u) ? u : 0));
+}
+
+function computeBearingDeg(deltaSM: number, deltaUM: number): number {
+  const deg = (Math.atan2(deltaUM, deltaSM) * 180) / Math.PI;
+  return ((deg % 360) + 360) % 360;
+}
+
+function sampleTargetGround(
+  spec: RingSpec,
+  pos: RingPos,
+  ctx: RingContext | null,
+  customFn?: (spec: RingSpec, pos: RingPos) => number,
+): number {
+  if (customFn) {
+    const h = customFn(spec, pos);
+    return Number.isFinite(h) ? Math.max(0, h) : 0;
+  }
+  if (!ctx) return 0;
+  const C = spec.circumferenceM;
+  const tiles = C / TILE_BASE_M;
+  const sNorm = floorMod((pos.ts0 + pos.s / TILE_BASE_M) / tiles, 1);
+  const halfW = spec.widthM * 0.5;
+  const uNorm = halfW > 0 ? Math.max(-1, Math.min(1, pos.u / halfW)) : 0;
+  const coarse = sampleCoarse(ctx, sNorm, uNorm);
+  return Number.isFinite(coarse.heightM) ? Math.max(0, coarse.heightM) : 0;
+}
+
+/**
+ * Resolves the player's current survey/center-screen aim ray into a valid ballistic chord target
+ * along the ring, falling back cleanly to a forward-heading regional target when looking above the rim.
+ */
+export function resolveChordAimTarget(
+  spec: RingSpec,
+  ctx: RingContext | null,
+  pos: RingPos,
+  look: readonly [number, number],
+  opts: Pick<
+    AttachChordDriveOptions,
+    'getGroundHeightM' | 'getSectorName' | 'maxTargetRangeM'
+  > = {},
+): ResolvedChordTarget {
+  const C = spec.circumferenceM;
+  const yaw = Number.isFinite(look[0]) ? look[0] : 0;
+  const pitch = Number.isFinite(look[1]) ? look[1] : 0;
+  const dir = pointerRayDir(yaw, pitch, DEFAULT_FOV_RAD, 0, 0, 1);
+  const maxAutoRangeM =
+    opts.maxTargetRangeM !== undefined && Number.isFinite(opts.maxTargetRangeM)
+      ? Math.max(MIN_AIM_TARGET_DIST_M, opts.maxTargetRangeM)
+      : Math.min(0.45 * C, Math.max(2_000_000, maxChordSpeedMps(spec) * 180));
+
+  const archHit = intersectArchCylinder(spec, pos, dir, 1e-3);
+  let targetPos: RingPos;
+
+  if (archHit) {
+    const rawDs = deltaPosS(pos, archHit.pos, C);
+    const rawDu = clampU(spec, archHit.pos.u) - pos.u;
+    const rawHoriz = Math.hypot(rawDs, rawDu);
+    if (rawHoriz >= MIN_AIM_TARGET_DIST_M) {
+      if (rawHoriz <= maxAutoRangeM) {
+        targetPos = normalisePos(
+          {
+            ts0: archHit.pos.ts0,
+            s: archHit.pos.s,
+            u: clampU(spec, archHit.pos.u),
+            h: 0,
+          },
+          C,
+        );
+      } else {
+        const scale = maxAutoRangeM / rawHoriz;
+        const scaledU = clampU(spec, pos.u + rawDu * scale);
+        targetPos = { ts0: 0, s: 0, u: 0, h: 0 };
+        offsetPosSInPlace(pos, rawDs * scale, scaledU, 0, C, targetPos);
+      }
+    } else {
+      const rangeM = Math.min(DEFAULT_FALLBACK_RANGE_M, Math.max(50_000, C * 0.02), maxAutoRangeM);
+      const ds = Math.cos(yaw) * rangeM;
+      const du = clampU(spec, pos.u + Math.sin(yaw) * rangeM);
+      targetPos = { ts0: 0, s: 0, u: 0, h: 0 };
+      offsetPosSInPlace(pos, ds, du, 0, C, targetPos);
+    }
+  } else {
+    const rangeM = Math.min(DEFAULT_FALLBACK_RANGE_M, Math.max(50_000, C * 0.02), maxAutoRangeM);
+    const ds = Math.cos(yaw) * rangeM;
+    const du = clampU(spec, pos.u + Math.sin(yaw) * rangeM);
+    targetPos = { ts0: 0, s: 0, u: 0, h: 0 };
+    offsetPosSInPlace(pos, ds, du, 0, C, targetPos);
+  }
+
+  const groundH = sampleTargetGround(spec, targetPos, ctx, opts.getGroundHeightM);
+  targetPos.h = groundH;
+  const deltaSM = deltaPosS(pos, targetPos, C);
+  const deltaUM = targetPos.u - pos.u;
+  const distanceM = Math.hypot(deltaSM, deltaUM);
+  const sector = opts.getSectorName
+    ? opts.getSectorName(spec, targetPos)
+    : sectorOf(spec, targetPos).sector;
+
+  return {
+    pos: targetPos,
+    sector,
+    groundH,
+    bearingDeg: computeBearingDeg(deltaSM, deltaUM),
+    distanceM,
+  };
+}
+
+/** Projects a 32-point `ChordHopPlan` into normalized `[0, 1] x [0, 1]` SVG arc preview points. */
+export function buildChordPreviewPoints(
+  plan: Readonly<ChordHopPlan>,
+): readonly ChordArcPreviewPoint[] {
+  const samples = plan.samples;
+  if (!plan.valid || samples.length < 2) return [];
+  const yMin = Math.min(0, plan.launchPos.h, plan.targetPos.h);
+  const yMax = Math.max(yMin + 1, plan.apexAltM, plan.launchPos.h, plan.targetPos.h);
+  const invSpan = 1 / (yMax - yMin);
+  const pts: ChordArcPreviewPoint[] = new Array(samples.length);
+  for (let i = 0; i < samples.length; i++) {
+    const s = samples[i];
+    const x = s ? Math.max(0, Math.min(1, s.tNorm)) : 0;
+    const y = s ? Math.max(0, Math.min(1, (s.pos.h - yMin) * invSpan)) : 0;
+    pts[i] = { x, y };
+  }
+  return pts;
+}
+
+function mapSimPhaseToHudPhase(
+  simPhase: ChordDriveState['phase'],
+  aboveAirSlab: boolean,
+  hasArmedPlan: boolean,
+): ChordDrivePhase {
+  switch (simPhase) {
+    case 'pulse-climb':
+      return 'climb';
+    case 'ballistic-coast':
+      return 'coast';
+    case 'reentry-flare':
+      return 'reentry';
+    case 'aborted':
+      return 'abort';
+    case 'idle':
+    case 'handoff':
+      if (!aboveAirSlab) return 'locked';
+      return hasArmedPlan ? 'armed' : 'standby';
+  }
+}
+
+/**
+ * Attaches the lazy `?flags=chord-drive` controller to `app`, coordinating target resolution,
+ * hotkey precedence (`KeyG`/`KeyH`), fixed-dt `stepChordDrive` simulation, sim/render pose sync,
+ * and `CHORD_DRIVE_EVENT` HUD snapshots.
+ */
+export function attachChordDrive(
+  app: Pick<App, 'spec' | 'sim' | 'render' | 'readLiveView' | 'readCurrentView' | 'onRingChange'>,
+  opts: AttachChordDriveOptions = {},
+): ChordDriveController {
+  let activeSpec: RingSpec | undefined = app.spec;
+  if (!activeSpec) {
+    return {
+      get phase(): ChordDrivePhase {
+        return 'locked';
+      },
+      sampleNow: () => null,
+      lockTarget: () => null,
+      clearTarget: () => {},
+      engage: () => false,
+      abort: () => false,
+      stepFrame: () => null,
+      stop: () => {},
+    };
+  }
+
+  const doc = opts.doc ?? globalThis.document;
+  const win = opts.win ?? globalThis.window;
+  const pollMs = Math.max(16, opts.pollMs ?? CHORD_DRIVE_POLL_MS);
+  const nowMs = opts.nowMs ?? (() => performance.now());
+
+  let stopped = false;
+  let cachedCtx: RingContext | null = null;
+  let craftBridgeSeen = false;
+  let latestCraftTier: CraftTier = 'none';
+  let latestCraftVelS = 0;
+  let latestCraftVelU = 0;
+  let latestCraftVelH = 0;
+  let latestCraftEffectiveG: number | undefined;
+  let latestReducedMotion = false;
+  let currentSimMode: 'walk' | 'fly' = 'walk';
+
+  const scratchPlan: ChordHopPlan = createChordHopPlan();
+  const scratchSamples: ChordArcSample[] = createChordArcSamples(CHORD_ARC_SAMPLES);
+  let armedTarget: ResolvedChordTarget | null = null;
+  let armedPreview: readonly ChordArcPreviewPoint[] = [];
+
+  let chordState: ChordDriveState = createChordDriveState(
+    { ts0: 0, s: 0, u: 0, h: 0 },
+    activeSpec.circumferenceM,
+    0,
+  );
+  let totalPlannedDurationS = 0;
+  let totalFlightElapsedS = 0;
+  let lastAbortNoticeMs = -Infinity;
+
+  let hudPhase: ChordDrivePhase = 'locked';
+  let lastDetail: ChordDriveHudDetail | null = null;
+  let lastFlightTelemetrySentMs = -Infinity;
+  let rafId = 0;
+  let lastFrameMs = 0;
+
+  const getContext = (spec: RingSpec): RingContext | null => {
+    if (opts.getGroundHeightM) return null;
+    if (!cachedCtx) cachedCtx = ringContext(spec);
+    return cachedCtx;
+  };
+
+  const readPose = (): { pos: RingPos; look: readonly [number, number] } | null => {
+    const live = app.readLiveView();
+    const cur = app.readCurrentView?.() ?? null;
+    const pos = live?.pos ?? cur?.pos ?? null;
+    if (!isFinitePos(pos)) return null;
+    const look = live?.look ?? cur?.look ?? ([0, 0] as const);
+    return { pos, look };
+  };
+
+  const isInActiveFlight = (): boolean =>
+    chordState.phase === 'pulse-climb' ||
+    chordState.phase === 'ballistic-coast' ||
+    chordState.phase === 'reentry-flare';
+
+  const isCraftEligible = (mode: 'walk' | 'fly'): boolean => {
+    // Behind `?flags=craft,chord-drive`, require Personal Ship tier (or debug fly mode) so KeyG
+    // stays free for Suit / Flycycle / Ship cycling until the player is flying high above air.
+    if (craftBridgeSeen && mode === 'walk') {
+      return latestCraftTier === 'ship';
+    }
+    return true;
+  };
+
+  const dispatchHud = (detail: ChordDriveHudDetail): void => {
+    hudPhase = detail.phase;
+    lastDetail = detail;
+    if (!doc || typeof CustomEvent !== 'function') return;
+    doc.dispatchEvent(new CustomEvent(CHORD_DRIVE_EVENT, { detail }));
+  };
+
+  const syncRenderCraftFx = (inFlight: boolean): void => {
+    if (!app.render) return;
+    if (inFlight) {
+      const speedMps = Math.hypot(chordState.velS, chordState.velU, chordState.velH);
+      app.render.send({
+        v: PROTOCOL_VERSION,
+        type: 'setCraftState',
+        tier: 'ship',
+        mounted: true,
+        speedMps,
+        velS: chordState.velS,
+        velU: chordState.velU,
+        velH: chordState.velH,
+        altAglM: chordState.altAglM,
+        energy: 1,
+        boostActive: chordState.phase === 'pulse-climb' || chordState.phase === 'reentry-flare',
+        overWater: false,
+        grounded: false,
+        airDensity: chordState.airDensity,
+        effectiveG: chordState.effectiveG,
+        rollRad: 0,
+        reducedMotion: latestReducedMotion,
+      });
+    } else if (!craftBridgeSeen || latestCraftTier !== 'ship') {
+      app.render.send({
+        v: PROTOCOL_VERSION,
+        type: 'setCraftState',
+        tier: 'none',
+        mounted: false,
+        speedMps: 0,
+        velS: 0,
+        velU: 0,
+        velH: 0,
+        altAglM: 0,
+        energy: 1,
+        boostActive: false,
+        overWater: false,
+        grounded: true,
+        airDensity: 1,
+        effectiveG: activeSpec?.gravityG ?? 1,
+        rollRad: 0,
+        reducedMotion: latestReducedMotion,
+      });
+    }
+  };
+
+  const sampleNow = (): ChordDriveHudDetail | null => {
+    if (stopped || !activeSpec) return null;
+    const spec = activeSpec;
+    const airSlabTopM = craftAirThicknessM(spec);
+    const inFlight = isInActiveFlight();
+
+    if (inFlight && armedTarget) {
+      const remainingDs = deltaPosS(chordState.pos, armedTarget.pos, spec.circumferenceM);
+      const remainingDu = armedTarget.pos.u - chordState.pos.u;
+      const progress =
+        totalPlannedDurationS > 0
+          ? Math.max(0, Math.min(1, totalFlightElapsedS / totalPlannedDurationS))
+          : 0;
+      const detail: ChordDriveHudDetail = {
+        active: true,
+        visible: true,
+        phase: mapSimPhaseToHudPhase(chordState.phase, true, true),
+        aboveAirSlab: chordState.pos.h >= airSlabTopM,
+        altitudeM: chordState.pos.h,
+        airSlabTopM,
+        targetSector: armedTarget.sector,
+        bearingDeg: computeBearingDeg(remainingDs, remainingDu),
+        distanceM: Math.hypot(remainingDs, remainingDu),
+        apexAltM: scratchPlan.apexAltM,
+        etaS: chordState.etaS,
+        effectiveG: chordState.effectiveG,
+        peakMach: scratchPlan.peakMachApprox,
+        progress,
+        previewPoints: armedPreview,
+      };
+      dispatchHud(detail);
+      return detail;
+    }
+
+    const pose = readPose();
+    const curMode = app.readCurrentView?.()?.mode ?? currentSimMode;
+    const shipOffsetM =
+      craftBridgeSeen && latestCraftTier === 'ship' && curMode === 'walk'
+        ? DEFAULT_CRAFT_TUNING.ship.eyeOffsetM
+        : 0;
+    const altitudeM = pose ? Math.max(0, pose.pos.h - shipOffsetM) : 0;
+    const eligible = isCraftEligible(curMode);
+    const aboveAirSlab = eligible && altitudeM >= airSlabTopM;
+
+    if (!aboveAirSlab && armedTarget) {
+      armedTarget = null;
+      armedPreview = [];
+    }
+
+    const showAbortNotice = nowMs() - lastAbortNoticeMs < 2_500;
+    const phase: ChordDrivePhase = showAbortNotice
+      ? 'abort'
+      : aboveAirSlab
+        ? armedTarget && scratchPlan.valid
+          ? 'armed'
+          : 'standby'
+        : 'locked';
+
+    const detail: ChordDriveHudDetail =
+      phase === 'armed' && armedTarget && scratchPlan.valid
+        ? {
+            active: true,
+            visible: true,
+            phase: 'armed',
+            aboveAirSlab: true,
+            altitudeM,
+            airSlabTopM,
+            targetSector: armedTarget.sector,
+            bearingDeg: armedTarget.bearingDeg,
+            distanceM: Math.hypot(scratchPlan.deltaS_m, scratchPlan.deltaU_m),
+            apexAltM: scratchPlan.apexAltM,
+            etaS: scratchPlan.flightTimeS,
+            effectiveG: scratchPlan.minEffectiveG,
+            peakMach: scratchPlan.peakMachApprox,
+            previewPoints: armedPreview,
+          }
+        : {
+            active: true,
+            visible: true,
+            phase,
+            aboveAirSlab,
+            altitudeM,
+            airSlabTopM,
+            effectiveG: latestCraftEffectiveG ?? spec.gravityG,
+          };
+
+    dispatchHud(detail);
+    return detail;
+  };
+
+  const lockTarget = (): ChordHopPlan | null => {
+    if (stopped || !activeSpec || isInActiveFlight()) return null;
+    const spec = activeSpec;
+    const pose = readPose();
+    if (!pose) return null;
+    const airSlabTopM = craftAirThicknessM(spec);
+    const curMode = app.readCurrentView?.()?.mode ?? currentSimMode;
+    const shipOffsetM =
+      craftBridgeSeen && latestCraftTier === 'ship' && curMode === 'walk'
+        ? DEFAULT_CRAFT_TUNING.ship.eyeOffsetM
+        : 0;
+    const altitudeM = Math.max(0, pose.pos.h - shipOffsetM);
+    const eligible = isCraftEligible(curMode);
+    if (!eligible || altitudeM < airSlabTopM) {
+      sampleNow();
+      return null;
+    }
+
+    const startPos: RingPos = {
+      ts0: pose.pos.ts0,
+      s: pose.pos.s,
+      u: pose.pos.u,
+      h: altitudeM,
+    };
+    const resolved = resolveChordAimTarget(spec, getContext(spec), startPos, pose.look, opts);
+    const plan = planChordHop(spec, startPos, resolved.pos, {
+      out: scratchPlan,
+      samplesOut: scratchSamples,
+    });
+    if (!plan.valid) {
+      armedTarget = null;
+      armedPreview = [];
+      obs.event('chord-drive.target.rejected', { reason: plan.rejectReason ?? 'invalid' });
+      sampleNow();
+      return null;
+    }
+
+    armedTarget = resolved;
+    armedPreview = buildChordPreviewPoints(plan);
+    lastAbortNoticeMs = -Infinity;
+    obs.event('chord-drive.target.lock', {
+      flightTimeS: plan.flightTimeS,
+      minEffectiveG: plan.minEffectiveG,
+      apexAltM: plan.apexAltM,
+    });
+    sampleNow();
+    return plan;
+  };
+
+  const clearTarget = (): void => {
+    if (stopped || isInActiveFlight()) return;
+    if (!armedTarget) return;
+    armedTarget = null;
+    armedPreview = [];
+    obs.event('chord-drive.target.clear', {});
+    sampleNow();
+  };
+
+  const finishFlight = (kind: 'handoff' | 'abort'): void => {
+    if (!activeSpec) return;
+    const pose = readPose();
+    const look: [number, number] = pose ? [pose.look[0], pose.look[1]] : [0, 0];
+    const shipEyeOffset =
+      craftBridgeSeen && latestCraftTier === 'ship' ? DEFAULT_CRAFT_TUNING.ship.eyeOffsetM : 0;
+    const restorePos: RingPos = {
+      ts0: chordState.pos.ts0,
+      s: chordState.pos.s,
+      u: chordState.pos.u,
+      h: chordState.pos.h + shipEyeOffset,
+    };
+
+    app.sim?.send({ v: PROTOCOL_VERSION, type: 'teleport', pos: restorePos, look });
+    if (craftBridgeSeen && latestCraftTier === 'ship') {
+      currentSimMode = 'walk';
+      app.sim?.send({ v: PROTOCOL_VERSION, type: 'setMode', mode: 'walk' });
+      app.sim?.send({ v: PROTOCOL_VERSION, type: 'setCraftTier', tier: 'ship' });
+    }
+    syncRenderCraftFx(false);
+
+    if (kind === 'abort') {
+      lastAbortNoticeMs = nowMs();
+    } else {
+      lastAbortNoticeMs = -Infinity;
+    }
+    armedTarget = null;
+    armedPreview = [];
+    totalFlightElapsedS = 0;
+    totalPlannedDurationS = 0;
+    stopFlightLoop();
+    obs.event(`chord-drive.flight.${kind}`, {});
+    sampleNow();
+  };
+
+  const stepFrame = (dtS: number): ChordDriveHudDetail | null => {
+    if (stopped || !activeSpec || !isInActiveFlight()) return null;
+    if (!Number.isFinite(dtS) || dtS <= 0) return sampleNow();
+
+    const spec = activeSpec;
+    const prevPhase = chordState.phase;
+    const clampedDt = Math.min(0.1, dtS);
+    let rem = clampedDt;
+    while (rem > 1e-6 && isInActiveFlight()) {
+      const sub = Math.min(CHORD_DRIVE_STEP_S, rem);
+      stepChordDrive(spec, chordState, IDLE_CONTROLS, sub, chordState);
+      totalFlightElapsedS += sub;
+      rem -= sub;
+    }
+
+    const pose = readPose();
+    const look: [number, number] = pose ? [pose.look[0], pose.look[1]] : [0, 0];
+    const shipEyeOffset =
+      craftBridgeSeen && latestCraftTier === 'ship' ? DEFAULT_CRAFT_TUNING.ship.eyeOffsetM : 0;
+
+    if (chordState.phase === 'handoff') {
+      finishFlight('handoff');
+      return lastDetail;
+    }
+
+    if (chordState.phase === 'aborted') {
+      finishFlight('abort');
+      return lastDetail;
+    }
+
+    app.sim?.send({
+      v: PROTOCOL_VERSION,
+      type: 'teleport',
+      pos: {
+        ts0: chordState.pos.ts0,
+        s: chordState.pos.s,
+        u: chordState.pos.u,
+        h: chordState.pos.h + shipEyeOffset,
+      },
+      look,
+    });
+    syncRenderCraftFx(true);
+
+    const tNow = nowMs();
+    if (chordState.phase !== prevPhase || tNow - lastFlightTelemetrySentMs >= 50) {
+      lastFlightTelemetrySentMs = tNow;
+      return sampleNow();
+    }
+    return lastDetail;
+  };
+
+  const scheduleNextFrame = (): void => {
+    if (stopped || !isInActiveFlight()) return;
+    if (win && typeof win.requestAnimationFrame === 'function') {
+      rafId = win.requestAnimationFrame(() => {
+        if (stopped || !isInActiveFlight()) return;
+        const t = nowMs();
+        const dtS =
+          lastFrameMs > 0 ? Math.max(0.001, (t - lastFrameMs) * 0.001) : CHORD_DRIVE_STEP_S;
+        lastFrameMs = t;
+        stepFrame(dtS);
+        if (isInActiveFlight()) scheduleNextFrame();
+      });
+    }
+  };
+
+  const stopFlightLoop = (): void => {
+    if (rafId && win && typeof win.cancelAnimationFrame === 'function') {
+      win.cancelAnimationFrame(rafId);
+    }
+    rafId = 0;
+    lastFrameMs = 0;
+  };
+
+  const engage = (): boolean => {
+    if (stopped || !activeSpec || isInActiveFlight() || !armedTarget || !scratchPlan.valid) {
+      return false;
+    }
+    const spec = activeSpec;
+    const pose = readPose();
+    if (!pose) return false;
+    const curMode = app.readCurrentView?.()?.mode ?? currentSimMode;
+    const shipEyeOffset =
+      craftBridgeSeen && latestCraftTier === 'ship' && curMode === 'walk'
+        ? DEFAULT_CRAFT_TUNING.ship.eyeOffsetM
+        : 0;
+    const startH = Math.max(pose.pos.h - shipEyeOffset, craftAirThicknessM(spec));
+
+    chordState = createChordDriveState(
+      { ts0: pose.pos.ts0, s: pose.pos.s, u: pose.pos.u, h: startH },
+      spec.circumferenceM,
+      armedTarget.groundH,
+    );
+    chordState.velS = latestCraftVelS;
+    chordState.velU = latestCraftVelU;
+    chordState.velH = latestCraftVelH;
+    engageChordDrive(spec, chordState, scratchPlan, armedTarget.groundH);
+    if (!isInActiveFlight()) return false;
+
+    totalFlightElapsedS = 0;
+    totalPlannedDurationS =
+      chordState.pulseDurationS + chordState.coastStopS + chordState.flareDurationS;
+    lastFlightTelemetrySentMs = -Infinity;
+    lastAbortNoticeMs = -Infinity;
+
+    // Pause sim craft/walk controller cleanly while chord-drive advances exact rotating-frame poses.
+    currentSimMode = 'fly';
+    app.sim?.send({ v: PROTOCOL_VERSION, type: 'setMode', mode: 'fly' });
+    syncRenderCraftFx(true);
+    sampleNow();
+    lastFrameMs = nowMs();
+    scheduleNextFrame();
+    return true;
+  };
+
+  const abort = (): boolean => {
+    if (stopped || !isInActiveFlight()) return false;
+    abortChordDrive(chordState, chordState);
+    finishFlight('abort');
+    return true;
+  };
+
+  const onKeyDown = (ev: Event): void => {
+    if (stopped || !doc) return;
+    const ke = ev as KeyboardEvent;
+    if (ke.code !== CHORD_DRIVE_TARGET_KEY && ke.code !== CHORD_DRIVE_LAUNCH_KEY) return;
+    if (shouldIgnoreChordHotkey(ke, doc)) return;
+
+    if (ke.code === CHORD_DRIVE_TARGET_KEY) {
+      if (isInActiveFlight()) return;
+      const spec = activeSpec;
+      const pose = readPose();
+      if (!spec || !pose) return;
+      const curMode = app.readCurrentView?.()?.mode ?? currentSimMode;
+      const eligible = isCraftEligible(curMode);
+      const shipOffsetM =
+        craftBridgeSeen && latestCraftTier === 'ship' && curMode === 'walk'
+          ? DEFAULT_CRAFT_TUNING.ship.eyeOffsetM
+          : 0;
+      const altitudeM = Math.max(0, pose.pos.h - shipOffsetM);
+      if (!eligible || altitudeM < craftAirThicknessM(spec)) {
+        // Yield KeyG below air slab so Personal Craft HUD cycling still equips the Ship!
+        return;
+      }
+      ke.preventDefault();
+      if (armedTarget) clearTarget();
+      else lockTarget();
+      return;
+    }
+
+    if (ke.code === CHORD_DRIVE_LAUNCH_KEY) {
+      if (isInActiveFlight()) {
+        ke.preventDefault();
+        abort();
+      } else if (armedTarget && scratchPlan.valid) {
+        ke.preventDefault();
+        engage();
+      }
+    }
+  };
+
+  const onReady = (): void => {
+    if (stopped) return;
+    if (lastDetail) {
+      dispatchHud(lastDetail);
+    } else {
+      sampleNow();
+    }
+  };
+
+  const onAction = (ev: Event): void => {
+    if (stopped) return;
+    const action = (ev as CustomEvent<Partial<ChordDriveActionDetail>>).detail?.action;
+    if (action === 'target') {
+      if (armedTarget) clearTarget();
+      else lockTarget();
+    } else if (action === 'engage') {
+      engage();
+    } else if (action === 'abort') {
+      abort();
+    }
+  };
+
+  const offCraftTelemetry = subscribeCraftTelemetry(app as App, (t) => {
+    craftBridgeSeen = true;
+    latestCraftTier = t.tier;
+    latestCraftVelS = t.velS;
+    latestCraftVelU = t.velU;
+    latestCraftVelH = t.velH;
+    latestCraftEffectiveG = t.effectiveG;
+    latestReducedMotion = t.reducedMotion;
+  });
+
+  const offView = app.sim?.on('view', (m) => {
+    if (!stopped && !isInActiveFlight()) {
+      currentSimMode = m.mode;
+    }
+  });
+
+  const offRingChange = app.onRingChange?.((next: AppRingUpdate) => {
+    if (stopped) return;
+    if (isInActiveFlight()) {
+      abortChordDrive(chordState, chordState);
+      stopFlightLoop();
+      syncRenderCraftFx(false);
+    }
+    activeSpec = next.spec;
+    cachedCtx = null;
+    armedTarget = null;
+    armedPreview = [];
+    totalFlightElapsedS = 0;
+    totalPlannedDurationS = 0;
+    lastAbortNoticeMs = -Infinity;
+    chordState = createChordDriveState(next.spawn, next.spec.circumferenceM, 0);
+    sampleNow();
+  });
+
+  doc?.addEventListener('keydown', onKeyDown, true);
+  doc?.addEventListener(CHORD_DRIVE_READY_EVENT, onReady);
+  doc?.addEventListener(CHORD_DRIVE_ACTION_EVENT, onAction);
+
+  sampleNow();
+  const pollTimer = setInterval(() => {
+    if (isInActiveFlight()) {
+      // Fallback step tick if RAF is throttled or running inside a headless JS timer environment.
+      if (!rafId) {
+        const t = nowMs();
+        const dtS =
+          lastFrameMs > 0 ? Math.max(0.001, (t - lastFrameMs) * 0.001) : CHORD_DRIVE_STEP_S;
+        lastFrameMs = t;
+        stepFrame(dtS);
+      }
+      return;
+    }
+    sampleNow();
+  }, pollMs);
+
+  return {
+    get phase() {
+      return hudPhase;
+    },
+    sampleNow,
+    lockTarget,
+    clearTarget,
+    engage,
+    abort,
+    stepFrame,
+    stop() {
+      if (stopped) return;
+      stopped = true;
+      clearInterval(pollTimer);
+      stopFlightLoop();
+      offRingChange?.();
+      offView?.();
+      offCraftTelemetry();
+      doc?.removeEventListener('keydown', onKeyDown, true);
+      doc?.removeEventListener(CHORD_DRIVE_READY_EVENT, onReady);
+      doc?.removeEventListener(CHORD_DRIVE_ACTION_EVENT, onAction);
+      syncRenderCraftFx(false);
+      armedTarget = null;
+      armedPreview = [];
+      cachedCtx = null;
+      lastDetail = null;
+      if (doc && typeof CustomEvent === 'function') {
+        doc.dispatchEvent(
+          new CustomEvent<ChordDriveHudDetail>(CHORD_DRIVE_EVENT, {
+            detail: {
+              active: false,
+              visible: false,
+              phase: 'locked',
+              aboveAirSlab: false,
+              altitudeM: 0,
+              airSlabTopM: activeSpec ? craftAirThicknessM(activeSpec) : 30_000,
+            },
+          }),
+        );
+      }
+    },
+  };
+}

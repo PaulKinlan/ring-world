@@ -89,9 +89,10 @@ const CSS = `
   overflow: hidden;
   z-index: 2;
 }
-.aw-cairn-markers-layer[hidden] { display: none; }
+.aw-cairn-markers-layer[hidden],
 .aw-ui.aw-clean .aw-cairn-markers-layer,
-html.aw-clean .aw-cairn-markers-layer { display: none; }
+html.aw-clean .aw-cairn-markers-layer { display: none !important; }
+.aw-ui button.aw-cairn-marker,
 .aw-cairn-marker {
   position: absolute;
   left: 0;
@@ -114,11 +115,19 @@ html.aw-clean .aw-cairn-markers-layer { display: none; }
   box-shadow: 0 2px 10px rgb(0 0 0 / 0.52);
   will-change: transform;
 }
+.aw-ui button.aw-cairn-marker:hover:not(:disabled),
+.aw-cairn-marker:hover:not(:disabled) {
+  background: rgb(16 22 34 / 0.96);
+  border-color: var(--aw-accent);
+}
+.aw-ui button.aw-cairn-marker[hidden],
 .aw-cairn-marker[hidden] { display: none; }
+.aw-ui button.aw-cairn-marker[data-kind="beacon"],
 .aw-cairn-marker[data-kind="beacon"] {
   border-color: var(--aw-accent);
   box-shadow: 0 0 12px rgb(255 200 114 / 0.32), 0 2px 10px rgb(0 0 0 / 0.52);
 }
+.aw-ui button.aw-cairn-marker:focus-visible,
 .aw-cairn-marker:focus-visible {
   outline: 2px solid var(--aw-accent);
   outline-offset: 2px;
@@ -246,6 +255,7 @@ html.aw-clean .aw-cairn-markers-layer { display: none; }
   color: var(--aw-text);
   cursor: pointer;
 }
+.aw-ui button.aw-cairn-kind-btn[aria-pressed="true"],
 .aw-cairn-kind-btn[aria-pressed="true"] {
   border-color: var(--aw-accent);
   background: var(--aw-accent-bg);
@@ -305,6 +315,7 @@ html.aw-clean .aw-cairn-markers-layer { display: none; }
   gap: 0.5em;
   margin-top: 0.2em;
 }
+.aw-ui button.aw-cairn-submit,
 .aw-cairn-submit {
   background: var(--aw-accent-bg);
   border-color: var(--aw-accent);

@@ -113,6 +113,32 @@ export {
   type UiPresenceVisibility,
 } from './panels/presence/types.ts';
 export {
+  mountScriptDecoderPanel,
+  type ScriptDecoderPanelHandle,
+} from './panels/script-decoder/panel.ts';
+export {
+  formatScriptBearing,
+  formatScriptHistoryAge,
+  normalizeScriptDecoderDetail,
+  SCRIPT_DECODER_ACTION_EVENT,
+  SCRIPT_DECODER_EVENT,
+  SCRIPT_DECODER_READY_EVENT,
+  type ScriptDecoderActionDetail,
+  type ScriptDecoderPanelDetail,
+  sanitizeBuilderGlyph,
+  UI_BUILDER_STYLE_FAMILIES,
+  UI_BUILDER_STYLE_LABELS,
+  UI_LORE_CONCEPT_IDS,
+  UI_LORE_CONCEPT_LABELS,
+  type UiBuilderGlyph,
+  type UiBuilderStyleFamily,
+  type UiDecodedInscription,
+  type UiDecodedToken,
+  type UiGlyphStroke,
+  type UiHistoryEvent,
+  type UiLoreConceptId,
+} from './panels/script-decoder/types.ts';
+export {
   buildSurveyCalloutPin,
   resolveSurveyCalloutPos,
 } from './panels/survey-callouts/callout.ts';
