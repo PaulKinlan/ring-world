@@ -1,0 +1,272 @@
+// Deterministic deep-twilight electric-blue mesospheric noctilucent wave clouds model
+// (`?flags=noctilucent-clouds`, unused order 366 = PASS_ORDER.clouds + 56).
+// Exact left-handed Arcward camera basis matching `frame/camera.ts` (`camRight = (-sin(yaw), cos(yaw), 0)`,
+// `camUp = cross(camFwd, camRight) = (-sp * cy, -sp * sy, cp)`), strict 0-draw fast-skips outside
+// `sunElevRad in [-0.28, -0.08]`, closed O'Neill cylinder exclusion, and zero per-frame allocations.
+import { PASS_ORDER, type RingSpec, type ViewState } from '@arcward/core';
+import { isCappedCylinder } from '../sky/oneill.ts';
+
+/** Feature flag gating deep-twilight mesospheric noctilucent wave clouds (`?flags=noctilucent-clouds`). */
+export const NOCTILUCENT_CLOUDS_FLAG = 'noctilucent-clouds';
+
+/**
+ * Pass order: unused slot `PASS_ORDER.clouds + 56 = 366` (strictly after `cliff-spray` `365`
+ * and strictly before `PASS_ORDER.resolve` `800`).
+ */
+export const NOCTILUCENT_CLOUDS_PASS_ORDER = PASS_ORDER.clouds + 56; // 366
+
+/** Tight projected twilight-horizon ribbon mesh: 36 azimuth x 2 elevation quads = 432 vertices (1 draw). */
+export const NOCTILUCENT_AZ_SEGMENTS = 36;
+export const NOCTILUCENT_EL_SEGMENTS = 2;
+export const NOCTILUCENT_VERTEX_COUNT = NOCTILUCENT_AZ_SEGMENTS * NOCTILUCENT_EL_SEGMENTS * 6;
+
+/** 7 x vec4<f32> = 112 bytes per uniform block. */
+export const NOCTILUCENT_UNIFORM_FLOATS = 28;
+export const NOCTILUCENT_UNIFORM_BYTES = NOCTILUCENT_UNIFORM_FLOATS * 4;
+
+/** Minimum atmospheric density below which no mesospheric ice crystals exist. */
+export const NOCTILUCENT_MIN_DENSITY = 0.02;
+/** Deep-twilight solar elevation bounds (rad): -16.0 deg to -4.6 deg below the horizon. */
+export const NOCTILUCENT_MIN_SUN_ELEV_RAD = -0.28;
+export const NOCTILUCENT_MAX_SUN_ELEV_RAD = -0.08;
+/** WCAG-calm additive HDR radiance cap. */
+export const NOCTILUCENT_MAX_HDR = 0.3;
+/** Horizontal half-span of the noctilucent twilight ribbon around solar azimuth (rad, ~68 deg). */
+export const NOCTILUCENT_HALF_AZ_RAD = 1.187;
+/** Elevation span of the mesospheric cloud ribbon above the horizon (rad, ~0.8 deg to ~23.0 deg). */
+export const NOCTILUCENT_MIN_ELEV_RAD = 0.014;
+export const NOCTILUCENT_MAX_ELEV_RAD = 0.401;
+
+export type NoctilucentSkipReason =
+  | 'ok'
+  | 'uninitialized'
+  | 'inactive'
+  | 'vacuum'
+  | 'wrecked'
+  | 'cylinder'
+  | 'daylight'
+  | 'deep-night'
+  | 'away-from-solar-horizon'
+  | 'zero-viewport';
+
+export interface NoctilucentPassStats {
+  drawCalls: number;
+  lastCoalesced: boolean;
+  lastSkipReason: NoctilucentSkipReason;
+  lastStrength: number;
+  usedF16: boolean;
+}
+
+export interface NoctilucentPackInput {
+  readonly ring: RingSpec | null | undefined;
+  readonly view: Readonly<ViewState>;
+  readonly width: number;
+  readonly height: number;
+  readonly sunDir: readonly [number, number, number];
+  readonly timeS: number;
+  readonly active: boolean;
+  readonly reducedMotion: boolean;
+}
+
+export interface NoctilucentPackResult {
+  readonly skipReason: NoctilucentSkipReason;
+  readonly strength: number;
+}
+
+function clamp(v: number, lo: number, hi: number): number {
+  return Math.min(hi, Math.max(lo, v));
+}
+
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  if (edge1 <= edge0) return x >= edge1 ? 1 : 0;
+  const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+/** Deterministic seed phase in `[0, 2*pi)` safe for `bigint` or numeric `RingSpec.seed`. */
+export function noctilucentSeedPhase(seed: bigint | number | undefined): number {
+  let lo = 0;
+  if (typeof seed === 'bigint') {
+    lo = Number(BigInt.asUintN(24, seed ^ (seed >> 17n)));
+  } else if (typeof seed === 'number' && Number.isFinite(seed)) {
+    lo = Math.floor(Math.abs(seed)) & 0xffffff;
+  }
+  const h = (((lo * 2654435761) >>> 0) & 0xffff) / 65536;
+  return h * Math.PI * 2;
+}
+
+/**
+ * Evaluates fast-skip gates guaranteeing `0` GPU work when inactive, airless, wrecked,
+ * inside a closed O'Neill cylinder (`ends === 'caps'`), outside the deep-twilight solar
+ * elevation window `[-0.28, -0.08]`, or zero viewport.
+ */
+export function noctilucentSkipReason(
+  ring: RingSpec | null | undefined,
+  sunElevRad: number,
+  active = true,
+): NoctilucentSkipReason {
+  if (!active || !ring) return 'inactive';
+  if (ring.condition === 'wrecked') return 'wrecked';
+  const density = ring.atmosphere?.density ?? 0;
+  if (!Number.isFinite(density) || density <= NOCTILUCENT_MIN_DENSITY) return 'vacuum';
+  if (isCappedCylinder(ring)) return 'cylinder';
+  if (!Number.isFinite(sunElevRad)) return 'deep-night';
+  if (sunElevRad > NOCTILUCENT_MAX_SUN_ELEV_RAD) return 'daylight';
+  if (sunElevRad < NOCTILUCENT_MIN_SUN_ELEV_RAD) return 'deep-night';
+  return 'ok';
+}
+
+/**
+ * Packs 112-byte uniform block for `NoctilucentCloudsPass` using the exact left-handed Arcward
+ * camera basis matching `frame/camera.ts`. Allocates zero heap objects besides its tiny return tuple.
+ */
+export function packNoctilucentCloudsInto(
+  input: NoctilucentPackInput,
+  out: Float32Array,
+): NoctilucentPackResult {
+  if (out.length < NOCTILUCENT_UNIFORM_FLOATS) {
+    return { skipReason: 'uninitialized', strength: 0 };
+  }
+  if (!(input.width > 0) || !(input.height > 0)) {
+    return { skipReason: 'zero-viewport', strength: 0 };
+  }
+
+  const rawSx = input.sunDir[0] ?? 1;
+  const rawSy = input.sunDir[1] ?? 0;
+  const rawSz = input.sunDir[2] ?? -0.17;
+  const sLen = Math.hypot(rawSx, rawSy, rawSz);
+  if (!Number.isFinite(sLen) || sLen <= 1e-5) {
+    return { skipReason: 'deep-night', strength: 0 };
+  }
+  const sx = rawSx / sLen;
+  const sy = rawSy / sLen;
+  const sz = clamp(rawSz / sLen, -1, 1);
+  const sunElevRad = Math.asin(sz);
+
+  const skip = noctilucentSkipReason(input.ring, sunElevRad, input.active);
+  if (skip !== 'ok' || !input.ring) {
+    return { skipReason: skip, strength: 0 };
+  }
+
+  const horizSunLen = Math.hypot(sx, sy);
+  if (horizSunLen <= 1e-4) {
+    return { skipReason: 'deep-night', strength: 0 };
+  }
+  const sunHorizX = sx / horizSunLen;
+  const sunHorizY = sy / horizSunLen;
+  // Horizontal unit axis to the right of solar azimuth in Arcward's left-handed frame.
+  const sunRightX = -sunHorizY;
+  const sunRightY = sunHorizX;
+
+  const yaw = Number.isFinite(input.view.yaw) ? input.view.yaw : 0;
+  const pitch = Number.isFinite(input.view.pitch) ? clamp(input.view.pitch, -1.55, 1.55) : 0;
+  const fovRad = Number.isFinite(input.view.fovRad) ? clamp(input.view.fovRad, 0.25, 2.4) : 1.1;
+
+  const cy = Math.cos(yaw);
+  const syaw = Math.sin(yaw);
+  const cp = Math.cos(pitch);
+  const sp = Math.sin(pitch);
+
+  // Exact left-handed Arcward camera basis matching `packages/render/src/frame/camera.ts`.
+  const fx = cp * cy;
+  const fy = cp * syaw;
+  const fz = sp;
+  const rx = -syaw;
+  const ry = cy;
+  const rz = 0;
+  // camUp = cross(camFwd, camRight) = (-sp * cy, -sp * sy, cp).
+  const ux = -sp * cy;
+  const uy = -sp * syaw;
+  const uz = cp;
+
+  const aspect = input.width / input.height;
+  const tanHalfFov = Math.tan(fovRad * 0.5);
+  const halfDiagFov = Math.atan(tanHalfFov * Math.hypot(aspect, 1));
+
+  // Conservative frustum cull: skip with 0 draws if the entire solar-horizon ribbon lies outside view.
+  const ribbonMidElev = 0.5 * (NOCTILUCENT_MIN_ELEV_RAD + NOCTILUCENT_MAX_ELEV_RAD);
+  const midCos = Math.cos(ribbonMidElev);
+  const midSin = Math.sin(ribbonMidElev);
+  const midDot = fx * (sunHorizX * midCos) + fy * (sunHorizY * midCos) + fz * midSin;
+  // Angular bounding radius of the ribbon around its midpoint (~1.22 rad).
+  const minDot = Math.cos(Math.min(Math.PI, 1.24 + halfDiagFov));
+  if (
+    midDot < minDot ||
+    pitch < NOCTILUCENT_MIN_ELEV_RAD - halfDiagFov - 0.04 ||
+    pitch > NOCTILUCENT_MAX_ELEV_RAD + halfDiagFov + 0.04
+  ) {
+    return { skipReason: 'away-from-solar-horizon', strength: 0 };
+  }
+
+  // Deep-twilight prominence bell peaking around sunElev = -10 deg (-0.175 rad).
+  const fadeFromDay = 1 - smoothstep(-0.125, NOCTILUCENT_MAX_SUN_ELEV_RAD, sunElevRad);
+  const fadeToNight = smoothstep(NOCTILUCENT_MIN_SUN_ELEV_RAD, -0.225, sunElevRad);
+  const densityGain = smoothstep(
+    NOCTILUCENT_MIN_DENSITY,
+    0.35,
+    input.ring.atmosphere?.density ?? 1,
+  );
+  const strength = clamp(fadeFromDay * fadeToNight * densityGain, 0, 1);
+  if (strength <= 0.005) {
+    return {
+      skipReason: sunElevRad > -0.18 ? 'daylight' : 'deep-night',
+      strength: 0,
+    };
+  }
+
+  // Lower sun -> slightly cooler deeper blue; higher twilight sun -> slightly warmer silver-cyan horizon lip.
+  const twilightWarmth = clamp(
+    (sunElevRad - NOCTILUCENT_MIN_SUN_ELEV_RAD) /
+      (NOCTILUCENT_MAX_SUN_ELEV_RAD - NOCTILUCENT_MIN_SUN_ELEV_RAD),
+    0,
+    1,
+  );
+  const seedPhase = noctilucentSeedPhase(input.ring.seed);
+  const animTimeS = input.reducedMotion || !Number.isFinite(input.timeS) ? 0 : input.timeS % 3600;
+
+  const starRgb = input.ring.star?.colorRGB;
+  const starR = Number.isFinite(starRgb?.[0]) ? clamp(starRgb?.[0] ?? 1, 0.7, 1.3) : 1;
+  const starG = Number.isFinite(starRgb?.[1]) ? clamp(starRgb?.[1] ?? 1, 0.7, 1.3) : 1;
+  const starB = Number.isFinite(starRgb?.[2]) ? clamp(starRgb?.[2] ?? 1, 0.7, 1.3) : 1;
+
+  const invTanHalfFov = 1 / tanHalfFov;
+  const invTanHalfFovAspect = invTanHalfFov / aspect;
+
+  // vec4[0]: unit camFwd.xyz, invTanHalfFov
+  out[0] = fx;
+  out[1] = fy;
+  out[2] = fz;
+  out[3] = invTanHalfFov;
+  // vec4[1]: unit camRight.xyz, invTanHalfFovAspect
+  out[4] = rx;
+  out[5] = ry;
+  out[6] = rz;
+  out[7] = invTanHalfFovAspect;
+  // vec4[2]: unit camUp.xyz, aspect
+  out[8] = ux;
+  out[9] = uy;
+  out[10] = uz;
+  out[11] = aspect;
+  // vec4[3]: sunHoriz.xy, sunRight.xy
+  out[12] = sunHorizX;
+  out[13] = sunHorizY;
+  out[14] = sunRightX;
+  out[15] = sunRightY;
+  // vec4[4]: params (strength, animTimeS, maxHdr, seedPhase)
+  out[16] = strength;
+  out[17] = animTimeS;
+  out[18] = NOCTILUCENT_MAX_HDR;
+  out[19] = seedPhase;
+  // vec4[5]: starColor.rgb, twilightWarmth
+  out[20] = starR;
+  out[21] = starG;
+  out[22] = starB;
+  out[23] = twilightWarmth;
+  // vec4[6]: ribbon bounds (halfAzRad, minElevRad, maxElevRad, sunElevRad)
+  out[24] = NOCTILUCENT_HALF_AZ_RAD;
+  out[25] = NOCTILUCENT_MIN_ELEV_RAD;
+  out[26] = NOCTILUCENT_MAX_ELEV_RAD;
+  out[27] = sunElevRad;
+
+  return { skipReason: 'ok', strength };
+}
