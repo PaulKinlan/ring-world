@@ -295,7 +295,8 @@ fn hskyShadeInnerArch(
   let farArchMix = smoothstep(0.05, 0.25, tRing);
 
   let cylN = normalize(vec3<f32>(-qx, 0.0, -qz));
-  let archViewCos = max(0.02, dot(cylN, -dir));
+  let ndvRaw = dot(cylN, -dir);
+  let archViewCos = max(0.02, ndvRaw);
 
   let hitLight = hskySampleSurfaceLight(sNorm, uSample);
   let sL = hitLight.sunDirLocal;
@@ -311,7 +312,7 @@ fn hskyShadeInnerArch(
   if (waterMask > 0.001 && hitLight.sunVisible > 0.001 && sL.z > 0.0) {
     let sunCam = normalize(vec3<f32>(-qz * sL.x - qx * sL.z, sL.y, qx * sL.x - qz * sL.z));
     let halfVec = normalize(sunCam - dir);
-    let ndv = max(dot(cylN, -dir), 0.0);
+    let ndv = max(ndvRaw, 0.0);
     let ndh = max(dot(cylN, halfVec), 0.0);
     let omv = 1.0 - ndv;
     let omv2 = omv * omv;
@@ -319,7 +320,9 @@ fn hskyShadeInnerArch(
     let h2 = ndh * ndh;
     let h4 = h2 * h2;
     let h8 = h4 * h4;
-    let h64 = h8 * h8 * h8 * h8 * h8 * h8 * h8 * h8;
+    let h16 = h8 * h8;
+    let h32 = h16 * h16;
+    let h64 = h32 * h32;
     spec = waterMask * hitLight.sunVisible * sL.z * (0.05 + 0.95 * fresnel) * (h64 * h8 * 1.8 + h8 * h2 * 0.14);
   }
 
@@ -577,6 +580,7 @@ fn hskyFsGeneral(dir: vec3<f32>, pixAng: f32, ringScale: vec2<f32>) -> vec4<f32>
   var m1: f32 = 0.0;
   var m2: f32 = 0.0;
   var tSlabNear: f32 = 0.0;
+  var nearFullExit = false;
   if (HSKY_INSIDE_AIR || airOverR > 0.0) {
     let discAir = b * b - a * cAir;
     if (HSKY_INSIDE_AIR || (eh >= 0.0 && eh < airOverR && abs(u0Norm) <= 1.0)) {
@@ -591,7 +595,12 @@ fn hskyFsGeneral(dir: vec3<f32>, pixAng: f32, ringScale: vec2<f32>) -> vec4<f32>
         let sd = sqrt(discAir);
         let tExit = cAir / max(b + sd, 1e-30);
         let tReenter = (b + sd) / a;
-        tSlabNear = min(tExit, min(tEnd, tWallPlane));
+        let tLim = min(tEnd, tWallPlane);
+        tSlabNear = min(tExit, tLim);
+        nearFullExit =
+          tLim >= tExit &&
+          airOverR < 1e-4 &&
+          dir.z * HIFI_HORIZON_CAP_M > (sky.hifi.y - camHM);
         if (hitInnerOrWall && tEnd > tReenter) {
           let hHit = select(0.0, wallHOverR, hitWall && wallCov > 0.5);
           let farRemFrac = max(0.0, 1.0 - hHit * invSafeAirOverR);
@@ -616,7 +625,11 @@ fn hskyFsGeneral(dir: vec3<f32>, pixAng: f32, ringScale: vec2<f32>) -> vec4<f32>
 
   var sv = vec4<f32>(0.0, 0.0, 0.0, 1.0);
   if (hasNear) {
-    sv = hskySampleNearAtmos(dir, tSlabNear, camHM, safeRingR);
+    if (nearFullExit) {
+      sv = hifiSampleSkyView(skyViewTex, lutSampler, dir);
+    } else {
+      sv = hskySampleNearAtmos(dir, tSlabNear, camHM, safeRingR);
+    }
   }
 
   let surfaceCov = select(select(0.0, bandCov, hitRing), wallCov, hitWall);
@@ -634,7 +647,7 @@ fn hskyFsGeneral(dir: vec3<f32>, pixAng: f32, ringScale: vec2<f32>) -> vec4<f32>
     var shaded: vec3<f32>;
     if (hitWall) {
       shaded = hskyShadeWall(wallPhi, wallHOverR, wallSideSign, isVacuum, tau2);
-    } else if (hitOuter) {
+    } else if (!HSKY_INSIDE_AIR && hitOuter) {
       let qx = tRing * dir.x;
       let qz = tRing * dir.z - rc;
       let outerN = normalize(vec3<f32>(qx, 0.0, qz));
