@@ -1,0 +1,694 @@
+import { type CraftTelemetry, fromAbsS, type RingSpec } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
+import { describe, expect, it, vi } from 'vitest';
+import type { App } from '../app.ts';
+import flag, { FLIGHT_DECK_FLAG } from '../flags/flight-deck.ts';
+import { attachFlightDeck, shouldIgnoreFlightDeckHotkey } from './boot.ts';
+import {
+  computeFlightDeckTelemetry,
+  formatCompassCardinal,
+  formatSigned,
+  stepBoostCharge01,
+} from './telemetry.ts';
+import { createFlightDeckUi } from './ui.ts';
+
+function makeSpec(overrides: Partial<RingSpec> = {}): RingSpec {
+  return {
+    gen: 'test',
+    name: 'small-ring',
+    seed: 7n,
+    ringClass: 'small',
+    radiusM: 5_000_000,
+    widthM: 320_000,
+    circumferenceM: 31_457_280,
+    gravityG: 1,
+    spinMps: 7_002,
+    rotationS: 4_487,
+    star: {
+      starClass: 'yellow',
+      luminositySun: 1,
+      colorRGB: [1, 0.98, 0.94],
+      angularRadiusRad: 0.0046,
+    },
+    light: { kind: 'orbital', orbit: { tiltRad: 0.05, dayLengthS: 4_487, phase: 0 } },
+    oceanFraction: 0.4,
+    atmosphere: { density: 1, tintRGB: [0.5, 0.78, 1], haze: 0.2 },
+    condition: 'pristine',
+    rimWallHeightM: 102_000,
+    ...overrides,
+  };
+}
+
+interface FakeEl {
+  tagName: string;
+  nodeType: number;
+  namespaceURI?: string;
+  id: string;
+  className: string;
+  textContent: string;
+  hidden: boolean;
+  type?: string;
+  contentEditable?: string;
+  isContentEditable?: boolean;
+  dataset: Record<string, string>;
+  style: Record<string, string>;
+  attributes: Map<string, string>;
+  children: FakeEl[];
+  parentElement: FakeEl | null;
+  listeners: Map<string, Array<(e: unknown) => void>>;
+  classList: {
+    add: (c: string) => void;
+    remove: (c: string) => void;
+    contains: (c: string) => boolean;
+  };
+  setAttribute(name: string, val: string): void;
+  getAttribute(name: string): string | null;
+  appendChild(child: FakeEl): FakeEl;
+  append(...kids: FakeEl[]): void;
+  addEventListener(type: string, fn: (e: unknown) => void): void;
+  removeEventListener(type: string, fn: (e: unknown) => void): void;
+  dispatchEvent(ev: { type: string; [k: string]: unknown }): void;
+  remove(): void;
+  querySelectorAll(sel: string): FakeEl[];
+}
+
+function createFakeEnv() {
+  const byId = new Map<string, FakeEl>();
+  const classesByEl = new WeakMap<FakeEl, Set<string>>();
+
+  function makeEl(tag: string, ns?: string): FakeEl {
+    const cls = new Set<string>();
+    let ownText = '';
+    const el: FakeEl = {
+      tagName: tag.toUpperCase(),
+      nodeType: 1,
+      namespaceURI: ns,
+      id: '',
+      className: '',
+      get textContent() {
+        return el.children.length > 0
+          ? `${ownText}${el.children.map((c) => c.textContent).join(' ')}`
+          : ownText;
+      },
+      set textContent(v: string) {
+        ownText = String(v ?? '');
+        el.children.length = 0;
+      },
+      hidden: false,
+      dataset: {},
+      style: {},
+      attributes: new Map<string, string>(),
+      children: [],
+      parentElement: null,
+      listeners: new Map(),
+      classList: {
+        add(c) {
+          cls.add(c);
+          el.className = Array.from(cls).join(' ');
+        },
+        remove(c) {
+          cls.delete(c);
+          el.className = Array.from(cls).join(' ');
+        },
+        contains(c) {
+          return cls.has(c) || el.className.split(/\s+/).includes(c);
+        },
+      },
+      setAttribute(name, val) {
+        if (name === 'id') {
+          el.id = val;
+          byId.set(val, el);
+        } else if (name === 'class') {
+          el.className = val;
+        }
+        el.attributes.set(name, String(val));
+      },
+      getAttribute(name) {
+        if (name === 'id') return el.id || null;
+        if (name === 'class') return el.className || null;
+        return el.attributes.get(name) ?? null;
+      },
+      appendChild(child) {
+        child.parentElement = el;
+        el.children.push(child);
+        if (child.id) byId.set(child.id, child);
+        return child;
+      },
+      append(...kids) {
+        for (const k of kids) el.appendChild(k);
+      },
+      addEventListener(type, fn) {
+        const arr = el.listeners.get(type) ?? [];
+        arr.push(fn);
+        el.listeners.set(type, arr);
+      },
+      removeEventListener(type, fn) {
+        const arr = el.listeners.get(type);
+        if (!arr) return;
+        const idx = arr.indexOf(fn);
+        if (idx >= 0) arr.splice(idx, 1);
+      },
+      dispatchEvent(ev) {
+        const arr = el.listeners.get(ev.type) ?? [];
+        for (const fn of [...arr]) fn(ev);
+      },
+      remove() {
+        if (el.id) byId.delete(el.id);
+        const parent = el.parentElement;
+        if (!parent) return;
+        const idx = parent.children.indexOf(el);
+        if (idx >= 0) parent.children.splice(idx, 1);
+        el.parentElement = null;
+      },
+      querySelectorAll(sel) {
+        const out: FakeEl[] = [];
+        const walk = (node: FakeEl) => {
+          for (const c of node.children) {
+            if (sel === 'svg' && c.tagName.toLowerCase() === 'svg') out.push(c);
+            else if (sel === '[role="status"]' && c.getAttribute('role') === 'status') out.push(c);
+            else if (sel.startsWith('.') && c.className.split(/\s+/).includes(sel.slice(1))) {
+              out.push(c);
+            }
+            walk(c);
+          }
+        };
+        walk(el);
+        return out;
+      },
+    };
+    classesByEl.set(el, cls);
+    return el;
+  }
+
+  const documentElement = makeEl('html');
+  const head = makeEl('head');
+  const body = makeEl('body');
+  documentElement.append(head, body);
+
+  const doc = {
+    documentElement,
+    head,
+    body,
+    activeElement: null as FakeEl | null,
+    createElement: (tag: string) => makeEl(tag),
+    createElementNS: (ns: string, tag: string) => makeEl(tag, ns),
+    getElementById: (id: string) => {
+      if (byId.has(id)) return byId.get(id) ?? null;
+      const walk = (n: FakeEl): FakeEl | null => {
+        if (n.id === id) return n;
+        for (const c of n.children) {
+          const hit = walk(c);
+          if (hit) return hit;
+        }
+        return null;
+      };
+      return walk(documentElement);
+    },
+    querySelector: (sel: string): FakeEl | null => {
+      const walk = (n: FakeEl): FakeEl | null => {
+        for (const c of n.children) {
+          if (sel === 'dialog[open]' && c.tagName === 'DIALOG' && c.attributes.has('open')) {
+            return c;
+          }
+          if (
+            sel === '[aria-modal="true"]:not([hidden])' &&
+            c.getAttribute('aria-modal') === 'true' &&
+            !c.hidden
+          ) {
+            return c;
+          }
+          if (
+            sel === '.aw-ui.aw-clean' &&
+            c.classList.contains('aw-ui') &&
+            c.classList.contains('aw-clean')
+          ) {
+            return c;
+          }
+          const hit = walk(c);
+          if (hit) return hit;
+        }
+        return null;
+      };
+      return walk(documentElement);
+    },
+  };
+
+  const winListeners = new Map<string, Array<(e: unknown) => void>>();
+  let nextRafId = 1;
+  const rafQueue = new Map<number, FrameRequestCallback>();
+  const win = {
+    location: { search: '?flags=flight-deck' },
+    addEventListener(type: string, fn: (e: unknown) => void) {
+      const arr = winListeners.get(type) ?? [];
+      arr.push(fn);
+      winListeners.set(type, arr);
+    },
+    removeEventListener(type: string, fn: (e: unknown) => void) {
+      const arr = winListeners.get(type);
+      if (!arr) return;
+      const idx = arr.indexOf(fn);
+      if (idx >= 0) arr.splice(idx, 1);
+    },
+    dispatchKey(partial: Record<string, unknown>) {
+      let defaultPrevented = false;
+      const ev = {
+        altKey: false,
+        shiftKey: false,
+        ctrlKey: false,
+        metaKey: false,
+        repeat: false,
+        isComposing: false,
+        keyCode: 0,
+        code: 'KeyF',
+        target: body,
+        get defaultPrevented() {
+          return defaultPrevented;
+        },
+        preventDefault() {
+          defaultPrevented = true;
+        },
+        stopPropagation() {},
+        ...partial,
+      };
+      for (const fn of [...(winListeners.get('keydown') ?? [])]) fn(ev);
+      return ev;
+    },
+    requestAnimationFrame(cb: FrameRequestCallback) {
+      const id = nextRafId++;
+      rafQueue.set(id, cb);
+      return id;
+    },
+    cancelAnimationFrame(id: number) {
+      rafQueue.delete(id);
+    },
+    flushRaf(nowMs = 100) {
+      const entries = [...rafQueue.entries()];
+      rafQueue.clear();
+      for (const [, cb] of entries) cb(nowMs);
+    },
+    activeRafCount: () => rafQueue.size,
+  };
+
+  return {
+    doc: doc as unknown as Document,
+    docRaw: doc,
+    win: win as unknown as Window & typeof globalThis & typeof win,
+    winRaw: win,
+    makeEl,
+  };
+}
+
+describe('flight-deck physics & telemetry (#736)', () => {
+  it('computes seam-safe velocity, Ringworld Coriolis, Δg, Mach & scale height cleanly', async () => {
+    const spec = makeSpec();
+    const tSpinward = computeFlightDeckTelemetry({
+      spec,
+      prevPos: fromAbsS(spec.circumferenceM - 25, spec.circumferenceM, 0, 100),
+      pos: fromAbsS(75, spec.circumferenceM, 0, 110),
+      prevLook: [0, 0],
+      look: [0.5, 0.1],
+      dtS: 1,
+      profile: 'flycycle',
+      boostCharge01: 0.85,
+      boosting: true,
+    });
+
+    expect(tSpinward.spinwardVelMps).toBeCloseTo(100, 4);
+    expect(tSpinward.verticalVelMps).toBeCloseTo(10, 4);
+    expect(tSpinward.deltaCentrifugalG).toBeGreaterThan(0);
+    expect(tSpinward.effectiveG).toBeGreaterThan(1);
+    expect(tSpinward.coriolisTotalMps2).toBeGreaterThan(0);
+    expect(tSpinward.scaleHeightM).toBeCloseTo(8500, 3);
+    expect(tSpinward.mach).not.toBeNull();
+    expect(tSpinward.status).toBe('boost');
+    expect(tSpinward.boostChargePct).toBe(85);
+
+    const tAntiSpinward = computeFlightDeckTelemetry({
+      spec,
+      prevPos: fromAbsS(75, spec.circumferenceM, 0, 500),
+      pos: fromAbsS(spec.circumferenceM - 125, spec.circumferenceM, 0, 500),
+      look: [-0.2, 0],
+      dtS: 1,
+      profile: 'ship',
+    });
+    expect(tAntiSpinward.spinwardVelMps).toBeCloseTo(-200, 4);
+    expect(tAntiSpinward.deltaCentrifugalG).toBeLessThan(0);
+    expect(tAntiSpinward.effectiveG).toBeLessThan(1);
+
+    const tVacuum = computeFlightDeckTelemetry({
+      spec,
+      pos: { ts0: 0, s: 0, u: 0, h: 150_000 },
+      look: [0, 0],
+      profile: 'ship',
+    });
+    expect(tVacuum.mach).toBeNull();
+    expect(tVacuum.status).toBe('vacuum');
+
+    const tStall = computeFlightDeckTelemetry({
+      spec,
+      prevPos: { ts0: 0, s: 0, u: 0, h: 40 },
+      pos: { ts0: 0, s: 3, u: 0, h: 40 },
+      look: [0, 0],
+      dtS: 1,
+      profile: 'ship',
+    });
+    expect(tStall.status).toBe('stall');
+
+    const tOverspeed = computeFlightDeckTelemetry({
+      spec,
+      prevPos: { ts0: 0, s: 0, u: 0, h: 100 },
+      pos: { ts0: 0, s: 420, u: 0, h: 100 },
+      look: [0, 0],
+      dtS: 1,
+      profile: 'flycycle',
+    });
+    expect(tOverspeed.status).toBe('overspeed');
+
+    // NaN / -0 guards & CraftTelemetry sync
+    const craft: CraftTelemetry = {
+      tier: 'ship',
+      mounted: true,
+      speedMps: 500,
+      velS: 500,
+      velU: 0,
+      velH: 20,
+      altAglM: 120,
+      energy: 0.62,
+      boostActive: true,
+      overWater: false,
+      grounded: false,
+      airDensity: 0.9,
+      effectiveG: 1.15,
+      rollRad: 0.25,
+      reducedMotion: false,
+    };
+    const tNaN = computeFlightDeckTelemetry({
+      spec,
+      pos: { ts0: 0, s: Number.NaN, u: -0, h: Number.NaN },
+      look: [-0, Number.NaN],
+      craft,
+    });
+    expect(Object.is(tNaN.headingDeg, -0)).toBe(false);
+    expect(Object.is(tNaN.pitchDeg, -0)).toBe(false);
+    expect(tNaN.profile).toBe('ship');
+    expect(tNaN.boostChargePct).toBe(62);
+    expect(formatCompassCardinal(0)).toBe('N');
+    expect(formatCompassCardinal(90)).toBe('E');
+    expect(formatSigned(-0, 1)).toBe('0.0');
+
+    expect(stepBoostCharge01(0.5, true, 0.5, 'flycycle')).toBeLessThan(0.5);
+    expect(stepBoostCharge01(0.5, false, 0.5, 'flycycle')).toBeGreaterThan(0.5);
+
+    const N = 200;
+    const budget = await measureBudget(() => {
+      for (let i = 0; i < N; i++) {
+        computeFlightDeckTelemetry({
+          spec,
+          prevPos: { ts0: 0, s: 100, u: 0, h: 50 },
+          pos: { ts0: 0, s: 145, u: 1, h: 52 },
+          prevLook: [0.1, 0],
+          look: [0.12, 0.03],
+          dtS: 0.016,
+          profile: 'flycycle',
+        });
+      }
+    });
+    const perCallMs = budget.normalisedMs / N;
+    console.info(
+      `[flight-deck] computeFlightDeckTelemetry=${perCallMs.toFixed(5)} ms/call (budget 0.050 ms, factor=${budget.runnerFactor.toFixed(2)})`,
+    );
+    // Real budget <= 0.05 ms; Rule-9 10x CI limit = 0.50 ms.
+    expect(perCallMs).toBeLessThanOrEqual(0.5);
+  });
+});
+
+describe('flight-deck UI, SVG ADI & #5106 accessibility (#736, #1844)', () => {
+  it('renders safe-DOM SVG horizon/tape, obeys #5106 clean/reduced-motion/forced-colors & cleans up style + DOM', () => {
+    const env = createFakeEnv();
+    const selectedProfiles: string[] = [];
+    let closed = 0;
+
+    const ui = createFlightDeckUi({
+      doc: env.doc,
+      onSelectProfile: (p) => selectedProfiles.push(p),
+      onRequestClose: () => {
+        closed++;
+      },
+    });
+
+    const style = env.doc.getElementById('aw-flight-deck-style');
+    expect(style).not.toBeNull();
+    const css = style?.textContent ?? '';
+    expect(css).not.toContain('.aw-ui[hidden]');
+    expect(css).not.toContain('!important');
+    expect(css).toContain('html.aw-clean .aw-ui');
+    expect(css).toContain('body:has(.aw-ui.aw-clean) .aw-ui');
+    expect(css).toContain(':focus-visible');
+    expect(css).toContain('@media (forced-colors: active)');
+    expect(css).toContain('Highlight');
+    expect(css).toContain('@media (prefers-reduced-motion: reduce)');
+
+    const svgs = (ui.root as unknown as FakeEl).querySelectorAll('svg');
+    expect(svgs).toHaveLength(1);
+    expect(svgs[0]?.namespaceURI).toBe('http://www.w3.org/2000/svg');
+
+    const statuses = (ui.root as unknown as FakeEl).querySelectorAll('[role="status"]');
+    expect(statuses).toHaveLength(1);
+    expect(statuses[0]?.getAttribute('aria-live')).toBe('polite');
+
+    ui.setVisible(true);
+    expect(ui.isVisible()).toBe(true);
+    const sample = computeFlightDeckTelemetry({
+      spec: makeSpec(),
+      pos: { ts0: 0, s: 1000, u: 0, h: 120 },
+      prevPos: { ts0: 0, s: 900, u: 0, h: 110 },
+      look: [1.57, 0.2],
+      dtS: 1,
+      profile: 'ship',
+    });
+    ui.update(sample);
+    expect(ui.root.textContent).toContain('100.5 m/s');
+
+    // keydown isolation: WASD stopped, Escape / Alt+Shift+F / plain H propagate
+    let propCount = 0;
+    const dispatchInside = (ev: Record<string, unknown>) => {
+      let stopped = false;
+      (ui.root as unknown as FakeEl).dispatchEvent({
+        type: 'keydown',
+        altKey: false,
+        shiftKey: false,
+        ctrlKey: false,
+        metaKey: false,
+        stopPropagation() {
+          stopped = true;
+        },
+        ...ev,
+      });
+      if (!stopped) propCount++;
+    };
+    dispatchInside({ code: 'KeyW' });
+    expect(propCount).toBe(0);
+    dispatchInside({ code: 'Escape' });
+    dispatchInside({ code: 'KeyF', altKey: true, shiftKey: true });
+    dispatchInside({ code: 'KeyH' });
+    expect(propCount).toBe(3);
+
+    const buttons = (ui.root as unknown as FakeEl).querySelectorAll('.aw-fd-profile-btn');
+    expect(buttons).toHaveLength(3);
+    buttons[2]?.dispatchEvent({ type: 'click' });
+    expect(selectedProfiles).toEqual(['ship']);
+
+    const closeBtns = (ui.root as unknown as FakeEl).querySelectorAll('.aw-fd-close');
+    closeBtns[0]?.dispatchEvent({ type: 'click' });
+    expect(closed).toBe(1);
+
+    ui.destroy();
+    expect(env.doc.getElementById('aw-flight-deck-style')).toBeNull();
+    expect(env.docRaw.body.children).toHaveLength(0);
+  });
+});
+
+describe('flight-deck hotkey guards, boot lifecycle & lazy flag (#736, #1844)', () => {
+  it('enforces collision-free Alt+Shift+F guards with throwing querySelector fall-through', () => {
+    const env = createFakeEnv();
+    const baseKey = {
+      defaultPrevented: false,
+      repeat: false,
+      isComposing: false,
+      keyCode: 70,
+      altKey: true,
+      shiftKey: true,
+      ctrlKey: false,
+      metaKey: false,
+      code: 'KeyF',
+      target: env.docRaw.body as unknown as EventTarget,
+    };
+
+    expect(shouldIgnoreFlightDeckHotkey(baseKey, env.doc)).toBe(false);
+    expect(shouldIgnoreFlightDeckHotkey({ ...baseKey, altKey: false }, env.doc)).toBe(true); // Shift+F
+    expect(
+      shouldIgnoreFlightDeckHotkey({ ...baseKey, altKey: false, shiftKey: false }, env.doc),
+    ).toBe(true); // KeyF
+    expect(shouldIgnoreFlightDeckHotkey({ ...baseKey, ctrlKey: true }, env.doc)).toBe(true);
+    expect(shouldIgnoreFlightDeckHotkey({ ...baseKey, isComposing: true }, env.doc)).toBe(true);
+    expect(shouldIgnoreFlightDeckHotkey({ ...baseKey, keyCode: 229 }, env.doc)).toBe(true);
+
+    const shadowInput = env.makeEl('input');
+    shadowInput.type = 'text';
+    expect(
+      shouldIgnoreFlightDeckHotkey(
+        {
+          ...baseKey,
+          composedPath: () => [shadowInput as unknown as EventTarget],
+        },
+        env.doc,
+      ),
+    ).toBe(true);
+
+    const textArea = env.makeEl('textarea');
+    env.docRaw.activeElement = textArea;
+    expect(shouldIgnoreFlightDeckHotkey(baseKey, env.doc)).toBe(true);
+    env.docRaw.activeElement = null;
+
+    env.docRaw.documentElement.classList.add('aw-clean');
+    expect(shouldIgnoreFlightDeckHotkey(baseKey, env.doc)).toBe(true);
+    env.docRaw.documentElement.classList.remove('aw-clean');
+
+    const cleanEl = env.makeEl('div');
+    cleanEl.classList.add('aw-ui');
+    cleanEl.classList.add('aw-clean');
+    env.docRaw.body.appendChild(cleanEl);
+    expect(shouldIgnoreFlightDeckHotkey(baseKey, env.doc)).toBe(true);
+    cleanEl.remove();
+
+    const dialog = env.makeEl('dialog');
+    dialog.setAttribute('open', '');
+    env.docRaw.body.appendChild(dialog);
+    expect(shouldIgnoreFlightDeckHotkey(baseKey, env.doc)).toBe(true);
+    dialog.remove();
+
+    const modal = env.makeEl('div');
+    modal.setAttribute('aria-modal', 'true');
+    env.docRaw.body.appendChild(modal);
+    expect(shouldIgnoreFlightDeckHotkey(baseKey, env.doc)).toBe(true);
+    modal.hidden = true;
+    expect(shouldIgnoreFlightDeckHotkey(baseKey, env.doc)).toBe(false);
+
+    // Throwing querySelector must fall through to editable target guard cleanly
+    const throwingDoc = {
+      documentElement: env.docRaw.documentElement,
+      activeElement: null,
+      querySelector() {
+        throw new Error('selector failure');
+      },
+    } as unknown as Document;
+    expect(shouldIgnoreFlightDeckHotkey(baseKey, throwingDoc)).toBe(false);
+    expect(
+      shouldIgnoreFlightDeckHotkey(
+        { ...baseKey, target: shadowInput as unknown as EventTarget },
+        throwingDoc,
+      ),
+    ).toBe(true);
+  });
+
+  it('toggles cleanly, pauses rAF when hidden, responds to sim messages, and lazy-loads flag without configure()', async () => {
+    const env = createFakeEnv();
+    const viewHandlers = new Set<(msg: unknown) => void>();
+    const craftHandlers = new Set<(msg: unknown) => void>();
+    const ringHandlers = new Set<(next: unknown) => void>();
+
+    const app = {
+      spec: makeSpec(),
+      readLiveView: () => null,
+      readCurrentView: () => ({
+        pos: { ts0: 0, s: 100, u: 0, h: 60 },
+        look: [0, 0] as const,
+        timeS: 0,
+        mode: 'fly' as const,
+      }),
+      sim: {
+        on(type: string, fn: (msg: unknown) => void) {
+          const set = type === 'view' ? viewHandlers : craftHandlers;
+          set.add(fn);
+          return () => set.delete(fn);
+        },
+      },
+      onRingChange(fn: (next: unknown) => void) {
+        ringHandlers.add(fn);
+        return () => ringHandlers.delete(fn);
+      },
+    } as unknown as App;
+
+    const handle = attachFlightDeck(app, {
+      doc: env.doc,
+      win: env.win,
+      initialVisible: true,
+    });
+    expect(handle.ui.isVisible()).toBe(true);
+    expect(env.winRaw.activeRafCount()).toBe(1);
+
+    // Toggle off via Alt+Shift+F pauses rAF
+    const keyEv = env.winRaw.dispatchKey({ code: 'KeyF', altKey: true, shiftKey: true });
+    expect(keyEv.defaultPrevented).toBe(true);
+    expect(handle.ui.isVisible()).toBe(false);
+    expect(env.winRaw.activeRafCount()).toBe(0);
+
+    // Toggle on and close via Escape
+    env.winRaw.dispatchKey({ code: 'KeyF', altKey: true, shiftKey: true });
+    expect(handle.ui.isVisible()).toBe(true);
+    for (const fn of craftHandlers) {
+      fn({
+        tier: 'ship',
+        mounted: true,
+        speedMps: 444,
+        velS: 444,
+        velU: 0,
+        velH: 5,
+        altAglM: 220,
+        energy: 0.77,
+        boostActive: false,
+        overWater: false,
+        grounded: false,
+        airDensity: 0.92,
+        effectiveG: 1.09,
+        rollRad: 0.1,
+        reducedMotion: false,
+      });
+    }
+    env.winRaw.flushRaf(116);
+    expect(handle.ui.root.textContent).toContain('444.0 m/s');
+
+    env.winRaw.dispatchKey({ code: 'Escape' });
+    expect(handle.ui.isVisible()).toBe(false);
+    handle.stop();
+    expect(viewHandlers.size).toBe(0);
+    expect(craftHandlers.size).toBe(0);
+    expect(ringHandlers.size).toBe(0);
+
+    // Flag contract check: lazy-load only, zero configure(), safe post-stop abort
+    expect(flag.name).toBe(FLIGHT_DECK_FLAG);
+    expect(flag.configure).toBeUndefined();
+    const prevDoc = globalThis.document;
+    const prevWin = globalThis.window;
+    (globalThis as { document?: Document }).document = env.doc;
+    (globalThis as { window?: Window }).window = env.win;
+    try {
+      const off = flag.apply?.(app);
+      await vi.waitFor(() => {
+        expect(env.doc.getElementById('aw-flight-deck-style')).not.toBeNull();
+      });
+      off?.();
+      expect(env.doc.getElementById('aw-flight-deck-style')).toBeNull();
+
+      // Immediate stop() before dynamic import settles must leave zero leaked DOM/style
+      const offImmediate = flag.apply?.(app);
+      offImmediate?.();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(env.doc.getElementById('aw-flight-deck-style')).toBeNull();
+    } finally {
+      (globalThis as { document?: Document }).document = prevDoc;
+      (globalThis as { window?: Window }).window = prevWin;
+    }
+  });
+});
