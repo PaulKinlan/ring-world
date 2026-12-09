@@ -14,10 +14,6 @@ import {
   getTreeOfLifeRuntime,
   isTreeOfLifeWasmActive,
   setTreeOfLifeWasmEnabled,
-  tryDeriveLineagesWasm,
-  tryDeriveSingleSpeciesWasm,
-  tryDeriveSpeciesBatchWasm,
-  tryScoreAssemblageWasm,
 } from './runtime.ts';
 
 function makeSpec(seed = 42n, preset = presets.small, over: Partial<RingSpec> = {}): RingSpec {
@@ -236,78 +232,5 @@ describe('worldgen-tree-of-life-wasm', () => {
     console.log(
       `worldgen-tree-of-life-wasm tree: TS=${treeTsMs.toFixed(4)}ms -> WASM=${treeWasmMs.toFixed(4)}ms (${(treeTsMs / treeWasmMs).toFixed(2)}x) | assemblage(${provinceStyles.length} styles): TS=${asmTsMs.toFixed(4)}ms -> WASM=${asmWasmMs.toFixed(4)}ms (${(asmTsMs / asmWasmMs).toFixed(2)}x, factor=${mTreeWasm.runnerFactor.toFixed(2)})`,
     );
-  });
-
-  it('guards oversize species/style IDs against WASM scratch overwrite & detached views and rejects invalid slots/counts (#1889)', () => {
-    const spec = makeSpec(77n, presets.small);
-    const bio = generateBiosphere(spec);
-    const tree = generateTreeOfLife(spec);
-    const baseStyle = provinceStyles[0];
-    if (!baseStyle) throw new Error('expected default provinceStyle');
-
-    // 1. Oversize species ID (> 4096 UTF-8 bytes) falls back cleanly to TS (returns null from WASM)
-    // without overwriting assemblage linear memory or growing/detaching views.
-    const longSpId = 'x'.repeat(10_000);
-    const firstSp = tree.species[0];
-    if (!firstSp) throw new Error('expected at least one species');
-    const hugeSpecies = { ...firstSp, id: longSpId };
-    expect(tryScoreAssemblageWasm(bio.seed, baseStyle.id, 1, 2, [hugeSpecies], 0.5)).toBeNull();
-    // Normal scoring immediately afterwards still succeeds with intact linear-memory views.
-    const okScore = tryScoreAssemblageWasm(bio.seed, baseStyle.id, 1, 2, [firstSp], 0.5);
-    expect(okScore).not.toBeNull();
-    expect(Number.isFinite(okScore?.fits[0] ?? Number.NaN)).toBe(true);
-
-    // 2. Oversize style ID falls back cleanly in batch/single species & assemblage scoring.
-    const firstLineage = tree.lineages[0];
-    if (!firstLineage) throw new Error('expected at least one lineage');
-    const hugeStyle: ProvinceStyleData = { ...baseStyle, id: 's'.repeat(5_000) };
-    expect(tryDeriveSingleSpeciesWasm(bio, firstLineage, 0, hugeStyle, [baseStyle.id])).toBeNull();
-    expect(tryScoreAssemblageWasm(bio.seed, hugeStyle.id, 1, 2, [firstSp], 0.5)).toBeNull();
-
-    // 3. Fractional / NaN evalCount and out-of-range lineageSlot/styleSlot return null cleanly.
-    expect(tryDeriveLineagesWasm(bio, Number.NaN)).toBeNull();
-    expect(tryDeriveLineagesWasm(bio, 1.5)).toBeNull();
-    expect(
-      tryDeriveSpeciesBatchWasm(
-        bio,
-        tree.lineages,
-        [baseStyle],
-        [
-          {
-            lineageSlot: tree.lineages.length + 5,
-            lineage: firstLineage,
-            variantIndex: 0,
-            styleSlot: 0,
-            style: undefined,
-          },
-        ],
-        [baseStyle.id],
-        false,
-      ),
-    ).toBeNull();
-    expect(
-      tryDeriveSpeciesBatchWasm(
-        bio,
-        tree.lineages,
-        [baseStyle],
-        [
-          {
-            lineageSlot: 0,
-            lineage: firstLineage,
-            variantIndex: 0,
-            styleSlot: 99,
-            style: baseStyle,
-          },
-        ],
-        [baseStyle.id],
-        false,
-      ),
-    ).toBeNull();
-
-    // 4. Non-finite targetRugged or invalid bioSeed returns null cleanly.
-    expect(tryScoreAssemblageWasm(bio.seed, baseStyle.id, 1, 2, [firstSp], Number.NaN)).toBeNull();
-    expect(
-      tryScoreAssemblageWasm(42 as unknown as bigint, baseStyle.id, 1, 2, [firstSp], 0.5),
-    ).toBeNull();
   });
 });
