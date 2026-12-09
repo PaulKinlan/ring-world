@@ -216,13 +216,38 @@ button.aw-uchart-jump:disabled {
   border-color: #414e66;
   cursor: not-allowed;
 }
-@media (forced-colors: active) {
+@media (prefers-reduced-motion: reduce) {
+  dialog.aw-uchart-dialog,
   .aw-ui button.aw-uchart-open,
-  .aw-ui button.aw-uchart-sys-btn[aria-pressed="true"],
-  .aw-ui button.aw-uchart-jump,
+  .aw-ui button.aw-uchart-close,
+  .aw-ui button.aw-uchart-launch,
+  .aw-ui button.aw-uchart-sys-btn,
+  .aw-ui button.aw-uchart-jump {
+    transition: none;
+    animation: none;
+  }
+}
+@media (forced-colors: active) {
   dialog.aw-uchart-dialog {
     forced-color-adjust: auto;
+    background: Canvas;
+    color: CanvasText;
     border: 2px solid ButtonText;
+  }
+  .aw-ui button.aw-uchart-open,
+  .aw-ui button.aw-uchart-close,
+  .aw-ui button.aw-uchart-launch,
+  .aw-ui button.aw-uchart-sys-btn,
+  .aw-ui button.aw-uchart-jump {
+    forced-color-adjust: auto;
+    background: ButtonFace;
+    color: ButtonText;
+    border: 2px solid ButtonText;
+  }
+  .aw-ui button.aw-uchart-sys-btn[aria-pressed="true"] {
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
   }
 }
 `;
@@ -239,11 +264,19 @@ export interface UniverseChartPanelHandle extends PanelInstance {
   readonly applySnapshot: (detail: UniverseChartPanelDetail) => void;
 }
 
+export interface UniverseChartMountOptions {
+  readonly exitPointerLock?: () => void;
+  readonly releaseGameInput?: () => void;
+}
+
 /**
  * Mount the dormant Wave M6-B Universe Star Chart & Builders' Gate Jump panel inside `host`.
  * Zero DOM nodes and zero `<style>` injection until activated via `UNIVERSE_CHART_EVENT`.
  */
-export function mountUniverseChartPanel(host: HTMLElement): UniverseChartPanelHandle {
+export function mountUniverseChartPanel(
+  host: HTMLElement,
+  opts?: UniverseChartMountOptions,
+): UniverseChartPanelHandle {
   const doc = host.ownerDocument;
   host.hidden = true;
   host.replaceChildren();
@@ -287,6 +320,11 @@ export function mountUniverseChartPanel(host: HTMLElement): UniverseChartPanelHa
     if (!dialog) return;
     if (!dialog.open) {
       returnFocusEl = (doc.activeElement as HTMLElement | null) ?? openBtn;
+      if (opts?.exitPointerLock) opts.exitPointerLock();
+      else if (doc.pointerLockElement && typeof doc.exitPointerLock === 'function') {
+        doc.exitPointerLock();
+      }
+      opts?.releaseGameInput?.();
       if (dialog.isConnected && typeof dialog.showModal === 'function') {
         try {
           dialog.showModal();
@@ -562,8 +600,8 @@ const panel: Panel = {
   id: 'universe-chart',
   area: 'bottom-left',
   order: 76,
-  mount({ el }) {
-    return mountUniverseChartPanel(el);
+  mount({ el, api }) {
+    return mountUniverseChartPanel(el, api);
   },
 };
 

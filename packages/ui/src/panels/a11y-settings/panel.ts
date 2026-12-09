@@ -185,13 +185,39 @@ button.aw-a11y-toggle[aria-pressed="true"] {
   width: 100%;
   accent-color: #ffc872;
 }
-@media (forced-colors: active) {
+@media (prefers-reduced-motion: reduce) {
+  dialog.aw-a11y-dialog,
   .aw-ui button.aw-a11y-open,
-  .aw-ui button.aw-a11y-preset[aria-pressed="true"],
-  .aw-ui button.aw-a11y-toggle[aria-pressed="true"],
+  .aw-ui button.aw-a11y-close,
+  .aw-ui button.aw-a11y-reset,
+  .aw-ui button.aw-a11y-preset,
+  .aw-ui button.aw-a11y-toggle {
+    transition: none;
+    animation: none;
+  }
+}
+@media (forced-colors: active) {
   dialog.aw-a11y-dialog {
     forced-color-adjust: auto;
+    background: Canvas;
+    color: CanvasText;
     border: 2px solid ButtonText;
+  }
+  .aw-ui button.aw-a11y-open,
+  .aw-ui button.aw-a11y-close,
+  .aw-ui button.aw-a11y-reset,
+  .aw-ui button.aw-a11y-preset,
+  .aw-ui button.aw-a11y-toggle {
+    forced-color-adjust: auto;
+    background: ButtonFace;
+    color: ButtonText;
+    border: 2px solid ButtonText;
+  }
+  .aw-ui button.aw-a11y-preset[aria-pressed="true"],
+  .aw-ui button.aw-a11y-toggle[aria-pressed="true"] {
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
   }
 }
 `;
@@ -213,11 +239,19 @@ export interface A11ySettingsPanelHandle extends PanelInstance {
   readonly getPreferences: () => A11yPreferences;
 }
 
+export interface A11ySettingsMountOptions {
+  readonly exitPointerLock?: () => void;
+  readonly releaseGameInput?: () => void;
+}
+
 /**
  * Mount the dormant Accessibility & Comfort Settings panel (`?flags=a11y-settings`).
  * Strictly hidden with zero DOM children until activated by `A11Y_SETTINGS_EVENT`.
  */
-export function mountA11ySettingsPanel(host: HTMLElement): A11ySettingsPanelHandle {
+export function mountA11ySettingsPanel(
+  host: HTMLElement,
+  opts?: A11ySettingsMountOptions,
+): A11ySettingsPanelHandle {
   const doc = host.ownerDocument;
   const win = doc.defaultView;
   host.hidden = true;
@@ -298,6 +332,11 @@ export function mountA11ySettingsPanel(host: HTMLElement): A11ySettingsPanelHand
     if (!dialog) return;
     if (!dialog.open) {
       returnFocusEl = (doc.activeElement as HTMLElement | null) ?? openBtn;
+      if (opts?.exitPointerLock) opts.exitPointerLock();
+      else if (doc.pointerLockElement && typeof doc.exitPointerLock === 'function') {
+        doc.exitPointerLock();
+      }
+      opts?.releaseGameInput?.();
       if (dialog.isConnected && typeof dialog.showModal === 'function') {
         try {
           dialog.showModal();
@@ -568,8 +607,8 @@ const panel: Panel = {
   id: 'a11y-settings',
   area: 'bottom-left',
   order: 74,
-  mount({ el }) {
-    return mountA11ySettingsPanel(el);
+  mount({ el, api }) {
+    return mountA11ySettingsPanel(el, api);
   },
 };
 

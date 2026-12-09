@@ -293,4 +293,33 @@ describe('ui/panels/transit-ride Chromium (#1322)', () => {
     expect(dormantPerCallMs).toBeLessThan(0.1);
     expect(activePerCallMs).toBeLessThan(1.5);
   });
+
+  it('releases pointer lock and held input on dialog open and includes forced-colors button rules (#1467)', () => {
+    const uiRoot = document.createElement('div');
+    uiRoot.className = 'aw-ui';
+    const host = document.createElement('section');
+    uiRoot.appendChild(host);
+    document.body.appendChild(uiRoot);
+    let exits = 0;
+    let releases = 0;
+    const handle = mountTransitRidePanel(host, {
+      exitPointerLock: () => {
+        exits++;
+      },
+      releaseGameInput: () => {
+        releases++;
+      },
+    });
+    cleanups.push(() => {
+      handle.destroy?.();
+      uiRoot.remove();
+    });
+    handle.applySnapshot(sampleDetail({ openDialog: true }));
+    expect(exits).toBe(1);
+    expect(releases).toBe(1);
+    const styleText = document.getElementById('aw-transit-ride-style')?.textContent ?? '';
+    expect(styleText).toContain('.aw-ui button.aw-transit-abort');
+    expect(styleText).toContain('.aw-ui button.aw-transit-repair');
+    expect(styleText).toContain('background: ButtonFace');
+  });
 });
