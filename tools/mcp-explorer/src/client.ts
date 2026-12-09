@@ -39,6 +39,51 @@ export interface McpToolDescriptor {
   readonly inputSchema: Record<string, unknown>;
 }
 
+export interface McpResourceDescriptor {
+  readonly uri: string;
+  readonly name: string;
+  readonly description: string;
+  readonly mimeType: string;
+}
+
+export interface McpResourceTemplateDescriptor {
+  readonly uriTemplate: string;
+  readonly name: string;
+  readonly description: string;
+  readonly mimeType: string;
+}
+
+export interface McpResourceContent {
+  readonly uri: string;
+  readonly mimeType: string;
+  readonly text: string;
+}
+
+export interface McpPromptArgument {
+  readonly name: string;
+  readonly description: string;
+  readonly required?: boolean;
+}
+
+export interface McpPromptDescriptor {
+  readonly name: string;
+  readonly description: string;
+  readonly arguments?: readonly McpPromptArgument[];
+}
+
+export interface McpPromptMessage {
+  readonly role: 'user' | 'assistant';
+  readonly content: {
+    readonly type: 'text';
+    readonly text: string;
+  };
+}
+
+export interface McpPromptResult {
+  readonly description: string;
+  readonly messages: readonly McpPromptMessage[];
+}
+
 export interface McpToolResult<T extends Record<string, unknown> = Record<string, unknown>> {
   readonly text: string;
   readonly structuredContent: T;
@@ -214,6 +259,49 @@ export class ArcwardMcpClient {
   async listTools(): Promise<readonly McpToolDescriptor[]> {
     const res = await this.#rpc<{ tools?: McpToolDescriptor[] }>('tools/list');
     return Array.isArray(res.tools) ? res.tools : [];
+  }
+
+  async listResources(): Promise<readonly McpResourceDescriptor[]> {
+    const res = await this.#rpc<{ resources?: McpResourceDescriptor[] }>('resources/list');
+    return Array.isArray(res.resources) ? res.resources : [];
+  }
+
+  async listResourceTemplates(): Promise<readonly McpResourceTemplateDescriptor[]> {
+    const res = await this.#rpc<{ resourceTemplates?: McpResourceTemplateDescriptor[] }>(
+      'resources/templates/list',
+    );
+    return Array.isArray(res.resourceTemplates) ? res.resourceTemplates : [];
+  }
+
+  async readResource(uri: string): Promise<readonly McpResourceContent[]> {
+    const trimmed = uri.trim();
+    if (!trimmed) throw new RangeError('readResource requires a non-empty URI');
+    const res = await this.#rpc<{ contents?: McpResourceContent[] }>('resources/read', {
+      uri: trimmed,
+    });
+    return Array.isArray(res.contents) ? res.contents : [];
+  }
+
+  async listPrompts(): Promise<readonly McpPromptDescriptor[]> {
+    const res = await this.#rpc<{ prompts?: McpPromptDescriptor[] }>('prompts/list');
+    return Array.isArray(res.prompts) ? res.prompts : [];
+  }
+
+  async getPrompt(name: string, args?: Record<string, string>): Promise<McpPromptResult> {
+    const trimmed = name.trim();
+    if (!trimmed) throw new RangeError('getPrompt requires a non-empty prompt name');
+    const params: Record<string, unknown> = {
+      name: trimmed,
+      ...(args && Object.keys(args).length > 0 ? { arguments: args } : {}),
+    };
+    const res = await this.#rpc<{
+      description?: unknown;
+      messages?: McpPromptMessage[];
+    }>('prompts/get', params);
+    return {
+      description: typeof res.description === 'string' ? res.description : '',
+      messages: Array.isArray(res.messages) ? res.messages : [],
+    };
   }
 
   async callTool<T extends Record<string, unknown> = Record<string, unknown>>(
