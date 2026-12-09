@@ -3,7 +3,7 @@ import { measureBudget } from '@arcward/perfkit';
 import { cylinderPresets, presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { ringContext } from '../context/ring-context.ts';
-import { heightAt, materialAt, sampleCoarse } from '../terrain/layers.ts';
+import { heightAt, materialAt, octavesForLevel, sampleCoarse } from '../terrain/layers.ts';
 import { generateTile } from '../terrain/tile.ts';
 import { oneillHabitatV1Generator } from './oneill-habitat-v1.ts';
 import {
@@ -122,5 +122,46 @@ describe('pluggable WorldGenerator registry & oneill-habitat-v1 (#2219)', () => 
       `oneill-habitat-v1 L0 tile: ${m.normalisedMs.toFixed(2)} ms after runner factor ${m.runnerFactor.toFixed(2)} (real budget ${BUDGETS.tileGenMs} ms)`,
     );
     expect(m.normalisedMs).toBeLessThan(BUDGETS.tileGenMs * 10);
+  });
+
+  it('avoids non-PoT coarse-LOD wrappedTs mis-wrap on islandThree L7 ts = 2 (#2967)', () => {
+    const spec = ringSpecFromName('island-three-l7-wrap', cylinderPresets.islandThree).spec;
+    const ctx = ringContext(spec);
+    expect(ctx.tilesAround0).toBe(320);
+
+    const tile0 = oneillHabitatV1Generator.generateTile(ctx, { level: 7, ts: 0, tu: 0 });
+    const tile2 = oneillHabitatV1Generator.generateTile(ctx, { level: 7, ts: 2, tu: 0 });
+    const l7Octaves = octavesForLevel(7);
+    const step = 1 << 7;
+
+    // Sample across interior columns of ts = 2 (ts0 = 256 -> 16,384 m, crossing C = 20,480 m at col 33).
+    for (const [row, col] of [
+      [1, 1],
+      [1, 17],
+      [33, 33],
+      [33, 49],
+    ] as const) {
+      const sampleOffsetM = (col - 1) * step;
+      const sampleTs0 = 2 * step + Math.floor(sampleOffsetM / TILE_BASE_M);
+      const sampleLocalS = sampleOffsetM - Math.floor(sampleOffsetM / TILE_BASE_M) * TILE_BASE_M;
+      const sampleU = (row - 1) * step;
+      const expected = oneillHabitatV1Generator.heightAt(
+        ctx,
+        sampleTs0,
+        sampleLocalS,
+        sampleU,
+        l7Octaves,
+      );
+      const actual = tile2.heights[row * TILE_HEIGHT_SAMPLES + col] as number;
+      expect(actual).toBe(Math.fround(expected));
+    }
+
+    // tile2 must not alias onto tile0 despite Math.floor(320 / 128) === 2.
+    let maxDiff = 0;
+    for (let i = 0; i < tile0.heights.length; i++) {
+      const d = Math.abs((tile2.heights[i] as number) - (tile0.heights[i] as number));
+      if (d > maxDiff) maxDiff = d;
+    }
+    expect(maxDiff).toBeGreaterThan(1e-2);
   });
 });

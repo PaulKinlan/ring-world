@@ -177,8 +177,7 @@ function habitatGenerateTile(ctx: RingContext, key: TileKey): TileData {
   const octaves = octavesForLevel(level);
   const safeOct = Math.max(0, Math.min(TERRAIN_OCTAVES, Math.floor(octaves)));
   const tilesAround0 = ctx.tilesAround0;
-  const tilesAtLevel = Math.max(1, Math.floor(tilesAround0 / step));
-  const wrappedTs = floorMod(ts, tilesAtLevel);
+  const wrappedTs = tilesAround0 % step === 0 ? floorMod(ts, tilesAround0 / step) : ts;
   const baseSM = wrappedTs * step * TILE_BASE_M;
   const baseUM = tu * step * TILE_BASE_M;
 
