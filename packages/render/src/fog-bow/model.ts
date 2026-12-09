@@ -12,6 +12,7 @@ import {
   type FogBowDebugOverride,
   type FogBowSkipReason,
 } from './types.ts';
+import { getFogBowWasmKernel } from './wasm/index.ts';
 
 export interface FogBowPackResult {
   active: boolean;
@@ -23,12 +24,20 @@ export interface FogBowPackResult {
 export interface FogBowScratch {
   readonly light: ReturnType<typeof createLightSample>;
   readonly result: FogBowPackResult;
+  cacheSeedValid: boolean;
+  cacheSeed: bigint;
+  cacheSeedLo: number;
+  cacheSeedHi: number;
 }
 
 export function createFogBowScratch(): FogBowScratch {
   return {
     light: createLightSample(),
     result: { active: false, reason: 'uninitialized', sunElevRad: 0, strength: 0 },
+    cacheSeedValid: false,
+    cacheSeed: 0n,
+    cacheSeedLo: 0,
+    cacheSeedHi: 0,
   };
 }
 
@@ -128,11 +137,75 @@ export function packFogBowInto(
   const sdx = finiteOr(scratch.light.sunDirLocal[0], 1);
   const sdy = finiteOr(scratch.light.sunDirLocal[1], 0);
   const sdz = finiteOr(scratch.light.sunDirLocal[2], 0);
+  const sunVis = clamp01(finiteOr(scratch.light.sunVisible, 1));
+
+  const wasmKernel = getFogBowWasmKernel();
+  if (wasmKernel !== null) {
+    const { cfgF64, cfgI32, outPacked } = wasmKernel;
+    cfgF64[0] = sdx;
+    cfgF64[1] = sdy;
+    cfgF64[2] = sdz;
+    cfgF64[3] = sunVis;
+    cfgF64[4] = view.h;
+    cfgF64[5] = view.yaw;
+    cfgF64[6] = view.pitch;
+    cfgF64[7] = view.fovRad;
+    cfgF64[8] = widthPx;
+    cfgF64[9] = heightPx;
+    cfgF64[10] = density;
+    cfgF64[11] = timeS;
+
+    const hasOvrElev = override?.sunElevRad !== undefined && Number.isFinite(override.sunElevRad);
+    const hasOvrAz = override?.sunAzRad !== undefined && Number.isFinite(override.sunAzRad);
+    const hasOvrStr = override?.strength !== undefined && Number.isFinite(override.strength);
+    const hasOvrTime = override?.timeS !== undefined && Number.isFinite(override.timeS);
+    cfgF64[12] = hasOvrElev ? (override.sunElevRad as number) : 0;
+    cfgF64[13] = hasOvrAz ? (override.sunAzRad as number) : 0;
+    cfgF64[14] = hasOvrStr ? (override.strength as number) : 1;
+    cfgF64[15] = hasOvrTime ? (override.timeS as number) : timeS;
+
+    if (!scratch.cacheSeedValid || scratch.cacheSeed !== ring.seed) {
+      const rawSeed = BigInt.asUintN(64, ring.seed);
+      scratch.cacheSeedValid = true;
+      scratch.cacheSeed = ring.seed;
+      scratch.cacheSeedLo = Number(rawSeed & 0xffff_ffffn) | 0;
+      scratch.cacheSeedHi = Number((rawSeed >> 32n) & 0xffff_ffffn) | 0;
+    }
+    cfgI32[0] = reducedMotion ? 1 : 0;
+    cfgI32[1] = scratch.cacheSeedLo;
+    cfgI32[2] = scratch.cacheSeedHi;
+    cfgI32[3] = hasOvrElev ? 1 : 0;
+    cfgI32[4] = hasOvrAz ? 1 : 0;
+    cfgI32[5] = hasOvrStr ? 1 : 0;
+    cfgI32[6] = hasOvrTime ? 1 : 0;
+
+    const code = wasmKernel.packFogBowUniforms();
+    const sunElevRad = cfgF64[16] ?? 0;
+    if (code === 1) {
+      return writePackResult(scratch.result, false, 'night', sunElevRad, 0);
+    }
+    if (code === 2) {
+      return writePackResult(scratch.result, false, 'away-from-antisolar', sunElevRad, 0);
+    }
+    if (code === 3) {
+      return writePackResult(scratch.result, false, 'disabled', sunElevRad, 0);
+    }
+    if (out.length >= FOG_BOW_UNIFORM_FLOATS) {
+      if (out.length === FOG_BOW_UNIFORM_FLOATS) {
+        out.set(outPacked);
+      } else {
+        for (let i = 0; i < FOG_BOW_UNIFORM_FLOATS; i++) {
+          out[i] = outPacked[i] ?? 0;
+        }
+      }
+    }
+    return writePackResult(scratch.result, true, 'active', sunElevRad, cfgF64[17] ?? 0);
+  }
+
   const sLen = Math.hypot(sdx, sdy, sdz);
   const rawNsx = sLen > 1e-6 ? sdx / sLen : 1;
   const rawNsy = sLen > 1e-6 ? sdy / sLen : 0;
   const rawNsz = sLen > 1e-6 ? Math.max(-1, Math.min(1, sdz / sLen)) : 0;
-  const sunVis = clamp01(finiteOr(scratch.light.sunVisible, 1));
 
   const computedSunElev = Math.asin(rawNsz);
   const sunElevRad =
