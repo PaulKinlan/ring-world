@@ -19,6 +19,10 @@
    - Subscribe to `app.onRingChange` to abort any in-flight search, clear cached overlooks, and reset button text immediately on live ring swap.
    - Allow `isEditableTarget` to permit non-text `<input>` controls (checkboxes/radios/ranges/buttons).
 
-## Verification (in progress)
+## Verification
 
-- Inspecting existing unit/browser tests and writing TDD tests first.
+- `pnpm exec biome check`: PASS (`17` target files, `0` issues)
+- `pnpm --filter @arcward/web typecheck`: PASS (`tsconfig.json` + `tsconfig.node.json`)
+- `pnpm --filter @arcward/web exec vitest run --project node`: PASS (`37/37` files, `223/223` tests in `5.91 s`; includes `start-view-overlooks.test.ts` `16/16` covering `onRingChange` abort/label reset & checkbox focus)
+- `pnpm --filter @arcward/web exec vitest run --project chromium-isolated src/quick-jump/boot.browser.test.ts src/scale-guide/overlay.browser.test.ts src/arch-sightlines/overlay.browser.test.ts src/flags/instant-class-switch.browser.test.ts`: PASS (`4/4` files, `10/10` tests in `3.10 s`; includes focus/Enter/dialog `Escape` guards, `scale-guide` `onRingChange` summary/visibility rebind, `arch-sightlines` deferred `app.started` + `onRingChange`, and live worker `1 -> 5 -> 3` swaps)
+- `node tools/check/src/cli.ts`: PASS (`layers, imports, determinism, task files, wgsl`)
