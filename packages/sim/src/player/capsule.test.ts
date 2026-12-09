@@ -414,4 +414,35 @@ describe('kinematic capsule controller', () => {
     expect(Number.isFinite(posOut.s)).toBe(true);
     expect(Number.isFinite(posOut.h)).toBe(true);
   });
+
+  it('normalises hit normals in isWalkableNormal and probe/snap paths (#967)', () => {
+    expect(isWalkableNormal([4, 0, 1])).toBe(false);
+    expect(isWalkableNormal([0, 0, 0.5])).toBe(true);
+    expect(isWalkableNormal([0, 0, 0])).toBe(false);
+    expect(isWalkableNormal([Number.POSITIVE_INFINITY, 0, Number.POSITIVE_INFINITY])).toBe(false);
+
+    const unnormalisedProbeGround: Ground = {
+      heightAt: () => 0,
+      sweepCapsule: (_from, to) => ({
+        pos: { ts0: to.ts0, s: to.s, u: to.u, h: 0 },
+        hitNormal: [1, 0, 5],
+      }),
+    };
+    const standing = createCapsuleState({ ts0: 0, s: 10, u: 0, h: 0 }, SMALL_C, true);
+    stepCapsule(standing, unnormalisedProbeGround, SMALL_C, 1, 0, 0, false, DT);
+    expect(standing.grounded).toBe(true);
+    expect(Math.hypot(...standing.groundNormal)).toBeCloseTo(1, 6);
+
+    const walkingSnapGround: Ground = {
+      heightAt: () => 0,
+      sweepCapsule: (_from, to) => ({
+        pos: { ts0: to.ts0, s: to.s, u: to.u, h: Math.max(0, to.h) },
+        hitNormal: to.h < -0.01 ? [0, 0, 5] : undefined,
+      }),
+    };
+    const snapState = createCapsuleState({ ts0: 0, s: 10, u: 0, h: 0 }, SMALL_C, true);
+    stepCapsule(snapState, walkingSnapGround, SMALL_C, 1, WALK_SPEED_MPS, 0, false, DT);
+    expect(snapState.grounded).toBe(true);
+    expect(Math.hypot(...snapState.groundNormal)).toBeCloseTo(1, 6);
+  });
 });

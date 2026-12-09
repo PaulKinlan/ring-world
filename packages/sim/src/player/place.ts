@@ -6,7 +6,12 @@
 import { type Ground, normalisePos, type RingPos, TILE_BASE_M, type Water } from '@arcward/core';
 import type { ViewMode } from '../core/types.ts';
 import { isSurfaceWater } from '../water/state.ts';
-import { CAPSULE_HEIGHT_M, CAPSULE_RADIUS_M, MAX_WALKABLE_SLOPE_RAD } from './capsule.ts';
+import {
+  CAPSULE_HEIGHT_M,
+  CAPSULE_RADIUS_M,
+  isFiniteRingPos,
+  MAX_WALKABLE_SLOPE_RAD,
+} from './capsule.ts';
 
 /** Default sea level in M1 (matches worldgen-terrain `ctx.waterLevelM = 0`). */
 export const DEFAULT_WATER_LEVEL_M = 0;
@@ -128,8 +133,13 @@ function evaluateGroundCandidate(
   const hit = ground.sweepCapsule(from, to, radiusM, heightM);
   if (hit.hitNormal) {
     const nLen = Math.hypot(hit.hitNormal[0], hit.hitNormal[1], hit.hitNormal[2]);
-    const nh = nLen > 1e-9 ? hit.hitNormal[2] / nLen : 0;
-    if (nh < minNormalH || hit.pos.h <= waterLevelM) {
+    const nh = Number.isFinite(nLen) && nLen > 1e-9 ? hit.hitNormal[2] / nLen : 0;
+    if (
+      !isFiniteRingPos(hit.pos) ||
+      !Number.isFinite(nh) ||
+      nh < minNormalH ||
+      hit.pos.h <= waterLevelM
+    ) {
       return {
         safe: false,
         pos: { ts0: cand.ts0, s: cand.s, u: cand.u, h },
@@ -207,7 +217,7 @@ export function resolvePlacement(
     h: Number.isFinite(target.h) ? target.h : 0,
   };
   const base = shiftPos(safeTarget, 0, 0, circumferenceM);
-  if (Math.abs(base.u) > maxU) base.u = Math.sign(base.u) * maxU;
+  if (Math.abs(base.u) > maxU) base.u = maxU === 0 ? 0 : Math.sign(base.u) * maxU;
   const baseWaterM = effectiveWaterLevel(waterLevelM, opts.water, base);
 
   // 1. If `alt=` was provided and the air there is clear (above ground, above water, no collision),
@@ -309,7 +319,8 @@ export function resolvePlacement(
     const probeTo: RingPos = { ts0: base.ts0, s: base.s, u: base.u, h: clearH };
     const probe = ground.sweepCapsule(probeFrom, probeTo, radiusM, heightM);
     if (!probe.hitNormal) break;
-    clearH = Math.max(clearH + FALLBACK_FLIGHT_CLEARANCE_M * (1 << attempt), probe.pos.h + heightM);
+    const stepH = clearH + FALLBACK_FLIGHT_CLEARANCE_M * (1 << attempt);
+    clearH = Number.isFinite(probe.pos.h) ? Math.max(stepH, probe.pos.h + heightM) : stepH;
   }
   return {
     pos: {

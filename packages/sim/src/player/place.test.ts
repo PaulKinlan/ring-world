@@ -1,4 +1,4 @@
-import { CIRC_QUANTUM_M, deltaPosS, type RingPos, TILE_BASE_M } from '@arcward/core';
+import { CIRC_QUANTUM_M, deltaPosS, type Ground, type RingPos, TILE_BASE_M } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import { createFlatGround, createHeightFieldGround, MAX_WALKABLE_SLOPE_RAD } from './capsule.ts';
 import { resolvePlacement, safePlacement } from './place.ts';
@@ -193,5 +193,40 @@ describe('safePlacement', () => {
     );
     expect(badSlope.mode).toBe('walk');
     expect(Math.abs(badSlope.pos.u)).toBeLessThanOrEqual(50);
+  });
+
+  it('rejects non-finite sweep hits/normals and avoids NaN in fallback flight probes (#967)', () => {
+    const infNormalGround: Ground = {
+      heightAt: () => 5,
+      sweepCapsule: () => ({
+        pos: { ts0: 0, s: 10, u: 0, h: 5 },
+        hitNormal: [Number.POSITIVE_INFINITY, 0, Number.POSITIVE_INFINITY],
+      }),
+    };
+    const infRes = resolvePlacement(
+      infNormalGround,
+      { ts0: 0, s: 10, u: 0, h: 0 },
+      { circumferenceM: C, maxSearchRadiusM: 0 },
+    );
+    expect(infRes.mode).toBe('fly');
+    expect(Number.isFinite(infRes.pos.h)).toBe(true);
+
+    const nanHitGround: Ground = {
+      heightAt: () => 5,
+      sweepCapsule: () => ({
+        pos: { ts0: 0, s: 10, u: 0, h: Number.NaN },
+        hitNormal: [0, 0, 1],
+      }),
+    };
+    const nanRes = resolvePlacement(
+      nanHitGround,
+      { ts0: 0, s: 10, u: 0, h: 0 },
+      { circumferenceM: C, maxSearchRadiusM: 0 },
+    );
+    expect(nanRes.mode).toBe('fly');
+    expect(Number.isFinite(nanRes.pos.ts0)).toBe(true);
+    expect(Number.isFinite(nanRes.pos.s)).toBe(true);
+    expect(Number.isFinite(nanRes.pos.u)).toBe(true);
+    expect(Number.isFinite(nanRes.pos.h)).toBe(true);
   });
 });
