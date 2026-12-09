@@ -258,6 +258,7 @@ html.aw-clean .aw-artifact-markers-layer {
   margin: 0;
   padding: 0;
 }
+.aw-ui button.aw-artifact-kind-btn,
 .aw-artifact-kind-btn {
   display: flex;
   flex-direction: column;
@@ -272,6 +273,7 @@ html.aw-clean .aw-artifact-markers-layer {
   color: var(--aw-text);
   cursor: pointer;
 }
+.aw-ui button.aw-artifact-kind-btn[aria-pressed="true"],
 .aw-artifact-kind-btn[aria-pressed="true"] {
   border-color: var(--aw-accent);
   background: var(--aw-accent-bg);
@@ -337,11 +339,14 @@ html.aw-clean .aw-artifact-markers-layer {
   min-height: 36px;
   padding: 0.36em 0.9em;
 }
+.aw-ui button.aw-artifact-cancel,
 .aw-artifact-cancel {
   min-height: 36px;
   padding: 0.36em 0.8em;
 }
 @media (prefers-reduced-motion: reduce) {
+  .aw-ui button.aw-artifact-marker,
+  .aw-ui button.aw-artifact-marker[data-audible="true"],
   .aw-artifact-marker,
   .aw-artifact-marker[data-audible="true"],
   .aw-artifact-dialog {
@@ -350,11 +355,28 @@ html.aw-clean .aw-artifact-markers-layer {
   }
 }
 @media (forced-colors: active) {
+  .aw-ui button.aw-artifact-marker,
   .aw-artifact-marker,
   .aw-artifact-inspector,
   .aw-artifact-dialog {
     background: Canvas;
     color: CanvasText;
+    border-color: Highlight;
+  }
+  .aw-ui button.aw-artifact-kind-btn,
+  .aw-ui button.aw-artifact-submit,
+  .aw-ui button.aw-artifact-cancel,
+  .aw-artifact-kind-btn,
+  .aw-artifact-submit,
+  .aw-artifact-cancel {
+    background: ButtonFace;
+    color: ButtonText;
+    border-color: ButtonText;
+  }
+  .aw-ui button.aw-artifact-kind-btn[aria-pressed="true"],
+  .aw-artifact-kind-btn[aria-pressed="true"] {
+    background: Highlight;
+    color: HighlightText;
     border-color: Highlight;
   }
   .aw-artifact-icon,
