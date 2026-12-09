@@ -5,6 +5,10 @@
 
 const CA_TWO_PI: f32 = 6.283185307179586;
 
+// True when the pass attaches read-only reversed-Z depth (`depthCompare: 'greater-equal'`),
+// letting hardware Early-Z handle occlusion without per-fragment `textureLoad(depthTex)`.
+override CA_HW_DEPTH: bool = false;
+
 struct ChordArcUniforms {
   // x: instanceCount, y: timeS, z: reducedMotion (0|1), w: pulseHz (<= 0.35 Hz)
   info: vec4<f32>,
@@ -78,9 +82,11 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
     return out;
   }
 
-  let depthDims = vec2<i32>(textureDimensions(depthTex, 0));
-  if (depthDims.x <= 0 || depthDims.y <= 0) {
-    return out;
+  if (!CA_HW_DEPTH) {
+    let depthDims = vec2<i32>(textureDimensions(depthTex, 0));
+    if (depthDims.x <= 0 || depthDims.y <= 0) {
+      return out;
+    }
   }
 
   let inst = instances[iid];
@@ -174,7 +180,11 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
     return out;
   }
 
-  out.pos = clip;
+  out.pos = select(
+    clip,
+    vec4<f32>(clip.x, clip.y, min(clip.z + 2e-5 * clip.w, clip.w), clip.w),
+    CA_HW_DEPTH,
+  );
   out.color = col;
   out.info = vec4<f32>(tArc, altNorm, alpha, mode);
   return out;
@@ -184,16 +194,19 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
 fn fs(in: VOut) -> @location(0) vec4<f32> {
   let alpha = in.info.z;
   if (alpha <= 0.01) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
-  // Reversed-Z depth occlusion against scene depthTex (sky = 0.0, near > far).
-  let dims = vec2<i32>(textureDimensions(depthTex, 0));
-  let px = clamp(vec2<i32>(floor(in.pos.xy)), vec2<i32>(0), max(dims - vec2<i32>(1), vec2<i32>(0)));
-  let sceneDepth = textureLoad(depthTex, px, 0);
-  let fragDepth = clamp(in.pos.z, 0.0, 1.0);
-  if (sceneDepth > 0.0 && sceneDepth > fragDepth + 2e-5) {
-    discard;
+  // Reversed-Z depth occlusion: hardware depthCompare='greater-equal' when CA_HW_DEPTH=true,
+  // or software depthTex read fallback when coalescing into a depthless pass.
+  if (!CA_HW_DEPTH) {
+    let dims = vec2<i32>(textureDimensions(depthTex, 0));
+    let px = clamp(vec2<i32>(floor(in.pos.xy)), vec2<i32>(0), max(dims - vec2<i32>(1), vec2<i32>(0)));
+    let sceneDepth = textureLoad(depthTex, px, 0);
+    let fragDepth = clamp(in.pos.z, 0.0, 1.0);
+    if (sceneDepth > 0.0 && sceneDepth > fragDepth + 2e-5) {
+      return vec4<f32>(0.0);
+    }
   }
 
   let reducedMotion = ca.info.z > 0.5;
@@ -208,8 +221,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   if (mode < 0.5) {
     // Ribbon cross-section: crisp luminous core + soft outer plasma sheath.
     let cross = abs(in.uv.x);
-    let core = exp(-cross * cross * 11.0);
-    let sheath = exp(-cross * cross * 2.8) * 0.42;
+    let core = exp2(-cross * cross * 15.86964545);
+    let sheath = exp2(-cross * cross * 4.03954612) * 0.42;
 
     // Animated directional pulse dashes traveling launch (0) -> target (1).
     let tArc = in.info.x;
@@ -236,11 +249,11 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let diamond = abs(p.x) + abs(p.y);
     let rad = length(p);
     if (rad > 1.0) {
-      discard;
+      return vec4<f32>(0.0);
     }
     let dRing = (diamond - 0.58) * 8.5;
-    let ring = exp(-(dRing * dRing));
-    let halo = exp(-rad * rad * 4.5) * 0.55;
+    let ring = exp2(-(dRing * dRing) * 1.44269504);
+    let halo = exp2(-rad * rad * 6.49212768) * 0.55;
     let breathe = select(0.84 + 0.16 * sin(phase * CA_TWO_PI), 0.92, reducedMotion);
     glow = (ring * 1.25 + halo) * breathe;
     col = mix(col, vec3<f32>(1.0, 1.0, 1.0), ring * 0.55);
@@ -248,21 +261,21 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     // Landing target ring: crisp outer circle + secondary pulse ring + center dot.
     let rad = length(in.uv);
     if (rad > 1.0) {
-      discard;
+      return vec4<f32>(0.0);
     }
     let dOuter = (rad - 0.80) * 14.0;
-    let outerRing = exp(-(dOuter * dOuter));
+    let outerRing = exp2(-(dOuter * dOuter) * 1.44269504);
     let pulseRad = select(fract(phase) * 0.78, 0.44, reducedMotion);
     let dInner = (rad - pulseRad) * 12.0;
-    let innerRing = exp(-(dInner * dInner)) * (1.0 - pulseRad * 0.7) * 0.75;
-    let centerDot = exp(-rad * rad * 36.0) * 0.85;
+    let innerRing = exp2(-(dInner * dInner) * 1.44269504) * (1.0 - pulseRad * 0.7) * 0.75;
+    let centerDot = exp2(-rad * rad * 51.9370215) * 0.85;
     glow = outerRing * 1.25 + innerRing + centerDot;
     col = mix(col, vec3<f32>(0.92, 1.0, 0.96), outerRing * 0.45);
   }
 
   let energy = glow * alpha;
   if (energy <= 0.004) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   return vec4<f32>(col * energy, 0.0);

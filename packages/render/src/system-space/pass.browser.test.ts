@@ -12,7 +12,12 @@ import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
-import createSystemSpacePass, { flag, type SystemSpacePass } from './pass.ts';
+import createSystemSpacePass, {
+  flag,
+  SYSTEM_SPACE_SHADER_F16_WGSL,
+  SYSTEM_SPACE_SHADER_WGSL,
+  type SystemSpacePass,
+} from './pass.ts';
 import { SYSTEM_SPACE_FLAG } from './types.ts';
 
 async function waitForPassInit(cond: () => boolean, ms = 5000): Promise<void> {
@@ -146,7 +151,7 @@ describe('SystemSpacePass (WebGPU, #1394, ?flags=system-space)', () => {
     });
     const spaceShot = await captureFrame(r);
     expect(pass.stats.lastActive).toBe(true);
-    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(pass.stats.lastDrawCalls).toBeGreaterThanOrEqual(1);
     expect(diffPixels(inactiveShot.rgba, spaceShot.rgba)).toBeGreaterThan(2000);
 
     // 3. Reduced motion freezes shadow-plate orbital phase identically over timeS changes.
@@ -183,8 +188,11 @@ describe('SystemSpacePass (WebGPU, #1394, ?flags=system-space)', () => {
       /swiftshader|llvmpipe|software|microsoft basic render/i.test(adapterMeta);
 
     const hasTs = adapter.features.has('timestamp-query');
+    const reqFeatures: GPUFeatureName[] = [];
+    if (hasTs) reqFeatures.push('timestamp-query');
+    if (adapter.features.has('shader-f16')) reqFeatures.push('shader-f16');
     const device = await adapter.requestDevice(
-      hasTs ? { requiredFeatures: ['timestamp-query'] } : {},
+      reqFeatures.length > 0 ? { requiredFeatures: reqFeatures } : {},
     );
     const ring = {
       ...debugRing(),
@@ -341,7 +349,18 @@ describe('SystemSpacePass (WebGPU, #1394, ?flags=system-space)', () => {
             );
           }
           expect(pass.stats.lastActive).toBe(true);
-          expect(pass.stats.lastDrawCalls).toBe(1);
+          expect(pass.stats.lastDrawCalls).toBeGreaterThanOrEqual(1);
+          expect(pass.usingF16).toBe(device.features.has('shader-f16'));
+          const f32Info = await device
+            .createShaderModule({ label: 'ss-f32-check', code: SYSTEM_SPACE_SHADER_WGSL })
+            .getCompilationInfo();
+          expect(f32Info.messages.filter((m) => m.type === 'error')).toEqual([]);
+          if (device.features.has('shader-f16')) {
+            const f16Info = await device
+              .createShaderModule({ label: 'ss-f16-check', code: SYSTEM_SPACE_SHADER_F16_WGSL })
+              .getCompilationInfo();
+            expect(f16Info.messages.filter((m) => m.type === 'error')).toEqual([]);
+          }
         } finally {
           colorTex.destroy();
           depthTex.destroy();

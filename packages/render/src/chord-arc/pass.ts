@@ -11,14 +11,14 @@ import {
 } from '@arcward/core';
 import {
   applySharedColorViewport,
-  createSharedColorPipelines,
   type HifiFrameContext,
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
-import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { CYLINDER_MATH_WGSL } from '../wgsl/cylinder.ts';
 import {
   CHORD_ARC_FLAG,
+  CHORD_ARC_INSTANCE_FLOATS,
   CHORD_ARC_PASS_ORDER,
   CHORD_ARC_STORAGE_BYTES,
   CHORD_ARC_STORAGE_FLOATS,
@@ -83,6 +83,10 @@ export class ChordArcPass implements RenderPass {
     loadOp: 'load',
     storeOp: 'store',
   };
+  readonly #depthAttachment: GPURenderPassDepthStencilAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    depthReadOnly: true,
+  };
   readonly #passDesc: GPURenderPassDescriptor;
 
   lastInstanceCount = 0;
@@ -95,6 +99,7 @@ export class ChordArcPass implements RenderPass {
     this.#passDesc = {
       label: 'chord-arc',
       colorAttachments: [this.#colorAttachment],
+      depthStencilAttachment: this.#depthAttachment,
     };
   }
 
@@ -149,32 +154,57 @@ export class ChordArcPass implements RenderPass {
       ],
     });
 
-    const pipelineDesc: GPURenderPipelineDescriptor = {
+    const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+    const additiveTargets: GPUColorTargetState[] = [
+      {
+        format: SCENE_COLOR_FORMAT,
+        blend: {
+          color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+          alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+        },
+      },
+    ];
+    const depthlessDesc: GPURenderPipelineDescriptor = {
       label: 'chord-arc',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-      vertex: { module, entryPoint: 'vs' },
+      layout: pipelineLayout,
+      vertex: { module, entryPoint: 'vs', constants: { CA_HW_DEPTH: 0 } },
       fragment: {
         module,
         entryPoint: 'fs',
-        targets: [
-          {
-            format: SCENE_COLOR_FORMAT,
-            blend: {
-              color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
-            },
-          },
-        ],
+        constants: { CA_HW_DEPTH: 0 },
+        targets: additiveTargets,
       },
       primitive: { topology: 'triangle-strip', cullMode: 'none' },
     };
+    const readOnlyDepthDesc: GPURenderPipelineDescriptor = {
+      label: 'chord-arc (ro-depth)',
+      layout: pipelineLayout,
+      vertex: { module, entryPoint: 'vs', constants: { CA_HW_DEPTH: 1 } },
+      fragment: {
+        module,
+        entryPoint: 'fs',
+        constants: { CA_HW_DEPTH: 1 },
+        targets: additiveTargets,
+      },
+      primitive: { topology: 'triangle-strip', cullMode: 'none' },
+      depthStencil: {
+        format: SCENE_DEPTH_FORMAT,
+        depthWriteEnabled: false,
+        depthCompare: 'greater-equal',
+      },
+    };
 
-    const pipes = await createSharedColorPipelines(
-      device,
-      pipelineDesc,
-      () => this.#initToken !== token,
-    );
-    if (!pipes) return;
+    const depthless =
+      typeof device.createRenderPipelineAsync === 'function'
+        ? await device.createRenderPipelineAsync(depthlessDesc)
+        : device.createRenderPipeline(depthlessDesc);
+    if (this.#initToken !== token) return;
+
+    const readOnlyDepth =
+      typeof device.createRenderPipelineAsync === 'function'
+        ? await device.createRenderPipelineAsync(readOnlyDepthDesc)
+        : device.createRenderPipeline(readOnlyDepthDesc);
+    if (this.#initToken !== token) return;
 
     let uniformBuffer: GPUBuffer | null = null;
     let storageBuffer: GPUBuffer | null = null;
@@ -200,8 +230,8 @@ export class ChordArcPass implements RenderPass {
     this.#layout = layout;
     this.#uniformBuffer = uniformBuffer;
     this.#storageBuffer = storageBuffer;
-    this.#pipeline = pipes.depthless;
-    this.#readOnlyDepthPipeline = pipes.readOnlyDepth;
+    this.#pipeline = depthless;
+    this.#readOnlyDepthPipeline = readOnlyDepth;
   }
 
   setRing(ring: RingSpec): void {
@@ -269,7 +299,13 @@ export class ChordArcPass implements RenderPass {
     }
 
     device.queue.writeBuffer(uniformBuffer, 0, this.#uniforms);
-    device.queue.writeBuffer(storageBuffer, 0, this.#storage);
+    device.queue.writeBuffer(
+      storageBuffer,
+      0,
+      this.#storage.buffer,
+      this.#storage.byteOffset,
+      packed.instances * CHORD_ARC_INSTANCE_FLOATS * 4,
+    );
 
     if (
       !this.#bindGroup ||
@@ -295,7 +331,7 @@ export class ChordArcPass implements RenderPass {
     const shared = (ctx as HifiFrameContext).sharedColorPass;
     const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
     if (shared && sharedPipe) {
-      applySharedColorViewport(shared.encoder, w, h);
+      applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
       shared.encoder.setPipeline(sharedPipe);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(4, packed.instances);
@@ -307,11 +343,14 @@ export class ChordArcPass implements RenderPass {
       return;
     }
 
+    const standalonePipe = this.#readOnlyDepthPipeline ?? pipeline;
     let rp: GPURenderPassEncoder | null = null;
     try {
       this.#colorAttachment.view = ctx.colorView;
+      this.#depthAttachment.view = ctx.depthView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
-      rp.setPipeline(pipeline);
+      applySharedColorViewport(rp, targetW, targetH, ctx.width, ctx.height);
+      rp.setPipeline(standalonePipe);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(4, packed.instances);
     } finally {
@@ -319,6 +358,7 @@ export class ChordArcPass implements RenderPass {
         rp?.end();
       } finally {
         this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+        this.#depthAttachment.view = undefined as unknown as GPUTextureView;
       }
     }
     this.lastInstanceCount = packed.instances;
@@ -340,6 +380,7 @@ export class ChordArcPass implements RenderPass {
     this.#boundFrameUniforms = null;
     this.#boundDepthView = null;
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    this.#depthAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
     this.lastInstanceCount = 0;
     this.lastSegmentCount = 0;
