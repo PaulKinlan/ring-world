@@ -471,8 +471,10 @@ export function applyAutopilotHeadingSnap(
  * Collision-free hotkey guard: strictly `Alt+Shift+=` (`Equal`), rejecting bare `Equal`,
  * `Shift+Equal`, `Ctrl/Meta` chords, repeats, and IME composition.
  */
-export function shouldToggleFlightAutopilotKey(e: FlightAutopilotKeyEvent): boolean {
-  if (e.repeat || e.isComposing || e.keyCode === 229) return false;
+export function shouldToggleFlightAutopilotKey(
+  e: FlightAutopilotKeyEvent & { readonly defaultPrevented?: boolean },
+): boolean {
+  if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return false;
   return (
     e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && e.code === FLIGHT_AUTOPILOT_HOTKEY_CODE
   );
@@ -482,8 +484,10 @@ export function shouldToggleFlightAutopilotKey(e: FlightAutopilotKeyEvent): bool
  * True when a manual flight navigation key (`WASD` or Arrow keys, unmodified) is pressed,
  * signalling immediate manual yield from autopilot control.
  */
-export function isAutopilotManualOverrideKey(e: FlightAutopilotKeyEvent): boolean {
-  if (e.isComposing || e.keyCode === 229) return false;
+export function isAutopilotManualOverrideKey(
+  e: FlightAutopilotKeyEvent & { readonly defaultPrevented?: boolean },
+): boolean {
+  if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return false;
   if (e.altKey || e.ctrlKey || e.metaKey) return false;
   return MANUAL_OVERRIDE_KEY_CODES.has(e.code);
 }

@@ -6,7 +6,12 @@
 import { PROTOCOL_VERSION, type RingSpec } from '@arcward/core';
 import type { FlightAutopilotHeightSampler } from '@arcward/sim';
 import type { App, AppRingUpdate } from '../app.ts';
-import { isCleanViewActive, isEditableKeyTarget } from '../keyboard-guards.ts';
+import {
+  hasOpenModalDialog,
+  isCleanViewActive,
+  isEditableKeyTarget,
+  shouldHandlePanelEscape,
+} from '../keyboard-guards.ts';
 import {
   applyAutopilotAltitudePreset,
   applyAutopilotHeadingSnap,
@@ -62,7 +67,7 @@ export interface AttachFlightAutopilotOptions {
   readonly autoStartLoop?: boolean;
 }
 
-const FLIGHT_AUTOPILOT_CSS = `
+export const FLIGHT_AUTOPILOT_CSS = `
 .aw-fa-host {
   position: fixed;
   left: 14px;
@@ -359,27 +364,67 @@ body:has(.aw-ui.aw-clean) .aw-fa-host {
   }
 }
 @media (forced-colors: active) {
+  .aw-fa-host,
+  .aw-fa-dialog {
+    forced-color-adjust: auto;
+  }
   .aw-fa-pill,
+  .aw-fa-pill[data-active="true"],
+  .aw-fa-pill:hover,
   .aw-fa-quick-off,
-  .aw-fa-dialog,
+  .aw-fa-quick-off:hover,
   .aw-fa-btn,
+  .aw-fa-btn:hover,
   .aw-fa-chip,
+  .aw-fa-chip:hover,
   .aw-fa-close,
+  .aw-fa-switch {
+    background: ButtonFace;
+    color: ButtonText;
+    border-color: ButtonBorder;
+  }
+  .aw-fa-dialog,
   .aw-fa-corridor,
   .aw-fa-strip-badge,
+  .aw-fa-strip-badge[data-strip-kind],
   .aw-fa-strip-row,
-  .aw-fa-switch,
-  .aw-fa-telemetry {
+  .aw-fa-telemetry,
+  .aw-fa-kbd {
     background: Canvas;
     color: CanvasText;
     border-color: CanvasText;
   }
+  .aw-fa-title,
+  .aw-fa-sub,
+  .aw-fa-section-label,
+  .aw-fa-btn-desc,
+  .aw-fa-corridor-layout,
+  .aw-fa-guard-text,
+  .aw-fa-guard-text[data-guard-state="steering"],
+  .aw-fa-hint,
+  .aw-fa-status {
+    color: CanvasText;
+  }
   .aw-fa-btn[aria-pressed="true"],
+  .aw-fa-btn[aria-pressed="true"]:hover,
   .aw-fa-chip[aria-pressed="true"],
+  .aw-fa-chip[aria-pressed="true"]:hover,
   .aw-fa-switch[aria-checked="true"] {
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
+  }
+  .aw-fa-btn[aria-pressed="true"] .aw-fa-btn-desc {
+    color: HighlightText;
+  }
+  .aw-fa-pill:focus-visible,
+  .aw-fa-quick-off:focus-visible,
+  .aw-fa-btn:focus-visible,
+  .aw-fa-chip:focus-visible,
+  .aw-fa-close:focus-visible,
+  .aw-fa-switch:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
 }
 `;
@@ -405,14 +450,33 @@ function releaseStyles(doc: Document): void {
 }
 
 function hasOtherOpenDialog(doc: Document | undefined, self: HTMLDialogElement | null): boolean {
-  if (!doc || typeof doc.querySelectorAll !== 'function') return false;
-  try {
-    const dialogs = doc.querySelectorAll('dialog[open]');
-    for (let i = 0; i < dialogs.length; i++) {
-      if (dialogs[i] !== self) return true;
+  if (!doc) return false;
+  if (typeof doc.querySelectorAll === 'function') {
+    try {
+      const dialogs = doc.querySelectorAll('dialog[open]');
+      for (let i = 0; i < dialogs.length; i++) {
+        if (dialogs[i] !== self) return true;
+      }
+    } catch {
+      // Ignore non-standard fake DOM querySelectorAll implementations.
     }
-  } catch {
-    // Ignore non-standard fake DOM querySelectorAll implementations.
+    try {
+      const ariaModals = doc.querySelectorAll('[aria-modal="true"]:not([hidden])');
+      for (let i = 0; i < ariaModals.length; i++) {
+        if (ariaModals[i] !== self) return true;
+      }
+    } catch {
+      // Ignore non-standard fake DOM querySelectorAll implementations.
+    }
+  } else if (typeof doc.querySelector === 'function') {
+    try {
+      const d = doc.querySelector('dialog[open]');
+      if (d != null && d !== self) return true;
+      const m = doc.querySelector('[aria-modal="true"]:not([hidden])');
+      if (m != null && m !== self) return true;
+    } catch {
+      // Ignore synthetic selector failures.
+    }
   }
   return false;
 }
@@ -757,6 +821,12 @@ export function attachFlightAutopilot(
     startLoop();
   };
 
+  const focusPillIfVisible = (): void => {
+    if (!isCleanViewActive(doc)) {
+      pillBtn?.focus?.();
+    }
+  };
+
   const setOpen = (next: boolean): void => {
     if (stopped) return;
     if (open === next) return;
@@ -780,32 +850,66 @@ export function attachFlightAutopilot(
         } else {
           dialogEl.removeAttribute('open');
         }
-        pillBtn?.focus?.();
+        focusPillIfVisible();
       }
     }
   };
 
   // Event handlers
   const onDialogClick = (e: MouseEvent): void => {
-    if (e.target === dialogEl) setOpen(false);
+    if (!dialogEl || e.target !== dialogEl) return;
+    if (typeof dialogEl.getBoundingClientRect === 'function') {
+      const r = dialogEl.getBoundingClientRect();
+      if (
+        r.width > 0 &&
+        r.height > 0 &&
+        e.clientX >= r.left &&
+        e.clientX <= r.right &&
+        e.clientY >= r.top &&
+        e.clientY <= r.bottom
+      ) {
+        return;
+      }
+    }
+    setOpen(false);
   };
   const onDialogCancel = (e: Event): void => {
     e.preventDefault();
     setOpen(false);
   };
+  const onDialogClose = (): void => {
+    if (stopped) return;
+    open = false;
+    pillBtn?.setAttribute('aria-expanded', 'false');
+    focusPillIfVisible();
+  };
 
   const onKeyDown = (e: KeyboardEvent): void => {
     if (stopped) return;
-    if (e.code === 'Escape') {
+    if (e.key === 'Escape' || e.code === 'Escape') {
       if (open) {
-        if (hasOtherOpenDialog(doc, dialogEl)) return;
+        if (
+          e.defaultPrevented ||
+          e.repeat ||
+          e.isComposing ||
+          e.keyCode === 229 ||
+          e.altKey ||
+          e.ctrlKey ||
+          e.metaKey ||
+          e.shiftKey ||
+          isCleanViewActive(doc) ||
+          hasOtherOpenDialog(doc, dialogEl) ||
+          isEditableKeyTarget(e, doc)
+        ) {
+          return;
+        }
         e.preventDefault();
         e.stopPropagation();
         setOpen(false);
         return;
       }
       if (session.preset !== 'off') {
-        if (hasOtherOpenDialog(doc, dialogEl)) return;
+        if (!shouldHandlePanelEscape(e, doc)) return;
         e.preventDefault();
         e.stopPropagation();
         disengage('escape');
@@ -817,7 +921,7 @@ export function attachFlightAutopilot(
 
     if (shouldToggleFlightAutopilotKey(e)) {
       if (isCleanViewActive(doc)) return;
-      if (!open && hasOtherOpenDialog(doc, dialogEl)) return;
+      if (!open && hasOpenModalDialog(doc)) return;
       e.preventDefault();
       e.stopPropagation();
       setOpen(!open);
@@ -1052,6 +1156,7 @@ export function attachFlightAutopilot(
     );
     dialog.addEventListener('click', onDialogClick);
     dialog.addEventListener('cancel', onDialogCancel);
+    dialog.addEventListener('close', onDialogClose);
 
     doc.body.append(host, dialog);
     hostEl = host;
@@ -1122,6 +1227,7 @@ export function attachFlightAutopilot(
     stop() {
       if (stopped) return;
       stopped = true;
+      open = false;
       cancelLoop();
       clearPointerDrag();
       session.preset = 'off';
@@ -1136,6 +1242,7 @@ export function attachFlightAutopilot(
       if (dialogEl) {
         dialogEl.removeEventListener('click', onDialogClick);
         dialogEl.removeEventListener('cancel', onDialogCancel);
+        dialogEl.removeEventListener('close', onDialogClose);
         if (typeof dialogEl.close === 'function' && dialogEl.open) {
           dialogEl.close();
         }

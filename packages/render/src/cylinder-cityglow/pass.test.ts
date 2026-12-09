@@ -116,6 +116,7 @@ function makeMockCtx(
   let viewportArgs: number[] | null = null;
 
   const standaloneEncoder = {
+    setViewport() {},
     setPipeline() {},
     setBindGroup() {},
     draw() {
@@ -418,6 +419,31 @@ describe('CylinderCityglowPass (Node unit & contract tests)', () => {
     const override = { daylight: 0.05 };
 
     const n = 200;
+    const first = packCylinderCityglowInto(
+      ring,
+      view,
+      42,
+      1920,
+      1080,
+      false,
+      override,
+      scratch,
+      out,
+    );
+    expect(first).toBe(scratch.result);
+    const skipped = packCylinderCityglowInto(
+      debugRing(),
+      view,
+      42,
+      1920,
+      1080,
+      false,
+      override,
+      scratch,
+      out,
+    );
+    expect(skipped).toBe(scratch.result);
+
     const m = await measureBudget(() => {
       for (let i = 0; i < n; i++) {
         packCylinderCityglowInto(

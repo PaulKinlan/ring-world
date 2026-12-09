@@ -1,9 +1,9 @@
 // Deterministic unit & integration tests for `?flags=flight-autopilot` (#331, #2219).
 import { absS, type RingSpec } from '@arcward/core';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import flightAutopilotFlag, { FLIGHT_AUTOPILOT_FLAG } from '../flags/flight-autopilot.ts';
-import { attachFlightAutopilot } from './boot.ts';
+import { attachFlightAutopilot, FLIGHT_AUTOPILOT_CSS } from './boot.ts';
 import {
   applyAutopilotAltitudePreset,
   applyAutopilotHeadingSnap,
@@ -523,5 +523,242 @@ describe('flight-autopilot model & guards (#331, #2219)', () => {
     expect(ctrl.telemetry().targetAglM).toBe(650);
 
     ctrl.stop();
+  });
+
+  it('hardens Escape guards (editable/IME-229/modals/Clean View), <dialog> close sync, padding backdrop clicks, and forced-colors (#2890, #2966)', () => {
+    expect(FLIGHT_AUTOPILOT_CSS).toContain('forced-color-adjust: auto');
+    expect(FLIGHT_AUTOPILOT_CSS).toContain('ButtonFace');
+    expect(FLIGHT_AUTOPILOT_CSS).toContain('ButtonText');
+    expect(FLIGHT_AUTOPILOT_CSS).toContain('ButtonBorder');
+    expect(FLIGHT_AUTOPILOT_CSS).toContain('.aw-fa-pill[data-active="true"]');
+    expect(FLIGHT_AUTOPILOT_CSS).toContain('.aw-fa-strip-badge[data-strip-kind]');
+    expect(FLIGHT_AUTOPILOT_CSS).toContain('.aw-fa-guard-text[data-guard-state="steering"]');
+    expect(FLIGHT_AUTOPILOT_CSS).toContain('.aw-fa-chip:focus-visible');
+    const fcStart = FLIGHT_AUTOPILOT_CSS.indexOf('@media (forced-colors: active)');
+    expect(fcStart).toBeGreaterThan(-1);
+    const fcBlock = FLIGHT_AUTOPILOT_CSS.slice(fcStart);
+    expect(fcBlock).not.toMatch(/#[0-9a-f]{3,8}|rgba?\(/i);
+    expect(FLIGHT_AUTOPILOT_CSS).toContain('.aw-fa-kbd');
+    expect(FLIGHT_AUTOPILOT_CSS).toContain('.aw-fa-btn-desc');
+    expect(FLIGHT_AUTOPILOT_CSS).toContain('.aw-fa-status');
+    expect(FLIGHT_AUTOPILOT_CSS).toContain(':focus-visible');
+
+    const { app } = makeFakeApp(makeOpenRingSpec());
+    const winListeners = new Map<string, Set<(ev: unknown) => void>>();
+    const docListeners = new Map<string, Set<(ev: unknown) => void>>();
+    let cleanView = false;
+    let foreignModal: unknown = null;
+    let activeEl: unknown = null;
+    let pillFocusCount = 0;
+
+    interface FakeEl {
+      className: string;
+      tagName: string;
+      dataset: Record<string, string>;
+      attrs: Record<string, string>;
+      children: FakeEl[];
+      listeners: Map<string, Set<(ev: unknown) => void>>;
+      open?: boolean;
+      hidden?: boolean;
+      style: Record<string, string>;
+      type?: string;
+      textContent: string;
+      setAttribute(k: string, v: string): void;
+      removeAttribute(k: string): void;
+      append(...nodes: FakeEl[]): void;
+      appendChild(node: FakeEl): FakeEl;
+      addEventListener(t: string, fn: (ev: unknown) => void): void;
+      removeEventListener(t: string, fn: (ev: unknown) => void): void;
+      contains(target: unknown): boolean;
+      focus(): void;
+      showModal?(): void;
+      close?(): void;
+      remove(): void;
+      getBoundingClientRect?(): {
+        left: number;
+        right: number;
+        top: number;
+        bottom: number;
+        width: number;
+        height: number;
+      };
+    }
+
+    const els: FakeEl[] = [];
+    const makeEl = (tag: string): FakeEl => {
+      const el: FakeEl = {
+        tagName: tag.toUpperCase(),
+        className: '',
+        dataset: {},
+        attrs: {},
+        children: [],
+        listeners: new Map(),
+        style: {},
+        textContent: '',
+        setAttribute(k, v) {
+          el.attrs[k] = v;
+        },
+        removeAttribute(k) {
+          delete el.attrs[k];
+        },
+        append(...nodes) {
+          el.children.push(...nodes);
+        },
+        appendChild(node) {
+          el.children.push(node);
+          return node;
+        },
+        addEventListener(t, fn) {
+          let set = el.listeners.get(t);
+          if (!set) {
+            set = new Set();
+            el.listeners.set(t, set);
+          }
+          set.add(fn);
+        },
+        removeEventListener(t, fn) {
+          el.listeners.get(t)?.delete(fn);
+        },
+        contains(target) {
+          return target === el || el.children.includes(target as FakeEl);
+        },
+        focus() {
+          if (el.className === 'aw-fa-pill') pillFocusCount++;
+        },
+        remove() {},
+      };
+      if (tag === 'dialog') {
+        el.open = false;
+        el.showModal = () => {
+          el.open = true;
+        };
+        el.close = () => {
+          el.open = false;
+          for (const fn of [...(el.listeners.get('close') ?? [])]) fn({});
+        };
+        el.getBoundingClientRect = () => ({
+          left: 100,
+          right: 500,
+          top: 100,
+          bottom: 400,
+          width: 400,
+          height: 300,
+        });
+      }
+      els.push(el);
+      return el;
+    };
+
+    const doc = {
+      head: makeEl('head'),
+      body: makeEl('body'),
+      documentElement: { classList: { contains: (c: string) => cleanView && c === 'aw-clean' } },
+      get activeElement() {
+        return activeEl;
+      },
+      getElementById: () => null,
+      createElement: (t: string) => makeEl(t),
+      querySelector: (sel: string) => {
+        if (sel === 'dialog[open]') {
+          const own = els.find((e) => e.tagName === 'DIALOG' && e.open);
+          return own ?? foreignModal;
+        }
+        if (sel === '[aria-modal="true"]:not([hidden])') return foreignModal;
+        if (sel === '.aw-ui.aw-clean') return cleanView ? {} : null;
+        return null;
+      },
+      querySelectorAll: (sel: string) => {
+        const out: unknown[] = [];
+        if (sel === 'dialog[open]') {
+          for (const e of els) if (e.tagName === 'DIALOG' && e.open) out.push(e);
+        }
+        if (foreignModal) out.push(foreignModal);
+        return out;
+      },
+      addEventListener: (t: string, fn: (ev: unknown) => void) => {
+        let set = docListeners.get(t);
+        if (!set) {
+          set = new Set();
+          docListeners.set(t, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener: (t: string, fn: (ev: unknown) => void) =>
+        docListeners.get(t)?.delete(fn),
+    } as unknown as Document;
+
+    const win = {
+      addEventListener: (t: string, fn: (ev: unknown) => void) => {
+        let set = winListeners.get(t);
+        if (!set) {
+          set = new Set();
+          winListeners.set(t, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener: (t: string, fn: (ev: unknown) => void) =>
+        winListeners.get(t)?.delete(fn),
+    } as unknown as Window;
+
+    const fireWinKey = (ev: Record<string, unknown>) => {
+      const preventDefault = vi.fn();
+      const stopPropagation = vi.fn();
+      for (const fn of [...(winListeners.get('keydown') ?? [])]) {
+        fn({ preventDefault, stopPropagation, ...ev });
+      }
+      return { preventDefault, stopPropagation };
+    };
+
+    const ctrl = attachFlightAutopilot(app, {
+      win,
+      doc,
+      autoStartLoop: false,
+      sampleHeightM: () => 20,
+    });
+    const dialog = els.find((e) => e.tagName === 'DIALOG');
+    const pill = els.find((e) => e.className === 'aw-fa-pill');
+    expect(dialog).toBeDefined();
+    expect(pill).toBeDefined();
+    if (!dialog || !pill) return;
+
+    ctrl.setOpen(true);
+    expect(ctrl.open).toBe(true);
+
+    // 1. IME-229, editable target, foreign aria-modal, and Clean View do NOT close dialog on Escape.
+    fireWinKey({ code: 'Escape', key: 'Escape', keyCode: 229 });
+    expect(ctrl.open).toBe(true);
+    activeEl = { tagName: 'INPUT', type: 'text' };
+    fireWinKey({ code: 'Escape', key: 'Escape', target: activeEl });
+    expect(ctrl.open).toBe(true);
+    activeEl = null;
+    foreignModal = { id: 'other-modal' };
+    fireWinKey({ code: 'Escape', key: 'Escape' });
+    expect(ctrl.open).toBe(true);
+    foreignModal = null;
+
+    // 2. Padding click inside bounding rect keeps dialog open; outside closes it.
+    for (const fn of [...(dialog.listeners.get('click') ?? [])]) {
+      fn({ target: dialog, clientX: 108, clientY: 108 });
+    }
+    expect(ctrl.open).toBe(true);
+    for (const fn of [...(dialog.listeners.get('click') ?? [])]) {
+      fn({ target: dialog, clientX: 20, clientY: 20 });
+    }
+    expect(ctrl.open).toBe(false);
+    expect(pill.attrs['aria-expanded']).toBe('false');
+
+    // 3. Native dialog.close() syncs open=false, but Clean View suppresses pill focus().
+    ctrl.setOpen(true);
+    const focusBeforeClean = pillFocusCount;
+    cleanView = true;
+    dialog.close?.();
+    expect(ctrl.open).toBe(false);
+    expect(pill.attrs['aria-expanded']).toBe('false');
+    expect(pillFocusCount).toBe(focusBeforeClean);
+
+    ctrl.setOpen(true);
+    expect(ctrl.open).toBe(true);
+    ctrl.stop();
+    expect(ctrl.open).toBe(false);
   });
 });
