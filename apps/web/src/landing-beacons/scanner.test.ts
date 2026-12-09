@@ -262,13 +262,19 @@ describe('landing-beacons scanner & render-bridge', () => {
     };
     let cleanAwUi = false;
     let winKeydown: ((e: KeyboardEvent) => void) | null = null;
+    const createdEls: ReturnType<typeof makeEl>[] = [];
     const fakeDoc = {
       head: { appendChild: () => {} },
       body: { appendChild: () => {} },
       documentElement: { classList: { contains: () => false }, appendChild: () => {} },
       getElementById: (id: string) =>
         id === 'aw-landing-beacons-styles' && !styleRemoved && injectedStyleText ? styleEl : null,
-      createElement: (tag: string) => (tag === 'style' ? styleEl : makeEl(tag)),
+      createElement: (tag: string) => {
+        if (tag === 'style') return styleEl;
+        const el = makeEl(tag);
+        createdEls.push(el);
+        return el;
+      },
       querySelector: (sel: string) => (sel === '.aw-ui.aw-clean' && cleanAwUi ? {} : null),
     } as unknown as Document;
     const fakeWin = {
@@ -321,6 +327,29 @@ describe('landing-beacons scanner & render-bridge', () => {
     } as unknown as KeyboardEvent);
     expect(prevented).toBe(true);
     expect(ctrl.lockedIndex).toBe(ctrl.pads.length > 1 ? 1 : 0);
+
+    // Focused HUD host isolates Space/Enter keydown from bubbling to game input while preserving Shift+D.
+    const hostEl = createdEls[0];
+    const hostKeyListeners = [...(hostEl?.listeners.get('keydown') ?? [])] as Array<
+      (e: KeyboardEvent) => void
+    >;
+    let spaceStopped = false;
+    for (const fn of hostKeyListeners) {
+      fn({
+        code: 'Space',
+        shiftKey: false,
+        ctrlKey: false,
+        metaKey: false,
+        altKey: false,
+        repeat: false,
+        defaultPrevented: false,
+        stopPropagation: () => {
+          spaceStopped = true;
+        },
+        preventDefault: () => {},
+      } as unknown as KeyboardEvent);
+    }
+    expect(spaceStopped).toBe(true);
 
     // .aw-ui.aw-clean suppresses Shift+D without calling preventDefault().
     cleanAwUi = true;

@@ -222,6 +222,15 @@ export function attachLandingBeacons(
     lastHudMs = -1000;
   };
 
+  const onHostKeyDown = (e: KeyboardEvent): void => {
+    e.stopPropagation();
+    if (!stopped && !shouldIgnoreBeaconKeyEvent(e, doc)) {
+      e.preventDefault();
+      cycleLock();
+    }
+  };
+  host.addEventListener('keydown', onHostKeyDown);
+
   cycleBtn.addEventListener('click', cycleLock);
 
   const onKeyDown = (e: KeyboardEvent): void => {
@@ -318,6 +327,7 @@ export function attachLandingBeacons(
       }
       unsubRing?.();
       win?.removeEventListener('keydown', onKeyDown);
+      host.removeEventListener('keydown', onHostKeyDown);
       mql?.removeEventListener?.('change', onReducedMotionChange);
       cycleBtn.removeEventListener('click', cycleLock);
       sender?.clear(activeKey || undefined);
