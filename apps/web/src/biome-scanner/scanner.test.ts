@@ -174,7 +174,7 @@ describe('biome-scanner field survey, sector log, #5106 guards & controller', ()
     ).toEqual([]);
   });
 
-  it('guards Shift+B against isComposing, Shadow DOM targets, aria-modal, and .aw-clean (#5106)', () => {
+  it('guards Shift+J against isComposing, Shadow DOM targets, aria-modal, and .aw-clean (#5106)', () => {
     const doc = new StubDoc();
     const asDoc = doc as unknown as Document;
 
@@ -200,7 +200,7 @@ describe('biome-scanner field survey, sector log, #5106 guards & controller', ()
     expect(shouldIgnoreBiomeScannerHotkey(fakeKey(), asDoc)).toBe(true);
   });
 
-  it('toggles and logs unique sectors via Shift+B, handles ring swaps & stop(), and registers flag', async () => {
+  it('toggles and logs unique sectors via Shift+J, handles ring swaps & stop(), and registers flag', async () => {
     const { spec } = ringSpecFromName('amber-reach', { ringClass: 'small' });
     const alt = ringSpecFromName('kulnon-berosrus', { ringClass: 'great' }).spec;
     const pos = { ts0: 1, s: 20, u: 0, h: 60 };

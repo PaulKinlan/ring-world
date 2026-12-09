@@ -178,7 +178,7 @@ export function createBiomeScannerUi(doc: Document, cb: BiomeScannerUiCallbacks)
     doc,
     'button',
     { type: 'button', class: 'aw-scanner-btn', 'aria-expanded': 'false' },
-    'Field Visor (Shift+B)',
+    'Field Visor (Shift+J)',
   );
   chipBtn.addEventListener('click', () => cb.onToggleOpen());
   chip.append(chipBtn);

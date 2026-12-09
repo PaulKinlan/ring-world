@@ -17,7 +17,7 @@ import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { addressFromView, sectorOf } from '../world.ts';
 
 export const BIOME_SCANNER_FLAG = 'biome-scanner';
-export const BIOME_SCANNER_TOGGLE_KEY = 'KeyB';
+export const BIOME_SCANNER_TOGGLE_KEY = 'KeyJ';
 export const MAX_SCANNED_SECTORS = 64;
 
 const STORAGE_PREFIX = 'arcward:biome-scanner:v1:';
@@ -354,7 +354,7 @@ export function loadScannedSectors(
 }
 
 /**
- * Guards `Shift+B` against IME `isComposing`, Shadow DOM `composedPath()[0]` editable controls,
+ * Guards `Shift+J` against IME `isComposing`, Shadow DOM `composedPath()[0]` editable controls,
  * `<dialog open>`, `[aria-modal="true"]:not([hidden])`, and `.aw-clean` (#5106).
  */
 export function shouldIgnoreBiomeScannerHotkey(

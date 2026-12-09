@@ -1,5 +1,5 @@
 // ?flags=biome-scanner (task feat-ring-biome-field-scanner):
-// Lazy-loaded Ringworld Geological, Climate & Hydrology Field Visor (Shift+B). Off on bare `/`.
+// Lazy-loaded Ringworld Geological, Climate & Hydrology Field Visor (Shift+J). Off on bare `/`.
 import { obs } from '@arcward/obs';
 import type { BiomeScannerController } from '../biome-scanner/boot.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
@@ -10,7 +10,7 @@ const flag: FeatureFlag = {
   name: BIOME_SCANNER_FLAG,
   task: 'feat-ring-biome-field-scanner',
   turnsOn:
-    'Geological, climate, hydrology & solar-exposure Field Analysis Visor with sector survey log (Shift+B)',
+    'Geological, climate, hydrology & solar-exposure Field Analysis Visor with sector survey log (Shift+J)',
   apply(app) {
     let stopped = false;
     let ctrl: BiomeScannerController | null = null;
