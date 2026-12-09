@@ -878,37 +878,50 @@ export class Renderer {
       this.#out = out;
       this.#gpu = gpu;
       device.lost.then((info) => this.#onLost(device, info));
+      this.uniforms.resetHistory();
+      this.#opts.onDevice?.(gpu);
+      if (this.#ring) await this.#initPasses(gen);
+      if (this.#destroyed) {
+        throw new Error('renderer destroyed during start');
+      }
     } catch (e) {
-      try {
-        timer?.destroy();
-      } catch {
-        // Ignore cleanup errors during failed setup.
+      const owned = !this.#destroyed || this.#gpu === gpu;
+      if (this.#gpu === gpu) this.#gpu = null;
+      if (owned) {
+        const activeTimer = this.#timer ?? timer;
+        this.#timer = null;
+        try {
+          activeTimer?.destroy();
+        } catch {
+          // Ignore cleanup errors during failed setup.
+        }
+        const activeUniforms = this.#uniformBuffer ?? uniformBuffer;
+        this.#uniformBuffer = null;
+        try {
+          activeUniforms?.destroy();
+        } catch {
+          // Ignore cleanup errors during failed setup.
+        }
+        const activeOut = this.#out ?? out;
+        this.#out = null;
+        try {
+          activeOut?.destroy();
+        } catch {
+          // Ignore cleanup errors during failed setup.
+        }
+        try {
+          this.#teardown();
+        } catch {
+          // Ignore teardown errors during failed setup.
+        }
+        try {
+          device.destroy();
+        } catch {
+          // Ignore cleanup errors during failed setup.
+        }
       }
-      try {
-        uniformBuffer?.destroy();
-      } catch {
-        // Ignore cleanup errors during failed setup.
-      }
-      try {
-        out?.destroy();
-      } catch {
-        // Ignore cleanup errors during failed setup.
-      }
-      try {
-        device.destroy();
-      } catch {
-        // Ignore cleanup errors during failed setup.
-      }
-      this.#timer = null;
-      this.#toneMap = null;
-      this.#uniformBuffer = null;
-      this.#out = null;
-      this.#gpu = null;
       throw e;
     }
-    this.uniforms.resetHistory();
-    this.#opts.onDevice?.(gpu);
-    if (this.#ring) await this.#initPasses(gen);
     return gpu;
   }
 
