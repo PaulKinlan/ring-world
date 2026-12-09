@@ -6,15 +6,19 @@
 import type { App } from '../app.ts';
 import {
   buildJoinSharedWorldUrl,
+  buildMcpJoinCliCommand,
   DEFAULT_DIRECTORY_LIMIT,
   fetchSharedDirectory,
+  filterSharedDirectoryEntries,
   formatRelativeActivity,
   hasBlockingModalDialog,
   isCleanViewActive,
   isEditableSharedDirectoryTarget,
   isSharedWorldPath,
   SHARED_DIRECTORY_ENDPOINT,
+  SHARED_DIRECTORY_FILTERS,
   type SharedDirectoryEntry,
+  type SharedDirectoryFilterId,
   shouldHandleSharedDirectoryEscape,
   shouldToggleSharedDirectoryKey,
 } from './model.ts';
@@ -31,8 +35,14 @@ export interface SharedDirectoryController {
   readonly isSharedWorld: boolean;
   readonly loadState: SharedDirectoryLoadState;
   readonly entries: readonly SharedDirectoryEntry[];
+  readonly filteredEntries: readonly SharedDirectoryEntry[];
+  readonly filter: SharedDirectoryFilterId;
+  readonly searchQuery: string;
   readonly lastError: string | null;
   setOpen(next: boolean): void;
+  setFilter(next: SharedDirectoryFilterId): void;
+  setSearchQuery(next: string): void;
+  copyMcpJoinCommand(ringKey: string): Promise<boolean>;
   refresh(): Promise<void>;
   stop(): void;
 }
@@ -46,6 +56,7 @@ export interface AttachSharedDirectoryOptions {
   readonly fetchFn?: typeof fetch;
   readonly nowMs?: () => number;
   readonly navigate?: (url: string) => void;
+  readonly copyText?: (text: string) => Promise<void> | void;
 }
 
 function ensureStyles(doc: Document): void {
@@ -92,7 +103,9 @@ body:has(.aw-ui.aw-clean) .aw-sd-host {
 .aw-sd-pill:focus-visible,
 .aw-sd-btn:focus-visible,
 .aw-sd-join:focus-visible,
-.aw-sd-input:focus-visible {
+.aw-sd-input:focus-visible,
+.aw-sd-search-input:focus-visible,
+.aw-sd-filter-chip:focus-visible {
   outline: 2px solid #7ee7ff;
   outline-offset: 2px;
 }
@@ -172,8 +185,75 @@ body:has(.aw-ui.aw-clean) .aw-sd-host {
   margin-bottom: 12px;
 }
 .aw-sd-consent[hidden],
-.aw-sd-error[hidden] {
+.aw-sd-error[hidden],
+.aw-sd-controls[hidden] {
   display: none;
+}
+.aw-sd-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 10px 11px;
+  border-radius: 10px;
+  border: 1px solid rgba(118, 184, 255, 0.26);
+  background: rgba(13, 22, 38, 0.92);
+}
+.aw-sd-search-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.aw-sd-search-input {
+  flex: 1;
+  min-width: 0;
+  min-height: 32px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(140, 185, 240, 0.42);
+  background: #070c16;
+  color: #f2f7ff;
+  font-size: 12px;
+}
+.aw-sd-search-input::placeholder {
+  color: #9db7d8;
+}
+.aw-sd-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.aw-sd-filter-chip {
+  min-height: 28px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(140, 185, 240, 0.4);
+  background: #14223b;
+  color: #f0f6fc;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.aw-sd-filter-chip[aria-pressed="true"] {
+  background: #075985;
+  border-color: #7dd3fc;
+  color: #f8fafc;
+}
+.aw-sd-controls-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 11px;
+}
+.aw-sd-filter-count {
+  color: #c8dcf2;
+  font-variant-numeric: tabular-nums;
+}
+.aw-sd-copy-status {
+  color: #bae6fd;
+  min-height: 15px;
 }
 .aw-sd-error {
   display: flex;
@@ -227,11 +307,57 @@ body:has(.aw-ui.aw-clean) .aw-sd-host {
   display: inline-block;
   padding: 2px 7px;
   border-radius: 999px;
-  background: rgba(20, 96, 118, 0.95);
+  background: #0d5266;
   border: 1px solid rgba(94, 242, 255, 0.55);
   color: #e9fdff;
   font-size: 11px;
   font-weight: 600;
+}
+.aw-sd-habitat-badge,
+.aw-sd-gen-badge {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(140, 185, 240, 0.42);
+  background: #162540;
+  color: #e8f3ff;
+  font-size: 11px;
+  font-weight: 600;
+}
+.aw-sd-habitat-badge[data-habitat="Island Three"],
+.aw-sd-habitat-badge[data-habitat="Rama"] {
+  border-color: #fbbf24;
+  background: #35270b;
+  color: #fef3c7;
+}
+.aw-sd-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex: none;
+}
+.aw-sd-copy-mcp {
+  background: #075985;
+  border-color: #7dd3fc;
+  color: #f8fafc;
+}
+.aw-sd-copy-mcp:hover {
+  background: #0369a1;
+  border-color: #bae6fd;
+}
+.aw-sd-empty-filter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px dashed rgba(140, 185, 240, 0.35);
+  background: rgba(15, 25, 44, 0.72);
+  color: #d0e2f8;
+  font-size: 12px;
 }
 .aw-sd-meta {
   color: #c2d6ee;
@@ -274,7 +400,8 @@ body:has(.aw-ui.aw-clean) .aw-sd-host {
 @media (prefers-reduced-motion: reduce) {
   .aw-sd-pill,
   .aw-sd-btn,
-  .aw-sd-join {
+  .aw-sd-join,
+  .aw-sd-filter-chip {
     transition: none;
   }
 }
@@ -284,7 +411,11 @@ body:has(.aw-ui.aw-clean) .aw-sd-host {
   .aw-sd-btn,
   .aw-sd-join,
   .aw-sd-card,
-  .aw-sd-input {
+  .aw-sd-input,
+  .aw-sd-search-input,
+  .aw-sd-filter-chip,
+  .aw-sd-habitat-badge,
+  .aw-sd-gen-badge {
     border: 1px solid CanvasText;
     background: Canvas;
     color: CanvasText;
@@ -328,10 +459,76 @@ export function attachSharedDirectory(
   let open = false;
   let loadState: SharedDirectoryLoadState = sharedWorld ? 'idle' : 'consent';
   let entries: readonly SharedDirectoryEntry[] = [];
+  let activeFilter: SharedDirectoryFilterId = 'all';
+  let searchQuery = '';
   let lastError: string | null = null;
   let stopped = false;
   let reqGen = 0;
   let activeAbort: AbortController | null = null;
+  let copyResetTimer: ReturnType<Window['setTimeout']> | null = null;
+
+  function getFilteredEntries(): SharedDirectoryEntry[] {
+    return filterSharedDirectoryEntries(entries, {
+      filter: activeFilter,
+      query: searchQuery,
+    });
+  }
+
+  async function writeClipboardText(text: string): Promise<boolean> {
+    if (opts.copyText) {
+      try {
+        await opts.copyText(text);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    try {
+      const clip = win?.navigator?.clipboard;
+      if (clip && typeof clip.writeText === 'function') {
+        await clip.writeText(text);
+        return true;
+      }
+    } catch {
+      // Fall through to execCommand('copy') fallback below.
+    }
+    if (doc?.body && typeof doc.execCommand === 'function') {
+      const ta = doc.createElement('textarea');
+      try {
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.setAttribute('aria-hidden', 'true');
+        if (ta.style) {
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          ta.style.pointerEvents = 'none';
+        }
+        doc.body.appendChild(ta);
+        ta.select?.();
+        return Boolean(doc.execCommand('copy'));
+      } catch {
+        return false;
+      } finally {
+        ta.remove();
+      }
+    }
+    return false;
+  }
+
+  function setCopyStatus(msg: string): void {
+    if (!copyStatusEl) return;
+    copyStatusEl.textContent = msg;
+    if (copyResetTimer !== null && typeof win?.clearTimeout === 'function') {
+      win.clearTimeout(copyResetTimer);
+      copyResetTimer = null;
+    }
+    if (msg && typeof win?.setTimeout === 'function') {
+      copyResetTimer = win.setTimeout(() => {
+        copyResetTimer = null;
+        if (!stopped && copyStatusEl) copyStatusEl.textContent = '';
+      }, 2500);
+    }
+  }
 
   const navigateFn =
     opts.navigate ??
@@ -362,6 +559,11 @@ export function attachSharedDirectory(
   let dialog: HTMLDialogElement | null = null;
   let refreshBtn: HTMLButtonElement | null = null;
   let statusLine: HTMLParagraphElement | null = null;
+  let controlsBox: HTMLDivElement | null = null;
+  let searchInput: HTMLInputElement | null = null;
+  let filterCountEl: HTMLSpanElement | null = null;
+  let copyStatusEl: HTMLSpanElement | null = null;
+  const filterBtns = new Map<SharedDirectoryFilterId, HTMLButtonElement>();
   let consentBox: HTMLDivElement | null = null;
   let errorBox: HTMLDivElement | null = null;
   let errorText: HTMLSpanElement | null = null;
@@ -372,11 +574,31 @@ export function attachSharedDirectory(
   function renderDialog(): void {
     if (!doc || !dialog) return;
 
+    const filtered = getFilteredEntries();
+
     if (refreshBtn) {
       refreshBtn.disabled = loadState === 'loading' || loadState === 'consent';
     }
     if (consentBox) {
       consentBox.hidden = loadState !== 'consent';
+    }
+    if (controlsBox) {
+      controlsBox.hidden = loadState === 'consent';
+    }
+    for (const [id, btn] of filterBtns) {
+      btn.setAttribute('aria-pressed', activeFilter === id ? 'true' : 'false');
+    }
+    if (searchInput && searchInput.value !== searchQuery) {
+      searchInput.value = searchQuery;
+    }
+    if (filterCountEl) {
+      if (loadState !== 'loaded') {
+        filterCountEl.textContent = '0 worlds';
+      } else if (filtered.length === entries.length) {
+        filterCountEl.textContent = `${entries.length} world${entries.length === 1 ? '' : 's'}`;
+      } else {
+        filterCountEl.textContent = `${filtered.length} of ${entries.length} worlds`;
+      }
     }
     if (errorBox && errorText) {
       errorBox.hidden = loadState !== 'error';
@@ -393,7 +615,7 @@ export function attachSharedDirectory(
       } else if (loadState === 'loaded' && entries.length === 0) {
         statusLine.textContent = 'No active shared worlds yet — start a new one below!';
       } else if (loadState === 'loaded') {
-        statusLine.textContent = `Showing ${entries.length} active shared world${entries.length === 1 ? '' : 's'} sorted by recent activity.`;
+        statusLine.textContent = `Showing ${filtered.length} of ${entries.length} active shared world${entries.length === 1 ? '' : 's'} sorted by recent activity.`;
       } else {
         statusLine.textContent = 'Browse active /w/ shared worlds or start a new one.';
       }
@@ -402,12 +624,31 @@ export function attachSharedDirectory(
     if (listEl) {
       while (listEl.firstChild) listEl.firstChild.remove();
       const now = nowMs();
-      for (const item of entries) {
+      if (loadState === 'loaded' && entries.length > 0 && filtered.length === 0) {
+        const emptyLi = doc.createElement('li');
+        emptyLi.className = 'aw-sd-empty-filter';
+        const msg = doc.createElement('span');
+        msg.textContent = 'No shared worlds match the current search or habitat filter.';
+        const resetBtn = createButton(doc, 'Reset Filters', 'aw-sd-btn');
+        resetBtn.dataset.action = 'reset-filters';
+        resetBtn.addEventListener('click', () => {
+          activeFilter = 'all';
+          searchQuery = '';
+          renderDialog();
+          dispatchStatus();
+        });
+        emptyLi.append(msg, resetBtn);
+        listEl.appendChild(emptyLi);
+        return;
+      }
+
+      for (const item of filtered) {
         const joinUrl = buildJoinSharedWorldUrl(item.ringKey);
         if (!joinUrl) continue;
 
         const li = doc.createElement('li');
         li.className = 'aw-sd-card';
+        li.dataset.ring = item.ringKey;
 
         const main = doc.createElement('div');
         main.className = 'aw-sd-card-main';
@@ -418,6 +659,18 @@ export function attachSharedDirectory(
         slugEl.className = 'aw-sd-slug';
         slugEl.textContent = `/w/${item.ringKey}`;
         head.appendChild(slugEl);
+
+        const habBadge = doc.createElement('span');
+        habBadge.className = 'aw-sd-habitat-badge';
+        habBadge.dataset.habitat = item.habitatClass;
+        habBadge.textContent = item.habitatClass;
+        head.appendChild(habBadge);
+
+        const genBadge = doc.createElement('span');
+        genBadge.className = 'aw-sd-gen-badge';
+        genBadge.dataset.generator = item.generatorId;
+        genBadge.textContent = item.generatorLabel;
+        head.appendChild(genBadge);
 
         if (item.hasAgentActivity) {
           const badge = doc.createElement('span');
@@ -432,6 +685,17 @@ export function attachSharedDirectory(
 
         main.append(head, meta);
 
+        const cardActions = doc.createElement('div');
+        cardActions.className = 'aw-sd-card-actions';
+
+        const copyMcpBtn = createButton(doc, 'Copy MCP Join CLI', 'aw-sd-btn aw-sd-copy-mcp');
+        copyMcpBtn.dataset.action = 'copy-mcp-join';
+        copyMcpBtn.dataset.ring = item.ringKey;
+        copyMcpBtn.title = 'Copy tools/mcp-explorer CLI command to join this shared world';
+        copyMcpBtn.addEventListener('click', () => {
+          void controller.copyMcpJoinCommand(item.ringKey);
+        });
+
         const link = doc.createElement('a');
         link.className = 'aw-sd-join aw-sd-primary';
         link.href = joinUrl;
@@ -443,7 +707,8 @@ export function attachSharedDirectory(
           }
         });
 
-        li.append(main, link);
+        cardActions.append(copyMcpBtn, link);
+        li.append(main, cardActions);
         listEl.appendChild(li);
       }
     }
@@ -516,6 +781,56 @@ export function attachSharedDirectory(
     statusLine = doc.createElement('p');
     statusLine.className = 'aw-sd-status';
     statusLine.setAttribute('aria-live', 'polite');
+
+    controlsBox = doc.createElement('div');
+    controlsBox.className = 'aw-sd-controls';
+    controlsBox.dataset.section = 'directory-filters';
+    controlsBox.hidden = loadState === 'consent';
+
+    const searchRow = doc.createElement('div');
+    searchRow.className = 'aw-sd-search-row';
+    searchInput = doc.createElement('input');
+    searchInput.type = 'search';
+    searchInput.className = 'aw-sd-search-input';
+    searchInput.setAttribute('role', 'searchbox');
+    searchInput.setAttribute('aria-label', 'Filter shared worlds by name, habitat, or generator');
+    searchInput.placeholder = 'Filter worlds, habitats, or generators…';
+    searchInput.autocomplete = 'off';
+    searchInput.addEventListener('input', () => {
+      controller.setSearchQuery(searchInput?.value ?? '');
+    });
+    searchRow.appendChild(searchInput);
+
+    const filterRow = doc.createElement('div');
+    filterRow.className = 'aw-sd-filters';
+    filterRow.setAttribute('role', 'group');
+    filterRow.setAttribute('aria-label', 'Filter shared worlds');
+    for (const f of SHARED_DIRECTORY_FILTERS) {
+      const btn = createButton(doc, f.label, 'aw-sd-filter-chip');
+      btn.dataset.sdFilter = f.id;
+      btn.setAttribute('aria-pressed', f.id === activeFilter ? 'true' : 'false');
+      btn.addEventListener('click', () => {
+        controller.setFilter(f.id);
+      });
+      filterBtns.set(f.id, btn);
+      filterRow.appendChild(btn);
+    }
+
+    const controlsMeta = doc.createElement('div');
+    controlsMeta.className = 'aw-sd-controls-meta';
+    filterCountEl = doc.createElement('span');
+    filterCountEl.className = 'aw-sd-filter-count';
+    filterCountEl.dataset.sdResultCount = '';
+    filterCountEl.setAttribute('role', 'status');
+    filterCountEl.setAttribute('aria-live', 'polite');
+    copyStatusEl = doc.createElement('span');
+    copyStatusEl.className = 'aw-sd-copy-status';
+    copyStatusEl.dataset.sdCopyStatus = '';
+    copyStatusEl.setAttribute('role', 'status');
+    copyStatusEl.setAttribute('aria-live', 'polite');
+    controlsMeta.append(filterCountEl, copyStatusEl);
+
+    controlsBox.append(searchRow, filterRow, controlsMeta);
 
     consentBox = doc.createElement('div');
     consentBox.className = 'aw-sd-consent';
@@ -593,7 +908,7 @@ export function attachSharedDirectory(
       if (!isCleanViewActive(doc)) pillBtn?.focus?.();
     });
 
-    dialog.append(header, statusLine, consentBox, errorBox, listEl, form);
+    dialog.append(header, statusLine, controlsBox, consentBox, errorBox, listEl, form);
     host.append(pillBtn, dialog);
     doc.body.appendChild(host);
   }
@@ -644,8 +959,44 @@ export function attachSharedDirectory(
     get entries(): readonly SharedDirectoryEntry[] {
       return entries;
     },
+    get filteredEntries(): readonly SharedDirectoryEntry[] {
+      return getFilteredEntries();
+    },
+    get filter(): SharedDirectoryFilterId {
+      return activeFilter;
+    },
+    get searchQuery(): string {
+      return searchQuery;
+    },
     get lastError(): string | null {
       return lastError;
+    },
+
+    setFilter(next: SharedDirectoryFilterId): void {
+      if (stopped) return;
+      activeFilter = next;
+      renderDialog();
+      dispatchStatus();
+    },
+
+    setSearchQuery(next: string): void {
+      if (stopped) return;
+      searchQuery = typeof next === 'string' ? next : '';
+      renderDialog();
+      dispatchStatus();
+    },
+
+    async copyMcpJoinCommand(ringKey: string): Promise<boolean> {
+      if (stopped) return false;
+      const origin = typeof win?.location?.origin === 'string' ? win.location.origin : undefined;
+      const cmd = buildMcpJoinCliCommand(ringKey, origin);
+      if (!cmd) return false;
+      const copied = await writeClipboardText(cmd);
+      if (stopped) return false;
+      setCopyStatus(
+        copied ? `Copied MCP join CLI for /w/${ringKey}` : 'Copy unavailable in this browser',
+      );
+      return copied;
     },
 
     setOpen(next: boolean): void {
@@ -705,6 +1056,10 @@ export function attachSharedDirectory(
       reqGen++;
       activeAbort?.abort();
       activeAbort = null;
+      if (copyResetTimer !== null && typeof win?.clearTimeout === 'function') {
+        win.clearTimeout(copyResetTimer);
+        copyResetTimer = null;
+      }
       win?.removeEventListener('keydown', onKeyDown, true);
       unsubRing?.();
       closeDialog();
