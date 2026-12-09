@@ -456,4 +456,150 @@ describe('TreePass (WebGPU)', () => {
     expect(Math.abs(shiftA)).toBeGreaterThan(1.0);
     expect(Math.abs(shiftA - shiftB)).toBeLessThan(0.25);
   }, 90_000);
+
+  it('computes parallel csPrefixSum bucket offsets, indirect args, and cap clamping (#794)', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const gpu = await createGpu();
+    cleanups.push(() => gpu.device.destroy());
+
+    const module = gpu.device.createShaderModule({
+      label: 'trees-cull-prefix-test',
+      code: TREE_CULL_SHADER_WGSL,
+    });
+    const pipeline = await gpu.device.createComputePipelineAsync({
+      layout: 'auto',
+      compute: { module, entryPoint: 'csPrefixSum' },
+    });
+
+    const maxMesh = 200;
+    const maxImp = 50;
+    const cfgData = new Uint32Array(40);
+    cfgData[32] = 64;
+    cfgData[33] = 0;
+    cfgData[34] = maxMesh;
+    cfgData[35] = maxImp;
+    const cfgBuf = gpu.device.createBuffer({
+      size: cfgData.byteLength,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    gpu.device.queue.writeBuffer(cfgBuf, 0, cfgData);
+
+    const varData = new Uint32Array(64 * 12);
+    for (let v = 0; v < 64; v++) {
+      const o = v * 12;
+      varData[o + 2] = 1000 + v * 10;
+      varData[o + 4] = v * 100;
+      varData[o + 5] = 300 + v;
+      varData[o + 6] = v * 100 + 50;
+      varData[o + 7] = 150 + v;
+    }
+    const variantsBuf = gpu.device.createBuffer({
+      size: varData.byteLength,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    gpu.device.queue.writeBuffer(variantsBuf, 0, varData);
+
+    const countersInit = new Uint32Array(960);
+    countersInit.fill(999, 320, 640);
+    countersInit[0] = 40;
+    countersInit[1] = 100;
+    countersInit[65] = 30;
+    countersInit[130] = 50;
+    countersInit[255] = 12;
+    countersInit[256] = 20;
+    countersInit[258] = 40;
+    countersInit[319] = 5;
+
+    const countersBuf = gpu.device.createBuffer({
+      size: countersInit.byteLength,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
+    });
+    gpu.device.queue.writeBuffer(countersBuf, 0, countersInit);
+
+    const indirectBuf = gpu.device.createBuffer({
+      size: (256 * 5 + 64 * 4) * 4,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+    });
+    const countersRead = gpu.device.createBuffer({
+      size: countersInit.byteLength,
+      usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+    });
+    const indirectRead = gpu.device.createBuffer({
+      size: indirectBuf.size,
+      usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+    });
+    cleanups.push(() => {
+      cfgBuf.destroy();
+      variantsBuf.destroy();
+      countersBuf.destroy();
+      indirectBuf.destroy();
+      countersRead.destroy();
+      indirectRead.destroy();
+    });
+
+    const bg = gpu.device.createBindGroup({
+      layout: pipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 1, resource: { buffer: cfgBuf } },
+        { binding: 2, resource: { buffer: variantsBuf } },
+        { binding: 6, resource: { buffer: countersBuf } },
+        { binding: 7, resource: { buffer: indirectBuf } },
+      ],
+    });
+
+    const enc = gpu.device.createCommandEncoder();
+    const pass = enc.beginComputePass();
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0, bg);
+    pass.dispatchWorkgroups(1);
+    pass.end();
+    enc.copyBufferToBuffer(countersBuf, 0, countersRead, 0, countersInit.byteLength);
+    enc.copyBufferToBuffer(indirectBuf, 0, indirectRead, 0, indirectBuf.size);
+    gpu.device.queue.submit([enc.finish()]);
+
+    await countersRead.mapAsync(GPUMapMode.READ);
+    await indirectRead.mapAsync(GPUMapMode.READ);
+    const countersOut = new Uint32Array(countersRead.getMappedRange()).slice();
+    const indirectOut = new Uint32Array(indirectRead.getMappedRange()).slice();
+    countersRead.unmap();
+    indirectRead.unmap();
+
+    let expectedMeshCursor = 0;
+    for (let b = 0; b < 256; b++) {
+      const req = countersInit[b] ?? 0;
+      const granted = Math.min(req, maxMesh - expectedMeshCursor);
+      expect(countersOut[b]).toBe(granted);
+      expect(countersOut[640 + b]).toBe(expectedMeshCursor);
+      expect(countersOut[320 + b]).toBe(0);
+      expectedMeshCursor += granted;
+
+      const vSlot = b % 64;
+      const isLod1 = (Math.floor(b / 64) & 1) !== 0;
+      const vo = vSlot * 12;
+      const ao = b * 5;
+      expect(indirectOut[ao + 0]).toBe(varData[vo + (isLod1 ? 7 : 5)]);
+      expect(indirectOut[ao + 1]).toBe(granted);
+      expect(indirectOut[ao + 2]).toBe(varData[vo + (isLod1 ? 6 : 4)]);
+      expect(indirectOut[ao + 3]).toBe(varData[vo + 2]);
+      expect(indirectOut[ao + 4]).toBe(0);
+    }
+
+    let expectedImpCursor = maxMesh;
+    const impLimit = maxMesh + maxImp;
+    for (let v = 0; v < 64; v++) {
+      const b = 256 + v;
+      const req = countersInit[b] ?? 0;
+      const granted = Math.min(req, impLimit - expectedImpCursor);
+      expect(countersOut[b]).toBe(granted);
+      expect(countersOut[640 + b]).toBe(expectedImpCursor);
+      expect(countersOut[320 + b]).toBe(0);
+      expectedImpCursor += granted;
+
+      const ao = 1280 + v * 4;
+      expect(indirectOut[ao + 0]).toBe(6);
+      expect(indirectOut[ao + 1]).toBe(granted);
+      expect(indirectOut[ao + 2]).toBe(0);
+      expect(indirectOut[ao + 3]).toBe(0);
+    }
+  }, 60_000);
 });
