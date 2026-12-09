@@ -5,6 +5,13 @@
 import { floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
+import {
+  getOceanSpoutsWasmKernel,
+  OCEAN_SPOUTS_WASM_CAND_F64_STRIDE,
+  OCEAN_SPOUTS_WASM_SLOT_F32_STRIDE,
+  OCEAN_SPOUTS_WASM_SLOT_F64_STRIDE,
+  type OceanSpoutsWasmKernel,
+} from './wasm/index.ts';
 
 /** Feature flag gating deep-ocean surfacing whale flukes & sunlit blow-spout mist plumes. */
 export const OCEAN_SPOUTS_FLAG = 'ocean-spouts';
@@ -94,8 +101,53 @@ function u01(h: bigint): number {
   return Number((h >> 11n) & 0x1fffffffffffffn) / 9007199254740992;
 }
 
+function detRem(a: number, n: number): number {
+  return a - Math.trunc(a / n) * n;
+}
+
+function detFloorMod(a: number, n: number): number {
+  if (a >= 0 && a < n) return a;
+  let r = detRem(a, n);
+  if (r === 0) return 0;
+  if (r < 0) {
+    r += n;
+    return r >= n ? 0 : r;
+  }
+  return r >= n ? 0 : r;
+}
+
+function detIsOneillWindowStrip(pairs: number, sNorm: number): boolean {
+  if (pairs <= 0 || !Number.isFinite(sNorm)) return false;
+  const f = detFloorMod(sNorm, 1);
+  const p = detFloorMod(f * pairs, 1);
+  return p >= 0.5;
+}
+
+function detIsSpoutInWindow(pairs: number, C: number, absSM: number): boolean {
+  if (pairs <= 0 || !Number.isFinite(C) || C <= 0) return false;
+  const sNorm = detFloorMod(absSM, C) / C;
+  const margin = ONEILL_WINDOW_MARGIN_FRAC / pairs;
+  return (
+    detIsOneillWindowStrip(pairs, sNorm) ||
+    detIsOneillWindowStrip(pairs, detFloorMod(sNorm - margin, 1)) ||
+    detIsOneillWindowStrip(pairs, detFloorMod(sNorm + margin, 1))
+  );
+}
+
+function detEvaluatePodCyclePhase(
+  simTimeS: number,
+  cycleLenS: number,
+  activeFrac: number,
+  phaseOffsetS: number,
+): number {
+  const len = Math.max(4, cycleLenS);
+  const local = detFloorMod(simTimeS + phaseOffsetS, len) / len;
+  if (local >= activeFrac) return -1;
+  return local / Math.max(0.05, activeFrac);
+}
+
 function wrapDeltaS(fromS: number, toS: number, circumferenceM: number): number {
-  let d = floorMod(toS - fromS, circumferenceM);
+  let d = detFloorMod(toS - fromS, circumferenceM);
   if (d > 0.5 * circumferenceM) d -= circumferenceM;
   return d;
 }
@@ -239,18 +291,61 @@ export function evaluatePodCyclePhase(
   return local / Math.max(0.05, activeFrac);
 }
 
-/**
- * Populates `scratch.instances` for all currently surfacing deep-ocean pods around the camera
- * with zero heap allocations. Warm frames staying within the same `384 m` cell perform `0`
- * bathymetry probes.
- */
-export function packOceanSpoutsInto(
+const scratchWasmRev = new WeakMap<OceanSpoutsScratch, number>();
+let activeWasmScratch: OceanSpoutsScratch | null = null;
+let activeWasmRev = 0;
+
+function syncScratchFromWasm(
+  kernel: OceanSpoutsWasmKernel,
+  scratch: OceanSpoutsScratch,
+  podCount: number,
+): void {
+  const { slotF64, slotF32 } = kernel;
+  for (let i = 0; i < podCount; i++) {
+    const b64 = i * OCEAN_SPOUTS_WASM_SLOT_F64_STRIDE;
+    const b32 = i * OCEAN_SPOUTS_WASM_SLOT_F32_STRIDE;
+    scratch.podAbsS[i] = slotF64[b64] ?? 0;
+    scratch.podU[i] = slotF32[b32 + 2] ?? 0;
+    scratch.podSpoutHeightM[i] = slotF32[b32 + 3] ?? 0;
+    scratch.podRingRadiusM[i] = slotF32[b32 + 4] ?? 0;
+    scratch.podCycleLenS[i] = slotF32[b32 + 5] ?? 0;
+    scratch.podActiveFrac[i] = slotF32[b32 + 6] ?? 0;
+    scratch.podPhaseOffsetS[i] = slotF32[b32 + 7] ?? 0;
+    scratch.podHeadingRad[i] = slotF32[b32 + 8] ?? 0;
+    scratch.podHueSeed[i] = slotF32[b32 + 9] ?? 0;
+    scratch.podWindLean[i] = slotF32[b32 + 10] ?? 0;
+    scratch.podFlukeScale[i] = slotF32[b32 + 11] ?? 0;
+  }
+}
+
+function uploadScratchToWasm(kernel: OceanSpoutsWasmKernel, scratch: OceanSpoutsScratch): void {
+  const { slotF64, slotF32 } = kernel;
+  const podCount = Math.min(scratch.podCount, OCEAN_SPOUTS_MAX_PODS);
+  for (let i = 0; i < podCount; i++) {
+    const b64 = i * OCEAN_SPOUTS_WASM_SLOT_F64_STRIDE;
+    const b32 = i * OCEAN_SPOUTS_WASM_SLOT_F32_STRIDE;
+    slotF64[b64] = scratch.podAbsS[i] ?? 0;
+    slotF32[b32 + 2] = scratch.podU[i] ?? 0;
+    slotF32[b32 + 3] = scratch.podSpoutHeightM[i] ?? 0;
+    slotF32[b32 + 4] = scratch.podRingRadiusM[i] ?? 0;
+    slotF32[b32 + 5] = scratch.podCycleLenS[i] ?? 0;
+    slotF32[b32 + 6] = scratch.podActiveFrac[i] ?? 0;
+    slotF32[b32 + 7] = scratch.podPhaseOffsetS[i] ?? 0;
+    slotF32[b32 + 8] = scratch.podHeadingRad[i] ?? 0;
+    slotF32[b32 + 9] = scratch.podHueSeed[i] ?? 0;
+    slotF32[b32 + 10] = scratch.podWindLean[i] ?? 0;
+    slotF32[b32 + 11] = scratch.podFlukeScale[i] ?? 0;
+  }
+}
+
+function packOceanSpoutsImpl(
   ring: RingSpec,
   camAbsS: number,
   camU: number,
   simTimeS: number,
   sampler: OceanSpoutsHeightSampler,
   scratch: OceanSpoutsScratch,
+  useWasm: boolean,
 ): number {
   const C =
     Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0 ? ring.circumferenceM : 0;
@@ -263,7 +358,7 @@ export function packOceanSpoutsInto(
 
   const totalCellsS = Math.max(1, Math.round(C / OCEAN_SPOUTS_CELL_M));
   const cellStepS = C / totalCellsS;
-  const wrappedCamS = floorMod(camAbsS, C);
+  const wrappedCamS = detFloorMod(camAbsS, C);
   const centerCellS = Math.floor(wrappedCamS / cellStepS) % totalCellsS;
   const centerCellU = Math.floor(camU / OCEAN_SPOUTS_CELL_M);
   const bands = typeof ring.bands === 'number' ? ring.bands : 0;
@@ -281,6 +376,8 @@ export function packOceanSpoutsInto(
 
   scratch.lastCacheHit = cacheHit;
 
+  const kernel = useWasm ? getOceanSpoutsWasmKernel() : null;
+
   if (!cacheHit) {
     scratch.cachedRing = ring;
     scratch.cachedSeed = ring.seed;
@@ -292,79 +389,156 @@ export function packOceanSpoutsInto(
     scratch.cachedCellU = centerCellU;
 
     const halfW = Number.isFinite(ring.widthM) && ring.widthM > 0 ? ring.widthM * 0.5 : 0;
-    const seed = ring.seed;
-    const R = OCEAN_SPOUTS_CELL_RADIUS;
+    const bandPairs = windowBandPairCount(ring);
     const maxPods = OCEAN_SPOUTS_MAX_PODS;
-    let count = 0;
-    let probes = 0;
 
-    for (let du = -R; du <= R && count < maxPods; du++) {
-      const cu = centerCellU + du;
-      const cellCenterU = (cu + 0.5) * OCEAN_SPOUTS_CELL_M;
-      if (halfW > 0 && Math.abs(cellCenterU) > halfW - OCEAN_SPOUTS_CELL_M) continue;
+    if (kernel) {
+      const seed64 = typeof ring.seed === 'bigint' ? ring.seed : 0n;
+      const seedLo = Number(seed64 & 0xffffffffn) >>> 0;
+      const seedHi = Number((seed64 >> 32n) & 0xffffffffn) >>> 0;
+      const candCount = kernel.collectSpoutCandidates(
+        C,
+        halfW,
+        totalCellsS,
+        cellStepS,
+        centerCellS,
+        centerCellU,
+        seedLo,
+        seedHi,
+        bandPairs,
+      );
 
-      for (let ds = -R; ds <= R && count < maxPods; ds++) {
-        if (ds * ds + du * du > R * R + 2) continue;
-
-        const cs = (((centerCellS + ds) % totalCellsS) + totalCellsS) % totalCellsS;
-        const cellCenterS = (cs + 0.5) * cellStepS;
-
-        // Strict O'Neill Option B window-strip exclusion
-        if (isSpoutInOneillWindow(ring, cellCenterS)) continue;
-
+      const { candF64, acceptF64 } = kernel;
+      let probes = 0;
+      let accepted = 0;
+      let usedCands = candCount;
+      for (let i = 0; i < candCount; i++) {
+        const b = i * OCEAN_SPOUTS_WASM_CAND_F64_STRIDE;
         probes++;
-        const bedH = sampler(ring, cellCenterS, cellCenterU);
+        const bedH = sampler(ring, candF64[b] ?? 0, candF64[b + 1] ?? 0);
         if (!Number.isFinite(bedH) || bedH > OCEAN_SPOUTS_MAX_BED_M) {
+          acceptF64[i] = 0;
           continue;
         }
+        const valid = (candF64[b + 2] ?? 0) > 0.5;
+        acceptF64[i] = valid ? 1 : 0;
+        if (valid) {
+          accepted++;
+          if (accepted >= maxPods) {
+            usedCands = i + 1;
+            break;
+          }
+        }
+      }
 
-        const cellKey =
-          (seed ^
-            (BigInt(cs) * 0x517cc1b727220a95n) ^
-            (BigInt(cu + 0x40000000) * 0x2545f4914f6cdd1dn)) &
-          MASK64;
-        const hCell = mix64(cellKey);
-        // Natural sparse ocean pod distribution (~55% of deep-water cells host a whale pod)
-        if (u01(hCell) > 0.55) continue;
+      const count = kernel.buildSpoutCache(usedCands, maxPods);
+      syncScratchFromWasm(kernel, scratch, count);
+      scratch.podCount = count;
+      scratch.lastProbeCount = probes;
+      const rev = kernel.nextRevision();
+      scratchWasmRev.set(scratch, rev);
+      activeWasmScratch = scratch;
+      activeWasmRev = rev;
+    } else {
+      const seed = ring.seed;
+      const R = OCEAN_SPOUTS_CELL_RADIUS;
+      let count = 0;
+      let probes = 0;
 
-        const h1 = mix64(hCell ^ 0x94d049bb133111ebn);
-        const h2 = mix64(h1 ^ 0xbf58476d1ce4e5b9n);
-        const h3 = mix64(h2 ^ 0x9e3779b97f4a7c15n);
+      for (let du = -R; du <= R && count < maxPods; du++) {
+        const cu = centerCellU + du;
+        const cellCenterU = (cu + 0.5) * OCEAN_SPOUTS_CELL_M;
+        if (halfW > 0 && Math.abs(cellCenterU) > halfW - OCEAN_SPOUTS_CELL_M) continue;
 
-        const offS = (u01(h1) - 0.5) * cellStepS * 0.72;
-        const offU = (u01(h2) - 0.5) * OCEAN_SPOUTS_CELL_M * 0.72;
-        const anchorS = floorMod(cellCenterS + offS, C);
-        if (isSpoutInOneillWindow(ring, anchorS)) continue;
-        const anchorU = cellCenterU + offU;
+        for (let ds = -R; ds <= R && count < maxPods; ds++) {
+          if (ds * ds + du * du > R * R + 2) continue;
 
-        const cycleLenS = 12.0 + u01(h3) * 10.0; // 12..22 s periodic breath cycle
-        const activeFrac = 0.42 + u01(mix64(h1 ^ 0x11n)) * 0.14; // 42..56% active surfacing window
-        const phaseOffsetS = u01(mix64(h2 ^ 0x22n)) * cycleLenS;
+          const cs = (((centerCellS + ds) % totalCellsS) + totalCellsS) % totalCellsS;
+          const cellCenterS = (cs + 0.5) * cellStepS;
 
-        scratch.podAbsS[count] = anchorS;
-        scratch.podU[count] = anchorU;
-        scratch.podSpoutHeightM[count] = 8.0 + u01(mix64(h3 ^ 0x33n)) * 10.0; // 8..18 m blow spout
-        scratch.podRingRadiusM[count] = 12.0 + u01(mix64(h1 ^ 0x44n)) * 12.0; // 12..24 m splash ring
-        scratch.podCycleLenS[count] = cycleLenS;
-        scratch.podActiveFrac[count] = activeFrac;
-        scratch.podPhaseOffsetS[count] = phaseOffsetS;
-        scratch.podHeadingRad[count] = u01(mix64(h2 ^ 0x55n)) * Math.PI * 2;
-        scratch.podHueSeed[count] = u01(mix64(h3 ^ 0x66n));
-        scratch.podWindLean[count] = 0.12 + u01(mix64(h1 ^ 0x77n)) * 0.18;
-        scratch.podFlukeScale[count] = 0.85 + u01(mix64(h2 ^ 0x88n)) * 0.35;
-        count++;
+          // Strict O'Neill Option B window-strip exclusion
+          if (detIsSpoutInWindow(bandPairs, C, cellCenterS)) continue;
+
+          probes++;
+          const bedH = sampler(ring, cellCenterS, cellCenterU);
+          if (!Number.isFinite(bedH) || bedH > OCEAN_SPOUTS_MAX_BED_M) {
+            continue;
+          }
+
+          const cellKey =
+            (seed ^
+              (BigInt(cs) * 0x517cc1b727220a95n) ^
+              (BigInt(cu + 0x40000000) * 0x2545f4914f6cdd1dn)) &
+            MASK64;
+          const hCell = mix64(cellKey);
+          // Natural sparse ocean pod distribution (~55% of deep-water cells host a whale pod)
+          if (u01(hCell) > 0.55) continue;
+
+          const h1 = mix64(hCell ^ 0x94d049bb133111ebn);
+          const h2 = mix64(h1 ^ 0xbf58476d1ce4e5b9n);
+          const h3 = mix64(h2 ^ 0x9e3779b97f4a7c15n);
+
+          const offS = (u01(h1) - 0.5) * cellStepS * 0.72;
+          const offU = (u01(h2) - 0.5) * OCEAN_SPOUTS_CELL_M * 0.72;
+          const anchorS = detFloorMod(cellCenterS + offS, C);
+          if (detIsSpoutInWindow(bandPairs, C, anchorS)) continue;
+          const anchorU = cellCenterU + offU;
+
+          const cycleLenS = 12.0 + u01(h3) * 10.0; // 12..22 s periodic breath cycle
+          const activeFrac = 0.42 + u01(mix64(h1 ^ 0x11n)) * 0.14; // 42..56% active surfacing window
+          const phaseOffsetS = u01(mix64(h2 ^ 0x22n)) * cycleLenS;
+
+          scratch.podAbsS[count] = anchorS;
+          scratch.podU[count] = anchorU;
+          scratch.podSpoutHeightM[count] = 8.0 + u01(mix64(h3 ^ 0x33n)) * 10.0; // 8..18 m blow spout
+          scratch.podRingRadiusM[count] = 12.0 + u01(mix64(h1 ^ 0x44n)) * 12.0; // 12..24 m splash ring
+          scratch.podCycleLenS[count] = cycleLenS;
+          scratch.podActiveFrac[count] = activeFrac;
+          scratch.podPhaseOffsetS[count] = phaseOffsetS;
+          scratch.podHeadingRad[count] = u01(mix64(h2 ^ 0x55n)) * Math.PI * 2;
+          scratch.podHueSeed[count] = u01(mix64(h3 ^ 0x66n));
+          scratch.podWindLean[count] = 0.12 + u01(mix64(h1 ^ 0x77n)) * 0.18;
+          scratch.podFlukeScale[count] = 0.85 + u01(mix64(h2 ^ 0x88n)) * 0.35;
+          count++;
+        }
+      }
+
+      scratch.podCount = count;
+      scratch.lastProbeCount = probes;
+      scratchWasmRev.delete(scratch);
+      if (activeWasmScratch === scratch) {
+        activeWasmScratch = null;
       }
     }
-
-    scratch.podCount = count;
-    scratch.lastProbeCount = probes;
   } else {
     scratch.lastProbeCount = 0;
+    if (
+      kernel &&
+      (activeWasmScratch !== scratch || scratchWasmRev.get(scratch) !== activeWasmRev)
+    ) {
+      uploadScratchToWasm(kernel, scratch);
+      const rev = kernel.nextRevision();
+      scratchWasmRev.set(scratch, rev);
+      activeWasmScratch = scratch;
+      activeWasmRev = rev;
+    }
+  }
+
+  const out = scratch.instances;
+  const cap = scratch.capacity;
+
+  if (kernel) {
+    const visible = kernel.packSpoutFrame(scratch.podCount, wrappedCamS, camU, simTimeS, C, cap);
+    const { outF32 } = kernel;
+    const nFloats = visible * OCEAN_SPOUTS_INSTANCE_FLOATS;
+    for (let i = 0; i < nFloats; i++) {
+      out[i] = outF32[i] ?? 0;
+    }
+    scratch.lastActivePods = visible >> 1;
+    return visible;
   }
 
   const maxR2 = OCEAN_SPOUTS_MAX_RADIUS_M * OCEAN_SPOUTS_MAX_RADIUS_M;
-  const out = scratch.instances;
-  const cap = scratch.capacity;
   let visible = 0;
   let activePods = 0;
 
@@ -372,7 +546,7 @@ export function packOceanSpoutsInto(
     const cycleLenS = scratch.podCycleLenS[i] ?? 16;
     const activeFrac = scratch.podActiveFrac[i] ?? 0.48;
     const phaseOffS = scratch.podPhaseOffsetS[i] ?? 0;
-    const lifeU = evaluatePodCyclePhase(simTimeS, cycleLenS, activeFrac, phaseOffS);
+    const lifeU = detEvaluatePodCyclePhase(simTimeS, cycleLenS, activeFrac, phaseOffS);
     if (lifeU < 0) continue;
 
     const aS = scratch.podAbsS[i] ?? 0;
@@ -424,4 +598,36 @@ export function packOceanSpoutsInto(
 
   scratch.lastActivePods = activePods;
   return visible;
+}
+
+/**
+ * Pure TypeScript reference and fallback implementation of `packOceanSpoutsInto` used when
+ * WebAssembly is unavailable and for direct 0-ULP parity testing against the WAT kernel.
+ */
+export function packOceanSpoutsIntoTs(
+  ring: RingSpec,
+  camAbsS: number,
+  camU: number,
+  simTimeS: number,
+  sampler: OceanSpoutsHeightSampler,
+  scratch: OceanSpoutsScratch,
+): number {
+  return packOceanSpoutsImpl(ring, camAbsS, camU, simTimeS, sampler, scratch, false);
+}
+
+/**
+ * Populates `scratch.instances` for all currently surfacing deep-ocean pods around the camera
+ * with zero heap allocations. Warm frames staying within the same `384 m` cell perform `0`
+ * bathymetry probes. Uses the zero-import static-memory WASM kernel when available and falls
+ * back to the exact TS reference implementation otherwise.
+ */
+export function packOceanSpoutsInto(
+  ring: RingSpec,
+  camAbsS: number,
+  camU: number,
+  simTimeS: number,
+  sampler: OceanSpoutsHeightSampler,
+  scratch: OceanSpoutsScratch,
+): number {
+  return packOceanSpoutsImpl(ring, camAbsS, camU, simTimeS, sampler, scratch, true);
 }
