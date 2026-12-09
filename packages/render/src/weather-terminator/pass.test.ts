@@ -27,6 +27,8 @@ describe('TerminatorWeatherPass WGSL & lifecycle (#1278)', () => {
     expect(bodyWgsl).toContain('u32(max(tw.mistColor.w, 0.0) * 65535.0)');
     expect(bodyWgsl).toContain('let forwardPhase = fwd2 * fwd2;');
     expect(bodyWgsl).toContain('let grazingSpec = hz8 * hz8 * hz4;');
+    expect(bodyWgsl).toContain('1.0 - smoothstep(14.0, 110.0, dist)');
+    expect(bodyWgsl).not.toContain('smoothstep(110.0, 14.0');
     expect(bodyWgsl).not.toContain('pow(');
   });
 

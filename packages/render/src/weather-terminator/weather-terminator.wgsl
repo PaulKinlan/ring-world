@@ -151,7 +151,7 @@ fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
     let cell = vec2<i32>(floor(worldXY * 2.8));
     let sparkleHash = twHash21(cell, seedSalt + 313u);
     let sparkle = smoothstep(0.92, 0.995, sparkleHash);
-    let dewDistFade = smoothstep(110.0, 14.0, dist) * smoothstep(0.5, 3.0, dist);
+    let dewDistFade = (1.0 - smoothstep(14.0, 110.0, dist)) * smoothstep(0.5, 3.0, dist);
     let dewAltFade = exp(-z1 / 42.0);
     let glintIntensity =
       dewGlint * sparkle * (0.35 + 0.65 * grazingSpec) * dewDistFade * dewAltFade * 1.15;
