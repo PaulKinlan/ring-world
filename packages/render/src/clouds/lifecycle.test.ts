@@ -544,4 +544,115 @@ describe('CloudsPass TAA dynres, deferred target retirement, and view cleanup (#
 
     pass.destroy();
   });
+
+  it('specializes clouds march & composite pipelines non-blockingly and drops stale async pipelines across destroy()', async () => {
+    expect(CLOUD_MARCH_WGSL).toContain('override CLOUD_USE_SUN: bool = true;');
+    expect(CLOUD_MARCH_WGSL).toContain('override CLOUD_USE_DETAIL: bool = true;');
+    expect(CLOUD_MARCH_WGSL).toContain('override CLOUD_USE_FAR_DISSOLVE: bool = true;');
+    expect(CLOUD_COMPOSITE_WGSL).toContain('override CLOUD_SHADOW_OVERLAY: bool = false;');
+
+    const gpu = makeMockGpu();
+    const computeDescs: GPUComputePipelineDescriptor[] = [];
+    const renderDescs: GPURenderPipelineDescriptor[] = [];
+    const deferredMarch: Array<{
+      desc: GPUComputePipelineDescriptor;
+      resolve: (p: GPUComputePipeline) => void;
+    }> = [];
+    let holdAfterInit = false;
+    let seq = 0;
+
+    gpu.device.createComputePipelineAsync = ((desc: GPUComputePipelineDescriptor) => {
+      computeDescs.push(desc);
+      if (holdAfterInit && desc.label?.includes('clouds march')) {
+        return new Promise<GPUComputePipeline>((resolve) => {
+          deferredMarch.push({ desc, resolve });
+        });
+      }
+      return Promise.resolve({ tag: `cp#${++seq}` } as unknown as GPUComputePipeline);
+    }) as typeof gpu.device.createComputePipelineAsync;
+
+    gpu.device.createRenderPipelineAsync = (async (desc: GPURenderPipelineDescriptor) => {
+      renderDescs.push(desc);
+      return { tag: `rp#${++seq}` } as unknown as GPURenderPipeline;
+    }) as typeof gpu.device.createRenderPipelineAsync;
+
+    const boundCompute: GPUComputePipeline[] = [];
+    const origMakeCtx = gpu.makeCtx;
+    const makeTrackedCtx = (frameSeq: number, camHM = 1.7): HifiFrameContext => {
+      const ctx = origMakeCtx({ width: 256, height: 144, shared: false, frameSeq });
+      return {
+        ...ctx,
+        view: { ...ctx.view, h: camHM },
+        origin: { ...ctx.origin, h: camHM },
+        encoder: {
+          ...ctx.encoder,
+          beginComputePass: (d?: GPUComputePassDescriptor) => {
+            const cp = ctx.encoder.beginComputePass(d);
+            return {
+              ...cp,
+              setPipeline: (p: GPUComputePipeline) => {
+                if (d?.label === 'clouds march') boundCompute.push(p);
+                cp.setPipeline(p);
+              },
+            };
+          },
+        } as unknown as GPUCommandEncoder,
+      };
+    };
+
+    const pass = new CloudsPass({ noise: { shapeSize: 4, detailSize: 4, weatherSize: 8 } });
+    await pass.init(gpu.device, RING);
+    // Default composite pipelines disable overlay branch via specialization constants.
+    expect(renderDescs.every((d) => d.fragment?.constants?.CLOUD_SHADOW_OVERLAY === 0)).toBe(true);
+
+    holdAfterInit = true;
+    pass.sunDirOverride = [0.25, 0.12, -0.5];
+    pass.detailEnabled = false;
+    computeDescs.length = 0;
+
+    // Frame 1 falls back cleanly while async specialization is pending; Frame 2 deduplicates the request.
+    pass.encode(makeTrackedCtx(1));
+    pass.encode(makeTrackedCtx(2));
+    await Promise.resolve();
+    expect(deferredMarch).toHaveLength(1);
+    const specConsts = deferredMarch[0]?.desc.compute.constants;
+    expect(specConsts?.CLOUD_USE_SUN).toBe(0);
+    expect(specConsts?.CLOUD_USE_DETAIL).toBe(0);
+    expect(specConsts?.CLOUD_USE_FAR_DISSOLVE).toBe(0);
+
+    // Resolve deferred pipeline -> Frame 3 immediately switches to the specialized pipeline.
+    const specializedPipe = { tag: 'spec-march' } as unknown as GPUComputePipeline;
+    deferredMarch[0]?.resolve(specializedPipe);
+    await Promise.resolve();
+    await Promise.resolve();
+    pass.encode(makeTrackedCtx(3));
+    expect(boundCompute.at(-1)).toBe(specializedPipe);
+
+    // Turning on shadowOverlay lazily builds the CLOUD_SHADOW_OVERLAY: 1 pipeline once.
+    renderDescs.length = 0;
+    pass.shadowOverlay = true;
+    pass.encode(makeTrackedCtx(4));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(renderDescs.some((d) => d.fragment?.constants?.CLOUD_SHADOW_OVERLAY === 1)).toBe(true);
+
+    // Stale async completion across destroy() must not resurrect a cached specialized pipeline.
+    pass.detailEnabled = true;
+    pass.encode(makeTrackedCtx(5));
+    await Promise.resolve();
+    expect(deferredMarch).toHaveLength(2);
+    pass.destroy();
+    const stalePipe = { tag: 'stale-march' } as unknown as GPUComputePipeline;
+    deferredMarch[1]?.resolve(stalePipe);
+    await Promise.resolve();
+
+    // Re-init starts clean and re-uses prebuilt default pipelines without binding stalePipe.
+    holdAfterInit = false;
+    boundCompute.length = 0;
+    await pass.init(gpu.device, RING);
+    pass.detailEnabled = false;
+    pass.encode(makeTrackedCtx(6));
+    expect(boundCompute[0]).not.toBe(stalePipe);
+    pass.destroy();
+  });
 });

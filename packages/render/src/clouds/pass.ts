@@ -120,6 +120,9 @@ override CLOUD_STEPS: i32 = 32;
 override CLOUD_LIGHT_STEPS: i32 = 3;
 override CLOUD_DETAIL_LIGHT_STEPS: i32 = 1;
 override CLOUD_MAX_EMPTY_STRIDE: i32 = 2;
+override CLOUD_USE_SUN: bool = true;
+override CLOUD_USE_DETAIL: bool = true;
+override CLOUD_USE_FAR_DISSOLVE: bool = true;
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(0) @binding(1) var<uniform> cu: CloudPassUniforms;
@@ -319,7 +322,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let effectiveSteps = clamp(i32(ceil(segLen / baseStepM)), minSteps, CLOUD_STEPS);
   let dt = segLen / f32(effectiveSteps);
   let jit = select(0.5, cloudStepJitter(gid.xy, cu.temporal.w), cu.controls.z > 0.5);
-  let detailAllowed = cu.controls.y > 0.5;
+  let detailAllowed = CLOUD_USE_DETAIL && cu.controls.y > 0.5;
   // Cap empty-space jump stride physically in metres so distant grazing rays never leap across
   // an isolated cumulus tower (~1.2-2.2 km) in an un-jittered blind gap (#1207).
   let maxCloudEmptyStride = clamp(i32(420.0 / max(dt, 1.0)), 1, min(CLOUD_MAX_EMPTY_STRIDE, 2));
@@ -331,7 +334,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let sunElev = sunDir.z;
   let sunDay = smoothstep(-0.04, 0.08, sunElev) * sunVis;
   let useHifi = cu.hifi.x > 0.5;
-  let activeSunDay = select(sunDay, smoothstep(-0.05, 0.08, sunElev) * sunVis, useHifi);
+  let activeSunDay = select(0.0, select(sunDay, smoothstep(-0.05, 0.08, sunElev) * sunVis, useHifi), CLOUD_USE_SUN);
   let skyLight = clamp(smoothstep(-0.12, 0.28, sunElev) * (0.25 + 0.75 * sunVis), 0.0, 1.0);
   let warmth = clamp(1.0 - smoothstep(0.0, 0.34, max(sunElev, 0.0)), 0.0, 1.0) * sunVis;
   let tauV = cu.shell1.y * max(frame.artDials.x, 0.0);
@@ -339,51 +342,58 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let powderTermBase = smoothstep(0.15, 0.85, mu);
   let tintRGB = cu.atmosTint.xyz;
 
-  // Hoist loop-invariant solar transmittance endpoints, ambient hemisphere fill, and 3-octave HG phases.
-  var sunRadBase: vec3<f32>;
-  var sunRadTop: vec3<f32>;
+  // Hoist loop-invariant ambient hemisphere fill; compute direct solar transmittance and 3-octave HG phases only when sun is active.
+  var sunRadBase = vec3<f32>(0.0);
+  var sunRadTop = vec3<f32>(0.0);
   var skyTop: vec3<f32>;
   var groundBounce: vec3<f32>;
+  var ph0: f32 = 0.0;
+  var ph1: f32 = 0.0;
+  var ph2: f32 = 0.0;
   if (useHifi) {
-    let starNorm = hifiU.star.xyz * HIFI_INV_SOLAR;
-    let tBase = hifiSampleTrans(hifiTransTex, hifiLutSampler, hifiU, baseM, sunElev);
-    let tTop = hifiSampleTrans(hifiTransTex, hifiLutSampler, hifiU, topM, sunElev);
-    sunRadBase = starNorm * tBase * (activeSunDay * 16.0);
-    sunRadTop = starNorm * tTop * (activeSunDay * 16.0);
     skyTop = mix(hifiSkyLight.up.xyz, hifiSkyLight.side.xyz, 0.62) * 1.15;
     groundBounce = hifiSkyLight.down.xyz * 0.95;
   } else {
-    let invSunElev = 1.0 / max(sunElev, 0.045);
-    let sunExt = vec3<f32>(0.16, 0.40, 0.82) * tauV;
-    let airBase = clamp(1.0 - baseM * cu.shell1.z, 0.05, 1.0);
-    let airTop = clamp(1.0 - topM * cu.shell1.z, 0.05, 1.0);
-    sunRadBase = frame.sunColor.rgb * exp(-min(airBase * invSunElev, 14.0) * sunExt) * (activeSunDay * 16.0);
-    sunRadTop = frame.sunColor.rgb * exp(-min(airTop * invSunElev, 14.0) * sunExt) * (activeSunDay * 16.0);
     let zenithTint = tintRGB * vec3<f32>(0.78, 0.86, 0.94);
     let horizTint = mix(vec3<f32>(0.72, 0.82, 0.96), tintRGB, 0.25);
     let warmAmb = mix(vec3<f32>(1.0), vec3<f32>(1.18, 0.72, 0.48), warmth * 0.65);
     skyTop = mix(zenithTint, horizTint, 0.48) * frame.sunColor.rgb * warmAmb * (skyLight * 1.02);
     groundBounce = mix(vec3<f32>(0.15, 0.19, 0.27), horizTint * 0.30, 0.45) * frame.sunColor.rgb * warmAmb * (skyLight * 0.72);
   }
+  if (activeSunDay > 1e-4) {
+    if (useHifi) {
+      let starNorm = hifiU.star.xyz * HIFI_INV_SOLAR;
+      let tBase = hifiSampleTrans(hifiTransTex, hifiLutSampler, hifiU, baseM, sunElev);
+      let tTop = hifiSampleTrans(hifiTransTex, hifiLutSampler, hifiU, topM, sunElev);
+      sunRadBase = starNorm * tBase * (activeSunDay * 16.0);
+      sunRadTop = starNorm * tTop * (activeSunDay * 16.0);
+    } else {
+      let invSunElev = 1.0 / max(sunElev, 0.045);
+      let sunExt = vec3<f32>(0.16, 0.40, 0.82) * tauV;
+      let airBase = clamp(1.0 - baseM * cu.shell1.z, 0.05, 1.0);
+      let airTop = clamp(1.0 - topM * cu.shell1.z, 0.05, 1.0);
+      sunRadBase = frame.sunColor.rgb * exp(-min(airBase * invSunElev, 14.0) * sunExt) * (activeSunDay * 16.0);
+      sunRadTop = frame.sunColor.rgb * exp(-min(airTop * invSunElev, 14.0) * sunExt) * (activeSunDay * 16.0);
+    }
+    ph0 = mix(
+      cloudHenyeyGreenstein(mu, CLOUD_PHASE_FORWARD_G),
+      cloudHenyeyGreenstein(mu, CLOUD_PHASE_BACK_G),
+      CLOUD_PHASE_BACK_SHARE,
+    );
+    let mu1 = mu * CLOUD_MS_ECCENTRICITY;
+    ph1 = CLOUD_MS_ENERGY * mix(
+      cloudHenyeyGreenstein(mu1, CLOUD_PHASE_FORWARD_G),
+      cloudHenyeyGreenstein(mu1, CLOUD_PHASE_BACK_G),
+      CLOUD_PHASE_BACK_SHARE,
+    );
+    let mu2 = mu1 * CLOUD_MS_ECCENTRICITY;
+    ph2 = (CLOUD_MS_ENERGY * CLOUD_MS_ENERGY) * mix(
+      cloudHenyeyGreenstein(mu2, CLOUD_PHASE_FORWARD_G),
+      cloudHenyeyGreenstein(mu2, CLOUD_PHASE_BACK_G),
+      CLOUD_PHASE_BACK_SHARE,
+    );
+  }
   let nightFill = tintRGB * vec3<f32>(0.012, 0.016, 0.024);
-
-  let ph0 = mix(
-    cloudHenyeyGreenstein(mu, CLOUD_PHASE_FORWARD_G),
-    cloudHenyeyGreenstein(mu, CLOUD_PHASE_BACK_G),
-    CLOUD_PHASE_BACK_SHARE,
-  );
-  let mu1 = mu * CLOUD_MS_ECCENTRICITY;
-  let ph1 = CLOUD_MS_ENERGY * mix(
-    cloudHenyeyGreenstein(mu1, CLOUD_PHASE_FORWARD_G),
-    cloudHenyeyGreenstein(mu1, CLOUD_PHASE_BACK_G),
-    CLOUD_PHASE_BACK_SHARE,
-  );
-  let mu2 = mu1 * CLOUD_MS_ECCENTRICITY;
-  let ph2 = (CLOUD_MS_ENERGY * CLOUD_MS_ENERGY) * mix(
-    cloudHenyeyGreenstein(mu2, CLOUD_PHASE_FORWARD_G),
-    cloudHenyeyGreenstein(mu2, CLOUD_PHASE_BACK_G),
-    CLOUD_PHASE_BACK_SHARE,
-  );
   let msExt1 = CLOUD_MS_EXTINCTION;
   let msExt2 = CLOUD_MS_EXTINCTION * CLOUD_MS_EXTINCTION;
 
@@ -610,7 +620,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
       let atm = skyNearAtmosphere(tauCloud, tintRGB, frame.sunColor.rgb, skyLight, warmth, mu);
       outL = atm.transmittance * L + (1.0 - T) * atm.inScatter;
     }
-    if (cu.range.w > 0.0) {
+    if (CLOUD_USE_FAR_DISSOLVE && cu.range.w > 0.0) {
       let farBlend = smoothstep(fadeStartM, fadeEndM, reprojDistM) * clamp(cu.range.w, 0.0, 0.95);
       let keep = clamp(1.0 - farBlend, 0.0, 1.0);
       outL = outL * keep;
@@ -899,6 +909,8 @@ ${FRAME_UNIFORMS_WGSL}
 ${CLOUD_MATH_WGSL}
 ${CLOUD_PASS_UNIFORMS_WGSL}
 
+override CLOUD_SHADOW_OVERLAY: bool = false;
+
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(0) @binding(1) var<uniform> cu: CloudPassUniforms;
 @group(0) @binding(2) var depthTex: texture_depth_2d;
@@ -951,7 +963,7 @@ fn vs(@builtin(vertex_index) vid: u32, @location(0) tilePacked: u32) -> VOut {
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
   // Optional workbench diagnostic inset showing top-down cloud transmittance.
-  if (cu.controls.x > 0.5) {
+  if (CLOUD_SHADOW_OVERLAY && cu.controls.x > 0.5) {
     let insetSize: f32 = 220.0;
     let margin: f32 = 16.0;
     let localX = in.pos.x - margin;
@@ -1189,10 +1201,22 @@ export class CloudsPass implements FrameHookPass {
   #atmoLayout: GPUBindGroupLayout | null = null;
   #reprojLayout: GPUBindGroupLayout | null = null;
   #compLayout: GPUBindGroupLayout | null = null;
+  #marchPipeLayout: GPUPipelineLayout | null = null;
+  #compPipeLayout: GPUPipelineLayout | null = null;
+  #marchMod: GPUShaderModule | null = null;
+  #compMod: GPUShaderModule | null = null;
   #marchPipes: Record<QualityLevel, GPUComputePipeline> | null = null;
+  readonly #marchSpecPipes: (GPUComputePipeline | null)[] = Array(16).fill(null);
+  #marchSpecPendingMask = 0;
+  #marchSpecFailedMask = 0;
   #reprojPipe: GPUComputePipeline | null = null;
   #compPipe: GPURenderPipeline | null = null;
   #compPipeReadOnly: GPURenderPipeline | null = null;
+  #compPipeOverlay: GPURenderPipeline | null = null;
+  #compPipeReadOnlyOverlay: GPURenderPipeline | null = null;
+  #compOverlayPendingMask = 0;
+  #compOverlayFailedMask = 0;
+  #hasPreparedFrameInputs = false;
   #fallbackAtmoParams: GPUBuffer | null = null;
   #fallbackSkyLight: GPUBuffer | null = null;
   #fallbackTex2d: GPUTexture | null = null;
@@ -1432,10 +1456,11 @@ export class CloudsPass implements FrameHookPass {
     const marchPipeLayout = device.createPipelineLayout({
       bindGroupLayouts: [marchLayout, atmoLayout],
     });
+    const compPipeLayout = device.createPipelineLayout({ bindGroupLayouts: [compLayout] });
 
     const compPipeDesc: GPURenderPipelineDescriptor = {
       label: 'clouds composite',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [compLayout] }),
+      layout: compPipeLayout,
       vertex: {
         module: compMod,
         entryPoint: 'vs',
@@ -1450,6 +1475,7 @@ export class CloudsPass implements FrameHookPass {
       fragment: {
         module: compMod,
         entryPoint: 'fs',
+        constants: { CLOUD_SHADOW_OVERLAY: 0 },
         targets: [
           {
             format: SCENE_COLOR_FORMAT,
@@ -1477,6 +1503,9 @@ export class CloudsPass implements FrameHookPass {
             CLOUD_LIGHT_STEPS: laptopTier.cloudLightSteps,
             CLOUD_DETAIL_LIGHT_STEPS: 1,
             CLOUD_MAX_EMPTY_STRIDE: 2,
+            CLOUD_USE_SUN: 1,
+            CLOUD_USE_DETAIL: 1,
+            CLOUD_USE_FAR_DISSOLVE: 1,
           },
         },
       }),
@@ -1491,6 +1520,9 @@ export class CloudsPass implements FrameHookPass {
             CLOUD_LIGHT_STEPS: heroTier.cloudLightSteps,
             CLOUD_DETAIL_LIGHT_STEPS: 2,
             CLOUD_MAX_EMPTY_STRIDE: 4,
+            CLOUD_USE_SUN: 1,
+            CLOUD_USE_DETAIL: 1,
+            CLOUD_USE_FAR_DISSOLVE: 1,
           },
         },
       }),
@@ -1604,15 +1636,28 @@ export class CloudsPass implements FrameHookPass {
     this.#reprojLayout = reprojLayout;
     this.#compLayout = compLayout;
     this.#atmoLayout = atmoLayout;
+    this.#marchPipeLayout = marchPipeLayout;
+    this.#compPipeLayout = compPipeLayout;
+    this.#marchMod = marchMod;
+    this.#compMod = compMod;
     this.#fallbackAtmoParams = fallbackAtmoParams;
     this.#fallbackSkyLight = fallbackSkyLight;
     this.#fallbackTex2d = fallbackTex2d;
     this.#fallbackTex3d = fallbackTex3d;
     this.#atmoFallbackBg = atmoFallbackBg;
     this.#marchPipes = { laptop: laptopPipe, hero: heroPipe };
+    this.#marchSpecPipes[7] = laptopPipe;
+    this.#marchSpecPipes[15] = heroPipe;
+    this.#marchSpecPendingMask = 0;
+    this.#marchSpecFailedMask = 0;
     this.#reprojPipe = reprojPipe;
     this.#compPipe = compPipe;
     this.#compPipeReadOnly = compPipeReadOnly;
+    this.#compPipeOverlay = null;
+    this.#compPipeReadOnlyOverlay = null;
+    this.#compOverlayPendingMask = 0;
+    this.#compOverlayFailedMask = 0;
+    this.#hasPreparedFrameInputs = false;
     this.#lastShadowCleared = false;
     this.#preparedShadowSeq = -1;
     this.#preparedShadowCpuMs = 0;
@@ -2087,6 +2132,161 @@ export class CloudsPass implements FrameHookPass {
     return sunDir;
   }
 
+  #resolveCpuSunActive(): boolean {
+    if (this.sunDirOverride !== null) {
+      return Number.isFinite(this.#sunDirScratch[2]) && this.#sunDirScratch[2] > -0.055;
+    }
+    if (this.#hasPreparedFrameInputs) {
+      return (
+        Number.isFinite(this.#sunDirScratch[2]) &&
+        this.#sunDirScratch[2] > -0.055 &&
+        this.#lightSample.sunVisible > 1e-4
+      );
+    }
+    return true;
+  }
+
+  #resolveMarchPipe(
+    device: GPUDevice,
+    marchPipes: Record<QualityLevel, GPUComputePipeline>,
+    level: QualityLevel,
+    useSun: boolean,
+    useDetail: boolean,
+    useDissolve: boolean,
+  ): GPUComputePipeline {
+    const isHero = level === 'hero' ? 1 : 0;
+    const key = (isHero << 3) | (useSun ? 4 : 0) | (useDetail ? 2 : 0) | (useDissolve ? 1 : 0);
+    const cached = this.#marchSpecPipes[key];
+    if (cached) return cached;
+    const bit = 1 << key;
+    if (
+      (this.#marchSpecPendingMask & bit) === 0 &&
+      (this.#marchSpecFailedMask & bit) === 0 &&
+      this.#marchPipeLayout &&
+      this.#marchMod &&
+      typeof device.createComputePipelineAsync === 'function'
+    ) {
+      const gen = this.#initGen;
+      const tier = QUALITY_TIERS[level];
+      const layout = this.#marchPipeLayout;
+      const module = this.#marchMod;
+      this.#marchSpecPendingMask |= bit;
+      try {
+        device
+          .createComputePipelineAsync({
+            label: isHero ? 'clouds march hero' : 'clouds march laptop',
+            layout,
+            compute: {
+              module,
+              entryPoint: 'main',
+              constants: {
+                CLOUD_STEPS: tier.cloudSteps,
+                CLOUD_LIGHT_STEPS: tier.cloudLightSteps,
+                CLOUD_DETAIL_LIGHT_STEPS: isHero ? 2 : 1,
+                CLOUD_MAX_EMPTY_STRIDE: isHero ? 4 : 2,
+                CLOUD_USE_SUN: useSun ? 1 : 0,
+                CLOUD_USE_DETAIL: useDetail ? 1 : 0,
+                CLOUD_USE_FAR_DISSOLVE: useDissolve ? 1 : 0,
+              },
+            },
+          })
+          .then(
+            (pipe) => {
+              this.#marchSpecPendingMask &= ~bit;
+              if (this.#initGen !== gen || this.#device !== device) return;
+              this.#marchSpecPipes[key] = pipe;
+            },
+            () => {
+              this.#marchSpecPendingMask &= ~bit;
+              if (this.#initGen === gen && this.#device === device) {
+                this.#marchSpecFailedMask |= bit;
+              }
+            },
+          );
+      } catch {
+        this.#marchSpecPendingMask &= ~bit;
+        this.#marchSpecFailedMask |= bit;
+      }
+    }
+    return marchPipes[level];
+  }
+
+  #resolveCompOverlayPipe(
+    device: GPUDevice,
+    readOnlyDepth: boolean,
+    fallback: GPURenderPipeline,
+  ): GPURenderPipeline {
+    const existing = readOnlyDepth ? this.#compPipeReadOnlyOverlay : this.#compPipeOverlay;
+    if (existing) return existing;
+    const bit = readOnlyDepth ? 2 : 1;
+    if (
+      (this.#compOverlayPendingMask & bit) === 0 &&
+      (this.#compOverlayFailedMask & bit) === 0 &&
+      this.#compPipeLayout &&
+      this.#compMod &&
+      typeof device.createRenderPipelineAsync === 'function'
+    ) {
+      const gen = this.#initGen;
+      const layout = this.#compPipeLayout;
+      const module = this.#compMod;
+      this.#compOverlayPendingMask |= bit;
+      try {
+        device
+          .createRenderPipelineAsync({
+            label: readOnlyDepth
+              ? 'clouds composite (ro-depth, overlay)'
+              : 'clouds composite (overlay)',
+            layout,
+            vertex: {
+              module,
+              entryPoint: 'vs',
+              buffers: [
+                {
+                  arrayStride: 4,
+                  stepMode: 'instance',
+                  attributes: [{ shaderLocation: 0, offset: 0, format: 'uint32' }],
+                },
+              ],
+            },
+            fragment: {
+              module,
+              entryPoint: 'fs',
+              constants: { CLOUD_SHADOW_OVERLAY: 1 },
+              targets: [
+                {
+                  format: SCENE_COLOR_FORMAT,
+                  blend: {
+                    color: { srcFactor: 'one', dstFactor: 'src-alpha', operation: 'add' },
+                    alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+                  },
+                },
+              ],
+            },
+            primitive: { topology: 'triangle-strip' },
+            ...(readOnlyDepth ? { depthStencil: READ_ONLY_DEPTH_STENCIL } : {}),
+          })
+          .then(
+            (pipe) => {
+              this.#compOverlayPendingMask &= ~bit;
+              if (this.#initGen !== gen || this.#device !== device) return;
+              if (readOnlyDepth) this.#compPipeReadOnlyOverlay = pipe;
+              else this.#compPipeOverlay = pipe;
+            },
+            () => {
+              this.#compOverlayPendingMask &= ~bit;
+              if (this.#initGen === gen && this.#device === device) {
+                this.#compOverlayFailedMask |= bit;
+              }
+            },
+          );
+      } catch {
+        this.#compOverlayPendingMask &= ~bit;
+        this.#compOverlayFailedMask |= bit;
+      }
+    }
+    return fallback;
+  }
+
   /**
    * Computes `frame.cloudShadow` before `Renderer` uploads `FrameUniforms`, so lit passes
    * sampling `ShadowResources` see current-frame cloud shadow coordinates with zero 1-frame lag.
@@ -2108,6 +2308,7 @@ export class CloudsPass implements FrameHookPass {
     const camUM = Number.isFinite(view.u) ? view.u : 0;
     const camHM = Number.isFinite(view.h) ? view.h : 0;
     const sunDir = this.#resolveSunDir(ring, camAbsSM, camUM, timeS);
+    this.#hasPreparedFrameInputs = true;
     if (!Number.isFinite(sunDir[2]) || sunDir[2] < CLOUD_SHADOW_MIN_SUN_Z) {
       inputs.cloudShadow = undefined;
       return;
@@ -2448,9 +2649,17 @@ export class CloudsPass implements FrameHookPass {
 
     // 4. Quarter-resolution volumetric march.
     if (marchWgY > 0) {
+      const marchPipe = this.#resolveMarchPipe(
+        device,
+        marchPipes,
+        level,
+        this.#resolveCpuSunActive(),
+        this.detailEnabled,
+        horizon.horizonDissolve > 0,
+      );
       const marchPass = ctx.encoder.beginComputePass(this.#marchPassDesc);
       try {
-        marchPass.setPipeline(marchPipes[level]);
+        marchPass.setPipeline(marchPipe);
         marchPass.setBindGroup(0, this.#marchBg as GPUBindGroup);
         marchPass.setBindGroup(1, atmoBg);
         marchPass.dispatchWorkgroups(marchWgX, marchWgY, 1);
@@ -2538,7 +2747,13 @@ export class CloudsPass implements FrameHookPass {
     // 6. Full-resolution bilateral depth-aware upsample and composite into ctx.colorView.
     if (scissorH > 0) {
       const shared = (ctx as HifiFrameContext).sharedColorPass;
-      const sharedPipe = resolveSharedColorPipeline(shared, compPipe, this.#compPipeReadOnly);
+      const baseCompPipe = this.shadowOverlay
+        ? this.#resolveCompOverlayPipe(device, false, compPipe)
+        : compPipe;
+      const baseRoCompPipe = this.shadowOverlay
+        ? this.#resolveCompOverlayPipe(device, true, this.#compPipeReadOnly as GPURenderPipeline)
+        : this.#compPipeReadOnly;
+      const sharedPipe = resolveSharedColorPipeline(shared, baseCompPipe, baseRoCompPipe);
       const useShared = sharedPipe !== null;
       if (!useShared) {
         this.#colorAttachment.view = ctx.colorView;
@@ -2554,7 +2769,7 @@ export class CloudsPass implements FrameHookPass {
         if (typeof compPass.setScissorRect === 'function') {
           compPass.setScissorRect(0, 0, this.#fullW, scissorH);
         }
-        compPass.setPipeline(sharedPipe ?? compPipe);
+        compPass.setPipeline(sharedPipe ?? baseCompPipe);
         compPass.setBindGroup(0, (this.#compBgs as [GPUBindGroup, GPUBindGroup])[writeIdx]);
         if (useSparse === 1) {
           compPass.setVertexBuffer(0, this.#tileCoordsBuf as GPUBuffer);
@@ -2617,9 +2832,23 @@ export class CloudsPass implements FrameHookPass {
     this.#boundAtmoSampler = null;
     this.#prevUsingHifi = false;
     this.#marchPipes = null;
+    for (let i = 0; i < this.#marchSpecPipes.length; i++) {
+      this.#marchSpecPipes[i] = null;
+    }
+    this.#marchSpecPendingMask = 0;
+    this.#marchSpecFailedMask = 0;
+    this.#marchPipeLayout = null;
+    this.#compPipeLayout = null;
+    this.#marchMod = null;
+    this.#compMod = null;
     this.#reprojPipe = null;
     this.#compPipe = null;
     this.#compPipeReadOnly = null;
+    this.#compPipeOverlay = null;
+    this.#compPipeReadOnlyOverlay = null;
+    this.#compOverlayPendingMask = 0;
+    this.#compOverlayFailedMask = 0;
+    this.#hasPreparedFrameInputs = false;
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
     this.#ring = null;
