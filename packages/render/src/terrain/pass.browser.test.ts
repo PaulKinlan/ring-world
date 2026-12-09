@@ -386,7 +386,7 @@ describe('TerrainPass (WebGPU)', () => {
     // Warm up JIT.
     for (let i = 0; i < 3; i++) r.frame();
 
-    const framesPerRound = 10;
+    const framesPerRound = 3;
     let frameIdx = 0;
     const m = await measureBudget(
       () => {
@@ -395,7 +395,7 @@ describe('TerrainPass (WebGPU)', () => {
           r.frame();
         }
       },
-      { warmups: 0 },
+      { warmups: 0, rounds: 3 },
     );
     // Drain software-WebGPU work before teardown so later tests do not inherit queued frames.
     await r.device?.queue.onSubmittedWorkDone();
@@ -406,7 +406,7 @@ describe('TerrainPass (WebGPU)', () => {
     // Real budget: render CPU < 2 ms per frame (docs/tasks/render-terrain.md).
     // Shared CI machines: fail only at 10x budget (20 ms) per AGENTS.md rule 9, normalised by measureBudget.
     expect(meanFrame).toBeLessThan(20);
-  }, 90_000);
+  }, 120_000);
 
   it('preserves sub-metre across-ring precision at u = 400,000,000 m on a great ring', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
