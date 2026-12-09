@@ -35,6 +35,7 @@ describe('mountUi', () => {
         'share',
         'survey-readout',
         'telemetry-notice',
+        'thermals',
         'time',
         'touch-controls',
         'waypoints',

@@ -22,6 +22,20 @@ export {
   type UiCairnPhrase,
 } from './panels/cairns/types.ts';
 export {
+  type FormattedLiftReadout,
+  formatAloftSubline,
+  formatLiftReadout,
+  formatThermalSourceLabel,
+  normalizeThermalDetail,
+  RING_THERMALS_EVENT,
+  RING_THERMALS_READY_EVENT,
+  type RingThermalsHudDetail,
+  type ThermalHudSource,
+  type ThermalHudTerminatorPhase,
+  type ThermalLiftPolarity,
+  VARIOMETER_FULL_SCALE_MPS,
+} from './panels/thermals/types.ts';
+export {
   formatScrimAlpha,
   parseDatasetLuminance,
   SCENE_LUMINANCE_DATASET_KEY,
