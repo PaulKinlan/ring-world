@@ -9,6 +9,8 @@ const scene: BenchScene = {
   id: 'ref-long-dusk',
   description: 'Reference view: the land in dusk shadow while the arch remains lit overhead.',
   address: '/r/amber-hollow/basne-gen/158.72,457.728?class=tuned&t=0.762&look=180,18',
+  // Core M1 reference baseline (#1080): keeps SwiftShader CI and M1 fallback checks fast & deterministic.
+  flags: ['no-render-hifi'],
   quality: 'high',
   durationS: 2,
   keyframes: [

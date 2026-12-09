@@ -9,6 +9,8 @@ const scene: BenchScene = {
   id: 'ref-from-the-ridge',
   description: 'Reference view: ~1 km up over a valley and water, distant ridges fading to blue.',
   address: '/r/amber-hollow/basne-gen/158.72,457.728?class=tuned&t=0.38&alt=1000&look=10,-7',
+  // Core M1 reference baseline (#1080): keeps SwiftShader CI and M1 fallback checks fast & deterministic.
+  flags: ['no-render-hifi'],
   quality: 'high',
   durationS: 2,
   keyframes: [

@@ -167,8 +167,13 @@ describe('bench visual unit helpers', () => {
     const scenes = await discoverReferenceScenes();
     const ids = scenes.map((s) => s.id);
     expect(ids).toEqual(expect.arrayContaining([...CORE_REFERENCE_VIEW_IDS]));
-    for (const id of ids) {
-      expect(id.startsWith('ref-')).toBe(true);
+    const coreSet = new Set<string>(CORE_REFERENCE_VIEW_IDS);
+    for (const scene of scenes) {
+      expect(scene.id.startsWith('ref-')).toBe(true);
+      if (coreSet.has(scene.id)) {
+        // Core M1 reference baselines opt out of the default-on M1.5 visual stack (#1080).
+        expect(scene.flags).toContain('no-render-hifi');
+      }
     }
   });
 

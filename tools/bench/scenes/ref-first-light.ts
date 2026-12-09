@@ -9,6 +9,8 @@ const scene: BenchScene = {
   id: 'ref-first-light',
   description: 'Reference view: open edge, star low behind you, arch climbing out of the haze.',
   address: '/r/amber-hollow/basne-gen/158.72,457.728?class=tuned&t=0.268&look=0,9',
+  // Core M1 reference baseline (#1080): keeps SwiftShader CI and M1 fallback checks fast & deterministic.
+  flags: ['no-render-hifi'],
   quality: 'high',
   durationS: 2,
   keyframes: [
