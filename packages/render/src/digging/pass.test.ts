@@ -262,7 +262,15 @@ describe('DiggingPass lifecycle and option guards', () => {
       expect(() => pass.encode(makeCtx(1e6, 1e305))).toThrow('drawIndexed error');
       expect(passEnded).toBe(1);
 
-      expect(buildDiggingShaderWgsl()).toContain('inverseSqrt(max(localLen2, 1e-12))');
+      const wgsl = buildDiggingShaderWgsl();
+      expect(wgsl).toContain('inverseSqrt(max(localLen2, 1e-12))');
+      // #1121: triplanar analytic-gradient rock/strata relief, machined foundation bevels,
+      // and vertex-hoisted @invariant vsPrepass prevClip (no periodic fastSin plaid).
+      expect(wgsl).toContain('fn vsPrepass(');
+      expect(wgsl).toContain('@invariant @builtin(position) pos: vec4<f32>');
+      expect(wgsl).toContain('fn digNoise2Grad(');
+      expect(wgsl).toContain('fn digFoundationDetail(');
+      expect(wgsl).not.toContain('fn fastSin(');
       pass.destroy();
     } finally {
       (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage = prevStage;

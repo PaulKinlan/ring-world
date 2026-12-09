@@ -462,7 +462,7 @@ export class DiggingPass implements FrameHookPass {
       this.#prepassPipeline = device.createRenderPipeline({
         label: 'digging-prepass',
         layout,
-        vertex: { module, entryPoint: 'vs', buffers: vertexBuffers },
+        vertex: { module, entryPoint: 'vsPrepass', buffers: vertexBuffers },
         fragment: {
           module,
           entryPoint: 'fsPrepass',
