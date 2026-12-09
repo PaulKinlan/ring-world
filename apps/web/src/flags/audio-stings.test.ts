@@ -1,5 +1,5 @@
 import type { RingSpec } from '@arcward/core';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate, LiveViewPose } from '../app.ts';
 import {
   AUDIO_A11Y_CHANGE_EVENT,
@@ -97,8 +97,26 @@ function fakeEnv(storedA11y?: Record<string, unknown>) {
   return { win, doc, docEvents, docListeners, contexts, createdSources, createdBuffers };
 }
 
+async function settleFlagImports(): Promise<void> {
+  // Drain nested Promise.all / lazy import microtasks before advancing fake timers.
+  for (let i = 0; i < 6; i++) await Promise.resolve();
+  await vi.advanceTimersByTimeAsync(100);
+}
+
 describe('audio-stings flag (#1401)', () => {
+  const cleanups: Array<() => void> = [];
+
+  beforeAll(async () => {
+    // Pre-warm lazy-imported packages before fake timers & parallel load checks run.
+    await Promise.all([
+      import('@arcward/audio'),
+      import('@arcward/light'),
+      import('@arcward/worldgen'),
+    ]);
+  });
+
   afterEach(() => {
+    while (cleanups.length > 0) cleanups.pop()?.();
     vi.useRealTimers();
     vi.unstubAllGlobals();
   });
@@ -137,13 +155,15 @@ describe('audio-stings flag (#1401)', () => {
     } as unknown as App;
 
     const dispose = flag.apply?.(app);
-    await vi.advanceTimersByTimeAsync(100);
+    if (dispose) cleanups.push(dispose);
+    await settleFlagImports();
 
     // Pre-gesture discovery emits both sting caption and WCAG Audio Captions HUD cue.
     expect(contexts).toHaveLength(0);
     for (const fn of simHandlers.get('discovery') ?? []) fn({});
-    await vi.waitFor(() =>
-      expect(docEvents.filter((e) => e.type === AUDIO_STING_CAPTION_EVENT)).toHaveLength(1),
+    await vi.waitFor(
+      () => expect(docEvents.filter((e) => e.type === AUDIO_STING_CAPTION_EVENT)).toHaveLength(1),
+      { timeout: 5_000 },
     );
     expect(docEvents.find((e) => e.type === AUDIO_STING_CAPTION_EVENT)?.detail).toMatchObject({
       kind: 'discovery',
@@ -158,12 +178,14 @@ describe('audio-stings flag (#1401)', () => {
     win.dispatch('pointerdown');
     expect(contexts).toHaveLength(1);
     expect(contexts[0]?.resume).toHaveBeenCalledOnce();
-    await vi.advanceTimersByTimeAsync(100);
+    await settleFlagImports();
 
     // High-ground upward gaze in daylight fires 'arch-reveal' once and plays audio buffer.
     pose = { tick: 2, pos: { ts0: 0, s: 0, u: 0, h: 450 }, look: [0, 0.3] };
     await vi.advanceTimersByTimeAsync(600);
-    await vi.waitFor(() => expect(createdSources.length).toBeGreaterThanOrEqual(1));
+    await vi.waitFor(() => expect(createdSources.length).toBeGreaterThanOrEqual(1), {
+      timeout: 5_000,
+    });
     expect(
       docEvents.filter((e) => e.type === AUDIO_STING_CAPTION_EVENT).at(-1)?.detail,
     ).toMatchObject({ kind: 'arch-reveal', category: 'music' });
@@ -181,7 +203,9 @@ describe('audio-stings flag (#1401)', () => {
       } as unknown as AppRingUpdate);
     }
     await vi.advanceTimersByTimeAsync(600);
-    await vi.waitFor(() => expect(createdSources.length).toBe(countBefore + 1));
+    await vi.waitFor(() => expect(createdSources.length).toBe(countBefore + 1), {
+      timeout: 5_000,
+    });
 
     dispose?.();
     expect(contexts[0]?.close).toHaveBeenCalledOnce();
@@ -216,14 +240,16 @@ describe('audio-stings flag (#1401)', () => {
     } as unknown as App;
 
     const dispose = flag.apply?.(app);
-    await vi.advanceTimersByTimeAsync(100);
+    if (dispose) cleanups.push(dispose);
+    await settleFlagImports();
     win.dispatch('pointerdown');
-    await vi.advanceTimersByTimeAsync(100);
+    await settleFlagImports();
 
     // With effectsGain === 0, discovery still emits WCAG caption cues but allocates 0 audio sources.
     for (const fn of simHandlers.get('discovery') ?? []) fn({});
-    await vi.waitFor(() =>
-      expect(docEvents.filter((e) => e.type === AUDIO_CAPTIONS_CUE_EVENT)).toHaveLength(1),
+    await vi.waitFor(
+      () => expect(docEvents.filter((e) => e.type === AUDIO_CAPTIONS_CUE_EVENT)).toHaveLength(1),
+      { timeout: 5_000 },
     );
     expect(createdSources).toHaveLength(0);
 
@@ -235,7 +261,7 @@ describe('audio-stings flag (#1401)', () => {
     );
     await vi.advanceTimersByTimeAsync(20_000);
     for (const fn of simHandlers.get('discovery') ?? []) fn({});
-    await vi.waitFor(() => expect(createdSources).toHaveLength(1));
+    await vi.waitFor(() => expect(createdSources).toHaveLength(1), { timeout: 5_000 });
     const buf = createdBuffers.at(-1);
     expect(buf).toBeDefined();
     expect(buf?.[0]).toEqual(buf?.[1]);
