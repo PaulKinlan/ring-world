@@ -36,7 +36,10 @@ function ageRangeForCondition(condition: Condition): readonly [number, number] {
   }
 }
 
-function lightFailureEvent(lightKind: RingSpec['light']['kind'], yearsAgoB: number): HistoryEvent {
+function lightFailureEvent(
+  lightKind: RingSpec['light']['kind'] | undefined,
+  yearsAgoB: number,
+): HistoryEvent {
   switch (lightKind) {
     case 'squares':
       return {
@@ -58,7 +61,7 @@ function lightFailureEvent(lightKind: RingSpec['light']['kind'], yearsAgoB: numb
           'Stationkeeping thrusters went dark; orbital inclination drifted beyond nominal trim.',
         concept: 'sun',
       };
-    case 'artificial':
+    default:
       return {
         id: 'ev-rail-quench',
         kind: 'rail-quench',
@@ -117,7 +120,7 @@ export function generateRingHistory(spec: RingSpec): RingHistory {
     });
   } else if (condition === 'failing' || condition === 'wrecked') {
     const failAgeB = roundAgeB(zenithAgeB * (0.48 + 0.2 * rng.nextFloat()));
-    events.push(lightFailureEvent(spec.light.kind, failAgeB));
+    events.push(lightFailureEvent(spec.light?.kind, failAgeB));
 
     const pumpAgeB = roundAgeB(failAgeB * (0.58 + 0.2 * rng.nextFloat()));
     if (oceanFraction > 0 && (rng.nextU32() & 1) === 0) {
