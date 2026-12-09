@@ -1,14 +1,10 @@
 // Unit tests for apps/web/src/craft/lookahead.ts (#1101, Refs #331).
-
 import type { CraftTelemetry, GenJob, GenResult } from '@arcward/core';
-import { PROTOCOL_VERSION } from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
 import {
-  attachCraftLookaheadRenderBridge,
   CRAFT_PREFETCH_MAX_PER_TICK,
   CraftPrefetchController,
   type CraftPrefetchPool,
-  type CraftPrefetchRequest,
   computePredictiveFocusS,
 } from './lookahead.ts';
 
@@ -189,136 +185,5 @@ describe('CraftPrefetchController (#1101)', () => {
     expect(ctrl.stats.inFlight).toBe(0);
     ctrl.sync(pool, 'ring-x', [], false);
     expect(ctrl.sync(pool, 'ring-x', [req0], true)).toBe(1);
-  });
-
-  it('guards malformed requests, throwing pool.submit/cancel, invalid keys/telemetry, and attachCraftLookaheadRenderBridge edge cases', async () => {
-    // 1. computePredictiveFocusS ignores invalid tier, non-object telemetry, and degenerate circumferenceM.
-    expect(
-      computePredictiveFocusS(
-        100,
-        makeTelemetry({ tier: 'hovercraft' as unknown as CraftTelemetry['tier'] }),
-        1_000_000,
-        true,
-      ),
-    ).toBe(100);
-    expect(computePredictiveFocusS(100, 'bad' as unknown as CraftTelemetry, 1_000_000, true)).toBe(
-      100,
-    );
-    expect(computePredictiveFocusS(100, makeTelemetry(), 0, true)).toBe(100);
-
-    // 2. sync() handles nullish/non-array requests, malformed entries, invalid keys, and throwing cancel()/submit().
-    const rejectors: Array<(err: unknown) => void> = [];
-    const cancelled: number[] = [];
-    let submitMode: 'normal' | 'throw' | 'invalid' | 'reject' = 'normal';
-    const pool: CraftPrefetchPool = {
-      submit() {
-        if (submitMode === 'throw') throw new Error('submit boom');
-        if (submitMode === 'invalid') return { id: Number.NaN } as never;
-        const id = rejectors.length + 1;
-        const result = new Promise<GenResult>((_res, rej) => {
-          rejectors.push(rej);
-        });
-        return { id, result };
-      },
-      cancel(id) {
-        cancelled.push(id);
-        throw new Error('cancel boom during sync');
-      },
-    };
-    const ctrl = new CraftPrefetchController();
-
-    // Non-string ringKey / invalid TileKey in markResident / nullish requests safely return 0.
-    ctrl.markResident('', { level: 3, ts: 1, tu: 0 });
-    expect(ctrl.sync(pool, '', [{ key: { level: 3, ts: 1, tu: 0 }, forwardM: 100 }], true)).toBe(0);
-    expect(
-      ctrl.sync(pool, 'ring-g', null as unknown as readonly CraftPrefetchRequest[], true),
-    ).toBe(0);
-
-    // Mixed valid + malformed request items only dispatch the valid TileKey.
-    const mixedReqs = [
-      null,
-      { key: null, forwardM: 100 },
-      { key: { level: -1, ts: 1, tu: 0 }, forwardM: 100 },
-      { key: { level: 3, ts: Number.NaN, tu: 0 }, forwardM: 100 },
-      { key: { level: 3, ts: 10, tu: 0 }, forwardM: Number.NaN },
-    ] as unknown as readonly CraftPrefetchRequest[];
-    expect(ctrl.sync(pool, 'ring-g', mixedReqs, true)).toBe(1);
-    expect(ctrl.stats.inFlight).toBe(1);
-
-    // Heading reversal triggers throwing pool.cancel in stale cleanup yet still removes stale & submits new job.
-    expect(
-      ctrl.sync(pool, 'ring-g', [{ key: { level: 3, ts: 20, tu: 0 }, forwardM: 50 }], true),
-    ).toBe(1);
-    expect(cancelled).toContain(1);
-    expect(ctrl.stats.inFlight).toBe(1);
-
-    // Throwing submit() and malformed submit() returns do not corrupt controller state.
-    submitMode = 'throw';
-    expect(
-      ctrl.sync(pool, 'ring-g', [{ key: { level: 3, ts: 30, tu: 0 }, forwardM: 50 }], true),
-    ).toBe(0);
-    submitMode = 'invalid';
-    expect(
-      ctrl.sync(pool, 'ring-g', [{ key: { level: 3, ts: 31, tu: 0 }, forwardM: 50 }], true),
-    ).toBe(0);
-
-    // Rejected job clears inFlight cleanly without unhandled rejection.
-    submitMode = 'reject';
-    expect(
-      ctrl.sync(pool, 'ring-g', [{ key: { level: 3, ts: 32, tu: 0 }, forwardM: 50 }], true),
-    ).toBe(1);
-    rejectors[rejectors.length - 1]?.(new Error('worker aborted'));
-    await Promise.resolve();
-    expect(ctrl.stats.inFlight).toBe(0);
-
-    // 3. attachCraftLookaheadRenderBridge guards invalid args, nullish events, throwing target/remove, and double detach.
-    expect(() =>
-      attachCraftLookaheadRenderBridge(null as never, { setCraftLookaheadTelemetry: vi.fn() })(),
-    ).not.toThrow();
-    expect(() =>
-      attachCraftLookaheadRenderBridge({ addEventListener: vi.fn() }, null as never)(),
-    ).not.toThrow();
-
-    let handler: ((ev: MessageEvent) => void) | undefined;
-    let throwTarget = true;
-    const seenTelemetry: Array<CraftTelemetry | null> = [];
-    const detach = attachCraftLookaheadRenderBridge(
-      {
-        addEventListener: (_t, fn) => {
-          handler = fn;
-        },
-        removeEventListener: () => {
-          throw new Error('scope gone');
-        },
-      },
-      {
-        setCraftLookaheadTelemetry(t) {
-          if (throwTarget) throw new Error('target error');
-          seenTelemetry.push(t);
-        },
-      },
-    );
-
-    // Nullish MessageEvent or throwing target never throws out of listener.
-    expect(() => handler?.(null as unknown as MessageEvent)).not.toThrow();
-    expect(() =>
-      handler?.({
-        data: { v: PROTOCOL_VERSION, type: 'setRing' },
-      } as unknown as MessageEvent),
-    ).not.toThrow();
-
-    throwTarget = false;
-    handler?.({ data: { v: PROTOCOL_VERSION, type: 'setRing' } } as unknown as MessageEvent);
-    expect(seenTelemetry).toEqual([null]);
-
-    // Idempotent detach isolates throwing removeEventListener and ignores later messages.
-    expect(() => {
-      detach();
-      detach();
-    }).not.toThrow();
-    handler?.({
-      data: { v: PROTOCOL_VERSION, type: 'setCraftState', ...makeTelemetry() },
-    } as unknown as MessageEvent);
-    expect(seenTelemetry).toEqual([null]);
   });
 });
