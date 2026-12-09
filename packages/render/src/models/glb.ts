@@ -1,60 +1,14 @@
 // Runtime glTF 2.0 binary (.glb) reader for the Arcward model subset (#1100,
 // docs/tasks/render-model-reader.md, decision 2026-12-09-own-renderer-for-models).
 // Returns zero-copy TypedArray views directly into `bytes` for tightly packed attribute
-// bufferViews, and rejects everything outside the colour-free runtime subset with clear errors.
-
-// Temporary local mirror of `contract-models` (PR #1089) per AGENTS.md parallel staging rule.
-// Replace with direct `@arcward/core` imports as soon as #1089 merges to `main`.
-export type ModelId = string;
-export type ModelKind = 'prop' | 'ruin' | 'station' | 'craft';
-export interface ModelBounds {
-  min: readonly [number, number, number];
-  max: readonly [number, number, number];
-  radius: number;
-}
-export interface ModelLodRange {
-  firstIndex: number;
-  indexCount: number;
-}
-export interface ModelLod extends ModelLodRange {
-  maxDistanceM: number;
-}
-export const MODEL_MASK_BYTES = 4;
-export const MODEL_VERTEX_LAYOUT = {
-  strideBytes: 24,
-  attributes: [
-    { name: 'position', format: 'float32x3', offset: 0, shaderLocation: 0 },
-    { name: 'normalOct', format: 'snorm16x2', offset: 12, shaderLocation: 1 },
-    { name: 'uv', format: 'unorm16x2', offset: 16, shaderLocation: 2 },
-    { name: 'masks', format: 'unorm8x4', offset: 20, shaderLocation: 3 },
-  ],
-} as const;
-export interface DecodedModel {
-  positions: Float32Array;
-  normalsOct: Int16Array;
-  uvs: Uint16Array;
-  masks: Uint8Array;
-  indices: Uint32Array | Uint16Array;
-  lods: readonly ModelLodRange[];
-  boundsM: ModelBounds;
-}
-export const MODEL_MANIFEST_VERSION = 1;
-export interface ModelEntry {
-  id: ModelId;
-  kind: ModelKind;
-  file: string;
-  bytes: number;
-  vertexCount: number;
-  lods: readonly ModelLod[];
-  boundsM: ModelBounds;
-  materials: readonly string[];
-}
-export interface ModelManifest {
-  version: typeof MODEL_MANIFEST_VERSION;
-  models: readonly ModelEntry[];
-}
-export const MODEL_LOAD_BUDGET_MS = 8;
-export const MODELS_VRAM_BUDGET_MB = 64;
+// bufferViews (and direct zero-copy interleaved vertex bytes for `tools/models` stride-24
+// files), rejecting everything outside the colour-free runtime subset with clear errors.
+import {
+  type DecodedModel,
+  MODEL_MASK_BYTES,
+  MODEL_VERTEX_LAYOUT,
+  type ModelLodRange,
+} from '@arcward/core';
 
 const GLB_MAGIC = 0x46546c67; // 'glTF'
 const GLB_VERSION = 2;
@@ -88,20 +42,29 @@ interface GlbPrimitive {
   attributes?: unknown;
   indices?: unknown;
   mode?: unknown;
+  material?: unknown;
   extras?: unknown;
 }
 interface GlbDocument {
   asset?: { version?: unknown };
   extensionsRequired?: unknown;
+  materials?: unknown;
   textures?: unknown;
   images?: unknown;
   samplers?: unknown;
   skins?: unknown;
   animations?: unknown;
+  cameras?: unknown;
   buffers?: unknown;
   bufferViews?: unknown;
   accessors?: unknown;
   meshes?: unknown;
+}
+
+export interface DecodedModelWithLayout {
+  readonly model: DecodedModel;
+  /** Zero-copy view of `bufferView 0` when already interleaved to `MODEL_VERTEX_LAYOUT` (24 B/v). */
+  readonly interleavedVertexBytes: Uint8Array<ArrayBuffer> | null;
 }
 
 const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
@@ -209,12 +172,22 @@ function rejectNonEmptyArray(field: unknown, label: string): void {
   }
 }
 
+function extractExtrasLods(firstPrim: GlbPrimitive, mesh0: { extras?: unknown }): unknown {
+  const meshExtras = mesh0.extras as { arcward?: { lods?: unknown }; lods?: unknown } | undefined;
+  const primExtras = firstPrim.extras as
+    | { arcward?: { lods?: unknown }; lods?: unknown }
+    | undefined;
+  return (
+    meshExtras?.arcward?.lods ?? primExtras?.arcward?.lods ?? primExtras?.lods ?? meshExtras?.lods
+  );
+}
+
 /**
- * Decodes a runtime Arcward `.glb` file into TypedArray views into `bytes` (zero-copy when
- * attributes are tightly packed). Throws a descriptive `Error` for any container error or
- * glTF feature outside the colour-free runtime subset.
+ * Decodes a runtime Arcward `.glb` file and also returns a zero-copy `interleavedVertexBytes`
+ * slice when `bufferView 0` is already packed to `MODEL_VERTEX_LAYOUT` (used by `createModelStore`
+ * to upload directly to the GPU without re-interleaving).
  */
-export function readModelGlb(bytes: ArrayBuffer): DecodedModel {
+export function readModelGlbWithLayout(bytes: ArrayBuffer): DecodedModelWithLayout {
   if (!(bytes instanceof ArrayBuffer)) {
     throw new Error('model glb: input must be an ArrayBuffer');
   }
@@ -277,11 +250,13 @@ export function readModelGlb(bytes: ArrayBuffer): DecodedModel {
   }
 
   rejectNonEmptyArray(doc.extensionsRequired, 'extensionsRequired');
+  rejectNonEmptyArray(doc.materials, 'materials');
   rejectNonEmptyArray(doc.textures, 'textures');
   rejectNonEmptyArray(doc.images, 'images');
   rejectNonEmptyArray(doc.samplers, 'samplers');
   rejectNonEmptyArray(doc.skins, 'skins');
   rejectNonEmptyArray(doc.animations, 'animations');
+  rejectNonEmptyArray(doc.cameras, 'cameras');
 
   if (!Array.isArray(doc.buffers) || doc.buffers.length !== 1) {
     throw new Error('model glb: runtime subset requires exactly one BIN buffer');
@@ -309,6 +284,9 @@ export function readModelGlb(bytes: ArrayBuffer): DecodedModel {
   const firstPrim = primitives[0];
   if (!firstPrim || typeof firstPrim !== 'object') {
     throw new Error('model glb: invalid primitive[0]');
+  }
+  if (firstPrim.material !== undefined) {
+    throw new Error('model glb: primitive materials are not supported in the runtime subset');
   }
   if (firstPrim.mode !== undefined && firstPrim.mode !== MODE_TRIANGLES) {
     throw new Error(
@@ -418,6 +396,7 @@ export function readModelGlb(bytes: ArrayBuffer): DecodedModel {
   let normalsOct: Int16Array;
   let uvs: Uint16Array;
   let masks: Uint8Array;
+  let interleavedVertexBytes: Uint8Array<ArrayBuffer> | null = null;
 
   if (isTight) {
     // Zero-copy views directly into the input ArrayBuffer.
@@ -441,6 +420,7 @@ export function readModelGlb(bytes: ArrayBuffer): DecodedModel {
         `model glb: vertex attributes must be tightly packed or interleaved with MODEL_VERTEX_LAYOUT stride ${stride}`,
       );
     }
+    interleavedVertexBytes = new Uint8Array(bytes, posSpan.absOffset, vertexCount * stride);
     positions = new Float32Array(vertexCount * 3);
     normalsOct = new Int16Array(vertexCount * 2);
     uvs = new Uint16Array(vertexCount * 2);
@@ -520,18 +500,23 @@ export function readModelGlb(bytes: ArrayBuffer): DecodedModel {
     if (idxSpan.count % 3 !== 0) {
       throw new Error(`model glb: index count ${idxSpan.count} is not a multiple of 3`);
     }
-    indices = isU32
-      ? new Uint32Array(bytes, idxSpan.absOffset, idxSpan.count)
-      : new Uint16Array(bytes, idxSpan.absOffset, idxSpan.count);
-    void elemBytes;
 
-    const rawExtras =
-      (firstPrim.extras as { lods?: unknown } | undefined)?.lods ??
-      (mesh0.extras as { lods?: unknown } | undefined)?.lods;
+    const rawExtras = extractExtrasLods(firstPrim, mesh0);
     if (rawExtras !== undefined) {
       if (!Array.isArray(rawExtras) || rawExtras.length === 0) {
         throw new Error('model glb: extras.lods must be a non-empty array');
       }
+      // `tools/models` packs all LODs contiguously into the index bufferView while primitive[0]
+      // points at LOD 0 so standard glTF viewers render the finest mesh. Expose the full index
+      // bufferView zero-copy so every LOD range indexes directly into `indices`.
+      const bvAbsOffset = binOffset + idxSpan.bvByteOffset;
+      if (bvAbsOffset % elemBytes !== 0 || idxSpan.bvByteLength % elemBytes !== 0) {
+        throw new Error('model glb: index bufferView is misaligned for index component type');
+      }
+      const totalIndices = idxSpan.bvByteLength / elemBytes;
+      indices = isU32
+        ? new Uint32Array(bytes, bvAbsOffset, totalIndices)
+        : new Uint16Array(bytes, bvAbsOffset, totalIndices);
       lods = rawExtras.map((entry, idx) => {
         const e = entry as { firstIndex?: unknown; indexCount?: unknown } | undefined;
         if (!e || !isNonNegInt(e.firstIndex) || !isNonNegInt(e.indexCount)) {
@@ -547,6 +532,9 @@ export function readModelGlb(bytes: ArrayBuffer): DecodedModel {
         return { firstIndex: e.firstIndex, indexCount: e.indexCount };
       });
     } else {
+      indices = isU32
+        ? new Uint32Array(bytes, idxSpan.absOffset, idxSpan.count)
+        : new Uint16Array(bytes, idxSpan.absOffset, idxSpan.count);
       lods = [{ firstIndex: 0, indexCount: indices.length }];
     }
   } else {
@@ -560,6 +548,9 @@ export function readModelGlb(bytes: ArrayBuffer): DecodedModel {
       const prim = primitives[p];
       if (!prim || typeof prim !== 'object') {
         throw new Error(`model glb: invalid primitive[${p}]`);
+      }
+      if (prim.material !== undefined) {
+        throw new Error(`model glb: primitive[${p}] material is not supported in runtime subset`);
       }
       if (prim.mode !== undefined && prim.mode !== MODE_TRIANGLES) {
         throw new Error(`model glb: primitive[${p}] must use triangle list mode (4)`);
@@ -633,16 +624,28 @@ export function readModelGlb(bytes: ArrayBuffer): DecodedModel {
   }
 
   return {
-    positions,
-    normalsOct,
-    uvs,
-    masks,
-    indices,
-    lods,
-    boundsM: {
-      min: [minX, minY, minZ],
-      max: [maxX, maxY, maxZ],
-      radius: Math.sqrt(maxR2),
+    model: {
+      positions,
+      normalsOct,
+      uvs,
+      masks,
+      indices,
+      lods,
+      boundsM: {
+        min: [minX, minY, minZ],
+        max: [maxX, maxY, maxZ],
+        radius: Math.sqrt(maxR2),
+      },
     },
+    interleavedVertexBytes,
   };
+}
+
+/**
+ * Decodes a runtime Arcward `.glb` file into TypedArray views into `bytes` (zero-copy when
+ * attributes are tightly packed). Throws a descriptive `Error` for any container error or
+ * glTF feature outside the colour-free runtime subset.
+ */
+export function readModelGlb(bytes: ArrayBuffer): DecodedModel {
+  return readModelGlbWithLayout(bytes).model;
 }

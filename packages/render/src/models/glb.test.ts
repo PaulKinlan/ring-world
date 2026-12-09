@@ -1,6 +1,7 @@
+import { BUDGETS, MODEL_VERTEX_LAYOUT } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
-import { MODEL_LOAD_BUDGET_MS, MODEL_VERTEX_LAYOUT, readModelGlb } from './glb.ts';
+import { readModelGlb, readModelGlbWithLayout } from './glb.ts';
 
 const GLB_MAGIC = 0x46546c67;
 const GLB_VERSION = 2;
@@ -48,6 +49,7 @@ interface BuildMeshOpts {
   interleaved?: boolean;
   lods?: ReadonlyArray<{ firstIndex: number; indexCount: number }>;
   multiPrimitiveLods?: boolean;
+  arcwardMeshLods?: boolean;
   mutateJson?: (doc: Record<string, unknown>) => void;
   trailing?: Uint8Array;
 }
@@ -182,7 +184,23 @@ function buildRuntimeGlb(opts: BuildMeshOpts): ArrayBuffer {
   const baseAttrs = { POSITION: 0, _NORMAL_OCT: 1, TEXCOORD_0: 2, _MASKS: 3 };
   let primitives: Array<Record<string, unknown>>;
 
-  if (opts.multiPrimitiveLods && opts.lods && opts.lods.length > 0) {
+  const meshExtras: Record<string, unknown> = {};
+  if (opts.arcwardMeshLods && opts.lods && opts.lods.length > 0) {
+    // Matches `tools/models` (`encodeModelGlb`): one index accessor per LOD in bufferView 1,
+    // primitive[0] draws LOD 0, and `meshes[0].extras.arcward.lods` lists all LOD ranges.
+    const lod0Acc = accessors.length;
+    for (const lod of opts.lods) {
+      accessors.push({
+        bufferView: idxBv,
+        byteOffset: lod.firstIndex * indexElemBytes,
+        componentType: indexCompType,
+        count: lod.indexCount,
+        type: 'SCALAR',
+      });
+    }
+    primitives = [{ attributes: baseAttrs, indices: lod0Acc, mode: 4 }];
+    meshExtras.arcward = { lods: opts.lods };
+  } else if (opts.multiPrimitiveLods && opts.lods && opts.lods.length > 0) {
     primitives = opts.lods.map((lod) => {
       const accIdx = accessors.length;
       accessors.push({
@@ -212,12 +230,15 @@ function buildRuntimeGlb(opts: BuildMeshOpts): ArrayBuffer {
     bin.set(chunks[i] as Uint8Array, offsets[i] as number);
   }
 
+  const meshEntry: Record<string, unknown> = { primitives };
+  if (Object.keys(meshExtras).length > 0) meshEntry.extras = meshExtras;
+
   const doc: Record<string, unknown> = {
     asset: { version: '2.0' },
     buffers: [{ byteLength: bin.byteLength }],
     bufferViews,
     accessors,
-    meshes: [{ primitives }],
+    meshes: [meshEntry],
   };
   opts.mutateJson?.(doc);
   return packGlb(doc, bin, opts.trailing);
@@ -286,6 +307,21 @@ describe('readModelGlb (#1100)', () => {
     const decodedExtras = readModelGlb(extrasBytes);
     expect(decodedExtras.positions.buffer).toBe(extrasBytes);
     expect(decodedExtras.lods).toEqual(lods);
+
+    // Exact `tools/models` (`encodeModelGlb`) format: interleaved stride-24 bufferView 0,
+    // full multi-LOD bufferView 1, primitive[0] pointing at LOD 0, and `meshes[0].extras.arcward.lods`.
+    const toolsFormatBytes = buildRuntimeGlb({
+      ...base,
+      indices: multiIndices,
+      interleaved: true,
+      lods,
+      arcwardMeshLods: true,
+    });
+    const withLayout = readModelGlbWithLayout(toolsFormatBytes);
+    expect(withLayout.interleavedVertexBytes?.buffer).toBe(toolsFormatBytes);
+    expect(withLayout.model.indices.buffer).toBe(toolsFormatBytes);
+    expect(withLayout.model.indices.length).toBe(multiIndices.length);
+    expect(withLayout.model.lods).toEqual(lods);
   });
 
   it('rejects malformed containers and features outside the runtime subset with clear errors', () => {
@@ -315,6 +351,14 @@ describe('readModelGlb (#1100)', () => {
       },
     });
     expect(() => readModelGlb(withColor)).toThrow(/colour|color/i);
+
+    const withMaterial = buildRuntimeGlb({
+      ...makeSampleTriangle(),
+      mutateJson: (doc) => {
+        doc.materials = [{ name: 'baked' }];
+      },
+    });
+    expect(() => readModelGlb(withMaterial)).toThrow(/material/i);
 
     const withTexture = buildRuntimeGlb({
       ...makeSampleTriangle(),
@@ -435,9 +479,9 @@ describe('readModelGlb (#1100)', () => {
       expect(out.positions.buffer).toBe(bytes);
     });
     console.info(
-      `[render-model-reader] 40k-tri decode: raw=${m.ms.toFixed(3)} ms, norm=${m.normalisedMs.toFixed(3)} ms (runner=${m.runnerFactor.toFixed(2)}x, budget=${MODEL_LOAD_BUDGET_MS} ms)`,
+      `[render-model-reader] 40k-tri decode: raw=${m.ms.toFixed(3)} ms, norm=${m.normalisedMs.toFixed(3)} ms (runner=${m.runnerFactor.toFixed(2)}x, budget=${BUDGETS.modelLoadMs} ms)`,
     );
-    // Real budget: MODEL_LOAD_BUDGET_MS = 8 ms; CI limit: 10x calibrated (Rule 9).
-    expect(m.normalisedMs).toBeLessThan(MODEL_LOAD_BUDGET_MS * 10);
+    // Real budget: BUDGETS.modelLoadMs = 8 ms; CI limit: 10x calibrated (Rule 9).
+    expect(m.normalisedMs).toBeLessThan(BUDGETS.modelLoadMs * 10);
   });
 });

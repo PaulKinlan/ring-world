@@ -1,19 +1,20 @@
 // Byte-capped GPU model store for the render worker (#1100, docs/tasks/render-model-reader.md).
-// Deduplicates concurrent fetches, packs vertices to MODEL_VERTEX_LAYOUT (24 bytes/vertex),
-// evicts least-recently-used models within BUDGETS.modelsVramMb, releases everything on device
-// loss or destroy(), and keeps get(id, lod) strictly allocation-free.
-import { obs } from '@arcward/obs';
+// Deduplicates concurrent fetches, uploads MODEL_VERTEX_LAYOUT (24 bytes/vertex) zero-copy when
+// already interleaved (or packs tightly separated streams), evicts least-recently-used models
+// within BUDGETS.modelsVramMb, releases everything on device loss or destroy(), and keeps
+// get(id, lod) strictly allocation-free.
 import {
+  BUDGETS,
   type DecodedModel,
   MODEL_VERTEX_LAYOUT,
-  MODELS_VRAM_BUDGET_MB,
   type ModelBounds,
   type ModelEntry,
   type ModelId,
   type ModelLodRange,
   type ModelManifest,
-  readModelGlb,
-} from './glb.ts';
+} from '@arcward/core';
+import { obs } from '@arcward/obs';
+import { readModelGlbWithLayout } from './glb.ts';
 
 export type FetchModelBytes = (file: string, entry: ModelEntry) => Promise<ArrayBuffer>;
 
@@ -65,13 +66,13 @@ interface ResidentModel {
 }
 
 const MIB = 1024 * 1024;
-const DEFAULT_MAX_BYTES = MODELS_VRAM_BUDGET_MB * MIB;
+const DEFAULT_MAX_BYTES = BUDGETS.modelsVramMb * MIB;
 
 function align4(n: number): number {
   return (n + 3) & ~3;
 }
 
-function packInterleavedVertices(model: DecodedModel): ArrayBuffer {
+function packInterleavedVertices(model: DecodedModel): Uint8Array<ArrayBuffer> {
   const vertexCount = model.positions.length / 3;
   const stride = MODEL_VERTEX_LAYOUT.strideBytes;
   const out = new ArrayBuffer(vertexCount * stride);
@@ -99,7 +100,7 @@ function packInterleavedVertices(model: DecodedModel): ArrayBuffer {
     u8[base + 22] = masks[p4 + 2] as number;
     u8[base + 23] = masks[p4 + 3] as number;
   }
-  return out;
+  return u8;
 }
 
 function padIndexBytes(indices: Uint16Array | Uint32Array): Uint8Array<ArrayBuffer> {
@@ -192,7 +193,11 @@ export function createModelStore(
     return residentBytes + neededBytes <= maxBytes;
   };
 
-  const uploadDecoded = (id: ModelId, decoded: DecodedModel): ResidentModel | undefined => {
+  const uploadDecoded = (
+    id: ModelId,
+    decoded: DecodedModel,
+    interleavedVertexBytes: Uint8Array<ArrayBuffer> | null,
+  ): ResidentModel | undefined => {
     const vertexCount = decoded.positions.length / 3;
     const vertexBytes = vertexCount * MODEL_VERTEX_LAYOUT.strideBytes;
     const indexBytes = align4(decoded.indices.byteLength);
@@ -201,7 +206,7 @@ export function createModelStore(
       return undefined;
     }
 
-    const packedVerts = packInterleavedVertices(decoded);
+    const vertexSrc = interleavedVertexBytes ?? packInterleavedVertices(decoded);
     const indexSrc = padIndexBytes(decoded.indices);
     const indexFormat: GPUIndexFormat =
       decoded.indices instanceof Uint32Array ? 'uint32' : 'uint16';
@@ -214,7 +219,7 @@ export function createModelStore(
         size: vertexBytes,
         usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
       });
-      device.queue.writeBuffer(vertexBuffer, 0, packedVerts);
+      device.queue.writeBuffer(vertexBuffer, 0, vertexSrc);
 
       indexBuffer = device.createBuffer({
         label: `models.index.${id}`,
@@ -267,9 +272,9 @@ export function createModelStore(
         const raw = await fetchBytes(entry.file, entry);
         if (destroyed || myGen !== gen) return undefined;
         const t0 = performance.now();
-        const decoded = readModelGlb(raw);
+        const { model, interleavedVertexBytes } = readModelGlbWithLayout(raw);
         if (destroyed || myGen !== gen) return undefined;
-        const rec = uploadDecoded(entry.id, decoded);
+        const rec = uploadDecoded(entry.id, model, interleavedVertexBytes);
         loadHist.add(performance.now() - t0);
         return rec;
       } catch (err) {

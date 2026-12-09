@@ -1,5 +1,5 @@
+import { MODEL_MANIFEST_VERSION, MODEL_VERTEX_LAYOUT, type ModelManifest } from '@arcward/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { MODEL_MANIFEST_VERSION, MODEL_VERTEX_LAYOUT, type ModelManifest } from './glb.ts';
 import { createModelStore } from './store.ts';
 
 function align4(n: number): number {
