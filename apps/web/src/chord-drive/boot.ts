@@ -43,7 +43,12 @@ import {
 } from '@arcward/ui';
 import { type RingContext, ringContext, sampleCoarse } from '@arcward/worldgen';
 import type { App, AppRingUpdate } from '../app.ts';
-import { subscribeCraftTelemetry } from '../craft/bridge.ts';
+import {
+  clearCraftTelemetry,
+  craftUiApi,
+  publishCraftTelemetry,
+  subscribeCraftTelemetry,
+} from '../craft/bridge.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { intersectArchCylinder, pointerRayDir } from '../quick-jump/target.ts';
 import { sectorOf } from '../world.ts';
@@ -342,6 +347,8 @@ export function attachChordDrive(
   let lastFlightTelemetrySentMs = -Infinity;
   let rafId = 0;
   let lastFrameMs = 0;
+  let renderFxOwned = false;
+  let publishingChordTelemetry = false;
 
   const getContext = (spec: RingSpec): RingContext | null => {
     if (opts.getGroundHeightM) return null;
@@ -380,13 +387,12 @@ export function attachChordDrive(
   };
 
   const syncRenderCraftFx = (inFlight: boolean): void => {
-    if (!app.render) return;
+    const hasRegisteredCraftBridge = Boolean(craftUiApi(app as App).setCraftTier);
     if (inFlight) {
+      renderFxOwned = true;
       const speedMps = Math.hypot(chordState.velS, chordState.velU, chordState.velH);
-      app.render.send({
-        v: PROTOCOL_VERSION,
-        type: 'setCraftState',
-        tier: 'ship',
+      const telemetry = {
+        tier: 'ship' as const,
         mounted: true,
         speedMps,
         velS: chordState.velS,
@@ -401,27 +407,44 @@ export function attachChordDrive(
         effectiveG: chordState.effectiveG,
         rollRad: 0,
         reducedMotion: latestReducedMotion,
-      });
-    } else if (!craftBridgeSeen || latestCraftTier !== 'ship') {
-      app.render.send({
-        v: PROTOCOL_VERSION,
-        type: 'setCraftState',
-        tier: 'none',
-        mounted: false,
-        speedMps: 0,
-        velS: 0,
-        velU: 0,
-        velH: 0,
-        altAglM: 0,
-        energy: 1,
-        boostActive: false,
-        overWater: false,
-        grounded: true,
-        airDensity: 1,
-        effectiveG: activeSpec?.gravityG ?? 1,
-        rollRad: 0,
-        reducedMotion: latestReducedMotion,
-      });
+      };
+      publishingChordTelemetry = true;
+      try {
+        publishCraftTelemetry(app as App, telemetry);
+      } finally {
+        publishingChordTelemetry = false;
+      }
+      if (!hasRegisteredCraftBridge) {
+        app.render?.send({
+          v: PROTOCOL_VERSION,
+          type: 'setCraftState',
+          ...telemetry,
+        });
+      }
+    } else if (renderFxOwned) {
+      renderFxOwned = false;
+      if (!craftBridgeSeen || latestCraftTier !== 'ship') {
+        clearCraftTelemetry(app as App);
+        app.render?.send({
+          v: PROTOCOL_VERSION,
+          type: 'setCraftState',
+          tier: 'none',
+          mounted: false,
+          speedMps: 0,
+          velS: 0,
+          velU: 0,
+          velH: 0,
+          altAglM: 0,
+          energy: 1,
+          boostActive: false,
+          overWater: false,
+          grounded: true,
+          airDensity: 1,
+          effectiveG: activeSpec?.gravityG ?? 1,
+          rollRad: 0,
+          reducedMotion: latestReducedMotion,
+        });
+      }
     }
   };
 
@@ -701,9 +724,9 @@ export function attachChordDrive(
       spec.circumferenceM,
       armedTarget.groundH,
     );
-    chordState.velS = latestCraftVelS;
-    chordState.velU = latestCraftVelU;
-    chordState.velH = latestCraftVelH;
+    chordState.velS = Number.isFinite(latestCraftVelS) ? latestCraftVelS : 0;
+    chordState.velU = Number.isFinite(latestCraftVelU) ? latestCraftVelU : 0;
+    chordState.velH = Number.isFinite(latestCraftVelH) ? latestCraftVelH : 0;
     engageChordDrive(spec, chordState, scratchPlan, armedTarget.groundH);
     if (!isInActiveFlight()) return false;
 
@@ -737,7 +760,11 @@ export function attachChordDrive(
     if (shouldIgnoreChordHotkey(ke, doc)) return;
 
     if (ke.code === CHORD_DRIVE_TARGET_KEY) {
-      if (isInActiveFlight()) return;
+      if (isInActiveFlight()) {
+        // Consume KeyG mid-flight so the UI overlay cannot dismount the Ship during chord flight.
+        ke.preventDefault();
+        return;
+      }
       const spec = activeSpec;
       const pose = readPose();
       if (!spec || !pose) return;
@@ -792,12 +819,13 @@ export function attachChordDrive(
   };
 
   const offCraftTelemetry = subscribeCraftTelemetry(app as App, (t) => {
+    if (publishingChordTelemetry) return;
     craftBridgeSeen = true;
     latestCraftTier = t.tier;
-    latestCraftVelS = t.velS;
-    latestCraftVelU = t.velU;
-    latestCraftVelH = t.velH;
-    latestCraftEffectiveG = t.effectiveG;
+    latestCraftVelS = Number.isFinite(t.velS) ? t.velS : 0;
+    latestCraftVelU = Number.isFinite(t.velU) ? t.velU : 0;
+    latestCraftVelH = Number.isFinite(t.velH) ? t.velH : 0;
+    latestCraftEffectiveG = Number.isFinite(t.effectiveG) ? t.effectiveG : undefined;
     latestReducedMotion = t.reducedMotion;
   });
 
@@ -809,9 +837,18 @@ export function attachChordDrive(
 
   const offRingChange = app.onRingChange?.((next: AppRingUpdate) => {
     if (stopped) return;
-    if (isInActiveFlight()) {
+    const wasInFlight = isInActiveFlight();
+    if (wasInFlight) {
       abortChordDrive(chordState, chordState);
       stopFlightLoop();
+    }
+    currentSimMode = next.mode;
+    latestCraftTier = 'none';
+    latestCraftVelS = 0;
+    latestCraftVelU = 0;
+    latestCraftVelH = 0;
+    latestCraftEffectiveG = undefined;
+    if (wasInFlight) {
       syncRenderCraftFx(false);
     }
     activeSpec = next.spec;
@@ -857,6 +894,7 @@ export function attachChordDrive(
     stepFrame,
     stop() {
       if (stopped) return;
+      const wasInFlight = isInActiveFlight();
       stopped = true;
       clearInterval(pollTimer);
       stopFlightLoop();
@@ -866,6 +904,14 @@ export function attachChordDrive(
       doc?.removeEventListener('keydown', onKeyDown, true);
       doc?.removeEventListener(CHORD_DRIVE_READY_EVENT, onReady);
       doc?.removeEventListener(CHORD_DRIVE_ACTION_EVENT, onAction);
+      if (wasInFlight) {
+        abortChordDrive(chordState, chordState);
+        if (craftBridgeSeen && latestCraftTier === 'ship') {
+          currentSimMode = 'walk';
+          app.sim?.send({ v: PROTOCOL_VERSION, type: 'setMode', mode: 'walk' });
+          app.sim?.send({ v: PROTOCOL_VERSION, type: 'setCraftTier', tier: 'ship' });
+        }
+      }
       syncRenderCraftFx(false);
       armedTarget = null;
       armedPreview = [];

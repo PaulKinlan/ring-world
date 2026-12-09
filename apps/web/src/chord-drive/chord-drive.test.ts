@@ -19,7 +19,18 @@ import {
 import { CHORD_DRIVE_EVENT, type ChordDriveHudDetail } from '@arcward/ui';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate, AppViewSnapshot, LiveViewPose } from '../app.ts';
-import { attachChordDrive, buildChordPreviewPoints, resolveChordAimTarget } from './boot.ts';
+import {
+  publishCraftTelemetry,
+  readLatestCraftTelemetry,
+  registerCraftBridge,
+  subscribeCraftTelemetry,
+} from '../craft/bridge.ts';
+import {
+  attachChordDrive,
+  buildChordPreviewPoints,
+  CHORD_DRIVE_TARGET_KEY,
+  resolveChordAimTarget,
+} from './boot.ts';
 
 function makeSpec(id: 'small' | 'tuned' | 'great'): RingSpec {
   const o = presets[id];
@@ -287,5 +298,202 @@ describe('chord-drive controller (Node)', () => {
     );
     expect(perCallMs).toBeLessThan(0.05 * 10);
     ctrl.stop();
+  });
+
+  it('publishes live chord telemetry to craft/audio bridge without double render send, preserves idle Flycycle FX on stop, resets craft state on ring swap, and blocks mid-flight KeyG (#1468)', () => {
+    const spec = makeSpec('small');
+    const airTop = craftAirThicknessM(spec);
+    let currentPos: RingPos = fromAbsS(100_000, spec.circumferenceM, 0, airTop + 1_500);
+    let currentMode: 'walk' | 'fly' = 'walk';
+    let ringChangeCb: ((next: AppRingUpdate) => void) | undefined;
+
+    const simMsgs: MainToSim[] = [];
+    const renderMsgs: MainToRender[] = [];
+    const doc = new MockEventTarget();
+    (doc as unknown as Record<string, unknown>).documentElement = {
+      classList: { contains: () => false },
+    };
+    (doc as unknown as Record<string, unknown>).querySelector = () => null;
+    (doc as unknown as Record<string, unknown>).activeElement = null;
+
+    const app: Pick<
+      App,
+      'spec' | 'sim' | 'render' | 'readLiveView' | 'readCurrentView' | 'onRingChange'
+    > = {
+      spec,
+      sim: {
+        send(m: MainToSim) {
+          simMsgs.push(m);
+          if (m.type === 'teleport') currentPos = { ...m.pos };
+          else if (m.type === 'setMode') currentMode = m.mode;
+        },
+        on() {
+          return () => {};
+        },
+      } as unknown as App['sim'],
+      render: {
+        send(m: MainToRender) {
+          renderMsgs.push(m);
+        },
+        on() {
+          return () => {};
+        },
+      } as unknown as App['render'],
+      readLiveView: (): LiveViewPose => ({ tick: 1, pos: currentPos, look: [0, 0.15] }),
+      readCurrentView: (): AppViewSnapshot => ({
+        pos: currentPos,
+        look: [0, 0.15],
+        timeS: 0,
+        mode: currentMode,
+      }),
+      onRingChange(cb) {
+        ringChangeCb = cb;
+        return () => {
+          ringChangeCb = undefined;
+        };
+      },
+    };
+
+    const unregisterCraft = registerCraftBridge(app as App, {
+      setCraftTier: () => {},
+      setCraftReducedMotion: () => {},
+    });
+
+    // 1. Stopping Chord Drive while idle on a Flycycle MUST NOT wipe out Flycycle render FX.
+    publishCraftTelemetry(app as App, {
+      tier: 'flycycle',
+      mounted: true,
+      speedMps: 65,
+      velS: 65,
+      velU: 0,
+      velH: 0,
+      altAglM: 3,
+      energy: 0.9,
+      boostActive: false,
+      overWater: false,
+      grounded: false,
+      airDensity: 1,
+      effectiveG: 1,
+      rollRad: 0.05,
+      reducedMotion: false,
+    });
+    renderMsgs.length = 0;
+
+    const idleCtrl = attachChordDrive(app, {
+      doc: doc as unknown as Document,
+      win: new MockEventTarget() as unknown as Window,
+      pollMs: 60_000,
+      getGroundHeightM: () => 0,
+      getSectorName: () => 'sector-a',
+    });
+    idleCtrl.stop();
+    expect(renderMsgs.filter((m) => m.type === 'setCraftState')).toHaveLength(0);
+    expect(readLatestCraftTelemetry(app as App)?.tier).toBe('flycycle');
+
+    // 2. Active flight publishes live telemetry to subscribers (audio-soundscape / craft audio / HUD)
+    // and sends exactly ONE setCraftState per frame to app.render (no duplicate send).
+    const seenTelemetry: Array<{ tier: string; boostActive: boolean; airDensity: number }> = [];
+    const offSub = subscribeCraftTelemetry(app as App, (t) => {
+      seenTelemetry.push({ tier: t.tier, boostActive: t.boostActive, airDensity: t.airDensity });
+    });
+
+    publishCraftTelemetry(app as App, {
+      tier: 'ship',
+      mounted: true,
+      speedMps: 450,
+      velS: 450,
+      velU: 0,
+      velH: 20,
+      altAglM: airTop + 1_500,
+      energy: 0.8,
+      boostActive: false,
+      overWater: false,
+      grounded: false,
+      airDensity: 0,
+      effectiveG: 0.9,
+      rollRad: 0,
+      reducedMotion: false,
+    });
+
+    const ctrl = attachChordDrive(app, {
+      doc: doc as unknown as Document,
+      win: new MockEventTarget() as unknown as Window,
+      pollMs: 60_000,
+      getGroundHeightM: () => 0,
+      getSectorName: () => 'sector-b',
+    });
+    seenTelemetry.length = 0;
+    renderMsgs.length = 0;
+    expect(ctrl.lockTarget()?.valid).toBe(true);
+    expect(ctrl.engage()).toBe(true);
+    expect(ctrl.phase).toBe('climb');
+    expect(seenTelemetry.some((t) => t.tier === 'ship' && t.boostActive === true)).toBe(true);
+    expect(readLatestCraftTelemetry(app as App)?.mounted).toBe(true);
+    expect(renderMsgs.filter((m) => m.type === 'setCraftState')).toHaveLength(1);
+
+    // 3. Pressing KeyG mid-flight MUST call preventDefault() so UI overlay cannot dismount the Ship.
+    let prevented = false;
+    doc.dispatchEvent({
+      type: 'keydown',
+      code: CHORD_DRIVE_TARGET_KEY,
+      defaultPrevented: false,
+      repeat: false,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      shiftKey: false,
+      target: null,
+      preventDefault() {
+        prevented = true;
+      },
+    } as unknown as Event);
+    expect(prevented).toBe(true);
+
+    // 4. Ring swap resets stale Ship craft state so new ring in walk mode requires fresh Ship mount.
+    const tuned = makeSpec('tuned');
+    const tunedAirTop = craftAirThicknessM(tuned);
+    currentPos = fromAbsS(0, tuned.circumferenceM, 0, tunedAirTop + 2_000);
+    currentMode = 'walk';
+    ringChangeCb?.({
+      spec: tuned,
+      address: { ring: tuned.name, overrides: { ringClass: 'tuned' }, flags: ['chord-drive'] },
+      spawn: currentPos,
+      look: [0, 0],
+      timeS: 0,
+      mode: 'walk',
+      fromClass: 'small',
+      toClass: 'tuned',
+      keepView: false,
+    });
+    expect(readLatestCraftTelemetry(app as App)).toBeUndefined();
+    expect(ctrl.phase).toBe('locked');
+
+    // 5. Stopping mid-flight restores sim walk/ship mode cleanly so sim is never stuck in 'fly'.
+    publishCraftTelemetry(app as App, {
+      tier: 'ship',
+      mounted: true,
+      speedMps: 200,
+      velS: 200,
+      velU: 0,
+      velH: 0,
+      altAglM: tunedAirTop + 2_000,
+      energy: 1,
+      boostActive: false,
+      overWater: false,
+      grounded: false,
+      airDensity: 0,
+      effectiveG: 1,
+      rollRad: 0,
+      reducedMotion: false,
+    });
+    expect(ctrl.lockTarget()?.valid).toBe(true);
+    expect(ctrl.engage()).toBe(true);
+    simMsgs.length = 0;
+    ctrl.stop();
+    expect(simMsgs).toContainEqual(expect.objectContaining({ type: 'setMode', mode: 'walk' }));
+    expect(simMsgs).toContainEqual(expect.objectContaining({ type: 'setCraftTier', tier: 'ship' }));
+
+    offSub();
+    unregisterCraft();
   });
 });
