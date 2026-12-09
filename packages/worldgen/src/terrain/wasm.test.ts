@@ -1,0 +1,197 @@
+// Bit-exact parity and @arcward/perfkit measureBudget speedup verification for the
+// hand-written WAT terrain tile kernel (issue #1096).
+import { BUDGETS, type TileData, type TileKey, tilesAround } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
+import { presets, ringSpecFromName } from '@arcward/ringspec';
+import { describe, expect, it } from 'vitest';
+import { provinceBlendAt, ringContext } from '../context/ring-context.ts';
+import { generateTile, generateTileTs } from './tile.ts';
+import { getTerrainKernelWasmBytes, isTerrainWasmAvailable } from './wasm/runtime.ts';
+
+function assertTilesBitExact(wasm: TileData, ts: TileData, label: string): void {
+  expect(wasm.ringKey, `${label}: ringKey`).toBe(ts.ringKey);
+  expect(Object.is(wasm.minH, ts.minH), `${label}: minH ${wasm.minH} vs ${ts.minH}`).toBe(true);
+  expect(Object.is(wasm.maxH, ts.maxH), `${label}: maxH ${wasm.maxH} vs ${ts.maxH}`).toBe(true);
+
+  const wBits = new Int32Array(wasm.heights.buffer, wasm.heights.byteOffset, wasm.heights.length);
+  const tBits = new Int32Array(ts.heights.buffer, ts.heights.byteOffset, ts.heights.length);
+  for (let i = 0; i < wBits.length; i++) {
+    const wb = wBits[i] ?? 0;
+    const tb = tBits[i] ?? 0;
+    if (wb !== tb) {
+      throw new Error(
+        `${label}: height mismatch at sample ${i}: wasm=${wasm.heights[i]} (0x${(wb >>> 0).toString(16)}) vs ts=${ts.heights[i]} (0x${(tb >>> 0).toString(16)})`,
+      );
+    }
+  }
+
+  for (let i = 0; i < wasm.material.length; i++) {
+    if (wasm.material[i] !== ts.material[i]) {
+      throw new Error(
+        `${label}: material mismatch at sample ${i}: wasm=${wasm.material[i]} vs ts=${ts.material[i]}`,
+      );
+    }
+  }
+
+  expect(wasm.waterKind === undefined, `${label}: waterKind presence`).toBe(
+    ts.waterKind === undefined,
+  );
+  if (wasm.waterKind && ts.waterKind) {
+    expect(wasm.waterKind).toEqual(ts.waterKind);
+  }
+  if (wasm.waterFlow && ts.waterFlow) {
+    expect(wasm.waterFlow).toEqual(ts.waterFlow);
+  }
+  if (wasm.waterSurface && ts.waterSurface) {
+    const wsBits = new Int32Array(
+      wasm.waterSurface.buffer,
+      wasm.waterSurface.byteOffset,
+      wasm.waterSurface.length,
+    );
+    const tsBits = new Int32Array(
+      ts.waterSurface.buffer,
+      ts.waterSurface.byteOffset,
+      ts.waterSurface.length,
+    );
+    for (let i = 0; i < wsBits.length; i++) {
+      const wNaN = Number.isNaN(wasm.waterSurface[i]);
+      const tNaN = Number.isNaN(ts.waterSurface[i]);
+      if (wNaN && tNaN) continue;
+      if (wsBits[i] !== tsBits[i]) {
+        throw new Error(
+          `${label}: waterSurface mismatch at ${i}: wasm=${wasm.waterSurface[i]} vs ts=${ts.waterSurface[i]}`,
+        );
+      }
+    }
+  }
+}
+
+describe('terrain WAT/WASM kernel (Node)', () => {
+  it('ships a valid <= 4,096 B synchronous WebAssembly module', () => {
+    const bytes = getTerrainKernelWasmBytes();
+    expect(bytes.byteLength).toBeGreaterThan(0);
+    expect(bytes.byteLength).toBeLessThanOrEqual(4096);
+    expect(WebAssembly.validate(bytes)).toBe(true);
+    expect(isTerrainWasmAvailable()).toBe(true);
+  });
+
+  it('matches generateTileTs bit-for-bit across all presets, LODs, seams, rim walls, and terraced borders', () => {
+    const presetNames = ['great', 'orbital', 'small', 'tuned', 'bishop'] as const;
+    for (const presetName of presetNames) {
+      const { spec } = ringSpecFromName(`wasm-parity-${presetName}`, presets[presetName]);
+      const ctx = ringContext(spec);
+      const halfTu0 = Math.floor(ctx.halfWidthM / 64);
+      const rimTu0 = Math.floor(halfTu0 * 0.9);
+      const count0 = tilesAround(0, spec.circumferenceM);
+
+      const keys: TileKey[] = [
+        { level: 0, ts: 0, tu: 0 },
+        { level: 0, ts: count0 - 1, tu: 0 },
+        { level: 0, ts: -1, tu: -1 },
+        { level: 0, ts: 7, tu: rimTu0 },
+        { level: 0, ts: 7, tu: -rimTu0 },
+        { level: 1, ts: 0, tu: 0 },
+        { level: 3, ts: 2, tu: -2 },
+        { level: 6, ts: 0, tu: 0 },
+        { level: 9, ts: 0, tu: 0 },
+        { level: 12, ts: 0, tu: 0 },
+      ];
+
+      for (const key of keys) {
+        const wasmTile = generateTile(ctx, key);
+        const tsTile = generateTileTs(ctx, key);
+        assertTilesBitExact(wasmTile, tsTile, `${presetName}@L${key.level}(${key.ts},${key.tu})`);
+      }
+    }
+
+    // Explicitly exercise terraced province interiors, mixed terraced/non-terraced borders,
+    // and wrecked foundation band classification (`foundationBandM > 0`).
+    const { spec: baseSmall } = ringSpecFromName('wasm-terrace-wrecked', presets.small);
+    const wreckedCtx = ringContext({ ...baseSmall, condition: 'wrecked' });
+    const count0 = tilesAround(0, wreckedCtx.spec.circumferenceM);
+    let foundTerrace = false;
+    let foundMixedBorder = false;
+    for (let step = 0; step < 256 && (!foundTerrace || !foundMixedBorder); step++) {
+      const ts = Math.floor((step / 256) * count0);
+      const blendA = provinceBlendAt(wreckedCtx, ts, 0, 0);
+      const blendB = provinceBlendAt(wreckedCtx, ts + 64, 0, 0);
+      const hasTerraceA = Array.from({ length: blendA.count }, (_, i) => {
+        const st = wreckedCtx.provinceStyles[blendA.styleIndices[i] as number];
+        return st ? st.terraceStepM > 0 : false;
+      }).some(Boolean);
+      const hasTerraceB = Array.from({ length: blendB.count }, (_, i) => {
+        const st = wreckedCtx.provinceStyles[blendB.styleIndices[i] as number];
+        return st ? st.terraceStepM > 0 : false;
+      }).some(Boolean);
+      if (hasTerraceA && !foundTerrace) {
+        foundTerrace = true;
+        for (const level of [0, 1, 6, 11] as const) {
+          const key: TileKey = { level, ts: Math.floor(ts / (1 << level)), tu: 0 };
+          assertTilesBitExact(
+            generateTile(wreckedCtx, key),
+            generateTileTs(wreckedCtx, key),
+            `wrecked-terrace@L${level}(${key.ts},0)`,
+          );
+        }
+      }
+      if (hasTerraceA !== hasTerraceB && !foundMixedBorder) {
+        foundMixedBorder = true;
+        // Level-6 tile spans 4,096 m across the transition so terraced & non-terraced vertices mix.
+        const key: TileKey = { level: 6, ts: Math.floor(ts / 64), tu: 0 };
+        assertTilesBitExact(
+          generateTile(wreckedCtx, key),
+          generateTileTs(wreckedCtx, key),
+          `wrecked-mixed-border@L6(${key.ts},0)`,
+        );
+      }
+    }
+    expect(foundTerrace).toBe(true);
+    expect(foundMixedBorder).toBe(true);
+  });
+
+  it('achieves measurable generateTile speedup over pure TS via measureBudget', async () => {
+    for (const presetName of ['great', 'orbital', 'small', 'tuned'] as const) {
+      const { spec } = ringSpecFromName(`wasm-bench-${presetName}`, presets[presetName]);
+      const ctx = ringContext(spec);
+      const count0 = tilesAround(0, spec.circumferenceM);
+      const keys: TileKey[] = [];
+      for (let i = 0; i < 6; i++) {
+        keys.push({ level: 0, ts: (count0 - 3 + i) % count0, tu: i - 3 });
+      }
+
+      // Warm lazy province water-network prep and JIT/Wasm tiers before timing.
+      let sink = 0;
+      for (const key of keys) {
+        sink += generateTileTs(ctx, key).minH;
+        sink += generateTile(ctx, key).minH;
+      }
+
+      const tsRes = await measureBudget(
+        () => {
+          for (const key of keys) sink += generateTileTs(ctx, key).maxH;
+        },
+        { rounds: 5, warmups: 1, pauseMs: 0 },
+      );
+      const wasmRes = await measureBudget(
+        () => {
+          for (const key of keys) sink += generateTile(ctx, key).maxH;
+        },
+        { rounds: 5, warmups: 1, pauseMs: 0 },
+      );
+
+      const tsMs = tsRes.ms / keys.length;
+      const wasmMs = wasmRes.ms / keys.length;
+      const wasmNormMs = wasmRes.normalisedMs / keys.length;
+      const speedup = tsMs / wasmMs;
+
+      console.log(
+        `[node-wasm] generateTile L0 (${presetName}): TS = ${tsMs.toFixed(3)} ms, WASM = ${wasmMs.toFixed(3)} ms (${wasmNormMs.toFixed(3)} ms norm, ${speedup.toFixed(2)}x speedup, budget ${BUDGETS.tileGenMs} ms)`,
+      );
+
+      expect(Number.isFinite(sink)).toBe(true);
+      expect(wasmMs).toBeLessThan(tsMs);
+      // Real budget: BUDGETS.tileGenMs (4 ms); test limit: 10x = 40 ms (AGENTS.md rule 9).
+      expect(wasmNormMs).toBeLessThan(BUDGETS.tileGenMs * 10);
+    }
+  });
+});

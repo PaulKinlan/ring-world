@@ -505,6 +505,36 @@ describe('packing', () => {
     new DataView(infOriginU).setFloat64(16, Number.POSITIVE_INFINITY, true);
     expect(() => unpackNetwork(infOriginU)).toThrow(RangeError);
   });
+
+  it('rejects out-of-range dimensions, invalid geometry, short buffers, and odd lake polygons in packNetwork (#1195)', () => {
+    const ctx = ctxFor('pack-input-guards', 'small');
+    const valid = generateWaterNetwork(ctx, sampleIds(ctx)[0] as number);
+
+    expect(() => packNetwork({ ...valid, nx: 65_536 })).toThrow(RangeError);
+    expect(() => packNetwork({ ...valid, ny: -1 })).toThrow(RangeError);
+    expect(() => packNetwork({ ...valid, nx: 1.5 })).toThrow(RangeError);
+    expect(() => packNetwork({ ...valid, cellM: 0 })).toThrow(RangeError);
+    expect(() => packNetwork({ ...valid, originS: Number.NaN })).toThrow(RangeError);
+    expect(() => packNetwork({ ...valid, originU: Number.POSITIVE_INFINITY })).toThrow(RangeError);
+    expect(() => packNetwork({ ...valid, flags: new Uint8Array(0) })).toThrow(RangeError);
+    expect(() => packNetwork({ ...valid, lakeIndex: new Uint16Array(0) })).toThrow(RangeError);
+    expect(() =>
+      packNetwork({
+        ...valid,
+        lakes: [
+          {
+            levelM: 10,
+            areaM2: 1000,
+            maxDepthM: 5,
+            outletCell: -1,
+            cellCount: 1,
+            flags: 0,
+            polygon: new Float32Array([0, 1, 2]),
+          },
+        ],
+      }),
+    ).toThrow(RangeError);
+  });
 });
 
 describe('genWaterNetwork job', () => {

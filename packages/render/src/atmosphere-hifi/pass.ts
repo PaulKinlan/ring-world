@@ -678,12 +678,15 @@ export class AtmosphereHifiPass implements RenderPass {
     }
 
     const svk = this.#lastSkyViewKey;
+    // Compare against the clamped height written to HifiAtmosUniforms.cam0.w so sub-datum moves
+    // inside habitable basins don't trigger redundant SkyView LUT rebuilds (#1242).
+    const effCamH = this.#uniformData[27] ?? ctx.view.h;
     const svFinite =
       Number.isFinite(packed.sunDir[0]) &&
       Number.isFinite(packed.sunDir[1]) &&
       Number.isFinite(packed.sunDir[2]) &&
       Number.isFinite(packed.sunVisible) &&
-      Number.isFinite(ctx.view.h);
+      Number.isFinite(effCamH);
     const skyViewChanged =
       svFinite &&
       (this.#skyViewDirty ||
@@ -693,7 +696,7 @@ export class AtmosphereHifiPass implements RenderPass {
         Math.abs((svk[1] ?? 0) - packed.sunDir[1]) > 5e-4 ||
         Math.abs((svk[2] ?? 0) - packed.sunDir[2]) > 5e-4 ||
         Math.abs((svk[3] ?? 0) - packed.sunVisible) > 5e-4 ||
-        Math.abs((svk[4] ?? 0) - ctx.view.h) > 25);
+        Math.abs((svk[4] ?? 0) - effCamH) > 25);
 
     if (skyViewChanged) {
       const cp = ctx.encoder.beginComputePass({ label: 'atmo-hifi skyview' });
@@ -709,7 +712,7 @@ export class AtmosphereHifiPass implements RenderPass {
       svk[1] = packed.sunDir[1];
       svk[2] = packed.sunDir[2];
       svk[3] = packed.sunVisible;
-      svk[4] = ctx.view.h;
+      svk[4] = effCamH;
       this.#skyViewDirty = false;
       this.#skyLightDirty = true;
       this.#skyViewRebuilds++;
