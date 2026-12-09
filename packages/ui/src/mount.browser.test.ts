@@ -31,6 +31,7 @@ describe('mountUi', () => {
         'mobile-menu',
         'mode',
         'perf-hud',
+        'presence',
         'reticle',
         'ring-picker',
         'share',
