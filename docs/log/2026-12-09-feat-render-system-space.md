@@ -21,6 +21,7 @@ Profiling Apple Metal 3 standalone GPU timestamps caught an initial `0.5782 ms` 
 - `pnpm --filter @arcward/render exec vitest run --project node src/system-space/system-space.test.ts` — **PASS (`3/3`)** (`uniform build = 0.0007 ms/call`, `factor = 1.00`, budget `< 0.050 ms`)
 - `pnpm --filter @arcward/render exec vitest run --project chromium-isolated src/system-space/pass.browser.test.ts` (Apple WebGPU / Metal 3) — **PASS (`2/2` in `1.77 s`, `0` WebGPU validation errors)**
   - Initial optimization run (`3a92d4c2`): laptop (`1920x1080`) `p50 = 0.1797 ms` (down from `0.5782 ms`; budget `<= 0.20 ms`), hero (`2560x1440`, `1 AU` Great Ring) `p50 = 0.3512 ms` (down from `1.0124 ms`; budget `<= 0.45 ms`).
-  - Final TAA-dynres viewport fix re-verify: laptop `p50 = 0.2425 ms` / `cpu = 0.5377 ms`, hero `p50 = 0.3026 ms` / `cpu = 0.5108 ms` (`0` validation errors).
+  - Final TAA-dynres viewport fix re-verify (`v2`): laptop `p50 = 0.2425 ms` / `cpu = 0.5377 ms`, hero `p50 = 0.3026 ms` / `cpu = 0.5108 ms` (`0` validation errors).
+  - SwiftShader CI timeout fix (`v3`): removed `measureBudget` around the 24-frame async `mapAsync` GPU readback loop (keeping synchronous `measureBudget(() => { r.frame(); })` in test #1) and added software/fallback adapter compact tier (`320x180`/`640x360`, 4 frames) while keeping `1920x1080`/`2560x1440` × `24` frames on hardware GPUs (`laptop p50 = 0.2760 ms`, `hero p50 = 0.3783 ms`, `2/2` in `1.75 s`, `0` validation errors).
 - `pnpm turbo run typecheck lint --affected` — PASS (`4/4` tasks, `395` render / `248` web)
 - `pnpm --filter @arcward/web build` — PASS (`562` modules, `779 ms`)
