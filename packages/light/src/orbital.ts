@@ -20,6 +20,7 @@ import {
   safeHalfWidthOverR,
   safeNonNeg,
 } from './sanitize.ts';
+import { evalOrbitalLightWasmInto } from './wasm/runtime.ts';
 
 /** One full rotation is one day. */
 export function orbitalDayLengthS(orbit: OrbitalLight): number {
@@ -61,8 +62,8 @@ export function orbitalDuskDurationS(spec: RingSpec, orbit: OrbitalLight): numbe
   return (halfAngle / Math.PI) * dayS;
 }
 
-/** Evaluates orbital light into `out` without allocating. */
-export function orbitalLightInto(
+/** Pure TypeScript fallback evaluator for Scheme B orbital lighting (#1599). */
+export function orbitalLightIntoTs(
   spec: RingSpec,
   orbit: OrbitalLight,
   sNorm: number,
@@ -90,6 +91,20 @@ export function orbitalLightInto(
   out.sunVisible = sunVisible;
   out.skyLight = skyLight;
   return out;
+}
+
+/** Evaluates orbital light into `out` without allocating. */
+export function orbitalLightInto(
+  spec: RingSpec,
+  orbit: OrbitalLight,
+  sNorm: number,
+  timeS: number,
+  out: LightSample,
+): LightSample {
+  if (evalOrbitalLightWasmInto(spec, sNorm, timeS, out.sunDirLocal, out)) {
+    return out;
+  }
+  return orbitalLightIntoTs(spec, orbit, sNorm, timeS, out);
 }
 
 /** Packs orbital light parameters into the 16-float uniform block. */

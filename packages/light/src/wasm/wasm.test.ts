@@ -1,0 +1,257 @@
+/// <reference types="node" />
+// Zero-ULP WAT/WASM parity, binary size, TS fallback, and measureBudget tests (#1599).
+import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { LIGHT_BLOCK_FLOATS, type RingSpec } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
+import { presets, ringSpecFromName } from '@arcward/ringspec';
+import { afterEach, describe, expect, it } from 'vitest';
+import { artificialFlickerInto, artificialSegmentMasksInto } from '../artificial/artificial.ts';
+import { createLightSample, lightAtInto, lightUniforms } from '../light.ts';
+import { lightAtBatchInto } from './batch.ts';
+import { LIGHT_KERNEL_WASM_B64 } from './bytes.ts';
+import { hasLightWasmRuntime, setForceLightTsFallback } from './runtime.ts';
+
+const wasmDir = dirname(fileURLToPath(import.meta.url));
+const wasmPath = join(wasmDir, 'light-kernel.wasm');
+
+function hasWat2Wasm(): boolean {
+  for (const candidate of ['wat2wasm', '/opt/homebrew/bin/wat2wasm']) {
+    try {
+      execFileSync(candidate, ['--version'], { stdio: 'ignore' });
+      return true;
+    } catch {
+      // Try next binary path.
+    }
+  }
+  return false;
+}
+
+function makeArtificial(
+  kind: 'axis-line' | 'track-sun',
+  condition: number,
+  seedName = 'light-art',
+): RingSpec {
+  const { spec } = ringSpecFromName(seedName, { ringClass: 'small', light: 'artificial' });
+  if (spec.light.kind !== 'artificial') throw new Error('expected artificial');
+  return {
+    ...spec,
+    light: { kind: 'artificial', artificial: { ...spec.light.artificial, kind, condition } },
+  };
+}
+
+function expectBitEqual(actual: number, expected: number, context: string): void {
+  if (!Object.is(actual, expected)) {
+    throw new Error(`Bit mismatch at ${context}: expected ${expected}, got ${actual}`);
+  }
+}
+
+describe('light WAT/WASM kernel (#1599)', () => {
+  afterEach(() => {
+    setForceLightTsFallback(false);
+  });
+
+  it('keeps binary strictly <= 4,096 B with zero external imports and synchronous instantiation', () => {
+    const bytes = new Uint8Array(readFileSync(wasmPath));
+    expect(bytes.byteLength).toBeLessThanOrEqual(4096);
+    expect(WebAssembly.validate(bytes)).toBe(true);
+    const decoded = Uint8Array.from(atob(LIGHT_KERNEL_WASM_B64), (c) => c.charCodeAt(0));
+    expect(Buffer.compare(bytes, decoded)).toBe(0);
+
+    const mod = new WebAssembly.Module(bytes);
+    expect(WebAssembly.Module.imports(mod)).toHaveLength(0);
+    expect(hasLightWasmRuntime()).toBe(true);
+
+    if (hasWat2Wasm()) {
+      execFileSync('node', [join(wasmDir, 'build.ts'), '--check'], { stdio: 'pipe' });
+    }
+  });
+
+  it('matches TS fallback bit-for-bit across all 5 ring classes, artificial kinds, and repaired masks', () => {
+    const specs: RingSpec[] = [
+      ringSpecFromName('light-great', presets.great).spec,
+      ringSpecFromName('light-orbital', presets.orbital).spec,
+      ringSpecFromName('light-small', presets.small).spec,
+      ringSpecFromName('light-tuned', presets.tuned).spec,
+      ringSpecFromName('light-bishop', presets.bishop).spec,
+      makeArtificial('axis-line', 0.0, 'art-0'),
+      makeArtificial('axis-line', 0.42, 'art-42'),
+      makeArtificial('axis-line', 0.85, 'art-85'),
+      makeArtificial('track-sun', 0.25, 'track-25'),
+      makeArtificial('track-sun', 0.97, 'track-97'),
+    ];
+
+    const sWasm = createLightSample();
+    const sTs = createLightSample();
+    const uWasm = new Float32Array(LIGHT_BLOCK_FLOATS);
+    const uTs = new Float32Array(LIGHT_BLOCK_FLOATS);
+    const mWasm = { deadMask: 0, dimMask: 0 };
+    const mTs = { deadMask: 0, dimMask: 0 };
+    const fWasm = { globalFlicker: 1, dimGain: 1 };
+    const fTs = { globalFlicker: 1, dimGain: 1 };
+
+    const fracs = [0, 0.01, 0.125, 0.2499999, 0.25, 0.375, 0.5, 0.75, 0.9999999, -0.33, 1.41];
+    const times = [-123.45, 0, 17.8, 1234.56, 86400.125];
+    const us = [-180_000, -100, 0, 100, 180_000];
+    const masks = [0, 0b101010101010101010101010, 0xffffff];
+
+    for (const spec of specs) {
+      for (const frac of fracs) {
+        const s = frac * spec.circumferenceM;
+        for (const u of us) {
+          for (const t of times) {
+            for (const mask of masks) {
+              setForceLightTsFallback(false);
+              lightAtInto(spec, s, u, t, sWasm, mask);
+              lightUniforms(spec, t, uWasm, mask);
+
+              setForceLightTsFallback(true);
+              lightAtInto(spec, s, u, t, sTs, mask);
+              lightUniforms(spec, t, uTs, mask);
+
+              const ctx = `${spec.light.kind}:${frac}:${u}:${t}:${mask}`;
+              expectBitEqual(sWasm.sunDirLocal[0], sTs.sunDirLocal[0], `${ctx}.x`);
+              expectBitEqual(sWasm.sunDirLocal[1], sTs.sunDirLocal[1], `${ctx}.y`);
+              expectBitEqual(sWasm.sunDirLocal[2], sTs.sunDirLocal[2], `${ctx}.z`);
+              expectBitEqual(sWasm.sunVisible, sTs.sunVisible, `${ctx}.vis`);
+              expectBitEqual(sWasm.skyLight, sTs.skyLight, `${ctx}.sky`);
+              expect(uWasm).toEqual(uTs);
+
+              if (spec.light.kind === 'artificial') {
+                setForceLightTsFallback(false);
+                artificialSegmentMasksInto(spec.seed, spec.light.artificial.condition, mWasm, mask);
+                artificialFlickerInto(spec.seed, t, spec.light.artificial.condition, fWasm, mask);
+
+                setForceLightTsFallback(true);
+                artificialSegmentMasksInto(spec.seed, spec.light.artificial.condition, mTs, mask);
+                artificialFlickerInto(spec.seed, t, spec.light.artificial.condition, fTs, mask);
+
+                expect(mWasm).toEqual(mTs);
+                expectBitEqual(fWasm.globalFlicker, fTs.globalFlicker, `${ctx}.gf`);
+                expectBitEqual(fWasm.dimGain, fTs.dimGain, `${ctx}.dg`);
+              }
+            }
+          }
+        }
+      }
+    }
+  });
+
+  it('matches TS fallback bit-for-bit across >2,048 multi-chunk SoA batches and non-finite inputs', () => {
+    const N = 2250; // Forces multi-chunk processing (> 2048 LIGHT_WASM_MAX_BATCH)
+    const absS = new Float64Array(N);
+    const uArr = new Float64Array(N);
+
+    const specs: RingSpec[] = [
+      ringSpecFromName('batch-great', presets.great).spec,
+      ringSpecFromName('batch-orbital', presets.orbital).spec,
+      makeArtificial('axis-line', 0.48, 'batch-axis'),
+      makeArtificial('track-sun', 0.52, 'batch-track'),
+    ];
+
+    const dxW = new Float64Array(N);
+    const dyW = new Float64Array(N);
+    const dzW = new Float64Array(N);
+    const visW = new Float64Array(N);
+    const skyW = new Float64Array(N);
+    const dxT = new Float64Array(N);
+    const dyT = new Float64Array(N);
+    const dzT = new Float64Array(N);
+    const visT = new Float64Array(N);
+    const skyT = new Float64Array(N);
+
+    for (const spec of specs) {
+      for (let i = 0; i < N; i++) {
+        absS[i] = ((i - 300) / N) * spec.circumferenceM * 1.3;
+        uArr[i] = ((i % 97) - 48) * 12_000;
+      }
+      // Inject non-finite edges cleanly handled by both WASM and TS fallback.
+      absS[7] = Number.NaN;
+      uArr[13] = Number.POSITIVE_INFINITY;
+      absS[2048] = -spec.circumferenceM * 0.25;
+
+      setForceLightTsFallback(false);
+      lightAtBatchInto(spec, absS, uArr, 4321.5, dxW, dyW, dzW, visW, skyW, N, 0x050505);
+
+      setForceLightTsFallback(true);
+      lightAtBatchInto(spec, absS, uArr, 4321.5, dxT, dyT, dzT, visT, skyT, N, 0x050505);
+
+      for (let i = 0; i < N; i++) {
+        expectBitEqual(dxW[i] as number, dxT[i] as number, `batch.${spec.light.kind}[${i}].x`);
+        expectBitEqual(dyW[i] as number, dyT[i] as number, `batch.${spec.light.kind}[${i}].y`);
+        expectBitEqual(dzW[i] as number, dzT[i] as number, `batch.${spec.light.kind}[${i}].z`);
+        expectBitEqual(visW[i] as number, visT[i] as number, `batch.${spec.light.kind}[${i}].vis`);
+        expectBitEqual(skyW[i] as number, skyT[i] as number, `batch.${spec.light.kind}[${i}].sky`);
+      }
+    }
+  });
+
+  it('meets Rule-9 10x constant latency ceilings for both scalar and SoA batch paths', async () => {
+    const great = ringSpecFromName('bench-great', presets.great).spec;
+    const track = makeArtificial('track-sun', 0.45, 'bench-track');
+    const N = 1024;
+    const absS = new Float64Array(N);
+    const uArr = new Float64Array(N);
+    for (let i = 0; i < N; i++) {
+      absS[i] = (i / N) * great.circumferenceM;
+      uArr[i] = ((i % 31) - 15) * 5_000;
+    }
+    const dx = new Float64Array(N);
+    const dy = new Float64Array(N);
+    const dz = new Float64Array(N);
+    const vis = new Float64Array(N);
+    const sky = new Float64Array(N);
+    const out = createLightSample();
+
+    setForceLightTsFallback(false);
+    const mBatchSqWasm = await measureBudget(
+      () => lightAtBatchInto(great, absS, uArr, 1234.5, dx, dy, dz, vis, sky, N),
+      { rounds: 3 },
+    );
+    const mBatchArtWasm = await measureBudget(
+      () => lightAtBatchInto(track, absS, uArr, 1234.5, dx, dy, dz, vis, sky, N, 0b101),
+      { rounds: 3 },
+    );
+    const mScalarArtWasm = await measureBudget(
+      () => {
+        for (let i = 0; i < N; i++)
+          lightAtInto(track, absS[i] as number, uArr[i] as number, 1234.5, out, 0b101);
+      },
+      { rounds: 3 },
+    );
+
+    setForceLightTsFallback(true);
+    const mBatchSqTs = await measureBudget(
+      () => lightAtBatchInto(great, absS, uArr, 1234.5, dx, dy, dz, vis, sky, N),
+      { rounds: 3 },
+    );
+    const mBatchArtTs = await measureBudget(
+      () => lightAtBatchInto(track, absS, uArr, 1234.5, dx, dy, dz, vis, sky, N, 0b101),
+      { rounds: 3 },
+    );
+    const mScalarArtTs = await measureBudget(
+      () => {
+        for (let i = 0; i < N; i++)
+          lightAtInto(track, absS[i] as number, uArr[i] as number, 1234.5, out, 0b101);
+      },
+      { rounds: 3 },
+    );
+
+    const ratioBatchSq = mBatchSqTs.normalisedMs / Math.max(mBatchSqWasm.normalisedMs, 1e-6);
+    const ratioBatchArt = mBatchArtTs.normalisedMs / Math.max(mBatchArtWasm.normalisedMs, 1e-6);
+    const ratioScalarArt = mScalarArtTs.normalisedMs / Math.max(mScalarArtWasm.normalisedMs, 1e-6);
+    console.info(
+      `[light-wasm] batch1024 squares: wasm=${mBatchSqWasm.normalisedMs.toFixed(4)}ms vs ts=${mBatchSqTs.normalisedMs.toFixed(4)}ms (${ratioBatchSq.toFixed(2)}x); ` +
+        `track-sun batch: wasm=${mBatchArtWasm.normalisedMs.toFixed(4)}ms vs ts=${mBatchArtTs.normalisedMs.toFixed(4)}ms (${ratioBatchArt.toFixed(2)}x); ` +
+        `track-sun scalar1024: wasm=${mScalarArtWasm.normalisedMs.toFixed(4)}ms vs ts=${mScalarArtTs.normalisedMs.toFixed(4)}ms (${ratioScalarArt.toFixed(2)}x)`,
+    );
+
+    // Real budgets: <= 0.5 ms per 1024-sample batch and <= 1.0 ms per 1024 scalar artificial calls;
+    // Rule-9 10x CI constant ceilings keep shared runners deterministic.
+    expect(mBatchSqWasm.normalisedMs).toBeLessThan(5.0);
+    expect(mBatchArtWasm.normalisedMs).toBeLessThan(5.0);
+    expect(mScalarArtWasm.normalisedMs).toBeLessThan(10.0);
+  });
+});
