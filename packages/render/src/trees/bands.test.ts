@@ -127,28 +127,35 @@ describe('evaluateTreeBands cross-fade and area conservation', () => {
     }
   });
 
-  it('preserves exact expected projected canopy area (= 1.0) during 100% -> 50% -> 20% thinning', () => {
+  it('keeps constant 1.0x world scale (zero shrinking/growing) while smoothly dithering 100% -> 50% -> 20% -> 0%', () => {
     const b = treeBandDistances('high');
     const samples = 1000;
-    for (const d of [600, 800, 850, 900, 950, 1000, 1300, 1440, 1560, 1620, 1740, 1800, 2400]) {
-      let totalArea = 0;
+    let prevDensity = 1.0;
+    for (const d of [600, 800, 900, 1000, 1300, 1440, 1620, 1800, 2400, 2700, 3000]) {
+      let totalWeight = 0;
       for (let i = 0; i < samples; i++) {
         const rankNorm = (i + 0.5) / samples;
         const ev = evaluateTreeBands(d, rankNorm, b);
-        totalArea += ev.impostorWeight * ev.impostorScale * ev.impostorScale;
+        expect(ev.impostorScale).toBe(1);
+        totalWeight += ev.impostorWeight;
       }
-      expect(totalArea / samples).toBeCloseTo(1.0, 2);
+      const meanDensity = totalWeight / samples;
+      expect(meanDensity).toBeLessThanOrEqual(prevDensity + 1e-6);
+      prevDensity = meanDensity;
     }
     const keptFar = evaluateTreeBands(2100, 0.1, b);
-    expect(keptFar.impostorScale).toBeCloseTo(IMPOSTOR_FAR_SCALE, 5);
+    expect(keptFar.impostorScale).toBe(IMPOSTOR_FAR_SCALE);
+    expect(keptFar.impostorScale).toBe(1);
+    expect(keptFar.impostorWeight).toBe(1);
     expect(evaluateTreeBands(2100, 0.35, b).impostorWeight).toBe(0);
-    expect(evaluateTreeBands(1200, 0.35, b).impostorScale).toBeCloseTo(IMPOSTOR_MID_SCALE, 5);
+    expect(evaluateTreeBands(1200, 0.35, b).impostorScale).toBe(IMPOSTOR_MID_SCALE);
+    expect(evaluateTreeBands(1200, 0.35, b).impostorScale).toBe(1);
     expect(evaluateTreeBands(1200, 0.75, b).impostorWeight).toBe(0);
     expect(evaluateTreeBands(2700, 0.1, b).impostorWeight).toBeCloseTo(0.5, 5);
     expect(evaluateTreeBands(3000, 0.1, b).impostorWeight).toBe(0);
   });
 
-  it('expands impostor skirt smoothly when flying while conserving exact 4-tier projected canopy area', () => {
+  it('expands impostor skirt smoothly when flying at constant 1.0x world scale with 4-tier dither thinning', () => {
     expect(altitudeBandFactor(Number.NaN)).toBe(0);
     expect(altitudeBandFactor(-50)).toBe(0);
     expect(altitudeBandFactor(FLY_ALTITUDE_START_M)).toBe(0);
@@ -177,7 +184,7 @@ describe('evaluateTreeBands cross-fade and area conservation', () => {
     // Full flying boost reaches 5.2 km on high (2.6 km on low) with 10% ultra-far prefix thinning.
     const fly = treeBandDistances('high', 400);
     expect(fly.impostorEndM).toBe(IMPOSTOR_BAND_END_FLY_HIGH_M);
-    expect(fly.impostorFadeStartM).toBeCloseTo(IMPOSTOR_BAND_END_FLY_HIGH_M * 0.7, 6);
+    expect(fly.impostorFadeStartM).toBeCloseTo(IMPOSTOR_BAND_END_FLY_HIGH_M * 0.75, 6);
     expect(impostorPrefixCount(1000, fly.impostorUltraEndM, fly)).toBe(
       Math.round(1000 * IMPOSTOR_ULTRA_KEEP),
     );
@@ -200,21 +207,28 @@ describe('evaluateTreeBands cross-fade and area conservation', () => {
     };
     expect(treeBandDistancesInto('high', 150, scratch)).toEqual(treeBandDistances('high', 150));
 
-    // Exact expected projected canopy area = 1.0 across all 4 thinning tiers up to fade start.
+    // Constant 1.0x world scale across every distance and rank (zero tree shrinking/growing)
+    // with strictly monotonic 100% -> 50% -> 20% -> 10% -> 0% dither thinning.
     const samples = 1000;
-    for (const d of [900, 1200, 1400, 2100, 2500, 2720, 3000, 3200, 3400, 3600]) {
-      let totalArea = 0;
+    let prevDensity = 1.0;
+    for (const d of [900, 1440, 1800, 2240, 2800, 3040, 3420, 3800, 3900, 4550, 5200]) {
+      let totalWeight = 0;
       for (let i = 0; i < samples; i++) {
         const rankNorm = (i + 0.5) / samples;
         const ev = evaluateTreeBands(d, rankNorm, fly);
-        totalArea += ev.impostorWeight * ev.impostorScale * ev.impostorScale;
+        expect(ev.impostorScale).toBe(1);
+        totalWeight += ev.impostorWeight;
       }
-      expect(totalArea / samples).toBeCloseTo(1.0, 2);
+      const meanDensity = totalWeight / samples;
+      expect(meanDensity).toBeLessThanOrEqual(prevDensity + 1e-6);
+      prevDensity = meanDensity;
     }
-    const ultraKept = evaluateTreeBands(3500, 0.05, fly);
-    expect(ultraKept.impostorScale).toBeCloseTo(IMPOSTOR_ULTRA_SCALE, 5);
-    expect(evaluateTreeBands(3500, 0.15, fly).impostorWeight).toBe(0);
-    // Smooth linear dissolve across the outer 30% horizon band (3640..5200 m).
+    const ultraKept = evaluateTreeBands(3850, 0.05, fly);
+    expect(ultraKept.impostorScale).toBe(IMPOSTOR_ULTRA_SCALE);
+    expect(ultraKept.impostorScale).toBe(1);
+    expect(ultraKept.impostorWeight).toBe(1);
+    expect(evaluateTreeBands(3850, 0.15, fly).impostorWeight).toBe(0);
+    // Smooth linear dissolve across the outer 25% horizon band (3900..5200 m).
     const midFadeDist = 0.5 * (fly.impostorFadeStartM + fly.impostorEndM);
     expect(evaluateTreeBands(midFadeDist, 0.05, fly).impostorWeight).toBeCloseTo(0.5, 5);
     expect(evaluateTreeBands(fly.impostorEndM, 0.05, fly).impostorWeight).toBe(0);

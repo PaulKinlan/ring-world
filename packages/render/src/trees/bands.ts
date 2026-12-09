@@ -1,22 +1,23 @@
 // Distance LOD bands, rank-sorted prefix thinning, altitude-adaptive aerial extension,
-// and cover-preserving cross-fade maths for instanced trees (docs/tasks/render-trees.md).
+// and constant-scale dither cross-fade maths for instanced trees (docs/tasks/render-trees.md).
+//
+// Every tree keeps its true 100% world scale (`impostorScale = 1`) at all distances — distant
+// forests thin solely via stochastic rank-based IGN screen-door dither (`impostorWeight`) so
+// trees never visually grow or shrink as the player flies toward or away from them.
 //
 // Ground-level high-quality distances (metres, aglM <= 25 m); low quality halves every distance:
 //   - Band 0 (full mesh, LOD 0):        0 .. 120 m  (dither cross-fade over 96 .. 120 m)
 //   - Band 1 (simplified mesh, LOD 1): 96 .. 500 m  (fade in 96..120 m, fade out 400..500 m)
-//   - Band 2 (impostor quads):        400 .. 3000 m (fade in 400..500 m)
-//       * 100% -> 50% rank prefix over  800 .. 1000 m, kept scale grows 1 -> sqrt(2)
-//       *  50% -> 20% rank prefix over 1440 .. 1800 m, kept scale grows sqrt(2) -> sqrt(5)
-//       *  20% ->  0% horizon fade over 2400 .. 3000 m
+//   - Band 2 (impostor quads):        400 .. 3000 m (fade in 400..500 m, constant 1.0x scale)
+//       * 100% -> 50% rank prefix dither over  800 .. 1000 m
+//       *  50% -> 20% rank prefix dither over 1440 .. 1800 m
+//       *  20% ->  0% horizon dither over     2400 .. 3000 m
 //
 // Flying extension (aglM > 25 m, full boost by 300 m AGL; low quality halves every distance):
 //   - Band 1 expands smoothly 500 -> 750 m so 3D silhouettes hold beneath mid-altitude flight.
-//   - Band 2 impostor skirt expands smoothly 3000 -> 5200 m with a 4th cover-preserving
-//     ultra-far tier (20% -> 10% over 2720 .. 3400 m, kept scale grows sqrt(5) -> sqrt(10))
-//     and a wider 30% horizon fade (3640 .. 5200 m) into far terrain canopy albedo.
-//
-// Kept impostor scale follows sqrt(1 + t), sqrt(2 + 3*t), and sqrt(5 + 5*t) so expected
-// projected cover (fraction * weight * scale^2) stays identically 1.0 throughout thinning.
+//   - Band 2 impostor skirt expands smoothly 3000 -> 5200 m at constant 1.0x world scale
+//     (100% -> 50% over 1440..1800 m, 50% -> 20% over 2240..2800 m, 20% -> 10% over
+//     3040..3800 m, and a soft 1.3 km horizon dissolve 3900..5200 m into far terrain albedo).
 import type { Quality } from '@arcward/core';
 
 /** Last fraction of each band spent cross-fading by dithered alpha (20%). */
@@ -34,13 +35,13 @@ export const SIMPLE_BAND_END_FLY_HIGH_M = 750;
 /** High-quality distance where impostor count finishes thinning from 100% to 50% on ground (m). */
 export const IMPOSTOR_DENSE_END_HIGH_M = 1000;
 /** High-quality distance where impostor count finishes thinning from 100% to 50% when flying (m). */
-export const IMPOSTOR_DENSE_END_FLY_HIGH_M = 1400;
+export const IMPOSTOR_DENSE_END_FLY_HIGH_M = 1800;
 /** High-quality distance where impostor count finishes thinning from 50% to 20% on ground (m). */
 export const IMPOSTOR_MID_END_HIGH_M = 1800;
 /** High-quality distance where impostor count finishes thinning from 50% to 20% when flying (m). */
-export const IMPOSTOR_MID_END_FLY_HIGH_M = 2500;
+export const IMPOSTOR_MID_END_FLY_HIGH_M = 2800;
 /** High-quality distance where flying ultra-far impostors finish thinning from 20% to 10% (m). */
-export const IMPOSTOR_ULTRA_END_FLY_HIGH_M = 3400;
+export const IMPOSTOR_ULTRA_END_FLY_HIGH_M = 3800;
 /** High-quality far distance where impostor quads finish fading out on ground (m). */
 export const IMPOSTOR_BAND_END_HIGH_M = 3000;
 /** High-quality far distance where impostor quads finish fading out when flying high (m). */
@@ -52,12 +53,12 @@ export const IMPOSTOR_MID_KEEP = 0.5;
 export const IMPOSTOR_FAR_KEEP = 0.2;
 /** Rank fraction retained past `impostorUltraEndM` when flying high. */
 export const IMPOSTOR_ULTRA_KEEP = 0.1;
-/** Area-preserving quad scale multiplier at 50% density: 1 / sqrt(0.5) = sqrt(2). */
-export const IMPOSTOR_MID_SCALE = Math.SQRT2;
-/** Area-preserving quad scale multiplier at 20% density: 1 / sqrt(0.2) = sqrt(5). */
-export const IMPOSTOR_FAR_SCALE = Math.sqrt(5);
-/** Area-preserving quad scale multiplier at 10% density: 1 / sqrt(0.1) = sqrt(10). */
-export const IMPOSTOR_ULTRA_SCALE = Math.sqrt(10);
+/** Constant true world scale multiplier at 50% density (1.0: zero tree shrinking/growing). */
+export const IMPOSTOR_MID_SCALE = 1;
+/** Constant true world scale multiplier at 20% density (1.0: zero tree shrinking/growing). */
+export const IMPOSTOR_FAR_SCALE = 1;
+/** Constant true world scale multiplier at 10% density (1.0: zero tree shrinking/growing). */
+export const IMPOSTOR_ULTRA_SCALE = 1;
 
 /** Bitflags for `TileBandSelection.bandMask`. */
 export const BAND_BIT_FULL = 1;
@@ -126,13 +127,13 @@ function writeBands(
       (IMPOSTOR_BAND_END_FLY_HIGH_M - IMPOSTOR_BAND_END_HIGH_M) * altBoost) *
     scale;
   // Ground baseline fades the outer 20% (2400..3000 m); flying smoothly widens the dissolve
-  // to 30% (3640..5200 m) while engaging the 20% -> 10% ultra-far tier continuously out of
-  // 2400..3000 m -> 2720..3400 m so there is zero step discontinuity at 25 m AGL.
+  // to 25% (3900..5200 m) while engaging the 20% -> 10% ultra-far tier continuously out of
+  // 2400..3000 m -> 3040..3800 m so there is zero step discontinuity at 25 m AGL.
   const impostorFadeStartM =
     altBoost <= 0
       ? impostorEndM * keep
       : (IMPOSTOR_BAND_END_HIGH_M * keep +
-          (IMPOSTOR_BAND_END_FLY_HIGH_M * 0.7 - IMPOSTOR_BAND_END_HIGH_M * keep) * altBoost) *
+          (IMPOSTOR_BAND_END_FLY_HIGH_M * 0.75 - IMPOSTOR_BAND_END_HIGH_M * keep) * altBoost) *
         scale;
   const impostorUltraEndM =
     altBoost <= 0
@@ -270,7 +271,7 @@ export interface TreeInstanceBandEval {
   simpleWeight: number;
   /** Dither retention weight in [0, 1] for Band 2 (impostor quad). */
   impostorWeight: number;
-  /** Cover-preserving scale factor (>= 1) multiplied onto the impostor quad size. */
+  /** Impostor quad scale multiplier (always `1.0` so trees never shrink or grow with distance). */
   impostorScale: number;
 }
 
@@ -281,7 +282,7 @@ function ramp01(edge0: number, edge1: number, x: number): number {
   return t <= 0 ? 0 : Math.min(t, 1);
 }
 
-/** Pure TypeScript mirror of `cull.wgsl`'s per-instance cross-fade and impostor thinning math. */
+/** Pure TypeScript mirror of `cull.wgsl`'s per-instance cross-fade and constant-scale thinning math. */
 export function evaluateTreeBands(
   distM: number,
   rankNorm: number,
@@ -294,7 +295,7 @@ export function evaluateTreeBands(
     distM >= bands.fullFadeStartM && distM < bands.simpleEndM ? t01 * (1 - t12) : 0;
 
   let impostorWeight = 0;
-  let impostorScale = 1;
+  const impostorScale = 1;
   if (distM >= bands.simpleFadeStartM && distM < bands.impostorEndM) {
     const hasUltra = bands.impostorUltraEndM > 0;
     const tDense = ramp01(bands.impostorDenseFadeStartM, bands.impostorDenseEndM, distM);
@@ -306,23 +307,12 @@ export function evaluateTreeBands(
 
     if (rankNorm >= IMPOSTOR_MID_KEEP) {
       impostorWeight = t12 * (1 - tDense);
-      impostorScale = 1;
     } else if (rankNorm >= IMPOSTOR_FAR_KEEP) {
       impostorWeight = t12 * (1 - tMid);
-      impostorScale = Math.sqrt(1 + tDense);
     } else if (hasUltra && rankNorm >= IMPOSTOR_ULTRA_KEEP) {
       impostorWeight = t12 * (1 - tUltra);
-      impostorScale =
-        distM < bands.impostorMidFadeStartM ? Math.sqrt(1 + tDense) : Math.sqrt(2 + 3 * tMid);
     } else {
       impostorWeight = t12 * (1 - tFar);
-      if (distM < bands.impostorMidFadeStartM) {
-        impostorScale = Math.sqrt(1 + tDense);
-      } else if (!hasUltra || distM < bands.impostorUltraFadeStartM) {
-        impostorScale = Math.sqrt(2 + 3 * tMid);
-      } else {
-        impostorScale = Math.sqrt(5 + 5 * tUltra);
-      }
     }
   }
   return { fullWeight, simpleWeight, impostorWeight, impostorScale };

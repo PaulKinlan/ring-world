@@ -27,8 +27,6 @@ const INV_4096: f32 = 1.0 / 4096.0;
 const IMP_MID_KEEP: f32 = 0.5;
 const IMP_FAR_KEEP: f32 = 0.2;
 const IMP_ULTRA_KEEP: f32 = 0.1;
-const IMP_FAR_SCALE: f32 = 2.236068; // sqrt(5) conservative upper bound on ground
-const IMP_ULTRA_SCALE: f32 = 3.162278; // sqrt(10) conservative upper bound when flying
 const OPAQUE_THRESHOLD: f32 = 0.999;
 
 struct CullConfig {
@@ -191,18 +189,16 @@ fn evaluatePacked(tile: CullTile, raw: vec4<u32>, needPhase: bool) -> EvalResult
   let simpleFadeStart = cfg.meshBands.z;
   let simpleEnd = cfg.meshBands.w;
 
-  // Conservative early frustum cull before band-ramp and sqrt evaluation.
+  // Exact frustum cull at constant 1.0x true world scale (trees never shrink or grow with distance).
   let hasUltra = cfg.impFarBands.w > 0.0;
-  let maxImpScale = select(IMP_FAR_SCALE, IMP_ULTRA_SCALE, hasUltra);
-  let maxMult = select(1.0, maxImpScale, distM >= simpleFadeStart);
-  let approxCenterH = h + 0.5 * heightM * maxMult;
-  let approxCenter = vec3<f32>(
-    arcX - approxCenterH * sinTheta,
+  let centerH = h + 0.5 * heightM;
+  let centerCamRel = vec3<f32>(
+    arcX - centerH * sinTheta,
     du,
-    (approxCenterH - camH) + arcZ - approxCenterH * twoSinHalfSq,
+    (centerH - camH) + arcZ - centerH * twoSinHalfSq,
   );
-  let approxCullR = boundR * maxMult * 1.12 + 2.0 + 0.5 * heightM * (maxMult - 1.0);
-  if (!sphereInsideFrustum(approxCenter, approxCullR)) {
+  let cullR = boundR * 1.12 + 2.0;
+  if (!sphereInsideFrustum(centerCamRel, cullR)) {
     return res;
   }
 
@@ -257,7 +253,6 @@ fn evaluatePacked(tile: CullTile, raw: vec4<u32>, needPhase: bool) -> EvalResult
     }
   }
 
-  var impScale = 1.0;
   if (impReady && (tileMask & 4u) != 0u && distM >= simpleFadeStart && distM < impEnd) {
     let rankNorm = f32((raw.w >> 18u) & 0xfffu) * INV_4096;
     let tDense = ramp01(cfg.impThinBands.x, cfg.impThinBands.y, distM);
@@ -265,61 +260,33 @@ fn evaluatePacked(tile: CullTile, raw: vec4<u32>, needPhase: bool) -> EvalResult
     let tUltra = select(0.0, ramp01(cfg.impFarBands.z, cfg.impFarBands.w, distM), hasUltra);
     let tFar = ramp01(cfg.impFarBands.x, impEnd, distM);
 
+    // Pure stochastic IGN dither thinning at constant 1.0x world scale (zero tree shrinking/growing).
     var keepOut = 0.0;
     if (rankNorm >= IMP_MID_KEEP) {
       keepOut = 1.0 - tDense;
-      impScale = 1.0;
     } else if (rankNorm >= IMP_FAR_KEEP) {
       keepOut = 1.0 - tMid;
-      impScale = sqrt(1.0 + tDense);
     } else if (hasUltra && rankNorm >= IMP_ULTRA_KEEP) {
       keepOut = 1.0 - tUltra;
-      impScale = select(
-        sqrt(2.0 + 3.0 * tMid),
-        sqrt(1.0 + tDense),
-        distM < cfg.impThinBands.z,
-      );
     } else {
       keepOut = 1.0 - tFar;
-      if (distM < cfg.impThinBands.z) {
-        impScale = sqrt(1.0 + tDense);
-      } else if (!hasUltra || distM < cfg.impFarBands.z) {
-        impScale = sqrt(2.0 + 3.0 * tMid);
-      } else {
-        impScale = sqrt(5.0 + 5.0 * tUltra);
-      }
     }
 
     if (distM < simpleEnd) {
       if (t12 > 0.001) {
         mask = mask | 16u;
         res.fadeImpostor = -t12;
-        res.impostorScale = impScale;
+        res.impostorScale = 1.0;
       }
     } else if (keepOut > 0.001) {
       mask = mask | 16u;
       res.fadeImpostor = keepOut;
-      res.impostorScale = impScale;
+      res.impostorScale = 1.0;
     }
   }
 
   if (mask == 0u) {
     return res;
-  }
-
-  // Exact frustum refine when impostor scale was conservatively over-estimated above.
-  let effectiveMult = select(1.0, impScale, (mask & 16u) != 0u);
-  if (effectiveMult < maxMult) {
-    let centerH = h + 0.5 * heightM * effectiveMult;
-    let centerCamRel = vec3<f32>(
-      arcX - centerH * sinTheta,
-      du,
-      (centerH - camH) + arcZ - centerH * twoSinHalfSq,
-    );
-    let cullR = boundR * effectiveMult * 1.12 + 2.0;
-    if (!sphereInsideFrustum(centerCamRel, cullR)) {
-      return res;
-    }
   }
 
   res.bucketMask = mask;
