@@ -60,4 +60,17 @@ describe('handleReports rate limiting (#1167)', () => {
     expect(rOptOut.status).toBe(204);
     expect(batch).toHaveBeenCalledTimes(3);
   });
+
+  it('rejects GET with 405 Allow header and strips control characters from client rate-limit keys', async () => {
+    const { env } = fakeEnv();
+    const getRes = await handleReports(new Request('https://arcward.test/_/reports'), env);
+    expect(getRes.status).toBe(405);
+    expect(getRes.headers.get('allow')).toBe('POST, OPTIONS');
+
+    const limiter = new RateLimiter(1, 0);
+    expect((await handleReports(makeReportRequest('198.51.100.5'), env, limiter)).status).toBe(204);
+    expect(
+      (await handleReports(makeReportRequest('198.51.100.5\u007f'), env, limiter)).status,
+    ).toBe(429);
+  });
 });

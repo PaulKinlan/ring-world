@@ -3,10 +3,12 @@ import { join, resolve } from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import type { Env } from '../env.ts';
+import { route } from '../router.ts';
 import { adminIdentity, isAdminPath } from './admin.ts';
 import { BadRequest, handleAdminApi, parseQuery, parseTime } from './admin-api.ts';
 import { adminPage } from './admin-page.ts';
 import { handleDevRecent } from './dev-recent.ts';
+import { handleHealth } from './health.ts';
 
 const MIGRATIONS = resolve(import.meta.dirname, '../../migrations');
 
@@ -33,6 +35,9 @@ function makeD1(): { db: DatabaseSync; d1: D1Database } {
         },
       };
       return stmt;
+    },
+    async batch<T>(stmts: { all(): Promise<{ results: T[] }> }[]) {
+      return Promise.all(stmts.map((s) => s.all()));
     },
   } as unknown as D1Database;
   return { db, d1 };
@@ -131,11 +136,93 @@ describe('resolved_stack display in dev-recent and admin (#249)', () => {
     expect(() => parseQuery(new URLSearchParams('offset=1e30'), 1_700_000_000_000)).toThrow(
       BadRequest,
     );
+    expect(() =>
+      parseQuery(new URLSearchParams(`q=${'a'.repeat(257)}`), 1_700_000_000_000),
+    ).toThrow(BadRequest);
+    expect(() => parseQuery(new URLSearchParams('session=a\0b'), 1_700_000_000_000)).toThrow(
+      BadRequest,
+    );
     expect(() => parseTime(null as never, 1_700_000_000_000)).toThrow(BadRequest);
     expect(() => parseTime('10m', Number.NaN)).toThrow(BadRequest);
     expect(parseQuery(null as never, 1_700_000_000_000).limit).toBe(100);
     expect(isAdminPath(null as never)).toBe(false);
     expect(isAdminPath('/admin/api')).toBe(true);
+  });
+
+  it('redacts D1 internal errors in prod health checks, rejects POST, and guards admin slow/sessions edge cases', async () => {
+    const brokenDb = {
+      prepare: () => ({
+        first: async () => {
+          throw new Error('SQLITE_INTERNAL secret_table');
+        },
+      }),
+    } as unknown as D1Database;
+
+    const postHealth = await handleHealth(
+      new Request('https://arcward.app/_/health', { method: 'POST' }),
+      { OBS_DB: brokenDb, ENV: 'prod', ISOLATION_MODE: 'enforce' } as Env,
+    );
+    expect(postHealth.status).toBe(405);
+    expect(postHealth.headers.get('allow')).toBe('GET, HEAD');
+
+    const prodHealth = await handleHealth(new Request('https://arcward.app/_/health?db=1'), {
+      OBS_DB: brokenDb,
+      ENV: 'prod',
+      ISOLATION_MODE: 'enforce',
+    } as Env);
+    expect(prodHealth.status).toBe(503);
+    const prodBody = (await prodHealth.json()) as Record<string, unknown>;
+    expect(prodBody.db).toBe('unavailable');
+    expect(JSON.stringify(prodBody)).not.toContain('secret_table');
+
+    const { db, d1 } = makeD1();
+    db.prepare(
+      `INSERT INTO events (id, received_at, session, build, address, thread, name, t, data_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run('ev-bad', 1000, 's1', 'b1', '', 'main', 'loaf', 1000, '{"ms":25,"start":"not-num"}');
+
+    const env = { OBS_DB: d1, ENV: 'dev' } as unknown as Env;
+    const slowRes = await handleAdminApi(
+      new Request('https://arcward.app/admin/api/slow?since=all'),
+      env,
+      1000,
+    );
+    expect(slowRes.status).toBe(200);
+    const slowBody = (await slowRes.json()) as {
+      frames: { t0: number; ms: number; approx: boolean }[];
+    };
+    expect(slowBody.frames[0]).toMatchObject({ t0: 975, ms: 25, approx: true });
+
+    const sessRes = await handleAdminApi(
+      new Request('https://arcward.app/admin/api/sessions'),
+      env,
+      1000,
+    );
+    expect(sessRes.status).toBe(200);
+    expect(((await sessRes.json()) as { since: number }).since).toBe(0);
+
+    const nulSess = await handleAdminApi(
+      new Request('https://arcward.app/admin/api/sessions/%00bad'),
+      env,
+      1000,
+    );
+    expect(nulSess.status).toBe(400);
+
+    const traversalAssets = {
+      fetch: async () => new Response('should not reach assets', { status: 200 }),
+    } as unknown as Fetcher;
+    for (const p of [
+      '/assets/surfaces/%252e%252e/manifest.json',
+      '/assets/models/%252e%252e/manifest.json',
+      '/assets/surfaces/foo%5cbar.png',
+    ]) {
+      const r = await route(new Request(`https://arcward.app${p}`), {
+        ...env,
+        ASSETS: traversalAssets,
+      });
+      expect(r.status, p).toBe(404);
+    }
+    db.close();
   });
 
   it('excludes non-numeric and infinite loaf ms before LIMIT in /admin/api/slow and guards adminIdentity', async () => {

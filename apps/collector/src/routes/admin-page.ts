@@ -234,7 +234,7 @@ const views = {
     return [el('p', {}, idx.about), el('p', {}, idx.auth),
       el('h2', {}, 'Common parameters'), table(Object.entries(idx.common).map(([k, v]) => ({ k, v })), [['k', 'Name'], ['v', 'Meaning']]),
       el('h2', {}, 'Endpoints'), table(Object.entries(idx.endpoints).map(([k, v]) => ({ k, about: v.about, params: v.params.join(', ') })),
-        [[(r) => el('a', { href: r.k.includes('<') ? '#api' : r.k + '?since=24h', target: '_blank' }, r.k), 'Path'], ['about', 'What'], ['params', 'Parameters']])];
+        [[(r) => el('a', { href: r.k.includes('<') ? '#api' : r.k + '?since=24h', target: '_blank', rel: 'noopener' }, r.k), 'Path'], ['about', 'What'], ['params', 'Parameters']])];
   },
   async session(_, id, offset) {
     const s = await api('/sessions/' + encodeURIComponent(id), { offset });

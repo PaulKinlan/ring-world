@@ -10,6 +10,8 @@ export const ACCESS_JWT_HEADER = 'Cf-Access-Jwt-Assertion';
 const SKEW_S = 60;
 /** How long fetched signing keys are trusted before they are fetched again. */
 const CERTS_TTL_MS = 60 * 60 * 1000;
+const MAX_JWT_BYTES = 8192;
+const MAX_JWKS_KEYS = 64;
 
 export interface Jwk extends JsonWebKey {
   kid?: string;
@@ -78,7 +80,7 @@ export function clearAccessKeyCache(): void {
 async function importKeys(jwks: Jwk[]): Promise<Map<string, CryptoKey>> {
   const out = new Map<string, CryptoKey>();
   if (!Array.isArray(jwks)) return out;
-  for (const jwk of jwks) {
+  for (const jwk of jwks.slice(0, MAX_JWKS_KEYS)) {
     if (
       !jwk ||
       typeof jwk !== 'object' ||
@@ -89,6 +91,8 @@ async function importKeys(jwks: Jwk[]): Promise<Map<string, CryptoKey>> {
       continue;
     }
     if (jwk.use !== undefined && jwk.use !== 'sig') continue;
+    if (jwk.alg !== undefined && jwk.alg !== 'RS256') continue;
+    if (Array.isArray(jwk.key_ops) && !jwk.key_ops.includes('verify')) continue;
     const { kid, ...material } = jwk;
     try {
       const key = await crypto.subtle.importKey(
@@ -109,10 +113,10 @@ async function importKeys(jwks: Jwk[]): Promise<Map<string, CryptoKey>> {
 async function keyFor(kid: string, url: string, now: number, fetchKeys: FetchKeys) {
   if (!Number.isFinite(now)) return undefined;
   const hit = cache.get(url);
-  const fresh = hit !== undefined && now - hit.at < CERTS_TTL_MS;
+  const fresh = hit !== undefined && now >= hit.at && now - hit.at < CERTS_TTL_MS;
   if (fresh && hit.keys.has(kid)) return hit.keys.get(kid);
   // Known keys, recently fetched: an unknown kid is not worth another fetch.
-  if (hit && now - hit.at < REFETCH_MIN_MS) return undefined;
+  if (hit && now >= hit.at && now - hit.at < REFETCH_MIN_MS) return undefined;
   let pending = inflight.get(url);
   if (!pending) {
     pending = fetchKeys(url)
@@ -163,7 +167,9 @@ export async function verifyAccessJwt(
   config: AccessConfig,
   opts: { now?: number; fetchKeys?: FetchKeys } = {},
 ): Promise<AccessIdentity> {
-  if (typeof token !== 'string') throw new AccessDenied('malformed token');
+  if (typeof token !== 'string' || token.length === 0 || token.length > MAX_JWT_BYTES) {
+    throw new AccessDenied('malformed token');
+  }
   if (
     !config ||
     typeof config !== 'object' ||
@@ -185,7 +191,12 @@ export async function verifyAccessJwt(
   if (parts.length !== 3) throw new AccessDenied('malformed token');
   const [h, p, sig] = parts as [string, string, string];
   const header = b64urlJson(h);
-  if (header.alg !== 'RS256' || typeof header.kid !== 'string' || header.kid.length === 0) {
+  if (
+    header.alg !== 'RS256' ||
+    typeof header.kid !== 'string' ||
+    header.kid.length === 0 ||
+    header.crit !== undefined
+  ) {
     throw new AccessDenied('unsupported token');
   }
   const signature = b64urlBytes(sig);

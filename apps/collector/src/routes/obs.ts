@@ -1,7 +1,7 @@
 import { OBS_MAX_BATCH_BYTES, type ObsBatch } from '@arcward/core';
 import type { Env } from '../env.ts';
 import { hasOptedOut } from '../headers.ts';
-import { json, noContent, readLimited, TooLarge } from '../lib/body.ts';
+import { json, methodNotAllowed, noContent, readLimited, TooLarge } from '../lib/body.ts';
 import { fingerprint } from '../lib/fingerprint.ts';
 import { scrubAddress, scrubFreeText, scrubJsonValue, shortHash } from '../lib/privacy.ts';
 import { RateLimiter } from '../lib/rate-limit.ts';
@@ -260,7 +260,7 @@ export function devLog(rows: Row[]): void {
 }
 
 export async function handleObs(request: Request, env: Env): Promise<Response> {
-  if (request.method !== 'POST') return json({ error: 'method not allowed' }, 405);
+  if (request.method !== 'POST') return methodNotAllowed('POST');
   if (hasOptedOut(request)) return noContent();
   let text: string;
   try {

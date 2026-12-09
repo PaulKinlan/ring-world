@@ -336,8 +336,31 @@ describe('dev routes', () => {
     expect(html).toContain('x is undefined');
     expect(html).toContain('unresponsive');
   });
-  it('health checks the database', async () => {
+  it('health checks the database and enforces GET/HEAD on health and dev routes', async () => {
     expect(await (await w.fetch('/_/health?db=1')).json()).toMatchObject({ ok: true, db: 'ok' });
+    const postHealth = await w.fetch('/_/health', { method: 'POST' });
+    expect(postHealth.status).toBe(405);
+    expect(postHealth.headers.get('allow')).toBe('GET, HEAD');
+    await postHealth.arrayBuffer();
+
+    const postRecent = await w.fetch('/_/dev/recent', { method: 'POST' });
+    expect(postRecent.status).toBe(405);
+    expect(postRecent.headers.get('allow')).toBe('GET, HEAD');
+    await postRecent.arrayBuffer();
+  });
+
+  it('rejects encoded traversal on surface and model static asset prefixes with 404 JSON', async () => {
+    for (const bad of [
+      '/assets/surfaces/foo%5cbar.png',
+      '/assets/surfaces/%252e%252e/manifest.json',
+      '/assets/models/%252e%252e/manifest.json',
+      '/assets/models/ruins%2f..%2fbad.glb',
+    ]) {
+      const res = await w.fetch(bad);
+      expect(res.status, bad).toBe(404);
+      expect(res.headers.get('content-type'), bad).toMatch(/^application\/json/);
+      await res.arrayBuffer();
+    }
   });
 });
 

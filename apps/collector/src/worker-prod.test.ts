@@ -26,6 +26,7 @@ it('keeps hist and count out of D1 and hides the dev page', async () => {
   expect(w.query('SELECT * FROM counts')).toEqual([]);
   expect(w.query('SELECT name FROM events')).toEqual([{ name: 'boot' }]);
   expect((await w.fetch('/_/dev/recent')).status).toBe(404);
+  expect((await w.fetch('/_/dev/recent', { method: 'POST' })).status).toBe(404);
 });
 
 function fetchObs() {

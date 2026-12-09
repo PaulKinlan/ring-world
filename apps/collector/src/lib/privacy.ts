@@ -3,8 +3,28 @@
 // exact shareable world links (`/r/<ring>/<sector>/<x>,<y>?t=...&look=...&class=...`) are
 // preserved so every error or report opens in one click.
 
-const EMAIL_RE = /[\w.+-]+@[\w-]+\.[\w.-]+/g;
+const EMAIL_RE_SOURCE = '[\\w.+-]+@[\\w-]+\\.[\\w.-]+';
 const HEX_BYTE_RE = /^[0-9a-f]{2}$/i;
+const MAX_JSON_ITEMS = 256;
+const MAX_JSON_KEYS = 256;
+
+export function hasControlChars(s: string): boolean {
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 0x20 || c === 0x7f) return true;
+  }
+  return false;
+}
+
+export function stripControlChars(s: string): string {
+  if (!hasControlChars(s)) return s;
+  let out = '';
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c >= 0x20 && c !== 0x7f) out += s[i] as string;
+  }
+  return out;
+}
 
 /** Query parameters that belong to a canonical world address (docs/design/07). */
 const WORLD_QUERY_KEYS = new Set([
@@ -31,9 +51,9 @@ export const MAX_ADDRESS_LEN = 2048;
  */
 function scrubEmailsInEncoded(s: string): string {
   if (!s.includes('@') && !s.includes('%')) return s;
+  const emailRe = new RegExp(EMAIL_RE_SOURCE, 'g');
   if (!s.includes('%')) {
-    EMAIL_RE.lastIndex = 0;
-    return s.replace(EMAIL_RE, '<email>');
+    return s.replace(emailRe, '<email>');
   }
 
   let decoded = '';
@@ -57,18 +77,16 @@ function scrubEmailsInEncoded(s: string): string {
     i += 1;
   }
 
-  EMAIL_RE.lastIndex = 0;
   let out = '';
   let cursor = 0;
   let matched = false;
-  for (let m = EMAIL_RE.exec(decoded); m !== null; m = EMAIL_RE.exec(decoded)) {
+  for (let m = emailRe.exec(decoded); m !== null; m = emailRe.exec(decoded)) {
     matched = true;
     const start = starts[m.index] as number;
     const end = ends[m.index + m[0].length - 1] as number;
     out += `${s.slice(cursor, start)}<email>`;
     cursor = end;
   }
-  EMAIL_RE.lastIndex = 0;
   return matched ? out + s.slice(cursor) : s;
 }
 
@@ -128,6 +146,7 @@ export async function scrubPageUrl(raw: unknown): Promise<string | null> {
   } catch {
     return null;
   }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
   const pathname = scrubPathname(url.pathname);
   if (isWorldPathname(url.pathname)) {
     const q = filterWorldQuery(url.searchParams);
@@ -148,7 +167,7 @@ export function scrubText(text: string, max: number): string {
   return out.length > safeMax ? `${out.slice(0, safeMax)}…` : out;
 }
 
-const URL_IN_TEXT = /\bhttps?:\/\/[^\s'"()<>]+/g;
+const URL_IN_TEXT_SOURCE = '\\bhttps?:\\/\\/[^\\s\'"()<>]+';
 
 /**
  * Scrubs emails and unknown/sensitive query strings from free text (messages, stacks,
@@ -158,7 +177,8 @@ const URL_IN_TEXT = /\bhttps?:\/\/[^\s'"()<>]+/g;
 export async function scrubFreeText(text: string, max: number): Promise<string> {
   if (typeof text !== 'string') return '';
   const safeMax = Number.isFinite(max) && max >= 0 ? Math.floor(max) : 0;
-  const matches = [...new Set(text.match(URL_IN_TEXT) ?? [])];
+  const urlRe = new RegExp(URL_IN_TEXT_SOURCE, 'g');
+  const matches = [...new Set(text.match(urlRe) ?? [])];
   const safe = new Map<string, string>();
   for (const raw of matches) {
     const m = /^(.*?)((?::\d+){1,2})?$/.exec(raw);
@@ -170,15 +190,14 @@ export async function scrubFreeText(text: string, max: number): Promise<string> 
   // placeholder sentinel can ever collide with untrusted text (#1167).
   const scrubSpan = (span: string) =>
     scrubEmailsInEncoded(span.replace(/\?[^\s'")]+/g, '?<query>'));
-  URL_IN_TEXT.lastIndex = 0;
+  urlRe.lastIndex = 0;
   let scrubbed = '';
   let cursor = 0;
-  for (let m = URL_IN_TEXT.exec(text); m !== null; m = URL_IN_TEXT.exec(text)) {
+  for (let m = urlRe.exec(text); m !== null; m = urlRe.exec(text)) {
     if (m.index > cursor) scrubbed += scrubSpan(text.slice(cursor, m.index));
     scrubbed += safe.get(m[0]) ?? '<url>';
     cursor = m.index + m[0].length;
   }
-  URL_IN_TEXT.lastIndex = 0;
   if (cursor < text.length) scrubbed += scrubSpan(text.slice(cursor));
   return scrubbed.length > safeMax ? `${scrubbed.slice(0, safeMax)}…` : scrubbed;
 }
@@ -193,7 +212,7 @@ export async function scrubFreeText(text: string, max: number): Promise<string> 
  */
 export async function scrubAddress(address: string): Promise<string> {
   if (typeof address !== 'string') return '';
-  const trimmed = address.trim();
+  const trimmed = stripControlChars(address).trim();
   if (trimmed.length === 0) return '';
   const bare = trimmed.replace(/[?#].*$/, '');
   if (/^seed:[0-9a-f]+(\/|$)/i.test(bare)) return bare.slice(0, 256);
@@ -235,19 +254,29 @@ export async function scrubJsonValue(
   const safeMaxString = Number.isFinite(maxString) && maxString >= 0 ? Math.floor(maxString) : 4096;
   if (typeof value === 'string') {
     if (/url|sourceFile|referrer/i.test(safeKey)) {
-      const url = await scrubPageUrl(value);
+      const trimmedUrl = stripControlChars(value).trim();
+      if (trimmedUrl.length === 0) return '';
+      const url = await scrubPageUrl(trimmedUrl);
       if (url) return url;
+      if (/^(?:[a-zA-Z][a-zA-Z0-9+.-]*:|\/\/)/.test(trimmedUrl)) {
+        return '<url>';
+      }
     }
     return scrubFreeText(value, safeMaxString);
   }
   if (value === null || typeof value !== 'object') return value;
   if (safeDepth >= 8) return '<nested>';
   if (Array.isArray(value)) {
-    return Promise.all(value.map((v) => scrubJsonValue(v, safeKey, safeDepth + 1, safeMaxString)));
+    const capped = value.length > MAX_JSON_ITEMS ? value.slice(0, MAX_JSON_ITEMS) : value;
+    return Promise.all(capped.map((v) => scrubJsonValue(v, safeKey, safeDepth + 1, safeMaxString)));
   }
   const out = Object.create(null) as Record<string, unknown>;
+  let count = 0;
   for (const [k, v] of Object.entries(value)) {
-    out[k] = await scrubJsonValue(v, k, safeDepth + 1, safeMaxString);
+    if (count >= MAX_JSON_KEYS) break;
+    const safePropKey = k.length > 128 ? `${k.slice(0, 128)}…` : k;
+    out[safePropKey] = await scrubJsonValue(v, safePropKey, safeDepth + 1, safeMaxString);
+    count += 1;
   }
   return out;
 }

@@ -1,7 +1,7 @@
 // Request routing for the collector Worker (plan section 10).
 import { OBS_ENDPOINT, REPORTS_ENDPOINT } from '@arcward/core';
 import type { Env } from './env.ts';
-import { json } from './lib/body.ts';
+import { json, methodNotAllowed } from './lib/body.ts';
 import { injectOgMeta } from './og/html.ts';
 import { buildOgMeta } from './og/moderate.ts';
 import { handleOgCard, OG_CARD_ENDPOINT } from './og/route.ts';
@@ -18,16 +18,34 @@ const SURFACES_PREFIX = '/assets/surfaces/';
 const MODELS_PREFIX = '/assets/models/';
 const HASHED_GLB_RE = /\.[0-9a-f]{8}\.glb$/;
 
+function safeDecodeSegment(seg: string): string {
+  try {
+    return decodeURIComponent(seg);
+  } catch {
+    return seg;
+  }
+}
+
+function hasPathTraversal(pathname: string): boolean {
+  let current = pathname;
+  for (let pass = 0; pass <= 3; pass++) {
+    if (current.includes('\\') || current.includes('\0')) return true;
+    for (const seg of current.split('/')) {
+      if (seg === '.' || seg === '..') return true;
+    }
+    const next = current.split('/').map(safeDecodeSegment).join('/');
+    if (next === current) break;
+    current = next;
+  }
+  return false;
+}
+
 async function handleModelAsset(request: Request, pathname: string, env: Env): Promise<Response> {
   if (request.method !== 'GET' && request.method !== 'HEAD') {
-    return new Response(JSON.stringify({ error: 'method not allowed' }), {
-      status: 405,
-      headers: {
-        Allow: 'GET, HEAD',
-        'Content-Type': 'application/json; charset=utf-8',
-        'Cache-Control': 'no-store',
-      },
-    });
+    return methodNotAllowed();
+  }
+  if (hasPathTraversal(pathname)) {
+    return json({ error: 'not found' }, 404);
   }
   const isManifest = pathname === `${MODELS_PREFIX}manifest.json`;
   const isGlb = pathname.endsWith('.glb');
@@ -53,7 +71,7 @@ async function handleModelAsset(request: Request, pathname: string, env: Env): P
   // Turn Wrangler's SPA index.html fallback (and any non-ok response) back into 404 JSON
   // so missing models never return HTML (#1416).
   if (!res.ok || ct.startsWith('text/html')) {
-    await res.body?.cancel();
+    await res.body?.cancel().catch(() => {});
     return json({ error: 'not found' }, 404);
   }
   const out = new Response(res.body, res);
@@ -72,14 +90,10 @@ async function handleModelAsset(request: Request, pathname: string, env: Env): P
 
 async function handleSurfaceAsset(request: Request, pathname: string, env: Env): Promise<Response> {
   if (request.method !== 'GET' && request.method !== 'HEAD') {
-    return new Response(JSON.stringify({ error: 'method not allowed' }), {
-      status: 405,
-      headers: {
-        Allow: 'GET, HEAD',
-        'Content-Type': 'application/json; charset=utf-8',
-        'Cache-Control': 'no-store',
-      },
-    });
+    return methodNotAllowed();
+  }
+  if (hasPathTraversal(pathname)) {
+    return json({ error: 'not found' }, 404);
   }
   const res = await env.ASSETS.fetch(request);
   if (res.status === 304) {
@@ -96,7 +110,7 @@ async function handleSurfaceAsset(request: Request, pathname: string, env: Env):
   // files; turn that (and any 3xx/4xx/5xx non-304) back into 404 so missing textures never
   // return HTML (#569).
   if (!res.ok || ct.startsWith('text/html')) {
-    await res.body?.cancel();
+    await res.body?.cancel().catch(() => {});
     return json({ error: 'not found' }, 404);
   }
   const out = new Response(res.body, res);
@@ -131,7 +145,10 @@ export async function route(request: Request, env: Env): Promise<Response> {
       case OG_CARD_ENDPOINT:
         return handleOgCard(request);
       case DEV_RECENT_ENDPOINT:
-        if (env.ENV === 'dev') return handleDevRecent(env);
+        if (env.ENV === 'dev') {
+          if (request.method !== 'GET' && request.method !== 'HEAD') return methodNotAllowed();
+          return handleDevRecent(env);
+        }
         break;
     }
     return json({ error: 'not found' }, 404);
@@ -147,14 +164,7 @@ export async function route(request: Request, env: Env): Promise<Response> {
   // and inject verified Open Graph / Twitter Card metadata (#175).
   if (pathname.startsWith('/r/') || pathname.startsWith('/w/')) {
     if (request.method !== 'GET' && request.method !== 'HEAD') {
-      return new Response(JSON.stringify({ error: 'method not allowed' }), {
-        status: 405,
-        headers: {
-          Allow: 'GET, HEAD',
-          'Content-Type': 'application/json; charset=utf-8',
-          'Cache-Control': 'no-store',
-        },
-      });
+      return methodNotAllowed();
     }
     const res = await env.ASSETS.fetch(new Request(new URL('/', request.url), request));
     if (request.method === 'HEAD') {
