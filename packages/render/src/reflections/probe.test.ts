@@ -8,6 +8,7 @@ import {
   octWrapUv,
   PROBE_MIPS,
   PROBE_SIZE,
+  PROBE_WGSL,
   type ProbeLightState,
   probeLightChanged,
   roughnessToProbeMip,
@@ -100,5 +101,17 @@ describe('octahedral sky-and-arch reflection probe helpers', () => {
     expect(out.every((v) => Number.isFinite(v))).toBe(true);
     buildProbeUniformData(sampleLight(), 0, 2, out, 0, true);
     expect(out[28]).toBe(1); // Hillaire SkyViewLUT (#154) toggle
+  });
+
+  it('guards probe.wgsl against pow(0), atan2(0,0), zero-length normalize, and unclamped dstMip size (#1697)', () => {
+    expect(PROBE_WGSL).toContain(
+      'let sunCorona = select(0.0, pow(max(mu, 1e-6), 180.0), mu > 1e-6);',
+    );
+    expect(PROBE_WGSL).not.toContain('pow(mu, 180.0)');
+    expect(PROBE_WGSL).toContain('atan2(hitX, select(1.0, -hitZRelAxis, hitValid))');
+    expect(PROBE_WGSL).toContain('inwardRaw * inverseSqrt(max(hitLen2, 1e-12))');
+    expect(PROBE_WGSL).toContain('let texDims = textureDimensions(dstMip);');
+    expect(PROBE_WGSL).toContain('if (size == 0u || gid.x >= size || gid.y >= size)');
+    expect(PROBE_WGSL).toContain('if (dstSize == 0u || gid.x >= dstSize || gid.y >= dstSize)');
   });
 });

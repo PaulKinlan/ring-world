@@ -14,10 +14,20 @@ struct HiZDims {
 
 @compute @workgroup_size(8, 8, 1)
 fn csHiZQuarter(@builtin(global_invocation_id) gid: vec3<u32>) {
-  if (gid.x >= dims.dstWidth || gid.y >= dims.dstHeight) {
+  let dstDims = textureDimensions(dstHiZ);
+  let outW = min(dims.dstWidth, dstDims.x);
+  let outH = min(dims.dstHeight, dstDims.y);
+  if (gid.x >= outW || gid.y >= outH) {
     return;
   }
-  let maxCoord = vec2<i32>(i32(dims.srcWidth) - 1, i32(dims.srcHeight) - 1);
+  let srcTexDims = vec2<i32>(textureDimensions(depthSrc, 0));
+  if (srcTexDims.x <= 0 || srcTexDims.y <= 0) {
+    return;
+  }
+  let maxCoord = vec2<i32>(
+    max(0, min(i32(dims.srcWidth), srcTexDims.x) - 1),
+    max(0, min(i32(dims.srcHeight), srcTexDims.y) - 1),
+  );
   let base = vec2<i32>(gid.xy) * 4;
   var best: f32 = 0.0;
   for (var dy: i32 = 0; dy < 4; dy++) {

@@ -54,8 +54,13 @@ fn ignNoise(px: vec2<f32>, frameIdx: f32) -> f32 {
   return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
 }
 
+fn safeNormalizeSsr(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
+  let len2 = dot(v, v);
+  return select(fallback, v * inverseSqrt(max(len2, 1e-12)), len2 > 1e-12);
+}
+
 fn sampleProbe(dir: vec3<f32>, roughness: f32) -> vec3<f32> {
-  let uv = octEncode(normalize(dir));
+  let uv = octEncode(safeNormalizeSsr(dir, vec3<f32>(0.0, 0.0, 1.0)));
   let lod = clamp(roughness, 0.0, 1.0) * sp.hiz.z;
   return textureSampleLevel(probeTex, probeSampler, uv, lod).rgb;
 }
@@ -67,7 +72,8 @@ fn calcEdgeFade(uv: vec2<f32>, margin: f32) -> f32 {
 }
 
 fn calcRoughFade(roughness: f32, maxRough: f32) -> f32 {
-  return 1.0 - smoothstep(maxRough * 0.55, max(maxRough, 1e-4), roughness);
+  let mr = max(maxRough, 1e-4);
+  return 1.0 - smoothstep(mr * 0.55, mr, roughness);
 }
 
 // Cancellation-free Citardauq ray-cylinder water intersection converging cleanly to `relH / dz`.
@@ -183,15 +189,26 @@ fn traceSsr(
 
   var sPrev = s0;
   var sCur = s0 + sStep * jit;
-  let useHiZ = sp.hiz.w > 0.5;
+  let depthDims = vec2<i32>(textureDimensions(depthTex, 0));
+  if (depthDims.x <= 0 || depthDims.y <= 0) {
+    return vec4<f32>(0.0);
+  }
+  let hizTexDims = vec2<i32>(textureDimensions(hizMip1, 0));
+  let useHiZ = sp.hiz.w > 0.5 && hizTexDims.x > 0 && hizTexDims.y > 0;
   let sceneSize = sp.sceneSize.xy;
-  let sceneMax = vec2<i32>(i32(sceneSize.x) - 1, i32(sceneSize.y) - 1);
+  let sceneMax = vec2<i32>(
+    max(0, min(i32(sceneSize.x), depthDims.x) - 1),
+    max(0, min(i32(sceneSize.y), depthDims.y) - 1),
+  );
+  let hizSize = sp.hiz.xy;
+  let hizMax = vec2<i32>(
+    max(0, min(i32(hizSize.x), hizTexDims.x) - 1),
+    max(0, min(i32(hizSize.y), hizTexDims.y) - 1),
+  );
 
   for (var i = 0; i < effSteps; i++) {
     if (useHiZ) {
-      let hizSize = sp.hiz.xy;
-      let hizMax = vec2<i32>(i32(hizSize.x) - 1, i32(hizSize.y) - 1);
-      let hpx = min(vec2<i32>(sCur.xy * hizSize), hizMax);
+      let hpx = clamp(vec2<i32>(sCur.xy * hizSize), vec2<i32>(0), hizMax);
       let coarseDepth = textureLoad(hizMip1, hpx, 0).x;
       if (coarseDepth <= 1e-6 || sCur.z > coarseDepth) {
         sPrev = sCur;
@@ -200,11 +217,11 @@ fn traceSsr(
       }
     }
 
-    let spx = min(vec2<i32>(sCur.xy * sceneSize), sceneMax);
+    let spx = clamp(vec2<i32>(sCur.xy * sceneSize), vec2<i32>(0), sceneMax);
     let sceneDepth = textureLoad(depthTex, spx, 0);
     // Reversed-Z: ray is behind scene iff sCur.z <= sceneDepth.
     if (sceneDepth > 1e-6 && sCur.z <= sceneDepth) {
-      let invZ = REVERSED_Z_NEAR_M / vec3<f32>(sCur.z, sceneDepth, max(sPrev.z, 1e-6));
+      let invZ = REVERSED_Z_NEAR_M / vec3<f32>(max(sCur.z, 1e-6), sceneDepth, max(sPrev.z, 1e-6));
       let rayZ = invZ.x;
       let sceneZ = invZ.y;
       let prevRayZ = invZ.z;
@@ -219,7 +236,7 @@ fn traceSsr(
         var hitDepth = sceneDepth;
         for (var b = 0; b < binSteps; b++) {
           let mid = 0.5 * (lo + hi);
-          let mpx = min(vec2<i32>(mid.xy * sceneSize), sceneMax);
+          let mpx = clamp(vec2<i32>(mid.xy * sceneSize), vec2<i32>(0), sceneMax);
           let md = textureLoad(depthTex, mpx, 0);
           if (md > 1e-6 && mid.z <= md) {
             hi = mid;
@@ -273,10 +290,10 @@ fn evalWaterSsrPixel(reflPx: vec2<u32>, outPx: vec2<i32>) {
       originDist = d2 * invD;
       viewRay = originPos * invD;
     } else {
-      viewRay = normalize(unprojectReversedZ(ndc, 1.0, frame.invViewProj));
+      viewRay = safeNormalizeSsr(unprojectReversedZ(ndc, 1.0, frame.invViewProj), vec3<f32>(0.0, 0.0, -1.0));
     }
   } else {
-    viewRay = normalize(unprojectReversedZ(ndc, 1.0, frame.invViewProj));
+    viewRay = safeNormalizeSsr(unprojectReversedZ(ndc, 1.0, frame.invViewProj), vec3<f32>(0.0, 0.0, -1.0));
     originDist = intersectWaterDist(viewRay);
     if (originDist >= 0.0) {
       originPos = viewRay * originDist;
@@ -286,7 +303,7 @@ fn evalWaterSsrPixel(reflPx: vec2<u32>, outPx: vec2<i32>) {
   let waveN = octDecode(clamp(ws.rg, vec2<f32>(0.0), vec2<f32>(1.0)));
   var reflDir = reflect(viewRay, waveN);
   reflDir.z = max(reflDir.z, 0.004);
-  reflDir = normalize(reflDir);
+  reflDir = safeNormalizeSsr(reflDir, vec3<f32>(0.0, 0.0, 1.0));
   let roughness = clamp(max(sp.trace.w, ws.b), 0.0, 1.0);
 
   if (originDist < 0.0) {
@@ -501,8 +518,8 @@ fn csWetOpaqueSsr(
   if (outU.x < outDims.x && outU.y < outDims.y) {
     let outPx = vec2<i32>(outU);
     let uv = (vec2<f32>(outU) + vec2<f32>(0.5)) / vec2<f32>(outDims);
-    let maxScenePx = vec2<i32>(i32(sp.sceneSize.x) - 1, i32(sp.sceneSize.y) - 1);
-    let scenePx = min(vec2<i32>(uv * sp.sceneSize.xy), maxScenePx);
+    let maxScenePx = vec2<i32>(max(0, i32(sp.sceneSize.x) - 1), max(0, i32(sp.sceneSize.y) - 1));
+    let scenePx = clamp(vec2<i32>(uv * sp.sceneSize.xy), vec2<i32>(0), maxScenePx);
     let nr = textureLoad(normalRoughness, scenePx, 0);
     let wetness = nr.a;
     let roughness = nr.b;
@@ -529,7 +546,7 @@ fn csWetOpaqueSsr(
         if (scale <= 0.002) {
           textureStore(rawOut, outPx, vec4<f32>(0.0));
         } else {
-          let reflDir = normalize(reflect(viewRay, nrm));
+          let reflDir = safeNormalizeSsr(reflect(viewRay, nrm), vec3<f32>(0.0, 0.0, 1.0));
           // Bias ray origin slightly off wet opaque surface to clear its own 4x4 Hi-Z cell and avoid self-hits.
           // Wet opaque output is not temporally resolved, so keep step jitter disabled (deterministic 0.5).
           let biasedOrigin = originPos + nrm * max(0.15, originDist * 0.015);
