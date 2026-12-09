@@ -97,9 +97,16 @@ export interface AttachWorldMarkingsOptions extends WorldMarkingStoreOptions {
  */
 export function shouldIgnoreMarkingsHotkey(e: KeyboardEvent, doc: Document): boolean {
   if (!e || !doc) return true;
-  if (e.isComposing || e.defaultPrevented || e.repeat) return true;
+  if (e.isComposing || e.keyCode === 229 || e.defaultPrevented || e.repeat) return true;
   if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return true;
-  const composedFirst = typeof e.composedPath === 'function' ? e.composedPath()[0] : null;
+  let composedFirst: EventTarget | null = null;
+  if (typeof e.composedPath === 'function') {
+    try {
+      composedFirst = e.composedPath()[0] ?? null;
+    } catch {
+      composedFirst = null;
+    }
+  }
   if (
     isEditableKeyTarget(e.target) ||
     isEditableKeyTarget(composedFirst) ||
@@ -746,15 +753,18 @@ export function attachWorldMarkings(
         // Isolate teardown errors so subsequent cleanup always runs.
       }
       if (ownsStore) {
-        void store.flush().finally(() => {
-          try {
-            store.dispose();
-          } catch {
-            // Isolate dispose errors on teardown.
-          }
-        });
+        void store
+          .flush()
+          .catch(() => {})
+          .finally(() => {
+            try {
+              store.dispose();
+            } catch {
+              // Isolate dispose errors on teardown.
+            }
+          });
       } else {
-        void store.flush();
+        void store.flush().catch(() => {});
       }
       log = null;
       cachedCtx = null;
