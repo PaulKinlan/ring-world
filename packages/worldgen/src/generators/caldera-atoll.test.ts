@@ -228,4 +228,81 @@ describe('pluggable world generators: volcanic-caldera-v1 & coral-atoll-v1 (#221
     );
     expect(budget.normalisedMs).toBeLessThan(200);
   });
+
+  it('maintains 1 m cross-seam, cross-cell-border, and internal continuity plus islandThree L7 ts=2 wrap (#2797)', () => {
+    for (const gen of [volcanicCalderaV1Generator, coralAtollV1Generator]) {
+      for (const base of [openBase, cylinderBase]) {
+        const spec = { ...base, generator: gen.id as 'volcanic-caldera-v1' | 'coral-atoll-v1' };
+        const ctx = ringContext(spec);
+        const C = spec.circumferenceM;
+        const halfW = spec.widthM * 0.5;
+        const cellsS =
+          gen.id === 'volcanic-caldera-v1'
+            ? Math.max(4, Math.min(20, Math.round(ctx.builderPeriodS * 0.75)))
+            : Math.max(5, Math.min(24, Math.round(ctx.builderPeriodS)));
+        const tiles0 = ctx.tilesAround0;
+
+        // 1. Cross-seam continuity (s = C - 1 m vs s = 0) across u slices.
+        const maxStepM = gen.id === 'volcanic-caldera-v1' ? 12 : 12;
+        for (let iu = -8; iu <= 8; iu++) {
+          const u = (iu / 9) * halfW * 0.9;
+          const hBefore = gen.heightAt(ctx, tiles0 - 1, TILE_BASE_M - 1, u);
+          const hAtZero = gen.heightAt(ctx, 0, 0, u);
+          const hAfter = gen.heightAt(ctx, 0, 1, u);
+          expect(Math.abs(hAtZero - hBefore)).toBeLessThan(maxStepM);
+          expect(Math.abs(hAfter - hAtZero)).toBeLessThan(maxStepM);
+        }
+
+        // 2. Cross-cell-border continuity along sNorm = k / cellsS (±1 m) and uNorm = ±1/3 (±1 m).
+        for (let k = 0; k < cellsS; k++) {
+          const borderS = (k / cellsS) * C;
+          const u = ((k % 5) - 2) * halfW * 0.35;
+          const sLeft = borderS - 1;
+          const sRight = borderS + 1;
+          const tsL = Math.floor(sLeft / TILE_BASE_M);
+          const tsR = Math.floor(sRight / TILE_BASE_M);
+          const hL = gen.heightAt(ctx, tsL, sLeft - tsL * TILE_BASE_M, u);
+          const hR = gen.heightAt(ctx, tsR, sRight - tsR * TILE_BASE_M, u);
+          expect(Math.abs(hR - hL)).toBeLessThan(maxStepM);
+        }
+        for (const uBorder of [-halfW / 3, halfW / 3]) {
+          for (let k = 0; k < 16; k++) {
+            const absS = ((k + 0.37) / 16) * C;
+            const ts = Math.floor(absS / TILE_BASE_M);
+            const sOff = absS - ts * TILE_BASE_M;
+            const hA = gen.heightAt(ctx, ts, sOff, uBorder - 1);
+            const hB = gen.heightAt(ctx, ts, sOff, uBorder + 1);
+            expect(Math.abs(hB - hA)).toBeLessThan(maxStepM);
+          }
+        }
+      }
+
+      // 3. Coarse-LOD islandThree L7 ts = 2 (tilesAround0 = 320, step = 128 -> 320 % 128 !== 0)
+      // must NOT wrap ts = 2 back onto ts = 0!
+      const cylSpec = {
+        ...cylinderBase,
+        generator: gen.id as 'volcanic-caldera-v1' | 'coral-atoll-v1',
+      };
+      const cylCtx = ringContext(cylSpec);
+      const tileL7Ts2 = gen.generateTile(cylCtx, { level: 7, ts: 2, tu: 0 });
+      const expectedAbsS = 2 * 128 * TILE_BASE_M; // 16,384 m
+      const expectedTs0 = expectedAbsS / TILE_BASE_M; // 256
+      // Column 1, row 1 is the tile's origin sample (s = expectedAbsS, u = 0) at level-7 octaves.
+      const oct7 = 1;
+      const pointAt2 = gen.heightAt(cylCtx, expectedTs0, 0, 0, oct7);
+      const pointAt0 = gen.heightAt(cylCtx, 0, 0, 0, oct7);
+      const tileSample = tileL7Ts2.heights[TILE_HEIGHT_SAMPLES + 1] as number;
+      expect(tileSample).toBeCloseTo(pointAt2, 2);
+      // Confirm across multiple rows/cols that tile ts=2 is genuinely distinct from tile ts=0.
+      const tileL7Ts0 = gen.generateTile(cylCtx, { level: 7, ts: 0, tu: 0 });
+      let maxDiff = Math.abs(pointAt2 - pointAt0);
+      for (let i = 0; i < tileL7Ts2.heights.length; i++) {
+        maxDiff = Math.max(
+          maxDiff,
+          Math.abs((tileL7Ts2.heights[i] as number) - (tileL7Ts0.heights[i] as number)),
+        );
+      }
+      expect(maxDiff).toBeGreaterThan(1);
+    }
+  });
 });

@@ -250,32 +250,6 @@ function posFromAbsS(absS: number, u: number, h: number, circumferenceM: number)
   return { ts0, s: wrapped - rawTile * TILE_BASE_M, u, h };
 }
 
-function detourOffWindowStrip(
-  spec: HeadlessMcpSession['runtime']['spec'],
-  pos: Readonly<RingPos>,
-): { pos: RingPos; detoured: boolean } {
-  const strip = classifyHabitatStrip(spec, pos);
-  if (strip.stripStatus !== 'window' || strip.windowPairCount <= 0 || spec.circumferenceM <= 0) {
-    return { pos: { ...pos }, detoured: false };
-  }
-  const stripCount = strip.windowPairCount * 2;
-  const stripWidthM = spec.circumferenceM / stripCount;
-  const absS = safeAbsS(pos, spec.circumferenceM);
-  const stripStartM = strip.stripIndex * stripWidthM;
-  const stripEndM = stripStartM + stripWidthM;
-  const insetM = Math.min(32, stripWidthM * 0.08);
-  const distToPrevLand = absS - stripStartM;
-  const distToNextLand = stripEndM - absS;
-  const safeAbs =
-    distToPrevLand <= distToNextLand
-      ? floorMod(stripStartM - insetM, spec.circumferenceM)
-      : floorMod(stripEndM + insetM, spec.circumferenceM);
-  return {
-    pos: posFromAbsS(safeAbs, pos.u, pos.h, spec.circumferenceM),
-    detoured: true,
-  };
-}
-
 /**
  * Computes a deterministic pure-CPU waypoint-by-waypoint route with elevation profile,
  * slope warnings, O'Neill window-strip/end-cap warnings (and optional ground-safe
@@ -327,6 +301,36 @@ export function planRoute(
   let detouredWaypointCount = 0;
 
   const startStrip = classifyHabitatStrip(spec, prevPos);
+  const isOptionB = isCylinder && startStrip.windowPairCount > 0 && C > 0;
+  const stripCount = isOptionB ? startStrip.windowPairCount * 2 : 0;
+  const stripWidthM = stripCount > 0 ? C / stripCount : 0;
+  const originAbsS = isOptionB ? safeAbsS(origin, C) : 0;
+  const originStripIndex = startStrip.stripIndex;
+  const insetM = isOptionB ? Math.min(32, stripWidthM * 0.08) : 0;
+  const landStartM = originStripIndex * stripWidthM;
+  const landEndM = landStartM + stripWidthM;
+  const minSafeAbsS =
+    isOptionB && startStrip.stripStatus === 'land'
+      ? landStartM + Math.min(insetM, Math.max(1e-3, originAbsS - landStartM))
+      : 0;
+  const maxSafeAbsS =
+    isOptionB && startStrip.stripStatus === 'land'
+      ? landEndM - Math.min(insetM, Math.max(1e-3, landEndM - originAbsS))
+      : C;
+  const targetStripOffset =
+    isOptionB && stripWidthM > 0
+      ? Math.floor((originAbsS + dsTotal) / stripWidthM) - originStripIndex
+      : 0;
+
+  if (isOptionB && startStrip.stripStatus === 'window') {
+    crossesWindowStrip = true;
+    warnings.push({
+      waypointIndex: 0,
+      code: 'window_strip',
+      detail: `origin starts on O'Neill window strip #${startStrip.stripIndex} (fly/glider required)`,
+    });
+  }
+
   waypoints.push({
     index: 0,
     pos: { ts0: prevPos.ts0, s: prevPos.s, u: prevPos.u, h: Math.round(prevH * 10) / 10 },
@@ -337,14 +341,18 @@ export function planRoute(
     stripStatus: startStrip.stripStatus,
   });
 
+  let prevStripIndex = startStrip.stripIndex;
   for (let i = 1; i <= steps; i++) {
     const frac = i / steps;
     const stepped = wrapStepPos(origin, dsTotal * frac, duTotal * frac, C, spec.widthM);
     let candidatePos = stepped.pos;
-    if (avoidWindowStrips) {
-      const detoured = detourOffWindowStrip(spec, candidatePos);
-      if (detoured.detoured) {
-        candidatePos = detoured.pos;
+    if (avoidWindowStrips && isOptionB && startStrip.stripStatus === 'land') {
+      // Clamp ground-safe detours strictly inside origin's land strip so waypoints never teleport
+      // across an O'Neill space-window void onto a far-side land strip.
+      const unwrappedAbsS = originAbsS + dsTotal * frac;
+      if (unwrappedAbsS < minSafeAbsS || unwrappedAbsS > maxSafeAbsS) {
+        const clampedAbsS = Math.max(minSafeAbsS, Math.min(maxSafeAbsS, unwrappedAbsS));
+        candidatePos = posFromAbsS(clampedAbsS, stepped.pos.u, stepped.pos.h, C);
         reroutedAroundWindowStrip = true;
         detouredWaypointCount += 1;
       }
@@ -367,12 +375,21 @@ export function planRoute(
     if (slopeDeg > maxSlopeDeg) maxSlopeDeg = slopeDeg;
 
     const strip = classifyHabitatStrip(spec, wpPos);
+    const transitionedStrip =
+      isOptionB && (strip.stripIndex !== prevStripIndex || Math.abs(segDs) >= stripWidthM);
     if (strip.stripStatus === 'window') {
       crossesWindowStrip = true;
       warnings.push({
         waypointIndex: i,
         code: 'window_strip',
         detail: `waypoint crosses O'Neill window strip #${strip.stripIndex} (fly/glider required)`,
+      });
+    } else if (transitionedStrip) {
+      crossesWindowStrip = true;
+      warnings.push({
+        waypointIndex: i,
+        code: 'window_strip',
+        detail: `segment transitions across O'Neill window strip from strip #${prevStripIndex} to strip #${strip.stripIndex} (fly/glider required)`,
       });
     }
     if (stepped.clampedBounds) {
@@ -411,6 +428,21 @@ export function planRoute(
 
     prevH = h;
     prevPos = wpPos;
+    prevStripIndex = strip.stripIndex;
+  }
+
+  if (
+    avoidWindowStrips &&
+    isOptionB &&
+    startStrip.stripStatus === 'land' &&
+    Math.abs(targetStripOffset) >= 2
+  ) {
+    crossesWindowStrip = true;
+    warnings.push({
+      waypointIndex: steps,
+      code: 'window_strip',
+      detail: `target lies across an O'Neill window strip from land strip #${originStripIndex}; ground detour clamped to origin strip (fly/glider required to cross)`,
+    });
   }
 
   const directBearingDeg = normDeg(Math.atan2(duTotal, dsTotal) * RAD_TO_DEG);

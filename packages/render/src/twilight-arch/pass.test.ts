@@ -225,6 +225,7 @@ describe('TwilightArchPass (?flags=twilight-arch)', () => {
       scratch,
       out,
     );
+    expect(tw).toBe(scratch.result);
     expect(tw.active).toBe(true);
     expect(tw.regime).toBe('twilight');
     expect(tw.twilightWeight).toBeGreaterThan(0.9);
@@ -243,6 +244,7 @@ describe('TwilightArchPass (?flags=twilight-arch)', () => {
       scratch,
       out,
     );
+    expect(zod).toBe(scratch.result);
     expect(zod.active).toBe(true);
     expect(zod.regime).toBe('zodiacal');
     expect(zod.zodiacalWeight).toBe(1);

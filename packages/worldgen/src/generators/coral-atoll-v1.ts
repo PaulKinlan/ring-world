@@ -55,28 +55,92 @@ function atollCellCountS(ctx: RingContext): number {
   return Math.max(5, Math.min(24, Math.round(ctx.builderPeriodS)));
 }
 
-function evalAtollRingCell(
+interface AtollCellAccum {
+  atollPresence: number;
+  inLagoon: number;
+  lagoonDeep: number;
+  motuLift: number;
+  centerMask: number;
+}
+
+const atollCellScratch: AtollCellAccum = {
+  atollPresence: 0,
+  inLagoon: 0,
+  lagoonDeep: 0,
+  motuLift: 0,
+  centerMask: 0,
+};
+
+/**
+ * Evaluates periodic 3x3 coral-atoll cells with compact support (`dist < 0.56`, well under
+ * the `>= 1.36` minimum distance to non-neighbor cells) and C1 probabilistic-union blending so
+ * lagoon/reef/trench transitions stay strictly continuous across `s = 0 / C` and all cell borders.
+ */
+function evalAtollCellsInto(
   sNorm: number,
   uNorm: number,
   cellsS: number,
   bandPhase: number,
-): { readonly dist: number; readonly reefRadius: number; readonly passAngle: number } {
+  macroFbm: number,
+  out: AtollCellAccum,
+): void {
   const gx = sNorm * cellsS;
   const gy = (uNorm * 0.5 + 0.5) * 3.0;
-  const ix = Math.floor(gx);
-  const iy = Math.floor(gy);
-  const fx = gx - ix;
-  const fy = gy - iy;
-  const wIx = floorMod(ix, cellsS);
-  const cx = 0.5 + 0.14 * dsin(wIx * 2.41 + iy * 3.17 + bandPhase);
-  const cy = 0.5 + 0.14 * dcos(wIx * 1.93 - iy * 2.71 + bandPhase * 0.6);
-  const dx = fx - cx;
-  const dy = fy - cy;
-  const dist = dhypot(dx, dy);
-  const reefRadius = 0.3 + 0.05 * dsin(wIx * 1.61 + iy * 2.09);
-  // Deterministic tidal channel alignment factor along cell axis.
-  const passAngle = dx / Math.max(dist, 1e-4);
-  return { dist, reefRadius, passAngle };
+  const ix0 = Math.floor(gx);
+  const iy0 = Math.floor(gy);
+  const warp = clamp(macroFbm * 0.035, -0.04, 0.04);
+
+  let atollPresence = 0;
+  let inLagoon = 0;
+  let lagoonDeep = 0;
+  let motuLift = 0;
+  let centerMask = 0;
+
+  for (let dyCell = -1; dyCell <= 1; dyCell++) {
+    const cy = iy0 + dyCell;
+    const rawDy = gy - cy;
+    // Since jy ∈ [0.36, 0.64], rawDy <= -0.20 or rawDy >= 1.20 guarantees |dy| >= 0.56.
+    if (rawDy <= -0.2 || rawDy >= 1.2) continue;
+    for (let dxCell = -1; dxCell <= 1; dxCell++) {
+      const rawCx = ix0 + dxCell;
+      const rawDx = gx - rawCx;
+      if (rawDx <= -0.2 || rawDx >= 1.2) continue;
+      const wCx = floorMod(rawCx, cellsS);
+      // Cell center jitter inside [0.36, 0.64] ensures >= 0.72 spacing & >= 1.36 non-3x3 gap.
+      const jx = 0.5 + 0.14 * dsin(wCx * 2.41 + cy * 3.17 + bandPhase);
+      const dx = rawDx - jx;
+      if (dx >= 0.56 || dx <= -0.56) continue;
+      const jy = 0.5 + 0.14 * dcos(wCx * 1.93 - cy * 2.71 + bandPhase * 0.6);
+      const dy = rawDy - jy;
+      if (dy >= 0.56 || dy <= -0.56) continue;
+
+      const dist = dhypot(dx, dy);
+      const reefRadius = 0.27 + 0.04 * dsin(wCx * 1.61 + cy * 2.09);
+      const rWarped = dist + warp;
+      const outerMask = 1 - smoothstep(reefRadius + 0.03, reefRadius + 0.16, rWarped);
+      if (outerMask <= 0) continue;
+
+      const cellInLagoon = 1 - smoothstep(reefRadius - 0.08, reefRadius - 0.015, rWarped);
+      const cellLagoonDeep = outerMask * (1 - smoothstep(0.0, reefRadius * 0.78, rWarped));
+      const reefBand = 1 - smoothstep(0.0, 0.075, Math.abs(rWarped - reefRadius));
+      const passAngle = dx / Math.max(dist, 1e-4);
+      const passCut = smoothstep(0.84, 0.96, Math.abs(passAngle));
+      const cellMotu = outerMask * reefBand * (1 - passCut * 0.82);
+      const cellCenter = outerMask * (1 - smoothstep(0.0, 0.07, rWarped));
+
+      atollPresence += outerMask - atollPresence * outerMask;
+      inLagoon += cellInLagoon - inLagoon * cellInLagoon;
+      lagoonDeep += cellLagoonDeep - lagoonDeep * cellLagoonDeep;
+      motuLift += cellMotu - motuLift * cellMotu;
+      centerMask += cellCenter - centerMask * cellCenter;
+    }
+  }
+
+  out.atollPresence = atollPresence;
+  out.inLagoon = inLagoon;
+  out.lagoonDeep = lagoonDeep;
+  out.motuLift = motuLift;
+  out.centerMask = centerMask;
 }
 
 function evalAtollSample(
@@ -96,23 +160,8 @@ function evalAtollSample(
   const macroY = uNorm * 3.0;
   const macroFbm = fbm2(ctx.builderSeed, macroX, macroY, ctx.builderOctaves);
 
-  const { dist, reefRadius, passAngle } = evalAtollRingCell(
-    sNorm,
-    uNorm,
-    cellsS,
-    ctx.builderBandPhase,
-  );
-  const rWarped = dist + 0.04 * macroFbm;
-
-  // Sunlit shallow lagoon basin strictly inside the barrier reef (-1.5 m to -6.0 m!).
-  const inLagoon = 1 - smoothstep(reefRadius - 0.08, reefRadius - 0.015, rWarped);
-  // Curving white-sand barrier reef necklace around rWarped ≈ reefRadius with natural tidal passes.
-  const reefBand = 1 - smoothstep(0.0, 0.075, Math.abs(rWarped - reefRadius));
-  const passCut = smoothstep(0.84, 0.96, Math.abs(passAngle)); // opens clean navigable lagoon passes
-  const motuLift = reefBand * (1 - passCut * 0.82);
-
-  // Steep cobalt drop-off outside the barrier reef into deep outer ocean trench.
-  const outerDrop = smoothstep(reefRadius + 0.03, reefRadius + 0.16, rWarped);
+  evalAtollCellsInto(sNorm, uNorm, cellsS, ctx.builderBandPhase, macroFbm, atollCellScratch);
+  const { atollPresence, inLagoon, lagoonDeep, motuLift, centerMask } = atollCellScratch;
 
   // Subtle local sandbar ripples & low vegetated motu dunes.
   const safeOct = Math.max(0, Math.min(TERRAIN_OCTAVES, Math.floor(octaves)));
@@ -133,22 +182,17 @@ function evalAtollSample(
     detailH = fbm2(ctx.fbmSeed, lx, ly, localOct) * (isCyl ? 4.5 : 8.0);
   }
 
-  // Lagoon floor: -1.5 m near inner sandy shoals to -5.8 m at center (prime turquoise bathymetry!).
-  const lagoonDepth =
-    -1.8 - 3.8 * (1 - smoothstep(0.0, reefRadius * 0.78, rWarped)) + detailH * 0.12;
+  // Lagoon floor: -1.8 m near inner sandy shoals to -5.6 m at center (prime turquoise bathymetry!).
+  const lagoonDepth = -1.8 - 3.8 * lagoonDeep + detailH * 0.12;
   // Motu barrier islets: +2 m to +18 m (+34 m on occasional central volcanic remnant seamount).
   const motuPeak = (isCyl ? 12 : 22) * (0.55 + 0.45 * clamp(macroFbm + 0.5, 0, 1));
-  const centerIslet =
-    (1 - smoothstep(0.0, 0.07, rWarped)) * (macroFbm > 0.18 ? (isCyl ? 26 : 48) : 0);
+  // Smooth C1 central seamount blend (no vertical step cliff at macroFbm === 0.18).
+  const centerIslet = centerMask * smoothstep(0.12, 0.28, macroFbm) * (isCyl ? 26 : 48);
 
-  let heightM: number;
-  if (outerDrop > 0.99) {
-    heightM = trenchDepth + detailH * 1.4;
-  } else {
-    const reefAndLagoon =
-      lagoonDepth * (1 - motuLift) + (motuPeak + detailH * 0.45) * motuLift + centerIslet;
-    heightM = reefAndLagoon * (1 - outerDrop) + (trenchDepth + detailH * 1.2) * outerDrop;
-  }
+  const reefAndLagoon =
+    lagoonDepth * (1 - motuLift) + (motuPeak + detailH * 0.45) * motuLift + centerIslet;
+  // Single C1 blend from barrier reef/lagoon to outer cobalt ocean trench (no jump at outerDrop === 0.99).
+  let heightM = reefAndLagoon * atollPresence + (trenchDepth + detailH * 1.3) * (1 - atollPresence);
 
   // Gentle end-cap / rim coastal terrace rise at |uNorm| > 0.90 on cylinders so caps stay grounded.
   const absU = Math.abs(uNorm);
@@ -240,8 +284,7 @@ function atollGenerateTile(ctx: RingContext, key: TileKey): TileData {
   const step = 1 << level;
   const octaves = octavesForLevel(level);
   const safeOct = Math.max(0, Math.min(TERRAIN_OCTAVES, Math.floor(octaves)));
-  const tilesAtLevel = Math.max(1, Math.floor(ctx.tilesAround0 / step));
-  const wrappedTs = floorMod(ts, tilesAtLevel);
+  const wrappedTs = ctx.tilesAround0 % step === 0 ? floorMod(ts, ctx.tilesAround0 / step) : ts;
   const baseSM = wrappedTs * step * TILE_BASE_M;
   const baseUM = tu * step * TILE_BASE_M;
 
@@ -298,39 +341,24 @@ function atollGenerateTile(ctx: RingContext, key: TileKey): TileData {
     for (let col = 0; col < TILE_HEIGHT_SAMPLES; col++) {
       const sNorm = colSNorm[col] as number;
       const macroFbm = fbm2(ctx.builderSeed, colMacroX[col] as number, macroY, ctx.builderOctaves);
-      const { dist, reefRadius, passAngle } = evalAtollRingCell(
-        sNorm,
-        uNorm,
-        cellsS,
-        ctx.builderBandPhase,
-      );
-      const rWarped = dist + 0.04 * macroFbm;
-
-      const reefBand = 1 - smoothstep(0.0, 0.075, Math.abs(rWarped - reefRadius));
-      const passCut = smoothstep(0.84, 0.96, Math.abs(passAngle));
-      const motuLift = reefBand * (1 - passCut * 0.82);
-      const outerDrop = smoothstep(reefRadius + 0.03, reefRadius + 0.16, rWarped);
+      evalAtollCellsInto(sNorm, uNorm, cellsS, ctx.builderBandPhase, macroFbm, atollCellScratch);
+      const { atollPresence, lagoonDeep, motuLift, centerMask } = atollCellScratch;
 
       let detailH = 0;
       if (localOct) {
         detailH = fbm2(ctx.fbmSeed, colLx[col] as number, ly, localOct) * detailAmp;
       }
 
-      const lagoonDepth =
-        -1.8 - 3.8 * (1 - smoothstep(0.0, reefRadius * 0.78, rWarped)) + detailH * 0.12;
+      const lagoonDepth = -1.8 - 3.8 * lagoonDeep + detailH * 0.12;
       const motuPeak = motuScale * (0.55 + 0.45 * clamp(macroFbm + 0.5, 0, 1));
-      const centerIslet =
-        (1 - smoothstep(0.0, 0.07, rWarped)) * (macroFbm > 0.18 ? centerScale : 0);
+      const centerIslet = centerMask * smoothstep(0.12, 0.28, macroFbm) * centerScale;
 
-      let h: number;
-      if (outerDrop > 0.99) {
-        h = trenchDepth + detailH * 1.4;
-      } else {
-        const reefAndLagoon =
-          lagoonDepth * (1 - motuLift) + (motuPeak + detailH * 0.45) * motuLift + centerIslet;
-        h = reefAndLagoon * (1 - outerDrop) + (trenchDepth + detailH * 1.2) * outerDrop;
-      }
-      h += capLift;
+      const reefAndLagoon =
+        lagoonDepth * (1 - motuLift) + (motuPeak + detailH * 0.45) * motuLift + centerIslet;
+      const h =
+        reefAndLagoon * atollPresence +
+        (trenchDepth + detailH * 1.3) * (1 - atollPresence) +
+        capLift;
 
       const isReefCrest = motuLift > 0.35 && h > SEA_LEVEL_M;
       heights[hRowOff + col] = h;
@@ -425,7 +453,7 @@ function atollGroundFor(ctx: RingContext): Ground {
       const dh = to.h - from.h;
       const dist = dhypot(dhypot(ds, du), dh);
       const steps = Math.max(1, Math.min(CAPSULE_MAX_SWEEP_STEPS, Math.ceil(dist * 4)));
-      const fromAbsS = from.ts0 * TILE_BASE_M + from.s;
+      const fromAbsS = floorMod(from.ts0, ctx.tilesAround0) * TILE_BASE_M + from.s;
       for (let i = 1; i <= steps; i++) {
         const t = i / steps;
         const curAbsS = fromAbsS + ds * t;

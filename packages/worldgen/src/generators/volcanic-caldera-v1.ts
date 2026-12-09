@@ -66,26 +66,103 @@ function calderaEdgeLiftM(ctx: RingContext, uNorm: number, amp: number): number 
   return t * amp * 0.28;
 }
 
-/** Deterministic periodic caldera-cell distance in normalized cell units `[0, ~0.7]`. */
-function evalCalderaRingDist(
+interface CalderaCellAccum {
+  rimPeak: number;
+  rimPeakSq: number;
+  insideCaldera: number;
+  outerSlope: number;
+  craterDip: number;
+  lakeWeight: number;
+  innerRimMask: number;
+}
+
+const calderaCellScratch: CalderaCellAccum = {
+  rimPeak: 0,
+  rimPeakSq: 0,
+  insideCaldera: 0,
+  outerSlope: 0,
+  craterDip: 0,
+  lakeWeight: 0,
+  innerRimMask: 0,
+};
+
+/**
+ * Evaluates periodic 3x3 volcanic caldera cells with compact support (`dist < 0.65`, well under
+ * the `>= 1.35` minimum distance to non-neighbor cells) and C1 probabilistic-union blending so
+ * heightfields stay strictly continuous across `s = 0 / C` and all integer cell borders.
+ */
+function evalCalderaCellsInto(
   sNorm: number,
   uNorm: number,
   cellsS: number,
   bandPhase: number,
-): { readonly dist: number; readonly rimRadius: number } {
+  macroFbm: number,
+  out: CalderaCellAccum,
+): void {
   const gx = sNorm * cellsS;
   const gy = (uNorm * 0.5 + 0.5) * 3.0;
-  const ix = Math.floor(gx);
-  const iy = Math.floor(gy);
-  const fx = gx - ix;
-  const fy = gy - iy;
-  // Deterministic cell center jitter inside [0.28, 0.72] using pure detmath trig (exact C wrap via floorMod).
-  const wIx = floorMod(ix, cellsS);
-  const cx = 0.5 + 0.18 * dsin(wIx * 2.13 + iy * 3.71 + bandPhase);
-  const cy = 0.5 + 0.16 * dcos(wIx * 1.79 - iy * 2.63 + bandPhase * 0.7);
-  const dist = dhypot(fx - cx, fy - cy);
-  const rimRadius = 0.31 + 0.04 * dsin(wIx * 1.37 + iy * 2.21);
-  return { dist, rimRadius };
+  const ix0 = Math.floor(gx);
+  const iy0 = Math.floor(gy);
+  const warp = clamp(macroFbm * 0.03, -0.035, 0.035);
+
+  let rimPeak = 0;
+  let rimPeakSq = 0;
+  let insideCaldera = 0;
+  let outerSlope = 0;
+  let craterDip = 0;
+  let lakeWeight = 0;
+  let innerRimMask = 0;
+
+  for (let dyCell = -1; dyCell <= 1; dyCell++) {
+    const cy = iy0 + dyCell;
+    const rawDy = gy - cy;
+    // Since jy ∈ [0.35, 0.65], rawDy <= -0.30 or rawDy >= 1.30 guarantees |dy| >= 0.65.
+    if (rawDy <= -0.3 || rawDy >= 1.3) continue;
+    for (let dxCell = -1; dxCell <= 1; dxCell++) {
+      const rawCx = ix0 + dxCell;
+      const rawDx = gx - rawCx;
+      if (rawDx <= -0.3 || rawDx >= 1.3) continue;
+      const wCx = floorMod(rawCx, cellsS);
+      // Cell center jitter inside [0.35, 0.65] ensures >= 0.70 center spacing & >= 1.35 non-3x3 gap.
+      const jx = 0.5 + 0.15 * dsin(wCx * 2.13 + cy * 3.71 + bandPhase);
+      const dx = rawDx - jx;
+      if (dx >= 0.65 || dx <= -0.65) continue;
+      const jy = 0.5 + 0.15 * dcos(wCx * 1.79 - cy * 2.63 + bandPhase * 0.7);
+      const dy = rawDy - jy;
+      if (dy >= 0.65 || dy <= -0.65) continue;
+
+      const dist = dhypot(dx, dy);
+      const rimRadius = 0.25 + 0.03 * dsin(wCx * 1.37 + cy * 2.21);
+      const rWarped = dist + warp;
+      const cellOuter = 1 - smoothstep(rimRadius, rimRadius + 0.28, rWarped);
+      if (cellOuter <= 0) continue;
+
+      const cellRim = 1 - smoothstep(0.0, 0.13, Math.abs(rWarped - rimRadius));
+      const cellRimSq = cellRim * cellRim;
+      const cellInside = 1 - smoothstep(rimRadius - 0.08, rimRadius - 0.01, rWarped);
+      const cellDip = cellInside * (1 - smoothstep(0.0, rimRadius * 0.65, rWarped));
+      const cellLake =
+        smoothstep(0.55, 0.85, cellInside) *
+        (1 - smoothstep(rimRadius * 0.42, rimRadius * 0.68, rWarped));
+      const cellInnerRim = smoothstep(rimRadius - 0.1, rimRadius, rWarped) * cellInside;
+
+      outerSlope += cellOuter - outerSlope * cellOuter;
+      rimPeak += cellRim - rimPeak * cellRim;
+      rimPeakSq += cellRimSq - rimPeakSq * cellRimSq;
+      insideCaldera += cellInside - insideCaldera * cellInside;
+      craterDip += cellDip - craterDip * cellDip;
+      lakeWeight += cellLake - lakeWeight * cellLake;
+      innerRimMask += cellInnerRim - innerRimMask * cellInnerRim;
+    }
+  }
+
+  out.rimPeak = rimPeak;
+  out.rimPeakSq = rimPeakSq;
+  out.insideCaldera = insideCaldera;
+  out.outerSlope = outerSlope;
+  out.craterDip = craterDip;
+  out.lakeWeight = lakeWeight;
+  out.innerRimMask = innerRimMask;
 }
 
 function evalCalderaSample(
@@ -104,21 +181,11 @@ function evalCalderaSample(
   const macroY = uNorm * 2.8;
   const macroFbm = fbm2(ctx.builderSeed, macroX, macroY, ctx.builderOctaves);
 
-  const { dist, rimRadius } = evalCalderaRingDist(sNorm, uNorm, cellsS, ctx.builderBandPhase);
-  // Subtle azimuthal breach & organic rim warp via macroFbm.
-  const rWarped = dist + 0.035 * macroFbm;
+  evalCalderaCellsInto(sNorm, uNorm, cellsS, ctx.builderBandPhase, macroFbm, calderaCellScratch);
+  const { rimPeak, rimPeakSq, insideCaldera, outerSlope, craterDip, lakeWeight, innerRimMask } =
+    calderaCellScratch;
 
-  // Steep annular caldera rim crest peaking sharply at rWarped ≈ rimRadius.
-  const rimDelta = Math.abs(rWarped - rimRadius);
-  const rimPeak = 1 - smoothstep(0.0, 0.15, rimDelta);
-  const rimPeakSq = rimPeak * rimPeak;
-
-  // Inner collapse bowl: steep inner drop inside rWarped < rimRadius - 0.04.
-  const insideCaldera = 1 - smoothstep(rimRadius - 0.09, rimRadius - 0.01, rWarped);
-  // Outer shield flank tapering down into surrounding geothermal rift valleys.
-  const outerSlope = 1 - smoothstep(rimRadius, rimRadius + 0.32, rWarped);
-
-  // Broad stepped geothermal valley shelves between volcanic cones.
+  // Broad stepped geothermal valley shelves between volcanic cones (C1 continuous at integer steps).
   const shelfRaw = clamp((macroFbm * 0.5 + 0.5) * 4, 0, 4);
   const shelfIdx = Math.floor(shelfRaw);
   const shelfFrac = shelfRaw - shelfIdx;
@@ -148,7 +215,7 @@ function evalCalderaSample(
 
   // Combine volcanic shield, annular basalt rim, collapsed crater floor, and valley shelves.
   const shieldBase = shelfHeight + outerSlope * amp * 0.42 + rimPeakSq * amp * 0.68;
-  const craterFloorH = amp * 0.07 - 0.14 * amp * (1 - smoothstep(0.0, rimRadius * 0.65, rWarped));
+  const craterFloorH = amp * 0.07 - 0.14 * amp * craterDip;
   // Slight coastal sea basin along outer rift channels when oceanFraction is high.
   const riftWaterBias = (0.35 - clamp(ctx.spec.oceanFraction, 0, 1)) * amp * 0.25;
   let heightM =
@@ -158,19 +225,16 @@ function evalCalderaSample(
     riftWaterBias * (1 - outerSlope) +
     calderaEdgeLiftM(ctx, uNorm, amp);
 
-  // Sunken turquoise crater lake perched cleanly in the deepest caldera floor!
+  // Smooth C1 depression for sunken turquoise crater lakes perched in deep caldera floors
+  // (replaces hard -4 m boolean cliff with smoothstep blend).
   const lakeSurfaceH = amp * 0.06;
-  const isCraterLake =
-    insideCaldera > 0.72 && rWarped < rimRadius * 0.62 && heightM <= lakeSurfaceH;
-  if (isCraterLake) {
-    heightM = Math.min(heightM, lakeSurfaceH - 4);
-  }
+  const lakeDepthBlend =
+    lakeWeight * (1 - smoothstep(lakeSurfaceH - 2, lakeSurfaceH + 10, heightM));
+  const targetLakeFloorH = lakeSurfaceH - 4 * lakeWeight;
+  heightM += (targetLakeFloorH - heightM) * lakeDepthBlend * 0.85;
+  const isCraterLake = lakeWeight > 0.35 && heightM <= lakeSurfaceH;
 
-  const rimWallMask = clamp(
-    rimPeak * 1.15 + smoothstep(rimRadius - 0.1, rimRadius, rWarped) * insideCaldera,
-    0,
-    1,
-  );
+  const rimWallMask = clamp(rimPeak * 1.15 + innerRimMask, 0, 1);
 
   return { heightM, rimWallMask, isCraterLake, isGeothermalShelf };
 }
@@ -274,8 +338,7 @@ function calderaGenerateTile(ctx: RingContext, key: TileKey): TileData {
   const step = 1 << level;
   const octaves = octavesForLevel(level);
   const safeOct = Math.max(0, Math.min(TERRAIN_OCTAVES, Math.floor(octaves)));
-  const tilesAtLevel = Math.max(1, Math.floor(ctx.tilesAround0 / step));
-  const wrappedTs = floorMod(ts, tilesAtLevel);
+  const wrappedTs = ctx.tilesAround0 % step === 0 ? floorMod(ts, ctx.tilesAround0 / step) : ts;
   const baseSM = wrappedTs * step * TILE_BASE_M;
   const baseUM = tu * step * TILE_BASE_M;
 
@@ -326,14 +389,16 @@ function calderaGenerateTile(ctx: RingContext, key: TileKey): TileData {
     for (let col = 0; col < TILE_HEIGHT_SAMPLES; col++) {
       const sNorm = colSNorm[col] as number;
       const macroFbm = fbm2(ctx.builderSeed, colMacroX[col] as number, macroY, ctx.builderOctaves);
-      const { dist, rimRadius } = evalCalderaRingDist(sNorm, uNorm, cellsS, ctx.builderBandPhase);
-      const rWarped = dist + 0.035 * macroFbm;
-
-      const rimDelta = Math.abs(rWarped - rimRadius);
-      const rimPeak = 1 - smoothstep(0.0, 0.15, rimDelta);
-      const rimPeakSq = rimPeak * rimPeak;
-      const insideCaldera = 1 - smoothstep(rimRadius - 0.09, rimRadius - 0.01, rWarped);
-      const outerSlope = 1 - smoothstep(rimRadius, rimRadius + 0.32, rWarped);
+      evalCalderaCellsInto(
+        sNorm,
+        uNorm,
+        cellsS,
+        ctx.builderBandPhase,
+        macroFbm,
+        calderaCellScratch,
+      );
+      const { rimPeak, rimPeakSq, insideCaldera, outerSlope, craterDip, lakeWeight, innerRimMask } =
+        calderaCellScratch;
 
       const shelfRaw = clamp((macroFbm * 0.5 + 0.5) * 4, 0, 4);
       const shelfIdx = Math.floor(shelfRaw);
@@ -350,8 +415,7 @@ function calderaGenerateTile(ctx: RingContext, key: TileKey): TileData {
       }
 
       const shieldBase = shelfHeight + outerSlope * amp * 0.42 + rimPeakSq * amp * 0.68;
-      const craterFloorH =
-        amp * 0.07 - 0.14 * amp * (1 - smoothstep(0.0, rimRadius * 0.65, rWarped));
+      const craterFloorH = amp * 0.07 - 0.14 * amp * craterDip;
       let h =
         shieldBase * (1 - insideCaldera) +
         craterFloorH * insideCaldera +
@@ -359,16 +423,12 @@ function calderaGenerateTile(ctx: RingContext, key: TileKey): TileData {
         riftWaterBias * (1 - outerSlope) +
         edgeLift;
 
-      const isCraterLake = insideCaldera > 0.72 && rWarped < rimRadius * 0.62 && h <= lakeSurfaceH;
-      if (isCraterLake) {
-        h = Math.min(h, lakeSurfaceH - 4);
-      }
+      const lakeDepthBlend = lakeWeight * (1 - smoothstep(lakeSurfaceH - 2, lakeSurfaceH + 10, h));
+      const targetLakeFloorH = lakeSurfaceH - 4 * lakeWeight;
+      h += (targetLakeFloorH - h) * lakeDepthBlend * 0.85;
+      const isCraterLake = lakeWeight > 0.35 && h <= lakeSurfaceH;
 
-      const rimWallMask = clamp(
-        rimPeak * 1.15 + smoothstep(rimRadius - 0.1, rimRadius, rWarped) * insideCaldera,
-        0,
-        1,
-      );
+      const rimWallMask = clamp(rimPeak * 1.15 + innerRimMask, 0, 1);
 
       heights[hRowOff + col] = h;
       if (h < minH) minH = h;
@@ -468,7 +528,7 @@ function calderaGroundFor(ctx: RingContext): Ground {
       const dh = to.h - from.h;
       const dist = dhypot(dhypot(ds, du), dh);
       const steps = Math.max(1, Math.min(CAPSULE_MAX_SWEEP_STEPS, Math.ceil(dist * 4)));
-      const fromAbsS = from.ts0 * TILE_BASE_M + from.s;
+      const fromAbsS = floorMod(from.ts0, ctx.tilesAround0) * TILE_BASE_M + from.s;
       for (let i = 1; i <= steps; i++) {
         const t = i / steps;
         const curAbsS = fromAbsS + ds * t;

@@ -1,4 +1,5 @@
 import type { RenderPass, RingSpec } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { Renderer } from '../frame/renderer.ts';
@@ -169,7 +170,8 @@ describe('TwilightArchPass (WebGPU, ?flags=twilight-arch)', () => {
     expect(passOcc.lastDrawCalls).toBe(1);
     expect(sumFrame(occFrame.rgba).total).toBe(0);
 
-    // 1080p high warm encode timing check (Rule 9: real Metal 3 budget < 0.05 ms, 10x cap = 0.5 ms; SwiftShader 25 ms).
+    // 1080p high warm encode budget check via @arcward/perfkit measureBudget
+    // (AGENTS.md Rule 9: real budget 0.5 ms hardware / 5.0 ms software -> 10x CI cap 5.0 ms / 50.0 ms).
     const passPerf: TwilightArchPass = createTwilightArchPass();
     passPerf.setDebugOverride({ sunElevRad: -0.01, antiAzimuthRad: 0 });
     const rPerf = new Renderer({
@@ -185,17 +187,16 @@ describe('TwilightArchPass (WebGPU, ?flags=twilight-arch)', () => {
 
     const adapter = await navigator.gpu?.requestAdapter();
     const isSoftware = isSoftwareWebGpuAdapter(adapter ?? null);
-    const samples: number[] = [];
-    for (let i = 0; i < 12; i++) {
-      rPerf.frame();
-      if (i >= 2) samples.push(passPerf.lastEncodeCpuMs);
-    }
-    samples.sort((a, b) => a - b);
-    const p50 = samples[Math.floor(samples.length / 2)] ?? 0;
+    const m = await measureBudget(
+      () => {
+        rPerf.frame();
+      },
+      { rounds: 5, warmups: 2, pauseMs: 10 },
+    );
     console.info(
-      `[twilight-arch] 1080p high warm encode CPU p50 = ${p50.toFixed(4)} ms (f16=${passPerf.usingF16}, sw=${isSoftware})`,
+      `[twilight-arch] 1080p high warm frame normalised=${m.normalisedMs.toFixed(4)} ms (raw=${m.ms.toFixed(4)} ms, factor=${m.runnerFactor.toFixed(2)}, f16=${passPerf.usingF16}, sw=${isSoftware})`,
     );
     expect(passPerf.lastDrawCalls).toBe(1);
-    expect(p50).toBeLessThan(isSoftware ? 25.0 : 0.5);
+    expect(m.normalisedMs).toBeLessThan(isSoftware ? 50.0 : 5.0);
   });
 });

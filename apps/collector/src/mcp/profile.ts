@@ -1,6 +1,7 @@
 // Remote Headless MCP v4 pure-CPU astrophysics profile (`get_habitat_profile`) and
 // pluggable world-generator terrain preview (`preview_world_generator`).
 // All physical quantities derive from `docs/design/01-physics-and-scale.md` and `RingSpec`.
+import { normaliseRingName } from '@arcward/address';
 import {
   DEFAULT_RING_BANDS,
   DEFAULT_RING_ENDS,
@@ -228,6 +229,24 @@ export function buildHabitatProfile(spec: RingSpec, pos: Readonly<RingPos>): Hab
   };
 }
 
+function sanitizePreviewRingKey(rawSeed: string | undefined, ends: RingEnds): string {
+  const fallback = ends === 'caps' ? 'island-three' : DEFAULT_PREVIEW_SEED;
+  const trimmed = rawSeed?.trim() ?? '';
+  if (!trimmed) return fallback;
+  // Normalize via @arcward/address so preview seed hashes identically to launchUrl parseAddress(),
+  // then enforce a strict ASCII [a-z0-9-] slug (blocking "..", ".", "---", "_", and uppercase drift).
+  const slug = normaliseRingName(trimmed)
+    .replace(/[^a-z0-9-]/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64)
+    .replace(/-+$/g, '');
+  if (!slug || !/^[a-z0-9][a-z0-9-]*$/.test(slug)) {
+    return fallback;
+  }
+  return slug;
+}
+
 /**
  * Dynamically previews any registered `@arcward/worldgen` generator (`preview_world_generator`):
  * validates generator & `ends` compatibility, samples a fast deterministic 64-point terrain grid,
@@ -259,11 +278,11 @@ export function previewWorldGenerator(
     entry.supportsEnds.includes('caps') &&
     (entry.id.includes('banded') || /band|window/i.test(entry.summary));
   const defaultBands = ends === 'caps' && supportsBanded ? 6 : DEFAULT_RING_BANDS;
-  const bands =
+  const requestedBands =
     input.bands !== undefined ? Math.max(1, Math.min(12, Math.floor(input.bands))) : defaultBands;
+  const bands = ends === 'caps' ? requestedBands : DEFAULT_RING_BANDS;
 
-  const rawSeed = input.seed?.trim() || (ends === 'caps' ? 'island-three' : DEFAULT_PREVIEW_SEED);
-  const ringKey = rawSeed.replace(/[^a-zA-Z0-9._-]/g, '-').slice(0, 64) || DEFAULT_PREVIEW_SEED;
+  const ringKey = sanitizePreviewRingKey(input.seed, ends);
 
   const baseOverrides: RingOverrides =
     ends === 'caps'
@@ -275,7 +294,7 @@ export function previewWorldGenerator(
         }
       : {
           ends: 'rim',
-          bands: 1,
+          bands: DEFAULT_RING_BANDS,
           generator: entry.id as WorldGeneratorId,
         };
 
@@ -313,8 +332,11 @@ export function previewWorldGenerator(
 
   const flags = ['living-explore', ...(ends === 'caps' ? ['oneill-cylinder'] : [])];
   const params = new URLSearchParams();
-  if (ends === 'caps') params.set('ends', 'caps');
-  if (ends === 'caps' && bands >= 2) params.set('bands', String(bands));
+  if (ends === 'caps') {
+    params.set('ends', 'caps');
+    params.set('cylinder', bands >= 2 ? 'island-three-banded' : 'island-three');
+    if (bands >= 2) params.set('bands', String(bands));
+  }
   if (entry.id !== DEFAULT_WORLD_GENERATOR) params.set('gen', entry.id);
   params.set('flags', flags.join(','));
   const launchUrl = `${LAUNCH_BASE_URL}/r/${encodeURIComponent(ringKey)}?${params.toString()}`;
