@@ -249,6 +249,8 @@ describe('SkyFlocksPass (Node)', () => {
     expect(f32Wgsl).toContain('alias sff16 = f32;');
     expect(f16Wgsl).toContain('enable f16;');
     expect(f16Wgsl).toContain('alias sff16 = f16;');
+    expect(f32Wgsl).toContain('override SF_ENABLE_DITHER: bool = true;');
+    expect(f32Wgsl).not.toContain('@location(2) camRelPos');
     expect(f32Wgsl).not.toMatch(/spanM\s*\*\s*distFade/);
     expect(f32Wgsl).toContain('ignDither(in.clipPos.xy) > distFade');
     expect(f32Wgsl).toContain('motionScale');
@@ -313,6 +315,46 @@ describe('SkyFlocksPass (Node)', () => {
       expect(pass.stats.lastCoalesced).toBe(true);
       expect(fake.draws).toHaveLength(1);
       expect(fake.beginPassCount).toBe(0);
+
+      // Standalone fallback applies 5-arg HiFi-TAA internalWidth/internalHeight viewport & scissor.
+      const standaloneViewports: number[][] = [];
+      const standaloneScissors: number[][] = [];
+      let standaloneEnded = 0;
+      const standaloneEncoder = {
+        beginRenderPass: () => ({
+          setPipeline() {},
+          setBindGroup() {},
+          setVertexBuffer() {},
+          setIndexBuffer() {},
+          setViewport(...args: number[]) {
+            standaloneViewports.push(args);
+          },
+          setScissorRect(...args: number[]) {
+            standaloneScissors.push(args);
+          },
+          drawIndexed() {},
+          end() {
+            standaloneEnded++;
+          },
+        }),
+      } as unknown as GPUCommandEncoder;
+      const standaloneCtx: HifiFrameContext = {
+        ...hifiCtx,
+        encoder: standaloneEncoder,
+        sharedColorPass: undefined,
+        targets: { internalWidth: 640, internalHeight: 360 } as HifiFrameContext['targets'],
+      };
+      pass.encode(standaloneCtx);
+      expect(pass.stats.lastCoalesced).toBe(false);
+      expect(pass.stats.lastDrawCalls).toBe(1);
+      expect(standaloneEnded).toBe(1);
+      expect(standaloneViewports).toEqual([[0, 0, 640, 360, 0, 1]]);
+      expect(standaloneScissors).toEqual([[0, 0, 640, 360]]);
+
+      // Missing frameUniforms fast-skips cleanly.
+      pass.encode({ ...hifiCtx, frameUniforms: undefined as unknown as GPUBuffer });
+      expect(pass.stats.lastDrawCalls).toBe(0);
+      expect(pass.stats.lastSkippedReason).toBe('empty');
 
       pass.destroy();
     } finally {

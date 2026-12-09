@@ -193,8 +193,10 @@ describe('WingtipTrailsPass (Node unit, ?flags=wingtip-trails)', () => {
 
     const f16Wgsl = buildWingtipTrailsShaderWgsl(true);
     expect(f16Wgsl).toContain('enable f16;');
+    expect(f16Wgsl).toContain('vec3<f16>');
     expect(f16Wgsl).toContain('vec4<f16>');
     expect(f16Wgsl).not.toMatch(/\bpow\s*\(/);
+    expect(f16Wgsl.replace(/\/\/.*$/gm, '')).not.toMatch(/\bdiscard\b/);
 
     const pass = createWingtipTrailsPass();
     const ring = { ...debugRing(), seed: 535311n };
@@ -246,6 +248,51 @@ describe('WingtipTrailsPass (Node unit, ?flags=wingtip-trails)', () => {
     expect(viewports).toEqual([[0, 0, 640, 360, 0, 1]]);
     expect(scissors).toEqual([[0, 0, 640, 360]]);
     expect(draws).toEqual([[WINGTIP_TRAILS_VERTS_PER_INSTANCE, pass.stats.visibleCount, 0, 0]]);
+
+    // Standalone fallback also applies HiFi-TAA internalWidth/internalHeight viewport & scissor.
+    const standaloneViewports: number[][] = [];
+    const standaloneScissors: number[][] = [];
+    let endedStandalone = 0;
+    pass.encode({
+      ring,
+      view: { ...emptyViewState(), ts0: 0, s: 0, u: 0, h: 1200, timeS: 20 },
+      width: 1280,
+      height: 720,
+      timeS: 20,
+      frameUniforms: {} as GPUBuffer,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      targets: { internalWidth: 640, internalHeight: 360 },
+      encoder: {
+        beginRenderPass: () => ({
+          setViewport: (...args: number[]) => standaloneViewports.push(args),
+          setScissorRect: (...args: number[]) => standaloneScissors.push(args),
+          setPipeline: () => {},
+          setBindGroup: () => {},
+          draw: () => {},
+          end: () => {
+            endedStandalone++;
+          },
+        }),
+      } as unknown as GPUCommandEncoder,
+    } as never);
+    expect(pass.stats.lastCoalesced).toBe(false);
+    expect(pass.stats.drawCalls).toBe(1);
+    expect(endedStandalone).toBe(1);
+    expect(standaloneViewports).toEqual([[0, 0, 640, 360, 0, 1]]);
+    expect(standaloneScissors).toEqual([[0, 0, 640, 360]]);
+
+    // Missing frameUniforms fast-skips cleanly without throwing.
+    pass.encode({
+      ring,
+      view: { ...emptyViewState(), ts0: 0, s: 0, u: 0, h: 1200, timeS: 20 },
+      width: 1280,
+      height: 720,
+      timeS: 20,
+      frameUniforms: null,
+    } as never);
+    expect(pass.stats.lastSkipReason).toBe('uninitialized');
+    expect(pass.stats.drawCalls).toBe(0);
 
     // Mid-init destroy cancels cleanly without leaking buffers.
     let resolvePipe: () => void = () => {};

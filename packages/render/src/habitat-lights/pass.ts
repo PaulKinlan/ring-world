@@ -15,7 +15,7 @@ import {
   TILE_BASE_M,
 } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
-import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
 import { CYLINDER_MATH_WGSL, composeWgsl } from '../wgsl/index.ts';
@@ -304,7 +304,8 @@ export class HabitatLightsPass implements RenderPass {
       !this.#layout ||
       !this.#instanceBuffer ||
       !this.#paramsBuffer ||
-      !this.#ring
+      !this.#ring ||
+      !ctx.frameUniforms
     ) {
       this.stats.lastSkippedReason = 'empty';
       return;
@@ -417,31 +418,19 @@ export class HabitatLightsPass implements RenderPass {
     try {
       if (coalesced && shared) {
         pass = shared.encoder;
-        const targets = hifiCtx.targets;
-        const rawW =
-          targets && Number.isFinite(targets.internalWidth) && targets.internalWidth >= 1
-            ? targets.internalWidth
-            : ctx.width;
-        const rawH =
-          targets && Number.isFinite(targets.internalHeight) && targets.internalHeight >= 1
-            ? targets.internalHeight
-            : ctx.height;
-        const fbW = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
-        const fbH = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
-        if (fbW > 0 && fbH > 0) {
-          if (typeof pass.setViewport === 'function') {
-            pass.setViewport(0, 0, fbW, fbH, 0, 1);
-          }
-          if (typeof pass.setScissorRect === 'function') {
-            pass.setScissorRect(0, 0, fbW, fbH);
-          }
-        }
       } else {
         this.#colorAttachment.view = ctx.colorView;
         this.#depthAttachment.view = ctx.depthView;
         pass = ctx.encoder.beginRenderPass(this.#passDesc);
       }
 
+      applySharedColorViewport(
+        pass,
+        hifiCtx.targets?.internalWidth,
+        hifiCtx.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       pass.setPipeline(this.#pipeline);
       pass.setBindGroup(0, this.#bindGroup);
       pass.draw(6, visible, 0, 0);

@@ -40,13 +40,13 @@ export const flag = WINGTIP_TRAILS_FLAG;
 export { WINGTIP_TRAILS_PASS_ORDER };
 
 const GPU_STAGE_VERTEX = 0x1;
-const GPU_STAGE_FRAGMENT = 0x2;
 const GPU_USAGE_COPY_DST = 0x08;
 const GPU_USAGE_UNIFORM = 0x40;
 const GPU_USAGE_STORAGE = 0x80;
 
-const WT_F32_ALIASES = 'alias wtf16 = f32;\nalias wtvec4 = vec4<f32>;';
-const WT_F16_ALIASES = 'enable f16;\nalias wtf16 = f16;\nalias wtvec4 = vec4<f16>;';
+const WT_F32_ALIASES = 'alias wtf16 = f32;\nalias wtvec3 = vec3<f32>;\nalias wtvec4 = vec4<f32>;';
+const WT_F16_ALIASES =
+  'enable f16;\nalias wtf16 = f16;\nalias wtvec3 = vec3<f16>;\nalias wtvec4 = vec4<f16>;';
 
 /** Composes WGSL for `WingtipTrailsPass` (`shader-f16` packed varyings or `f32` fallback). */
 export function buildWingtipTrailsShaderWgsl(useF16 = false): string {
@@ -209,7 +209,7 @@ export class WingtipTrailsPass implements RenderPass {
           },
           {
             binding: 1,
-            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
+            visibility: GPU_STAGE_VERTEX,
             buffer: { type: 'uniform' },
           },
           {
@@ -301,7 +301,7 @@ export class WingtipTrailsPass implements RenderPass {
     const pipeline = this.#pipeline;
     const uniformBuf = this.#uniformBuffer;
     const storageBuf = this.#storageBuffer;
-    if (!device || !pipeline || !uniformBuf || !storageBuf || !this.#layout) {
+    if (!device || !pipeline || !uniformBuf || !storageBuf || !this.#layout || !ctx.frameUniforms) {
       this.#recordSkip('uninitialized');
       return;
     }
@@ -453,6 +453,13 @@ export class WingtipTrailsPass implements RenderPass {
         this.#colorAttachment.view = ctx.colorView;
         this.#depthAttachment.view = ctx.depthView;
         pass = ctx.encoder.beginRenderPass(this.#passDesc);
+        applySharedColorViewport(
+          pass,
+          ctx.targets?.internalWidth,
+          ctx.targets?.internalHeight,
+          ctx.width,
+          ctx.height,
+        );
         pass.setPipeline(pipeline);
         pass.setBindGroup(0, this.#bindGroup);
         pass.draw(WINGTIP_TRAILS_VERTS_PER_INSTANCE, visible, 0, 0);

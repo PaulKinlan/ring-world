@@ -37,13 +37,14 @@ struct VIn {
   @location(1) normAccent: vec4<f32>,
 };
 
+// Pipeline-overridable flag: disabled (`0`) when all visible birds have `distFade >= 0.995` so
+// Metal TBDR Early-Z stays active; enabled (`1`) whenever any bird enters the 1.6..2.0 km fade band.
+override SF_ENABLE_DITHER: bool = true;
+
 struct VOut {
   @builtin(position) clipPos: vec4<f32>,
-  // xyz: worldNormal, w: distFade
-  @location(0) normFade: sfvec4,
-  // rgb: linear plumage albedo, w: wingMask (subtle backlit wing translucency)
-  @location(1) albedoWing: sfvec4,
-  @location(2) camRelPos: vec3<f32>,
+  // rgb: pre-lit plumage radiance (flat-normal bird mesh + affine wingMask -> exact in VS), w: distFade
+  @location(0) colorFade: sfvec4,
 };
 
 fn ignDither(fragXY: vec2<f32>) -> f32 {
@@ -141,28 +142,11 @@ fn vsSkyBird(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   // Darken primary wingtips & tail trailing edges cleanly for crisp readable sky silhouettes.
   let accent = clamp(in.normAccent.w, 0.0, 1.0);
   let tipTint = bird.plumageRate.rgb * 0.36;
-  let plumage = mix(bird.plumageRate.rgb, tipTint, accent);
+  let albedo = mix(bird.plumageRate.rgb, tipTint, accent);
 
-  out.clipPos = frame.viewProj * vec4<f32>(camRelPos, 1.0);
-  out.normFade = sfvec4(sfvec3(worldNormal), sff16(distFade));
-  out.albedoWing = sfvec4(sfvec3(plumage), sff16(wingMask));
-  out.camRelPos = camRelPos;
-  return out;
-}
-
-@fragment
-fn fsSkyBird(in: VOut) -> @location(0) vec4<f32> {
-  let distFade = f32(in.normFade.w);
-  if (distFade < 0.995) {
-    if (ignDither(in.clipPos.xy) > distFade) {
-      discard;
-    }
-  }
-
-  let N = vec3<f32>(in.normFade.xyz);
-  let albedo = vec3<f32>(in.albedoWing.rgb);
-  let wingMask = f32(in.albedoWing.w);
-
+  // Every bird triangle has a uniform face normal and affine wingMask, so vertex-evaluated
+  // directional + backlit + hemispherical lighting matches per-fragment evaluation while
+  // shrinking VOut to a single 8-byte f16 varying and removing fragment uniform reads.
   let sunLenSq = dot(frame.sunDir.xyz, frame.sunDir.xyz);
   let L = select(
     vec3<f32>(0.0, 0.0, 1.0),
@@ -172,17 +156,32 @@ fn fsSkyBird(in: VOut) -> @location(0) vec4<f32> {
   let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
   let sunCol = frame.sunColor.rgb;
 
-  let rawNdotL = dot(N, L);
+  let rawNdotL = dot(worldNormal, L);
   let ndotl = max(rawNdotL, 0.0);
   // Subtle sunlit feather translucency along outer wings when viewed from below.
   let backlit = max(-rawNdotL, 0.0) * wingMask * 0.28;
   let direct = albedo * sunCol * ((ndotl * 1.45 + backlit) * sunVis);
 
-  let upFactor = 0.5 + 0.5 * N.z;
+  let upFactor = 0.5 + 0.5 * worldNormal.z;
   let skyCol = max(sunCol * (0.28 * sunVis), vec3<f32>(0.03, 0.045, 0.075));
   let groundBounce = vec3<f32>(0.085, 0.075, 0.058) * (0.30 + 0.70 * sunVis);
   let hemi = mix(groundBounce, skyCol, upFactor);
+  let color = max(albedo * hemi + direct, vec3<f32>(0.0));
 
-  let color = albedo * hemi + direct;
-  return vec4<f32>(max(color, vec3<f32>(0.0)), 1.0);
+  out.clipPos = frame.viewProj * vec4<f32>(camRelPos, 1.0);
+  out.colorFade = sfvec4(sfvec3(color), sff16(distFade));
+  return out;
+}
+
+@fragment
+fn fsSkyBird(in: VOut) -> @location(0) vec4<f32> {
+  if (SF_ENABLE_DITHER) {
+    let distFade = f32(in.colorFade.w);
+    if (distFade < 0.995) {
+      if (ignDither(in.clipPos.xy) > distFade) {
+        discard;
+      }
+    }
+  }
+  return vec4<f32>(vec3<f32>(in.colorFade.rgb), 1.0);
 }
