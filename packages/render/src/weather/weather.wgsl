@@ -3,6 +3,14 @@
 // Prepended with FRAME_UNIFORMS_WGSL and DEPTH_RECONSTRUCT_WGSL in pass.ts.
 // Zero fragment derivatives (`dpdx`/`dpdy`/`fwidth`), dynamic-res safe via `textureDimensions(depthTex)`.
 
+// Pipeline specialization overrides: default W_USE_SPEC = false reads runtime uniforms
+// (baseline fallback and unit tests); specialized render pipelines set W_USE_SPEC = true
+// so Metal/Tint dead-code-eliminates inactive precipitation, wet-sheen, and sky-flash paths.
+override W_USE_SPEC: bool = false;
+override W_KIND: u32 = 0u;
+override W_HAS_WET: bool = false;
+override W_HAS_FLASH: bool = false;
+
 struct WeatherUniforms {
   // x: kind (0=none, 1=rain, 2=snow, 3=dust), y: precipRate [0,1], z: wetSurface [0,1], w: lightningFlash [0,0.18]
   metrics: vec4<f32>,
@@ -48,12 +56,15 @@ fn rainLayer(
   let cid = vec2<i32>(floor(p));
   let f = fract(p);
   let r0 = wxHash21(cid, salt);
-  let r1 = wxHash21(cid, salt ^ 0x9e3779b9u);
   if (r0 > 0.42) {
     return 0.0;
   }
+  let r1 = wxHash21(cid, salt ^ 0x9e3779b9u);
   let xPos = 0.2 + 0.6 * r1;
   let dx = abs(f.x - xPos);
+  if (dx >= 0.065) {
+    return 0.0;
+  }
   let streak = 1.0 - smoothstep(0.0, 0.065, dx);
   let yFade = sin(clamp(f.y, 0.0, 1.0) * 3.14159265);
   return streak * yFade * (0.45 + 0.55 * r0);
@@ -72,12 +83,16 @@ fn snowLayer(
   let cid = vec2<i32>(floor(p));
   let f = fract(p) - vec2<f32>(0.5, 0.5);
   let r0 = wxHash21(cid, salt);
-  let r1 = wxHash21(cid, salt ^ 0x85ebca6bu);
   if (r0 > 0.34) {
     return 0.0;
   }
-  let jitter = vec2<f32>(r0 - 0.17, r1 - 0.5) * 0.36;
-  let dist = length(f - jitter);
+  let r1 = wxHash21(cid, salt ^ 0x85ebca6bu);
+  let d = f - vec2<f32>(r0 - 0.17, r1 - 0.5) * 0.36;
+  let dist2 = dot(d, d);
+  if (dist2 >= 0.0256) {
+    return 0.0;
+  }
+  let dist = sqrt(dist2);
   return (1.0 - smoothstep(0.02, 0.16, dist)) * (0.5 + 0.5 * r1);
 }
 
@@ -103,10 +118,10 @@ fn dustLayer(
 
 @fragment
 fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
-  let kind = u32(max(wu.metrics.x + 0.5, 0.0));
+  let kind = select(u32(max(wu.metrics.x + 0.5, 0.0)), W_KIND, W_USE_SPEC);
   let precipRate = wu.metrics.y;
-  let wetSurface = wu.metrics.z;
-  let flash = wu.metrics.w;
+  let wetSurface = select(wu.metrics.z, select(0.0, wu.metrics.z, W_HAS_WET), W_USE_SPEC);
+  let flash = select(wu.metrics.w, select(0.0, wu.metrics.w, W_HAS_FLASH), W_USE_SPEC);
   if (precipRate <= 1e-4 && wetSurface <= 1e-4 && flash <= 1e-4) {
     return vec4<f32>(0.0);
   }
@@ -115,16 +130,19 @@ fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
   if (dims.x <= 0 || dims.y <= 0) {
     return vec4<f32>(0.0);
   }
-  let coord = clamp(vec2<i32>(fragPos.xy), vec2<i32>(0), max(dims - vec2<i32>(1), vec2<i32>(0)));
-  let depth = textureLoad(depthTex, coord, 0);
   let invDims = 1.0 / max(vec2<f32>(dims), vec2<f32>(1.0));
   let uv = fragPos.xy * invDims;
+  if (W_USE_SPEC && W_KIND == 3u && !W_HAS_WET && !W_HAS_FLASH && (1.0 - uv.y) >= 0.92) {
+    return vec4<f32>(0.0);
+  }
+  let coord = clamp(vec2<i32>(fragPos.xy), vec2<i32>(0), max(dims - vec2<i32>(1), vec2<i32>(0)));
+  let depth = textureLoad(depthTex, coord, 0);
   let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
 
   var hasSolid = depth > 1e-6;
   var dist = 1e9;
   var rel = vec3<f32>(0.0, 1.0, 0.0);
-  if (hasSolid) {
+  if (hasSolid && (!W_USE_SPEC || W_HAS_WET || W_KIND != 0u)) {
     rel = unprojectReversedZ(ndc, depth, frame.invViewProj);
     dist = length(rel);
   }
@@ -138,7 +156,7 @@ fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
 
   // 1. Wet-surface ground sheen & dark specular damping on nearby opaque terrain (<= 140 m).
   // Ringworld local camera-relative coordinates are Z-up (+X = +s, +Y = +u, +Z = +h).
-  if (hasSolid && wetSurface > 1e-4 && dist < 140.0 && dist > 0.1) {
+  if ((!W_USE_SPEC || W_HAS_WET) && hasSolid && wetSurface > 1e-4 && dist < 140.0 && dist > 0.1) {
     let distFade = 1.0 - smoothstep(25.0, 140.0, dist);
     let viewDir = rel / dist;
     let omz = clamp(1.0 - abs(viewDir.z), 0.0, 1.0);
@@ -151,7 +169,7 @@ fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
   }
 
   // 2. Three parallax screen-anchored precipitation sheets occluded by closer solid geometry.
-  if (kind != 0u && precipRate > 1e-4) {
+  if ((!W_USE_SPEC || W_KIND != 0u) && kind != 0u && precipRate > 1e-4) {
     var sheetAccum = 0.0;
     let d0 = 4.5;
     let d1 = 11.0;
@@ -198,7 +216,7 @@ fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
   }
 
   // 3. WCAG 2.2 SC 2.3.1-bounded distant sky/horizon lightning pulse.
-  if (flash > 1e-4) {
+  if ((!W_USE_SPEC || W_HAS_FLASH) && flash > 1e-4) {
     let skyMask = select(0.24, 1.0, !hasSolid);
     let upperSky = smoothstep(0.0, 0.75, 1.0 - uv.y);
     let flashColor = vec3<f32>(0.78, 0.86, 1.0) * flash * skyMask * (0.35 + 0.65 * upperSky);
