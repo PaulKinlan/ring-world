@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
-import type { App } from '../app.ts';
+import { describe, expect, it, vi } from 'vitest';
+import type { App, AppOptions } from '../app.ts';
 import { shouldIgnoreCairnHotkey } from '../cairns/boot.ts';
+import { isSignalCairnsPortMessage } from '../cairns/render-bridge.ts';
 import { allFlags } from '../skeleton/flags.ts';
 import signalCairnsFlag, { SIGNAL_CAIRNS_FLAG } from './signal-cairns.ts';
 
@@ -75,11 +76,44 @@ describe('flags/signal-cairns', () => {
 
   it('captures ?cairn= query parameter during configure(opts) before replaceState clears location.search (#959)', () => {
     expect(typeof signalCairnsFlag.configure).toBe('function');
-    signalCairnsFlag.configure?.({
+    const cleanupConfigure = signalCairnsFlag.configure?.({
       location: { search: '?flags=signal-cairns&cairn=beacon.0000' } as Location,
     } as never);
     // Applying with no spec cleans up initialSearch without throwing.
     const cleanup = signalCairnsFlag.apply?.({ spec: undefined } as unknown as App);
     expect(cleanup).toBeUndefined();
+    cleanupConfigure?.();
+  });
+
+  it('wraps boot.workers in configure() to transfer a signal-cairns MessagePort only to the render worker (#1868)', () => {
+    const renderPost = vi.fn();
+    const simPost = vi.fn();
+    const boot: AppOptions = {
+      canvas: {} as HTMLCanvasElement,
+      message: {} as HTMLElement,
+      location: { search: '?flags=signal-cairns' } as Location,
+      workers: (kind) =>
+        ({
+          postMessage: kind === 'render' ? renderPost : simPost,
+        }) as unknown as Worker,
+    };
+
+    const stopConfigure = signalCairnsFlag.configure?.(boot);
+    expect(typeof stopConfigure).toBe('function');
+
+    boot.workers?.('sim', 0);
+    expect(simPost).not.toHaveBeenCalled();
+
+    boot.workers?.('render', 0);
+    expect(renderPost).toHaveBeenCalledTimes(1);
+    const [msg, transfer] = renderPost.mock.calls[0] as [unknown, Transferable[]];
+    expect(isSignalCairnsPortMessage(msg)).toBe(true);
+    expect(transfer).toHaveLength(1);
+    if (isSignalCairnsPortMessage(msg)) {
+      expect(transfer[0]).toBe(msg.port);
+      msg.port.close();
+    }
+
+    stopConfigure?.();
   });
 });

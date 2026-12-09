@@ -337,12 +337,15 @@ export function createEcologyGrid(
       const coarse = sampleCoarse(ctx, sNorm, uNorm);
       climateInto(ctx, sNorm, uNorm, climateScratch, coarse.heightM);
 
-      const tempC = clamp(climateScratch.tempC, -100, 100);
+      const rawTemp = Number.isFinite(climateScratch.tempC) ? climateScratch.tempC : 15;
+      const tempC = clamp(rawTemp, -100, 100);
+      const rawWet = Number.isFinite(climateScratch.wetness) ? climateScratch.wetness : 0.5;
       const wetQ16 = Math.max(
         0,
-        Math.min(ECOLOGY_Q_MAX, Math.round(clamp(climateScratch.wetness, 0, 1) * ECOLOGY_Q_MAX)),
+        Math.min(ECOLOGY_Q_MAX, Math.round(clamp(rawWet, 0, 1) * ECOLOGY_Q_MAX)),
       );
-      const landFrac = smoothstep(-40, 40, coarse.heightM - ctx.waterLevelM);
+      const rawHeight = Number.isFinite(coarse.heightM) ? coarse.heightM : 0;
+      const landFrac = smoothstep(-40, 40, rawHeight - ctx.waterLevelM);
       const landQ16 = Math.max(0, Math.min(ECOLOGY_Q_MAX, Math.round(landFrac * ECOLOGY_Q_MAX)));
 
       baseTempC[cell] = Math.round(tempC * 10);
@@ -473,6 +476,9 @@ function stepEcologyColsCore(
   allowWasm: boolean,
 ): void {
   const { cols, rows, speciesCount } = grid.layout;
+  if (!Number.isSafeInteger(cols) || cols <= 0 || !Number.isSafeInteger(rows) || rows <= 0) {
+    throw new RangeError(`stepEcologyCols: invalid layout ${cols}x${rows}`);
+  }
   if (!Number.isInteger(startCol) || !Number.isInteger(colCount)) {
     throw new RangeError(
       `stepEcologyCols: startCol=${startCol} colCount=${colCount} must be integers`,
@@ -1006,6 +1012,9 @@ export function sampleEcologyInto(
   opts?: Readonly<SampleEcologyOptions>,
 ): Float32Array {
   const { cols, rows, speciesCount } = grid.layout;
+  if (!Number.isSafeInteger(cols) || cols <= 0 || !Number.isSafeInteger(rows) || rows <= 0) {
+    throw new RangeError(`sampleEcologyInto: invalid layout ${cols}x${rows}`);
+  }
   if (!Number.isFinite(sNorm) || !Number.isFinite(uNorm)) {
     throw new RangeError(`sampleEcologyInto: sNorm=${sNorm} uNorm=${uNorm} must be finite`);
   }
