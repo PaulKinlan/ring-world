@@ -1,15 +1,21 @@
 import { PROTOCOL_VERSION } from '@arcward/core';
 import type { UiCraftState } from '@arcward/ui';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import {
   clearCraftTelemetry,
+  craftUiApi,
   publishCraftTelemetry,
   readLatestCraftTelemetry,
   registerCraftBridge,
+  resetCraftRenderState,
   subscribeCraftTelemetry,
 } from './bridge.ts';
 import { createCraftController } from './controller.ts';
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 function makeTelemetry(overrides: Partial<UiCraftState> = {}): UiCraftState {
   return {
@@ -299,5 +305,179 @@ describe('craft bridge and controller (#1054)', () => {
 
     unsub();
     unregister();
+  });
+
+  it('guards nullish/invalid app, telemetry, handlers, -0 normalization, and throwing teardown ports', () => {
+    // 1. Nullish/primitive app & invalid callbacks never throw across bridge helpers.
+    expect(() =>
+      registerCraftBridge(null as unknown as App, {
+        setCraftTier: vi.fn(),
+        setCraftReducedMotion: vi.fn(),
+      }),
+    ).not.toThrow();
+    const validApp = { render: { send: vi.fn() } } as unknown as App;
+    expect(() =>
+      registerCraftBridge(validApp, {} as unknown as Parameters<typeof registerCraftBridge>[1]),
+    ).not.toThrow();
+    expect(() => publishCraftTelemetry(null as unknown as App, makeTelemetry())).not.toThrow();
+    expect(() => publishCraftTelemetry(validApp, null as unknown as UiCraftState)).not.toThrow();
+    expect(readLatestCraftTelemetry(null as unknown as App)).toBeUndefined();
+    expect(() => clearCraftTelemetry(null as unknown as App)).not.toThrow();
+    expect(() => resetCraftRenderState(null as unknown as App)).not.toThrow();
+    expect(subscribeCraftTelemetry(validApp, 'bad' as unknown as () => void)).toBeTypeOf(
+      'function',
+    );
+    expect(craftUiApi(null as unknown as App)).toEqual({});
+
+    // 2. resetCraftRenderState isolates throwing render.send() and still clears cached telemetry.
+    const renderMsgs: unknown[] = [];
+    let throwReset = false;
+    const setTier = vi.fn();
+    const setRM = vi.fn();
+    const app = {
+      render: {
+        send: (msg: unknown) => {
+          if (throwReset) throw new Error('render closed');
+          renderMsgs.push(msg);
+        },
+      },
+    } as unknown as App;
+    const unregister = registerCraftBridge(app, {
+      setCraftTier: setTier,
+      setCraftReducedMotion: setRM,
+    });
+    publishCraftTelemetry(
+      app,
+      makeTelemetry({
+        tier: 'unknown' as unknown as UiCraftState['tier'],
+        speedMps: -0,
+        velS: -0,
+        rollRad: -0,
+      }),
+    );
+    const forwarded = renderMsgs[renderMsgs.length - 1] as Record<string, unknown>;
+    expect(forwarded.tier).toBe('none');
+    expect(Object.is(forwarded.speedMps, 0)).toBe(true);
+    expect(Object.is(forwarded.velS, 0)).toBe(true);
+    expect(Object.is(forwarded.rollRad, 0)).toBe(true);
+
+    // craftUiApi validates tiers and coerces reducedMotion cleanly.
+    const ui = craftUiApi(app);
+    ui.setCraftTier?.('bogus' as unknown as 'ship');
+    expect(setTier).not.toHaveBeenCalled();
+    ui.setCraftTier?.('ship');
+    expect(setTier).toHaveBeenCalledWith('ship');
+    ui.setCraftReducedMotion?.(1 as unknown as boolean);
+    expect(setRM).toHaveBeenCalledWith(true);
+
+    // Throwing render.send during resetCraftRenderState does not leak or keep stale cache.
+    throwReset = true;
+    expect(() => resetCraftRenderState(app)).not.toThrow();
+    expect(readLatestCraftTelemetry(app)).toBeUndefined();
+
+    // Double unsubscribe in subscribeCraftTelemetry stays safe even after re-subscribing.
+    const seen: UiCraftState[] = [];
+    const off1 = subscribeCraftTelemetry(app, (t) => seen.push(t));
+    off1();
+    off1();
+    const off2 = subscribeCraftTelemetry(app, (t) => seen.push(t));
+    publishCraftTelemetry(app, makeTelemetry({ tier: 'suit', mounted: false }));
+    expect(seen).toHaveLength(1);
+    off2();
+    unregister();
+  });
+
+  it('guards nullish/partial app, malformed sim messages, throwing sim.send, and matchMedia lifecycle in createCraftController', () => {
+    // 1. Nullish app returns inert controller.
+    const inert = createCraftController(null as unknown as App);
+    expect(() => {
+      inert.setCraftTier('ship');
+      inert.setCraftReducedMotion(true);
+      inert.stop();
+    }).not.toThrow();
+
+    // 2. Stub window.matchMedia without removeEventListener + throwing sim.send + malformed events.
+    let mqlListener: ((e: MediaQueryListEvent) => void) | undefined;
+    vi.stubGlobal('window', {
+      matchMedia: () => ({
+        matches: true,
+        addEventListener: (_t: string, cb: (e: MediaQueryListEvent) => void) => {
+          mqlListener = cb;
+        },
+      }),
+    });
+
+    const simListeners = new Map<string, Set<(m: never) => void>>();
+    const renderSent: unknown[] = [];
+    const simSent: unknown[] = [];
+    let throwSimSend = true;
+    const partialApp = {
+      sim: {
+        send: (msg: unknown) => {
+          if (throwSimSend) throw new Error('sim port closed');
+          simSent.push(msg);
+        },
+        on: (type: string, cb: (m: never) => void) => {
+          let set = simListeners.get(type);
+          if (!set) {
+            set = new Set();
+            simListeners.set(type, set);
+          }
+          set.add(cb);
+          // Return non-function for 'craft' to verify controller skips invalid disposers cleanly.
+          if (type === 'craft') return undefined as unknown as () => void;
+          return () => set.delete(cb);
+        },
+      },
+      render: {
+        send: () => {
+          throw new Error('render port closed');
+        },
+      },
+      readCurrentView: () => ({ mode: 'fly' }),
+    } as unknown as App;
+
+    const ctrl = createCraftController(partialApp);
+    // Throwing boot sim.send does not crash creation; enable sim.send for action checks.
+    throwSimSend = false;
+
+    // Malformed sim payloads are safely ignored without updating telemetry cache.
+    for (const cb of simListeners.get('view') ?? []) cb(null as never);
+    for (const cb of simListeners.get('craft') ?? []) {
+      cb(null as never);
+      cb({ v: PROTOCOL_VERSION, type: 'craft', tier: 'invalid-tier', mounted: true } as never);
+    }
+    expect(readLatestCraftTelemetry(partialApp)).toBeUndefined();
+
+    // matchMedia 'change' forwards even with nullish event -> boolean false, and stops after stop().
+    mqlListener?.(null as unknown as MediaQueryListEvent);
+    expect(simSent).toContainEqual({
+      v: PROTOCOL_VERSION,
+      type: 'setCraftOptions',
+      reducedMotion: false,
+    });
+
+    // readCurrentView mode === 'fly' triggers walk transition before setCraftTier.
+    ctrl.setCraftTier('flycycle');
+    expect(simSent).toContainEqual({ v: PROTOCOL_VERSION, type: 'setMode', mode: 'walk' });
+    expect(simSent).toContainEqual({ v: PROTOCOL_VERSION, type: 'setCraftTier', tier: 'flycycle' });
+
+    // Even when render.send throws during stop() cleanup after valid craft telemetry, stop() never throws.
+    for (const cb of simListeners.get('craft') ?? []) {
+      cb({
+        v: PROTOCOL_VERSION,
+        type: 'craft',
+        ...makeTelemetry({ tier: 'flycycle', mounted: true }),
+      } as never);
+    }
+    expect(() => ctrl.stop()).not.toThrow();
+    expect(renderSent).toHaveLength(0);
+
+    // Post-stop actions and events are complete no-ops.
+    simSent.length = 0;
+    ctrl.setCraftTier('ship');
+    ctrl.setCraftReducedMotion(true);
+    mqlListener?.({ matches: true } as MediaQueryListEvent);
+    expect(simSent).toEqual([]);
   });
 });
