@@ -22,6 +22,7 @@ import {
   type TileKey,
   tileEdgeM,
 } from '@arcward/core';
+import { getSyntheticWasmRuntime } from './synthetic-wasm/index.ts';
 
 const TAU = Math.PI * 2;
 
@@ -80,10 +81,9 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
 }
 
 /**
- * Evaluates the organic analytic height at exact ring coordinates `(ts0, s, u)`.
- * `sampleStepM` smoothly fades out waves near the Nyquist limit (`3*stepM .. 8*stepM`).
+ * Pure TypeScript reference implementation of `syntheticHeightRaw`.
  */
-export function syntheticHeightRaw(
+export function syntheticHeightRawTs(
   ring: RingSpec,
   ts0: number,
   sOffsetM: number,
@@ -142,6 +142,43 @@ export function syntheticHeightRaw(
   return h;
 }
 
+/**
+ * Evaluates the organic analytic height at exact ring coordinates `(ts0, s, u)`.
+ * `sampleStepM` smoothly fades out waves near the Nyquist limit (`3*stepM .. 8*stepM`).
+ */
+export function syntheticHeightRaw(
+  ring: RingSpec,
+  ts0: number,
+  sOffsetM: number,
+  uM: number,
+  sampleStepM = 0,
+): number {
+  const rt = getSyntheticWasmRuntime();
+  if (rt !== null) {
+    return rt.exports.evalHeightRaw(
+      ts0,
+      sOffsetM,
+      uM,
+      sampleStepM,
+      ring.widthM * 0.5,
+      Math.min(ring.rimWallHeightM * 0.5, 2200),
+    );
+  }
+  return syntheticHeightRawTs(ring, ts0, sOffsetM, uM, sampleStepM);
+}
+
+/** Pure TypeScript fallback for `syntheticHeightAt`. */
+export function syntheticHeightAtTs(
+  ring: RingSpec,
+  ts0: number,
+  sOffsetM: number,
+  uM: number,
+  sampleStepM = 0,
+): number {
+  const h = syntheticHeightRawTs(ring, ts0, sOffsetM, uM, sampleStepM);
+  return Math.max(0, h);
+}
+
 /** Full-detail walked ground height (water clamped at h = 0). */
 export function syntheticHeightAt(
   ring: RingSpec,
@@ -163,8 +200,8 @@ export function syntheticMaterial(heightM: number, slope: number): MaterialId {
   return 2; // grass
 }
 
-/** Generates a complete TileData (67x67 heights with 1-texel border, 65x65 materials). */
-export function generateSyntheticTile(ring: RingSpec, ringKey: RingKey, key: TileKey): TileData {
+/** Pure TypeScript fallback for `generateSyntheticTile`. */
+export function generateSyntheticTileTs(ring: RingSpec, ringKey: RingKey, key: TileKey): TileData {
   const edgeM = tileEdgeM(key.level);
   const stepM = edgeM / TILE_QUADS; // 2^level metres
   const tileTs0 = key.ts * (1 << key.level);
@@ -182,7 +219,7 @@ export function generateSyntheticTile(ring: RingSpec, ringKey: RingKey, key: Til
     const rowOff = gy * TILE_HEIGHT_SAMPLES;
     for (let gx = 0; gx < TILE_HEIGHT_SAMPLES; gx++) {
       const sOffM = (gx - 1) * stepM;
-      const h = syntheticHeightAt(ring, tileTs0, sOffM, uM, stepM);
+      const h = syntheticHeightAtTs(ring, tileTs0, sOffM, uM, stepM);
       heights[rowOff + gx] = h;
       if (gx >= 1 && gx <= TILE_QUADS + 1 && gy >= 1 && gy <= TILE_QUADS + 1) {
         if (h < minH) minH = h;
@@ -217,5 +254,39 @@ export function generateSyntheticTile(ring: RingSpec, ringKey: RingKey, key: Til
     material,
     minH,
     maxH,
+  };
+}
+
+/** Generates a complete TileData (67x67 heights with 1-texel border, 65x65 materials). */
+export function generateSyntheticTile(ring: RingSpec, ringKey: RingKey, key: TileKey): TileData {
+  const rt = getSyntheticWasmRuntime();
+  if (rt === null) {
+    return generateSyntheticTileTs(ring, ringKey, key);
+  }
+  const edgeM = tileEdgeM(key.level);
+  const stepM = edgeM / TILE_QUADS; // 2^level metres
+  const tileTs0 = key.ts * (1 << key.level);
+  const baseU = key.tu * edgeM;
+
+  rt.exports.generateTile(
+    tileTs0,
+    baseU,
+    stepM,
+    ring.widthM * 0.5,
+    Math.min(ring.rimWallHeightM * 0.5, 2200),
+  );
+
+  const heights = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES);
+  heights.set(rt.heightsView);
+  const material = new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES);
+  material.set(rt.materialView);
+
+  return {
+    key,
+    ringKey,
+    heights,
+    material,
+    minH: rt.metaF64[0] ?? Number.POSITIVE_INFINITY,
+    maxH: rt.metaF64[1] ?? Number.NEGATIVE_INFINITY,
   };
 }
