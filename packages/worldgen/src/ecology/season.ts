@@ -59,15 +59,31 @@ export function createSeasonForcing(): SeasonForcing {
  * - `artificial`: gentle periodic modulation scaled by ring `condition`.
  */
 export function deriveSeasonCycle(spec: RingSpec): SeasonCycle {
+  if (
+    !spec ||
+    typeof spec !== 'object' ||
+    typeof spec.seed !== 'bigint' ||
+    !spec.light ||
+    typeof spec.light !== 'object'
+  ) {
+    throw new RangeError(
+      'deriveSeasonCycle: spec must be a valid RingSpec with bigint seed and light',
+    );
+  }
   const rng = new Pcg32(deriveSeed(spec.seed, 'ecology:season'));
   const phaseOffsetQ16 = rng.nextU32() & ECOLOGY_Q_MAX;
   const kind = spec.light.kind;
 
   if (spec.light.kind === 'orbital') {
-    const rawTilt = spec.light.orbit.tiltRad;
-    const tiltNorm = Number.isFinite(rawTilt) ? clamp(Math.abs(rawTilt) / 0.5, 0.25, 1.4) : 0.5;
-    const rawDay = spec.light.orbit.dayLengthS;
-    const orbitDays = Number.isFinite(rawDay) ? Math.max(1, rawDay / 86_400) : 1;
+    const orbit = spec.light.orbit;
+    const rawTilt = orbit?.tiltRad;
+    const tiltNorm =
+      rawTilt !== undefined && Number.isFinite(rawTilt)
+        ? clamp(Math.abs(rawTilt) / 0.5, 0.25, 1.4)
+        : 0.5;
+    const rawDay = orbit?.dayLengthS;
+    const orbitDays =
+      rawDay !== undefined && Number.isFinite(rawDay) ? Math.max(1, rawDay / 86_400) : 1;
     // Span 12 game hours .. 4 game days scaled gently by orbital day length.
     const periodGameS = Math.round(
       clamp(
@@ -96,8 +112,9 @@ export function deriveSeasonCycle(spec: RingSpec): SeasonCycle {
   if (spec.light.kind === 'squares') {
     // Slow shadow-plate duty-cycle drift: 8..48 game hours.
     const periodGameS = Math.round(28_800 + rng.nextFloat() * 144_000);
-    const rawCount = spec.light.plates.count;
-    const squareFactor = Number.isFinite(rawCount) ? clamp(rawCount / 20, 0.5, 1.3) : 1;
+    const rawCount = spec.light.plates?.count;
+    const squareFactor =
+      rawCount !== undefined && Number.isFinite(rawCount) ? clamp(rawCount / 20, 0.5, 1.3) : 1;
     const tempAmplitudeC =
       Math.round(clamp(4.0 * squareFactor + rng.range(0.5, 2.5), 2, 10) * 10) / 10;
     const wetnessAmplitudeQ16 = Math.round(clamp(0.14 + rng.range(0, 0.08), 0.06, 0.26) * Q16_ONE);
@@ -116,8 +133,9 @@ export function deriveSeasonCycle(spec: RingSpec): SeasonCycle {
   const damp = Object.hasOwn(CONDITION_DAMPING, spec.condition)
     ? CONDITION_DAMPING[spec.condition]
     : 0.8;
-  const rawArtCond = spec.light.artificial.condition;
-  const artCond = Number.isFinite(rawArtCond) ? clamp(rawArtCond, 0, 1) : 1;
+  const rawArtCond = spec.light.artificial?.condition;
+  const artCond =
+    rawArtCond !== undefined && Number.isFinite(rawArtCond) ? clamp(rawArtCond, 0, 1) : 1;
   const condScale = damp * (0.4 + 0.6 * artCond);
   const periodGameS = Math.round(21_600 + rng.nextFloat() * 64_800);
   const tempAmplitudeC =
@@ -148,11 +166,18 @@ export function evalSeasonForcing(
   stepGameS: number,
   out: SeasonForcing,
 ): SeasonForcing {
+  if (!cycle || typeof cycle !== 'object') {
+    throw new RangeError('evalSeasonForcing: cycle must be an object');
+  }
+  if (!out || typeof out !== 'object') {
+    throw new RangeError('evalSeasonForcing: out must be an object');
+  }
   const safeStep = Number.isFinite(stepIndex) ? stepIndex : 0;
+  const cleanStep = safeStep === 0 ? 0 : safeStep;
   const safeStepS = Number.isFinite(stepGameS) && stepGameS > 0 ? stepGameS : 0;
   const period =
     Number.isFinite(cycle.periodGameS) && cycle.periodGameS > 0 ? cycle.periodGameS : 86_400;
-  const rawTurns = (safeStep * safeStepS) / period;
+  const rawTurns = (cleanStep * safeStepS) / period;
   const frac = Number.isFinite(rawTurns) ? rawTurns - Math.floor(rawTurns) : 0;
   const phaseOff = Number.isFinite(cycle.phaseOffsetQ16) ? Math.trunc(cycle.phaseOffsetQ16) : 0;
   const phaseQ16 = (Math.round(frac * Q16_ONE) + phaseOff) & ECOLOGY_Q_MAX;
@@ -164,7 +189,7 @@ export function evalSeasonForcing(
   const wetAmp = Number.isFinite(cycle.wetnessAmplitudeQ16) ? cycle.wetnessAmplitudeQ16 : 0;
   const insAmp = Number.isFinite(cycle.insolationAmplitudeQ16) ? cycle.insolationAmplitudeQ16 : 0;
 
-  out.stepIndex = safeStep;
+  out.stepIndex = cleanStep;
   out.phaseQ16 = phaseQ16;
   // Tenths of °C to match Int16Array cell baseline temperature.
   out.tempDeltaC = Math.round(tempAmp * s * 10);

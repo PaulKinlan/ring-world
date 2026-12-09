@@ -86,19 +86,35 @@ let nextWeatherStateId = 1;
 let lastStormDistM = Number.POSITIVE_INFINITY;
 
 function getWeatherState(ctx: RingContext): WeatherRingState {
+  if (
+    !ctx?.spec ||
+    typeof ctx.spec !== 'object' ||
+    typeof ctx.spec.seed !== 'bigint' ||
+    !Number.isFinite(ctx.spec.circumferenceM) ||
+    ctx.spec.circumferenceM <= 0 ||
+    !Number.isFinite(ctx.spec.widthM) ||
+    ctx.spec.widthM <= 0 ||
+    !Number.isFinite(ctx.halfWidthM) ||
+    ctx.halfWidthM <= 0
+  ) {
+    throw new RangeError('weather: ctx must be a valid RingContext with positive finite geometry');
+  }
   const cached = weatherStates.get(ctx);
   if (cached !== undefined) return cached;
 
   const climate = ringClimate(ctx);
   const season = deriveSeasonCycle(ctx.spec);
-  const scaleHeightM = EARTH_SCALE_HEIGHT_M / Math.max(0.05, ctx.spec.gravityG);
+  const rawGravity = ctx.spec.gravityG;
+  const safeGravity = Number.isFinite(rawGravity) && rawGravity > 0 ? rawGravity : 1;
+  const scaleHeightM = EARTH_SCALE_HEIGHT_M / Math.max(0.05, safeGravity);
   const invScaleHeightM = 1 / scaleHeightM;
   const thinAirHeightM = THIN_AIR_FACTOR * scaleHeightM;
   const rimFadeStartM = 3.5 * scaleHeightM;
   const rimEffectM = RIM_EFFECT_FACTOR * scaleHeightM;
   const circM = ctx.spec.circumferenceM;
   const halfCircM = circM * 0.5;
-  const hazeNorm = clamp(ctx.spec.atmosphere.haze, 0, 1);
+  const rawHaze = ctx.spec.atmosphere?.haze;
+  const hazeNorm = rawHaze !== undefined && Number.isFinite(rawHaze) ? clamp(rawHaze, 0, 1) : 0;
   const seasonTempAmpC = season.tempAmplitudeC;
   const seasonWetAmp = season.wetnessAmplitudeQ16 * Q16_INV;
   const synopticPeriodS = clamp(Math.round(climate.ns * 0.25), 16, 256);
@@ -461,16 +477,18 @@ export function weatherInto(
   out: WeatherSample,
   light?: WeatherLightHint,
 ): WeatherSample {
+  const target = out && typeof out === 'object' ? out : createWeatherSample();
   const state = getWeatherState(ctx);
+  const hasPos = pos != null && typeof pos === 'object';
   const safeTimeS = Number.isFinite(timeS) ? timeS : 0;
-  const safeU = Number.isFinite(pos.u) ? pos.u : 0;
-  const safeH = Number.isFinite(pos.h) ? pos.h : 0;
-  const sNorm = wrapPosToSNorm(ctx, pos.ts0, pos.s);
+  const safeU = hasPos && Number.isFinite(pos.u) ? pos.u : 0;
+  const safeH = hasPos && Number.isFinite(pos.h) ? pos.h : 0;
+  const sNorm = hasPos ? wrapPosToSNorm(ctx, pos.ts0, pos.s) : 0;
   const uNorm = clamp(safeU * ctx.invHalfWidthM, -1, 1);
 
-  const lit = light !== undefined && Number.isFinite(light.lit) ? clamp(light.lit, 0, 1) : 1;
-  const litGradS =
-    light !== undefined && Number.isFinite(light.litGradS) ? clamp(light.litGradS, -1, 1) : 0;
+  const hasLight = light != null && typeof light === 'object';
+  const lit = hasLight && Number.isFinite(light.lit) ? clamp(light.lit, 0, 1) : 1;
+  const litGradS = hasLight && Number.isFinite(light.litGradS) ? clamp(light.litGradS, -1, 1) : 0;
 
   climateInto(ctx, sNorm, uNorm, state.climateScratch, safeH);
 
@@ -532,10 +550,10 @@ export function weatherInto(
       stormAdvectNorm,
       uDrift,
       rimProx,
-      out,
+      target,
     )
   ) {
-    return out;
+    return target;
   }
 
   return evaluateCore(
@@ -555,7 +573,7 @@ export function weatherInto(
     stormAdvectNorm,
     uDrift,
     rimProx,
-    out,
+    target,
   );
 }
 
@@ -586,6 +604,9 @@ export function sampleWeatherBand(
     throw new RangeError(`sampleWeatherBand: invalid dimensions (${width} x ${height})`);
   }
   const total = width * height;
+  if (!(outCloud instanceof Uint8Array) || !(outPrecip instanceof Uint8Array)) {
+    throw new RangeError('sampleWeatherBand: outCloud and outPrecip must be Uint8Array');
+  }
   if (outCloud.length < total || outPrecip.length < total) {
     throw new RangeError(
       `sampleWeatherBand: output buffers (${outCloud.length}, ${outPrecip.length}) smaller than ${total}`,
