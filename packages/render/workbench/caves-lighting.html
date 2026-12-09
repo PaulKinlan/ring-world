@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:," />
+    <title>Arcward · caves-lighting workbench</title>
+    <style>
+      #stats[hidden],
+      #hud[hidden] {
+        display: none;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #000;
+        overflow: hidden;
+        color: #eef3fb;
+        font: 12px/1.35 ui-monospace, Menlo, monospace;
+      }
+      canvas {
+        display: block;
+        width: 100vw;
+        height: 100vh;
+      }
+      #stats {
+        position: fixed;
+        top: 10px;
+        left: 10px;
+        margin: 0;
+        padding: 9px 12px;
+        background: rgb(8 12 18 / 0.78);
+        border: 1px solid rgb(160 190 230 / 0.22);
+        border-radius: 8px;
+        pointer-events: none;
+        white-space: pre;
+      }
+      #hud {
+        position: fixed;
+        top: 10px;
+        right: 10px;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        max-width: 640px;
+        justify-content: flex-end;
+      }
+      #hud button,
+      #hud select {
+        padding: 6px 9px;
+        border: 1px solid rgb(255 255 255 / 0.25);
+        border-radius: 6px;
+        background: rgb(10 14 22 / 0.8);
+        color: #eef3fb;
+        font: inherit;
+        cursor: pointer;
+      }
+      #hud button:hover,
+      #hud select:hover {
+        background: rgb(32 45 64 / 0.9);
+      }
+    </style>
+  </head>
+  <body>
+    <canvas></canvas>
+    <pre id="stats">starting…</pre>
+    <div id="hud">
+      <select id="sel-scenario" title="Cavern scenario">
+        <option value="sinkhole" selected>Sinkhole + Torches</option>
+        <option value="starwell">Deep Starwell Hall</option>
+        <option value="dark">Sealed Dark (Headlamp)</option>
+        <option value="surface">Surface Fast-Skip</option>
+      </select>
+      <select id="sel-torches" title="Placed cave point lights">
+        <option value="2" selected>2 Ember Torches</option>
+        <option value="4">4 Torches + Crystal</option>
+        <option value="0">0 Torches</option>
+      </select>
+      <select id="sel-focus" title="Suit headlamp focus">
+        <option value="0.25">Headlamp: Wide (0.25)</option>
+        <option value="0.55" selected>Headlamp: Standard (0.55)</option>
+        <option value="0.85">Headlamp: Spot (0.85)</option>
+      </select>
+      <select id="sel-time" title="Surface light time fraction">
+        <option value="0.36">Morning Shaft (0.36)</option>
+        <option value="0.50" selected>Noon Shaft (0.50)</option>
+        <option value="0.73">Amber Dusk (0.73)</option>
+        <option value="0.05">Night Starlight (0.05)</option>
+      </select>
+      <button id="btn-lamp" type="button">Headlamp: on</button>
+      <button id="btn-quality" type="button">Quality: low</button>
+    </div>
+    <script type="module" src="./caves-lighting.ts"></script>
+  </body>
+</html>
