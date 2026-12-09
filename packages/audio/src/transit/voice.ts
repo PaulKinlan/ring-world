@@ -19,6 +19,12 @@ import {
   type TransitAudioParams,
   type TransitStationAudioKind,
 } from './types.ts';
+import {
+  createTransitVoiceWasmRuntime,
+  isTransitVoiceTsFallbackForced,
+  TRANSIT_MAX_WASM_BLOCK,
+  type TransitVoiceWasmRuntime,
+} from './wasm/index.ts';
 
 const MAX_SLOTS = 8;
 const TUNNEL_DELAY_L = 1999; // ~41.6 ms at 48 kHz
@@ -40,14 +46,16 @@ const STATION_PITCH_SCALE: Record<TransitStationAudioKind, number> = {
 
 export class TransitVoice {
   readonly sampleRate: number;
+  readonly #wasm: TransitVoiceWasmRuntime | null;
   readonly #rng: XorShift32;
   readonly #windFilter = new TptSvf();
   readonly #humFilter = new TptSvf();
   readonly #panScratch = new Float32Array(2);
-  readonly #delayL = new Float32Array(TUNNEL_DELAY_L);
-  readonly #delayR = new Float32Array(TUNNEL_DELAY_R);
+  readonly #delayL: Float32Array;
+  readonly #delayR: Float32Array;
   #delayIdxL = 0;
   #delayIdxR = 0;
+  #lastRenderWasWasm = false;
 
   // Smooth bed state
   #speed = 0;
@@ -64,18 +72,18 @@ export class TransitVoice {
   #ph3 = 0;
   #phRim = 0;
 
-  // Pre-allocated SoA trigger pool
-  readonly #slotActive = new Uint8Array(MAX_SLOTS);
-  readonly #slotKind = new Uint8Array(MAX_SLOTS);
-  readonly #slotAge = new Float32Array(MAX_SLOTS);
-  readonly #slotDur = new Float32Array(MAX_SLOTS);
-  readonly #slotGain = new Float32Array(MAX_SLOTS);
-  readonly #slotPanL = new Float32Array(MAX_SLOTS);
-  readonly #slotPanR = new Float32Array(MAX_SLOTS);
-  readonly #slotP0 = new Float32Array(MAX_SLOTS);
-  readonly #slotP1 = new Float32Array(MAX_SLOTS);
-  readonly #slotP2 = new Float32Array(MAX_SLOTS);
-  readonly #slotPitch = new Float32Array(MAX_SLOTS);
+  // Pre-allocated SoA trigger pool (backed directly by WASM linear memory when available)
+  readonly #slotActive: Uint8Array;
+  readonly #slotKind: Uint8Array;
+  readonly #slotAge: Float32Array;
+  readonly #slotDur: Float32Array;
+  readonly #slotGain: Float32Array;
+  readonly #slotPanL: Float32Array;
+  readonly #slotPanR: Float32Array;
+  readonly #slotP0: Float32Array;
+  readonly #slotP1: Float32Array;
+  readonly #slotP2: Float32Array;
+  readonly #slotPitch: Float32Array;
   #cursor = 0;
   #totalTriggers = 0;
 
@@ -86,6 +94,38 @@ export class TransitVoice {
   ) {
     this.sampleRate = safeSampleRate(sampleRate);
     this.#rng = new XorShift32(seed);
+    this.#wasm = createTransitVoiceWasmRuntime();
+    if (this.#wasm !== null) {
+      const rt = this.#wasm;
+      this.#delayL = rt.delayL;
+      this.#delayR = rt.delayR;
+      this.#slotActive = rt.slotActive;
+      this.#slotKind = rt.slotKind;
+      this.#slotAge = rt.slotAge;
+      this.#slotDur = rt.slotDur;
+      this.#slotGain = rt.slotGain;
+      this.#slotPanL = rt.slotPanL;
+      this.#slotPanR = rt.slotPanR;
+      this.#slotP0 = rt.slotP0;
+      this.#slotP1 = rt.slotP1;
+      this.#slotP2 = rt.slotP2;
+      this.#slotPitch = rt.slotPitch;
+    } else {
+      this.#delayL = new Float32Array(TUNNEL_DELAY_L);
+      this.#delayR = new Float32Array(TUNNEL_DELAY_R);
+      this.#slotActive = new Uint8Array(MAX_SLOTS);
+      this.#slotKind = new Uint8Array(MAX_SLOTS);
+      this.#slotAge = new Float32Array(MAX_SLOTS);
+      this.#slotDur = new Float32Array(MAX_SLOTS);
+      this.#slotGain = new Float32Array(MAX_SLOTS);
+      this.#slotPanL = new Float32Array(MAX_SLOTS);
+      this.#slotPanR = new Float32Array(MAX_SLOTS);
+      this.#slotP0 = new Float32Array(MAX_SLOTS);
+      this.#slotP1 = new Float32Array(MAX_SLOTS);
+      this.#slotP2 = new Float32Array(MAX_SLOTS);
+      this.#slotPitch = new Float32Array(MAX_SLOTS);
+    }
+
     this.#air =
       initialParams.airDensity <= TRANSIT_VACUUM_AIR_DENSITY
         ? 0
@@ -98,6 +138,57 @@ export class TransitVoice {
     this.#pan = clampFinite(initialParams.directionPan, -1, 1, 0);
     this.#windFilter.set(420, 1.1, this.sampleRate);
     this.#humFilter.set(950, 0.85, this.sampleRate);
+    if (this.#wasm !== null) {
+      this.#syncJsStateToWasm(this.#wasm);
+    }
+  }
+
+  get activeEngine(): 'wasm' | 'ts' {
+    return this.#wasm !== null && !isTransitVoiceTsFallbackForced() ? 'wasm' : 'ts';
+  }
+
+  #syncJsStateToWasm(rt: TransitVoiceWasmRuntime): void {
+    const f64 = rt.cfgF64;
+    f64[10] = this.#air;
+    f64[11] = this.#rideEnv;
+    f64[12] = this.#speed;
+    f64[13] = this.#viaduct;
+    f64[14] = this.#tunnel;
+    f64[15] = this.#rim;
+    f64[16] = this.#pan;
+    f64[17] = this.#ph1;
+    f64[18] = this.#ph2;
+    f64[19] = this.#ph3;
+    f64[20] = this.#phRim;
+    f64[21] = this.#windFilter.ic1;
+    f64[22] = this.#windFilter.ic2;
+    f64[26] = this.#humFilter.ic1;
+    f64[27] = this.#humFilter.ic2;
+    rt.cfgU32[2] = this.#rng.rng;
+    rt.cfgI32[3] = this.#delayIdxL;
+    rt.cfgI32[4] = this.#delayIdxR;
+  }
+
+  #syncWasmStateToJs(rt: TransitVoiceWasmRuntime): void {
+    const f64 = rt.cfgF64;
+    this.#air = f64[10] ?? this.#air;
+    this.#rideEnv = f64[11] ?? this.#rideEnv;
+    this.#speed = f64[12] ?? this.#speed;
+    this.#viaduct = f64[13] ?? this.#viaduct;
+    this.#tunnel = f64[14] ?? this.#tunnel;
+    this.#rim = f64[15] ?? this.#rim;
+    this.#pan = f64[16] ?? this.#pan;
+    this.#ph1 = f64[17] ?? this.#ph1;
+    this.#ph2 = f64[18] ?? this.#ph2;
+    this.#ph3 = f64[19] ?? this.#ph3;
+    this.#phRim = f64[20] ?? this.#phRim;
+    this.#windFilter.ic1 = f64[21] ?? 0;
+    this.#windFilter.ic2 = f64[22] ?? 0;
+    this.#humFilter.ic1 = f64[26] ?? 0;
+    this.#humFilter.ic2 = f64[27] ?? 0;
+    this.#rng.rng = rt.cfgU32[2] ?? this.#rng.rng;
+    this.#delayIdxL = rt.cfgI32[3] ?? 0;
+    this.#delayIdxR = rt.cfgI32[4] ?? 0;
   }
 
   get activeTriggers(): number {
@@ -189,22 +280,97 @@ export class TransitVoice {
     const targetPan = clampFinite(params.directionPan, -1, 1, 0);
     const mono = Boolean(params.mono);
 
-    const windCutoff = 260 + this.#speed * 1350 + this.#viaduct * 900 - this.#tunnel * 220;
-    this.#windFilter.set(Math.max(120, windCutoff), 0.95 + this.#viaduct * 0.45, this.sampleRate);
-    const humCutoff = 1150 - this.#tunnel * 680 + this.#rim * 550;
+    const rt = this.#wasm;
+    const useWasm = rt !== null && !isTransitVoiceTsFallbackForced();
+    if (useWasm) {
+      if (!this.#lastRenderWasWasm) {
+        this.#syncJsStateToWasm(rt);
+      }
+      this.#lastRenderWasWasm = true;
+    } else if (this.#lastRenderWasWasm && rt !== null) {
+      this.#syncWasmStateToJs(rt);
+      this.#lastRenderWasWasm = false;
+    }
+
+    const curSpeed = useWasm ? (rt.cfgF64[12] ?? 0) : this.#speed;
+    const curViaduct = useWasm ? (rt.cfgF64[13] ?? 0) : this.#viaduct;
+    const curTunnel = useWasm ? (rt.cfgF64[14] ?? 0) : this.#tunnel;
+    const curRim = useWasm ? (rt.cfgF64[15] ?? 0) : this.#rim;
+    const curAir = useWasm ? (rt.cfgF64[10] ?? 0) : this.#air;
+
+    const windCutoff = 260 + curSpeed * 1350 + curViaduct * 900 - curTunnel * 220;
+    this.#windFilter.set(Math.max(120, windCutoff), 0.95 + curViaduct * 0.45, this.sampleRate);
+    const humCutoff = 1150 - curTunnel * 680 + curRim * 550;
     this.#humFilter.set(Math.max(220, humCutoff), 0.8, this.sampleRate);
 
     const hasActiveSlots = this.activeTriggers > 0;
-    if (inVacuum && this.#air < 1e-5) {
+    if (inVacuum && curAir < 1e-5) {
       this.#air = 0;
       if (hasActiveSlots) this.#slotActive.fill(0);
       this.#delayL.fill(0);
       this.#delayR.fill(0);
       this.#windFilter.reset();
       this.#humFilter.reset();
+      if (rt !== null) {
+        rt.cfgF64[10] = 0;
+        rt.cfgF64[21] = 0;
+        rt.cfgF64[22] = 0;
+        rt.cfgF64[26] = 0;
+        rt.cfgF64[27] = 0;
+      }
       for (let i = 0; i < count; i++) {
         left[i] = 0;
         if (right) right[i] = 0;
+      }
+      return;
+    }
+
+    if (useWasm) {
+      const f64 = rt.cfgF64;
+      f64[0] = dt;
+      f64[1] = slew;
+      f64[2] = vacuumSlew;
+      f64[3] = targetAir;
+      f64[4] = targetRide;
+      f64[5] = targetSpeed;
+      f64[6] = targetViaduct;
+      f64[7] = targetTunnel;
+      f64[8] = targetRim;
+      f64[9] = targetPan;
+      f64[23] = this.#windFilter.a1;
+      f64[24] = this.#windFilter.a2;
+      f64[25] = this.#windFilter.a3;
+      f64[28] = this.#humFilter.a1;
+      f64[29] = this.#humFilter.a2;
+      f64[30] = this.#humFilter.a3;
+      rt.cfgI32[0] = inVacuum ? 1 : 0;
+      rt.cfgI32[1] = mono ? 1 : 0;
+      rt.cfgI32[5] = mono || right === null ? 1 : 0;
+
+      if (count === 128 && left.length === 128 && (!right || right.length >= 128)) {
+        rt.exports.renderBlock(128);
+        left.set(rt.outL128);
+        if (right) {
+          if (right.length === 128) right.set(rt.outR128);
+          else {
+            const outR = rt.outR;
+            for (let i = 0; i < 128; i++) right[i] = outR[i] ?? 0;
+          }
+        }
+        return;
+      }
+
+      const outL = rt.outL;
+      const outR = rt.outR;
+      let offset = 0;
+      while (offset < count) {
+        const chunk = Math.min(TRANSIT_MAX_WASM_BLOCK, count - offset);
+        rt.exports.renderBlock(chunk);
+        for (let k = 0; k < chunk; k++) {
+          left[offset + k] = outL[k] ?? 0;
+          if (right) right[offset + k] = outR[k] ?? 0;
+        }
+        offset += chunk;
       }
       return;
     }
