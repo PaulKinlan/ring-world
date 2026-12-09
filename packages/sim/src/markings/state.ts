@@ -1,0 +1,208 @@
+// Per-world surface-marking runtime, imperative placement/erase/query APIs, and O(1) tick step
+// (docs/tasks/world-markings.md). Strictly zero allocations on idle ticks when flag is off or empty.
+import type { RingPos, RingSpec } from '@arcward/core';
+import { obs } from '@arcward/obs';
+import { featuresNear } from '@arcward/worldgen';
+import { type FeatureSource, ringKeyForSpec } from '../atlas/state.ts';
+import type { World } from '../core/types.ts';
+import { isFullRingSpec } from '../player/system.ts';
+import { sharedRingContext } from '../water/state.ts';
+import { RingMarkingLog, validateMarkingPlacement } from './log.ts';
+import {
+  MARKING_DEFAULT_RADIUS_M,
+  type StampMarkingOutcome,
+  type StampMarkingRequest,
+  type VisibleWorldMarking,
+  WORLD_MARKINGS_FLAG,
+  type WorldMarkingOp,
+  type WorldMarkingRecord,
+  type WorldMarkingSnapshot,
+} from './types.ts';
+
+interface MarkingsRuntime {
+  log: RingMarkingLog | null;
+  lastRing: RingSpec | null;
+  featureSource: FeatureSource | null;
+  spawnAnchor: RingPos | null;
+  lastPlaceTick: number;
+}
+
+const EMPTY_FEATURES = [] as const;
+const WORLDGEN_SOURCE: FeatureSource = {
+  featuresNear(spec, pos, radiusM) {
+    return isFullRingSpec(spec)
+      ? featuresNear(sharedRingContext(spec), pos, radiusM)
+      : EMPTY_FEATURES;
+  },
+};
+
+const runtimes = new WeakMap<World, MarkingsRuntime>();
+
+/** True when `?flags=world-markings` is enabled for `world`. */
+export function markingsEnabled(world: { flags: ReadonlySet<string> }): boolean {
+  return world.flags.has(WORLD_MARKINGS_FLAG);
+}
+
+function getOrCreateRuntime(world: World): MarkingsRuntime {
+  let rt = runtimes.get(world);
+  if (!rt) {
+    rt = {
+      log: null,
+      lastRing: null,
+      featureSource: null,
+      spawnAnchor: null,
+      lastPlaceTick: Number.NEGATIVE_INFINITY,
+    };
+    runtimes.set(world, rt);
+  }
+  return rt;
+}
+
+function activeLog(rt: MarkingsRuntime, ring: RingSpec): RingMarkingLog {
+  const key = ringKeyForSpec(ring);
+  if (!rt.log || rt.lastRing !== ring || rt.log.ringKey !== key) {
+    rt.log = new RingMarkingLog(key);
+    rt.lastRing = ring;
+    rt.spawnAnchor = null;
+    rt.lastPlaceTick = Number.NEGATIVE_INFINITY;
+  }
+  return rt.log;
+}
+
+/** Attaches a deterministic `FeatureSource` for protected-zone checks (`null` restores worldgen). */
+export function setWorldMarkingsFeatureSource(world: World, source: FeatureSource | null): void {
+  getOrCreateRuntime(world).featureSource = source;
+}
+
+/** Records the spawn / arrival protected-zone anchor for the active ring (`null` clears). */
+export function setWorldMarkingSpawnAnchor(world: World, pos: RingPos | null): void {
+  const rt = getOrCreateRuntime(world);
+  if (world.ring) activeLog(rt, world.ring);
+  rt.spawnAnchor =
+    pos &&
+    Number.isFinite(pos.ts0) &&
+    Number.isFinite(pos.s) &&
+    Number.isFinite(pos.u) &&
+    Number.isFinite(pos.h)
+      ? { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h }
+      : null;
+}
+
+/** Returns the active ring's `RingMarkingLog`, or `null` when disabled or no ring is loaded. */
+export function getWorldMarkingLog(world: World): RingMarkingLog | null {
+  if (!markingsEnabled(world) || !world.ring) return null;
+  return activeLog(getOrCreateRuntime(world), world.ring);
+}
+
+/** Validates and stamps a closed-vocabulary surface marking onto `world`. */
+export function stampWorldMarking(world: World, req: StampMarkingRequest): StampMarkingOutcome {
+  if (!markingsEnabled(world)) {
+    return { ok: false, reason: 'disabled', marking: null, op: null };
+  }
+  if (!world.ring) {
+    return { ok: false, reason: 'no-ring', marking: null, op: null };
+  }
+  const rt = getOrCreateRuntime(world);
+  const log = activeLog(rt, world.ring);
+  const reject = validateMarkingPlacement(log, req, {
+    spec: world.ring,
+    playerPos: world.view.pos,
+    tick: world.tick,
+    lastPlaceTick: rt.lastPlaceTick,
+    featureSource: rt.featureSource ?? WORLDGEN_SOURCE,
+    spawnAnchor: rt.spawnAnchor,
+  });
+  if (reject) {
+    obs.count('markings.rejected', 1);
+    obs.event('markings.rejected', { reason: reject, stampId: req.stampId, pigment: req.pigment });
+    return { ok: false, reason: reject, marking: null, op: null };
+  }
+
+  const radiusM = req.radiusM ?? MARKING_DEFAULT_RADIUS_M;
+  const { marking, op } = log.applyStamp(
+    req.pos,
+    req.normal,
+    req.tangent,
+    radiusM,
+    req.stampId,
+    req.pigment,
+    req.sheltered,
+    world.clock.timeS,
+    world.ring.circumferenceM,
+    req.author,
+  );
+  rt.lastPlaceTick = world.tick;
+  obs.count('markings.place', 1);
+  obs.event('markings.place', {
+    stampId: marking.stampId,
+    pigment: marking.pigment,
+    sheltered: marking.sheltered,
+  });
+  return { ok: true, reason: null, marking, op };
+}
+
+/** Erases a surface marking by `id` on `world` (`null` if disabled, no ring, or not found). */
+export function eraseWorldMarking(
+  world: World,
+  id: string,
+  author?: string,
+): WorldMarkingOp | null {
+  const log = getWorldMarkingLog(world);
+  if (!log) return null;
+  const op = log.applyErase(id, world.clock.timeS, author);
+  if (op) {
+    obs.count('markings.remove', 1);
+    obs.event('markings.remove', { id });
+  }
+  return op;
+}
+
+/** Lists all markings placed on the active ring (empty when disabled or no ring). */
+export function listWorldMarkings(world: World): WorldMarkingRecord[] {
+  const log = getWorldMarkingLog(world);
+  return log ? log.list() : [];
+}
+
+/** Queries nearby markings from `world.view.pos` sorted by ascending distance then `id`. */
+export function queryNearbyWorldMarkings(
+  world: World,
+  maxDistM = 160,
+  maxCount = 64,
+): readonly VisibleWorldMarking[] {
+  if (!world.ring) return [];
+  const log = getWorldMarkingLog(world);
+  if (!log) return [];
+  return log.queryNearby(world.ring, world.view.pos, maxDistM, maxCount, world.clock.timeS);
+}
+
+/** Exports the active ring's marking snapshot (or `null` when disabled / no ring). */
+export function exportWorldMarkingSnapshot(world: World): WorldMarkingSnapshot | null {
+  const log = getWorldMarkingLog(world);
+  return log ? log.exportSnapshot() : null;
+}
+
+/** Validates and atomically imports a marking snapshot into `world`'s active ring. */
+export function importWorldMarkingSnapshot(world: World, snapshot: unknown): boolean {
+  if (!world.ring) return false;
+  const log = getWorldMarkingLog(world);
+  if (!log) return false;
+  const ok = log.importSnapshot(snapshot, world.ring.circumferenceM, world.ring.widthM * 0.5);
+  if (!ok) {
+    obs.count('markings.store.rejected', 1);
+    obs.event('markings.store.rejected', { ringKey: log.ringKey });
+  }
+  return ok;
+}
+
+/**
+ * Per-tick world-markings maintenance step (order 218, right after `cairns` at 215).
+ * Strictly O(1) zero-allocation no-op when disabled, empty, or on the same active ring.
+ */
+export function stepMarkings(world: World): void {
+  if (!markingsEnabled(world) || !world.ring) return;
+  const rt = runtimes.get(world);
+  if (!rt?.log) return;
+  if (rt.lastRing !== world.ring) {
+    activeLog(rt, world.ring);
+  }
+}
