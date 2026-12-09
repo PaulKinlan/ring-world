@@ -10,6 +10,7 @@ bootstrapSeededWorker(async () => {
     { linkWorldgen },
     { attachCavesLightingRenderBridge },
     { attachOverviewPlantsRenderBridge },
+    { attachSystemSpaceRenderBridge },
     { attachTransitRideRenderBridge },
     { attachWorldMarkingsRenderBridge },
   ] = await Promise.all([
@@ -19,6 +20,7 @@ bootstrapSeededWorker(async () => {
     import('../integration/worldgen-link.ts'),
     import('../caves-lighting/render-bridge.ts'),
     import('../overview-plants/tinter.ts'),
+    import('../system-space/render-bridge.ts'),
     import('../transit/render-bridge.ts'),
     import('../world-markings/render-bridge.ts'),
   ]);
@@ -31,5 +33,6 @@ bootstrapSeededWorker(async () => {
   attachOverviewPlantsRenderBridge(scope, worldgenHooks);
   const withTransit = attachTransitRideRenderBridge(scope, worldgenHooks);
   const withCavesLighting = attachCavesLightingRenderBridge(scope, withTransit);
-  worker = startRenderWorker(scope, attachWorldMarkingsRenderBridge(scope, withCavesLighting));
+  const withSystemSpace = attachSystemSpaceRenderBridge(scope, withCavesLighting);
+  worker = startRenderWorker(scope, attachWorldMarkingsRenderBridge(scope, withSystemSpace));
 });

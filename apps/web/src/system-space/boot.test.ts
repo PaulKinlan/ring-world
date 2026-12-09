@@ -1,0 +1,253 @@
+import { measureBudget } from '@arcward/perfkit';
+import { ringSpecFromName } from '@arcward/ringspec';
+import {
+  SYSTEM_SPACE_FLAG,
+  SYSTEM_SPACE_LAUNCH_DURATION_S,
+  SYSTEM_SPACE_RETURN_DURATION_S,
+} from '@arcward/sim';
+import {
+  UNIVERSE_CHART_ACTION_EVENT,
+  UNIVERSE_CHART_EVENT,
+  UNIVERSE_CHART_READY_EVENT,
+  type UniverseChartPanelDetail,
+} from '@arcward/ui';
+import { describe, expect, it, vi } from 'vitest';
+import { attachSystemSpace, shouldIgnoreSystemSpaceHotkey } from './boot.ts';
+import {
+  attachSystemSpaceRenderBridge,
+  createSystemSpaceSender,
+  type SystemSpaceRenderSnapshot,
+} from './render-bridge.ts';
+
+function fakeDoc(): {
+  doc: Document;
+  dispatched: Array<{ type: string; detail: unknown }>;
+  listeners: Map<string, Set<EventListener>>;
+} {
+  const listeners = new Map<string, Set<EventListener>>();
+  const dispatched: Array<{ type: string; detail: unknown }> = [];
+  const doc = {
+    activeElement: null,
+    documentElement: { classList: { contains: () => false }, dataset: {} },
+    querySelector: () => null,
+    addEventListener(type: string, fn: EventListener) {
+      let set = listeners.get(type);
+      if (!set) {
+        set = new Set();
+        listeners.set(type, set);
+      }
+      set.add(fn);
+    },
+    removeEventListener(type: string, fn: EventListener) {
+      listeners.get(type)?.delete(fn);
+    },
+    dispatchEvent(ev: Event) {
+      const detail = (ev as CustomEvent).detail;
+      dispatched.push({ type: ev.type, detail });
+      for (const fn of listeners.get(ev.type) ?? []) fn(ev);
+      return true;
+    },
+  };
+  return { doc: doc as unknown as Document, dispatched, listeners };
+}
+
+function keyEv(overrides: Partial<KeyboardEvent> = {}): KeyboardEvent {
+  return {
+    code: 'KeyU',
+    shiftKey: true,
+    ctrlKey: false,
+    metaKey: false,
+    altKey: false,
+    repeat: false,
+    defaultPrevented: false,
+    target: null,
+    preventDefault: vi.fn(),
+    ...overrides,
+  } as unknown as KeyboardEvent;
+}
+
+describe('web-system-space-flag boot controller (Wave M6-A/B)', () => {
+  it('enforces Shift+U guards and avoids colliding with non-Shift KeyU', () => {
+    const clean = {
+      activeElement: null,
+      documentElement: { classList: { contains: () => false } },
+      querySelector: () => null,
+    } as unknown as Document;
+    expect(shouldIgnoreSystemSpaceHotkey(keyEv(), clean)).toBe(false);
+    expect(shouldIgnoreSystemSpaceHotkey(keyEv({ shiftKey: false }), clean)).toBe(true);
+    expect(shouldIgnoreSystemSpaceHotkey(keyEv({ ctrlKey: true }), clean)).toBe(true);
+    expect(shouldIgnoreSystemSpaceHotkey(keyEv({ repeat: true }), clean)).toBe(true);
+    expect(
+      shouldIgnoreSystemSpaceHotkey(keyEv(), {
+        activeElement: null,
+        documentElement: { classList: { contains: () => false } },
+        querySelector: () => ({}) as Element,
+      } as unknown as Document),
+    ).toBe(true);
+  });
+
+  it('bridges rim-port spin launch, whole-ring reveal, render snapshots, return dock, jump, and budget', async () => {
+    const { spec } = ringSpecFromName('salt-reef', {
+      ringClass: 'small',
+      gravityG: 1,
+      radiusM: 5_000_000,
+    });
+    const { doc } = fakeDoc();
+    const winListeners = new Map<string, Set<EventListener>>();
+    const win = {
+      addEventListener(type: string, fn: EventListener) {
+        let set = winListeners.get(type);
+        if (!set) {
+          set = new Set();
+          winListeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener(type: string, fn: EventListener) {
+        winListeners.get(type)?.delete(fn);
+      },
+    } as unknown as Window;
+
+    const sent: unknown[] = [];
+    const ringUpdates: unknown[] = [];
+    const renderSnaps: SystemSpaceRenderSnapshot[] = [];
+    const uiEvents: UniverseChartPanelDetail[] = [];
+    doc.addEventListener(UNIVERSE_CHART_EVENT, (ev) => {
+      uiEvents.push((ev as CustomEvent<UniverseChartPanelDetail>).detail);
+    });
+    const latestUi = (): UniverseChartPanelDetail | undefined => uiEvents[uiEvents.length - 1];
+
+    const mem = new Map<string, string>();
+    const ctrl = attachSystemSpace(
+      {
+        spec,
+        address: {
+          ring: spec.name,
+          overrides: { ringClass: spec.ringClass },
+          flags: [SYSTEM_SPACE_FLAG],
+        },
+        flags: [SYSTEM_SPACE_FLAG],
+        readLiveView: () => ({ tick: 1, pos: { ts0: 0, s: 10, u: 0, h: 10 }, look: [0, 0] }),
+        readCurrentView: () => ({
+          pos: { ts0: 0, s: 10, u: 0, h: 10 },
+          look: [0, 0],
+          timeS: 12,
+          mode: 'walk',
+        }),
+        onRingChange: () => () => {},
+        sim: {
+          send: (m: unknown) => sent.push(m),
+          on: () => () => {},
+        } as unknown as NonNullable<Parameters<typeof attachSystemSpace>[0]['sim']>,
+        updateRing: (next) => ringUpdates.push(next),
+      },
+      {
+        doc,
+        win,
+        pollMs: 60_000,
+        storage: {
+          getItem: (k) => mem.get(k) ?? null,
+          setItem: (k, v) => mem.set(k, v),
+        },
+        onRenderSnapshot: (s) => renderSnaps.push(s),
+      },
+    );
+
+    expect(latestUi()?.active).toBe(true);
+    expect(latestUi()?.mode).toBe('on-ring');
+    expect(latestUi()?.rimSpinKms).toBeGreaterThan(6.5);
+
+    for (const fn of winListeners.get('keydown') ?? []) fn(keyEv());
+    expect(ctrl.dialogOpen).toBe(true);
+    doc.dispatchEvent(new CustomEvent(UNIVERSE_CHART_READY_EVENT));
+    expect(latestUi()?.openDialog).toBe(true);
+
+    doc.dispatchEvent(
+      new CustomEvent(UNIVERSE_CHART_ACTION_EVENT, { detail: { action: 'launch-rim-port' } }),
+    );
+    expect(ctrl.mode).toBe('rim-launch');
+    expect(sent.some((m) => (m as { type: string }).type === 'teleport')).toBe(true);
+
+    for (let i = 0; i < Math.ceil(SYSTEM_SPACE_LAUNCH_DURATION_S / 0.25) + 1; i++) {
+      ctrl.stepFlight(0.25);
+    }
+    expect(ctrl.mode).toBe('whole-ring-reveal');
+    expect(latestUi()?.speedKms).toBeGreaterThan(6.5);
+    expect(renderSnaps[renderSnaps.length - 1]?.active).toBe(true);
+    expect(renderSnaps[renderSnaps.length - 1]?.gateAnglesRad?.length).toBeGreaterThan(0);
+
+    doc.dispatchEvent(
+      new CustomEvent(UNIVERSE_CHART_ACTION_EVENT, { detail: { action: 'return-rim-port' } }),
+    );
+    expect(ctrl.mode).toBe('system-space');
+    for (let i = 0; i < Math.ceil(SYSTEM_SPACE_RETURN_DURATION_S / 0.25) + 1; i++) {
+      ctrl.stepFlight(0.25);
+    }
+    expect(ctrl.mode).toBe('on-ring');
+
+    doc.dispatchEvent(
+      new CustomEvent(UNIVERSE_CHART_ACTION_EVENT, {
+        detail: { action: 'jump-system', systemId: 'pale-span', method: 'gate' },
+      }),
+    );
+    expect(ringUpdates.length).toBe(1);
+
+    // CPU budget check on sampleNow() via measureBudget (real <= 0.10 ms, Rule 9 10x CI cap).
+    const n = 500;
+    const budget = await measureBudget(
+      () => {
+        for (let i = 0; i < n; i++) ctrl.sampleNow();
+      },
+      { rounds: 3 },
+    );
+    const msPerCall = budget.normalisedMs / n;
+    console.info(
+      `[web-system-space-flag] sampleNow=${(msPerCall * 1000).toFixed(2)}us (factor=${budget.runnerFactor.toFixed(2)}, budget=100us)`,
+    );
+    expect(msPerCall).toBeLessThan(1.0);
+
+    ctrl.stop();
+    expect(latestUi()?.active).toBe(false);
+  });
+
+  it('forwards SystemSpaceRenderSnapshot and ring clears over dedicated MessagePort bridge', async () => {
+    const { spec } = ringSpecFromName('salt-reef', { ringClass: 'small' });
+    const { ringKey } = await import('@arcward/ringspec');
+    const rk = ringKey(spec);
+    const channel = new MessageChannel();
+    const scopeListeners = new Set<(ev: MessageEvent) => void>();
+    const hooks = attachSystemSpaceRenderBridge({
+      addEventListener(_t: string, fn: (ev: MessageEvent) => void) {
+        scopeListeners.add(fn);
+      },
+    } as unknown as Parameters<typeof attachSystemSpaceRenderBridge>[0]);
+    for (const fn of scopeListeners) {
+      fn({ data: { __arcwardSystemSpacePort: true, port: channel.port2 } } as MessageEvent);
+    }
+
+    const applied: Array<SystemSpaceRenderSnapshot | null> = [];
+    const reducedFlags: boolean[] = [];
+    const fakePass = {
+      name: 'system-space',
+      order: 335,
+      init: async () => {},
+      setRing: () => {},
+      encode: () => {},
+      destroy: () => {},
+      setSystemState: (s: SystemSpaceRenderSnapshot | null) => applied.push(s),
+      setReducedMotion: (r: boolean) => reducedFlags.push(r),
+    };
+    hooks.onPasses?.([fakePass], spec);
+
+    const sender = createSystemSpaceSender(channel.port1);
+    sender.send(rk, { active: true, blendAlpha: 0.75, camStarPosM: [1, 2, 3] }, true);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(applied.some((s) => s?.active === true && s.blendAlpha === 0.75)).toBe(true);
+    expect(reducedFlags).toContain(true);
+
+    sender.clear(rk);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(applied[applied.length - 1]).toBeNull();
+    sender.close();
+  });
+});
