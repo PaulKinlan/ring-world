@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import agentExplorerFlag, { AGENT_EXPLORER_FLAG } from '../flags/agent-explorer.ts';
 import {
+  AGENT_EXPLORER_CSS,
   attachAgentExplorer,
   EXPLORER_AVATARS_EVENT,
   isSharedWorldPath,
@@ -23,7 +24,9 @@ import {
 import { type PerceptionCanvas2DLike, renderPerceptionGridCanvas } from './lens.ts';
 import {
   AGENT_EXPLORER_PERSONAS,
+  buildAgentExplorerLogText,
   buildMcpMissionPrompt,
+  buildScenicCircuitStops,
   describeSurfaceBiome,
   formatStripTelemetry,
   normalizeOptionBStripCount,
@@ -938,5 +941,126 @@ describe('agent-explorer HUD boot, hotkeys, AG3 /w/ guard & lazy flag', () => {
     expect(dom.activeTimers.size).toBe(0);
     expect(dom.body.children).toHaveLength(0);
     expect(dom.head.children).toHaveLength(0);
+  });
+
+  it('supports 18-generator commentary, 4-stop wrap-safe Scenic Circuit (Option B even/odd Land Strip safe), 1-click Copy Agent Log & bottom HUD yield CSS (v4)', async () => {
+    // 1. All 18 live built-in generators resolve bespoke commentary profiles.
+    for (const id of [
+      'fist-of-god-v1',
+      'mesa-buttes-v1',
+      'basalt-columns-v1',
+      'salt-flats-v1',
+      'cloud-forest-v1',
+    ]) {
+      const p = resolveGeneratorCommentary(id);
+      expect(p.id).toBe(id);
+      expect(p.scenicCue).not.toContain('landmarks and horizon ridges');
+    }
+
+    // 2. 4-stop wrap-safe Scenic Circuit across open ring seam & O'Neill Option B even (6) / odd (3) bands.
+    const openSpec: RingSpec = { ...makeTestRing(77), generator: 'salt-flats-v1' };
+    const seamOrigin: RingPos = {
+      ts0: Math.floor((openSpec.circumferenceM - 100) / 512),
+      s: 412,
+      u: 0,
+      h: 20,
+    };
+    const openStops = buildScenicCircuitStops(openSpec, seamOrigin, 'salt-flats-v1');
+    expect(openStops).toHaveLength(4);
+    expect(openStops[0]?.label).toContain('Stop 1/4');
+    expect(openStops[0]?.label).toContain('Mirror Salt Flats');
+    expect(openStops[3]?.label).toContain('Stop 4/4');
+    for (const stop of openStops) {
+      expect(stop.pos.ts0).toBeGreaterThanOrEqual(0);
+      expect(stop.pos.s).toBeGreaterThanOrEqual(0);
+    }
+
+    const bandedEven = ringSpecFromName(
+      'island-three-banded',
+      cylinderPresets.islandThreeBanded,
+    ).spec;
+    const bandedOdd: RingSpec = { ...bandedEven, bands: 3 };
+    for (const spec of [bandedEven, bandedOdd]) {
+      const stops = buildScenicCircuitStops(spec, { ts0: 0, s: 4_500, u: 0, h: 10 });
+      expect(stops).toHaveLength(4);
+      for (const stop of stops) {
+        expect(stop.stripStatus).toBe('land');
+        expect(isOptionBWindowStrip(spec, stop.pos)).toBe(false);
+        expect(classifyAgentStripStatus(spec, stop.pos).stripStatus).toBe('land');
+      }
+    }
+
+    // 3. Engine + Controller 1-click Scenic Circuit deploys & tracks Stop 1/4 + Copy Agent Log exports cleanly.
+    const dom = makeFakeDom();
+    const fake = makeFakeApp(bandedEven);
+    const copiedTexts: string[] = [];
+    const ctrl = attachAgentExplorer(fake.app, {
+      doc: dom.doc,
+      win: dom.win,
+      pathname: '/r/island-three-banded',
+      autoStartLoop: false,
+      initialOpen: true,
+      copyText: async (text) => {
+        copiedTexts.push(text);
+      },
+    });
+    const walk = (node: FakeEl, pred: (el: FakeEl) => boolean): FakeEl | null => {
+      if (pred(node)) return node;
+      for (const ch of node.children) {
+        const hit = walk(ch, pred);
+        if (hit) return hit;
+      }
+      return null;
+    };
+    try {
+      const circuitBtn = walk(dom.body, (el) => el.dataset.action === 'scenic-circuit');
+      expect(circuitBtn).not.toBeNull();
+      circuitBtn?.click();
+
+      const snap = ctrl.snapshots()[0];
+      expect(snap).toBeDefined();
+      expect(snap?.goal).toBe('scenic_circuit');
+      expect(snap?.circuit?.totalStops).toBe(4);
+      expect(snap?.circuit?.stopIndex).toBe(0);
+      expect(snap?.intent).toContain('Scenic Circuit · Stop 1/4');
+
+      const circuitStatus = walk(dom.body, (el) => 'aeCircuitStatus' in el.dataset);
+      expect(circuitStatus?.textContent).toContain('Stop 1/4');
+      expect(circuitStatus?.textContent).toContain('Brg');
+
+      const copyLogBtn = walk(dom.body, (el) => el.dataset.action === 'copy-agent-log');
+      const copyStatus = walk(dom.body, (el) => 'aeCopyStatus' in el.dataset);
+      expect(copyLogBtn).not.toBeNull();
+      copyLogBtn?.click();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(copiedTexts).toHaveLength(1);
+      expect(copiedTexts[0]).toContain('# Arcward Agent Explorer Log');
+      expect(copiedTexts[0]).toContain('Scenic Circuit: Stop 1/4');
+      expect(copiedTexts[0]).toContain('Recent Reasoning:');
+      expect(copyStatus?.textContent).toBe('Copied agent log');
+      expect(ctrl.getAgentLogText()).toBe(copiedTexts[0]);
+
+      const standbyLog = buildAgentExplorerLogText({
+        ringKey: 'cloud-forest-demo',
+        spec: { ...openSpec, generator: 'cloud-forest-v1' },
+        personaId: 'scenic_surveyor',
+        snapshot: null,
+      });
+      expect(standbyLog).toContain('Cloud Forest (cloud-forest-v1)');
+      expect(standbyLog).toContain('Standby');
+
+      // 4. Bottom HUD yield CSS rules (#5106-clean, zero !important)
+      expect(AGENT_EXPLORER_CSS).toContain('body:has(.aw-toast.aw-show) .aw-ae-root');
+      expect(AGENT_EXPLORER_CSS).toContain(
+        'body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden])) .aw-ae-root',
+      );
+      expect(AGENT_EXPLORER_CSS).toContain('bottom: 196px;');
+      expect(AGENT_EXPLORER_CSS).not.toContain('!important');
+      expect(AGENT_EXPLORER_CSS).not.toMatch(/\.aw-ui\s*\[hidden\]/);
+    } finally {
+      ctrl.stop();
+    }
   });
 });

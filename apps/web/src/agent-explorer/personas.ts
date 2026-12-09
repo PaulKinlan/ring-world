@@ -1,12 +1,22 @@
-// Mission personas, pluggable world-generator commentary, live perception formatting,
-// and 1-click MCP Mission Prompt builder for `?flags=agent-explorer` v3.
-import { DEFAULT_RING_BANDS, DEFAULT_RING_ENDS, type RingPos, type RingSpec } from '@arcward/core';
+// Mission personas, 18-generator commentary, 4-stop wrap-safe Scenic Circuit builder,
+// live perception formatting, Agent Log export, and 1-click MCP Mission Prompt builder
+// for `?flags=agent-explorer` v4.
+import {
+  DEFAULT_RING_BANDS,
+  DEFAULT_RING_ENDS,
+  floorMod,
+  normalisePos,
+  type RingPos,
+  type RingSpec,
+  TILE_BASE_M,
+} from '@arcward/core';
 import type { AgentLocalGrid } from '@arcward/sim';
 import type {
   AgentExplorerPersona,
   AgentExplorerPersonaId,
   AgentExplorerSnapshot,
   AgentHabitatStripStatus,
+  AgentScenicCircuitStop,
 } from './types.ts';
 
 export const DEFAULT_AGENT_PERSONA_ID: AgentExplorerPersonaId = 'scenic_surveyor';
@@ -184,6 +194,46 @@ const GENERATOR_COMMENTARY_PROFILES: Readonly<Record<string, GeneratorCommentary
     patrolCue: 'sweeping braided levee corridors',
     highVistaCue: 'rising high to read the branching river-delta fan',
   },
+  'fist-of-god-v1': {
+    id: 'fist-of-god-v1',
+    label: 'Fist-of-God Spire',
+    scenicCue: 'circling the underside-meteor impact spire and six radiating glacial canyons',
+    coastalCue: 'tracing meltwater caldera lakes beneath sheer impact walls',
+    patrolCue: 'sweeping terraced caldera rim corridors around the central peak',
+    highVistaCue: 'climbing into thin stratospheric air alongside the colossal spire',
+  },
+  'mesa-buttes-v1': {
+    id: 'mesa-buttes-v1',
+    label: 'Mesa Buttes',
+    scenicCue: 'weaving between stratified red-rock mesas and flat-topped sandstone buttes',
+    coastalCue: 'tracing sheltered desert oasis basins and braided dry arroyos',
+    patrolCue: 'patrolling canyon rim corridors above monument escarpments',
+    highVistaCue: 'riding red-rock ridge thermals over the plateau skyline',
+  },
+  'basalt-columns-v1': {
+    id: 'basalt-columns-v1',
+    label: 'Basalt Columns',
+    scenicCue: 'surveying stepped hexagonal basalt headlands and coastal sea-stacks',
+    coastalCue: 'gliding along emerald coves and columnar surf causeways',
+    patrolCue: 'sweeping cliff-crest basalt promontory corridors',
+    highVistaCue: 'soaring above sea-stack spires in brisk ocean sea-breezes',
+  },
+  'salt-flats-v1': {
+    id: 'salt-flats-v1',
+    label: 'Mirror Salt Flats',
+    scenicCue: 'skimming polygonal halite salar crusts and shallow sky-mirror brine pools',
+    coastalCue: 'tracing crystalline brine shorelines and shimmering mirage margins',
+    patrolCue: 'running level salar flats clear of rim benches',
+    highVistaCue: 'climbing above sunlit salt-flat mirages for a horizon reflection vista',
+  },
+  'cloud-forest-v1': {
+    id: 'cloud-forest-v1',
+    label: 'Cloud Forest',
+    scenicCue: 'navigating sheer flat-topped tepui mesas and misty emerald valley floors',
+    coastalCue: 'tracing cascading tepui waterfalls and mossy cloud-basin streams',
+    patrolCue: 'sweeping mossy highland shelves above valley radiation fog',
+    highVistaCue: 'soaring above the cloud deck between towering tepui plateaus',
+  },
 };
 
 export function resolveGeneratorCommentary(
@@ -359,4 +409,134 @@ export function buildMcpMissionPrompt(opts: McpMissionPromptOptions): string {
     subjectLine,
     `MCP Steps: 1) Call arcward_get_world_catalog to confirm live generator & Option B strip boundaries. 2) Call arcward_navigate_habitat (avoidWindowStrips: true) near s=${s}, u=${u} and arcward_observe_surroundings to inspect terrain, landmarks, and biome features. 3) Continue ${persona.label} survey waypoints and report notable vistas.`,
   ].join('\n');
+}
+
+const SCENIC_CIRCUIT_STOP_COUNT = 4;
+const CIRCUIT_RIM_MARGIN_M = 160;
+
+/**
+ * Computes a deterministic 4-stop wrap-safe scenic tour around `originPos`.
+ * Normalizes even (`6`) and odd (`3`) Option B bands so every stop stays strictly on solid
+ * Land Strips (`stripStatus === 'land'`), never on glass window strips.
+ */
+export function buildScenicCircuitStops(
+  spec: Pick<RingSpec, 'circumferenceM' | 'widthM' | 'ends' | 'bands' | 'generator'>,
+  originPos: Readonly<RingPos>,
+  generatorId?: string | null,
+): readonly AgentScenicCircuitStop[] {
+  const C =
+    typeof spec.circumferenceM === 'number' &&
+    Number.isFinite(spec.circumferenceM) &&
+    spec.circumferenceM > 0
+      ? spec.circumferenceM
+      : 262_144;
+  const maxU =
+    typeof spec.widthM === 'number' &&
+    Number.isFinite(spec.widthM) &&
+    spec.widthM > 2 * CIRCUIT_RIM_MARGIN_M
+      ? spec.widthM * 0.5 - CIRCUIT_RIM_MARGIN_M
+      : 0;
+  const clampUVal = (u: number): number => {
+    if (!Number.isFinite(u)) return 0;
+    return maxU > 0 ? Math.max(-maxU, Math.min(maxU, u)) : u;
+  };
+  const baseNorm = normalisePos(
+    {
+      ts0: Number.isFinite(originPos.ts0) ? originPos.ts0 : 0,
+      s: Number.isFinite(originPos.s) ? originPos.s : 0,
+      u: clampUVal(originPos.u),
+      h: Number.isFinite(originPos.h) ? originPos.h : 0,
+    },
+    C,
+  );
+  const baseAbsS = floorMod(baseNorm.ts0 * TILE_BASE_M + baseNorm.s, C);
+  const gen = resolveGeneratorCommentary(generatorId ?? spec.generator);
+  const { isBanded, pairCount, stripCount } = normalizeOptionBStripCount(spec);
+  const uSpan = maxU > 0 ? Math.min(maxU * 0.45, isBanded ? 380 : 460) : 260;
+
+  const stopTemplates: readonly {
+    readonly suffix: string;
+    readonly sFrac: number;
+    readonly uFrac: number;
+  }[] = [
+    { suffix: 'Overlook', sFrac: 0.25, uFrac: 0.7 },
+    { suffix: 'Ridge Traverse', sFrac: 0.5, uFrac: -0.65 },
+    { suffix: 'Basin Vista', sFrac: 0.75, uFrac: 0.5 },
+    { suffix: 'Horizon Return', sFrac: 1.0, uFrac: -0.25 },
+  ];
+
+  const openHopM = Math.min(Math.max(260, C * 0.0025), 900);
+  const stops: AgentScenicCircuitStop[] = [];
+  for (let i = 0; i < SCENIC_CIRCUIT_STOP_COUNT; i++) {
+    const tpl = stopTemplates[i] as (typeof stopTemplates)[number];
+    let targetAbsS: number;
+    let label: string;
+    let stripStatus: AgentHabitatStripStatus = 'continuous';
+
+    if (isBanded && stripCount >= 2 && pairCount >= 1) {
+      const stripLenM = C / stripCount;
+      const landSlot = i % pairCount;
+      const landStripIndex = landSlot * 2;
+      const offsetWithinStrip = (0.3 + ((i * 0.17) % 0.4)) * stripLenM;
+      targetAbsS = floorMod(landStripIndex * stripLenM + offsetWithinStrip, C);
+      stripStatus = 'land';
+      label = `Stop ${i + 1}/4 · Land Strip ${landSlot + 1}/${pairCount} ${tpl.suffix}`;
+    } else {
+      targetAbsS = floorMod(baseAbsS + openHopM * (i + 1) * (tpl.sFrac + 0.5), C);
+      label = `Stop ${i + 1}/4 · ${gen.label} ${tpl.suffix}`;
+    }
+
+    const ts0 = Math.floor(targetAbsS / TILE_BASE_M);
+    const s = targetAbsS - ts0 * TILE_BASE_M;
+    const u = clampUVal(baseNorm.u + tpl.uFrac * uSpan);
+    stops.push({
+      index: i,
+      label,
+      pos: normalisePos({ ts0, s, u, h: baseNorm.h }, C),
+      stripStatus,
+    });
+  }
+  return stops;
+}
+
+export interface AgentLogExportOptions {
+  readonly ringKey: string;
+  readonly spec?: RingSpec;
+  readonly personaId: AgentExplorerPersonaId;
+  readonly snapshot: AgentExplorerSnapshot | null;
+}
+
+/** Builds a clean shareable Agent Explorer log with habitat, Option B strip, circuit leg & reasoning ticks. */
+export function buildAgentExplorerLogText(opts: AgentLogExportOptions): string {
+  const persona = getAgentPersona(opts.personaId);
+  const generatorId = opts.snapshot?.generatorId ?? opts.spec?.generator ?? 'ring-v1';
+  const gen = resolveGeneratorCommentary(generatorId);
+  const habitatClass = opts.spec ? resolveHabitatClass(opts.spec) : 'Ringworld';
+  const ringKey = opts.ringKey.trim() || 'ring-unknown';
+  const lines: string[] = [
+    `# Arcward Agent Explorer Log — ${ringKey}`,
+    `World: ${gen.label} (${gen.id}) | Habitat: ${habitatClass} | Persona: ${persona.label}`,
+  ];
+  if (!opts.snapshot) {
+    lines.push('Companion: Standby (no active companion deployed)');
+    return lines.join('\n');
+  }
+  const s = opts.snapshot;
+  lines.push(
+    `Companion: ${s.name} (${s.form}) | Status: ${s.paused ? 'Paused' : s.status} | Intent: ${s.intent}`,
+    `Pose: ts0=${Math.round(s.pos.ts0)}, s=${s.pos.s.toFixed(1)} m, u=${s.pos.u.toFixed(1)} m, h=${s.pos.h.toFixed(1)} m (${s.effectiveGravityG.toFixed(2)} g)`,
+    `Strip: ${formatStripTelemetry(s.isCylinder, s.stripStatus, s.stripIndex, s.stripCount, s.avoidedWindowStrips)}`,
+  );
+  if (s.circuit) {
+    lines.push(
+      `Scenic Circuit: Stop ${s.circuit.stopIndex + 1}/${s.circuit.totalStops} (${s.circuit.stopLabel}) · Brg ${Math.round(s.circuit.bearingDeg)}° · ${Math.round(s.circuit.distanceM)} m`,
+    );
+  }
+  if (s.reasoning.length > 0) {
+    lines.push('Recent Reasoning:');
+    for (const r of s.reasoning) {
+      lines.push(`- t+${r.simTimeS.toFixed(1)}s · ${r.text}`);
+    }
+  }
+  return lines.join('\n');
 }
