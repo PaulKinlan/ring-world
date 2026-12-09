@@ -702,6 +702,16 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
     await passNoF16.init(makeFeaturedDevice(false), ring);
     expect(passNoF16.shaderF16Enabled).toBe(false);
     expect(capturedCode.startsWith('enable f16;')).toBe(false);
+    // M1 init() pre-compiles active specialized greater + equal pipelines (#3014).
+    expect(specCalls.length).toBe(2);
+    expect(specCalls[0]?.entryPoint).toBe('fsM1');
+    expect(specCalls[0]?.constants).toEqual({
+      TER_HAS_AO: 0,
+      TER_HAS_DETAIL: 0,
+      TER_HAS_SUPPRESS: 0,
+      TER_HAS_WINDOW_CUTOUT: 0,
+    });
+    specCalls.length = 0;
     passNoF16.destroy();
 
     const pass = new TerrainPass({
@@ -1036,5 +1046,149 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
 
     pass.destroy();
     expect(pass.sampleResidentHeight(1, 32, 32)).toBeNull();
+  });
+
+  it('pre-compiles active M1 specialized pipelines in init() to eliminate Frame-1/Frame-2 async swaps and settles lazy compiles via whenPipelinesReady() (#3014)', async () => {
+    const g = globalThis as Record<string, unknown>;
+    g.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
+    const ring = debugRing();
+    let defer = false;
+    const pendingResolvers: Array<() => void> = [];
+    const compiledSpecs: Array<{ label?: string; constants?: Record<string, number> }> = [];
+    const device = {
+      features: new Set(['shader-f16']),
+      limits: { maxTextureArrayLayers: 256 },
+      createBuffer: () => ({ destroy() {} }),
+      createTexture: () => ({ createView: () => ({}), destroy() {} }),
+      createSampler: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createBindGroup: () => ({}),
+      createPipelineLayout: () => ({}),
+      createShaderModule: () => ({}),
+      queue: { writeBuffer() {}, writeTexture() {} },
+      createRenderPipelineAsync: (desc: {
+        label?: string;
+        fragment?: { constants?: Record<string, number> };
+      }) => {
+        if (desc.fragment?.constants) {
+          compiledSpecs.push({ label: desc.label, constants: desc.fragment.constants });
+        }
+        const pipe = {
+          label: desc.label ?? 'unknown',
+          constants: desc.fragment?.constants,
+        } as unknown as GPURenderPipeline;
+        if (defer) {
+          return new Promise<GPURenderPipeline>((resolve) => {
+            pendingResolvers.push(() => resolve(pipe));
+          });
+        }
+        return Promise.resolve(pipe);
+      },
+    } as unknown as GPUDevice;
+
+    const pass = new TerrainPass({
+      ringKey: 'debug',
+      initialQuality: 'low',
+      detail: true,
+      surfaces: false,
+      frustumCull: false,
+      surfaceAutoStream: false,
+    });
+    await pass.init(device, ring);
+    // Init pre-compiled the exact active M1 key (greater + equal) with zero pending tasks.
+    expect(compiledSpecs).toHaveLength(2);
+    expect(compiledSpecs[0]?.constants).toEqual({
+      TER_HAS_AO: 0,
+      TER_HAS_DETAIL: 1,
+      TER_HAS_SUPPRESS: 0,
+      TER_HAS_WINDOW_CUTOUT: 0,
+    });
+    await pass.whenPipelinesReady();
+
+    for (const ts of [0, 1]) {
+      expect(pass.preloadTile(generateSyntheticTile(ring, 'debug', { level: 0, ts, tu: 0 }))).toBe(
+        true,
+      );
+    }
+
+    const boundPipes: GPURenderPipeline[] = [];
+    const enc = {
+      setPipeline(p: GPURenderPipeline) {
+        boundPipes.push(p);
+      },
+      setBindGroup() {},
+      setVertexBuffer() {},
+      setIndexBuffer() {},
+      drawIndexed() {},
+      end() {},
+    } as unknown as GPURenderPassEncoder;
+    const makeCtx = (seq: number): FrameContext =>
+      ({
+        encoder: { beginRenderPass: () => enc, copyTextureToTexture() {} },
+        colorView: {},
+        depthView: {},
+        frameUniforms: {},
+        view: {
+          ...emptyViewState(),
+          ts0: 0,
+          s: 16,
+          u: 16,
+          h: 12,
+          yaw: 0,
+          pitch: -0.2,
+          fovRad: 1.2,
+        },
+        origin: { absS: 16, u: 16, h: 12 },
+        ring,
+        timeS: 1,
+        quality: 'low',
+        width: 128,
+        height: 72,
+        frameSeq: seq,
+      }) as unknown as FrameContext;
+
+    // Frame 1 & Frame 2 bind the exact same pre-compiled specialized pipeline object (0 swaps, 0 compiles).
+    pass.encode(makeCtx(1));
+    pass.encode(makeCtx(2));
+    expect(compiledSpecs).toHaveLength(2);
+    expect(boundPipes).toHaveLength(2);
+    expect(boundPipes[0]).toBe(boundPipes[1]);
+    expect((boundPipes[0] as unknown as { constants?: Record<string, number> }).constants).toEqual({
+      TER_HAS_AO: 0,
+      TER_HAS_DETAIL: 1,
+      TER_HAS_SUPPRESS: 0,
+      TER_HAS_WINDOW_CUTOUT: 0,
+    });
+
+    // Runtime state change triggers a deferred lazy specialization that whenPipelinesReady() awaits.
+    defer = true;
+    pass.setSuppressFlatWaterBeforeM(120);
+    for (const ts of [0, 1]) {
+      expect(pass.preloadTile(generateSyntheticTile(ring, 'debug', { level: 0, ts, tu: 0 }))).toBe(
+        true,
+      );
+    }
+    pass.encode(makeCtx(3));
+    expect(compiledSpecs).toHaveLength(3);
+    let settled = false;
+    const readyPromise = pass.whenPipelinesReady().then(() => {
+      settled = true;
+    });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    for (const r of pendingResolvers.splice(0)) r();
+    await readyPromise;
+    expect(settled).toBe(true);
+
+    // Next frame immediately binds the settled TER_HAS_SUPPRESS=1 specialized pipeline.
+    pass.encode(makeCtx(4));
+    expect((boundPipes[3] as unknown as { constants?: Record<string, number> }).constants).toEqual({
+      TER_HAS_AO: 0,
+      TER_HAS_DETAIL: 1,
+      TER_HAS_SUPPRESS: 1,
+      TER_HAS_WINDOW_CUTOUT: 0,
+    });
+
+    pass.destroy();
   });
 });

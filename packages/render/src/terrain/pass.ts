@@ -1118,6 +1118,7 @@ export class TerrainPass implements RenderPass {
   readonly #specPrepassPending = new Set<number>();
   readonly #specPrepassFar = new Map<number, GPURenderPipeline>();
   readonly #specPrepassFarPending = new Set<number>();
+  readonly #pendingPipelineTasks = new Set<Promise<void>>();
   #preparedFrameSeq = -1;
   #preparedFineCount = 0;
   #preparedCoarseCount = 0;
@@ -1527,6 +1528,21 @@ export class TerrainPass implements RenderPass {
       const prepassVertexState: GPUVertexState = { ...vertexState, entryPoint: 'vsPrepass' };
       const primitiveState = TERRAIN_PRIMITIVE_STATE;
 
+      // Pre-compile the active M1 specialized pipelines during init() so Frame 1 immediately
+      // binds the exact specialized variant instead of rendering Frame 1 with the unspecialized
+      // fallback and swapping in on Frame 2 (eliminates 1-U8 f16 FMA diffs on Metal 3, #3014).
+      const initHasAo = (ambient.gtaoStrength ?? 0) > 0;
+      const initHasDetail = this.#detailEnabled;
+      const initHasSuppress = this.#suppressFlatWaterBeforeM > 0;
+      const initHasCutout = (this.#paramsData[10] ?? 0) > 0;
+      const initM1Key =
+        (initHasAo ? 1 : 0) |
+        (initHasDetail ? 2 : 0) |
+        (initHasSuppress ? 4 : 0) |
+        (initHasCutout ? 8 : 0);
+      const initM1Constants =
+        !this.#surfacesEnabled && initM1Key !== 15 ? buildM1SpecConstants(initM1Key) : null;
+
       const [
         pipeline,
         pipelineEqual,
@@ -1536,6 +1552,8 @@ export class TerrainPass implements RenderPass {
         pipelineSurfacesFarEqual,
         prepassPipeline,
         prepassFarPipeline,
+        initM1Spec,
+        initM1EqualSpec,
       ] = await Promise.all([
         device.createRenderPipelineAsync({
           label: 'terrain',
@@ -1633,6 +1651,36 @@ export class TerrainPass implements RenderPass {
           primitive: primitiveState,
           depthStencil: TERRAIN_DEPTH_GREATER,
         }),
+        initM1Constants
+          ? device.createRenderPipelineAsync({
+              label: 'terrain',
+              layout: pipelineLayout,
+              vertex: vertexState,
+              fragment: {
+                module,
+                entryPoint: 'fsM1',
+                targets: TERRAIN_COLOR_TARGETS,
+                constants: initM1Constants,
+              },
+              primitive: primitiveState,
+              depthStencil: TERRAIN_DEPTH_GREATER,
+            })
+          : Promise.resolve<GPURenderPipeline | null>(null),
+        initM1Constants
+          ? device.createRenderPipelineAsync({
+              label: 'terrain.equal',
+              layout: pipelineLayout,
+              vertex: vertexState,
+              fragment: {
+                module,
+                entryPoint: 'fsM1',
+                targets: TERRAIN_COLOR_TARGETS,
+                constants: initM1Constants,
+              },
+              primitive: primitiveState,
+              depthStencil: TERRAIN_DEPTH_EQUAL,
+            })
+          : Promise.resolve<GPURenderPipeline | null>(null),
       ]);
       if (token !== this.#initToken) return;
       this.#shaderModule = module;
@@ -1649,6 +1697,12 @@ export class TerrainPass implements RenderPass {
       this.#prepassFarPipeline = prepassFarPipeline;
       this.#specM1.clear();
       this.#specM1Pending.clear();
+      this.#specM1.set(15, pipeline);
+      this.#specM1.set(31, pipelineEqual);
+      if (initM1Spec && initM1EqualSpec) {
+        this.#specM1.set(initM1Key, initM1Spec);
+        this.#specM1.set(initM1Key | 16, initM1EqualSpec);
+      }
       this.#specSurf.clear();
       this.#specSurfPending.clear();
       this.#specSurfFar.clear();
@@ -1657,6 +1711,7 @@ export class TerrainPass implements RenderPass {
       this.#specPrepassPending.clear();
       this.#specPrepassFar.clear();
       this.#specPrepassFarPending.clear();
+      this.#pendingPipelineTasks.clear();
     } catch (err) {
       if (token === this.#initToken) this.destroy();
       throw err;
@@ -2555,6 +2610,7 @@ export class TerrainPass implements RenderPass {
     this.#specPrepassPending.clear();
     this.#specPrepassFar.clear();
     this.#specPrepassFarPending.clear();
+    this.#pendingPipelineTasks.clear();
     this.#colorBucketPipes.fill(null);
     this.#fineBucketCounts.fill(0);
     this.#coarseBucketCounts.fill(0);
@@ -2576,6 +2632,16 @@ export class TerrainPass implements RenderPass {
     this.#boundUniforms = null;
     this.#boundCacheGen = -1;
     this.#device = null;
+  }
+
+  /**
+   * Resolves once every in-flight lazy specialized pipeline compilation triggered by prior
+   * `encode()` / `prepass()` calls has settled. Returns immediately when none are pending.
+   */
+  async whenPipelinesReady(): Promise<void> {
+    while (this.#pendingPipelineTasks.size > 0) {
+      await Promise.all(this.#pendingPipelineTasks);
+    }
   }
 
   #resolveSpecializedPipeline(
@@ -2605,7 +2671,7 @@ export class TerrainPass implements RenderPass {
     ) {
       pending.add(key);
       const token = this.#initToken;
-      void device
+      const task = device
         .createRenderPipelineAsync({
           label,
           layout,
@@ -2628,7 +2694,11 @@ export class TerrainPass implements RenderPass {
           () => {
             // Keep baseline pipeline if specialized async compilation fails.
           },
-        );
+        )
+        .finally(() => {
+          this.#pendingPipelineTasks.delete(task);
+        });
+      this.#pendingPipelineTasks.add(task);
     }
     return fallback;
   }
