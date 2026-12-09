@@ -45,6 +45,101 @@ fn octDecodeContact(e: vec2<f32>) -> vec3<f32> {
 const CONTACT_FOLIAGE_CASTER_WEIGHT: f32 = 0.55;
 const CONTACT_FOLIAGE_SELF_WEIGHT: f32 = 0.30;
 
+// Evaluates a single depth-buffer tap and returns updated occlusion in `hf`.
+fn contactStepCandidate(
+  tFrac: f32,
+  suv: vec2<f32>,
+  rayRevZ: f32,
+  coord: vec2<i32>,
+  sceneDepth: f32,
+  fNrDims: vec2<f32>,
+  maxNrCoord: vec2<i32>,
+  minDepthBias: f32,
+  thickness: f32,
+  distFade: hf,
+  hasNr: bool,
+  receiverIsFoliage: bool,
+  occ: hf,
+) -> hf {
+  // Reversed-Z: skip when ray is in front of scene, then compare linear depth difference
+  // algebraically (`near/rayRevZ - near/sceneDepth`) without per-step divisions.
+  if (sceneDepth <= 0.0 || rayRevZ <= 0.0 || rayRevZ >= sceneDepth) {
+    return occ;
+  }
+  let diffMul = REVERSED_Z_NEAR_M * (sceneDepth - rayRevZ);
+  let denom = rayRevZ * sceneDepth;
+  if (diffMul <= minDepthBias * denom || diffMul >= thickness * denom) {
+    return occ;
+  }
+  let t16 = hf(tFrac);
+  let rayFade = select(hf(1.0), hf(1.0) - smoothstep(hf(0.85), hf(1.0), t16), t16 > hf(0.85));
+  let edge = hf(max(abs(suv.x - 0.5), abs(suv.y - 0.5)) * 2.0);
+  let edgeFade = select(hf(1.0), hf(1.0) - smoothstep(hf(0.85), hf(1.0), edge), edge > hf(0.85));
+  let candidate = rayFade * edgeFade * distFade;
+  if (candidate <= occ) {
+    return occ;
+  }
+  var casterWeight = hf(1.0);
+  if (hasNr) {
+    var hitNrCoord = coord;
+    if (!CS_SAME_DIMS) {
+      hitNrCoord = min(vec2<i32>(floor(suv * fNrDims)), maxNrCoord);
+    }
+    let hitFlags = u32(round(textureLoad(normalRoughnessTex, hitNrCoord, 0).a * 255.0));
+    if ((hitFlags & 2u) != 0u) {
+      // Thin grass blades and leaves transmit diffuse light; soften umbra and self-shadowing.
+      casterWeight = select(hf(CONTACT_FOLIAGE_CASTER_WEIGHT), hf(CONTACT_FOLIAGE_SELF_WEIGHT), receiverIsFoliage);
+    }
+  }
+  return max(occ, candidate * casterWeight);
+}
+
+// Issues two `depthTex` loads back-to-back before evaluating hits so Metal 3 overlaps latency.
+fn contactEvalPair(
+  s0: vec4<f32>,
+  sd: vec4<f32>,
+  tFrac0: f32,
+  tFrac1: f32,
+  fDims: vec2<f32>,
+  maxCoord: vec2<i32>,
+  fNrDims: vec2<f32>,
+  maxNrCoord: vec2<i32>,
+  minDepthBias: f32,
+  thickness: f32,
+  distFade: hf,
+  stopThresh: hf,
+  hasNr: bool,
+  receiverIsFoliage: bool,
+  occIn: hf,
+) -> hf {
+  let clip0 = s0 + sd * tFrac0;
+  let invW0 = 1.0 / clip0.w;
+  let suv0 = clip0.xy * invW0;
+  let coord0 = min(vec2<i32>(floor(suv0 * fDims)), maxCoord);
+
+  let clip1 = s0 + sd * tFrac1;
+  let invW1 = 1.0 / clip1.w;
+  let suv1 = clip1.xy * invW1;
+  let coord1 = min(vec2<i32>(floor(suv1 * fDims)), maxCoord);
+
+  let sceneDepth0 = textureLoad(depthTex, coord0, 0);
+  let sceneDepth1 = textureLoad(depthTex, coord1, 0);
+
+  var occ = contactStepCandidate(
+    tFrac0, suv0, clip0.z * invW0, coord0, sceneDepth0,
+    fNrDims, maxNrCoord, minDepthBias, thickness, distFade,
+    hasNr, receiverIsFoliage, occIn,
+  );
+  if (occ < stopThresh) {
+    occ = contactStepCandidate(
+      tFrac1, suv1, clip1.z * invW1, coord1, sceneDepth1,
+      fNrDims, maxNrCoord, minDepthBias, thickness, distFade,
+      hasNr, receiverIsFoliage, occ,
+    );
+  }
+  return occ;
+}
+
 fn traceContactShadow(
   uv: vec2<f32>,
   depth: f32,
@@ -105,48 +200,48 @@ fn traceContactShadow(
     s0.w > 1e-5 && s1.w > 1e-5 &&
     all(s0.xy > vec2<f32>(0.0)) && all(s0.xy < vec2<f32>(s0.w)) &&
     all(s1.xy > vec2<f32>(0.0)) && all(s1.xy < vec2<f32>(s1.w));
+  let stopThresh = distFade - hf(0.0019);
   var occ = hf(0.0);
   if (bothInBounds) {
-    for (var i = 0; i < CONTACT_STEPS; i++) {
-      let tRaw = (f32(i) + jitter) * invSteps;
-      let tFrac = select(tRaw, max(tRaw, 0.02), i == 0);
-      let clip = s0 + sd * tFrac;
-      let invW = 1.0 / clip.w;
-      let suv = clip.xy * invW;
-      let coord = min(vec2<i32>(floor(suv * fDims)), maxCoord);
-      let sceneDepth = textureLoad(depthTex, coord, 0);
-      // Reversed-Z: skip when ray is in front of scene, then compare linear depth difference
-      // algebraically (`near/rayRevZ - near/sceneDepth`) without per-step divisions.
-      let rayRevZ = clip.z * invW;
-      if (sceneDepth > 0.0 && rayRevZ > 0.0 && rayRevZ < sceneDepth) {
-        let diffMul = REVERSED_Z_NEAR_M * (sceneDepth - rayRevZ);
-        let denom = rayRevZ * sceneDepth;
-        if (diffMul > minDepthBias * denom && diffMul < thickness * denom) {
-          let t16 = hf(tFrac);
-          let rayFade = select(hf(1.0), hf(1.0) - smoothstep(hf(0.85), hf(1.0), t16), t16 > hf(0.85));
-          let edge = hf(max(abs(suv.x - 0.5), abs(suv.y - 0.5)) * 2.0);
-          let edgeFade = select(hf(1.0), hf(1.0) - smoothstep(hf(0.85), hf(1.0), edge), edge > hf(0.85));
-          let candidate = rayFade * edgeFade * distFade;
-          if (candidate > occ) {
-            var casterWeight = hf(1.0);
-            if (hasNr) {
-              var hitNrCoord = coord;
-              if (!CS_SAME_DIMS) {
-                hitNrCoord = min(vec2<i32>(floor(suv * fNrDims)), maxNrCoord);
-              }
-              let hitFlags = u32(round(textureLoad(normalRoughnessTex, hitNrCoord, 0).a * 255.0));
-              if ((hitFlags & 2u) != 0u) {
-                // Thin grass blades and leaves transmit diffuse light; soften umbra and self-shadowing.
-                casterWeight = select(hf(CONTACT_FOLIAGE_CASTER_WEIGHT), hf(CONTACT_FOLIAGE_SELF_WEIGHT), receiverIsFoliage);
-              }
-            }
-            occ = max(occ, candidate * casterWeight);
-            if (occ >= distFade - hf(0.0019)) {
-              break;
-            }
-          }
-        }
-      }
+    // Unroll 12 steps into 6 pairs of parallel `textureLoad(depthTex)` taps (measured ~16-17%
+    // faster on Apple Metal 3 than a serial loop or stride-2 for-loop).
+    loop {
+      occ = contactEvalPair(
+        s0, sd, max(jitter * invSteps, 0.02), (1.0 + jitter) * invSteps,
+        fDims, maxCoord, fNrDims, maxNrCoord, minDepthBias, thickness, distFade, stopThresh,
+        hasNr, receiverIsFoliage, occ,
+      );
+      if (occ >= stopThresh) { break; }
+      occ = contactEvalPair(
+        s0, sd, (2.0 + jitter) * invSteps, (3.0 + jitter) * invSteps,
+        fDims, maxCoord, fNrDims, maxNrCoord, minDepthBias, thickness, distFade, stopThresh,
+        hasNr, receiverIsFoliage, occ,
+      );
+      if (occ >= stopThresh) { break; }
+      occ = contactEvalPair(
+        s0, sd, (4.0 + jitter) * invSteps, (5.0 + jitter) * invSteps,
+        fDims, maxCoord, fNrDims, maxNrCoord, minDepthBias, thickness, distFade, stopThresh,
+        hasNr, receiverIsFoliage, occ,
+      );
+      if (occ >= stopThresh) { break; }
+      occ = contactEvalPair(
+        s0, sd, (6.0 + jitter) * invSteps, (7.0 + jitter) * invSteps,
+        fDims, maxCoord, fNrDims, maxNrCoord, minDepthBias, thickness, distFade, stopThresh,
+        hasNr, receiverIsFoliage, occ,
+      );
+      if (occ >= stopThresh) { break; }
+      occ = contactEvalPair(
+        s0, sd, (8.0 + jitter) * invSteps, (9.0 + jitter) * invSteps,
+        fDims, maxCoord, fNrDims, maxNrCoord, minDepthBias, thickness, distFade, stopThresh,
+        hasNr, receiverIsFoliage, occ,
+      );
+      if (occ >= stopThresh) { break; }
+      occ = contactEvalPair(
+        s0, sd, (10.0 + jitter) * invSteps, (11.0 + jitter) * invSteps,
+        fDims, maxCoord, fNrDims, maxNrCoord, minDepthBias, thickness, distFade, stopThresh,
+        hasNr, receiverIsFoliage, occ,
+      );
+      break;
     }
   } else {
     for (var i = 0; i < CONTACT_STEPS; i++) {
@@ -162,39 +257,13 @@ fn traceContactShadow(
       }
       let coord = clamp(vec2<i32>(floor(suv * fDims)), vec2<i32>(0), maxCoord);
       let sceneDepth = textureLoad(depthTex, coord, 0);
-      if (sceneDepth <= 0.0) {
-        continue;
-      }
-      let rayRevZ = clip.z * invW;
-      if (rayRevZ <= 0.0 || rayRevZ >= sceneDepth) {
-        continue;
-      }
-      let diffMul = REVERSED_Z_NEAR_M * (sceneDepth - rayRevZ);
-      let denom = rayRevZ * sceneDepth;
-      if (diffMul > minDepthBias * denom && diffMul < thickness * denom) {
-        let t16 = hf(tFrac);
-        let rayFade = select(hf(1.0), hf(1.0) - smoothstep(hf(0.85), hf(1.0), t16), t16 > hf(0.85));
-        let edge = hf(max(abs(suv.x - 0.5), abs(suv.y - 0.5)) * 2.0);
-        let edgeFade = select(hf(1.0), hf(1.0) - smoothstep(hf(0.85), hf(1.0), edge), edge > hf(0.85));
-        let candidate = rayFade * edgeFade * distFade;
-        if (candidate > occ) {
-          var casterWeight = hf(1.0);
-          if (hasNr) {
-            var hitNrCoord = coord;
-            if (!CS_SAME_DIMS) {
-              hitNrCoord = clamp(vec2<i32>(floor(suv * fNrDims)), vec2<i32>(0), maxNrCoord);
-            }
-            let hitFlags = u32(round(textureLoad(normalRoughnessTex, hitNrCoord, 0).a * 255.0));
-            if ((hitFlags & 2u) != 0u) {
-              // Thin grass blades and leaves transmit diffuse light; soften umbra and self-shadowing.
-              casterWeight = select(hf(CONTACT_FOLIAGE_CASTER_WEIGHT), hf(CONTACT_FOLIAGE_SELF_WEIGHT), receiverIsFoliage);
-            }
-          }
-          occ = max(occ, candidate * casterWeight);
-          if (occ >= distFade - hf(0.0019)) {
-            break;
-          }
-        }
+      occ = contactStepCandidate(
+        tFrac, suv, clip.z * invW, coord, sceneDepth,
+        fNrDims, maxNrCoord, minDepthBias, thickness, distFade,
+        hasNr, receiverIsFoliage, occ,
+      );
+      if (occ >= stopThresh) {
+        break;
       }
     }
   }
