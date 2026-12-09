@@ -13,45 +13,17 @@ import {
   sanitizeStingParams,
   stingCategory,
 } from './types.ts';
+import {
+  createStingWasmInstance,
+  MAX_STING_PARTIALS,
+  STING_WASM_CHUNK_FRAMES,
+  type StingWasmInstance,
+} from './wasm/index.ts';
 
 const TWO_PI = Math.PI * 2;
-const MAX_PARTIALS = 6;
+const MAX_PARTIALS = MAX_STING_PARTIALS;
 const DENORMAL_FLOOR = 1e-20;
 const PEAK_CEILING = 0.5;
-
-interface PartialSlot {
-  active: boolean;
-  delaySamples: number;
-  elapsedSamples: number;
-  attackSamples: number;
-  releaseRate: number;
-  phase: number;
-  phaseInc: number;
-  amp: number;
-  panL: number;
-  panR: number;
-  shimmerPhase: number;
-  shimmerInc: number;
-  shimmerDepth: number;
-}
-
-function makePartialSlot(): PartialSlot {
-  return {
-    active: false,
-    delaySamples: 0,
-    elapsedSamples: 0,
-    attackSamples: 1,
-    releaseRate: 0.999,
-    phase: 0,
-    phaseInc: 0,
-    amp: 0,
-    panL: Math.SQRT1_2,
-    panR: Math.SQRT1_2,
-    shimmerPhase: 0,
-    shimmerInc: 0,
-    shimmerDepth: 0,
-  };
-}
 
 function softLimit(x: number): number {
   const ax = Math.abs(x);
@@ -65,7 +37,20 @@ function softLimit(x: number): number {
  */
 export class StingVoice {
   readonly #sr: number;
-  readonly #partials: PartialSlot[];
+  readonly #wasm: StingWasmInstance | null;
+  readonly #active: Int32Array;
+  readonly #delaySamples: Int32Array;
+  readonly #elapsedSamples: Int32Array;
+  readonly #attackSamples: Int32Array;
+  readonly #releaseRate: Float64Array;
+  readonly #phase: Float64Array;
+  readonly #phaseInc: Float64Array;
+  readonly #amp: Float64Array;
+  readonly #panL: Float64Array;
+  readonly #panR: Float64Array;
+  readonly #shimmerPhase: Float64Array;
+  readonly #shimmerInc: Float64Array;
+  readonly #shimmerDepth: Float64Array;
   readonly #params: StingParams;
   #activeCategory: 'ui' | 'music' = 'ui';
   #seed: number;
@@ -74,20 +59,55 @@ export class StingVoice {
     this.#sr = safeSampleRate(sampleRate);
     this.#seed = ringPaletteFromSeed(seed).seed;
     this.#params = emptyStingParams();
-    this.#partials = [];
-    for (let i = 0; i < MAX_PARTIALS; i++) {
-      this.#partials.push(makePartialSlot());
+    this.#wasm = createStingWasmInstance();
+    if (this.#wasm !== null) {
+      this.#active = this.#wasm.active;
+      this.#delaySamples = this.#wasm.delaySamples;
+      this.#elapsedSamples = this.#wasm.elapsedSamples;
+      this.#attackSamples = this.#wasm.attackSamples;
+      this.#releaseRate = this.#wasm.releaseRate;
+      this.#phase = this.#wasm.phase;
+      this.#phaseInc = this.#wasm.phaseInc;
+      this.#amp = this.#wasm.amp;
+      this.#panL = this.#wasm.panL;
+      this.#panR = this.#wasm.panR;
+      this.#shimmerPhase = this.#wasm.shimmerPhase;
+      this.#shimmerInc = this.#wasm.shimmerInc;
+      this.#shimmerDepth = this.#wasm.shimmerDepth;
+    } else {
+      this.#active = new Int32Array(MAX_PARTIALS);
+      this.#delaySamples = new Int32Array(MAX_PARTIALS);
+      this.#elapsedSamples = new Int32Array(MAX_PARTIALS);
+      this.#attackSamples = new Int32Array(MAX_PARTIALS);
+      this.#releaseRate = new Float64Array(MAX_PARTIALS);
+      this.#phase = new Float64Array(MAX_PARTIALS);
+      this.#phaseInc = new Float64Array(MAX_PARTIALS);
+      this.#amp = new Float64Array(MAX_PARTIALS);
+      this.#panL = new Float64Array(MAX_PARTIALS);
+      this.#panR = new Float64Array(MAX_PARTIALS);
+      this.#shimmerPhase = new Float64Array(MAX_PARTIALS);
+      this.#shimmerInc = new Float64Array(MAX_PARTIALS);
+      this.#shimmerDepth = new Float64Array(MAX_PARTIALS);
     }
+    this.#attackSamples.fill(1);
+    this.#releaseRate.fill(0.999);
+    this.#panL.fill(Math.SQRT1_2);
+    this.#panR.fill(Math.SQRT1_2);
   }
 
   get sampleRate(): number {
     return this.#sr;
   }
 
+  get usingWasm(): boolean {
+    return this.#wasm !== null;
+  }
+
   get activePartials(): number {
     let n = 0;
+    const active = this.#active;
     for (let i = 0; i < MAX_PARTIALS; i++) {
-      if (this.#partials[i]?.active) n++;
+      if ((active[i] ?? 0) !== 0) n++;
     }
     return n;
   }
@@ -97,14 +117,10 @@ export class StingVoice {
   }
 
   reset(): void {
-    for (let i = 0; i < MAX_PARTIALS; i++) {
-      const p = this.#partials[i];
-      if (!p) continue;
-      p.active = false;
-      p.amp = 0;
-      p.phase = 0;
-      p.shimmerPhase = 0;
-    }
+    this.#active.fill(0);
+    this.#amp.fill(0);
+    this.#phase.fill(0);
+    this.#shimmerPhase.fill(0);
   }
 
   /**
@@ -120,6 +136,20 @@ export class StingVoice {
     const intensity = sanitizeIntensity(opts.intensity, 0.7);
     const nyquist = this.#sr * 0.44;
 
+    const active = this.#active;
+    const delayArr = this.#delaySamples;
+    const elapsedArr = this.#elapsedSamples;
+    const attackArr = this.#attackSamples;
+    const releaseArr = this.#releaseRate;
+    const phaseArr = this.#phase;
+    const phaseIncArr = this.#phaseInc;
+    const ampArr = this.#amp;
+    const panLArr = this.#panL;
+    const panRArr = this.#panR;
+    const shimmerPhaseArr = this.#shimmerPhase;
+    const shimmerIncArr = this.#shimmerInc;
+    const shimmerDepthArr = this.#shimmerDepth;
+
     const arm = (
       idx: number,
       freqHz: number,
@@ -131,25 +161,22 @@ export class StingVoice {
       shimmerHz = 0,
       shimmerDepth = 0,
     ) => {
-      const slot = this.#partials[idx];
-      if (!slot) return;
+      if (idx < 0 || idx >= MAX_PARTIALS) return;
       const clampedHz = Math.min(nyquist, Math.max(40, freqHz));
       const panAngle = (clampFinite(pan + panOffset, -1, 1, 0) + 1) * (Math.PI * 0.25);
-      const gL = Math.cos(panAngle);
-      const gR = Math.sin(panAngle);
-      slot.active = true;
-      slot.delaySamples = Math.max(0, Math.round(delayS * this.#sr));
-      slot.elapsedSamples = 0;
-      slot.attackSamples = Math.max(1, Math.round(attackS * this.#sr));
-      slot.releaseRate = Math.exp(-1 / Math.max(1, tauS * this.#sr));
-      slot.phase = 0;
-      slot.phaseInc = (TWO_PI * clampedHz) / this.#sr;
-      slot.amp = amp;
-      slot.panL = gL;
-      slot.panR = gR;
-      slot.shimmerPhase = idx * 1.1;
-      slot.shimmerInc = (TWO_PI * shimmerHz) / this.#sr;
-      slot.shimmerDepth = shimmerDepth;
+      active[idx] = 1;
+      delayArr[idx] = Math.max(0, Math.round(delayS * this.#sr));
+      elapsedArr[idx] = 0;
+      attackArr[idx] = Math.max(1, Math.round(attackS * this.#sr));
+      releaseArr[idx] = Math.exp(-1 / Math.max(1, tauS * this.#sr));
+      phaseArr[idx] = 0;
+      phaseIncArr[idx] = (TWO_PI * clampedHz) / this.#sr;
+      ampArr[idx] = amp;
+      panLArr[idx] = Math.cos(panAngle);
+      panRArr[idx] = Math.sin(panAngle);
+      shimmerPhaseArr[idx] = idx * 1.1;
+      shimmerIncArr[idx] = (TWO_PI * shimmerHz) / this.#sr;
+      shimmerDepthArr[idx] = shimmerDepth;
     };
 
     const noteHz = (degree: number, octave = 0): number => {
@@ -248,45 +275,113 @@ export class StingVoice {
       return;
     }
 
-    const mono = p.mono;
+    const wasm = this.#wasm;
+    if (wasm !== null) {
+      const monoFlag = p.mono ? 1 : 0;
+      const wOutL = wasm.outL;
+      const wOutR = wasm.outR;
+      let offset = 0;
+      while (offset < count) {
+        if (offset > 0 && this.activePartials === 0) {
+          outL.fill(0, offset, count);
+          outR.fill(0, offset, count);
+          return;
+        }
+        const remaining = count - offset;
+        const chunk = Math.min(remaining, STING_WASM_CHUNK_FRAMES);
+        wasm.renderBlock(chunk, catGain, monoFlag);
+        if (chunk === 128) {
+          outL.set(wasm.outL128, offset);
+          outR.set(wasm.outR128, offset);
+        } else if (chunk === 256) {
+          outL.set(wasm.outL256, offset);
+          outR.set(wasm.outR256, offset);
+        } else if (chunk === STING_WASM_CHUNK_FRAMES) {
+          outL.set(wOutL, offset);
+          outR.set(wOutR, offset);
+        } else {
+          for (let i = 0; i < chunk; i++) {
+            outL[offset + i] = wOutL[i] ?? 0;
+            outR[offset + i] = wOutR[i] ?? 0;
+          }
+        }
+        offset += chunk;
+      }
+      return;
+    }
+
+    this.#renderTsFallback(outL, outR, count, catGain, p.mono);
+  }
+
+  #renderTsFallback(
+    outL: Float32Array,
+    outR: Float32Array,
+    count: number,
+    catGain: number,
+    mono: boolean,
+  ): void {
+    const active = this.#active;
+    const delaySamples = this.#delaySamples;
+    const elapsedSamples = this.#elapsedSamples;
+    const attackSamples = this.#attackSamples;
+    const releaseRate = this.#releaseRate;
+    const phase = this.#phase;
+    const phaseInc = this.#phaseInc;
+    const ampArr = this.#amp;
+    const panL = this.#panL;
+    const panR = this.#panR;
+    const shimmerPhase = this.#shimmerPhase;
+    const shimmerInc = this.#shimmerInc;
+    const shimmerDepth = this.#shimmerDepth;
+
     for (let i = 0; i < count; i++) {
       let sumL = 0;
       let sumR = 0;
       for (let k = 0; k < MAX_PARTIALS; k++) {
-        const s = this.#partials[k];
-        if (!s?.active) continue;
-        if (s.delaySamples > 0) {
-          s.delaySamples--;
+        if ((active[k] ?? 0) === 0) continue;
+        const del = delaySamples[k] ?? 0;
+        if (del > 0) {
+          delaySamples[k] = del - 1;
           continue;
         }
+        let elap = elapsedSamples[k] ?? 0;
+        const att = attackSamples[k] ?? 1;
+        let amp = ampArr[k] ?? 0;
         let env: number;
-        if (s.elapsedSamples < s.attackSamples) {
+        if (elap < att) {
           // Raised-cosine click-free attack.
-          const frac = s.elapsedSamples / s.attackSamples;
+          const frac = elap / att;
           env = 0.5 - 0.5 * Math.cos(Math.PI * frac);
         } else {
-          s.amp *= s.releaseRate;
+          amp *= releaseRate[k] ?? 0.999;
+          ampArr[k] = amp;
           env = 1;
         }
-        s.elapsedSamples++;
+        elap++;
+        elapsedSamples[k] = elap;
 
         let mod = 1;
-        if (s.shimmerDepth > 0) {
-          mod = 1 + s.shimmerDepth * Math.sin(s.shimmerPhase);
-          s.shimmerPhase += s.shimmerInc;
-          if (s.shimmerPhase >= TWO_PI) s.shimmerPhase -= TWO_PI;
+        const sDep = shimmerDepth[k] ?? 0;
+        if (sDep > 0) {
+          let sPha = shimmerPhase[k] ?? 0;
+          mod = 1 + sDep * Math.sin(sPha);
+          sPha += shimmerInc[k] ?? 0;
+          if (sPha >= TWO_PI) sPha -= TWO_PI;
+          shimmerPhase[k] = sPha;
         }
 
-        const sample = Math.sin(s.phase) * s.amp * env * mod;
-        s.phase += s.phaseInc;
-        if (s.phase >= TWO_PI) s.phase -= TWO_PI;
+        let pha = phase[k] ?? 0;
+        const sample = Math.sin(pha) * amp * env * mod;
+        pha += phaseInc[k] ?? 0;
+        if (pha >= TWO_PI) pha -= TWO_PI;
+        phase[k] = pha;
 
-        sumL += sample * s.panL;
-        sumR += sample * s.panR;
+        sumL += sample * (panL[k] ?? 0);
+        sumR += sample * (panR[k] ?? 0);
 
-        if (s.elapsedSamples >= s.attackSamples && s.amp < 1e-5) {
-          s.active = false;
-          s.amp = 0;
+        if (elap >= att && amp < 1e-5) {
+          active[k] = 0;
+          ampArr[k] = 0;
         }
       }
 
@@ -325,14 +420,6 @@ export function renderStingToBuffers(
   const left = new Float32Array(totalFrames);
   const right = new Float32Array(totalFrames);
   const sanitized = sanitizeStingParams(params, emptyStingParams());
-  const BLOCK = 256;
-  const tmpL = new Float32Array(BLOCK);
-  const tmpR = new Float32Array(BLOCK);
-  for (let offset = 0; offset < totalFrames; offset += BLOCK) {
-    const n = Math.min(BLOCK, totalFrames - offset);
-    voice.render(tmpL, tmpR, n, sanitized);
-    left.set(n === BLOCK ? tmpL : tmpL.subarray(0, n), offset);
-    right.set(n === BLOCK ? tmpR : tmpR.subarray(0, n), offset);
-  }
+  voice.render(left, right, totalFrames, sanitized);
   return { left, right, sampleRate: sr };
 }
