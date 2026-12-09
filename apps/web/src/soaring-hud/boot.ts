@@ -3,14 +3,15 @@
 // collision-free `Alt+Shift+6` (`Digit6`), capture-phase `Escape`, and idempotent `stop()`.
 import type { RingPos } from '@arcward/core';
 import type { App } from '../app.ts';
-import { hasOpenModalDialog } from '../keyboard-guards.ts';
 import {
   createSoaringTracker,
   formatXcDistanceKm,
+  isSoaringCleanViewActive,
   resetSoaringTracker,
   SOARING_HUD_EVENT,
   SOARING_VARIO_RANGE_MPS,
   type SoaringSnapshot,
+  shouldHandleSoaringHudEscape,
   shouldToggleSoaringHud,
   stepSoaringTracker,
 } from './model.ts';
@@ -445,7 +446,7 @@ export function attachSoaringHud(
     closeBtn.textContent = 'Close';
     closeBtn.addEventListener('click', () => {
       setExpanded(false);
-      pillBtn?.focus?.();
+      if (!isSoaringCleanViewActive(doc)) pillBtn?.focus?.();
     });
     head.appendChild(titleEl);
     head.appendChild(closeBtn);
@@ -527,9 +528,11 @@ export function attachSoaringHud(
   const onWindowKeyDown = (ev: Event): void => {
     if (stopped) return;
     const keyEv = ev as KeyboardEvent;
-    if (keyEv.code === 'Escape' && expanded && !hasOpenModalDialog(doc ?? undefined)) {
+    if (expanded && shouldHandleSoaringHudEscape(keyEv, doc)) {
+      keyEv.preventDefault?.();
+      keyEv.stopPropagation?.();
       setExpanded(false);
-      pillBtn?.focus?.();
+      if (!isSoaringCleanViewActive(doc)) pillBtn?.focus?.();
       return;
     }
     if (!shouldToggleSoaringHud(keyEv, doc)) return;

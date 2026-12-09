@@ -4,6 +4,7 @@ import { AUDIO_A11Y_CHANGE_EVENT, AUDIO_CAPTIONS_CUE_EVENT } from '../audio/a11y
 import {
   AUDIO_COMPASS_GLOBAL_KEY,
   attachAudioCompass,
+  shouldHandleAudioCompassEscape,
   shouldIgnoreAudioCompassHotkey,
 } from './boot.ts';
 import {
@@ -475,11 +476,57 @@ describe('audio-compass — boot HUD, Alt+Shift+8 guards, captions & 120 Hz-safe
     expect(shouldIgnoreAudioCompassHotkey(baseKey, dom.doc as unknown as Document)).toBe(true);
     dom.setModalOpen(false);
 
-    // Alt+Shift+8 opens drawer; capture-phase Escape closes it cleanly.
+    // Alt+Shift+8 opens drawer; capture-phase Escape respects #2678 guards (IME 229, Clean View,
+    // editable doc.activeElement, generic [aria-modal="true"]) and closes on valid bare Escape.
+    expect(
+      shouldIgnoreAudioCompassHotkey(baseKey, {
+        activeElement: { tagName: 'TEXTAREA' },
+        querySelector: () => null,
+      } as unknown as Document),
+    ).toBe(true);
+    expect(
+      shouldIgnoreAudioCompassHotkey(baseKey, {
+        querySelector: (sel: string) =>
+          sel.includes('[aria-modal="true"]:not([hidden])') ? ({} as Element) : null,
+      } as unknown as Document),
+    ).toBe(true);
+    expect(
+      shouldIgnoreAudioCompassHotkey(
+        {
+          ...baseKey,
+          target: {
+            getAttribute: () => {
+              throw new Error('restricted');
+            },
+          } as unknown as EventTarget,
+        },
+        dom.doc as unknown as Document,
+      ),
+    ).toBe(false);
+    expect(
+      shouldHandleAudioCompassEscape(
+        { ...baseKey, code: 'Escape', key: 'Escape', altKey: false, shiftKey: false, keyCode: 229 },
+        dom.doc as unknown as Document,
+      ),
+    ).toBe(false);
+
     expect(
       dom.win.dispatchKey({ code: 'Digit8', altKey: true, shiftKey: true }).defaultPrevented,
     ).toBe(true);
     expect(ctrl.open).toBe(true);
+
+    // Clean View blocks capture Escape and avoids focusing hidden pillBtn.
+    dom.setClean(true);
+    const escClean = dom.win.dispatchKey({ code: 'Escape' });
+    expect(escClean.defaultPrevented).toBe(false);
+    expect(ctrl.open).toBe(true);
+    dom.setClean(false);
+
+    // IME keyCode 229 and modifier Escape must not steal Escape.
+    expect(dom.win.dispatchKey({ code: 'Escape', keyCode: 229 }).defaultPrevented).toBe(false);
+    expect(dom.win.dispatchKey({ code: 'Escape', shiftKey: true }).defaultPrevented).toBe(false);
+    expect(ctrl.open).toBe(true);
+
     const esc = dom.win.dispatchKey({ code: 'Escape' });
     expect(esc.defaultPrevented).toBe(true);
     expect(esc.stopped).toBe(true);

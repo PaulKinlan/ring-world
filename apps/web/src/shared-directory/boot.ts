@@ -4,15 +4,18 @@
 // badges, Start a New Shared World form, collision-free `Alt+Shift+7`, capture-phase `Escape`,
 // and idempotent `stop()` teardown.
 import type { App } from '../app.ts';
-import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import {
   buildJoinSharedWorldUrl,
   DEFAULT_DIRECTORY_LIMIT,
   fetchSharedDirectory,
   formatRelativeActivity,
+  hasBlockingModalDialog,
+  isCleanViewActive,
+  isEditableSharedDirectoryTarget,
   isSharedWorldPath,
   SHARED_DIRECTORY_ENDPOINT,
   type SharedDirectoryEntry,
+  shouldHandleSharedDirectoryEscape,
   shouldToggleSharedDirectoryKey,
 } from './model.ts';
 
@@ -61,6 +64,7 @@ function ensureStyles(doc: Document): void {
   font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   color: #f0f6fc;
 }
+html.aw-clean .aw-sd-host,
 body:has(.aw-ui.aw-clean) .aw-sd-host {
   display: none;
 }
@@ -504,7 +508,7 @@ export function attachSharedDirectory(
     closeBtn.setAttribute('aria-label', 'Close Shared Worlds Directory');
     closeBtn.addEventListener('click', () => {
       controller.setOpen(false);
-      pillBtn?.focus?.();
+      if (!isCleanViewActive(doc)) pillBtn?.focus?.();
     });
     actions.append(refreshBtn, closeBtn);
     header.append(title, actions);
@@ -580,13 +584,13 @@ export function attachSharedDirectory(
     dialog.addEventListener('click', (ev) => {
       if (ev.target === dialog) {
         controller.setOpen(false);
-        pillBtn?.focus?.();
+        if (!isCleanViewActive(doc)) pillBtn?.focus?.();
       }
     });
     dialog.addEventListener('cancel', (ev) => {
       ev.preventDefault();
       controller.setOpen(false);
-      pillBtn?.focus?.();
+      if (!isCleanViewActive(doc)) pillBtn?.focus?.();
     });
 
     dialog.append(header, statusLine, consentBox, errorBox, listEl, form);
@@ -596,11 +600,11 @@ export function attachSharedDirectory(
 
   const onKeyDown = (e: KeyboardEvent): void => {
     if (stopped) return;
-    if (e.key === 'Escape' && open) {
+    if (open && shouldHandleSharedDirectoryEscape(e, doc, dialog)) {
       e.preventDefault();
       e.stopPropagation();
       controller.setOpen(false);
-      pillBtn?.focus?.();
+      if (!isCleanViewActive(doc)) pillBtn?.focus?.();
       return;
     }
     if (shouldToggleSharedDirectoryKey(e, doc)) {
@@ -610,7 +614,7 @@ export function attachSharedDirectory(
       return;
     }
     // Keep typing inside the new-world input cleanly isolated from game shortcuts.
-    if (open && isEditableKeyTarget(e.target)) {
+    if (open && isEditableSharedDirectoryTarget(e, doc)) {
       e.stopPropagation();
     }
   };
@@ -648,7 +652,7 @@ export function attachSharedDirectory(
       if (stopped) return;
       const want = Boolean(next);
       if (want === open) return;
-      if (want && doc && hasOpenModalDialog(doc)) return;
+      if (want && doc && hasBlockingModalDialog(doc)) return;
       open = want;
       pillBtn?.setAttribute('aria-expanded', open ? 'true' : 'false');
       if (open) {

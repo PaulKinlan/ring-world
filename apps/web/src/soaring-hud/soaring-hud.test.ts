@@ -14,6 +14,7 @@ import {
   computeTotalEnergyClimbMps,
   formatCenteringLabel,
   formatXcDistanceKm,
+  shouldHandleSoaringHudEscape,
   shouldToggleSoaringHud,
 } from './model.ts';
 
@@ -156,5 +157,100 @@ describe('soaring-hud (?flags=soaring-hud)', () => {
         { querySelector: (sel: string) => (sel === '.aw-ui.aw-clean' ? ({} as Element) : null) },
       ),
     ).toBe(false);
+    // #2678 hardening: IME keyCode 229, ARIA editable roles, text-node parentElement, contentEditable string modes.
+    expect(
+      shouldToggleSoaringHud({ code: 'Digit6', altKey: true, shiftKey: true, keyCode: 229 }),
+    ).toBe(false);
+    expect(
+      shouldToggleSoaringHud({
+        code: 'Digit6',
+        altKey: true,
+        shiftKey: true,
+        target: { getAttribute: (k: string) => (k === 'role' ? 'textbox' : null) },
+      }),
+    ).toBe(false);
+    expect(
+      shouldToggleSoaringHud({
+        code: 'Digit6',
+        altKey: true,
+        shiftKey: true,
+        target: { nodeType: 3, parentElement: { contentEditable: 'plaintext-only' } },
+      }),
+    ).toBe(false);
+    expect(
+      shouldToggleSoaringHud(
+        { code: 'Digit6', altKey: true, shiftKey: true },
+        { activeElement: { getAttribute: (k: string) => (k === 'role' ? 'combobox' : null) } },
+      ),
+    ).toBe(false);
+
+    // Capture-phase Escape guards: defaultPrevented, repeat, modifiers, IME 229, editable, modals, Clean View.
+    expect(shouldHandleSoaringHudEscape({ code: 'Escape' })).toBe(true);
+    expect(shouldHandleSoaringHudEscape({ code: 'Escape', defaultPrevented: true })).toBe(false);
+    expect(shouldHandleSoaringHudEscape({ code: 'Escape', repeat: true })).toBe(false);
+    expect(shouldHandleSoaringHudEscape({ code: 'Escape', altKey: true })).toBe(false);
+    expect(shouldHandleSoaringHudEscape({ code: 'Escape', isComposing: true })).toBe(false);
+    expect(shouldHandleSoaringHudEscape({ code: 'Escape', keyCode: 229 })).toBe(false);
+    expect(
+      shouldHandleSoaringHudEscape({
+        code: 'Escape',
+        composedPath: () => [{ getAttribute: (k: string) => (k === 'role' ? 'searchbox' : null) }],
+      }),
+    ).toBe(false);
+    expect(
+      shouldHandleSoaringHudEscape(
+        { code: 'Escape' },
+        {
+          querySelector: (sel: string) =>
+            sel.includes('aria-modal="true"') ? ({} as Element) : null,
+        },
+      ),
+    ).toBe(false);
+    expect(
+      shouldHandleSoaringHudEscape(
+        { code: 'Escape' },
+        { documentElement: { classList: { contains: (c: string) => c === 'aw-clean' } } },
+      ),
+    ).toBe(false);
+
+    // Live capture-phase Escape in attachSoaringHud respects Clean View and IME 229 without stealing Escape.
+    const keyListeners: Array<(ev: Event) => void> = [];
+    let cleanActive = false;
+    const fakeDoc = {
+      documentElement: { classList: { contains: (c: string) => c === 'aw-clean' && cleanActive } },
+      querySelector: () => null,
+      activeElement: null,
+      dispatchEvent: () => true,
+    } as unknown as Document;
+    const fakeWin = {
+      addEventListener: (_type: string, fn: (ev: Event) => void) => {
+        keyListeners.push(fn);
+      },
+      removeEventListener: () => {
+        keyListeners.length = 0;
+      },
+    } as unknown as Window;
+    const spec = ringSpecFromName('amber-hollow', { ringClass: 'tuned' }).spec;
+    const app = {
+      spec,
+      readLiveView: () => ({ tick: 1, pos: { ts0: 0, s: 0, u: 0, h: 10 }, look: [0, 0] }),
+    } as unknown as App;
+    const ctrl = attachSoaringHud(app, {
+      doc: fakeDoc,
+      win: fakeWin,
+      sampleMs: 0,
+      mountHud: false,
+    });
+    ctrl.setExpanded(true);
+    expect(ctrl.expanded).toBe(true);
+    cleanActive = true;
+    keyListeners[0]?.({ code: 'Escape' } as unknown as Event);
+    expect(ctrl.expanded).toBe(true);
+    cleanActive = false;
+    keyListeners[0]?.({ code: 'Escape', keyCode: 229 } as unknown as Event);
+    expect(ctrl.expanded).toBe(true);
+    keyListeners[0]?.({ code: 'Escape' } as unknown as Event);
+    expect(ctrl.expanded).toBe(false);
+    ctrl.stop();
   });
 });
