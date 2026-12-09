@@ -2,7 +2,7 @@
 // Pure exact arithmetic + @arcward/detmath + @arcward/noise + @arcward/rng only.
 import { type PlantSpecies, plantSpecies } from '@arcward/content';
 import { type MaterialId, PLANT_TILE_LEVEL, TILE_BASE_M } from '@arcward/core';
-import { clamp, dsin, dtan, floorMod, lerp, smoothstep } from '@arcward/detmath';
+import { clamp, dcos, dsin, dtan, floorMod, lerp, smoothstep } from '@arcward/detmath';
 import { fbm2, type Octaves, ridged2 } from '@arcward/noise';
 import { deriveSeed, hash2, seed32 } from '@arcward/rng';
 import {
@@ -28,6 +28,8 @@ import {
   groundAndWaterAt,
   heightAt,
 } from '../../terrain/layers.ts';
+import type { ProvinceCarve } from '../../water/carve/prepare.ts';
+import { gullyDepth } from '../../water/carve/streams.ts';
 import { type CarveSet, carveInSet, carvePoint, emptyWaterInfo } from '../../water/carve/valley.ts';
 import type { PlacementNoiseKernel } from './wasm/runtime.ts';
 
@@ -77,6 +79,185 @@ const RIM_MOD_HEIGHT_M = 600;
 const MAX_ACTIVE_VORONOI_SITES = 16;
 const DEG_TO_RAD = Math.PI / 180;
 const MAX_AFFINITY_GAIN = 1.2;
+
+// Bit-exact tile-cached gradient noise evaluators for cover (3 octaves, 1 cell/tile) and
+// clumping (2 octaves, 2x2 and 4x4 cells/tile). Identical tables and arithmetic to @arcward/noise.
+const NOISE_GRADIENTS = 256;
+const NOISE_GRAD_X = new Float64Array(NOISE_GRADIENTS);
+const NOISE_GRAD_Y = new Float64Array(NOISE_GRADIENTS);
+for (let i = 0; i < NOISE_GRADIENTS; i++) {
+  const a = (i * TWO_PI) / NOISE_GRADIENTS;
+  NOISE_GRAD_X[i] = dcos(a) * Math.SQRT2;
+  NOISE_GRAD_Y[i] = dsin(a) * Math.SQRT2;
+}
+const OCTAVE_SEED_TAG = 0x6f63_7476;
+const COVER_NORM = 1.75; // 1 + 0.5 + 0.25 (exact binary64)
+const CLUMP_NORM = 1.5; // 1 + 0.5 (exact binary64)
+
+let cachedCoverSeed = 0;
+let cachedCoverPx = -1;
+const coverOctSeeds = new Int32Array(COVER_OCTAVE_COUNT);
+const coverCellFx = new Float64Array(COVER_OCTAVE_COUNT).fill(Number.NaN);
+const coverCellFy = new Float64Array(COVER_OCTAVE_COUNT);
+const coverCellGrad = new Float64Array(COVER_OCTAVE_COUNT * 8);
+
+let cachedClumpSeed = 0;
+let cachedClumpPx = -1;
+const clumpOctSeeds = new Int32Array(CLUMP_OCTAVE_COUNT);
+const clump0Fx = new Float64Array(4).fill(Number.NaN);
+const clump0Fy = new Float64Array(4);
+const clump0Grad = new Float64Array(4 * 8);
+const clump1Fx = new Float64Array(16).fill(Number.NaN);
+const clump1Fy = new Float64Array(16);
+const clump1Grad = new Float64Array(16 * 8);
+
+function wrapPeriodicX(x: number, px: number): number {
+  if (px === 0) return x;
+  if (x >= 0 && x < px) return x + 0;
+  let r = x - Math.floor(x / px) * px;
+  if (r < 0) r += px;
+  if (r >= px) r -= px;
+  return r + 0;
+}
+
+function fillGradSlot(
+  octSeed: number,
+  fx: number,
+  fy: number,
+  px: number,
+  gradBuf: Float64Array,
+  off: number,
+): void {
+  let x1 = fx + 1;
+  if (x1 === px) x1 = 0;
+  const x0i = fx | 0;
+  const x1i = x1 | 0;
+  const y0i = fy | 0;
+  const y1i = (fy + 1) | 0;
+  const i00 = hash2(octSeed, x0i, y0i) >>> 24;
+  const i10 = hash2(octSeed, x1i, y0i) >>> 24;
+  const i01 = hash2(octSeed, x0i, y1i) >>> 24;
+  const i11 = hash2(octSeed, x1i, y1i) >>> 24;
+  gradBuf[off] = NOISE_GRAD_X[i00] as number;
+  gradBuf[off + 1] = NOISE_GRAD_Y[i00] as number;
+  gradBuf[off + 2] = NOISE_GRAD_X[i10] as number;
+  gradBuf[off + 3] = NOISE_GRAD_Y[i10] as number;
+  gradBuf[off + 4] = NOISE_GRAD_X[i01] as number;
+  gradBuf[off + 5] = NOISE_GRAD_Y[i01] as number;
+  gradBuf[off + 6] = NOISE_GRAD_X[i11] as number;
+  gradBuf[off + 7] = NOISE_GRAD_Y[i11] as number;
+}
+
+function evalGradSlot(gradBuf: Float64Array, off: number, tx: number, ty: number): number {
+  const sx = tx - 1;
+  const sy = ty - 1;
+  const d00 = (gradBuf[off] as number) * tx + (gradBuf[off + 1] as number) * ty;
+  const d10 = (gradBuf[off + 2] as number) * sx + (gradBuf[off + 3] as number) * ty;
+  const d01 = (gradBuf[off + 4] as number) * tx + (gradBuf[off + 5] as number) * sy;
+  const d11 = (gradBuf[off + 6] as number) * sx + (gradBuf[off + 7] as number) * sy;
+  const u = tx * tx * tx * (tx * (tx * 6 - 15) + 10);
+  const v = ty * ty * ty * (ty * (ty * 6 - 15) + 10);
+  const a = d00 + u * (d10 - d00);
+  const b = d01 + u * (d11 - d01);
+  return a + v * (b - a);
+}
+
+/** Bit-exact 3-octave cover fbm2 with 1-slot per-octave tile cell cache (3 hashes/tile). */
+export function evalCoverCached(seed: number, xIn: number, yIn: number, pxIn: number): number {
+  if (seed !== cachedCoverSeed || pxIn !== cachedCoverPx) {
+    cachedCoverSeed = seed;
+    cachedCoverPx = pxIn;
+    for (let i = 0; i < COVER_OCTAVE_COUNT; i++) {
+      coverOctSeeds[i] = hash2(seed, i, OCTAVE_SEED_TAG) | 0;
+      coverCellFx[i] = Number.NaN;
+    }
+  }
+  let x = wrapPeriodicX(xIn, pxIn);
+  let y = yIn;
+  let px = pxIn;
+
+  // Octave 0 (amp = 1.0)
+  let fx = Math.floor(x);
+  let fy = Math.floor(y);
+  if (fx !== coverCellFx[0] || fy !== coverCellFy[0]) {
+    fillGradSlot(coverOctSeeds[0] as number, fx, fy, px, coverCellGrad, 0);
+    coverCellFx[0] = fx;
+    coverCellFy[0] = fy;
+  }
+  let s = evalGradSlot(coverCellGrad, 0, x - fx, y - fy);
+
+  // Octave 1 (amp = 0.5)
+  x *= 2;
+  y *= 2;
+  px *= 2;
+  fx = Math.floor(x);
+  fy = Math.floor(y);
+  if (fx !== coverCellFx[1] || fy !== coverCellFy[1]) {
+    fillGradSlot(coverOctSeeds[1] as number, fx, fy, px, coverCellGrad, 8);
+    coverCellFx[1] = fx;
+    coverCellFy[1] = fy;
+  }
+  s += 0.5 * evalGradSlot(coverCellGrad, 8, x - fx, y - fy);
+
+  // Octave 2 (amp = 0.25)
+  x *= 2;
+  y *= 2;
+  px *= 2;
+  fx = Math.floor(x);
+  fy = Math.floor(y);
+  if (fx !== coverCellFx[2] || fy !== coverCellFy[2]) {
+    fillGradSlot(coverOctSeeds[2] as number, fx, fy, px, coverCellGrad, 16);
+    coverCellFx[2] = fx;
+    coverCellFy[2] = fy;
+  }
+  s += 0.25 * evalGradSlot(coverCellGrad, 16, x - fx, y - fy);
+
+  return clamp(s / COVER_NORM, -1, 1);
+}
+
+/** Bit-exact 2-octave clump fbm2 with direct-mapped 2x2 + 4x4 tile cell cache (<=20 hashes/species). */
+export function evalClumpCached(seed: number, xIn: number, yIn: number, pxIn: number): number {
+  if (seed !== cachedClumpSeed || pxIn !== cachedClumpPx) {
+    cachedClumpSeed = seed;
+    cachedClumpPx = pxIn;
+    clumpOctSeeds[0] = hash2(seed, 0, OCTAVE_SEED_TAG) | 0;
+    clumpOctSeeds[1] = hash2(seed, 1, OCTAVE_SEED_TAG) | 0;
+    clump0Fx.fill(Number.NaN);
+    clump1Fx.fill(Number.NaN);
+  }
+  let x = wrapPeriodicX(xIn, pxIn);
+  let y = yIn;
+  let px = pxIn;
+
+  // Octave 0 (128 m cells -> 2x2 across tile, amp = 1.0)
+  let fx = Math.floor(x);
+  let fy = Math.floor(y);
+  const slot0 = (fx & 1) | ((fy & 1) << 1);
+  const off0 = slot0 << 3;
+  if (fx !== clump0Fx[slot0] || fy !== clump0Fy[slot0]) {
+    fillGradSlot(clumpOctSeeds[0] as number, fx, fy, px, clump0Grad, off0);
+    clump0Fx[slot0] = fx;
+    clump0Fy[slot0] = fy;
+  }
+  let s = evalGradSlot(clump0Grad, off0, x - fx, y - fy);
+
+  // Octave 1 (64 m cells -> 4x4 across tile, amp = 0.5)
+  x *= 2;
+  y *= 2;
+  px *= 2;
+  fx = Math.floor(x);
+  fy = Math.floor(y);
+  const slot1 = (fx & 3) | ((fy & 3) << 2);
+  const off1 = slot1 << 3;
+  if (fx !== clump1Fx[slot1] || fy !== clump1Fy[slot1]) {
+    fillGradSlot(clumpOctSeeds[1] as number, fx, fy, px, clump1Grad, off1);
+    clump1Fx[slot1] = fx;
+    clump1Fy[slot1] = fy;
+  }
+  s += 0.5 * evalGradSlot(clump1Grad, off1, x - fx, y - fy);
+
+  return clamp(s / CLUMP_NORM, -1, 1);
+}
 
 /** Base canopy cover [0, 1] by province style id (modulates tree density per biome theme). */
 const PROVINCE_COVER_BASE: Readonly<Record<string, number>> = {
@@ -529,6 +710,12 @@ export interface TileProvinceBounds {
   activeCount: number;
   activeAnyRidge: boolean;
   activeAnyTerrace: boolean;
+  /** True when the padded tile touches the s=0 / s=periodS wrap seam. */
+  activeWrap: boolean;
+  /** Tile center x in province cell coordinates for unwrapping +-1 m neighbours across s=0. */
+  activeCenterX: number;
+  /** Twice the 1 m Voronoi coordinate step plus epsilon for per-candidate single-province proof. */
+  stencilMargin: number;
   readonly activeSx: Float64Array;
   readonly activeSy: Float64Array;
   readonly activeStyle: Int32Array;
@@ -551,6 +738,9 @@ export function createTileProvinceBounds(ctx: RingContext): TileProvinceBounds {
     activeCount: 0,
     activeAnyRidge: true,
     activeAnyTerrace: true,
+    activeWrap: false,
+    activeCenterX: 0,
+    stencilMargin: 1,
     activeSx: new Float64Array(MAX_ACTIVE_VORONOI_SITES),
     activeSy: new Float64Array(MAX_ACTIVE_VORONOI_SITES),
     activeStyle: new Int32Array(MAX_ACTIVE_VORONOI_SITES),
@@ -608,6 +798,8 @@ export function updateTileProvinceBounds(
   bounds.activeCount = 0;
   bounds.activeAnyRidge = true;
   bounds.activeAnyTerrace = true;
+  bounds.activeWrap = false;
+  bounds.activeCenterX = 0;
 
   // Scan the union of 3x3 Voronoi neighbourhoods covering the entire padded tile (`+-129 m`,
   // including `nS+-1` and `u+-1` central-difference neighbours). Because `sampleProvinceInto`'s
@@ -626,10 +818,9 @@ export function updateTileProvinceBounds(
   const halfDyP = halfPadM * ctx.invHalfWidthM * yScale;
   const xMin = xCenter - halfDxP;
   const xMax = xCenter + halfDxP;
-  // Require no x wrap-seam crossing (`0 < xMin` and `xMax < periodS`) for `activeExact` so
-  // unweighted `xP - activeSx[i]` never needs periodic subtraction per candidate; wrap-seam tiles
-  // (`ts === 0` or `ts === tilesAround - 1`, < 0.1% of tiles) still use the general path.
-  if (periodS >= 5 && halfDxP < 0.25 && halfDyP < 0.25 && xMin > 1e-9 && xMax < periodS - 1e-9) {
+  // Support both interior tiles and s=0 / s=periodS wrap-seam tiles (`activeWrap` unwraps +-1 m
+  // neighbours in Pass 2 relative to `activeCenterX` while Pass 1 points stay strictly inside the tile).
+  if (periodS >= 5 && halfDxP < 0.25 && halfDyP < 0.25) {
     const ixMin = Math.floor(xMin) - 1;
     const ixMax = Math.floor(xMax) + 1;
     const iyMin = Math.floor(yCenter - halfDyP) - 1;
@@ -689,6 +880,11 @@ export function updateTileProvinceBounds(
       bounds.activeCount = activeCount;
       bounds.activeAnyRidge = anyRidge;
       bounds.activeAnyTerrace = anyTerrace;
+      bounds.activeWrap = xMin <= 1e-9 || xMax >= periodS - 1e-9;
+      bounds.activeCenterX = xCenter;
+      const step1S = (1 / ctx.spec.circumferenceM) * periodS;
+      const step1U = ctx.invHalfWidthM * yScale;
+      bounds.stencilMargin = 2 * Math.sqrt(step1S * step1S + step1U * step1U) + 1e-6;
       bounds.maxProvCover = maxCov;
       if (activeCount === 1) {
         const st = bounds.activeStyle[0] as number;
@@ -782,17 +978,21 @@ export function updateTileProvinceBounds(
 /**
  * Bit-exact province blend evaluation using only the `bounds.activeCount` (1..4) pre-filtered
  * Voronoi sites in row-major order. Allocates nothing and performs zero hashes.
+ * Returns the single province style index if every other active site lies outside
+ * `PROVINCE_BLEND_WIDTH + bounds.stencilMargin` (proving all 5 central-difference stencil points
+ * evaluate to that exact single province with weight 1.0), or `-1` otherwise.
  */
 function evalActiveProvinceInto(
   bounds: TileProvinceBounds,
   xP: number,
   yP: number,
   out: ProvinceBlend,
-): void {
+): number {
   const n = bounds.activeCount;
   const sxArr = bounds.activeSx;
   const syArr = bounds.activeSy;
   let d2Min = Number.POSITIVE_INFINITY;
+  let d2Second = Number.POSITIVE_INFINITY;
   let bestK = 0;
   for (let i = 0; i < n; i++) {
     const ddx = xP - (sxArr[i] as number);
@@ -800,13 +1000,29 @@ function evalActiveProvinceInto(
     const d2 = ddx * ddx + ddy * ddy;
     activeDistSq[i] = d2;
     if (d2 < d2Min) {
+      d2Second = d2Min;
       d2Min = d2;
       bestK = i;
+    } else if (d2 < d2Second) {
+      d2Second = d2;
     }
   }
   const dMin = Math.sqrt(d2Min);
   const dMax = dMin + PROVINCE_BLEND_WIDTH;
   const d2Max = dMax * dMax;
+
+  if (d2Second >= d2Max) {
+    // Fast single-site interior point (zero sqrt/smoothstep/normalization loop!)
+    const stIdx = bounds.activeStyle[bestK] as number;
+    out.weights[0] = 1;
+    out.styleIndices[0] = stIdx;
+    out.dominantIndex = stIdx;
+    out.heightAmplitudeM = bounds.activeAmp[bestK] as number;
+    out.ridgeWeight = bounds.activeRidgeW[bestK] as number;
+    out.count = 1;
+    const dStencil = dMax + bounds.stencilMargin;
+    return d2Second >= dStencil * dStencil ? stIdx : -1;
+  }
 
   const weights = out.weights;
   const styleIndices = out.styleIndices;
@@ -849,6 +1065,7 @@ function evalActiveProvinceInto(
   out.heightAmplitudeM = amp;
   out.ridgeWeight = ridge;
   out.count = count;
+  return -1;
 }
 
 /**
@@ -1030,7 +1247,6 @@ export function evalCellPreTerrain(
   uAccept: number,
   outFactors: Float64Array,
   bounds?: TileProvinceBounds,
-  kernel?: PlacementNoiseKernel | null,
 ): number {
   const tilePosS = nTs0 + nS * INV_TILE_BASE;
   let provWeight: number;
@@ -1075,9 +1291,7 @@ export function evalCellPreTerrain(
   let xCover = tilePosS * INV_COVER_TILES;
   if (xCover >= pctx.coverPeriodS) xCover = 0;
   const yCover = u * INV_COVER_CELL0_M;
-  const coverN = kernel
-    ? kernel.evalCover(xCover, yCover, pctx.coverPeriodS)
-    : fbm2(pctx.coverSeed, xCover, yCover, pctx.coverOctaves);
+  const coverN = evalCoverCached(pctx.coverSeed, xCover, yCover, pctx.coverPeriodS);
   const coverNoiseFactor = smoothstep(-0.22, 0.28, coverN);
   if (coverNoiseFactor <= 0) return 0;
   if (uAccept >= upperBase * coverNoiseFactor) return 0;
@@ -1088,13 +1302,7 @@ export function evalCellPreTerrain(
     let xClump = tilePosS * INV_CLUMP_TILES;
     if (xClump >= pctx.clumpPeriodS) xClump = 0;
     const yClump = u * INV_CLUMP_CELL0_M;
-    let cn: number;
-    if (kernel) {
-      kernel.ensureClumpSeed(sp.clumpSeed);
-      cn = kernel.evalClump(xClump, yClump, pctx.clumpPeriodS);
-    } else {
-      cn = fbm2(sp.clumpSeed, xClump, yClump, pctx.clumpOctaves);
-    }
+    const cn = evalClumpCached(sp.clumpSeed, xClump, yClump, pctx.clumpPeriodS);
     const rawClump = smoothstep(-0.35, 0.45, cn) * 2.0;
     clumpFactor = lerp(1, rawClump, clump);
   }
@@ -1113,6 +1321,349 @@ const rowBuilderP = { yB: 0, bands: 0 };
 const rowBuilderM = { yB: 0, bands: 0 };
 const scratchBlendP: ProvinceBlend = createProvinceBlend();
 const scratchBlendM: ProvinceBlend = createProvinceBlend();
+
+/**
+ * Tile-level carving fast-path state derived once per tile from `CarveSet`:
+ * - `mode = 0`: full `carveInSet` (tile overlaps a segment reach box, lake corner, or wrap seam).
+ * - `mode = 1`: dry upland, zero segments, zero lakes, zero gullies (`carve = base`).
+ * - `mode = 2`: dry upland, single gully cell covering the entire padded `258 m x 258 m` tile.
+ * - `mode = 3`: dry upland, single `ProvinceCarve` block with 2..4 overlapping gully cells.
+ * - `mode = 4`: dry upland straddling two vertically adjacent `fineGrid` blocks at `splitU`.
+ */
+export interface TileCarveFast {
+  mode: 0 | 1 | 2 | 3 | 4;
+  block: ProvinceCarve | null;
+  blockB: ProvinceCarve | null;
+  sShift: number;
+  sShiftB: number;
+  splitU: number;
+  invCellM: number;
+  invCellMB: number;
+  cell: number;
+  dir: number;
+  /** Precomputed single-cell gully projection constants (valid when `mode === 2`). */
+  cellOriginX: number;
+  cellOriginY: number;
+  gullyNegEy: number;
+  gullyEx: number;
+  gullySeed: number;
+}
+
+const GULLY_SPACING_M = 160;
+const INV_GULLY_SPACING_M = 1 / GULLY_SPACING_M;
+/** Maximum |c - (line + 0.5 + jitter) * 160| where gullyDepth can be nonzero: 0.18*160 + 2.5 = 31.3 m. */
+const GULLY_BAND_HALF_M = 0.18 * GULLY_SPACING_M + 2.5 + 1e-6;
+/** Margin added so a +-1 m stencil neighbour cannot enter the gully band when center is outside. */
+const GULLY_STENCIL_BAND_HALF_M = GULLY_BAND_HALF_M + 1.01;
+const GULLY_DI = [1, 1, 0, -1, -1, -1, 0, 1] as const;
+const GULLY_DJ = [0, 1, 1, 1, 0, -1, -1, -1] as const;
+const INV_2_32 = 1 / 0x1_0000_0000;
+
+export function createTileCarveFast(): TileCarveFast {
+  return {
+    mode: 0,
+    block: null,
+    blockB: null,
+    sShift: 0,
+    sShiftB: 0,
+    splitU: 0,
+    invCellM: 0,
+    invCellMB: 0,
+    cell: 0,
+    dir: 255,
+    cellOriginX: 0,
+    cellOriginY: 0,
+    gullyNegEy: 0,
+    gullyEx: 0,
+    gullySeed: 0,
+  };
+}
+
+function relSOffset(p: ProvinceCarve, sAbs: number, C: number): number {
+  const r = sAbs - p.originS;
+  if (r > (p.spanS + C) * 0.5) return -C;
+  if (r < (p.spanS - C) * 0.5) return C;
+  return 0;
+}
+
+function blockHasAnyGullyInBox(
+  p: ProvinceCarve,
+  sMin: number,
+  sMax: number,
+  uMin: number,
+  uMax: number,
+  sShift: number,
+): boolean {
+  const invCM = 1 / p.cellM;
+  const iMin = Math.max(0, Math.floor((sMin - p.originS + sShift) * invCM));
+  const iMax = Math.min(p.nx - 1, Math.floor((sMax - p.originS + sShift) * invCM));
+  const jMin = Math.max(0, Math.floor((uMin - p.originU) * invCM));
+  const jMax = Math.min(p.ny - 1, Math.floor((uMax - p.originU) * invCM));
+  for (let j = jMin; j <= jMax; j++) {
+    const row = j * p.nx;
+    for (let i = iMin; i <= iMax; i++) {
+      if (p.gullyDir[row + i] !== 255) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Inspect `set` once for the padded tile `[sMin, sMax] x [uMin, uMax]` to prove whether rivers
+ * and lakes can reach the tile. When mathematically absent, classifies the tile's gully cells
+ * so Pass 2 bypasses `carveInSet`'s per-sample block/segment/lake lookups with 0-ULP parity.
+ */
+export function prepareTileCarveFast(
+  ctx: RingContext,
+  set: CarveSet,
+  sMin: number,
+  sMax: number,
+  uMin: number,
+  uMax: number,
+  out: TileCarveFast,
+): void {
+  out.mode = 0;
+  out.block = null;
+  out.blockB = null;
+  const C = ctx.spec.circumferenceM;
+  if (
+    sMin < 0 ||
+    sMax >= C ||
+    uMax >= ctx.halfWidthM ||
+    !Number.isFinite(sMin) ||
+    !Number.isFinite(sMax)
+  ) {
+    return;
+  }
+  const provinces = set.provinces;
+  const np = provinces.length;
+  const fg = set.fineGrid;
+  if (np === 0 && !fg) {
+    out.mode = 1;
+    return;
+  }
+
+  // Verify zero segments and zero lakes can touch any point in [sMin, sMax] x [uMin, uMax].
+  for (let pi = 0; pi < np; pi++) {
+    const p = provinces[pi] as ProvinceCarve;
+    const sh0 = relSOffset(p, sMin, C);
+    const sh1 = relSOffset(p, sMax, C);
+    if (sh0 !== sh1) return;
+    const rs0 = sMin - p.originS + sh0;
+    const rs1 = sMax - p.originS + sh0;
+    const ru0 = uMin - p.originU;
+    const ru1 = uMax - p.originU;
+    const cM = p.cellM;
+    const invCM = 1 / cM;
+
+    if (p.count > 0) {
+      const pad = p.bucketPad ?? 0;
+      const stride = p.nx + 2 * pad;
+      const iMin = Math.max(-pad, Math.floor(rs0 * invCM));
+      const iMax = Math.min(p.nx - 1 + pad, Math.floor(rs1 * invCM));
+      const jMin = Math.max(-pad, Math.floor(ru0 * invCM));
+      const jMax = Math.min(p.ny - 1 + pad, Math.floor(ru1 * invCM));
+      const bStart = p.bucketStart;
+      const bItems = p.bucketItems;
+      for (let j = jMin; j <= jMax; j++) {
+        const row = (j + pad) * stride + pad;
+        for (let i = iMin; i <= iMax; i++) {
+          const bk = row + i;
+          const start = bStart[bk] as number;
+          const end = bStart[bk + 1] as number;
+          for (let m = start; m < end; m++) {
+            const k = bItems[m] as number;
+            const ax = p.ax[k] as number;
+            const ay = p.ay[k] as number;
+            const bx = p.bx[k] as number;
+            const by = p.by[k] as number;
+            const reach = p.reach[k] as number;
+            const minX = Math.min(ax, bx) - reach;
+            const maxX = Math.max(ax, bx) + reach;
+            const minY = Math.min(ay, by) - reach;
+            const maxY = Math.max(ay, by) + reach;
+            if (rs1 >= minX && rs0 <= maxX && ru1 >= minY && ru0 <= maxY) {
+              return;
+            }
+          }
+        }
+      }
+    }
+
+    if (p.lakeLevel.length > 0) {
+      const liMin = Math.max(0, Math.floor(rs0 * invCM - 0.5));
+      const liMax = Math.min(p.nx - 1, Math.floor(rs1 * invCM - 0.5) + 1);
+      const ljMin = Math.max(0, Math.floor(ru0 * invCM - 0.5));
+      const ljMax = Math.min(p.ny - 1, Math.floor(ru1 * invCM - 0.5) + 1);
+      const lIdx = p.lakeIndex;
+      for (let j = ljMin; j <= ljMax; j++) {
+        const row = j * p.nx;
+        for (let i = liMin; i <= liMax; i++) {
+          if (lIdx[row + i] !== 0xffff) return;
+        }
+      }
+    }
+  }
+
+  // Resolve the 1 (or 2 vertically adjacent across u = bj1 * blockM) gully blocks covering the tile.
+  let gullyBlock: ProvinceCarve | null = null;
+  if (fg && fg.cols > 0 && fg.rows > 0) {
+    const bi0 = Math.floor(sMin / fg.blockM);
+    const bi1 = Math.floor(sMax / fg.blockM);
+    const bj0 = Math.floor(uMin / fg.blockM);
+    const bj1 = Math.floor(uMax / fg.blockM);
+    if (bi0 !== bi1 || bj1 - bj0 > 1) return;
+    let di = bi0 - fg.bi0;
+    if (di < 0 || di >= fg.cols) di = floorMod(di, fg.blocksAround);
+    if (di < 0 || di >= fg.cols) return;
+    const dj0 = bj0 - fg.bj0;
+    const blkA =
+      dj0 >= 0 && dj0 < fg.rows
+        ? ((fg.blocks[dj0 * fg.cols + di] as ProvinceCarve | null | undefined) ?? null)
+        : null;
+    if (bj1 === bj0 + 1) {
+      const dj1 = bj1 - fg.bj0;
+      const blkB =
+        dj1 >= 0 && dj1 < fg.rows
+          ? ((fg.blocks[dj1 * fg.cols + di] as ProvinceCarve | null | undefined) ?? null)
+          : null;
+      const splitU = bj1 * fg.blockM;
+      const shA = blkA ? relSOffset(blkA, sMin, C) : 0;
+      const shB = blkB ? relSOffset(blkB, sMin, C) : 0;
+      const hasA = blkA ? blockHasAnyGullyInBox(blkA, sMin, sMax, uMin, splitU, shA) : false;
+      const hasB = blkB ? blockHasAnyGullyInBox(blkB, sMin, sMax, splitU, uMax, shB) : false;
+      if (!hasA && !hasB) {
+        out.mode = 1;
+        return;
+      }
+      out.block = hasA ? blkA : null;
+      out.blockB = hasB ? blkB : null;
+      out.sShift = shA;
+      out.sShiftB = shB;
+      out.splitU = splitU;
+      out.invCellM = blkA ? 1 / blkA.cellM : 0;
+      out.invCellMB = blkB ? 1 / blkB.cellM : 0;
+      out.mode = 4;
+      return;
+    }
+    gullyBlock = blkA;
+  } else if (np === 1) {
+    gullyBlock = provinces[0] as ProvinceCarve;
+  } else {
+    return;
+  }
+
+  if (!gullyBlock) {
+    out.mode = 1;
+    return;
+  }
+
+  const sShift = relSOffset(gullyBlock, sMin, C);
+  const rs0 = sMin - gullyBlock.originS + sShift;
+  const rs1 = sMax - gullyBlock.originS + sShift;
+  const ru0 = uMin - gullyBlock.originU;
+  const ru1 = uMax - gullyBlock.originU;
+  const invCM = 1 / gullyBlock.cellM;
+  const iMin = Math.floor(rs0 * invCM);
+  const iMax = Math.floor(rs1 * invCM);
+  const jMin = Math.floor(ru0 * invCM);
+  const jMax = Math.floor(ru1 * invCM);
+
+  if (iMax < 0 || iMin >= gullyBlock.nx || jMax < 0 || jMin >= gullyBlock.ny) {
+    out.mode = 1;
+    return;
+  }
+  if (!blockHasAnyGullyInBox(gullyBlock, sMin, sMax, uMin, uMax, sShift)) {
+    out.mode = 1;
+    return;
+  }
+
+  out.block = gullyBlock;
+  out.sShift = sShift;
+  out.invCellM = invCM;
+  if (iMin === iMax && jMin === jMax) {
+    const cell = jMin * gullyBlock.nx + iMin;
+    const dir = gullyBlock.gullyDir[cell] as number;
+    out.cell = cell;
+    out.dir = dir;
+    out.cellOriginX = iMin * gullyBlock.cellM;
+    out.cellOriginY = jMin * gullyBlock.cellM;
+    const diag = (dir & 1) === 1;
+    const ex = diag ? (GULLY_DI[dir] as number) * Math.SQRT1_2 : (GULLY_DI[dir] as number);
+    const ey = diag ? (GULLY_DJ[dir] as number) * Math.SQRT1_2 : (GULLY_DJ[dir] as number);
+    out.gullyNegEy = -ey;
+    out.gullyEx = ex;
+    out.gullySeed = (gullyBlock.provinceId * 0x9e37_79b1 + cell) | 0;
+    out.mode = 2;
+  } else {
+    out.mode = 3;
+  }
+}
+
+/**
+ * Check whether `(sAbs, u)` in a single-cell dry upland tile (`mode === 2`) lies strictly outside
+ * every possible gully band (including `+-1 m` stencil neighbours when `stencilMargin` is true).
+ * Returns `true` when guaranteed `gullyDepth === 0` (eliminating `vnoise` hashes on ~61% of points).
+ */
+function isOutsideSingleCellGullyBand(
+  fast: TileCarveFast,
+  sAbs: number,
+  u: number,
+  bandHalfM: number,
+): boolean {
+  const p = fast.block as ProvinceCarve;
+  const lx = sAbs - p.originS + fast.sShift - fast.cellOriginX;
+  const ly = u - p.originU - fast.cellOriginY;
+  const c = lx * fast.gullyNegEy + ly * fast.gullyEx;
+  const line = Math.floor(c * INV_GULLY_SPACING_M);
+  const jitter = ((hash2(fast.gullySeed, line, 7) >>> 0) * INV_2_32 - 0.5) * 0.4;
+  const off = c - (line + 0.5 + jitter) * GULLY_SPACING_M;
+  return (off < 0 ? -off : off) >= bandHalfM;
+}
+
+function evalCarveFast(fast: TileCarveFast, sAbs: number, u: number, base: number): number {
+  const mode = fast.mode;
+  if (mode === 1) return base;
+  if (mode === 2) {
+    const p = fast.block as ProvinceCarve;
+    const rs = sAbs - p.originS + fast.sShift;
+    const ru = u - p.originU;
+    const g = gullyDepth(p, fast.cell, fast.dir, rs, ru);
+    return g > 0 ? base - g : base;
+  }
+  let p: ProvinceCarve | null;
+  let shift: number;
+  let invCM: number;
+  if (mode === 4) {
+    if (u < fast.splitU) {
+      p = fast.block;
+      shift = fast.sShift;
+      invCM = fast.invCellM;
+    } else {
+      p = fast.blockB;
+      shift = fast.sShiftB;
+      invCM = fast.invCellMB;
+    }
+    if (!p) return base;
+  } else {
+    p = fast.block as ProvinceCarve;
+    shift = fast.sShift;
+    invCM = fast.invCellM;
+  }
+  const rs = sAbs - p.originS + shift;
+  const ru = u - p.originU;
+  const ci = Math.floor(rs * invCM);
+  const cj = Math.floor(ru * invCM);
+  if (ci >= 0 && cj >= 0 && ci < p.nx && cj < p.ny) {
+    const cell = cj * p.nx + ci;
+    const dir = p.gullyDir[cell] as number;
+    if (dir !== 255) {
+      const g = gullyDepth(p, cell, dir, rs, ru);
+      if (g > 0) return base - g;
+    }
+  }
+  return base;
+}
 
 /**
  * Pass 2 terrain evaluation: evaluates center ground/water first, then `dhds` before `dhdu`,
@@ -1135,11 +1686,12 @@ export function evalCellTerrainProb(
   carveSet?: CarveSet,
   bounds?: TileProvinceBounds,
   kernel?: PlacementNoiseKernel | null,
+  carveFast?: TileCarveFast,
 ): number {
   const interiorS = nS >= 1 && nS < TILE_BASE_M - 1;
   const sAbs = nTs0 * TILE_BASE_M + nS;
-  const singleStyle = bounds ? bounds.singleStyle : -1;
-  const useSingle = singleStyle >= 0;
+  let singleStyle = bounds ? bounds.singleStyle : -1;
+  let useSingle = singleStyle >= 0;
   const useActive = Boolean(bounds?.activeExact);
   const wasm = kernel ?? null;
 
@@ -1159,6 +1711,24 @@ export function evalCellTerrainProb(
   const tilePosS = nTs0 + nS * INV_TILE_BASE;
   let sNorm = tilePosS * ctx.invTilesAround0;
   if (sNorm >= 1) sNorm = 0;
+
+  // On border tiles, promote candidates well inside one province's interior (>= 1 m stencil
+  // margin from the blend zone) to the single-province fast path so dx/dy skip Voronoi evals
+  // and non-ridged provinces skip the 12 ridged noise octaves.
+  let centerBlendReady = false;
+  if (!useSingle && useActive && bounds) {
+    const candSingle = evalActiveProvinceInto(
+      bounds,
+      sNorm * ctx.provincePeriodS,
+      uNorm * (PROVINCE_U_CELLS * 0.5),
+      scratchBlend,
+    );
+    centerBlendReady = true;
+    if (candSingle >= 0) {
+      singleStyle = candSingle;
+      useSingle = true;
+    }
+  }
 
   let baseCenter: number;
   if (wasm) {
@@ -1185,20 +1755,12 @@ export function evalCellTerrainProb(
       centerHasTerrace = spTerraceStep > 0;
       doRidgedWasm = spRidgeW > 0 ? 1 : 0;
     } else {
-      if (useActive && bounds) {
-        evalActiveProvinceInto(
-          bounds,
-          sNorm * ctx.provincePeriodS,
-          uNorm * (PROVINCE_U_CELLS * 0.5),
-          scratchBlend,
-        );
-        doRidgedWasm = bounds.activeAnyRidge ? 1 : 0;
-        centerHasTerrace = bounds.activeAnyTerrace ? blendHasTerrace(ctx, scratchBlend) : false;
-      } else {
+      if (!centerBlendReady) {
         sampleProvinceInto(ctx, sNorm, uNorm, scratchBlend);
-        doRidgedWasm = 1;
-        centerHasTerrace = blendHasTerrace(ctx, scratchBlend);
       }
+      doRidgedWasm = useActive && bounds ? (bounds.activeAnyRidge ? 1 : 0) : 1;
+      centerHasTerrace =
+        !useActive || bounds?.activeAnyTerrace ? blendHasTerrace(ctx, scratchBlend) : false;
       spAmp = scratchBlend.heightAmplitudeM;
       spRidgeW = scratchBlend.ridgeWeight;
     }
@@ -1260,12 +1822,33 @@ export function evalCellTerrainProb(
     baseCenter = evalBaseHeightNormalised(ctx, nTs0, nS, u, TERRAIN_OCTAVES);
   }
 
-  const h = carveSet
-    ? carveInSet(carveSet, sAbs, u, baseCenter, true, plantWater)
-    : carvePoint(ctx, nTs0, nS, u, baseCenter, true, plantWater);
-  if (h <= ctx.waterLevelM || h < sp.altMinM || h > sp.altMaxM) return -1;
-  const surfaceM = plantWater.surfaceM;
-  if (h < surfaceM) return -1;
+  const useFastCarve = carveFast !== undefined && carveFast.mode !== 0;
+  let stencilNoGully = false;
+  let h: number;
+  let surfaceM: number;
+  if (useFastCarve) {
+    if (carveFast.mode === 1) {
+      h = baseCenter;
+      stencilNoGully = true;
+    } else if (
+      carveFast.mode === 2 &&
+      isOutsideSingleCellGullyBand(carveFast, sAbs, u, GULLY_STENCIL_BAND_HALF_M)
+    ) {
+      h = baseCenter;
+      stencilNoGully = true;
+    } else {
+      h = evalCarveFast(carveFast, sAbs, u, baseCenter);
+    }
+    if (h <= ctx.waterLevelM || h < sp.altMinM || h > sp.altMaxM) return -1;
+    surfaceM = Number.NaN;
+  } else {
+    h = carveSet
+      ? carveInSet(carveSet, sAbs, u, baseCenter, true, plantWater)
+      : carvePoint(ctx, nTs0, nS, u, baseCenter, true, plantWater);
+    if (h <= ctx.waterLevelM || h < sp.altMinM || h > sp.altMaxM) return -1;
+    surfaceM = plantWater.surfaceM;
+    if (h < surfaceM) return -1;
+  }
 
   const coverAltFactor = h <= 1400 ? 1 : 1 - smoothstep(1400, 2100, h);
   if (coverAltFactor <= 0) return -1;
@@ -1392,8 +1975,18 @@ export function evalCellTerrainProb(
     } else {
       const yP = uNorm * (PROVINCE_U_CELLS * 0.5);
       if (useActive && bounds) {
-        evalActiveProvinceInto(bounds, sNormP * ctx.provincePeriodS, yP, scratchBlendP);
-        evalActiveProvinceInto(bounds, sNormM * ctx.provincePeriodS, yP, scratchBlendM);
+        let xPP = sNormP * ctx.provincePeriodS;
+        let xPM = sNormM * ctx.provincePeriodS;
+        if (bounds.activeWrap) {
+          const halfP = ctx.provincePeriodS * 0.5;
+          const cx = bounds.activeCenterX;
+          if (xPP - cx > halfP) xPP -= ctx.provincePeriodS;
+          else if (xPP - cx < -halfP) xPP += ctx.provincePeriodS;
+          if (xPM - cx > halfP) xPM -= ctx.provincePeriodS;
+          else if (xPM - cx < -halfP) xPM += ctx.provincePeriodS;
+        }
+        evalActiveProvinceInto(bounds, xPP, yP, scratchBlendP);
+        evalActiveProvinceInto(bounds, xPM, yP, scratchBlendM);
       } else {
         sampleProvinceInto(ctx, sNormP, uNorm, scratchBlendP);
         sampleProvinceInto(ctx, sNormM, uNorm, scratchBlendM);
@@ -1474,12 +2067,20 @@ export function evalCellTerrainProb(
 
   const sAbsP = interiorS ? sAbs + 1 : tsP * TILE_BASE_M + sP;
   const sAbsM = interiorS ? sAbs - 1 : tsM * TILE_BASE_M + sM;
-  const hPlusS = carveSet
-    ? carveInSet(carveSet, sAbsP, u, bP, true, null)
-    : carvePoint(ctx, tsP, sP, u, bP, true, null);
-  const hMinusS = carveSet
-    ? carveInSet(carveSet, sAbsM, u, bM, true, null)
-    : carvePoint(ctx, tsM, sM, u, bM, true, null);
+  const hPlusS = stencilNoGully
+    ? bP
+    : useFastCarve
+      ? evalCarveFast(carveFast, sAbsP, u, bP)
+      : carveSet
+        ? carveInSet(carveSet, sAbsP, u, bP, true, null)
+        : carvePoint(ctx, tsP, sP, u, bP, true, null);
+  const hMinusS = stencilNoGully
+    ? bM
+    : useFastCarve
+      ? evalCarveFast(carveFast, sAbsM, u, bM)
+      : carveSet
+        ? carveInSet(carveSet, sAbsM, u, bM, true, null)
+        : carvePoint(ctx, tsM, sM, u, bM, true, null);
   const dhds = (hPlusS - hMinusS) * 0.5;
   const absDhds = dhds < 0 ? -dhds : dhds;
   if (absDhds > sp.slopeMaxRise) return -1;
@@ -1625,12 +2226,20 @@ export function evalCellTerrainProb(
     bMU = evalBaseHeightNormalised(ctx, nTs0, nS, uM, TERRAIN_OCTAVES);
   }
 
-  const hPlusU = carveSet
-    ? carveInSet(carveSet, sAbs, uP, bPU, true, null)
-    : carvePoint(ctx, nTs0, nS, uP, bPU, true, null);
-  const hMinusU = carveSet
-    ? carveInSet(carveSet, sAbs, uM, bMU, true, null)
-    : carvePoint(ctx, nTs0, nS, uM, bMU, true, null);
+  const hPlusU = stencilNoGully
+    ? bPU
+    : useFastCarve
+      ? evalCarveFast(carveFast, sAbs, uP, bPU)
+      : carveSet
+        ? carveInSet(carveSet, sAbs, uP, bPU, true, null)
+        : carvePoint(ctx, nTs0, nS, uP, bPU, true, null);
+  const hMinusU = stencilNoGully
+    ? bMU
+    : useFastCarve
+      ? evalCarveFast(carveFast, sAbs, uM, bMU)
+      : carveSet
+        ? carveInSet(carveSet, sAbs, uM, bMU, true, null)
+        : carvePoint(ctx, nTs0, nS, uM, bMU, true, null);
   const dhdu = (hPlusU - hMinusU) * 0.5;
   const slope = Math.sqrt(dhds * dhds + dhdu * dhdu);
   if (slope > sp.slopeMaxRise) return -1;

@@ -16,6 +16,7 @@ import type { RingContext } from '../../context/ring-context.ts';
 import { createCarveSet, gatherRegion } from '../../water/carve/valley.ts';
 import {
   type CompiledPlantSpecies,
+  createTileCarveFast,
   createTileProvinceBounds,
   evalCellPreTerrain,
   evalCellTerrainProb,
@@ -24,6 +25,7 @@ import {
   PLANT_CELLS_PER_TILE,
   PLANT_TILE_CAP,
   PLANT_TILE_EDGE_M,
+  prepareTileCarveFast,
   type TileProvinceBounds,
   updateTileProvinceBounds,
 } from './density.ts';
@@ -67,6 +69,7 @@ const cellHead = new Int32Array(CELL_COUNT);
 const outBuf = new Float32Array(PLANT_TILE_CAP * PLANT_INSTANCE_FLOATS);
 const preFactorsScratch = new Float64Array(2);
 const tileCarveSet = createCarveSet();
+const tileCarveFast = createTileCarveFast();
 let cachedTileBounds: TileProvinceBounds | null = null;
 
 function getTileBounds(ctx: RingContext): TileProvinceBounds {
@@ -277,9 +280,6 @@ export function placePlants(ctx: RingContext, key: TileKey): PlantTile {
   const activeExact = bounds.activeExact;
   const nProv = ctx.provinceStyles.length;
   const kernel = getPlacementNoiseKernel();
-  if (kernel) {
-    kernel.ensureRingSeeds(ctx.builderSeed, ctx.fbmSeed, ctx.ridgedSeed, pctx.coverSeed);
-  }
   // baseCellS = wrappedTs * 64 is always a multiple of 64, and 2^32 is divisible by 64,
   // so every cx in [0, 63] shares the exact same high 32-bit word `baseCellHi`.
   const baseCellHi = Math.floor(baseCellS / 0x1_0000_0000) | 0;
@@ -287,11 +287,46 @@ export function placePlants(ctx: RingContext, key: TileKey): PlantTile {
   const placeSeedEff =
     baseCellHi === 0 ? pctx.placeSeed : (pctx.placeSeed ^ Math.imul(baseCellHi, HI_S_RANK_MUL)) | 0;
 
+  const useWasmPass1 = kernel !== null && (singleStyle >= 0 || activeExact);
+  if (kernel) {
+    kernel.ensureRingSeeds(
+      ctx.builderSeed,
+      ctx.fbmSeed,
+      ctx.ridgedSeed,
+      ctx.localPeriodS,
+      ctx.builderPeriodS,
+    );
+    if (useWasmPass1) {
+      kernel.ensureCoverSeed(pctx.coverSeed, pctx.coverPeriodS);
+      kernel.prepareTileRank(placeSeedEff, baseCellLo);
+      if (singleStyle < 0) {
+        const siteF64 = kernel.siteF64;
+        for (let i = 0; i < bounds.activeCount; i++) {
+          const o = i * 4;
+          siteF64[o] = bounds.activeSx[i] as number;
+          siteF64[o + 1] = bounds.activeSy[i] as number;
+          siteF64[o + 2] = bounds.activeProvCover[i] as number;
+        }
+      }
+    }
+  }
+
+  // Contiguous [cyStart, cyEnd) row range whose cells overlap [-halfW, +halfW].
+  let cyStart = PLANT_CELLS_PER_TILE;
+  let cyEnd = 0;
+  for (let cy = 0; cy < PLANT_CELLS_PER_TILE; cy++) {
+    const uOrigin = uTileMin + cy * PLANT_CELL_SIZE_M;
+    if (uOrigin + PLANT_CELL_SIZE_M < -halfW || uOrigin > halfW) continue;
+    if (cy < cyStart) cyStart = cy;
+    cyEnd = cy + 1;
+  }
+
   ensureScratch(CELL_COUNT * Math.max(1, pctx.treeIndices.length));
   cellHead.fill(-1);
 
   // Pass 1: collect pre-terrain surviving candidates across active species.
   let preCount = 0;
+  const singleProvCover = singleStyle >= 0 ? (pctx.provinceCoverFactor[singleStyle] as number) : 0;
 
   for (let sIdx = 0; sIdx < pctx.treeIndices.length; sIdx++) {
     const spIndex = pctx.treeIndices[sIdx] as number;
@@ -326,18 +361,88 @@ export function placePlants(ctx: RingContext, key: TileKey): PlantTile {
     }
     const pMax = sp.maxCellProb * spMaxProvW * bounds.maxProvCover;
     if (pMax <= 0) continue;
-    if (kernel && sp.data.clumping > 0) kernel.ensureClumpSeed(sp.clumpSeed);
     const pMaxU32 = pMax >= 1 ? 0x1_0000_0000 : pMax * 0x1_0000_0000;
+    if (pMaxU32 <= 0) continue;
     const cellSeedEff =
       baseCellHi === 0 ? sp.cellSeed : (sp.cellSeed ^ Math.imul(baseCellHi, HI_S_CELL_MUL)) | 0;
     const acceptSeedEff = cellSeedEff ^ ACCEPT_SALT;
 
-    for (let cy = 0; cy < PLANT_CELLS_PER_TILE; cy++) {
-      const cellU = baseCellU + cy;
-      const uOrigin = key.tu * PLANT_TILE_EDGE_M + cy * PLANT_CELL_SIZE_M;
-      // Quick row band bounds check against [-halfW, +halfW].
-      if (uOrigin + PLANT_CELL_SIZE_M < -halfW || uOrigin > halfW) continue;
+    if (useWasmPass1 && kernel) {
+      const clump = sp.data.clumping;
+      if (clump > 0) {
+        kernel.ensureClumpSeed(sp.clumpSeed, pctx.clumpPeriodS);
+      }
+      let activeCountArg = 0;
+      if (singleStyle < 0) {
+        activeCountArg = bounds.activeCount;
+        const siteI32 = kernel.siteI32;
+        for (let i = 0; i < activeCountArg; i++) {
+          siteI32[i * 8 + 6] = sp.allowedProv[bounds.activeStyle[i] as number] as number;
+        }
+      }
+      const maxAcceptU32 = (Math.ceil(pMaxU32) - 1) >>> 0;
+      const survCount = kernel.scanSpeciesPass1(
+        spIndex,
+        acceptSeedEff,
+        cellSeedEff,
+        baseCellLo,
+        baseCellU,
+        cyStart,
+        cyEnd,
+        maxAcceptU32,
+        baseTs0,
+        uTileMin,
+        invHalfW,
+        ctx.invTilesAround0,
+        ctx.provincePeriodS,
+        pctx.coverPeriodS,
+        pctx.clumpPeriodS,
+        sp.maxCellProb,
+        sp.densityPerM2,
+        sp.maxMatCover,
+        clump,
+        singleProvCover,
+        activeCountArg,
+      );
+      const survF64 = kernel.survF64;
+      const survU32 = kernel.survU32;
+      for (let k = 0; k < survCount; k++) {
+        const fOff = k * 6;
+        const uOff = k * 12;
+        const ds = survF64[fOff] as number;
+        const du = survF64[fOff + 1] as number;
+        const uAccept = survF64[fOff + 2] as number;
+        const wVal = survF64[fOff + 3] as number;
+        const cVal = survF64[fOff + 4] as number;
+        const cellIdx = survU32[uOff + 10] as number;
+        const rank = survU32[uOff + 11] as number;
+        const cx = cellIdx & 63;
+        const subTileS = cx >> 4;
+        const u = uTileMin + du;
+        const uNorm = u * invHalfW;
 
+        const idx = preCount++;
+        candDs[idx] = ds;
+        candDu[idx] = du;
+        candSpecies[idx] = spIndex;
+        candRank[idx] = rank;
+        candCell[idx] = cellIdx;
+        orderIdx[idx] = idx;
+        preNTs0[idx] = baseTs0 + subTileS;
+        preNS[idx] = ds - subTileS * TILE_BASE_M;
+        preU[idx] = u;
+        preUAbs[idx] = uNorm < 0 ? -uNorm : uNorm;
+        preUAccept[idx] = uAccept;
+        preWeight[idx] = wVal;
+        preCover[idx] = cVal;
+        preCellLo[idx] = (baseCellLo + cx) | 0;
+        preCellHi[idx] = baseCellHi;
+      }
+      continue;
+    }
+
+    for (let cy = cyStart; cy < cyEnd; cy++) {
+      const cellU = baseCellU + cy;
       const rowBase = cy * PLANT_CELLS_PER_TILE;
       for (let cx = 0; cx < PLANT_CELLS_PER_TILE; cx++) {
         const cellLo = (baseCellLo + cx) | 0;
@@ -353,7 +458,7 @@ export function placePlants(ctx: RingContext, key: TileKey): PlantTile {
         // bit-identical coordinates for heightAt, materialAt and slope checks.
         const ds = Math.fround(cx * PLANT_CELL_SIZE_M + dx);
         const du = Math.fround(cy * PLANT_CELL_SIZE_M + dy);
-        const u = key.tu * PLANT_TILE_EDGE_M + du;
+        const u = uTileMin + du;
         const uNorm = u * invHalfW;
         const uAbs = uNorm < 0 ? -uNorm : uNorm;
         if (uAbs > 1) continue;
@@ -373,7 +478,6 @@ export function placePlants(ctx: RingContext, key: TileKey): PlantTile {
             uAccept,
             preFactorsScratch,
             bounds,
-            kernel,
           ) === 0
         ) {
           continue;
@@ -412,6 +516,8 @@ export function placePlants(ctx: RingContext, key: TileKey): PlantTile {
 
   // Gather river/lake carve contributors once for the entire 256 m tile (+1 m border for
   // central-difference slopes) so rank-sorted Pass 2 never thrashes carvePoint's 64 m block cache.
+  const tileSMin = baseTs0 * TILE_BASE_M - 1;
+  const tileSMax = baseTs0 * TILE_BASE_M + PLANT_TILE_EDGE_M + 1;
   gatherRegion(
     ctx,
     baseTs0 * TILE_BASE_M + PLANT_TILE_EDGE_M * 0.5,
@@ -419,6 +525,15 @@ export function placePlants(ctx: RingContext, key: TileKey): PlantTile {
     uTileMin - 1,
     uTileMax + 1,
     tileCarveSet,
+  );
+  prepareTileCarveFast(
+    ctx,
+    tileCarveSet,
+    tileSMin,
+    tileSMax,
+    uTileMin - 1,
+    uTileMax + 1,
+    tileCarveFast,
   );
 
   // Sort by ascending rank BEFORE terrain evaluation so same-cell suppression never lets a
@@ -445,6 +560,7 @@ export function placePlants(ctx: RingContext, key: TileKey): PlantTile {
       tileCarveSet,
       bounds,
       kernel,
+      tileCarveFast,
     );
     if (!(h > ctx.waterLevelM)) continue;
     emitInstance(idx, sp, h, baseCellU, acceptedCount++);
