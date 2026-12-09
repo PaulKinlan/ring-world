@@ -130,6 +130,7 @@ function ensureStyle(doc: Document): HTMLStyleElement | null {
     '  backdrop-filter: blur(8px); font: 12px/1.4 system-ui, -apple-system, sans-serif;',
     '  pointer-events: auto; user-select: none;',
     '}',
+    '.aw-weather-pill.aw-weather-hosted { position: static; flex: 0 0 auto; z-index: auto; }',
     '.aw-weather-pill[hidden], .aw-clean .aw-weather-pill, body:has(.aw-ui.aw-clean) .aw-weather-pill { display: none !important; }',
     '.aw-weather-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; }',
     '.aw-weather-title { font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: #38bdf8; }',
@@ -138,13 +139,13 @@ function ensureStyle(doc: Document): HTMLStyleElement | null {
     '.aw-weather-val { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: #f8fafc; }',
     '.aw-weather-caption { margin-top: 6px; font-size: 11px; color: #fbbf24; min-height: 15px; }',
     '.aw-weather-actions { display: flex; gap: 6px; margin-top: 8px; }',
-    '.aw-weather-btn {',
+    '.aw-ui button.aw-weather-btn, .aw-weather-btn {',
     '  flex: 1; background: rgba(30,41,59,0.85); color: #e2e8f0;',
     '  border: 1px solid rgba(148,163,184,0.3); border-radius: 5px;',
     '  padding: 3px 6px; font: 11px system-ui, sans-serif; cursor: pointer;',
     '}',
-    '.aw-weather-btn:hover { border-color: #38bdf8; }',
-    '.aw-weather-btn:focus-visible { outline: 2px solid #38bdf8; outline-offset: 2px; }',
+    '.aw-ui button.aw-weather-btn:hover, .aw-weather-btn:hover { border-color: #38bdf8; }',
+    '.aw-ui button.aw-weather-btn:focus-visible, .aw-weather-btn:focus-visible { outline: 2px solid #38bdf8; outline-offset: 2px; }',
   ].join('\n');
   doc.head.append(style);
   return style;
@@ -233,7 +234,11 @@ export function attachWeatherHud(
     try {
       const ac = new AudioCtxCtor();
       ownedAudioCtx = ac;
-      audioHandle = startWeatherAudio(ac, startOpts);
+      const handle = startWeatherAudio(ac, startOpts);
+      audioHandle = handle;
+      void handle.ready.catch(() => {
+        if (audioHandle === handle) stopAudio();
+      });
       if (ac.state === 'suspended') {
         void ac.resume().catch(() => {});
       }
@@ -308,7 +313,7 @@ export function attachWeatherHud(
         sampleScratch.precipRate >= 0.35 &&
         Number.isFinite(sampleScratch.stormCellDistM) &&
         sampleScratch.stormCellDistM <= MAX_THUNDER_DISTANCE_M &&
-        timeS - lastStrikeTimeS >= MIN_STORM_STRIKE_GAP_S
+        Math.abs(timeS - lastStrikeTimeS) >= MIN_STORM_STRIKE_GAP_S
       ) {
         lastStrikeTimeS = timeS;
         const pan = Math.max(-0.85, Math.min(0.85, sampleScratch.windU_mps * 0.04));
@@ -412,7 +417,20 @@ export function attachWeatherHud(
     actions.append(strikeBtn);
     pill.append(actions);
 
-    doc.body.append(pill);
+    // Mount inside `.aw-area.aw-bottom-right` (before telemetry-notice) when present so the pill
+    // stacks cleanly with zero overlap and inherits Clean View (`H`), falling back to `doc.body`.
+    const area = doc.querySelector?.('.aw-area.aw-bottom-right');
+    if (area) {
+      pill.classList.add('aw-weather-hosted');
+      const notice = area.querySelector?.('[data-panel="telemetry-notice"]') ?? null;
+      if (notice && typeof area.insertBefore === 'function') {
+        area.insertBefore(pill, notice);
+      } else {
+        area.append(pill);
+      }
+    } else {
+      doc.body.append(pill);
+    }
     rootEl = pill;
   }
 
