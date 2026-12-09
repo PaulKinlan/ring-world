@@ -286,6 +286,8 @@ export function attachSoundMixer(
 
   let stopped = false;
   let expanded = false;
+  let syncingDirector = false;
+  let emittingA11y = false;
   let state: SoundMixerState = loadSoundMixerState(storage);
   let env: AcousticEnvironmentBadge = classifyAcousticEnvironment(app.spec);
   let releaseStyle: (() => void) | null = null;
@@ -332,13 +334,29 @@ export function attachSoundMixer(
     }
   };
 
+  const applyToDirector = (syncMuted: boolean): void => {
+    if (syncingDirector) return;
+    syncingDirector = true;
+    try {
+      applyMixerToDirector(state, resolveDirector(), { syncMuted });
+    } finally {
+      syncingDirector = false;
+    }
+  };
+
   const commitState = (next: SoundMixerState, syncA11yMono = false): SoundMixerState => {
     if (stopped) return state;
+    const prevMuted = state.muted;
     state = normalizeSoundMixerState(next);
     saveSoundMixerState(storage, state);
-    applyMixerToDirector(state, resolveDirector());
+    applyToDirector(prevMuted !== state.muted);
     if (syncA11yMono) {
-      dispatchDocEvent(doc, A11Y_SETTINGS_CHANGE_EVENT_NAME, { mono: state.mono });
+      emittingA11y = true;
+      try {
+        dispatchDocEvent(doc, A11Y_SETTINGS_CHANGE_EVENT_NAME, { monoAudio: state.mono });
+      } finally {
+        emittingA11y = false;
+      }
     }
     render();
     dispatchDocEvent(doc, SOUND_MIXER_EVENT, { expanded, state, environment: env });
@@ -413,12 +431,15 @@ export function attachSoundMixer(
     for (const ch of SOUND_MIXER_CHANNELS) {
       const row = doc.createElement('div');
       row.className = 'aw-sm-row';
+      const inputId = `aw-sm-range-${ch.id}`;
       const label = doc.createElement('label');
       label.className = 'aw-sm-row-label';
+      label.htmlFor = inputId;
       label.textContent = ch.label;
       const valSpan = doc.createElement('span');
       valSpan.className = 'aw-sm-row-val';
       const input = doc.createElement('input');
+      input.id = inputId;
       input.type = 'range';
       input.className = 'aw-sm-range';
       input.min = '0';
@@ -489,17 +510,29 @@ export function attachSoundMixer(
   win?.addEventListener?.('keydown', onWindowKeyDown, true);
 
   const onA11ySettings = (ev: Event): void => {
-    if (stopped) return;
-    const detail = (ev as CustomEvent<{ mono?: unknown }>).detail;
-    if (typeof detail?.mono === 'boolean' && detail.mono !== state.mono) {
-      commitState({ ...state, mono: detail.mono }, false);
+    if (stopped || emittingA11y) return;
+    const detail = (
+      ev as CustomEvent<{
+        preferences?: { monoAudio?: unknown };
+        monoAudio?: unknown;
+      }>
+    ).detail;
+    const nextMono =
+      typeof detail?.preferences?.monoAudio === 'boolean'
+        ? detail.preferences.monoAudio
+        : typeof detail?.monoAudio === 'boolean'
+          ? detail.monoAudio
+          : null;
+    if (nextMono !== null && nextMono !== state.mono) {
+      commitState({ ...state, mono: nextMono }, false);
     }
   };
   doc?.addEventListener?.(A11Y_SETTINGS_EVENT_NAME, onA11ySettings);
+  doc?.addEventListener?.(A11Y_SETTINGS_CHANGE_EVENT_NAME, onA11ySettings);
 
   const onDirectorStatus = (): void => {
-    if (stopped) return;
-    applyMixerToDirector(state, resolveDirector());
+    if (stopped || syncingDirector) return;
+    applyToDirector(true);
   };
   doc?.addEventListener?.(AUDIO_DIRECTOR_STATUS_EVENT_NAME, onDirectorStatus);
 
@@ -511,7 +544,7 @@ export function attachSoundMixer(
   });
 
   // Initial sync & render.
-  applyMixerToDirector(state, resolveDirector());
+  applyToDirector(true);
   render();
   dispatchDocEvent(doc, SOUND_MIXER_EVENT, { expanded, state, environment: env });
 
@@ -542,6 +575,7 @@ export function attachSoundMixer(
       safeCall(offRing);
       safeCall(() => win?.removeEventListener?.('keydown', onWindowKeyDown, true));
       safeCall(() => doc?.removeEventListener?.(A11Y_SETTINGS_EVENT_NAME, onA11ySettings));
+      safeCall(() => doc?.removeEventListener?.(A11Y_SETTINGS_CHANGE_EVENT_NAME, onA11ySettings));
       safeCall(() =>
         doc?.removeEventListener?.(AUDIO_DIRECTOR_STATUS_EVENT_NAME, onDirectorStatus),
       );

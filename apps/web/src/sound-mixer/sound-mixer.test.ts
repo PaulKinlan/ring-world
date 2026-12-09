@@ -9,6 +9,9 @@ import { allFlags } from '../skeleton/flags.ts';
 import { SKELETON_DEFAULT_FLAGS } from '../skeleton/wire.ts';
 import { attachSoundMixer } from './boot.ts';
 import {
+  A11Y_SETTINGS_CHANGE_EVENT_NAME,
+  A11Y_SETTINGS_EVENT_NAME,
+  AUDIO_DIRECTOR_STATUS_EVENT_NAME,
   type AudioDirectorBridgeLike,
   classifyAcousticEnvironment,
   DEFAULT_SOUND_MIXER_STATE,
@@ -130,6 +133,109 @@ describe('sound-mixer (?flags=sound-mixer)', () => {
     expect(ctrl.getEnvironment().kind).toBe('oneill-hall');
 
     ctrl.stop();
+  });
+
+  it('prevents synchronous AudioDirector status recursion, avoids mute spam on slider moves, and syncs monoAudio with a11y-settings', () => {
+    const storage = makeMemoryStorage();
+    const listeners = new Map<string, Set<(ev: Event) => void>>();
+    const dispatched: Array<{ type: string; detail: unknown }> = [];
+    const doc = {
+      addEventListener(type: string, fn: (ev: Event) => void) {
+        let set = listeners.get(type);
+        if (!set) {
+          set = new Set();
+          listeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener(type: string, fn: (ev: Event) => void) {
+        listeners.get(type)?.delete(fn);
+      },
+      dispatchEvent(ev: { type: string; detail?: unknown }) {
+        dispatched.push({ type: ev.type, detail: ev.detail });
+        for (const fn of listeners.get(ev.type) ?? []) {
+          fn(ev as unknown as Event);
+        }
+        return true;
+      },
+    } as unknown as Document;
+
+    let directorMuted = false;
+    let setMutedCalls = 0;
+    let directorMono = false;
+    const bridge: AudioDirectorBridgeLike = {
+      get muted() {
+        return directorMuted;
+      },
+      setMuted(next) {
+        setMutedCalls += 1;
+        directorMuted = next;
+        // Mirrors real apps/web/src/audio-director/boot.ts synchronously emitting status on setMuted().
+        doc.dispatchEvent({
+          type: AUDIO_DIRECTOR_STATUS_EVENT_NAME,
+          detail: { muted: next },
+        } as unknown as Event);
+      },
+      director: {
+        setMasterVolume() {},
+        setCategoryGain() {},
+        setMono(m) {
+          directorMono = m;
+        },
+      },
+    };
+
+    const spec = ringSpecFromName('amber-hollow', { ringClass: 'tuned' }).spec;
+    const ctrl = attachSoundMixer({ spec } as unknown as App, {
+      doc,
+      win: null,
+      storage,
+      resolveDirector: () => bridge,
+      mountHud: false,
+    });
+
+    // Initial sync did not redundantly call setMuted (both false)
+    expect(setMutedCalls).toBe(0);
+
+    // Toggling mute calls setMuted exactly once with zero recursion!
+    ctrl.setMuted(true);
+    expect(setMutedCalls).toBe(1);
+    expect(directorMuted).toBe(true);
+
+    // Dragging a volume slider must NOT re-call bridge.setMuted (zero spurious caption cues)
+    ctrl.setChannel('music', 0.5);
+    expect(setMutedCalls).toBe(1);
+
+    // Hydrating a11y-settings via detail.preferences.monoAudio updates mixer + director cleanly
+    doc.dispatchEvent({
+      type: A11Y_SETTINGS_EVENT_NAME,
+      detail: { preferences: { monoAudio: true } },
+    } as unknown as Event);
+    expect(ctrl.getState().mono).toBe(true);
+    expect(directorMono).toBe(true);
+
+    // Live a11y-settings-change via detail.monoAudio updates mixer cleanly
+    doc.dispatchEvent({
+      type: A11Y_SETTINGS_CHANGE_EVENT_NAME,
+      detail: { monoAudio: false },
+    } as unknown as Event);
+    expect(ctrl.getState().mono).toBe(false);
+    expect(directorMono).toBe(false);
+
+    // Toggling mono from mixer dispatches { monoAudio: true } on A11Y_SETTINGS_CHANGE_EVENT_NAME
+    ctrl.setMono(true);
+    expect(
+      dispatched.some(
+        (d) =>
+          d.type === A11Y_SETTINGS_CHANGE_EVENT_NAME &&
+          (d.detail as { monoAudio?: unknown })?.monoAudio === true,
+      ),
+    ).toBe(true);
+
+    ctrl.stop();
+    expect(listeners.get(A11Y_SETTINGS_EVENT_NAME)?.size ?? 0).toBe(0);
+    expect(listeners.get(A11Y_SETTINGS_CHANGE_EVENT_NAME)?.size ?? 0).toBe(0);
+    expect(listeners.get(AUDIO_DIRECTOR_STATUS_EVENT_NAME)?.size ?? 0).toBe(0);
   });
 
   it('guards collision-free Alt+Shift+4 against bare Digit4, Shift+4, modifiers, IME, inputs, modals & Clean View', () => {

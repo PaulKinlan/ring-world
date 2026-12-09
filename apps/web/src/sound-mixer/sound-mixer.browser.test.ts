@@ -84,13 +84,18 @@ describe('sound-mixer (Chromium)', () => {
         4.5,
       );
 
-      // 5 sliders present + mono switch dispatches a11y-settings-change
+      // 5 sliders present with linked labels + mono switch dispatches monoAudio on a11y-settings-change
       const ranges = panel?.querySelectorAll('input[type="range"]') ?? [];
+      const labels = panel?.querySelectorAll('label.aw-sm-row-label') ?? [];
       expect(ranges.length).toBe(5);
+      expect(labels.length).toBe(5);
+      for (let i = 0; i < 5; i++) {
+        expect((labels[i] as HTMLLabelElement).htmlFor).toBe((ranges[i] as HTMLInputElement).id);
+      }
       const monoSwitch = panel?.querySelector('[role="switch"]') as HTMLButtonElement | null;
       monoSwitch?.click();
       expect(ctrl.getState().mono).toBe(true);
-      expect(a11yPatches.some((p) => p.mono === true)).toBe(true);
+      expect(a11yPatches.some((p) => p.monoAudio === true)).toBe(true);
 
       // Clean View hides the HUD
       document.documentElement.classList.add('aw-clean');

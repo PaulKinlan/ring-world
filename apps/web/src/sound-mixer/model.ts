@@ -61,6 +61,7 @@ export interface AcousticEnvironmentBadge {
 
 /** Structural bridge to `window.__arcwardAudioDirector` (avoids eager `@arcward/audio` import). */
 export interface AudioDirectorBridgeLike {
+  readonly muted?: boolean;
   setMuted?(muted: boolean): void;
   readonly director?: {
     setMasterVolume?(volume: number): void;
@@ -158,6 +159,7 @@ export function classifyAcousticEnvironment(
 export function applyMixerToDirector(
   state: SoundMixerState,
   bridge: AudioDirectorBridgeLike | null | undefined,
+  opts: { readonly syncMuted?: boolean } = {},
 ): boolean {
   if (!bridge || typeof bridge !== 'object') return false;
   let applied = false;
@@ -183,12 +185,17 @@ export function applyMixerToDirector(
         applied = true;
       }
     }
-    if (typeof bridge.setMuted === 'function') {
-      bridge.setMuted(state.muted);
-      applied = true;
-    } else if (typeof dir?.setMuted === 'function') {
-      dir.setMuted(state.muted);
-      applied = true;
+    const shouldSyncMute =
+      opts.syncMuted !== false &&
+      (typeof bridge.muted !== 'boolean' || bridge.muted !== state.muted);
+    if (shouldSyncMute) {
+      if (typeof bridge.setMuted === 'function') {
+        bridge.setMuted(state.muted);
+        applied = true;
+      } else if (typeof dir?.setMuted === 'function') {
+        dir.setMuted(state.muted);
+        applied = true;
+      }
     }
   } catch {
     // Isolate audio backend exceptions from UI state.
