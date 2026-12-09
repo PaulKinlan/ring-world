@@ -543,13 +543,26 @@ export function startApp(opts: AppOptions): App {
     const linkFlags = address.flags.length > 0 ? address.flags : [...parseFlags(search)];
     const resolvedFlags = [...new Set([...linkFlags, ...(opts.workerFlags ?? [])])];
     const classAtmosphere = resolvedFlags.includes(CLASS_ATMOSPHERE_FLAG);
+    // Pluggable world generator IDs (`archipelago-v1`, `canyon-rift-v1`, `alpine-fjord-v1`,
+    // `terraced-garden-v1`, `oneill-*-v1`, `ring-v1`) begin with a letter, whereas numeric
+    // schema versions (`1`, `1-dev`, `2`) begin with a digit. Forward pluggable IDs from
+    // `?gen=` into `RingOverrides.generator` so URL & World Lab launches render them live.
+    const urlGenerator =
+      address.overrides.generator === undefined &&
+      typeof address.gen === 'string' &&
+      /^[a-z][a-z0-9-]*$/i.test(address.gen)
+        ? address.gen.toLowerCase()
+        : undefined;
+    const ringOverrides = urlGenerator
+      ? { ...address.overrides, generator: urlGenerator }
+      : address.overrides;
     const { spec, corrected } = buildRing(
       address.ring,
-      address.overrides,
+      ringOverrides,
       classAtmosphere ? { classAtmosphere: true } : undefined,
     );
     let a: WorldAddress = { ...address, overrides: corrected };
-    if (a.gen === spec.gen) delete a.gen;
+    if (a.gen === spec.gen || a.gen === 'ring-v1') delete a.gen;
     let p = placeFromAddress(spec, a);
     if (!p) {
       show(
