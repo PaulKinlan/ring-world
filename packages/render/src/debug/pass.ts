@@ -129,7 +129,6 @@ class DebugGridPass implements RenderPass {
   async init(device: GPUDevice, _ring: RingSpec): Promise<void> {
     this.destroy();
     const token = ++this.#initToken;
-    this.#device = device;
     const layout = device.createBindGroupLayout({
       label: 'debug grid',
       entries: [
@@ -137,7 +136,6 @@ class DebugGridPass implements RenderPass {
         { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
       ],
     });
-    this.#layout = layout;
     const module = device.createShaderModule({ label: 'debug grid', code: DEBUG_GRID_WGSL });
     const pipeline = await device.createRenderPipelineAsync({
       label: 'debug grid',
@@ -148,12 +146,21 @@ class DebugGridPass implements RenderPass {
       depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'greater' },
     });
     if (this.#initToken !== token) return;
+    let params: GPUBuffer;
+    try {
+      params = device.createBuffer({
+        label: 'debug grid params',
+        size: 16,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+    } catch (err) {
+      if (this.#initToken === token) this.destroy();
+      throw err;
+    }
+    this.#device = device;
+    this.#layout = layout;
     this.#pipeline = pipeline;
-    this.#params = device.createBuffer({
-      label: 'debug grid params',
-      size: 16,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
+    this.#params = params;
   }
 
   setRing(_ring: RingSpec): void {}
@@ -161,6 +168,20 @@ class DebugGridPass implements RenderPass {
   encode(ctx: FrameContext): void {
     const device = this.#device;
     if (!device || !this.#pipeline || !this.#layout || !this.#params) return;
+    // In float64 here, so the shader sees only small numbers.
+    const C = ctx.ring.circumferenceM;
+    const absS = ctx.origin.absS;
+    const u = ctx.origin.u;
+    const h = ctx.origin.h;
+    if (
+      !Number.isFinite(C) ||
+      !(C > 0) ||
+      !Number.isFinite(absS) ||
+      !Number.isFinite(u) ||
+      !Number.isFinite(h)
+    ) {
+      return;
+    }
     if (this.#boundTo !== ctx.frameUniforms) {
       this.#bindGroup = device.createBindGroup({
         label: 'debug grid',
@@ -172,16 +193,13 @@ class DebugGridPass implements RenderPass {
       });
       this.#boundTo = ctx.frameUniforms;
     }
-    // In float64 here, so the shader sees only small numbers.
-    const C = ctx.ring.circumferenceM;
-    const absS = ctx.origin.absS;
     const d = this.#data;
     d[0] = absS - Math.floor(absS / 1000) * 1000;
-    let toZero = (C - absS) % C;
+    let toZero = (((C - absS) % C) + C) % C;
     if (toZero > C / 2) toZero -= C;
     d[1] = toZero;
-    d[2] = ctx.origin.u;
-    d[3] = ctx.origin.h;
+    d[2] = u;
+    d[3] = h;
     device.queue.writeBuffer(this.#params, 0, d);
     this.#color.view = ctx.colorView;
     this.#depth.view = ctx.depthView;

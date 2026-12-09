@@ -257,4 +257,126 @@ describe('shader-debug pure math', () => {
       (globalThis as { GPUMapMode?: unknown }).GPUMapMode = prevMap;
     }
   });
+
+  it('cleans up partial GPU resources on OOM in ShaderDebugPass.init and ShaderDebugProbeSampler (#896)', async () => {
+    const prevStage = globalThis.GPUShaderStage;
+    const prevUsage = globalThis.GPUBufferUsage;
+    const prevMap = globalThis.GPUMapMode;
+    (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage = { FRAGMENT: 2, COMPUTE: 4 };
+    (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = {
+      UNIFORM: 0x40,
+      COPY_DST: 0x08,
+      STORAGE: 0x80,
+      COPY_SRC: 0x04,
+      MAP_READ: 0x01,
+    };
+    (globalThis as { GPUMapMode?: unknown }).GPUMapMode = { READ: 1 };
+    try {
+      // 1. ShaderDebugPass.init() rolls back half-initialized state when params buffer throws.
+      const failingPassDevice = {
+        createBindGroupLayout: () => ({}),
+        createShaderModule: () => ({}),
+        createPipelineLayout: () => ({}),
+        createRenderPipelineAsync: () => Promise.resolve({} as GPURenderPipeline),
+        createBuffer: () => {
+          throw new Error('OOM on shader-debug params');
+        },
+        createBindGroup: () => {
+          throw new Error('must not be called after failed init');
+        },
+        queue: { writeBuffer() {} },
+      } as unknown as GPUDevice;
+      const pass = new ShaderDebugPass();
+      await expect(pass.init(failingPassDevice, {} as RingSpec)).rejects.toThrow(
+        'OOM on shader-debug params',
+      );
+      // encode() stays a clean no-op after failed init.
+      let renderPasses = 0;
+      pass.encode({
+        encoder: {
+          beginRenderPass() {
+            renderPasses++;
+            return {} as GPURenderPassEncoder;
+          },
+        } as unknown as GPUCommandEncoder,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+      } as unknown as Parameters<ShaderDebugPass['encode']>[0]);
+      expect(renderPasses).toBe(0);
+      pass.destroy();
+
+      // 2. ShaderDebugProbeSampler destroys partial buffers on OOM, resolves pending to null,
+      //    clears #device so a subsequent probe retries cleanly and succeeds!
+      const created: Array<{ label: string; destroyed: boolean }> = [];
+      let failThirdBuffer = true;
+      let createCount = 0;
+      const readData = new Float32Array([3, 4, 0, 0.05, 0, 0, 1, 1]);
+      const mockDevice = {
+        createBindGroupLayout: () => ({}),
+        createShaderModule: () => ({}),
+        createPipelineLayout: () => ({}),
+        createComputePipeline: () => ({}),
+        createBindGroup: () => ({}),
+        createBuffer: (desc: { label?: string }) => {
+          createCount++;
+          if (failThirdBuffer && createCount === 3) {
+            throw new Error('OOM on probe read buffer');
+          }
+          const rec = { label: desc.label ?? 'buf', destroyed: false };
+          created.push(rec);
+          return {
+            mapState: 'unmapped' as 'unmapped' | 'mapped',
+            mapAsync() {
+              this.mapState = 'mapped';
+              return Promise.resolve();
+            },
+            getMappedRange: () => readData.buffer,
+            unmap() {
+              this.mapState = 'unmapped';
+            },
+            destroy() {
+              rec.destroyed = true;
+            },
+          };
+        },
+        queue: {
+          writeBuffer() {},
+          onSubmittedWorkDone: () => Promise.resolve(),
+        },
+      } as unknown as GPUDevice;
+      const mockEncoder = {
+        beginComputePass: () => ({
+          setPipeline() {},
+          setBindGroup() {},
+          dispatchWorkgroups() {},
+          end() {},
+        }),
+        copyBufferToBuffer() {},
+      } as unknown as GPUCommandEncoder;
+
+      const sampler = new ShaderDebugProbeSampler();
+      const failedProbe = sampler.request(0.5, 0.5);
+      sampler.encode(mockDevice, mockEncoder, {} as GPUBuffer, {} as GPUTextureView);
+      expect(await failedProbe).toBeNull();
+      expect(created).toHaveLength(2);
+      expect(created.every((b) => b.destroyed)).toBe(true);
+      expect(sampler.hasPending).toBe(false);
+
+      // Recovery on the exact same device instance: #device was cleared, so next encode re-inits.
+      failThirdBuffer = false;
+      const recoveredProbe = sampler.request(0.25, 0.75);
+      sampler.encode(mockDevice, mockEncoder, {} as GPUBuffer, {} as GPUTextureView);
+      const result = await recoveredProbe;
+      expect(result).not.toBeNull();
+      expect(result?.distanceM).toBeCloseTo(5, 5);
+      expect(result?.worldPos).toEqual([3, 4, 0]);
+      sampler.destroy();
+      expect(created.every((b) => b.destroyed)).toBe(true);
+    } finally {
+      (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage = prevStage;
+      (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = prevUsage;
+      (globalThis as { GPUMapMode?: unknown }).GPUMapMode = prevMap;
+    }
+  });
 });
