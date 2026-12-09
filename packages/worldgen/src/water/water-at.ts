@@ -17,6 +17,9 @@ const KIND_BY_ID: readonly WaterKind[] = (() => {
  * For `'none'`, `surfaceM` is not meaningful (NaN).
  */
 export function createWater(ctx: RingContext): Water {
+  if (!ctx || typeof ctx !== 'object') {
+    throw new RangeError('createWater: invalid RingContext');
+  }
   const info = emptyWaterInfo();
   const dry = (): WaterSample => ({
     kind: 'none',
@@ -30,13 +33,15 @@ export function createWater(ctx: RingContext): Water {
       if (!Number.isFinite(ts0) || !Number.isFinite(s) || !Number.isFinite(u)) return dry();
       const ground = groundAndWaterAt(ctx, ts0, s, u, info);
       const kind = KIND_BY_ID[info.kind] ?? 'none';
-      if (kind === 'none') return dry();
+      if (kind === 'none' || !Number.isFinite(ground) || !Number.isFinite(info.surfaceM)) {
+        return dry();
+      }
       return {
         kind,
         surfaceM: info.surfaceM,
-        depthM: info.surfaceM - ground,
-        flowS: info.flowS,
-        flowU: info.flowU,
+        depthM: Math.max(0, info.surfaceM - ground),
+        flowS: Number.isFinite(info.flowS) ? info.flowS : 0,
+        flowU: Number.isFinite(info.flowU) ? info.flowU : 0,
       };
     },
   };

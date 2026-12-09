@@ -14,11 +14,13 @@ import {
   bankPlateauM,
   clearProvinceCarveCache,
   type ProvinceCarve,
+  prepareProvince,
   provinceCarve,
   SEG_DRY,
   SEG_FADE_IN,
   SEG_FADE_OUT,
 } from './prepare.ts';
+import { gullyDepth } from './streams.ts';
 import {
   carveInSet,
   carvePoint,
@@ -510,6 +512,80 @@ describe('carving to the rivers', () => {
     expect(infoHighFirst.kind).toBe(WATER_KIND_IDS.lake);
     expect(infoLowFirst.surfaceM).toBe(120);
     expect(infoHighFirst.surfaceM).toBe(120);
+  });
+
+  it('guards nullish/degenerate contexts, gullyDepth invalid dir/NaN, bankPlateauM NaN, and stale point cache on throw', () => {
+    const smallCtx = ctxFor('amber-reach', 'small');
+
+    // createWater validates ctx eagerly.
+    expect(() => createWater(null as unknown as RingContext)).toThrow(RangeError);
+
+    // bankPlateauM guards NaN/negative/Infinity.
+    expect(bankPlateauM(Number.NaN)).toBe(1);
+    expect(bankPlateauM(Number.NEGATIVE_INFINITY)).toBe(1);
+
+    // prepareProvince & provinceCarve validate nullish/malformed inputs with RangeError.
+    expect(() =>
+      prepareProvince(
+        null as unknown as RingContext,
+        null as unknown as Parameters<typeof prepareProvince>[1],
+      ),
+    ).toThrow(RangeError);
+    expect(() => provinceCarve(null as unknown as RingContext, 0)).toThrow(RangeError);
+    expect(() => provinceCarve(smallCtx, Number.NaN)).toThrow(RangeError);
+
+    // gullyDepth returns 0 on out-of-range dir (255, -1, 8, NaN), non-finite rs/ru, and degenerate carve.
+    const p = provinceOf(smallCtx);
+    expect(gullyDepth(p, 0, 255, 100, 100)).toBe(0);
+    expect(gullyDepth(p, 0, -1, 100, 100)).toBe(0);
+    expect(gullyDepth(p, 0, 8, 100, 100)).toBe(0);
+    expect(gullyDepth(p, 0, Number.NaN, 100, 100)).toBe(0);
+    expect(gullyDepth(p, 0, 0, Number.NaN, 100)).toBe(0);
+    expect(gullyDepth(p, 0, 0, 100, Number.POSITIVE_INFINITY)).toBe(0);
+    expect(gullyDepth(null as unknown as ProvinceCarve, 0, 0, 100, 100)).toBe(0);
+
+    // gatherRegion, carveInSet, and carvePoint guard nullish ctx/set and degenerate circumferenceM.
+    const set = createCarveSet();
+    expect(() => gatherRegion(null as unknown as RingContext, 0, 32, 0, 64, set)).not.toThrow();
+    expect(set.provinces.length).toBe(0);
+    expect(() => gatherRegion(smallCtx, 0, 32, 0, 64, null as unknown as typeof set)).not.toThrow();
+    const zeroRingCtx = {
+      ...smallCtx,
+      spec: { ...smallCtx.spec, circumferenceM: 0 },
+    } as RingContext;
+    gatherRegion(zeroRingCtx, 0, 32, 0, 64, set);
+    expect(set.provinces.length).toBe(0);
+
+    const info = emptyWaterInfo();
+    expect(carveInSet(null as unknown as typeof set, 0, 0, 42, true, info)).toBe(42);
+    expect(info.kind).toBe(WATER_KIND_IDS.none);
+    expect(carvePoint(null as unknown as RingContext, 0, 0, 0, 42, true, info)).toBe(42);
+    expect(info.kind).toBe(WATER_KIND_IDS.none);
+
+    // A throw inside gatherRegion must not leave the prior pointSet cache key aliasing a wiped set.
+    resetPointCache();
+    let wetSeg = -1;
+    for (let i = 0; i < p.count; i++) {
+      if (((p.flags[i] as number) & (SEG_DRY | SEG_FADE_IN | SEG_FADE_OUT)) === 0) {
+        wetSeg = i;
+        break;
+      }
+    }
+    expect(wetSeg).toBeGreaterThanOrEqual(0);
+    const [rs, ru] = onSegment(p, wetSeg, 0.5, 0);
+    const at = placeOf(smallCtx, p, rs, ru);
+    const base = evalBaseHeightNormalised(smallCtx, at.ts0, at.s, at.u, 6);
+    const beforeH = carvePoint(smallCtx, at.ts0, at.s, at.u, base, true, emptyWaterInfo());
+    const throwingCtx = {
+      get spec() {
+        throw new Error('transient spec error');
+      },
+    } as unknown as RingContext;
+    expect(() => carvePoint(throwingCtx, 0, 0, 0, 10, true, emptyWaterInfo())).toThrow(
+      'transient spec error',
+    );
+    const afterH = carvePoint(smallCtx, at.ts0, at.s, at.u, base, true, emptyWaterInfo());
+    expect(afterH).toBe(beforeH);
   });
 });
 
