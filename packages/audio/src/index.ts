@@ -32,6 +32,26 @@ export {
   AmbienceVoice,
 } from './ambience/voice.ts';
 export {
+  type BuildingAudioHandle,
+  type BuildingAudioStats,
+  type StartBuildingAudioOptions,
+  startBuildingAudio,
+} from './building/start.ts';
+export {
+  AUDIO_BUILDING_FLAG,
+  BUDGET_BUILDING_AUDIO_BLOCK_MS,
+  BUILDING_PART_AUDIO_KINDS,
+  type BuildingAudioCueEvent,
+  type BuildingAudioParams,
+  type BuildingAudioTriggerAction,
+  type BuildingPartAudioKind,
+  emptyBuildingAudioParams,
+  formatBuildingCue,
+  mergeBuildingAudioParams,
+  sanitizeBuildingAudioParams,
+} from './building/types.ts';
+export { BuildingVoice } from './building/voice.ts';
+export {
   CHIME_MATERIALS,
   CHIME_MIN_WIND_STRENGTH,
   CHIME_SCALES,

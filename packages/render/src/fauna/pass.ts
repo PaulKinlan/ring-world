@@ -365,19 +365,38 @@ export class FaunaPass implements RenderPass {
       this.stats.lastBindGroupRebuilds++;
     }
 
-    const shared = (ctx as HifiFrameContext).sharedColorPass;
-    const coalesced = Boolean(shared?.hasDepth);
-    let pass: GPURenderPassEncoder;
-    if (coalesced && shared) {
-      pass = shared.encoder;
-    } else {
-      this.#colorAttachment.view = ctx.colorView;
-      this.#depthAttachment.view = ctx.depthView;
-      pass = ctx.encoder.beginRenderPass(this.#passDesc);
-    }
-
+    const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx.sharedColorPass;
+    // When M1.5 prepass ran, the coalesced opaque color pass (Terrain/Trees/GroundCover)
+    // is opened with `depthReadOnly: true`. FaunaPass does not write prepass depth and needs
+    // `depthWriteEnabled: true` for self-occlusion and downstream water/SSR depth, so it must
+    // open its own writable-depth pass (flushing the read-only shared pass) rather than binding
+    // a depth-writing pipeline into a read-only-depth sharedColorPass.
+    const coalesced = Boolean(shared?.hasDepth && hifiCtx.prepassRan !== true);
+    this.#shadows.flush();
+    let pass: GPURenderPassEncoder | null = null;
     let draws = 0;
     try {
+      if (coalesced && shared) {
+        pass = shared.encoder;
+        const rawW = hifiCtx.targets?.internalWidth ?? ctx.width;
+        const rawH = hifiCtx.targets?.internalHeight ?? ctx.height;
+        const fbW = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
+        const fbH = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
+        if (fbW > 0 && fbH > 0) {
+          if (typeof pass.setViewport === 'function') {
+            pass.setViewport(0, 0, fbW, fbH, 0, 1);
+          }
+          if (typeof pass.setScissorRect === 'function') {
+            pass.setScissorRect(0, 0, fbW, fbH);
+          }
+        }
+      } else {
+        this.#colorAttachment.view = ctx.colorView;
+        this.#depthAttachment.view = ctx.depthView;
+        pass = ctx.encoder.beginRenderPass(this.#passDesc);
+      }
+
       pass.setPipeline(this.#pipeline);
       pass.setBindGroup(0, this.#bindGroup);
       pass.setBindGroup(1, this.#shadows.bindGroup);
@@ -402,7 +421,11 @@ export class FaunaPass implements RenderPass {
       }
     } finally {
       if (!coalesced) {
-        pass.end();
+        if (pass) {
+          pass.end();
+        }
+        this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+        this.#depthAttachment.view = undefined as unknown as GPUTextureView;
       }
     }
 
@@ -434,6 +457,8 @@ export class FaunaPass implements RenderPass {
     this.#shadows = null;
     this.#ambient?.release();
     this.#ambient = null;
+    this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    this.#depthAttachment.view = undefined as unknown as GPUTextureView;
   }
 }
 
