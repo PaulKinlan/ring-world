@@ -1,9 +1,10 @@
 import { measureBudget } from '@arcward/perfkit';
-import { ringSpecFromName } from '@arcward/ringspec';
+import { ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { ECOLOGY_Q_MAX } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import { attachEcologyHud, ECOLOGY_HUD_EVENT, shouldIgnoreEcologyHotkey } from './boot.ts';
+import type { EcologyPortPayload } from './render-bridge.ts';
 
 function makeFakeApp(initialName = 'amber-arc') {
   let spec = ringSpecFromName(initialName).spec;
@@ -188,5 +189,81 @@ describe('ecology/boot (#1261)', () => {
     ctrl.stop();
     // Budget 0.5 ms/poll; fails only at 10x (5.0 ms) per AGENTS.md rule 9.
     expect(perPollMs).toBeLessThan(5.0);
+  });
+
+  it('streams sanitized ecology vitality & reducedMotion updates across MessagePort and clears on ring swap & stop()', async () => {
+    const { app, swapRing } = makeFakeApp('verdant-halo');
+    const channel = new MessageChannel();
+    const received: EcologyPortPayload[] = [];
+    channel.port2.addEventListener('message', (ev: MessageEvent) => {
+      received.push(ev.data as EcologyPortPayload);
+    });
+    channel.port2.start();
+
+    let motionListener: ((ev: MediaQueryListEvent) => void) | null = null;
+    const fakeWin = {
+      matchMedia: () => ({
+        matches: true,
+        addEventListener: (_t: string, fn: (ev: MediaQueryListEvent) => void) => {
+          motionListener = fn;
+        },
+        removeEventListener: (_t: string, fn: (ev: MediaQueryListEvent) => void) => {
+          if (motionListener === fn) motionListener = null;
+        },
+      }),
+      addEventListener() {},
+      removeEventListener() {},
+      dispatchEvent() {
+        return true;
+      },
+    } as unknown as Window;
+
+    const ctrl = attachEcologyHud(app, {
+      win: fakeWin,
+      intervalMs: 0,
+      maxCells: 128,
+      warmupSteps: 2,
+      colsPerPoll: 4,
+      renderPort: channel.port1,
+    });
+
+    await new Promise((r) => setTimeout(r, 25));
+    expect(received.length).toBeGreaterThanOrEqual(1);
+    const first = received[0];
+    expect(first?.type).toBe('setState');
+    if (first?.type === 'setState') {
+      expect(first.reducedMotion).toBe(true);
+      expect(Number.isFinite(first.state.totalProducer)).toBe(true);
+    }
+
+    // Reduced-motion media query flip propagates immediately.
+    const fireMotion = motionListener as ((ev: MediaQueryListEvent) => void) | null;
+    fireMotion?.({ matches: false } as MediaQueryListEvent);
+    await new Promise((r) => setTimeout(r, 25));
+    const toggled = received.at(-1);
+    expect(toggled?.type).toBe('setState');
+    if (toggled?.type === 'setState') {
+      expect(toggled.reducedMotion).toBe(false);
+    }
+
+    // Ring hot-swap clears prior ring state before streaming the new ring.
+    const oldKey = ringKey(app.spec as NonNullable<App['spec']>);
+    swapRing('lapis-reef');
+    await new Promise((r) => setTimeout(r, 25));
+    expect(received.some((m) => m.type === 'clear' && m.ringKey === oldKey && !m.deactivate)).toBe(
+      true,
+    );
+    const afterSwap = received.at(-1);
+    expect(afterSwap?.type).toBe('setState');
+    if (afterSwap?.type === 'setState') {
+      expect(afterSwap.ringKey).toBe(ringKey(app.spec as NonNullable<App['spec']>));
+    }
+
+    // Teardown clears and deactivates the render pass cleanly.
+    ctrl.stop();
+    await new Promise((r) => setTimeout(r, 25));
+    expect(received.at(-1)).toEqual({ type: 'clear', deactivate: true });
+    expect(motionListener).toBeNull();
+    channel.port2.close();
   });
 });

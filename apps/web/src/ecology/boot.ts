@@ -24,6 +24,7 @@ import {
 } from '@arcward/worldgen';
 import type { App, AppRingUpdate } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
+import { createEcologyRenderSender, type EcologyRenderSender } from './render-bridge.ts';
 
 /** CustomEvent name dispatched whenever the local ecology readout updates. */
 export const ECOLOGY_HUD_EVENT = 'arcward:ecology';
@@ -76,6 +77,10 @@ export interface AttachEcologyHudOptions {
   readonly warmupSteps?: number;
   readonly colsPerPoll?: number;
   readonly initialVisible?: boolean;
+  /** Dedicated `MessagePort` transferred into the render worker (`configure` hook). */
+  readonly renderPort?: MessagePort | null;
+  /** Explicit override for reduced-motion drift/pulse modulation in `EcologyPass`. */
+  readonly reducedMotion?: boolean;
 }
 
 /**
@@ -163,6 +168,15 @@ export function attachEcologyHud(
   const maxCells = opts.maxCells ?? ECOLOGY_HUD_MAX_CELLS;
   const warmupSteps = opts.warmupSteps ?? 4;
   const colsPerPoll = Math.max(1, Math.floor(opts.colsPerPoll ?? ECOLOGY_HUD_COLS_PER_POLL));
+  const renderSender: EcologyRenderSender | null = opts.renderPort
+    ? createEcologyRenderSender(opts.renderPort)
+    : null;
+  const motionQuery =
+    opts.reducedMotion === undefined && typeof win?.matchMedia === 'function'
+      ? win.matchMedia('(prefers-reduced-motion: reduce)')
+      : null;
+  let reducedMotion =
+    opts.reducedMotion !== undefined ? Boolean(opts.reducedMotion) : Boolean(motionQuery?.matches);
 
   let stopped = false;
   let visible = opts.initialVisible ?? true;
@@ -327,6 +341,20 @@ export function attachEcologyHud(
     };
 
     updateDom(snap);
+    if (renderSender) {
+      renderSender.send(
+        snap.ringKey,
+        {
+          totalProducer: snap.totalProducer,
+          totalConsumer: snap.totalConsumer,
+          damage: snap.damage,
+          growthScale: snap.growthScale,
+          wetnessScale: snap.wetnessScale,
+          seasonPhaseDeg: snap.seasonPhaseDeg,
+        },
+        reducedMotion,
+      );
+    }
     if (win && typeof CustomEvent !== 'undefined') {
       win.dispatchEvent(new CustomEvent<EcologyHudSnapshot>(ECOLOGY_HUD_EVENT, { detail: snap }));
     }
@@ -462,8 +490,20 @@ export function attachEcologyHud(
   };
   win?.addEventListener('keydown', onKeyDown);
 
+  const onMotionChange = (ev: MediaQueryListEvent): void => {
+    reducedMotion = Boolean(ev.matches);
+    sampleNow();
+  };
+  if (motionQuery && typeof motionQuery.addEventListener === 'function') {
+    motionQuery.addEventListener('change', onMotionChange);
+  }
+
   const unsubRing = app.onRingChange?.((next: AppRingUpdate) => {
     if (stopped) return;
+    const prevKey = grid?.ringKey;
+    if (prevKey !== undefined) {
+      renderSender?.clear(prevKey, false);
+    }
     initGridFor(next.spec);
     sampleNow();
   });
@@ -490,6 +530,9 @@ export function attachEcologyHud(
       stopped = true;
       if (timer !== null) clearInterval(timer);
       win?.removeEventListener('keydown', onKeyDown);
+      if (motionQuery && typeof motionQuery.removeEventListener === 'function') {
+        motionQuery.removeEventListener('change', onMotionChange);
+      }
       unsubRing?.();
       shellObserver?.disconnect();
       shellObserver = null;
@@ -497,6 +540,10 @@ export function attachEcologyHud(
       rootEl = null;
       grid = null;
       pendingDamage = null;
+      if (renderSender) {
+        renderSender.clear(undefined, true);
+        renderSender.close();
+      }
     },
   };
 }
