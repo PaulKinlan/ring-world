@@ -7,7 +7,7 @@ import { stepWorld } from '../core/sim.ts';
 import { discoverSystems } from '../core/systems.ts';
 import { input } from '../core/test-fixtures.ts';
 import { createWorld, setRing } from '../core/world.ts';
-import { intersectRingArch, sectorNameAt, viewDirection } from './arch.ts';
+import { intersectRingArch, sectorCoordsAt, sectorNameAt, viewDirection } from './arch.ts';
 import {
   findRepairableRelayNear,
   getArtificialRepairedMask,
@@ -330,5 +330,54 @@ describe('survey pointer — arch geometry & worldgen raycast', () => {
         { v: 1, type: 'artificialRepairs', repairedMask: 1 << targetSeg },
       ]),
     );
+  });
+
+  it('guards non-finite view yaw/pitch/pos, radiusM=NaN/Infinity, and non-finite sectorCoordsAt inputs (#994)', () => {
+    const { spec } = ringSpecFromName('survey-guards-994', presets.small);
+    const ctx = ringContext(spec);
+
+    expect(Number.isFinite(groundSurveyRangeM({ ...spec, radiusM: Number.NaN }))).toBe(true);
+    expect(
+      Number.isFinite(groundSurveyRangeM({ ...spec, radiusM: Number.POSITIVE_INFINITY })),
+    ).toBe(true);
+
+    expect(sectorCoordsAt(spec, Number.NaN, Number.NaN)).toEqual({ i: 0, j: 0 });
+    expect(sectorCoordsAt({ ...spec, circumferenceM: 0 }, 10, 0)).toEqual({ i: 0, j: 0 });
+    expect(decodeSector(sectorNameAt(spec, 0, Number.NaN))).not.toBeNull();
+    expect(decodeSector(sectorNameAt(spec, Number.NaN, 0))).not.toBeNull();
+
+    const dir = viewDirection(0, Math.PI / 4);
+    expect(
+      intersectRingArch(
+        { ...spec, radiusM: Number.POSITIVE_INFINITY },
+        { ts0: 0, s: 0, u: 0, h: 0 },
+        dir,
+      ),
+    ).toBeNull();
+    expect(intersectRingArch(spec, { ts0: 0, s: 0, u: 0, h: 0 }, dir, Number.NaN)).toBeNull();
+
+    let badWaterCalled = false;
+    const spyWater = {
+      waterAt(ts0: number, s: number, u: number) {
+        if (!Number.isFinite(ts0) || !Number.isFinite(s) || !Number.isFinite(u)) {
+          badWaterCalled = true;
+        }
+        return { kind: 'none' as const, surfaceM: Number.NaN, depthM: 0, flowS: 0, flowU: 0 };
+      },
+    };
+    expect(
+      surveyView(ctx, { pos: { ts0: 0, s: 0, u: 0, h: 10 }, yaw: Number.NaN, pitch: 0 }, spyWater),
+    ).toEqual({ kind: 'sky' });
+    expect(
+      surveyView(ctx, { pos: { ts0: 0, s: 0, u: 0, h: 10 }, yaw: 0, pitch: Number.NaN }, spyWater),
+    ).toEqual({ kind: 'sky' });
+    expect(
+      surveyView(
+        ctx,
+        { pos: { ts0: Number.NaN, s: 0, u: 0, h: 10 }, yaw: 0, pitch: -0.5 },
+        spyWater,
+      ),
+    ).toEqual({ kind: 'sky' });
+    expect(badWaterCalled).toBe(false);
   });
 });
