@@ -6,12 +6,14 @@ import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it, vi } from 'vitest';
 import { ringContext } from '../context/ring-context.ts';
 import { heightAt } from '../terrain/layers.ts';
+import { sampleDensityAt, sampleVolumeInto } from './field.ts';
 import {
   createVolumeStore,
   encodeVolumeChunk,
   groundWithVolume,
   raycastVolume,
   VOLUME_CHUNK_CELL_COUNT,
+  type VolumeSample,
 } from './index.ts';
 
 describe('volume guards & long-sweep bounds (#656)', () => {
@@ -182,5 +184,168 @@ describe('volume guards & long-sweep bounds (#656)', () => {
       `sweepCapsule extreme displacement + probe cap: best ${m.ms.toFixed(2)} ms, ${m.normalisedMs.toFixed(2)} ms after runner factor ${m.runnerFactor.toFixed(2)}`,
     );
     expect(m.normalisedMs).toBeLessThan(1000);
+  });
+
+  it('keeps sampleDensityAt bit-exact with sampleVolumeInto and bounds diagonal edited sweeps (#1085)', async () => {
+    const ctx = ringContext(ringSpecFromName('amber-hollow', presets.bishop).spec);
+    const store = createVolumeStore(ctx);
+    const h0 = heightAt(ctx, 0, 8, 0);
+    const hSeam = heightAt(ctx, 0, 0, 0);
+
+    // Floating fill, dug pit, and seam-straddling fill to cover every blend/clamp branch.
+    store.applyBrush({
+      kind: 'fill',
+      centre: { ts0: 0, s: 8, u: 0, h: h0 + 20 },
+      radiusM: 2.5,
+      material: ctx.materialIds.rock,
+    });
+    store.applyBrush({
+      kind: 'dig',
+      centre: { ts0: 0, s: 12, u: 0, h: h0 - 1 },
+      radiusM: 4,
+    });
+    store.applyBrush({
+      kind: 'fill',
+      centre: { ts0: 0, s: 0, u: 0, h: hSeam + 15 },
+      radiusM: 2,
+      material: ctx.materialIds.sand,
+    });
+
+    const out: VolumeSample = { densityM: 0, material: 0 };
+    const probes: readonly [number, number, number, number][] = [
+      [0, 8.25, 0.3, h0 + 20], // inside floating fill
+      [0, 8.25, 0.3, h0 + 22.1], // floating fill surface blend
+      [0, 8.25, 0.3, h0 + 40], // open air above edited column
+      [0, 12.4, -0.2, h0 - 1.5], // inside dug pit cavity
+      [0, 12.4, -0.2, h0 - 5.2], // pit floor blend
+      [0, 12.4, -0.2, h0 - 200], // deep underground / foundation clamp
+      [ctx.tilesAround0 - 1, 63.6, 0.1, hSeam + 15.2], // ts0 = 0 seam wrap edited
+      [0, 0.25, -0.1, hSeam + 14.5], // ts0 = 0 seam wrap edited (+s side)
+      [0, 50.5, 40.5, h0 + 10], // untouched column far from edits
+      [0, 50.5, 40.5, h0 - 3], // untouched ground
+    ];
+    for (const [ts0, s, u, h] of probes) {
+      const full = sampleVolumeInto(ctx, store, ts0, s, u, h, out).densityM;
+      const fast = sampleDensityAt(ctx, store, ts0, s, u, h);
+      const fastKnown = sampleDensityAt(ctx, store, ts0, s, u, h, heightAt(ctx, ts0, s, u));
+      expect(fast).toBe(full);
+      expect(fastKnown).toBe(full);
+    }
+
+    // Diagonal sweep changing (curTs0, curS, curU) every step across edited columns stays deterministic and well under 100 ms.
+    const g = groundWithVolume(ctx, store);
+    const diagFrom: RingPos = { ts0: 0, s: 8, u: 0, h: h0 + 25 };
+    const diagTo: RingPos = { ts0: 150, s: 8, u: 10_000, h: h0 + 1e7 };
+    const r1 = g.sweepCapsule(diagFrom, diagTo, 0.35, 1e9);
+    const r2 = g.sweepCapsule(diagFrom, diagTo, 0.35, 1e9);
+    expect(r2).toEqual(r1);
+    expect(Number.isFinite(r1.pos.h)).toBe(true);
+
+    const m = await measureBudget(
+      () => {
+        g.sweepCapsule(diagFrom, diagTo, 0.35, 1e9);
+      },
+      { rounds: 3, warmups: 1 },
+    );
+    console.log(
+      `sweepCapsule diagonal extreme displacement: best ${m.ms.toFixed(2)} ms, ${m.normalisedMs.toFixed(2)} ms after runner factor ${m.runnerFactor.toFixed(2)}`,
+    );
+    // Real budget: < 100 ms; CI allows 10x per AGENTS.md rule 9.
+    expect(m.normalisedMs).toBeLessThan(1000);
+  });
+
+  it('detects capsule collisions within r + GRAD_EPS_M across vertical and lateral chunk borders (#1281)', () => {
+    const ctx = ringContext(ringSpecFromName('amber-hollow', presets.bishop).spec);
+    const store = createVolumeStore(ctx);
+    const h0 = heightAt(ctx, 0, 8, 0);
+    // Pick a 16 m chunk ceiling well above natural ground (> 40 m) so open-air skip applies.
+    const borderH = Math.ceil((h0 + 48) / 16) * 16;
+    const upperCh = Math.floor(borderH / 16);
+
+    // Fill a floating platform whose top reaches borderH - 0.15 m strictly inside chunk upperCh - 1.
+    store.applyBrush({
+      kind: 'fill',
+      centre: { ts0: 0, s: 8, u: 0, h: borderH - 2.15 },
+      radiusM: 2.0,
+      material: ctx.materialIds.rock,
+    });
+    // Ensure upper chunk above borderH has no edited cells (real case when fill sits <= borderH - 0.15).
+    store.deleteChunk({ cs: 0, cu: 0, ch: upperCh });
+    store.deleteChunk({ cs: 0, cu: -1, ch: upperCh });
+    expect(store.getColumnSpan(0, 0)?.maxCh).toBe(upperCh - 1);
+
+    const g = groundWithVolume(ctx, store);
+    // Verify the floating surface sits just below borderH inside chunk upperCh - 1 while
+    // borderH + 0.10 lies in untouched chunk upperCh.
+    const surfH = g.heightAt(0, 8, 0);
+    expect(surfH).toBeGreaterThan(borderH - 1.2);
+    expect(surfH).toBeLessThan(borderH);
+
+    // Descend a capsule (r = 1.25 m) to feet = surfH - 0.25 m -> lowestPh = surfH + 1.0 m > borderH
+    // (chunk upperCh > cachedMaxCh), while the sphere bottom extends 0.25 m into solid rock!
+    const topRes = g.sweepCapsule(
+      { ts0: 0, s: 8, u: 0, h: borderH + 0.5 },
+      { ts0: 0, s: 8, u: 0, h: surfH - 0.25 },
+      1.25,
+      2.5,
+    );
+    expect(topRes.hitNormal).toBeDefined();
+    expect(topRes.pos.h).toBeGreaterThanOrEqual(surfH - 0.05);
+
+    // Lateral chunk border: floating wall inside cs = 1 (s >= 16) well above ground, probed by a
+    // wide capsule (r = 1.25 m) whose centre stays at s = 14.95 m (both floor/ceil in cs = 0).
+    const wallStore = createVolumeStore(ctx);
+    const wallH = Math.ceil((h0 + 48) / 16) * 16 + 8;
+    wallStore.applyBrush({
+      kind: 'fill',
+      centre: { ts0: 0, s: 17.5, u: 0, h: wallH },
+      radiusM: 2.2,
+      material: ctx.materialIds.rock,
+    });
+    // Remove any spilled voxels on cs = 0 so only cs = 1 holds the edited wall.
+    for (const k of wallStore.listEditedChunks()) {
+      if (k.cs !== 1) wallStore.deleteChunk(k);
+    }
+    const wg = groundWithVolume(ctx, wallStore);
+    const sideRes = wg.sweepCapsule(
+      { ts0: 0, s: 14.2, u: 0, h: wallH - 1.25 },
+      { ts0: 0, s: 14.95, u: 0, h: wallH - 1.25 },
+      1.25,
+      2.5,
+    );
+    expect(sideRes.hitNormal).toBeDefined();
+    expect(sideRes.pos.s).toBeLessThan(14.95);
+  });
+
+  it('evaluates botH remainder in heightAt instead of falling through to deep foundation (#1281)', () => {
+    const ctx = ringContext(ringSpecFromName('amber-hollow', presets.bishop).spec);
+    const store = createVolumeStore(ctx);
+    const baseH = heightAt(ctx, 0, 8, 0);
+    // Dig a shallow pocket above a chunk boundary whose bottom range.minH - 1 leaves a non-0.5m
+    // remainder below topH while solid base ground lies right at [botH, botH + 0.5).
+    const editCh = Math.floor(baseH / 16) + 1;
+    store.applyBrush({
+      kind: 'fill',
+      centre: { ts0: 0, s: 8, u: 0, h: editCh * 16 + 8 },
+      radiusM: 1.5,
+      material: ctx.materialIds.rock,
+    });
+    // Carve the floating fill completely out again except one far-side voxel in the same chunk,
+    // leaving (0, 8, 0) open air down to baseH while chunk editCh stays edited in column (0, 0).
+    store.applyBrush({
+      kind: 'dig',
+      centre: { ts0: 0, s: 8, u: 0, h: editCh * 16 + 8 },
+      radiusM: 2.5,
+    });
+    store.applyBrush({
+      kind: 'fill',
+      centre: { ts0: 0, s: 14, u: 14, h: editCh * 16 + 8 },
+      radiusM: 1.5,
+      material: ctx.materialIds.rock,
+    });
+
+    const g = groundWithVolume(ctx, store);
+    const sampled = g.heightAt(0, 8, 0);
+    expect(Math.abs(sampled - baseH)).toBeLessThan(0.25);
   });
 });

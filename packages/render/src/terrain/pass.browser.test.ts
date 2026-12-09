@@ -18,16 +18,20 @@ import {
   type TileData,
   tileEdgeM,
 } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { ringKey as computeRingKey } from '@arcward/ringspec';
 import { JobPool, serveJobs } from '@arcward/transport';
 import { afterEach, describe, expect, it } from 'vitest';
 import { commands } from 'vitest/browser';
 import { debugRing } from '../debug/ring.ts';
+import { HIFI_FLAG } from '../frame/hifi-hooks.ts';
 import { discoverPasses, enabledPasses, type PassEntry } from '../frame/passes.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { GroundCoverPass, flag as groundCoverFlag } from '../groundcover/pass.ts';
 import type { GroundCoverTerrainSource } from '../groundcover/terrain-source.ts';
+import { PrepassPass } from '../prepass/pass.ts';
+import { GpuTileCache } from './cache.ts';
 import { DepthProbePass } from './depth-probe.ts';
 import {
   TerrainPass,
@@ -101,16 +105,16 @@ function createHarness(
 }
 
 async function waitFor(cond: () => boolean, ms = 20_000): Promise<void> {
-  const end = performance.now() + ms;
+  const end = Date.now() + ms;
   while (!cond()) {
-    if (performance.now() > end) throw new Error('timed out waiting for condition');
+    if (Date.now() > end) throw new Error('timed out waiting for condition');
     await new Promise((res) => setTimeout(res, 10));
   }
 }
 
 async function settleTerrain(r: Renderer, pass: TerrainPass, maxMs = 150_000): Promise<void> {
-  const end = performance.now() + maxMs;
-  while (performance.now() < end) {
+  const end = Date.now() + maxMs;
+  while (Date.now() < end) {
     r.frame();
     const st = pass.stats;
     if (
@@ -123,8 +127,8 @@ async function settleTerrain(r: Renderer, pass: TerrainPass, maxMs = 150_000): P
       return;
     }
     // Wait for in-flight jobs to drain before submitting another SwiftShader raster frame.
-    const waitUntil = Math.min(end, performance.now() + 200);
-    while (pass.stats.stream.inFlight > 0 && performance.now() < waitUntil) {
+    const waitUntil = Math.min(end, Date.now() + 200);
+    while (pass.stats.stream.inFlight > 0 && Date.now() < waitUntil) {
       await new Promise((res) => setTimeout(res, 10));
     }
     if (pass.stats.stream.inFlight === 0 && pass.stats.stream.readyQueue === 0) {
@@ -385,26 +389,27 @@ describe('TerrainPass (WebGPU)', () => {
     // Warm up JIT.
     for (let i = 0; i < 3; i++) r.frame();
 
-    const n = 10;
-    let totalFrameCpu = 0;
-    let totalTerrainCpu = 0;
-    for (let i = 0; i < n; i++) {
-      view.set({ s: 10 + ((i * 0.25) % 50) });
-      r.frame();
-      totalFrameCpu += r.stats.lastCpuMs;
-      totalTerrainCpu += pass.stats.lastEncodeCpuMs;
-    }
+    const framesPerRound = 3;
+    let frameIdx = 0;
+    const m = await measureBudget(
+      () => {
+        for (let i = 0; i < framesPerRound; i++) {
+          view.set({ s: 10 + ((frameIdx++ * 0.25) % 50) });
+          r.frame();
+        }
+      },
+      { warmups: 0, rounds: 3 },
+    );
     // Drain software-WebGPU work before teardown so later tests do not inherit queued frames.
     await r.device?.queue.onSubmittedWorkDone();
-    const meanFrame = totalFrameCpu / n;
-    const meanTerrain = totalTerrainCpu / n;
+    const meanFrame = m.normalisedMs / framesPerRound;
     console.log(
-      `terrain render CPU per frame (software WebGPU, not a GPU figure): total=${meanFrame.toFixed(3)} ms, terrainPass=${meanTerrain.toFixed(3)} ms`,
+      `terrain render CPU per frame (software WebGPU, not a GPU figure): total=${meanFrame.toFixed(3)} ms (raw=${(m.ms / framesPerRound).toFixed(3)} ms, factor=${m.runnerFactor.toFixed(2)}x), lastTerrainPass=${pass.stats.lastEncodeCpuMs.toFixed(3)} ms`,
     );
     // Real budget: render CPU < 2 ms per frame (docs/tasks/render-terrain.md).
-    // Shared CI machines: fail only at 10x budget (20 ms) per AGENTS.md rule 9.
+    // Shared CI machines: fail only at 10x budget (20 ms) per AGENTS.md rule 9, normalised by measureBudget.
     expect(meanFrame).toBeLessThan(20);
-  }, 90_000);
+  }, 120_000);
 
   it('preserves sub-metre across-ring precision at u = 400,000,000 m on a great ring', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
@@ -1627,5 +1632,179 @@ describe('TerrainPass (WebGPU)', () => {
     expect(terrain.getTerrainTileSource()).toBeNull();
     expect(source.residentTiles).toBe(0);
     expect(source.lookupSlot({ level: 0, ts: 0, tu: 0 })).toBeNull();
+  }, 90_000);
+
+  it('survives live high -> low -> high quality toggles with GroundCoverPass bound in the same M1.5 prepass encoder (#1241)', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const ring = debugRing(2 * Math.PI * 1e10);
+    const rk = computeRingKey(ring);
+    const terrain = new TerrainPass({ initialQuality: 'high' });
+    const groundCover = new GroundCoverPass();
+    const prepass = new PrepassPass();
+    const view = new FakeView();
+    let gpuDevice: GPUDevice | null = null;
+
+    const r = new Renderer({
+      size: { width: W, height: H },
+      flags: new Set([HIFI_FLAG, terrainFlag, groundCoverFlag]),
+      quality: 'high',
+      passes: [
+        { id: 'prepass', module: { default: () => prepass, flag: HIFI_FLAG } },
+        { id: 'terrain', module: { default: () => terrain, flag: terrainFlag } },
+        { id: 'groundcover', module: { default: () => groundCover, flag: groundCoverFlag } },
+      ],
+      view,
+      input: null,
+      onDevice: (gpu) => {
+        gpuDevice = gpu.device;
+      },
+      onPasses() {
+        groundCover.setTerrainSource(terrain.terrainTileSource);
+      },
+    });
+    cleanups.push(() => r.destroy());
+
+    await r.start();
+    r.setRing(ring);
+    await waitFor(
+      () =>
+        r.stats.passes.includes('prepass') &&
+        r.stats.passes.includes('terrain') &&
+        r.stats.passes.includes('groundcover'),
+    );
+
+    const source = terrain.terrainTileSource;
+    expect(source).not.toBeNull();
+    if (!source || !gpuDevice) throw new Error('terrain source or device unavailable');
+
+    const preloadGrass = () => {
+      for (const [ts, tu] of [
+        [0, 0],
+        [1, 0],
+      ] as const) {
+        terrain.preloadTile({
+          key: { level: 0, ts, tu },
+          ringKey: rk,
+          heights: new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES).fill(12),
+          material: new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES).fill(1),
+          minH: 12,
+          maxH: 12,
+        });
+      }
+    };
+
+    view.set({ ts0: 0, s: 16, u: 16, h: 14, yaw: 0, pitch: -0.25, fovRad: 1.2 }, true);
+    preloadGrass();
+
+    const dev: GPUDevice = gpuDevice;
+    dev.pushErrorScope('validation');
+
+    // Frame 1 (high): establishes GroundCoverPass bind group against generation 0 textures.
+    r.frame();
+    expect(groundCover.stats.usingSharedTerrainSource).toBe(true);
+    const gen0 = source.generation;
+
+    // Frame 2 (high -> low): GroundCoverPass.preparePrepass() binds old gen0 texture views
+    // earlier in the same encoder before TerrainPass.prepass() calls cache.reconfigure().
+    // Deferred retirement must keep gen0 alive until after this command buffer submits.
+    r.setQuality('low');
+    r.frame();
+    const expectsCapChange = dev.limits.maxTextureArrayLayers > 256;
+    if (expectsCapChange) {
+      expect(source.generation).toBe(gen0 + 1);
+    }
+
+    // Frame 3 (low -> high): back-to-back quality toggle in the next frame; reload tiles and
+    // render two more frames to drain both deferred retirement slots cleanly.
+    preloadGrass();
+    r.setQuality('high');
+    r.frame();
+    if (expectsCapChange) {
+      expect(source.generation).toBe(gen0 + 2);
+    }
+    preloadGrass();
+    r.frame();
+    r.frame();
+
+    // Direct WebGPU same-encoder regression check (runs even on SwiftShader where
+    // maxTextureArrayLayers === 256): bind GpuTileCache views in a compute pass, then call
+    // reconfigure() (16 -> 8 -> 16) in the SAME command encoder before submitting.
+    const directCache = new GpuTileCache(dev, { capacity: 16, uploadBytesPerFrame: 256 * 1024 });
+    const sinkBuf = dev.createBuffer({
+      size: 16,
+      usage: GPUBufferUsage.STORAGE,
+    });
+    const probeMod = dev.createShaderModule({
+      code: /* wgsl */ `
+        @group(0) @binding(0) var hTex: texture_2d_array<f32>;
+        @group(0) @binding(1) var sTex: texture_2d_array<f32>;
+        @group(0) @binding(2) var mTex: texture_2d_array<f32>;
+        @group(0) @binding(3) var<storage, read_write> out: vec4<f32>;
+        @compute @workgroup_size(1)
+        fn main() {
+          let h = textureLoad(hTex, vec2<i32>(0, 0), 0, 0).r;
+          let s = textureLoad(sTex, vec2<i32>(0, 0), 0, 0).rg;
+          let m = textureLoad(mTex, vec2<i32>(0, 0), 0, 0).r;
+          out = vec4<f32>(h, s.x, s.y, m);
+        }
+      `,
+    });
+    const probePipe = dev.createComputePipeline({
+      layout: 'auto',
+      compute: { module: probeMod, entryPoint: 'main' },
+    });
+    const dispatchSample = (enc: GPUCommandEncoder) => {
+      const bg = dev.createBindGroup({
+        layout: probePipe.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: directCache.heightView },
+          { binding: 1, resource: directCache.slopeView },
+          { binding: 2, resource: directCache.materialView },
+          { binding: 3, resource: { buffer: sinkBuf } },
+        ],
+      });
+      const cp = enc.beginComputePass();
+      cp.setPipeline(probePipe);
+      cp.setBindGroup(0, bg);
+      cp.dispatchWorkgroups(1);
+      cp.end();
+    };
+    try {
+      // Encoder 1: consumer binds gen0 views, then flushRetired + reconfigure(8) runs mid-encoder.
+      const enc1 = dev.createCommandEncoder();
+      dispatchSample(enc1);
+      directCache.flushRetired(enc1);
+      directCache.reconfigure({ capacity: 8, uploadBytesPerFrame: 256 * 1024 });
+      expect(directCache.generation).toBe(1);
+      expect(directCache.retiredTextureCount).toBe(3);
+      dev.queue.submit([enc1.finish()]);
+
+      // Encoder 2: consumer binds gen1 views, then flushRetired + reconfigure(16) runs mid-encoder.
+      const enc2 = dev.createCommandEncoder();
+      dispatchSample(enc2);
+      directCache.flushRetired(enc2);
+      directCache.reconfigure({ capacity: 16, uploadBytesPerFrame: 256 * 1024 });
+      expect(directCache.generation).toBe(2);
+      expect(directCache.retiredTextureCount).toBe(6);
+      dev.queue.submit([enc2.finish()]);
+
+      // Encoders 3 & 4: drain both deferred retirement slots cleanly.
+      const enc3 = dev.createCommandEncoder();
+      directCache.flushRetired(enc3);
+      expect(directCache.retiredTextureCount).toBe(3);
+      dev.queue.submit([enc3.finish()]);
+
+      const enc4 = dev.createCommandEncoder();
+      directCache.flushRetired(enc4);
+      expect(directCache.retiredTextureCount).toBe(0);
+      dev.queue.submit([enc4.finish()]);
+    } finally {
+      directCache.destroy();
+      sinkBuf.destroy();
+    }
+
+    await dev.queue.onSubmittedWorkDone();
+    const valErr = await dev.popErrorScope();
+    expect(valErr).toBeNull();
   }, 90_000);
 });

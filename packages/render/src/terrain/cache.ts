@@ -792,7 +792,11 @@ export function bakeTerrainLayer(
         const mRow = iy * TILE_MATERIAL_SAMPLES;
         for (let ix = 0; ix < TILE_MATERIAL_SAMPLES; ix++) {
           if ((matIds[mRow + ix] as number) === waterId) {
-            heightScratch[hRow + ix] = sentinelM;
+            // Preserve true submerged seabed depths (< waterLevelM) on mixed coastal tiles so
+            // distant coastlines interpolate smooth sub-quad contours (#1055), while keeping
+            // elevated water-tagged texels (e.g. waterfall plunge pools in M1) at sentinelM.
+            const rawH = heights[hRow + ix] as number;
+            heightScratch[hRow + ix] = rawH <= waterLevelM ? Math.min(rawH, sentinelM) : sentinelM;
           }
         }
       }
@@ -1338,6 +1342,10 @@ export class GpuTileCache {
   #slopeView: GPUTextureView;
   #materialView: GPUTextureView;
   #generation = 0;
+  #retirePrev: GPUTexture[] = [];
+  #retireNow: GPUTexture[] = [];
+  #lastFlushEncoder: GPUCommandEncoder | null = null;
+  #destroyed = false;
 
   readonly #paletteBytes = new Uint8Array(MAX_TERRAIN_MATERIALS * 4);
   readonly #paletteU32 = new Uint32Array(this.#paletteBytes.buffer);
@@ -1413,6 +1421,34 @@ export class GpuTileCache {
     return this.#generation;
   }
 
+  /** Number of retired texture arrays awaiting deferred destruction across submitted frames. */
+  get retiredTextureCount(): number {
+    return this.#retirePrev.length + this.#retireNow.length;
+  }
+
+  /**
+   * Advances the 2-slot deferred retirement queue once per command encoder so texture arrays
+   * replaced by `reconfigure()` stay alive until any mid-encoder consumer (e.g. GroundCoverPass
+   * binding `terrainTileSource` earlier in the same encoder) finishes submitting (#1241).
+   */
+  flushRetired(encoder?: GPUCommandEncoder): void {
+    if (encoder !== undefined) {
+      if (encoder === this.#lastFlushEncoder) return;
+      this.#lastFlushEncoder = encoder;
+    }
+    for (let i = 0; i < this.#retirePrev.length; i++) {
+      try {
+        this.#retirePrev[i]?.destroy();
+      } catch {}
+    }
+    this.#retirePrev.length = 0;
+    if (this.#retireNow.length > 0) {
+      const tmp = this.#retirePrev;
+      this.#retirePrev = this.#retireNow;
+      this.#retireNow = tmp;
+    }
+  }
+
   /** Reconfigures capacity and per-frame byte budget (e.g. on quality change). */
   reconfigure(config: TerrainQualityConfig): void {
     this.#budget.setLimit(config.uploadBytesPerFrame);
@@ -1423,9 +1459,9 @@ export class GpuTileCache {
     const cap = Math.max(1, Math.min(requestedCap, maxLayers));
     if (cap === this.#pool.capacity) return;
     const created = this.#createTextures(cap);
-    this.#heightTex.destroy();
-    this.#slopeTex.destroy();
-    this.#materialTex.destroy();
+    // Defer destruction via the 2-slot retirement queue instead of destroying synchronously
+    // mid-encoder while downstream passes may still reference the previous views (#1241).
+    this.#retireNow.push(this.#heightTex, this.#slopeTex, this.#materialTex);
     this.#pool = new TileLayerPool(cap);
     this.#heightTex = created.heightTex;
     this.#slopeTex = created.slopeTex;
@@ -1503,9 +1539,31 @@ export class GpuTileCache {
   }
 
   destroy(): void {
-    this.#heightTex.destroy();
-    this.#slopeTex.destroy();
-    this.#materialTex.destroy();
+    if (!this.#destroyed) {
+      this.#destroyed = true;
+      try {
+        this.#heightTex.destroy();
+      } catch {}
+      try {
+        this.#slopeTex.destroy();
+      } catch {}
+      try {
+        this.#materialTex.destroy();
+      } catch {}
+    }
+    for (let i = 0; i < this.#retirePrev.length; i++) {
+      try {
+        this.#retirePrev[i]?.destroy();
+      } catch {}
+    }
+    this.#retirePrev.length = 0;
+    for (let i = 0; i < this.#retireNow.length; i++) {
+      try {
+        this.#retireNow[i]?.destroy();
+      } catch {}
+    }
+    this.#retireNow.length = 0;
+    this.#lastFlushEncoder = null;
     this.#pool.clear();
   }
 

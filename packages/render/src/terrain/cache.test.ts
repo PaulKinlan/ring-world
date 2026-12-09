@@ -930,4 +930,159 @@ describe('terrain water surface baking (bakeTerrainLayer)', () => {
       expect((bits & 0x7c00) === 0x7c00 && (bits & 0x03ff) !== 0).toBe(false);
     }
   });
+
+  it('preserves submerged coastal depths on mixed M1 tiles while clamping elevated water texels to sentinelM (#1055)', () => {
+    const linearPalette = new Float32Array(MAX_TERRAIN_MATERIALS * 4);
+    const paletteBytes = new Uint8Array(MAX_TERRAIN_MATERIALS * 4);
+    const paletteU32 = new Uint32Array(paletteBytes.buffer);
+    packTerrainMaterials(DEFAULT_TERRAIN_MATERIALS, linearPalette);
+    packTerrainMaterialsRgba8Srgb(DEFAULT_TERRAIN_MATERIALS, paletteBytes);
+
+    const heights = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES).fill(20);
+    const material = new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES).fill(2);
+    // Submerged ocean texel at (10, 10) -> rawH = -24 m; elevated river texel at (20, 20) -> rawH = +300 m.
+    heights[11 * TILE_HEIGHT_SAMPLES + 11] = -24;
+    material[10 * TILE_MATERIAL_SAMPLES + 10] = 0;
+    heights[21 * TILE_HEIGHT_SAMPLES + 21] = 300;
+    material[20 * TILE_MATERIAL_SAMPLES + 20] = 0;
+
+    const tile: TileData = {
+      key: { level: 0, ts: 0, tu: 0 },
+      ringKey: 'r',
+      heights,
+      material,
+      minH: -24,
+      maxH: 300,
+    };
+    const heightScratch = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES);
+    const slopeScratch = new Uint16Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES * 2);
+    const materialScratch = new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES * 4);
+    const materialScratchU32 = new Uint32Array(materialScratch.buffer);
+
+    const baked = bakeTerrainLayer(
+      tile,
+      0,
+      linearPalette,
+      paletteBytes,
+      paletteU32,
+      heightScratch,
+      slopeScratch,
+      materialScratch,
+      materialScratchU32,
+      WATER_LEVEL_M,
+      1,
+      false,
+    );
+    expect(baked[11 * TILE_HEIGHT_SAMPLES + 11]).toBeCloseTo(-24, 5);
+    expect(baked[21 * TILE_HEIGHT_SAMPLES + 21]).toBeCloseTo(-0.001, 5);
+    expect(baked[5 * TILE_HEIGHT_SAMPLES + 5]).toBeCloseTo(20, 5);
+  });
+
+  it('defers texture-array destruction across two frames on reconfigure() and flushes cleanly on destroy() (#1241)', () => {
+    const origTexUsage = (
+      globalThis as { GPUTextureUsage?: { TEXTURE_BINDING: number; COPY_DST: number } }
+    ).GPUTextureUsage;
+    (
+      globalThis as { GPUTextureUsage?: { TEXTURE_BINDING: number; COPY_DST: number } }
+    ).GPUTextureUsage = { TEXTURE_BINDING: 4, COPY_DST: 2 };
+    try {
+      const destroyed: string[] = [];
+      let batch = 0;
+      let texInBatch = 0;
+      let failNext = false;
+      const mockDevice = {
+        limits: { maxTextureArrayLayers: 256 },
+        queue: { writeTexture: () => {} },
+        createTexture(desc: { label?: string }) {
+          if (failNext) {
+            throw new Error('reconfigure OOM');
+          }
+          if (texInBatch === 3) {
+            batch++;
+            texInBatch = 0;
+          }
+          texInBatch++;
+          const id = `${desc.label ?? 'tex'}#${batch}`;
+          return {
+            createView: () => ({ id }),
+            destroy: () => destroyed.push(id),
+          };
+        },
+      } as unknown as GPUDevice;
+
+      const enc1 = { id: 'enc1' } as unknown as GPUCommandEncoder;
+      const enc2 = { id: 'enc2' } as unknown as GPUCommandEncoder;
+      const enc3 = { id: 'enc3' } as unknown as GPUCommandEncoder;
+      const enc4 = { id: 'enc4' } as unknown as GPUCommandEncoder;
+
+      const cache = new GpuTileCache(mockDevice, { capacity: 16, uploadBytesPerFrame: 1024 });
+      expect(cache.generation).toBe(0);
+      expect(cache.retiredTextureCount).toBe(0);
+
+      // Frame 1 (enc1): flushRetired runs first, then quality toggle reconfigures capacity 16 -> 8.
+      // Batch #0 textures must NOT be destroyed mid-encoder while enc1 is still recording.
+      cache.flushRetired(enc1);
+      cache.reconfigure({ capacity: 8, uploadBytesPerFrame: 1024 });
+      expect(cache.capacity).toBe(8);
+      expect(cache.generation).toBe(1);
+      expect(destroyed).toEqual([]);
+      expect(cache.retiredTextureCount).toBe(3);
+
+      // Same-encoder duplicate flush is a no-op so batch #0 stays alive through enc1 submit.
+      cache.flushRetired(enc1);
+      expect(destroyed).toEqual([]);
+      expect(cache.retiredTextureCount).toBe(3);
+
+      // Frame 2 (enc2): promotes batch #0 to prev slot (still alive); back-to-back toggle 8 -> 16
+      // retires batch #1 into now slot while keeping both batch #0 and batch #1 alive for enc2.
+      cache.flushRetired(enc2);
+      expect(destroyed).toEqual([]);
+      expect(cache.retiredTextureCount).toBe(3);
+      cache.reconfigure({ capacity: 16, uploadBytesPerFrame: 1024 });
+      expect(cache.generation).toBe(2);
+      expect(destroyed).toEqual([]);
+      expect(cache.retiredTextureCount).toBe(6);
+
+      // Frame 3 (enc3): batch #0 is destroyed after surviving two encoders; batch #1 moves to prev.
+      cache.flushRetired(enc3);
+      expect(destroyed).toEqual(['terrain heights#0', 'terrain slopes#0', 'terrain materials#0']);
+      expect(cache.retiredTextureCount).toBe(3);
+
+      // OOM during reconfigure() must leave active batch #2 and retired batch #1 untouched.
+      failNext = true;
+      expect(() => cache.reconfigure({ capacity: 4, uploadBytesPerFrame: 1024 })).toThrow(
+        'reconfigure OOM',
+      );
+      failNext = false;
+      expect(cache.capacity).toBe(16);
+      expect(cache.generation).toBe(2);
+      expect(cache.retiredTextureCount).toBe(3);
+
+      // Frame 4 (enc4): drains batch #1.
+      cache.flushRetired(enc4);
+      expect(destroyed).toEqual([
+        'terrain heights#0',
+        'terrain slopes#0',
+        'terrain materials#0',
+        'terrain heights#1',
+        'terrain slopes#1',
+        'terrain materials#1',
+      ]);
+      expect(cache.retiredTextureCount).toBe(0);
+
+      // Queue one more retirement and verify destroy() flushes active + retired and is idempotent.
+      cache.reconfigure({ capacity: 8, uploadBytesPerFrame: 1024 });
+      expect(cache.retiredTextureCount).toBe(3);
+      cache.destroy();
+      cache.destroy();
+      expect(cache.retiredTextureCount).toBe(0);
+      expect(destroyed).toContain('terrain heights#2');
+      expect(destroyed).toContain('terrain heights#3');
+      expect(destroyed).toHaveLength(12);
+    } finally {
+      (
+        globalThis as { GPUTextureUsage?: { TEXTURE_BINDING: number; COPY_DST: number } }
+      ).GPUTextureUsage = origTexUsage;
+    }
+  });
 });

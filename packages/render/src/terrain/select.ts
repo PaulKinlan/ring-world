@@ -625,6 +625,19 @@ export function selectTilesInto(params: SelectParams, scratch: SelectScratch): n
   }
   traverse(floorLod, lo, false, false);
   if (scratch.count > cap) {
+    // Keep the closest `cap` tiles instead of truncating in traversal order, which would chop
+    // one quadrant of the horizon into an asymmetric void (#1055).
+    const n = scratch.count;
+    for (let i = 1; i < n; i++) {
+      const cur = scratch.tiles[i] as SelectedTile;
+      const curDist = cur.distanceM;
+      let j = i - 1;
+      while (j >= 0 && (scratch.tiles[j] as SelectedTile).distanceM > curDist) {
+        scratch.tiles[j + 1] = scratch.tiles[j] as SelectedTile;
+        j--;
+      }
+      scratch.tiles[j + 1] = cur;
+    }
     scratch.count = cap;
   }
   return scratch.count;

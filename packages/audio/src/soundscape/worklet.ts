@@ -64,13 +64,26 @@ class SoundscapeProcessor extends AudioWorkletProcessor {
       ? new SnapshotReader(opts.view, { name: 'view', bytes: VIEW_SNAPSHOT_BYTES })
       : null;
     this.#paramViews = opts.paramsBuffer ? soundscapeViews(opts.paramsBuffer) : null;
+    const initH =
+      opts.initialHeightM !== undefined && Number.isFinite(opts.initialHeightM)
+        ? opts.initialHeightM
+        : 0;
+    const initS =
+      opts.initialSpeedMps !== undefined && Number.isFinite(opts.initialSpeedMps)
+        ? Math.max(0, opts.initialSpeedMps)
+        : 0;
+    if (opts.initialHeightM !== undefined || opts.initialSpeedMps !== undefined) {
+      this.#heightM = initH;
+      this.#speedMps = initS;
+      this.#hasLiveMotion = true;
+    }
     this.#voice = new SoundscapeVoice(
       sampleRate,
       opts.seed ?? 0x9e37_79b9,
       this.#params,
-      0,
-      0,
-      this.#fixedStrength,
+      initH,
+      initS,
+      this.#hasLiveMotion ? -1 : this.#fixedStrength,
     );
     this.port.onmessage = (ev: MessageEvent<SoundscapeIn>) => this.#onMessage(ev.data);
   }
@@ -79,6 +92,13 @@ class SoundscapeProcessor extends AudioWorkletProcessor {
     switch (m.type) {
       case 'params':
         mergeSoundscapeParams(this.#params, m.params);
+        break;
+      case 'motion':
+        if (Number.isFinite(m.heightM) && Number.isFinite(m.speedMps)) {
+          this.#heightM = m.heightM;
+          this.#speedMps = Math.max(0, m.speedMps);
+          this.#hasLiveMotion = true;
+        }
         break;
       case 'windOverride':
         this.#windOverride =
@@ -99,6 +119,9 @@ class SoundscapeProcessor extends AudioWorkletProcessor {
           waterLevel: this.#voice.waterLevel,
           rimLevel: this.#voice.rimLevel,
           caveLevel: this.#voice.caveLevel,
+          waterfallLevel: this.#voice.waterfallLevel,
+          foliageLevel: this.#voice.foliageLevel,
+          craftLevel: this.#voice.craftLevel,
           sharedView: this.#viewReader !== null,
           sharedParams: this.#paramViews !== null,
         };

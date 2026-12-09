@@ -11,6 +11,7 @@
 //   `encode()` allocates nothing in steady state.
 import type { ProvinceStyleData } from '@arcward/content';
 import {
+  type CraftTelemetry,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
   floorMod,
@@ -34,6 +35,19 @@ import {
 } from '@arcward/core';
 import { ringKey as computeRingKey } from '@arcward/ringspec';
 import { AMBIENT_BIND_GROUP, AmbientResources, ambientSampleWgsl } from '../ambient/resources.ts';
+import {
+  CRAFT_LOOKAHEAD_MAX_TILES,
+  type CraftPrefetchSlot,
+  computeCraftLookaheadInto,
+  createCraftLookaheadVector,
+  planCraftPrefetchTilesInto,
+  resetCraftLookaheadVector,
+} from '../craft/lookahead.ts';
+import {
+  copyCraftTelemetry,
+  defaultCraftTelemetry,
+  type MutableCraftTelemetry,
+} from '../craft/pass.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { deltaAlong } from '../frame/view.ts';
 import { ShadowResources } from '../shadows/resources.ts';
@@ -73,6 +87,7 @@ import {
   selectTilesInto,
 } from './select.ts';
 import {
+  type CraftTileBiasContext,
   type ResolvedDrawTile,
   type TileJobClient,
   type TileStore,
@@ -92,8 +107,9 @@ const TILE_INSTANCE_FLOATS = TILE_INSTANCE_BYTES / 4;
 const WATER_LEVEL_M = 0;
 const TERRAIN_PARAMS_FLOATS = 16;
 const TERRAIN_PARAMS_BYTES = TERRAIN_PARAMS_FLOATS * 4;
-/** Distant tile levels >= this switch to the stride-2 33x33 coarse grid index buffer. */
-const COARSE_MESH_MIN_LEVEL = 3;
+/** Distant tile levels >= this switch to the stride-2 33x33 coarse grid index buffer (#1055). */
+const COARSE_MESH_MIN_LEVEL_LOW = 3;
+const COARSE_MESH_MIN_LEVEL_HIGH = 9;
 /** Velocity look-ahead prefetch thresholds (#212: speed > 50 m/s, 2-4 s horizon). */
 const LOOKAHEAD_MIN_SPEED_MPS = 50;
 const LOOKAHEAD_HORIZON_S = 3.5;
@@ -120,14 +136,10 @@ const TERRAIN_NORMAL_HOOKED = [
   '  var localN = normalize(vec3<f32>(-slope.x, -slope.y, 1.0));',
   '  let cosTheta = in.cylAndMorph.x;',
   '  let sinTheta = in.cylAndMorph.y;',
-  '  var N = normalize(vec3<f32>(',
-  '    localN.x * cosTheta - localN.z * sinTheta,',
-  '    localN.y,',
-  '    localN.x * sinTheta + localN.z * cosTheta,',
-  '  ));',
   '  let surfDetailPos = vec3<f32>(in.detailCoord, in.waterState.x);',
   '  let surfDx = dpdx(surfDetailPos);',
   '  let surfDy = dpdy(surfDetailPos);',
+  '  var N: vec3<f32>;',
   '  if (surfaceMat.flags.x > 0.0) {',
   '    let surfMatId = classifyTerrainSurfaceId(shoreWater, albedo, roughness, localN.z);',
   '    let surfMoisture = terrainSurfaceMoisture(in.waterState.x, localN.z);',
@@ -147,13 +159,25 @@ const TERRAIN_NORMAL_HOOKED = [
   '    roughness = surfRes.roughness;',
   '    localN = surfRes.localNormal;',
   '    N = surfRes.normal;',
+  '  } else {',
+  '    N = vec3<f32>(',
+  '      localN.x * cosTheta - localN.z * sinTheta,',
+  '      localN.y,',
+  '      localN.x * sinTheta + localN.z * cosTheta,',
+  '    );',
   '  }',
 ].join('\n');
 const TERRAIN_LIT_COLOR_ANCHOR = '  let color = shadedAlbedo * hemi + diffuse + spec;';
 const TERRAIN_LIT_COLOR_HOOKED = [
   '  let screenUv = in.pos.xy * frame.internalSize.zw;',
-  '  let ao = ambientAt(screenUv, 1.0, distM);',
-  '  let shadow = shadowAt(in.camRelPos, N);',
+  '  var ao: f32 = 1.0;',
+  '  if (distM < 240.0) {',
+  '    ao = ambientAt(screenUv, 1.0, distM);',
+  '  }',
+  '  var shadow: f32 = 1.0;',
+  '  if (ndotl > 0.0 && sunVis > 1e-5) {',
+  '    shadow = shadowAt(in.camRelPos, N);',
+  '  }',
   '  let color = shadedAlbedo * hemi * ao + (diffuse + spec) * shadow;',
 ].join('\n');
 
@@ -170,13 +194,24 @@ fn classifyTerrainSurfaceId(
   if (roughness < 0.72 && min(albedo.r, min(albedo.g, albedo.b)) > 0.55) {
     return 4u;
   }
-  if (1.0 - localNz > 0.28) {
+  if (roughness < 0.50) {
+    return 5u;
+  }
+  if (1.0 - localNz > 0.16) {
     return 3u;
   }
-  if (roughness >= 0.84 && albedo.r - albedo.g > 0.03) {
-    return 2u;
+  if (roughness >= 0.85 && albedo.r - albedo.g > 0.03) {
+    return 1u;
   }
-  return 1u;
+  if (
+    roughness >= 0.82 &&
+    abs(albedo.r - albedo.g) <= 0.045 &&
+    albedo.g <= albedo.r + 0.025 &&
+    max(albedo.r, albedo.b) < 0.45
+  ) {
+    return 3u;
+  }
+  return 2u;
 }
 
 fn terrainSurfaceMoisture(heightAboveWaterM: f32, localNz: f32) -> f32 {
@@ -187,20 +222,50 @@ fn terrainSurfaceMoisture(heightAboveWaterM: f32, localNz: f32) -> f32 {
 `;
 
 const TERRAIN_PREPASS_WGSL = /* wgsl */ `
+struct PrepassVOut {
+  @invariant @builtin(position) pos: vec4<f32>,
+  @location(0) camRelPos: vec3<f32>,
+  @location(1) atlasUv: vec2<f32>,
+  @location(2) parentUv: vec2<f32>,
+  @location(3) detailCoord: vec2<f32>,
+  @location(4) cylAndMorph: vec4<f32>,
+  @location(5) waterState: vec3<f32>,
+  @location(6) @interpolate(flat) layerInfo: vec2<u32>,
+  @location(7) prevClip: vec4<f32>,
+};
+
+@vertex
+fn vsPrepass(in: VIn, @builtin(instance_index) instIdx: u32) -> PrepassVOut {
+  let base = computeTerrainVert(in, instIdx);
+  var out: PrepassVOut;
+  out.pos = base.pos;
+  out.camRelPos = base.camRelPos;
+  out.atlasUv = base.atlasUv;
+  out.parentUv = base.parentUv;
+  out.detailCoord = base.detailCoord;
+  out.cylAndMorph = base.cylAndMorph;
+  out.waterState = base.waterState;
+  out.layerInfo = base.layerInfo;
+  out.prevClip = frame.prevViewProj * vec4<f32>(base.camRelPos, 1.0);
+  return out;
+}
+
 struct PrepassOut {
   @location(0) normalRoughness: vec4<f32>,
   @location(1) motion: vec2<f32>,
 };
 
 @fragment
-fn fsPrepass(in: VOut) -> PrepassOut {
+fn fsPrepass(in: PrepassVOut) -> PrepassOut {
   let minUv = vec2<f32>(MAT_UV_MIN);
   let maxUv = vec2<f32>(MAT_UV_MAX);
   let matUv = clamp((in.atlasUv * 64.0 + 0.5) * (1.0 / 65.0), minUv, maxUv);
+  let rawSignedH = in.waterState.z;
+  let rawSignedFw = max(fwidth(rawSignedH), 0.04);
   let layer = in.layerInfo.x;
   let packedParent = in.layerInfo.y;
   let morph = in.cylAndMorph.z;
-  let waterClearanceM = in.waterState.x;
+  let suppressFrac = clamp(in.cylAndMorph.w, 0.0, 1.0);
   let surfacesOn = surfaceMat.flags.x > 0.0;
 
   let matSample = textureSampleLevel(materialTex, linearSampler, matUv, i32(layer), 0.0);
@@ -222,8 +287,12 @@ fn fsPrepass(in: VOut) -> PrepassOut {
     slope = mix(slope, mix(pSlope, slope, pIsWater), morph);
   }
 
+  let waterClearanceM = in.waterState.x;
   let waterMask = clamp(in.waterState.y, 0.0, 1.0);
-  let shoreWater = waterMask * (1.0 - smoothstep(0.01, 0.15, waterClearanceM));
+  let distM = length(in.camRelPos);
+  let closeShoreWater = waterMask * (1.0 - smoothstep(0.01, 0.15, waterClearanceM));
+  let contourWater = select(1.0 - smoothstep(-rawSignedFw, 0.0, rawSignedH), 1.0, waterMask >= 0.999) * (1.0 - suppressFrac);
+  let shoreWater = mix(closeShoreWater, contourWater, smoothstep(1800.0, 3500.0, distM));
   if (surfacesOn) {
     albedo = mix(albedo, terrain.waterMaterial.rgb, shoreWater);
   }
@@ -237,10 +306,9 @@ fn fsPrepass(in: VOut) -> PrepassOut {
   // Unjittered screen UV (viewProj bakes clip.xy += frame.jitter.xy * clip.w).
   let curUv =
     in.pos.xy * frame.internalSize.zw - vec2<f32>(frame.jitter.x * 0.5, -frame.jitter.y * 0.5);
-  let prevClip = frame.prevViewProj * vec4<f32>(in.camRelPos, 1.0);
   var motionUv = vec2<f32>(2.0, 2.0);
-  if (prevClip.w > 1e-6) {
-    let prevNdc = prevClip.xy / prevClip.w;
+  if (in.prevClip.w > 1e-6) {
+    let prevNdc = in.prevClip.xy / in.prevClip.w;
     let prevUv = vec2<f32>(prevNdc.x * 0.5 + 0.5, 0.5 - prevNdc.y * 0.5);
     motionUv = curUv - prevUv;
   }
@@ -261,7 +329,7 @@ fn fsPrepass(in: VOut) -> PrepassOut {
       roughness,
       surfMoisture,
       surfMatId,
-      length(in.camRelPos),
+      distM,
       vec2<f32>(cosTheta, sinTheta),
     );
   } else {
@@ -415,6 +483,18 @@ export class TerrainPass implements RenderPass {
   #velH = 0;
   #velSpeedMps = 0;
   #coherentVelFrames = 0;
+  readonly #craftTelemetry: MutableCraftTelemetry = defaultCraftTelemetry();
+  #craftLookaheadEnabled = false;
+  readonly #craftLookahead = createCraftLookaheadVector();
+  readonly #craftPrefetchSlots: CraftPrefetchSlot[] = Array.from(
+    { length: CRAFT_LOOKAHEAD_MAX_TILES },
+    () => ({ level: 0, ts: 0, tu: 0, forwardM: 0 }),
+  );
+  readonly #craftPrefetchSeen = new Set<string>();
+  readonly #craftBiasCtx: CraftTileBiasContext = {
+    lookahead: this.#craftLookahead,
+    viewPos: this.#camPos,
+  };
 
   readonly #color: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
@@ -533,6 +613,18 @@ export class TerrainPass implements RenderPass {
   }
 
   /**
+   * Updates velocity-predictive craft LOD look-ahead telemetry (`#1101`, `?flags=craft`).
+   * Strictly inert when `enabled` is false (preserves exact default radial streaming).
+   */
+  setCraftLookaheadState(state: CraftTelemetry, enabled: boolean): void {
+    copyCraftTelemetry(this.#craftTelemetry, state);
+    this.#craftLookaheadEnabled = enabled;
+    if (!enabled) {
+      resetCraftLookaheadVector(this.#craftLookahead);
+    }
+  }
+
+  /**
    * Synchronously inserts a tile directly into the GPU cache (useful for deterministic
    * rendering tests without async worker timing). Returns false if the device is not ready.
    */
@@ -595,14 +687,12 @@ export class TerrainPass implements RenderPass {
   setSuppressFlatWaterBeforeM(distanceM: number): void {
     const next = sanitizeSuppressFlatWaterM(distanceM);
     if (next === this.#suppressFlatWaterBeforeM) return;
-    const prevPreserve = this.#suppressFlatWaterBeforeM > 0;
-    const nextPreserve = next > 0;
     this.#suppressFlatWaterBeforeM = next;
     this.#paramsData[9] = next;
     if (this.#device && this.#paramsBuffer) {
       this.#device.queue.writeBuffer(this.#paramsBuffer, 9 * 4, this.#paramsData, 9, 1);
     }
-    if (prevPreserve !== nextPreserve && this.#cache?.setPreserveSeabed(nextPreserve)) {
+    if (this.#cache?.setPreserveSeabed(next > 0)) {
       this.#streamer.reset();
       this.#cache.clear();
     }
@@ -815,7 +905,7 @@ export class TerrainPass implements RenderPass {
         device.createRenderPipelineAsync({
           label: 'terrain.prepass',
           layout: pipelineLayout,
-          vertex: vertexState,
+          vertex: { ...vertexState, entryPoint: 'vsPrepass' },
           fragment: {
             module,
             entryPoint: 'fsPrepass',
@@ -967,6 +1057,7 @@ export class TerrainPass implements RenderPass {
     t0: number,
   ): boolean {
     this.#frame++;
+    cache.flushRetired(ctx.encoder);
 
     // React to quality changes without reallocating unless texture-array capacity changed.
     if (ctx.quality !== this.#quality) {
@@ -1059,6 +1150,7 @@ export class TerrainPass implements RenderPass {
       selectedCount,
       this.#lookAheadScratch.tiles,
       prefetchCount,
+      this.#craftLookahead.active ? this.#craftBiasCtx : null,
     );
 
     const drawCount = Math.min(draws.length, MAX_DRAW_TILES);
@@ -1097,13 +1189,15 @@ export class TerrainPass implements RenderPass {
       }
       sorted[j + 1] = cur;
     }
+    const coarseMinLevel =
+      this.#quality === 'high' ? COARSE_MESH_MIN_LEVEL_HIGH : COARSE_MESH_MIN_LEVEL_LOW;
     const fineDraws = this.#fineDraws;
     const coarseDraws = this.#coarseDraws;
     let fineCount = 0;
     let coarseCount = 0;
     for (let i = 0; i < drawCount; i++) {
       const d = sorted[i] as ResolvedDrawTile;
-      if (d.selected.key.level >= COARSE_MESH_MIN_LEVEL) {
+      if (d.selected.key.level >= coarseMinLevel) {
         coarseDraws[coarseCount++] = d;
       } else {
         fineDraws[fineCount++] = d;
@@ -1118,7 +1212,7 @@ export class TerrainPass implements RenderPass {
     const f32 = this.#instanceF32;
     const u32 = this.#instanceU32;
     const probe = this.#probeKey;
-    const keepParentWarm = cache.pool.size * 2 < cache.capacity;
+    const keepParentWarm = cache.pool.size < Math.max(16, cache.capacity - 24);
 
     for (let i = 0; i < drawCount; i++) {
       const isCoarseBatch = i >= fineCount;
@@ -1142,8 +1236,8 @@ export class TerrainPass implements RenderPass {
 
       // Opportunistically pass the resident parent layer only when the tile reaches the morph zone.
       const isCoarseFlag = isCoarseBatch ? 0x40000000 : 0;
-      const parentIsCoarseFlag = k.level + 1 >= COARSE_MESH_MIN_LEVEL ? 0x20000000 : 0;
-      const residentIsCoarseFlag = d.residentLevel >= COARSE_MESH_MIN_LEVEL ? 0x10000000 : 0;
+      const parentIsCoarseFlag = k.level + 1 >= coarseMinLevel ? 0x20000000 : 0;
+      const residentIsCoarseFlag = d.residentLevel >= coarseMinLevel ? 0x10000000 : 0;
       let packedParent = (isCoarseFlag | parentIsCoarseFlag | residentIsCoarseFlag) >>> 0;
       if (
         d.residentLevel === k.level &&
@@ -1207,6 +1301,8 @@ export class TerrainPass implements RenderPass {
     this.#initToken++;
     this.#streamer.reset();
     this.#resetVelocity();
+    resetCraftLookaheadVector(this.#craftLookahead);
+    this.#craftPrefetchSeen.clear();
     this.#tileSource = null;
     this.#cache?.destroy();
     this.#cache = null;
@@ -1321,9 +1417,11 @@ export class TerrainPass implements RenderPass {
     let curTu = tu;
     while (curLevel < TILE_LEVELS) {
       if (pool.getKnownHeightBoundsByCoords(curLevel, curTs, curTu, ringKey, this.#boundsScratch)) {
-        // Exact tile uses true minH/maxH; coarser ancestor adds a conservative margin for
-        // finer omitted octaves (at most 5% of ancestor edge + 128 m).
-        const margin = curLevel === level ? 0 : Math.min(2500, tileEdgeM(curLevel) * 0.05) + 128;
+        // Exact tile pads for skirts/morph variance so steep coastal/ridge tiles near frustum
+        // edges are never falsely culled (#1055); coarser ancestor adds a margin for omitted octaves.
+        const exactMargin = Math.max(32, Math.min(500, tileEdgeM(level) * 0.05));
+        const margin =
+          curLevel === level ? exactMargin : Math.min(2500, tileEdgeM(curLevel) * 0.05) + 128;
         this.#boundsScratch[0] =
           this.#suppressFlatWaterBeforeM > 0
             ? this.#boundsScratch[0] - margin
@@ -1376,11 +1474,52 @@ export class TerrainPass implements RenderPass {
     this.#coherentVelFrames = 0;
   }
 
+  #emitCraftLookahead(
+    ctx: FrameContext,
+    cam: RingPos,
+    cache: GpuTileCache,
+    selectedCount: number,
+    outCount: number,
+  ): number {
+    if (!this.#craftLookahead.active || cache.capacity <= selectedCount) {
+      return outCount;
+    }
+    const out = this.#lookAheadScratch.tiles;
+    const room = Math.min(
+      CRAFT_LOOKAHEAD_MAX_TILES,
+      out.length - outCount,
+      cache.capacity - selectedCount - outCount,
+    );
+    if (room <= 0) return outCount;
+    const planned = planCraftPrefetchTilesInto(
+      cam,
+      this.#craftLookahead,
+      ctx.ring,
+      this.#craftPrefetchSlots,
+      room,
+      this.#craftPrefetchSeen,
+    );
+    for (let i = 0; i < planned; i++) {
+      const pSlot = this.#craftPrefetchSlots[i] as CraftPrefetchSlot;
+      const slot = out[outCount] as SelectedTile;
+      slot.key.level = pSlot.level;
+      slot.key.ts = pSlot.ts;
+      slot.key.tu = pSlot.tu;
+      slot.distanceM = Math.max(10, pSlot.forwardM);
+      slot.screenPx = 400;
+      slot.viewDot = 1;
+      outCount++;
+    }
+    return outCount;
+  }
+
   /**
    * Tracks floating-origin camera velocity in float64 across frames (rejecting teleports)
    * and populates zero-alloc look-ahead prefetch tiles when `speed > 50 m/s`:
    * 1) surrounding MAX_TILE_LEVEL horizon roots so rapid camera whips never uncover missing roots,
    * 2) children (`level - 1`) of the closest forward-corridor tiles expected to split within 2-4 s.
+   * When `?flags=craft` is active and flying >= 25 m/s (#1101), also appends bounded craft
+   * corridor prefetch tiles along the craft velocity vector.
    */
   #updateLookAhead(
     ctx: FrameContext,
@@ -1388,6 +1527,12 @@ export class TerrainPass implements RenderPass {
     cache: GpuTileCache,
     selectedCount: number,
   ): number {
+    computeCraftLookaheadInto(
+      this.#craftTelemetry,
+      ctx.ring,
+      this.#craftLookaheadEnabled,
+      this.#craftLookahead,
+    );
     if (
       !Number.isFinite(cam.ts0) ||
       !Number.isFinite(cam.s) ||
@@ -1406,7 +1551,7 @@ export class TerrainPass implements RenderPass {
       prev.h = cam.h;
       this.#prevCamTimeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
       this.#hasPrevCam = true;
-      return 0;
+      return this.#emitCraftLookahead(ctx, cam, cache, selectedCount, 0);
     }
 
     const simDt = timeS - this.#prevCamTimeS;
@@ -1484,7 +1629,7 @@ export class TerrainPass implements RenderPass {
     const speed = Math.hypot(this.#velS, this.#velU, this.#velH);
     this.#velSpeedMps = speed;
     if (speed <= LOOKAHEAD_MIN_SPEED_MPS || this.#coherentVelFrames < 2) {
-      return 0;
+      return this.#emitCraftLookahead(ctx, cam, cache, selectedCount, 0);
     }
     if (cache.capacity <= selectedCount) {
       return 0;
@@ -1537,7 +1682,7 @@ export class TerrainPass implements RenderPass {
     // 2. Pick the closest forward-corridor parent tiles expected to split within 2-4 s.
     const horizSpeed = Math.hypot(this.#velS, this.#velU);
     if (horizSpeed <= 1e-3) {
-      return outCount;
+      return this.#emitCraftLookahead(ctx, cam, cache, selectedCount, outCount);
     }
     const hDirS = this.#velS / horizSpeed;
     const hDirU = this.#velU / horizSpeed;
@@ -1603,7 +1748,7 @@ export class TerrainPass implements RenderPass {
       }
     }
 
-    return outCount;
+    return this.#emitCraftLookahead(ctx, cam, cache, selectedCount, outCount);
   }
 
   #sampleReferenceHeight(cam: RingPos, circumferenceM: number, cache: GpuTileCache): number {
