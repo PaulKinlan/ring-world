@@ -11,7 +11,12 @@ import { ringSpecFromName } from '@arcward/ringspec';
 import { A11Y_SETTINGS_CHANGE_EVENT, AUDIO_SOUNDSCAPE_CUE_EVENT } from '@arcward/ui';
 import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
-import { computeBuildingAcoustics, computeBuildingPartPan } from './audio.ts';
+import { AUDIO_A11Y_SETTINGS_EVENT, AUDIO_CAPTIONS_CUE_EVENT } from '../audio/a11y-bridge.ts';
+import {
+  computeBuildingAcoustics,
+  computeBuildingPartPan,
+  createBuildingAudioBridge,
+} from './audio.ts';
 import { attachBuildingBridge, shouldIgnoreBuildingHotkey, snapBuildingPos } from './boot.ts';
 import { createMemoryBuildingStore, sanitizeBuildingRecord } from './store.ts';
 import {
@@ -674,5 +679,136 @@ describe('building/boot (#1382)', () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(received.at(-1)).toBeNull();
     channel.port2.close();
+  });
+
+  it('hardens stub-doc Shift+B hotkeys, live a11y replay, tampered/mutated stores, NaN positions, and throwing listeners', () => {
+    // 1. Minimal document lacking querySelector does NOT block Shift+B hotkey.
+    const minimalDoc = new EventTarget() as unknown as Document;
+    expect(
+      shouldIgnoreBuildingHotkey(
+        {
+          defaultPrevented: false,
+          repeat: false,
+          shiftKey: true,
+          ctrlKey: false,
+          metaKey: false,
+          altKey: false,
+          code: 'KeyB',
+          target: { tagName: 'BODY', isContentEditable: false },
+        } as unknown as KeyboardEvent,
+        minimalDoc,
+      ),
+    ).toBe(false);
+
+    // 2. Store rejects array/tampered records, prototype pollution keys, and isolates caller mutations.
+    const memStore = createMemoryBuildingStore();
+    expect(sanitizeBuildingRecord([], 'r-bad').parts).toHaveLength(0);
+    const firstPart: BuildingPartRecord = {
+      id: 1,
+      kind: 'stone-wall',
+      kindId: BUILDING_PART_KIND_ID['stone-wall'],
+      pos: { ts0: 0, s: 10, u: 0, h: 10 },
+      yawRad: 0,
+      scaleX: 1,
+      scaleY: 1,
+      scaleZ: 1,
+      enclosed: false,
+      patina: 0,
+      seed: 7,
+      createdTick: 0,
+    };
+    const savedParts: BuildingPartRecord[] = [firstPart];
+    memStore.save({ version: 1, ringKey: 'ring-iso', parts: savedParts });
+    firstPart.pos.s = Number.NaN;
+    savedParts.push({ ...firstPart, id: 99 });
+    const reloaded = memStore.load('ring-iso');
+    expect(reloaded.parts).toHaveLength(1);
+    expect(reloaded.parts[0]?.pos.s).toBe(10);
+
+    // 3. building/audio handles AUDIO_A11Y_SETTINGS_EVENT replay, invalid circumferenceM, and post-stop safety.
+    const doc = new EventTarget() as unknown as Document;
+    const win = new EventTarget() as unknown as Window;
+    const captions: unknown[] = [];
+    const origDispatch = doc.dispatchEvent.bind(doc);
+    doc.dispatchEvent = (ev: Event) => {
+      origDispatch(ev);
+      if (ev.type === AUDIO_CAPTIONS_CUE_EVENT) throw new Error('caption boom');
+      return true;
+    };
+    doc.addEventListener(AUDIO_CAPTIONS_CUE_EVENT, (ev) => {
+      captions.push((ev as CustomEvent).detail);
+    });
+    const audio = createBuildingAudioBridge({
+      doc,
+      win,
+      enableAudio: false,
+      storage: null,
+    });
+    doc.dispatchEvent(
+      new CustomEvent(AUDIO_A11Y_SETTINGS_EVENT, {
+        detail: { active: true, preferences: { monoAudio: true, effectsGain: 0.25 } },
+      }),
+    );
+    const spec = ringSpecFromName('amber-reach').spec;
+    const synced = audio.sync(
+      [],
+      { sheltered: false, shelterCenter: null, radiusM: 0, wallCount: 0, roofCount: 0 },
+      spec,
+      undefined,
+    );
+    expect(synced.mono).toBe(true);
+    expect(
+      computeBuildingPartPan({ ts0: 0, s: 10, u: 2, h: 0 }, { ts0: 0, s: 0, u: 0, h: 0 }, 0, 0),
+    ).toBe(0);
+    audio.onPlace(
+      'stone-wall',
+      { ts0: 0, s: 10, u: 2, h: 0 },
+      { sheltered: false, shelterCenter: null, radiusM: 0, wallCount: 0, roofCount: 0 },
+      spec,
+      { ts0: 0, s: 0, u: 0, h: 0 },
+      0,
+    );
+    expect(captions).toHaveLength(1);
+    audio.stop();
+    doc.dispatchEvent(
+      new CustomEvent(A11Y_SETTINGS_CHANGE_EVENT, {
+        detail: { monoAudio: false, effectsGain: 1 },
+      }),
+    );
+
+    // 4. boot controller ignores tampered BUILDING_ACTION_EVENT fields & isolates store/DOM/render faults.
+    const throwingEnv = makeStubEnv(false);
+    const origStubDispatch = throwingEnv.doc.dispatchEvent.bind(throwingEnv.doc);
+    throwingEnv.doc.dispatchEvent = (ev: { type: string; detail?: unknown }) => {
+      if (ev.type === BUILDING_HUD_EVENT || ev.type === BUILDING_RENDER_EVENT) {
+        throw new Error('dom boom');
+      }
+      return origStubDispatch(ev);
+    };
+    const { app } = makeFakeApp('amber-reach');
+    const ctrl = attachBuildingBridge(app, {
+      doc: throwingEnv.doc as unknown as Document,
+      win: throwingEnv.win as unknown as Window,
+      enableAudio: false,
+      storage: null,
+      store: {
+        load: () => {
+          throw new Error('load fail');
+        },
+        save: () => {
+          throw new Error('save fail');
+        },
+      },
+      onRenderSync: () => {
+        throw new Error('render callback fail');
+      },
+    });
+    throwingEnv.dispatchAction({
+      action: 'select-part',
+      partKind: '__proto__' as unknown as 'stone-wall',
+    });
+    expect(ctrl.getState().count).toBe(0);
+    expect(ctrl.placePartAt('stone-wall', { ts0: 0, s: 10, u: 0, h: 10 }, 0)).toBe(true);
+    ctrl.stop();
   });
 });

@@ -30,16 +30,16 @@ function finiteOr(v: unknown, fallback: number): number {
 }
 
 function sanitizePart(raw: unknown): BuildingPartRecord | null {
-  if (!raw || typeof raw !== 'object') return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const r = raw as Record<string, unknown>;
   if (typeof r.kind !== 'string' || !VALID_KINDS.has(r.kind)) return null;
-  if (!r.pos || typeof r.pos !== 'object') return null;
+  if (!r.pos || typeof r.pos !== 'object' || Array.isArray(r.pos)) return null;
   const p = r.pos as Record<string, unknown>;
   const ts0 = finiteOr(p.ts0, Number.NaN);
   const s = finiteOr(p.s, Number.NaN);
   const u = finiteOr(p.u, Number.NaN);
   const h = finiteOr(p.h, Number.NaN);
-  if (!Number.isFinite(ts0 + s + u + h)) return null;
+  if (!Number.isFinite(ts0 + s + u + h) || Math.abs(ts0) > Number.MAX_SAFE_INTEGER) return null;
 
   const kind = r.kind as BuildingPartKind;
   const parsedId =
@@ -69,10 +69,15 @@ function sanitizePart(raw: unknown): BuildingPartRecord | null {
   };
 }
 
+function normalizeRingKey(ringKey: unknown): string {
+  return typeof ringKey === 'string' ? ringKey.slice(0, 256) : '';
+}
+
 export function sanitizeBuildingRecord(raw: unknown, ringKey: string): BuildingRingSave {
-  if (!raw || typeof raw !== 'object') return emptyBuildingSave(ringKey);
+  const safeKey = normalizeRingKey(ringKey);
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return emptyBuildingSave(safeKey);
   const rec = raw as Record<string, unknown>;
-  if (rec.version !== 1 || !Array.isArray(rec.parts)) return emptyBuildingSave(ringKey);
+  if (rec.version !== 1 || !Array.isArray(rec.parts)) return emptyBuildingSave(safeKey);
 
   const parts: BuildingPartRecord[] = [];
   const usedIds = new Set<number>();
@@ -88,7 +93,7 @@ export function sanitizeBuildingRecord(raw: unknown, ringKey: string): BuildingR
     usedIds.add(id);
     parts.push(id === clean.id ? clean : { ...clean, id });
   }
-  return { version: 1, ringKey, parts };
+  return { version: 1, ringKey: safeKey, parts };
 }
 
 /** Deterministic in-memory building store for unit tests and non-storage environments. */
@@ -96,15 +101,15 @@ export function createMemoryBuildingStore(): BuildingStore {
   const map = new Map<string, BuildingRingSave>();
   return {
     load(ringKey) {
-      const hit = map.get(ringKey);
-      return hit ? { version: 1, ringKey, parts: [...hit.parts] } : emptyBuildingSave(ringKey);
+      const safeKey = normalizeRingKey(ringKey);
+      const hit = map.get(safeKey);
+      return hit ? sanitizeBuildingRecord(hit, safeKey) : emptyBuildingSave(safeKey);
     },
     save(record) {
-      map.set(record.ringKey, {
-        version: 1,
-        ringKey: record.ringKey,
-        parts: record.parts.slice(0, BUILDING_MAX_PARTS),
-      });
+      if (!record || typeof record !== 'object') return;
+      const safeKey = normalizeRingKey(record.ringKey);
+      if (!safeKey) return;
+      map.set(safeKey, sanitizeBuildingRecord(record, safeKey));
     },
   };
 }
@@ -124,18 +129,24 @@ export function createBrowserBuildingStore(storage?: Storage | null): BuildingSt
 
   return {
     load(ringKey) {
+      const safeKey = normalizeRingKey(ringKey);
+      if (!safeKey) return emptyBuildingSave('');
       try {
-        const raw = backing?.getItem(`${STORAGE_PREFIX}${ringKey}`);
-        if (!raw) return mem.load(ringKey);
-        return sanitizeBuildingRecord(JSON.parse(raw), ringKey);
+        const raw = backing?.getItem(`${STORAGE_PREFIX}${safeKey}`);
+        if (!raw) return mem.load(safeKey);
+        return sanitizeBuildingRecord(JSON.parse(raw), safeKey);
       } catch {
-        return mem.load(ringKey);
+        return mem.load(safeKey);
       }
     },
     save(record) {
-      mem.save(record);
+      if (!record || typeof record !== 'object') return;
+      const safeKey = normalizeRingKey(record.ringKey);
+      if (!safeKey) return;
+      const clean = sanitizeBuildingRecord(record, safeKey);
+      mem.save(clean);
       try {
-        backing?.setItem(`${STORAGE_PREFIX}${record.ringKey}`, JSON.stringify(record));
+        backing?.setItem(`${STORAGE_PREFIX}${safeKey}`, JSON.stringify(clean));
       } catch {
         // Ignore quota / private browsing errors cleanly.
       }

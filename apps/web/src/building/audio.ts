@@ -11,13 +11,8 @@ import {
   startBuildingAudio,
 } from '@arcward/audio';
 import { deltaPosS, type RingPos, type RingSpec } from '@arcward/core';
-import {
-  A11Y_SETTINGS_CHANGE_EVENT,
-  type A11yPreferences,
-  AUDIO_SOUNDSCAPE_CUE_EVENT,
-  type AudioCaptionCue,
-  loadA11yPreferences,
-} from '@arcward/ui';
+import type { AudioCaptionCue } from '@arcward/ui';
+import { AUDIO_CAPTIONS_CUE_EVENT, subscribeAudioA11yPreferences } from '../audio/a11y-bridge.ts';
 import {
   BUILDING_AUDIO_CUE_EVENT,
   type BuildingPartRecord,
@@ -88,10 +83,14 @@ function dispatchDocEvent(
   type: string,
   detail: unknown,
 ): void {
-  if (typeof CustomEvent === 'function') {
-    doc.dispatchEvent(new CustomEvent(type, { detail }));
-  } else {
-    doc.dispatchEvent({ type, detail } as unknown as Event);
+  try {
+    if (typeof CustomEvent === 'function') {
+      doc.dispatchEvent(new CustomEvent(type, { detail }));
+    } else {
+      doc.dispatchEvent({ type, detail } as unknown as Event);
+    }
+  } catch {
+    // Ignore host DOM listener exceptions cleanly.
   }
 }
 
@@ -107,6 +106,8 @@ export function computeBuildingPartPan(
 ): number {
   if (
     !viewPos ||
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0 ||
     !Number.isFinite(partPos.s) ||
     !Number.isFinite(partPos.u) ||
     !Number.isFinite(viewPos.s) ||
@@ -152,19 +153,35 @@ export function computeBuildingAcoustics(
   }
 
   let beaconWarmth = 0;
-  for (let i = 0; i < parts.length; i++) {
-    const p = parts[i];
-    if (p?.kind !== 'shelter-beacon') continue;
-    if (!viewPos) {
-      beaconWarmth = 0.65;
-      break;
+  if (Number.isFinite(circumferenceM) && circumferenceM > 0) {
+    const validView =
+      viewPos !== undefined &&
+      Number.isFinite(viewPos.ts0) &&
+      Number.isFinite(viewPos.s) &&
+      Number.isFinite(viewPos.u) &&
+      Number.isFinite(viewPos.h);
+    for (let i = 0; i < parts.length; i++) {
+      const p = parts[i];
+      if (p?.kind !== 'shelter-beacon') continue;
+      if (!validView || !viewPos) {
+        beaconWarmth = 0.65;
+        break;
+      }
+      if (
+        !Number.isFinite(p.pos.ts0) ||
+        !Number.isFinite(p.pos.s) ||
+        !Number.isFinite(p.pos.u) ||
+        !Number.isFinite(p.pos.h)
+      ) {
+        continue;
+      }
+      const ds = deltaPosS(viewPos, p.pos, circumferenceM);
+      const du = p.pos.u - viewPos.u;
+      const dh = p.pos.h - viewPos.h;
+      const d = Math.hypot(ds, du, dh);
+      const warmth = clamp01(1 - d / BEACON_WARMTH_RANGE_M);
+      if (warmth > beaconWarmth) beaconWarmth = warmth;
     }
-    const ds = deltaPosS(viewPos, p.pos, circumferenceM);
-    const du = p.pos.u - viewPos.u;
-    const dh = p.pos.h - viewPos.h;
-    const d = Math.hypot(ds, du, dh);
-    const warmth = clamp01(1 - d / BEACON_WARMTH_RANGE_M);
-    if (warmth > beaconWarmth) beaconWarmth = warmth;
   }
 
   out.windStrength = windStrength;
@@ -190,20 +207,16 @@ function toAudioCaptionCue(cue: BuildingAudioCueEvent): AudioCaptionCue {
   };
 }
 
-function readInitialA11y(
+function resolveA11yStorage(
   win: Window | undefined,
   storage: Pick<Storage, 'getItem'> | null | undefined,
-): Pick<A11yPreferences, 'monoAudio' | 'effectsGain'> {
-  let target = storage;
-  if (target === undefined) {
-    try {
-      target = win?.localStorage ?? null;
-    } catch {
-      target = null;
-    }
+): Pick<Storage, 'getItem'> | null {
+  if (storage !== undefined) return storage;
+  try {
+    return win?.localStorage ?? null;
+  } catch {
+    return null;
   }
-  const prefs = loadA11yPreferences(target);
-  return { monoAudio: prefs.monoAudio, effectsGain: prefs.effectsGain };
 }
 
 /** Creates the lazy, gesture-gated building audio & WCAG caption bridge. */
@@ -222,11 +235,39 @@ export function createBuildingAudioBridge(
   let ownedCtx: AudioContext | null = null;
   let handle: BuildingAudioHandle | null = null;
 
-  const initialA11y = readInitialA11y(win, opts.storage);
-  let monoAudio = initialA11y.monoAudio;
-  let effectsGain = clamp01(initialA11y.effectsGain);
+  let monoAudio = false;
+  let effectsGain = 1;
   const currentParams = emptyBuildingAudioParams();
-  currentParams.mono = monoAudio;
+
+  const applyA11yPrefs = (prefs: {
+    readonly monoAudio: boolean;
+    readonly effectsGain: number;
+  }): void => {
+    monoAudio = prefs.monoAudio;
+    effectsGain = clamp01(prefs.effectsGain);
+    currentParams.mono = monoAudio;
+    if (!handle) return;
+    try {
+      handle.setParams({ mono: monoAudio });
+      handle.setVolume(volumeNow());
+    } catch {
+      // Ignore transient AudioWorklet port errors cleanly.
+    }
+  };
+
+  const a11ySub = subscribeAudioA11yPreferences(
+    (prefs) => {
+      if (stopped) return;
+      applyA11yPrefs(prefs);
+    },
+    { doc, storage: resolveA11yStorage(win, opts.storage) },
+  );
+  {
+    const initial = a11ySub.get();
+    monoAudio = initial.monoAudio;
+    effectsGain = clamp01(initial.effectsGain);
+    currentParams.mono = monoAudio;
+  }
 
   function volumeNow(): number {
     return DEFAULT_BUILDING_VOLUME * effectsGain;
@@ -235,7 +276,7 @@ export function createBuildingAudioBridge(
   function emitCueEvents(cue: BuildingAudioCueEvent): void {
     if (stopped || !doc) return;
     dispatchDocEvent(doc, BUILDING_AUDIO_CUE_EVENT, cue);
-    dispatchDocEvent(doc, AUDIO_SOUNDSCAPE_CUE_EVENT, toAudioCaptionCue(cue));
+    dispatchDocEvent(doc, AUDIO_CAPTIONS_CUE_EVENT, toAudioCaptionCue(cue));
   }
 
   function teardownAudio(): void {
@@ -273,7 +314,11 @@ export function createBuildingAudioBridge(
     };
 
     if (opts.createAudio) {
-      handle = opts.createAudio(activeSpec, startOpts);
+      try {
+        handle = opts.createAudio(activeSpec, startOpts);
+      } catch {
+        handle = null;
+      }
       if (!handle) audioStarted = false;
       return handle;
     }
@@ -310,25 +355,9 @@ export function createBuildingAudioBridge(
     ensureStarted();
   };
 
-  const onA11yChange = (ev: Event): void => {
-    if (stopped) return;
-    const detail = (ev as CustomEvent<Partial<A11yPreferences>>).detail;
-    if (!detail || typeof detail !== 'object') return;
-    if (typeof detail.monoAudio === 'boolean') {
-      monoAudio = detail.monoAudio;
-      currentParams.mono = monoAudio;
-      handle?.setParams({ mono: monoAudio });
-    }
-    if (typeof detail.effectsGain === 'number' && Number.isFinite(detail.effectsGain)) {
-      effectsGain = clamp01(detail.effectsGain);
-      handle?.setVolume(volumeNow());
-    }
-  };
-
   const gestureTarget = win ?? doc;
   gestureTarget?.addEventListener('pointerdown', onUserGesture, { capture: true, passive: true });
   gestureTarget?.addEventListener('keydown', onUserGesture, { capture: true, passive: true });
-  doc?.addEventListener(A11Y_SETTINGS_CHANGE_EVENT, onA11yChange as EventListener);
 
   return {
     isStarted: () => audioStarted && handle !== null,
@@ -336,6 +365,7 @@ export function createBuildingAudioBridge(
       onUserGesture();
     },
     onRingSwap(spec) {
+      if (stopped) return;
       activeSpec = spec;
       if (audioStarted) {
         resumeAfterSwap = true;
@@ -345,6 +375,7 @@ export function createBuildingAudioBridge(
       }
     },
     sync(parts, shelter, spec, viewPos) {
+      if (stopped) return currentParams;
       activeSpec = spec;
       hasParts = parts.length > 0;
       computeBuildingAcoustics(parts, shelter, spec, viewPos, monoAudio, currentParams);
@@ -353,38 +384,52 @@ export function createBuildingAudioBridge(
         ensureStarted();
       }
       if (handle) {
-        if (hasParts && !handle.active) {
-          handle.setActive(true);
-          handle.setVolume(volumeNow());
+        try {
+          if (hasParts && !handle.active) {
+            handle.setActive(true);
+            handle.setVolume(volumeNow());
+          }
+          handle.setParams(currentParams);
+        } catch {
+          // Ignore transient AudioWorklet sync failures.
         }
-        handle.setParams(currentParams);
       }
       return currentParams;
     },
     onPlace(kind, partPos, shelter, spec, viewPos, yawRad) {
-      if (stopped) return;
+      if (stopped || !spec) return;
       const pan = computeBuildingPartPan(partPos, viewPos, yawRad, spec.circumferenceM);
       if (handle) {
-        handle.triggerPlacement(kind, pan, shelter.sheltered);
-        return;
+        try {
+          handle.triggerPlacement(kind, pan, shelter.sheltered);
+          return;
+        } catch {
+          // Fall back to caption emission when audio handle fails.
+        }
       }
       emitCueEvents(formatBuildingCue(kind, 'place', pan, shelter.sheltered));
     },
     onRemove(kind, partPos, _shelter, spec, viewPos, yawRad) {
-      if (stopped) return;
+      if (stopped || !spec) return;
       const pan = computeBuildingPartPan(partPos, viewPos, yawRad, spec.circumferenceM);
       if (handle) {
-        handle.triggerRemoval(kind, pan);
-        return;
+        try {
+          handle.triggerRemoval(kind, pan);
+          return;
+        } catch {
+          // Fall back to caption emission when audio handle fails.
+        }
       }
       emitCueEvents(formatBuildingCue(kind, 'remove', pan, false));
     },
     stop() {
       if (stopped) return;
       stopped = true;
+      resumeAfterSwap = false;
+      hasParts = false;
       gestureTarget?.removeEventListener('pointerdown', onUserGesture, true);
       gestureTarget?.removeEventListener('keydown', onUserGesture, true);
-      doc?.removeEventListener(A11Y_SETTINGS_CHANGE_EVENT, onA11yChange as EventListener);
+      a11ySub.stop();
       teardownAudio();
     },
   };
