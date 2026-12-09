@@ -79,7 +79,14 @@ interface BaseKernelExports {
   mem: WebAssembly.Memory;
   resetCaches(): void;
   evalBaseAt(ts0: number, s: number, u: number, octaveEnd: number): number;
-  fillBaseGridRect(ts0: number, s0: number, u0: number, ns: number, nu: number, stride: number): void;
+  fillBaseGridRect(
+    ts0: number,
+    s0: number,
+    u0: number,
+    ns: number,
+    nu: number,
+    stride: number,
+  ): void;
   evalBaseFoundationAt(ts0: number, s: number, u: number, groundH: number): number;
 }
 
@@ -291,7 +298,10 @@ function syncBaseContext(rt: BaseKernelRuntime, ctx: RingContext): boolean {
   if (rt.lastRingKey === ctx.ringKey) return true;
   const styleCount = ctx.provinceStyles.length;
   if (styleCount > MAX_PROVINCE_STYLES) return false;
-  if (ctx.builderOctaves.octaves !== BUILDER_OCTAVE_COUNT || ctx.builderOctaves.firstPeriodY !== 0) {
+  if (
+    ctx.builderOctaves.octaves !== BUILDER_OCTAVE_COUNT ||
+    ctx.builderOctaves.firstPeriodY !== 0
+  ) {
     return false;
   }
 
@@ -462,7 +472,12 @@ export function evalBaseFoundationWasm(
 ): number | null {
   const rt = getBaseRuntime();
   if (rt === null || !syncBaseContext(rt, ctx)) return null;
-  if (!Number.isFinite(ts0) || !Number.isFinite(s) || !Number.isFinite(u) || !Number.isFinite(groundH)) {
+  if (
+    !Number.isFinite(ts0) ||
+    !Number.isFinite(s) ||
+    !Number.isFinite(u) ||
+    !Number.isFinite(groundH)
+  ) {
     return null;
   }
   if (

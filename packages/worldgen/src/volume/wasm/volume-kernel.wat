@@ -235,7 +235,7 @@
                   (else (local.set $hi (local.get $mid))))
                 (local.set $iter (i32.add (local.get $iter) (i32.const 1)))
                 (br $bLp)))
-            (return (f64.mul (f64.add (local.get $lo) (local.get $hi)) (f64.const 0.5)))))
+            (return (local.get $lo))))
         (local.set $prevH (local.get $h))
         (local.set $prevD (local.get $d))
         (local.set $h (f64.sub (local.get $h) (f64.const 0.5)))
@@ -265,7 +265,7 @@
                   (else (local.set $hi (local.get $mid))))
                 (local.set $iter (i32.add (local.get $iter) (i32.const 1)))
                 (br $b2Lp)))
-            (return (f64.mul (f64.add (local.get $lo) (local.get $hi)) (f64.const 0.5)))))
+            (return (local.get $lo))))
         (local.set $prevD
           (call $colDensityAtH (local.get $botH) (local.get $baseH) (local.get $foundH)
             (local.get $g00) (local.get $g10) (local.get $g01) (local.get $g11)
