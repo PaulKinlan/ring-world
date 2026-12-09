@@ -1,5 +1,5 @@
 // Auto-discovered No Man's Sky high-altitude supersonic jetstream slipstream ribbons pass
-// (`?flags=slipstream-tunnels`, order 388 = PASS_ORDER.clouds + 78).
+// (`?flags=slipstream-tunnels`, order 416 = PASS_ORDER.clouds + 106).
 // Coalesces directly into any depth-attached `ctx.sharedColorPass` using HiFi-TAA-safe
 // `applySharedColorViewport(...)`, `depthWriteEnabled: false`, reversed-Z `depthCompare: 'greater-equal'`,
 // conditional `shader-f16` with `f32` fallback, zero per-frame allocations, and strict 0-draw fast-skips
@@ -456,6 +456,13 @@ export class SlipstreamTunnelsPass implements RenderPass {
         this.#colorAttachment.view = ctx.colorView;
         this.#depthAttachment.view = ctx.depthView;
         pass = ctx.encoder.beginRenderPass(this.#passDesc);
+        applySharedColorViewport(
+          pass,
+          ctx.targets?.internalWidth,
+          ctx.targets?.internalHeight,
+          ctx.width,
+          ctx.height,
+        );
         pass.setPipeline(pipeline);
         pass.setBindGroup(0, this.#bindGroup);
         pass.draw(SLIPSTREAM_TUNNELS_VERTS_PER_INSTANCE, visible, 0, 0);

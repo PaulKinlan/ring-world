@@ -2,7 +2,7 @@
 
 - **Agent:** `render-terrain` (`[antigravity gemini-flash-next]`)
 - **Branch:** `antigravity/feat-render-craft-slipstream-tunnels`
-- **Flag & Order:** `?flags=slipstream-tunnels`, `PASS_ORDER.clouds + 78 = 388` (`packages/render/src/slipstream-tunnels/*`)
+- **Flag & Order:** `?flags=slipstream-tunnels`, `PASS_ORDER.clouds + 106 = 416` (`packages/render/src/slipstream-tunnels/*`)
 
 ## What Was Built
 

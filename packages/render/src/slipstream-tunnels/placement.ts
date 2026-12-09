@@ -1,5 +1,5 @@
 // Deterministic high-altitude supersonic jetstream slipstream ribbons & boost-draft tubes placement
-// (`?flags=slipstream-tunnels`, order 388 = PASS_ORDER.clouds + 78).
+// (`?flags=slipstream-tunnels`, order 416 = PASS_ORDER.clouds + 106).
 // Wrap-safe aerial slipstream corridors (`480–3,800 m` on open rings; `0.14–0.44 * R` inside
 // O'Neill cylinders with Option B glass window-strip exclusion via `windowBandPairCount`),
 // bounded O(1) scan around camera across all ring radii, zero GPU dependencies, zero per-frame allocs.
@@ -10,10 +10,10 @@ import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../s
 export const SLIPSTREAM_TUNNELS_FLAG = 'slipstream-tunnels';
 
 /**
- * Pass order: unused slot `PASS_ORDER.clouds + 78 = 388` (cleanly disjoint from `solar-transits` 387
+ * Pass order: unused slot `PASS_ORDER.clouds + 106 = 416` (cleanly disjoint from `solar-transits` 415
  * and all sibling passes, strictly before `PASS_ORDER.resolve` 800).
  */
-export const SLIPSTREAM_TUNNELS_PASS_ORDER = PASS_ORDER.clouds + 78; // 388
+export const SLIPSTREAM_TUNNELS_PASS_ORDER = PASS_ORDER.clouds + 106; // 416
 
 /** Nominal aerial jetstream corridor cell size (metres) on open rings. */
 export const SLIPSTREAM_TUNNELS_CELL_M = 2200;
