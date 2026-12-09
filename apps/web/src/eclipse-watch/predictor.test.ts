@@ -473,7 +473,7 @@ describe('eclipse-watch #5106 UI, hotkeys, and lazy flag', () => {
     expect(formatCountdownS(3665)).toBe('T-1:01:05');
   });
 
-  it('guards Shift+O against Shadow DOM editable targets, aria-modal dialogs, IME composition, and Clean View', () => {
+  it('guards Shift+I against Shadow DOM editable targets, aria-modal dialogs, IME composition, and Clean View', () => {
     const mkDoc = (opts: { clean?: boolean; ariaModal?: boolean; dialog?: boolean } = {}) =>
       ({
         activeElement: null,
@@ -491,7 +491,7 @@ describe('eclipse-watch #5106 UI, hotkeys, and lazy flag', () => {
     const mkEvent = (overrides: Partial<KeyboardEvent> & { composedEl?: EventTarget } = {}) => {
       const { composedEl, ...rest } = overrides;
       return {
-        code: 'KeyO',
+        code: 'KeyI',
         shiftKey: true,
         ctrlKey: false,
         metaKey: false,
@@ -499,7 +499,7 @@ describe('eclipse-watch #5106 UI, hotkeys, and lazy flag', () => {
         repeat: false,
         defaultPrevented: false,
         isComposing: false,
-        keyCode: 79,
+        keyCode: 73,
         target: {},
         composedPath: () => (composedEl ? [composedEl] : []),
         ...rest,
@@ -558,7 +558,7 @@ describe('eclipse-watch #5106 UI, hotkeys, and lazy flag', () => {
     // Hotkey toggles visibility cleanly.
     for (const fn of [...(winListeners.get('keydown') ?? [])]) {
       fn({
-        code: 'KeyO',
+        code: 'KeyI',
         shiftKey: true,
         ctrlKey: false,
         metaKey: false,
@@ -566,7 +566,7 @@ describe('eclipse-watch #5106 UI, hotkeys, and lazy flag', () => {
         repeat: false,
         defaultPrevented: false,
         isComposing: false,
-        keyCode: 79,
+        keyCode: 73,
         target: null,
         preventDefault() {},
       });

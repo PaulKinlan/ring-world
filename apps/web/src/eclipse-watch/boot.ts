@@ -1,7 +1,7 @@
 // Lazy-loaded `?flags=eclipse-watch` Shadow-Square Eclipse & Solar-Day controller (issue #736).
 // Zero default-bundle impact (dynamically imported only when `?flags=eclipse-watch` is active).
 // Polls current/live view at 4 Hz with reused `@arcward/light` scratch state, dispatches
-// `arcward:eclipse-watch` CustomEvents, guards `Shift+O` across Shadow DOM / modal dialogs /
+// `arcward:eclipse-watch` CustomEvents, guards `Shift+I` across Shadow DOM / modal dialogs /
 // Clean View, and emits `obs.event` telemetry on phase & alert transitions.
 
 import type { RingPos, RingSpec } from '@arcward/core';
@@ -47,14 +47,14 @@ export interface AttachEclipseWatchOptions {
 }
 
 /**
- * Guards `Shift+O` against open modal dialogs (including `[aria-modal="true"]:not([hidden])`),
+ * Guards `Shift+I` against open modal dialogs (including `[aria-modal="true"]:not([hidden])`),
  * Shadow DOM & light DOM editable targets (`composedPath()[0]`), IME composition, conflicting
  * modifiers, repeats, and Clean View (`.aw-clean`).
  */
 export function shouldIgnoreEclipseHotkey(e: KeyboardEvent, doc: Document): boolean {
   if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return true;
   if (!e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return true;
-  if (e.code !== 'KeyO') return true;
+  if (e.code !== 'KeyI') return true;
   const composedTarget = typeof e.composedPath === 'function' ? e.composedPath()[0] : undefined;
   const primaryTarget = (composedTarget ?? e.target) as EventTarget | null;
   if (isEditableKeyTarget(primaryTarget) || isEditableKeyTarget(doc.activeElement)) return true;

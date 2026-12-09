@@ -1,5 +1,5 @@
 // ?flags=eclipse-watch (issue #736):
-// Activates the Shadow-Square Eclipse & Solar-Day Predictor HUD (Shift+O) behind a lazy
+// Activates the Shadow-Square Eclipse & Solar-Day Predictor HUD (Shift+I) behind a lazy
 // dynamic import so default bare `/` startup pays zero extra bundle bytes and zero CPU cost.
 
 import type { EclipseWatchController } from '../eclipse-watch/boot.ts';
@@ -11,7 +11,7 @@ export const ECLIPSE_WATCH_FLAG = 'eclipse-watch';
 const flag: FeatureFlag = {
   name: ECLIPSE_WATCH_FLAG,
   task: 'feat-ring-eclipse-watch',
-  turnsOn: 'Shadow-Square Eclipse & Solar-Day Predictor HUD with Ring-Orbit diagram (Shift+O)',
+  turnsOn: 'Shadow-Square Eclipse & Solar-Day Predictor HUD with Ring-Orbit diagram (Shift+I)',
   apply(app) {
     if (!app.spec) return undefined;
     let stopped = false;
