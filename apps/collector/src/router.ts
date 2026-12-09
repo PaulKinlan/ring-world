@@ -11,6 +11,7 @@ import { handleDevRecent } from './routes/dev-recent.ts';
 import { handleHealth } from './routes/health.ts';
 import { handleObs } from './routes/obs.ts';
 import { handleReports } from './routes/reports.ts';
+import { handleSharedEdits, isSharedEditsPath } from './routes/shared-edits.ts';
 import { handleWorld, WORLD_ENDPOINT_PREFIX } from './routes/world.ts';
 import { isBlockedSourceMapPath } from './sourcemaps/index.ts';
 
@@ -143,6 +144,9 @@ export async function route(request: Request, env: Env): Promise<Response> {
     return handleMcp(request, env);
   }
   if (pathname.startsWith('/_/')) {
+    if (isSharedEditsPath(pathname)) {
+      return handleSharedEdits(request, env);
+    }
     if (pathname.startsWith(WORLD_ENDPOINT_PREFIX)) {
       return handleWorld(request, env);
     }
