@@ -72,5 +72,29 @@ describe('ui-weather-hud sanitization & synoptic formatting', () => {
     expect(pressureFraction(BAROMETER_MIN_HPA, 1.2)).toBe(0);
     expect(pressureFraction(BAROMETER_MAX_HPA, 1.2)).toBe(1);
     expect(pressureFraction((BAROMETER_MIN_HPA + BAROMETER_MAX_HPA) / 2, 1.2)).toBeCloseTo(0.5, 4);
+
+    // Reject array payloads, guard nullish/non-finite formatter inputs, and wrap negative windDirDeg.
+    expect(normalizeWeatherHudDetail([])).toBeNull();
+    expect(pressureFraction(Number.NaN, 1.2)).toBe(0);
+    expect(pressureFraction(1013, Number.NaN)).toBe(0);
+    expect(deriveStormSeverity(null as never)).toBe('calm');
+    expect(formatPressureReadout(null as never)).toBe('Vacuum · 0 hPa');
+    expect(formatWindReadout(null as never)).toBe('0 m/s · Airless');
+    expect(formatStormProximity(null as never)).toBe('Airless ring envelope');
+    expect(formatForecastBanner(null as never)).toBe('Vacuum Ring');
+    const negWind = {
+      ...vac,
+      airDensity: 1.2,
+      frontPhase: 'clear' as const,
+      windDirDeg: -45,
+      windSpeedMps: Number.NaN,
+      pressureHpa: Number.NaN,
+      stormCellDistM: Number.NaN,
+      visibilityM: Number.NaN,
+      cloudCover: Number.NaN,
+    };
+    expect(formatWindReadout(negWind)).toBe('0 m/s NW');
+    expect(formatPressureReadout(negWind)).toBe('1013 hPa →');
+    expect(formatStormProximity(negWind)).toBe('Clear 0% cloud · Vis 20.0 km');
   });
 });

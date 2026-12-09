@@ -81,5 +81,25 @@ describe('audio-captions state and direction formatting', () => {
         Number.NaN,
       )[0]?.direction,
     ).toBe('center');
+
+    expect(upsertCaption(null as never, null as never, 0)).toEqual([]);
+    expect(pruneCaptions(null as never, 0)).toEqual([]);
+    expect(
+      pruneCaptions(
+        [
+          null as never,
+          {
+            kind: 'bad',
+            label: 'Bad',
+            direction: 'center',
+            chevron: '•',
+            tag: 'AHEAD',
+            ariaText: 'Bad',
+            expiresAtMs: Number.POSITIVE_INFINITY,
+          },
+        ],
+        100,
+      ),
+    ).toEqual([]);
   });
 });

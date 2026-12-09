@@ -71,7 +71,7 @@ export function clampGain(value: number): number {
 }
 
 export function normalizeA11yPreferences(raw: unknown): A11yPreferences {
-  if (!raw || typeof raw !== 'object') return DEFAULT_A11Y_PREFERENCES;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return DEFAULT_A11Y_PREFERENCES;
   const r = raw as Record<string, unknown>;
   return {
     uiScale:
@@ -104,10 +104,10 @@ export function normalizeA11yPreferences(raw: unknown): A11yPreferences {
 }
 
 export function normalizeA11ySettingsDetail(raw: unknown): A11ySettingsPanelDetail | null {
-  if (!raw || typeof raw !== 'object') return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const d = raw as Record<string, unknown>;
   const prefsRaw =
-    d.preferences && typeof d.preferences === 'object'
+    d.preferences && typeof d.preferences === 'object' && !Array.isArray(d.preferences)
       ? (d.preferences as Partial<A11yPreferences>)
       : undefined;
   return {
@@ -150,9 +150,11 @@ export function applyA11yPreferencesToHost(
   uiRoot: HTMLElement | null,
   prefs: A11yPreferences,
 ): void {
-  if (!uiRoot) return;
-  uiRoot.style.setProperty('--aw-scale', prefs.uiScale.toFixed(2));
-  uiRoot.style.setProperty('--aw-caption-scale', prefs.captionScale.toFixed(2));
+  if (!uiRoot || !prefs || typeof prefs !== 'object') return;
+  const uiScale = clampA11yScale(prefs.uiScale);
+  const captionScale = clampCaptionScale(prefs.captionScale);
+  uiRoot.style.setProperty('--aw-scale', uiScale.toFixed(2));
+  uiRoot.style.setProperty('--aw-caption-scale', captionScale.toFixed(2));
 
   if (prefs.highContrast) {
     uiRoot.setAttribute('data-aw-hc', 'true');

@@ -65,5 +65,9 @@ describe('ui/panels/survival pure helpers (#1330)', () => {
     expect(clean?.alert).toBe('warning');
     expect(clean?.hazards.hungry).toBe(true);
     expect(clean?.hazards.chilled).toBe(true);
+
+    expect(normalizeSurvivalHudDetail([])).toBeNull();
+    expect(formatSurvivalAlertLabel('toString' as never)).toBe('Nominal');
+    expect(formatSurvivalAlertLabel(null as never)).toBe('Nominal');
   });
 });

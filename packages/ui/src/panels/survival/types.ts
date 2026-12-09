@@ -74,14 +74,18 @@ export function formatSurvivalStatBadge(value0to100: number): 'OK' | 'LOW' | 'CR
 }
 
 export function formatSurvivalAlertLabel(alert: SurvivalAlertLevel): string {
-  return UI_SURVIVAL_ALERT_LABELS[alert];
+  return typeof alert === 'string' && Object.hasOwn(UI_SURVIVAL_ALERT_LABELS, alert)
+    ? UI_SURVIVAL_ALERT_LABELS[alert]
+    : UI_SURVIVAL_ALERT_LABELS.nominal;
 }
 
 export function normalizeSurvivalHudDetail(raw: unknown): SurvivalHudDetail | null {
-  if (!raw || typeof raw !== 'object') return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const d = raw as Record<string, unknown>;
   const hRaw =
-    d.hazards && typeof d.hazards === 'object' ? (d.hazards as Record<string, unknown>) : {};
+    d.hazards && typeof d.hazards === 'object' && !Array.isArray(d.hazards)
+      ? (d.hazards as Record<string, unknown>)
+      : {};
   const alert: SurvivalAlertLevel =
     typeof d.alert === 'string' && VALID_ALERTS.has(d.alert)
       ? (d.alert as SurvivalAlertLevel)

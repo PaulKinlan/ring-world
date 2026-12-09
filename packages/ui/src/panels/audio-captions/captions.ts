@@ -63,9 +63,11 @@ export function upsertCaption(
   cue: AudioCaptionCue,
   nowMs: number,
 ): CaptionSlot[] {
+  const safeCurrent = Array.isArray(current) ? current : [];
+  if (!cue || typeof cue !== 'object') return pruneCaptions(safeCurrent, nowMs);
   const kind = typeof cue.kind === 'string' ? cue.kind.trim() : '';
   const label = typeof cue.label === 'string' ? cue.label.trim() : '';
-  if (!kind || !label) return pruneCaptions(current, nowMs);
+  if (!kind || !label) return pruneCaptions(safeCurrent, nowMs);
 
   const safeNow = Number.isFinite(nowMs) ? nowMs : 0;
   const dir = normalizeDirection(cue.direction);
@@ -80,12 +82,19 @@ export function upsertCaption(
     expiresAtMs: safeNow + CAPTION_TTL_MS,
   };
 
-  const filtered = pruneCaptions(current, safeNow).filter((s) => s.kind !== kind);
+  const filtered = pruneCaptions(safeCurrent, safeNow).filter((s) => s.kind !== kind);
   return [next, ...filtered].slice(0, MAX_CAPTIONS);
 }
 
 /** Drops any caption slot whose `expiresAtMs <= nowMs`. */
 export function pruneCaptions(current: readonly CaptionSlot[], nowMs: number): CaptionSlot[] {
+  if (!Array.isArray(current)) return [];
   const safeNow = Number.isFinite(nowMs) ? nowMs : 0;
-  return current.filter((s) => s.expiresAtMs > safeNow);
+  return current.filter(
+    (s) =>
+      s != null &&
+      typeof s === 'object' &&
+      Number.isFinite(s.expiresAtMs) &&
+      s.expiresAtMs > safeNow,
+  );
 }

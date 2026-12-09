@@ -10,6 +10,7 @@ import {
   DEFAULT_A11Y_PREFERENCES,
   loadA11yPreferences,
   normalizeA11yPreferences,
+  normalizeA11ySettingsDetail,
   saveA11yPreferences,
 } from './types.ts';
 
@@ -106,5 +107,20 @@ describe('ui/panels/a11y-settings pure helpers', () => {
     expect(props.has('--aw-bg-alpha')).toBe(false);
     expect(attrs.has('data-aw-hc')).toBe(false);
     expect(attrs.has('data-aw-reduced-motion')).toBe(false);
+
+    // Reject array payloads and clamp non-finite scales cleanly without writing "NaN".
+    expect(normalizeA11yPreferences([])).toEqual(DEFAULT_A11Y_PREFERENCES);
+    expect(normalizeA11ySettingsDetail([])).toBeNull();
+    expect(
+      normalizeA11ySettingsDetail({ active: true, preferences: [] })?.preferences,
+    ).toBeUndefined();
+    expect(() => applyA11yPreferencesToHost(fakeHost, null as never)).not.toThrow();
+    applyA11yPreferencesToHost(fakeHost, {
+      ...DEFAULT_A11Y_PREFERENCES,
+      uiScale: Number.NaN,
+      captionScale: Number.POSITIVE_INFINITY,
+    });
+    expect(props.get('--aw-scale')).toBe('1.00');
+    expect(props.get('--aw-caption-scale')).toBe('1.00');
   });
 });
