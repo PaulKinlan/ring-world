@@ -7,6 +7,7 @@ import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '
 import { deltaAlong } from '../frame/view.ts';
 import { isOneillWindowStrip } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
+import { packSeaTrafficWasm } from './wasm/runtime.ts';
 
 export const SEA_TRAFFIC_FLAG = 'sea-traffic';
 /** Runs after water (280), strictly before shore-glow (290), habitat-lights (292) & atmosphere (300). */
@@ -195,6 +196,34 @@ export function packSeaTrafficInto(
 
   const out = scratch.instances;
   const maxVessels = Math.floor(out.length / SEA_VESSEL_INSTANCE_FLOATS);
+  const wasmCount = packSeaTrafficWasm(
+    ring,
+    cam.ts0,
+    cam.s,
+    cam.u,
+    cam.h,
+    C,
+    cellsAround,
+    actualCellS,
+    camCellS,
+    camCellU,
+    radiusS,
+    radiusU,
+    halfSafeW,
+    seedU32,
+    safeTime,
+    fadeStart,
+    maxDist,
+    maxDistSq,
+    fwdS,
+    fwdU,
+    coneCos,
+    maxVessels,
+    scratch,
+    groundSampler,
+  );
+  if (wasmCount !== null) return wasmCount;
+
   let count = 0;
 
   for (let duCell = -radiusU; duCell <= radiusU && count < maxVessels; duCell++) {
