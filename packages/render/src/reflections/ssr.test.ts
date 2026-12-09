@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { invert, mat4, viewProjection } from '../frame/camera.ts';
 import { unprojectReversedZ } from '../wgsl/depth.ts';
 import {
+  buildSsrWgsl,
   computeHiZMips,
+  HIZ_WGSL,
   intersectWaterCylinderCamRel,
   intersectWaterPlaneCamRel,
   projectCamRel,
@@ -184,7 +186,27 @@ describe('quarter-trace temporal resolve kernel (#736)', () => {
 
   it('declares SSR specialization overrides and wet-only classify gate (#736)', () => {
     expect(SSR_WGSL).toContain('override SSR_SAME_RES: bool = false;');
+    expect(SSR_WGSL).toContain('override SSR_USE_SPEC: bool = false;');
+    expect(SSR_WGSL).toContain('override SSR_HIZ_ENABLED: bool = false;');
+    expect(SSR_WGSL).toContain('override SSR_TEMPORAL: bool = true;');
+    expect(SSR_WGSL).toContain('override SSR_PROBE_ONLY: bool = false;');
+    expect(SSR_WGSL).toContain('override SSR_USE_WATER_DEPTH: bool = false;');
     expect(SSR_CLASSIFY_WGSL).toContain('let wetOnly = sp.tile.w > 1.5;');
     expect(SSR_CLASSIFY_WGSL).toContain('if (!wetOnly)');
+  });
+
+  it('builds shader-f16 variant only when enabled while keeping ray/fade math f32 (#736)', () => {
+    const f32 = buildSsrWgsl(false);
+    expect(f32).toBe(SSR_WGSL);
+    expect(f32).not.toContain('enable f16;');
+
+    const f16 = buildSsrWgsl(true);
+    expect(f16.startsWith('enable f16;\n')).toBe(true);
+    expect(f16).toContain('fn sampleProbe(dir: vec3<f32>, roughness: f32) -> vec3<f16>');
+    expect(f16).toContain('var outCol: vec3<f16>;');
+    expect(f16).toContain('var reflCol: vec3<f16>;');
+    expect(f16).toContain('fn traceSsr(');
+    expect(f16).toContain('-> vec4<f32>');
+    expect(HIZ_WGSL).toContain('textureGather(depthSrc, depthSampler');
   });
 });
