@@ -6,7 +6,7 @@ import type { App } from '../app.ts';
 import expeditionJournalFlag, { EXPEDITION_JOURNAL_FLAG } from '../flags/expedition-journal.ts';
 import { allFlags } from '../skeleton/flags.ts';
 import { SKELETON_DEFAULT_FLAGS } from '../skeleton/wire.ts';
-import { attachExpeditionJournal } from './boot.ts';
+import { attachExpeditionJournal, EXPEDITION_JOURNAL_CSS } from './boot.ts';
 import {
   computeCylinderGravityG,
   createEmptyExpeditionRecord,
@@ -431,5 +431,63 @@ describe('expedition-journal (?flags=expedition-journal, #3540)', () => {
     expect(reloaded.entries?.[0]?.pinned).toBe(true);
 
     ctrl.stop();
+  });
+
+  it('ships forced-colors system tokens across inputs/buttons/focus and ignores hotkeys under Clean View & editables', () => {
+    const fcStart = EXPEDITION_JOURNAL_CSS.indexOf('@media (forced-colors: active)');
+    expect(fcStart).toBeGreaterThan(-1);
+    const fcBlock = EXPEDITION_JOURNAL_CSS.slice(fcStart);
+    for (const token of [
+      'forced-color-adjust: auto',
+      'Canvas',
+      'CanvasText',
+      'input.aw-ej-note-input',
+      'Field',
+      'FieldText',
+      '::placeholder',
+      'GrayText',
+      'ButtonFace',
+      'ButtonText',
+      'Highlight',
+      'HighlightText',
+      '.aw-ej-trigger:hover',
+      '.aw-ej-primary:hover',
+      'button.aw-ej-log-btn:hover',
+      ':focus-visible',
+    ]) {
+      expect(fcBlock).toContain(token);
+    }
+
+    const baseDoc = {
+      activeElement: null,
+      documentElement: { classList: { contains: () => false } },
+      querySelector: () => null,
+    } as unknown as Document;
+    const altShift1 = {
+      defaultPrevented: false,
+      repeat: false,
+      isComposing: false,
+      keyCode: 49,
+      altKey: true,
+      shiftKey: true,
+      ctrlKey: false,
+      metaKey: false,
+      code: 'Digit1',
+      target: null,
+    } as unknown as KeyboardEvent;
+    expect(shouldIgnoreExpeditionJournalHotkey(altShift1, baseDoc)).toBe(false);
+
+    const cleanDoc = {
+      activeElement: null,
+      documentElement: { classList: { contains: (c: string) => c === 'aw-clean' } },
+      querySelector: () => null,
+    } as unknown as Document;
+    expect(shouldIgnoreExpeditionJournalHotkey(altShift1, cleanDoc)).toBe(true);
+
+    const editableShadowEv = {
+      ...altShift1,
+      composedPath: () => [{ tagName: 'SPAN' }, { tagName: 'INPUT', type: 'text' }],
+    } as unknown as KeyboardEvent;
+    expect(shouldIgnoreExpeditionJournalHotkey(editableShadowEv, baseDoc)).toBe(true);
   });
 });

@@ -4,6 +4,11 @@ import { formatAddress } from '@arcward/address';
 import type { RingPos, RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
+import {
+  isCleanViewActive,
+  type KeyboardGuardDocumentLike,
+  shouldHandlePanelEscape,
+} from '../keyboard-guards.ts';
 import { addressFromView } from '../world.ts';
 import {
   createEmptyExpeditionRecord,
@@ -42,7 +47,7 @@ const SAVE_DEBOUNCE_MS = 1500;
 
 const styleRefCounts = new WeakMap<Document, number>();
 
-const EXPEDITION_JOURNAL_CSS = `
+export const EXPEDITION_JOURNAL_CSS = `
 .aw-ej-host {
   position: fixed;
   left: 14px;
@@ -457,27 +462,93 @@ body:has(.aw-ui.aw-clean) .aw-ej-host,
   display: none;
 }
 @media (forced-colors: active) {
-  .aw-ej-trigger,
+  .aw-ej-host,
   dialog.aw-ej-dialog,
   .aw-ej-stat,
   .aw-ej-milestone,
   .aw-ej-entry-item,
+  .aw-ej-entry-tag,
+  .aw-ej-empty,
   .aw-ej-stamp-chip,
-  dialog.aw-ej-dialog button.aw-ej-filter-btn,
-  dialog.aw-ej-dialog button.aw-ej-pin-btn,
-  dialog.aw-ej-dialog button.aw-ej-del-btn,
-  dialog.aw-ej-dialog button.aw-ej-log-btn,
-  .aw-ej-primary,
-  .aw-ej-secondary,
-  .aw-ej-close {
+  .aw-ej-badge {
     forced-color-adjust: auto;
+    background: Canvas;
+    color: CanvasText;
+    border: 1px solid CanvasText;
+  }
+  .aw-ej-title,
+  .aw-ej-stat-k,
+  .aw-ej-stat-v,
+  .aw-ej-section-title,
+  .aw-ej-ms-name,
+  .aw-ej-ms-desc,
+  .aw-ej-entry-note,
+  .aw-ej-entry-meta,
+  .aw-ej-filter-count,
+  .aw-ej-status {
+    color: CanvasText;
+  }
+  dialog.aw-ej-dialog input.aw-ej-note-input {
+    forced-color-adjust: auto;
+    background: Field;
+    color: FieldText;
     border: 1px solid ButtonText;
   }
+  dialog.aw-ej-dialog input.aw-ej-note-input::placeholder {
+    color: GrayText;
+  }
+  .aw-ej-trigger,
+  .aw-ej-trigger:hover,
+  .aw-ej-trigger:focus-visible,
+  .aw-ej-close,
+  .aw-ej-close:hover,
+  .aw-ej-close:focus-visible,
+  .aw-ej-secondary,
+  .aw-ej-secondary:hover,
+  .aw-ej-secondary:focus-visible,
+  dialog.aw-ej-dialog button.aw-ej-filter-btn,
+  dialog.aw-ej-dialog button.aw-ej-filter-btn:hover,
+  dialog.aw-ej-dialog button.aw-ej-filter-btn:focus-visible,
+  dialog.aw-ej-dialog button.aw-ej-pin-btn,
+  dialog.aw-ej-dialog button.aw-ej-pin-btn:hover,
+  dialog.aw-ej-dialog button.aw-ej-pin-btn:focus-visible,
+  dialog.aw-ej-dialog button.aw-ej-del-btn,
+  dialog.aw-ej-dialog button.aw-ej-del-btn:hover,
+  dialog.aw-ej-dialog button.aw-ej-del-btn:focus-visible {
+    forced-color-adjust: auto;
+    background: ButtonFace;
+    color: ButtonText;
+    border: 1px solid ButtonText;
+  }
+  .aw-ej-primary,
+  .aw-ej-primary:hover,
+  .aw-ej-primary:focus-visible,
+  .aw-ej-badge--on,
+  dialog.aw-ej-dialog button.aw-ej-log-btn,
+  dialog.aw-ej-dialog button.aw-ej-log-btn:hover,
+  dialog.aw-ej-dialog button.aw-ej-log-btn:focus-visible,
   dialog.aw-ej-dialog button.aw-ej-filter-btn[aria-pressed="true"],
-  dialog.aw-ej-dialog button.aw-ej-pin-btn[aria-pressed="true"] {
+  dialog.aw-ej-dialog button.aw-ej-filter-btn[aria-pressed="true"]:hover,
+  dialog.aw-ej-dialog button.aw-ej-filter-btn[aria-pressed="true"]:focus-visible,
+  dialog.aw-ej-dialog button.aw-ej-pin-btn[aria-pressed="true"],
+  dialog.aw-ej-dialog button.aw-ej-pin-btn[aria-pressed="true"]:hover,
+  dialog.aw-ej-dialog button.aw-ej-pin-btn[aria-pressed="true"]:focus-visible {
+    forced-color-adjust: auto;
     background: Highlight;
     color: HighlightText;
-    border-color: Highlight;
+    border: 1px solid Highlight;
+  }
+  .aw-ej-trigger:focus-visible,
+  .aw-ej-close:focus-visible,
+  .aw-ej-primary:focus-visible,
+  .aw-ej-secondary:focus-visible,
+  dialog.aw-ej-dialog input.aw-ej-note-input:focus-visible,
+  dialog.aw-ej-dialog button.aw-ej-log-btn:focus-visible,
+  dialog.aw-ej-dialog button.aw-ej-filter-btn:focus-visible,
+  dialog.aw-ej-dialog button.aw-ej-pin-btn:focus-visible,
+  dialog.aw-ej-dialog button.aw-ej-del-btn:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -564,15 +635,57 @@ function acquireStyle(doc: Document): () => void {
   };
 }
 
-function hasHigherOpenDialog(doc: Document, ownDialog: HTMLDialogElement | null): boolean {
-  if (!ownDialog || typeof doc.querySelectorAll !== 'function') return false;
-  try {
-    const openDialogs = Array.from(doc.querySelectorAll('dialog[open]'));
-    if (openDialogs.length === 0) return false;
-    return openDialogs[openDialogs.length - 1] !== ownDialog;
-  } catch {
-    return false;
+function createDialogEscapeGuardDoc(
+  doc: Document,
+  ownDialog: HTMLDialogElement | null,
+): KeyboardGuardDocumentLike {
+  return {
+    get activeElement() {
+      return doc.activeElement;
+    },
+    get documentElement() {
+      return doc.documentElement;
+    },
+    querySelector(selector: string) {
+      if (selector === 'dialog[open]') {
+        if (typeof doc.querySelectorAll === 'function') {
+          try {
+            const openDialogs = Array.from(doc.querySelectorAll('dialog[open]'));
+            if (openDialogs.length === 0) return null;
+            const top = openDialogs[openDialogs.length - 1];
+            return top && top !== ownDialog ? top : null;
+          } catch {
+            // Fall through to single-element query.
+          }
+        }
+        const found = typeof doc.querySelector === 'function' ? doc.querySelector(selector) : null;
+        return found && found !== ownDialog ? found : null;
+      }
+      if (typeof doc.querySelector !== 'function') return null;
+      const found = doc.querySelector(selector);
+      if (selector.includes('aria-modal') && found === ownDialog) return null;
+      return found;
+    },
+  };
+}
+
+function focusTriggerIfVisible(
+  doc: Document | undefined,
+  win: Window | undefined,
+  currentDom: JournalDom | null,
+): void {
+  if (!doc || !currentDom || isCleanViewActive(doc)) return;
+  const trigger = currentDom.trigger;
+  if (!trigger || typeof trigger.focus !== 'function' || trigger.disabled) return;
+  if ('isConnected' in trigger && trigger.isConnected === false) return;
+  if (typeof trigger.closest === 'function' && trigger.closest('[hidden], [inert], .aw-clean')) {
+    return;
   }
+  const hostStyle = win?.getComputedStyle?.(currentDom.host);
+  if (hostStyle?.display === 'none' || hostStyle?.visibility === 'hidden') return;
+  const trigStyle = win?.getComputedStyle?.(trigger);
+  if (trigStyle?.display === 'none' || trigStyle?.visibility === 'hidden') return;
+  safeCall(() => trigger.focus());
 }
 
 function readPoseSample(app: App): {
@@ -625,6 +738,7 @@ function mountJournalDom(
   handlers: {
     onToggleOpen: () => void;
     onClose: () => void;
+    onNativeClose: () => void;
     onCopy: () => void;
     onCopyMarkdownLog: () => void;
     onReset: () => void;
@@ -897,6 +1011,12 @@ function mountJournalDom(
     dialog.addEventListener('cancel', onCancel);
     removers.push(() => dialog.removeEventListener('cancel', onCancel));
 
+    const onDialogClose = () => {
+      handlers.onNativeClose();
+    };
+    dialog.addEventListener('close', onDialogClose);
+    removers.push(() => dialog.removeEventListener('close', onDialogClose));
+
     const onDialogKeyDown = (ev: Event) => {
       const ke = ev as KeyboardEvent;
       if (ke.code !== 'Escape') {
@@ -1168,7 +1288,7 @@ export function attachExpeditionJournal(
           if (typeof dom.dialog.close === 'function') dom.dialog.close();
           else dom.dialog.removeAttribute('open');
         }
-        safeCall(() => dom?.trigger.focus?.());
+        focusTriggerIfVisible(doc, win, dom);
       }
       dom.trigger.setAttribute('aria-expanded', open ? 'true' : 'false');
     }
@@ -1393,6 +1513,13 @@ export function attachExpeditionJournal(
     dom = mountJournalDom(doc, {
       onToggleOpen: () => setOpen(!open),
       onClose: () => setOpen(false),
+      onNativeClose: () => {
+        if (stopped || !open) return;
+        open = false;
+        dom?.trigger.setAttribute('aria-expanded', 'false');
+        focusTriggerIfVisible(doc, win, dom);
+        emitEvent();
+      },
       onCopy: () => {
         void copyTravelogue();
       },
@@ -1459,10 +1586,11 @@ export function attachExpeditionJournal(
 
   const onKeyDown = (ev: KeyboardEvent): void => {
     if (stopped || !doc) return;
-    if (open && ev.code === 'Escape' && !ev.defaultPrevented) {
-      if (hasHigherOpenDialog(doc, dom?.dialog ?? null)) return;
-      ev.preventDefault();
-      setOpen(false);
+    if (open && ev.code === 'Escape') {
+      if (shouldHandlePanelEscape(ev, createDialogEscapeGuardDoc(doc, dom?.dialog ?? null))) {
+        ev.preventDefault();
+        setOpen(false);
+      }
       return;
     }
     if (shouldIgnoreExpeditionJournalHotkey(ev, doc)) return;

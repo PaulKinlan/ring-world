@@ -28,7 +28,7 @@ function relativeLuminance(r: number, g: number, b: number): number {
     const s = v / 255;
     return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
   });
-  return 0.2126 * (ch[0] ?? 0) + 0.7152 * (ch[1] ?? 0) + 0.722 * (ch[2] ?? 0);
+  return 0.2126 * (ch[0] ?? 0) + 0.7152 * (ch[1] ?? 0) + 0.0722 * (ch[2] ?? 0);
 }
 
 function contrastRatio(
@@ -233,7 +233,7 @@ describe('expedition-journal browser UI', () => {
       }
     }
 
-    // Capture-phase Escape yields to a higher <dialog open>, then closes journal & restores focus.
+    // Capture-phase Escape yields to higher <dialog open>, editable note input & IME composition, then closes journal & restores focus.
     const higher = document.createElement('dialog');
     higher.setAttribute('open', '');
     document.body.appendChild(higher);
@@ -241,16 +241,55 @@ describe('expedition-journal browser UI', () => {
     expect(activeCtrl.open).toBe(true);
     higher.remove();
 
-    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', cancelable: true }));
+    const noteInputEl = dialog?.querySelector<HTMLInputElement>('input.aw-ej-note-input');
+    expect(noteInputEl).not.toBeNull();
+    noteInputEl?.focus();
+    noteInputEl?.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Escape',
+        code: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    expect(activeCtrl.open).toBe(true);
+    expect(dialog?.open).toBe(true);
+    noteInputEl?.blur();
+
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Process',
+        code: 'Escape',
+        keyCode: 229,
+        cancelable: true,
+      }),
+    );
+    expect(activeCtrl.open).toBe(true);
+
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', cancelable: true }),
+    );
     expect(activeCtrl.open).toBe(false);
     expect(dialog?.open).toBe(false);
     expect(document.activeElement).toBe(trigger);
 
-    // Clean View hides host cleanly.
+    // Native <dialog> 'close' queues an async task per HTML spec and resyncs open state & aria-expanded.
+    activeCtrl.setOpen(true);
+    expect(activeCtrl.open).toBe(true);
+    dialog?.close();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(activeCtrl.open).toBe(false);
+    expect(trigger?.getAttribute('aria-expanded')).toBe('false');
+
+    // Clean View hides host cleanly and suppresses trigger refocus on close.
+    activeCtrl.setOpen(true);
     const hud = document.createElement('div');
     hud.className = 'aw-ui aw-clean';
     document.body.appendChild(hud);
     if (host) expect(getComputedStyle(host).display).toBe('none');
+    trigger?.blur();
+    activeCtrl.setOpen(false);
+    expect(document.activeElement).not.toBe(trigger);
     hud.remove();
 
     // Full idempotent stop().

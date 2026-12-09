@@ -2,6 +2,8 @@
 // Verifies W3C `navigator.modelContext` registration, all 9 perception/catalog/route/navigation/render tools,
 // O'Neill cylinder habitat geometry & g(h), rate limits, Human Sovereignty Pause / Take Over, `#5106` DOM hygiene, and zero `/` overhead.
 import {
+  absS,
+  fromAbsS,
   type MainToRender,
   type MainToSim,
   PROTOCOL_VERSION,
@@ -691,11 +693,33 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
     expect(night.weather?.stormCellDistM).toBe(3_500);
     expect(night.weather?.windSpeedMps).toBe(19.2);
 
-    // 2. Upgraded plan_route: targetS/targetU + minHeightM/maxHeightM + avoidWindowStrips ground detour.
-    setPos({ ts0: 0, s: 3_000, u: 0, h: 10 });
+    // 2. Upgraded plan_route: normalized origin.ts0 > 0 + targetS/targetU + minHeightM/maxHeightM + avoidWindowStrips ground detour (#2762).
+    const normOrigin = fromAbsS(3_000, bandedSpec.circumferenceM, 0, 10);
+    expect(normOrigin.ts0).toBe(46);
+    setPos(normOrigin);
+    clockMs += WEBMCP_OBSERVE_MIN_INTERVAL_MS;
+    const directRes = await ctrl.invoke('arcward_plan_route', {
+      targetS: 5_000,
+      targetU: 0,
+      steps: 8,
+      avoidWindowStrips: false,
+    });
+    expect(directRes.isError).toBeUndefined();
+    const direct = directRes.structuredContent as WebMcpPlanRouteResponse;
+    // Exact +2,000 m displacement (NOT shifted by +origin.ts0 * 64 m = +2,944 m!).
+    expect(direct.totalDistanceM).toBeCloseTo(2_000, 0);
+    const directEnd = direct.waypoints[direct.waypoints.length - 1];
+    expect(directEnd).toBeDefined();
+    if (directEnd) {
+      expect(absS(directEnd.pos)).toBeCloseTo(5_000, 0);
+    }
+    expect(direct.recommendedMode).toBe('fly');
+
+    // Target past Window Strip 1 midpoint (5,200 > 5,120) with avoidWindowStrips: true must stay
+    // clamped on origin's Land Strip 0 (never leaping 3.4 km across glass onto Land Strip 2!).
     clockMs += WEBMCP_OBSERVE_MIN_INTERVAL_MS;
     const detourRes = await ctrl.invoke('arcward_plan_route', {
-      targetS: 5_000,
+      targetS: 5_200,
       targetU: 150,
       steps: 8,
       avoidWindowStrips: true,
@@ -704,10 +728,38 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
     const detour = detourRes.structuredContent as WebMcpPlanRouteResponse;
     expect(detour.reroutedAroundWindowStrip).toBe(true);
     expect(detour.waypoints.every((w) => w.stripStatus === 'land')).toBe(true);
+    expect(detour.waypoints.every((w) => absS(w.pos) < 3_413.34)).toBe(true);
     expect(detour.minHeightM).toBeLessThanOrEqual(detour.maxHeightM);
     expect(detour.warnings.some((w) => w.code === 'window_strip')).toBe(true);
 
-    // 3. preview_world_generator across ring & O'Neill Option B + validation errors.
+    // Routing across Window Strip 1 onto Land Strip 2 (7,500 m) with avoidWindowStrips: true
+    // must detect the strip transition and recommend 'fly'.
+    clockMs += WEBMCP_OBSERVE_MIN_INTERVAL_MS;
+    const crossStripRes = await ctrl.invoke('arcward_plan_route', {
+      targetS: 7_500,
+      targetU: 0,
+      steps: 8,
+      avoidWindowStrips: true,
+    });
+    expect(crossStripRes.isError).toBeUndefined();
+    const crossStrip = crossStripRes.structuredContent as WebMcpPlanRouteResponse;
+    expect(crossStrip.recommendedMode).toBe('fly');
+    expect(crossStrip.warnings.some((w) => w.code === 'window_strip')).toBe(true);
+
+    // Starting directly on a window strip requires 'fly'.
+    setPos(fromAbsS(5_000, bandedSpec.circumferenceM, 0, 10));
+    clockMs += WEBMCP_OBSERVE_MIN_INTERVAL_MS;
+    const fromWindowRes = await ctrl.invoke('arcward_plan_route', {
+      targetS: 7_200,
+      targetU: 0,
+      steps: 6,
+      avoidWindowStrips: true,
+    });
+    expect(fromWindowRes.isError).toBeUndefined();
+    const fromWindow = fromWindowRes.structuredContent as WebMcpPlanRouteResponse;
+    expect(fromWindow.recommendedMode).toBe('fly');
+
+    // 3. preview_world_generator across ring & O'Neill Option A/B + validation errors.
     clockMs += WEBMCP_OBSERVE_MIN_INTERVAL_MS;
     const ringPreviewRes = await ctrl.invoke('arcward_preview_world_generator', {
       generator: 'ring-v1',
@@ -740,8 +792,24 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
     expect(cylPreview.config.ends).toBe('caps');
     expect(cylPreview.config.bands).toBe(6);
     expect(cylPreview.launchUrl).toContain('oneill-cylinder');
+    expect(cylPreview.launchUrl).toContain('cylinder=island-three-banded');
     expect(cylPreview.launchUrl).toContain('ends=caps');
     expect(cylPreview.launchUrl).toContain('bands=6');
+
+    clockMs += WEBMCP_OBSERVE_MIN_INTERVAL_MS;
+    const optAPreviewRes = await ctrl.invoke('arcward_preview_world_generator', {
+      generator: 'oneill-habitat-v1',
+      ends: 'caps',
+      bands: 1,
+    });
+    expect(optAPreviewRes.isError).toBeUndefined();
+    const optAPreview = optAPreviewRes.structuredContent as WebMcpPreviewWorldGeneratorResponse;
+    expect(optAPreview.config.ends).toBe('caps');
+    expect(optAPreview.config.bands).toBe(1);
+    expect(optAPreview.launchUrl).toContain('cylinder=island-three');
+    expect(optAPreview.launchUrl).not.toContain('cylinder=island-three-banded');
+    expect(optAPreview.launchUrl).toContain('ends=caps');
+    expect(optAPreview.launchUrl).toContain('bands=1');
 
     clockMs += WEBMCP_OBSERVE_MIN_INTERVAL_MS;
     const unknownGenRes = await ctrl.invoke('arcward_preview_world_generator', {

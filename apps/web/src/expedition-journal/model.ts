@@ -2,7 +2,7 @@
 // habitat/generator auto-stamped journal entries, Markdown export, and collision-free `Alt+Shift+1`
 // hotkey guards (#3540, v2 #3927).
 import { absS, deltaPosS, floorMod, type RingPos, type RingSpec } from '@arcward/core';
-import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
+import { hasOpenModalDialog, isCleanViewActive, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { tAt } from '../world.ts';
 
 export const EXPEDITION_JOURNAL_FLAG = 'expedition-journal';
@@ -689,27 +689,8 @@ export function shouldIgnoreExpeditionJournalHotkey(e: KeyboardEvent, doc: Docum
   if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return true;
   if (!e.altKey || !e.shiftKey || e.ctrlKey || e.metaKey) return true;
   if (e.code !== 'Digit1') return true;
-  const rawTarget =
-    typeof e.composedPath === 'function' ? (e.composedPath()[0] ?? e.target) : e.target;
-  if (
-    isEditableKeyTarget(rawTarget as EventTarget | null | undefined) ||
-    isEditableKeyTarget(doc.activeElement)
-  ) {
-    return true;
-  }
+  if (isEditableKeyTarget(e, doc)) return true;
   if (hasOpenModalDialog(doc)) return true;
-  if (doc.documentElement?.classList?.contains('aw-clean')) return true;
-  if (typeof doc.querySelector === 'function') {
-    try {
-      if (
-        doc.querySelector('[aria-modal="true"]:not([hidden])') != null ||
-        doc.querySelector('.aw-ui.aw-clean') != null
-      ) {
-        return true;
-      }
-    } catch {
-      // Ignore querySelector failures on minimal stubs.
-    }
-  }
+  if (isCleanViewActive(doc)) return true;
   return false;
 }

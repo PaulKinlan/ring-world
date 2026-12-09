@@ -83,6 +83,7 @@ function snapOffWindowStrip(
   circumferenceM: number,
   stripIndex: number,
   windowPairCount: number,
+  preferredLandStripIndex?: number,
 ): RingPos {
   const stripCount = windowPairCount * 2;
   if (stripCount <= 0 || !Number.isFinite(circumferenceM) || circumferenceM <= 0) {
@@ -93,12 +94,19 @@ function snapOffWindowStrip(
   const absS = safeWebMcpAbsS(pos, circumferenceM);
   const startM = stripIndex * stripLenM;
   const endM = (stripIndex + 1) * stripLenM;
-  const distToPrevLand = absS - startM;
-  const distToNextLand = endM - absS;
-  const snappedAbsS = floorMod(
-    distToPrevLand <= distToNextLand ? startM - insetM : endM + insetM,
-    circumferenceM,
-  );
+  const prevLandIndex = floorMod(stripIndex - 1, stripCount);
+  const nextLandIndex = floorMod(stripIndex + 1, stripCount);
+  let targetAbsS: number;
+  if (preferredLandStripIndex === prevLandIndex) {
+    targetAbsS = startM - insetM;
+  } else if (preferredLandStripIndex === nextLandIndex) {
+    targetAbsS = endM + insetM;
+  } else {
+    const distToPrevLand = absS - startM;
+    const distToNextLand = endM - absS;
+    targetAbsS = distToPrevLand <= distToNextLand ? startM - insetM : endM + insetM;
+  }
+  const snappedAbsS = floorMod(targetAbsS, circumferenceM);
   const ts0 = Math.floor(snappedAbsS / TILE_BASE_M);
   const s = snappedAbsS - ts0 * TILE_BASE_M;
   return { ts0, s, u: pos.u, h: pos.h };
@@ -159,6 +167,17 @@ export function planWebMcpRoute(
   let reroutedAroundWindowStrip = false;
 
   const startStrip = classifyWebMcpHabitatStrip(spec, prevPos);
+  const preferredLandStripIndex =
+    startStrip.stripStatus === 'land' ? startStrip.stripIndex : undefined;
+  let prevStrip = startStrip;
+  if (startStrip.stripStatus === 'window') {
+    crossesWindowStrip = true;
+    warnings.push({
+      waypointIndex: 0,
+      code: 'window_strip',
+      detail: `origin lies on O'Neill window strip #${startStrip.stripIndex} (fly/glider required)`,
+    });
+  }
   waypoints.push({
     index: 0,
     pos: { ts0: prevPos.ts0, s: prevPos.s, u: prevPos.u, h: round1(prevH) },
@@ -174,13 +193,21 @@ export function planWebMcpRoute(
     const stepped = wrapStepPos(origin, dsTotal * frac, duTotal * frac, C, spec.widthM);
     let candidatePos = stepped.pos;
     let strip = classifyWebMcpHabitatStrip(spec, candidatePos);
+    let pushedWindowWarning = false;
 
     if (strip.stripStatus === 'window') {
       if (avoidWindowStrips) {
         reroutedAroundWindowStrip = true;
         const originalIndex = strip.stripIndex;
-        candidatePos = snapOffWindowStrip(candidatePos, C, strip.stripIndex, strip.windowPairCount);
+        candidatePos = snapOffWindowStrip(
+          candidatePos,
+          C,
+          strip.stripIndex,
+          strip.windowPairCount,
+          preferredLandStripIndex,
+        );
         strip = classifyWebMcpHabitatStrip(spec, candidatePos);
+        pushedWindowWarning = true;
         warnings.push({
           waypointIndex: i,
           code: 'window_strip',
@@ -188,10 +215,29 @@ export function planWebMcpRoute(
         });
       } else {
         crossesWindowStrip = true;
+        pushedWindowWarning = true;
         warnings.push({
           waypointIndex: i,
           code: 'window_strip',
           detail: `waypoint crosses O'Neill window strip #${strip.stripIndex} (fly/glider required)`,
+        });
+      }
+    }
+
+    // On Option B banded cylinders, land strips are separated by window strips: any transition
+    // between distinct strip indices (including skipping a window strip between steps) crosses
+    // a space window and must require flight rather than ground/flycycle travel.
+    if (
+      strip.stripStatus !== 'continuous' &&
+      prevStrip.stripStatus !== 'continuous' &&
+      prevStrip.stripIndex !== strip.stripIndex
+    ) {
+      crossesWindowStrip = true;
+      if (!pushedWindowWarning) {
+        warnings.push({
+          waypointIndex: i,
+          code: 'window_strip',
+          detail: `segment transitions from strip #${prevStrip.stripIndex} to strip #${strip.stripIndex} across an O'Neill window strip (fly/glider required)`,
         });
       }
     }
@@ -251,6 +297,7 @@ export function planWebMcpRoute(
 
     prevH = h;
     prevPos = wpPos;
+    prevStrip = strip;
   }
 
   const directBearingDeg = normDeg(Math.atan2(duTotal, dsTotal) * RAD_TO_DEG);

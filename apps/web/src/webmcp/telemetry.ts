@@ -77,15 +77,16 @@ export function parseWebMcpWeatherSnapshot(detail: unknown): WebMcpWeatherTeleme
   }
 
   return {
-    severity,
-    ringKey: typeof rec.ringKey === 'string' ? rec.ringKey : '',
-    precipKind: typeof rec.precipKind === 'string' ? rec.precipKind : 'none',
+    severity: severity.slice(0, 32),
+    ringKey: typeof rec.ringKey === 'string' ? rec.ringKey.slice(0, 64) : '',
+    precipKind: typeof rec.precipKind === 'string' ? rec.precipKind.slice(0, 32) : 'none',
     precipRate: precipRate !== null ? round3(precipRate) : 0,
     windSpeedMps: windSpeedMps !== null ? round1(windSpeedMps) : 0,
     cloudCover: cloudCover !== null ? round3(cloudCover) : 0,
     visibilityM: visibilityM !== null ? round1(visibilityM) : 0,
     stormCellDistM: stormCellDistM !== null ? round1(stormCellDistM) : null,
-    forecastSummary: typeof rec.forecastSummary === 'string' ? rec.forecastSummary : '',
+    forecastSummary:
+      typeof rec.forecastSummary === 'string' ? rec.forecastSummary.slice(0, 160) : '',
   };
 }
 
@@ -130,7 +131,7 @@ export function buildWebMcpEnvironmentTelemetry(
   return {
     ring: app.address?.ring ?? '',
     pos: {
-      ts0: pos.ts0,
+      ts0: Number.isFinite(pos.ts0) ? Math.trunc(pos.ts0) : 0,
       s: round1(pos.s),
       u: round1(pos.u),
       h: round1(pos.h),
@@ -281,6 +282,7 @@ export function previewWebMcpWorldGenerator(
   params.set('flags', flags.join(','));
   params.set('gen', gen.id);
   if (ends === 'caps') {
+    params.set('cylinder', bands >= 2 ? 'island-three-banded' : 'island-three');
     params.set('ends', 'caps');
     params.set('bands', String(bands));
   }
