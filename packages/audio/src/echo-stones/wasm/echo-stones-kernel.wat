@@ -56,14 +56,14 @@
     (local $q i32)
     (if (i32.or
           (f64.ne (f64.sub (local.get $x) (local.get $x)) (f64.const 0))
-          (f64.gt (f64.abs (local.get $x)) (f64.const 1e15))
+          (f64.ge (f64.abs (local.get $x)) (f64.const 1e9))
         )
       (then (return (f64.const 0)))
     )
     (local.set $k (f64.nearest (f64.mul (local.get $x) (f64.const 0.6366197723675814))))
     (local.set $r (f64.sub (local.get $x) (f64.mul (local.get $k) (f64.const 1.5707963267948966))))
     (local.set $r2 (f64.mul (local.get $r) (local.get $r)))
-    (local.set $q (i32.and (i32.trunc_f64_s (local.get $k)) (i32.const 3)))
+    (local.set $q (i32.and (i32.trunc_sat_f64_s (local.get $k)) (i32.const 3)))
     (if (i32.and (local.get $q) (i32.const 1))
       (then
         ;; cos(r) = 1 - r^2/2 + r^4/24 - r^6/720 + r^8/40320 - r^10/3628800 + r^12/479001600
@@ -189,6 +189,11 @@
     (local $breath f64) (local $shim f64) (local $exc f64)
     (local $v3 f64) (local $v1 f64) (local $v2 f64) (local $svf1 f64) (local $svf2 f64) (local $warm f64)
     (local $stopGain f64) (local $mix f64) (local $outL f32)
+
+    (if (i32.le_s (local.get $count) (i32.const 0)) (then (return)))
+    (if (i32.gt_s (local.get $count) (i32.const 4096))
+      (then (local.set $count (i32.const 4096)))
+    )
 
     (local.set $hasRight (i32.and (local.get $flags) (i32.const 1)))
     (local.set $mono (i32.and (local.get $flags) (i32.const 2)))

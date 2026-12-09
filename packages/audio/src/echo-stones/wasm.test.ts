@@ -99,6 +99,8 @@ describe('audio/echo-stones WASM kernel (#736)', () => {
     expect(bytes.byteLength).toBeLessThanOrEqual(ECHO_STONES_WASM_MAX_BYTES);
     expect(WebAssembly.validate(bytes)).toBe(true);
     expect(decodeEchoStonesWasmBase64('!!!')).toHaveLength(0);
+    expect(decodeEchoStonesWasmBase64('éééé')).toHaveLength(0);
+    expect(decodeEchoStonesWasmBase64('A')).toHaveLength(0);
 
     const committed = new Uint8Array(
       readFileSync(join(echoStonesDir, 'wasm', 'echo-stones-kernel.wasm')),
@@ -117,6 +119,31 @@ describe('audio/echo-stones WASM kernel (#736)', () => {
       execFileSync(process.execPath, [join(echoStonesDir, 'wasm', 'build.ts'), '--check'], {
         stdio: 'pipe',
       });
+    }
+  });
+
+  it('clamps out-of-range frame counts and huge $sin phases without trapping', () => {
+    const kernel = getEchoStonesWasmKernel();
+    expect(kernel).not.toBeNull();
+    if (!kernel) return;
+
+    kernel.stateF64.fill(0);
+    kernel.stateI32.fill(0);
+    kernel.stateI32[7] = 1; // playing
+    kernel.stateI32[11] = 10_000; // totalPlaySamples
+    kernel.stateF64[23] = 4e9; // huge hum phase that previously overflowed i32.trunc_f64_s
+    kernel.stateF64[24] = 0.01;
+    kernel.stateF64[25] = 0.01;
+    kernel.stateF64[26] = 0.01;
+
+    expect(() => kernel.renderBlock(0, 3)).not.toThrow();
+    expect(() => kernel.renderBlock(-8, 3)).not.toThrow();
+
+    kernel.outR4096[0] = 0.25;
+    expect(() => kernel.renderBlock(20_000, 0)).not.toThrow();
+    expect(kernel.outR4096[0]).toBe(0.25);
+    for (let i = 0; i < 64; i++) {
+      expect(Number.isFinite(kernel.outL4096[i])).toBe(true);
     }
   });
 
@@ -154,9 +181,9 @@ describe('audio/echo-stones WASM kernel (#736)', () => {
         };
 
         setForceEchoStonesTsFallback(false);
-        const wasmOut = runSequence(48_000, 128, 30, timbre, cadence, params.seed, params, 22);
+        const wasmOut = runSequence(48_000, 128, 40, timbre, cadence, params.seed, params, 10);
         setForceEchoStonesTsFallback(true);
-        const tsOut = runSequence(48_000, 128, 30, timbre, cadence, params.seed, params, 22);
+        const tsOut = runSequence(48_000, 128, 40, timbre, cadence, params.seed, params, 10);
 
         expect(maxAbsDiff(wasmOut.left, tsOut.left)).toBeLessThanOrEqual(1e-6);
         expect(wasmOut.right).not.toBeNull();
@@ -267,7 +294,7 @@ describe('audio/echo-stones WASM kernel (#736)', () => {
     }
   });
 
-  it('meets Rule-9 block render budget and outperforms pure-TS fallback', async () => {
+  it('meets Rule-9 block render budget', async () => {
     const params: EchoStonePlaybackParams = {
       active: true,
       timbre: 'crystal',

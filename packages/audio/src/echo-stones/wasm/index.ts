@@ -47,16 +47,21 @@ const B64_LOOKUP = new Int16Array(128).fill(-1);
 export function decodeEchoStonesWasmBase64(b64: string): Uint8Array<ArrayBuffer> {
   let cleanLen = b64.length;
   while (cleanLen > 0 && b64.charCodeAt(cleanLen - 1) === 61) cleanLen--;
+  if (cleanLen === 0 || (cleanLen & 3) === 1) {
+    return new Uint8Array(new ArrayBuffer(0));
+  }
   const outLen = (cleanLen * 3) >> 2;
   const out = new Uint8Array(new ArrayBuffer(outLen));
   let p = 0;
   for (let i = 0; i < cleanLen; i += 4) {
     const c0 = b64.charCodeAt(i);
     const c1 = b64.charCodeAt(i + 1);
-    const a = c0 < 128 ? (B64_LOOKUP[c0] ?? 0) : 0;
-    const b = c1 < 128 ? (B64_LOOKUP[c1] ?? 0) : 0;
-    const c = i + 2 < cleanLen ? (B64_LOOKUP[b64.charCodeAt(i + 2)] ?? 0) : 0;
-    const d = i + 3 < cleanLen ? (B64_LOOKUP[b64.charCodeAt(i + 3)] ?? 0) : 0;
+    const a = c0 < 128 ? (B64_LOOKUP[c0] ?? -1) : -1;
+    const b = c1 < 128 ? (B64_LOOKUP[c1] ?? -1) : -1;
+    const c2 = i + 2 < cleanLen ? b64.charCodeAt(i + 2) : 65;
+    const c3 = i + 3 < cleanLen ? b64.charCodeAt(i + 3) : 65;
+    const c = i + 2 < cleanLen ? (c2 < 128 ? (B64_LOOKUP[c2] ?? -1) : -1) : 0;
+    const d = i + 3 < cleanLen ? (c3 < 128 ? (B64_LOOKUP[c3] ?? -1) : -1) : 0;
     if (a < 0 || b < 0 || c < 0 || d < 0) return new Uint8Array(new ArrayBuffer(0));
     out[p++] = (a << 2) | (b >> 4);
     if (i + 2 < cleanLen) out[p++] = ((b & 15) << 4) | (c >> 2);
