@@ -375,7 +375,6 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   var wallHOverR: f32 = 0.0;
   var wallHNorm: f32 = 0.0;
   var wallSideSign: f32 = 1.0;
-  var wallPhi: f32 = 0.0;
   var tWallPlane: f32 = 1e20;
 
   if (abs(dir.y) > 1e-9) {
@@ -407,7 +406,6 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
                 wallHOverR = wallH;
                 wallHNorm = clamp(wallH / wallOverR, 0.0, 1.0);
                 wallSideSign = outSign;
-                wallPhi = skySafeAtan2(wqx, -wqz);
               }
             }
           }
@@ -433,7 +431,6 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
                   wallHOverR = wallH;
                   wallHNorm = clamp(wallH / wallOverR, 0.0, 1.0);
                   wallSideSign = sideSign;
-                  wallPhi = skySafeAtan2(wqx, -wqz);
                 }
               }
             }
@@ -503,6 +500,10 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   var surfaceCov: f32 = 0.0;
 
   if (hitWall) {
+    // Wall azimuth is evaluated only for wall-hit pixels, from tWall (same operands as the hit test),
+    // so the hit loops carry no atan2 result in registers (#4929, exact).
+    let wallQz = tWall * dir.z - rc;
+    let wallPhi = skySafeAtan2(tWall * dir.x, -wallQz);
     let wallSNorm = fract(camSNorm + wallPhi * SKY_INV_TWO_PI);
     let wallLight = evalSkySurfaceLight(wallSNorm, wallSideSign);
     surfaceLit = wallLight.sunVisible;
@@ -660,9 +661,14 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     if (count > 0.0 && pOverR > 0.0 && hasA && (b > 0.0 || rc <= pOverR)) {
       let cPlate = rc * rc - pOverR * pOverR;
       let dp = b * b - a * cPlate;
-      if (dp > 0.0) {
+      let zp = halfWOverR * pOverR + 1.6 * starAlpha * max(0.0, 1.0 - pOverR);
+      // Conservative u-band pre-reject before sqrt(dp) (#4929, exact): every point on the plate
+      // cylinder is at least tMin = max(rc - pOverR, 0) along the unit ray, |ppY| >= t*|dir.y| - |u0OverR|,
+      // and the band half-width is zp + max(1.1*pixAng*t, 1e-5) <= zp + 1e-5 + 1.1*pixAng*t. So when
+      // (|dir.y| - 1.1*pixAng) * tMin > zp + 1e-5 + |u0OverR|, neither the near nor the far plate can cover.
+      let plateBandReject = (abs(dir.y) - 1.1 * pixAng) * max(rc - pOverR, 0.0) > zp + 1e-5 + abs(u0OverR);
+      if (dp > 0.0 && !plateBandReject) {
         let sd = sqrt(dp);
-        let zp = halfWOverR * pOverR + 1.6 * starAlpha * max(0.0, 1.0 - pOverR);
 
         // Near shadow plate: check u-band before atan2/fract (skips >99% of sky pixels).
         let tNear = (b - sd) * invA;
