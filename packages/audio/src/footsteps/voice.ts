@@ -344,8 +344,12 @@ export class FootstepVoice {
     const targetGain = airScale * p.gain;
 
     // Fast exact-silence path when completely idle or in vacuum/muted.
-    if (this.#activeVoices === 0 || (targetGain <= 0 && this.#currentGain <= 1e-6)) {
-      if (targetGain <= 0) {
+    if (
+      this.#activeVoices === 0 ||
+      airScale <= 0 ||
+      (targetGain <= 0 && this.#currentGain <= 1e-6)
+    ) {
+      if (airScale <= 0 || targetGain <= 0) {
         this.#currentGain = 0;
         if (this.#activeVoices > 0) this.reset();
       }
@@ -361,8 +365,8 @@ export class FootstepVoice {
     const twoPiOverSr = TWO_PI / sr;
     const nyquistSafe = sr * 0.44;
     const alpha = this.#gainAlpha;
-    const mono = p.mono;
     const hasRight = right !== null;
+    const mono = p.mono || !hasRight;
     let g = this.#currentGain;
 
     for (let i = 0; i < count; i++) {

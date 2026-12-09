@@ -274,4 +274,158 @@ describe('FootstepVoice & stride cadence (#1172)', () => {
       (globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode = original;
     }
   });
+
+  it('downmixes right=null mono outputs, silences mid-step vacuum, and guards cadence overflow/NaN height (#1676)', () => {
+    // Hard-right step (pan = +1) with right === null must remain audible via mono collapse.
+    const voice = new FootstepVoice(RATE, 321);
+    voice.trigger('metal', 'step', 0.9, 1);
+    const monoBuf = new Float32Array(BLOCK);
+    let sumSq = 0;
+    let totalSamples = 0;
+    const base = emptyFootstepParams();
+    for (let b = 0; b < 40; b++) {
+      voice.render(monoBuf, null, BLOCK, base);
+      for (let i = 0; i < BLOCK; i++) {
+        const s = monoBuf[i] ?? 0;
+        expect(Number.isFinite(s)).toBe(true);
+        sumSq += s * s;
+      }
+      totalSamples += BLOCK;
+    }
+    expect(Math.sqrt(sumSq / totalSamples)).toBeGreaterThan(0.01);
+
+    // Mid-step transition into vacuum immediately zeroes output and resets active voices.
+    const vacVoice = new FootstepVoice(RATE, 654, { airDensity: 1 });
+    vacVoice.trigger('metal', 'land', 1, 0);
+    const l = new Float32Array(BLOCK);
+    const r = new Float32Array(BLOCK);
+    vacVoice.render(l, r, BLOCK, { airDensity: 1 });
+    expect(rms(l)).toBeGreaterThan(0.01);
+    expect(vacVoice.activeVoices).toBeGreaterThan(0);
+
+    vacVoice.render(l, r, BLOCK, { airDensity: 0 });
+    expect(rms(l)).toBe(0);
+    expect(rms(r)).toBe(0);
+    expect(vacVoice.activeVoices).toBe(0);
+
+    // Extreme horizontalSpeedMps must never NaN-poison distanceAccumM.
+    const cad = createFootstepCadence();
+    const extremeStep = advanceFootstepCadence(cad, {
+      dtS: 0.5,
+      horizontalSpeedMps: 1e308,
+      heightM: 10,
+      grounded: true,
+      material: 'rock',
+    });
+    expect(extremeStep?.kind).toBe('step');
+    expect(Number.isFinite(cad.distanceAccumM)).toBe(true);
+    let normalSteps = 0;
+    for (let i = 0; i < 20; i++) {
+      const ev = advanceFootstepCadence(cad, {
+        dtS: 0.1,
+        horizontalSpeedMps: 4.5,
+        heightM: 10,
+        grounded: true,
+        material: 'rock',
+      });
+      if (ev?.kind === 'step') normalSteps++;
+    }
+    expect(normalSteps).toBeGreaterThanOrEqual(4);
+
+    // Initial NaN height must not latch hasLastHeight = true or fire a bogus landing impact.
+    const nanHeightCad = createFootstepCadence();
+    advanceFootstepCadence(nanHeightCad, {
+      dtS: 0.1,
+      horizontalSpeedMps: 0,
+      heightM: Number.NaN,
+      grounded: false,
+      material: 'grass',
+    });
+    expect(nanHeightCad.hasLastHeight).toBe(false);
+    const firstValidLand = advanceFootstepCadence(nanHeightCad, {
+      dtS: 0.1,
+      horizontalSpeedMps: 0,
+      heightM: -10,
+      grounded: true,
+      material: 'grass',
+    });
+    expect(firstValidLand).toBeNull();
+    expect(nanHeightCad.hasLastHeight).toBe(true);
+    expect(nanHeightCad.lastHeightM).toBe(-10);
+  });
+
+  it('coalesces pending params, bounds pending triggers, falls back setVolume(), and rejects detached stats() (#1676)', async () => {
+    let resolveAddModule!: () => void;
+    const addModule = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveAddModule = resolve;
+        }),
+    );
+    let throwOnNextPost = false;
+    const posted: unknown[] = [];
+
+    class MockFootstepNode {
+      port = {
+        onmessage: null as ((ev: MessageEvent) => void) | null,
+        postMessage: vi.fn((m: unknown) => {
+          if (throwOnNextPost) throw new Error('port detached');
+          posted.push(m);
+        }),
+        close: vi.fn(),
+      };
+      onprocessorerror: ((ev: Event) => void) | null = null;
+      connect = vi.fn();
+      disconnect = vi.fn();
+    }
+
+    vi.stubGlobal('AudioWorkletNode', MockFootstepNode);
+    try {
+      const output = {
+        gain: {
+          value: 0.55,
+          setTargetAtTime: vi.fn(() => {
+            throw new Error('setTargetAtTime unsupported');
+          }),
+        },
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      };
+      const ctx = {
+        sampleRate: RATE,
+        currentTime: 0,
+        destination: {},
+        createGain: () => output,
+        audioWorklet: { addModule },
+      } as unknown as BaseAudioContext;
+
+      const handle = startFootstepAudio(ctx);
+      handle.setVolume(1.25);
+      expect(output.gain.value).toBe(1.25);
+
+      for (let i = 0; i < 30; i++) handle.setParams({ gain: i / 30 });
+      for (let i = 0; i < 24; i++) handle.trigger('rock', 'step', 0.2 + i * 0.02, 0);
+      const pendingStats = handle.stats();
+
+      resolveAddModule();
+      await handle.ready;
+
+      const paramMsgs = posted.filter((m) => (m as { type?: string }).type === 'params');
+      const trigMsgs = posted.filter((m) => (m as { type?: string }).type === 'trigger');
+      const statsMsgs = posted.filter((m) => (m as { type?: string }).type === 'stats');
+      expect(paramMsgs).toHaveLength(1);
+      expect(trigMsgs).toHaveLength(16);
+      expect(statsMsgs).toHaveLength(1);
+
+      throwOnNextPost = true;
+      expect(() => handle.setParams({ gain: 0.5 })).not.toThrow();
+      expect(() => handle.trigger('grass', 'step', 0.5, 0)).not.toThrow();
+      await expect(handle.stats()).rejects.toThrow('stats postMessage failed');
+
+      handle.stop();
+      await expect(pendingStats).rejects.toThrow('audio stopped');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

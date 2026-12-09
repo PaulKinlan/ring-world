@@ -138,14 +138,21 @@ export function advanceFootstepCadence(
 ): FootstepTrigger | null {
   const dtS = Number.isFinite(input.dtS) && input.dtS > 0 ? Math.min(input.dtS, 0.5) : 0;
   const speed = Number.isFinite(input.horizontalSpeedMps)
-    ? Math.max(0, input.horizontalSpeedMps)
+    ? Math.min(1e6, Math.max(0, input.horizontalSpeedMps))
     : 0;
-  const h = Number.isFinite(input.heightM) ? input.heightM : state.lastHeightM;
+  const hasFiniteHeight = Number.isFinite(input.heightM);
+  const h = hasFiniteHeight ? input.heightM : state.lastHeightM;
   const material: FootstepMaterial = isFootstepMaterial(input.material) ? input.material : 'grass';
+
+  if (!Number.isFinite(state.distanceAccumM) || state.distanceAccumM < 0) {
+    state.distanceAccumM = 0;
+  }
 
   let trigger: FootstepTrigger | null = null;
   const fallSpeedMps =
-    state.hasLastHeight && dtS > 0.001 ? Math.max(0, (state.lastHeightM - h) / dtS) : 0;
+    state.hasLastHeight && hasFiniteHeight && dtS > 0.001
+      ? Math.max(0, (state.lastHeightM - h) / dtS)
+      : 0;
 
   if (input.grounded) {
     if (!state.wasGrounded && fallSpeedMps >= FOOTSTEP_LAND_SPEED_MPS) {
@@ -161,9 +168,11 @@ export function advanceFootstepCadence(
       // Stride length stretches smoothly from 1.45 m walking to 2.25 m sprinting.
       const sprintT = clamp01((speed - 3.5) / 8.5);
       const strideM = 1.45 + 0.8 * sprintT;
-      state.distanceAccumM += speed * dtS;
+      const nextAccum = state.distanceAccumM + speed * dtS;
+      state.distanceAccumM = Number.isFinite(nextAccum) ? nextAccum : strideM;
       if (state.distanceAccumM >= strideM) {
-        state.distanceAccumM %= strideM;
+        const rem = state.distanceAccumM % strideM;
+        state.distanceAccumM = Number.isFinite(rem) ? rem : 0;
         const foot = state.nextFoot;
         state.nextFoot = foot === -1 ? 1 : -1;
         const intensity = clamp01(0.24 + 0.66 * clamp01(speed / 10));
@@ -182,7 +191,9 @@ export function advanceFootstepCadence(
   }
 
   state.wasGrounded = input.grounded;
-  state.lastHeightM = h;
-  state.hasLastHeight = true;
+  if (hasFiniteHeight) {
+    state.lastHeightM = h;
+    state.hasLastHeight = true;
+  }
   return trigger;
 }
