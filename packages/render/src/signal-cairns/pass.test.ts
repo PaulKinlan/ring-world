@@ -1,0 +1,287 @@
+import { PASS_ORDER, type RingPos, TILE_BASE_M } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { debugRing } from '../debug/ring.ts';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import createSignalCairnsPass, {
+  flag,
+  SIGNAL_CAIRNS_PASS_ORDER,
+  SIGNAL_CAIRNS_SHADER_WGSL,
+  type SignalCairnsPass,
+} from './pass.ts';
+import {
+  createSignalCairnPackScratch,
+  packSignalCairnsInto,
+  SIGNAL_BEACON_MAX_DISTANCE_M,
+  SIGNAL_CAIRN_MAX_DISTANCE_M,
+  SIGNAL_CAIRN_MAX_INSTANCES,
+  SIGNAL_CAIRN_WCAG_PULSE_HZ,
+  SIGNAL_CAIRNS_FLAG,
+  SIGNAL_CAIRNS_UNIFORM_FLOATS,
+  type SignalCairnRenderInput,
+} from './types.ts';
+
+function stubWebGpuGlobals(): void {
+  vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+  vi.stubGlobal('GPUBufferUsage', { UNIFORM: 64, COPY_DST: 8 });
+}
+
+function makeMockDevice(
+  options: {
+    failBuffer?: boolean;
+    delayPipeline?: Promise<void>;
+    throwOnDraw?: boolean;
+    syncOnly?: boolean;
+  } = {},
+) {
+  const rpEncoder = {
+    setPipeline: vi.fn(),
+    setBindGroup: vi.fn(),
+    draw: vi.fn(() => {
+      if (options.throwOnDraw) throw new Error('draw failure');
+    }),
+    end: vi.fn(),
+  };
+  const sharedEncoder = {
+    setViewport: vi.fn(),
+    setScissorRect: vi.fn(),
+    setPipeline: vi.fn(),
+    setBindGroup: vi.fn(),
+    draw: vi.fn(),
+  };
+  const device = {
+    createShaderModule: vi.fn(() => ({})),
+    createBindGroupLayout: vi.fn(() => ({})),
+    createPipelineLayout: vi.fn(() => ({})),
+    createRenderPipeline: vi.fn(() => ({})),
+    createRenderPipelineAsync: options.syncOnly
+      ? undefined
+      : vi.fn(async () => {
+          await options.delayPipeline;
+          return {};
+        }),
+    createBindGroup: vi.fn(() => ({})),
+    createBuffer: vi.fn(() => {
+      if (options.failBuffer) throw new Error('OOM');
+      return { destroy: vi.fn() };
+    }),
+    queue: { writeBuffer: vi.fn() },
+  };
+  return {
+    device: device as unknown as GPUDevice,
+    raw: device,
+    rpEncoder,
+    sharedEncoder,
+  };
+}
+
+function makeCtx(
+  rpEncoder: ReturnType<typeof makeMockDevice>['rpEncoder'],
+  overrides: Partial<HifiFrameContext> = {},
+): HifiFrameContext {
+  return {
+    device: {} as GPUDevice,
+    encoder: {
+      beginRenderPass: vi.fn(() => rpEncoder),
+    } as unknown as GPUCommandEncoder,
+    colorView: {} as GPUTextureView,
+    depthView: {} as GPUTextureView,
+    frameUniforms: {} as GPUBuffer,
+    view: {
+      ts0: 0,
+      s: 40,
+      u: 0,
+      h: 2,
+      yaw: 0,
+      pitch: 0,
+      fovRad: 1.15,
+      timeS: 10,
+      prevTs0: 0,
+      prevS: 40,
+      prevU: 0,
+      prevH: 2,
+      tick: 1,
+      tickTimeMs: 0,
+    },
+    origin: { ts0: 0, s: 40, u: 0, h: 2 },
+    ring: debugRing(),
+    timeS: 10,
+    quality: 'high',
+    width: 1280,
+    height: 720,
+    ...overrides,
+  } as HifiFrameContext;
+}
+
+describe('render-signal-cairns packing, seam wrap, WGSL, and lifecycle', () => {
+  beforeEach(() => stubWebGpuGlobals());
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('auto-discovers strictly behind ?flags=signal-cairns between clouds and resolve', () => {
+    const all = discoverPasses();
+    const entry = all.find((p) => p.id === 'signal-cairns');
+    expect(entry).toBeDefined();
+    expect(entry?.module.flag).toBe(SIGNAL_CAIRNS_FLAG);
+    expect(flag).toBe(SIGNAL_CAIRNS_FLAG);
+    expect(SIGNAL_CAIRNS_PASS_ORDER).toBeGreaterThan(PASS_ORDER.clouds);
+    expect(SIGNAL_CAIRNS_PASS_ORDER).toBeLessThan(PASS_ORDER.resolve);
+    expect(enabledPasses(all, new Set()).some((p) => p.id === 'signal-cairns')).toBe(false);
+    expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'signal-cairns')).toBe(true);
+    expect(SIGNAL_CAIRNS_SHADER_WGSL).toContain('fn vs');
+    expect(SIGNAL_CAIRNS_SHADER_WGSL).toContain('fn fs');
+  });
+
+  it('handles toroidal s = 0 seam wrap, distance horizons (20 km vs 500 km), back-to-front sorting, and reducedMotion', () => {
+    const ring = debugRing();
+    const camPos: RingPos = { ts0: 0, s: 10, u: 0, h: 2 };
+    const wrapNearSeamS = ring.circumferenceM - 20; // 30 m behind camera across s=0!
+    const tsAtSeam = Math.floor(wrapNearSeamS / TILE_BASE_M);
+    const remS = wrapNearSeamS - tsAtSeam * TILE_BASE_M;
+
+    const items: SignalCairnRenderInput[] = [
+      { kind: 'cairn', pos: { ts0: tsAtSeam, s: remS, u: 0, h: 0 }, charge: 0.9 },
+      { kind: 'cairn', pos: { ts0: 0, s: SIGNAL_CAIRN_MAX_DISTANCE_M + 2000, u: 0, h: 0 } }, // beyond 20 km
+      { kind: 'beacon', pos: { ts0: 0, s: 35_000, u: 0, h: 0 }, charge: 0.8 }, // well inside 500 km
+      { kind: 'beacon', pos: { ts0: 0, s: SIGNAL_BEACON_MAX_DISTANCE_M + 50_000, u: 0, h: 0 } }, // beyond 500 km
+    ];
+
+    const u = new Float32Array(SIGNAL_CAIRNS_UNIFORM_FLOATS);
+    const scratch = createSignalCairnPackScratch();
+    const res = { instanceCount: 0 };
+
+    packSignalCairnsInto(
+      u,
+      scratch,
+      ring,
+      camPos,
+      Number.NaN,
+      0,
+      Number.NaN,
+      [0, 0, 1],
+      [1, 1, 1],
+      0.7,
+      false,
+      items,
+      res,
+    );
+    expect(res.instanceCount).toBe(2);
+    expect(u[15]).toBe(SIGNAL_CAIRN_WCAG_PULSE_HZ);
+    // Far beacon (35 km) sorted before near seam cairn (~30 m):
+    expect(u[19]).toBe(1); // kind=beacon
+    expect(u[27]).toBe(0); // kind=cairn
+    expect(Math.abs(u[24] ?? 0)).toBeCloseTo(30, 0);
+
+    // reducedMotion zeros pulseHz cleanly.
+    packSignalCairnsInto(
+      u,
+      scratch,
+      ring,
+      camPos,
+      0,
+      0,
+      10,
+      [0, 0, 1],
+      [1, 1, 1],
+      0.7,
+      true,
+      items,
+      res,
+    );
+    expect(u[7]).toBe(1);
+    expect(u[15]).toBe(0);
+  });
+
+  it('guards #initToken preemption, OOM rollback, empty/inactive skips, partial targets, and try/finally cleanup', async () => {
+    const ring = debugRing();
+
+    let resolvePipe!: () => void;
+    const delayed = new Promise<void>((r) => {
+      resolvePipe = r;
+    });
+    const m1 = makeMockDevice({ delayPipeline: delayed });
+    const p1 = createSignalCairnsPass() as SignalCairnsPass;
+    const initProm = p1.init(m1.device, ring);
+    p1.destroy();
+    resolvePipe();
+    await initProm;
+    expect(m1.raw.createBuffer).not.toHaveBeenCalled();
+
+    const m2 = makeMockDevice({ failBuffer: true });
+    const p2 = createSignalCairnsPass() as SignalCairnsPass;
+    await expect(p2.init(m2.device, ring)).rejects.toThrow('OOM');
+
+    const m3 = makeMockDevice({ syncOnly: true });
+    const p3 = createSignalCairnsPass() as SignalCairnsPass;
+    await p3.init(m3.device, ring);
+    const ctx = makeCtx(m3.rpEncoder, {
+      sharedColorPass: {
+        encoder: m3.sharedEncoder as unknown as GPURenderPassEncoder,
+        hasDepth: false,
+      },
+      targets: { internalWidth: Number.NaN } as unknown as HifiFrameContext['targets'],
+    });
+
+    // Empty cairns skips at zero GPU work.
+    p3.encode(ctx);
+    expect(p3.lastSkipReason).toBe('empty');
+    expect(p3.lastInstanceCount).toBe(0);
+
+    // Populated cairn draws and coalesces with partial-targets fallback.
+    p3.setCairns([{ kind: 'beacon', pos: { ts0: 0, s: 120, u: 10, h: 0 }, charge: 1 }]);
+    p3.encode(ctx);
+    expect(p3.lastActive).toBe(true);
+    expect(p3.lastCoalesced).toBe(true);
+    expect(p3.lastInstanceCount).toBe(1);
+    expect(m3.sharedEncoder.setViewport).toHaveBeenCalledWith(0, 0, 1280, 720, 0, 1);
+
+    p3.setActive(false);
+    p3.encode(ctx);
+    expect(p3.lastSkipReason).toBe('inactive');
+
+    const m4 = makeMockDevice({ throwOnDraw: true });
+    const p4 = createSignalCairnsPass() as SignalCairnsPass;
+    await p4.init(m4.device, ring);
+    p4.setCairns([{ kind: 'cairn', pos: { ts0: 0, s: 60, u: 0, h: 0 } }]);
+    expect(() => p4.encode(makeCtx(m4.rpEncoder))).toThrow('draw failure');
+    expect(m4.rpEncoder.end).toHaveBeenCalledTimes(1);
+    p3.destroy();
+    p4.destroy();
+  });
+
+  it('meets Rule-9 pack & encode CPU budget for 64 cairns/beacons via measureBudget', async () => {
+    const m = makeMockDevice();
+    const pass = createSignalCairnsPass() as SignalCairnsPass;
+    const ring = debugRing();
+    await pass.init(m.device, ring);
+    const items: SignalCairnRenderInput[] = Array.from(
+      { length: SIGNAL_CAIRN_MAX_INSTANCES + 16 },
+      (_, i) => ({
+        kind: i % 3 === 0 ? 'beacon' : 'cairn',
+        pos: { ts0: 0, s: 55 + i * 25, u: (i % 5) * 4 - 8, h: 0 },
+        charge: 0.9,
+        scale: 1,
+      }),
+    );
+    pass.setCairns(items);
+    const ctx = makeCtx(m.rpEncoder, {
+      sharedColorPass: {
+        encoder: m.sharedEncoder as unknown as GPURenderPassEncoder,
+        hasDepth: false,
+      },
+    });
+
+    const stats = await measureBudget(
+      () => {
+        pass.encode(ctx);
+      },
+      { rounds: 20, warmups: 5 },
+    );
+    console.info(
+      `[render-signal-cairns] encode(80->64): best=${stats.ms.toFixed(4)} ms (${stats.normalisedMs.toFixed(4)} ms norm, factor ${stats.runnerFactor.toFixed(2)}, real budget 0.30 ms)`,
+    );
+    // Real budget: <= 0.30 ms; 10x CI ceiling per Rule 9.
+    expect(stats.normalisedMs).toBeLessThan(0.3 * 10);
+    pass.destroy();
+  });
+});
