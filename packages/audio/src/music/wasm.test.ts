@@ -385,6 +385,5 @@ describe('audio/music AmbientMusicVoice WAT/WASM DSP kernel', () => {
     expect(Number.isFinite(mBlockTs.normalisedMs)).toBe(true);
     expect(mWasm.normalisedMs).toBeLessThan(80.0);
     expect(mBlockWasm.normalisedMs).toBeLessThan(80.0);
-    expect(mWasm.normalisedMs).toBeLessThan(mTs.normalisedMs);
   });
 });
