@@ -1,7 +1,7 @@
 // ?flags=oneill-cylinder (#2219 Option A):
 // Interactive O'Neill cylinder habitat switcher (Island Three, Rama, Open Ring) backed by
 // closed analytic end-cap discs in SkyPass & HifiSkyPass (`ends: 'caps'`).
-import type { RingSpec } from '@arcward/core';
+import { type RingSpec, TILE_BASE_M } from '@arcward/core';
 import {
   buildOneillCylinderRingSpec,
   ONEILL_CYLINDER_FLAG,
@@ -119,13 +119,12 @@ export function resolveInitialCylinderSelection(search: string | undefined): Cyl
 
 function buildSelectionSpec(base: RingSpec, sel: CylinderSelection): RingSpec {
   if (sel === 'open') return base;
-  const spec = buildOneillCylinderRingSpec(base, sel, { terrainSafeCircumference: true });
-  // Before PR 2/4A generators scale terrain relief to <= 0.15*R, raise ocean fraction on
-  // compact 3.2 km Island Three so unscaled multi-km Bishop mountains never pierce the spin axis.
-  if (sel === 'island-three' || sel === 'island-three-banded') {
-    return { ...spec, oceanFraction: Math.max(base.oceanFraction, 0.85) };
-  }
-  return spec;
+  // Keep `terrainSafeCircumference: true` (C = 262,144 m = 1 level-12 tile) until
+  // `packages/render/src/terrain/{select,pass}.ts` derive a dynamic CDLOD root level below
+  // `MAX_TILE_LEVEL = 12` for small closed cylinders (`tilesAround(12, 20_480)` throws).
+  // Live `oneill-habitat-v1` & `oneill-banded-v1` dispatch (#2535) already scales interior
+  // relief to <= 0.15 * R, so preserve `base.oceanFraction` rather than flooding 85% of land.
+  return buildOneillCylinderRingSpec(base, sel, { terrainSafeCircumference: true });
 }
 
 function axialCameraPose(sel: CylinderSelection): {
@@ -186,18 +185,13 @@ export function attachOneillCylinder(
       currentView = null;
     }
     const pose = axialCameraPose(next);
+    const sAbs = pose.sFrac !== undefined ? spec.circumferenceM * pose.sFrac : undefined;
     const spawn =
       next === 'open' && currentView !== null
         ? { ...currentView.pos }
         : {
-            ts0:
-              pose.sFrac !== undefined
-                ? Math.floor((spec.circumferenceM * pose.sFrac) / 256)
-                : (currentView?.pos.ts0 ?? 0),
-            s:
-              pose.sFrac !== undefined
-                ? (spec.circumferenceM * pose.sFrac) % 256
-                : (currentView?.pos.s ?? 0),
+            ts0: sAbs !== undefined ? Math.floor(sAbs / TILE_BASE_M) : (currentView?.pos.ts0 ?? 0),
+            s: sAbs !== undefined ? sAbs % TILE_BASE_M : (currentView?.pos.s ?? 0),
             u: pose.u,
             h: pose.h,
           };
