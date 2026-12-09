@@ -70,7 +70,13 @@ fn computeDigVert(in: VIn, instanceIndex: u32) -> DigVertBase {
     localLen2 > 1e-10,
   );
   let camRelPos = cylinderCamRelPos(ds, du, h, frame.cameraRing.z, frame.ring.x);
-  let worldN = normalize(cylinderRotateNormal(localN, ds, frame.ring.x));
+  let rotN = cylinderRotateNormal(localN, ds, frame.ring.x);
+  let rotNLen2 = dot(rotN, rotN);
+  let worldN = select(
+    vec3<f32>(0.0, 0.0, 1.0),
+    rotN * inverseSqrt(max(rotNLen2, 1e-12)),
+    rotNLen2 > 1e-8,
+  );
 
   let matByte = in.packedMat & 0xffu;
   let matId = min(matByte & 0x7fu, 15u);
@@ -353,12 +359,27 @@ fn shadeDigFragment(in: VOut) -> vec3<f32> {
   // Compute derivatives strictly in uniform control flow before any material branch.
   let fwXY = max(fwidth(in.triCoord.xy), vec2<f32>(1e-4));
 
-  let baseWorldN = normalize(in.worldNormal);
-  let baseLocalN = normalize(in.localNormal);
+  let baseWorldNLen2 = dot(in.worldNormal, in.worldNormal);
+  let baseWorldN = select(
+    vec3<f32>(0.0, 0.0, 1.0),
+    in.worldNormal * inverseSqrt(max(baseWorldNLen2, 1e-12)),
+    baseWorldNLen2 > 1e-8,
+  );
+  let baseLocalNLen2 = dot(in.localNormal, in.localNormal);
+  let baseLocalN = select(
+    vec3<f32>(0.0, 0.0, 1.0),
+    in.localNormal * inverseSqrt(max(baseLocalNLen2, 1e-12)),
+    baseLocalNLen2 > 1e-8,
+  );
   let distSq = dot(in.camRelPos, in.camRelPos);
   let invDist = inverseSqrt(max(distSq, 1e-10));
   let distM = distSq * invDist;
-  let L = frame.sunDir.xyz;
+  let sunLen2 = dot(frame.sunDir.xyz, frame.sunDir.xyz);
+  let L = select(
+    vec3<f32>(0.0, 0.0, 1.0),
+    frame.sunDir.xyz * inverseSqrt(max(sunLen2, 1e-12)),
+    sunLen2 > 1e-8,
+  );
 
   let microFade = 1.0 - smoothstep(14.0, 44.0, distM);
   let oct1Fade = 1.0 - smoothstep(24.0, 68.0, distM);
@@ -409,12 +430,21 @@ fn shadeDigFragment(in: VOut) -> vec3<f32> {
 
   // Project procedural gradient onto tangent plane and rotate into world frame.
   let tangGrad = localGrad - baseLocalN * dot(localGrad, baseLocalN);
-  let pertLocalN = normalize(baseLocalN - tangGrad);
-  let N = select(
-    baseWorldN,
-    normalize(cylinderRotateNormal(pertLocalN, in.relS, frame.ring.x)),
-    dot(tangGrad, tangGrad) > 1e-8,
+  let pertRaw = baseLocalN - tangGrad;
+  let pertRawLen2 = dot(pertRaw, pertRaw);
+  let pertLocalN = select(
+    baseLocalN,
+    pertRaw * inverseSqrt(max(pertRawLen2, 1e-12)),
+    pertRawLen2 > 1e-8,
   );
+  let pertWorldRaw = cylinderRotateNormal(pertLocalN, in.relS, frame.ring.x);
+  let pertWorldLen2 = dot(pertWorldRaw, pertWorldRaw);
+  let pertWorldN = select(
+    baseWorldN,
+    pertWorldRaw * inverseSqrt(max(pertWorldLen2, 1e-12)),
+    pertWorldLen2 > 1e-8,
+  );
+  let N = select(baseWorldN, pertWorldN, dot(tangGrad, tangGrad) > 1e-8);
 
   let ndl = max(dot(N, L), 0.0);
   let sunRad = frame.sunColor.rgb * frame.sunDir.w;
@@ -440,7 +470,9 @@ fn shadeDigFragment(in: VOut) -> vec3<f32> {
 
   var ao = cavityAo;
   if (distM < 240.0) {
-    let screenUv = in.pos.xy * frame.internalSize.zw;
+    let hasInternal = frame.internalSize.x > 0.5 && frame.internalSize.y > 0.5;
+    let invSize = select(frame.viewport.zw, frame.internalSize.zw, hasInternal);
+    let screenUv = in.pos.xy * invSize;
     ao *= ambientAt(screenUv, 1.0, distM);
   }
 
@@ -473,12 +505,18 @@ struct PrepassOut {
 
 @fragment
 fn fsPrepass(in: PrepassVOut) -> PrepassOut {
-  let N = normalize(in.worldNormal);
+  let nLen2 = dot(in.worldNormal, in.worldNormal);
+  let N = select(
+    vec3<f32>(0.0, 0.0, 1.0),
+    in.worldNormal * inverseSqrt(max(nLen2, 1e-12)),
+    nLen2 > 1e-8,
+  );
   let roughness = digSurfaceRoughness(in.baseRough, in.foundationWeight, in.triCoord, in.localNormal);
 
   // Unjittered static motion vector using vertex-hoisted `prevClip` (matches `terrain.wgsl`).
-  let curUv =
-    in.pos.xy * frame.internalSize.zw - vec2<f32>(frame.jitter.x * 0.5, -frame.jitter.y * 0.5);
+  let hasInternal = frame.internalSize.x > 0.5 && frame.internalSize.y > 0.5;
+  let invSize = select(frame.viewport.zw, frame.internalSize.zw, hasInternal);
+  let curUv = in.pos.xy * invSize - vec2<f32>(frame.jitter.x * 0.5, -frame.jitter.y * 0.5);
   var motionUv = vec2<f32>(2.0, 2.0);
   if (in.prevClip.w > 1e-6) {
     let prevNdc = in.prevClip.xy / in.prevClip.w;
