@@ -15,17 +15,32 @@ const GRID_BUCKETS = GRID_SIDE * GRID_SIDE;
 const GRID_MASK = GRID_SIDE - 1;
 const BUCKET_INV_SIZE = 1 / 50; // 50 m cells -> 800 m toroidal window
 
-// Module-level reusable scratch buffers (strictly zero allocations inside stepCreaturesInPlace).
+// Module-level reusable transient scratch buffers (strictly overwritten within a single call;
+// per-world persistent ground cache lives on FaunaGroundCache inside FaunaRuntime).
 const gridHead = new Int16Array(GRID_BUCKETS);
 const gridNext = new Int16Array(FAUNA_MAX_CREATURES);
 const scratchRelS = new Float32Array(FAUNA_MAX_CREATURES);
 const scratchRelU = new Float32Array(FAUNA_MAX_CREATURES);
-const scratchGroundH = new Float32Array(FAUNA_MAX_CREATURES);
-const scratchLastSampleS = new Float32Array(FAUNA_MAX_CREATURES);
-const scratchLastSampleU = new Float32Array(FAUNA_MAX_CREATURES);
-const scratchHasGround = new Uint8Array(FAUNA_MAX_CREATURES);
 const tmpPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 const anchorTmpPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+
+/** Per-world staggered terrain-height cache indexed by active creature slot. */
+export interface FaunaGroundCache {
+  readonly groundH: Float32Array;
+  readonly lastSampleS: Float32Array;
+  readonly lastSampleU: Float32Array;
+  readonly hasGround: Uint8Array;
+}
+
+/** Allocates a per-world ground cache once when a world enables `?flags=fauna`. */
+export function createFaunaGroundCache(): FaunaGroundCache {
+  return {
+    groundH: new Float32Array(FAUNA_MAX_CREATURES),
+    lastSampleS: new Float32Array(FAUNA_MAX_CREATURES),
+    lastSampleU: new Float32Array(FAUNA_MAX_CREATURES),
+    hasGround: new Uint8Array(FAUNA_MAX_CREATURES),
+  };
+}
 
 function wrapAnglePi(a: number): number {
   let x = a;
@@ -34,8 +49,39 @@ function wrapAnglePi(a: number): number {
   return x;
 }
 
-export function resetSteeringGroundCache(): void {
-  scratchHasGround.fill(0);
+/**
+ * Normalises `(ts0, rawS)` into `Float64Array` `ts0Arr[idx]` and `Float32Array` `sArr[idx]` so
+ * stored Float32 `s` stays strictly in `[0, TILE_BASE_M)` even when tiny negative `rawS` values
+ * would otherwise round up to `64.0` in IEEE-754 float32.
+ */
+export function writeNormalizedTileS(
+  ts0Arr: Float64Array,
+  sArr: Float32Array,
+  idx: number,
+  ts0: number,
+  rawS: number,
+  tilesAround0: number,
+): void {
+  let nextTs0 = ts0;
+  let nextS = rawS;
+  if (nextS < 0 || nextS >= TILE_BASE_M) {
+    const carry = Math.floor(nextS / TILE_BASE_M);
+    nextS = floorMod(nextS, TILE_BASE_M);
+    nextTs0 = floorMod(nextTs0 + carry, tilesAround0);
+  }
+  let f32S = Math.fround(nextS);
+  if (f32S >= TILE_BASE_M) {
+    f32S = 0;
+    nextTs0 = floorMod(nextTs0 + 1, tilesAround0);
+  } else if (f32S < 0 || !Number.isFinite(f32S)) {
+    f32S = 0;
+  }
+  ts0Arr[idx] = nextTs0;
+  sArr[idx] = f32S;
+}
+
+export function resetSteeringGroundCache(cache: FaunaGroundCache): void {
+  cache.hasGround.fill(0);
 }
 
 /**
@@ -57,6 +103,7 @@ export function stepCreaturesInPlace(
   tickSeq: number,
   dtS: number,
   ground: Ground | null,
+  groundCache: FaunaGroundCache,
 ): void {
   const n = buf.count;
   if (n <= 0 || dtS <= 0) return;
@@ -92,13 +139,15 @@ export function stepCreaturesInPlace(
     if (!sp) continue;
     const driftSpeed = sp.cruiseSpeedMps * 0.12;
     const hd = herds.headingRad[hIdx] as number;
-    let nextS = (herds.anchorS[hIdx] as number) + Math.cos(hd) * driftSpeed * dtS;
-    if (nextS < 0 || nextS >= TILE_BASE_M) {
-      const carry = Math.floor(nextS / TILE_BASE_M);
-      nextS = floorMod(nextS, TILE_BASE_M);
-      herds.anchorTs0[hIdx] = floorMod((herds.anchorTs0[hIdx] as number) + carry, tilesAround0);
-    }
-    herds.anchorS[hIdx] = nextS;
+    const nextAnchorS = (herds.anchorS[hIdx] as number) + Math.cos(hd) * driftSpeed * dtS;
+    writeNormalizedTileS(
+      herds.anchorTs0,
+      herds.anchorS,
+      hIdx,
+      herds.anchorTs0[hIdx] as number,
+      nextAnchorS,
+      tilesAround0,
+    );
     const nextU = (herds.anchorU[hIdx] as number) + Math.sin(hd) * driftSpeed * dtS;
     const boundU = halfWidthM - 8;
     if (nextU < -boundU || nextU > boundU) {
@@ -261,13 +310,10 @@ export function stepCreaturesInPlace(
       vU = 0;
     }
 
-    let nextS = (buf.s[i] as number) + vS * dtS;
-    let nextTs0 = buf.ts0[i] as number;
-    if (nextS < 0 || nextS >= TILE_BASE_M) {
-      const carry = Math.floor(nextS / TILE_BASE_M);
-      nextS = floorMod(nextS, TILE_BASE_M);
-      nextTs0 = floorMod(nextTs0 + carry, tilesAround0);
-    }
+    const rawNextS = (buf.s[i] as number) + vS * dtS;
+    writeNormalizedTileS(buf.ts0, buf.s, i, buf.ts0[i] as number, rawNextS, tilesAround0);
+    const nextTs0 = buf.ts0[i] as number;
+    const nextS = buf.s[i] as number;
     let nextU = (buf.u[i] as number) + vU * dtS;
     if (nextU < -maxU) {
       nextU = -maxU;
@@ -278,14 +324,16 @@ export function stepCreaturesInPlace(
     }
 
     // Query terrain ground height (staggered 1-in-3 ticks for calm creatures or when displaced > 1 m).
-    let gH = scratchGroundH[i] as number;
+    const cacheGroundH = groundCache.groundH;
+    const cacheLastS = groundCache.lastSampleS;
+    const cacheLastU = groundCache.lastSampleU;
+    const cacheHas = groundCache.hasGround;
+    let gH = cacheGroundH[i] as number;
     const needGround =
-      !scratchHasGround[i] ||
+      !cacheHas[i] ||
       desiredBehavior === FAUNA_BEHAVIOR_ID.flee ||
       (i + tickSeq) % 3 === 0 ||
-      Math.abs(relS - (scratchLastSampleS[i] as number)) +
-        Math.abs(relU - (scratchLastSampleU[i] as number)) >
-        1.2;
+      Math.abs(relS - (cacheLastS[i] as number)) + Math.abs(relU - (cacheLastU[i] as number)) > 1.2;
 
     if (needGround) {
       if (ground) {
@@ -294,10 +342,10 @@ export function stepCreaturesInPlace(
       } else {
         gH = herds.baseH[herdIdx] as number;
       }
-      scratchGroundH[i] = gH;
-      scratchLastSampleS[i] = relS;
-      scratchLastSampleU[i] = relU;
-      scratchHasGround[i] = 1;
+      cacheGroundH[i] = gH;
+      cacheLastS[i] = relS;
+      cacheLastU[i] = relU;
+      cacheHas[i] = 1;
     }
 
     // Vertical conformance strictly honoring habitat body-plan invariants.
@@ -342,8 +390,6 @@ export function stepCreaturesInPlace(
       TWO_PI,
     );
 
-    buf.ts0[i] = nextTs0;
-    buf.s[i] = nextS;
     buf.u[i] = nextU;
     buf.h[i] = nextH;
     buf.velS[i] = vS;

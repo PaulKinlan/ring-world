@@ -9,6 +9,7 @@ import {
   TILE_BASE_M,
   tilesAround,
 } from '@arcward/core';
+import { createLightSample, lightAtInto } from '@arcward/light';
 import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { createEcologyGrid, generateTreeOfLife, ringContext } from '@arcward/worldgen';
@@ -30,6 +31,7 @@ import {
   stepFauna,
   triggerFaunaScatter,
 } from './state.ts';
+import { writeNormalizedTileS } from './steering.ts';
 import { system as faunaSystem } from './system.ts';
 
 function stepOnce(world: World, dtS = 1 / 60): void {
@@ -277,5 +279,148 @@ describe('sim-fauna (?flags=fauna)', () => {
     setFaunaEcologyProvider(world, null);
     stepOnce(world, 1 / 60);
     expect(getFaunaState(world)).not.toBeNull();
+  });
+
+  it('isolates per-world ground caches when two worlds tick interleaved at different elevations (#1445)', () => {
+    const spec = makeSpec('small', 'fauna-two-worlds');
+    const worldA = createWorld([SIM_FAUNA_FLAG]);
+    const worldB = createWorld([SIM_FAUNA_FLAG]);
+    setFaunaGroundProvider(worldA, makeFlatLandGround(20));
+    setFaunaGroundProvider(worldB, makeFlatLandGround(250));
+    setRing(worldA, spec, { ts0: 20, s: 16, u: 0, h: 22 }, [0, 0]);
+    setRing(worldB, spec, { ts0: 20, s: 16, u: 0, h: 252 }, [0, 0]);
+    worldA.clock.timeS = 43_200;
+    worldB.clock.timeS = 43_200;
+
+    // Prime both worlds, then interleave ticks so staggered ground-cache reuse would collide if shared.
+    stepOnce(worldA, 1 / 60);
+    stepOnce(worldB, 1 / 60);
+    for (let t = 0; t < 6; t++) {
+      stepOnce(worldA, 1 / 60);
+      stepOnce(worldB, 1 / 60);
+
+      const snapA = getFaunaState(worldA);
+      const snapB = getFaunaState(worldB);
+      expect(snapA).not.toBeNull();
+      expect(snapB).not.toBeNull();
+      if (!snapA?.catalog || !snapB?.catalog) throw new Error('expected both worlds active');
+
+      for (let i = 0; i < snapA.creatureCount; i++) {
+        const sp = snapA.catalog.species[snapA.creatures.speciesId[i] as number];
+        if (sp?.bodyPlan === 'grazer' || sp?.bodyPlan === 'construct') {
+          expect(Math.abs((snapA.creatures.h[i] as number) - 20)).toBeLessThan(0.5);
+        }
+      }
+      for (let i = 0; i < snapB.creatureCount; i++) {
+        const sp = snapB.catalog.species[snapB.creatures.speciesId[i] as number];
+        if (sp?.bodyPlan === 'grazer' || sp?.bodyPlan === 'construct') {
+          expect(Math.abs((snapB.creatures.h[i] as number) - 250)).toBeLessThan(0.5);
+        }
+      }
+    }
+  });
+
+  it('guards cross-ring reads/scatters immediately after setRing and resets scatterCount (#1445)', () => {
+    const ringA = makeSpec('small', 'fauna-ring-a');
+    const ringB = makeSpec('small', 'fauna-ring-b');
+    const world = createWorld([SIM_FAUNA_FLAG]);
+    setFaunaGroundProvider(world, makeFlatLandGround(20));
+    setRing(world, ringA, { ts0: 20, s: 16, u: 0, h: 22 }, [0, 0]);
+    world.clock.timeS = 43_200;
+    stepOnce(world, 1 / 60);
+
+    const before = getFaunaState(world);
+    expect(before).not.toBeNull();
+    const keyA = before?.ringKey;
+    expect(triggerFaunaScatter(world, world.view.pos, 400)).toBeGreaterThan(0);
+    expect(getFaunaState(world)?.scatterCount).toBeGreaterThan(0);
+
+    // Immediately after switching rings (before next tick), stale ringA state must not leak.
+    setRing(world, ringB, { ts0: 20, s: 16, u: 0, h: 22 }, [0, 0]);
+    expect(getFaunaState(world)).toBeNull();
+    expect(triggerFaunaScatter(world, world.view.pos, 400)).toBe(0);
+
+    // Next tick initializes ringB cleanly with scatterCount reset to 0.
+    stepOnce(world, 1 / 60);
+    const after = getFaunaState(world);
+    expect(after).not.toBeNull();
+    expect(after?.ringKey).not.toBe(keyA);
+    expect(after?.scatterCount).toBe(0);
+  });
+
+  it('samples night solar elevation on the very first fauna tick even when world.tick is not a multiple of 8 (orbital + shadow-square rings, #1445)', () => {
+    for (const ringClass of ['small', 'great'] as const) {
+      const spec = makeSpec(ringClass, `fauna-night-${ringClass}`);
+      const pos: RingPos = { ts0: 20, s: 16, u: 0, h: 22 };
+      const absS = pos.ts0 * TILE_BASE_M + pos.s;
+      const sample = createLightSample();
+      const dayLen =
+        spec.light.kind === 'orbital'
+          ? spec.light.orbit.dayLengthS
+          : spec.light.kind === 'squares'
+            ? spec.light.plates.periodS / Math.max(1, spec.light.plates.count)
+            : 86_400;
+
+      // Locate an unambiguous dark/night timestamp (sun below horizon or occluded by shadow square).
+      let nightTimeS = -1;
+      for (let k = 0; k < 48; k++) {
+        const t = (k / 48) * dayLen;
+        lightAtInto(spec, absS, pos.u, t, sample);
+        if (sample.sunVisible < 0.01) {
+          nightTimeS = t;
+          break;
+        }
+      }
+      expect(nightTimeS).toBeGreaterThanOrEqual(0);
+
+      const world = createWorld([SIM_FAUNA_FLAG]);
+      setFaunaGroundProvider(world, makeFlatLandGround(20));
+      setRing(world, spec, pos, [0, 0]);
+      world.clock.timeS = nightTimeS;
+      world.tick = 3; // Non-multiple of 8.
+
+      stepFauna(world, 1 / 60);
+      const snap = getFaunaState(world);
+      expect(snap).not.toBeNull();
+      expect(snap?.sunDotUp).toBeLessThan(-0.05);
+    }
+  });
+
+  it('keeps Float32 tile-local s strictly in [0, TILE_BASE_M) when negative steps round to 64.0 (#1445)', () => {
+    const ts0Arr = new Float64Array(1);
+    const sArr = new Float32Array(1);
+    const totalTs0 = 1024;
+    // floorMod(-1e-7, 64) === 63.9999999 which rounds to 64.0 in Float32Array if unguarded.
+    expect(Math.fround(floorMod(-1e-7, TILE_BASE_M))).toBe(TILE_BASE_M);
+    writeNormalizedTileS(ts0Arr, sArr, 0, 0, -1e-7, totalTs0);
+    expect(sArr[0]).toBeGreaterThanOrEqual(0);
+    expect(sArr[0]).toBeLessThan(TILE_BASE_M);
+    expect(ts0Arr[0]).toBe(0);
+
+    // Also verify live stepFauna with a tiny negative sub-ULP step at s = 0.
+    const spec = makeSpec('small', 'fauna-f32-wrap');
+    const world = createWorld([SIM_FAUNA_FLAG]);
+    setFaunaGroundProvider(world, makeFlatLandGround(20));
+    setRing(world, spec, { ts0: 20, s: 0.001, u: 0, h: 22 }, [0, 0]);
+    world.clock.timeS = 43_200;
+    stepOnce(world, 1 / 60);
+
+    const snap = getFaunaState(world);
+    if (!snap || snap.creatureCount === 0) throw new Error('expected active fauna');
+    snap.creatures.ts0[0] = 0;
+    snap.creatures.s[0] = 0;
+    snap.creatures.velS[0] = -10;
+    snap.creatures.velU[0] = 0;
+    stepFauna(world, 1e-8);
+
+    const ringTiles = tilesAround(0, spec.circumferenceM);
+    for (let i = 0; i < snap.creatureCount; i++) {
+      const sVal = snap.creatures.s[i] as number;
+      const ts0Val = snap.creatures.ts0[i] as number;
+      expect(sVal).toBeGreaterThanOrEqual(0);
+      expect(sVal).toBeLessThan(TILE_BASE_M);
+      expect(ts0Val).toBeGreaterThanOrEqual(0);
+      expect(ts0Val).toBeLessThan(ringTiles);
+    }
   });
 });
