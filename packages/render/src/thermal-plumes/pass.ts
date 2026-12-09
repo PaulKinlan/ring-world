@@ -1,15 +1,18 @@
-// World-anchored translucent rising spiral thermal updraft columns & lift wisps
+// World-anchored diegetic sunlit helical thermal updraft mist/pollen streamlines & lift wisps
 // (`?flags=thermal-plumes`, order 338, Refs #331, #736).
 // Auto-discovered by `packages/render/src/frame/passes.ts` (`src/*/pass.ts`). Coalesces directly
-// into `ctx.sharedColorPass` when `!shared.hasDepth`, reads `depthTex` for reversed-Z occlusion,
-// allocates zero objects in `encode()`, and emits zero GPU work when dormant, empty, or in vacuum.
+// into `ctx.sharedColorPass` (both depthless and read-only-depth), reads `depthTex` for reversed-Z
+// occlusion, allocates zero objects in `encode()`, and emits zero GPU work when dormant, in vacuum,
+// at night (`sunVis <= 0.15`), or empty.
 import {
+  absS,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
   type RenderPass,
   type RenderPassFactory,
   type RingSpec,
 } from '@arcward/core';
+import { createLightSample, lightAtInto } from '@arcward/light';
 import {
   applySharedColorViewport,
   createSharedColorPipelines,
@@ -18,9 +21,14 @@ import {
 } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import {
+  createSeededThermalPool,
+  generateSeededThermalPlumesInto,
+  MAX_THERMAL_PLUMES,
   packThermalPlumesInto,
   THERMAL_PLUMES_FLAG,
+  THERMAL_PLUMES_MIN_SUN_VIS,
   THERMAL_PLUMES_PASS_ORDER,
+  THERMAL_PLUMES_SEEDED_MAX_DIST_M,
   THERMAL_PLUMES_STORAGE_BYTES,
   THERMAL_PLUMES_STORAGE_FLOATS,
   THERMAL_PLUMES_UNIFORM_BYTES,
@@ -44,6 +52,13 @@ function safeDestroy(resource: { destroy(): void } | null | undefined): void {
   }
 }
 
+function clamp01(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  if (value <= 0) return 0;
+  if (value >= 1) return 1;
+  return value;
+}
+
 export const flag = THERMAL_PLUMES_FLAG;
 export { THERMAL_PLUMES_PASS_ORDER };
 
@@ -55,7 +70,13 @@ export type ThermalPlumesSkipReason =
   | 'inactive'
   | 'empty'
   | 'vacuum'
+  | 'night'
   | 'zero-viewport';
+
+export interface ThermalPlumesDebugOverride {
+  readonly sunVisible?: number | null;
+  readonly seededFallback?: boolean;
+}
 
 export class ThermalPlumesPass implements RenderPass {
   readonly name = 'thermal-plumes';
@@ -75,8 +96,19 @@ export class ThermalPlumesPass implements RenderPass {
 
   #active = true;
   #reducedMotion = false;
+  #seededFallback = true;
+  #sunVisibleOverride: number | null = null;
   #plumes: readonly ThermalPlumeRenderInput[] = [];
 
+  readonly #seededPool = createSeededThermalPool();
+  readonly #lightSample = createLightSample();
+  readonly #packOpts = {
+    sunVisScale: 1,
+    nearFadeStartM: 10,
+    farFadeEndM: 6200,
+    seededAmbient: false,
+    maxCount: MAX_THERMAL_PLUMES,
+  };
   readonly #uniforms = new Float32Array(THERMAL_PLUMES_UNIFORM_FLOATS);
   readonly #storage = new Float32Array(THERMAL_PLUMES_STORAGE_FLOATS);
   readonly #colorAttachment: GPURenderPassColorAttachment = {
@@ -89,6 +121,8 @@ export class ThermalPlumesPass implements RenderPass {
   lastInstanceCount = 0;
   lastCoalesced = false;
   lastActive = false;
+  lastSeededMode = false;
+  lastSunVisible = 0;
   lastSkipReason: ThermalPlumesSkipReason = 'uninitialized';
 
   constructor() {
@@ -106,12 +140,39 @@ export class ThermalPlumesPass implements RenderPass {
     return this.#reducedMotion;
   }
 
+  get seededFallback(): boolean {
+    return this.#seededFallback;
+  }
+
   setActive(active: boolean): void {
     this.#active = Boolean(active);
   }
 
   setReducedMotion(reduced: boolean): void {
     this.#reducedMotion = Boolean(reduced);
+  }
+
+  setSeededFallback(enabled: boolean): void {
+    this.#seededFallback = Boolean(enabled);
+  }
+
+  setSunVisible(sunVisible: number | null): void {
+    this.#sunVisibleOverride =
+      sunVisible !== null && Number.isFinite(sunVisible) ? clamp01(sunVisible) : null;
+  }
+
+  setDebugOverride(override: ThermalPlumesDebugOverride | null): void {
+    if (!override) {
+      this.#sunVisibleOverride = null;
+      this.#seededFallback = true;
+      return;
+    }
+    if (override.sunVisible !== undefined) {
+      this.setSunVisible(override.sunVisible);
+    }
+    if (override.seededFallback !== undefined) {
+      this.#seededFallback = Boolean(override.seededFallback);
+    }
   }
 
   setPlumes(plumes: readonly ThermalPlumeRenderInput[]): void {
@@ -203,6 +264,8 @@ export class ThermalPlumesPass implements RenderPass {
     this.lastInstanceCount = 0;
     this.lastCoalesced = false;
     this.lastActive = false;
+    this.lastSeededMode = false;
+    this.lastSunVisible = 0;
 
     const device = this.#device;
     const pipeline = this.#pipeline;
@@ -250,17 +313,55 @@ export class ThermalPlumesPass implements RenderPass {
       return;
     }
 
+    const usingSeeded = this.#plumes.length === 0 && this.#seededFallback;
+    const safeTime = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
+
+    let sunVis = 1;
+    if (this.#sunVisibleOverride !== null) {
+      sunVis = this.#sunVisibleOverride;
+    } else if (usingSeeded) {
+      lightAtInto(ring, absS(ctx.view), ctx.view.u, safeTime, this.#lightSample);
+      sunVis = clamp01(this.#lightSample.sunVisible);
+    }
+    this.lastSunVisible = sunVis;
+
+    if (sunVis <= THERMAL_PLUMES_MIN_SUN_VIS) {
+      this.lastSkipReason = 'night';
+      return;
+    }
+
+    let sourcePlumes: readonly ThermalPlumeRenderInput[] = this.#plumes;
+    let sourceCount = this.#plumes.length;
+    if (usingSeeded) {
+      sourceCount = generateSeededThermalPlumesInto(ring, ctx.view, this.#seededPool);
+      sourcePlumes = this.#seededPool;
+      if (sourceCount <= 0) {
+        this.lastSkipReason = 'empty';
+        return;
+      }
+    } else if (sourceCount <= 0) {
+      this.lastSkipReason = 'empty';
+      return;
+    }
+
+    this.#packOpts.sunVisScale = sunVis;
+    this.#packOpts.nearFadeStartM = usingSeeded ? 14 : 10;
+    this.#packOpts.farFadeEndM = usingSeeded ? THERMAL_PLUMES_SEEDED_MAX_DIST_M : 6200;
+    this.#packOpts.seededAmbient = usingSeeded;
+    this.#packOpts.maxCount = usingSeeded ? sourceCount : MAX_THERMAL_PLUMES;
+
     const instances = packThermalPlumesInto(
       this.#uniforms,
       this.#storage,
-      this.#plumes,
+      sourcePlumes,
       ctx.view,
       ring.circumferenceM,
       airDensity,
-      ctx.timeS,
+      safeTime,
       ctx.view.yaw,
       ctx.view.pitch,
       this.#reducedMotion,
+      this.#packOpts,
     );
     if (instances <= 0) {
       this.lastSkipReason = 'empty';
@@ -301,6 +402,7 @@ export class ThermalPlumesPass implements RenderPass {
       this.lastInstanceCount = instances;
       this.lastCoalesced = true;
       this.lastActive = true;
+      this.lastSeededMode = usingSeeded;
       this.lastSkipReason = 'ok';
       return;
     }
@@ -321,6 +423,7 @@ export class ThermalPlumesPass implements RenderPass {
     }
     this.lastInstanceCount = instances;
     this.lastActive = true;
+    this.lastSeededMode = usingSeeded;
     this.lastSkipReason = 'ok';
   }
 
@@ -341,6 +444,8 @@ export class ThermalPlumesPass implements RenderPass {
     this.lastInstanceCount = 0;
     this.lastCoalesced = false;
     this.lastActive = false;
+    this.lastSeededMode = false;
+    this.lastSunVisible = 0;
     this.lastSkipReason = 'uninitialized';
     safeDestroy(uniformBuffer);
     safeDestroy(storageBuffer);
