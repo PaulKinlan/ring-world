@@ -44,6 +44,7 @@ const SOA_BATCH_STRIDE = 48;
 const LOG2_E = Math.LOG2E;
 const TWO_PI = Math.PI * 2;
 const MAX_CAVE_LIGHT_DIST_M = 360;
+const CAVE_SPEC_SLOT_COUNT = 24;
 
 /** Feature flag gating this pass (`?flags=caves-lighting`, OFF by default). */
 export const flag = CAVES_LIGHTING_FLAG;
@@ -59,6 +60,12 @@ export class CavesLightingPass implements RenderPass {
 
   #device: GPUDevice | null = null;
   #pipeline: GPURenderPipeline | null = null;
+  #module: GPUShaderModule | null = null;
+  #pipeLayout: GPUPipelineLayout | null = null;
+  readonly #specPipelines: Array<GPURenderPipeline | null> = new Array(CAVE_SPEC_SLOT_COUNT).fill(
+    null,
+  );
+  readonly #specPending: boolean[] = new Array(CAVE_SPEC_SLOT_COUNT).fill(false);
   #layout: GPUBindGroupLayout | null = null;
   #paramsBuffer: GPUBuffer | null = null;
   #bindGroup: GPUBindGroup | null = null;
@@ -207,8 +214,77 @@ export class CavesLightingPass implements RenderPass {
 
     this.#device = device;
     this.#layout = layout;
+    this.#module = module;
+    this.#pipeLayout = pipelineLayout;
     this.#paramsBuffer = paramsBuffer;
     this.#pipeline = pipeline;
+  }
+
+  #selectPipeline(
+    hasPoints: boolean,
+    shaftMode: 0 | 1 | 2,
+    hasBounce: boolean,
+    hasStarwell: boolean,
+  ): GPURenderPipeline | null {
+    const base = this.#pipeline;
+    const sw = shaftMode > 0 && hasStarwell ? 1 : 0;
+    const slot = ((((hasPoints ? 1 : 0) * 3 + shaftMode) * 2 + (hasBounce ? 1 : 0)) << 1) | sw;
+    const cached = this.#specPipelines[slot];
+    if (cached) return cached;
+
+    const device = this.#device;
+    const mod = this.#module;
+    const pipeLayout = this.#pipeLayout;
+    if (device && mod && pipeLayout && !this.#specPending[slot]) {
+      this.#specPending[slot] = true;
+      const gen = this.#initGen;
+      const desc: GPURenderPipelineDescriptor = {
+        label: `caves-lighting-${hasPoints ? 1 : 0}-${shaftMode}-${hasBounce ? 1 : 0}-${sw}`,
+        layout: pipeLayout,
+        vertex: { module: mod, entryPoint: 'vs' },
+        fragment: {
+          module: mod,
+          entryPoint: 'fs',
+          constants: {
+            CL_USE_SPEC: 1,
+            CL_HAS_POINTS: hasPoints ? 1 : 0,
+            CL_SHAFT_MODE: shaftMode,
+            CL_HAS_BOUNCE: hasBounce ? 1 : 0,
+            CL_HAS_STARWELL: sw,
+          },
+          targets: [
+            {
+              format: SCENE_COLOR_FORMAT,
+              blend: {
+                color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+                alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+              },
+            },
+          ],
+        },
+        primitive: { topology: 'triangle-list', cullMode: 'none' },
+      };
+      if (typeof device.createRenderPipelineAsync === 'function') {
+        void device
+          .createRenderPipelineAsync(desc)
+          .then((pipe) => {
+            if (this.#initGen === gen) {
+              this.#specPipelines[slot] = pipe;
+            }
+          })
+          .catch(() => {
+            // Retain base fallback pipeline safely if async specialization fails.
+          })
+          .finally(() => {
+            if (this.#initGen === gen) this.#specPending[slot] = false;
+          });
+      } else {
+        this.#specPipelines[slot] = device.createRenderPipeline(desc);
+        this.#specPending[slot] = false;
+        return this.#specPipelines[slot];
+      }
+    }
+    return base;
   }
 
   setRing(ring: RingSpec): void {
@@ -285,7 +361,7 @@ export class CavesLightingPass implements RenderPass {
       return;
     }
 
-    const { activeShafts, activePoints } = this.#prepareGpuUniforms(
+    const { activeShafts, activePoints, activeStarwells } = this.#prepareGpuUniforms(
       ctx,
       packed.activeShaftCount,
       packed.activePointCount,
@@ -299,9 +375,18 @@ export class CavesLightingPass implements RenderPass {
       cp,
     );
 
-    if (activeShafts === 0 && activePoints === 0 && (this.#uniforms[2] ?? 0) <= 0.002) {
+    const hasBounce = (this.#uniforms[2] ?? 0) > 0.002;
+    if (activeShafts === 0 && activePoints === 0 && !hasBounce) {
       return;
     }
+
+    const activePipeline =
+      this.#selectPipeline(
+        activePoints > 0,
+        activeShafts === 0 ? 0 : activeShafts <= 4 ? 1 : 2,
+        hasBounce,
+        activeStarwells > 0,
+      ) ?? pipeline;
 
     device.queue.writeBuffer(paramsBuffer, 0, this.#uniforms);
 
@@ -346,7 +431,7 @@ export class CavesLightingPass implements RenderPass {
           shared.encoder.setScissorRect(0, 0, w, h);
         }
       }
-      shared.encoder.setPipeline(pipeline);
+      shared.encoder.setPipeline(activePipeline);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(3);
       this.lastActive = true;
@@ -360,7 +445,7 @@ export class CavesLightingPass implements RenderPass {
     try {
       this.#colorAttachment.view = ctx.colorView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
-      rp.setPipeline(pipeline);
+      rp.setPipeline(activePipeline);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(3);
     } finally {
@@ -391,7 +476,7 @@ export class CavesLightingPass implements RenderPass {
     ux: number,
     uy: number,
     uz: number,
-  ): { activeShafts: number; activePoints: number } {
+  ): { activeShafts: number; activePoints: number; activeStarwells: number } {
     const src = this.#packScratch;
     const dst = this.#uniforms;
     dst.fill(0);
@@ -487,6 +572,7 @@ export class CavesLightingPass implements RenderPass {
     }
 
     let keptShafts = 0;
+    let activeStarwells = 0;
     for (let i = 0; i < rawShaftCount; i++) {
       const oBase = SHAFT_ORIGIN_OFFSET + i * 4;
       const mBase = SHAFT_META_OFFSET + i * 4;
@@ -523,7 +609,9 @@ export class CavesLightingPass implements RenderPass {
       this.#shaftScratch[sBase + 5] = 1 / decayM;
       this.#shaftScratch[sBase + 6] = -LOG2_E / decayM;
       this.#shaftScratch[sBase + 7] = src[mBase + 3] ?? 0;
-      this.#shaftScratch[sBase + 8] = (src[mBase + 2] ?? 0) > 0.5 ? 1 : 0;
+      const isStarwell = (src[mBase + 2] ?? 0) > 0.5 ? 1 : 0;
+      activeStarwells += isStarwell;
+      this.#shaftScratch[sBase + 8] = isStarwell;
       this.#shaftScratch[sBase + 9] = minDist;
       this.#shaftScratch[sBase + 10] = maxSpotR * maxSpotR;
       this.#shaftScratch[sBase + 11] = maxBeamR * maxBeamR;
@@ -577,7 +665,7 @@ export class CavesLightingPass implements RenderPass {
     dst[6] = src[10] ?? 0;
     dst[7] = src[11] ?? 0;
 
-    return { activeShafts: keptShafts, activePoints: keptPoints };
+    return { activeShafts: keptShafts, activePoints: keptPoints, activeStarwells };
   }
 
   destroy(): void {
@@ -589,6 +677,10 @@ export class CavesLightingPass implements RenderPass {
     }
     this.#paramsBuffer = null;
     this.#pipeline = null;
+    this.#module = null;
+    this.#pipeLayout = null;
+    this.#specPipelines.fill(null);
+    this.#specPending.fill(false);
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
