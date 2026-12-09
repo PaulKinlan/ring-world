@@ -112,14 +112,14 @@ describe('SaltMiragePass (?flags=salt-mirage, order 381)', () => {
 
   it('enforces generator gating, detects flat dry basins with warm 0-probe cell & AGL cache, rejects steep hills & oceans, and excludes O’Neill Option B windows (even 6 & odd 3 bands)', () => {
     const base = debugRing();
-    const salarRing: RingSpec = { ...base, gen: 'salt-flats-v1' };
-    const desertRing: RingSpec = { ...base, gen: 'desert-dunes-v1' };
-    const mesaRing: RingSpec = { ...base, gen: 'mesa-buttes-v1' };
-    const glacialRing: RingSpec = { ...base, gen: 'glacial-icecap-v1' };
-    const fjordRing: RingSpec = { ...base, gen: 'alpine-fjord-v1' };
-    const atollRing: RingSpec = { ...base, gen: 'coral-atoll-v1' };
-    const deltaRing: RingSpec = { ...base, gen: 'braided-delta-v1' };
-    const tepuiRing: RingSpec = { ...base, gen: 'cloud-forest-v1' };
+    const salarRing: RingSpec = { ...base, generator: 'salt-flats-v1' };
+    const desertRing: RingSpec = { ...base, generator: 'desert-dunes-v1' };
+    const mesaRing: RingSpec = { ...base, generator: 'mesa-buttes-v1' };
+    const glacialRing: RingSpec = { ...base, generator: 'glacial-icecap-v1' };
+    const fjordRing: RingSpec = { ...base, generator: 'alpine-fjord-v1' };
+    const atollRing: RingSpec = { ...base, generator: 'coral-atoll-v1' };
+    const deltaRing: RingSpec = { ...base, generator: 'braided-delta-v1' };
+    const tepuiRing: RingSpec = { ...base, generator: 'cloud-forest-v1' };
     const vacuumRing: RingSpec = {
       ...salarRing,
       atmosphere: { ...salarRing.atmosphere, density: 0 },
@@ -220,6 +220,7 @@ describe('SaltMiragePass (?flags=salt-mirage, order 381)', () => {
       out,
       { spawnChance: 1 },
     );
+    expect(warm).toBe(cold);
     expect(warm.skipReason).toBe('ok');
     expect(warm.visibleCount).toBeGreaterThan(20);
     expect(warm.cacheHit).toBe(true);
@@ -294,7 +295,7 @@ describe('SaltMiragePass (?flags=salt-mirage, order 381)', () => {
   });
 
   it('coalesces into depth-attached sharedColorPass with HiFi-TAA internal viewport, falls back cleanly when depthless, skips with 0 writeBuffer calls, and handles mid-init destroy()', async () => {
-    const ring: RingSpec = { ...debugRing(), gen: 'salt-flats-v1' };
+    const ring: RingSpec = { ...debugRing(), generator: 'salt-flats-v1' };
     const { device, destroyed, writeBuffer } = makeMockDevice(true);
     const pass = createSaltMiragePass({
       heightSampler: flatSalarSampler,
@@ -343,9 +344,15 @@ describe('SaltMiragePass (?flags=salt-mirage, order 381)', () => {
       0,
     );
 
-    // 2. Depthless sharedColorPass falls back to standalone pass with depthReadOnly: true.
+    // 2. Depthless sharedColorPass falls back to standalone pass with depthReadOnly: true and 5-arg HiFi-TAA viewport.
     const fallbackEnc = makeMockPassEncoder();
-    const cmdEnc2 = { beginRenderPass: vi.fn(() => fallbackEnc) };
+    const standaloneDescs: GPURenderPassDescriptor[] = [];
+    const cmdEnc2 = {
+      beginRenderPass: vi.fn((desc: GPURenderPassDescriptor) => {
+        standaloneDescs.push(desc);
+        return fallbackEnc;
+      }),
+    };
     const ctx2 = {
       ...ctx1,
       encoder: cmdEnc2 as unknown as GPUCommandEncoder,
@@ -356,16 +363,20 @@ describe('SaltMiragePass (?flags=salt-mirage, order 381)', () => {
       },
     } as unknown as HifiFrameContext;
     pass.encode(ctx2);
+    pass.encode(ctx2);
     expect(pass.stats.drawCalls).toBe(1);
     expect(pass.stats.lastCoalesced).toBe(false);
-    expect(cmdEnc2.beginRenderPass).toHaveBeenCalledTimes(1);
-    expect(fallbackEnc.end).toHaveBeenCalledTimes(1);
+    expect(cmdEnc2.beginRenderPass).toHaveBeenCalledTimes(2);
+    expect(standaloneDescs[0]).toBe(standaloneDescs[1]);
+    expect(fallbackEnc.setViewport).toHaveBeenCalledWith(0, 0, 640, 360, 0, 1);
+    expect(fallbackEnc.setScissorRect).toHaveBeenCalledWith(0, 0, 640, 360);
+    expect(fallbackEnc.end).toHaveBeenCalledTimes(2);
 
     // 3. Non-arid glacier world & high-altitude (> 160 m AGL) skip with 0 draws and 0 writeBuffer calls.
     writeBuffer.mockClear();
     pass.encode({
       ...ctx1,
-      ring: { ...ring, gen: 'glacial-icecap-v1' },
+      ring: { ...ring, generator: 'glacial-icecap-v1' },
     } as unknown as HifiFrameContext);
     expect(pass.stats.drawCalls).toBe(0);
     expect(pass.stats.lastSkipReason).toBe('non-arid');

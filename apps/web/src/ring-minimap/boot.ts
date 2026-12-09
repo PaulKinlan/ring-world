@@ -235,6 +235,60 @@ body:has(.aw-ui.aw-clean) .aw-rm-root,
     transition: none;
   }
 }
+@media (forced-colors: active) {
+  .aw-rm-root,
+  .aw-rm-trigger,
+  .aw-rm-card,
+  .aw-rm-mode-badge,
+  .aw-rm-bar-track,
+  .aw-rm-bar-marker,
+  .aw-rm-gen {
+    forced-color-adjust: auto;
+    box-shadow: none;
+  }
+  .aw-rm-card,
+  .aw-rm-mode-badge,
+  .aw-rm-bar-track,
+  .aw-rm-gen {
+    background: Canvas;
+    color: CanvasText;
+    border: 1px solid CanvasText;
+  }
+  .aw-rm-title,
+  .aw-rm-readout,
+  .aw-rm-bar-labels,
+  .aw-rm-sub,
+  .aw-rm-strip-legend,
+  .aw-rm-next-window,
+  .aw-rm-caption,
+  .aw-rm-alt {
+    color: CanvasText;
+    border-color: CanvasText;
+  }
+  .aw-rm-bar-marker {
+    background: Highlight;
+    border-color: CanvasText;
+  }
+  .aw-rm-swatch-land {
+    background: CanvasText;
+    border: 1px solid CanvasText;
+  }
+  .aw-rm-swatch-window {
+    background: Highlight;
+    border: 1px solid CanvasText;
+  }
+  .aw-rm-trigger,
+  .aw-rm-trigger:hover,
+  .aw-rm-trigger:focus-visible {
+    background: ButtonFace;
+    color: ButtonText;
+    border: 1px solid ButtonText;
+  }
+  .aw-rm-trigger:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+}
 `;
 
 export interface RingMinimapController {

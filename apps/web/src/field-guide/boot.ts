@@ -4,7 +4,11 @@
 // capture-phase `Escape`, cross-tab `localStorage` sync, and full idempotent `stop()`.
 import { floorMod, type RingPos } from '@arcward/core';
 import type { App } from '../app.ts';
-import { hasOpenModalDialog } from '../keyboard-guards.ts';
+import {
+  hasOpenModalDialog,
+  isCleanViewActive,
+  shouldHandlePanelEscape,
+} from '../keyboard-guards.ts';
 import { tAt } from '../world.ts';
 import {
   buildFieldGuideNoteText,
@@ -371,20 +375,93 @@ export const FIELD_GUIDE_CSS = `
   .aw-fg-tab,
   .aw-fg-badge,
   .aw-fg-card,
-  .aw-fg-kv {
-    forced-color-adjust: auto;
-    border: 1px solid CanvasText;
-  }
+  .aw-fg-ms,
+  .aw-fg-kv,
+  .aw-fg-chip,
   .aw-fg-search {
     forced-color-adjust: auto;
+    box-shadow: none;
+  }
+  .aw-fg-dialog,
+  .aw-fg-badge,
+  .aw-fg-badge--land,
+  .aw-fg-badge--window,
+  .aw-fg-card,
+  .aw-fg-card[data-live="true"],
+  .aw-fg-ms,
+  .aw-fg-ms[data-done="true"],
+  .aw-fg-kv,
+  .aw-fg-chip {
+    background: Canvas;
+    color: CanvasText;
+    border: 1px solid CanvasText;
+  }
+  .aw-fg-title,
+  .aw-fg-sub,
+  .aw-fg-copy-status,
+  .aw-fg-search-count,
+  .aw-fg-empty,
+  .aw-fg-sec-title,
+  .aw-fg-card-name,
+  .aw-fg-formula,
+  .aw-fg-note,
+  .aw-fg-body,
+  .aw-fg-ms-title,
+  .aw-fg-ms-hint,
+  .aw-fg-kv-k,
+  .aw-fg-kv-v {
+    color: CanvasText;
+  }
+  .aw-fg-pill,
+  .aw-fg-pill:hover,
+  .aw-fg-pill:focus-visible,
+  .aw-fg-btn,
+  .aw-fg-btn:hover,
+  .aw-fg-btn:focus-visible,
+  .aw-fg-tab,
+  .aw-fg-tab:hover,
+  .aw-fg-tab:focus-visible {
+    background: ButtonFace;
+    color: ButtonText;
+    border: 1px solid ButtonText;
+  }
+  .aw-fg-copy-btn,
+  .aw-fg-copy-btn:hover,
+  .aw-fg-copy-btn:focus-visible,
+  .aw-fg-tab[aria-selected="true"],
+  .aw-fg-tab[aria-selected="true"]:hover,
+  .aw-fg-tab[aria-selected="true"]:focus-visible {
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+  }
+  .aw-fg-btn:disabled,
+  .aw-fg-btn:disabled:hover,
+  .aw-fg-tab:disabled,
+  .aw-fg-tab:disabled:hover {
+    opacity: 1;
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+  }
+  .aw-fg-search,
+  .aw-fg-search:focus-visible {
     background: Field;
     color: FieldText;
     border: 1px solid FieldText;
   }
-  .aw-fg-tab[aria-selected="true"] {
-    background: Highlight;
-    color: HighlightText;
-    border-color: Highlight;
+  .aw-fg-search::placeholder {
+    color: GrayText;
+    opacity: 1;
+  }
+  .aw-fg-pill:focus-visible,
+  .aw-fg-btn:focus-visible,
+  .aw-fg-copy-btn:focus-visible,
+  .aw-fg-tab:focus-visible,
+  .aw-fg-tab[aria-selected="true"]:focus-visible,
+  .aw-fg-search:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
 }
 html.aw-clean .aw-fg-host,
@@ -959,7 +1036,7 @@ export function attachFieldGuide(
         } catch {
           dialogEl.removeAttribute('open');
         }
-        pillBtn?.focus?.();
+        if (!isCleanViewActive(doc)) pillBtn?.focus?.();
       }
     }
     render();
@@ -980,14 +1057,37 @@ export function attachFieldGuide(
   };
 
   const onDialogClick = (ev: Event): void => {
-    if (ev.target === dialogEl) {
-      setOpen(false);
+    if (ev.target !== dialogEl || !open) return;
+    const mouseEv = ev as MouseEvent;
+    if (
+      typeof dialogEl?.getBoundingClientRect === 'function' &&
+      Number.isFinite(mouseEv.clientX) &&
+      Number.isFinite(mouseEv.clientY)
+    ) {
+      const rect = dialogEl.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        const inside =
+          mouseEv.clientX >= rect.left &&
+          mouseEv.clientX <= rect.right &&
+          mouseEv.clientY >= rect.top &&
+          mouseEv.clientY <= rect.bottom;
+        if (inside) return;
+      }
     }
+    setOpen(false);
   };
 
   const onDialogCancel = (ev: Event): void => {
     ev.preventDefault();
     setOpen(false);
+  };
+
+  const onDialogClose = (): void => {
+    if (stopped || !open) return;
+    open = false;
+    if (!isCleanViewActive(doc)) pillBtn?.focus?.();
+    render();
+    dispatchDocEvent(doc, FIELD_GUIDE_EVENT, { open, context: latest, discovered });
   };
 
   if (shouldMount && doc && typeof doc.createElement === 'function') {
@@ -1008,6 +1108,7 @@ export function attachFieldGuide(
     dialogEl.setAttribute('aria-label', 'Naturalist and Astrophysics Field Guide');
     dialogEl.addEventListener('click', onDialogClick);
     dialogEl.addEventListener('cancel', onDialogCancel);
+    dialogEl.addEventListener('close', onDialogClose);
 
     const head = doc.createElement('div');
     head.className = 'aw-fg-head';
@@ -1157,7 +1258,7 @@ export function attachFieldGuide(
     biomeSearchInput.className = 'aw-fg-search';
     biomeSearchInput.setAttribute('role', 'searchbox');
     biomeSearchInput.setAttribute('aria-label', 'Search biome ecology profiles');
-    biomeSearchInput.placeholder = 'Search 18 biome profiles (e.g. salt, tepui, basalt, spire)…';
+    biomeSearchInput.placeholder = 'Search 20 biome profiles (e.g. hoodoo, lagoon, salt, tepui)…';
     biomeSearchInput.addEventListener('input', () => {
       setBiomeSearch(biomeSearchInput?.value ?? '');
     });
@@ -1239,20 +1340,38 @@ export function attachFieldGuide(
     parent?.appendChild(dialogEl);
   }
 
+  const escapeGuardDoc = doc
+    ? {
+        get activeElement() {
+          return doc.activeElement;
+        },
+        get documentElement() {
+          return doc.documentElement;
+        },
+        querySelector(selector: string) {
+          if (typeof doc.querySelectorAll === 'function') {
+            for (const el of doc.querySelectorAll(selector)) {
+              if (el !== dialogEl) return el;
+            }
+            return null;
+          }
+          if (typeof doc.querySelector === 'function') {
+            const match = doc.querySelector(selector);
+            return match === dialogEl ? null : match;
+          }
+          return null;
+        },
+      }
+    : undefined;
+
   const onWindowKeyDown = (ev: Event): void => {
     if (stopped) return;
     const keyEv = ev as KeyboardEvent;
-    if (keyEv.code === 'Escape' && open) {
-      if (keyEv.defaultPrevented || keyEv.repeat || keyEv.isComposing) return;
-      // Yield if another modal dialog sits above ours.
-      const otherModal =
-        typeof doc?.querySelectorAll === 'function'
-          ? Array.from(doc.querySelectorAll('dialog[open]')).some((d) => d !== dialogEl)
-          : false;
-      if (!otherModal) {
-        keyEv.preventDefault?.();
-        setOpen(false);
-      }
+    if (open && (keyEv.code === 'Escape' || keyEv.key === 'Escape')) {
+      if (!shouldHandlePanelEscape(keyEv, escapeGuardDoc)) return;
+      keyEv.preventDefault?.();
+      keyEv.stopPropagation?.();
+      setOpen(false);
       return;
     }
     if (!shouldToggleFieldGuide(keyEv, doc)) return;
@@ -1330,6 +1449,7 @@ export function attachFieldGuide(
       safeCall(() => doc?.removeEventListener?.(FIELD_GUIDE_WEATHER_EVENT, onWeather));
       safeCall(() => dialogEl?.removeEventListener?.('click', onDialogClick));
       safeCall(() => dialogEl?.removeEventListener?.('cancel', onDialogCancel));
+      safeCall(() => dialogEl?.removeEventListener?.('close', onDialogClose));
       safeCall(() => {
         if (dialogEl?.open && typeof dialogEl.close === 'function') dialogEl.close();
       });

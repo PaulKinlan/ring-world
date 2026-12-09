@@ -487,6 +487,13 @@ export class SaltMiragePass implements RenderPass {
       this.#colorAttachment.view = ctx.colorView;
       this.#depthAttachment.view = ctx.depthView;
       pass = ctx.encoder.beginRenderPass(this.#passDesc);
+      applySharedColorViewport(
+        pass,
+        ctx.targets?.internalWidth,
+        ctx.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       pass.setPipeline(pipeline);
       pass.setBindGroup(0, this.#bindGroup);
       pass.draw(SALT_MIRAGE_VERTS_PER_INSTANCE, packed.visibleCount, 0, 0);

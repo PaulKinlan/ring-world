@@ -217,6 +217,28 @@ describe('ring-minimap browser UI', () => {
     expect(card?.hidden).toBe(true);
     expect(document.activeElement).toBe(trigger);
 
+    // Forced-colors CSSOM rules cover trigger button, :hover, :focus-visible, card & bar marker (#2946).
+    const styleEl = document.getElementById('aw-ring-minimap-style') as HTMLStyleElement | null;
+    const forcedRule = Array.from(styleEl?.sheet?.cssRules ?? []).find(
+      (r): r is CSSMediaRule =>
+        typeof CSSMediaRule !== 'undefined' &&
+        r instanceof CSSMediaRule &&
+        r.conditionText.includes('forced-colors: active'),
+    );
+    expect(forcedRule).toBeDefined();
+    const forcedCss = Array.from(forcedRule?.cssRules ?? [])
+      .map((r) => r.cssText)
+      .join('\n');
+    const forcedCssLower = forcedCss.toLowerCase();
+    expect(forcedCss).toContain('.aw-rm-trigger:hover');
+    expect(forcedCss).toContain('.aw-rm-trigger:focus-visible');
+    expect(forcedCss).toContain('.aw-rm-card');
+    expect(forcedCss).toContain('.aw-rm-bar-marker');
+    expect(forcedCssLower).toContain('buttonface');
+    expect(forcedCssLower).toContain('buttontext');
+    expect(forcedCssLower).toContain('canvastext');
+    expect(forcedCssLower).toContain('highlight');
+
     // Clean View (`body:has(.aw-ui.aw-clean)`) hides widget cleanly.
     const hud = document.createElement('div');
     hud.className = 'aw-ui aw-clean';

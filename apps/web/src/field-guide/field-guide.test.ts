@@ -2,6 +2,7 @@
 // Option B strips, auto-discovery persistence, cross-tab sync, and Alt+Shift+3 hotkey guards).
 import type { RingPos, RingSpec } from '@arcward/core';
 import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
+import { listWorldGenerators } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import flag, { FIELD_GUIDE_FLAG } from '../flags/field-guide.ts';
@@ -48,7 +49,7 @@ describe('field-guide (?flags=field-guide)', () => {
     expect(FIELD_GUIDE_MILESTONES.length).toBe(7);
   });
 
-  it("evaluates contextual Ringworld, O'Neill Option B g(h)/strips, dusk archlight, and storm triggers", () => {
+  it("evaluates contextual Open Ring, O'Neill Option B g(h)/strips, dusk archlight, and storm triggers", () => {
     const open = ringSpecFromName('amber-hollow', { ringClass: 'tuned' }).spec;
     const coast = evaluateFieldGuideContext({
       spec: open,
@@ -237,7 +238,7 @@ describe('field-guide (?flags=field-guide)', () => {
     expect(winListeners.get(FIELD_GUIDE_WEATHER_EVENT)?.size ?? 0).toBe(0);
   });
 
-  it('resolves all 18 pluggable generator ecology profiles, search filter, field note builder, habitat geometry classes, even/odd Option B strips, and #5106/forced-colors CSS', async () => {
+  it('resolves all 20 pluggable generator ecology profiles, search filter, field note builder, habitat geometry classes, even/odd Option B strips, and #5106/forced-colors CSS', async () => {
     const requiredIds = [
       'ring-v1',
       'oneill-habitat-v1',
@@ -257,8 +258,19 @@ describe('field-guide (?flags=field-guide)', () => {
       'basalt-columns-v1',
       'salt-flats-v1',
       'cloud-forest-v1',
+      'badlands-hoodoos-v1',
+      'glacial-lagoons-v1',
     ];
-    expect(FIELD_GUIDE_BIOME_PROFILES).toHaveLength(18);
+    const liveIds = listWorldGenerators().map((g) => g.id);
+    expect(liveIds.length).toBeGreaterThanOrEqual(20);
+    expect(FIELD_GUIDE_BIOME_PROFILES).toHaveLength(20);
+    // Every curated profile exists in @arcward/worldgen, and future generators fall back cleanly (#3183).
+    for (const profile of FIELD_GUIDE_BIOME_PROFILES) {
+      expect(liveIds).toContain(profile.id);
+    }
+    for (const id of liveIds) {
+      expect(resolveGeneratorEcologyProfile(id).id).toBe(id);
+    }
     for (const id of requiredIds) {
       const profile = resolveGeneratorEcologyProfile(id);
       expect(profile.id).toBe(id);
@@ -268,13 +280,19 @@ describe('field-guide (?flags=field-guide)', () => {
     }
 
     // Case-insensitive search across id, name, geology, flora & zones
-    expect(filterFieldGuideBiomeProfiles(FIELD_GUIDE_BIOME_PROFILES, '')).toHaveLength(18);
+    expect(filterFieldGuideBiomeProfiles(FIELD_GUIDE_BIOME_PROFILES, '')).toHaveLength(20);
     expect(
       filterFieldGuideBiomeProfiles(FIELD_GUIDE_BIOME_PROFILES, 'TEPUI').map((p) => p.id),
     ).toEqual(['cloud-forest-v1']);
     expect(
       filterFieldGuideBiomeProfiles(FIELD_GUIDE_BIOME_PROFILES, 'halite').map((p) => p.id),
     ).toEqual(['salt-flats-v1']);
+    expect(
+      filterFieldGuideBiomeProfiles(FIELD_GUIDE_BIOME_PROFILES, 'hoodoo').map((p) => p.id),
+    ).toEqual(['badlands-hoodoos-v1']);
+    expect(
+      filterFieldGuideBiomeProfiles(FIELD_GUIDE_BIOME_PROFILES, 'moraine').map((p) => p.id),
+    ).toEqual(['glacial-lagoons-v1']);
     expect(
       filterFieldGuideBiomeProfiles(FIELD_GUIDE_BIOME_PROFILES, 'fist-of-god-v1').map((p) => p.id),
     ).toEqual(['fist-of-god-v1']);
@@ -286,13 +304,13 @@ describe('field-guide (?flags=field-guide)', () => {
     expect(custom.name).toBe('Basalt Arch');
     expect(custom.geology).toContain('basalt-arch-v2');
 
-    // Habitat geometry classes: Ringworld / Island Three / Rama
+    // Habitat geometry classes: Open Ring / Island Three / Deep Cylinder
     const open = ringSpecFromName('amber-hollow', { ringClass: 'tuned' }).spec;
     const island3 = ringSpecFromName('island-three-banded', cylinderPresets.islandThreeBanded).spec;
-    const rama = ringSpecFromName('rama', cylinderPresets.rama).spec;
-    expect(resolveHabitatGeometryClass(open)).toBe('Ringworld');
+    const deepCyl = { ...island3, radiusM: 8_000, widthM: 50_000 };
+    expect(resolveHabitatGeometryClass(open)).toBe('Open Ring');
     expect(resolveHabitatGeometryClass(island3)).toBe('Island Three');
-    expect(resolveHabitatGeometryClass(rama)).toBe('Rama');
+    expect(resolveHabitatGeometryClass(deepCyl)).toBe('Deep Cylinder');
 
     // Option B strip sensor normalizes both even bands=6 and odd bands=3 -> 6 alternating 3L+3W strips
     const oddSpec = { ...island3, bands: 3 };
@@ -326,7 +344,7 @@ describe('field-guide (?flags=field-guide)', () => {
     });
     expect(ctx.generatorId).toBe('salt-flats-v1');
     expect(ctx.biomeProfile.name).toBe('Mirror Salt Flats');
-    expect(ctx.habitatClass).toBe('Ringworld');
+    expect(ctx.habitatClass).toBe('Open Ring');
 
     // Field Note builder exports ecology summary, Option B strip readout & discovery count
     const cylCtx = evaluateFieldGuideContext({
@@ -371,5 +389,17 @@ describe('field-guide (?flags=field-guide)', () => {
     expect(FIELD_GUIDE_CSS).not.toMatch(/\.aw-ui\s*\[hidden\]/);
     expect(FIELD_GUIDE_CSS).toContain('body:has(.aw-ui.aw-clean)');
     expect(FIELD_GUIDE_CSS).toContain('@media (forced-colors: active)');
+    const fcCss = FIELD_GUIDE_CSS.slice(FIELD_GUIDE_CSS.indexOf('@media (forced-colors: active)'));
+    expect(fcCss).toContain('.aw-fg-pill:hover');
+    expect(fcCss).toContain('.aw-fg-btn:hover');
+    expect(fcCss).toContain('.aw-fg-copy-btn:hover');
+    expect(fcCss).toContain('.aw-fg-tab[aria-selected="true"]:hover');
+    expect(fcCss).toContain('.aw-fg-search::placeholder');
+    expect(fcCss).toContain('.aw-fg-btn:disabled');
+    expect(fcCss).toContain('ButtonFace');
+    expect(fcCss).toContain('ButtonText');
+    expect(fcCss).toContain('HighlightText');
+    expect(fcCss).toContain('FieldText');
+    expect(fcCss).toContain('GrayText');
   });
 });

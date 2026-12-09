@@ -44,7 +44,7 @@ function contrastRatio(fgCss: string, bgCss: string): number {
 }
 
 describe('field-guide (Chromium)', () => {
-  it('renders WCAG AA pill & modal dialog, toggles via Alt+Shift+3, filters all 18 biome profiles, copies field note, closes via capture-phase Escape, and cleans up on stop()', async () => {
+  it('renders WCAG AA pill & modal dialog, toggles via Alt+Shift+3, filters all 20 biome profiles, copies field note, closes via capture-phase Escape, and cleans up on stop()', async () => {
     localStorage.removeItem(FIELD_GUIDE_STORAGE_KEY);
     const spec = ringSpecFromName('island-three-banded', cylinderPresets.islandThreeBanded).spec;
     const copyText = vi.fn().mockResolvedValue(undefined);
@@ -103,14 +103,14 @@ describe('field-guide (Chromium)', () => {
       expect(herePanel?.hidden).toBe(false);
       expect(biomesPanel?.hidden).toBe(true);
 
-      // Switch to Biomes tab -> shows active generator ecology, all 18 profiles & searchbox
+      // Switch to Biomes tab -> shows active generator ecology, all 20 profiles & searchbox
       biomesTab?.click();
       expect(ctrl.getTab()).toBe('biomes');
       expect(biomesTab?.getAttribute('aria-selected')).toBe('true');
       expect(biomesPanel?.hidden).toBe(false);
       expect(herePanel?.hidden).toBe(true);
       expect(biomesPanel?.querySelector('[data-fg-active-biome="true"]')).not.toBeNull();
-      expect(biomesPanel?.querySelectorAll('[data-biome-id]').length).toBe(18);
+      expect(biomesPanel?.querySelectorAll('[data-biome-id]').length).toBe(20);
       if (biomesTab) {
         const st = getComputedStyle(biomesTab);
         expect(contrastRatio(st.color, st.backgroundColor)).toBeGreaterThanOrEqual(4.5);
@@ -124,7 +124,7 @@ describe('field-guide (Chromium)', () => {
       const biomeEmpty = biomesPanel?.querySelector<HTMLElement>('[data-fg-biome-empty="true"]');
       expect(biomeSearch?.getAttribute('role')).toBe('searchbox');
       expect(biomeCount?.getAttribute('aria-live')).toBe('polite');
-      expect(biomeCount?.textContent).toBe('18 biome profiles');
+      expect(biomeCount?.textContent).toBe('20 biome profiles');
       expect(biomeClear?.hidden).toBe(true);
       expect(biomeEmpty?.hidden).toBe(true);
       if (biomeSearch) {
@@ -134,7 +134,7 @@ describe('field-guide (Chromium)', () => {
         biomeSearch.dispatchEvent(new Event('input', { bubbles: true }));
       }
       expect(biomeClear?.hidden).toBe(false);
-      expect(biomeCount?.textContent).toBe('1 of 18 matching');
+      expect(biomeCount?.textContent).toBe('1 of 20 matching');
       expect(
         [...(biomesPanel?.querySelectorAll<HTMLElement>('[data-biome-id]') ?? [])].map((n) =>
           n.getAttribute('data-biome-id'),
@@ -146,14 +146,14 @@ describe('field-guide (Chromium)', () => {
         biomeSearch.dispatchEvent(new Event('input', { bubbles: true }));
       }
       expect(biomeEmpty?.hidden).toBe(false);
-      expect(biomeCount?.textContent).toBe('0 of 18 matching');
+      expect(biomeCount?.textContent).toBe('0 of 20 matching');
 
       biomeClear?.click();
       expect(biomeSearch?.value).toBe('');
       expect(biomeClear?.hidden).toBe(true);
       expect(biomeEmpty?.hidden).toBe(true);
-      expect(biomeCount?.textContent).toBe('18 biome profiles');
-      expect(biomesPanel?.querySelectorAll('[data-biome-id]').length).toBe(18);
+      expect(biomeCount?.textContent).toBe('20 biome profiles');
+      expect(biomesPanel?.querySelectorAll('[data-biome-id]').length).toBe(20);
 
       // 1-Click Copy Field Note button meets WCAG AA contrast and copies ecology + Option B strip summary
       const copyBtn = dialog?.querySelector<HTMLButtonElement>(
@@ -184,15 +184,111 @@ describe('field-guide (Chromium)', () => {
       expect(habitatPanel?.textContent).toContain('Island Three');
       expect(habitatPanel?.textContent).toContain('Land Strip 1/3');
 
-      // Capture-phase Escape closes dialog
-      window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', bubbles: true }));
-      expect(ctrl.open).toBe(false);
-      expect(dialog?.open).toBe(false);
+      // Forced-colors CSSOM covers buttons, :hover, :focus-visible, ::placeholder, :disabled, and Highlight (#3124)
+      const styleEl = document.getElementById('aw-field-guide-style') as HTMLStyleElement | null;
+      const forcedRule = Array.from(styleEl?.sheet?.cssRules ?? []).find(
+        (r): r is CSSMediaRule =>
+          typeof CSSMediaRule !== 'undefined' &&
+          r instanceof CSSMediaRule &&
+          r.conditionText.includes('forced-colors: active'),
+      );
+      expect(forcedRule).toBeDefined();
+      const forcedCss = Array.from(forcedRule?.cssRules ?? [])
+        .map((r) => r.cssText)
+        .join('\n');
+      const forcedCssLower = forcedCss.toLowerCase();
+      expect(forcedCss).toContain('.aw-fg-pill:hover');
+      expect(forcedCss).toContain('.aw-fg-btn:hover');
+      expect(forcedCss).toContain('.aw-fg-copy-btn:hover');
+      expect(forcedCss).toContain('.aw-fg-tab[aria-selected="true"]:hover');
+      expect(forcedCss).toContain('.aw-fg-search::placeholder');
+      expect(forcedCss).toContain('.aw-fg-btn:disabled');
+      expect(forcedCss).toContain('.aw-fg-search:focus-visible');
+      expect(forcedCssLower).toContain('buttonface');
+      expect(forcedCssLower).toContain('buttontext');
+      expect(forcedCssLower).toContain('highlighttext');
+      expect(forcedCssLower).toContain('fieldtext');
+      expect(forcedCssLower).toContain('graytext');
 
-      // Clean View hides the trigger pill
+      // Dialog padding click inside getBoundingClientRect() does NOT close; outside backdrop click DOES close
+      const rect = dialog?.getBoundingClientRect();
+      if (dialog && rect && rect.width > 0) {
+        dialog.dispatchEvent(
+          new MouseEvent('click', {
+            bubbles: true,
+            clientX: rect.left + 4,
+            clientY: rect.top + 4,
+          }),
+        );
+        expect(ctrl.open).toBe(true);
+        dialog.dispatchEvent(
+          new MouseEvent('click', {
+            bubbles: true,
+            clientX: rect.left - 10,
+            clientY: rect.top - 10,
+          }),
+        );
+        expect(ctrl.open).toBe(false);
+      }
+
+      // Native dialog.close() syncs ctrl.open === false and skips focusing hidden pill in Clean View
+      ctrl.setOpen(true);
+      expect(ctrl.open).toBe(true);
       document.documentElement.classList.add('aw-clean');
+      dialog?.close();
+      await vi.waitFor(() => {
+        expect(ctrl.open).toBe(false);
+      });
+      expect(document.activeElement).not.toBe(pill);
+      document.documentElement.classList.remove('aw-clean');
+
+      // Capture-phase Escape yields to higher [aria-modal="true"], IME, modifiers, & Clean View; stopsPropagation() when clear
+      ctrl.setOpen(true);
+      const foreignModal = document.createElement('div');
+      foreignModal.setAttribute('aria-modal', 'true');
+      document.body.appendChild(foreignModal);
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', { code: 'Escape', bubbles: true, cancelable: true }),
+      );
+      expect(ctrl.open).toBe(true);
+      foreignModal.remove();
+
+      const imeEsc = new KeyboardEvent('keydown', {
+        code: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      });
+      Object.defineProperty(imeEsc, 'keyCode', { value: 229 });
+      window.dispatchEvent(imeEsc);
+      expect(ctrl.open).toBe(true);
+
+      document.documentElement.classList.add('aw-clean');
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', { code: 'Escape', bubbles: true, cancelable: true }),
+      );
+      expect(ctrl.open).toBe(true);
       expect(getComputedStyle(host as HTMLElement).display).toBe('none');
       document.documentElement.classList.remove('aw-clean');
+
+      let docEscBubble = 0;
+      const onDocEsc = (e: Event) => {
+        if ((e as KeyboardEvent).code === 'Escape') docEscBubble += 1;
+      };
+      document.addEventListener('keydown', onDocEsc);
+      try {
+        const escEv = new KeyboardEvent('keydown', {
+          code: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        });
+        window.dispatchEvent(escEv);
+        expect(escEv.defaultPrevented).toBe(true);
+        expect(docEscBubble).toBe(0);
+        expect(ctrl.open).toBe(false);
+        expect(dialog?.open).toBe(false);
+      } finally {
+        document.removeEventListener('keydown', onDocEsc);
+      }
     } finally {
       ctrl.stop();
       localStorage.removeItem(FIELD_GUIDE_STORAGE_KEY);
