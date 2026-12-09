@@ -1,0 +1,161 @@
+import {
+  A11Y_SETTINGS_CHANGE_EVENT,
+  A11Y_SETTINGS_EVENT,
+  A11Y_SETTINGS_STORAGE_KEY,
+  AUDIO_SOUNDSCAPE_CUE_EVENT,
+} from '@arcward/ui';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  AUDIO_A11Y_CHANGE_EVENT,
+  AUDIO_A11Y_SETTINGS_EVENT,
+  AUDIO_A11Y_STORAGE_KEY,
+  AUDIO_CAPTIONS_CUE_EVENT,
+  DEFAULT_AUDIO_A11Y_PREFERENCES,
+  normalizeAudioA11yPreferences,
+  readStoredAudioA11yPreferences,
+  subscribeAudioA11yPreferences,
+} from './a11y-bridge.ts';
+
+function fakeDoc() {
+  const listeners = new Map<string, Set<(ev: Event) => void>>();
+  return {
+    addEventListener(type: string, fn: (ev: Event) => void) {
+      let set = listeners.get(type);
+      if (!set) {
+        set = new Set();
+        listeners.set(type, set);
+      }
+      set.add(fn);
+    },
+    removeEventListener(type: string, fn: (ev: Event) => void) {
+      listeners.get(type)?.delete(fn);
+    },
+    dispatch(type: string, detail: unknown) {
+      const ev = { type, detail } as unknown as Event;
+      for (const fn of [...(listeners.get(type) ?? [])]) fn(ev);
+    },
+    listenerCount(type: string) {
+      return listeners.get(type)?.size ?? 0;
+    },
+  };
+}
+
+describe('audio a11y-bridge (#1537)', () => {
+  it('stays in exact contract parity with @arcward/ui event names and storage keys', () => {
+    expect(AUDIO_A11Y_STORAGE_KEY).toBe(A11Y_SETTINGS_STORAGE_KEY);
+    expect(AUDIO_A11Y_SETTINGS_EVENT).toBe(A11Y_SETTINGS_EVENT);
+    expect(AUDIO_A11Y_CHANGE_EVENT).toBe(A11Y_SETTINGS_CHANGE_EVENT);
+    expect(AUDIO_CAPTIONS_CUE_EVENT).toBe(AUDIO_SOUNDSCAPE_CUE_EVENT);
+  });
+
+  it('normalizes untrusted, out-of-range, and non-finite inputs safely', () => {
+    expect(normalizeAudioA11yPreferences(null)).toEqual(DEFAULT_AUDIO_A11Y_PREFERENCES);
+    expect(
+      normalizeAudioA11yPreferences({
+        monoAudio: true,
+        ambienceGain: 2.5,
+        effectsGain: -0.4,
+        uiGain: Number.NaN,
+      }),
+    ).toEqual({
+      monoAudio: true,
+      ambienceGain: 1,
+      effectsGain: 0,
+      uiGain: 1,
+    });
+  });
+
+  it('hydrates stored preferences safely and survives malformed JSON or throwing storage', () => {
+    const goodStorage = {
+      getItem: (key: string) =>
+        key === AUDIO_A11Y_STORAGE_KEY
+          ? JSON.stringify({ monoAudio: true, ambienceGain: 0.4, effectsGain: 0.65, uiGain: 0.25 })
+          : null,
+    };
+    expect(readStoredAudioA11yPreferences(goodStorage)).toEqual({
+      monoAudio: true,
+      ambienceGain: 0.4,
+      effectsGain: 0.65,
+      uiGain: 0.25,
+    });
+
+    const badJson = { getItem: () => '{broken json' };
+    expect(readStoredAudioA11yPreferences(badJson)).toEqual(DEFAULT_AUDIO_A11Y_PREFERENCES);
+
+    const throwing = {
+      getItem: () => {
+        throw new Error('SecurityError');
+      },
+    };
+    expect(readStoredAudioA11yPreferences(throwing)).toEqual(DEFAULT_AUDIO_A11Y_PREFERENCES);
+  });
+
+  it('subscribes to live change and hydration events, deduplicates non-audio edits, and tears down cleanly', () => {
+    const doc = fakeDoc();
+    const onChange = vi.fn();
+    const sub = subscribeAudioA11yPreferences(onChange, { doc, storage: null });
+
+    expect(sub.get()).toEqual(DEFAULT_AUDIO_A11Y_PREFERENCES);
+    expect(doc.listenerCount(AUDIO_A11Y_CHANGE_EVENT)).toBe(1);
+    expect(doc.listenerCount(AUDIO_A11Y_SETTINGS_EVENT)).toBe(1);
+
+    // Visual-only change must not trigger audio callback.
+    doc.dispatch(AUDIO_A11Y_CHANGE_EVENT, {
+      uiScale: 1.5,
+      highContrast: true,
+      monoAudio: false,
+      ambienceGain: 1,
+      effectsGain: 1,
+      uiGain: 1,
+    });
+    expect(onChange).not.toHaveBeenCalled();
+
+    // Audio preference change propagates cleanly.
+    doc.dispatch(AUDIO_A11Y_CHANGE_EVENT, {
+      monoAudio: true,
+      ambienceGain: 0.35,
+      effectsGain: 0.8,
+      uiGain: 0.5,
+    });
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange).toHaveBeenLastCalledWith({
+      monoAudio: true,
+      ambienceGain: 0.35,
+      effectsGain: 0.8,
+      uiGain: 0.5,
+    });
+    expect(sub.get()).toEqual({
+      monoAudio: true,
+      ambienceGain: 0.35,
+      effectsGain: 0.8,
+      uiGain: 0.5,
+    });
+
+    // Hydration event with active: false is ignored; active: true updates changed fields.
+    doc.dispatch(AUDIO_A11Y_SETTINGS_EVENT, {
+      active: false,
+      preferences: { monoAudio: false },
+    });
+    expect(onChange).toHaveBeenCalledTimes(1);
+
+    doc.dispatch(AUDIO_A11Y_SETTINGS_EVENT, {
+      active: true,
+      preferences: { monoAudio: false, ambienceGain: 0.7 },
+    });
+    expect(onChange).toHaveBeenCalledTimes(2);
+    expect(sub.get()).toEqual({
+      monoAudio: false,
+      ambienceGain: 0.7,
+      effectsGain: 0.8,
+      uiGain: 0.5,
+    });
+
+    // Stop is idempotent and removes all listeners.
+    sub.stop();
+    sub.stop();
+    expect(doc.listenerCount(AUDIO_A11Y_CHANGE_EVENT)).toBe(0);
+    expect(doc.listenerCount(AUDIO_A11Y_SETTINGS_EVENT)).toBe(0);
+    doc.dispatch(AUDIO_A11Y_CHANGE_EVENT, { monoAudio: true });
+    expect(onChange).toHaveBeenCalledTimes(2);
+  });
+});

@@ -16,11 +16,17 @@ vi.mock('@arcward/audio', () => ({
   startAmbienceAudio: (...args: unknown[]) => startAmbienceMock(...args),
 }));
 
+import { AUDIO_A11Y_CHANGE_EVENT, AUDIO_A11Y_STORAGE_KEY } from '../audio/a11y-bridge.ts';
 import flag, { computeSlabThicknessM } from './audio-ambience.ts';
 
-function fakeEnv() {
+function fakeEnv(storedA11y?: Record<string, unknown>) {
   const listeners = new Map<string, Set<() => void>>();
+  const docListeners = new Map<string, Set<(ev: Event) => void>>();
   const win = {
+    localStorage: {
+      getItem: (key: string) =>
+        key === AUDIO_A11Y_STORAGE_KEY && storedA11y ? JSON.stringify(storedA11y) : null,
+    },
     addEventListener(type: string, fn: () => void) {
       let set = listeners.get(type);
       if (!set) {
@@ -36,6 +42,23 @@ function fakeEnv() {
       for (const fn of [...(listeners.get(type) ?? [])]) fn();
     },
   };
+  const doc = {
+    addEventListener(type: string, fn: (ev: Event) => void) {
+      let set = docListeners.get(type);
+      if (!set) {
+        set = new Set();
+        docListeners.set(type, set);
+      }
+      set.add(fn);
+    },
+    removeEventListener(type: string, fn: (ev: Event) => void) {
+      docListeners.get(type)?.delete(fn);
+    },
+    dispatchEvent(ev: CustomEvent) {
+      for (const fn of [...(docListeners.get(ev.type) ?? [])]) fn(ev);
+      return true;
+    },
+  };
   const contexts: { resume: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn> }[] = [];
   class FakeAudioContext {
     resume = vi.fn().mockResolvedValue(undefined);
@@ -45,8 +68,9 @@ function fakeEnv() {
     }
   }
   vi.stubGlobal('window', win);
+  vi.stubGlobal('document', doc);
   vi.stubGlobal('AudioContext', FakeAudioContext);
-  return { win, contexts };
+  return { win, doc, docListeners, contexts };
 }
 
 function fakeApp(spec: Partial<RingSpec>, getView: () => LiveViewPose | null): App {
@@ -273,5 +297,51 @@ describe('audio-ambience flag', () => {
 
     dispose?.();
     expect(unsubscribe).toHaveBeenCalledOnce();
+  });
+
+  it('hydrates and live-syncs ?flags=a11y-settings monoAudio and ambienceGain (#1537)', async () => {
+    vi.useFakeTimers();
+    const { win, doc, docListeners } = fakeEnv({
+      monoAudio: true,
+      ambienceGain: 0.5,
+      effectsGain: 1,
+      uiGain: 1,
+    });
+    const setParams = vi.fn();
+    const setVolume = vi.fn();
+    const setWindOverride = vi.fn();
+    startAmbienceMock.mockReturnValue({
+      ready: Promise.resolve(),
+      setParams,
+      setVolume,
+      setWindOverride,
+      stop: vi.fn(),
+    });
+
+    const dispose = flag.apply?.(
+      fakeApp({}, () => ({ tick: 1, pos: { ts0: 0, s: 0, u: 0, h: 10 }, look: [0, 0] })),
+    );
+    win.dispatch('pointerdown');
+    await vi.waitFor(() => expect(startAmbienceMock).toHaveBeenCalledOnce());
+
+    expect(startAmbienceMock).toHaveBeenCalledWith(
+      expect.anything(),
+      null,
+      expect.objectContaining({
+        volume: 0.3,
+        initialParams: expect.objectContaining({ mono: true }),
+      }),
+    );
+
+    doc.dispatchEvent(
+      new CustomEvent(AUDIO_A11Y_CHANGE_EVENT, {
+        detail: { monoAudio: false, ambienceGain: 0.25, effectsGain: 1, uiGain: 1 },
+      }),
+    );
+    expect(setVolume).toHaveBeenLastCalledWith(0.15);
+    expect(setParams).toHaveBeenLastCalledWith({ mono: false });
+
+    dispose?.();
+    expect(docListeners.get(AUDIO_A11Y_CHANGE_EVENT)?.size ?? 0).toBe(0);
   });
 });

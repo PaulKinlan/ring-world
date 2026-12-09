@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { WorkerFactory, WorkerKind } from '../app.ts';
 import { type Skeleton, startSkeleton } from '../skeleton/wire.ts';
 import soundscapeFlag from './audio-soundscape.ts';
+import stingsFlag from './audio-stings.ts';
 import uiFlag from './ui-onboarding-and-privacy.ts';
 
 class FakeWorker extends EventTarget {
@@ -108,5 +109,59 @@ describe('audio-soundscape browser flag (#178)', () => {
 
     expect(captionsPanel.textContent).toContain('Waterfall cascading');
     expect(captionsPanel.textContent).toContain('LEFT');
+  });
+
+  it('forwards ?flags=audio-stings discovery captions into [data-panel="audio-captions"] (#1537)', async () => {
+    const canvas = document.createElement('canvas');
+    const message = document.createElement('div');
+    document.body.append(canvas, message);
+
+    let simWorker: FakeWorker | undefined;
+    const workers: WorkerFactory = (kind) => {
+      const w = new FakeWorker(kind);
+      if (kind === 'sim') simWorker = w;
+      return w as unknown as Worker;
+    };
+
+    sk = startSkeleton(
+      {
+        canvas,
+        message,
+        location: {
+          pathname: '/r/amber-hollow',
+          search: '?flags=ui-onboarding-and-privacy,audio-stings&telemetry=off',
+          hash: '',
+        },
+        history: { replaceState: () => {}, state: null },
+        workers,
+        hasWebGPU: true,
+        workerFlags: [],
+        dev: false,
+        telemetry: false,
+        reload: null,
+        genWorkers: 1,
+      },
+      [uiFlag, stingsFlag],
+    );
+
+    await expect(sk.app.started).resolves.toBe(true);
+    await expect(sk.applied).resolves.toBe(true);
+
+    const captionsPanel = await vi.waitFor(() => {
+      const el = document.querySelector<HTMLElement>('[data-panel="audio-captions"]');
+      if (!el) throw new Error('waiting for audio-captions panel');
+      return el;
+    });
+
+    simWorker?.emit({
+      v: PROTOCOL_VERSION,
+      type: 'discovery',
+      kind: 'ruin',
+      id: 'ruin-test-1',
+    });
+
+    await vi.waitFor(() => {
+      expect(captionsPanel.textContent).toContain('Discovery');
+    });
   });
 });

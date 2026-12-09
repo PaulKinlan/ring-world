@@ -22,6 +22,7 @@ import {
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
+import { subscribeAudioA11yPreferences } from '../audio/a11y-bridge.ts';
 import {
   type AcousticWorldQueries,
   createWorldgenAcousticQueries,
@@ -35,6 +36,8 @@ import type { FeatureFlag } from '../skeleton/flags.ts';
 import { computeSlabThicknessM } from './audio-ambience.ts';
 
 const POLL_MS = 100;
+const SOUNDSCAPE_BASE_VOLUME = 0.6;
+const FOOTSTEP_BASE_VOLUME = 0.55;
 const SHORE_RANGE_M = 18;
 const SUBMERGE_DEPTH_M = 2;
 /** Distances larger than this in one 100 ms poll are treated as teleports/ring jumps, not speed. */
@@ -217,6 +220,14 @@ const flag: FeatureFlag = {
     let footstepCadence: FootstepCadenceState | undefined;
     let cachedSpec: RingSpec | undefined;
     let cachedQueries: AcousticWorldQueries | null = null;
+
+    const a11ySub = subscribeAudioA11yPreferences((prefs) => {
+      if (disposed) return;
+      handle?.setVolume(SOUNDSCAPE_BASE_VOLUME * prefs.ambienceGain);
+      handle?.setParams({ mono: prefs.monoAudio });
+      footstepHandle?.setVolume(FOOTSTEP_BASE_VOLUME * prefs.effectsGain);
+      footstepHandle?.setParams({ mono: prefs.monoAudio });
+    });
 
     const removeListeners = () => {
       window.removeEventListener('pointerdown', onGesture);
@@ -472,22 +483,27 @@ const flag: FeatureFlag = {
           const live = app.readLiveView();
           const initialH = live && Number.isFinite(live.pos.h) ? live.pos.h : 0;
 
+          const a11y = a11ySub.get();
           const active = audioMod.startSoundscapeAudio(audioCtx, null, {
+            volume: SOUNDSCAPE_BASE_VOLUME * a11y.ambienceGain,
             seed: spec.seed ?? 0x9e37_79b9,
             initialHeightM: initialH,
             initialSpeedMps: 0,
             initialParams: {
               airDensity: density,
               airThicknessM,
+              mono: a11y.monoAudio,
             },
           });
           handle = active;
           const activeSteps = audioMod.startFootstepAudio(audioCtx, {
+            volume: FOOTSTEP_BASE_VOLUME * a11y.effectsGain,
             seed: spec.seed ?? 0x9e37_79b9,
             initialParams: {
               airDensity: density,
               airThicknessM,
               heightM: initialH,
+              mono: a11y.monoAudio,
             },
           });
           footstepHandle = activeSteps;
@@ -531,6 +547,7 @@ const flag: FeatureFlag = {
       offRepairs?.();
       cachedSpec = undefined;
       cachedQueries = null;
+      a11ySub.stop();
       removeListeners();
       releaseAudio();
     };

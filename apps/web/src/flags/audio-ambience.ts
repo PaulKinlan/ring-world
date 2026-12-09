@@ -6,9 +6,11 @@ import type { AmbienceAudioHandle } from '@arcward/audio';
 import { deltaPosS, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
+import { subscribeAudioA11yPreferences } from '../audio/a11y-bridge.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 
 const POLL_MS = 100;
+const AMBIENCE_BASE_VOLUME = 0.6;
 const SHORE_RANGE_M = 18;
 const SUBMERGE_DEPTH_M = 2;
 const TELEPORT_POLL_M = 50_000;
@@ -54,6 +56,12 @@ const flag: FeatureFlag = {
     const prevPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
     let hasPrev = false;
     let prevTimeMs = 0;
+
+    const a11ySub = subscribeAudioA11yPreferences((prefs) => {
+      if (disposed || !handle) return;
+      handle.setVolume(AMBIENCE_BASE_VOLUME * prefs.ambienceGain);
+      handle.setParams({ mono: prefs.monoAudio });
+    });
 
     const removeListeners = () => {
       window.removeEventListener('pointerdown', onGesture);
@@ -178,11 +186,14 @@ const flag: FeatureFlag = {
               ? Math.max(0, rawInitialScale)
               : 0;
             // App does not expose the raw ViewSnapshot SAB, so pose is polled gently at 10 Hz.
+            const a11y = a11ySub.get();
             const active = startAmbienceAudio(audioCtx, null, {
+              volume: AMBIENCE_BASE_VOLUME * a11y.ambienceGain,
               seed: spec?.seed ?? 0x9e37_79b9,
               initialParams: {
                 airDensity: initialScale * initialScale,
                 airThicknessM,
+                mono: a11y.monoAudio,
               },
             });
             handle = active;
@@ -221,6 +232,7 @@ const flag: FeatureFlag = {
     return () => {
       disposed = true;
       offRingChange?.();
+      a11ySub.stop();
       removeListeners();
       releaseAudio();
     };
