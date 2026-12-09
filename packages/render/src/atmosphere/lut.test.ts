@@ -577,4 +577,45 @@ describe('render-atmosphere LUT transmittance & sky-pass match (< 1%)', () => {
     expect(texelCenterUv(0.5, 0)).toBe(0.5);
     expect(texelCenterUv(0.5, Number.NaN)).toBe(0.5);
   });
+
+  it('guards non-finite inputs and huge vector overflow in warmth, sunCos, LUT sampling, and airmass paths (#995)', () => {
+    const ring = makePresetRing('orbital');
+    const setup = makeSkyCameraSetup(ring, 0, 0, 0, 100);
+    const luts = buildAtmosLutsCpu(ring);
+
+    expect(computeAtmosWarmth('squares', Number.NaN, 0)).toBe(0);
+    expect(computeAtmosWarmth('orbital', 1, Number.NaN)).toBe(0);
+
+    expect(computeAtmosSunCos('squares', setup, [0, 0, 1], Number.NaN, 0, 1)).toBe(0);
+    expect(computeAtmosSunCos('orbital', setup, [Number.NaN, 0, 1], 1, 0, 0)).toBe(0);
+    expect(computeAtmosSunCos('artificial', setup, [0, 0, 1], 0, 0, Number.NaN)).toBe(0);
+    // Huge-magnitude orthogonal/collinear vectors must not overflow dot*invLen to Infinity - Infinity = NaN.
+    const hugeCos = computeAtmosSunCos('orbital', setup, [1e200, -1e200, 0], 1e200, 1e200, 0);
+    expect(Number.isFinite(hugeCos)).toBe(true);
+    expect(Math.abs(hugeCos)).toBeLessThan(1e-6);
+
+    const nanLut = sampleAtmosLutsCpu(luts, Number.NaN, Number.NaN, Number.NaN, Number.NaN);
+    expect(nanLut).toEqual({ transmittance: 1, inScatter: [0, 0, 0] });
+    const nanLightLut = sampleAtmosLutsCpu(luts, 2, 0.5, Number.NaN, Number.NaN);
+    expect(Number.isFinite(nanLightLut.transmittance)).toBe(true);
+    expect(nanLightLut.inScatter.every((c) => Number.isFinite(c))).toBe(true);
+
+    expect(terrainAirPathAirmasses(ring, setup, 1, 0, 0, Number.NaN)).toEqual({ m1: 0, m2: 0 });
+    expect(terrainAirPathAirmasses(ring, setup, Number.NaN, 0, 0, 5000)).toEqual({ m1: 0, m2: 0 });
+    const hugePath = terrainAirPathAirmasses(ring, setup, 1e200, 0, 1e200, 5000);
+    expect(Number.isFinite(hugePath.m1)).toBe(true);
+    expect(Number.isFinite(hugePath.m2)).toBe(true);
+
+    expect(terrainAirPathAirmassesF32(ring, setup, 1, 0, 0, Number.NaN)).toEqual({ m1: 0, m2: 0 });
+    expect(terrainAirPathAirmassesF32(ring, setup, Number.NaN, 0, 0, 5000)).toEqual({
+      m1: 0,
+      m2: 0,
+    });
+
+    const evalNan = evalTerrainAtmosphereCpu(ring, setup, luts, Number.NaN, 1, 0, 0, Number.NaN);
+    expect(evalNan).toEqual({ transmittance: 1, inScatter: [0, 0, 0] });
+    const evalNanTime = evalTerrainAtmosphereCpu(ring, setup, luts, Number.NaN, 1, 0, 0, 5000);
+    expect(Number.isFinite(evalNanTime.transmittance)).toBe(true);
+    expect(evalNanTime.inScatter.every((c) => Number.isFinite(c))).toBe(true);
+  });
 });

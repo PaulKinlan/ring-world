@@ -2,7 +2,7 @@ import type { RingSpec } from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { DiggingPass } from './pass.ts';
+import { buildDiggingShaderWgsl, DiggingPass } from './pass.ts';
 import type { DigChunkMesh } from './types.ts';
 
 function fakeMesh(minS = 0, maxS = 16, minU = 0, maxU = 16, minH = 0, maxH = 8): DigChunkMesh {
@@ -153,6 +153,116 @@ describe('DiggingPass lifecycle and option guards', () => {
       expect(pass.stats.drawnChunks).toBe(0);
       expect(draws).toHaveLength(0);
 
+      pass.destroy();
+    } finally {
+      (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage = prevStage;
+      (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = prevUsage;
+    }
+  });
+
+  it('guards extreme ts0 modS overflow, malformed chunk uploads, NaN radiusM/bounds, and try/finally pass.end() (#981)', async () => {
+    const prevStage = globalThis.GPUShaderStage;
+    const prevUsage = globalThis.GPUBufferUsage;
+    (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage = { VERTEX: 1, FRAGMENT: 2 };
+    (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = {
+      UNIFORM: 0x40,
+      STORAGE: 0x80,
+      COPY_DST: 0x08,
+      VERTEX: 0x20,
+      INDEX: 0x10,
+    };
+    try {
+      const instanceWrites: Float32Array[] = [];
+      let throwDraw = false;
+      let passEnded = 0;
+      const mockDevice = {
+        createBuffer: (desc: { label?: string }) => ({ label: desc.label, destroy() {} }),
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createShaderModule: () => ({}),
+        createRenderPipeline: () => ({}),
+        createBindGroup: () => ({}),
+        queue: {
+          writeBuffer(
+            buf: { label?: string },
+            _off: number,
+            data: ArrayBufferView,
+            dataOff = 0,
+            size?: number,
+          ) {
+            if (buf.label === 'digging-chunk-instances' && data instanceof Float32Array) {
+              const count = size ?? data.length - dataOff;
+              instanceWrites.push(new Float32Array(data.subarray(dataOff, dataOff + count)));
+            }
+          },
+        },
+      } as unknown as GPUDevice;
+
+      const makeCtx = (radiusM: number, ts0 = 0) =>
+        ({
+          device: mockDevice,
+          encoder: {
+            beginRenderPass: () => ({
+              setPipeline: vi.fn(),
+              setBindGroup: vi.fn(),
+              setVertexBuffer: vi.fn(),
+              setIndexBuffer: vi.fn(),
+              drawIndexed: vi.fn(() => {
+                if (throwDraw) throw new Error('drawIndexed error');
+              }),
+              end: vi.fn(() => {
+                passEnded += 1;
+              }),
+            }),
+          },
+          frameUniforms: {} as GPUBuffer,
+          colorView: {} as GPUTextureView,
+          depthView: {} as GPUTextureView,
+          width: 1920,
+          height: 1080,
+          quality: 'high',
+          timeS: 0,
+          dtS: 1 / 60,
+          frameIndex: 1,
+          frameSeq: undefined,
+          origin: { absS: 0, ts0, s: 0, u: 0, h: 0 },
+          view: { ts0, s: 0, u: 8, h: 6, yaw: 0, pitch: 0, fovRad: 1.0, timeS: 0 },
+          ring: { ...debugRing(), radiusM },
+        }) as unknown as HifiFrameContext;
+
+      const pass = new DiggingPass({ maxChunks: 16, maxUploadsPerFrame: 16, uploadSliceMs: 0 });
+      await pass.init(mockDevice, debugRing());
+
+      // Malformed chunk must not abort valid chunk upload or throw out of encode().
+      pass.enqueueChunk(
+        'bad-mesh',
+        { ts0: 1e305, s: 10, u: 0, h: 0 },
+        { ...fakeMesh(), indexCount: -1 },
+      );
+      // Huge finite ts0 must not overflow ts0 * TILE_BASE_M into NaN modS.
+      pass.enqueueChunk('huge-ts0', { ts0: 1e305, s: 40, u: 0, h: 0 }, fakeMesh());
+      // Non-finite bounds with NaN radiusM must not leak NaN into frustum culling.
+      pass.enqueueChunk(
+        'inf-bounds',
+        { ts0: 1e305, s: 40, u: 0, h: 0 },
+        fakeMesh(Number.NEGATIVE_INFINITY, Number.POSITIVE_INFINITY),
+      );
+
+      expect(() => pass.encode(makeCtx(Number.NaN, 1e305))).not.toThrow();
+      expect(pass.stats.residentChunks).toBe(2);
+      expect(pass.stats.drawnChunks).toBe(2);
+      expect(instanceWrites.length).toBeGreaterThan(0);
+      for (const v of instanceWrites[0] as Float32Array) {
+        expect(Number.isFinite(v)).toBe(true);
+      }
+
+      // Even if drawIndexed throws, encode() must close the render pass cleanly via try/finally.
+      throwDraw = true;
+      passEnded = 0;
+      expect(() => pass.encode(makeCtx(1e6, 1e305))).toThrow('drawIndexed error');
+      expect(passEnded).toBe(1);
+
+      expect(buildDiggingShaderWgsl()).toContain('inverseSqrt(max(localLen2, 1e-12))');
       pass.destroy();
     } finally {
       (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage = prevStage;

@@ -1,5 +1,6 @@
 import type { WorldAddress } from '@arcward/core';
 import { afterEach, describe, expect, it } from 'vitest';
+import { page } from 'vitest/browser';
 import type { App } from '../app.ts';
 import { buildRing } from '../world.ts';
 import { attachPostcardCapture } from './boot.ts';
@@ -362,5 +363,135 @@ describe('postcard overlay (#251)', () => {
     } finally {
       dialog.close();
     }
+  });
+
+  it('aligns the Postcard pill to the left of a wide Share | Saved pill without overlap (#936)', async () => {
+    await page.viewport(1280, 720);
+    const uiWrap = document.createElement('div');
+    uiWrap.id = 'arcward-ui';
+    const uiRoot = document.createElement('div');
+    uiRoot.className = 'aw-ui';
+    const sharePanel = document.createElement('section');
+    sharePanel.className = 'aw-panel aw-p-share';
+    sharePanel.style.position = 'fixed';
+    sharePanel.style.top = '12px';
+    sharePanel.style.right = '12px';
+    sharePanel.style.width = '180px';
+    sharePanel.style.height = '34px';
+    sharePanel.textContent = 'Share | Saved';
+    uiRoot.append(sharePanel);
+    uiWrap.append(uiRoot);
+    document.body.append(uiWrap);
+    elements.push(uiWrap);
+
+    const source = makePaintedCanvas(320, 180, '#223344');
+    document.body.append(source);
+    elements.push(source);
+
+    const handle = mountPostcardOverlay({
+      canvas: source,
+      readCaptionInput: () => ({
+        address: ADDRESS,
+        ringClass: 'great',
+        dayFraction: 0.5,
+        origin: 'https://arcward.app',
+      }),
+    });
+    handles.push(handle);
+
+    const shareRect = sharePanel.getBoundingClientRect();
+    const pillRect = handle.element
+      .querySelector<HTMLElement>('.aw-postcard-pill')
+      ?.getBoundingClientRect();
+    expect(pillRect).toBeTruthy();
+    expect(pillRect?.right ?? 9999).toBeLessThanOrEqual(shareRect.left - 4);
+  });
+
+  it('guards Escape against open modal dialogs and respects defaultPrevented on Escape and KeyP (#985)', async () => {
+    const source = makePaintedCanvas(160, 90, '#224466');
+    const dialog = document.createElement('dialog');
+    const dialogBtn = document.createElement('button');
+    dialogBtn.textContent = 'Keep focus';
+    dialog.append(dialogBtn);
+    document.body.append(source, dialog);
+    elements.push(source, dialog);
+
+    let captures = 0;
+    const handle = mountPostcardOverlay({
+      canvas: source,
+      readCaptionInput: () => ({ address: ADDRESS, origin: 'https://arcward.app' }),
+      provider: async () => {
+        captures++;
+        const bitmap = await createImageBitmap(source);
+        return {
+          source: bitmap,
+          width: bitmap.width,
+          height: bitmap.height,
+          via: 'provider',
+          release: () => bitmap.close(),
+        };
+      },
+      copyText: async () => {},
+      downloadBlob: () => {},
+    });
+    handles.push(handle);
+
+    const pill = handle.element.querySelector('.aw-postcard-pill') as HTMLButtonElement;
+    const popover = handle.element.querySelector('.aw-postcard-popover') as HTMLElement;
+    pill.click();
+    expect(popover.hidden).toBe(false);
+
+    // 1. Open modal dialog: Escape must not close popover, preventDefault, or steal focus to pill.
+    dialog.showModal();
+    dialogBtn.focus();
+    try {
+      const escInModal = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        code: 'Escape',
+        cancelable: true,
+        bubbles: true,
+      });
+      dialog.dispatchEvent(escInModal);
+      expect(escInModal.defaultPrevented).toBe(false);
+      expect(popover.hidden).toBe(false);
+      expect(document.activeElement).toBe(dialogBtn);
+    } finally {
+      dialog.close();
+    }
+
+    // 2. defaultPrevented Escape must not close the popover.
+    const preventedEsc = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      code: 'Escape',
+      cancelable: true,
+      bubbles: true,
+    });
+    preventedEsc.preventDefault();
+    document.dispatchEvent(preventedEsc);
+    expect(popover.hidden).toBe(false);
+
+    // 3. defaultPrevented KeyP must not trigger a capture.
+    const preventedP = new KeyboardEvent('keydown', {
+      key: 'p',
+      code: 'KeyP',
+      cancelable: true,
+      bubbles: true,
+    });
+    preventedP.preventDefault();
+    document.dispatchEvent(preventedP);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(captures).toBe(0);
+
+    // 4. Normal Escape with no modal dialog closes the popover and restores focus to pill.
+    const normalEsc = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      code: 'Escape',
+      cancelable: true,
+      bubbles: true,
+    });
+    document.dispatchEvent(normalEsc);
+    expect(normalEsc.defaultPrevented).toBe(true);
+    expect(popover.hidden).toBe(true);
+    expect(document.activeElement).toBe(pill);
   });
 });

@@ -11,6 +11,7 @@ export {
   MAX_VISIBLE_CAIRN_MARKERS,
   SIGNAL_CAIRNS_ACTION_EVENT,
   SIGNAL_CAIRNS_EVENT,
+  SIGNAL_CAIRNS_READY_EVENT,
   type SignalCairnsActionDetail,
   type SignalCairnsArrivalPreview,
   type SignalCairnsCounts,
@@ -20,6 +21,17 @@ export {
   type UiCairnKind,
   type UiCairnPhrase,
 } from './panels/cairns/types.ts';
+export {
+  MAX_PRESENCE_MARKERS,
+  SKY_ARCH_BEACONS_ACTION_EVENT,
+  SKY_ARCH_BEACONS_EVENT,
+  type SkyArchBeaconsActionDetail,
+  type SkyArchBeaconsPanelDetail,
+  type UiPresenceActivity,
+  type UiPresenceBeacon,
+  type UiPresenceDistanceFilter,
+  type UiPresenceVisibility,
+} from './panels/presence/types.ts';
 export {
   clampUiMarkingRadiusM,
   formatUiMarkingSummary,

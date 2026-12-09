@@ -1,0 +1,731 @@
+// Real WebGPU browser verification for WorldMarkingsPass (#172):
+// tests M1 depth-gradient fallback + M1.5 octahedral normalRoughness projection on flat rock,
+// angled/grazing rejection, dark cave spore-ink glow vs matte ochre, weathering erosion, and
+// camera-inside-OBB rendering.
+import { FRAME_UNIFORMS_BYTES, type RingSpec, type ViewState } from '@arcward/core';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createGpu, type Gpu } from '../device/device.ts';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import { FrameUniformWriter } from '../frame/uniforms.ts';
+import { octEncode } from '../wgsl/octahedral.ts';
+import { buildStampAtlasTexture } from './atlas.ts';
+import { createWorldMarkingsPass } from './pass.ts';
+import {
+  MARKING_ATLAS_SIZE,
+  MARKING_PIGMENT_IDS,
+  MARKING_STAMP_IDS,
+  MAX_VISIBLE_DECALS,
+  type WorldMarkingRenderItem,
+} from './types.ts';
+
+const W = 96;
+const H = 64;
+
+function makeRing(): RingSpec {
+  return {
+    seed: 123n,
+    ringClass: 'tuned',
+    radiusM: 347_000_000,
+    circumferenceM: 2 * Math.PI * 347_000_000,
+    widthM: 14_400_000,
+    rimWallHeightM: 20_000,
+    gravityG: 0.74,
+    dayLengthS: 43_200,
+    condition: 'pristine',
+    star: { colorRGB: [1, 0.96, 0.9], angularRadiusRad: 0.00465 },
+  } as unknown as RingSpec;
+}
+
+function makeView(overrides: Partial<ViewState> = {}): ViewState {
+  return {
+    ts0: 0,
+    s: 0,
+    u: 0,
+    h: 2,
+    yaw: 0,
+    pitch: 0,
+    fovRad: 1.0,
+    timeS: 10,
+    ...overrides,
+  } as ViewState;
+}
+
+// Minimal rock-wall shader writing reversed-Z depth and flat dark rock colour to hdrColor
+// (and optional octahedral normalRoughness to target 1).
+const WALL_WGSL = /* wgsl */ `
+struct Frame {
+  viewProj: mat4x4<f32>,
+};
+@group(0) @binding(0) var<uniform> frame: Frame;
+struct WallParams {
+  // xyz: centre, w: halfSize
+  posSize: vec4<f32>,
+  // xyz: rock colour, w: 0
+  color: vec4<f32>,
+  // xy: octEncoded normal, z: roughness, w: 1
+  nr: vec4<f32>,
+  // xyz: wall tangent right, w: 0
+  rightAxis: vec4<f32>,
+  // xyz: wall up axis, w: 0
+  upAxis: vec4<f32>,
+};
+@group(0) @binding(1) var<uniform> wall: WallParams;
+
+@vertex
+fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+  var uv = array<vec2<f32>, 6>(
+    vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
+    vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0),
+  )[i];
+  let p = wall.posSize.xyz
+    + wall.rightAxis.xyz * (uv.x * wall.posSize.w)
+    + wall.upAxis.xyz * (uv.y * wall.posSize.w);
+  return frame.viewProj * vec4<f32>(p, 1.0);
+}
+
+struct FragOut {
+  @location(0) color: vec4<f32>,
+  @location(1) nr: vec4<f32>,
+};
+
+@fragment
+fn fs() -> FragOut {
+  var out: FragOut;
+  out.color = vec4<f32>(wall.color.rgb, 1.0);
+  out.nr = wall.nr;
+  return out;
+}
+`;
+
+async function readCenterPatchMean(
+  device: GPUDevice,
+  tex: GPUTexture,
+): Promise<[number, number, number]> {
+  const bytesPerRow = Math.ceil((W * 8) / 256) * 256; // rgba16float = 8 bytes/px
+  const staging = device.createBuffer({
+    size: bytesPerRow * H,
+    usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+  });
+  const enc = device.createCommandEncoder();
+  enc.copyTextureToBuffer(
+    { texture: tex },
+    { buffer: staging, bytesPerRow },
+    { width: W, height: H },
+  );
+  device.queue.submit([enc.finish()]);
+  await staging.mapAsync(GPUMapMode.READ);
+  const raw = new Uint16Array(staging.getMappedRange());
+
+  const f16ToF32 = (h: number): number => {
+    const s = (h & 0x8000) >> 15;
+    const e = (h & 0x7c00) >> 10;
+    const m = h & 0x03ff;
+    if (e === 0) return (s ? -1 : 1) * 2 ** -14 * (m / 1024);
+    if (e === 31) return m ? Number.NaN : s ? -Infinity : Infinity;
+    return (s ? -1 : 1) * 2 ** (e - 15) * (1 + m / 1024);
+  };
+
+  let r = 0;
+  let g = 0;
+  let b = 0;
+  let n = 0;
+  const strideU16 = bytesPerRow / 2;
+  for (let y = Math.floor(H * 0.25); y < Math.floor(H * 0.75); y++) {
+    for (let x = Math.floor(W * 0.25); x < Math.floor(W * 0.75); x++) {
+      const idx = y * strideU16 + x * 4;
+      r += f16ToF32(raw[idx] ?? 0);
+      g += f16ToF32(raw[idx + 1] ?? 0);
+      b += f16ToF32(raw[idx + 2] ?? 0);
+      n++;
+    }
+  }
+  staging.unmap();
+  staging.destroy();
+  return [r / n, g / n, b / n];
+}
+
+describe('WorldMarkingsPass WebGPU projection (#172)', () => {
+  let gpu: Gpu | null = null;
+
+  beforeAll(async () => {
+    try {
+      gpu = await createGpu();
+    } catch {
+      gpu = null;
+    }
+  });
+
+  afterAll(() => {
+    gpu?.device.destroy();
+    gpu = null;
+  });
+
+  it('projects stamps on M1 depth-gradient and M1.5 normalRoughness, glows spore-ink in dark caves, fades weathering, and rejects grazing normals', async () => {
+    if (!gpu) return;
+    const device = gpu.device;
+    const ring = makeRing();
+    const pass = createWorldMarkingsPass();
+    await pass.init(device, ring);
+
+    const colorTex = device.createTexture({
+      size: { width: W, height: H },
+      format: SCENE_COLOR_FORMAT,
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+    });
+    const depthTex = device.createTexture({
+      size: { width: W, height: H },
+      format: SCENE_DEPTH_FORMAT,
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    const nrTex = device.createTexture({
+      size: { width: W, height: H },
+      format: 'rgba8unorm',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    const frameUniforms = device.createBuffer({
+      size: FRAME_UNIFORMS_BYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    const wallParamsBuf = device.createBuffer({
+      size: 80,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+
+    const wallMod = device.createShaderModule({ code: WALL_WGSL });
+    const wallLayout = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
+        {
+          binding: 1,
+          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          buffer: { type: 'uniform' },
+        },
+      ],
+    });
+    const wallPipe = await device.createRenderPipelineAsync({
+      layout: device.createPipelineLayout({ bindGroupLayouts: [wallLayout] }),
+      vertex: { module: wallMod, entryPoint: 'vs' },
+      fragment: {
+        module: wallMod,
+        entryPoint: 'fs',
+        targets: [{ format: SCENE_COLOR_FORMAT }, { format: 'rgba8unorm' }],
+      },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: {
+        format: SCENE_DEPTH_FORMAT,
+        depthWriteEnabled: true,
+        depthCompare: 'greater',
+      },
+    });
+    const wallBg = device.createBindGroup({
+      layout: wallLayout,
+      entries: [
+        { binding: 0, resource: { buffer: frameUniforms } },
+        { binding: 1, resource: { buffer: wallParamsBuf } },
+      ],
+    });
+
+    const writer = new FrameUniformWriter();
+    const colorView = colorTex.createView();
+    const depthView = depthTex.createView();
+    const nrView = nrTex.createView();
+
+    const renderScenario = async (opts: {
+      markings: readonly WorldMarkingRenderItem[];
+      useNr: boolean;
+      wallNormal?: [number, number, number];
+      wallCenterS?: number;
+      darkSun?: boolean;
+    }): Promise<[number, number, number]> => {
+      const view = makeView();
+      const [ox, oy] = octEncode(...(opts.wallNormal ?? [-1, 0, 0]));
+      writer.lightFill = (_r, _v, sunDir, sunColor, light, time) => {
+        // Point sun straight at the wall (-s facing -> sun at -s/+z) unless dark cave.
+        sunDir[0] = -0.8;
+        sunDir[1] = 0;
+        sunDir[2] = 0.6;
+        sunDir[3] = opts.darkSun ? 0 : 1;
+        sunColor[0] = opts.darkSun ? 0 : 2.2;
+        sunColor[1] = opts.darkSun ? 0 : 2.1;
+        sunColor[2] = opts.darkSun ? 0 : 2.0;
+        sunColor[3] = 0.005;
+        // Leave light block zeroed so decal shader uses sunDir/sunColor cleanly in isolation.
+        light.fill(0);
+        time[0] = 10;
+        time[1] = 0.5;
+      };
+      writer.write({
+        view,
+        ring,
+        toCamera: new Float64Array([0, 0, 0]),
+        width: W,
+        height: H,
+        frameIndex: 1,
+        exposure: 1,
+      });
+      device.queue.writeBuffer(frameUniforms, 0, writer.data);
+
+      const wallData = new Float32Array([
+        opts.wallCenterS ?? 3.0,
+        0,
+        0,
+        8.0, // posSize
+        0.04,
+        0.04,
+        0.04,
+        0, // dark rock backdrop
+        ox,
+        oy,
+        0.9,
+        1.0, // octEncoded normal + roughness
+        0,
+        1,
+        0,
+        0, // rightAxis (+u)
+        0,
+        0,
+        1,
+        0, // upAxis (+h)
+      ]);
+      device.queue.writeBuffer(wallParamsBuf, 0, wallData);
+
+      device.pushErrorScope('validation');
+      const encoder = device.createCommandEncoder();
+      const rp = encoder.beginRenderPass({
+        colorAttachments: [
+          {
+            view: colorView,
+            loadOp: 'clear',
+            storeOp: 'store',
+            clearValue: { r: 0, g: 0, b: 0, a: 1 },
+          },
+          {
+            view: nrView,
+            loadOp: 'clear',
+            storeOp: 'store',
+            clearValue: { r: 0, g: 0, b: 0, a: 0 },
+          },
+        ],
+        depthStencilAttachment: {
+          view: depthView,
+          depthLoadOp: 'clear',
+          depthStoreOp: 'store',
+          depthClearValue: 0,
+        },
+      });
+      rp.setPipeline(wallPipe);
+      rp.setBindGroup(0, wallBg);
+      rp.draw(6);
+      rp.end();
+
+      pass.setMarkings(opts.markings);
+      const ctx: HifiFrameContext = {
+        device,
+        encoder,
+        colorView,
+        depthView,
+        frameUniforms,
+        width: W,
+        height: H,
+        view,
+        origin: { absS: 0, u: 0, h: 0 },
+        ring,
+        quality: 'high',
+        timeS: 10,
+        ...(opts.useNr
+          ? {
+              targets: {
+                views: { normalRoughness: nrView },
+                textures: {},
+                internalWidth: W,
+                internalHeight: H,
+                outputWidth: W,
+                outputHeight: H,
+                requestDepthCopy: () => {},
+              },
+            }
+          : {}),
+      };
+      pass.encode(ctx);
+      device.queue.submit([encoder.finish()]);
+      const valErr = await device.popErrorScope();
+      expect(valErr).toBeNull();
+      return readCenterPatchMean(device, colorTex);
+    };
+
+    const baseWall = await renderScenario({ markings: [], useNr: false });
+    expect(pass.lastDrawCalls).toBe(0);
+
+    const freshChalk: WorldMarkingRenderItem = {
+      id: 'chalk-fresh',
+      pos: { ts0: 0, s: 3.0, u: 0, h: 2.0 },
+      normal: [-1, 0, 0],
+      tangent: [0, 1, 0],
+      radiusM: 1.4,
+      stampId: 'handprint',
+      pigment: 'chalk',
+      weathering: 0,
+    };
+
+    // 1. M1 depth-gradient normal fallback projects bright chalk over dark rock.
+    const m1Chalk = await renderScenario({ markings: [freshChalk], useNr: false });
+    expect(m1Chalk[0]).toBeGreaterThan(baseWall[0] + 0.08);
+
+    // 2. M1.5 octahedral normalRoughness path projects cleanly too.
+    const hifiChalk = await renderScenario({ markings: [freshChalk], useNr: true });
+    expect(hifiChalk[0]).toBeGreaterThan(baseWall[0] + 0.08);
+
+    // 3. Camera inside decal OBB (wall at s=1.0, radius=1.8 -> OBB spans [-0.35..2.35]).
+    const insideObb = await renderScenario({
+      markings: [{ ...freshChalk, pos: { ts0: 0, s: 1.0, u: 0, h: 2.0 }, radiusM: 1.8 }],
+      useNr: true,
+      wallCenterS: 1.0,
+    });
+    expect(insideObb[0]).toBeGreaterThan(baseWall[0] + 0.05);
+
+    // 4. Heavily weathered marking attenuates significantly vs fresh marking.
+    const weatheredChalk = await renderScenario({
+      markings: [{ ...freshChalk, weathering: 0.92 }],
+      useNr: true,
+    });
+    expect(weatheredChalk[0]).toBeLessThan(hifiChalk[0] * 0.72);
+
+    // 5. Grazing surface angle (wall normal perpendicular to decal normal: dot = 0 < 0.35) rejects pigment.
+    const grazing = await renderScenario({
+      markings: [freshChalk],
+      useNr: true,
+      wallNormal: [0, 0, 1],
+    });
+    expect(Math.abs(grazing[0] - baseWall[0])).toBeLessThan(0.005);
+
+    // 6. Dark sheltered cave: spore-ink glows distinctly brighter (especially G/B) than matte ochre.
+    const caveOchre = await renderScenario({
+      markings: [{ ...freshChalk, pigment: 'ochre', sheltered: true }],
+      useNr: true,
+      darkSun: true,
+    });
+    const caveSpore = await renderScenario({
+      markings: [{ ...freshChalk, pigment: 'spore-ink', sheltered: true }],
+      useNr: true,
+      darkSun: true,
+    });
+    expect(caveSpore[1]).toBeGreaterThan(caveOchre[1] + 0.08);
+    expect(caveSpore[2]).toBeGreaterThan(caveOchre[2] + 0.06);
+
+    pass.destroy();
+    colorTex.destroy();
+    depthTex.destroy();
+    nrTex.destroy();
+    frameUniforms.destroy();
+    wallParamsBuf.destroy();
+  });
+
+  it('measures 64 visible decals at 1280x720 and 1920x1080 with zero validation errors', async () => {
+    if (!gpu) return;
+    const device = gpu.device;
+    const ring = makeRing();
+
+    const a0 = performance.now();
+    buildStampAtlasTexture(MARKING_ATLAS_SIZE);
+    const atlasMs = performance.now() - a0;
+
+    const pass = createWorldMarkingsPass();
+    await pass.init(device, ring);
+
+    const decals64: WorldMarkingRenderItem[] = [];
+    for (let i = 0; i < MAX_VISIBLE_DECALS; i++) {
+      const col = i % 8;
+      const row = Math.floor(i / 8);
+      // 64 decals distributed across a cliff/cave wall from 8 m to 36 m in front of the camera.
+      decals64.push({
+        id: `d-${i}`,
+        pos: {
+          ts0: 0,
+          s: 12.0,
+          u: (col - 3.5) * 1.4,
+          h: 2.0 + (row - 3.5) * 0.9,
+        },
+        normal: [-1, 0, 0],
+        tangent: [0, 1, 0],
+        radiusM: 0.5,
+        stampId: MARKING_STAMP_IDS[i % MARKING_STAMP_IDS.length] ?? 'handprint',
+        pigment: MARKING_PIGMENT_IDS[i % MARKING_PIGMENT_IDS.length] ?? 'ochre',
+        weathering: (i % 5) * 0.18,
+        sheltered: i % 6 === 5,
+      });
+    }
+
+    const wallMod = device.createShaderModule({ code: WALL_WGSL });
+    const wallLayout = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
+        {
+          binding: 1,
+          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          buffer: { type: 'uniform' },
+        },
+      ],
+    });
+    const wallPipe = await device.createRenderPipelineAsync({
+      layout: device.createPipelineLayout({ bindGroupLayouts: [wallLayout] }),
+      vertex: { module: wallMod, entryPoint: 'vs' },
+      fragment: {
+        module: wallMod,
+        entryPoint: 'fs',
+        targets: [{ format: SCENE_COLOR_FORMAT }, { format: 'rgba8unorm' }],
+      },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: {
+        format: SCENE_DEPTH_FORMAT,
+        depthWriteEnabled: true,
+        depthCompare: 'greater',
+      },
+    });
+    const frameUniforms = device.createBuffer({
+      size: FRAME_UNIFORMS_BYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    const wallParamsBuf = device.createBuffer({
+      size: 80,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    const wallBg = device.createBindGroup({
+      layout: wallLayout,
+      entries: [
+        { binding: 0, resource: { buffer: frameUniforms } },
+        { binding: 1, resource: { buffer: wallParamsBuf } },
+      ],
+    });
+
+    const [ox, oy] = octEncode(-1, 0, 0);
+    device.queue.writeBuffer(
+      wallParamsBuf,
+      0,
+      new Float32Array([
+        12.0,
+        0,
+        0,
+        24.0,
+        0.05,
+        0.05,
+        0.05,
+        0,
+        ox,
+        oy,
+        0.9,
+        1.0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+      ]),
+    );
+
+    const writer = new FrameUniformWriter();
+    const view = makeView();
+    const hasTs = device.features.has('timestamp-query');
+    const RUNS = 20;
+    const querySet = hasTs ? device.createQuerySet({ type: 'timestamp', count: RUNS * 2 }) : null;
+    const resolveBuf = hasTs
+      ? device.createBuffer({
+          size: RUNS * 16,
+          usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC,
+        })
+      : null;
+    const readBuf = hasTs
+      ? device.createBuffer({
+          size: RUNS * 16,
+          usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+        })
+      : null;
+
+    const benchRes = async (
+      rw: number,
+      rh: number,
+      useNr: boolean,
+      items: readonly WorldMarkingRenderItem[],
+      emptyPass = false,
+    ) => {
+      const colorTex = device.createTexture({
+        size: { width: rw, height: rh },
+        format: SCENE_COLOR_FORMAT,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT,
+      });
+      const depthTex = device.createTexture({
+        size: { width: rw, height: rh },
+        format: SCENE_DEPTH_FORMAT,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+      });
+      const nrTex = device.createTexture({
+        size: { width: rw, height: rh },
+        format: 'rgba8unorm',
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+      });
+      const colorView = colorTex.createView();
+      const depthView = depthTex.createView();
+      const nrView = nrTex.createView();
+
+      writer.write({
+        view,
+        ring,
+        toCamera: new Float64Array([0, 0, 0]),
+        width: rw,
+        height: rh,
+        frameIndex: 1,
+        exposure: 1,
+      });
+      device.queue.writeBuffer(frameUniforms, 0, writer.data);
+
+      // Populate depth + normalRoughness once.
+      const prep = device.createCommandEncoder();
+      const rp = prep.beginRenderPass({
+        colorAttachments: [
+          {
+            view: colorView,
+            loadOp: 'clear',
+            storeOp: 'store',
+            clearValue: { r: 0, g: 0, b: 0, a: 1 },
+          },
+          {
+            view: nrView,
+            loadOp: 'clear',
+            storeOp: 'store',
+            clearValue: { r: 0, g: 0, b: 0, a: 0 },
+          },
+        ],
+        depthStencilAttachment: {
+          view: depthView,
+          depthLoadOp: 'clear',
+          depthStoreOp: 'store',
+          depthClearValue: 0,
+        },
+      });
+      rp.setPipeline(wallPipe);
+      rp.setBindGroup(0, wallBg);
+      rp.draw(6);
+      rp.end();
+      device.queue.submit([prep.finish()]);
+      await device.queue.onSubmittedWorkDone();
+
+      pass.setMarkings(items);
+      const samplesMs: number[] = [];
+      device.pushErrorScope('validation');
+      const t0 = performance.now();
+      for (let f = 0; f < RUNS; f++) {
+        const enc = device.createCommandEncoder();
+        if (emptyPass) {
+          const ep = enc.beginRenderPass({
+            colorAttachments: [{ view: colorView, loadOp: 'load', storeOp: 'store' }],
+            ...(querySet
+              ? {
+                  timestampWrites: {
+                    querySet,
+                    beginningOfPassWriteIndex: f * 2,
+                    endOfPassWriteIndex: f * 2 + 1,
+                  },
+                }
+              : {}),
+          });
+          ep.end();
+        } else {
+          const timedEnc: GPUCommandEncoder = querySet
+            ? ({
+                beginRenderPass: (desc: GPURenderPassDescriptor) =>
+                  enc.beginRenderPass({
+                    ...desc,
+                    timestampWrites: {
+                      querySet,
+                      beginningOfPassWriteIndex: f * 2,
+                      endOfPassWriteIndex: f * 2 + 1,
+                    },
+                  }),
+              } as unknown as GPUCommandEncoder)
+            : enc;
+          const ctx: HifiFrameContext = {
+            device,
+            encoder: timedEnc,
+            colorView,
+            depthView,
+            frameUniforms,
+            width: rw,
+            height: rh,
+            view,
+            origin: { absS: 0, u: 0, h: 0 },
+            ring,
+            quality: 'high',
+            timeS: 10,
+            ...(useNr
+              ? {
+                  targets: {
+                    views: { normalRoughness: nrView },
+                    textures: {},
+                    internalWidth: rw,
+                    internalHeight: rh,
+                    outputWidth: rw,
+                    outputHeight: rh,
+                    requestDepthCopy: () => {},
+                  },
+                }
+              : {}),
+          };
+          pass.encode(ctx);
+        }
+        if (f === RUNS - 1 && querySet && resolveBuf && readBuf) {
+          enc.resolveQuerySet(querySet, 0, RUNS * 2, resolveBuf, 0);
+          enc.copyBufferToBuffer(resolveBuf, 0, readBuf, 0, RUNS * 16);
+        }
+        device.queue.submit([enc.finish()]);
+        await device.queue.onSubmittedWorkDone();
+      }
+      const avgWallMs = (performance.now() - t0) / RUNS;
+      if (readBuf) {
+        await readBuf.mapAsync(GPUMapMode.READ);
+        const ts = new BigUint64Array(readBuf.getMappedRange());
+        for (let f = 4; f < RUNS; f++) {
+          const deltaNs = Number((ts[f * 2 + 1] ?? 0n) - (ts[f * 2] ?? 0n));
+          if (deltaNs >= 0 && deltaNs < 1e9) samplesMs.push(deltaNs / 1e6);
+        }
+        readBuf.unmap();
+      } else {
+        samplesMs.push(avgWallMs);
+      }
+      const err = await device.popErrorScope();
+      expect(err).toBeNull();
+      if (!emptyPass) expect(pass.lastVisibleCount).toBe(items.length);
+      colorTex.destroy();
+      depthTex.destroy();
+      nrTex.destroy();
+      samplesMs.sort((a, b) => a - b);
+      const p50 = samplesMs[Math.floor(samplesMs.length * 0.5)] ?? 0;
+      const p95 =
+        samplesMs[Math.min(samplesMs.length - 1, Math.floor(samplesMs.length * 0.95))] ?? 0;
+      return { p50, p95, hasTimestamp: hasTs };
+    };
+
+    // Warm up Apple Metal GPU DVFS clock to steady-state active frequency before timing.
+    await benchRes(1920, 1080, true, decals64);
+    await benchRes(1920, 1080, true, decals64);
+
+    const emptyFhd = await benchRes(1920, 1080, true, [], true);
+    const hdHifi = await benchRes(1280, 720, true, decals64);
+    const fhdHifi = await benchRes(1920, 1080, true, decals64);
+    const hdM1 = await benchRes(1280, 720, false, decals64);
+    const fhdM1 = await benchRes(1920, 1080, false, decals64);
+
+    console.log(
+      `[world-markings gpu] ts=${hdHifi.hasTimestamp} atlas=${atlasMs.toFixed(2)}ms | empty1080=${emptyFhd.p50.toFixed(3)}ms | 1280x720(hifi,64): p50=${hdHifi.p50.toFixed(3)}ms p95=${hdHifi.p95.toFixed(3)}ms | 1920x1080(hifi,64): p50=${fhdHifi.p50.toFixed(3)}ms p95=${fhdHifi.p95.toFixed(3)}ms | 1280x720(m1,64): p50=${hdM1.p50.toFixed(3)}ms p95=${hdM1.p95.toFixed(3)}ms | 1920x1080(m1,64): p50=${fhdM1.p50.toFixed(3)}ms p95=${fhdM1.p95.toFixed(3)}ms`,
+    );
+
+    querySet?.destroy();
+    resolveBuf?.destroy();
+    readBuf?.destroy();
+    pass.destroy();
+    frameUniforms.destroy();
+    wallParamsBuf.destroy();
+  });
+});

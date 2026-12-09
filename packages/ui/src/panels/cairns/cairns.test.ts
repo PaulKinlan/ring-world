@@ -8,6 +8,7 @@ import {
   markerOpacityForPatina,
   SIGNAL_CAIRNS_ACTION_EVENT,
   SIGNAL_CAIRNS_EVENT,
+  SIGNAL_CAIRNS_READY_EVENT,
   UI_CAIRN_DIRECTIONS,
   UI_CAIRN_DISTANCES,
   UI_CAIRN_GLYPHS,
@@ -18,6 +19,7 @@ describe('ui/panels/cairns helpers', () => {
   it('exports stable event names and marker cap', () => {
     expect(SIGNAL_CAIRNS_EVENT).toBe('arcward:signal-cairns');
     expect(SIGNAL_CAIRNS_ACTION_EVENT).toBe('arcward:signal-cairns-action');
+    expect(SIGNAL_CAIRNS_READY_EVENT).toBe('arcward:signal-cairns-ready');
     expect(MAX_VISIBLE_CAIRN_MARKERS).toBe(12);
   });
 

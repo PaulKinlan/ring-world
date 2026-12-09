@@ -344,12 +344,13 @@ describe('perf-hud', () => {
     expect(highBtn?.getAttribute('aria-pressed')).toBe('true');
     expect(lowBtn?.getAttribute('aria-pressed')).toBe('false');
 
-    // Clicking already-active High is a no-op; clicking Low blurs focus, switches tier, and reuses the badge node.
+    // Clicking already-active High is a no-op; pointer click on Low blurs focus (#327),
+    // while keyboard activation (detail === 0) preserves focus (WCAG 2.4.7, #979).
     highBtn?.click();
     expect(switched).toEqual([]);
 
     lowBtn?.focus();
-    lowBtn?.click();
+    lowBtn?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
     expect(document.activeElement).not.toBe(lowBtn);
     expect(switched).toEqual(['low']);
     expect(el.querySelector('[data-role="quality-res"]')).toBe(badge);
@@ -357,6 +358,16 @@ describe('perf-hud', () => {
     expect(lowBtn?.getAttribute('aria-pressed')).toBe('true');
     expect(highBtn?.getAttribute('aria-pressed')).toBe('false');
     expect(root.querySelector('.aw-toast')?.textContent).toBe('Render quality · Low');
+
+    // Keyboard activation (detail === 0) on High preserves focus.
+    highBtn?.focus();
+    highBtn?.click();
+    expect(document.activeElement).toBe(highBtn);
+    expect(switched).toEqual(['low', 'high']);
+
+    // Switch back to Low before testing external resize.
+    lowBtn?.click();
+    expect(switched).toEqual(['low', 'high', 'low']);
 
     // External resize updates the same badge node without allocating a new element.
     current = { quality: 'low', width: 1200, height: 675, dpr: 1.5 };

@@ -136,8 +136,9 @@ export function temporalVarianceClamp(
   for (let i = 0; i < n; i++) {
     const raw = neighbourhood[i];
     if (raw === undefined || !Number.isFinite(raw)) continue;
-    m1 += raw;
-    m2 += raw * raw;
+    const v = raw <= 0 ? 0 : Math.min(raw, 1);
+    m1 += v;
+    m2 += v * v;
     valid++;
   }
   if (valid === 0) return safeHist;

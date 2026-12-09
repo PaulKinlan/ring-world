@@ -1,0 +1,623 @@
+// Deterministic TDD unit, advection, spatial-query, and budget tests for `physical-artifacts`
+// (`docs/tasks/physical-artifacts.md`, #194).
+import {
+  CIRC_QUANTUM_M,
+  type Feature,
+  fromAbsS,
+  type RingPos,
+  TILE_BASE_M,
+  type Water,
+  type WaterSample,
+} from '@arcward/core';
+import { presets, ringSpecFromName } from '@arcward/ringspec';
+import { createWater, ringContext } from '@arcward/worldgen';
+import { describe, expect, it } from 'vitest';
+import type { FeatureSource } from '../atlas/state.ts';
+import { DEFAULT_CAIRN_PHRASE } from '../cairns/phrases.ts';
+import { stepWorld, TICK_S } from '../core/sim.ts';
+import { discoverSystems } from '../core/systems.ts';
+import { input, testRing } from '../core/test-fixtures.ts';
+import { createWorld, setRing, teleport } from '../core/world.ts';
+import { setWorldWater } from '../water/state.ts';
+import { stepRiverBottle } from './advect.ts';
+import { computeArtifactPatina, RingArtifactLog, replayArtifactOps } from './log.ts';
+import {
+  artifactsEnabled,
+  exportWorldArtifactSnapshot,
+  importWorldArtifactSnapshot,
+  listWorldArtifacts,
+  placeWorldBottle,
+  placeWorldChime,
+  queryAudibleWorldChimes,
+  queryVisibleWorldArtifacts,
+  removeWorldArtifact,
+  setWorldArtifactSpawnAnchor,
+  setWorldArtifactsFeatureSource,
+  stepArtifacts,
+} from './state.ts';
+import {
+  ARTIFACT_AUTHOR_LOCAL,
+  ARTIFACT_COOLDOWN_TICKS,
+  ARTIFACT_PROTECTED_RADIUS_M,
+  ARTIFACT_WEATHERING_WINDOW_S,
+  BOTTLE_CATCHUP_MAX_S,
+  BOTTLE_DRIFT_FACTOR,
+  BOTTLE_MAX_STEP_SPEED_MPS,
+  BOTTLE_MIN_LAUNCH_DEPTH_M,
+  BOTTLE_VISIBLE_RANGE_M,
+  type BottleRecord,
+  CHIME_AUDIBLE_RANGE_M,
+  CHIME_MATERIALS,
+  CHIME_SCALES,
+  CHIME_VISIBLE_RANGE_M,
+  isValidChimeMaterial,
+  isValidChimeScale,
+  MAX_BOTTLES_PER_RING,
+  MAX_CHIMES_PER_RING,
+  PHYSICAL_ARTIFACTS_FLAG,
+} from './types.ts';
+
+const C = 16 * CIRC_QUANTUM_M;
+const LARGE_C = 20_000 * CIRC_QUANTUM_M;
+
+const EMPTY_SOURCE: FeatureSource = {
+  featuresNear() {
+    return [];
+  },
+};
+
+function makeFlowingRiverWater(
+  opts: {
+    flowS?: number;
+    flowU?: number;
+    depthM?: number;
+    surfaceM?: number;
+    kind?: WaterSample['kind'];
+  } = {},
+): Water {
+  const { flowS = 1.2, flowU = 0, depthM = 0.8, surfaceM = 12, kind = 'river' } = opts;
+  return {
+    waterAt() {
+      return { kind, surfaceM, depthM, flowS, flowU };
+    },
+  };
+}
+
+function makeWorld(circumferenceM = C, enabled = true, water: Water | null = null) {
+  const ring = testRing(circumferenceM);
+  const world = createWorld(enabled ? [PHYSICAL_ARTIFACTS_FLAG] : []);
+  setRing(world, ring, { ts0: 0, s: 10, u: 0, h: 1.65 }, [0, 0]);
+  setWorldArtifactsFeatureSource(world, EMPTY_SOURCE);
+  if (water) setWorldWater(world, water);
+  return { world, ring };
+}
+
+describe('physical-artifacts — closed enums & auto-discovered system (#194)', () => {
+  it('validates closed chime scales and materials while rejecting free text and prototype keys', () => {
+    for (const s of CHIME_SCALES) expect(isValidChimeScale(s)).toBe(true);
+    for (const m of CHIME_MATERIALS) expect(isValidChimeMaterial(m)).toBe(true);
+
+    for (const bad of [
+      '',
+      'free-text',
+      '__proto__',
+      'constructor',
+      'toString',
+      null,
+      0,
+      undefined,
+    ]) {
+      expect(isValidChimeScale(bad)).toBe(false);
+      expect(isValidChimeMaterial(bad)).toBe(false);
+    }
+  });
+
+  it('auto-discovers artifacts system at order 216 (after cairns at 215) and stays inert when flag is off', () => {
+    const systems = discoverSystems();
+    const artSys = systems.find((s) => s.name === 'artifacts');
+    const cairnsSys = systems.find((s) => s.name === 'cairns');
+    expect(artSys).toBeDefined();
+    expect(cairnsSys).toBeDefined();
+    expect(artSys?.order).toBe(216);
+    expect((artSys?.order ?? 0) > (cairnsSys?.order ?? 0)).toBe(true);
+
+    const { world } = makeWorld(C, false, makeFlowingRiverWater());
+    expect(artifactsEnabled(world)).toBe(false);
+    const outBottle = placeWorldBottle(world, {
+      pos: { ts0: 0, s: 12, u: 0, h: 12 },
+      phrase: DEFAULT_CAIRN_PHRASE,
+    });
+    expect(outBottle.ok).toBe(false);
+    expect(outBottle.reason).toBe('disabled');
+    const outChime = placeWorldChime(world, {
+      pos: { ts0: 0, s: 12, u: 0, h: 0 },
+      scale: 'pentatonic',
+      material: 'brass',
+    });
+    expect(outChime.ok).toBe(false);
+    expect(outChime.reason).toBe('disabled');
+    expect(listWorldArtifacts(world)).toEqual([]);
+  });
+});
+
+describe('physical-artifacts — bottle & chime placement validation (#194)', () => {
+  it('enforces bottle launch water requirements, protected zones across s=0, reach, cooldown, and 32-cap', () => {
+    // 1. Rejects no water / dry ground / lake / sea / shallow stream.
+    const dry: Water = {
+      waterAt() {
+        return { kind: 'none', surfaceM: Number.NaN, depthM: 0, flowS: 0, flowU: 0 };
+      },
+    };
+    const { world, ring } = makeWorld(C, true, dry);
+    expect(
+      placeWorldBottle(world, {
+        pos: { ts0: 0, s: 12, u: 0, h: 0 },
+        phrase: DEFAULT_CAIRN_PHRASE,
+      }).reason,
+    ).toBe('not-in-water');
+
+    setWorldWater(world, makeFlowingRiverWater({ kind: 'lake', depthM: 2, flowS: 0 }));
+    expect(
+      placeWorldBottle(world, {
+        pos: { ts0: 0, s: 12, u: 0, h: 2 },
+        phrase: DEFAULT_CAIRN_PHRASE,
+      }).reason,
+    ).toBe('not-in-water');
+
+    setWorldWater(
+      world,
+      makeFlowingRiverWater({
+        kind: 'stream',
+        depthM: BOTTLE_MIN_LAUNCH_DEPTH_M - 0.02,
+      }),
+    );
+    expect(
+      placeWorldBottle(world, {
+        pos: { ts0: 0, s: 12, u: 0, h: 2 },
+        phrase: DEFAULT_CAIRN_PHRASE,
+      }).reason,
+    ).toBe('shallow-water');
+
+    // Accepts flowing stream >= 0.15 m.
+    setWorldWater(world, makeFlowingRiverWater({ kind: 'stream', depthM: 0.25 }));
+
+    // 2. Protected zone around spawn anchor across s = 0 seam.
+    const lastTile = ring.circumferenceM / TILE_BASE_M - 1;
+    setWorldArtifactSpawnAnchor(world, { ts0: lastTile, s: 60, u: 0, h: 0 });
+    teleport(world, { ts0: 0, s: 5, u: 0, h: 1.65 }, [0, 0]);
+    expect(ARTIFACT_PROTECTED_RADIUS_M).toBe(35);
+    expect(
+      placeWorldBottle(world, {
+        pos: { ts0: 0, s: 6, u: 0, h: 2 },
+        phrase: DEFAULT_CAIRN_PHRASE,
+      }).reason,
+    ).toBe('protected-zone');
+
+    // Protected zone around landmark FeatureSource across s = 0 seam.
+    setWorldArtifactSpawnAnchor(world, null);
+    setWorldArtifactsFeatureSource(world, {
+      featuresNear() {
+        return [
+          {
+            id: 1,
+            kind: 'waterfall',
+            pos: { ts0: lastTile, s: 55, u: 0, h: 0 },
+            score: 0.9,
+            sizeM: 40,
+            nameSeed: 1,
+          } satisfies Feature,
+        ];
+      },
+    });
+    expect(
+      placeWorldBottle(world, {
+        pos: { ts0: 0, s: 6, u: 0, h: 2 },
+        phrase: DEFAULT_CAIRN_PHRASE,
+      }).reason,
+    ).toBe('protected-zone');
+
+    // Clear zones, verify reach, invalid phrase, out-of-bounds, cooldown, and 32 capacity.
+    setWorldArtifactsFeatureSource(world, EMPTY_SOURCE);
+    expect(
+      placeWorldBottle(world, {
+        pos: { ts0: 0, s: 50, u: 0, h: 2 },
+        phrase: DEFAULT_CAIRN_PHRASE,
+      }).reason,
+    ).toBe('out-of-reach');
+    expect(
+      placeWorldBottle(world, {
+        pos: { ts0: 0, s: 6, u: ring.widthM, h: 2 },
+        phrase: DEFAULT_CAIRN_PHRASE,
+      }).reason,
+    ).toBe('out-of-bounds');
+    expect(
+      placeWorldBottle(world, {
+        pos: { ts0: 0, s: 6, u: 0, h: 2 },
+        phrase: { ...DEFAULT_CAIRN_PHRASE, glyph: 'free-text' as never },
+      }).reason,
+    ).toBe('invalid-phrase');
+
+    const first = placeWorldBottle(world, {
+      pos: { ts0: 0, s: 6, u: 0, h: 2 },
+      phrase: DEFAULT_CAIRN_PHRASE,
+    });
+    expect(first.ok).toBe(true);
+    expect(first.artifact?.author).toBe(ARTIFACT_AUTHOR_LOCAL);
+    expect(
+      placeWorldBottle(world, {
+        pos: { ts0: 0, s: 7, u: 0, h: 2 },
+        phrase: DEFAULT_CAIRN_PHRASE,
+      }).reason,
+    ).toBe('cooldown');
+
+    world.tick += ARTIFACT_COOLDOWN_TICKS;
+    expect(
+      placeWorldBottle(world, {
+        pos: { ts0: 0, s: 7, u: 0, h: 2 },
+        phrase: DEFAULT_CAIRN_PHRASE,
+      }).ok,
+    ).toBe(true);
+
+    for (let i = 2; i < MAX_BOTTLES_PER_RING; i++) {
+      expect(
+        placeWorldBottle(world, {
+          pos: { ts0: 0, s: 6 + (i % 5), u: 0, h: 2 },
+          phrase: DEFAULT_CAIRN_PHRASE,
+          ignoreCooldown: true,
+        }).ok,
+      ).toBe(true);
+    }
+    expect(
+      placeWorldBottle(world, {
+        pos: { ts0: 0, s: 7, u: 0, h: 2 },
+        phrase: DEFAULT_CAIRN_PHRASE,
+        ignoreCooldown: true,
+      }).reason,
+    ).toBe('capacity');
+  });
+
+  it('enforces chime dry/shallow placement, closed enums, protected zones, and separate 32-chime cap', () => {
+    const { world } = makeWorld(C, true, makeFlowingRiverWater({ kind: 'river', depthM: 1.5 }));
+    expect(
+      placeWorldChime(world, {
+        pos: { ts0: 0, s: 12, u: 0, h: 1.5 },
+        scale: 'pentatonic',
+        material: 'brass',
+      }).reason,
+    ).toBe('in-water');
+
+    setWorldWater(world, {
+      waterAt() {
+        return { kind: 'none', surfaceM: Number.NaN, depthM: 0, flowS: 0, flowU: 0 };
+      },
+    });
+    expect(
+      placeWorldChime(world, {
+        pos: { ts0: 0, s: 12, u: 0, h: 0 },
+        scale: 'bad' as never,
+        material: 'brass',
+      }).reason,
+    ).toBe('invalid-scale');
+    expect(
+      placeWorldChime(world, {
+        pos: { ts0: 0, s: 12, u: 0, h: 0 },
+        scale: 'dorian',
+        material: 'titanium' as never,
+      }).reason,
+    ).toBe('invalid-material');
+
+    for (let i = 0; i < MAX_CHIMES_PER_RING; i++) {
+      const scale = CHIME_SCALES[i % CHIME_SCALES.length] ?? 'pentatonic';
+      const material = CHIME_MATERIALS[i % CHIME_MATERIALS.length] ?? 'brass';
+      expect(
+        placeWorldChime(world, {
+          pos: { ts0: 0, s: 11, u: (i - 16) * 0.2, h: 0 },
+          scale,
+          material,
+          ignoreCooldown: true,
+        }).ok,
+      ).toBe(true);
+    }
+    expect(
+      placeWorldChime(world, {
+        pos: { ts0: 0, s: 11, u: 0, h: 0 },
+        scale: 'lydian',
+        material: 'glass',
+        ignoreCooldown: true,
+      }).reason,
+    ).toBe('capacity');
+  });
+});
+
+describe('physical-artifacts — deterministic RK2 river advection & real worldgen rivers (#194)', () => {
+  it('wraps cleanly across s=0, clamps speed & width u, reproduces bit-for-bit, and bounds catch-up', () => {
+    const spec = testRing(C);
+    const fastWater = makeFlowingRiverWater({ flowS: 50, flowU: 20, surfaceM: 9.5, depthM: 2 });
+    const lastTile = C / TILE_BASE_M - 1;
+    const makeRec = (): BottleRecord => ({
+      id: 'b:1',
+      kind: 'bottle',
+      originPos: { ts0: lastTile, s: 60, u: spec.widthM * 0.5 - 1, h: 9.5 },
+      pos: { ts0: lastTile, s: 60, u: spec.widthM * 0.5 - 1, h: 9.5 },
+      phrase: DEFAULT_CAIRN_PHRASE,
+      state: 'drifting',
+      traveledM: 0,
+      author: ARTIFACT_AUTHOR_LOCAL,
+      createdSimS: 0,
+      lastSimS: 0,
+      seq: 1,
+    });
+
+    const b1 = makeRec();
+    const b2 = makeRec();
+    for (let i = 0; i < 6; i++) {
+      expect(stepRiverBottle(b1, spec, fastWater, 1)).toBe(true);
+      expect(stepRiverBottle(b2, spec, fastWater, 1)).toBe(true);
+    }
+    expect(b1).toEqual(b2);
+    expect(b1.pos.ts0).toBe(0);
+    expect(b1.pos.s).toBeGreaterThan(0);
+    expect(b1.pos.u).toBeLessThanOrEqual(spec.widthM * 0.5);
+    expect(b1.pos.h).toBe(9.5);
+    // Clamped to <= BOTTLE_MAX_STEP_SPEED_MPS (6.0 m/s) * 6 s = 36 m.
+    expect(b1.traveledM).toBeGreaterThan(30);
+    expect(b1.traveledM).toBeLessThanOrEqual(BOTTLE_MAX_STEP_SPEED_MPS * 6 + 1e-6);
+
+    // Sub-step catch-up passes are capped at BOTTLE_CATCHUP_MAX_S (3600 s).
+    const gentleWater = makeFlowingRiverWater({ flowS: 1 / BOTTLE_DRIFT_FACTOR, flowU: 0 });
+    const catchup = makeRec();
+    catchup.pos = { ts0: 0, s: 0, u: 0, h: 12 };
+    expect(stepRiverBottle(catchup, spec, gentleWater, 25_000)).toBe(true);
+    expect(catchup.traveledM).toBeCloseTo(BOTTLE_CATCHUP_MAX_S, 3);
+    expect(catchup.lastSimS).toBeCloseTo(BOTTLE_CATCHUP_MAX_S, 6);
+  });
+
+  it('beaches cleanly on dry ground (without NaN height), shallow bar, sea, and two consecutive still steps', () => {
+    const spec = testRing(C);
+    const makeBottle = (pos: RingPos): BottleRecord => ({
+      id: 'b:beach',
+      kind: 'bottle',
+      originPos: { ...pos },
+      pos: { ...pos },
+      phrase: DEFAULT_CAIRN_PHRASE,
+      state: 'drifting',
+      traveledM: 0,
+      author: ARTIFACT_AUTHOR_LOCAL,
+      createdSimS: 0,
+      lastSimS: 0,
+      seq: 1,
+    });
+
+    // 1. Transitions into dry shore (surfaceM NaN) without corrupting pos.h.
+    const shoreWater: Water = {
+      waterAt(ts0, s) {
+        const x = ts0 * TILE_BASE_M + s;
+        if (x < 12) return { kind: 'river', surfaceM: 7.25, depthM: 0.9, flowS: 2, flowU: 0 };
+        return { kind: 'none', surfaceM: Number.NaN, depthM: 0, flowS: 0, flowU: 0 };
+      },
+    };
+    const dryB = makeBottle({ ts0: 0, s: 10, u: 0, h: 7.25 });
+    expect(stepRiverBottle(dryB, spec, shoreWater, 2)).toBe(true);
+    expect(dryB.state).toBe('beached');
+    expect(Number.isFinite(dryB.pos.h)).toBe(true);
+    expect(dryB.pos.h).toBe(7.25);
+    expect(stepRiverBottle(dryB, spec, shoreWater, 2)).toBe(false);
+
+    // 2. Requires two consecutive still steps (< 0.05 m/s) to beach, resetting if flow resumes.
+    let speed = 0.01;
+    const variablePool: Water = {
+      waterAt() {
+        return { kind: 'river', surfaceM: 5, depthM: 1, flowS: speed, flowU: 0 };
+      },
+    };
+    const stallB = makeBottle({ ts0: 0, s: 10, u: 0, h: 5 });
+    expect(stepRiverBottle(stallB, spec, variablePool, 1)).toBe(true);
+    expect(stallB.state).toBe('drifting');
+    speed = 1.0; // Flow resumes before 2nd step -> clears consecutive stall count.
+    expect(stepRiverBottle(stallB, spec, variablePool, 1)).toBe(true);
+    expect(stallB.state).toBe('drifting');
+    speed = 0.02;
+    expect(stepRiverBottle(stallB, spec, variablePool, 1)).toBe(true);
+    expect(stallB.state).toBe('drifting');
+    expect(stepRiverBottle(stallB, spec, variablePool, 1)).toBe(true);
+    expect(stallB.state).toBe('beached');
+
+    // 3. Reaching sea settles immediately.
+    const seaWater: Water = {
+      waterAt(ts0, s) {
+        const x = ts0 * TILE_BASE_M + s;
+        if (x < 11) return { kind: 'river', surfaceM: 1, depthM: 1, flowS: 2, flowU: 0 };
+        return { kind: 'sea', surfaceM: 0, depthM: 10, flowS: 0, flowU: 0 };
+      },
+    };
+    const seaB = makeBottle({ ts0: 0, s: 10, u: 0, h: 1 });
+    expect(stepRiverBottle(seaB, spec, seaWater, 1)).toBe(true);
+    expect(seaB.state).toBe('beached');
+    expect(seaB.pos.h).toBe(0);
+  });
+
+  it('advects deterministically inside a real @arcward/worldgen river channel', () => {
+    const { spec } = ringSpecFromName('amber-reach', presets.small);
+    const ctx = ringContext(spec);
+    const water = createWater(ctx);
+    const sCenter = Math.floor(spec.circumferenceM / 3);
+    const uCenter = ctx.halfWidthM * 0.15;
+    let found: { pos: RingPos; sample: WaterSample } | null = null;
+    for (let ds = -40_000; ds <= 40_000 && !found; ds += 100) {
+      for (let du = -40_000; du <= 40_000 && !found; du += 100) {
+        const p = fromAbsS(sCenter + ds, spec.circumferenceM, uCenter + du, 0);
+        const sample = water.waterAt(p.ts0, p.s, p.u);
+        if (
+          (sample.kind === 'river' || sample.kind === 'stream') &&
+          sample.depthM >= BOTTLE_MIN_LAUNCH_DEPTH_M &&
+          Math.hypot(sample.flowS, sample.flowU) >= 0.2
+        ) {
+          found = { pos: { ts0: p.ts0, s: p.s, u: p.u, h: sample.surfaceM }, sample };
+        }
+      }
+    }
+    expect(found).not.toBeNull();
+    if (!found) return;
+
+    const worldA = createWorld([PHYSICAL_ARTIFACTS_FLAG]);
+    const worldB = createWorld([PHYSICAL_ARTIFACTS_FLAG]);
+    for (const w of [worldA, worldB]) {
+      setRing(w, spec, found.pos, [0, 0]);
+      setWorldArtifactsFeatureSource(w, EMPTY_SOURCE);
+      setWorldWater(w, water);
+      const placed = placeWorldBottle(w, {
+        pos: found.pos,
+        phrase: DEFAULT_CAIRN_PHRASE,
+        ignoreCooldown: true,
+      });
+      expect(placed.ok).toBe(true);
+    }
+
+    const artSys = discoverSystems().filter((s) => s.name === 'artifacts');
+    const cA = { x: 0, y: 0 };
+    const cB = { x: 0, y: 0 };
+    for (let t = 0; t < 180; t++) {
+      stepWorld(worldA, artSys, input(), cA, TICK_S);
+      stepWorld(worldB, artSys, input(), cB, TICK_S);
+    }
+
+    const listA = listWorldArtifacts(worldA);
+    const listB = listWorldArtifacts(worldB);
+    expect(listA).toEqual(listB);
+    expect(listA[0]?.kind).toBe('bottle');
+    if (listA[0]?.kind === 'bottle') {
+      expect(listA[0].traveledM).toBeGreaterThan(0.1);
+      expect(Number.isFinite(listA[0].pos.h)).toBe(true);
+    }
+  });
+});
+
+describe('physical-artifacts — spatial queries, snapshots, replay & CPU budgets (#194)', () => {
+  it('queries visible artifacts and stereo audible chimes accurately across yaw and s=0 seam', () => {
+    const { world, ring } = makeWorld(LARGE_C, true, {
+      waterAt() {
+        return { kind: 'none', surfaceM: Number.NaN, depthM: 0, flowS: 0, flowU: 0 };
+      },
+    });
+    const lastTile = ring.circumferenceM / TILE_BASE_M - 1;
+    teleport(world, { ts0: lastTile, s: 60, u: 0, h: 0 }, [0, 0]);
+    expect(
+      placeWorldChime(world, {
+        pos: { ts0: lastTile, s: 60, u: 10, h: 0 },
+        scale: 'lydian',
+        material: 'glass',
+        ignoreCooldown: true,
+      }).ok,
+    ).toBe(true);
+    teleport(world, { ts0: 0, s: 6, u: 0, h: 0 }, [0, 0]);
+    expect(
+      placeWorldChime(world, {
+        pos: { ts0: 0, s: 6, u: -10, h: 0 },
+        scale: 'dorian',
+        material: 'stone',
+        ignoreCooldown: true,
+      }).ok,
+    ).toBe(true);
+    // Third chime at u = +505 m -> outside 180 m audible range, inside 6 km visible.
+    teleport(world, { ts0: 0, s: 6, u: 500, h: 0 }, [0, 0]);
+    expect(
+      placeWorldChime(world, {
+        pos: { ts0: 0, s: 6, u: 505, h: 0 },
+        scale: 'harmonic',
+        material: 'reed',
+        ignoreCooldown: true,
+      }).ok,
+    ).toBe(true);
+
+    // Place listener on s = 0 tile at u = 0, facing +s (yaw = 0).
+    // Chime 1 is at ds = -10, du = +10 (right); Chime 2 is at ds = 0, du = -10 (hard left).
+    teleport(world, { ts0: 0, s: 6, u: 0, h: 0 }, [0, 0]);
+    const audible = queryAudibleWorldChimes(world);
+    expect(audible).toHaveLength(2);
+    expect(audible[0]?.chime.scale).toBe('dorian');
+    expect(audible[0]?.distanceM).toBeCloseTo(10, 5);
+    expect(audible[0]?.pan).toBeCloseTo(-1, 5);
+    expect(audible[0]?.gain).toBeCloseTo((1 - 10 / CHIME_AUDIBLE_RANGE_M) ** 2, 5);
+    expect(audible[1]?.pan).toBeGreaterThan(0);
+
+    // Turn right toward +u (yaw = +pi/2): Chime 1 (at +u, behind along s) has pan shifted toward +s/left;
+    // Chime 2 at (ds=0, du=-10) is behind and centered -> pan ~ 0!
+    teleport(world, { ts0: 0, s: 6, u: 0, h: 0 }, [Math.PI * 0.5, 0]);
+    const turned = queryAudibleWorldChimes(world);
+    expect(turned[0]?.pan).toBeCloseTo(0, 5);
+
+    expect(BOTTLE_VISIBLE_RANGE_M).toBe(4_000);
+    expect(CHIME_VISIBLE_RANGE_M).toBe(6_000);
+    world.clock.timeS = ARTIFACT_WEATHERING_WINDOW_S * 0.5;
+    const vis = queryVisibleWorldArtifacts(world);
+    expect(vis).toHaveLength(3);
+    expect(vis[0]?.patina).toBeCloseTo(0.5, 5);
+    expect(computeArtifactPatina({ createdSimS: 0 }, Number.NaN)).toBe(0);
+
+    // Atomic importSnapshot and op replay verification.
+    const snap = exportWorldArtifactSnapshot(world);
+    expect(snap).not.toBeNull();
+    if (!snap) return;
+
+    const replayed = replayArtifactOps(snap.ringKey, snap.ops, ring.circumferenceM);
+    expect(replayed.list()).toEqual(listWorldArtifacts(world));
+
+    const firstChime = snap.chimes[0];
+    if (!firstChime) throw new Error('expected first chime');
+
+    const log2 = new RingArtifactLog(snap.ringKey);
+    expect(log2.importSnapshot(snap, ring.circumferenceM)).toBe(true);
+    expect(log2.importSnapshot({ ...snap, ringKey: 'other-ring' }, ring.circumferenceM)).toBe(
+      false,
+    );
+    expect(
+      log2.importSnapshot(
+        {
+          ...snap,
+          chimes: [{ ...firstChime, scale: 'bad-scale' as never }],
+        },
+        ring.circumferenceM,
+      ),
+    ).toBe(false);
+    expect(log2.list()).toEqual(listWorldArtifacts(world));
+
+    const { world: w2 } = makeWorld(LARGE_C, true);
+    expect(importWorldArtifactSnapshot(w2, snap)).toBe(true);
+    expect(removeWorldArtifact(w2, firstChime.id)).not.toBeNull();
+    expect(listWorldArtifacts(w2)).toHaveLength(2);
+  });
+
+  it('meets idle (< 0.005 ms) and active 32-bottle (< 0.10 ms) per-tick CPU budgets (10x CI cap)', () => {
+    const { world } = makeWorld(LARGE_C, false);
+    const systems = discoverSystems().filter((s) => s.name === 'artifacts');
+    const consumed = { x: 0, y: 0 };
+
+    const idleN = 20_000;
+    const tIdle0 = performance.now();
+    for (let i = 0; i < idleN; i++) stepWorld(world, systems, input(), consumed);
+    const idleMs = (performance.now() - tIdle0) / idleN;
+
+    const { world: activeWorld } = makeWorld(LARGE_C, true, makeFlowingRiverWater());
+    for (let i = 0; i < MAX_BOTTLES_PER_RING; i++) {
+      expect(
+        placeWorldBottle(activeWorld, {
+          pos: { ts0: 0, s: 10 + (i % 8) * 0.5, u: 0, h: 12 },
+          phrase: DEFAULT_CAIRN_PHRASE,
+          ignoreCooldown: true,
+        }).ok,
+      ).toBe(true);
+    }
+
+    const activeN = 2_000;
+    const tAct0 = performance.now();
+    for (let i = 0; i < activeN; i++) stepArtifacts(activeWorld, TICK_S);
+    const activeMs = (performance.now() - tAct0) / activeN;
+
+    console.info(
+      `[physical-artifacts/sim] idle=${(idleMs * 1000).toFixed(3)} us/tick (budget 5 us), active(32)=${(activeMs * 1000).toFixed(2)} us/tick (budget 100 us)`,
+    );
+    // Real budgets: idle < 0.005 ms (5 us), active(32 drifting bottles) < 0.10 ms (100 us); test guard at 10x (AGENTS.md rule 9).
+    expect(idleMs).toBeLessThan(0.05);
+    expect(activeMs).toBeLessThan(1.0);
+  });
+});

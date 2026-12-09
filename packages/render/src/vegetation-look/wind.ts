@@ -18,7 +18,12 @@ export type Vec3Tuple = [number, number, number];
 export type WindUniform = readonly [number, number, number, number];
 
 function clamp(v: number, lo: number, hi: number): number {
+  if (!Number.isFinite(v)) return lo;
   return Math.max(lo, Math.min(v, hi));
+}
+
+function safeFinite(v: number, fallback = 0): number {
+  return Number.isFinite(v) ? v : fallback;
 }
 
 function wrapPeriod(v: number, period: number, invPeriod: number): number {
@@ -85,22 +90,21 @@ export function windAt(
   wind: WindUniform,
   out: Vec3Tuple = [0, 0, 0],
 ): Vec3Tuple {
-  const bx = wind[0];
-  const by = wind[1];
-  const speed2 = bx * bx + by * by;
+  const bx = safeFinite(wind[0]);
+  const by = safeFinite(wind[1]);
+  const speed = Math.hypot(bx, by);
   const gustStrength = clamp(wind[2], 0, 1);
-  if (speed2 < 1e-8 && gustStrength <= 0) {
+  if (!Number.isFinite(speed) || (speed < 1e-4 && gustStrength <= 0)) {
     out[0] = 0;
     out[1] = 0;
     out[2] = 0;
     return out;
   }
-  const speed = Math.sqrt(speed2);
   const dx = speed >= 1e-4 ? bx / speed : 0.8574929;
   const dy = speed >= 1e-4 ? by / speed : 0.51449576;
   const px = -dy;
   const py = dx;
-  const t = wind[3];
+  const t = safeFinite(wind[3]);
 
   const advSpeed = Math.max(speed * 1.25, 1.5 * gustStrength);
   const shiftMacroX = wrapPeriod(dx * advSpeed * t, WIND_PERIOD_M, INV_WIND_PERIOD_M);
@@ -129,9 +133,11 @@ export function windAt(
   const surgeScale = Math.max(speed, 2.2) * gustStrength;
   const alongSurge = (rawGust - 0.35) * 1.35 * surgeScale;
   const crossSway = (nCross * 2 - 1) * 0.48 * surgeScale;
-  out[0] = bx + dx * alongSurge + px * crossSway;
-  out[1] = by + dy * alongSurge + py * crossSway;
-  out[2] = gust01;
+  const vx = bx + dx * alongSurge + px * crossSway;
+  const vy = by + dy * alongSurge + py * crossSway;
+  out[0] = Number.isFinite(vx) ? vx : bx;
+  out[1] = Number.isFinite(vy) ? vy : by;
+  out[2] = Number.isFinite(gust01) ? gust01 : 0;
   return out;
 }
 
@@ -147,50 +153,53 @@ function windOffsetFromSample(
   sample: readonly [number, number, number],
   out: Vec3Tuple,
 ): Vec3Tuple {
-  const vx = sample[0];
-  const vy = sample[1];
-  const gust = sample[2];
-  const velMag2 = vx * vx + vy * vy;
-  if (velMag2 < 1e-8 && gust <= 0) {
+  const vx = safeFinite(sample[0]);
+  const vy = safeFinite(sample[1]);
+  const gust = clamp(sample[2], 0, 1);
+  const speed = Math.hypot(vx, vy);
+  if (!Number.isFinite(speed) || (speed < 1e-4 && gust <= 0)) {
     out[0] = 0;
     out[1] = 0;
     out[2] = 0;
     return out;
   }
-  const speed = Math.sqrt(velMag2);
   const dx = speed >= 1e-4 ? vx / speed : 0.8574929;
   const dy = speed >= 1e-4 ? vy / speed : 0.51449576;
   const px = -dy;
   const py = dx;
-  const t = wind[3];
-  const meanSpeed = Math.min(Math.hypot(wind[0], wind[1]), 18);
+  const t = safeFinite(wind[3]);
+  const meanSpeed = Math.min(Math.hypot(safeFinite(wind[0]), safeFinite(wind[1])), 18);
   const ws = wrapPeriod(worldS, WIND_PERIOD_M, INV_WIND_PERIOD_M);
   const wu = wrapPeriod(worldU, WIND_PERIOD_M, INV_WIND_PERIOD_M);
   const spatialWave = ws * 0.24543693 + wu * 0.14726216;
   const baseFreq = 1.35 + 0.14 * meanSpeed;
   const crossFreq = 2.15 + 0.11 * meanSpeed;
+  const safePhase = safeFinite(phase);
+  const safeH = safeFinite(worldH);
   const swayPhase =
     wrapPeriod(t * baseFreq, WIND_TAU, INV_WIND_TAU) +
     spatialWave +
-    phase +
+    safePhase +
     gust * 1.6 +
-    worldH * 0.18;
+    safeH * 0.18;
   const crossPhase =
     wrapPeriod(t * crossFreq, WIND_TAU, INV_WIND_TAU) -
     spatialWave * 0.75 +
-    phase * 1.37 +
+    safePhase * 1.37 +
     gust * 2.2;
 
   const leanAmp = Math.min(speed * 0.055, 1.15);
   const oscAmp = (0.045 + 0.028 * Math.min(speed, 14)) * (0.35 + 0.65 * gust);
-  const along = (leanAmp + Math.sin(swayPhase) * oscAmp) * flex;
-  const lateral = Math.cos(crossPhase) * (oscAmp * 0.45) * flex;
+  const sinSway = Number.isFinite(swayPhase) ? Math.sin(swayPhase) : 0;
+  const cosCross = Number.isFinite(crossPhase) ? Math.cos(crossPhase) : 0;
+  const along = (leanAmp + sinSway * oscAmp) * flex;
+  const lateral = cosCross * (oscAmp * 0.45) * flex;
   const hx = dx * along + px * lateral;
   const hy = dy * along + py * lateral;
   const hDrop = -Math.min((hx * hx + hy * hy) * 0.28, 0.35 * flex);
-  out[0] = hx;
-  out[1] = hy;
-  out[2] = hDrop;
+  out[0] = safeFinite(hx);
+  out[1] = safeFinite(hy);
+  out[2] = safeFinite(hDrop);
   return out;
 }
 
@@ -204,7 +213,7 @@ export function windOffset(
   wind: WindUniform,
   out: Vec3Tuple = [0, 0, 0],
 ): Vec3Tuple {
-  const flex = 1 - clamp(stiffness, 0, 1);
+  const flex = Number.isFinite(stiffness) ? 1 - clamp(stiffness, 0, 1) : 0;
   if (flex <= 0) {
     out[0] = 0;
     out[1] = 0;
@@ -241,18 +250,22 @@ export function windTreeDisplacement(
   const leafMask = clamp(isLeaf, 0, 1);
   if (leafMask <= 0) return out;
   const speed = Math.hypot(windScratch[0], windScratch[1]);
-  if (speed < 1e-4 && windScratch[2] <= 0) return out;
-  const t = wind[3];
-  const meanSpeed = Math.min(Math.hypot(wind[0], wind[1]), 16);
+  if (!Number.isFinite(speed) || (speed < 1e-4 && windScratch[2] <= 0)) return out;
+  const t = safeFinite(wind[3]);
+  const meanSpeed = Math.min(Math.hypot(safeFinite(wind[0]), safeFinite(wind[1])), 16);
   const fFreq = 4.1 + 0.35 * meanSpeed;
-  const localArg = phase * 2.7 + localX * 1.9 + localY * 2.3 + localZ * 1.3;
+  const safePhase = safeFinite(phase);
+  const lx = safeFinite(localX);
+  const ly = safeFinite(localY);
+  const lz = safeFinite(localZ);
+  const localArg = safePhase * 2.7 + lx * 1.9 + ly * 2.3 + lz * 1.3;
   const fAngleX = wrapPeriod(t * fFreq, WIND_TAU, INV_WIND_TAU) + localArg;
   const fAngleY = wrapPeriod(t * (fFreq * 1.13), WIND_TAU, INV_WIND_TAU) + localArg * 1.13 + 0.7;
   const fAngleZ = wrapPeriod(t * (fFreq * 0.79), WIND_TAU, INV_WIND_TAU) + localArg * 0.79;
   const fAmp = (0.018 + 0.052 * windScratch[2] + 0.004 * Math.min(speed, 16)) * sway * leafMask;
-  out[0] += Math.sin(fAngleX) * fAmp;
-  out[1] += Math.cos(fAngleY) * fAmp * 0.8;
-  out[2] += Math.sin(fAngleZ) * fAmp * 0.35;
+  if (Number.isFinite(fAngleX)) out[0] += Math.sin(fAngleX) * fAmp;
+  if (Number.isFinite(fAngleY)) out[1] += Math.cos(fAngleY) * fAmp * 0.8;
+  if (Number.isFinite(fAngleZ)) out[2] += Math.sin(fAngleZ) * fAmp * 0.35;
   return out;
 }
 
@@ -269,7 +282,7 @@ export function windBladeDisplacement(
 ): Vec3Tuple {
   const lv = clamp(verticalFrac, 0, 1);
   const flex = clamp(flexibility, 0, 1) * lv * lv;
-  if (flex <= 0 || bladeHeightM <= 0) {
+  if (flex <= 0 || !Number.isFinite(bladeHeightM) || bladeHeightM <= 0) {
     out[0] = 0;
     out[1] = 0;
     out[2] = 0;
@@ -280,7 +293,7 @@ export function windBladeDisplacement(
   const rx = out[0];
   const ry = out[1];
   const r2 = rx * rx + ry * ry;
-  if (r2 === 0) {
+  if (!Number.isFinite(r2) || r2 === 0) {
     out[0] = 0;
     out[1] = 0;
     out[2] = 0;

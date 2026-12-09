@@ -1,6 +1,7 @@
 // Main-thread loader and handle for the procedural macro-space soundscape AudioWorklet
 // (`docs/tasks/audio-soundscape.md`, gated behind `?flags=audio-soundscape`).
 import { obs } from '@arcward/obs';
+import { nextUnderrunDelta, safeTeardownWorklet } from '../lifecycle.ts';
 import { UNDERRUN_POLL_MS } from '../start.ts';
 import { FIXED_STRENGTH } from '../wind-params.ts';
 import { clamp01, clampFinite } from './dsp.ts';
@@ -105,12 +106,15 @@ export function startSoundscapeAudio(
 
   const pStats = playbackStats(ctx);
   let underruns: number | null = pStats ? 0 : null;
-  let baseUnderruns = pStats?.underrunEvents ?? 0;
+  let baseUnderruns = pStats && Number.isFinite(pStats.underrunEvents) ? pStats.underrunEvents : 0;
   let timer: ReturnType<typeof setInterval> | undefined;
   const pollUnderruns = () => {
     if (!pStats) return;
-    const total = pStats.underrunEvents - baseUnderruns;
-    const delta = total - (underruns ?? 0);
+    const { total, delta } = nextUnderrunDelta(
+      pStats.underrunEvents,
+      baseUnderruns,
+      underruns ?? 0,
+    );
     if (delta > 0) {
       obs.count('audio.underruns', delta);
       obs.event('audio.underrun', { events: delta, total, source: 'soundscape' });
@@ -124,30 +128,16 @@ export function startSoundscapeAudio(
       timer = undefined;
     }
     pending.length = 0;
-    if (node) {
-      const current = node;
-      node = null;
-      if (sendStop) {
-        try {
-          current.port.postMessage({ type: 'stop' } satisfies SoundscapeIn);
-        } catch {
-          // Ignore closed port during failed teardown.
-        }
-      }
-      current.port.onmessage = null;
-      current.onprocessorerror = null;
-      current.port.close();
-      current.disconnect();
-    }
-    if (outputConnected) {
-      outputConnected = false;
-      output.disconnect();
-    }
+    const current = node;
+    node = null;
+    const wasConnected = outputConnected;
+    outputConnected = false;
+    safeTeardownWorklet(current, output, wasConnected, sendStop);
   };
 
   const ready = (async () => {
     await ctx.audioWorklet.addModule(soundscapeUrl);
-    if (stopped) return;
+    if (stopped || failed) return;
     const processorOptions: SoundscapeWorkletOptions = {
       view,
       paramsBuffer: sharedParamsBuf,
@@ -155,30 +145,36 @@ export function startSoundscapeAudio(
       seed,
       fixedStrength: clampFinite(opts.fixedStrength, 0, 1, FIXED_STRENGTH),
     };
-    node = new AudioWorkletNode(ctx, SOUNDSCAPE_PROCESSOR, {
+    const workletNode = new AudioWorkletNode(ctx, SOUNDSCAPE_PROCESSOR, {
       numberOfInputs: 0,
       numberOfOutputs: 1,
       outputChannelCount: [2],
       processorOptions,
     });
-    node.port.onmessage = (ev: MessageEvent<SoundscapeOut>) => {
+    if (stopped || failed) {
+      safeTeardownWorklet(workletNode, output, false, true);
+      return;
+    }
+    node = workletNode;
+    workletNode.port.onmessage = (ev: MessageEvent<SoundscapeOut>) => {
       const m = ev.data;
       const w = waiting.get(m.id);
       if (!w) return;
       waiting.delete(m.id);
       w.resolve(m);
     };
-    node.onprocessorerror = () => {
+    workletNode.onprocessorerror = () => {
+      if (failed || stopped) return;
       failed = true;
       teardown(true);
       obs.error(new Error('soundscape audio processor error'));
       rejectWaiting('audio processor error');
     };
-    for (const m of pending) node.port.postMessage(m);
+    for (const m of pending) workletNode.port.postMessage(m);
     pending.length = 0;
-    node.connect(output);
+    workletNode.connect(output);
     if (pStats) {
-      baseUnderruns = pStats.underrunEvents;
+      baseUnderruns = Number.isFinite(pStats.underrunEvents) ? pStats.underrunEvents : 0;
       timer = setInterval(pollUnderruns, UNDERRUN_POLL_MS);
     }
     obs.event('audio.soundscape.start', {
@@ -189,10 +185,12 @@ export function startSoundscapeAudio(
     });
   })();
   ready.catch((err: unknown) => {
-    failed = true;
-    teardown(false);
-    obs.error(err, { where: 'audio.soundscape.start' });
-    rejectWaiting('soundscape audio failed to start');
+    if (!failed && !stopped) {
+      failed = true;
+      teardown(false);
+      obs.error(err, { where: 'audio.soundscape.start' });
+      rejectWaiting('soundscape audio failed to start');
+    }
   });
 
   return {

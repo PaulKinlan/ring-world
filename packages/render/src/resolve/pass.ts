@@ -478,18 +478,25 @@ export class ResolvePass implements RenderPass {
     if (useCompute) {
       const group = this.#computeGroupFor(device, ctx, t.views.motion, history, writeTex);
       const pass = ctx.encoder.beginComputePass(this.#csDesc);
-      pass.setPipeline(taa ? csResolve : csUpscale);
-      pass.setBindGroup(0, group);
-      pass.dispatchWorkgroups(Math.ceil(outW / WG_SIZE_X), Math.ceil(outH / WG_SIZE_Y));
-      pass.end();
+      try {
+        pass.setPipeline(taa ? csResolve : csUpscale);
+        pass.setBindGroup(0, group);
+        pass.dispatchWorkgroups(Math.ceil(outW / WG_SIZE_X), Math.ceil(outH / WG_SIZE_Y));
+      } finally {
+        pass.end();
+      }
     } else {
       const group = this.#groupFor(device, ctx, t.views.motion, history);
       this.#color.view = out;
       const pass = ctx.encoder.beginRenderPass(this.#desc);
-      pass.setPipeline(taa ? resolve : upscale);
-      pass.setBindGroup(0, group);
-      pass.draw(3);
-      pass.end();
+      try {
+        pass.setPipeline(taa ? resolve : upscale);
+        pass.setBindGroup(0, group);
+        pass.draw(3);
+      } finally {
+        pass.end();
+        this.#color.view = undefined as unknown as GPUTextureView;
+      }
     }
     if (taa) this.stats.resolved++;
     else this.stats.upscaled++;
@@ -546,7 +553,7 @@ export class ResolvePass implements RenderPass {
     ctx: FrameContext,
     motion: GPUTextureView | undefined,
     history: GPUTextureView | undefined,
-  ): { slot: Bound; motion: GPUTextureView; history: GPUTextureView } {
+  ): Bound {
     const blank = this.#blankView as GPUTextureView;
     const m = motion ?? blank;
     const h = history ?? blank;
@@ -560,7 +567,7 @@ export class ResolvePass implements RenderPass {
         b.uniforms === ctx.frameUniforms
       ) {
         b.used = this.#frame;
-        return { slot: b, motion: m, history: h };
+        return b;
       }
       if (b.used < oldest.used) oldest = b;
     }
@@ -573,7 +580,7 @@ export class ResolvePass implements RenderPass {
     oldest.csGroup = null;
     oldest.writeTex = null;
     oldest.used = this.#frame;
-    return { slot: oldest, motion: m, history: h };
+    return oldest;
   }
 
   #sharedEntries(
@@ -598,12 +605,16 @@ export class ResolvePass implements RenderPass {
     motion: GPUTextureView | undefined,
     history: GPUTextureView | undefined,
   ): GPUBindGroup {
-    const { slot, motion: m, history: h } = this.#acquireSlot(ctx, motion, history);
+    const slot = this.#acquireSlot(ctx, motion, history);
     if (slot.group) return slot.group;
     slot.group = device.createBindGroup({
       label: 'resolve',
       layout: this.#layout as GPUBindGroupLayout,
-      entries: this.#sharedEntries(ctx, m, h),
+      entries: this.#sharedEntries(
+        ctx,
+        slot.motion as GPUTextureView,
+        slot.history as GPUTextureView,
+      ),
     });
     this.stats.bindGroups++;
     return slot.group;
@@ -616,18 +627,23 @@ export class ResolvePass implements RenderPass {
     history: GPUTextureView | undefined,
     writeTex: GPUTexture,
   ): GPUBindGroup {
-    const { slot, motion: m, history: h } = this.#acquireSlot(ctx, motion, history);
+    const slot = this.#acquireSlot(ctx, motion, history);
     if (slot.csGroup && slot.writeTex === writeTex) return slot.csGroup;
-    slot.writeTex = writeTex;
-    const entries = this.#sharedEntries(ctx, m, h);
+    const entries = this.#sharedEntries(
+      ctx,
+      slot.motion as GPUTextureView,
+      slot.history as GPUTextureView,
+    );
     entries.push({ binding: 7, resource: writeTex.createView({ label: 'resolve history out' }) });
-    slot.csGroup = device.createBindGroup({
+    const nextGroup = device.createBindGroup({
       label: 'resolve compute',
       layout: this.#csLayout as GPUBindGroupLayout,
       entries,
     });
+    slot.csGroup = nextGroup;
+    slot.writeTex = writeTex;
     this.stats.bindGroups++;
-    return slot.csGroup;
+    return nextGroup;
   }
 }
 

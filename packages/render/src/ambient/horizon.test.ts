@@ -83,4 +83,28 @@ describe('terrain horizon occlusion (MAP_DERIVE 8-direction march)', () => {
     expect(bytes[32 * dstN + 32]).toBe(Math.round(centerF * 255));
     expect(bytes[32 * dstN + 32] ?? 255).toBeLessThan(bytes[0] ?? 0);
   });
+
+  it('clamps extreme and overflowing vertical slopes to full occlusion without dropping to 0 or NaN (#969)', () => {
+    const n = 5;
+    const c = 2;
+    // Extreme finite slope (>= 1.34e154) where maxSlope * maxSlope overflows to Infinity.
+    const steep = new Array<number>(n * n).fill(1e160);
+    steep[c * n + c] = 0;
+    const steepAo = sampleHorizonOcclusionAt(steep, n, n, c, c, 1);
+    expect(Number.isFinite(steepAo)).toBe(true);
+    expect(steepAo).toBe(0);
+
+    // Opposing extremes (hs = 1e308, h0 = -1e308) where (hs - h0) overflows to +Infinity.
+    const opposing = new Array<number>(n * n).fill(1e308);
+    opposing[c * n + c] = -1e308;
+    const opposingAo = sampleHorizonOcclusionAt(opposing, n, n, c, c, 1);
+    expect(Number.isFinite(opposingAo)).toBe(true);
+    expect(opposingAo).toBe(0);
+
+    const baked = bakeHorizonOcclusionCpu(opposing, n, n, 1);
+    for (let i = 0; i < baked.length; i++) {
+      expect(Number.isFinite(baked[i])).toBe(true);
+    }
+    expect(baked[c * n + c]).toBe(0);
+  });
 });

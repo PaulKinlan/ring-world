@@ -304,6 +304,9 @@ describe('DynamicResolution', () => {
     expect(() => new DynamicResolution({ ...HERO, step: Number.POSITIVE_INFINITY })).toThrow(
       RangeError,
     );
+    expect(() => new DynamicResolution({ min: 0.5, max: 1, budgetMs: 8, step: 1e-300 })).toThrow(
+      RangeError,
+    );
     expect(() => new DynamicResolution({ ...HERO, intervalFrames: Number.NaN })).toThrow(
       RangeError,
     );
@@ -331,5 +334,13 @@ describe('DynamicResolution', () => {
     const one = new DynamicResolution({ min: 1, max: 1, budgetMs: 8 });
     run(one, 500, load(0, 50, 0.1, 2));
     expect(one.scale).toBe(1);
+
+    // Non-finite or non-positive mutated budgetMs holds steady instead of oscillating (#1000).
+    const guarded = new DynamicResolution({ ...HERO, initial: 0.8 });
+    for (const badBudget of [Number.NaN, 0, -5, Number.POSITIVE_INFINITY]) {
+      guarded.budgetMs = badBudget;
+      run(guarded, 40, load(0, 20, 0.1, 1));
+      expect(guarded.scale).toBeCloseTo(0.8, 12);
+    }
   });
 });

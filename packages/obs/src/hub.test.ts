@@ -1,7 +1,7 @@
-import type { ObsContext, ObsPortMessage } from '@arcward/core';
+import type { ObsContext, ObsPortMessage, ObsRecord } from '@arcward/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { type Hub, startHub } from './hub.ts';
-import { initObs, nowEpoch, stopObs } from './recorder.ts';
+import { initObs, nowEpoch, obs, stopObs } from './recorder.ts';
 
 const ctx: ObsContext = {
   build: 'b',
@@ -304,6 +304,40 @@ describe('hub context', () => {
       ch1.port2.close();
       ch2.port1.close();
       ch2.port2.close();
+    }
+  });
+
+  it('enforces UTF-8 byte ceiling (and BigInt-safe serialization) when attaching crash replays (#1003)', () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      hub = startHub({
+        endpoint: '/_/obs',
+        ctx,
+        ports: [],
+        flushMs: 60000,
+        dev: false,
+        telemetry: true,
+        allowCrashReplayUpload: true,
+        observePage: false,
+        network: { fetch: () => Promise.resolve(new Response(null, { status: 204 })) },
+      });
+      const got: ObsRecord[] = [];
+      hub.addSink({ name: 'cap', write: (rs) => got.push(...rs) });
+      hub.setCrashReplayProvider(() => 'QUJDREVGR0hJ');
+
+      // 1,600 3-byte CJK chars = 4,800 UTF-8 bytes (> 4096 collector cap), though UTF-16 .length is only 1600.
+      obs.error(new Error('utf8-big'), { note: '界'.repeat(1600) });
+      // BigInt field inside r.d must not fail JSON serialization when attaching replay.
+      obs.error(new Error('bigint-err'), { seed: 42n });
+      hub.flush();
+
+      const errs = got.filter((r) => r.k === 'error');
+      const utf8Err = errs.find((r) => r.msg.includes('utf8-big'));
+      const bigErr = errs.find((r) => r.msg.includes('bigint-err'));
+      expect(utf8Err?.d?.replay).toBeUndefined();
+      expect(bigErr?.d?.replay).toBe('QUJDREVGR0hJ');
+    } finally {
+      errSpy.mockRestore();
     }
   });
 });

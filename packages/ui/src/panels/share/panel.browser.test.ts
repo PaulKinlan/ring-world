@@ -141,4 +141,38 @@ describe('share', () => {
     const field = shareEl.querySelector('input') as HTMLInputElement;
     expect(field.hidden).toBe(true);
   });
+
+  it('yields KeyB without calling preventDefault when signal-cairns panel or flag is active (#974)', () => {
+    const storeMap = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => storeMap.get(k) ?? null,
+      setItem: (k: string, v: string) => void storeMap.set(k, v),
+    };
+    const { panel } = mountFake({ storage });
+    const shareEl = panel('share');
+    const cairnsEl = panel('cairns');
+    const toggle = shareEl.querySelector<HTMLButtonElement>('.aw-bm-toggle');
+
+    // Dormant cairns panel (hidden): KeyB still saves a vista bookmark on default pages.
+    expect(cairnsEl.hidden).toBe(true);
+    const defaultEv = new KeyboardEvent('keydown', {
+      code: 'KeyB',
+      bubbles: true,
+      cancelable: true,
+    });
+    document.dispatchEvent(defaultEv);
+    expect(defaultEv.defaultPrevented).toBe(true);
+    expect(toggle?.textContent).toBe('Saved (1)');
+
+    // Active cairns panel (not hidden): share yields KeyB without calling preventDefault().
+    cairnsEl.hidden = false;
+    const cairnsEv = new KeyboardEvent('keydown', {
+      code: 'KeyB',
+      bubbles: true,
+      cancelable: true,
+    });
+    document.dispatchEvent(cairnsEv);
+    expect(cairnsEv.defaultPrevented).toBe(false);
+    expect(toggle?.textContent).toBe('Saved (1)');
+  });
 });

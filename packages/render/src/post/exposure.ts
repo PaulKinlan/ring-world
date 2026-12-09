@@ -274,7 +274,9 @@ export function isInsideStarDisc(
     return false;
   }
   const cosAngle =
-    (rayDir[0] * sunDir[0] + rayDir[1] * sunDir[1] + rayDir[2] * sunDir[2]) / (rLen * sLen);
+    (rayDir[0] / rLen) * (sunDir[0] / sLen) +
+    (rayDir[1] / rLen) * (sunDir[1] / sLen) +
+    (rayDir[2] / rLen) * (sunDir[2] / sLen);
   const safeScale = Number.isFinite(exclusionScale)
     ? Math.max(exclusionScale, 1)
     : DEFAULT_EXPOSURE_CONFIG.starExclusionScale;
@@ -317,30 +319,66 @@ export function buildLuminanceHistogram(
 }
 
 /** CPU reference reduction matching `csReduce` (exact overlap across `[lowPercentile, highPercentile]`). */
+const MIN_LOG2_CLAMP = -60;
+const MAX_LOG2_CLAMP = 60;
+const MIN_EXPOSURE_F32 = 1e-30;
+const MAX_EXPOSURE_F32 = 1e30;
+
+function clampPositiveExposure(value: number, fallback: number): number {
+  const safe = Number.isFinite(value) && value > 0 ? value : fallback;
+  return clamp(safe, MIN_EXPOSURE_F32, MAX_EXPOSURE_F32);
+}
+
+function resolveExposureBounds(
+  minLogRaw: number,
+  maxLogRaw: number,
+  minExpRaw: number | undefined,
+  maxExpRaw: number | undefined,
+  keyValue: number,
+): { minLog: number; maxLog: number; minExp: number; maxExp: number } {
+  const minLog = clamp(finiteOr(minLogRaw, -8), MIN_LOG2_CLAMP, MAX_LOG2_CLAMP - 1e-3);
+  const maxLog = clamp(
+    Math.max(finiteOr(maxLogRaw, 8), minLog + 1e-6),
+    minLog + 1e-6,
+    MAX_LOG2_CLAMP,
+  );
+  const derivedMinExp = clampPositiveExposure(keyValue / 2 ** maxLog, MIN_EXPOSURE_F32);
+  const derivedMaxExp = clampPositiveExposure(keyValue / 2 ** minLog, MAX_EXPOSURE_F32);
+  const rawMinExp =
+    minExpRaw !== undefined && Number.isFinite(minExpRaw) && minExpRaw > 0
+      ? clamp(minExpRaw, MIN_EXPOSURE_F32, MAX_EXPOSURE_F32)
+      : derivedMinExp;
+  const rawMaxExp =
+    maxExpRaw !== undefined && Number.isFinite(maxExpRaw) && maxExpRaw > 0
+      ? clamp(maxExpRaw, MIN_EXPOSURE_F32, MAX_EXPOSURE_F32)
+      : derivedMaxExp;
+  return {
+    minLog,
+    maxLog,
+    minExp: Math.min(rawMinExp, rawMaxExp),
+    maxExp: Math.max(rawMinExp, rawMaxExp),
+  };
+}
+
 export function computeHistogramTarget(
   bins: ArrayLike<number>,
   config: ExposureEvalConfig,
 ): HistogramTargetResult {
-  const minLog = finiteOr(config.minLog2Lum, -8);
-  const maxLog = Math.max(finiteOr(config.maxLog2Lum, 8), minLog + 1e-6);
   const keyValue =
     Number.isFinite(config.keyValue) && config.keyValue > 0
       ? config.keyValue
       : DEFAULT_EXPOSURE_CONFIG.keyValue;
-  const rawMinExp =
-    Number.isFinite(config.minExposure) && config.minExposure > 0
-      ? config.minExposure
-      : keyValue / 2 ** maxLog;
-  const rawMaxExp =
-    Number.isFinite(config.maxExposure) && config.maxExposure > 0
-      ? config.maxExposure
-      : keyValue / 2 ** minLog;
-  const minExp = Math.min(rawMinExp, rawMaxExp);
-  const maxExp = Math.max(rawMinExp, rawMaxExp);
-  const defaultExp =
-    Number.isFinite(config.defaultExposure) && config.defaultExposure > 0
-      ? config.defaultExposure
-      : DEFAULT_EXPOSURE_CONFIG.defaultExposure;
+  const { minLog, maxLog, minExp, maxExp } = resolveExposureBounds(
+    config.minLog2Lum,
+    config.maxLog2Lum,
+    config.minExposure,
+    config.maxExposure,
+    keyValue,
+  );
+  const defaultExp = clampPositiveExposure(
+    config.defaultExposure,
+    DEFAULT_EXPOSURE_CONFIG.defaultExposure,
+  );
   const lowPct = clamp(finiteOr(config.lowPercentile, DEFAULT_EXPOSURE_CONFIG.lowPercentile), 0, 1);
   const highPct = clamp(
     Math.max(finiteOr(config.highPercentile, DEFAULT_EXPOSURE_CONFIG.highPercentile), lowPct),
@@ -348,12 +386,16 @@ export function computeHistogramTarget(
     1,
   );
 
-  let totalCount = 0;
+  let maxBin = 0;
+  let rawTotal = 0;
   for (let i = 0; i < HISTOGRAM_BINS; i++) {
     const raw = bins[i] ?? 0;
-    if (Number.isFinite(raw) && raw > 0) totalCount += raw;
+    if (Number.isFinite(raw) && raw > 0) {
+      if (raw > maxBin) maxBin = raw;
+      rawTotal += raw;
+    }
   }
-  if (totalCount <= 0) {
+  if (maxBin <= 0) {
     const targetExposure = clamp(defaultExp, minExp, maxExp);
     const avgLuminance = keyValue / Math.max(targetExposure, 1e-6);
     return {
@@ -365,23 +407,36 @@ export function computeHistogramTarget(
     };
   }
 
-  const loCount = totalCount * lowPct;
-  const hiCount = totalCount * highPct;
+  // Scale down huge finite bin counts so cumulative sums and percentile overlaps never overflow to Infinity - Infinity.
+  const invScale = Number.isFinite(rawTotal) ? 1 : 1 / maxBin;
+  let scaledTotal = 0;
+  if (invScale === 1) {
+    scaledTotal = rawTotal;
+  } else {
+    for (let i = 0; i < HISTOGRAM_BINS; i++) {
+      const raw = bins[i] ?? 0;
+      if (Number.isFinite(raw) && raw > 0) scaledTotal += raw * invScale;
+    }
+  }
+  const totalCount = Number.isFinite(rawTotal) ? rawTotal : Number.MAX_VALUE;
+
+  const loCount = scaledTotal * lowPct;
+  const hiCount = scaledTotal * highPct;
   let accum = 0;
   let weightedLog2 = 0;
-  let usedCount = 0;
+  let scaledUsed = 0;
   for (let i = 0; i < HISTOGRAM_BINS; i++) {
     const raw = bins[i] ?? 0;
-    const c = Number.isFinite(raw) && raw > 0 ? raw : 0;
+    const c = Number.isFinite(raw) && raw > 0 ? raw * invScale : 0;
     const next = accum + c;
     const overlap = Math.max(0, Math.min(next, hiCount) - Math.max(accum, loCount));
     if (overlap > 0) {
       weightedLog2 += binCenterLog2(i, minLog, maxLog) * overlap;
-      usedCount += overlap;
+      scaledUsed += overlap;
     }
     accum = next;
   }
-  if (usedCount <= 0) {
+  if (scaledUsed <= 0) {
     const targetExposure = clamp(defaultExp, minExp, maxExp);
     const avgLuminance = keyValue / Math.max(targetExposure, 1e-6);
     return {
@@ -392,7 +447,8 @@ export function computeHistogramTarget(
       usedCount: 0,
     };
   }
-  const avgLog2Lum = weightedLog2 / usedCount;
+  const usedCount = invScale === 1 ? scaledUsed : Math.min(scaledUsed * maxBin, Number.MAX_VALUE);
+  const avgLog2Lum = weightedLog2 / scaledUsed;
   const avgLuminance = 2 ** avgLog2Lum;
   const targetExposure = clamp(keyValue / Math.max(avgLuminance, 1e-6), minExp, maxExp);
   return { targetExposure, avgLuminance, avgLog2Lum, totalCount, usedCount };
@@ -566,13 +622,23 @@ export class ExposureStage {
     const width = Number.isFinite(opts.width) ? Math.max(1, Math.floor(opts.width)) : 1;
     const height = Number.isFinite(opts.height) ? Math.max(1, Math.floor(opts.height)) : 1;
     const stride = Number.isFinite(opts.stride) ? Math.max(1, Math.floor(opts.stride)) : 1;
-    const minLog2Lum = finiteOr(opts.range.minLog2Lum, -8);
-    const maxLog2Lum = Math.max(finiteOr(opts.range.maxLog2Lum, 8), minLog2Lum + 1e-6);
-    const invRange = 1 / Math.max(maxLog2Lum - minLog2Lum, 1e-6);
     const keyValue =
       Number.isFinite(cfg.keyValue) && cfg.keyValue > 0
         ? cfg.keyValue
         : DEFAULT_EXPOSURE_CONFIG.keyValue;
+    const {
+      minLog: minLog2Lum,
+      maxLog: maxLog2Lum,
+      minExp: minExposure,
+      maxExp: maxExposure,
+    } = resolveExposureBounds(
+      opts.range.minLog2Lum,
+      opts.range.maxLog2Lum,
+      opts.range.minExposure,
+      opts.range.maxExposure,
+      keyValue,
+    );
+    const invRange = 1 / Math.max(maxLog2Lum - minLog2Lum, 1e-6);
     const lowPct = clamp(finiteOr(cfg.lowPercentile, DEFAULT_EXPOSURE_CONFIG.lowPercentile), 0, 1);
     const highPct = clamp(
       Math.max(finiteOr(cfg.highPercentile, DEFAULT_EXPOSURE_CONFIG.highPercentile), lowPct),
@@ -585,20 +651,10 @@ export class ExposureStage {
       finiteOr(cfg.adaptDownTauS, DEFAULT_EXPOSURE_CONFIG.adaptDownTauS),
     );
     const dtS = Number.isFinite(opts.dtS) ? Math.max(0, opts.dtS) : 0;
-    const rawMinExp =
-      Number.isFinite(opts.range.minExposure) && opts.range.minExposure > 0
-        ? opts.range.minExposure
-        : keyValue / 2 ** maxLog2Lum;
-    const rawMaxExp =
-      Number.isFinite(opts.range.maxExposure) && opts.range.maxExposure > 0
-        ? opts.range.maxExposure
-        : keyValue / 2 ** minLog2Lum;
-    const minExposure = Math.min(rawMinExp, rawMaxExp);
-    const maxExposure = Math.max(rawMinExp, rawMaxExp);
-    const defaultExposure =
-      Number.isFinite(cfg.defaultExposure) && cfg.defaultExposure > 0
-        ? cfg.defaultExposure
-        : DEFAULT_EXPOSURE_CONFIG.defaultExposure;
+    const defaultExposure = clampPositiveExposure(
+      cfg.defaultExposure,
+      DEFAULT_EXPOSURE_CONFIG.defaultExposure,
+    );
     const starAngularRadiusRad =
       Number.isFinite(opts.starAngularRadiusRad) && opts.starAngularRadiusRad > 0
         ? opts.starAngularRadiusRad

@@ -6,6 +6,7 @@ import {
   MAX_VISIBLE_CAIRN_MARKERS,
   SIGNAL_CAIRNS_ACTION_EVENT,
   SIGNAL_CAIRNS_EVENT,
+  SIGNAL_CAIRNS_READY_EVENT,
   type SignalCairnsActionDetail,
   type SignalCairnsPanelDetail,
   type UiCairnItem,
@@ -353,5 +354,33 @@ describe('ui/panels/cairns (Chromium)', () => {
     console.log(`[sim-signal-cairns-ui] panelUpdate=${avgMs.toFixed(4)} ms (budget 0.200 ms)`);
     // Real budget: < 0.2 ms; CI guard at 10x = 2.0 ms per AGENTS.md rule 9.
     expect(avgMs).toBeLessThan(2.0);
+  });
+
+  it('dispatches SIGNAL_CAIRNS_READY_EVENT on mount and applies an immediate replay event (#959)', () => {
+    let readyCount = 0;
+    const onReady = () => {
+      readyCount++;
+      dispatchCairns({
+        active: true,
+        cairns: [],
+        counts: { trail: 1, maxTrail: 64, beacon: 0, maxBeacon: 16 },
+        arrivalPreview: { kind: 'trail', label: 'Here · Overlook · Nearby · [Compass]' },
+      });
+    };
+    document.addEventListener(SIGNAL_CAIRNS_READY_EVENT, onReady);
+    try {
+      const { root } = mountTestUi();
+      expect(readyCount).toBe(1);
+      const section = root.querySelector<HTMLElement>('[data-panel="cairns"]');
+      expect(section?.hidden).toBe(false);
+      expect(root.querySelector<HTMLButtonElement>('.aw-cairn-open-btn')?.textContent).toContain(
+        'Place Cairn',
+      );
+      expect(root.querySelector<HTMLElement>('.aw-cairn-arrival')?.textContent).toContain(
+        'Here · Overlook · Nearby · [Compass]',
+      );
+    } finally {
+      document.removeEventListener(SIGNAL_CAIRNS_READY_EVENT, onReady);
+    }
   });
 });
