@@ -545,6 +545,28 @@ describe('GroundCoverPass, TreePass, and ImpostorAtlas GPU lifecycle guards', ()
       expect(sharedCalls).toContain('draw');
       expect(sharedCalls).not.toContain('end');
 
+      // 1b. Under TAA dynamic resolution, coalesced sharedColorPass viewport/scissor must use
+      //     internal target dimensions (`targets.internalWidth/Height`) rather than output size.
+      sharedCalls.length = 0;
+      const dynresCtx = makeCtx({
+        frameSeq: 17,
+        width: 1920,
+        height: 1080,
+        prepassRan: true,
+        targets: {
+          internalWidth: 960,
+          internalHeight: 540,
+        } as unknown as HifiFrameContext['targets'],
+        sharedColorPass: { encoder: sharedEncoder, hasDepth: true },
+      });
+      pass.preparePrepass(dynresCtx);
+      pass.encode(dynresCtx);
+      expect(openedDescs).toHaveLength(0);
+      expect(sharedCalls[0]).toBe('vp:0,0,960,540');
+      expect(sharedCalls[1]).toBe('sc:0,0,960,540');
+      expect(sharedCalls).toContain('draw');
+      expect(sharedCalls).not.toContain('end');
+
       // 2. Without preparePrepass (`reused === false`), compute culling runs on `ctx.encoder`,
       //    so encode must open a standalone depthReadOnly pass even if sharedColorPass was set.
       const unPreparedCtx = makeCtx({
@@ -673,6 +695,146 @@ describe('GroundCoverPass, TreePass, and ImpostorAtlas GPU lifecycle guards', ()
       expect(poolBuffers[3]?.destroyed).toBe(false);
       pass.destroy();
       expect(poolBuffers.every((b) => b.destroyed)).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('closes compute and impostor bake passes via try/finally and clears bake attachment views (#1452)', async () => {
+    stubGpuGlobals();
+    try {
+      const mock = makeMockDevice();
+      const ring = debugRing();
+      const rk = computeRingKey(ring);
+      const pass = new TreePass({ initialQuality: 'high', ringKey: rk });
+      await pass.init(mock.device, ring);
+
+      const mesh = generateSyntheticTreeMesh(1n, 0, 0);
+      expect(pass.preloadMesh(mesh)).toBe(true);
+      const instances = new Float32Array(PLANT_INSTANCE_FLOATS);
+      instances[PLANT_FIELD.ds] = 16;
+      instances[PLANT_FIELD.du] = 16;
+      instances[PLANT_FIELD.h] = 0;
+      instances[PLANT_FIELD.yaw] = 0;
+      instances[PLANT_FIELD.scale] = 1;
+      instances[PLANT_FIELD.species] = 0;
+      instances[PLANT_FIELD.variant] = 0;
+      instances[PLANT_FIELD.tint] = 0.5;
+      expect(
+        pass.preloadTile({
+          key: { level: PLANT_TILE_LEVEL, ts: 0, tu: 0 },
+          ringKey: rk,
+          count: 1,
+          instances,
+        }),
+      ).toBe(true);
+
+      let computeBegins = 0;
+      let computeEnds = 0;
+      let bakeDescs: GPURenderPassDescriptor[] = [];
+      let bakeEnds = 0;
+      let throwInCompute = false;
+      let throwInBake = false;
+
+      const makeEncoder = (): GPUCommandEncoder =>
+        ({
+          beginComputePass: () => {
+            computeBegins++;
+            return {
+              setPipeline() {},
+              setBindGroup() {},
+              dispatchWorkgroups() {
+                if (throwInCompute) throw new Error('simulated compute throw');
+              },
+              end() {
+                computeEnds++;
+              },
+            };
+          },
+          beginRenderPass: (desc: GPURenderPassDescriptor) => {
+            bakeDescs.push(desc);
+            return {
+              setViewport() {},
+              setScissorRect() {},
+              setBindGroup() {},
+              setPipeline() {},
+              setVertexBuffer() {},
+              setIndexBuffer() {},
+              drawIndexed() {
+                if (throwInBake) throw new Error('simulated bake throw');
+              },
+              drawIndexedIndirect() {},
+              drawIndirect() {},
+              end() {
+                bakeEnds++;
+              },
+            };
+          },
+          copyBufferToBuffer() {},
+          copyTextureToTexture() {},
+          clearBuffer() {},
+        }) as unknown as GPUCommandEncoder;
+
+      const makeCtx = (frameSeq: number): HifiFrameContext =>
+        ({
+          device: mock.device,
+          encoder: makeEncoder(),
+          colorView: {} as GPUTextureView,
+          depthView: {} as GPUTextureView,
+          frameUniforms: {} as GPUBuffer,
+          ring,
+          quality: 'high',
+          width: 1280,
+          height: 720,
+          timeS: frameSeq,
+          frameSeq,
+          view: { ...emptyViewState(), ts0: 0, s: 2, u: 24, h: 12, yaw: 0, pitch: 0, fovRad: 1.2 },
+          origin: { absS: 2, u: 24, h: 12 },
+        }) as unknown as HifiFrameContext;
+
+      // 1. Impostor bake pass closes via finally and clears color attachment views even when drawIndexed throws.
+      throwInBake = true;
+      expect(() => pass.preparePrepass(makeCtx(1))).toThrow(/simulated bake throw/);
+      expect(bakeDescs.length).toBe(1);
+      expect(bakeEnds).toBe(1);
+      const bakeAtts = Array.from(bakeDescs[0]?.colorAttachments ?? []);
+      expect(bakeAtts[0]?.view).toBeUndefined();
+      expect(bakeAtts[1]?.view).toBeUndefined();
+
+      // 2. Normal bake also clears attachment views, while TreePass.#prepareCull closes its compute pass on throw.
+      throwInBake = false;
+      bakeDescs = [];
+      bakeEnds = 0;
+      throwInCompute = true;
+      expect(() => pass.preparePrepass(makeCtx(2))).toThrow(/simulated compute throw/);
+      expect(bakeDescs.length).toBeGreaterThanOrEqual(1);
+      expect(bakeEnds).toBe(bakeDescs.length);
+      const okAtts = Array.from(bakeDescs[0]?.colorAttachments ?? []);
+      expect(okAtts[0]?.view).toBeUndefined();
+      expect(okAtts[1]?.view).toBeUndefined();
+      expect(computeBegins).toBe(1);
+      expect(computeEnds).toBe(1);
+
+      // 3. TreeShadowCaster.prepareShadow closes its compute pass via finally when dispatchWorkgroups throws.
+      const casters = shadowCasters(mock.device);
+      expect(casters.length).toBeGreaterThan(0);
+      const caster = casters[0];
+      expect(caster?.prepareShadow).toBeTypeOf('function');
+      const prevBegins = computeBegins;
+      const prevEnds = computeEnds;
+      const cascades = {
+        count: 1,
+        sun: new Float32Array([0, 0.5, 0.866]),
+        sphere: new Float32Array([0, 0, 0, 200]),
+        texelM: new Float32Array([0.5]),
+      };
+      expect(() => caster?.prepareShadow?.(makeCtx(3), cascades as never)).toThrow(
+        /simulated compute throw/,
+      );
+      expect(computeBegins).toBe(prevBegins + 1);
+      expect(computeEnds).toBe(prevEnds + 1);
+
+      pass.destroy();
     } finally {
       vi.unstubAllGlobals();
     }
