@@ -88,9 +88,21 @@ export function setWorldMarkingSpawnAnchor(world: World, pos: RingPos | null): v
       : null;
 }
 
+function clearMarkingsRuntime(rt: MarkingsRuntime): void {
+  rt.log = null;
+  rt.lastRing = null;
+  rt.spawnAnchor = null;
+  rt.lastPlaceTick = Number.NEGATIVE_INFINITY;
+}
+
 /** Returns the active ring's `RingMarkingLog`, or `null` when disabled or no ring is loaded. */
 export function getWorldMarkingLog(world: World): RingMarkingLog | null {
-  if (!markingsEnabled(world) || !world.ring) return null;
+  if (!world.ring) {
+    const rt = runtimes.get(world);
+    if (rt && (rt.log || rt.lastRing || rt.spawnAnchor)) clearMarkingsRuntime(rt);
+    return null;
+  }
+  if (!markingsEnabled(world)) return null;
   return activeLog(getOrCreateRuntime(world), world.ring);
 }
 
@@ -199,8 +211,13 @@ export function importWorldMarkingSnapshot(world: World, snapshot: unknown): boo
  * Strictly O(1) zero-allocation no-op when disabled, empty, or on the same active ring.
  */
 export function stepMarkings(world: World): void {
-  if (!markingsEnabled(world) || !world.ring) return;
   const rt = runtimes.get(world);
+  if (!markingsEnabled(world) || !world.ring) {
+    if (rt && (rt.log || rt.lastRing || rt.spawnAnchor)) {
+      clearMarkingsRuntime(rt);
+    }
+    return;
+  }
   if (!rt?.log) return;
   if (rt.lastRing !== world.ring) {
     activeLog(rt, world.ring);
