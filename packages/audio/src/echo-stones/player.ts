@@ -277,6 +277,7 @@ export function createEchoStonePlayer(
   const teardownWorklet = (sendStop: boolean): void => {
     pending.length = 0;
     pendingInitialTrigger = null;
+    hasSentSpatial = false;
     const current = node;
     node = null;
     workletLoading = false;
@@ -459,6 +460,7 @@ export function createEchoStonePlayer(
         });
       }
     } catch (err) {
+      stopFallbackSource();
       obs.error(err, { where: 'audio.echo_stones.fallback' });
     }
   };
@@ -630,10 +632,15 @@ export function createEchoStonePlayer(
       if (disposed) return;
       masterVolume = clampFinite(v, 0, 2, 0);
       if (output && audioCtx && audioCtx.state !== 'closed') {
+        const t = Number.isFinite(audioCtx.currentTime) ? audioCtx.currentTime : 0;
         try {
-          output.gain.setTargetAtTime(masterVolume, audioCtx.currentTime, 0.05);
+          output.gain.setTargetAtTime(masterVolume, t, 0.05);
         } catch {
-          // Ignore closed or immutable AudioParam errors.
+          try {
+            output.gain.value = masterVolume;
+          } catch {
+            // Ignore closed or immutable AudioParam errors.
+          }
         }
       }
     },
