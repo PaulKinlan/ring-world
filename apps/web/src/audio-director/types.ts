@@ -21,6 +21,7 @@ import {
   type CylinderResonanceTargets,
   computeBiomeAmbienceTargets,
   computeCylinderResonanceTargets,
+  computeVolcanicGeothermalTargets,
   computeWaterAcousticsTargets,
   type HabitatAcousticsHandle,
   type HabitatBiomeKind,
@@ -33,6 +34,11 @@ import {
   type TraversalAudioHandle,
   type TraversalMode,
   type TraversalSurface,
+  VOLCANIC_GEOTHERMAL_VACUUM_DENSITY,
+  type VolcanicGeothermalBiomeMode,
+  type VolcanicGeothermalHandle,
+  type VolcanicGeothermalSample,
+  type VolcanicGeothermalTargets,
   WATER_ACOUSTICS_SUBMERGED_ALT_M,
   WATER_ACOUSTICS_VACUUM_DENSITY,
   type WaterAcousticsHandle,
@@ -82,6 +88,9 @@ export const AUDIO_DIRECTOR_WATER_BASE_GAIN = 0.72;
 
 /** Default base gain for `cylinder-resonance` (O'Neill Coriolis hull bed, Option B glass shimmer & axial cavern air). */
 export const AUDIO_DIRECTOR_CYLINDER_BASE_GAIN = 0.68;
+
+/** Default base gain for `volcanic-geothermal` (fumarole steam vents, hydrothermal spring bubbles & caldera sub-tremor). */
+export const AUDIO_DIRECTOR_VOLCANIC_BASE_GAIN = 0.68;
 
 /** Minimum cooldown (ms) between automatic coupled-storm thunder claps. */
 export const AUDIO_DIRECTOR_THUNDER_COOLDOWN_MS = 12_000;
@@ -182,6 +191,17 @@ export interface AudioDirectorCylinderStatus {
   readonly airDensity: number;
 }
 
+/** Live status snapshot for the `volcanic-geothermal` AudioWorklet bridge. */
+export interface AudioDirectorVolcanicStatus {
+  readonly active: boolean;
+  readonly biomeMode: VolcanicGeothermalBiomeMode;
+  readonly fumaroleSteam: number;
+  readonly springBubbles: number;
+  readonly calderaTremor: number;
+  readonly inOptionBWindow: boolean;
+  readonly airDensity: number;
+}
+
 /** Read-only status snapshot exposed on `AudioDirectorController.getStatus()` and status events. */
 export interface AudioDirectorStatus {
   readonly active: boolean;
@@ -202,6 +222,7 @@ export interface AudioDirectorStatus {
   readonly beacons: AudioDirectorBeaconStatus;
   readonly water: AudioDirectorWaterStatus;
   readonly cylinder: AudioDirectorCylinderStatus;
+  readonly volcanic: AudioDirectorVolcanicStatus;
 }
 
 /** Public handle returned by `attachAudioDirector()` and registered on `window.__arcwardAudioDirector`. */
@@ -215,6 +236,7 @@ export interface AudioDirectorController {
   readonly beacons: BeaconChimesHandle | null;
   readonly water: WaterAcousticsHandle | null;
   readonly cylinder: CylinderResonanceHandle | null;
+  readonly volcanic: VolcanicGeothermalHandle | null;
   readonly muted: boolean;
   readonly unlocked: boolean;
   getStatus(): AudioDirectorStatus;
@@ -975,6 +997,120 @@ export function resolveAudioDirectorCylinderStatus(
     axialCavernAir: t.axialCavernAir,
     inOptionBWindow: t.inOptionBWindow,
     axialRatio: t.axialRatio,
+    airDensity: sample.airDensity,
+  };
+}
+
+export interface BuildVolcanicGeothermalInput {
+  readonly spec: RingSpec | null | undefined;
+  readonly pos: RingPos | null | undefined;
+  readonly altitudeM: number;
+  readonly groundH: number;
+  readonly windIntensity: number;
+  readonly stormIntensity: number;
+  readonly gain: number;
+  readonly reducedMotion: boolean;
+  readonly monoAudio: boolean;
+}
+
+/**
+ * Maps live RingSpec, generator ID (`volcanic-caldera-v1` caldera-rich, `basalt-columns-v1` &
+ * `canyon-rift-v1` selective fissure vents, all other non-volcanic generators cleanly silent),
+ * altitude/ground height, wind/storm energy, Option B even/odd window suppression, vacuum/wrecked
+ * silence, and a11y mix into a `VolcanicGeothermalSample`.
+ */
+export function buildVolcanicGeothermalSample(
+  input: BuildVolcanicGeothermalInput,
+): VolcanicGeothermalSample {
+  const spec = input.spec;
+  const rawGen = (spec as { generator?: unknown } | null | undefined)?.generator;
+  const generatorId = typeof rawGen === 'string' && rawGen.length > 0 ? rawGen : 'ring-v1';
+  const altitudeM = Number.isFinite(input.altitudeM) ? input.altitudeM : 12;
+  const groundH = Number.isFinite(input.groundH) ? input.groundH : 10;
+  const rawDensity = spec?.atmosphere?.density;
+  const airDensity =
+    typeof rawDensity === 'number' && Number.isFinite(rawDensity)
+      ? Math.max(0, Math.min(4, rawDensity))
+      : 1;
+  const safeAirDensity = airDensity <= VOLCANIC_GEOTHERMAL_VACUUM_DENSITY ? 0 : airDensity;
+  const ends: 'rim' | 'caps' = spec?.ends === 'caps' ? 'caps' : 'rim';
+  const bands =
+    typeof spec?.bands === 'number' && Number.isFinite(spec.bands) && spec.bands >= 0
+      ? Math.min(24, Math.floor(spec.bands))
+      : 0;
+  const circ =
+    typeof spec?.circumferenceM === 'number' &&
+    Number.isFinite(spec.circumferenceM) &&
+    spec.circumferenceM > 0
+      ? spec.circumferenceM
+      : 0;
+  const rawS = input.pos ? absS(input.pos) : 0;
+  const sNorm = circ > 0 && Number.isFinite(rawS) ? (((rawS % circ) + circ) % circ) / circ : 0;
+  const inOptionBWindow = isPoseInOptionBWindow(spec, input.pos);
+  const wrecked = spec?.condition === 'wrecked';
+  const oceanFraction =
+    typeof spec?.oceanFraction === 'number' && Number.isFinite(spec.oceanFraction)
+      ? clamp01(spec.oceanFraction)
+      : 0.4;
+  const submerged =
+    safeAirDensity > 0 &&
+    !inOptionBWindow &&
+    oceanFraction > 0.02 &&
+    altitudeM < WATER_ACOUSTICS_SUBMERGED_ALT_M;
+
+  const wind = clamp01(input.windIntensity);
+  const storm = clamp01(input.stormIntensity);
+  let ventProximity = 0;
+  let springProximity = 0;
+  let calderaActivity = 0;
+  if (safeAirDensity > 0 && !wrecked && !inOptionBWindow && !submerged) {
+    if (generatorId === 'volcanic-caldera-v1') {
+      ventProximity = clamp01(0.72 + 0.16 * wind + 0.12 * storm);
+      springProximity = groundH <= 90 ? 0.64 : 0.25;
+      calderaActivity = clamp01(0.75 + 0.15 * storm);
+    } else if (generatorId === 'basalt-columns-v1' || generatorId === 'canyon-rift-v1') {
+      ventProximity = clamp01(0.42 + 0.12 * wind);
+      springProximity = groundH <= 60 ? 0.35 : 0.1;
+      calderaActivity = 0.38;
+    }
+  }
+
+  return {
+    generatorId,
+    altitudeM,
+    groundH,
+    submerged,
+    oceanFraction,
+    ventProximity,
+    springProximity,
+    calderaActivity,
+    airDensity: safeAirDensity,
+    ends,
+    bands,
+    sNorm,
+    inOptionBWindow,
+    wrecked,
+    gain: Number.isFinite(input.gain) ? Math.max(0, Math.min(2, input.gain)) : 0,
+    reducedMotion: Boolean(input.reducedMotion),
+    monoAudio: Boolean(input.monoAudio),
+    seed: ringSpecSeedUint32(spec, 0x7a1c_e04d),
+  };
+}
+
+/** Resolves live `AudioDirectorVolcanicStatus` from a `VolcanicGeothermalSample` and active flag. */
+export function resolveAudioDirectorVolcanicStatus(
+  active: boolean,
+  sample: Readonly<VolcanicGeothermalSample>,
+  precomputed?: Readonly<VolcanicGeothermalTargets> | null,
+): AudioDirectorVolcanicStatus {
+  const t = precomputed ?? computeVolcanicGeothermalTargets(sample);
+  return {
+    active,
+    biomeMode: t.biomeMode,
+    fumaroleSteam: t.fumaroleSteam,
+    springBubbles: t.springBubbles,
+    calderaTremor: t.calderaTremor,
+    inOptionBWindow: t.inOptionBWindow,
     airDensity: sample.airDensity,
   };
 }
