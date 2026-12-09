@@ -382,6 +382,12 @@ interface CairnMarkerSlot {
   lastOpacity: string;
   halfW: number;
   halfH: number;
+  projX: number;
+  projY: number;
+  projDeg: number;
+  projOff: boolean;
+  sizeDirty: boolean;
+  visibleThisFrame: boolean;
 }
 
 const DEFAULT_COUNTS: SignalCairnsCounts = {
@@ -574,6 +580,9 @@ const panel: Panel = {
       const radiusM = state.ring.radiusM;
       const circumferenceM = state.ring.circumferenceM;
 
+      // Pass 1 (write-only): project every cairn and update visibility/text/attrs without
+      // reading layout geometry so dirty markers incur at most one batched reflow (#1182).
+      let anySizeDirty = false;
       for (let i = 0; i < count; i++) {
         const item = cairns[i];
         const slot = slots[i];
@@ -594,10 +603,17 @@ const panel: Panel = {
         ) {
           slot.button.hidden = true;
           slot.cairnId = '';
+          slot.visibleThisFrame = false;
+          slot.sizeDirty = false;
           continue;
         }
         const wasHidden = slot.button.hidden;
         slot.button.hidden = false;
+        slot.visibleThisFrame = true;
+        slot.projX = projScratch.x;
+        slot.projY = projScratch.y;
+        slot.projDeg = projScratch.arrowDeg;
+        slot.projOff = projScratch.offScreen;
         slot.cairnId = item.id;
         setAttr(slot.button, 'data-cairn-id', item.id);
         if (item.kind !== slot.lastKind) {
@@ -610,7 +626,7 @@ const panel: Panel = {
           slot.button.style.opacity = opacity;
         }
         const distText = formatLength(projScratch.distanceM);
-        let sizeDirty = wasHidden || slot.halfW === 0;
+        let sizeDirty = Boolean(wasHidden) || slot.halfW === 0;
         if (item.label !== slot.lastLabel) {
           slot.lastLabel = item.label;
           setText(slot.label, item.label);
@@ -633,27 +649,8 @@ const panel: Panel = {
           slot.arrow.toggleAttribute('hidden', !projScratch.offScreen);
           sizeDirty = true;
         }
-        if (sizeDirty) {
-          slot.halfW = slot.button.offsetWidth * 0.5;
-          slot.halfH = slot.button.offsetHeight * 0.5;
-        }
-        const padX = Math.max(12, slot.halfW + 12);
-        const padY = Math.max(12, slot.halfH + 12);
-        const drawX =
-          width > padX * 2 ? Math.max(padX, Math.min(width - padX, projScratch.x)) : width * 0.5;
-        const drawY =
-          height > padY * 2 ? Math.max(padY, Math.min(height - padY, projScratch.y)) : height * 0.5;
-        if (projScratch.offScreen && !(Math.abs(projScratch.arrowDeg - slot.lastDeg) < 0.5)) {
-          slot.lastDeg = projScratch.arrowDeg;
-          slot.arrow.style.transform = `rotate(${projScratch.arrowDeg.toFixed(1)}deg)`;
-        }
-        if (!(Math.abs(drawX - slot.lastX) < 0.25) || !(Math.abs(drawY - slot.lastY) < 0.25)) {
-          slot.lastX = drawX;
-          slot.lastY = drawY;
-          slot.button.dataset.x = drawX.toFixed(1);
-          slot.button.dataset.y = drawY.toFixed(1);
-          slot.button.style.transform = `translate3d(${drawX.toFixed(1)}px, ${drawY.toFixed(1)}px, 0) translate(-50%, -50%)`;
-        }
+        slot.sizeDirty = sizeDirty;
+        if (sizeDirty) anySizeDirty = true;
       }
 
       for (let i = count; i < slots.length; i++) {
@@ -661,6 +658,42 @@ const panel: Panel = {
         if (slot) {
           slot.button.hidden = true;
           slot.cairnId = '';
+          slot.visibleThisFrame = false;
+          slot.sizeDirty = false;
+        }
+      }
+
+      // Pass 2 (read-only): measure dirty marker dimensions in a single batched pass.
+      if (anySizeDirty) {
+        for (let i = 0; i < count; i++) {
+          const slot = slots[i];
+          if (!slot?.visibleThisFrame || !slot.sizeDirty) continue;
+          slot.halfW = slot.button.offsetWidth * 0.5;
+          slot.halfH = slot.button.offsetHeight * 0.5;
+          slot.sizeDirty = false;
+        }
+      }
+
+      // Pass 3 (write-only): apply clamped screen transforms without reading layout.
+      for (let i = 0; i < count; i++) {
+        const slot = slots[i];
+        if (!slot?.visibleThisFrame) continue;
+        const padX = Math.max(12, slot.halfW + 12);
+        const padY = Math.max(12, slot.halfH + 12);
+        const drawX =
+          width > padX * 2 ? Math.max(padX, Math.min(width - padX, slot.projX)) : width * 0.5;
+        const drawY =
+          height > padY * 2 ? Math.max(padY, Math.min(height - padY, slot.projY)) : height * 0.5;
+        if (slot.projOff && !(Math.abs(slot.projDeg - slot.lastDeg) < 0.5)) {
+          slot.lastDeg = slot.projDeg;
+          slot.arrow.style.transform = `rotate(${slot.projDeg.toFixed(1)}deg)`;
+        }
+        if (!(Math.abs(drawX - slot.lastX) < 0.25) || !(Math.abs(drawY - slot.lastY) < 0.25)) {
+          slot.lastX = drawX;
+          slot.lastY = drawY;
+          slot.button.dataset.x = drawX.toFixed(1);
+          slot.button.dataset.y = drawY.toFixed(1);
+          slot.button.style.transform = `translate3d(${drawX.toFixed(1)}px, ${drawY.toFixed(1)}px, 0) translate(-50%, -50%)`;
         }
       }
     };
@@ -734,6 +767,12 @@ const panel: Panel = {
           lastOpacity: '',
           halfW: 0,
           halfH: 0,
+          projX: 0,
+          projY: 0,
+          projDeg: 0,
+          projOff: false,
+          sizeDirty: false,
+          visibleThisFrame: false,
         };
         button.addEventListener('click', () => {
           if (!slot.cairnId) return;

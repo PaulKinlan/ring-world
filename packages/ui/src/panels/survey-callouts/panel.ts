@@ -273,6 +273,8 @@ interface CalloutSlot {
   lastDeg: number;
   halfW: number;
   halfH: number;
+  sizeDirty: boolean;
+  visibleThisFrame: boolean;
 }
 
 function isDatasetEnabled(doc: Document): boolean {
@@ -446,6 +448,8 @@ const panel: Panel = {
           lastDeg: Number.NaN,
           halfW: 0,
           halfH: 0,
+          sizeDirty: false,
+          visibleThisFrame: false,
         });
         frag.append(root);
       }
@@ -521,7 +525,9 @@ const panel: Panel = {
       const reducedMotion = isReducedMotion();
       let anyChanged = false;
 
-      // Pass 1: project every pin into scratch buffers and update text/icons only when dirty.
+      // Pass 1 (write-only): project every pin into scratch buffers and update text/icons
+      // without reading layout geometry so dirty callouts incur at most one batched reflow (#1182).
+      let anySizeDirty = false;
       for (let i = 0; i < count; i++) {
         const pin = pins[i];
         const slot = slots[i];
@@ -549,6 +555,8 @@ const panel: Panel = {
             slot.root.hidden = true;
             anyChanged = true;
           }
+          slot.visibleThisFrame = false;
+          slot.sizeDirty = false;
           rect.active = false;
           continue;
         }
@@ -558,8 +566,9 @@ const panel: Panel = {
           slot.root.hidden = false;
           anyChanged = true;
         }
+        slot.visibleThisFrame = true;
 
-        let sizeDirty = wasHidden || slot.halfW === 0;
+        let sizeDirty = Boolean(wasHidden) || slot.halfW === 0;
         if (pin.id !== slot.lastId) {
           slot.lastId = pin.id;
           setAttr(slot.root, 'data-pin-id', pin.id);
@@ -633,10 +642,26 @@ const panel: Panel = {
           setAttr(slot.root, 'aria-label', ariaLabel);
         }
 
-        if (sizeDirty) {
+        slot.sizeDirty = sizeDirty;
+        if (sizeDirty) anySizeDirty = true;
+      }
+
+      // Pass 1b (read-only): measure dirty callout dimensions in one contiguous layout pass,
+      // then populate rectScratch for overlap separation.
+      if (anySizeDirty) {
+        for (let i = 0; i < count; i++) {
+          const slot = slots[i];
+          if (!slot?.visibleThisFrame || !slot.sizeDirty) continue;
           slot.halfW = slot.root.offsetWidth * 0.5;
           slot.halfH = slot.root.offsetHeight * 0.5;
+          slot.sizeDirty = false;
         }
+      }
+      for (let i = 0; i < count; i++) {
+        const slot = slots[i];
+        const proj = projScratch[i];
+        const rect = rectScratch[i];
+        if (!slot || !proj || !rect || !slot.visibleThisFrame) continue;
         const padX = Math.max(12, slot.halfW + 12);
         const padY = Math.max(12, slot.halfH + 12);
         const drawX =
