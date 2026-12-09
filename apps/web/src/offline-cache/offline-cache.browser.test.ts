@@ -52,7 +52,9 @@ describe('offline-cache — Chromium DOM, Alt+Shift+Q, Escape & Resume Last Spot
 
     const host = document.querySelector<HTMLElement>('[data-flag="offline-cache"]');
     expect(host).not.toBeNull();
-    expect(document.getElementById('aw-offline-cache-style')).not.toBeNull();
+    const styleEl = document.getElementById('aw-offline-cache-style');
+    expect(styleEl).not.toBeNull();
+    expect(styleEl?.textContent).toContain('left:50%;bottom:14px;transform:translateX(-50%);');
 
     // Quick-resume boot toast is visible because prior saved spot is > 5 m away.
     const toast = host?.querySelector<HTMLElement>('.aw-oc-toast');
