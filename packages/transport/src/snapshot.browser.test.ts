@@ -103,9 +103,9 @@ describe(`snapshots (crossOriginIsolated: ${globalThis.crossOriginIsolated})`, (
       // only at ten times the usual window (AGENTS.md rule 9).
       worker.postMessage({ buffer, durationMs: 10_000, maxWrites: 1e12 } satisfies ToWriter);
       messages.push(await started);
-      const t0 = performance.now();
-      const enough = () => distinct > 200 && performance.now() - t0 >= 300;
-      while (!enough() && performance.now() - t0 < 3000) {
+      const t0 = Date.now();
+      const enough = () => distinct > 200 && Date.now() - t0 >= 300;
+      while (!enough() && Date.now() - t0 < 3000) {
         if (!reader.read(readStress, out)) continue;
         if (out[0] === 0 && out[STRESS_COUNT] === 0) continue; // before the first write
         if (whole(out)) good++;
@@ -138,8 +138,8 @@ describe(`snapshots (crossOriginIsolated: ${globalThis.crossOriginIsolated})`, (
       messages.push(await started);
       const done = await next();
       messages.push(done);
-      const t0 = performance.now();
-      while (reader.received < (done.writes ?? 0) && performance.now() - t0 < 5000)
+      const t0 = Date.now();
+      while (reader.received < (done.writes ?? 0) && Date.now() - t0 < 5000)
         await new Promise((res) => setTimeout(res, 5));
       expect(reader.received).toBe(done.writes);
     }

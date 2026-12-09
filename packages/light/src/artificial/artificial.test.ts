@@ -1,4 +1,5 @@
 import { type ArtificialLight, LIGHT_BLOCK_FLOATS, type RingSpec } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { NIGHT_SKY_FLOOR } from '../constants.ts';
@@ -413,20 +414,24 @@ describe('CPU vs WGSL mirror agreement (dead segments + 1,000+ sample points)', 
     expect(parens).toBe(0);
   });
 
-  it('runs allocation-free light evaluation and uniform packing well within per-frame budget', () => {
+  it('runs allocation-free light evaluation and uniform packing well within per-frame budget', async () => {
     const { spec, art } = makeArtificialSpec('track-sun', 0.5);
     const out = createLightSample();
     const buf = new Float32Array(LIGHT_BLOCK_FLOATS);
     const iters = 20_000;
-    const t0 = performance.now();
-    for (let i = 0; i < iters; i++) {
-      artificialLightInto(spec, art, (i % 1000) / 1000, 0, i * 0.5, out);
-      artificialPackUniforms(spec, art, i * 0.5, buf);
-    }
-    const usPerCall = ((performance.now() - t0) * 1000) / iters;
-    console.info(`artificialLightInto + artificialPackUniforms: ${usPerCall.toFixed(3)} us/call`);
+    const m = await measureBudget(() => {
+      for (let i = 0; i < iters; i++) {
+        artificialLightInto(spec, art, (i % 1000) / 1000, 0, i * 0.5, out);
+        artificialPackUniforms(spec, art, i * 0.5, buf);
+      }
+    });
+    const usPerCall = (m.ms * 1000) / iters;
+    const normalisedUsPerCall = (m.normalisedMs * 1000) / iters;
+    console.info(
+      `artificialLightInto + artificialPackUniforms: ${usPerCall.toFixed(3)} us/call raw, ${normalisedUsPerCall.toFixed(3)} us/call norm (factor ${m.runnerFactor.toFixed(2)}x)`,
+    );
     // Real target < 10 us/call; 10x CI threshold = 100 us/call (AGENTS.md rule 9).
-    expect(usPerCall).toBeLessThan(100);
+    expect(normalisedUsPerCall).toBeLessThan(100);
   });
 
   it('guards non-finite inputs and degenerate radii/day lengths in artificial lighting (#826)', () => {

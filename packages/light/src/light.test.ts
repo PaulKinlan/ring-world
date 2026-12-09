@@ -1,4 +1,5 @@
 import { LIGHT_BLOCK_FLOATS, type LightSample, type RingSpec } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import {
@@ -489,7 +490,7 @@ describe('CPU vs WGSL mirror agreement (1,000+ sample points)', () => {
 });
 
 describe('preset metrics and performance', () => {
-  it('computes preset day length and dusk duration and runs fast per frame', () => {
+  it('computes preset day length and dusk duration and runs fast per frame', async () => {
     const summary: string[] = [];
     for (const id of Object.keys(presets)) {
       const spec = presetSpec(id);
@@ -510,16 +511,19 @@ describe('preset metrics and performance', () => {
     const out = createLightSample();
     const buf = new Float32Array(LIGHT_BLOCK_FLOATS);
     const iters = 20_000;
-    const t0 = performance.now();
-    for (let i = 0; i < iters; i++) {
-      lightAtInto(great, i * 1000, 0, i * 10, out);
-      lightUniforms(great, i * 10, buf);
-    }
-    const totalMs = performance.now() - t0;
-    const usPerCall = (totalMs * 1000) / iters;
-    console.info(`lightAtInto + lightUniforms: ${usPerCall.toFixed(3)} us/call (${iters} iters)`);
+    const m = await measureBudget(() => {
+      for (let i = 0; i < iters; i++) {
+        lightAtInto(great, i * 1000, 0, i * 10, out);
+        lightUniforms(great, i * 10, buf);
+      }
+    });
+    const usPerCall = (m.ms * 1000) / iters;
+    const normalisedUsPerCall = (m.normalisedMs * 1000) / iters;
+    console.info(
+      `lightAtInto + lightUniforms: ${usPerCall.toFixed(3)} us/call raw, ${normalisedUsPerCall.toFixed(3)} us/call norm (factor ${m.runnerFactor.toFixed(2)}x, ${iters} iters)`,
+    );
     // Real target < 10 us/call; 10x CI threshold = 100 us/call.
-    expect(usPerCall).toBeLessThan(100);
+    expect(normalisedUsPerCall).toBeLessThan(100);
   });
 
   it('guards non-finite inputs and degenerate radii/day lengths across squares and orbital (#826)', () => {
