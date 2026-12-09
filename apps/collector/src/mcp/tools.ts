@@ -65,6 +65,7 @@ import {
   type McpToolName,
   parseOptionalRingPos,
 } from './types.ts';
+import { queryWorldActivity, type WorldActivityAuthorFilter } from './world-activity.ts';
 import {
   createHeadlessMcpSession,
   createHeadlessWalkSystem,
@@ -428,6 +429,21 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
         bands: { type: 'integer', minimum: 1, maximum: 12 },
         generator: { type: 'string' },
         pos: RING_POS_SCHEMA,
+      },
+    },
+  },
+  {
+    name: 'list_world_activity',
+    description:
+      'Returns recent multi-agent & human shared edits (`shared_edit_ops`) and community annotations (`world_ops`) across one ring or all active shared worlds, classified by authorType (`agent` vs `human`) with Option B land-strip-safe `safePos` coordinates ready for `observe_surroundings` or `plan_route`.',
+    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        ringKey: { type: 'string' },
+        limit: { type: 'integer', minimum: 1, maximum: 50 },
+        authorType: { type: 'string', enum: ['all', 'agent', 'human'] },
       },
     },
   },
@@ -887,6 +903,54 @@ export async function executeMcpTool(
       return { ok: false, error: { kind: 'invalid_params', message: outcome.message } };
     }
     return okResult({ ...outcome.preview });
+  }
+
+  if (toolName === 'list_world_activity') {
+    let optionalRingKey: string | undefined;
+    if (args.ringKey !== undefined && args.ringKey !== null && args.ringKey !== '') {
+      const parsed = parseRingKey(typeof args.ringKey === 'string' ? args.ringKey : '');
+      if (!parsed) {
+        return {
+          ok: false,
+          error: { kind: 'invalid_params', message: 'ringKey must be a valid canonical ring key' },
+        };
+      }
+      optionalRingKey = parsed;
+    }
+    let authorType: WorldActivityAuthorFilter = 'all';
+    if (args.authorType !== undefined) {
+      if (args.authorType !== 'all' && args.authorType !== 'agent' && args.authorType !== 'human') {
+        return {
+          ok: false,
+          error: {
+            kind: 'invalid_params',
+            message: 'authorType must be "all", "agent", or "human"',
+          },
+        };
+      }
+      authorType = args.authorType;
+    }
+    let limit: number | undefined;
+    if (args.limit !== undefined) {
+      if (
+        typeof args.limit !== 'number' ||
+        !Number.isSafeInteger(args.limit) ||
+        args.limit < 1 ||
+        args.limit > 50
+      ) {
+        return {
+          ok: false,
+          error: { kind: 'invalid_params', message: 'limit must be an integer between 1 and 50' },
+        };
+      }
+      limit = args.limit;
+    }
+    const snapshot = await queryWorldActivity(env, {
+      ...(optionalRingKey ? { ringKey: optionalRingKey } : {}),
+      ...(limit !== undefined ? { limit } : {}),
+      authorType,
+    });
+    return okResult({ ...snapshot });
   }
 
   const worldAccess = classifyWorldAccess(args);
