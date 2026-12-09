@@ -29,6 +29,29 @@ function isCoprimeToPrior(candidate: number, list: readonly number[], count: num
   return true;
 }
 
+/** Monotonic bounded search for a coprime delay >= 1 that can never oscillate or hang. */
+function pickCoprimeDelay(
+  target: number,
+  minDelay: number,
+  maxDelay: number,
+  prior: readonly number[],
+  count: number,
+): number {
+  const hi = Math.max(1, maxDelay);
+  const lo = Math.min(minDelay, hi);
+  const start = Math.max(lo, Math.min(hi, target));
+  for (let cand = start; cand >= lo; cand--) {
+    if (isCoprimeToPrior(cand, prior, count)) return cand;
+  }
+  for (let cand = start + 1; cand <= hi; cand++) {
+    if (isCoprimeToPrior(cand, prior, count)) return cand;
+  }
+  for (let cand = lo - 1; cand >= 1; cand--) {
+    if (isCoprimeToPrior(cand, prior, count)) return cand;
+  }
+  return start;
+}
+
 export class CaveReverb {
   readonly sampleRate: number;
   readonly delaySamples: readonly [number, number, number, number];
@@ -72,14 +95,8 @@ export class CaveReverb {
 
     const chosen = [0, 0, 0, 0];
     for (let i = 0; i < 4; i++) {
-      let cand = Math.max(
-        17,
-        Math.min(rawCap, Math.round((TARGET_DELAYS_S[i] ?? 0.03) * sr * rateCapScale)),
-      );
-      while (!isCoprimeToPrior(cand, chosen, i)) {
-        cand = cand > 29 ? cand - 1 : cand + 1;
-      }
-      chosen[i] = Math.min(rawCap, cand);
+      const target = Math.round((TARGET_DELAYS_S[i] ?? 0.03) * sr * rateCapScale);
+      chosen[i] = pickCoprimeDelay(target, 17, rawCap, chosen, i);
     }
 
     const d0 = chosen[0] ?? 17;
