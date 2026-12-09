@@ -4,6 +4,7 @@ export { archipelagoV1Generator } from './archipelago-v1.ts';
 export { canyonRiftV1Generator } from './canyon-rift-v1.ts';
 export { coralAtollV1Generator } from './coral-atoll-v1.ts';
 export { desertDunesV1Generator } from './desert-dunes-v1.ts';
+export { fistOfGodV1Generator } from './fist-of-god-v1.ts';
 export { glacialIcecapV1Generator } from './glacial-icecap-v1.ts';
 export {
   BAND_MULLION_HALF_PHASE,
