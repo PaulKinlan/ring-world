@@ -250,4 +250,19 @@ describe('plant species folder-scan loader and validation rules', () => {
     expect(text).toContain('province style "redwold" needs at least 1 groundcover species');
     expect(text).toContain('province style "bloom-downs" needs at least 2 tree species');
   });
+
+  it('handles malformed null refs and empty-filename duplicate ids without throwing (#1977)', () => {
+    const malformedRefs = {
+      provinceStyles: [null as unknown as { id: string }, ...provinceStyles],
+      materials: [null as unknown as { key: string }, ...materials],
+    };
+    expect(() => validatePlantSpecies(loadedPlantSpecies, malformedRefs)).not.toThrow();
+    expect(validatePlantSpecies(loadedPlantSpecies, malformedRefs)).toEqual([]);
+
+    const dup = loadPlantSpecies({
+      '': sampleTree(),
+      './plant-species/test-tree.json': sampleTree(),
+    });
+    expect(formatIssues(validatePlantSpecies(dup, refs))).toMatch(/id "test-tree" is already used/);
+  });
 });

@@ -56,14 +56,14 @@ export const SCHEMAS = {
 for (const s of Object.values(SCHEMAS)) assertSupported(s);
 
 function unwrap(mod: unknown): unknown {
-  if (typeof mod === 'object' && mod !== null && 'default' in mod) {
+  if (typeof mod === 'object' && mod !== null && Object.hasOwn(mod, 'default')) {
     return (mod as { default: unknown }).default;
   }
   return mod;
 }
 
 function idOf(data: unknown): string | number {
-  if (typeof data === 'object' && data !== null && 'id' in data) {
+  if (typeof data === 'object' && data !== null && Object.hasOwn(data, 'id')) {
     const id = (data as { id: unknown }).id;
     if (typeof id === 'string' || typeof id === 'number') return id;
   }
@@ -73,11 +73,18 @@ function idOf(data: unknown): string | number {
 function byId<T extends { id: string | number }>(a: Loaded<T>, b: Loaded<T>): number {
   const x = idOf(a.data);
   const y = idOf(b.data);
-  if (a.file !== b.file && x === y) return a.file < b.file ? -1 : 1;
-  if (typeof x === 'number' && typeof y === 'number') return x - y;
-  const sx = String(x);
-  const sy = String(y);
-  return sx < sy ? -1 : sx > sy ? 1 : 0;
+  const xFinNum = typeof x === 'number' && Number.isFinite(x);
+  const yFinNum = typeof y === 'number' && Number.isFinite(y);
+  if (xFinNum && yFinNum) {
+    if (x !== y) return x < y ? -1 : 1;
+  } else if (xFinNum !== yFinNum) {
+    return xFinNum ? -1 : 1;
+  } else {
+    const sx = String(x);
+    const sy = String(y);
+    if (sx !== sy) return sx < sy ? -1 : 1;
+  }
+  return a.file < b.file ? -1 : a.file > b.file ? 1 : 0;
 }
 
 function loadFolder<T extends { id: string | number }>(modules: JsonModules): Loaded<T>[] {
@@ -115,6 +122,8 @@ function baseName(file: string): string {
 }
 
 function rel(a: number, b: number): number {
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return Number.POSITIVE_INFINITY;
+  if (b === 0) return a === 0 ? 0 : Number.POSITIVE_INFINITY;
   return Math.abs(a - b) / Math.abs(b);
 }
 
@@ -150,14 +159,12 @@ export function validateContent(content: LoadedContent): ContentIssue[] {
     const seen = new Map<string | number, string>();
     for (const { file, data } of content.files[folder]) {
       const prev = seen.get(data.id);
-      if (prev) add(file, `id ${JSON.stringify(data.id)} is already used by ${prev}`);
+      if (prev !== undefined) add(file, `id ${JSON.stringify(data.id)} is already used by ${prev}`);
       seen.set(data.id, file);
-      const key = 'key' in data ? data.key : data.id;
+      const hasKey = Object.hasOwn(data, 'key');
+      const key = hasKey ? (data as { key: unknown }).key : data.id;
       if (baseName(file) !== String(key)) {
-        add(
-          file,
-          `file name must be "${String(key)}.json" to match its ${'key' in data ? 'key' : 'id'}`,
-        );
+        add(file, `file name must be "${String(key)}.json" to match its ${hasKey ? 'key' : 'id'}`);
       }
     }
   }
@@ -229,7 +236,7 @@ export function validateContent(content: LoadedContent): ContentIssue[] {
       }
       for (const k of ['tintRGB', 'starTint', 'artificialStarTint'] as const) {
         const rgb = ap[k];
-        if (rgb !== undefined && Math.max(rgb[0], rgb[1], rgb[2]) <= 0) {
+        if (rgb !== undefined && !(Math.max(rgb[0], rgb[1], rgb[2]) > 0)) {
           add(file, `atmosphereProfile.${k} must have at least one channel > 0`);
         }
       }

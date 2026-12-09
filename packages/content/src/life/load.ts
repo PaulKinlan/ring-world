@@ -21,14 +21,14 @@ export interface PlantSpeciesRefs {
 }
 
 function unwrap(mod: unknown): unknown {
-  if (typeof mod === 'object' && mod !== null && 'default' in mod) {
+  if (typeof mod === 'object' && mod !== null && Object.hasOwn(mod, 'default')) {
     return (mod as { default: unknown }).default;
   }
   return mod;
 }
 
 function idOf(data: unknown): string {
-  if (typeof data === 'object' && data !== null && 'id' in data) {
+  if (typeof data === 'object' && data !== null && Object.hasOwn(data, 'id')) {
     const id = (data as { id: unknown }).id;
     if (typeof id === 'string') return id;
   }
@@ -121,7 +121,7 @@ export function validatePlantSpecies(
   const seenIds = new Map<string, string>();
   for (const { file, data } of loaded.files) {
     const prev = seenIds.get(data.id);
-    if (prev) add(file, `id ${JSON.stringify(data.id)} is already used by ${prev}`);
+    if (prev !== undefined) add(file, `id ${JSON.stringify(data.id)} is already used by ${prev}`);
     seenIds.set(data.id, file);
     if (baseName(file) !== data.id) {
       add(file, `file name must be "${data.id}.json" to match its id`);
@@ -129,8 +129,14 @@ export function validatePlantSpecies(
   }
 
   // 3. Semantic & cross-reference checks.
-  const validStyles = new Set(refs.provinceStyles.map((p) => p.id));
-  const validMaterials = new Set(refs.materials.map((m) => m.key));
+  const validStyles = new Set<string>();
+  for (const p of refs.provinceStyles) {
+    if (typeof p === 'object' && p !== null && typeof p.id === 'string') validStyles.add(p.id);
+  }
+  const validMaterials = new Set<string>();
+  for (const m of refs.materials) {
+    if (typeof m === 'object' && m !== null && typeof m.key === 'string') validMaterials.add(m.key);
+  }
   const treeCountByStyle = new Map<string, number>();
   const coverCountByStyle = new Map<string, number>();
 
@@ -187,6 +193,7 @@ export function validatePlantSpecies(
 
   // 4. Every province style needs at least two trees and one ground cover.
   for (const ps of refs.provinceStyles) {
+    if (typeof ps !== 'object' || ps === null || typeof ps.id !== 'string') continue;
     const trees = treeCountByStyle.get(ps.id) ?? 0;
     const covers = coverCountByStyle.get(ps.id) ?? 0;
     if (trees < 2) {

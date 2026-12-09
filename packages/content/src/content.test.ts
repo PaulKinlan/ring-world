@@ -13,6 +13,7 @@ import {
   validateContent,
 } from './index.ts';
 import { AU_M, areaM2, EARTH_AREA_M2, rotationS, spinMps } from './physics.ts';
+import { assertSupported, checkSchema, type Schema } from './schema-check.ts';
 
 // Lazy glob: lists the files without loading them.
 const STILLS = Object.keys(import.meta.glob('../../../assets/concepts/**/*.jpg'));
@@ -258,5 +259,132 @@ describe('loading by folder scan', () => {
       /water\.json: id 0 is already used by .*mud\.json|mud\.json: id 0 is already used/,
     );
     expect(text).toContain('mud.json: file name must be "dirt.json"');
+  });
+});
+
+describe('schema-check and loader hardening (#1977)', () => {
+  it('detects cyclic $ref chains and rejects non-#/$defs/ refs without overflowing the stack', () => {
+    const cyclic: Schema = {
+      $ref: '#/$defs/a',
+      $defs: {
+        a: { $ref: '#/$defs/b' },
+        b: { $ref: '#/$defs/a' },
+      },
+    };
+    const cycleErrors = checkSchema(42, cyclic);
+    expect(cycleErrors.length).toBeGreaterThan(0);
+    expect(cycleErrors[0]).toMatch(/cyclic schema \$ref/i);
+
+    // Valid recursive data schemas (where $ref descends into a child property) must still pass.
+    const treeSchema: Schema = {
+      $ref: '#/$defs/node',
+      $defs: {
+        node: {
+          type: 'object',
+          required: ['v'],
+          properties: {
+            v: { type: 'number' },
+            child: { $ref: '#/$defs/node' },
+          },
+          additionalProperties: false,
+        },
+      },
+    };
+    expect(checkSchema({ v: 1, child: { v: 2 } }, treeSchema)).toEqual([]);
+
+    const badPrefix: Schema = {
+      $ref: 'a',
+      $defs: { a: { type: 'number' } },
+    };
+    const prefixErrors = checkSchema(42, badPrefix);
+    expect(prefixErrors.length).toBeGreaterThan(0);
+    expect(prefixErrors[0]).toMatch(/not supported/i);
+  });
+
+  it('handles additionalProperties: null, sparse arrays, non-JSON enum values, and malformed assertSupported schemas', () => {
+    const nullAdditional: Schema = {
+      type: 'object',
+      properties: { ok: { type: 'number' } },
+      additionalProperties: null as unknown as boolean,
+    };
+    expect(() => checkSchema({ ok: 1, extra: 2 }, nullAdditional)).not.toThrow();
+
+    const sparse: unknown[] = new Array(3);
+    sparse[0] = 1;
+    sparse[2] = 3;
+    const arraySchema: Schema = { type: 'array', minItems: 3, items: { type: 'number' } };
+    const sparseErrors = checkSchema(sparse, arraySchema);
+    expect(sparseErrors).toContain('/1: expected a finite number');
+
+    const enumSchema: Schema = { enum: ['a', 'b'] };
+    expect(() => checkSchema(1n, enumSchema)).not.toThrow();
+    expect(checkSchema(1n, enumSchema)[0]).toContain('is not one of');
+
+    const circular: Record<string, unknown> = {};
+    circular.self = circular;
+    expect(() => checkSchema(circular, enumSchema)).not.toThrow();
+    expect(checkSchema(circular, enumSchema)[0]).toContain('is not one of');
+
+    expect(() => assertSupported({ properties: null })).toThrow(/must be an object/i);
+    expect(() => assertSupported({ $defs: [] })).toThrow(/must be an object/i);
+  });
+
+  it('keeps loadContent sorting deterministic on non-finite or mixed-type ids and detects duplicate ids with empty file keys', () => {
+    const mA = loadContent({
+      ringClasses: {},
+      starClasses: {},
+      materials: {
+        'b.json': { ...materials[0], id: '1' as unknown as number },
+        'a.json': { ...materials[0], id: 1 },
+        'c.json': { ...materials[0], id: Number.NaN },
+      },
+      provinceStyles: {},
+    });
+    const mB = loadContent({
+      ringClasses: {},
+      starClasses: {},
+      materials: {
+        'c.json': { ...materials[0], id: Number.NaN },
+        'a.json': { ...materials[0], id: 1 },
+        'b.json': { ...materials[0], id: '1' as unknown as number },
+      },
+      provinceStyles: {},
+    });
+    expect(mA.files.materials.map((f) => f.file)).toEqual(mB.files.materials.map((f) => f.file));
+
+    const emptyKeyDup = loadContent({
+      ...real,
+      materials: {
+        '': { ...materials[0] },
+        './materials/water.json': { ...materials[0] },
+      },
+    });
+    expect(formatIssues(validateContent(emptyKeyDup))).toMatch(/id 0 is already used/);
+  });
+
+  it('does not treat inherited prototype default/id/key properties as own module fields', () => {
+    const proto = { default: { ...materials[0] }, id: 'inherited', key: 'inherited' };
+    const bare = Object.create(proto) as Record<string, unknown>;
+    const loaded = loadContent({
+      ringClasses: {},
+      starClasses: {},
+      materials: { './materials/bad.json': bare },
+      provinceStyles: {},
+    });
+    expect(formatIssues(validateContent(loaded))).toContain('missing required property "id"');
+  });
+
+  it('rejects zero-reference star math (b === 0) instead of bypassing relative tolerance via NaN', () => {
+    const zeroStar = {
+      ...starClass('yellow'),
+      typicalLuminositySun: 0,
+      typicalDistanceM: 0,
+    };
+    const loaded = loadContent({
+      ...real,
+      starClasses: { ...real.starClasses, './star-classes/yellow.json': zeroStar },
+    });
+    const issues = validateContent(loaded);
+    expect(issues.length).toBeGreaterThan(0);
   });
 });
