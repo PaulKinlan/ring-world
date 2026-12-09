@@ -118,9 +118,12 @@ describe('render-inscriptions (#1347, ?flags=lore-decoder)', () => {
     let drawn = packVisibleInscriptionsInto(items, cam, ring.circumferenceM, decoded, scratch, 1);
     expect(drawn).toBe(MAX_VISIBLE_INSCRIPTIONS);
 
-    const m = await measureBudget(() => {
-      drawn = packVisibleInscriptionsInto(items, cam, ring.circumferenceM, decoded, scratch, 1);
-    });
+    const m = await measureBudget(
+      () => {
+        drawn = packVisibleInscriptionsInto(items, cam, ring.circumferenceM, decoded, scratch, 1);
+      },
+      { rounds: 5, warmups: 1, pauseMs: 5 },
+    );
     expect(drawn).toBe(MAX_VISIBLE_INSCRIPTIONS);
     expect(scratch.instanceData.length).toBe(
       MAX_VISIBLE_INSCRIPTIONS * INSCRIPTION_INSTANCE_FLOATS,

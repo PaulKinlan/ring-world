@@ -762,7 +762,7 @@ describe('worldgen-overview-plants', () => {
           sampleScratch,
         });
       },
-      { rounds: 5, warmups: 1 },
+      { rounds: 5, warmups: 1, pauseMs: 5 },
     );
     console.info(
       `[worldgen-overview-plants] 16384x32 (524,288 texels, ${grid.layout.speciesCount} sp): best=${m.ms.toFixed(2)} ms (${m.normalisedMs.toFixed(2)} ms norm, runner ${m.runnerFactor.toFixed(2)}, budget 40 ms)`,

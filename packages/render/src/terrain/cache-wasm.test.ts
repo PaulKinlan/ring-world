@@ -351,7 +351,7 @@ describe('terrain cache WAT/WASM baker (#1910)', () => {
           bufs.materialScratch,
           bufs.materialScratchU32,
         ),
-      { warmups: 2, rounds: 3 },
+      { warmups: 2, rounds: 3, pauseMs: 5 },
     );
     expect(m.normalisedMs).toBeLessThan(10);
   });

@@ -585,14 +585,17 @@ describe('computeCascades', () => {
     const c = input({ ...tier('hero'), sunX: 0.5, sunY: -0.3, sunZ: 0.6 });
     const n = 2000;
     let k = 0;
-    const m = await measureBudget(() => {
-      for (let i = 0; i < n; i++) {
-        k++;
-        c.yaw = k * 1e-4;
-        c.camS = k * 0.01;
-        computeCascades(c, u, frame);
-      }
-    });
+    const m = await measureBudget(
+      () => {
+        for (let i = 0; i < n; i++) {
+          k++;
+          c.yaw = k * 1e-4;
+          c.camS = k * 0.01;
+          computeCascades(c, u, frame);
+        }
+      },
+      { rounds: 5, warmups: 1, pauseMs: 5 },
+    );
     const ms = m.normalisedMs / n;
     console.log(
       `computeCascades, 4 cascades: ${(ms * 1000).toFixed(3)} us per call (raw=${((m.ms / n) * 1000).toFixed(3)} us, factor=${m.runnerFactor.toFixed(2)}x)`,

@@ -407,7 +407,7 @@ describe('worldgen-tree-of-life', () => {
       () => {
         for (let i = 0; i < batch; i++) sink += generateTreeOfLife(spec).species.length;
       },
-      { rounds: 5, warmups: 1 },
+      { rounds: 5, warmups: 1, pauseMs: 5 },
     );
     const perCallMs = m.ms / batch;
     const perCallNormMs = m.normalisedMs / batch;

@@ -104,7 +104,11 @@ describe('world-markings WASM stamp atlas kernel', () => {
 
   it('bakes 512x512 stamp atlas within Rule-9 normalised CPU budget via measureBudget', async () => {
     // Real budget <= 4 ms on local Metal/Node; 10x shared-CI cap = 40 ms (AGENTS.md rule 9).
-    const m = await measureBudget(() => buildStampAtlasTexture(MARKING_ATLAS_SIZE));
+    const m = await measureBudget(() => buildStampAtlasTexture(MARKING_ATLAS_SIZE), {
+      rounds: 5,
+      warmups: 1,
+      pauseMs: 5,
+    });
     expect(m.normalisedMs).toBeLessThan(40);
   });
 });

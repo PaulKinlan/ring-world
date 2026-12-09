@@ -512,7 +512,11 @@ describe('meshDensityChunk (Naive Surface Nets)', () => {
     const scratch = new DigMesherScratch();
     const warmMesh = meshDensityChunk(chunk, scratch);
     expect(warmMesh.indexCount).toBeGreaterThan(5_000);
-    const m = await measureBudget(() => meshDensityChunk(chunk, scratch));
+    const m = await measureBudget(() => meshDensityChunk(chunk, scratch), {
+      rounds: 5,
+      warmups: 1,
+      pauseMs: 5,
+    });
     console.log(
       `[m2-digging-mesh] 32^3 noisy chunk best=${m.ms.toFixed(3)} ms, ${m.normalisedMs.toFixed(3)} ms after runner factor ${m.runnerFactor.toFixed(2)} (budget 2 ms)`,
     );

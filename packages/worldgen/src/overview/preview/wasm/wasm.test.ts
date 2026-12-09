@@ -140,7 +140,7 @@ describe('worldgen overview/preview inland-water WAT/WASM parity & memory safety
         const w = createOverviewInlandWaterForSpec(bishop, bW, bH);
         for (const buf of packed) addPackedNetworkToOverview(bishop, w, buf);
       },
-      { rounds: 4, warmups: 1 },
+      { rounds: 4, warmups: 1, pauseMs: 5 },
     );
 
     setInlandWaterWasmFallbackForTest(true);
@@ -149,7 +149,7 @@ describe('worldgen overview/preview inland-water WAT/WASM parity & memory safety
         const w = createOverviewInlandWaterForSpec(bishop, bW, bH);
         for (const buf of packed) addPackedNetworkToOverview(bishop, w, buf);
       },
-      { rounds: 4, warmups: 1 },
+      { rounds: 4, warmups: 1, pauseMs: 5 },
     );
     setInlandWaterWasmFallbackForTest(false);
 
@@ -178,7 +178,7 @@ describe('worldgen overview/preview inland-water WAT/WASM parity & memory safety
         wGreat.stamped.fill(0);
         applyInlandWater(wGreat, gBand);
       },
-      { rounds: 4, warmups: 1 },
+      { rounds: 4, warmups: 1, pauseMs: 5 },
     );
 
     setInlandWaterWasmFallbackForTest(true);
@@ -189,7 +189,7 @@ describe('worldgen overview/preview inland-water WAT/WASM parity & memory safety
         wGreat.stamped.fill(0);
         applyInlandWater(wGreat, gBand);
       },
-      { rounds: 4, warmups: 1 },
+      { rounds: 4, warmups: 1, pauseMs: 5 },
     );
     setInlandWaterWasmFallbackForTest(false);
 
