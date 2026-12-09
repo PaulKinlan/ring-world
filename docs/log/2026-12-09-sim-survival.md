@@ -17,4 +17,7 @@
 
 ## Measurements & Checks
 
-- Pending TDD red -> green implementation and `@arcward/perfkit` `measureBudget` (`<= 0.2 ms` real budget).
+- `measureBudget` (`survivalSystem.tick`, 2,000 iters/round): **`0.00102 ms/call` (`1.02 µs/tick`)** normalised (`raw = 0.00102 ms`, `factor = 1.00`, budget `<= 0.20 ms`, CI `<= 10×` ceiling).
+- `@arcward/sim` full Node suite (`--project node`): **`31/32` files (`271/272` tests) PASS** (`1` pre-existing skipped); `src/survival/survival.test.ts`: **`5/5` PASS** (`188 ms`).
+- `pnpm exec biome check packages/sim/src/survival packages/sim/src/index.ts`: `7` files, `0` errors / `0` warnings.
+- `pnpm --filter @arcward/sim run typecheck` + `node tools/check/src/cli.ts` + `pnpm turbo run typecheck lint --affected` (`4/4` PASS) + `pnpm --filter @arcward/web build` (`522` modules, `530 ms`): PASS.
