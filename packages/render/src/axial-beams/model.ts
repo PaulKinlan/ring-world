@@ -3,7 +3,8 @@
 import { absS, floorMod, type RingSpec, type ViewState } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { NEAR_M } from '../frame/camera.ts';
-import { clampSkyBasinHeightM, makeSkyCameraSetup } from '../sky/geometry.ts';
+import { ringFraction } from '../frame/view.ts';
+import { clampSkyBasinHeightM } from '../sky/geometry.ts';
 import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
 import {
   AXIAL_BEAMS_MAX_HDR,
@@ -15,20 +16,49 @@ import {
   type AxialBeamsSkipReason,
 } from './types.ts';
 
-export interface AxialBeamsScratch {
-  readonly light: ReturnType<typeof createLightSample>;
-}
-
-export function createAxialBeamsScratch(): AxialBeamsScratch {
-  return { light: createLightSample() };
-}
-
 export interface AxialBeamsPackResult {
   readonly active: boolean;
   readonly reason: AxialBeamsSkipReason;
   readonly mode: AxialBeamsMode | null;
   readonly bandPairs: number;
   readonly strength: number;
+}
+
+interface MutableAxialBeamsPackResult {
+  active: boolean;
+  reason: AxialBeamsSkipReason;
+  mode: AxialBeamsMode | null;
+  bandPairs: number;
+  strength: number;
+}
+
+export interface AxialBeamsScratch {
+  readonly light: ReturnType<typeof createLightSample>;
+  readonly result: MutableAxialBeamsPackResult;
+}
+
+export function createAxialBeamsScratch(): AxialBeamsScratch {
+  return {
+    light: createLightSample(),
+    result: { active: false, reason: 'uninitialized', mode: null, bandPairs: 0, strength: 0 },
+  };
+}
+
+function setResult(
+  scratch: AxialBeamsScratch,
+  active: boolean,
+  reason: AxialBeamsSkipReason,
+  mode: AxialBeamsMode | null,
+  bandPairs: number,
+  strength: number,
+): AxialBeamsPackResult {
+  const res = scratch.result;
+  res.active = active;
+  res.reason = reason;
+  res.mode = mode;
+  res.bandPairs = bandPairs;
+  res.strength = strength;
+  return res;
 }
 
 function finiteOr(v: number | undefined, fallback: number): number {
@@ -63,17 +93,17 @@ export function packAxialBeamsInto(
   out: Float32Array,
 ): AxialBeamsPackResult {
   if (!ring || typeof ring !== 'object') {
-    return { active: false, reason: 'uninitialized', mode: null, bandPairs: 0, strength: 0 };
+    return setResult(scratch, false, 'uninitialized', null, 0, 0);
   }
   if (!isCappedCylinder(ring)) {
-    return { active: false, reason: 'open-ring', mode: null, bandPairs: 0, strength: 0 };
+    return setResult(scratch, false, 'open-ring', null, 0, 0);
   }
   if (isWreckedRing(ring)) {
-    return { active: false, reason: 'wrecked', mode: null, bandPairs: 0, strength: 0 };
+    return setResult(scratch, false, 'wrecked', null, 0, 0);
   }
   const density = finiteOr(ring.atmosphere?.density, 0);
   if (density <= AXIAL_BEAMS_VACUUM_DENSITY) {
-    return { active: false, reason: 'vacuum', mode: null, bandPairs: 0, strength: 0 };
+    return setResult(scratch, false, 'vacuum', null, 0, 0);
   }
   if (
     !Number.isFinite(ring.radiusM) ||
@@ -92,10 +122,10 @@ export function packAxialBeamsInto(
     !(view.fovRad > 0) ||
     !Number.isFinite(timeS)
   ) {
-    return { active: false, reason: 'invalid-view', mode: null, bandPairs: 0, strength: 0 };
+    return setResult(scratch, false, 'invalid-view', null, 0, 0);
   }
   if (!Number.isFinite(widthPx) || widthPx < 1 || !Number.isFinite(heightPx) || heightPx < 1) {
-    return { active: false, reason: 'zero-viewport', mode: null, bandPairs: 0, strength: 0 };
+    return setResult(scratch, false, 'zero-viewport', null, 0, 0);
   }
 
   const rawAbsS = absS(view);
@@ -110,7 +140,7 @@ export function packAxialBeamsInto(
       : computedDaylight;
 
   if (daylight <= AXIAL_BEAMS_MIN_DAYLIGHT) {
-    return { active: false, reason: 'night', mode: null, bandPairs: 0, strength: 0 };
+    return setResult(scratch, false, 'night', null, 0, 0);
   }
 
   const bandPairs = windowBandPairCount(ring);
@@ -123,11 +153,19 @@ export function packAxialBeamsInto(
       : baseStrength;
 
   if (strength <= 1e-4) {
-    return { active: false, reason: 'disabled', mode, bandPairs, strength: 0 };
+    return setResult(scratch, false, 'disabled', mode, bandPairs, 0);
   }
 
   const safeH = clampSkyBasinHeightM(ring, view.u, view.h);
-  const setup = makeSkyCameraSetup(ring, view.ts0, view.s, view.u, safeH, timeS);
+  const radiusM = ring.radiusM;
+  const halfWM = 0.5 * ring.widthM;
+  const camSNorm = ringFraction(view.ts0, view.s, ring.circumferenceM);
+  const eh = safeH / radiusM;
+  const rc = 1 - eh;
+  const cCyl = eh * (2 - eh);
+  const halfWOverR = halfWM / radiusM;
+  const rOverHalfW = radiusM / halfWM;
+  const u0Norm = view.u / halfWM;
 
   // Left-handed Arcward camera basis matching packages/render/src/frame/camera.ts verbatim:
   //   forward = (cos(pitch)*cos(yaw), cos(pitch)*sin(yaw), sin(pitch))
@@ -185,13 +223,13 @@ export function packAxialBeamsInto(
     out[10] = uz;
     out[11] = NEAR_M / ring.radiusM;
     // cyl0: rc, cCyl, u0Norm, halfWOverR
-    out[12] = setup.rc;
-    out[13] = setup.cCyl;
-    out[14] = setup.u0Norm;
-    out[15] = setup.halfWOverR;
+    out[12] = rc;
+    out[13] = cCyl;
+    out[14] = u0Norm;
+    out[15] = halfWOverR;
     // cyl1: rOverHalfW, camSNorm, bandPairs, strength
-    out[16] = setup.rOverHalfW;
-    out[17] = setup.camSNorm;
+    out[16] = rOverHalfW;
+    out[17] = camSNorm;
     out[18] = bandPairs;
     out[19] = strength;
     // beamCol: rgb, maxHdr
@@ -211,5 +249,5 @@ export function packAxialBeamsInto(
     out[31] = airFactor;
   }
 
-  return { active: true, reason: 'active', mode, bandPairs, strength };
+  return setResult(scratch, true, 'active', mode, bandPairs, strength);
 }

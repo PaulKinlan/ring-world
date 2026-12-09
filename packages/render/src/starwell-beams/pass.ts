@@ -177,12 +177,13 @@ export class StarwellBeamsPass implements RenderPass {
       ],
     });
 
+    const pipelineLayout = device.createPipelineLayout({
+      label: 'starwell-beams-layout',
+      bindGroupLayouts: [layout],
+    });
     const pipelineDesc: GPURenderPipelineDescriptor = {
       label: 'starwell-beams-pipeline',
-      layout: device.createPipelineLayout({
-        label: 'starwell-beams-layout',
-        bindGroupLayouts: [layout],
-      }),
+      layout: pipelineLayout,
       vertex: { module, entryPoint: 'vs' },
       fragment: {
         module,
@@ -200,12 +201,12 @@ export class StarwellBeamsPass implements RenderPass {
       primitive: { topology: 'triangle-strip', cullMode: 'none' },
     };
 
-    const pipes = await createSharedColorPipelines(
+    const pipelines = await createSharedColorPipelines(
       device,
       pipelineDesc,
       () => this.#initToken !== token,
     );
-    if (!pipes || this.#initToken !== token) return;
+    if (!pipelines || this.#initToken !== token) return;
 
     let uniformBuffer: GPUBuffer | null = null;
     let storageBuffer: GPUBuffer | null = null;
@@ -236,8 +237,8 @@ export class StarwellBeamsPass implements RenderPass {
     this.#layout = layout;
     this.#uniformBuffer = uniformBuffer;
     this.#storageBuffer = storageBuffer;
-    this.#pipeline = pipes.depthless;
-    this.#readOnlyDepthPipeline = pipes.readOnlyDepth;
+    this.#pipeline = pipelines.depthless;
+    this.#readOnlyDepthPipeline = pipelines.readOnlyDepth;
   }
 
   #ensureBindGroup(
@@ -378,6 +379,13 @@ export class StarwellBeamsPass implements RenderPass {
     try {
       this.#colorAttachment.view = ctx.colorView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
+      applySharedColorViewport(
+        rp,
+        hifiCtx.targets?.internalWidth,
+        hifiCtx.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       rp.setPipeline(this.#pipeline);
       rp.setBindGroup(0, bindGroup);
       rp.draw(4, instanceCount, 0, 0);

@@ -39,10 +39,18 @@ function sampleBeams(): StarwellBeamRenderInput[] {
   ];
 }
 
-function makeFakeDevice() {
+function makeFakeDevice(options: { hasF16?: boolean } = {}) {
   const createdBuffers: Array<{ destroy: ReturnType<typeof vi.fn>; label?: string }> = [];
   const queueWrites: number[] = [];
+  const shaderCodes: string[] = [];
+  const pipelineDescs: Array<{
+    label?: string;
+    constants?: Record<string, number>;
+    depthStencil?: GPUDepthStencilState;
+  }> = [];
+  const bglEntries: GPUBindGroupLayoutEntry[][] = [];
   const device = {
+    features: new Set<string>(options.hasF16 ? ['shader-f16'] : []),
     queue: {
       writeBuffer: vi.fn(
         (_buf: unknown, _off: number, _data: unknown, _doff: number, len: number) => {
@@ -50,18 +58,31 @@ function makeFakeDevice() {
         },
       ),
     },
-    createShaderModule: vi.fn(() => ({ label: 'shader' })),
-    createBindGroupLayout: vi.fn(() => ({ label: 'bgl' })),
+    createShaderModule: vi.fn((desc: { code: string }) => {
+      shaderCodes.push(desc.code);
+      return { label: 'shader' };
+    }),
+    createBindGroupLayout: vi.fn((desc: GPUBindGroupLayoutDescriptor) => {
+      bglEntries.push([...desc.entries]);
+      return { label: 'bgl' };
+    }),
     createPipelineLayout: vi.fn(() => ({ label: 'layout' })),
     createBuffer: vi.fn((desc: { label?: string }) => {
       const b = { destroy: vi.fn(), label: desc.label };
       createdBuffers.push(b);
       return b;
     }),
-    createRenderPipelineAsync: vi.fn(async (desc: { label?: string }) => ({ label: desc.label })),
+    createRenderPipelineAsync: vi.fn(async (desc: GPURenderPipelineDescriptor) => {
+      pipelineDescs.push({
+        label: desc.label,
+        constants: desc.fragment?.constants,
+        depthStencil: desc.depthStencil,
+      });
+      return { label: desc.label };
+    }),
     createBindGroup: vi.fn(() => ({ label: 'bg' })),
   } as unknown as GPUDevice;
-  return { device, createdBuffers, queueWrites };
+  return { device, createdBuffers, queueWrites, shaderCodes, pipelineDescs, bglEntries };
 }
 
 describe('StarwellBeamsPass (CPU contracts, packing, guards & WGSL)', () => {
@@ -85,6 +106,7 @@ describe('StarwellBeamsPass (CPU contracts, packing, guards & WGSL)', () => {
     expect(STARWELL_BEAMS_SHADER_WGSL).toContain('cylinderCamRelPos(');
     expect(STARWELL_BEAMS_SHADER_WGSL).toContain('1e-8');
     expect(STARWELL_BEAMS_SHADER_WGSL).toContain('textureLoad(depthTex');
+    expect(STARWELL_BEAMS_SHADER_WGSL).not.toContain('enable f16;');
     expect(STARWELL_BEAMS_SHADER_WGSL).not.toMatch(/\bnormalize\s*\(/);
     expect(STARWELL_BEAMS_SHADER_WGSL).not.toMatch(/\bwhile\s*\(\s*true\s*\)/);
     expect(STARWELL_BEAMS_WCAG_MAX_PULSE_HZ).toBeLessThanOrEqual(0.25);
@@ -264,15 +286,22 @@ describe('StarwellBeamsPass (CPU contracts, packing, guards & WGSL)', () => {
     expect(pass.lastSkipReason).toBe('ok');
     expect(sharedCmds).toEqual(['vp:128', 'pipe', 'bg', 'draw']);
 
-    // Writable depth sharedColorPass cannot coalesce and falls back to standalone beginRenderPass.
+    // Writable depth sharedColorPass cannot coalesce and falls back to standalone beginRenderPass
+    // with 5-arg applySharedColorViewport & nested try/finally view cleanup.
     let standaloneBegins = 0;
     let standaloneEnds = 0;
+    const standaloneSetViewport = vi.fn();
+    const standaloneSetScissorRect = vi.fn();
+    const standaloneColorAttachments: Array<Iterable<GPURenderPassColorAttachment | null>> = [];
     pass.encode({
       ...baseCtx,
       encoder: {
-        beginRenderPass: vi.fn(() => {
+        beginRenderPass: vi.fn((desc: GPURenderPassDescriptor) => {
           standaloneBegins++;
+          standaloneColorAttachments.push(desc.colorAttachments);
           return {
+            setViewport: standaloneSetViewport,
+            setScissorRect: standaloneSetScissorRect,
             setPipeline: vi.fn(),
             setBindGroup: vi.fn(),
             draw: vi.fn(),
@@ -287,6 +316,33 @@ describe('StarwellBeamsPass (CPU contracts, packing, guards & WGSL)', () => {
     expect(pass.lastCoalesced).toBe(false);
     expect(standaloneBegins).toBe(1);
     expect(standaloneEnds).toBe(1);
+    expect(standaloneSetViewport).toHaveBeenCalledWith(0, 0, 96, 54, 0, 1);
+    expect(standaloneSetScissorRect).toHaveBeenCalledWith(0, 0, 96, 54);
+    expect(Array.from(standaloneColorAttachments[0] ?? [])[0]?.view).toBeUndefined();
+
+    // Nested try/finally clears #colorAttachment.view even if standalone rp.end() throws.
+    expect(() =>
+      pass.encode({
+        ...baseCtx,
+        encoder: {
+          beginRenderPass: vi.fn((desc: GPURenderPassDescriptor) => {
+            standaloneColorAttachments.push(desc.colorAttachments);
+            return {
+              setViewport: vi.fn(),
+              setScissorRect: vi.fn(),
+              setPipeline: vi.fn(),
+              setBindGroup: vi.fn(),
+              draw: vi.fn(),
+              end: vi.fn(() => {
+                throw new Error('simulated rp.end throw');
+              }),
+            };
+          }),
+        } as unknown as GPUCommandEncoder,
+        sharedColorPass: undefined,
+      } as unknown as Parameters<StarwellBeamsPass['encode']>[0]),
+    ).toThrow('simulated rp.end throw');
+    expect(Array.from(standaloneColorAttachments.at(-1) ?? [])[0]?.view).toBeUndefined();
 
     // Idempotent destroy cleans up live buffers without throwing.
     pass.destroy();
@@ -294,5 +350,20 @@ describe('StarwellBeamsPass (CPU contracts, packing, guards & WGSL)', () => {
     expect(pass.isInitialized).toBe(false);
     expect(createdBuffers[0]?.destroy).toHaveBeenCalledTimes(1);
     expect(createdBuffers[1]?.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it('creates depthless and read-only depth pipelines sequentially via createSharedColorPipelines', async () => {
+    const ring = debugRing();
+    const { device, shaderCodes, pipelineDescs } = makeFakeDevice({ hasF16: true });
+    const pass = createStarwellBeamsPass() as StarwellBeamsPass;
+    await pass.init(device, ring);
+
+    expect(shaderCodes[0]).not.toContain('enable f16;');
+    expect(pipelineDescs.length).toBe(2);
+    expect(pipelineDescs[0]?.depthStencil).toBeUndefined();
+    expect(pipelineDescs[1]?.depthStencil?.depthCompare).toBe('always');
+    expect(pipelineDescs[1]?.depthStencil?.depthWriteEnabled).toBe(false);
+
+    pass.destroy();
   });
 });
