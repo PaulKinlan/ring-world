@@ -1,11 +1,11 @@
 import type { RingKey } from '@arcward/core';
 import { obs } from '@arcward/obs';
-import type { UiEchoPlaybackPolicy } from '@arcward/ui';
 import {
   ECHO_STONE_SNAPSHOT_VERSION,
   type EchoStoneSnapshot,
   RingEchoStoneLog,
-} from './local-mirror.ts';
+} from '@arcward/sim';
+import type { UiEchoPlaybackPolicy } from '@arcward/ui';
 
 export const ECHO_STONES_OPFS_DIR = 'arcward-echo-stones';
 export const ECHO_STONES_IDB_NAME = 'arcward-echo-stones';
@@ -368,6 +368,8 @@ export function createEchoStoneStore(opts: EchoStoneStoreOptions = {}): EchoSton
       if (!opfsFailed) {
         const dir = await ensureOpfsDir();
         if (disposed) return null;
+        const queuedAfterOpfsDir = pending.get(ringKey);
+        if (queuedAfterOpfsDir !== undefined) return queuedAfterOpfsDir;
         if (dir !== null) {
           let text: string | null = null;
           try {
@@ -379,12 +381,15 @@ export function createEchoStoneStore(opts: EchoStoneStoreOptions = {}): EchoSton
           } catch (err) {
             const name = err instanceof Error ? err.name : '';
             if (name === 'NotFoundError') {
-              return memoryFallback.get(ringKey) ?? null;
+              return pending.get(ringKey) ?? memoryFallback.get(ringKey) ?? null;
             }
             opfsFailed = true;
             opfsDir = null;
             activeBackend = !idbFailed ? 'idb' : 'memory';
           }
+          if (disposed) return null;
+          const queuedAfterOpfsRead = pending.get(ringKey);
+          if (queuedAfterOpfsRead !== undefined) return queuedAfterOpfsRead;
           if (text !== null) {
             let parsed: unknown;
             try {
@@ -407,6 +412,8 @@ export function createEchoStoneStore(opts: EchoStoneStoreOptions = {}): EchoSton
       if (!idbFailed) {
         const db = await ensureIdb();
         if (disposed) return null;
+        const queuedAfterIdbOpen = pending.get(ringKey);
+        if (queuedAfterIdbOpen !== undefined) return queuedAfterIdbOpen;
         if (db !== null) {
           const raw = await new Promise<unknown>((resolve) => {
             try {
@@ -420,6 +427,8 @@ export function createEchoStoneStore(opts: EchoStoneStoreOptions = {}): EchoSton
             }
           });
           if (disposed) return null;
+          const queuedAfterIdbGet = pending.get(ringKey);
+          if (queuedAfterIdbGet !== undefined) return queuedAfterIdbGet;
           if (raw !== undefined) {
             const candidate =
               typeof raw === 'object' && raw !== null && 'snapshot' in raw

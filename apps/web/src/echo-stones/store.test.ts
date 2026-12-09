@@ -1,5 +1,5 @@
+import { RingEchoStoneLog } from '@arcward/sim';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { RingEchoStoneLog } from './local-mirror.ts';
 import {
   createEchoStoneStore,
   ECHO_STONES_OPFS_DIR,
@@ -216,5 +216,61 @@ describe('apps/web/src/echo-stones/store', () => {
     };
     expect(loadEchoPlaybackPolicy(badStorage)).toBe('manual');
     expect(() => saveEchoPlaybackPolicy('auto', badStorage)).not.toThrow();
+  });
+
+  it('returns newer pending snapshot if save() races an in-flight OPFS load()', async () => {
+    const staleSnap = makeSampleSnapshot(RING_A);
+    const newerLog = new RingEchoStoneLog(RING_A);
+    newerLog.applyPlace(
+      { ts0: 2, s: 12, u: 4, h: 1 },
+      'crystal',
+      'beacon',
+      { direction: 'spinward', subject: 'water', distance: '40m', glyph: 'wave' },
+      42,
+      CIRC_M,
+    );
+    newerLog.applyPlace(
+      { ts0: 2, s: 20, u: 4, h: 1 },
+      'reed',
+      'mystery',
+      { direction: 'here', subject: 'overlook', distance: 'near', glyph: 'arch' },
+      84,
+      CIRC_M,
+    );
+    const newerSnap = newerLog.exportSnapshot();
+
+    let releaseRead!: () => void;
+    const readGate = new Promise<void>((resolve) => {
+      releaseRead = resolve;
+    });
+    const opfs = makeMockOpfs();
+    const fileMap = new Map<string, string>();
+    fileMap.set(echoStoneFileNameForRingKey(RING_A), JSON.stringify(staleSnap));
+    opfs.dirs.set(`root/${ECHO_STONES_OPFS_DIR}`, fileMap);
+
+    const delayedRoot: OpfsDirectoryHandleLike = {
+      async getDirectoryHandle(name, options) {
+        await readGate;
+        return opfs.root.getDirectoryHandle(name, options);
+      },
+      getFileHandle: (name, options) => opfs.root.getFileHandle(name, options),
+    };
+
+    const store = createEchoStoneStore({
+      debounceMs: 5_000,
+      getOpfsRoot: async () => delayedRoot,
+      indexedDB: null,
+      eventTarget: null,
+    });
+    try {
+      const loadPromise = store.load(RING_A, CIRC_M);
+      store.save(newerSnap);
+      releaseRead();
+      const loaded = await loadPromise;
+      expect(loaded?.stones.length).toBe(2);
+      expect(loaded?.stones[1]?.timbre).toBe('reed');
+    } finally {
+      store.dispose();
+    }
   });
 });

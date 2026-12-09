@@ -1,3 +1,9 @@
+import type {
+  EchoCadence,
+  EchoStonePlayer,
+  EchoStoneTriggerRequest,
+  EchoTimbre,
+} from '@arcward/audio';
 import type { RingPos, SimToMain } from '@arcward/core';
 import { ringSpecFromName } from '@arcward/ringspec';
 import {
@@ -11,7 +17,6 @@ import {
 import { describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import { attachEchoStones, shouldIgnoreEchoStoneHotkey } from '../echo-stones/boot.ts';
-import type { EchoStonePlayer } from '../echo-stones/local-mirror.ts';
 import { createEchoStoneStore } from '../echo-stones/store.ts';
 import echoStonesFlag, { ECHO_STONES_FLAG } from './echo-stones.ts';
 
@@ -28,35 +33,52 @@ class FakeEventTarget extends EventTarget {
 
 function makeFakePlayer() {
   const calls: string[] = [];
+  const spatialUpdates: Array<Record<string, unknown>> = [];
   let playing = false;
+  let disposed = false;
+  const frame = () => ({
+    duckGain: playing ? 0.42 : 1,
+    humLevel: 0.01,
+    activeProgress: 0.2,
+    direction: 'center' as const,
+  });
   const player: EchoStonePlayer = {
-    preview(timbre, cadence) {
-      calls.push(`preview:${timbre}:${cadence}`);
+    ready: Promise.resolve(),
+    get isPlaying() {
+      return playing;
     },
-    play(params) {
+    get disposed() {
+      return disposed;
+    },
+    preview(first: EchoStoneTriggerRequest | EchoTimbre, cadence?: EchoCadence) {
+      const t = typeof first === 'string' ? first : first.timbre;
+      const c = typeof first === 'string' ? (cadence ?? 'beacon') : first.cadence;
+      calls.push(`preview:${t}:${c}`);
+    },
+    play(first: EchoStoneTriggerRequest | EchoTimbre, cadence?: EchoCadence) {
       playing = true;
-      calls.push(`play:${params.timbre}:${params.cadence}`);
+      const t = typeof first === 'string' ? first : first.timbre;
+      const c = typeof first === 'string' ? (cadence ?? 'beacon') : first.cadence;
+      calls.push(`play:${t}:${c}`);
     },
     stop() {
       playing = false;
       calls.push('stop');
     },
-    updateSpatial() {
-      return {
-        duckGain: playing ? 0.42 : 1,
-        humLevel: 0.01,
-        activeProgress: 0.2,
-        direction: 'center',
-      };
+    updateSpatial(params) {
+      spatialUpdates.push({ ...params });
+      return frame();
     },
+    setVolume() {},
     getDuckGain: () => (playing ? 0.42 : 1),
-    isPlaying: () => playing,
+    getFrame: () => frame(),
     dispose() {
+      disposed = true;
       playing = false;
       calls.push('dispose');
     },
   };
-  return { player, calls };
+  return { player, calls, spatialUpdates };
 }
 
 function makeFakeApp(initialPos: RingPos) {
@@ -161,7 +183,7 @@ describe('flags/echo-stones', () => {
   it('defaults to press-to-play (never auto-playing nearby), emits directional captions on play, and stops beyond 64 m', async () => {
     const doc = new FakeEventTarget() as unknown as Document;
     const win = new EventTarget() as unknown as Window;
-    const { player, calls } = makeFakePlayer();
+    const { player, calls, spatialUpdates } = makeFakePlayer();
     const store = createEchoStoneStore({ getOpfsRoot: null, indexedDB: null, eventTarget: null });
     const harness = makeFakeApp({ ts0: 2, s: 10, u: 0, h: 2 });
 
@@ -199,10 +221,15 @@ describe('flags/echo-stones', () => {
         }),
       );
 
-      // Walk away and walk back within 20 m -> MUST NOT auto-play in default 'manual' mode!
+      // Walk away and walk back within 20 m -> MUST NOT auto-play in default 'manual' mode,
+      // while spatial proximity hum activates (`active: true`) inside 48 m and silences beyond!
       harness.moveTo({ ts0: 2, s: 90, u: 0, h: 2 }, 30);
+      expect(spatialUpdates.at(-1)?.active).toBe(false);
       harness.moveTo({ ts0: 2, s: 25, u: -10, h: 2 }, 35);
       expect(calls.some((c) => c.startsWith('play:'))).toBe(false);
+      expect(spatialUpdates.at(-1)?.active).toBe(true);
+      expect(spatialUpdates.at(-1)?.timbre).toBe('brass');
+      expect(spatialUpdates.at(-1)?.cadence).toBe('wonder');
 
       // Explicit press-to-play starts audio & emits directional cue onto AUDIO_SOUNDSCAPE_CUE_EVENT
       const stoneId = panels.at(-1)?.nearest?.id;

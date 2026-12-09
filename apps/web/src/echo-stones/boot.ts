@@ -1,8 +1,26 @@
-import { cueDirectionFromPan, ringSeedToAudioSeed } from '@arcward/audio';
+import {
+  createEchoStonePlayer,
+  cueDirectionFromPan,
+  ECHO_AUDIBLE_RANGE_M,
+  ECHO_PLAYBACK_DURATION_S,
+  ECHO_PROXIMITY_HUM_RANGE_M,
+  type EchoStonePlayer,
+  ringSeedToAudioSeed,
+} from '@arcward/audio';
 import { deltaPosS, type RingPos, type RingSpec, type ViewState } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
-import { formatCairnPhrase } from '@arcward/sim';
+import {
+  computeEchoPatina,
+  ECHO_STONE_AUTHOR_LOCAL,
+  type EchoStoneRecord,
+  type EchoStoneRejectReason,
+  formatCairnPhrase,
+  MAX_ECHO_STONES_PER_RING,
+  RingEchoStoneLog,
+  TICK_HZ,
+  validateEchoStonePlacement,
+} from '@arcward/sim';
 import {
   AUDIO_SOUNDSCAPE_CUE_EVENT,
   type AudioCaptionCue,
@@ -19,21 +37,6 @@ import {
   type UiEchoStoneItem,
 } from '@arcward/ui';
 import type { App } from '../app.ts';
-import {
-  computeEchoPatina,
-  createEchoStonePlayer,
-  ECHO_AUDIBLE_RANGE_M,
-  ECHO_PLAYBACK_DURATION_S,
-  ECHO_PROXIMITY_HUM_RANGE_M,
-  ECHO_STONE_AUTHOR_LOCAL,
-  type EchoStonePlayer,
-  type EchoStoneRecord,
-  type EchoStoneRejectReason,
-  MAX_ECHO_STONES_PER_RING,
-  RingEchoStoneLog,
-  TICK_HZ,
-  validateEchoStonePlacement,
-} from './local-mirror.ts';
 import {
   createEchoStoneStore,
   type EchoStoneStore,
@@ -344,9 +347,14 @@ export function attachEchoStones(
         });
       }
     } else if (nearestHit) {
+      const nearestRecord = currentLog.get(nearestHit.id);
       const pan = computeSpatialPan(spec, pose.pos, pose.yaw, nearestHit.pos, mono);
       player.updateSpatial({
-        active: false,
+        active: true,
+        timbre: nearestHit.timbre,
+        cadence: nearestHit.cadence,
+        ...(nearestRecord ? { seed: stoneAudioSeed(spec, nearestRecord) } : {}),
+        patina: nearestHit.patina,
         distanceM: nearestHit.distanceM,
         pan,
         airDensity,
@@ -596,8 +604,6 @@ export function attachEchoStones(
         // placed stone doesn't immediately ambush you even if auto-play is enabled.
         lastAutoPlayedId = stone.id;
         store.save(log.exportSnapshot());
-        obs.count('echo_stones.place', 1);
-        obs.event('echo_stones.place', { timbre: stone.timbre, cadence: stone.cadence });
         lastStatus = {
           kind: 'info',
           text: 'Echo-Stone placed',
@@ -616,8 +622,6 @@ export function attachEchoStones(
           lastAutoPlayedId = null;
         }
         store.save(log.exportSnapshot());
-        obs.count('echo_stones.remove', 1);
-        obs.event('echo_stones.remove', {});
         lastStatus = {
           kind: 'info',
           text: 'Echo-Stone removed',
