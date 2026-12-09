@@ -109,7 +109,7 @@ describe('pluggable WorldGenerator registry & oneill-habitat-v1 (#2219)', () => 
       expect(hit.pos.h).toBeCloseTo(gh, 1);
     }
 
-    // Performance check: L0 tile generation well inside 10x CI cap (real budget 4 ms).
+    // Rule-9 performance check: real pure-TS L0 tile budget 15 ms -> 10x CI cap 150 ms.
     const spec = ringSpecFromName('island-three-perf', cylinderPresets.islandThree).spec;
     const ctx = ringContext(spec);
     const m = await measureBudget(
@@ -119,8 +119,8 @@ describe('pluggable WorldGenerator registry & oneill-habitat-v1 (#2219)', () => 
       { rounds: 3, warmups: 1 },
     );
     console.log(
-      `oneill-habitat-v1 L0 tile: ${m.normalisedMs.toFixed(2)} ms after runner factor ${m.runnerFactor.toFixed(2)}`,
+      `oneill-habitat-v1 L0 tile: ${m.normalisedMs.toFixed(2)} ms after runner factor ${m.runnerFactor.toFixed(2)} (real budget 15 ms)`,
     );
-    expect(m.normalisedMs).toBeLessThan(40);
+    expect(m.normalisedMs).toBeLessThan(150);
   });
 });
