@@ -56,7 +56,9 @@ const TOUCH_SHARED_HINTS: readonly Hint[] = [
   },
 ];
 
-const CSS = `
+export const CONTROLS_HINT_STYLE_ID = 'aw-controls-hint-style';
+
+export const CONTROLS_HINT_CSS = `
 .aw-panel.aw-p-controls-hint {
   max-width: min(26em, calc(100dvw - 24px));
 }
@@ -68,7 +70,64 @@ const CSS = `
 .aw-p-controls-hint .aw-row {
   justify-content: flex-end;
 }
+.aw-p-controls-hint button:focus-visible {
+  outline: 2px solid #9be6ff;
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .aw-p-controls-hint,
+  .aw-p-controls-hint * {
+    transition: none !important;
+    animation: none !important;
+    scroll-behavior: auto !important;
+  }
+}
+@media (forced-colors: active) {
+  .aw-panel.aw-p-controls-hint {
+    forced-color-adjust: auto;
+    background: Canvas;
+    color: CanvasText;
+    border: 1px solid CanvasText;
+  }
+  .aw-p-controls-hint .aw-hint-text {
+    color: CanvasText;
+  }
+  .aw-p-controls-hint button {
+    forced-color-adjust: auto;
+    background: ButtonFace;
+    color: ButtonText;
+    border: 1px solid ButtonText;
+  }
+  .aw-p-controls-hint button:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+}
 `;
+
+const styleUsersByDoc = new WeakMap<Document, number>();
+
+function acquireStyle(doc: Document): void {
+  const prev = styleUsersByDoc.get(doc) ?? 0;
+  styleUsersByDoc.set(doc, prev + 1);
+  const host = doc.head ?? doc.documentElement;
+  if (!host || doc.getElementById(CONTROLS_HINT_STYLE_ID)) return;
+  const style = doc.createElement('style');
+  style.id = CONTROLS_HINT_STYLE_ID;
+  style.textContent = CONTROLS_HINT_CSS;
+  host.append(style);
+}
+
+function releaseStyle(doc: Document): void {
+  const prev = styleUsersByDoc.get(doc) ?? 0;
+  const next = Math.max(0, prev - 1);
+  if (next === 0) {
+    styleUsersByDoc.delete(doc);
+    doc.getElementById(CONTROLS_HINT_STYLE_ID)?.remove();
+    return;
+  }
+  styleUsersByDoc.set(doc, next);
+}
 
 function safeStorage(
   custom?: Pick<Storage, 'getItem' | 'setItem'>,
@@ -108,7 +167,8 @@ const panel: Panel = {
   mount({ api, el }) {
     const store = safeStorage(api.storage);
     const arrival = api.arrival ?? 'fresh';
-    const win = el.ownerDocument.defaultView;
+    const doc = el.ownerDocument;
+    const win = doc.defaultView;
     // Touch wording while the phone layout applies; it can start or stop on a rotation or
     // resize, so the list is chosen each time it is drawn.
     const touch = () => api.mobileLayout === true && win !== null && phoneLayoutApplies(win);
@@ -119,7 +179,14 @@ const panel: Panel = {
     }
     const dismissed = loadDismissed(store);
 
-    const style = h('style', {}, CSS);
+    let styleAcquired = false;
+    const setStyleActive = (need: boolean) => {
+      if (need === styleAcquired) return;
+      styleAcquired = need;
+      if (need) acquireStyle(doc);
+      else releaseStyle(doc);
+    };
+
     const textEl = h('p', { class: 'aw-hint-text' });
     const dismissBtn = h('button', { type: 'button', 'data-action': 'dismiss' }, 'Dismiss');
     const hideAllBtn = h('button', { type: 'button', 'data-action': 'dismiss-all' }, 'Hide hints');
@@ -131,10 +198,12 @@ const panel: Panel = {
       const left = remaining();
       const current = left[0];
       if (!current) {
+        setStyleActive(false);
         el.replaceChildren();
         el.hidden = true;
         return;
       }
+      setStyleActive(true);
       el.hidden = false;
       textEl.textContent = current.text;
       if (left.length > 1) {
@@ -142,7 +211,7 @@ const panel: Panel = {
       } else {
         hideAllBtn.remove();
       }
-      if (!textEl.isConnected) el.replaceChildren(style, textEl, row);
+      if (!textEl.isConnected) el.replaceChildren(textEl, row);
     };
 
     let destroyed = false;
@@ -167,7 +236,9 @@ const panel: Panel = {
     if (!api.mobileLayout || win === null) {
       return {
         destroy() {
+          if (destroyed) return;
           destroyed = true;
+          setStyleActive(false);
         },
       };
     }
@@ -183,9 +254,11 @@ const panel: Panel = {
     coarse?.addEventListener?.('change', onLayout);
     return {
       destroy() {
+        if (destroyed) return;
         destroyed = true;
         win.removeEventListener('resize', onLayout);
         coarse?.removeEventListener?.('change', onLayout);
+        setStyleActive(false);
       },
     };
   },

@@ -4,7 +4,7 @@
 import { FRAME_BUDGET_MS, type ObsRecord, type Quality } from '@arcward/core';
 import { h, setAttr, setText } from '../../dom.ts';
 import { formatBytes, formatMs } from '../../format.ts';
-import type { Panel, UiQualityInfo } from '../../types.ts';
+import type { Panel, UiApi, UiQualityInfo } from '../../types.ts';
 import { FrameRing } from './frames.ts';
 import {
   type BarRow,
@@ -33,6 +33,110 @@ const STATUS_META: Record<BudgetStatus, { sym: string; text: string; phrase: str
   warn: { sym: '▲', text: 'WARN', phrase: 'near budget' },
   over: { sym: '✕', text: 'OVER', phrase: 'over budget' },
 };
+
+export const PERF_HUD_STYLE_ID = 'aw-perf-hud-style';
+
+export const PERF_HUD_CSS = `
+.aw-p-perf-hud button:focus-visible,
+.aw-p-perf-hud input:focus-visible {
+  outline: 2px solid #9be6ff;
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .aw-p-perf-hud,
+  .aw-p-perf-hud * {
+    transition: none !important;
+    animation: none !important;
+    scroll-behavior: auto !important;
+  }
+}
+@media (forced-colors: active) {
+  .aw-p-perf-hud .aw-hud,
+  .aw-p-perf-hud .aw-hud-inspect,
+  .aw-p-perf-hud .aw-bar,
+  .aw-p-perf-hud .aw-badge {
+    forced-color-adjust: auto;
+    background: Canvas;
+    color: CanvasText;
+    border-color: CanvasText;
+  }
+  .aw-p-perf-hud .aw-bar > i {
+    background: Highlight;
+  }
+  .aw-p-perf-hud .aw-bar > b {
+    background: CanvasText;
+    opacity: 1;
+  }
+  .aw-p-perf-hud .aw-bar-row.aw-selected .aw-name {
+    border: 2px solid Highlight;
+    background: Highlight;
+    color: HighlightText;
+  }
+  .aw-p-perf-hud button {
+    forced-color-adjust: auto;
+    border: 1px solid ButtonText;
+    background: ButtonFace;
+    color: ButtonText;
+  }
+  .aw-p-perf-hud button[aria-pressed="true"] {
+    border: 2px solid Highlight;
+    background: Highlight;
+    color: HighlightText;
+  }
+  .aw-p-perf-hud input.aw-link {
+    forced-color-adjust: auto;
+    background: Canvas;
+    color: CanvasText;
+    border: 1px solid ButtonText;
+  }
+  .aw-p-perf-hud button:focus-visible,
+  .aw-p-perf-hud input:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+}
+`;
+
+const styleUsersByDoc = new WeakMap<Document, number>();
+
+function acquireStyle(doc: Document): void {
+  const prev = styleUsersByDoc.get(doc) ?? 0;
+  styleUsersByDoc.set(doc, prev + 1);
+  const host = doc.head ?? doc.documentElement;
+  if (!host || doc.getElementById(PERF_HUD_STYLE_ID)) return;
+  const style = doc.createElement('style');
+  style.id = PERF_HUD_STYLE_ID;
+  style.textContent = PERF_HUD_CSS;
+  host.append(style);
+}
+
+function releaseStyle(doc: Document): void {
+  const prev = styleUsersByDoc.get(doc) ?? 0;
+  const next = Math.max(0, prev - 1);
+  if (next === 0) {
+    styleUsersByDoc.delete(doc);
+    doc.getElementById(PERF_HUD_STYLE_ID)?.remove();
+    return;
+  }
+  styleUsersByDoc.set(doc, next);
+}
+
+function releaseControlsForOverlay(api: UiApi, doc: Document): void {
+  try {
+    if (api.exitPointerLock) {
+      api.exitPointerLock();
+    } else if (doc.pointerLockElement && typeof doc.exitPointerLock === 'function') {
+      doc.exitPointerLock();
+    }
+  } catch {
+    // ignore pointer lock exit failures
+  }
+  try {
+    api.releaseGameInput?.();
+  } catch {
+    // ignore game input release failures
+  }
+}
 
 interface BarRowDom {
   row: HTMLDivElement;
@@ -369,6 +473,7 @@ const panel: Panel = {
   order: 20,
   toggled: true,
   mount({ api, state, el, toast, invalidate }) {
+    const doc = el.ownerDocument;
     const frames = new FrameRing(GRAPH_FRAMES);
     const store = new MetricStore();
     const copyBtn = h(
@@ -488,7 +593,13 @@ const panel: Panel = {
     let raf = 0;
     let last = 0;
     let visible = false;
+    let styleAcquired = false;
     let destroyed = false;
+    const ensureStyle = () => {
+      if (destroyed || styleAcquired) return;
+      styleAcquired = true;
+      acquireStyle(doc);
+    };
     const unsubQuality = api.subscribeQuality?.((info) => {
       if (destroyed) return;
       qualityInfo = info;
@@ -555,6 +666,7 @@ const panel: Panel = {
     };
 
     const selectMetric = (key: string) => {
+      if (destroyed) return;
       if (selectedKey === key) {
         selectedKey = null;
         selectedRing?.clear();
@@ -591,11 +703,12 @@ const panel: Panel = {
     };
 
     copyBox.addEventListener('blur', () => {
-      copyBox.hidden = true;
+      if (!destroyed) copyBox.hidden = true;
     });
     copyBox.addEventListener('keydown', (e) => {
-      if (e.key !== 'Escape') return;
+      if (destroyed || e.key !== 'Escape') return;
       e.preventDefault();
+      e.stopPropagation();
       copyBox.hidden = true;
       copyBtn.focus();
     });
@@ -620,6 +733,7 @@ const panel: Panel = {
         toast('Perf JSON copied');
       } catch {
         if (destroyed) return;
+        releaseControlsForOverlay(api, doc);
         copyBox.value = json;
         copyBox.hidden = false;
         copyBox.focus();
@@ -666,6 +780,7 @@ const panel: Panel = {
     const start = () => {
       if (destroyed) return;
       visible = true;
+      ensureStyle();
       if (api.getQualityInfo) {
         qualityInfo = api.getQualityInfo();
         syncQualityDom();
@@ -717,6 +832,7 @@ const panel: Panel = {
       },
       render(changed) {
         if (destroyed || changed.size > 0) return;
+        ensureStyle();
         const w = ro ? cssWidth : canvas.clientWidth;
         const hgt = ro ? cssHeight : canvas.clientHeight;
         const now = Date.now();
@@ -778,6 +894,7 @@ const panel: Panel = {
         }
       },
       destroy() {
+        if (destroyed) return;
         destroyed = true;
         unsubQuality?.();
         stop();
@@ -786,6 +903,10 @@ const panel: Panel = {
           copyResetTimer = undefined;
         }
         ro?.disconnect();
+        if (styleAcquired) {
+          styleAcquired = false;
+          releaseStyle(doc);
+        }
       },
     };
   },

@@ -8,13 +8,79 @@ export const ERRORS_KEPT = 20;
 
 type ErrorRecord = Extract<ObsRecord, { k: 'error' }>;
 
+export const ERRORS_STYLE_ID = 'aw-errors-style';
+
+export const ERRORS_CSS = `
+.aw-p-errors button:focus-visible {
+  outline: 2px solid #9be6ff;
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .aw-p-errors,
+  .aw-p-errors * {
+    transition: none !important;
+    animation: none !important;
+    scroll-behavior: auto !important;
+  }
+}
+@media (forced-colors: active) {
+  .aw-p-errors .aw-errors {
+    forced-color-adjust: auto;
+    background: Canvas;
+    color: CanvasText;
+  }
+  .aw-p-errors button {
+    forced-color-adjust: auto;
+    background: ButtonFace;
+    color: ButtonText;
+    border: 1px solid ButtonText;
+  }
+  .aw-p-errors button:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+}
+`;
+
+const styleUsersByDoc = new WeakMap<Document, number>();
+
+function acquireStyle(doc: Document): void {
+  const prev = styleUsersByDoc.get(doc) ?? 0;
+  styleUsersByDoc.set(doc, prev + 1);
+  const host = doc.head ?? doc.documentElement;
+  if (!host || doc.getElementById(ERRORS_STYLE_ID)) return;
+  const style = doc.createElement('style');
+  style.id = ERRORS_STYLE_ID;
+  style.textContent = ERRORS_CSS;
+  host.append(style);
+}
+
+function releaseStyle(doc: Document): void {
+  const prev = styleUsersByDoc.get(doc) ?? 0;
+  const next = Math.max(0, prev - 1);
+  if (next === 0) {
+    styleUsersByDoc.delete(doc);
+    doc.getElementById(ERRORS_STYLE_ID)?.remove();
+    return;
+  }
+  styleUsersByDoc.set(doc, next);
+}
+
 const panel: Panel = {
   id: 'errors',
   area: 'bottom-right',
   order: 10,
   devOnly: true,
   mount({ el, invalidate }) {
+    const doc = el.ownerDocument;
     let destroyed = false;
+    let styleAcquired = false;
+    const setStyleActive = (need: boolean) => {
+      if (need === styleAcquired) return;
+      styleAcquired = need;
+      if (need) acquireStyle(doc);
+      else releaseStyle(doc);
+    };
     const kept: ErrorRecord[] = [];
     let total = 0;
     let shown = -1;
@@ -53,9 +119,11 @@ const panel: Panel = {
         if (total === shown) return;
         shown = total;
         if (total === 0) {
+          setStyleActive(false);
           body.remove();
           return;
         }
+        setStyleActive(true);
         if (!body.isConnected) el.append(body);
         setText(heading, total === 1 ? '1 error' : `${total} errors`);
         list.replaceChildren(
@@ -66,7 +134,9 @@ const panel: Panel = {
         );
       },
       destroy() {
+        if (destroyed) return;
         destroyed = true;
+        setStyleActive(false);
       },
     };
   },

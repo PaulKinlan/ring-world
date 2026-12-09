@@ -12,6 +12,90 @@ function wrapDayFraction(f: number): number {
   return ((f % 1) + 1) % 1;
 }
 
+export const TIME_STYLE_ID = 'aw-time-style';
+
+export const TIME_CSS = `
+.aw-p-time button:focus-visible,
+.aw-p-time input[type="range"]:focus-visible {
+  outline: 2px solid #9be6ff;
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .aw-p-time,
+  .aw-p-time *,
+  .aw-p-time input[type="range"]::-webkit-slider-thumb,
+  .aw-p-time input[type="range"]::-moz-range-thumb {
+    transition: none !important;
+    animation: none !important;
+    scroll-behavior: auto !important;
+  }
+}
+@media (forced-colors: active) {
+  .aw-p-time button {
+    forced-color-adjust: auto;
+    border: 1px solid ButtonText;
+    background: ButtonFace;
+    color: ButtonText;
+  }
+  .aw-p-time button[aria-pressed="true"] {
+    border: 2px solid Highlight;
+    background: Highlight;
+    color: HighlightText;
+  }
+  .aw-p-time .aw-value,
+  .aw-p-time .aw-label {
+    color: CanvasText;
+  }
+  .aw-p-time input[type="range"]::-webkit-slider-runnable-track {
+    background: Canvas;
+    border: 1px solid CanvasText;
+  }
+  .aw-p-time input[type="range"]::-moz-range-track {
+    background: Canvas;
+    border: 1px solid CanvasText;
+  }
+  .aw-p-time input[type="range"]::-webkit-slider-thumb {
+    background: Highlight;
+    border: 1px solid CanvasText;
+    box-shadow: none;
+  }
+  .aw-p-time input[type="range"]::-moz-range-thumb {
+    background: Highlight;
+    border: 1px solid CanvasText;
+    box-shadow: none;
+  }
+  .aw-p-time button:focus-visible,
+  .aw-p-time input[type="range"]:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+}
+`;
+
+const styleUsersByDoc = new WeakMap<Document, number>();
+
+function acquireStyle(doc: Document): void {
+  const prev = styleUsersByDoc.get(doc) ?? 0;
+  styleUsersByDoc.set(doc, prev + 1);
+  const host = doc.head ?? doc.documentElement;
+  if (!host || doc.getElementById(TIME_STYLE_ID)) return;
+  const style = doc.createElement('style');
+  style.id = TIME_STYLE_ID;
+  style.textContent = TIME_CSS;
+  host.append(style);
+}
+
+function releaseStyle(doc: Document): void {
+  const prev = styleUsersByDoc.get(doc) ?? 0;
+  const next = Math.max(0, prev - 1);
+  if (next === 0) {
+    styleUsersByDoc.delete(doc);
+    doc.getElementById(TIME_STYLE_ID)?.remove();
+    return;
+  }
+  styleUsersByDoc.set(doc, next);
+}
+
 function spectaclesKey(items: readonly UiSpectacle[] | undefined): string {
   if (!items || items.length === 0) return '';
   let out = '';
@@ -87,7 +171,10 @@ const panel: Panel = {
 
     // While a slider is held, game updates must not move it under the pointer. Pointer
     // capture plus window fallbacks ensure releasing outside the input never locks updates.
-    const win = el.ownerDocument.defaultView;
+    const doc = el.ownerDocument;
+    const win = doc.defaultView;
+    let styleAcquired = true;
+    acquireStyle(doc);
     let destroyed = false;
     let dragging: HTMLInputElement | null = null;
     let dragPointerId: number | null = null;
@@ -308,10 +395,15 @@ const panel: Panel = {
         }
       },
       destroy() {
+        if (destroyed) return;
         destroyed = true;
         dragging = null;
         dragPointerId = null;
         detachGlobal();
+        if (styleAcquired) {
+          styleAcquired = false;
+          releaseStyle(doc);
+        }
       },
     };
   },
