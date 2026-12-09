@@ -152,13 +152,19 @@ describe('TerrainPass distant ocean seam & grazing reflection (#1319)', () => {
       const gN = m15Night.rgba[idx + 1] ?? 0;
       const bN = m15Night.rgba[idx + 2] ?? 0;
 
-      if (s.ds >= 4_000 && s.ds <= 16_000) {
+      if (s.ds >= 5_000 && s.ds <= 16_000) {
         checkedSuppressedFar++;
-        // Far suppressed seabed must stay >= -10.5 m (well above HorizonSkirtPass -46..-146 m)
-        // and <= 0.5 m (never above sea level), NEVER plunging to -2000 m.
+        // Beyond the 1600..3600 m ramp (allowing one coarse stride-2 triangle margin on 256-layer
+        // SwiftShader adapters), suppressed seabed stays clamped >= -10.5 m (well above
+        // HorizonSkirtPass -58..-146 m) and <= 0.5 m, NEVER plunging to -2000 m.
         expect(s.drawnH).toBeGreaterThanOrEqual(-10.5);
         expect(s.drawnH).toBeLessThanOrEqual(0.5);
         // Must remain blue ocean (not brown sand/rock seabed fallback).
+        expect(b15).toBeGreaterThan(r15);
+      } else if (s.ds >= 4_000 && s.ds < 5_000) {
+        // Coarse triangle straddling the 3600 m ramp end still stays well above HorizonSkirtPass (-50 m).
+        expect(s.drawnH).toBeGreaterThanOrEqual(-25);
+        expect(s.drawnH).toBeLessThanOrEqual(0.5);
         expect(b15).toBeGreaterThan(r15);
       }
       if (s.ds > 16_200 && s.ds < 32_000) {
