@@ -1,0 +1,44 @@
+{
+  "presets": {
+    "bishop": {
+      "cellsS": 8,
+      "rowCount": 1,
+      "hasRimLines": false,
+      "crossStride": 4,
+      "stations": "e4b62c4058580fb9",
+      "seamRoute": "bb48a70ba189cf21"
+    },
+    "great": {
+      "cellsS": 300,
+      "rowCount": 5,
+      "hasRimLines": true,
+      "crossStride": 19,
+      "stations": "b49928b839e63aa6",
+      "seamRoute": "23fd270e79b5ccff"
+    },
+    "orbital": {
+      "cellsS": 974,
+      "rowCount": 5,
+      "hasRimLines": true,
+      "crossStride": 61,
+      "stations": "417d89c005111502",
+      "seamRoute": "b7d83a2c21269b08"
+    },
+    "small": {
+      "cellsS": 21,
+      "rowCount": 2,
+      "hasRimLines": false,
+      "crossStride": 10,
+      "stations": "5d448f844b9dadb9",
+      "seamRoute": "7015f7c429bae484"
+    },
+    "tuned": {
+      "cellsS": 63,
+      "rowCount": 5,
+      "hasRimLines": true,
+      "crossStride": 4,
+      "stations": "3811708a212f343e",
+      "seamRoute": "f739bf69a6c61b4c"
+    }
+  }
+}

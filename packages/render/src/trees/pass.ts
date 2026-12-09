@@ -720,6 +720,11 @@ export class TreePass implements RenderPass {
   #meshes: TreeMeshCache | null = null;
   #impostors: ImpostorAtlas | null = null;
   #packedPoolBuffer: GPUBuffer | null = null;
+  // Two-slot deferred retirement queue so an earlier pass in the same GPUCommandEncoder
+  // (e.g. CascadeShadowPart -> TreeShadowCaster at order 100) never submits with a destroyed
+  // pool buffer when quality toggles mid-frame (#1221).
+  #retirePoolPrev: GPUBuffer | null = null;
+  #retirePoolNow: GPUBuffer | null = null;
   #cullConfigBuffer: GPUBuffer | null = null;
   #variantTableBuffer: GPUBuffer | null = null;
   #cullTilesBuffer: GPUBuffer | null = null;
@@ -1476,6 +1481,7 @@ export class TreePass implements RenderPass {
 
     const t0 = performance.now();
     this.#frame++;
+    this.#flushRetiredPool();
 
     if (ctx.quality !== this.#quality) {
       this.#quality = ctx.quality;
@@ -1825,6 +1831,10 @@ export class TreePass implements RenderPass {
     this.#meshes = null;
     this.#impostors?.destroy();
     this.#impostors = null;
+    this.#retirePoolPrev?.destroy();
+    this.#retirePoolPrev = null;
+    this.#retirePoolNow?.destroy();
+    this.#retirePoolNow = null;
     this.#packedPoolBuffer?.destroy();
     this.#packedPoolBuffer = null;
     this.#cullConfigBuffer?.destroy();
@@ -1903,13 +1913,26 @@ export class TreePass implements RenderPass {
     };
   }
 
+  #flushRetiredPool(): void {
+    this.#retirePoolPrev?.destroy();
+    this.#retirePoolPrev = this.#retirePoolNow;
+    this.#retirePoolNow = null;
+  }
+
   #createPackedPoolBuffer(device: GPUDevice, capacity: number): void {
     const next = device.createBuffer({
       label: `trees plant pool (${capacity})`,
       size: capacity * MAX_INSTANCES_PER_TILE * PACKED_TREE_INSTANCE_BYTES,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     });
-    this.#packedPoolBuffer?.destroy();
+    const prev = this.#packedPoolBuffer;
+    if (prev) {
+      if (this.#retirePoolNow) {
+        this.#retirePoolPrev?.destroy();
+        this.#retirePoolPrev = this.#retirePoolNow;
+      }
+      this.#retirePoolNow = prev;
+    }
     this.#packedPoolBuffer = next;
     this.#poolGen++;
   }

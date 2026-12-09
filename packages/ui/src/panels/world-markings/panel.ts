@@ -132,6 +132,7 @@ const CSS = `
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 0.38em;
 }
+.aw-ui button.aw-markings-stamp-btn,
 .aw-markings-stamp-btn {
   display: flex;
   flex-direction: column;
@@ -148,6 +149,12 @@ const CSS = `
   font-size: 0.82em;
   line-height: 1.18;
 }
+.aw-ui button.aw-markings-stamp-btn:hover:not(:disabled),
+.aw-markings-stamp-btn:hover:not(:disabled) {
+  background: #1c2538;
+  border-color: rgb(255 255 255 / 0.42);
+}
+.aw-ui button.aw-markings-stamp-btn[aria-pressed="true"],
 .aw-markings-stamp-btn[aria-pressed="true"] {
   border-color: var(--aw-accent);
   background: #2b261d;
@@ -165,6 +172,7 @@ const CSS = `
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 0.38em;
 }
+.aw-ui button.aw-markings-pigment-btn,
 .aw-markings-pigment-btn {
   display: flex;
   align-items: center;
@@ -177,6 +185,12 @@ const CSS = `
   background: #141a28;
   color: var(--aw-text);
 }
+.aw-ui button.aw-markings-pigment-btn:hover:not(:disabled),
+.aw-markings-pigment-btn:hover:not(:disabled) {
+  background: #1c2538;
+  border-color: rgb(255 255 255 / 0.42);
+}
+.aw-ui button.aw-markings-pigment-btn[aria-pressed="true"],
 .aw-markings-pigment-btn[aria-pressed="true"] {
   border-color: var(--aw-accent);
   background: #2b261d;
@@ -242,6 +256,7 @@ const CSS = `
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 0.34em;
 }
+.aw-ui button.aw-markings-roll-btn,
 .aw-markings-roll-btn {
   min-height: 32px;
   padding: 0.24em 0.4em;
@@ -249,6 +264,12 @@ const CSS = `
   background: #141a28;
   color: var(--aw-text);
 }
+.aw-ui button.aw-markings-roll-btn:hover:not(:disabled),
+.aw-markings-roll-btn:hover:not(:disabled) {
+  background: #1c2538;
+  border-color: rgb(255 255 255 / 0.42);
+}
+.aw-ui button.aw-markings-roll-btn[aria-pressed="true"],
 .aw-markings-roll-btn[aria-pressed="true"] {
   border-color: var(--aw-accent);
   background: #2b261d;
@@ -281,6 +302,7 @@ const CSS = `
   justify-content: flex-end;
   gap: 0.48em;
 }
+.aw-ui button.aw-markings-btn-primary,
 .aw-markings-btn-primary {
   background: #362a16;
   border-color: var(--aw-accent);
@@ -289,12 +311,24 @@ const CSS = `
   min-height: 36px;
   padding: 0.36em 0.92em;
 }
+.aw-ui button.aw-markings-btn-primary:hover:not(:disabled),
+.aw-markings-btn-primary:hover:not(:disabled) {
+  background: #47371d;
+  border-color: var(--aw-accent);
+}
+.aw-ui button.aw-markings-btn-secondary,
 .aw-markings-btn-secondary {
   min-height: 36px;
   padding: 0.36em 0.8em;
   background: #141a28;
   color: var(--aw-text);
 }
+.aw-ui button.aw-markings-btn-secondary:hover:not(:disabled),
+.aw-markings-btn-secondary:hover:not(:disabled) {
+  background: #1c2538;
+  border-color: rgb(255 255 255 / 0.42);
+}
+.aw-ui button.aw-markings-btn-secondary:disabled,
 .aw-markings-btn-secondary:disabled {
   opacity: 0.52;
   cursor: not-allowed;
@@ -325,6 +359,11 @@ const CSS = `
     color: CanvasText;
     border-color: Highlight;
   }
+  .aw-ui button.aw-markings-stamp-btn,
+  .aw-ui button.aw-markings-pigment-btn,
+  .aw-ui button.aw-markings-roll-btn,
+  .aw-ui button.aw-markings-btn-primary,
+  .aw-ui button.aw-markings-btn-secondary,
   .aw-markings-stamp-btn,
   .aw-markings-pigment-btn,
   .aw-markings-roll-btn,
@@ -334,6 +373,9 @@ const CSS = `
     color: ButtonText;
     border-color: ButtonText;
   }
+  .aw-ui button.aw-markings-stamp-btn[aria-pressed="true"],
+  .aw-ui button.aw-markings-pigment-btn[aria-pressed="true"],
+  .aw-ui button.aw-markings-roll-btn[aria-pressed="true"],
   .aw-markings-stamp-btn[aria-pressed="true"],
   .aw-markings-pigment-btn[aria-pressed="true"],
   .aw-markings-roll-btn[aria-pressed="true"] {

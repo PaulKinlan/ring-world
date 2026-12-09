@@ -9,8 +9,8 @@
   "terraceStepM": 0,
   "waterLook": "mirror-still",
   "paletteOffsets": {
-    "sand": [0.35, 0.3, 0.32],
-    "water": [0.1, 0.1, 0.12],
-    "grass": [0.4, 0.15, 0.25]
+    "sand": [0.2, 0.18, 0.2],
+    "water": [0.08, 0.08, 0.1],
+    "grass": [0.14, 0.05, 0.08]
   }
 }

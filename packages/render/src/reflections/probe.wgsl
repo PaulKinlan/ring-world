@@ -17,7 +17,8 @@ struct ProbeParams {
   groundSeed: vec4<f32>,
   // x: dstSize, y: srcSize, z: filterSpreadUv, w: mipLevel
   mipInfo: vec4<f32>,
-  // x: useHifiSkyView (1 when sampling Hillaire SkyViewLUT bound at srcMip/probeSampler, else 0).
+  // x: useHifiSkyView (1 when sampling Hillaire SkyViewLUT bound at srcMip/probeSampler, else 0),
+  // y: sunVisible in [0, 1] (0 when star is occulted by shadow plates / eclipse).
   reserved: vec4<f32>,
 };
 
@@ -82,10 +83,11 @@ fn evalBeyondSky(dir: vec3<f32>, sunDir: vec3<f32>, starCol: vec3<f32>, tint: ve
   let mu4 = mu2 * mu2;
   let mu8 = mu4 * mu4;
   let mu16 = mu8 * mu8;
-  let skyScale = max(skyLight, 0.05);
+  let sunVis = clamp(pp.reserved.y, 0.0, 1.0);
+  let skyScale = max(skyLight, 0.05) * sunVis;
   beyond += starCol * (pow(mu, 180.0) * 4.5 + mu16 * 0.25) * skyScale;
   if (sunCos > pp.sunDir.w) {
-    beyond += starCol * max(skyLight, 0.1) * 14.0;
+    beyond += starCol * max(skyLight, 0.1) * 14.0 * sunVis;
   }
 
   let a = dir.x * dir.x + dir.z * dir.z;
