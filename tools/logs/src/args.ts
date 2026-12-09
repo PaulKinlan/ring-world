@@ -1,6 +1,14 @@
 // `pnpm logs` arguments.
 
-export const COMMANDS = ['errors', 'reports', 'events', 'slow', 'frames', 'phone-report'] as const;
+export const COMMANDS = [
+  'errors',
+  'reports',
+  'events',
+  'slow',
+  'frames',
+  'phone-report',
+  'worlds',
+] as const;
 export type Command = (typeof COMMANDS)[number];
 
 /** One 60 Hz frame (`FRAME_BUDGET_MS.total` in `@arcward/core` budgets.ts). */
@@ -59,6 +67,7 @@ commands
   phone-report [run-id]
                    the newest (or the named) report from /bench/phone/, as a table
                    to paste into a pull request
+  worlds           shared-world multiplayer & AI-agent health summary (/admin/api/world/summary)
 
 options
   --since t        only rows since t: 30s, 10m, 2h, 1d, or an ISO time
@@ -266,6 +275,9 @@ export function parseArgs(
   }
   if (!args.help && !args.command && !args.follow) throw new ArgError(USAGE);
   if (args.remote && args.follow) throw new ArgError('--follow works only on the local database');
+  if (args.follow && args.command === 'worlds') {
+    throw new ArgError('worlds does not support --follow');
+  }
   if (args.remote && args.db) {
     if (argv.includes('--db')) throw new ArgError('--db and --remote do not go together');
     args.db = undefined;
