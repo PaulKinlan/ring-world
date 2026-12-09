@@ -40,6 +40,13 @@ import {
   formatGeneratorPreview,
   formatHabitatProfile,
 } from './v4.ts';
+import {
+  fetchExpeditionBrief,
+  fetchLiveGeneratorComparison,
+  formatExpeditionBrief,
+  formatLiveGeneratorComparison,
+  parseGeneratorsCsv,
+} from './v6.ts';
 
 export type CliCommand =
   | 'explore'
@@ -49,7 +56,9 @@ export type CliCommand =
   | 'resources'
   | 'prompts'
   | 'activity'
-  | 'join';
+  | 'join'
+  | 'brief'
+  | 'compare-live';
 
 export interface CliConfig {
   readonly command: CliCommand;
@@ -69,6 +78,7 @@ export interface CliConfig {
   readonly ends?: 'rim' | 'caps';
   readonly bands?: number;
   readonly generator?: string;
+  readonly generators?: readonly string[];
   readonly readUri?: string;
   readonly promptName?: string;
   readonly goal?: string;
@@ -99,6 +109,8 @@ Usage:
   node tools/mcp-explorer/src/cli.ts prompts --url <endpoint> [--get <name>] [--ring <name>] [--bands <n>] [--ends rim|caps] [--goal <text>] [--json]
   node tools/mcp-explorer/src/cli.ts activity --url <endpoint> [--ring <name>] [--author all|agent|human] [--limit <n>] [--json]
   node tools/mcp-explorer/src/cli.ts join --url <endpoint> [--ring <name>] [--goal <text>] [--avoid-windows] [--json]
+  node tools/mcp-explorer/src/cli.ts brief --url <endpoint> --ring <name> [--json]
+  node tools/mcp-explorer/src/cli.ts compare-live --url <endpoint> [--generators a,b,c] [--ring <name>] [--ends rim|caps] [--bands <n>] [--json]
   node tools/mcp-explorer/src/cli.ts [explore options]
 
 Commands:
@@ -110,10 +122,12 @@ Commands:
   prompts               List native MCP prompts or render a mission briefing with prompts/get
   activity              Inspect live shared-world human & AI agent activity with Option B safe coords
   join                  Plan a collaborative expedition toward the latest community activity
+  brief                 Fetch 1-page LLM-ready Markdown expedition brief (arcward://world/<ring>/expedition-brief)
+  compare-live          Compare up to 6 world generators in 1 round-trip via compare_world_generators
 
 Options:
   --url <url>           MCP endpoint (default: ${DEFAULT_MCP_URL})
-  --ring <key>          Ring key to explore, profile, filter activity, or join (default: amber-hollow)
+  --ring <key>          Ring key to explore, profile, filter activity, join, or brief (default: amber-hollow)
   --preset <name>       Preset alias (amber-hollow, island-three, island-three-banded, rama)
   --seed <name>         Optional ring seed for preview-generator
   --read <uri>          Resource URI to fetch via resources/read (e.g. arcward://generators)
@@ -121,6 +135,7 @@ Options:
   --goal <text>         Optional mission goal for prompts or join
   --author <filter>     Author filter for activity: all | agent | human (default: all)
   --limit <n>           Maximum activity entries to fetch (1..50)
+  --generators <csv>    Comma-separated list of 1..6 generator IDs for compare-live
   --agent <id|name>     Agent ID (agent:<provider>:<slug>) or short slug (default: ${DEFAULT_AGENT_ID})
   --token <bearer>      Optional MCP Bearer token (or env ARCWARD_MCP_TOKEN)
   --steps <n>           Autopilot move_to steps to run (0..20, default: 3)
@@ -165,7 +180,9 @@ export function parseCliArgs(
     argv[0] === 'resources' ||
     argv[0] === 'prompts' ||
     argv[0] === 'activity' ||
-    argv[0] === 'join'
+    argv[0] === 'join' ||
+    argv[0] === 'brief' ||
+    argv[0] === 'compare-live'
   ) {
     command = argv[0];
     startIdx = 1;
@@ -187,6 +204,7 @@ export function parseCliArgs(
   let ends: 'rim' | 'caps' | undefined;
   let bands: number | undefined;
   let generator: string | undefined;
+  let generators: string[] | undefined;
   let readUri: string | undefined;
   let promptName: string | undefined;
   let goal: string | undefined;
@@ -314,6 +332,10 @@ export function parseCliArgs(
         generator = takeValue(arg, i);
         i += 1;
         break;
+      case '--generators':
+        generators = parseGeneratorsCsv(takeValue(arg, i));
+        i += 1;
+        break;
       case '--ends': {
         const v = takeValue(arg, i);
         if (v !== 'rim' && v !== 'caps') {
@@ -396,6 +418,7 @@ export function parseCliArgs(
     ...(ends ? { ends } : {}),
     ...(bands !== undefined ? { bands } : {}),
     ...(generator ? { generator } : {}),
+    ...(generators ? { generators } : {}),
     ...(readUri ? { readUri } : {}),
     ...(promptName ? { promptName } : {}),
     ...(goal ? { goal } : {}),
@@ -540,6 +563,21 @@ export async function executeCli(
       ...(cfg.generator ? { generator: cfg.generator } : {}),
     });
     return { output: `${formatCollaborativeJoin(report, cfg.jsonOutput)}\n` };
+  }
+
+  if (cfg.command === 'brief') {
+    const report = await fetchExpeditionBrief(client, cfg.ringKey);
+    return { output: `${formatExpeditionBrief(report, cfg.jsonOutput)}\n` };
+  }
+
+  if (cfg.command === 'compare-live') {
+    const report = await fetchLiveGeneratorComparison(client, {
+      ...(cfg.generators ? { generators: cfg.generators } : {}),
+      ...(cfg.explicitRing ? { ringKey: cfg.ringKey } : {}),
+      ...(cfg.ends ? { ends: cfg.ends } : {}),
+      ...(cfg.bands !== undefined ? { bands: cfg.bands } : {}),
+    });
+    return { output: `${formatLiveGeneratorComparison(report, cfg.jsonOutput)}\n` };
   }
 
   const journal = await runAutonomousExpedition(client, {
