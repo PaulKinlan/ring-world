@@ -11,6 +11,7 @@
 //   `encode()` allocates nothing in steady state.
 import type { ProvinceStyleData } from '@arcward/content';
 import {
+  type CraftTelemetry,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
   floorMod,
@@ -34,6 +35,19 @@ import {
 } from '@arcward/core';
 import { ringKey as computeRingKey } from '@arcward/ringspec';
 import { AMBIENT_BIND_GROUP, AmbientResources, ambientSampleWgsl } from '../ambient/resources.ts';
+import {
+  CRAFT_LOOKAHEAD_MAX_TILES,
+  type CraftPrefetchSlot,
+  computeCraftLookaheadInto,
+  createCraftLookaheadVector,
+  planCraftPrefetchTilesInto,
+  resetCraftLookaheadVector,
+} from '../craft/lookahead.ts';
+import {
+  copyCraftTelemetry,
+  defaultCraftTelemetry,
+  type MutableCraftTelemetry,
+} from '../craft/pass.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { deltaAlong } from '../frame/view.ts';
 import { ShadowResources } from '../shadows/resources.ts';
@@ -73,6 +87,7 @@ import {
   selectTilesInto,
 } from './select.ts';
 import {
+  type CraftTileBiasContext,
   type ResolvedDrawTile,
   type TileJobClient,
   type TileStore,
@@ -468,6 +483,18 @@ export class TerrainPass implements RenderPass {
   #velH = 0;
   #velSpeedMps = 0;
   #coherentVelFrames = 0;
+  readonly #craftTelemetry: MutableCraftTelemetry = defaultCraftTelemetry();
+  #craftLookaheadEnabled = false;
+  readonly #craftLookahead = createCraftLookaheadVector();
+  readonly #craftPrefetchSlots: CraftPrefetchSlot[] = Array.from(
+    { length: CRAFT_LOOKAHEAD_MAX_TILES },
+    () => ({ level: 0, ts: 0, tu: 0, forwardM: 0 }),
+  );
+  readonly #craftPrefetchSeen = new Set<string>();
+  readonly #craftBiasCtx: CraftTileBiasContext = {
+    lookahead: this.#craftLookahead,
+    viewPos: this.#camPos,
+  };
 
   readonly #color: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
@@ -583,6 +610,18 @@ export class TerrainPass implements RenderPass {
       this.#ringKey = ringKey;
     }
     this.#streamer.setPool(pool);
+  }
+
+  /**
+   * Updates velocity-predictive craft LOD look-ahead telemetry (`#1101`, `?flags=craft`).
+   * Strictly inert when `enabled` is false (preserves exact default radial streaming).
+   */
+  setCraftLookaheadState(state: CraftTelemetry, enabled: boolean): void {
+    copyCraftTelemetry(this.#craftTelemetry, state);
+    this.#craftLookaheadEnabled = enabled;
+    if (!enabled) {
+      resetCraftLookaheadVector(this.#craftLookahead);
+    }
   }
 
   /**
@@ -1110,6 +1149,7 @@ export class TerrainPass implements RenderPass {
       selectedCount,
       this.#lookAheadScratch.tiles,
       prefetchCount,
+      this.#craftLookahead.active ? this.#craftBiasCtx : null,
     );
 
     const drawCount = Math.min(draws.length, MAX_DRAW_TILES);
@@ -1260,6 +1300,8 @@ export class TerrainPass implements RenderPass {
     this.#initToken++;
     this.#streamer.reset();
     this.#resetVelocity();
+    resetCraftLookaheadVector(this.#craftLookahead);
+    this.#craftPrefetchSeen.clear();
     this.#tileSource = null;
     this.#cache?.destroy();
     this.#cache = null;
@@ -1431,11 +1473,52 @@ export class TerrainPass implements RenderPass {
     this.#coherentVelFrames = 0;
   }
 
+  #emitCraftLookahead(
+    ctx: FrameContext,
+    cam: RingPos,
+    cache: GpuTileCache,
+    selectedCount: number,
+    outCount: number,
+  ): number {
+    if (!this.#craftLookahead.active || cache.capacity <= selectedCount) {
+      return outCount;
+    }
+    const out = this.#lookAheadScratch.tiles;
+    const room = Math.min(
+      CRAFT_LOOKAHEAD_MAX_TILES,
+      out.length - outCount,
+      cache.capacity - selectedCount - outCount,
+    );
+    if (room <= 0) return outCount;
+    const planned = planCraftPrefetchTilesInto(
+      cam,
+      this.#craftLookahead,
+      ctx.ring,
+      this.#craftPrefetchSlots,
+      room,
+      this.#craftPrefetchSeen,
+    );
+    for (let i = 0; i < planned; i++) {
+      const pSlot = this.#craftPrefetchSlots[i] as CraftPrefetchSlot;
+      const slot = out[outCount] as SelectedTile;
+      slot.key.level = pSlot.level;
+      slot.key.ts = pSlot.ts;
+      slot.key.tu = pSlot.tu;
+      slot.distanceM = Math.max(10, pSlot.forwardM);
+      slot.screenPx = 400;
+      slot.viewDot = 1;
+      outCount++;
+    }
+    return outCount;
+  }
+
   /**
    * Tracks floating-origin camera velocity in float64 across frames (rejecting teleports)
    * and populates zero-alloc look-ahead prefetch tiles when `speed > 50 m/s`:
    * 1) surrounding MAX_TILE_LEVEL horizon roots so rapid camera whips never uncover missing roots,
    * 2) children (`level - 1`) of the closest forward-corridor tiles expected to split within 2-4 s.
+   * When `?flags=craft` is active and flying >= 25 m/s (#1101), also appends bounded craft
+   * corridor prefetch tiles along the craft velocity vector.
    */
   #updateLookAhead(
     ctx: FrameContext,
@@ -1443,6 +1526,12 @@ export class TerrainPass implements RenderPass {
     cache: GpuTileCache,
     selectedCount: number,
   ): number {
+    computeCraftLookaheadInto(
+      this.#craftTelemetry,
+      ctx.ring,
+      this.#craftLookaheadEnabled,
+      this.#craftLookahead,
+    );
     if (
       !Number.isFinite(cam.ts0) ||
       !Number.isFinite(cam.s) ||
@@ -1461,7 +1550,7 @@ export class TerrainPass implements RenderPass {
       prev.h = cam.h;
       this.#prevCamTimeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
       this.#hasPrevCam = true;
-      return 0;
+      return this.#emitCraftLookahead(ctx, cam, cache, selectedCount, 0);
     }
 
     const simDt = timeS - this.#prevCamTimeS;
@@ -1539,7 +1628,7 @@ export class TerrainPass implements RenderPass {
     const speed = Math.hypot(this.#velS, this.#velU, this.#velH);
     this.#velSpeedMps = speed;
     if (speed <= LOOKAHEAD_MIN_SPEED_MPS || this.#coherentVelFrames < 2) {
-      return 0;
+      return this.#emitCraftLookahead(ctx, cam, cache, selectedCount, 0);
     }
     if (cache.capacity <= selectedCount) {
       return 0;
@@ -1592,7 +1681,7 @@ export class TerrainPass implements RenderPass {
     // 2. Pick the closest forward-corridor parent tiles expected to split within 2-4 s.
     const horizSpeed = Math.hypot(this.#velS, this.#velU);
     if (horizSpeed <= 1e-3) {
-      return outCount;
+      return this.#emitCraftLookahead(ctx, cam, cache, selectedCount, outCount);
     }
     const hDirS = this.#velS / horizSpeed;
     const hDirU = this.#velU / horizSpeed;
@@ -1658,7 +1747,7 @@ export class TerrainPass implements RenderPass {
       }
     }
 
-    return outCount;
+    return this.#emitCraftLookahead(ctx, cam, cache, selectedCount, outCount);
   }
 
   #sampleReferenceHeight(cam: RingPos, circumferenceM: number, cache: GpuTileCache): number {
