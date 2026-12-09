@@ -21,6 +21,7 @@ import {
   type TerminatorMicroclimateOptions,
   type TerminatorMicroclimateSample,
 } from './types.ts';
+import { evaluateTerminatorMicroclimateWasmInto } from './wasm/index.ts';
 
 const lightNow = createLightSample();
 const lightPrev = createLightSample();
@@ -136,16 +137,11 @@ export function createTerminatorMicroclimateSample(): TerminatorMicroclimateSamp
 }
 
 /**
- * Evaluates the Ringworld shadow-square terminator microclimate at `(absS, u, heightM, aglM, timeS)`
- * directly into `out` without heap allocations.
- *
- * Driven strictly by the shadow edge of `spec.light` (`squares`, `orbital`, or `artificial`),
- * atmospheric density, local moisture/temperature, and rim-wall proximity:
- * - **Dawn (warming edge):** ground-hugging mist, specular dew glint, and gentle warming breeze.
- * - **Dusk (cooling edge):** sharp sinking cooling-front gusts, muted dusk haze, and rim-wall inward flow.
- * - **Noon / midnight / vacuum / above ceiling / degraded artificial brownouts:** exact zero.
+ * Pure TypeScript reference evaluator for Ringworld terminator microclimate.
+ * Preserved as the canonical fallback when WebAssembly is unavailable or disabled,
+ * and for `artificial` / extreme-angle lighting regimes.
  */
-export function evaluateTerminatorMicroclimateInto(
+export function evaluateTerminatorMicroclimateIntoTs(
   spec: RingSpec,
   absS: number,
   u: number,
@@ -385,4 +381,29 @@ export function evaluateTerminatorMicroclimateInto(
   target.audioGustLevel = clamp01(target.gustMps / Math.max(1e-3, refGustMps));
 
   return target;
+}
+
+/**
+ * Evaluates the Ringworld shadow-square terminator microclimate at `(absS, u, heightM, aglM, timeS)`
+ * directly into `out` without heap allocations.
+ *
+ * Routes `squares` and `orbital` regimes through the synchronous `<= 4,096 B` zero-import
+ * WAT/WASM kernel, falling back cleanly to `evaluateTerminatorMicroclimateIntoTs` when
+ * WebAssembly is unavailable/disabled or for `artificial` brownout schemes.
+ */
+export function evaluateTerminatorMicroclimateInto(
+  spec: RingSpec,
+  absS: number,
+  u: number,
+  heightM: number,
+  aglM: number,
+  timeS: number,
+  opts?: Readonly<TerminatorMicroclimateOptions>,
+  out: TerminatorMicroclimateSample = createTerminatorMicroclimateSample(),
+): TerminatorMicroclimateSample {
+  const target = out && typeof out === 'object' ? out : createTerminatorMicroclimateSample();
+  if (evaluateTerminatorMicroclimateWasmInto(spec, absS, u, heightM, aglM, timeS, opts, target)) {
+    return target;
+  }
+  return evaluateTerminatorMicroclimateIntoTs(spec, absS, u, heightM, aglM, timeS, opts, target);
 }
