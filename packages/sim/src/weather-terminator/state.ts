@@ -60,6 +60,24 @@ function getOrCreateRuntime(world: World): TerminatorWeatherRuntime {
   return rt;
 }
 
+function isWithinDist2D(ds: number, du: number, limitM: number): boolean {
+  if (!Number.isFinite(ds) || !Number.isFinite(du) || !Number.isFinite(limitM) || limitM < 0) {
+    return false;
+  }
+  const d2 = ds * ds + du * du;
+  const lim2 = limitM * limitM;
+  if (Number.isFinite(d2) && Number.isFinite(lim2) && (d2 > 0 || (ds === 0 && du === 0))) {
+    return d2 <= lim2;
+  }
+  const ax = Math.abs(ds);
+  const ay = Math.abs(du);
+  const m = Math.max(ax, ay);
+  if (m === 0) return true;
+  const rx = ax / m;
+  const ry = ay / m;
+  return m * Math.sqrt(rx * rx + ry * ry) <= limitM;
+}
+
 function safeEmitPhaseEvent(phase: TerminatorWeatherPhase): void {
   try {
     obs.event('weather_terminator.phase', { phase });
@@ -198,8 +216,7 @@ export function stepTerminatorWeather(world: World): void {
     const ds = deltaPosS(rt.climateOrigin, pos, C);
     const du = pos.u - rt.climateOrigin.u;
     const distM = DEFAULT_TERMINATOR_WEATHER_TUNING.climateRefreshDistM;
-    const dist = Math.hypot(ds, du);
-    if (!(dist <= distM)) {
+    if (!isWithinDist2D(ds, du, distM)) {
       needClimateRefresh = true;
     }
   }

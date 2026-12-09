@@ -596,5 +596,36 @@ describe('terminator-microclimate PR 1/2 — system discovery, flag dormancy & m
       expect(Number.isFinite(sample.gustS)).toBe(true);
       expect(Number.isFinite(sample.gustU)).toBe(true);
     }
+
+    // Overflow-safe climate cache refresh threshold (`1e160` du without Math.hypot).
+    const cacheW = createWorld([TERMINATOR_WEATHER_FLAG]);
+    let providerCalls = 0;
+    setTerminatorWeatherClimateProvider(cacheW, (_ring, _sNorm, _uNorm, out) => {
+      providerCalls++;
+      out.wetness = 0.6;
+      out.tempC = 16;
+      out.rainMm = 120;
+    });
+    setRing(cacheW, baseSpec, { ts0: 10, s: 12, u: 0, h: 10 }, [0, 0]);
+    cacheW.clock.timeS = timeForDayFraction(baseSpec, 652, 0.25);
+    stepTerminatorWeather(cacheW);
+    expect(providerCalls).toBe(1);
+    setRing(cacheW, baseSpec, { ts0: 10, s: 12 + 5, u: 5, h: 10 }, [0, 0]);
+    stepTerminatorWeather(cacheW);
+    expect(providerCalls).toBe(1);
+    setRing(
+      cacheW,
+      baseSpec,
+      { ts0: 10, s: 12, u: DEFAULT_TERMINATOR_WEATHER_TUNING.climateRefreshDistM + 10, h: 10 },
+      [0, 0],
+    );
+    stepTerminatorWeather(cacheW);
+    expect(providerCalls).toBe(2);
+    setRing(cacheW, baseSpec, { ts0: 10, s: 12, u: -1e160, h: 10 }, [0, 0]);
+    stepTerminatorWeather(cacheW);
+    expect(providerCalls).toBe(3);
+    setRing(cacheW, baseSpec, { ts0: 10, s: 12, u: 1e160, h: 10 }, [0, 0]);
+    stepTerminatorWeather(cacheW);
+    expect(providerCalls).toBe(4);
   });
 });
