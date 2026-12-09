@@ -1,4 +1,7 @@
+import { formatAddress, parseAddress } from '@arcward/address';
 import {
+  absS,
+  fromAbsS,
   MODEL_INSTANCE_FIELD,
   MODEL_INSTANCE_STRIDE,
   MODEL_MANIFEST_VERSION,
@@ -11,10 +14,14 @@ import {
   type WorkerScope,
 } from '@arcward/core';
 import { obs, setTelemetry } from '@arcward/obs';
+import { measureBudget } from '@arcward/perfkit';
 import { ringKey, ringSpecFromName } from '@arcward/ringspec';
+import { MODEL_SITE_TILE_LEVEL, modelSitesFor, ringContext } from '@arcward/worldgen';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { App } from '../app.ts';
-import { attachModels } from './boot.ts';
+import { clearCraftTelemetry, publishCraftTelemetry } from '../craft/bridge.ts';
+import { placeFromAddress, sectorOf } from '../world.ts';
+import { attachModels, DEFAULT_MODELS_BASE_URL } from './boot.ts';
 import {
   appendCraftModelInstance,
   computeModelFade,
@@ -230,7 +237,7 @@ describe('models/render-bridge & boot', () => {
       scopeTarget as unknown as Pick<WorkerScope, 'addEventListener'>,
     );
 
-    const receivedManifests: ModelManifest[] = [];
+    const receivedManifests: Array<{ manifest: ModelManifest; baseUrl?: string }> = [];
     const receivedCounts: number[] = [];
     const fakePass: RenderPass & ModelsPassTaker = {
       name: 'models',
@@ -239,8 +246,8 @@ describe('models/render-bridge & boot', () => {
       setRing() {},
       encode() {},
       destroy() {},
-      setManifest(m) {
-        receivedManifests.push(m);
+      setManifest(m, opts) {
+        receivedManifests.push({ manifest: m, baseUrl: opts?.baseUrl });
       },
       setInstances(_packed, count) {
         receivedCounts.push(count);
@@ -314,11 +321,13 @@ describe('models/render-bridge & boot', () => {
       expect(ctrl.getStats().ringKey).toBe(ringKey(specA));
       expect(ctrl.getStats().instanceCount).toBe(1);
       expect(receivedManifests).toHaveLength(1);
+      expect(receivedManifests[0]?.baseUrl).toBe(DEFAULT_MODELS_BASE_URL);
       expect(receivedCounts.at(-1)).toBe(1);
 
-      // Device recovery replays both manifest and latest batch cleanly.
+      // Device recovery replays both manifest (with baseUrl) and latest batch cleanly.
       hooks.onPasses?.([fakePass], specA);
       expect(receivedManifests).toHaveLength(2);
+      expect(receivedManifests[1]?.baseUrl).toBe(DEFAULT_MODELS_BASE_URL);
       expect(receivedCounts.at(-1)).toBe(1);
 
       // Switching ring in the render worker clears stale specA instances immediately.
@@ -353,6 +362,28 @@ describe('models/render-bridge & boot', () => {
       expect(ctrl.getStats().instanceCount).toBe(2);
       expect(receivedCounts.at(-1)).toBe(2);
 
+      // Switching craft via publishCraftTelemetry bridge updates the mounted craft too.
+      publishCraftTelemetry(fakeApp as App, {
+        tier: 'ship',
+        mounted: true,
+        speedMps: 40,
+        velS: 40,
+        velU: 0,
+        velH: 0,
+        altAglM: 12,
+        energy: 0.9,
+        boostActive: false,
+        overWater: false,
+        grounded: false,
+        airDensity: 1,
+        effectiveG: 1,
+        rollRad: 0,
+        reducedMotion: false,
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(ctrl.getStats().instanceCount).toBe(2);
+      clearCraftTelemetry(fakeApp as App);
+
       ctrl.stop();
       await new Promise((r) => setTimeout(r, 20));
       expect(receivedCounts.at(-1)).toBe(0);
@@ -360,5 +391,107 @@ describe('models/render-bridge & boot', () => {
       channel.port1.close();
       channel.port2.close();
     }
+  });
+
+  it('finds real deterministic worldgen ruins and packs camera-relative instances on three rings', async () => {
+    const manifest = makeManifest();
+    expect(manifest.version).toBe(MODEL_MANIFEST_VERSION);
+    expect(manifest.models.some((m) => m.kind === 'ruin')).toBe(true);
+
+    const rings = [
+      { name: 'amber-hollow', ringClass: 'tuned' as const, t: 0.4 },
+      { name: 'kulnon-berosrus', ringClass: 'small' as const, t: 0.42 },
+      { name: 'velvet-ridge', ringClass: 'great' as const, t: 0.38 },
+    ];
+
+    const out = new Float32Array(256 * MODEL_INSTANCE_STRIDE);
+
+    for (const cfg of rings) {
+      const spec = ringSpecFromName(cfg.name, { ringClass: cfg.ringClass }).spec;
+      const ctx = ringContext(spec);
+      let found: ModelSite | null = null;
+      // Search 2048 m cluster cells (level 5) for a deterministic multi-ruin cluster, then verify level-2 tile cache hits it.
+      outer: for (let ts = 0; ts < 256; ts++) {
+        for (let tu = -6; tu <= 6; tu++) {
+          const res = modelSitesFor(ctx, { level: 5, ts, tu });
+          const ruins = res.sites.filter((s) => s.modelKind === 'ruin');
+          if (ruins.length >= 2) {
+            found = ruins[0] ?? null;
+            break outer;
+          }
+          if (!found && ruins.length > 0) {
+            found = ruins[0] ?? null;
+          }
+        }
+      }
+      expect(found).not.toBeNull();
+      if (!found) continue;
+
+      // Stand 28 m behind the ruin along -s facing +s (yaw 0) and build a round-trippable address.
+      const ruinS = absS(found.pos);
+      const standPos = fromAbsS(ruinS - 28, spec.circumferenceM, found.pos.u, found.pos.h + 2);
+      const sec = sectorOf(spec, standPos);
+      const url = formatAddress({
+        ring: cfg.name,
+        sector: sec.sector,
+        x: sec.x,
+        y: sec.y,
+        t: cfg.t,
+        look: [0, -4],
+        overrides: { ringClass: cfg.ringClass },
+        flags: ['models'],
+      });
+      const parsed = parseAddress(url);
+      expect('error' in parsed).toBe(false);
+      if ('error' in parsed) continue;
+      const placed = placeFromAddress(spec, parsed);
+      expect(placed).not.toBeNull();
+      if (!placed) continue;
+
+      const cache = new ModelSiteTileCache(modelSitesFor, {
+        tileLevel: MODEL_SITE_TILE_LEVEL,
+        radiusM: 512,
+      });
+      const nearby = cache.collectNear(spec, { ...placed.pos, h: found.pos.h + 2 });
+      const count = packModelInstancesInto(
+        out,
+        nearby,
+        { ...placed.pos, h: found.pos.h + 2 },
+        spec.circumferenceM,
+        manifest,
+      );
+      expect(count).toBeGreaterThanOrEqual(1);
+      for (let i = 0; i < count; i++) {
+        const base = i * MODEL_INSTANCE_STRIDE;
+        expect(Number.isFinite(out[base + MODEL_INSTANCE_FIELD.x])).toBe(true);
+        expect(Number.isFinite(out[base + MODEL_INSTANCE_FIELD.y])).toBe(true);
+        expect(Number.isFinite(out[base + MODEL_INSTANCE_FIELD.z])).toBe(true);
+        const idx = out[base + MODEL_INSTANCE_FIELD.modelIndex] as number;
+        expect(idx).toBeGreaterThanOrEqual(0);
+        expect(idx).toBeLessThan(manifest.models.length);
+      }
+      console.log(
+        `[models-demo] ${cfg.name} (${cfg.ringClass}): ${url} -> ${count} nearby ruin(s)`,
+      );
+    }
+
+    // Budget check (1.0 ms per tile real budget; 10x CI margin via measureBudget).
+    const tunedSpec = ringSpecFromName('amber-hollow', { ringClass: 'tuned' }).spec;
+    const tunedCtx = ringContext(tunedSpec);
+    let tileIdx = 0;
+    const tilesPerRound = 16;
+    const m = await measureBudget(
+      () => {
+        for (let i = 0; i < tilesPerRound; i++) {
+          modelSitesFor(tunedCtx, { level: MODEL_SITE_TILE_LEVEL, ts: tileIdx++, tu: 0 });
+        }
+      },
+      { rounds: 5, warmups: 1, pauseMs: 10 },
+    );
+    const perTileMs = m.normalisedMs / tilesPerRound;
+    console.log(
+      `[models-perf] modelSitesFor best=${(m.ms / tilesPerRound).toFixed(4)}ms/tile normalised=${perTileMs.toFixed(4)}ms/tile (budget 1.0ms/tile, runnerFactor=${m.runnerFactor.toFixed(2)})`,
+    );
+    expect(perTileMs).toBeLessThan(1.0 * 10);
   });
 });

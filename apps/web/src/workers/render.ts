@@ -9,6 +9,7 @@ bootstrapSeededWorker(async () => {
     { attachCraftLookaheadRenderBridge },
     { linkWorldgen },
     { attachCavesLightingRenderBridge },
+    { attachModelsRenderBridge },
     { attachOverviewPlantsRenderBridge },
     { attachTransitRideRenderBridge },
     { attachWorldMarkingsRenderBridge },
@@ -18,6 +19,7 @@ bootstrapSeededWorker(async () => {
     import('../craft/lookahead.ts'),
     import('../integration/worldgen-link.ts'),
     import('../caves-lighting/render-bridge.ts'),
+    import('../models/render-bridge.ts'),
     import('../overview-plants/tinter.ts'),
     import('../transit/render-bridge.ts'),
     import('../world-markings/render-bridge.ts'),
@@ -31,5 +33,6 @@ bootstrapSeededWorker(async () => {
   attachOverviewPlantsRenderBridge(scope, worldgenHooks);
   const withTransit = attachTransitRideRenderBridge(scope, worldgenHooks);
   const withCavesLighting = attachCavesLightingRenderBridge(scope, withTransit);
-  worker = startRenderWorker(scope, attachWorldMarkingsRenderBridge(scope, withCavesLighting));
+  const withWorldMarkings = attachWorldMarkingsRenderBridge(scope, withCavesLighting);
+  worker = startRenderWorker(scope, attachModelsRenderBridge(scope, withWorldMarkings));
 });

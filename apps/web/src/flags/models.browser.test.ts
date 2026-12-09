@@ -245,4 +245,94 @@ describe('?flags=models web integration (#1116)', () => {
     });
     channel.port2.close();
   });
+
+  it('fetches real /assets/models/manifest.json and streams real worldgen ruin sites at a known ruin address', async () => {
+    const canvas = document.createElement('canvas');
+    const message = document.createElement('div');
+    message.hidden = true;
+    document.body.append(canvas, message);
+
+    const { workers, getSim } = makeFakeWorkers();
+    sk = startSkeleton(
+      {
+        canvas,
+        message,
+        location: {
+          pathname: '/r/kulnon-berosrus/ba-bil/-127.501,11.763',
+          search: '?t=0.42&look=0,-4&class=small&flags=models&telemetry=off',
+          hash: '',
+        },
+        workers,
+        hasWebGPU: true,
+        sharedMemory: false,
+        telemetry: false,
+        dev: false,
+        reload: null,
+        genWorkers: 1,
+      },
+      [modelsFlag],
+    );
+
+    expect(await sk.app.started).toBe(true);
+    expect(await sk.applied).toBe(true);
+    const spec = sk.app.spec;
+    if (!spec) throw new Error('expected ring spec');
+
+    const channel = new MessageChannel();
+    const fakeScope = new EventTarget();
+    const hooks = attachModelsRenderBridge(fakeScope as unknown as Worker);
+
+    const received: { manifest: ModelManifest | null; baseUrl?: string } = { manifest: null };
+    let drawnCount = 0;
+    const fakeModelPass: RenderPass & ModelsPassTaker = {
+      name: 'models',
+      order: 230,
+      async init() {},
+      setRing() {},
+      encode() {},
+      destroy() {},
+      setManifest(m, opts) {
+        received.manifest = m;
+        received.baseUrl = opts?.baseUrl;
+      },
+      setInstances(_packed, count) {
+        drawnCount = count;
+      },
+    };
+    fakeScope.dispatchEvent(
+      new MessageEvent('message', {
+        data: { __arcwardModelsPort: true, port: channel.port2 },
+      }),
+    );
+    hooks.onPasses?.([fakeModelPass], spec);
+
+    // Emit the initial view from the parsed ruin-adjacent address.
+    const snap = sk.app.readCurrentView?.();
+    if (!snap) throw new Error('expected initial view snapshot');
+    getSim().emit({
+      v: PROTOCOL_VERSION,
+      type: 'view',
+      pos: snap.pos,
+      look: [snap.look[0], snap.look[1]],
+      timeS: snap.timeS,
+      mode: 'walk',
+    });
+
+    // Use real default fetch('/assets/models/manifest.json') and real default modelSitesFor!
+    ctrl = attachModels(sk.app, { renderPort: channel.port1 });
+    await ctrl.ready;
+
+    await vi.waitFor(() => {
+      expect(received.manifest).not.toBeNull();
+      expect(received.baseUrl).toBe('/assets/models/');
+      expect(drawnCount).toBeGreaterThanOrEqual(3);
+    });
+    expect(received.manifest?.models.some((m) => m.kind === 'ruin')).toBe(true);
+
+    ctrl.stop();
+    await vi.waitFor(() => {
+      expect(drawnCount).toBe(0);
+    });
+    channel.port2.close();
+  });
 });

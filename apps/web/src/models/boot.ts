@@ -13,7 +13,9 @@ import {
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
+import { MODEL_SITE_TILE_LEVEL, modelSitesFor } from '@arcward/worldgen';
 import type { App } from '../app.ts';
+import { subscribeCraftTelemetry } from '../craft/bridge.ts';
 import {
   appendCraftModelInstance,
   MODELS_DRAW_DISTANCE_M,
@@ -56,16 +58,13 @@ export interface AttachModelsOptions extends ModelSiteTileCacheOptions {
   readonly fetchManifest?: (baseUrl: string) => Promise<ModelManifest | null>;
   /**
    * Injectable worldgen tile-site query (`modelSitesFor(ctx, key)`).
-   * Defaults to an empty query until `worldgen-model-sites` (#1110) lands on `main`,
-   * after which `boot.ts` imports `modelSitesFor` directly from `@arcward/worldgen`.
+   * Defaults to `modelSitesFor` from `@arcward/worldgen`.
    */
   readonly queryModelSites?: ModelSiteQueryFn;
   readonly fadeStartM?: number;
   readonly maxDistM?: number;
   readonly maxInstances?: number;
 }
-
-const EMPTY_SITE_QUERY: ModelSiteQueryFn = (_ctx, key) => ({ key, sites: [] });
 
 function isValidManifest(value: unknown): value is ModelManifest {
   if (typeof value !== 'object' || value === null) return false;
@@ -104,8 +103,8 @@ export function attachModels(
   const sender: ModelsSender | null =
     opts.renderSender ?? (opts.renderPort ? createModelsSender(opts.renderPort) : null);
 
-  const cache = new ModelSiteTileCache(opts.queryModelSites ?? EMPTY_SITE_QUERY, {
-    tileLevel: opts.tileLevel,
+  const cache = new ModelSiteTileCache(opts.queryModelSites ?? modelSitesFor, {
+    tileLevel: opts.tileLevel ?? MODEL_SITE_TILE_LEVEL,
     maxTiles: opts.maxTiles,
     radiusM: maxDistM,
     nowMs: opts.nowMs,
@@ -121,6 +120,8 @@ export function attachModels(
   let lastViewPos: RingPos | null = null;
   let lastYawRad = 0;
   let lastInstanceCount = 0;
+  let lastSentCount = -1;
+  let lastSentRingKey = '';
   let activeCraft: { tier: CraftTier; mounted: boolean } | null = null;
 
   const currentCamera = (): { readonly pos: RingPos; readonly yawRad: number } | null => {
@@ -168,8 +169,23 @@ export function attachModels(
     }
 
     lastInstanceCount = count;
+    if (count === 0 && lastSentCount === 0 && lastSentRingKey === activeRingKey) {
+      return 0;
+    }
+    lastSentCount = count;
+    lastSentRingKey = activeRingKey;
     sender?.sendInstances(activeRingKey, packedScratch, count);
     return count;
+  };
+
+  const updateCraft = (tier: CraftTier, mounted: boolean): void => {
+    if (stopped) return;
+    const prevTier = activeCraft?.tier;
+    const prevMounted = activeCraft?.mounted ?? false;
+    activeCraft = { tier, mounted };
+    if (prevTier !== tier || prevMounted !== mounted) {
+      refresh();
+    }
   };
 
   const offView = app.sim?.on('view', (m) => {
@@ -188,13 +204,11 @@ export function attachModels(
   });
 
   const offCraft = app.sim?.on('craft', (m) => {
-    if (stopped) return;
-    const prevTier = activeCraft?.tier;
-    const prevMounted = activeCraft?.mounted ?? false;
-    activeCraft = { tier: m.tier, mounted: m.mounted };
-    if (prevTier !== m.tier || prevMounted !== m.mounted) {
-      refresh();
-    }
+    updateCraft(m.tier, m.mounted);
+  });
+
+  const offCraftBridge = subscribeCraftTelemetry(app as App, (m) => {
+    updateCraft(m.tier, m.mounted);
   });
 
   const offRingChange = app.onRingChange?.((next) => {
@@ -203,8 +217,10 @@ export function attachModels(
     activeRingKey = ringKey(next.spec);
     lastViewPos = next.spawn;
     lastYawRad = Number.isFinite(next.look[0]) ? next.look[0] : 0;
+    lastSentCount = -1;
+    lastSentRingKey = '';
     cache.clear();
-    sender?.clear(activeRingKey);
+    sender?.clear();
     refresh();
   });
 
@@ -244,9 +260,12 @@ export function attachModels(
       stopped = true;
       offView?.();
       offCraft?.();
+      offCraftBridge();
       offRingChange?.();
       cache.clear();
       lastInstanceCount = 0;
+      lastSentCount = -1;
+      lastSentRingKey = '';
       sender?.clear();
       if (ownsSender) {
         sender?.close();

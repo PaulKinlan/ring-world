@@ -14,8 +14,8 @@ import {
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
-import { type RingContext, ringContext } from '@arcward/worldgen';
-import { MODELS_DRAW_DISTANCE_M, MODELS_SITE_TILE_LEVEL } from './packer.ts';
+import { MODEL_SITE_TILE_LEVEL, type RingContext, ringContext } from '@arcward/worldgen';
+import { MODELS_DRAW_DISTANCE_M } from './packer.ts';
 
 /** Function matching `worldgen-model-sites` (`modelSitesFor(ctx, key)`). */
 export type ModelSiteQueryFn = (ctx: RingContext, key: TileKey) => ModelSites;
@@ -55,10 +55,11 @@ export class ModelSiteTileCache {
   #activeCtx: RingContext | null = null;
   readonly #tiles = new Map<string, ModelSites>();
   readonly #sitesScratch: ModelSite[] = [];
+  readonly #visited = new Set<string>();
 
   constructor(query: ModelSiteQueryFn, opts: ModelSiteTileCacheOptions = {}) {
     this.#query = query;
-    this.#tileLevel = opts.tileLevel ?? MODELS_SITE_TILE_LEVEL;
+    this.#tileLevel = opts.tileLevel ?? MODEL_SITE_TILE_LEVEL;
     this.#maxTiles = Math.max(1, opts.maxTiles ?? DEFAULT_MAX_TILES);
     this.#radiusM = Math.max(64, opts.radiusM ?? MODELS_DRAW_DISTANCE_M);
     this.#nowMs = opts.nowMs ?? defaultNowMs;
@@ -98,7 +99,7 @@ export class ModelSiteTileCache {
     const maxTu = Math.floor((halfWidthM - 1e-6) / edgeM);
 
     this.#sitesScratch.length = 0;
-    const visited = new Set<string>();
+    this.#visited.clear();
 
     for (let du = -tileRadius; du <= tileRadius; du++) {
       const tu = center.tu + du;
@@ -107,8 +108,8 @@ export class ModelSiteTileCache {
         const ts = wrapTs(center.ts + ds, level, spec.circumferenceM);
         const key: TileKey = { level, ts, tu };
         const id = tileKeyString(key);
-        if (visited.has(id)) continue;
-        visited.add(id);
+        if (this.#visited.has(id)) continue;
+        this.#visited.add(id);
 
         const tile = this.#getOrGenerate(ctx, key, id);
         for (let i = 0; i < tile.sites.length; i++) {

@@ -35,7 +35,7 @@ export type ModelsPortPayload =
 /** Pass interface matching `packages/render/src/models/pass.ts` (`ModelPass`). */
 export interface ModelsPassTaker {
   setInstances(packed: Float32Array, count: number): void;
-  setManifest?(manifest: ModelManifest, baseUrl?: string): void;
+  setManifest?(manifest: ModelManifest, opts?: { readonly baseUrl?: string }): void;
 }
 
 export interface ModelsSender {
@@ -136,7 +136,7 @@ export function attachModelsRenderBridge(
       const taker = takers[i];
       if (!taker || typeof taker.setManifest !== 'function') continue;
       try {
-        taker.setManifest(manifest, baseUrl);
+        taker.setManifest(manifest, { baseUrl });
       } catch (err) {
         obs.error(err, { kind: 'render.models.manifest' });
       }

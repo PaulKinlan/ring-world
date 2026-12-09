@@ -5,10 +5,9 @@
 // default pages pay zero bundle, CPU, and GPU cost when the flag is off.
 import { defaultWorkers } from '../app.ts';
 import type { ModelsController } from '../models/boot.ts';
-import { MODELS_FLAG } from '../models/packer.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 
-export { MODELS_FLAG };
+export const MODELS_FLAG = 'models';
 
 interface PendingRenderPort {
   readonly port1: MessagePort;
