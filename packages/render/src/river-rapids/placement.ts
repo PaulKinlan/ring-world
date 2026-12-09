@@ -166,6 +166,26 @@ export function riverRapidsSkipReason(
   return 'ok';
 }
 
+interface MutableRapidAnchor {
+  absS: number;
+  absU: number;
+  waterZ: number;
+  dirS: number;
+  dirU: number;
+  lengthM: number;
+  widthM: number;
+  speedMps: number;
+  intensity: number;
+  phase01: number;
+}
+
+interface MutablePackRiverRapidsResult {
+  skipReason: RiverRapidsSkipReason;
+  visibleCount: number;
+  cacheHit: boolean;
+  probesThisFrame: number;
+}
+
 /** Warm-frame 0-probe cache storing discovered river-channel anchors for the active grid window. */
 export class RiverRapidsCellCache {
   #ringRef: RingSpec | null = null;
@@ -177,6 +197,14 @@ export class RiverRapidsCellCache {
   #probeStepM = 0;
   #spawnChance = 0;
   readonly anchors: CachedRapidAnchor[] = [];
+  readonly #anchorPool: MutableRapidAnchor[] = [];
+  readonly #syncResult: { cacheHit: boolean; probes: number } = { cacheHit: false, probes: 0 };
+  readonly result: MutablePackRiverRapidsResult = {
+    skipReason: 'uninitialized',
+    visibleCount: 0,
+    cacheHit: false,
+    probesThisFrame: 0,
+  };
 
   clear(): void {
     this.#ringRef = null;
@@ -187,9 +215,9 @@ export class RiverRapidsCellCache {
   }
 
   /**
-   * Returns `true` on warm-frame cache hit (0 terrain height probes); otherwise populates
-   * `this.anchors` for the grid surrounding `(centerCellS, centerCellU)` and returns the
-   * exact height probe count performed.
+   * Returns `{ cacheHit: true, probes: 0 }` on warm-frame cache hit (0 allocations); otherwise
+   * populates `this.anchors` for the grid surrounding `(centerCellS, centerCellU)` and returns the
+   * pre-allocated sync result with the exact height probe count performed.
    */
   sync(
     ring: RingSpec,
@@ -200,7 +228,7 @@ export class RiverRapidsCellCache {
     gridRadius: number,
     probeStepM: number,
     spawnChance: number,
-  ): { cacheHit: boolean; probes: number } {
+  ): { readonly cacheHit: boolean; readonly probes: number } {
     if (
       this.#ringRef === ring &&
       this.#samplerRef === sampler &&
@@ -211,7 +239,9 @@ export class RiverRapidsCellCache {
       this.#probeStepM === probeStepM &&
       this.#spawnChance === spawnChance
     ) {
-      return { cacheHit: true, probes: 0 };
+      this.#syncResult.cacheHit = true;
+      this.#syncResult.probes = 0;
+      return this.#syncResult;
     }
 
     this.#ringRef = ring;
@@ -321,28 +351,46 @@ export class RiverRapidsCellCache {
         const phase01 = hashCell(seedLo, isWrap, iu, 0x7b3a19e5);
 
         const bankContrast = clamp((maxBankH - h) / 6.0, 0.35, 1.0);
-        this.anchors.push({
-          absS,
-          absU,
-          waterZ,
-          dirS,
-          dirU,
-          lengthM: 26 + rLen * 24,
-          widthM: 9 + rWid * 11,
-          speedMps: 2.2 + rSpd * 2.6,
-          intensity: 0.58 + 0.42 * bankContrast,
-          phase01,
-        });
+        const anchorIdx = this.anchors.length;
+        let anchor = this.#anchorPool[anchorIdx];
+        if (!anchor) {
+          anchor = {
+            absS: 0,
+            absU: 0,
+            waterZ: 0,
+            dirS: 1,
+            dirU: 0,
+            lengthM: 0,
+            widthM: 0,
+            speedMps: 0,
+            intensity: 0,
+            phase01: 0,
+          };
+          this.#anchorPool[anchorIdx] = anchor;
+        }
+        anchor.absS = absS;
+        anchor.absU = absU;
+        anchor.waterZ = waterZ;
+        anchor.dirS = dirS;
+        anchor.dirU = dirU;
+        anchor.lengthM = 26 + rLen * 24;
+        anchor.widthM = 9 + rWid * 11;
+        anchor.speedMps = 2.2 + rSpd * 2.6;
+        anchor.intensity = 0.58 + 0.42 * bankContrast;
+        anchor.phase01 = phase01;
+        this.anchors.push(anchor);
       }
     }
 
-    return { cacheHit: false, probes };
+    this.#syncResult.cacheHit = false;
+    this.#syncResult.probes = probes;
+    return this.#syncResult;
   }
 }
 
 /**
  * Packs visible river-rapid whitewater streak instances into `out` (12 floats / 48 bytes per
- * instance) with zero per-frame allocations on warm frames.
+ * instance) with zero per-frame allocations on warm frames (mutating `cache.result` in place).
  */
 export function packRiverRapidsInto(
   ring: RingSpec | null | undefined,
@@ -353,25 +401,34 @@ export function packRiverRapidsInto(
   sampler: RiverRapidsHeightSampler,
   cache: RiverRapidsCellCache,
   out: Float32Array,
-  opts: PackRiverRapidsOptions = {},
+  opts?: PackRiverRapidsOptions,
 ): PackRiverRapidsResult {
+  const res = cache.result;
   const skip = riverRapidsSkipReason(ring, camH, active);
   if (skip !== 'ok' || !ring) {
-    return { skipReason: skip, visibleCount: 0, cacheHit: false, probesThisFrame: 0 };
+    res.skipReason = skip;
+    res.visibleCount = 0;
+    res.cacheHit = false;
+    res.probesThisFrame = 0;
+    return res;
   }
 
-  const cellSizeM = opts.cellSizeM ?? RIVER_RAPIDS_CELL_SIZE_M;
-  const gridRadius = opts.gridRadius ?? RIVER_RAPIDS_GRID_RADIUS;
-  const probeStepM = opts.probeStepM ?? 36;
-  const spawnChance = opts.spawnChance ?? 0.92;
+  const cellSizeM = opts?.cellSizeM ?? RIVER_RAPIDS_CELL_SIZE_M;
+  const gridRadius = opts?.gridRadius ?? RIVER_RAPIDS_GRID_RADIUS;
+  const probeStepM = opts?.probeStepM ?? 36;
+  const spawnChance = opts?.spawnChance ?? 0.92;
   const maxByBuf = Math.floor(out.length / RIVER_RAPIDS_INSTANCE_FLOATS);
   const maxInstances = Math.min(
     maxByBuf,
-    opts.maxInstances ?? RIVER_RAPIDS_MAX_INSTANCES,
+    opts?.maxInstances ?? RIVER_RAPIDS_MAX_INSTANCES,
     RIVER_RAPIDS_MAX_INSTANCES,
   );
   if (maxInstances <= 0) {
-    return { skipReason: 'uninitialized', visibleCount: 0, cacheHit: false, probesThisFrame: 0 };
+    res.skipReason = 'uninitialized';
+    res.visibleCount = 0;
+    res.cacheHit = false;
+    res.probesThisFrame = 0;
+    return res;
   }
 
   const circ = ring.circumferenceM;
@@ -423,18 +480,16 @@ export function packRiverRapidsInto(
   }
 
   if (visible === 0) {
-    return {
-      skipReason: 'no-channels',
-      visibleCount: 0,
-      cacheHit: synced.cacheHit,
-      probesThisFrame: synced.probes,
-    };
+    res.skipReason = 'no-channels';
+    res.visibleCount = 0;
+    res.cacheHit = synced.cacheHit;
+    res.probesThisFrame = synced.probes;
+    return res;
   }
 
-  return {
-    skipReason: 'ok',
-    visibleCount: visible,
-    cacheHit: synced.cacheHit,
-    probesThisFrame: synced.probes,
-  };
+  res.skipReason = 'ok';
+  res.visibleCount = visible;
+  res.cacheHit = synced.cacheHit;
+  res.probesThisFrame = synced.probes;
+  return res;
 }

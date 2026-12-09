@@ -37,7 +37,10 @@ describe('adminPage Shared Worlds & AI Agents dashboard section', () => {
     expect(html).toContain("'Humans'");
     expect(html).toContain('Filter Live Multiplayer & AI-Agent Activity');
     expect(html).toContain('Recent Shared Activity Feed');
-    expect(html).toContain("'/?r=' + encodeURIComponent(k) + '&flags=shared-edits'");
+    expect(html).toContain("'/w/' + encodeURIComponent(k) + '?flags=shared-edits'");
+    expect(html).toContain('@media (forced-colors: active)');
+    expect(html).toContain('.filter-group button[aria-pressed="true"]');
+    expect(html).toContain('HighlightText');
 
     // Strictly zero innerHTML / outerHTML / insertAdjacentHTML / document.write
     expect(html).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|document\.write/);
@@ -61,12 +64,14 @@ describe('adminPage Shared Worlds & AI Agents dashboard section', () => {
   });
 
   it('builds safe Activity Visit World deep links and rejects invalid ring keys', () => {
-    expect(buildActivityVisitUrl('amber-hollow')).toBe('/?r=amber-hollow&flags=shared-edits');
+    expect(buildActivityVisitUrl('amber-hollow')).toBe('/w/amber-hollow?flags=shared-edits');
     expect(buildActivityVisitUrl('island-three-banded')).toBe(
-      '/?r=island-three-banded&flags=shared-edits',
+      '/w/island-three-banded?flags=shared-edits',
     );
     expect(buildActivityVisitUrl('javascript:alert(1)')).toBeNull();
     expect(buildActivityVisitUrl('../etc/passwd')).toBeNull();
+    expect(buildActivityVisitUrl('foo..bar')).toBeNull();
+    expect(buildActivityVisitUrl('foo:bar')).toBeNull();
     expect(buildActivityVisitUrl('')).toBeNull();
   });
 

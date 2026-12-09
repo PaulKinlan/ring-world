@@ -1,7 +1,8 @@
 // Pure CPU fast-skip gates, Option B band normalization, left-handed Arcward camera basis, and uniform packing.
 import { absS, floorMod, type RingSpec, type ViewState } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
-import { clampSkyBasinHeightM, makeSkyCameraSetup } from '../sky/geometry.ts';
+import { ringFraction } from '../frame/view.ts';
+import { clampSkyBasinHeightM } from '../sky/geometry.ts';
 import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
 import {
   ONEILL_MIRROR_GLINT_MAX_HDR,
@@ -13,10 +14,20 @@ import {
 
 export interface OneillMirrorGlintScratch {
   readonly light: ReturnType<typeof createLightSample>;
+  readonly result: OneillMirrorGlintPackResult;
 }
 
 export function createOneillMirrorGlintScratch(): OneillMirrorGlintScratch {
-  return { light: createLightSample() };
+  return {
+    light: createLightSample(),
+    result: {
+      active: false,
+      reason: 'uninitialized',
+      bandPairs: 0,
+      sunElevRad: 0,
+      strength: 0,
+    },
+  };
 }
 
 export interface OneillMirrorGlintPackResult {
@@ -25,6 +36,31 @@ export interface OneillMirrorGlintPackResult {
   readonly bandPairs: number;
   readonly sunElevRad: number;
   readonly strength: number;
+}
+
+interface MutableOneillMirrorGlintPackResult {
+  active: boolean;
+  reason: OneillMirrorGlintSkipReason;
+  bandPairs: number;
+  sunElevRad: number;
+  strength: number;
+}
+
+function setPackResult(
+  scratch: OneillMirrorGlintScratch,
+  active: boolean,
+  reason: OneillMirrorGlintSkipReason,
+  bandPairs = 0,
+  sunElevRad = 0,
+  strength = 0,
+): OneillMirrorGlintPackResult {
+  const r = scratch.result as MutableOneillMirrorGlintPackResult;
+  r.active = active;
+  r.reason = reason;
+  r.bandPairs = bandPairs;
+  r.sunElevRad = sunElevRad;
+  r.strength = strength;
+  return r;
 }
 
 function finiteOr(v: number | undefined, fallback: number): number {
@@ -81,17 +117,17 @@ export function packOneillMirrorGlintInto(
   out: Float32Array,
 ): OneillMirrorGlintPackResult {
   if (!ring || typeof ring !== 'object') {
-    return { active: false, reason: 'uninitialized', bandPairs: 0, sunElevRad: 0, strength: 0 };
+    return setPackResult(scratch, false, 'uninitialized');
   }
   if (!isCappedCylinder(ring)) {
-    return { active: false, reason: 'open-ring', bandPairs: 0, sunElevRad: 0, strength: 0 };
+    return setPackResult(scratch, false, 'open-ring');
   }
   const bandPairs = windowBandPairCount(ring);
   if (bandPairs < 1) {
-    return { active: false, reason: 'option-a', bandPairs: 0, sunElevRad: 0, strength: 0 };
+    return setPackResult(scratch, false, 'option-a');
   }
   if (isWreckedRing(ring)) {
-    return { active: false, reason: 'wrecked', bandPairs, sunElevRad: 0, strength: 0 };
+    return setPackResult(scratch, false, 'wrecked', bandPairs);
   }
   if (
     !Number.isFinite(ring.radiusM) ||
@@ -108,10 +144,10 @@ export function packOneillMirrorGlintInto(
     !(view.fovRad > 0) ||
     !Number.isFinite(timeS)
   ) {
-    return { active: false, reason: 'invalid-view', bandPairs, sunElevRad: 0, strength: 0 };
+    return setPackResult(scratch, false, 'invalid-view', bandPairs);
   }
   if (!Number.isFinite(widthPx) || widthPx < 1 || !Number.isFinite(heightPx) || heightPx < 1) {
-    return { active: false, reason: 'zero-viewport', bandPairs, sunElevRad: 0, strength: 0 };
+    return setPackResult(scratch, false, 'zero-viewport', bandPairs);
   }
 
   const rawAbsS = absS(view);
@@ -135,7 +171,7 @@ export function packOneillMirrorGlintInto(
       : computedSunElev;
 
   if (sunElevRad <= ONEILL_MIRROR_GLINT_MIN_SUN_ELEV_RAD) {
-    return { active: false, reason: 'night', bandPairs, sunElevRad, strength: 0 };
+    return setPackResult(scratch, false, 'night', bandPairs, sunElevRad);
   }
 
   const elevGate = smoothstepMG(ONEILL_MIRROR_GLINT_MIN_SUN_ELEV_RAD, 0.22, sunElevRad);
@@ -147,11 +183,19 @@ export function packOneillMirrorGlintInto(
   const strength = clamp01(elevGate * visGate * strengthScale);
 
   if (strength <= 1e-4) {
-    return { active: false, reason: 'disabled', bandPairs, sunElevRad, strength: 0 };
+    return setPackResult(scratch, false, 'disabled', bandPairs, sunElevRad);
   }
 
   const safeH = clampSkyBasinHeightM(ring, view.u, view.h);
-  const setup = makeSkyCameraSetup(ring, view.ts0, view.s, view.u, safeH, timeS);
+  const radiusM = ring.radiusM;
+  const halfW = Number.isFinite(ring.widthM) && ring.widthM > 0 ? 0.5 * ring.widthM : 1;
+  const camSNorm = ringFraction(view.ts0, view.s, ring.circumferenceM);
+  const eh = (Number.isFinite(safeH) ? safeH : 0) / radiusM;
+  const rc = 1 - eh;
+  const cCyl = eh * (2 - eh);
+  const halfWOverR = halfW / radiusM;
+  const rOverHalfW = radiusM / halfW;
+  const u0Norm = view.u / halfW;
 
   // Left-handed Arcward camera basis matching packages/render/src/frame/camera.ts verbatim:
   const cy = Math.cos(view.yaw);
@@ -194,13 +238,13 @@ export function packOneillMirrorGlintInto(
     out[10] = uz;
     out[11] = ONEILL_MIRROR_GLINT_MAX_HDR;
     // cyl0: rc, cCyl, u0Norm, halfWOverR
-    out[12] = setup.rc;
-    out[13] = setup.cCyl;
-    out[14] = setup.u0Norm;
-    out[15] = setup.halfWOverR;
+    out[12] = rc;
+    out[13] = cCyl;
+    out[14] = u0Norm;
+    out[15] = halfWOverR;
     // cyl1: rOverHalfW, camSNorm, bandPairs, strength
-    out[16] = setup.rOverHalfW;
-    out[17] = setup.camSNorm;
+    out[16] = rOverHalfW;
+    out[17] = camSNorm;
     out[18] = bandPairs;
     out[19] = strength;
     // mirrorCol: warm solar-gold specular mirror sheen RGB, sunElevRad
@@ -220,5 +264,5 @@ export function packOneillMirrorGlintInto(
     out[31] = 0;
   }
 
-  return { active: true, reason: 'active', bandPairs, sunElevRad, strength };
+  return setPackResult(scratch, true, 'active', bandPairs, sunElevRad, strength);
 }

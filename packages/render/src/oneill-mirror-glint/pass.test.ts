@@ -114,8 +114,12 @@ function makeMockCtx(
   let standaloneDraws = 0;
   let sharedDraws = 0;
   let viewportArgs: number[] | null = null;
+  let standaloneViewportArgs: number[] | null = null;
 
   const standaloneEncoder = {
+    setViewport(x: number, y: number, w: number, h: number) {
+      standaloneViewportArgs = [x, y, w, h];
+    },
     setPipeline() {},
     setBindGroup() {},
     draw() {
@@ -167,7 +171,7 @@ function makeMockCtx(
 
   return {
     ctx,
-    stats: () => ({ standaloneDraws, sharedDraws, viewportArgs }),
+    stats: () => ({ standaloneDraws, sharedDraws, viewportArgs, standaloneViewportArgs }),
   };
 }
 
@@ -275,6 +279,9 @@ describe('OneillMirrorGlintPass (Node unit & contract tests)', () => {
       scratch,
       out6,
     );
+    expect(res6.active).toBe(true);
+    expect(res6.bandPairs).toBe(3);
+
     const res3 = packOneillMirrorGlintInto(
       islandThreeRing(3),
       baseView({ yaw: 0, pitch: 0 }),
@@ -286,8 +293,7 @@ describe('OneillMirrorGlintPass (Node unit & contract tests)', () => {
       scratch,
       out3,
     );
-    expect(res6.active).toBe(true);
-    expect(res6.bandPairs).toBe(3);
+    expect(res3).toBe(res6);
     expect(res3.active).toBe(true);
     expect(res3.bandPairs).toBe(3);
 
@@ -365,12 +371,23 @@ describe('OneillMirrorGlintPass (Node unit & contract tests)', () => {
     expect(pass.lastCoalesced).toBe(true);
     expect(roDepth.stats().sharedDraws).toBe(1);
 
-    const rwDepth = makeMockCtx(ring, view, { sharedMode: 'writable-depth' });
+    const rwDepth = makeMockCtx(ring, view, {
+      sharedMode: 'writable-depth',
+      internalWidth: 1280,
+      internalHeight: 720,
+    });
     pass.encode(rwDepth.ctx);
     expect(pass.lastDrawCalls).toBe(1);
     expect(pass.lastCoalesced).toBe(false);
     expect(rwDepth.stats().sharedDraws).toBe(0);
     expect(rwDepth.stats().standaloneDraws).toBe(1);
+    expect(rwDepth.stats().standaloneViewportArgs).toEqual([0, 0, 1280, 720]);
+
+    // Missing frameUniforms -> fast-skip uninitialized with 0 draws
+    const noFrameCtx = { ...depthless.ctx, frameUniforms: undefined } as unknown as FrameContext;
+    pass.encode(noFrameCtx);
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(pass.lastSkipReason).toBe('uninitialized');
 
     // Option A solid cylinder -> 0 draws
     const optACtx = makeMockCtx(islandThreeRing(1), view, { sharedMode: 'depthless' });

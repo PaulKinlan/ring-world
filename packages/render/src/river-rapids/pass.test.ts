@@ -155,6 +155,7 @@ describe('RiverRapidsPass (?flags=river-rapids, order 369)', () => {
     const warm = packRiverRapidsInto(ring, 12, 2, 40, true, riverChannelSampler, cache, out, {
       spawnChance: 1,
     });
+    expect(warm).toBe(cold);
     expect(warm.skipReason).toBe('ok');
     expect(warm.visibleCount).toBeGreaterThan(8);
     expect(warm.cacheHit).toBe(true);
@@ -288,6 +289,8 @@ describe('RiverRapidsPass (?flags=river-rapids, order 369)', () => {
     expect(pass.stats.drawCalls).toBe(1);
     expect(pass.stats.lastCoalesced).toBe(false);
     expect(cmdEnc2.beginRenderPass).toHaveBeenCalledTimes(1);
+    expect(fallbackEnc.setViewport).toHaveBeenCalledWith(0, 0, 640, 360, 0, 1);
+    expect(fallbackEnc.setScissorRect).toHaveBeenCalledWith(0, 0, 640, 360);
     expect(fallbackEnc.end).toHaveBeenCalledTimes(1);
 
     // 3. High-altitude fast-skip issues 0 draws and 0 writeBuffer calls.

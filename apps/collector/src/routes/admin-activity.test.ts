@@ -221,7 +221,7 @@ describe('Admin Live AI-Agent & Multiplayer Activity Observatory (/admin/api/act
       agentOps: 2,
       sharedEdits: 1,
       worldOps: 1,
-      visitUrl: '/?r=island-three-banded&flags=shared-edits',
+      visitUrl: '/w/island-three-banded?flags=shared-edits',
     });
 
     expect(body.entries).toHaveLength(4);
@@ -231,7 +231,7 @@ describe('Admin Live AI-Agent & Multiplayer Activity Observatory (/admin/api/act
       authorId: 'agent:gemini:builder-1',
       authorType: 'agent',
       summary: 'build place (beacon-mount)',
-      visitUrl: '/?r=island-three-banded&flags=shared-edits',
+      visitUrl: '/w/island-three-banded?flags=shared-edits',
     });
     expect(body.entries[1]).toMatchObject({
       source: 'world_op',
@@ -413,11 +413,13 @@ describe('Admin Live AI-Agent & Multiplayer Activity Observatory (/admin/api/act
   });
 
   it('validates Visit World deep links strictly', () => {
-    expect(buildActivityVisitUrl('amber-hollow')).toBe('/?r=amber-hollow&flags=shared-edits');
+    expect(buildActivityVisitUrl('amber-hollow')).toBe('/w/amber-hollow?flags=shared-edits');
     expect(buildActivityVisitUrl('island-three-banded')).toBe(
-      '/?r=island-three-banded&flags=shared-edits',
+      '/w/island-three-banded?flags=shared-edits',
     );
     expect(buildActivityVisitUrl('javascript:alert(1)')).toBeNull();
     expect(buildActivityVisitUrl('../etc/passwd')).toBeNull();
+    expect(buildActivityVisitUrl('foo..bar')).toBeNull();
+    expect(buildActivityVisitUrl('foo:bar')).toBeNull();
   });
 });

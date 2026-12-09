@@ -4,7 +4,7 @@ export { buildActivityVisitUrl } from './admin-activity.ts';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
-const VALID_RING_KEY_RE = /^[a-z0-9][a-z0-9._:-]{0,63}$/i;
+const VALID_RING_KEY_RE = /^(?!.*\.\.)[a-z0-9][a-z0-9._-]{0,63}$/i;
 const VISIT_WORLD_FLAGS = 'living-explore,live-presence,shared-edits';
 
 /**
@@ -110,6 +110,9 @@ export function adminPage(who: string, env: string): string {
   .role-badge { display: inline-block; padding: 1px 6px; border-radius: 999px; font-size: 11px; font-weight: 600; border: 1px solid var(--line); }
   .role-agent { color: var(--accent); border-color: var(--accent); }
   .role-human { color: var(--ok); border-color: var(--ok); }
+  @media (forced-colors: active) {
+    .filter-group button[aria-pressed="true"] { background: Highlight; color: HighlightText; border-color: Highlight; forced-color-adjust: none; }
+  }
 </style>
 <header>
   <h1><span>Arcward</span> admin</h1>
@@ -490,8 +493,8 @@ const views = {
     }, r.authorType === 'agent' ? 'AI Agent' : 'Human');
     const activityVisitLink = (r) => {
       const k = String(r.ringKey || '');
-      if (!/^[a-z0-9][a-z0-9._:-]{0,63}$/i.test(k)) return '';
-      const href = '/?r=' + encodeURIComponent(k) + '&flags=shared-edits';
+      if (!/^(?!.*..)[a-z0-9][a-z0-9._-]{0,63}$/i.test(k)) return '';
+      const href = '/w/' + encodeURIComponent(k) + '?flags=shared-edits';
       return el('a', { href, target: '_blank', rel: 'noopener noreferrer' }, 'Visit World');
     };
 

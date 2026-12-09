@@ -1,7 +1,7 @@
 // Admin Live AI-Agent & Multiplayer Activity Observatory (`GET /admin/api/activity`, behind
 // Cloudflare Access `/admin`). Queries D1 `shared_edit_ops` + `world_ops` (`hidden = 0`) with
 // clean missing-table and absent-D1 fallback, returning Human vs AI Agent counts, active worlds,
-// and recent activity feed with validated 1-click `/?r=<ringKey>&flags=shared-edits` deep links.
+// and recent activity feed with validated 1-click `/w/<ringKey>?flags=shared-edits` deep links.
 import type { Env } from '../env.ts';
 import { json, methodNotAllowed } from '../lib/body.ts';
 
@@ -14,7 +14,7 @@ export type AdminActivitySource = 'shared_edit' | 'world_op';
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
 const MAX_ACTIVE_WORLDS = 25;
-const VALID_RING_KEY_RE = /^[a-z0-9][a-z0-9._:-]{0,63}$/i;
+const VALID_RING_KEY_RE = /^(?!.*\.\.)[a-z0-9][a-z0-9._-]{0,63}$/i;
 
 export interface AdminActivityWorldRow {
   readonly ringKey: string;
@@ -92,13 +92,13 @@ interface RawAuthorRow {
 }
 
 /**
- * Builds a validated 1-click Visit World deep link (`/?r=<ringKey>&flags=shared-edits`)
+ * Builds a validated 1-click Visit World deep link (`/w/<ringKey>?flags=shared-edits`)
  * for `/admin#activity`. Returns `null` if `ringKey` fails the canonical ring-key pattern.
  */
 export function buildActivityVisitUrl(ringKey: string): string | null {
   const k = typeof ringKey === 'string' ? ringKey.trim() : '';
   if (!VALID_RING_KEY_RE.test(k)) return null;
-  return `/?r=${encodeURIComponent(k)}&flags=shared-edits`;
+  return `/w/${encodeURIComponent(k)}?flags=shared-edits`;
 }
 
 function classifyAuthor(authorKind: string, authorId: string): AdminActivityAuthorType {
