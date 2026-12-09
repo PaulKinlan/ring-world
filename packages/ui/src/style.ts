@@ -298,7 +298,7 @@ export const UI_CSS = `
   transition: opacity 0.2s ease, transform 0.2s ease;
 }
 .aw-toast.aw-show { opacity: 1; transform: translate(-50%, 0); }
-.aw-ui:has(.aw-p-audio-captions:not([hidden])) .aw-toast { bottom: 64px; }
+:where(.aw-ui:has(.aw-p-audio-captions:not([hidden]):not(:empty))) .aw-toast { bottom: 64px; }
 .aw-ui.aw-locked .aw-panel {
   pointer-events: none;
   opacity: 0.78;
@@ -322,7 +322,7 @@ export const UI_CSS = `
   transition: opacity 0.2s ease, transform 0.2s ease;
 }
 .aw-lock-hint.aw-show { opacity: 1; transform: translate(-50%, 0); }
-.aw-ui:has(.aw-p-compass:not([hidden])) .aw-lock-hint { top: 64px; }
+:where(.aw-ui:has(.aw-p-compass:not([hidden]):not(:empty))) .aw-lock-hint { top: 64px; }
 .aw-lock-hint[hidden] { display: none; }
 .aw-panel.aw-p-perf-hud {
   max-height: calc(100dvh - 120px);
