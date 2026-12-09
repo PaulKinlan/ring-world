@@ -44,11 +44,15 @@ import {
   type VisibleArtifact,
 } from './types.ts';
 
+const MAX_SAFE_RING_COORD = 1e15;
+
 function isFinitePos(pos: RingPos | undefined | null): pos is RingPos {
   return (
     !!pos &&
     Number.isFinite(pos.ts0) &&
+    Math.abs(pos.ts0) <= MAX_SAFE_RING_COORD &&
     Number.isFinite(pos.s) &&
+    Math.abs(pos.s) <= MAX_SAFE_RING_COORD &&
     Number.isFinite(pos.u) &&
     Number.isFinite(pos.h)
   );
@@ -210,6 +214,9 @@ function validateCommonPlacement(
   }
 
   const normPos = normArtifactPos(pos, C);
+  if (!isFinitePos(normPos)) {
+    return { reason: 'invalid-pos', normPos: null };
+  }
   const ds = deltaPosS(ctx.playerPos, normPos, C);
   const du = normPos.u - ctx.playerPos.u;
   const dh = normPos.h - ctx.playerPos.h;
@@ -679,7 +686,11 @@ export class RingArtifactLog {
       obs.event('artifacts.store.rejected', { reason: 'invalid-arrays' });
       return false;
     }
-    if (!Number.isSafeInteger(snap.nextSeq) || (snap.nextSeq as number) < 1) {
+    if (
+      !Number.isSafeInteger(snap.nextSeq) ||
+      (snap.nextSeq as number) < 1 ||
+      (snap.nextSeq as number) >= Number.MAX_SAFE_INTEGER
+    ) {
       obs.event('artifacts.store.rejected', { reason: 'invalid-seq' });
       return false;
     }
@@ -711,8 +722,15 @@ export class RingArtifactLog {
         !Number.isFinite(b.createdSimS) ||
         !Number.isFinite(b.lastSimS) ||
         !Number.isSafeInteger(b.seq) ||
-        (b.seq as number) < 1
+        (b.seq as number) < 1 ||
+        (b.seq as number) >= Number.MAX_SAFE_INTEGER
       ) {
+        obs.event('artifacts.store.rejected', { reason: 'invalid-bottle', index: i });
+        return false;
+      }
+      const normOrigin = normArtifactPos(b.originPos, circumferenceM);
+      const normPos = normArtifactPos(b.pos, circumferenceM);
+      if (!isFinitePos(normOrigin) || !isFinitePos(normPos)) {
         obs.event('artifacts.store.rejected', { reason: 'invalid-bottle', index: i });
         return false;
       }
@@ -721,8 +739,8 @@ export class RingArtifactLog {
       const rec: BottleRecord = {
         id: b.id,
         kind: 'bottle',
-        originPos: normArtifactPos(b.originPos, circumferenceM),
-        pos: normArtifactPos(b.pos, circumferenceM),
+        originPos: normOrigin,
+        pos: normPos,
         phrase: clonePhrase(b.phrase),
         state: b.state,
         traveledM: b.traveledM as number,
@@ -748,8 +766,14 @@ export class RingArtifactLog {
         !isValidChimeMaterial(c.material) ||
         !Number.isFinite(c.createdSimS) ||
         !Number.isSafeInteger(c.seq) ||
-        (c.seq as number) < 1
+        (c.seq as number) < 1 ||
+        (c.seq as number) >= Number.MAX_SAFE_INTEGER
       ) {
+        obs.event('artifacts.store.rejected', { reason: 'invalid-chime', index: i });
+        return false;
+      }
+      const normPos = normArtifactPos(c.pos, circumferenceM);
+      if (!isFinitePos(normPos)) {
         obs.event('artifacts.store.rejected', { reason: 'invalid-chime', index: i });
         return false;
       }
@@ -758,7 +782,7 @@ export class RingArtifactLog {
       nextChimes.set(c.id, {
         id: c.id,
         kind: 'chime',
-        pos: normArtifactPos(c.pos, circumferenceM),
+        pos: normPos,
         scale: c.scale,
         material: c.material,
         author: sanitizeAuthor(c.author),
@@ -769,7 +793,7 @@ export class RingArtifactLog {
 
     const nextOps: ArtifactOp[] = [];
     const opStart = Math.max(0, snap.ops.length - ARTIFACT_MAX_OP_HISTORY);
-    for (let i = opStart; i < snap.ops.length; i++) {
+    for (let i = 0; i < snap.ops.length; i++) {
       const op = snap.ops[i] as Partial<ArtifactOp> | undefined;
       if (
         !op ||
@@ -778,6 +802,7 @@ export class RingArtifactLog {
         op.id.length > 64 ||
         !Number.isSafeInteger(op.seq) ||
         (op.seq as number) < 1 ||
+        (op.seq as number) >= Number.MAX_SAFE_INTEGER ||
         !Number.isFinite(op.simTimeS)
       ) {
         obs.event('artifacts.store.rejected', { reason: 'invalid-op', index: i });
@@ -789,15 +814,22 @@ export class RingArtifactLog {
           obs.event('artifacts.store.rejected', { reason: 'invalid-bottle-op', index: i });
           return false;
         }
-        nextOps.push({
-          kind: 'place-bottle',
-          seq: op.seq as number,
-          author: sanitizeAuthor(op.author),
-          simTimeS: op.simTimeS as number,
-          id: op.id,
-          pos: normArtifactPos(op.pos, circumferenceM),
-          phrase: clonePhrase(op.phrase),
-        });
+        const normPos = normArtifactPos(op.pos, circumferenceM);
+        if (!isFinitePos(normPos)) {
+          obs.event('artifacts.store.rejected', { reason: 'invalid-bottle-op', index: i });
+          return false;
+        }
+        if (i >= opStart) {
+          nextOps.push({
+            kind: 'place-bottle',
+            seq: op.seq as number,
+            author: sanitizeAuthor(op.author),
+            simTimeS: op.simTimeS as number,
+            id: op.id,
+            pos: normPos,
+            phrase: clonePhrase(op.phrase),
+          });
+        }
       } else if (op.kind === 'place-chime') {
         if (
           !isFinitePos(op.pos) ||
@@ -807,24 +839,33 @@ export class RingArtifactLog {
           obs.event('artifacts.store.rejected', { reason: 'invalid-chime-op', index: i });
           return false;
         }
-        nextOps.push({
-          kind: 'place-chime',
-          seq: op.seq as number,
-          author: sanitizeAuthor(op.author),
-          simTimeS: op.simTimeS as number,
-          id: op.id,
-          pos: normArtifactPos(op.pos, circumferenceM),
-          scale: op.scale,
-          material: op.material,
-        });
+        const normPos = normArtifactPos(op.pos, circumferenceM);
+        if (!isFinitePos(normPos)) {
+          obs.event('artifacts.store.rejected', { reason: 'invalid-chime-op', index: i });
+          return false;
+        }
+        if (i >= opStart) {
+          nextOps.push({
+            kind: 'place-chime',
+            seq: op.seq as number,
+            author: sanitizeAuthor(op.author),
+            simTimeS: op.simTimeS as number,
+            id: op.id,
+            pos: normPos,
+            scale: op.scale,
+            material: op.material,
+          });
+        }
       } else if (op.kind === 'remove') {
-        nextOps.push({
-          kind: 'remove',
-          seq: op.seq as number,
-          author: sanitizeAuthor(op.author),
-          simTimeS: op.simTimeS as number,
-          id: op.id,
-        });
+        if (i >= opStart) {
+          nextOps.push({
+            kind: 'remove',
+            seq: op.seq as number,
+            author: sanitizeAuthor(op.author),
+            simTimeS: op.simTimeS as number,
+            id: op.id,
+          });
+        }
       } else {
         obs.event('artifacts.store.rejected', { reason: 'unknown-op-kind', index: i });
         return false;
@@ -843,6 +884,118 @@ export class RingArtifactLog {
     this.#dirty = false;
     return true;
   }
+
+  /** Deterministically replays validated `ArtifactOp`s into a fresh log without live obs pollution. */
+  static replay(
+    ringKey: RingKey,
+    ops: readonly ArtifactOp[],
+    circumferenceM: number,
+  ): RingArtifactLog {
+    const log = new RingArtifactLog(ringKey);
+    const ordered = [...ops].sort((a, b) => {
+      if (a.seq !== b.seq) return a.seq - b.seq;
+      if (a.id !== b.id) return a.id < b.id ? -1 : 1;
+      return a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : 0;
+    });
+
+    for (let i = 0; i < ordered.length; i++) {
+      const op = ordered[i];
+      if (
+        !op ||
+        typeof op.id !== 'string' ||
+        op.id.length === 0 ||
+        op.id.length > 64 ||
+        !Number.isSafeInteger(op.seq) ||
+        op.seq < 1 ||
+        op.seq >= Number.MAX_SAFE_INTEGER ||
+        !Number.isFinite(op.simTimeS)
+      ) {
+        continue;
+      }
+      if (op.seq >= log.#nextSeq) {
+        log.#nextSeq = op.seq + 1;
+      }
+      const safeAuthor = sanitizeAuthor(op.author);
+
+      if (op.kind === 'place-bottle') {
+        if (!isFinitePos(op.pos) || !isValidCairnPhrase(op.phrase)) continue;
+        const normPos = normArtifactPos(op.pos, circumferenceM);
+        if (!isFinitePos(normPos)) continue;
+        if (!log.#bottles.has(op.id) && log.#bottles.size >= MAX_BOTTLES_PER_RING) continue;
+        log.#chimes.delete(op.id);
+        const rec: BottleRecord = {
+          id: op.id,
+          kind: 'bottle',
+          originPos: clonePos(normPos),
+          pos: normPos,
+          phrase: clonePhrase(op.phrase),
+          state: 'drifting',
+          traveledM: 0,
+          author: safeAuthor,
+          createdSimS: op.simTimeS,
+          lastSimS: op.simTimeS,
+          seq: op.seq,
+        };
+        log.#bottles.set(op.id, rec);
+        log.#drifting.set(op.id, rec);
+        log.#pushOp({
+          kind: 'place-bottle',
+          seq: op.seq,
+          author: safeAuthor,
+          simTimeS: op.simTimeS,
+          id: op.id,
+          pos: clonePos(normPos),
+          phrase: clonePhrase(op.phrase),
+        });
+      } else if (op.kind === 'place-chime') {
+        if (
+          !isFinitePos(op.pos) ||
+          !isValidChimeScale(op.scale) ||
+          !isValidChimeMaterial(op.material)
+        ) {
+          continue;
+        }
+        const normPos = normArtifactPos(op.pos, circumferenceM);
+        if (!isFinitePos(normPos)) continue;
+        if (!log.#chimes.has(op.id) && log.#chimes.size >= MAX_CHIMES_PER_RING) continue;
+        log.#bottles.delete(op.id);
+        log.#drifting.delete(op.id);
+        log.#chimes.set(op.id, {
+          id: op.id,
+          kind: 'chime',
+          pos: normPos,
+          scale: op.scale,
+          material: op.material,
+          author: safeAuthor,
+          createdSimS: op.simTimeS,
+          seq: op.seq,
+        });
+        log.#pushOp({
+          kind: 'place-chime',
+          seq: op.seq,
+          author: safeAuthor,
+          simTimeS: op.simTimeS,
+          id: op.id,
+          pos: clonePos(normPos),
+          scale: op.scale,
+          material: op.material,
+        });
+      } else if (op.kind === 'remove') {
+        const existed = log.#bottles.delete(op.id) || log.#chimes.delete(op.id);
+        log.#drifting.delete(op.id);
+        if (existed) {
+          log.#pushOp({
+            kind: 'remove',
+            seq: op.seq,
+            author: safeAuthor,
+            simTimeS: op.simTimeS,
+            id: op.id,
+          });
+        }
+      }
+    }
+    return log;
+  }
 }
 
 /** Replays a sequence of `ArtifactOp`s deterministically into a fresh `RingArtifactLog`. */
@@ -851,34 +1004,5 @@ export function replayArtifactOps(
   ops: readonly ArtifactOp[],
   circumferenceM: number,
 ): RingArtifactLog {
-  const log = new RingArtifactLog(ringKey);
-  const ordered = [...ops].sort((a, b) => a.seq - b.seq);
-  for (let i = 0; i < ordered.length; i++) {
-    const op = ordered[i] as ArtifactOp;
-    if (op.kind === 'place-bottle') {
-      log.applyPlaceBottle(
-        op.pos,
-        op.phrase,
-        op.simTimeS,
-        circumferenceM,
-        op.author,
-        op.id,
-        op.seq,
-      );
-    } else if (op.kind === 'place-chime') {
-      log.applyPlaceChime(
-        op.pos,
-        op.scale,
-        op.material,
-        op.simTimeS,
-        circumferenceM,
-        op.author,
-        op.id,
-        op.seq,
-      );
-    } else if (op.kind === 'remove') {
-      log.applyRemove(op.id, op.simTimeS, op.author, op.seq);
-    }
-  }
-  return log;
+  return RingArtifactLog.replay(ringKey, ops, circumferenceM);
 }
