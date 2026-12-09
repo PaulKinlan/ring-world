@@ -6,10 +6,15 @@ import {
   buildBillboardQuadMesh,
   buildUnitBoxMesh,
   computeMistVolumeBounds,
+  evaluateMistRainbowRgb,
   fillMistBillboardsInto,
   fillMistVolumesInto,
   MAX_MIST_BILLBOARDS,
   MIST_BILLBOARD_INSTANCE_FLOATS,
+  MIST_RAINBOW_COS_CENTER,
+  MIST_RAINBOW_COS_INNER,
+  MIST_RAINBOW_COS_OUTER,
+  MIST_RAINBOW_MIN_SUN_VIS,
   MIST_VOLUME_INSTANCE_FLOATS,
   mistLifecycleAlpha,
 } from './mist.ts';
@@ -158,5 +163,32 @@ describe('waterfall mist billboards and hero ray-marched volumes', () => {
       if (z > maxZ) maxZ = z;
     }
     expect(maxZ - minZ).toBeGreaterThan(2500);
+  });
+
+  it('evaluates physical 42° antisolar mist rainbow spectral ordering and daylight gating', () => {
+    // Strictly zero when sunVis <= 0.15 (night/eclipse), sun below horizon, facing sun, or non-finite.
+    expect(evaluateMistRainbowRgb(MIST_RAINBOW_COS_CENTER, MIST_RAINBOW_MIN_SUN_VIS, 0.5)).toEqual([
+      0, 0, 0,
+    ]);
+    expect(evaluateMistRainbowRgb(MIST_RAINBOW_COS_CENTER, 0.9, 0.01)).toEqual([0, 0, 0]);
+    expect(evaluateMistRainbowRgb(-0.5, 1.0, 0.5)).toEqual([0, 0, 0]);
+    expect(evaluateMistRainbowRgb(MIST_RAINBOW_COS_OUTER - 0.01, 1.0, 0.5)).toEqual([0, 0, 0]);
+    expect(evaluateMistRainbowRgb(MIST_RAINBOW_COS_INNER + 0.01, 1.0, 0.5)).toEqual([0, 0, 0]);
+    expect(evaluateMistRainbowRgb(Number.NaN, 1.0, 0.5)).toEqual([0, 0, 0]);
+
+    // Spectral dispersion across the 42° bow: outer (~42.5°) red -> mid (~41.4°) green -> inner (~40.3°) blue/violet.
+    const outerRed = evaluateMistRainbowRgb(0.737, 1.0, 0.45);
+    const midGreen = evaluateMistRainbowRgb(0.75, 1.0, 0.45);
+    const innerViolet = evaluateMistRainbowRgb(0.763, 1.0, 0.45);
+    expect(outerRed[0]).toBeGreaterThan(0.4);
+    expect(outerRed[0]).toBeGreaterThan(outerRed[1]);
+    expect(outerRed[1]).toBeGreaterThan(outerRed[2]);
+
+    expect(midGreen[1]).toBeGreaterThan(0.4);
+    expect(midGreen[1]).toBeGreaterThan(midGreen[0]);
+    expect(midGreen[1]).toBeGreaterThan(midGreen[2]);
+
+    expect(innerViolet[2]).toBeGreaterThan(0.35);
+    expect(innerViolet[2]).toBeGreaterThan(innerViolet[1]);
   });
 });

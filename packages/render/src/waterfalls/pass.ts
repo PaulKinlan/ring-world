@@ -123,6 +123,7 @@ export interface WaterfallsPassOptions {
   readonly look?: WaterLook;
   readonly initialFeatures?: readonly WaterfallFeature[];
   readonly rapidsTuning?: RapidsTuning;
+  readonly reducedMotion?: boolean;
 }
 
 const PREMULTIPLIED_HDR_BLEND: GPUBlendState = {
@@ -192,6 +193,7 @@ export class WaterfallsPass implements RenderPass {
   #featuresDirty = true;
   #rapidsBoostFn: (s: number, u: number) => number = () => 0;
   #explicitTimeS: number | null = null;
+  #reducedMotion = false;
 
   #layout: GPUBindGroupLayout | null = null;
   #pipeLayout: GPUPipelineLayout | null = null;
@@ -264,6 +266,7 @@ export class WaterfallsPass implements RenderPass {
     this.#look = opts.look ?? waterLookFor('default');
     this.#rapidsTuning = opts.rapidsTuning ?? WATERFALL_RAPIDS_TUNING;
     this.#globalFeatures = opts.initialFeatures ? [...opts.initialFeatures] : [];
+    this.#reducedMotion = Boolean(opts.reducedMotion);
   }
 
   get stats(): WaterfallsPassStats {
@@ -294,6 +297,15 @@ export class WaterfallsPass implements RenderPass {
   setAnimationTime(timeS: number | null): void {
     if (timeS !== null && !Number.isFinite(timeS)) return;
     this.#explicitTimeS = timeS;
+  }
+
+  /** Freezes cascade ribbon scroll, billowing spray drift, and volume jitter under reduced motion. */
+  setReducedMotion(enabled: boolean): void {
+    this.#reducedMotion = Boolean(enabled);
+  }
+
+  get reducedMotion(): boolean {
+    return this.#reducedMotion;
   }
 
   /** Replaces standalone/preset waterfall features without disturbing province-network entries. */
@@ -547,6 +559,7 @@ export class WaterfallsPass implements RenderPass {
       (ctx as FrameContext & { waterTimeS?: number }).waterTimeS ??
       ctx.timeS;
     const timeS = Number.isFinite(rawTimeS) ? rawTimeS : 0;
+    const animTimeS = this.#reducedMotion ? 0 : timeS;
 
     const camAbsS = floorMod(ctx.view.ts0 * TILE_BASE_M + ctx.view.s, C);
     const camTs0 = Math.floor(camAbsS / TILE_BASE_M);
@@ -654,7 +667,7 @@ export class WaterfallsPass implements RenderPass {
       this.#visible,
       ctx.view.h,
       R,
-      timeS,
+      animTimeS,
       windS,
       windU,
       MAX_MIST_BILLBOARDS,
@@ -687,7 +700,7 @@ export class WaterfallsPass implements RenderPass {
       );
     }
 
-    this.#writeUniformParams(device, paramsBuf, ctx, camAbsS, timeS);
+    this.#writeUniformParams(device, paramsBuf, ctx, camAbsS, animTimeS);
 
     const sunLit = this.#anyDrawnFeatureSunLit(ctx, ribbonCount, timeS);
     const specKey = (this.#lastHasAtmos ? 2 : 0) | (sunLit ? 1 : 0);
@@ -985,11 +998,11 @@ export class WaterfallsPass implements RenderPass {
     d[45] = -sp * sy;
     d[46] = cp;
     d[47] = 1.15; // rimColumnBoost
-    // Camera forward = (cos pitch * cos yaw, cos pitch * sin yaw, sin pitch)
+    // Camera forward = (cos pitch * cos yaw, cos pitch * sin yaw, sin pitch); w = reducedMotion flag
     d[48] = cp * cy;
     d[49] = cp * sy;
     d[50] = sp;
-    d[51] = 0;
+    d[51] = this.#reducedMotion ? 1 : 0;
 
     device.queue.writeBuffer(paramsBuf, 0, d.buffer, d.byteOffset, WATERFALL_PARAMS_BYTES);
   }
