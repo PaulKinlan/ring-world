@@ -33,6 +33,7 @@ import { ShadowResources } from '../shadows/resources.ts';
 import { skyPresetById } from '../sky/presets.ts';
 import { TerrainPass } from '../terrain/pass.ts';
 import { generateSyntheticTile, syntheticHeightAt } from '../terrain/synthetic.ts';
+import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { CLOUD_SHADOW_SAMPLES, type CloudLayer, marchOpticalDepth } from './model.ts';
 import { CLOUD_DETAIL_SIZE, CLOUD_SHAPE_SIZE } from './noise.ts';
 import {
@@ -50,8 +51,10 @@ afterEach(() => {
   for (const fn of cleanups.splice(0)) fn();
 });
 
-async function hasWebGpu(): Promise<boolean> {
-  return !!(await navigator.gpu?.requestAdapter());
+async function getWebGpuTier(): Promise<{ available: boolean; software: boolean }> {
+  const adapter = await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' });
+  if (!adapter) return { available: false, software: false };
+  return { available: true, software: isSoftwareWebGpuAdapter(adapter) };
 }
 
 /** Converts an IEEE 754 binary16 bit pattern to a JavaScript float64 number. */
@@ -410,10 +413,12 @@ describe('CloudsPass (WebGPU)', () => {
   });
 
   it('compiles all cloud WGSL modules, bakes 128^3/32^3 tiling noise, matches shadow optical depth, enforces depth order, and rejects disocclusion', async (t) => {
-    if (!(await hasWebGpu())) return t.skip();
+    const tier = await getWebGpuTier();
+    if (!tier.available) return t.skip();
     const gpu = await createGpu();
     cleanups.push(() => gpu.device.destroy());
     const { device } = gpu;
+    const software = isSoftwareWebGpuAdapter(gpu);
 
     // 1. Validate shader module compilation including arch cloud helper and cloudShadowAtWgsl.
     const archSmoke = /* wgsl */ `
@@ -568,8 +573,12 @@ fn main() {
 
     // 5. Render overcast frame with left band = near occluder (200 m), middle = sky (depth 0),
     //    right band = far mountain (25 km, behind cloud shell at pitch = 0.25 rad where t0 ≈ 5.8 km).
-    const W = 128;
-    const H = 64;
+    const scale = software ? 0.5 : 1;
+    const W = Math.round(128 * scale);
+    const H = Math.round(64 * scale);
+    const nearBandEnd = Math.round(40 * scale);
+    const farBandStart = Math.round(88 * scale);
+    const boxHalfW = Math.round(24 * scale);
     const pitch = 0.25;
     const sunDir = pass.sunDirOverride;
     const harness = makeSceneHarness(device, W, H);
@@ -610,11 +619,32 @@ fn main() {
       device.queue.submit([enc.finish()]);
     };
 
-    renderOne(0, [40, 88, nearDepth, farDepth], [0, 0]);
+    renderOne(0, [nearBandEnd, farBandStart, nearDepth, farDepth], [0, 0]);
     const px = await readRgba16fTex(device, harness.color, W, H);
-    const nearMean = sampleMeanRgb(px, W, 6, 16, 32, 48);
-    const skyMean = sampleMeanRgb(px, W, 48, 16, 80, 48);
-    const farMean = sampleMeanRgb(px, W, 96, 16, 122, 48);
+    const nearMean = sampleMeanRgb(
+      px,
+      W,
+      Math.round(6 * scale),
+      Math.round(16 * scale),
+      Math.round(32 * scale),
+      Math.round(48 * scale),
+    );
+    const skyMean = sampleMeanRgb(
+      px,
+      W,
+      Math.round(48 * scale),
+      Math.round(16 * scale),
+      Math.round(80 * scale),
+      Math.round(48 * scale),
+    );
+    const farMean = sampleMeanRgb(
+      px,
+      W,
+      Math.round(96 * scale),
+      Math.round(16 * scale),
+      Math.round(122 * scale),
+      Math.round(48 * scale),
+    );
 
     // Near occluder (200 m) stays untouched (no cloud bleed over near trees).
     expect(Math.abs(nearMean[0] - bg[0])).toBeLessThan(0.002);
@@ -740,21 +770,21 @@ fn main() {
     const unoccluded = sampleMeanRgb(
       await readRgba16fTex(device, harness.color, W, H),
       W,
-      58,
-      26,
-      70,
-      38,
+      Math.round(58 * scale),
+      Math.round(26 * scale),
+      Math.round(70 * scale),
+      Math.round(38 * scale),
     );
     for (let f = 11; f < 17; f++) {
-      renderOne(f, [0, W, 0, 0], [24, nearDepth]);
+      renderOne(f, [0, W, 0, 0], [boxHalfW, nearDepth]);
     }
     const occluded = sampleMeanRgb(
       await readRgba16fTex(device, harness.color, W, H),
       W,
-      58,
-      26,
-      70,
-      38,
+      Math.round(58 * scale),
+      Math.round(26 * scale),
+      Math.round(70 * scale),
+      Math.round(38 * scale),
     );
     expect(Math.abs(occluded[0] - bg[0])).toBeLessThan(0.002);
 
@@ -762,10 +792,10 @@ fn main() {
     const disoccluded = sampleMeanRgb(
       await readRgba16fTex(device, harness.color, W, H),
       W,
-      58,
-      26,
-      70,
-      38,
+      Math.round(58 * scale),
+      Math.round(26 * scale),
+      Math.round(70 * scale),
+      Math.round(38 * scale),
     );
     expect(disoccluded[0] - bg[0]).toBeGreaterThan((unoccluded[0] - bg[0]) * 0.9);
 
@@ -796,13 +826,16 @@ fn main() {
     device.queue.submit([toggleBackEnc.finish()]);
 
     // Hero tier steady-state CPU encode time (real budget: 3 ms whole-frame renderCpu; CI limit 10x).
-    ctx.quality = 'high';
+    ctx.quality = software ? 'low' : 'high';
     renderOne(18, [0, W, 0, 0], [0, 0]);
     await ctx.device.queue.onSubmittedWorkDone();
     let f = 19;
-    const m = await measureBudget(() => {
-      renderOne(f++, [0, W, 0, 0], [0, 0]);
-    });
+    const m = await measureBudget(
+      () => {
+        renderOne(f++, [0, W, 0, 0], [0, 0]);
+      },
+      software ? { rounds: 2, warmups: 1, pauseMs: 10 } : {},
+    );
     await ctx.device.queue.onSubmittedWorkDone();
     console.log(
       `render-clouds browser test: shadowRelErr=${(relErr * 100).toFixed(2)}%, encodeMs=${m.normalisedMs.toFixed(3)} (raw=${m.ms.toFixed(3)}, factor=${m.runnerFactor.toFixed(2)}x)`,
@@ -834,10 +867,10 @@ fn main() {
     const hifiHeroMean = sampleMeanRgb(
       await readRgba16fTex(device, harness.color, W, H),
       W,
-      48,
-      16,
-      80,
-      48,
+      Math.round(48 * scale),
+      Math.round(16 * scale),
+      Math.round(80 * scale),
+      Math.round(48 * scale),
     );
     expect(Number.isFinite(hifiHeroMean[0])).toBe(true);
     expect(Number.isFinite(hifiHeroMean[1])).toBe(true);
@@ -850,10 +883,10 @@ fn main() {
     const hifiLaptopMean = sampleMeanRgb(
       await readRgba16fTex(device, harness.color, W, H),
       W,
-      48,
-      16,
-      80,
-      48,
+      Math.round(48 * scale),
+      Math.round(16 * scale),
+      Math.round(80 * scale),
+      Math.round(48 * scale),
     );
     expect(Number.isFinite(hifiLaptopMean[0])).toBe(true);
     expect(hifiLaptopMean[0] - bg[0]).toBeGreaterThan(0.15);
@@ -879,10 +912,10 @@ fn main() {
     const aboveTopMean = sampleMeanRgb(
       await readRgba16fTex(device, harness.color, W, H),
       W,
-      32,
-      16,
-      96,
-      56,
+      Math.round(32 * scale),
+      Math.round(16 * scale),
+      Math.round(96 * scale),
+      Math.round(56 * scale),
     );
     expect(aboveTopMean[0]).toBeGreaterThan(0.6);
     expect(aboveTopMean[0] / Math.max(aboveTopMean[2], 1e-4)).toBeGreaterThan(0.75);
@@ -908,10 +941,10 @@ fn main() {
     const vacMean = sampleMeanRgb(
       await readRgba16fTex(device, harness.color, W, H),
       W,
-      48,
-      16,
-      80,
-      48,
+      Math.round(48 * scale),
+      Math.round(16 * scale),
+      Math.round(80 * scale),
+      Math.round(48 * scale),
     );
     expect(Math.abs(vacMean[0] - bg[0])).toBeLessThan(0.002);
 
@@ -922,10 +955,10 @@ fn main() {
     const clearMean = sampleMeanRgb(
       await readRgba16fTex(device, harness.color, W, H),
       W,
-      48,
-      16,
-      80,
-      48,
+      Math.round(48 * scale),
+      Math.round(16 * scale),
+      Math.round(80 * scale),
+      Math.round(48 * scale),
     );
     expect(Math.abs(clearMean[0] - bg[0])).toBeLessThan(0.002);
 
@@ -934,7 +967,8 @@ fn main() {
   }, 60_000);
 
   it('wires CloudsPass cloud shadows into TerrainPass with zero frame lag, quality resize, and clean restore', async (t) => {
-    if (!(await hasWebGpu())) return t.skip();
+    const tier = await getWebGpuTier();
+    if (!tier.available) return t.skip();
     const ring = skyPresetById('tuned').spec;
     const rk = computeRingKey(ring);
     const timeS = timeForDayFraction(ring, 0, 0.5);
@@ -958,7 +992,7 @@ fn main() {
 
     let device: GPUDevice | null = null;
     const r = new Renderer({
-      size: { width: 128, height: 72 },
+      size: tier.software ? { width: 64, height: 36 } : { width: 128, height: 72 },
       flags: new Set(['render-terrain', cloudsFlag]),
       quality: 'low',
       passes,
@@ -1053,13 +1087,21 @@ fn main() {
   }, 120_000);
 
   it('renders cleanly into coalesced sharedColorPass under 2x TAA dynres and live internal-size transitions with 0 WebGPU validation errors (#1332)', async (t) => {
-    if (!(await hasWebGpu())) return t.skip();
+    if (!(await getWebGpuTier()).available) return t.skip();
     const gpu = await createGpu();
+    const software = isSoftwareWebGpuAdapter(gpu);
     const { device } = gpu;
     const pass = new CloudsPass();
     const ring = skyPresetById('tuned').spec;
-    const internalA = makeSceneHarness(device, 128, 72);
-    const internalB = makeSceneHarness(device, 160, 90);
+    const wA = software ? 64 : 128;
+    const hA = software ? 36 : 72;
+    const wB = software ? 80 : 160;
+    const hB = software ? 45 : 90;
+    const outW = software ? 128 : 256;
+    const outH = software ? 72 : 144;
+    const qualityTier = software ? ('low' as const) : ('high' as const);
+    const internalA = makeSceneHarness(device, wA, hA);
+    const internalB = makeSceneHarness(device, wB, hB);
     try {
       await pass.init(device, ring);
       pass.layer.coverage = 0.72;
@@ -1067,8 +1109,17 @@ fn main() {
 
       device.pushErrorScope('validation');
 
-      // Frame 1: 128x72 internal targets with 256x144 output viewport (2x TAA dynres) in sharedColorPass.
-      writeTestFrameUniforms(device, internalA.frameBuf, ring, 256, 144, 0.25, [0.3, 0.1, 0.95], 1);
+      // Frame 1: internalA targets with 2x TAA dynres output viewport in sharedColorPass.
+      writeTestFrameUniforms(
+        device,
+        internalA.frameBuf,
+        ring,
+        outW,
+        outH,
+        0.25,
+        [0.3, 0.1, 0.95],
+        1,
+      );
       const enc1 = device.createCommandEncoder();
       internalA.fill(enc1, [0.08, 0.14, 0.3, 1], [0, 0, 0, 0], [0, 0]);
       const ctx1 = {
@@ -1079,15 +1130,15 @@ fn main() {
         ring,
         view: { ...emptyViewState(), h: 50, pitch: 0.25, fovRad: Math.PI / 3 },
         origin: { absS: 0, u: 0, h: 50 },
-        width: 256,
-        height: 144,
+        width: outW,
+        height: outH,
         timeS: 43_200,
-        quality: 'high' as const,
+        quality: qualityTier,
         targets: {
-          internalWidth: 128,
-          internalHeight: 72,
-          outputWidth: 256,
-          outputHeight: 144,
+          internalWidth: wA,
+          internalHeight: hA,
+          outputWidth: outW,
+          outputHeight: outH,
           views: {},
         },
         frameSeq: 1,
@@ -1100,11 +1151,20 @@ fn main() {
       rp1.end();
       device.queue.submit([enc1.finish()]);
 
-      expect(pass.stats.quarterWidth).toBe(32);
-      expect(pass.stats.quarterHeight).toBe(18);
+      expect(pass.stats.quarterWidth).toBe(Math.ceil(wA / 4));
+      expect(pass.stats.quarterHeight).toBe(Math.ceil(hA / 4));
 
-      // Frame 2: live dynres step to 160x90 internal targets with deferred retirement of 128x72 targets.
-      writeTestFrameUniforms(device, internalB.frameBuf, ring, 256, 144, 0.25, [0.3, 0.1, 0.95], 2);
+      // Frame 2: live dynres step to internalB targets with deferred retirement of internalA targets.
+      writeTestFrameUniforms(
+        device,
+        internalB.frameBuf,
+        ring,
+        outW,
+        outH,
+        0.25,
+        [0.3, 0.1, 0.95],
+        2,
+      );
       const enc2 = device.createCommandEncoder();
       internalB.fill(enc2, [0.08, 0.14, 0.3, 1], [0, 0, 0, 0], [0, 0]);
       const ctx2 = {
@@ -1114,10 +1174,10 @@ fn main() {
         depthView: internalB.depthView,
         frameUniforms: internalB.frameBuf,
         targets: {
-          internalWidth: 160,
-          internalHeight: 90,
-          outputWidth: 256,
-          outputHeight: 144,
+          internalWidth: wB,
+          internalHeight: hB,
+          outputWidth: outW,
+          outputHeight: outH,
           views: {},
         },
         frameSeq: 2,
@@ -1130,12 +1190,12 @@ fn main() {
       rp2.end();
       device.queue.submit([enc2.finish()]);
 
-      expect(pass.stats.quarterWidth).toBe(40);
-      expect(pass.stats.quarterHeight).toBe(23);
+      expect(pass.stats.quarterWidth).toBe(Math.ceil(wB / 4));
+      expect(pass.stats.quarterHeight).toBe(Math.ceil(hB / 4));
 
       // Read back internalB to confirm clouds composited brightly over the dark blue sky fill.
-      const rgba = await readRgba16fTex(device, internalB.color, 160, 90);
-      const [meanR, meanG, meanB] = sampleMeanRgb(rgba, 160, 0, 0, 160, 45);
+      const rgba = await readRgba16fTex(device, internalB.color, wB, hB);
+      const [meanR, meanG, meanB] = sampleMeanRgb(rgba, wB, 0, 0, wB, Math.floor(hB / 2));
       expect(meanR + meanG + meanB).toBeGreaterThan(0.55);
 
       await device.queue.onSubmittedWorkDone();

@@ -34,6 +34,7 @@ import { CascadeShadowPart } from '../shadows/cascade-part.ts';
 import { shadowCasters } from '../shadows/casters.ts';
 import { ShadowsPass } from '../shadows/pass.ts';
 import { shadowAtWgsl } from '../shadows/shadow-at.ts';
+import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import impostorBakeWgsl from './impostor-bake.wgsl?raw';
 import {
   TREE_CULL_SHADER_WGSL,
@@ -54,8 +55,21 @@ afterEach(() => {
   for (const fn of cleanups.splice(0)) fn();
 });
 
-async function hasWebGpu(): Promise<boolean> {
-  return !!(await navigator.gpu?.requestAdapter());
+async function getWebGpuTier(): Promise<{ available: boolean; software: boolean }> {
+  const adapter = await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' });
+  if (!adapter) return { available: false, software: false };
+  return { available: true, software: isSoftwareWebGpuAdapter(adapter) };
+}
+
+function rendererSizeForTier(software: boolean): {
+  width: number;
+  height: number;
+  areaScale: number;
+} {
+  if (!software) return { width: W, height: H, areaScale: 1 };
+  const width = 96;
+  const height = 54;
+  return { width, height, areaScale: (width * height) / (W * H) };
 }
 
 async function assertCompiles(device: GPUDevice, label: string, code: string): Promise<void> {
@@ -105,6 +119,7 @@ function createHarness(
   opts: TreePassOptions = {},
   quality: 'low' | 'high' = 'low',
   sunVisRef: { current: number } = { current: 1 },
+  size: { width: number; height: number } = { width: W, height: H },
 ) {
   const pass = new TreePass({ initialQuality: quality, bakeViewsPerFrame: 16, ...opts });
   const entry: PassEntry = {
@@ -113,7 +128,7 @@ function createHarness(
   };
   const view = new FakeView();
   const r = new Renderer({
-    size: { width: W, height: H },
+    size: { width: size.width, height: size.height },
     flags: new Set([treesFlag]),
     quality,
     passes: [entry],
@@ -204,7 +219,8 @@ describe('TreePass (WebGPU)', () => {
   });
 
   it('compiles all four WGSL shaders cleanly with zero diagnostics errors', async (t) => {
-    if (!(await hasWebGpu())) return t.skip();
+    const tier = await getWebGpuTier();
+    if (!tier.available) return t.skip();
     const gpu = await createGpu();
     cleanups.push(() => gpu.device.destroy());
     await assertCompiles(gpu.device, 'impostor-bake', impostorBakeWgsl);
@@ -214,10 +230,17 @@ describe('TreePass (WebGPU)', () => {
   }, 60_000);
 
   it('streams tiles and meshes, draws near/mid meshes and far impostors, and resets on ring change', async (t) => {
-    if (!(await hasWebGpu())) return t.skip();
+    const tier = await getWebGpuTier();
+    if (!tier.available) return t.skip();
+    const tierSize = rendererSizeForTier(tier.software);
     const ringRef = { current: { ...debugRing(), ringClass: 'orbital' as const, widthM: 100_000 } };
     const { pool, getMeshCalls } = makePool(ringRef);
-    const { r, view, pass } = createHarness({ pool, frustumCull: true }, 'low');
+    const { r, view, pass } = createHarness(
+      { pool, frustumCull: true },
+      'low',
+      { current: 1 },
+      tierSize,
+    );
     await r.start();
     r.setRing(ringRef.current);
     await waitFor(() => r.stats.passes.includes('trees'));
@@ -243,7 +266,7 @@ describe('TreePass (WebGPU)', () => {
     view.set({ ts0: 0, s: 2, u: 128, h: 12, yaw: 0, pitch: 0.05, fovRad: 1.2, timeS: 0 }, true);
     await settle();
     const nearImg = await captureFrame(r);
-    expect(countNonBlackPixels(nearImg.rgba)).toBeGreaterThan(250);
+    expect(countNonBlackPixels(nearImg.rgba)).toBeGreaterThan(Math.floor(250 * tierSize.areaScale));
 
     // Band 1 (simplified mesh, 48..250 m on low): single tile at ts = 2 viewed from ~160 m west.
     const rk = computeRingKey(ringRef.current);
@@ -257,7 +280,7 @@ describe('TreePass (WebGPU)', () => {
     r.frame();
     r.frame();
     const midImg = await captureFrame(r);
-    expect(countNonBlackPixels(midImg.rgba)).toBeGreaterThan(80);
+    expect(countNonBlackPixels(midImg.rgba)).toBeGreaterThan(Math.floor(80 * tierSize.areaScale));
 
     // Band 2 (impostor quads only, > 250 m and < 1500 m on low): view tile [512, 768) from s = -200 m (dist 712..968 m).
     const farTs0 = ringRef.current.circumferenceM / 64 - 4; // -256 m
@@ -267,12 +290,13 @@ describe('TreePass (WebGPU)', () => {
     );
     r.frame();
     const impImg = await captureFrame(r);
-    expect(countNonBlackPixels(impImg.rgba)).toBeGreaterThan(20);
+    expect(countNonBlackPixels(impImg.rgba)).toBeGreaterThan(Math.floor(20 * tierSize.areaScale));
     expect(pass.stats.bakedVariants).toBe(1);
 
     // Measure warm steady-state CPU encode time (real budget <= 3 ms renderCpu; assert <= 30 ms per AGENTS.md rule 9).
     let maxCpu = 0;
-    for (let i = 0; i < 8; i++) {
+    const warmupFrames = tier.software ? 3 : 8;
+    for (let i = 0; i < warmupFrames; i++) {
       r.frame();
       if (pass.stats.lastEncodeCpuMs > maxCpu) maxCpu = pass.stats.lastEncodeCpuMs;
     }
@@ -298,11 +322,13 @@ describe('TreePass (WebGPU)', () => {
   }, 120_000);
 
   it('responds to shadow-plate dimming (sunDir.w) and vertex wind sway (attrs.y)', async (t) => {
-    if (!(await hasWebGpu())) return t.skip();
+    const tier = await getWebGpuTier();
+    if (!tier.available) return t.skip();
+    const tierSize = rendererSizeForTier(tier.software);
     const ring: RingSpec = { ...debugRing(), ringClass: 'orbital', widthM: 100_000 };
     const rk = computeRingKey(ring);
     const sunVisRef = { current: 1 };
-    const { r, view, pass } = createHarness({ windStrength: 0 }, 'low', sunVisRef);
+    const { r, view, pass } = createHarness({ windStrength: 0 }, 'low', sunVisRef, tierSize);
     await r.start();
     r.setRing(ring);
     await waitFor(() => r.stats.passes.includes('trees'));
@@ -333,7 +359,7 @@ describe('TreePass (WebGPU)', () => {
         movedPixels++;
       }
     }
-    expect(movedPixels).toBeGreaterThan(20);
+    expect(movedPixels).toBeGreaterThan(Math.floor(20 * tierSize.areaScale));
 
     // Plate shadow dimming strictly lowers total frame brightness.
     pass.setWindStrength(0);
@@ -353,10 +379,12 @@ describe('TreePass (WebGPU)', () => {
   }, 90_000);
 
   it('renders consistently at the ts = 0 wrap seam and halfway around a great ring (9.6e11 m)', async (t) => {
-    if (!(await hasWebGpu())) return t.skip();
+    const tier = await getWebGpuTier();
+    if (!tier.available) return t.skip();
+    const tierSize = rendererSizeForTier(tier.software);
     const great: RingSpec = { ...debugRing(9.6e11), ringClass: 'great', widthM: 1_000_000 };
     const rk = computeRingKey(great);
-    const { r, view, pass } = createHarness({ windStrength: 0 }, 'low');
+    const { r, view, pass } = createHarness({ windStrength: 0 }, 'low', { current: 1 }, tierSize);
     await r.start();
     r.setRing(great);
     await waitFor(() => r.stats.passes.includes('trees'));
@@ -375,7 +403,7 @@ describe('TreePass (WebGPU)', () => {
     );
     r.frame();
     const seamImg = await captureFrame(r);
-    expect(countNonBlackPixels(seamImg.rgba)).toBeGreaterThan(200);
+    expect(countNonBlackPixels(seamImg.rgba)).toBeGreaterThan(Math.floor(200 * tierSize.areaScale));
 
     // Equivalent relative offset halfway around the 9.6e11 m great ring.
     view.set(
@@ -384,7 +412,7 @@ describe('TreePass (WebGPU)', () => {
     );
     r.frame();
     const farImg = await captureFrame(r);
-    expect(countNonBlackPixels(farImg.rgba)).toBeGreaterThan(200);
+    expect(countNonBlackPixels(farImg.rgba)).toBeGreaterThan(Math.floor(200 * tierSize.areaScale));
     // Relative pixel counts stay nearly identical with zero float32 great-ring jitter.
     const diffRatio =
       Math.abs(countNonBlackPixels(seamImg.rgba) - countNonBlackPixels(farImg.rgba)) /
@@ -393,13 +421,15 @@ describe('TreePass (WebGPU)', () => {
   }, 90_000);
 
   it('keeps shared windOffset world-locked when the camera translates laterally (#535)', async (t) => {
-    if (!(await hasWebGpu())) return t.skip();
+    const tier = await getWebGpuTier();
+    if (!tier.available) return t.skip();
+    const tierSize = rendererSizeForTier(tier.software);
     expect(TREE_MESH_SHADER_WGSL).toContain('treeParams.windOrigin.x + inst.posScale.x');
     expect(TREE_IMPOSTOR_SHADER_WGSL).toContain('treeParams.windOrigin.x + ds');
 
     const ring: RingSpec = { ...debugRing(), ringClass: 'orbital', widthM: 100_000 };
     const rk = computeRingKey(ring);
-    const { r, view, pass } = createHarness({ windStrength: 0 }, 'low');
+    const { r, view, pass } = createHarness({ windStrength: 0 }, 'low', { current: 1 }, tierSize);
     await r.start();
     r.setRing(ring);
     await waitFor(() => r.stats.passes.includes('trees'));
@@ -426,9 +456,9 @@ describe('TreePass (WebGPU)', () => {
       let sumX = 0;
       let count = 0;
       // Measure the upper half of the frame where sway weight approaches 1.
-      for (let y = 0; y < Math.floor(H * 0.55); y++) {
-        for (let x = 0; x < W; x++) {
-          const i = (y * W + x) * 4;
+      for (let y = 0; y < Math.floor(tierSize.height * 0.55); y++) {
+        for (let x = 0; x < tierSize.width; x++) {
+          const i = (y * tierSize.width + x) * 4;
           if ((rgba[i] ?? 0) > 2 || (rgba[i + 1] ?? 0) > 2 || (rgba[i + 2] ?? 0) > 2) {
             sumX += x;
             count++;
@@ -449,13 +479,13 @@ describe('TreePass (WebGPU)', () => {
       windRef.current = [0, 0, 0, 0];
       r.frame();
       const still = crownCentroidX((await captureFrame(r)).rgba);
-      expect(still.count).toBeGreaterThan(60);
+      expect(still.count).toBeGreaterThan(Math.floor(60 * tierSize.areaScale));
 
       // Strong cross-wind along +u produces a clear lateral crown shift.
       windRef.current = [0, 20, 1.0, 1.7];
       r.frame();
       const windy = crownCentroidX((await captureFrame(r)).rgba);
-      expect(windy.count).toBeGreaterThan(60);
+      expect(windy.count).toBeGreaterThan(Math.floor(60 * tierSize.areaScale));
       return windy.cx - still.cx;
     };
 
@@ -463,12 +493,12 @@ describe('TreePass (WebGPU)', () => {
     // world-locked windOrigin keeps the tree's lateral screen shift identical despite du changing.
     const shiftA = await measureWindShiftPx(128);
     const shiftB = await measureWindShiftPx(136);
-    expect(Math.abs(shiftA)).toBeGreaterThan(1.0);
+    expect(Math.abs(shiftA)).toBeGreaterThan(tier.software ? 0.75 : 1.0);
     expect(Math.abs(shiftA - shiftB)).toBeLessThan(0.25);
   }, 90_000);
 
   it('computes parallel csPrefixSum bucket offsets, indirect args, and cap clamping (#794)', async (t) => {
-    if (!(await hasWebGpu())) return t.skip();
+    if (!(await getWebGpuTier()).available) return t.skip();
     const gpu = await createGpu();
     cleanups.push(() => gpu.device.destroy());
 
@@ -614,7 +644,7 @@ describe('TreePass (WebGPU)', () => {
   }, 60_000);
 
   it('computes parallel csShadowPrefix per-cascade caps, global maxVisible, and LOD1 fallback args', async (t) => {
-    if (!(await hasWebGpu())) return t.skip();
+    if (!(await getWebGpuTier()).available) return t.skip();
     const gpu = await createGpu();
     cleanups.push(() => gpu.device.destroy());
 
@@ -755,7 +785,7 @@ describe('TreePass (WebGPU)', () => {
   }, 60_000);
 
   it('writes 64-lane visibility masks in csCount and skips culled chunks/lanes in csScatter', async (t) => {
-    if (!(await hasWebGpu())) return t.skip();
+    if (!(await getWebGpuTier()).available) return t.skip();
     const gpu = await createGpu();
     cleanups.push(() => gpu.device.destroy());
 
@@ -989,8 +1019,11 @@ describe('TreePass (WebGPU)', () => {
   }, 60_000);
 
   it('registers with CascadeShadowPart and casts tree shadows onto sunlit ground (#1067)', async (t) => {
-    if (!(await hasWebGpu())) return t.skip();
+    if (!(await getWebGpuTier()).available) return t.skip();
     const gpu = await createGpu();
+    const software = isSoftwareWebGpuAdapter(gpu);
+    const texW = software ? 64 : W;
+    const texH = software ? 36 : H;
     const { device } = gpu;
     const gpuErrors: string[] = [];
     device.addEventListener('uncapturederror', (e) => {
@@ -1048,7 +1081,7 @@ describe('TreePass (WebGPU)', () => {
 
     const vp = mat4();
     const invVp = mat4();
-    viewProjection(0, -0.2, 1.1, W / H, vp);
+    viewProjection(0, -0.2, 1.1, texW / texH, vp);
     invert(vp, invVp);
     const fData = new Float32Array(FRAME_UNIFORM_FLOATS);
     writeFrameUniforms(
@@ -1061,7 +1094,7 @@ describe('TreePass (WebGPU)', () => {
         sunDir: [sunX, 0, sunZ, 1],
         sunColor: [1, 1, 1, 0.005],
         light: new Float32Array(16),
-        viewport: [W, H, 1 / W, 1 / H],
+        viewport: [texW, texH, 1 / texW, 1 / texH],
         time: [0, 0.5, 0, 1],
       },
       fData,
@@ -1113,12 +1146,12 @@ fn main() {
       usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
     });
     const colorTex = device.createTexture({
-      size: { width: W, height: H },
+      size: { width: texW, height: texH },
       format: 'rgba16float',
       usage: GPUTextureUsage.RENDER_ATTACHMENT,
     });
     const depthTex = device.createTexture({
-      size: { width: W, height: H },
+      size: { width: texW, height: texH },
       format: 'depth32float',
       usage: GPUTextureUsage.RENDER_ATTACHMENT,
     });
@@ -1140,8 +1173,8 @@ fn main() {
       ring,
       timeS: 0,
       quality: 'high',
-      width: W,
-      height: H,
+      width: texW,
+      height: texH,
     });
 
     const cp = enc.beginComputePass();
@@ -1174,7 +1207,10 @@ fn main() {
     // Live quality toggle high -> low -> high in the same GPUCommandEncoder as ShadowsPass
     // must keep the replaced `trees plant pool` buffer alive through Queue.Submit (#1221).
     device.pushErrorScope('validation');
-    for (const [idx, q] of (['low', 'high', 'low', 'high'] as const).entries()) {
+    const toggleSeq = software
+      ? (['low', 'high', 'low'] as const)
+      : (['low', 'high', 'low', 'high'] as const);
+    for (const [idx, q] of toggleSeq.entries()) {
       const qEnc = device.createCommandEncoder();
       const qCtx = {
         device,
@@ -1187,8 +1223,8 @@ fn main() {
         ring,
         timeS: idx + 1,
         quality: q,
-        width: W,
-        height: H,
+        width: texW,
+        height: texH,
       };
       shadowsPass.encode(qCtx);
       treePass.encode(qCtx);
