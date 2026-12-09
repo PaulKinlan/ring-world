@@ -1,16 +1,17 @@
 // Lazy-loaded Live Ringworld Orbital & O'Neill Cross-Section Mini-Map widget (`?flags=ring-minimap`, #3377).
-// `#5106`-clean: zero `innerHTML`, zero `.aw-ui[hidden]`, zero `!important`, `body:has(.aw-ui.aw-clean)`.
+// `#5106`-clean: zero `innerHTML`, zero `.aw-ui[hidden]`, zero `!important`, `html.aw-clean` + `body:has(.aw-ui.aw-clean)`.
 import type { RingPos, RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
-import { hasOpenModalDialog } from '../keyboard-guards.ts';
 import {
   computeMinimapSnapshot,
   createMinimapDiagram,
+  isRingMinimapCleanViewActive,
   type MinimapDiagramDom,
   type MinimapSnapshot,
   RING_MINIMAP_EVENT,
   RING_MINIMAP_HOTKEY,
+  shouldHandleRingMinimapEscape,
   shouldIgnoreRingMinimapHotkey,
 } from './diagram.ts';
 
@@ -150,6 +151,7 @@ const RING_MINIMAP_CSS = `
   text-align: center;
   color: #c4dcf2;
 }
+html.aw-clean .aw-rm-root,
 body:has(.aw-ui.aw-clean) .aw-rm-root,
 .aw-clean .aw-rm-root {
   display: none;
@@ -321,8 +323,11 @@ function mountMinimapDom(doc: Document, onToggle: () => void): MinimapDom | null
 
     const onKeyStop = (ev: Event) => {
       const ke = ev as KeyboardEvent;
+      const isPlainCleanViewToggle =
+        ke.code === 'KeyH' && !ke.altKey && !ke.shiftKey && !ke.ctrlKey && !ke.metaKey;
       if (
         ke.code === 'Escape' ||
+        isPlainCleanViewToggle ||
         (ke.altKey && ke.shiftKey && !ke.ctrlKey && !ke.metaKey && ke.code === 'Digit5')
       ) {
         return;
@@ -468,10 +473,12 @@ export function attachRingMinimap(
 
   const onKeyDown = (ev: KeyboardEvent): void => {
     if (stopped || !doc) return;
-    if (open && ev.code === 'Escape' && !ev.defaultPrevented && !hasOpenModalDialog(doc)) {
+    if (open && shouldHandleRingMinimapEscape(ev, doc)) {
       ev.preventDefault();
       setOpen(false);
-      safeCall(() => dom?.trigger.focus?.());
+      if (!isRingMinimapCleanViewActive(doc)) {
+        safeCall(() => dom?.trigger.focus?.());
+      }
       return;
     }
     if (shouldIgnoreRingMinimapHotkey(ev, doc)) return;
@@ -479,7 +486,7 @@ export function attachRingMinimap(
     setOpen(!open);
   };
   // Register in capture phase so Escape collapses the minimap before capture.ts consumes it,
-  // while checking `!hasOpenModalDialog(doc)` so any modal dialog above closes first.
+  // while yielding to open modals, IME/editable targets, modifiers/repeats, and Clean View.
   win?.addEventListener('keydown', onKeyDown as EventListener, true);
 
   refresh();

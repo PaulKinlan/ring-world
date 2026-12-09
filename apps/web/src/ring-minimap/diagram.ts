@@ -115,6 +115,7 @@ export function computeOrbitalTerminatorSegments(
 ): OrbitalTerminatorSegment[] {
   const circ =
     Number.isFinite(spec.circumferenceM) && spec.circumferenceM > 0 ? spec.circumferenceM : 1;
+  const safeTimeS = Number.isFinite(timeS) ? timeS : 0;
   const step = TWO_PI / ORBITAL_SEGMENTS;
   const out: OrbitalTerminatorSegment[] = [];
   for (let i = 0; i < ORBITAL_SEGMENTS; i += 1) {
@@ -122,7 +123,7 @@ export function computeOrbitalTerminatorSegments(
     const samplePos = fromAbsS(midFrac * circ, circ, 0, 0);
     let dayFraction = 0.5;
     try {
-      const raw = tAt(spec, samplePos, timeS);
+      const raw = tAt(spec, samplePos, safeTimeS);
       if (Number.isFinite(raw)) dayFraction = floorMod(raw, 1);
     } catch {
       dayFraction = 0.5;
@@ -185,11 +186,22 @@ export function computeMinimapSnapshot(
   const radiusM = Number.isFinite(spec.radiusM) && spec.radiusM > 0 ? spec.radiusM : circ / TWO_PI;
   const halfWidthM = Number.isFinite(spec.widthM) && spec.widthM > 0 ? spec.widthM * 0.5 : 1;
 
-  const sAbs = absS(pos);
-  const azimuthFraction = floorMod(sAbs, circ) / circ;
+  const safeTs0 = Number.isFinite(pos?.ts0) ? pos.ts0 : 0;
+  const safeS = Number.isFinite(pos?.s) ? pos.s : 0;
+  const altitudeM = Number.isFinite(pos?.h) ? pos.h : 0;
+  const uM = Number.isFinite(pos?.u) ? pos.u : 0;
+  const safeTimeS = Number.isFinite(timeS) ? timeS : 0;
+  const safePos: RingPos = { ts0: safeTs0, s: safeS, u: uM, h: altitudeM };
+
+  const rawAbs = absS(safePos);
+  const sAbs = Number.isFinite(rawAbs) ? rawAbs : 0;
+  const rawMod = floorMod(sAbs, circ);
+  const azimuthFraction = Number.isFinite(rawMod)
+    ? rawMod >= circ || rawMod < 0
+      ? 0
+      : rawMod / circ
+    : 0;
   const azimuthDeg = azimuthFraction * 360;
-  const altitudeM = Number.isFinite(pos.h) ? pos.h : 0;
-  const uM = Number.isFinite(pos.u) ? pos.u : 0;
 
   // Radial position inside diagram: Open Ring sits on perimeter (1.0); O'Neill moves inward toward 0g center as h -> R.
   const radialFraction = isCylinder ? clamp(1 - altitudeM / radiusM, 0, 1) : 1;
@@ -219,7 +231,7 @@ export function computeMinimapSnapshot(
 
   let lightingZone: TerminatorZone = 'day';
   try {
-    lightingZone = classifyDayZone(tAt(spec, pos, timeS));
+    lightingZone = classifyDayZone(tAt(spec, safePos, safeTimeS));
   } catch {
     lightingZone = 'day';
   }
@@ -245,7 +257,7 @@ export function computeMinimapSnapshot(
     effectiveGravityG,
     stripLabel,
     lightingZone,
-    orbitalSegments: isCylinder ? [] : computeOrbitalTerminatorSegments(spec, timeS),
+    orbitalSegments: isCylinder ? [] : computeOrbitalTerminatorSegments(spec, safeTimeS),
     cylinderStrips: isCylinder ? computeCylinderStripSegments(bandPairs) : [],
   };
 }
@@ -422,7 +434,12 @@ export function createMinimapDiagram(doc: Document): MinimapDiagramDom {
       }
     }
 
-    const theta = snap.azimuthFraction * TWO_PI - Math.PI / 2;
+    const safeAzimuthFraction = Number.isFinite(snap.azimuthFraction) ? snap.azimuthFraction : 0;
+    const safeDotX = Number.isFinite(snap.dotX) ? snap.dotX : CENTER;
+    const safeDotY = Number.isFinite(snap.dotY) ? snap.dotY : CENTER - RING_RADIUS;
+    const safeGravityG = Number.isFinite(snap.effectiveGravityG) ? snap.effectiveGravityG : 1;
+
+    const theta = safeAzimuthFraction * TWO_PI - Math.PI / 2;
     const rimX = CENTER + RING_RADIUS * Math.cos(theta);
     const rimY = CENTER + RING_RADIUS * Math.sin(theta);
 
@@ -431,22 +448,22 @@ export function createMinimapDiagram(doc: Document): MinimapDiagramDom {
       radialTether.removeAttribute('display');
       radialTether.setAttribute('x1', rimX.toFixed(2));
       radialTether.setAttribute('y1', rimY.toFixed(2));
-      radialTether.setAttribute('x2', snap.dotX.toFixed(2));
-      radialTether.setAttribute('y2', snap.dotY.toFixed(2));
+      radialTether.setAttribute('x2', safeDotX.toFixed(2));
+      radialTether.setAttribute('y2', safeDotY.toFixed(2));
     } else {
       radialTether.setAttribute('hidden', '');
       radialTether.setAttribute('display', 'none');
     }
 
-    playerHalo.setAttribute('cx', snap.dotX.toFixed(2));
-    playerHalo.setAttribute('cy', snap.dotY.toFixed(2));
-    playerDot.setAttribute('cx', snap.dotX.toFixed(2));
-    playerDot.setAttribute('cy', snap.dotY.toFixed(2));
+    playerHalo.setAttribute('cx', safeDotX.toFixed(2));
+    playerHalo.setAttribute('cy', safeDotY.toFixed(2));
+    playerDot.setAttribute('cx', safeDotX.toFixed(2));
+    playerDot.setAttribute('cy', safeDotY.toFixed(2));
 
     svg.setAttribute(
       'aria-label',
       snap.isCylinder
-        ? `O'Neill cylinder cross-section: ${snap.stripLabel}, ${snap.effectiveGravityG.toFixed(2)} g, ${snap.acrossLabel}`
+        ? `O'Neill cylinder cross-section: ${snap.stripLabel}, ${safeGravityG.toFixed(2)} g, ${snap.acrossLabel}`
         : `Ringworld orbital map: ${snap.stripLabel}, ${snap.lightingZone}, ${snap.acrossLabel}`,
     );
   };
@@ -454,37 +471,145 @@ export function createMinimapDiagram(doc: Document): MinimapDiagramDom {
   return { svg, update };
 }
 
+const EDITABLE_ARIA_ROLES = new Set(['textbox', 'searchbox', 'combobox']);
+
+interface RoleTargetLike {
+  readonly nodeType?: unknown;
+  readonly parentElement?: unknown;
+  readonly role?: unknown;
+  readonly getAttribute?: (name: string) => string | null;
+}
+
+function hasEditableAriaRole(target: unknown): boolean {
+  if (!target || typeof target !== 'object') return false;
+  try {
+    const raw = target as RoleTargetLike;
+    const el =
+      raw.nodeType === 3 && raw.parentElement && typeof raw.parentElement === 'object'
+        ? (raw.parentElement as RoleTargetLike)
+        : raw;
+    const attrRole = typeof el.getAttribute === 'function' ? el.getAttribute('role') : undefined;
+    const rawRole =
+      typeof attrRole === 'string' && attrRole.trim().length > 0
+        ? attrRole
+        : typeof el.role === 'string'
+          ? el.role
+          : '';
+    if (!rawRole) return false;
+    for (const token of rawRole.trim().toLowerCase().split(/\s+/)) {
+      if (EDITABLE_ARIA_ROLES.has(token)) return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+function isEditableRingMinimapTarget(target: unknown): boolean {
+  if (!target || typeof target !== 'object') return false;
+  try {
+    if (isEditableKeyTarget(target as EventTarget)) return true;
+  } catch {
+    // Ignore hostile or partial target stubs.
+  }
+  return hasEditableAriaRole(target);
+}
+
+function isRingMinimapEditableEvent(e: KeyboardEvent, doc: Document): boolean {
+  try {
+    if (typeof e.composedPath === 'function') {
+      const path = e.composedPath();
+      if (Array.isArray(path)) {
+        for (const node of path) {
+          if (isEditableRingMinimapTarget(node)) return true;
+        }
+      }
+    }
+  } catch {
+    // Ignore composedPath() failures on minimal/synthetic event stubs.
+  }
+  try {
+    if (isEditableRingMinimapTarget(e.target)) return true;
+  } catch {
+    // Ignore target getter failures on minimal stubs.
+  }
+  try {
+    if (isEditableRingMinimapTarget(doc.activeElement)) return true;
+  } catch {
+    // Ignore activeElement getter failures on minimal stubs.
+  }
+  return false;
+}
+
+/** True when Clean View (`html.aw-clean` or `.aw-ui.aw-clean`) is currently active in `doc`. */
+export function isRingMinimapCleanViewActive(doc: Document | null | undefined): boolean {
+  if (!doc) return false;
+  try {
+    if (doc.documentElement?.classList?.contains?.('aw-clean')) return true;
+  } catch {
+    // Ignore classList failures on minimal stubs.
+  }
+  if (typeof doc.querySelector === 'function') {
+    try {
+      if (doc.querySelector('.aw-ui.aw-clean') != null) return true;
+    } catch {
+      // Ignore querySelector failures on minimal stubs.
+    }
+  }
+  return false;
+}
+
+/** True when any native `<dialog open>` or visible `[aria-modal="true"]` dialog is open in `doc`. */
+export function hasRingMinimapOpenModal(doc: Document | null | undefined): boolean {
+  if (!doc) return false;
+  try {
+    if (hasOpenModalDialog(doc)) return true;
+  } catch {
+    // Ignore modal dialog checks on minimal stubs.
+  }
+  if (typeof doc.querySelector === 'function') {
+    try {
+      if (doc.querySelector('[aria-modal="true"]:not([hidden])') != null) return true;
+    } catch {
+      // Ignore querySelector failures on minimal stubs.
+    }
+  }
+  return false;
+}
+
+/**
+ * True when a capture-phase `Escape` event is eligible to collapse the open minimap.
+ * Yields to already-prevented events, repeats, modified `Escape`, IME composition, editable/ARIA
+ * text targets (including Shadow DOM `composedPath()` and text-node parents), open modal dialogs
+ * (`dialog[open]` / `[aria-modal="true"]:not([hidden])`), and Clean View (`html.aw-clean` /
+ * `.aw-ui.aw-clean`).
+ */
+export function shouldHandleRingMinimapEscape(
+  e: KeyboardEvent | null | undefined,
+  doc: Document | null | undefined,
+): boolean {
+  if (!e || !doc) return false;
+  if (e.code !== 'Escape') return false;
+  if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return false;
+  if (e.altKey || e.shiftKey || e.ctrlKey || e.metaKey) return false;
+  if (isRingMinimapEditableEvent(e, doc)) return false;
+  if (hasRingMinimapOpenModal(doc)) return false;
+  if (isRingMinimapCleanViewActive(doc)) return false;
+  return true;
+}
+
 /**
  * Guards collision-free `Alt+Shift+5` (`Digit5`, avoiding bare `Digit1..Digit6` class switches and
- * `Shift+5`) against IME, repeat, wrong modifiers, editable/Shadow DOM targets, open modal dialogs,
- * and Clean View `.aw-clean`.
+ * `Shift+5`) against IME, repeat, wrong modifiers, editable/Shadow DOM/ARIA targets, open modal
+ * dialogs, and Clean View (`html.aw-clean` / `.aw-ui.aw-clean`).
  */
 export function shouldIgnoreRingMinimapHotkey(e: KeyboardEvent, doc: Document): boolean {
   if (!e || !doc) return true;
   if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return true;
   if (!e.altKey || !e.shiftKey || e.ctrlKey || e.metaKey) return true;
   if (e.code !== 'Digit5') return true;
-  const rawTarget =
-    typeof e.composedPath === 'function' ? (e.composedPath()[0] ?? e.target) : e.target;
-  if (
-    isEditableKeyTarget(rawTarget as EventTarget | null | undefined) ||
-    isEditableKeyTarget(doc.activeElement)
-  ) {
-    return true;
-  }
-  if (hasOpenModalDialog(doc)) return true;
-  if (doc.documentElement?.classList?.contains('aw-clean')) return true;
-  if (typeof doc.querySelector === 'function') {
-    try {
-      if (
-        doc.querySelector('[aria-modal="true"]:not([hidden])') != null ||
-        doc.querySelector('.aw-ui.aw-clean') != null
-      ) {
-        return true;
-      }
-    } catch {
-      // Ignore querySelector failures on minimal stubs.
-    }
-  }
+  if (isRingMinimapEditableEvent(e, doc)) return true;
+  if (hasRingMinimapOpenModal(doc)) return true;
+  if (isRingMinimapCleanViewActive(doc)) return true;
   return false;
 }
