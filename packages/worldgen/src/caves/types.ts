@@ -159,6 +159,9 @@ const PROVINCE_CAVE_PROFILES: Readonly<Record<string, ProvinceCaveProfile>> = {
 };
 
 export function caveProfileForProvinceId(id: string): ProvinceCaveProfile {
+  // Own-key read only: `constructor`, `__proto__`, `toString` (or a non-string id) must not
+  // resolve to an `Object.prototype` member masquerading as a profile.
+  if (typeof id !== 'string' || !Object.hasOwn(PROVINCE_CAVE_PROFILES, id)) return DEFAULT_PROFILE;
   return PROVINCE_CAVE_PROFILES[id] ?? DEFAULT_PROFILE;
 }
 
@@ -213,9 +216,16 @@ export function getCaveContext(ctx: RingContext): CaveContext {
   if (existing) return existing;
 
   const baseSeed64 = deriveSeed(ctx.spec.seed, 'worldgen', ctx.spec.gen, 'caves');
-  const provinceProfiles = ctx.provinceStyles.map((entry: ProvinceStyleEntry) =>
-    caveProfileForProvinceId(entry.data.id),
+  // Degenerate contexts (missing/non-array styles, holes, entries without `data`) fall back
+  // to the default profile instead of throwing; valid styles map exactly as before.
+  const styles: readonly ProvinceStyleEntry[] = Array.isArray(ctx.provinceStyles)
+    ? ctx.provinceStyles
+    : [];
+  const provinceProfiles = styles.map((entry: ProvinceStyleEntry | undefined) =>
+    caveProfileForProvinceId(entry?.data?.id as string),
   );
+  // `Math.max(1, NaN)` is NaN, so a non-finite tile count must not reach the period maths.
+  const tiles = Number.isFinite(ctx.tilesAround0) ? ctx.tilesAround0 : 0;
   // Base 512 m cell probability; max weighted by max(sinkholeBias) across province profiles.
   const baseProb = 0.24;
   const maxBias = 1.6;
@@ -229,11 +239,11 @@ export function getCaveContext(ctx: RingContext): CaveContext {
     entranceSeed: seed32(deriveSeed(baseSeed64, 'entrance')),
     starwellSeed: seed32(deriveSeed(baseSeed64, 'starwell')),
     nameSeed: seed32(deriveSeed(baseSeed64, 'id')),
-    tunnelPeriodS: Math.max(1, ctx.tilesAround0 * 2),
-    cavernPeriodS: Math.max(1, Math.floor(ctx.tilesAround0 / 2)),
-    modPeriodS: Math.max(1, ctx.tilesAround0 * 4),
-    entrancePeriodS: Math.max(1, Math.floor(ctx.tilesAround0 / 8)),
-    starwellPeriodS: Math.max(1, Math.floor(ctx.tilesAround0 / 256)),
+    tunnelPeriodS: Math.max(1, tiles * 2),
+    cavernPeriodS: Math.max(1, Math.floor(tiles / 2)),
+    modPeriodS: Math.max(1, tiles * 4),
+    entrancePeriodS: Math.max(1, Math.floor(tiles / 8)),
+    starwellPeriodS: Math.max(1, Math.floor(tiles / 256)),
     provinceProfiles,
     maxSinkholeU32,
     entranceCache: new Map(),

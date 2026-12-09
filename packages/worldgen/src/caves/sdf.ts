@@ -23,7 +23,6 @@ import {
   getCaveContext,
   MIN_ROCK_COVER_CAVERN_M,
   normaliseCaveTS,
-  type ProvinceCaveProfile,
   SURFACE_TAPER_INNER_M,
   SURFACE_TAPER_OUTER_M,
   TUNNEL_CELL_M,
@@ -118,6 +117,9 @@ function ensureWasmColumnProvince(): void {
 function isValidCaveRingContext(ctx: RingContext | undefined | null): ctx is RingContext {
   return (
     !!ctx &&
+    // `getCaveContext` derives every seed from `ctx.spec`; a spec-less context must early-out
+    // instead of throwing inside `deriveSeed`.
+    !!ctx.spec &&
     Number.isFinite(ctx.tilesAround0) &&
     ctx.tilesAround0 > 0 &&
     Number.isFinite(ctx.halfWidthM) &&
@@ -242,9 +244,9 @@ function ensureColumnProvince(
   let domTheme: CaveTheme = 'root-hall';
   for (let i = 0; i < scratchBlend.count; i++) {
     const w = scratchBlend.weights[i] as number;
-    const prof = cctx.provinceProfiles[
-      scratchBlend.styleIndices[i] as number
-    ] as ProvinceCaveProfile;
+    const prof = cctx.provinceProfiles[scratchBlend.styleIndices[i] as number];
+    // Out-of-range style index (degenerate blend / empty profile table): skip, never throw.
+    if (prof === undefined) continue;
     tunnelG += w * prof.tunnelGain;
     cavernG += w * prof.cavernGain;
     vStretch += w * prof.verticalStretch;
@@ -675,7 +677,7 @@ export function evalCaveColumnDensitiesInto(
   outOffset = 0,
 ): void {
   if (
-    !outDensity ||
+    !(outDensity instanceof Float64Array) ||
     !Number.isSafeInteger(count) ||
     count <= 0 ||
     !Number.isSafeInteger(outOffset) ||
