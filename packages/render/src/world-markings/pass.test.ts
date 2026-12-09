@@ -466,4 +466,112 @@ describe('WorldMarkingsPass CPU & lifecycle invariants (#172)', () => {
       pass.destroy();
     }
   });
+
+  it('guards WGSL smoothstep & conditional shadowAt, rejects non-finite pack bounds/malformed items, and clears view when pass.end() throws (#1833)', async () => {
+    // 1. WGSL guards smoothstep low < high and avoids eager select() around 4-tap PCF shadowAt().
+    expect(WORLD_MARKINGS_SHADER_WGSL).toContain('let fadeStart = max(passParams.info.z, 0.0);');
+    expect(WORLD_MARKINGS_SHADER_WGSL).toContain(
+      'let drawDist = max(passParams.info.w, fadeStart + 1.0);',
+    );
+    expect(WORLD_MARKINGS_SHADER_WGSL).toContain('smoothstep(fadeStart, drawDist, camDist)');
+    expect(decalBodyWgsl).not.toContain('select(1.0, shadowAt(');
+    expect(decalBodyWgsl).toContain('if (ndotl > 0.0 && sunVis > 0.001)');
+
+    // 2. Non-finite maxDistM/maxVisible returns 0; malformed items lacking pos/normal/tangent are skipped cleanly.
+    const out = new Float32Array(4 * DECAL_INSTANCE_FLOATS);
+    const selIdx = new Int32Array(4);
+    const selDistSq = new Float64Array(4);
+    const validItem: WorldMarkingRenderItem = {
+      id: 'ok',
+      pos: { ts0: 0, s: 5, u: 0, h: 2 },
+      normal: [-1, 0, 0],
+      tangent: [0, 1, 0],
+      radiusM: 0.5,
+      stampId: 'arrow',
+      pigment: 'ochre',
+      weathering: 0,
+    };
+    const cam = { ts0: 0, s: 0, u: 0, h: 2 };
+    expect(
+      packVisibleMarkingsInto(
+        [validItem],
+        cam,
+        1_000_000,
+        out,
+        selIdx,
+        selDistSq,
+        Number.POSITIVE_INFINITY,
+        4,
+      ),
+    ).toBe(0);
+    expect(
+      packVisibleMarkingsInto(
+        [validItem],
+        cam,
+        1_000_000,
+        out,
+        selIdx,
+        selDistSq,
+        100,
+        Number.POSITIVE_INFINITY,
+      ),
+    ).toBe(0);
+    expect(
+      packVisibleMarkingsInto(
+        [
+          { id: 'bad-no-pos' } as unknown as WorldMarkingRenderItem,
+          {
+            id: 'bad-no-normal',
+            pos: { ts0: 0, s: 4, u: 0, h: 2 },
+          } as unknown as WorldMarkingRenderItem,
+          validItem,
+        ],
+        cam,
+        1_000_000,
+        out,
+        selIdx,
+        selDistSq,
+      ),
+    ).toBe(1);
+
+    // 3. Throwing pass.end() still clears #colorAttachment.view.
+    const fake = makeFakeDevice();
+    const pass = createWorldMarkingsPass();
+    const ring = fakeRing();
+    await pass.init(fake.device, ring);
+    pass.setMarkings([validItem]);
+
+    let capturedDesc: GPURenderPassDescriptor | null = null;
+    expect(() =>
+      pass.encode({
+        device: fake.device,
+        encoder: {
+          beginRenderPass: (desc: GPURenderPassDescriptor) => {
+            capturedDesc = desc;
+            return {
+              setPipeline: () => {},
+              setBindGroup: () => {},
+              draw: () => {},
+              end: () => {
+                throw new Error('end failed');
+              },
+            };
+          },
+        } as unknown as GPUCommandEncoder,
+        colorView: { id: 'c' } as unknown as GPUTextureView,
+        depthView: { id: 'd' } as unknown as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        width: 1280,
+        height: 720,
+        view: fakeView(),
+        origin: { absS: 0, u: 0, h: 0 },
+        ring,
+        quality: 'high',
+        timeS: 10,
+      }),
+    ).toThrow('end failed');
+    const att = [...((capturedDesc as GPURenderPassDescriptor | null)?.colorAttachments ?? [])][0];
+    expect(att?.view).toBeUndefined();
+    pass.destroy();
+  });
 });
