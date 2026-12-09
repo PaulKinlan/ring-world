@@ -24,14 +24,14 @@ Implement the deterministic, storage-free 3D subterranean cave generator (`packa
 ## Consumes
 
 - From `@arcward/core` (existing, zero changes): `MaterialId`, `RingPos`, `RingSpec`, `TILE_BASE_M`, `floorMod`.
-- From `@arcward/detmath` (existing): `clamp`, `dabs`, `dsqrt`, `smoothstep` (strict determinism ban on `Math.sin`/`Math.cos`/`Math.pow`).
-- From `@arcward/noise` (existing): `fbm2`, `fbm3` (pure seeded 3D noise with integer lattice periodicity across `circumferenceM`).
+- From `@arcward/detmath` (existing): `clamp`, `dsqrt`, `smoothstep` (strict determinism ban on `Math.sin`/`Math.cos`/`Math.pow`; `Math.abs` is exact IEEE 754 and permitted in Layer 1–4).
+- From `@arcward/noise` (existing): `fbm2` (2D modulation) plus a lightweight internal periodic 3D value/gradient noise helper built directly on `@arcward/rng`'s `hash3` + `toUnit` (wrapping cleanly across `ctx.circumferenceM`).
 - From `@arcward/rng` (existing): `deriveSeed`, `hash2`, `hash3`, `seed32`, `toUnit`.
 - From `@arcward/worldgen` (existing):
-  - `RingContext` (`packages/worldgen/src/context/ring-context.ts`)
+  - `RingContext`, `createProvinceBlend`, `sampleProvinceInto` (`packages/worldgen/src/context/ring-context.ts`)
   - `foundationHeightAt`, `FOUNDATION_SHELL_MARGIN_M`, `SURFACE_SKIN_DEPTH_M` (`packages/worldgen/src/volume/foundation.ts`)
   - `VOLUME_BAND_M`, `VolumeChunkKey`, `VolumeSample`, `normaliseSU` (`packages/worldgen/src/volume/types.ts`)
-  - `heightAt`, `provinceAt` (`packages/worldgen/src/terrain/layers.ts`)
+  - `heightAt` (`packages/worldgen/src/terrain/layers.ts`)
 - From `@arcward/perfkit` (existing devDep): `measureBudget`.
 
 ## Produces

@@ -25,11 +25,11 @@ Implement the pure, deterministic, time-varying Ringworld weather function `weat
 
 - From `@arcward/core` (existing, zero changes): `RingPos`, `RingSpec`, `TILE_BASE_M`, `floorMod`.
 - From `@arcward/detmath` (existing): `clamp`, `dcos`, `dexp`, `dsin`, `dsqrt`, `smoothstep` (strict determinism ban on `Math.sin`/`Math.cos`/`Math.exp`/`Math.pow`).
-- From `@arcward/noise` (existing): `fbm2`, `fbm3` (or tileable 2D+time noise over `(s, u, timeS)` wrapped cleanly across `circumferenceM`).
+- From `@arcward/noise` (existing): `fbm2` (advected ring-periodic 2D noise over `(s, u)` with time-shifted drift and phase blending across `circumferenceM`; `@arcward/noise` is 2D-only).
 - From `@arcward/rng` (existing): `deriveSeed`, `hash2`, `seed32`, `toUnit`.
 - From `@arcward/worldgen` (existing internal modules):
   - `RingContext` (`packages/worldgen/src/context/ring-context.ts`)
-  - `climateAt`, `climateInto`, `createClimateSample` (`packages/worldgen/src/climate/climate.ts`)
+  - `climateAt`, `climateInto`, `createClimateSample`, `ringClimate` (`packages/worldgen/src/climate/climate.ts`)
   - `evalRimHeight`, `heightAt` (`packages/worldgen/src/terrain/layers.ts`)
 - From `@arcward/perfkit` (existing devDep): `measureBudget`.
 - **Layer 4 boundary note:** `@arcward/worldgen` (Layer 4) MUST NOT import sibling Layer 4 `@arcward/light`. Instead, `weatherAt` accepts an optional plain `WeatherLightHint { lit: number; litGradS: number }` (defaulting to `{ lit: 1, litGradS: 0 }` when omitted), which Layer 5 `@arcward/sim` and Layer 6 `@arcward/render` populate from `@arcward/light`'s `lightAt(...)`.
@@ -49,7 +49,7 @@ Implement the pure, deterministic, time-varying Ringworld weather function `weat
     - `stormCellDistM: number` (distance in metres to nearest active convective/rim storm core; `Infinity` when calm)
     - `seasonPhase: number` (`[0, 1)` deterministic ring-seasonal cycle)
     - `tempC: number` (instantaneous air temperature modulated around `climate.tempC` by `lit`, `seasonPhase`, and altitude lapse `-6.5 °C/km`)
-    - `airDensity: number` (`exp(-max(0, h) / H)` with `H = 8,500 / g`, matching `01-physics-and-scale.md`)
+    - `airDensity: number` (`exp(-max(0, h) / H)` with `H = 8,500 * (9.80665 / g)` where `g` is in `m/s^2`, equivalently `8,500 / gravityG`, matching `01-physics-and-scale.md`)
   - `createWeatherSample(): WeatherSample`
   - `weatherInto(ctx: RingContext, pos: RingPos, timeS: number, out: WeatherSample, light?: WeatherLightHint): WeatherSample`
   - `weatherAt(ctx: RingContext, pos: RingPos, timeS: number, light?: WeatherLightHint): WeatherSample`
@@ -57,7 +57,7 @@ Implement the pure, deterministic, time-varying Ringworld weather function `weat
 
 ## Physical Model (`23-weather-atmosphere-water.md` & `01-physics-and-scale.md`)
 
-1. **Climate baseline:** Anchored to `climateInto(ctx, pos.ts0, pos.s, pos.u, pos.h, climate)` so long-term average rainfall/temperature never drifts from rivers (`35`) or flora (`12`).
+1. **Climate baseline:** Anchored to `climateInto(ctx, sNorm, uNorm, climate, pos.h)` (with normalized `sNorm in [0, 1)`, `uNorm in [-1, 1]`) so long-term average rainfall/temperature never drifts from rivers (`35`) or flora (`12`).
 2. **Terminator frontal band:** Where `|light.litGradS|` is high (shadow-square or orbital dawn/dusk edge), thermal contrast boosts cross-terminator wind (`+4..12 m/s`) and frontal cloud cover (`+0.15..0.35`), forming the signature ringworld terminator cloud lines visible on the arch.
 3. **Rim-wall air piling & downslope winds:** Within `8 * H` (`~68 km` at `1 g`) of `|u| = widthM / 2`, air banks against the `>= 12 H` rim walls, increasing cloud cover and driving steady katabatic downslope flow toward the ring centerline.
 4. **Advected synoptic & mesoscale cells:** Two octaves of ring-periodic (`s mod circumferenceM`) advected noise moving along the ring's seeded prevailing wind direction (`ringClimate` wind sign), scaled by `climate.wetness` so deserts yield dry gusts/dust (`wetness < 0.2`) while wet coasts yield frequent rain showers (`wetness > 0.6`), transitioning smoothly to `snow` when `tempC <= 0.5 °C`.

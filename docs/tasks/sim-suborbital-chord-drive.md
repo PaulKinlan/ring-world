@@ -25,9 +25,8 @@ Add the Tier 4 Sub-Orbital Pulse / Chord Drive (plan `2026-12-09-future-mileston
 
 ## Consumes
 
-- From `@arcward/core` (existing, zero changes): `RingPos`, `RingSpec`, `TILE_BASE_M`, `TILE_QUADS`, `FRAME_BUDGET_MS`, `floorMod`, `addRingPos`, `deltaPosS`.
-- From `@arcward/detmath` (existing): `clamp`, `dcos`, `dsin`, `datan2`, `dsqrt`, `dexp`, `smoothstep`.
-- From `@arcward/sim` (`packages/sim/src/craft/**`, existing): `CraftState`, `CraftControls`, `ringOmegaRadS`, `ringGravityMps2`, `craftAirThicknessM`, `airDensityAt`, `rotatingFrameAccel`, `MIN_AXIS_CLEARANCE_M`.
+- From `@arcward/core` (existing, zero changes): `RingPos`, `RingSpec`, `TILE_BASE_M`, `TILE_QUADS`, `FRAME_BUDGET_MS`, `floorMod`, `normalisePos`, `fromAbsS`, `deltaPosS`.
+- From `@arcward/sim` (`packages/sim/src/craft/**`, existing): `CraftState`, `CraftControls`, `ringOmegaRadS`, `ringGravityMps2`, `craftAirThicknessM`, `airDensityAt`, `rotatingFrameAccel`, `MIN_AXIS_CLEARANCE_M` (uses standard float64 `Math.*` matching `packages/sim/src/craft/physics.ts`; Layer 5 `@arcward/sim` does not depend on `@arcward/detmath`).
 - From `@arcward/obs` (existing): `obs.event` (low-frequency lifecycle events only; never per-tick or raw coordinates).
 - From `@arcward/perfkit` (existing devDep): `measureBudget`.
 
@@ -46,7 +45,7 @@ Add the Tier 4 Sub-Orbital Pulse / Chord Drive (plan `2026-12-09-future-mileston
   - `peakMachApprox: number`, `minEffectiveG: number` (approaches `0 g` on anti-spinward chords where `velS ≈ -omega * r_eff`, per design `01` & `13`)
   - `samples: readonly ChordArcSample[]` (fixed 32-point deterministic trajectory preview for HUD/reticle projection, zero per-tick allocations via scratch buffer)
 - `planChordHop(ring: RingSpec, start: RingPos, target: RingPos, opts?: ChordPlanOptions): ChordHopPlan`:
-  - Pure, deterministic, float64 rotating-frame ballistic solver using `@arcward/detmath` only (no banned `Math.sin`/`Math.cos`/`Math.exp`).
+  - Pure, deterministic, float64 rotating-frame ballistic solver matching `packages/sim/src/craft/physics.ts` (zero `Math.random` or wall-clock calls).
   - Physics check (`01-physics-and-scale.md`):
     - Spin speed `v = sqrt(g * r)`: `3.13 km/s` (bishop `r = 1,000 km`), `7.0 km/s` (small `r = 5,000 km`), `31.3 km/s` (tuned `r = 100,000 km`), `135 km/s` (orbital `r = 1.86e6 km`), `1,225 km/s` (great `r = 1.53e8 km`) at `1 g = 9.80665 m/s^2`.
     - Atmosphere scale height `H = 8.5 km * (g_0 / g)`; zero aerodynamic drag at/above `craftAirThicknessM(ring)` (`30 km` at `1 g`, `60 km` at `0.5 g`, clamped to `0.95 * rimWallHeightM`).
@@ -69,7 +68,7 @@ Add the Tier 4 Sub-Orbital Pulse / Chord Drive (plan `2026-12-09-future-mileston
 1. **PR 1/2 (`packages/sim`):** Write unit tests first (`packages/sim/src/craft/chord/chord.test.ts`) covering:
    - Exact zero-gravity anti-spinward chord (`effectiveG === 0` at `velS = -omega * r_eff`) on all 5 ring classes (`bishop`, `small`, `tuned`, `orbital`, `great`).
    - Great-ring `s = 0` seam wrap (`9.6e11 m`) round-trip landing accuracy within `< 50 m` of target.
-   - Determinism (bit-identical output across repeated runs, zero banned `Math.*` calls).
+   - Determinism (bit-identical output across repeated runs, zero `Math.random` or wall-clock calls).
    - Non-finite/out-of-bounds input guards, `MIN_AXIS_CLEARANCE_M` apex clamp, and clean mid-flight abort.
    - CPU budget test using `measureBudget` (`@arcward/perfkit`): `planChordHop` `< 0.05 ms` real (`0.5 ms` CI 10x cap), `stepChordDrive` `< 0.01 ms` real (`0.1 ms` CI 10x cap).
 2. Implement `packages/sim/src/craft/chord/{types,solver,step}.ts` and additive exports in `packages/sim/src/index.ts`.
