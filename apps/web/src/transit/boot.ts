@@ -97,6 +97,7 @@ interface ActiveRideState {
   readonly to: TransitStation;
   readonly direction: UiTransitDirection;
   readonly isRimExpress: boolean;
+  readonly preRideMode: 'walk' | 'fly';
   readonly totalDurationS: number;
   readonly visualSpeedMps: number;
   elapsedS: number;
@@ -632,8 +633,9 @@ export function attachTransitBoot(
           break;
         }
 
-        const totalDurationS = normalizeCompressedRideS(route);
+        const totalDurationS = Math.max(1, normalizeCompressedRideS(route));
         const isRimExpress = fromSt.kind === 'rim-terminal' || toSt.kind === 'rim-terminal';
+        const preRideMode = app.readCurrentView?.()?.mode === 'fly' ? 'fly' : 'walk';
         const direction =
           detail.direction ??
           computeTransitDirection(activeSpec, fromSt.surfacePos, toSt.surfacePos);
@@ -644,6 +646,7 @@ export function attachTransitBoot(
           to: toSt,
           direction,
           isRimExpress,
+          preRideMode,
           totalDurationS,
           visualSpeedMps: route.distanceM / totalDurationS,
           elapsedS: 0,
@@ -709,11 +712,18 @@ export function attachTransitBoot(
 
   const removeRingChange = app.onRingChange?.((next: AppRingUpdate) => {
     if (stopped) return;
+    const interruptedRide = ride;
+    ride = null;
+    emitRenderTelemetry(null);
+    if (interruptedRide) {
+      app.sim?.send({ v: PROTOCOL_VERSION, type: 'setMode', mode: interruptedRide.preRideMode });
+    }
     activeSpec = next.spec;
     ctx = null;
-    ride = null;
     lastScanPos = null;
     cachedNearby = [];
+    cachedUiStations = [];
+    stationListDirty = true;
     discoveredIds.clear();
     discoveredStations.clear();
     repairedKeys.clear();
@@ -721,23 +731,33 @@ export function attachTransitBoot(
     selectedStationId = undefined;
     openDialog = false;
     statusMessage = undefined;
-    emitRenderTelemetry(null);
+    if (!activeSpec) {
+      dispatchPanel({ active: false, openDialog: false });
+      return;
+    }
     refreshAndPublish(true);
   });
 
   // Initial proximity scan & HUD hydration.
   refreshAndPublish(true);
 
-  const intervalMs = opts.intervalMs ?? TRANSIT_RIDE_STEP_MS;
+  const rawInterval = opts.intervalMs ?? TRANSIT_RIDE_STEP_MS;
+  const intervalMs =
+    rawInterval === 0
+      ? 0
+      : Number.isFinite(rawInterval) && rawInterval > 0
+        ? Math.min(2_147_483_647, Math.max(16, rawInterval))
+        : TRANSIT_RIDE_STEP_MS;
   const nowFn = opts.nowMs ?? (() => Date.now());
-  let lastWallMs = nowFn();
+  const initialNow = nowFn();
+  let lastWallMs = Number.isFinite(initialNow) ? initialNow : 0;
   let idleAccumMs = 0;
   const timerId =
     intervalMs > 0 && win
       ? win.setInterval(() => {
           const now = nowFn();
-          const dtMs = Math.max(1, now - lastWallMs);
-          lastWallMs = now;
+          const dtMs = Number.isFinite(now) ? Math.max(1, now - lastWallMs) : intervalMs;
+          if (Number.isFinite(now)) lastWallMs = now;
           if (ride) {
             idleAccumMs = 0;
             tick(dtMs / 1000);
@@ -765,7 +785,11 @@ export function attachTransitBoot(
       doc.removeEventListener(TRANSIT_RIDE_READY_EVENT, onReady);
       doc.removeEventListener(TRANSIT_RIDE_ACTION_EVENT, onAction);
       win?.removeEventListener('keydown', onKeyDown, true);
+      const interruptedRide = ride;
       ride = null;
+      if (interruptedRide) {
+        app.sim?.send({ v: PROTOCOL_VERSION, type: 'setMode', mode: interruptedRide.preRideMode });
+      }
       emitRenderTelemetry(null);
       renderSender?.close();
       dispatchPanel({ active: false, openDialog: false });
