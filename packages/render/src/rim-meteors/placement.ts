@@ -4,6 +4,7 @@
 // (`atmosphere.density <= 0.02`), `wrecked` worlds, and bright midday (`sunElev > 0.08 rad`
 // with `sunVis > 0.25`). Active during twilight, night, shadow-square eclipses, and archlight.
 import { PASS_ORDER, type RingSpec } from '@arcward/core';
+import { getRimMeteorsWasmRuntime, RIM_METEORS_WASM_MAX_ACTIVE } from './wasm/index.ts';
 
 export const RIM_METEORS_FLAG = 'rim-meteors';
 /** Runs inside the [260..270) sky pass right before SceneCopyPass (270) so bolides reflect in water. */
@@ -73,6 +74,32 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
+function detTrig(x: number, needCos: 0 | 1): number {
+  const qf = Math.floor(x * 0.6366197723675814 + 0.5);
+  let r = x - qf * 1.5707963267341256;
+  r = r - qf * 6.077100506301006e-11;
+  r = r - qf * 2.0222662487959506e-21;
+  const r2 = r * r;
+  const idx = ((qf | 0) + needCos) & 3;
+  const sign = idx >= 2 ? -1.0 : 1.0;
+  if ((idx & 1) !== 0) {
+    let poly = 2.08767569878681e-9;
+    poly = -2.755731922398589e-7 + r2 * poly;
+    poly = 2.48015873015873e-5 + r2 * poly;
+    poly = -0.001388888888888889 + r2 * poly;
+    poly = 0.041666666666666664 + r2 * poly;
+    poly = -0.5 + r2 * poly;
+    return sign * (1.0 + r2 * poly);
+  }
+  let poly = 1.6059043836821613e-10;
+  poly = -2.505210838544172e-8 + r2 * poly;
+  poly = 2.7557319223985893e-6 + r2 * poly;
+  poly = -1.984126984126984e-4 + r2 * poly;
+  poly = 0.008333333333333333 + r2 * poly;
+  poly = -0.16666666666666666 + r2 * poly;
+  return sign * (r + r * (r2 * poly));
+}
+
 /**
  * Pure astrophysics fast-skip gate:
  * - Closed O'Neill cylinders (`ends === 'caps'`): solid hull shields interior -> `cylinder-shielded`
@@ -124,12 +151,10 @@ const ION_TRAIL_PALETTES: readonly (readonly [number, number, number])[] = [
 ];
 
 /**
- * Deterministically evaluates and packs active sporadic upper-atmosphere meteors and grazing
- * twilight bolides (`80..115 km` celestial vault) into `scratch.instances`. Allocates zero heap
- * objects per call. Pass `timeS = RIM_METEOR_FROZEN_TIME_S` under `reducedMotion` for exact
- * 0-px static freeze.
+ * Pure TypeScript reference implementation of `packRimMeteorsInto`, used as automatic
+ * fallback when WebAssembly is disabled or parameters exceed WASM kernel bounds.
  */
-export function packRimMeteorsInto(
+export function packRimMeteorsIntoTs(
   ring: RingSpec,
   timeS: number,
   skyGain: number,
@@ -180,21 +205,6 @@ export function packRimMeteorsInto(
     const tailFrac = Math.max(0, uBurn - trailRad / Math.max(arcSpanRad, 0.08));
     if (headFrac - tailFrac < 0.008) continue;
 
-    const headAz = az0 + azDir * arcSpanRad * headFrac;
-    const headEl = Math.max(0.06, el0 - elDropRad * headFrac);
-    const tailAz = az0 + azDir * arcSpanRad * tailFrac;
-    const tailEl = Math.max(0.06, el0 - elDropRad * tailFrac);
-
-    const hCosEl = Math.cos(headEl);
-    const headX = Math.cos(headAz) * hCosEl;
-    const headY = Math.sin(headAz) * hCosEl;
-    const headZ = Math.sin(headEl);
-
-    const tCosEl = Math.cos(tailEl);
-    const tailX = Math.cos(tailAz) * tCosEl;
-    const tailY = Math.sin(tailAz) * tCosEl;
-    const tailZ = Math.sin(tailEl);
-
     // Smooth atmospheric ablation flare curve (bright quick entry, grazing peak, tapering fade).
     const flare =
       smoothstep(0.0, 0.16, uBurn) *
@@ -202,6 +212,21 @@ export function packRimMeteorsInto(
       (isBolideSlot ? 1.55 : 0.95);
     const intensity = flare * skyGain;
     if (intensity <= 0.02) continue;
+
+    const headAz = az0 + azDir * arcSpanRad * headFrac;
+    const headEl = Math.max(0.06, el0 - elDropRad * headFrac);
+    const tailAz = az0 + azDir * arcSpanRad * tailFrac;
+    const tailEl = Math.max(0.06, el0 - elDropRad * tailFrac);
+
+    const hCosEl = detTrig(headEl, 1);
+    const headX = detTrig(headAz, 1) * hCosEl;
+    const headY = detTrig(headAz, 0) * hCosEl;
+    const headZ = detTrig(headEl, 0);
+
+    const tCosEl = detTrig(tailEl, 1);
+    const tailX = detTrig(tailAz, 1) * tCosEl;
+    const tailY = detTrig(tailAz, 0) * tCosEl;
+    const tailZ = detTrig(tailEl, 0);
 
     const pal = ION_TRAIL_PALETTES[eventHash % ION_TRAIL_PALETTES.length] as readonly [
       number,
@@ -230,5 +255,50 @@ export function packRimMeteorsInto(
     count++;
   }
 
+  return count;
+}
+
+/**
+ * Deterministically evaluates and packs active sporadic upper-atmosphere meteors and grazing
+ * twilight bolides (`80..115 km` celestial vault) into `scratch.instances`. Allocates zero heap
+ * objects per call. Pass `timeS = RIM_METEOR_FROZEN_TIME_S` under `reducedMotion` for exact
+ * 0-px static freeze.
+ */
+export function packRimMeteorsInto(
+  ring: RingSpec,
+  timeS: number,
+  skyGain: number,
+  scratch: RimMeteorsPackScratch,
+): number {
+  if (!Number.isFinite(skyGain) || skyGain <= 0.01) return 0;
+
+  const seedU32 = ringSeedToU32(ring.seed);
+  const safeT = Number.isFinite(timeS) ? Math.max(0, timeS) : 0;
+  const out = scratch.instances;
+  const maxActive = Math.floor(out.length / RIM_METEOR_INSTANCE_FLOATS);
+  if (maxActive <= 0) return 0;
+
+  const rt = getRimMeteorsWasmRuntime();
+  if (rt === null || maxActive > RIM_METEORS_WASM_MAX_ACTIVE || safeT >= 1e14) {
+    return packRimMeteorsIntoTs(ring, timeS, skyGain, scratch);
+  }
+
+  const count = rt.exports.packRimMeteors(seedU32 | 0, safeT, skyGain, maxActive);
+  const src = rt.outInstances;
+  for (let i = 0; i < count; i++) {
+    const o = i * RIM_METEOR_INSTANCE_FLOATS;
+    out[o] = src[o] as number;
+    out[o + 1] = src[o + 1] as number;
+    out[o + 2] = src[o + 2] as number;
+    out[o + 3] = src[o + 3] as number;
+    out[o + 4] = src[o + 4] as number;
+    out[o + 5] = src[o + 5] as number;
+    out[o + 6] = src[o + 6] as number;
+    out[o + 7] = src[o + 7] as number;
+    out[o + 8] = src[o + 8] as number;
+    out[o + 9] = src[o + 9] as number;
+    out[o + 10] = src[o + 10] as number;
+    out[o + 11] = src[o + 11] as number;
+  }
   return count;
 }
