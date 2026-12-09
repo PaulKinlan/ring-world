@@ -2,6 +2,7 @@ import { emptyViewState, type FrameContext } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { buildTerrainShaderWgsl, TerrainPass } from './pass.ts';
+import { generateSyntheticTile } from './synthetic.ts';
 
 function makeMockDevice(
   opts: { deferPipelines?: boolean; failBufferOnCall?: number; rejectPipeline?: boolean } = {},
@@ -224,5 +225,90 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
     expect(wgsl).toContain('let farContourBlend = smoothstep(1800.0, 3500.0, distM);');
     expect(wgsl).toContain('if (distM < 240.0)');
     expect(wgsl).toContain('if (ndotl > 0.0 && sunVis > 1e-5)');
+  });
+
+  it('clears reusable color and depth attachment views in finally across normal exit, draw throw, and beginRenderPass throw (#1469)', async () => {
+    const mock = makeMockDevice();
+    const ring = debugRing();
+    const pass = new TerrainPass({ ringKey: 'debug', surfaceAutoStream: false });
+    await pass.init(mock.device, ring);
+
+    // Seed resident tiles directly in front of the camera so TerrainPass.encode() opens its render pass.
+    for (let ts = 0; ts < 2; ts++) {
+      for (let tu = -1; tu <= 1; tu++) {
+        expect(pass.preloadTile(generateSyntheticTile(ring, 'debug', { level: 0, ts, tu }))).toBe(
+          true,
+        );
+      }
+    }
+
+    const capturedDescs: GPURenderPassDescriptor[] = [];
+    let ends = 0;
+    let throwInBegin = false;
+    let throwInDraw = false;
+    const makeCtx = (prepassRan: boolean): FrameContext =>
+      ({
+        device: mock.device,
+        encoder: {
+          beginRenderPass(desc: GPURenderPassDescriptor) {
+            capturedDescs.push(desc);
+            if (throwInBegin) throw new Error('simulated beginRenderPass throw');
+            return {
+              setPipeline() {},
+              setBindGroup() {},
+              setVertexBuffer() {},
+              setIndexBuffer() {},
+              drawIndexed() {
+                if (throwInDraw) throw new Error('simulated terrain draw throw');
+              },
+              end() {
+                ends++;
+              },
+            };
+          },
+          copyTextureToTexture() {},
+        },
+        colorView: { tag: 'color' },
+        depthView: { tag: 'depth' },
+        frameUniforms: {},
+        view: { ...emptyViewState(), ts0: 0, s: 8, u: 8, h: 12, yaw: 0, pitch: -0.5, fovRad: 1.2 },
+        origin: { absS: 8, u: 8, h: 12 },
+        ring,
+        timeS: 1,
+        quality: 'low',
+        width: 1280,
+        height: 720,
+        prepassRan,
+      }) as unknown as FrameContext;
+
+    const assertViewsCleared = (desc: GPURenderPassDescriptor | undefined) => {
+      expect(desc).toBeDefined();
+      const colorAtt = Array.from(desc?.colorAttachments ?? [])[0];
+      expect(colorAtt?.view).toBeUndefined();
+      expect(desc?.depthStencilAttachment?.view).toBeUndefined();
+    };
+
+    // 1. Normal writable-depth pass clears color + depth views.
+    pass.encode(makeCtx(false));
+    expect(capturedDescs).toHaveLength(1);
+    expect(ends).toBe(1);
+    assertViewsCleared(capturedDescs[0]);
+
+    // 2. Equal-depth (prepassRan: true) pass clears color + depthReadOnly views even when drawIndexed throws.
+    throwInDraw = true;
+    expect(() => pass.encode(makeCtx(true))).toThrow(/simulated terrain draw throw/);
+    expect(capturedDescs).toHaveLength(2);
+    expect(ends).toBe(2);
+    assertViewsCleared(capturedDescs[1]);
+
+    // 3. Throwing inside beginRenderPass still clears both attachment views without calling end().
+    throwInDraw = false;
+    throwInBegin = true;
+    expect(() => pass.encode(makeCtx(false))).toThrow(/simulated beginRenderPass throw/);
+    expect(capturedDescs).toHaveLength(3);
+    expect(ends).toBe(2);
+    assertViewsCleared(capturedDescs[2]);
+
+    pass.destroy();
   });
 });

@@ -689,6 +689,45 @@ describe('surface manifest, KTX 2.0 BC5 decoder, and province packing (#161)', (
       libQualityOom.destroy();
       expect(mockQualityOom.liveTextures.size).toBe(0);
       expect(mockQualityOom.liveBuffers.size).toBe(0);
+
+      // 5. Tier texture-array swaps defer previous normal/hr destruction across 2 frames and drain on destroy (#1469).
+      const mockRetire = makeMockDevice();
+      const libRetire = createSurfaceLibrary(mockRetire.device, {
+        quality: 'low',
+        formatOverride: 'fallback',
+        fetchFn: async (url) => {
+          if (url.endsWith('manifest.json')) {
+            return new Response(JSON.stringify(manifestJson), { status: 200 });
+          }
+          return new Response(new Uint8Array(4), { status: 200 });
+        },
+        decodePngFn: async () => ({ width: 4, height: 4, data: new Uint8Array(4 * 4 * 4) }),
+      });
+      // Placeholder pair: textures #1, #2.
+      expect(mockRetire.liveTextures).toEqual(new Set([1, 2]));
+      // Initial 1k stream allocates pair #3, #4 and defers placeholders #1, #2 (NOT destroyed synchronously).
+      await libRetire.startStreaming();
+      expect(mockRetire.liveTextures).toEqual(new Set([1, 2, 3, 4]));
+      expect(mockRetire.destroyedTextures).toEqual([]);
+
+      // 1st flushRetired shifts #1, #2 to prev (still alive for in-flight GPU work).
+      libRetire.flushRetired();
+      expect(mockRetire.destroyedTextures).toEqual([]);
+      // 2nd flushRetired destroys #1, #2 while active 1k pair #3, #4 stays live.
+      libRetire.flushRetired();
+      expect(mockRetire.destroyedTextures).toEqual([1, 2]);
+      expect(mockRetire.liveTextures).toEqual(new Set([3, 4]));
+
+      // Live toggle low -> high with cached manifest allocates 2k pair #5, #6 and defers 1k pair #3, #4.
+      libRetire.setQuality('high');
+      await libRetire.startStreaming();
+      expect(mockRetire.liveTextures).toEqual(new Set([3, 4, 5, 6]));
+      expect(mockRetire.destroyedTextures).toEqual([1, 2]);
+
+      // Immediate destroy() reclaims both retired #3, #4 and active #5, #6 with zero leaks.
+      libRetire.destroy();
+      expect(mockRetire.liveTextures.size).toBe(0);
+      expect(mockRetire.liveBuffers.size).toBe(0);
     });
   });
 });
