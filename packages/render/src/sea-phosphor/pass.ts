@@ -123,6 +123,20 @@ export class SeaPhosphorPass implements RenderPass {
   readonly #scratch = createSeaPhosphorScratch();
   readonly #paramsData = new Float32Array(SP_PARAMS_FLOATS);
   readonly #lightSample = createLightSample();
+  readonly #colorAttachment: GPURenderPassColorAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    loadOp: 'load',
+    storeOp: 'store',
+  };
+  readonly #depthAttachment: GPURenderPassDepthStencilAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    depthReadOnly: true,
+  };
+  readonly #passDesc: GPURenderPassDescriptor = {
+    label: 'sea-phosphor-pass',
+    colorAttachments: [this.#colorAttachment],
+    depthStencilAttachment: this.#depthAttachment,
+  };
 
   setEnabled(enabled: boolean): void {
     this.#enabled = Boolean(enabled);
@@ -258,7 +272,12 @@ export class SeaPhosphorPass implements RenderPass {
       !this.#device ||
       !this.#layout ||
       !this.#paramsBuffer ||
-      !this.#instanceBuffer
+      !this.#instanceBuffer ||
+      !ctx?.view ||
+      !ctx.colorView ||
+      !ctx.depthView ||
+      !ctx.encoder ||
+      !ctx.frameUniforms
     ) {
       this.stats.lastSkippedReason = 'inactive';
       return;
@@ -334,7 +353,7 @@ export class SeaPhosphorPass implements RenderPass {
     this.stats.lastSkippedReason = 'none';
     this.stats.lastVisibleCount = packed.visibleCount;
 
-    const simT = this.#reducedMotion ? SEA_PHOSPHOR_FROZEN_TIME_S : ctx.timeS;
+    const simT = this.#reducedMotion ? SEA_PHOSPHOR_FROZEN_TIME_S : safeTimeS;
     const archBoost = Math.min(0.25, Math.max(0, archlight) * 0.25);
 
     this.#paramsData[0] = simT;
@@ -397,26 +416,31 @@ export class SeaPhosphorPass implements RenderPass {
       return;
     }
 
-    const pass = ctx.encoder.beginRenderPass({
-      label: 'sea-phosphor-pass',
-      colorAttachments: [
-        {
-          view: ctx.colorView,
-          loadOp: 'load',
-          storeOp: 'store',
-        },
-      ],
-      depthStencilAttachment: {
-        view: ctx.depthView,
-        depthReadOnly: true,
-      },
-    });
-    pass.setPipeline(this.#pipeline);
-    pass.setBindGroup(0, this.#bindGroup);
-    pass.draw(6, packed.visibleCount, 0, 0);
-    pass.end();
-    this.stats.lastCoalesced = false;
-    this.stats.lastDrawCalls = 1;
+    let pass: GPURenderPassEncoder | null = null;
+    try {
+      this.#colorAttachment.view = ctx.colorView;
+      this.#depthAttachment.view = ctx.depthView;
+      pass = ctx.encoder.beginRenderPass(this.#passDesc);
+      applySharedColorViewport(
+        pass,
+        hifiCtx.targets?.internalWidth,
+        hifiCtx.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
+      pass.setPipeline(this.#pipeline);
+      pass.setBindGroup(0, this.#bindGroup);
+      pass.draw(6, packed.visibleCount, 0, 0);
+      this.stats.lastCoalesced = false;
+      this.stats.lastDrawCalls = 1;
+    } finally {
+      try {
+        pass?.end();
+      } finally {
+        this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+        this.#depthAttachment.view = undefined as unknown as GPUTextureView;
+      }
+    }
   }
 
   destroy(): void {
@@ -428,6 +452,8 @@ export class SeaPhosphorPass implements RenderPass {
     this.#instanceBuffer = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
+    this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    this.#depthAttachment.view = undefined as unknown as GPUTextureView;
     this.#pipeline = null;
     this.#layout = null;
     this.#device = null;

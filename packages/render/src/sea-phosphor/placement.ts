@@ -199,9 +199,15 @@ interface CachedPhosphorAnchor {
   shelfWeight: number;
 }
 
+export interface PackSeaPhosphorResult {
+  visibleCount: number;
+  cacheHit: boolean;
+}
+
 export interface SeaPhosphorScratch {
   readonly packed: Float32Array;
   readonly anchors: CachedPhosphorAnchor[];
+  readonly result: PackSeaPhosphorResult;
   anchorCount: number;
   cacheValid: boolean;
   cacheRingSeed: bigint;
@@ -235,6 +241,7 @@ export function createSeaPhosphorScratch(): SeaPhosphorScratch {
   return {
     packed: new Float32Array(SEA_PHOSPHOR_MAX_INSTANCES * SEA_PHOSPHOR_INSTANCE_FLOATS),
     anchors,
+    result: { visibleCount: 0, cacheHit: false },
     anchorCount: 0,
     cacheValid: false,
     cacheRingSeed: 0n,
@@ -247,11 +254,6 @@ export function createSeaPhosphorScratch(): SeaPhosphorScratch {
     cacheSampler: null,
     cacheMaxInstances: 0,
   };
-}
-
-export interface PackSeaPhosphorResult {
-  readonly visibleCount: number;
-  readonly cacheHit: boolean;
 }
 
 function rebuildPhosphorCache(
@@ -426,7 +428,9 @@ export function packSeaPhosphorInto(
 ): PackSeaPhosphorResult {
   const C = ring.circumferenceM;
   if (!Number.isFinite(C) || C <= 0) {
-    return { visibleCount: 0, cacheHit: false };
+    scratch.result.visibleCount = 0;
+    scratch.result.cacheHit = false;
+    return scratch.result;
   }
 
   const totalCellsS = Math.max(1, Math.floor(C / SEA_PHOSPHOR_CELL_M));
@@ -502,5 +506,7 @@ export function packSeaPhosphorInto(
     visible++;
   }
 
-  return { visibleCount: visible, cacheHit };
+  scratch.result.visibleCount = visible;
+  scratch.result.cacheHit = cacheHit;
+  return scratch.result;
 }

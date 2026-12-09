@@ -265,6 +265,10 @@ describe('ZodiacalBandPass (Node unit & contract tests)', () => {
       scratch,
       out,
     );
+    expect(vac).toBe(scratch.result);
+    expect(vac.active).toBe(true);
+    const vacStrength = vac.strength;
+
     const dense = packZodiacalBandInto(
       openNightRing({ atmosphere: { ...debugRing().atmosphere, density: 1.8 } }),
       view,
@@ -276,9 +280,9 @@ describe('ZodiacalBandPass (Node unit & contract tests)', () => {
       scratch,
       out,
     );
-    expect(vac.active).toBe(true);
+    expect(dense).toBe(scratch.result);
     expect(dense.active).toBe(true);
-    expect(vac.strength).toBeGreaterThan(dense.strength);
+    expect(vacStrength).toBeGreaterThan(dense.strength);
   });
 
   it('activates cleanly at night with orthonormal ecliptic basis, left-handed camera basis, 0.18 HDR cap, and reducedMotion freeze', () => {
@@ -397,6 +401,13 @@ describe('ZodiacalBandPass (Node unit & contract tests)', () => {
     expect(pass.lastCoalesced).toBe(false);
     expect(rwDepth.stats().sharedDraws).toBe(0);
     expect(rwDepth.stats().standaloneDraws).toBe(1);
+
+    // Missing frameUniforms must fast-skip safely without throwing.
+    const noFrameU = makeMockCtx(ring, view, { sharedMode: 'depthless' });
+    (noFrameU.ctx as { frameUniforms?: GPUBuffer }).frameUniforms = undefined;
+    pass.encode(noFrameU.ctx);
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(pass.lastSkipReason).toBe('uninitialized');
 
     const cylCtx = makeMockCtx(cylinderRing(), view, { sharedMode: 'depthless' });
     pass.encode(cylCtx.ctx);

@@ -10,6 +10,7 @@ import {
   type RenderPass,
   type RenderPassFactory,
   type RingSpec,
+  type ViewState,
 } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import {
@@ -22,11 +23,14 @@ import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import haloSundogsBodyWgsl from './halo-sundogs.wgsl?raw';
 import {
+  createHaloSundogsPackResult,
   HALO_SUNDOGS_FLAG,
   HALO_SUNDOGS_PASS_ORDER,
   HALO_SUNDOGS_UNIFORM_BYTES,
   HALO_SUNDOGS_UNIFORM_FLOATS,
   HALO_SUNDOGS_VERTEX_COUNT,
+  type HaloSundogsPackInput,
+  type HaloSundogsPackResult,
   type HaloSundogsPassStats,
   type HaloSundogsSkipReason,
   packHaloSundogsInto,
@@ -101,6 +105,19 @@ export class HaloSundogsPass implements RenderPass {
   readonly #lightSample = createLightSample();
   readonly #sunDirScratch: [number, number, number] = [1, 0, 0.3];
   readonly #uniforms = new Float32Array(HALO_SUNDOGS_UNIFORM_FLOATS);
+  readonly #packResult: HaloSundogsPackResult = createHaloSundogsPackResult();
+  readonly #packInput: HaloSundogsPackInput = {
+    ring: null,
+    view: undefined as unknown as ViewState,
+    width: 0,
+    height: 0,
+    sunDir: this.#sunDirScratch,
+    sunVisible: 0,
+    overcast: 0,
+    timeS: 0,
+    active: true,
+    reducedMotion: false,
+  };
   readonly #stats: HaloSundogsPassStats = {
     drawCalls: 0,
     lastCoalesced: false,
@@ -333,21 +350,18 @@ export class HaloSundogsPass implements RenderPass {
     }
 
     const overcast = this.#overcastOverride !== null ? this.#overcastOverride : this.#overcast;
-    const packed = packHaloSundogsInto(
-      {
-        ring,
-        view: ctx.view,
-        width: rawW,
-        height: rawH,
-        sunDir: this.#sunDirScratch,
-        sunVisible: sunVis,
-        overcast,
-        timeS: ctx.timeS,
-        active: this.#active,
-        reducedMotion: this.#reducedMotion,
-      },
-      this.#uniforms,
-    );
+    const packInput = this.#packInput;
+    packInput.ring = ring;
+    packInput.view = ctx.view;
+    packInput.width = rawW;
+    packInput.height = rawH;
+    packInput.sunDir = this.#sunDirScratch;
+    packInput.sunVisible = sunVis;
+    packInput.overcast = overcast;
+    packInput.timeS = ctx.timeS;
+    packInput.active = this.#active;
+    packInput.reducedMotion = this.#reducedMotion;
+    const packed = packHaloSundogsInto(packInput, this.#uniforms, this.#packResult);
     if (packed.skipReason !== 'ok') {
       this.#recordSkip(packed.skipReason);
       return;
@@ -392,6 +406,13 @@ export class HaloSundogsPass implements RenderPass {
     try {
       this.#colorAttachment.view = ctx.colorView;
       pass = ctx.encoder.beginRenderPass(this.#passDesc);
+      applySharedColorViewport(
+        pass,
+        ctx.targets?.internalWidth,
+        ctx.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       pass.setPipeline(depthless);
       pass.setBindGroup(0, this.#bindGroup);
       pass.draw(HALO_SUNDOGS_VERTEX_COUNT, 1, 0, 0);
@@ -415,6 +436,9 @@ export class HaloSundogsPass implements RenderPass {
     this.#destroyResources();
     this.#device = null;
     this.#ring = null;
+    this.#packInput.ring = null;
+    this.#packInput.view = undefined as unknown as ViewState;
+    this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     this.#usedF16 = false;
     this.#stats.drawCalls = 0;
     this.#stats.lastCoalesced = false;

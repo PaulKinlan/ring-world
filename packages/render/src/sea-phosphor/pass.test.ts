@@ -51,7 +51,7 @@ function createMockDevice(hasF16 = false) {
   const setPipeline = vi.fn();
   const setBindGroup = vi.fn();
   const end = vi.fn();
-  const beginRenderPass = vi.fn(() => ({
+  const beginRenderPass = vi.fn((_desc?: GPURenderPassDescriptor) => ({
     setPipeline,
     setBindGroup,
     draw,
@@ -145,20 +145,21 @@ describe('SeaPhosphorPass (Node)', () => {
 
     // Cold frame across s = 0 / C wrap seam populates cache cleanly
     const cold = packSeaPhosphorInto(ring, C - 12, 40, 25, 120, countedCoast, scratch);
+    expect(cold).toBe(scratch.result);
     expect(cold.cacheHit).toBe(false);
-    expect(cold.visibleCount).toBeGreaterThan(20);
+    const coldCount = cold.visibleCount;
+    expect(coldCount).toBeGreaterThan(20);
     expect(probes).toBeGreaterThan(0);
 
     // Snapshot packed floats for determinism check across wrap seam
-    const snapA = Array.from(
-      scratch.packed.slice(0, cold.visibleCount * SEA_PHOSPHOR_INSTANCE_FLOATS),
-    );
+    const snapA = Array.from(scratch.packed.slice(0, coldCount * SEA_PHOSPHOR_INSTANCE_FLOATS));
 
     // Warm frame at same camera cell -> EXACT 0 height probes & cacheHit === true!
     const probesAfterCold = probes;
     const warm = packSeaPhosphorInto(ring, C - 12, 40, 25, 120, countedCoast, scratch);
+    expect(warm).toBe(scratch.result);
     expect(warm.cacheHit).toBe(true);
-    expect(warm.visibleCount).toBe(cold.visibleCount);
+    expect(warm.visibleCount).toBe(coldCount);
     expect(probes).toBe(probesAfterCold);
 
     // Identical camera position produces bit-identical packed floats
@@ -322,6 +323,27 @@ describe('SeaPhosphorPass (Node)', () => {
       Math.fround(SEA_PHOSPHOR_FROZEN_TIME_S),
       Math.fround(SEA_PHOSPHOR_FROZEN_TIME_S),
     ]);
+
+    // Unfrozen NaN timeS safely falls back to 0 via safeTimeS, and standalone fallback
+    // reuses descriptor/attachments with applySharedColorViewport and nested try/finally.
+    pass.setReducedMotion(false);
+    paramSnapshots.length = 0;
+    const standaloneCtx: HifiFrameContext = {
+      ...ctx,
+      timeS: Number.NaN,
+      sharedColorPass: undefined,
+    };
+    pass.encode(standaloneCtx);
+    expect(paramSnapshots).toEqual([0]);
+    expect(pass.stats.lastCoalesced).toBe(false);
+    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(mock.beginRenderPass).toHaveBeenCalledTimes(1);
+    expect(mock.end).toHaveBeenCalledTimes(1);
+
+    const passedDesc = mock.beginRenderPass.mock.calls[0]?.[0];
+    expect(passedDesc).toBeDefined();
+    pass.encode({ ...standaloneCtx, timeS: 2.5 });
+    expect(mock.beginRenderPass.mock.calls[1]?.[0]).toBe(passedDesc);
 
     // Warm-frame CPU pack budget (real budget < 0.15 ms; 10x CI cap = 1.5 ms)
     const scratch = createSeaPhosphorScratch();

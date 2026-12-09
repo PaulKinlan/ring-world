@@ -4,6 +4,7 @@ import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import {
+  createHaloSundogsPackResult,
   HALO_22_DEG_RAD,
   HALO_SUNDOGS_FLAG,
   HALO_SUNDOGS_MAX_HDR,
@@ -220,8 +221,9 @@ describe('HaloSundogsPass (?flags=halo-sundogs, order 360)', () => {
     const lowSunParheliaGain = out[23] ?? 0;
     const lowAltStrength = resLevel.strength;
 
-    // Pitch +45 deg, high altitude, higher solar elevation, reducedMotion = true.
+    // Pitch +45 deg, high altitude, higher solar elevation, reducedMotion = true (mutating reusable resultOut in place).
     const outHigh = new Float32Array(HALO_SUNDOGS_UNIFORM_FLOATS);
+    const reusableResult = createHaloSundogsPackResult();
     const resHigh = packHaloSundogsInto(
       {
         ring,
@@ -236,7 +238,9 @@ describe('HaloSundogsPass (?flags=halo-sundogs, order 360)', () => {
         reducedMotion: true,
       },
       outHigh,
+      reusableResult,
     );
+    expect(resHigh).toBe(reusableResult);
     expect(resHigh.skipReason).toBe('ok');
     expect(outHigh[8]).toBeCloseTo(-Math.SQRT1_2, 5); // camUp = (-sp*cy, -sp*sy, cp)
     expect(outHigh[10]).toBeCloseTo(Math.SQRT1_2, 5);
@@ -340,6 +344,8 @@ describe('HaloSundogsPass (?flags=halo-sundogs, order 360)', () => {
     expect(pass.stats.drawCalls).toBe(1);
     expect(pass.stats.lastCoalesced).toBe(false);
     expect(cmdEnc3.beginRenderPass).toHaveBeenCalledTimes(1);
+    expect(fallbackEnc.setViewport).toHaveBeenCalledWith(0, 0, 640, 360, 0, 1);
+    expect(fallbackEnc.setScissorRect).toHaveBeenCalledWith(0, 0, 640, 360);
     expect(fallbackEnc.draw).toHaveBeenCalledWith(HALO_SUNDOGS_VERTEX_COUNT, 1, 0, 0);
     expect(fallbackEnc.end).toHaveBeenCalledTimes(1);
 
