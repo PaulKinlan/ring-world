@@ -29,6 +29,7 @@ import {
   isCraftAudioActive,
   sanitizeCraftAudioParams,
 } from './types.ts';
+import { getCraftAudioWasmKernel, MAX_CRAFT_WASM_CHUNK } from './wasm/index.ts';
 
 const MASTER_SMOOTH_S = 0.045;
 const BOOST_ATTACK_S = 0.16;
@@ -336,6 +337,102 @@ export class CraftAudioVoice {
     const hullF = this.#hullLp;
     const rng = this.#rng;
     const mAlpha = this.#masterAlpha;
+    const rotorDiffScale = inVacuum ? 0.35 : 0.85;
+
+    let maxEngine = 0;
+    let maxSlip = 0;
+    let maxOut = 0;
+
+    const kernel = getCraftAudioWasmKernel();
+    if (kernel !== null) {
+      const f64 = kernel.memF64;
+      f64[0] = this.#masterEnv;
+      f64[1] = this.#pRotorL;
+      f64[2] = this.#pRotorR;
+      f64[3] = this.#pTurbine;
+      f64[4] = this.#pDriveSub;
+      f64[5] = this.#pChord1;
+      f64[6] = this.#pChord2;
+      f64[7] = this.#pChord3;
+      f64[8] = engF.ic1;
+      f64[9] = engF.ic2;
+      f64[10] = slipF.ic1;
+      f64[11] = slipF.ic2;
+      f64[12] = hullF.ic1;
+      f64[13] = hullF.ic2;
+
+      f64[17] = targetMaster;
+      f64[18] = mAlpha;
+      f64[19] = incRotorL;
+      f64[20] = incRotorR;
+      f64[21] = incTurbine;
+      f64[22] = incDriveSub;
+      f64[23] = incChord1;
+      f64[24] = incChord2;
+      f64[25] = incChord3;
+      f64[26] = engineGain;
+      f64[27] = slipGain;
+      f64[28] = chordGain;
+      f64[29] = panL;
+      f64[30] = panR;
+      f64[31] = rotorDiffScale;
+      f64[32] = engF.a1;
+      f64[33] = engF.a2;
+      f64[34] = engF.a3;
+      f64[35] = slipF.a1;
+      f64[36] = slipF.a2;
+      f64[37] = slipF.a3;
+      f64[38] = hullF.a1;
+      f64[39] = hullF.a2;
+      f64[40] = hullF.a3;
+      kernel.memI32[82] = rng.rng | 0;
+
+      const tierCode = isFlycycle ? 0 : isShip ? 1 : 2;
+      const flags = tierCode | (hasRight ? 4 : 0) | (mono ? 8 : 0);
+      const outLBuf = kernel.outL;
+      const outRBuf = kernel.outR;
+
+      let offset = 0;
+      while (offset < count) {
+        const chunk = Math.min(MAX_CRAFT_WASM_CHUNK, count - offset);
+        kernel.exports.renderBlock(chunk, flags);
+        if ((f64[14] ?? 0) > maxEngine) maxEngine = f64[14] ?? 0;
+        if ((f64[15] ?? 0) > maxSlip) maxSlip = f64[15] ?? 0;
+        if ((f64[16] ?? 0) > maxOut) maxOut = f64[16] ?? 0;
+
+        if (chunk === 128 && offset === 0) {
+          left.set(kernel.outL128);
+          if (right !== null) right.set(kernel.outR128);
+        } else if (chunk === MAX_CRAFT_WASM_CHUNK) {
+          left.set(outLBuf, offset);
+          if (right !== null) right.set(outRBuf, offset);
+        } else {
+          for (let k = 0; k < chunk; k++) {
+            left[offset + k] = outLBuf[k] ?? 0;
+            if (right !== null) right[offset + k] = outRBuf[k] ?? 0;
+          }
+        }
+        offset += chunk;
+      }
+
+      this.#masterEnv = f64[0] ?? 0;
+      this.#pRotorL = f64[1] ?? 0;
+      this.#pRotorR = f64[2] ?? 0;
+      this.#pTurbine = f64[3] ?? 0;
+      this.#pDriveSub = f64[4] ?? 0;
+      this.#pChord1 = f64[5] ?? 0;
+      this.#pChord2 = f64[6] ?? 0;
+      this.#pChord3 = f64[7] ?? 0;
+      engF.ic1 = f64[8] ?? 0;
+      engF.ic2 = f64[9] ?? 0;
+      slipF.ic1 = f64[10] ?? 0;
+      slipF.ic2 = f64[11] ?? 0;
+      hullF.ic1 = f64[12] ?? 0;
+      hullF.ic2 = f64[13] ?? 0;
+      rng.rng = (kernel.memI32[82] ?? 1) >>> 0 || 1;
+      this.frames += count;
+      return this.#writeFrame(maxEngine, maxSlip, boostEnv, maxOut, outFrame);
+    }
 
     let mEnv = this.#masterEnv;
     let pL = this.#pRotorL;
@@ -345,10 +442,6 @@ export class CraftAudioVoice {
     let pC1 = this.#pChord1;
     let pC2 = this.#pChord2;
     let pC3 = this.#pChord3;
-
-    let maxEngine = 0;
-    let maxSlip = 0;
-    let maxOut = 0;
 
     for (let i = 0; i < count; i++) {
       mEnv += (targetMaster - mEnv) * mAlpha;
