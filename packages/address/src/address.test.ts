@@ -1,6 +1,13 @@
 import type { RingOverrides, WorldAddress } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
-import { formatAddress, parseAddress } from './address.ts';
+import {
+  formatAddress,
+  isSharedAddress,
+  parseAddress,
+  toggleSharedAddress,
+  toSharedAddress,
+  toUntouchedAddress,
+} from './address.ts';
 import { encodeSector } from './sector.ts';
 import { seeded } from './test-rand.ts';
 
@@ -55,6 +62,78 @@ describe('examples from 07', () => {
     expect(formatAddress(a)).toBe(
       '/r/amber-hollow?class=great&light=squares&day=30h&ocean=0.6&star=orange',
     );
+  });
+});
+
+describe('shared world addresses (/w/)', () => {
+  it('parses /w/<ring>, /w/<ring>/<sector>, and /w/<ring>/<sector>/<x>,<y>', () => {
+    expect(ok('/w/amber-hollow')).toEqual({
+      ring: 'amber-hollow',
+      shared: true,
+      overrides: {},
+      flags: [],
+    });
+    expect(ok('/w/amber-hollow/tavu-mirel')).toEqual({
+      ring: 'amber-hollow',
+      shared: true,
+      sector: 'tavu-mirel',
+      overrides: {},
+      flags: [],
+    });
+    expect(
+      ok('/w/Amber%20Hollow/TAVU-MIREL/4821.3,-112.8?t=0.82&look=270,15&alt=1200&gen=2'),
+    ).toEqual({
+      ring: 'amber-hollow',
+      shared: true,
+      sector: 'tavu-mirel',
+      x: 4821.3,
+      y: -112.8,
+      t: 0.82,
+      look: [270, 15],
+      alt: 1200,
+      gen: '2',
+      overrides: {},
+      flags: [],
+    });
+  });
+
+  it('formats /w/ links canonically and preserves /r/ default when shared is omitted or false', () => {
+    const sharedLink = '/w/amber-hollow/tavu-mirel/10.5,-2?t=0.5&class=great&flags=hud';
+    const parsed = ok(sharedLink);
+    expect(parsed.shared).toBe(true);
+    expect(formatAddress(parsed)).toBe(sharedLink);
+    expect(formatAddress({ ring: 'amber-hollow', shared: false, overrides: {}, flags: [] })).toBe(
+      '/r/amber-hollow',
+    );
+    expect(formatAddress({ ring: 'amber-hollow', overrides: {}, flags: [] })).toBe(
+      '/r/amber-hollow',
+    );
+    expect(formatAddress(ok('https://arcward.app/w/amber-hollow/tavu-mirel/?t=0.5#spot'))).toBe(
+      '/w/amber-hollow/tavu-mirel?t=0.5',
+    );
+    const nonAscii = formatAddress({ ring: '東京', shared: true, overrides: {}, flags: [] });
+    expect(nonAscii).toBe(`/w/${encodeURIComponent('東京')}`);
+    expect(ok(nonAscii)).toEqual({ ring: '東京', shared: true, overrides: {}, flags: [] });
+  });
+
+  it('switches cleanly between /r/ and /w/ at the same spot without mutating the original', () => {
+    const untouched = ok('/r/amber-hollow/tavu-mirel/1.5,-2?t=0.25&flags=hud');
+    expect(isSharedAddress(untouched)).toBe(false);
+
+    const shared = toSharedAddress(untouched);
+    expect(isSharedAddress(shared)).toBe(true);
+    expect(isSharedAddress(untouched)).toBe(false);
+    expect(formatAddress(shared)).toBe('/w/amber-hollow/tavu-mirel/1.5,-2?t=0.25&flags=hud');
+    expect(ok(formatAddress(shared))).toEqual(shared);
+
+    const back = toUntouchedAddress(shared);
+    expect(isSharedAddress(back)).toBe(false);
+    expect('shared' in back).toBe(false);
+    expect(back).toEqual(untouched);
+    expect(formatAddress(back)).toBe('/r/amber-hollow/tavu-mirel/1.5,-2?t=0.25&flags=hud');
+
+    expect(toggleSharedAddress(untouched)).toEqual(shared);
+    expect(toggleSharedAddress(shared)).toEqual(untouched);
   });
 });
 
@@ -171,7 +250,15 @@ describe('errors', () => {
     ['/r/x/tavu-mirel/a,b', 'bad position'],
     ['/r/x/tavu-mirel/1,2,3', 'bad position'],
     ['/r/x/tavu-mirel/1,2/more', 'too many'],
-    ['/w/x', 'shared world'],
+    ['/w/', 'missing ring name'],
+    ['/w', 'missing ring name'],
+    ['/w/!!!', 'missing ring name'],
+    ['/w/x/not-asector', 'unknown sector'],
+    ['/w/x/tavu-mirek', 'unknown sector'],
+    ['/w/x/tavu-mirel/1', 'bad position'],
+    ['/w/x/tavu-mirel/a,b', 'bad position'],
+    ['/w/x/tavu-mirel/1,2/more', 'too many'],
+    ['/W/x', 'not a ring address'],
   ])('%s', (s, message) => {
     const a = parseAddress(s);
     expect('error' in a && a.error).toContain(message);
@@ -197,6 +284,7 @@ describe('round trip', () => {
       '-',
     );
     const a: WorldAddress = { ring, overrides: {}, flags: [] };
+    if (maybe(rand)) a.shared = true;
     if (maybe(rand)) {
       a.sector = encodeSector(Math.floor(rand() * 2 ** 32), Math.floor(rand() * 2 ** 16) - 2 ** 15);
       if (maybe(rand)) {

@@ -1,6 +1,13 @@
 // @arcward/address: World URLs: parse, format, normalise ring names, encode sectors as pronounceable words.
 // Public entry point. Other packages may import only from here.
-export { formatAddress, parseAddress } from './address.ts';
+export {
+  formatAddress,
+  isSharedAddress,
+  parseAddress,
+  toggleSharedAddress,
+  toSharedAddress,
+  toUntouchedAddress,
+} from './address.ts';
 export { featureName } from './feature-names.ts';
 export { normaliseRingName, randomRingName } from './names.ts';
 export {

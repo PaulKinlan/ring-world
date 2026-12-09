@@ -116,8 +116,10 @@ function decodeSegment(s: string): string | null {
 }
 
 /**
- * Parses `/r/<ring>[/<sector>[/<x>,<y>]][?query]` (07). A full URL is accepted too; its
- * origin and fragment are ignored. The ring name is normalised and the sector checked.
+ * Parses `/r/<ring>[/<sector>[/<x>,<y>]][?query]` (untouched generated ring, 07) or
+ * `/w/<ring>[/<sector>[/<x>,<y>]][?query]` (canonical shared world, decision
+ * `2026-12-08-shared-world-address`). A full URL is accepted too; its origin and fragment
+ * are ignored. The ring name is normalised and the sector checked.
  *
  * Structural problems (no ring, unknown path, a sector that fails its check, a bad
  * position) are errors. A bad or out-of-range optional parameter is dropped instead, so a
@@ -125,7 +127,7 @@ function decodeSegment(s: string): string | null {
  */
 export function parseAddress(pathAndQuery: string): WorldAddress | { error: string } {
   if (typeof pathAndQuery !== 'string') {
-    return { error: 'not a ring address: expected /r/<ring>' };
+    return { error: 'not a ring address: expected /r/<ring> or /w/<ring>' };
   }
   let input = pathAndQuery.trim();
   if (input.length > MAX_ADDRESS_LENGTH) {
@@ -145,10 +147,10 @@ export function parseAddress(pathAndQuery: string): WorldAddress | { error: stri
   // Only the slashes at either end are optional; an empty segment inside the path is an
   // error, so `/r//tavu-mirel` does not open the ring `tavu-mirel`.
   const segs = path.replace(/^\/+|\/+$/g, '').split('/');
-  if (segs[0] === 'w') {
-    return { error: 'shared world addresses (/w/) are not supported yet' };
+  const shared = segs[0] === 'w';
+  if (segs[0] !== 'r' && !shared) {
+    return { error: 'not a ring address: expected /r/<ring> or /w/<ring>' };
   }
-  if (segs[0] !== 'r') return { error: 'not a ring address: expected /r/<ring>' };
   if (segs.includes('')) return { error: 'empty path segment' };
   if (segs.length > 4) return { error: 'too many path segments' };
 
@@ -156,7 +158,9 @@ export function parseAddress(pathAndQuery: string): WorldAddress | { error: stri
   const ring = rawRing === null ? '' : normaliseRingName(rawRing);
   if (ring === '') return { error: 'missing ring name' };
 
-  const a: WorldAddress = { ring, overrides: {}, flags: [] };
+  const a: WorldAddress = shared
+    ? { ring, shared: true, overrides: {}, flags: [] }
+    : { ring, overrides: {}, flags: [] };
 
   if (segs[2] !== undefined) {
     const sector = (decodeSegment(segs[2]) ?? '').trim().toLowerCase();
@@ -249,7 +253,8 @@ export function formatAddress(a: WorldAddress): string {
   if (ring === '') {
     throw new RangeError('formatAddress: invalid or empty ring name');
   }
-  let path = `/r/${encodeURIComponent(ring)}`;
+  const prefix = a.shared === true ? 'w' : 'r';
+  let path = `/${prefix}/${encodeURIComponent(ring)}`;
   const rawSector = typeof a.sector === 'string' ? a.sector.trim().toLowerCase() : undefined;
   const sector = rawSector && SECTOR_TOKEN.test(rawSector) ? rawSector : undefined;
   if (sector) {
@@ -313,4 +318,37 @@ export function formatAddress(a: WorldAddress): string {
   if (flags.length > 0) q.push(`flags=${flags.join(',')}`);
 
   return q.length > 0 ? `${path}?${q.join('&')}` : path;
+}
+
+/** Returns `true` when `a` addresses a ring's canonical shared world (`/w/`). */
+export function isSharedAddress(a: WorldAddress | null | undefined): boolean {
+  return Boolean(a && typeof a === 'object' && a.shared === true);
+}
+
+/** Returns a shallow copy of `a` addressing the ring's canonical shared world (`/w/`). */
+export function toSharedAddress(a: WorldAddress): WorldAddress {
+  if (!a || typeof a !== 'object') {
+    throw new RangeError('toSharedAddress: address must be an object');
+  }
+  return { ...a, shared: true };
+}
+
+/**
+ * Returns a shallow copy of `a` addressing the untouched generated ring (`/r/`),
+ * omitting `shared` so the object matches canonical `parseAddress('/r/...')` output.
+ */
+export function toUntouchedAddress(a: WorldAddress): WorldAddress {
+  if (!a || typeof a !== 'object') {
+    throw new RangeError('toUntouchedAddress: address must be an object');
+  }
+  const { shared: _shared, ...rest } = a;
+  return rest;
+}
+
+/** Switches an address between untouched (`/r/`) and shared-world (`/w/`) at the same spot. */
+export function toggleSharedAddress(a: WorldAddress): WorldAddress {
+  if (!a || typeof a !== 'object') {
+    throw new RangeError('toggleSharedAddress: address must be an object');
+  }
+  return a.shared === true ? toUntouchedAddress(a) : toSharedAddress(a);
 }
