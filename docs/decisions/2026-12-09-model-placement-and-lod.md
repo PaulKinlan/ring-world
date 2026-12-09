@@ -1,8 +1,8 @@
 # Model placement axes, level of detail by screen size, and the model pass order
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-09
-- Decided by: Claude Code (Opus 5.5), task render-model-pass (#1102); needs Paul's acceptance
+- Decided by: Paul (decision card, 2026-12-09 12:14 UTC), as proposed by Claude Code (Opus 5.5) in render-model-pass (#1102)
 
 ## Context
 

@@ -6,6 +6,7 @@ import { TILE_BASE_M } from '@arcward/core';
 import { deltaAlong } from '../frame/view.ts';
 import { sincSafe } from '../wgsl/cylinder.ts';
 import type { WaterfallFeature } from './features.ts';
+import { tryCullFeaturesWasm } from './wasm/index.ts';
 
 export type MistMode = 'none' | 'billboards' | 'volume';
 
@@ -242,12 +243,40 @@ export function evaluateWaterfallVisibility(
   return target;
 }
 
+function finalizeVisibleBatch(visible: VisibleWaterfall[], cap: number, isHero: boolean): number {
+  // Sort back-to-front by world distance for clean HDR alpha blending.
+  visible.sort((a, b) => b.distanceM - a.distanceM);
+
+  if (visible.length > cap) {
+    // Keep the nearest `cap` (at the end of the descending distance list).
+    const drop = visible.length - cap;
+    visible.copyWithin(0, drop);
+    visible.length = cap;
+  }
+
+  // Enforce hero volumetric mist cap: nearest large falls win; overflow degrades smoothly to billboards.
+  if (isHero) {
+    let volumesUsed = 0;
+    for (let i = visible.length - 1; i >= 0; i--) {
+      const item = visible[i] as VisibleWaterfall;
+      if (item.mistMode !== 'volume') continue;
+      if (volumesUsed < MAX_HERO_MIST_VOLUMES) {
+        volumesUsed++;
+      } else {
+        item.mistMode = 'billboards';
+        item.volumeWeight = 0;
+      }
+    }
+  }
+
+  return visible.length;
+}
+
 /**
- * Allocation-free batch cull into caller-owned `pool` & `visible` array.
- * Sorts visible items back-to-front by `distanceM` for correct alpha compositing and caps
- * simultaneous ray-marched hero mist volumes to `MAX_HERO_MIST_VOLUMES`.
+ * Pure TypeScript reference implementation of `cullWaterfallsInto` for parity tests and
+ * fallback when synchronous WASM compilation is unavailable.
  */
-export function cullWaterfallsInto(
+export function cullWaterfallsIntoTs(
   features: readonly WaterfallFeature[],
   cam: WaterfallCameraState,
   circumferenceM: number,
@@ -288,32 +317,54 @@ export function cullWaterfallsInto(
     }
   }
 
-  // Sort back-to-front by world distance for clean HDR alpha blending.
-  visible.sort((a, b) => b.distanceM - a.distanceM);
+  return finalizeVisibleBatch(visible, cap, isHero);
+}
 
-  if (visible.length > cap) {
-    // Keep the nearest `cap` (at the end of the descending distance list).
-    const drop = visible.length - cap;
-    visible.copyWithin(0, drop);
-    visible.length = cap;
+/**
+ * Allocation-free batch cull into caller-owned `pool` & `visible` array.
+ * Sorts visible items back-to-front by `distanceM` for correct alpha compositing and caps
+ * simultaneous ray-marched hero mist volumes to `MAX_HERO_MIST_VOLUMES`.
+ * Uses the synchronous zero-import WASM kernel when available and falls back cleanly to pure TS.
+ */
+export function cullWaterfallsInto(
+  features: readonly WaterfallFeature[],
+  cam: WaterfallCameraState,
+  circumferenceM: number,
+  radiusM: number,
+  isHero: boolean,
+  maxInstances: number,
+  pool: VisibleWaterfall[],
+  visible: VisibleWaterfall[],
+): number {
+  visible.length = 0;
+  const cap = Number.isFinite(maxInstances) ? Math.floor(maxInstances) : 0;
+  const firstFeature = features[0];
+  if (cap <= 0 || !firstFeature) return 0;
+
+  if (
+    tryCullFeaturesWasm(
+      features,
+      cam,
+      circumferenceM,
+      radiusM,
+      isHero,
+      pool,
+      visible,
+      evaluateWaterfallVisibility,
+    )
+  ) {
+    return finalizeVisibleBatch(visible, cap, isHero);
   }
-
-  // Enforce hero volumetric mist cap: nearest large falls win; overflow degrades smoothly to billboards.
-  if (isHero) {
-    let volumesUsed = 0;
-    for (let i = visible.length - 1; i >= 0; i--) {
-      const item = visible[i] as VisibleWaterfall;
-      if (item.mistMode !== 'volume') continue;
-      if (volumesUsed < MAX_HERO_MIST_VOLUMES) {
-        volumesUsed++;
-      } else {
-        item.mistMode = 'billboards';
-        item.volumeWeight = 0;
-      }
-    }
-  }
-
-  return visible.length;
+  return cullWaterfallsIntoTs(
+    features,
+    cam,
+    circumferenceM,
+    radiusM,
+    isHero,
+    maxInstances,
+    pool,
+    visible,
+  );
 }
 
 /**

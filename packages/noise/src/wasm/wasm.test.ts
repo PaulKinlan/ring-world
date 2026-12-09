@@ -461,5 +461,36 @@ describe('noise WebAssembly modules (node)', () => {
     const tileOut = fbm2Tile(seed, bigX, 1.25, 1, 1, 2, 1, hugePeriod);
     expect(tileOut[0]).toBe(fbm2(seed, bigX, 1.25, hugePeriod));
     expect(tileOut[1]).toBe(fbm2(seed, bigX + 1, 1.25, hugePeriod));
+
+    // Null/array Octaves and non-Float64Array buffers reject cleanly with RangeError instead of TypeError.
+    expect(() => fbm2Wasm(seed, 0, 0, null as unknown as Octaves)).toThrow(RangeError);
+    expect(() => ridged2Wasm(seed, 0, 0, [] as unknown as Octaves)).toThrow(RangeError);
+    expect(() => fbm2Tile(seed, 0, 0, 1, 1, 2, 2, null as unknown as Octaves)).toThrow(RangeError);
+    expect(() => ridged2Tile(seed, 0, 0, 1, 1, 2, 2, [] as unknown as Octaves)).toThrow(RangeError);
+    expect(() =>
+      fbm2Tile(seed, 0, 0, 1, 1, 2, 2, O_RING, [0, 0, 0, 0] as unknown as Float64Array),
+    ).toThrow(RangeError);
+    expect(() =>
+      fbm2Batch(seed, null as unknown as Float64Array, new Float64Array(0), O_RING),
+    ).toThrow(RangeError);
+    expect(() =>
+      ridged2Batch(
+        seed,
+        new Float32Array(2) as unknown as Float64Array,
+        new Float64Array(2),
+        O_RING,
+      ),
+    ).toThrow(RangeError);
+    expect(() =>
+      fbm2Batch(
+        seed,
+        new Float64Array(0),
+        new Float64Array(0),
+        O_RING,
+        [] as unknown as Float64Array,
+      ),
+    ).toThrow(RangeError);
+    expect(() => seedNoiseWasmModules([] as never)).not.toThrow();
+    expect(getNoiseWasmModules()).not.toBeNull();
   });
 });

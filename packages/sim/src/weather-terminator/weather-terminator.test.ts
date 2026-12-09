@@ -463,6 +463,55 @@ describe('terminator-microclimate PR 1/2 — system discovery, flag dormancy & m
     expect(Number.isFinite(getTerminatorWeatherState(w)?.gustMps ?? Number.NaN)).toBe(true);
   });
 
+  it('guards nullish specs/light/world and isolates throwing climateProvider without crashing ticks', () => {
+    const base = ringSpecFromName('amber-reach', { ringClass: 'great' }).spec;
+
+    // Nullish spec or missing spec.light returns clean zeroed sample.
+    const nullSample = evaluateTerminatorMicroclimateInto(
+      null as unknown as RingSpec,
+      0,
+      0,
+      10,
+      2,
+      100,
+    );
+    expect(nullSample.phase).toBe('none');
+    expect(nullSample.gustMps).toBe(0);
+
+    const noLightSample = evaluateTerminatorMicroclimateInto(
+      { ...base, light: null as unknown as RingSpec['light'] },
+      0,
+      0,
+      10,
+      2,
+      100,
+    );
+    expect(noLightSample.phase).toBe('none');
+
+    // Nullish world guards.
+    expect(
+      terminatorWeatherEnabled(null as unknown as Parameters<typeof terminatorWeatherEnabled>[0]),
+    ).toBe(false);
+    expect(() =>
+      stepTerminatorWeather(null as unknown as Parameters<typeof stepTerminatorWeather>[0]),
+    ).not.toThrow();
+
+    // Throwing climateProvider falls back cleanly and does not crash stepTerminatorWeather.
+    const w = createWorld([TERMINATOR_WEATHER_FLAG]);
+    const absS = 1000;
+    const dawnT = timeForDayFraction(base, absS, 0.25);
+    setRing(w, base, { ts0: 15, s: 40, u: 0, h: 12 }, [0, 0]);
+    w.clock.timeS = dawnT;
+    setTerminatorWeatherClimateProvider(w, () => {
+      throw new Error('transient climate provider error');
+    });
+    expect(() => stepTerminatorWeather(w)).not.toThrow();
+    const state = getTerminatorWeatherState(w);
+    expect(state).not.toBeNull();
+    expect(state?.phase).toBe('dawn');
+    expect(Number.isFinite(state?.gustMps ?? Number.NaN)).toBe(true);
+  });
+
   it('guards missing light sub-configs, sanitizes NaN climateProvider outputs, and passes 64-trial fuzz', () => {
     function makePrng(seed: number): () => number {
       let state = seed >>> 0;
@@ -547,5 +596,36 @@ describe('terminator-microclimate PR 1/2 — system discovery, flag dormancy & m
       expect(Number.isFinite(sample.gustS)).toBe(true);
       expect(Number.isFinite(sample.gustU)).toBe(true);
     }
+
+    // Overflow-safe climate cache refresh threshold (`1e160` du without Math.hypot).
+    const cacheW = createWorld([TERMINATOR_WEATHER_FLAG]);
+    let providerCalls = 0;
+    setTerminatorWeatherClimateProvider(cacheW, (_ring, _sNorm, _uNorm, out) => {
+      providerCalls++;
+      out.wetness = 0.6;
+      out.tempC = 16;
+      out.rainMm = 120;
+    });
+    setRing(cacheW, baseSpec, { ts0: 10, s: 12, u: 0, h: 10 }, [0, 0]);
+    cacheW.clock.timeS = timeForDayFraction(baseSpec, 652, 0.25);
+    stepTerminatorWeather(cacheW);
+    expect(providerCalls).toBe(1);
+    setRing(cacheW, baseSpec, { ts0: 10, s: 12 + 5, u: 5, h: 10 }, [0, 0]);
+    stepTerminatorWeather(cacheW);
+    expect(providerCalls).toBe(1);
+    setRing(
+      cacheW,
+      baseSpec,
+      { ts0: 10, s: 12, u: DEFAULT_TERMINATOR_WEATHER_TUNING.climateRefreshDistM + 10, h: 10 },
+      [0, 0],
+    );
+    stepTerminatorWeather(cacheW);
+    expect(providerCalls).toBe(2);
+    setRing(cacheW, baseSpec, { ts0: 10, s: 12, u: -1e160, h: 10 }, [0, 0]);
+    stepTerminatorWeather(cacheW);
+    expect(providerCalls).toBe(3);
+    setRing(cacheW, baseSpec, { ts0: 10, s: 12, u: 1e160, h: 10 }, [0, 0]);
+    stepTerminatorWeather(cacheW);
+    expect(providerCalls).toBe(4);
   });
 });

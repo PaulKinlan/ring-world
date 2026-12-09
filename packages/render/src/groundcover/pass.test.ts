@@ -440,17 +440,18 @@ describe('GroundCoverPass non-finite timeS, view, and viewport guards (#977)', (
     expect(fnStart).toBeGreaterThan(0);
     const shadeFoliageSrc = litWgsl.slice(fnStart, litWgsl.indexOf('\n}\n', fnStart));
     for (const term of [
-      'let wrapDiffuse = max(ndotl + 0.48, 0.0) / 1.48;',
+      'let wrapDiffuse = max(ndotl + 0.48, 0.0) * (1.0 / 1.48);',
       'let wrapLift = max(wrapDiffuse - clampNdotl, 0.0) * (0.58 * trans);',
-      'let backVec = foliageSafeNormalize(L + N * 0.35, L);',
-      'backTerm = vDotBack * vDotBack * vDotBack * 1.45 + vDotBack * sqrt(vDotBack) * 0.22;',
-      'let revWrap = max(dot(-N, L) + 0.40, 0.0) * (1.0 / 1.40);',
+      'let vNegDotB = -(vDotL + 0.35 * curNdotv);',
+      'let vDotBack = min(vNegDotB * inverseSqrt(max(1.1225 + 0.7 * ndotl, 1e-10)), 1.0);',
+      'backTerm = vDotBack * (vDotBack * vDotBack * 1.45 + sqrt(vDotBack) * 0.22);',
+      'let revWrap = max(0.40 - ndotl, 0.0) * (1.0 / 1.40);',
       'let transAmount = trans * (0.45 + 0.55 * trans);',
       'let scatter = transColor * ((backTerm + revWrap * 0.34) * transAmount);',
       'if (ndotl > -0.08) {',
       'let sheenMask = smoothstep(-0.08, 0.28, ndotl) * (0.35 + 0.65 * fresnel);',
-      'sheen = vec3<f32>(h16 * 0.08 * trans * sheenMask);',
-      'let added = (safeAlb * wrapLift + scatter + sheen) * (safeSun * vis * (2.2 * FOLIAGE_INV_PI));',
+      'sheen = h16 * 0.08 * trans * sheenMask;',
+      'let added = (safeAlb * wrapLift + scatter + vec3<f32>(sheen)) * (safeSun * (vis * (2.2 * FOLIAGE_INV_PI)));',
     ]) {
       expect(shadeFoliageSrc).toContain(term);
     }
