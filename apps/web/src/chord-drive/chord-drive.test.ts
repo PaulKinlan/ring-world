@@ -30,6 +30,7 @@ import {
   buildChordPreviewPoints,
   CHORD_DRIVE_TARGET_KEY,
   resolveChordAimTarget,
+  shouldIgnoreChordHotkey,
 } from './boot.ts';
 
 function makeSpec(id: 'small' | 'tuned' | 'great'): RingSpec {
@@ -583,5 +584,92 @@ describe('chord-drive controller (Node)', () => {
       expect(Number.isFinite(p.x)).toBe(true);
       expect(Number.isFinite(p.y)).toBe(true);
     }
+  });
+
+  it('fixes stub-doc shouldIgnoreChordHotkey, guards nullish/degenerate inputs, recovers from backward clocks, and isolates teardown', () => {
+    const plainKey = {
+      code: CHORD_DRIVE_TARGET_KEY,
+      defaultPrevented: false,
+      repeat: false,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      shiftKey: false,
+      target: null,
+    } as unknown as KeyboardEvent;
+
+    // Stub document without querySelector must NOT ignore hotkeys (was `undefined !== null -> true`).
+    const stubDoc = {
+      activeElement: null,
+      documentElement: { classList: { contains: () => false } },
+    } as unknown as Document;
+    expect(shouldIgnoreChordHotkey(plainKey, stubDoc)).toBe(false);
+
+    // Hidden UI (.aw-ui[hidden]) and nullish events must be ignored.
+    const hiddenDoc = {
+      activeElement: null,
+      documentElement: { classList: { contains: () => false } },
+      querySelector: (sel: string) => (sel.includes('.aw-ui[hidden]') ? {} : null),
+    } as unknown as Document;
+    expect(shouldIgnoreChordHotkey(plainKey, hiddenDoc)).toBe(true);
+    expect(shouldIgnoreChordHotkey(null, stubDoc)).toBe(true);
+
+    // Nullish plan and degenerate spec must not throw.
+    expect(buildChordPreviewPoints(null)).toEqual([]);
+    const spec = makeSpec('small');
+    const deg = resolveChordAimTarget(
+      { ...spec, circumferenceM: 0 },
+      null,
+      { ts0: 0, s: 0, u: 0, h: 0 },
+      [0, 0],
+    );
+    expect(deg.distanceM).toBe(0);
+
+    // Backward clock on lastAbortNoticeMs must clear abort notice rather than staying stuck forever.
+    const airTop = craftAirThicknessM(spec);
+    let clockMs = 10_000;
+    const pos = fromAbsS(0, spec.circumferenceM, 0, airTop + 1_500);
+    const doc = new MockEventTarget();
+    const hostileApp: Pick<
+      App,
+      'spec' | 'sim' | 'render' | 'readLiveView' | 'readCurrentView' | 'onRingChange'
+    > = {
+      spec,
+      sim: {
+        send() {},
+        on: () => () => {
+          throw new Error('sim off boom');
+        },
+      } as unknown as App['sim'],
+      render: {
+        send() {},
+        on: () => () => {},
+      } as unknown as App['render'],
+      readLiveView: () => ({ tick: 1, pos, look: [0, 0.15] }),
+      readCurrentView: () => ({ pos, look: [0, 0.15], timeS: 0, mode: 'fly' }),
+      onRingChange: () => () => {
+        throw new Error('ring off boom');
+      },
+    };
+    const ctrl = attachChordDrive(hostileApp, {
+      doc: doc as unknown as Document,
+      win: new MockEventTarget() as unknown as Window,
+      pollMs: 60_000,
+      nowMs: () => clockMs,
+      getGroundHeightM: () => {
+        throw new Error('ground boom');
+      },
+      getSectorName: () => {
+        throw new Error('sector boom');
+      },
+    });
+    expect(ctrl.lockTarget()?.valid).toBe(true);
+    expect(ctrl.engage()).toBe(true);
+    expect(ctrl.abort()).toBe(true);
+    expect(ctrl.phase).toBe('abort');
+    // Clock rewinds -> abort notice expires cleanly instead of sticking forever.
+    clockMs = 1_000;
+    expect(ctrl.sampleNow()?.phase).toBe('standby');
+    expect(() => ctrl.stop()).not.toThrow();
   });
 });
