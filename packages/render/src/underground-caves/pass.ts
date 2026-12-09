@@ -56,7 +56,6 @@ export class UndergroundCavesPass implements RenderPass {
   #boundFrameUniforms: GPUBuffer | null = null;
   #boundDepthView: GPUTextureView | null = null;
   #ring: RingSpec | null = null;
-  #initToken = 0;
   #seedU32 = 1;
   #surfaceHeightM: number | null = null;
   #enclosure = 0;
@@ -103,7 +102,6 @@ export class UndergroundCavesPass implements RenderPass {
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     this.destroy();
-    const token = ++this.#initToken;
     this.#ring = ring;
     this.#seedU32 = caveSeedToU32(ring.seed);
 
@@ -128,38 +126,30 @@ export class UndergroundCavesPass implements RenderPass {
       size: CAVE_GLOW_UNIFORM_BYTES,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
-    const pipeDesc: GPURenderPipelineDescriptor = {
-      label: 'underground-caves',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-      vertex: { module, entryPoint: 'vs' },
-      fragment: {
-        module,
-        entryPoint: 'fs',
-        targets: [
-          {
-            format: SCENE_COLOR_FORMAT,
-            blend: {
-              color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
-            },
-          },
-        ],
-      },
-      primitive: { topology: 'triangle-strip', cullMode: 'none' },
-    };
     let pipeline: GPURenderPipeline;
     try {
-      pipeline =
-        typeof device.createRenderPipelineAsync === 'function'
-          ? await device.createRenderPipelineAsync(pipeDesc)
-          : device.createRenderPipeline(pipeDesc);
+      pipeline = device.createRenderPipeline({
+        label: 'underground-caves',
+        layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
+        vertex: { module, entryPoint: 'vs' },
+        fragment: {
+          module,
+          entryPoint: 'fs',
+          targets: [
+            {
+              format: SCENE_COLOR_FORMAT,
+              blend: {
+                color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+                alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+              },
+            },
+          ],
+        },
+        primitive: { topology: 'triangle-strip', cullMode: 'none' },
+      });
     } catch (err) {
       paramsBuffer.destroy();
       throw err;
-    }
-    if (this.#initToken !== token) {
-      paramsBuffer.destroy();
-      return;
     }
     this.#device = device;
     this.#layout = layout;
@@ -238,20 +228,13 @@ export class UndergroundCavesPass implements RenderPass {
     }
 
     const instances = caveGlowCountForQuality(ctx.quality);
-    const hifi = ctx as HifiFrameContext;
-    const shared = hifi.sharedColorPass;
+    const shared = (ctx as HifiFrameContext).sharedColorPass;
     if (shared && !shared.hasDepth) {
-      const rawW = hifi.targets?.internalWidth ?? ctx.width;
-      const rawH = hifi.targets?.internalHeight ?? ctx.height;
-      const w = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
-      const h = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
+      const w = Number.isFinite(ctx.width) && ctx.width >= 1 ? Math.floor(ctx.width) : 0;
+      const h = Number.isFinite(ctx.height) && ctx.height >= 1 ? Math.floor(ctx.height) : 0;
       if (w > 0 && h > 0) {
-        if (typeof shared.encoder.setViewport === 'function') {
-          shared.encoder.setViewport(0, 0, w, h, 0, 1);
-        }
-        if (typeof shared.encoder.setScissorRect === 'function') {
-          shared.encoder.setScissorRect(0, 0, w, h);
-        }
+        shared.encoder.setViewport(0, 0, w, h, 0, 1);
+        shared.encoder.setScissorRect(0, 0, w, h);
       }
       shared.encoder.setPipeline(pipeline);
       shared.encoder.setBindGroup(0, this.#bindGroup);
@@ -262,21 +245,15 @@ export class UndergroundCavesPass implements RenderPass {
     }
 
     this.#colorAttachment.view = ctx.colorView;
-    let rp: GPURenderPassEncoder | null = null;
-    try {
-      rp = ctx.encoder.beginRenderPass(this.#passDesc);
-      rp.setPipeline(pipeline);
-      rp.setBindGroup(0, this.#bindGroup);
-      rp.draw(4, instances);
-      this.lastInstanceCount = instances;
-    } finally {
-      rp?.end();
-      this.#colorAttachment.view = undefined as unknown as GPUTextureView;
-    }
+    const rp = ctx.encoder.beginRenderPass(this.#passDesc);
+    rp.setPipeline(pipeline);
+    rp.setBindGroup(0, this.#bindGroup);
+    rp.draw(4, instances);
+    rp.end();
+    this.lastInstanceCount = instances;
   }
 
   destroy(): void {
-    this.#initToken++;
     this.#paramsBuffer?.destroy();
     this.#paramsBuffer = null;
     this.#pipeline = null;
