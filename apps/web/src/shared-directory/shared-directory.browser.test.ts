@@ -218,4 +218,72 @@ describe('shared-directory Chromium modal, privacy consent & teardown (?flags=sh
     expect(document.querySelector('.aw-sd-host')).toBeNull();
     expect(document.getElementById('aw-shared-directory-styles')).toBeNull();
   });
+
+  it('includes high-contrast forced-colors rules, ignores clicks inside dialog rect, syncs native close, and resets open on stop()', async () => {
+    const fetchFn: typeof fetch = async () =>
+      new Response(JSON.stringify({ worlds: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    const ctrl = attachSharedDirectory(makeApp(), {
+      doc: document,
+      win: window,
+      pathname: '/w/aurora-ridge',
+      fetchFn,
+    });
+    try {
+      const styleText = document.getElementById('aw-shared-directory-styles')?.textContent ?? '';
+      expect(styleText).toContain('@media (forced-colors: active)');
+      expect(styleText).toContain('.aw-sd-btn:hover');
+      expect(styleText).toContain('.aw-sd-filter-chip[aria-pressed="true"]');
+      expect(styleText).toContain('.aw-sd-habitat-badge[data-habitat="Island Three"]');
+      expect(styleText).toContain('ButtonFace');
+      expect(styleText).toContain('FieldText');
+      expect(styleText).toContain('GrayText');
+
+      ctrl.setOpen(true);
+      const dialog = document.querySelector('.aw-sd-dialog') as HTMLDialogElement;
+      const pill = document.querySelector('.aw-sd-pill') as HTMLButtonElement;
+      expect(ctrl.open).toBe(true);
+      expect(dialog.open).toBe(true);
+
+      // Click inside the dialog's own padding/border rectangle must not treat target===dialog as backdrop.
+      const rect = dialog.getBoundingClientRect();
+      expect(rect.width).toBeGreaterThan(0);
+      dialog.dispatchEvent(
+        new MouseEvent('click', {
+          bubbles: true,
+          clientX: rect.left + 2,
+          clientY: rect.top + 2,
+        }),
+      );
+      expect(ctrl.open).toBe(true);
+
+      // Click strictly outside the dialog rectangle closes it cleanly.
+      dialog.dispatchEvent(
+        new MouseEvent('click', {
+          bubbles: true,
+          clientX: rect.left >= 8 ? rect.left - 8 : rect.right + 8,
+          clientY: rect.top >= 8 ? rect.top - 8 : rect.bottom + 8,
+        }),
+      );
+      expect(ctrl.open).toBe(false);
+
+      // Native dialog.close() syncs controller.open & pill aria-expanded via 'close' event.
+      ctrl.setOpen(true);
+      expect(ctrl.open).toBe(true);
+      dialog.close();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(ctrl.open).toBe(false);
+      expect(pill.getAttribute('aria-expanded')).toBe('false');
+
+      // stop() resets ctrl.open to false.
+      ctrl.setOpen(true);
+      expect(ctrl.open).toBe(true);
+      ctrl.stop();
+      expect(ctrl.open).toBe(false);
+    } finally {
+      ctrl.stop();
+    }
+  });
 });

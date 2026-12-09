@@ -406,19 +406,74 @@ body:has(.aw-ui.aw-clean) .aw-sd-host {
   }
 }
 @media (forced-colors: active) {
-  .aw-sd-pill,
   .aw-sd-dialog,
-  .aw-sd-btn,
-  .aw-sd-join,
   .aw-sd-card,
-  .aw-sd-input,
-  .aw-sd-search-input,
-  .aw-sd-filter-chip,
+  .aw-sd-controls,
+  .aw-sd-empty-filter,
   .aw-sd-habitat-badge,
-  .aw-sd-gen-badge {
+  .aw-sd-habitat-badge[data-habitat="Island Three"],
+  .aw-sd-habitat-badge[data-habitat="Rama"],
+  .aw-sd-gen-badge,
+  .aw-sd-agent-badge,
+  .aw-sd-consent,
+  .aw-sd-error {
     border: 1px solid CanvasText;
     background: Canvas;
     color: CanvasText;
+  }
+  .aw-sd-pill,
+  .aw-sd-pill:hover,
+  .aw-sd-btn,
+  .aw-sd-btn:hover,
+  .aw-sd-primary,
+  .aw-sd-primary:hover,
+  .aw-sd-join,
+  .aw-sd-join:hover,
+  .aw-sd-copy-mcp,
+  .aw-sd-copy-mcp:hover,
+  .aw-sd-filter-chip,
+  .aw-sd-filter-chip:hover {
+    border: 1px solid ButtonText;
+    background: ButtonFace;
+    color: ButtonText;
+  }
+  .aw-sd-filter-chip[aria-pressed="true"],
+  .aw-sd-filter-chip[aria-pressed="true"]:hover {
+    border: 1px solid Highlight;
+    background: Highlight;
+    color: HighlightText;
+  }
+  .aw-sd-btn:disabled,
+  .aw-sd-btn:disabled:hover,
+  .aw-sd-primary:disabled,
+  .aw-sd-primary:disabled:hover,
+  .aw-sd-join:disabled,
+  .aw-sd-join:disabled:hover {
+    border-color: GrayText;
+    background: ButtonFace;
+    color: GrayText;
+  }
+  .aw-sd-input,
+  .aw-sd-search-input {
+    border: 1px solid ButtonText;
+    background: Field;
+    color: FieldText;
+  }
+  .aw-sd-input::placeholder,
+  .aw-sd-search-input::placeholder {
+    color: GrayText;
+  }
+  .aw-sd-pill:focus-visible,
+  .aw-sd-btn:focus-visible,
+  .aw-sd-primary:focus-visible,
+  .aw-sd-join:focus-visible,
+  .aw-sd-copy-mcp:focus-visible,
+  .aw-sd-input:focus-visible,
+  .aw-sd-search-input:focus-visible,
+  .aw-sd-filter-chip:focus-visible,
+  .aw-sd-filter-chip[aria-pressed="true"]:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
 }
 `;
@@ -895,17 +950,32 @@ export function attachSharedDirectory(
     });
     form.append(label, formRow, formMsg);
 
-    // Backdrop click closes cleanly.
+    // Backdrop click closes cleanly (ignoring clicks inside the dialog's own box/padding).
     dialog.addEventListener('click', (ev) => {
-      if (ev.target === dialog) {
-        controller.setOpen(false);
-        if (!isCleanViewActive(doc)) pillBtn?.focus?.();
+      if (ev.target === dialog && dialog) {
+        const rect = dialog.getBoundingClientRect();
+        const insideRect =
+          rect.width > 0 &&
+          rect.height > 0 &&
+          ev.clientX >= rect.left &&
+          ev.clientX <= rect.right &&
+          ev.clientY >= rect.top &&
+          ev.clientY <= rect.bottom;
+        if (!insideRect) {
+          controller.setOpen(false);
+          if (!isCleanViewActive(doc)) pillBtn?.focus?.();
+        }
       }
     });
     dialog.addEventListener('cancel', (ev) => {
       ev.preventDefault();
       controller.setOpen(false);
       if (!isCleanViewActive(doc)) pillBtn?.focus?.();
+    });
+    dialog.addEventListener('close', () => {
+      if (!open) return;
+      controller.setOpen(false);
+      if (!stopped && !isCleanViewActive(doc)) pillBtn?.focus?.();
     });
 
     dialog.append(header, statusLine, controlsBox, consentBox, errorBox, listEl, form);
@@ -948,7 +1018,7 @@ export function attachSharedDirectory(
 
   const controller: SharedDirectoryController = {
     get open(): boolean {
-      return open;
+      return !stopped && open;
     },
     get isSharedWorld(): boolean {
       return sharedWorld;
@@ -1062,6 +1132,7 @@ export function attachSharedDirectory(
       }
       win?.removeEventListener('keydown', onKeyDown, true);
       unsubRing?.();
+      open = false;
       closeDialog();
       host?.remove();
       host = null;

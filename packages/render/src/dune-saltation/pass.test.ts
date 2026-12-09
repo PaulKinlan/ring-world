@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { type FrameContext, floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
@@ -145,6 +146,7 @@ function makeFakeContext(opts: {
   const sharedDraws: [number, number][] = [];
   const sharedViewports: [number, number, number, number][] = [];
   const standaloneDraws: [number, number][] = [];
+  const standaloneViewports: [number, number, number, number][] = [];
 
   const sharedEncoder = {
     setViewport: vi.fn((x: number, y: number, w: number, h: number) => {
@@ -159,7 +161,9 @@ function makeFakeContext(opts: {
   };
 
   const standalonePass = {
-    setViewport: vi.fn(),
+    setViewport: vi.fn((x: number, y: number, w: number, h: number) => {
+      standaloneViewports.push([x, y, w, h]);
+    }),
     setScissorRect: vi.fn(),
     setPipeline: vi.fn(),
     setBindGroup: vi.fn(),
@@ -218,7 +222,13 @@ function makeFakeContext(opts: {
         : undefined,
   } as HifiFrameContext;
 
-  return { ctx: ctx as FrameContext, sharedDraws, sharedViewports, standaloneDraws };
+  return {
+    ctx: ctx as FrameContext,
+    sharedDraws,
+    sharedViewports,
+    standaloneDraws,
+    standaloneViewports,
+  };
 }
 
 describe('DuneSaltationPass', () => {
@@ -651,12 +661,15 @@ describe('DuneSaltationPass', () => {
     const standalone = makeFakeContext({
       width: 1280,
       height: 720,
+      internalWidth: 640,
+      internalHeight: 360,
       sharedDepth: false,
       sharedReadOnlyDepth: false,
     });
     pass.encode(standalone.ctx);
     expect(pass.lastCoalesced).toBe(false);
     expect(pass.lastDrawCalls).toBe(1);
+    expect(standalone.standaloneViewports).toEqual([[0, 0, 640, 360]]);
     expect(standalone.standaloneDraws).toEqual([[6, pass.lastStreamerCount]]);
 
     const slow = makeFakeDevice({ delayMs: 25 });
@@ -665,5 +678,58 @@ describe('DuneSaltationPass', () => {
     await pending;
     expect(pass.lastSkipReason).toBe('uninitialized');
     expect(destroyedBuffers.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('derives independent streamer attributes via mixHashU32 across full [0, 1) spread without bit-shift collapse', () => {
+    const placementSrc = readFileSync(new URL('./placement.ts', import.meta.url), 'utf8');
+    expect(placementSrc).not.toMatch(/hashUnit\([^)]*>>>/);
+    expect(placementSrc).toContain('mixHashU32(');
+
+    const scratch = createDuneSaltationScratch();
+    const out = makePackOut();
+    packDuneSaltationInto(
+      scratch,
+      makeDesertRing(),
+      makeView(),
+      8.0,
+      1920,
+      1080,
+      true,
+      false,
+      'high',
+      desertErgSampler,
+      { sunDir: [0.85, 0.2, 0.48], sunVisible: 1.0, skyLight: 0.9 },
+      out,
+    );
+    expect(out.streamerCount).toBeGreaterThanOrEqual(8);
+
+    let minPhase = Number.POSITIVE_INFINITY;
+    let maxPhase = Number.NEGATIVE_INFINITY;
+    let minLen = Number.POSITIVE_INFINITY;
+    let maxLen = Number.NEGATIVE_INFINITY;
+    let minSpeed = Number.POSITIVE_INFINITY;
+    let maxSpeed = Number.NEGATIVE_INFINITY;
+    let minWarmth = Number.POSITIVE_INFINITY;
+    let maxWarmth = Number.NEGATIVE_INFINITY;
+    for (let i = 0; i < out.streamerCount; i++) {
+      const off = i * DUNE_SALTATION_INSTANCE_FLOATS;
+      const lengthM = scratch.instances[off + 3] ?? 0;
+      const phase01 = scratch.instances[off + 8] ?? 0;
+      const speedScale = scratch.instances[off + 9] ?? 0;
+      const warmth = scratch.instances[off + 10] ?? 0;
+      minLen = Math.min(minLen, lengthM);
+      maxLen = Math.max(maxLen, lengthM);
+      minPhase = Math.min(minPhase, phase01);
+      maxPhase = Math.max(maxPhase, phase01);
+      minSpeed = Math.min(minSpeed, speedScale);
+      maxSpeed = Math.max(maxSpeed, speedScale);
+      minWarmth = Math.min(minWarmth, warmth);
+      maxWarmth = Math.max(maxWarmth, warmth);
+    }
+
+    expect(maxLen - minLen).toBeGreaterThan(15);
+    expect(maxPhase - minPhase).toBeGreaterThan(0.5);
+    expect(maxSpeed - minSpeed).toBeGreaterThan(0.25);
+    expect(maxWarmth - minWarmth).toBeGreaterThan(0.25);
   });
 });

@@ -191,4 +191,42 @@ describe('soaring-hud (Chromium)', () => {
       ctrl.stop();
     }
   });
+
+  it('emits full-specificity forced-colors overrides for interactive states, regimes, window banner, ceiling, and bar indicators', () => {
+    const spec = ringSpecFromName('island-three', cylinderPresets.islandThree).spec;
+    const app = {
+      spec,
+      readLiveView: () => ({
+        tick: 1,
+        pos: { ts0: 0, s: 100, u: 0, h: spec.radiusM * 0.5 },
+        look: [0, 0] as [number, number],
+      }),
+    } as unknown as App;
+
+    const ctrl = attachSoaringHud(app, { sampleMs: 0 });
+    try {
+      const styleEl = document.getElementById('aw-soaring-hud-style') as HTMLStyleElement | null;
+      const styleText = styleEl?.textContent ?? '';
+      expect(styleText).toContain('@media (forced-colors: active)');
+      const mediaRule = Array.from(styleEl?.sheet?.cssRules ?? []).find(
+        (r) => r instanceof CSSMediaRule && r.conditionText.includes('forced-colors: active'),
+      ) as CSSMediaRule | undefined;
+      expect(mediaRule).toBeDefined();
+      const mediaCss = Array.from(mediaRule?.cssRules ?? [])
+        .map((r) => r.cssText)
+        .join('\n');
+      expect(mediaCss).toContain('.aw-sh-pill:hover');
+      expect(mediaCss).toContain('.aw-sh-unit-btn[aria-pressed="true"]:focus-visible');
+      expect(mediaCss).toContain('.aw-sh-regime-badge[data-flight-regime="climbing"]');
+      expect(mediaCss).toContain('.aw-sh-strip-banner[data-strip-kind="window"]');
+      expect(mediaCss).toContain('.aw-sh-cell[data-near-ceiling="true"]');
+      expect(mediaCss).toContain('.aw-sh-vario-val[data-regime]');
+      expect(mediaCss).toContain('.aw-sh-bar-fill[data-regime]');
+      expect(styleText).toContain('ButtonFace');
+      expect(styleText).toContain('ButtonText');
+      expect(styleText).toContain('HighlightText');
+    } finally {
+      ctrl.stop();
+    }
+  });
 });

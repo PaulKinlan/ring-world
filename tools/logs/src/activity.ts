@@ -10,7 +10,7 @@ export type ActivitySource = 'shared_edit' | 'world_op';
 export const MAX_ACTIVITY_LIMIT = 100;
 const DEFAULT_ACTIVITY_LIMIT = 50;
 const MAX_ACTIVE_WORLDS = 25;
-const VALID_RING_KEY_RE = /^[a-z0-9][a-z0-9._:-]{0,63}$/i;
+const VALID_RING_KEY_RE = /^(?!.*\.\.)[a-z0-9][a-z0-9._-]{0,63}$/i;
 
 export interface ActivityWorldRow {
   readonly ringKey: string;
@@ -112,7 +112,7 @@ function asObj(raw: unknown): Record<string, unknown> | null {
 function buildVisitUrl(ringKey: string): string | null {
   const k = ringKey.trim();
   if (!VALID_RING_KEY_RE.test(k)) return null;
-  return `/?r=${encodeURIComponent(k)}&flags=shared-edits`;
+  return `/w/${encodeURIComponent(k)}?flags=shared-edits`;
 }
 
 function classifyAuthor(authorKind: string, authorId: string): ActivityAuthorType {
@@ -235,11 +235,19 @@ export function parseActivityReport(body: Record<string, unknown>): ActivityRepo
   };
 }
 
+function isMissingTableError(err: unknown): boolean {
+  if (!(err instanceof Error)) return /no such table/i.test(String(err));
+  if (/no such table/i.test(err.message)) return true;
+  if (err.cause instanceof Error && /no such table/i.test(err.cause.message)) return true;
+  return false;
+}
+
 function safeAll<T>(db: DatabaseSync, sql: string, params: readonly (string | number)[] = []): T[] {
   try {
     return db.prepare(sql).all(...params) as T[];
-  } catch {
-    return [];
+  } catch (err) {
+    if (isMissingTableError(err)) return [];
+    throw err;
   }
 }
 
