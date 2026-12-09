@@ -39,6 +39,7 @@ import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { registerShadowCaster } from '../shadows/casters.ts';
 import { ShadowResources } from '../shadows/resources.ts';
 import { shadowAtWgsl } from '../shadows/shadow-at.ts';
+import { windowBandPairCount } from '../sky/oneill.ts';
 import type { TileJobClient } from '../terrain/stream.ts';
 import foliageWgsl from '../vegetation-look/foliage.wgsl?raw';
 import { type Vec2Tuple, WIND_PERIOD_M, wrapWindOriginSU } from '../vegetation-look/wind.ts';
@@ -808,6 +809,7 @@ export class TreePass implements RenderPass {
   #treeParamsFrameSeq = -1;
   #ambient: AmbientResources | null = null;
   #impostorBindGroup: GPUBindGroup | null = null;
+  readonly #oneillWindowFilter = { circumferenceM: 0, bandPairs: 0 };
   #bucketBindGroup: GPUBindGroup | null = null;
   #boundUniforms: GPUBuffer | null = null;
   #boundPoolGen = -1;
@@ -931,7 +933,12 @@ export class TreePass implements RenderPass {
   /** Synchronously inserts a `PlantTile` into the GPU slot pool (deterministic tests/workbenches). */
   preloadTile(tile: PlantTile): boolean {
     if (!this.#device || !this.#packedPoolBuffer || !this.#meshes) return false;
-    const meta = packPlantTile(tile, this.#packScratch, this.#variantSlotLookup);
+    const meta = packPlantTile(
+      tile,
+      this.#packScratch,
+      this.#variantSlotLookup,
+      this.#oneillWindowFilter.bandPairs > 0 ? this.#oneillWindowFilter : null,
+    );
     const slot = this.#residency.preload(tile, meta, this.#frame);
     if (!slot) return false;
     if (meta.count > 0) {
@@ -979,6 +986,7 @@ export class TreePass implements RenderPass {
     try {
       this.#device = device;
       this.#ring = ring;
+      this.#syncOneillWindowFilter(ring);
       this.#ringKey = this.#explicitRingKey ?? computeRingKey(ring);
       this.#bucketStrideBytes = Math.max(256, device.limits.minUniformBufferOffsetAlignment);
       if (this.#bucketUniformData.byteLength !== BUCKET_COUNT * this.#bucketStrideBytes) {
@@ -1397,6 +1405,7 @@ export class TreePass implements RenderPass {
 
   setRing(ring: RingSpec, ringKey?: RingKey): void {
     this.#ring = ring;
+    this.#syncOneillWindowFilter(ring);
     if (ringKey !== undefined) this.#explicitRingKey = ringKey;
     const nextKey = this.#explicitRingKey ?? computeRingKey(ring);
     if (nextKey !== this.#ringKey) {
@@ -2112,8 +2121,22 @@ export class TreePass implements RenderPass {
     this.#poolGen++;
   }
 
+  #syncOneillWindowFilter(ring: RingSpec): void {
+    const pairs = windowBandPairCount(ring);
+    this.#oneillWindowFilter.bandPairs = pairs;
+    this.#oneillWindowFilter.circumferenceM =
+      pairs > 0 && Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0
+        ? ring.circumferenceM
+        : 0;
+  }
+
   #packAndUploadTile(slotIndex: number, tile: PlantTile): PackedTileMeta {
-    const meta = packPlantTile(tile, this.#packScratch, this.#variantSlotLookup);
+    const meta = packPlantTile(
+      tile,
+      this.#packScratch,
+      this.#variantSlotLookup,
+      this.#oneillWindowFilter.bandPairs > 0 ? this.#oneillWindowFilter : null,
+    );
     if (meta.count > 0 && this.#device && this.#packedPoolBuffer) {
       const byteOffset = slotIndex * MAX_INSTANCES_PER_TILE * PACKED_TREE_INSTANCE_BYTES;
       this.#device.queue.writeBuffer(

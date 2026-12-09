@@ -611,6 +611,41 @@ describe('GroundCoverPass non-finite timeS, view, and viewport guards (#977)', (
     expect(frozen[15]).toBe(0); // dt frozen
     expect(frozen[326]).toBe(0); // motionScale frozen
     expect(frozen[327]).toBe(0); // microTimeS frozen
+    expect(frozen[328]).toBe(0); // open ring -> oneillWindow.bandPairs = 0
+
+    // On O'Neill Option B (Island Three Banded, C = 20,480 m, bands = 6):
+    // 1. Standing strictly inside Window Strip 1 (s = 4,480 m, > 90 m from boundary) skips compute dispatch!
+    const bandedRing = {
+      ...ring,
+      radiusM: 3_200,
+      widthM: 32_000,
+      circumferenceM: 20_480,
+      ends: 'caps' as const,
+      bands: 6,
+      generator: 'oneill-banded-v1' as const,
+    };
+    const countBeforeSkip = writtenParams.length;
+    pass.encode({
+      ...makeCtx(30.0),
+      ring: bandedRing,
+      origin: { absS: 70 * 64, u: 0 },
+      view: { ...emptyViewState(), ts0: 70, s: 0, h: 2 },
+    } as FrameContext);
+    expect(writtenParams.length).toBe(countBeforeSkip);
+    expect(pass.stats.drawnCells).toBe(0);
+
+    // 2. Standing near the p = 0.5 boundary (ts0 = 53, s = 21.33 m) dispatches & packs oneillWindow!
+    pass.encode({
+      ...makeCtx(31.0),
+      ring: bandedRing,
+      origin: { absS: 53 * 64, u: 0 },
+      view: { ...emptyViewState(), ts0: 53, s: 21.3333, h: 2 },
+    } as FrameContext);
+    expect(writtenParams.length).toBe(countBeforeSkip + 1);
+    const bandedParams = writtenParams.at(-1) as Float32Array;
+    expect(bandedParams[328]).toBeCloseTo(3, 5);
+    expect(bandedParams[329]).toBeCloseTo(3 / 20_480, 7);
+    expect(bandedParams[330]).toBeCloseTo(0.5, 4);
 
     pass.destroy();
   });

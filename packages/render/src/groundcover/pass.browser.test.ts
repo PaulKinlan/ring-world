@@ -927,6 +927,140 @@ describe('GroundCoverPass (WebGPU)', () => {
       benchR.destroy();
     }
   }, 120_000);
+
+  it('excludes O’Neill Option B window-strip cells in scatter.wgsl while keeping land-strip & Option A groundcover intact', async () => {
+    if (!(await hasWebGpu())) return;
+    const bandedRing = {
+      ...debugRing(),
+      radiusM: 3_200,
+      widthM: 32_000,
+      circumferenceM: 20_480,
+      ends: 'caps' as const,
+      bands: 6,
+      generator: 'oneill-banded-v1' as const,
+    };
+    const optionARing = {
+      ...bandedRing,
+      bands: 1,
+      generator: 'oneill-habitat-v1' as const,
+    };
+
+    const dayS = timeForDayFraction(bandedRing, 53 * 64 + 21.3333, 0.5);
+    const view = new FakeView();
+    // Stand right over the Land Strip 0 / Window Strip 1 boundary (s = 3413.33 m -> ts0 = 53, s = 21.3333 m)
+    // looking along +u (yaw = pi/2, right = -s):
+    // - Right half of frame (x in 80..122) sees -s -> Land Strip 0 (p < 0.5)
+    // - Left half of frame  (x in 6..48)   sees +s -> Window Strip 1 (p >= 0.5)
+    view.set(
+      {
+        ts0: 53,
+        s: 21.3333,
+        u: 0,
+        h: 26.8,
+        yaw: Math.PI / 2,
+        pitch: -0.32,
+        fovRad: 1.1,
+        timeS: dayS,
+      },
+      true,
+    );
+    const cover = new GroundCoverPass();
+    const r = new Renderer({
+      size: { width: 128, height: 72 },
+      flags: new Set([groundCoverFlag]),
+      quality: 'high',
+      passes: [{ id: 'groundcover', module: { default: () => cover } }],
+      view,
+      input: null,
+    });
+    r.uniforms.lightFill = skyLightFill;
+    made.push(r);
+    await r.start();
+    r.setRing(bandedRing);
+    await waitFor(() => r.stats.passes.includes('groundcover'));
+
+    const loadGrassNeighborhood = (ringSpec: Parameters<typeof computeRingKey>[0]) => {
+      const rk = computeRingKey(ringSpec);
+      for (let tu = -2; tu <= 2; tu++) {
+        for (let ts = 51; ts <= 55; ts++) {
+          cover.preloadTile(makeFlatTile(rk, { level: 0, ts, tu }, 25, 2));
+        }
+      }
+    };
+
+    const countLitHalf = (rgba: Uint8Array, w: number, h: number, x0: number, x1: number) => {
+      let lit = 0;
+      for (let y = Math.floor(h * 0.4); y < h - 4; y++) {
+        for (let x = x0; x < x1; x++) {
+          const i = (y * w + x) * 4;
+          if ((rgba[i] ?? 0) + (rgba[i + 1] ?? 0) + (rgba[i + 2] ?? 0) > 8) lit++;
+        }
+      }
+      return lit;
+    };
+
+    loadGrassNeighborhood(bandedRing);
+    const bandedShot = await captureFrame(r);
+    const bandedClumps = await cover.readClumpCount();
+    const windowLitBanded = countLitHalf(
+      bandedShot.rgba,
+      bandedShot.width,
+      bandedShot.height,
+      6,
+      48,
+    );
+    const landLitBanded = countLitHalf(
+      bandedShot.rgba,
+      bandedShot.width,
+      bandedShot.height,
+      80,
+      122,
+    );
+    expect(bandedClumps).toBeGreaterThan(200);
+    expect(landLitBanded).toBeGreaterThan(200);
+    expect(windowLitBanded).toBe(0);
+
+    // Moving strictly inside Window Strip 1 (ts0 = 70 -> s = 4,480 m) fast-skips compute dispatch on CPU.
+    view.set(
+      {
+        ts0: 70,
+        s: 0,
+        u: 0,
+        h: 26.8,
+        yaw: Math.PI / 2,
+        pitch: -0.32,
+        fovRad: 1.1,
+        timeS: dayS,
+      },
+      true,
+    );
+    await captureFrame(r);
+    expect(cover.stats.drawnCells).toBe(0);
+
+    // Flip to Option A (bands = 1) back at the boundary: BOTH halves draw lush groundcover!
+    r.setRing(optionARing);
+    view.set(
+      {
+        ts0: 53,
+        s: 21.3333,
+        u: 0,
+        h: 26.8,
+        yaw: Math.PI / 2,
+        pitch: -0.32,
+        fovRad: 1.1,
+        timeS: dayS,
+      },
+      true,
+    );
+    loadGrassNeighborhood(optionARing);
+    const optAShot = await captureFrame(r);
+    const optAClumps = await cover.readClumpCount();
+    const windowLitOptA = countLitHalf(optAShot.rgba, optAShot.width, optAShot.height, 6, 48);
+    const landLitOptA = countLitHalf(optAShot.rgba, optAShot.width, optAShot.height, 80, 122);
+    expect(optAClumps).toBeGreaterThan(bandedClumps * 1.5);
+    expect(landLitOptA).toBeGreaterThan(200);
+    expect(windowLitOptA).toBeGreaterThan(200);
+  });
 });
 
 function makeFlatGrassGrid(ringKey: string): TileData[] {

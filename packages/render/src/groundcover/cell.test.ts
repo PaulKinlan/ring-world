@@ -16,6 +16,7 @@ import {
   GROUNDCOVER_RANGE_M,
   hashCell2D,
   hashToUnit,
+  isGroundCoverSpanStrictlyInOneillWindow,
   MAX_GROUNDCOVER_SPEED_MPS,
   TILE_WINDOW_SIDE,
   wrapWorldCellS,
@@ -268,5 +269,16 @@ describe('groundcover cell hash, invariance, fade, and density', () => {
       grid,
     );
     expect(grid.enabled).toBe(false);
+  });
+
+  it('detects spans strictly inside O’Neill Option B window strips without clipping land or boundaries', () => {
+    const C = 20_480;
+    expect(isGroundCoverSpanStrictlyInOneillWindow(4_000, 4_180, C, 0)).toBe(false);
+    expect(isGroundCoverSpanStrictlyInOneillWindow(1_000, 1_180, C, 3)).toBe(false);
+    expect(isGroundCoverSpanStrictlyInOneillWindow(4_000, 4_180, C, 3)).toBe(true);
+    expect(isGroundCoverSpanStrictlyInOneillWindow(-300, -120, C, 3)).toBe(true);
+    expect(isGroundCoverSpanStrictlyInOneillWindow(3_350, 3_530, C, 3)).toBe(false);
+    expect(isGroundCoverSpanStrictlyInOneillWindow(6_750, 6_930, C, 3)).toBe(false);
+    expect(isGroundCoverSpanStrictlyInOneillWindow(Number.NaN, 4_180, C, 3)).toBe(false);
   });
 });
