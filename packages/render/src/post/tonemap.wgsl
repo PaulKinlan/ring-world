@@ -58,7 +58,8 @@ fn vsFull(@builtin(vertex_index) vi: u32) -> VertexOut {
   let frameExp = select(1.0, rawFrameExp, rawFrameExp > 0.0);
   let frameComp = select(0.0, frame.exposure.z, params.reserved.x > 0.5);
   let baseExp = select(1.0, exposureState[0].x, params.exposureBloom.w > 0.5 && exposureState[0].x > 0.0);
-  let exposure = baseExp * params.exposureBloom.y * frameExp * exp2(params.exposureBloom.z + frameComp);
+  let expComp = clamp(params.exposureBloom.z + frameComp, -20.0, 20.0);
+  let exposure = clamp(baseExp * max(params.exposureBloom.y, 0.0) * frameExp * exp2(expComp), 0.0, 65504.0);
 
   // Gentle warm-highlight / cool-shadow split ported from demos/proof-of-look POST,
   // deepened subtly across shadow-square penumbra edges (0 < sunVis < 1, #252).
@@ -118,11 +119,14 @@ fn linearToSrgb(c: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn fsTonemap(in: VertexOut) -> @location(0) vec4<f32> {
-  var hdrRaw: vec3<f32>;
+  var hdrRaw = vec3<f32>(0.0);
   if (params.reserved.z > 0.5) {
-    let sceneMax = max(vec2<i32>(textureDimensions(sceneTex, 0)) - vec2<i32>(1), vec2<i32>(0));
-    let loadCoord = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), sceneMax);
-    hdrRaw = textureLoad(sceneTex, loadCoord, 0).rgb;
+    let sceneDims = vec2<i32>(textureDimensions(sceneTex, 0));
+    if (sceneDims.x > 0 && sceneDims.y > 0) {
+      let sceneMax = sceneDims - vec2<i32>(1);
+      let loadCoord = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), sceneMax);
+      hdrRaw = textureLoad(sceneTex, loadCoord, 0).rgb;
+    }
   } else {
     hdrRaw = textureSampleLevel(sceneTex, linSampler, in.uv, 0.0).rgb;
   }

@@ -120,4 +120,26 @@ describe('horizon-skirt geometry', () => {
     }
     expect(out[15]).toBe(0);
   });
+
+  it('guards nullish ring, camPos, atmosphere, and negative tintRGB without throwing', () => {
+    const range = computeSkirtRange(null as never);
+    expect(Number.isFinite(range.innerM)).toBe(true);
+    expect(Number.isFinite(range.outerM)).toBe(true);
+
+    const out = new Float32Array(SKIRT_UNIFORM_FLOATS);
+    packSkirtUniforms(null as never, null as never, 64, 16, 4, out);
+    expect(out.every(Number.isFinite)).toBe(true);
+    expect(out[0]).toBeGreaterThanOrEqual(0);
+    expect(out[0]).toBeLessThan(1);
+
+    const base = ringSpecFromName('amber-hollow', presets.small).spec;
+    const negTintRing = {
+      ...base,
+      atmosphere: { ...base.atmosphere, tintRGB: [-1, -2, 0.5] as [number, number, number] },
+    };
+    packSkirtUniforms(negTintRing, { ts0: 0, s: 0, u: 0, h: 10 }, 64, 16, 4, out);
+    expect(out[16]).toBe(0);
+    expect(out[17]).toBe(0);
+    expect(out[18]).toBe(0.5);
+  });
 });

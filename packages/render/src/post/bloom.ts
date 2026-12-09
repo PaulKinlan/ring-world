@@ -122,19 +122,31 @@ export function bloomUpsampleWeight(levelIndex: number, levels: number = BLOOM_L
 
 /** Evaluates the combined pyramid output for spatially uniform per-level luminances. */
 export function simulateUniformBloomEnergy(levelLuminances: readonly number[]): number {
-  const n = levelLuminances.length;
+  const n = levelLuminances?.length ?? 0;
   if (n === 0) return 0;
-  let acc = levelLuminances[n - 1] ?? 0;
+  const last = levelLuminances[n - 1];
+  let acc = typeof last === 'number' && Number.isFinite(last) ? last : 0;
   for (let i = n - 2; i >= 0; i--) {
     const w = bloomUpsampleWeight(i, n);
-    acc = (levelLuminances[i] ?? 0) * (1 - w) + acc * w;
+    const v = levelLuminances[i];
+    const safeV = typeof v === 'number' && Number.isFinite(v) ? v : 0;
+    acc = safeV * (1 - w) + acc * w;
   }
   return acc;
 }
 
-function sanitizeChannel(v: number): number {
-  if (!Number.isFinite(v) || v <= 0) return 0;
+function sanitizeChannel(v: number | undefined): number {
+  if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0) return 0;
   return Math.min(v, MAX_FP16);
+}
+
+function safeDestroy(resource: { destroy(): void } | null | undefined): void {
+  if (!resource) return;
+  try {
+    resource.destroy();
+  } catch {
+    // Ignore lost-device destroy errors during teardown.
+  }
 }
 
 /** CPU mirror of level-0 `csDownFirst` Dual-Kawase downsample with Karis firefly weighting. */
@@ -150,10 +162,10 @@ export function karisDownsampleCpu(
     ? Math.max(0, fireflyStrength)
     : DEFAULT_FIREFLY_STRENGTH;
   for (let i = 0; i < 5; i++) {
-    const tap = taps[i] as RgbTuple;
-    const sr = sanitizeChannel(tap[0]);
-    const sg = sanitizeChannel(tap[1]);
-    const sb = sanitizeChannel(tap[2]);
+    const tap = taps?.[i];
+    const sr = sanitizeChannel(tap?.[0]);
+    const sg = sanitizeChannel(tap?.[1]);
+    const sb = sanitizeChannel(tap?.[2]);
     const base = BASE_WEIGHTS[i] as number;
     const w = k > 0 ? base / (1 + luminanceRec709(sr, sg, sb) * k) : base;
     r += sr * w;
@@ -304,8 +316,8 @@ export class BloomPyramid {
         compute: { module: gateModule, entryPoint: 'csGateBloom' },
       });
     } catch (err) {
-      gateBaseBuf?.destroy();
-      indirectBuf?.destroy();
+      safeDestroy(gateBaseBuf);
+      safeDestroy(indirectBuf);
       throw err;
     }
   }
@@ -469,9 +481,9 @@ export class BloomPyramid {
       this.#lastRadius = -1;
       return true;
     } catch (err) {
-      for (const dt of downTexs) dt.destroy();
-      for (const ut of upTexs) ut?.destroy();
-      for (const buf of createdUniforms) buf.destroy();
+      for (const dt of downTexs) safeDestroy(dt);
+      for (const ut of upTexs) safeDestroy(ut);
+      for (const buf of createdUniforms) safeDestroy(buf);
       this.#slots = [];
       this.#sourceWidth = 0;
       this.#sourceHeight = 0;
@@ -662,10 +674,10 @@ export class BloomPyramid {
   #destroySlotList(list: MipSlot[]): void {
     for (let i = 0; i < list.length; i++) {
       const slot = list[i] as MipSlot;
-      slot.downTexture.destroy();
-      slot.upTexture?.destroy();
-      slot.downUniform.destroy();
-      slot.upUniform?.destroy();
+      safeDestroy(slot.downTexture);
+      safeDestroy(slot.upTexture);
+      safeDestroy(slot.downUniform);
+      safeDestroy(slot.upUniform);
     }
     list.length = 0;
   }
@@ -704,8 +716,8 @@ export class BloomPyramid {
     this.#releaseSlots(false);
     this.#destroySlotList(this.#retireSlotsPrev);
     this.#destroySlotList(this.#retireSlotsNow);
-    this.#gateBaseBuf.destroy();
-    this.#indirectBuf.destroy();
+    safeDestroy(this.#gateBaseBuf);
+    safeDestroy(this.#indirectBuf);
     this.#gateBindGroups = new WeakMap();
     this.#activeGateBindGroup = null;
   }

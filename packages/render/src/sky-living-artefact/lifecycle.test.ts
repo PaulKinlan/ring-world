@@ -369,4 +369,27 @@ describe('SkyLivingArtefactPass lifecycle, fast-skip, scissor, and sharedColorPa
     expect(SKY_LIVING_ARTEFACT_SHADER_WGSL).toContain('let q = u.quads[min(in.quadIdx, 15u)];');
     expect(SKY_LIVING_ARTEFACT_SHADER_WGSL).toContain('let kind = u32(max(q.d.x + 0.5, 0.0));');
   });
+
+  it('guards nullish ctx/ctx.view and isolates throwing paramsBuffer.destroy() during teardown', async () => {
+    const gpu = makeMockGpu();
+    const throwingDevice = {
+      ...gpu.device,
+      createBuffer: () => ({
+        destroy() {
+          throw new Error('lost device params destroy');
+        },
+      }),
+    } as unknown as GPUDevice;
+    const pass = new SkyLivingArtefactPass();
+    const initP = pass.init(throwingDevice, makeSquaresRing('wrecked'));
+    gpu.finishAsyncPipeline();
+    await initP;
+
+    expect(() => pass.encode(null as never)).not.toThrow();
+    expect(() => pass.encode({ view: null } as never)).not.toThrow();
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(() => pass.destroy()).not.toThrow();
+    expect(() => pass.encode(gpu.makeCtx({ ring: makeSquaresRing('wrecked') }).ctx)).not.toThrow();
+    expect(pass.lastDrawCalls).toBe(0);
+  });
 });

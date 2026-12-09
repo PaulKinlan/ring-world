@@ -11,6 +11,7 @@ import {
   MAX_SIGNAL_QUADS,
   MAX_THRUSTER_SLOTS,
   MAX_VENT_SLOTS,
+  seedToU32,
 } from './schedule.ts';
 
 function makeTestRing(
@@ -315,5 +316,25 @@ describe('sky-living-artefact deterministic scheduler (#180)', () => {
 
     const tinyRadius: RingSpec = { ...base, radiusM: 1e-300 };
     expect(evaluateSignalsInto(tinyRadius, 0, 0, 0, 1e20, 10, pools)).toBe(0);
+  });
+
+  it('guards nullish ring/pools/sub-structs and non-numeric seeds cleanly without throwing', () => {
+    const pools = createSignalPools();
+    expect(seedToU32(null as never)).toBe(0);
+    expect(seedToU32(Number.NaN)).toBe(0);
+    expect(seedToU32(Symbol('s') as never)).toBe(0);
+    expect(evaluateSignalsInto(null as never, 0, 0, 0, 10, 5, pools)).toBe(0);
+    expect(evaluateSignalsInto(makeTestRing(), 0, 0, 0, 10, 5, null as never)).toBe(0);
+
+    const base = makeTestRing({ condition: 'wrecked', lightKind: 'squares' });
+    const partialRing = {
+      ...base,
+      light: { kind: 'squares', plates: null },
+      star: null,
+      atmosphere: null,
+    } as unknown as RingSpec;
+    expect(() => evaluateSignalsInto(partialRing, 0, 0, 0, 10, 5, pools)).not.toThrow();
+    expect(pools.thrusterCount).toBe(0);
+    expect(pools.ventCount).toBe(0);
   });
 });

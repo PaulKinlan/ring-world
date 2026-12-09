@@ -211,4 +211,19 @@ describe('dual-filter bloom mip pyramid', () => {
     expect(BLOOM_WGSL).toContain('let baseDims = vec2<i32>(textureDimensions(baseTex, 0));');
     expect(BLOOM_WGSL).toContain('if (baseDims.x > 0 && baseDims.y > 0)');
   });
+
+  it('guards nullish/non-finite inputs in simulateUniformBloomEnergy and karisDownsampleCpu', () => {
+    expect(simulateUniformBloomEnergy(null as never)).toBe(0);
+    expect(simulateUniformBloomEnergy([Number.NaN, 1, Number.POSITIVE_INFINITY])).toBeGreaterThan(
+      0,
+    );
+    const kNull = karisDownsampleCpu(null as never);
+    expect(kNull).toEqual([0, 0, 0]);
+    const kHoles = karisDownsampleCpu(
+      [null as never, [2, 2, 2], null as never, null as never, null as never],
+      0,
+    );
+    expect(kHoles.every(Number.isFinite)).toBe(true);
+    expect(kHoles[0]).toBeGreaterThan(0);
+  });
 });

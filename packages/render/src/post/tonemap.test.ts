@@ -452,4 +452,95 @@ describe('star-class white balance and art dials', () => {
       if (!hadBuf || !hadStage) vi.unstubAllGlobals();
     }
   });
+
+  it('guards WGSL exp2 overflow & empty sceneTex, prototype preset IDs, nullish tuples, and pass.end()/destroy() throws', () => {
+    expect(POST_TONEMAP_WGSL).toContain(
+      'let expComp = clamp(params.exposureBloom.z + frameComp, -20.0, 20.0);',
+    );
+    expect(POST_TONEMAP_WGSL).toContain('if (sceneDims.x > 0 && sceneDims.y > 0)');
+
+    // Unknown or prototype preset IDs must fall back cleanly instead of throwing.
+    const protoPreset = applyGradePreset(null as never, 'constructor' as never);
+    expect(protoPreset.shadowTint).toEqual(GRADE_PRESETS['arcward-default'].shadowTint);
+    expect(computeStarWhiteBalance(null as never, 0.25).every(Number.isFinite)).toBe(true);
+    expect(acesFitted(null as never)).toEqual([0, 0, 0]);
+
+    const buf = new Float32Array(TONEMAP_PARAMS_FLOATS);
+    packTonemapParams(buf, {
+      dials: {
+        ...DEFAULT_POST_DIALS,
+        shadowTint: null as never,
+        highlightTint: null as never,
+        lift: null as never,
+        gamma: null as never,
+        gain: null as never,
+      },
+      whiteBalance: null as never,
+      grainSeed: 0,
+    });
+    expect(buf.every(Number.isFinite)).toBe(true);
+    const out = evaluateTonemapCpu({
+      hdr: null as never,
+      bloom: null as never,
+      exposure: 1,
+      dials: null as never,
+      uv: null as never,
+    });
+    expect(out.every(Number.isFinite)).toBe(true);
+
+    const hadBuf = 'GPUBufferUsage' in globalThis;
+    const hadStage = 'GPUShaderStage' in globalThis;
+    if (!hadBuf) vi.stubGlobal('GPUBufferUsage', { UNIFORM: 64, COPY_DST: 8 });
+    if (!hadStage) vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2 });
+    try {
+      const device = {
+        createSampler: () => ({}),
+        createBuffer: () => ({
+          destroy() {
+            throw new Error('lost device params destroy');
+          },
+        }),
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createShaderModule: () => ({}),
+        createRenderPipeline: () => ({}),
+        createBindGroup: () => ({}),
+        queue: { writeBuffer() {} },
+      } as unknown as GPUDevice;
+      const stage = new PostToneMapStage(device);
+      let capturedDesc: GPURenderPassDescriptor | null = null;
+      const encoder = {
+        beginRenderPass(desc: GPURenderPassDescriptor) {
+          capturedDesc = desc;
+          return {
+            setPipeline() {},
+            setBindGroup() {},
+            draw() {},
+            end() {
+              throw new Error('pass.end boom');
+            },
+          };
+        },
+      } as unknown as GPUCommandEncoder;
+
+      expect(() =>
+        stage.encode(encoder, {
+          frameUniforms: {} as GPUBuffer,
+          sceneView: {} as GPUTextureView,
+          bloomView: {} as GPUTextureView,
+          exposureStateBuffer: {} as GPUBuffer,
+          outputView: { id: 'swapchain' } as unknown as GPUTextureView,
+          outputFormat: 'bgra8unorm',
+          params: new Float32Array(TONEMAP_PARAMS_FLOATS),
+        }),
+      ).toThrow('pass.end boom');
+      const att = Array.from(
+        (capturedDesc as unknown as GPURenderPassDescriptor).colorAttachments,
+      )[0] as GPURenderPassColorAttachment;
+      expect(att.view).toBeUndefined();
+      expect(() => stage.destroy()).not.toThrow();
+    } finally {
+      if (!hadBuf || !hadStage) vi.unstubAllGlobals();
+    }
+  });
 });

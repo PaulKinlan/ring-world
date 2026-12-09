@@ -277,8 +277,8 @@ export class OverviewSkirtPass implements FrameHookPass {
   /** Receives a whole `OverviewData` map or a streamed row band from `linkWorldgen`. */
   uploadOverview(data: OverviewData): void {
     const device = this.#device;
-    if (!device || this.#destroyed) return;
-    const band = prepareOverviewBand(data, device.limits.maxTextureDimension2D);
+    if (!device || this.#destroyed || !data) return;
+    const band = prepareOverviewBand(data, device.limits?.maxTextureDimension2D ?? 8192);
     if (band.rowCount <= 0) return;
 
     if (this.#ringKey !== null && this.#ringKey !== data.ringKey) {
@@ -412,7 +412,8 @@ export class OverviewSkirtPass implements FrameHookPass {
     const sampler = this.#sampler;
     const albedoView = this.#albedoView;
     const heightsView = this.#heightsView;
-    const ring = ctx.ring;
+    const ring = ctx?.ring;
+    const view = ctx?.view;
     if (
       this.#destroyed ||
       !this.#hasCompleteOverview ||
@@ -424,14 +425,15 @@ export class OverviewSkirtPass implements FrameHookPass {
       !albedoView ||
       !heightsView ||
       !ring ||
+      !view ||
       !(ring.circumferenceM > 0) ||
       !Number.isFinite(ring.circumferenceM) ||
       !(ring.widthM > 0) ||
       !Number.isFinite(ring.widthM) ||
-      !Number.isFinite(ctx.view.ts0) ||
-      !Number.isFinite(ctx.view.s) ||
-      !Number.isFinite(ctx.view.u) ||
-      !Number.isFinite(ctx.view.h)
+      !Number.isFinite(view.ts0) ||
+      !Number.isFinite(view.s) ||
+      !Number.isFinite(view.u) ||
+      !Number.isFinite(view.h)
     ) {
       return false;
     }
@@ -465,6 +467,11 @@ export class OverviewSkirtPass implements FrameHookPass {
   }
 
   preparePrepass(ctx: FrameContext): void {
+    if (!ctx) {
+      this.#preparedReady = false;
+      this.#preparedFrameSeq = -1;
+      return;
+    }
     const seq = (ctx as HifiFrameContext).frameSeq;
     const ok = this.#prepassPipeline !== null && this.#prepareFrame(ctx);
     this.#preparedReady = ok;
@@ -487,7 +494,7 @@ export class OverviewSkirtPass implements FrameHookPass {
 
   prepass(ctx: FrameContext, pass: GPURenderPassEncoder): void {
     const prepassPipeline = this.#prepassPipeline;
-    if (!prepassPipeline) return;
+    if (!prepassPipeline || !ctx || !pass) return;
     const seq = (ctx as HifiFrameContext).frameSeq;
     const reused =
       this.#preparedReady &&
@@ -510,7 +517,7 @@ export class OverviewSkirtPass implements FrameHookPass {
 
   encode(ctx: FrameContext): void {
     const pipeline = this.#pipeline;
-    if (!pipeline) return;
+    if (!pipeline || !ctx) return;
     const hifiCtx = ctx as HifiFrameContext;
     const seq = hifiCtx.frameSeq;
     const reusedPrepass =

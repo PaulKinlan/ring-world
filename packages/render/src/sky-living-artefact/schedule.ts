@@ -129,7 +129,7 @@ export function seedToU32(seed: Seed | number): number {
   if (typeof seed === 'bigint') {
     return Number((seed ^ (seed >> 32n)) & 0xffff_ffffn) >>> 0;
   }
-  return seed >>> 0;
+  return typeof seed === 'number' && Number.isFinite(seed) ? seed >>> 0 : 0;
 }
 
 /** Pure 32-bit avalanche mixer (bit-exact across all JS engines). */
@@ -334,9 +334,10 @@ function evaluateThrustersInto(
   camSunVisible: number,
   pools: SignalPools,
 ): number {
-  if (maxCount <= 0 || ring.light.kind !== 'squares') return 0;
+  if (maxCount <= 0 || ring.light?.kind !== 'squares') return 0;
   const plates = ring.light.plates;
   if (
+    !plates ||
     !(plates.count > 0) ||
     !Number.isFinite(plates.count) ||
     !(plates.plateRadiusM > 0) ||
@@ -350,9 +351,10 @@ function evaluateThrustersInto(
   }
 
   const pOverR = clamp(plates.plateRadiusM / ring.radiusM, 0.01, 0.99);
-  const starAlpha = Number.isFinite(ring.star.angularRadiusRad)
-    ? Math.max(0.001, ring.star.angularRadiusRad)
-    : 0.005;
+  const starAlpha =
+    typeof ring.star?.angularRadiusRad === 'number' && Number.isFinite(ring.star.angularRadiusRad)
+      ? Math.max(0.001, ring.star.angularRadiusRad)
+      : 0.005;
   const zpOverR = halfWOverR * pOverR + 1.6 * starAlpha * Math.max(0, 1 - pOverR);
   const dayS = plates.periodS / plates.count;
   if (!(dayS > 0) || !Number.isFinite(dayS)) return 0;
@@ -441,15 +443,21 @@ function evaluateRimVentsInto(
   condGain: number,
   pools: SignalPools,
 ): number {
-  const atmosDensity = Number.isFinite(ring.atmosphere.density) ? ring.atmosphere.density : 0;
+  const atmosDensity =
+    typeof ring.atmosphere?.density === 'number' && Number.isFinite(ring.atmosphere.density)
+      ? ring.atmosphere.density
+      : 0;
   if (maxCount <= 0 || wallOverR <= 0 || atmosDensity <= 0.02) return 0;
 
   const rWall = Math.max(0.05, 1 - wallOverR);
   const halfW = 0.5 * ring.widthM;
-  const tint = ring.atmosphere.tintRGB;
-  const safeTintR = Number.isFinite(tint[0]) ? clamp(tint[0], 0, 2) : 0.7;
-  const safeTintG = Number.isFinite(tint[1]) ? clamp(tint[1], 0, 2) : 0.85;
-  const safeTintB = Number.isFinite(tint[2]) ? clamp(tint[2], 0, 2) : 1.0;
+  const tint = ring.atmosphere?.tintRGB;
+  const safeTintR =
+    typeof tint?.[0] === 'number' && Number.isFinite(tint[0]) ? clamp(tint[0], 0, 2) : 0.7;
+  const safeTintG =
+    typeof tint?.[1] === 'number' && Number.isFinite(tint[1]) ? clamp(tint[1], 0, 2) : 0.85;
+  const safeTintB =
+    typeof tint?.[2] === 'number' && Number.isFinite(tint[2]) ? clamp(tint[2], 0, 2) : 1.0;
 
   let activeCount = 0;
   for (let i = 0; i < maxCount && i < MAX_VENT_SLOTS; i++) {
@@ -481,14 +489,19 @@ function evaluateRimVentsInto(
     const odz = oz * invD;
 
     // Sample sunlight at the true world coordinates of the rim breach so escaping gas gleams in sun.
-    const siteLight = lightAtInto(
-      ring,
-      sNorm * ring.circumferenceM,
-      sideSign * halfW,
-      timeS,
-      pools._siteLight,
-    );
-    const safeSkyLight = Number.isFinite(siteLight.skyLight) ? siteLight.skyLight : 0;
+    let safeSkyLight = 0;
+    try {
+      const siteLight = lightAtInto(
+        ring,
+        sNorm * ring.circumferenceM,
+        sideSign * halfW,
+        timeS,
+        pools._siteLight,
+      );
+      if (Number.isFinite(siteLight?.skyLight)) safeSkyLight = siteLight.skyLight;
+    } catch {
+      safeSkyLight = 0;
+    }
     const sunlit = 0.12 + 0.88 * clamp(safeSkyLight, 0, 1);
 
     const periodS = 10 + 6 * hashFloat(ring.seed, 221, i);
@@ -561,15 +574,20 @@ function evaluateArchBeaconsInto(
     const phaseFrac = hashFloat(ring.seed, 331, i);
     const pulse = smoothHarmonic(timeS, periodS, phaseFrac, 0.18);
 
-    const siteLight = lightAtInto(
-      ring,
-      sNorm * ring.circumferenceM,
-      uNorm * halfW,
-      timeS,
-      pools._siteLight,
-    );
+    let safeSunVis = 0;
+    try {
+      const siteLight = lightAtInto(
+        ring,
+        sNorm * ring.circumferenceM,
+        uNorm * halfW,
+        timeS,
+        pools._siteLight,
+      );
+      if (Number.isFinite(siteLight?.sunVisible)) safeSunVis = siteLight.sunVisible;
+    } catch {
+      safeSunVis = 0;
+    }
     // Noticeable even across twilight/shadowed arch sections without washing out daylight.
-    const safeSunVis = Number.isFinite(siteLight.sunVisible) ? siteLight.sunVisible : 0;
     const archContrast = 0.45 + 0.65 * (1 - clamp(safeSunVis, 0, 1));
     const intensity = pulse * archContrast * condGain * (0.75 + 0.5 * hashFloat(ring.seed, 341, i));
     if (!Number.isFinite(intensity) || intensity <= 0.005) continue;
@@ -613,9 +631,9 @@ function evaluateFaultArcsInto(
   condGain: number,
   pools: SignalPools,
 ): number {
-  if (maxCount <= 0 || ring.light.kind !== 'artificial') return 0;
-  const artCond = ring.light.artificial.condition;
-  if (!Number.isFinite(artCond) || artCond >= 1) return 0;
+  if (maxCount <= 0 || ring.light?.kind !== 'artificial') return 0;
+  const artCond = ring.light.artificial?.condition;
+  if (typeof artCond !== 'number' || !Number.isFinite(artCond) || artCond >= 1) return 0;
 
   const masks = artificialSegmentMasksInto(ring.seed, artCond, pools._masks);
   const faultMask = (masks.deadMask | masks.dimMask) >>> 0;
@@ -698,7 +716,9 @@ export function evaluateSignalsInto(
   pools: SignalPools,
   conditionOverride?: Condition,
 ): number {
+  if (!pools) return 0;
   resetPools(pools);
+  if (!ring) return 0;
 
   const effectiveCondition = conditionOverride ?? ring.condition;
   const counts = countsForCondition(effectiveCondition);
@@ -726,20 +746,31 @@ export function evaluateSignalsInto(
   const rc = 1 - h / R;
   const halfWOverR = halfW / R;
   const u0OverR = u / R;
-  if (!Number.isFinite(rc) || !Number.isFinite(halfWOverR) || !Number.isFinite(u0OverR)) {
+  if (
+    !Number.isFinite(camSNorm) ||
+    !Number.isFinite(rc) ||
+    !Number.isFinite(halfWOverR) ||
+    !Number.isFinite(u0OverR)
+  ) {
     return 0;
   }
   const wallOverR =
     Number.isFinite(ring.rimWallHeightM) && ring.rimWallHeightM > 0 ? ring.rimWallHeightM / R : 0;
 
   const camUClamped = clamp(u, -halfW, halfW);
-  const camLight = lightAtInto(
-    ring,
-    camSNorm * ring.circumferenceM,
-    camUClamped,
-    timeS,
-    pools._camLight,
-  );
+  let camSunVisible = 0;
+  try {
+    const camLight = lightAtInto(
+      ring,
+      camSNorm * ring.circumferenceM,
+      camUClamped,
+      timeS,
+      pools._camLight,
+    );
+    if (Number.isFinite(camLight?.sunVisible)) camSunVisible = camLight.sunVisible;
+  } catch {
+    camSunVisible = 0;
+  }
 
   const tCount = evaluateThrustersInto(
     ring,
@@ -751,7 +782,7 @@ export function evaluateSignalsInto(
     timeS,
     counts.thrusters,
     counts.gain,
-    camLight.sunVisible,
+    camSunVisible,
     pools,
   );
   const vCount = evaluateRimVentsInto(
