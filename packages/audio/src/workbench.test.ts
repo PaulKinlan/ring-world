@@ -11,7 +11,7 @@ const ROOT = resolve(SRC_DIR, '..');
 const HTML = readFileSync(resolve(ROOT, 'workbench/index.html'), 'utf8');
 const MAIN = readFileSync(resolve(ROOT, 'workbench/main.ts'), 'utf8');
 
-const NON_ENGINE_DIRS = new Set(['worklet', '__tests__', 'testing']);
+const NON_ENGINE_DIRS = new Set(['core', 'worklet', '__tests__', 'testing']);
 
 const ENGINE_WORKBENCH_SYMBOLS: Readonly<Record<string, string>> = {
   ambience: 'startAmbienceAudio',
