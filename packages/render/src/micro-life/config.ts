@@ -20,6 +20,12 @@ export const MICRO_LIFE_LOW_COUNT = 192;
 /** Minimum atmospheric density required for airborne pollen, fireflies, and drifting debris. */
 export const MICRO_LIFE_MIN_ATMOS_DENSITY = 0.03;
 
+/** Altitude (m) where biological pollen/fireflies/leaves begin fading out above lowlands. */
+export const MICRO_LIFE_ALT_FADE_START_M = 180;
+
+/** Altitude (m) above which micro-life fades completely to zero (enables 0-draw fast path). */
+export const MICRO_LIFE_ALT_FADE_END_M = 420;
+
 /** Fixed uniform float count (8 vec4s = 32 floats = 128 bytes). */
 export const MICRO_LIFE_UNIFORM_FLOATS = 32;
 export const MICRO_LIFE_UNIFORM_BYTES = MICRO_LIFE_UNIFORM_FLOATS * 4;
@@ -88,8 +94,9 @@ export function computeCameraWrapInto(
 }
 
 /**
- * Evaluates smooth atmospheric micro-life population weights from physical ring & lighting cues.
- * Returns zero across all populations on vacuum rings (`atmosphere.density < 0.03`).
+ * Evaluates smooth atmospheric micro-life population weights from physical ring, lighting, and
+ * altitude cues. Returns zero across all populations on vacuum rings (`atmosphere.density < 0.03`),
+ * underwater (`altitudeM < -0.2`), or above the lower biological boundary layer (`>= 420 m`).
  */
 export function computeMicroLifeBlendInto(
   ring: RingSpec,
@@ -97,6 +104,7 @@ export function computeMicroLifeBlendInto(
   sunVisible: number,
   gustStrength: number,
   out: MicroLifeBlend,
+  altitudeM = 0,
 ): MicroLifeBlend {
   const atmos = ring.atmosphere.density;
   if (!Number.isFinite(atmos) || atmos < MICRO_LIFE_MIN_ATMOS_DENSITY) {
@@ -107,7 +115,19 @@ export function computeMicroLifeBlendInto(
     return out;
   }
 
-  const airScale = smoothstep(MICRO_LIFE_MIN_ATMOS_DENSITY, 0.35, atmos);
+  const alt = Number.isFinite(altitudeM) ? altitudeM : 0;
+  const altScale =
+    smoothstep(-0.5, -0.05, alt) *
+    (1 - smoothstep(MICRO_LIFE_ALT_FADE_START_M, MICRO_LIFE_ALT_FADE_END_M, alt));
+  if (altScale <= 0) {
+    out.pollenGain = 0;
+    out.fireflyGain = 0;
+    out.debrisGain = 0;
+    out.coolTint = 0;
+    return out;
+  }
+
+  const airScale = smoothstep(MICRO_LIFE_MIN_ATMOS_DENSITY, 0.35, atmos) * altScale;
   const light = clamp01(skyLight);
   const sun = clamp01(sunVisible);
   const gust = clamp01(gustStrength);
