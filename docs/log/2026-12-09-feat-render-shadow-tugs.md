@@ -1,8 +1,8 @@
-# 2026-12-09 — Feature: Shadow-Square Station-Keeping Attitude Tugs & Solar-Sail Arrays (`?flags=shadow-tugs`)
+# 2026-12-09 — Feature: Orbital Shade-Square Station-Keeping Attitude Tugs & Solar-Sail Arrays (`?flags=shadow-tugs`)
 
-- **Tool / Model:** Antigravity (`player-controller`, `gemini-flash-next`)
+- **Tool / Model:** Antigravity (`player-controller`, `gemini-flash-next`; evacuated & scrubbed by `render-terrain`)
 - **Branch:** `antigravity/feat-render-shadow-tugs`
-- **Flag / Order:** `?flags=shadow-tugs` (`PASS_ORDER.clouds + 75 = 385`)
+- **Flag / Order:** `?flags=shadow-tugs` (`PASS_ORDER.clouds + 108 = 418`)
 - **Scope:** `packages/render/src/shadow-tugs/{placement.ts,shadow-tugs.wgsl,pass.ts,pass.test.ts,pass.browser.test.ts}` and this log (`0` edits to `packages/core`, `packages/render/src/index.ts`, or `pnpm-lock.yaml`).
 
 ## Implementation Notes

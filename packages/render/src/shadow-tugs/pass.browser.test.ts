@@ -114,7 +114,7 @@ describe('ShadowTugsPass (WebGPU browser, ?flags=shadow-tugs)', () => {
     const all = discoverPasses();
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'shadow-tugs')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'shadow-tugs')).toBe(true);
-    expect(SHADOW_TUGS_PASS_ORDER).toBe(PASS_ORDER.clouds + 75);
+    expect(SHADOW_TUGS_PASS_ORDER).toBe(PASS_ORDER.clouds + 108);
 
     const pass = createShadowTugsPass() as ShadowTugsPass;
     const view = new FakeView();

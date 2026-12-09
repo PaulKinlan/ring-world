@@ -1,5 +1,5 @@
-// Niven Ringworld Shadow-Square Station-Keeping Attitude-Thruster Tugs & Solar-Sail Arrays
-// (`?flags=shadow-tugs`, order 385 = PASS_ORDER.clouds + 75).
+// Arcward Orbital Shade-Square Station-Keeping Attitude-Thruster Tugs & Solar-Sail Arrays
+// (`?flags=shadow-tugs`, order 418 = PASS_ORDER.clouds + 108).
 // Auto-discovered by `packages/render/src/frame/passes.ts`.
 // Coalesces cleanly into `ctx.sharedColorPass` with 5-arg `applySharedColorViewport`,
 // reversed-Z `depthCompare: 'greater-equal'`, `depthWriteEnabled: false`, premultiplied alpha,

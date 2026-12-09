@@ -1,5 +1,5 @@
-// Niven Ringworld Shadow-Square Station-Keeping Attitude-Thruster Tugs & Solar-Sail Arrays
-// (`?flags=shadow-tugs`, order 385 = PASS_ORDER.clouds + 75).
+// Arcward Orbital Shade-Square Station-Keeping Attitude-Thruster Tugs & Solar-Sail Arrays
+// (`?flags=shadow-tugs`, order 418 = PASS_ORDER.clouds + 108).
 // Composed with stf16/stvec aliases + FRAME_UNIFORMS_WGSL + CYLINDER_MATH_WGSL in pass.ts.
 // Single instanced draw (`draw(18, tugCount, 0, 0)`): 3 crisp geometric parts per tug:
 //   part 0: tensioned golden-kapton & silver diamond solar-sail array catching starlight

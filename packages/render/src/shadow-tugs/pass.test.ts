@@ -224,11 +224,11 @@ function makeFakeContext(opts: {
 }
 
 describe('ShadowTugsPass (Node)', () => {
-  it('auto-discovers behind ?flags=shadow-tugs at unused order 385 (PASS_ORDER.clouds + 75)', () => {
+  it('auto-discovers behind ?flags=shadow-tugs at unused order 418 (PASS_ORDER.clouds + 108)', () => {
     expect(flag).toBe(SHADOW_TUGS_FLAG);
-    expect(SHADOW_TUGS_PASS_ORDER).toBe(PASS_ORDER.clouds + 75);
-    expect(SHADOW_TUGS_PASS_ORDER).toBe(385);
-    expect(SHADOW_TUGS_PASS_ORDER).toBeGreaterThan(PASS_ORDER.clouds + 74);
+    expect(SHADOW_TUGS_PASS_ORDER).toBe(PASS_ORDER.clouds + 108);
+    expect(SHADOW_TUGS_PASS_ORDER).toBe(418);
+    expect(SHADOW_TUGS_PASS_ORDER).toBeGreaterThan(PASS_ORDER.clouds + 107);
     expect(SHADOW_TUGS_PASS_ORDER).toBeLessThan(PASS_ORDER.resolve);
 
     const all = discoverPasses();

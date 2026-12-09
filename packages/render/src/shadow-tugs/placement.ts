@@ -1,6 +1,6 @@
-// Deterministic wrap-safe placement & zero-allocation packing for Niven Ringworld
-// Shadow-Square Station-Keeping Attitude-Thruster Tugs & Solar-Sail Arrays
-// (`?flags=shadow-tugs`, order 385 = PASS_ORDER.clouds + 75).
+// Deterministic wrap-safe placement & zero-allocation packing for Arcward Orbital
+// Shade-Square Station-Keeping Attitude-Thruster Tugs & Solar-Sail Arrays
+// (`?flags=shadow-tugs`, order 418 = PASS_ORDER.clouds + 108).
 //
 // Invariants:
 // - Salted `mixHashU32` PRNG (full 24-bit per-attribute mixing, 0 pseudo-random calls).
@@ -13,11 +13,11 @@
 import { absS, floorMod, PASS_ORDER, type RingPos, type RingSpec } from '@arcward/core';
 import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 
-/** Feature flag gating Shadow-Square station-keeping attitude tugs (`?flags=shadow-tugs`). */
+/** Feature flag gating orbital shade-square station-keeping attitude tugs (`?flags=shadow-tugs`). */
 export const SHADOW_TUGS_FLAG = 'shadow-tugs';
 
-/** Unused pass order (`385`): after `cloud-lightning` (`384`), well before `PASS_ORDER.resolve` (`800`). */
-export const SHADOW_TUGS_PASS_ORDER = PASS_ORDER.clouds + 75;
+/** Unused pass order (`418`): after `flycycle-escort-lights` (`417`), well before `PASS_ORDER.resolve` (`800`). */
+export const SHADOW_TUGS_PASS_ORDER = PASS_ORDER.clouds + 108;
 
 /** Quality-tier maximum concurrent spacecraft tugs rendered in 1 draw call (`18` verts each). */
 export const SHADOW_TUGS_MAX_COUNT = 64;
