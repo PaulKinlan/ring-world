@@ -8,42 +8,57 @@ const CLEAR_EVERY = 5000;
 
 export function userTimingSink(perf: Performance = performance): Sink {
   let written = 0;
-  const origin = perf.timeOrigin;
+  const target = perf ?? performance;
+  const origin = Number.isFinite(target?.timeOrigin) ? target.timeOrigin : 0;
   return {
     name: 'user-timing',
     write(records) {
+      if (!target || !Array.isArray(records) || records.length === 0) return;
       for (const r of records) {
-        if (r.k === 'span') {
-          perf.measure(r.n, {
-            start: r.t0 - origin,
-            duration: r.d,
-            detail: {
-              devtools: {
-                dataType: 'track-entry',
-                track: r.th,
-                trackGroup: TRACK_GROUP,
-                color: 'primary',
+        if (!r || typeof r !== 'object') continue;
+        try {
+          if (r.k === 'span') {
+            const rawStart = r.t0 - origin;
+            const start = Number.isFinite(rawStart) ? Math.max(0, rawStart) : 0;
+            const duration = Number.isFinite(r.d) ? Math.max(0, r.d) : 0;
+            target.measure(r.n, {
+              start,
+              duration,
+              detail: {
+                devtools: {
+                  dataType: 'track-entry',
+                  track: r.th,
+                  trackGroup: TRACK_GROUP,
+                  color: 'primary',
+                },
               },
-            },
-          });
-        } else if (r.k === 'event' || r.k === 'error') {
-          const label = r.k === 'event' ? r.n : `error: ${r.msg}`;
-          perf.mark(label, {
-            startTime: Math.max(0, r.t - origin),
-            detail: {
-              devtools: {
-                dataType: 'marker',
-                color: r.k === 'error' ? 'error' : 'secondary',
-                tooltipText: `${r.th}`,
+            });
+          } else if (r.k === 'event' || r.k === 'error') {
+            const label = r.k === 'event' ? r.n : `error: ${r.msg}`;
+            const rawStart = r.t - origin;
+            target.mark(label, {
+              startTime: Number.isFinite(rawStart) ? Math.max(0, rawStart) : 0,
+              detail: {
+                devtools: {
+                  dataType: 'marker',
+                  color: r.k === 'error' ? 'error' : 'secondary',
+                  tooltipText: `${r.th}`,
+                },
               },
-            },
-          });
-        } else {
+            });
+          } else {
+            continue;
+          }
+        } catch {
           continue;
         }
         if (++written >= CLEAR_EVERY) {
-          perf.clearMeasures();
-          perf.clearMarks();
+          try {
+            target.clearMeasures?.();
+            target.clearMarks?.();
+          } catch {
+            // Ignore Performance buffer clear errors.
+          }
           written = 0;
         }
       }

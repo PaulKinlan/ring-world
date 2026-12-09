@@ -205,4 +205,23 @@ describe('seedAddress (legacy helper)', () => {
       'seed:0000000000000abc/tavu/4820,-110',
     );
   });
+
+  it('guards non-string scrub/consent inputs and malformed seedAddress payloads', () => {
+    expect(scrubText(null as unknown as string)).toBe('');
+    expect(scrubUrl(undefined as unknown as string)).toBe('');
+    expect(scrubContextAddress(null as unknown as string)).toBe('');
+    expect(scrubStack(123 as unknown as string)).toBe('');
+    expect(applyTelemetryQuery(null as unknown as string)).toBe('');
+    expect(
+      telemetryEnabled({
+        search: null as unknown as string,
+        cookie: null as unknown as string,
+        gpc: false,
+      }),
+    ).toBe(true);
+    expect(seedAddress(null as unknown as Parameters<typeof seedAddress>[0])).toBe(
+      'seed:0000000000000000',
+    );
+    expect(seedAddress({ seed: 1n, x: Number.NaN, y: 10 })).toBe('seed:0000000000000001');
+  });
 });

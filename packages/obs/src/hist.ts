@@ -14,6 +14,7 @@ const SCALE = HIST_BUCKETS / LOG_SPAN;
 
 /** Lower edge of bucket `i` in milliseconds. */
 export function bucketLow(i: number): number {
+  if (!Number.isFinite(i)) return HIST_MIN_MS;
   return Math.exp(LOG_MIN + i / SCALE);
 }
 

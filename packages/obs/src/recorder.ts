@@ -103,9 +103,10 @@ function refreshActive(): void {
 
 /** Starts this thread's recorder. Call once, first thing in each thread's entry point. */
 export function initObs(opts: ObsInitOptions): void {
-  thread = opts.thread;
+  if (!opts || typeof opts !== 'object') return;
+  thread = opts.thread ?? 'main';
   port = opts.port;
-  dev = opts.dev;
+  dev = Boolean(opts.dev);
   const rawSampleEvery = opts.sampleEvery ?? 60;
   sampleEvery = Number.isFinite(rawSampleEvery) ? Math.max(1, Math.floor(rawSampleEvery)) : 60;
   frameNo = 0;
@@ -181,7 +182,8 @@ export function flushObs(): void {
   counts.clear();
   for (const [n, v] of gauges) out.push({ k: 'count', n, th: thread, t, v });
   gauges.clear();
-  if (perf.now() - lastHistFlush >= HIST_FLUSH_MS) flushHists(out, t);
+  const now = perf.now();
+  if (now < lastHistFlush || now - lastHistFlush >= HIST_FLUSH_MS) flushHists(out, t);
   if (out.length > 0) deliver(out);
 }
 
@@ -205,7 +207,11 @@ export function flushAll(): void {
 
 function deliver(records: ObsRecord[]): void {
   if (local) {
-    local(records);
+    try {
+      local(records);
+    } catch {
+      // Never throw out of telemetry delivery.
+    }
   } else if (port) {
     const msg: ObsPortMessage = { v: 1, type: 'obs', records };
     try {
@@ -231,6 +237,14 @@ function deliver(records: ObsRecord[]): void {
   }
 }
 
+function safeToString(err: unknown): string {
+  try {
+    return String(err);
+  } catch {
+    return '[unprintable error]';
+  }
+}
+
 /** Turns anything thrown into an error record, scrubbed per docs/design/32. */
 export function errorRecord(
   err: unknown,
@@ -241,20 +255,36 @@ export function errorRecord(
   let msg: string;
   let stack: string | undefined;
   if (err instanceof Error) {
-    msg = `${err.name}: ${err.message}`;
-    stack = err.stack;
+    let errName = 'Error';
+    let errMsg = '';
+    try {
+      if (typeof err.name === 'string') errName = err.name;
+    } catch {
+      errName = 'Error';
+    }
+    try {
+      if (typeof err.message === 'string') errMsg = err.message;
+    } catch {
+      errMsg = '';
+    }
+    msg = `${errName}: ${errMsg}`;
+    try {
+      if (typeof err.stack === 'string') stack = err.stack;
+    } catch {
+      stack = undefined;
+    }
   } else if (typeof err === 'string') {
     msg = err;
   } else {
     try {
-      msg = JSON.stringify(err) ?? String(err);
+      msg = JSON.stringify(err) ?? safeToString(err);
     } catch {
-      msg = String(err);
+      msg = safeToString(err);
     }
   }
   const r: ObsRecord = { k: 'error', th, t: nowEpoch(), msg: scrubText(msg) };
   if (stack) r.stack = scrubStack(stack);
-  if (src) r.src = scrubUrl(src);
+  if (typeof src === 'string' && src) r.src = scrubUrl(src);
   if (data) r.d = data;
   return r;
 }

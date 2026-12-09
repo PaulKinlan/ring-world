@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { HIST_MAX_MS, HIST_MIN_MS, Hist } from './hist.ts';
+import { bucketLow, HIST_MAX_MS, HIST_MIN_MS, Hist } from './hist.ts';
 
 function exact(sorted: number[], q: number): number {
   return sorted[Math.min(sorted.length - 1, Math.ceil(q * sorted.length) - 1)] ?? 0;
@@ -76,5 +76,6 @@ describe('Hist', () => {
     expect(h.percentile(Number.NaN)).toBe(0);
     expect(h.percentile(-0.5)).toBe(h.percentile(0));
     expect(h.percentile(1.5)).toBe(4);
+    expect(Number.isFinite(bucketLow(Number.NaN))).toBe(true);
   });
 });

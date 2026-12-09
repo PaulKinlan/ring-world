@@ -30,22 +30,44 @@ export function observeReports(): Stop {
     } catch {
       // Ignore reporting observer teardown errors.
     }
-    ro.disconnect();
+    try {
+      ro.disconnect();
+    } catch {
+      // Ignore disconnect errors.
+    }
   };
+}
+
+function safeString(v: unknown): string {
+  try {
+    return String(v);
+  } catch {
+    return '';
+  }
 }
 
 /** The useful, privacy-safe fields of a report body (docs/design/32: the page URL goes). */
 export function reportData(r: Report): Record<string, unknown> {
+  if (!r || typeof r !== 'object') return {};
   const body = (r.body as unknown as Record<string, unknown> | null) ?? {};
+  let entriesObj: Record<string, unknown> = {};
+  if (body && typeof body === 'object') {
+    if (typeof (body as { toJSON?: () => unknown }).toJSON === 'function') {
+      try {
+        const json = (body as { toJSON: () => unknown }).toJSON();
+        entriesObj = json && typeof json === 'object' ? (json as Record<string, unknown>) : {};
+      } catch {
+        entriesObj = {};
+      }
+    } else {
+      entriesObj = body;
+    }
+  }
   const d: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(
-    typeof (body as { toJSON?: () => unknown }).toJSON === 'function'
-      ? ((body as { toJSON: () => Record<string, unknown> }).toJSON() ?? {})
-      : body,
-  )) {
+  for (const [k, v] of Object.entries(entriesObj)) {
     if (v === null || v === undefined) continue;
     if (k === 'sourceFile' || k === 'blockedURL' || k === 'documentURL' || k === 'url') {
-      d[k] = scrubUrl(String(v));
+      d[k] = scrubUrl(safeString(v));
     } else if (typeof v === 'string') {
       d[k] = scrubText(v);
     } else if (typeof v === 'number' || typeof v === 'boolean') {
@@ -84,7 +106,7 @@ export function observePerformance(): Stop {
   watch('long-animation-frame', (e) => {
     loaf.add(e.duration);
     const now = performance.now();
-    if (now - loafWindow > 60_000) {
+    if (now < loafWindow || now - loafWindow > 60_000) {
       loafWindow = now;
       loafEvents = 0;
     }
@@ -128,12 +150,19 @@ export function observePerformance(): Stop {
     });
   });
   return () => {
-    for (const po of observers) po.disconnect();
+    for (const po of observers) {
+      try {
+        po.disconnect();
+      } catch {
+        // Ignore observer disconnect errors during teardown.
+      }
+    }
   };
 }
 
 /** Script errors and rejected promises on the page itself. */
 export function observePageErrors(target: EventTarget = globalThis): Stop {
+  if (!target || typeof target.addEventListener !== 'function') return () => {};
   const onError = (ev: Event) => {
     const e = ev as ErrorEvent;
     obs.errorFrom(
@@ -148,8 +177,16 @@ export function observePageErrors(target: EventTarget = globalThis): Stop {
   target.addEventListener('error', onError);
   target.addEventListener('unhandledrejection', onRejection);
   return () => {
-    target.removeEventListener('error', onError);
-    target.removeEventListener('unhandledrejection', onRejection);
+    try {
+      target.removeEventListener?.('error', onError);
+    } catch {
+      // Ignore listener teardown errors.
+    }
+    try {
+      target.removeEventListener?.('unhandledrejection', onRejection);
+    } catch {
+      // Ignore listener teardown errors.
+    }
   };
 }
 
@@ -158,12 +195,14 @@ export function observeMemory(): Stop {
   const p = performance as Performance & {
     measureUserAgentSpecificMemory?: () => Promise<{ bytes: number }>;
   };
-  if (!globalThis.crossOriginIsolated || !p.measureUserAgentSpecificMemory) return () => {};
+  if (!globalThis.crossOriginIsolated || typeof p.measureUserAgentSpecificMemory !== 'function') {
+    return () => {};
+  }
   let stopped = false;
   const measure = () => {
     if (stopped) return;
     try {
-      p.measureUserAgentSpecificMemory?.().then(
+      Promise.resolve(p.measureUserAgentSpecificMemory?.()).then(
         (m) => {
           if (!stopped && m && typeof m.bytes === 'number') obs.gauge('mem.ua.bytes', m.bytes);
         },
@@ -174,6 +213,7 @@ export function observeMemory(): Stop {
     }
   };
   const id = setInterval(measure, MEMORY_EVERY_MS);
+  (id as { unref?: () => void }).unref?.();
   return () => {
     stopped = true;
     clearInterval(id);

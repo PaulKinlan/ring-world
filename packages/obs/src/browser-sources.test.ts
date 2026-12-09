@@ -1,7 +1,14 @@
 import type { ObsRecord } from '@arcward/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { observeMemory, observePerformance } from './browser-sources.ts';
+import {
+  observeMemory,
+  observePageErrors,
+  observePerformance,
+  reportData,
+} from './browser-sources.ts';
 import { attachLocal, flushObs, initObs, stopObs } from './recorder.ts';
+import { consoleSink } from './sinks/console.ts';
+import { userTimingSink } from './sinks/user-timing.ts';
 
 type PerfCallback = (list: { getEntries(): PerformanceEntry[] }) => void;
 
@@ -147,5 +154,51 @@ describe('observePerformance loaf events', () => {
       else perf.measureUserAgentSpecificMemory = savedMeasure;
       vi.useRealTimers();
     }
+  });
+
+  it('guards nullish reportData/toJSON throws, nullish observePageErrors target, consoleSink groupEnd & userTimingSink clamping', () => {
+    expect(reportData(null as unknown as Report)).toEqual({});
+    expect(
+      reportData({
+        type: 'deprecation',
+        url: 'https://x.test/',
+        body: {
+          toJSON() {
+            throw new Error('toJSON boom');
+          },
+        },
+      } as unknown as Report),
+    ).toEqual({});
+    expect(() => observePageErrors(null as unknown as EventTarget)()).not.toThrow();
+
+    let groupEnds = 0;
+    const throwingConsole = {
+      error() {},
+      groupCollapsed() {},
+      info() {
+        throw new Error('info boom');
+      },
+      debug() {},
+      groupEnd() {
+        groupEnds++;
+      },
+    } as unknown as Console;
+    const cs = consoleSink('all', throwingConsole);
+    expect(() => cs.write([{ k: 'event', n: 'a', th: 'main', t: 1 }], {} as never)).toThrow();
+    expect(groupEnds).toBe(1);
+
+    const measured: Array<{ start: number; duration: number }> = [];
+    const fakePerf = {
+      timeOrigin: 1000,
+      measure(_name: string, opts: { start: number; duration: number }) {
+        measured.push(opts);
+      },
+      mark() {},
+      clearMeasures() {},
+      clearMarks() {},
+    } as unknown as Performance;
+    const ut = userTimingSink(fakePerf);
+    ut.write([{ k: 'span', n: 'neg', th: 'main', t0: 500, d: -5 }], {} as never);
+    expect(measured).toMatchObject([{ start: 0, duration: 0 }]);
   });
 });

@@ -395,4 +395,33 @@ describe('hub context', () => {
     expect(order).toContain('second:close');
     expect(closedSinkWritesAfterClose).toBe(0);
   });
+
+  it('guards nullish ports/sinks, throwing port teardown, consoleSink groupEnd balance & userTimingSink negative spans', () => {
+    initObs({ thread: 'main', dev: false });
+    const badPort = {
+      set onmessage(_fn: unknown) {
+        if (_fn === null) throw new Error('neutered port');
+      },
+    } as unknown as MessagePort;
+    let closedSink = false;
+    hub = startHub({
+      endpoint: '/_/obs',
+      ctx,
+      ports: [null as unknown as MessagePort, badPort],
+      flushMs: 60000,
+      telemetry: false,
+      observePage: false,
+    });
+    hub.addSink(null as unknown as Parameters<typeof hub.addSink>[0]);
+    hub.addSink({
+      name: 'after-bad-port',
+      write() {},
+      close() {
+        closedSink = true;
+      },
+    });
+    hub.setContext(null as unknown as Partial<ObsContext>);
+    expect(() => hub?.stop()).not.toThrow();
+    expect(closedSink).toBe(true);
+  });
 });

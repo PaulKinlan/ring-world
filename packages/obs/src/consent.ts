@@ -36,6 +36,7 @@ function browserEnv(): ConsentEnv {
 }
 
 function cookieValue(cookie: string): string | undefined {
+  if (typeof cookie !== 'string') return undefined;
   for (const part of cookie.split(';')) {
     const [k, v] = part.trim().split('=');
     if (k === TELEMETRY_COOKIE) return v;
@@ -48,11 +49,13 @@ function cookieValue(cookie: string): string | undefined {
  * link cannot override it); then `?telemetry=on|off`; then the stored setting.
  */
 export function telemetryEnabled(env: ConsentEnv = browserEnv()): boolean {
-  if (env.gpc) return false;
-  const q = new URLSearchParams(env.search).get('telemetry');
+  const safeEnv = env && typeof env === 'object' ? env : browserEnv();
+  if (safeEnv.gpc) return false;
+  const search = typeof safeEnv.search === 'string' ? safeEnv.search : '';
+  const q = new URLSearchParams(search).get('telemetry');
   if (q === 'off') return false;
   if (q === 'on') return true;
-  return cookieValue(env.cookie) !== 'off';
+  return cookieValue(safeEnv.cookie) !== 'off';
 }
 
 /** The cookie string that records the setting. */
@@ -86,6 +89,7 @@ export function setTelemetry(on: boolean): boolean {
  * `startHub`. Returns the URL search string without the parameter.
  */
 export function applyTelemetryQuery(search: string = browserEnv().search): string {
+  if (typeof search !== 'string') return '';
   const params = new URLSearchParams(search);
   const q = params.get('telemetry');
   if (q !== 'off' && q !== 'on') return search;
@@ -123,9 +127,17 @@ export function applyTelemetryQuery(search: string = browserEnv().search): strin
  * @deprecated Send canonical `formatAddress` world links in `ObsContext.address`.
  */
 export function seedAddress(a: { seed: bigint; sector?: string; x?: number; y?: number }): string {
-  let s = `seed:${a.seed.toString(16).padStart(16, '0')}`;
-  if (a.sector) s += `/${a.sector}`;
-  if (a.x !== undefined && a.y !== undefined) {
+  if (!a || typeof a !== 'object') return 'seed:0000000000000000';
+  const rawSeed = typeof a.seed === 'bigint' ? a.seed : 0n;
+  const hex = (rawSeed < 0n ? -rawSeed : rawSeed).toString(16).padStart(16, '0');
+  let s = `seed:${hex}`;
+  if (typeof a.sector === 'string' && a.sector) s += `/${a.sector}`;
+  if (
+    typeof a.x === 'number' &&
+    Number.isFinite(a.x) &&
+    typeof a.y === 'number' &&
+    Number.isFinite(a.y)
+  ) {
     s += `/${Math.round(a.x / 10) * 10},${Math.round(a.y / 10) * 10}`;
   }
   return s;

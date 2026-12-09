@@ -80,7 +80,7 @@ function isPreviewHostname(): boolean {
 }
 
 function stripReplayField(r: ObsRecord): ObsRecord {
-  if ((r.k !== 'error' && r.k !== 'event') || !r.d || !('replay' in r.d)) return r;
+  if (!r || (r.k !== 'error' && r.k !== 'event') || !r.d || !('replay' in r.d)) return r;
   const { replay: _removed, ...rest } = r.d;
   return Object.keys(rest).length > 0 ? { ...r, d: rest } : { ...r, d: undefined };
 }
@@ -94,20 +94,22 @@ function recordTime(r: ObsRecord): number {
  * `2026-12-08-obs-record-semantics`, point 5); only emails and non-address query secrets
  * are removed.
  */
-function safeContext(ctx: ObsContext): ObsContext {
-  return { ...ctx, address: scrubContextAddress(ctx.address) };
+function safeContext(ctx: ObsContext | null | undefined): ObsContext {
+  const base = ctx && typeof ctx === 'object' ? ctx : ({} as ObsContext);
+  return { ...base, address: scrubContextAddress(base.address) };
 }
 
 export function startHub(opts: HubOptions): Hub {
   if (currentThread() !== 'main') throw new Error('startHub runs on the main thread only');
-  const telemetry = opts.telemetry ?? telemetryEnabled();
-  const dev = opts.dev ?? false;
-  const allowCrashReplay = opts.allowCrashReplayUpload ?? (dev || isPreviewHostname());
+  const safeOpts = opts && typeof opts === 'object' ? opts : ({} as HubOptions);
+  const telemetry = safeOpts.telemetry ?? telemetryEnabled();
+  const dev = safeOpts.dev ?? false;
+  const allowCrashReplay = safeOpts.allowCrashReplayUpload ?? (dev || isPreviewHostname());
   let crashReplayProvider: (() => string | undefined) | null = null;
-  let ctx = safeContext(opts.ctx);
+  let ctx = safeContext(safeOpts.ctx);
   const sinks: Sink[] = [consoleSink(dev ? 'all' : 'errors')];
   if (dev) sinks.push(userTimingSink());
-  if (telemetry) sinks.push(networkSink({ endpoint: opts.endpoint, ...opts.network }));
+  if (telemetry) sinks.push(networkSink({ endpoint: safeOpts.endpoint, ...safeOpts.network }));
   const ports: MessagePort[] = [];
   const stops: Array<() => void> = [];
   /**
@@ -118,6 +120,7 @@ export function startHub(opts: HubOptions): Hub {
   const history: Array<{ from: number; ctx: ObsContext }> = [{ from: 0, ctx }];
 
   function ctxAt(t: number): ObsContext {
+    if (!Number.isFinite(t)) return ctx;
     for (let i = history.length - 1; i > 0; i--) {
       const h = history[i];
       if (h && t >= h.from) return h.ctx;
@@ -137,10 +140,12 @@ export function startHub(opts: HubOptions): Hub {
   }
 
   function prepareRecords(records: ObsRecord[]): ObsRecord[] {
+    if (!Array.isArray(records)) return [];
     if (!allowCrashReplay) {
       let stripped: ObsRecord[] | null = null;
       for (let i = 0; i < records.length; i++) {
-        const r = records[i] as ObsRecord;
+        const r = records[i];
+        if (!r) continue;
         const clean = stripReplayField(r);
         if (clean !== r) {
           stripped ??= records.slice();
@@ -154,8 +159,8 @@ export function startHub(opts: HubOptions): Hub {
     let cachedReplay: string | undefined;
     let queried = false;
     for (let i = 0; i < records.length; i++) {
-      const r = records[i] as ObsRecord;
-      if (r.k !== 'error') continue;
+      const r = records[i];
+      if (r?.k !== 'error') continue;
       if (r.d && 'replay' in r.d) continue;
       if (!queried) {
         queried = true;
@@ -176,10 +181,12 @@ export function startHub(opts: HubOptions): Hub {
   }
 
   function receive(incoming: ObsRecord[]): void {
-    if (closed) return;
-    const records = prepareRecords(incoming);
+    if (closed || !Array.isArray(incoming) || incoming.length === 0) return;
+    const cleaned = incoming.filter((r): r is ObsRecord => r != null && typeof r === 'object');
+    if (cleaned.length === 0) return;
+    const records = prepareRecords(cleaned);
     const latest = history[history.length - 1]?.from ?? 0;
-    if (records.every((r) => recordTime(r) >= latest)) {
+    if (records.every((r) => !Number.isFinite(recordTime(r)) || recordTime(r) >= latest)) {
       write(records, ctx);
       return;
     }
@@ -199,10 +206,10 @@ export function startHub(opts: HubOptions): Hub {
   }
 
   function addPort(port: MessagePort): void {
-    if (stopped) return;
+    if (stopped || !port || typeof port !== 'object') return;
     port.onmessage = (ev: MessageEvent) => {
       if (stopped) return;
-      const m = ev.data;
+      const m = ev?.data;
       if (isMessage(m) && m.type === 'obs') receive(m.records);
     };
     ports.push(port);
@@ -228,27 +235,42 @@ export function startHub(opts: HubOptions): Hub {
   let closed = false;
 
   attachLocal(receive);
-  for (const p of opts.ports) addPort(p);
+  if (Array.isArray(safeOpts.ports)) {
+    for (const p of safeOpts.ports) addPort(p);
+  }
 
-  if (opts.observePage ?? true) {
+  if (safeOpts.observePage ?? true) {
     stops.push(observePageErrors(), observeReports(), observePerformance(), observeMemory());
     const onHide = () => flush(true);
     const onVisibility = () => {
-      if (document.visibilityState === 'hidden') flush(true);
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') flush(true);
     };
-    addEventListener('pagehide', onHide);
-    document.addEventListener('visibilitychange', onVisibility);
+    if (typeof addEventListener === 'function') addEventListener('pagehide', onHide);
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', onVisibility);
+    }
     stops.push(() => {
-      removeEventListener('pagehide', onHide);
-      document.removeEventListener('visibilitychange', onVisibility);
+      try {
+        if (typeof removeEventListener === 'function') removeEventListener('pagehide', onHide);
+      } catch {
+        // Ignore teardown listener removal errors.
+      }
+      try {
+        if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+          document.removeEventListener('visibilitychange', onVisibility);
+        }
+      } catch {
+        // Ignore teardown listener removal errors.
+      }
     });
   }
 
   const safeFlushMs =
-    Number.isFinite(opts.flushMs) && opts.flushMs > 0
-      ? Math.min(opts.flushMs, 2_147_483_647)
+    Number.isFinite(safeOpts.flushMs) && safeOpts.flushMs > 0
+      ? Math.min(safeOpts.flushMs, 2_147_483_647)
       : 10_000;
   const timer = setInterval(() => flushNow(false), safeFlushMs);
+  (timer as { unref?: () => void }).unref?.();
   stops.push(() => clearInterval(timer));
   obs.event('obs.start', { telemetry, dev });
 
@@ -258,14 +280,14 @@ export function startHub(opts: HubOptions): Hub {
       return ctx;
     },
     setContext(partial) {
-      if (stopped) return;
+      if (stopped || !partial || typeof partial !== 'object') return;
       flushAll();
       ctx = safeContext({ ...ctx, ...partial });
       history.push({ from: nowEpoch(), ctx });
       if (history.length > CONTEXT_HISTORY) history.shift();
     },
     addSink(sink) {
-      if (stopped) return;
+      if (stopped || !sink || typeof sink !== 'object') return;
       sinks.push(sink);
     },
     removeSink(sink) {
@@ -275,14 +297,20 @@ export function startHub(opts: HubOptions): Hub {
     addPort,
     setCrashReplayProvider(provider) {
       if (stopped) return;
-      crashReplayProvider = allowCrashReplay ? provider : null;
+      crashReplayProvider = allowCrashReplay && typeof provider === 'function' ? provider : null;
     },
     flush,
     stop() {
       if (stopped) return;
       stopped = true;
       crashReplayProvider = null;
-      for (const p of ports) p.onmessage = null;
+      for (const p of ports) {
+        try {
+          p.onmessage = null;
+        } catch {
+          // Ignore neutered/closed port errors during teardown.
+        }
+      }
       ports.length = 0;
       for (const s of stops) {
         try {

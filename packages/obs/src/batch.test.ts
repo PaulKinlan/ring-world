@@ -126,4 +126,26 @@ describe('takeNextBatch', () => {
     const res = takeNextBatch(ctx, spans(3), 10);
     expect(res).toEqual({ body: undefined, consumed: 3, dropped: 3 });
   });
+
+  it('guards non-array records, nullish holes in splitBatches, and non-string utf8Length/msg', () => {
+    expect(utf8Length(null as unknown as string)).toBe(0);
+    expect(takeNextBatch(ctx, null as unknown as ObsRecord[])).toEqual({
+      body: undefined,
+      consumed: 0,
+      dropped: 0,
+    });
+    expect(splitBatches(ctx, null as unknown as ObsRecord[])).toEqual({
+      bodies: [],
+      covers: [],
+      dropped: 0,
+    });
+    const ok: ObsRecord = { k: 'event', n: 'alive', th: 'main', t: 1 };
+    const split = splitBatches(ctx, [
+      null as unknown as ObsRecord,
+      ok,
+      undefined as unknown as ObsRecord,
+    ]);
+    expect(split.bodies).toHaveLength(1);
+    expect(parseBatch(split.bodies[0] ?? '').records).toEqual([ok]);
+  });
 });

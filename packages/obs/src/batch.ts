@@ -3,6 +3,7 @@ import { OBS_MAX_BATCH_BYTES, type ObsBatch, type ObsContext, type ObsRecord } f
 
 /** UTF-8 length of a string without allocating a buffer. */
 export function utf8Length(s: string): number {
+  if (typeof s !== 'string') return 0;
   let n = 0;
   for (let i = 0; i < s.length; i++) {
     const c = s.charCodeAt(i);
@@ -24,9 +25,10 @@ export function utf8Length(s: string): number {
 /** A record too big for any batch on its own loses its bulk rather than being lost. */
 function shrink(r: ObsRecord): ObsRecord {
   if (r.k === 'error') {
-    const out: ObsRecord = { k: 'error', th: r.th, t: r.t, msg: r.msg.slice(0, 500) };
-    if (r.stack) out.stack = r.stack.slice(0, 4000);
-    if (r.src) out.src = r.src;
+    const rawMsg = typeof r.msg === 'string' ? r.msg : '';
+    const out: ObsRecord = { k: 'error', th: r.th, t: r.t, msg: rawMsg.slice(0, 500) };
+    if (typeof r.stack === 'string' && r.stack) out.stack = r.stack.slice(0, 4000);
+    if (typeof r.src === 'string' && r.src) out.src = r.src;
     out.d = { truncated: true };
     return out;
   }
@@ -89,6 +91,9 @@ export function takeNextBatch(
   records: readonly ObsRecord[],
   maxBytes: number = OBS_MAX_BATCH_BYTES,
 ): NextBatchResult {
+  if (!Array.isArray(records)) {
+    return { body: undefined, consumed: 0, dropped: 0 };
+  }
   const { head, tail, base } = batchEnvelope(ctx);
   if (!(base < maxBytes)) {
     return { body: undefined, consumed: records.length, dropped: records.length };
@@ -124,6 +129,9 @@ export function splitBatches(
   records: readonly ObsRecord[],
   maxBytes: number = OBS_MAX_BATCH_BYTES,
 ): SplitResult {
+  if (!Array.isArray(records)) {
+    return { bodies: [], covers: [], dropped: 0 };
+  }
   const { head, tail, base } = batchEnvelope(ctx);
   if (!(base < maxBytes)) {
     return { bodies: [], covers: [], dropped: records.length };
@@ -137,6 +145,7 @@ export function splitBatches(
   let lastCut = 0;
   for (const rec of records) {
     consumed++;
+    if (!rec) continue;
     const fitted = fitRecord(rec, base, maxBytes);
     if (!fitted) {
       dropped++;

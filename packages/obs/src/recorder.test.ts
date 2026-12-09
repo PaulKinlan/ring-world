@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { gpuErrorScope, watchDevice } from './gpu.ts';
 import {
   attachLocal,
+  errorRecord,
   flushAll,
   flushObs,
   initObs,
@@ -325,5 +326,29 @@ describe('recorder with a listener', () => {
     const spans = got.filter((r) => r.k === 'span');
     expect(spans).toHaveLength(1);
     expect(spans[0]?.n).toBe('obs.other');
+  });
+
+  it('handles null-prototype/throwing error objects, nullish initObs, and throwing local deliver cleanly', () => {
+    expect(() => initObs(null as unknown as Parameters<typeof initObs>[0])).not.toThrow();
+
+    const nullProto = Object.create(null) as Record<string, unknown>;
+    nullProto.self = nullProto; // forces JSON.stringify throw -> safeToString fallback
+    const rec = errorRecord(nullProto, undefined, 'main');
+    expect(rec.k).toBe('error');
+    if (rec.k === 'error') expect(rec.msg).toBe('[unprintable error]');
+
+    const throwingErr = new Error('ok');
+    Object.defineProperty(throwingErr, 'message', {
+      get() {
+        throw new Error('getter boom');
+      },
+    });
+    expect(() => errorRecord(throwingErr, undefined, 'main')).not.toThrow();
+
+    initObs({ thread: 'main', dev: false });
+    attachLocal(() => {
+      throw new Error('deliver boom');
+    });
+    expect(() => obs.error(new Error('boom'))).not.toThrow();
   });
 });

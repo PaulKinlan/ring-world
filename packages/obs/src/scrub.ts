@@ -76,6 +76,7 @@ function scrubEmails(s: string): string {
 
 /** Cleans an error message or other free text before it is recorded. */
 export function scrubText(s: string): string {
+  if (typeof s !== 'string') return '';
   let out = scrubEmails(s.replace(QUERY, '?<q>'));
   if (out.length > MAX_MSG) out = `${out.slice(0, MAX_MSG)}…`;
   return out;
@@ -86,6 +87,7 @@ export function scrubText(s: string): string {
  * the script or world path while dropping query secrets.
  */
 export function scrubUrl(url: string): string {
+  if (typeof url !== 'string') return '';
   try {
     const u = new URL(url);
     return scrubText(u.pathname);
@@ -102,6 +104,7 @@ export function scrubUrl(url: string): string {
  * stay valid; network batches already enforce `OBS_MAX_BATCH_BYTES`.
  */
 export function scrubContextAddress(address: string): string {
+  if (typeof address !== 'string') return '';
   let input = address.trim();
   if (input.length === 0) return '';
   const origin = ORIGIN.exec(input);
@@ -138,6 +141,7 @@ function dropQuery(q: string): string {
 
 /** Stack traces keep file, line and world paths; emails and query strings go. */
 export function scrubStack(stack: string): string {
+  if (typeof stack !== 'string') return '';
   return stack
     .split('\n')
     .slice(0, 30)
