@@ -23,12 +23,14 @@ import {
 const PAD_VOICES = 6;
 const MOTIF_SLOTS = 8;
 const PEAK_CEILING = 0.52;
+const SOFT_KNEE = 0.36;
 const SILENCE_THRESHOLD = 1e-5;
 
 function softLimit(x: number): number {
   const ax = Math.abs(x);
-  if (ax <= 0.42) return x;
-  return Math.tanh(x / PEAK_CEILING) * PEAK_CEILING;
+  if (ax <= SOFT_KNEE) return x;
+  const headroom = PEAK_CEILING - SOFT_KNEE;
+  return Math.sign(x) * (SOFT_KNEE + headroom * Math.tanh((ax - SOFT_KNEE) / headroom));
 }
 
 function semiRatio(semis: number): number {

@@ -117,6 +117,7 @@ export function createAmbientMusicController(
   let unlocked = false;
   let stopped = false;
   let workletBooting = false;
+  let workletFailed = false;
   let workletNode: AudioWorkletNode | null = null;
   let outputGain: GainNode | null = null;
   const activeFallbackSources = new Set<AudioBufferSourceNode>();
@@ -159,9 +160,21 @@ export function createAmbientMusicController(
   };
 
   const canUseWorklet = (c: BaseAudioContext): boolean =>
+    !workletFailed &&
     typeof AudioWorkletNode === 'function' &&
     typeof c.audioWorklet?.addModule === 'function' &&
     !isOfflineContext(c);
+
+  const flushPendingBloomToFallback = (c: BaseAudioContext): void => {
+    const queued = pendingMessages.splice(0, pendingMessages.length);
+    for (let i = queued.length - 1; i >= 0; i--) {
+      const m = queued[i];
+      if (m?.type === 'bloom' && isMusicBloomKind(m.kind)) {
+        playFallbackBloom(c, m.kind, (m.opts as MusicBloomOptions | undefined) ?? null);
+        break;
+      }
+    }
+  };
 
   const bootWorklet = (c: BaseAudioContext): void => {
     if (stopped || workletNode || workletBooting || !canUseWorklet(c)) return;
@@ -212,8 +225,10 @@ export function createAmbientMusicController(
           }
         }
       } catch {
-        // Fall back cleanly to offline-rendered AudioBuffer blooms.
+        // Mark worklet permanently failed on this controller and fall back to AudioBuffer blooms.
+        workletFailed = true;
         workletNode = null;
+        flushPendingBloomToFallback(c);
       }
     };
 
@@ -228,6 +243,8 @@ export function createAmbientMusicController(
         url = new URL('./worklet.ts', import.meta.url).href;
       } catch {
         workletBooting = false;
+        workletFailed = true;
+        flushPendingBloomToFallback(c);
         return;
       }
     }
@@ -239,6 +256,10 @@ export function createAmbientMusicController(
       })
       .catch(() => {
         workletBooting = false;
+        workletFailed = true;
+        if (!stopped && audioCtx === c) {
+          flushPendingBloomToFallback(c);
+        }
       });
   };
 

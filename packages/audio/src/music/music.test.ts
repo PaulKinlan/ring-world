@@ -158,6 +158,25 @@ describe('packages/audio/src/music — Ring-seeded generative ambient music (A1b
     const monoBuf = renderMusicBloomToBuffers(profile, 'eclipse', 48_000, 1.5, { mono: true });
     expect(monoBuf.left).toEqual(monoBuf.right);
 
+    // High gain (gain: 2.0) crosses the soft-limiter knee smoothly with zero discontinuities.
+    const loud = renderMusicBloomToBuffers(profile, 'arch-rise', 48_000, 3.0, {
+      gain: 2.0,
+      windIntensity: 0,
+    });
+    let loudPeak = 0;
+    let loudMaxDelta = 0;
+    for (let i = 1; i < loud.left.length; i++) {
+      const cur = loud.left[i] as number;
+      const prev = loud.left[i - 1] as number;
+      const a = Math.abs(cur);
+      if (a > loudPeak) loudPeak = a;
+      const d = Math.abs(cur - prev);
+      if (d > loudMaxDelta) loudMaxDelta = d;
+    }
+    expect(loudPeak).toBeGreaterThan(0.36);
+    expect(loudPeak).toBeLessThanOrEqual(0.52);
+    expect(loudMaxDelta).toBeLessThan(0.05);
+
     // Every bloom kind has a valid guard and WCAG caption.
     for (const kind of MUSIC_BLOOM_KINDS) {
       expect(isMusicBloomKind(kind)).toBe(true);
@@ -292,6 +311,46 @@ describe('packages/audio/src/music — Ring-seeded generative ambient music (A1b
     ownedCtrl.unlock();
     ownedCtrl.stop();
     expect(ownedClose).toHaveBeenCalledTimes(1);
+
+    // 3. When audioWorklet.addModule rejects, controller latches workletFailed and falls back cleanly.
+    const origAWN = (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode;
+    (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode = class FakeAWN {};
+    try {
+      const fbStartSpy = vi.fn();
+      const addModuleSpy = vi.fn(() => Promise.reject(new Error('CSP blocked worklet')));
+      const failCtx = {
+        ...makeFakeCtx(),
+        state: 'running',
+        audioWorklet: { addModule: addModuleSpy },
+        createBufferSource: () => ({
+          buffer: null,
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+          start: fbStartSpy,
+          stop: vi.fn(),
+          onended: null,
+        }),
+      } as unknown as AudioContext;
+      const fbCtrl = createAmbientMusicController(failCtx, { bloomCooldownMs: 0 });
+      fbCtrl.unlock();
+      expect(fbCtrl.triggerBloom('dawn')).toBe(true);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(addModuleSpy).toHaveBeenCalledTimes(1);
+      expect(fbStartSpy).toHaveBeenCalledTimes(1);
+
+      // Subsequent blooms bypass addModule and play directly via AudioBuffer fallback.
+      expect(fbCtrl.triggerBloom('overlook')).toBe(true);
+      expect(addModuleSpy).toHaveBeenCalledTimes(1);
+      expect(fbStartSpy).toHaveBeenCalledTimes(2);
+      fbCtrl.stop();
+    } finally {
+      if (origAWN === undefined) {
+        delete (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode;
+      } else {
+        (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode = origAWN;
+      }
+    }
   });
 });
 
