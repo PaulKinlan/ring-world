@@ -1405,18 +1405,42 @@ export class TreePass implements RenderPass {
     if (!opaqueP || !fadeP || !impostorP) return;
 
     // 2. Scene render pass: front-to-back by band (full mesh -> simplified mesh -> impostors).
-    this.#color.view = ctx.colorView;
-    let desc: GPURenderPassDescriptor;
-    if (useEqual) {
-      this.#depthReadOnly.view = ctx.depthView;
-      desc = this.#passDescReadOnly;
+    // When prepass already ran `#prepareCull` (`reused === true`, so no compute pass flushed
+    // `ctx.encoder` during `encode`), coalesce directly into `ctx.sharedColorPass` (#1170).
+    const shared = ctx.sharedColorPass;
+    if (reused && useEqual && shared?.hasDepth) {
+      const fbW = Number.isFinite(ctx.width) ? Math.floor(ctx.width) : 0;
+      const fbH = Number.isFinite(ctx.height) ? Math.floor(ctx.height) : 0;
+      if (fbW > 0 && fbH > 0) {
+        if (typeof shared.encoder.setViewport === 'function') {
+          shared.encoder.setViewport(0, 0, fbW, fbH, 0, 1);
+        }
+        if (typeof shared.encoder.setScissorRect === 'function') {
+          shared.encoder.setScissorRect(0, 0, fbW, fbH);
+        }
+      }
+      this.#recordDraws(shared.encoder, opaqueP, fadeP, impostorP);
     } else {
-      this.#depth.view = ctx.depthView;
-      desc = this.#passDesc;
+      this.#color.view = ctx.colorView;
+      let desc: GPURenderPassDescriptor;
+      if (useEqual) {
+        this.#depthReadOnly.view = ctx.depthView;
+        desc = this.#passDescReadOnly;
+      } else {
+        this.#depth.view = ctx.depthView;
+        desc = this.#passDesc;
+      }
+      const rpass = ctx.encoder.beginRenderPass(desc);
+      try {
+        this.#recordDraws(rpass, opaqueP, fadeP, impostorP);
+      } finally {
+        rpass.end();
+        const none = undefined as unknown as GPUTextureView;
+        this.#color.view = none;
+        this.#depth.view = none;
+        this.#depthReadOnly.view = none;
+      }
     }
-    const rpass = ctx.encoder.beginRenderPass(desc);
-    this.#recordDraws(rpass, opaqueP, fadeP, impostorP);
-    rpass.end();
     this.#lastEncodeCpuMs = reused
       ? this.#lastEncodeCpuMs + (performance.now() - t0)
       : performance.now() - t0;
