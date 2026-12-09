@@ -2,9 +2,15 @@
 // hygiene in `apps/web/src/shared-edits/{boot.ts,types.ts}`.
 import { describe, expect, it } from 'vitest';
 import type { App } from '../app.ts';
-import { attachSharedEdits } from './boot.ts';
+import { attachSharedEdits, SHARED_EDITS_HUD_CSS } from './boot.ts';
+import { createSharedEditsClient } from './client.ts';
 import {
+  classifySharedEditAuthor,
+  filterSharedEditEntries,
+  isPosOnOneillWindowStrip,
   isSharedEditsCleanViewActive,
+  resolveOptionBStripCount,
+  type SharedEditOverlayEntry,
   shouldHandleSharedEditsEscape,
   shouldToggleSharedEditsHud,
 } from './types.ts';
@@ -297,5 +303,145 @@ describe('shared-edits HUD hotkey, Escape, ARIA modal & Clean View guards (#2654
     expect(dom.pillFocused).toBe(true);
 
     ctrl.stop();
+  });
+
+  it('classifies AI Agent vs Explorer attribution, filters newest-first, enforces Option B even/odd window-strip placement guard, and preserves #2605 CSS', () => {
+    // Author classification
+    expect(classifySharedEditAuthor('agent:claude:scout', 'agent')).toEqual({
+      kind: 'agent',
+      badgeLabel: 'AI Agent',
+      displayAuthor: 'claude/scout',
+    });
+    expect(classifySharedEditAuthor('agent:codex:builder')).toEqual({
+      kind: 'agent',
+      badgeLabel: 'AI Agent',
+      displayAuthor: 'codex/builder',
+    });
+    expect(classifySharedEditAuthor('explorer-local', 'human')).toEqual({
+      kind: 'human',
+      badgeLabel: 'Explorer',
+      displayAuthor: 'explorer-local',
+    });
+
+    // Filter + newest-first ordering
+    const sampleOps: SharedEditOverlayEntry[] = [
+      {
+        chunk: { chunkX: 0, chunkY: 0, chunkZ: 0 },
+        rs: 0,
+        ru: 0,
+        kind: 'build',
+        action: 'place',
+        entityId: 'human-1',
+        clientOpId: 'op-1',
+        authorId: 'explorer-local',
+        authorKind: 'human',
+        simTimeS: 1,
+        payload: {},
+        state: 'confirmed',
+        seq: 1,
+        createdAt: 100,
+      },
+      {
+        chunk: { chunkX: 0, chunkY: 0, chunkZ: 0 },
+        rs: 0,
+        ru: 0,
+        kind: 'build',
+        action: 'place',
+        entityId: 'beacon-1',
+        clientOpId: 'op-2',
+        authorId: 'agent:claude:scout',
+        authorKind: 'agent',
+        simTimeS: 2,
+        payload: {},
+        state: 'confirmed',
+        seq: 2,
+        createdAt: 200,
+      },
+    ];
+    expect(filterSharedEditEntries(sampleOps, 'all').map((e) => e.entityId)).toEqual([
+      'beacon-1',
+      'human-1',
+    ]);
+    expect(filterSharedEditEntries(sampleOps, 'agent').map((e) => e.entityId)).toEqual([
+      'beacon-1',
+    ]);
+    expect(filterSharedEditEntries(sampleOps, 'human').map((e) => e.entityId)).toEqual(['human-1']);
+
+    // Option B strip count & wrap-safe window-strip math (even bands=6 AND odd bands=3)
+    expect(resolveOptionBStripCount({ ends: 'rim', bands: 6 })).toBe(0);
+    expect(resolveOptionBStripCount({ ends: 'caps', bands: 1 })).toBe(0);
+    expect(resolveOptionBStripCount({ ends: 'caps', bands: 6 })).toBe(6);
+    expect(resolveOptionBStripCount({ ends: 'caps', bands: 3 })).toBe(6);
+
+    const specEven = { ends: 'caps' as const, bands: 6, circumferenceM: 20_480 };
+    const specOdd = { ends: 'caps' as const, bands: 3, circumferenceM: 20_480 };
+    expect(isPosOnOneillWindowStrip({ ts0: 0, s: 1_000, u: 0, h: 5 }, specEven)).toEqual({
+      onWindow: false,
+      stripIndex: 1,
+      pairCount: 3,
+    });
+    expect(isPosOnOneillWindowStrip({ ts0: 0, s: 4_500, u: 0, h: 5 }, specEven)).toEqual({
+      onWindow: true,
+      stripIndex: 1,
+      pairCount: 3,
+    });
+    expect(isPosOnOneillWindowStrip({ ts0: 0, s: 4_500, u: 0, h: 5 }, specOdd)).toEqual({
+      onWindow: true,
+      stripIndex: 1,
+      pairCount: 3,
+    });
+    expect(isPosOnOneillWindowStrip({ ts0: 0, s: -1_000, u: 0, h: 5 }, specEven)).toEqual({
+      onWindow: true,
+      stripIndex: 3,
+      pairCount: 3,
+    });
+
+    // SharedEditsClient blocks dig/place on Option B glass window strip & permits solid land strip
+    const client = createSharedEditsClient({
+      ringKey: 'island-three',
+      circumferenceM: 20_480,
+      ends: 'caps',
+      bands: 6,
+      sharedMode: false,
+      doc: null,
+      win: null,
+    });
+    const blocked = client.submitEdit({
+      kind: 'build',
+      action: 'place',
+      entityId: 'glass-beacon',
+      payload: {
+        pos: { ts0: 0, s: 4_500, u: 0, h: 5 },
+        partKind: 'beacon-mount',
+        material: 'alloy',
+        yawDeg: 0,
+      },
+    });
+    expect(blocked.ok).toBe(false);
+    expect(client.status().lastNotice).toContain('Window Strip 1/3');
+    expect(client.activeOps()).toHaveLength(0);
+
+    const allowed = client.submitEdit({
+      kind: 'build',
+      action: 'place',
+      entityId: 'land-beacon',
+      payload: {
+        pos: { ts0: 0, s: 1_000, u: 0, h: 5 },
+        partKind: 'beacon-mount',
+        material: 'alloy',
+        yawDeg: 0,
+      },
+    });
+    expect(allowed.ok).toBe(true);
+    expect(client.activeOps()).toHaveLength(1);
+    client.stop();
+
+    // Preserves #2605 exact trigger placement & #5106 CSS compliance
+    expect(SHARED_EDITS_HUD_CSS).toContain('top: 60px;');
+    expect(SHARED_EDITS_HUD_CSS).toContain('left: 50%;');
+    expect(SHARED_EDITS_HUD_CSS).toContain('transform: translateX(-50%);');
+    expect(SHARED_EDITS_HUD_CSS).not.toMatch(/\.aw-ui\s*\[hidden\]/);
+    expect(SHARED_EDITS_HUD_CSS).toContain('body:has(.aw-ui.aw-clean)');
+    expect(SHARED_EDITS_HUD_CSS).toContain('forced-colors: active');
   });
 });

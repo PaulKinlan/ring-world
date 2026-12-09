@@ -11,6 +11,7 @@ import {
   type CanonicalSharedEditOp,
   chunkAndRegionForPos,
   chunkKey,
+  isPosOnOneillWindowStrip,
   SHARED_EDITS_ENDPOINT_PREFIX,
   type SharedEditChunkCoord,
   type SharedEditDeltaEventDetail,
@@ -30,6 +31,8 @@ export interface SharedEditsClientOptions {
   readonly origin?: string;
   readonly ringKey?: string;
   readonly circumferenceM?: number;
+  readonly ends?: 'rim' | 'caps';
+  readonly bands?: number;
   readonly authorId?: string;
   /** True on `/w/<ring>` shared worlds; false enforces strict `/r/` zero-network silence. */
   readonly sharedMode?: boolean;
@@ -160,6 +163,8 @@ export class SharedEditsClient {
 
   #ringKey: string;
   #circumferenceM: number;
+  #ends: 'rim' | 'caps';
+  #bands: number;
   #authorId: string;
   #sharedMode: boolean;
   #hideAgents: boolean;
@@ -210,6 +215,11 @@ export class SharedEditsClient {
       opts.circumferenceM > 0
         ? opts.circumferenceM
         : 262_144;
+    this.#ends = opts.ends === 'caps' ? 'caps' : 'rim';
+    this.#bands =
+      typeof opts.bands === 'number' && Number.isFinite(opts.bands) && opts.bands >= 1
+        ? Math.floor(opts.bands)
+        : 1;
     this.#authorId =
       typeof opts.authorId === 'string' && opts.authorId.trim().length > 0
         ? opts.authorId.trim()
@@ -291,7 +301,12 @@ export class SharedEditsClient {
     };
   }
 
-  setRing(ringKey: string, circumferenceM: number, sharedMode?: boolean): void {
+  setRing(
+    ringKey: string,
+    circumferenceM: number,
+    sharedMode?: boolean,
+    habitat?: { readonly ends?: 'rim' | 'caps'; readonly bands?: number },
+  ): void {
     if (this.#stopped) return;
     const nextKey = typeof ringKey === 'string' ? ringKey.trim().toLowerCase() : '';
     const nextCirc =
@@ -303,6 +318,13 @@ export class SharedEditsClient {
     this.#ringKey = nextKey;
     this.#circumferenceM = nextCirc;
     this.#sharedMode = nextShared;
+    if (habitat) {
+      this.#ends = habitat.ends === 'caps' ? 'caps' : 'rim';
+      this.#bands =
+        typeof habitat.bands === 'number' && Number.isFinite(habitat.bands) && habitat.bands >= 1
+          ? Math.floor(habitat.bands)
+          : 1;
+    }
     if (changed) {
       this.#optimistic.clear();
       this.#confirmed.clear();
@@ -370,6 +392,19 @@ export class SharedEditsClient {
     }
 
     const op: CanonicalSharedEditOp = validated.value;
+    if ('pos' in op.payload && op.payload.pos) {
+      const stripCheck = isPosOnOneillWindowStrip(op.payload.pos, {
+        ends: this.#ends,
+        bands: this.#bands,
+        circumferenceM: this.#circumferenceM,
+      });
+      if (stripCheck.onWindow) {
+        const msg = `Blocked: O'Neill glass Window Strip ${stripCheck.stripIndex}/${stripCheck.pairCount} — move onto a solid Land Strip to dig or place structures.`;
+        this.#lastNotice = msg;
+        this.#emitStatus();
+        return { ok: false, error: msg };
+      }
+    }
     const existing = this.#optimistic.get(op.clientOpId) ?? this.#confirmed.get(op.clientOpId);
     if (existing) {
       return { ok: true, entry: existing, queuedForNetwork: false };
