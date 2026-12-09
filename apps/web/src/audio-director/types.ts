@@ -15,7 +15,12 @@ import {
   type BiomeAmbienceHandle,
   type BiomeAmbienceSample,
   type BiomeAmbienceTargets,
+  CYLINDER_RESONANCE_VACUUM_DENSITY,
+  type CylinderResonanceHandle,
+  type CylinderResonanceSample,
+  type CylinderResonanceTargets,
   computeBiomeAmbienceTargets,
+  computeCylinderResonanceTargets,
   computeWaterAcousticsTargets,
   type HabitatAcousticsHandle,
   type HabitatBiomeKind,
@@ -74,6 +79,9 @@ export const AUDIO_DIRECTOR_BEACON_CELL_M = 600;
 
 /** Default base gain for `water-acoustics` (submerged hydrophone, wave-lap & cascade bed). */
 export const AUDIO_DIRECTOR_WATER_BASE_GAIN = 0.72;
+
+/** Default base gain for `cylinder-resonance` (O'Neill Coriolis hull bed, Option B glass shimmer & axial cavern air). */
+export const AUDIO_DIRECTOR_CYLINDER_BASE_GAIN = 0.68;
 
 /** Minimum cooldown (ms) between automatic coupled-storm thunder claps. */
 export const AUDIO_DIRECTOR_THUNDER_COOLDOWN_MS = 12_000;
@@ -161,6 +169,19 @@ export interface AudioDirectorWaterStatus {
   readonly airDensity: number;
 }
 
+/** Live status snapshot for the `cylinder-resonance` AudioWorklet bridge. */
+export interface AudioDirectorCylinderStatus {
+  readonly active: boolean;
+  readonly coriolisBed: number;
+  readonly coriolisBaseHz: number;
+  readonly landDampTone: number;
+  readonly windowShimmer: number;
+  readonly axialCavernAir: number;
+  readonly inOptionBWindow: boolean;
+  readonly axialRatio: number;
+  readonly airDensity: number;
+}
+
 /** Read-only status snapshot exposed on `AudioDirectorController.getStatus()` and status events. */
 export interface AudioDirectorStatus {
   readonly active: boolean;
@@ -180,6 +201,7 @@ export interface AudioDirectorStatus {
   readonly biome: AudioDirectorBiomeStatus;
   readonly beacons: AudioDirectorBeaconStatus;
   readonly water: AudioDirectorWaterStatus;
+  readonly cylinder: AudioDirectorCylinderStatus;
 }
 
 /** Public handle returned by `attachAudioDirector()` and registered on `window.__arcwardAudioDirector`. */
@@ -192,6 +214,7 @@ export interface AudioDirectorController {
   readonly biome: BiomeAmbienceHandle | null;
   readonly beacons: BeaconChimesHandle | null;
   readonly water: WaterAcousticsHandle | null;
+  readonly cylinder: CylinderResonanceHandle | null;
   readonly muted: boolean;
   readonly unlocked: boolean;
   getStatus(): AudioDirectorStatus;
@@ -867,6 +890,91 @@ export function resolveAudioDirectorWaterStatus(
     waveLap: t.waveLap,
     cascadeHiss: t.cascadeHiss,
     inOptionBWindow: sample.inOptionBWindow,
+    airDensity: sample.airDensity,
+  };
+}
+
+export interface BuildCylinderResonanceInput {
+  readonly spec: RingSpec | null | undefined;
+  readonly pos: RingPos | null | undefined;
+  readonly altitudeM: number;
+  readonly gain: number;
+  readonly reducedMotion: boolean;
+  readonly monoAudio: boolean;
+}
+
+/**
+ * Maps live RingSpec, wrap-safe circumferential `sNorm`, Option B strip state (even `6` & odd `3`
+ * bands normalized to `3L+3W`), altitude, atmosphere density, and a11y mix into a
+ * `CylinderResonanceSample` (exact silent skip on open `'rim'` rings, airless vacuum, or wrecked hulks).
+ */
+export function buildCylinderResonanceSample(
+  input: BuildCylinderResonanceInput,
+): CylinderResonanceSample {
+  const spec = input.spec;
+  const ends: 'rim' | 'caps' = spec?.ends === 'caps' ? 'caps' : 'rim';
+  const radiusM =
+    typeof spec?.radiusM === 'number' && Number.isFinite(spec.radiusM) && spec.radiusM > 0
+      ? spec.radiusM
+      : 3_200;
+  const gravityG =
+    typeof spec?.gravityG === 'number' && Number.isFinite(spec.gravityG) && spec.gravityG >= 0
+      ? Math.min(4, spec.gravityG)
+      : 1;
+  const bands =
+    typeof spec?.bands === 'number' && Number.isFinite(spec.bands) && spec.bands >= 0
+      ? Math.min(24, Math.floor(spec.bands))
+      : 0;
+  const circ =
+    typeof spec?.circumferenceM === 'number' &&
+    Number.isFinite(spec.circumferenceM) &&
+    spec.circumferenceM > 0
+      ? spec.circumferenceM
+      : 0;
+  const rawS = input.pos ? absS(input.pos) : 0;
+  const sNorm = circ > 0 && Number.isFinite(rawS) ? (((rawS % circ) + circ) % circ) / circ : 0;
+  const rawDensity = spec?.atmosphere?.density;
+  const airDensity =
+    typeof rawDensity === 'number' && Number.isFinite(rawDensity)
+      ? Math.max(0, Math.min(4, rawDensity))
+      : 1;
+  const safeAirDensity = airDensity <= CYLINDER_RESONANCE_VACUUM_DENSITY ? 0 : airDensity;
+  const inOptionBWindow = isPoseInOptionBWindow(spec, input.pos);
+  const altitudeM = Number.isFinite(input.altitudeM) ? Math.max(0, input.altitudeM) : 2;
+
+  return {
+    ends,
+    radiusM,
+    gravityG,
+    bands,
+    sNorm,
+    inOptionBWindow,
+    altitudeM,
+    airDensity: safeAirDensity,
+    wrecked: spec?.condition === 'wrecked',
+    gain: Number.isFinite(input.gain) ? Math.max(0, Math.min(2, input.gain)) : 0,
+    reducedMotion: Boolean(input.reducedMotion),
+    monoAudio: Boolean(input.monoAudio),
+    seed: ringSpecSeedUint32(spec, 0x3c6e_f372),
+  };
+}
+
+/** Resolves live `AudioDirectorCylinderStatus` from a `CylinderResonanceSample` and active flag. */
+export function resolveAudioDirectorCylinderStatus(
+  active: boolean,
+  sample: Readonly<CylinderResonanceSample>,
+  precomputed?: Readonly<CylinderResonanceTargets> | null,
+): AudioDirectorCylinderStatus {
+  const t = precomputed ?? computeCylinderResonanceTargets(sample);
+  return {
+    active,
+    coriolisBed: t.coriolisBed,
+    coriolisBaseHz: t.coriolisBaseHz,
+    landDampTone: t.landDampTone,
+    windowShimmer: t.windowShimmer,
+    axialCavernAir: t.axialCavernAir,
+    inOptionBWindow: t.inOptionBWindow,
+    axialRatio: t.axialRatio,
     airDensity: sample.airDensity,
   };
 }
