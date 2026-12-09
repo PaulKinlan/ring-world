@@ -8,6 +8,7 @@ import {
   getClimateKernelWasmModule,
   isClimateWasmAvailable,
   setClimateWasmDisabledForTest,
+  trySampleClimateWasm,
 } from './index.ts';
 
 describe('worldgen/climate WAT/WASM kernel (#1479)', () => {
@@ -141,5 +142,30 @@ describe('worldgen/climate WAT/WASM kernel (#1479)', () => {
     expect(mGridW.normalisedMs).toBeLessThan(50);
     // Real climateInto per-sample WASM budget: < 200 ns; 10x CI cap 2000 ns (AGENTS.md Rule 9)
     expect(nsW).toBeLessThan(2000);
+  });
+
+  it('rejects non-Float32Array heightM/rain buffers cleanly in trySampleClimateWasm', () => {
+    const { spec } = ringSpecFromName('climate-bad-buf', presets.small);
+    const g = ringClimate(ringContext(spec));
+    const sample = createClimateSample();
+
+    expect(
+      trySampleClimateWasm(
+        { ...g, heightM: new Array(g.heightM.length).fill(0) as unknown as Float32Array },
+        0,
+        0.5,
+        0,
+        sample,
+      ),
+    ).toBe(false);
+    expect(
+      trySampleClimateWasm(
+        { ...g, rain: new Float64Array(g.rain.length) as unknown as Float32Array },
+        0,
+        0.5,
+        0,
+        sample,
+      ),
+    ).toBe(false);
   });
 });

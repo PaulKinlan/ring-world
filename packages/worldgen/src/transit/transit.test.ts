@@ -15,6 +15,7 @@ import {
 } from '../index.ts';
 import { FOUNDATION_SHELL_MARGIN_M, foundationHeightAt } from '../volume/foundation.ts';
 import { parseStationId, ringPosAbsS, ringPosFromAbs, transitSegmentState } from './lattice.ts';
+import { setForceTransitTsFallback } from './wasm/runtime.ts';
 
 function ctxFor(
   seedName: string,
@@ -488,5 +489,40 @@ describe('@arcward/worldgen transit topology', () => {
     const nanLayout = getTransitLayout(nanPeriodCtx);
     expect(Number.isInteger(nanLayout.cellsS) && nanLayout.cellsS >= 8).toBe(true);
     expect(Number.isFinite(nanLayout.cellSpanS) && nanLayout.cellSpanS > 0).toBe(true);
+
+    // Extreme-circumference (1e155 / 1e299) falls back cleanly to TS safeHypot without WASM Infinity overflow.
+    for (const extremeScale of [1e155, 1e299] as const) {
+      const extremeCtx = {
+        ...ctx,
+        halfWidthM: extremeScale * 0.01,
+        spec: {
+          ...ctx.spec,
+          circumferenceM: extremeScale,
+          radiusM: extremeScale / (2 * Math.PI),
+          widthM: extremeScale * 0.02,
+        },
+      };
+      const layout = getTransitLayout(extremeCtx);
+      const fromId = `st:0:${layout.cellU[0]}`;
+      const toId = `st:${Math.min(3, layout.cellsS - 1)}:${layout.cellU[layout.rowCount - 1]}`;
+
+      try {
+        setForceTransitTsFallback(false);
+        const wasmRoute = findTransitRoute(extremeCtx, fromId, toId);
+        setForceTransitTsFallback(true);
+        const tsRoute = findTransitRoute(extremeCtx, fromId, toId);
+
+        expect(wasmRoute).not.toBeNull();
+        expect(tsRoute).not.toBeNull();
+        if (wasmRoute && tsRoute) {
+          expect(Number.isFinite(wasmRoute.distanceM)).toBe(true);
+          expect(wasmRoute.distanceM).toBe(tsRoute.distanceM);
+          expect(wasmRoute.hops.length).toBe(tsRoute.hops.length);
+          expect(wasmRoute.stationIds).toEqual(tsRoute.stationIds);
+        }
+      } finally {
+        setForceTransitTsFallback(false);
+      }
+    }
   });
 });
