@@ -38,11 +38,15 @@ struct MonoVOut {
   @builtin(position) clipPos: vec4<f32>,
   @location(0) worldNormal: vec3<f32>,
   @location(1) camRelPos: vec3<f32>,
-  @location(2) baseAlbedo: vec3<f32>,
-  @location(3) glowColor: vec3<f32>,
-  // x: roughness, y: patina [0..1], z: accent, w: pulseEnvelope * activation
-  @location(4) matData: vec4<f32>,
+  @location(2) @interpolate(flat) albedo: vec3<f32>,
+  @location(3) @interpolate(flat) emissive: vec3<f32>,
+  // x: specPow, y: specScale
+  @location(4) @interpolate(flat) specParams: vec2<f32>,
 };
+
+// Pipeline specialization flags set by EchoStonesPass (keeps f32 path identical with zero shader variants).
+override ECHO_AMBIENT_SAMPLE: bool = true;
+override ECHO_REDUCED_MOTION: bool = false;
 
 // Clip position outside the view volume (x > w): every triangle of a culled instance is rejected before rasterization.
 const ECHO_CULLED_CLIP: vec4<f32> = vec4<f32>(2.0, 2.0, 2.0, 1.0);
@@ -113,23 +117,37 @@ fn vsMonolith(in: MonoVIn, @builtin(instance_index) instIdx: u32) -> MonoVOut {
   );
 
   let motionScale = clamp(echoParams.config.w, 0.0, 1.0);
-  let animTime = select(0.25, echoParams.config.z, motionScale > 0.5);
+  let animTime = select(
+    select(0.25, echoParams.config.z, motionScale > 0.5),
+    0.25,
+    ECHO_REDUCED_MOTION,
+  );
   let phase = fract(animTime * inst.pulseInfo.y + inst.pulseInfo.z);
   let wave = 0.55 + 0.45 * sin(phase * 6.2831853);
   let act = clamp(inst.glowColorAct.w, 0.0, 1.0);
+
+  let rough = clamp(in.normRough.w, 0.15, 0.95);
+  let patina = clamp(inst.upAndPatina.w, 0.0, 1.0);
+  let accent = in.posAccent.w;
+  let brassColor = mix(vec3<f32>(0.54, 0.40, 0.18), vec3<f32>(0.24, 0.30, 0.22), patina);
+  let baseAlbedo = inst.baseColorDist.rgb;
+  let crystalDark = baseAlbedo * 0.65;
+  let isCollar = step(0.35, accent) * (1.0 - step(0.8, accent));
+  let isCrystal = step(0.8, accent);
+  var albedo = baseAlbedo * (1.0 - patina * 0.26);
+  albedo = mix(albedo, brassColor, isCollar);
+  albedo = mix(albedo, crystalDark, isCrystal);
+  let pulseMul = (0.32 + 0.68 * act) * wave;
+  let emissive = inst.glowColorAct.rgb * (isCrystal * pulseMul * (1.0 - 0.38 * patina) * 1.45);
+  let oneMinusRough = 1.0 - rough;
 
   var out: MonoVOut;
   out.clipPos = frame.viewProj * vec4<f32>(camRelPos, 1.0);
   out.worldNormal = worldNormal;
   out.camRelPos = camRelPos;
-  out.baseAlbedo = inst.baseColorDist.rgb;
-  out.glowColor = inst.glowColorAct.rgb;
-  out.matData = vec4<f32>(
-    clamp(in.normRough.w, 0.15, 0.95),
-    clamp(inst.upAndPatina.w, 0.0, 1.0),
-    in.posAccent.w,
-    (0.32 + 0.68 * act) * wave,
-  );
+  out.albedo = albedo;
+  out.emissive = emissive;
+  out.specParams = vec2<f32>(mix(6.0, 56.0, oneMinusRough), oneMinusRough * 0.35);
   return out;
 }
 
@@ -142,9 +160,6 @@ fn fsMonolith(in: MonoVOut) -> @location(0) vec4<f32> {
     nLen2 > 1e-8,
   );
   let distSq = dot(in.camRelPos, in.camRelPos);
-  let invDist = inverseSqrt(max(distSq, 1e-8));
-  let distM = distSq * invDist;
-  let V = -in.camRelPos * invDist;
 
   let sunLen2 = dot(frame.sunDir.xyz, frame.sunDir.xyz);
   let L = select(
@@ -156,37 +171,28 @@ fn fsMonolith(in: MonoVOut) -> @location(0) vec4<f32> {
   let sunCol = frame.sunColor.rgb;
 
   var ao = 1.0;
-  if (distM < 180.0) {
+  if (ECHO_AMBIENT_SAMPLE && distSq < 32400.0) {
+    let distM = sqrt(distSq);
     let hasInternal = frame.internalSize.x > 0.5 && frame.internalSize.y > 0.5;
     let invSize = select(frame.viewport.zw, frame.internalSize.zw, hasInternal);
     let screenUv = in.clipPos.xy * invSize;
     ao = ambientAt(screenUv, 1.0, distM);
   }
 
-  let patina = in.matData.y;
-  let accent = in.matData.z;
-  let brassColor = mix(vec3<f32>(0.54, 0.40, 0.18), vec3<f32>(0.24, 0.30, 0.22), patina);
-  let crystalDark = in.baseAlbedo * 0.65;
-  let isCollar = step(0.35, accent) * (1.0 - step(0.8, accent));
-  let isCrystal = step(0.8, accent);
-
-  var albedo = in.baseAlbedo * (1.0 - patina * 0.26);
-  albedo = mix(albedo, brassColor, isCollar);
-  albedo = mix(albedo, crystalDark, isCrystal);
-
+  let albedo = in.albedo;
   let ndotl = max(dot(N, L), 0.0);
   var direct = vec3<f32>(0.0);
   var specAmt = 0.0;
   if (ndotl > 0.0 && sunVis > 1e-5) {
     let sh = shadowAt(in.camRelPos, N);
     direct = albedo * sunCol * (ndotl * 1.85 * sunVis * sh);
+    let V = -in.camRelPos * inverseSqrt(max(distSq, 1e-8));
     let hv = L + V;
     let hvLen2 = dot(hv, hv);
     let H = select(N, hv * inverseSqrt(max(hvLen2, 1e-8)), hvLen2 > 1e-8);
     let ndoth = max(dot(N, H), 1e-4);
-    let rough = in.matData.x;
-    let specPow = mix(6.0, 56.0, 1.0 - rough);
-    specAmt = pow(ndoth, specPow) * (1.0 - rough) * 0.35 * sunVis * sh;
+    let specPow = in.specParams.x;
+    specAmt = pow(ndoth, specPow) * in.specParams.y * sunVis * sh;
   }
 
   let upFactor = 0.5 + 0.5 * N.z;
@@ -194,19 +200,16 @@ fn fsMonolith(in: MonoVOut) -> @location(0) vec4<f32> {
   let groundBounce = vec3<f32>(0.06, 0.055, 0.045) * (0.3 + 0.7 * sunVis);
   let hemi = mix(groundBounce, skyCol, upFactor);
 
-  let emissiveStrength = isCrystal * in.matData.w * (1.0 - 0.38 * patina);
-  let emissive = in.glowColor * emissiveStrength * 1.45;
-
-  let color = albedo * hemi * ao + direct + sunCol * specAmt + emissive;
+  let color = albedo * hemi * ao + direct + sunCol * specAmt + in.emissive;
   return vec4<f32>(max(color, vec3<f32>(0.0)), 1.0);
 }
 
 struct RingVOut {
   @builtin(position) clipPos: vec4<f32>,
   @location(0) localUv: vec2<f32>,
-  @location(1) glowColor: vec3<f32>,
-  // x: phase [0..1], y: activation [0..1], z: patina [0..1], w: distFade [0..1]
-  @location(2) ringParams: vec4<f32>,
+  @location(1) @interpolate(flat) preGlow: vec3<f32>,
+  // x: p1, y: p2, z: band1Scale, w: band2Scale
+  @location(2) @interpolate(flat) ringParams: vec4<f32>,
 };
 
 @vertex
@@ -246,42 +249,43 @@ fn vsPulseRing(
   let camRelPos = cylinderCamRelPos(worldDs, worldDu, worldH, frame.cameraRing.z, frame.ring.x);
 
   let motionScale = clamp(echoParams.config.w, 0.0, 1.0);
-  let animTime = select(0.25, echoParams.config.z, motionScale > 0.5);
+  let animTime = select(
+    select(0.25, echoParams.config.z, motionScale > 0.5),
+    0.25,
+    ECHO_REDUCED_MOTION,
+  );
   let phase = fract(animTime * inst.pulseInfo.y + inst.pulseInfo.z);
+  let p1 = mix(0.24, 0.92, phase);
+  let p2 = mix(0.24, 0.92, fract(phase + 0.5));
+  let band1Scale = 1.0 - smoothstep(0.55, 0.96, p1);
+  let band2Scale = 0.72 * (1.0 - smoothstep(0.55, 0.96, p2));
+  let actBoost = 0.35 + 0.95 * clamp(inst.glowColorAct.w, 0.0, 1.0);
+  let patinaFade = 1.0 - 0.40 * clamp(inst.upAndPatina.w, 0.0, 1.0);
+  let glowScale = actBoost * patinaFade * distFade;
 
   var out: RingVOut;
   out.clipPos = frame.viewProj * vec4<f32>(camRelPos, 1.0);
   out.localUv = uv;
-  out.glowColor = inst.glowColorAct.rgb;
-  out.ringParams = vec4<f32>(
-    phase,
-    clamp(inst.glowColorAct.w, 0.0, 1.0),
-    clamp(inst.upAndPatina.w, 0.0, 1.0),
-    distFade,
-  );
+  out.preGlow = max(inst.glowColorAct.rgb * glowScale, vec3<f32>(0.0));
+  out.ringParams = vec4<f32>(p1, p2, band1Scale, band2Scale);
   return out;
 }
 
 @fragment
 fn fsPulseRing(in: RingVOut) -> @location(0) vec4<f32> {
-  let r = length(in.localUv);
-  if (r >= 1.0 || in.ringParams.w <= 0.01) {
+  let r2 = dot(in.localUv, in.localUv);
+  if (r2 >= 1.0) {
     return vec4<f32>(0.0);
   }
 
-  let p1 = mix(0.24, 0.92, in.ringParams.x);
-  let p2 = mix(0.24, 0.92, fract(in.ringParams.x + 0.5));
-  let d1 = abs(r - p1) * 18.0;
-  let d2 = abs(r - p2) * 18.0;
-  let d0 = r * 3.4;
-  let band1 = exp(-(d1 * d1)) * (1.0 - smoothstep(0.55, 0.96, p1));
-  let band2 = exp(-(d2 * d2)) * (1.0 - smoothstep(0.55, 0.96, p2));
-  let baseHalo = exp(-(d0 * d0)) * 0.28;
-
+  let r = sqrt(r2);
+  let d1 = (r - in.ringParams.x) * 18.0;
+  let d2 = (r - in.ringParams.y) * 18.0;
+  let band1 = exp(-(d1 * d1)) * in.ringParams.z;
+  let band2 = exp(-(d2 * d2)) * in.ringParams.w;
+  let baseHalo = exp(r2 * -11.56) * 0.28;
   let edgeFade = 1.0 - smoothstep(0.75, 1.0, r);
-  let actBoost = 0.35 + 0.95 * in.ringParams.y;
-  let patinaFade = 1.0 - 0.40 * in.ringParams.z;
-  let intensity = (band1 + band2 * 0.72 + baseHalo) * edgeFade * actBoost * patinaFade * in.ringParams.w;
+  let intensity = (band1 + band2 + baseHalo) * edgeFade;
 
-  return vec4<f32>(max(in.glowColor * intensity, vec3<f32>(0.0)), 0.0);
+  return vec4<f32>(in.preGlow * intensity, 0.0);
 }

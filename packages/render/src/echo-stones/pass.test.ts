@@ -543,4 +543,52 @@ describe('EchoStonesPass unit & lifecycle contracts (#193)', () => {
     expect(capturedDesc?.depthStencilAttachment?.view).toBeUndefined();
     pass.destroy();
   });
+
+  it('specializes ECHO_AMBIENT_SAMPLE / ECHO_REDUCED_MOTION pipelines asynchronously with deduplication and #initToken guards (#736)', async () => {
+    expect(echoStonesBodyWgsl).toContain('override ECHO_AMBIENT_SAMPLE: bool = true;');
+    expect(echoStonesBodyWgsl).toContain('override ECHO_REDUCED_MOTION: bool = false;');
+    expect(echoStonesBodyWgsl).toContain('@interpolate(flat) albedo: vec3<f32>');
+    expect(echoStonesBodyWgsl).toContain('@interpolate(flat) preGlow: vec3<f32>');
+    expect(echoStonesBodyWgsl).toContain('if (r2 >= 1.0)');
+
+    const fake = makeFakeDevice();
+    const pipeCalls: Array<{ label?: string; vsConsts?: unknown; fsConsts?: unknown }> = [];
+    const origAsync = fake.device.createRenderPipelineAsync;
+    (fake.device as unknown as { createRenderPipelineAsync: unknown }).createRenderPipelineAsync =
+      vi.fn(async (desc: GPURenderPipelineDescriptor) => {
+        pipeCalls.push({
+          label: desc.label,
+          vsConsts: desc.vertex?.constants,
+          fsConsts: desc.fragment?.constants,
+        });
+        return await origAsync(desc);
+      });
+
+    const pass = createEchoStonesPass();
+    await pass.init(fake.device, fakeRing());
+    expect(pipeCalls).toHaveLength(2);
+
+    pass.setEchoStones([
+      { pos: { ts0: 0, s: 10, u: 0, h: 0 }, timbre: 'crystal', cadence: 'beacon' },
+    ]);
+
+    // Default high + animated uses prewarmed slot 0 without new pipeline compiles.
+    pass.encode(fake.makeCtx({ quality: 'high' }));
+    expect(pipeCalls).toHaveLength(2);
+
+    // Switching to laptop (`low`) + reducedMotion triggers async specialization once per slot.
+    pass.setReducedMotion(true);
+    pass.encode(fake.makeCtx({ quality: 'low' }));
+    await Promise.resolve();
+    await Promise.resolve();
+    const callsAfterFirstSpecialize = pipeCalls.length;
+    expect(callsAfterFirstSpecialize).toBe(4);
+    expect(pipeCalls.some((c) => c.label === 'echo-stones-monolith-0-1')).toBe(true);
+    expect(pipeCalls.some((c) => c.label === 'echo-stones-pulse-ring-1')).toBe(true);
+
+    // Subsequent frames reuse cached pipelines cleanly.
+    pass.encode(fake.makeCtx({ quality: 'low' }));
+    expect(pipeCalls).toHaveLength(callsAfterFirstSpecialize);
+    pass.destroy();
+  });
 });
