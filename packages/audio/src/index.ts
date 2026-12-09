@@ -246,6 +246,28 @@ export {
   UNDERRUN_POLL_MS,
 } from './start.ts';
 export {
+  type CreateStingPlayerOptions,
+  createStingPlayer,
+  type StingPlayer,
+} from './stings/player.ts';
+export {
+  emptyStingParams,
+  formatStingCaption,
+  isStingKind,
+  type RingHarmonicPalette,
+  ringPaletteFromSeed,
+  STING_DURATIONS_S,
+  STING_KINDS,
+  type StingCaptionEvent,
+  type StingCategory,
+  type StingKind,
+  type StingParams,
+  type StingTriggerOptions,
+  sanitizeStingParams,
+  stingCategory,
+} from './stings/types.ts';
+export { renderStingToBuffers, StingVoice } from './stings/voice.ts';
+export {
   type StartWeatherOptions,
   startWeatherAudio,
   type WeatherAudioHandle,
