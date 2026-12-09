@@ -548,6 +548,9 @@ describe('foliage translucency, clump detail, and far-forest continuity (#162)',
 
   it('preserves Metal 3 WGSL optimization invariants and safe inverseSqrt clamps', () => {
     expect(FOLIAGE_WGSL).toContain('if (microFade > 0.0)');
+    expect(FOLIAGE_WGSL).toContain('fn foliageHash3Mixed(');
+    expect(FOLIAGE_WGSL).toContain('fn foliageWrapCoord3(');
+    expect(FOLIAGE_WGSL).toContain('fn foliageNoise3FiniteDiff(');
     expect(FOLIAGE_WGSL).toContain('inverseSqrt(max(1.1225 + 0.7 * ndotl, 1e-10))');
     expect(FOLIAGE_WGSL).toContain('inverseSqrt(max(hLen2, 1e-10))');
     expect(FOLIAGE_WGSL).not.toContain('inverseSqrt(bLen2)');
