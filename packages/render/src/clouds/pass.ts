@@ -601,7 +601,13 @@ ${CLOUD_PASS_UNIFORMS_WGSL}
 
 var<workgroup> wgTiles: array<atomic<u32>, 16>;
 
-fn reprojPixel(coord: vec2<i32>, qW: i32, qH: i32) -> vec4<f32> {
+fn reprojPixel(coord: vec2<i32>, qW: i32, qH: i32, activeQRows: i32) -> vec4<f32> {
+  if (coord.y >= activeQRows) {
+    let c = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    textureStore(outColor, coord, c);
+    textureStore(outDepth, coord, vec4<f32>(0.0, 0.0, 0.0, 0.0));
+    return c;
+  }
   let rawC = textureLoad(rawColorTex, coord, 0);
   let rawD = textureLoad(rawDepthTex, coord, 0);
   if (rawD.z < 0.5) {
@@ -673,10 +679,13 @@ fn reprojPixel(coord: vec2<i32>, qW: i32, qH: i32) -> vec4<f32> {
   let d01 = textureLoad(histDepthTex, c01, 0);
   let d11 = textureLoad(histDepthTex, c11, 0);
 
-  let v00 = d00.z > 0.5 && cloudHistoryValid(prevUv, marchEndNowM, d00.x * 1000.0);
-  let v10 = d10.z > 0.5 && cloudHistoryValid(prevUv, marchEndNowM, d10.x * 1000.0);
-  let v01 = d01.z > 0.5 && cloudHistoryValid(prevUv, marchEndNowM, d01.x * 1000.0);
-  let v11 = d11.z > 0.5 && cloudHistoryValid(prevUv, marchEndNowM, d11.x * 1000.0);
+  let rawEndKm = rawD.x;
+  let histTolKm =
+    max(CLOUD_HISTORY_DEPTH_TOLERANCE * marchEndNowM, CLOUD_HISTORY_DEPTH_SLACK_M) * 0.001;
+  let v00 = d00.z > 0.5 && abs(rawEndKm - d00.x) <= histTolKm;
+  let v10 = d10.z > 0.5 && abs(rawEndKm - d10.x) <= histTolKm;
+  let v01 = d01.z > 0.5 && abs(rawEndKm - d01.x) <= histTolKm;
+  let v11 = d11.z > 0.5 && abs(rawEndKm - d11.x) <= histTolKm;
 
   var histC = vec4<f32>(0.0);
   var prevAccum: f32 = 0.0;
@@ -730,7 +739,7 @@ fn reprojPixel(coord: vec2<i32>, qW: i32, qH: i32) -> vec4<f32> {
     let dy = select(0, select(-1, 1, k == 3), k >= 2);
     let nc = clamp(coord + vec2<i32>(dx, dy), vec2<i32>(0), maxIdx);
     let nd = textureLoad(rawDepthTex, nc, 0);
-    if (nd.z > 0.5 && cloudHistoryValid(uv, marchEndNowM, nd.x * 1000.0)) {
+    if (nd.z > 0.5 && abs(rawEndKm - nd.x) <= histTolKm) {
       let s = textureLoad(rawColorTex, nc, 0);
       m1 = m1 + s;
       m2 = m2 + s * s;
@@ -776,13 +785,19 @@ fn main(
   let wgTy0 = wgPy0 >> 5;
 
   let sparseEnabled = cu.hifi.w > 0.5;
-  let scissorTilesY = (max(0, i32(ceil(cu.hifi.z))) + 31) >> 5;
+  let scissorH = max(0.0, cu.hifi.z);
+  let scissorTilesY = (i32(ceil(scissorH)) + 31) >> 5;
+  let activeQRows = select(
+    0,
+    min(qH, i32(ceil(scissorH * cu.sizes.w * cu.invSizes.y)) + 2),
+    scissorH > 0.0,
+  );
   let tilesX = (fullW + 31) >> 5;
   let tilesY = (fullH + 31) >> 5;
   let maxTileY = min(tilesY, scissorTilesY) - 1;
 
   if (coord.x < qW && coord.y < qH) {
-    let outC = reprojPixel(coord, qW, qH);
+    let outC = reprojPixel(coord, qW, qH, activeQRows);
     if (sparseEnabled && (outC.a < 0.9995 || (outC.r + outC.g + outC.b) > 0.0005)) {
       let px0 = max(0, i32(floor((f32(coord.x) - 0.55) * scaleX)));
       let px1 = min(fullW - 1, i32(floor((f32(coord.x) + 1.55) * scaleX)));
@@ -954,7 +969,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let qBase = vec2<i32>(floor(qCoord));
   let maxIdx = max(vec2<i32>(i32(cu.sizes.z) - 1, i32(cu.sizes.w) - 1), vec2<i32>(0));
   let frac = fract(qCoord);
-  let invTol = 1.0 / max(0.08 * tLimit, 40.0);
+  let tLimitKm = tLimit * 0.001;
+  let invTolKm = 1000.0 / max(0.08 * tLimit, 40.0);
   var acc = vec4<f32>(0.0);
   var wSum: f32 = 0.0;
   var bestCol = vec4<f32>(0.0, 0.0, 0.0, 1.0);
@@ -967,14 +983,14 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let qd = textureLoad(cloudDepthTex, c, 0);
     if (qd.z > 0.5) {
       let qc = textureLoad(cloudColorTex, c, 0);
-      let err = abs(tLimit - qd.y * 1000.0);
+      let err = abs(tLimitKm - qd.y);
       if (err < bestErr) {
         bestErr = err;
         bestCol = qc;
       }
       let wx = select(1.0 - frac.x, frac.x, ox != 0);
       let wy = select(1.0 - frac.y, frac.y, oy != 0);
-      let rel = err * invTol;
+      let rel = err * invTolKm;
       let w = (wx * wy) / (1.0 + rel * rel * 6.0);
       acc = acc + qc * w;
       wSum = wSum + w;
@@ -1141,6 +1157,7 @@ export class CloudsPass implements FrameHookPass {
   #qW = 0;
   #qH = 0;
   #histRead = 0;
+  readonly #histWrittenMaxQY: [number, number] = [0, 0];
   #frameSlot = 0;
   #resetNext = true;
   #hasPrevCam = false;
@@ -1603,6 +1620,8 @@ export class CloudsPass implements FrameHookPass {
     this.#compBgs = null;
     this.#qW = 0;
     this.#qH = 0;
+    this.#histWrittenMaxQY[0] = 0;
+    this.#histWrittenMaxQY[1] = 0;
   }
 
   #ensureTargets(device: GPUDevice, width: number, height: number, scale: number): void {
@@ -2318,33 +2337,49 @@ export class CloudsPass implements FrameHookPass {
 
     const wgX = Math.ceil(this.#qW / 8);
     const wgY = Math.ceil(this.#qH / 8);
+    const activeQRows =
+      scissorH <= 0
+        ? 0
+        : scissorH >= this.#fullH
+          ? this.#qH
+          : Math.min(this.#qH, Math.ceil((scissorH * this.#qH) / this.#fullH) + 2);
+    // Keep march one extra row deeper than WGSL activeQRows so f32 vs f64 ceil() rounding never exposes an unmarched row.
+    const marchRows = activeQRows === 0 ? 0 : Math.min(this.#qH, activeQRows + 1);
+    const marchWgY = marchRows === 0 ? 0 : Math.min(wgY, Math.ceil(marchRows / 8));
 
     // 4. Quarter-resolution volumetric march.
-    const marchPass = ctx.encoder.beginComputePass(this.#marchPassDesc);
-    try {
-      marchPass.setPipeline(marchPipes[level]);
-      marchPass.setBindGroup(0, this.#marchBg as GPUBindGroup);
-      marchPass.setBindGroup(1, atmoBg);
-      marchPass.dispatchWorkgroups(wgX, wgY, 1);
-    } finally {
-      marchPass.end();
+    if (marchWgY > 0) {
+      const marchPass = ctx.encoder.beginComputePass(this.#marchPassDesc);
+      try {
+        marchPass.setPipeline(marchPipes[level]);
+        marchPass.setBindGroup(0, this.#marchBg as GPUBindGroup);
+        marchPass.setBindGroup(1, atmoBg);
+        marchPass.dispatchWorkgroups(wgX, marchWgY, 1);
+      } finally {
+        marchPass.end();
+      }
     }
 
     // 5. Quarter-resolution temporal reprojection and sparse 32x32 cloudy-tile classification.
     const readIdx = this.#histRead as 0 | 1;
     const writeIdx: 0 | 1 = readIdx === 0 ? 1 : 0;
-    if (useSparse === 1) {
+    const reprojRows = Math.min(this.#qH, Math.max(activeQRows, this.#histWrittenMaxQY[writeIdx]));
+    const reprojWgY = reprojRows === 0 ? 0 : Math.min(wgY, Math.ceil(reprojRows / 8));
+    if (useSparse === 1 && reprojWgY > 0) {
       ctx.encoder.clearBuffer(this.#tileFlagsBuf as GPUBuffer, 0, this.#tileFlagsBytes);
       ctx.encoder.clearBuffer(this.#indirectArgsBuf as GPUBuffer, 4, 4);
     }
-    const reprojPass = ctx.encoder.beginComputePass(this.#reprojPassDesc);
-    try {
-      reprojPass.setPipeline(reprojPipe);
-      reprojPass.setBindGroup(0, (this.#reprojBgs as [GPUBindGroup, GPUBindGroup])[readIdx]);
-      reprojPass.dispatchWorkgroups(wgX, wgY, 1);
-    } finally {
-      reprojPass.end();
+    if (reprojWgY > 0) {
+      const reprojPass = ctx.encoder.beginComputePass(this.#reprojPassDesc);
+      try {
+        reprojPass.setPipeline(reprojPipe);
+        reprojPass.setBindGroup(0, (this.#reprojBgs as [GPUBindGroup, GPUBindGroup])[readIdx]);
+        reprojPass.dispatchWorkgroups(wgX, reprojWgY, 1);
+      } finally {
+        reprojPass.end();
+      }
     }
+    this.#histWrittenMaxQY[writeIdx] = activeQRows;
     this.#histRead = writeIdx;
     this.stats.quarterWidth = this.#qW;
     this.stats.quarterHeight = this.#qH;
