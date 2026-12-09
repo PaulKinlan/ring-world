@@ -294,6 +294,7 @@ fn surfaceSamplePlanar(
   macroBlend: f32,
   meanH: f32,
   meanR: f32,
+  sampleMacroHr: bool,
 ) -> SurfaceTap {
   var nXy = vec2<f32>(0.0, 0.0);
   var hDelta = 0.0;
@@ -316,14 +317,16 @@ fn surfaceSamplePlanar(
     let mDy = surfaceRotateUv(duvDy);
     let mRawN = textureSampleGrad(surfaceNormalTex, surfaceSampler, mUv, layerIdx, mDx, mDy).rg;
     let mN = surfaceUnrotateNormalRg(mRawN);
-    let mHr = textureSampleGrad(surfaceHrTex, surfaceSampler, mUv, layerIdx, mDx, mDy).rg;
     // Combine rotated macro slopes additively with fine detail (C1-continuous at fineFade == 0.005)
     // so close-up rock cracks stay crisp instead of being washed out by linear normal averaging.
     let macroNormW = 1.15 * macroW * mix(0.88, 0.62, fineWeight);
-    let macroHrW = macroW * mix(0.88, 0.48, fineWeight);
     nXy += (mN * 2.0 - 1.0) * macroNormW;
-    hDelta += (mHr.r - meanH) * macroHrW;
-    rDelta += (mHr.g - meanR) * macroHrW;
+    if (sampleMacroHr && !useFine) {
+      let mHr = textureSampleGrad(surfaceHrTex, surfaceSampler, mUv, layerIdx, mDx, mDy).rg;
+      let macroHrW = macroW * mix(0.88, 0.48, fineWeight);
+      hDelta += (mHr.r - meanH) * macroHrW;
+      rDelta += (mHr.g - meanR) * macroHrW;
+    }
   }
   let nLen2 = dot(nXy, nXy);
   if (nLen2 > 0.88) {
@@ -387,7 +390,7 @@ fn surfaceSampleLayer(
   let meanR = st.z;
   let resident = st.w;
 
-  if (activeWeight <= 0.002 || resident < 0.5 || (fineFade <= 0.005 && macroFade <= 0.005)) {
+  if (activeWeight <= 0.025 || resident < 0.5 || (fineFade <= 0.005 && macroFade <= 0.005)) {
     var flatTap: SurfaceTap;
     flatTap.normal = macroN;
     flatTap.height = meanH;
@@ -399,9 +402,21 @@ fn surfaceSampleLayer(
   let p = detailPosM * invTile;
   let dx = posDx * invTile;
   let dy = posDy * invTile;
+  let effTri = select(triFactor, 0.0, activeWeight < 0.18);
 
-  if (triFactor <= 0.004) {
-    let tZ = surfaceSamplePlanar(lIdx, p.xy, dx.xy, dy.xy, fineFade, macroFade, macroBlend, meanH, meanR);
+  if (effTri <= 0.004) {
+    let tZ = surfaceSamplePlanar(
+      lIdx,
+      p.xy,
+      dx.xy,
+      dy.xy,
+      fineFade,
+      macroFade,
+      macroBlend,
+      meanH,
+      meanR,
+      activeWeight >= 0.18,
+    );
     let nZ = vec3<f32>(tZ.normal.x + macroN.x, tZ.normal.y + macroN.y, abs(tZ.normal.z) * macroN.z);
     var planarOut: SurfaceTap;
     planarOut.normal = surfaceSafeNormalize(nZ, macroN);
@@ -410,11 +425,29 @@ fn surfaceSampleLayer(
     return planarOut;
   }
 
+  // Prune minor triplanar axes (< 0.06 weight) and omit redundant macro HR taps on minor axes (#1579).
+  let axMaskZ = select(0.0, triWeights.z, effTri < 0.996 || triWeights.z > 0.06);
+  let axMaskX = select(0.0, triWeights.x, triWeights.x > 0.06);
+  let axMaskY = select(0.0, triWeights.y, triWeights.y > 0.06);
+  let axSum = axMaskX + axMaskY + axMaskZ;
+  let wTri = select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(axMaskX, axMaskY, axMaskZ) / max(axSum, 1e-6), axSum > 1e-6);
+
   var nZ = macroN;
   var hZ = meanH;
   var rZ = meanR;
-  if (triFactor < 0.996 || triWeights.z > 0.004) {
-    let tZ = surfaceSamplePlanar(lIdx, p.xy, dx.xy, dy.xy, fineFade, macroFade, macroBlend, meanH, meanR);
+  if (wTri.z > 0.0) {
+    let tZ = surfaceSamplePlanar(
+      lIdx,
+      p.xy,
+      dx.xy,
+      dy.xy,
+      fineFade,
+      macroFade,
+      macroBlend,
+      meanH,
+      meanR,
+      wTri.z >= 0.35,
+    );
     nZ = vec3<f32>(tZ.normal.x + macroN.x, tZ.normal.y + macroN.y, abs(tZ.normal.z) * macroN.z);
     hZ = tZ.height;
     rZ = tZ.roughness;
@@ -422,8 +455,19 @@ fn surfaceSampleLayer(
   var nX = macroN;
   var hX = meanH;
   var rX = meanR;
-  if (triWeights.x > 0.004) {
-    let tX = surfaceSamplePlanar(lIdx, p.yz, dx.yz, dy.yz, fineFade, macroFade, macroBlend, meanH, meanR);
+  if (wTri.x > 0.0) {
+    let tX = surfaceSamplePlanar(
+      lIdx,
+      p.yz,
+      dx.yz,
+      dy.yz,
+      fineFade,
+      macroFade,
+      macroBlend,
+      meanH,
+      meanR,
+      wTri.x >= 0.35,
+    );
     nX = vec3<f32>(abs(tX.normal.z) * macroN.x, tX.normal.x + macroN.y, tX.normal.y + macroN.z);
     hX = tX.height;
     rX = tX.roughness;
@@ -431,27 +475,38 @@ fn surfaceSampleLayer(
   var nY = macroN;
   var hY = meanH;
   var rY = meanR;
-  if (triWeights.y > 0.004) {
-    let tY = surfaceSamplePlanar(lIdx, p.xz, dx.xz, dy.xz, fineFade, macroFade, macroBlend, meanH, meanR);
+  if (wTri.y > 0.0) {
+    let tY = surfaceSamplePlanar(
+      lIdx,
+      p.xz,
+      dx.xz,
+      dy.xz,
+      fineFade,
+      macroFade,
+      macroBlend,
+      meanH,
+      meanR,
+      wTri.y >= 0.35,
+    );
     nY = vec3<f32>(tY.normal.x + macroN.x, abs(tY.normal.z) * macroN.y, tY.normal.y + macroN.z);
     hY = tY.height;
     rY = tY.roughness;
   }
 
-  let triN = surfaceSafeNormalize(nX * triWeights.x + nY * triWeights.y + nZ * triWeights.z, macroN);
-  let triH = hX * triWeights.x + hY * triWeights.y + hZ * triWeights.z;
-  let triR = rX * triWeights.x + rY * triWeights.y + rZ * triWeights.z;
+  let triN = surfaceSafeNormalize(nX * wTri.x + nY * wTri.y + nZ * wTri.z, macroN);
+  let triH = hX * wTri.x + hY * wTri.y + hZ * wTri.z;
+  let triR = rX * wTri.x + rY * wTri.y + rZ * wTri.z;
 
   var out: SurfaceTap;
-  if (triFactor >= 0.996) {
+  if (effTri >= 0.996) {
     out.normal = triN;
     out.height = triH;
     out.roughness = triR;
     return out;
   }
-  out.normal = surfaceSafeNormalize(mix(surfaceSafeNormalize(nZ, macroN), triN, triFactor), macroN);
-  out.height = mix(hZ, triH, triFactor);
-  out.roughness = mix(rZ, triR, triFactor);
+  out.normal = surfaceSafeNormalize(mix(surfaceSafeNormalize(nZ, macroN), triN, effTri), macroN);
+  out.height = mix(hZ, triH, effTri);
+  out.roughness = mix(rZ, triR, effTri);
   return out;
 }
 
@@ -487,12 +542,15 @@ fn evaluateTerrainSurfaceGrad(
   let slope = clamp(1.0 - clamp(macroN.z, 0.0, 1.0), 0.0, 1.0);
   let maxLayers = surfaceMat.flags.y;
   let d = max(distM, 0.0);
-  let fineFade = 1.0 - surfaceSmooth(surfaceMat.distances.x, surfaceMat.distances.y, d);
-  let macroFade = 1.0 - surfaceSmooth(surfaceMat.distances.z, surfaceMat.distances.w, d);
+  // Beyond ~220 m fine 3 m tiling falls into mip 6+ and macro/geological detail takes over (#1579).
+  let fineFade = 1.0 - surfaceSmooth(surfaceMat.distances.x, min(surfaceMat.distances.y, 220.0), d);
+  // Macro rock grain beyond ~520 m transitions seamlessly to analytical `gMid`/`gFar` geological noise (#1579).
+  let macroFade = 1.0 - surfaceSmooth(surfaceMat.distances.z, min(surfaceMat.distances.w, 520.0), d);
   let macroBlend = smoothstep(8.0, 42.0, d);
   // Beyond the detail fade band settle strictly to base area weights and manifest means (no tiling).
   let detailVis = max(fineFade, macroFade * macroBlend * 0.85);
-  let triFactor = surfaceTriplanarFactor(macroN.z, surfaceMat.flags.z, surfaceMat.flags.w);
+  let triDistFade = 1.0 - smoothstep(100.0, 260.0, d);
+  let triFactor = surfaceTriplanarFactor(macroN.z, surfaceMat.flags.z, surfaceMat.flags.w) * triDistFade;
   var triWeights = vec3<f32>(0.0, 0.0, 1.0);
   if (triFactor > 0.004 && detailVis > 0.001) {
     let u = abs(macroN);
@@ -586,10 +644,27 @@ fn evaluateTerrainSurfaceGrad(
         albedo = clamp(albedo * strataMod, vec3<f32>(0.0), vec3<f32>(1.5));
       }
     } else {
-      let s0 = surfaceSampleLayer(flatLayerId, detailPosM, posDx, posDy, macroN, triWeights, triFactor, fineFade, macroFade, macroBlend, sampleW.x);
-      let s1 = surfaceSampleLayer(surfaceMat.layerIds.y, detailPosM, posDx, posDy, macroN, triWeights, triFactor, fineFade, macroFade, macroBlend, sampleW.y);
-      let s2 = surfaceSampleLayer(surfaceMat.layerIds.z, detailPosM, posDx, posDy, macroN, triWeights, triFactor, fineFade, macroFade, macroBlend, sampleW.z);
-      let s3 = surfaceSampleLayer(surfaceMat.layerIds.w, detailPosM, posDx, posDy, macroN, triWeights, triFactor, fineFade, macroFade, macroBlend, sampleW.w);
+      // Prune minor 3rd/4th layers to top-2 past 75..135 m and restrict triplanar to the dominant layer (#1579).
+      let maxTop = max(max(sampleW.x, sampleW.y), max(sampleW.z, sampleW.w));
+      if (maxLayers > 2.5 && d > 75.0) {
+        let midFade = 1.0 - smoothstep(75.0, 135.0, d);
+        let secondTop = max(
+          max(select(sampleW.x, -1.0, sampleW.x == maxTop), select(sampleW.y, -1.0, sampleW.y == maxTop)),
+          max(select(sampleW.z, -1.0, sampleW.z == maxTop), select(sampleW.w, -1.0, sampleW.w == maxTop)),
+        );
+        let cutoff = secondTop - 1e-6;
+        sampleW = vec4<f32>(
+          select(sampleW.x * midFade, sampleW.x, sampleW.x >= cutoff),
+          select(sampleW.y * midFade, sampleW.y, sampleW.y >= cutoff),
+          select(sampleW.z * midFade, sampleW.z, sampleW.z >= cutoff),
+          select(sampleW.w * midFade, sampleW.w, sampleW.w >= cutoff),
+        );
+      }
+      let domCutoff = maxTop - 1e-6;
+      let s0 = surfaceSampleLayer(flatLayerId, detailPosM, posDx, posDy, macroN, triWeights, select(0.0, triFactor, sampleW.x >= domCutoff), fineFade, macroFade, macroBlend, sampleW.x);
+      let s1 = surfaceSampleLayer(surfaceMat.layerIds.y, detailPosM, posDx, posDy, macroN, triWeights, select(0.0, triFactor, sampleW.y >= domCutoff), fineFade, macroFade, macroBlend, sampleW.y);
+      let s2 = surfaceSampleLayer(surfaceMat.layerIds.z, detailPosM, posDx, posDy, macroN, triWeights, select(0.0, triFactor, sampleW.z >= domCutoff), fineFade, macroFade, macroBlend, sampleW.z);
+      let s3 = surfaceSampleLayer(surfaceMat.layerIds.w, detailPosM, posDx, posDy, macroN, triWeights, select(0.0, triFactor, sampleW.w >= domCutoff), fineFade, macroFade, macroBlend, sampleW.w);
 
       let rawW = surfaceHeightBlend(
         baseW,
@@ -735,7 +810,7 @@ fn surfaceSampleFinePlanar(
   let meanR = st.z;
   let resident = st.w;
 
-  if (activeWeight <= 0.002 || resident < 0.5 || fineFade <= 0.005) {
+  if (activeWeight <= 0.03 || resident < 0.5 || fineFade <= 0.005) {
     var flatTap: SurfaceTap;
     flatTap.normal = macroN;
     flatTap.height = meanH;
@@ -786,7 +861,8 @@ fn evaluateTerrainSurfacePrepassGrad(
 
   let slope = clamp(1.0 - clamp(macroN.z, 0.0, 1.0), 0.0, 1.0);
   let d = max(distM, 0.0);
-  let fineFade = 1.0 - surfaceSmooth(surfaceMat.distances.x, surfaceMat.distances.y, d);
+  // Prepass fine normal/roughness serves GTAO (< 220 m) and contact shadows (< 40 m) (#794, #1579).
+  let fineFade = 1.0 - surfaceSmooth(surfaceMat.distances.x, min(surfaceMat.distances.y, 220.0), d);
   let snowMask = surfaceSnowFactor(detailPosM.z, slope, materialId, surfaceMat.strata.w);
   let snowFull = snowMask >= 0.995;
 
