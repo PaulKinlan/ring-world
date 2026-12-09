@@ -1,0 +1,117 @@
+// O'Neill Cylinder & Open Ring habitat geometry inspector for Remote Headless MCP v2.
+// Implements the exact shared Option B strip-phase convention (`#3109`/`#3112`, `ring-spec.ts:126`):
+//   - `ends !== 'caps'` or `bands <= 1`: continuous land (`stripStatus = 'continuous'`).
+//   - `ends === 'caps'` and even `bands >= 2` (e.g. `bands = 6` -> 3 land + 3 window strips):
+//     `floor(f * bands) % 2 === 0` -> `'land'`, `=== 1` -> `'window'`.
+import {
+  DEFAULT_RING_BANDS,
+  DEFAULT_RING_ENDS,
+  DEFAULT_WORLD_GENERATOR,
+  floorMod,
+  type RingEnds,
+  type RingPos,
+  type RingSpec,
+  TILE_BASE_M,
+} from '@arcward/core';
+
+export type HabitatStripStatus = 'continuous' | 'land' | 'window';
+
+export interface HabitatGeometryInfo {
+  readonly ends: RingEnds;
+  readonly bands: number;
+  readonly generator: string;
+  readonly isCylinder: boolean;
+  readonly interiorDiameterM: number;
+  readonly widthM: number;
+  readonly circumferenceM: number;
+  readonly nearestEndCapDistM: number | null;
+  readonly endCapSide: 'port' | 'starboard' | null;
+  readonly stripStatus: HabitatStripStatus;
+  readonly stripIndex: number;
+  readonly windowPairCount: number;
+}
+
+/** Computes wrapped circumferential coordinate `absS` in `[0, circumferenceM)` safely. */
+export function safeAbsS(pos: Readonly<RingPos>, circumferenceM: number): number {
+  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  const tilesPerRing = circumferenceM / TILE_BASE_M;
+  const wrappedTs0 =
+    Number.isFinite(tilesPerRing) && tilesPerRing > 0 ? floorMod(pos.ts0, tilesPerRing) : 0;
+  const raw = wrappedTs0 * TILE_BASE_M + (Number.isFinite(pos.s) ? pos.s : 0);
+  return Number.isFinite(raw) ? floorMod(raw, circumferenceM) : 0;
+}
+
+/** Computes exact land-vs-window strip classification matching `ring-spec.ts` & `#3109`/`#3112`. */
+export function classifyHabitatStrip(
+  spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands'>,
+  pos: Readonly<RingPos>,
+): { stripStatus: HabitatStripStatus; stripIndex: number; windowPairCount: number } {
+  const ends: RingEnds = spec.ends ?? DEFAULT_RING_ENDS;
+  const rawBands =
+    typeof spec.bands === 'number' && Number.isFinite(spec.bands)
+      ? Math.floor(spec.bands)
+      : DEFAULT_RING_BANDS;
+  if (ends !== 'caps' || rawBands <= 1) {
+    return { stripStatus: 'continuous', stripIndex: 0, windowPairCount: 0 };
+  }
+  const stripCount = rawBands % 2 === 0 ? rawBands : rawBands * 2;
+  const windowPairCount = stripCount / 2;
+  const absS = safeAbsS(pos, spec.circumferenceM);
+  const f = spec.circumferenceM > 0 ? absS / spec.circumferenceM : 0;
+  const stripIndex = Math.floor(f * stripCount) % stripCount;
+  return {
+    stripStatus: stripIndex % 2 === 0 ? 'land' : 'window',
+    stripIndex,
+    windowPairCount,
+  };
+}
+
+/** Summarizes O'Neill Cylinder / Open Ring habitat geometry at `pos` for MCP perception & topo cards. */
+export function describeHabitatGeometry(
+  spec: RingSpec,
+  pos: Readonly<RingPos>,
+): HabitatGeometryInfo {
+  const ends: RingEnds = spec.ends ?? DEFAULT_RING_ENDS;
+  const bands =
+    typeof spec.bands === 'number' && Number.isFinite(spec.bands) && spec.bands >= 1
+      ? Math.floor(spec.bands)
+      : DEFAULT_RING_BANDS;
+  const generator = spec.generator ?? DEFAULT_WORLD_GENERATOR;
+  const isCylinder = ends === 'caps';
+  const halfW = spec.widthM * 0.5;
+  const safeU = Number.isFinite(pos.u) ? pos.u : 0;
+  const nearestEndCapDistM = isCylinder
+    ? Math.max(0, Math.round((halfW - Math.abs(safeU)) * 10) / 10)
+    : null;
+  const endCapSide: 'port' | 'starboard' | null = isCylinder
+    ? safeU >= 0
+      ? 'starboard'
+      : 'port'
+    : null;
+  const { stripStatus, stripIndex, windowPairCount } = classifyHabitatStrip(spec, pos);
+
+  return {
+    ends,
+    bands,
+    generator,
+    isCylinder,
+    interiorDiameterM: Math.round(spec.radiusM * 2 * 10) / 10,
+    widthM: Math.round(spec.widthM * 10) / 10,
+    circumferenceM: Math.round(spec.circumferenceM * 10) / 10,
+    nearestEndCapDistM,
+    endCapSide,
+    stripStatus,
+    stripIndex,
+    windowPairCount,
+  };
+}
+
+/** Formats a compact single-line habitat badge for SVG topographic/horizon headers. */
+export function formatHabitatBadge(info: HabitatGeometryInfo): string {
+  if (!info.isCylinder) return 'RIM';
+  const diamKm = (info.interiorDiameterM / 1_000).toFixed(1);
+  if (info.stripStatus === 'continuous') {
+    return `CAPS Ø${diamKm}km`;
+  }
+  return `CAPS Ø${diamKm}km · ${info.stripStatus.toUpperCase()}`;
+}

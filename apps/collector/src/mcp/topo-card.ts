@@ -9,6 +9,11 @@ import {
   type World,
 } from '@arcward/sim';
 import { heightAt, type RingContext } from '@arcward/worldgen';
+import {
+  describeHabitatGeometry,
+  formatHabitatBadge,
+  type HabitatGeometryInfo,
+} from './habitat.ts';
 import { MCP_TOPO_DEFAULT_SIZE_PX, MCP_TOPO_MAX_SIZE_PX, MCP_TOPO_MIN_SIZE_PX } from './types.ts';
 
 export type TopoCardView = 'topdown' | 'horizon';
@@ -31,6 +36,7 @@ export interface TopoCardResult {
   readonly heightPx: number;
   readonly radiusM: number;
   readonly mimeType: 'image/svg+xml';
+  readonly habitat: HabitatGeometryInfo;
   readonly svg: string;
 }
 
@@ -122,6 +128,7 @@ function renderTopDownSvg(
   ring: RingSpec,
   grid: AgentLocalGrid,
   pose: AgentPose,
+  habitat: HabitatGeometryInfo,
   widthPx: number,
   heightPx: number,
   radiusM: number,
@@ -141,7 +148,7 @@ function renderTopDownSvg(
   parts.push(`<rect width="${widthPx}" height="${heightPx}" fill="#0d131a"/>`);
   parts.push(
     `<text x="${pad}" y="17" fill="#d7e4f2" font-family="monospace" font-size="11">${escapeXml(
-      `${ring.name} · TOPDOWN · R=${Math.round(radiusM)}m · HDG ${Math.round(pose.yawDeg)}°`,
+      `${ring.name} · ${formatHabitatBadge(habitat)} · TOPDOWN · R=${Math.round(radiusM)}m · HDG ${Math.round(pose.yawDeg)}°`,
     )}</text>`,
   );
 
@@ -228,6 +235,7 @@ function renderHorizonSvg(
   ring: RingSpec,
   ctx: RingContext,
   pose: AgentPose,
+  habitat: HabitatGeometryInfo,
   radar: readonly AgentRadarItem[],
   widthPx: number,
   heightPx: number,
@@ -322,7 +330,7 @@ function renderHorizonSvg(
   );
   parts.push(
     `<text x="${pad}" y="17" fill="#d7e4f2" font-family="monospace" font-size="11">${escapeXml(
-      `${ring.name} · HORIZON · FOV 110° · HDG ${Math.round(pose.yawDeg)}°`,
+      `${ring.name} · ${formatHabitatBadge(habitat)} · HORIZON · HDG ${Math.round(pose.yawDeg)}°`,
     )}</text>`,
   );
   parts.push(
@@ -362,17 +370,20 @@ export function renderTopoCard(world: World, opts: TopoCardOptions): TopoCardRes
         ? 1_200
         : 160;
 
+  const habitat = describeHabitatGeometry(ring, opts.pose.pos);
+
   if (view === 'horizon') {
     const svg = renderHorizonSvg(
       ring,
       opts.ctx,
       opts.pose,
+      habitat,
       opts.radar ?? [],
       widthPx,
       heightPx,
       radiusM,
     );
-    return { view, widthPx, heightPx, radiusM, mimeType: 'image/svg+xml', svg };
+    return { view, widthPx, heightPx, radiusM, mimeType: 'image/svg+xml', habitat, svg };
   }
 
   const gridSize = 17;
@@ -384,6 +395,6 @@ export function renderTopoCard(world: World, opts: TopoCardOptions): TopoCardRes
     ground: opts.ground,
     water: opts.water ?? null,
   });
-  const svg = renderTopDownSvg(ring, grid, opts.pose, widthPx, heightPx, radiusM);
-  return { view, widthPx, heightPx, radiusM, mimeType: 'image/svg+xml', svg };
+  const svg = renderTopDownSvg(ring, grid, opts.pose, habitat, widthPx, heightPx, radiusM);
+  return { view, widthPx, heightPx, radiusM, mimeType: 'image/svg+xml', habitat, svg };
 }
