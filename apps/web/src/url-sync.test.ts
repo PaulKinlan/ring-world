@@ -72,4 +72,49 @@ describe('throttle (address bar sync)', () => {
       t.stop();
     }
   });
+
+  it('recovers from backward/NaN/throwing clocks and isolates write/timer throws (#2089)', () => {
+    let nowVal = 10_000;
+    const timers: { fn: () => void; ms: number; id: number }[] = [];
+    let nextId = 1;
+    const flakeyClock: Clock = {
+      now: () => nowVal,
+      setTimeout(fn, ms) {
+        const id = nextId++;
+        timers.push({ fn, ms, id });
+        return id;
+      },
+      clearTimeout() {
+        throw new Error('clearTimeout boom');
+      },
+    };
+    const written: number[] = [];
+    const t = throttle<number>(
+      (v) => {
+        written.push(v);
+        if (v === 2) throw new Error('SecurityError replaceState');
+      },
+      5000,
+      flakeyClock,
+    );
+
+    t.push(1);
+    expect(written).toEqual([1]);
+
+    // Backward clock jump (10_000 -> 1_000) must fire immediately instead of stalling 14_000 ms
+    nowVal = 1_000;
+    t.push(2);
+    expect(written).toEqual([1, 2]);
+
+    // NaN clock reading must not schedule setTimeout(fn, NaN)
+    nowVal = Number.NaN;
+    t.push(3);
+    for (const entry of timers) {
+      expect(Number.isFinite(entry.ms) && entry.ms >= 0 && entry.ms <= 5000).toBe(true);
+    }
+
+    // Throwing clearTimeout in flush()/stop() must not throw
+    expect(() => t.flush()).not.toThrow();
+    expect(() => t.stop()).not.toThrow();
+  });
 });

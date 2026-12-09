@@ -186,4 +186,48 @@ describe('places from addresses and back', () => {
     expect(Number.isFinite(a.x)).toBe(true);
     expect(Number.isFinite(a.y)).toBe(true);
   });
+
+  it('guards degenerate ring specs, extreme ts0=1e308 overflow, and huge yaw/x values (#2089)', () => {
+    // 1. Degenerate ring spec must keep along >= 1, maxAbsJ >= 0, and return null in placeFromAddress
+    const badSpec = { ...spec, circumferenceM: 0, widthM: -10 };
+    const counts = sectorCounts(badSpec);
+    expect(counts.along).toBeGreaterThanOrEqual(1);
+    expect(counts.maxAbsJ).toBeGreaterThanOrEqual(0);
+    const sBad = sectorOf(badSpec, { ts0: 0, s: 0, u: 0, h: 0 });
+    expect(sBad.i).toBe(0);
+    expect(sBad.j).toBe(0);
+    expect(placeFromAddress(badSpec, addr('/r/amber-hollow'))).toBeNull();
+
+    // 2. Extreme pos.ts0 = 1e308 must produce finite sector, timeForT, and tAt
+    const extremePos = { ts0: 1e308, s: 12, u: 0, h: 0 };
+    const sExt = sectorOf(spec, extremePos);
+    expect(Number.isFinite(sExt.x)).toBe(true);
+    expect(Number.isFinite(sExt.y)).toBe(true);
+    expect(decodeSector(sExt.sector)).not.toBeNull();
+    expect(Number.isFinite(timeForT(spec, extremePos, 0.5))).toBe(true);
+    expect(Number.isFinite(tAt(spec, extremePos, 3600))).toBe(true);
+
+    // 3. Overflowing x/y offsets and extreme yawRad = 1e308 must stay finite
+    const base = addr('/r/amber-hollow');
+    const pHuge = placeFromAddress(spec, {
+      ...base,
+      sector: sExt.sector,
+      x: 1e308,
+      y: 1e308,
+      look: undefined as unknown as [number, number],
+    });
+    expect(pHuge).not.toBeNull();
+    expect(Number.isFinite(pHuge?.pos.ts0)).toBe(true);
+    expect(Number.isFinite(pHuge?.pos.s)).toBe(true);
+    expect(Number.isFinite(pHuge?.pos.u)).toBe(true);
+
+    const aHuge = addressFromView(spec, base, {
+      pos: extremePos,
+      look: [1e308, 1e308],
+      timeS: Number.NaN,
+    });
+    expect(Number.isFinite(aHuge.look?.[0])).toBe(true);
+    expect(Number.isFinite(aHuge.look?.[1])).toBe(true);
+    expect(Number.isFinite(aHuge.t)).toBe(true);
+  });
 });

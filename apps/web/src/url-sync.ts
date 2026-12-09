@@ -21,41 +21,87 @@ export interface Throttle<T> {
   stop(): void;
 }
 
+const MAX_TIMEOUT_MS = 2_147_483_647;
+
+function safeClockNow(clock: Clock, fallback: number): number {
+  try {
+    const t = clock.now();
+    return Number.isFinite(t) ? t : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 /** Leading and trailing throttle: the first value is written at once, then at most one per interval. */
 export function throttle<T>(
   write: (value: T) => void,
   minIntervalMs: number,
   clock: Clock = realClock,
 ): Throttle<T> {
-  const interval = Number.isFinite(minIntervalMs) ? Math.max(0, minIntervalMs) : 0;
+  const safeClock = clock ?? realClock;
+  const interval = Number.isFinite(minIntervalMs)
+    ? Math.min(MAX_TIMEOUT_MS, Math.max(0, minIntervalMs))
+    : 0;
   let last = Number.NEGATIVE_INFINITY;
+  let lastFiniteNow = 0;
   let pending: { value: T } | undefined;
   let timer: unknown;
+
+  const clearPendingTimer = (): void => {
+    const active = timer;
+    timer = undefined;
+    if (active === undefined) return;
+    try {
+      safeClock.clearTimeout(active);
+    } catch {
+      // Isolate timer teardown errors so flush()/stop() always complete.
+    }
+  };
 
   const fire = (): void => {
     timer = undefined;
     if (!pending) return;
     const { value } = pending;
     pending = undefined;
-    last = clock.now();
-    write(value);
+    const now = safeClockNow(safeClock, lastFiniteNow);
+    lastFiniteNow = now;
+    last = now;
+    try {
+      write(value);
+    } catch {
+      // Isolate write errors (e.g. opaque-origin SecurityError on history.replaceState).
+    }
   };
 
   return {
     push(value) {
       pending = { value };
       if (timer !== undefined) return;
-      const wait = last + interval - clock.now();
-      if (wait <= 0) fire();
-      else timer = clock.setTimeout(fire, wait);
+      const now = safeClockNow(safeClock, lastFiniteNow);
+      lastFiniteNow = now;
+      if (Number.isFinite(last) && now < last) {
+        // Rebase on backward clock jumps so URL syncing never stalls past `interval`.
+        last = Number.NEGATIVE_INFINITY;
+      }
+      const rawWait = last + interval - now;
+      if (!Number.isFinite(rawWait) || rawWait <= 0) {
+        fire();
+      } else {
+        const wait = Math.min(interval, rawWait);
+        try {
+          timer = safeClock.setTimeout(fire, wait);
+        } catch {
+          timer = undefined;
+          fire();
+        }
+      }
     },
     flush() {
-      if (timer !== undefined) clock.clearTimeout(timer);
+      clearPendingTimer();
       fire();
     },
     stop() {
-      if (timer !== undefined) clock.clearTimeout(timer);
-      timer = undefined;
+      clearPendingTimer();
       pending = undefined;
     },
   };
