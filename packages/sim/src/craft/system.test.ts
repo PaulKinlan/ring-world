@@ -584,4 +584,94 @@ describe('craft system — discovery, flag gating, suit boost, mode/path precede
     dismountCraft(w);
     expect(Number.isFinite(w.view.pos.h)).toBe(true);
   });
+
+  it('supports chained mid-air suit jet-dash and arrests steep downward falls (#331)', () => {
+    const spy = vi.spyOn(obs, 'event');
+    try {
+      const { spec } = ringSpecFromName('craft-suit-chain', presets.small);
+      const ground = createFlatGround(spec.circumferenceM, 0);
+      const systems = discoverSystems();
+      const consumed = { x: 0, y: 0 };
+
+      // Spawn high in mid-air with suit tier so player builds a steep downward fall velocity.
+      const w = createWorld([CRAFT_FLAG]);
+      setRing(w, spec, { ts0: 2, s: 10, u: 0, h: 120 + EYE_HEIGHT_M }, [0, 0]);
+      setPlayerGround(w, ground);
+      setCraftGround(w, ground);
+      setCraftTier(w, 'suit');
+
+      // Fall for 1.5 seconds (~ -14 m/s downward velocity).
+      for (let t = 0; t < 90; t++) {
+        stepWorld(w, systems, input(), consumed);
+      }
+      expect(getPlayerState(w)?.velH ?? 0).toBeLessThan(-10);
+
+      // 1st mid-air suit dash arrests downward fall and launches upward (+velH), draining 0.5 energy.
+      spy.mockClear();
+      stepWorld(
+        w,
+        systems,
+        input({ moveY: 1, buttons: INPUT_BUTTONS.jump, jumpPresses: 1 }),
+        consumed,
+      );
+      const afterFirst = getCraftState(w);
+      expect(afterFirst?.velH).toBeGreaterThan(5);
+      expect(afterFirst?.energy).toBeCloseTo(0.5, 5);
+      expect(spy.mock.calls.filter(([n]) => n === 'craft.boost.start')).toHaveLength(1);
+
+      // Coast past apex until falling downward again, then chain 2nd mid-air dash using remaining energy.
+      for (let t = 0; t < 75; t++) {
+        stepWorld(w, systems, input({ moveY: 1, buttons: 0, jumpPresses: 1 }), consumed);
+      }
+      expect(getCraftState(w)?.velH ?? 0).toBeLessThan(-2);
+      const preSecondEnergy = getCraftState(w)?.energy ?? 0;
+      stepWorld(
+        w,
+        systems,
+        input({ moveY: 1, buttons: INPUT_BUTTONS.jump, jumpPresses: 2 }),
+        consumed,
+      );
+      const afterSecond = getCraftState(w);
+      expect(afterSecond?.velH).toBeGreaterThan(5);
+      expect(afterSecond?.energy).toBeCloseTo(preSecondEnergy - 0.5, 5);
+      expect(afterSecond?.discontinuity).toBe(true);
+      expect(spy.mock.calls.filter(([n]) => n === 'craft.boost.start')).toHaveLength(2);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('carries bounded horizontal momentum smoothly when switching between Flycycle and Ship (#331)', () => {
+    const { spec } = ringSpecFromName('craft-tier-carry', presets.small);
+    const ground = createFlatGround(spec.circumferenceM, 0);
+    const systems = discoverSystems();
+    const consumed = { x: 0, y: 0 };
+
+    const w = createWorld([CRAFT_FLAG]);
+    setRing(w, spec, { ts0: 2, s: 10, u: 0, h: 40 }, [0, 0]);
+    setPlayerGround(w, ground);
+    setCraftGround(w, ground);
+    mountCraft(w, 'flycycle');
+
+    // Accelerate flycycle with boost to > 60 m/s.
+    for (let t = 0; t < 90; t++) {
+      stepWorld(w, systems, input({ moveY: 1, buttons: INPUT_BUTTONS.run }), consumed);
+    }
+    const flyVelS = getCraftState(w)?.velS ?? 0;
+    expect(flyVelS).toBeGreaterThan(60);
+
+    // Upshift Flycycle -> Ship: preserves flycycle horizontal speed seamlessly into ship flight.
+    mountCraft(w, 'ship');
+    expect(getCraftState(w)?.tier).toBe('ship');
+    expect(getCraftState(w)?.velS).toBeCloseTo(flyVelS, 4);
+
+    // Accelerate ship past flycycle cruise speed, then downshift Ship -> Flycycle: clamps safely to flycycle cruise.
+    for (let t = 0; t < 180; t++) {
+      stepWorld(w, systems, input({ moveY: 1, buttons: INPUT_BUTTONS.run }), consumed);
+    }
+    expect(getCraftState(w)?.velS ?? 0).toBeGreaterThan(200);
+    mountCraft(w, 'flycycle');
+    expect(getCraftState(w)?.tier).toBe('flycycle');
+    expect(getCraftState(w)?.velS).toBeCloseTo(DEFAULT_CRAFT_TUNING.flycycle.cruiseSpeedMps, 4);
+  });
 });

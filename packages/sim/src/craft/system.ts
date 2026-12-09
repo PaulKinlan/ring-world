@@ -172,17 +172,28 @@ export const system: System = {
           return;
         }
 
+        const chainDash = jumpPressed && state.energy >= suitParams.boostMinEnergy;
+        if (chainDash && state.velH < 0) {
+          // Arrest downward fall velocity before applying the upward thruster pulse (#331).
+          state.velH = 0;
+        }
+        const preEnergy = state.energy;
+
         scratchControls.forward = cur.moveY;
         scratchControls.strafe = cur.moveX;
         scratchControls.ascend = (cur.buttons & INPUT_BUTTONS.jump) !== 0;
         scratchControls.descend = (cur.buttons & INPUT_BUTTONS.crouch) !== 0;
         scratchControls.boost = false;
-        scratchControls.boostPressed = false;
+        scratchControls.boostPressed = chainDash;
         scratchControls.yaw = view.yaw;
         scratchControls.pitch = view.pitch;
         scratchControls.reducedMotion = rt.reducedMotion;
 
         stepCraft(state, ring, ground, water, scratchControls, dtS);
+        if (chainDash && state.energy < preEnergy) {
+          state.discontinuity = true;
+          obs.event('craft.boost.start', { tier: 'suit', energy: state.energy });
+        }
 
         view.pos.ts0 = state.pos.ts0;
         view.pos.s = state.pos.s;
@@ -243,7 +254,8 @@ export const system: System = {
         wrapPos(state.pos, C);
         state.velS = Number.isFinite(playerState.velS) ? playerState.velS : 0;
         state.velU = Number.isFinite(playerState.velU) ? playerState.velU : 0;
-        state.velH = Number.isFinite(playerState.velH) ? playerState.velH : 0;
+        // Preserve upward jump momentum while arresting steep downward falls cleanly (#331).
+        state.velH = Number.isFinite(playerState.velH) ? Math.max(0, playerState.velH) : 0;
         state.grounded = false;
 
         scratchControls.forward = cur.moveY;

@@ -15,7 +15,7 @@ export interface CraftController {
 export function createCraftController(app: App): CraftController {
   let stopped = false;
   let lastSimMode: 'walk' | 'fly' = 'walk';
-  let lastMounted = false;
+  let lastActiveCraft = false;
   const stops: Array<() => void> = [];
 
   const offView = app.sim?.on('view', (m) => {
@@ -33,7 +33,7 @@ export function createCraftController(app: App): CraftController {
     const { v: _v, type: _t, ...telemetry } = m;
     void _v;
     void _t;
-    lastMounted = telemetry.mounted;
+    lastActiveCraft = telemetry.mounted || telemetry.tier !== 'none';
     publishCraftTelemetry(app, telemetry);
   });
   if (offCraft) stops.push(offCraft);
@@ -82,8 +82,8 @@ export function createCraftController(app: App): CraftController {
       if (stopped) return;
       stopped = true;
       for (const fn of stops.splice(0)) fn();
-      if (lastMounted) {
-        lastMounted = false;
+      if (lastActiveCraft) {
+        lastActiveCraft = false;
         resetCraftRenderState(app);
       }
     },

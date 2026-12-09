@@ -139,10 +139,27 @@ export function mountCraft(world: World, tier: MountedCraftTier): void {
     if (rt.state.pos.h < minMountH) rt.state.pos.h = minMountH;
   }
 
+  // Carry bounded horizontal momentum smoothly when switching directly between mounted craft
+  // tiers (e.g. Flycycle -> Ship takeoff or Ship -> Flycycle glide), clamping to the new tier's
+  // cruise envelope so downshifting from Mach speed stays safe and controllable (#331).
+  let carryVelS = 0;
+  let carryVelU = 0;
+  if (wasMounted && prevTier !== tier) {
+    const rawS = Number.isFinite(rt.state.velS) ? rt.state.velS : 0;
+    const rawU = Number.isFinite(rt.state.velU) ? rt.state.velU : 0;
+    const hSpd = Math.hypot(rawS, rawU);
+    if (Number.isFinite(hSpd) && hSpd > 0) {
+      const cap = params.cruiseSpeedMps;
+      const scale = hSpd > cap ? cap / hSpd : 1;
+      carryVelS = rawS * scale;
+      carryVelU = rawU * scale;
+    }
+  }
+
   rt.state.tier = tier;
   rt.state.mounted = true;
-  rt.state.velS = 0;
-  rt.state.velU = 0;
+  rt.state.velS = carryVelS;
+  rt.state.velU = carryVelU;
   rt.state.velH = 0;
   rt.state.rollRad = 0;
   rt.state.boostActive = false;
