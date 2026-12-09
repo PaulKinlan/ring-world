@@ -11,6 +11,7 @@ export class SceneTargets {
   depth: GPUTexture | null = null;
   colorView: GPUTextureView | null = null;
   depthView: GPUTextureView | null = null;
+  #device: GPUDevice | null = null;
   /** Clears colour to black and depth to 0 (far, reversed Z). Reused every frame. */
   readonly clear: GPURenderPassDescriptor;
   readonly #colorAttachment: GPURenderPassColorAttachment;
@@ -41,6 +42,7 @@ export class SceneTargets {
     const w = Number.isFinite(width) && width >= 1 ? Math.floor(width) : 1;
     const h = Number.isFinite(height) && height >= 1 ? Math.floor(height) : 1;
     if (
+      this.#device === device &&
       this.color &&
       this.depth &&
       this.colorView &&
@@ -76,11 +78,16 @@ export class SceneTargets {
       nextColorView = nextColor.createView();
       nextDepthView = nextDepth.createView();
     } catch (err) {
-      nextColor?.destroy();
-      nextDepth?.destroy();
+      try {
+        nextColor?.destroy();
+      } catch {}
+      try {
+        nextDepth?.destroy();
+      } catch {}
       throw err;
     }
     this.destroy();
+    this.#device = device;
     this.width = w;
     this.height = h;
     this.color = nextColor;
@@ -93,8 +100,13 @@ export class SceneTargets {
   }
 
   destroy(): void {
-    this.color?.destroy();
-    this.depth?.destroy();
+    try {
+      this.color?.destroy();
+    } catch {}
+    try {
+      this.depth?.destroy();
+    } catch {}
+    this.#device = null;
     this.color = null;
     this.depth = null;
     this.colorView = null;
