@@ -150,7 +150,7 @@ const CSS = `
   flex-wrap: wrap;
   gap: 0.38em;
 }
-.aw-echo-play-btn {
+.aw-ui button.aw-echo-play-btn {
   min-height: 30px;
   padding: 0.24em 0.68em;
   font-size: 0.84em;
@@ -159,12 +159,12 @@ const CSS = `
   border-color: var(--aw-accent);
   color: var(--aw-text);
 }
-.aw-echo-policy-btn {
+.aw-ui button.aw-echo-policy-btn {
   min-height: 30px;
   padding: 0.24em 0.58em;
   font-size: 0.8em;
 }
-.aw-echo-policy-btn[aria-pressed="true"] {
+.aw-ui button.aw-echo-policy-btn[aria-pressed="true"] {
   background: var(--aw-accent-bg);
   border-color: var(--aw-accent);
   font-weight: 650;
@@ -284,7 +284,7 @@ const CSS = `
   flex-wrap: wrap;
   gap: 0.36em;
 }
-.aw-echo-chip {
+.aw-ui button.aw-echo-chip {
   min-height: 32px;
   padding: 0.28em 0.64em;
   font-size: 0.84em;
@@ -294,7 +294,7 @@ const CSS = `
   color: var(--aw-text);
   cursor: pointer;
 }
-.aw-echo-chip[aria-pressed="true"] {
+.aw-ui button.aw-echo-chip[aria-pressed="true"] {
   border-color: var(--aw-accent);
   background: var(--aw-accent-bg);
   font-weight: 650;
@@ -363,7 +363,7 @@ const CSS = `
   display: flex;
   gap: 0.5em;
 }
-.aw-echo-submit {
+.aw-ui button.aw-echo-submit {
   background: var(--aw-accent-bg);
   border-color: var(--aw-accent);
   color: var(--aw-text);
@@ -371,7 +371,7 @@ const CSS = `
   min-height: 36px;
   padding: 0.36em 0.9em;
 }
-.aw-echo-secondary {
+.aw-ui button.aw-echo-secondary {
   min-height: 36px;
   padding: 0.36em 0.8em;
 }
@@ -389,6 +389,21 @@ const CSS = `
   .aw-ui button.aw-echo-marker {
     background: Canvas;
     color: CanvasText;
+    border-color: Highlight;
+  }
+  .aw-ui button.aw-echo-play-btn,
+  .aw-ui button.aw-echo-policy-btn,
+  .aw-ui button.aw-echo-chip,
+  .aw-ui button.aw-echo-submit,
+  .aw-ui button.aw-echo-secondary {
+    background: ButtonFace;
+    color: ButtonText;
+    border-color: ButtonText;
+  }
+  .aw-ui button.aw-echo-policy-btn[aria-pressed="true"],
+  .aw-ui button.aw-echo-chip[aria-pressed="true"] {
+    background: Highlight;
+    color: HighlightText;
     border-color: Highlight;
   }
   .aw-echo-dir,

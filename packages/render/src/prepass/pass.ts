@@ -114,19 +114,25 @@ export class PrepassPass implements RenderPass {
     }
 
     // 1. Shared opaque prepass: depth (reversed Z, write 'greater'), normalRoughness, motion.
-    //    Schedule in three TBDR-friendly phases so hardware HSR / Early-Z maximizes rejection:
+    //    Schedule in four TBDR-friendly phases so hardware HSR / Early-Z maximizes rejection:
     //    (a) non-discard foreground (e.g. groundcover, digging; order > terrain) fills near depth,
     //    (b) non-discard base geometry (e.g. terrain; order <= terrain) fills horizon depth,
-    //    (c) alpha-tested / discard passes (e.g. trees fade + impostors) run last against full Hi-Z.
+    //    (c) alpha-tested / discard passes (e.g. trees fade + impostors) run against terrain Hi-Z,
+    //    (d) distant background passes (`prepassBackground`, e.g. horizon-skirt) run last so
+    //        Early-Z skips every pixel already covered by terrain and foreground (#794).
     this.#normalAttachment.view = normalView;
     this.#motionAttachment.view = motionView;
     this.#opaqueDepth.view = ctx.depthView;
     let opaqueDrawers = 0;
     let waterDrawers = 0;
     let hasDiscardOpaque = false;
+    let hasBackgroundOpaque = false;
     const opaquePass = ctx.encoder.beginRenderPass(this.#opaqueDesc);
     try {
       // Phase (a): non-discard foreground passes (descending order: closest first).
+      // Discard-using foreground passes that expose `prepassOpaque` (e.g. TreePass Band 0/1
+      // opaque meshes) emit their discard-free subset here before terrain so HSR skips covered
+      // terrain prepass fragments, then run fade/impostors in Phase (c) (#794).
       for (let i = count - 1; i >= 0; i--) {
         const p = passes?.[i] as FrameHookPass | undefined;
         if (!p || p === this || !p.prepass) continue;
@@ -135,8 +141,15 @@ export class PrepassPass implements RenderPass {
           waterDrawers++;
           continue;
         }
+        if (p.prepassBackground) {
+          hasBackgroundOpaque = true;
+          continue;
+        }
         if (p.prepassHasDiscard) {
           hasDiscardOpaque = true;
+          if (p.prepassOpaque && p.order > PASS_ORDER.terrain) {
+            p.prepassOpaque(ctx, opaquePass);
+          }
           continue;
         }
         if (p.order > PASS_ORDER.terrain) {
@@ -150,7 +163,7 @@ export class PrepassPass implements RenderPass {
         if (!p || p === this || !p.prepass) continue;
         if (p.hasPrepassWork === false) continue;
         if ((p.prepassKind ?? 'opaque') === 'waterSurface') continue;
-        if (p.prepassHasDiscard || p.order > PASS_ORDER.terrain) continue;
+        if (p.prepassBackground || p.prepassHasDiscard || p.order > PASS_ORDER.terrain) continue;
         p.prepass(ctx, opaquePass);
         opaqueDrawers++;
       }
@@ -158,7 +171,20 @@ export class PrepassPass implements RenderPass {
       if (hasDiscardOpaque) {
         for (let i = 0; i < count; i++) {
           const p = passes?.[i] as FrameHookPass | undefined;
-          if (!p || p === this || !p.prepass || !p.prepassHasDiscard) continue;
+          if (!p || p === this || !p.prepass || !p.prepassHasDiscard || p.prepassBackground) {
+            continue;
+          }
+          if (p.hasPrepassWork === false) continue;
+          if ((p.prepassKind ?? 'opaque') === 'waterSurface') continue;
+          p.prepass(ctx, opaquePass);
+          opaqueDrawers++;
+        }
+      }
+      // Phase (d): distant background passes behind terrain (e.g. horizon-skirt).
+      if (hasBackgroundOpaque) {
+        for (let i = 0; i < count; i++) {
+          const p = passes?.[i] as FrameHookPass | undefined;
+          if (!p || p === this || !p.prepass || !p.prepassBackground) continue;
           if (p.hasPrepassWork === false) continue;
           if ((p.prepassKind ?? 'opaque') === 'waterSurface') continue;
           p.prepass(ctx, opaquePass);
