@@ -243,4 +243,56 @@ describe('MicroLifePass lifecycle & guards (#709, #736)', () => {
     }
     pass.destroy();
   });
+
+  it('skips drawing at high altitude (520 m) and underwater (-2 m) (#1177)', async () => {
+    const ring = debugRing();
+    const pass = new MicroLifePass();
+    const mock = makeMockDevice();
+    await pass.init(mock.device, ring);
+
+    let beginRenderPassCount = 0;
+    const drawCalls: Array<[number, number]> = [];
+    const makeCtx = (h: number) =>
+      ({
+        frameUniforms: {} as GPUBuffer,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        quality: 'high',
+        timeS: 10,
+        view: { ts0: 0, s: 0, u: 0, h, yaw: 0, pitch: 0 },
+        encoder: {
+          beginRenderPass: () => {
+            beginRenderPassCount++;
+            return {
+              setPipeline() {},
+              setBindGroup() {},
+              draw(v: number, inst: number) {
+                drawCalls.push([v, inst]);
+              },
+              end() {},
+            };
+          },
+        },
+      }) as unknown as FrameContext;
+
+    // High altitude (520 m, e.g. flying over Kulnon at 837 m): zero-draw fast path.
+    pass.encode(makeCtx(520));
+    expect(beginRenderPassCount).toBe(0);
+    expect(drawCalls).toHaveLength(0);
+    expect(pass.lastInstanceCount).toBe(0);
+
+    // Underwater (-2 m): zero-draw fast path.
+    pass.encode(makeCtx(-2));
+    expect(beginRenderPassCount).toBe(0);
+    expect(drawCalls).toHaveLength(0);
+    expect(pass.lastInstanceCount).toBe(0);
+
+    // Ground level (10 m): draws normally.
+    pass.encode(makeCtx(10));
+    expect(beginRenderPassCount).toBe(1);
+    expect(drawCalls).toEqual([[4, 384]]);
+    expect(pass.lastInstanceCount).toBe(384);
+
+    pass.destroy();
+  });
 });
