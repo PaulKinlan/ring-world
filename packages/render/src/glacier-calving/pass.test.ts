@@ -1,0 +1,379 @@
+import { emptyViewState, PASS_ORDER, type RingSpec, type ViewState } from '@arcward/core';
+import { describe, expect, it, vi } from 'vitest';
+import { debugRing } from '../debug/ring.ts';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import {
+  buildGlacierCalvingShaderWgsl,
+  createGlacierCalvingPass,
+  flag,
+  GLACIER_CALVING_PASS_ORDER,
+  GLACIER_CALVING_SHADER_WGSL,
+} from './pass.ts';
+import {
+  GLACIER_CALVING_FLAG,
+  GLACIER_CALVING_INSTANCE_FLOATS,
+  GLACIER_CALVING_MAX_INSTANCES,
+  GLACIER_CALVING_VERTS_PER_INSTANCE,
+  GlacierCalvingCellCache,
+  type GlacierCalvingHeightSampler,
+  glacierCalvingBiomeMode,
+  glacierCalvingSkipReason,
+  isGlacierCalvingInOneillWindow,
+  packGlacierCalvingInto,
+  wrapDeltaS,
+} from './placement.ts';
+
+/** Steep tidewater glacier ice-wall meeting cold fjord sea along S (slope = 0.75 across u in [10..38 m]). */
+const fjordIceCliffSampler: GlacierCalvingHeightSampler = (_ring, _s, u) =>
+  Math.max(-22, Math.min(40, (u - 16) * 0.75));
+
+/** Gentle sandy beach (slope = 0.08 < 0.35): must produce 0 glacier calving plumes. */
+const gentleBeachSampler: GlacierCalvingHeightSampler = (_ring, _s, u) => u * 0.08;
+
+/** Dry inland highland cliff (min neighbor > 1.5 m): must produce 0 glacier calving plumes. */
+const dryInlandCliffSampler: GlacierCalvingHeightSampler = (_ring, _s, u) =>
+  Math.max(10, Math.min(80, 10 + (u - 16) * 0.9));
+
+function baseView(overrides: Partial<ViewState> = {}): ViewState {
+  return {
+    ...emptyViewState(),
+    h: 55,
+    yaw: 0,
+    pitch: -0.18,
+    fovRad: 1.15,
+    timeS: 12,
+    ...overrides,
+  };
+}
+
+function makeMockDevice(useF16 = true) {
+  const destroyed: string[] = [];
+  const buffers: Array<{ label: string; destroy: ReturnType<typeof vi.fn> }> = [];
+  const writeBuffer = vi.fn();
+  const createRenderPipelineAsync = vi.fn(async (desc: GPURenderPipelineDescriptor) => ({
+    label: desc.label ?? 'pipe',
+  }));
+  const device = {
+    features: {
+      has: (feat: string) => feat === 'shader-f16' && useF16,
+    },
+    createBindGroupLayout: vi.fn((desc: GPUBindGroupLayoutDescriptor) => ({ label: desc.label })),
+    createPipelineLayout: vi.fn((desc: GPUPipelineLayoutDescriptor) => ({ label: desc.label })),
+    createShaderModule: vi.fn((desc: GPUShaderModuleDescriptor) => ({
+      label: desc.label,
+      code: desc.code,
+    })),
+    createRenderPipelineAsync,
+    createRenderPipeline: vi.fn((desc: GPURenderPipelineDescriptor) => ({
+      label: desc.label ?? 'pipe',
+    })),
+    createBuffer: vi.fn((desc: GPUBufferDescriptor) => {
+      const b = {
+        label: desc.label ?? 'buf',
+        destroy: vi.fn(() => {
+          destroyed.push(desc.label ?? 'buf');
+        }),
+      };
+      buffers.push(b);
+      return b;
+    }),
+    createBindGroup: vi.fn((desc: GPUBindGroupDescriptor) => ({ label: desc.label })),
+    queue: { writeBuffer },
+  } as unknown as GPUDevice;
+  return { device, destroyed, buffers, writeBuffer, createRenderPipelineAsync };
+}
+
+function makeMockPassEncoder() {
+  return {
+    setViewport: vi.fn(),
+    setScissorRect: vi.fn(),
+    setPipeline: vi.fn(),
+    setBindGroup: vi.fn(),
+    draw: vi.fn(),
+    end: vi.fn(),
+  };
+}
+
+describe('GlacierCalvingPass (?flags=glacier-calving, order 373)', () => {
+  it('is auto-discovered behind ?flags=glacier-calving at unused order PASS_ORDER.clouds + 63 (373)', () => {
+    expect(flag).toBe(GLACIER_CALVING_FLAG);
+    expect(GLACIER_CALVING_PASS_ORDER).toBe(PASS_ORDER.clouds + 63);
+    expect(GLACIER_CALVING_PASS_ORDER).toBe(373);
+
+    const all = discoverPasses();
+    expect(enabledPasses(all, new Set()).some((p) => p.id === 'glacier-calving')).toBe(false);
+    expect(
+      enabledPasses(all, new Set([GLACIER_CALVING_FLAG])).some((p) => p.id === 'glacier-calving'),
+    ).toBe(true);
+
+    const pass = createGlacierCalvingPass();
+    expect(pass.name).toBe('glacier-calving');
+    expect(pass.order).toBe(373);
+  });
+
+  it('enforces generator-aware glacial gating, detects steep tidewater cliffs with warm 0-probe cache, rejects gentle beaches & dry inland cliffs, and excludes O’Neill Option B windows (even 6 & odd 3 bands)', () => {
+    const base = debugRing();
+    const glacialRing: RingSpec = { ...base, gen: 'glacial-icecap-v1' };
+    const fjordRing: RingSpec = { ...base, gen: 'alpine-fjord-v1' };
+    const desertRing: RingSpec = { ...base, gen: 'desert-dunes-v1' };
+    const atollRing: RingSpec = { ...base, gen: 'coral-atoll-v1' };
+    const mesaRing: RingSpec = { ...base, gen: 'mesa-buttes-v1' };
+    const calderaRing: RingSpec = { ...base, gen: 'volcanic-caldera-v1' };
+    const vacuumRing: RingSpec = {
+      ...glacialRing,
+      atmosphere: { ...glacialRing.atmosphere, density: 0 },
+    };
+    const wreckedRing: RingSpec = { ...glacialRing, condition: 'wrecked' };
+
+    expect(glacierCalvingBiomeMode(glacialRing)).toBe('glacial-rich');
+    expect(glacierCalvingBiomeMode(fjordRing)).toBe('glacial-rich');
+    expect(glacierCalvingBiomeMode(desertRing)).toBe('non-glacial');
+    expect(glacierCalvingBiomeMode(atollRing)).toBe('non-glacial');
+    expect(glacierCalvingBiomeMode(mesaRing)).toBe('non-glacial');
+    expect(glacierCalvingBiomeMode(calderaRing)).toBe('non-glacial');
+
+    expect(glacierCalvingSkipReason(glacialRing, 50, false)).toBe('inactive');
+    expect(glacierCalvingSkipReason(null, 50, true)).toBe('inactive');
+    expect(glacierCalvingSkipReason(vacuumRing, 50, true)).toBe('vacuum');
+    expect(glacierCalvingSkipReason(wreckedRing, 50, true)).toBe('wrecked');
+    expect(glacierCalvingSkipReason(desertRing, 50, true)).toBe('non-glacial');
+    expect(glacierCalvingSkipReason(atollRing, 50, true)).toBe('non-glacial');
+    expect(glacierCalvingSkipReason(mesaRing, 50, true)).toBe('non-glacial');
+    expect(glacierCalvingSkipReason(calderaRing, 50, true)).toBe('non-glacial');
+    expect(glacierCalvingSkipReason(glacialRing, 1500, true)).toBe('high-altitude');
+    expect(glacierCalvingSkipReason(glacialRing, 50, true)).toBe('ok');
+
+    // Wrap-safe delta across s = 0 / C seam.
+    expect(wrapDeltaS(glacialRing.circumferenceM - 20, 15, glacialRing.circumferenceM)).toBeCloseTo(
+      -35,
+      5,
+    );
+
+    const out = new Float32Array(GLACIER_CALVING_MAX_INSTANCES * GLACIER_CALVING_INSTANCE_FLOATS);
+    const cache = new GlacierCalvingCellCache();
+
+    // 1. Gentle sandy beach & dry inland cliff -> strictly 0 plumes (no-glaciers).
+    const beachRes = packGlacierCalvingInto(
+      glacialRing,
+      0,
+      0,
+      50,
+      true,
+      gentleBeachSampler,
+      cache,
+      out,
+      { spawnChance: 1 },
+    );
+    expect(beachRes.skipReason).toBe('no-glaciers');
+    expect(beachRes.visibleCount).toBe(0);
+
+    const dryRes = packGlacierCalvingInto(
+      glacialRing,
+      0,
+      0,
+      50,
+      true,
+      dryInlandCliffSampler,
+      cache,
+      out,
+      { spawnChance: 1 },
+    );
+    expect(dryRes.skipReason).toBe('no-glaciers');
+    expect(dryRes.visibleCount).toBe(0);
+
+    // 2. Steep tidewater fjord ice-cliff -> populates cleanly; 2nd frame hits cache with 0 probes!
+    const cold = packGlacierCalvingInto(
+      glacialRing,
+      0,
+      0,
+      50,
+      true,
+      fjordIceCliffSampler,
+      cache,
+      out,
+      { spawnChance: 1 },
+    );
+    expect(cold.skipReason).toBe('ok');
+    expect(cold.visibleCount).toBeGreaterThan(8);
+    expect(cold.cacheHit).toBe(false);
+    expect(cold.probesThisFrame).toBeGreaterThan(0);
+
+    const warm = packGlacierCalvingInto(
+      glacialRing,
+      8,
+      2,
+      50,
+      true,
+      fjordIceCliffSampler,
+      cache,
+      out,
+      { spawnChance: 1 },
+    );
+    expect(warm.skipReason).toBe('ok');
+    expect(warm.visibleCount).toBeGreaterThan(8);
+    expect(warm.cacheHit).toBe(true);
+    expect(warm.probesThisFrame).toBe(0);
+
+    // 3. O'Neill Option B glass window-strip exclusion for BOTH even (6) and odd (3) bands.
+    for (const bands of [6, 3]) {
+      const oneillRing: RingSpec = {
+        ...glacialRing,
+        radiusM: 3200,
+        circumferenceM: 2 * Math.PI * 3200,
+        widthM: 24000,
+        ends: 'caps',
+        bands,
+      };
+      const circ = oneillRing.circumferenceM;
+      const landS = circ * (1 / 12);
+      const windowS = circ * (3 / 12);
+      expect(isGlacierCalvingInOneillWindow(oneillRing, landS)).toBe(false);
+      expect(isGlacierCalvingInOneillWindow(oneillRing, windowS)).toBe(true);
+
+      const oneillCache = new GlacierCalvingCellCache();
+      const winRes = packGlacierCalvingInto(
+        oneillRing,
+        windowS,
+        0,
+        50,
+        true,
+        fjordIceCliffSampler,
+        oneillCache,
+        out,
+        { gridRadius: 4, spawnChance: 1 },
+      );
+      expect(winRes.visibleCount).toBe(0);
+      expect(winRes.skipReason).toBe('no-glaciers');
+
+      const landRes = packGlacierCalvingInto(
+        oneillRing,
+        landS,
+        0,
+        50,
+        true,
+        fjordIceCliffSampler,
+        oneillCache,
+        out,
+        { gridRadius: 4, spawnChance: 1 },
+      );
+      expect(landRes.skipReason).toBe('ok');
+      expect(landRes.visibleCount).toBeGreaterThan(0);
+    }
+  });
+
+  it('composes shader-f16 and f32 WGSL cleanly with cylinderCamRelPos, zero pow(), and zero derivatives', () => {
+    const f32Wgsl = buildGlacierCalvingShaderWgsl(false);
+    const f16Wgsl = buildGlacierCalvingShaderWgsl(true);
+
+    expect(GLACIER_CALVING_SHADER_WGSL).toBe(f32Wgsl);
+    expect(f32Wgsl).not.toContain('enable f16;');
+    expect(f32Wgsl).toContain('alias gcf16 = f32;');
+    expect(f16Wgsl).toContain('enable f16;');
+    expect(f16Wgsl).toContain('alias gcf16 = f16;');
+    expect(f16Wgsl).toContain('alias gcvec4 = vec4<f16>;');
+    expect(f32Wgsl).toContain('cylinderCamRelPos(');
+    expect(f32Wgsl).not.toMatch(/\bpow\s*\(/);
+    expect(f32Wgsl).not.toMatch(/\b(dpdx|dpdy|fwidth)\s*\(/);
+  });
+
+  it('coalesces into depth-attached sharedColorPass with HiFi-TAA internal viewport, falls back cleanly when depthless, skips with 0 writeBuffer calls, and handles mid-init destroy()', async () => {
+    const ring: RingSpec = { ...debugRing(), gen: 'glacial-icecap-v1' };
+    const { device, destroyed, writeBuffer } = makeMockDevice(true);
+    const pass = createGlacierCalvingPass({
+      heightSampler: fjordIceCliffSampler,
+      packOptions: { spawnChance: 1 },
+    });
+    await pass.init(device, ring);
+    expect(pass.stats.usedF16).toBe(true);
+
+    const depthView = { label: 'depth' } as unknown as GPUTextureView;
+    const colorView = { label: 'color' } as unknown as GPUTextureView;
+    const frameUniforms = { label: 'frameUniforms' } as unknown as GPUBuffer;
+
+    // 1. Depth-attached sharedColorPass with HiFi-TAA dynres internal 640x360 vs output 1280x720.
+    const sharedEnc1 = makeMockPassEncoder();
+    const cmdEnc1 = { beginRenderPass: vi.fn() };
+    const ctx1 = {
+      encoder: cmdEnc1 as unknown as GPUCommandEncoder,
+      colorView,
+      depthView,
+      frameUniforms,
+      width: 1280,
+      height: 720,
+      timeS: 12,
+      ring,
+      view: baseView(),
+      targets: { internalWidth: 640, internalHeight: 360 },
+      sharedColorPass: {
+        encoder: sharedEnc1 as unknown as GPURenderPassEncoder,
+        hasDepth: true,
+        hasReadOnlyDepth: true,
+      },
+    } as unknown as HifiFrameContext;
+
+    pass.encode(ctx1);
+    expect(pass.stats.drawCalls).toBe(1);
+    expect(pass.stats.visibleCount).toBeGreaterThan(0);
+    expect(pass.stats.lastCoalesced).toBe(true);
+    expect(cmdEnc1.beginRenderPass).not.toHaveBeenCalled();
+    expect(sharedEnc1.setViewport).toHaveBeenCalledWith(0, 0, 640, 360, 0, 1);
+    expect(sharedEnc1.setScissorRect).toHaveBeenCalledWith(0, 0, 640, 360);
+    expect(sharedEnc1.draw).toHaveBeenCalledWith(
+      GLACIER_CALVING_VERTS_PER_INSTANCE,
+      pass.stats.visibleCount,
+      0,
+      0,
+    );
+
+    // 2. Depthless sharedColorPass falls back to standalone pass with depthReadOnly: true.
+    const fallbackEnc = makeMockPassEncoder();
+    const cmdEnc2 = { beginRenderPass: vi.fn(() => fallbackEnc) };
+    const ctx2 = {
+      ...ctx1,
+      encoder: cmdEnc2 as unknown as GPUCommandEncoder,
+      sharedColorPass: {
+        encoder: makeMockPassEncoder() as unknown as GPURenderPassEncoder,
+        hasDepth: false,
+        hasReadOnlyDepth: false,
+      },
+    } as unknown as HifiFrameContext;
+    pass.encode(ctx2);
+    expect(pass.stats.drawCalls).toBe(1);
+    expect(pass.stats.lastCoalesced).toBe(false);
+    expect(cmdEnc2.beginRenderPass).toHaveBeenCalledTimes(1);
+    expect(fallbackEnc.end).toHaveBeenCalledTimes(1);
+
+    // 3. Non-glacial desert world fast-skips with 0 draws and 0 writeBuffer calls.
+    writeBuffer.mockClear();
+    pass.encode({
+      ...ctx1,
+      ring: { ...ring, gen: 'desert-dunes-v1' },
+    } as unknown as HifiFrameContext);
+    expect(pass.stats.drawCalls).toBe(0);
+    expect(pass.stats.lastSkipReason).toBe('non-glacial');
+    expect(writeBuffer).not.toHaveBeenCalled();
+
+    pass.destroy();
+    expect(destroyed).toContain('glacier-calving.uniforms');
+    expect(destroyed).toContain('glacier-calving.instances');
+    expect(pass.stats.lastSkipReason).toBe('uninitialized');
+
+    // 4. Mid-init destroy() aborts cleanly without leaking buffers.
+    let resolvePipe!: (v: { label: string }) => void;
+    const slowDevice = makeMockDevice(false);
+    slowDevice.createRenderPipelineAsync.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolvePipe = resolve;
+        }),
+    );
+    const pass2 = createGlacierCalvingPass();
+    const initPromise = pass2.init(slowDevice.device, ring);
+    pass2.destroy();
+    resolvePipe({ label: 'stale' });
+    await initPromise;
+    expect(pass2.stats.lastSkipReason).toBe('uninitialized');
+    expect(slowDevice.buffers.length).toBe(0);
+  });
+});
