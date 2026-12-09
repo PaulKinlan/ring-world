@@ -1,5 +1,12 @@
 // Direct workspace re-exports and local web render-sync constant for `?flags=building`
 // (docs/tasks/web-building-flag.md, #1382). Wired directly to `@arcward/sim` (`#1370`) & `@arcward/ui` (`#1383`).
+
+export type {
+  BuildingAudioCueEvent,
+  BuildingAudioParams,
+  BuildingAudioTriggerAction,
+  StartBuildingAudioOptions,
+} from '@arcward/audio';
 export {
   BUILDING_FLAG,
   BUILDING_GRID_M,
@@ -27,3 +34,4 @@ export {
 } from '@arcward/ui';
 
 export const BUILDING_RENDER_EVENT = 'arcward:building-render';
+export const BUILDING_AUDIO_CUE_EVENT = 'arcward:building-audio-cue';
