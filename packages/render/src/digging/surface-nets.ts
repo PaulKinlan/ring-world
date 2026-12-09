@@ -21,6 +21,7 @@ import {
   type DigChunkMesh,
   UNTOUCHED_FACE,
 } from './types.ts';
+import { runSurfaceNetsWasm } from './wasm/runtime.ts';
 
 // 12 edges of a unit cube indexed by corner bits `(ds) | (du << 1) | (dh << 2)`.
 const EDGE_A = new Uint8Array([0, 2, 4, 6, 0, 1, 4, 5, 0, 1, 2, 3]);
@@ -361,9 +362,85 @@ function emitQuad(
 
 /**
  * Extracts a smooth, indexed triangle mesh from a padded density chunk using Naive Surface Nets.
+ * Uses the synchronous WebAssembly fast path when available and no perimeter `heightAt` callbacks
+ * are needed, falling back seamlessly to the bit-exact TypeScript reference `meshDensityChunkTs`.
  * Returns zero vertices and zero indices immediately when the volume is uniformly solid or air.
  */
 export function meshDensityChunk(
+  chunk: DensityChunkView,
+  scratch: DigMesherScratch = new DigMesherScratch(),
+): DigChunkMesh {
+  const size = chunk.size;
+  const pad = chunk.pad ?? 1;
+  const voxelSizeM = chunk.voxelSizeM ?? 1;
+  const step = chunk.subsample ?? 1;
+  const sign = chunk.positiveIsSolid === false ? -1 : 1;
+  const foundationId =
+    chunk.foundationMaterialId === undefined ? -1 : chunk.foundationMaterialId & DIG_MATERIAL_MASK;
+  const span = size - 2 * pad;
+
+  if (!Number.isInteger(size) || !Number.isInteger(pad) || pad < 1 || span <= 0) {
+    throw new RangeError(`invalid padded chunk geometry: size=${size}, pad=${pad}`);
+  }
+  if (step !== 1 && step !== 2) {
+    throw new RangeError(`subsample must be 1 or 2, got ${String(step)}`);
+  }
+  if (pad < step) {
+    throw new RangeError(
+      `pad (${pad}) must be >= subsample (${step}) for seamless boundaries; pass a pre-coarsened pad=1 field with subsample=1 instead`,
+    );
+  }
+  if (span % step !== 0) {
+    throw new RangeError(`chunk interior span (${span}) must be divisible by subsample (${step})`);
+  }
+  if (!(voxelSizeM > 0) || !Number.isFinite(voxelSizeM)) {
+    throw new RangeError(`voxelSizeM must be finite and positive, got ${voxelSizeM}`);
+  }
+
+  const totalSamples = size * size * size;
+  if (chunk.sdf.length < totalSamples || chunk.material.length < totalSamples) {
+    throw new RangeError(
+      `chunk buffers shorter than size^3 (${totalSamples}): sdf=${chunk.sdf.length}, material=${chunk.material.length}`,
+    );
+  }
+
+  const untouched = chunk.untouchedFaces ?? 0;
+  if (untouched === 0 || chunk.heightAt === undefined) {
+    const wasmRes = runSurfaceNetsWasm(
+      chunk,
+      size,
+      pad,
+      span,
+      step,
+      sign,
+      foundationId,
+      voxelSizeM,
+      scratch,
+    );
+    if (wasmRes !== null) {
+      if (wasmRes.vertexCount === 0 || wasmRes.indexCount === 0) {
+        return emptyMesh();
+      }
+      return {
+        positions: scratch.positions.subarray(0, wasmRes.vertexCount * 3),
+        normals: scratch.normals.subarray(0, wasmRes.vertexCount * 4),
+        materials: scratch.materials.subarray(0, wasmRes.vertexCount),
+        indices: scratch.indices.subarray(0, wasmRes.indexCount),
+        vertexCount: wasmRes.vertexCount,
+        indexCount: wasmRes.indexCount,
+        bounds: scratch.bounds,
+      };
+    }
+  }
+
+  return meshDensityChunkTs(chunk, scratch);
+}
+
+/**
+ * Pure TypeScript Naive Surface Nets reference implementation (graceful fallback when WebAssembly
+ * is unavailable and parity oracle for the WAT/WASM fast path).
+ */
+export function meshDensityChunkTs(
   chunk: DensityChunkView,
   scratch: DigMesherScratch = new DigMesherScratch(),
 ): DigChunkMesh {

@@ -1,6 +1,11 @@
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
-import { DigMesherScratch, meshDensityChunk, packDigVertices } from './surface-nets.ts';
+import {
+  DigMesherScratch,
+  meshDensityChunk,
+  meshDensityChunkTs,
+  packDigVertices,
+} from './surface-nets.ts';
 import {
   DIG_FOUNDATION_FLAG,
   DIG_MATERIAL_MASK,
@@ -8,6 +13,7 @@ import {
   type DigChunkMesh,
   UNTOUCHED_FACE,
 } from './types.ts';
+import { isSurfaceNetsWasmAvailable } from './wasm/runtime.ts';
 
 function fillField(
   span: number,
@@ -540,5 +546,81 @@ describe('meshDensityChunk (Naive Surface Nets)', () => {
       const nz = mesh.normals[v * 4 + 2] ?? 0;
       expect(Math.hypot(nx, ny, nz)).toBeGreaterThan(100);
     }
+  });
+
+  it('matches TypeScript reference bit-for-bit across Int8, Float32, polarity, LOD1, foundation, checkerboard, and scratch isolation (#1094)', () => {
+    expect(isSurfaceNetsWasmAvailable()).toBe(true);
+
+    const assertBitExact = (label: string, wasmMesh: DigChunkMesh, tsMesh: DigChunkMesh) => {
+      expect(wasmMesh.vertexCount, `${label} vertexCount`).toBe(tsMesh.vertexCount);
+      expect(wasmMesh.indexCount, `${label} indexCount`).toBe(tsMesh.indexCount);
+      expect(wasmMesh.bounds, `${label} bounds`).toEqual(tsMesh.bounds);
+      expect(wasmMesh.positions, `${label} positions`).toEqual(tsMesh.positions);
+      expect(wasmMesh.normals, `${label} normals`).toEqual(tsMesh.normals);
+      expect(wasmMesh.materials, `${label} materials`).toEqual(tsMesh.materials);
+      expect(wasmMesh.indices, `${label} indices`).toEqual(tsMesh.indices);
+    };
+
+    const noisy32 = fillField(
+      32,
+      (s, u, h) =>
+        16.2 + 3.5 * Math.sin(s * 0.23) * Math.cos(u * 0.19) + 1.7 * Math.sin((s + u) * 0.41) - h,
+      (s, u, h) => (h < 14 ? 5 : ((s + u) & 3) + 1),
+      { quantise: true },
+    );
+    const cavityF32 = fillField(
+      16,
+      (s, u, h) => Math.hypot(s - 8, u - 8, h - 8) - 5.25,
+      (s, _u, h) => (s + h < 12 ? 3 : 4),
+    );
+    const negI8 = fillField(
+      16,
+      (s, u, h) => h - (7.6 + 1.9 * Math.cos(s * 0.3) - 1.2 * Math.sin(u * 0.25)),
+      (_s, _u, h) => (h > 9 ? 7 : 2),
+      { quantise: true },
+    );
+    // Include -128 extreme Int8 value with negative polarity (`-128 * -1 = +128`).
+    negI8.sdf[0] = -128;
+    const lod1 = fillField(
+      16,
+      (s, u, h) => 8.3 + 2.1 * Math.sin(s * 0.4) + 1.4 * Math.cos(u * 0.35) - h,
+      (_s, _u, h) => (h < 7 ? 3 : 2),
+      { pad: 2, quantise: true },
+    );
+    // Dense 3D checkerboard exercises the WASM Pass 2 index-capacity growth path.
+    const checker = fillField(
+      16,
+      (s, u, h) => (((s + u + h) & 1) === 0 ? 1 : -1),
+      (s, u, h) => ((s ^ u ^ h) & 3) + 1,
+      { quantise: true },
+    );
+
+    const cases = [
+      { label: 'noisy32-i8-foundation', chunk: { ...noisy32, foundationMaterialId: 5 } },
+      { label: 'cavity-f32', chunk: cavityF32 },
+      { label: 'neg-polarity-i8', chunk: { ...negI8, positiveIsSolid: false } },
+      { label: 'neg-polarity-f32', chunk: { ...cavityF32, positiveIsSolid: false } },
+      { label: 'lod1-subsample2', chunk: { ...lod1, subsample: 2 as const } },
+      { label: 'checkerboard-overflow', chunk: checker },
+      { label: 'uniform-solid', chunk: fillField(8, () => 1, undefined, { quantise: true }) },
+      { label: 'uniform-air', chunk: fillField(8, () => -1, undefined, { quantise: true }) },
+    ];
+
+    const wasmScratch = new DigMesherScratch();
+    const tsScratch = new DigMesherScratch();
+    for (const { label, chunk } of cases) {
+      assertBitExact(
+        label,
+        meshDensityChunk(chunk, wasmScratch),
+        meshDensityChunkTs(chunk, tsScratch),
+      );
+    }
+
+    // Separate scratch instances must never alias WASM linear memory across calls.
+    const meshA = meshDensityChunk(cavityF32);
+    const snapA = new Float32Array(meshA.positions);
+    const meshB = meshDensityChunk(noisy32);
+    expect(meshB.vertexCount).not.toBe(meshA.vertexCount);
+    expect(meshA.positions).toEqual(snapA);
   });
 });

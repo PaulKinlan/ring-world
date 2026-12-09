@@ -1,0 +1,268 @@
+// Lazy synchronous WebAssembly runtime for Naive Surface Nets (`packages/render/src/digging`).
+// `surface-nets.wasm` is strictly <= 4,096 bytes so `new WebAssembly.Module(bytes)` compiles
+// synchronously on browser main threads, Web Workers, and Node, with graceful fallback to TS
+// if WebAssembly instantiation is restricted (e.g. Cloudflare workerd / CSP without wasm-eval).
+import type { DensityChunkView, DigChunkBounds } from '../types.ts';
+import { SURFACE_NETS_WASM_B64 } from './bytes.ts';
+
+interface SurfaceNetsWasmExports {
+  readonly memory: WebAssembly.Memory;
+  pass1(
+    sdfPtr: number,
+    matPtr: number,
+    cellPtr: number,
+    posPtr: number,
+    normPtr: number,
+    outMatPtr: number,
+    size: number,
+    pad: number,
+    span: number,
+    step: number,
+    isInt8: number,
+    signI32: number,
+    foundationId: number,
+    voxelSizeM: number,
+  ): number;
+  pass2(
+    sdfPtr: number,
+    cellPtr: number,
+    posPtr: number,
+    idxPtr: number,
+    maxIndices: number,
+    size: number,
+    pad: number,
+    span: number,
+    step: number,
+    isInt8: number,
+    signI32: number,
+  ): number;
+}
+
+interface WasmScratchTarget {
+  positions: Float32Array;
+  normals: Int8Array;
+  materials: Uint8Array;
+  indices: Uint32Array;
+  readonly bounds: DigChunkBounds;
+  ensureVertices(count: number): void;
+  ensureIndices(count: number): void;
+}
+
+export interface WasmMeshCounts {
+  readonly vertexCount: number;
+  readonly indexCount: number;
+}
+
+const DATA_BASE = 256;
+const WASM_PAGE_BYTES = 65_536;
+const BOUNDS_F64_OFFSET = 128 >>> 3; // byte offset 128
+
+function align8(n: number): number {
+  return (n + 7) & ~7;
+}
+
+function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
+  const bin = atob(b64);
+  const out = new Uint8Array(new ArrayBuffer(bin.length));
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+interface CachedViews {
+  buffer: ArrayBuffer;
+  i8: Int8Array;
+  u8: Uint8Array;
+  u32: Uint32Array;
+  f32: Float32Array;
+  f64: Float64Array;
+}
+
+let cachedExports: SurfaceNetsWasmExports | null = null;
+let wasmUnavailable = false;
+let views: CachedViews | null = null;
+const countsResult: { vertexCount: number; indexCount: number } = { vertexCount: 0, indexCount: 0 };
+
+function getExports(): SurfaceNetsWasmExports | null {
+  if (cachedExports !== null) return cachedExports;
+  if (wasmUnavailable) return null;
+  try {
+    const bytes = decodeBase64(SURFACE_NETS_WASM_B64);
+    const mod = new WebAssembly.Module(bytes);
+    const inst = new WebAssembly.Instance(mod);
+    const exp = inst.exports as unknown as SurfaceNetsWasmExports;
+    if (!exp.memory || typeof exp.pass1 !== 'function' || typeof exp.pass2 !== 'function') {
+      wasmUnavailable = true;
+      return null;
+    }
+    cachedExports = exp;
+    return exp;
+  } catch {
+    wasmUnavailable = true;
+    return null;
+  }
+}
+
+function ensureMemory(memory: WebAssembly.Memory, neededBytes: number): CachedViews | null {
+  const curBytes = memory.buffer.byteLength;
+  if (neededBytes > curBytes) {
+    const pages = Math.ceil((neededBytes - curBytes) / WASM_PAGE_BYTES);
+    try {
+      memory.grow(pages);
+    } catch {
+      return null;
+    }
+  }
+  const buf = memory.buffer;
+  if (views === null || views.buffer !== buf) {
+    views = {
+      buffer: buf,
+      i8: new Int8Array(buf),
+      u8: new Uint8Array(buf),
+      u32: new Uint32Array(buf),
+      f32: new Float32Array(buf),
+      f64: new Float64Array(buf),
+    };
+  }
+  return views;
+}
+
+/** Returns true when the synchronous Surface Nets WASM kernel compiled cleanly. */
+export function isSurfaceNetsWasmAvailable(): boolean {
+  return getExports() !== null;
+}
+
+/**
+ * Runs both Surface Nets passes in WebAssembly linear memory and copies emitted geometry into
+ * `scratch`, returning `{ vertexCount, indexCount }`, or `null` if WASM is unavailable/OOM so
+ * the caller falls back cleanly to the TypeScript reference.
+ */
+export function runSurfaceNetsWasm(
+  chunk: DensityChunkView,
+  size: number,
+  pad: number,
+  span: number,
+  step: number,
+  sign: number,
+  foundationId: number,
+  voxelSizeM: number,
+  scratch: WasmScratchTarget,
+): WasmMeshCounts | null {
+  const exp = getExports();
+  if (exp === null) return null;
+
+  const totalSamples = size * size * size;
+  const spanCells = span / step;
+  const cellDim = spanCells + 1;
+  const cellCount = cellDim * cellDim * cellDim;
+  const isInt8 = chunk.sdf instanceof Int8Array ? 1 : 0;
+
+  const sdfPtr = DATA_BASE;
+  const sdfBytes = isInt8 ? totalSamples : totalSamples * 4;
+  const matPtr = align8(sdfPtr + sdfBytes);
+  const cellPtr = align8(matPtr + totalSamples);
+  const posPtr = align8(cellPtr + cellCount * 4);
+  const normPtr = align8(posPtr + cellCount * 12);
+  const outMatPtr = align8(normPtr + cellCount * 4);
+  const idxPtr = align8(outMatPtr + cellCount);
+
+  const maxPossibleIndices = 18 * spanCells * spanCells * spanCells;
+  let idxCap = Math.max(4096, Math.min(maxPossibleIndices, cellCount * 6));
+  let mem = ensureMemory(exp.memory, idxPtr + idxCap * 4);
+  if (mem === null) return null;
+
+  const { sdf, material } = chunk;
+  if (isInt8) {
+    const s8 = sdf as Int8Array;
+    mem.i8.set(s8.length === totalSamples ? s8 : s8.subarray(0, totalSamples), sdfPtr);
+  } else {
+    const sf = sdf as Float32Array;
+    mem.f32.set(sf.length === totalSamples ? sf : sf.subarray(0, totalSamples), sdfPtr >>> 2);
+  }
+  mem.u8.set(
+    material.length === totalSamples ? material : material.subarray(0, totalSamples),
+    matPtr,
+  );
+
+  const vertexCount = exp.pass1(
+    sdfPtr,
+    matPtr,
+    cellPtr,
+    posPtr,
+    normPtr,
+    outMatPtr,
+    size,
+    pad,
+    span,
+    step,
+    isInt8,
+    sign,
+    foundationId,
+    voxelSizeM,
+  );
+  if (vertexCount <= 0) {
+    countsResult.vertexCount = 0;
+    countsResult.indexCount = 0;
+    return countsResult;
+  }
+
+  let indexCount = exp.pass2(
+    sdfPtr,
+    cellPtr,
+    posPtr,
+    idxPtr,
+    idxCap,
+    size,
+    pad,
+    span,
+    step,
+    isInt8,
+    sign,
+  );
+  if (indexCount < 0) {
+    // Extreme dense checkerboard exceeded initial index budget; grow once to worst-case bound.
+    idxCap = maxPossibleIndices;
+    mem = ensureMemory(exp.memory, idxPtr + idxCap * 4);
+    if (mem === null) return null;
+    indexCount = exp.pass2(
+      sdfPtr,
+      cellPtr,
+      posPtr,
+      idxPtr,
+      idxCap,
+      size,
+      pad,
+      span,
+      step,
+      isInt8,
+      sign,
+    );
+    if (indexCount < 0) return null;
+  }
+  if (indexCount === 0) {
+    countsResult.vertexCount = 0;
+    countsResult.indexCount = 0;
+    return countsResult;
+  }
+
+  scratch.ensureVertices(vertexCount);
+  scratch.ensureIndices(indexCount);
+
+  const posF32Start = posPtr >>> 2;
+  const idxU32Start = idxPtr >>> 2;
+  scratch.positions.set(mem.f32.subarray(posF32Start, posF32Start + vertexCount * 3));
+  scratch.normals.set(mem.i8.subarray(normPtr, normPtr + vertexCount * 4));
+  scratch.materials.set(mem.u8.subarray(outMatPtr, outMatPtr + vertexCount));
+  scratch.indices.set(mem.u32.subarray(idxU32Start, idxU32Start + indexCount));
+
+  const f64 = mem.f64;
+  scratch.bounds.minS = f64[BOUNDS_F64_OFFSET] ?? 0;
+  scratch.bounds.minU = f64[BOUNDS_F64_OFFSET + 1] ?? 0;
+  scratch.bounds.minH = f64[BOUNDS_F64_OFFSET + 2] ?? 0;
+  scratch.bounds.maxS = f64[BOUNDS_F64_OFFSET + 3] ?? 0;
+  scratch.bounds.maxU = f64[BOUNDS_F64_OFFSET + 4] ?? 0;
+  scratch.bounds.maxH = f64[BOUNDS_F64_OFFSET + 5] ?? 0;
+
+  countsResult.vertexCount = vertexCount;
+  countsResult.indexCount = indexCount;
+  return countsResult;
+}
