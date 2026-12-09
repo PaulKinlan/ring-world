@@ -43,12 +43,27 @@ export interface CraftPassStats {
   readonly drawnFrameVerts: number;
   readonly drawnTrails: number;
   readonly coalesced: boolean;
+  /** True when the mounted tier's procedural silhouette was suppressed in favor of an external 3D model (`?flags=models,craft`). */
+  readonly externalModelReplaced: boolean;
   readonly boostRamp: number;
   readonly machGlow: number;
   readonly skimIntensity: number;
   readonly groundWashIntensity: number;
   readonly slipstreamIntensity: number;
   readonly orbitalWakeIntensity: number;
+}
+
+function craftTierMaskBit(tier: CraftTier): number {
+  switch (tier) {
+    case 'suit':
+      return 1;
+    case 'flycycle':
+      return 2;
+    case 'ship':
+      return 4;
+    default:
+      return 0;
+  }
 }
 
 export interface MutableCraftTelemetry {
@@ -145,6 +160,8 @@ export class CraftPass implements RenderPass {
   #lastDrawnFrameVerts = 0;
   #lastDrawnTrails = 0;
   #lastCoalesced = false;
+  #lastExternalModelReplaced = false;
+  #externalModelMask = 0;
 
   get stats(): CraftPassStats {
     return {
@@ -153,6 +170,7 @@ export class CraftPass implements RenderPass {
       drawnFrameVerts: this.#lastDrawnFrameVerts,
       drawnTrails: this.#lastDrawnTrails,
       coalesced: this.#lastCoalesced,
+      externalModelReplaced: this.#lastExternalModelReplaced,
       boostRamp: this.#state.boostRamp,
       machGlow: this.#state.machGlow,
       skimIntensity: this.#state.skimIntensity,
@@ -167,6 +185,42 @@ export class CraftPass implements RenderPass {
     copyCraftTelemetry(this.#telemetry, next);
   }
 
+  /**
+   * Marks whether a craft tier is rendered by an external 3D model pass (`?flags=models,craft`).
+   * When active for the current tier, `CraftPass` suppresses its procedural perimeter silhouette
+   * (`drawnFrameVerts = 0`) while keeping boost plumes, Mach shimmer, skim trails, and wakes.
+   */
+  setExternalModelTier(tier: CraftTier, active: boolean): void {
+    if (!isCraftTier(tier)) return;
+    const bit = craftTierMaskBit(tier);
+    if (bit === 0) return;
+    if (active) {
+      this.#externalModelMask |= bit;
+    } else {
+      this.#externalModelMask &= ~bit;
+    }
+  }
+
+  /** Replaces the complete set of tiers rendered by an external 3D model pass (`null` clears all). */
+  setExternalModelTiers(tiers: Iterable<CraftTier> | null): void {
+    let mask = 0;
+    if (tiers) {
+      for (const tier of tiers) {
+        if (isCraftTier(tier)) {
+          mask |= craftTierMaskBit(tier);
+        }
+      }
+    }
+    this.#externalModelMask = mask;
+  }
+
+  /** True when `tier`'s procedural silhouette is currently suppressed for an external 3D model. */
+  hasExternalModelTier(tier: CraftTier): boolean {
+    if (!isCraftTier(tier)) return false;
+    const bit = craftTierMaskBit(tier);
+    return bit !== 0 && (this.#externalModelMask & bit) !== 0;
+  }
+
   /** Resets smoothed visual state (useful on ring switches or deterministic bench scenes). */
   resetVisualState(): void {
     resetCraftVisualState(this.#state);
@@ -174,6 +228,7 @@ export class CraftPass implements RenderPass {
     this.#lastDrawnFrameVerts = 0;
     this.#lastDrawnTrails = 0;
     this.#lastCoalesced = false;
+    this.#lastExternalModelReplaced = false;
   }
 
   setRing(ring: RingSpec): void {
@@ -281,6 +336,7 @@ export class CraftPass implements RenderPass {
       this.#lastDrawnFrameVerts = 0;
       this.#lastDrawnTrails = 0;
       this.#lastCoalesced = false;
+      this.#lastExternalModelReplaced = false;
       return;
     }
 
@@ -305,21 +361,27 @@ export class CraftPass implements RenderPass {
       this.#stepResult,
     );
 
-    if (!res.shouldDraw) {
+    const externalModelReplaced =
+      res.frameVertCount > 0 && this.hasExternalModelTier(this.#state.tier);
+    const frameVertCount = externalModelReplaced ? 0 : res.frameVertCount;
+    const trailCount = res.trailCount;
+
+    if (!res.shouldDraw || (frameVertCount === 0 && trailCount === 0)) {
       this.#lastDrawnFrameVerts = 0;
       this.#lastDrawnTrails = 0;
       this.#lastCoalesced = false;
+      this.#lastExternalModelReplaced = externalModelReplaced;
       return;
     }
 
     device.queue.writeBuffer(paramsBuffer, 0, this.#uniforms);
-    if (res.trailCount > 0) {
+    if (trailCount > 0) {
       device.queue.writeBuffer(
         trailBuffer,
         0,
         this.#instances.buffer,
         this.#instances.byteOffset,
-        res.trailCount * TRAIL_INSTANCE_BYTES,
+        trailCount * TRAIL_INSTANCE_BYTES,
       );
     }
 
@@ -359,10 +421,11 @@ export class CraftPass implements RenderPass {
           shared.encoder.setScissorRect(0, 0, w, h);
         }
       }
-      this.#recordDraws(shared.encoder, framePipeline, trailPipeline, res);
-      this.#lastDrawnFrameVerts = res.frameVertCount;
-      this.#lastDrawnTrails = res.trailCount;
+      this.#recordDraws(shared.encoder, framePipeline, trailPipeline, frameVertCount, trailCount);
+      this.#lastDrawnFrameVerts = frameVertCount;
+      this.#lastDrawnTrails = trailCount;
       this.#lastCoalesced = true;
+      this.#lastExternalModelReplaced = externalModelReplaced;
       return;
     }
 
@@ -370,39 +433,44 @@ export class CraftPass implements RenderPass {
     try {
       this.#colorAttachment.view = ctx.colorView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
-      this.#recordDraws(rp, framePipeline, trailPipeline, res);
+      this.#recordDraws(rp, framePipeline, trailPipeline, frameVertCount, trailCount);
     } finally {
-      rp?.end();
-      this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      try {
+        rp?.end();
+      } finally {
+        this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      }
     }
-    this.#lastDrawnFrameVerts = res.frameVertCount;
-    this.#lastDrawnTrails = res.trailCount;
+    this.#lastDrawnFrameVerts = frameVertCount;
+    this.#lastDrawnTrails = trailCount;
     this.#lastCoalesced = false;
+    this.#lastExternalModelReplaced = externalModelReplaced;
   }
 
   #recordDraws(
     pass: GPURenderPassEncoder,
     framePipeline: GPURenderPipeline,
     trailPipeline: GPURenderPipeline,
-    res: CraftVisualStepResult,
+    frameVertCount: number,
+    trailCount: number,
   ): void {
     if (!this.#bindGroup) return;
-    if (res.trailCount > 0) {
+    if (trailCount > 0) {
       pass.setPipeline(trailPipeline);
       pass.setBindGroup(0, this.#bindGroup);
-      pass.draw(6, res.trailCount);
+      pass.draw(6, trailCount);
     }
-    if (res.frameVertCount > 0) {
+    if (frameVertCount > 0) {
       pass.setPipeline(framePipeline);
       pass.setBindGroup(0, this.#bindGroup);
-      pass.draw(res.frameVertCount);
+      pass.draw(frameVertCount);
     }
   }
 
   destroy(): void {
     this.#initGen++;
-    this.#paramsBuffer?.destroy();
-    this.#trailBuffer?.destroy();
+    const paramsBuffer = this.#paramsBuffer;
+    const trailBuffer = this.#trailBuffer;
     this.#paramsBuffer = null;
     this.#trailBuffer = null;
     this.#framePipeline = null;
@@ -415,6 +483,17 @@ export class CraftPass implements RenderPass {
     this.#lastDrawnFrameVerts = 0;
     this.#lastDrawnTrails = 0;
     this.#lastCoalesced = false;
+    this.#lastExternalModelReplaced = false;
+    try {
+      paramsBuffer?.destroy();
+    } catch {
+      // Ignore lost-device destroy errors during teardown.
+    }
+    try {
+      trailBuffer?.destroy();
+    } catch {
+      // Ignore lost-device destroy errors during teardown.
+    }
   }
 }
 
