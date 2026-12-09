@@ -1,0 +1,352 @@
+// Deterministic TDD unit, SAB seqlock concurrency, lifecycle teardown, and CPU budget tests
+// for procedural wind chimes (`docs/tasks/physical-artifacts.md`, #194).
+import { Worker } from 'node:worker_threads';
+import { SEQ_INDEX } from '@arcward/core';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  CHIME_MATERIALS,
+  CHIME_SCALES,
+  CHIME_SNAPSHOT_BYTES,
+  ChimeVoice,
+  chimeViews,
+  computeChimeTargets,
+  createChimeBuffer,
+  emptyChimeParams,
+  emptyChimeTargets,
+  readChimeParams,
+  sanitizeChimeParams,
+  scaleFrequenciesHz,
+  startChimeAudio,
+  writeChimeParams,
+} from '../index.ts';
+
+describe('audio/chimes — params, closed scales, and harmonic bounds (#194)', () => {
+  it('generates deterministic 5-tube frequencies inside [330, 1480] Hz across all scales and seeds', () => {
+    for (const scale of CHIME_SCALES) {
+      const a = scaleFrequenciesHz(scale, 42);
+      const b = scaleFrequenciesHz(scale, 42);
+      expect(a).toEqual(b);
+      expect(a).toHaveLength(5);
+      for (const hz of a) {
+        expect(Number.isFinite(hz)).toBe(true);
+        expect(hz).toBeGreaterThanOrEqual(330);
+        expect(hz).toBeLessThanOrEqual(1480);
+      }
+      for (let i = 1; i < a.length; i++) {
+        expect(a[i] ?? 0).toBeGreaterThan(a[i - 1] ?? 0);
+      }
+    }
+    expect(scaleFrequenciesHz('pentatonic', 1)).not.toEqual(scaleFrequenciesHz('dorian', 1));
+    expect(scaleFrequenciesHz('lydian', 7)).not.toEqual(scaleFrequenciesHz('harmonic', 7));
+  });
+
+  it('sanitizes non-finite inputs cleanly and differentiates all 4 material timbres', () => {
+    const out = sanitizeChimeParams(
+      {
+        scaleId: Number.NaN,
+        materialId: 99,
+        gain: Number.POSITIVE_INFINITY,
+        pan: -5,
+        windStrength: -1,
+        gustStrength: Number.NaN,
+        seed: 0,
+        mono: true,
+      },
+      emptyChimeParams(),
+    );
+    expect(out.scaleId).toBe(0);
+    expect(out.materialId).toBe(CHIME_MATERIALS.length - 1);
+    expect(out.gain).toBe(0);
+    expect(sanitizeChimeParams({ gain: 5 }, emptyChimeParams()).gain).toBe(1);
+    expect(out.pan).toBe(-1);
+    expect(out.windStrength).toBe(0);
+    expect(out.gustStrength).toBe(0);
+    expect(out.seed).toBeGreaterThanOrEqual(1);
+    expect(out.mono).toBe(true);
+
+    const profiles = CHIME_MATERIALS.map((_m, id) => {
+      const t = emptyChimeTargets();
+      computeChimeTargets({ ...emptyChimeParams(), materialId: id, windStrength: 0.7 }, t);
+      return t;
+    });
+    expect(new Set(profiles.map((p) => p.overtoneRatio)).size).toBe(4);
+    expect(new Set(profiles.map((p) => p.decayS)).size).toBe(4);
+  });
+});
+
+describe('audio/chimes — lock-free SAB seqlock concurrency (#194)', () => {
+  it('reads zero torn snapshots under active cross-thread SharedArrayBuffer contention', async () => {
+    const { shared, buffer, views } = createChimeBuffer();
+    expect(shared).toBe(true);
+    expect(buffer.byteLength).toBe(CHIME_SNAPSHOT_BYTES);
+
+    const stopSab = new SharedArrayBuffer(4);
+    const stopFlag = new Int32Array(stopSab);
+
+    const workerSrc = `
+      const { workerData } = require('node:worker_threads');
+      const i32 = new Int32Array(workerData.sab);
+      const f32 = new Float32Array(workerData.sab);
+      const stop = new Int32Array(workerData.stopSab);
+      const SEQ_INDEX = ${SEQ_INDEX};
+      let k = 1;
+      while (Atomics.load(stop, 0) === 0) {
+        const v = (k & 15) / 16;
+        const seed = (0x9e3779b9 ^ k) >>> 0 || 1;
+        Atomics.add(i32, SEQ_INDEX, 1);
+        i32[1] = seed | 0;
+        f32[2] = k % 4;
+        f32[3] = (k + 1) % 4;
+        f32[4] = v;
+        f32[5] = v * 2 - 1;
+        f32[6] = v;
+        f32[7] = 1 - v;
+        f32[8] = k & 1;
+        const prevOdd = Atomics.add(i32, SEQ_INDEX, 1);
+        if (prevOdd === -1) Atomics.add(i32, SEQ_INDEX, 2);
+        k++;
+      }
+    `;
+
+    const worker = new Worker(workerSrc, {
+      eval: true,
+      workerData: { sab: buffer, stopSab },
+    });
+    const out = emptyChimeParams();
+    let reads = 0;
+    let torn = 0;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        worker.once('online', () => resolve());
+        worker.once('error', reject);
+      });
+      const deadline = performance.now() + 200;
+      const hardDeadline = deadline + 5_000;
+      while ((performance.now() < deadline || reads < 1_000) && performance.now() < hardDeadline) {
+        if (readChimeParams(views, out)) {
+          reads++;
+          if (
+            Math.abs(out.pan - (out.gain * 2 - 1)) > 1e-5 ||
+            Math.abs(out.windStrength - out.gain) > 1e-5 ||
+            Math.abs(out.gustStrength - (1 - out.gain)) > 1e-5 ||
+            out.materialId !== (out.scaleId + 1) % 4
+          ) {
+            torn++;
+          }
+        }
+      }
+      expect(reads).toBeGreaterThan(200);
+      expect(torn).toBe(0);
+    } finally {
+      Atomics.store(stopFlag, 0, 1);
+      await worker.terminate();
+    }
+  });
+
+  it('preserves full uint32 seeds cleanly across writeChimeParams / readChimeParams', () => {
+    const { buffer } = createChimeBuffer();
+    const views = chimeViews(buffer);
+    const seed = 0xdead_beef >>> 0;
+    writeChimeParams(views, {
+      ...emptyChimeParams(),
+      scaleId: 2,
+      materialId: 1,
+      gain: 0.75,
+      pan: 0.5,
+      windStrength: 0.6,
+      gustStrength: 0.4,
+      seed,
+      mono: false,
+    });
+    const out = emptyChimeParams();
+    expect(readChimeParams(views, out)).toBe(true);
+    expect(out.seed).toBe(seed);
+    expect(out.scaleId).toBe(2);
+    expect(out.materialId).toBe(1);
+    expect(out.gain).toBeCloseTo(0.75, 5);
+    expect(out.pan).toBeCloseTo(0.5, 5);
+  });
+});
+
+describe('audio/chimes — ChimeVoice synthesis, silence, pan, peak ceiling & CPU budget (#194)', () => {
+  it('outputs exact 0.0 when gain === 0 or calm wind (< 0.03)', () => {
+    const left = new Float32Array(256);
+    const right = new Float32Array(256);
+
+    const muted = new ChimeVoice(48_000, { ...emptyChimeParams(), gain: 0, windStrength: 0.9 });
+    muted.render(left, right, 256, muted.paramsSnapshot());
+    for (let i = 0; i < 256; i++) {
+      expect(Object.is(left[i], 0)).toBe(true);
+      expect(Object.is(right[i], 0)).toBe(true);
+    }
+
+    const calm = new ChimeVoice(48_000, { ...emptyChimeParams(), gain: 1, windStrength: 0.02 });
+    calm.render(left, right, 256, calm.paramsSnapshot());
+    for (let i = 0; i < 256; i++) {
+      expect(Object.is(left[i], 0)).toBe(true);
+      expect(Object.is(right[i], 0)).toBe(true);
+    }
+  });
+
+  it('produces finite, peak-bounded (<= 0.5) output across all 4 scales x 4 materials with stereo pan and mono collapse', () => {
+    const left = new Float32Array(128);
+    const right = new Float32Array(128);
+
+    for (let scaleId = 0; scaleId < CHIME_SCALES.length; scaleId++) {
+      for (let materialId = 0; materialId < CHIME_MATERIALS.length; materialId++) {
+        const params = {
+          scaleId,
+          materialId,
+          gain: 1,
+          pan: 0,
+          windStrength: 0.95,
+          gustStrength: 0.85,
+          seed: 100 + scaleId * 10 + materialId,
+          mono: false,
+        };
+        const v = new ChimeVoice(48_000, params);
+        let peak = 0;
+        for (let b = 0; b < 40; b++) {
+          v.render(left, right, 128, params);
+          for (let i = 0; i < 128; i++) {
+            const lv = left[i] ?? 0;
+            const rv = right[i] ?? 0;
+            expect(Number.isFinite(lv) && Number.isFinite(rv)).toBe(true);
+            peak = Math.max(peak, Math.abs(lv), Math.abs(rv));
+          }
+        }
+        expect(peak).toBeGreaterThan(0.01);
+        expect(peak).toBeLessThanOrEqual(0.5);
+      }
+    }
+
+    // Hard right pan vs mono collapse.
+    const rightParams = {
+      scaleId: 1,
+      materialId: 1,
+      gain: 1,
+      pan: 1,
+      windStrength: 0.9,
+      gustStrength: 0.6,
+      seed: 777,
+      mono: false,
+    };
+    const vRight = new ChimeVoice(48_000, rightParams);
+    let engL = 0;
+    let engR = 0;
+    for (let b = 0; b < 32; b++) {
+      vRight.render(left, right, 128, rightParams);
+      for (let i = 0; i < 128; i++) {
+        const l = left[i] ?? 0;
+        const r = right[i] ?? 0;
+        engL += l * l;
+        engR += r * r;
+      }
+    }
+    expect(engR).toBeGreaterThan(engL * 20);
+
+    const monoParams = { ...rightParams, mono: true };
+    const vMono = new ChimeVoice(48_000, monoParams);
+    for (let b = 0; b < 8; b++) {
+      vMono.render(left, right, 128, monoParams);
+      for (let i = 0; i < 128; i++) {
+        expect(left[i]).toBe(right[i]);
+      }
+    }
+  });
+
+  it('meets < 0.15 ms per 128-frame quantum budget (10x CI cap)', () => {
+    const left = new Float32Array(128);
+    const right = new Float32Array(128);
+    const params = {
+      scaleId: 2,
+      materialId: 0,
+      gain: 1,
+      pan: 0.25,
+      windStrength: 0.85,
+      gustStrength: 0.7,
+      seed: 98765,
+      mono: false,
+    };
+    const voice = new ChimeVoice(48_000, params);
+    const N = 4_000;
+    const t0 = performance.now();
+    for (let i = 0; i < N; i++) {
+      voice.render(left, right, 128, params);
+    }
+    const perQuantumMs = (performance.now() - t0) / N;
+    console.info(
+      `[physical-artifacts/audio] ChimeVoice quantum(128)=${(perQuantumMs * 1000).toFixed(2)} us (budget 150 us)`,
+    );
+    // Real budget: < 0.15 ms per 128-frame quantum; test guard at 10x (AGENTS.md rule 9).
+    expect(perQuantumMs).toBeLessThan(1.5);
+  });
+});
+
+describe('audio/chimes — startChimeAudio teardown lifecycle (#194)', () => {
+  let restoreWorklet: (() => void) | null = null;
+  afterEach(() => {
+    restoreWorklet?.();
+    restoreWorklet = null;
+  });
+
+  it('cleans up node, port, output, and pending stats idempotently on processorerror and stop()', async () => {
+    const created: {
+      port: {
+        onmessage: ((ev: MessageEvent) => void) | null;
+        postMessage: ReturnType<typeof vi.fn>;
+        close: ReturnType<typeof vi.fn>;
+      };
+      onprocessorerror: ((ev: Event) => void) | null;
+      connect: ReturnType<typeof vi.fn>;
+      disconnect: ReturnType<typeof vi.fn>;
+    }[] = [];
+    const original = globalThis.AudioWorkletNode;
+    class FakeNode {
+      readonly port = {
+        onmessage: null as ((ev: MessageEvent) => void) | null,
+        postMessage: vi.fn(),
+        close: vi.fn(),
+      };
+      onprocessorerror: ((ev: Event) => void) | null = null;
+      connect = vi.fn();
+      disconnect = vi.fn();
+      constructor() {
+        created.push(this);
+      }
+    }
+    (globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode = FakeNode;
+    restoreWorklet = () => {
+      (globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode = original;
+    };
+
+    const output = {
+      gain: { value: 1, setTargetAtTime: vi.fn() },
+      connect: vi.fn(),
+      disconnect: vi.fn(),
+    };
+    const ctx = {
+      sampleRate: 48_000,
+      currentTime: 0,
+      destination: {},
+      createGain: () => output,
+      audioWorklet: { addModule: vi.fn(() => Promise.resolve()) },
+    } as unknown as BaseAudioContext;
+
+    const handle = startChimeAudio(ctx, { forceCopyParams: true });
+    await handle.ready;
+    const pending = handle.stats();
+    const node = created[0];
+    expect(node).toBeDefined();
+    node?.onprocessorerror?.(new Event('processorerror'));
+    node?.onprocessorerror?.(new Event('processorerror'));
+
+    await expect(pending).rejects.toThrow('audio processor error');
+    await expect(handle.stats()).rejects.toThrow('not running');
+    expect(node?.disconnect).toHaveBeenCalledTimes(1);
+    expect(node?.port.close).toHaveBeenCalledTimes(1);
+    expect(output.disconnect).toHaveBeenCalledTimes(1);
+    handle.stop();
+    expect(output.disconnect).toHaveBeenCalledTimes(1);
+  });
+});

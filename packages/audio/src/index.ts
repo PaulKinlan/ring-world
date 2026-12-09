@@ -27,7 +27,48 @@ export {
   type StartAmbienceOptions,
   startAmbienceAudio,
 } from './ambience/start.ts';
-export { AMBIENCE_SMOOTH_S, AmbienceVoice } from './ambience/voice.ts';
+export {
+  AMBIENCE_SMOOTH_S,
+  AmbienceVoice,
+} from './ambience/voice.ts';
+export {
+  CHIME_MATERIALS,
+  CHIME_MIN_WIND_STRENGTH,
+  CHIME_SCALES,
+  CHIME_TUBE_COUNT,
+  type ChimeMaterial,
+  type ChimeMaterialProfile,
+  type ChimeParams,
+  type ChimeScale,
+  type ChimeTargets,
+  computeChimeTargets,
+  DEFAULT_CHIME_PARAMS,
+  emptyChimeParams,
+  emptyChimeTargets,
+  fillScaleFrequenciesHz,
+  mergeChimeParams,
+  resolveChimeMaterialId,
+  resolveChimeScaleId,
+  sanitizeChimeParams,
+  sanitizeChimeSeed,
+  scaleFrequenciesHz,
+} from './chimes/params.ts';
+export {
+  CHIME_SNAPSHOT_BYTES,
+  type ChimeViews,
+  chimeViews,
+  createChimeBuffer,
+  readChimeParams,
+  readChimeSeq,
+  writeChimeParams,
+} from './chimes/shared.ts';
+export {
+  type ChimeAudioHandle,
+  type ChimeAudioStats,
+  type StartChimeOptions,
+  startChimeAudio,
+} from './chimes/start.ts';
+export { ChimeVoice } from './chimes/voice.ts';
 export {
   createSoundscapeCueTracker,
   cueDirectionFromPan,

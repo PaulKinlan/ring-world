@@ -1,0 +1,241 @@
+// Per-world physical artifacts runtime, bottle advection step, and imperative placement APIs
+// (`docs/tasks/physical-artifacts.md`, #194).
+// Strictly O(1) zero-allocation on idle ticks when flag is off or 0 drifting bottles exist.
+import type { RingPos, RingSpec } from '@arcward/core';
+import { obs } from '@arcward/obs';
+import { featuresNear } from '@arcward/worldgen';
+import { type FeatureSource, ringKeyForSpec } from '../atlas/state.ts';
+import { TICK_S } from '../core/sim.ts';
+import type { World } from '../core/types.ts';
+import { isFullRingSpec } from '../player/system.ts';
+import { activeWater, sharedRingContext } from '../water/state.ts';
+import {
+  type ArtifactValidationContext,
+  RingArtifactLog,
+  validateBottlePlacement,
+  validateChimePlacement,
+} from './log.ts';
+import {
+  type ArtifactOp,
+  type ArtifactRecord,
+  type ArtifactSnapshot,
+  type AudibleChime,
+  type BottleRecord,
+  type ChimeRecord,
+  PHYSICAL_ARTIFACTS_FLAG,
+  type PlaceArtifactOutcome,
+  type PlaceBottleRequest,
+  type PlaceChimeRequest,
+  type VisibleArtifact,
+} from './types.ts';
+
+interface ArtifactsRuntime {
+  log: RingArtifactLog | null;
+  lastRing: RingSpec | null;
+  featureSource: FeatureSource | null;
+  spawnAnchor: RingPos | null;
+  lastPlaceTick: number;
+}
+
+const EMPTY_FEATURES = [] as const;
+const WORLDGEN_SOURCE: FeatureSource = {
+  featuresNear(spec, pos, radiusM) {
+    return isFullRingSpec(spec)
+      ? featuresNear(sharedRingContext(spec), pos, radiusM)
+      : EMPTY_FEATURES;
+  },
+};
+
+const runtimes = new WeakMap<World, ArtifactsRuntime>();
+
+/** True when `?flags=physical-artifacts` is enabled for `world`. */
+export function artifactsEnabled(world: { flags: ReadonlySet<string> }): boolean {
+  return world.flags.has(PHYSICAL_ARTIFACTS_FLAG);
+}
+
+function getOrCreateRuntime(world: World): ArtifactsRuntime {
+  let rt = runtimes.get(world);
+  if (!rt) {
+    rt = {
+      log: null,
+      lastRing: null,
+      featureSource: null,
+      spawnAnchor: null,
+      lastPlaceTick: Number.NEGATIVE_INFINITY,
+    };
+    runtimes.set(world, rt);
+  }
+  return rt;
+}
+
+function activeLog(rt: ArtifactsRuntime, ring: RingSpec): RingArtifactLog {
+  const key = ringKeyForSpec(ring);
+  if (!rt.log || rt.lastRing !== ring || rt.log.ringKey !== key) {
+    rt.log = new RingArtifactLog(key);
+    rt.lastRing = ring;
+    rt.spawnAnchor = null;
+    rt.lastPlaceTick = Number.NEGATIVE_INFINITY;
+  }
+  return rt.log;
+}
+
+function buildValidationContext(world: World, rt: ArtifactsRuntime): ArtifactValidationContext {
+  return {
+    spec: world.ring as RingSpec,
+    playerPos: world.view.pos,
+    tick: world.tick,
+    lastPlaceTick: rt.lastPlaceTick,
+    water: activeWater(world),
+    featureSource: rt.featureSource ?? WORLDGEN_SOURCE,
+    spawnAnchor: rt.spawnAnchor,
+  };
+}
+
+/** Attaches a deterministic `FeatureSource` for protected-zone checks (`null` restores worldgen). */
+export function setWorldArtifactsFeatureSource(world: World, source: FeatureSource | null): void {
+  getOrCreateRuntime(world).featureSource = source;
+}
+
+/** Records the spawn / arrival protected-zone anchor for the active ring (`null` clears). */
+export function setWorldArtifactSpawnAnchor(world: World, pos: RingPos | null): void {
+  const rt = getOrCreateRuntime(world);
+  if (world.ring) activeLog(rt, world.ring);
+  rt.spawnAnchor =
+    pos &&
+    Number.isFinite(pos.ts0) &&
+    Number.isFinite(pos.s) &&
+    Number.isFinite(pos.u) &&
+    Number.isFinite(pos.h)
+      ? { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h }
+      : null;
+}
+
+/** Returns the active ring's `RingArtifactLog`, or `null` when disabled or no ring is loaded. */
+export function getWorldArtifactLog(world: World): RingArtifactLog | null {
+  if (!artifactsEnabled(world) || !world.ring) return null;
+  return activeLog(getOrCreateRuntime(world), world.ring);
+}
+
+/** Validates and drops a river bottle into surface water on `world`. */
+export function placeWorldBottle(
+  world: World,
+  req: PlaceBottleRequest,
+): PlaceArtifactOutcome<BottleRecord> {
+  if (!artifactsEnabled(world)) {
+    return { ok: false, reason: 'disabled', artifact: null, op: null };
+  }
+  if (!world.ring) {
+    return { ok: false, reason: 'no-ring', artifact: null, op: null };
+  }
+  const rt = getOrCreateRuntime(world);
+  const log = activeLog(rt, world.ring);
+  const reject = validateBottlePlacement(log, req, buildValidationContext(world, rt));
+  if (reject) {
+    obs.count('artifacts.rejected', 1);
+    obs.event('artifacts.rejected', { reason: reject, kind: 'bottle' });
+    return { ok: false, reason: reject, artifact: null, op: null };
+  }
+  const { bottle, op } = log.applyPlaceBottle(
+    req.pos,
+    req.phrase,
+    world.clock.timeS,
+    world.ring.circumferenceM,
+    req.author,
+  );
+  rt.lastPlaceTick = world.tick;
+  return { ok: true, artifact: bottle, op };
+}
+
+/** Validates and hangs a procedural wind chime on dry ground / shallow edge on `world`. */
+export function placeWorldChime(
+  world: World,
+  req: PlaceChimeRequest,
+): PlaceArtifactOutcome<ChimeRecord> {
+  if (!artifactsEnabled(world)) {
+    return { ok: false, reason: 'disabled', artifact: null, op: null };
+  }
+  if (!world.ring) {
+    return { ok: false, reason: 'no-ring', artifact: null, op: null };
+  }
+  const rt = getOrCreateRuntime(world);
+  const log = activeLog(rt, world.ring);
+  const reject = validateChimePlacement(log, req, buildValidationContext(world, rt));
+  if (reject) {
+    obs.count('artifacts.rejected', 1);
+    obs.event('artifacts.rejected', { reason: reject, kind: 'chime' });
+    return { ok: false, reason: reject, artifact: null, op: null };
+  }
+  const { chime, op } = log.applyPlaceChime(
+    req.pos,
+    req.scale,
+    req.material,
+    world.clock.timeS,
+    world.ring.circumferenceM,
+    req.author,
+  );
+  rt.lastPlaceTick = world.tick;
+  return { ok: true, artifact: chime, op };
+}
+
+/** Removes an artifact by `id` on `world`. */
+export function removeWorldArtifact(world: World, id: string, author?: string): ArtifactOp | null {
+  const log = getWorldArtifactLog(world);
+  if (!log) return null;
+  return log.applyRemove(id, world.clock.timeS, author);
+}
+
+/** Lists all artifacts on the active ring (empty when disabled or no ring). */
+export function listWorldArtifacts(world: World): ArtifactRecord[] {
+  const log = getWorldArtifactLog(world);
+  return log ? log.list() : [];
+}
+
+/** Queries visible bottles and wind chimes around `world.view.pos`. */
+export function queryVisibleWorldArtifacts(world: World, maxCount = 12): VisibleArtifact[] {
+  if (!world.ring) return [];
+  const log = getWorldArtifactLog(world);
+  if (!log) return [];
+  return log.queryVisible(world.ring, world.view.pos, world.clock.timeS, maxCount);
+}
+
+/** Queries audible wind chimes around `world.view.pos` in listener camera stereo frame. */
+export function queryAudibleWorldChimes(world: World): AudibleChime[] {
+  if (!world.ring) return [];
+  const log = getWorldArtifactLog(world);
+  if (!log) return [];
+  return log.queryAudibleChimes(world.ring, world.view.pos, world.view.yaw);
+}
+
+/** Exports the active ring's artifact snapshot (or `null` when disabled / no ring). */
+export function exportWorldArtifactSnapshot(world: World): ArtifactSnapshot | null {
+  const log = getWorldArtifactLog(world);
+  return log ? log.exportSnapshot() : null;
+}
+
+/** Validates and atomically imports an artifact snapshot into `world`'s active ring. */
+export function importWorldArtifactSnapshot(world: World, snapshot: unknown): boolean {
+  if (!world.ring) return false;
+  const log = getWorldArtifactLog(world);
+  if (!log) return false;
+  return log.importSnapshot(snapshot, world.ring.circumferenceM);
+}
+
+/**
+ * Per-tick river-bottle advection step (`order: 216`, right after `cairns` at `215`).
+ * Strictly O(1) zero-allocation when disabled or zero drifting bottles exist.
+ */
+export function stepArtifacts(world: World, dtS = TICK_S): void {
+  if (!artifactsEnabled(world) || !world.ring) return;
+  const rt = runtimes.get(world);
+  if (!rt?.log) return;
+  const ring = world.ring;
+  if (rt.lastRing !== ring) {
+    activeLog(rt, ring);
+    return;
+  }
+  if (rt.log.driftingCount === 0) return;
+  const water = activeWater(world);
+  if (!water) return;
+  const simDtS = Number.isFinite(dtS) && dtS > 0 ? dtS : TICK_S;
+  rt.log.stepDrifting(ring, water, simDtS);
+}
