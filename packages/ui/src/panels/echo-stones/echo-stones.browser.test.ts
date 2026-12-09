@@ -1,4 +1,5 @@
 import type { ViewState } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { discoverPanels, mountUi } from '../../mount.ts';
 import type { UiApi, UiState } from '../../types.ts';
@@ -366,7 +367,7 @@ describe('ui/panels/echo-stones (Chromium)', () => {
     }
   });
 
-  it('meets < 0.20 ms active panel update budget (10x Rule 9 CI guard)', () => {
+  it('meets < 0.20 ms active panel update budget (10x Rule 9 CI guard)', async () => {
     mountTestUi();
     const stones: UiEchoStoneItem[] = [];
     for (let i = 0; i < 8; i++) {
@@ -397,31 +398,36 @@ describe('ui/panels/echo-stones (Chromium)', () => {
     });
 
     const iterations = 100;
-    const t0 = performance.now();
-    for (let i = 0; i < iterations; i++) {
-      dispatchEcho({
-        active: true,
-        stones,
-        nearest: stones[0] ?? null,
-        totalCount: 8,
-        maxCount: 24,
-        playback: {
-          stoneId: 'echo-b-0',
-          active: true,
-          progress: (i % 100) / 100,
-          timbre: 'crystal',
-          cadence: 'beacon',
-          label: stones[0]?.label ?? '',
-          direction: i % 2 === 0 ? 'left' : 'right',
-          patina: 0.2,
-        },
-      });
-    }
-    const perUpdateMs = (performance.now() - t0) / iterations;
+    const m = await measureBudget(
+      () => {
+        for (let i = 0; i < iterations; i++) {
+          dispatchEcho({
+            active: true,
+            stones,
+            nearest: stones[0] ?? null,
+            totalCount: 8,
+            maxCount: 24,
+            playback: {
+              stoneId: 'echo-b-0',
+              active: true,
+              progress: (i % 100) / 100,
+              timbre: 'crystal',
+              cadence: 'beacon',
+              label: stones[0]?.label ?? '',
+              direction: i % 2 === 0 ? 'left' : 'right',
+              patina: 0.2,
+            },
+          });
+        }
+      },
+      { rounds: 5, warmups: 1, pauseMs: 25 },
+    );
+    const perUpdateRawMs = m.ms / iterations;
+    const perUpdateNormMs = m.normalisedMs / iterations;
     console.info(
-      `echo-stones panel update: ${perUpdateMs.toFixed(4)} ms/update (budget < 0.20 ms)`,
+      `echo-stones panel update: raw=${perUpdateRawMs.toFixed(4)} ms norm=${perUpdateNormMs.toFixed(4)} ms/update (runner ${m.runnerFactor.toFixed(2)}x, budget < 0.20 ms)`,
     );
     // Real budget: 0.20 ms/update. CI fails only at 10x (2.0 ms) per AGENTS.md Rule 9.
-    expect(perUpdateMs).toBeLessThan(2.0);
+    expect(perUpdateNormMs).toBeLessThan(2.0);
   });
 });
