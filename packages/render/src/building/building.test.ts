@@ -1,7 +1,10 @@
 import { measureBudget } from '@arcward/perfkit';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AmbientResources } from '../ambient/resources.ts';
 import { debugRing } from '../debug/ring.ts';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { ShadowResources } from '../shadows/resources.ts';
 import {
   buildBuildingBatchFromItems,
   createBuildingPackScratch,
@@ -9,6 +12,7 @@ import {
   packBuildingBatchInto,
 } from './batch.ts';
 import { buildAllBuildingMeshes } from './meshes.ts';
+import { BUILDING_SHADER_WGSL, BuildingPass } from './pass.ts';
 import {
   BUILDING_FLAG,
   BUILDING_INSTANCE_FLOATS,
@@ -169,5 +173,234 @@ describe('render-building (#1366, ?flags=building)', () => {
       `[render-building #1366] pack 1024 parts (drawn=${drawn}): ${m.ms.toFixed(4)} ms normalised=${m.normalisedMs.toFixed(4)} ms (factor=${m.runnerFactor.toFixed(2)}, real budget=0.250 ms)`,
     );
     expect(m.normalisedMs).toBeLessThan(2.5);
+  });
+});
+
+function stubWebGpuGlobals(): void {
+  vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+  vi.stubGlobal('GPUBufferUsage', {
+    VERTEX: 32,
+    INDEX: 16,
+    UNIFORM: 64,
+    STORAGE: 128,
+    COPY_DST: 8,
+  });
+  vi.stubGlobal('GPUTextureUsage', {
+    TEXTURE_BINDING: 4,
+    COPY_DST: 2,
+    RENDER_ATTACHMENT: 16,
+  });
+}
+
+function makeMockDevice(opts?: { deferPipelines?: boolean }) {
+  const buffers: Array<{ label: string; destroyed: boolean }> = [];
+  const resolveGates: Array<() => void> = [];
+  const device = {
+    createBindGroupLayout: vi.fn((desc?: { label?: string }) => ({ label: desc?.label })),
+    createPipelineLayout: vi.fn((desc?: { label?: string }) => ({ label: desc?.label })),
+    createShaderModule: vi.fn((desc?: { label?: string }) => ({ label: desc?.label })),
+    createSampler: vi.fn((desc?: { label?: string }) => ({ label: desc?.label })),
+    createTexture: vi.fn((desc?: { label?: string }) => {
+      const tex = {
+        label: desc?.label ?? '',
+        createView: vi.fn(() => ({ label: `${desc?.label ?? 'tex'}.view` }) as GPUTextureView),
+        destroy: vi.fn(),
+      };
+      return tex as unknown as GPUTexture;
+    }),
+    createRenderPipelineAsync: vi.fn(async () => {
+      if (opts?.deferPipelines) {
+        await new Promise<void>((resolve) => {
+          resolveGates.push(resolve);
+        });
+      }
+      return { label: 'building' } as unknown as GPURenderPipeline;
+    }),
+    createBindGroup: vi.fn(() => ({}) as GPUBindGroup),
+    createBuffer: vi.fn((desc: { label?: string }) => {
+      const rec = { label: desc.label ?? '', destroyed: false };
+      buffers.push(rec);
+      return {
+        destroy: vi.fn(() => {
+          rec.destroyed = true;
+        }),
+      } as unknown as GPUBuffer;
+    }),
+    queue: {
+      writeBuffer: vi.fn(),
+      writeTexture: vi.fn(),
+    },
+  } as unknown as GPUDevice;
+  return { device, buffers, resolveGates };
+}
+
+function makePassEncoder(opts?: { throwOnDraw?: boolean }) {
+  return {
+    setViewport: vi.fn(),
+    setScissorRect: vi.fn(),
+    setPipeline: vi.fn(),
+    setBindGroup: vi.fn(),
+    setVertexBuffer: vi.fn(),
+    setIndexBuffer: vi.fn(),
+    drawIndexed: vi.fn(() => {
+      if (opts?.throwOnDraw) throw new Error('building draw failure');
+    }),
+    end: vi.fn(),
+  } as unknown as GPURenderPassEncoder;
+}
+
+describe('BuildingPass depthReadOnly safety, TAA dynres viewport, re-init, and WGSL NaN guards (#1463)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('coalesces writable non-prepass sharedColorPass with internal TAA dynres viewport, but avoids depthReadOnly sharedColorPass when prepassRan is true', async () => {
+    stubWebGpuGlobals();
+    const { device } = makeMockDevice();
+    const ring = debugRing();
+    const shadows = ShadowResources.for(device);
+    const flushSpy = vi.spyOn(shadows, 'flush');
+
+    const pass = new BuildingPass();
+    await pass.init(device, ring);
+    pass.setBuildingBatch(
+      buildBuildingBatchFromItems('debug-ring', [
+        { kind: 'stone-wall', ts0: 0, s: 112, u: 0, h: 2.0, yawRad: 0 },
+      ]),
+    );
+
+    const sharedEncoder = makePassEncoder();
+    const ownPass = makePassEncoder();
+    const encoder1 = {
+      beginRenderPass: vi.fn(() => ownPass),
+    } as unknown as GPUCommandEncoder;
+    const frameUniforms = {} as GPUBuffer;
+
+    const baseCtx = {
+      encoder: encoder1,
+      frameUniforms,
+      colorView: { label: 'color' } as unknown as GPUTextureView,
+      depthView: { label: 'depth' } as unknown as GPUTextureView,
+      width: 1920,
+      height: 1080,
+      quality: 'high',
+      timeS: 0,
+      ring,
+      origin: { absS: 0, u: 0, h: 0 },
+      view: { ts0: 0, s: 100, u: 0, h: 2.5, yaw: 0, pitch: 0, fovRad: 1.1 },
+      sharedColorPass: { encoder: sharedEncoder, hasDepth: true },
+      targets: { internalWidth: 960, internalHeight: 540 },
+    } as unknown as HifiFrameContext;
+
+    // 1. Non-prepass writable sharedColorPass coalesces and resets internal TAA dynres viewport/scissor.
+    pass.encode(baseCtx);
+    expect(flushSpy).toHaveBeenCalledTimes(1);
+    expect(encoder1.beginRenderPass).not.toHaveBeenCalled();
+    expect(sharedEncoder.end).not.toHaveBeenCalled();
+    expect(sharedEncoder.setViewport).toHaveBeenCalledWith(0, 0, 960, 540, 0, 1);
+    expect(sharedEncoder.setScissorRect).toHaveBeenCalledWith(0, 0, 960, 540);
+    expect(sharedEncoder.drawIndexed).toHaveBeenCalledTimes(1);
+    expect(pass.stats.lastCoalesced).toBe(true);
+
+    // 2. Under M1.5 HiFi prepassRan=true, sharedColorPass is depthReadOnly -> MUST open standalone writable pass.
+    let capturedDesc: GPURenderPassDescriptor | undefined;
+    const encoder2 = {
+      beginRenderPass: vi.fn((desc: GPURenderPassDescriptor) => {
+        capturedDesc = desc;
+        return ownPass;
+      }),
+    } as unknown as GPUCommandEncoder;
+    pass.encode({ ...baseCtx, encoder: encoder2, prepassRan: true } as HifiFrameContext);
+    expect(encoder2.beginRenderPass).toHaveBeenCalledTimes(1);
+    expect(ownPass.drawIndexed).toHaveBeenCalledTimes(1);
+    expect(ownPass.end).toHaveBeenCalledTimes(1);
+    expect(pass.stats.lastCoalesced).toBe(false);
+    expect(Array.from(capturedDesc?.colorAttachments ?? [])[0]?.view).toBeUndefined();
+    expect(capturedDesc?.depthStencilAttachment?.view).toBeUndefined();
+
+    // 3. Clearing attachment views holds even when beginRenderPass or drawIndexed throws.
+    const throwingPass = makePassEncoder({ throwOnDraw: true });
+    const encoder3 = {
+      beginRenderPass: vi.fn((desc: GPURenderPassDescriptor) => {
+        capturedDesc = desc;
+        return throwingPass;
+      }),
+    } as unknown as GPUCommandEncoder;
+    expect(() =>
+      pass.encode({ ...baseCtx, encoder: encoder3, prepassRan: true } as HifiFrameContext),
+    ).toThrow('building draw failure');
+    expect(throwingPass.end).toHaveBeenCalledTimes(1);
+    expect(Array.from(capturedDesc?.colorAttachments ?? [])[0]?.view).toBeUndefined();
+    expect(capturedDesc?.depthStencilAttachment?.view).toBeUndefined();
+
+    const encoder4 = {
+      beginRenderPass: vi.fn((desc: GPURenderPassDescriptor) => {
+        capturedDesc = desc;
+        throw new Error('beginRenderPass failure');
+      }),
+    } as unknown as GPUCommandEncoder;
+    expect(() =>
+      pass.encode({ ...baseCtx, encoder: encoder4, prepassRan: true } as HifiFrameContext),
+    ).toThrow('beginRenderPass failure');
+    expect(Array.from(capturedDesc?.colorAttachments ?? [])[0]?.view).toBeUndefined();
+    expect(capturedDesc?.depthStencilAttachment?.view).toBeUndefined();
+
+    pass.destroy();
+  });
+
+  it('supports re-init after destroy(), fences mid-init destroy(), and guards WGSL normalizations against zero vectors', async () => {
+    stubWebGpuGlobals();
+    const ring = debugRing();
+
+    // 1. Mid-init destroy() aborts before creating GPU buffers and releases shared refs.
+    const deferred = makeMockDevice({ deferPipelines: true });
+    const shadows1 = ShadowResources.for(deferred.device);
+    const ambient1 = AmbientResources.for(deferred.device);
+    const pass1 = new BuildingPass();
+    const pending = pass1.init(deferred.device, ring);
+    expect(deferred.resolveGates).toHaveLength(1);
+    pass1.destroy();
+    deferred.resolveGates[0]?.();
+    await pending;
+    expect(deferred.buffers.filter((b) => b.label.startsWith('building-'))).toHaveLength(0);
+    expect(shadows1.destroyed).toBe(true);
+    expect(ambient1.destroyed).toBe(true);
+
+    // 2. Re-init after destroy() succeeds cleanly instead of staying locked out by #destroyed.
+    const ok = makeMockDevice();
+    await pass1.init(ok.device, ring);
+    pass1.setBuildingBatch(
+      buildBuildingBatchFromItems('debug-ring', [
+        { kind: 'timber-beam', ts0: 0, s: 112, u: 0, h: 2.0, yawRad: 0 },
+      ]),
+    );
+    const ownPass = makePassEncoder();
+    const enc = { beginRenderPass: vi.fn(() => ownPass) } as unknown as GPUCommandEncoder;
+    pass1.encode({
+      encoder: enc,
+      frameUniforms: {} as GPUBuffer,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      width: 640,
+      height: 360,
+      quality: 'high',
+      timeS: 0,
+      ring,
+      origin: { absS: 0, u: 0, h: 0 },
+      view: { ts0: 0, s: 100, u: 0, h: 2.5, yaw: 0, pitch: 0, fovRad: 1.1 },
+    } as unknown as HifiFrameContext);
+    expect(ownPass.drawIndexed).toHaveBeenCalledTimes(1);
+    pass1.destroy();
+    expect(
+      ok.buffers.filter((b) => b.label.startsWith('building-')).every((b) => b.destroyed),
+    ).toBe(true);
+
+    // 3. WGSL contains zero-length normalize guards for sunDir, half-vector L+V, and normals.
+    expect(BUILDING_SHADER_WGSL).toContain('sunLen2 > 1e-8');
+    expect(BUILDING_SHADER_WGSL).toContain('hvLen2 > 1e-8');
+    expect(BUILDING_SHADER_WGSL).toContain('nLen2 > 1e-8');
+    expect(BUILDING_SHADER_WGSL).toContain(
+      'frame.internalSize.x > 0.5 && frame.internalSize.y > 0.5',
+    );
   });
 });

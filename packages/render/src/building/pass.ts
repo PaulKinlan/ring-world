@@ -118,6 +118,8 @@ export class BuildingPass implements RenderPass {
   }
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
+    this.destroy();
+    this.#destroyed = false;
     const token = ++this.#initToken;
     this.#ring = ring;
 
@@ -190,6 +192,12 @@ export class BuildingPass implements RenderPass {
           depthCompare: 'greater',
         },
       });
+
+      if (this.#initToken !== token || this.#destroyed) {
+        shadows.release();
+        ambient.release();
+        return;
+      }
 
       const meshes = buildAllBuildingMeshes();
       const vBytes = Math.ceil(meshes.vertices.byteLength / 4) * 4;
@@ -372,20 +380,48 @@ export class BuildingPass implements RenderPass {
       this.#device.queue.writeBuffer(this.#paramsBuffer, 0, this.#paramsData);
     }
 
-    const hifi = ctx as HifiFrameContext;
-    const shared = hifi.sharedColorPass?.hasDepth ? hifi.sharedColorPass : undefined;
-    let pass: GPURenderPassEncoder;
-    if (shared) {
-      pass = shared.encoder;
-      this.stats.lastCoalesced = true;
-    } else {
-      this.#colorAttachment.view = ctx.colorView;
-      this.#depthAttachment.view = ctx.depthView;
-      pass = ctx.encoder.beginRenderPass(this.#passDesc);
-    }
+    this.#shadows.flush();
 
+    const hifi = ctx as HifiFrameContext;
+    // BuildingPass writes depth (depthWriteEnabled: true) and does not run in PrepassPass, so
+    // it must not coalesce into TerrainPass's depthReadOnly sharedColorPass when prepassRan is
+    // true (WebGPU validation error). Writable non-prepass depth passes still coalesce (#1463).
+    const shared =
+      !hifi.prepassRan && hifi.sharedColorPass?.hasDepth ? hifi.sharedColorPass : undefined;
+    let pass: GPURenderPassEncoder | null = null;
     let drawCalls = 0;
     try {
+      if (shared) {
+        pass = shared.encoder;
+        this.stats.lastCoalesced = true;
+        const rawW =
+          hifi.targets &&
+          Number.isFinite(hifi.targets.internalWidth) &&
+          hifi.targets.internalWidth >= 1
+            ? hifi.targets.internalWidth
+            : ctx.width;
+        const rawH =
+          hifi.targets &&
+          Number.isFinite(hifi.targets.internalHeight) &&
+          hifi.targets.internalHeight >= 1
+            ? hifi.targets.internalHeight
+            : ctx.height;
+        const fbW = Number.isFinite(rawW) ? Math.floor(rawW) : 0;
+        const fbH = Number.isFinite(rawH) ? Math.floor(rawH) : 0;
+        if (fbW > 0 && fbH > 0) {
+          if (typeof pass.setViewport === 'function') {
+            pass.setViewport(0, 0, fbW, fbH, 0, 1);
+          }
+          if (typeof pass.setScissorRect === 'function') {
+            pass.setScissorRect(0, 0, fbW, fbH);
+          }
+        }
+      } else {
+        this.#colorAttachment.view = ctx.colorView;
+        this.#depthAttachment.view = ctx.depthView;
+        pass = ctx.encoder.beginRenderPass(this.#passDesc);
+      }
+
       pass.setPipeline(this.#pipeline);
       pass.setBindGroup(0, bg);
       pass.setBindGroup(1, this.#shadows.bindGroup);
@@ -404,7 +440,7 @@ export class BuildingPass implements RenderPass {
       }
     } finally {
       if (!shared) {
-        pass.end();
+        pass?.end();
         this.#colorAttachment.view = undefined as unknown as GPUTextureView;
         this.#depthAttachment.view = undefined as unknown as GPUTextureView;
       }
@@ -442,6 +478,8 @@ export class BuildingPass implements RenderPass {
     this.#pipeline = null;
     this.#layout = null;
     this.#device = null;
+    this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    this.#depthAttachment.view = undefined as unknown as GPUTextureView;
   }
 }
 
