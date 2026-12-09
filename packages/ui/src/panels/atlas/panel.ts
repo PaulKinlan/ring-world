@@ -690,7 +690,8 @@ const panel: Panel = {
       );
     const hasOpenModal = (): boolean =>
       typeof doc.querySelector === 'function' &&
-      doc.querySelector('dialog[open], [aria-modal="true"]') !== null;
+      (doc.querySelector('dialog[open]') !== null ||
+        doc.querySelector('[aria-modal="true"]:not([hidden])') !== null);
     const flagsFor = (): readonly string[] =>
       Array.isArray(state.address?.flags) ? state.address.flags : [];
 
@@ -729,15 +730,17 @@ const panel: Panel = {
         const rawTarget = atlasEventTarget(e);
         if (isEditableTarget(rawTarget) || isEditableTarget(doc.activeElement)) return;
         if (hasOpenModal() || isCleanView()) return;
-        // Preserve normal WCAG keyboard Tab traversal while focus is inside the overlay.
+        // Preserve normal WCAG keyboard Tab traversal while focus is inside the overlay (including shadow roots).
         const host = el.closest?.('.aw-ui');
-        if (
-          host &&
-          rawTarget &&
-          (typeof Node === 'undefined'
-            ? typeof rawTarget === 'object' && host.contains(rawTarget as Node)
-            : rawTarget instanceof Node && host.contains(rawTarget))
-        ) {
+        const targetInHost = (node: EventTarget | null | undefined): boolean =>
+          Boolean(
+            host &&
+              node &&
+              (typeof Node === 'undefined'
+                ? typeof node === 'object' && host.contains(node as Node)
+                : node instanceof Node && host.contains(node)),
+          );
+        if (targetInHost(rawTarget) || targetInHost(e.target)) {
           return;
         }
         e.preventDefault();
