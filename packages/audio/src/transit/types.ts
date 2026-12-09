@@ -218,15 +218,17 @@ export function formatTransitCue(
   const clampedPan = clampFinite(pan, -1, 1, 0);
   const clampedIntensity = clamp01(intensity);
   const direction = panToDirection(clampedPan);
-  const base = CUE_LABELS[kind];
-  const stationSuffix = stationKind ? ` — ${STATION_LABELS[stationKind]}` : '';
+  const safeKind: TransitAudioCueKind = isTransitCueKind(kind) ? kind : 'station-beacon';
+  const safeStation = isTransitStationAudioKind(stationKind) ? stationKind : undefined;
+  const base = CUE_LABELS[safeKind];
+  const stationSuffix = safeStation ? ` — ${STATION_LABELS[safeStation]}` : '';
   const dirSuffix = direction === 'center' ? '' : ` (${direction})`;
   return {
-    kind,
+    kind: safeKind,
     pan: clampedPan,
     intensity: clampedIntensity,
     direction,
-    ...(stationKind ? { stationKind } : {}),
+    ...(safeStation ? { stationKind: safeStation } : {}),
     caption: `${base}${stationSuffix}${dirSuffix}`,
   };
 }

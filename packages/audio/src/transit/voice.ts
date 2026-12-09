@@ -119,6 +119,7 @@ export class TransitVoice {
     stationKind?: TransitStationAudioKind,
     mono = false,
   ): void {
+    if (!Object.hasOwn(KIND_CODE, kind)) return;
     let slot = -1;
     for (let i = 0; i < MAX_SLOTS; i++) {
       if (this.#slotActive[i] === 0) {
@@ -154,7 +155,10 @@ export class TransitVoice {
     this.#slotP0[slot] = 0;
     this.#slotP1[slot] = 0;
     this.#slotP2[slot] = 0;
-    this.#slotPitch[slot] = stationKind ? STATION_PITCH_SCALE[stationKind] : 1.0;
+    this.#slotPitch[slot] =
+      stationKind !== undefined && Object.hasOwn(STATION_PITCH_SCALE, stationKind)
+        ? STATION_PITCH_SCALE[stationKind]
+        : 1.0;
     this.#totalTriggers++;
   }
 
@@ -164,10 +168,8 @@ export class TransitVoice {
     frames: number,
     params: Readonly<TransitAudioParams>,
   ): void {
-    const count = Math.max(
-      0,
-      Math.min(frames | 0, left.length, right ? right.length : left.length),
-    );
+    const requested = Number.isFinite(frames) ? Math.floor(frames) : 0;
+    const count = Math.max(0, Math.min(requested, left.length, right ? right.length : left.length));
     if (count === 0) return;
 
     const dt = 1 / this.sampleRate;
@@ -198,6 +200,8 @@ export class TransitVoice {
       if (hasActiveSlots) this.#slotActive.fill(0);
       this.#delayL.fill(0);
       this.#delayR.fill(0);
+      this.#windFilter.reset();
+      this.#humFilter.reset();
       for (let i = 0; i < count; i++) {
         left[i] = 0;
         if (right) right[i] = 0;
@@ -219,6 +223,8 @@ export class TransitVoice {
         this.#slotActive.fill(0);
         this.#delayL.fill(0);
         this.#delayR.fill(0);
+        this.#windFilter.reset();
+        this.#humFilter.reset();
         for (let k = i; k < count; k++) {
           left[k] = 0;
           if (right) right[k] = 0;
@@ -344,17 +350,20 @@ export class TransitVoice {
       this.#delayIdxR = (this.#delayIdxR + 1) % TUNNEL_DELAY_R;
 
       const tunnelWet = this.#tunnel * 0.36;
-      const outL = (mixL + dL * tunnelWet) * this.#air;
-      const outR = (mixR + dR * tunnelWet) * this.#air;
+      const outL = flushDenormal((mixL + dL * tunnelWet) * this.#air);
+      const outR = flushDenormal((mixR + dR * tunnelWet) * this.#air);
 
-      if (mono) {
-        const collapsed = (outL + outR) * 0.5;
+      if (mono || right === null) {
+        const collapsed = flushDenormal((outL + outR) * 0.5);
         left[i] = collapsed;
         if (right) right[i] = collapsed;
       } else {
         left[i] = outL;
-        if (right) right[i] = outR;
+        right[i] = outR;
       }
     }
+
+    this.#windFilter.flush();
+    this.#humFilter.flush();
   }
 }
