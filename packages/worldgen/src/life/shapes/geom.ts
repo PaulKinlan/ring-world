@@ -1,4 +1,5 @@
 import { dcos, dsin, dsqrt } from '@arcward/detmath';
+import { tryEmitTubeWasm } from './wasm/runtime.ts';
 
 export const TWO_PI = 2 * Math.PI;
 export const DEG_TO_RAD = Math.PI / 180;
@@ -158,6 +159,47 @@ export class MeshBuilder {
     this.iCap = nextCap;
   }
 
+  /**
+   * Append a pre-packed batch of vertices and indices emitted by a WASM kernel.
+   */
+  appendWasmBatch(
+    vDelta: number,
+    srcPos: Float32Array,
+    srcNorm: Float32Array,
+    srcAttr: Float32Array,
+    iDelta: number,
+    srcIdx: Uint32Array,
+  ): void {
+    this.ensureVerts(vDelta);
+    this.ensureIndices(iDelta);
+    const vStart = this.vCount;
+    const pStart = vStart * 3;
+    const aStart = vStart * 2;
+    const vLen3 = vDelta * 3;
+    const vLen2 = vDelta * 2;
+    const iStart = this.iCount;
+    if (vDelta <= 96) {
+      const { pos, norm, attr, idx } = this;
+      for (let i = 0; i < vLen3; i++) {
+        pos[pStart + i] = srcPos[i] ?? 0;
+        norm[pStart + i] = srcNorm[i] ?? 0;
+      }
+      for (let i = 0; i < vLen2; i++) {
+        attr[aStart + i] = srcAttr[i] ?? 0;
+      }
+      for (let i = 0; i < iDelta; i++) {
+        idx[iStart + i] = srcIdx[i] ?? 0;
+      }
+    } else {
+      this.pos.set(srcPos.subarray(0, vLen3), pStart);
+      this.norm.set(srcNorm.subarray(0, vLen3), pStart);
+      this.attr.set(srcAttr.subarray(0, vLen2), aStart);
+      this.idx.set(srcIdx.subarray(0, iDelta), iStart);
+    }
+    this.vCount = vStart + vDelta;
+    this.iCount = iStart + iDelta;
+  }
+
   addVertex(p: Vec3, n: Vec3, kind: 0 | 1, sway: number): number {
     this.ensureVerts(1);
     const i = this.vCount++;
@@ -189,6 +231,7 @@ export class MeshBuilder {
    */
   emitTube(rings: readonly TubeRing[], radialSides: number, closeTip: boolean): void {
     if (rings.length < 2 || radialSides < 3) return;
+    if (tryEmitTubeWasm(this, rings, radialSides, closeTip)) return;
     const ringStarts: number[] = new Array(rings.length);
 
     for (let r = 0; r < rings.length; r++) {

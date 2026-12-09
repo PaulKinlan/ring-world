@@ -14,6 +14,7 @@ import {
   type Vec3,
   v3,
 } from './geom.ts';
+import { tryEmitFoliageSitesWasm } from './wasm/runtime.ts';
 
 export interface LeafSite {
   readonly pos: Vec3;
@@ -307,6 +308,9 @@ export function emitFoliageSites(
   bounds: LeafBounds,
   simplified: boolean,
 ): void {
+  if (tryEmitFoliageSitesWasm(builder, leafKind, sites, rng, bounds, simplified)) {
+    return;
+  }
   for (let i = 0; i < sites.length; i++) {
     const site = sites[i] as LeafSite;
     if (leafKind === 'card') emitCardCluster(builder, site, rng, bounds, simplified);
