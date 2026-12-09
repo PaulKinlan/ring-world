@@ -1,0 +1,865 @@
+import {
+  type Feature,
+  INPUT_BUTTONS,
+  type RingPos,
+  type RingSpec,
+  TILE_BASE_M,
+  tilesAround,
+  type Water,
+} from '@arcward/core';
+import {
+  createLightSample,
+  dayLengthS,
+  duskDurationS,
+  lightAtInto,
+  timeForDayFraction,
+} from '@arcward/light';
+import { measureBudget } from '@arcward/perfkit';
+import { presets, ringSpecFromName } from '@arcward/ringspec';
+import { ringContext } from '@arcward/worldgen';
+import { describe, expect, it } from 'vitest';
+import { startPath } from '../core/path.ts';
+import { stepWorld, TICK_S } from '../core/sim.ts';
+import { discoverSystems } from '../core/systems.ts';
+import { input } from '../core/test-fixtures.ts';
+import { createWorld, setMode, setRing, teleport } from '../core/world.ts';
+import { craftAirThicknessM, ringOmegaRadS, rotatingFrameAccel } from '../craft/physics.ts';
+import { setCraftTier } from '../craft/state.ts';
+import { CRAFT_FLAG } from '../craft/types.ts';
+import { createFlatGround, EYE_HEIGHT_M, STANDARD_GRAVITY_MPS2 } from '../player/capsule.ts';
+import { setPlayerGround } from '../player/system.ts';
+import {
+  collectThermalColumns,
+  conditionStrengthFactor,
+  createThermalSample,
+  evaluateTerminatorThermal,
+  evaluateThermalField,
+} from './field.ts';
+import { createGliderState, stepThermalGlide } from './glide.ts';
+import {
+  getGliderState,
+  getThermalState,
+  setThermalsFeatureSource,
+  setThermalsGround,
+  setThermalsReducedMotion,
+} from './state.ts';
+import { DEFAULT_THERMAL_TUNING } from './tuning.ts';
+import { type GliderControls, RING_THERMALS_FLAG, type ThermalColumn } from './types.ts';
+
+/** Finds sample times in [0, dayLength) for dawn, noon, dusk, and midnight using `@arcward/light`. */
+function findLightPhases(
+  spec: RingSpec,
+  absS: number,
+  u = 0,
+  repairedMask = 0,
+): { dawnT: number; noonT: number; duskT: number; midnightT: number } {
+  const dayS = dayLengthS(spec);
+  const duskS = Math.max(1, duskDurationS(spec));
+  const dt = Math.max(1, Math.min(duskS * 0.05, 60));
+  const sPrev = createLightSample();
+  const sCur = createLightSample();
+  const sNext = createLightSample();
+
+  const refineTransition = (seedT: number, wantPositive: boolean): number => {
+    const windowS = Math.max(duskS * 4, dayS * 0.2);
+    const probes = 240;
+    let bestT = seedT;
+    let bestScore = -1;
+    for (let i = 0; i <= probes; i++) {
+      const t = seedT - windowS * 0.5 + (i / probes) * windowS;
+      lightAtInto(spec, absS, u, t, sCur, repairedMask);
+      lightAtInto(spec, absS, u, t - dt, sPrev, repairedMask);
+      lightAtInto(spec, absS, u, t + dt, sNext, repairedMask);
+      const penumbra = 4 * sCur.sunVisible * (1 - sCur.sunVisible);
+      const dv = sNext.sunVisible - sPrev.sunVisible;
+      const signed = wantPositive ? dv : -dv;
+      if (penumbra > 0.25 && signed > 0 && penumbra * signed > bestScore) {
+        bestScore = penumbra * signed;
+        bestT = t;
+      }
+    }
+    return bestT;
+  };
+
+  const dawnSeed = timeForDayFraction(spec, absS, 0.25);
+  const duskSeed = timeForDayFraction(spec, absS, 0.75);
+  const noonT = timeForDayFraction(spec, absS, 0.5);
+  const midnightT = timeForDayFraction(spec, absS, 0.0);
+
+  return {
+    dawnT: refineTransition(dawnSeed, true),
+    noonT,
+    duskT: refineTransition(duskSeed, false),
+    midnightT,
+  };
+}
+
+describe('sim-ring-thermals — terminator field across all 3 light schemes (#173)', () => {
+  it('produces dawn updraft + surge, dusk sink, and zero at steady noon/midnight across squares, orbital, and artificial', () => {
+    const squaresSpec = ringSpecFromName('term-squares', presets.great).spec;
+    const orbitalSpec = ringSpecFromName('term-orbital', presets.orbital).spec;
+    const baseSmall = ringSpecFromName('term-artificial', presets.small).spec;
+    const artificialSpec: RingSpec = {
+      ...baseSmall,
+      light: {
+        kind: 'artificial',
+        artificial: { kind: 'track-sun', dayLengthS: 3600, phase: 0, condition: 1 },
+      },
+    };
+
+    const out = createThermalSample();
+    for (const spec of [squaresSpec, orbitalSpec, artificialSpec]) {
+      const { dawnT, noonT, duskT, midnightT } = findLightPhases(spec, 10_000, 0);
+
+      evaluateTerminatorThermal(spec, 10_000, 0, 200, 200, dawnT, 0, out);
+      expect(out.terminatorPhase, `${spec.light.kind} dawn phase`).toBe('dawn');
+      expect(out.terminatorLiftMps, `${spec.light.kind} dawn lift`).toBeGreaterThan(1.0);
+      expect(out.surgeS, `${spec.light.kind} dawn surge`).toBeGreaterThan(0);
+      expect(out.surgeS).toBeLessThanOrEqual(DEFAULT_THERMAL_TUNING.terminatorMaxSurgeMps);
+
+      evaluateTerminatorThermal(spec, 10_000, 0, 200, 200, duskT, 0, out);
+      expect(out.terminatorPhase, `${spec.light.kind} dusk phase`).toBe('dusk');
+      expect(out.terminatorLiftMps, `${spec.light.kind} dusk sink`).toBeLessThan(-0.2);
+      expect(out.surgeS, `${spec.light.kind} dusk surge`).toBe(0);
+
+      evaluateTerminatorThermal(spec, 10_000, 0, 200, 200, noonT, 0, out);
+      expect(out.terminatorPhase, `${spec.light.kind} noon phase`).toBe('none');
+      expect(out.terminatorLiftMps, `${spec.light.kind} noon lift`).toBe(0);
+      expect(out.surgeS).toBe(0);
+
+      evaluateTerminatorThermal(spec, 10_000, 0, 200, 200, midnightT, 0, out);
+      expect(out.terminatorPhase, `${spec.light.kind} midnight phase`).toBe('none');
+      expect(out.terminatorLiftMps, `${spec.light.kind} midnight lift`).toBe(0);
+      expect(out.surgeS).toBe(0);
+    }
+
+    // Artificial scheme scales by condition and honours repairedMask when condition === 0.
+    const deadArtificial: RingSpec = {
+      ...artificialSpec,
+      light: {
+        kind: 'artificial',
+        artificial: { kind: 'track-sun', dayLengthS: 3600, phase: 0, condition: 0 },
+      },
+    };
+    const { dawnT: artDawn } = findLightPhases(artificialSpec, 10_000, 0, 0xffffff);
+    evaluateTerminatorThermal(deadArtificial, 10_000, 0, 200, 200, artDawn, 0, out);
+    expect(out.terminatorLiftMps).toBe(0);
+    expect(out.terminatorPhase).toBe('none');
+
+    evaluateTerminatorThermal(deadArtificial, 10_000, 0, 200, 200, artDawn, 0xffffff, out);
+    expect(out.terminatorLiftMps).toBeGreaterThan(0.5);
+    expect(out.terminatorPhase).toBe('dawn');
+
+    // Weathered/flickering artificial ring stays exact 0 at noon/midnight and suppresses dead-rail embers.
+    const weatheredArtificial: RingSpec = {
+      ...artificialSpec,
+      light: {
+        kind: 'artificial',
+        artificial: { kind: 'axis-line', dayLengthS: 3600, phase: 0, condition: 0.5 },
+      },
+    };
+    const { noonT: artNoon, midnightT: artMidnight } = findLightPhases(
+      weatheredArtificial,
+      10_000,
+      0,
+      0,
+    );
+    evaluateTerminatorThermal(weatheredArtificial, 10_000, 0, 200, 200, artNoon, 0, out);
+    expect(out.terminatorLiftMps).toBe(0);
+    expect(out.terminatorPhase).toBe('none');
+    evaluateTerminatorThermal(weatheredArtificial, 10_000, 0, 200, 200, artMidnight, 0, out);
+    expect(out.terminatorLiftMps).toBe(0);
+    expect(out.terminatorPhase).toBe('none');
+
+    // Partial repair on dead axis-line ring restores repaired segment 0 while keeping dead segment 12 at 0.
+    const deadAxisLine: RingSpec = {
+      ...artificialSpec,
+      light: {
+        kind: 'artificial',
+        artificial: { kind: 'axis-line', dayLengthS: 3600, phase: 0, condition: 0 },
+      },
+    };
+    const seg0S = deadAxisLine.circumferenceM * (0.5 / 24);
+    const seg12S = deadAxisLine.circumferenceM * (12.5 / 24);
+    const { dawnT: axisDawn } = findLightPhases(deadAxisLine, seg0S, 0, 1);
+    evaluateTerminatorThermal(deadAxisLine, seg0S, 0, 200, 200, axisDawn, 1, out);
+    expect(out.terminatorPhase).toBe('dawn');
+    expect(out.terminatorLiftMps).toBeGreaterThan(0.5);
+    evaluateTerminatorThermal(deadAxisLine, seg12S, 0, 200, 200, axisDawn, 1, out);
+    expect(out.terminatorPhase).toBe('none');
+    expect(out.terminatorLiftMps).toBe(0);
+  });
+
+  it('returns exact 0 on vacuum rings and at/above craftAirThicknessM, and guards s=0 wrap, huge/negative timeS, and NaN', () => {
+    const { spec } = ringSpecFromName('term-vac', presets.small);
+    const { dawnT } = findLightPhases(spec, 0, 0);
+    const out = createThermalSample();
+
+    const vacuumSpec: RingSpec = {
+      ...spec,
+      atmosphere: { ...spec.atmosphere, density: 0 },
+    };
+    evaluateTerminatorThermal(vacuumSpec, 0, 0, 150, 150, dawnT, 0, out);
+    expect(out.airDensity).toBe(0);
+    expect(out.terminatorLiftMps).toBe(0);
+    expect(out.surgeS).toBe(0);
+
+    const topM = craftAirThicknessM(spec);
+    evaluateTerminatorThermal(spec, 0, 0, topM, topM, dawnT, 0, out);
+    expect(out.airDensity).toBe(0);
+    expect(out.terminatorLiftMps).toBe(0);
+
+    // Exact wrap across s = 0 and huge/negative timeS without NaN.
+    const sAt0 = createThermalSample();
+    const sAtC = createThermalSample();
+    evaluateTerminatorThermal(spec, 0, 0, 200, 200, dawnT, 0, sAt0);
+    evaluateTerminatorThermal(spec, spec.circumferenceM, 0, 200, 200, dawnT, 0, sAtC);
+    expect(sAtC.terminatorLiftMps).toBeCloseTo(sAt0.terminatorLiftMps, 6);
+
+    for (const weirdT of [-1e9, 1e15, Number.NaN, Number.POSITIVE_INFINITY]) {
+      evaluateTerminatorThermal(
+        spec,
+        Number.NaN,
+        Number.NaN,
+        Number.NaN,
+        Number.NaN,
+        weirdT,
+        0,
+        out,
+      );
+      expect(Number.isFinite(out.terminatorLiftMps)).toBe(true);
+      expect(Number.isFinite(out.surgeS)).toBe(true);
+      expect(Number.isFinite(out.surgeU)).toBe(true);
+      expect(Number.isFinite(out.airDensity)).toBe(true);
+    }
+  });
+});
+
+describe('sim-ring-thermals — spires, waterfalls, rim cascades, seam wrap & custom classes', () => {
+  it('collects eligible spires, waterfalls, and condition/ocean-gated rim cascades without ringClass branching', () => {
+    const base = ringSpecFromName('col-test', presets.small).spec;
+    const customSpec: RingSpec = {
+      ...base,
+      ringClass: 'custom-halo-99',
+      condition: 'pristine',
+      oceanFraction: 0.4,
+    };
+
+    const features: Feature[] = [
+      {
+        id: 1,
+        kind: 'peak',
+        pos: { ts0: 10, s: 12, u: 0, h: 400 },
+        score: 0.9,
+        sizeM: 90,
+        nameSeed: 1,
+      },
+      {
+        id: 2,
+        kind: 'ridge',
+        pos: { ts0: 12, s: 0, u: 100, h: 250 },
+        score: 0.55,
+        sizeM: 120,
+        nameSeed: 2,
+      },
+      {
+        id: 3,
+        kind: 'peak',
+        pos: { ts0: 10, s: 20, u: 20, h: 50 },
+        score: 0.3, // below spireMinScore -> ignored
+        sizeM: 40,
+        nameSeed: 3,
+      },
+      {
+        id: 4,
+        kind: 'waterfall',
+        pos: { ts0: 11, s: 8, u: -80, h: 100 },
+        score: 0.8,
+        sizeM: 60,
+        nameSeed: 4,
+      },
+      {
+        id: 5,
+        kind: 'basin',
+        pos: { ts0: 10, s: 4, u: 0, h: 0 },
+        score: 0.95,
+        sizeM: 200,
+        nameSeed: 5,
+      },
+    ];
+
+    const centerPos: RingPos = { ts0: 10, s: 12, u: 0, h: 600 };
+    const cols: ThermalColumn[] = [];
+    collectThermalColumns(
+      customSpec,
+      null,
+      centerPos,
+      1_500,
+      cols,
+      DEFAULT_THERMAL_TUNING,
+      features,
+    );
+
+    const spires = cols.filter((c) => c.kind === 'spire');
+    const waterfalls = cols.filter((c) => c.kind === 'waterfall');
+    expect(spires).toHaveLength(2);
+    expect(waterfalls).toHaveLength(1);
+    for (const s of spires) {
+      expect(s.radiusM).toBeGreaterThanOrEqual(DEFAULT_THERMAL_TUNING.spireMinRadiusM);
+      expect(s.radiusM).toBeLessThanOrEqual(DEFAULT_THERMAL_TUNING.spireMaxRadiusM);
+      expect(s.heightM).toBeGreaterThanOrEqual(DEFAULT_THERMAL_TUNING.spireMinHeightM);
+      expect(s.heightM).toBeLessThanOrEqual(DEFAULT_THERMAL_TUNING.spireMaxHeightM);
+      expect(s.peakLiftMps).toBeGreaterThanOrEqual(DEFAULT_THERMAL_TUNING.spireMinLiftMps);
+      expect(s.peakLiftMps).toBeLessThanOrEqual(DEFAULT_THERMAL_TUNING.spireMaxLiftMps);
+    }
+    expect(waterfalls[0]?.radiusM).toBeGreaterThanOrEqual(45);
+    expect(waterfalls[0]?.radiusM).toBeLessThanOrEqual(140);
+
+    // Evaluate inside spire core at +400 m above peak crest -> strong spire uplift.
+    const { noonT } = findLightPhases(customSpec, 10 * TILE_BASE_M + 12, 0);
+    const sample = createThermalSample();
+    evaluateThermalField(customSpec, { ts0: 10, s: 12, u: 0, h: 800 }, 400, noonT, cols, 0, sample);
+    expect(sample.dominantSource).toBe('spire');
+    expect(sample.spireLiftMps).toBeGreaterThan(5);
+    expect(sample.liftMps).toBeGreaterThan(5);
+
+    // Evaluate inside waterfall mist -> dominantSource === 'waterfall'.
+    evaluateThermalField(
+      customSpec,
+      { ts0: 11, s: 8, u: -80, h: 200 },
+      100,
+      noonT,
+      cols,
+      0,
+      sample,
+    );
+    expect(sample.dominantSource).toBe('waterfall');
+    expect(sample.cascadeLiftMps).toBeGreaterThan(2);
+
+    // Rim-cascade belt near +widthM/2: gated by oceanFraction and attenuated by spec.condition.
+    const nearRim: RingPos = { ts0: 20, s: 0, u: customSpec.widthM * 0.5 - 500, h: 400 };
+    const rimColsPristine: ThermalColumn[] = [];
+    collectThermalColumns(customSpec, null, nearRim, 4_000, rimColsPristine);
+    const cascades = rimColsPristine.filter((c) => c.kind === 'cascade');
+    expect(cascades.length).toBeGreaterThan(0);
+
+    // Determinism: collecting twice gives identical ids & positions.
+    const rimColsAgain: ThermalColumn[] = [];
+    collectThermalColumns(customSpec, null, nearRim, 4_000, rimColsAgain);
+    expect(rimColsAgain).toEqual(rimColsPristine);
+
+    // Dry ring (oceanFraction < 0.02) produces zero rim cascades.
+    const drySpec: RingSpec = { ...customSpec, oceanFraction: 0.0 };
+    const dryCols: ThermalColumn[] = [];
+    collectThermalColumns(drySpec, null, nearRim, 4_000, dryCols);
+    expect(dryCols.filter((c) => c.kind === 'cascade')).toHaveLength(0);
+
+    // Condition scaling monotonicity: pristine > weathered > failing > wrecked.
+    expect(conditionStrengthFactor('pristine')).toBeGreaterThan(
+      conditionStrengthFactor('weathered'),
+    );
+    expect(conditionStrengthFactor('weathered')).toBeGreaterThan(
+      conditionStrengthFactor('failing'),
+    );
+    expect(conditionStrengthFactor('failing')).toBeGreaterThan(conditionStrengthFactor('wrecked'));
+
+    const wreckedSpec: RingSpec = { ...customSpec, condition: 'wrecked' };
+    const rimColsWrecked: ThermalColumn[] = [];
+    collectThermalColumns(wreckedSpec, null, nearRim, 4_000, rimColsWrecked);
+    const samplePristine = createThermalSample();
+    const sampleWrecked = createThermalSample();
+    const targetCol = cascades[0] as ThermalColumn;
+    const probePos: RingPos = { ...targetCol.pos, h: 400 };
+    evaluateThermalField(customSpec, probePos, 400, noonT, rimColsPristine, 0, samplePristine);
+    evaluateThermalField(wreckedSpec, probePos, 400, noonT, rimColsWrecked, 0, sampleWrecked);
+    expect(samplePristine.dominantSource).toBe('cascade');
+    expect(samplePristine.cascadeLiftMps).toBeGreaterThan(sampleWrecked.cascadeLiftMps * 2);
+  });
+
+  it('wraps thermal columns exactly across s = 0 at great-ring scale and returns 0 lift in vacuum', () => {
+    const { spec } = ringSpecFromName('great-seam', presets.great);
+    const lastTs0 = tilesAround(0, spec.circumferenceM) - 1;
+    const seamCol: ThermalColumn = {
+      id: 'spire:peak:seam',
+      kind: 'spire',
+      pos: { ts0: lastTs0, s: 56, u: 0, h: 100 },
+      radiusM: 120,
+      heightM: 2_500,
+      peakLiftMps: 14,
+      conditionScale: 1,
+    };
+    const interiorCol: ThermalColumn = {
+      ...seamCol,
+      id: 'spire:peak:interior',
+      pos: { ts0: 500, s: 56, u: 0, h: 100 },
+    };
+
+    const { noonT } = findLightPhases(spec, 0, 0);
+    const outSeam = createThermalSample();
+    const outInterior = createThermalSample();
+    // 12 m spinward across s = 0 (lastTs0, s=56 -> ts0=0, s=4).
+    evaluateThermalField(spec, { ts0: 0, s: 4, u: 0, h: 500 }, 400, noonT, [seamCol], 0, outSeam);
+    evaluateThermalField(
+      spec,
+      { ts0: 501, s: 4, u: 0, h: 500 },
+      400,
+      noonT,
+      [interiorCol],
+      0,
+      outInterior,
+    );
+    expect(outSeam.spireLiftMps).toBeGreaterThan(8);
+    expect(outSeam.spireLiftMps).toBeCloseTo(outInterior.spireLiftMps, 6);
+
+    // Vacuum ring returns exact 0 lift even inside the core of a strong spire.
+    const vacSpec: RingSpec = { ...spec, atmosphere: { ...spec.atmosphere, density: 0 } };
+    const outVac = createThermalSample();
+    evaluateThermalField(vacSpec, { ts0: 0, s: 4, u: 0, h: 500 }, 400, noonT, [seamCol], 0, outVac);
+    expect(outVac.liftMps).toBe(0);
+    expect(outVac.spireLiftMps).toBe(0);
+    expect(outVac.dominantSource).toBe('none');
+
+    // Real @arcward/worldgen RingContext integration executes deterministically without error.
+    const smallSpec = ringSpecFromName('worldgen-thermal', presets.small).spec;
+    const wgCtx = ringContext(smallSpec);
+    const wgCols: ThermalColumn[] = [];
+    collectThermalColumns(smallSpec, wgCtx, { ts0: 100, s: 0, u: 0, h: 300 }, 1_500, wgCols);
+    for (const c of wgCols) {
+      expect(Number.isFinite(c.radiusM) && c.radiusM > 0).toBe(true);
+      expect(Number.isFinite(c.heightM) && c.heightM > 0).toBe(true);
+      expect(Number.isFinite(c.peakLiftMps) && c.peakLiftMps > 0).toBe(true);
+    }
+  });
+});
+
+describe('sim-ring-thermals — MV2 glider aerodynamics, rotating frame, and touchdown', () => {
+  it('maintains ~10:1 glide ratio in still air, climbs in +8 m/s thermal, and rides terminator tailwind surge', () => {
+    const { spec } = ringSpecFromName('glide-aero', presets.small);
+    const ground = createFlatGround(spec.circumferenceM, 0);
+    const calm = createThermalSample();
+    calm.airDensity = 1;
+    calm.effectiveG = spec.gravityG;
+
+    const glider = createGliderState({ ts0: 10, s: 0, u: 0, h: 500 }, spec.circumferenceM);
+    glider.active = true;
+    glider.velS = DEFAULT_THERMAL_TUNING.gliderCruiseSpeedMps;
+    glider.velH = -1.8;
+
+    const controls: GliderControls = {
+      forward: 0,
+      strafe: 0,
+      flare: false,
+      dive: false,
+      yaw: 0,
+      pitch: 0,
+    };
+
+    for (let i = 0; i < 180; i++) {
+      stepThermalGlide(glider, spec, ground, null, calm, controls, TICK_S);
+    }
+    expect(glider.active).toBe(true);
+    expect(glider.airspeedMps).toBeGreaterThanOrEqual(DEFAULT_THERMAL_TUNING.gliderMinSpeedMps);
+    expect(glider.airspeedMps).toBeLessThanOrEqual(DEFAULT_THERMAL_TUNING.gliderMaxSpeedMps);
+    const ld = glider.airspeedMps / Math.max(0.01, -glider.velH);
+    expect(ld).toBeGreaterThan(8);
+    expect(ld).toBeLessThan(12);
+
+    // Entering a +8 m/s dawn terminator thermal with +10 m/s spinward surge climbs smoothly and accelerates ground speed.
+    const startH = glider.pos.h;
+    const thermal = createThermalSample();
+    thermal.airDensity = 1;
+    thermal.liftMps = 8.0;
+    thermal.terminatorLiftMps = 8.0;
+    thermal.surgeS = 10.0;
+    thermal.dominantSource = 'terminator';
+    thermal.terminatorPhase = 'dawn';
+
+    for (let i = 0; i < 120; i++) {
+      stepThermalGlide(glider, spec, ground, null, thermal, controls, TICK_S);
+    }
+    expect(glider.velH).toBeGreaterThan(3.0);
+    expect(glider.pos.h).toBeGreaterThan(startH + 5);
+    expect(glider.velS).toBeGreaterThan(DEFAULT_THERMAL_TUNING.gliderCruiseSpeedMps + 5);
+  });
+
+  it('matches rotatingFrameAccel effectiveG unloading, climb Coriolis deflection, and reducedMotion roll scaling', () => {
+    const { spec } = ringSpecFromName('glide-bishop', presets.bishop);
+    const ground = createFlatGround(spec.circumferenceM, 0);
+    const omega = ringOmegaRadS(spec);
+    const expectedRot = { aS: 0, aU: 0, aH: 0 };
+
+    // Anti-spinward gliding (yaw = PI, velS < 0) lowers apparent gravity exactly per rotatingFrameAccel.
+    const antiSpin = createGliderState({ ts0: 10, s: 0, u: 0, h: 400 }, spec.circumferenceM);
+    antiSpin.active = true;
+    antiSpin.velS = -22;
+    const calm = createThermalSample();
+    calm.airDensity = 1;
+    const antiControls: GliderControls = {
+      forward: 1,
+      strafe: 0,
+      flare: false,
+      dive: true,
+      yaw: Math.PI,
+      pitch: 0,
+    };
+    for (let i = 0; i < 60; i++) {
+      stepThermalGlide(antiSpin, spec, ground, null, calm, antiControls, TICK_S);
+    }
+    rotatingFrameAccel(
+      spec.radiusM,
+      omega,
+      antiSpin.pos.h,
+      antiSpin.velS,
+      antiSpin.velH,
+      expectedRot,
+    );
+    const expectedG = -expectedRot.aH / STANDARD_GRAVITY_MPS2;
+    expect(antiSpin.effectiveG).toBeLessThan(spec.gravityG);
+    expect(antiSpin.effectiveG).toBeCloseTo(expectedG, 5);
+
+    // Climbing (+velH) induces spinward (+s) Coriolis deflection relative to descending (-velH).
+    const climber = createGliderState({ ts0: 20, s: 0, u: 0, h: 400 }, spec.circumferenceM);
+    climber.active = true;
+    climber.velU = 18;
+    const descender = createGliderState({ ts0: 20, s: 0, u: 0, h: 400 }, spec.circumferenceM);
+    descender.active = true;
+    descender.velU = 18;
+
+    const liftThermal = createThermalSample();
+    liftThermal.airDensity = 1;
+    liftThermal.liftMps = 12;
+    const sinkThermal = createThermalSample();
+    sinkThermal.airDensity = 1;
+    sinkThermal.liftMps = -4;
+    const acrossControls: GliderControls = {
+      forward: 0,
+      strafe: 0,
+      flare: false,
+      dive: false,
+      yaw: Math.PI / 2,
+      pitch: 0,
+    };
+    for (let i = 0; i < 60; i++) {
+      stepThermalGlide(climber, spec, ground, null, liftThermal, acrossControls, TICK_S);
+      stepThermalGlide(descender, spec, ground, null, sinkThermal, acrossControls, TICK_S);
+    }
+    expect(climber.velS).toBeGreaterThan(descender.velS);
+
+    // reducedMotion scales comfort bank rollRad by 0.25.
+    const normalBank = createGliderState({ ts0: 10, s: 0, u: 0, h: 300 }, spec.circumferenceM);
+    normalBank.active = true;
+    normalBank.velS = 18;
+    const reducedBank = createGliderState({ ts0: 10, s: 0, u: 0, h: 300 }, spec.circumferenceM);
+    reducedBank.active = true;
+    reducedBank.velS = 18;
+    for (let i = 0; i < 90; i++) {
+      stepThermalGlide(
+        normalBank,
+        spec,
+        ground,
+        null,
+        calm,
+        {
+          forward: 0,
+          strafe: 1,
+          flare: false,
+          dive: false,
+          yaw: 0,
+          pitch: 0,
+          reducedMotion: false,
+        },
+        TICK_S,
+      );
+      stepThermalGlide(
+        reducedBank,
+        spec,
+        ground,
+        null,
+        calm,
+        { forward: 0, strafe: 1, flare: false, dive: false, yaw: 0, pitch: 0, reducedMotion: true },
+        TICK_S,
+      );
+    }
+    expect(Math.abs(normalBank.rollRad)).toBeGreaterThan(0.12);
+    expect(Math.abs(normalBank.rollRad)).toBeLessThanOrEqual(
+      DEFAULT_THERMAL_TUNING.gliderMaxComfortRollRad + 1e-6,
+    );
+    expect(Math.abs(reducedBank.rollRad)).toBeLessThanOrEqual(
+      DEFAULT_THERMAL_TUNING.gliderMaxComfortRollRad *
+        DEFAULT_THERMAL_TUNING.gliderReducedMotionRollScale +
+        1e-6,
+    );
+    expect(Math.abs(reducedBank.rollRad)).toBeCloseTo(Math.abs(normalBank.rollRad) * 0.25, 2);
+  });
+
+  it('disengages cleanly on ground and water touchdown without bounce or NaN', () => {
+    const { spec } = ringSpecFromName('glide-land', presets.small);
+    const ground = createFlatGround(spec.circumferenceM, 10);
+    const calm = createThermalSample();
+    calm.airDensity = 1;
+
+    const lander = createGliderState({ ts0: 5, s: 0, u: 0, h: 12 }, spec.circumferenceM);
+    lander.active = true;
+    lander.velS = 18;
+    lander.velH = -3;
+    for (let i = 0; i < 120 && lander.active; i++) {
+      stepThermalGlide(
+        lander,
+        spec,
+        ground,
+        null,
+        calm,
+        { forward: 0, strafe: 0, flare: false, dive: true, yaw: 0, pitch: 0 },
+        TICK_S,
+      );
+    }
+    expect(lander.active).toBe(false);
+    expect(lander.velH).toBe(0);
+    expect(lander.rollRad).toBe(0);
+    expect(lander.pos.h).toBeCloseTo(10, 2);
+
+    // Water touchdown disengages cleanly at surface without NaN.
+    const deepBed = createFlatGround(spec.circumferenceM, -10);
+    const lake: Water = {
+      waterAt: () => ({ kind: 'lake', surfaceM: 5, depthM: 15, flowS: 0, flowU: 0 }),
+    };
+    const splasher = createGliderState({ ts0: 5, s: 0, u: 0, h: 6.5 }, spec.circumferenceM);
+    splasher.active = true;
+    splasher.velS = 16;
+    splasher.velH = -2.5;
+    for (let i = 0; i < 120 && splasher.active; i++) {
+      stepThermalGlide(
+        splasher,
+        spec,
+        deepBed,
+        lake,
+        calm,
+        { forward: 0, strafe: 0, flare: false, dive: true, yaw: 0, pitch: 0 },
+        TICK_S,
+      );
+    }
+    expect(splasher.active).toBe(false);
+    expect(Number.isFinite(splasher.pos.h)).toBe(true);
+    expect(splasher.pos.h).toBeGreaterThanOrEqual(4.5);
+
+    // Non-finite inputs never poison glider state with NaN.
+    const nanGlider = createGliderState({ ts0: 5, s: 0, u: 0, h: 300 }, spec.circumferenceM);
+    nanGlider.active = true;
+    const nanThermal = createThermalSample();
+    nanThermal.liftMps = Number.NaN;
+    nanThermal.surgeS = Number.POSITIVE_INFINITY;
+    nanThermal.surgeU = Number.NEGATIVE_INFINITY;
+    stepThermalGlide(
+      nanGlider,
+      spec,
+      ground,
+      null,
+      nanThermal,
+      {
+        forward: Number.NaN,
+        strafe: Number.NaN,
+        flare: false,
+        dive: false,
+        yaw: Number.NaN,
+        pitch: Number.NaN,
+      },
+      TICK_S,
+    );
+    expect(Number.isFinite(nanGlider.pos.s)).toBe(true);
+    expect(Number.isFinite(nanGlider.pos.u)).toBe(true);
+    expect(Number.isFinite(nanGlider.pos.h)).toBe(true);
+    expect(Number.isFinite(nanGlider.velS)).toBe(true);
+    expect(Number.isFinite(nanGlider.velU)).toBe(true);
+    expect(Number.isFinite(nanGlider.velH)).toBe(true);
+    expect(Number.isFinite(nanGlider.rollRad)).toBe(true);
+    expect(Number.isFinite(nanGlider.airspeedMps)).toBe(true);
+  });
+});
+
+describe('sim-ring-thermals — auto-discovered system (order: 125), isolation, & budget', () => {
+  it('auto-discovers at order 125 and is completely inert when ?flags=ring-thermals is absent', () => {
+    const systems = discoverSystems();
+    const names = systems.map((s) => s.name);
+    expect(names).toContain('thermals');
+    const playerIdx = names.indexOf('player');
+    const craftIdx = names.indexOf('craft');
+    const thermalsIdx = names.indexOf('thermals');
+    const surveyIdx = names.indexOf('survey');
+    expect(playerIdx).toBeLessThan(craftIdx);
+    expect(craftIdx).toBeLessThan(thermalsIdx);
+    expect(thermalsIdx).toBeLessThan(surveyIdx);
+    expect(systems[thermalsIdx]?.order).toBe(125);
+
+    const { spec } = ringSpecFromName('sys-inert', presets.small);
+    const ground = createFlatGround(spec.circumferenceM, 0);
+
+    const wWith = createWorld([]);
+    const wWithout = createWorld([]);
+    setPlayerGround(wWith, ground);
+    setPlayerGround(wWithout, ground);
+    setRing(wWith, spec, { ts0: 5, s: 0, u: 0, h: EYE_HEIGHT_M }, [0, 0]);
+    setRing(wWithout, spec, { ts0: 5, s: 0, u: 0, h: EYE_HEIGHT_M }, [0, 0]);
+
+    const systemsWithout = systems.filter((s) => s.name !== 'thermals');
+    const cWith = { x: 0, y: 0 };
+    const cWithout = { x: 0, y: 0 };
+    for (let i = 0; i < 30; i++) {
+      const inp = input({ moveY: 1, buttons: i === 2 ? INPUT_BUTTONS.jump : 0 });
+      stepWorld(wWith, systems, inp, cWith, TICK_S);
+      stepWorld(wWithout, systemsWithout, inp, cWithout, TICK_S);
+    }
+    expect(getThermalState(wWith)).toBeNull();
+    expect(getGliderState(wWith)).toBeNull();
+    expect(wWith.view.pos).toEqual(wWithout.view.pos);
+  });
+
+  it('yields to fly mode, scripted paths, and mounted craft while keeping thermal telemetry live', () => {
+    const systems = discoverSystems();
+    const { spec } = ringSpecFromName('sys-yield', presets.small);
+    const ground = createFlatGround(spec.circumferenceM, 0);
+
+    const world = createWorld([RING_THERMALS_FLAG, CRAFT_FLAG]);
+    setPlayerGround(world, ground);
+    setThermalsGround(world, ground);
+    setRing(world, spec, { ts0: 5, s: 0, u: 0, h: 40 }, [0, 0]);
+    const consumed = { x: 0, y: 0 };
+
+    // Fly mode: yields glider, still samples thermal field.
+    setMode(world, 'fly');
+    stepWorld(world, systems, input(), consumed, TICK_S);
+    expect(getThermalState(world)).not.toBeNull();
+    expect(getGliderState(world)?.active).toBe(false);
+
+    // Mounted craft: yields glider cleanly, thermal state remains live.
+    setMode(world, 'walk');
+    setCraftTier(world, 'flycycle');
+    stepWorld(world, systems, input({ moveY: 1, buttons: INPUT_BUTTONS.jump }), consumed, TICK_S);
+    expect(getGliderState(world)?.active).toBe(false);
+    expect(getThermalState(world)).not.toBeNull();
+
+    // Scripted path: yields glider cleanly.
+    setCraftTier(world, 'none');
+    startPath(world, [
+      { atS: 0, pos: { ts0: 5, s: 0, u: 0, h: 20 }, look: [0, 0] },
+      { atS: 1, pos: { ts0: 5, s: 20, u: 0, h: 20 }, look: [0, 0] },
+    ]);
+    stepWorld(world, systems, input({ buttons: INPUT_BUTTONS.jump }), consumed, TICK_S);
+    expect(getGliderState(world)?.active).toBe(false);
+  });
+
+  it('deploys glider on airborne double-jump without player velocity wipe, climbs in spire thermal, and disengages on teleport/touchdown', () => {
+    const systems = discoverSystems();
+    const { spec } = ringSpecFromName('sys-glide', presets.small);
+    const ground = createFlatGround(spec.circumferenceM, 0);
+    const world = createWorld([RING_THERMALS_FLAG]);
+    setPlayerGround(world, ground);
+    setThermalsGround(world, ground);
+    setThermalsReducedMotion(world, true);
+    setThermalsFeatureSource(world, () => [
+      {
+        id: 77,
+        kind: 'peak',
+        pos: { ts0: 5, s: 10, u: 0, h: 0 },
+        score: 0.95,
+        sizeM: 120,
+        nameSeed: 77,
+      },
+    ]);
+
+    // Start airborne 25 m above flat ground so a mid-air jump deploys the glider cleanly.
+    setRing(world, spec, { ts0: 5, s: 0, u: 0, h: 25 + EYE_HEIGHT_M }, [0, 0]);
+    const consumed = { x: 0, y: 0 };
+
+    // Tick 0-2: fall airborne so `wasAirborne` arms cleanly.
+    stepWorld(world, systems, input(), consumed, TICK_S);
+    stepWorld(world, systems, input(), consumed, TICK_S);
+    expect(getGliderState(world)?.active).toBe(false);
+
+    // Tick 3: press jump in mid-air -> glider deploys!
+    stepWorld(
+      world,
+      systems,
+      input({ buttons: INPUT_BUTTONS.jump, jumpPresses: 1 }),
+      consumed,
+      TICK_S,
+    );
+    expect(getGliderState(world)?.active).toBe(true);
+    const hAfterDeploy = world.view.pos.h;
+
+    // Fly forward into the spire thermal across 60 ticks: player/system.ts must NOT wipe glider velocity, and glider climbs!
+    for (let i = 0; i < 60; i++) {
+      stepWorld(world, systems, input({ moveY: 0, moveX: 0.5, jumpPresses: 1 }), consumed, TICK_S);
+    }
+    const gState = getGliderState(world);
+    expect(gState?.active).toBe(true);
+    expect(gState?.airspeedMps).toBeGreaterThanOrEqual(DEFAULT_THERMAL_TUNING.gliderMinSpeedMps);
+    expect(world.view.pos.h).toBeGreaterThan(hAfterDeploy + 2);
+    expect(Math.abs(gState?.rollRad ?? 0)).toBeLessThanOrEqual(
+      DEFAULT_THERMAL_TUNING.gliderMaxComfortRollRad *
+        DEFAULT_THERMAL_TUNING.gliderReducedMotionRollScale +
+        1e-6,
+    );
+
+    // External teleport disengages gliding immediately.
+    teleport(world, { ts0: 20, s: 0, u: 0, h: 50 }, [0, 0]);
+    stepWorld(world, systems, input({ jumpPresses: 1 }), consumed, TICK_S);
+    expect(getGliderState(world)?.active).toBe(false);
+  });
+
+  it('meets steady-state per-tick CPU budget (< 0.05 ms real budget; 10x CI cap 0.5 ms per AGENTS.md rule 9)', async () => {
+    const { spec } = ringSpecFromName('sys-budget', presets.great);
+    const ground = createFlatGround(spec.circumferenceM, 0);
+    const sample = createThermalSample();
+    const cols: ThermalColumn[] = [];
+    collectThermalColumns(
+      spec,
+      null,
+      { ts0: 100, s: 0, u: spec.widthM * 0.5 - 500, h: 400 },
+      DEFAULT_THERMAL_TUNING.spireQueryRadiusM,
+      cols,
+      DEFAULT_THERMAL_TUNING,
+      [
+        {
+          id: 1,
+          kind: 'peak',
+          pos: { ts0: 100, s: 20, u: spec.widthM * 0.5 - 500, h: 100 },
+          score: 0.9,
+          sizeM: 120,
+          nameSeed: 1,
+        },
+      ],
+    );
+    const glider = createGliderState(
+      { ts0: 100, s: 0, u: spec.widthM * 0.5 - 500, h: 500 },
+      spec.circumferenceM,
+    );
+    glider.active = true;
+    glider.velS = 18;
+    const controls: GliderControls = {
+      forward: 0,
+      strafe: 0.2,
+      flare: false,
+      dive: false,
+      yaw: 0,
+      pitch: 0,
+    };
+
+    const iters = 1_000;
+    const m = await measureBudget(() => {
+      for (let i = 0; i < iters; i++) {
+        evaluateThermalField(spec, glider.pos, glider.pos.h, i * TICK_S, cols, 0, sample);
+        stepThermalGlide(glider, spec, ground, null, sample, controls, TICK_S);
+        if (!glider.active) {
+          glider.pos.h = 500;
+          glider.active = true;
+        }
+      }
+    });
+    const perTickMs = m.normalisedMs / iters;
+    console.log(
+      `[sim-ring-thermals] steady-state evaluateThermalField + stepThermalGlide (${iters} ticks/round): ${(perTickMs * 1000).toFixed(2)} us/tick after runner factor ${m.runnerFactor.toFixed(2)} (real budget 50 us)`,
+    );
+    // Real budget: 0.05 ms (50 us); test fails only at 10x = 0.5 ms per AGENTS.md rule 9.
+    expect(perTickMs).toBeLessThan(0.5);
+  });
+});

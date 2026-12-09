@@ -434,6 +434,34 @@ export {
 } from './survey/artificial-state.ts';
 export type { SurveyArtificialOptions, SurveyWater } from './survey/survey.ts';
 export {
+  collectThermalColumns,
+  conditionStrengthFactor,
+  createThermalSample,
+  evaluateTerminatorThermal,
+  evaluateThermalField,
+} from './thermals/field.ts';
+export { createGliderState, stepThermalGlide } from './thermals/glide.ts';
+export {
+  getGliderState,
+  getThermalState,
+  setThermalsFeatureSource,
+  setThermalsGround,
+  setThermalsReducedMotion,
+} from './thermals/state.ts';
+export { DEFAULT_THERMAL_TUNING } from './thermals/tuning.ts';
+export {
+  type GliderControls,
+  type GliderState,
+  RING_THERMALS_FLAG,
+  type TerminatorPhase,
+  type ThermalColumn,
+  type ThermalColumnKind,
+  type ThermalFeatureSource,
+  type ThermalSample,
+  type ThermalSourceKind,
+  type ThermalTuning,
+} from './thermals/types.ts';
+export {
   FLOAT_FEET_DEPTH_M,
   SIM_WATER_METRIC,
   SWIM_DEPTH_M,
