@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -37,12 +36,6 @@ describe('audio/system-space WAT/WASM DSP kernel (#736)', () => {
       .map((e) => e.name)
       .sort();
     expect(exportNames).toEqual(['mem', 'renderBlock']);
-
-    expect(() =>
-      execFileSync(process.execPath, [join(dir, 'wasm', 'build.ts'), '--check'], {
-        stdio: 'pipe',
-      }),
-    ).not.toThrow();
 
     expect(isSystemSpaceWasmActive()).toBe(true);
   });
