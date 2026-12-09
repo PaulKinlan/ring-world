@@ -858,6 +858,38 @@ fn main() {
     expect(Number.isFinite(hifiLaptopMean[0])).toBe(true);
     expect(hifiLaptopMean[0] - bg[0]).toBeGreaterThan(0.15);
 
+    // 9b. High-altitude above-cloud top lighting (#1057): viewing sunlit midday cloud tops from
+    //     above (h = 4,500 m, pitch = -0.45 rad) must stay bright neutral-white instead of dark
+    //     bruised purple-grey.
+    const prevCamH = ctx.view.h;
+    const prevCamPitch = ctx.view.pitch;
+    ctx.view.h = 4500;
+    ctx.view.pitch = -0.45;
+    ctx.quality = 'high';
+    pass.resetHistory();
+    writeTestFrameUniforms(device, harness.frameBuf, ring, W, H, -0.45, [0.2, 0.0, 0.98], 280);
+    {
+      const enc = device.createCommandEncoder();
+      harness.fill(enc, bg, [0, W, 0, 0], [0, 0]);
+      ctx.encoder = enc;
+      hifiAtmos.encode(ctx);
+      pass.encode(ctx);
+      device.queue.submit([enc.finish()]);
+    }
+    const aboveTopMean = sampleMeanRgb(
+      await readRgba16fTex(device, harness.color, W, H),
+      W,
+      32,
+      16,
+      96,
+      56,
+    );
+    expect(aboveTopMean[0]).toBeGreaterThan(0.6);
+    expect(aboveTopMean[0] / Math.max(aboveTopMean[2], 1e-4)).toBeGreaterThan(0.75);
+    ctx.view.h = prevCamH;
+    ctx.view.pitch = prevCamPitch;
+    pass.resetHistory();
+
     // Explicit null pins standalone fallback even while atmosphere-hifi remains in ctx.passes.
     pass.setAtmosphereResources(null);
     ctx.quality = 'high';
