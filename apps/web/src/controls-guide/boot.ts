@@ -368,21 +368,33 @@ dialog.aw-cg-dialog button.aw-cg-copy-btn:hover {
 }
 @media (forced-colors: active) {
   button.aw-cg-trigger,
+  button.aw-cg-trigger:hover,
   .aw-cg-mode-btn,
+  .aw-cg-mode-btn:hover,
   .aw-cg-close,
+  .aw-cg-close:hover,
   dialog.aw-cg-dialog button.aw-cg-search-clear,
+  dialog.aw-cg-dialog button.aw-cg-search-clear:hover,
   dialog.aw-cg-dialog button.aw-cg-device-filter,
-  dialog.aw-cg-dialog button.aw-cg-copy-btn {
+  dialog.aw-cg-dialog button.aw-cg-device-filter:hover,
+  dialog.aw-cg-dialog button.aw-cg-copy-btn,
+  dialog.aw-cg-dialog button.aw-cg-copy-btn:hover {
     forced-color-adjust: auto;
     background: ButtonFace;
     background-color: ButtonFace;
     color: ButtonText;
     border-color: ButtonText;
   }
+  dialog.aw-cg-dialog input.aw-cg-search-input {
+    forced-color-adjust: auto;
+    background: Field;
+    background-color: Field;
+    color: FieldText;
+    border-color: ButtonText;
+  }
   dialog.aw-cg-dialog,
   .aw-cg-search,
   .aw-cg-empty,
-  dialog.aw-cg-dialog input.aw-cg-search-input,
   .aw-cg-kbd {
     forced-color-adjust: auto;
     background: Canvas;
@@ -410,12 +422,17 @@ dialog.aw-cg-dialog button.aw-cg-copy-btn:hover {
   }
   button.aw-cg-trigger:focus-visible,
   dialog.aw-cg-dialog button:focus-visible,
+  dialog.aw-cg-dialog button.aw-cg-search-clear:focus-visible,
+  dialog.aw-cg-dialog button.aw-cg-device-filter:focus-visible,
+  dialog.aw-cg-dialog button.aw-cg-copy-btn:focus-visible,
   dialog.aw-cg-dialog input.aw-cg-search-input:focus-visible {
     outline: 2px solid Highlight;
     outline-offset: 2px;
   }
   .aw-cg-mode-btn[aria-pressed="true"],
-  dialog.aw-cg-dialog button.aw-cg-device-filter[aria-pressed="true"] {
+  .aw-cg-mode-btn[aria-pressed="true"]:hover,
+  dialog.aw-cg-dialog button.aw-cg-device-filter[aria-pressed="true"],
+  dialog.aw-cg-dialog button.aw-cg-device-filter[aria-pressed="true"]:hover {
     background: Highlight;
     background-color: Highlight;
     color: HighlightText;

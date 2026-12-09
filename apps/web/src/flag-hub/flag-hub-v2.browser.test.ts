@@ -293,12 +293,30 @@ describe('flag-hub v2 browser UI (#3598)', () => {
     expect(cleanEsc.defaultPrevented).toBe(false);
     document.documentElement.classList.remove('aw-clean');
 
-    // Verify @media (forced-colors: active) uses system colors with 0 hex/rgba literals inside block.
+    // Verify @media (forced-colors: active) uses system colors with 0 hex/rgba literals and matches (0,3,2) :hover/:focus-visible specificity.
     const fcMatch = FLAG_HUB_SEARCH_CSS.match(
       /@media\s*\(forced-colors:\s*active\)\s*\{([\s\S]*)\}\s*$/,
     );
     expect(fcMatch).not.toBeNull();
     expect(fcMatch?.[1] ?? '').not.toMatch(/#[0-9a-f]{3,8}|rgba?\(/i);
+
+    const searchStyleEl = document.getElementById(
+      FLAG_HUB_SEARCH_STYLE_ID,
+    ) as HTMLStyleElement | null;
+    const searchRules = [...(searchStyleEl?.sheet?.cssRules ?? [])];
+    const fcMedia = searchRules.find(
+      (r): r is CSSMediaRule =>
+        r instanceof CSSMediaRule && r.conditionText.includes('forced-colors'),
+    );
+    expect(fcMedia).toBeDefined();
+    const fcText = [...(fcMedia?.cssRules ?? [])].map((r) => r.cssText).join('\n');
+    expect(fcText).toContain('button.aw-flaghub-search-clear:hover');
+    expect(fcText).toContain('button.aw-flaghub-search-clear:focus-visible');
+    expect(fcText).toContain('button.aw-flaghub-copy-url:hover');
+    expect(fcText).toContain('button.aw-flaghub-copy-url:focus-visible');
+    expect(fcText.toLowerCase()).toContain('buttonface');
+    expect(fcText.toLowerCase()).toContain('buttontext');
+    expect(fcText.toLowerCase()).toContain('highlight');
 
     // Full idempotent stop() cleans up search bar & ref-counted style cleanly.
     activeCtrl.stop();

@@ -280,6 +280,32 @@ describe('Remote MCP v6 — compare_world_generators (16th tool) & expedition-br
     expect(cylMd).toContain('`1` recent ops');
     expect(cylMd).toContain('agent:claude:scout-1');
 
+    // Verify recommended plan_route(...) JSON strictly matches plan_route.inputSchema (no stray startPos) and executes via tools/call
+    const routeMatch = cylMd.match(/plan_route\((\{.*\})\)/);
+    expect(routeMatch?.[1]).toBeTruthy();
+    const routeArgs = JSON.parse(routeMatch?.[1] ?? '{}') as Record<string, unknown>;
+    expect(routeArgs).not.toHaveProperty('startPos');
+    expect(routeArgs).toHaveProperty('pos');
+    const planRouteSchema = MCP_TOOLS.find((t) => t.name === 'plan_route')?.inputSchema as {
+      properties: Record<string, unknown>;
+      additionalProperties?: boolean;
+    };
+    expect(planRouteSchema.additionalProperties).toBe(false);
+    for (const k of Object.keys(routeArgs)) {
+      expect(planRouteSchema.properties).toHaveProperty(k);
+    }
+    const routeCallRes = await handleMcp(
+      rpcReq('tools/call', { name: 'plan_route', arguments: routeArgs }),
+      makeEnv(db),
+    );
+    expect(routeCallRes.status).toBe(200);
+    const routeCallBody = (await routeCallRes.json()) as {
+      error?: unknown;
+      result?: { isError?: boolean };
+    };
+    expect(routeCallBody.error).toBeUndefined();
+    expect(routeCallBody.result?.isError).not.toBe(true);
+
     // 3. Invalid ringKey rejected cleanly
     const badRes = await handleMcp(
       rpcReq('resources/read', { uri: 'arcward://world/..%2Fevil/expedition-brief' }),

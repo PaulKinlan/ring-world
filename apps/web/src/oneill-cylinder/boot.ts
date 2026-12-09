@@ -299,24 +299,66 @@ body:has(.aw-ui.aw-clean) .aw-oneill-popover {
   .aw-oneill-pill,
   .aw-oneill-popover,
   .aw-oneill-stat,
-  .aw-oneill-btn,
-  .aw-oneill-action,
-  .aw-oneill-link,
-  .aw-oneill-close,
   .aw-oneill-strip-badge,
+  .aw-oneill-strip-badge[data-strip-kind],
   .aw-oneill-habitat-badge {
     forced-color-adjust: auto;
     background: Canvas;
     color: CanvasText;
     border: 1px solid CanvasText;
   }
+  .aw-oneill-label,
+  .aw-oneill-pop-title,
+  .aw-oneill-stat-k,
+  .aw-oneill-stat-v,
+  .aw-oneill-section-label,
+  .aw-oneill-note,
+  .aw-oneill-status {
+    color: CanvasText;
+  }
+  .aw-oneill-btn,
+  .aw-oneill-btn:hover:not(:disabled),
+  .aw-oneill-action,
+  .aw-oneill-action:hover:not(:disabled),
+  .aw-oneill-close,
+  .aw-oneill-close:hover {
+    forced-color-adjust: auto;
+    background: ButtonFace;
+    color: ButtonText;
+    border: 1px solid ButtonBorder;
+  }
+  .aw-oneill-action:disabled,
+  .aw-oneill-btn:disabled {
+    opacity: 1;
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+  }
+  .aw-oneill-link,
+  .aw-oneill-link:hover {
+    forced-color-adjust: auto;
+    background: Canvas;
+    color: LinkText;
+    border: 1px solid CanvasText;
+  }
   .aw-oneill-btn[aria-pressed="true"],
+  .aw-oneill-btn[aria-pressed="true"]:hover:not(:disabled),
   .aw-oneill-inspect-btn[aria-expanded="true"],
+  .aw-oneill-inspect-btn[aria-expanded="true"]:hover:not(:disabled),
   .aw-oneill-link[aria-current="page"],
-  .aw-oneill-action--accent {
+  .aw-oneill-link[aria-current="page"]:hover,
+  .aw-oneill-action--accent,
+  .aw-oneill-action--accent:hover:not(:disabled) {
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
+  }
+  .aw-oneill-btn:focus-visible,
+  .aw-oneill-action:focus-visible,
+  .aw-oneill-link:focus-visible,
+  .aw-oneill-close:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
 }
 @media (prefers-reduced-motion: reduce) {

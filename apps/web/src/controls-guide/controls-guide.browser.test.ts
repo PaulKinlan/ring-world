@@ -281,6 +281,24 @@ describe('controls-guide Chromium', () => {
     }
     document.documentElement.classList.remove('aw-clean');
 
+    // Parsed @media (forced-colors: active) rule uses Field/FieldText on search input & matches :hover specificity (#3009, #3061).
+    const cgStyleEl = document.getElementById(CONTROLS_GUIDE_STYLE_ID) as HTMLStyleElement | null;
+    const fcMedia = [...(cgStyleEl?.sheet?.cssRules ?? [])].find(
+      (r): r is CSSMediaRule =>
+        r instanceof CSSMediaRule && r.conditionText.includes('forced-colors'),
+    );
+    expect(fcMedia).toBeDefined();
+    const fcCssText = [...(fcMedia?.cssRules ?? [])].map((r) => r.cssText).join('\n');
+    expect(fcCssText).toContain('button.aw-cg-trigger:hover');
+    expect(fcCssText).toContain('button.aw-cg-search-clear:hover');
+    expect(fcCssText).toContain('button.aw-cg-device-filter:hover');
+    expect(fcCssText).toContain('button.aw-cg-copy-btn:hover');
+    expect(fcCssText).toContain('button.aw-cg-device-filter[aria-pressed="true"]:hover');
+    expect(fcCssText.toLowerCase()).toContain('fieldtext');
+    expect(fcCssText.toLowerCase()).toContain('buttonface');
+    expect(fcCssText.toLowerCase()).toContain('buttontext');
+    expect(fcCssText.toLowerCase()).toContain('highlight');
+
     // stop() removes trigger, dialog, and style completely.
     activeHandle.stop();
     activeHandle = null;

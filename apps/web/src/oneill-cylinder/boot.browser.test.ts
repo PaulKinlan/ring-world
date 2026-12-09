@@ -210,6 +210,24 @@ describe('oneill-cylinder HUD v2 browser UI, WCAG 2.2 AA contrast & capture Esca
     if (popover) expect(getComputedStyle(popover).display).toBe('none');
     hud.remove();
 
+    // Parsed @media (forced-colors: active) rule covers ButtonFace/ButtonText, :hover:not(:disabled), [data-strip-kind], and :focus-visible Highlight (#3003, #3061).
+    const styleEl = document.getElementById('aw-oneill-cylinder-style') as HTMLStyleElement | null;
+    const fcMedia = [...(styleEl?.sheet?.cssRules ?? [])].find(
+      (r): r is CSSMediaRule =>
+        r instanceof CSSMediaRule && r.conditionText.includes('forced-colors'),
+    );
+    expect(fcMedia).toBeDefined();
+    const fcCssText = [...(fcMedia?.cssRules ?? [])].map((r) => r.cssText).join('\n');
+    expect(fcCssText).toContain('.aw-oneill-btn:hover:not(:disabled)');
+    expect(fcCssText).toContain('.aw-oneill-action:hover:not(:disabled)');
+    expect(fcCssText).toContain('.aw-oneill-action--accent:hover:not(:disabled)');
+    expect(fcCssText).toContain('.aw-oneill-strip-badge[data-strip-kind]');
+    expect(fcCssText).toContain('.aw-oneill-btn:focus-visible');
+    expect(fcCssText.toLowerCase()).toContain('buttonface');
+    expect(fcCssText.toLowerCase()).toContain('buttontext');
+    expect(fcCssText.toLowerCase()).toContain('highlight');
+    expect(fcCssText).not.toMatch(/#[0-9a-f]{3,8}/i);
+
     // Idempotent stop() removes pill, popover & ref-counted <style>.
     activeCtrl.stop();
     activeCtrl.stop();
