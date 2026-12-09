@@ -272,6 +272,10 @@ describe('ui/panels/artifacts (Chromium #194)', () => {
       // Inspector opens from projected marker click and emits track/copy/remove actions.
       const markers = [...root.querySelectorAll<HTMLButtonElement>('.aw-artifact-marker')];
       expect(markers[1]?.dataset.audible).toBe('true');
+      // Pooled unused markers inside .aw-ui must compute display: none (not overridden by .aw-ui button.aw-artifact-marker, #1247).
+      const unusedMarker = markers[2];
+      expect(unusedMarker?.hidden).toBe(true);
+      expect(unusedMarker ? getComputedStyle(unusedMarker).display : '').toBe('none');
       markers[0]?.click();
       const inspector = host.querySelector<HTMLElement>('.aw-artifact-inspector');
       expect(inspector?.hidden).toBe(false);
