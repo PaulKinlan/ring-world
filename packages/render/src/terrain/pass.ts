@@ -179,13 +179,24 @@ fn classifyTerrainSurfaceId(
   if (roughness < 0.72 && min(albedo.r, min(albedo.g, albedo.b)) > 0.55) {
     return 4u;
   }
-  if (1.0 - localNz > 0.28) {
+  if (roughness < 0.50) {
+    return 5u;
+  }
+  if (1.0 - localNz > 0.16) {
     return 3u;
   }
-  if (roughness >= 0.84 && albedo.r - albedo.g > 0.03) {
-    return 2u;
+  if (roughness >= 0.85 && albedo.r - albedo.g > 0.03) {
+    return 1u;
   }
-  return 1u;
+  if (
+    roughness >= 0.82 &&
+    abs(albedo.r - albedo.g) <= 0.045 &&
+    albedo.g <= albedo.r + 0.025 &&
+    max(albedo.r, albedo.b) < 0.45
+  ) {
+    return 3u;
+  }
+  return 2u;
 }
 
 fn terrainSurfaceMoisture(heightAboveWaterM: f32, localNz: f32) -> f32 {

@@ -288,8 +288,11 @@ describe('surface manifest, KTX 2.0 BC5 decoder, and province packing (#161)', (
     const banded = resolveProvinceSurfaceSet('banded-reach');
     const redwold = resolveProvinceSurfaceSet('redwold');
     const blue = resolveProvinceSurfaceSet('blue-shelf');
+    const bloom = resolveProvinceSurfaceSet('bloom-downs');
     expect(banded.strataStepM).toBe(80);
     expect(banded.strataStrength).toBeGreaterThan(0.35);
+    expect(bloom.strataStrength).toBeGreaterThan(0.15);
+    expect(bloom.snowLineM).toBeGreaterThanOrEqual(1400);
     expect(banded.tints[0]).not.toEqual(redwold.tints[0]);
     expect(redwold.tints[0]).not.toEqual(blue.tints[0]);
 
@@ -304,6 +307,10 @@ describe('surface manifest, KTX 2.0 BC5 decoder, and province packing (#161)', (
     const u32 = new Uint32Array(buf);
     expect(f32[0]).toBe(1);
     expect(f32[1]).toBe(2);
+    expect(f32[2]).toBeCloseTo(0.86, 4);
+    expect(f32[3]).toBeCloseTo(0.64, 4);
+    expect(f32[5]).toBeGreaterThanOrEqual(320);
+    expect(f32[7]).toBeGreaterThanOrEqual(1400);
     expect(u32[26]).toBe(SURFACE_INDEX['rock-layered']);
     expect(f32[44 + SURFACE_INDEX['rock-layered'] * 4 + 3]).toBe(1);
     expect(f32[44 + SURFACE_INDEX.moss * 4 + 3]).toBe(0);
