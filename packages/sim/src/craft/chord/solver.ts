@@ -18,6 +18,7 @@ import {
   type ChordPlanOptions,
   type ChordRejectReason,
 } from './types.ts';
+import { getChordWasmKernel } from './wasm/index.ts';
 
 /** Mutable scratch output for analytical ballistic launch velocity, m/s. */
 export interface BallisticLaunchVel {
@@ -362,6 +363,66 @@ export function planChordHop(
     opts?.flightTimeS !== undefined
       ? opts.flightTimeS
       : chooseDefaultFlightTimeS(ring, omega, deltaSM, deltaUM, h0, horizDistM);
+
+  const kernel = getChordWasmKernel();
+  if (kernel && CHORD_ARC_SAMPLES === 32) {
+    const f = kernel.memF64;
+    f[0] = R;
+    f[1] = C;
+    f[2] = omega;
+    f[3] = h0;
+    f[4] = h1;
+    f[5] = maxSafeAltM;
+    f[6] = axisCeilingM;
+    f[7] = deltaSM;
+    f[8] = deltaUM;
+    f[9] = plan.launchPos.ts0;
+    f[10] = plan.launchPos.s;
+    f[11] = plan.launchPos.u;
+    f[12] = plan.targetPos.ts0;
+    f[13] = plan.targetPos.s;
+    f[14] = plan.targetPos.u;
+    f[15] = flightTimeS;
+    f[16] = opts?.flightTimeS === undefined ? 1 : 0;
+    f[17] = C / TILE_BASE_M;
+
+    if (kernel.planChord() === 0) {
+      return clearInvalidPlan(plan, samples, 'axis-clearance', f[39] as number);
+    }
+
+    const finalTimeS = f[40] as number;
+    const invLast = 1 / (CHORD_ARC_SAMPLES - 1);
+    for (let i = 0; i < CHORD_ARC_SAMPLES; i++) {
+      const s = samples[i];
+      if (!s) continue;
+      const base = 64 + (i << 3);
+      const tNorm = i * invLast;
+      s.tNorm = tNorm;
+      s.timeS = tNorm * finalTimeS;
+      s.pos.ts0 = f[base] as number;
+      s.pos.s = f[base + 1] as number;
+      s.pos.u = f[base + 2] as number;
+      s.pos.h = f[base + 3] as number;
+      s.velS = f[base + 4] as number;
+      s.velU = f[base + 5] as number;
+      s.velH = f[base + 6] as number;
+      s.effectiveG = f[base + 7] as number;
+    }
+
+    plan.valid = true;
+    plan.rejectReason = undefined;
+    plan.deltaS_m = deltaSM === 0 ? 0 : deltaSM;
+    plan.deltaU_m = deltaUM === 0 ? 0 : deltaUM;
+    plan.apexAltM = Math.min(f[39] as number, maxSafeAltM);
+    plan.flightTimeS = finalTimeS;
+    plan.launchVelS = f[32] as number;
+    plan.launchVelU = f[33] as number;
+    plan.launchVelH = f[34] as number;
+    plan.peakMachApprox = (f[41] as number) / CHORD_SPEED_OF_SOUND_MPS;
+    const minG = f[42] as number;
+    plan.minEffectiveG = minG === 0 ? 0 : minG;
+    return plan;
+  }
 
   solveBallisticChord(R, omega, deltaSM, deltaUM, h0, h1, flightTimeS, scratchLaunch);
 

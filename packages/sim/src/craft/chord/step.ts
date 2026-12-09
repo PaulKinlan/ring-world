@@ -1,6 +1,6 @@
 // Pure deterministic float64 RK2 stepper and phase state machine for the Tier 4
 // Sub-Orbital Pulse / Ballistic Chord Drive (docs/tasks/sim-suborbital-chord-drive.md, Refs #331).
-import { deltaPosS, type Ground, type RingPos, type RingSpec } from '@arcward/core';
+import { deltaPosS, type Ground, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { wrapPos } from '../../core/pos.ts';
 import { STANDARD_GRAVITY_MPS2 } from '../../player/capsule.ts';
@@ -20,6 +20,7 @@ import {
   type ChordDriveState,
   type ChordHopPlan,
 } from './types.ts';
+import { getChordWasmKernel } from './wasm/index.ts';
 
 const MAX_STEP_DT_S = 0.25;
 const MAX_COAST_SUBSTEPS = 32;
@@ -507,41 +508,83 @@ function stepBallisticCoast(
     if (steps > MAX_COAST_SUBSTEPS) steps = MAX_COAST_SUBSTEPS;
 
     const hDt = dt / steps;
-    const halfDt = 0.5 * hDt;
-
-    for (let i = 0; i < steps; i++) {
-      const h0 = dst.pos.h;
-      const vS0 = dst.velS;
-      const vU0 = dst.velU;
-      const vH0 = dst.velH;
-
-      rotatingFrameAccel(R, omega, h0, vS0, vH0, scratchA1);
-
-      const midVS = vS0 + scratchA1.aS * halfDt;
-      const midVU = vU0 + scratchA1.aU * halfDt;
-      const midVH = vH0 + scratchA1.aH * halfDt;
-      const midH = Math.min(maxSafeAltM, Math.max(handoffH, h0 + vH0 * halfDt));
-
-      rotatingFrameAccel(R, omega, midH, midVS, midVH, scratchA2);
-
-      const rEffMid = Math.max(MIN_AXIS_CLEARANCE_M, R - midH);
-      dst.pos.s += (R / rEffMid) * midVS * hDt;
-      dst.pos.u = Math.max(-maxU, Math.min(maxU, dst.pos.u + midVU * hDt));
-      const nextH = h0 + midVH * hDt;
-      if (nextH > maxSafeAltM) {
-        dst.pos.h = maxSafeAltM;
-        dst.velH = Math.min(0, vH0 + scratchA2.aH * hDt);
-      } else if (nextH < handoffH) {
-        dst.pos.h = handoffH;
-        dst.velH = Math.max(0, vH0 + scratchA2.aH * hDt);
-      } else {
-        dst.pos.h = nextH;
-        dst.velH = vH0 + scratchA2.aH * hDt;
-      }
+    const kernel = steps > 1 ? getChordWasmKernel() : null;
+    const tilesAround = C / TILE_BASE_M;
+    if (
+      kernel &&
+      Number.isFinite(R) &&
+      R > 0 &&
+      Number.isFinite(omega) &&
+      Number.isFinite(tilesAround) &&
+      tilesAround > 0 &&
+      Number.isFinite(dst.pos.ts0) &&
+      Number.isFinite(dst.pos.s) &&
+      Number.isFinite(dst.pos.u) &&
+      Number.isFinite(dst.pos.h) &&
+      Number.isFinite(dst.velS) &&
+      Number.isFinite(dst.velU) &&
+      Number.isFinite(dst.velH)
+    ) {
       wrapPos(dst.pos, C);
+      const f = kernel.memF64;
+      f[0] = R;
+      f[1] = omega;
+      f[2] = hDt;
+      f[3] = maxSafeAltM;
+      f[4] = maxU;
+      f[5] = handoffH;
+      f[6] = tilesAround;
+      f[7] = dst.pos.ts0;
+      f[8] = dst.pos.s;
+      f[9] = dst.pos.u;
+      f[10] = dst.pos.h;
+      f[11] = dst.velS;
+      f[12] = dst.velU;
+      f[13] = dst.velH;
+      kernel.stepCoast(steps);
+      dst.pos.ts0 = f[7] as number;
+      dst.pos.s = f[8] as number;
+      dst.pos.u = f[9] as number;
+      dst.pos.h = f[10] as number;
+      dst.velS = f[11] as number;
+      dst.velH = f[13] as number;
+    } else {
+      const halfDt = 0.5 * hDt;
 
-      dst.velS = vS0 + scratchA2.aS * hDt;
-      dst.velU = vU0 + scratchA2.aU * hDt;
+      for (let i = 0; i < steps; i++) {
+        const h0 = dst.pos.h;
+        const vS0 = dst.velS;
+        const vU0 = dst.velU;
+        const vH0 = dst.velH;
+
+        rotatingFrameAccel(R, omega, h0, vS0, vH0, scratchA1);
+
+        const midVS = vS0 + scratchA1.aS * halfDt;
+        const midVU = vU0 + scratchA1.aU * halfDt;
+        const midVH = vH0 + scratchA1.aH * halfDt;
+        const midH = Math.min(maxSafeAltM, Math.max(handoffH, h0 + vH0 * halfDt));
+
+        rotatingFrameAccel(R, omega, midH, midVS, midVH, scratchA2);
+
+        const rEffMid = Math.max(MIN_AXIS_CLEARANCE_M, R - midH);
+        dst.pos.s += (R / rEffMid) * midVS * hDt;
+        dst.pos.u = Math.max(-maxU, Math.min(maxU, dst.pos.u + midVU * hDt));
+        const nextH = h0 + midVH * hDt;
+        if (nextH > maxSafeAltM) {
+          dst.pos.h = maxSafeAltM;
+          dst.velH = Math.min(0, vH0 + scratchA2.aH * hDt);
+        } else if (nextH < handoffH) {
+          dst.pos.h = handoffH;
+          dst.velH = Math.max(0, vH0 + scratchA2.aH * hDt);
+        } else {
+          dst.pos.h = nextH;
+          dst.velH = vH0 + scratchA2.aH * hDt;
+        }
+        wrapPos(dst.pos, C);
+
+        dst.velS = vS0 + scratchA2.aS * hDt;
+        dst.velU = vU0 + scratchA2.aU * hDt;
+      }
     }
 
     dst.coastElapsedS += dt;
