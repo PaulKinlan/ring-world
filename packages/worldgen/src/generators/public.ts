@@ -1,4 +1,5 @@
 // Public exports for packages/worldgen/src/generators (#2219).
+export { alpineFjordV1Generator } from './alpine-fjord-v1.ts';
 export { archipelagoV1Generator } from './archipelago-v1.ts';
 export { canyonRiftV1Generator } from './canyon-rift-v1.ts';
 export {
@@ -22,4 +23,5 @@ export {
   unregisterWorldGenerator,
 } from './registry.ts';
 export { ringV1Generator } from './ring-v1.ts';
+export { terracedGardenV1Generator } from './terraced-garden-v1.ts';
 export type { WorldGenerator } from './types.ts';
