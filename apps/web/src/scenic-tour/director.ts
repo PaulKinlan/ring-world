@@ -1,7 +1,13 @@
 // Smooth Catmull-Rom / cubic-Hermite wrap-safe camera flyover director for `?flags=scenic-tour`.
 // Supports instant player takeover, discrete reduced-motion viewpoint stepping, and wrap-safe ring arcs.
 import { deltaPosS, normalisePos, type RingPos, type RingSpec } from '@arcward/core';
-import type { ScenicTourRoute, ScenicTourStop } from './routes.ts';
+import {
+  CYLINDER_MAX_H_FRAC,
+  computeScenicLegMetrics,
+  type ScenicAltitudeProfile,
+  type ScenicTourRoute,
+  type ScenicTourStop,
+} from './routes.ts';
 
 export type ScenicTourPhase = 'dwell' | 'transit';
 export type ScenicTourPauseReason = 'manual' | 'player-takeover' | 'shared-world' | 'closed';
@@ -36,6 +42,7 @@ export interface ScenicTourSnapshot {
   readonly playing: boolean;
   readonly pauseReason: ScenicTourPauseReason | null;
   readonly pace: ScenicTourPace;
+  readonly altitudeProfile: ScenicAltitudeProfile;
   readonly stopIndex: number;
   readonly stopCount: number;
   readonly currentStop: ScenicTourStop;
@@ -43,8 +50,16 @@ export interface ScenicTourSnapshot {
   readonly phase: ScenicTourPhase;
   /** Progress in `[0, 1]` through the current dwell or transit leg. */
   readonly legProgress: number;
+  /** Wrap-safe 3D leg distance in metres from `currentStop` to `nextStop`. */
+  readonly legDistanceM: number;
+  /** Estimated seconds remaining to arrive at `nextStop` at the active pace. */
+  readonly legEtaS: number;
   readonly reducedMotion: boolean;
   readonly pose: ScenicTourPose;
+}
+
+export interface SetRouteOptions {
+  readonly preserveProgress?: boolean;
 }
 
 export interface ScenicTourDirector {
@@ -56,7 +71,7 @@ export interface ScenicTourDirector {
   goTo(index: number): ScenicTourPose;
   setPace(pace: ScenicTourPace): void;
   setReducedMotion(reduced: boolean): void;
-  setRoute(route: ScenicTourRoute, spec: RingSpec): void;
+  setRoute(route: ScenicTourRoute, spec: RingSpec, opts?: SetRouteOptions): void;
   step(dtS: number): ScenicTourPose;
   snapshot(): ScenicTourSnapshot;
 }
@@ -246,9 +261,19 @@ export function createScenicTourDirector(
       }
     },
 
-    setRoute(nextRoute: ScenicTourRoute, nextSpec: RingSpec): void {
+    setRoute(nextRoute: ScenicTourRoute, nextSpec: RingSpec, setOpts?: SetRouteOptions): void {
       route = nextRoute;
       spec = nextSpec;
+      if (setOpts?.preserveProgress && route.stops.length > 0) {
+        const clampedIdx =
+          ((stopIndex % route.stops.length) + route.stops.length) % route.stops.length;
+        const st = stopAt(clampedIdx);
+        stopIndex = clampedIdx;
+        if (phase === 'dwell') {
+          currentPose = { pos: { ...st.pos }, look: [st.look[0], st.look[1]] };
+        }
+        return;
+      }
       playing = false;
       pauseReason = 'manual';
       snapToStop(0);
@@ -295,7 +320,7 @@ export function createScenicTourDirector(
         const t = phaseElapsedS / dur;
         const bounds: TourInterpolationBounds | undefined =
           spec.ends === 'caps'
-            ? { maxAbsU: spec.widthM * 0.42, maxH: spec.radiusM * 0.86 }
+            ? { maxAbsU: spec.widthM * 0.42, maxH: spec.radiusM * CYLINDER_MAX_H_FRAC }
             : undefined;
         currentPose = interpolateTourPose(route.stops, stopIndex, t, spec.circumferenceM, bounds);
       }
@@ -310,16 +335,26 @@ export function createScenicTourDirector(
         : phase === 'dwell'
           ? Math.max(0.1, cur.dwellS)
           : Math.max(0.1, cur.transitS);
+      const legProgress = Math.max(0, Math.min(1, phaseElapsedS / denom));
+      const paceMult = SCENIC_TOUR_PACE_MULTIPLIERS[pace];
+      const metrics = computeScenicLegMetrics(cur, nxt, spec.circumferenceM, paceMult);
+      const remainingEtaS =
+        phase === 'transit'
+          ? Math.max(1, Math.round(metrics.etaS * (1 - legProgress)))
+          : metrics.etaS;
       return {
         playing,
         pauseReason,
         pace,
+        altitudeProfile: route.altitudeProfile,
         stopIndex,
         stopCount: route.stops.length,
         currentStop: cur,
         nextStop: nxt,
         phase,
-        legProgress: Math.max(0, Math.min(1, phaseElapsedS / denom)),
+        legProgress,
+        legDistanceM: metrics.distanceM,
+        legEtaS: remainingEtaS,
         reducedMotion,
         pose: currentPose,
       };

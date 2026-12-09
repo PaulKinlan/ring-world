@@ -14,11 +14,32 @@ export const SCENIC_TOUR_FLAG = 'scenic-tour';
 export const SCENIC_TOUR_HOTKEY_CODE = 'KeyU';
 
 const RIM_MARGIN_M = 160;
-const CYLINDER_MAX_H_FRAC = 0.86;
+export const CYLINDER_MAX_H_FRAC = 0.85;
 const CYLINDER_AXIAL_CORE_H_FRAC = 0.82;
 const CYLINDER_MAX_U_FRAC = 0.42;
 
 export type ScenicTourWorldKind = 'ringworld' | 'oneill-continuous' | 'oneill-banded';
+export type ScenicAltitudeProfile = 'ridge-skim' | 'vista-cruise' | 'high-panorama';
+
+export const SCENIC_ALTITUDE_PROFILES: readonly ScenicAltitudeProfile[] = Object.freeze([
+  'ridge-skim',
+  'vista-cruise',
+  'high-panorama',
+]);
+
+export const SCENIC_ALTITUDE_PROFILE_LABELS: Readonly<Record<ScenicAltitudeProfile, string>> =
+  Object.freeze({
+    'ridge-skim': 'Ridge Skim',
+    'vista-cruise': 'Vista Cruise',
+    'high-panorama': 'High Panorama',
+  });
+
+export const SCENIC_ALTITUDE_PROFILE_SCALES: Readonly<Record<ScenicAltitudeProfile, number>> =
+  Object.freeze({
+    'ridge-skim': 0.62,
+    'vista-cruise': 1.0,
+    'high-panorama': 1.55,
+  });
 
 export interface ScenicTourStop {
   readonly id: string;
@@ -55,11 +76,26 @@ export interface ScenicTourRoute {
   readonly kind: ScenicTourWorldKind;
   readonly generatorId: string;
   readonly title: string;
+  readonly altitudeProfile: ScenicAltitudeProfile;
   readonly stops: readonly ScenicTourStop[];
 }
 
 export interface BuildScenicTourOptions {
   readonly ground?: Ground | null;
+  readonly altitudeProfile?: ScenicAltitudeProfile;
+}
+
+export interface ScenicLegMetrics {
+  readonly distanceM: number;
+  readonly etaS: number;
+}
+
+export interface ScenicTourShareUrlOptions {
+  readonly baseHref?: string;
+  readonly pathname?: string;
+  readonly stopIndex?: number;
+  readonly pace?: string;
+  readonly altitudeProfile?: ScenicAltitudeProfile;
 }
 
 const groundCache = new WeakMap<RingSpec, Ground>();
@@ -473,6 +509,161 @@ const GENERATOR_TOUR_PROFILES: Readonly<Record<string, ScenicGeneratorTourProfil
       },
     ],
   },
+  'fist-of-god-v1': {
+    generatorId: 'fist-of-god-v1',
+    title: 'Fist-of-God Spire & Basin Tour',
+    stops: [
+      {
+        label: 'Basalt Crater Rim',
+        subtitle: 'Low pass across the volcanic impact rim and sunken turquoise moat',
+        aglM: 42,
+      },
+      {
+        label: 'Fist-of-God Spire Crest',
+        subtitle: 'Climbing beside the monumental terraced mountain piercing the cloud deck',
+        aglM: 88,
+      },
+      {
+        label: 'Ejecta Valley Sweep',
+        subtitle: 'Gliding across radiating impact valleys and highland scree fans',
+        aglM: 60,
+      },
+      {
+        label: 'Spire Shadow Arch Vista',
+        subtitle: 'Framing the towering peak silhouette beneath the overhead Ringworld arch',
+        aglM: 195,
+      },
+      {
+        label: 'Titan Crater Horizon Cruise',
+        subtitle: '720 m AGL panorama circling the Fist-of-God summit and outer plains',
+        aglM: 720,
+      },
+    ],
+  },
+  'mesa-buttes-v1': {
+    generatorId: 'mesa-buttes-v1',
+    title: 'Red-Rock Mesas & Buttes Sweep',
+    stops: [
+      {
+        label: 'Arroyo Wash Glide',
+        subtitle: 'Low skimming flight down winding terracotta arroyos between cliff aprons',
+        aglM: 34,
+      },
+      {
+        label: 'Flat-Topped Caprock Mesa',
+        subtitle: 'Cresting stratified sandstone tablelands and sculpted desert buttes',
+        aglM: 58,
+      },
+      {
+        label: 'Red-Rock Oasis Basin',
+        subtitle: 'Sweeping across emerald desert oasis pools tucked into sheltered bends',
+        aglM: 40,
+      },
+      {
+        label: 'Monument Arch Horizon',
+        subtitle: 'Framing sun-drenched sandstone mesas beneath the glowing overhead arch',
+        aglM: 170,
+      },
+      {
+        label: 'Painted Desert Horizon Cruise',
+        subtitle: '640 m AGL sweep across Monument-Valley mesas, washes, and distant rims',
+        aglM: 640,
+      },
+    ],
+  },
+  'basalt-columns-v1': {
+    generatorId: 'basalt-columns-v1',
+    title: 'Basalt Columns & Sea-Stack Tour',
+    stops: [
+      {
+        label: 'Hexagonal Sea-Cliff Skim',
+        subtitle: 'Low flight past dark terraced basalt headlands and foaming surf ledges',
+        aglM: 34,
+      },
+      {
+        label: 'Basalt Causeway Terrace',
+        subtitle: 'Gliding above stepped hexagonal rock benches and windswept sea stacks',
+        aglM: 54,
+      },
+      {
+        label: 'Tidal Surge Gorge',
+        subtitle: 'Tracing flooded basalt sea-inlets carving deep into volcanic cliffs',
+        aglM: 44,
+      },
+      {
+        label: 'Sea-Stack Arch Vista',
+        subtitle: 'Framing dark volcanic pillars against the bright Ringworld sky arch',
+        aglM: 165,
+      },
+      {
+        label: 'Columnar Headland Horizon Cruise',
+        subtitle: '600 m AGL panorama over hexagonal cliffs, tidal coves, and cobalt sea',
+        aglM: 600,
+      },
+    ],
+  },
+  'salt-flats-v1': {
+    generatorId: 'salt-flats-v1',
+    title: 'Salar Salt Flats Mirage Sweep',
+    stops: [
+      {
+        label: 'Mirror Brine Pan Skim',
+        subtitle: 'Ultra-smooth low glide across shallow sky-reflecting crystalline brine pans',
+        aglM: 22,
+      },
+      {
+        label: 'Highland Salt Ridge Crest',
+        subtitle: 'Rising over rim-flanking arid salt-encrusted hills and mineral terraces',
+        aglM: 52,
+      },
+      {
+        label: 'Polygonal Crust Corridor',
+        subtitle: 'Sweeping across vast flat white salt basins and bright turquoise pools',
+        aglM: 32,
+      },
+      {
+        label: 'Sky-Mirror Arch Vista',
+        subtitle: 'Viewing the Ringworld arch mirrored cleanly across calm salt waters',
+        aglM: 145,
+      },
+      {
+        label: 'Salar Horizon Mirage Cruise',
+        subtitle: '540 m AGL cruise across gleaming salt plains and highland escarpments',
+        aglM: 540,
+      },
+    ],
+  },
+  'cloud-forest-v1': {
+    generatorId: 'cloud-forest-v1',
+    title: 'Tepui Cloud Forest Canopy Tour',
+    stops: [
+      {
+        label: 'Misty Jungle Valley Glide',
+        subtitle: 'Low canopy pass over winding emerald rivers and lush rainforest valleys',
+        aglM: 38,
+      },
+      {
+        label: 'Flat-Topped Tepui Summit',
+        subtitle: 'Skimming sheer tabletop tepui plateaus rising above the valley mist',
+        aglM: 74,
+      },
+      {
+        label: 'Waterfall Plunge Basin',
+        subtitle: 'Sweeping past cliffside cascade pools and mossy emerald gorges',
+        aglM: 56,
+      },
+      {
+        label: 'Cloud-Canopy Arch Vista',
+        subtitle: 'Framing sunlit tepui crowns against the sweeping overhead Ringworld arch',
+        aglM: 185,
+      },
+      {
+        label: 'Tepui Escarpment Horizon Cruise',
+        subtitle: '680 m AGL panorama over emerald tabletop highlands and misty river basins',
+        aglM: 680,
+      },
+    ],
+  },
   'oneill-habitat-v1': {
     generatorId: 'oneill-habitat-v1',
     title: "O'Neill Continuous Habitat Flythrough",
@@ -537,10 +728,28 @@ const GENERATOR_TOUR_PROFILES: Readonly<Record<string, ScenicGeneratorTourProfil
   },
 };
 
-/** Returns all curated generator IDs with dedicated Scenic Tour v3 itineraries. */
+/** Returns all 18 curated generator IDs with dedicated Scenic Tour v4 itineraries. */
 export const SCENIC_TOUR_CURATED_GENERATORS: readonly string[] = Object.freeze(
   Object.keys(GENERATOR_TOUR_PROFILES),
 );
+
+function normalizeAltitudeProfile(profile?: ScenicAltitudeProfile): ScenicAltitudeProfile {
+  if (profile === 'ridge-skim' || profile === 'vista-cruise' || profile === 'high-panorama') {
+    return profile;
+  }
+  return 'vista-cruise';
+}
+
+function normalizeBandPairs(bands: number | undefined): number {
+  const raw = Math.floor(bands ?? 1);
+  if (!Number.isFinite(raw) || raw < 2) return 0;
+  return raw % 2 === 0 ? Math.min(12, Math.floor(raw / 2)) : Math.min(12, raw);
+}
+
+function scaleAgl(baseAglM: number, profile: ScenicAltitudeProfile): number {
+  const scaled = Math.round(baseAglM * SCENIC_ALTITUDE_PROFILE_SCALES[profile]);
+  return Math.max(18, scaled);
+}
 
 /** Resolves a tailored scenic tour profile for any pluggable world generator ID (with graceful fallback). */
 export function getScenicGeneratorProfile(generatorId?: string): ScenicGeneratorTourProfile {
@@ -566,20 +775,27 @@ export function getScenicGeneratorProfile(generatorId?: string): ScenicGenerator
   };
 }
 
-function buildOneillRoute(spec: RingSpec, origin: RingPos, ground: Ground): ScenicTourRoute {
+function buildOneillRoute(
+  spec: RingSpec,
+  origin: RingPos,
+  ground: Ground,
+  altitudeProfile: ScenicAltitudeProfile,
+): ScenicTourRoute {
   const kind = classifyScenicWorldKind(spec);
   const generatorId = (spec.generator ?? DEFAULT_WORLD_GENERATOR).trim().toLowerCase();
   const C = spec.circumferenceM;
   const R = Math.max(200, spec.radiusM);
   const halfW = Math.max(400, spec.widthM * 0.5);
-  const rawBands = Math.floor(spec.bands ?? 1);
-  const stripCount = rawBands >= 2 ? (rawBands % 2 === 0 ? rawBands : rawBands * 2) : 0;
-  const bandPairs = stripCount / 2;
+  const bandPairs = normalizeBandPairs(spec.bands);
+  const altScale = SCENIC_ALTITUDE_PROFILE_SCALES[altitudeProfile];
 
-  // Stop 1: Land-Strip Overlook (centered safely in Land Strip 1 when banded).
+  // Stop 1: Land-Strip Overlook (centered safely in Land Strip 1 at phase 0.25 when banded).
   const landStripS = bandPairs > 0 ? C / (4 * bandPairs) : origin.ts0 * 64 + origin.s;
   const valleyBase = normalisePos({ ts0: 0, s: landStripS, u: 0, h: 0 }, C);
-  const valleyH = clampCylinderH(Math.max(0, safeGroundH(ground, valleyBase)) + 26, R);
+  const valleyH = clampCylinderH(
+    Math.max(0, safeGroundH(ground, valleyBase)) + scaleAgl(26, altitudeProfile),
+    R,
+  );
   const stop1: ScenicTourStop = {
     id: 'valley-floor',
     label: bandPairs > 0 ? 'Land Strip Overlook' : 'Land-Strip Valley Glide',
@@ -593,16 +809,20 @@ function buildOneillRoute(spec: RingSpec, origin: RingPos, ground: Ground): Scen
     transitS: 7.0,
   };
 
-  // Stop 2: Aerial Glass-Window & 45° Mirror Vista (Option B) or Curved Valley Panorama (Option A).
-  const windowS = bandPairs > 0 ? (C * 0.54) / bandPairs : landStripS + C * 0.12;
+  // Stop 2: Aerial Window & 45° Mirror Vista — perched safely on the Land Strip rim (phase 0.44 < 0.5)
+  // gazing cleanly across the 60° glazed star-window toward the 45° external solar mirrors.
+  const windowS = bandPairs > 0 ? (C * 0.44) / bandPairs : landStripS + C * 0.12;
   const windowBase = normalisePos({ ts0: 0, s: windowS, u: clampU(halfW * 0.12, spec), h: 0 }, C);
-  const windowH = clampCylinderH(Math.max(0, safeGroundH(ground, windowBase)) + 95, R);
+  const windowH = clampCylinderH(
+    Math.max(0, safeGroundH(ground, windowBase)) + scaleAgl(95, altitudeProfile),
+    R,
+  );
   const stop2: ScenicTourStop = {
     id: bandPairs > 0 ? 'window-mirror-vista' : 'inner-cylinder-arch',
     label: bandPairs > 0 ? 'Aerial Window & 45° Mirror Vista' : 'Curved Valley Panorama',
     subtitle:
       bandPairs > 0
-        ? `Skimming a 60° glazed star-window facing the 45° external solar mirrors (${bandPairs}L+${bandPairs}W)`
+        ? `Skimming Land Strip 1 rim overlooking the 60° glazed star-window & 45° solar mirrors (${bandPairs}L+${bandPairs}W)`
         : 'Continuous green cylinder bowl curving seamlessly overhead',
     pos: { ...windowBase, h: windowH },
     look: [bandPairs > 0 ? 0.35 : Math.PI * 0.5, 0.22],
@@ -610,9 +830,16 @@ function buildOneillRoute(spec: RingSpec, origin: RingPos, ground: Ground): Scen
     transitS: 8.0,
   };
 
-  // Stop 3: High Zero-G Axis Panorama (h = 0.82 * R, strictly <= 0.86 * R).
-  const axialH = clampCylinderH(R * CYLINDER_AXIAL_CORE_H_FRAC, R);
-  const axialBase = normalisePos({ ts0: 0, s: landStripS + C * 0.04, u: 0, h: axialH }, C);
+  // Stop 3: High Zero-G Axis Panorama (h = 0.82 * R on Vista Cruise, strictly <= 0.85 * R, phase 0.35 in Land Strip 1).
+  const axialTargetH =
+    altitudeProfile === 'ridge-skim'
+      ? R * 0.55
+      : altitudeProfile === 'high-panorama'
+        ? R * CYLINDER_MAX_H_FRAC
+        : R * CYLINDER_AXIAL_CORE_H_FRAC;
+  const axialH = clampCylinderH(axialTargetH, R);
+  const axialS = bandPairs > 0 ? (C * 0.35) / bandPairs : landStripS + C * 0.04;
+  const axialBase = normalisePos({ ts0: 0, s: axialS, u: 0, h: axialH }, C);
   const stop3: ScenicTourStop = {
     id: 'axial-microgravity',
     label: 'High Zero-G Axis Panorama',
@@ -626,11 +853,17 @@ function buildOneillRoute(spec: RingSpec, origin: RingPos, ground: Ground): Scen
     transitS: 8.5,
   };
 
-  // Stop 4: End-Cap Basin Approach (strictly within |u| <= 0.42 * W).
+  // Stop 4: End-Cap Basin Approach (strictly within |u| <= 0.42 * W and Land Strip 1 center).
   const capU = clampU(spec.widthM * CYLINDER_MAX_U_FRAC, spec);
   const capBase = normalisePos({ ts0: 0, s: landStripS, u: capU, h: 0 }, C);
   const capH = clampCylinderH(
-    Math.max(120, Math.min(R * 0.32, safeGroundH(ground, capBase) + 220)),
+    Math.max(
+      90,
+      Math.min(
+        R * (0.32 * Math.min(1.4, altScale)),
+        safeGroundH(ground, capBase) + scaleAgl(220, altitudeProfile),
+      ),
+    ),
     R,
   );
   const stop4: ScenicTourStop = {
@@ -643,13 +876,19 @@ function buildOneillRoute(spec: RingSpec, origin: RingPos, ground: Ground): Scen
     transitS: 8.0,
   };
 
-  // Stop 5: Opposite Land Strip Ridge (lands squarely on opposite land-strip center on Option B!).
+  // Stop 5: Opposite Land Strip Ridge (lands squarely on opposite land-strip center phase 0.25 on Option B!).
   const sweepU = clampU(-spec.widthM * 0.18, spec);
   const oppStripIdx = bandPairs > 0 ? Math.max(1, Math.floor(bandPairs / 2)) % bandPairs : 0;
   const oppStripS = bandPairs > 0 ? ((oppStripIdx + 0.25) / bandPairs) * C : landStripS + C * 0.5;
   const sweepBase = normalisePos({ ts0: 0, s: oppStripS, u: sweepU, h: 0 }, C);
   const sweepH = clampCylinderH(
-    Math.max(140, Math.min(R * 0.42, Math.max(0, safeGroundH(ground, sweepBase)) + 260)),
+    Math.max(
+      110,
+      Math.min(
+        R * (0.42 * Math.min(1.4, altScale)),
+        Math.max(0, safeGroundH(ground, sweepBase)) + scaleAgl(260, altitudeProfile),
+      ),
+    ),
     R,
   );
   const stop5: ScenicTourStop = {
@@ -676,6 +915,7 @@ function buildOneillRoute(spec: RingSpec, origin: RingPos, ground: Ground): Scen
   return {
     kind,
     generatorId,
+    altitudeProfile,
     title:
       (kind === 'oneill-banded'
         ? `O'Neill ${bandPairs}+${bandPairs} Banded Flythrough`
@@ -684,14 +924,19 @@ function buildOneillRoute(spec: RingSpec, origin: RingPos, ground: Ground): Scen
   };
 }
 
-function buildRingworldRoute(spec: RingSpec, origin: RingPos, ground: Ground): ScenicTourRoute {
+function buildRingworldRoute(
+  spec: RingSpec,
+  origin: RingPos,
+  ground: Ground,
+  altitudeProfile: ScenicAltitudeProfile,
+): ScenicTourRoute {
   const safeOrigin = wrapAt(spec, origin, 0, 0, origin.h);
   const profile = getScenicGeneratorProfile(spec.generator);
   const [p1, p2, p3, p4, p5] = profile.stops;
 
   // Stop 1: Low coastal / canal / fjord skim.
   const bayPos = wrapAt(spec, safeOrigin, 180, -120, 0);
-  const bayH = Math.max(0, safeGroundH(ground, bayPos)) + p1.aglM;
+  const bayH = Math.max(0, safeGroundH(ground, bayPos)) + scaleAgl(p1.aglM, altitudeProfile);
   const stop1: ScenicTourStop = {
     id: 'coastal-bay-glide',
     label: p1.label,
@@ -718,7 +963,7 @@ function buildRingworldRoute(spec: RingSpec, origin: RingPos, ground: Ground): S
     id: 'highland-overlook',
     label: p2.label,
     subtitle: `${p2.subtitle} (${Math.round(bestPeakH)} m elevation)`,
-    pos: { ...bestPeakPos, h: Math.max(0, bestPeakH) + p2.aglM },
+    pos: { ...bestPeakPos, h: Math.max(0, bestPeakH) + scaleAgl(p2.aglM, altitudeProfile) },
     look: [0.65, -0.16],
     dwellS: 5.0,
     transitS: 8.0,
@@ -726,7 +971,7 @@ function buildRingworldRoute(spec: RingSpec, origin: RingPos, ground: Ground): S
 
   // Stop 3: Valley / gorge / tarn / reef channel sweep.
   const valleyPos = wrapAt(spec, safeOrigin, 1_450, -340, 0);
-  const valleyH = Math.max(0, safeGroundH(ground, valleyPos)) + p3.aglM;
+  const valleyH = Math.max(0, safeGroundH(ground, valleyPos)) + scaleAgl(p3.aglM, altitudeProfile);
   const stop3: ScenicTourStop = {
     id: 'river-valley-cascade',
     label: p3.label,
@@ -739,7 +984,7 @@ function buildRingworldRoute(spec: RingSpec, origin: RingPos, ground: Ground): S
 
   // Stop 4: Dawn Arch Vista — elevated skyward framing of the sunlit overhead arch.
   const archPos = wrapAt(spec, safeOrigin, 2_150, 140, 0);
-  const archH = Math.max(0, safeGroundH(ground, archPos)) + p4.aglM;
+  const archH = Math.max(0, safeGroundH(ground, archPos)) + scaleAgl(p4.aglM, altitudeProfile);
   const stop4: ScenicTourStop = {
     id: 'dawn-arch-vista',
     label: p4.label,
@@ -752,7 +997,7 @@ function buildRingworldRoute(spec: RingSpec, origin: RingPos, ground: Ground): S
 
   // Stop 5: High-Altitude Horizon Cruise.
   const cruisePos = wrapAt(spec, safeOrigin, 3_100, -180, 0);
-  const cruiseH = Math.max(0, safeGroundH(ground, cruisePos)) + p5.aglM;
+  const cruiseH = Math.max(0, safeGroundH(ground, cruisePos)) + scaleAgl(p5.aglM, altitudeProfile);
   const stop5: ScenicTourStop = {
     id: 'high-altitude-cruise',
     label: p5.label,
@@ -766,9 +1011,83 @@ function buildRingworldRoute(spec: RingSpec, origin: RingPos, ground: Ground): S
   return {
     kind: 'ringworld',
     generatorId: profile.generatorId,
+    altitudeProfile,
     title: profile.title,
     stops: [stop1, stop2, stop3, stop4, stop5],
   };
+}
+
+/** Computes wrap-safe 3D leg distance (metres) and scaled ETA (seconds) between consecutive stops. */
+export function computeScenicLegMetrics(
+  fromStop: ScenicTourStop,
+  toStop: ScenicTourStop,
+  circumferenceM: number,
+  paceMultiplier = 1.0,
+): ScenicLegMetrics {
+  const safeC = Number.isFinite(circumferenceM) && circumferenceM > 0 ? circumferenceM : 1_000_000;
+  const fromAbsS = fromStop.pos.ts0 * 64 + fromStop.pos.s;
+  const toAbsS = toStop.pos.ts0 * 64 + toStop.pos.s;
+  let ds = (toAbsS - fromAbsS) % safeC;
+  if (ds > safeC * 0.5) ds -= safeC;
+  if (ds < -safeC * 0.5) ds += safeC;
+  const du = toStop.pos.u - fromStop.pos.u;
+  const dh = toStop.pos.h - fromStop.pos.h;
+  const distanceM = Math.hypot(ds, du, dh);
+  const safePace = Number.isFinite(paceMultiplier) && paceMultiplier > 0 ? paceMultiplier : 1.0;
+  const etaS = Math.max(1, Math.round(fromStop.transitS / safePace));
+  return { distanceM, etaS };
+}
+
+/** Formats leg distance cleanly as `420 m` or `1.4 km`. */
+export function formatScenicLegDistance(distanceM: number): string {
+  if (!Number.isFinite(distanceM) || distanceM < 0) return '0 m';
+  if (distanceM >= 1000) return `${(distanceM / 1000).toFixed(1)} km`;
+  return `${Math.round(distanceM)} m`;
+}
+
+/** Builds a clean shareable Arcward URL capturing the active world, stop coordinates, pace & altitude profile. */
+export function buildScenicTourShareUrl(
+  spec: RingSpec,
+  stop: ScenicTourStop,
+  opts: ScenicTourShareUrlOptions = {},
+): string {
+  const baseHref = opts.baseHref ?? 'https://arcward.app/r/';
+  let url: URL;
+  try {
+    url = new URL(baseHref);
+  } catch {
+    url = new URL('https://arcward.app/r/');
+  }
+  if (opts.pathname?.startsWith('/')) {
+    url.pathname = opts.pathname;
+  }
+  const existingFlags = (url.searchParams.get('flags') ?? '')
+    .split(',')
+    .map((f) => f.trim())
+    .filter(Boolean);
+  if (!existingFlags.includes(SCENIC_TOUR_FLAG)) {
+    existingFlags.push(SCENIC_TOUR_FLAG);
+  }
+  url.searchParams.set('flags', existingFlags.join(','));
+  const absS = Math.round(stop.pos.ts0 * 64 + stop.pos.s);
+  url.searchParams.set('s', String(absS));
+  url.searchParams.set('u', String(Math.round(stop.pos.u)));
+  url.searchParams.set('alt', String(Math.round(stop.pos.h)));
+  if (spec.generator && spec.generator !== DEFAULT_WORLD_GENERATOR) {
+    url.searchParams.set('generator', spec.generator);
+  }
+  if (typeof opts.stopIndex === 'number' && Number.isFinite(opts.stopIndex)) {
+    url.searchParams.set('tourStop', String(Math.max(1, Math.floor(opts.stopIndex) + 1)));
+  }
+  if (opts.pace) {
+    url.searchParams.set('tourPace', opts.pace);
+  }
+  if (opts.altitudeProfile && opts.altitudeProfile !== 'vista-cruise') {
+    url.searchParams.set('tourAlt', opts.altitudeProfile);
+  } else {
+    url.searchParams.delete('tourAlt');
+  }
+  return url.toString();
 }
 
 /** Builds a deterministic 5-stop scenic flyover route tailored to `spec` around `originPos`. */
@@ -778,8 +1097,9 @@ export function buildScenicTourRoute(
   opts: BuildScenicTourOptions = {},
 ): ScenicTourRoute {
   const ground = opts.ground ?? getGround(spec);
+  const altitudeProfile = normalizeAltitudeProfile(opts.altitudeProfile);
   if (spec.ends === 'caps') {
-    return buildOneillRoute(spec, originPos, ground);
+    return buildOneillRoute(spec, originPos, ground, altitudeProfile);
   }
-  return buildRingworldRoute(spec, originPos, ground);
+  return buildRingworldRoute(spec, originPos, ground, altitudeProfile);
 }
