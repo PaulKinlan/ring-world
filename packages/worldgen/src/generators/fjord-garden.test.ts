@@ -23,6 +23,7 @@ describe('pluggable world generators: alpine-fjord-v1 & terraced-garden-v1 (#221
     const ids = listWorldGenerators().map((g) => g.id);
     expect(ids).toContain('alpine-fjord-v1');
     expect(ids).toContain('terraced-garden-v1');
+    expect(ids).toContain('ring-v1');
     expect(new Set(ids).size).toBe(ids.length);
     expect(hasWorldGenerator('alpine-fjord-v1')).toBe(true);
     expect(hasWorldGenerator('terraced-garden-v1')).toBe(true);

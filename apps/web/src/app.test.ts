@@ -640,4 +640,92 @@ describe('startApp lifecycle and guards (#693)', () => {
     }
     app.stop();
   });
+
+  it('forwards pluggable ?gen= world generator IDs into RingSpec.generator and preserves them in URL while keeping numeric schema versions unchanged', async () => {
+    cleanupDom = installNodeDomStubs();
+    const workers: FakeWorker[] = [];
+    const replacedUrls: string[] = [];
+    const factory: WorkerFactory = (kind, index) => {
+      const w = new FakeWorker(kind, index);
+      workers.push(w);
+      return w as unknown as Worker;
+    };
+
+    const app = startApp({
+      canvas: makeFakeCanvas(),
+      message: makeFakeMessage(),
+      location: {
+        pathname: '/r/amber-hollow/basne-gen',
+        search: '?gen=archipelago-v1&t=0.36',
+        hash: '',
+      },
+      history: {
+        state: null,
+        replaceState: (_s, _t, url) => replacedUrls.push(String(url)),
+      },
+      workers: factory,
+      hasWebGPU: true,
+      sharedMemory: false,
+      genWorkers: 1,
+      telemetry: false,
+      reload: null,
+    });
+    expect(await app.started).toBe(true);
+    expect(app.spec?.generator).toBe('archipelago-v1');
+    expect(app.address.gen).toBe('archipelago-v1');
+    expect(replacedUrls[0]).toContain('gen=archipelago-v1');
+
+    const renderW = workers.find((w) => w.kind === 'render') as FakeWorker;
+    const renderRing = renderW.sent.find((m) => (m as { type?: string }).type === 'setRing') as {
+      spec: { generator?: string };
+    };
+    expect(renderRing.spec.generator).toBe('archipelago-v1');
+    app.stop();
+
+    // Default `ring-v1` strips redundant ?gen= and leaves spec.generator omitted.
+    const ringV1Urls: string[] = [];
+    const appDefault = startApp({
+      canvas: makeFakeCanvas(),
+      message: makeFakeMessage(),
+      location: { pathname: '/r/amber-hollow/basne-gen', search: '?gen=ring-v1', hash: '' },
+      history: {
+        state: null,
+        replaceState: (_s, _t, url) => ringV1Urls.push(String(url)),
+      },
+      workers: factory,
+      hasWebGPU: true,
+      sharedMemory: false,
+      genWorkers: 1,
+      telemetry: false,
+      reload: null,
+    });
+    expect(await appDefault.started).toBe(true);
+    expect(appDefault.spec?.generator).toBeUndefined();
+    expect(appDefault.address.gen).toBeUndefined();
+    expect(ringV1Urls[0]).not.toContain('gen=');
+    appDefault.stop();
+
+    // Numeric schema versions (`?gen=2`) stay strictly non-generator and preserved.
+    const schemaUrls: string[] = [];
+    const appSchema = startApp({
+      canvas: makeFakeCanvas(),
+      message: makeFakeMessage(),
+      location: { pathname: '/r/amber-hollow/basne-gen', search: '?gen=2', hash: '' },
+      history: {
+        state: null,
+        replaceState: (_s, _t, url) => schemaUrls.push(String(url)),
+      },
+      workers: factory,
+      hasWebGPU: true,
+      sharedMemory: false,
+      genWorkers: 1,
+      telemetry: false,
+      reload: null,
+    });
+    expect(await appSchema.started).toBe(true);
+    expect(appSchema.spec?.generator).toBeUndefined();
+    expect(appSchema.address.gen).toBe('2');
+    expect(schemaUrls[0]).toContain('gen=2');
+    appSchema.stop();
+  });
 });

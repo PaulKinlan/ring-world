@@ -151,7 +151,14 @@ fn gbOpenSpaceMask(dir: vec3<f32>) -> f32 {
   let a = dir.x * dir.x + dir.z * dir.z;
   let b = rc * dir.z;
   let disc = b * b + a * cCyl;
-  if (a <= 1e-12 || disc < 0.0) {
+  if (a <= 1e-12) {
+    // Inside a closed O'Neill cylinder, rays parallel to the axis strike the solid end-cap disc.
+    if (isCapped && abs(u0Norm) <= 1.0 && cCyl >= 0.0) {
+      return 0.0;
+    }
+    return 1.0;
+  }
+  if (disc < 0.0) {
     return 1.0;
   }
 
@@ -170,7 +177,7 @@ fn gbOpenSpaceMask(dir: vec3<f32>) -> f32 {
   if (isCapped && abs(dir.y) > 1e-9 && abs(u0Norm) <= 1.0) {
     let outSign = select(-1.0, 1.0, dir.y > 0.0);
     let tCap = ((outSign - u0Norm) * halfWOverR) / dir.y;
-    if (tCap > 0.0 && tCap < tRing) {
+    if (tCap >= 0.0 && tCap < tRing) {
       return 0.0;
     }
   }

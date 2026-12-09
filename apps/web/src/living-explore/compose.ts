@@ -66,23 +66,18 @@ export function flagByName(
 }
 
 /**
- * Lightweight, always-safe optical spectacles included directly in default `?flags=living-explore`
- * (zero extra HUD widgets, zero layout overlap, coalesced Metal 3 render passes).
+ * Default always-safe optical spectacles wired into default `?flags=living-explore`.
+ * Kept empty until dedicated `apps/web/src/flags/*.ts` wrappers wire each render pass
+ * (`arch-optics`, `sun-shafts`, `shore-glow`, `hero-landmarks`) so the drawer never displays
+ * placebo ON toggles (#2707).
  */
-export const LIVING_EXPLORE_DEFAULT_SPECTACLES: readonly string[] = [
-  'arch-optics',
-  'sun-shafts',
-  'shore-glow',
-  'hero-landmarks',
-];
+export const LIVING_EXPLORE_DEFAULT_SPECTACLES: readonly string[] = [];
 
 /**
- * Curated 22-flag "Living Explore v3" core game bundle:
+ * Curated 18-flag "Living Explore v3" core game bundle:
  * ergonomic interaction, brisk traversal, adaptive controls guide, contextual auto-HUD,
  * accessibility settings, adaptive contrast scrim, Tool Dock, Flag Hub, coupled living weather,
- * adaptive Audio Director + soundscape/ambience/stings, First Light, Photo Mode, Atlas & Survey,
- * plus the 4 lightweight always-safe optical spectacles (`arch-optics`, `sun-shafts`, `shore-glow`,
- * `hero-landmarks`).
+ * adaptive Audio Director + soundscape/ambience/stings, First Light, Photo Mode, Atlas & Survey.
  *
  * `worldgen-notable-features` remains excluded by default (opt-in Debug toggle) so the debug cyan
  * banner never collides with `Captions: On`, and HUD tools (`ring-atlas`, `scenic-tour`,
@@ -117,10 +112,7 @@ const LIVING_EXPLORE_BUNDLE_SET: ReadonlySet<string> = new Set(LIVING_EXPLORE_FL
  * Confirmed merged flags that take effect directly in `@arcward/sim` / `@arcward/render` workers
  * without requiring a dedicated `apps/web/src/flags/<name>.ts` wrapper.
  */
-export const LIVING_EXPLORE_WORKER_FLAGS: ReadonlySet<string> = new Set([
-  'traversal-feel',
-  ...LIVING_EXPLORE_DEFAULT_SPECTACLES,
-]);
+export const LIVING_EXPLORE_WORKER_FLAGS: ReadonlySet<string> = new Set(['traversal-feel']);
 
 export interface ExploreModePreset {
   readonly id: string;

@@ -6,6 +6,7 @@ import type { App } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import type { WorkerFrameCaptureHandle } from '../postcard/worker-capture.ts';
 import { createShadowWorldCache, type ShadowWorldCache } from './shadow-world.ts';
+import { parseWebMcpWeatherSnapshot, WEBMCP_WEATHER_EVENT } from './telemetry.ts';
 import { createWebMcpTools } from './tools.ts';
 import {
   type ModelContextLike,
@@ -13,6 +14,7 @@ import {
   type WebMcpController,
   type WebMcpStatusDetail,
   type WebMcpToolResult,
+  type WebMcpWeatherTelemetry,
 } from './types.ts';
 
 const STYLE_ID = 'aw-webmcp-style';
@@ -242,6 +244,7 @@ export function attachWebMcp(app: App, opts: AttachWebMcpOptions = {}): WebMcpCo
   let busyTool: string | null = null;
   let lastTool: string | null = null;
   let registeredWithBrowser = false;
+  let latestWeather: WebMcpWeatherTelemetry | null = null;
 
   const toolAbort = typeof AbortController === 'function' ? new AbortController() : null;
   const unregisterHooks: Array<() => void> = [];
@@ -252,6 +255,7 @@ export function attachWebMcp(app: App, opts: AttachWebMcpOptions = {}): WebMcpCo
     now,
     isPaused: () => paused,
     isStopped: () => stopped,
+    getLatestWeather: () => latestWeather,
     ...(safeOpts.capture !== undefined ? { capture: safeOpts.capture } : {}),
     ...(safeOpts.encodeCapture !== undefined ? { encodeCapture: safeOpts.encodeCapture } : {}),
     onActivity(toolName) {
@@ -350,8 +354,17 @@ export function attachWebMcp(app: App, opts: AttachWebMcpOptions = {}): WebMcpCo
   };
   win?.addEventListener('keydown', onKeyDown as EventListener);
 
+  const onWeather = (ev: Event): void => {
+    if (stopped) return;
+    const parsed = parseWebMcpWeatherSnapshot((ev as CustomEvent<unknown>).detail);
+    if (parsed) latestWeather = parsed;
+  };
+  win?.addEventListener?.(WEBMCP_WEATHER_EVENT, onWeather);
+  doc?.addEventListener?.(WEBMCP_WEATHER_EVENT, onWeather);
+
   const offRing = app?.onRingChange?.(() => {
     if (stopped) return;
+    latestWeather = null;
     bundle.abortActiveMove();
     shadow.invalidate();
     syncUiAndBroadcast();
@@ -399,6 +412,9 @@ export function attachWebMcp(app: App, opts: AttachWebMcpOptions = {}): WebMcpCo
       busyTool = null;
       safeCall(offRing);
       safeCall(() => win?.removeEventListener('keydown', onKeyDown as EventListener));
+      safeCall(() => win?.removeEventListener?.(WEBMCP_WEATHER_EVENT, onWeather));
+      safeCall(() => doc?.removeEventListener?.(WEBMCP_WEATHER_EVENT, onWeather));
+      latestWeather = null;
       safeCall(() => toolAbort?.abort());
       for (const unregister of unregisterHooks) safeCall(unregister);
       unregisterHooks.length = 0;

@@ -119,12 +119,10 @@ export function resolveInitialCylinderSelection(search: string | undefined): Cyl
 
 function buildSelectionSpec(base: RingSpec, sel: CylinderSelection): RingSpec {
   if (sel === 'open') return base;
-  // Keep `terrainSafeCircumference: true` (C = 262,144 m = 1 level-12 tile) until
-  // `packages/render/src/terrain/{select,pass}.ts` derive a dynamic CDLOD root level below
-  // `MAX_TILE_LEVEL = 12` for small closed cylinders (`tilesAround(12, 20_480)` throws).
-  // Live `oneill-habitat-v1` & `oneill-banded-v1` dispatch (#2535) already scales interior
-  // relief to <= 0.15 * R, so preserve `base.oceanFraction` rather than flooding 85% of land.
-  return buildOneillCylinderRingSpec(base, sel, { terrainSafeCircumference: true });
+  // Native O'Neill cylinder circumference (`20,480 m` Island Three, `49,152 m` Rama):
+  // backed end-to-end by dynamic CDLOD root levels (#2669), live WorldGenerator dispatch (#2535),
+  // and Option B window-strip cutouts across terrain, skirt, water, trees, and groundcover.
+  return buildOneillCylinderRingSpec(base, sel);
 }
 
 function axialCameraPose(sel: CylinderSelection): {

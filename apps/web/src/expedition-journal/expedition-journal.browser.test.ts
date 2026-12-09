@@ -1,0 +1,214 @@
+// Real Chromium DOM, native <dialog>, WCAG 2.2 AA contrast, storage sync & Escape tests (#3540).
+import type { RingSpec } from '@arcward/core';
+import { ringSpecFromName } from '@arcward/ringspec';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { App } from '../app.ts';
+import { attachExpeditionJournal, type ExpeditionJournalController } from './boot.ts';
+import {
+  createEmptyExpeditionRecord,
+  EXPEDITION_JOURNAL_FLAG,
+  EXPEDITION_JOURNAL_STORAGE_KEY,
+  ringJournalKey,
+  saveJournalStore,
+} from './model.ts';
+
+function parseRgb(raw: string): [number, number, number, number] {
+  const m = raw.match(/rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:[,\s/]+([\d.]+))?\s*\)/i);
+  if (!m) return [0, 0, 0, 1];
+  return [
+    Number(m[1] ?? 0),
+    Number(m[2] ?? 0),
+    Number(m[3] ?? 0),
+    m[4] !== undefined ? Number(m[4]) : 1,
+  ];
+}
+
+function relativeLuminance(r: number, g: number, b: number): number {
+  const ch = [r, g, b].map((v) => {
+    const s = v / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * (ch[0] ?? 0) + 0.7152 * (ch[1] ?? 0) + 0.722 * (ch[2] ?? 0);
+}
+
+function contrastRatio(
+  fgRaw: string,
+  bgRaw: string,
+  backdrop: [number, number, number] = [255, 255, 255],
+): number {
+  const [fr, fg, fb] = parseRgb(fgRaw);
+  const [br, bg, bb, ba] = parseRgb(bgRaw);
+  const cr = br * ba + backdrop[0] * (1 - ba);
+  const cg = bg * ba + backdrop[1] * (1 - ba);
+  const cb = bb * ba + backdrop[2] * (1 - ba);
+  const l1 = relativeLuminance(fr, fg, fb);
+  const l2 = relativeLuminance(cr, cg, cb);
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
+describe('expedition-journal browser UI', () => {
+  let activeCtrl: ExpeditionJournalController | null = null;
+
+  afterEach(() => {
+    activeCtrl?.stop();
+    activeCtrl = null;
+    document.documentElement.classList.remove('aw-clean');
+    for (const el of document.querySelectorAll('.aw-ui, dialog')) el.remove();
+    try {
+      localStorage.removeItem(EXPEDITION_JOURNAL_STORAGE_KEY);
+    } catch {
+      // Ignore storage cleanup failures.
+    }
+  });
+
+  it('mounts mid-left zero-overlap trigger, opens native <dialog> on Alt+Shift+1, syncs storage, copies travelogue, yields Escape to higher dialog & cleans up', async () => {
+    const { spec: baseSpec } = ringSpecFromName('amber-hollow', { ringClass: 'tuned' });
+    const cylSpec: RingSpec = {
+      ...baseSpec,
+      ends: 'caps',
+      bands: 6,
+      radiusM: 3200,
+      circumferenceM: 20480,
+      widthM: 32000,
+      gravityG: 1.0,
+    };
+    let pos = { ts0: 0, s: 100, u: 0, h: 4 };
+    let mode: 'walk' | 'fly' = 'walk';
+    let clock = 1000;
+    let copiedText = '';
+
+    const app = {
+      spec: cylSpec,
+      address: { ring: 'amber-hollow', overrides: {}, flags: [EXPEDITION_JOURNAL_FLAG] },
+      flags: [EXPEDITION_JOURNAL_FLAG],
+      readLiveView: () => ({ tick: 1, pos, look: [0, 0] as const }),
+      readCurrentView: () => ({ pos, look: [0, 0] as const, timeS: 0, mode }),
+    } as unknown as App;
+
+    activeCtrl = attachExpeditionJournal(app, {
+      doc: document,
+      win: window,
+      sampleMs: 10000,
+      now: () => clock,
+      copyText: async (txt) => {
+        copiedText = txt;
+      },
+    });
+
+    const host = document.querySelector<HTMLElement>('.aw-ej-host');
+    const trigger = document.querySelector<HTMLButtonElement>('.aw-ej-trigger');
+    const dialog = document.querySelector<HTMLDialogElement>('dialog.aw-ej-dialog');
+    expect(host).not.toBeNull();
+    expect(trigger).not.toBeNull();
+    expect(dialog?.open).toBe(false);
+
+    // Zero-overlap left placement (`left: 14px; top: 224px` — below RING, above fast-travel & TIME).
+    if (host) {
+      const cs = getComputedStyle(host);
+      expect(cs.position).toBe('fixed');
+      expect(cs.left).toBe('14px');
+      expect(cs.top).toBe('224px');
+    }
+
+    // Bare Digit1 does NOT open dialog; Alt+Shift+1 opens native <dialog>.
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Digit1', cancelable: true }));
+    expect(dialog?.open).toBe(false);
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        code: 'Digit1',
+        altKey: true,
+        shiftKey: true,
+        cancelable: true,
+      }),
+    );
+    expect(activeCtrl.open).toBe(true);
+    expect(dialog?.open).toBe(true);
+
+    // Advance walk + microgravity flight samples and verify odometer & milestones update live.
+    pos = { ts0: 0, s: 130, u: 0, h: 4 };
+    clock += 2000;
+    activeCtrl.sampleNow(clock);
+    pos = { ts0: 0, s: 250, u: 0, h: 2400 };
+    mode = 'fly';
+    clock += 2000;
+    activeCtrl.sampleNow(clock);
+    expect(document.querySelector('[data-value="walk"]')?.textContent).toBe('30 m');
+    expect(document.querySelector('[data-stat="gravity"]')?.hasAttribute('hidden')).toBe(false);
+    expect(document.querySelector('[data-value="gravity"]')?.textContent).toBe('0.25 g');
+    expect(
+      document.querySelector('[data-milestone="oneill-microgravity"] .aw-ej-badge')?.textContent,
+    ).toBe('UNLOCKED');
+
+    // Cross-tab storage sync merges higher remote distance losslessly.
+    saveJournalStore(localStorage, {
+      v: 1,
+      rings: {
+        [ringJournalKey(cylSpec)]: {
+          ...createEmptyExpeditionRecord(),
+          walkDistanceM: 1250,
+          milestones: { 'one-km-foot': 5000 },
+        },
+      },
+    });
+    window.dispatchEvent(new StorageEvent('storage', { key: EXPEDITION_JOURNAL_STORAGE_KEY }));
+    expect(document.querySelector('[data-value="walk"]')?.textContent).toBe('1.25 km');
+    expect(document.querySelector('[data-milestone="one-km-foot"] .aw-ej-badge')?.textContent).toBe(
+      'UNLOCKED',
+    );
+
+    // 1-click Copy Travelogue updates aria-live="polite" status & copies Markdown.
+    const copyBtn = document.querySelector<HTMLButtonElement>(
+      'button[data-action="copy-travelogue"]',
+    );
+    const statusEl = document.querySelector<HTMLElement>('[data-status="journal"]');
+    expect(statusEl?.getAttribute('aria-live')).toBe('polite');
+    copyBtn?.click();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(copiedText).toContain('1.25 km');
+    expect(statusEl?.textContent).toContain('Copied');
+
+    // WCAG 2.2 AA contrast >= 4.5:1 on trigger, dialog title & primary button.
+    if (trigger && dialog) {
+      const trigCs = getComputedStyle(trigger);
+      expect(contrastRatio(trigCs.color, trigCs.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+      const dlgCs = getComputedStyle(dialog);
+      const title = dialog.querySelector<HTMLElement>('.aw-ej-title');
+      if (title) {
+        expect(
+          contrastRatio(getComputedStyle(title).color, dlgCs.backgroundColor),
+        ).toBeGreaterThanOrEqual(4.5);
+      }
+      const primary = dialog.querySelector<HTMLElement>('.aw-ej-primary');
+      if (primary) {
+        const pCs = getComputedStyle(primary);
+        expect(contrastRatio(pCs.color, pCs.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+
+    // Capture-phase Escape yields to a higher <dialog open>, then closes journal & restores focus.
+    const higher = document.createElement('dialog');
+    higher.setAttribute('open', '');
+    document.body.appendChild(higher);
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', cancelable: true }));
+    expect(activeCtrl.open).toBe(true);
+    higher.remove();
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', cancelable: true }));
+    expect(activeCtrl.open).toBe(false);
+    expect(dialog?.open).toBe(false);
+    expect(document.activeElement).toBe(trigger);
+
+    // Clean View hides host cleanly.
+    const hud = document.createElement('div');
+    hud.className = 'aw-ui aw-clean';
+    document.body.appendChild(hud);
+    if (host) expect(getComputedStyle(host).display).toBe('none');
+    hud.remove();
+
+    // Full idempotent stop().
+    activeCtrl.stop();
+    activeCtrl.stop();
+    expect(document.querySelector('.aw-ej-host')).toBeNull();
+    expect(document.getElementById('aw-expedition-journal-style')).toBeNull();
+  });
+});
