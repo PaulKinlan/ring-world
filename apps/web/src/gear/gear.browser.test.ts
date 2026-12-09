@@ -1,8 +1,8 @@
 import { ringSpecFromName } from '@arcward/ringspec';
+import { GEAR_FLAG } from '@arcward/sim';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { App } from '../app.ts';
 import { createGearBridge } from './bridge.ts';
-import { GEAR_FLAG } from './mirror.ts';
 import { createBrowserGearStorage } from './storage.ts';
 
 describe('web-gear-flag Chromium persistence & event flow (#1472)', () => {

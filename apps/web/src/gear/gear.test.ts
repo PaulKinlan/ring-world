@@ -1,16 +1,16 @@
 import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
-import { describe, expect, it } from 'vitest';
-import type { App, AppRingUpdate } from '../app.ts';
-import gearFlag from '../flags/gear.ts';
-import { allFlags } from '../skeleton/flags.ts';
-import { createGearBridge, shouldIgnoreGearHotkey } from './bridge.ts';
 import {
   GEAR_ACTION_EVENT,
   GEAR_HUD_EVENT,
   GEAR_READY_EVENT,
   type GearHudDetail,
-} from './mirror.ts';
+} from '@arcward/sim';
+import { describe, expect, it } from 'vitest';
+import type { App, AppRingUpdate } from '../app.ts';
+import gearFlag from '../flags/gear.ts';
+import { allFlags } from '../skeleton/flags.ts';
+import { createGearBridge, shouldIgnoreGearHotkey } from './bridge.ts';
 import {
   createBrowserGearStorage,
   type GearStorageBackend,

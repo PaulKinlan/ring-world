@@ -1,5 +1,5 @@
 // Storage helpers for `?flags=gear` (`arcward.gear.v1.<ringKey>`, localStorage + async OPFS).
-import { GEAR_SNAPSHOT_VERSION, type GearSnapshot, MAX_DEPLOYED_BEACONS } from './mirror.ts';
+import { GEAR_SNAPSHOT_VERSION, type GearSnapshot, MAX_DEPLOYED_BEACONS } from '@arcward/sim';
 
 export const GEAR_STORAGE_PREFIX = 'arcward.gear.v1.';
 

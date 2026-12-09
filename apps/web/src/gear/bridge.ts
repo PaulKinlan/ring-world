@@ -1,13 +1,10 @@
 // Bridge between App lifecycle, `@arcward/sim` gear progression, storage, and `ui-gear`.
 import type { RingPos, RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
-import type { App, AppRingUpdate } from '../app.ts';
-import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import {
   activateShelterBeacon,
   createWorld,
   deployShelterBeacon,
-  equipSuitGear,
   exportGearSnapshot,
   GEAR_ACTION_EVENT,
   GEAR_FLAG,
@@ -21,23 +18,28 @@ import {
   getInventoryPack,
   grantPackItem,
   importGearSnapshot,
-  type MirrorWorld,
   repairArtificialLightRelay,
   repairTransitRelayWithGear,
   selectSurveyLens,
+  setEquippedSuitGear,
   setGearEnabled,
   setRing,
-  unlockSuitGear,
+  unlockAndEquipSuitGear,
   unlockSurveyLens,
-} from './mirror.ts';
+  type World,
+} from '@arcward/sim';
+import type { App, AppRingUpdate } from '../app.ts';
+import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { createBrowserGearStorage, type GearStorageBackend, gearRingKey } from './storage.ts';
 
 const STARTER_MATERIALS: readonly [string, number][] = [
   ['builder-alloy', 3],
   ['resonator-shard', 4],
-  ['conduit-cell', 3],
+  ['conduit-cell', 6],
   ['rope-coil', 1],
   ['insulated-wrap', 2],
+  ['shelter-beacon', 4],
+  ['transit-relay-kit', 2],
 ];
 
 const FALLBACK_RING: RingSpec = {
@@ -45,6 +47,7 @@ const FALLBACK_RING: RingSpec = {
   seed: 1n,
   radiusM: 1_500_000,
   widthM: 2_000,
+  circumferenceM: 2 * Math.PI * 1_500_000,
   gravityMps2: 9.81,
   periodS: 86_400,
   rimWallHeightM: 4_000,
@@ -98,7 +101,7 @@ export function shouldIgnoreGearHotkey(e: KeyboardEvent, doc: Document): boolean
   return false;
 }
 
-function seedStarterPack(world: MirrorWorld): void {
+function seedStarterPack(world: World): void {
   const pack = getInventoryPack(world);
   for (const [itemId, count] of STARTER_MATERIALS) {
     grantPackItem(pack, itemId, count, true);
@@ -184,13 +187,13 @@ export function createGearBridge(app: App, opts: GearBridgeOptions = {}): GearBr
         if (actionDetail.lensId) res = selectSurveyLens(world, actionDetail.lensId);
         break;
       case 'unlock-suit':
-        if (actionDetail.suitTier) res = unlockSuitGear(world, actionDetail.suitTier);
+        if (actionDetail.suitTier) res = unlockAndEquipSuitGear(world, actionDetail.suitTier);
         break;
       case 'equip-suit':
-        if (actionDetail.suitTier) res = equipSuitGear(world, actionDetail.suitTier);
+        if (actionDetail.suitTier) res = setEquippedSuitGear(world, actionDetail.suitTier);
         break;
       case 'deploy-beacon':
-        res = deployShelterBeacon(world, readPose(app), actionDetail.label);
+        res = deployShelterBeacon(world, { pos: readPose(app), label: actionDetail.label });
         break;
       case 'activate-beacon':
         if (actionDetail.beaconId) res = activateShelterBeacon(world, actionDetail.beaconId);

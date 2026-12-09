@@ -12,6 +12,7 @@ owns:
   - apps/web/src/gear/**
 depends_on:
   - app-shell
+  - sim-gear
 critical_path: false
 size: M
 design:
