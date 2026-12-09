@@ -1,0 +1,129 @@
+// AudioWorkletProcessor wrapping `HabitatAcousticsEngine` (`arcward-habitat-acoustics`).
+import { HabitatAcousticsEngine } from './engine.ts';
+import {
+  HABITAT_ACOUSTICS_PROCESSOR_NAME,
+  type HabitatAcousticProfile,
+  type HabitatAcousticsParams,
+  type HabitatAcousticsWorkletMessage,
+  type HabitatRingInput,
+} from './types.ts';
+
+declare abstract class AudioWorkletProcessor {
+  readonly port: MessagePort;
+  constructor(options?: AudioWorkletNodeOptions);
+  abstract process(
+    inputs: Float32Array[][],
+    outputs: Float32Array[][],
+    parameters: Record<string, Float32Array>,
+  ): boolean;
+}
+declare const sampleRate: number;
+declare function registerProcessor(
+  name: string,
+  ctor: new (options?: AudioWorkletNodeOptions) => AudioWorkletProcessor,
+): void;
+
+interface HabitatProcessorOptions {
+  readonly ring?: HabitatRingInput;
+  readonly profile?: HabitatAcousticProfile;
+  readonly initialParams?: Readonly<Partial<HabitatAcousticsParams>>;
+}
+
+class HabitatAcousticsProcessor extends AudioWorkletProcessor {
+  readonly #engine: HabitatAcousticsEngine;
+  readonly #monoScratch = new Float32Array(128);
+  #blocks = 0;
+  #stopped = false;
+
+  constructor(options?: AudioWorkletNodeOptions) {
+    super();
+    const rawOpts = (options?.processorOptions ?? {}) as HabitatProcessorOptions;
+    const sr = typeof sampleRate === 'number' && Number.isFinite(sampleRate) ? sampleRate : 48_000;
+    this.#engine = new HabitatAcousticsEngine({
+      sampleRate: sr,
+      ring: rawOpts.ring,
+      profile: rawOpts.profile,
+      initialParams: rawOpts.initialParams,
+    });
+
+    this.port.onmessage = (ev: MessageEvent<HabitatAcousticsWorkletMessage | null>) => {
+      const msg = ev?.data;
+      if (!msg || typeof msg !== 'object') return;
+      switch (msg.type) {
+        case 'params':
+          if (msg.patch && typeof msg.patch === 'object') {
+            this.#engine.setParams(msg.patch);
+          }
+          break;
+        case 'profile':
+          if (msg.profile && typeof msg.profile === 'object') {
+            this.#engine.setProfile(msg.profile);
+          }
+          break;
+        case 'reset':
+          this.#engine.reset();
+          break;
+        case 'stats': {
+          const id = typeof msg.id === 'number' ? msg.id : 0;
+          try {
+            this.port.postMessage({
+              type: 'stats',
+              id,
+              blocks: this.#blocks,
+              isEnclosedCylinder: this.#engine.profile.isEnclosedCylinder,
+              rt60S: this.#engine.profile.rt60S,
+              activeChirps: this.#engine.activeChirps,
+              peakAbs: this.#engine.peakAbs,
+            });
+          } catch {
+            // Ignore closed port during teardown.
+          }
+          break;
+        }
+        case 'stop':
+          this.#stopped = true;
+          this.#engine.reset();
+          break;
+      }
+    };
+  }
+
+  override process(_inputs: Float32Array[][], outputs: Float32Array[][]): boolean {
+    if (this.#stopped) return false;
+    const out = outputs[0];
+    if (!out || out.length === 0) return true;
+    const outL = out[0];
+    if (!outL || outL.length === 0) return true;
+    const n = outL.length;
+
+    const outR =
+      out.length >= 2 && out[1]
+        ? out[1]
+        : n <= this.#monoScratch.length
+          ? this.#monoScratch
+          : new Float32Array(n);
+    this.#engine.processBlock(outL, outR, n);
+
+    if (out.length === 1) {
+      for (let i = 0; i < n; i++) {
+        outL[i] = 0.5 * ((outL[i] ?? 0) + (outR[i] ?? 0));
+      }
+    } else if (out.length > 2) {
+      for (let ch = 2; ch < out.length; ch++) {
+        const dst = out[ch];
+        if (!dst) continue;
+        const len = Math.min(n, dst.length);
+        for (let i = 0; i < len; i++) {
+          dst[i] = outL[i] ?? 0;
+        }
+      }
+    }
+
+    this.#blocks++;
+    return true;
+  }
+}
+
+if (typeof registerProcessor === 'function') {
+  registerProcessor(HABITAT_ACOUSTICS_PROCESSOR_NAME, HabitatAcousticsProcessor);
+}

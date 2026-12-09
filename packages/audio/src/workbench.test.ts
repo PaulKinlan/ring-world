@@ -14,6 +14,7 @@ const MAIN = readFileSync(resolve(ROOT, 'workbench/main.ts'), 'utf8');
 const NON_ENGINE_DIRS = new Set([
   'bus',
   'core',
+  'habitat-acoustics',
   'unified-worklet',
   'worklet',
   '__tests__',
