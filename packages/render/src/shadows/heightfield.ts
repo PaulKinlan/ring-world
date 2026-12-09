@@ -60,6 +60,40 @@ const RETRY_FRAMES = 30;
 
 const BLIT_FLOATS = 8;
 const PARAM_FLOATS = 8 + MAX_HF_LEVELS * 4;
+const MAX_H_FLOATS = 16;
+
+// Single-workgroup exact maximum-height reduction over `newHeights` (256x256 -> levelMaxH[8]).
+// Runs once per level job inside the blit encoder so `heightfield-march.wgsl` can exit its
+// 96-step march early as soon as the lower penumbra ray rises above all valid terrain heights.
+const MAX_REDUCE_WGSL = /* wgsl */ `
+@group(0) @binding(0) var srcHeights: texture_2d<f32>;
+@group(0) @binding(1) var<storage, read_write> outMaxH: array<f32, 4>;
+
+var<workgroup> wgMax: array<f32, 256>;
+
+@compute @workgroup_size(256)
+fn reduceMax(@builtin(local_invocation_id) lid: vec3<u32>) {
+  let x = i32(lid.x);
+  var m = -1e30;
+  for (var y = 0; y < 256; y++) {
+    let h = textureLoad(srcHeights, vec2<i32>(x, y), 0).r;
+    if (h > -5e29) {
+      m = max(m, h);
+    }
+  }
+  wgMax[lid.x] = m;
+  workgroupBarrier();
+  for (var stride = 128u; stride > 0u; stride = stride >> 1u) {
+    if (lid.x < stride) {
+      wgMax[lid.x] = max(wgMax[lid.x], wgMax[lid.x + stride]);
+    }
+    workgroupBarrier();
+  }
+  if (lid.x == 0u) {
+    outMaxH[0] = wgMax[0];
+  }
+}
+`;
 
 function writeSlotIfChanged(u: Float32Array, idx: number, next: number): boolean {
   const f = Math.fround(next);
@@ -144,6 +178,10 @@ export class HeightfieldPart implements ShadowPart {
   #marchPipeline: GPUComputePipeline | null = null;
   #marchBind: GPUBindGroup | null = null;
   #paramBuffer: GPUBuffer | null = null;
+  #maxPipeline: GPUComputePipeline | null = null;
+  #maxBind: GPUBindGroup | null = null;
+  #maxHBuffer: GPUBuffer | null = null;
+  #newMaxHBuffer: GPUBuffer | null = null;
   readonly #copySrc: GPUTexelCopyTextureInfo = { texture: undefined as unknown as GPUTexture };
   readonly #copyDst: GPUTexelCopyTextureInfo = {
     texture: undefined as unknown as GPUTexture,
@@ -315,6 +353,11 @@ export class HeightfieldPart implements ShadowPart {
             visibility: GPUShaderStage.COMPUTE,
             storageTexture: { access: 'write-only', format: HF_SHADOW_FORMAT, viewDimension: '2d' },
           },
+          {
+            binding: 8,
+            visibility: GPUShaderStage.COMPUTE,
+            buffer: { type: 'read-only-storage' },
+          },
         ],
       });
       this.#marchPipeline = device.createComputePipeline({
@@ -327,13 +370,56 @@ export class HeightfieldPart implements ShadowPart {
         size: PARAM_FLOATS * 4,
         usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
       });
+      this.#maxHBuffer = device.createBuffer({
+        label: 'hf level max heights',
+        size: MAX_H_FLOATS * 4,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      });
+      this.#newMaxHBuffer = device.createBuffer({
+        label: 'hf level max height (building)',
+        size: 16,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+      });
+      const maxModule = device.createShaderModule({
+        label: 'hf max reduce',
+        code: MAX_REDUCE_WGSL,
+      });
+      const maxLayout = device.createBindGroupLayout({
+        label: 'hf max reduce',
+        entries: [
+          {
+            binding: 0,
+            visibility: GPUShaderStage.COMPUTE,
+            texture: { sampleType: 'unfilterable-float', viewDimension: '2d' },
+          },
+          {
+            binding: 1,
+            visibility: GPUShaderStage.COMPUTE,
+            buffer: { type: 'storage' },
+          },
+        ],
+      });
+      this.#maxPipeline = device.createComputePipeline({
+        label: 'hf max reduce',
+        layout: device.createPipelineLayout({ bindGroupLayouts: [maxLayout] }),
+        compute: { module: maxModule, entryPoint: 'reduceMax' },
+      });
+      const newHeightsView = this.#newHeights.createView();
+      this.#maxBind = device.createBindGroup({
+        label: 'hf max reduce',
+        layout: maxLayout,
+        entries: [
+          { binding: 0, resource: newHeightsView },
+          { binding: 1, resource: { buffer: this.#newMaxHBuffer } },
+        ],
+      });
       this.#marchBind = device.createBindGroup({
         label: 'hf march',
         layout: marchLayout,
         entries: [
           { binding: 0, resource: { buffer: this.#paramBuffer } },
           { binding: 1, resource: this.#heights.createView({ dimension: '2d-array' }) },
-          { binding: 2, resource: this.#newHeights.createView() },
+          { binding: 2, resource: newHeightsView },
           { binding: 3, resource: this.#shadowsView },
           {
             binding: 4,
@@ -346,6 +432,7 @@ export class HeightfieldPart implements ShadowPart {
           { binding: 5, resource: this.#newShadow.createView() },
           { binding: 6, resource: this.#farShadows.createView({ dimension: '2d-array' }) },
           { binding: 7, resource: this.#newFarShadow.createView() },
+          { binding: 8, resource: { buffer: this.#maxHBuffer } },
         ],
       });
     } catch (err) {
@@ -454,6 +541,8 @@ export class HeightfieldPart implements ShadowPart {
     this.#newFarShadow?.destroy();
     this.#blitBuffer?.destroy();
     this.#paramBuffer?.destroy();
+    this.#maxHBuffer?.destroy();
+    this.#newMaxHBuffer?.destroy();
     this.#heights = null;
     this.#shadows = null;
     this.#farShadows = null;
@@ -463,12 +552,16 @@ export class HeightfieldPart implements ShadowPart {
     this.#shadowsView = null;
     this.#blitBuffer = null;
     this.#paramBuffer = null;
+    this.#maxHBuffer = null;
+    this.#newMaxHBuffer = null;
     this.#blitPipeline = null;
     this.#blitLayout = null;
     this.#blitPass = null;
     this.#marchPipeline = null;
+    this.#maxPipeline = null;
     this.#blitBind = null;
     this.#marchBind = null;
+    this.#maxBind = null;
     this.#sourceGeneration = -1;
     this.#device = null;
     this.#job = -1;
@@ -563,6 +656,18 @@ export class HeightfieldPart implements ShadowPart {
     pass.setVertexBuffer(0, buffer);
     pass.draw(4, n);
     pass.end();
+    const maxPass = blitEncoder.beginComputePass({ label: 'hf max reduce' });
+    maxPass.setPipeline(this.#maxPipeline as GPUComputePipeline);
+    maxPass.setBindGroup(0, this.#maxBind);
+    maxPass.dispatchWorkgroups(1);
+    maxPass.end();
+    blitEncoder.copyBufferToBuffer(
+      this.#newMaxHBuffer as GPUBuffer,
+      0,
+      this.#maxHBuffer as GPUBuffer,
+      8 * 4,
+      4,
+    );
     device.queue.submit([blitEncoder.finish()]);
 
     this.#job = pick;
@@ -627,6 +732,13 @@ export class HeightfieldPart implements ShadowPart {
     src.texture = this.#newFarShadow as GPUTexture;
     dst.texture = this.#farShadows as GPUTexture;
     ctx.encoder.copyTextureToTexture(src, dst, this.#copySize);
+    ctx.encoder.copyBufferToBuffer(
+      this.#newMaxHBuffer as GPUBuffer,
+      0,
+      this.#maxHBuffer as GPUBuffer,
+      job * 4,
+      4,
+    );
     const level = levels[job] as Level;
     level.centreS = this.#jobCentreS;
     level.centreU = this.#jobCentreU;

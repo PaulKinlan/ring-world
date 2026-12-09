@@ -386,6 +386,12 @@ importers:
 
   tools/logs: {}
 
+  tools/models:
+    dependencies:
+      '@arcward/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+
   tools/new-package: {}
 
   tools/surfaces: {}

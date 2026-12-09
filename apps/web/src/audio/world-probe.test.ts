@@ -1,0 +1,156 @@
+import type { Feature, RingPos, WaterSample } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
+import * as worldgen from '@arcward/worldgen';
+import { describe, expect, it } from 'vitest';
+import { buildRing } from '../world.ts';
+import {
+  type AcousticWorldQueries,
+  createWorldgenAcousticQueries,
+  probeWorldAcoustics,
+  projectDirectionPan,
+} from './world-probe.ts';
+
+const DRY: WaterSample = {
+  kind: 'none',
+  surfaceM: Number.NaN,
+  depthM: 0,
+  flowS: 0,
+  flowU: 0,
+};
+
+function makeSpec() {
+  return buildRing('amber-hollow', { ringClass: 'tuned' }).spec;
+}
+
+describe('world-probe spatial acoustics (#1131, #1132)', () => {
+  it('projects ring-frame offsets onto listener right axis matching computeRimWallPan', () => {
+    // yaw = 0 faces +s, so +u is right (+1) and -u is left (-1).
+    expect(projectDirectionPan(0, 50, 0)).toBeCloseTo(1, 5);
+    expect(projectDirectionPan(0, -50, 0)).toBeCloseTo(-1, 5);
+    // yaw = pi faces -s, flipping +u to left (-1).
+    expect(projectDirectionPan(0, 50, Math.PI)).toBeCloseTo(-1, 5);
+    // yaw = pi/2 faces +u, placing +u straight ahead (0) and +s to left (-1).
+    expect(projectDirectionPan(0, 50, Math.PI / 2)).toBeCloseTo(0, 5);
+    expect(projectDirectionPan(50, 0, Math.PI / 2)).toBeCloseTo(-1, 5);
+    expect(projectDirectionPan(0, 0, 0)).toBe(0);
+    expect(projectDirectionPan(Number.NaN, 10, 0)).toBe(0);
+  });
+
+  it('detects shoreline surf pan, highland river flow/submersion, and directional waterfall features', () => {
+    const spec = makeSpec();
+    const pos: RingPos = { ts0: 0, s: 10, u: 0, h: 12 };
+
+    // Sea lies strictly to the right (+u) while standing on dry coastal land.
+    const coastQueries: AcousticWorldQueries = {
+      heightAt: (_ts0, _s, u) => (u > 5 ? -4 : 10),
+      waterAt: (_ts0, _s, u) =>
+        u > 5 ? { kind: 'sea', surfaceM: 0, depthM: 4, flowS: 0, flowU: 0 } : DRY,
+      climateAt: () => ({ rainMm: 950, tempC: 16, wetness: 0.6 }),
+      plantCover: () => 0.7,
+    };
+    const coast = probeWorldAcoustics(spec, pos, 0, coastQueries);
+    expect(coast.submerged).toBe(0);
+    expect(coast.waterProximity).toBeGreaterThan(0.5);
+    expect(coast.waterPan).toBeGreaterThan(0.8);
+    expect(coast.waterFlow).toBeGreaterThan(0.35);
+    expect(coast.foliageRustle).toBeGreaterThan(0.4);
+    expect(coast.biomeChorus).toBeGreaterThan(0.3);
+
+    // Turning 180 deg flips coastal surf stereo pan cleanly to the left.
+    const coastFlipped = probeWorldAcoustics(spec, pos, Math.PI, coastQueries);
+    expect(coastFlipped.waterPan).toBeLessThan(-0.8);
+
+    // Highland river at h = 240 m: detects true submersion and fast rushing flow despite h >> 0.
+    const highlandPos: RingPos = { ts0: 0, s: 10, u: 0, h: 239 };
+    const riverQueries: AcousticWorldQueries = {
+      heightAt: () => 235,
+      waterAt: () => ({ kind: 'river', surfaceM: 241, depthM: 6, flowS: 2.8, flowU: 0 }),
+      climateAt: () => ({ rainMm: 1400, tempC: 10, wetness: 0.75 }),
+      plantCover: () => 0,
+    };
+    const inRiver = probeWorldAcoustics(spec, highlandPos, 0, riverQueries);
+    expect(inRiver.submerged).toBeCloseTo(1, 5);
+    expect(inRiver.waterProximity).toBe(1);
+    expect(inRiver.waterFlow).toBeGreaterThan(0.75);
+    expect(inRiver.foliageRustle).toBe(0);
+
+    // Waterfall notable feature 60 m to the left (-u) produces directional waterfall proximity & pan.
+    const wfFeat: Feature = {
+      id: 1,
+      kind: 'waterfall',
+      pos: { ts0: 0, s: 10, u: -60, h: 18 },
+      score: 0.9,
+      sizeM: 40,
+      nameSeed: 42,
+    };
+    const wfQueries: AcousticWorldQueries = {
+      heightAt: () => 10,
+      waterAt: () => DRY,
+      climateAt: () => ({ rainMm: 800, tempC: 14, wetness: 0.5 }),
+      plantCover: () => 0.4,
+      featuresNear: () => [wfFeat],
+    };
+    const nearWf = probeWorldAcoustics(spec, pos, 0, wfQueries);
+    expect(nearWf.waterfallProximity).toBeGreaterThan(0.45);
+    expect(nearWf.waterfallPan).toBeLessThan(-0.85);
+  });
+
+  it('computes canyon cliff echo and terrain shelter in steep gorges and fades biome layers at altitude', () => {
+    const spec = makeSpec();
+    const gorgePos: RingPos = { ts0: 0, s: 10, u: 0, h: 12 };
+    // Surrounded by steep +60 m canyon walls on all sides at 20 m and 72 m.
+    const gorgeQueries: AcousticWorldQueries = {
+      heightAt: (_ts0, s, u) => (Math.hypot(s - 10, u) > 5 ? 72 : 10),
+      waterAt: () => DRY,
+      climateAt: () => ({ rainMm: 120, tempC: -6, wetness: 0.12 }),
+      plantCover: () => 0.8,
+    };
+    const gorge = probeWorldAcoustics(spec, gorgePos, 0, gorgeQueries);
+    expect(gorge.shelter).toBeGreaterThan(0.8);
+    expect(gorge.cliffEcho).toBeGreaterThan(0.75);
+    // Freezing arid canyon suppresses living insect/bird chorus cleanly.
+    expect(gorge.biomeChorus).toBe(0);
+
+    // High above ground (AGL = 150 m), foliage rustle, chorus, and canyon shelter fade to 0.
+    const skyPos: RingPos = { ts0: 0, s: 10, u: 0, h: 160 };
+    const lushQueries: AcousticWorldQueries = {
+      heightAt: () => 10,
+      waterAt: () => DRY,
+      climateAt: () => ({ rainMm: 1500, tempC: 22, wetness: 0.8 }),
+      plantCover: () => 0.95,
+    };
+    const highSky = probeWorldAcoustics(spec, skyPos, 0, lushQueries);
+    expect(highSky.foliageRustle).toBe(0);
+    expect(highSky.biomeChorus).toBe(0);
+    expect(highSky.shelter).toBe(0);
+    expect(highSky.cliffEcho).toBe(0);
+  });
+
+  it('runs against real @arcward/worldgen within < 0.5 ms per 10 Hz poll (budget guard 10x)', async () => {
+    const spec = makeSpec();
+    const queries = createWorldgenAcousticQueries(worldgen, spec);
+    const pos: RingPos = { ts0: 4, s: 16, u: 120, h: 18 };
+    const first = probeWorldAcoustics(spec, pos, 0.4, queries);
+    expect(Number.isFinite(first.groundH)).toBe(true);
+    expect(first.waterProximity).toBeGreaterThanOrEqual(0);
+    expect(first.waterProximity).toBeLessThanOrEqual(1);
+    expect(first.foliageRustle).toBeGreaterThanOrEqual(0);
+    expect(first.foliageRustle).toBeLessThanOrEqual(1);
+
+    const CALLS = 20;
+    const m = await measureBudget(
+      () => {
+        for (let i = 0; i < CALLS; i++) {
+          probeWorldAcoustics(spec, pos, 0.4, queries);
+        }
+      },
+      { rounds: 3, warmups: 1, pauseMs: 10 },
+    );
+    const perPollNormMs = m.normalisedMs / CALLS;
+    console.info(
+      `[audio world-probe bench] per-poll raw=${(m.ms / CALLS).toFixed(4)} ms normalised=${perPollNormMs.toFixed(4)} ms factor=${m.runnerFactor.toFixed(2)} (budget < 0.5 ms)`,
+    );
+    // Real budget: < 0.5 ms per 10 Hz poll; CI guard 10x = 5 ms per AGENTS.md rule 9.
+    expect(perPollNormMs).toBeLessThan(5);
+  });
+});

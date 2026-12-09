@@ -295,14 +295,20 @@ fn surfaceSamplePlanar(
   meanH: f32,
   meanR: f32,
 ) -> SurfaceTap {
-  var nRg = vec2<f32>(0.5, 0.5);
-  var hr = vec2<f32>(meanH, meanR);
+  var nXy = vec2<f32>(0.0, 0.0);
+  var hDelta = 0.0;
+  var rDelta = 0.0;
   let useFine = fineFade > 0.005;
   let useMacro = macroFade > 0.005 && macroBlend > 0.01;
+  let fineWeight = smoothstep(0.005, 0.25, fineFade);
+  let macroW = macroFade * macroBlend;
 
   if (useFine) {
-    nRg = textureSampleGrad(surfaceNormalTex, surfaceSampler, uv, layerIdx, duvDx, duvDy).rg;
-    hr = textureSampleGrad(surfaceHrTex, surfaceSampler, uv, layerIdx, duvDx, duvDy).rg;
+    let fN = textureSampleGrad(surfaceNormalTex, surfaceSampler, uv, layerIdx, duvDx, duvDy).rg;
+    let fHr = textureSampleGrad(surfaceHrTex, surfaceSampler, uv, layerIdx, duvDx, duvDy).rg;
+    nXy += (fN * 2.0 - 1.0) * (1.35 * fineFade);
+    hDelta += (fHr.r - meanH) * fineFade;
+    rDelta += (fHr.g - meanR) * fineFade;
   }
   if (useMacro) {
     let mUv = surfaceRotateUv(uv) + vec2<f32>(0.37, 0.71);
@@ -311,22 +317,53 @@ fn surfaceSamplePlanar(
     let mRawN = textureSampleGrad(surfaceNormalTex, surfaceSampler, mUv, layerIdx, mDx, mDy).rg;
     let mN = surfaceUnrotateNormalRg(mRawN);
     let mHr = textureSampleGrad(surfaceHrTex, surfaceSampler, mUv, layerIdx, mDx, mDy).rg;
-    if (useFine) {
-      // Taper fine detail continuously to 0 at fineFade == 0.005 so dropping the fine tap never pops.
-      let fineWeight = smoothstep(0.005, 0.25, fineFade);
-      nRg = mix(nRg, mN, mix(1.0, macroBlend * 0.72, fineWeight));
-      hr = mix(hr, mHr, mix(1.0, macroBlend * 0.68, fineWeight));
-    } else {
-      nRg = mN;
-      hr = mHr;
-    }
+    // Combine rotated macro slopes additively with fine detail (C1-continuous at fineFade == 0.005)
+    // so close-up rock cracks stay crisp instead of being washed out by linear normal averaging.
+    let macroNormW = 1.15 * macroW * mix(0.88, 0.62, fineWeight);
+    let macroHrW = macroW * mix(0.88, 0.48, fineWeight);
+    nXy += (mN * 2.0 - 1.0) * macroNormW;
+    hDelta += (mHr.r - meanH) * macroHrW;
+    rDelta += (mHr.g - meanR) * macroHrW;
   }
-  let visFade = max(fineFade, macroFade * macroBlend * 0.55);
+  let nLen2 = dot(nXy, nXy);
+  if (nLen2 > 0.88) {
+    nXy *= sqrt(0.88 / nLen2);
+  }
   var tap: SurfaceTap;
-  tap.normal = surfaceDecodeNormal(nRg, 0.85 * visFade);
-  tap.height = mix(meanH, hr.r, visFade);
-  tap.roughness = mix(meanR, hr.g, visFade);
+  tap.normal = vec3<f32>(nXy.x, nXy.y, sqrt(max(0.04, 1.0 - dot(nXy, nXy))));
+  tap.height = clamp(meanH + hDelta, 0.0, 1.0);
+  tap.roughness = clamp(meanR + rDelta, 0.04, 1.0);
   return tap;
+}
+
+fn surfaceHash4(i0: vec2<i32>, i1: vec2<i32>) -> vec4<f32> {
+  let x4 = vec4<u32>(u32(i0.x), u32(i1.x), u32(i0.x), u32(i1.x));
+  let y4 = vec4<u32>(u32(i0.y), u32(i0.y), u32(i1.y), u32(i1.y));
+  var n = x4 * 374761393u + y4 * 668265263u;
+  n = (n ^ (n >> vec4<u32>(13u))) * 1274126177u;
+  n = n ^ (n >> vec4<u32>(16u));
+  return vec4<f32>(n & vec4<u32>(0x00ffffffu)) * (1.0 / 16777216.0);
+}
+
+// Periodic C2 value noise returning (value in [0, 1], dVal/dx, dVal/dy) wrapped cleanly on periodMask.
+fn surfaceNoiseGrad(p: vec2<f32>, periodMask: i32) -> vec3<f32> {
+  let fl = floor(p);
+  let f = p - fl;
+  let i0 = vec2<i32>(i32(fl.x) & periodMask, i32(fl.y) & periodMask);
+  let i1 = vec2<i32>((i0.x + 1) & periodMask, (i0.y + 1) & periodMask);
+  let h = surfaceHash4(i0, i1);
+  let f2 = f * f;
+  let fm1 = f - 1.0;
+  let u = f2 * f * (f * (f * 6.0 - 15.0) + 10.0);
+  let du = 30.0 * f2 * fm1 * fm1;
+  let k1 = h.y - h.x;
+  let k2 = h.z - h.x;
+  let k3 = h.x - h.y - h.z + h.w;
+  return vec3<f32>(
+    h.x + k1 * u.x + k2 * u.y + k3 * u.x * u.y,
+    (k1 + k3 * u.y) * du.x,
+    (k2 + k3 * u.x) * du.y,
+  );
 }
 
 // Samples one colour-free surface layer using top-down planar on flats and Whiteout triplanar on cliffs.
@@ -454,7 +491,7 @@ fn evaluateTerrainSurfaceGrad(
   let macroFade = 1.0 - surfaceSmooth(surfaceMat.distances.z, surfaceMat.distances.w, d);
   let macroBlend = smoothstep(8.0, 42.0, d);
   // Beyond the detail fade band settle strictly to base area weights and manifest means (no tiling).
-  let detailVis = max(fineFade, macroFade * macroBlend * 0.55);
+  let detailVis = max(fineFade, macroFade * macroBlend * 0.85);
   let triFactor = surfaceTriplanarFactor(macroN.z, surfaceMat.flags.z, surfaceMat.flags.w);
   var triWeights = vec3<f32>(0.0, 0.0, 1.0);
   if (triFactor > 0.004 && detailVis > 0.001) {
@@ -465,6 +502,11 @@ fn evaluateTerrainSurfaceGrad(
   }
   let tintBlend = clamp(surfaceMat.strataColorB.a, 0.0, 1.0);
   let safeBase = max(baseAlbedo, vec3<f32>(0.0));
+  // Preserve warm sandy beaches & coastal sand textures when the active province's flat layer is
+  // moss/soil/ice rather than sand (layer 4) or salt-crust (layer 9).
+  let sandOverride = materialId == 1u && surfaceMat.layerIds.x != 4u && surfaceMat.layerIds.x != 9u;
+  let flatLayerId = select(surfaceMat.layerIds.x, 4u, sandOverride);
+  let flatTintBlend = select(tintBlend, tintBlend * 0.12, sandOverride);
 
   // Include snow coverage in the per-pixel layer cap (<= 2 laptop, <= 4 hero) before sampling,
   // and skip all base layer fetches when snow completely covers the pixel.
@@ -518,12 +560,12 @@ fn evaluateTerrainSurfaceGrad(
     }
 
     if (detailVis <= 0.001) {
-      let col0 = mix(safeBase, surfaceMat.layerTint0.rgb, tintBlend);
+      let col0 = mix(safeBase, surfaceMat.layerTint0.rgb, flatTintBlend);
       let col1 = mix(safeBase, surfaceMat.layerTint1.rgb, tintBlend);
       let col2 = mix(safeBase, surfaceMat.layerTint2.rgb, tintBlend);
       let col3 = mix(safeBase, surfaceMat.layerTint3.rgb, tintBlend);
       albedo = col0 * baseW.x + col1 * baseW.y + col2 * baseW.z + col3 * baseW.w;
-      let r0 = clamp(surfaceMat.layerTint0.a, 0.06, 0.98);
+      let r0 = clamp(select(surfaceMat.layerTint0.a, 0.90, sandOverride), 0.06, 0.98);
       let r1 = clamp(surfaceMat.layerTint1.a, 0.06, 0.98);
       let r2 = clamp(surfaceMat.layerTint2.a, 0.06, 0.98);
       let r3 = clamp(surfaceMat.layerTint3.a, 0.06, 0.98);
@@ -544,7 +586,7 @@ fn evaluateTerrainSurfaceGrad(
         albedo = clamp(albedo * strataMod, vec3<f32>(0.0), vec3<f32>(1.5));
       }
     } else {
-      let s0 = surfaceSampleLayer(surfaceMat.layerIds.x, detailPosM, posDx, posDy, macroN, triWeights, triFactor, fineFade, macroFade, macroBlend, sampleW.x);
+      let s0 = surfaceSampleLayer(flatLayerId, detailPosM, posDx, posDy, macroN, triWeights, triFactor, fineFade, macroFade, macroBlend, sampleW.x);
       let s1 = surfaceSampleLayer(surfaceMat.layerIds.y, detailPosM, posDx, posDy, macroN, triWeights, triFactor, fineFade, macroFade, macroBlend, sampleW.y);
       let s2 = surfaceSampleLayer(surfaceMat.layerIds.z, detailPosM, posDx, posDy, macroN, triWeights, triFactor, fineFade, macroFade, macroBlend, sampleW.z);
       let s3 = surfaceSampleLayer(surfaceMat.layerIds.w, detailPosM, posDx, posDy, macroN, triWeights, triFactor, fineFade, macroFade, macroBlend, sampleW.w);
@@ -556,28 +598,34 @@ fn evaluateTerrainSurfaceGrad(
       );
       let w = mix(baseW, rawW, detailVis);
 
-      let st0 = surfaceMat.layerStats[min(surfaceMat.layerIds.x, 15u)];
+      let st0 = surfaceMat.layerStats[min(flatLayerId, 15u)];
       let st1 = surfaceMat.layerStats[min(surfaceMat.layerIds.y, 15u)];
       let st2 = surfaceMat.layerStats[min(surfaceMat.layerIds.z, 15u)];
       let st3 = surfaceMat.layerStats[min(surfaceMat.layerIds.w, 15u)];
 
-      // Subtle ambient-cavity shading driven strictly by each layer's zero-mean micro-height relief.
-      let c0 = clamp(1.0 + (s0.height - st0.y) * (0.72 * detailVis), 0.68, 1.32);
-      let c1 = clamp(1.0 + (s1.height - st1.y) * (0.72 * detailVis), 0.68, 1.32);
-      let c2 = clamp(1.0 + (s2.height - st2.y) * (0.72 * detailVis), 0.68, 1.32);
-      let c3 = clamp(1.0 + (s3.height - st3.y) * (0.72 * detailVis), 0.68, 1.32);
+      // Tactile ambient-cavity shading driven by each layer's zero-mean micro-height relief.
+      // Scanned rock/scree height maps have stdHeight ~0.09-0.11, so 2.0-2.75x brings crevices into
+      // natural 0.44-1.38 shading contrast under ACES instead of imperceptible +/-3% modulation.
+      let cavFlat = 2.0 * detailVis;
+      let cavRock = 2.75 * detailVis;
+      let c0 = clamp(1.0 + (s0.height - st0.y) * cavFlat, 0.56, 1.32);
+      let c1 = clamp(1.0 + (s1.height - st1.y) * cavRock, 0.46, 1.36);
+      let c2 = clamp(1.0 + (s2.height - st2.y) * cavRock, 0.44, 1.38);
+      let c3 = clamp(1.0 + (s3.height - st3.y) * cavFlat, 0.56, 1.30);
 
-      let col0 = mix(safeBase, surfaceMat.layerTint0.rgb, tintBlend) * c0;
+      let col0 = mix(safeBase, surfaceMat.layerTint0.rgb, flatTintBlend) * c0;
       let col1 = mix(safeBase, surfaceMat.layerTint1.rgb, tintBlend) * c1;
       let col2 = mix(safeBase, surfaceMat.layerTint2.rgb, tintBlend) * c2;
       let col3 = mix(safeBase, surfaceMat.layerTint3.rgb, tintBlend) * c3;
 
       albedo = col0 * w.x + col1 * w.y + col2 * w.z + col3 * w.w;
       // Calibrate each colour-free scanned roughness map around the province slot's target roughness.
-      let r0 = clamp(surfaceMat.layerTint0.a + (s0.roughness - st0.z) * detailVis, 0.06, 0.98);
-      let r1 = clamp(surfaceMat.layerTint1.a + (s1.roughness - st1.z) * detailVis, 0.06, 0.98);
-      let r2 = clamp(surfaceMat.layerTint2.a + (s2.roughness - st2.z) * detailVis, 0.06, 0.98);
-      let r3 = clamp(surfaceMat.layerTint3.a + (s3.roughness - st3.z) * detailVis, 0.06, 0.98);
+      let roughBoost = 2.2 * detailVis;
+      let baseR0 = select(surfaceMat.layerTint0.a, 0.90, sandOverride);
+      let r0 = clamp(baseR0 + (s0.roughness - st0.z) * roughBoost, 0.06, 0.98);
+      let r1 = clamp(surfaceMat.layerTint1.a + (s1.roughness - st1.z) * roughBoost, 0.06, 0.98);
+      let r2 = clamp(surfaceMat.layerTint2.a + (s2.roughness - st2.z) * roughBoost, 0.06, 0.98);
+      let r3 = clamp(surfaceMat.layerTint3.a + (s3.roughness - st3.z) * roughBoost, 0.06, 0.98);
       roughness = r0 * w.x + r1 * w.y + r2 * w.z + r3 * w.w;
       localN = surfaceSafeNormalize(
         s0.normal * w.x + s1.normal * w.y + s2.normal * w.z + s3.normal * w.w,
@@ -598,6 +646,30 @@ fn evaluateTerrainSurfaceGrad(
         );
         albedo = clamp(albedo * strataMod, vec3<f32>(0.0), vec3<f32>(1.5));
       }
+    }
+
+    // Zero-extra-tap analytical macro geological weathering & crag breakup across mid/far ranges
+    // (100 m - 6 km) so mountain massifs and headlands retain crisp rock grain past texture fade.
+    let geoIn = smoothstep(70.0, 260.0, d);
+    let geoOut = 1.0 - smoothstep(3200.0, 8500.0, d);
+    let geoVis = geoIn * geoOut;
+    if (geoVis > 0.005) {
+      let gMid = surfaceNoiseGrad(detailPosM.xy * 0.03125, 127); // ~32 m rock buttresses (4096 m exact wrap)
+      let gFar = surfaceNoiseGrad(
+        vec2<f32>(detailPosM.x * 0.0078125 + detailPosM.z * 0.015625, detailPosM.y * 0.0078125 - detailPosM.z * 0.011),
+        31,
+      ); // ~128 m massif weathering & elevation-coupled fracture bands (4096 m exact wrap)
+      let rockness = clamp(baseW.z + baseW.y * 0.55 + smoothstep(0.06, 0.24, slope) * 0.45, 0.0, 1.0);
+      let tonalDelta = (gMid.x - 0.5) * 0.32 + (gFar.x - 0.5) * 0.40;
+      let tonalAmp = mix(0.45, 1.0, rockness) * geoVis;
+      albedo = clamp(albedo * (1.0 + tonalDelta * tonalAmp), vec3<f32>(0.0), vec3<f32>(1.5));
+      let cragSlope =
+        (gMid.yz * 0.15 + gFar.yz * 0.12) *
+        (mix(0.35, 1.0, rockness) * geoVis * (1.0 - smoothstep(1400.0, 5000.0, d)));
+      localN = surfaceSafeNormalize(
+        vec3<f32>(localN.x - cragSlope.x, localN.y - cragSlope.y, localN.z),
+        macroN,
+      );
     }
   }
 
@@ -677,7 +749,7 @@ fn surfaceSampleFinePlanar(
   let duvDy = dyXY * invTile;
   let nRg = textureSampleGrad(surfaceNormalTex, surfaceSampler, uv, lIdx, duvDx, duvDy).rg;
   let hr = textureSampleGrad(surfaceHrTex, surfaceSampler, uv, lIdx, duvDx, duvDy).rg;
-  let tN = surfaceDecodeNormal(nRg, 0.85 * fineFade);
+  let tN = surfaceDecodeNormal(nRg, 1.35 * fineFade);
   let nZ = vec3<f32>(tN.x + macroN.x, tN.y + macroN.y, abs(tN.z) * macroN.z);
 
   var out: SurfaceTap;

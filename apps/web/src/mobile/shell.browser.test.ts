@@ -175,6 +175,58 @@ describe('mobile shell', () => {
     expect(getComputedStyle(hint as HTMLElement).pointerEvents).toBe('none');
   });
 
+  it('keeps the portrait hint clear of the top-left fullscreen button, top-right Menu button, and .aw-phone-top (#1154)', async () => {
+    fullscreen('refuse');
+    const phone = fakePhone();
+    const uiRoot = document.createElement('div');
+    uiRoot.className = 'aw-ui aw-phone';
+    const menuBtn = document.createElement('button');
+    menuBtn.className = 'aw-menu-btn';
+    menuBtn.textContent = '≡ Menu';
+    Object.assign(menuBtn.style, {
+      position: 'fixed',
+      top: '8px',
+      right: '8px',
+      width: '94px',
+      height: '48px',
+    });
+    const phoneTop = document.createElement('div');
+    phoneTop.className = 'aw-phone-top';
+    Object.assign(phoneTop.style, {
+      position: 'fixed',
+      top: '68px',
+      left: '16px',
+      right: '16px',
+      height: '40px',
+    });
+    uiRoot.append(menuBtn, phoneTop);
+    document.body.append(uiRoot);
+    try {
+      shell = installMobileShell(document, { canvas, win: phone.win, report });
+      startButton()?.click();
+      await shell.start();
+      phone.vv.set(390, 844);
+      const hint = document.querySelector<HTMLElement>('.aw-mobile-hint');
+      const full = document.querySelector<HTMLElement>('.aw-mobile-full');
+      expect(hint?.hidden).toBe(false);
+      expect(full?.hidden).toBe(false);
+      const hintRect = (hint as HTMLElement).getBoundingClientRect();
+      const fullRect = (full as HTMLElement).getBoundingClientRect();
+      const menuRect = menuBtn.getBoundingClientRect();
+      const topRect = phoneTop.getBoundingClientRect();
+      const style = getComputedStyle(hint as HTMLElement);
+      expect(style.whiteSpace).toBe('normal');
+      expect(style.textAlign).toBe('center');
+      // Strictly between .aw-mobile-full (top-left) and .aw-menu-btn (top-right), above .aw-phone-top.
+      expect(hintRect.left).toBeGreaterThanOrEqual(fullRect.right);
+      expect(hintRect.right).toBeLessThanOrEqual(menuRect.left);
+      expect(hintRect.bottom).toBeLessThanOrEqual(topRect.top);
+      expect(hintRect.height).toBeGreaterThan(0);
+    } finally {
+      uiRoot.remove();
+    }
+  });
+
   it('one tap asks for full screen, landscape, sound and a wake lock', async () => {
     const phone = fakePhone();
     const startAudio = vi.fn();
