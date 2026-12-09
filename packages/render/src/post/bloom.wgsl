@@ -34,8 +34,9 @@ fn karisWeight(c: vec3<f32>, baseWeight: f32, strength: f32) -> f32 {
 
 @compute @workgroup_size(8, 8, 1)
 fn csDownFirst(@builtin(global_invocation_id) gid: vec3<u32>) {
-  let dstW = u32(params.dimsAndWeights.x);
-  let dstH = u32(params.dimsAndWeights.y);
+  let outDims = textureDimensions(dstTex);
+  let dstW = min(u32(max(params.dimsAndWeights.x, 0.0)), outDims.x);
+  let dstH = min(u32(max(params.dimsAndWeights.y, 0.0)), outDims.y);
   if (gid.x >= dstW || gid.y >= dstH) {
     return;
   }
@@ -115,8 +116,9 @@ fn csDownFirst(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 @compute @workgroup_size(8, 8, 1)
 fn csDown(@builtin(global_invocation_id) gid: vec3<u32>) {
-  let dstW = u32(params.dimsAndWeights.x);
-  let dstH = u32(params.dimsAndWeights.y);
+  let outDims = textureDimensions(dstTex);
+  let dstW = min(u32(max(params.dimsAndWeights.x, 0.0)), outDims.x);
+  let dstH = min(u32(max(params.dimsAndWeights.y, 0.0)), outDims.y);
   if (gid.x >= dstW || gid.y >= dstH) {
     return;
   }
@@ -129,8 +131,9 @@ fn csDown(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 @compute @workgroup_size(8, 8, 1)
 fn csUp(@builtin(global_invocation_id) gid: vec3<u32>) {
-  let dstW = u32(params.dimsAndWeights.x);
-  let dstH = u32(params.dimsAndWeights.y);
+  let outDims = textureDimensions(dstTex);
+  let dstW = min(u32(max(params.dimsAndWeights.x, 0.0)), outDims.x);
+  let dstH = min(u32(max(params.dimsAndWeights.y, 0.0)), outDims.y);
   if (gid.x >= dstW || gid.y >= dstH) {
     return;
   }
@@ -141,7 +144,12 @@ fn csUp(@builtin(global_invocation_id) gid: vec3<u32>) {
   blurred += textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x, -t.y), 0.0).rgb;
   blurred += textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(-t.x, t.y), 0.0).rgb;
   blurred += textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x, t.y), 0.0).rgb;
-  let base = textureLoad(baseTex, vec2<i32>(gid.xy), 0).rgb;
+  let baseDims = vec2<i32>(textureDimensions(baseTex, 0));
+  var base = vec3<f32>(0.0);
+  if (baseDims.x > 0 && baseDims.y > 0) {
+    let baseCoord = clamp(vec2<i32>(gid.xy), vec2<i32>(0), baseDims - vec2<i32>(1));
+    base = textureLoad(baseTex, baseCoord, 0).rgb;
+  }
   let outCol = mix(base, blurred * 0.25, params.dimsAndWeights.w);
   textureStore(dstTex, vec2<i32>(gid.xy), vec4<f32>(outCol, 1.0));
 }

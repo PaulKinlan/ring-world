@@ -348,8 +348,16 @@ export class PostPass implements FrameHookPass {
     if (!outView || !outTex || !outFormat) return;
     const hasResolved = ctx.resolvedHistory === true && ctx.targets?.historyWrite !== undefined;
     const sourceView = hasResolved ? (ctx.targets?.historyWrite ?? ctx.colorView) : ctx.colorView;
-    const sourceWidth = hasResolved ? (ctx.targets?.outputWidth ?? ctx.width) : ctx.width;
-    const sourceHeight = hasResolved ? (ctx.targets?.outputHeight ?? ctx.height) : ctx.height;
+    const targetOutW = ctx.targets?.outputWidth;
+    const targetOutH = ctx.targets?.outputHeight;
+    const sourceWidth =
+      hasResolved && targetOutW !== undefined && Number.isFinite(targetOutW) && targetOutW >= 1
+        ? targetOutW
+        : ctx.width;
+    const sourceHeight =
+      hasResolved && targetOutH !== undefined && Number.isFinite(targetOutH) && targetOutH >= 1
+        ? targetOutH
+        : ctx.height;
     const so = this.#standaloneOpts;
     so.encoder = ctx.encoder;
     so.frameUniforms = ctx.frameUniforms;

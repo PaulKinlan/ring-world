@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   BLOOM_LEVELS,
+  BLOOM_WGSL,
   bloomUpsampleWeight,
   computeBloomMips,
   computePyramidSizes,
@@ -131,5 +132,12 @@ describe('dual-filter bloom mip pyramid', () => {
     expect(small.quarterMode).toBe(false);
     expect(small.sizes).toHaveLength(BLOOM_LEVELS);
     expect(small.sizes[0]).toEqual({ width: 32, height: 32 });
+  });
+
+  it('clamps compute dstTex and baseTex bounds in bloom.wgsl (#1671)', () => {
+    expect(BLOOM_WGSL.match(/textureDimensions\(dstTex\)/g)).toHaveLength(3);
+    expect(BLOOM_WGSL).toContain('min(u32(max(params.dimsAndWeights.x, 0.0)), outDims.x)');
+    expect(BLOOM_WGSL).toContain('let baseDims = vec2<i32>(textureDimensions(baseTex, 0));');
+    expect(BLOOM_WGSL).toContain('if (baseDims.x > 0 && baseDims.y > 0)');
   });
 });

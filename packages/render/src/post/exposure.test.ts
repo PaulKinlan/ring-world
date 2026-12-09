@@ -8,6 +8,7 @@ import {
   computeHistogramTarget,
   DEFAULT_EXPOSURE_CONFIG,
   DEFAULT_MIN_EXPOSURE_LOG2,
+  EXPOSURE_HISTOGRAM_WGSL,
   exposureRangeForRing,
   HISTOGRAM_BINS,
   histogramStrideForQuality,
@@ -320,5 +321,18 @@ describe('exposure adaptation speed (1 s up / 3 s down)', () => {
     expect(Number.isFinite(res.totalCount)).toBe(true);
     expect(Number.isFinite(res.usedCount)).toBe(true);
     expect(res.usedCount).toBeGreaterThan(0);
+  });
+
+  it('clamps sceneTex bounds and positive stride in exposure.wgsl (#1671)', () => {
+    expect(EXPOSURE_HISTOGRAM_WGSL).toContain(
+      'let stride = max(u32(max(params.sampling.z, 1.0)), 1u);',
+    );
+    expect(EXPOSURE_HISTOGRAM_WGSL).toContain('let texDims = textureDimensions(sceneTex, 0);');
+    expect(EXPOSURE_HISTOGRAM_WGSL).toContain(
+      'let width = min(u32(max(params.sampling.x, 0.0)), texDims.x);',
+    );
+    expect(EXPOSURE_HISTOGRAM_WGSL).toContain(
+      'let height = min(u32(max(params.sampling.y, 0.0)), texDims.y);',
+    );
   });
 });

@@ -58,7 +58,7 @@ fn csHistogram(
   if (li < HISTOGRAM_BINS) {
     atomicStore(&localHist[li], 0u);
   }
-  let stride = max(u32(params.sampling.z), 1u);
+  let stride = max(u32(max(params.sampling.z, 1.0)), 1u);
   if (li == 0u) {
     var checkStar = 0u;
     var sunDirNorm = vec3<f32>(0.0);
@@ -92,8 +92,9 @@ fn csHistogram(
   }
   workgroupBarrier();
 
-  let width = u32(params.sampling.x);
-  let height = u32(params.sampling.y);
+  let texDims = textureDimensions(sceneTex, 0);
+  let width = min(u32(max(params.sampling.x, 0.0)), texDims.x);
+  let height = min(u32(max(params.sampling.y, 0.0)), texDims.y);
   let px = gid.xy * stride;
 
   if (px.x < width && px.y < height) {
