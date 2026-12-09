@@ -7,7 +7,7 @@ import type { RenderPass, RingKey, RingPos, RingSpec, WorkerScope } from '@arcwa
 import { obs } from '@arcward/obs';
 import type { RenderWorkerHooks } from '@arcward/render';
 import { ringKey } from '@arcward/ringspec';
-import type { MarkingPigmentId, Vec3 } from '@arcward/sim';
+import type { MarkingPigmentId, MarkingStampId, Vec3 } from '@arcward/sim';
 
 /** Projected decal payload forwarded into `WorldMarkingsPass.setMarkings(...)`. */
 export interface WorldMarkingRenderItem {
@@ -16,7 +16,7 @@ export interface WorldMarkingRenderItem {
   readonly normal: Vec3;
   readonly tangent: Vec3;
   readonly radiusM: number;
-  readonly stampIndex: number;
+  readonly stampId: MarkingStampId;
   readonly pigment: MarkingPigmentId;
   readonly weathering: number;
   readonly sheltered?: boolean;

@@ -15,7 +15,7 @@ function makeItem(id: string): WorldMarkingRenderItem {
     normal: [0, 0, 1],
     tangent: [1, 0, 0],
     radiusM: 0.6,
-    stampIndex: 0,
+    stampId: 'handprint',
     pigment: 'ochre',
     weathering: 0.1,
     sheltered: false,

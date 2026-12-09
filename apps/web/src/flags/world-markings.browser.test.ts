@@ -242,7 +242,7 @@ describe('flags/world-markings end-to-end (Chromium)', () => {
     expect(renderBatches.at(-1)).toHaveLength(1);
     expect(renderBatches.at(-1)?.[0]).toMatchObject({
       pos: hitPos,
-      stampIndex: 15,
+      stampId: 'glyph-star',
       pigment: 'spore-ink',
       sheltered: true,
     });
