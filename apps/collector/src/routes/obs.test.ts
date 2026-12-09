@@ -1,6 +1,14 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import type { Env } from '../env.ts';
 import { batch } from '../test/samples.ts';
-import { analyticsIndex, planBatch } from './obs.ts';
+import {
+  analyticsIndex,
+  gpuClass,
+  handleObs,
+  insertStatement,
+  planBatch,
+  ringClass,
+} from './obs.ts';
 
 const records = batch([
   { k: 'span', n: 'frame', th: 'render', t0: 1, d: 2 },
@@ -116,5 +124,58 @@ describe('planBatch privacy and limits', () => {
     expect(await analyticsIndex('frame')).toBe('frame');
     const long = await analyticsIndex('é'.repeat(60));
     expect(new TextEncoder().encode(long).byteLength).toBeLessThanOrEqual(96);
+    expect(await analyticsIndex(null as never)).toBe('');
+    expect(gpuClass(null as never)).toBe('unknown');
+    expect(ringClass(null as never)).toBe('');
+  });
+
+  it('isolates source-map resolver & Analytics Engine throws and whitelists SQL identifiers in insertStatement', async () => {
+    const throwingStore = {
+      async get() {
+        throw new Error('assets exploded');
+      },
+    };
+    const plan = await planBatch(
+      batch([{ k: 'error', th: 'sim', t: 1, msg: 'boom', stack: 'at f (/assets/a.js:1:2)' }]),
+      'dev',
+      100,
+      throwingStore,
+    );
+    expect(plan.rows).toHaveLength(1);
+    expect(plan.rows[0]?.table).toBe('errors');
+    expect(plan.rows[0]?.values.resolved_stack).toBeNull();
+
+    const fakeDb = {
+      prepare: vi.fn(() => ({ bind: vi.fn(() => ({})) })),
+    } as unknown as D1Database;
+    expect(() =>
+      insertStatement(fakeDb, { table: 'errors; DROP TABLE errors' as never, values: { id: '1' } }),
+    ).toThrow(RangeError);
+    expect(() => insertStatement(fakeDb, { table: 'events', values: { 'id; DROP': '1' } })).toThrow(
+      RangeError,
+    );
+    expect(() => insertStatement(fakeDb, { table: 'events', values: {} })).toThrow(RangeError);
+
+    // Throwing Analytics Engine writeDataPoint must not fail an otherwise valid /_/obs batch.
+    const env = {
+      ENV: 'prod',
+      ISOLATION_MODE: 'enforce',
+      OBS_DB: {
+        prepare: vi.fn(() => ({ bind: vi.fn(() => ({})) })),
+        batch: vi.fn(async () => []),
+      } as unknown as D1Database,
+      OBS_AE: {
+        writeDataPoint: vi.fn(() => {
+          throw new Error('ae down');
+        }),
+      } as unknown as AnalyticsEngineDataset,
+    } as Env;
+    const req = new Request('https://arcward.test/_/obs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(batch([{ k: 'count', n: 'c1', th: 'main', t: 1, v: 3 }])),
+    });
+    const res = await handleObs(req, env);
+    expect(res.status).toBe(204);
   });
 });

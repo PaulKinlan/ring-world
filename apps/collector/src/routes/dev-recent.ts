@@ -54,23 +54,29 @@ export async function handleDevRecent(env: Env): Promise<Response> {
 </style>
 <h1>Recent telemetry (dev)</h1>
 <p>Newest first, ${LIMIT} per section. Slow means over ${SLOW_MS} ms. Reload to refresh.</p>
-${section('Errors', errors.results, ['last_seen', 'count', 'thread', 'message', 'stack', 'build'])}
-${section('Crashes', crashes.results, ['received_at', 'url', 'user_agent_class', 'body_json'])}
-${section('Other browser reports', reports.results, ['received_at', 'type', 'url', 'body_json'])}
-${section('Slow frames (histograms)', hists.results, ['received_at', 'thread', 'name', 'count', 'p50', 'p95', 'p99', 'max'])}
-${section('Slow spans', spans.results, ['received_at', 'thread', 'name', 'dur'])}`;
+${section('Errors', errors?.results ?? [], ['last_seen', 'count', 'thread', 'message', 'stack', 'build'])}
+${section('Crashes', crashes?.results ?? [], ['received_at', 'url', 'user_agent_class', 'body_json'])}
+${section('Other browser reports', reports?.results ?? [], ['received_at', 'type', 'url', 'body_json'])}
+${section('Slow frames (histograms)', hists?.results ?? [], ['received_at', 'thread', 'name', 'count', 'p50', 'p95', 'p99', 'max'])}
+${section('Slow spans', spans?.results ?? [], ['received_at', 'thread', 'name', 'dur'])}`;
   return new Response(html, {
     headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' },
   });
 }
 
 function section(title: string, rows: Record<string, unknown>[], cols: string[]): string {
-  if (rows.length === 0) return `<h2>${esc(title)}</h2><p>None.</p>`;
+  const list = Array.isArray(rows)
+    ? rows.filter((r): r is Record<string, unknown> => r != null && typeof r === 'object')
+    : [];
+  if (list.length === 0) return `<h2>${esc(title)}</h2><p>None.</p>`;
   const head = cols.map((c) => `<th>${esc(c)}</th>`).join('');
-  const body = rows
-    .map((r) => `<tr>${cols.map((c) => `<td>${cell(c, r[c], r)}</td>`).join('')}</tr>`)
+  const body = list
+    .map(
+      (r) =>
+        `<tr>${cols.map((c) => `<td>${cell(c, Object.hasOwn(r, c) ? r[c] : undefined, r)}</td>`).join('')}</tr>`,
+    )
     .join('\n');
-  return `<h2>${esc(title)} (${rows.length})</h2><table><tr>${head}</tr>\n${body}</table>`;
+  return `<h2>${esc(title)} (${list.length})</h2><table><tr>${head}</tr>\n${body}</table>`;
 }
 
 function stackCell(r: Record<string, unknown>): string {
@@ -101,5 +107,5 @@ function cell(col: string, v: unknown, row: Record<string, unknown>): string {
 }
 
 function esc(s: string): string {
-  return s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+  return String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 }

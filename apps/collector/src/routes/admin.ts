@@ -15,7 +15,10 @@ import { adminPage } from './admin-page.ts';
 export const ADMIN_PREFIX = '/admin';
 
 export function isAdminPath(pathname: string): boolean {
-  return pathname === ADMIN_PREFIX || pathname.startsWith(`${ADMIN_PREFIX}/`);
+  return (
+    typeof pathname === 'string' &&
+    (pathname === ADMIN_PREFIX || pathname.startsWith(`${ADMIN_PREFIX}/`))
+  );
 }
 
 /** Who is asking, or undefined when the admin must look absent. */
@@ -24,6 +27,7 @@ export async function adminIdentity(
   env: Env,
   verify: typeof verifyAccessJwt = verifyAccessJwt,
 ): Promise<AccessIdentity | undefined> {
+  if (!request || !env) return undefined;
   if (env.ENV === 'dev') return { email: 'local dev', serviceToken: '', sub: 'dev' };
   if (!env.ACCESS_TEAM_DOMAIN || !env.ACCESS_AUD) return undefined;
   const token = request.headers.get(ACCESS_JWT_HEADER);

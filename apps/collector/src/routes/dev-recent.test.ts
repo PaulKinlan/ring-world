@@ -3,6 +3,7 @@ import { join, resolve } from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import type { Env } from '../env.ts';
+import { adminIdentity, isAdminPath } from './admin.ts';
 import { BadRequest, handleAdminApi, parseQuery, parseTime } from './admin-api.ts';
 import { adminPage } from './admin-page.ts';
 import { handleDevRecent } from './dev-recent.ts';
@@ -130,5 +131,40 @@ describe('resolved_stack display in dev-recent and admin (#249)', () => {
     expect(() => parseQuery(new URLSearchParams('offset=1e30'), 1_700_000_000_000)).toThrow(
       BadRequest,
     );
+    expect(() => parseTime(null as never, 1_700_000_000_000)).toThrow(BadRequest);
+    expect(() => parseTime('10m', Number.NaN)).toThrow(BadRequest);
+    expect(parseQuery(null as never, 1_700_000_000_000).limit).toBe(100);
+    expect(isAdminPath(null as never)).toBe(false);
+    expect(isAdminPath('/admin/api')).toBe(true);
+  });
+
+  it('excludes non-numeric and infinite loaf ms before LIMIT in /admin/api/slow and guards adminIdentity', async () => {
+    expect(await adminIdentity(null as never, null as never)).toBeUndefined();
+    const { db, d1 } = makeD1();
+    const d1WithBatch = Object.assign(d1, {
+      async batch(stmts: Array<{ all: () => Promise<{ results: unknown[] }> }>) {
+        return Promise.all(stmts.map((s) => s.all()));
+      },
+    });
+    const insertEv = db.prepare(
+      'INSERT INTO events (id, received_at, session, thread, name, t, data_json, build) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    );
+    insertEv.run('ev-str', 3000, 's1', 'main', 'loaf', 3000, '{"ms": "huge"}', 'b1');
+    insertEv.run('ev-inf', 2900, 's1', 'main', 'loaf', 2900, '{"ms": 1e999}', 'b1');
+    insertEv.run('ev-ok', 2000, 's1', 'main', 'loaf', 2000, '{"ms": 80, "start": 1e999}', 'b1');
+
+    const env = { OBS_DB: d1WithBatch, ENV: 'dev' } as unknown as Env;
+    const res = await handleAdminApi(
+      new Request('https://arcward.app/admin/api/slow?limit=1&budget=16.6&since=all'),
+      env,
+      10_000,
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      frames: Array<{ id: string; ms: number; approx: boolean; t0: number }>;
+    };
+    expect(body.frames.map((f) => f.id)).toEqual(['ev-ok']);
+    expect(body.frames[0]).toMatchObject({ id: 'ev-ok', ms: 80, approx: true, t0: 1920 });
+    db.close();
   });
 });
