@@ -7,6 +7,7 @@ import {
   type RingPos,
   type RingSpec,
   type SurveyResult,
+  TILE_BASE_M,
   type Water,
 } from '@arcward/core';
 import { inspectArtificialAxisRay } from '@arcward/light';
@@ -35,8 +36,22 @@ export const GROUND_SURVEY_MIN_M = 2_000;
  * Capped to 1% of the ring radius (and at most 50 km) so rays on small/bishop rings hand
  * off to the curved cylinder intersection once ring curvature becomes significant.
  */
+function safeAbsSOnRing(pos: RingPos, circumferenceM: number): number {
+  const raw = absS(pos);
+  if (Number.isFinite(raw)) return raw;
+  const tiles = circumferenceM / TILE_BASE_M;
+  if (!Number.isFinite(tiles) || tiles <= 0) return 0;
+  const wrapped = floorMod(
+    floorMod(pos.ts0, tiles) * TILE_BASE_M + floorMod(pos.s, circumferenceM),
+    circumferenceM,
+  );
+  return Number.isFinite(wrapped) ? wrapped : 0;
+}
+
 export function groundSurveyRangeM(spec: RingSpec): number {
-  if (!Number.isFinite(spec.radiusM) || spec.radiusM <= 0) return GROUND_SURVEY_MIN_M;
+  if (!spec || typeof spec !== 'object' || !Number.isFinite(spec.radiusM) || spec.radiusM <= 0) {
+    return GROUND_SURVEY_MIN_M;
+  }
   return Math.max(GROUND_SURVEY_MIN_M, Math.min(GROUND_SURVEY_MAX_M, spec.radiusM * 0.01));
 }
 
@@ -93,6 +108,9 @@ export function surveyViewWithHit(
   volumeStore?: VolumeStore | null,
   artificial?: SurveyArtificialOptions | null,
 ): SurveyQueryOutput {
+  if (!ctx || typeof ctx !== 'object' || !ctx.spec || !view || typeof view !== 'object') {
+    return { result: { kind: 'sky' } };
+  }
   const { spec } = ctx;
   if (
     !isFiniteRingPos(view.pos) ||
@@ -124,49 +142,60 @@ export function surveyViewWithHit(
             ctx.spec.circumferenceM,
           )
         : view.pos;
-    const groundHit =
-      volumeStore && volumeStore.editedChunkCount > 0
-        ? raycastVolume(ctx, volumeStore, startPos, dir, tEnd - tStart)
-        : raycastGround(ctx, startPos, dir, tEnd - tStart);
-    const hitGround =
-      groundHit.hit &&
-      Number.isFinite(groundHit.distM) &&
-      isFiniteRingPos(groundHit.pos) &&
-      Math.abs(groundHit.pos.u) <= halfW + 1e-6;
-    const groundDistM = hitGround ? tStart + groundHit.distM : tEnd;
-    // Water is found on its own along the ray, so water in front of a dry far bank, or
-    // over a bed beyond the survey range, is still seen.
-    const wet = water ? firstWaterOnRay(ctx.spec, view.pos, dir, tStart, groundDistM, water) : null;
-    if (wet && isFiniteRingPos(wet.pos) && Number.isFinite(wet.t)) {
-      return {
-        result: {
+    if (isFiniteRingPos(startPos)) {
+      const groundHit =
+        volumeStore && volumeStore.editedChunkCount > 0
+          ? raycastVolume(ctx, volumeStore, startPos, dir, tEnd - tStart)
+          : raycastGround(ctx, startPos, dir, tEnd - tStart);
+      const hitGround =
+        groundHit.hit &&
+        Number.isFinite(groundHit.distM) &&
+        isFiniteRingPos(groundHit.pos) &&
+        Math.abs(groundHit.pos.u) <= halfW + 1e-6;
+      const groundDistM = hitGround ? tStart + groundHit.distM : tEnd;
+      // Water is found on its own along the ray, so water in front of a dry far bank, or
+      // over a bed beyond the survey range, is still seen.
+      const wet = water
+        ? firstWaterOnRay(ctx.spec, view.pos, dir, tStart, groundDistM, water)
+        : null;
+      if (wet && isFiniteRingPos(wet.pos) && Number.isFinite(wet.t)) {
+        return {
+          result: {
+            kind: 'ground',
+            sector: sectorNameAt(ctx.spec, safeAbsSOnRing(wet.pos, spec.circumferenceM), wet.pos.u),
+            material: ctx.materialIds.water,
+            distanceM: wet.t,
+            water: { kind: wet.kind, depthM: wet.depthM },
+          },
+          hitPos: wet.pos,
+          hitDistM: wet.t,
+        };
+      }
+      if (hitGround) {
+        const result: SurveyResult = {
           kind: 'ground',
-          sector: sectorNameAt(ctx.spec, absS(wet.pos), wet.pos.u),
-          material: ctx.materialIds.water,
-          distanceM: wet.t,
-          water: { kind: wet.kind, depthM: wet.depthM },
-        },
-        hitPos: wet.pos,
-        hitDistM: wet.t,
-      };
-    }
-    if (hitGround) {
-      const result: SurveyResult = {
-        kind: 'ground',
-        sector: sectorNameAt(ctx.spec, absS(groundHit.pos), groundHit.pos.u),
-        material: groundHit.material,
-        distanceM: groundDistM,
-      };
-      // Water too thin for the march to catch: report it where the ray lands.
-      const atHit = water ? surfaceWater(water, groundHit.pos) : null;
-      if (atHit) result.water = { kind: atHit.kind, depthM: atHit.depthM };
-      return { result, hitPos: groundHit.pos, hitDistM: groundDistM };
+          sector: sectorNameAt(
+            ctx.spec,
+            safeAbsSOnRing(groundHit.pos, spec.circumferenceM),
+            groundHit.pos.u,
+          ),
+          material: groundHit.material,
+          distanceM: groundDistM,
+        };
+        // Water too thin for the march to catch: report it where the ray lands.
+        const atHit = water ? surfaceWater(water, groundHit.pos) : null;
+        if (atHit) result.water = { kind: atHit.kind, depthM: atHit.depthM };
+        return { result, hitPos: groundHit.pos, hitDistM: groundDistM };
+      }
     }
   }
 
   const archHit = intersectRingArch(ctx.spec, view.pos, dir);
   if (ctx.spec.light.kind === 'artificial' && ctx.spec.circumferenceM > 0) {
-    const sNorm = floorMod(absS(view.pos) / ctx.spec.circumferenceM, 1);
+    const sNorm = floorMod(
+      safeAbsSOnRing(view.pos, ctx.spec.circumferenceM) / ctx.spec.circumferenceM,
+      1,
+    );
     const safeTimeS =
       artificial?.timeS !== undefined && Number.isFinite(artificial.timeS) ? artificial.timeS : 0;
     const safeRepairedMask =
@@ -249,6 +278,8 @@ function surfaceWater(
 ): { kind: SurveyWater['kind']; surfaceM: number; depthM: number } | null {
   const w = water.waterAt(p.ts0, p.s, p.u);
   if (
+    !w ||
+    typeof w !== 'object' ||
     w.kind === 'none' ||
     w.kind === 'groundwater' ||
     !Number.isFinite(w.depthM) ||
