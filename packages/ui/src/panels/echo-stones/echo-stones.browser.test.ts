@@ -328,6 +328,19 @@ describe('ui/panels/echo-stones (Chromium)', () => {
       ).color;
       expect(contrastRatio(titleFg, dlgBg)).toBeGreaterThanOrEqual(4.5);
 
+      // Regression (#1294): primary CTAs keep accent styling over base `.aw-ui button` specificity.
+      const playBtn = root.querySelector<HTMLButtonElement>('.aw-echo-play-btn');
+      const submitBtn = dialog?.querySelector<HTMLButtonElement>('.aw-echo-submit');
+      expect(playBtn).not.toBeNull();
+      expect(submitBtn).not.toBeNull();
+      const playStyle = getComputedStyle(playBtn as HTMLElement);
+      const submitStyle = getComputedStyle(submitBtn as HTMLElement);
+      expect(playStyle.borderTopColor).toBe('rgb(255, 200, 114)');
+      expect(playStyle.backgroundColor).toBe('rgba(255, 200, 114, 0.24)');
+      expect(submitStyle.borderTopColor).toBe('rgb(255, 200, 114)');
+      expect(submitStyle.backgroundColor).toBe('rgba(255, 200, 114, 0.24)');
+      expect(submitStyle.minHeight).toBe('36px');
+
       // Select brass + wonder, preview tone, adjust phrase wheel, place, remove nearest
       dialog?.querySelector<HTMLButtonElement>('button[data-timbre="brass"]')?.click();
       dialog?.querySelector<HTMLButtonElement>('button[data-cadence="wonder"]')?.click();

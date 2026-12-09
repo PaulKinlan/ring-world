@@ -300,6 +300,28 @@ describe('ui/panels/presence (Chromium)', () => {
     beaconBtn?.click();
     const card = root.querySelector<HTMLElement>('.aw-presence-card');
     expect(card?.hidden).toBe(false);
+    // Regression (#1294): `.aw-ui button.aw-presence-jump` preserves accent CTA and `[hidden]` rules.
+    const jumpBtn = card?.querySelector<HTMLButtonElement>('.aw-presence-jump');
+    expect(jumpBtn).not.toBeNull();
+    expect(jumpBtn?.hidden).toBe(false);
+    const jumpStyle = getComputedStyle(jumpBtn as HTMLElement);
+    expect(jumpStyle.borderTopColor).toBe('rgb(255, 200, 114)');
+    expect(jumpStyle.backgroundColor).toBe('rgba(255, 200, 114, 0.24)');
+    dispatchPresence({
+      active: true,
+      overlayVisible: true,
+      visibility: 'stealth',
+      filter: 'all',
+      totalExplorers: 5,
+      beacons: [
+        makeBeacon('arch:tavu-mirel', {
+          repPos: { ts0: archTile, s: 0, u: 0, h: 0 },
+          canJump: false,
+        }),
+      ],
+    });
+    expect(jumpBtn?.hidden).toBe(true);
+    expect(getComputedStyle(jumpBtn as HTMLElement).display).toBe('none');
     document.dispatchEvent(
       new KeyboardEvent('keydown', { code: 'Escape', bubbles: true, cancelable: true }),
     );

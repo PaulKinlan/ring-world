@@ -101,7 +101,7 @@ html.aw-clean .aw-presence-layer {
   flex-wrap: wrap;
   gap: 0.32em;
 }
-.aw-presence-chip {
+.aw-ui button.aw-presence-chip {
   min-height: 28px;
   padding: 0.22em 0.56em;
   font-size: 0.82em;
@@ -111,7 +111,7 @@ html.aw-clean .aw-presence-layer {
   color: var(--aw-text);
   cursor: pointer;
 }
-.aw-presence-chip[aria-pressed="true"] {
+.aw-ui button.aw-presence-chip[aria-pressed="true"] {
   background: var(--aw-accent-bg);
   border-color: var(--aw-accent);
   font-weight: 650;
@@ -215,7 +215,7 @@ html.aw-clean .aw-presence-layer {
   align-items: center;
   gap: 0.4em;
 }
-.aw-presence-jump {
+.aw-ui button.aw-presence-jump {
   min-height: 28px;
   padding: 0.22em 0.62em;
   font-size: 0.82em;
@@ -224,7 +224,7 @@ html.aw-clean .aw-presence-layer {
   background: var(--aw-accent-bg);
   color: var(--aw-text);
 }
-.aw-presence-jump[hidden] { display: none; }
+.aw-ui button.aw-presence-jump[hidden] { display: none; }
 @media (prefers-reduced-motion: reduce) {
   .aw-presence-glint,
   .aw-presence-beacon {
@@ -237,6 +237,17 @@ html.aw-clean .aw-presence-layer {
   .aw-presence-card {
     background: Canvas;
     color: CanvasText;
+    border-color: Highlight;
+  }
+  .aw-ui button.aw-presence-chip,
+  .aw-ui button.aw-presence-jump {
+    background: ButtonFace;
+    color: ButtonText;
+    border-color: ButtonText;
+  }
+  .aw-ui button.aw-presence-chip[aria-pressed="true"] {
+    background: Highlight;
+    color: HighlightText;
     border-color: Highlight;
   }
   .aw-presence-glint {
