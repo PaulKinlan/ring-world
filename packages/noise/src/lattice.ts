@@ -147,6 +147,7 @@ function gradientKernel(seed32: number, x: number, y: number, px: number, py: nu
 
 /** Value noise in [-1, 1], quintic fade. Coordinates in lattice cells. */
 export function value2(seed32: number, x: number, y: number, p: Periodic2): number {
+  if (!p || typeof p !== 'object') throw new RangeError('value2: invalid Periodic2');
   const px = p.periodX;
   const py = p.periodY;
   return valueKernel(seed32, wrap(x, px), wrap(y, py), px, py);
@@ -154,6 +155,7 @@ export function value2(seed32: number, x: number, y: number, p: Periodic2): numb
 
 /** Gradient noise in [-1, 1], quintic fade, 0 at every lattice point. Coordinates in lattice cells. */
 export function gradient2(seed32: number, x: number, y: number, p: Periodic2): number {
+  if (!p || typeof p !== 'object') throw new RangeError('gradient2: invalid Periodic2');
   const px = p.periodX;
   const py = p.periodY;
   return gradientKernel(seed32, wrap(x, px), wrap(y, py), px, py);
@@ -171,7 +173,10 @@ export function gradient2d(
   p: Periodic2,
   out: Float64Array,
 ): void {
-  if (out.length < 3) throw new RangeError('gradient2d: out must have length >= 3');
+  if (!out || typeof out.length !== 'number' || out.length < 3) {
+    throw new RangeError('gradient2d: out must have length >= 3');
+  }
+  if (!p || typeof p !== 'object') throw new RangeError('gradient2d: invalid Periodic2');
   const px = p.periodX;
   const py = p.periodY;
   x = wrap(x, px);

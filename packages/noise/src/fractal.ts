@@ -91,6 +91,9 @@ function octaveStarts(seed32: number): number {
 }
 
 export function validateOctaves(o: Octaves, start: number, end: number): void {
+  if (!o || typeof o !== 'object') {
+    throw new RangeError('invalid Octaves object');
+  }
   const n = o.octaves;
   if (
     !Number.isInteger(n) ||
@@ -106,8 +109,20 @@ export function validateOctaves(o: Octaves, start: number, end: number): void {
       `invalid octave range [${start}, ${end}) for octaves=${n} (max ${MAX_OCTAVES})`,
     );
   }
-  if (!Number.isFinite(o.gain) || o.gain <= 0) {
-    throw new RangeError(`invalid gain ${o.gain} (must be finite and > 0)`);
+  const gain = o.gain;
+  if (!Number.isFinite(gain) || gain <= 0) {
+    throw new RangeError(`invalid gain ${gain} (must be finite and > 0)`);
+  }
+  if (gain > 1 && n > 1) {
+    let amp = 1;
+    let norm = 0;
+    for (let i = 0; i < n; i++) {
+      norm += amp;
+      amp *= gain;
+    }
+    if (!Number.isFinite(norm)) {
+      throw new RangeError(`invalid gain ${gain} for octaves=${n} (amplitude sum overflows)`);
+    }
   }
   const px = o.firstPeriodX;
   if (px !== 0 && (!Number.isInteger(px) || px < 1)) {
@@ -130,10 +145,10 @@ export function fbm2(
   y: number,
   o: Octaves,
   octaveStart = 0,
-  octaveEnd = o.octaves,
+  octaveEnd?: number,
 ): number {
   const start = octaveStart;
-  const end = octaveEnd;
+  const end = octaveEnd ?? (o && typeof o === 'object' ? o.octaves : Number.NaN);
   validateOctaves(o, start, end);
   let px = o.firstPeriodX;
   let py = o.firstPeriodY;
@@ -211,10 +226,10 @@ export function ridged2(
   y: number,
   o: Octaves,
   octaveStart = 0,
-  octaveEnd = o.octaves,
+  octaveEnd?: number,
 ): number {
   const start = octaveStart;
-  const end = octaveEnd;
+  const end = octaveEnd ?? (o && typeof o === 'object' ? o.octaves : Number.NaN);
   validateOctaves(o, start, end);
   let px = o.firstPeriodX;
   let py = o.firstPeriodY;
@@ -294,7 +309,13 @@ export function warp2(
   strength: number,
   out: Float64Array,
 ): void {
-  if (out.length < 3) throw new RangeError('warp2: out must have length >= 3');
+  if (!out || typeof out.length !== 'number' || out.length < 3) {
+    throw new RangeError('warp2: out must have length >= 3');
+  }
+  validateOctaves(o, 0, o && typeof o === 'object' ? o.octaves : Number.NaN);
+  if (!Number.isFinite(strength)) {
+    throw new RangeError(`warp2: invalid strength ${strength} (must be finite)`);
+  }
   x = wrap(x, o.firstPeriodX);
   y = wrap(y, o.firstPeriodY);
   const wx = x + strength * fbm2(octaveSeed(seed32, WARP_X_TAG), x, y, o);
