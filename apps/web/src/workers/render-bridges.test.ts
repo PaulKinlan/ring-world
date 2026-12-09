@@ -118,5 +118,37 @@ describe('workers/render-bridges import.meta.glob auto-discovery (#1494)', () =>
       {},
     );
     expect(fromNullBase).toEqual({});
+
+    // Array modules / module entries / baseHooks / returned hooks are rejected cleanly.
+    expect(
+      collectRenderWorkerBridgeAttachers(
+        [] as unknown as Parameters<typeof collectRenderWorkerBridgeAttachers>[0],
+      ),
+    ).toEqual([]);
+    expect(
+      collectRenderWorkerBridgeAttachers({
+        '../01-arr/render-bridge.ts': [] as unknown as Readonly<Record<string, unknown>>,
+      }),
+    ).toEqual([]);
+    const arrayEvents: string[] = [];
+    const fromArrayBaseAndRet = composeRenderWorkerBridges(
+      scope,
+      [] as unknown as RenderWorkerHooks,
+      {
+        '../01-arr-ret/render-bridge.ts': {
+          attachRenderBridge: () => [] as unknown as RenderWorkerHooks,
+        },
+        '../02-good/render-bridge.ts': {
+          attachRenderBridge: (_s: unknown, prev: RenderWorkerHooks = {}) => ({
+            ...prev,
+            onInit: () => {
+              arrayEvents.push('good:init');
+            },
+          }),
+        },
+      },
+    );
+    fromArrayBaseAndRet.onInit?.({} as Parameters<NonNullable<RenderWorkerHooks['onInit']>>[0]);
+    expect(arrayEvents).toEqual(['good:init']);
   });
 });

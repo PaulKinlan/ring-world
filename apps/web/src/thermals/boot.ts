@@ -104,24 +104,47 @@ function safeGravityG(spec: RingSpec): number {
   return Number.isFinite(spec.gravityG) && spec.gravityG > 0 ? spec.gravityG : 1;
 }
 
+function safeObsEvent(name: string, detail: Record<string, unknown>): void {
+  try {
+    obs.event(name, detail);
+  } catch {
+    // Isolate telemetry sink errors cleanly from variometer lifecycle.
+  }
+}
+
 /**
- * Guards `KeyL` against open modal dialogs, editable typing controls, modifier/repeat keys,
- * and clean-view mode (`.aw-clean`), matching `docs/tasks/sim-ring-thermals.md`.
+ * Guards `KeyL` against IME composition, open modal dialogs (`dialog[open]` or visible
+ * `[aria-modal="true"]:not([hidden])`), editable typing controls (including Shadow DOM
+ * `composedPath()[0]`), modifier/repeat keys, and clean-view mode (`.aw-clean`), matching
+ * `docs/tasks/sim-ring-thermals.md`.
  */
 export function shouldIgnoreThermalsHotkey(
   e: KeyboardEvent | null | undefined,
   doc: Document | null | undefined,
 ): boolean {
   if (!e || !doc) return true;
-  if (e.defaultPrevented || e.repeat) return true;
+  if (e.defaultPrevented || e.repeat || e.isComposing) return true;
   if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return true;
-  if (isEditableKeyTarget(e.target) || isEditableKeyTarget(doc.activeElement)) return true;
-  if (hasOpenModalDialog(doc)) return true;
+  const rawTarget =
+    typeof e.composedPath === 'function' ? (e.composedPath()[0] ?? undefined) : undefined;
   if (
-    doc.documentElement?.classList?.contains('aw-clean') ||
-    doc.querySelector?.('.aw-ui.aw-clean') !== null
+    isEditableKeyTarget(rawTarget) ||
+    isEditableKeyTarget(e.target) ||
+    isEditableKeyTarget(doc.activeElement)
   ) {
     return true;
+  }
+  if (hasOpenModalDialog(doc)) return true;
+  try {
+    if (typeof doc.querySelector === 'function') {
+      if (doc.querySelector('[aria-modal="true"]:not([hidden])') !== null) return true;
+      if (doc.querySelector('.aw-ui.aw-clean') !== null) return true;
+    }
+    if (doc.documentElement?.classList?.contains('aw-clean')) {
+      return true;
+    }
+  } catch {
+    return false;
   }
   return false;
 }
@@ -255,7 +278,7 @@ export function attachRingThermals(
   const dispatchDetail = (detail: RingThermalsHudDetail): void => {
     lastDetail = detail;
     if (!doc || typeof CustomEvent !== 'function') return;
-    doc.dispatchEvent(new CustomEvent(RING_THERMALS_EVENT, { detail }));
+    safeCall(() => doc.dispatchEvent(new CustomEvent(RING_THERMALS_EVENT, { detail })));
   };
 
   const sampleNow = (): RingThermalsHudDetail | null => {
@@ -296,15 +319,19 @@ export function attachRingThermals(
         safeHorizontalDist(lastColPos, pos, spec.circumferenceM) > tuning.spireRefreshDistM);
     if (needsCols) {
       const ctxForCols = opts.featuresOverride !== undefined ? null : tryEnsureCtx(spec);
-      collectThermalColumns(
-        spec,
-        ctxForCols,
-        samplePos,
-        tuning.spireQueryRadiusM,
-        columns,
-        tuning,
-        opts.featuresOverride,
-      );
+      try {
+        collectThermalColumns(
+          spec,
+          ctxForCols,
+          samplePos,
+          tuning.spireQueryRadiusM,
+          columns,
+          tuning,
+          opts.featuresOverride,
+        );
+      } catch {
+        columns.length = 0;
+      }
       lastColPos.ts0 = pos.ts0;
       lastColPos.s = pos.s;
       lastColPos.u = pos.u;
@@ -388,7 +415,7 @@ export function attachRingThermals(
     if (sampleScratch.dominantSource !== lastSource) {
       lastSource = sampleScratch.dominantSource;
       if (sampleScratch.dominantSource !== 'none') {
-        obs.event('thermals.source.enter', {
+        safeObsEvent('thermals.source.enter', {
           source: sampleScratch.dominantSource,
           phase: sampleScratch.terminatorPhase,
         });
@@ -426,7 +453,7 @@ export function attachRingThermals(
   const setVisible = (next: boolean): void => {
     if (stopped || visible === next) return;
     visible = next;
-    obs.event('thermals.hud.toggle', { visible });
+    safeObsEvent('thermals.hud.toggle', { visible });
     if (lastDetail) {
       dispatchDetail({ ...lastDetail, visible });
     } else {
@@ -457,12 +484,12 @@ export function attachRingThermals(
   };
 
   const offView = app.sim?.on('view', (m) => {
-    if (stopped || !Number.isFinite(m.timeS)) return;
+    if (stopped || !m || typeof m !== 'object' || !Number.isFinite(m.timeS)) return;
     simTimeS = m.timeS;
   });
 
   const offRepairs = app.sim?.on('artificialRepairs', (m) => {
-    if (stopped) return;
+    if (stopped || !m || typeof m !== 'object' || !Number.isFinite(m.repairedMask)) return;
     repairedMask = m.repairedMask >>> 0;
   });
 
@@ -480,7 +507,7 @@ export function attachRingThermals(
   startProgressiveWarm();
   sampleNow();
   const timer = setInterval(() => {
-    sampleNow();
+    if (!stopped) sampleNow();
   }, intervalMs);
 
   return {

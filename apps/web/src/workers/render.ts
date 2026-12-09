@@ -21,7 +21,10 @@ bootstrapSeededWorker(async () => {
   let worker: RenderWorker | null = null;
   const scope = self as unknown as WorkerScope;
   const worldgenHooks = linkWorldgen({
-    getFocusS: () => (worker?.renderer ? absS(worker.renderer.view) : 0),
+    getFocusS: () => {
+      const view = worker?.renderer?.view;
+      return view ? absS(view) : 0;
+    },
   });
   attachCraftLookaheadRenderBridge(scope, worldgenHooks);
   attachOverviewPlantsRenderBridge(scope, worldgenHooks);

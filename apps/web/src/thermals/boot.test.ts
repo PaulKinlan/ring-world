@@ -501,4 +501,114 @@ describe('thermals/boot (Node)', () => {
     expect(() => ctrl.stop()).not.toThrow();
     expect(dispatched.at(-1)?.active).toBe(false);
   });
+
+  it('guards isComposing, Shadow DOM composedPath, aria-modal, throwing querySelector/dispatchEvent, and malformed sim messages', () => {
+    vi.useFakeTimers();
+    const spec = ringSpecFromName('kulnon-berosrus', { ringClass: 'small' }).spec;
+
+    const doc = new FakeEventBus();
+    const asDoc = doc as unknown as Document;
+
+    // IME composing & Shadow DOM composedPath()[0] editable element must suppress KeyL.
+    expect(shouldIgnoreThermalsHotkey(fakeKeyEvent({ isComposing: true }), asDoc)).toBe(true);
+    expect(
+      shouldIgnoreThermalsHotkey(
+        fakeKeyEvent({
+          composedPath: () => [
+            { tagName: 'INPUT', isContentEditable: false } as unknown as EventTarget,
+          ],
+        }),
+        asDoc,
+      ),
+    ).toBe(true);
+
+    // [aria-modal="true"]:not([hidden]) & throwing querySelector handling.
+    const modalDoc = {
+      activeElement: null,
+      documentElement: doc.documentElement,
+      querySelector: (sel: string) =>
+        sel === '[aria-modal="true"]:not([hidden])' ? ({} as Element) : null,
+    } as unknown as Document;
+    expect(shouldIgnoreThermalsHotkey(fakeKeyEvent(), modalDoc)).toBe(true);
+
+    const throwingDoc = {
+      activeElement: null,
+      documentElement: doc.documentElement,
+      querySelector: () => {
+        throw new Error('selector failed');
+      },
+    } as unknown as Document;
+    expect(shouldIgnoreThermalsHotkey(fakeKeyEvent(), throwingDoc)).toBe(false);
+
+    // Throwing dispatchEvent, throwing collectThermalColumns, and malformed sim messages stay isolated.
+    const win = new EventTarget();
+    const listeners = new Map<string, Set<(m: SimToMain) => void>>();
+    const app = {
+      spec,
+      sim: {
+        on: (kind: string, cb: (m: SimToMain) => void) => {
+          let set = listeners.get(kind);
+          if (!set) {
+            set = new Set();
+            listeners.set(kind, set);
+          }
+          set.add(cb);
+          return () => {
+            set?.delete(cb);
+          };
+        },
+      },
+      readLiveView: () => ({
+        tick: 1,
+        pos: { ts0: 2, s: 100, u: 0, h: 60 },
+        look: [0, 0] as [number, number],
+      }),
+      readCurrentView: () => ({
+        pos: { ts0: 2, s: 100, u: 0, h: 60 },
+        look: [0, 0] as [number, number],
+        timeS: 0,
+        mode: 'fly' as const,
+      }),
+      onRingChange: () => () => {},
+    } as unknown as App;
+
+    const flakyDoc = new FakeEventBus();
+    flakyDoc.dispatchEvent = () => {
+      throw new Error('dispatch failed');
+    };
+
+    const throwingSpec = {
+      ...spec,
+      get features(): Feature[] {
+        throw new Error('features getter threw');
+      },
+    };
+
+    const ctrl = attachRingThermals(
+      { ...app, spec: throwingSpec },
+      {
+        doc: flakyDoc as unknown as Document,
+        win: win as unknown as Window,
+        intervalMs: 100,
+      },
+    );
+
+    // Malformed view & repairedMask payloads must not throw.
+    for (const cb of listeners.get('view') ?? []) {
+      expect(() => cb(null as unknown as SimToMain)).not.toThrow();
+      expect(() =>
+        cb({ kind: 'view', tick: Number.NaN, pos: null } as unknown as SimToMain),
+      ).not.toThrow();
+    }
+    for (const cb of listeners.get('repairedMask') ?? []) {
+      expect(() => cb(null as unknown as SimToMain)).not.toThrow();
+      expect(() =>
+        cb({ kind: 'repairedMask', mask: Number.NaN } as unknown as SimToMain),
+      ).not.toThrow();
+    }
+
+    expect(() => ctrl.sampleNow()).not.toThrow();
+    expect(() => ctrl.stop()).not.toThrow();
+    expect(() => vi.advanceTimersByTime(200)).not.toThrow();
+  });
 });

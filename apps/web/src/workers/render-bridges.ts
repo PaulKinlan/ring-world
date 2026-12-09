@@ -29,12 +29,12 @@ const DISCOVERED_BRIDGE_MODULES = import.meta.glob<Record<string, unknown>>(
 export function collectRenderWorkerBridgeAttachers(
   modules: Readonly<Record<string, Readonly<Record<string, unknown>>>> = DISCOVERED_BRIDGE_MODULES,
 ): RenderWorkerBridgeAttach[] {
-  if (!modules || typeof modules !== 'object') return [];
+  if (!modules || typeof modules !== 'object' || Array.isArray(modules)) return [];
   const attachers: RenderWorkerBridgeAttach[] = [];
   const paths = Object.keys(modules).sort();
   for (const path of paths) {
     const mod = modules[path];
-    if (!mod || typeof mod !== 'object') continue;
+    if (!mod || typeof mod !== 'object' || Array.isArray(mod)) continue;
     if (Object.hasOwn(mod, 'attachRenderBridge') && typeof mod.attachRenderBridge === 'function') {
       attachers.push(mod.attachRenderBridge as RenderWorkerBridgeAttach);
       continue;
@@ -61,11 +61,12 @@ export function composeRenderWorkerBridges(
   modules: Readonly<Record<string, Readonly<Record<string, unknown>>>> = DISCOVERED_BRIDGE_MODULES,
 ): RenderWorkerHooks {
   const attachers = collectRenderWorkerBridgeAttachers(modules);
-  let hooks: RenderWorkerHooks = baseHooks && typeof baseHooks === 'object' ? baseHooks : {};
+  let hooks: RenderWorkerHooks =
+    baseHooks && typeof baseHooks === 'object' && !Array.isArray(baseHooks) ? baseHooks : {};
   for (const attach of attachers) {
     try {
       const next = attach(scope, hooks);
-      if (next && typeof next === 'object') {
+      if (next && typeof next === 'object' && !Array.isArray(next)) {
         hooks = next;
       }
     } catch {
