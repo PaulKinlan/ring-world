@@ -140,17 +140,25 @@ fn sampleWeight(distanceOutputPx: vec2<f32>, falloff: f32) -> f32 {
   return exp(-falloff * dot(distanceOutputPx, distanceOutputPx));
 }
 
-// Where the point seen at `uv` (jitter-free, +y down) with reversed-Z `depth` was last
-// frame, if only the camera moved. z is 1 when it was in front of the previous camera.
-fn reprojectFromDepth(uv: vec2<f32>, depth: f32, reproj: mat4x4<f32>) -> vec3<f32> {
-  // invViewProj has this frame's jitter in it, so it wants jittered NDC.
-  let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0) + frame.jitter.xy;
-  let c = reproj * vec4<f32>(ndc, depth, 1.0);
+fn reprojectFromClip(uv: vec2<f32>, c: vec4<f32>) -> vec3<f32> {
   if (c.w <= 0.0) {
     return vec3<f32>(uv, 0.0);
   }
   let n = c.xy / c.w;
   return vec3<f32>(n.x * 0.5 + 0.5, 0.5 - n.y * 0.5, 1.0);
+}
+
+// Where the point seen at `uv` (jitter-free, +y down) with reversed-Z `depth` was last
+// frame, if only the camera moved. z is 1 when it was in front of the previous camera.
+fn reprojectFromDepth(uv: vec2<f32>, depth: f32, reproj: mat4x4<f32>) -> vec3<f32> {
+  // invViewProj has this frame's jitter in it, so it wants jittered NDC.
+  let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0) + frame.jitter.xy;
+  return reprojectFromClip(uv, reproj * vec4<f32>(ndc, depth, 1.0));
+}
+
+fn reprojectFromMatrices(uv: vec2<f32>, depth: f32) -> vec3<f32> {
+  let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0) + frame.jitter.xy;
+  return reprojectFromClip(uv, frame.prevViewProj * (frame.invViewProj * vec4<f32>(ndc, depth, 1.0)));
 }
 
 // Cubic convolution (Keys 1981) from 5 bilinear taps. `c` is the depth of the negative
@@ -229,39 +237,20 @@ fn resolvePrepare(
   texel: vec2<i32>,
   expNow: f32,
   expInvKnee: f32,
-  reproj: mat4x4<f32>,
+  motionIn: vec2<f32>,
+  inFront: bool,
   centre: vec3<f32>,
   m1: vec3<f32>,
   m2: vec3<f32>,
   lo: vec3<f32>,
   hi: vec3<f32>,
-  nearDepth: f32,
-  nearTexel: vec2<i32>,
 ) -> ResolveStep {
   let mean = m1 / 9.0;
   let sigma = sqrt(max(m2 / 9.0 - mean * mean, vec3<f32>(0.0)));
 
-  // 2. How far the nearest surface moved since last frame, in uv. The motion is taken
-  // at that surface's own texel and applied to this pixel: motion varies slowly across
-  // a surface, whereas this pixel's uv with a neighbour's depth would be a point in
-  // mid-air.
-  var motion = vec2<f32>(0.0);
-  var hasMotion = false;
-  if (params.mode.y <= 0.5) {
-    motion = textureLoad(motionTex, nearTexel, 0).xy;
-    hasMotion = abs(motion.x) < MOTION_UNWRITTEN_MIN;
-  }
-  var inFront = true;
-  if (!hasMotion) {
-    // The texel's centre in the jittered image, as a jitter-free uv.
-    let nearUv = (vec2<f32>(nearTexel) + 0.5 - jitterPx) * invInSize;
-    let was = reprojectFromDepth(nearUv, nearDepth, reproj);
-    motion = nearUv - was.xy;
-    inFront = was.z > 0.5;
-  }
-  let prevUv = uv - motion;
+  let prevUv = uv - motionIn;
   let onScreen = inFront && all(prevUv >= vec2<f32>(0.0)) && all(prevUv <= vec2<f32>(1.0));
-  let distPx = length(motion * outSize);
+  let distPx = length(motionIn * outSize);
   // 0 for a still pixel, 1 from a pixel per frame up.
   let moving = clamp(distPx, 0.0, 1.0);
 
@@ -349,14 +338,13 @@ fn resolveFinish(
   expNow: f32,
   invExp: f32,
   expInvKnee: f32,
-  reproj: mat4x4<f32>,
+  motion: vec2<f32>,
+  inFront: bool,
   centre: vec3<f32>,
   m1: vec3<f32>,
   m2: vec3<f32>,
   lo: vec3<f32>,
   hi: vec3<f32>,
-  nearDepth: f32,
-  nearTexel: vec2<i32>,
 ) -> vec4<f32> {
   let step = resolvePrepare(
     outCoord,
@@ -369,14 +357,13 @@ fn resolveFinish(
     texel,
     expNow,
     expInvKnee,
-    reproj,
+    motion,
+    inFront,
     centre,
     m1,
     m2,
     lo,
     hi,
-    nearDepth,
-    nearTexel,
   );
   var soft = centre;
   if (step.needSoft) {
@@ -387,6 +374,24 @@ fn resolveFinish(
     );
   }
   return resolveFinalize(step, centre, soft, invExp);
+}
+
+fn resolveSurfaceMotion(
+  nearTexel: vec2<i32>,
+  nearDepth: f32,
+  jitterPx: vec2<f32>,
+  invInSize: vec2<f32>,
+  reproj: mat4x4<f32>,
+) -> vec3<f32> {
+  if (params.mode.y <= 0.5) {
+    let m = textureLoad(motionTex, nearTexel, 0).xy;
+    if (abs(m.x) < MOTION_UNWRITTEN_MIN) {
+      return vec3<f32>(m, 1.0);
+    }
+  }
+  let nearUv = (vec2<f32>(nearTexel) + 0.5 - jitterPx) * invInSize;
+  let was = reprojectFromDepth(nearUv, nearDepth, reproj);
+  return vec3<f32>(nearUv - was.xy, was.z);
 }
 
 @fragment
@@ -443,6 +448,7 @@ fn fsResolve(v: VsOut) -> @location(0) vec4<f32> {
   if (dD > nearDepth) { nearDepth = dD; nearTexel = pD; }
 
   let reproj = mat4x4<f32>(v.reproj0, v.reproj1, v.reproj2, v.reproj3);
+  let surf = resolveSurfaceMotion(nearTexel, nearDepth, jitterPx, invInSize, reproj);
   return resolveFinish(
     vec2<i32>(v.pos.xy),
     outSize,
@@ -455,14 +461,13 @@ fn fsResolve(v: VsOut) -> @location(0) vec4<f32> {
     expNow,
     invExp,
     expInvKnee,
-    reproj,
+    surf.xy,
+    surf.z > 0.5,
     centre,
     m1,
     m2,
     lo,
     hi,
-    nearDepth,
-    nearTexel,
   );
 }
 
