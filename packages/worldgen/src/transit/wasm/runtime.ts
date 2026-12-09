@@ -119,18 +119,33 @@ function syncLayout(
 ): boolean {
   const cols = layout.cellsS;
   const rows = layout.rowCount;
+  const circ = ctx.spec.circumferenceM;
+  const halfW = ctx.halfWidthM;
   if (
+    !Number.isInteger(rows) ||
     rows <= 0 ||
     rows > MAX_WASM_TRANSIT_ROWS ||
+    !Number.isInteger(cols) ||
     cols <= 0 ||
-    cols * rows > MAX_WASM_TRANSIT_NODES
+    cols * rows > MAX_WASM_TRANSIT_NODES ||
+    !Number.isInteger(layout.crossStride) ||
+    layout.crossStride <= 0 ||
+    !Number.isFinite(circ) ||
+    circ <= 0 ||
+    !Number.isFinite(halfW) ||
+    halfW < 0 ||
+    !Number.isFinite(layout.cellSpanS) ||
+    layout.cellSpanS <= 0 ||
+    !Number.isFinite(layout.brokenRate) ||
+    !Number.isFinite(layout.degradedRate)
   ) {
     return false;
   }
   if (rt.syncedLayout === layout) return true;
 
-  rt.cfgF64[0] = ctx.spec.circumferenceM;
-  rt.cfgF64[1] = ctx.halfWidthM;
+  rt.syncedLayout = null;
+  rt.cfgF64[0] = circ;
+  rt.cfgF64[1] = halfW;
   rt.cfgF64[2] = layout.cellSpanS;
   rt.cfgF64[3] = layout.brokenRate;
   rt.cfgF64[4] = layout.degradedRate;
@@ -150,7 +165,11 @@ function syncLayout(
     rt.rowLineId[r] = layout.rowLineId[r] ?? 0;
   }
 
-  rt.exports.buildAnchors();
+  try {
+    rt.exports.buildAnchors();
+  } catch {
+    return false;
+  }
   rt.syncedLayout = layout;
   return true;
 }
@@ -199,8 +218,25 @@ export function solveTransitRouteWasm(
   if (rt === null || !syncLayout(rt, ctx, layout)) {
     return { status: 'fallback', nodeCount: 0, nodes: emptyI32, lines: emptyI32, states: emptyU8 };
   }
-  const res = rt.exports.solveTransitRoute(startIdx, goalIdx, allowBroken ? 1 : 0);
-  if (res < 0) {
+  const total = layout.cellsS * layout.rowCount;
+  if (
+    !Number.isInteger(startIdx) ||
+    startIdx < 0 ||
+    startIdx >= total ||
+    !Number.isInteger(goalIdx) ||
+    goalIdx < 0 ||
+    goalIdx >= total
+  ) {
+    return { status: 'fallback', nodeCount: 0, nodes: emptyI32, lines: emptyI32, states: emptyU8 };
+  }
+  let res: number;
+  try {
+    res = rt.exports.solveTransitRoute(startIdx, goalIdx, allowBroken ? 1 : 0);
+  } catch {
+    rt.syncedLayout = null;
+    return { status: 'fallback', nodeCount: 0, nodes: emptyI32, lines: emptyI32, states: emptyU8 };
+  }
+  if (res < 0 || res > total) {
     return { status: 'fallback', nodeCount: 0, nodes: emptyI32, lines: emptyI32, states: emptyU8 };
   }
   if (res === 0) {

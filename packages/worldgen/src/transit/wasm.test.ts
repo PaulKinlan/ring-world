@@ -180,4 +180,40 @@ describe('transit WAT/WASM kernel (#1590)', () => {
     expect(astarWasm.normalisedMs).toBeLessThan(25.0);
     expect(ancWasm.normalisedMs).toBeLessThan(5.0);
   });
+
+  it('rejects degenerate layouts, crossStride=0, and OOB/non-integer route indices cleanly without WASM traps (#1843)', () => {
+    const ctx = ctxFor('t-guard', 'small');
+    const layout = getTransitLayout(ctx);
+    const total = layout.cellsS * layout.rowCount;
+    const outS = new Float64Array(total);
+    const outU = new Float64Array(total);
+
+    // crossStride = 0 would trigger integer remainder-by-zero in WASM if not rejected ahead of syncLayout.
+    const zeroStrideLayout = { ...layout, crossStride: 0 };
+    expect(fillAnchorArraysWasm(ctx, zeroStrideLayout, outS, outU)).toBe(false);
+    expect(solveTransitRouteWasm(ctx, zeroStrideLayout, 0, 1, true).status).toBe('fallback');
+
+    // Non-integer cols/rows or degenerate ring circumference/cellSpanS fall back cleanly.
+    expect(fillAnchorArraysWasm(ctx, { ...layout, cellsS: 1.5 }, outS, outU)).toBe(false);
+    expect(fillAnchorArraysWasm(ctx, { ...layout, cellSpanS: 0 }, outS, outU)).toBe(false);
+    expect(
+      fillAnchorArraysWasm(
+        { ...ctx, spec: { ...ctx.spec, circumferenceM: 0 } },
+        layout,
+        outS,
+        outU,
+      ),
+    ).toBe(false);
+
+    // OOB / negative / NaN / fractional startIdx or goalIdx must return fallback without trapping.
+    expect(solveTransitRouteWasm(ctx, layout, -1, 1, true).status).toBe('fallback');
+    expect(solveTransitRouteWasm(ctx, layout, 0, total, true).status).toBe('fallback');
+    expect(solveTransitRouteWasm(ctx, layout, Number.NaN, 1, true).status).toBe('fallback');
+    expect(solveTransitRouteWasm(ctx, layout, 0.5, 1, true).status).toBe('fallback');
+
+    // Valid call afterwards still succeeds via WASM.
+    expect(solveTransitRouteWasm(ctx, layout, 0, Math.min(2, total - 1), true).status).toBe(
+      'found',
+    );
+  });
 });
