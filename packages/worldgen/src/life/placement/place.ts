@@ -13,6 +13,7 @@ import {
 } from '@arcward/core';
 import { hash2, hash3, toUnit } from '@arcward/rng';
 import type { RingContext } from '../../context/ring-context.ts';
+import { createCarveSet, gatherRegion } from '../../water/carve/valley.ts';
 import {
   type CompiledPlantSpecies,
   createTileProvinceBounds,
@@ -26,18 +27,13 @@ import {
   type TileProvinceBounds,
   updateTileProvinceBounds,
 } from './density.ts';
+import { getPlacementNoiseKernel } from './wasm/runtime.ts';
 
 const TWO_PI = 2 * Math.PI;
 const INV_65536 = 1 / 65536;
 const CELL_MARGIN_M = 0.25; // keeps >= 0.5 m spacing across every cell/tile edge (and wrap seam)
 const CELL_JITTER_SPAN_M = PLANT_CELL_SIZE_M - 2 * CELL_MARGIN_M; // 3.5 m
 const MIN_SAME_CELL_DIST_SQ = 0.25; // 0.5 m^2
-
-function clampU(u: number, halfW: number): number {
-  if (u < -halfW) return -halfW;
-  if (u > halfW) return halfW;
-  return u;
-}
 
 const ACCEPT_SALT = 0x517c_c1b7;
 const ATTR2_SALT = 0x9e37_79b9;
@@ -70,6 +66,7 @@ const CELL_COUNT = PLANT_CELLS_PER_TILE * PLANT_CELLS_PER_TILE; // 4,096
 const cellHead = new Int32Array(CELL_COUNT);
 const outBuf = new Float32Array(PLANT_TILE_CAP * PLANT_INSTANCE_FLOATS);
 const preFactorsScratch = new Float64Array(2);
+const tileCarveSet = createCarveSet();
 let cachedTileBounds: TileProvinceBounds | null = null;
 
 function getTileBounds(ctx: RingContext): TileProvinceBounds {
@@ -271,59 +268,69 @@ export function placePlants(ctx: RingContext, key: TileKey): PlantTile {
   const invHalfW = ctx.invHalfWidthM;
   const halfW = ctx.halfWidthM;
 
-  // Compute tight per-species probability bounds from center + 4 corners while retaining
-  // unsampled styles via conservative weight slack so border junctions are never missed.
+  // Compute tight per-species probability bounds from center + 4 corners (or exact single-province
+  // interior via Voronoi triangle inequality so absent species skip all 4,096 cells and Pass 1/2
+  // skip per-sample Voronoi blending).
   const bounds = getTileBounds(ctx);
-  updateTileProvinceBounds(
-    ctx,
-    pctx,
-    baseTs0 + 2,
-    0,
-    clampU(uTileMin + PLANT_TILE_EDGE_M * 0.5, halfW),
-    bounds,
-  );
+  updateTileProvinceBounds(ctx, pctx, baseTs0 + 2, 0, uTileMin + PLANT_TILE_EDGE_M * 0.5, bounds);
+  const singleStyle = bounds.singleStyle;
+  const activeExact = bounds.activeExact;
   const nProv = ctx.provinceStyles.length;
-  const singleHi = baseCellS + PLANT_CELLS_PER_TILE - 1 < 0x1_0000_0000;
+  const kernel = getPlacementNoiseKernel();
+  if (kernel) {
+    kernel.ensureRingSeeds(ctx.builderSeed, ctx.fbmSeed, ctx.ridgedSeed, pctx.coverSeed);
+  }
+  // baseCellS = wrappedTs * 64 is always a multiple of 64, and 2^32 is divisible by 64,
+  // so every cx in [0, 63] shares the exact same high 32-bit word `baseCellHi`.
+  const baseCellHi = Math.floor(baseCellS / 0x1_0000_0000) | 0;
+  const baseCellLo = baseCellS | 0;
+  const placeSeedEff =
+    baseCellHi === 0 ? pctx.placeSeed : (pctx.placeSeed ^ Math.imul(baseCellHi, HI_S_RANK_MUL)) | 0;
 
   ensureScratch(CELL_COUNT * Math.max(1, pctx.treeIndices.length));
   cellHead.fill(-1);
 
-  // Pass 1: collect pre-terrain surviving candidates across active species so coverSeed & clumpSeed
-  // never thrash against terrain heightAt seeds in @arcward/noise's 4-slot seed cache.
+  // Pass 1: collect pre-terrain surviving candidates across active species.
   let preCount = 0;
 
   for (let sIdx = 0; sIdx < pctx.treeIndices.length; sIdx++) {
     const spIndex = pctx.treeIndices[sIdx] as number;
     const sp = pctx.species[spIndex] as CompiledPlantSpecies;
 
-    let hasAnyAllowed = false;
-    for (let p = 0; p < nProv; p++) {
-      if (sp.allowedProv[p] !== 0) {
-        hasAnyAllowed = true;
-        break;
-      }
-    }
-    if (!hasAnyAllowed) continue;
-
-    let spMaxProvW = 0;
-    for (let sample = 0; sample < bounds.sampleCount; sample++) {
-      const offset = sample * nProv;
-      let wSum = 0;
+    let spMaxProvW: number;
+    if (singleStyle >= 0) {
+      if (sp.allowedProv[singleStyle] === 0) continue;
+      spMaxProvW = 1;
+    } else {
+      let hasAnyAllowed = false;
       for (let p = 0; p < nProv; p++) {
-        if (sp.allowedProv[p] !== 0) {
-          wSum += bounds.sampleWeights[offset + p] as number;
+        if (sp.allowedProv[p] !== 0 && (!activeExact || bounds.mask[p] !== 0)) {
+          hasAnyAllowed = true;
+          break;
         }
       }
-      if (wSum > spMaxProvW) spMaxProvW = wSum;
+      if (!hasAnyAllowed) continue;
+
+      spMaxProvW = 0;
+      for (let sample = 0; sample < bounds.sampleCount; sample++) {
+        const offset = sample * nProv;
+        let wSum = 0;
+        for (let p = 0; p < nProv; p++) {
+          if (sp.allowedProv[p] !== 0) {
+            wSum += bounds.sampleWeights[offset + p] as number;
+          }
+        }
+        if (wSum > spMaxProvW) spMaxProvW = wSum;
+      }
+      spMaxProvW = Math.min(1, spMaxProvW + bounds.slack);
     }
-    spMaxProvW = Math.min(1, spMaxProvW + bounds.slack);
     const pMax = sp.maxCellProb * spMaxProvW * bounds.maxProvCover;
     if (pMax <= 0) continue;
+    if (kernel && sp.data.clumping > 0) kernel.ensureClumpSeed(sp.clumpSeed);
     const pMaxU32 = pMax >= 1 ? 0x1_0000_0000 : pMax * 0x1_0000_0000;
-    const baseCellHi = singleHi ? 0 : Math.floor(baseCellS / 0x1_0000_0000) | 0;
-    const baseSeedEff =
+    const cellSeedEff =
       baseCellHi === 0 ? sp.cellSeed : (sp.cellSeed ^ Math.imul(baseCellHi, HI_S_CELL_MUL)) | 0;
-    const baseAcceptSeedEff = baseSeedEff ^ ACCEPT_SALT;
+    const acceptSeedEff = cellSeedEff ^ ACCEPT_SALT;
 
     for (let cy = 0; cy < PLANT_CELLS_PER_TILE; cy++) {
       const cellU = baseCellU + cy;
@@ -333,18 +340,7 @@ export function placePlants(ctx: RingContext, key: TileKey): PlantTile {
 
       const rowBase = cy * PLANT_CELLS_PER_TILE;
       for (let cx = 0; cx < PLANT_CELLS_PER_TILE; cx++) {
-        const cellS = baseCellS + cx;
-        const cellLo = cellS | 0;
-        let cellHi = baseCellHi;
-        let cellSeedEff = baseSeedEff;
-        let acceptSeedEff = baseAcceptSeedEff;
-        if (!singleHi) {
-          cellHi = Math.floor(cellS / 0x1_0000_0000) | 0;
-          if (cellHi !== baseCellHi) {
-            cellSeedEff = (sp.cellSeed ^ Math.imul(cellHi, HI_S_CELL_MUL)) | 0;
-            acceptSeedEff = cellSeedEff ^ ACCEPT_SALT;
-          }
-        }
+        const cellLo = (baseCellLo + cx) | 0;
 
         const hAccept = hash2(acceptSeedEff, cellLo, cellU) >>> 0;
         if (hAccept >= pMaxU32) continue;
@@ -366,13 +362,23 @@ export function placePlants(ctx: RingContext, key: TileKey): PlantTile {
         const nTs0 = baseTs0 + subTileS;
         const nS = ds - subTileS * TILE_BASE_M;
         if (
-          evalCellPreTerrain(ctx, pctx, sp, nTs0, nS, u, uNorm, uAccept, preFactorsScratch) === 0
+          evalCellPreTerrain(
+            ctx,
+            pctx,
+            sp,
+            nTs0,
+            nS,
+            u,
+            uNorm,
+            uAccept,
+            preFactorsScratch,
+            bounds,
+            kernel,
+          ) === 0
         ) {
           continue;
         }
 
-        const placeSeedEff =
-          cellHi === 0 ? pctx.placeSeed : (pctx.placeSeed ^ Math.imul(cellHi, HI_S_RANK_MUL)) | 0;
         const rank = hash3(placeSeedEff, cellLo, cellU, spIndex) >>> 0;
 
         const idx = preCount++;
@@ -390,10 +396,30 @@ export function placePlants(ctx: RingContext, key: TileKey): PlantTile {
         preWeight[idx] = preFactorsScratch[0] as number;
         preCover[idx] = preFactorsScratch[1] as number;
         preCellLo[idx] = cellLo;
-        preCellHi[idx] = cellHi;
+        preCellHi[idx] = baseCellHi;
       }
     }
   }
+
+  if (preCount === 0) {
+    return {
+      key: canonicalKey,
+      ringKey: ctx.ringKey,
+      count: 0,
+      instances: new Float32Array(0),
+    };
+  }
+
+  // Gather river/lake carve contributors once for the entire 256 m tile (+1 m border for
+  // central-difference slopes) so rank-sorted Pass 2 never thrashes carvePoint's 64 m block cache.
+  gatherRegion(
+    ctx,
+    baseTs0 * TILE_BASE_M + PLANT_TILE_EDGE_M * 0.5,
+    PLANT_TILE_EDGE_M * 0.5 + 1,
+    uTileMin - 1,
+    uTileMax + 1,
+    tileCarveSet,
+  );
 
   // Sort by ascending rank BEFORE terrain evaluation so same-cell suppression never lets a
   // higher-rank candidate evict an already-accepted lower-rank tree or run heightAt past cap/block.
@@ -416,6 +442,9 @@ export function placePlants(ctx: RingContext, key: TileKey): PlantTile {
       preUAccept[idx] as number,
       preWeight[idx] as number,
       preCover[idx] as number,
+      tileCarveSet,
+      bounds,
+      kernel,
     );
     if (!(h > ctx.waterLevelM)) continue;
     emitInstance(idx, sp, h, baseCellU, acceptedCount++);
