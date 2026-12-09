@@ -364,7 +364,7 @@ export class SkyDelightersPass implements RenderPass {
         const cy = sRing.centerDir[1];
         const cz = -sa * sRing.centerDir[0] + ca * sRing.centerDir[2];
         const qOff = 8 + quadCount * QUAD_FLOATS;
-        const boundRad = Math.min(sRing.angularRadiusRad * 2.2 + 0.02, 1.5);
+        const boundRad = Math.min(sRing.angularRadiusRad * 1.45 + 0.02, 1.5);
         if (!projectConeNdcBounds(this.#frustum, cx, cy, cz, boundRad, d, qOff)) continue;
 
         const ax = ca * sRing.axis[0] + sa * sRing.axis[2];
@@ -401,7 +401,7 @@ export class SkyDelightersPass implements RenderPass {
         d[qOff + 14] = sRing.tintRGB[2] * brightGain;
         d[qOff + 15] = sRing.sunPhase;
         d[qOff + 16] = QUAD_KIND_SISTER;
-        d[qOff + 17] = 0;
+        d[qOff + 17] = Math.cos(boundRad);
         d[qOff + 18] = 0;
         d[qOff + 19] = 0;
         quadCount++;
@@ -454,7 +454,7 @@ export class SkyDelightersPass implements RenderPass {
         const st = this.#storms[i];
         if (!st?.active || Math.max(st.r, st.g, st.b) <= 0.001) continue;
         const rad = Math.max(st.angularRadiusRad, 0.005);
-        const maxAng = Math.min(rad * 4.0, 3.0);
+        const maxAng = Math.min(rad * 3.4, 3.0);
         const qOff = 8 + quadCount * QUAD_FLOATS;
         if (
           !projectConeNdcBounds(
@@ -462,7 +462,7 @@ export class SkyDelightersPass implements RenderPass {
             st.dirX,
             st.dirY,
             st.dirZ,
-            Math.min(maxAng + 0.015, 1.5),
+            Math.min(maxAng + 0.012, 1.5),
             d,
             qOff,
           )
@@ -477,7 +477,7 @@ export class SkyDelightersPass implements RenderPass {
         d[qOff + 9] = st.g;
         d[qOff + 10] = st.b;
         d[qOff + 11] = Math.cos(maxAng);
-        d[qOff + 12] = 0;
+        d[qOff + 12] = 1 / (rad * rad);
         d[qOff + 13] = 0;
         d[qOff + 14] = 0;
         d[qOff + 15] = 0;
@@ -493,7 +493,7 @@ export class SkyDelightersPass implements RenderPass {
     if (coronaStrength > 0.001 && quadCount < MAX_QUADS) {
       const c = this.#corona;
       const alpha = Math.max(c.starAlpha, 0.003);
-      const maxCone = Math.min(alpha * 20.0 + 0.14, 0.65);
+      const maxCone = Math.min(alpha * 14.0 + 0.025, 0.65);
       const qOff = 8 + quadCount * QUAD_FLOATS;
       if (projectConeNdcBounds(this.#frustum, c.starX, c.starY, c.starZ, maxCone + 0.02, d, qOff)) {
         d[qOff + 4] = c.starX;
