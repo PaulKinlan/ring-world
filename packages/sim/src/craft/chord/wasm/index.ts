@@ -67,10 +67,16 @@ function initKernel(): ChordWasmKernel | null {
     ) {
       return null;
     }
-    const memF64 = new Float64Array(exports.mem.buffer);
+    const mem = exports.mem;
+    let memF64View = new Float64Array(mem.buffer);
     cachedKernel = {
       byteLength: bytes.byteLength,
-      memF64,
+      get memF64(): Float64Array {
+        if (memF64View.buffer !== mem.buffer) {
+          memF64View = new Float64Array(mem.buffer);
+        }
+        return memF64View;
+      },
       planChord: exports.planChord,
       solveBallistic: exports.solveBallistic,
       stepCoast: exports.stepCoast,

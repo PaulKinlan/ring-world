@@ -26,6 +26,7 @@ import {
   WALK_SPEED_MPS,
 } from '../player/capsule.ts';
 import { getWaterState, waterEnabled } from './state.ts';
+import { getWaterWasmRuntime } from './wasm/index.ts';
 
 /** Below this depth over the bed the player walks as on land (task spec). */
 export const WADE_DEPTH_M = 0.4;
@@ -250,6 +251,110 @@ export function stepSwim(
 
   const footH = capsule.origin.h + capsule.localH;
   if (!Number.isFinite(footH)) return;
+  const o = capsule.origin;
+  const actionFlag = move.dive && !move.rise ? 2 : move.rise && !move.dive ? 1 : 0;
+
+  const rt = getWaterWasmRuntime();
+  if (rt) {
+    const f = rt.stF64;
+    f[0] = o.ts0;
+    f[1] = o.s;
+    f[2] = o.u;
+    f[3] = o.h;
+    f[4] = capsule.localS;
+    f[5] = capsule.localU;
+    f[6] = capsule.localH;
+    f[7] = capsule.velS;
+    f[8] = capsule.velU;
+    f[9] = capsule.velH;
+    rt.exports.beginSwimStep(
+      surfaceM,
+      safeFlowS,
+      safeFlowU,
+      safeMoveS,
+      safeMoveU,
+      k,
+      actionFlag,
+      dtS,
+    );
+    capsule.velS = Number.isFinite(f[7]) ? (f[7] as number) : 0;
+    capsule.velU = Number.isFinite(f[8]) ? (f[8] as number) : 0;
+    capsule.velH = Number.isFinite(f[9]) ? (f[9] as number) : 0;
+    let remS = Number.isFinite(f[10]) ? (f[10] as number) : 0;
+    let remU = Number.isFinite(f[11]) ? (f[11] as number) : 0;
+    let remH = Number.isFinite(f[12]) ? (f[12] as number) : 0;
+    f[10] = remS;
+    f[11] = remU;
+    f[12] = remH;
+    for (let iter = 0; iter < SWIM_SLIDE_ITERS; iter++) {
+      if (remS * remS + remU * remU + remH * remH < 1e-12) break;
+      localToRingPos(
+        o,
+        capsule.localS,
+        capsule.localU,
+        capsule.localH,
+        circumferenceM,
+        scratchFrom,
+      );
+      localToRingPos(
+        o,
+        capsule.localS + remS,
+        capsule.localU + remU,
+        capsule.localH + remH,
+        circumferenceM,
+        scratchTo,
+      );
+      let hit: ReturnType<Ground['sweepCapsule']> | null = null;
+      try {
+        hit = ground.sweepCapsule(scratchFrom, scratchTo, CAPSULE_RADIUS_M, CAPSULE_HEIGHT_M);
+      } catch {
+        break;
+      }
+      if (!hit || !isFiniteRingPos(hit.pos)) {
+        break;
+      }
+      ringPosToLocal(o, hit.pos, circumferenceM, scratchLocal);
+      if (
+        !Number.isFinite(scratchLocal[0]) ||
+        !Number.isFinite(scratchLocal[1]) ||
+        !Number.isFinite(scratchLocal[2])
+      ) {
+        break;
+      }
+      const n = hit.hitNormal;
+      const hasNorm = n && n.length >= 3 ? 1 : 0;
+      const keep = rt.exports.resolveSwimHit(
+        scratchLocal[0],
+        scratchLocal[1],
+        scratchLocal[2],
+        hasNorm ? (n?.[0] ?? 0) : 0,
+        hasNorm ? (n?.[1] ?? 0) : 0,
+        hasNorm ? (n?.[2] ?? 0) : 0,
+        hasNorm,
+      );
+      capsule.localS = Number.isFinite(f[4]) ? (f[4] as number) : capsule.localS;
+      capsule.localU = Number.isFinite(f[5]) ? (f[5] as number) : capsule.localU;
+      capsule.localH = Number.isFinite(f[6]) ? (f[6] as number) : capsule.localH;
+      capsule.velS = Number.isFinite(f[7]) ? (f[7] as number) : capsule.velS;
+      capsule.velU = Number.isFinite(f[8]) ? (f[8] as number) : capsule.velU;
+      capsule.velH = Number.isFinite(f[9]) ? (f[9] as number) : capsule.velH;
+      remS = Number.isFinite(f[10]) ? (f[10] as number) : remS;
+      remU = Number.isFinite(f[11]) ? (f[11] as number) : remU;
+      remH = Number.isFinite(f[12]) ? (f[12] as number) : remH;
+      if (keep === 0) break;
+    }
+    liftAboveGround(capsule, ground, circumferenceM);
+
+    if (
+      Math.abs(capsule.localS) > REBASE_DISTANCE_M ||
+      Math.abs(capsule.localU) > REBASE_DISTANCE_M ||
+      Math.abs(capsule.localH) > REBASE_DISTANCE_M
+    ) {
+      rebaseOrigin(capsule, circumferenceM);
+    }
+    return;
+  }
+
   const floatH = surfaceM - FLOAT_FEET_DEPTH_M;
   const rawBuoy = BUOYANCY_GAIN_PER_S * (floatH - footH);
   const buoyant = Number.isFinite(rawBuoy)
@@ -271,7 +376,6 @@ export function stepSwim(
   if (!Number.isFinite(remS)) remS = 0;
   if (!Number.isFinite(remU)) remU = 0;
   if (!Number.isFinite(remH)) remH = 0;
-  const o = capsule.origin;
   for (let iter = 0; iter < SWIM_SLIDE_ITERS; iter++) {
     if (remS * remS + remU * remU + remH * remH < 1e-12) break;
     localToRingPos(o, capsule.localS, capsule.localU, capsule.localH, circumferenceM, scratchFrom);

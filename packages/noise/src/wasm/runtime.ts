@@ -151,17 +151,68 @@ export function getNoiseWasmModules(): NoiseWasmModules | null {
   return { fractal: fractalModule, tile: tileModule };
 }
 
+type ExportSpec = readonly [name: string, kind: WebAssembly.ImportExportKind];
+type ImportSpec = readonly [module: string, name: string, kind: WebAssembly.ImportExportKind];
+
+const FRACTAL_EXPORTS: readonly ExportSpec[] = [
+  ['mem', 'memory'],
+  ['hash_lane', 'function'],
+  ['to_i32_slow', 'function'],
+  ['wrap', 'function'],
+  ['setup_octaves', 'function'],
+  ['eval_fractal', 'function'],
+  ['eval_batch', 'function'],
+];
+
+const TILE_IMPORTS: readonly ImportSpec[] = [
+  ['base', 'mem', 'memory'],
+  ['base', 'hash_lane', 'function'],
+  ['base', 'to_i32_slow', 'function'],
+  ['base', 'wrap', 'function'],
+  ['base', 'setup_octaves', 'function'],
+];
+
+const TILE_EXPORTS: readonly ExportSpec[] = [['fill_tile', 'function']];
+
+function matchesModuleSignature(
+  mod: unknown,
+  requiredExports: readonly ExportSpec[],
+  allowedImports: readonly ImportSpec[] = [],
+): mod is WebAssembly.Module {
+  if (!(mod instanceof WebAssembly.Module)) return false;
+  try {
+    const imports = WebAssembly.Module.imports(mod);
+    if (imports.length !== allowedImports.length) return false;
+    for (const imp of imports) {
+      if (
+        !allowedImports.some(([m, n, k]) => imp.module === m && imp.name === n && imp.kind === k)
+      ) {
+        return false;
+      }
+    }
+    const exports = WebAssembly.Module.exports(mod);
+    for (const [name, kind] of requiredExports) {
+      if (!exports.some((e) => e.name === name && e.kind === kind)) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Installs pre-compiled WebAssembly modules (typically received via structured clone from
- * another thread) for any module slot not yet compiled in this realm.
+ * another thread) for any module slot not yet compiled in this realm. Foreign modules that
+ * do not match the expected import/export signature are ignored so they cannot poison lazy
+ * compilation.
  */
 export function seedNoiseWasmModules(modules: Partial<NoiseWasmModules>): void {
-  if (!modules || typeof modules !== 'object') return;
-  if (fractalModule === null && modules.fractal instanceof WebAssembly.Module) {
+  if (!modules || typeof modules !== 'object' || Array.isArray(modules)) return;
+  if (fractalModule === null && matchesModuleSignature(modules.fractal, FRACTAL_EXPORTS)) {
     fractalModule = modules.fractal;
     wasmUnavailable = false;
   }
-  if (tileModule === null && modules.tile instanceof WebAssembly.Module) {
+  if (tileModule === null && matchesModuleSignature(modules.tile, TILE_EXPORTS, TILE_IMPORTS)) {
     tileModule = modules.tile;
     wasmUnavailable = false;
   }
@@ -257,12 +308,13 @@ export function fbm2Wasm(
   y: number,
   o: Octaves,
   octaveStart = 0,
-  octaveEnd = o.octaves,
+  octaveEnd?: number,
 ): number {
-  validateOctaves(o, octaveStart, octaveEnd);
-  const exports = canRunPeriodsInWasm(o, octaveEnd) ? getFractalExports() : null;
+  const end = octaveEnd ?? (o && typeof o === 'object' ? o.octaves : Number.NaN);
+  validateOctaves(o, octaveStart, end);
+  const exports = canRunPeriodsInWasm(o, end) ? getFractalExports() : null;
   if (exports === null) {
-    return fbm2(seed32, x, y, o, octaveStart, octaveEnd);
+    return fbm2(seed32, x, y, o, octaveStart, end);
   }
   try {
     return exports.eval_fractal(
@@ -274,11 +326,11 @@ export function fbm2Wasm(
       o.firstPeriodX,
       o.firstPeriodY,
       octaveStart,
-      octaveEnd,
+      end,
       0,
     );
   } catch {
-    return fbm2(seed32, x, y, o, octaveStart, octaveEnd);
+    return fbm2(seed32, x, y, o, octaveStart, end);
   }
 }
 
@@ -292,12 +344,13 @@ export function ridged2Wasm(
   y: number,
   o: Octaves,
   octaveStart = 0,
-  octaveEnd = o.octaves,
+  octaveEnd?: number,
 ): number {
-  validateOctaves(o, octaveStart, octaveEnd);
-  const exports = canRunPeriodsInWasm(o, octaveEnd) ? getFractalExports() : null;
+  const end = octaveEnd ?? (o && typeof o === 'object' ? o.octaves : Number.NaN);
+  validateOctaves(o, octaveStart, end);
+  const exports = canRunPeriodsInWasm(o, end) ? getFractalExports() : null;
   if (exports === null) {
-    return ridged2(seed32, x, y, o, octaveStart, octaveEnd);
+    return ridged2(seed32, x, y, o, octaveStart, end);
   }
   try {
     return exports.eval_fractal(
@@ -309,11 +362,11 @@ export function ridged2Wasm(
       o.firstPeriodX,
       o.firstPeriodY,
       octaveStart,
-      octaveEnd,
+      end,
       1,
     );
   } catch {
-    return ridged2(seed32, x, y, o, octaveStart, octaveEnd);
+    return ridged2(seed32, x, y, o, octaveStart, end);
   }
 }
 
@@ -328,8 +381,13 @@ function validateTileArgs(width: number, height: number, out?: Float64Array): nu
   if (!Number.isSafeInteger(total)) {
     throw new RangeError(`tile size ${width}x${height} exceeds safe integer limit`);
   }
-  if (out !== undefined && out.length < total) {
-    throw new RangeError(`output buffer length ${out.length} < tile size ${total}`);
+  if (out !== undefined) {
+    if (!(out instanceof Float64Array)) {
+      throw new RangeError('output buffer must be a Float64Array');
+    }
+    if (out.length < total) {
+      throw new RangeError(`output buffer length ${out.length} < tile size ${total}`);
+    }
   }
   return total;
 }
@@ -519,9 +577,10 @@ export function fbm2Tile(
   o: Octaves,
   out?: Float64Array,
   octaveStart = 0,
-  octaveEnd = o.octaves,
+  octaveEnd?: number,
 ): Float64Array {
-  return fillTileCore(false, seed32, x0, y0, dx, dy, width, height, o, out, octaveStart, octaveEnd);
+  const end = octaveEnd ?? (o && typeof o === 'object' ? o.octaves : Number.NaN);
+  return fillTileCore(false, seed32, x0, y0, dx, dy, width, height, o, out, octaveStart, end);
 }
 
 /**
@@ -539,9 +598,10 @@ export function ridged2Tile(
   o: Octaves,
   out?: Float64Array,
   octaveStart = 0,
-  octaveEnd = o.octaves,
+  octaveEnd?: number,
 ): Float64Array {
-  return fillTileCore(true, seed32, x0, y0, dx, dy, width, height, o, out, octaveStart, octaveEnd);
+  const end = octaveEnd ?? (o && typeof o === 'object' ? o.octaves : Number.NaN);
+  return fillTileCore(true, seed32, x0, y0, dx, dy, width, height, o, out, octaveStart, end);
 }
 
 function overlapsForward(src: Float64Array, dst: Float64Array, chunkSize: number): boolean {
@@ -583,12 +643,20 @@ function evalBatchCore(
   octaveEnd: number,
 ): Float64Array {
   validateOctaves(o, octaveStart, octaveEnd);
+  if (!(xs instanceof Float64Array) || !(ys instanceof Float64Array)) {
+    throw new RangeError('noise batch inputs must be Float64Arrays');
+  }
   if (xs.length !== ys.length) {
     throw new RangeError(`input buffer lengths differ (${xs.length} !== ${ys.length})`);
   }
   const nTotal = xs.length;
-  if (outArg !== undefined && outArg.length < nTotal) {
-    throw new RangeError(`output buffer length ${outArg.length} < input length ${nTotal}`);
+  if (outArg !== undefined) {
+    if (!(outArg instanceof Float64Array)) {
+      throw new RangeError('output buffer must be a Float64Array');
+    }
+    if (outArg.length < nTotal) {
+      throw new RangeError(`output buffer length ${outArg.length} < input length ${nTotal}`);
+    }
   }
   const out = outArg ?? new Float64Array(nTotal);
   if (nTotal === 0) return out;
@@ -642,9 +710,10 @@ export function fbm2Batch(
   o: Octaves,
   out?: Float64Array,
   octaveStart = 0,
-  octaveEnd = o.octaves,
+  octaveEnd?: number,
 ): Float64Array {
-  return evalBatchCore(false, seed32, xs, ys, o, out, octaveStart, octaveEnd);
+  const end = octaveEnd ?? (o && typeof o === 'object' ? o.octaves : Number.NaN);
+  return evalBatchCore(false, seed32, xs, ys, o, out, octaveStart, end);
 }
 
 /**
@@ -658,7 +727,8 @@ export function ridged2Batch(
   o: Octaves,
   out?: Float64Array,
   octaveStart = 0,
-  octaveEnd = o.octaves,
+  octaveEnd?: number,
 ): Float64Array {
-  return evalBatchCore(true, seed32, xs, ys, o, out, octaveStart, octaveEnd);
+  const end = octaveEnd ?? (o && typeof o === 'object' ? o.octaves : Number.NaN);
+  return evalBatchCore(true, seed32, xs, ys, o, out, octaveStart, end);
 }

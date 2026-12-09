@@ -34,6 +34,7 @@ import {
   getPowWasmBytes,
   getRempio2WasmBytes,
   getTrigWasmBytes,
+  seedDetmathWasmModules,
 } from './wasm/runtime.ts';
 
 const SETS = vectors as Record<string, GoldenRow[]>;
@@ -165,5 +166,21 @@ describe('detmath WebAssembly modules (node)', () => {
     expect(sameBits(powOutB[0] as number, 8)).toBe(true);
     expect(sameBits(powOutB[4096] as number, 8)).toBe(true);
     expect(sameBits(powOutB[4999] as number, 8)).toBe(true);
+  });
+
+  it('rejects null, plain arrays, and non-Float64Array buffers on batch calls cleanly', () => {
+    expect(() => seedDetmathWasmModules([] as never)).not.toThrow();
+    expect(() => dsinBatch(null as unknown as Float64Array)).toThrow(RangeError);
+    expect(() => dsinBatch([0, 1] as unknown as Float64Array)).toThrow(RangeError);
+    expect(() => dsinBatch(new Float32Array(2) as unknown as Float64Array)).toThrow(RangeError);
+    expect(() =>
+      dcosBatch(new Float64Array(0), new Float32Array(2) as unknown as Float64Array),
+    ).toThrow(RangeError);
+    expect(() => dpowBatch(new Float64Array(2), null as unknown as Float64Array)).toThrow(
+      RangeError,
+    );
+    expect(() =>
+      datan2Batch(new Float64Array(0), new Float64Array(0), [] as unknown as Float64Array),
+    ).toThrow(RangeError);
   });
 });

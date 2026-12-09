@@ -84,6 +84,15 @@ const DEFAULT_RANGE: ExposureRange = {
   maxExposure: DEFAULT_EXPOSURE_CONFIG.keyValue / 2 ** DEFAULT_MIN_EXPOSURE_LOG2,
 };
 
+function safeDestroy(resource: { destroy(): void } | null | undefined): void {
+  if (!resource) return;
+  try {
+    resource.destroy();
+  } catch {
+    // Ignore lost-device destroy errors during teardown.
+  }
+}
+
 /** Invokes registered post-tone-map (flash-limit) hooks in deterministic order without allocating. */
 export function runPostToneMapHooks(
   localHooks: readonly PostToneMapHook[],
@@ -92,12 +101,16 @@ export function runPostToneMapHooks(
   outputView: GPUTextureView,
   outputTexture: GPUTexture,
 ): void {
-  for (let i = 0; i < localHooks.length; i++) {
-    (localHooks[i] as PostToneMapHook)(encoder, outputView, outputTexture);
+  if (localHooks) {
+    for (let i = 0; i < localHooks.length; i++) {
+      const hook = localHooks[i];
+      if (typeof hook === 'function') hook(encoder, outputView, outputTexture);
+    }
   }
   if (contextHooks) {
     for (let i = 0; i < contextHooks.length; i++) {
-      (contextHooks[i] as PostToneMapHook)(encoder, outputView, outputTexture);
+      const hook = contextHooks[i];
+      if (typeof hook === 'function') hook(encoder, outputView, outputTexture);
     }
   }
 }
@@ -247,10 +260,11 @@ export class PostPass implements FrameHookPass {
   }
 
   setRing(ring: RingSpec): void {
+    if (!ring) return;
     this.#ring = ring;
     this.#range = exposureRangeForRing(ring, this.#exposureConfig.keyValue);
     this.#whiteBalance = computeStarWhiteBalance(
-      ring.star.colorRGB,
+      ring.star?.colorRGB ?? [1, 1, 1],
       this.#dials.whiteBalanceStrength,
     );
     this.#exposure?.reset();
@@ -258,14 +272,15 @@ export class PostPass implements FrameHookPass {
   }
 
   setDials(patch: Partial<PostArtDials>): void {
+    if (!patch || typeof patch !== 'object') return;
     const next = { ...this.#dials } as Record<string, unknown>;
     for (const [k, v] of Object.entries(patch)) {
-      if (v !== undefined) next[k] = v;
+      if (v !== undefined && Object.hasOwn(DEFAULT_POST_DIALS, k)) next[k] = v;
     }
     this.#dials = next as unknown as PostArtDials;
     if (this.#ring) {
       this.#whiteBalance = computeStarWhiteBalance(
-        this.#ring.star.colorRGB,
+        this.#ring.star?.colorRGB ?? [1, 1, 1],
         this.#dials.whiteBalanceStrength,
       );
     }
@@ -276,11 +291,13 @@ export class PostPass implements FrameHookPass {
   }
 
   setExposureConfig(patch: Partial<ExposureConfig>, rangeOverride?: ExposureRange): void {
-    const next = { ...this.#exposureConfig } as Record<string, unknown>;
-    for (const [k, v] of Object.entries(patch)) {
-      if (v !== undefined) next[k] = v;
+    if (patch && typeof patch === 'object') {
+      const next = { ...this.#exposureConfig } as Record<string, unknown>;
+      for (const [k, v] of Object.entries(patch)) {
+        if (v !== undefined && Object.hasOwn(DEFAULT_EXPOSURE_CONFIG, k)) next[k] = v;
+      }
+      this.#exposureConfig = next as unknown as ExposureConfig;
     }
-    this.#exposureConfig = next as unknown as ExposureConfig;
     if (rangeOverride) {
       this.#range = rangeOverride;
     } else if (this.#ring) {
@@ -407,7 +424,7 @@ export class PostPass implements FrameHookPass {
         eo.height = opts.sourceHeight;
         eo.stride = histogramStrideForQuality(opts.quality, opts.sourceWidth, opts.sourceHeight);
         eo.dtS = dtS;
-        eo.starAngularRadiusRad = this.#ring?.star.angularRadiusRad ?? 0;
+        eo.starAngularRadiusRad = this.#ring?.star?.angularRadiusRad ?? 0;
         eo.range = this.#range;
         eo.config = this.#exposureConfig;
         exposure.prepare(eo);
@@ -427,6 +444,7 @@ export class PostPass implements FrameHookPass {
       packTonemapParams(this.#tonemapParams, pack as PackTonemapInputs);
       // reserved.z > 0.5 enables direct 1:1 textureLoad in fsTonemap (avoids 4-texel bilinear overhead).
       this.#tonemapParams[30] =
+        opts.outputTexture &&
         opts.sourceWidth === opts.outputTexture.width &&
         opts.sourceHeight === opts.outputTexture.height
           ? 1
@@ -502,9 +520,9 @@ export class PostPass implements FrameHookPass {
   }
 
   destroy(): void {
-    this.#exposure?.destroy();
-    this.#bloom?.destroy();
-    this.#tonemap?.destroy();
+    const exposure = this.#exposure;
+    const bloom = this.#bloom;
+    const tonemap = this.#tonemap;
     this.#exposure = null;
     this.#bloom = null;
     this.#tonemap = null;
@@ -521,8 +539,12 @@ export class PostPass implements FrameHookPass {
     this.#standaloneOpts.sourceView = undefined as unknown as GPUTextureView;
     this.#standaloneOpts.outputView = undefined as unknown as GPUTextureView;
     this.#standaloneOpts.outputTexture = undefined as unknown as GPUTexture;
+    this.#standaloneOpts.artDials = undefined;
     this.#standaloneOpts.extraHooks = undefined;
     this.#lastWallMs = -1;
+    safeDestroy(exposure);
+    safeDestroy(bloom);
+    safeDestroy(tonemap);
   }
 }
 
