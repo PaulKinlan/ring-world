@@ -65,7 +65,7 @@ describe('flag-hub v2 browser UI (#3598)', () => {
     container = null;
   });
 
-  it('renders 4 Experience Bundles, live searchbox filtering, empty-state + Clear, WCAG AA contrast, Escape & clean teardown', () => {
+  it('renders 6 Experience Bundles, active-count summary, Copy Flags URL, live searchbox filtering, empty-state + Clear, WCAG AA contrast, Escape & clean teardown', async () => {
     container = document.createElement('div');
     document.body.appendChild(container);
     const ui = mountUi(container, {
@@ -97,11 +97,16 @@ describe('flag-hub v2 browser UI (#3598)', () => {
     uiUnmount = () => ui.destroy();
 
     const navigated: string[] = [];
+    const copied: string[] = [];
     const registered = allFlags().map((f) => ({ name: f.name, task: f.task, turnsOn: f.turnsOn }));
     activeCtrl = attachFlagHub(makeFakeApp(), {
       doc: document,
       win: window,
       availableFlags: registered,
+      copyText: (text) => {
+        copied.push(text);
+        return true;
+      },
       navigate: (url) => navigated.push(url),
     });
 
@@ -111,26 +116,57 @@ describe('flag-hub v2 browser UI (#3598)', () => {
     expect(dialog).not.toBeNull();
     expect(dialog?.open).toBe(true);
 
-    // 4 curated Experience Bundles appear first in the preset strip.
+    // 6 curated Experience Bundles appear first in the preset strip (incl. v3 O'Neill Showcase & AI Agent & Multiplayer).
     const presetIds = Array.from(
       document.querySelectorAll<HTMLButtonElement>('.aw-flaghub-preset[data-flaghub-preset]'),
     )
-      .slice(0, 4)
+      .slice(0, 6)
       .map((b) => b.dataset.flaghubPreset);
     expect(presetIds).toEqual([
       'living-world',
       'scenic-flight',
       'oneill-habitat',
       'ai-agents-multiplayer',
+      'oneill-showcase',
+      'ai-agent-multiplayer',
     ]);
 
-    // Clicking O'Neill Habitat preset applies its verified merged flags cleanly.
+    // Clicking O'Neill Showcase & AI Agent & Multiplayer presets apply their verified merged flags cleanly.
     document
-      .querySelector<HTMLButtonElement>('.aw-flaghub-preset[data-flaghub-preset="oneill-habitat"]')
+      .querySelector<HTMLButtonElement>('.aw-flaghub-preset[data-flaghub-preset="oneill-showcase"]')
       ?.click();
     expect(navigated.at(-1)).toContain('oneill-cylinder');
-    expect(navigated.at(-1)).toContain('world-lab');
-    expect(navigated.at(-1)).toContain('habitat-telemetry');
+    expect(navigated.at(-1)).toContain('flight-autopilot');
+    expect(navigated.at(-1)).toContain('field-guide');
+
+    document
+      .querySelector<HTMLButtonElement>(
+        '.aw-flaghub-preset[data-flaghub-preset="ai-agent-multiplayer"]',
+      )
+      ?.click();
+    expect(navigated.at(-1)).toContain('webmcp');
+    expect(navigated.at(-1)).toContain('mcp-connect');
+    expect(navigated.at(-1)).toContain('agent-explorer');
+    expect(navigated.at(-1)).toContain('live-presence');
+    expect(navigated.at(-1)).toContain('shared-edits');
+
+    // Active-count summary & 1-click Copy Flags URL button with WCAG AA contrast & aria-live status.
+    const activeSummary = document.querySelector<HTMLElement>('[data-flaghub-active-summary]');
+    const copyUrlBtn = document.querySelector<HTMLButtonElement>(
+      'button[data-action="copy-flags-url"]',
+    );
+    const copyStatus = document.querySelector<HTMLElement>('[data-flaghub-copy-status]');
+    expect(activeSummary?.textContent).toContain('active');
+    expect(copyUrlBtn).not.toBeNull();
+    if (copyUrlBtn) {
+      const cpCs = getComputedStyle(copyUrlBtn);
+      expect(contrastRatio(cpCs.color, cpCs.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+    }
+    copyUrlBtn?.click();
+    await Promise.resolve();
+    expect(copied.length).toBe(1);
+    expect(copied[0]).toContain('flag-hub');
+    expect(copyStatus?.textContent).toContain('Copied flags URL');
 
     // Live searchbox filters flag chips instantaneously across id, title, category & description.
     const searchInput = document.querySelector<HTMLInputElement>(

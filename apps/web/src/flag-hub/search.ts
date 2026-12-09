@@ -63,6 +63,35 @@ dialog.aw-flaghub-dialog button.aw-flaghub-search-clear:focus-visible {
   outline: 2px solid #9be6ff;
   outline-offset: 1px;
 }
+dialog.aw-flaghub-dialog button.aw-flaghub-copy-url {
+  appearance: none;
+  min-height: 32px;
+  padding: 0.3rem 0.72rem;
+  border-radius: 0.45em;
+  border: 1px solid #7dd3fc;
+  background: #075985;
+  color: #f8fafc;
+  font: inherit;
+  font-size: 0.8em;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+dialog.aw-flaghub-dialog button.aw-flaghub-copy-url:hover,
+dialog.aw-flaghub-dialog button.aw-flaghub-copy-url:focus-visible {
+  background: #0369a1;
+  outline: 2px solid #9be6ff;
+  outline-offset: 2px;
+}
+dialog.aw-flaghub-dialog .aw-flaghub-copy-status {
+  flex: 1 0 100%;
+  font-size: 0.78em;
+  color: #bae6fd;
+  min-height: 1.15em;
+}
+dialog.aw-flaghub-dialog .aw-flaghub-copy-status:empty {
+  display: none;
+}
 dialog.aw-flaghub-dialog button.aw-flaghub-search-clear[hidden],
 dialog.aw-flaghub-dialog .aw-flaghub-search-empty[hidden],
 dialog.aw-flaghub-dialog .aw-flaghub-chip[data-search-hidden="true"],
@@ -85,7 +114,8 @@ dialog.aw-flaghub-dialog .aw-flaghub-search-empty {
 }
 @media (prefers-reduced-motion: reduce) {
   dialog.aw-flaghub-dialog .aw-flaghub-search-input,
-  dialog.aw-flaghub-dialog button.aw-flaghub-search-clear {
+  dialog.aw-flaghub-dialog button.aw-flaghub-search-clear,
+  dialog.aw-flaghub-dialog button.aw-flaghub-copy-url {
     transition: none;
   }
 }
@@ -104,16 +134,19 @@ dialog.aw-flaghub-dialog .aw-flaghub-search-empty {
   dialog.aw-flaghub-dialog .aw-flaghub-search-input::placeholder {
     color: GrayText;
   }
-  dialog.aw-flaghub-dialog .aw-flaghub-search-count {
+  dialog.aw-flaghub-dialog .aw-flaghub-search-count,
+  dialog.aw-flaghub-dialog .aw-flaghub-copy-status {
     color: CanvasText;
   }
-  dialog.aw-flaghub-dialog button.aw-flaghub-search-clear {
+  dialog.aw-flaghub-dialog button.aw-flaghub-search-clear,
+  dialog.aw-flaghub-dialog button.aw-flaghub-copy-url {
     background: ButtonFace;
     color: ButtonText;
     border-color: ButtonText;
   }
   dialog.aw-flaghub-dialog .aw-flaghub-search-input:focus-visible,
-  dialog.aw-flaghub-dialog button.aw-flaghub-search-clear:focus-visible {
+  dialog.aw-flaghub-dialog button.aw-flaghub-search-clear:focus-visible,
+  dialog.aw-flaghub-dialog button.aw-flaghub-copy-url:focus-visible {
     outline: 2px solid Highlight;
     border-color: Highlight;
   }
@@ -175,20 +208,61 @@ function acquireStyle(doc: Document): () => void {
   };
 }
 
+export interface FlagHubSearchEnhancerOptions {
+  readonly getActiveCount?: () => number;
+  readonly getShareUrl?: () => string;
+  readonly copyText?: (text: string) => boolean | Promise<boolean>;
+  readonly win?: Window;
+}
+
 export interface FlagHubSearchEnhancer {
   readonly query: string;
   setQuery(q: string): void;
+  copyFlagsUrl(): Promise<boolean>;
   sync(): void;
   stop(): void;
 }
 
+async function defaultCopyText(
+  text: string,
+  win: Window | undefined,
+  doc: Document | undefined,
+): Promise<boolean> {
+  try {
+    const clipboard = win?.navigator?.clipboard;
+    if (clipboard && typeof clipboard.writeText === 'function') {
+      await clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fall through to execCommand fallback.
+  }
+  if (!doc || typeof doc.createElement !== 'function') return false;
+  try {
+    const ta = doc.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', 'true');
+    ta.style.position = 'fixed';
+    ta.style.left = '-9999px';
+    (doc.body ?? doc.documentElement)?.appendChild(ta);
+    ta.select();
+    const ok = typeof doc.execCommand === 'function' ? doc.execCommand('copy') : false;
+    ta.remove();
+    return Boolean(ok);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Enhances an already-mounted `dialog.aw-flaghub-dialog` with an accessible live `role="searchbox"`
- * filter bar, match counter, Clear button, and empty-state banner. Safe no-op on stub documents.
+ * filter bar, active-count summary, Copy Flags URL button, Clear button, and empty-state banner.
+ * Safe no-op on stub documents.
  */
 export function attachFlagHubSearchEnhancer(
   doc: Document | undefined,
   getEntries: () => readonly FlagHubEntry[],
+  opts: FlagHubSearchEnhancerOptions = {},
 ): FlagHubSearchEnhancer {
   let stopped = false;
   let query = '';
@@ -197,6 +271,8 @@ export function attachFlagHubSearchEnhancer(
   let inputEl: HTMLInputElement | null = null;
   let countEl: HTMLElement | null = null;
   let clearBtn: HTMLButtonElement | null = null;
+  let copyBtn: HTMLButtonElement | null = null;
+  let copyStatusEl: HTMLElement | null = null;
   let emptyEl: HTMLElement | null = null;
   let emptyTextEl: HTMLElement | null = null;
   let emptyClearBtn: HTMLButtonElement | null = null;
@@ -240,8 +316,13 @@ export function attachFlagHubSearchEnhancer(
 
     const totalCount = chips.length > 0 ? chips.length : entries.length;
     const shownCount = chips.length > 0 ? visibleChipCount : matched.length;
+    const activeCount =
+      typeof opts.getActiveCount === 'function' ? Math.max(0, opts.getActiveCount()) : 0;
     if (countEl) {
-      countEl.textContent = trimmed ? `${shownCount} / ${totalCount} flags` : `${totalCount} flags`;
+      const activePrefix = `${activeCount} active · `;
+      countEl.textContent = trimmed
+        ? `${activePrefix}${shownCount} / ${totalCount} flags`
+        : `${activePrefix}${totalCount} flags`;
     }
     if (clearBtn) {
       clearBtn.hidden = trimmed.length === 0;
@@ -274,6 +355,28 @@ export function attachFlagHubSearchEnhancer(
     inputEl?.focus?.();
   };
 
+  const copyFlagsUrl = async (): Promise<boolean> => {
+    if (stopped) return false;
+    const url = typeof opts.getShareUrl === 'function' ? opts.getShareUrl() : '';
+    if (!url) return false;
+    const ok =
+      typeof opts.copyText === 'function'
+        ? await Promise.resolve(opts.copyText(url))
+        : await defaultCopyText(url, opts.win, doc);
+    if (!stopped && copyStatusEl) {
+      const activeCount =
+        typeof opts.getActiveCount === 'function' ? Math.max(0, opts.getActiveCount()) : 0;
+      copyStatusEl.textContent = ok
+        ? `Copied flags URL (${activeCount} active).`
+        : 'Clipboard unavailable — copy URL from address bar.';
+    }
+    return ok;
+  };
+
+  const onCopyClick = () => {
+    void copyFlagsUrl();
+  };
+
   const onInputKeyDown = (ev: KeyboardEvent) => {
     const isEsc = ev.code === 'Escape' || ev.key === 'Escape';
     if (isEsc) {
@@ -304,6 +407,7 @@ export function attachFlagHubSearchEnhancer(
       inputEl?.removeEventListener('input', onInput);
       inputEl?.removeEventListener('keydown', onInputKeyDown);
       clearBtn?.removeEventListener('click', onClearClick);
+      copyBtn?.removeEventListener('click', onCopyClick);
       emptyClearBtn?.removeEventListener('click', onClearClick);
       barEl?.remove();
       emptyEl?.remove();
@@ -319,6 +423,8 @@ export function attachFlagHubSearchEnhancer(
     inputEl = null;
     countEl = null;
     clearBtn = null;
+    copyBtn = null;
+    copyStatusEl = null;
     emptyEl = null;
     emptyTextEl = null;
     emptyClearBtn = null;
@@ -360,7 +466,9 @@ export function attachFlagHubSearchEnhancer(
 
       const count = doc.createElement('span');
       count.className = 'aw-flaghub-search-count';
+      count.setAttribute('role', 'status');
       count.setAttribute('aria-live', 'polite');
+      count.setAttribute('data-flaghub-active-summary', 'true');
 
       const clear = doc.createElement('button');
       clear.type = 'button';
@@ -370,9 +478,24 @@ export function attachFlagHubSearchEnhancer(
       clear.hidden = query.trim().length === 0;
       clear.addEventListener('click', onClearClick);
 
+      const copy = doc.createElement('button');
+      copy.type = 'button';
+      copy.className = 'aw-flaghub-copy-url';
+      copy.dataset.action = 'copy-flags-url';
+      copy.textContent = 'Copy Flags URL';
+      copy.addEventListener('click', onCopyClick);
+
+      const copyStatus = doc.createElement('span');
+      copyStatus.className = 'aw-flaghub-copy-status';
+      copyStatus.setAttribute('role', 'status');
+      copyStatus.setAttribute('aria-live', 'polite');
+      copyStatus.setAttribute('data-flaghub-copy-status', 'true');
+
       bar.appendChild(input);
       bar.appendChild(count);
       bar.appendChild(clear);
+      bar.appendChild(copy);
+      bar.appendChild(copyStatus);
 
       const empty = doc.createElement('div');
       empty.className = 'aw-flaghub-search-empty';
@@ -404,6 +527,8 @@ export function attachFlagHubSearchEnhancer(
       inputEl = input;
       countEl = count;
       clearBtn = clear;
+      copyBtn = copy;
+      copyStatusEl = copyStatus;
       emptyEl = empty;
       emptyTextEl = emptyText;
       emptyClearBtn = emptyClear;
@@ -417,6 +542,7 @@ export function attachFlagHubSearchEnhancer(
       return query;
     },
     setQuery,
+    copyFlagsUrl,
     sync,
     stop() {
       if (stopped) return;
