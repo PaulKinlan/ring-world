@@ -3,7 +3,7 @@ import { CloudsPass } from '../clouds/pass.ts';
 import { debugRing } from '../debug/ring.ts';
 import { GroundCoverPass } from '../groundcover/pass.ts';
 import { ImpostorAtlas } from './impostors.ts';
-import { TreePass } from './pass.ts';
+import { TREE_IMPOSTOR_SHADER_WGSL, TREE_MESH_SHADER_WGSL, TreePass } from './pass.ts';
 
 function stubGpuGlobals(): void {
   vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
@@ -331,6 +331,67 @@ describe('GroundCoverPass, TreePass, and ImpostorAtlas GPU lifecycle guards', ()
       expect(mock.destroyedBuffers.length - destroyedBufBeforeDestroy).toBeGreaterThanOrEqual(2);
       expect(new Set(mock.destroyedTextures).size).toBeGreaterThanOrEqual(mock.createdTextures - 1);
       expect(new Set(mock.destroyedBuffers).size).toBeGreaterThanOrEqual(mock.createdBuffers - 1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('TreePass splits lit vs and prepass vsPrepass pipelines and hoists prevClip out of prepass fragments', async () => {
+    stubGpuGlobals();
+    try {
+      const created: Array<{ label?: string; vs?: string; fs?: string }> = [];
+      const mock = makeMockDevice();
+      (
+        mock.device as unknown as {
+          createRenderPipelineAsync: (
+            desc: GPURenderPipelineDescriptor,
+          ) => Promise<Record<string, never>>;
+        }
+      ).createRenderPipelineAsync = (desc) => {
+        created.push({
+          label: desc.label,
+          vs: desc.vertex.entryPoint,
+          fs: desc.fragment?.entryPoint,
+        });
+        return Promise.resolve({});
+      };
+
+      const pass = new TreePass();
+      await pass.init(mock.device, debugRing());
+      pass.destroy();
+
+      const prepassPipes = created.filter((p) => p.label?.includes('prepass'));
+      const litPipes = created.filter(
+        (p) =>
+          p.label?.startsWith('trees ') &&
+          !p.label.includes('prepass') &&
+          !p.label.includes('bake'),
+      );
+      expect(prepassPipes).toHaveLength(3);
+      for (const p of prepassPipes) {
+        expect(p.vs).toBe('vsPrepass');
+      }
+      expect(litPipes).toHaveLength(6);
+      for (const p of litPipes) {
+        expect(p.vs).toBe('vs');
+      }
+
+      // Lit vs() must not pay for previous-frame wind or carry prevCamRelPos/prevWindDelta varyings;
+      // prepass fragment shaders must consume vertex-hoisted in.prevClip (zero per-fragment mat4x4).
+      for (const wgsl of [TREE_MESH_SHADER_WGSL, TREE_IMPOSTOR_SHADER_WGSL]) {
+        const litVsSection = wgsl.slice(wgsl.indexOf('fn vs('), wgsl.indexOf('fn vsPrepass('));
+        expect(litVsSection).not.toContain('prevFrameWind');
+        expect(litVsSection).not.toContain('prevCamRelPos');
+        expect(litVsSection).not.toContain('prevWindDelta');
+        const prepassFsIdx = wgsl.includes('fn buildTreeMeshPrepass(')
+          ? wgsl.indexOf('fn buildTreeMeshPrepass(')
+          : wgsl.indexOf('fn fsPrepass(');
+        const prepassFsSection = wgsl.slice(prepassFsIdx);
+        expect(prepassFsSection).toContain('let prevClip = in.prevClip;');
+        expect(prepassFsSection).not.toContain('frame.prevViewProj *');
+        expect(wgsl).toContain('if (invLinZ > (1.0 / 240.0))');
+        expect(wgsl).toContain('if (sunVis > 1e-5)');
+      }
     } finally {
       vi.unstubAllGlobals();
     }

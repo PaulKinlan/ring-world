@@ -53,8 +53,17 @@ struct VOut {
   @location(2) shadeData: vec3<f32>,
 };
 
-@vertex
-fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
+struct TreeMeshGeom {
+  inst: VisibleTree,
+  camRelPos: vec3<f32>,
+  worldNormal: vec3<f32>,
+  baseLs: f32,
+  baseLu: f32,
+  lh: f32,
+  sway: f32,
+};
+
+fn computeTreeMeshGeom(in: VIn, instIdx: u32) -> TreeMeshGeom {
   let base = counters[BASE_OFFSET + bucket.ids.x];
   let inst = visibleInstances[base + instIdx];
   let scale = inst.posScale.w;
@@ -67,8 +76,10 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let lh = in.position.y * scale;
   let cy = cos(yaw);
   let sy = sin(yaw);
-  var ls = hx * cy - hy * sy;
-  var lu = hx * sy + hy * cy;
+  let baseLs = hx * cy - hy * sy;
+  let baseLu = hx * sy + hy * cy;
+  var ls = baseLs;
+  var lu = baseLu;
 
   // Wind sway driven strictly by attrs.y (trunk base stays pinned at attrs.y = 0).
   // Skip sub-pixel leaf flutter on Band 1 (LOD 1 distant simplified meshes: bit 6 set).
@@ -117,6 +128,24 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
     nTanY,
     nTanX * sinTheta + in.normal.y * cosTheta,
   );
+
+  var geom: TreeMeshGeom;
+  geom.inst = inst;
+  geom.camRelPos = camRelPos;
+  geom.worldNormal = worldNormal;
+  geom.baseLs = baseLs;
+  geom.baseLu = baseLu;
+  geom.lh = lh;
+  geom.sway = sway;
+  return geom;
+}
+
+@vertex
+fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
+  let g = computeTreeMeshGeom(in, instIdx);
+  let inst = g.inst;
+  let camRelPos = g.camRelPos;
+  let worldNormal = g.worldNormal;
 
   // Precompute palette lookup, distance calming, brightTrim, and backlit scatter per vertex
   // (isLeaf is 0 or 1 per triangle).

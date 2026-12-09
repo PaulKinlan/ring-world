@@ -141,6 +141,11 @@ fn evaluatePacked(tile: CullTile, raw: vec4<u32>, needPhase: bool) -> EvalResult
 
   let ds = tile.originAndAnchor.x + localDs;
   let du = tile.originAndAnchor.y + localDu;
+  let impEnd = cfg.impFarBands.y;
+  // Straight-line distance is at least |du| for any ring radius; reject before cylinder trig.
+  if (!(abs(du) < impEnd)) {
+    return res;
+  }
   let heightM = vInfo.dims.x * scale;
   let boundR = vInfo.dims.z * scale;
   let camH = frame.cameraRing.z;
@@ -163,7 +168,6 @@ fn evaluatePacked(tile: CullTile, raw: vec4<u32>, needPhase: bool) -> EvalResult
   );
   let distM = length(baseCamRel);
 
-  let impEnd = cfg.impFarBands.y;
   if (!(distM < impEnd)) {
     return res;
   }
@@ -322,8 +326,11 @@ fn csCount(
   @builtin(workgroup_id) wgId: vec3<u32>,
   @builtin(local_invocation_id) localId: vec3<u32>,
 ) {
-  for (var b = localId.x; b < BUCKET_COUNT; b = b + 64u) {
-    atomicStore(&localCounts[b], 0u);
+  let activeVars = min(cfg.countsAndCaps.x, MAX_VARIANTS);
+  if (localId.x < activeVars) {
+    for (var g: u32 = 0u; g < 5u; g = g + 1u) {
+      atomicStore(&localCounts[g * MAX_VARIANTS + localId.x], 0u);
+    }
   }
   workgroupBarrier();
 
@@ -347,10 +354,13 @@ fn csCount(
   }
   workgroupBarrier();
 
-  for (var b = localId.x; b < BUCKET_COUNT; b = b + 64u) {
-    let c = atomicLoad(&localCounts[b]);
-    if (c > 0u) {
-      atomicAdd(&counters[b], c);
+  if (localId.x < activeVars) {
+    for (var g: u32 = 0u; g < 5u; g = g + 1u) {
+      let b = g * MAX_VARIANTS + localId.x;
+      let c = atomicLoad(&localCounts[b]);
+      if (c > 0u) {
+        atomicAdd(&counters[b], c);
+      }
     }
   }
 }

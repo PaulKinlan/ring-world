@@ -60,8 +60,22 @@ struct VOut {
   @location(3) @interpolate(flat) lightParams: vec2<f32>,
 };
 
-@vertex
-fn vs(@builtin(vertex_index) vertIdx: u32, @builtin(instance_index) instIdx: u32) -> VOut {
+struct TreeImpGeom {
+  camRelPos: vec3<f32>,
+  quadUv: vec2<f32>,
+  rotTrig: vec4<f32>,
+  // x: azimuthIndex (0..7), y: elevT (0..1), z: signed fadeCode, w: tint (0..1)
+  atlasMeta: vec4<f32>,
+  worldViewDir: vec3<f32>,
+  distM: f32,
+  worldRight: vec3<f32>,
+  posScale: vec4<f32>,
+  // x: phase, y: topMask, z: swayOffset, w: reserved
+  windMeta: vec4<f32>,
+  worldSharedWind: vec3<f32>,
+};
+
+fn computeTreeImpGeom(vertIdx: u32, instIdx: u32) -> TreeImpGeom {
   // Two triangles spanning [-1, 1]^2.
   var corners = array<vec2<f32>, 6>(
     vec2<f32>(-1.0, -1.0),
@@ -166,22 +180,43 @@ fn vs(@builtin(vertex_index) vertIdx: u32, @builtin(instance_index) instIdx: u32
 
   // Subtle top sway anchored at the bottom edge so far forests still feel gently alive.
   let topMask = max(0.0, q.y * 0.5 + 0.5);
-  let swayOffset = sin(treeParams.wind.x * 1.15 + phase) * (0.16 * treeParams.wind.y * effScale * topMask * topMask);
-  let camRelPos = centerCamRel + worldRight * (qFit.x * halfExtent + swayOffset) + worldUp * (qFit.y * halfExtent);
+  var swayOffset = 0.0;
+  var worldSharedWind = vec3<f32>(0.0);
+  if (topMask > 0.0 && treeParams.wind.y > 0.0) {
+    swayOffset = sin(treeParams.wind.x * 1.15 + phase) * (0.16 * treeParams.wind.y * effScale * topMask * topMask);
+  }
+  let camRelPos = centerCamRel + worldRight * (qFit.x * halfExtent + swayOffset) + worldUp * (qFit.y * halfExtent) + worldSharedWind;
 
+  var geom: TreeImpGeom;
+  geom.camRelPos = camRelPos;
+  // NDC +y maps to texture v = 0 when baked.
+  geom.quadUv = vec2<f32>(qFit.x * 0.5 + 0.5, 0.5 - qFit.y * 0.5);
+  geom.rotTrig = vec4<f32>(cy, sy, sinTheta, cosTheta);
+  geom.atlasMeta = vec4<f32>(azIdx, elevT, inst.yawTintFadePhase.z, inst.yawTintFadePhase.y);
+  geom.worldViewDir = worldViewDir;
+  geom.distM = distM;
+  geom.worldRight = worldRight;
+  geom.posScale = inst.posScale;
+  geom.windMeta = vec4<f32>(phase, topMask, swayOffset, 0.0);
+  geom.worldSharedWind = worldSharedWind;
+  return geom;
+}
+
+@vertex
+fn vs(@builtin(vertex_index) vertIdx: u32, @builtin(instance_index) instIdx: u32) -> VOut {
+  let g = computeTreeImpGeom(vertIdx, instIdx);
   let sunLen = length(frame.sunDir.xyz);
   let L = select(vec3<f32>(0.0, 0.0, 1.0), frame.sunDir.xyz / max(sunLen, 1e-6), sunLen > 1e-6);
-  let bs = clamp(dot(worldViewDir, -L), 0.0, 1.0);
+  let bs = clamp(dot(g.worldViewDir, -L), 0.0, 1.0);
   let backScatter = (bs * bs * bs) * (0.72 * 0.28);
-  let distCalm = clamp((distM - 500.0) * (1.0 / 3500.0), 0.0, 0.22);
-  let tintMod = mix(0.86, 1.14, clamp(inst.yawTintFadePhase.y, 0.0, 1.0));
+  let distCalm = clamp((g.distM - 500.0) * (1.0 / 3500.0), 0.0, 0.22);
+  let tintMod = mix(0.86, 1.14, clamp(g.atlasMeta.w, 0.0, 1.0));
 
   var out: VOut;
-  out.clipPos = frame.viewProj * vec4<f32>(camRelPos, 1.0);
-  // NDC +y maps to texture v = 0 when baked.
-  out.quadUv = vec2<f32>(qFit.x * 0.5 + 0.5, 0.5 - qFit.y * 0.5);
-  out.rotTrig = vec4<f32>(cy, sy, sinTheta, cosTheta);
-  out.atlasParams = vec4<f32>(azIdx, elevT, inst.yawTintFadePhase.z, tintMod);
+  out.clipPos = frame.viewProj * vec4<f32>(g.camRelPos, 1.0);
+  out.quadUv = g.quadUv;
+  out.rotTrig = g.rotTrig;
+  out.atlasParams = vec4<f32>(g.atlasMeta.x, g.atlasMeta.y, g.atlasMeta.z, tintMod);
   out.lightParams = vec2<f32>(distCalm, backScatter);
   return out;
 }
