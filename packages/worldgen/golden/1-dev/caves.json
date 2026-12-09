@@ -1,0 +1,40 @@
+{
+  "gen": "1-dev",
+  "presets": {
+    "bishop": {
+      "entranceCount": 187,
+      "sampleFingerprint": "7f236ade08fda58c",
+      "entranceFingerprint": "72b7b4bab67f0e38",
+      "kindsSeen": ["cavern", "sinkhole", "tunnel", "undercroft"],
+      "themesSeen": ["ember-tube", "ice-hollow", "root-hall", "sea-cave", "slot-cave", "undercroft"]
+    },
+    "great": {
+      "entranceCount": 110,
+      "sampleFingerprint": "85b25f8d26b1d40e",
+      "entranceFingerprint": "13a9e7ede939efbd",
+      "kindsSeen": ["cavern", "tunnel", "undercroft"],
+      "themesSeen": ["ember-tube", "ice-hollow", "root-hall", "slot-cave", "undercroft"]
+    },
+    "orbital": {
+      "entranceCount": 22,
+      "sampleFingerprint": "dfd38467aa69e844",
+      "entranceFingerprint": "d251abfb7324bc7a",
+      "kindsSeen": ["cavern", "tunnel", "undercroft"],
+      "themesSeen": ["ember-tube", "root-hall", "slot-cave", "undercroft"]
+    },
+    "small": {
+      "entranceCount": 16,
+      "sampleFingerprint": "3dd74443862ba6df",
+      "entranceFingerprint": "27b11506eeb94854",
+      "kindsSeen": ["cavern", "tunnel", "undercroft"],
+      "themesSeen": ["ember-tube", "ice-hollow", "root-hall", "sea-cave", "slot-cave", "undercroft"]
+    },
+    "tuned": {
+      "entranceCount": 162,
+      "sampleFingerprint": "d5dd2562c3613a5b",
+      "entranceFingerprint": "71fd2676bc018d29",
+      "kindsSeen": ["cavern", "tunnel", "undercroft"],
+      "themesSeen": ["ember-tube", "ice-hollow", "root-hall", "sea-cave", "slot-cave", "undercroft"]
+    }
+  }
+}
