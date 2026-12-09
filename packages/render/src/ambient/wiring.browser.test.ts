@@ -265,7 +265,9 @@ describe('AmbientResources lit-pass wiring (#158 follow-up)', () => {
 
       let depthDistM = 14;
       if (terrain) {
-        preloadFlatNeighborhood(rk, 2, (tile) => terrain.preloadTile(tile));
+        // Use snow (material 4, linear [0.68, 0.72, 0.78]) so eclipse ambient-only terrain
+        // (sunDir.w = 0 -> 0.12x skyFill) stays brightly above the ACES toe / minChannel = 3.
+        preloadFlatNeighborhood(rk, 4, (tile) => terrain.preloadTile(tile));
         view.set(
           { ts0: 1, s: 32, u: 32, h: 14, yaw: 0.1, pitch: -1.45, fovRad: 1.2, timeS: dayS },
           true,

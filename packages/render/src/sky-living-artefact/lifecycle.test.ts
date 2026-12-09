@@ -10,13 +10,20 @@ const MOCK_GPU_BUFFER_USAGE = { UNIFORM: 64, COPY_DST: 8 };
 function makeMockGpu(options: { failPipeline?: boolean; failDraw?: boolean } = {}) {
   const destroyed: string[] = [];
   const draws: Array<{ vertexCount: number; instanceCount?: number }> = [];
+  const viewports: Array<[number, number, number, number, number, number]> = [];
   const scissors: Array<[number, number, number, number]> = [];
+  const passDescs: GPURenderPassDescriptor[] = [];
   let passBegins = 0;
   let passEnds = 0;
   let sharedEnds = 0;
 
   const makePassEncoder = (isShared: boolean) =>
     ({
+      setViewport: vi.fn(
+        (x: number, y: number, w: number, h: number, minD: number, maxD: number) => {
+          viewports.push([x, y, w, h, minD, maxD]);
+        },
+      ),
       setScissorRect: vi.fn((x: number, y: number, w: number, h: number) => {
         scissors.push([x, y, w, h]);
       }),
@@ -61,6 +68,8 @@ function makeMockGpu(options: { failPipeline?: boolean; failDraw?: boolean } = {
       h?: number;
       width?: number;
       height?: number;
+      internalWidth?: number;
+      internalHeight?: number;
       sharedHasDepth?: boolean;
       useShared?: boolean;
       ring?: RingSpec;
@@ -68,7 +77,8 @@ function makeMockGpu(options: { failPipeline?: boolean; failDraw?: boolean } = {
   ) => {
     const sharedEncoder = makePassEncoder(true);
     const encoder = {
-      beginRenderPass: vi.fn(() => {
+      beginRenderPass: vi.fn((desc: GPURenderPassDescriptor) => {
+        passDescs.push(desc);
         passBegins++;
         return makePassEncoder(false);
       }),
@@ -81,6 +91,14 @@ function makeMockGpu(options: { failPipeline?: boolean; failDraw?: boolean } = {
       depthView: {} as GPUTextureView,
       width: overrides.width ?? 1920,
       height: overrides.height ?? 1080,
+      ...(overrides.internalWidth !== undefined || overrides.internalHeight !== undefined
+        ? {
+            targets: {
+              internalWidth: overrides.internalWidth ?? overrides.width ?? 1920,
+              internalHeight: overrides.internalHeight ?? overrides.height ?? 1080,
+            },
+          }
+        : {}),
       quality: 'high',
       timeS: 10,
       dtS: 1 / 60,
@@ -113,7 +131,9 @@ function makeMockGpu(options: { failPipeline?: boolean; failDraw?: boolean } = {
     device,
     destroyed,
     draws,
+    viewports,
     scissors,
+    passDescs,
     finishAsyncPipeline: () => resolveAsync?.({} as GPURenderPipeline),
     getPassCounts: () => ({ passBegins, passEnds, sharedEnds }),
     makeCtx,
@@ -280,6 +300,45 @@ describe('SkyLivingArtefactPass lifecycle, fast-skip, scissor, and sharedColorPa
     const cOwn = gpu.makeCtx({ ring: wrecked, width: 1920, height: 1080, pitch: 0.45 });
     expect(() => pass.encode(cOwn.ctx)).toThrow('mock draw failure');
     expect(gpu.getPassCounts()).toEqual({ passBegins: 1, passEnds: 1, sharedEnds: 0 });
+    pass.destroy();
+  });
+
+  it('sizes coalesced viewport/scissor from internal targets under 2x TAA dynres and clears standalone views in finally (#1305)', async () => {
+    const gpu = makeMockGpu();
+    const pass = new SkyLivingArtefactPass();
+    const wrecked = makeSquaresRing('wrecked');
+    const initP = pass.init(gpu.device, wrecked);
+    gpu.finishAsyncPipeline();
+    await initP;
+
+    pass.encode(
+      gpu.makeCtx({
+        ring: wrecked,
+        pitch: 0.45,
+        width: 1920,
+        height: 1080,
+        internalWidth: 960,
+        internalHeight: 540,
+        useShared: true,
+        sharedHasDepth: true,
+      }).ctx,
+    );
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(gpu.viewports).toEqual([[0, 0, 960, 540, 0, 1]]);
+    expect(gpu.scissors.length).toBeGreaterThan(0);
+    for (const [x, y, w, h] of gpu.scissors) {
+      expect(x).toBeGreaterThanOrEqual(0);
+      expect(y).toBeGreaterThanOrEqual(0);
+      expect(x + w).toBeLessThanOrEqual(960);
+      expect(y + h).toBeLessThanOrEqual(540);
+    }
+    expect(gpu.scissors.at(-1)).toEqual([0, 0, 960, 540]);
+
+    pass.encode(gpu.makeCtx({ ring: wrecked, pitch: 0.45, useShared: false }).ctx);
+    const desc = gpu.passDescs.at(-1);
+    const colors = Array.from(desc?.colorAttachments ?? []);
+    expect(colors[0]?.view).toBeUndefined();
+    expect(desc?.depthStencilAttachment?.view).toBeUndefined();
     pass.destroy();
   });
 });

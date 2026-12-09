@@ -2,6 +2,18 @@
 // Public entry point. Other packages may import only from here.
 
 export {
+  applyCavesToDensity,
+  type CaveEntrance,
+  type CaveEntranceKind,
+  type CaveKind,
+  type CaveSample,
+  type CaveTheme,
+  caveEntrancesNear,
+  caveSampleInto,
+  createCaveSample,
+  NATURAL_CAVES_FLAG,
+} from './caves/index.ts';
+export {
   BASE_RAIN_MM,
   type ClimateSample,
   climateAt,
@@ -225,6 +237,16 @@ export {
 export * from './volume/index.ts';
 export { createWater } from './water/index.ts';
 export { unpackNetwork } from './water/network/pack.ts';
+export {
+  createWeatherSample,
+  type PrecipKind,
+  sampleWeatherBand,
+  WEATHER_FLAG,
+  type WeatherLightHint,
+  type WeatherSample,
+  weatherAt,
+  weatherInto,
+} from './weather/index.ts';
 export {
   discoverJobHandlers,
   type JobModule,
