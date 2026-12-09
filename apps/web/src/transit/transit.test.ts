@@ -2,7 +2,7 @@ import type { MainToSim, RenderPass, RingPos, RingSpec, WorkerScope } from '@arc
 import { measureBudget } from '@arcward/perfkit';
 import { ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { getTransitLayout, ringContext, stationsNear } from '@arcward/worldgen';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import {
   attachTransitBoot,
@@ -496,6 +496,95 @@ describe('transit/boot end-to-end controller (#1355)', () => {
 
     sender.close();
     channel.port2.close();
+  });
+
+  it('wires departure, live maglev telemetry, arrival chime, and teardown cleanly through attachTransitBoot', () => {
+    const spec = ringSpecFromName('amber-arc').spec;
+    const ctx = ringContext(spec);
+    const layout = getTransitLayout(ctx);
+    const searchRadiusM = Math.hypot(layout.cellSpanS * 1.5, ctx.halfWidthM + 1000);
+    const nearby = stationsNear(ctx, { ts0: 0, s: 0, u: 0, h: 12 }, searchRadiusM);
+    const origin = nearby[0];
+    const dest = nearby[1];
+    if (!origin || !dest) throw new Error('expected at least two transit stations');
+
+    const doc = createFakeDoc();
+    const win = createFakeWin(false);
+    const harness = createMockApp(spec, origin.surfacePos);
+
+    let ctxClosed = false;
+    const audioCalls = { creates: 0, cues: [] as string[], updates: 0, stops: 0 };
+    const boot = attachTransitBoot(harness.app, {
+      doc,
+      win,
+      intervalMs: 0,
+      enableAudio: true,
+      createAudioContext: () =>
+        ({
+          state: 'running',
+          resume: vi.fn(async () => {}),
+          close: vi.fn(async () => {
+            ctxClosed = true;
+          }),
+        }) as unknown as BaseAudioContext,
+      createAudioHandle: (_c, opts) => {
+        audioCalls.creates += 1;
+        return {
+          ready: Promise.resolve(),
+          output: null,
+          underruns: null,
+          active: false,
+          setActive() {},
+          setVolume() {},
+          setParams() {},
+          stats: async () => ({ blocks: 0, activeTriggers: 0, totalTriggers: 0, underruns: null }),
+          applySnapshot(snap) {
+            if (snap.ride?.phase === 'riding') audioCalls.updates += 1;
+          },
+          triggerCue(kind, pan = 0, intensity = 0.85, stationKind) {
+            audioCalls.cues.push(kind);
+            opts.onCue?.({
+              kind,
+              pan,
+              intensity,
+              direction: 'center',
+              stationKind,
+              caption: kind,
+            });
+          },
+          stop() {
+            audioCalls.stops += 1;
+          },
+        };
+      },
+    });
+
+    // Zero audio controller allocation before first gesture.
+    expect(audioCalls.creates).toBe(0);
+    win.dispatchEvent(new Event('pointerdown'));
+    expect(audioCalls.creates).toBe(1);
+
+    doc.dispatchEvent(
+      new CustomEvent<TransitRideActionDetail>(TRANSIT_RIDE_ACTION_EVENT, {
+        detail: {
+          action: 'board-route',
+          fromId: origin.id,
+          toId: dest.id,
+          direction: 'spinward',
+        },
+      }),
+    );
+    for (let i = 0; i < 30 && boot.getSnapshot().ride !== null; i++) {
+      boot.tick(1.0);
+    }
+
+    expect(audioCalls.cues).toContain('departure-chime');
+    expect(audioCalls.cues).toContain('arrival-chime');
+    expect(audioCalls.updates).toBeGreaterThan(0);
+
+    boot.stop();
+    expect(audioCalls.stops).toBe(1);
+    expect(ctxClosed).toBe(true);
   });
 
   it('defers full trunk scan with progressiveTrunkScan and flushes immediately when opening dialog (#1578)', async () => {
