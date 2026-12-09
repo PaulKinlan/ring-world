@@ -20,7 +20,7 @@ fn evalArchAndOwnAirGpu(dir: vec3<f32>) -> vec3<f32> {
   let cCyl = eh * (2.0 - eh);
 
   let a = dir.x * dir.x + dir.z * dir.z;
-  if (a <= 1e-12) {
+  if (R <= 0.0 || a <= 1e-12) {
     return vec3<f32>(0.0);
   }
   let b = rc * dir.z;
@@ -40,7 +40,8 @@ fn evalArchAndOwnAirGpu(dir: vec3<f32>) -> vec3<f32> {
 
   let qx = (tFar / R) * dir.x;
   let qz = (tFar / R) * dir.z - rc;
-  let phi = atan2(qx, -qz);
+  let qOk = qx * qx + qz * qz > 1e-12;
+  let phi = select(0.0, atan2(qx, select(1.0, -qz, qOk)), qOk);
   let hitSNorm = fract(u.cam1.x + phi * HIFI_INV_TWO_PI);
   let hitUNorm = clamp(uHit / max(halfW, 1.0), -1.0, 1.0);
 

@@ -8,6 +8,7 @@ import {
   type BuildingMeshBuffers,
   type BuildingMeshRange,
 } from './types.ts';
+import { buildAllBuildingMeshesWithWasm } from './wasm.ts';
 
 interface MeshBuilder {
   verts: number[];
@@ -164,6 +165,9 @@ function buildShelterBeacon(b: MeshBuilder): void {
 }
 
 export function buildAllBuildingMeshes(): BuildingMeshBuffers {
+  const wasmBuilt = buildAllBuildingMeshesWithWasm();
+  if (wasmBuilt) return wasmBuilt;
+
   const b = createBuilder();
   const ranges: BuildingMeshRange[] = [];
 

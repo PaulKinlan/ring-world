@@ -46,6 +46,24 @@ export const ECHO_STONES_SHADER_WGSL = composeWgsl(
 
 const ECHO_PARAMS_BYTES = 32;
 
+function safeDestroy(resource: { destroy(): void } | null | undefined): void {
+  if (!resource) return;
+  try {
+    resource.destroy();
+  } catch {
+    // Ignore secondary GPU teardown errors (e.g., lost device).
+  }
+}
+
+function safeRelease(resource: { release(): void } | null | undefined): void {
+  if (!resource) return;
+  try {
+    resource.release();
+  } catch {
+    // Ignore secondary shared-resource teardown errors.
+  }
+}
+
 export interface EchoStonesPassStats {
   lastVisibleCount: number;
   lastDrawCalls: number;
@@ -107,7 +125,7 @@ export class EchoStonesPass implements RenderPass {
 
   /** Replaces the active Echo-Stone list for the current ring cleanly. */
   setEchoStones(items: readonly EchoStoneRenderItem[] | null): void {
-    this.#items = items ?? [];
+    this.#items = Array.isArray(items) ? items : [];
   }
 
   /** Returns the currently active Echo-Stone list. */
@@ -117,7 +135,7 @@ export class EchoStonesPass implements RenderPass {
 
   /** Enables or disables `prefers-reduced-motion` static pulse freezing. */
   setReducedMotion(reduced: boolean): void {
-    this.#reducedMotion = reduced;
+    this.#reducedMotion = Boolean(reduced);
   }
 
   /** Overrides maximum draw distance (metres, clamped >= 40 m). */
@@ -245,8 +263,8 @@ export class EchoStonesPass implements RenderPass {
       ]);
 
       if (this.#initToken !== token || this.#destroyed) {
-        shadows.release();
-        ambient.release();
+        safeRelease(shadows);
+        safeRelease(ambient);
         return;
       }
 
@@ -293,12 +311,12 @@ export class EchoStonesPass implements RenderPass {
       });
 
       if (this.#initToken !== token || this.#destroyed) {
-        vertexBuffer.destroy();
-        indexBuffer.destroy();
-        instanceBuffer.destroy();
-        paramsBuffer.destroy();
-        shadows.release();
-        ambient.release();
+        safeDestroy(vertexBuffer);
+        safeDestroy(indexBuffer);
+        safeDestroy(instanceBuffer);
+        safeDestroy(paramsBuffer);
+        safeRelease(shadows);
+        safeRelease(ambient);
         return;
       }
 
@@ -316,20 +334,12 @@ export class EchoStonesPass implements RenderPass {
       this.#bindGroup = null;
       this.#boundFrameUniforms = null;
     } catch (err) {
-      try {
-        vertexBuffer?.destroy();
-      } catch {}
-      try {
-        indexBuffer?.destroy();
-      } catch {}
-      try {
-        instanceBuffer?.destroy();
-      } catch {}
-      try {
-        paramsBuffer?.destroy();
-      } catch {}
-      shadows?.release();
-      ambient?.release();
+      safeDestroy(vertexBuffer);
+      safeDestroy(indexBuffer);
+      safeDestroy(instanceBuffer);
+      safeDestroy(paramsBuffer);
+      safeRelease(shadows);
+      safeRelease(ambient);
       throw err;
     }
   }
@@ -487,9 +497,12 @@ export class EchoStonesPass implements RenderPass {
       pass.draw(4, visible, 0, 0);
     } finally {
       if (!shared) {
-        pass?.end();
-        this.#colorAttachment.view = undefined as unknown as GPUTextureView;
-        this.#depthAttachment.view = undefined as unknown as GPUTextureView;
+        try {
+          pass?.end();
+        } finally {
+          this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+          this.#depthAttachment.view = undefined as unknown as GPUTextureView;
+        }
       }
     }
 

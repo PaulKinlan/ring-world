@@ -88,14 +88,19 @@ export interface FaunaGuideBridge {
  * key repeats, and unrelated modal `<dialog open>` dialogs (while allowing `Shift+K` to close
  * the Field Guide's own `dialog.aw-fguide-dialog[open]`).
  */
-export function shouldIgnoreFaunaGuideHotkey(e: KeyboardEvent, doc: Document): boolean {
+export function shouldIgnoreFaunaGuideHotkey(
+  e: KeyboardEvent | null | undefined,
+  doc: Document | null | undefined,
+): boolean {
+  if (!e || !doc) return true;
   if (e.defaultPrevented || e.repeat) return true;
   if (!e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return true;
   if (e.code !== FAUNA_GUIDE_TOGGLE_KEY) return true;
   if (isEditableKeyTarget(e.target) || isEditableKeyTarget(doc.activeElement)) return true;
   if (
-    doc.documentElement?.classList?.contains('aw-clean') ||
-    doc.querySelector?.('.aw-ui.aw-clean') !== null
+    doc.documentElement?.classList?.contains?.('aw-clean') ||
+    (typeof doc.querySelector === 'function' &&
+      (doc.querySelector('.aw-ui.aw-clean') != null || doc.querySelector('.aw-ui[hidden]') != null))
   ) {
     return true;
   }
@@ -284,7 +289,6 @@ export function createFaunaGuideBridge(opts: FaunaGuideBridgeOptions): FaunaGuid
     opts.discoverRadiusM >= 0
       ? opts.discoverRadiusM
       : FAUNA_DISCOVER_RADIUS_M;
-  const discoverRadiusSq = discoverRadiusM * discoverRadiusM;
 
   let stopped = false;
   let openDialog = false;
@@ -325,7 +329,11 @@ export function createFaunaGuideBridge(opts: FaunaGuideBridgeOptions): FaunaGuid
 
   const emitDetail = (detail: FaunaGuideDetail): void => {
     if (!doc || typeof CustomEvent !== 'function') return;
-    doc.dispatchEvent(new CustomEvent<FaunaGuideDetail>(FAUNA_GUIDE_EVENT, { detail }));
+    try {
+      doc.dispatchEvent(new CustomEvent<FaunaGuideDetail>(FAUNA_GUIDE_EVENT, { detail }));
+    } catch {
+      // Isolate DOM event listener throws so fauna loop and teardown stay resilient.
+    }
   };
 
   const sync = (forceEmit = false): void => {
@@ -381,14 +389,14 @@ export function createFaunaGuideBridge(opts: FaunaGuideBridgeOptions): FaunaGuid
         speciesBehavior[sid] = bCode;
       }
 
-      if (pos && C > 0 && !discovered.has(sid)) {
+      if (pos && Number.isFinite(C) && C > 0 && !discovered.has(sid)) {
         tmpCreaturePos.ts0 = creatures.ts0[i] as number;
         tmpCreaturePos.s = creatures.s[i] as number;
         tmpCreaturePos.u = creatures.u[i] as number;
         const ds = deltaPosS(pos, tmpCreaturePos, C);
         const du = tmpCreaturePos.u - pos.u;
         const dh = (creatures.h[i] as number) - pos.h;
-        if (ds * ds + du * du + dh * dh <= discoverRadiusSq) {
+        if (Math.hypot(ds, du, dh) <= discoverRadiusM) {
           discovered.add(sid);
           sightingsChanged = true;
         }
@@ -470,13 +478,19 @@ export function createFaunaGuideBridge(opts: FaunaGuideBridgeOptions): FaunaGuid
     const state = opts.getState();
     const spec = opts.getSpec();
     const pos = opts.getPos();
-    if (!state?.catalog || !spec || !pos || !(spec.circumferenceM > 0)) {
+    if (
+      !state?.catalog ||
+      !spec ||
+      !pos ||
+      !Number.isFinite(spec.circumferenceM) ||
+      !(spec.circumferenceM > 0)
+    ) {
       statusMessage = 'Waiting for active local fauna pose.';
       sync(true);
       return;
     }
     const { creatures, creatureCount } = state;
-    let bestDistSq = Number.POSITIVE_INFINITY;
+    let bestDist = Number.POSITIVE_INFINITY;
     let bestDs = 0;
     let bestDu = 0;
     let count = 0;
@@ -488,18 +502,18 @@ export function createFaunaGuideBridge(opts: FaunaGuideBridgeOptions): FaunaGuid
       tmpCreaturePos.u = creatures.u[i] as number;
       const ds = deltaPosS(pos, tmpCreaturePos, spec.circumferenceM);
       const du = tmpCreaturePos.u - pos.u;
-      const dSq = ds * ds + du * du;
-      if (dSq < bestDistSq) {
-        bestDistSq = dSq;
+      const dist = Math.hypot(ds, du);
+      if (dist < bestDist) {
+        bestDist = dist;
         bestDs = ds;
         bestDu = du;
       }
     }
     selectedSpeciesId = speciesId;
-    if (count === 0 || !Number.isFinite(bestDistSq)) {
+    if (count === 0 || !Number.isFinite(bestDist)) {
       statusMessage = 'No active herds of this lineage within 400 m.';
     } else {
-      const distM = Math.round(Math.sqrt(bestDistSq));
+      const distM = Math.round(bestDist);
       const dir = formatCompassDirection(bestDs, bestDu);
       statusMessage = `Nearest herd: ${distM} m ${dir} (${count} local individuals).`;
     }
@@ -524,7 +538,11 @@ export function createFaunaGuideBridge(opts: FaunaGuideBridgeOptions): FaunaGuid
     }
     if (detail.action === 'quiet-observe') {
       quietObserve = Boolean(detail.enabled);
-      opts.onQuietObserveChanged?.(quietObserve);
+      try {
+        opts.onQuietObserveChanged?.(quietObserve);
+      } catch {
+        // Isolate observer callback errors.
+      }
       statusMessage = quietObserve
         ? 'Quiet Observe active: shy herds stay calmer at close approach.'
         : 'Normal approach: swift movement may startle nearby herds.';
@@ -585,9 +603,21 @@ export function createFaunaGuideBridge(opts: FaunaGuideBridgeOptions): FaunaGuid
       if (stopped) return;
       stopped = true;
       openDialog = false;
-      doc?.removeEventListener(FAUNA_GUIDE_ACTION_EVENT, onAction);
-      doc?.removeEventListener(FAUNA_GUIDE_READY_EVENT, onReady);
-      win?.removeEventListener('keydown', onKeyDown);
+      try {
+        doc?.removeEventListener(FAUNA_GUIDE_ACTION_EVENT, onAction);
+      } catch {
+        // Isolate teardown errors so remaining listeners clean up.
+      }
+      try {
+        doc?.removeEventListener(FAUNA_GUIDE_READY_EVENT, onReady);
+      } catch {
+        // Isolate teardown errors.
+      }
+      try {
+        win?.removeEventListener('keydown', onKeyDown);
+      } catch {
+        // Isolate teardown errors.
+      }
       emitDetail({
         active: false,
         visible: false,

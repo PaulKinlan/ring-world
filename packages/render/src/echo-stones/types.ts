@@ -104,7 +104,10 @@ export interface EchoStonePackScratch {
 export function createEchoStonePackScratch(
   maxVisible = MAX_VISIBLE_ECHO_STONES,
 ): EchoStonePackScratch {
-  const cap = Math.max(1, Math.floor(maxVisible));
+  const cap =
+    Number.isFinite(maxVisible) && maxVisible >= 1
+      ? Math.floor(maxVisible)
+      : MAX_VISIBLE_ECHO_STONES;
   return {
     instanceData: new Float32Array(cap * ECHO_STONE_INSTANCE_FLOATS),
     selIdx: new Int32Array(cap),
@@ -140,12 +143,20 @@ export function packVisibleEchoStonesInto(
   maxDistM = ECHO_STONE_DRAW_DISTANCE_M,
   maxVisible = MAX_VISIBLE_ECHO_STONES,
 ): number {
-  if (items.length === 0 || maxVisible <= 0 || !(maxDistM > 0)) return 0;
+  if (
+    items.length === 0 ||
+    !Number.isFinite(maxVisible) ||
+    maxVisible <= 0 ||
+    !Number.isFinite(maxDistM) ||
+    maxDistM <= 0
+  ) {
+    return 0;
+  }
   if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
   if (!isValidRingPos(camPos)) return 0;
 
   const cap = Math.min(
-    maxVisible,
+    Math.floor(maxVisible),
     selIdx.length,
     selDistSq.length,
     Math.floor(outFloats.length / ECHO_STONE_INSTANCE_FLOATS),
@@ -157,7 +168,7 @@ export function packVisibleEchoStonesInto(
 
   for (let i = 0; i < items.length; i++) {
     const item = items[i];
-    if (!item || !isValidRingPos(item.pos)) continue;
+    if (!item?.pos || !isValidRingPos(item.pos)) continue;
 
     const ds = deltaPosS(camPos, item.pos, circumferenceM);
     const du = item.pos.u - camPos.u;
@@ -224,7 +235,8 @@ export function packVisibleEchoStonesInto(
       ? ECHO_CADENCE_PULSE_HZ[item.cadence]
       : ECHO_CADENCE_PULSE_HZ.beacon;
     const rawSeed = item.seed !== undefined && Number.isFinite(item.seed) ? item.seed : k * 0.37;
-    const seedPhase = (((rawSeed * 0.61803398875) % 1) + 1) % 1;
+    const rawPhase = (((rawSeed * 0.61803398875) % 1) + 1) % 1;
+    const seedPhase = Number.isFinite(rawPhase) ? rawPhase : 0;
     const pulseRadiusM = (1.6 + activation * 2.2) * scale;
 
     const base = packed * ECHO_STONE_INSTANCE_FLOATS;

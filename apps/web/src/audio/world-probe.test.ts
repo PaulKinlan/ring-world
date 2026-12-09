@@ -207,4 +207,30 @@ describe('world-probe spatial acoustics (#1131, #1132)', () => {
     const flyOverStream = probeWorldAcoustics(spec, { ts0: 0, s: 10, u: 0, h: 80 }, 0, wadeQueries);
     expect(flyOverStream.surfaceMaterial).toBe('grass');
   });
+
+  it('guards extreme pos.ts0 sNorm overflow, nullish waterAt, and malformed featuresNear (#2074)', () => {
+    const spec = makeSpec();
+    const seenSNorm: number[] = [];
+    const clim = { ...worldgen.createClimateSample(), tempC: 16, wetness: 0.4 };
+    const queries: AcousticWorldQueries = {
+      heightAt: () => 0,
+      waterAt: () => null as unknown as ReturnType<AcousticWorldQueries['waterAt']>,
+      climateAt: (sNorm) => {
+        seenSNorm.push(sNorm);
+        return clim;
+      },
+      plantCover: () => 0.3,
+      featuresNear: () =>
+        [
+          null,
+          { kind: 'waterfall', pos: { ts0: Number.NaN, s: 0, u: 0, h: 0 } },
+        ] as unknown as ReturnType<NonNullable<AcousticWorldQueries['featuresNear']>>,
+    };
+    const res = probeWorldAcoustics(spec, { ts0: 1e308, s: 5, u: 0, h: 10 }, 0, queries);
+    expect(Number.isFinite(seenSNorm[0])).toBe(true);
+    expect(seenSNorm[0]).toBeGreaterThanOrEqual(0);
+    expect(seenSNorm[0]).toBeLessThan(1);
+    expect(Number.isFinite(res.waterProximity)).toBe(true);
+    expect(Number.isFinite(res.waterfallProximity)).toBe(true);
+  });
 });

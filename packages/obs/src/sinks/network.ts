@@ -37,6 +37,9 @@ export interface NetworkSink extends Sink {
 }
 
 function defaultBeacon(url: string, body: string): boolean {
+  if (typeof navigator === 'undefined' || typeof navigator.sendBeacon !== 'function') {
+    return false;
+  }
   return navigator.sendBeacon(url, new Blob([body], { type: 'application/json' }));
 }
 
@@ -52,12 +55,21 @@ export function networkSink(opts: NetworkSinkOptions): NetworkSink {
   let errorTimer: ReturnType<typeof setTimeout> | undefined;
   const stats = { sent: 0, failed: 0, dropped: 0 };
   const now = opts.now ?? (() => performance.now());
+  function safeNow(): number {
+    try {
+      const t = now();
+      return Number.isFinite(t) ? t : Number.NaN;
+    } catch {
+      return Number.NaN;
+    }
+  }
   /**
    * When the collector says it is busy (429, 503), nothing more is sent until this time:
    * the rest of the outbox stays queued (bounded by `trim`) for a later flush, so one
    * busy answer never turns into a burst of further rejected requests (issue #145).
    */
-  let backoffUntil = 0;
+  let backoffSetAt = Number.NEGATIVE_INFINITY;
+  let backoffUntil = Number.NEGATIVE_INFINITY;
 
   function trim(): void {
     // Pass 1: drop non-errors from the oldest groups first, pruning emptied groups.
@@ -102,15 +114,6 @@ export function networkSink(opts: NetworkSinkOptions): NetworkSink {
   let draining = false;
   let closed = false;
 
-  function safeNow(): number {
-    try {
-      const t = now();
-      return Number.isFinite(t) ? t : 0;
-    } catch {
-      return 0;
-    }
-  }
-
   function post(body: string): Promise<void> {
     let req: Promise<Response>;
     try {
@@ -124,25 +127,38 @@ export function networkSink(opts: NetworkSinkOptions): NetworkSink {
       stats.failed++;
       return Promise.resolve();
     }
+    if (!req || typeof req.then !== 'function') {
+      stats.failed++;
+      return Promise.resolve();
+    }
     return req.then(
       (res) => {
-        if (res?.ok) {
+        if (!res || typeof res !== 'object') {
+          stats.failed++;
+          return;
+        }
+        if (res.ok) {
           stats.sent++;
           return;
         }
         stats.failed++;
-        if (res && (res.status === 429 || res.status === 503)) {
-          let after = Number.NaN;
+        if (res.status === 429 || res.status === 503) {
+          let rawAfter: string | null = null;
           try {
-            after = Number(res.headers?.get?.('retry-after'));
+            rawAfter = res.headers?.get?.('retry-after') ?? null;
           } catch {
-            after = Number.NaN;
+            rawAfter = null;
           }
+          const after = rawAfter === null ? Number.NaN : Number(rawAfter);
           const ms =
             Number.isFinite(after) && after > 0
               ? Math.min(after * 1000, MAX_BACKOFF_MS)
               : NETWORK_BACKOFF_MS;
-          backoffUntil = safeNow() + ms;
+          const t = safeNow();
+          if (Number.isFinite(t)) {
+            backoffSetAt = t;
+            backoffUntil = t + ms;
+          }
           draining = false;
         }
       },
@@ -185,23 +201,27 @@ export function networkSink(opts: NetworkSinkOptions): NetworkSink {
 
   function pump(): void {
     if (closed || inFlight || !draining) return;
-    const tNow = safeNow();
-    if (backoffUntil - tNow > MAX_BACKOFF_MS) {
-      backoffUntil = tNow + MAX_BACKOFF_MS;
-    }
-    if (tNow < backoffUntil) {
-      draining = false;
-      return;
+    const t = safeNow();
+    if (Number.isFinite(t)) {
+      if (t < backoffSetAt) {
+        // Non-monotonic clock jump backward: clear stale backoff so sending does not stall.
+        backoffSetAt = Number.NEGATIVE_INFINITY;
+        backoffUntil = Number.NEGATIVE_INFINITY;
+      } else if (t < backoffUntil) {
+        draining = false;
+        return;
+      }
     }
     const body = next();
     if (body === undefined) {
       draining = false;
       return;
     }
-    inFlight = post(body).then(() => {
+    const finish = () => {
       inFlight = undefined;
       pump();
-    });
+    };
+    inFlight = post(body).then(finish, finish);
   }
 
   function send(final: boolean): void {
