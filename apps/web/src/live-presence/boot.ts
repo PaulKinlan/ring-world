@@ -254,7 +254,25 @@ export function attachLivePresence(
     readSample: safeOpts.readSample ?? (() => readAppSample(app)),
     onAvatarsChange: (payload: ExplorerAvatarsPayload) => {
       safeOpts.onAvatarsChange?.(payload);
-      dispatchCustom(EXPLORER_AVATARS_EVENT, payload);
+      // Map remote actors to the exact `ExplorerAvatarsPass` (`arcward:explorer-avatars`) bridge shape.
+      const avatars = payload.actors.map((a) => ({
+        id: `${a.actorKind}:${a.entityId}`,
+        actorKind: a.actorKind,
+        form: a.mode === 'flycycle' || a.mode === 'ship' ? a.mode : 'explorer',
+        pos: a.pos,
+        yawRad: a.yaw,
+        pitchRad: a.pitch,
+        velS: a.vx,
+        velU: a.vy,
+        velH: a.vz,
+      }));
+      dispatchCustom(EXPLORER_AVATARS_EVENT, {
+        ringKey: payload.ringKey,
+        hideAgents: payload.hideAgents,
+        clear: avatars.length === 0,
+        avatars,
+        actors: payload.actors,
+      });
     },
     onStatusChange: (status: LivePresenceStatus) => {
       renderPill(status);

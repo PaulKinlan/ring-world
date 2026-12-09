@@ -309,8 +309,15 @@ describe('web/live-presence — shard routing, privacy defaults, cadence & hideA
     expect(avatarEvents.at(-1)?.hideAgents).toBe(true);
     const filterMsgs = (activeShardWs?.sentText ?? [])
       .map((t) => JSON.parse(t) as Record<string, unknown>)
-      .filter((m) => m.type === 'filter');
+      .filter((m) => m.type === 'set_hide_agents');
     expect(filterMsgs.at(-1)?.hideAgents).toBe(true);
+
+    // RegionShardDO `peer_left` immediately drops disconnected actors.
+    activeShardWs?.receiveJson({ type: 'peer_left', entityId: 77 });
+    expect(client.actors()).toHaveLength(0);
+    // Re-add human peer so stale-peer pruning test below exercises timeout eviction too.
+    activeShardWs?.receiveBinary(remoteHuman);
+    expect(client.actors()).toHaveLength(1);
 
     // Moving deep into interior of (1:0) closes old shards cleanly and opens 1 active shard (0 neighbors).
     now += 200;
@@ -396,7 +403,35 @@ describe('web/live-presence — boot lifecycle, hotkey guards & ExplorerAvatars 
       vy: 0,
       vz: 0,
     });
-    expect(dispatched.some((e) => e.type === EXPLORER_AVATARS_EVENT)).toBe(true);
+    const avatarEvent = dispatched.find((e) => e.type === EXPLORER_AVATARS_EVENT);
+    expect(avatarEvent).toBeDefined();
+    const avatarDetail = avatarEvent?.detail as {
+      hideAgents?: boolean;
+      clear?: boolean;
+      avatars?: Array<{
+        id: string;
+        actorKind: string;
+        form: string;
+        yawRad: number;
+        pitchRad: number;
+        velS: number;
+        velU: number;
+        velH: number;
+      }>;
+    };
+    expect(avatarDetail.clear).toBe(false);
+    expect(avatarDetail.hideAgents).toBe(false);
+    expect(avatarDetail.avatars).toHaveLength(1);
+    expect(avatarDetail.avatars?.[0]).toMatchObject({
+      id: 'agent:501',
+      actorKind: 'agent',
+      form: 'explorer',
+      yawRad: 0,
+      pitchRad: 0,
+      velS: 0,
+      velU: 0,
+      velH: 0,
+    });
     expect(dispatched.some((e) => e.type === LIVE_PRESENCE_EVENT)).toBe(true);
 
     // Ring switch closes old sockets and updates ringKey cleanly.

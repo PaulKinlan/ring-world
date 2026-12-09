@@ -328,7 +328,7 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
       ingestRemotePacket(posePacketFromJson(m.pose ?? m));
       return;
     }
-    if (m.type === 'leave' && Number.isInteger(m.entityId)) {
+    if ((m.type === 'peer_left' || m.type === 'leave') && Number.isInteger(m.entityId)) {
       if (remotePeers.delete(m.entityId as number)) {
         emitAvatars();
         emitStatus();
@@ -600,9 +600,9 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
       const next = hide === true;
       if (next === hideAgents) return;
       hideAgents = next;
-      presenceSocket?.sendJson({ type: 'filter', hideAgents });
+      presenceSocket?.sendJson({ type: 'set_hide_agents', hideAgents });
       for (const conn of shards.values()) {
-        conn.socket.sendJson({ type: 'filter', hideAgents });
+        conn.socket.sendJson({ type: 'set_hide_agents', hideAgents });
       }
       emitAvatars();
       emitStatus();
