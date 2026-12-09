@@ -7,7 +7,7 @@ import {
   MCP_CONNECT_TRIGGER_CLASS,
   type McpConnectHandle,
 } from './boot.ts';
-import { MCP_CONNECT_HOTKEY_CODE } from './model.ts';
+import { MCP_CONNECT_HOTKEY_CODE, REMOTE_MCP_TOOL_NAMES, WEBMCP_TOOL_NAMES } from './model.ts';
 
 function parseRgb(color: string): [number, number, number] {
   const m = color.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
@@ -46,7 +46,13 @@ describe('mcp-connect Chromium', () => {
     const exitPointerLock = vi.fn();
 
     const app = {
-      spec: { name: 'amber-reach', ringClass: 'great', ends: 'caps', bands: 6 },
+      spec: {
+        name: 'amber-reach',
+        ringClass: 'great',
+        ends: 'caps',
+        bands: 6,
+        generator: 'oneill-banded-v1',
+      },
       flags: ['mcp-connect', 'webmcp'],
       readLiveView: () => ({
         tick: 10,
@@ -137,6 +143,41 @@ describe('mcp-connect Chromium', () => {
     await Promise.resolve();
     expect(copied[1]).toContain('amber-reach');
     expect(copied[1]).toContain('s = 106 m, u = -15 m');
+
+    // Remote MCP v4 (14 tools) & WebMCP v3 (11 tools) directories are rendered in full.
+    const remoteChips = dialog?.querySelectorAll('[data-tool-dir="remote-mcp"] .aw-mcpc-tool');
+    const webMcpChips = dialog?.querySelectorAll('[data-tool-dir="webmcp"] .aw-mcpc-tool');
+    expect(remoteChips?.length).toBe(REMOTE_MCP_TOOL_NAMES.length);
+    expect(webMcpChips?.length).toBe(WEBMCP_TOOL_NAMES.length);
+    expect(dialog?.textContent).toContain('get_habitat_profile');
+    expect(dialog?.textContent).toContain('arcward_preview_world_generator');
+
+    // Standalone tools/mcp-explorer CLI snippets reflect active O'Neill Option B cylinder & copy cleanly.
+    const exploreCliCode = dialog?.querySelector<HTMLElement>(
+      '[data-cli-snippet="explore"] pre.aw-mcpc-code',
+    );
+    expect(exploreCliCode?.textContent).toContain('--ring amber-reach');
+    expect(exploreCliCode?.textContent).toContain('--generator oneill-banded-v1');
+    expect(exploreCliCode?.textContent).toContain('--ends caps --bands 6 --avoid-windows');
+    if (exploreCliCode) {
+      const st = getComputedStyle(exploreCliCode);
+      expect(contrastRatio(st.color, st.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+    }
+
+    dialog?.querySelector<HTMLButtonElement>('button[data-action="copy-cli-explore"]')?.click();
+    await Promise.resolve();
+    expect(copied[2]).toContain('tools/mcp-explorer/src/cli.ts explore');
+    expect(copied[2]).toContain('--ends caps --bands 6 --avoid-windows');
+    expect(dialog?.querySelector('.aw-mcpc-status')?.textContent).toContain(
+      'Autonomous Expedition + Beacon',
+    );
+
+    dialog
+      ?.querySelector<HTMLButtonElement>('button[data-action="copy-cli-habitat-profile"]')
+      ?.click();
+    await Promise.resolve();
+    expect(copied[3]).toContain('habitat-profile');
+    expect(copied[3]).toContain('--ends caps --bands 6');
 
     // Switch to shared world button emits safe /w/ URL with WebMCP suite.
     dialog?.querySelector<HTMLButtonElement>('button[data-action="switch-shared"]')?.click();

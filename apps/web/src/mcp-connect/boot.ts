@@ -5,14 +5,17 @@ import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
 import {
   buildExplorerPrompt,
+  buildMcpExplorerCliSnippets,
   buildMcpServerConfigJson,
   buildSharedWorldRelativeUrl,
   describeWorldPreset,
   detectWebMcpStatus,
   isSafeRelativeNavigationUrl,
   MCP_CONNECT_HOTKEY_LABEL,
+  type McpCliSnippet,
   type McpConnectKeyEvent,
   type NavigatorModelContextLike,
+  REMOTE_MCP_TOOL_NAMES,
   SAFE_AGENT_GUARDRAILS,
   shouldToggleMcpConnectKey,
 } from './model.ts';
@@ -144,6 +147,34 @@ dialog.aw-mcpc-dialog::backdrop {
   overflow-x: auto;
   white-space: pre;
 }
+.aw-mcpc-cli-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+.aw-mcpc-cli-card {
+  padding: 0.52rem 0.65rem;
+  border-radius: 8px;
+  border: 1px solid #29364e;
+  background: #121a2a;
+  background-color: #121a2a;
+}
+.aw-mcpc-cli-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.35rem;
+}
+.aw-mcpc-cli-label {
+  font-size: 12px;
+  font-weight: 700;
+  color: #f4f7fc;
+}
+.aw-mcpc-cli-card .aw-mcpc-code {
+  margin: 0;
+  padding: 0.45rem 0.6rem;
+}
 .aw-mcpc-actions {
   display: flex;
   flex-wrap: wrap;
@@ -245,6 +276,7 @@ dialog.aw-mcpc-dialog::backdrop {
   .aw-mcpc-code,
   .aw-mcpc-tool,
   .aw-mcpc-badge,
+  .aw-mcpc-cli-card,
   .aw-mcpc-guard {
     forced-color-adjust: auto;
     background: Canvas;
@@ -274,6 +306,7 @@ export interface McpConnectHandle {
   getMcpConfigJson(): string;
   getExplorerPrompt(): string;
   getSharedWorldUrl(): string;
+  getCliSnippets(): readonly McpCliSnippet[];
   stop(): void;
 }
 
@@ -305,6 +338,7 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
   let triggerBtn: HTMLButtonElement | null = null;
   let dialog: HTMLDialogElement | null = null;
   let codeEl: HTMLPreElement | null = null;
+  let cliCodeEls = new Map<string, HTMLPreElement>();
   let webMcpBadgeEl: HTMLSpanElement | null = null;
   let webMcpDescEl: HTMLParagraphElement | null = null;
   let statusEl: HTMLParagraphElement | null = null;
@@ -341,10 +375,23 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
     });
   }
 
+  function getCliSnippets(): readonly McpCliSnippet[] {
+    return buildMcpExplorerCliSnippets({
+      origin: currentOrigin(),
+      ringName: currentRingName(),
+      spec: app.spec,
+    });
+  }
+
   function syncDialogContent(): void {
     if (!dialog) return;
     if (codeEl) {
       codeEl.textContent = getMcpConfigJson();
+    }
+    const snippets = getCliSnippets();
+    for (const snip of snippets) {
+      const pre = cliCodeEls.get(snip.id);
+      if (pre) pre.textContent = snip.command;
     }
     const status = detectWebMcpStatus(
       win?.navigator as NavigatorModelContextLike | undefined,
@@ -353,7 +400,7 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
     );
     if (webMcpBadgeEl) {
       if (status.apiAvailable && status.flagEnabled) {
-        webMcpBadgeEl.textContent = 'WebMCP Active';
+        webMcpBadgeEl.textContent = `WebMCP v3 Active (${status.tools.length} tools)`;
       } else if (status.apiAvailable) {
         webMcpBadgeEl.textContent = 'navigator.modelContext Ready';
       } else {
@@ -368,14 +415,26 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
     }
   }
 
-  async function handleCopy(kind: 'config' | 'prompt'): Promise<void> {
+  async function handleCopy(kind: 'config' | 'prompt' | McpCliSnippet['id']): Promise<void> {
     if (stopped) return;
-    const text = kind === 'config' ? getMcpConfigJson() : getExplorerPrompt();
+    let text: string;
+    let label: string;
+    if (kind === 'config') {
+      text = getMcpConfigJson();
+      label = 'MCP server JSON';
+    } else if (kind === 'prompt') {
+      text = getExplorerPrompt();
+      label = 'Explorer prompt';
+    } else {
+      const match = getCliSnippets().find((s) => s.id === kind);
+      if (!match) return;
+      text = match.command;
+      label = `${match.label} CLI command`;
+    }
     const ok = opts.copyText
       ? await Promise.resolve(opts.copyText(text))
       : await defaultCopyText(win, text);
     if (stopped || !statusEl) return;
-    const label = kind === 'config' ? 'MCP server JSON' : 'Explorer prompt';
     statusEl.textContent = ok
       ? `Copied ${label} to clipboard.`
       : `Clipboard unavailable — select and copy ${label} above.`;
@@ -467,11 +526,21 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
     s1Head.className = 'aw-mcpc-section-head';
     const s1Title = doc.createElement('h3');
     s1Title.className = 'aw-mcpc-section-title';
-    s1Title.textContent = 'External MCP Client Setup (POST /mcp)';
+    s1Title.textContent = `External MCP v4 Client Setup (POST /mcp · ${REMOTE_MCP_TOOL_NAMES.length} tools)`;
     s1Head.appendChild(s1Title);
 
     const pre = doc.createElement('pre');
     pre.className = 'aw-mcpc-code';
+
+    const remoteToolsList = doc.createElement('ul');
+    remoteToolsList.className = 'aw-mcpc-tools';
+    remoteToolsList.setAttribute('data-tool-dir', 'remote-mcp');
+    for (const toolName of REMOTE_MCP_TOOL_NAMES) {
+      const li = doc.createElement('li');
+      li.className = 'aw-mcpc-tool';
+      li.textContent = toolName;
+      remoteToolsList.appendChild(li);
+    }
 
     const s1Actions = doc.createElement('div');
     s1Actions.className = 'aw-mcpc-actions';
@@ -503,17 +572,69 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
 
     s1.appendChild(s1Head);
     s1.appendChild(pre);
+    s1.appendChild(remoteToolsList);
     s1.appendChild(s1Actions);
     s1.appendChild(status);
 
-    // Section 2: Live WebMCP Status Card
+    // Section 1b: Habitat-Aware `tools/mcp-explorer` CLI Snippets
+    const sCli = doc.createElement('section');
+    sCli.className = 'aw-mcpc-section';
+    const sCliHead = doc.createElement('div');
+    sCliHead.className = 'aw-mcpc-section-head';
+    const sCliTitle = doc.createElement('h3');
+    sCliTitle.className = 'aw-mcpc-section-title';
+    sCliTitle.textContent = 'Standalone CLI Snippets (tools/mcp-explorer)';
+    sCliHead.appendChild(sCliTitle);
+
+    cliCodeEls = new Map();
+    const cliList = doc.createElement('div');
+    cliList.className = 'aw-mcpc-cli-list';
+    for (const snip of getCliSnippets()) {
+      const card = doc.createElement('div');
+      card.className = 'aw-mcpc-cli-card';
+      card.setAttribute('data-cli-snippet', snip.id);
+
+      const cHead = doc.createElement('div');
+      cHead.className = 'aw-mcpc-cli-head';
+      const cLabel = doc.createElement('span');
+      cLabel.className = 'aw-mcpc-cli-label';
+      cLabel.textContent = snip.label;
+      const cCopy = doc.createElement('button');
+      cCopy.type = 'button';
+      cCopy.className = 'aw-mcpc-btn';
+      cCopy.setAttribute('data-action', `copy-cli-${snip.id}`);
+      cCopy.textContent = 'Copy';
+      cCopy.addEventListener('click', () => {
+        void handleCopy(snip.id);
+      });
+      cHead.appendChild(cLabel);
+      cHead.appendChild(cCopy);
+
+      const cPre = doc.createElement('pre');
+      cPre.className = 'aw-mcpc-code';
+      cPre.textContent = snip.command;
+      cliCodeEls.set(snip.id, cPre);
+
+      card.appendChild(cHead);
+      card.appendChild(cPre);
+      cliList.appendChild(card);
+    }
+    sCli.appendChild(sCliHead);
+    sCli.appendChild(cliList);
+
+    // Section 2: Live WebMCP v3 Status Card
     const s2 = doc.createElement('section');
     s2.className = 'aw-mcpc-section';
     const s2Head = doc.createElement('div');
     s2Head.className = 'aw-mcpc-section-head';
     const s2Title = doc.createElement('h3');
     s2Title.className = 'aw-mcpc-section-title';
-    s2Title.textContent = 'Live WebMCP Browser Tools';
+    const initialStatus = detectWebMcpStatus(
+      win?.navigator as NavigatorModelContextLike | undefined,
+      app.flags ?? [],
+      win?.location?.pathname,
+    );
+    s2Title.textContent = `Live WebMCP v3 Browser Tools (${initialStatus.tools.length} tools)`;
     const badge = doc.createElement('span');
     badge.className = 'aw-mcpc-badge';
     s2Head.appendChild(s2Title);
@@ -524,11 +645,7 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
 
     const toolsList = doc.createElement('ul');
     toolsList.className = 'aw-mcpc-tools';
-    const initialStatus = detectWebMcpStatus(
-      win?.navigator as NavigatorModelContextLike | undefined,
-      app.flags ?? [],
-      win?.location?.pathname,
-    );
+    toolsList.setAttribute('data-tool-dir', 'webmcp');
     for (const toolName of initialStatus.tools) {
       const li = doc.createElement('li');
       li.className = 'aw-mcpc-tool';
@@ -577,6 +694,7 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
     dlg.appendChild(head);
     dlg.appendChild(sub);
     dlg.appendChild(s1);
+    dlg.appendChild(sCli);
     dlg.appendChild(s2);
     dlg.appendChild(s3);
 
@@ -688,6 +806,7 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
     getMcpConfigJson,
     getExplorerPrompt,
     getSharedWorldUrl,
+    getCliSnippets,
     stop() {
       if (stopped) return;
       stopped = true;
@@ -703,6 +822,7 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
       dialog = null;
       styleEl = null;
       codeEl = null;
+      cliCodeEls.clear();
       webMcpBadgeEl = null;
       webMcpDescEl = null;
       statusEl = null;

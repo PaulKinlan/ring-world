@@ -5,12 +5,14 @@ import mcpConnectFlag, { MCP_CONNECT_FLAG } from '../flags/mcp-connect.ts';
 import { attachMcpConnect, MCP_CONNECT_CSS } from './boot.ts';
 import {
   buildExplorerPrompt,
+  buildMcpExplorerCliSnippets,
   buildMcpServerConfigJson,
   buildSharedWorldRelativeUrl,
   describeWorldPreset,
   detectWebMcpStatus,
   isSafeRelativeNavigationUrl,
   MCP_CONNECT_HOTKEY_CODE,
+  REMOTE_MCP_TOOL_NAMES,
   SAFE_AGENT_GUARDRAILS,
   shouldToggleMcpConnectKey,
   WEBMCP_TOOL_NAMES,
@@ -77,7 +79,7 @@ describe('mcp-connect pure snippet, URL, prompt & status helpers', () => {
     expect(prompt).toContain('observe_surroundings');
   });
 
-  it('detects navigator.modelContext availability, active webmcp flag, shared /w/ path, and lists all 7 tools', () => {
+  it('detects navigator.modelContext availability, active webmcp flag, shared /w/ path, and lists all 11 WebMCP v3 + 14 Remote MCP v4 tools', () => {
     const available = detectWebMcpStatus(
       { modelContext: { registerTool: () => {} } },
       ['webmcp', 'mcp-connect'],
@@ -87,14 +89,71 @@ describe('mcp-connect pure snippet, URL, prompt & status helpers', () => {
     expect(available.flagEnabled).toBe(true);
     expect(available.inSharedWorld).toBe(true);
     expect(available.tools).toEqual(WEBMCP_TOOL_NAMES);
+    expect(WEBMCP_TOOL_NAMES.length).toBe(11);
     expect(available.tools).toContain('arcward_observe_surroundings');
     expect(available.tools).toContain('arcward_capture_view');
+    expect(available.tools).toContain('arcward_list_world_generators');
+    expect(available.tools).toContain('arcward_plan_route');
+    expect(available.tools).toContain('arcward_get_environment_telemetry');
+    expect(available.tools).toContain('arcward_preview_world_generator');
+
+    expect(REMOTE_MCP_TOOL_NAMES.length).toBe(14);
+    expect(REMOTE_MCP_TOOL_NAMES).toContain('observe_surroundings');
+    expect(REMOTE_MCP_TOOL_NAMES).toContain('plan_route');
+    expect(REMOTE_MCP_TOOL_NAMES).toContain('list_world_generators');
+    expect(REMOTE_MCP_TOOL_NAMES).toContain('submit_shared_edit');
+    expect(REMOTE_MCP_TOOL_NAMES).toContain('preview_world_generator');
+    expect(REMOTE_MCP_TOOL_NAMES).toContain('get_habitat_profile');
 
     const unavailable = detectWebMcpStatus({}, ['mcp-connect'], '/r/amber-reach');
     expect(unavailable.apiAvailable).toBe(false);
     expect(unavailable.flagEnabled).toBe(false);
     expect(unavailable.inSharedWorld).toBe(false);
     expect(SAFE_AGENT_GUARDRAILS.length).toBe(4);
+  });
+
+  it('builds habitat-aware tools/mcp-explorer CLI snippets for Open Rings and O’Neill Option B cylinders', () => {
+    const openRing = buildMcpExplorerCliSnippets({
+      origin: 'https://arcward.app/',
+      ringName: 'Amber Reach!',
+      spec: { ends: 'rim', bands: 1, generator: 'ring-v1' },
+    });
+    expect(openRing.map((s) => s.id)).toEqual(['explore', 'habitat-profile', 'compare-generators']);
+    expect(openRing[0]?.command).toBe(
+      'node tools/mcp-explorer/src/cli.ts explore --url https://arcward.app/mcp --ring amberreach --agent explorer --steps 6 --leave-beacon',
+    );
+    expect(openRing[0]?.command).not.toContain('--generator');
+    expect(openRing[0]?.command).not.toContain('--ends caps');
+    expect(openRing[0]?.command).not.toContain('--avoid-windows');
+    expect(openRing[1]?.command).toBe(
+      'node tools/mcp-explorer/src/cli.ts habitat-profile --url https://arcward.app/mcp --ring amberreach',
+    );
+    expect(openRing[2]?.command).toBe(
+      'node tools/mcp-explorer/src/cli.ts compare-generators --url https://arcward.app/mcp',
+    );
+
+    const oneillBanded = buildMcpExplorerCliSnippets({
+      origin: 'https://preview.arcward.app',
+      ringName: 'island-three',
+      spec: { ends: 'caps', bands: 6, generator: 'oneill-banded-v1' },
+    });
+    expect(oneillBanded[0]?.command).toContain('--url https://preview.arcward.app/mcp');
+    expect(oneillBanded[0]?.command).toContain('--ring island-three');
+    expect(oneillBanded[0]?.command).toContain('--generator oneill-banded-v1');
+    expect(oneillBanded[0]?.command).toContain('--ends caps --bands 6 --avoid-windows');
+    expect(oneillBanded[1]?.command).toBe(
+      'node tools/mcp-explorer/src/cli.ts habitat-profile --url https://preview.arcward.app/mcp --ring island-three --ends caps --bands 6',
+    );
+
+    const oneillSolid = buildMcpExplorerCliSnippets({
+      origin: 'javascript:alert(1)',
+      ringName: 'rama',
+      spec: { ends: 'caps', bands: 1, generator: 'alpine-fjord-v1' },
+    });
+    expect(oneillSolid[0]?.command).toContain('--url https://arcward.app/mcp');
+    expect(oneillSolid[0]?.command).toContain('--generator alpine-fjord-v1');
+    expect(oneillSolid[0]?.command).toContain('--ends caps --bands 1');
+    expect(oneillSolid[0]?.command).not.toContain('--avoid-windows');
   });
 });
 
@@ -195,6 +254,11 @@ describe('mcp-connect Alt+Shift+N hotkey guard, CSS compliance & headless lifecy
     expect(handle.getMcpConfigJson()).toContain('https://arcward.app/mcp');
     expect(handle.getSharedWorldUrl()).toContain('/w/kalo?');
     expect(handle.getExplorerPrompt()).toContain('s = 50 m, u = 10 m');
+    const snippets = handle.getCliSnippets();
+    expect(snippets.length).toBe(3);
+    expect(snippets[0]?.command).toContain('--ring kalo');
+    expect(snippets[1]?.id).toBe('habitat-profile');
+    expect(snippets[2]?.id).toBe('compare-generators');
 
     handle.open();
     expect(handle.isOpen()).toBe(true);
