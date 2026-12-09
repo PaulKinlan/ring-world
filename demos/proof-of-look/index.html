@@ -18,12 +18,22 @@
   select, input[type=range] { width: 100%; accent-color: #e0704a; }
   select { background: #1d1a20; color: inherit; border: 1px solid #3a343d; border-radius: 6px; padding: 3px 4px; }
   button { background: #2a2430; color: inherit; border: 1px solid #3a343d; border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+  select:focus-visible, input:focus-visible, button:focus-visible, canvas:focus-visible { outline: 2px solid #e0704a; outline-offset: 2px; }
   #hud { position: fixed; bottom: 10px; left: 12px; white-space: pre; font: 11px/1.4 ui-monospace, Menlo, monospace;
     color: #d8d2c8; text-shadow: 0 1px 2px #000; }
   .keys { color: #9e968c; font-size: 11px; margin-top: 8px; }
+  #error { position: fixed; inset: 0; display: grid; place-items: center; font-size: 16px; padding: 40px; text-align: center; background: rgb(0 0 0 / 0.85); }
   #error[hidden] { display: none; }
-  #error { position: fixed; inset: 0; display: grid; place-items: center; font-size: 16px; padding: 40px; text-align: center; }
-  body.clean .panel, body.clean #hud { display: none; }
+  body.clean .panel, body.clean #hud, body.has-error .panel, body.has-error #hud { display: none; }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: 0.01ms; animation-iteration-count: 1; transition-duration: 0.01ms; scroll-behavior: auto; }
+  }
+  @media (forced-colors: active) {
+    .panel { background: Canvas; color: CanvasText; border: 1px solid CanvasText; backdrop-filter: none; box-shadow: none; }
+    select, button { background: ButtonFace; color: ButtonText; border: 1px solid ButtonText; }
+    select:focus-visible, input:focus-visible, button:focus-visible, canvas:focus-visible { outline: 2px solid Highlight; }
+    #hud, #error { background: Canvas; color: CanvasText; text-shadow: none; }
+  }
 </style>
 </head>
 <body>
@@ -41,11 +51,11 @@
   <label class="check"><input id="walk" type="checkbox"> Walk on the ground</label>
   <label class="check"><input id="animate" type="checkbox"> Wind and water move (off: still image refines)</label>
   <label class="check"><input id="grass" type="checkbox" checked> Grass</label>
-  <button id="hide">Hide panel (H)</button>
+  <button id="hide" type="button">Hide panel (H)</button>
   <div class="keys">Drag to look · WASD move · E/Q up/down · Shift faster · wheel sets speed</div>
 </div>
-<div id="hud"></div>
-<div id="error" hidden></div>
+<div id="hud" aria-live="polite"></div>
+<div id="error" aria-live="polite" hidden></div>
 <script type="module" src="./src/main.js"></script>
 </body>
 </html>

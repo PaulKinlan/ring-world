@@ -41,7 +41,9 @@ To switch a part off, add it to the link, for example
 ## What does not yet
 
 - No sound by default, so the start tap does not start audio.
-- iPhone and iPad: WebGPU depends on the iOS version; not checked.
+- iPhone and iPad: WebGPU depends on the iOS version; not checked. Browsers without WebGPU
+  (or unrecoverable GPU device loss) show `#quality-unsupported`
+  (`apps/web/src/mobile/quality/unsupported.ts`).
 - No gyro look, haptics or a settings screen (out of scope for this slice).
 - Tablets (short side 500 px or more) get the touch controls but keep the laptop panels.
 

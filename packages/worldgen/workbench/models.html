@@ -2,6 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
     <link rel="icon" href="data:," />
     <title>Arcward · Model Sites &amp; Settlement Belts</title>
     <style>
@@ -151,6 +152,30 @@
         font-size: 11px;
         color: var(--muted);
         font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      }
+      :focus-visible {
+        outline: 2px solid #93e5ff;
+        outline-offset: 2px;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+          animation: none;
+          transition: none;
+          scroll-behavior: auto;
+        }
+      }
+      @media (forced-colors: active) {
+        button,
+        input,
+        select,
+        canvas {
+          border-color: ButtonText;
+        }
+        :focus-visible {
+          outline: 2px solid Highlight;
+        }
       }
     </style>
   </head>
@@ -436,6 +461,11 @@
         el.addEventListener('input', renderScene);
         el.addEventListener('change', renderScene);
       }
+
+      window.addEventListener('pagehide', () => {}, { once: true });
+      window.addEventListener('pageshow', (ev) => {
+        if (ev.persisted) window.location.reload();
+      });
 
       // Auto-focus first populated belt on load.
       document.getElementById('findBeltBtn').click();

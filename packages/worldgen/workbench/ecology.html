@@ -2,6 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Arcward · Whole-Ring Ecology Workbench</title>
     <style>
       :root {
@@ -232,6 +233,30 @@
         font-size: 11px;
         color: var(--good);
         min-height: 16px;
+      }
+      :focus-visible {
+        outline: 2px solid #93e5ff;
+        outline-offset: 2px;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+          animation: none;
+          transition: none;
+          scroll-behavior: auto;
+        }
+      }
+      @media (forced-colors: active) {
+        button,
+        input,
+        select,
+        canvas {
+          border-color: ButtonText;
+        }
+        :focus-visible {
+          outline: 2px solid Highlight;
+        }
       }
     </style>
   </head>
@@ -917,6 +942,20 @@
       };
       heatmapCanvas.addEventListener('pointerup', stopPaint);
       heatmapCanvas.addEventListener('pointercancel', stopPaint);
+
+      window.addEventListener(
+        'pagehide',
+        () => {
+          if (rafId) {
+            cancelAnimationFrame(rafId);
+            rafId = 0;
+          }
+        },
+        { once: true },
+      );
+      window.addEventListener('pageshow', (ev) => {
+        if (ev.persisted) window.location.reload();
+      });
 
       rebuildGrid();
     </script>

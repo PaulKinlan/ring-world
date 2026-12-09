@@ -58,8 +58,8 @@ ring panel (top left) switches presets; the time panel changes the time and its 
 
 Real-GPU numbers come from `pnpm bench --gpu-check m1-integration` on Paul's Mac (decision
 `2026-12-08-rr4-real-gpu-checks`): the four plan-section-13 scenes on the game page with
-everything on, and a ground and an arch screenshot of every preset. Budgets (core
-`budgets.ts`): render CPU 3 ms, sky 1.5 ms, terrain 4 ms, atmosphere 1 ms of GPU.
+everything on, and a ground and an arch screenshot of every preset. Budgets (`packages/core/src/budgets.ts`):
+render CPU 3 ms, sky 1.5 ms, terrain 4 ms, atmosphere 1 ms of GPU.
 
 Run by Antigravity on Paul's Mac (Apple, Metal 3, Chrome 159, 1920 x 1080) at commit
 `4378cf8`, on 2026-12-08: the third run, after PRs 280, 281, 283 and 285. Earlier runs are in

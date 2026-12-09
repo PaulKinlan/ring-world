@@ -2,6 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Arcward · Notable Features Workbench</title>
     <style>
       :root {
@@ -162,6 +163,30 @@
       }
       tr:hover {
         background: rgba(56, 189, 248, 0.08);
+      }
+      :focus-visible {
+        outline: 2px solid #93e5ff;
+        outline-offset: 2px;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+          animation: none;
+          transition: none;
+          scroll-behavior: auto;
+        }
+      }
+      @media (forced-colors: active) {
+        button,
+        input,
+        select,
+        canvas {
+          border-color: ButtonText;
+        }
+        :focus-visible {
+          outline: 2px solid Highlight;
+        }
       }
     </style>
   </head>
@@ -551,11 +576,27 @@
           `kinds: ${Object.entries(hist).map(([k, v]) => `${k}=${v}`).join(' ') || 'none'}`,
         ].join('\n');
 
-        rowsEl.innerHTML = '';
+        rowsEl.replaceChildren();
         visible.forEach((f, idx) => {
           const tr = document.createElement('tr');
           const fAbsS = f.pos.ts0 * TILE_BASE_M + f.pos.s;
-          tr.innerHTML = `<td>#${idx + 1}</td><td>${f.id}</td><td style="color:${KIND_COLORS[f.kind] ?? '#fff'}">${f.kind}</td><td>${f.score.toFixed(3)}</td><td>${f.pos.h.toFixed(1)}</td><td>${f.sizeM}</td><td>${(fAbsS / 1000).toFixed(2)}</td><td>${(f.pos.u / 1000).toFixed(2)}</td><td>${f.nameSeed}</td>`;
+          const cells = [
+            `#${idx + 1}`,
+            String(f.id),
+            String(f.kind),
+            f.score.toFixed(3),
+            f.pos.h.toFixed(1),
+            String(f.sizeM),
+            (fAbsS / 1000).toFixed(2),
+            (f.pos.u / 1000).toFixed(2),
+            String(f.nameSeed),
+          ];
+          cells.forEach((value, colIdx) => {
+            const td = document.createElement('td');
+            if (colIdx === 2) td.style.color = KIND_COLORS[f.kind] ?? '#fff';
+            td.textContent = value;
+            tr.append(td);
+          });
           rowsEl.append(tr);
         });
 
@@ -633,6 +674,11 @@
             }
           }
         }
+      });
+
+      window.addEventListener('pagehide', () => {}, { once: true });
+      window.addEventListener('pageshow', (ev) => {
+        if (ev.persisted) window.location.reload();
       });
 
       form.addEventListener('input', render);

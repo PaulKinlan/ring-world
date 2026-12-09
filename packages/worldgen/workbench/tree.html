@@ -2,6 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Arcward · Worldgen Tree Shapes Workbench</title>
     <style>
       :root {
@@ -165,6 +166,30 @@
         border-radius: 3px;
         border: 1px solid rgba(255, 255, 255, 0.25);
       }
+      :focus-visible {
+        outline: 2px solid #93e5ff;
+        outline-offset: 2px;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+          animation: none;
+          transition: none;
+          scroll-behavior: auto;
+        }
+      }
+      @media (forced-colors: active) {
+        button,
+        input,
+        select,
+        canvas {
+          border-color: ButtonText;
+        }
+        :focus-visible {
+          outline: 2px solid Highlight;
+        }
+      }
     </style>
   </head>
   <body>
@@ -280,10 +305,16 @@
       };
 
       const gl = canvas.getContext('webgl2', { antialias: true, preserveDrawingBuffer: true });
-      if (!gl) {
-        statsEl.textContent = 'WebGL2 unavailable in this browser.';
-        throw new Error('WebGL2 unavailable');
-      }
+      let glError = gl ? '' : 'WebGL2 unavailable in this browser.';
+      let treeProgram = null;
+      let lineProgram = null;
+      let lineVao = null;
+      let lineVertCount = 0;
+      let treeVao = null;
+      let posBuf = null;
+      let normBuf = null;
+      let attrBuf = null;
+      let idxBuf = null;
 
       function compile(type, src) {
         const sh = gl.createShader(type);
@@ -306,7 +337,9 @@
         return p;
       }
 
-      const treeProgram = linkProgram(
+      if (gl) {
+        try {
+          treeProgram = linkProgram(
         `#version 300 es
         precision highp float;
         layout(location = 0) in vec3 aPos;
@@ -364,7 +397,7 @@
         }`,
       );
 
-      const lineProgram = linkProgram(
+          lineProgram = linkProgram(
         `#version 300 es
         precision highp float;
         layout(location = 0) in vec3 aPos;
@@ -401,35 +434,41 @@
       pushLine(3.2, 0, 0, 3.2, 2.0, 0, 0.98, 0.72, 0.18);
       pushLine(3.05, 2.0, 0, 3.35, 2.0, 0, 0.98, 0.72, 0.18);
 
-      const lineVao = gl.createVertexArray();
-      const lineVbo = gl.createBuffer();
-      const lineFloats = new Float32Array(lineData);
-      gl.bindVertexArray(lineVao);
-      gl.bindBuffer(gl.ARRAY_BUFFER, lineVbo);
-      gl.bufferData(gl.ARRAY_BUFFER, lineFloats, gl.STATIC_DRAW);
-      gl.enableVertexAttribArray(0);
-      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
-      gl.enableVertexAttribArray(1);
-      gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
-      const lineVertCount = lineFloats.length / 6;
+          const lineVaoLocal = gl.createVertexArray();
+          const lineVbo = gl.createBuffer();
+          const lineFloats = new Float32Array(lineData);
+          gl.bindVertexArray(lineVaoLocal);
+          gl.bindBuffer(gl.ARRAY_BUFFER, lineVbo);
+          gl.bufferData(gl.ARRAY_BUFFER, lineFloats, gl.STATIC_DRAW);
+          gl.enableVertexAttribArray(0);
+          gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
+          gl.enableVertexAttribArray(1);
+          gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
+          lineVao = lineVaoLocal;
+          lineVertCount = lineFloats.length / 6;
 
-      // Tree GPU buffers.
-      const treeVao = gl.createVertexArray();
-      const posBuf = gl.createBuffer();
-      const normBuf = gl.createBuffer();
-      const attrBuf = gl.createBuffer();
-      const idxBuf = gl.createBuffer();
-      gl.bindVertexArray(treeVao);
-      gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
-      gl.enableVertexAttribArray(0);
-      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
-      gl.bindBuffer(gl.ARRAY_BUFFER, normBuf);
-      gl.enableVertexAttribArray(1);
-      gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 0, 0);
-      gl.bindBuffer(gl.ARRAY_BUFFER, attrBuf);
-      gl.enableVertexAttribArray(2);
-      gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 0, 0);
-      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idxBuf);
+          // Tree GPU buffers.
+          treeVao = gl.createVertexArray();
+          posBuf = gl.createBuffer();
+          normBuf = gl.createBuffer();
+          attrBuf = gl.createBuffer();
+          idxBuf = gl.createBuffer();
+          gl.bindVertexArray(treeVao);
+          gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
+          gl.enableVertexAttribArray(0);
+          gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+          gl.bindBuffer(gl.ARRAY_BUFFER, normBuf);
+          gl.enableVertexAttribArray(1);
+          gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 0, 0);
+          gl.bindBuffer(gl.ARRAY_BUFFER, attrBuf);
+          gl.enableVertexAttribArray(2);
+          gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 0, 0);
+          gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idxBuf);
+        } catch (err) {
+          glError = String(err);
+          treeProgram = null;
+        }
+      }
 
       let currentMesh = null;
       let currentEntry = trees[0];
@@ -460,21 +499,24 @@
         currentMesh = growTree(currentEntry.sp, currentEntry.index, ringSeed, variant);
         lastGrowMs = performance.now() - t0;
 
-        gl.bindVertexArray(treeVao);
-        gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
-        gl.bufferData(gl.ARRAY_BUFFER, currentMesh.positions, gl.STATIC_DRAW);
-        gl.bindBuffer(gl.ARRAY_BUFFER, normBuf);
-        gl.bufferData(gl.ARRAY_BUFFER, currentMesh.normals, gl.STATIC_DRAW);
-        gl.bindBuffer(gl.ARRAY_BUFFER, attrBuf);
-        gl.bufferData(gl.ARRAY_BUFFER, currentMesh.attrs, gl.STATIC_DRAW);
-        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idxBuf);
-        gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, currentMesh.indices, gl.STATIC_DRAW);
+        if (treeProgram && gl) {
+          gl.bindVertexArray(treeVao);
+          gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
+          gl.bufferData(gl.ARRAY_BUFFER, currentMesh.positions, gl.STATIC_DRAW);
+          gl.bindBuffer(gl.ARRAY_BUFFER, normBuf);
+          gl.bufferData(gl.ARRAY_BUFFER, currentMesh.normals, gl.STATIC_DRAW);
+          gl.bindBuffer(gl.ARRAY_BUFFER, attrBuf);
+          gl.bufferData(gl.ARRAY_BUFFER, currentMesh.attrs, gl.STATIC_DRAW);
+          gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idxBuf);
+          gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, currentMesh.indices, gl.STATIC_DRAW);
+        }
 
         if (resetCam) frameCamera();
 
         const [lod0, lod1] = currentMesh.lods;
         const { sp } = currentEntry;
         statsEl.textContent = [
+          glError ? `webgl2    : ${glError}` : null,
           `species   : ${sp.id} (#${currentEntry.index})`,
           `shape     : crown=${sp.shape.crown}, leaf=${sp.shape.leaf}, levels=${sp.shape.levels}`,
           `variant   : ${variant} (seed="${seedStr}")`,
@@ -482,9 +524,11 @@
           `triangles : LOD0=${lod0.count / 3} | LOD1=${lod1.count / 3} (active LOD ${activeLod})`,
           `vertices  : ${currentMesh.positions.length / 3}`,
           `growTree  : ${lastGrowMs.toFixed(3)} ms`,
-        ].join('\n');
+        ]
+          .filter(Boolean)
+          .join('\n');
 
-        swatchesEl.innerHTML = '';
+        swatchesEl.replaceChildren();
         for (const [label, col] of [
           ['Bark', sp.barkColour],
           ['Leaf 0', sp.leafColours[0]],
@@ -492,7 +536,9 @@
         ]) {
           const el = document.createElement('span');
           el.className = 'swatch';
-          el.innerHTML = `<i style="background:${cssRgb(col)}"></i>${label}`;
+          const dot = document.createElement('i');
+          dot.style.background = cssRgb(col);
+          el.append(dot, document.createTextNode(label));
           swatchesEl.append(el);
         }
       }
@@ -582,7 +628,11 @@
         }
       }
 
+      let rafId = 0;
+      let disposed = false;
+
       function render(nowMs) {
+        if (disposed || !gl || !treeProgram) return;
         resizeCanvas();
         gl.viewport(0, 0, canvas.width, canvas.height);
         gl.clearColor(0.045, 0.062, 0.095, 1.0);
@@ -628,7 +678,9 @@
           gl.drawElements(gl.TRIANGLES, slice.count, gl.UNSIGNED_INT, slice.first * 4);
         }
 
-        requestAnimationFrame(render);
+        if (!disposed && treeProgram) {
+          rafId = requestAnimationFrame(render);
+        }
       }
 
       // Orbit & zoom interactions.
@@ -687,9 +739,24 @@
         cam.targetY = currentMesh ? currentMesh.heightM * 0.55 : 8;
       });
 
+      window.addEventListener(
+        'pagehide',
+        () => {
+          disposed = true;
+          if (rafId) {
+            cancelAnimationFrame(rafId);
+            rafId = 0;
+          }
+        },
+        { once: true },
+      );
+      window.addEventListener('pageshow', (ev) => {
+        if (ev.persisted) window.location.reload();
+      });
+
       syncLodButtons();
       rebuildTree(true);
-      requestAnimationFrame(render);
+      if (treeProgram) rafId = requestAnimationFrame(render);
     </script>
   </body>
 </html>

@@ -32,10 +32,10 @@ cluster facing straight at it. Add `,craft` to `?flags=models,craft` to ride the
 When both `?flags=models` and `?flags=craft` are active, `apps/web/src/models/boot.ts` subscribes to
 both `app.sim.on('craft', ...)` and `subscribeCraftTelemetry` (`apps/web/src/craft/bridge.ts`) and
 appends the mounted craft (`craft/personal-ship`, plus `craft/flycycle` as soon as `#1115` PR 2/2
-publishes it) via `appendCraftModelInstance`. A tiny follow-up PR in `packages/render/src/craft/`
-(kept separate so `models-integration` stays strictly inside `apps/web/` and avoids colliding with
-active `packages/render/src/craft/` work) will suppress `CraftPass`'s procedural placeholder hull
-when `models` is in `ctx.flags` and the craft tier is loaded in `ModelPass`.
+publishes it) via `appendCraftModelInstance`. `apps/web/src/models/render-bridge.ts` calls
+`CraftPass.setExternalModelTier` (`packages/render/src/craft/pass.ts`) so `CraftPass` suppresses its
+procedural perimeter silhouette for loaded 3D craft tiers while keeping boost plumes, Mach shimmer,
+skim trails, and wakes active.
 
 ## Perf HUD metrics to check
 

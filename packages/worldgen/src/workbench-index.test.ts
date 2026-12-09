@@ -98,4 +98,30 @@ describe('@arcward/worldgen workbench gallery index', () => {
     expect(region.maxDepthM).toBeGreaterThanOrEqual(0);
     expect(region.maxFlowSpeedMps).toBeGreaterThanOrEqual(0);
   });
+
+  it('keeps all worldgen workbench HTML/TS files free of innerHTML with a11y CSS and pagehide/pageshow lifecycle', () => {
+    const allHtml = readdirSync(WORKBENCH_DIR)
+      .filter((name) => name.endsWith('.html'))
+      .sort();
+    expect(allHtml.length).toBeGreaterThanOrEqual(13);
+
+    for (const file of allHtml) {
+      const src = readFileSync(resolve(WORKBENCH_DIR, file), 'utf8');
+      expect(src, `${file} viewport`).toContain('name="viewport"');
+      expect(src, `${file} :focus-visible`).toContain(':focus-visible');
+      expect(src, `${file} prefers-reduced-motion`).toContain(
+        '@media (prefers-reduced-motion: reduce)',
+      );
+      expect(src, `${file} forced-colors`).toContain('@media (forced-colors: active)');
+      expect(src, `${file} pagehide`).toContain('pagehide');
+      expect(src, `${file} pageshow`).toContain('pageshow');
+      expect(src, `${file} persisted`).toContain('persisted');
+      expect(src, `${file} no innerHTML`).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML/);
+    }
+
+    for (const tsFile of ['models.ts', 'water.ts']) {
+      const src = readFileSync(resolve(WORKBENCH_DIR, tsFile), 'utf8');
+      expect(src, `${tsFile} no innerHTML`).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML/);
+    }
+  });
 });

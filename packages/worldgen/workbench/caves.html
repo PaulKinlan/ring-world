@@ -2,6 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
     <link rel="icon" href="data:," />
     <title>Arcward · Natural Caves, Undercroft &amp; Starwell SDF Workbench</title>
     <style>
@@ -200,6 +201,30 @@
       @media (max-width: 920px) {
         main {
           grid-template-columns: 1fr;
+        }
+      }
+      :focus-visible {
+        outline: 2px solid #93e5ff;
+        outline-offset: 2px;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+          animation: none;
+          transition: none;
+          scroll-behavior: auto;
+        }
+      }
+      @media (forced-colors: active) {
+        button,
+        input,
+        select,
+        canvas {
+          border-color: ButtonText;
+        }
+        :focus-visible {
+          outline: 2px solid Highlight;
         }
       }
     </style>
@@ -536,6 +561,11 @@
       }
       spanRange.addEventListener('input', render);
       spanRange.addEventListener('change', render);
+
+      window.addEventListener('pagehide', () => {}, { once: true });
+      window.addEventListener('pageshow', (ev) => {
+        if (ev.persisted) window.location.reload();
+      });
 
       render();
     </script>

@@ -2,6 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Arcward · Worldgen Tree of Life Workbench</title>
     <style>
       :root {
@@ -297,6 +298,30 @@
         flex-shrink: 0;
         border: 1px solid rgba(255, 255, 255, 0.25);
       }
+      :focus-visible {
+        outline: 2px solid #93e5ff;
+        outline-offset: 2px;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+          animation: none;
+          transition: none;
+          scroll-behavior: auto;
+        }
+      }
+      @media (forced-colors: active) {
+        button,
+        input,
+        select,
+        canvas {
+          border-color: ButtonText;
+        }
+        :focus-visible {
+          outline: 2px solid Highlight;
+        }
+      }
     </style>
   </head>
   <body>
@@ -504,8 +529,10 @@
       let attrBuf = null;
       let idxBuf = null;
 
+      let glError = '';
       if (gl) {
-        const compile = (type, src) => {
+        try {
+          const compile = (type, src) => {
           const sh = gl.createShader(type);
           gl.shaderSource(sh, src);
           gl.compileShader(sh);
@@ -632,6 +659,11 @@
         gl.enableVertexAttribArray(2);
         gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 0, 0);
         gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idxBuf);
+        } catch (err) {
+          glError = String(err);
+          treeProgram = null;
+          lineProgram = null;
+        }
       }
 
       let currentSpec = null;
@@ -920,8 +952,11 @@
         rebuildTreeMesh(true);
       }
 
+      let rafId = 0;
+      let disposed = false;
+
       function renderGl() {
-        if (!gl) return;
+        if (disposed || !gl || !treeProgram) return;
         const dpr = Math.min(2, window.devicePixelRatio || 1);
         const w = Math.max(320, Math.floor(canvas.clientWidth * dpr));
         const h = Math.max(240, Math.floor(canvas.clientHeight * dpr));
@@ -973,7 +1008,9 @@
           gl.bindVertexArray(treeVao);
           gl.drawElements(gl.TRIANGLES, slice.count, gl.UNSIGNED_INT, slice.first * 4);
         }
-        requestAnimationFrame(renderGl);
+        if (!disposed && treeProgram) {
+          rafId = requestAnimationFrame(renderGl);
+        }
       }
 
       // Orbit & zoom controls.
@@ -1037,8 +1074,26 @@
         frameCamera();
       });
 
+      window.addEventListener(
+        'pagehide',
+        () => {
+          disposed = true;
+          if (rafId) {
+            cancelAnimationFrame(rafId);
+            rafId = 0;
+          }
+        },
+        { once: true },
+      );
+      window.addEventListener('pageshow', (ev) => {
+        if (ev.persisted) window.location.reload();
+      });
+
       rebuildAll();
-      requestAnimationFrame(renderGl);
+      if (glError) {
+        bioStatsEl.textContent = `webgl2      : ${glError}\n${bioStatsEl.textContent}`;
+      }
+      if (treeProgram) rafId = requestAnimationFrame(renderGl);
     </script>
   </body>
 </html>

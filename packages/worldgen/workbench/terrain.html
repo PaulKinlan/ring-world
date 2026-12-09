@@ -153,6 +153,30 @@
         border-radius: 3px;
         border: 1px solid rgba(255, 255, 255, 0.2);
       }
+      :focus-visible {
+        outline: 2px solid #93e5ff;
+        outline-offset: 2px;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+          animation: none;
+          transition: none;
+          scroll-behavior: auto;
+        }
+      }
+      @media (forced-colors: active) {
+        button,
+        input,
+        select,
+        canvas {
+          border-color: ButtonText;
+        }
+        :focus-visible {
+          outline: 2px solid Highlight;
+        }
+      }
     </style>
   </head>
   <body>
@@ -273,13 +297,15 @@
       ];
 
       function buildLegend(mode) {
-        legendEl.innerHTML = '';
+        legendEl.replaceChildren();
         if (mode === 'province') {
           provinceStyles.forEach((p, idx) => {
             const rgb = provincePalette[idx % provincePalette.length];
             const el = document.createElement('span');
             el.className = 'swatch';
-            el.innerHTML = `<i style="background:rgb(${rgb[0]},${rgb[1]},${rgb[2]})"></i>${p.name}`;
+            const dot = document.createElement('i');
+            dot.style.background = `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`;
+            el.append(dot, document.createTextNode(p.name));
             legendEl.append(el);
           });
         } else {
@@ -287,7 +313,9 @@
             const [r, g, b] = m.baseColorRGB.map(toSrgb);
             const el = document.createElement('span');
             el.className = 'swatch';
-            el.innerHTML = `<i style="background:rgb(${r},${g},${b})"></i>${m.name}`;
+            const dot = document.createElement('i');
+            dot.style.background = `rgb(${r},${g},${b})`;
+            el.append(dot, document.createTextNode(m.name));
             legendEl.append(el);
           }
         }
@@ -561,6 +589,11 @@
       document.getElementById('jumpCenter').addEventListener('click', () => {
         form.elements.namedItem('uFrac').value = '0';
         render();
+      });
+
+      window.addEventListener('pagehide', () => {}, { once: true });
+      window.addEventListener('pageshow', (ev) => {
+        if (ev.persisted) window.location.reload();
       });
 
       form.addEventListener('input', render);

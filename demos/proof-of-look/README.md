@@ -30,6 +30,12 @@ URL parameters: `?preset=first-light|into-the-star|high-day|long-dusk|ridge`,
 `?clean` (no panel), `?still=N&offscreen&w=&h=` (headless capture: render N
 accumulated frames to a texture and read it back, used for the stills below).
 
+If WebGPU is unavailable, adapter/context initialization fails, or `#view` is missing,
+the demo hides the control panel and HUD and shows the message in `#error`
+(`aria-live="polite"`). Leaving the page runs `pagehide` teardown (`cancelAnimationFrame`,
+`clearTimeout`, `ResizeObserver.disconnect`, `device.destroy()`); restoring from bfcache
+(`pageshow` with `persisted`) reloads cleanly.
+
 ## What is in it
 
 | Part | File | How |

@@ -120,6 +120,25 @@
         font-size: 0.76rem;
         color: var(--accent);
       }
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+          animation: none;
+          transition: none;
+          scroll-behavior: auto;
+        }
+      }
+      @media (forced-colors: active) {
+        a.card,
+        .tag {
+          border-color: ButtonText;
+        }
+        a.card:focus-visible,
+        :focus-visible {
+          outline: 2px solid Highlight;
+        }
+      }
     </style>
   </head>
   <body>
@@ -315,5 +334,11 @@
         </div>
       </section>
     </main>
+    <script>
+      window.addEventListener('pagehide', () => {}, { once: true });
+      window.addEventListener('pageshow', (ev) => {
+        if (ev.persisted) window.location.reload();
+      });
+    </script>
   </body>
 </html>
