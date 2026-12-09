@@ -1,6 +1,7 @@
 import type { RenderPass, WorkerScope } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
+import { FAUNA_GUIDE_ACTION_EVENT, FAUNA_GUIDE_EVENT, type FaunaGuideDetail } from '@arcward/ui';
 import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import { attachFaunaExperience, FAUNA_STATE_EVENT } from './boot.ts';
@@ -155,5 +156,58 @@ describe('fauna/boot & render-bridge (#1356)', () => {
     );
     expect(measured.normalisedMs).toBeLessThan(5.0);
     ctrl.stop();
+  });
+
+  it('wires Creature Field Guide events and Quiet Observe state cleanly through attachFaunaExperience', () => {
+    const { app } = makeFakeApp('verdant-halo');
+    const docListeners = new Map<string, Set<EventListener>>();
+    const guideEvents: FaunaGuideDetail[] = [];
+    const doc = {
+      activeElement: null,
+      documentElement: { classList: { contains: () => false } },
+      querySelector: () => null,
+      addEventListener(type: string, fn: EventListener) {
+        let set = docListeners.get(type);
+        if (!set) {
+          set = new Set();
+          docListeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener(type: string, fn: EventListener) {
+        docListeners.get(type)?.delete(fn);
+      },
+      dispatchEvent(ev: Event) {
+        if (ev.type === FAUNA_GUIDE_EVENT) {
+          guideEvents.push((ev as CustomEvent<FaunaGuideDetail>).detail);
+        }
+        for (const fn of docListeners.get(ev.type) ?? []) {
+          fn(ev);
+        }
+        return true;
+      },
+    } as unknown as Document;
+
+    const ctrl = attachFaunaExperience(app, {
+      doc,
+      intervalMs: 60_000,
+      guideStorage: null,
+      discoverRadiusM: 400,
+    });
+    expect(guideEvents.length).toBeGreaterThanOrEqual(1);
+    expect(guideEvents.at(-1)?.active).toBe(true);
+    expect(ctrl.quietObserve).toBe(false);
+
+    doc.dispatchEvent(
+      new CustomEvent(FAUNA_GUIDE_ACTION_EVENT, {
+        detail: { action: 'quiet-observe', enabled: true },
+      }),
+    );
+    expect(ctrl.quietObserve).toBe(true);
+    expect(guideEvents.at(-1)?.quietObserve).toBe(true);
+
+    ctrl.stop();
+    expect(guideEvents.at(-1)?.active).toBe(false);
+    expect(guideEvents.at(-1)?.species).toEqual([]);
   });
 });
