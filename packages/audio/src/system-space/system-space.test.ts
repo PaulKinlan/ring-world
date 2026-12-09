@@ -1,0 +1,315 @@
+import { measureBudget } from '@arcward/perfkit';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  AUDIO_SYSTEM_SPACE_CUE_EVENT,
+  computeSystemSpaceMixTargets,
+  createSystemSpaceAudioController,
+  createSystemSpaceCueTracker,
+  emptySystemSpaceAudioParams,
+  emptySystemSpaceMixTargets,
+  evaluateSystemSpaceCues,
+  formatSystemSpaceEventCue,
+  isSystemSpaceAudioActive,
+  mergeSystemSpaceAudioParams,
+  SYSTEM_SPACE_AUDIO_FLAG,
+  SYSTEM_SPACE_CUE_COOLDOWN_MS,
+  SYSTEM_SPACE_EVENT_KINDS,
+  type SystemSpaceCueEvent,
+  SystemSpaceVoice,
+  systemSpaceParamsFromSnapshot,
+} from './index.ts';
+
+function stereoStats(left: Float32Array, right: Float32Array) {
+  let sumL = 0;
+  let sumR = 0;
+  let maxAbs = 0;
+  for (let i = 0; i < left.length; i++) {
+    const l = left[i] ?? 0;
+    const r = right[i] ?? 0;
+    if (!Number.isFinite(l) || !Number.isFinite(r)) {
+      throw new Error(`Non-finite audio sample at ${i}: l=${l}, r=${r}`);
+    }
+    sumL += l * l;
+    sumR += r * r;
+    maxAbs = Math.max(maxAbs, Math.abs(l), Math.abs(r));
+  }
+  return {
+    rmsL: Math.sqrt(sumL / left.length),
+    rmsR: Math.sqrt(sumR / left.length),
+    maxAbs,
+  };
+}
+
+describe('audio/system-space DSP & accessibility (#1441)', () => {
+  it('enforces vacuum-honest mix targets and maps sim snapshots without allocating', () => {
+    expect(SYSTEM_SPACE_AUDIO_FLAG).toBe('system-space');
+    expect(SYSTEM_SPACE_EVENT_KINDS).toEqual([
+      'rim-launch',
+      'plasma-entry',
+      'gate-jump',
+      'dock-seal',
+    ]);
+
+    const mix = emptySystemSpaceMixTargets();
+    const dormant = emptySystemSpaceAudioParams();
+    expect(isSystemSpaceAudioActive(dormant)).toBe(false);
+    computeSystemSpaceMixTargets(dormant, mix);
+    expect(mix.cabinMix).toBe(0);
+    expect(mix.launchMix).toBe(0);
+    expect(mix.plasmaMix).toBe(0);
+
+    // Depressurized orbital vacuum produces strict zero exterior audio
+    const vacuum = mergeSystemSpaceAudioParams(emptySystemSpaceAudioParams(), {
+      active: true,
+      phase: 'orbital',
+      cabinPressurized: false,
+      airDensity: 0,
+      returnPlasma: 0.9,
+      launchDrive: 0.5,
+    });
+    expect(isSystemSpaceAudioActive(vacuum)).toBe(false);
+    computeSystemSpaceMixTargets(vacuum, mix);
+    expect(mix.cabinMix).toBe(0);
+    expect(mix.launchMix).toBe(0);
+    expect(mix.plasmaMix).toBe(0);
+
+    // Pressurized orbital cabin stays audible internally despite airDensity = 0
+    const cabin = systemSpaceParamsFromSnapshot({
+      active: true,
+      phase: 'launching',
+      phaseProgress: 0.7,
+      airDensity: 0,
+      cabinPressurized: true,
+      cabinLevel: 0.8,
+    });
+    expect(isSystemSpaceAudioActive(cabin)).toBe(true);
+    computeSystemSpaceMixTargets(cabin, mix);
+    expect(mix.cabinMix).toBeCloseTo(0.8, 3);
+    expect(mix.launchMix).toBeGreaterThan(0.5);
+    expect(mix.launchHz).toBeGreaterThan(130);
+    expect(mix.plasmaMix).toBe(0);
+
+    // Return plasma requires airDensity > 0.001
+    const reentry = systemSpaceParamsFromSnapshot({
+      active: true,
+      phase: 'returning',
+      phaseProgress: 0.5,
+      airDensity: 0.65,
+      cabinPressurized: true,
+    });
+    computeSystemSpaceMixTargets(reentry, mix);
+    expect(mix.plasmaMix).toBeGreaterThan(0.8);
+  });
+
+  it('renders exact zero vacuum silence, finite pressurized cabin/launch/plasma audio, mono collapse, and deterministic gate chords', () => {
+    const frames = 128;
+    const left = new Float32Array(frames);
+    const right = new Float32Array(frames);
+
+    // 1. Exact 0 samples in depressurized exterior orbital vacuum
+    const vacuumVoice = new SystemSpaceVoice(48_000, 123);
+    const vacuumParams = mergeSystemSpaceAudioParams(emptySystemSpaceAudioParams(), {
+      active: true,
+      phase: 'orbital',
+      cabinPressurized: false,
+      airDensity: 0,
+      returnPlasma: 1,
+    });
+    for (let b = 0; b < 8; b++) {
+      vacuumVoice.render(left, right, frames, vacuumParams);
+      expect(stereoStats(left, right).maxAbs).toBe(0);
+    }
+
+    // 2. Interior pressurized cabin hum stays finite & audible even at airDensity = 0
+    const cabinVoice = new SystemSpaceVoice(48_000, 123);
+    const cabinParams = mergeSystemSpaceAudioParams(emptySystemSpaceAudioParams(), {
+      active: true,
+      phase: 'orbital',
+      cabinPressurized: true,
+      cabinLevel: 0.85,
+      airDensity: 0,
+    });
+    let totalRms = 0;
+    for (let b = 0; b < 24; b++) {
+      cabinVoice.render(left, right, frames, cabinParams);
+      const s = stereoStats(left, right);
+      totalRms += s.rmsL + s.rmsR;
+      expect(s.maxAbs).toBeLessThanOrEqual(0.95);
+    }
+    expect(totalRms).toBeGreaterThan(0.05);
+
+    // 3. Builders' Gate jump harmonic chord is seed-deterministic, spatialized, and mono-safe
+    const gateRight = new SystemSpaceVoice(48_000, 404);
+    const baseOrbital = mergeSystemSpaceAudioParams(emptySystemSpaceAudioParams(), {
+      active: true,
+      phase: 'orbital',
+      cabinPressurized: false,
+      airDensity: 0,
+      masterGain: 1,
+    });
+    gateRight.triggerEvent('gate-jump', 0.92, 1);
+    let sumL = 0;
+    let sumR = 0;
+    for (let b = 0; b < 30; b++) {
+      gateRight.render(left, right, frames, baseOrbital);
+      const s = stereoStats(left, right);
+      sumL += s.rmsL;
+      sumR += s.rmsR;
+      expect(s.maxAbs).toBeLessThanOrEqual(0.95);
+    }
+    expect(sumR).toBeGreaterThan(sumL * 1.4);
+
+    // Different ring seed yields a distinct Builders' Gate harmonic tuning
+    const gateSeedA = new SystemSpaceVoice(48_000, 11);
+    const gateSeedB = new SystemSpaceVoice(48_000, 77);
+    const bufA = new Float32Array(frames);
+    const bufB = new Float32Array(frames);
+    gateSeedA.triggerEvent('gate-jump', 0, 0.9);
+    gateSeedB.triggerEvent('gate-jump', 0, 0.9);
+    for (let b = 0; b < 10; b++) {
+      gateSeedA.render(bufA, null, frames, { ...baseOrbital, mono: true });
+      gateSeedB.render(bufB, null, frames, { ...baseOrbital, mono: true });
+    }
+    let diff = 0;
+    for (let i = 0; i < frames; i++) diff += Math.abs((bufA[i] ?? 0) - (bufB[i] ?? 0));
+    expect(diff).toBeGreaterThan(0.05);
+
+    // Mono collapse enforces L === R identically
+    const monoVoice = new SystemSpaceVoice(48_000, 55);
+    monoVoice.triggerEvent('rim-launch', -0.85, 0.9);
+    monoVoice.render(left, right, frames, {
+      ...cabinParams,
+      phase: 'launching',
+      launchDrive: 0.8,
+      mono: true,
+    });
+    for (let i = 0; i < frames; i++) {
+      expect(Math.abs((left[i] ?? 0) - (right[i] ?? 0))).toBeLessThan(1e-6);
+    }
+  });
+
+  it('tracks hysteresis-debounced directional accessibility cues independent of masterGain', () => {
+    expect(AUDIO_SYSTEM_SPACE_CUE_EVENT).toBe('arcward:audio-system-space-cue');
+    expect(SYSTEM_SPACE_CUE_COOLDOWN_MS).toBe(3_000);
+
+    const tracker = createSystemSpaceCueTracker();
+    const out: SystemSpaceCueEvent[] = [];
+
+    // Muted masterGain = 0 must STILL emit WCAG directional cues
+    const launching = mergeSystemSpaceAudioParams(emptySystemSpaceAudioParams(), {
+      active: true,
+      phase: 'launching',
+      cabinPressurized: true,
+      cabinLevel: 0.75,
+      launchDrive: 0.85,
+      dockPan: 0.8,
+      masterGain: 0,
+    });
+    evaluateSystemSpaceCues(tracker, launching, 1_000, out);
+    expect(out.some((c) => c.kind === 'cabin-pressurized')).toBe(true);
+    expect(out.some((c) => c.kind === 'rim-launch' && c.direction === 'right')).toBe(true);
+
+    // Immediate next frame stays debounced without duplicating
+    evaluateSystemSpaceCues(tracker, launching, 1_200, out);
+    expect(out).toHaveLength(0);
+
+    // Entering unpressurized exterior vacuum emits 'vacuum-silence' cue
+    const evaVacuum = mergeSystemSpaceAudioParams(emptySystemSpaceAudioParams(), {
+      active: true,
+      phase: 'orbital',
+      cabinPressurized: false,
+      cabinLevel: 0,
+      airDensity: 0,
+      masterGain: 0,
+    });
+    evaluateSystemSpaceCues(tracker, evaVacuum, 2_000, out);
+    expect(out.some((c) => c.kind === 'vacuum-silence')).toBe(true);
+
+    // Atmospheric return plasma cue emits leftward direction
+    const plasma = mergeSystemSpaceAudioParams(emptySystemSpaceAudioParams(), {
+      active: true,
+      phase: 'returning',
+      cabinPressurized: true,
+      airDensity: 0.8,
+      returnPlasma: 0.75,
+      dockPan: -0.7,
+    });
+    evaluateSystemSpaceCues(tracker, plasma, 5_000, out);
+    expect(out.some((c) => c.kind === 'plasma-entry' && c.direction === 'left')).toBe(true);
+
+    const gateCue = formatSystemSpaceEventCue('gate-jump', 0.65, 0.9, 6_000);
+    expect(gateCue.kind).toBe('gate-jump');
+    expect(gateCue.direction).toBe('right');
+    expect(gateCue.label).toContain('Builders');
+  });
+
+  it('gates Web Audio node creation cleanly when dormant/vacuum and preserves caller AudioContext on dispose()', () => {
+    const createContextSpy = vi.fn(() => null);
+    const cues: SystemSpaceCueEvent[] = [];
+    const ctrl = createSystemSpaceAudioController(undefined, {
+      createContext: createContextSpy,
+      onCue: (c) => cues.push(c),
+    });
+
+    // Dormant & exterior vacuum never allocate AudioContext until unlock()
+    ctrl.update({ active: false }, 100);
+    expect(createContextSpy).not.toHaveBeenCalled();
+
+    ctrl.update({ active: true, phase: 'orbital', cabinPressurized: false, airDensity: 0 }, 500);
+    expect(createContextSpy).not.toHaveBeenCalled();
+    expect(cues.some((c) => c.kind === 'vacuum-silence')).toBe(true);
+
+    // Caller-owned context is never closed by dispose()
+    const closeSpy = vi.fn(async () => {});
+    const createGainSpy = vi.fn();
+    const fakeCtx = {
+      state: 'running',
+      sampleRate: 48_000,
+      currentTime: 0,
+      createGain: createGainSpy,
+      close: closeSpy,
+    } as unknown as BaseAudioContext;
+
+    const callerCtrl = createSystemSpaceAudioController(fakeCtx);
+    callerCtrl.update({ active: false });
+    expect(createGainSpy).not.toHaveBeenCalled();
+    callerCtrl.dispose();
+    expect(closeSpy).not.toHaveBeenCalled();
+    ctrl.dispose();
+  });
+
+  it('meets < 0.50 ms per 128-frame stereo block budget via @arcward/perfkit measureBudget', async () => {
+    const voice = new SystemSpaceVoice(48_000, 999);
+    const left = new Float32Array(128);
+    const right = new Float32Array(128);
+    const active = mergeSystemSpaceAudioParams(emptySystemSpaceAudioParams(), {
+      active: true,
+      phase: 'returning',
+      cabinPressurized: true,
+      cabinLevel: 0.75,
+      launchDrive: 0.6,
+      launchSpeedFactor: 0.7,
+      returnPlasma: 0.85,
+      airDensity: 0.7,
+      dockPan: 0.35,
+    });
+    voice.triggerEvent('gate-jump', 0.3, 0.9);
+
+    const blocks = 64;
+    const m = await measureBudget(
+      () => {
+        for (let i = 0; i < blocks; i++) {
+          voice.render(left, right, 128, active);
+        }
+      },
+      { rounds: 6, warmups: 2, pauseMs: 20 },
+    );
+
+    const msPerBlock = m.normalisedMs / blocks;
+    // Budget: < 0.50 ms/block (500 us; 10x Rule-9 CI ceiling = 5.0 ms/block)
+    console.log(
+      `[audio-system-space] render 128-frame stereo: ${(msPerBlock * 1000).toFixed(2)} us/block (raw ${((m.ms / blocks) * 1000).toFixed(2)} us, factor ${m.runnerFactor.toFixed(2)}, budget 500 us)`,
+    );
+    expect(msPerBlock).toBeLessThan(5.0);
+  });
+});
