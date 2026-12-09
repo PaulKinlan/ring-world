@@ -91,37 +91,40 @@ fn traceContactShadow(
     if (sceneDepth <= 0.0) {
       continue;
     }
-    // Reversed-Z: ray is in front of scene when rayRevZ >= sceneDepth (diff <= 0), so skip two divisions.
+    // Reversed-Z: skip when ray is in front of scene, then compare linear depth difference
+    // algebraically (`near/rayRevZ - near/sceneDepth`) without per-step divisions.
     let rayRevZ = clip.z * invW;
-    if (rayRevZ >= sceneDepth) {
+    if (rayRevZ <= 0.0 || rayRevZ >= sceneDepth) {
       continue;
     }
-    let rayZ = linearDepthFromReversedZ(rayRevZ);
-    let sceneZ = linearDepthFromReversedZ(sceneDepth);
-    let diff = rayZ - sceneZ;
-    if (diff > minDepthBias && diff < thickness) {
-      let rayFade = 1.0 - smoothstep(0.85, 1.0, tFrac);
+    let diffMul = REVERSED_Z_NEAR_M * (sceneDepth - rayRevZ);
+    let denom = rayRevZ * sceneDepth;
+    if (diffMul > minDepthBias * denom && diffMul < thickness * denom) {
+      let rayFade = select(1.0, 1.0 - smoothstep(0.85, 1.0, tFrac), tFrac > 0.85);
       let edge = max(abs(suv.x - 0.5), abs(suv.y - 0.5)) * 2.0;
-      let edgeFade = 1.0 - smoothstep(0.85, 1.0, edge);
-      var casterWeight = 1.0;
-      if (nrDims.x > 1 && nrDims.y > 1) {
-        let hitNrCoord = clamp(vec2<i32>(floor(suv * vec2<f32>(nrDims))), vec2<i32>(0), nrDims - vec2<i32>(1));
-        let hitFlags = u32(round(textureLoad(normalRoughnessTex, hitNrCoord, 0).a * 255.0));
-        if ((hitFlags & 2u) != 0u) {
-          // Thin grass blades and leaves transmit diffuse light; soften umbra and self-shadowing.
-          casterWeight = select(CONTACT_FOLIAGE_CASTER_WEIGHT, CONTACT_FOLIAGE_SELF_WEIGHT, receiverIsFoliage);
+      let edgeFade = select(1.0, 1.0 - smoothstep(0.85, 1.0, edge), edge > 0.85);
+      let candidate = rayFade * edgeFade * distFade;
+      if (candidate > occ) {
+        var casterWeight = 1.0;
+        if (nrDims.x > 1 && nrDims.y > 1) {
+          let hitNrCoord = clamp(vec2<i32>(floor(suv * vec2<f32>(nrDims))), vec2<i32>(0), nrDims - vec2<i32>(1));
+          let hitFlags = u32(round(textureLoad(normalRoughnessTex, hitNrCoord, 0).a * 255.0));
+          if ((hitFlags & 2u) != 0u) {
+            // Thin grass blades and leaves transmit diffuse light; soften umbra and self-shadowing.
+            casterWeight = select(CONTACT_FOLIAGE_CASTER_WEIGHT, CONTACT_FOLIAGE_SELF_WEIGHT, receiverIsFoliage);
+          }
         }
-      }
-      occ = max(occ, rayFade * edgeFade * distFade * casterWeight);
-      if (occ >= 0.999) {
-        break;
+        occ = max(occ, candidate * casterWeight);
+        if (occ >= distFade - 0.0019) {
+          break;
+        }
       }
     }
   }
   return 1.0 - occ;
 }
 
-@compute @workgroup_size(8, 8)
+@compute @workgroup_size(16, 4)
 fn csContact(@builtin(global_invocation_id) id: vec3<u32>) {
   let outDims = textureDimensions(outContact);
   if (id.x >= outDims.x || id.y >= outDims.y) {
@@ -139,9 +142,8 @@ fn csContact(@builtin(global_invocation_id) id: vec3<u32>) {
   let uv = (vec2<f32>(id.xy) + 0.5) / vec2<f32>(outDims);
   let coord = clamp(vec2<i32>(floor(uv * vec2<f32>(depthDims))), vec2<i32>(0), depthDims - vec2<i32>(1));
   let depth = textureLoad(depthTex, coord, 0);
-  // Early-out sky and pixels beyond CONTACT_FADE_END_M before loading normalRoughness or unprojecting
-  // (world distance >= linear view depth, so linearDepth >= 45 m guarantees dist >= 45 m).
-  if (depth <= 0.0 || linearDepthFromReversedZ(depth) >= CONTACT_FADE_END_M) {
+  // Early-out sky and pixels beyond CONTACT_FADE_END_M without division (`near / depth >= 45`).
+  if (!(depth * CONTACT_FADE_END_M > REVERSED_Z_NEAR_M)) {
     textureStore(outContact, vec2<i32>(id.xy), vec4<f32>(1.0, 0.0, 0.0, 1.0));
     return;
   }
@@ -153,6 +155,10 @@ fn csContact(@builtin(global_invocation_id) id: vec3<u32>) {
     let nr = textureLoad(normalRoughnessTex, nrCoord, 0);
     normal = octDecodeContact(nr.rg * 2.0 - 1.0);
     receiverIsFoliage = (u32(round(nr.a * 255.0)) & 2u) != 0u;
+  }
+  if (dot(normal, frame.sunDir.xyz) <= 0.0) {
+    textureStore(outContact, vec2<i32>(id.xy), vec4<f32>(1.0, 0.0, 0.0, 1.0));
+    return;
   }
   let jitter = clamp(contactIgn(vec2<f32>(id.xy), frame.time.z), 0.02, 0.98);
   let vis = traceContactShadow(uv, depth, normal, depthDims, nrDims, receiverIsFoliage, jitter);

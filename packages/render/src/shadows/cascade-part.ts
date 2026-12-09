@@ -12,6 +12,7 @@
 // made in `init` or when the quality tier changes.
 import {
   absS,
+  deltaS,
   type FrameContext,
   QUALITY_LEVEL_OF,
   QUALITY_TIERS,
@@ -20,6 +21,7 @@ import {
 import { obs } from '@arcward/obs';
 import {
   type CascadeFrame,
+  type CascadeInput,
   computeCascades,
   createCascadeFrame,
   createCascadeInput,
@@ -33,7 +35,7 @@ import {
   shadowCasters,
   unregisterShadowCaster,
 } from './casters.ts';
-import { MAX_CASCADES, SHADOW_MAP_FORMAT } from './layout.ts';
+import { MAX_CASCADES, SHADOW_MAP_FORMAT, SHADOW_UNIFORM_OFFSETS } from './layout.ts';
 import type { ShadowPart } from './part.ts';
 import type { ShadowResources } from './resources.ts';
 import { emptyStar, type Star, starAt } from './star.ts';
@@ -89,6 +91,14 @@ export class CascadeShadowPart implements ShadowPart {
   /** What the uniforms held after the last frame, to skip the upload when nothing changed. */
   #lastCount = -1;
   #lastSize = -1;
+  /** Temporal cache state for distant cascades (`i >= 2`, zero wind sway) across small camera deltas. */
+  #renderedMask = 0;
+  readonly #renderedAge = new Uint8Array(MAX_CASCADES);
+  readonly #renderedCam = new Float64Array(MAX_CASCADES * 3);
+  readonly #renderedSun = new Float64Array(MAX_CASCADES * 3);
+  readonly #renderedMatrix = new Float32Array(MAX_CASCADES * 16);
+  readonly #renderedTexelM = new Float64Array(MAX_CASCADES);
+  #lastCastersLen = -1;
 
   constructor(options: CascadePartOptions = {}) {
     this.#starSource = options.star ?? starAt;
@@ -194,6 +204,8 @@ export class CascadeShadowPart implements ShadowPart {
     stats.passes = 0;
 
     if (count === 0) {
+      this.#renderedMask = 0;
+      this.#lastCastersLen = casters.length;
       // Leave the maps fully lit, so a stale shadow can never be read, clearing only dirty layers.
       for (let i = 0; i < this.#layers; i++) {
         const bit = 1 << i;
@@ -222,11 +234,27 @@ export class CascadeShadowPart implements ShadowPart {
       const m = (casters[j] as ShadowCaster).activeCascadeMask;
       combinedMask |= m === undefined ? 0xffffffff : m;
     }
-    const activeCascadeBits = (1 << count) - 1;
-    if ((combinedMask & activeCascadeBits) !== 0) {
+    const circ = ctx.ring.circumferenceM;
+    let drawMask = 0;
+    for (let i = 0; i < count; i++) {
+      const bit = 1 << i;
+      if ((combinedMask & bit) === 0) {
+        this.#renderedMask &= ~bit;
+        this.#renderedAge[i] = 0;
+        continue;
+      }
+      if (
+        i < 2 ||
+        !this.#tryReuseCascade(i, bit, casters.length, circ, input, frame, resources, drawMask)
+      ) {
+        drawMask |= bit;
+      }
+    }
+    if (drawMask !== 0) {
       const data = this.#casterData;
       const strideFloats = this.#stride / 4;
       for (let i = 0; i < count; i++) {
+        if ((drawMask & (1 << i)) === 0) continue;
         const o = i * strideFloats;
         for (let k = 0; k < 16; k++) data[o + k] = frame.viewProj[i * 16 + k] as number;
         data[o + 16] = i;
@@ -247,6 +275,7 @@ export class CascadeShadowPart implements ShadowPart {
         }
         continue;
       }
+      if ((drawMask & bit) === 0) continue;
       const pass = ctx.encoder.beginRenderPass(this.#passes[i] as GPURenderPassDescriptor);
       try {
         pass.setBindGroup(SHADOW_CASTER_GROUP, this.#casterGroups[i] as GPUBindGroup);
@@ -265,8 +294,10 @@ export class CascadeShadowPart implements ShadowPart {
         pass.end();
       }
       this.#clearMask &= ~bit;
+      this.#snapshotCascade(i, bit, input, frame);
       stats.passes++;
     }
+    this.#lastCastersLen = casters.length;
   }
 
   destroy(): void {
@@ -293,6 +324,9 @@ export class CascadeShadowPart implements ShadowPart {
     this.#lastCount = -1;
     this.#lastSize = -1;
     this.#clearMask = 0;
+    this.#renderedMask = 0;
+    this.#renderedAge.fill(0);
+    this.#lastCastersLen = -1;
   }
 
   /** Texels per side of the maps as made: the tier's size, within the device's limit. */
@@ -355,8 +389,124 @@ export class CascadeShadowPart implements ShadowPart {
     // A new texture holds 0, which reads as "everything in shadow": it must be cleared
     // or drawn before `shadowAt` may sample it.
     this.#clearMask = 0;
+    this.#renderedMask = 0;
+    this.#renderedAge.fill(0);
     // Defer destruction until after this frame's CommandEncoder has been submitted (#1277).
     if (prevTexture) this.#retireNow.push(prevTexture);
+  }
+
+  #snapshotCascade(i: number, bit: number, input: CascadeInput, frame: CascadeFrame): void {
+    this.#renderedMask |= bit;
+    this.#renderedAge[i] = 0;
+    const cOff = i * 3;
+    this.#renderedCam[cOff] = input.camS;
+    this.#renderedCam[cOff + 1] = input.camU;
+    this.#renderedCam[cOff + 2] = input.camH;
+    this.#renderedSun[cOff] = frame.sun[0] ?? 0;
+    this.#renderedSun[cOff + 1] = frame.sun[1] ?? 0;
+    this.#renderedSun[cOff + 2] = frame.sun[2] ?? 1;
+    this.#renderedTexelM[i] = frame.texelM[i] ?? 0;
+    const mOff = i * 16;
+    for (let k = 0; k < 16; k++) {
+      this.#renderedMatrix[mOff + k] = frame.viewProj[mOff + k] as number;
+    }
+  }
+
+  /**
+   * Reuses a cached far cascade (`i >= 2`, zero tree wind sway) when the camera, view,
+   * and star stay inside half of its 4-texel margin and the cadence allows, re-anchoring its
+   * translation column by `camNow - camRendered` so world shadows stay locked without clearing.
+   */
+  #tryReuseCascade(
+    i: number,
+    bit: number,
+    castersLen: number,
+    circ: number,
+    input: CascadeInput,
+    frame: CascadeFrame,
+    resources: ShadowResources,
+    drewMask: number,
+  ): boolean {
+    if ((this.#renderedMask & bit) === 0 || (this.#clearMask & bit) !== 0) return false;
+    if (castersLen !== this.#lastCastersLen) return false;
+    const texel = frame.texelM[i] ?? 0;
+    if (!(texel > 0) || this.#renderedTexelM[i] !== texel) return false;
+
+    const cOff = i * 3;
+    const sx = frame.sun[0] ?? 0;
+    const sy = frame.sun[1] ?? 0;
+    const sz = frame.sun[2] ?? 1;
+    const sunDot =
+      sx * (this.#renderedSun[cOff] ?? 0) +
+      sy * (this.#renderedSun[cOff + 1] ?? 0) +
+      sz * (this.#renderedSun[cOff + 2] ?? 1);
+    if (sunDot < 0.999998) return false;
+
+    const age = this.#renderedAge[i] ?? 0;
+    const maxAge = i === 2 ? 2 : 3;
+    // Stagger Cascade 3 away from frames that just rendered Cascade 2 so both never spike together.
+    if (i === 3 && (drewMask & (1 << 2)) !== 0 && age <= 4) {
+      // Allow reuse unless stale beyond cap + 1.
+    } else if (age >= maxAge) {
+      return false;
+    }
+
+    const dS = deltaS(this.#renderedCam[cOff] ?? 0, input.camS, circ);
+    const dU = input.camU - (this.#renderedCam[cOff + 1] ?? 0);
+    const dH = input.camH - (this.#renderedCam[cOff + 2] ?? 0);
+    const mOff = i * 16;
+    const rM = this.#renderedMatrix;
+    for (let k = 0; k < 11; k++) {
+      if (Math.abs((rM[mOff + k] as number) - (frame.viewProj[mOff + k] as number)) > 1e-4) {
+        return false;
+      }
+    }
+    const tx = Math.fround(
+      (rM[mOff + 12] as number) +
+        (rM[mOff] as number) * dS +
+        (rM[mOff + 4] as number) * dU +
+        (rM[mOff + 8] as number) * dH,
+    );
+    const ty = Math.fround(
+      (rM[mOff + 13] as number) +
+        (rM[mOff + 1] as number) * dS +
+        (rM[mOff + 5] as number) * dU +
+        (rM[mOff + 9] as number) * dH,
+    );
+    const tz = Math.fround(
+      (rM[mOff + 14] as number) +
+        (rM[mOff + 2] as number) * dS +
+        (rM[mOff + 6] as number) * dU +
+        (rM[mOff + 10] as number) * dH,
+    );
+    if (!Number.isFinite(tx + ty + tz)) return false;
+
+    const errTexels =
+      Math.max(
+        Math.abs(tx - (frame.viewProj[mOff + 12] as number)),
+        Math.abs(ty - (frame.viewProj[mOff + 13] as number)),
+      ) *
+      (frame.mapSize * 0.5);
+    const errDepthM =
+      Math.abs(tz - (frame.viewProj[mOff + 14] as number)) * (frame.depthRangeM[i] ?? 0);
+    if (errTexels >= 1.5 || errDepthM >= 10) return false;
+
+    const uOff = SHADOW_UNIFORM_OFFSETS.cascadeViewProj + mOff;
+    for (let k = 0; k < 12; k++) {
+      const val = rM[mOff + k] as number;
+      frame.viewProj[mOff + k] = val;
+      resources.uniformData[uOff + k] = val;
+    }
+    frame.viewProj[mOff + 12] = tx;
+    frame.viewProj[mOff + 13] = ty;
+    frame.viewProj[mOff + 14] = tz;
+    frame.viewProj[mOff + 15] = 1;
+    resources.uniformData[uOff + 12] = tx;
+    resources.uniformData[uOff + 13] = ty;
+    resources.uniformData[uOff + 14] = tz;
+    resources.uniformData[uOff + 15] = 1;
+    this.#renderedAge[i] = age + 1;
+    return true;
   }
 
   #flushRetired(): void {
