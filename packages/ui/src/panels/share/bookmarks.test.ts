@@ -120,4 +120,31 @@ describe('vista bookmarks (#301)', () => {
     const parsed = JSON.parse(formatBookmarksJson('', [bm])) as Array<{ url: string }>;
     expect(parsed[0]?.url).toBe(bm.path);
   });
+
+  it('rejects malformed stored paths and sanitizes Markdown labels and URLs (#1054)', () => {
+    const store = memoryStorage();
+    const valid = createBookmark(fakeState(), 'Valid Spot', 6000);
+    const badWhitespace = {
+      ...valid,
+      id: 'bad-ws',
+      path: '/r/ring/kalo ) [x](https://evil.example',
+    };
+    const badParen = { ...valid, id: 'bad-paren', path: '/r/ring/kalo)evil' };
+    const badCtrl = { ...valid, id: 'bad-ctrl', path: '/r/ring/kalo\n-injected' };
+    store.data.set(
+      BOOKMARKS_STORAGE_KEY,
+      JSON.stringify([badWhitespace, badParen, badCtrl, valid]),
+    );
+    expect(loadBookmarks(store)).toEqual([valid]);
+
+    // Direct formatBookmarksMarkdown call also escapes parentheses and strips control newlines.
+    const tricky = {
+      ...valid,
+      label: 'Line1\nLine2 [tag]',
+      path: '/r/brightwater/kalo(1)?t=0.5',
+    };
+    const md = formatBookmarksMarkdown('https://arcward.app', [tricky]);
+    expect(md).not.toContain('\n');
+    expect(md).toBe('- [Line1 Line2 tag](https://arcward.app/r/brightwater/kalo%281%29?t=0.5)');
+  });
 });

@@ -58,17 +58,17 @@ function finiteAtMs(entry: AtlasEntry | undefined): number {
 export function sortNewestFirst(entries: readonly AtlasEntry[]): readonly AtlasEntry[] {
   const n = entries.length;
   if (n <= 1) return entries;
-  let nonIncreasing = true;
+  let strictlyDecreasing = true;
   let nonDecreasing = true;
   let prev = finiteAtMs(entries[0]);
   for (let i = 1; i < n; i++) {
     const cur = finiteAtMs(entries[i]);
-    if (cur > prev) nonIncreasing = false;
-    else if (cur < prev) nonDecreasing = false;
+    if (cur >= prev) strictlyDecreasing = false;
+    if (cur < prev) nonDecreasing = false;
     prev = cur;
-    if (!nonIncreasing && !nonDecreasing) break;
+    if (!strictlyDecreasing && !nonDecreasing) break;
   }
-  if (nonIncreasing) return entries;
+  if (strictlyDecreasing) return entries;
   if (nonDecreasing) {
     return [...entries].reverse();
   }

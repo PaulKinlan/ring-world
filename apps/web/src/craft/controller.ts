@@ -3,7 +3,7 @@
 // `'craft'` telemetry to `@arcward/ui` via `bridge.ts`.
 import { type CraftTier, PROTOCOL_VERSION } from '@arcward/core';
 import type { App } from '../app.ts';
-import { publishCraftTelemetry } from './bridge.ts';
+import { publishCraftTelemetry, resetCraftRenderState } from './bridge.ts';
 
 export interface CraftController {
   setCraftTier(tier: CraftTier): void;
@@ -15,6 +15,7 @@ export interface CraftController {
 export function createCraftController(app: App): CraftController {
   let stopped = false;
   let lastSimMode: 'walk' | 'fly' = 'walk';
+  let lastMounted = false;
   const stops: Array<() => void> = [];
 
   const offView = app.sim?.on('view', (m) => {
@@ -22,11 +23,17 @@ export function createCraftController(app: App): CraftController {
   });
   if (offView) stops.push(offView);
 
+  const offRing = app.onRingChange?.((next) => {
+    if (!stopped) lastSimMode = next.mode;
+  });
+  if (offRing) stops.push(offRing);
+
   const offCraft = app.sim?.on('craft', (m) => {
     if (stopped) return;
     const { v: _v, type: _t, ...telemetry } = m;
     void _v;
     void _t;
+    lastMounted = telemetry.mounted;
     publishCraftTelemetry(app, telemetry);
   });
   if (offCraft) stops.push(offCraft);
@@ -75,6 +82,10 @@ export function createCraftController(app: App): CraftController {
       if (stopped) return;
       stopped = true;
       for (const fn of stops.splice(0)) fn();
+      if (lastMounted) {
+        lastMounted = false;
+        resetCraftRenderState(app);
+      }
     },
   };
 }

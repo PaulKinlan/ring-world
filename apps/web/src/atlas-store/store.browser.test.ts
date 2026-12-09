@@ -631,4 +631,22 @@ describe('createAtlasStore (IndexedDB)', () => {
       eventSpy.mockRestore();
     }
   });
+
+  it('returns newer snapshot queued by save() while load() is mid-flight awaiting IndexedDB (#1054)', async () => {
+    const dbName = freshDbName('load-save-race');
+    const key = '1:7777777777777777:race';
+    const older = sampleSnapshot(key, 1, 'Older camp');
+    const newer = sampleSnapshot(key, 5, 'Newer camp');
+
+    const seed = track(createAtlasStore({ dbName, debounceMs: 5_000, eventTarget: null }));
+    seed.save(older);
+    await seed.flush();
+
+    const store = track(createAtlasStore({ dbName, debounceMs: 60_000, eventTarget: null }));
+    // Start load() while DB is cold (pending is empty), then immediately queue save(newer) before IDB finishes.
+    const loadPromise = store.load(key);
+    store.save(newer);
+    const loaded = await loadPromise;
+    expect(loaded).toEqual(newer);
+  });
 });

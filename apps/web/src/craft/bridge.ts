@@ -60,7 +60,36 @@ export function publishCraftTelemetry(app: App, telemetry: UiCraftState): void {
   }
   const set = listeners.get(app);
   if (!set) return;
-  for (const fn of set) fn(telemetry);
+  for (const fn of [...set]) {
+    try {
+      fn(telemetry);
+    } catch {
+      // Isolate throwing UI listeners so sibling subscribers still receive updates.
+    }
+  }
+}
+
+/** Sends a dismounted reset message to the render worker when tearing down an active craft controller. */
+export function resetCraftRenderState(app: App): void {
+  app.render?.send({
+    v: PROTOCOL_VERSION,
+    type: 'setCraftState',
+    tier: 'none',
+    mounted: false,
+    speedMps: 0,
+    velS: 0,
+    velU: 0,
+    velH: 0,
+    altAglM: 0,
+    energy: 0,
+    boostActive: false,
+    overWater: false,
+    grounded: true,
+    airDensity: 1,
+    effectiveG: 1,
+    rollRad: 0,
+    reducedMotion: false,
+  });
 }
 
 /** Subscribes to live `craft` telemetry snapshots for `app`, replaying the latest if present. */
@@ -72,7 +101,13 @@ export function subscribeCraftTelemetry(app: App, listener: TelemetryListener): 
   }
   set.add(listener);
   const latest = latestTelemetry.get(app);
-  if (latest) listener(latest);
+  if (latest) {
+    try {
+      listener(latest);
+    } catch {
+      // Isolate replay exceptions so callers still receive the unsubscribe handle.
+    }
+  }
   return () => {
     set.delete(listener);
     if (set.size === 0) listeners.delete(app);

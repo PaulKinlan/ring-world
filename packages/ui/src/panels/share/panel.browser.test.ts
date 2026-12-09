@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
 import { mountFake } from '../../test-mount.ts';
 
@@ -174,5 +174,69 @@ describe('share', () => {
     document.dispatchEvent(cairnsEv);
     expect(cairnsEv.defaultPrevented).toBe(false);
     expect(toggle?.textContent).toBe('Saved (1)');
+  });
+
+  it('guards KeyB against defaultPrevented, html.aw-clean, focused editable activeElement, and post-destroy clicks (#1054)', () => {
+    const storeMap = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => storeMap.get(k) ?? null,
+      setItem: (k: string, v: string) => void storeMap.set(k, v),
+    };
+    const navigate = vi.fn();
+    const { ui, panel } = mountFake({ storage, navigate });
+    const shareEl = panel('share');
+    const toggle = shareEl.querySelector<HTMLButtonElement>('.aw-bm-toggle') as HTMLButtonElement;
+    const saveBtn = shareEl.querySelector<HTMLButtonElement>('.aw-bm-save') as HTMLButtonElement;
+
+    // defaultPrevented KeyB is ignored.
+    const prevEv = new KeyboardEvent('keydown', { code: 'KeyB', bubbles: true, cancelable: true });
+    prevEv.preventDefault();
+    document.dispatchEvent(prevEv);
+    expect(toggle.textContent).toBe('Saved');
+
+    // html.aw-clean suppresses KeyB.
+    document.documentElement.classList.add('aw-clean');
+    try {
+      const cleanEv = new KeyboardEvent('keydown', {
+        code: 'KeyB',
+        bubbles: true,
+        cancelable: true,
+      });
+      document.dispatchEvent(cleanEv);
+      expect(cleanEv.defaultPrevented).toBe(false);
+      expect(toggle.textContent).toBe('Saved');
+    } finally {
+      document.documentElement.classList.remove('aw-clean');
+    }
+
+    // Editable activeElement suppresses KeyB even when dispatched on document.
+    const input = document.createElement('input');
+    document.body.append(input);
+    input.focus();
+    try {
+      const inputEv = new KeyboardEvent('keydown', {
+        code: 'KeyB',
+        bubbles: true,
+        cancelable: true,
+      });
+      document.dispatchEvent(inputEv);
+      expect(inputEv.defaultPrevented).toBe(false);
+      expect(toggle.textContent).toBe('Saved');
+    } finally {
+      input.remove();
+    }
+
+    // Save one bookmark, open drawer, capture buttons, destroy, then click -> must be ignored.
+    saveBtn.click();
+    toggle.click();
+    const jumpBtn = shareEl.querySelector<HTMLButtonElement>('.aw-bm-jump') as HTMLButtonElement;
+    const delBtn = shareEl.querySelector<HTMLButtonElement>('.aw-bm-del') as HTMLButtonElement;
+    const savedBeforeDestroy = storeMap.get('arcward:bookmarks:v1');
+    ui.destroy();
+    jumpBtn.click();
+    delBtn.click();
+    saveBtn.click();
+    expect(navigate).not.toHaveBeenCalled();
+    expect(storeMap.get('arcward:bookmarks:v1')).toBe(savedBeforeDestroy);
   });
 });

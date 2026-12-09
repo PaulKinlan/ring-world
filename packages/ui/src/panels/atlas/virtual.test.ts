@@ -49,6 +49,12 @@ describe('atlas virtual list helpers', () => {
 
     const mixed = [mkEntry(1, 200), mkEntry(2, 500), mkEntry(3, 200), mkEntry(4, 100)];
     expect(sortNewestFirst(mixed).map((e) => e.ref.id)).toEqual([2, 3, 1, 4]);
+
+    // Equal timestamps must break ties by reverse input order even when non-increasing (#1054).
+    const allEqual = [mkEntry(1, 1000), mkEntry(2, 1000), mkEntry(3, 1000)];
+    expect(sortNewestFirst(allEqual).map((e) => e.ref.id)).toEqual([3, 2, 1]);
+    const descWithTie = [mkEntry(1, 2000), mkEntry(2, 1000), mkEntry(3, 1000)];
+    expect(sortNewestFirst(descWithTie).map((e) => e.ref.id)).toEqual([1, 3, 2]);
   });
 
   it('filters by feature kind without copying for all', () => {

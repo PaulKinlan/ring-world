@@ -218,7 +218,10 @@ export function createAtlasStore(opts: AtlasStoreOptions = {}): AtlasStore {
       const queued = pending.get(ringKey);
       if (queued !== undefined) return queued;
       const db = await ensureOpen();
-      if (db === null || disposed) return null;
+      if (disposed) return null;
+      const queuedAfterOpen = pending.get(ringKey);
+      if (queuedAfterOpen !== undefined) return queuedAfterOpen;
+      if (db === null) return null;
       const raw = await new Promise<unknown>((resolve) => {
         try {
           const tx = db.transaction(ATLAS_STORE_NAME, 'readonly');
@@ -230,11 +233,17 @@ export function createAtlasStore(opts: AtlasStoreOptions = {}): AtlasStore {
           resolve(undefined);
         }
       });
-      if (raw === undefined || disposed) return null;
+      if (disposed) return null;
+      const queuedAfterRead = pending.get(ringKey);
+      if (queuedAfterRead !== undefined) return queuedAfterRead;
+      if (raw === undefined) return null;
       const checked = await validateAtlasRecord(raw, ringKey, {
         sliceBudgetMs: opts.sliceBudgetMs,
         now: perfNow,
       });
+      if (disposed) return null;
+      const queuedAfterValidate = pending.get(ringKey);
+      if (queuedAfterValidate !== undefined) return queuedAfterValidate;
       if (!checked.ok) {
         reportRejected(ringKey, checked.info, opts.onRejected);
         return null;
