@@ -10,7 +10,7 @@ const flag: FeatureFlag = {
   name: PHOTO_STUDIO_FLAG,
   task: 'feat-web-photo-studio',
   turnsOn:
-    'Cinematic Photo Studio & Postcard Capture: Rule-of-Thirds & Golden Spiral guides, solo lighting presets, aspect letterbox framing & stamped PNG export (Alt+Shift+U)',
+    'Cinematic Photo Studio & Postcard Capture: Rule-of-Thirds & Golden Spiral guides, solo lighting presets, aspect letterbox framing & stamped PNG export (Alt+Shift+9)',
   apply(app) {
     let stopped = false;
     let ctrl: PhotoStudioController | null = null;

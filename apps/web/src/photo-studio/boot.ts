@@ -695,7 +695,7 @@ function mountStudioDom(
       const ke = ev as KeyboardEvent;
       if (
         ke.code === 'Escape' ||
-        (ke.altKey && ke.shiftKey && !ke.ctrlKey && !ke.metaKey && ke.code === 'KeyU')
+        (ke.altKey && ke.shiftKey && !ke.ctrlKey && !ke.metaKey && ke.code === 'Digit9')
       ) {
         return;
       }

@@ -254,7 +254,7 @@ describe('photo-studio (?flags=photo-studio, #3305)', () => {
     expect(describeHabitatPreset(contApp.spec)).toBe("O'Neill Cylinder · Continuous");
   });
 
-  it('enforces collision-free Alt+Shift+U hotkey guards, solo /r/ lighting vs /w/ lock, capture-phase Escape & #5106 CSS hygiene', () => {
+  it('enforces collision-free Alt+Shift+9 hotkey guards, solo /r/ lighting vs /w/ lock, capture-phase Escape & #5106 CSS hygiene', () => {
     const { app, sent } = makeFakeApp();
     const dom = makeStubDom('/r/amber-hollow');
     const ctrl = attachPhotoStudio(app, {
@@ -269,12 +269,12 @@ describe('photo-studio (?flags=photo-studio, #3305)', () => {
     const keydownMap = dom.winListeners.get('keydown');
     expect(Array.from(keydownMap?.values() ?? [])).toEqual([true]);
 
-    // Alt+Shift+U toggles open cleanly; bare KeyU and Shift+U are ignored.
-    dom.win.dispatchKey({ code: 'KeyU' });
+    // Alt+Shift+9 toggles open cleanly; bare Digit9 and Shift+9 are ignored.
+    dom.win.dispatchKey({ code: 'Digit9' });
     expect(ctrl.state.open).toBe(false);
-    dom.win.dispatchKey({ code: 'KeyU', shiftKey: true });
+    dom.win.dispatchKey({ code: 'Digit9', shiftKey: true });
     expect(ctrl.state.open).toBe(false);
-    dom.win.dispatchKey({ code: 'KeyU', altKey: true, shiftKey: true });
+    dom.win.dispatchKey({ code: 'Digit9', altKey: true, shiftKey: true });
     expect(ctrl.state.open).toBe(true);
 
     // Escape does NOT close studio while a modal <dialog open> sits above it.
@@ -300,12 +300,12 @@ describe('photo-studio (?flags=photo-studio, #3305)', () => {
         defaultPrevented: false,
         repeat: false,
         isComposing: false,
-        keyCode: 85,
+        keyCode: 57,
         ctrlKey: false,
         metaKey: false,
         altKey: true,
         shiftKey: true,
-        code: 'KeyU',
+        code: 'Digit9',
         target: null,
         ...over,
       }) as unknown as KeyboardEvent;

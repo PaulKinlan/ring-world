@@ -1,11 +1,11 @@
 // Pure composition geometry, lighting presets, aspect-ratio letterbox math, postcard Canvas2D
-// composer, and collision-free `Alt+Shift+U` hotkey guards for `?flags=photo-studio` (#3305).
+// composer, and collision-free `Alt+Shift+9` hotkey guards for `?flags=photo-studio` (#3305).
 import type { RingSpec } from '@arcward/core';
 import type { App } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 
 export const PHOTO_STUDIO_FLAG = 'photo-studio';
-export const PHOTO_STUDIO_HOTKEY = 'Alt+Shift+U';
+export const PHOTO_STUDIO_HOTKEY = 'Alt+Shift+9';
 export const PHOTO_STUDIO_EVENT = 'arcward:photo-studio';
 
 export type PhotoStudioGuide = 'off' | 'thirds' | 'golden-spiral';
@@ -353,14 +353,15 @@ export function composeStudioPostcardCanvas(input: ComposeStudioPostcardInput): 
 }
 
 /**
- * Guards collision-free `Alt+Shift+U` against IME, repeat, wrong modifiers, editable/Shadow DOM
- * targets, open modal dialogs, and Clean View `.aw-clean`.
+ * Guards collision-free `Alt+Shift+9` (`Digit9`, avoiding all 26 occupied `Alt+Shift+A..Z` hotkeys
+ * and bare `Digit1..Digit6` class switches) against IME, repeat, wrong modifiers, editable/Shadow
+ * DOM targets, open modal dialogs, and Clean View `.aw-clean`.
  */
 export function shouldIgnorePhotoStudioHotkey(e: KeyboardEvent, doc: Document): boolean {
   if (!e || !doc) return true;
   if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return true;
   if (!e.altKey || !e.shiftKey || e.ctrlKey || e.metaKey) return true;
-  if (e.code !== 'KeyU') return true;
+  if (e.code !== 'Digit9') return true;
   const rawTarget =
     typeof e.composedPath === 'function' ? (e.composedPath()[0] ?? e.target) : e.target;
   if (
