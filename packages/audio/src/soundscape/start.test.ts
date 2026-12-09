@@ -205,4 +205,78 @@ describe('startSoundscapeAudio teardown lifecycle', () => {
     n.onprocessorerror?.(new Event('processorerror'));
     expect(output.disconnect).toHaveBeenCalledTimes(1);
   });
+
+  it('coalesces pending params/motion/windOverride during addModule startup, preserves stats, and rejects detached-port stats', async () => {
+    const mock = installMockWorkletNode();
+    restoreWorklet = mock.restore;
+    const resolvers: Array<() => void> = [];
+    const output = {
+      gain: { value: 1, setTargetAtTime: vi.fn() },
+      connect: vi.fn(),
+      disconnect: vi.fn(),
+    };
+    const ctx = {
+      sampleRate: 48_000,
+      currentTime: 0,
+      destination: {},
+      createGain: () => output,
+      audioWorklet: {
+        addModule: vi.fn(
+          () =>
+            new Promise<void>((resolve) => {
+              resolvers.push(resolve);
+            }),
+        ),
+      },
+    } as unknown as BaseAudioContext;
+
+    const handle = startSoundscapeAudio(ctx, null, { forceCopyParams: true });
+    for (let i = 0; i < 10; i++) {
+      handle.setParams({ rimProximity: i / 10 });
+      handle.setMotion(i * 100, i * 5);
+      handle.setWindOverride(i / 10);
+    }
+    const statsPromise = handle.stats();
+
+    resolvers[0]?.();
+    await handle.ready;
+
+    const n = mock.created[0];
+    if (!n) throw new Error('expected mock node');
+    const sent = n.port.postMessage.mock.calls.map((c) => c[0] as { type: string; id?: number });
+    expect(sent.filter((m) => m.type === 'params')).toHaveLength(1);
+    expect(sent.filter((m) => m.type === 'motion')).toHaveLength(1);
+    expect(sent.filter((m) => m.type === 'windOverride')).toHaveLength(1);
+    const statsMsg = sent.find((m) => m.type === 'stats');
+    expect(statsMsg).toBeDefined();
+
+    n.port.onmessage?.({
+      data: {
+        type: 'stats',
+        id: statsMsg?.id,
+        blocks: 1,
+        viewReads: 0,
+        failedViewReads: 0,
+        paramReads: 0,
+        failedParamReads: 0,
+        windLevel: 0,
+        waterLevel: 0,
+        rimLevel: 0,
+        caveLevel: 0,
+        waterfallLevel: 0,
+        foliageLevel: 0,
+        craftLevel: 0,
+        sharedView: false,
+        sharedParams: false,
+      },
+    } as MessageEvent);
+    await expect(statsPromise).resolves.toMatchObject({ blocks: 1 });
+
+    // Detached port postMessage throws -> stats() rejects cleanly instead of hanging forever.
+    n.port.postMessage.mockImplementation(() => {
+      throw new Error('port detached');
+    });
+    await expect(handle.stats()).rejects.toThrow('soundscape audio port closed');
+    handle.stop();
+  });
 });

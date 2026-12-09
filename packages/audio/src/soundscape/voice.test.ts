@@ -228,4 +228,38 @@ describe('SoundscapeVoice', () => {
     // Real budget: < 0.25 ms/quantum; CI test guard is 10x = 2.5 ms per AGENTS.md rule 9.
     expect(normMs).toBeLessThan(2.5);
   });
+
+  it('preserves hard-right rim shear and waterfall layers when rendering to a single-channel (right === null) output', () => {
+    const hardRightParams = {
+      ...emptySoundscapeParams(),
+      windGain: 0,
+      waterGain: 1,
+      rimGain: 1,
+      rimProximity: 1,
+      rimPan: 1,
+      waterfallProximity: 1,
+      waterfallPan: 1,
+      mono: false,
+    };
+    const initSilent = { ...emptySoundscapeParams(), windGain: 0, waterGain: 0 };
+    const vNull = new SoundscapeVoice(RATE, 77, initSilent, 0, 0);
+    const vMono = new SoundscapeVoice(RATE, 77, initSilent, 0, 0);
+    const lNull = new Float32Array(BLOCK);
+    const lMono = new Float32Array(BLOCK);
+    const rMono = new Float32Array(BLOCK);
+    let maxDiff = 0;
+    let sumSq = 0;
+    for (let b = 0; b < 96; b++) {
+      vNull.render(lNull, null, BLOCK, 0, 0, hardRightParams);
+      vMono.render(lMono, rMono, BLOCK, 0, 0, { ...hardRightParams, mono: true });
+      for (let i = 0; i < BLOCK; i++) {
+        const a = lNull[i] ?? 0;
+        const c = lMono[i] ?? 0;
+        sumSq += a * a;
+        maxDiff = Math.max(maxDiff, Math.abs(a - c));
+      }
+    }
+    expect(Math.sqrt(sumSq / (96 * BLOCK))).toBeGreaterThan(0.02);
+    expect(maxDiff).toBeLessThan(1e-6);
+  });
 });
