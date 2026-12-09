@@ -16,7 +16,7 @@ import {
   overviewProvinceOrder,
   overviewStartColumn,
 } from './inland-water.ts';
-import { overviewSize } from './overview.ts';
+import { generateOverview, overviewSize } from './overview.ts';
 
 const ctx = ringContext(ringSpecFromName('amber-reach', presets.small).spec);
 const W = 64;
@@ -402,5 +402,39 @@ describe('inland water on the overview', () => {
     expect(gWater.coverM2[targetCol]).toBeCloseTo(cellM * cellM, -4);
     expect(gWater.levelM[targetCol]).toBe(-15);
     expect(gWater.coverM2[targetCol + 1]).toBe(0);
+  });
+
+  it('guards NaN need, undersized inland-water buffers, extreme sM, and nullish inputs', () => {
+    const { spec } = ringSpecFromName('iw-guards-small', presets.small);
+    const ctx = ringContext(spec);
+    const band = generateOverview(ctx, 64, 16);
+    const w = createOverviewInlandWater(ctx, 64, 16);
+
+    // 1. applyInlandWater with NaN or <= 0 texelS/texelU must NOT stamp dry texels as water.
+    const albedoBefore = new Uint8Array(band.albedo);
+    expect(applyInlandWater({ ...w, texelS: Number.NaN }, band)).toBe(false);
+    expect(applyInlandWater({ ...w, texelU: 0 }, band)).toBe(false);
+    expect(applyInlandWater(null as unknown as typeof w, band)).toBe(false);
+    expect(applyInlandWater(w, null as unknown as typeof band)).toBe(false);
+    expect(applyInlandWater({ ...w, coverM2: new Float32Array(1) }, band)).toBe(false);
+    expect(band.albedo).toEqual(albedoBefore);
+
+    // 2. overviewProvinceAt validates spec dims; overviewStartColumn handles extreme sM without NaN.
+    expect(() => overviewProvinceAt({ circumferenceM: 0, widthM: 1000 }, 0, 0)).toThrow(RangeError);
+    expect(() => overviewProvinceAt(null as unknown as typeof spec, 0, 0)).toThrow(RangeError);
+    expect(() => overviewProvinceCount(null as unknown as typeof spec)).toThrow(RangeError);
+    expect(() => overviewProvinceOrder(null as unknown as typeof ctx, 0)).toThrow(RangeError);
+    const colExtreme = overviewStartColumn({ circumferenceM: 0.5, widthM: 1000 }, 1e308);
+    expect(Number.isInteger(colExtreme)).toBe(true);
+    expect(colExtreme).toBeGreaterThanOrEqual(0);
+    expect(colExtreme).toBeLessThan(8);
+
+    // 3. Undersized inland-water buffers reject before mutating w.added.
+    const badW = { ...w, coverM2: new Float32Array(1), added: new Set<number>() };
+    expect(() => addPackedNetworkToOverview(spec, badW, new ArrayBuffer(64))).toThrow(RangeError);
+    expect(badW.added.size).toBe(0);
+    expect(() =>
+      addNetworkToOverview(null as unknown as typeof ctx, w, null as unknown as WaterNetwork),
+    ).toThrow(RangeError);
   });
 });
