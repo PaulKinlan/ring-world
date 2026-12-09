@@ -25,6 +25,7 @@ class FakeEl {
   type = '';
   children: FakeEl[] = [];
   attrs = new Map<string, string>();
+  dataset: Record<string, string> = {};
   listeners = new Map<string, Set<(e: unknown) => void>>();
   removed = false;
   classList = {
@@ -81,6 +82,7 @@ class FakeDoc {
   activeElement: unknown = null;
   cleanSelector = false;
   modalSelector = false;
+  ariaModalSelector = false;
 
   createElement(tag: string): FakeEl {
     return new FakeEl(tag);
@@ -91,6 +93,9 @@ class FakeDoc {
   querySelector(selector: string): FakeEl | null {
     if (selector === '.aw-ui.aw-clean' && this.cleanSelector) return new FakeEl('div');
     if (selector === 'dialog[open]' && this.modalSelector) return new FakeEl('dialog');
+    if (selector === '[aria-modal="true"]:not([hidden])' && this.ariaModalSelector) {
+      return new FakeEl('div');
+    }
     if (selector === '.aw-st-hud') {
       return (
         this.body.children.find((e) => e.className.includes('aw-st-hud') && !e.removed) ?? null
@@ -266,7 +271,11 @@ describe('Sky Trails (?flags=sky-trails)', () => {
       renderSender: sender,
     });
     expect(ctrl.visible).toBe(true);
-    expect(doc.getElementById('aw-sky-trails-styles')).not.toBeNull();
+    const styleEl = doc.getElementById('aw-sky-trails-styles');
+    expect(styleEl).not.toBeNull();
+    expect(styleEl?.textContent).toContain('.aw-st-hud[hidden]');
+    expect(styleEl?.textContent).toContain('html.aw-clean .aw-st-hud');
+    expect(styleEl?.textContent).not.toContain('html.aw-clean .aw-ui');
 
     // Plain KeyL must NOT toggle
     expect(
@@ -305,6 +314,8 @@ describe('Sky Trails (?flags=sky-trails)', () => {
     if (!host || !btn) {
       throw new Error('expected sky-trails HUD host and button');
     }
+    expect(host.className.split(/\s+/)).not.toContain('aw-ui');
+    expect(host.dataset.panel).toBe('sky-trails');
     let spaceStopped = false;
     host.dispatch('keydown', {
       code: 'Space',
@@ -360,6 +371,35 @@ describe('Sky Trails (?flags=sky-trails)', () => {
       ),
     ).toBe(true);
     doc.modalSelector = false;
+    doc.ariaModalSelector = true;
+    expect(
+      shouldIgnoreSkyTrailsKeyEvent(
+        {
+          code: 'KeyL',
+          altKey: true,
+          shiftKey: true,
+          ctrlKey: false,
+          metaKey: false,
+        } as KeyboardEvent,
+        doc as unknown as Document,
+      ),
+    ).toBe(true);
+    doc.ariaModalSelector = false;
+    expect(
+      shouldIgnoreSkyTrailsKeyEvent(
+        {
+          code: 'KeyL',
+          altKey: true,
+          shiftKey: true,
+          ctrlKey: false,
+          metaKey: false,
+          composedPath() {
+            throw new Error('synthetic throwing composedPath');
+          },
+        } as unknown as KeyboardEvent,
+        doc as unknown as Document,
+      ),
+    ).toBe(false);
 
     ctrl.stop();
     expect(host.removed).toBe(true);
