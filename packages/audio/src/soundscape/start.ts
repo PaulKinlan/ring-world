@@ -105,9 +105,46 @@ export function startSoundscapeAudio(
     waiting.clear();
   };
   const pending: SoundscapeIn[] = [];
-  const send = (m: SoundscapeIn) => {
-    if (node) node.port.postMessage(m);
-    else pending.push(m);
+  let pendingParamsIndex = -1;
+  let pendingMotionIndex = -1;
+  let pendingWindOverrideIndex = -1;
+  const resetPending = () => {
+    pending.length = 0;
+    pendingParamsIndex = -1;
+    pendingMotionIndex = -1;
+    pendingWindOverrideIndex = -1;
+  };
+  const send = (m: SoundscapeIn): boolean => {
+    if (node) {
+      try {
+        node.port.postMessage(m);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    if (m.type === 'params') {
+      if (pendingParamsIndex >= 0) pending[pendingParamsIndex] = m;
+      else {
+        pendingParamsIndex = pending.length;
+        pending.push(m);
+      }
+    } else if (m.type === 'motion') {
+      if (pendingMotionIndex >= 0) pending[pendingMotionIndex] = m;
+      else {
+        pendingMotionIndex = pending.length;
+        pending.push(m);
+      }
+    } else if (m.type === 'windOverride') {
+      if (pendingWindOverrideIndex >= 0) pending[pendingWindOverrideIndex] = m;
+      else {
+        pendingWindOverrideIndex = pending.length;
+        pending.push(m);
+      }
+    } else {
+      pending.push(m);
+    }
+    return true;
   };
 
   const pStats = playbackStats(ctx);
@@ -133,7 +170,7 @@ export function startSoundscapeAudio(
       clearInterval(timer);
       timer = undefined;
     }
-    pending.length = 0;
+    resetPending();
     const current = node;
     node = null;
     const wasConnected = outputConnected;
@@ -182,8 +219,23 @@ export function startSoundscapeAudio(
       obs.error(new Error('soundscape audio processor error'));
       rejectWaiting('audio processor error');
     };
-    for (const m of pending) workletNode.port.postMessage(m);
-    pending.length = 0;
+    const queued = pending.splice(0, pending.length);
+    pendingParamsIndex = -1;
+    pendingMotionIndex = -1;
+    pendingWindOverrideIndex = -1;
+    for (const m of queued) {
+      try {
+        workletNode.port.postMessage(m);
+      } catch {
+        if (m.type === 'stats') {
+          const w = waiting.get(m.id);
+          if (w) {
+            waiting.delete(m.id);
+            w.reject(new Error('soundscape audio port closed'));
+          }
+        }
+      }
+    }
     workletNode.connect(output);
     if (pStats) {
       baseUnderruns = Number.isFinite(pStats.underrunEvents) ? pStats.underrunEvents : 0;
@@ -218,7 +270,11 @@ export function startSoundscapeAudio(
       try {
         output.gain.setTargetAtTime(safe, t, 0.05);
       } catch {
-        output.gain.value = safe;
+        try {
+          output.gain.value = safe;
+        } catch {
+          // Ignore closed-context gain fallback errors.
+        }
       }
     },
     setParams(patch: Readonly<Partial<SoundscapeParams>>) {
@@ -251,7 +307,10 @@ export function startSoundscapeAudio(
           },
           reject,
         });
-        send({ type: 'stats', id });
+        if (!send({ type: 'stats', id })) {
+          waiting.delete(id);
+          reject(new Error('soundscape audio port closed'));
+        }
       });
     },
     stop() {
