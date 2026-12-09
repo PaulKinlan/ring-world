@@ -51,6 +51,9 @@ fn skyArtSegHealth(
   dimMaskF: f32,
   dimGain: f32,
 ) -> f32 {
+  if (deadMaskF < 0.5 && dimMaskF < 0.5) {
+    return 1.0;
+  }
   let segCount = max(u32(round(max(segCountF, 1.0))), 1u);
   let deadMask = u32(round(max(deadMaskF, 0.0)));
   let dimMask = u32(round(max(dimMaskF, 0.0)));
@@ -103,6 +106,9 @@ fn skyArtSurfaceLight(
 
   if (artKind < 0.5) {
     let cycle = smoothstep(SKY_ART_AXIS_LO, SKY_ART_AXIS_HI, -cos(SKY_ART_TWO_PI * dayPhase));
+    if (cycle * globalFlicker <= 0.0) {
+      return vec4<f32>(0.0, 1.0, 0.0, nightFloor);
+    }
     let segHealth = skyArtSegHealth(sNorm, segCountF, deadMaskF, dimMaskF, dimGain);
     let sunVisible = clamp(cycle * segHealth * globalFlicker, 0.0, 1.0);
     let invSeg = 1.0 / segCountF;
@@ -116,14 +122,14 @@ fn skyArtSurfaceLight(
   let localFrac = fract(dayPhase - sNorm);
   let delta = (localFrac - 0.5) * SKY_ART_TWO_PI;
   let uOverR = uNorm * l0.z;
+  let cosD = cos(delta);
   let vx = q * sin(delta);
   let vy = -uOverR;
-  let vz = 1.0 - q * cos(delta);
+  let vz = 1.0 - q * cosD;
   let dVec = vec3<f32>(vx, vy, vz);
   let dLen = length(dVec);
   let dNorm = select(vec3<f32>(0.0, 0.0, 1.0), dVec / max(dLen, 1e-6), dLen > 1e-6);
 
-  let cosD = cos(delta);
   let beam = smoothstep(SKY_ART_TRACK_LO, SKY_ART_TRACK_HI, cosD);
   let sunSNorm = fract(dayPhase + 0.5);
   let rawRailHealth = skyArtSegHealth(sunSNorm, segCountF, deadMaskF, dimMaskF, dimGain);
@@ -165,31 +171,36 @@ fn evalAxisLineCore(
       let tNear = (b - sd) / a;
       if (tNear > 0.0 && tNear < tEnd) {
         let distTube = abs(u0OverR + tNear * dir.y);
-        // Outside +/-0.85 R the core is empty and halo exp(-0.85 / 0.065) < 2e-6: skip atan2 & hashes.
+        // Outside +/-0.85 R the core is empty and halo exp(-0.85 / 0.065) < 2e-6: skip atan2 & segment checks.
         if (distTube < 0.85) {
-          let rpx = tNear * dir.x;
-          let rpz = tNear * dir.z - rc;
-          let th = skyArtSafeAtan2(rpx, -rpz);
-          let sSeg = fract(camSNorm + th * SKY_ART_INV_TWO_PI);
-          let segHealth = skyArtSegHealth(sSeg, segCountF, deadMaskF, dimMaskF, dimGain);
-
           let limbFade = smoothstep(0.0, 0.22, sd / qSpine);
           let tubeRad = max(0.0045, pixAng * tNear * 1.25);
-          let coreCov = (1.0 - smoothstep(tubeRad * 0.55, tubeRad * 1.45, distTube)) * limbFade;
-          let segBright = masterBright * segHealth * limbFade;
+          let coreOuter = tubeRad * 1.45;
+          // Skip atan2 + segment health across the outer glow band whenever the axis-line is off.
+          if (masterBright * limbFade > 1e-5 || distTube < coreOuter) {
+            let rpx = tNear * dir.x;
+            let rpz = tNear * dir.z - rc;
+            let th = skyArtSafeAtan2(rpx, -rpz);
+            let sSeg = fract(camSNorm + th * SKY_ART_INV_TWO_PI);
+            let segHealth = skyArtSegHealth(sSeg, segCountF, deadMaskF, dimMaskF, dimGain);
 
-          let brownout = clamp(1.0 - segHealth, 0.0, 1.0);
-          let emitTint = mix(starCol, vec3<f32>(1.0, 0.52, 0.18), brownout * 0.72 + duskFrac * 0.35);
-          if (coreCov > 0.001) {
-            let housingCol = vec3<f32>(0.014, 0.017, 0.022) * (0.4 + 0.6 * masterBright);
-            let liveCol = mix(emitTint, vec3<f32>(1.0, 0.99, 0.97), 0.45 * segBright) * (35.0 * segBright);
-            let tubeCol = mix(housingCol, liveCol, smoothstep(0.01, 0.12, segBright));
-            col = mix(col, tubeCol, coreCov * (1.0 - surfaceCov * 0.18));
-          }
+            let coreCov = (1.0 - smoothstep(tubeRad * 0.55, coreOuter, distTube)) * limbFade;
+            let segBright = masterBright * segHealth * limbFade;
 
-          if (segBright > 1e-5) {
-            let halo = exp(-distTube / 0.018) * 0.46 + exp(-distTube / 0.065) * 0.08;
-            glare = emitTint * halo * segBright;
+            let brownout = clamp(1.0 - segHealth, 0.0, 1.0);
+            let emitTint = mix(starCol, vec3<f32>(1.0, 0.52, 0.18), brownout * 0.72 + duskFrac * 0.35);
+            if (coreCov > 0.001) {
+              let housingCol = vec3<f32>(0.014, 0.017, 0.022) * (0.4 + 0.6 * masterBright);
+              let liveCol = mix(emitTint, vec3<f32>(1.0, 0.99, 0.97), 0.45 * segBright) * (35.0 * segBright);
+              let tubeCol = mix(housingCol, liveCol, smoothstep(0.01, 0.12, segBright));
+              col = mix(col, tubeCol, coreCov * (1.0 - surfaceCov * 0.18));
+            }
+
+            if (segBright > 1e-5) {
+              let nearGlow = select(0.0, exp(-distTube / 0.018) * 0.46, distTube < 0.32);
+              let halo = nearGlow + exp(-distTube / 0.065) * 0.08;
+              glare = emitTint * halo * segBright;
+            }
           }
         }
       }
@@ -225,7 +236,6 @@ fn evalTrackSunCore(
   var col = baseCol;
   var glare = vec3<f32>(0.0);
   let cosStar = clamp(dot(dir, sunDir), -1.0, 1.0);
-  let ang = acos(cosStar);
 
   // 1. Subtle engineered inner track guideway ring at radius q * R (in front of far arch).
   let a = dir.x * dir.x + dir.z * dir.z;
@@ -262,11 +272,13 @@ fn evalTrackSunCore(
 
   // 2. Moving track-sun disc (visible whenever closer than any ring/wall hit).
   let safeEffAlpha = max(effAlpha, 1e-5);
-  if (sunDist < tEnd) {
+  let discOuter = safeEffAlpha + pixAng * 0.9;
+  if (sunDist < tEnd && (sunPower > 1e-5 || cosStar > 0.985 || discOuter > 0.17)) {
+    let ang = acos(cosStar);
     var gCore: f32 = 0.0;
     if (ang < coneEdge) {
-      if (ang < safeEffAlpha + pixAng * 0.9) {
-        let discCov = 1.0 - smoothstep(safeEffAlpha - pixAng * 0.9, safeEffAlpha + pixAng * 0.9, ang);
+      if (ang < discOuter) {
+        let discCov = 1.0 - smoothstep(safeEffAlpha - pixAng * 0.9, discOuter, ang);
         if (discCov > 0.0) {
           let rNorm = clamp(ang / safeEffAlpha, 0.0, 1.0);
           let ld = skyArtLimb(rNorm);
@@ -276,7 +288,9 @@ fn evalTrackSunCore(
           col = mix(col, coreCol, discCov);
         }
       }
-      gCore = exp(-(ang * ang) / (safeEffAlpha * safeEffAlpha * 24.0)) * 1.9;
+      if (sunPower > 1e-5) {
+        gCore = exp(-(ang * ang) / (safeEffAlpha * safeEffAlpha * 24.0)) * 1.9;
+      }
     }
     if (sunPower > 1e-5) {
       let gTail = 0.014 / (ang + 0.014);

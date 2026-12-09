@@ -2,7 +2,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { flag, TRANSIT_RIDE_PASS_ORDER, TransitRidePass } from './pass.ts';
+import {
+  flag,
+  TRANSIT_RIDE_PASS_ORDER,
+  TRANSIT_RIDE_SHADER_WGSL,
+  TransitRidePass,
+} from './pass.ts';
 import {
   computeTransitRideUniformsInto,
   createTransitRidePackResult,
@@ -333,5 +338,14 @@ describe('render-transit-ride CPU packing and pass lifecycle', () => {
     expect(() => pass.destroy()).not.toThrow();
     expect(throwingBufDestroy).toHaveBeenCalledTimes(1);
     expect(pass.lastActive).toBe(false);
+  });
+
+  it('gates sector hashes, inner rim smoothstep, and far-depth flicker math in WGSL (#736)', () => {
+    const sectorGate = TRANSIT_RIDE_SHADER_WGSL.indexOf('if (sectorLocal < 0.34)');
+    const hashCall = TRANSIT_RIDE_SHADER_WGSL.indexOf('trHash1(sectorId)');
+    expect(sectorGate).toBeGreaterThan(-1);
+    expect(hashCall).toBeGreaterThan(sectorGate);
+    expect(TRANSIT_RIDE_SHADER_WGSL).toContain('if (periphMask > 0.01 && r > 0.55)');
+    expect(TRANSIT_RIDE_SHADER_WGSL).toContain('if (sceneDepth < 0.015)');
   });
 });
