@@ -200,12 +200,25 @@ export class DepthProbePass implements RenderPass {
     const outBuf = this.#outBuf;
     const readBuf = this.#readBuf;
     if (!device || !pipeline || !layout || !reqBuf || !outBuf || !readBuf) return;
-    const hifi = ctx as { targets?: { internalWidth?: number; internalHeight?: number } };
+    const hifi = ctx as {
+      targets?: {
+        internalWidth?: number;
+        internalHeight?: number;
+        outputWidth?: number;
+        outputHeight?: number;
+      };
+    };
     const rawW = hifi.targets?.internalWidth ?? ctx.width;
     const rawH = hifi.targets?.internalHeight ?? ctx.height;
     if (!Number.isFinite(rawW) || !Number.isFinite(rawH) || rawW < 1 || rawH < 1) return;
     const width = Math.floor(rawW);
     const height = Math.floor(rawH);
+    const rawOutW = hifi.targets?.outputWidth ?? ctx.width;
+    const rawOutH = hifi.targets?.outputHeight ?? ctx.height;
+    const outW = Number.isFinite(rawOutW) && rawOutW >= 1 ? Math.floor(rawOutW) : width;
+    const outH = Number.isFinite(rawOutH) && rawOutH >= 1 ? Math.floor(rawOutH) : height;
+    const scaleX = outW > 0 ? width / outW : 1;
+    const scaleY = outH > 0 ? height / outH : 1;
 
     this.#pending = null;
     this.#reading = true;
@@ -217,8 +230,8 @@ export class DepthProbePass implements RenderPass {
       const pair = req.coords[i] as readonly [number, number];
       const px = Number.isFinite(pair[0]) ? pair[0] : 0;
       const py = Number.isFinite(pair[1]) ? pair[1] : 0;
-      this.#reqData[i * 4] = Math.max(0, Math.min(width - 1, Math.floor(px)));
-      this.#reqData[i * 4 + 1] = Math.max(0, Math.min(height - 1, Math.floor(py)));
+      this.#reqData[i * 4] = Math.max(0, Math.min(width - 1, Math.floor(px * scaleX)));
+      this.#reqData[i * 4 + 1] = Math.max(0, Math.min(height - 1, Math.floor(py * scaleY)));
     }
     this.#reqU32[16 * 4] = n >>> 0;
 

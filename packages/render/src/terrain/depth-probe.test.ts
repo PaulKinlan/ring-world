@@ -176,14 +176,19 @@ describe('DepthProbePass lifecycle & guards (#691)', () => {
     expect(code).toContain('abs(unproj.w) <= 1e-6');
     expect(code).not.toContain('frame.viewport');
 
-    // 3. Coordinate clamping prefers targets.internalWidth/internalHeight over output ctx.width/height,
-    //    and a dispatch throw closes the compute pass, rejects the sample promise, and clears #reading.
+    // 3. Output-to-internal coordinate scaling maps screen center (960, 540) at 1920x1080 output
+    //    into (480, 270) at 960x540 internal (both via ctx.width/height and targets.outputWidth/Height),
+    //    clamps out-of-range coords, and a dispatch throw closes the compute pass, rejects the sample
+    //    promise, and clears #reading.
     let passEnded = 0;
-    const failedSample = pass.samplePixels([[500, 400]]);
+    const failedSample = pass.samplePixels([
+      [960, 540],
+      [5000, 4000],
+    ]);
     const failCtx = {
       width: 1920,
       height: 1080,
-      targets: { internalWidth: 128, internalHeight: 72 },
+      targets: { internalWidth: 960, internalHeight: 540 },
       frameUniforms: {},
       depthView: {},
       ring: FAKE_RING,
@@ -206,13 +211,19 @@ describe('DepthProbePass lifecycle & guards (#691)', () => {
     expect(() => pass.encode(failCtx)).toThrow('dispatch boom');
     await expect(failedSample).rejects.toThrow('dispatch boom');
     expect(passEnded).toBe(1);
-    expect(ok.getWrittenReq()?.[0]).toBe(127);
-    expect(ok.getWrittenReq()?.[1]).toBe(71);
+    expect(ok.getWrittenReq()?.[0]).toBe(480);
+    expect(ok.getWrittenReq()?.[1]).toBe(270);
+    expect(ok.getWrittenReq()?.[4]).toBe(959);
+    expect(ok.getWrittenReq()?.[5]).toBe(539);
 
-    // Next samplePixels() call succeeds rather than rejecting with "depth probe already in flight".
-    const nextSample = pass.samplePixels([[10, 20]]);
+    // Next samplePixels() call succeeds rather than rejecting with "depth probe already in flight",
+    // and scales cleanly when live Renderer sets ctx.width = internalWidth alongside targets.outputWidth.
+    const nextSample = pass.samplePixels([[960, 540]]);
     pass.encode({
       ...failCtx,
+      width: 960,
+      height: 540,
+      targets: { internalWidth: 960, internalHeight: 540, outputWidth: 1920, outputHeight: 1080 },
       encoder: {
         beginComputePass: () => ({
           setPipeline() {},
@@ -223,6 +234,8 @@ describe('DepthProbePass lifecycle & guards (#691)', () => {
         copyBufferToBuffer() {},
       },
     } as unknown as FrameContext);
+    expect(ok.getWrittenReq()?.[0]).toBe(480);
+    expect(ok.getWrittenReq()?.[1]).toBe(270);
     const samples = await nextSample;
     expect(samples).toHaveLength(1);
     pass.destroy();
