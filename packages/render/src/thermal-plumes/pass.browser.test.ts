@@ -199,6 +199,69 @@ describe('ThermalPlumesPass (WebGPU, ?flags=thermal-plumes)', () => {
 
     const m = await measureBudget(() => rCoal.frame(), { rounds: 5, warmups: 1, pauseMs: 10 });
     expect(m.normalisedMs).toBeLessThan(50);
+
+    // 7. Read-only depth coalesced path (TP_HW_DEPTH=1 + depthCompare: 'greater-equal') matches depthless both unoccluded and occluded.
+    const roHost = (): RenderPass => ({
+      name: 'test-ro-depth-clouds-host',
+      order: PASS_ORDER.clouds,
+      async init() {},
+      setRing() {},
+      encode(ctx) {
+        const rp = ctx.encoder.beginRenderPass({
+          label: 'ro-depth-host',
+          colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
+          depthStencilAttachment: { view: ctx.depthView, depthReadOnly: true },
+        });
+        rp.end();
+      },
+      destroy() {},
+    });
+
+    const hwPass = createThermalPlumesPass() as ThermalPlumesPass;
+    hwPass.setPlumes(samplePlumes);
+    const rHw = new Renderer({
+      size: { width: 128, height: 72 },
+      view,
+      flags: new Set([flag]),
+      passes: [
+        { id: 'test-ro-depth-clouds-host', module: { default: roHost } },
+        { id: 'thermal-plumes', module: { default: () => hwPass, flag } },
+      ],
+      quality: 'high',
+    });
+    renderers.push(rHw);
+    rHw.setRing(ring);
+    await rHw.start();
+    const hwCap = await captureFrame(rHw);
+
+    expect(hwPass.lastCoalesced).toBe(true);
+    let maxChDiff = 0;
+    for (let i = 0; i < coalFrame.rgba.length; i++) {
+      const d = Math.abs((coalFrame.rgba[i] ?? 0) - (hwCap.rgba[i] ?? 0));
+      if (d > maxChDiff) maxChDiff = d;
+    }
+    expect(maxChDiff).toBeLessThanOrEqual(1);
+    expect(sumRgb(hwCap.rgba)).toBeGreaterThan(60);
+
+    const hwOccPass = createThermalPlumesPass() as ThermalPlumesPass;
+    hwOccPass.setPlumes(samplePlumes);
+    const rHwOcc = new Renderer({
+      size: { width: 128, height: 72 },
+      view,
+      flags: new Set([flag]),
+      passes: [
+        { id: 'test-near-occluder', module: { default: nearDepthOccluderPass } },
+        { id: 'test-ro-depth-clouds-host', module: { default: roHost } },
+        { id: 'thermal-plumes', module: { default: () => hwOccPass, flag } },
+      ],
+      quality: 'high',
+    });
+    renderers.push(rHwOcc);
+    rHwOcc.setRing(ring);
+    await rHwOcc.start();
+    const hwOccCap = await captureFrame(rHwOcc);
+    expect(hwOccPass.lastCoalesced).toBe(true);
+    expect(sumRgb(hwOccCap.rgba)).toBe(0);
   });
 
   it('renders seeded ambient sunlit ribbons at noon, 0-draw skips at night, and meets 1080p Metal 3 budget', async () => {
