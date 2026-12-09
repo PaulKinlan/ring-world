@@ -1,3 +1,46 @@
 # 2026-12-09 assets-model-flycycle (Claude Code, Opus 5.5)
 
-Task: `docs/tasks/assets-model-flycycle.md`, issue #1105. Started; this file is filled in as work proceeds.
+Task: `docs/tasks/assets-model-flycycle.md`, issue #1105, PR #1126.
+
+## What I did
+- Drew three rough silhouettes (Lancer, Courier, Outrigger) and asked Paul to pick:
+  `docs/questions/2026-12-09-flycycle-silhouette.md`. Built the recommended one, **Lancer**,
+  while the card is open.
+- `tools/models/generate/flycycle.ts`: `buildFlycycle(): SourceMesh`, built from lofts of
+  superellipse sections (hull, seat, spine strip), surfaces of revolution (thruster pods,
+  lamps), swept tubes (skids, struts, handlebar, grips), a thin raked windscreen shell, pod
+  fins and aerofoil pylons. All helpers stay in the file, as the task asks.
+- Frame: metres, +y up, origin at the base centre (bottom of the skids), **nose points +z**
+  (so +x is the rider's left). The contract does not name a forward axis; +z follows glTF.
+- Materials (ids): 0 hull, 1 trim, 2 glass, 3 seat, 4 thruster (nozzle cone only),
+  5 underside (below the hull chine). Exported as `FLYCYCLE_MATERIALS`.
+- Every solid is closed and wound outward; hard edges come from separate smooth patches
+  (normals are welded by position within a patch only), so material seams and panel grooves
+  read crisp while curved surfaces stay smooth. Each triangle has a single material.
+- `FLYCYCLE_SIZE` is exported: 3.0 x 1.6 x 1.12 m, seat top 0.67 m. The sim names no hull
+  size, only the rider's eye 1.35 m above the craft base (`eyeOffsetM` in
+  `packages/sim/src/craft/tuning.ts`); seat top plus a forward-leaning seated eye (0.68 m)
+  matches it, and a test holds that.
+
+## Measured
+- 13,892 triangles (craft LOD 0 ceiling 15,000), 8,483 vertices, 6 materials.
+- Bounds 3.000 x 1.594 x 1.101 m (length x width x height).
+- Deterministic: SHA-256 of all arrays `1e6305eb…6fb1` in two separate processes; the test
+  compares two builds in one run.
+- `node --test tools/models/generate/flycycle.test.ts`: 8 pass (array shapes, LOD 0 ceiling,
+  materials, unit normals and 0..1 uvs, no degenerate triangles, closed and outward wound,
+  size within 5%, same bytes). Typecheck and biome clean on both files.
+
+## Renders
+Quick raw-WebGPU preview (SwiftShader in headless Chromium, 4x MSAA, one sun plus sky
+light; preview colours only, the model stores none). The harness is in
+`2026-12-09-assets-model-flycycle/preview/` (`index.html`, plus the dump and screenshot
+scripts as `.txt`). Views: `hero.jpg`, `rear34.jpg`, `side.jpg`, `top.jpg`, `front.jpg`,
+`back.jpg`, and `four-sides.jpg` with all six.
+
+## Left open
+- The `tools/models` package (package.json, tsconfig) belongs to `tools-model-glb` (#1097)
+  and does not exist yet, so CI cannot run these tests until it lands. Locally I ran them
+  with an untracked `tools/models/node_modules/@arcward/core` link.
+- Stacked on the contract PR #1089; merge `main` back in once that lands.
+- No lower LODs here: `tools-model-lod` makes them.
