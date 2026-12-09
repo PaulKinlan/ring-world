@@ -1,6 +1,7 @@
 import type { ObsContext, ObsRecord } from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
 import { parseBatch } from './batch.ts';
+import { gpuErrorScope, watchDevice } from './gpu.ts';
 import { NETWORK_BUFFER_MAX, networkSink } from './sinks/network.ts';
 
 const ctxA: ObsContext = {
@@ -404,5 +405,81 @@ describe('network sink', () => {
     sink.write([ev('beacon-ok')], ctxA);
     sink.flush?.(true);
     expect(sink.stats.sent).toBe(2);
+  });
+
+  it('recovers from malformed fetch responses, throwing clocks, backward clock backoff jumps, empty writes, and partial GPUDevice mocks (#1988)', async () => {
+    // 1. Malformed responses (null, missing headers on 429, non-thenable fetch) and throwing now() must never deadlock inFlight.
+    let step = 0;
+    const sent: string[] = [];
+    const sink = networkSink({
+      endpoint: '/_/obs',
+      now: () => {
+        if (step === 2) throw new Error('clock boom');
+        return 1000;
+      },
+      fetch: ((_u: unknown, init?: RequestInit) => {
+        step++;
+        if (step === 1) return undefined as unknown as Promise<Response>;
+        if (step === 2) return Promise.resolve({ ok: false, status: 429 } as unknown as Response);
+        if (step === 3) return Promise.resolve(null as unknown as Response);
+        sent.push(String(init?.body));
+        return Promise.resolve(new Response(null, { status: 204 }));
+      }) as typeof fetch,
+    });
+    sink.write([], ctxA);
+    sink.write([ev('m1')], ctxA);
+    sink.flush?.(false);
+    await sink.idle();
+    sink.write([ev('m2')], ctxA);
+    sink.flush?.(false);
+    await sink.idle();
+    sink.write([ev('m3')], ctxA);
+    sink.flush?.(false);
+    await sink.idle();
+    sink.write([ev('m4')], ctxA);
+    sink.flush?.(false);
+    await sink.idle();
+    expect(sink.stats.failed).toBe(3);
+    expect(sink.stats.sent).toBe(1);
+    expect(sent).toHaveLength(1);
+
+    // 2. Backward clock jump clears stale 429 backoff instead of stalling past MAX_BACKOFF_MS.
+    let clockMs = 100_000;
+    let status = 429;
+    const statuses: number[] = [];
+    const sinkClock = networkSink({
+      endpoint: '/_/obs',
+      now: () => clockMs,
+      fetch: async () => {
+        statuses.push(status);
+        return new Response(null, {
+          status,
+          headers: status === 429 ? { 'retry-after': '20' } : {},
+        });
+      },
+    });
+    sinkClock.write([ev('b1')], ctxA);
+    sinkClock.write([ev('b2')], ctxB);
+    sinkClock.flush?.(false);
+    await sinkClock.idle();
+    expect(statuses).toEqual([429]);
+    // Backward clock reset to 0 must clear stale backoff so next flush succeeds immediately.
+    clockMs = 0;
+    status = 204;
+    sinkClock.flush?.(false);
+    await sinkClock.idle();
+    expect(statuses).toEqual([429, 204]);
+
+    // 3. watchDevice & gpuErrorScope handle partial/nullish GPUDevice fields without throwing.
+    const partialDevice = {
+      pushErrorScope() {},
+      popErrorScope() {
+        return undefined as unknown as Promise<GPUError | null>;
+      },
+      lost: Promise.resolve(undefined as unknown as GPUDeviceLostInfo),
+    } as unknown as GPUDevice;
+    expect(() => watchDevice(partialDevice)).not.toThrow();
+    expect(gpuErrorScope(partialDevice, 'test', () => 42)).toBe(42);
+    await Promise.resolve();
   });
 });
