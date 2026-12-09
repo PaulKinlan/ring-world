@@ -297,7 +297,8 @@ export function attachPhotoMode(app: App, opts: AttachPhotoModeOptions = {}): Ph
       setActive(false);
     }
   };
-  win?.addEventListener?.('keydown', onKeyDown);
+  // Register in capture phase so Escape closes Photo Mode before boot-time `capture.ts` calls preventDefault().
+  win?.addEventListener?.('keydown', onKeyDown, true);
 
   let offView: (() => void) | undefined;
   try {
@@ -353,7 +354,7 @@ export function attachPhotoMode(app: App, opts: AttachPhotoModeOptions = {}): Ph
       }
       restoreCleanHudClass();
       try {
-        win?.removeEventListener?.('keydown', onKeyDown);
+        win?.removeEventListener?.('keydown', onKeyDown, true);
       } catch {
         // Ignore teardown listener removal errors.
       }
