@@ -2,7 +2,7 @@
 // for WebMCP v2 (`arcward_plan_route`, parity with Remote MCP v2 `#2508`).
 import { deltaPosS, floorMod, type RingPos, TILE_BASE_M } from '@arcward/core';
 import { heightAt } from '@arcward/worldgen';
-import { classifyWebMcpHabitatStrip, describeWebMcpHabitat } from './habitat.ts';
+import { classifyWebMcpHabitatStrip, describeWebMcpHabitat, safeWebMcpAbsS } from './habitat.ts';
 import type { SyncedShadowWorld } from './shadow-world.ts';
 import type { WebMcpPlanRouteResponse, WebMcpRouteWarning, WebMcpRouteWaypoint } from './types.ts';
 
@@ -11,9 +11,15 @@ const DEG_TO_RAD = Math.PI / 180;
 const WALKABLE_SLOPE_DEG = 42;
 const VERY_STEEP_SLOPE_DEG = 60;
 const RIM_MARGIN_M = 200;
+const LAND_STRIP_INSET_M = 25;
 const MAX_ROUTE_DIST_M = 10_000;
 const MIN_ROUTE_STEPS = 4;
 const MAX_ROUTE_STEPS = 24;
+
+export interface PlanWebMcpRouteOptions {
+  /** When true on Option B O'Neill cylinders, reroute ground waypoints off window strips onto the nearest land-strip edge. */
+  readonly avoidWindowStrips?: boolean;
+}
 
 export type WebMcpPlanRouteTarget =
   | { readonly kind: 'pos'; readonly pos: RingPos }
@@ -72,20 +78,48 @@ function safeSampleH(synced: SyncedShadowWorld, pos: Readonly<RingPos>): number 
   return 0;
 }
 
+function snapOffWindowStrip(
+  pos: Readonly<RingPos>,
+  circumferenceM: number,
+  stripIndex: number,
+  windowPairCount: number,
+): RingPos {
+  const stripCount = windowPairCount * 2;
+  if (stripCount <= 0 || !Number.isFinite(circumferenceM) || circumferenceM <= 0) {
+    return { ...pos };
+  }
+  const stripLenM = circumferenceM / stripCount;
+  const insetM = Math.min(LAND_STRIP_INSET_M, stripLenM * 0.25);
+  const absS = safeWebMcpAbsS(pos, circumferenceM);
+  const startM = stripIndex * stripLenM;
+  const endM = (stripIndex + 1) * stripLenM;
+  const distToPrevLand = absS - startM;
+  const distToNextLand = endM - absS;
+  const snappedAbsS = floorMod(
+    distToPrevLand <= distToNextLand ? startM - insetM : endM + insetM,
+    circumferenceM,
+  );
+  const ts0 = Math.floor(snappedAbsS / TILE_BASE_M);
+  const s = snappedAbsS - ts0 * TILE_BASE_M;
+  return { ts0, s, u: pos.u, h: pos.h };
+}
+
 /**
  * Computes a deterministic pure-CPU waypoint-by-waypoint route over `@arcward/worldgen` with
- * wrap-safe coordinates, elevation profile, slope warnings, rim/end-cap boundary clamps,
- * O'Neill window-strip warnings, and recommended locomotion mode.
+ * wrap-safe coordinates, elevation profile (`minHeightM`/`maxHeightM`), slope warnings,
+ * rim/end-cap boundary clamps, O'Neill window-strip flagging/ground detour, and recommended mode.
  */
 export function planWebMcpRoute(
   synced: SyncedShadowWorld,
   target: WebMcpPlanRouteTarget,
   stepsRequested = 12,
+  opts: PlanWebMcpRouteOptions = {},
 ): WebMcpPlanRouteResponse {
   const spec = synced.spec;
   const C = spec.circumferenceM;
   const origin = synced.world.view.pos;
   const isCylinder = spec.ends === 'caps';
+  const avoidWindowStrips = Boolean(opts.avoidWindowStrips);
 
   let dsTotal: number;
   let duTotal: number;
@@ -114,12 +148,15 @@ export function planWebMcpRoute(
 
   let prevH = safeSampleH(synced, origin);
   let prevPos: RingPos = { ts0: origin.ts0, s: origin.s, u: origin.u, h: prevH };
+  let minHeightM = prevH;
+  let maxHeightM = prevH;
   let cumulativeDistM = 0;
   let totalGainM = 0;
   let totalLossM = 0;
   let maxSlopeDeg = 0;
   let clampedToBounds = false;
   let crossesWindowStrip = false;
+  let reroutedAroundWindowStrip = false;
 
   const startStrip = classifyWebMcpHabitatStrip(spec, prevPos);
   waypoints.push({
@@ -135,11 +172,37 @@ export function planWebMcpRoute(
   for (let i = 1; i <= steps; i++) {
     const frac = i / steps;
     const stepped = wrapStepPos(origin, dsTotal * frac, duTotal * frac, C, spec.widthM);
-    const h = safeSampleH(synced, stepped.pos);
+    let candidatePos = stepped.pos;
+    let strip = classifyWebMcpHabitatStrip(spec, candidatePos);
+
+    if (strip.stripStatus === 'window') {
+      if (avoidWindowStrips) {
+        reroutedAroundWindowStrip = true;
+        const originalIndex = strip.stripIndex;
+        candidatePos = snapOffWindowStrip(candidatePos, C, strip.stripIndex, strip.windowPairCount);
+        strip = classifyWebMcpHabitatStrip(spec, candidatePos);
+        warnings.push({
+          waypointIndex: i,
+          code: 'window_strip',
+          detail: `detoured ground waypoint off O'Neill window strip #${originalIndex} onto adjacent land strip`,
+        });
+      } else {
+        crossesWindowStrip = true;
+        warnings.push({
+          waypointIndex: i,
+          code: 'window_strip',
+          detail: `waypoint crosses O'Neill window strip #${strip.stripIndex} (fly/glider required)`,
+        });
+      }
+    }
+
+    const h = safeSampleH(synced, candidatePos);
+    if (h < minHeightM) minHeightM = h;
+    if (h > maxHeightM) maxHeightM = h;
     const wpPos: RingPos = {
-      ts0: stepped.pos.ts0,
-      s: stepped.pos.s,
-      u: stepped.pos.u,
+      ts0: candidatePos.ts0,
+      s: candidatePos.s,
+      u: candidatePos.u,
       h: round1(h),
     };
     const segDs = deltaPosS(prevPos, wpPos, C);
@@ -152,15 +215,6 @@ export function planWebMcpRoute(
     else totalLossM += -dh;
     if (slopeDeg > maxSlopeDeg) maxSlopeDeg = slopeDeg;
 
-    const strip = classifyWebMcpHabitatStrip(spec, wpPos);
-    if (strip.stripStatus === 'window') {
-      crossesWindowStrip = true;
-      warnings.push({
-        waypointIndex: i,
-        code: 'window_strip',
-        detail: `waypoint crosses O'Neill window strip #${strip.stripIndex} (fly/glider required)`,
-      });
-    }
     if (stepped.clampedBounds) {
       clampedToBounds = true;
       warnings.push({
@@ -210,11 +264,14 @@ export function planWebMcpRoute(
   return {
     totalDistanceM: round1(cumulativeDistM),
     directBearingDeg: round1(directBearingDeg),
+    minHeightM: round1(minHeightM),
+    maxHeightM: round1(maxHeightM),
     totalElevationGainM: round1(totalGainM),
     totalElevationLossM: round1(totalLossM),
     maxSlopeDeg: round1(maxSlopeDeg),
     recommendedMode,
     clampedToBounds,
+    reroutedAroundWindowStrip,
     habitat: describeWebMcpHabitat(spec, prevPos),
     waypoints,
     warnings,
