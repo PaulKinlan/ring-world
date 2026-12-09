@@ -1,0 +1,521 @@
+// Lazy-loaded `?flags=weather` synoptic weather HUD and speed-of-sound rainfall/thunder audio
+// bridge (docs/tasks/worldgen-weather.md, docs/design/23-weather-atmosphere-water.md, #1369).
+//
+// Zero default-bundle impact (dynamically imported only when `?flags=weather` is active).
+// Polls `@arcward/worldgen`'s `weatherInto` at 2 Hz using a reused scratch struct, streams
+// unmodified surface `airDensity` + rainfall + storm strikes into `@arcward/audio`'s
+// `startWeatherAudio` worklet (unlocked cleanly on first user gesture), emits `arcward:weather`
+// events, and renders a Clean-View-respecting Weather Telemetry pill (Shift+W) with a discrete
+// `aria-live="polite"` thunder caption slot (DOM-safe: zero `innerHTML`).
+import {
+  DEFAULT_AIR_THICKNESS_M,
+  MAX_THUNDER_DISTANCE_M,
+  type StartWeatherOptions,
+  startWeatherAudio,
+  type ThunderArrivalEvent,
+  type WeatherAudioHandle,
+} from '@arcward/audio';
+import type { RingPos, RingSpec } from '@arcward/core';
+import {
+  createWeatherSample,
+  type PrecipKind,
+  type RingContext,
+  ringContext,
+  weatherInto,
+} from '@arcward/worldgen';
+import type { App, AppRingUpdate } from '../app.ts';
+import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
+
+/** CustomEvent name dispatched whenever the local synoptic weather readout updates. */
+export const WEATHER_HUD_EVENT = 'arcward:weather';
+
+/** Default weather poll cadence (2 Hz). */
+export const WEATHER_POLL_MS = 500;
+
+/** Minimum interval between automatic convective storm lightning triggers (game seconds). */
+const MIN_STORM_STRIKE_GAP_S = 14;
+
+/** Fallback position when no live view snapshot has arrived yet. */
+const FALLBACK_POS: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+
+export interface WeatherHudSnapshot {
+  readonly ringKey: string;
+  readonly precipKind: PrecipKind;
+  readonly precipRate: number;
+  readonly windSpeedMps: number;
+  readonly windS_mps: number;
+  readonly windU_mps: number;
+  readonly cloudCover: number;
+  readonly visibilityM: number;
+  readonly stormCellDistM: number;
+  readonly tempC: number;
+  readonly airDensity: number;
+  readonly seasonPhase: number;
+  readonly visible: boolean;
+  readonly lastCaption: ThunderArrivalEvent | null;
+}
+
+export interface WeatherHudController {
+  readonly visible: boolean;
+  setVisible(visible: boolean): void;
+  toggleVisible(): void;
+  sampleNow(): WeatherHudSnapshot | null;
+  triggerThunder(distanceM?: number, pan?: number, intensity?: number): boolean;
+  stop(): void;
+}
+
+export interface AttachWeatherHudOptions {
+  readonly doc?: Document;
+  readonly win?: Window;
+  readonly intervalMs?: number;
+  readonly initialVisible?: boolean;
+  readonly enableAudio?: boolean;
+  /** Optional test seam overriding audio worklet creation. */
+  readonly createAudio?: (spec: RingSpec, opts: StartWeatherOptions) => WeatherAudioHandle | null;
+}
+
+/**
+ * Guards `Shift+W` against open modal dialogs, editable typing controls, conflicting
+ * modifiers, key repeats, and Clean View (`.aw-clean`).
+ */
+export function shouldIgnoreWeatherHotkey(e: KeyboardEvent, doc: Document): boolean {
+  if (e.defaultPrevented || e.repeat) return true;
+  if (!e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return true;
+  if (e.code !== 'KeyW') return true;
+  if (isEditableKeyTarget(e.target) || isEditableKeyTarget(doc.activeElement)) return true;
+  if (hasOpenModalDialog(doc)) return true;
+  if (
+    doc.documentElement?.classList?.contains('aw-clean') ||
+    doc.querySelector?.('.aw-ui.aw-clean') !== null
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
+  return (
+    !!pos &&
+    Number.isFinite(pos.ts0) &&
+    Number.isFinite(pos.s) &&
+    Number.isFinite(pos.u) &&
+    Number.isFinite(pos.h)
+  );
+}
+
+function airThicknessForSpec(spec: RingSpec): number {
+  const g = spec.gravityG;
+  if (!Number.isFinite(g) || g <= 0) return DEFAULT_AIR_THICKNESS_M;
+  return 8500 / Math.max(0.05, g);
+}
+
+function formatVisibility(visM: number): string {
+  if (!Number.isFinite(visM)) return 'exosphere';
+  if (visM >= 1000) return `${(visM / 1000).toFixed(1)} km`;
+  return `${Math.round(visM)} m`;
+}
+
+function ensureStyle(doc: Document): HTMLStyleElement | null {
+  if (!doc.head) return null;
+  const existing = doc.getElementById('aw-weather-hud-style');
+  if (existing instanceof HTMLStyleElement) return existing;
+  const style = doc.createElement('style');
+  style.id = 'aw-weather-hud-style';
+  style.textContent = [
+    '.aw-weather-pill {',
+    '  position: fixed; right: 16px; top: 88px; z-index: 24;',
+    '  min-width: 224px; max-width: 280px; padding: 10px 12px;',
+    '  border-radius: 10px; border: 1px solid rgba(148,163,184,0.28);',
+    '  background: rgba(11,15,22,0.82); color: #e2e8f0;',
+    '  backdrop-filter: blur(8px); font: 12px/1.4 system-ui, -apple-system, sans-serif;',
+    '  pointer-events: auto; user-select: none;',
+    '}',
+    '.aw-weather-pill.aw-weather-hosted { position: static; flex: 0 0 auto; z-index: auto; }',
+    '.aw-weather-pill[hidden], .aw-clean .aw-weather-pill, body:has(.aw-ui.aw-clean) .aw-weather-pill { display: none !important; }',
+    '.aw-weather-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; }',
+    '.aw-weather-title { font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: #38bdf8; }',
+    '.aw-weather-meta { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: #94a3b8; }',
+    '.aw-weather-line { display: flex; justify-content: space-between; gap: 8px; font-size: 11px; margin: 2px 0; }',
+    '.aw-weather-val { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: #f8fafc; }',
+    '.aw-weather-caption { margin-top: 6px; font-size: 11px; color: #fbbf24; min-height: 15px; }',
+    '.aw-weather-actions { display: flex; gap: 6px; margin-top: 8px; }',
+    '.aw-ui button.aw-weather-btn, .aw-weather-btn {',
+    '  flex: 1; background: rgba(30,41,59,0.85); color: #e2e8f0;',
+    '  border: 1px solid rgba(148,163,184,0.3); border-radius: 5px;',
+    '  padding: 3px 6px; font: 11px system-ui, sans-serif; cursor: pointer;',
+    '}',
+    '.aw-ui button.aw-weather-btn:hover, .aw-weather-btn:hover { border-color: #38bdf8; }',
+    '.aw-ui button.aw-weather-btn:focus-visible, .aw-weather-btn:focus-visible { outline: 2px solid #38bdf8; outline-offset: 2px; }',
+  ].join('\n');
+  doc.head.append(style);
+  return style;
+}
+
+/**
+ * Attaches the lazy-loaded `?flags=weather` synoptic weather telemetry pill and procedural
+ * rainfall + speed-of-sound thunder audio bridge to `app`.
+ */
+export function attachWeatherHud(
+  app: App,
+  opts: AttachWeatherHudOptions = {},
+): WeatherHudController {
+  const doc = opts.doc ?? (typeof document !== 'undefined' ? document : undefined);
+  const win = opts.win ?? (typeof window !== 'undefined' ? window : undefined);
+  const intervalMs = opts.intervalMs ?? WEATHER_POLL_MS;
+  const enableAudio = opts.enableAudio ?? true;
+
+  let stopped = false;
+  let visible = opts.initialVisible ?? true;
+  let activeSpec: RingSpec | undefined = app.spec;
+  let ctx: RingContext | null = null;
+  const sampleScratch = createWeatherSample();
+  let lastStrikeTimeS = Number.NEGATIVE_INFINITY;
+  let lastCaption: ThunderArrivalEvent | null = null;
+
+  let ownedAudioCtx: AudioContext | null = null;
+  let audioHandle: WeatherAudioHandle | null = null;
+  let audioStarted = false;
+
+  let rootEl: HTMLElement | null = null;
+  let mountObserver: MutationObserver | null = null;
+  let precipValEl: HTMLElement | null = null;
+  let windValEl: HTMLElement | null = null;
+  let tempValEl: HTMLElement | null = null;
+  let stormValEl: HTMLElement | null = null;
+  let captionEl: HTMLElement | null = null;
+
+  function stopAudio(): void {
+    if (audioHandle) {
+      try {
+        audioHandle.stop();
+      } catch {
+        // Ignore teardown errors on stubbed or closed handles.
+      }
+      audioHandle = null;
+    }
+    if (ownedAudioCtx) {
+      const toClose = ownedAudioCtx;
+      ownedAudioCtx = null;
+      void toClose.close().catch(() => {});
+    }
+    audioStarted = false;
+  }
+
+  function handleThunderCaption(ev: ThunderArrivalEvent): void {
+    if (stopped) return;
+    lastCaption = ev;
+    if (captionEl) {
+      const distKm = (ev.distanceM / 1000).toFixed(1);
+      captionEl.textContent = `${ev.label} (${ev.direction}, ${distKm} km)`;
+    }
+  }
+
+  function ensureAudio(): void {
+    if (stopped || !enableAudio || audioStarted || !activeSpec) return;
+    audioStarted = true;
+    const startOpts: StartWeatherOptions = {
+      seed: activeSpec.seed,
+      initialParams: {
+        rainIntensity: sampleScratch.precipKind === 'rain' ? sampleScratch.precipRate : 0,
+        airDensity: activeSpec.atmosphere.density,
+        airThicknessM: airThicknessForSpec(activeSpec),
+        heightM: 0,
+      },
+      onThunderArrive: handleThunderCaption,
+    };
+    if (opts.createAudio) {
+      audioHandle = opts.createAudio(activeSpec, startOpts);
+      return;
+    }
+    const AudioCtxCtor =
+      typeof AudioContext !== 'undefined'
+        ? AudioContext
+        : (globalThis as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtxCtor) return;
+    try {
+      const ac = new AudioCtxCtor();
+      ownedAudioCtx = ac;
+      const handle = startWeatherAudio(ac, startOpts);
+      audioHandle = handle;
+      void handle.ready.catch(() => {
+        if (audioHandle === handle) stopAudio();
+      });
+      if (ac.state === 'suspended') {
+        void ac.resume().catch(() => {});
+      }
+    } catch {
+      stopAudio();
+    }
+  }
+
+  function initRingFor(spec: RingSpec | undefined): void {
+    activeSpec = spec;
+    ctx = spec ? ringContext(spec) : null;
+    lastStrikeTimeS = Number.NEGATIVE_INFINITY;
+    lastCaption = null;
+    if (captionEl) captionEl.textContent = '';
+    if (audioStarted) {
+      stopAudio();
+      ensureAudio();
+    }
+  }
+
+  function updateDom(snap: WeatherHudSnapshot): void {
+    if (!rootEl) return;
+    rootEl.hidden = !visible;
+    if (precipValEl) {
+      precipValEl.textContent =
+        snap.precipKind === 'none'
+          ? `clear (cloud ${(snap.cloudCover * 100).toFixed(0)}%)`
+          : `${snap.precipKind} ${(snap.precipRate * 100).toFixed(0)}%`;
+    }
+    if (windValEl) {
+      windValEl.textContent = `${snap.windSpeedMps.toFixed(1)} m/s · vis ${formatVisibility(snap.visibilityM)}`;
+    }
+    if (tempValEl) {
+      tempValEl.textContent = `${snap.tempC.toFixed(1)} °C · ρ ${snap.airDensity.toFixed(2)}`;
+    }
+    if (stormValEl) {
+      stormValEl.textContent = Number.isFinite(snap.stormCellDistM)
+        ? `${(snap.stormCellDistM / 1000).toFixed(1)} km`
+        : 'calm';
+    }
+  }
+
+  function sampleNow(): WeatherHudSnapshot | null {
+    if (stopped) return null;
+    if (activeSpec !== app.spec) {
+      initRingFor(app.spec);
+    }
+    if (!ctx || !activeSpec) return null;
+
+    const curView = app.readCurrentView?.() ?? null;
+    const liveView = curView ? null : app.readLiveView();
+    const rawPos = curView?.pos ?? liveView?.pos ?? null;
+    const pos = isFinitePos(rawPos) ? rawPos : FALLBACK_POS;
+    const timeS = curView && Number.isFinite(curView.timeS) ? curView.timeS : 0;
+
+    weatherInto(ctx, pos, timeS, sampleScratch);
+    const windSpeedMps = Math.hypot(sampleScratch.windS_mps, sampleScratch.windU_mps);
+
+    if (audioHandle) {
+      const submerged = pos.h < ctx.waterLevelM ? 1 : 0;
+      audioHandle.setParams({
+        rainIntensity: sampleScratch.precipKind === 'rain' ? sampleScratch.precipRate : 0,
+        submerged,
+        airDensity: activeSpec.atmosphere.density,
+        airThicknessM: airThicknessForSpec(activeSpec),
+        heightM: pos.h,
+      });
+
+      // Deterministic convective storm thunder triggers with physical 343 m/s arrival delay.
+      if (
+        sampleScratch.precipKind === 'rain' &&
+        sampleScratch.precipRate >= 0.35 &&
+        Number.isFinite(sampleScratch.stormCellDistM) &&
+        sampleScratch.stormCellDistM <= MAX_THUNDER_DISTANCE_M &&
+        Math.abs(timeS - lastStrikeTimeS) >= MIN_STORM_STRIKE_GAP_S
+      ) {
+        lastStrikeTimeS = timeS;
+        const pan = Math.max(-0.85, Math.min(0.85, sampleScratch.windU_mps * 0.04));
+        audioHandle.scheduleThunder(sampleScratch.stormCellDistM, pan, sampleScratch.precipRate);
+      }
+    }
+
+    const snap: WeatherHudSnapshot = {
+      ringKey: ctx.ringKey,
+      precipKind: sampleScratch.precipKind,
+      precipRate: sampleScratch.precipRate,
+      windSpeedMps,
+      windS_mps: sampleScratch.windS_mps,
+      windU_mps: sampleScratch.windU_mps,
+      cloudCover: sampleScratch.cloudCover,
+      visibilityM: sampleScratch.visibilityM,
+      stormCellDistM: sampleScratch.stormCellDistM,
+      tempC: sampleScratch.tempC,
+      airDensity: sampleScratch.airDensity,
+      seasonPhase: sampleScratch.seasonPhase,
+      visible,
+      lastCaption,
+    };
+
+    updateDom(snap);
+    if (win && typeof CustomEvent !== 'undefined') {
+      win.dispatchEvent(new CustomEvent<WeatherHudSnapshot>(WEATHER_HUD_EVENT, { detail: snap }));
+    }
+    return snap;
+  }
+
+  function triggerThunder(distanceM = 1_400, pan = 0.25, intensity = 0.85): boolean {
+    if (stopped || !activeSpec) return false;
+    if (!audioHandle) ensureAudio();
+    if (!audioHandle) return false;
+    audioHandle.scheduleThunder(distanceM, pan, intensity);
+    return true;
+  }
+
+  function setVisible(next: boolean): void {
+    visible = Boolean(next);
+    if (rootEl) rootEl.hidden = !visible;
+  }
+
+  function toggleVisible(): void {
+    setVisible(!visible);
+  }
+
+  // Mount compact DOM-safe Weather Telemetry pill when a browser document is available.
+  if (doc?.body) {
+    ensureStyle(doc);
+    const pill = doc.createElement('aside');
+    pill.className = 'aw-weather-pill';
+    pill.setAttribute('aria-label', 'Weather telemetry');
+    pill.hidden = !visible;
+
+    const head = doc.createElement('div');
+    head.className = 'aw-weather-head';
+    const title = doc.createElement('span');
+    title.className = 'aw-weather-title';
+    title.textContent = 'Weather';
+    const meta = doc.createElement('span');
+    meta.className = 'aw-weather-meta';
+    meta.textContent = 'Shift+W';
+    head.append(title, meta);
+
+    const addRow = (label: string): HTMLElement => {
+      const row = doc.createElement('div');
+      row.className = 'aw-weather-line';
+      const k = doc.createElement('span');
+      k.textContent = label;
+      const v = doc.createElement('span');
+      v.className = 'aw-weather-val';
+      v.textContent = '—';
+      row.append(k, v);
+      pill.append(row);
+      return v;
+    };
+
+    pill.append(head);
+    precipValEl = addRow('Precip');
+    windValEl = addRow('Wind / Vis');
+    tempValEl = addRow('Air');
+    stormValEl = addRow('Storm Cell');
+
+    // Discrete aria-live slot updated ONLY when a delayed thunderclap arrives.
+    captionEl = doc.createElement('div');
+    captionEl.className = 'aw-weather-caption';
+    captionEl.setAttribute('aria-live', 'polite');
+    pill.append(captionEl);
+
+    const actions = doc.createElement('div');
+    actions.className = 'aw-weather-actions';
+    const strikeBtn = doc.createElement('button');
+    strikeBtn.type = 'button';
+    strikeBtn.className = 'aw-weather-btn';
+    strikeBtn.textContent = 'Trigger Distant Strike';
+    strikeBtn.addEventListener('click', () => {
+      triggerThunder(1_400, 0.25, 0.85);
+    });
+    actions.append(strikeBtn);
+    pill.append(actions);
+
+    // Mount inside `.aw-area.aw-bottom-right` (before telemetry-notice) when present so the pill
+    // stacks cleanly with zero overlap and inherits Clean View (`H`). Because `.aw-ui` mounts
+    // asynchronously after `app.started`, observe `doc.body` with a one-shot MutationObserver
+    // (disconnected immediately on match or `stop()`) to re-parent as soon as `.aw-bottom-right` appears.
+    const attachToArea = (): boolean => {
+      const area = doc.querySelector?.('.aw-area.aw-bottom-right');
+      if (!area) return false;
+      pill.classList.add('aw-weather-hosted');
+      const notice = area.querySelector?.('[data-panel="telemetry-notice"]') ?? null;
+      if (notice && typeof area.insertBefore === 'function') {
+        area.insertBefore(pill, notice);
+      } else {
+        area.append(pill);
+      }
+      return true;
+    };
+
+    if (!attachToArea()) {
+      doc.body.append(pill);
+      if (typeof MutationObserver !== 'undefined') {
+        const obs = new MutationObserver(() => {
+          if (stopped || !rootEl) {
+            obs.disconnect();
+            mountObserver = null;
+            return;
+          }
+          if (attachToArea()) {
+            obs.disconnect();
+            mountObserver = null;
+          }
+        });
+        obs.observe(doc.body, { childList: true, subtree: true });
+        mountObserver = obs;
+      }
+    }
+    rootEl = pill;
+  }
+
+  initRingFor(app.spec);
+
+  // If caller injected a custom audio hook (tests/integrations), start immediately; in browsers
+  // wait for first user gesture to satisfy autoplay policy.
+  if (enableAudio && opts.createAudio) {
+    ensureAudio();
+  }
+
+  const onUserGesture = (): void => {
+    ensureAudio();
+    if (ownedAudioCtx && ownedAudioCtx.state === 'suspended') {
+      void ownedAudioCtx.resume().catch(() => {});
+    }
+  };
+  win?.addEventListener('pointerdown', onUserGesture, { passive: true });
+
+  const onKeyDown = (e: KeyboardEvent): void => {
+    onUserGesture();
+    if (!doc || shouldIgnoreWeatherHotkey(e, doc)) return;
+    e.preventDefault();
+    toggleVisible();
+  };
+  win?.addEventListener('keydown', onKeyDown);
+
+  const unsubRing = app.onRingChange?.((next: AppRingUpdate) => {
+    if (stopped) return;
+    initRingFor(next.spec);
+    sampleNow();
+  });
+
+  const timer =
+    intervalMs > 0
+      ? setInterval(() => {
+          sampleNow();
+        }, intervalMs)
+      : null;
+
+  sampleNow();
+
+  return {
+    get visible() {
+      return visible;
+    },
+    setVisible,
+    toggleVisible,
+    sampleNow,
+    triggerThunder,
+    stop() {
+      if (stopped) return;
+      stopped = true;
+      if (timer !== null) clearInterval(timer);
+      win?.removeEventListener('pointerdown', onUserGesture);
+      win?.removeEventListener('keydown', onKeyDown);
+      unsubRing?.();
+      stopAudio();
+      mountObserver?.disconnect();
+      mountObserver = null;
+      rootEl?.remove();
+      rootEl = null;
+      ctx = null;
+    },
+  };
+}
