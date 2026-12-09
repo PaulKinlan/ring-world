@@ -22,11 +22,17 @@ struct IceHaloUniforms {
 
 struct VOut {
   @builtin(position) pos: vec4<f32>,
-  @location(0) ndc: vec2<f32>,
+  @location(0) ray: vec3<f32>,
+  // Pre-projected scalar products (linear over clip-space triangle coordinates):
+  // x = dot(ray, sunDir), y = dot(ray.xy, parhelicRight.xy).
+  @location(1) linDots: vec2<f32>,
 };
 
+override IH_USE_SPEC: bool = false;
+override IH_HAS_SUNDOG: bool = true;
+
 // Per-channel cosine centers for hexagonal ice-crystal minimum deviation (inner red -> outer blue):
-// red ~21.54 deg (cos 0.9302), green ~21.84 deg (cos 0.9282), blue ~22.26 deg (cos 0.9255).
+// red ~21.54 deg (cos 0.9302), green ~21.84 deg (cos 0.9281), blue ~22.26 deg (cos 0.9254).
 const IH_COS_R: f32 = 0.9302;
 const IH_COS_G: f32 = 0.9281;
 const IH_COS_B: f32 = 0.9254;
@@ -34,21 +40,61 @@ const IH_INNER_CUTOFF_COS: f32 = 0.9345; // ~20.85 deg: sharp inner dark sky bou
 
 @vertex
 fn vs(@builtin(vertex_index) vid: u32) -> VOut {
-  let x = select(-1.0, 3.0, vid == 1u);
-  let y = select(-1.0, 3.0, vid == 2u);
+  let tanHalf = ih.camForward.w;
+  let aspect = ih.camRight.w;
+  let sunDir = ih.sunDirAndVis.xyz;
+  let sx = dot(sunDir, ih.camRight.xyz);
+  let sy = dot(sunDir, ih.camUp.xyz);
+  let sz = dot(sunDir, ih.camForward.xyz);
+
+  // Conservative screen-space NDC bounding rectangle for the cone dot(v, sunDir) >= 0.795 (cos >= 0.80 margin)
+  // whenever the cone stays strictly in front of the z = 0 camera plane (sz > 0.625); falls back to [-1, 1]^2 otherwise.
+  var x0 = -1.0;
+  var x1 = 1.0;
+  var y0 = -1.0;
+  var y1 = 1.0;
+  var visible = true;
+  if (sz > 0.625) {
+    let c2 = 0.632025;
+    let s2 = 0.367975;
+    let invDen = 1.0 / (sz * sz - s2);
+    let radX = sqrt(max(0.0, s2 * (c2 - sy * sy)));
+    let radY = sqrt(max(0.0, s2 * (c2 - sx * sx)));
+    let invSX = 1.0 / max(aspect * tanHalf, 1e-6);
+    let invSY = 1.0 / max(tanHalf, 1e-6);
+    x0 = max(-1.02, ((sx * sz - radX) * invDen) * invSX);
+    x1 = min(1.02, ((sx * sz + radX) * invDen) * invSX);
+    y0 = max(-1.02, ((sy * sz - radY) * invDen) * invSY);
+    y1 = min(1.02, ((sy * sz + radY) * invDen) * invSY);
+    visible = x1 > -1.0 && x0 < 1.0 && y1 > -1.0 && y0 < 1.0 && x1 > x0 && y1 > y0;
+  }
+
+  let qx = select(x0, x1, vid == 1u || vid == 4u || vid == 5u);
+  let qy = select(y0, y1, vid == 2u || vid == 3u || vid == 5u);
+  let x = select(0.0, qx, visible);
+  let y = select(0.0, qy, visible);
+  // Exact reversed-Z sky clear depth z = 0.0 when visible; z = 2.0 (> w) clips empty quads in hardware.
+  let pz = select(2.0, 0.0, visible);
+
+  let sunHorizLen2 = dot(sunDir.xy, sunDir.xy);
+  let hasHoriz = sunHorizLen2 > 1e-4;
+  let sunHoriz = select(vec2<f32>(1.0, 0.0), sunDir.xy * inverseSqrt(max(sunHorizLen2, 1e-8)), hasHoriz);
+  let pRight = vec2<f32>(-sunHoriz.y, sunHoriz.x);
+  let ray = ih.camForward.xyz + ih.camRight.xyz * (x * aspect * tanHalf) + ih.camUp.xyz * (y * tanHalf);
+
   var out: VOut;
-  // Exact reversed-Z sky clear depth z = 0.0 for hardware early-Z rejection on all foreground pixels.
-  out.pos = vec4<f32>(x, y, 0.0, 1.0);
-  out.ndc = vec2<f32>(x, y);
+  out.pos = vec4<f32>(x, y, pz, 1.0);
+  out.ray = ray;
+  out.linDots = vec2<f32>(dot(ray, sunDir), dot(ray.xy, pRight));
   return out;
 }
 
-// Asymmetric Gaussian ring profile in cosine space: crisp inner edge (d > 0 -> smaller angle),
-// softer outer ice-crystal scatter tail (d < 0 -> larger angle).
-fn ihBandProfile(cosAngle: f32, cosCenter: f32, innerSigma: f32, outerSigma: f32) -> f32 {
-  let d = cosAngle - cosCenter;
-  let sigma = select(outerSigma, innerSigma, d > 0.0);
-  let norm = d / sigma;
+// Asymmetric Gaussian ring profile in cosine space across RGB simultaneously using pre-inverted sigmas:
+// crisp inner edge (d > 0 -> smaller angle), softer outer ice-crystal scatter tail (d < 0 -> larger angle).
+fn ihBandProfile3(cosAngle: f32, cosCenter: vec3<f32>, invInner: vec3<f32>, invOuter: vec3<f32>) -> vec3<f32> {
+  let d = vec3<f32>(cosAngle) - cosCenter;
+  let invSig = select(invOuter, invInner, d > vec3<f32>(0.0));
+  let norm = d * invSig;
   return exp(-0.5 * norm * norm);
 }
 
@@ -64,28 +110,22 @@ fn ihCirrusVeil(rd: vec3<f32>, timeS: f32) -> f32 {
 
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
-  let tanHalf = ih.camForward.w;
-  let aspect = ih.camRight.w;
-  let rawDir = ih.camForward.xyz
-    + ih.camRight.xyz * (in.ndc.x * aspect * tanHalf)
-    + ih.camUp.xyz * (in.ndc.y * tanHalf);
-  let len2 = dot(rawDir, rawDir);
+  let len2 = dot(in.ray, in.ray);
   if (len2 <= 1e-8) {
     return vec4<f32>(0.0);
   }
-  let rd = rawDir * inverseSqrt(len2);
+  let invLen = inverseSqrt(len2);
 
-  // Sky-above-horizon envelope: smoothly fades near horizon so halo never bleeds below ground plane.
-  let horizonFade = smoothstep(-0.02, 0.06, rd.z);
-  if (horizonFade <= 0.001) {
+  // Broad early-out: entire 22-deg halo + sundogs + outer tail sit within cosAngle in [0.80, 0.945].
+  let cosAngle = clamp(in.linDots.x * invLen, -1.0, 1.0);
+  if (cosAngle < 0.80 || cosAngle > 0.945) {
     return vec4<f32>(0.0);
   }
 
-  let sunDir = ih.sunDirAndVis.xyz;
-  let cosAngle = clamp(dot(rd, sunDir), -1.0, 1.0);
-
-  // Broad early-out: entire 22-deg halo + sundogs + outer tail sit within cosAngle in [0.80, 0.945].
-  if (cosAngle < 0.80 || cosAngle > 0.945) {
+  let rd = in.ray * invLen;
+  // Sky-above-horizon envelope: smoothly fades near horizon so halo never bleeds below ground plane.
+  let horizonFade = smoothstep(-0.02, 0.06, rd.z);
+  if (horizonFade <= 0.001) {
     return vec4<f32>(0.0);
   }
 
@@ -94,44 +134,45 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 
   // 1. 22-degree circular ice-crystal halo with inner-red -> pearl -> outer-blue dispersion.
   let haloStrength = ih.params.x;
-  let hR = ihBandProfile(cosAngle, IH_COS_R, 0.0036, 0.0110);
-  let hG = ihBandProfile(cosAngle, IH_COS_G, 0.0038, 0.0118);
-  let hB = ihBandProfile(cosAngle, IH_COS_B, 0.0040, 0.0128);
-  let haloDispersion = vec3<f32>(hR * 1.12, hG * 0.96, hB * 0.88) * innerDarkMask;
+  let hRGB = ihBandProfile3(
+    cosAngle,
+    vec3<f32>(IH_COS_R, IH_COS_G, IH_COS_B),
+    vec3<f32>(277.777771, 263.157898, 250.0),
+    vec3<f32>(90.909088, 84.745766, 78.125),
+  );
+  let haloDispersion = hRGB * vec3<f32>(1.12, 0.96, 0.88) * innerDarkMask;
 
   // Subtle upper/lower tangent-arc brightening at top & bottom of the 22-deg ring.
-  let sunHorizLen2 = dot(sunDir.xy, sunDir.xy);
-  let hasHoriz = sunHorizLen2 > 1e-4;
-  let sunHoriz = select(
-    vec2<f32>(1.0, 0.0),
-    sunDir.xy * inverseSqrt(max(sunHorizLen2, 1e-8)),
-    hasHoriz,
-  );
-  let parhelicRight = vec3<f32>(-sunHoriz.y, sunHoriz.x, 0.0);
-  let sideDot = abs(dot(rd, parhelicRight));
-  let dElev = rd.z - sunDir.z;
-  let tangentBoost = 1.0 + 0.16 * (1.0 - smoothstep(0.08, 0.28, sideDot)) * smoothstep(0.18, 0.36, abs(dElev));
+  let sideDot = abs(in.linDots.y * invLen);
+  let absDElev = abs(rd.z - ih.sunDirAndVis.z);
+  let tangentBoost = 1.0 + 0.16 * (1.0 - smoothstep(0.08, 0.28, sideDot)) * smoothstep(0.18, 0.36, absDElev);
   let haloRgb = haloDispersion * (haloStrength * 0.19 * tangentBoost);
 
   // 2. Twin horizontal sundogs (parhelia) flanking the sun at the sun's altitude.
   let sundogStrength = ih.params.y;
   var sundogRgb = vec3<f32>(0.0);
-  if (sundogStrength > 0.004 && hasHoriz) {
+  let sunDirXY = ih.sunDirAndVis.xy;
+  let doSundog = select(sundogStrength > 0.004 && dot(sunDirXY, sunDirXY) > 1e-4, IH_HAS_SUNDOG, IH_USE_SPEC);
+  if (doSundog && absDElev < 0.16 && sideDot > 0.22) {
     let parCos = ih.params.z;
     // Narrow vertical band locked to solar elevation + horizontal wing flanking sun on both sides.
-    let vBand = exp(-0.5 * (dElev / 0.036) * (dElev / 0.036));
+    let dEn = absDElev * 27.777778;
+    let vBand = exp(-0.5 * dEn * dEn);
     let flankMask = smoothstep(0.22, 0.34, sideDot);
     let parInnerCut = 1.0 - smoothstep(parCos + 0.0035, parCos + 0.0095, cosAngle);
 
     // Stronger prismatic inner-red -> bright white core -> cool outer parhelic tail.
-    let sR = ihBandProfile(cosAngle, parCos + 0.0022, 0.0030, 0.0145);
-    let sG = ihBandProfile(cosAngle, parCos, 0.0032, 0.0175);
-    let sB = ihBandProfile(cosAngle, parCos - 0.0026, 0.0034, 0.0220);
+    let sRGB = ihBandProfile3(
+      cosAngle,
+      vec3<f32>(parCos + 0.0022, parCos, parCos - 0.0026),
+      vec3<f32>(333.333344, 312.5, 294.117645),
+      vec3<f32>(68.965515, 57.142857, 45.454544),
+    );
     // Subtle outward-streaming parhelic tail (pure white-blue beyond 23..29 deg along horizon).
     let tailMask = (1.0 - smoothstep(parCos - 0.008, parCos + 0.001, cosAngle)) * smoothstep(0.84, 0.91, cosAngle);
     let tail = vec3<f32>(0.88, 0.94, 1.00) * (tailMask * 0.16);
 
-    let dogDispersion = vec3<f32>(sR * 1.25, sG * 1.02, sB * 0.90) * parInnerCut + tail;
+    let dogDispersion = sRGB * vec3<f32>(1.25, 1.02, 0.90) * parInnerCut + tail;
     sundogRgb = dogDispersion * (vBand * flankMask * sundogStrength * 0.24);
   }
 
