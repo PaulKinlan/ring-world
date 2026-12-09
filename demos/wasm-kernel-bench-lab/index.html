@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Arcward · WAT/WASM Kernel Bench &amp; Parity Lab</title>
+<style>
+  :root {
+    color-scheme: dark;
+    font: 14px/1.48 system-ui, -apple-system, "Segoe UI", sans-serif;
+    --bg: #0b1017;
+    --panel: #121a24;
+    --card: #16202c;
+    --border: rgba(203, 213, 225, 0.18);
+    --text: #f1f5f9;
+    --muted: #cbd5e1;
+    --amber: #fbbf24;
+    --sky: #38bdf8;
+    --emerald: #34d399;
+    --rose: #fb7185;
+  }
+  *, *::before, *::after {
+    box-sizing: border-box;
+  }
+  html, body {
+    margin: 0;
+    min-height: 100%;
+    background: var(--bg);
+    color: var(--text);
+  }
+  .bench-shell {
+    max-width: 72rem;
+    margin: 0 auto;
+    padding: 1.5rem 1.25rem 3rem;
+    display: grid;
+    gap: 1.25rem;
+  }
+  .bench-panel {
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--panel);
+    padding: 1.05rem 1.25rem;
+    display: grid;
+    gap: 0.85rem;
+  }
+  .bench-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.5rem 1rem;
+  }
+  .bench-title {
+    margin: 0;
+    font-size: 1.35rem;
+    letter-spacing: -0.01em;
+  }
+  .bench-sub {
+    margin: 0;
+    color: var(--muted);
+    font-size: 0.92rem;
+  }
+  .bench-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+  }
+  .bench-btn {
+    appearance: none;
+    border: 1px solid rgba(203, 213, 225, 0.28);
+    border-radius: 7px;
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--text);
+    font: inherit;
+    padding: 0.38rem 0.78rem;
+    cursor: pointer;
+    transition: background-color 120ms ease, border-color 120ms ease;
+  }
+  .bench-btn:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.14);
+    border-color: rgba(241, 245, 249, 0.45);
+  }
+  .bench-btn:disabled {
+    opacity: 0.55;
+    cursor: wait;
+  }
+  .bench-btn--primary {
+    background: var(--amber);
+    border-color: var(--amber);
+    color: #0b1017;
+    font-weight: 600;
+  }
+  .bench-btn--primary:hover:not(:disabled) {
+    background: #f59e0b;
+    border-color: #f59e0b;
+  }
+  .bench-btn[aria-pressed='true'] {
+    background: var(--sky);
+    border-color: var(--sky);
+    color: #0b1017;
+    font-weight: 600;
+  }
+  .bench-btn:focus-visible {
+    outline: 2px solid var(--amber);
+    outline-offset: 2px;
+  }
+  .bench-status {
+    margin: 0;
+    font-size: 0.88rem;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .bench-kpis {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+    gap: 0.7rem;
+  }
+  .bench-kpi {
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    background: var(--card);
+    padding: 0.7rem 0.85rem;
+    display: grid;
+    gap: 0.2rem;
+  }
+  .bench-kpi-label {
+    font-size: 0.78rem;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  .bench-kpi-value {
+    font-size: 1.25rem;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+  }
+  .bench-chart-wrap {
+    overflow-x: auto;
+  }
+  .bench-svg {
+    display: block;
+    width: 100%;
+    height: auto;
+    max-width: 100%;
+    background: #080c12;
+    border: 1px solid rgba(203, 213, 225, 0.12);
+    border-radius: 8px;
+  }
+  .bench-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(19.5rem, 1fr));
+    gap: 0.75rem;
+  }
+  .bench-card {
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--card);
+    padding: 0.8rem 0.95rem;
+    display: grid;
+    gap: 0.45rem;
+  }
+  .bench-card-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+  }
+  .bench-card-title {
+    margin: 0;
+    font-size: 0.98rem;
+    font-weight: 600;
+  }
+  .bench-badge {
+    display: inline-block;
+    border-radius: 999px;
+    padding: 0.12rem 0.52rem;
+    font-size: 0.74rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    border: 1px solid rgba(203, 213, 225, 0.26);
+    color: var(--muted);
+  }
+  .bench-badge--zero {
+    border-color: rgba(52, 211, 153, 0.55);
+    color: var(--emerald);
+  }
+  .bench-badge--link {
+    border-color: rgba(56, 189, 248, 0.55);
+    color: var(--sky);
+  }
+  .bench-badge--fail {
+    border-color: rgba(251, 113, 133, 0.65);
+    color: var(--rose);
+  }
+  .bench-metrics {
+    margin: 0;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.35rem 0.65rem;
+    font-size: 0.84rem;
+    font-variant-numeric: tabular-nums;
+  }
+  .bench-metric-item {
+    display: grid;
+    gap: 0.08rem;
+  }
+  .bench-metric-label {
+    color: var(--muted);
+    font-size: 0.75rem;
+  }
+  .bench-byte-bar {
+    height: 6px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.09);
+    overflow: hidden;
+  }
+  .bench-byte-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: var(--sky);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .bench-btn {
+      transition: none;
+    }
+  }
+  @media (forced-colors: active) {
+    .bench-panel,
+    .bench-kpi,
+    .bench-card,
+    .bench-btn,
+    .bench-badge {
+      border: 1px solid ButtonText;
+    }
+    .bench-btn[aria-pressed='true'],
+    .bench-btn--primary {
+      background: Highlight;
+      color: HighlightText;
+      border-color: Highlight;
+    }
+  }
+</style>
+</head>
+<body>
+<main id="app" class="bench-shell"></main>
+<script type="module" src="./main.ts"></script>
+</body>
+</html>
