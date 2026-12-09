@@ -5,15 +5,19 @@ import flag, { HABITAT_TELEMETRY_FLAG } from '../flags/habitat-telemetry.ts';
 import { attachHabitatTelemetry, HABITAT_TELEMETRY_CSS } from './boot.ts';
 import {
   buildAstrophysicsMarkdownCard,
+  buildTelemetrySnapshotText,
+  classifyAtmosphereState,
   classifyMicrogravityZone,
   computeCoriolisShiftG,
   computeEffectiveGravityG,
   computeHabitatTelemetry,
   computeLevel5Region,
   computeSolarClock,
+  computeStripSeamProximityM,
   cylinderBandPairs,
   extractHabitatWeather,
   formatDistanceM,
+  formatGeneratorLabel,
   HABITAT_WEATHER_EVENT,
   resolveGeneratorId,
   resolveHabitatModeLabel,
@@ -410,5 +414,78 @@ describe('apps/web/src/habitat-telemetry', () => {
     ctrl.stop();
     expect(winListeners.get(HABITAT_WEATHER_EVENT)?.size ?? 0).toBe(0);
     expect(docListeners.get(HABITAT_WEATHER_EVENT)?.size ?? 0).toBe(0);
+  });
+
+  it('v3: formats all 18+ generator labels, classifies Breathable/Thin/Airless atmosphere, computes Option B seam proximity (even 6 & odd 3) & telemetry snapshot', async () => {
+    expect(formatGeneratorLabel('salt-flats-v1')).toBe('Salar Salt Flats');
+    expect(formatGeneratorLabel('cloud-forest-v1')).toBe('Tepui Cloud Forest');
+    expect(formatGeneratorLabel('mesa-buttes-v1')).toBe('Mesa Buttes');
+    expect(formatGeneratorLabel('basalt-columns-v1')).toBe('Basalt Columns');
+    expect(formatGeneratorLabel('karst-towers-v1')).toBe('Karst Towers');
+    expect(formatGeneratorLabel('braided-delta-v1')).toBe('Braided Delta');
+    expect(formatGeneratorLabel('custom-crystal-ridge-v2')).toBe('Custom Crystal Ridge');
+
+    const breathable = makeCylinderSpec(6);
+    const thin: RingSpec = {
+      ...breathable,
+      atmosphere: { density: 0.25, tintRGB: [0.6, 0.8, 1], haze: 0.1 },
+    };
+    const vacuum: RingSpec = {
+      ...breathable,
+      atmosphere: { density: 0, tintRGB: [0, 0, 0], haze: 0 },
+    };
+    expect(classifyAtmosphereState(breathable)).toEqual({ density: 1, state: 'Breathable' });
+    expect(classifyAtmosphereState(thin)).toEqual({ density: 0.25, state: 'Thin' });
+    expect(classifyAtmosphereState(vacuum)).toEqual({ density: 0, state: 'Airless Vacuum' });
+
+    // Option B seam proximity: even bands=6 & odd bands=3 both normalize to 3L+3W (bandWidth = 20,480 / 6 = 3,413.33 m).
+    const oddCyl = makeCylinderSpec(3);
+    const open = makeOpenRingSpec();
+    expect(computeStripSeamProximityM(open, 4_500)).toBeNull();
+    expect(computeStripSeamProximityM(makeCylinderSpec(1), 4_500)).toBeNull();
+    expect(computeStripSeamProximityM(breathable, 0)).toBe(0);
+    expect(computeStripSeamProximityM(breathable, 1_706.67)).toBe(1_707);
+    expect(computeStripSeamProximityM(breathable, 4_500)).toBe(1_087);
+    expect(computeStripSeamProximityM(oddCyl, 4_500)).toBe(1_087);
+
+    // Full v3 snapshot & 1-click Copy Telemetry Snapshot seam
+    const copied: string[] = [];
+    const cylSpec = { ...breathable, generator: 'salt-flats-v1' } as RingSpec;
+    const app = {
+      spec: cylSpec,
+      readLiveView: () => ({
+        tick: 1,
+        pos: { ts0: 0, s: 4_500, u: 2_000, h: 1_600 },
+        look: [0, 0] as [number, number],
+      }),
+    } as unknown as App;
+    const ctrl = attachHabitatTelemetry(app, {
+      doc: null,
+      win: null,
+      sampleMs: 0,
+      mountHud: false,
+      copyText: (text) => {
+        copied.push(text);
+        return true;
+      },
+    });
+    const snap = ctrl.getSnapshot();
+    expect(snap.generatorLabel).toBe('Salar Salt Flats');
+    expect(snap.surfaceGravityG).toBe(1);
+    expect(snap.effectiveGravityG).toBeCloseTo(0.5, 2);
+    expect(snap.atmosphereState).toBe('Breathable');
+    expect(snap.stripSeamProximityM).toBe(1_087);
+
+    const ok = await ctrl.copyTelemetrySnapshot();
+    expect(ok).toBe(true);
+    expect(copied.length).toBe(1);
+    expect(copied[0]).toBe(buildTelemetrySnapshotText(snap));
+    expect(copied[0]).toContain('Salar Salt Flats (salt-flats-v1)');
+    expect(copied[0]).toContain('g0=1.00g -> g(h)=0.50g');
+    expect(copied[0]).toContain('Atmosphere: Breathable (1.00 atm)');
+    expect(copied[0]).toContain('Window Strip 1/3 (1.09 km to nearest seam)');
+    expect(HABITAT_TELEMETRY_CSS).toContain('html.aw-clean .aw-ht-root');
+    expect(HABITAT_TELEMETRY_CSS).toContain('body:has(.aw-oneill-pill:not([hidden])) .aw-ht-root');
+    ctrl.stop();
   });
 });

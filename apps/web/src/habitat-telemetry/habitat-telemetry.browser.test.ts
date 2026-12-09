@@ -125,10 +125,24 @@ describe('habitat-telemetry HUD (browser)', () => {
     );
     expect(weatherVal?.textContent).toBe('Rain · 12.4 m/s · Advisory');
 
-    // WCAG 2.2 AA contrast (>= 4.5:1) on pill, Option B badge, and Copy Physics Card button
+    // v3 World Generator & Atmosphere Profile row + Option B Seam Proximity
+    const genProfileVal = strip?.querySelector<HTMLElement>('[data-ht-val="generator-profile"]');
+    const atmoVal = strip?.querySelector<HTMLElement>('[data-ht-val="atmosphere"]');
+    const seamRow = strip?.querySelector<HTMLElement>('[data-ht-row="seam"]');
+    const seamVal = strip?.querySelector<HTMLElement>('[data-ht-val="seam-proximity"]');
+    expect(genProfileVal?.textContent).toBe("O'Neill Banded 3+3 · 1.00g₀ → 0.50g");
+    expect(atmoVal?.textContent).toBe('Breathable (1.00 atm)');
+    expect(seamRow?.hidden).toBe(false);
+    expect(seamVal?.textContent).toBe('1.09 km to Land/Window seam');
+
+    // WCAG 2.2 AA contrast (>= 4.5:1) on pill, Option B badge, Copy Physics Card & Copy Telemetry Snapshot buttons
     const copyBtn = strip?.querySelector<HTMLButtonElement>('button[data-action="copy-card"]');
+    const copySnapBtn = strip?.querySelector<HTMLButtonElement>(
+      'button[data-action="copy-snapshot"]',
+    );
     expect(copyBtn).toBeTruthy();
-    for (const el of [pill, genBadge, stripBadge, copyBtn]) {
+    expect(copySnapBtn).toBeTruthy();
+    for (const el of [pill, genBadge, stripBadge, copyBtn, copySnapBtn]) {
       if (el) {
         const st = getComputedStyle(el);
         expect(contrastRatio(st.color, st.backgroundColor)).toBeGreaterThanOrEqual(4.5);
@@ -145,7 +159,26 @@ describe('habitat-telemetry HUD (browser)', () => {
     expect(copied[0]).toContain('Rain · 12.4 m/s · Advisory');
     expect(strip?.querySelector('.aw-ht-status')?.textContent).toContain('Copied physics card');
 
-    // Capture-phase Escape collapses strip cleanly
+    // 1-click Copy Telemetry Snapshot copies structured snapshot and updates aria-live="polite" status
+    copySnapBtn?.click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(copied.length).toBe(2);
+    expect(copied[1]).toContain('Arcward Telemetry Snapshot — island-three');
+    expect(copied[1]).toContain("O'Neill Banded 3+3 (oneill-banded-v1)");
+    expect(copied[1]).toContain('g0=1.00g -> g(h)=0.50g');
+    expect(copied[1]).toContain('1.09 km to nearest seam');
+    expect(strip?.querySelector('.aw-ht-status')?.textContent).toContain(
+      'Copied telemetry snapshot',
+    );
+
+    // Capture-phase Escape respects open <dialog open>, then collapses strip cleanly once closed
+    const dlg = document.createElement('dialog');
+    dlg.setAttribute('open', '');
+    document.body.appendChild(dlg);
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', bubbles: true }));
+    expect(ctrl.expanded).toBe(true);
+    dlg.remove();
+
     window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', bubbles: true }));
     expect(ctrl.expanded).toBe(false);
     expect(strip?.hidden).toBe(true);
@@ -172,5 +205,29 @@ describe('habitat-telemetry HUD (browser)', () => {
     ctrl.stop();
     expect(document.querySelector('[data-panel="habitat-telemetry"]')).toBeNull();
     expect(document.querySelector('style[data-aw-habitat-telemetry-style]')).toBeNull();
+
+    // Open Ring hides Option B Seam Proximity row cleanly while showing generator & Airless Vacuum state
+    const baseOpenSpec = makeCylinderApp().spec as RingSpec;
+    const openApp = {
+      spec: {
+        ...baseOpenSpec,
+        ends: 'rim',
+        bands: 0,
+        generator: 'salt-flats-v1',
+        atmosphere: { density: 0, tintRGB: [0, 0, 0], haze: 0 },
+      } as RingSpec,
+      readLiveView: () => ({ tick: 1, pos: { ts0: 0, s: 100, u: 0, h: 40 }, look: [0, 0] }),
+      onRingChange: () => () => {},
+    } as unknown as App;
+    const openCtrl = attachHabitatTelemetry(openApp, { sampleMs: 0 });
+    openCtrl.setExpanded(true);
+    expect(document.querySelector<HTMLElement>('[data-ht-row="seam"]')?.hidden).toBe(true);
+    expect(
+      document.querySelector<HTMLElement>('[data-ht-val="generator-profile"]')?.textContent,
+    ).toBe('Salar Salt Flats · 1.00g₀ → 1.00g');
+    expect(document.querySelector<HTMLElement>('[data-ht-val="atmosphere"]')?.textContent).toBe(
+      'Airless Vacuum (0.00 atm)',
+    );
+    openCtrl.stop();
   });
 });
