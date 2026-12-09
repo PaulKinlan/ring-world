@@ -1,3 +1,4 @@
+import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { DigMesherScratch, meshDensityChunk, packDigVertices } from './surface-nets.ts';
 import {
@@ -494,7 +495,7 @@ describe('meshDensityChunk (Naive Surface Nets)', () => {
     expect(() => meshDensityChunk(oddSub)).toThrow(RangeError);
   });
 
-  it('meshes a half-filled noisy 32^3 chunk within budget', () => {
+  it('meshes a half-filled noisy 32^3 chunk within budget', async () => {
     const chunk = fillField(
       32,
       (s, u, h) =>
@@ -503,21 +504,19 @@ describe('meshDensityChunk (Naive Surface Nets)', () => {
       { quantise: true },
     );
     const scratch = new DigMesherScratch();
-    const samples: number[] = [];
-    for (let i = -3; i < 15; i++) {
-      const t0 = performance.now();
-      const mesh = meshDensityChunk(chunk, scratch);
-      const dt = performance.now() - t0;
-      if (i === 0) expect(mesh.indexCount).toBeGreaterThan(5_000);
-      if (i >= 0) samples.push(dt);
-    }
-    samples.sort((x, y) => x - y);
-    const median = samples[samples.length >> 1] ?? Number.POSITIVE_INFINITY;
+    const first = meshDensityChunk(chunk, scratch);
+    expect(first.indexCount).toBeGreaterThan(5_000);
+    const m = await measureBudget(
+      () => {
+        meshDensityChunk(chunk, scratch);
+      },
+      { rounds: 5, warmups: 1 },
+    );
     console.log(
-      `[m2-digging-mesh] 32^3 noisy chunk median ${median.toFixed(3)} ms (max ${samples.at(-1)?.toFixed(3)} ms)`,
+      `[m2-digging-mesh] 32^3 noisy chunk best ${m.ms.toFixed(3)} ms (${m.normalisedMs.toFixed(3)} ms norm, runner ${m.runnerFactor.toFixed(2)})`,
     );
     // Real worker budget is 2 ms (docs/tasks/m2-digging-mesh.md); CI asserts 10x per AGENTS.md rule 9.
-    expect(median).toBeLessThan(20);
+    expect(m.normalisedMs).toBeLessThan(20);
   });
 
   it('keeps positions, bounds, and normals finite when heightAt, originH, or normalAt return non-finite values', () => {

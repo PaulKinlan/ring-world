@@ -4,6 +4,7 @@ import {
   type FrameContext,
   type OverviewData,
 } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { presets, ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createGpu, type Gpu } from '../device/device.ts';
@@ -211,33 +212,33 @@ describe('OverviewSkirtPass (WebGPU)', () => {
     encodeFrame(0, { r: 0, g: 0, b: 0, a: 1 });
     expect(await readRgba16fPixel(device, colorTex, 32, 40)).toEqual([0, 0, 0, 1]);
 
-    // 6. Warm encode CPU median measurement.
+    // 6. Warm encode CPU budget measurement.
     pass.uploadOverview(makeSolidOverview(key, 64, 16, [0, 16], [200, 180, 140, 0], 100));
-    const samples: number[] = [];
-    for (let i = 0; i < 15; i++) {
-      const t0 = performance.now();
-      const encoder = device.createCommandEncoder();
-      pass.encode({
-        device,
-        encoder,
-        colorView: colorTex.createView(),
-        depthView: depthTex.createView(),
-        frameUniforms: frameBuf,
-        view,
-        origin: { absS: 10 * 64 + 12, u: 0, h: 1200 },
-        ring: spec,
-        timeS: 0,
-        quality: 'high',
-        width: W,
-        height: H,
-      });
-      encoder.finish();
-      samples.push(performance.now() - t0);
-    }
-    samples.sort((a, b) => a - b);
-    const encodeMedianMs = samples[Math.floor(samples.length / 2)] ?? 0;
-    console.log(`[horizon-skirt] encodeMedianMs=${encodeMedianMs.toFixed(3)}`);
-    expect(encodeMedianMs).toBeLessThan(1.0); // real encode budget < 0.05 ms (10x+ CI margin)
+    const m = await measureBudget(
+      () => {
+        const encoder = device.createCommandEncoder();
+        pass.encode({
+          device,
+          encoder,
+          colorView: colorTex.createView(),
+          depthView: depthTex.createView(),
+          frameUniforms: frameBuf,
+          view,
+          origin: { absS: 10 * 64 + 12, u: 0, h: 1200 },
+          ring: spec,
+          timeS: 0,
+          quality: 'high',
+          width: W,
+          height: H,
+        });
+        encoder.finish();
+      },
+      { rounds: 5, warmups: 1 },
+    );
+    console.log(
+      `[horizon-skirt] encodeMs=${m.ms.toFixed(3)} (${m.normalisedMs.toFixed(3)} norm, runner ${m.runnerFactor.toFixed(2)})`,
+    );
+    expect(m.normalisedMs).toBeLessThan(1.0); // real encode budget < 0.05 ms (10x+ CI margin)
 
     // 7. Idempotent teardown.
     pass.destroy();

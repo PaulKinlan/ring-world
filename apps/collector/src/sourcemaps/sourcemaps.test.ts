@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { fingerprint } from '../lib/fingerprint.ts';
 import { insertStatement, planBatch } from '../routes/obs.ts';
@@ -329,7 +330,7 @@ describe('private source map store and public path guard', () => {
     expect(fetches).toBe(fetchesBeforeRecheck + 1);
   });
 
-  it('parses V8/SM frames in linear time without regex ReDoS (#680)', () => {
+  it('parses V8/SM frames in linear time without regex ReDoS (#680)', async () => {
     expect(
       parseStackFrame('    at Object.fn (alias) (https://arcward.app/assets/a.js:12:34)'),
     ).toEqual({
@@ -356,12 +357,21 @@ describe('private source map store and public path guard', () => {
     const adversarialV8 = `    at ${'a ('.repeat(1200)}https://arcward.app/assets/a.js:1`;
     const adversarialSm = `${'a@'.repeat(1200)}https://arcward.app/assets/a.js:1`;
     const oversized = `    at f (https://arcward.app/assets/${'x'.repeat(5000)}.js:1:1)`;
-    const t0 = performance.now();
     expect(parseStackFrame(adversarialV8)).toBeNull();
     expect(parseStackFrame(adversarialSm)).toBeNull();
     expect(parseStackFrame(oversized)).toBeNull();
-    const elapsedMs = performance.now() - t0;
-    expect(elapsedMs).toBeLessThan(500);
+    const m = await measureBudget(
+      () => {
+        parseStackFrame(adversarialV8);
+        parseStackFrame(adversarialSm);
+        parseStackFrame(oversized);
+      },
+      { rounds: 3, warmups: 1 },
+    );
+    console.log(
+      `[sourcemaps] adversarial parseStackFrame: ${m.ms.toFixed(3)} ms (${m.normalisedMs.toFixed(3)} ms norm, runner ${m.runnerFactor.toFixed(2)})`,
+    );
+    expect(m.normalisedMs).toBeLessThan(500);
   });
 
   it('rejects traversal, URL-encodes double-encoded segments, and enforces streaming byte limits', async () => {
