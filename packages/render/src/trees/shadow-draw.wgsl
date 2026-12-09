@@ -11,7 +11,8 @@ struct ShadowDrawParams {
 
 struct VisibleShadowTree {
   posScale: vec4<f32>,
-  yawAndPhase: vec4<f32>,
+  // x: cos(yaw), y: sin(yaw), z: precomputed primary wind sway (m, 0 on cascades >= 2), w: reserved
+  yawAndSway: vec4<f32>,
 };
 
 struct ShadowDrawBucket {
@@ -29,9 +30,8 @@ struct ShadowDrawBucket {
 
 struct VIn {
   @location(0) position: vec3<f32>,
-  @location(1) normal: vec3<f32>,
   // x: 0 bark / 1 leaf, y: sway weight 0..1 (0 locked at trunk base)
-  @location(2) attrs: vec2<f32>,
+  @location(1) attrs: vec2<f32>,
 };
 
 @vertex
@@ -39,28 +39,25 @@ fn vsShadow(in: VIn, @builtin(instance_index) instIdx: u32) -> @builtin(position
   let base = counters[SHADOW_BASE_OFFSET + bucket.ids.x];
   let inst = visibleInstances[base + instIdx];
   let scale = inst.posScale.w;
-  let yaw = inst.yawAndPhase.x;
-  let phase = inst.yawAndPhase.y;
 
-  // Matches trees.wgsl orientation-preserving Y-up -> ring Z-up mapping and yaw.
+  // Matches trees.wgsl orientation-preserving Y-up -> ring Z-up mapping and precomputed yaw.
   let hx = in.position.x * scale;
   let hy = -in.position.z * scale;
   let lh = in.position.y * scale;
-  let cy = cos(yaw);
-  let sy = sin(yaw);
+  let cy = inst.yawAndSway.x;
+  let sy = inst.yawAndSway.y;
   var ls = hx * cy - hy * sy;
   var lu = hx * sy + hy * cy;
 
-  // Match trees.wgsl primary + secondary wind sway (skip sub-pixel leaf flutter).
-  let sway = clamp(in.attrs.y, 0.0, 1.0);
-  if (sway > 0.0 && drawParams.windAndRing.y > 0.0) {
-    let t = drawParams.windAndRing.x;
-    let amp = drawParams.windAndRing.y * max(0.4, scale * (bucket.dims.x * 0.06));
-    let bend = sway * sqrt(sway);
-    let primary = sin(t * 1.15 + phase) * (0.28 * amp * bend);
-    let secondary = cos(t * 1.87 + phase * 1.7 + lh * 0.22) * (0.13 * amp * sway * sway);
-    ls += primary * 0.84 - secondary * 0.54;
-    lu += primary * 0.54 + secondary * 0.84;
+  // Apply primary wind sway precomputed once per instance on cascades 0..1 (skip distant cascades).
+  let primaryBase = inst.yawAndSway.z;
+  if (primaryBase != 0.0) {
+    let sway = clamp(in.attrs.y, 0.0, 1.0);
+    if (sway > 0.0) {
+      let primary = primaryBase * (sway * sqrt(sway));
+      ls += primary * 0.84;
+      lu += primary * 0.54;
+    }
   }
 
   let ds = inst.posScale.x + ls;
