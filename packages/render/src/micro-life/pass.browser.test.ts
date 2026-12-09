@@ -1,10 +1,12 @@
-import type { RenderPass } from '@arcward/core';
-import { PASS_ORDER } from '@arcward/core';
+import { FRAME_UNIFORMS_BYTES, PASS_ORDER, type RenderPass } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
+import { createGpu } from '../device/device.ts';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import { Renderer } from '../frame/renderer.ts';
+import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { MICRO_LIFE_HIGH_COUNT } from './config.ts';
 import createMicroLife, { flag, MICRO_LIFE_PASS_ORDER, type MicroLifePass } from './pass.ts';
@@ -245,5 +247,62 @@ describe('MicroLifePass (WebGPU, #192 PR 2)', () => {
     const depthOccFrame = await captureFrame(rDepth);
     expect(passDepth.lastCoalesced).toBe(false);
     expect(sumRgb(depthOccFrame.rgba)).toBe(0);
+
+    // 4. Coalesced sharedColorPass under 2x TAA dynamic resolution (internal 128x72 vs output 256x144)
+    //    must size viewport/scissor to internal targets with zero WebGPU validation errors (#1290).
+    const gpu = await createGpu();
+    const { device } = gpu;
+    const colorTex = device.createTexture({
+      size: { width: 128, height: 72 },
+      format: SCENE_COLOR_FORMAT,
+      usage: GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+    const depthTex = device.createTexture({
+      size: { width: 128, height: 72 },
+      format: 'depth32float',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    const frameBuf = device.createBuffer({
+      size: FRAME_UNIFORMS_BYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    const dynPass = createMicroLife() as MicroLifePass;
+    try {
+      await dynPass.init(device, ring);
+      dynPass.setDebugOverride({ skyLight: 0.02, sunVisible: 0, gustStrength: 0.5 });
+      device.pushErrorScope('validation');
+      const enc = device.createCommandEncoder();
+      const rp = enc.beginRenderPass({
+        colorAttachments: [{ view: colorTex.createView(), loadOp: 'clear', storeOp: 'store' }],
+      });
+      dynPass.encode({
+        device,
+        encoder: enc,
+        colorView: colorTex.createView(),
+        depthView: depthTex.createView(),
+        frameUniforms: frameBuf,
+        view: { ts0: 0, s: 120, u: 30, h: 12, yaw: 0.25, pitch: 0.05, fovRad: 1.15, timeS: 4.2 },
+        origin: { absS: 120, u: 30, h: 12 },
+        ring,
+        timeS: 4.2,
+        quality: 'high',
+        width: 256,
+        height: 144,
+        targets: { internalWidth: 128, internalHeight: 72, outputWidth: 256, outputHeight: 144 },
+        sharedColorPass: { encoder: rp, hasDepth: false },
+      } as unknown as HifiFrameContext);
+      rp.end();
+      device.queue.submit([enc.finish()]);
+      await device.queue.onSubmittedWorkDone();
+      const err = await device.popErrorScope();
+      expect(err).toBeNull();
+      expect(dynPass.lastCoalesced).toBe(true);
+    } finally {
+      dynPass.destroy();
+      frameBuf.destroy();
+      depthTex.destroy();
+      colorTex.destroy();
+      device.destroy();
+    }
   });
 });

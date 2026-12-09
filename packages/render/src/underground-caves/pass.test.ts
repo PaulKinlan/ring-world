@@ -1,5 +1,7 @@
+import type { FrameContext } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { flag, UNDERGROUND_CAVES_PASS_ORDER, UndergroundCavesPass } from './pass.ts';
 
 function makeMockDevice(failPipeline = false): {
@@ -53,6 +55,130 @@ describe('UndergroundCavesPass lifecycle (Node)', () => {
       const failing = makeMockDevice(true);
       await expect(pass.init(failing.device, ring)).rejects.toThrow(/simulated pipeline error/);
       expect(failing.destroyedBuffers).toEqual(['underground-caves-uniforms-1']);
+    } finally {
+      g.GPUShaderStage = prevStage;
+      g.GPUBufferUsage = prevUsage;
+    }
+  });
+
+  it('sizes coalesced viewport/scissor from internal targets under TAA dynres, cancels stale async init, and closes standalone pass on throw (#1290)', async () => {
+    const ring = debugRing();
+    const pass = new UndergroundCavesPass();
+    const g = globalThis as Record<string, unknown>;
+    const prevStage = g.GPUShaderStage;
+    const prevUsage = g.GPUBufferUsage;
+    g.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
+    g.GPUBufferUsage = { UNIFORM: 0x40, COPY_DST: 0x08 };
+    try {
+      // 1. Stale async init destroyed mid-flight releases its paramsBuffer cleanly.
+      let resolveStale!: (p: GPURenderPipeline) => void;
+      const staleDestroyed: string[] = [];
+      const asyncDevice = {
+        createShaderModule: () => ({}) as GPUShaderModule,
+        createBindGroupLayout: () => ({}) as GPUBindGroupLayout,
+        createPipelineLayout: () => ({}) as GPUPipelineLayout,
+        createBuffer(desc: GPUBufferDescriptor) {
+          return {
+            destroy() {
+              staleDestroyed.push(desc.label ?? 'buf');
+            },
+          } as unknown as GPUBuffer;
+        },
+        createRenderPipelineAsync() {
+          return new Promise<GPURenderPipeline>((res) => {
+            resolveStale = res;
+          });
+        },
+        createBindGroup: () => ({}) as GPUBindGroup,
+        queue: { writeBuffer() {} },
+      } as unknown as GPUDevice;
+
+      const pendingInit = pass.init(asyncDevice, ring);
+      pass.destroy();
+      resolveStale({} as GPURenderPipeline);
+      await pendingInit;
+      expect(staleDestroyed).toEqual(['underground-caves-uniforms']);
+
+      // 2. Coalesced sharedColorPass uses targets.internalWidth/Height instead of output ctx.width/Height.
+      const ok = makeMockDevice(false);
+      (ok.device as unknown as { createBindGroup: () => GPUBindGroup }).createBindGroup = () =>
+        ({}) as GPUBindGroup;
+      await pass.init(ok.device, ring);
+      pass.setDebugOverride({ depthBelowM: 25, enclosure: 0.9 });
+      const sharedCalls: string[] = [];
+      const sharedPass = {
+        setViewport(x: number, y: number, w: number, h: number) {
+          sharedCalls.push(`viewport:${x},${y},${w},${h}`);
+        },
+        setScissorRect(x: number, y: number, w: number, h: number) {
+          sharedCalls.push(`scissor:${x},${y},${w},${h}`);
+        },
+        setPipeline() {},
+        setBindGroup() {},
+        draw() {},
+        end() {},
+      } as unknown as GPURenderPassEncoder;
+
+      pass.encode({
+        device: ok.device,
+        frameUniforms: {} as GPUBuffer,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        ring,
+        origin: { absS: 0, u: 0, h: -25 },
+        quality: 'high',
+        width: 2560,
+        height: 1440,
+        timeS: 10,
+        view: { ts0: 0, s: 0, u: 0, h: -25, yaw: 0, pitch: 0 },
+        encoder: {} as GPUCommandEncoder,
+        targets: {
+          internalWidth: 1280,
+          internalHeight: 720,
+          outputWidth: 2560,
+          outputHeight: 1440,
+        },
+        sharedColorPass: { encoder: sharedPass, hasDepth: false },
+      } as unknown as HifiFrameContext);
+      expect(sharedCalls).toEqual(['viewport:0,0,1280,720', 'scissor:0,0,1280,720']);
+
+      // 3. Standalone beginRenderPass closes pass and clears #colorAttachment.view on draw throw.
+      let ended = 0;
+      let lastDesc: GPURenderPassDescriptor | undefined;
+      expect(() =>
+        pass.encode({
+          device: ok.device,
+          frameUniforms: {} as GPUBuffer,
+          colorView: { tag: 'color' } as unknown as GPUTextureView,
+          depthView: {} as GPUTextureView,
+          ring,
+          origin: { absS: 0, u: 0, h: -25 },
+          quality: 'high',
+          width: 1280,
+          height: 720,
+          timeS: 10,
+          view: { ts0: 0, s: 0, u: 0, h: -25, yaw: 0, pitch: 0 },
+          encoder: {
+            beginRenderPass(desc: GPURenderPassDescriptor) {
+              lastDesc = desc;
+              return {
+                setPipeline() {},
+                setBindGroup() {},
+                draw() {
+                  throw new Error('simulated cave draw throw');
+                },
+                end() {
+                  ended++;
+                },
+              };
+            },
+          } as unknown as GPUCommandEncoder,
+        } as unknown as FrameContext),
+      ).toThrow(/simulated cave draw throw/);
+      expect(ended).toBe(1);
+      const att = Array.from(lastDesc?.colorAttachments ?? [])[0];
+      expect(att?.view).toBeUndefined();
+      pass.destroy();
     } finally {
       g.GPUShaderStage = prevStage;
       g.GPUBufferUsage = prevUsage;
