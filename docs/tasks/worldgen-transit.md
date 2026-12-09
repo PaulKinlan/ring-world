@@ -61,9 +61,9 @@ Generate a coherent, ring-wide deterministic fast-travel transit topology (plan 
 
 ## Physical & Scale Rules (`01-physics-and-scale.md` & `13-fast-travel.md`)
 
-1. **Scale-invariant lattice spacing:** Station grid adapts purely from `ctx.circumferenceM` (`2 * pi * ring.radiusM`) and `ring.widthM` (zero string branching on `ringClass`):
-   - Small / Bishop rings (`ctx.circumferenceM <= 5e7 m`): `8–24` stations around, `1–2` cross-ring lines.
-   - Tuned / Orbital / Great rings: coarse builder-cell spacing (`~1` trunk hub per `1–4` builder cells along `s` plus twin rim-wall express lines along `u = ±(widthM / 2)` where rim walls stand at least `12 * H = 102 km / g` above datum).
+1. **Scale-invariant lattice spacing:** Station grid adapts purely from `ctx.spec.circumferenceM` (`2 * pi * ring.radiusM`) and `ring.widthM` (zero string branching on `ringClass`):
+   - Small / Bishop rings (`ctx.spec.circumferenceM <= 5e7 m`): `8–24` stations around, `1–2` cross-ring lines.
+   - Tuned / Orbital / Great rings: coarse builder-cell spacing (`~1` trunk hub per `1–4` builder cells along `s` plus twin rim-wall express lines along `u = ±(widthM / 2)` where rim walls stand at least `12 * H = 102 km / gravityG` above datum).
 2. **Seam-safe wrapping:** Trunk line topology wraps seamlessly across `cellS = cellsAround - 1 -> 0` and uses shortest signed circumferential arc (`deltaPosS`).
 3. **Dry standable surface entrances:** Every `'surface-hub'` probes local terrain to sit strictly above `ctx.waterLevelM` on standable slope (`<= 0.45`); submerged cells become `'buried-undercroft'` vaults safely beneath `foundationHeightAt` sea cover (`3–12 m`).
 

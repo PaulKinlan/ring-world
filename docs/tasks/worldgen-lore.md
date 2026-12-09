@@ -24,7 +24,7 @@ design:
 
 ## Goal
 
-Generate a consistent, deterministic builder history, visual procedural glyph script, and per-site inscription data for every ring (plan `2026-12-09-future-milestones.md` Wave M4-D, `docs/design/28-lore-and-discovery.md`) inside `packages/worldgen/src/lore/**` behind `?flags=ring-lore`. From `RingSpec.seed`, `condition`, `light`, and `age`, every ring produces a coherent builder culture, failure timeline, and deterministic 24-concept glyph alphabet (water, station, rim, plates, breach, spinward, danger, return, etc.) so every ruin, sign, and buried vault on the same ring tells one consistent story—and repeated player surveys decode vocabulary words cleanly without ever hardcoding Niven names or blocking on Paul's `LO1` authored-thread choice.
+Generate a consistent, deterministic builder history, visual procedural glyph script, and per-site inscription data for every ring (plan `2026-12-09-future-milestones.md` Wave M4-D, `docs/design/28-lore-and-discovery.md`) inside `packages/worldgen/src/lore/**` behind `?flags=ring-lore`. From `RingSpec.seed`, `condition`, and `light`, every ring produces a coherent builder culture, failure timeline, and deterministic 24-concept glyph alphabet (water, station, rim, plates, breach, spinward, danger, return, etc.) so every ruin, sign, and buried vault on the same ring tells one consistent story—and repeated player surveys decode vocabulary words cleanly without ever hardcoding Niven names or blocking on Paul's `LO1` authored-thread choice.
 
 ## Consumes
 
