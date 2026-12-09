@@ -1,4 +1,4 @@
-import { PASS_ORDER } from '@arcward/core';
+import { PASS_ORDER, type RenderPass } from '@arcward/core';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
@@ -82,5 +82,97 @@ describe('CraftGhostPass (WebGPU, ?flags=craft-ghost)', () => {
     expect(shot.width).toBe(160);
     expect(shot.height).toBe(90);
     expect(sumRgb(shot.rgba)).toBeGreaterThan(0);
+
+    // Hardware Early-Z (hasReadOnlyDepth: true, GG_HW_DEPTH=1) matches depthless parity and occludes behind depth=0.99.
+    const ghostPose = {
+      pos: { ts0: 0, s: 90, u: 0, h: 44 },
+      yaw: 0.1,
+      roll: 0.2,
+      speedMps: 140,
+      boostActive: true,
+      mode: 'champion' as const,
+      trail: [
+        { pos: { ts0: 0, s: 75, u: -2, h: 43 }, age01: 0.2, boostActive: true },
+        { pos: { ts0: 0, s: 60, u: -4, h: 42 }, age01: 0.5, boostActive: false },
+      ],
+    };
+    const roHost = (): RenderPass => ({
+      name: 'test-ro-ghost-host',
+      order: PASS_ORDER.clouds,
+      async init() {},
+      setRing() {},
+      encode(ctx) {
+        const rp = ctx.encoder.beginRenderPass({
+          label: 'ro-ghost-host',
+          colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
+          depthStencilAttachment: { view: ctx.depthView, depthReadOnly: true },
+        });
+        rp.end();
+      },
+      destroy() {},
+    });
+    const occPass = (): RenderPass => ({
+      name: 'test-near-ghost-occ',
+      order: 200,
+      async init() {},
+      setRing() {},
+      encode(ctx) {
+        const rp = ctx.encoder.beginRenderPass({
+          colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
+          depthStencilAttachment: {
+            view: ctx.depthView,
+            depthClearValue: 0.99,
+            depthLoadOp: 'clear',
+            depthStoreOp: 'store',
+          },
+        });
+        rp.end();
+      },
+      destroy() {},
+    });
+
+    const roPass = createCraftGhostPass() as CraftGhostPass;
+    roPass.setGhostPose(ghostPose);
+    const rRoOpen = new Renderer({
+      size: { width: 160, height: 90 },
+      view,
+      flags: new Set([flag]),
+      passes: [
+        { id: 'test-ro-ghost-host', module: { default: roHost } },
+        { id: 'craft-ghost', module: { default: () => roPass, flag } },
+      ],
+      quality: 'high',
+    });
+    renderers.push(rRoOpen);
+    rRoOpen.setRing(ring);
+    await rRoOpen.start();
+    const roShot = await captureFrame(rRoOpen);
+    expect(roPass.lastCoalesced).toBe(true);
+    let maxDiff = 0;
+    for (let i = 0; i < shot.rgba.length; i++) {
+      const d = Math.abs((shot.rgba[i] ?? 0) - (roShot.rgba[i] ?? 0));
+      if (d > maxDiff) maxDiff = d;
+    }
+    expect(maxDiff).toBeLessThanOrEqual(2);
+
+    const roOccPass = createCraftGhostPass() as CraftGhostPass;
+    roOccPass.setGhostPose(ghostPose);
+    const rRoOcc = new Renderer({
+      size: { width: 160, height: 90 },
+      view,
+      flags: new Set([flag]),
+      passes: [
+        { id: 'test-near-ghost-occ', module: { default: occPass } },
+        { id: 'test-ro-ghost-host', module: { default: roHost } },
+        { id: 'craft-ghost', module: { default: () => roOccPass, flag } },
+      ],
+      quality: 'high',
+    });
+    renderers.push(rRoOcc);
+    rRoOcc.setRing(ring);
+    await rRoOcc.start();
+    const occShot = await captureFrame(rRoOcc);
+    expect(roOccPass.lastCoalesced).toBe(true);
+    expect(sumRgb(occShot.rgba)).toBe(0);
   });
 });
