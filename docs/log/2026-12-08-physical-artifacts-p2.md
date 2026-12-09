@@ -23,12 +23,13 @@
 
 ## Measurements & verification
 
-- `pnpm exec biome check --write packages/ui/ apps/web/`: `276` files checked, `0` errors (`100 ms`).
+- Merged `origin/main@442202b8` (picking up `#992` `'presence'` exports/`mount.browser.test.ts` entry and `#955` HUD `style.ts`/`layout-overlap.browser.test.ts`).
+- `pnpm exec biome check --write packages/ui/ apps/web/`: `287` files checked, `0` errors (`108 ms`).
 - `pnpm --filter @arcward/ui typecheck` & `pnpm --filter @arcward/web typecheck`: PASS.
-- `pnpm --filter @arcward/ui exec vitest run --project node`: `18/18` files, `81/81` tests PASS (`314 ms`, incl. `artifacts/artifacts.test.ts` `3/3`).
-- `pnpm --filter @arcward/web exec vitest run --project node`: `43/43` files, `247/247` tests PASS (`5.36 s`, incl. `artifacts/store.test.ts` `4/4` & `flags/physical-artifacts.test.ts` `3/3`).
-- `pnpm --filter @arcward/ui exec vitest run --project chromium-isolated src/panels/artifacts/artifacts.browser.test.ts src/mount.browser.test.ts`: `2/2` files, `24/24` tests PASS (`4.09 s`), active 12-marker panel update **`0.0008 ms`** (budget `< 0.200 ms`), dormant `ui panel artifacts: 0.0001 ms/frame` (budget `< 0.002 ms`).
-- `pnpm --filter @arcward/web exec vitest run --project chromium-isolated src/flags/physical-artifacts.browser.test.ts`: `1/1` file, `2/2` tests PASS (`1.27 s`).
-- `pnpm --filter @arcward/web build`: PASS (`435` modules transformed, `348 ms`).
+- `pnpm --filter @arcward/ui exec vitest run --project node`: `19/19` files, `83/83` tests PASS (`345 ms`, incl. `artifacts/artifacts.test.ts` `3/3`).
+- `pnpm --filter @arcward/web exec vitest run --project node`: `45/45` files, `251/251` tests PASS (incl. `artifacts/store.test.ts` `4/4` & `flags/physical-artifacts.test.ts` `3/3`).
+- `pnpm --filter @arcward/ui exec vitest run --project chromium-isolated src/panels/artifacts/artifacts.browser.test.ts src/mount.browser.test.ts src/layout-overlap.browser.test.ts`: `3/3` files, `27/27` tests PASS (`4.52 s`), active 12-marker panel update **`0.0009 ms`** (budget `< 0.200 ms`), dormant `ui panel artifacts: 0.0001 ms/frame` (budget `< 0.002 ms`).
+- `pnpm --filter @arcward/web exec vitest run --project chromium-isolated src/flags/physical-artifacts.browser.test.ts`: `1/1` file, `2/2` tests PASS (`1.74 s`).
+- `pnpm --filter @arcward/web build`: PASS (`440` modules transformed, `338 ms`).
 - `node tools/check/src/cli.ts`: PASS (`layers, imports, determinism, task files, wgsl`).
 - Live Cloudflare Preview `?flags=physical-artifacts&artifact=chime.lydian.glass` verification posted on the PR once Workers Preview finishes deploying.
