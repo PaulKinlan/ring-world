@@ -26,11 +26,11 @@ function memorySink(): Sink & { records: ObsRecord[]; ctxs: ObsContext[] } {
 }
 
 async function until<T>(fn: () => T | undefined, ms = 5000): Promise<T> {
-  const end = performance.now() + ms;
+  const end = Date.now() + ms;
   for (;;) {
     const v = fn();
     if (v !== undefined) return v;
-    if (performance.now() > end) throw new Error('timed out');
+    if (Date.now() > end) throw new Error('timed out');
     await new Promise((r) => setTimeout(r, 20));
   }
 }

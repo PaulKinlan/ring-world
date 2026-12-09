@@ -46,9 +46,10 @@ export const DEFAULT_EXPOSURE_CONFIG: Readonly<ExposureConfig> = {
   adaptUpTauS: 1.0,
   adaptDownTauS: 3.0,
   // Calibrated for the upper 50th–90th percentile metering window (lit midtones / sky rather than
-  // full-frame average), matching demos/proof-of-look ground-irradiance brightness while leaving
-  // sunlit clouds headroom on the ACES filmic shoulder.
-  keyValue: 0.48,
+  // full-frame average): grounded at 0.34 (~0.5 EV deeper than 0.48, #1073) so hillside meadows
+  // and cliffs retain rich shadow contrast instead of auto-boosting into washed-out pastel while
+  // leaving sunlit clouds headroom on the ACES filmic shoulder.
+  keyValue: 0.34,
   starExclusionScale: 3.0,
   defaultExposure: 1.0,
 };
