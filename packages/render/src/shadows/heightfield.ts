@@ -62,35 +62,42 @@ const BLIT_FLOATS = 8;
 const PARAM_FLOATS = 8 + MAX_HF_LEVELS * 4;
 const MAX_H_FLOATS = 16;
 
-// Single-workgroup exact maximum-height reduction over `newHeights` (256x256 -> levelMaxH[8]).
-// Runs once per level job inside the blit encoder so `heightfield-march.wgsl` can exit its
-// 96-step march early as soon as the lower penumbra ray rises above all valid terrain heights.
+// Single-workgroup exact maximum-height & hole-presence reduction over `newHeights` (256x256 -> levelMaxH[8..9]).
+// Runs once per level job inside the blit encoder so `heightfield-march.wgsl` can use the exact
+// local `newHeights` max height whenever a ray stays within `newHeights` and there are no holes.
 const MAX_REDUCE_WGSL = /* wgsl */ `
 @group(0) @binding(0) var srcHeights: texture_2d<f32>;
 @group(0) @binding(1) var<storage, read_write> outMaxH: array<f32, 4>;
 
 var<workgroup> wgMax: array<f32, 256>;
+var<workgroup> wgHoles: array<u32, 256>;
 
 @compute @workgroup_size(256)
 fn reduceMax(@builtin(local_invocation_id) lid: vec3<u32>) {
   let x = i32(lid.x);
   var m = -1e30;
+  var hasHole = 0u;
   for (var y = 0; y < 256; y++) {
     let h = textureLoad(srcHeights, vec2<i32>(x, y), 0).r;
     if (h > -5e29) {
       m = max(m, h);
+    } else {
+      hasHole = 1u;
     }
   }
   wgMax[lid.x] = m;
+  wgHoles[lid.x] = hasHole;
   workgroupBarrier();
   for (var stride = 128u; stride > 0u; stride = stride >> 1u) {
     if (lid.x < stride) {
       wgMax[lid.x] = max(wgMax[lid.x], wgMax[lid.x + stride]);
+      wgHoles[lid.x] = wgHoles[lid.x] | wgHoles[lid.x + stride];
     }
     workgroupBarrier();
   }
   if (lid.x == 0u) {
     outMaxH[0] = wgMax[0];
+    outMaxH[1] = select(1.0, 0.0, wgHoles[0] != 0u);
   }
 }
 `;
@@ -675,7 +682,7 @@ export class HeightfieldPart implements ShadowPart {
       0,
       this.#maxHBuffer as GPUBuffer,
       8 * 4,
-      4,
+      8,
     );
     device.queue.submit([blitEncoder.finish()]);
 
