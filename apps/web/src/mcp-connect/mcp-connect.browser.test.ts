@@ -7,7 +7,13 @@ import {
   MCP_CONNECT_TRIGGER_CLASS,
   type McpConnectHandle,
 } from './boot.ts';
-import { MCP_CONNECT_HOTKEY_CODE, REMOTE_MCP_TOOL_NAMES, WEBMCP_TOOL_NAMES } from './model.ts';
+import {
+  MCP_CONNECT_HOTKEY_CODE,
+  MCP_PROMPT_DIRECTORY,
+  MCP_RESOURCE_DIRECTORY,
+  REMOTE_MCP_TOOL_NAMES,
+  WEBMCP_TOOL_NAMES,
+} from './model.ts';
 
 function parseRgb(color: string): [number, number, number] {
   const m = color.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
@@ -144,13 +150,35 @@ describe('mcp-connect Chromium', () => {
     expect(copied[1]).toContain('amber-reach');
     expect(copied[1]).toContain('s = 106 m, u = -15 m');
 
-    // Remote MCP v4 (14 tools) & WebMCP v3 (11 tools) directories are rendered in full.
+    // Remote MCP v5 (15 tools), WebMCP v4 (13 tools) & native MCP 2025-03-26 resources/prompts directories are rendered in full.
     const remoteChips = dialog?.querySelectorAll('[data-tool-dir="remote-mcp"] .aw-mcpc-tool');
     const webMcpChips = dialog?.querySelectorAll('[data-tool-dir="webmcp"] .aw-mcpc-tool');
+    const resCards = dialog?.querySelectorAll('[data-mcp-dir="resources"] .aw-mcpc-rp-card');
+    const promptCards = dialog?.querySelectorAll('[data-mcp-dir="prompts"] .aw-mcpc-rp-card');
     expect(remoteChips?.length).toBe(REMOTE_MCP_TOOL_NAMES.length);
     expect(webMcpChips?.length).toBe(WEBMCP_TOOL_NAMES.length);
-    expect(dialog?.textContent).toContain('get_habitat_profile');
-    expect(dialog?.textContent).toContain('arcward_preview_world_generator');
+    expect(resCards?.length).toBe(MCP_RESOURCE_DIRECTORY.length);
+    expect(promptCards?.length).toBe(MCP_PROMPT_DIRECTORY.length);
+    expect(dialog?.textContent).toContain('list_world_activity');
+    expect(dialog?.textContent).toContain('arcward_navigate_habitat');
+    expect(dialog?.textContent).toContain('arcward://world/{ringKey}/activity');
+    expect(dialog?.textContent).toContain('join-live-expedition');
+
+    // WCAG 2.2 AA contrast on Resources & Prompts directory card URI & text.
+    const firstUri = dialog?.querySelector<HTMLElement>(
+      '[data-mcp-dir="resources"] .aw-mcpc-rp-uri',
+    );
+    const firstCard = dialog?.querySelector<HTMLElement>(
+      '[data-mcp-dir="resources"] .aw-mcpc-rp-card',
+    );
+    if (firstUri && firstCard) {
+      expect(
+        contrastRatio(
+          getComputedStyle(firstUri).color,
+          getComputedStyle(firstCard).backgroundColor,
+        ),
+      ).toBeGreaterThanOrEqual(4.5);
+    }
 
     // Standalone tools/mcp-explorer CLI snippets reflect active O'Neill Option B cylinder & copy cleanly.
     const exploreCliCode = dialog?.querySelector<HTMLElement>(
@@ -178,6 +206,19 @@ describe('mcp-connect Chromium', () => {
     await Promise.resolve();
     expect(copied[3]).toContain('habitat-profile');
     expect(copied[3]).toContain('--ends caps --bands 6');
+
+    dialog
+      ?.querySelector<HTMLButtonElement>('button[data-action="copy-cli-resources-read"]')
+      ?.click();
+    await Promise.resolve();
+    expect(copied[4]).toContain('resources --url');
+    expect(copied[4]).toContain('arcward://world/amber-reach/profile');
+
+    dialog?.querySelector<HTMLButtonElement>('button[data-action="copy-cli-prompts-get"]')?.click();
+    await Promise.resolve();
+    expect(copied[5]).toContain('prompts --url');
+    expect(copied[5]).toContain('survey-oneill-cylinder');
+    expect(copied[5]).toContain('--bands 6');
 
     // Switch to shared world button emits safe /w/ URL with WebMCP suite.
     dialog?.querySelector<HTMLButtonElement>('button[data-action="switch-shared"]')?.click();
